@@ -6310,21 +6310,8 @@ const char* CParser::tokToOpName(u16 op) {
   }
 }
 
-Expr* CParser::cxxAllocCall(Expr* sz, bool isArray, const Loc& l) {
-  // 1. Check user-declared operator new / operator new[]
-  Sym opSym = strtab.intern(isArray ? "operator new[]" : "operator new");
-  if (Ent* e = cxxLookupInScope(globalNs, opSym, false)) {
-    if (e->k == Ent::Overload && e->overloads) {
-      Vec<Expr*> args;
-      args.push(sz);
-      Vec<bool> lv, cs;
-      lv.push(false);
-      cs.push(false);
-      if (CxxFunc* cf = cxxResolveOverload(*e->overloads, args, lv, cs, l, S(opSym), true))
-        return cxxCallFunc(cf, nullptr, args, l);
-    }
-  }
-  // 2. If rivr std.alloc's 'alloc' is linked and no 'malloc' is defined, call alloc(i64)
+Expr* CParser::cxxAllocCall(Expr* sz, const Loc& l) {
+  // 1. If rivr std.alloc's 'alloc' is linked and no 'malloc' is defined, call alloc(i64)
   Extern* xmalloc = ext(strtab.intern("malloc"));
   Extern* xalloc = ext(strtab.intern("alloc"));
   if (!xmalloc->defined && !xmalloc->fn && xalloc->defined && xalloc->fn) {
@@ -6337,7 +6324,7 @@ Expr* CParser::cxxAllocCall(Expr* sz, bool isArray, const Loc& l) {
     c->args = A.slice(args);
     return retype(c, types.ptr(types.tvoid));
   }
-  // 3. Call malloc(size_t)
+  // 2. Call malloc(size_t)
   if (!xmalloc->fn) {
     Func* f = A.make<Func>();
     f->name = strtab.intern("malloc");
@@ -6361,19 +6348,7 @@ Expr* CParser::cxxAllocCall(Expr* sz, bool isArray, const Loc& l) {
   return c;
 }
 
-Stmt* CParser::cxxFreeCall(Expr* ptr, bool isArray, const Loc& l) {
-  Sym opSym = strtab.intern(isArray ? "operator delete[]" : "operator delete");
-  if (Ent* e = cxxLookupInScope(globalNs, opSym, false)) {
-    if (e->k == Ent::Overload && e->overloads) {
-      Vec<Expr*> args;
-      args.push(retype(ptr, types.ptr(types.tvoid)));
-      Vec<bool> lv, cs;
-      lv.push(false);
-      cs.push(false);
-      if (CxxFunc* cf = cxxResolveOverload(*e->overloads, args, lv, cs, l, S(opSym), true))
-        return exprStmt(cxxCallFunc(cf, nullptr, args, l));
-    }
-  }
+Stmt* CParser::cxxFreeCall(Expr* ptr, const Loc& l) {
   Extern* xfree = ext(strtab.intern("free"));
   if (!xfree->fn) {
     Func* f = A.make<Func>();

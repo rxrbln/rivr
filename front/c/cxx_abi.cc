@@ -597,7 +597,7 @@ Func* CParser::cxxDeletingDtor(CxxFunc* cf) {
   args.push(nameOf(tv, l));
   cxxUseFn(cf->fn, l);
   ss.push(effect(cxxCallDirectFn(cf->fn, args, l)));
-  ss.push(cxxFreeCall(nameOf(tv, l), false, l));
+  ss.push(cxxDeleteCall(cf->owner->ty, nameOf(tv, l), num(cf->owner->ty->size(), tuintptr(), l), false, false, l));
   f->body = mkS(SK::Block, l);
   f->body->body = A.slice(ss);
   fn = savedFn;

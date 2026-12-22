@@ -481,6 +481,9 @@ Sym CParser::mangleFunc(const CxxFunc* cf, char variant) const {
 
 CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access) {
   Type* ft = d.ty->elem;
+  // [class.free]: static also without the word
+  if (std::string_view n = S(d.name); owner && (n.substr(0, 12) == "operator new" || n.substr(0, 15) == "operator delete"))
+    member = MK_STATIC;
   CxxFunc* cand = A.make<CxxFunc>();
   cand->name = d.name;
   cand->scope = sc ? sc : curNs;

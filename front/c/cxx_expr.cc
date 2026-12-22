@@ -664,6 +664,8 @@ Expr* CParser::unaryExpr() {
     }
     if (isFnName(e) || (e->ty->kind == Type::Fn && e->cXval) || fnSetOf(e))
       return e;
+    if (Expr* ov = cxx ? cxxOperator("operator&", &e, 1, l, T_AMP) : nullptr)
+      return ov;
     if (!isLval(e))
       cError(l, "the address of a value");
     if (isBits(e))
@@ -3422,9 +3424,110 @@ void CParser::cxxCollectAdl(Sym name, const Vec<Type*>& argTypes, const Vec<Expr
   }
 }
 
+// the functions 'operator new' or 'operator delete' for t; true: of its class ([expr.new]/9, [expr.delete]/10)
+bool CParser::cxxAllocFns(bool isNew, bool isArray, Type* t, bool global, Vec<CxxFunc*>& fns, Vec<CxxFuncTmpl*>& tmpls) {
+  Sym op = strtab.internf("operator %s%s", isNew ? "new" : "delete", isArray ? "[]" : "");
+  while (t->kind == Type::Array)
+    t = t->elem;
+  if (!global && t->kind == Type::Struct) {
+    cxxCollectMethods((CStruct*)t->sd, op, fns, &tmpls);
+    if (fns.n || tmpls.n)
+      return true;
+  }
+  if (Ent* e = cxxLookupInScope(globalNs, op, false); e && e->k == Ent::Overload) {
+    for (u32 i = 0; e->overloads && i < e->overloads->n; i++)
+      fns.push((*e->overloads)[i]);
+    for (u32 i = 0; e->ftmpls && i < e->ftmpls->n; i++)
+      tmpls.push((*e->ftmpls)[i]);
+  }
+  return false;
+}
+
+// the usual deallocation function ([basic.stc.dynamic.deallocation]/3), of a class also with a size
+CxxFunc* CParser::cxxUsualDelete(Type* t, bool isArray, bool global, bool& cls) {
+  Vec<CxxFunc*> fns;
+  Vec<CxxFuncTmpl*> tmpls;
+  cls = cxxAllocFns(false, isArray, t, global, fns, tmpls);
+  CxxFunc* sized = nullptr;
+  for (CxxFunc* f : fns) {
+    if (f->params.n == 1)
+      return f;
+    if (cls && f->params.n == 2 && !f->params[1].isRef && f->params[1].ty->unqual() == tsize)
+      sized = f;
+  }
+  return sized;
+}
+
+// the one for the arguments of the allocation function a ([expr.new]/22)
+CxxFunc* CParser::cxxPlacementDelete(CxxFunc* a, Type* t, bool isArray, bool global) {
+  Vec<CxxFunc*> fns;
+  Vec<CxxFuncTmpl*> tmpls;
+  cxxAllocFns(false, isArray, t, global, fns, tmpls);
+  for (CxxFunc* f : fns) {
+    bool same = f->params.n == a->params.n;
+    for (u32 i = 1; same && i < f->params.n; i++)
+      same = argTy(f->params[i]) == argTy(a->params[i]);
+    if (same)
+      return f;
+  }
+  return nullptr;
+}
+
+// the bytes before an array's elements, with their number (Itanium C++ ABI 2.7)
+u64 CParser::cxxCookie(Type* t, bool global) {
+  t = t->unqual();
+  bool cls = false;
+  if (t->kind != Type::Struct)
+    return 0;
+  CxxFunc* f = ((CStruct*)t->sd)->dtorFn ? nullptr : cxxUsualDelete(t, true, global, cls);
+  return ((CStruct*)t->sd)->dtorFn || (f && f->params.n == 2) ? alignUp(types.ptrBytes, t->align()) : 0;
+}
+
+// used: the allocation function called, null: none of the program's or the reserved placement
+Expr* CParser::cxxNewCall(Type* t, Expr* bytes, bool isArray, bool global, Vec<Expr*>& place, const Loc& l, CxxFunc*& used) {
+  Vec<CxxFunc*> fns;
+  Vec<CxxFuncTmpl*> tmpls;
+  Vec<CxxTmplArg> none;
+  Vec<Expr*> args;
+  Vec<bool> lv, cs;
+  bool cls = cxxAllocFns(true, isArray, t, global, fns, tmpls);
+  args.push(bytes);
+  for (Expr* a : place)
+    args.push(a);
+  for (Expr* a : args) {
+    lv.push(isLval(a));
+    cs.push((bool)a->cConst);
+  }
+  used = fns.n || tmpls.n ? cxxResolveCall(fns, tmpls, none, false, args, lv, cs, l, "operator new", true) : nullptr;
+  // [new.delete.placement]: gives its argument
+  if (!cls && place.n == 1 && (used ? used->params.n == 2 && used->params[1].ty->unqual() == types.ptr(types.tvoid) : isPtr(place[0]->ty))) {
+    used = nullptr;
+    return retype(rv(place[0]), types.ptr(types.tvoid));
+  }
+  if (used)
+    return cxxCallFunc(used, nullptr, args, l);
+  if (cls || place.n)
+    cError(l, "no matching 'operator new'");
+  throwing++;
+  return cxxAllocCall(bytes, l);
+}
+
+Stmt* CParser::cxxDeleteCall(Type* t, Expr* ptr, Expr* bytes, bool isArray, bool global, const Loc& l) {
+  bool cls = false;
+  CxxFunc* f = cxxUsualDelete(t, isArray, global, cls);
+  if (!f && cls)
+    cError(l, "no usual 'operator delete' for %s", tn(t));
+  if (!f)
+    return cxxFreeCall(ptr, l);
+  Vec<Expr*> args;
+  args.push(retype(ptr, types.ptr(types.tvoid)));
+  if (f->params.n == 2)
+    args.push(bytes);
+  return exprStmt(cxxCallFunc(f, nullptr, args, l));
+}
+
 Expr* CParser::cxxNewExpr(const Loc& l) {
-  if (k() == C_DCOLON)
-    at++;
+  bool global = accept(C_DCOLON);
   at++;  // consume 'new'
   Vec<Expr*> placeArgs;
   if (k() == T_LPAREN && !isType(1)) {
@@ -3452,6 +3555,25 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
   }
   needComplete(elemTy, l);
   cxxCheckAbstract(elemTy, l);
+  CxxFunc* alloc = nullptr;
+  Expr* size = nullptr;
+  Vec<Stmt*> ss;
+  // the memory by the allocation function, its arguments kept for the matching operator delete
+  auto allocate = [&](bool isArray) {
+    if (placeArgs.n && cxxByCtor(elemTy))
+      for (Expr*& a : placeArgs) {
+        bool lval = isLval(a);
+        Type* t = lval ? types.ptr(full(a->ty, a->cConst)) : a->ty->unqual();
+        if (!lval && t->kind == Type::Struct)
+          continue;
+        Var* v = newVar(strtab.internf("__new_a_%u", statics++), t, l);
+        ss.push(let(v, lval ? addrOf(a, t) : a, l));
+        bool cnst = a->cConst;
+        a = lval ? deref(nameOf(v, l), l) : nameOf(v, l);
+        a->cConst = cnst;
+      }
+    return cxxNewCall(elemTy, size, isArray, global, placeArgs, l, alloc);
+  };
   // an exception of a constructor destroys the n elements there are, last
   // first, and frees the memory at p
   auto undoNew = [&](Vec<Stmt*>& ss, Var* p, Var* elems, Var* n, Type* t) {
@@ -3469,7 +3591,14 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
       undo.push(loop);
     }
     if (!placeArgs.n)
-      undo.push(cxxFreeCall(nameOf(p, l), n != nullptr, l));
+      undo.push(cxxDeleteCall(elemTy, nameOf(p, l), size, n != nullptr, global, l));
+    else if (CxxFunc* pd = alloc ? cxxPlacementDelete(alloc, elemTy, n != nullptr, global) : nullptr) {
+      Vec<Expr*> as;
+      as.push(retype(nameOf(p, l), types.ptr(types.tvoid)));
+      for (Expr* a : placeArgs)
+        as.push(a);
+      undo.push(exprStmt(cxxCallFunc(pd, nullptr, as, l)));
+    }
     if (!undo.n)
       return (Var*)nullptr;
     parts.push(mkS(SK::Block, l));
@@ -3479,6 +3608,19 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
       ss.push(store(nameOf(going, l), num(1, tuintptr(), l)));
     return going;
   };
+  // [expr.new]/20: nothing is initialized at null
+  auto ifAllocated = [&](bool mayFail, Var* p, Vec<Stmt*>& init) {
+    if (!mayFail) {
+      for (Stmt* i : init)
+        ss.push(i);
+      return;
+    }
+    Stmt* c = mkS(SK::If, l);
+    c->e = isTrue(nameOf(p, l));
+    c->then_ = mkS(SK::Block, l);
+    c->then_->body = A.slice(init);
+    ss.push(c);
+  };
   // Array new[n]
   if (accept(T_LBRACK)) {
     Expr* countExpr = k() == T_RBRACK ? nullptr : cast(rv(expr()), tuintptr());
@@ -3487,11 +3629,11 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
       elemTy = suffix(elemTy, nullptr, false);
     needComplete(elemTy, l);
     u64 inner = 1;
-    Type* one = elemTy->plain();
-    for (; one->kind == Type::Array; one = one->elem->plain())
+    Type* one = elemTy->unqual();
+    for (; one->kind == Type::Array; one = one->elem->unqual())
       inner *= one->len;
     bool value = false;
-    Vec<Stmt*> ss, init;
+    Vec<Stmt*> init, listPre;
     Expr* list = nullptr;
     Type* listTy = types.array(elemTy, 0);
     if (accept(T_LPAREN)) {
@@ -3502,7 +3644,7 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
       if (k(1) == T_RBRACE)
         at += 2;
       else
-        list = initializer(listTy, l, &init);
+        list = initializer(listTy, l, &listPre);
     }
     u64 given = list ? listTy->len : 0;
     if (!countExpr && !list)
@@ -3520,28 +3662,31 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
     }
     if (inner != 1)
       ss.push(store(nameOf(nv, l), mkBin(T_STAR, nameOf(nv, l), num(inner, tuintptr(), l), tuintptr(), l)));
-    // (ABI 2.7: the number of elements right before the first)
-    u64 hdrSz = cxxNeedsMemberDtor(one) && !placeArgs.n ? alignUp(types.ptrBytes, one->align()) : 0;
-    Expr* bytes = mkBin(T_STAR, nameOf(nv, l), num(one->size(), tuintptr(), l), tuintptr(), l);
+    u64 hdrSz = cxxCookie(one, global);
+    size = mkBin(T_STAR, nameOf(nv, l), num(one->size(), tuintptr(), l), tuintptr(), l);
     if (hdrSz)
-      bytes = mkBin(T_PLUS, bytes, num(hdrSz, tuintptr(), l), tuintptr(), l);
+      size = mkBin(T_PLUS, size, num(hdrSz, tuintptr(), l), tuintptr(), l);
     Type *pu8 = types.ptr(types.tu8), *pone = types.ptr(one);
-    Expr* raw = placeArgs.n ? retype(rv(placeArgs[0]), types.ptr(types.tvoid)) : cxxAllocCall(bytes, true, l);
     Var* rawV = newVar(strtab.internf("__new_raw_%u", statics++), pu8, l);
+    Expr* raw = allocate(true);
     ss.push(let(rawV, retype(raw, pu8), l));
+    if (placeArgs.n && !alloc)
+      hdrSz = 0;
+    const bool mayFail = alloc && cxxNothrow(alloc);
     Var* ptrV = newVar(strtab.internf("__new_p_%u", statics++), pone, l);
-    ss.push(let(ptrV, cxxPtrAdjust(nameOf(rawV, l), pone, (i64)hdrSz, l), l));
+    ss.push(let(ptrV, cxxPtrAdjust(nameOf(rawV, l), pone, (i64)hdrSz, l, mayFail), l));
+    // (ABI 2.7: the number of elements right before the first)
     if (hdrSz)
-      ss.push(store(deref(cxxPtrAdjust(nameOf(ptrV, l), types.ptr(tuintptr()), -(i64)types.ptrBytes, l), l), nameOf(nv, l)));
+      init.push(store(deref(cxxPtrAdjust(nameOf(ptrV, l), types.ptr(tuintptr()), -(i64)types.ptrBytes, l), l), nameOf(nv, l)));
     if (value || cxxNeedsMemberCtor(one)) {
       Var* iv = newVar(strtab.internf("__new_i_%u", statics++), tuintptr(), l);
-      ss.push(let(iv, num(0, tuintptr(), l), l));
-      Var* going = cxxByCtor(one) ? undoNew(ss, rawV, ptrV, iv, one) : nullptr;
-      for (Stmt* s : init)
-        ss.push(s);
+      init.push(let(iv, num(0, tuintptr(), l), l));
+      Var* going = cxxByCtor(one) ? undoNew(init, rawV, ptrV, iv, one) : nullptr;
+      for (Stmt* s : listPre)
+        init.push(s);
       if (list) {
-        cxxInitAs(deref(retype(nameOf(ptrV, l), types.ptr(listTy)), l), list, l, ss);
-        ss.push(store(nameOf(iv, l), num(given * inner, tuintptr(), l)));
+        cxxInitAs(deref(retype(nameOf(ptrV, l), types.ptr(listTy)), l), list, l, init);
+        init.push(store(nameOf(iv, l), num(given * inner, tuintptr(), l)));
       }
       Vec<Stmt*> lb;
       Expr* elem = index(nameOf(ptrV, l), nameOf(iv, l), l);
@@ -3555,10 +3700,11 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
       loop->e = mkBin(T_LT, nameOf(iv, l), nameOf(nv, l), types.tbool, l);
       loop->then_ = mkS(SK::Block, l);
       loop->then_->body = A.slice(lb);
-      ss.push(loop);
+      init.push(loop);
       if (going)
-        ss.push(store(nameOf(going, l), num(0, tuintptr(), l)));
+        init.push(store(nameOf(going, l), num(0, tuintptr(), l)));
     }
+    ifAllocated(mayFail, ptrV, init);
     return seq(ss, retype(nameOf(ptrV, l), types.ptr(elemTy)));
   }
   // Single object new T[(args)] or new T{args}
@@ -3580,34 +3726,34 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
       expect(T_RBRACE);
     }
   }
-  Vec<Stmt*> ss;
-  Expr* raw = placeArgs.n ? retype(rv(placeArgs[0]), types.ptr(types.tvoid))
-                          : cxxAllocCall(num(elemTy->size(), tuintptr(), l), false, l);
+  size = num(elemTy->size(), tuintptr(), l);
+  Expr* raw = allocate(false);
   Var* ptrV = newVar(strtab.internf("__new_p_%u", statics++), types.ptr(elemTy), l);
   ss.push(let(ptrV, retype(raw, types.ptr(elemTy)), l));
+  Vec<Stmt*> init;
   if (elemTy->plain()->kind == Type::Struct) {
     CStruct* cs = (CStruct*)elemTy->plain()->sd;
-    Var* going = cxxByCtor(elemTy) ? undoNew(ss, ptrV, nullptr, nullptr, elemTy->plain()) : nullptr;
+    Var* going = cxxByCtor(elemTy) ? undoNew(init, ptrV, nullptr, nullptr, elemTy->plain()) : nullptr;
     if (directAggBrace) {
-      Expr* init = initializer(elemTy, l, &ss);
-      cxxInitAs(deref(nameOf(ptrV, l), l), init, l, ss);
+      Expr* agg = initializer(elemTy, l, &init);
+      cxxInitAs(deref(nameOf(ptrV, l), l), agg, l, init);
     } else {
       if (hasParens && !initArgs.n)
-        cxxValueInit(cs, nameOf(ptrV, l), l, ss);
-      cxxConstruct(cs, nameOf(ptrV, l), initArgs, l, ss, false, fromBraced);
+        cxxValueInit(cs, nameOf(ptrV, l), l, init);
+      cxxConstruct(cs, nameOf(ptrV, l), initArgs, l, init, false, fromBraced);
     }
     if (going)
-      ss.push(store(nameOf(going, l), num(0, tuintptr(), l)));
+      init.push(store(nameOf(going, l), num(0, tuintptr(), l)));
   } else if (hasParens) {
     Expr* iv = initArgs.n ? convert(initArgs[0], elemTy, "new initializer") : zero(elemTy, l);
-    ss.push(store(deref(nameOf(ptrV, l), l), iv));
+    init.push(store(deref(nameOf(ptrV, l), l), iv));
   }
+  ifAllocated(alloc && cxxNothrow(alloc), ptrV, init);
   return seq(ss, nameOf(ptrV, l));
 }
 
 Expr* CParser::cxxDeleteExpr(const Loc& l) {
-  if (k() == C_DCOLON)
-    at++;
+  bool global = accept(C_DCOLON);
   at++;  // consume 'delete'
   bool isArray = false;
   if (accept(T_LBRACK)) {
@@ -3633,31 +3779,54 @@ Expr* CParser::cxxDeleteExpr(const Loc& l) {
   Var* pv = newVar(strtab.internf("__del_p_%u", statics++), types.ptr(elemTy), l);
   ss.push(let(pv, retype(p, pv->ty), l));
   Vec<Stmt*> body;
-  CStruct* cs = cxxNeedsMemberDtor(elemTy) ? (CStruct*)elemTy->sd : nullptr;
-  if (isArray && cs) {
-    Var* nv = newVar(strtab.internf("__del_n_%u", statics++), tuintptr(), l);
-    body.push(let(nv, deref(cxxPtrAdjust(nameOf(pv, l), types.ptr(tuintptr()), -(i64)types.ptrBytes, l), l), l));
-    Vec<Stmt*> lb;
-    lb.push(store(nameOf(nv, l), mkBin(T_MINUS, nameOf(nv, l), num(1, tuintptr(), l), tuintptr(), l)));
-    lb.push(cxxDestruct(cs, addrOf(index(nameOf(pv, l), nameOf(nv, l), l), types.ptr(elemTy)), l, false));
-    Stmt* loop = mkS(SK::While, l);
-    loop->e = mkBin(T_GT, nameOf(nv, l), num(0, tuintptr(), l), types.tbool, l);
-    loop->then_ = mkS(SK::Block, l);
-    loop->then_->body = A.slice(lb);
-    body.push(loop);
-    body.push(cxxFreeCall(cxxPtrAdjust(nameOf(pv, l), types.ptr(types.tu8), -(i64)alignUp(types.ptrBytes, elemTy->align()), l), true, l));
-  } else if (!isArray && cs && cs->dtorFn->isVirtual) {
-    // the deleting destructor of the object's class
-    Vec<Expr*> args;
-    args.push(nameOf(pv, l));
-    Expr* e = mk(EK::Call, types.tvoid, l);
-    e->a = cxxVirtualFn(nameOf(pv, l), cs->dtorFn->vslot + 1, cs->dtorFn->fn->ty, l);
-    e->args = A.slice(args);
-    body.push(exprStmt(e));
+  if (isArray) {
+    if (u64 hdrSz = cxxCookie(elemTy, global)) {
+      CStruct* cs = (CStruct*)elemTy->sd;
+      Var* rawV = newVar(strtab.internf("__del_raw_%u", statics++), types.ptr(types.tu8), l);
+      body.push(let(rawV, advance(retype(nameOf(pv, l), types.ptr(types.tu8)), num(hdrSz, tintptr(), l), true, l), l));
+      Var* nv = newVar(strtab.internf("__del_n_%u", statics++), tuintptr(), l);
+      body.push(let(nv, deref(retype(advance(nameOf(rawV, l), num(hdrSz - types.ptrBytes, tintptr(), l), false, l), types.ptr(tuintptr())), l), l));
+      Var* sz = newVar(strtab.internf("__del_s_%u", statics++), tuintptr(), l);
+      body.push(let(sz, mkBin(T_PLUS, mkBin(T_STAR, nameOf(nv, l), num(elemTy->size(), tuintptr(), l), tuintptr(), l), num(hdrSz, tuintptr(), l), tuintptr(), l), l));
+      Vec<Stmt*> lb;
+      lb.push(store(nameOf(nv, l), mkBin(T_MINUS, nameOf(nv, l), num(1, tuintptr(), l), tuintptr(), l)));
+      Expr* elemPtr = addrOf(index(nameOf(pv, l), nameOf(nv, l), l), types.ptr(elemTy));
+      lb.push(cxxDestruct(cs, elemPtr, l, false));
+      Stmt* lblk = mkS(SK::Block, l);
+      lblk->body = A.slice(lb);
+      Stmt* loop = mkS(SK::While, l);
+      loop->e = mkBin(T_GT, nameOf(nv, l), num(0, tuintptr(), l), types.tbool, l);
+      loop->then_ = lblk;
+      if (cs->dtorFn)
+        body.push(loop);
+      body.push(cxxDeleteCall(elemTy, nameOf(rawV, l), nameOf(sz, l), true, global, l));
+    } else {
+      body.push(cxxDeleteCall(elemTy, nameOf(pv, l), nullptr, true, global, l));
+    }
   } else {
-    if (cs)
-      body.push(cxxDestruct(cs, nameOf(pv, l), l, false));
-    body.push(cxxFreeCall(nameOf(pv, l), isArray, l));
+    CStruct* cs = elemTy->kind == Type::Struct ? (CStruct*)elemTy->sd : nullptr;
+    Expr* sz = cs ? num(elemTy->size(), tuintptr(), l) : nullptr;
+    if (cs && cs->dtorFn && cs->dtorFn->isVirtual) {
+      Vec<Expr*> args;
+      if (global) {
+        // the whole object's memory
+        Var* whole = newVar(strtab.internf("__del_raw_%u", statics++), types.ptr(types.tvoid), l);
+        body.push(let(whole, cxxCastTo(K_dynamic_cast, nameOf(pv, l), whole->ty, l), l));
+        body.push(cxxDestruct(cs, nameOf(pv, l), l, true));
+        body.push(cxxDeleteCall(elemTy, nameOf(whole, l), sz, false, true, l));
+      } else {
+        // the deleting destructor (ABI 2.5.2) knows the class's operator delete
+        args.push(nameOf(pv, l));
+        Expr* e = mk(EK::Call, types.tvoid, l);
+        e->a = cxxVirtualFn(nameOf(pv, l), cs->dtorFn->vslot + 1, cs->dtorFn->fn->ty, l);
+        e->args = A.slice(args);
+        body.push(exprStmt(e));
+      }
+    } else {
+      if (cs && cs->dtorFn)
+        body.push(cxxDestruct(cs, nameOf(pv, l), l, false));
+      body.push(cxxDeleteCall(elemTy, nameOf(pv, l), sz, false, global, l));
+    }
   }
   Stmt* tb = mkS(SK::Block, l);
   tb->body = A.slice(body);
@@ -3755,6 +3924,10 @@ Expr* CParser::cxxCastExpr(u8 kind, const Loc& l) {
   expect(T_RPAREN);
   if (isRef)
     return cxxRefCast(kind, e, t, isConst, isRvalRef, l);
+  return cxxCastTo(kind, e, t, l);
+}
+
+Expr* CParser::cxxCastTo(u8 kind, Expr* e, Type* t, const Loc& l) {
   e = rv(e);
   if (kind == K_reinterpret_cast)
     return isPtr(t) && isPtr(e->ty) ? retype(e, t->unqual()) : prvalue(e, t);

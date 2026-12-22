@@ -2545,11 +2545,17 @@ struct CParser {
   Expr* expr() {
     Expr* e = assignment();
     while (k() == T_COMMA) {
+      Loc cl = loc();
       at++;
+      Expr* ops[2] = {e, nullptr};
+      Expr* r = ops[1] = assignment();
+      if (Expr* ov = cxx ? cxxOperator("operator,", ops, countof(ops), cl, T_COMMA) : nullptr) {
+        e = ov;
+        continue;
+      }
       Vec<Stmt*> ss;
       ss.push(exprStmt(rv(e)));
       dropValue(ss[0]);
-      Expr* r = assignment();
       if (cxx && isLval(r) && !isBits(r) && r->ty->plain()->kind != Type::Array) {
         Expr* p = seq(ss, addrOf(r, types.ptr(r->ty->unqual())));
         Expr* d = deref(p, r->loc);
@@ -4127,13 +4133,20 @@ struct CParser {
   }
 
   // --- C++ new / delete ---
-  Expr* cxxAllocCall(Expr* sz, bool isArray, const Loc& l);
-  Stmt* cxxFreeCall(Expr* ptr, bool isArray, const Loc& l);
+  bool cxxAllocFns(bool isNew, bool isArray, Type* t, bool global, Vec<CxxFunc*>& fns, Vec<CxxFuncTmpl*>& tmpls);
+  CxxFunc* cxxUsualDelete(Type* t, bool isArray, bool global, bool& cls);
+  CxxFunc* cxxPlacementDelete(CxxFunc* a, Type* t, bool isArray, bool global);
+  u64 cxxCookie(Type* t, bool global);
+  Expr* cxxNewCall(Type* t, Expr* bytes, bool isArray, bool global, Vec<Expr*>& place, const Loc& l, CxxFunc*& used);
+  Stmt* cxxDeleteCall(Type* t, Expr* ptr, Expr* bytes, bool isArray, bool global, const Loc& l);
+  Expr* cxxAllocCall(Expr* sz, const Loc& l);
+  Stmt* cxxFreeCall(Expr* ptr, const Loc& l);
   Expr* cxxNewExpr(const Loc& l);
   Expr* cxxDeleteExpr(const Loc& l);
 
   // --- C++ casts, namespace, using, extern "C", cond decl ---
   Expr* cxxCastExpr(u8 kind, const Loc& l);
+  Expr* cxxCastTo(u8 kind, Expr* e, Type* t, const Loc& l);
   Expr* cxxRefCast(u8 kind, Expr* e, Type* t, bool isConst, bool isRvalRef, const Loc& l);
   void cxxNamespace();
   void cxxUsing(Vec<Stmt*>* out);
