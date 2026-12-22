@@ -224,7 +224,8 @@ enum RelKind : u16 { REL_GPDISP,
 void li(Vec<MInst>& out, u32 rd, i64 v);
 
 struct Alpha : Target {
-  Alpha();
+  bool krnl;
+  explicit Alpha(bool krnl = false);
   u32 constCost(i64 v) const override {
     Vec<MInst> t;
     li(t, 0, v);

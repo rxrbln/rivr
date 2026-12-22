@@ -1363,8 +1363,10 @@ static const auto& targetRegistry() {
 #endif
 #ifdef RIVR_BACKEND_ALPHA
       {"alpha", "alpha", targetAlpha},
+      {"alpha-krnl", "alpha", targetAlphaKrnl},
 #else
       {"alpha", "alpha", nullptr},
+      {"alpha-krnl", "alpha", nullptr},
 #endif
 #ifdef RIVR_BACKEND_MIPS
       {"mips", "mips", mkMIPS},

@@ -313,10 +313,10 @@ bool Alpha::machineOption(std::string_view name) {
   return true;
 }
 
-Alpha::Alpha() {
+Alpha::Alpha(bool krnl) : krnl(krnl) {
   trap = 0x00000081;  // call_pal bugchk
   trapBytes = 4;
-  name = "alpha";
+  name = krnl ? "alpha-krnl" : "alpha";
   elfMachine = 0x9026;  // EM_ALPHA
   dwarfSP = SP;
   dwarfRA = RA;
@@ -335,7 +335,7 @@ Alpha::Alpha() {
   // the 21164's 32-byte Dcache blocks (21164 Hardware Reference Manual 2.1.6.1)
   prefetchAhead = 256;
   prefetchLine = 32;
-  baseAddr = 0x120000000;
+  baseAddr = krnl ? 0x1000000000ULL : 0x120000000ULL;
   schedModel = "ev5";
   // temporaries, v0, the arguments last first, then the callee saved
   static constexpr u8 order[] = {1, 2, 3, 4, 5, 6, 7, 8, 24, 25, 27, 0, 21, 20, 19, 18, 17, 16,
@@ -625,8 +625,8 @@ static const u32 OP_LDA = 0x08, OP_LDAH = 0x09, OP_BR = 0x30, OP_BSR = 0x34;
 
 namespace {
 struct AlphaEmitter : Emitter {
-  bool ieee;
-  AlphaEmitter(MFunc& fn, Obj& ob, bool i) : Emitter(fn, ob), ieee(i) {}
+  bool ieee, krnl;
+  AlphaEmitter(MFunc& fn, Obj& ob, bool i, bool k) : Emitter(fn, ob), ieee(i), krnl(k) {}
   u32 funcAlign() override { return 16; }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
@@ -764,11 +764,13 @@ struct AlphaEmitter : Emitter {
         b32(mem(OP_LDA, m.r[0], m.r[0], 0));
         break;
       case P_LAB: blockAddr(m.r[0], dest(m) - here); break;
-      // a3 set: v0 holds the positive errno
+      // a3 set: v0 holds the positive errno (Linux/Alpha); krnl returns signed result in v0 directly
       case P_SYS:
         b32(0x00000083);
-        b32(opr(0x10, 0x29, ZERO, V0, AT));
-        b32(opr(0x11, 0x26, A3, AT, V0));
+        if (!krnl) {
+          b32(opr(0x10, 0x29, ZERO, V0, AT));
+          b32(opr(0x11, 0x26, A3, AT, V0));
+        }
         break;
       // load-locked/store-conditional loops between mb (Alpha Architecture Handbook 4.2.4, 5.5)
       case ATOMIC_RMW:
@@ -809,7 +811,7 @@ struct AlphaEmitter : Emitter {
 }  // namespace
 
 void Alpha::emit(MFunc& f, Obj& o) {
-  AlphaEmitter e(f, o, ieee);
+  AlphaEmitter e(f, o, ieee, krnl);
   e.run();
 }
 
@@ -822,6 +824,36 @@ void Alpha::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   }
   o.relocs.push(Reloc{o.text.n, REL_BRADDR, RS_FUNC, mainIdx, 0});
   put32(o.text, bra(OP_BSR, RA, 0));
+  if (krnl) {
+    // Save main's return code in t0 ($1); allocate 64-byte-aligned 1344-byte abi::IoRing on stack.
+    put32(o.text, opr(0x11, 0x20, ZERO, mainTy != IT_VOID ? V0 : ZERO, 1));  // mov v0/zero, $1
+    put32(o.text, mem(OP_LDA, A0, SP, -1344));                               // lda a0, -1344(sp)
+    put32(o.text, opl(0x11, 0x08, A0, 63, A0));                              // bic a0, 63, a0 (64-byte aligned)
+    put32(o.text, mem(OP_LDA, 2, A0, 0));                                    // $2 = cursor
+    put32(o.text, mem(OP_LDA, 3, A0, 1344));                                 // $3 = end
+    // Zero loop: stq zero, 0($2); lda $2, 8($2); cmpult $2, $3, $4; bne $4, -4
+    put32(o.text, mem(0x2D, ZERO, 2, 0));                                    // stq zero, 0($2)
+    put32(o.text, mem(OP_LDA, 2, 2, 8));                                     // lda $2, 8($2)
+    put32(o.text, opr(0x10, 0x1D, 2, 3, 4));                                 // cmpult $2, $3, $4
+    put32(o.text, bra(0x3D, 4, -4));                                         // bne $4, -4
+    // Populate abi::IoRing: [a0+4]=1 (sq_tail), [a0+16]=16 (cap), [a0+20]=15 (mask),
+    // [a0+64]=5 (kExit byte), [a0+92]=$1 (exit code u32)
+    put32(o.text, mem(OP_LDA, 2, ZERO, 1));
+    put32(o.text, mem(0x2C, 2, A0, 4));                                      // stl $2, 4(a0)
+    put32(o.text, mem(OP_LDA, 2, ZERO, 16));
+    put32(o.text, mem(0x2C, 2, A0, 16));                                     // stl $2, 16(a0)
+    put32(o.text, mem(OP_LDA, 2, ZERO, 15));
+    put32(o.text, mem(0x2C, 2, A0, 20));                                     // stl $2, 20(a0)
+    put32(o.text, mem(OP_LDA, 2, ZERO, 5));
+    put32(o.text, mem(0x0E, 2, A0, 64));                                     // stb $2, 64(a0)
+    put32(o.text, mem(0x2C, 1, A0, 92));                                     // stl $1, 92(a0)
+    put32(o.text, mem(OP_LDA, A0 + 1, ZERO, 0));                             // a1 = 0 (flags)
+    put32(o.text, mem(OP_LDA, V0, ZERO, 1));                                 // v0 = 1 (kRingEnter)
+    put32(o.text, 0x00000083);                                               // callsys
+    put32(o.text, bra(OP_BR, ZERO, -1));                                     // spin if exit returns
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   put32(o.text, opr(0x11, 0x20, ZERO, mainTy != IT_VOID ? V0 : ZERO, A0));
   put32(o.text, mem(OP_LDA, V0, ZERO, 1));
   put32(o.text, 0x00000083);
@@ -885,4 +917,5 @@ void Alpha::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
 
 }  // namespace alpha
 
-Target* targetAlpha() { return new alpha::Alpha(); }
+Target* targetAlpha() { return new alpha::Alpha(false); }
+Target* targetAlphaKrnl() { return new alpha::Alpha(true); }
