@@ -317,6 +317,7 @@ struct Promoter {
       s->imm = g->slots.n - 1;
       replaceAllUses(a, s);
       a->ty = accs[j].ty;
+      a->tc = TC_ANY;
       g->paramTy[ks[j]] = accs[j].ty;
       if (ks[j] < g->noCapture.n)
         g->noCapture[ks[j]] = 0;

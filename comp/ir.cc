@@ -441,10 +441,16 @@ void escapeAnalysis(IRModule& m, bool program) {
 
 static Inst* const ADDR_SELF = (Inst*)(uintptr_t)1;
 
-RIVR_NOINLINE static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Inst** seen, u32& nseen) {
+// params: pointer parameters are objects as well; an address that several of
+// them make up (q + (p - q)) ends the budget, its object is unknown
+RIVR_NOINLINE static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Inst** seen, u32& nseen, bool params) {
+  auto other = [&](Inst* x, u32 depth) {
+    Inst* r = addrObjectRec(x, depth + 1, budget, seen, nseen, true);
+    return r && r != ADDR_SELF;
+  };
   for (; d < 16 && budget; d++) {
     budget--;
-    if (a->op == Op::Slot || a->op == Op::Global)
+    if (a->op == Op::Slot || a->op == Op::Global || (params && a->op == Op::Arg && a->tc))
       return a;
     if (a->op == Op::Phi) {
       if (!a->args.n)
@@ -456,9 +462,11 @@ RIVR_NOINLINE static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Inst** see
       Inst* obj = nullptr;
       bool ok = true;
       for (Inst* arg : a->args) {
-        Inst* r = addrObjectRec(arg, d + 1, budget, seen, nseen);
+        Inst* r = addrObjectRec(arg, d + 1, budget, seen, nseen, params);
         if (!r) {
           ok = false;
+          if (params)
+            continue;
           break;
         }
         if (r == ADDR_SELF)
@@ -469,6 +477,8 @@ RIVR_NOINLINE static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Inst** see
         }
         obj = r;
       }
+      if (params && !ok && obj)
+        budget = 0;
       nseen--;
       if (!ok)
         return nullptr;
@@ -477,13 +487,20 @@ RIVR_NOINLINE static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Inst** see
     }
     // pointer minus integer (not pointer minus pointer)
     if (a->op == Op::Sub) {
-      if (hasAddress(a->args[1], true))
+      if (hasAddress(a->args[1], true) || (params && other(a->args[1], d))) {
+        budget = params ? 0 : budget;
         return nullptr;
+      }
       a = a->args[0];
       continue;
     }
-    if (a->op != Op::Add || a->args[0] == a->args[1])
+    if (a->op != Op::Add || a->args[0] == a->args[1]) {
+      if (params && a->op != Op::Load && isPure(a->op))
+        for (Inst* x : a->args)
+          if (other(x, d))
+            budget = 0;
       return nullptr;
+    }
     if (a->args[1]->op == Op::Const) {
       a = a->args[0];
       continue;
@@ -494,12 +511,15 @@ RIVR_NOINLINE static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Inst** see
     }
     // pointer plus integer: at most one operand carries an address; in a sum
     // of integers the other one may be the distance to another object
-    Inst* l = addrObjectRec(a->args[0], d + 1, budget, seen, nseen);
-    Inst* r = addrObjectRec(a->args[1], d + 1, budget, seen, nseen);
-    if ((l && r) || (!a->ptr && (l || r) && hasAddress(a->args[l ? 1 : 0], true)))
+    Inst* l = addrObjectRec(a->args[0], d + 1, budget, seen, nseen, params);
+    Inst* r = addrObjectRec(a->args[1], d + 1, budget, seen, nseen, params);
+    if ((l && r) || (!a->ptr && (l || r) && hasAddress(a->args[l ? 1 : 0], true))) {
+      budget = params ? 0 : budget;
       return nullptr;
+    }
     return l ? l : r;
   }
+  budget = params ? 0 : budget;
   return nullptr;
 }
 
@@ -514,8 +534,22 @@ Inst* addrObject(Inst* a) {
     return nullptr;
   u32 budget = 64, nseen = 0;
   Inst* seen[16];
-  Inst* r = addrObjectRec(a, 0, budget, seen, nseen);
+  Inst* r = addrObjectRec(a, 0, budget, seen, nseen, false);
   return r == ADDR_SELF ? nullptr : r;
+}
+
+bool restrictApart(const IRModule& m, Inst* a, Inst* b) {
+  if (!m.restricts)
+    return false;
+  auto root = [](Inst* x) -> Inst* {
+    u32 budget = 64, nseen = 0;
+    Inst* seen[16];
+    Inst* r = addrObjectRec(x, 0, budget, seen, nseen, true);
+    return r == ADDR_SELF || !budget ? nullptr : r;
+  };
+  auto restr = [](Inst* x) { return x->op == Op::Arg && x->tc == 2; };
+  Inst *x = root(a), *y = x ? root(b) : nullptr;
+  return y && (restr(x) || restr(y)) && (x->op != y->op || x->imm != y->imm);
 }
 
 Inst* addrBase(Inst* a, i64& off) {
@@ -1040,7 +1074,7 @@ bool mayAliasImpl(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, bool (*priv
   i64 loS, hiS, loL, hiL;
   if (addrRange(s, n, rs, loS, hiS) && addrRange(l, m, rl, loL, hiL) && sameObject(rs, rl))
     return loS < hiL && loL < hiS;
-  return classesAlias(M, cs, cl);
+  return classesAlias(M, cs, cl) && !restrictApart(M, s, l);
 }
 
 Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, const Loc& loc) {

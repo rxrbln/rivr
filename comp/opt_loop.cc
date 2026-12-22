@@ -6909,7 +6909,7 @@ bool Opt::recognizeMemLoops() {
       bool useMemmove = false;
       if (isCopy) {
         Inst *od = addrObject(dst0), *os = addrObject(src0);
-        disjoint = (od && os && (od->op != os->op || od->imm != os->imm)) || readOnlyObject(M, os);
+        disjoint = (od && os && (od->op != os->op || od->imm != os->imm)) || readOnlyObject(M, os) || restrictApart(M, dst0, src0);
         i64 dd = 0, ds = 0;
         Inst *bd = addrBase(dst0, dd), *bs = addrBase(src0, ds);
         bool same = bd == bs && !__builtin_add_overflow(dd, dstOff, &dd) && !__builtin_add_overflow(ds, srcOff, &ds);

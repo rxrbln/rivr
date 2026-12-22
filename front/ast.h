@@ -477,6 +477,7 @@ struct Var {
   bool manifest = false;  // C23's constexpr
   bool mem = false;       // lives in a stack slot (array or address taken)
   bool param = false;
+  bool restr = false;      // a restrict parameter, only assigned addresses derived from it
   bool inRet = false;      // a struct every return in its scope returns: it is the function's result
   bool read = false;       // value used
   bool written = false;    // assigned after its declaration

@@ -4175,6 +4175,10 @@ struct Lower {
         continue;
       }
       Inst* a = pargs[q++];
+      if (v->ty->kind == Type::Ptr) {
+        a->tc = v->restr && !v->mem ? 2 : 1;
+        M.restricts |= a->tc == 2;
+      }
       // conventions that extend narrow arguments deliver signed ones sign
       // extended from their width, unsigned ones zero extended (RV64: but
       // 32-bit ones sign extended)

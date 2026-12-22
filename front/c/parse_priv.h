@@ -671,7 +671,8 @@ struct Declor {
   bool cnst = false;
   bool isRef = false;
   bool isRvalRef = false;
-  bool toFn = false;  // a reference to a function
+  bool toFn = false;   // a reference to a function
+  bool restr = false;  // a restrict pointer
   bool isConstMethod = false;
   bool isVolatileMethod = false;
   bool isTrailing = false, hasTrailingRet = false;  // '-> T', not '-> auto'

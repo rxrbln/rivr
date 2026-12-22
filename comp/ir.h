@@ -310,7 +310,7 @@ struct Inst {
   bool dead = false;
   bool vol = false;  // Load, Store: volatile, kept as written and ordered with all memory accesses; Call, CallInd: of a noexcept function, an exception ends the program
   bool ptr = false;  // Eq, Ne: of pointers; Add: inbounds pointer offset, with noOvf the pointer extended from ptrBits; DivS, DivU: exact (a pointer difference); VLoad, VStore: alias-guarded loop (distinct bases disjoint across copies)
-  u8 tc = TC_ANY;    // Load, Store: TypeClass of the source access
+  u8 tc = TC_ANY;    // Load, Store: TypeClass of the source access; Arg: 1 a pointer, 2 one declared restrict
   u32 id = 0;
   u8 lowBits = 0;      // -O1: users read only this many low bits, 0 if unknown
   u8 zeroAbove = 0;    // -O1: the bits from this one up are zero, 0 if unknown
@@ -990,6 +990,7 @@ struct IRModule {
   bool wrapv = false;        // -fwrapv: signed overflow is defined in C
   bool mathErrno = true;     // C's sqrt sets errno for negative arguments
   bool strictAlias = false;  // -fstrict-aliasing: TypeClass disambiguates (-O2)
+  bool restricts = false;    // parameters declared restrict (Inst::tc)
   u32 wordBits = 64;         // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
   // the width of addresses (ObjTarget::ptrBits): narrower than the word, a
   // pointer's value is its extension (zero, sign with ptrSigned), and the
@@ -1182,6 +1183,9 @@ void escapeAnalysis(IRModule& m, bool program);
 // selection): the stack slot or global an address points into (null if
 // unknown); the address without its constant terms, which go to off
 Inst* addrObject(Inst* a);
+// whether one address derives from a restrict parameter and the other from
+// another parameter or object: their accesses do not overlap (C11 6.7.3.1)
+bool restrictApart(const IRModule& m, Inst* a, Inst* b);
 Inst* addrBase(Inst* a, i64& off);
 bool addrRange(Inst* a, u32 sz, Inst*& base, i64& lo, i64& hi);
 bool readOnlyObject(const IRModule& m, Inst* obj);

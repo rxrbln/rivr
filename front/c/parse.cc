@@ -1851,7 +1851,7 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
     return;
   }
   bool isRef = initRef;
-  bool isRvalRef = initRvalRef;
+  bool isRvalRef = initRvalRef, restr = false;
   for (;;) {
     Spec asp;
     attributes(&asp);
@@ -1900,6 +1900,7 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
       cnst = false;
       isRef = false;
       isRvalRef = false;
+      restr = false;
       for (;; at++)
         if (key() == K_const)
           cnst = true;
@@ -1907,7 +1908,9 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
           t = atomicType(t, loc());
         else if (key() == K_volatile)
           t = volatOf(t);
-        else if (key() != K_restrict)
+        else if (key() == K_restrict)
+          restr = true;
+        else
           break;
       continue;
     }
@@ -1992,6 +1995,7 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
   d.toFn = isRef && isFnType(t) && d.ty == t;
   curClass = savedCls;
   d.cnst |= cnst;
+  d.restr = restr && d.ty == t;
 }
 
 // what follows the parameters ps of the function d with the result t
@@ -2197,6 +2201,7 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
             q.var->loc = d.loc;
             q.var->mut = q.var->param = true;
             q.lenTok = d.lenTok;
+            q.var->restr = d.restr;
             if (d.name)
               bindParam(q);
           }
@@ -3196,6 +3201,13 @@ Expr* CParser::assign(Expr* l, Expr* r, const Loc& at_) {
   if (l->ty->atom)
     return atomicAssign(l, r, at_);
   r = convert(r, l->ty, "assignment");
+  if (l->k == EK::Name && l->var && l->var->restr) {
+    // p += n keeps what p points into, another pointer's value does not
+    Expr* x = r;
+    while (x->k == EK::Cast || x->k == EK::AddrOf || x->k == EK::Index || (x->k == EK::Binary && (x->op == T_PLUS || x->op == T_MINUS)))
+      x = x->a;
+    l->var->restr = x->k == EK::Name && x->var == l->var;
+  }
   Vec<Stmt*> ss;
   l = once(l, ss);
   if (l->ty->kind == Type::Struct || (cxx && !isBits(l))) {

@@ -444,7 +444,7 @@ RIVR_NOINLINE bool mayAliasBase(const IRModule& M, Inst* a, Inst* b, bool bReadO
     return false;
   if ((oa && oa->op == Op::Slot && derivedFromArg(b)) || (ob && ob->op == Op::Slot && derivedFromArg(a)))
     return false;
-  return true;
+  return !restrictApart(M, a, b);
 }
 
 RIVR_NOINLINE u64 pow2Align(Inst* x, u32 depth) {

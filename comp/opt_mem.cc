@@ -1306,7 +1306,7 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
       }
     }
   }
-  return classesAlias(M, cs, cl);
+  return classesAlias(M, cs, cl) && !restrictApart(M, s, l);
 }
 
 static bool sameVl(Inst* a, Inst* b) {
