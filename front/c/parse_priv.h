@@ -3960,6 +3960,9 @@ struct CParser {
   bool sfinaeTypeName(u32 tokPos, CxxScope* scope, Type** outTy, bool* isRefOut = nullptr, bool* isConstOut = nullptr,
                       bool* isRvalRefOut = nullptr, TypeForm form = TypeId);
   void cxxSplitAngleArgs(u32 ltPos, Vec<Pair<u32, u32>>& out) const;
+  u32 cxxTmplNameAt(u32 i, u32 e, CxxScope* scope, CxxScope*& qsc) const;
+  Ent* cxxTmplEnt(Sym s, CxxScope* qsc, CxxScope* scope) const;
+  bool cxxDeduces(u32 s, u32 e, const Vec<CxxTmplParam>& ps, const Vec<bool>* given, CxxScope* scope) const;
   i32 cxxFindTmplParam(Sym s, const Vec<CxxTmplParam>& tparams) const {
     for (u32 i = 0; i < tparams.n; i++)
       if (tparams[i].name == s)

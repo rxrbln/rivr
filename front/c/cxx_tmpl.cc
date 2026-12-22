@@ -906,6 +906,91 @@ Type* CParser::cxxMatchDeclarator(u32 s, u32 e, Type* t, TmplDeduct& d, bool rel
   return t;
 }
 
+// where the name of the template in '[::] [ns::]* Tmpl < A1, A2, ... >' at s is; out: the scope it is in
+u32 CParser::cxxTmplNameAt(u32 i, u32 e, CxxScope* scope, CxxScope*& qsc) const {
+  if (toks[i].k == C_DCOLON) {
+    qsc = globalNs;
+    i++;
+  }
+  for (; i + 1 < e && toks[i].k == T_IDENT && toks[i + 1].k == C_DCOLON; i += 2) {
+    if (qsc) {
+      qsc = cxxLookupScopeIn(qsc, toks[i].s);
+    } else {
+      for (CxxScope* sc = scope; sc && !qsc; sc = sc->parent)
+        qsc = cxxLookupScopeIn(sc, toks[i].s);
+      if (!qsc)
+        qsc = cxxLookupScope(toks[i].s);
+    }
+    if (!qsc)
+      break;
+  }
+  return i;
+}
+
+// the template of the name s, in qsc or else from scope on
+Ent* CParser::cxxTmplEnt(Sym s, CxxScope* qsc, CxxScope* scope) const {
+  Ent* te = nullptr;
+  for (CxxScope* sc = qsc ? qsc : scope; sc && !te; sc = qsc ? nullptr : sc->parent) {
+    te = cxxLookupInScope(sc, s, false);
+    if (!te || (te->k != Ent::AliasTmpl && !entAsClassTmpl(te)))
+      te = cxxLookupInScope(sc, s, true);
+  }
+  return te || qsc ? te : cxxLookupName(s);
+}
+
+// [temp.deduct.type]/5: whether a parameter from ps, not one that is given, can be
+// deduced from the type in [s, e)
+bool CParser::cxxDeduces(u32 s, u32 e, const Vec<CxxTmplParam>& ps, const Vec<bool>* given, CxxScope* scope) const {
+  auto isParam = [&](u32 i) {
+    i32 p = toks[i].k == T_IDENT ? cxxFindTmplParam(toks[i].s, ps) : -1;
+    return p >= 0 && !(given && (*given)[(u32)p]);
+  };
+  for (; s < e; s++) {
+    if (u8 kk = kwAt(s); kk == K_decltype || kk == K_sizeof) {
+      s = skipGroup(s + 1) - 1;
+      continue;
+    }
+    if (toks[s].k != T_IDENT && toks[s].k != C_DCOLON)
+      continue;
+    u32 end = skipQualified(s), last = s;
+    if (end > s && toks[end - 1].k == C_DCOLON)
+      end--;  // the class of 'A::*'
+    for (u32 i = s; i < end; i++)
+      if (toks[i].k == T_LT)
+        i = skipAngleBrackets(i) - 1;
+      else if (toks[i].k == C_DCOLON)
+        last = i + 1;
+    bool of = false;
+    for (u32 i = s; i < last; i++)
+      of |= isParam(i);
+    if (!of && isParam(last))
+      return true;
+    if (!of && last + 1 < end && toks[last + 1].k == T_LT) {
+      CxxScope* qsc = nullptr;
+      u32 at_ = cxxTmplNameAt(s, end, scope, qsc);
+      const Ent* te = at_ == last ? cxxTmplEnt(toks[last].s, qsc, scope) : nullptr;
+      Vec<Pair<u32, u32>> args;
+      cxxSplitAngleArgs(last + 1, args);
+      for (u32 k = 0; k < args.n; k++) {
+        if (!cxxDeduces(args[k].first, args[k].second, ps, given, scope))
+          continue;
+        if (!te || te->k != Ent::AliasTmpl)
+          return true;
+        // [temp.alias]/2: of an alias where what it stands for deduces its parameter
+        const CxxAliasTmpl* al = te->atmpl;
+        Vec<bool> others;
+        for (u32 i = 0; i < al->params.n; i++)
+          others.push(i != k && !al->params[i].isPack);
+        if (cxxDeduces(al->rhsTok, cxxFindTop(T_SEMI, al->rhsTok, toks.n), al->params, &others, al->scope))
+          return true;
+      }
+    }
+    if (end > s)
+      s = end - 1;
+  }
+  return false;
+}
+
 // t against the specifiers in [s, e)
 bool CParser::cxxMatchBase(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, bool param) {
   u32 from = s;
@@ -935,39 +1020,13 @@ bool CParser::cxxMatchBase(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, boo
       part(a, t);
       return cxxBindParam(d, (u32)i, a);
     }
-  // [::] [ns::]* Tmpl < A1, A2, ... >
-  u32 i = s;
   CxxScope* qsc = nullptr;
-  if (toks[i].k == C_DCOLON) {
-    qsc = globalNs;
-    i++;
-  }
-  for (; i + 1 < e && toks[i].k == T_IDENT && toks[i + 1].k == C_DCOLON; i += 2) {
-    if (qsc) {
-      qsc = cxxLookupScopeIn(qsc, toks[i].s);
-    } else {
-      for (CxxScope* sc = d.scope; sc && !qsc; sc = sc->parent)
-        qsc = cxxLookupScopeIn(sc, toks[i].s);
-      if (!qsc)
-        qsc = cxxLookupScope(toks[i].s);
-    }
-    if (!qsc)
-      break;
-  }
+  u32 i = cxxTmplNameAt(s, e, d.scope, qsc);
   if (i + 1 < e && toks[i].k == T_IDENT && toks[i + 1].k == T_LT && skipAngleBrackets(i + 1) >= e) {
     i32 tt = qsc ? -1 : cxxFindTmplParam(toks[i].s, d.params);
     if (tt >= 0 && !d.params[(u32)tt].isTmplTmpl)
       tt = -1;
-    Ent* te = nullptr;
-    if (tt < 0) {
-      for (CxxScope* sc = qsc ? qsc : d.scope; sc && !te; sc = qsc ? nullptr : sc->parent) {
-        te = cxxLookupInScope(sc, toks[i].s, false);
-        if (!te || (te->k != Ent::AliasTmpl && !entAsClassTmpl(te)))
-          te = cxxLookupInScope(sc, toks[i].s, true);
-      }
-      if (!te && !qsc)
-        te = cxxLookupName(toks[i].s);
-    }
+    Ent* te = tt < 0 ? cxxTmplEnt(toks[i].s, qsc, d.scope) : nullptr;
     CxxClassTmpl* ct = te ? entAsClassTmpl(te) : nullptr;
     Vec<Pair<u32, u32>> pats;
     cxxSplitAngleArgs(i + 1, pats);
@@ -998,6 +1057,10 @@ bool CParser::cxxMatchBase(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, boo
         if (bound[k] && !cxxMatchArg(pats[k].first, pats[k].second, args[k], d, false))
           return false;
       }
+      // (the alias of a type that is not deduced is not either)
+      for (u32 q = s; !deduced && q < e; q++)
+        if (i32 pi = toks[q].k == T_IDENT ? cxxFindTmplParam(toks[q].s, d.params) : -1; pi >= 0)
+          deduced = !d.bound[(u32)pi];
       if (deduced || relax)
         return true;
     } else if (ct || tt >= 0) {
@@ -2089,11 +2152,7 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
       }
       // [temp.deduct.call]/1, [temp.arg.explicit]/7: only parameters that
       // mention what is still to be deduced
-      bool mentions = false;
-      for (u32 t = s; t < e && !mentions; t++)
-        if (toks[t].k == T_IDENT)
-          for (u32 p = 0; p < ft->params.n; p++)
-            mentions |= !explBound[p] && ft->params[p].name && ft->params[p].name == toks[t].s;
+      bool mentions = cxxDeduces(s, cxxFindTop(T_ASSIGN, s, e), ft->params, &explBound, ft->scope);
       if (mentions && isBraces(args[k]))
         ok = matchList(matchList, args[k], s, e);
       else if (const FnSet* set = mentions ? fnSetOf(args[k]) : nullptr)

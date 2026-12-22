@@ -1030,6 +1030,14 @@ i32 CParser::cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args) {
       }
       if (!formed)
         continue;
+      // (a type that depends on the parameters without deducing one is like no other)
+      const Pair<u32, u32>& q = ps[i][from];
+      const Vec<CxxTmplParam>& qs = ts[i]->params;
+      bool dep = false;
+      for (u32 t = q.first; t < q.second; t++)
+        dep |= toks[t].k == T_IDENT && cxxFindTmplParam(toks[t].s, qs) >= 0;
+      if (dep && !cxxDeduces(q.first, q.second, qs, nullptr, ts[i]->scope))
+        a.ty = cxxUnique(CxxTmplParam(), qs.n + k).ty;
       Type* t = types.unconst(a.ty)->unqual();
       if (u32 ref = cxxDeclRef(cxxDeclStart(p.first, p.second), intoPack ? dots[o] : p.second))
         t = types.ref(t, ref == 2);
