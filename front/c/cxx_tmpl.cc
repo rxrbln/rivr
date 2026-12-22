@@ -39,24 +39,7 @@ void CParser::cxxInstantiateClassTmplMethod(CxxFunc* cf) {
   CxxScope* savedNs = curNs;
   if (cls && cls->tmpl)
     curNs = cls->tmpl->scope;
-  u32 mark = enter();
-  if (cls) {
-    Vec<Sym> boundNames;
-    for (CxxScope* sc = cls->scope; sc; sc = sc->parent)
-      if (sc->isClass && sc->cls && sc->cls->tmplBindings.n)
-        for (const auto& b : sc->cls->tmplBindings) {
-          bool dup = false;
-          for (Sym ex : boundNames)
-            if (ex == b.first) {
-              dup = true;
-              break;
-            }
-          if (!dup) {
-            boundNames.push(b.first);
-            cxxBindTmplArg(b.first, b.second, sc->cls->loc);
-          }
-        }
-  }
+  u32 mark = cxxEnter(cls ? cls->scope : cf->scope);
   at = cf->initListTok ? cf->initListTok : cf->bodyTok;
   pendingGt = false;
   inTmplArg = false;
@@ -532,10 +515,7 @@ CxxTmplArg CParser::cxxEvalTmplDefault(const CxxTmplParam& p, const Vec<CxxTmplP
   CStruct* savedCls = curClass;
   curClass = owner;
   curNs = sc;
-  u32 mark = enter();
-  if (owner && owner->tmplBindings.n)
-    for (const auto& b : owner->tmplBindings)
-      cxxBindTmplArg(b.first, b.second, owner->loc);
+  u32 mark = cxxEnter(owner ? owner->scope : sc);
   for (u32 i = 0; i < prevArgs.n && i < prevParams.n; i++)
     cxxBindTmplArg(prevParams[i].name, prevArgs[i], prevParams[i].loc);
   at = p.defStart;
@@ -1377,7 +1357,7 @@ Ent* CParser::instantiateAliasTmpl(CxxAliasTmpl* at_, Vec<CxxTmplArg>& args, con
   CStruct* savedCls = curClass;
   curNs = at_->scope;
   curClass = at_->scope && at_->scope->isClass ? at_->scope->cls : nullptr;
-  u32 mark = enter();
+  u32 mark = cxxEnter(at_->scope);
   for (u32 i = 0; i < at_->params.n; i++) {
     if (at_->params[i].isPack) {
       CxxTmplArg pk;
@@ -1430,10 +1410,7 @@ bool CParser::cxxCheckParamConcepts(const Vec<CxxTmplParam>& params, const Vec<C
   CStruct* savedCls = curClass;
   curNs = scope;
   curClass = ownerCls ? ownerCls : (scope && scope->isClass ? scope->cls : nullptr);
-  u32 mark = enter();
-  if (curClass && curClass->tmplBindings.n)
-    for (const auto& b : curClass->tmplBindings)
-      cxxBindTmplArg(b.first, b.second, curClass->loc);
+  u32 mark = cxxEnter(curClass ? curClass->scope : scope);
   for (u32 i = 0; i < params.n && i < deduced.n; i++)
     cxxBindTmplArg(params[i].name, deduced[i], l);
   bool ok = true;
@@ -1507,10 +1484,7 @@ Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Lo
   curClass = vt->scope && vt->scope->isClass ? vt->scope->cls : nullptr;
   Vec<Pair<Sym, CxxTmplArg>> chosenBindings;
   CxxVarSpec* chosenSpec = cxxPickSpec(vt->specs, vt->params, vt->scope, args, key, chosenBindings, l);
-  u32 mark = enter();
-  if (curClass && curClass->tmplBindings.n)
-    for (const auto& b : curClass->tmplBindings)
-      cxxBindTmplArg(b.first, b.second, curClass->loc);
+  u32 mark = cxxEnter(vt->scope);
   if (chosenSpec) {
     for (const auto& b : chosenBindings)
       cxxBindTmplArg(b.first, b.second, chosenSpec->loc);
@@ -1655,7 +1629,7 @@ void CParser::cxxReplayOutOfLineMember(CxxOutOfLineMember* om, CStruct* inst) {
   replayClass = inst;
   curNs = om->scope;
 
-  u32 mark = enter();
+  u32 mark = cxxEnter(om->scope);
   for (u32 i = 0; i < om->params.n && i < boundArgs.n; i++)
     cxxBindTmplArg(om->params[i].name, boundArgs[i], om->params[i].loc);
   at = om->startTok;
@@ -1922,9 +1896,7 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
   SavedFnState sv(*this, true, true);
   curNs = ct->scope;
 
-  u32 mark = enter();
-  for (const auto& b : d->tmplBindings)
-    cxxBindTmplArg(b.first, b.second, d->loc);
+  u32 mark = cxxEnter(d->scope);
 
   Spec bsp;
   at = chosenSpec ? chosenSpec->attrTok : ct->attrTok;
@@ -2027,13 +1999,10 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
   for (bool x : bound)
     explBound.push(x);
   if (!fty) {
-    u32 mark = enter(), abAutoIdx = 0;
     CStruct *ownerCls = ft->owner ? ft->owner : ft->friendClass, *savedCls = curClass;
-    if (ownerCls) {
+    u32 mark = cxxEnter(ownerCls ? ownerCls->scope : ft->scope), abAutoIdx = 0;
+    if (ownerCls)
       curClass = ownerCls;
-      for (const auto& b : ownerCls->tmplBindings)
-        cxxBindTmplArg(b.first, b.second, ownerCls->loc);
-    }
     Vec<CxxTmplArg> actuals;
     auto actual = [&](Expr* a) {
       CxxTmplArg x;
@@ -2186,10 +2155,7 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
             // SFINAE-check dependent non-type template parameter type (e.g. __enable_if_t<..., bool> = true)
             curClass = ft->owner;
             curNs = ft->scope;
-            u32 tmark = enter();
-            if (ft->owner && ft->owner->tmplBindings.n)
-              for (const auto& b : ft->owner->tmplBindings)
-                cxxBindTmplArg(b.first, b.second, ft->owner->loc);
+            u32 tmark = cxxEnter(ft->owner ? ft->owner->scope : ft->scope);
             for (u32 j = 0; j < prevA.n; j++)
               cxxBindTmplArg(prevP[j].name, prevA[j], prevP[j].loc);
             at = ft->params[k].depTypeStart;
@@ -2240,7 +2206,7 @@ CStruct* CParser::cxxCtadDeduce(CxxClassTmpl* ct, const Vec<Expr*>& args, const 
     CStruct* savedCls = curClass;
     u32 savedParseDepth = parseDepth, savedDepth = depth, savedBlockUsedNs = blockUsedNs.n;
     u32 instMark = sfinaeInsts.n;
-    u32 mark = enter();
+    u32 mark = cxxEnter(g->scope);
     curNs = g->scope;
     curClass = g->scope && g->scope->isClass ? g->scope->cls : nullptr;
     for (u32 i = 0; i < g->params.n && i < deduced.n; i++)
@@ -2368,11 +2334,7 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& gi
   curClass = ownerCls;
   curNs = ft->scope;
 
-  u32 mark = enter();
-  // If member or friend template of a class template instance, bind enclosing class's template args first
-  if (ownerCls && ownerCls->tmplBindings.n)
-    for (const auto& b : ownerCls->tmplBindings)
-      cxxBindTmplArg(b.first, b.second, ownerCls->loc);
+  u32 mark = cxxEnter(ownerCls ? ownerCls->scope : ft->scope);
   for (u32 i = 0; i < ft->params.n && i < args.n; i++)
     cxxBindTmplArg(ft->params[i].name, args[i], ft->params[i].loc);
 

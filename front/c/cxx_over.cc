@@ -503,14 +503,8 @@ void CParser::cxxAddMatch(CxxFunc* cf, const Vec<Expr*>& args, const Vec<bool>& 
     m.seq.push(c);
   }
   if (cf->reqTok && !cf->tmpl) {
-    u32 mark = enter();
     CStruct* cls = cf->owner ? cf->owner : cf->friendClass;
-    Vec<CStruct*> chain;
-    for (CStruct* c = cls; c; c = c->deferredOwner)
-      chain.push(c);
-    for (u32 i = chain.n; i-- > 0;)
-      for (const auto& b : chain[i]->tmplBindings)
-        cxxBindTmplArg(b.first, b.second, chain[i]->loc);
+    u32 mark = cxxEnter(cls ? cls->scope : cf->scope);
     bool ok = cxxEvalRequiresClause(cf->reqTok, cls && cls->scope ? cls->scope : cf->scope, nullptr, nullptr, cf->loc);
     leave(mark);
     if (!ok)
@@ -1550,10 +1544,8 @@ bool CParser::cxxNothrow(const CxxFunc* cf) {
   CStruct* c = f->owner;
   bool r = false;
   if (f->noexcTok) {
-    u32 mark = enter();
-    if (CStruct* o = c ? c : f->friendClass)
-      for (const auto& b : o->tmplBindings)
-        cxxBindTmplArg(b.first, b.second, f->loc);
+    CStruct* o = c ? c : f->friendClass;
+    u32 mark = cxxEnter(o ? o->scope : f->scope);
     for (const auto& b : f->tmplBindings)
       cxxBindTmplArg(b.first, b.second, f->loc);
     for (const CxxParam& p : f->params)

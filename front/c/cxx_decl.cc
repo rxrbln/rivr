@@ -218,6 +218,8 @@ void CParser::mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs, bool i
     b.put(S(sc->cls->tmplArgsMangled));
   if (sc->isClass && sc->cls && sc->cls->localId)
     b.put("_L").putU64(sc->cls->localId);
+  else if (sc->localId)
+    b.put("_L").putU64(sc->localId);
 }
 
 // Itanium C++ ABI 5.1.5: t's encoding; without subs the complete one, their key
@@ -252,11 +254,8 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
     return;
   }
   if (CxxScope* es = enumScopeOf(t)) {
-    if (!es->parent || es->parent == globalNs) {
-      mangleNamePart(b, S(es->name));
-    } else if (mangleIsDirectStd(es->parent)) {
-      b.put("St");
-      mangleNamePart(b, S(es->name));
+    if (!es->parent || es->parent == globalNs || mangleIsDirectStd(es->parent)) {
+      mangleScopeChain(b, es, subs, true);
     } else {
       b.put('N');
       mangleScopeChain(b, es, subs, true);
@@ -1253,22 +1252,12 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
 }
 
 CParser::MemberInitScope::MemberInitScope(CParser& p_, CStruct* c, const Member_& x)
-    : p(p_), pos(p_.savePos()), cls(p_.curClass), ns(p_.curNs), mark(p_.enter()) {
+    : p(p_), pos(p_.savePos()), cls(p_.curClass), ns(p_.curNs), mark(p_.cxxEnter(c ? c->scope : nullptr)) {
   p.fnBaseDepth = p.depth;
   p.curClass = c;
-  Vec<Sym> bound;
   CxxScope* sc = c ? c->scope : nullptr;
-  for (; sc && sc->isClass; sc = sc->parent)
-    for (u32 i = 0; sc->cls && i < sc->cls->tmplBindings.n; i++) {
-      const auto& b = sc->cls->tmplBindings[i];
-      bool dup = false;
-      for (Sym s : bound)
-        dup |= s == b.first;
-      if (dup)
-        continue;
-      bound.push(b.first);
-      p.cxxBindTmplArg(b.first, b.second, sc->cls->loc);
-    }
+  while (sc && sc->isClass)
+    sc = sc->parent;
   if (sc)
     p.curNs = sc;
   p.at = x.defInitTok;

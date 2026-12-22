@@ -323,6 +323,7 @@ struct CxxScope {
   bool isAnon = false;
   bool isInline = false;
   bool internal = false;  // a class that no other file can name
+  u64 localId = 0;        // of a local enumeration
   mutable u32 visitGen = 0;
   CxxScope* parent = nullptr;
   CStruct* cls = nullptr;
@@ -513,6 +514,7 @@ struct CStruct : StructDecl {
   Var* cxxVtt = nullptr;
   Vec<VttEntry> vttPtrs, vttSubs;
   u64 localId = 0;
+  Vec<Pair<Sym, Ent*>>* env = nullptr;  // of a local class: the names of the functions around it
   CStruct* lamOuterClass = nullptr;
   u64 lamThisOff = 0;
   bool lamHasThis = false;
@@ -578,6 +580,7 @@ struct Ent {
   const Member_* bits = nullptr;  // the bit-field of the struct at var that it names
   u32 depth = 0;
   u32 fnBaseDepth = 0;
+  bool outer = false;  // of a function around the local class whose code is read
   Loc loc;
 };
 
@@ -663,6 +666,8 @@ struct CParser {
     Ent* old;
   };
   Vec<Undo> undo;
+  u32 outerUndo = 0;  // where the names of blocks start
+  Vec<u32> hidden;    // where those before are hidden
   u32 depth = 0;
   u32 fnBaseDepth = 0;
   CxxScope* globalNs = nullptr;
@@ -1132,9 +1137,14 @@ struct CParser {
   void endNamed();
   void namedReturn(Var* v, Stmt* copy, Stmt* ret);
   u32 enter() {
-    depth++;
+    if (!depth++)
+      outerUndo = undo.n;
     return undo.n;
   }
+  // a scope in sc, with the template arguments of its classes, not in the current
+  // one, whose local names it does not see
+  u32 cxxEnter(const CxxScope* sc);
+  void cxxKeepEnv(CStruct* d);
   void leave(u32 mark) {
     if (named.n)
       endNamed();
@@ -1143,6 +1153,8 @@ struct CParser {
       (u.tag ? tags : names)[u.s] = u.old;
       undo.pop();
     }
+    while (hidden.n && hidden.back() > undo.n)
+      hidden.pop();
     while (blockUsedNs.n && blockUsedNs.back().first == depth)
       blockUsedNs.pop();
     depth--;
@@ -1484,9 +1496,12 @@ struct CParser {
     if (loc && (loc->isTmplParam || loc->k == Ent::Pack || loc->k == Ent::ValPack ||
                 (fn && loc->depth >= fnBaseDepth) || (!fn && loc->k == Ent::Enum && loc->depth > 0)))
       return loc;
-    for (CxxScope* csc = curClass ? curClass->scope : nullptr; csc && csc->isClass; csc = csc->parent)
+    for (CxxScope* csc = curClass ? curClass->scope : nullptr; csc && csc->isClass; csc = csc->parent) {
       if (Ent* m = cxxLookupInScope(csc, s, false))
         return m;
+      if (loc && (loc->outer || loc->depth) && csc->cls && (csc->cls->localId || csc->cls->isLambda))
+        return loc;
+    }
     for (u32 i = blockUsedNs.n; i-- > 0;)
       if (Ent* r = cxxLookupInScope(blockUsedNs[i].second, s, false))
         return r;
@@ -1499,7 +1514,7 @@ struct CParser {
     if (!cxx)
       return get(tags, s);
     Ent* loc = get(tags, s);
-    if (loc && (loc->depth > 1 || loc->isTmplParam))
+    if (loc && (loc->depth > 1 || loc->outer || loc->isTmplParam))
       return loc;
     for (CxxScope* csc = curClass ? curClass->scope : nullptr; csc && csc->isClass; csc = csc->parent)
       if (Ent* m = cxxLookupInScope(csc, s, true))
@@ -4004,10 +4019,7 @@ struct CParser {
     CStruct* ownerCls = cf->owner ? cf->owner : cf->friendClass;
     curClass = ownerCls;
     curNs = cf->scope;
-    u32 mark = enter();
-    if (ownerCls && ownerCls->tmplBindings.n)
-      for (const auto& b : ownerCls->tmplBindings)
-        cxxBindTmplArg(b.first, b.second, ownerCls->loc);
+    u32 mark = cxxEnter(ownerCls ? ownerCls->scope : cf->scope);
     for (const auto& b : cf->tmplBindings)
       cxxBindTmplArg(b.first, b.second, cf->loc);
     at = cf->initListTok ? cf->initListTok : cf->bodyTok;

@@ -2170,8 +2170,7 @@ Expr* CParser::primary() {
     }
     if (locE && locE->k != Ent::Typedef &&
         (locE->isTmplParam || (fn && locE->depth >= fnBaseDepth) ||
-         (locE->k == Ent::Var_ && locE->var && locE->var->value && locE->var->value->k == EK::Int) ||
-         (curClass && curClass->lamOuterClass && locE->depth > 0 && locE->k == Ent::Var_ && locE->var && locE->var->global))) {
+         (curClass && curClass->isLambda && (locE->depth || locE->outer) && locE->k == Ent::Var_ && locE->var && locE->var->global))) {
       if (locE->k == Ent::VarTmpl && k(1) == T_LT) {
         at++;
         Vec<CxxTmplArg> targs;
@@ -3111,15 +3110,12 @@ Expr* CParser::cxxEvalDefaultArg(const CxxParam& p, CxxFunc* cf, const Loc& call
   Loc savedSite = srcLocSite;
   if (!srcLocSite.line && callLoc.line)
     srcLocSite = callLoc;
-  u32 mark = enter();
+  u32 mark = cf ? cxxEnter(cf->owner ? cf->owner->scope : cf->scope) : enter();
   if (cf) {
     fnBaseDepth = depth;  // no names of the caller
     curClass = cf->owner ? cf->owner : cf->friendClass;
     if (cf->scope)
       curNs = cf->scope;
-    if (cf->owner && cf->owner->tmplBindings.n)
-      for (const auto& b : cf->owner->tmplBindings)
-        cxxBindTmplArg(b.first, b.second, cf->owner->loc);
     if (cf->tmplBindings.n)
       for (const auto& b : cf->tmplBindings)
         cxxBindTmplArg(b.first, b.second, cf->loc);
@@ -4639,6 +4635,7 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
   layoutStruct(lam, false);
   if (encClass)
     lam->lamOuterClass = encClass;
+  cxxKeepEnv(lam);
   for (u32 ci = 0; ci < caps.n; ci++) {
     if (caps[ci].byRef)
       lam->members[ci].ty = caps[ci].ty->unqual();

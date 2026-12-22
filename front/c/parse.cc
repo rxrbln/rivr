@@ -82,6 +82,59 @@ void CParser::cxxParseBaseList(CStruct* d) {
   cxxCollectVbases(d);
 }
 
+u32 CParser::cxxEnter(const CxxScope* sc) {
+  u32 mark = enter();
+  for (u32 i = undo.n, from = hidden.n ? hidden.back() : outerUndo; i-- > from;) {
+    Undo u = undo[i];
+    Vec<Ent*>& v = u.tag ? tags : names;
+    undo.push(Undo{u.s, u.tag, v[u.s]});
+    v[u.s] = u.old;
+  }
+  if (undo.n > mark)
+    hidden.push(undo.n);
+  auto bound = [&](const Vec<Ent*>& v, Sym s) { return get(v, s) && v[s]->isTmplParam && v[s]->depth == depth; };
+  for (; sc; sc = sc->parent) {
+    if (!sc->cls)
+      continue;
+    for (const auto& b : sc->cls->tmplBindings)
+      if (!bound(names, b.first))
+        cxxBindTmplArg(b.first, b.second, sc->cls->loc);
+    if (!sc->cls->env)
+      continue;
+    for (auto [s, e] : *sc->cls->env) {
+      Vec<Ent*>& v = e->k == Ent::Tag ? tags : names;
+      if (bound(v, s))
+        continue;
+      undo.push(Undo{s, e->k == Ent::Tag, v[s]});
+      v[s] = e;
+    }
+    break;
+  }
+  return mark;
+}
+
+void CParser::cxxKeepEnv(CStruct* d) {
+  auto outer = [&](const Ent* e) {
+    Ent* c = A.make<Ent>(*e);
+    c->depth = 0;
+    c->outer = true;
+    return c;
+  };
+  d->env = A.make<Vec<Pair<Sym, Ent*>>>();
+  for (u32 i = hidden.n ? hidden.back() : outerUndo; i < undo.n; i++) {
+    const Ent* e = (undo[i].tag ? tags : names)[undo[i].s];
+    if (!e || (!e->depth && !e->outer))
+      continue;
+    Ent* c = outer(e);
+    if (e->valPack) {
+      c->valPack = A.make<Vec<Ent*>>();
+      for (const Ent* p : *e->valPack)
+        c->valPack->push(p ? outer(p) : nullptr);
+    }
+    d->env->push(makePair(undo[i].s, c));
+  }
+}
+
 CxxScope* CParser::cxxLookupScope(Sym s) const {
   if (Ent* td = get(names, s))
     if (td->isTmplParam && td->k == Ent::Typedef && td->ty && td->ty->plain()->kind == Type::Struct &&
@@ -320,7 +373,7 @@ Ent* CParser::cxxLookupTypeAt(u32 n, u32* afterOff, bool* outSplitGt) {
         return nullptr;
     }
     if (Ent* lt = get(tags, s))
-      if (lt->depth > 1) {
+      if (lt->depth > 1 || lt->outer) {
         if (afterOff)
           *afterOff = i + 1;
         return lt;
@@ -448,13 +501,7 @@ void CParser::needComplete(Type* t, const Loc& l) {
       fn = nullptr;
       curClass = cs->deferredOwner;
       curNs = cs->deferredNs;
-      u32 mark = enter();
-      Vec<CStruct*> owners;
-      for (CStruct* ow = cs->deferredOwner; ow; ow = ow->deferredOwner)
-        owners.push(ow);
-      for (i32 oi = (i32)owners.n - 1; oi >= 0; oi--)
-        for (const auto& b : owners[(u32)oi]->tmplBindings)
-          cxxBindTmplArg(b.first, b.second, owners[(u32)oi]->loc);
+      u32 mark = cxxEnter(cs->deferredOwner->scope);
       at = cs->deferredBodyTok;
       pendingGt = false;
       inTmplArg = false;
@@ -1072,6 +1119,10 @@ Type* CParser::enumType() {
     esc->name = d->name;
     esc->isScopedEnum = scoped;
     esc->parent = curClass ? curClass->scope : curNs;
+    if (fn) {
+      esc->localId = cxxLocalStructId();
+      esc->internal = !fn->pub;
+    }
     return d;
   };
   if (!accept(T_LBRACE)) {
@@ -1091,6 +1142,8 @@ Type* CParser::enumType() {
     Ent* prev = !tag ? nullptr : curClass ? curClass->scope->findTag(tag)
                              : fn         ? get(tags, tag)
                                           : curNs->findTag(tag);
+    if (prev && fn && !curClass && prev->depth != depth)
+      prev = nullptr;
     ed = prev && prev->tag == K_enum && prev->ty->ed ? enumOf(prev->ty) : newEnum();
     if (under && !ed->ty)
       cxxEnumType(ed, under, nullptr, false, 0);
@@ -1328,6 +1381,8 @@ Type* CParser::structType() {
     if (cxx) {
       if (fn)
         d->localId = cxxLocalStructId();
+      if (fn)
+        cxxKeepEnv(d);
       d->scope = A.make<CxxScope>();
       d->scope->name = d->name;
       d->scope->isClass = true;
