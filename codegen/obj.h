@@ -175,6 +175,7 @@ struct Obj {
   Vec<Sym> dataSection;
   Vec<LineRow> lines;
   Vec<i64> fdesc;                 // per function: its descriptor in relro, -1 none
+  bool importWords = false;       // IRModule::dynamic: words of imported functions' addresses hold these, not the PLT stubs'
   i32 got = -1;                   // ObjTarget::mipsDynamic: the global of the GOT's reserved words, its entries after
   u32 usedAlign = 4;              // the largest alignment the code placed relies on
   u8 padByte = 0;                 // padding byte between functions (Emitter::padByte)

@@ -534,6 +534,7 @@ struct IRFunc {
   bool weak = false;              // STB_WEAK linkage
   Sym alias = 0;                  // Func::alias
   bool undef = false;             // Func::undef
+  bool imported = false;          // no body here: another object's or library's
   bool dropped = false;           // nothing reaches it and the program has no body for it: no new calls
   bool cConv = false;             // 'fn cdecl': the C convention where the default is another
   bool sret = false;              // the result through memory, the first argument its address
@@ -972,6 +973,7 @@ struct IRModule {
   const char* syscallFn = nullptr;  // Target::syscallFn
   const char* argsFn = nullptr;     // Target::argsFn
   bool pe = false;                  // Target::pe
+  bool dynamic = false;             // ELF, dynamically linked: addresses of imported functions are words the loader fills
   Vec<Sym> imports;                 // pe: the functions system calls name, "dll!function"
   i32 ehFrame = -1;                 // the global of the frame table (eh_frame()), -1 none
   i32 ehTable = -1;                 // the global of the C++ exception tables that the program registers

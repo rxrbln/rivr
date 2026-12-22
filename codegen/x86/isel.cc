@@ -476,15 +476,16 @@ struct Sel : ISel {
     m.sym = (u32)i->imm;
     if (op == P_LA)
       m.imm = globalViaGot(m.sym);
-    else if (op == P_LAF && !here && picObject)
-      m.imm = M.funcs[m.sym]->exported || !M.funcs[m.sym]->blocks.n;
+    else if (op == P_LAF && !here && T->object && !m32 && !T->pe && !T->macho) {
+      // the GOT: null for an absent weak function, one address of an imported
+      // one in all modules (a linker takes lea's for its own PLT stub)
+      const IRFunc& fn = *M.funcs[m.sym];
+      m.imm = fn.weak || fn.imported || (picObject && fn.exported);
+    }
     if (pcb) {
       m.nu = 1;
       m.r[1] = pcb;
     }
-    // An unresolved weak function has a null address, even outside PIC.
-    if (op == P_LAF && !here && T->object && !m32 && !T->pe && !T->macho && M.funcs[m.sym]->weak)
-      m.imm = 1;
     put(m);
     if (!here)
       laCache.push(LaEntry{op, (u32)i->imm, t});

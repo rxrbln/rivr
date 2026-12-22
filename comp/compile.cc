@@ -718,10 +718,12 @@ static void buildErrors(IRModule& M, const Vec<u8>& done) {
 // executable's copy relocation of the data holds for the library too. MIPS
 // (got): the words are the global part of the GOT, after its two reserved
 // words (the second the GNU marker), one for every exported datum in order;
-// returns the reserved words' global
+// returns the reserved words' global. The address of an imported function
+// (M.dynamic) is such a word too, not this module's PLT stub: equal in all modules
 static i32 indirectExported(IRModule& M, bool exported, bool got) {
-  Vec<u32> word;  // by global: its address word + 1
+  Vec<u32> word, fnWord;  // by global, by function: its address word + 1
   word.assign(M.globals.n, 0);
+  fnWord.assign(M.funcs.n, 0);
   u32 W = M.wordBits / 8, n = M.globals.n;
   StrBuf gname;
   auto add = [&](std::string_view name) -> Global& {
@@ -732,14 +734,14 @@ static i32 indirectExported(IRModule& M, bool exported, bool got) {
     s.size = W;
     return s;
   };
-  auto addGot = [&](u32 g) {
+  auto addGot = [&](u32 g, bool fn) {
     gname.clear();
-    gname.put(".got.").put(S(M.globals[g].name));
+    gname.put(".got.").put(S(fn ? M.funcs[g]->name : M.globals[g].name));
     Global& s = add(gname.sv());
     for (u32 j = 0; j < W; j++)
       s.data.push((u8)0);
-    s.refs.push(GlobalRef{0, false, g, 0});
-    word[g] = M.globals.n;
+    s.refs.push(GlobalRef{0, fn, g, 0});
+    (fn ? fnWord : word)[g] = M.globals.n;
   };
   i32 hdr = -1;
   if (got) {
@@ -751,21 +753,24 @@ static i32 indirectExported(IRModule& M, bool exported, bool got) {
     hdr = (i32)M.globals.n - 1;
     for (u32 g = 0; g < n; g++)
       if (M.globals[g].exported && !M.globals[g].tls)
-        addGot(g);
+        addGot(g, false);
   }
   for (IRFunc* f : M.funcs)
     for (Block* b : f->blocks)
       for (u32 k = 0; k < b->insts.n; k++) {
         Inst* i = b->insts[k];
-        if (i->dead || i->op != Op::Global)
+        if (i->dead || (i->op != Op::Global && i->op != Op::Func))
           continue;
         u32 g = (u32)i->imm;
-        if (M.globals[g].tls || !(M.globals[g].undef || (exported && M.globals[g].exported)))
+        bool fn = i->op == Op::Func;
+        if (fn ? !M.dynamic || g == FUNC_HERE || !M.funcs[g]->imported
+               : M.globals[g].tls || !(M.globals[g].undef || (exported && M.globals[g].exported)))
           continue;
-        if (!word[g])
-          addGot(g);
+        const Vec<u32>& words = fn ? fnWord : word;
+        if (!words[g])
+          addGot(g, fn);
         Inst* a = f->newInst(Op::Global, IT_W, b, i->loc);
-        a->imm = word[g] - 1;
+        a->imm = words[g] - 1;
         b->insts.insert(k++, a);
         i->op = Op::Load;
         i->imm = 0;
@@ -849,6 +854,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.syscallFn = T.syscallFn;
   M.argsFn = T.argsFn;
   M.pe = T.pe;
+  M.dynamic = (opt.shared || opt.dynamic) && !T.pe && !T.macho && pltRelocType(T);
   M.bigEndian = T.bigEndian;
   M.debug = opt.debug;
   M.abiExt = T.abiExt;
@@ -2098,6 +2104,9 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     for (Global& g : M.globals)
       if (g.hidden)
         g.exported = g.weak = false;
+  o.importWords = M.dynamic;
+  for (IRFunc* f : M.funcs)
+    f->imported = !f->blocks.n;
   if ((opt.shared || opt.dynamic) && !T.pe)
     o.got = indirectExported(M, opt.shared, opt.shared && T.mipsDynamic);
   verifyIR(M, opt, "lower");

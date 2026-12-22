@@ -1565,15 +1565,6 @@ static const char* defaultElfInterp(const ObjTarget& T) {
   }
 }
 
-static u32 pltRelocType(const ObjTarget& T) {
-  switch (T.elfMachine) {
-  case EM_X86_64: return 7;      // R_X86_64_JUMP_SLOT
-  case EM_AARCH64: return 1026;  // R_AARCH64_JUMP_SLOT
-  case EM_RISCV: return 5;       // R_RISCV_JUMP_SLOT
-  default: return 0;
-  }
-}
-
 static u32 globDatRelocType(const ObjTarget& T) {
   switch (T.elfMachine) {
   case EM_X86_64: return 6;      // R_X86_64_GLOB_DAT
@@ -1637,6 +1628,8 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
   if (!mips)
     funcSyms();
 
+  // words of undefined functions' addresses -> symbolic relocations
+  auto importedFunc = [&](const DataReloc& r) { return o.importWords && r.skind == RS_FUNC && !o.funcs[r.sym].emitted; };
   // undefined external functions -> PLT + .got.plt + .rela.plt (JUMP_SLOT)
   Vec<u32> pltFuncs, undefFnByName;
   Vec<i32> funcPlt;
@@ -1653,13 +1646,21 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
   for (const Reloc& r : o.relocs)
     markUndefFunc(r.skind, r.sym);
   for (const DataReloc& r : o.dataRelocs)
-    markUndefFunc(r.skind, r.sym);
-  Vec<u32> pltDyn;
-  pltDyn.resize(pltFuncs.n);
-  for (u32 k = 0; k < pltFuncs.n; k++) {
-    dsyms.push(DynSym{true, true, pltFuncs[k], e.addCName(dynstr, S(o.funcs[pltFuncs[k]].name))});
-    pltDyn[k] = dsyms.n + nlocal - 1;
-  }
+    if (!importedFunc(r))
+      markUndefFunc(r.skind, r.sym);
+  Vec<u32> pltDyn, undefFnDyn, fnDynByName;
+  auto undefFnSym = [&](u32 f) {
+    return internUndef(fnDynByName, o.funcs[f].name, [&]() {
+      dsyms.push(DynSym{true, true, f, e.addCName(dynstr, S(o.funcs[f].name))});
+      return dsyms.n + nlocal - 1;
+    });
+  };
+  for (u32 f : pltFuncs)
+    pltDyn.push(undefFnSym(f));
+  undefFnDyn.assign(o.funcs.n, 0);
+  for (const DataReloc& r : o.dataRelocs)
+    if (importedFunc(r))
+      undefFnDyn[r.sym] = undefFnSym(r.sym);
   u32 jumpSlotType = pltFuncs.n ? pltRelocType(T) : 0;
   if (pltFuncs.n && !jumpSlotType)
     fatal("target '%s': PLT stubs for external functions are not supported yet", T.name);
@@ -1696,7 +1697,7 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
   auto inGot = [&](const DataReloc& r) { return mips && r.sect == Global::RELRO && r.off >= gotOff && r.off < gotEnd; };
   auto isSymbolic = [&](const DataReloc& r) {
     if (r.skind != RS_DATA)
-      return false;
+      return importedFunc(r);
     if (o.dataSec[r.sym] == Global::NONE)
       return true;
     return opt.shared && o.dataExport[r.sym];
@@ -1917,9 +1918,12 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
       i64 a = isSym ? r.addend : (i64)getN(p, W, T.bigEndian) - (T.relSegSym ? (i64)L.textVA : 0);
       if (isSym)
         setN(p, rel ? (u64)a : 0, W, T.bigEndian);
-      u32 dsymIdx = isSym ? (o.dataSec[r.sym] == Global::NONE ? undefDataDyn[r.sym] : dataDyn[r.sym]) : T.relSegSym;
+      bool fn = importedFunc(r), undef = isSym && (fn || o.dataSec[r.sym] == Global::NONE);
+      u32 dsymIdx = !isSym ? T.relSegSym : fn  ? undefFnDyn[r.sym]
+                                       : undef ? undefDataDyn[r.sym]
+                                               : dataDyn[r.sym];
       u32 rtype = !isSym ? T.elfRelative
-                  : (gdatType && r.sect == Global::RELRO && !r.addend && o.dataSec[r.sym] == Global::NONE)
+                  : (gdatType && r.sect == Global::RELRO && !r.addend && undef)
                       ? gdatType
                       : (T.elfDynWord ? T.elfDynWord : T.elfAbsWord);
       rt.word(sectAddr(L, r.sect) + r.off);
@@ -1994,8 +1998,9 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
     fatal("internal: dynamic ELF tables");
 
   addSymbols(e, o, textIdx, secIdx, L.textVA, L, STB_GLOBAL, nullptr, nullptr, defFuncOther);
-  for (u32 f : pltFuncs)
-    e.globalC(S(o.funcs[f].name), STB_GLOBAL, STT_FUNC, 0, 0, 0);
+  for (const DynSym& d : dsyms)
+    if (d.func && d.undef)
+      e.globalC(S(o.funcs[d.idx].name), STB_GLOBAL, STT_FUNC, 0, 0, 0);
   Vec<Seg> segs;
   if (hasPhdr)
     segs.push(Seg{PT_PHDR, PF_R, ehsize, base + ehsize, (u64)nph * phsize});

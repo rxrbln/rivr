@@ -67,6 +67,15 @@ void link(Obj& o, ObjTarget& T, const Layout& L) {
   }
 }
 
+u32 pltRelocType(const ObjTarget& T) {
+  switch (T.elfMachine) {
+  case EM_X86_64: return 7;      // R_X86_64_JUMP_SLOT
+  case EM_AARCH64: return 1026;  // R_AARCH64_JUMP_SLOT
+  case EM_RISCV: return 5;       // R_RISCV_JUMP_SLOT
+  default: return 0;
+  }
+}
+
 u32 pltStubSize(const ObjTarget& T) {
   switch (T.elfMachine) {
   case EM_X86_64:

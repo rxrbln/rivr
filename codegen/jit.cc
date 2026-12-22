@@ -229,9 +229,13 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
 
   // collect undefined external functions (PLT stubs) and data (resolved via dlsym)
   Vec<u32> extFns;
-  Vec<void*> extFnAddrs, extDataAddrs;
-  Vec<u32> extDataSyms;
+  Vec<void*> extFnAddrs, extWords;  // of the PLT stubs; by data relocation
+  bool hasExtWords = false;
   u32 pltBase = 0, pltEnt = pltStubSize(T);
+  // a word of an external datum's or function's address, not of the stub's
+  auto extWord = [&](const DataReloc& r) {
+    return r.skind == RS_DATA ? o.dataSec[r.sym] == Global::NONE : o.importWords && r.skind == RS_FUNC && !o.funcs[r.sym].emitted;
+  };
   auto collectExt = [&]() {
     Vec<i32> fnSlot;
     fnSlot.assign(o.funcs.n, -1);
@@ -252,12 +256,12 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
               T.name, S(o.dataName[r.sym]));
       addFn(r.skind, r.sym);
     }
-    for (const DataReloc& r : o.dataRelocs) {
-      addFn(r.skind, r.sym);
-      if (r.skind == RS_DATA && o.dataSec[r.sym] == Global::NONE)
-        extDataSyms.push(r.sym);
-    }
-    if (!extFns.n && !extDataSyms.n)
+    for (const DataReloc& r : o.dataRelocs)
+      if (extWord(r))
+        hasExtWords = true;
+      else
+        addFn(r.skind, r.sym);
+    if (!extFns.n && !hasExtWords)
       return;
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
     if (needed)
@@ -273,12 +277,11 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
     extFnAddrs.resize(extFns.n);
     for (u32 k = 0; k < extFns.n; k++)
       extFnAddrs[k] = resolveExt(hostSyms, dlHandles, S(o.funcs[extFns[k]].name));
-    if (extDataSyms.n) {
-      extDataAddrs.assign(o.dataOff.n, nullptr);
-      for (u32 sym : extDataSyms)
-        if (!extDataAddrs[sym])
-          extDataAddrs[sym] = resolveExt(hostSyms, dlHandles, S(o.dataName[sym]), o.dataExport[sym] == 2);
-    }
+    if (hasExtWords)
+      for (const DataReloc& r : o.dataRelocs)
+        extWords.push(!extWord(r)          ? nullptr
+                      : r.skind == RS_DATA ? resolveExt(hostSyms, dlHandles, S(o.dataName[r.sym]), o.dataExport[r.sym] == 2)
+                                           : resolveExt(hostSyms, dlHandles, S(o.funcs[r.sym].name)));
     if (extFns.n) {
       if (!pltEnt)
         fatal("target '%s': external function calls are not supported in JIT yet", T.name);
@@ -302,10 +305,10 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
         memcpy(extGotPtr + (u64)k * sizeof(void*), &extFnAddrs[k], sizeof(void*));
       }
     }
-    if (extDataSyms.n)
-      for (const DataReloc& r : o.dataRelocs)
-        if (r.skind == RS_DATA && o.dataSec[r.sym] == Global::NONE) {
-          u64 S = (u64)(uintptr_t)extDataAddrs[r.sym] + r.addend;
+    if (hasExtWords)
+      for (u32 k = 0; k < o.dataRelocs.n; k++)
+        if (const DataReloc& r = o.dataRelocs[k]; extWord(r)) {
+          u64 S = (u64)(uintptr_t)extWords[k] + r.addend;
           Vec<u8>& sec = r.sect == Global::RELRO ? o.relro : r.sect == Global::TDATA ? o.tdata
                                                                                      : o.data;
           setN(sec.p + r.off, T.addrWord(S, r.skind), T.wordBits() / 8, T.bigEndian);

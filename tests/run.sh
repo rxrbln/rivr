@@ -778,6 +778,26 @@ part_obj() {
 # and loading it by dlopen, natively or under qemu with the target's
 # C library, else linked by ld.lld only; no text relocations, the
 # same code with -g, valid DWARF, gdb in the library on the host
+# fnaddr.c: libraries of the C compiler and rivr, the program by rivr's own
+# dynamic link (executable, PIE, JIT) and as an object by the C compiler's
+shared_fnaddr() {
+	local f=tests/shared/fnaddr.c d=$OUT/fnaddr v libs="-lfa -lfb -lc"
+	mkdir -p $d
+	if ! $scc -O2 -fPIC -shared -DLIB $f -o $d/libfa.so || ! $RIVR --target $TARGET $OPT -shared -DLIB2 $f -lfa -o $d/libfb.so; then
+		echo "FAIL $TARGET $OPT shared function addresses (build)"; fail=$((fail+1)); return
+	fi
+	for v in exe pie jit obj-no-pie obj-pie; do
+		rm -f $d/main
+		case $v in
+		exe) $RIVR --target $TARGET $OPT $f $libs -o $d/main ;;
+		pie) $RIVR --target $TARGET $OPT -pie $f $libs -o $d/main ;;
+		jit) [ -z "$RUN" ] || continue; LD_LIBRARY_PATH=$d $RIVR --jit $OPT $f $libs ;;
+		obj-*) $RIVR --target $TARGET $OPT -c $f -o $d/main.o && $scc -${v#obj-} $d/main.o $d/libfb.so $d/libfa.so -o $d/main ;;
+		esac && { [ $v = jit ] || LD_LIBRARY_PATH=$d $srun $d/main; } && pass=$((pass+1)) && continue
+		echo "FAIL $TARGET $OPT shared function addresses ($v)"; fail=$((fail+1))
+	done
+}
+
 part_shared() {
 	# Windows: a DLL, which a rivr program loads by its path
 	case $TARGET in *-windows)
@@ -841,6 +861,7 @@ part_shared() {
 				echo "FAIL $TARGET $OPT shared (ELF interposition)"
 				fail=$((fail+1))
 			fi
+			shared_fnaddr
 		fi
 		for v in main pie dl; do
 			case $v in

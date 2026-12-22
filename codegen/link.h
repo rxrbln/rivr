@@ -67,6 +67,8 @@ inline u64 symAddr(const Obj& o, const Layout& L, u8 skind, u32 sym) {
 void checkDefined(const Obj& o, const ObjTarget& T);
 // resolves all relocations of o for the layout
 void link(Obj& o, ObjTarget& T, const Layout& L);
+// the dynamic relocation of a PLT stub's word, 0: no imported functions in dynamic ELF
+u32 pltRelocType(const ObjTarget& T);
 // eager-bound PLT stub size (0 if unsupported) and emitter: jumps indirect through gotSlotVA
 u32 pltStubSize(const ObjTarget& T);
 bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA);
