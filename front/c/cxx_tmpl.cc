@@ -70,6 +70,34 @@ void CParser::cxxInstantiateClassTmplMethod(CxxFunc* cf) {
   restorePos(savedPos);
 }
 
+// a generic lambda's parameter [Concept] auto [..] x, its auto at token i:
+// of an invented template parameter's type, named in place of the auto (also
+// for the next instance of an enclosing template)
+bool CParser::cxxInventParam(u32 i, Vec<CxxTmplParam>& params) {
+  Sym s = toks[i].s;
+  if (s < kw.n && kw[s] == K_auto) {
+    CxxTmplParam p;
+    p.name = strtab.internf("__auto_%u", i);
+    p.loc = toks[i].loc;
+    Ent* c = toks[i - 1].k == T_IDENT ? cxxLookupName(toks[i - 1].s) : nullptr;
+    if (c && c->k == Ent::VarTmpl && c->vtmpl && c->vtmpl->typeTok == 0) {
+      p.conceptTmpl = c->vtmpl;
+      toks[i - 1].s = strtab.intern("__extension__");
+    }
+    u32 n = i + 1;
+    while (toks[n].k == T_AMP || toks[n].k == T_ANDAND || toks[n].k == T_STAR ||
+           (toks[n].k == T_IDENT && toks[n].s < kw.n && kw[toks[n].s] == K_const))
+      n++;
+    p.isPack = toks[n].k == T_ELLIPSIS;
+    toks[i].s = p.name;
+    invented.set(p.name, A.make<CxxTmplParam>(p));
+    s = p.name;
+  }
+  CxxTmplParam* p = invented.find(s);
+  if (p)
+    params.push(*p);
+  return p;
+}
 void CParser::parseTemplateParams(Vec<CxxTmplParam>& params) {
   expect(T_LT);
   if (atTemplateGt()) {
@@ -2149,22 +2177,6 @@ CxxScope* CParser::cxxArgEnum(Expr* e, CxxScope* sc) {
 
 bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicitArgs, const Vec<Expr*>& args,
                                 Vec<CxxTmplArg>& outDeduced) {
-  if (ft->isGenericLambda && !ft->lamExplTParams) {
-    if (args.n != ft->params.n)
-      return false;
-    outDeduced.clear();
-    for (u32 k = 0; k < args.n; k++) {
-      CxxTmplArg a;
-      a.isType = true;
-      a.ty = args[k]->ty->plain();
-      a.rank = args[k]->cRank;
-      a.isRef = isLval(args[k]);
-      a.cnst = (bool)args[k]->cConst;
-      a.enumScope = cxxArgEnum(args[k], ft->scope);
-      outDeduced.push(a);
-    }
-    return true;
-  }
   i32 packIdx = -1;
   for (u32 i = 0; i < ft->params.n; i++)
     if (ft->params[i].isPack)
@@ -2628,46 +2640,15 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& ar
     d.isConstMethod = !ft->lamMutable;
     d.isRef = ft->lamRetRef;
     d.cnst = ft->lamRetConst;
-    Vec<Type*> ts;
-    u32 pi = ft->lamExplTParams;
-    if (at < ft->paramEndTok) {
-      for (;;) {
-        Spec psp;
-        specifiers(psp);
-        Type* pty = psp.isAuto && pi < args.n ? args[pi].ty : psp.ty;
-        Declor pd;
-        paramDeclarator(pty, psp.cnst, pd, psp.isRef, psp.isRvalRef);
-        if (psp.isAuto && pi < args.n) {
-          if (args[pi].isRef && pd.isRvalRef) {
-            pd.isRvalRef = false;
-            pd.isRef = true;
-          }
-          if (args[pi].cnst && pd.isRef)
-            pd.cnst = true;
-          if (args[pi].ptrConst)
-            pd.ptrConst = true;
-        }
-        Type* pt = pd.ty;
-        if (!pd.isRef)
-          pt = pt->kind == Type::Array ? types.ptr(pt->elem) : isFnType(pt) ? pt->elem
-                                                                            : pt;
-        bool given = psp.isAuto && pi < args.n;
-        u8 prk = given ? args[pi].rank : pt == psp.ty ? psp.rank
-                                                      : 0;
-        CxxScope* pes = given ? args[pi].enumScope : pt == psp.ty ? psp.enumScope
-                                                                  : nullptr;
-        d.params.push(Param_{pd.name, pt, pd.loc, prk, pd.isRef, pd.isRvalRef, pd.cnst, pd.ptrConst, 0, 0, 0, pes});
-        ts.push(pd.isRef ? types.ptr(pt->plain()) : pt->plain());
-        // a deduced argument for each parameter, not only those of auto
-        if (psp.isAuto || !ft->lamExplTParams)
-          pi++;
-        if (!accept(T_COMMA))
-          break;
-      }
-    }
     Type* retTy = ft->lamRetTy ? ft->lamRetTy : types.tvoid;
     Type* retAst = ft->lamRetRef ? types.ptr(retTy->plain()) : retTy->plain();
-    d.ty = fnTypeOf(types.fn(retAst, ts));
+    d.isOp = true;
+    if (at) {
+      at--;
+      d.ty = suffix(retAst, &d.params, d.cnst, false, d.isRef, &d);
+    } else {
+      d.ty = fnTypeOf(types.fn(retAst, {}));
+    }
     Spec sp;
     sp.inl = true;
     cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_METHOD, ft->access, key);

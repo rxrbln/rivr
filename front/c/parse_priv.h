@@ -282,7 +282,6 @@ struct CxxFuncTmpl {
   u8 access = 0;
   bool isGenericLambda = false;
   bool isAbbrevTmpl = false;
-  u8 lamExplTParams = 0;
   bool isConvOp = false;
   bool isStatic = false;
   bool lamMutable = false;
@@ -3176,6 +3175,8 @@ struct CParser {
     b.put('E');
     return b.intern();
   }
+  SymMap<CxxTmplParam*> invented;  // by name
+  bool cxxInventParam(u32 i, Vec<CxxTmplParam>& params);
   void parseTemplateParams(Vec<CxxTmplParam>& params);
   void parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* expectedParams = nullptr);
   void cxxBindTmplArg(Sym name, const CxxTmplArg& arg, const Loc& l);

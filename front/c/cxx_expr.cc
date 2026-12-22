@@ -4208,7 +4208,6 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
   }
   // Optional parameter list
   u32 paramStart = 0, paramEnd = 0;
-  u32 genParamCount = 0;
   Vec<Param_> params;
   Vec<Type*> paramTys;
   if (accept(T_LPAREN)) {
@@ -4219,24 +4218,12 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
         par++;
       else if (toks[scan].k == T_RPAREN)
         par--;
-      else if (par == 0 && toks[scan].k == T_IDENT && toks[scan].s < kw.n && kw[toks[scan].s] == K_auto)
-        isGeneric = true;
+      else if (par == 0 && toks[scan].k == T_IDENT)
+        isGeneric |= cxxInventParam(scan, lamTParams);
       scan++;
     }
     paramEnd = scan;
     if (isGeneric) {
-      // Count comma-separated parameters
-      if (paramStart < paramEnd) {
-        genParamCount = 1;
-        u32 p2 = 0;
-        for (u32 j = paramStart; j < paramEnd; j++)
-          if (toks[j].k == T_LPAREN)
-            p2++;
-          else if (toks[j].k == T_RPAREN && p2 > 0)
-            p2--;
-          else if (p2 == 0 && toks[j].k == T_COMMA)
-            genParamCount++;
-      }
       at = paramEnd;
       expect(T_RPAREN);
     } else {
@@ -4472,18 +4459,7 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
     ft->paramEndTok = paramEnd;
     ft->endTok = bodyEnd;
     ft->loc = l;
-    ft->lamExplTParams = (u8)lamTParams.n;
-    for (const CxxTmplParam& tp : lamTParams)
-      ft->params.push(tp);
-    if (!lamTParams.n) {
-      for (u32 gi = 0; gi < genParamCount; gi++) {
-        CxxTmplParam tp;
-        tp.isType = true;
-        tp.name = strtab.internf("__lt%u", gi);
-        tp.loc = l;
-        ft->params.push(tp);
-      }
-    }
+    ft->params = std::move(lamTParams);
     Ent* ov = cxxEnsureOverloadEnt(lam->scope, opCall, l);
     if (!ov->ftmpls)
       ov->ftmpls = A.make<Vec<CxxFuncTmpl*>>();
