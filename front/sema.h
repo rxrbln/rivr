@@ -374,6 +374,7 @@ struct Sema {
   void lifetime(Stmt* s, Type* t);
   void loopBody(Stmt* loop, Stmt* body, LoopState* ls);
   bool labelValue(Expr* e, i64& v);
+  void endsFunc(Stmt* s);
   Type* switchStmt(Stmt* s, bool val = false, Type* ex = nullptr);
   static bool matches(TypeExpr* te, Type* t, Sema& s);
   void typeSwitch(Stmt* s);

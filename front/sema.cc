@@ -1697,6 +1697,8 @@ void Sema::run() {
             errorAt(loc, "address of local variable '%s' escapes function", S(lv->name));
         }
       } else {
+        if (f->ret->kind != Type::Void)
+          endsFunc(f->body);
         stmt(f->body);
       }
       for (Var* v : f->vars)

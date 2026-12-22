@@ -7584,6 +7584,9 @@ fn isize main() {
   scopes it leaves (also those of the loop body). `switch` is also an expression
   whose arms yield the value of their last expression (or diverge); a valued
   `switch` must be exhaustive (`default:` or all variants of a plain `enum` or `bool`).
+  A value that is no item of its enum (a zeroed field, a cast) runs no case of
+  a statement `switch` without `default:`, and the last one of a valued `switch`
+  or of one that ends a function with a result.
 - **Bodies:** the bodies of `if`, `else`, `while` and functions are a block
   or a single statement. A single statement gets its own scope.
 - **Structs:** `struct Node { i64 key; [4]u8 tag; *Node next; }` at the

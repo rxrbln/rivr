@@ -1,0 +1,77 @@
+// a value that is no item of its enum runs no case of a statement switch
+// naming them all; a valued one, or one that ends a function with a result,
+// gives some case's value
+// modes: soft jit
+import std;
+
+enum Color { Red = 1, Green, Blue }
+
+struct Pixel {
+    Color c;
+}
+
+fn i64 number(Color c) {
+    i64 r = 0;
+    switch c {
+    case Color.Red:
+        r = 1;
+    case Color.Green:
+        r = 2;
+    case Color.Blue:
+        r = 3;
+    }
+    r
+}
+
+fn i64 leave(Color c) {
+    switch c {
+    case Color.Red:
+        return 1;
+    case Color.Green, Color.Blue:
+        return 2;
+    }
+    9
+}
+
+fn i64 end(Color c) {
+    switch c {
+    case Color.Red:
+        return 1;
+    case Color.Green:
+        return 2;
+    case Color.Blue:
+        return 3;
+    }
+}
+
+fn i64 truth(bool b) {
+    i64 r = 0;
+    switch b {
+    case true:
+        r = 1;
+    case false:
+        r = 2;
+    }
+    r
+}
+
+fn bool item(Color c) {
+    i64 v = switch c {
+    case Color.Red:
+        1
+    case Color.Green:
+        2
+    case Color.Blue:
+        3
+    };
+    v >= 1 && v <= 3 && end(c) >= 1 && end(c) <= 3
+}
+
+fn isize main() {
+    Pixel p;
+    printf("%d %d %d\n", number(p.c), leave(p.c), item(p.c) as i64);
+    for (i32 k = 1; k < 5; k += 1)
+        printf("%d %d %d\n", number(k as Color), leave(k as Color), item(k as Color) as i64);
+    printf("%d %d %d\n", truth(true), truth(false), end(Color.Green));
+    0
+}

@@ -2586,6 +2586,21 @@ bool Sema::labelValue(Expr* e, i64& v) {
   return true;
 }
 
+// the statements a function with a result ends in: a switch there must
+// leave with some value, as a valued one
+void Sema::endsFunc(Stmt* s) {
+  if (s->k == SK::Block && s->body.n) {
+    endsFunc(s->body[s->body.n - 1]);
+  } else if (s->k == SK::If && s->else_) {
+    endsFunc(s->then_);
+    endsFunc(s->else_);
+  } else if (s->k == SK::Switch) {
+    s->exhaustive = true;
+    for (Case& c : s->cases)
+      endsFunc(c.body);
+  }
+}
+
 Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
   Type* t = value(s->e, nullptr);
   if (!bad(t) && t->kind == Type::Struct)
@@ -2687,6 +2702,7 @@ Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
         prev = k;
     }
   }
+  bool some = val || s->exhaustive;
   s->exhaustive = def != nullptr;
   StrBuf missing;
   u32 nmiss = 0;
@@ -2713,7 +2729,8 @@ Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
           }
           nmiss++;
         }
-      s->exhaustive = nmiss == 0;
+      // a value that is no item runs no case where none is needed
+      s->exhaustive = some && nmiss == 0;
     } else if (t->kind == Type::Bool) {
       s->exhaustive = covered(0) && covered(1);
     }
