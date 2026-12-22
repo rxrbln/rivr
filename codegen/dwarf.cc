@@ -1000,9 +1000,12 @@ void buildEhFrame(Obj& o, ObjTarget& T, Vec<u8>& out, Vec<Pair<u32, u32>>& start
 
 void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
                 Vec<u8>& exceptTab, Vec<EhReloc>& exceptRelocs,
-                Vec<Pair<u32, u32>>* lsdaSpan) {
+                Vec<Pair<u32, u32>>* lsdaSpan, bool abs) {
   W ew{ehFrame, T.bigEndian, T.is64 ? 8u : 4u};
   W xw{exceptTab, T.bigEndian, T.is64 ? 8u : 4u};
+  u32 ptr = abs ? ew.asz : 4;  // bytes of an address, its encodings: DW_EH_PE_absptr or relative
+  u8 encRef = abs ? 0 : 0x9b, encPc = abs ? 0 : 0x1b;
+  auto address = [&](W& w, u64 v) { putN(w.b, v, ptr, w.be); };
   Vec<i32> lsdaOff;
   lsdaOff.assign(o.funcs.n, -1);
   if (lsdaSpan)
@@ -1075,7 +1078,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     xw.u8_(0xff);
     bool hasTypes = f.ehTypes.n > 0;
     // TType encoding: DW_EH_PE_indirect | DW_EH_PE_pcrel | DW_EH_PE_sdata4 (0x9b)
-    xw.u8_(hasTypes ? 0x9b : 0xff);
+    xw.u8_(hasTypes ? encRef : 0xff);
     Vec<u8> csLenBuf;
     W clw{csLenBuf, T.bigEndian, 4};
     clw.uleb(csBuf.n);
@@ -1086,7 +1089,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
       for (u32 it = 0; it < 3; it++) {
         u32 ttypeStart = exceptTab.n + ulebBytes + bodyBeforeTtype;
         padBytes = (4 - (ttypeStart & 3)) & 3;
-        ttOff = bodyBeforeTtype + padBytes + f.ehTypes.n * 4;
+        ttOff = bodyBeforeTtype + padBytes + f.ehTypes.n * ptr;
         Vec<u8> tmp;
         W tw{tmp, T.bigEndian, 4};
         tw.uleb(ttOff);
@@ -1101,12 +1104,12 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
       appendBytes(exceptTab, actBuf);
       for (u32 p = 0; p < padBytes; p++)
         xw.u8_(0);
-      // TType table in reverse order: 1-based index k is at ttypeEnd - 4*k
+      // TType table in reverse order: 1-based index k is at ttypeEnd - ptr*k
       for (u32 k = f.ehTypes.n; k-- > 0;) {
         i32 gi = f.ehTypes[k];
         if (gi >= 0)
           exceptRelocs.push(EhReloc{exceptTab.n, 3, (u32)gi, (i64)fi});
-        xw.u32_(0);
+        address(xw, 0);
       }
     } else {
       xw.u8_(0x01);  // call-site encoding: uleb128
@@ -1141,15 +1144,15 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     else
       ew.u8_(T.dwarfRA);
     if (withPers) {
-      ew.uleb(7);    // augmentation data length: 1 + 4 + 1 + 1
-      ew.u8_(0x9b);  // personality encoding: indirect | pcrel | sdata4
+      ew.uleb(3 + ptr);  // augmentation data length
+      ew.u8_(encRef);    // personality encoding: indirect | pcrel | sdata4
       ehRelocs.push(EhReloc{ehFrame.n, 2, 0, 0});
-      ew.u32_(0);
-      ew.u8_(0x1b);  // LSDA encoding: pcrel | sdata4
-      ew.u8_(0x1b);  // FDE encoding: pcrel | sdata4
+      address(ew, 0);
+      ew.u8_(encPc);  // LSDA encoding: pcrel | sdata4
+      ew.u8_(encPc);  // FDE encoding: pcrel | sdata4
     } else {
       ew.uleb(1);
-      ew.u8_(0x1b);  // FDE encoding: pcrel | sdata4
+      ew.u8_(encPc);  // FDE encoding: pcrel | sdata4
     }
     ew.u8_(DW_CFA_def_cfa);
     ew.uleb(T.dwarfSP);
@@ -1180,12 +1183,12 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     u32 fde = ew.lengthStart();
     ew.u32_(ehFrame.n - cie);
     ehRelocs.push(EhReloc{ehFrame.n, 0, fi, 0});
-    ew.u32_(0);       // pc_begin (PC32)
-    ew.u32_(f.size);  // pc_range
+    address(ew, 0);       // pc_begin (PC32)
+    address(ew, f.size);  // pc_range
     if (hasL) {
-      ew.uleb(4);
+      ew.uleb(ptr);
       ehRelocs.push(EhReloc{ehFrame.n, 1, fi, lsdaOff[fi]});
-      ew.u32_(0);
+      address(ew, 0);
     } else {
       ew.uleb(0);
     }

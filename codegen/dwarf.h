@@ -43,14 +43,16 @@ void buildDwarf(Obj& o, ObjTarget& T, const Layout& L, Vec<DebugSection>& out);
 // function) of the words that take the functions' addresses
 void buildEhFrame(Obj& o, ObjTarget& T, Vec<u8>& out, Vec<Pair<u32, u32>>& starts);
 
-// Standard ELF .eh_frame and .gcc_except_table (Itanium C++ ABI) for object files.
+// Standard ELF .eh_frame and .gcc_except_table (Itanium C++ ABI) for object files;
+// abs: address words for tables that the program registers itself
 struct EhReloc {
   u32 off;
   u8 kind;  // 0: func PC32 (sym=funcIdx), 1: LSDA PC32 (sym=funcIdx, addend=lsdaOff),
-            // 2: personality DW.ref PC32, 3: typeinfo DW.ref PC32 (sym=globalIdx, addend=funcIdx)
+            // 2: personality DW.ref PC32, 3: typeinfo DW.ref PC32 (sym=globalIdx, addend=funcIdx);
+            // abs: the address itself
   u32 sym;
   i64 addend;
 };
 void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
                 Vec<u8>& exceptTab, Vec<EhReloc>& exceptRelocs,
-                Vec<Pair<u32, u32>>* lsdaSpan = nullptr);
+                Vec<Pair<u32, u32>>* lsdaSpan = nullptr, bool abs = false);

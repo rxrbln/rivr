@@ -961,6 +961,8 @@ struct IRModule {
   bool pe = false;                  // Target::pe
   Vec<Sym> imports;                 // pe: the functions system calls name, "dll!function"
   i32 ehFrame = -1;                 // the global of the frame table (eh_frame()), -1 none
+  i32 ehTable = -1;                 // the global of the C++ exception tables that the program registers
+  u32 ehPersonality = 0;            // the function they name
   bool emitEhFrame = false;         // emit standard ELF .eh_frame section in object files (C++ exceptions)
   bool regStack = false;            // IA-64 register stack or SPARC windows: Op::Bsp flushes them
   bool framePtr = false;            // Op::Fp reads the frame pointer (frame_pointer(), else 0)

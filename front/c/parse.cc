@@ -6576,6 +6576,13 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
   toks.clear();
   at = 0;
   cPreprocess(path, defs, dirs, includes, toks, c23, cxx);
+  // exceptions: known before the first constructor (but not for 'throw()')
+  for (; cxx && at < toks.n; at++)
+    if (key() == K_try || (key() == K_throw && !(k(1) == T_LPAREN && k(2) == T_RPAREN))) {
+      cxxEnableEh();
+      break;
+    }
+  at = 0;
   u32 mark = enter();
   while (at < toks.n)
     if (!accept(T_SEMI))

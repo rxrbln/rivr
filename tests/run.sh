@@ -802,6 +802,22 @@ part_shared() {
 			&& cmp -s $OUT/shared-hooks.out tests/shared/hooks.expect; then pass=$((pass+1)); else
 			echo "FAIL $TARGET $OPT shared hooks"; head -5 $OUT/shared-hooks.err | sed 's/^/  /'; fail=$((fail+1))
 		fi; fi
+		# C++ exceptions with the host's libstdc++: a program, the JIT, a library and an object
+		if [ $TARGET = x86-64 ] && [ -z "$RUN" ] && [ "$($RIVR --host-target)" = $TARGET ] && command -v ${CXX:-g++} > /dev/null; then
+			libs="-l:libstdc++.so.6 -l:libgcc_s.so.1 -lc" t=tests/shared/unwind
+			$RIVR $OPT $t.cc $libs -o $OUT/unwind-exe 2> $OUT/unwind.err && $OUT/unwind-exe > $OUT/unwind-exe.out 2>> $OUT/unwind.err
+			$RIVR $OPT --jit $t.cc $libs > $OUT/unwind-jit.out 2>> $OUT/unwind.err
+			$RIVR $OPT -shared $t.cc $libs -o $OUT/libunwind.so 2>> $OUT/unwind.err \
+				&& ${CXX:-g++} -O2 -o $OUT/unwind-so ${t}_main.cc -ldl 2>> $OUT/unwind.err \
+				&& $OUT/unwind-so $PWD/$OUT/libunwind.so > $OUT/unwind-so.out 2>> $OUT/unwind.err
+			$RIVR $OPT -c $t.cc -o $OUT/unwind.o 2>> $OUT/unwind.err && ${CXX:-g++} -o $OUT/unwind-obj $OUT/unwind.o 2>> $OUT/unwind.err \
+				&& $OUT/unwind-obj > $OUT/unwind-obj.out 2>> $OUT/unwind.err
+			for v in exe jit so obj; do
+				if cmp -s $OUT/unwind-$v.out $t.expect; then pass=$((pass+1)); else
+					echo "FAIL $TARGET $OPT unwind $v"; head -5 $OUT/unwind.err | sed 's/^/  /'; fail=$((fail+1))
+				fi
+			done
+		fi
 	elif sld=$(shared_ld $TARGET) && [ -n "$sld" ] && command -v ${sld%% *} > /dev/null \
 		&& scc=$(obj_cc $TARGET) && [ -n "$scc" ] && command -v ${scc%% *} > /dev/null; then
 		lonly=" (linked only)" scc=

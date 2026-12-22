@@ -1629,6 +1629,22 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
       buildEhFrame(o, T, g.data, ehStarts);
     g.size = g.data.n;
   }
+  if (M.ehTable >= 0) {
+    Global& g = M.globals[(u32)M.ehTable];
+    Vec<u8> except;
+    Vec<EhReloc> frameRefs, exceptRefs;
+    g.data.clear();
+    buildObjEh(o, T, g.data, frameRefs, except, exceptRefs, nullptr, true);
+    g.data.resize(alignUp(g.data.n + 4, 8));  // zero: the end of the frames
+    u32 at = g.data.n;
+    for (const EhReloc& r : frameRefs)
+      g.refs.push(r.kind == 1 ? GlobalRef{r.off, false, (u32)M.ehTable, (i64)at + r.addend}
+                              : GlobalRef{r.off, true, r.kind ? M.ehPersonality : r.sym, 0});
+    for (const EhReloc& r : exceptRefs)
+      g.refs.push(GlobalRef{at + r.off, false, r.sym, 0});
+    appendBytes(g.data, except);
+    g.size = g.data.n;
+  }
   for (Global& g : M.globals)
     if ((g.sect == Global::DATA || g.sect == Global::TDATA) && !g.section && !g.refs.n && g.data.n == g.size) {
       bool zero = true;
@@ -1854,6 +1870,62 @@ RIVR_NOINLINE static void hookArrays(IRModule& M, Obj& o) {
   o.finiArray = make(fini, "__rivr_fini_array");
 }
 
+static void fillDefaultAbi(const IRModule& M, IRFunc* f);
+
+// C++ exceptions where no system linker makes .eh_frame_hdr: a first hook
+// passes the tables, which emitDataSections() fills in, to the unwinder (libgcc_s)
+RIVR_NOINLINE static void registerFrames(IRModule& M, bool shared) {
+  Vec<u8> live;
+  reach(M, shared, true, live);
+  bool used = false;
+  for (IRFunc* f : M.funcs)
+    used |= live[f->index] && (f->hasEh || std::string_view(S(f->name)) == "__cxa_throw");
+  if (!used)
+    return;
+  auto add = [&](const char* name, u32 nparams) {
+    IRFunc* f = M.A.make<IRFunc>();
+    f->name = strtab.intern(name);
+    f->index = M.funcs.n;
+    f->nparams = nparams;
+    for (u32 k = 0; k < nparams; k++)
+      f->paramTy.push(IT_W);
+    f->retTy = IT_VOID;
+    fillDefaultAbi(M, f);
+    M.funcs.push(f);
+    return f;
+  };
+  u32 W = M.wordBits / 8;
+  M.ehPersonality = add("__gxx_personality_v0", 0)->index;
+  M.ehTable = (i32)M.globals.n;
+  Global& t = M.globals.add();
+  t.name = strtab.intern("__rivr_eh_table");
+  t.sect = Global::RELRO;
+  t.align = 8;
+  t.size = 8;
+  t.data.assign(8, 0);
+  auto hook = [&](const char* name, const char* fn, const char* section) {
+    IRFunc *ext = add(fn, 1), *f = add(name, 0);
+    Block* b = f->newBlock();
+    Inst* p = f->emitEnd(b, Op::Global, IT_W);
+    p->imm = M.ehTable;
+    Inst* c = f->emitEnd(b, Op::Call, IT_VOID);
+    c->imm = ext->index;
+    addArg(c, p);
+    f->emitEnd(b, Op::Ret, IT_VOID);
+    Global& g = M.globals.add();
+    g.name = strtab.internf("%s_hook", name);
+    g.section = strtab.intern(section);
+    g.sect = Global::RELRO;
+    g.align = W;
+    g.size = W;
+    g.data.assign(W, 0);
+    g.refs.push(GlobalRef{0, true, f->index, 0});
+  };
+  hook("__rivr_eh_register", "__register_frame", ".init_array.0");
+  if (shared)
+    hook("__rivr_eh_deregister", "__deregister_frame", ".fini_array.0");
+}
+
 // a program started by rivr's _start or the JIT calls the hooks before main
 // and, last first, after it or from its own exit(); with -lc main's result goes
 // to libc's exit(), which flushes stdio buffers
@@ -2047,6 +2119,8 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     pgoInstrument(M, opt.profileGen);
   else if (opt.profileUse)
     pgoApply(M, opt.profileUse);
+  if (M.emitEhFrame && !opt.object && !T.pe && !T.macho && (opt.shared || opt.dynamic || opt.libc))
+    registerFrames(M, opt.shared);
   if (M.hasMain && !opt.shared) {
     bool libc = opt.libc && !T.pe && !T.macho;
     wrapMain(M, libc, libc && opt.dynamic && opt.startStub);
