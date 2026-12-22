@@ -4138,7 +4138,7 @@ void CParser::declaration(Vec<Stmt*>* out) {
   }
   Spec sp = leadAttr;
   specifiers(sp);
-  if (inExternCDecl && !sp.store)
+  if (inExternCDecl && !out && !sp.store)
     sp.store = K_extern;
   if (accept(T_SEMI))
     return;
