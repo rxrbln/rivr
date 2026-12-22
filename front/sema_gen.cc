@@ -818,12 +818,17 @@ RIVR_NOINLINE StructDecl* Sema::instStruct(Sym s, Slice<TypeExpr*> targs, const 
   structBySym.resize(strtab.size());
   fnBySym.resize(strtab.size());
   declare(structBySym, d->name, d);
+  u32 at = instStructs.n;
   instStructs.push(d);
   hierarchy(d);
   hiddenFields(d);
   layout(d);
   if (errorCount() > mark) {
     g->insts[instIdx].sd = nullptr;
+    // no signatures and no vtable
+    instStructs.erase(at);
+    for (Func* f : d->funcs)
+      f->checked = true;
     noteAt(l, "in '%s', made here", S(name));
     return nullptr;
   }

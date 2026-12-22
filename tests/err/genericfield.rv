@@ -1,0 +1,23 @@
+// error: unknown type 'z'
+// error: unknown type 'z'
+// a generic struct whose fields fail: its constructor, member functions and
+// vtable are left out, without further errors
+struct Node<T> {
+    z v;
+    Node(T x) {
+        v = x;
+    }
+    virtual fn T get() {
+        v
+    }
+    ~Node() {}
+}
+
+struct Holder {
+    Node<i32> n;
+}
+
+fn isize main() {
+    Node<i16> b(5);
+    b.get() as isize
+}
