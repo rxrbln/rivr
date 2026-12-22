@@ -71,6 +71,7 @@ const u32 KRNL_POSITION_SET = 2;
 pub const i64 KRNL_ERR_INVAL = -1;
 pub const i64 KRNL_ERR_NOENT = -2;
 pub const i64 KRNL_ERR_BADFD = -3;
+const i64 KRNL_ERR_NOMEM = -5;
 pub const i64 KRNL_ERR_AGAIN = -7;
 pub const i64 KRNL_ERR_EXISTS = -9;
 
@@ -304,9 +305,9 @@ pub fn i64 krnl_pipe(*i32 fds) {
     krnl_ring_call(KRNL_OP_PIPE, 0, fds as usize as u64, 8, 0)
 }
 
-pub fn i64 krnl_dup2(i64 oldfd, i64 newfd) {
-    i64 r = krnl_ring_call(KRNL_OP_DUP2, oldfd as u32, 0, 0, newfd as u32);
-    if r >= 0 && oldfd >= 0 && oldfd < KRNL_FDS && newfd < KRNL_FDS {
+fn i64 krnl_dup(i64 oldfd, u32 target, u64 lowest = 0) {
+    i64 newfd = krnl_ring_call(KRNL_OP_DUP2, oldfd as u32, 0, 0, target, 0, lowest);
+    if newfd >= 0 && newfd < KRNL_FDS && oldfd >= 0 && oldfd < KRNL_FDS {
         g_krnl_udp[newfd] = g_krnl_udp[oldfd];
         g_krnl_tty[newfd] = g_krnl_tty[oldfd];
         g_krnl_tcp[newfd] = g_krnl_tcp[oldfd];
@@ -315,6 +316,24 @@ pub fn i64 krnl_dup2(i64 oldfd, i64 newfd) {
         g_krnl_fd_chunk[newfd] = g_krnl_fd_chunk[oldfd];
         g_krnl_fd_wchunk[newfd] = g_krnl_fd_wchunk[oldfd];
     }
+    newfd
+}
+
+pub fn i64 krnl_dup2(i64 oldfd, i64 newfd) return krnl_dup(oldfd, newfd as u32);
+
+pub fn i64 krnl_dup_from(i64 fd, i64 lowest) {
+    if (fd < 0 || fd > 0x7fffffff)
+        return -9;
+    if (lowest < 0 || lowest > 0x7fffffff)
+        return -22;
+    const u32 KRNL_DUP_LOWEST = 0xffffffff;
+    i64 r = krnl_dup(fd, KRNL_DUP_LOWEST, lowest as u64);
+    if (r == KRNL_ERR_BADFD)
+        return -9;
+    if (r == KRNL_ERR_INVAL)
+        return -22;
+    if (r == KRNL_ERR_NOMEM)
+        return -24;
     r
 }
 

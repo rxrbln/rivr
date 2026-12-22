@@ -3541,6 +3541,10 @@ fn bool save_fd(*Vec<SavedFd> saved, i64 fd) {
         if (saved.at(i).orig_fd == fd)
             return true;
     i64 dup = fcntl(fd, F_DUPFD, 10);
+    if dup < 0 && dup != -EBADF {
+        fprintf(stderr, "sh: cannot save descriptor %d: %s\n", fd, strerror(dup));
+        return false;
+    }
     SavedFd sf = { .orig_fd = fd, .saved_fd = dup };
     saved.push(sf);
     true
@@ -3561,11 +3565,11 @@ fn restore_fds(*Vec<SavedFd> saved) {
 
 fn bool apply_redirs(*Shell sh, *Redir list, *Vec<SavedFd> saved) {
     for (*Redir r = list; r != null; r = r.next) {
-        if (saved != null)
-            save_fd(saved, r.fd);
+        if (saved != null && !save_fd(saved, r.fd))
+            return false;
         if r.kind == RedirKind.BothOut {
-            if (saved != null)
-                save_fd(saved, 2);
+            if (saved != null && !save_fd(saved, 2))
+                return false;
             bool eerr = false;
             *u8 path = expand_single(sh, r.word, &eerr);
             if eerr {

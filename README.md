@@ -258,6 +258,8 @@ for ext2 block or inode usage.
 
 Files keep their position in the kernel (`kFilePosition`), so processes that
 share an open file read and write it one after the other.
+The shell saves descriptors across temporary redirections with `F_DUPFD`,
+which uses krnl's `kDupLowest` operation.
 
 The krnl overlay uses `kFtruncate` for file resizing.
 `uptime` reads `/proc/uptime` and `/proc/loadavg`. The process helpers for

@@ -73,7 +73,7 @@ pub fn i64 dup2(i64 oldfd, i64 newfd) {
     krnl_dup2(oldfd, newfd)
 }
 
-pub fn i64 fcntl(i64 fd, i64 cmd, i64 arg) return -6;
+pub fn i64 fcntl(i64 fd, i64 cmd, i64 arg) return if (cmd == F_DUPFD) krnl_dup_from(fd, arg) else -6;
 pub fn bool set_nonblock(i64 fd, bool on) return false;
 
 pub const i16 POLLIN = 0x0001;
