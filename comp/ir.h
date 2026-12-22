@@ -185,7 +185,7 @@ enum class Op : u8 {
   VReverse,  // reverse all lanes of a full fixed-width vector
   VExtract,  // element imm of the vector viewed as size-byte lanes, zero extended
   // VPack(a, b) (units with slp): lane 0 = a, lane 1 = b (2-wide SLP);
-  // VSwap(v): swaps lanes 0 and 1 of v
+  // VSwap(v): swaps the halves of a 16-byte vector
   VPack,
   VSwap,
   // Prefetch(addr): a hint to load the line at addr (imm 1: for a store);

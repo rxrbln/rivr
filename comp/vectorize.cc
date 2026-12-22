@@ -404,6 +404,13 @@ struct Vectorizer : VecBase {
     bool minMax() const { return mm != Op::Const; }
   };
   Vec<Red> reds;
+  // K sums taking the elements in turn (comp/reroll.cc): phis ring[j] whose
+  // next value is ring[j + 1], the last one's r op x of r = ring[0], which
+  // stands for them in reds: lane j accumulates for ring[j % K]
+  Vec<Inst*> ring;
+  bool isRing(const Red& r) const { return ring.n && r.phi == ring[0]; }
+  // float sums in order: a lane each from 0, of two steps the low half
+  bool ringExact() const { return ring.n && isFloatTy(ring[0]->ty) && !M.assoc; }
   u8 aty(const Red& r) const { return r.accTy ? r.accTy : lane; }
   // a branch that only chooses a minimum's or maximum's value: no masks
   bool mmBranch(Inst* t) { return t->op == Op::CondBr && role[t->args[0]->id] == 5; }
@@ -2142,9 +2149,10 @@ struct Vectorizer : VecBase {
   // float sums (FAdd, FSub): partial sums in lanes when associative, or
   // ordered IEEE-754 sum onto a scalar accumulator when the unit has VC_OREDF
   RIVR_NOINLINE bool reduction(Inst* r, const Vec<DepCand>& deps) {
+    bool rg = ring.n && r == ring[0];
     bool fl = (r->ty == IT_F32 || r->ty == IT_F64) &&
-              (M.assoc || (U.caps[(r->ty == IT_F32 ? IT_VF32 : IT_VF64) - IT_V8] & VC_OREDF));
-    if ((r->ty == IT_F32 || r->ty == IT_F64 || r->ty == IT_W) && minMaxReduction(r))
+              (M.assoc || rg || (U.caps[(r->ty == IT_F32 ? IT_VF32 : IT_VF64) - IT_V8] & VC_OREDF));
+    if (!rg && (r->ty == IT_F32 || r->ty == IT_F64 || r->ty == IT_W) && minMaxReduction(r))
       return true;
     if (r->ty != IT_W && !fl)
       return false;
@@ -2154,7 +2162,7 @@ struct Vectorizer : VecBase {
           return true;
       return false;
     };
-    Inst* u = r->args[pb];
+    Inst *last = rg ? ring.back() : r, *u = last->args[pb];
     u32 id = reds.n;
     Red red{r, nullptr, nullptr, u, nullptr};
     role[r->id] = 4;
@@ -2171,7 +2179,7 @@ struct Vectorizer : VecBase {
             continue;
           return false;
         }
-        if (y == r) {
+        if (y == last) {
           if (v != u)
             return false;
           continue;
@@ -2230,7 +2238,7 @@ struct Vectorizer : VecBase {
         return false;
       }
     }
-    if (red.ext && !isExt(u) && !fits(range(r->args[1 - pb]), (u32)red.ext->imm, red.ext->op == Op::SExt))
+    if (red.ext && !isExt(u) && (rg || !fits(range(r->args[1 - pb]), (u32)red.ext->imm, red.ext->op == Op::SExt)))
       return false;
     reds.push(red);
     return true;
@@ -2254,8 +2262,23 @@ struct Vectorizer : VecBase {
         return false;
     return true;
   }
+  RIVR_NOINLINE bool ringFits() {
+    if (!U.bytes || dotOnly())
+      return false;
+    if (!ringExact())
+      return (vbytes() / S) % ring.n == 0;
+    if (vbytes() > 16)
+      subBytes = 16;
+    for (Inst* p : ring)
+      if (p->args[1 - pb]->op != Op::Const || p->args[1 - pb]->imm)
+        return false;
+    u32 n = vbytes() / S;
+    return !U.align && (n == ring.n || (n == 2 * ring.n && vbytes() == 16 && U.slp));
+  }
   RIVR_NOINLINE bool redsFit() {
     flushAt = 0;
+    if (ring.n && !ringFits())
+      return false;
     for (u32 q = 0; q < reds.n; q++) {
       Red& r = reds[q];
       r.accTy = 0;
@@ -2270,7 +2293,7 @@ struct Vectorizer : VecBase {
             return false;
           continue;
         }
-        if (!M.assoc) {
+        if (!M.assoc && !isRing(r)) {
           if (U.bytes || !(c & VC_OREDF))
             return false;
           continue;
@@ -2337,9 +2360,13 @@ struct Vectorizer : VecBase {
         }
         continue;
       }
-      if (r.op->op == Op::And && (!low || low > bits) && !fits(range(r.phi->args[1 - pb]), bits, false))
+      if (r.op->op == Op::And && (!low || low > bits) && (isRing(r) || !fits(range(r.phi->args[1 - pb]), bits, false)))
         return false;
     }
+    if (ring.n)
+      for (const Red& r : reds)
+        if (isRing(r) && (flushAt || r.accTy || r.exactSum))
+          return false;
     // the chunks of a flushed loop are added to the words
     for (u32 q = 0; flushAt && q < reds.n; q++)
       if (comb(reds[q]) != Op::Add)
@@ -2557,6 +2584,34 @@ struct Vectorizer : VecBase {
            constTrips(i0->imm, 1, n->imm, LoopTest::LT, false, cmp->op == Op::LtS, cmp->imm ? (u32)cmp->imm : M.wordBits, false, tr);
   }
 
+  // the ring of the phis whose next value is another phi's
+  RIVR_NOINLINE bool findRing(const Vec<Inst*>& phis) {
+    auto isPhi = [&](Inst* x) { return x->op == Op::Phi && x->bb == H && x != iv; };
+    Inst* head = nullptr;
+    u32 links = 0;
+    for (Inst* p : phis) {
+      if (!isPhi(p->args[pb]))
+        continue;
+      links++;
+      bool first = true;
+      for (Inst* q : phis)
+        first &= q->args[pb] != p;
+      if (first)
+        head = p;
+    }
+    if (!links)
+      return true;
+    for (Inst* p = head; p; p = isPhi(p->args[pb]) ? p->args[pb] : nullptr) {
+      for (Inst* u : p->users)
+        if (p != head && !dbg(u) && inLoop(u) && u != ring.back())
+          return false;
+      if (p != head)
+        role[p->id] = 4;
+      ring.push(p);
+    }
+    return ring.n == links + 1;
+  }
+
   RIVR_NOINLINE bool analyze(Block* h) {
     LoopTest lt;
     if (!headerTest(h, lt))
@@ -2687,8 +2742,10 @@ struct Vectorizer : VecBase {
     for (const DepCand& d : deps)
       if (isDepPhi(d.a))
         return false;
+    if (!findRing(phis))
+      return false;
     for (Inst* r : phis)
-      if (!isDepPhi(r) && !reduction(r, deps))
+      if (!isDepPhi(r) && !role[r->id] && !reduction(r, deps))
         return false;
     for (const DepCand& d : deps) {
       u32 aid = ~0u;
@@ -3430,7 +3487,7 @@ struct Vectorizer : VecBase {
   // sums of such products in 32-bit lanes, two by each VDotB (x86's pmaddwd)
   RIVR_NOINLINE void pairSums() {
     pairs.assign(f->nextId, 0);
-    if (!U.bytes || S != 4 || isVecFloat(lane) || !(caps() & VC_DOTB))
+    if (!U.bytes || S != 4 || isVecFloat(lane) || !(caps() & VC_DOTB) || ring.n)
       return;
     Vec<Inst*> out, sums;
     Inst *y, *c;
@@ -3725,7 +3782,9 @@ struct Vectorizer : VecBase {
     // interleaving c of the four copies: c - 1 more accumulators per
     // reduction and splats per step; of the inductions c copies live below
     // four, at four the first one through the body (the next step's base)
-    for (inter = U.bytes && !hasDep() ? 4 : (!U.bytes && U.exact && !hasDep() && !flushAt ? 2 : 1); inter > 1; inter /= 2)
+    for (inter = ringExact() ? 1 : U.bytes && !hasDep() ? 4
+                                                        : (!U.bytes && U.exact && !hasDep() && !flushAt ? 2 : 1);
+         inter > 1; inter /= 2)
       if (need + (inter - 1) * reds.n + steps * (inter - 1 + (inter < 4 ? inter - 1 : 1)) <= U.regs)
         break;
     // wider accumulators whose lanes the unit cannot add: one, not combined copies
@@ -4095,6 +4154,8 @@ struct Vectorizer : VecBase {
       }
       bool neg = op == Op::Add && v->op == Op::Neg && v->bb == b;
       r.acc = r.minMax() ? mkV(b, op, v, r.acc) : mkV(b, neg ? Op::Sub : op, r.acc, neg ? v->args[0] : v);
+      if (isRing(r) && ringExact() && vbytes() / S > ring.n)
+        r.acc = mkV(b, op, r.acc, mkV(b, Op::VSwap, v));
       return;
     }
     for (Red& d : reds) {
@@ -4269,6 +4330,16 @@ struct Vectorizer : VecBase {
     }
     return lanes(b, r.acc, comb(r), r.exactSum);
   }
+  // acc's lanes in a stack slot
+  RIVR_NOINLINE Inst* spill(Block* b, Inst* acc) {
+    Inst* s = mkW(b, Op::Slot);
+    s->imm = f->slots.n;
+    f->slots.push(Slot{vbytes(), U.align > 16 ? U.align : 16});
+    u32 sz = laneBytes(acc->ty);
+    Inst* st = make(b, Op::VStore, IT_VOID, s, acc, k(b, vbytes() / sz));
+    st->size = (u8)sz;
+    return s;
+  }
   // (integer accumulators in their own lanes: a wider one's, VAccW)
   RIVR_NOINLINE Inst* lanes(Block* b, Inst* acc, Op comb, bool exact = true) {
     u32 S = isVecFloat(lane) ? this->S : laneBytes(acc->ty);
@@ -4279,12 +4350,7 @@ struct Vectorizer : VecBase {
       return s;
     }
     u32 n = vbytes() / S;
-    Inst* s = mkW(b, Op::Slot);
-    s->imm = f->slots.n;
-    f->slots.push(Slot{vbytes(), U.align > 16 ? U.align : 16});
-    Inst* st = make(b, Op::VStore, IT_VOID, s, acc, k(b, n));
-    st->size = (u8)S;
-    Inst* v = nullptr;
+    Inst *s = spill(b, acc), *v = nullptr;
     u32 W = M.wordBits / 8;
     if (!isVecFloat(lane) && (comb == Op::Or || comb == Op::Xor || comb == Op::And) && S < W && U.bytes % W == 0) {
       for (u32 j = 0; j < U.bytes / W; j++) {
@@ -4303,6 +4369,18 @@ struct Vectorizer : VecBase {
       l->sign = comb == Op::SMin || comb == Op::SMax;
       v = !v ? l : comb == Op::FMin || comb == Op::FMax ? minMax(b, comb, ty, l, v)
                                                         : make(b, comb, ty, v, l);
+    }
+    return v;
+  }
+
+  // the lanes of acc for ring[j], its initial value w added
+  RIVR_NOINLINE Inst* ringSum(Block* b, const Red& r, Inst* slot, u32 j, Inst* w) {
+    u8 ty = ring[j]->ty;
+    Inst* v = w->op == Op::Const && !w->imm && comb(r) != Op::And ? nullptr : w;
+    for (u32 n = ringExact() ? ring.n : vbytes() / S; j < n; j += ring.n) {
+      Inst* l = make(b, Op::Load, ty, j ? make(b, Op::Add, IT_W, slot, k(b, j * S)) : slot);
+      l->size = (u8)S;
+      v = v ? make(b, comb(r), ty, v, l) : l;
     }
     return v;
   }
@@ -5445,8 +5523,21 @@ struct Vectorizer : VecBase {
     }
     // reductions combine the lanes and the initial value there
     Inst* total = nullptr;
+    auto out = [&](const Red& r, Inst* v) {
+      if (r.ext) {
+        v = mkW(cur, r.ext->op, v);
+        v->imm = r.ext->imm;
+      }
+      result.push(v);
+    };
     for (Red& r : reds) {
       Inst* v = r.acc;
+      if (isRing(r)) {
+        Inst* s = spill(cur, v);
+        for (u32 j = 0; j < ring.n; j++)
+          out(r, ringSum(cur, r, s, j, pl ? ring[j] : use(ring[j]->args[1 - pb], cur)));
+        continue;
+      }
       if (U.bytes) {
         if (r.dep != ~0u) {
           if (!total)
@@ -5468,11 +5559,7 @@ struct Vectorizer : VecBase {
             v = make(cur, Op::Select, IT_W, mkW(cur, Op::Ne, i, iStart), v, r.wide);
         }
       }
-      if (r.ext) {
-        v = mkW(cur, r.ext->op, v);
-        v->imm = r.ext->imm;
-      }
-      result.push(v);
+      out(r, v);
     }
     br(cur, after);
     return i;
@@ -5736,13 +5823,20 @@ struct Vectorizer : VecBase {
       H->rem = true;
       for (Block* b : R)
         b->rem = true;
+      Vec<Inst*> phis;
+      for (const Red& r : reds)
+        if (isRing(r))
+          for (Inst* p : ring)
+            phis.push(p);
+        else
+          phis.push(r.phi);
       addArg(iv, i);
-      for (u32 j = 0; j < reds.n; j++)
-        addArg(reds[j].phi, result[j]);
+      for (u32 j = 0; j < phis.n; j++)
+        addArg(phis[j], result[j]);
       if (alt) {
         addArg(iv, ui);
-        for (u32 j = 0; j < reds.n; j++)
-          addArg(reds[j].phi, uresult[j]);
+        for (u32 j = 0; j < phis.n; j++)
+          addArg(phis[j], uresult[j]);
       }
       return;
     }

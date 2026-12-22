@@ -111,7 +111,8 @@ bool loopTest(Block* T, bool cont, LoopTest& t);
 // one target of the branch in the loop, the other outside
 bool loopTest(Block* T, const Vec<u8>& in, LoopTest& t);
 // the header H's own test, into its first target while its word phi t.a is below t.b
-bool headerTest(Block* H, LoopTest& t);
+// (with off also t.a + *off < t.b, *off >= 0, maybe extended: *ext)
+bool headerTest(Block* H, LoopTest& t, i64* off = nullptr, Inst** ext = nullptr);
 
 // a test on a recurrence of the loop headed by H, lk its only back edge: it goes on while
 // x rel n (down: n rel x), x (or what x extends) the phi r.iv, or post the sum r.add it takes on

@@ -304,9 +304,20 @@ bool loopTest(Block* T, const Vec<u8>& in, LoopTest& t) {
   return br && br->op == Op::CondBr && in[br->tgt[0]->id] != in[br->tgt[1]->id] && loopTest(T, in[br->tgt[0]->id] != 0, t);
 }
 
-bool headerTest(Block* H, LoopTest& t) {
-  return H->preds.n >= 2 && loopTest(H, true, t) && t.rel == LoopTest::LT && t.cmp->bb == H && !t.a->dead && t.a->bb == H &&
-         t.a->op == Op::Phi && t.a->ty == IT_W;
+bool headerTest(Block* H, LoopTest& t, i64* off, Inst** ext) {
+  if (H->preds.n < 2 || !loopTest(H, true, t) || t.rel != LoopTest::LT || t.cmp->bb != H)
+    return false;
+  if (off && t.a->bb == H && t.a->op != Op::Phi) {
+    if (t.a->op == Op::SExt || t.a->op == Op::ZExt) {
+      *ext = t.a;
+      t.a = t.a->args[0];
+    }
+    if (t.a->op == Op::Add && t.a->args[1]->op == Op::Const && t.a->args[1]->imm >= 0) {
+      *off = t.a->args[1]->imm;
+      t.a = t.a->args[0];
+    }
+  }
+  return !t.a->dead && t.a->bb == H && t.a->op == Op::Phi && t.a->ty == IT_W;
 }
 
 bool counted(const LoopTest& t, Block* H, u32 lk, Counted& c, bool exts) {

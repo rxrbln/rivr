@@ -2326,7 +2326,7 @@ struct Sel : ISel {
     case ::Op::VReverse:
     case ::Op::VSwap: {
       u32 ra = reg(a);
-      if (sz < 3) {
+      if (sz < 3 && i->op == ::Op::VReverse) {
         u32 t = newV(RC_VEC);
         putI(VREV64, t, ra, sz);
         ra = t;

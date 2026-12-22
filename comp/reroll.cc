@@ -10,12 +10,11 @@
 // vectorizer takes. The operations run in the same order as before: copy j
 // of a step is element i + j of the rolled loop, memory accesses must stand
 // in copy order, and a reduction r = r op x0 op x1 ... op x(K-1) chained
-// through the copies keeps its order (no reassociation). n' = i0 + K * ceil((n
-// - i0) / K) runs the whole steps of the original; a guard selects the
-// original where i0 >= n or n' would wrap. A counter narrower than the word
-// is extended by each step (i = ext(i + K), copies at ext(i + j) or i + j);
-// the guard then also asks that i0 and n' are values of its width: so are all
-// between them, and the rolled loop counts without extensions.
+// through the copies keeps its order (no reassociation). K separate sums, one
+// per copy, become a ring: each element's step adds to the first and moves it
+// behind the others. n' = i0 + K * ceil((n - i0) / K) runs the whole steps of
+// the original (n - d for a test `i + d < n`); a guard selects the original
+// where it runs no step or its counter would wrap.
 #include "fold.h"
 #include "scev.h"
 #include <algorithm>
@@ -27,11 +26,13 @@ struct Reroller {
   IRFunc* f;
   Block *H = nullptr, *B = nullptr, *G = nullptr, *X = nullptr;
   Inst *iv = nullptr, *inc = nullptr, *cmp = nullptr, *n = nullptr;
-  Inst* wide = nullptr;  // the step's extension, the counter is narrower than the word
+  Inst *next = nullptr, *ext = nullptr;  // iv + K before its extension; an extension of the counter
+  i64 d = 0;                             // the test's iv + d
   u32 pb = 0, K = 0, len = 0;
-  Vec<u8> roots;     // by copy j: iv + j found (roots[0] unused)
+  Vec<Inst*> roots;  // add(iv, j) by copy j (roots[0] unused)
   Vec<Inst*> reds;   // the reduction phis
   Vec<Inst*> chain;  // by reduction k: its K operations, chain[k * K + j]
+  Vec<Inst*> ring;   // the phis of sums of one copy each, by copy
   Vec<i32> cp;       // by id: the copy of a body value, -1 shared (invariant)
   Vec<u32> pos;      // by id: its index in its copy
   Vec<Inst*> flat;   // copy j's values in order: flat[j * len + t]
@@ -40,13 +41,31 @@ struct Reroller {
   Reroller(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
 
   static bool dbg(Inst* x) { return x->op == Op::DbgValue; }
+  static bool isExt(Inst* x) { return x->op == Op::SExt || x->op == Op::ZExt; }
   static bool constLike(Inst* x) { return fixedAddr(x) || x->op == Op::Func; }
   bool inB(Inst* x) { return x->bb == B; }
-  RIVR_NOINLINE i32 redOf(Inst* x) {
-    for (u32 k = 0; k < reds.n; k++)
-      if (reds[k] == x)
+  i32 redOf(Inst* x) { return find(reds, x); }
+
+  static i32 find(const Vec<Inst*>& v, Inst* x) {
+    for (u32 k = 0; k < v.n; k++)
+      if (v[k] == x)
         return (i32)k;
     return -1;
+  }
+  static Inst* onlyUser(Inst* x, Block* in) {
+    Inst* r = nullptr;
+    for (Inst* u : x->users)
+      if (!dbg(u) && (!in || u->bb == in)) {
+        if (r)
+          return nullptr;
+        r = u;
+      }
+    return r;
+  }
+  // r = r op x, one operation in the body
+  RIVR_NOINLINE bool single(Inst* r) {
+    Inst* c = r->args[pb];
+    return inB(c) && c->args.n == 2 && (c->args[0] == r) != (c->args[1] == r) && onlyUser(r, B) == c && onlyUser(c, nullptr) == r;
   }
 
   // the chain r op x0 op x1 ... of reduction phi r ending in its latch value,
@@ -74,16 +93,15 @@ struct Reroller {
     return false;
   }
 
-  // iv + j, also extended as the step is
-  bool isRoot(Inst* x) { return inB(x) && cp[x->id] == -3; }
-  bool stepExt(Inst* x) { return wide && x->op == wide->op && x->imm == wide->imm; }
   // a operand of copy 0's value, b the same operand of copy j's
   RIVR_NOINLINE bool same(Inst* a, Inst* b, u32 j) {
     if (a == iv)
-      return isRoot(b) && pos[b->id] == j;
+      return b == roots[j];
     i32 k = redOf(a);
     if (k >= 0)
       return b == chain[(u32)k * K + j - 1];
+    if (ring.n && a == ring[0])
+      return b == ring[j];
     if (inB(a) && cp[a->id] == 0)
       return inB(b) && cp[b->id] == (i32)j && pos[b->id] == pos[a->id];
     if (constLike(a) && b->op == a->op)
@@ -93,7 +111,7 @@ struct Reroller {
 
   RIVR_NOINLINE bool analyze(Block* h) {
     LoopTest lt;
-    if (!headerTest(h, lt) || lt.cmp->imm)
+    if (!headerTest(h, lt, &d, &ext) || lt.cmp->imm)
       return false;
     H = h;
     Inst* t = H->term();
@@ -111,22 +129,41 @@ struct Reroller {
     if (n->bb == H || n->bb == B)
       return false;
     AddRec r;
-    // (unsigned order splits the values of a sign extension)
-    if (!inB(inc) || !addRec(iv, inc, r, true) || !inB(r.add) || (r.ext && r.ext->op == Op::SExt && cmp->op == Op::LtU) ||
-        !r.konst() || r.step->imm < 2 || r.step->imm > 1024)
+    if (!inB(inc) || !addRec(iv, inc, r, true) || !inB(r.add))
       return false;
-    wide = r.ext;
-    Inst* step = r.add;
-    K = (u32)r.step->imm;
-    for (Inst* x : H->insts) {
-      if (x->dead || dbg(x) || x == cmp || x == t || x == iv || constLike(x))
-        continue;
-      if (x->op != Op::Phi || !reduction(x))
+    next = r.add;
+    if (r.ext) {
+      if ((ext && (ext->op != r.ext->op || ext->imm != r.ext->imm)) || onlyUser(next, nullptr) != inc)
         return false;
+      ext = r.ext;
     }
+    if ((ext && ext->op == Op::SExt && cmp->op == Op::LtU) || !r.konst() || r.step->imm < 2 || r.step->imm > 1024 ||
+        d >= r.step->imm)
+      return false;
+    K = (u32)r.step->imm;
+    roots.assign(K, nullptr);
+    auto root = [&](Inst* x) {
+      if (x->op != Op::Add || x->args[0] != iv || x->args[1]->op != Op::Const || x->args[1]->imm < 1 ||
+          x->args[1]->imm >= (i64)K || roots[x->args[1]->imm])
+        return false;
+      roots[x->args[1]->imm] = x;
+      return true;
+    };
+    for (Inst* x : H->insts) {
+      if (x->dead || dbg(x) || x == cmp || x == t || x == iv || x == cmp->args[0] || constLike(x) || root(x))
+        continue;
+      if (x->op != Op::Phi)
+        return false;
+      if (!reduction(x)) {
+        if (!single(x))
+          return false;
+        ring.push(x);
+      }
+    }
+    if (ring.n && ring.n != K)
+      return false;
     cp.assign(f->nextId, -2);
     pos.resize(f->nextId);
-    roots.assign(K, 0);
     for (u32 k = 0; k < reds.n; k++)
       for (u32 j = 0; j < K; j++)
         cp[chain[k * K + j]->id] = (i32)j;
@@ -136,34 +173,22 @@ struct Reroller {
     Vec<Inst*> order;
     i32 mem = 0;
     for (Inst* x : B->insts) {
-      if (x->dead || dbg(x) || x == B->term() || x == inc || x == step)
+      if (x->dead || dbg(x) || x == B->term() || x == inc || x == next || root(x))
         continue;
       if (x->op == Op::Phi || x->vol || (!isPure(x->op) && x->op != Op::Store))
         return false;
-      if (x->op == Op::Add && x->args[0] == iv && x->args[1]->op == Op::Const && x->args[1]->imm >= 1 &&
-          x->args[1]->imm < (i64)K) {
-        roots[(u32)x->args[1]->imm] = 1;
-        cp[x->id] = -3;
-        pos[x->id] = (u32)x->args[1]->imm;
-        continue;
-      }
-      if (stepExt(x) && isRoot(x->args[0])) {
-        cp[x->id] = -3;
-        pos[x->id] = pos[x->args[0]->id];
-        continue;
-      }
       i32 c = cp[x->id] >= 0 ? cp[x->id] : -1;
       for (Inst* a : x->args) {
-        if (constLike(x) || constLike(a) || (!inB(a) && a != iv && redOf(a) < 0))
+        i32 at = a == iv ? 0 : find(roots, a);
+        if (constLike(x) || constLike(a) || (!inB(a) && at < 0 && redOf(a) < 0))
           continue;
         if (redOf(a) >= 0) {
           if (x != chain[(u32)redOf(a) * K])
             return false;
           continue;
         }
-        i32 ca = a == iv ? 0 : cp[a->id] == -3 ? (i32)pos[a->id]
-                                               : cp[a->id];
-        if (a == inc || ca == -2)
+        i32 ca = at >= 0 ? at : cp[a->id];
+        if (a == inc || a == next || ca == -2)
           return false;
         if (ca < 0)
           continue;
@@ -197,6 +222,15 @@ struct Reroller {
     len = cnt[0];
     if (!len)
       return false;
+    Vec<Inst*> sums = std::move(ring);
+    ring.clear();
+    ring.assign(sums.n, nullptr);
+    for (Inst* x : sums) {
+      i32 c = cp[x->args[pb]->id];
+      if (c < 0 || ring[(u32)c])
+        return false;
+      ring[(u32)c] = x;
+    }
     flat.resize(K * len);
     for (Inst* x : order)
       if (cp[x->id] >= 0)
@@ -221,9 +255,6 @@ struct Reroller {
             return false;
     for (Inst* u : inc->users)
       if (!dbg(u) && u != iv)
-        return false;
-    for (Inst* u : step->users)
-      if (!dbg(u) && u != inc && u != iv)
         return false;
     for (u32 k = 0; k < reds.n; k++) {
       for (Inst* u : reds[k]->users)
@@ -279,27 +310,36 @@ struct Reroller {
     }
     bool sign = cmp->op == Op::LtS;
     Op lt = cmp->op, le = sign ? Op::LeS : Op::LeU;
-    // n' = i0 + K * (q + (r != 0)), q and r of (n - i0) / K; i0 < n and n <= n'
-    Inst* d = make(G, Op::Sub, IT_W, n, i0);
+    // x + d as the test reads it
+    auto tested = [&](Inst* x) {
+      if (d)
+        x = make(G, Op::Add, IT_W, x, k(G, d));
+      if (ext) {
+        x = make(G, ext->op, IT_W, x);
+        x->imm = ext->imm;
+      }
+      return x;
+    };
+    // n' = i0 + K * (q + (r != 0)), q and r of (n - d - i0) / K; the first
+    // test holds, that of n' does not, neither wraps
+    Inst *first = tested(i0), *dist = make(G, Op::Sub, IT_W, n, d ? make(G, Op::Add, IT_W, i0, k(G, d)) : i0);
     Inst* end;
     if ((K & (K - 1)) == 0) {
-      Inst* m1 = make(G, Op::Sub, IT_W, d, k(G, 1));
+      Inst* m1 = make(G, Op::Sub, IT_W, dist, k(G, 1));
       Inst* hi = make(G, Op::Or, IT_W, m1, k(G, K - 1));
       end = make(G, Op::Add, IT_W, i0, make(G, Op::Add, IT_W, hi, k(G, 1)));
     } else {
       Inst* kk = k(G, K);
-      Inst* q = make(G, Op::DivU, IT_W, d, kk);
-      Inst* r = make(G, Op::Sub, IT_W, d, make(G, Op::Mul, IT_W, q, kk));
+      Inst* q = make(G, Op::DivU, IT_W, dist, kk);
+      Inst* r = make(G, Op::Sub, IT_W, dist, make(G, Op::Mul, IT_W, q, kk));
       Inst* up = make(G, Op::Add, IT_W, q, make(G, Op::Ne, IT_W, r, k(G, 0)));
       end = make(G, Op::Add, IT_W, i0, make(G, Op::Mul, IT_W, up, kk));
     }
-    Inst* ok = make(G, Op::And, IT_W, make(G, lt, IT_W, i0, n), make(G, le, IT_W, n, end));
-    for (Inst* v : {i0, end}) {
-      if (!wide)
-        break;
-      Inst* e = make(G, wide->op, IT_W, v);
-      e->imm = wide->imm;
-      ok = make(G, Op::And, IT_W, ok, make(G, Op::Eq, IT_W, v, e));
+    Inst *some = make(G, lt, IT_W, first, n), *last = tested(end);
+    Inst* ok = make(G, Op::And, IT_W, some, make(G, le, IT_W, n, last));
+    if (d || ext) {
+      Inst* by = ext ? make(G, Op::Sub, IT_W, first, i0) : nullptr;
+      ok = make(G, Op::And, IT_W, ok, ext ? make(G, Op::Eq, IT_W, by, k(G, d)) : make(G, le, IT_W, i0, first));
     }
     Block *RH = block(), *RB = block();
     Inst* gb = make(G, Op::CondBr, IT_VOID, ok);
@@ -311,9 +351,18 @@ struct Reroller {
     map.assign(f->nextId, nullptr);
     Inst* niv = make(RH, Op::Phi, IT_W);
     addArg(niv, i0);
-    Vec<Inst*> nred;
-    for (Inst* x : reds) {
+    Vec<Inst*> outs, nred;
+    for (Inst* x : reds)
+      outs.push(x);
+    for (Inst* x : ring)
+      outs.push(x);
+    // each phi of the ring takes the values of all
+    u32 low = 0;
+    for (Inst* x : ring)
+      low = std::max(low, x->lowBits ? (u32)x->lowBits : M.wordBits);
+    for (Inst* x : outs) {
       Inst* p = make(RH, Op::Phi, x->ty);
+      p->lowBits = nred.n < reds.n ? x->lowBits : (u8)(low < M.wordBits ? low : 0);
       addArg(p, x->args[gk]);
       map[x->id] = p;
       nred.push(p);
@@ -342,6 +391,8 @@ struct Reroller {
     addArg(niv, ninc);
     for (u32 j = 0; j < reds.n; j++)
       addArg(nred[j], map[chain[j * K]->id]);
+    for (u32 j = 0; j < ring.n; j++)
+      addArg(nred[reds.n + j], j + 1 < K ? nred[reds.n + j + 1] : map[ring[0]->args[pb]->id]);
     jump(RB, nullptr, RH, nullptr);
     // both loops leave through Z; the counter and the reductions merge there
     Vec<u32> xk;
@@ -351,10 +402,8 @@ struct Reroller {
     Block* Z = splitEdges(M, f, X, xk, nullptr, cmp->loc);
     RH->insts.back()->tgt[1] = Z;
     irAddEdge(RH, Z);
-    Vec<Inst*> outs, users;
+    Vec<Inst*> users;
     outs.push(iv);
-    for (Inst* x : reds)
-      outs.push(x);
     for (Inst* v : outs) {
       users.clear();
       bool realOut = false;
