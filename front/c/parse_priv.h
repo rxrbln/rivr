@@ -3271,6 +3271,7 @@ struct CParser {
     i64 retVbase = 0, retNv = 0;
   };
   SymMap<Func*> thunks;
+  SymMap<Func*> internalFns;  // this file's, by their mangled names, as ext() has the others
   Func* cxxThunk(CxxFunc* cf, Func* target, const ThunkAdj& a);
   Func* cxxDeletingDtor(CxxFunc* cf);
   void cxxUseFn(Func* f, const Loc& l) {

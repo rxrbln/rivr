@@ -702,9 +702,8 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
   Type* astRet = cand->retRef ? types.ptr(cand->retTy->plain()) : cand->retTy->plain();
   Type* astFt = types.fn(astRet, astParams);
   Extern* x = isStat ? nullptr : ext(cand->mangled);
-  Func* f = nullptr;
-  if (x && x->fn) {
-    f = x->fn;
+  Func* f = x ? x->fn : internalFns.find(cand->mangled);
+  if (f) {
     // with this file's types
     if (!f->checked) {
       f->ty = astFt;
@@ -726,6 +725,8 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
     f->noinline = std::string_view(S(cand->mangled)) == "__jit_debug_register_code";
     if (x)
       x->fn = f;
+    else
+      internalFns.set(cand->mangled, f);
   }
   fnAttrs(f, sp);
   f->weak |= sp.weak && !isStat;

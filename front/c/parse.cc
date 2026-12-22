@@ -6609,10 +6609,8 @@ CxxFunc* CParser::cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStru
   Type* astRet = cf->retRef ? types.ptr(cf->retTy->plain()) : cf->retTy->plain();
   Type* astFt = types.fn(astRet, astParams);
   Extern* x = isStat ? nullptr : ext(cf->mangled);
-  Func* f = nullptr;
-  if (x && x->fn) {
-    f = x->fn;
-  } else {
+  Func* f = x ? x->fn : internalFns.find(cf->mangled);
+  if (!f) {
     f = A.make<Func>();
     f->name = cf->mangled;
     f->loc = d.loc;
@@ -6623,6 +6621,8 @@ CxxFunc* CParser::cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStru
     f->inlineHint = sp.inl || sp.alwaysInline;
     if (x)
       x->fn = f;
+    else
+      internalFns.set(cf->mangled, f);
   }
   fnAttrs(f, sp);
   cf->hooks = (sp.ctor ? 1 : 0) | (sp.dtor ? 2 : 0);
@@ -6904,6 +6904,7 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
   cxxTypeInfos.clear();
   cxxExtGlobals.clear();
   thunks.clear();
+  internalFns.clear();
   curNs = globalNs;
   curClass = nullptr;
   curCxxFn = nullptr;

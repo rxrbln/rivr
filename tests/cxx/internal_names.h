@@ -41,9 +41,17 @@ struct Base {
   return s.more(1);
 }
 
+// declared twice, one entity
+template <class T, class U>
+int both(T a, U b);
+template <class T, class U>
+int both(T a, U b) {
+  return a(0) - b.id();
+}
+
 static int all() {
   Err e;
   Base* b;
-  int r = local(&b);
+  int r = local(&b) + both(fn, e);
   return apply(fn) + apply(fn2) * 10 + Box<Err>().get() * 100 + take(e) * 10000 + r * 100000 + b->name() * 1000000;
 }
