@@ -1333,6 +1333,7 @@ struct Lower {
     a.align = (u32)t->align();
     a.natAlign = t->sd->natAlign ? t->sd->natAlign : a.align;
     a.multi = t->sd->multi;
+    a.complex = t->sd->complex;
     a.nonTrivial = t->sd->nonTrivial;
     if (a.size <= MAX_CLASSIFIED || a.multi || M.cc == CC_N64)
       abiLeaves(t, 0, a);

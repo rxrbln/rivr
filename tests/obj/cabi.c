@@ -84,6 +84,15 @@ F(double longStruct(struct Long s), return s.a + s.b[5] * 10 + s.c * 100;)
 F(double withUnion(struct WithUnion s, double x), return s.d + s.u.i * 10 + x * 100;)
 #endif
 
+// i386: a _Complex float is returned in edx:eax, a _Complex double through memory (MIPS and ELFv2
+// pass the two parts as two arguments, not supported yet)
+#if !defined(__mips__) && !defined(__powerpc64__)
+F(_Complex float complexF(float a, float b), _Complex float z; __real__ z = a; __imag__ z = b; return z;)
+F(_Complex double complexD(double a, double b), _Complex double z; __real__ z = a; __imag__ z = b; return z;)
+F(double complexArg(_Complex float z, _Complex double w, int k),
+  return __real__ z + __imag__ z * 10 + __real__ w * 100 + __imag__ w * 1000 + k * 10000;)
+#endif
+
 #ifdef CALLER
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
@@ -132,6 +141,12 @@ int check(void) {
   if (longStruct(lg) != 321) return 15;
   struct WithUnion wu; wu.d = 1 * k; wu.u.i = 2;
   if (withUnion(wu, 3) != 321) return 16;
+#endif
+#if !defined(__mips__) && !defined(__powerpc64__)
+  _Complex float z = complexF(1 * (float)k, 2);
+  _Complex double w = complexD(3 * k, 4);
+  if (__real__ z != 1 || __imag__ z != 2 || __real__ w != 3 || __imag__ w != 4) return 17;
+  if (complexArg(z, w, 5) != 54321) return 18;
 #endif
   return 0;
 }

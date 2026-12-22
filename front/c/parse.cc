@@ -2522,6 +2522,7 @@ Type* CParser::complexType(Type* elem, const Loc& l) {
   cs->name = strtab.internf("__complex_%u", complexKeys.n);
   cs->loc = l;
   cs->complexElem = elem;
+  cs->complex = true;
   Type* ct = types.A.make<Type>();
   ct->kind = Type::Struct;
   ct->sd = cs;

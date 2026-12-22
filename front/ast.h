@@ -366,6 +366,7 @@ struct StructDecl {
   u8 state = 0;      // layout: 0 not yet, 1 in progress, 2 done
   bool isUnion = false;
   bool multi = false;       // the hidden struct of a function's results
+  bool complex = false;     // C's _Complex
   bool nonTrivial = false;  // C++ non-trivial copy/move/dtor: returned via sret
   bool pub = false;
   StructDecl* nextSame = nullptr;  // other declarations of the name

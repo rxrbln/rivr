@@ -1004,10 +1004,11 @@ struct Abi {
       x64Classes(a, p, ni, nf);
       return true;
     }
-    // Microsoft: 1, 2, 4 or 8 bytes in rax, on i386 in eax and edx
+    // Microsoft: 1, 2, 4 or 8 bytes in rax, on i386 in eax and edx, there
+    // elsewhere only _Complex
     case CC_MS_X64:
     case CC_I386:
-      if ((M.cc == CC_I386 && !M.pe) || !a.size || a.size > 8 || (a.size & (a.size - 1)))
+      if ((M.cc == CC_I386 && !M.pe && !a.complex) || !a.size || a.size > 8 || (a.size & (a.size - 1)))
         return false;
       imageWords(a, p, M.wordBits / 8, true);
       return true;

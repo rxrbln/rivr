@@ -31,6 +31,7 @@ struct AbiArg {
   u32 natAlign = 0;         // of its members, without an attribute of its own (AAPCS)
   bool unions = false;      // holds a union
   bool multi = false;       // several results: each in its own register, like arguments
+  bool complex = false;     // C's _Complex
   bool nonTrivial = false;  // C++ non-trivial return: always via sret
   bool ptr = false;         // a pointer scalar
   bool count = false;       // the vector registers used by a call of '...' (x86-64: in al)
