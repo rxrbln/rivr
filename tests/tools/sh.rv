@@ -595,7 +595,7 @@ struct Shell {
     isize optind_off;
     bool had_cmdsub;
     bool returning, exiting;
-    bool opt_e, opt_x, opt_u, opt_f;
+    bool opt_e, opt_x, opt_u, opt_f, opt_pipefail;
     bool interactive;
 
     Shell(*Map<StrKey, Var> v, *Map<StrKey, *Node> f, *Map<StrKey, *u8> a) {
@@ -4383,6 +4383,22 @@ fn i64 bi_unset(*Shell sh, isize argc, **u8 argv) {
     st
 }
 
+fn bool set_named_option(*Shell sh, *u8 name, bool on) {
+    if (strcmp(name, "errexit") == 0)
+        sh.opt_e = on;
+    else if (strcmp(name, "xtrace") == 0)
+        sh.opt_x = on;
+    else if (strcmp(name, "nounset") == 0)
+        sh.opt_u = on;
+    else if (strcmp(name, "noglob") == 0)
+        sh.opt_f = on;
+    else if (strcmp(name, "pipefail") == 0)
+        sh.opt_pipefail = on;
+    else
+        return false;
+    true
+}
+
 fn i64 bi_set(*Shell sh, isize argc, **u8 argv) {
     if argc == 1 {
         for (isize i = 0; i < sh.vars.capacity(); i += 1) {
@@ -4408,14 +4424,7 @@ fn i64 bi_set(*Shell sh, isize argc, **u8 argv) {
         bool on = a[0] == '-';
         if a[1] == 'o' && a[2] == 0 && i + 1 < argc {
             i += 1;
-            if (strcmp(argv[i], "errexit") == 0)
-                sh.opt_e = on;
-            else if (strcmp(argv[i], "xtrace") == 0)
-                sh.opt_x = on;
-            else if (strcmp(argv[i], "nounset") == 0)
-                sh.opt_u = on;
-            else if (strcmp(argv[i], "noglob") == 0)
-                sh.opt_f = on;
+            set_named_option(sh, argv[i], on);
             i += 1;
             continue;
         }
@@ -5622,10 +5631,9 @@ fn i64 exec_pipeline(*Shell sh, *Node n, bool no_errexit) {
                 continue;
             break;
         }
-        if i == pids.len() - 1 {
-            i64 sig = (status & 0x7f) as i64;
-            last_st = if (sig != 0) 128 + sig else ((status >> 8) & 0xff) as i64;
-        }
+        i64 st = if (wifsignaled(status)) 128 + wtermsig(status) else wexitstatus(status);
+        if (!sh.opt_pipefail || st != 0)
+            last_st = st;
     }
     if (n.negate)
         last_st = if (last_st == 0) 1 else 0;
@@ -6360,6 +6368,12 @@ fn isize main(isize argc, **u8 argv) {
                     return 2;
                 }
                 cmd_str = argv[i];
+                i += 1;
+            case 'o':
+                if i >= argc || !set_named_option(&sh, argv[i], true) {
+                    fprintf(stderr, "sh: -o: expected a valid option name\n");
+                    return 2;
+                }
                 i += 1;
             case 's':
                 read_stdin = true;

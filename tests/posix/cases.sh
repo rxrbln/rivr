@@ -46,23 +46,40 @@ check() {
 # printf, Extended Description: incomplete integer conversion and format reuse.
 "$bin/printf" '%d\n' 08 2 > "$dir/out" 2> "$dir/err"
 status=$?
-check printf-octal nonzero yes "0${nl}2$nl" 0 no "8${nl}2$nl"
+check printf-octal nonzero yes "0${nl}2$nl"
 
 # printf, Extended Description: numbered argument conversions.
 "$bin/printf" '%2$s %1$s\n' one two > "$dir/out" 2> "$dir/err"
 status=$?
-check printf-numbered 0 no "two one$nl" 1 yes ''
+check printf-numbered 0 no "two one$nl"
+
+"$bin/printf" '%2$s:%1$03d:%2$s\n' 3 a 4 b > "$dir/out" 2> "$dir/err"
+status=$?
+check printf-numbered-reuse 0 no "a:003:a${nl}b:004:b$nl"
 
 # Shell Command Language 2.9.2: use the rightmost failed stage with pipefail.
 "$shell" -c 'set -o pipefail; false | true' > "$dir/out" 2> "$dir/err"
 status=$?
-check sh-pipefail 1 no '' 0 no ''
+check sh-pipefail 1 no ''
+
+"$shell" -o pipefail -c '(exit 7) | (exit 3) | true' > "$dir/out" 2> "$dir/err"
+status=$?
+check sh-pipefail-rightmost 3 no ''
+
+"$shell" -c 'set -o pipefail; ! false | true && set +o pipefail && false | true' > "$dir/out" 2> "$dir/err"
+status=$?
+check sh-pipefail-toggle 0 no ''
 
 # xargs, Consequences of Errors: stop and diagnose a child exiting 255.
 echo 'first second' > "$dir/in" || exit 1
 "$bin/xargs" -n 1 "$shell" -c 'echo "$1"; exit 255' sh < "$dir/in" > "$dir/out" 2> "$dir/err"
 status=$?
-check xargs-exit-255 nonzero yes "first$nl" 123 no "first${nl}second$nl"
+check xargs-exit-255 nonzero yes "first$nl"
+
+printf 'first\nsecond\n' > "$dir/in" || exit 1
+"$bin/xargs" -I {} "$shell" -c 'echo "$1"; exit 255' sh {} < "$dir/in" > "$dir/out" 2> "$dir/err"
+status=$?
+check xargs-replace-exit-255 nonzero yes "first$nl"
 
 [ "$failed" -eq 0 ] && echo "POSIX checks complete"
 exit "$failed"

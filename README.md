@@ -316,6 +316,8 @@ make bench                                   # SHA-256, Dhrystone, and kernel su
 ```
 
 `make test-posix` builds the host utilities and runs `tests/posix/cases.sh`.
+It checks `printf` integer conversion and numbered argument reuse, `sh`
+pipeline status with `pipefail`, and `xargs` stopping on a child exit of 255.
 The same script runs on krnl with the utility directory, shell path and
 scratch directory as arguments. Each case checks stdout byte for byte,
 diagnostic presence and exit status. `XFAIL` records a known deviation.

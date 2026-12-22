@@ -19,6 +19,9 @@ struct Opts {
     *u8 replace;
 }
 
+// GNU xargs reports a child exiting 255 with status 124.
+const isize CHILD_ABORT = 124;
+
 Opts o;
 **u8 g_envp;
 
@@ -85,7 +88,7 @@ fn u8, bool parse_delim(*u8 s) {
     return 0, false;
 }
 
-fn i64 run_cmd(*Vec<*u8> args) {
+fn isize run_cmd(*Vec<*u8> args, isize status) {
     if o.trace {
         for (isize i = 0; i < args.len(); i += 1) {
             if (i > 0)
@@ -104,7 +107,13 @@ fn i64 run_cmd(*Vec<*u8> args) {
     args.pop();
     if (rc < 0)
         return 126;
-    rc
+    if rc == 255 {
+        fprintf(stderr, "xargs: %s exited with status 255; aborting\n", *args.at(0));
+        return CHILD_ABORT;
+    }
+    if (rc == 0)
+        return status;
+    if (rc == 126 || rc == 127) rc as isize else 123
 }
 
 fn read_all_stdin(*String out) {
@@ -345,14 +354,8 @@ fn isize main(isize argc, **u8 argv) {
         tokenize_whitespace(&data, &items);
 
     isize status = 0;
-    if items.len() == 0 {
-        if !o.no_run_empty && o.replace == null {
-            i64 rc = run_cmd(&base_cmd);
-            if (rc != 0)
-                status = if (rc == 126 || rc == 127) rc as isize else 123;
-        }
-        return status;
-    }
+    if (items.len() == 0)
+        return if (o.no_run_empty || o.replace != null) 0 else run_cmd(&base_cmd, status);
 
     if o.replace != null {
         for (isize k = 0; k < items.len(); k += 1) {
@@ -364,11 +367,11 @@ fn isize main(isize argc, **u8 argv) {
                 owned.push(r);
                 args.push(r);
             }
-            i64 rc = run_cmd(&args);
+            status = run_cmd(&args, status);
             for (isize j = 0; j < owned.len(); j += 1)
                 free(*owned.at(j));
-            if (rc != 0)
-                status = if (rc == 126 || rc == 127) rc as isize else 123;
+            if (status == CHILD_ABORT)
+                break;
         }
     } else {
         // Add complete arguments up to the kernel's count and packed byte limits.
@@ -400,9 +403,9 @@ fn isize main(isize argc, **u8 argv) {
                 fprintf(stderr, "xargs: argument list too long\n");
                 return 1;
             }
-            i64 rc = run_cmd(&args);
-            if (rc != 0)
-                status = if (rc == 126 || rc == 127) rc as isize else 123;
+            status = run_cmd(&args, status);
+            if (status == CHILD_ABORT)
+                break;
             idx = end;
         }
     }
