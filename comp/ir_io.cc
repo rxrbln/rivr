@@ -379,7 +379,6 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::MemCopy:
   case Op::MemSet:
   case Op::AtomicCmpXchg: lo = hi = 3; return;
-  case Op::Syscall:
   case Op::CallInd:
   case Op::Switch:
     lo = 1;
@@ -391,6 +390,7 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
     return;
   case Op::Phi:
   case Op::Call:
+  case Op::Syscall:
   case Op::Ret:
   case Op::DbgValue:
   case Op::Asm:
