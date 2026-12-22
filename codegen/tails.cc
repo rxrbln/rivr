@@ -25,6 +25,10 @@ struct Tails {
 
   Tails(MFunc& f, Target& T) : f(f), T(T) {}
 
+  // to its symbol's block: a jump through a table names the table
+  bool jumps(const MInst& m) const {
+    return blockJump(T, m) && !(f.blocks[m.sym].insts.n && f.blocks[m.sym].insts[0].op == OP_TABLE);
+  }
   static bool real(const MInst& m) { return !(m.flags & MF_DBG); }
   static u32 realCount(const MBlock& b) {
     u32 n = 0;
@@ -125,7 +129,7 @@ struct Tails {
           res |= x >= RES0;
         for (u32 x : si.defs)
           res |= x >= RES0;
-        unknown |= c > 1 && si.cls == OC_NONE && !res && !(blockJump(T, m) && m.nu);
+        unknown |= c > 1 && si.cls == OC_NONE && !res && !(jumps(m) && m.nu);
         for (u32 d : si.defs)
           for (u32 q = 0; q < live.n;)
             if (live[q] == d) {
@@ -146,7 +150,7 @@ struct Tails {
   // the last instruction leaves or its jumps are all of the block's transfers
   bool explicitEnd(const MBlock& b) {
     i32 k = prev(b, (i32)b.insts.n);
-    return k >= 0 && (blockJump(T, b.insts[(u32)k]) || !b.succs.n || (b.succs.n == 1 && (i32)b.succs[0] == b.ehPad));
+    return k >= 0 && (jumps(b.insts[(u32)k]) || !b.succs.n || (b.succs.n == 1 && (i32)b.succs[0] == b.ehPad));
   }
 
   static void addEdge(MBlock& b, u32 s, double w, bool known) {
@@ -164,9 +168,9 @@ struct Tails {
   // b's insts from at on are gone: its successors by the jumps left, to s as well
   void retarget(MBlock& b, u32 at, u32 s, double w, MBlock* tail) {
     bool known = b.weight.n == b.succs.n;
-    auto jumps = [&](u32 from, u32 to, u32 x) {
+    auto jumpsTo = [&](u32 from, u32 to, u32 x) {
       for (u32 k = from; k < to; k++)
-        if (real(b.insts[k]) && blockJump(T, b.insts[k]) && b.insts[k].sym == x)
+        if (real(b.insts[k]) && jumps(b.insts[k]) && b.insts[k].sym == x)
           return true;
       return false;
     };
@@ -176,7 +180,7 @@ struct Tails {
     for (u32 k = 0; k < old.succs.n; k++) {
       u32 x = old.succs[k];
       double wx = known ? old.weight[k] : 0;
-      bool pad = (i32)x == b.ehPad, head = pad || jumps(0, at, x), in = pad || jumps(at, b.insts.n, x);
+      bool pad = (i32)x == b.ehPad, head = pad || jumpsTo(0, at, x), in = pad || jumpsTo(at, b.insts.n, x);
       if (head && in)
         wx /= 2;
       if (head)
@@ -251,7 +255,7 @@ struct Tails {
       return false;
     const MBlock& R = f.blocks[run[0]];
     MInst j = R.insts[(u32)before(R, (i32)R.insts.n)];
-    if (!blockJump(T, j)) {
+    if (!jumps(j)) {
       if (!haveJump)
         return false;
       j = jump;
@@ -294,7 +298,7 @@ struct Tails {
     for (u32 b = 1; b < nb; b++) {
       const MBlock& B = f.blocks[b];
       i32 k = before(B, (i32)B.insts.n);
-      if (k >= 0 && before(B, k) < 0 && blockJump(T, B.insts[(u32)k]) && B.insts[(u32)k].sym != b)
+      if (k >= 0 && before(B, k) < 0 && jumps(B.insts[(u32)k]) && B.insts[(u32)k].sym != b)
         dest[b] = (i32)B.insts[(u32)k].sym;
     }
     auto last = [&](u32 s) {
@@ -314,7 +318,7 @@ struct Tails {
     for (u32 b = 0; b < nb; b++) {
       MBlock& B = f.blocks[b];
       i32 e = before(B, (i32)B.insts.n);
-      if (e < 0 || !blockJump(T, B.insts[(u32)e]))
+      if (e < 0 || !jumps(B.insts[(u32)e]))
         continue;
       bool any = false;
       for (u32 s : B.succs)
@@ -322,7 +326,7 @@ struct Tails {
       if (!any)
         continue;
       for (MInst& m : B.insts)
-        if (real(m) && blockJump(T, m))
+        if (real(m) && jumps(m))
           m.sym = last(m.sym);
       bool known = B.weight.n == B.succs.n;
       Vec<u32> ss = std::move(B.succs);
@@ -339,7 +343,7 @@ struct Tails {
       }
       // a branch and the jump after it to the same block
       i32 c = before(B, e);
-      if (c >= 0 && blockJump(T, B.insts[(u32)c]) && !B.insts[(u32)c].nd && !(B.insts[(u32)c].flags & MF_SIDE) && B.insts[(u32)c].sym == B.insts[(u32)e].sym)
+      if (c >= 0 && jumps(B.insts[(u32)c]) && !B.insts[(u32)c].nd && !(B.insts[(u32)c].flags & MF_SIDE) && B.insts[(u32)c].sym == B.insts[(u32)e].sym)
         B.insts.erase((u32)c);
     }
   }
@@ -353,7 +357,7 @@ struct Tails {
     for (u32 b = 0; b < f.blocks.n; b++) {
       MBlock& B = f.blocks[b];
       i32 k = prev(B, (i32)B.insts.n);
-      if (k >= 0 && (before(B, k) >= 0 || !blockJump(T, B.insts[(u32)k])) && explicitEnd(B))
+      if (k >= 0 && (before(B, k) >= 0 || !jumps(B.insts[(u32)k])) && explicitEnd(B))
         cand.push(b);
     }
     if (cand.n < 2)
@@ -409,7 +413,7 @@ struct Tails {
       for (u32 k = 0; k < b.weight.n; k++)
         freq[b.succs[k]] += b.weight[k];
       i32 e = haveJump ? -1 : before(b, (i32)b.insts.n);
-      if (e >= 0 && blockJump(T, b.insts[(u32)e])) {
+      if (e >= 0 && jumps(b.insts[(u32)e])) {
         jump = b.insts[(u32)e];
         haveJump = true;
       }
