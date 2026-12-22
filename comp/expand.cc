@@ -239,9 +239,20 @@ struct Expander : Rewriter {
   // the fewest instructions computing x n for an odd n by shifts, adds and
   // subtracts, branch and bound, above bound if none fits (Bernstein,
   // "Multiplication by Integer Constants", Software: Practice and Experience 16(7), 1986)
+  struct MulCost {
+    u64 n = 0;
+    u32 cost = 0, bound = 0;  // what mulCost(n, bound) found
+  };
+  static constexpr u32 MUL_COSTS = 1024;
+  Vec<MulCost> mulCosts;  // direct mapped
   RIVR_NOINLINE u32 mulCost(u64 n, u32 bound) {
     if (n == 1)
       return 0;
+    mulCosts.resize(MUL_COSTS);
+    u32 slot = (u32)(n * 0x9e3779b97f4a7c15ull >> 32) % MUL_COSTS;
+    MulCost m = mulCosts[slot];
+    if (m.n == n && (m.cost <= m.bound || bound <= m.bound))
+      return m.cost <= bound ? m.cost : bound + 1;
     u32 best = bound + 1;
     mulSteps(n, [&](u64 m, u32 sh, i32 s, bool) {
       u32 c = stepOps(sh, s);
@@ -250,6 +261,7 @@ struct Expander : Rewriter {
       if (c < best)
         best = c;
     });
+    mulCosts[slot] = MulCost{n, best, bound};
     return best;
   }
   RIVR_NOINLINE Inst* mulChain(Inst* x, u64 n, u32 cost) {
@@ -1984,13 +1996,19 @@ void formCarries(IRModule& m, IRFunc* f) {
   bool any = false;
   Vec<u32> instPos;
   for (Block* bb : f->blocks) {
-    auto syncPos = [&](u32 from) {
+    // indices, those from 'exact' on without the 'more' instructions made since
+    u32 exact = 0, more = 0;
+    auto syncPos = [&](u32 from, u32 to) {
       if (instPos.n < f->nextId)
         instPos.resize(f->nextId);
-      for (u32 k = from; k < bb->insts.n; k++)
+      for (u32 k = from; k < to; k++)
         instPos[bb->insts[k]->id] = k;
     };
-    syncPos(0);
+    auto posOf = [&](Inst* x) {
+      u32 p = instPos[x->id];
+      return p < exact && bb->insts[p] == x ? p : p + more;
+    };
+    syncPos(0, bb->insts.n);
     for (u32 j = 0; j < bb->insts.n; j++) {
       Inst *c = bb->insts[j], *s = nullptr;
       bool eq0 = c->op == Op::Eq && c->args[1]->op == Op::Const && !c->args[1]->imm;
@@ -2025,14 +2043,18 @@ void formCarries(IRModule& m, IRFunc* f) {
         a = p->args[0];
         b = p->args[1];
       }
-      u32 P = instPos[s->id], Q = instPos[u->id], dirtyP = P;
+      u32 P = posOf(s), Q = posOf(u), dirtyP = P, n = bb->insts.n;
       bool up = P < Q, down = P < Q;
       for (Inst* o : {a, b})
-        up &= !o || o->bb != bb || instPos[o->id] < P;
+        up &= !o || o->bb != bb || posOf(o) < P;
       for (Inst* w : s->users)
-        down &= w == c || w->dead || w->op == Op::DbgValue || w->bb != bb || instPos[w->id] > Q;
+        down &= w == c || w->dead || w->op == Op::DbgValue || w->bb != bb || posOf(w) > Q;
       if (!up && !down)
         continue;
+      if (Q >= exact) {
+        syncPos(exact, Q + 1);
+        exact = Q + 1;
+      }
       if (!up) {
         bb->insts.erase(P);
         bb->insts.insert(--Q, s);
@@ -2066,7 +2088,10 @@ void formCarries(IRModule& m, IRFunc* f) {
       Inst* r = f->emitAt(bb, P + 1, sub ? Op::SubC : Op::AddC, IT_W, u->loc, a, b, s);
       r->lowBits = u->lowBits;
       replaceAllUses(u, r);
-      syncPos(dirtyP);
+      n = bb->insts.n - n;
+      exact += n;
+      more += n;
+      syncPos(dirtyP < Q ? dirtyP : Q, exact);
       any = true;
       j = P;
     }

@@ -2480,34 +2480,42 @@ RIVR_NOINLINE void Opt::outerLoops() {
     if (loopParent[l] < 0)
       for (u32 k : loopBlocks[l])
         outerLoop[k] = (i32)loopBlocks[l][0];
+  for (Vec<u64>& w : feedBits)
+    w.clear();
+  phiNo.resize(f->nextId);
+  u32 no = 0;
+  for (Block* b : irRPO(f))
+    for (Inst* i : b->insts)
+      if (i->op == Op::Phi)
+        phiNo[i->id] = no++;
 }
 
-// the phis r feeds through operations of the same iteration: a recurrence
-// adds them last. Those asked for are read in r's tree or head its block:
-// they dominate r, so what leads from r to them stays in the loops around
-// r (each operation's block dominates the next one's, up to a latch).
-RIVR_NOINLINE void Opt::feeds(Inst* r, Vec<Inst*>& wl) {
-  stamp++;
-  fedAt.resize(f->nextId);
-  seenAt.resize(f->nextId);
-  i32 top = outerLoop[r->bb->id];
-  if (top < 0)
-    return;
-  wl.clear();
-  wl.push(r);
-  while (wl.n) {
-    Inst* x = wl.back();
-    wl.pop();
-    for (Inst* u : x->users)
-      if (u->dead || u->id >= fedAt.n || outerLoop[u->bb->id] != top)
-        continue;
-      else if (u->op == Op::Phi)
-        fedAt[u->id] = stamp;
-      else if (seenAt[u->id] != stamp) {
-        seenAt[u->id] = stamp;
-        wl.push(u);
-      }
-  }
+// by instruction: the phis 64 g on that it feeds through operations of the
+// same outermost loop's iteration, a bit each; uses follow their operation in RPO
+RIVR_NOINLINE const Vec<u64>& Opt::feeds(u32 g) {
+  if (feedBits.n <= g)
+    feedBits.resize(g + 1);
+  Vec<u64>& w = feedBits[g];
+  if (w.n)
+    return w;
+  w.assign(f->nextId, 0);
+  const Vec<Block*>& po = irRPO(f);
+  auto feed = [&](Inst* i, u64 to) {
+    if (to && !i->dead)
+      for (Inst* a : i->args)
+        if (outerLoop[a->bb->id] == outerLoop[i->bb->id])
+          w[a->id] |= to;
+  };
+  // the phis first: a header's precede what feeds them
+  for (Block* b : po)
+    for (u32 k = 0; outerLoop[b->id] >= 0 && k < b->insts.n && b->insts[k]->op == Op::Phi; k++)
+      if (phiNo[b->insts[k]->id] / 64 == g)
+        feed(b->insts[k], 1ull << phiNo[b->insts[k]->id] % 64);
+  for (u32 n = po.n; n--;)
+    for (u32 k = outerLoop[po[n]->id] < 0 ? 0 : po[n]->insts.n; k--;)
+      if (po[n]->insts[k]->op != Op::Phi)
+        feed(po[n]->insts[k], w[po[n]->insts[k]->id]);
+  return w;
 }
 
 // x in y out x in z as x in (y out z) among the leaves of an out tree
@@ -2711,13 +2719,23 @@ bool Opt::reassociateByRank() {
       bool phi = false, hasPhi = b->insts.n && b->insts[0]->op == Op::Phi;
       for (Inst* x : ls)
         phi |= x->op == Op::Phi;
-      if (phi || hasPhi)
-        feeds(r, st);
+      // r feeds the phi p in the same iteration: a recurrence adds p last. p is
+      // read in r's tree or heads its block, so it dominates r and what leads
+      // from r to p stays in the loops around r
+      auto feedsPhi = [&](Inst* p) {
+        i32 top = outerLoop[b->id];
+        if (top < 0 || outerLoop[p->bb->id] != top)
+          return false;
+        u32 g = phiNo[p->id] / 64;
+        if (g < feedBits.n && feedBits[g].n <= r->id)
+          feedBits[g].clear();
+        return (feeds(g)[r->id] >> phiNo[p->id] % 64 & 1) != 0;
+      };
       // leaves complete at their rank, values fed by a recurrence's phis later
       // in order of their depth from those phis; the tree's height
       auto depFed = [&](auto& self, Inst* x, u32 dep) -> bool {
         if (x->op == Op::Phi)
-          return x->id < fedAt.n && fedAt[x->id] == stamp;
+          return feedsPhi(x);
         if (x->bb != b || !isPure(x) || dep > 16)
           return false;
         // memoized by depth: a search from deeper finds no more, one from
@@ -2794,7 +2812,7 @@ bool Opt::reassociateByRank() {
         for (Inst* p : b->insts) {
           if (p->op != Op::Phi)
             break;
-          if (!p->dead && fedAt[p->id] == stamp) {
+          if (!p->dead && feedsPhi(p)) {
             loopRec = true;
             break;
           }
@@ -6033,7 +6051,6 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
     kill(p->term());
   if (!++stamp) {
     seenAt.fill(0);
-    fedAt.fill(0);
     stamp = 1;
   }
   u32 mark = stamp;
@@ -9031,6 +9048,7 @@ void Opt::trimScratch() {
   trimNestedVec(loadOut, 64, 1024);
   loadOutValid = false;
   trimNestedVec(dseIn, 64, 1024);
+  trimNestedVec(feedBits, 64, 1024);
   rpo = {};
   order = {};
   idom = {};
@@ -9039,7 +9057,7 @@ void Opt::trimScratch() {
       TRIM_VEC(simpWl),
       TRIM_VEC(simpIn),
       TRIM_VEC(rank),
-      TRIM_VEC(fedAt),
+      TRIM_VEC(phiNo),
       TRIM_VEC(seenAt),
       TRIM_VEC(treeAt),
       TRIM_VEC(height),
@@ -9094,7 +9112,7 @@ void Opt::trimScratch() {
     aoSeen.reset();
     aoGen = 0;
   }
-  if (!fedAt.n && !seenAt.n)
+  if (!seenAt.n)
     stamp = 0;
   if (!treeAt.n && !fedMemo.n)
     tree = 0;
@@ -9116,7 +9134,6 @@ static Opt& getOpt(IRModule& m, IRFunc* f) {
   o.resetEpochs();
   optConstCache.clear();
   if (o.stamp > 0x7fffffffu) {
-    o.fedAt.fill(0);
     o.seenAt.fill(0);
     o.stamp = 0;
   }

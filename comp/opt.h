@@ -123,7 +123,9 @@ struct Opt : OptEpochs {
   // --- reassociation by rank (Briggs and Cooper, "Effective partial
   // redundancy elimination", PLDI 1994; LLVM's Reassociate) ---
   Vec<u64> rank;           // by id: the block's order in RPO, then the depth in it
-  Vec<u32> fedAt, seenAt;  // stamps: the phis a root feeds within an iteration
+  Vec<u32> phiNo;          // by id: the phi's number in RPO
+  Vec<Vec<u64>> feedBits;  // by 64 phis: feeds(), empty until asked for
+  Vec<u32> seenAt;         // stamps
   Vec<u32> treeAt;         // stamps: the operations of the current tree
   Vec<u64> height;         // by id: of the current tree's operations
   Vec<u64> fedMemo;        // by id: tree stamp, the depths found unfed from and fed up to
@@ -133,7 +135,7 @@ struct Opt : OptEpochs {
   Inst* emit(Op op, Inst* x, Inst* y, Block* b, u32& j, Loc loc);
   void ranks();
   void outerLoops();
-  void feeds(Inst* r, Vec<Inst*>& wl);
+  const Vec<u64>& feeds(u32 g);
   // x is an inner node of r's tree: of its operation, its one user in the tree
   static bool innerOf(Inst* x, Inst* r) { return x->op == r->op && x->ty == r->ty && x->bb == r->bb && irRealUsers(x) == 1; }
   bool factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, const Loc& loc);

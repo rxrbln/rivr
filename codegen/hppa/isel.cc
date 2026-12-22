@@ -288,18 +288,19 @@ struct Sel : ISel {
   // 64-bit products), which the same xmpyu gives
   RIVR_NOINLINE Inst* otherWord(Inst* i) {
     ::Op o = i->op == ::Op::Mul ? ::Op::MulHU : ::Op::Mul;
-    bool after = false;
-    for (Inst* x : i->bb->insts) {
-      if (x == i) {
-        after = true;
-        continue;
-      }
-      if (!after || x->dead || x->op != o || folded[x->id])
-        continue;
-      if ((x->args[0] == i->args[0] && x->args[1] == i->args[1]) || (x->args[0] == i->args[1] && x->args[1] == i->args[0]))
-        return x;
-    }
-    return nullptr;
+    Inst *a = i->args[0], *b = i->args[1], *r = nullptr;
+    if (isC(a))
+      std::swap(a, b);
+    for (Inst* x : a->users)
+      if (!x->dead && x->op == o && x->bb == i->bb && !folded[x->id] && at[x->id] > at[i->id] && (!r || at[x->id] < at[r->id]) &&
+          ((x->args[0] == a && x->args[1] == b) || (x->args[0] == b && x->args[1] == a)))
+        r = x;
+    return r;
+  }
+  void foldMore(Block* b) override {
+    at.resize(f.nextId);
+    for (u32 k = 0; k < b->insts.n; k++)
+      at[b->insts[k]->id] = k;
   }
   RIVR_NOINLINE MInst xmpyu(u32 d, u32 a, u32 b, u32 halves) {
     MInst m = mR(XMPYU, d, a, b);
