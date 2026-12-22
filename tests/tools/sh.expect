@@ -218,3 +218,10 @@ s=b arg=
 s=? arg=z
 s=: arg=a
 -- exit 0
+== noclobber
+protected
+diagnosed
+first
+second
+forced
+normal

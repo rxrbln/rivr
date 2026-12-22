@@ -376,3 +376,9 @@ E: sort: outorder:3: disorder: b
 == -c -u <dups
 -- exit 1
 E: sort: -:3: disorder: x
+== -C <inorder
+-- exit 0
+== -C <outorder
+-- exit 1
+== -C -u <dups
+-- exit 1

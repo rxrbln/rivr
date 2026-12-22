@@ -10,6 +10,8 @@ import std.string;
 
 pub const bool CAN_CHOWN = false, CAN_SET_TIMES = false;
 
+pub fn i64 open_noclobber(*u8 path, i64 mode) return open(path, O_WRONLY | O_CREAT | O_EXCL, mode);
+
 fn bool has_prefix(*u8 s, *u8 pfx, isize n) {
     for (isize i = 0; i < n; i += 1)
         if (s[i] != pfx[i])

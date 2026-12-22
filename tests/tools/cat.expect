@@ -3,6 +3,11 @@
 one
 two
 three
+== -u <a
+-- exit 0
+one
+two
+three
 == @a @b <a
 -- exit 0
 one

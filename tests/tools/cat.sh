@@ -15,6 +15,7 @@ run() {
 }
 
 run a
+run a -u
 run a @a @b
 run a @nonl @a
 run a -n @b

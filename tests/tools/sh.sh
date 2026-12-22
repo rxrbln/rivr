@@ -384,4 +384,12 @@ while getopts ":a:b" o -b -z -a; do
 done
 '
 
+echo "== noclobber"
+$PROG -C -c 'echo first > "$1" && echo second >> "$1"' sh "$d/new"
+$PROG -c 'set -o noclobber; echo lost > "$1"' sh "$d/new" 2> "$d/err" || echo protected
+[ -s "$d/err" ] && echo diagnosed
+cat "$d/new"
+$PROG -c 'set -C; echo forced >| "$1"; set +C; echo normal > "$2"' sh "$d/new" "$d/file"
+cat "$d/new" "$d/file"
+
 rm -rf $d

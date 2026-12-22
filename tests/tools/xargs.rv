@@ -16,7 +16,7 @@ struct Opts {
     bool nul, no_run_empty, trace, has_delim;
     u8 delim;
     i64 max_args;
-    *u8 replace;
+    *u8 replace, eof;
 }
 
 Opts o;
@@ -107,11 +107,6 @@ fn i64 run_cmd(*Vec<*u8> args) {
     rc
 }
 
-fn read_all_stdin(*String out) {
-    Reader r(stdin);
-    r.read_all(out);
-}
-
 fn bool is_space(u8 c) return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 
 fn tokenize_delim(*String data, u8 delim, *Vec<*u8> items) {
@@ -132,56 +127,48 @@ fn tokenize_delim(*String data, u8 delim, *Vec<*u8> items) {
     }
 }
 
-fn tokenize_lines_replace(*String data, *Vec<*u8> items) {
-    *u8 p = data.c();
-    isize n = data.len(), i = 0;
-    while i < n {
-        while (i < n && (p[i] == ' ' || p[i] == '\t'))
-            i += 1;
-        isize start = i;
-        while (i < n && p[i] != '\n')
-            i += 1;
-        isize end = i;
-        if (i < n && p[i] == '\n')
-            i += 1;
-        if end > start {
-            String tok;
-            tok.append(&p[start], end - start);
-            items.push(str_dup(tok.c()));
-        }
-    }
+// Compare complete arguments after quote removal, before batching or replacement.
+fn bool add_item(*String tok, *Vec<*u8> items) {
+    if (o.eof != null && o.eof[0] != 0 && strcmp(tok.c(), o.eof) == 0)
+        return false;
+    items.push(str_dup(tok.c()));
+    tok.clear();
+    true
 }
 
-fn tokenize_whitespace(*String data, *Vec<*u8> items) {
-    *u8 p = data.c();
-    isize n = data.len(), i = 0;
-    while i < n {
-        while (i < n && is_space(p[i]))
-            i += 1;
-        if (i >= n)
-            break;
-        String tok;
-        while i < n && !is_space(p[i]) {
-            if p[i] == '\'' || p[i] == '"' {
-                u8 q = p[i];
-                i += 1;
-                while i < n && p[i] != q {
-                    tok.push(p[i]);
-                    i += 1;
-                }
-                if (i < n)
-                    i += 1;
-            } else if p[i] == '\\' && i + 1 < n {
-                i += 1;
-                tok.push(p[i]);
-                i += 1;
+fn tokenize(*Reader r, *Vec<*u8> items) {
+    Str blk;
+    String tok;
+    u8 quote = 0;
+    bool escaped = false, started = false;
+    while r.chunk(&blk) {
+        for (isize i = 0; i < blk.n; i += 1) {
+            u8 c = blk.p[i];
+            if escaped {
+                tok.push(c);
+                escaped = false;
+            } else if quote != 0 {
+                if (c == quote)
+                    quote = 0;
+                else
+                    tok.push(c);
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '\'' || c == '"' {
+                quote = c;
+            } else if is_space(c) && (!started || o.replace == null || c == '\n') {
+                if (started && !add_item(&tok, items))
+                    return;
+                started = false;
+                continue;
             } else {
-                tok.push(p[i]);
-                i += 1;
+                tok.push(c);
             }
+            started = true;
         }
-        items.push(str_dup(tok.c()));
     }
+    if (started)
+        add_item(&tok, items);
 }
 
 fn *u8 replace_all(*u8 s, *u8 needle, *u8 repl) {
@@ -254,6 +241,20 @@ fn isize main(isize argc, **u8 argv) {
                 return 1;
             }
             o.max_args = n;
+            i += 1;
+            continue;
+        }
+        if a[1] == 'E' {
+            if a[2] != 0 {
+                o.eof = &a[2];
+            } else {
+                i += 1;
+                if i >= argc {
+                    fprintf(stderr, "xargs: option requires an argument -- 'E'\n");
+                    return 1;
+                }
+                o.eof = argv[i];
+            }
             i += 1;
             continue;
         }
@@ -331,18 +332,15 @@ fn isize main(isize argc, **u8 argv) {
         base_cmd.push("echo");
     }
 
-    String data;
-    read_all_stdin(&data);
-
+    Reader r(stdin);
     Vec<*u8> items;
-    if (o.nul)
-        tokenize_delim(&data, 0, &items);
-    else if (o.has_delim)
-        tokenize_delim(&data, o.delim, &items);
-    else if (o.replace != null)
-        tokenize_lines_replace(&data, &items);
-    else
-        tokenize_whitespace(&data, &items);
+    if o.nul || o.has_delim {
+        String data;
+        r.read_all(&data);
+        tokenize_delim(&data, if (o.nul) 0 else o.delim, &items);
+    } else {
+        tokenize(&r, &items);
+    }
 
     isize status = 0;
     if items.len() == 0 {

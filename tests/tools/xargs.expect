@@ -35,3 +35,9 @@ y
 <single quoted>
 <back space>
 -- exit 0
+== logical EOF
+[one]
+[one two]
+[one]
+[]
+[two]
