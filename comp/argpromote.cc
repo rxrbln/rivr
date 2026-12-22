@@ -233,7 +233,7 @@ struct Promoter {
     Vec<Acc> accs;
     for (u32 k = 0; k < g->nparams; k++) {
       Acc a;
-      if (!args[k] || g->paramTy[k] != IT_W || !param(g, args[k], a))
+      if (!args[k] || args[k]->bb != g->blocks[0] || g->paramTy[k] != IT_W || !param(g, args[k], a))
         continue;
       bool ok = true;
       for (const Site& c : cs)
@@ -284,9 +284,6 @@ struct Promoter {
     // the function: each value into a local slot its accesses use, every
     // return also giving the slots' values
     Block* entry = g->blocks[0];
-    u32 at = 0;
-    while (at < entry->insts.n && entry->insts[at]->op == Op::Arg)
-      at++;
     Vec<Inst*> slots;
     for (u32 j = 0; j < ks.n; j++) {
       Inst* a = args[ks[j]];
@@ -313,8 +310,12 @@ struct Promoter {
       st->size = accs[j].size;
       addArg(st, s);
       addArg(st, a);
-      entry->insts.insert(at++, s);
-      entry->insts.insert(at++, st);
+      // right behind the argument, before its first use
+      u32 at = 0;
+      while (entry->insts[at] != a)
+        at++;
+      entry->insts.insert(++at, s);
+      entry->insts.insert(++at, st);
       fnSlots[g->index].add().push(s);
       slots.push(s);
     }
