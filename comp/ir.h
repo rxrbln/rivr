@@ -536,6 +536,7 @@ struct IRFunc {
   Vec<BlockWeight> blockWeights;
   Vec<double> edgeWeights;
   bool inlineHint = false;
+  bool softInline = false;  // the hint only enlarges the budget (C's inline)
   bool noinline = false;
   bool exported = false;          // pub (and main): a global symbol, a root of objects
   bool weak = false;              // STB_WEAK linkage

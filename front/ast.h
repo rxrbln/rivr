@@ -468,6 +468,7 @@ struct Func {
   bool used = false;
   bool checked = false;
   bool inlineHint = false;
+  bool softInline = false;  // C's inline: a larger budget, not a demand
   bool noinline = false;  // never inlined (C noinline attribute)
   bool cConv = false;     // 'fn cdecl'
   bool cxx = false;       // C++: a block's value may be an object that lives on

@@ -2741,6 +2741,7 @@ struct CParser {
     f->isPure |= sp.isPure;
     f->noinline |= sp.noinline;
     f->inlineHint |= sp.alwaysInline;
+    f->softInline &= !sp.alwaysInline;
     std::string_view n = S(f->name);
     f->returnsTwice |= sp.returnsTwice || n == "setjmp" || n == "_setjmp" || n == "sigsetjmp" || n == "__sigsetjmp" ||
                        n == "getcontext" || n == "savectx" || n == "vfork";

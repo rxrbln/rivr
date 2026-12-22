@@ -421,11 +421,12 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
                    (f->cConv ? 8u : 0) | (f->sret ? 16u : 0) | (f->hasAlloca ? 32u : 0) |
                    (f->variadic ? 64u : 0) | (f->isConst ? 128u : 0) | (f->isPure ? 256u : 0) |
                    (f->returnsTwice ? 512u : 0) | (f->weak ? 1024u : 0) | (f->noinline ? 2048u : 0) |
-                   (f->undef ? 4096u : 0));
+                   (f->undef ? 4096u : 0) | (f->softInline ? 8192u : 0));
   if (!c.write) {
     c.chk(f->index == fi && f->retTy <= IT_VF16);
     f->retVal = (ffl & 1) != 0;
     f->inlineHint = (ffl & 2) != 0;
+    f->softInline = (ffl & 8192) != 0;
     f->exported = (ffl & 4) != 0;
     f->cConv = (ffl & 8) != 0;
     f->sret = (ffl & 16) != 0;

@@ -13,13 +13,14 @@
 
 namespace {
 
-const u32 SMALL = 40;           // callees up to this cost are inlined
-const u32 GROWTH = 4000;        // a caller grows to at most this cost
-const u32 HINT_GROWTH = 20000;  // and for 'inline' hints
-const u32 SIZE_SMALL = 8;       // -Os: about what a call sequence costs
-const u32 TINY_SMALL = 5;       // -Oz: only trivial getters/wrappers
-const u32 SPEC_MAX = 400;       // max callee cost for specialization
-const u32 SPEC_CLONES = 4;      // max specialized clones per callee
+const u32 SMALL = 40;              // callees up to this cost are inlined
+const u32 SOFT_SMALL = 3 * SMALL;  // C's 'inline' functions
+const u32 GROWTH = 4000;           // a caller grows to at most this cost
+const u32 HINT_GROWTH = 20000;     // and for 'inline' hints
+const u32 SIZE_SMALL = 8;          // -Os: about what a call sequence costs
+const u32 TINY_SMALL = 5;          // -Oz: only trivial getters/wrappers
+const u32 SPEC_MAX = 400;          // max callee cost for specialization
+const u32 SPEC_CLONES = 4;         // max specialized clones per callee
 
 const u32 SITE_MAX = 8 * SMALL;  // cost limit for call-site analysis and loop bonuses
 
@@ -728,6 +729,7 @@ struct Inliner {
     for (InlineSite s : g->sites)
       nf->sites.push(s);
     nf->inlineHint = g->inlineHint;
+    nf->softInline = g->softInline;
     nf->exported = false;
     nf->sret = g->sret;
     nf->cConv = g->cConv;
@@ -1619,7 +1621,7 @@ struct Inliner {
           if (own[g->index] || coldFn[g->index] || g->cold || !g->blocks.n || g->noinline)
             continue;
           bool isColdSite = call->bb->id < coldBlk.n && coldBlk[call->bb->id] != 0;
-          bool hardHint = g->inlineHint && !g->weak;
+          bool hardHint = g->inlineHint && !g->weak && !g->softInline;
           // don't pull a multi-page frame from a conditional call into the caller
           if (!hardHint && !entry && slotBytes[g->index] >= 4096)
             continue;
@@ -1648,10 +1650,11 @@ struct Inliner {
                      isLeaf[g->index] && loopSite();
           bool tailLeaf = !M.size && M.level >= 2 && M.level < 3 && !hardHint && !once && !hot &&
                           isLeaf[g->index] && gc <= 3 * SMALL / 2 && isTailCall(call);
-          u32 lim = M.size >= 2 ? TINY_SMALL : M.size                             ? SIZE_SMALL
-                                           : M.level >= 3 || hot || g->inlineHint ? 2 * SMALL
-                                           : tailLeaf                             ? 3 * SMALL / 2
-                                                                                  : SMALL;
+          u32 lim = M.size >= 2 ? TINY_SMALL : M.size                                   ? SIZE_SMALL
+                                           : g->softInline && g->inlineHint && !g->weak ? SOFT_SMALL
+                                           : M.level >= 3 || hot || g->inlineHint       ? 2 * SMALL
+                                           : tailLeaf                                   ? 3 * SMALL / 2
+                                                                                        : SMALL;
           // a single-block callee passed a stack slot (e.g. a small constructor)
           // lets SROA remove the slot, its zeroing, address and reload
           if (M.size && g->blocks.n == 1)

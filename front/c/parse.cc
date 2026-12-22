@@ -4159,6 +4159,7 @@ void CParser::define(Declor& d, const Spec& sp) {
   f->loc = d.loc;
   f->checked = true;
   f->inlineHint = sp.inl || sp.alwaysInline;
+  f->softInline = !sp.alwaysInline;
   addFunc(f);
   addHooks(f, get(names, d.name)->hooks, d.loc);
   fn = f;
@@ -6637,6 +6638,7 @@ CxxFunc* CParser::cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStru
     f->ty = astFt;
     f->ret = astRet;
     f->inlineHint = sp.inl || sp.alwaysInline;
+    f->softInline = !sp.alwaysInline;
     if (x)
       x->fn = f;
     else

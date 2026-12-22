@@ -722,6 +722,7 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
     f->ty = astFt;
     f->ret = astRet;
     f->inlineHint = sp.inl || sp.alwaysInline;
+    f->softInline = !sp.alwaysInline;
     f->noinline = std::string_view(S(cand->mangled)) == "__jit_debug_register_code";
     if (x)
       x->fn = f;

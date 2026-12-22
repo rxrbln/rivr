@@ -3630,6 +3630,7 @@ struct Lower {
     f->variadic = fn->variadic;
     f->nparams = fn->params.n;
     f->inlineHint = fn->inlineHint;
+    f->softInline = fn->softInline;
     f->noinline = fn->noinline;
     f->isConst = fn->isConst;
     f->isPure = fn->isPure;

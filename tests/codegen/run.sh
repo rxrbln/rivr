@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 ulimit -d "${RIVR_MEMLIMIT:-2097152}"
 out=tmp/tests/codegen
 mkdir -p "$out"
-[ "$#" -gt 0 ] || set -- tests/codegen/*.rv
+[ "$#" -gt 0 ] || set -- tests/codegen/*.rv $(grep -l "^// codegen:" tests/c/*.c)
 count=0
 for src do
 	base=$out/$(basename "$src" .rv)
