@@ -108,9 +108,8 @@ fn i64, bool parse_i64_arg(*u8 s) {
     if s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X') {
         base = 16;
         i += 2;
-    } else if s[i] == '0' && is_oct(s[i + 1]) {
+    } else if s[i] == '0' {
         base = 8;
-        i += 1;
     }
     isize start = i;
     u64 v = 0;
@@ -241,6 +240,22 @@ fn isize main(isize argc, **u8 argv) {
                 continue;
             }
 
+            // Numbering restarts after the highest operand used on each format pass.
+            isize end = i, numbered = 0;
+            while (is_digit(fmt[end]))
+                end += 1;
+            if end > i && fmt[end] == '$' {
+                Str digits(&fmt[i], end - i);
+                u64 index, bool ok = digits.to_uint((argc - start_pos) as u64);
+                if !ok || index == 0 {
+                    fprintf(stderr, "printf: invalid or missing argument number\n");
+                    out.flush();
+                    return 1;
+                }
+                numbered = start_pos + index as isize;
+                i = end + 1;
+            }
+
             Flag fl = 0;
             bool alt = false;
             while true {
@@ -307,7 +322,13 @@ fn isize main(isize argc, **u8 argv) {
                 break;
             i += 1;
 
-            *u8 arg = next_arg(argc, argv, &pos);
+            *u8 arg;
+            if numbered != 0 {
+                arg = argv[numbered - 1];
+                pos = max(pos, numbered);
+            } else {
+                arg = next_arg(argc, argv, &pos);
+            }
             switch conv {
             case 's':
                 out.str(arg, fl, w, pr);
