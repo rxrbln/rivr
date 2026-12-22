@@ -2048,6 +2048,13 @@ bool Opt::simplifyInst(Inst* i) {
     if (devirtCall(i))
       return true;
   }
+  // the zero lanes a reduction of one step starts from
+  if (isVecTy(i->ty) && !isVecFloat(i->ty) && (i->op == Op::Add || i->op == Op::Or || i->op == Op::Xor))
+    for (u32 k = 0; k < 2; k++)
+      if (Inst* z = i->args[k]; z->op == Op::VSplat && isK(z->args[0], 0)) {
+        replace(i, i->args[1 - k]);
+        return true;
+      }
   // lane masks are no scalar truth values
   if (isVecTy(i->ty) && (isCmp(i->op) || isFCmp(i->op)))
     return false;
