@@ -2941,9 +2941,23 @@ bool Opt::reassociateByRank() {
         sorted.push(x);
       msort(sorted, [&](Inst* x, Inst* y) { return key[x->id] < key[y->id]; });
       // rewritten when lower (tree height, Baer and Bovet 1968) or with fewer operations
-      u64 g = at(sorted[0]);
-      for (u32 p = 1; p < sorted.n; p++)
-        g = (at(sorted[p]) > g ? at(sorted[p]) : g) + 1;
+      auto chainHeight = [&] {
+        u64 g = at(sorted[0]);
+        for (u32 p = 1; p < sorted.n; p++)
+          g = (at(sorted[p]) > g ? at(sorted[p]) : g) + 1;
+        return g;
+      };
+      u64 g = chainHeight();
+      // a constant after the latest operand would lengthen the path through it
+      // (an address keeps it, for its displacement)
+      if (sorted.n >= 4 && isC(sorted.back()) && !r->ptr) {
+        std::swap(sorted[sorted.n - 1], sorted[sorted.n - 2]);
+        u64 early = chainHeight();
+        if (early < g)
+          g = early;
+        else
+          std::swap(sorted[sorted.n - 1], sorted[sorted.n - 2]);
+      }
       if (!factored && g >= h)
         continue;
       // a recurrence's or with registers to spare; else not more leaves live

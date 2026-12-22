@@ -521,6 +521,13 @@ u8 ISel::addrUses(Inst* a) {
   return flags;
 }
 
+// (u + v) + c, both sums only x's: one lea of its own, so the lea of a sum
+// with x need not take c (a third part, slower on many cores)
+static bool leaOfThree(Inst* x) {
+  Inst* s = x->args.n ? x->args[0] : nullptr;
+  return x->op == Op::Add && ISel::isC(x->args[1]) && s->op == Op::Add && !ISel::isC(s->args[1]) && irSoleUser(s) && irSoleUser(x);
+}
+
 ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
   Addr r;
   Inst* top = a;
@@ -577,7 +584,7 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
     }
     // (j + c) << s is j << s plus c << s, unless j + c is computed anyway
     // (an induction variable's next value): then j would stay live too
-    if (x->op == Op::Add && isC(x->args[1]) && (!insAt.n || !insAt[x->id]) && onlyAddresses(x) && indexDisp() &&
+    if (!(self && leaOfThree(x)) && x->op == Op::Add && isC(x->args[1]) && (!insAt.n || !insAt[x->id]) && onlyAddresses(x) && indexDisp() &&
         !condUser(x) &&
         !__builtin_add_overflow(d, (i64)((u64)x->args[1]->imm << s), &nd) && dispOk(nd)) {
       d = nd;
@@ -590,7 +597,7 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
       return r;
     if (x->op == Op::Slot || absorbed(x))
       continue;
-    if (indexDisp())
+    if (indexDisp() && !(self && leaOfThree(b)))
       b = peel(b, d);
     if (absorbed(b))
       continue;
