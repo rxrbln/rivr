@@ -30,6 +30,9 @@ u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need, const V
 // from the entry, or edges that cannot be split
 bool frameBlocks(MFunc& f, Target& T, const Vec<u8>& need, Vec<u8>& at);
 
+// the last instruction of b if it is only a jump to another block, -1 else
+i32 lastJump(const MFunc& f, Target& T, u32 b);
+
 // the same for one save point
 void savedBlocks(const MFunc& f, const Vec<u8>& need, Vec<u8>& at);
 

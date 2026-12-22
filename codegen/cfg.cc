@@ -847,8 +847,7 @@ void patchFrame(MFunc& f, i64 inargOff, u32 keepFlags) {
     }
 }
 
-// the last instruction of b if it is a jump to another block, -1 else
-static i32 lastJump(const MFunc& f, Target& T, u32 b) {
+i32 lastJump(const MFunc& f, Target& T, u32 b) {
   const Vec<MInst>& is = f.blocks[b].insts;
   i32 k = (i32)is.n - 1;
   while (k >= 0 && (is[(u32)k].flags & MF_DBG))

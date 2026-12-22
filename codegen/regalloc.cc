@@ -23,6 +23,7 @@
 #include <cmath>
 #include "codegen/cfg.h"
 #include "codegen/frame.h"
+#include "codegen/spill.h"
 #include "codegen/target.h"
 
 namespace {
@@ -3124,21 +3125,18 @@ void Allocator::rewriteOperands() {
 
 }  // namespace
 
-// the spill slot m accesses, -1 for none
-static i32 slotOf(const MFunc& f, const MInst& m, u32 first) {
+i32 slotOf(const MFunc& f, const MInst& m, u32 first) {
   return !(m.flags & MF_DBG) && (m.flags & MF_FRAME) && m.sym >= first && m.sym < f.slots.n ? (i32)m.sym : -1;
 }
 
-// m is exactly a spill load of r[0], or a spill store of the register
-// returned, of any class (classes may share registers)
-static bool isSpillLoad(Target& T, const MInst& m) {
+bool isSpillLoad(Target& T, const MInst& m) {
   for (u32 c = 0; m.nd == 1 && m.r[0] < NPHYS && c < RC_COUNT; c++)
     if (sameInst(m, T.spillLoad(m.r[0], m.sym, (u8)c)))
       return true;
   return false;
 }
 
-static i32 spillStoreReg(Target& T, const MInst& m) {
+i32 spillStoreReg(Target& T, const MInst& m) {
   for (u32 j = 0; !m.nd && j < m.nu; j++)
     for (u32 c = 0; m.r[j] < NPHYS && c < RC_COUNT; c++)
       if (sameInst(m, T.spillStore(m.r[j], m.sym, (u8)c)))
@@ -3255,17 +3253,25 @@ static RIVR_NOINLINE void coalesceSlots(MFunc& f, Target& T, u32 first) {
   // slots with spill stores: the others (written otherwise) keep their own
   Vec<u8> known;
   known.assign(ns, 0);
+  // left out of its middle (a side jump, a landing pad) a block's store does
+  // not end what is live there
+  Vec<u8> open;
+  open.resize(nb);
   for (u32 b = 0; b < nb; b++) {
+    const MBlock& mb = f.blocks[b];
+    open[b] = mb.ehPad >= 0 || sideJump(T, mb.insts) != mb.insts.n;
     u64 *g = gen.p + (size_t)b * W, *k = kill.p + (size_t)b * W;
-    for (u32 j = f.blocks[b].insts.n; j-- > 0;) {
+    for (u32 j = mb.insts.n; j-- > 0;) {
       const MInst& m = f.blocks[b].insts[j];
       i32 s = slotOf(f, m, first);
       if (s < 0)
         continue;
       u32 x = (u32)s - first;
       if (spillStoreReg(T, m) >= 0) {
-        clr(g, x);
-        set(k, x);
+        if (!open[b]) {
+          clr(g, x);
+          set(k, x);
+        }
         known[x] = 1;
       } else
         set(g, x);
@@ -3312,9 +3318,9 @@ static RIVR_NOINLINE void coalesceSlots(MFunc& f, Target& T, u32 first) {
           }
         }
       }
-      if (store)
+      if (store && !open[b])
         clr(live.p, x);
-      else
+      else if (!store)
         set(live.p, x);
     }
   }
@@ -3628,10 +3634,6 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
     over.resize(f.slots.n);
   CopyTracker ct(T);
   Vec<u32>&uses = h.uses, &defs = h.defs;
-  struct ExitSlot {
-    u16 reg;
-    i32 slot;
-  };
   struct ExitSpan {
     u32 copyOff = 0, copyLen = 0;
     bool saved = false;
@@ -3641,7 +3643,7 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
   Vec<u8> needExit;
   Vec<ExitSpan> exitAt;
   Vec<ExitCopy> exitCopies;
-  u32 nb = f.blocks.n, reachN = nb;
+  u32 nb = f.blocks.n;
   order.reserve(nb);
   if (nb > 1) {
     blockPreds(f, preds);
@@ -3674,131 +3676,12 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
     }
     for (u32 l = 0, r = order.n; l + 1 < r; l++, r--)
       std::swap(order[l], order[r - 1]);
-    reachN = order.n;
     for (u32 b = 0; b < nb; b++)
       if (!vis[b])
         order.push(b);
   } else {
     for (u32 b = 0; b < nb; b++)
       order.push(b);
-  }
-  // Forward must-dataflow (Kildall 1973) for available register-holds-spill-slot
-  // facts across merges and loop back-edges.
-  Vec<Vec<ExitSlot>> outSlot;
-  Vec<u8> dfVis;
-  auto meetSlots = [&](u32 bi, bool requireAll) {
-    h.reset();
-    // a landing pad is entered out of the middle of its predecessors
-    if (bi == 0 || !preds.n || !preds[bi].n || f.blocks[bi].isEhPad)
-      return;
-    bool firstP = true;
-    for (u32 p : preds[bi]) {
-      if (!dfVis[p]) {
-        if (requireAll) {
-          h.reset();
-          return;
-        }
-        continue;
-      }
-      const Vec<ExitSlot>& os = outSlot[p];
-      if (firstP) {
-        for (const ExitSlot& es : os)
-          h.slot[es.reg] = es.slot;
-        firstP = false;
-      } else {
-        if (!os.n) {
-          h.reset();
-          return;
-        }
-        u32 j = 0;
-        for (u32 r = 0; r < NPHYS; r++)
-          if (h.slot[r] >= 0) {
-            while (j < os.n && os[j].reg < r)
-              j++;
-            if (j >= os.n || os[j].reg != r || os[j].slot != h.slot[r])
-              h.slot[r] = -1;
-          }
-      }
-    }
-  };
-  if (hasSpills && nb > 1) {
-    outSlot.resize(nb);
-    dfVis.assign(nb, 0);
-    Vec<u8> hasSide;
-    hasSide.assign(nb, 0);
-    for (u32 k = 0; k < reachN; k++) {
-      u32 bi = order[k];
-      hasSide[bi] = sideJump(T, f.blocks[bi].insts) != f.blocks[bi].insts.n;
-    }
-    Vec<ExitSlot> cur;
-    bool changed = true;
-    while (changed) {
-      changed = false;
-      for (u32 k = 0; k < reachN; k++) {
-        u32 bi = order[k];
-        if (hasSide[bi]) {
-          if (!dfVis[bi]) {
-            dfVis[bi] = 1;
-            changed = true;
-          }
-          continue;
-        }
-        meetSlots(bi, false);
-        const Vec<MInst>& is = f.blocks[bi].insts;
-        for (u32 idx = 0; idx < is.n; idx++) {
-          const MInst& m = is[idx];
-          if (m.flags & MF_DBG)
-            continue;
-          if (m.op == OP_ASM) {
-            h.reset();
-            continue;
-          }
-          i32 s = slotOf(f, m, first);
-          if (s >= 0) {
-            if (isSpillLoad(T, m)) {
-              h.forget(m.r[0]);
-              h.slot[m.r[0]] = s;
-              continue;
-            }
-            i32 r = spillStoreReg(T, m);
-            if (r >= 0) {
-              if (h.slot[(u32)r] != s) {
-                h.written(s);
-                h.slot[(u32)r] = s;
-              }
-              continue;
-            }
-          }
-          u32 cd, cs;
-          if (!m.pred && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS && T.ri.cls[cd] == T.ri.cls[cs]) {
-            i32 srcSlot = h.slot[cs];
-            h.after(m, s);
-            if (srcSlot >= 0 &&
-                (T.ri.cls[cd] == RC_INT ? !m.aux && !m.imm
-                                        : (T.fullCopy(m) || (T.ri.cls[cd] == RC_FP && !m.aux && !m.imm && f.slots[(u32)srcSlot].size <= 8))) &&
-                !ct.aliases(cd, cs))
-              h.slot[cd] = srcSlot;
-            continue;
-          }
-          h.after(m, s);
-        }
-        cur.clear();
-        for (u32 r = 0; r < NPHYS; r++)
-          if (h.slot[r] >= 0)
-            cur.push(ExitSlot{(u16)r, h.slot[r]});
-        Vec<ExitSlot>& prev = outSlot[bi];
-        bool same = dfVis[bi] && cur.n == prev.n;
-        for (u32 i = 0; same && i < cur.n; i++)
-          same = cur[i].reg == prev[i].reg && cur[i].slot == prev[i].slot;
-        if (!same) {
-          prev.resize(cur.n);
-          if (cur.n)
-            memcpy(prev.p, cur.p, cur.n * sizeof(ExitSlot));
-          dfVis[bi] = 1;
-          changed = true;
-        }
-      }
-    }
   }
   auto saveExit = [&](u32 b) {
     if (!needExit.n || !needExit[b])
@@ -3814,12 +3697,8 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
   };
   for (u32 bi : order) {
     MBlock& mb = f.blocks[bi];
-    if (hasSpills) {
-      if (nb > 1)
-        meetSlots(bi, true);
-      else
-        h.reset();
-    }
+    if (hasSpills)
+      h.reset();
     u32 pred = bi > 0 && preds.n && preds[bi].n == 1 && preds[bi][0] != bi && !mb.isEhPad ? preds[bi][0] : NONE;
     if (pred != NONE && exitAt[pred].saved) {
       const ExitSpan& es = exitAt[pred];
@@ -4187,6 +4066,7 @@ void regalloc(MFunc& f, Target& T, SpillStats* stats) {
   }
   if (!f.returnsTwice)
     coalesceSlots(f, T, first);
+  moveSpills(f, T, first, asc.bfreq);
   redundantReloads(f, T, first);
   deadSpillStores(f, T, first);
   if (stats && first < f.slots.n)
