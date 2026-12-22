@@ -701,6 +701,22 @@ obj_atomic64() {
 	done
 }
 
+# weak.c: weak functions without (1) and with (2) the object that defines
+# them, on the host also in a dynamically linked program of its C compiler
+obj_weak() {
+	local a=$OUT/weak n=0 p
+	$RIVR -c --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/obj/weak.c -o $a-m.o \
+		&& $RIVR -c --target $TARGET $OPT -DPROVIDER tests/obj/weak.c -o $a-p.o
+	[ -z "$host" ] && $RIVR -c --target $TARGET $OPT tests/obj/weak.c -o $a-c.o
+	for p in "" $a-p.o; do
+		n=$((n+1))
+		$(obj_ld $TARGET) -static -o $a $a-m.o $p $(obj_libs $TARGET) && timeout ${RIVR_TIMEOUT:-300} $(obj_run $TARGET) $a
+		code=$?
+		[ $code = $n ] && [ -z "$host" ] && [ -n "$(shared_cc $TARGET)" ] && { $(shared_cc $TARGET) -o $a $a-c.o $p && $a; code=$?; }
+		if [ $code = $n ]; then pass=$((pass+1)); else echo "FAIL $TARGET $OPT obj weak.c ($code, not $n)"; fail=$((fail+1)); fi
+	done
+}
+
 # relocatable objects: the programs through ld.lld, C calling a rivr
 # library on every target, gcc and libc natively, and debug info
 part_obj() {
@@ -738,7 +754,7 @@ part_obj() {
 		fi
 		case $RUN in -|batch) ;; *) obj_cabi ;; esac
 	fi
-	case $TARGET in *-windows|avr|bfin|i860|bpf*) ;; *) obj_atomic64 ;; esac
+	case $TARGET in *-windows|avr|bfin|i860|bpf*) ;; *) obj_atomic64; obj_weak ;; esac
 	if [ -z "$host" ] && command -v cc > /dev/null; then
 		$RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/libc.o \
 			&& cc -o $OUT/cmain tests/obj/main.c $OUT/libc.o && $OUT/cmain > $OUT/cmain.out

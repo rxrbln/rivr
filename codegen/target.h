@@ -128,6 +128,7 @@ struct Target : TargetCost, ObjTarget {
   u32 ext = 0;                              // enabled optional ISA extensions, target specific bits
   bool fpu = true;                          // floating point (without: float operations are an error)
   bool f128 = false;                        // values of IT_F128: x86-64's 80-bit long double (without: an error)
+  bool gotFuncs = false;                    // objects take the addresses of imported and weak functions from the GOT
   bool exceptions = false;                  // C++ landing pads and their tables (without: a try is an error)
   bool softFloat = false;                   // lower f32/f64 to integer soft-float helpers before legalize
   // freestanding targets: system calls are calls of this runtime function

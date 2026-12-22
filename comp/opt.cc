@@ -301,7 +301,7 @@ RIVR_NOINLINE bool Opt::foldLoad(Inst* i) {
   if (i->ty == IT_W && i->size * 8u == M.wordBits) {
     u32 fnIdx = 0;
     Inst* seen[8];
-    if (rodataFunc(b, off, fnIdx, 0, seen, 0) && !(M.dynamic && M.funcs[fnIdx]->imported)) {
+    if (rodataFunc(b, off, fnIdx, 0, seen, 0) && !(M.funcs[fnIdx]->imported && (M.dynamic || M.funcs[fnIdx]->weak))) {
       i->op = Op::Func;
       i->imm = fnIdx;
       dropArgs(i);

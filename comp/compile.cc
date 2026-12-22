@@ -722,8 +722,9 @@ static void buildErrors(IRModule& M, const Vec<u8>& done) {
 // (got): the words are the global part of the GOT, after its two reserved
 // words (the second the GNU marker), one for every exported datum in order;
 // returns the reserved words' global. The address of an imported function
-// (M.dynamic) is such a word too, not this module's PLT stub: equal in all modules
-static i32 indirectExported(IRModule& M, bool exported, bool got) {
+// (M.dynamic) is such a word too, not this module's PLT stub: equal in all
+// modules; of a weak one in an object (weak) as well, null where it is absent
+static i32 indirectExported(IRModule& M, bool exported, bool got, bool weak) {
   Vec<u32> word, fnWord;  // by global, by function: its address word + 1
   word.assign(M.globals.n, 0);
   fnWord.assign(M.funcs.n, 0);
@@ -766,8 +767,8 @@ static i32 indirectExported(IRModule& M, bool exported, bool got) {
           continue;
         u32 g = (u32)i->imm;
         bool fn = i->op == Op::Func;
-        if (fn ? !M.dynamic || g == FUNC_HERE || !M.funcs[g]->imported
-               : M.globals[g].tls || !(M.globals[g].undef || (exported && M.globals[g].exported)))
+        if (fn ? g == FUNC_HERE || !M.funcs[g]->imported || !(M.dynamic || (weak && M.funcs[g]->weak))
+               : weak || M.globals[g].tls || !(M.globals[g].undef || (exported && M.globals[g].exported)))
           continue;
         const Vec<u32>& words = fn ? fnWord : word;
         if (!words[g])
@@ -2109,7 +2110,9 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   for (IRFunc* f : M.funcs)
     f->imported = !f->blocks.n;
   if ((opt.shared || opt.dynamic) && !T.pe)
-    o.got = indirectExported(M, opt.shared, opt.shared && T.mipsDynamic);
+    o.got = indirectExported(M, opt.shared, opt.shared && T.mipsDynamic, false);
+  else if (opt.object && !T.gotFuncs)
+    indirectExported(M, false, false, true);
   verifyIR(M, opt, "lower");
   Vec<u8> live, done;
   // a library may define the functions without a body
