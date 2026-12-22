@@ -399,6 +399,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   addr.dispHi = INT32_MAX;
   abiExt = ABI_EXT_NONE;
   elfRelative = 8;  // R_X86_64_RELATIVE / R_386_RELATIVE
+  exceptions = !windows && !macos && !krnl;
   if (i386) {
     init32();
     if (windows) {

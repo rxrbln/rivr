@@ -3190,8 +3190,7 @@ struct CParser {
   void cxxEnableEh() {
     if (m.emitEhFrame)
       return;
-    if (std::string_view(T.name) == "x86-64")
-      m.emitEhFrame = true;
+    m.emitEhFrame = T.exceptions;
     Loc l = loc();
     if (!m.fnCxaBeginCatch)
       m.fnCxaBeginCatch = cxxEhFn("__cxa_begin_catch", types.ptr(types.tvoid), {types.ptr(types.tvoid)}, l);

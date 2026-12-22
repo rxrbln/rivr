@@ -127,6 +127,7 @@ struct Target : TargetCost, ObjTarget {
   bool realign = false;                     // frames realigned for slots above stackAlign (without alloca)
   u32 ext = 0;                              // enabled optional ISA extensions, target specific bits
   bool fpu = true;                          // floating point (without: float operations are an error)
+  bool exceptions = false;                  // C++ landing pads and their tables (without: a try is an error)
   bool softFloat = false;                   // lower f32/f64 to integer soft-float helpers before legalize
   // freestanding targets: system calls are calls of this runtime function
   const char* syscallFn = nullptr;
