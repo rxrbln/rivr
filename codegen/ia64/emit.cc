@@ -5701,7 +5701,7 @@ void IA64::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     o.text.push(0);
   o.startOff = o.text.n;
   if (args)
-    bundle(o.text, 0x01, allocOp(R2, 2, 0), adds(33, krnl ? 0 : 16, SP), adds(SP, -16, SP));
+    bundle(o.text, 0x01, allocOp(R2, 2, 0), adds(33, 16, SP), adds(SP, -16, SP));
   else
     bundle(o.text, 0x01, allocOp(R2, 1, 0), adds(SP, -16, SP), NOP[U_I]);
   // gp for gp-relative globals and pic: movl gp = __gp (or start of text)
