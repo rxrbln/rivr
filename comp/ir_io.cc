@@ -520,7 +520,7 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
   if (!c.write) {
     f->blocks.reserve(nblks);
     for (u32 bi = 0; bi < nblks; bi++)
-      f->newBlock(true, true);
+      f->newBlock(nullptr);
     c.allInsts.clear();
     c.allInsts.reserve(totalInsts);
     c.argIds.clear();

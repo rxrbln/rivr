@@ -288,7 +288,7 @@ struct Inliner {
   }
 
   Inst* make(IRFunc* f, Block* b, Op op, u8 ty, Loc loc) { return f->newInst(op, ty, b, loc); }
-  Block* block(IRFunc* f) { return f->newBlock(true, false); }
+  Block* block(IRFunc* f, const Block* like) { return f->newBlock(like, true, false); }
 
   // clones `blocks` into `dst` (using block map `bm` and inst map `im`);
   // `onInst(nb, i)` returns false to use the default irCloneInst, `keepPred` filters preds, `wire(sb, i)` attaches operands
@@ -502,9 +502,7 @@ struct Inliner {
     }
 
     // the instructions after the call continue in a new block; g->blocks[0] merges into b
-    Block* cont = block(f);
-    cont->ehPadIdx = b->ehPadIdx;
-    cont->ehAction = b->ehAction;
+    Block* cont = block(f, b);
     u32 tailN = b->insts.n - (at + 1);
     if (tailN)
       cont->insts.reserve(tailN);
@@ -535,9 +533,7 @@ struct Inliner {
     bm.push(b);
     for (u32 k = 1; k < g->blocks.n; k++) {
       g->blocks[k]->id = k;
-      Block* nb = block(f);
-      nb->ehPadIdx = b->ehPadIdx;
-      nb->ehAction = b->ehAction;
+      Block* nb = block(f, b);
       bm.push(nb);
     }
     Vec<Pair<Block*, Inst*>>& rets = inlRets;
@@ -750,7 +746,7 @@ struct Inliner {
     Vec<Block*> bm;
     for (u32 k = 0; k < g->blocks.n; k++) {
       g->blocks[k]->id = k;
-      Block* nb = block(nf);
+      Block* nb = block(nf, nullptr);
       nb->id = k;
       bm.push(nb);
       nf->blocks.push(nb);
@@ -1160,7 +1156,7 @@ struct Inliner {
       Vec<Block*> bm;
       bm.resize(g->blocks.n);
       for (u32 k = 0; k < slowBlocks.n; k++) {
-        Block* nb = block(cold);
+        Block* nb = block(cold, nullptr);
         nb->id = k;
         bm[slowBlocks[k]->id] = nb;
         cold->blocks.push(nb);
@@ -1203,7 +1199,7 @@ struct Inliner {
           });
       irCleanup(cold);
 
-      Block* callBlk = block(g);
+      Block* callBlk = block(g, b0);
       Loc cloc = slow->insts.n ? slow->insts[0]->loc : term->loc;
       Inst* call = make(g, callBlk, Op::Call, g->retVal ? g->retTy : (u8)IT_VOID, cloc);
       call->imm = cold->index;
@@ -1356,7 +1352,7 @@ struct Inliner {
           coldFn.resize(cold->index + 1);
         coldFn[cold->index] = 1;
 
-        Block* cb = block(cold);
+        Block* cb = block(cold, nullptr);
         cb->id = 0;
         cold->blocks.push(cb);
         Vec<Inst*> im;

@@ -223,7 +223,7 @@ struct Reroller {
   }
   Inst* k(Block* b, i64 v) { return f->emitConstEnd(b, canonW(v, M.wordBits), IT_W, cmp->loc); }
   Block* block() {
-    Block* b = f->newBlock();
+    Block* b = f->newBlock(H);
     f->cfgEpoch++;
     return b;
   }

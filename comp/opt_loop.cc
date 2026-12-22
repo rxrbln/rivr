@@ -1183,7 +1183,7 @@ RIVR_NOINLINE bool Opt::unroll(Block* H) {
     Block* from = it ? L : P;
     for (u32 j = starts[it]; j < starts[it + 1]; j++) {
       Block* b = path[j];
-      Block* nb = f->newBlock();
+      Block* nb = f->newBlock(b);
       f->cfgEpoch++;
       u32 pk = 0;
       while (b->preds[pk] != from)
@@ -1384,7 +1384,7 @@ RIVR_NOINLINE bool Opt::splitTrips() {
     Vec<Inst*> map;
     map.resize(f->nextId);
     for (u32 r = 0; r < region.n; r++)
-      copy.push(f->newBlock());
+      copy.push(f->newBlock(region[r]));
     auto mapped = [&](Inst* x) { return x->id < map.n && map[x->id] ? map[x->id] : x; };
     auto in = [&](Block* b) { return b->id < at.n && at[b->id] >= 0; };
     for (u32 r = 0; r < region.n; r++)
@@ -1618,7 +1618,7 @@ RIVR_NOINLINE bool Opt::rotate(Block* H) {
 RIVR_NOINLINE Block* Opt::splitEdge(Block* S, u32 k) {
   Block* p = S->preds[k];
   Inst* pt = p->term();
-  Block* E = f->newBlock(true, false);
+  Block* E = f->newBlock(p, true, false);
   u32 at = 0;
   while (f->blocks[at] != S)
     at++;
@@ -3913,7 +3913,7 @@ RIVR_NOINLINE void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u3
 RIVR_NOINLINE void Opt::cloneLoop(const Vec<Block*>& body, Block* H, u32 pk, Block* P2, Vec<Block*>& cb) {
   Block* after = body[body.n - 1];
   for (u32 q = 0; q < body.n; q++)
-    cb.push(after = blockAfter(after));
+    cb.push(after = blockAfter(after, body[q]));
   for (u32 k = 0; k < f->blocks.n; k++)
     f->blocks[k]->id = k;
   Vec<i32> idx;
@@ -6690,8 +6690,8 @@ bool Opt::recognizeMemLoops() {
         break;
       } else {
         // Runtime non-overlap guard on entry P -> G -> (Fast -> X | H)
-        Block* G = f->newBlock();
-        Block* Fast = f->newBlock();
+        Block* G = f->newBlock(P);
+        Block* Fast = f->newBlock(P);
         // Reroute P -> H to P -> G
         moveEdge(f, P, H, G);
         // Build guard in G

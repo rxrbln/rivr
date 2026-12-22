@@ -566,7 +566,11 @@ struct IRFunc {
   Inst* emitEnd(Block* bb, Op op, u8 ty, const Loc& loc, Inst* a, Inst* b, Inst* c);
   Inst* emitConstAt(Block* bb, u32 pos, i64 v, u8 ty = IT_W, const Loc& loc = zeroLoc);
   Inst* emitConstEnd(Block* bb, i64 v, u8 ty = IT_W, const Loc& loc = zeroLoc);
-  Block* newBlock(bool sealed = true, bool push = true);
+  // like: the block whose landing pad covers the new one too (a copy or part of
+  // it, a block on its edge); null: none
+  Block* newBlock(const Block* like, bool sealed = true, bool push = true);
+  // the landing pad that covers b, if any
+  Block* padOf(const Block* b) const { return b->ehPadIdx ? ehPads[b->ehPadIdx - 1] : nullptr; }
 };
 
 // read-only (string literals, const), initialized writable, or zeroed (bss:
@@ -1044,7 +1048,7 @@ inline void irAddEdge(Block* from, Block* to) {
 }
 Inst* irEmitBr(IRFunc* f, Block* from, Block* to, const Loc& loc);
 Inst* irEmitCondBr(IRFunc* f, Block* from, Inst* cond, Block* t, Block* e, const Loc& loc);
-Block* irBlockAfter(IRFunc* f, Block* after);
+Block* irBlockAfter(IRFunc* f, Block* after, const Block* like = nullptr);
 Inst* irCloneInst(IRFunc* f, Inst* i, Block* b, const Vec<Block*>* bm = nullptr, bool push = false);
 // detaches u from its operands
 void dropArgs(Inst* u);

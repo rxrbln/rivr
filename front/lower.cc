@@ -238,7 +238,7 @@ struct Lower {
   Lower(IRModule& m, Module& a) : M(m), mod(a) {}
 
   RIVR_NOINLINE Block* newBlock(bool sealed) {
-    Block* b = f->newBlock(sealed);
+    Block* b = f->newBlock(nullptr, sealed);
     b->reachable = false;
     b->ehPadIdx = curEhPad;
     b->ehAction = curEhAction;

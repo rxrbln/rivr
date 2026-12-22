@@ -30,6 +30,7 @@ struct Lower {
   IRModule& M;
   IRFunc* f;
   Inst* v = nullptr;
+  Block* from = nullptr;                  // the block the switch ends
   Block *def = nullptr, *miss = nullptr;  // the default; where a cluster's test goes when it fails
   Loc loc;
   Vec<Cluster> ranges, cls;
@@ -46,7 +47,7 @@ struct Lower {
   Inst* k(Block* b, i64 x) { return f->emitConstEnd(b, canonW(x, M.wordBits), IT_W, loc); }
   Inst* offset(Block* b, i64 lo) { return lo ? make(b, Op::Add, IT_W, v, k(b, (i64)(0 - (u64)lo))) : v; }
   RIVR_NOINLINE Block* block() {
-    Block* b = f->newBlock(true, false);
+    Block* b = f->newBlock(from, true, false);
     made.push(b);
     return b;
   }
@@ -443,6 +444,7 @@ struct Lower {
 
   RIVR_NOINLINE void run(Block* b, Inst* t) {
     v = t->args[0];
+    from = b;
     def = miss = b->succs[0];
     loc = t->loc;
     ranges.clear();

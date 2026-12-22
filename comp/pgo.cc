@@ -320,12 +320,12 @@ void pgoInstrument(IRModule& M, const char* path) {
   dump->retVal = false;
   dump->noinline = true;
   dump->cold = true;
-  Block* b0 = dump->newBlock();
-  Block* bLoop = dump->newBlock();
-  Block* bBody = dump->newBlock();
-  Block* bStep = dump->newBlock();
-  Block* bClose = dump->newBlock();
-  Block* bRet = dump->newBlock();
+  Block* b0 = dump->newBlock(nullptr);
+  Block* bLoop = dump->newBlock(nullptr);
+  Block* bBody = dump->newBlock(nullptr);
+  Block* bStep = dump->newBlock(nullptr);
+  Block* bClose = dump->newBlock(nullptr);
+  Block* bRet = dump->newBlock(nullptr);
 
   // b0: fd = openat(AT_FDCWD, path, O_WRONLY|O_CREAT|O_TRUNC, 0644)
   Inst* cOpen = dump->emitConstEnd(b0, sysOpenAt, IT_W);

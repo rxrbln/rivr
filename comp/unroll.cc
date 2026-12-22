@@ -321,7 +321,7 @@ struct Unroller {
   Inst* k(Block* b, i64 v) { return f->emitConstEnd(b, canonW(v, M.wordBits), IT_W, loc); }
   Inst* clone(Inst* i, Block* b) { return irCloneInst(f, i, b, nullptr, true); }
   RIVR_NOINLINE Block* block(u32& at) {
-    Block* b = f->newBlock(true, false);
+    Block* b = f->newBlock(H, true, false);
     b->id = f->blocks.n;
     f->blocks.insert(at++, b);
     f->cfgEpoch++;

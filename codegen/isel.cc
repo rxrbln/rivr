@@ -2486,7 +2486,7 @@ void ISel::run() {
     }
     cb->rem = b->rem;
     cb->isEhPad = b->isEhPad;
-    Block* ep = b->ehPadIdx ? f.ehPads[b->ehPadIdx - 1] : nullptr;
+    Block* ep = f.padOf(b);
     cb->ehPad = ep ? (i32)ep->id : -1;
     cb->ehAction = b->ehAction;
     if (ep) {

@@ -820,6 +820,19 @@ part_shared() {
 			&& cmp -s $OUT/shared-hooks.out tests/shared/hooks.expect; then pass=$((pass+1)); else
 			echo "FAIL $TARGET $OPT shared hooks"; head -5 $OUT/shared-hooks.err | sed 's/^/  /'; fail=$((fail+1))
 		fi; fi
+		# C++ exceptions: objects linked with the host's libstdc++, -g the same code
+		case $TARGET in x86-64|i386)
+			for t in tests/shared/eh/*.cc; do
+				command -v ${CXX:-g++} > /dev/null || break
+				n=eh-$(basename $t .cc)
+				if $RIVR --target $TARGET $OPT --verify-ir -c $t -o $OUT/$n.o 2> $OUT/$n.err && $RIVR --target $TARGET $OPT -g -c $t -o $OUT/$n.g.o 2>> $OUT/$n.err \
+					&& llvm-objcopy -O binary -j .text $OUT/$n.o $OUT/$n.text && llvm-objcopy -O binary -j .text $OUT/$n.g.o $OUT/$n.g.text \
+					&& cmp $OUT/$n.text $OUT/$n.g.text >> $OUT/$n.err && ${CXX:-g++} ${scc#cc} $OUT/$n.o -o $OUT/$n 2>> $OUT/$n.err \
+					&& $srun $OUT/$n > $OUT/$n.out 2>> $OUT/$n.err && cmp -s $OUT/$n.out ${t%.cc}.expect; then pass=$((pass+1)); else
+					echo "FAIL $TARGET $OPT $n"; head -5 $OUT/$n.err | sed 's/^/  /'; fail=$((fail+1))
+				fi
+			done ;;
+		esac
 		# C++ exceptions with the host's libstdc++: a program, the JIT, a library and an object
 		if [ $TARGET = x86-64 ] && [ -z "$RUN" ] && [ "$($RIVR --host-target)" = $TARGET ] && command -v ${CXX:-g++} > /dev/null; then
 			libs="-l:libstdc++.so.6 -l:libgcc_s.so.1 -lc" t=tests/shared/unwind

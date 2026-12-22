@@ -651,8 +651,12 @@ Inst* IRFunc::emitConstEnd(Block* bb, i64 v, u8 ty, const Loc& loc) {
   return k;
 }
 
-Block* IRFunc::newBlock(bool sealed, bool push) {
+Block* IRFunc::newBlock(const Block* like, bool sealed, bool push) {
   Block* b = A.make<Block>();
+  if (like) {
+    b->ehPadIdx = like->ehPadIdx;
+    b->ehAction = like->ehAction;
+  }
   b->sealed = sealed;
   b->reachable = sealed;
   if (push) {
@@ -760,8 +764,8 @@ Inst* irEmitCondBr(IRFunc* f, Block* from, Inst* cond, Block* t, Block* e, const
   return x;
 }
 
-Block* irBlockAfter(IRFunc* f, Block* after) {
-  Block* b = f->newBlock(true, false);
+Block* irBlockAfter(IRFunc* f, Block* after, const Block* like) {
+  Block* b = f->newBlock(like ? like : after, true, false);
   u32 at = 0;
   while (at < f->blocks.n && f->blocks[at] != after)
     at++;
@@ -996,7 +1000,7 @@ bool irMatchConstStep(Inst* inc, Inst* iv, i64& step) {
 
 Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, const Loc& loc) {
   f->cfgEpoch++;
-  Block* d = f->newBlock(true, false);
+  Block* d = f->newBlock(b->preds[ks[0]], true, false);
   d->id = f->blocks.n;
   u32 at = f->blocks.n;
   while (after && f->blocks[at - 1] != after)
@@ -1147,13 +1151,10 @@ u32 markReachable(IRFunc* f) {
         wp[wn++] = s;
       }
     }
-    if (b->ehPadIdx) {
-      Block* ep = f->ehPads[b->ehPadIdx - 1];
-      if (!ep->reachable) {
-        ep->reachable = true;
-        reached++;
-        wp[wn++] = ep;
-      }
+    if (Block* ep = f->padOf(b); ep && !ep->reachable) {
+      ep->reachable = true;
+      reached++;
+      wp[wn++] = ep;
     }
   }
   trimVec(work);

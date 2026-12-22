@@ -1788,7 +1788,7 @@ RIVR_NOINLINE static void dllHooks(IRModule& M, Obj& o) {
   f->retVal = true;
   fillDefaultAbi(M, f);
   M.funcs.push(f);
-  Block* b = f->newBlock();
+  Block* b = f->newBlock(nullptr);
   Inst* reason = nullptr;
   for (u32 k = 0; k < f->nparams; k++) {
     Inst* a = f->emitEnd(b, Op::Arg);
@@ -1802,7 +1802,7 @@ RIVR_NOINLINE static void dllHooks(IRModule& M, Obj& o) {
     to->preds.push(from);
   };
   for (u32 r = 0; r < countof(hooks); r++) {
-    Block *run = f->newBlock(), *next = f->newBlock();
+    Block *run = f->newBlock(nullptr), *next = f->newBlock(nullptr);
     Inst* br = f->emitEnd(b, Op::CondBr, IT_VOID, Loc{}, f->emitEnd(b, Op::Eq, IT_W, Loc{}, reason, f->emitConstEnd(b, r)));
     br->tgt[0] = run;
     br->tgt[1] = next;
@@ -1861,7 +1861,7 @@ RIVR_NOINLINE static void registerFrames(IRModule& M, bool shared) {
   t.data.assign(8, 0);
   auto hook = [&](const char* name, const char* fn, const char* section) {
     IRFunc *ext = add(fn, 1), *f = add(name, 0);
-    Block* b = f->newBlock();
+    Block* b = f->newBlock(nullptr);
     Inst* p = f->emitEnd(b, Op::Global, IT_W);
     p->imm = M.ehTable;
     Inst* c = f->emitEnd(b, Op::Call, IT_VOID);
@@ -1901,7 +1901,7 @@ RIVR_NOINLINE static void wrapMain(IRModule& M, bool libc, bool libcExit) {
     after->name = strtab.intern("__rivr_exit_hooks");
     after->index = M.funcs.n;
     M.funcs.push(after);
-    Block *b = after->newBlock(), *run = after->newBlock(), *ret = after->newBlock();
+    Block *b = after->newBlock(nullptr), *run = after->newBlock(nullptr), *ret = after->newBlock(nullptr);
     Inst* p = after->emitEnd(b, Op::Global);
     p->imm = M.globals.n - 1;
     Inst* v = after->emitEnd(b, Op::Load, IT_W, Loc{}, p);
@@ -1974,7 +1974,7 @@ RIVR_NOINLINE static void wrapMain(IRModule& M, bool libc, bool libcExit) {
     w->retVal = orig->retVal;
     w->retTy = orig->retTy;
   }
-  Block* b = w->newBlock();
+  Block* b = w->newBlock(nullptr);
   auto emit = [&](Op op, u8 ty, Inst* a = nullptr) {
     Inst* i = w->newInst(op, ty, b, Loc{}, a);
     b->insts.push(i);

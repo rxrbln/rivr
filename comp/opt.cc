@@ -5670,7 +5670,7 @@ void Opt::splitCallExit() {
 // With no successor, copy the return directly into its jumping predecessor.
 void Opt::threadEdge(Block* T, u32 k, Block* S) {
   Block* p = T->preds[k];
-  Block* Tp = S ? f->newBlock(true, false) : p;
+  Block* Tp = S ? f->newBlock(T, true, false) : p;
   if (!S)
     kill(p->term());
   if (!++stamp) {
@@ -5862,7 +5862,7 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
   u32 n = d.blocks.n;
   Vec<Block*> cl;
   for (u32 i = 0; i < n; i++)
-    cl.push(f->newBlock(true, false));
+    cl.push(f->newBlock(d.blocks[i], true, false));
   Vec<Inst*>& map = d.map;
   if (map.n < f->nextId)
     map.resize(f->nextId);

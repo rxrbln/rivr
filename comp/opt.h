@@ -430,7 +430,7 @@ struct Opt : OptEpochs {
   void narrowLoads();
   bool factorAddShifts();
   Inst* clone(Inst* i, Block* b);
-  Block* blockAfter(Block* after) { return irBlockAfter(f, after); }
+  Block* blockAfter(Block* after, const Block* like = nullptr) { return irBlockAfter(f, after, like); }
   Block* funnel(Block* H, const Vec<Block*>& ps);
 
   // --- complete unrolling by evaluation ---

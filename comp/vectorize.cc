@@ -2728,7 +2728,7 @@ struct Vectorizer : VecBase {
   // --- transformation ---
 
   RIVR_NOINLINE Block* block() {
-    Block* b = f->newBlock();
+    Block* b = f->newBlock(H);
     f->cfgEpoch++;
     return b;
   }
@@ -6123,8 +6123,8 @@ struct EarlyExit : VecBase {
       bool loop = p == peel;
       copy.clear();
       for (u32 c = 0; c < chain.n; c++)
-        copy.push(f->newBlock());
-      Block* S = loop && p ? f->newBlock() : copy[0];
+        copy.push(f->newBlock(chain[c]));
+      Block* S = loop && p ? f->newBlock(P) : copy[0];
       if (!p)
         moveEdge(f, P, H, S);
       else
@@ -6192,7 +6192,7 @@ struct EarlyExit : VecBase {
           continue;
         }
         if (loop && one && b == H) {
-          Block* Z = f->newBlock();  // the steps or the elements are used up
+          Block* Z = f->newBlock(b);  // the steps or the elements are used up
           condbr(d, mkW(d, t0->op, j, lim), copy[1], Z);
           condbr(Z, mkW(Z, t0->op, j, n), E, b->term()->tgt[1]);
           leave(b, b->term()->tgt[1]);

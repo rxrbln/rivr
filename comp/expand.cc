@@ -620,7 +620,7 @@ struct Expander : Rewriter {
   // the current block ends with the expansion so far (its terminator t,
   // targets the caller's); the rest and the successors move to the result
   RIVR_NOINLINE Block* splitHere(Inst* t) {
-    Block *pre = cur, *exit = f->newBlock();
+    Block *pre = cur, *exit = f->newBlock(pre);
     for (Block* s : pre->succs) {
       exit->succs.push(s);
       for (u32 p = 0; p < s->preds.n; p++)
@@ -641,8 +641,8 @@ struct Expander : Rewriter {
 
   RIVR_NOINLINE Block* splitForLoop(Block*& hdr, Block*& body) {
     Block* pre = cur;
-    hdr = f->newBlock();
-    body = f->newBlock();
+    hdr = f->newBlock(pre);
+    body = f->newBlock(pre);
     Inst* pbr = raw(Op::Br, nullptr, nullptr);
     pbr->tgt[0] = hdr;
     Block* exit = splitHere(pbr);
@@ -685,7 +685,7 @@ struct Expander : Rewriter {
   // a branch on c to a new block that falls into the rest (join, cur after
   // it; phi operands: from before first, then from the side block)
   RIVR_NOINLINE Block* sideBranch(Inst* c, Block*& join) {
-    Block *pre = cur, *side = f->newBlock();
+    Block *pre = cur, *side = f->newBlock(pre);
     Inst* cbr = raw(Op::CondBr, c, nullptr);
     cbr->tgt[0] = side;
     join = splitHere(cbr);
@@ -737,7 +737,7 @@ struct Expander : Rewriter {
   RIVR_NOINLINE Inst* fToU(Inst* i) {
     Inst *x = i->args[0], *top = k((i64)(1ull << (W - 1))), *lim = mk(Op::Const, x->ty);
     lim->imm = encodeFloat(x->ty, (double)(1ull << (W - 1)));
-    Block *pre = cur, *hi = f->newBlock(), *lo = f->newBlock();
+    Block *pre = cur, *hi = f->newBlock(pre), *lo = f->newBlock(pre);
     Inst* cbr = raw(Op::CondBr, mk(Op::FLe, IT_W, lim, x), nullptr);
     cbr->tgt[0] = hi;
     cbr->tgt[1] = lo;

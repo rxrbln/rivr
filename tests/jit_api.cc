@@ -32,7 +32,7 @@ static bool testScalarAndVec(Target& T) {
   // scalar: i64 add_mul(i64 a, i64 b, i64 c) { return a * b + c; }
   {
     IRFunc* f = addFunc(M, "add_mul", IT_W, {IT_W, IT_W, IT_W}, true);
-    Block* b = f->newBlock();
+    Block* b = f->newBlock(nullptr);
     Inst* a = f->newInst(Op::Arg, IT_W, b);
     a->imm = 0;
     b->insts.push(a);
@@ -56,7 +56,7 @@ static bool testScalarAndVec(Target& T) {
   bool hasVec = (T.features & FT_VEC) && (T.vec.partial ? w >= 16 : w == 16);
   if (hasVec) {
     IRFunc* f = addFunc(M, "vfma4", IT_VOID, {IT_W, IT_W, IT_W, IT_W}, true);
-    Block* b = f->newBlock();
+    Block* b = f->newBlock(nullptr);
     Inst* pa = f->newInst(Op::Arg, IT_W, b);
     pa->imm = 0;
     b->insts.push(pa);
@@ -178,7 +178,7 @@ static bool testHostCallbacks(Target& T) {
   // float call_indirect(float (*fn)(float, float), float x, float k)
   {
     IRFunc* f = addFunc(M, "call_indirect", IT_F32, {IT_W, IT_F32, IT_F32}, true);
-    Block* b = f->newBlock();
+    Block* b = f->newBlock(nullptr);
     Inst* fn = f->newInst(Op::Arg, IT_W, b);
     fn->imm = 0;
     b->insts.push(fn);
@@ -198,7 +198,7 @@ static bool testHostCallbacks(Target& T) {
   // float call_host_sym(float x, float k)
   {
     IRFunc* f = addFunc(M, "call_host_sym", IT_F32, {IT_F32, IT_F32}, true);
-    Block* b = f->newBlock();
+    Block* b = f->newBlock(nullptr);
     Inst* x = f->newInst(Op::Arg, IT_F32, b);
     x->imm = 0;
     b->insts.push(x);
@@ -250,7 +250,7 @@ static bool testNonFatalError(Target& T) {
   // which jitCompileIR must catch and return false with diagnostics in err.
   IRFunc* ext = addFunc(M, "rivr_nonexistent_test_sym_987654", IT_W, {}, false);
   IRFunc* f = addFunc(M, "bad_caller", IT_W, {}, true);
-  Block* b = f->newBlock();
+  Block* b = f->newBlock(nullptr);
   Inst* call = f->newInst(Op::Call, IT_W, b);
   call->imm = ext->index;
   b->insts.push(call);
