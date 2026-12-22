@@ -828,6 +828,10 @@ struct CopyHint {
   u32 x, p;
   double w;
 };
+// from position s to e physical register r holds a copy of vreg x, which lives on
+struct HeldCopy {
+  u32 x, r, s, e;
+};
 struct CallSite {
   u32 idx, pu, pd;
   double freq;
@@ -844,6 +848,8 @@ struct AllocScratch {
   double saveSum[NPHYS];   // their frequencies
   Vec<Ranges> live;
   Vec<CopyHint> copies;
+  Vec<HeldCopy> heldCopies;
+  Vec<u32> lastDef;
   Vec<i32> rdefIdx, assign, spill;
   Vec<MInst> rematDefs;
   Vec<u8> pinned, remat, callSplit, zeroBase, intoPad;
@@ -891,6 +897,8 @@ static RIVR_NOINLINE void trimRegallocScratch() {
       TRIM_VEC(asc.ndefs),
       TRIM_VEC(asc.openEnd),
       TRIM_VEC(asc.opened),
+      TRIM_VEC(asc.lastDef),
+      TRIM_VEC(asc.heldCopies),
       TRIM_VEC(asc.lv.inOff),
       TRIM_VEC(asc.lv.in),
       TRIM_VEC(asc.lv.outOff),
@@ -1038,6 +1046,32 @@ struct Allocator {
       }
     }
     return -1;
+  }
+  // whether vreg x meets the fixed uses of r only where r holds its own copy:
+  // x can live there
+  RIVR_NOINLINE bool ownCopies(u32 x, u32 r) const {
+    const Vec<HeldCopy>& hc = sc.heldCopies;
+    Ranges own;
+    for (u32 k = lowerBoundIdx(0, hc.n, [&](u32 m) { return hc[m].x < x; }); k < hc.n && hc[k].x == x; k++)
+      if (hc[k].r == r)
+        own.push(Range{hc[k].s, hc[k].e});
+    if (!own.n)
+      return false;
+    own.finish();
+    const Ranges &ix = sc.live[x], &fx = fixed[r];
+    u32 i = 0, j = 0, q = 0;
+    while (i < ix.n && j < fx.n) {
+      u32 s = std::max(ix[i].s, fx[j].s), e = std::min(ix[i].e, fx[j].e);
+      while (q < own.n && own[q].e < s)
+        q++;
+      if (s <= e && (q == own.n || own[q].s > s || own[q].e < e))
+        return false;
+      if (ix[i].e < fx[j].e)
+        i++;
+      else
+        j++;
+    }
+    return true;
   }
   bool local(const Ranges& r) const { return blockOf(r.start()) == blockOf(r.end()); }
   u32 ncd(u32 a, u32 b) const {
@@ -1292,6 +1326,10 @@ void Allocator::buildLiveRanges() {
   peakFreq.assign(nv, 0);
   Vec<CopyHint>& copies = sc.copies;  // vreg, partner (vreg or physical), block frequency
   copies.clear();
+  Vec<HeldCopy>& heldCopies = sc.heldCopies;
+  heldCopies.clear();
+  Vec<u32>& lastDef = sc.lastDef;  // by vreg: its next definition in the block walked, if after the position
+  lastDef.assign(nv, 0);
   Vec<u32>& ndefs = sc.ndefs;
   Vec<i32>& rdefIdx = sc.rdefIdx;
   Vec<MInst>& rematDefs = sc.rematDefs;  // constant loads defining rematerializable vregs
@@ -1380,6 +1418,7 @@ void Allocator::buildLiveRanges() {
           defFreq[x] += bfreq[b];
           if (!b)
             sc.defEntry[x] += bfreq[b];
+          lastDef[x] = pv;
           pinned[x] |= T.branchDef(m);
           if (!ndefs[x]++ && !(m.flags & MF_HERE) && T.remat(m) && m.r[0] == d &&
               (!(m.flags & MF_INARG) || !hasInArgStore)) {
@@ -1407,6 +1446,9 @@ void Allocator::buildLiveRanges() {
           if (ov.clobber && !open && f.callPreserved.has(d))
             continue;
           u32 fe = open ? fixEnd[d] : pd;
+          if (open && ov.dn == 1 && !m.pred && T.isCopy(m, cd, cs) && cd == d && isVreg(cs) && openEnd[cs - VREG0] != NONE &&
+              (lastDef[cs - VREG0] <= pv || lastDef[cs - VREG0] > fe))
+            heldCopies.push(HeldCopy{cs - VREG0, d, pv, fe});
           fixed[d].push(Range{pv, fe});
           if (!splitCall || open)
             fixedNoCall[d].push(Range{pv, fe});
@@ -1539,6 +1581,7 @@ void Allocator::buildLiveRanges() {
     }
   calls.finish();
   nonSplitCalls.finish();
+  msort(heldCopies, [](const HeldCopy& a, const HeldCopy& b) { return a.x < b.x; });
 
   // copy partners by vreg (CSR) with their block frequencies
   Vec<u32>& hintAt = sc.hintAt;
@@ -2022,7 +2065,7 @@ void Allocator::linearScan() {
           if (fixedCur[reg] < fixed[reg].n) {
             Range fr = fixed[reg][fixedCur[reg]];
             if ((fr.e < pos || fr.s <= end) && ix.intersectFrom(fixed[reg], fixedCur[reg]) != NONE)
-              return true;
+              return reg != r || !ownCopies(x, r);
           }
           return false;
         };
@@ -2285,7 +2328,7 @@ void Allocator::linearScan() {
           return false;
         u32 pos = ix.start(), end = liveEnd[x];
         auto conflicts = [&](u32 q) -> bool {
-          if (fixed[q].n && ix.intersect(fixed[q]) != NONE)
+          if (fixed[q].n && ix.intersect(fixed[q]) != NONE && (q != r || !ownCopies(x, r)))
             return true;
           const Vec<RegSpan>& v = byReg[q];
           u32 lo = lowerBoundIdx(0, v.n, [&](u32 m) { return v[m].maxE < pos; });
