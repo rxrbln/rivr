@@ -2263,6 +2263,19 @@ bool Opt::simplifyInst(Inst* i) {
         if (k == (i32)k || b->imm != (i32)b->imm)
           return mutate2K(i, Op::Mul, a->args[0], k);
       }
+      // x * -k -> -(x * k) beside another x * k, in the bits i's users read
+      if (i->ty == IT_W && isC(b) && !isC(a)) {
+        u32 s = 64 - std::min(std::max(demand(i), 1u), W);
+        i64 k = (i64)((0 - (u64)b->imm) << s) >> s;
+        constexpr u32 MAX = 32;
+        u32 seen = 0;
+        for (u32 j = 0; k > 1 && j < a->users.n && seen < MAX; j++) {
+          Inst* u = a->users[j];
+          seen += u->op != Op::DbgValue;
+          if (u != i && u->op == Op::Mul && u->args[0] == a && isK(u->args[1], k))
+            return toUnary(i, Op::Neg, insertAt(i->bb, indexOf(i->bb, i), Op::Mul, IT_W, i->loc, a, entryConst(f, i, k, IT_W)));
+        }
+      }
       break;
     case Op::And:
       // An outer mask discards all the bits set by the inner OR.
