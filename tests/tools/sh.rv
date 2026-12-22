@@ -5957,8 +5957,7 @@ fn collect_dir_matches(*Vec<*u8> out, *u8 dir_path, *u8 pfx, isize pfx_len, bool
     }
 }
 
-fn tab_complete(*Shell sh, *u8 ps1, *String line, *isize cur) {
-    isize c = *cur;
+fn collect_completions(*Shell sh, *String line, isize c, *Vec<*u8> matches, *isize start) {
     isize tok_start = c;
     while (tok_start > 0 && !is_delim_ch(line.c()[tok_start - 1]))
         tok_start -= 1;
@@ -5977,7 +5976,6 @@ fn tab_complete(*Shell sh, *u8 ps1, *String line, *isize cur) {
         if (tok[i] == '/')
             slash = i;
 
-    Vec<*u8> matches;
     isize replace_from = tok_start;
     isize pfx_len = tok_len;
 
@@ -5994,7 +5992,7 @@ fn tab_complete(*Shell sh, *u8 ps1, *String line, *isize cur) {
             isize bl = bi - bs;
             if bl >= tok_len && mem_cmp(&builtins[bs], tok, tok_len) == 0 {
                 *u8 nm = dup_bytes(&builtins[bs], bl);
-                add_completion(&matches, nm);
+                add_completion(matches, nm);
                 free(nm);
             }
         }
@@ -6008,7 +6006,7 @@ fn tab_complete(*Shell sh, *u8 ps1, *String line, *isize cur) {
                 pi += 1;
             isize pl = pi - ps;
             *u8 dir = if (pl > 0) dup_bytes(&path[ps], pl) else dup_cstr(".");
-            collect_dir_matches(&matches, dir, tok, tok_len, false, true);
+            collect_dir_matches(matches, dir, tok, tok_len, false, true);
             free(dir);
             if (path[pi] == ':')
                 pi += 1;
@@ -6024,64 +6022,51 @@ fn tab_complete(*Shell sh, *u8 ps1, *String line, *isize cur) {
             replace_from = tok_start + slash + 1;
             pfx_len = tok_len - slash - 1;
         }
-        collect_dir_matches(&matches, dir, &line.c()[replace_from], pfx_len, true, false);
+        collect_dir_matches(matches, dir, &line.c()[replace_from], pfx_len, true, false);
         free(dir);
     }
 
-    if (matches.len() == 0)
-        return;
+    *start = replace_from;
 
-    // Insertion-sort matches lexicographically.
-    for (isize i = 1; i < matches.len(); i += 1) {
-        *u8 key = *matches.at(i);
-        isize j = i - 1;
-        while j >= 0 && strcmp(*matches.at(j), key) > 0 {
-            matches.data()[j + 1] = *matches.at(j);
-            j -= 1;
+    sort(matches.data(), matches.len(), cstr_less);
+}
+
+struct Completion {
+    Vec<*u8> matches;
+    isize start, index;
+
+    fn reset() {
+        free_cstr_vec(&matches);
+        index = 0;
+    }
+
+    fn tab(*Shell sh, *u8 ps1, *String line, *isize cur) {
+        if matches.len() == 0 {
+            collect_completions(sh, line, *cur, &matches, &start);
+            if (matches.len() == 0)
+                return;
         }
-        matches.data()[j + 1] = key;
-    }
-
-    // Find longest common prefix across all matches.
-    *u8 first = *matches.at(0);
-    isize lcp = strlen(first) as isize;
-    for (isize i = 1; i < matches.len(); i += 1) {
-        *u8 m = *matches.at(i);
-        isize k = 0;
-        while (k < lcp && m[k] != 0 && first[k] == m[k])
-            k += 1;
-        lcp = k;
-    }
-
-    if lcp > pfx_len || matches.len() == 1 {
+        *u8 name = *matches.at(index);
+        isize n = strlen(name) as isize;
         String next;
-        if (replace_from > 0)
-            next.append(line.c(), replace_from);
-        next.append(first, lcp);
-        bool add_sp = matches.len() == 1 && (lcp == 0 || first[lcp - 1] != '/');
-        if (add_sp)
+        next.append(line.c(), start);
+        next.append(name, n);
+        if (matches.len() == 1 && n > 0 && name[n - 1] != '/' && *cur == line.len())
             next.push(' ');
         isize new_cur = next.len();
-        if (c < line.len())
-            next.append(&line.c()[c], line.len() - c);
+        if (*cur < line.len())
+            next.append(&line.c()[*cur], line.len() - *cur);
         line.clear();
         line.append(next.c(), next.len());
         *cur = new_cur;
         redraw_line(ps1, line, *cur);
-    } else {
-        write(stderr, "\r\n", 2);
-        for (isize i = 0; i < matches.len(); i += 1) {
-            if (i > 0)
-                write(stderr, "  ", 2);
-            *u8 m = *matches.at(i);
-            write(stderr, m, strlen(m));
-        }
-        write(stderr, "\r\n", 2);
-        redraw_line(ps1, line, *cur);
-    }
 
-    for (isize i = 0; i < matches.len(); i += 1)
-        free(*matches.at(i));
+        // Reuse the original prefix until another key or a unique directory.
+        if (matches.len() == 1)
+            reset();
+        else
+            index = (index + 1) % matches.len();
+    }
 }
 
 fn hist_push(*Vec<*u8> hist, *u8 s) {
@@ -6131,12 +6116,19 @@ fn bool read_interactive_line(*Shell sh, *Vec<*u8> hist, *String out) {
 
     String line;
     String draft;
+    Completion completion;
     isize cur = 0;
     isize hpos = hist.len();
     redraw_line(ps1, &line, cur);
 
     while true {
         i32 k = tty.read_key();
+        if k == '\t' {
+            completion.tab(sh, ps1, &line, &cur);
+            continue;
+        }
+        if (completion.matches.len() > 0)
+            completion.reset();
         if k == KEY_EOF {
             if (line.len() == 0)
                 return false;
@@ -6300,10 +6292,6 @@ fn bool read_interactive_line(*Shell sh, *Vec<*u8> hist, *String out) {
                 cur = line.len();
                 redraw_line(ps1, &line, cur);
             }
-            continue;
-        }
-        if k == '\t' {
-            tab_complete(sh, ps1, &line, &cur);
             continue;
         }
         if k >= 32 && k < 127 {
