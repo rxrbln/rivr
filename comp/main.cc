@@ -49,6 +49,7 @@ static void usage() {
           "                tables, no load PRE, machine LICM, magic division or slot copies\n"
           "  -ffp-contract=off|fast  fused multiply-adds from a * b + c and its\n"
           "                negated forms on targets with them, from -O2 on (default fast)\n"
+          "  -f[no-]wrapv  signed overflow in C wraps around (default: undefined)\n"
           "  -f[no-]associative-math  floating-point sums reassociated (vector\n"
           "                partial sums), from -O3 on (default there); -fno- also\n"
           "                keeps the order of float minima and maxima\n"
@@ -237,6 +238,8 @@ int main(int argc, char** argv) {
       {"--target", CK_STR, 0, 0, (u16)offsetof(Cli, target)},
       {"-fassociative-math", CK_I8, 1, 0, (u16)offsetof(Cli, opt.assoc)},
       {"-fno-associative-math", CK_I8, 0, 0, (u16)offsetof(Cli, opt.assoc)},
+      {"-fwrapv", CK_I8, 1, 0, (u16)offsetof(Cli, opt.wrapv)},
+      {"-fno-wrapv", CK_I8, 0, 0, (u16)offsetof(Cli, opt.wrapv)},
       {"-fstrict-aliasing", CK_I8, 1, 0, (u16)offsetof(Cli, opt.strictAlias)},
       {"-fno-strict-aliasing", CK_I8, 0, 0, (u16)offsetof(Cli, opt.strictAlias)},
       {"-O0", CK_OPT, 0, 0, 0},

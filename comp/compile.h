@@ -23,6 +23,7 @@ struct CompileOptions {
   bool forceCxx = false;   // -x c++
   u32 cStd = 2011;         // -std=STD (1989/1999/2011/2017/2023)
   u32 cxxStd = 1998;       // -std=c++98/03/11 (1998/2011)
+  i8 wrapv = 0;            // -fwrapv: C's signed + - * wrap around
   i8 strictAlias = -1;     // -f[no-]strict-aliasing; -1: from -O2 on
   bool debug = false;
   bool startStub = true;  // _start for executables, the JIT calls main itself

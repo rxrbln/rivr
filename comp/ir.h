@@ -303,7 +303,7 @@ struct Inst {
   u32 id = 0;
   u8 lowBits = 0;      // -O1: users read only this many low bits, 0 if unknown
   u8 zeroAbove = 0;    // -O1: the bits from this one up are zero, 0 if unknown
-  bool noOvf = false;  // DivS, RemS: not of the least value by -1
+  bool noOvf = false;  // DivS, RemS: not of the least value by -1; SExt: its operand is its own extension (lowering)
   Block* bb = nullptr;
   SmallVec<Inst*, 2> args;
   union {
@@ -938,6 +938,7 @@ struct IRModule {
   bool assoc = true;         // -fassociative-math: float sums reassociated (-O2)
   bool minMax = true;        // float minima and maxima in lanes, a zero result's sign any (but -fno-associative-math)
   bool fast = false;         // -ffast-math: approximate division and square root (VC_FAPPROX)
+  bool wrapv = false;        // -fwrapv: signed overflow is defined in C
   bool strictAlias = false;  // -fstrict-aliasing: TypeClass disambiguates (-O2)
   u32 wordBits = 64;         // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
   // the alignment frames keep, and that slots may claim (larger where the

@@ -2149,7 +2149,7 @@ struct CParser {
     e->op = op;
     e->a = a;
     e->b = b;
-    e->noOvf = op == T_SLASH || op == T_PERCENT;
+    e->noOvf = op == T_SLASH || op == T_PERCENT || op == T_PLUS || op == T_MINUS || op == T_STAR;
     return e;
   }
   Expr* foldRel(Tok op, i64 x, i64 y, bool u, const Loc& l) {

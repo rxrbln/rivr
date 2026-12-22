@@ -2134,11 +2134,19 @@ struct Lower {
     case T_GT: return bin(u ? Op::LtU : Op::LtS, b, a);
     case T_GE: return bin(u ? Op::LeU : Op::LeS, b, a);
     default: {
+      u32 id = f->nextId;
       Inst* r = arith(e->op, a, b, t);
+      bool sum = e->op == T_PLUS || e->op == T_MINUS || e->op == T_STAR;
+      // made here (an equal value from before may wrap) and of these operands
+      if (sum && e->noOvf && !M.wrapv && t->isInt() && t->sign && r->op == Op::SExt && r->id >= id) {
+        Inst* x = r->args[0];
+        bool op = x->op == Op::Add || x->op == Op::Sub || x->op == Op::Mul || x->op == Op::Shl;
+        r->noOvf = op && ((x->args[0] == a && (x->args[1] == b || isC(x->args[1]))) || (x->args[0] == b && (x->args[1] == a || isC(x->args[1]))));
+      }
       // only this division: a simplification may give another value
       if (e->exact && (r->op == Op::DivS || r->op == Op::DivU) && r->args[0] == a && r->args[1] == b)
         r->ptr = true;
-      if (e->noOvf)
+      if (e->noOvf && !sum)
         if (Inst* d = r->op == Op::DivS || r->op == Op::RemS ? r : r->args.n ? r->args[0]
                                                                              : nullptr;
             d && (d->op == Op::DivS || d->op == Op::RemS) && d->args[0] == a && d->args[1] == b)
@@ -2259,6 +2267,16 @@ struct Lower {
     for (u32 k = 0; k < ps.n; k++)
       storePiece(res, rs[k], ps[k]);
     return res;
+  }
+
+  // an index as a word: C's sums and products of ints do not overflow, so in
+  // words they are exact without their extension
+  RIVR_NOINLINE Inst* exact(Inst* v) {
+    if (v->op != Op::SExt || !v->noOvf)
+      return v;
+    Inst* x = v->args[0];
+    Inst *a = exact(x->args[0]), *b = exact(x->args[1]);
+    return a == x->args[0] && b == x->args[1] ? x : bin(x->op, a, b);
   }
 
   RIVR_NOINLINE Inst* cast(Expr* e) {
@@ -2417,7 +2435,7 @@ struct Lower {
       bool arr = e->a->ty->kind == Type::Array;
       Inst* base = arr ? addr(e->a) : rval(e->a);
       Inst* idx = rval(e->b);
-      idx = toWord(idx);
+      idx = exact(toWord(idx));
       Inst* sz = cnst((i64)e->ty->size());
       Inst* off = bin(Op::Mul, idx, sz);
       u32 bound = arr && !isC(off) && e->a->ty->len > 1 && e->a->ty->size() <= UINT32_MAX ? (u32)e->a->ty->size() : 0;

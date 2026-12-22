@@ -890,6 +890,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.verifyIr = opt.verifyIr;
   M.contract = opt.contract;
   M.strictAlias = opt.strictAlias < 0 ? opt.optLevel >= 2 : opt.strictAlias != 0;
+  M.wrapv = opt.wrapv != 0 || !opt.optLevel;
   M.minMax = opt.assoc != 0;
   M.assoc = opt.assoc < 0 ? opt.fast || (opt.optLevel >= 3 && !opt.optSize) : opt.assoc != 0;
   M.fast = opt.fast;
