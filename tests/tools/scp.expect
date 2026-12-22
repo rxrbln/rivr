@@ -49,6 +49,9 @@ Mandatory arguments to long options are mandatory for short options too.
   -p, --preserve   preserve modification times and modes
   -q, --quiet      quiet mode
   -v, --verbose    verbose mode
+  -t               server sink mode
+  -f               server source mode
+  -d               target is a directory
       --help       display this help and exit
 == missing operand
 -- exit 1
