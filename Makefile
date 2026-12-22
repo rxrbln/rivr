@@ -65,7 +65,7 @@ $(BUILD)/%.o: %.cc $(BUILD)/.compile
 test-build:
 	tests/check-build.sh
 
-RUNNERS := test test-all test-tools fuzz ulp bench bench-deflate
+RUNNERS := test test-all test-tools test-posix fuzz ulp bench bench-deflate
 $(RUNNERS): $(BUILD)/rivr
 $(RUNNERS): private export RIVR := $(BUILD)/rivr
 # Simulators and fuzz generators still live in build/ with a custom BUILD.
@@ -83,6 +83,9 @@ test-all:
 # the Unix tool ports (cut, sort, tr) against GNU's output, on the host
 test-tools:
 	tests/tools/run.sh
+
+test-posix:
+	sh tests/posix/run.sh
 
 # random programs with the same output at every level and on every target
 # (differential tests: FIRST seed, COUNT programs, CFGS=TARGET/-ON ...)
@@ -165,7 +168,7 @@ test-calibrate: $(BUILD)/calibrate
 clean:
 	rm -rf build
 
-.PHONY: all test test-all test-tools fuzz ulp bench bench-deflate cross clean
+.PHONY: all test test-all test-tools test-posix fuzz ulp bench bench-deflate cross clean
 
 -include $(OBJ:.o=.d)
 
