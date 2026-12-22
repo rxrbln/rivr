@@ -3322,7 +3322,6 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
       av[0] = retype(vpLoc, ts[0]);
     }
     Expr* vp = deref(retype(vpLoc, types.ptr(vtblPtrTy)), l);
-    vp->ro = true;
     Expr* slot = index(vp, num(cf->vslot, types.ti64, l), l);
     slot->ro = true;
     Type* callFnTy = types.fn(astRet, ts);
