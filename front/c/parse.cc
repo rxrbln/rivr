@@ -3081,7 +3081,7 @@ Expr* CParser::atomicBuiltin(std::string_view s, const Loc& l) {
   Type* vt = p->ty->plain()->elem->plain();
   u64 vs = vt->size();
   bool word = (vt->isInt() || vt->kind == Type::Ptr || vt->kind == Type::Bool) && vs && vs <= 8 && !(vs & (vs - 1));
-  bool scalar = word || (vt->isFloat() && vs && vs <= 8 && !(vs & (vs - 1)));
+  bool scalar = word || vt->kind == Type::Fn || (vt->isFloat() && vs && vs <= 8 && !(vs & (vs - 1)));
   if (n == "load_n") {
     if (!scalar)
       cError(p->loc, "atomic builtin requires a scalar operand of 1, 2, 4 or 8 bytes");
