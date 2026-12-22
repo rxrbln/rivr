@@ -466,8 +466,13 @@ struct Vectorizer : VecBase {
     Inst *dotRoot = nullptr, *dotVec = nullptr, *dotOffVec = nullptr;
   };
   Vec<Group> groups;
-  Vec<u32> grp;                                  // by mem index: its group, ~0u none
-  Vec<u8> dotDead;                               // by id: consumed by a dotb group (1) or a fused VAccW (2)
+  Vec<u32> grp;     // by mem index: its group, ~0u none
+  Vec<u8> dotDead;  // by id: consumed by a dotb group (1) or a fused VAccW (2)
+  // by id: sums of 16-bit products (pairSums)
+  enum : u8 { PAIR_IN = 1,
+              PAIR_SUM,
+              PAIR_LOW };
+  Vec<u8> pairs;
   Inst* dotSign = nullptr;                       // preheader splat of 0x80 for biased VDotB
   u32 tail = 0;                                  // elements past each vector a group's loads read
   Inst* fieldMask[ELEM_SIZES][ELEM_SIZES] = {};  // by log2 lane bytes, log2 field bytes
@@ -2819,6 +2824,8 @@ struct Vectorizer : VecBase {
   // compares and selects their mask operations; setup: the guards of both
   // fixed width loops, six per overlap check, the splats
   RIVR_NOINLINE u32 vcost(Inst* x) {
+    if (pairs[x->id] == PAIR_IN)
+      return x->op == Op::Mul;
     if (dotDead.n && dotDead[x->id]) {
       for (const Group& g : groups)
         if (g.dotb && g.dotRoot == x)
@@ -3399,6 +3406,94 @@ struct Vectorizer : VecBase {
     }
   }
 
+  // the leaves of the sum x of lane values used only in it
+  RIVR_NOINLINE void addends(Inst* x, bool root, Vec<Inst*>& out, Vec<Inst*>* sums) {
+    if (x->op != Op::Add || !laneValue(x) || role[x->id] != 1 || aff[x->id] || (dotDead.n && dotDead[x->id]) ||
+        (!root && irRealUsers(x) != 1)) {
+      out.push(x);
+      return;
+    }
+    if (sums)
+      sums->push(x);
+    for (Inst* a : x->args)
+      addends(a, false, out, sums);
+  }
+  // x = y * c of a signed 16-bit load y and an invariant c that fits 16 bits
+  RIVR_NOINLINE bool product16(Inst* x, bool root, Inst*& y, Inst*& c) {
+    if (x->op != Op::Mul || !laneValue(x) || role[x->id] != 1 || mulShift(x) >= 0 || (!root && irRealUsers(x) != 1))
+      return false;
+    bool sw = laneValue(x->args[1]);
+    y = x->args[sw];
+    c = x->args[!sw];
+    return y->op == Op::Load && y->sign && y->size == 2 && laneValue(y) && !laneValue(c) && fits(range(c), 16, true);
+  }
+  // sums of such products in 32-bit lanes, two by each VDotB (x86's pmaddwd)
+  RIVR_NOINLINE void pairSums() {
+    pairs.assign(f->nextId, 0);
+    if (!U.bytes || S != 4 || isVecFloat(lane) || !(caps() & VC_DOTB))
+      return;
+    Vec<Inst*> out, sums;
+    Inst *y, *c;
+    for (u32 j = seq.n; j-- > 0;) {
+      Inst* x = seq[j];
+      if (pairs[x->id] || (x->op != Op::Add && x->op != Op::Mul))
+        continue;
+      out.clear();
+      sums.clear();
+      addends(x, true, out, &sums);
+      u32 n = 0;
+      for (Inst* m : out)
+        if (product16(m, m == x, y, c)) {
+          pairs[m->id] = PAIR_IN;
+          n++;
+        }
+      if (!n)
+        continue;
+      for (Inst* s : sums)
+        pairs[s->id] = PAIR_IN;
+      pairs[x->id] = PAIR_SUM;
+    }
+    // of loads only in products the low halves count
+    for (const Mem& m : mem) {
+      bool all = m.op->op == Op::Load && m.op->sign && m.sz == 2;
+      for (Inst* u : m.op->users)
+        all &= dbg(u) || (u->op == Op::Mul && pairs[u->id]);
+      if (all)
+        pairs[m.op->id] = PAIR_LOW;
+    }
+  }
+  RIVR_NOINLINE Inst* pairSum(Block* b, Inst* x) {
+    Vec<Inst*> out;
+    addends(x, true, out, nullptr);
+    Inst *sum = nullptr, *first = nullptr, *y0 = nullptr, *c0 = nullptr, *y, *c;
+    auto add = [&](Inst* v) { sum = sum ? make(b, Op::Add, lane, sum, v) : v; };
+    auto dot = [&](Inst* y1, Inst* c1) {
+      Inst*& cv = splats[first->id];
+      if (!cv) {
+        Inst* w = mkW(G, Op::And, use(c0, G), k(G, 0xffff));
+        cv = make(G, Op::VSplat, lane, c1 ? mkW(G, Op::Or, w, mkW(G, Op::Shl, use(c1, G), k(G, 16))) : w);
+      }
+      Inst* d = y1 ? make(b, Op::VDotB, lane, vec(y0), vec(y1), cv) : make(b, Op::VDotB, lane, vec(y0), cv);
+      d->imm = y1 ? 2 : 1;
+      add(d);
+      first = nullptr;
+    };
+    for (Inst* m : out) {
+      if (!product16(m, m == x, y, c)) {
+        add(vec(m));
+      } else if (first) {
+        dot(y, c);
+      } else {
+        first = m;
+        y0 = y;
+        c0 = c;
+      }
+    }
+    if (first)
+      dot(nullptr, nullptr);
+    return sum;
+  }
+
   RIVR_NOINLINE bool feasible() {
     Vec<Inst*> none;
     nchecks = 0;
@@ -3440,6 +3535,7 @@ struct Vectorizer : VecBase {
     bool zero = false;                 // conditions of values: their compare with 0
     affine();
     narrowTrees();
+    pairSums();
     // chain nodes of reductions are lane values (what their paths add)
     auto lv = [&](Inst* y) { return laneValue(y) || (inLoop(y) && role[y->id] == 5); };
     for (u32 j = 0; j < nb; j++) {
@@ -4517,8 +4613,12 @@ struct Vectorizer : VecBase {
       }
       bmask[r] = bm;
       for (Inst* x : R[r]->insts) {
-        if (x->dead || aff[x->id])
+        if (x->dead || aff[x->id] || pairs[x->id] == PAIR_IN)
           continue;
+        if (pairs[x->id] == PAIR_SUM) {
+          vmap[x->id] = pairSum(b, x);
+          continue;
+        }
         if (dotDead.n && dotDead[x->id]) {
           for (Group& g : groups) {
             if (!g.dotb || g.dotRoot != x)
@@ -4586,7 +4686,7 @@ struct Vectorizer : VecBase {
             Inst* u = make(b, Op::VUnpack, vty(x), whole[j]);
             u->imm = part;
             u->size = (u8)m.sz;
-            u->sign = x->sign;
+            u->sign = x->sign && pairs[x->id] != PAIR_LOW;
             vmap[x->id] = u;
             continue;
           }
@@ -4594,7 +4694,7 @@ struct Vectorizer : VecBase {
                            : vload(b, m, vectorAddr(b, m, idx, off), vl, vty(x), TC_ANY, loadAfterStore(j));
           if (v->op == Op::VLoad) {
             v->size = (u8)m.sz;
-            v->sign = x->sign;
+            v->sign = x->sign && pairs[x->id] != PAIR_LOW;
             v->tc = x->tc;
             // a narrow load the realigning loops do not stream: misaligned
             v->aux = ral && np > 1 && (peel == ~0u || !sameAt(m, streamOf(peel))) ? 0 : aligned(m);

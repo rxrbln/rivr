@@ -178,7 +178,9 @@ enum class Op : u8 {
   VNarrow,
   // VDotB(v0[, v1], coeff): weighted byte dot-product of interleaved
   // structures of imm (2 or 4) bytes into i16 lanes; aux 0: v unsigned, coeff
-  // signed; aux 1: coeff unsigned, v signed (biased by 0x80); aux 2: both unsigned
+  // signed; aux 1: coeff unsigned, v signed (biased by 0x80); aux 2: both unsigned.
+  // In i32 lanes VDotB(a[, b], c): the signed 16-bit products lo(a) * lo(c) + lo(b) * hi(c),
+  // the high half of c 0 without b
   VDotB,
   VReverse,  // reverse all lanes of a full fixed-width vector
   VExtract,  // element imm of the vector viewed as size-byte lanes, zero extended
@@ -793,7 +795,7 @@ enum VecCap : u32 {
   VC_UMIN = 1u << 24,    // UMin, UMax of integer lanes
   VC_NARROW = 1u << 25,  // VNarrow into these integer lanes from double-width lanes
   VC_LTU = 1u << 26,     // unsigned less-than lane masks
-  VC_DOTB = 1u << 27,    // VDotB: packed byte dot-product into i16 lanes
+  VC_DOTB = 1u << 27,    // VDotB: byte dot-products into i16 lanes, i16 products into i32 lanes
   VC_FSQRT = 1u << 28,   // exact IEEE-754 FSqrt of float lanes
   VC_OREDF = 1u << 29,   // ordered IEEE-754 float sum reduction (VRed aux 2 with scalar acc)
 

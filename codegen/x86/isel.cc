@@ -2783,12 +2783,24 @@ struct Sel : ISel {
     }
     return nullptr;
   }
+  // the four words of each load stay packed for the pairs of the VDotB d
+  bool rawPair(Inst* d) {
+    return d->op == ::Op::VDotB && d->ty == IT_V32 && d->args.n == 3 && rawWords(d->args[0]) && rawWords(d->args[1]);
+  }
+  bool rawWords(Inst* x) {
+    return !avx() && !evex() && !mmx() && x->op == ::Op::VLoad && x->size == 2 && !x->vol && x->aux != 4 && realUsers(x) == 1 &&
+           isC(x->args[1]) && x->args[1]->imm == 4;
+  }
   // pmovzx/pmovsx (SSE4.1 on), or the low bytes unpacked with zeros, or
   // with themselves and shifted back arithmetically (pcmpgtd's signs for
   // quads)
   RIVR_NOINLINE void extLoad(Inst* i, Inst* a, bool part) {
     if (blkDone[i->id])
       return;
+    if (realUsers(i) == 1 && rawPair(realUser(i))) {
+      vm(putAddrLd(LDF, v(i), a, 8, 1 | X_FLT));
+      return;
+    }
     u32 L = lane, s = lgBytes(i->size), d = v(i);
     // SSE2 lacks pmovzxbw; pair two 8-byte loads into one 16-byte movdqu + punpcklbw/hbw.
     // AVX2/AVX-512 have single-uop vpmovzx/sx reg, mem, so splitting into load + extract + 2x pmovx
@@ -3741,6 +3753,27 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VDotB: {
+      if (lane == 2) {
+        u32 p = reg(a), c = reg(i->args[i->args.n - 1]);
+        if (i->args.n > 2 && rawPair(i)) {
+          u32 u = newV(RC_VEC);
+          vbin(PUNPCKLWD, u, p, reg(b));
+          p = u;
+        } else if (i->args.n > 2) {
+          u32 u = newV(RC_VEC), h = newV(RC_VEC);
+          if ((a->op != ::Op::VLoad && a->op != ::Op::VUnpack) || a->sign || a->size > 2) {
+            u32 t = newV(RC_VEC), z = newV(RC_VEC);
+            vshift(PSLLD, t, p, 16);
+            vshift(PSRLD, z, t, 16);
+            p = z;
+          }
+          vshift(PSLLD, h, reg(b), 16);
+          vbin(POR, u, p, h);
+          p = u;
+        }
+        vbin(PMADDWD, v(i), p, c);
+        break;
+      }
       bool st4 = i->imm == 4;
       bool vnni = st4 && (unit & EXT_AVX512VNNI);
       u32 rc = reg(i->args[st4 ? 2 : 1]);

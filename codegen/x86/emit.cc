@@ -457,6 +457,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   vec.caps[5] |= VC_HALF;
   vec.caps[4] |= VC_FTOI | VC_CVT;
   vec.caps[1] |= VC_EXTRACT;
+  vec.caps[2] |= VC_DOTB;
   vec.caps[3] |= VC_EXTRACT;
   ptr32 = ilp32;
   elfAbs32 = 10;                  // R_X86_64_32
@@ -1628,13 +1629,14 @@ bool X86::enableExt64(ExtQuery q) {
     vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_DOTB | VC_NARROW;
     vec.caps[2] = vec.caps[3] =
         VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
-    vec.caps[2] |= VC_NARROW;
+    vec.caps[2] |= VC_NARROW | VC_DOTB;
   } else {
     vec.caps[1] &= ~VC_EXTRACT;
     vec.caps[3] &= ~VC_EXTRACT;
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] = (vec.caps[k] & ~VC_NARROW) | VC_ABS | VC_SMIN | VC_UMIN;
     vec.caps[1] |= VC_DOTB;
+    vec.caps[2] |= VC_DOTB;
     vec.caps[3] |= VC_LT;
   }
   return true;
