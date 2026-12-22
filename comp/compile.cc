@@ -475,13 +475,12 @@ RIVR_NOINLINE static void checkIRWarnings(IRModule& M, IRFunc* f) {
     return;
   if (f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>")
     return;
-  bool needDom = chkNull || chkUaf;
-  if (needDom)
+  if (chkUaf)
     ensureDominators(f);
   else
     markReachable(f);
   auto isReach = [&](Block* b) {
-    return needDom ? (b->id < f->domOrder.n && f->domOrder[b->id] >= 0) : b->reachable;
+    return chkUaf ? (b->id < f->domOrder.n && f->domOrder[b->id] >= 0) : b->reachable;
   };
   SmallVec<u64, 8> seen;
   struct Deref {
@@ -489,7 +488,6 @@ RIVR_NOINLINE static void checkIRWarnings(IRModule& M, IRFunc* f) {
     Block* bb;
     u32 idx;
     Loc loc;
-    bool nullOk;
   };
   struct FreeSite {
     Inst* p;
@@ -530,14 +528,11 @@ RIVR_NOINLINE static void checkIRWarnings(IRModule& M, IRFunc* f) {
       }
       return;
     }
-    if (needDom && a->op != Op::Const && a->op != Op::Slot && a->op != Op::Global && a->op != Op::Func) {
-      bool nullOk = off >= 0 && off < 4096;
-      if ((chkNull && nullOk) || chkUaf) {
-        derefs.push(Deref{a, bb, idx, loc, nullOk});
-        if (a->id >= derefHas.n)
-          derefHas.resize(a->id + 1);
-        derefHas[a->id] |= nullOk ? 3 : 2;
-      }
+    if (chkUaf && a->op != Op::Const && a->op != Op::Slot && a->op != Op::Global && a->op != Op::Func) {
+      derefs.push(Deref{a, bb, idx, loc});
+      if (a->id >= derefHas.n)
+        derefHas.resize(a->id + 1);
+      derefHas[a->id] = 1;
     }
     if (!chkBounds)
       return;
@@ -656,7 +651,7 @@ RIVR_NOINLINE static void checkIRWarnings(IRModule& M, IRFunc* f) {
         }
         break;
       }
-      if (f2.p->id >= derefHas.n || !(derefHas[f2.p->id] & 2))
+      if (f2.p->id >= derefHas.n || !derefHas[f2.p->id])
         continue;
       for (i32 di = uafHead[f2.p->id]; di >= 0; di = uafNext[(u32)di]) {
         const Deref& d = derefs[(u32)di];
@@ -672,104 +667,6 @@ RIVR_NOINLINE static void checkIRWarnings(IRModule& M, IRFunc* f) {
         }
       }
     }
-  }
-  if (!chkNull || !derefs.n)
-    return;
-  Vec<i32> nullHead, nullTail, nullNext;
-  Vec<i32> leafHead, leafTail, leafNext;
-  nullHead.assign(derefHas.n, -1);
-  nullTail.assign(derefHas.n, -1);
-  nullNext.assign(derefs.n, -1);
-  leafHead.assign(f->blocks.n, -1);
-  leafTail.assign(f->blocks.n, -1);
-  leafNext.assign(derefs.n, -1);
-  for (u32 di = 0; di < derefs.n; di++) {
-    const Deref& d = derefs[di];
-    if (!d.nullOk)
-      continue;
-    u32 bid = d.bb->id;
-    if (bid < f->domOut.n && f->domOut[bid] > f->domIn[bid] + 1) {
-      u32 id = d.p->id;
-      if (nullTail[id] < 0)
-        nullHead[id] = (i32)di;
-      else
-        nullNext[(u32)nullTail[id]] = (i32)di;
-      nullTail[id] = (i32)di;
-    } else if (bid < leafHead.n) {
-      if (leafTail[bid] < 0)
-        leafHead[bid] = (i32)di;
-      else
-        leafNext[(u32)leafTail[bid]] = (i32)di;
-      leafTail[bid] = (i32)di;
-    }
-  }
-  for (Block* cb : f->blocks) {
-    if (!isReach(cb))
-      continue;
-    Inst* t = cb->term();
-    if (!t || t->op != Op::CondBr || !t->args.n)
-      continue;
-    Inst *c = t->args[0], *p = nullptr;
-    if ((c->op == Op::Eq || c->op == Op::Ne) && c->args.n == 2) {
-      if (c->args[1]->op == Op::Const && c->args[1]->imm == 0)
-        p = c->args[0];
-      else if (c->args[0]->op == Op::Const && c->args[0]->imm == 0)
-        p = c->args[1];
-    } else if (c->ty == IT_W) {
-      p = c;
-    }
-    if (!p || p->id >= derefHas.n || !(derefHas[p->id] & 1))
-      continue;
-    bool loopGuard = false;
-    for (u32 k = 0; k < 2 && !loopGuard; k++) {
-      Block *from = cb, *succ = t->tgt[k];
-      if (succ && succ->preds.n == 1 && succ->succs.n == 1 && succ->term() && succ->term()->op == Op::Br) {
-        from = succ;
-        succ = succ->succs[0];
-      }
-      if (!succ || succ->preds.n < 2)
-        continue;
-      for (Inst* pi : succ->insts) {
-        if (pi->op != Op::Phi)
-          break;
-        if (pi->dead)
-          continue;
-        for (u32 j = 0; j < succ->preds.n && j < pi->args.n; j++)
-          if (succ->preds[j] == from && pi->args[j] == p) {
-            loopGuard = true;
-            break;
-          }
-        if (loopGuard)
-          break;
-      }
-    }
-    if (loopGuard)
-      continue;
-    auto checkDeref = [&](const Deref& d) -> bool {
-      if (d.p != p || !d.nullOk || d.loc.site != t->loc.site || d.loc.file != t->loc.file)
-        return false;
-      if (!d.loc.site && ((d.loc.line < f->loc.line) != (t->loc.line < f->loc.line) || t->loc.line < d.loc.line))
-        return false;
-      if (irDominates(f, d.bb, cb)) {
-        if (warnUniq(seen, d.loc, 4)) {
-          warnAt(W_NULL_DEREFERENCE, d.loc, "pointer dereferenced before null check");
-          noteAt(t->loc, "null check is here");
-          noteInlineLoc(M, f, d.loc);
-        }
-        return true;
-      }
-      return false;
-    };
-    bool warned = false;
-    for (i32 di = nullHead[p->id]; di >= 0; di = nullNext[(u32)di])
-      if (checkDeref(derefs[(u32)di])) {
-        warned = true;
-        break;
-      }
-    if (!warned && cb->id < leafHead.n)
-      for (i32 di = leafHead[cb->id]; di >= 0; di = leafNext[(u32)di])
-        if (checkDeref(derefs[(u32)di]))
-          break;
   }
 }
 
@@ -2206,6 +2103,12 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
       if (!live[k])
         drop(M.funcs[k]);
   }
+  for (IRFunc* f : M.funcs)
+    if (f->blocks.n)
+      for (const auto& n : f->nullChecks) {
+        warnAt(W_NULL_DEREFERENCE, n.first, "pointer dereferenced before null check");
+        noteAt(n.second, "null check is here");
+      }
   // A PIC object's exported calls may resolve to another definition at load time.
   if (opt.object && T.pic && !T.pe && !T.macho)
     for (IRFunc* f : M.funcs)

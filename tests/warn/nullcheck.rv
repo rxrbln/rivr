@@ -1,0 +1,82 @@
+// warning: pointer dereferenced before null check
+// flags: -O1
+// runtime
+// a check is only late if every way of the source to it dereferences: not
+// where inlining or a constant condition leaves one way
+import std;
+import std.alloc;
+
+const bool DEBUG = true;
+
+struct Node {
+    *Node next;
+    i64 v;
+}
+
+fn i64 grow(i64 n) {
+    *u8 p = null;
+    if n > 3 {
+        p = alloc(8);
+        p[1] = 5;
+    }
+    if (p != null)
+        return p[1] as i64;
+    0
+}
+
+fn i64 debug() {
+    *u8 p = alloc(8);
+    if (DEBUG)
+        p[2] = 1;
+    if (p == null)
+        return 0;
+    p[2] as i64
+}
+
+fn *Node list(i64 n) {
+    *Node head = null, last = null;
+    for (i64 i = 0; i < n; i += 1) {
+        *Node x = alloc(sizeof(Node)) as *Node;
+        if (last != null)
+            last.next = x;
+        else
+            head = x;
+        x.v = i;
+        x.next = null;
+        last = x;
+    }
+    head
+}
+
+fn i64 late(*Node n) {
+    i64 v = n.v;
+    if (n == null)
+        return 0;
+    v
+}
+
+fn i64 both(*Node n, bool c) {
+    i64 r = 0;
+    if (c)
+        r = n.v;
+    else
+        n.v = 1;
+    if (c && n != null)
+        r += 1;
+    r
+}
+
+fn i64 loop(*Node n) {
+    i64 s = 0;
+    while n != null {
+        s += n.v;
+        n = n.next;
+    }
+    s
+}
+
+fn isize main() {
+    *Node l = list(3);
+    printf("%d %d %d %d %d\n", grow(5), debug(), loop(l), late(l), both(l, l.v == 0));
+    0
+}

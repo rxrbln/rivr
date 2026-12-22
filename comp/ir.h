@@ -519,6 +519,8 @@ struct IRFunc {
   u64 domEpoch = 0;
   u32 domBlocks = 0;
   bool domTree = false;
+  // dereferences and the null checks they make late, from lowering
+  Vec<Pair<Loc, Loc>> nullChecks;
   // -O1 layout: each block's successor edge frequencies (flat in edgeWeights)
   Vec<BlockWeight> blockWeights;
   Vec<double> edgeWeights;

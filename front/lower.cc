@@ -933,8 +933,12 @@ struct Lower {
     i->tgt[0] = t;
     edge(cur, t);
   }
+  Vec<Block*> foldedTo;  // by block: the way a constant condition does not take
   RIVR_NOINLINE void condbr(Inst* c, Block* t, Block* e) {
     if (isC(c)) {
+      if (foldedTo.n <= cur->id)
+        foldedTo.resize(cur->id + 1);
+      foldedTo[cur->id] = c->imm ? e : t;
       br(c->imm ? t : e);
       return;
     }
@@ -3384,6 +3388,95 @@ struct Lower {
     return labels.back().second;
   }
 
+  // pointers tested against null that every way there has dereferenced,
+  // also those a constant condition leaves out here
+  RIVR_NOINLINE void nullChecks() {
+    if (!warnEnabled(W_NULL_DEREFERENCE) || M.wordBits < 32)
+      return;
+    struct Deref {
+      Inst* p;
+      Block* b;
+      Loc loc;
+    };
+    struct Check {
+      Inst* p;
+      Block* b;
+    };
+    Vec<Deref> derefs;
+    Vec<Check> checks;
+    Vec<u8> checked;  // by instruction
+    for (Block* b : f->blocks) {
+      Inst* t = b->term();
+      if (!t || t->op != Op::CondBr)
+        continue;
+      Inst *c = res(t->args[0]), *p = c;
+      if (c->op == Op::Eq || c->op == Op::Ne) {
+        p = res(c->args[0]);
+        if (!isC(c->args[1]) || c->args[1]->imm)
+          continue;
+      }
+      if (checked.n <= p->id)
+        checked.resize(p->id + 1);
+      checked[p->id] = 1;
+      checks.push(Check{p, b});
+    }
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts) {
+        if (!checks.n || i->dead || i->vol || !(i->op == Op::Load || i->op == Op::Store))
+          continue;
+        Inst* p = res(i->args[0]);
+        i64 off = 0;
+        while (p->op == Op::Add && isC(p->args[1]) && !__builtin_add_overflow(off, p->args[1]->imm, &off))
+          p = res(p->args[0]);
+        if (off >= 0 && off < 4096 && p->id < checked.n && checked[p->id])
+          derefs.push(Deref{p, b, i->loc});
+      }
+    // whether the entry reaches 'to', not through dereferences of p (all
+    // of them, or the one given); real: only on the ways left
+    Vec<u8> seen;
+    Vec<Block*> work;
+    auto reaches = [&](Block* to, Inst* p, const Deref* one, bool real) {
+      seen.assign(f->blocks.n, 0);
+      for (const Deref& d : derefs)
+        if (one ? &d == one : d.p == p)
+          seen[d.b->id] = 1;
+      auto go = [&](Block* b) {
+        if (b && !seen[b->id]) {
+          seen[b->id] = 1;
+          work.push(b);
+        }
+      };
+      work.clear();
+      go(f->blocks[0]);
+      while (work.n) {
+        Block* b = work.back();
+        work.pop();
+        if (b == to)
+          return true;
+        for (Block* n : b->succs)
+          go(n);
+        if (!real && b->id < foldedTo.n)
+          go(foldedTo[b->id]);
+      }
+      return false;
+    };
+    for (const Check& c : checks) {
+      const Loc& l = c.b->term()->loc;
+      for (const Deref& d : derefs) {
+        bool before = d.p == c.p && d.loc.file == l.file && d.loc.line <= l.line &&
+                      (d.loc.line < f->loc.line) == (l.line < f->loc.line);
+        if (!before)
+          continue;
+        if (reaches(c.b, c.p, nullptr, false) || !reaches(c.b, nullptr, nullptr, true))
+          break;
+        if (!reaches(c.b, c.p, &d, false)) {
+          f->nullChecks.push(makePair(d.loc, l));
+          break;
+        }
+      }
+    }
+  }
+
   IRFunc* lowerFn(Func* fnc) {
     fn = fnc;
     f = M.A.make<IRFunc>();
@@ -3440,6 +3533,7 @@ struct Lower {
     defers.clear();
     tempDtors.clear();
     tempEnd = OWN;
+    foldedTo.clear();
     ehScopes.clear();
     curEhPad = 0;
     curEhAction = 0;
@@ -3620,6 +3714,7 @@ struct Lower {
     for (auto& l : labels)
       seal(l.second);
     labels.clear();
+    nullChecks();
     irCleanup(f);
     for (Block* b : f->blocks) {
       Inst* t = b->term();

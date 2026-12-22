@@ -9,13 +9,13 @@
 // warning: identical operands on both sides of '||'
 // warning: explicitly assigning value of variable 'x' to itself
 // warning: identical 'if' and 'else' branches
+// warning: pointer dereferenced before null check
 // warning: write of 1 byte at offset 8 is out of bounds for 4-byte global object
 // warning: read of 1 byte at offset -1 is out of bounds for 8-byte local object
 // warning: dereference of null pointer
 // warning: dereference of null pointer
 // warning: use of pointer after 'free'
 // warning: double free of pointer
-// warning: pointer dereferenced before null check
 // runtime
 [4]u8 gbuf;
 volatile isize gfree = 0;
