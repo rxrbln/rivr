@@ -1647,15 +1647,19 @@ struct Lower {
     if (known)
       mem.push(MemEnt{sl, off, size, v, i});
   }
+  u32 addSlot(u32 size, u32 align) {
+    f->slots.push(Slot{size, align});
+    isVar.push((u8)0);
+    return f->slots.n - 1;
+  }
   RIVR_NOINLINE u32 newSlot(Type* t, u32 minAlign = 0) {
     u32 sz = (u32)alignUp(t->size(), 8), al = t->align() > 8 ? t->align() : 8;
     if (minAlign > al)
       al = minAlign;
-    f->slots.push(Slot{sz, al});
-    isVar.push((u8)0);
+    u32 sl = addSlot(sz, al);
     if (M.level)
-      scoped.push(f->slots.n - 1);
-    return f->slots.n - 1;
+      scoped.push(sl);
+    return sl;
   }
   u32 varAlign(Var* v) { return v->inRet ? v->ty->align() : f->slots[slotOf[v->id]].align; }
   RIVR_NOINLINE void varSlot(Var* v) {
@@ -3424,10 +3428,8 @@ struct Lower {
         for (Var* v : fn->vars)
           markVar(v);
       u32 wb = M.wordBits / 8;
-      ehPtrSlot = f->slots.n;
-      f->slots.push(Slot{wb, wb});
-      ehSelSlot = f->slots.n;
-      f->slots.push(Slot{wb, wb});
+      ehPtrSlot = addSlot(wb, wb);
+      ehSelSlot = addSlot(wb, wb);
     }
     vnReset();
     ssaReset();
@@ -3450,8 +3452,7 @@ struct Lower {
     vaSave = nullptr;
     // (i386: all arguments are in memory)
     if (f->variadic && M.cc != CC_I386) {
-      u32 id = f->slots.n;
-      f->slots.push(Slot{M.cc == CC_AAPCS64 ? 192u : 176u, 16});
+      u32 id = addSlot(M.cc == CC_AAPCS64 ? 192u : 176u, 16);
       f->vaSaveSlot = id;
       vaSave = slotAt(id);
     }
