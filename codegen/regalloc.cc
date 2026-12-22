@@ -4194,7 +4194,8 @@ void regalloc(MFunc& f, Target& T, SpillStats* stats) {
         fatal("regalloc did not converge");
     }
   }
-  coalesceSlots(f, T, first);
+  if (!f.returnsTwice)
+    coalesceSlots(f, T, first);
   redundantReloads(f, T, first);
   deadSpillStores(f, T, first);
   if (stats && first < f.slots.n)

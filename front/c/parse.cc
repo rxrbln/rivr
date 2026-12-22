@@ -621,6 +621,9 @@ void CParser::attributes(Spec* sp) {
       } else if (s == "noinline") {
         if (sp)
           sp->noinline = true;
+      } else if (s == "returns_twice") {
+        if (sp)
+          sp->returnsTwice = true;
       } else if (s == "const") {
         if (sp)
           sp->isConst = true;

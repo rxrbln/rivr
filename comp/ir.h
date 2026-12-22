@@ -531,6 +531,7 @@ struct IRFunc {
   bool variadic = false;          // C function defined with '...'
   bool isConst = false;           // __attribute__((const)): no memory read/write or side effects
   bool isPure = false;            // __attribute__((pure)): no memory write or side effects
+  bool returnsTwice = false;      // calls setjmp or the like: what lives at the call keeps its stack slot
   bool hasAlloca = false;         // dynamic stack allocation (Op::Alloca): forces a frame pointer
   bool hasEh = false;             // C++ exception handling landing pads / LSDA
   bool cold = false;              // cold/outlined/rarely-executed function (placed at end of .text)

@@ -564,7 +564,7 @@ struct Declor {
 };
 struct Spec {
   Type* ty = nullptr;
-  bool cnst = false, inl = false, alwaysInline = false, noinline = false, ctor = false, dtor = false, packed = false, isConst = false, isPure = false,
+  bool cnst = false, inl = false, alwaysInline = false, noinline = false, returnsTwice = false, ctor = false, dtor = false, packed = false, isConst = false, isPure = false,
        tls = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
        isRef = false, isRvalRef = false, isAuto = false, ptrConst = false;
   u32 align = 0;  // _Alignas / __attribute__((aligned))
@@ -2330,6 +2330,9 @@ struct CParser {
     f->isPure |= sp.isPure;
     f->noinline |= sp.noinline;
     f->inlineHint |= sp.alwaysInline;
+    std::string_view n = S(f->name);
+    f->returnsTwice |= sp.returnsTwice || n == "setjmp" || n == "_setjmp" || n == "sigsetjmp" || n == "__sigsetjmp" ||
+                       n == "vfork";
     if (sp.section)
       f->section = sp.section;
   }

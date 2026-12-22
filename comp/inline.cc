@@ -74,7 +74,7 @@ bool isRodataAddr(const IRModule& M, Inst* p) {
 }
 
 bool hasOwnFrame(const IRFunc* g) {
-  if (g->variadic || g->hasAlloca || g->hasEh)
+  if (g->variadic || g->hasAlloca || g->hasEh || g->returnsTwice)
     return true;
   for (Block* b : g->blocks)
     for (Inst* i : b->insts)

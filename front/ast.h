@@ -456,6 +456,7 @@ struct Func {
   bool cConv = false;     // 'fn cdecl'
   bool variadic = false;  // C function defined with '...'
   bool isConst = false, isPure = false;
+  bool returnsTwice = false;  // setjmp and the like
   Sym section = 0;           // custom ELF section name, 0 = default
   bool pub = false;          // exported, visible in every file
   bool weak = false;         // ELF STB_WEAK linkage (C++ inline/template)

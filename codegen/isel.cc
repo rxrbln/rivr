@@ -2226,6 +2226,7 @@ void ISel::run() {
   mf.file = f.loc.file;
   mf.hasAlloca = f.hasAlloca;
   mf.hasEh = f.hasEh;
+  mf.returnsTwice = f.returnsTwice;
   if (mf.hasAlloca)
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {

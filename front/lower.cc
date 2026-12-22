@@ -1953,6 +1953,11 @@ struct Lower {
     }
     for (u32 k = 0; k < e->args.n; k++)
       argPieces(e->args[k], ft->params[k], s.params[k], callBuf);
+    // (a call with '...' goes through the address)
+    const Expr* callee = e->fn ? e : e->a;
+    while (callee->k == EK::Cast)
+      callee = callee->a;
+    f->returnsTwice |= callee->fn && callee->fn->returnsTwice;
     Inst* c = emit(e->fn ? Op::Call : Op::CallInd);
     for (u32 k = base; k < callBuf.n; k++)
       addArg(c, callBuf[k]);

@@ -243,6 +243,7 @@ struct MFunc {
                                   // PowerPC pic, i860): it is saved, the function no leaf
   bool hasAlloca = false;         // dynamic stack allocation (Op::Alloca): forces a frame pointer
   bool hasEh = false;             // C++ exception handling landing pads / LSDA
+  bool returnsTwice = false;      // IRFunc::returnsTwice
   bool scalableSlots = false;     // spill slots sized at run time (Target::reserveScalable done)
   RegSet window;                  // registers whose first use saves a register window for all (SPARC leaf functions)
   u8 size = 0;                    // 1: -Os, 2: -Oz: no alignment padding

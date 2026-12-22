@@ -8877,7 +8877,7 @@ void optimize(IRModule& m, IRFunc* f, u32 level) {
 // Slots live at one point interfere (Chaitin et al., "Register allocation
 // via coloring", 1981), colored greedily, the largest slot first.
 bool colorSlots(IRFunc* f, Vec<u8>& emptied, bool* merged) {
-  if (f->hasEh) {
+  if (f->hasEh || f->returnsTwice) {
     emptied.assign(f->blocks.n, 0);
     bool any = false;
     for (Block* b : f->blocks)
