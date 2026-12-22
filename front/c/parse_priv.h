@@ -436,7 +436,8 @@ struct CStruct : StructDecl {
     u64 off = 0;
   };
   Vec<Member_> members;
-  u32 pack = 0;  // #pragma pack: the largest alignment of a member
+  u32 pack = 0;         // #pragma pack: the largest alignment of a member
+  bool unique = false;  // in place of a template parameter
   CxxScope* scope = nullptr;
   CStruct* cxxBase = nullptr;
   u8 baseAccess = 0;
@@ -594,6 +595,7 @@ struct Declor {
   bool cnst = false;
   bool isRef = false;
   bool isRvalRef = false;
+  bool toFn = false;  // a reference to a function
   bool isConstMethod = false;
   bool isVolatileMethod = false;
   bool hasTrailingRet = false;
@@ -675,16 +677,23 @@ struct CParser {
   Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tldouble, *tvalist, *tvaTag = nullptr;
   // C++: with their identities; C: the representations
   Type *tllong, *tullong, *tnullptr, *tsize, *tdiff, *tchar8, *tchar16, *tchar32, *twchar;
-  Vec<Pair<Expr*, Ent*>> exprTmplSets;
-  void setExprTmplSet(Expr* e, Ent* ent) {
-    exprTmplSets.push(makePair(e, ent));
-  }
-  Ent* getExprTmplSet(Expr* e) const {
-    for (const auto& p : exprTmplSets)
-      if (p.first == e)
-        return p.second;
+  // the name of several functions, of type void: its context has to choose ([over.over])
+  struct FnSet {
+    Ent* e;
+    const Vec<CxxTmplArg>* expl;  // the template arguments given
+  };
+  Vec<Pair<Expr*, FnSet>> fnSets;
+  const FnSet* fnSetOf(const Expr* e) const {
+    if (e->k == EK::Name && e->ty->kind == Type::Void && !e->ty->elem)
+      for (const auto& p : fnSets)
+        if (p.first == e)
+          return &p.second;
     return nullptr;
   }
+  Expr* cxxFnName(CxxFunc* f, const Loc& l);
+  Expr* cxxFnNames(Ent* e, const Vec<CxxTmplArg>* expl, Sym s, const Loc& l);
+  CxxFunc* cxxFromSet(const FnSet& set, Type* t, const Loc& l);
+  Expr* cxxChosen(Expr* e, Type* t);
   u32 statics = 0;
   Vec<u32> fnLocalSeq;
   u64 cxxLocalHash(u32& seqOut) {
@@ -1348,7 +1357,7 @@ struct CParser {
     Vec<Stmt*> hoisted;
     Vec<BitRef> bitRefs;
     Vec<VlaInfo> vlaTypes;
-    Vec<Pair<Expr*, Ent*>> exprTmplSets;
+    Vec<Pair<Expr*, FnSet>> fnSets;
     Vec<PmfCall> pmfBound;
     bool restoreTokPos;
     SavedFnState(CParser& p_, bool resetPos = true, bool clearState = true)
@@ -1373,7 +1382,7 @@ struct CParser {
           hoisted(std::move(p_.hoisted)),
           bitRefs(std::move(p_.bitRefs)),
           vlaTypes(std::move(p_.vlaTypes)),
-          exprTmplSets(std::move(p_.exprTmplSets)),
+          fnSets(std::move(p_.fnSets)),
           pmfBound(std::move(p_.pmfBound)),
           restoreTokPos(resetPos) {
       p.extendInit = p.staticTemps = false;
@@ -1382,7 +1391,7 @@ struct CParser {
       p.hoisted.clear();
       p.bitRefs.clear();
       p.vlaTypes.clear();
-      p.exprTmplSets.clear();
+      p.fnSets.clear();
       p.pmfBound.clear();
       if (clearState) {
         p.fn = nullptr;
@@ -1418,7 +1427,7 @@ struct CParser {
       p.hoisted = std::move(hoisted);
       p.bitRefs = std::move(bitRefs);
       p.vlaTypes = std::move(vlaTypes);
-      p.exprTmplSets = std::move(exprTmplSets);
+      p.fnSets = std::move(fnSets);
       p.pmfBound = std::move(pmfBound);
       if (restoreTokPos)
         p.restorePos(pos);
@@ -1830,6 +1839,10 @@ struct CParser {
   // --- conversions (6.3) ---
   static bool isBits(Expr* e) { return e->k == EK::Field && e->op == T_COLON; }
   static bool isFnName(Expr* e) { return e->k == EK::Name && e->fn; }
+  // a function, also through a reference (deref()), not its address ('&f', with cXval)
+  static bool isFnLval(Expr* e) {
+    return e->ty->kind == Type::Fn && !e->cXval && (isFnName(e) || (e->k == EK::Cast && e->a->ty->kind == Type::Ptr && isFnType(e->a->ty->elem)));
+  }
   bool isLval(Expr* e) {
     if (e->cXval)
       return false;
@@ -1888,6 +1901,8 @@ struct CParser {
     return c;
   }
   Expr* deref(Expr* p, const Loc& l) {
+    if (p->ty->kind == Type::Ptr && isFnType(p->ty->elem))
+      return retype(p, p->ty->elem->elem);
     if (isVla(p->ty->elem))
       return mkVlaExpr(cast(p, types.ptr(types.tu8)), p->ty->elem, l);
     Expr* e = mk(EK::Deref, p->ty->elem, l);
@@ -3105,7 +3120,6 @@ struct CParser {
   }
   static bool cxxByHiddenPtr(const CxxParam& cp) { return cp.isRef || cxxIsNonTrivialByVal(cp.ty); }
   CxxFunc* cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access);
-  CxxFunc* cxxResolveTmplFnPtr(Ent* ts, Type* fnPtrTy, const Loc& l);
   // an argument {..}, parsed for each parameter that it is for
   static bool isBraces(const Expr* a) { return a->k == EK::Block && !a->st && a->ty->kind == Type::Void; }
   // an implicit conversion sequence ([over.best.ics])
@@ -3139,6 +3153,7 @@ struct CParser {
   u32 cxxStd = 1998;
   Vec<Pair<Expr*, Vec<Expr*>*>> listElems;
   Vec<Type*> uniqueTys;
+  Type* cxxUniqueClass(Sym name);
   // the element type of a std::initializer_list
   static Type* initListElem(Type* t) {
     const CStruct* c = t->kind == Type::Struct ? (const CStruct*)t->sd : nullptr;
@@ -3172,7 +3187,10 @@ struct CParser {
   CxxTmplArg cxxUnique(const CxxTmplParam& p, u32 i);
   bool cxxUniquePack(const CxxTmplArg& a) const;
   u32 cxxBindUnique(const Vec<CxxTmplParam>& params);
-  bool cxxUniqueParam(const CxxFuncTmpl* f, const Vec<Pair<u32, u32>>& ps, u32 k, CxxTmplArg& out);
+  u32 cxxBindOwner(const CxxFuncTmpl* f, u32 elem);
+  bool cxxClassPack(const CxxFuncTmpl* f, const Pair<u32, u32>& p, u32& n) const;
+  bool cxxUniqueParam(const CxxFuncTmpl* f, const Vec<Pair<u32, u32>>& ps, u32 k, CxxTmplArg& out, u32 elem = 0);
+  bool cxxSameParams(const CxxFuncTmpl* f, const CxxFuncTmpl* g);
   i32 cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args);
   i32 cxxOrderSpecs(const CxxSpec& a, const CxxSpec& b, const Vec<CxxTmplParam>& primary, CxxScope* scope);
   bool cxxMatchSpec(CxxSpec& s, const Vec<CxxTmplParam>& primary, CxxScope* scope, const Vec<CxxTmplArg>& args, Sym key,
@@ -3934,7 +3952,7 @@ struct CParser {
   CStruct* instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, const Loc& l, bool fwdOnly = false);
   CxxFunc* cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, Sym tmplKey, const Vec<CxxTmplArg>& args);
   bool cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicitArgs, const Vec<Expr*>& args,
-                         Vec<CxxTmplArg>& outDeduced);
+                         Vec<CxxTmplArg>& outDeduced, Type* fty = nullptr);
   void cxxDefineTmplFuncBody(CxxFunc* cf) {
     if (!cf || cf->defined || (!cf->bodyTok && !cf->initListTok) || (unevalDepth && !cf->autoRet))
       return;

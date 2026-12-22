@@ -658,7 +658,11 @@ Expr* CParser::unaryExpr() {
       }
     }
     Expr* e = castExpr();
-    if (isFnName(e))
+    if (cxx && isFnLval(e)) {
+      e = A.make<Expr>(*e);
+      e->cXval = true;
+    }
+    if (isFnName(e) || (e->ty->kind == Type::Fn && e->cXval) || fnSetOf(e))
       return e;
     if (!isLval(e))
       cError(l, "the address of a value");
@@ -1948,23 +1952,10 @@ Expr* CParser::primary() {
           CxxFunc* cf = cxxResolveCall(e->overloads ? *e->overloads : emptyFns, ftmpls, explArgs, hasExpl, args, lv, cs, l, S(nm));
           return cxxCallFunc(cf, nullptr, args, l);
         }
-        if (ftmpls.n && k() == T_LT) {
-          Vec<CxxTmplArg> explArgs;
-          parseTemplateArgs(explArgs, ftmpls.n == 1 ? &ftmpls[0]->params : nullptr);
-          CxxFuncTmpl* chosen = ftmpls[0];
-          for (CxxFuncTmpl* cand : ftmpls)
-            if (cand->params.n >= explArgs.n) {
-              chosen = cand;
-              break;
-            }
-          while (explArgs.n < chosen->params.n && chosen->params[explArgs.n].defStart)
-            explArgs.push(cxxEvalTmplDefault(chosen->params[explArgs.n], chosen->params, explArgs, chosen->scope, chosen->owner));
-          CxxFunc* cf = instantiateFuncTmpl(chosen, explArgs, l);
-          addFunc(cf->fn);
-          Expr* fe = mk(EK::Name, fnTy(cf), l);
-          fe->fn = cf->fn;
-          return fe;
-        }
+        Vec<CxxTmplArg>* expl = nullptr;
+        if (ftmpls.n && k() == T_LT)
+          parseTemplateArgs(*(expl = A.make<Vec<CxxTmplArg>>()), ftmpls.n == 1 ? &ftmpls[0]->params : nullptr);
+        return cxxFnNames(e, expl, nm, l);
       }
       return use(e, nm, l);
     }
@@ -2180,14 +2171,7 @@ Expr* CParser::primary() {
         }
         if (cm->k == Ent::Overload && cm->overloads && cm->overloads->n == 1 && (*cm->overloads)[0]->member == MK_STATIC) {
           at++;
-          CxxFunc* scf = (*cm->overloads)[0];
-          if (!scf->defined && (scf->bodyTok || scf->initListTok) && (scf->owner || scf->friendClass))
-            cxxInstantiateClassTmplMethod(scf);
-          Func* sf = scf->fn;
-          addFunc(sf);
-          Expr* fe = mk(EK::Name, sf->ty, l);
-          fe->fn = sf;
-          return fe;
+          return use(cm, t.s, l);
         }
       }
     }
@@ -2259,32 +2243,11 @@ Expr* CParser::primary() {
           CxxFunc* cf = cxxResolveCall(cands, allTmpls, explArgs, hasExpl, args, lv, cs, l, S(t.s));
           return cxxCallFunc(cf, nullptr, args, l);
         }
-        if (ftmpls.n && k(1) == T_LT) {
-          at++;
-          Vec<CxxTmplArg> explArgs;
-          parseTemplateArgs(explArgs, ftmpls.n == 1 ? &ftmpls[0]->params : nullptr);
-          CxxFuncTmpl* chosen = ftmpls[0];
-          for (CxxFuncTmpl* cand : ftmpls)
-            if (cand->params.n >= explArgs.n) {
-              chosen = cand;
-              break;
-            }
-          while (explArgs.n < chosen->params.n && chosen->params[explArgs.n].defStart)
-            explArgs.push(cxxEvalTmplDefault(chosen->params[explArgs.n], chosen->params, explArgs, chosen->scope, chosen->owner));
-          CxxFunc* cf = instantiateFuncTmpl(chosen, explArgs, l);
-          addFunc(cf->fn);
-          Expr* fe = mk(EK::Name, fnTy(cf), l);
-          fe->fn = cf->fn;
-          return fe;
-        }
-      }
-      if (e->k == Ent::Overload && e->overloads && e->overloads->n >= 1) {
         at++;
-        Func* sf = (*e->overloads)[0]->fn;
-        addFunc(sf);
-        Expr* fe = mk(EK::Name, sf->ty, l);
-        fe->fn = sf;
-        return fe;
+        Vec<CxxTmplArg>* expl = nullptr;
+        if (ftmpls.n && k() == T_LT)
+          parseTemplateArgs(*(expl = A.make<Vec<CxxTmplArg>>()), ftmpls.n == 1 ? &ftmpls[0]->params : nullptr);
+        return cxxFnNames(e, expl, t.s, l);
       }
       at++;
       return use(e, t.s, l);
@@ -2605,7 +2568,7 @@ Expr* CParser::primary() {
       expect(T_LPAREN);
       Expr* a = assignment();
       expect(T_RPAREN);
-      return addrOf(a, ptrTo(a->ty));
+      return isFnLval(a) ? a : addrOf(a, ptrTo(full(a->ty, a->cConst)));
     }
     if (s == "__builtin_source_location") {
       at++;
@@ -2886,6 +2849,9 @@ CxxFunc* CParser::tryInstConvOp(CxxFuncTmpl* ft, Type* to, const Loc& l) {
 Expr* CParser::cxxBindRef(Expr* arg, Type* targetTy, bool isConstRef, Vec<Stmt*>& pre, const Loc& l, bool isRvalRef,
                           bool extendLife) {
   targetTy = targetTy->unqual();
+  arg = cxxChosen(arg, targetTy);
+  if (isFnType(targetTy) && arg->ty->kind == Type::Fn)
+    return retype(cast(arg, targetTy->elem), types.ptr(targetTy));
   Type* from = arg->ty->unqual();
   if (extendLife) {
     // [class.temporary]/6: the whole object of a bound subobject lives on
@@ -2907,7 +2873,7 @@ Expr* CParser::cxxBindRef(Expr* arg, Type* targetTy, bool isConstRef, Vec<Stmt*>
       cError(l, "cannot bind rvalue reference to lvalue");
     arg = rv(arg);
   }
-  if (isRvalRef && arg->cXval) {
+  if (isRvalRef && arg->cXval && !isFnName(arg)) {
     Expr* ptr = arg->k == EK::Deref ? arg->a : (arg->k == EK::Name || arg->k == EK::Field || arg->k == EK::Index ? addrOf(arg, types.ptr(from)) : nullptr);
     if (ptr) {
       if (from == targetTy)
@@ -3198,22 +3164,7 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
         a = cxxBracedExpr(p.ty, a->loc);
         restorePos(sv);
       }
-      if (a->k == EK::Name && a->ty->kind == Type::Void) {
-        if (Ent* ts = getExprTmplSet(a)) {
-          if (CxxFunc* rf = cxxResolveTmplFnPtr(ts, p.ty, a->loc)) {
-            addFunc(rf->fn);
-            if (rf->fn->pub) {
-              Extern* g = ext(rf->fn->name);
-              if (!g->used)
-                g->useLoc = a->loc;
-              g->used = true;
-            }
-            Expr* fe = mk(EK::Name, fnTy(rf), a->loc);
-            fe->fn = rf->fn;
-            a = fe;
-          }
-        }
-      }
+      a = cxxChosen(a, p.ty);
       a = cxxPassArg(a, p, pre, l);
       ts.push(argTy(p));
     } else if (cxxIsNonTrivialByVal(a->ty)) {
@@ -3722,7 +3673,9 @@ Expr* CParser::cxxRefCast(u8 kind, Expr* e, Type* t, bool isConst, bool isRvalRe
   bool related = (!kind || kind == K_static_cast) && tp->kind == Type::Struct && fp->kind == Type::Struct &&
                  (isBaseOf((CStruct*)tp->sd, (CStruct*)fp->sd) || isBaseOf((CStruct*)fp->sd, (CStruct*)tp->sd));
   Vec<Stmt*> pre;
-  if (kind == K_dynamic_cast && tp->kind == Type::Struct && fp->kind == Type::Struct) {
+  if (isFnType(tp)) {
+    p = cxxBindRef(e, t, isConst, pre, l, isRvalRef);
+  } else if (kind == K_dynamic_cast && tp->kind == Type::Struct && fp->kind == Type::Struct) {
     cxxEnableEh();
     Expr* basePtr = (e->cXval && e->k == EK::Deref) ? e->a : addrOf(e, types.ptr(fp));
     if (isBaseOf((CStruct*)tp->sd, (CStruct*)fp->sd)) {

@@ -1234,13 +1234,7 @@ Type* CParser::memberPtrType(CStruct* cls, Type* elem) {
     if (m.cls == cls && m.elem == elem)
       return m.ty;
   Type* mt = types.A.make<Type>();
-  if (elem->rep) {
-    Type* rep = memberPtrType(cls, elem->rep);
-    mt->kind = rep->kind;
-    mt->bits = rep->bits;
-    mt->sd = rep->sd;
-    mt->base = mt->rep = rep;
-  } else if (isFnType(elem)) {
+  if (isFnType(elem)) {
     CStruct* d = A.make<CStruct>();
     d->name = strtab.internf("__member_fn_%u", memberPtrs.n);
     d->isMemberFn = true;
@@ -1260,6 +1254,8 @@ Type* CParser::memberPtrType(CStruct* cls, Type* elem) {
   } else {
     mt->kind = Type::Int;
     mt->bits = types.ptrBytes * 8;
+    if (elem->rep)
+      mt->base = mt->rep = memberPtrType(cls, elem->rep);
   }
   memberPtrs.push(MemberPtrInfo{mt, cls, elem});
   return mt;

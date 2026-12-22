@@ -1141,12 +1141,6 @@ bool CParser::cxxMatchPattern(u32 s, u32 e, CxxTmplArg actual, const Vec<CxxTmpl
   }
   if (actual.ty->vol)
     t = full(actual.ty, actual.cnst);
-  if (u32 c = ds; t->kind == Type::Fn) {
-    while (c < e && toks[c].k != T_LPAREN)
-      c++;
-    if (c < e && cxxNested(c) && skipGroup(c) < e && toks[skipGroup(c)].k == T_LPAREN)
-      t = fnTypeOf(t);
-  }
   i32 idx = ref == 2 && ds == s + 1 && toks[ds].k == T_ANDAND ? cxxFindTmplParam(toks[s].s, tparams) : -1;
   if (idx >= 0 && actual.isRef && tparams[(u32)idx].isType) {
     // a forwarding reference to an lvalue
@@ -1846,7 +1840,7 @@ void CParser::cxxParamPats(u32 s, u32 e, Vec<Pair<u32, u32>>& out, bool& isVar) 
 }
 
 bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicitArgs, const Vec<Expr*>& args,
-                                Vec<CxxTmplArg>& outDeduced) {
+                                Vec<CxxTmplArg>& outDeduced, Type* fty) {
   i32 packIdx = -1;
   for (u32 i = 0; i < ft->params.n; i++)
     if (ft->params[i].isPack)
@@ -1873,7 +1867,15 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
   Vec<Pair<u32, u32>> pats, decl;
   cxxParamPats(ft->paramStartTok, ft->paramEndTok, pats, isVar);
   cxxParamPats(ft->declParamStart, ft->declParamEnd, decl, isVar);
-  u32 dots = pats.n && packIdx >= 0 ? cxxPackEnd(pats.back().first, pats.back().second) : 0;
+  u32 dots = pats.n ? cxxPackEnd(pats.back().first, pats.back().second) : 0;
+  if (u32 n; dots && cxxClassPack(ft, pats.back(), n)) {
+    // known parameters
+    Pair<u32, u32> p = makePair(pats.back().first, dots);
+    pats.pop();
+    for (u32 i = 0; i < n; i++)
+      pats.push(p);
+    dots = 0;
+  }
   u32 fixed = pats.n - (dots != 0), minParams = 0;
   auto hasDef = [&](const Vec<Pair<u32, u32>>& ps, u32 k) {
     return k < ps.n && cxxFindTop(T_ASSIGN, ps[k].first, ps[k].second) < ps[k].second;
@@ -1881,12 +1883,28 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
   for (u32 k = 0; k < fixed; k++)
     if (!hasDef(pats, k) && !hasDef(decl, k))
       minParams = k + 1;
-  if (args.n < minParams || (args.n > fixed && !isVar && !dots))
+  if (fty) {
+    // [temp.deduct.decl], [temp.deduct.funcaddr]: from a function type, void: from none
+    if (fty->kind == Type::Fn) {
+      Vec<CxxTmplArg> ps;
+      for (Type* p : fty->params)
+        if (p != tdots) {
+          CxxTmplArg a;
+          part(a, p);
+          ps.push(a);
+        }
+      for (auto& p : pats)
+        p.second = cxxFindTop(T_ASSIGN, p.first, p.second);
+      TmplDeduct d{ft->params, bound, outDeduced, ft->scope};
+      if (fty->params.n - ps.n != isVar || !cxxMatchArgs(pats, ps, d, true))
+        return false;
+    }
+  } else if (args.n < minParams || (args.n > fixed && !isVar && !dots))
     return false;
   Vec<bool> explBound;
   for (bool x : bound)
     explBound.push(x);
-  {
+  if (!fty) {
     u32 mark = enter(), abAutoIdx = 0;
     CStruct *ownerCls = ft->owner ? ft->owner : ft->friendClass, *savedCls = curClass;
     if (ownerCls) {
@@ -1901,6 +1919,10 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
       x.ty = a->ty->vol ? a->ty : a->ty->unqual();
       x.cnst = a->cConst;
       x.isRef = isLval(a);
+      if (isFnLval(a)) {
+        x.ty = fnTypeOf(a->ty);
+        x.isRef = true;
+      }
       return x;
     };
     for (Expr* a : args)
@@ -2997,13 +3019,21 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
   }
   if (!ov || ov->k != Ent::Overload || !ov->ftmpls || !ov->ftmpls->n)
     cError(nl, "no function template '%s' to specialize", S(nm));
-  CxxFuncTmpl* targetFt = (*ov->ftmpls)[0];
-  for (CxxFuncTmpl* ft : *ov->ftmpls)
-    if (ft->params.n == explArgs.n) {
-      targetFt = ft;
-      break;
+  // [temp.expl.spec]: the most specialized template that its type fits
+  Type* ft = d.ty->elem;
+  CxxFuncTmpl* targetFt = nullptr;
+  const Vec<Expr*> noArgs;
+  Vec<CxxTmplArg> args;
+  for (CxxFuncTmpl* t : *ov->ftmpls) {
+    Vec<CxxTmplArg> as;
+    if (cxxDeduceFuncTmpl(t, explArgs, noArgs, as, ft) && (!targetFt || cxxOrder(t, targetFt, ft->params.n) < 0)) {
+      targetFt = t;
+      args = std::move(as);
     }
-  Sym key = mangleTmplArgs(explArgs);
+  }
+  if (!targetFt)
+    cError(nl, "no function template '%s' has this specialization", S(nm));
+  Sym key = mangleTmplArgs(args);
   u8 mk = owner ? (sp.store == K_static ? MK_STATIC : MK_METHOD) : MK_NONE;
   CxxFunc* cf = cxxMakeTmplFunc(d, sp, fsc, owner, mk, access, key, explArgs);
   targetFt->addInst(key, cf);
@@ -3606,61 +3636,10 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
     targetList = ov->ftmpls;
   }
   if (ftHasBody) {
-    auto countTopCommas = [&](u32 s, u32 e) -> u32 {
-      u32 c = 0, p = 0, ang = 0;
-      for (u32 i = s; i < e; i++) {
-        u16 tk = toks[i].k;
-        if (tk == T_LPAREN)
-          p++;
-        else if (tk == T_RPAREN && p)
-          p--;
-        else if (tk == T_LT)
-          ang++;
-        else if (tk == T_GT && ang)
-          ang--;
-        else if (tk == T_COMMA && !p && !ang)
-          c++;
-      }
-      return c;
-    };
-    auto lastTypeIdent = [&](u32 s, u32 e) -> Sym {
-      u32 lastComma = s;
-      u32 p = 0, ang = 0;
-      for (u32 i = s; i < e; i++) {
-        u16 tk = toks[i].k;
-        if (tk == T_LPAREN)
-          p++;
-        else if (tk == T_RPAREN && p)
-          p--;
-        else if (tk == T_LT)
-          ang++;
-        else if (tk == T_GT && ang)
-          ang--;
-        else if (tk == T_COMMA && !p && !ang)
-          lastComma = i + 1;
-      }
-      Sym id = 0;
-      for (u32 i = lastComma; i < e; i++)
-        if (toks[i].k == T_IDENT && !(toks[i].s < kw.n && kw[toks[i].s]))
-          id = toks[i].s;
-      return id;
-    };
-    u32 ftCommas = countTopCommas(ft->paramStartTok, ft->paramEndTok);
-    Sym ftLastId = lastTypeIdent(ft->paramStartTok, ft->paramEndTok);
     for (CxxFuncTmpl* ex : *targetList) {
       bool exHasBody = ex->endTok > ex->declTok && toks[ex->endTok - 1].k == T_RBRACE;
       if (!exHasBody && ex->params.n == ft->params.n && ex->owner == ft->owner) {
-        bool sameKinds = true;
-        for (u32 i = 0; i < ft->params.n; i++)
-          if (ex->params[i].isType != ft->params[i].isType)
-            sameKinds = false;
-        if (!sameKinds || countTopCommas(ex->paramStartTok, ex->paramEndTok) != ftCommas)
-          continue;
-        Sym exLastId = lastTypeIdent(ex->paramStartTok, ex->paramEndTok);
-        if (exLastId && ftLastId && exLastId != ftLastId &&
-            !(ftLastId == exLastId) &&
-            std::string_view(S(exLastId)).find("_tag") != std::string_view::npos &&
-            std::string_view(S(ftLastId)).find("_tag") != std::string_view::npos)
+        if (!cxxSameParams(ex, ft))
           continue;
         for (u32 i = 0; i < ft->params.n; i++)
           if (!ft->params[i].defStart && ex->params[i].defStart) {

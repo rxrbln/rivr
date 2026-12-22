@@ -245,6 +245,12 @@ Ent* CParser::cxxLookupTypeAt(u32 n, u32* afterOff, bool* outSplitGt) {
       return nullptr;
     Sym s = peek(i).s;
     Ent* e = cxxLookupInScope(sc, s, false);
+    if (!e && sc->isClass && sc->cls && sc->cls->unique && at + n && (key(n) == K_typename || kwAt(at + n - 1) == K_typename)) {
+      e = A.make<Ent>();
+      e->k = Ent::Typedef;
+      e->ty = cxxUniqueClass(strtab.internf("%s.%s", S(sc->cls->name), S(s)));
+      sc->setEnt(s, e);
+    }
     if (e && e->k == Ent::AliasTmpl && k(i + 1) == T_LT) {
       TokPos saved = savePos();
       at += i + 1;
@@ -866,7 +872,10 @@ void CParser::specifiers(Spec& sp) {
         ty = te->ty;
         sp.rank = te->cRank;
         if (isDecltype) {
-          if (te->cXval && te->k != EK::Block) {
+          if (isFnLval(te)) {
+            ty = fnTypeOf(ty);
+            sp.isRef = !isFnName(te) || !isBareId;
+          } else if (te->cXval && te->k != EK::Block && te->ty->kind != Type::Fn) {
             sp.isRef = true;
             sp.isRvalRef = true;
             if (te->cConst)
@@ -1790,6 +1799,7 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
   if (d.qualScope && d.qualScope->isClass && d.qualScope->cls)
     curClass = d.qualScope->cls;
   d.ty = suffix(t, &d.params, cnst, false, isRef, &d, isRvalRef);
+  d.toFn = isRef && isFnType(t) && d.ty == t;
   curClass = savedCls;
   d.cnst |= cnst;
 }
@@ -1857,132 +1867,87 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
       at++;
     } else {
       bool sawDef = false;
+      const u32 close = skipGroup(at - 1) - 1;
       paramDepth += !cxx;
       do {
         if (accept(T_ELLIPSIS)) {
           ts.push(tdots);
           break;
         }
-        // C++11 parameter pack expansion: [const] Pack [*|&|&&] ... [name]
-        if (cxx) {
-          u32 pSave = at;
-          bool pConst = false;
-          while (key() == K_const || key() == K_volatile || key() == K_typename) {
-            if (key() == K_const)
-              pConst = true;
-            at++;
+        // [temp.variadic]: a pattern with '...' declares a parameter for each element
+        const u32 start = at, end = cxx ? cxxFindTop(T_COMMA, at, close) : 0;
+        u32 dots = cxx ? cxxPackEnd(at, end) : 0, n = 1;
+        Vec<Pair<Sym, Ent*>> packs;
+        for (u32 t = start; t < dots; t++)
+          if (Ent* e = toks[t].k == T_IDENT ? cxxLookupName(toks[t].s) : nullptr; e && e->k == Ent::Pack) {
+            packs.push(makePair(toks[t].s, e));
+            n = e->packElems ? e->packElems->n : 0;
           }
-          Ent* pkEnt = (k() == T_IDENT && !key()) ? cxxLookupName(peek().s) : nullptr;
-          if (pkEnt && pkEnt->k == Ent::Pack) {
-            at++;
-            u32 ptrs = 0;
-            bool pRef = false, pRval = false;
-            for (;;) {
-              if (accept(T_STAR)) {
-                ptrs++;
-                pRef = false;
-                pRval = false;
-              } else if (accept(T_ANDAND)) {
-                if (!pRef) {
-                  pRef = true;
-                  pRval = true;
-                }
-              } else if (accept(T_AMP)) {
-                pRef = true;
-                pRval = false;
-              } else if (key() == K_const) {
-                pConst = true;
-                at++;
-              } else {
-                break;
-              }
+        if (!packs.n)
+          dots = 0;
+        Sym pName = dots && end > dots + 1 ? toks[dots + 1].s : 0;
+        if (!n && pName && decl)
+          decl->emptyPacks.push(pName);
+        for (u32 pi = 0; pi < n; pi++) {
+          at = start;
+          u32 patMark = enter();
+          for (const auto& pk : packs)
+            if (pk.second->packElems && pi < pk.second->packElems->n)
+              cxxBindTmplArg(pk.first, (*pk.second->packElems)[pi], l);
+          Spec sp;
+          specifiers(sp);
+          if (sp.tls)
+            cError(loc(), "'_Thread_local' is not allowed on a parameter");
+          Declor d;
+          paramDeclarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
+          Type* p = d.ty;
+          if (!d.isRef)
+            p = p->kind == Type::Array ? types.ptr(full(p, d.cnst)->elem) : isFnType(p) ? p->elem
+                                                                                        : p;
+          if (p->kind == Type::Void && !(d.isRef && isFnType(p)))
+            cError(d.loc, "a parameter of type void");
+          leave(patMark);
+          if (dots)
+            d.name = pName ? strtab.internf("%s__%u", S(pName), pi) : 0;
+          else
+            attributes();
+          u32 defStart = 0, defEnd = 0;
+          if (cxx && accept(T_ASSIGN)) {
+            sawDef = true;
+            defStart = at;
+            u32 nest = 0;
+            while (at < toks.n && (nest || (k() != T_COMMA && k() != T_RPAREN))) {
+              if (k() == T_LPAREN || k() == T_LBRACK || k() == T_LBRACE)
+                nest++;
+              else if (k() == T_RPAREN || k() == T_RBRACK || k() == T_RBRACE)
+                nest--;
+              at++;
             }
-            if (accept(T_ELLIPSIS)) {
-              Sym pName = (k() == T_IDENT && !key()) ? toks[at++].s : 0;
-              u32 nElem = pkEnt->packElems ? pkEnt->packElems->n : 0;
-              if (nElem == 0 && pName && decl)
-                decl->emptyPacks.push(pName);
-              for (u32 pi = 0; pi < nElem; pi++) {
-                const CxxTmplArg& ea = (*pkEnt->packElems)[pi];
-                Type* et = ea.ty;
-                bool eRef = ea.isRef, eRval = ea.isRvalRef, eCnst = ea.cnst || (pConst && !ea.isRef);
-                for (u32 j = 0; j < ptrs; j++) {
-                  et = ptrTo(full(et, eCnst));
-                  eRef = eRval = eCnst = false;
-                }
-                if (pRef) {
-                  if (pRval) {
-                    if (!eRef) {
-                      eRef = true;
-                      eRval = true;
-                    }
-                  } else {
-                    eRef = true;
-                    eRval = false;
-                  }
-                }
-                if (!eRef)
-                  et = et->kind == Type::Array ? types.ptr(full(et, eCnst)->elem) : isFnType(et) ? et->elem
-                                                                                                 : et;
-                Sym elemName = pName ? strtab.internf("%s__%u", S(pName), pi) : 0;
-                ps.push(Param_{elemName, et, l, 0, eRef, eRval, eCnst, 0, 0, pName});
-                ts.push(eRef ? full(et, eCnst, true, eRval) : et->unqual());
-              }
-              continue;
-            }
+            defEnd = at;
+          } else if (sawDef && !dots) {
+            cError(d.loc, "missing default argument on parameter");
           }
-          at = pSave;
-        }
-        attributes();
-        if (!isType())
-          cError(loc(), "expected a parameter's type, found '%s'", S(peek().s));
-        Spec sp;
-        specifiers(sp);
-        if (sp.tls)
-          cError(loc(), "'_Thread_local' is not allowed on a parameter");
-        Declor d;
-        paramDeclarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
-        Type* p = d.ty;
-        if (!d.isRef)
-          p = p->kind == Type::Array ? types.ptr(full(p, d.cnst)->elem) : isFnType(p) ? p->elem
-                                                                                                      : p;
-        if (p->kind == Type::Void)
-          cError(d.loc, "a parameter of type void");
-        attributes();
-        u32 defStart = 0, defEnd = 0;
-        if (cxx && accept(T_ASSIGN)) {
-          sawDef = true;
-          defStart = at;
-          u32 nest = 0;
-          while (at < toks.n && (nest || (k() != T_COMMA && k() != T_RPAREN))) {
-            if (k() == T_LPAREN || k() == T_LBRACK || k() == T_LBRACE)
-              nest++;
-            else if (k() == T_RPAREN || k() == T_RBRACK || k() == T_RBRACE)
-              nest--;
-            at++;
+          ps.push(Param_{d.name, p, d.loc,
+                         (p == sp.ty || (p->plain()->kind == Type::Ptr && p->plain()->elem->plain() == sp.ty->plain()))
+                             ? sp.rank
+                             : (u8)0,
+                         d.isRef, d.isRvalRef, d.cnst, defStart, defEnd, pName});
+          if (!cxx) {
+            Param_& q = ps.back();
+            // the arrays' lengths after it may use it
+            q.var = A.make<Var>();
+            q.var->name = d.name;
+            q.var->ty = p;
+            q.var->loc = d.loc;
+            q.var->mut = q.var->param = true;
+            if (d.name)
+              bindParam(q);
           }
-          defEnd = at;
-        } else if (sawDef) {
-          cError(d.loc, "missing default argument on parameter");
+          ts.push(d.isRef ? full(p, d.cnst, true, d.isRvalRef) : cxx ? p->unqual()
+                                                                     : fixedType(p->unqual()));
         }
-        ps.push(Param_{d.name, p, d.loc,
-                       (p == sp.ty || (p->plain()->kind == Type::Ptr && p->plain()->elem->plain() == sp.ty->plain()))
-                           ? sp.rank
-                           : (u8)0,
-                       d.isRef, d.isRvalRef, d.cnst, defStart, defEnd, 0});
-        if (!cxx) {
-          Param_& q = ps.back();
-          // the arrays' lengths after it may use it
-          q.var = A.make<Var>();
-          q.var->name = d.name;
-          q.var->ty = p;
-          q.var->loc = d.loc;
-          q.var->mut = q.var->param = true;
-          if (d.name)
-            bindParam(q);
-        }
-        ts.push(d.isRef ? full(p, d.cnst, true, d.isRvalRef) : cxx ? p->unqual()
-                                                                   : fixedType(p->unqual()));
+        if (dots)
+          at = end;
       } while (accept(T_COMMA));
       paramDepth -= !cxx;
     }
@@ -2206,6 +2171,7 @@ Expr* CParser::rv(Expr* e) {
 Expr* CParser::cast(Expr* e, Type* t) { return as(castRep(e, t), t); }
 
 Expr* CParser::castRep(Expr* e, Type* t) {
+  e = cxxChosen(e, t);
   Type *want = t, *f = e->ty->plain();
   t = t->plain();
   if (f == t)
@@ -2285,6 +2251,7 @@ Expr* CParser::castRep(Expr* e, Type* t) {
 Expr* CParser::convert(Expr* e, Type* t, const char* what) { return as(convertRep(e, t, what), t); }
 
 Expr* CParser::convertRep(Expr* e, Type* t, const char* what) {
+  e = cxxChosen(e, t);
   if (cxx && t->plain()->kind == Type::Struct && e->ty->plain()->kind == Type::Array)
     if (Expr* c = cxxTryConvCtor(e, (CStruct*)t->plain()->sd, false, e->loc))
       return c;
@@ -3202,28 +3169,8 @@ Expr* CParser::use(Ent* e, Sym s, const Loc& l) {
     cError(l, "unexpected type name '%s'", S(s));
   if (e->k == Ent::Pack || e->k == Ent::ValPack)
     cError(l, "unexpanded parameter pack '%s'", S(s));
-  if (e->k == Ent::Overload && e->overloads && e->overloads->n) {
-    CxxFunc* cf = (*e->overloads)[0];
-    if (!cf->defined && (cf->bodyTok || cf->initListTok) && (cf->owner || cf->friendClass))
-      cxxInstantiateClassTmplMethod(cf);
-    x = mk(EK::Name, fnTy(cf), l);
-    x->fn = cf->fn;
-    addFunc(cf->fn);
-    x->sym = s;
-    if (cf->fn->pub) {
-      Extern* g = ext(cf->fn->name);
-      if (!g->used)
-        g->useLoc = l;
-      g->used = true;
-    }
-    return x;
-  }
-  if (e->k == Ent::Overload && e->ftmpls && e->ftmpls->n) {
-    x = mk(EK::Name, types.tvoid, l);
-    x->sym = s;
-    setExprTmplSet(x, e);
-    return x;
-  }
+  if (e->k == Ent::Overload)
+    return cxxFnNames(e, nullptr, s, l);
   if (e->k == Ent::Func_) {
     x = mk(EK::Name, e->ty->elem, l);
     x->fn = e->fn;
@@ -4500,7 +4447,7 @@ void CParser::declaration(Vec<Stmt*>* out) {
       if (tsp.mode)
         td->rank = modeRank(tsp);
       cxxRecordScope(d.name, td, false);
-    } else if (isFnType(d.ty)) {
+    } else if (isFnType(d.ty) && !d.toFn) {
       if (sp.tls)
         cError(d.loc, "'_Thread_local' cannot be applied to a function");
       Spec lsp = dsp;
@@ -4599,7 +4546,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
       lsp.isAuto = false;
     }
   }
-  if (d.ty->kind == Type::Void && !(cxx && sp.isAuto))
+  if (d.ty->kind == Type::Void && !d.toFn && !(cxx && sp.isAuto))
     cError(d.loc, "'%s' is void", S(d.name));
   if (out && lsp.store != K_extern) {
     localVar(d, lsp, *out);
@@ -4907,14 +4854,14 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
       cError(d.loc, "'auto' variable '%s' requires an initializer", S(d.name));
     }
     if (d.isRef) {
-      if (d.isRvalRef && isLval(ie))
+      if (d.isRvalRef && (isLval(ie) || isFnLval(ie)))
         d.isRvalRef = false;
       if (d.ty->kind == Type::Void)
         d.cnst |= ie->cConst;
     } else if (ie->ty->kind == Type::Array) {
       ie = rv(ie);
     }
-    d.ty = cxxAutoType(d.ty, ie->ty->unqual(), d.loc);
+    d.ty = cxxAutoType(d.ty, d.isRef && isFnLval(ie) ? fnTypeOf(ie->ty) : ie->ty->unqual(), d.loc);
     if (!d.isRef)
       needComplete(d.ty, d.loc);
     if (d.isRef && sp.store != K_static) {
@@ -5715,6 +5662,8 @@ void CParser::statement(Vec<Stmt*>& out) {
         }
         if (!directPrval) {
           Expr* e = expr();
+          if (cxx && curCxxFn)
+            e = cxxChosen(e, curCxxFn->retTy);
           if (cxx && curCxxFn && curCxxFn->autoRet) {
             if (curCxxFn->retRef) {
               if (curCxxFn->retRvalRef && isLval(e) && !e->cXval)
@@ -5968,45 +5917,6 @@ Ent* CParser::cxxEnsureOverloadEnt(CxxScope* sc, Sym name, const Loc& l) {
     names[name] = ov;
   }
   return ov;
-}
-
-CxxFunc* CParser::cxxResolveTmplFnPtr(Ent* ts, Type* fnPtrTy, const Loc& l) {
-  if (!ts || !ts->ftmpls || !fnPtrTy)
-    return nullptr;
-  fnPtrTy = fnPtrTy->plain();
-  while (fnPtrTy->kind == Type::Ptr && fnPtrTy->elem->kind == Type::Ptr)
-    fnPtrTy = fnPtrTy->elem;
-  Type* fty = fnPtrTy->kind == Type::Fn
-                  ? fnPtrTy
-                  : (fnPtrTy->kind == Type::Ptr && fnPtrTy->elem->kind == Type::Fn ? fnPtrTy->elem : nullptr);
-  if (!fty)
-    return nullptr;
-  Vec<Expr*> synArgs;
-  for (Type* pt : fty->params) {
-    Type* p = pt->plain();
-    Expr* se = nullptr;
-    if (p->kind == Type::Ptr)
-      se = deref(mk(EK::Null, p, l), l);
-    else
-      se = mk(EK::Int, p, l);
-    synArgs.push(se);
-  }
-  Vec<CxxTmplArg> noExpl;
-  for (CxxFuncTmpl* ft : *ts->ftmpls) {
-    Vec<CxxTmplArg> deduced;
-    if (!cxxDeduceFuncTmpl(ft, noExpl, synArgs, deduced))
-      continue;
-    CxxFunc* cf = instantiateFuncTmpl(ft, deduced, l, true);
-    if (cf && cf->fn && cf->fn->ty->params.n == fty->params.n) {
-      bool ok = cf->fn->ty->elem->plain() == fty->elem->plain();
-      for (u32 i = 0; ok && i < fty->params.n; i++)
-        if (cf->fn->ty->params[i]->plain() != fty->params[i]->plain())
-          ok = false;
-      if (ok)
-        return cf;
-    }
-  }
-  return nullptr;
 }
 
 void CParser::cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef, bool sbConst, const Loc& sbl,
@@ -6618,7 +6528,7 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
   globalNs = A.make<CxxScope>();
   srcLocImplTy = nullptr;
   fnLocalSeq.clear();
-  exprTmplSets.clear();
+  fnSets.clear();
   pmfBound.clear();
   cxxTypeInfos.clear();
   cxxExtGlobals.clear();

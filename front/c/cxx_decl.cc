@@ -496,10 +496,12 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
   cand->isExplicit = sp.isExplicit;
   cand->isExternC = !owner && (externCDepth > 0 || (cand->scope == globalNs && std::string_view(S(d.name)) == "main"));
   cand->isVariadic = variadic(ft);
-  cand->retRef = d.isRef;
-  cand->retRvalRef = d.isRvalRef;
-  cand->retConst = d.cnst;
-  cand->retTy = types.unconst(d.isRef ? ft->elem->elem : ft->elem);
+  CxxTmplArg ret;
+  part(ret, ft->elem);
+  cand->retRef = ret.isRef;
+  cand->retRvalRef = ret.isRvalRef;
+  cand->retConst = d.cnst || ret.cnst;
+  cand->retTy = ret.ty;
   if (sp.isAuto && !d.hasTrailingRet)
     cand->autoRet = true;
   cand->reqTok = d.reqTok;
@@ -515,6 +517,18 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
     cp.defStart = p.defStart;
     cp.defEnd = p.defEnd;
     cp.loc = p.loc;
+    cand->params.push(cp);
+  }
+  // declared by the name of a function type
+  for (u32 i = 0; !d.params.n && i < ft->params.n && ft->params[i] != tdots; i++) {
+    CxxTmplArg a;
+    part(a, ft->params[i]);
+    CxxParam cp;
+    cp.ty = a.ty;
+    cp.isRef = a.isRef;
+    cp.isRvalRef = a.isRvalRef;
+    cp.isConst = a.cnst;
+    cp.loc = d.loc;
     cand->params.push(cp);
   }
   // Check existing overload with identical signature

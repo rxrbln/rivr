@@ -79,14 +79,14 @@ CParser::Conv CParser::cxxConvSeq(Expr* a, bool lv, bool cs, const CxxParam& p, 
   Conv r;
   if (isBraces(a))
     return cxxListConv(a, p, user);
-  if (Ent* set = a->ty->kind == Type::Void && !a->ty->elem ? getExprTmplSet(a) : nullptr) {
-    if (cxxResolveTmplFnPtr(set, p.ty, a->loc)) {
+  if (const FnSet* set = fnSetOf(a)) {
+    if (cxxFromSet(*set, p.ty, a->loc)) {
       r.kind = Conv::Std;
       r.from = r.to = p.ty;
     }
     return r;
   }
-  bool fn = isFnName(a) && a->ty->kind == Type::Fn;
+  bool fn = isFnLval(a);
   Type* from = fn ? fnTypeOf(a->ty) : a->ty;
   lv |= fn;
   if (from->kind == Type::Void && !from->elem)
@@ -555,6 +555,93 @@ CxxFunc* CParser::cxxResolveOverload(const Vec<CxxFunc*>& cands, const Vec<Expr*
   cError(l, "call to '%s' is ambiguous", name);
 }
 
+// --- the address of an overloaded function ([over.over]) ---
+
+Expr* CParser::cxxFnName(CxxFunc* f, const Loc& l) {
+  if (!f->defined && (f->bodyTok || f->initListTok) && (f->owner || f->friendClass))
+    cxxInstantiateClassTmplMethod(f);
+  Expr* x = mk(EK::Name, fnTy(f), l);
+  x->fn = f->fn;
+  x->sym = f->name;
+  addFunc(f->fn);
+  if (f->fn->pub) {
+    Extern* g = ext(f->fn->name);
+    if (!g->used)
+      g->useLoc = l;
+    g->used = true;
+  }
+  return x;
+}
+
+// the function where there is one, otherwise the set
+Expr* CParser::cxxFnNames(Ent* e, const Vec<CxxTmplArg>* expl, Sym s, const Loc& l) {
+  const u32 fns = e->overloads ? e->overloads->n : 0, tmpls = e->ftmpls ? e->ftmpls->n : 0;
+  if (fns == 1 && !tmpls)
+    return cxxFnName((*e->overloads)[0], l);
+  if (expl) {
+    CxxFunc* one = nullptr;
+    u32 found = 0;
+    const Vec<Expr*> none;
+    for (u32 i = 0; i < tmpls; i++) {
+      Vec<CxxTmplArg> as;
+      if (cxxDeduceFuncTmpl((*e->ftmpls)[i], *expl, none, as, types.tvoid))
+        if (CxxFunc* f = instantiateFuncTmpl((*e->ftmpls)[i], as, l, tmpls > 1, true)) {
+          found += !one || one->fn != f->fn;
+          one = !one || f->bodyTok || f->defined ? f : one;
+        }
+    }
+    if (found == 1)
+      return cxxFnName(one, l);
+  }
+  Expr* x = mk(EK::Name, types.tvoid, l);
+  x->sym = s;
+  fnSets.push(makePair(x, FnSet{e, expl}));
+  return x;
+}
+
+CxxFunc* CParser::cxxFromSet(const FnSet& set, Type* t, const Loc& l) {
+  t = t->unqual();
+  const MemberPtrInfo* mi = findMemberPtr(t);
+  Type* ft = mi ? mi->elem : t;
+  if (isFnType(ft))
+    ft = ft->elem;
+  if (ft->kind != Type::Fn)
+    return nullptr;
+  auto fits = [&](const CxxFunc* f) {
+    return (f->member == MK_METHOD) == (mi != nullptr) && cxxComposite(fnTy(f), ft, false) == ft;
+  };
+  if (set.e->overloads && !set.expl)
+    for (CxxFunc* f : *set.e->overloads)
+      if (fits(f))
+        return f;
+  CxxFunc* best = nullptr;
+  const Vec<CxxTmplArg> none;
+  const Vec<Expr*> noArgs;
+  for (u32 i = 0; set.e->ftmpls && i < set.e->ftmpls->n; i++) {
+    CxxFuncTmpl* tm = (*set.e->ftmpls)[i];
+    Vec<CxxTmplArg> as;
+    CxxFunc* f = cxxDeduceFuncTmpl(tm, set.expl ? *set.expl : none, noArgs, as, ft) ? instantiateFuncTmpl(tm, as, l, true, true)
+                                                                                    : nullptr;
+    if (f && fits(f) && (!best || cxxOrder(tm, best->tmpl, ft->params.n) < 0 || (f->fn == best->fn && f->bodyTok)))
+      best = f;
+  }
+  return best;
+}
+
+// e with the function that t selects from an overloaded name
+Expr* CParser::cxxChosen(Expr* e, Type* t) {
+  const FnSet* set = fnSetOf(e);
+  if (!set)
+    return e;
+  CxxFunc* f = cxxFromSet(*set, t, e->loc);
+  if (!f)
+    cError(e->loc, "no function '%s' has the type %s", S(e->sym), tn(t));
+  if (f->tmpl && !f->defined && (f->bodyTok || f->initListTok))
+    cxxDefineTmplFuncBody(f);
+  Expr* x = cxxFnName(f, e->loc);
+  return f->member == MK_METHOD ? cxxMemberFnPtr(f, e->loc) : x;
+}
+
 // [dcl.init]: the object of d at objPtr as in d x = e;
 void CParser::cxxCopyConstruct(CStruct* d, Expr* objPtr, Expr* e, const Loc& l, Vec<Stmt*>& out) {
   CxxFunc* ctor = nullptr;
@@ -579,25 +666,29 @@ void CParser::cxxCopyConstruct(CStruct* d, Expr* objPtr, Expr* e, const Loc& l, 
 
 static const i64 uniqueValue = 0x5a17c0;  // no array too large
 
+Type* CParser::cxxUniqueClass(Sym name) {
+  CStruct* c = A.make<CStruct>();
+  c->name = name;
+  c->state = 2;
+  c->unique = true;
+  c->scope = A.make<CxxScope>();
+  c->scope->isClass = true;
+  c->scope->cls = c;
+  c->scope->parent = globalNs;
+  Type* t = A.make<Type>();
+  t->kind = Type::Struct;
+  t->sd = c;
+  c->ty = t;
+  return t;
+}
+
 // a type or value no other one is equal to, in place of the template parameter p
 CxxTmplArg CParser::cxxUnique(const CxxTmplParam& p, u32 i) {
   CxxTmplArg a;
   a.isType = p.isType;
   i = 2 * i + p.isPack;
-  while (uniqueTys.n <= i) {
-    CStruct* c = A.make<CStruct>();
-    c->name = strtab.internf("$%u", uniqueTys.n);
-    c->state = 2;
-    c->scope = A.make<CxxScope>();
-    c->scope->isClass = true;
-    c->scope->cls = c;
-    c->scope->parent = globalNs;
-    Type* t = A.make<Type>();
-    t->kind = Type::Struct;
-    t->sd = c;
-    c->ty = t;
-    uniqueTys.push(t);
-  }
+  while (uniqueTys.n <= i)
+    uniqueTys.push(cxxUniqueClass(strtab.internf("$%u", uniqueTys.n)));
   if (!p.isType) {
     a.val = uniqueValue + i;
     a.valTy = p.valTy && p.valTy->kind != Type::Void ? p.valTy : types.ti32;
@@ -618,7 +709,6 @@ CxxTmplArg CParser::cxxUnique(const CxxTmplParam& p, u32 i) {
   return a;
 }
 
-// binds the parameters to unique arguments, a pack to one
 // whether a is an element of a unique pack, which no other parameter takes
 bool CParser::cxxUniquePack(const CxxTmplArg& a) const {
   Type* t = a.ty;
@@ -630,6 +720,7 @@ bool CParser::cxxUniquePack(const CxxTmplArg& a) const {
   return false;
 }
 
+// binds the parameters to unique arguments, a pack to one
 u32 CParser::cxxBindUnique(const Vec<CxxTmplParam>& params) {
   u32 mark = enter();
   for (u32 i = 0; i < params.n; i++) {
@@ -648,12 +739,67 @@ u32 CParser::cxxBindUnique(const Vec<CxxTmplParam>& params) {
   return mark;
 }
 
-// f's parameter k of the unique arguments; null where it cannot be formed
-bool CParser::cxxUniqueParam(const CxxFuncTmpl* f, const Vec<Pair<u32, u32>>& ps, u32 k, CxxTmplArg& out) {
-  u32 outer = enter();
+// [temp.over.link]: whether f and g have equivalent parameters
+bool CParser::cxxSameParams(const CxxFuncTmpl* f, const CxxFuncTmpl* g) {
+  for (u32 i = 0; i < f->params.n; i++)
+    if (f->params[i].isType != g->params[i].isType || f->params[i].isPack != g->params[i].isPack)
+      return false;
+  Vec<Pair<u32, u32>> ps, qs;
+  bool fVar = false, gVar = false;
+  cxxParamPats(f->paramStartTok, f->paramEndTok, ps, fVar);
+  cxxParamPats(g->paramStartTok, g->paramEndTok, qs, gVar);
+  if (ps.n != qs.n || fVar != gVar)
+    return false;
+  for (u32 k = 0; k < ps.n; k++) {
+    CxxTmplArg a, b;
+    if (!cxxPackEnd(ps[k].first, ps[k].second) != !cxxPackEnd(qs[k].first, qs[k].second))
+      return false;
+    // (a type that the unique arguments do not have is compared by its reference only)
+    if (cxxUniqueParam(f, ps, k, a) && cxxUniqueParam(g, qs, k, b)) {
+      a.cnst &= a.isRef;
+      b.cnst &= b.isRef;
+      if (!cxxTmplArgEq(a, b))
+        return false;
+    } else if (cxxDeclRef(cxxDeclStart(ps[k].first, ps[k].second), ps[k].second) !=
+               cxxDeclRef(cxxDeclStart(qs[k].first, qs[k].second), qs[k].second)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// binds the arguments of f's class, a pack to its element elem
+u32 CParser::cxxBindOwner(const CxxFuncTmpl* f, u32 elem) {
+  u32 mark = enter();
   if (CStruct* c = f->owner ? f->owner : f->friendClass)
-    for (const auto& b : c->tmplBindings)
-      cxxBindTmplArg(b.first, b.second, c->loc);
+    for (const auto& b : c->tmplBindings) {
+      const Vec<CxxTmplArg>* es = b.second.isPack ? b.second.packElems : nullptr;
+      cxxBindTmplArg(b.first, es && elem < es->n ? (*es)[elem] : b.second, c->loc);
+    }
+  return mark;
+}
+
+// whether the expansion p of f's parameters is of a pack of its class, with n elements
+bool CParser::cxxClassPack(const CxxFuncTmpl* f, const Pair<u32, u32>& p, u32& n) const {
+  const CStruct* c = f->owner ? f->owner : f->friendClass;
+  bool found = false;
+  for (u32 t = p.first; t < p.second; t++) {
+    if (toks[t].k != T_IDENT)
+      continue;
+    if (i32 i = cxxFindTmplParam(toks[t].s, f->params); i >= 0 && f->params[(u32)i].isPack)
+      return false;
+    for (u32 i = 0; c && i < c->tmplBindings.n; i++)
+      if (const auto& b = c->tmplBindings[i]; b.first == toks[t].s && b.second.isPack) {
+        found = true;
+        n = b.second.packElems ? b.second.packElems->n : 0;
+      }
+  }
+  return found;
+}
+
+// f's parameter k of the unique arguments; null where it cannot be formed
+bool CParser::cxxUniqueParam(const CxxFuncTmpl* f, const Vec<Pair<u32, u32>>& ps, u32 k, CxxTmplArg& out, u32 elem) {
+  u32 outer = cxxBindOwner(f, elem);
   u32 mark = cxxBindUnique(f->params), dots = cxxPackEnd(ps[k].first, ps[k].second);
   Type* t = nullptr;
   bool isRef = false, cnst = false, rval = false;
@@ -682,7 +828,13 @@ i32 CParser::cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args) {
     cxxParamPats(ts[i]->paramStartTok, ts[i]->paramEndTok, ps[i], isVar);
     dots[i] = ps[i].n ? cxxPackEnd(ps[i].back().first, ps[i].back().second) : 0;
     fixed[i] = ps[i].n - (dots[i] != 0);
+    if (u32 n; dots[i] && cxxClassPack(ts[i], ps[i].back(), n)) {
+      fixed[i] = args;
+      ps[i].back().second = dots[i];
+      dots[i] = 0;
+    }
   }
+  auto at = [&](u32 i, u32 k) { return k < ps[i].n ? k : ps[i].n - 1; };
   // ok[i]: the parameters of ts[1 - i] deduced from those of ts[i]
   bool ok[2] = {true, true};
   for (u32 i = 0; i < 2; i++) {
@@ -698,8 +850,9 @@ i32 CParser::cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args) {
       if ((pack && !dots[i]) || (intoPack && !dots[o]))
         break;
       CxxTmplArg a;
-      bool formed = cxxUniqueParam(ts[i], ps[i], pack ? fixed[i] : k, a);
-      const Pair<u32, u32>& p = ps[o][intoPack ? fixed[o] : k];
+      const u32 from = pack ? fixed[i] : at(i, k), to = intoPack ? fixed[o] : at(o, k);
+      bool formed = cxxUniqueParam(ts[i], ps[i], from, a, k - from);
+      const Pair<u32, u32>& p = ps[o][to];
       if (pack && !intoPack) {
         ok[i] = false;
         break;
@@ -710,7 +863,9 @@ i32 CParser::cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args) {
       if (u32 ref = cxxDeclRef(cxxDeclStart(p.first, p.second), intoPack ? dots[o] : p.second))
         t = types.ref(t, ref == 2);
       if (!intoPack) {
+        u32 mark = cxxBindOwner(ts[o], k - to);
         ok[i] = cxxMatchType(p.first, cxxFindTop(T_ASSIGN, p.first, p.second), t, d, false, true);
+        leave(mark);
         continue;
       }
       part(a, t);
@@ -729,7 +884,7 @@ i32 CParser::cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args) {
   i32 r = 0;
   for (u32 k = 0; k < args && k < fixed[0] && k < fixed[1]; k++) {
     CxxTmplArg a, b;
-    if (!cxxUniqueParam(f, ps[0], k, a) || !cxxUniqueParam(g, ps[1], k, b) || !a.isRef || !b.isRef)
+    if (!cxxUniqueParam(f, ps[0], at(0, k), a, k - at(0, k)) || !cxxUniqueParam(g, ps[1], at(1, k), b, k - at(1, k)) || !a.isRef || !b.isRef)
       continue;
     i32 c = a.isRvalRef != b.isRvalRef ? (b.isRvalRef ? -1 : 1) : (i32)b.cnst - (i32)a.cnst;
     if (r && c && r != c)
