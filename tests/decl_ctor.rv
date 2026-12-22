@@ -1,0 +1,45 @@
+// constructors and destructors of a declaration as a switch case's statement
+// modes: soft jit
+import std;
+
+struct H {
+    i64 id;
+    H() {
+        id = 77;
+        printf(" +D");
+    }
+    H(i64 x) {
+        id = x;
+        printf(" +%d", x);
+    }
+    ~H() {
+        printf(" -%d", id);
+    }
+}
+
+fn i64 choose(i64 k) {
+    switch k {
+    case 1:
+        H a(5);
+        return a.id;
+    case 2:
+        H a(k);
+        H b;
+        return b.id;
+    case 3:
+        H a({
+            if (k == 3)
+                return 9;
+            1
+        });
+        return a.id;
+    default:
+        return 0;
+    }
+}
+
+fn isize main() {
+    for (i64 k = 0; k < 4; k += 1)
+        printf(" = %d\n", choose(k));
+    0
+}

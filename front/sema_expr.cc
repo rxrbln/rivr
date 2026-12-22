@@ -1576,6 +1576,12 @@ RIVR_NOINLINE bool Sema::breaksOut(Stmt* s) {
   case SK::Switch:
   case SK::While: return breaksOutExpr(s->e);
   case SK::Let:
+    if (s->ctor) {
+      for (Expr* a : s->cargs)
+        if (breaksOutExpr(a))
+          return true;
+      return false;
+    }
     if (breaksOutExpr(s->e))
       return true;
     for (Stmt* b : s->body)
