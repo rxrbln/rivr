@@ -204,7 +204,7 @@ static void* resolveHostSym(const Vec<JitSym>* hostSyms, const char* name) {
   return nullptr;
 }
 
-static void* resolveExt(const Vec<JitSym>* hostSyms, const Vec<void*>& libs, const char* name) {
+static void* resolveExt(const Vec<JitSym>* hostSyms, const Vec<void*>& libs, const char* name, bool weak = false) {
   if (void* p = resolveHostSym(hostSyms, name))
     return p;
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
@@ -216,6 +216,8 @@ static void* resolveExt(const Vec<JitSym>* hostSyms, const Vec<void*>& libs, con
 #else
   (void)libs;
 #endif
+  if (weak)
+    return nullptr;
   fatal("%s: undefined external symbol in JIT", name);
 }
 
@@ -275,7 +277,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
       extDataAddrs.assign(o.dataOff.n, nullptr);
       for (u32 sym : extDataSyms)
         if (!extDataAddrs[sym])
-          extDataAddrs[sym] = resolveExt(hostSyms, dlHandles, S(o.dataName[sym]));
+          extDataAddrs[sym] = resolveExt(hostSyms, dlHandles, S(o.dataName[sym]), o.dataExport[sym] == 2);
     }
     if (extFns.n) {
       if (!pltEnt)

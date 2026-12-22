@@ -52,7 +52,10 @@ inline u64 sectAddr(const Layout& L, u8 sect) {
                                        : sect == Global::TBSS   ? L.tbssVA
                                                                 : L.bssVA;
 }
-inline u64 dataAddr(const Obj& o, const Layout& L, u32 g) { return sectAddr(L, o.dataSec[g]) + o.dataOff[g]; }
+// undefined data are at 0: weak references, and what a loader fills in
+inline u64 dataAddr(const Obj& o, const Layout& L, u32 g) {
+  return o.dataSec[g] == Global::NONE ? 0 : sectAddr(L, o.dataSec[g]) + o.dataOff[g];
+}
 inline u64 symAddr(const Obj& o, const Layout& L, u8 skind, u32 sym) {
   return skind == RS_FUNC ? funcAddr(o, L, sym) : skind == RS_FDESC ? L.relroVA + (u64)o.fdesc[sym]
                                               : skind == RS_LAYOUT  ? layoutAddr(o, L, sym)
@@ -60,7 +63,7 @@ inline u64 symAddr(const Obj& o, const Layout& L, u8 skind, u32 sym) {
                                               : skind == RS_TEXT    ? L.textVA + sym
                                                                     : dataAddr(o, L, sym);
 }
-// rejects undefined external RS_FUNC/RS_FDESC/RS_DATA relocations in final images
+// rejects undefined external RS_FUNC/RS_FDESC/RS_DATA relocations in final images, but weak data
 void checkDefined(const Obj& o, const ObjTarget& T);
 // resolves all relocations of o for the layout
 void link(Obj& o, ObjTarget& T, const Layout& L);

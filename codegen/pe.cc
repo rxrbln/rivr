@@ -1182,7 +1182,8 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   }
   link(o, T, L);
   for (const DataReloc& r : o.dataRelocs)
-    sites.push((u32)((r.sect == Global::RELRO ? L.relroVA : L.dataVA) - base + r.off));
+    if (r.skind != RS_DATA || o.dataSec[r.sym] != Global::NONE)
+      sites.push((u32)((r.sect == Global::RELRO ? L.relroVA : L.dataVA) - base + r.off));
   // a program with a frame table: its word of the symbols' image
   u64 esymVA = alignUp(L.iatVA + idata.n, page);
   if (o.ehSyms >= 0) {

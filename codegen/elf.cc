@@ -1292,7 +1292,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     ::Sym name = fn ? o.funcs[sym].name : o.dataName[sym];
     (fn ? funcSym : dataSym)[sym] = internUndef(undefs, name, [&]() {
       u8 st = (!fn && sym < o.dataTls.n && o.dataTls[sym]) ? STT_TLS : STT_NOTYPE;
-      return e.globalIndex(e.globalC(S(name), STB_GLOBAL, st, 0, 0, 0));
+      return e.globalIndex(e.globalC(S(name), !fn && o.dataExport[sym] == 2 ? STB_WEAK : STB_GLOBAL, st, 0, 0, 0));
     });
   };
   for (const Reloc& r : o.relocs)
@@ -1842,17 +1842,18 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
   for (u32 k = 0; k < dsyms.n; k++) {
     const DynSym& d = dsyms[k];
     bool tls = !d.func && d.idx < o.dataTls.n && o.dataTls[d.idx];
+    bool weak = d.func ? !d.undef && o.funcs[d.idx].weak : d.idx < o.dataExport.n && o.dataExport[d.idx] == 2;
+    u8 bind = weak ? STB_WEAK : STB_GLOBAL;
     if (d.undef)
-      e.symbol(sy, ElfSym{d.name, (u8)(STB_GLOBAL << 4 | (d.func ? STT_FUNC : tls ? STT_TLS
-                                                                                  : STT_OBJECT)),
+      e.symbol(sy, ElfSym{d.name, (u8)(bind << 4 | (d.func ? STT_FUNC : tls ? STT_TLS
+                                                                            : STT_OBJECT)),
                           0, 0, 0});
     else if (d.func)
-      e.symbol(sy, ElfSym{d.name, (u8)((o.funcs[d.idx].weak ? STB_WEAK : STB_GLOBAL) << 4 | STT_FUNC), textIdx,
+      e.symbol(sy, ElfSym{d.name, (u8)(bind << 4 | STT_FUNC), textIdx,
                           funcAddr(o, L, d.idx), o.funcs[d.idx].size, (u8)(defFuncOther | o.funcs[d.idx].other)});
     else
       e.symbol(sy, ElfSym{d.name,
-                          (u8)(((d.idx < o.dataExport.n && o.dataExport[d.idx] == 2) ? STB_WEAK : STB_GLOBAL) << 4 |
-                               (tls ? STT_TLS : STT_OBJECT)),
+                          (u8)(bind << 4 | (tls ? STT_TLS : STT_OBJECT)),
                           secIdx[o.dataSec[d.idx]],
                           tls ? dataAddr(o, L, d.idx) - L.tdataVA : dataAddr(o, L, d.idx), o.dataSize[d.idx]});
     if (!d.undef) {
@@ -2013,6 +2014,7 @@ void buildElfShared(Vec<u8>& out, Obj& o, ObjTarget& T, const char* soname, bool
 
 bool writeElfExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug) {
   Layout L = T.dataVA ? harvardLayout(o, base, T.dataVA, T.maxAlign ? T.maxAlign : 16) : layoutFile(o, base, T.pageSize);
+  checkDefined(o, T);
   link(o, T, L);
   Vec<u8> img;
   buildElf(img, o, T, L, debug);

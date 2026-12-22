@@ -1883,6 +1883,7 @@ Var* CParser::cxxTypeInfoGlobal(Type* t, bool isConst, bool ptrConst, u8 rank, C
   addGlobal(zts, slit);
   auto vtvAddr = [&](const char* vtvName) -> Expr* {
     Var* vtv = cxxExtGlobal(vtvName, types.array(pu8, 4), l);
+    vtv->weak = true;  // only the C++ runtime uses it
     Expr* a = mk(EK::Addr, pu8, l);
     a->var = vtv;
     a->ival = 2 * types.ptrBytes;
