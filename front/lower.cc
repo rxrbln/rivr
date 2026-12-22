@@ -3319,6 +3319,8 @@ struct Lower {
     }
     case SK::Label: {
       Block* b = labelBlock(s);
+      b->ehPadIdx = curEhPad;  // not that of the goto that made it
+      b->ehAction = curEhAction;
       br(b);
       toEnd(b);
       cur = b;
