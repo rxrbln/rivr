@@ -209,16 +209,20 @@ fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1,
     pack_argv(path, argv, &args);
     // kSpawn selects the inherited descriptors in aux[2].
     i64 tid = krnl_ring_call(KRNL_OP_SPAWN, 0, elf_buf as usize as u64, total as u32,
-        2 | KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV | flags, 0, args.c() as usize as u64, args.len() as u64,
+        2 | KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV | flags,
+        if ((flags & KRNL_SPAWN_TTY) != 0) input as u64 else 0, args.c() as usize as u64, args.len() as u64,
         spawn_stdio(input as i64, output, error));
     free(elf_buf);
     tid
 }
 
-pub fn i64 start_command(*u8 path, **u8 argv, **u8 envp) {
+pub fn i64 start_command(*u8 path, **u8 argv, **u8 envp, i64 tty = -1) {
+    u32 input = if (tty < 0) 0 else tty as u32;
+    i64 output = if (tty < 0) 1 else tty;
+    u32 flags = if (tty < 0) 0 else KRNL_SPAWN_TTY;
     Str name(path);
     if (name.find_byte('/', 0) >= 0)
-        return launch(path, argv, 0);
+        return launch(path, argv, input, output, tty, flags);
     *u8 search = getenv(envp, "PATH");
     Str dirs(if (search == null) "/ext2/bin:/fs/bin" else search);
     isize pos = 0;
@@ -233,7 +237,7 @@ pub fn i64 start_command(*u8 path, **u8 argv, **u8 envp) {
             candidate.append("./");
         }
         candidate.append(name);
-        i64 pid = launch(candidate.c(), argv, 0);
+        i64 pid = launch(candidate.c(), argv, input, output, tty, flags);
         if (pid != -2 || colon < 0)
             return pid;
         pos = colon + 1;

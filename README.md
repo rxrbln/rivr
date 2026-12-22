@@ -39,7 +39,8 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
   for commands and interactive PTYs, and `/ext2/bin/sh` for piped shells.
   On kernels with controlling terminal support, PTY sessions use their own
   slave for `/dev/tty` and piped sessions detach from the server terminal.
-  Both systems handle terminal window changes.
+  Both systems handle terminal window changes. Each `tmux` pane runs with
+  its own controlling terminal. On krnl the default pane shell is `/boot/sh`.
 
 The `fround` and `prefetch` builtins take constant integer modes. Semantic
 analysis folds the mode before lowering, so `2.0 as i32` selects the same
