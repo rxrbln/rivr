@@ -16,6 +16,8 @@
 // codegen: x86-64 - notSwap !bswap
 // codegen: arm64 - rotr rorvw ops<=4
 // codegen: arm64 - swap32 revw ops<=4
+// codegen: arm64 - early !extr
+// codegen: arm64 - late extr
 // codegen: ppc - rotl rotlw|rlwnm ops<=4
 
 pub fn u32 rotl(u32 x, u32 n) {
@@ -72,6 +74,15 @@ pub fn i16 swapS16(i16 x) {
     (u >> 8 | u << 8) as i16
 }
 
+// a rotate in the logical op, except where the other operand is ready later
+pub fn u32 early(u32 x, u32 y) {
+    x ^ y >>> 7
+}
+
+pub fn u32 late(u32 x, u32 y) {
+    x * 5 ^ y >>> 7
+}
+
 fn isize main() {
     fn u32(u32, u32) rl = rotl, rr = rotr, rs = rotlSafe, rm = rotrMasked, nr = notRotate;
     fn u64(u64, u64) r6 = rotl64;
@@ -96,6 +107,9 @@ fn isize main() {
     fn i16(i16) s16 = swapS16;
     if (s64(0x8123456789abcdef) != 0xefcdab8967452381 || mid(0x8123456789abcdef) != 0x89ab)
         return 6;
+    fn u32(u32, u32) er = early, lt = late;
+    if (er(x, 0x80) != 0x81234566 || lt(x, 0x80) != 0x85b05b02)
+        return 8;
     if (s16(0x1280) != -32750 || s16(-2) != -257)
         return 7;
     0

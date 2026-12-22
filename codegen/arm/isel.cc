@@ -873,6 +873,23 @@ struct Sel : ISel {
     k = kr;
     return true;
   }
+  // the length of the chain that computes each value of a block within it, in instructions
+  Vec<u32> chain;
+  Block* chainBlock = nullptr;
+  u32 chainOf(Inst* x, Block* b) {
+    if (chainBlock != b) {
+      chainBlock = b;
+      chain.resize(f.nextId);
+      for (Inst* i : b->insts) {
+        u32 n = i->op != ::Op::Phi && i->op != ::Op::Const;
+        for (Inst* a : i->args)
+          if (n && a->bb == b && chain[a->id] >= n)
+            n = chain[a->id] + 1;
+        chain[i->id] = n;
+      }
+    }
+    return x->bb == b && x->id < chain.n ? chain[x->id] : 0;
+  }
   // the shift by a constant of an add, sub, logical, neg or not op (shifted register)
   RIVR_NOINLINE Inst* fusedShift(Inst* s) {
     if (s->ty != IT_W || (s->id < folded.n && folded[s->id]) || (s->id < insAt.n && insAt[s->id]))
@@ -912,6 +929,10 @@ struct Sel : ISel {
       if (rot) {
         if (s->op == ::Op::Add || s->op == ::Op::Sub ||
             (m->imm != 64 && !(m->imm == 32 && (low32(s) || s->op == ::Op::And || (o->zeroAbove && o->zeroAbove <= 32)))))
+          continue;
+        // the Oryon takes 2 cycles from either operand (measured), a rotate and
+        // the logical op 1 each: not where o is ready after the rotate's operand
+        if (chainOf(o, s->bb) > chainOf(m->args[0], s->bb))
           continue;
       } else if (m->op != ::Op::Shl && m->op != ::Op::ShrL && m->op != ::Op::ShrA)
         continue;
