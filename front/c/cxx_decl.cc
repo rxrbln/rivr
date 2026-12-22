@@ -3647,6 +3647,10 @@ void CParser::cxxInitAs(Expr* dst, Expr* e, const Loc& l, Vec<Stmt*>& to) {
     for (u32 k = 0; k < e->args.n; k++)
       if (e->args[k] || !cs->isUnion)
         part(field(dst, cs->fields[k].ty, cs->fields[k].off, l), e->args[k], k);
+  } else if (t->kind == Type::Array && isLval(e)) {
+    Var* src = newVar(strtab.internf("__src_%u", statics++), types.ptr(t), l);
+    out.push(let(src, addrOf(e, types.ptr(t)), l));
+    cxxEmitCopyOrMoveOne(t, dst, deref(nameOf(src, l), l), e->cXval, false, out, l);
   } else if (lit || t->kind != Type::Struct) {
     out.push(initStore(dst, e));
   } else {

@@ -2679,7 +2679,7 @@ struct Lower {
         varSlot(v);
         if (s->e && (s->e->k == EK::ArrayLit || s->e->k == EK::StructLit)) {
           storeLit(slotAddr(v), s->e, v->ty, varAlign(v));
-        } else if (s->e && v->ty->kind == Type::Struct) {
+        } else if (s->e && (v->ty->kind == Type::Struct || v->ty->kind == Type::Array)) {
           storeStruct(slotAddr(v), s->e, v->ty, varAlign(v));
         } else if (s->e) {
           Inst* val = rval(s->e);

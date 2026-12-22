@@ -6008,7 +6008,7 @@ void CParser::cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef,
       }
       cxxDeferDestroy(bv, sbl, out);
     } else if (ity->kind == Type::Array) {
-      out.push(let(bv, ie, sbl));
+      letInit(bv, ie, sbl, out);
       cxxDeferDestroy(bv, sbl, out);
     } else {
       out.push(let(bv, rv(ie), sbl));
