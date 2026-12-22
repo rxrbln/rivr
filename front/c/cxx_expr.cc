@@ -4719,6 +4719,7 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
   lam->scope->isClass = true;
   lam->scope->cls = lam;
   lam->scope->parent = curClass ? curClass->scope : curNs;
+  lam->scope->internal = !lamH;
 
   for (const LamCap& lc : caps) {
     Member_ mb;

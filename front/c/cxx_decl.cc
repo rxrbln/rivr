@@ -689,6 +689,8 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
   bool isStat = sp.store == K_static || isInAnonNs(cand->scope);
   if (owner && member == MK_STATIC)
     isStat = isInAnonNs(owner->scope);
+  for (const CxxParam& cp : cand->params)
+    isStat |= !cand->isExternC && cxxInternal(cp.ty);
   // Build AST function type (prepend 'this' pointer for non-static methods/ctors/dtors)
   Vec<Type*> astParams;
   if (owner && member != MK_STATIC)

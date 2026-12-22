@@ -2130,6 +2130,8 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
     d->scope->isClass = true;
     d->scope->cls = d;
     d->scope->parent = ct->scope;
+    for (const CxxTmplArg& x : args)
+      d->scope->internal |= cxxInternal(x);
 
     Ent* se = A.make<Ent>();
     se->k = Ent::Tag;
@@ -2681,7 +2683,7 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& ar
     }
     Spec sp;
     sp.inl = true;
-    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_METHOD, ft->access, key);
+    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_METHOD, ft->access, key, args);
     if (!ft->lamRetTy)
       cf->autoRet = true;
     ft->addInst(key, cf);
@@ -2708,7 +2710,7 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& ar
     d.isRvalRef = rRval;
     d.cnst = rCnst;
     d.ty = suffix(convTy, &d.params, rCnst, false, rRef, &d, rRval);
-    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_METHOD, ft->access, key);
+    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_METHOD, ft->access, key, args);
     cf->isConvOp = true;
     ft->addInst(key, cf);
     if (k() == T_LBRACE)
@@ -2780,7 +2782,7 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& ar
     } else {
       parseCtorSig();
     }
-    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_CTOR, ft->access, key);
+    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_CTOR, ft->access, key, args);
     for (u32 i = 0; i < ft->params.n; i++) {
       if (ft->params[i].isPack) {
         if (i < args.n && args[i].isPack) {
@@ -2867,7 +2869,7 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& ar
         cError(l, "expected function template definition for '%s'", S(ft->name));
     }
     u8 mk = ft->owner ? ((sp.store == K_static || ft->isStatic) ? MK_STATIC : MK_METHOD) : MK_NONE;
-    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, mk, ft->access, key);
+    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, mk, ft->access, key, args);
     cf->friendClass = ft->friendClass;
     if (ft->declParamStart && ft->declParamStart < ft->declParamEnd) {
       u32 pi = 0, p2 = 0, a2 = 0;
@@ -3530,7 +3532,7 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
     }
   Sym key = mangleTmplArgs(explArgs);
   u8 mk = owner ? (sp.store == K_static ? MK_STATIC : MK_METHOD) : MK_NONE;
-  CxxFunc* cf = cxxMakeTmplFunc(d, sp, fsc, owner, mk, access, key);
+  CxxFunc* cf = cxxMakeTmplFunc(d, sp, fsc, owner, mk, access, key, explArgs);
   targetFt->addInst(key, cf);
   if (k() == T_LBRACE)
     cxxDefineFunc(cf, false);

@@ -1304,6 +1304,7 @@ Type* CParser::structType() {
       d->scope->isClass = true;
       d->scope->cls = d;
       d->scope->parent = curClass ? curClass->scope : curNs;
+      d->scope->internal = fn && !fn->pub;
     }
     if (tag) {
       Ent* te = bind(tag, Ent::Tag, t, l);
@@ -6526,7 +6527,7 @@ bool CParser::cxxIsTypeTraitName(std::string_view tr) {
   return false;
 }
 
-CxxFunc* CParser::cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, Sym tmplKey) {
+CxxFunc* CParser::cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, Sym tmplKey, const Vec<CxxTmplArg>& args) {
   Type* ft = d.ty->elem;
   CxxFunc* cf = A.make<CxxFunc>();
   cf->name = d.name;
@@ -6578,6 +6579,8 @@ CxxFunc* CParser::cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStru
   bool isStat = sp.store == K_static || isInAnonNs(cf->scope);
   if (owner && member == MK_STATIC)
     isStat = isInAnonNs(owner->scope);
+  for (const CxxTmplArg& a : args)
+    isStat |= cxxInternal(a);
   Vec<Type*> astParams;
   if (owner && member != MK_STATIC)
     astParams.push(types.ptr(owner->ty));

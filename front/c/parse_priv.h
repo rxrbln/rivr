@@ -322,6 +322,7 @@ struct CxxScope {
   bool isScopedEnum = false;
   bool isAnon = false;
   bool isInline = false;
+  bool internal = false;  // a class that no other file can name
   mutable u32 visitGen = 0;
   CxxScope* parent = nullptr;
   CStruct* cls = nullptr;
@@ -1211,9 +1212,12 @@ struct CParser {
     return seq(ss, te);
   }
   void cxxParseBaseList(CStruct* d);
+  // names without linkage to other files [basic.link]
+  bool cxxInternal(Type* t) const;
+  bool cxxInternal(const CxxTmplArg& a) const;
   static bool isInAnonNs(const CxxScope* sc) {
     for (; sc; sc = sc->parent)
-      if (sc->isAnon)
+      if (sc->isAnon || sc->internal)
         return true;
     return false;
   }
@@ -3644,7 +3648,7 @@ struct CParser {
   bool cxxEvalRequiresClause(u32 reqTok, CxxScope* sc, const Vec<CxxTmplParam>* params,
                              const Vec<CxxTmplArg>* args, const Loc& l);
   CStruct* instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, const Loc& l, bool fwdOnly = false);
-  CxxFunc* cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, Sym tmplKey);
+  CxxFunc* cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, Sym tmplKey, const Vec<CxxTmplArg>& args);
   CxxScope* cxxArgEnum(Expr* e, CxxScope* sc);
   bool cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicitArgs, const Vec<Expr*>& args,
                          Vec<CxxTmplArg>& outDeduced);

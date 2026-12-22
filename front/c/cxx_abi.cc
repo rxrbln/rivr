@@ -1410,6 +1410,26 @@ Expr* CParser::cxxMemberPtrCall(Expr* obj, Expr* pm, const Loc& l) {
 
 // --- type information (ABI 2.9.4) ---
 
+bool CParser::cxxInternal(Type* t) const {
+  t = t->plain();
+  if (const MemberPtrInfo* mi = findMemberPtr(t))
+    return cxxInternal(mi->elem) || cxxInternal(mi->cls->ty);
+  if (t->kind == Type::Fn)
+    for (Type* p : t->params)
+      if (cxxInternal(p))
+        return true;
+  if (t->kind == Type::Ptr || t->kind == Type::Array || t->kind == Type::Fn)
+    return t->elem && cxxInternal(t->elem);
+  return t->kind == Type::Struct && isInAnonNs(((CStruct*)t->sd)->scope);
+}
+bool CParser::cxxInternal(const CxxTmplArg& a) const {
+  if (a.packElems)
+    for (const CxxTmplArg& x : *a.packElems)
+      if (cxxInternal(x))
+        return true;
+  return (a.isType && a.ty && cxxInternal(a.ty)) || (a.enumScope && isInAnonNs(a.enumScope));
+}
+
 // the class t is or points to, by any number of steps, if types of other files
 // cannot be the same (local) or its definition is not known (incomplete)
 static void typeInfoScope(CParser& p, Type* t, bool& local, bool& incomplete) {
