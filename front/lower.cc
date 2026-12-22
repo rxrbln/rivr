@@ -1493,6 +1493,15 @@ struct Lower {
                                                         : 0;
     }
   }
+  // the end of the elements given for a flexible array member, or 0
+  static u64 flexEnd(Expr* e) {
+    if (e->k != EK::StructLit || !e->args.n || !e->args[e->args.n - 1])
+      return 0;
+    const Field& f = e->ty->plain()->sd->fields[e->args.n - 1];
+    Expr* x = e->args[e->args.n - 1];
+    u64 n = x->k == EK::ArrayLit && !f.ty->len ? x->args.n * f.ty->elem->size() : flexEnd(x);
+    return n ? f.off + n : 0;
+  }
   RIVR_NOINLINE static bool hasAddr(Expr* e) {
     if (e->k == EK::Addr)
       return true;
@@ -1518,7 +1527,8 @@ struct Lower {
       if (!v)
         continue;
       u32 id = v->id;
-      u64 sz = v->ty->size();
+      u64 sz = v->ty->size(), end = s->e ? flexEnd(s->e) : 0;
+      sz = end > sz ? end : sz;
       {
         Global& g = M.globals[id];
         g.name = v->name;

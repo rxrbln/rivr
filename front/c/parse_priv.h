@@ -1844,6 +1844,26 @@ struct CParser {
     case EK::Int: a.off += (i64)e->ival; return true;
     case EK::AddrOf: return lvAddress(e->a, a);
     case EK::Cast: return e->ty->size() == types.ptrBytes && !e->ty->isFloat() && !e->a->ty->isFloat() && address(e->a, a);
+    case EK::Binary: {
+      Address x, y;
+      i64 n;
+      if (e->op == T_PLUS && evalInt(e->b, n) && address(e->a, x))
+        ;
+      else if (e->op == T_PLUS && evalInt(e->a, n) && address(e->b, x))
+        ;
+      else if (e->op == T_MINUS && address(e->a, x) && address(e->b, y)) {
+        // of one object: the addresses cancel out
+        if (y.any() && (x.fn != y.fn || x.var != y.var || x.str || y.str))
+          return false;
+        x.fn = y.any() ? nullptr : x.fn;
+        x.var = y.any() ? nullptr : x.var;
+        n = -y.off;
+      } else
+        return false;
+      x.off += n;
+      a = x;
+      return e->ty->size() == types.ptrBytes;
+    }
     default: return false;
     }
   }
@@ -1921,6 +1941,11 @@ struct CParser {
     if (e->k == EK::Int || e->k == EK::Float)
       return e;
     Address a;
+    // an object's address is not null
+    if (e->k == EK::Binary && (e->op == T_NE || e->op == T_EQ) && isPtr(e->a->ty) && isNullConst(e->b) && address(e->a, a) && a.any() &&
+        !(a.fn && a.fn->weak))
+      return num(e->op == T_NE, e->ty->plain(), e->loc);
+    a = {};
     if (e->ty->size() != types.ptrBytes || e->ty->isFloat() || !address(e, a))
       cError(e->loc, "the initializer of a static object has to be constant");
     if (!a.any())
@@ -2363,13 +2388,16 @@ struct CParser {
   // 6.4.4.1 and 6.4.4.2
   Expr* number(const CTok& t);
   Expr* string();
+  Type* wideString(u32 n);
+  void wideElems(Type* et, Vec<u32>& out);
 
   // --- initializers (6.7.9) ---
   struct Init {
     static constexpr bool relocatable = true;
     Vec<Init*> sub;  // elements, or members as written
     Expr* e = nullptr;
-    i32 which = -1;  // a union's member
+    i32 which = -1;      // a union's member
+    bool whole = false;  // given as one, not only by designators of its parts
   };
   static bool isChar(Type* t) { return t->kind == Type::Int && t->bits == 8; }
   Init* subInit(Init* i, u32 n) {
@@ -2384,14 +2412,14 @@ struct CParser {
   static Type* subType(Type* t, u32 n) { return t->kind == Type::Struct ? ((CStruct*)t->sd)->members[n].ty : t->elem; }
   bool strInit(Type* t, Init* i);
   void initOf(Type* t, Init* i);
-  void initList(Type* t, Init* i, bool braces);
+  void initList(Type* t, Init* i, u32 n, bool braces);
+  void overrides(Expr* lv, Type* t, Init* i, const Loc& l);
   static void setUnion(Init* i, u32 n) {
     if (i->which != (i32)n)
       i->sub.clear();
     i->which = (i32)n;
   }
-  // the last designator named a part of a part
-  bool nested = false;
+  bool flexInit = false;  // of an object whose flexible array member takes elements
   Vec<Stmt*> initPre;
   void hoistInit(Init* i) {
     if (!i)
@@ -2406,7 +2434,6 @@ struct CParser {
         val = nameOf(tmp, val->loc);
       }
       i->e = val;
-      return;
     }
     for (Init* s : i->sub)
       hoistInit(s);
@@ -2416,8 +2443,8 @@ struct CParser {
       dst->sub.clear();
       dst->e = src->e;
       dst->which = src->which;
-      return;
     }
+    dst->whole |= src->whole;
     if (src->which >= 0)
       setUnion(dst, (u32)src->which);
     for (u32 k = 0; k < src->sub.n; k++)

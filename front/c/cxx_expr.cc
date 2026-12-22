@@ -1491,18 +1491,28 @@ Expr* CParser::primary() {
     const char* p = S(t.s);
     bool u8c = p[0] == 'u' && p[1] == '8';
     bool wide = *p != '\'';
+    char pre = u8c || !wide ? 0 : *p;
     while (*p != '\'')
       p++;
     p++;
-    u32 v = *p == '\\' ? cEscape(p) : (u8)*p++;
-    if (*p != '\'')
+    i64 v = cCharValue(p, wide, !tchar->sign);
+    const char* one = p;
+    if (*one != '\'')
+      cWideChar(one);
+    if (*one != '\'' && (wide || cxx))
       cError(l, "a character constant of one character is supported");
+    if (!cxx && wide) {
+      Type* ct = u8c ? types.tu8 : pre == 'L' ? twchar
+                               : pre == 'u'   ? types.tu16
+                                              : types.tu32;
+      return num((u64)v, ct, l);
+    }
     if (cxx && !wide) {
       Expr* r = num(wrap(v, tchar), tchar, l);
       r->cRank = 3;
       return r;
     }
-    return num(wide ? v : wrap(v, tchar), u8c ? types.tu8 : types.ti32, l);
+    return num((u64)v, u8c ? types.tu8 : types.ti32, l);
   }
   case T_STR: return string();
   default: break;

@@ -42,7 +42,11 @@ struct CTok {
   Loc loc;
 };
 
-int cPrec(u16 k);             // of a binary operator, 0 for none
+int cPrec(u16 k);  // of a binary operator, 0 for none
+// a character of the source's UTF-8, or an escape sequence
+u32 cWideChar(const char*& p);
+// the value of a character constant from after its opening quote
+i64 cCharValue(const char* p, bool wide, bool unsignedChar);
 u32 cEscape(const char*& p);  // the character of an escape sequence at p, p after it
 
 // #pragma pack's alignment (0 none) from token 'tok' on

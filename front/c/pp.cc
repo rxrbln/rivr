@@ -1145,9 +1145,7 @@ struct PP {
         while (*s != '\'')
           s++;
         s++;
-        u32 v = *s == '\\' ? cEscape(s) : (u8)*s;
-        r.v = wide ? (u64)v : unsignedChar ? (u64)(u8)v
-                                           : (u64)(i64)(i8)v;
+        r.v = cCharValue(s, wide, unsignedChar);
         return r;
       }
       default: cError(x.loc, "'%s' is not valid in #if", S(x.s));
@@ -1723,6 +1721,33 @@ int cPrec(u16 k) {
   case T_PERCENT: return 11;
   default: return 0;
   }
+}
+
+i64 cCharValue(const char* p, bool wide, bool unsignedChar) {
+  u32 n = 0, v = 0;
+  for (; *p != '\''; n++) {
+    u32 c = wide ? cWideChar(p) : *p == '\\' ? cEscape(p)
+                                             : (u8)*p++;
+    v = wide ? c : v << 8 | (u8)c;
+  }
+  return wide ? (i64)v : n > 1      ? (i64)(i32)v
+                     : unsignedChar ? (i64)(u8)v
+                                    : (i64)(i8)v;
+}
+
+u32 cWideChar(const char*& p) {
+  if (*p == '\\')
+    return cEscape(p);
+  u32 b0 = (u8)*p++, n = b0 >= 0xf0 ? 3 : b0 >= 0xe0 ? 2
+                                      : b0 >= 0xc0   ? 1
+                                                     : 0;
+  for (u32 k = 0; k < n; k++)
+    if (((u8)p[k] & 0xc0) != 0x80)
+      return b0;
+  u32 c = n ? b0 & (0x3fu >> n) : b0;
+  for (; n; n--)
+    c = c << 6 | ((u8)*p++ & 0x3f);
+  return c;
 }
 
 u32 cEscape(const char*& p) {

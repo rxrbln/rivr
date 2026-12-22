@@ -2996,17 +2996,24 @@ Expr* CParser::sizeofExpr(bool align) {
     cError(l, "'%s' is not a parameter pack", S(nm));
   }
   Type* t;
-  if (k() == T_LPAREN && isType(1)) {
+  u32 from = at, al = 0;
+  bool type = k() == T_LPAREN && isType(1);
+  if (type) {
     at++;
     t = typeName_();
     expect(T_RPAREN);
-  } else {
+  }
+  // (T){..} is a compound literal
+  if (!type || (k() == T_LBRACE && !align)) {
+    at = from;
     unevalDepth++;
-    Expr* e = unaryExpr();
+    Expr* e = type ? castExpr() : unaryExpr();
     unevalDepth--;
     if (isBits(e))
       cError(l, "sizeof of a bit-field");
     t = e->ty;
+    if (e->k == EK::Name && !e->fn)
+      al = e->var->align;
   }
   if (t->kind == Type::Void)
     return num(1, tuintptr(), l);
@@ -3014,7 +3021,9 @@ Expr* CParser::sizeofExpr(bool align) {
     needComplete(t, l);
   if (!align && isVla(t))
     return vlaSize(t, l);
-  return num(align ? t->align() : t->size(), tuintptr(), l);
+  return num(!align ? t->size() : al > t->align() ? al
+                                                  : t->align(),
+             tuintptr(), l);
 }
 
 Expr* CParser::bitMember(Expr* e, const Member_& x, bool vol, const Loc& l) {
@@ -3339,51 +3348,49 @@ Expr* CParser::number(const CTok& t) {
   return r;
 }
 
-Expr* CParser::string() {
-  Loc l = loc();
-  u8 wide = 0;  // 0 narrow/u8, 1 L (wchar_t=i32), 2 u (u16), 3 U (u32)
-  for (u32 n = 0; k(n) == T_STR; n++) {
+// the element type of the wide string n tokens ahead, null for one of char
+Type* CParser::wideString(u32 n) {
+  Type* t = nullptr;
+  for (; k(n) == T_STR; n++) {
     const char* p = S(peek(n).s);
     if (p[0] == 'L')
-      wide = 1;
+      t = twchar;
     else if (p[0] == 'u' && p[1] != '8')
-      wide = 2;
+      t = types.tu16;
     else if (p[0] == 'U')
-      wide = 3;
+      t = types.tu32;
   }
-  if (wide) {
-    Type* et = wide == 1 ? types.ti32 : wide == 2 ? types.tu16
-                                                  : types.tu32;
-    Vec<Expr*> elems;
-    for (; k() == T_STR; at++) {
-      const char* p = S(peek().s);
-      while (*p++ != '"')
-        ;
-      while (*p != '"') {
-        u32 c;
-        if (*p == '\\') {
-          c = cEscape(p);
-        } else {
-          auto cont = [](char ch) { return ((u8)ch & 0xc0) == 0x80; };
-          u8 b0 = (u8)*p++;
-          if (b0 < 0x80)
-            c = b0;
-          else if ((b0 & 0xe0) == 0xc0 && cont(p[0]))
-            c = ((u32)(b0 & 0x1f) << 6) | ((u8)*p++ & 0x3f);
-          else if ((b0 & 0xf0) == 0xe0 && cont(p[0]) && cont(p[1])) {
-            c = ((u32)(b0 & 0x0f) << 12) | ((u32)((u8)p[0] & 0x3f) << 6) | ((u8)p[1] & 0x3f);
-            p += 2;
-          } else if ((b0 & 0xf8) == 0xf0 && cont(p[0]) && cont(p[1]) && cont(p[2])) {
-            c = ((u32)(b0 & 0x07) << 18) | ((u32)((u8)p[0] & 0x3f) << 12) | ((u32)((u8)p[1] & 0x3f) << 6) |
-                ((u8)p[2] & 0x3f);
-            p += 3;
-          } else
-            c = b0;
-        }
-        elems.push(num(c, et, l));
+  return t;
+}
+
+// its elements without the zero at the end
+void CParser::wideElems(Type* et, Vec<u32>& out) {
+  for (; k() == T_STR; at++) {
+    const char* p = S(peek().s);
+    while (*p++ != '"')
+      ;
+    while (*p != '"') {
+      bool unit = *p == '\\' && (p[1] | 32) != 'u';
+      u32 c = cWideChar(p);
+      if (et->bits == 16 && c > 0xffff && !unit) {
+        // UTF-16 surrogates
+        out.push(0xd800 + ((c - 0x10000) >> 10));
+        c = 0xdc00 + ((c - 0x10000) & 0x3ff);
       }
+      out.push(c);
     }
-    elems.push(num(0, et, l));
+  }
+}
+
+Expr* CParser::string() {
+  Loc l = loc();
+  if (Type* et = wideString(0)) {
+    Vec<u32> cs;
+    wideElems(et, cs);
+    cs.push(0u);
+    Vec<Expr*> elems;
+    for (u32 c : cs)
+      elems.push(num(c, et, l));
     Type* arrTy = types.array(et, elems.n);
     Expr* lit = mk(EK::ArrayLit, arrTy, l);
     lit->args = A.slice(elems);
@@ -3444,34 +3451,57 @@ Expr* CParser::string() {
 }
 
 bool CParser::strInit(Type* t, Init* i) {
-  bool brace = false;
-  if (k() == T_LBRACE && k(1) == T_STR) {
-    u32 j = 2;
-    while (k(j) == T_STR)
-      j++;
-    brace = k(j) == T_RBRACE || (k(j) == T_COMMA && k(j + 1) == T_RBRACE);
-  }
-  if (t->kind != Type::Array || !isChar(t->elem) || (k() != T_STR && !brace))
+  if (t->kind != Type::Array || !t->elem->isInt())
     return false;
-  at += brace;
-  Expr* s = string();
+  // "..", also in parentheses (GNU C), in braces
+  u32 brace = k() == T_LBRACE, par = 0, j = brace;
+  for (; k(j) == T_LPAREN; j++)
+    par++;
+  if (k(j) != T_STR)
+    return false;
+  Type* et = wideString(j);
+  if (et ? t->elem->bits != et->bits : !isChar(t->elem))
+    return false;
+  while (k(j) == T_STR)
+    j++;
+  for (u32 n = 0; n < par; n++)
+    if (k(j++) != T_RPAREN)
+      return false;
+  if (brace ? !(k(j) == T_RBRACE || (k(j) == T_COMMA && k(j + 1) == T_RBRACE)) : !(k(j) == T_COMMA || k(j) == T_SEMI || k(j) == T_RBRACE || k(j) == T_RPAREN))
+    return false;
+  at += brace + par;
+  Loc l = loc();
+  Vec<u32> cs;
+  if (et) {
+    wideElems(et, cs);
+  } else {
+    Expr* s = string();
+    const char* str = S(s->sym);
+    for (u32 c = 0; c < strtab.len(s->sym); c++)
+      cs.push((u8)str[c]);
+  }
+  at += par;
   if (brace) {
     accept(T_COMMA);
     expect(T_RBRACE);
   }
-  u32 n = strtab.len(s->sym);
+  u32 n = cs.n;
   if (t->len && n > t->len)
-    cError(s->loc, "the string is longer than its array");
+    cError(l, "the string is longer than its array");
   if (!t->len || n < t->len)
-    n++;
-  i->sub.clear();
-  for (u32 j = 0; j < n; j++)
-    subInit(i, j)->e = num(j < strtab.len(s->sym) ? (u8)S(s->sym)[j] : 0, t->elem->plain(), s->loc);
+    cs.push(0u);
+  for (u32 c = 0; c < cs.n; c++)
+    subInit(i, c)->e = num(cs[c], t->elem->plain(), l);
   return true;
 }
 
 void CParser::initOf(Type* t, Init* i) {
   Depth _d(*this, loc());
+  // what was given for its parts before is overridden
+  i->sub.clear();
+  i->e = nullptr;
+  i->which = -1;
+  i->whole = true;
   if (strInit(t, i))
     return;
   if (accept(T_LBRACE)) {
@@ -3528,9 +3558,7 @@ void CParser::initOf(Type* t, Init* i) {
           at = sv;
         }
       }
-      i->sub.clear();
-      i->e = nullptr;
-      initList(t, i, true);
+      initList(t, i, 0, true);
     } else if (k() == T_RBRACE) {
       i->e = zero(t, loc());
     } else {
@@ -3558,13 +3586,16 @@ void CParser::initOf(Type* t, Init* i) {
     }
     at = from;
   }
-  initList(t, i, false);
+  initList(t, i, 0, false);
 }
 
-void CParser::initList(Type* t, Init* i, bool braces) {
-  nested = false;
-  u32 n = 0, max = numSubs(t);
-  for (bool first = true;; first = false) {
+// from subobject n on; within the braces of an object around it, or after a
+// designator (n > 0), it ends where t does
+void CParser::initList(Type* t, Init* i, u32 n, bool braces) {
+  u32 max = numSubs(t);
+  if (n && t->kind == Type::Struct && t->sd->isUnion)
+    max = n;
+  for (bool first = !n;; first = false) {
     if (k() == T_RBRACE)
       return;
     if (!first) {
@@ -3575,11 +3606,8 @@ void CParser::initList(Type* t, Init* i, bool braces) {
         return;
     }
     if (braces && (k() == T_DOT || (k() == T_LBRACK && (!cxx || t->kind == Type::Array)))) {
-      nested = false;
       n = designator(t, i) + 1;
     } else {
-      if (nested)
-        cError(loc(), "a value going on after a nested designator is not supported yet");
       if (cxx) {
         u32 argStart = at, scan = at, par = 0, ang = 0, ellPos = 0;
         while (scan < toks.n) {
@@ -3655,7 +3683,6 @@ void CParser::initList(Type* t, Init* i, bool braces) {
             n++;
           }
           at = ellPos + 1;
-          nested = false;
           continue;
         }
       }
@@ -3671,7 +3698,6 @@ void CParser::initList(Type* t, Init* i, bool braces) {
       } else {
         initOf(subType(t, n), subInit(i, n));
       }
-      nested = false;
       n++;
     }
     if (t->kind == Type::Struct && t->sd->isUnion)
@@ -3704,25 +3730,23 @@ u32 CParser::designator(Type* t, Init* i) {
     to = n;
     if (t->sd->isUnion)
       setUnion(i, n);
-    if (path.n > 1) {
-      // a member of an anonymous one
+    // a member of an anonymous one
+    if (path.n > 1)
       at -= 2;
-      designator(subType(t, n), subInit(i, n));
-      nested = true;
-      return n;
-    }
   }
   Type* st = subType(t, n);
-  bool deep = k() == T_DOT || k() == T_LBRACK;
-  if (deep) {
+  if (k() == T_DOT || k() == T_LBRACK) {
+    // the list goes on after the part of the part named last
     if (to == n) {
-      designator(st, subInit(i, n));
+      u32 last = designator(st, subInit(i, n));
+      initList(st, subInit(i, n), last + 1, false);
     } else {
       Init* tmp = A.make<Init>();
-      designator(st, tmp);
+      u32 last = designator(st, tmp);
       hoistInit(tmp);
       for (u32 j = n; j <= to; j++)
         mergeInit(subInit(i, j), tmp);
+      initList(st, subInit(i, to), last + 1, false);
     }
   } else {
     expect(T_ASSIGN);
@@ -3735,20 +3759,56 @@ u32 CParser::designator(Type* t, Init* i) {
         x->sub.clear();
         x->e = nullptr;
         x->which = -1;
+        x->whole = true;
         mergeInit(x, first);
       }
     }
   }
-  nested = deep;
   return to;
+}
+
+// the parts of i given after its value, into the object lv
+void CParser::overrides(Expr* lv, Type* t, Init* i, const Loc& l) {
+  for (u32 n = 0; n < i->sub.n; n++) {
+    Init* s = i->sub[n];
+    if (!s || (t->kind == Type::Struct && t->sd->isUnion && i->which != (i32)n))
+      continue;
+    Type* st = subType(t, n);
+    Expr* part;
+    if (t->kind == Type::Array) {
+      part = index(lv, num(n, tintptr(), l), l);
+    } else {
+      const Member_& x = ((CStruct*)t->sd)->members[n];
+      part = x.bits ? bitMember(lv, x, false, l) : field(lv, st, x.off, l);
+    }
+    if (s->whole || s->e) {
+      Expr* v = literal(st, s, l);
+      initPre.push(store(part, v ? v : zero(st, l)));
+    } else {
+      overrides(part, st, s, l);
+    }
+  }
 }
 
 Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
   if (!i)
     return nullptr;
-  if (i->e)
-    return i->e;
+  auto object = [&](Expr* e) {
+    Var* v = newVar(0, t->plain(), l);
+    v->mem = true;
+    initPre.push(let(v, e, l));
+    return nameOf(v, l);
+  };
+  if (i->e) {
+    if (!i->sub.n)
+      return i->e;
+    Expr* v = object(i->e);
+    overrides(v, t, i, l);
+    return v;
+  }
   if (t->kind == Type::Array) {
+    if (!t->len && i->sub.n && !flexInit)
+      cError(l, "only a static object initializes its flexible array member");
     Expr* e = mk(EK::ArrayLit, t, l);
     Vec<Expr*> es;
     for (Init* s : i->sub) {
@@ -3762,9 +3822,13 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
     return nullptr;
   CStruct* d = (CStruct*)t->sd;
   Expr* e = zero(t, l);
+  bool flex = flexInit;
+  Vec<Pair<const Member_*, Expr*>> late;  // bit-fields with values of run time
   for (u32 n = 0; n < (cxx && !d->isUnion ? d->members.n : i->sub.n); n++) {
     const Member_& x = d->members[n];
+    flexInit = flex && n + 1 == d->members.n;
     Expr* v = n < i->sub.n ? literal(x.ty, i->sub[n], l) : nullptr;
+    flexInit = flex;
     if (!v && cxx && !d->isUnion && x.defInitTok && !x.isRef) {
       TokPos saved = savePos();
       CStruct* savedCls = curClass;
@@ -3793,8 +3857,10 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
       continue;
     }
     v = fold(v);
-    if (v->k != EK::Int)
-      cError(v->loc, "a bit-field's initializer has to be constant so far");
+    if (v->k != EK::Int) {
+      late.push(makePair(&x, v));
+      continue;
+    }
     if (d->isUnion) {
       Type* u = d->fields[(u32)x.field].ty;
       e->args[(u32)x.field] = num((v->ival & (~0ull >> (64 - x.bits))) << (T.bigEndian ? u->bits - x.bits : 0), u, l);
@@ -3812,7 +3878,12 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
         }
     }
   }
-  return e;
+  if (!late.n)
+    return e;
+  Expr* v = object(e);
+  for (auto& b : late)
+    initPre.push(store(bitMember(v, *b.first, false, l), b.second));
+  return v;
 }
 
 Expr* CParser::initializer(Type*& t, const Loc& l, Vec<Stmt*>* pre) {
@@ -3820,7 +3891,12 @@ Expr* CParser::initializer(Type*& t, const Loc& l, Vec<Stmt*>* pre) {
     needComplete(t, l);
   u32 preMark = initPre.n;
   Init* i = A.make<Init>();
-  if (t->kind == Type::Array && k() != T_LBRACE && k() != T_STR)
+  bool flex = flexInit;
+  flexInit = false;
+  u32 par = 0;
+  while (k(par) == T_LPAREN)
+    par++;
+  if (t->kind == Type::Array && k() != T_LBRACE && k(par) != T_STR)
     cError(loc(), "an array's initializer needs braces");
   initOf(t, i);
   if (t->kind == Type::Array && !t->len) {
@@ -3828,7 +3904,9 @@ Expr* CParser::initializer(Type*& t, const Loc& l, Vec<Stmt*>* pre) {
       cError(l, "an array without elements");
     t = types.array(t->elem, i->sub.n);
   }
+  flexInit = flex && t->kind == Type::Struct;
   Expr* e = literal(t, i, l);
+  flexInit = false;
   if (!e)
     e = zero(t, l);
   if (initPre.n > preMark) {
@@ -4565,6 +4643,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
         x->init = constant(raw);
       }
     };
+    flexInit = !autoInit;
     if (braceInit) {
       if (k(1) == T_RBRACE) {
         at += 2;
@@ -4581,7 +4660,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     v->ty = e->ty = t;
     v->mut = !d.cnst || t->anyVol() || dynInit;
     v->loc = d.loc;
-    if ((d.cnst || sp.isConstexpr) && x->init &&
+    if ((d.cnst || sp.isConstexpr) && !t->anyVol() && x->init &&
         (x->init->k == EK::Int || x->init->k == EK::Float || x->init->k == EK::Str ||
          x->init->k == EK::ArrayLit || x->init->k == EK::StructLit))
       v->value = x->init;
@@ -4816,7 +4895,8 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     bool dynInit = false;
     Vec<Stmt*> initPre;
     if (autoInit || accept(T_ASSIGN)) {
-      Expr* raw = autoInit ? autoInit : initializer(d.ty, d.loc, &initPre);
+      flexInit = !autoInit;
+      Expr* raw = autoInit ? autoInit : initializer(d.ty, d.loc, cxx ? &initPre : nullptr);
       v->ty = e->ty = d.ty;
       v->mut = !d.cnst || d.ty->anyVol();
       if (cxx && (initPre.n || cxxOmits(raw) || !isStaticConstExpr(raw))) {
@@ -4825,7 +4905,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
         init = raw;
       } else {
         init = constant(raw);
-        if ((d.cnst || sp.isConstexpr) && init->k == EK::Int)
+        if ((d.cnst || sp.isConstexpr) && !d.ty->anyVol() && init->k == EK::Int)
           v->value = init;
       }
     } else if (cxx && accept(T_LBRACE)) {
@@ -4842,7 +4922,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
           init = raw;
         } else {
           init = constant(raw);
-          if ((d.cnst || sp.isConstexpr) && init->k == EK::Int)
+          if ((d.cnst || sp.isConstexpr) && !d.ty->anyVol() && init->k == EK::Int)
             v->value = init;
         }
       }
@@ -4980,7 +5060,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     init = initializer(d.ty, d.loc, &out);
     v->ty = e->ty = d.ty;
   }
-  if (init && (d.cnst || sp.isConstexpr)) {
+  if (init && (d.cnst || sp.isConstexpr) && !d.ty->anyVol()) {
     Expr* fi = fold(init);
     if (fi->k == EK::Int)
       v->value = fi;

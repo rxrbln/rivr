@@ -40,6 +40,19 @@ bool CParser::evalInt(Expr* e, i64& v) const {
     v = a.off;
     return true;
   }
+  case EK::Binary: {
+    // the distance of two addresses in one object
+    Address a;
+    if (e->op == T_SLASH && address(e->a, a) && !a.any() && evalInt(e->b, v) && v) {
+      v = a.off / v;
+      return true;
+    }
+    a = {};
+    if (e->op != T_MINUS || !address(e, a) || a.any())
+      return false;
+    v = a.off;
+    return true;
+  }
   case EK::Cast:
     if (e->a->ty->isFloat() || e->ty->isFloat() || !evalInt(e->a, v))
       return false;
