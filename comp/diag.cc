@@ -27,6 +27,7 @@ const WarnInfo warnInfo[W_COUNT] = {
     {"sizeof-pointer", true},
     {"duplicated-branches", true},
     {"use-after-free", true},
+    {"attributes", true},
 };
 
 struct State {

@@ -361,6 +361,7 @@ struct CxxFunc {
   bool hasTrailingRet = false;
   u8 refQual = 0;
   bool isConstexpr = false;
+  bool weakAttr = false;
   bool isExplicit = false;
   bool isExternC = false;
   bool isVariadic = false;
@@ -573,7 +574,8 @@ struct Spec {
   Type* ty = nullptr;
   bool cnst = false, inl = false, alwaysInline = false, noinline = false, returnsTwice = false, ctor = false, dtor = false, packed = false, isConst = false, isPure = false,
        tls = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
-       isRef = false, isRvalRef = false, isAuto = false, ptrConst = false;
+       isRef = false, isRvalRef = false, isAuto = false, ptrConst = false,
+       mayAlias = false, gnuInline = false;
   u32 align = 0;  // _Alignas / __attribute__((aligned))
   Sym section = 0;
   bool weak = false;

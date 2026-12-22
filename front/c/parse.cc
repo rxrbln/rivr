@@ -562,109 +562,123 @@ bool CParser::isType(u32 n) {
   return e && e->k == Ent::Typedef;
 }
 
+// what only advises, or what rivr does anyway
+static const char* const adviceAttrs[] = {
+    "abi_tag", "access", "alloc_align", "alloc_size", "artificial", "assume", "assume_aligned", "availability", "btf_decl_tag",
+    "btf_type_tag", "carries_dependency", "cdecl", "cold", "copy", "counted_by", "deprecated", "designated_init", "diagnose_if",
+    "error", "exclude_from_explicit_instantiation", "externally_visible", "fallthrough", "fd_arg", "fd_arg_read", "fd_arg_write",
+    "flatten", "format", "format_arg", "gcc_struct", "hot", "internal_linkage", "leaf", "likely", "malloc", "maybe_unused",
+    "no_icf", "no_instrument_function", "no_profile_instrument_function", "no_reorder", "no_sanitize", "no_sanitize_address",
+    "no_sanitize_thread", "no_sanitize_undefined", "no_split_stack", "no_stack_limit", "no_stack_protector", "no_unique_address",
+    "nocf_check", "noclone", "nodebug", "nodiscard", "noescape", "noinit", "noipa", "nonnull", "nonstring", "noplt", "noreturn",
+    "nothrow", "null_terminated_string_arg", "optimize", "reproducible", "retain", "returns_nonnull", "sentinel", "simd",
+    "stack_protect", "sysv_abi", "tls_model", "type_visibility", "unavailable", "uninitialized", "unlikely", "unsequenced",
+    "unused", "used", "visibility", "warn_if_not_aligned", "warn_unused", "warn_unused_result", "warning"};
+// what changes the meaning of the program
+static const char* const missingAttrs[] = {
+    "address_space", "alias", "cleanup", "dllexport", "dllimport", "fastcall", "ifunc", "interrupt", "mode", "ms_abi",
+    "ms_struct", "naked", "pcs", "regparm", "scalar_storage_order", "signal", "stdcall", "symver", "target_clones", "thiscall",
+    "transparent_union", "vector_size", "weak", "weakref"};
+
+// one attribute, its name read already, with its arguments
+void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
+  std::string_view s = S(name);
+  if (s.size() > 4 && s.substr(0, 2) == "__" && s.substr(s.size() - 2) == "__")
+    s = s.substr(2, s.size() - 4);
+  static constexpr struct {
+    std::string_view s;
+    bool Spec::* flag;
+  } flags[] = {{"constructor", &Spec::ctor}, {"destructor", &Spec::dtor}, {"always_inline", &Spec::alwaysInline}, {"noinline", &Spec::noinline}, {"returns_twice", &Spec::returnsTwice}, {"const", &Spec::isConst}, {"pure", &Spec::isPure}, {"packed", &Spec::packed}, {"may_alias", &Spec::mayAlias}, {"gnu_inline", &Spec::gnuInline}};
+  for (auto& f : flags)
+    if (s == f.s) {
+      if (sp)
+        sp->*f.flag = true;
+      if (k() == T_LPAREN) {
+        warnAt(W_ATTRIBUTES, al, "the priority of '%s' is ignored", S(name));
+        skipParens();
+      }
+      return;
+    }
+  if (s == "aligned") {
+    u32 n = cMaxAlign(T);
+    if (accept(T_LPAREN)) {
+      i64 v = constInt("an alignment");
+      expect(T_RPAREN);
+      if (v <= 0 || (v & (v - 1)) || v > (1ll << 28))
+        cError(al, "not a valid alignment");
+      n = (u32)v;
+    }
+    if (sp && n > sp->align)
+      sp->align = n;
+    return;
+  }
+  if (s == "section" && accept(T_LPAREN)) {
+    if (k() != T_STR)
+      cError(loc(), "expected a section name string");
+    Sym sec = string()->sym;
+    expect(T_RPAREN);
+    if (sp)
+      sp->section = sec;
+    return;
+  }
+  if (s == "weak" && sp) {
+    sp->weak = true;
+    return;
+  }
+  for (const char* m : missingAttrs)
+    if (s == m)
+      cError(al, "the attribute '%s' is not supported yet", m);
+  bool known = false;
+  for (const char* a : adviceAttrs)
+    known |= s == a;
+  if (!known)
+    warnAt(W_ATTRIBUTES, al, "unknown attribute '%s' ignored", S(name));
+  if (k() == T_LPAREN)
+    skipParens();
+}
+
 void CParser::attributes(Spec* sp) {
-  while (key() == K___attribute__ || (cxx && k() == T_LBRACK && k(1) == T_LBRACK)) {
-    if (cxx && k() == T_LBRACK && k(1) == T_LBRACK) {
+  for (;;) {
+    if (k() == T_LBRACK && k(1) == T_LBRACK) {
       at += 2;
-      u32 d = 2;
-      while (d && k() != T_EOF) {
-        if (k() == T_LBRACK)
-          d++;
-        else if (k() == T_RBRACK)
-          d--;
-        else if (sp && k() == T_IDENT && std::string_view(S(toks[at].s)) == "noinline")
-          sp->noinline = true;
-        at++;
+      while (k() == T_IDENT || accept(T_COMMA)) {
+        if (k() != T_IDENT)
+          continue;
+        Loc al = loc();
+        Sym s = toks[at++].s;
+        bool gnu = std::string_view(S(s)) == "gnu" || std::string_view(S(s)) == "__gnu__";
+        // C++17: [[using gnu: ..]]
+        if (std::string_view(S(s)) == "using") {
+          at += 2;
+          continue;
+        }
+        if (accept(C_DCOLON)) {
+          s = toks[at++].s;
+          if (!gnu) {
+            if (k() == T_LPAREN)
+              skipParens();
+            continue;
+          }
+        }
+        attribute(s, al, sp);
       }
+      expect(T_RBRACK);
+      expect(T_RBRACK);
       continue;
     }
+    if (key() != K___attribute__)
+      return;
     at++;
-    if (!accept(T_LPAREN))
-      continue;
-    if (!accept(T_LPAREN)) {
-      // malformed single paren: skip to matching ')'
-      u32 d = 1;
-      while (d && k() != T_EOF) {
-        d += k() == T_LPAREN;
-        d -= k() == T_RPAREN;
-        at++;
+    expect(T_LPAREN);
+    expect(T_LPAREN);
+    while (!accept(T_RPAREN))
+      if (!accept(T_COMMA)) {
+        Loc al = loc();
+        if (k() != T_IDENT)
+          cError(al, "expected an attribute, found '%s'", S(peek().s));
+        attribute(toks[at++].s, al, sp);
       }
-      continue;
-    }
-    while (k() != T_RPAREN && k() != T_EOF) {
-      if (accept(T_COMMA))
-        continue;
-      if (k() != T_IDENT) {
-        if (k() == T_LPAREN)
-          skipParens();
-        else
-          at++;
-        continue;
-      }
-      Loc al = loc();
-      std::string_view s = S(toks[at++].s);
-      if (s.size() > 4 && s.substr(0, 2) == "__" && s.substr(s.size() - 2) == "__")
-        s = s.substr(2, s.size() - 4);
-      if (s == "constructor") {
-        if (k() == T_LPAREN)
-          skipParens();
-        if (sp)
-          sp->ctor = true;
-      } else if (s == "destructor") {
-        if (k() == T_LPAREN)
-          skipParens();
-        if (sp)
-          sp->dtor = true;
-      } else if (s == "always_inline") {
-        if (sp)
-          sp->alwaysInline = true;
-      } else if (s == "noinline") {
-        if (sp)
-          sp->noinline = true;
-      } else if (s == "returns_twice") {
-        if (sp)
-          sp->returnsTwice = true;
-      } else if (s == "const") {
-        if (sp)
-          sp->isConst = true;
-      } else if (s == "pure") {
-        if (sp)
-          sp->isPure = true;
-      } else if (s == "packed") {
-        if (sp)
-          sp->packed = true;
-      } else if (s == "aligned") {
-        u32 n = 16;  // default max fundamental alignment
-        if (accept(T_LPAREN)) {
-          i64 v = constInt("an alignment");
-          expect(T_RPAREN);
-          if (v <= 0 || (v & (v - 1)) || v > (1ll << 28))
-            cError(al, "not a valid alignment");
-          n = (u32)v;
-        }
-        if (sp && n > sp->align)
-          sp->align = n;
-      } else if (!cxx && s == "weak" && sp) {
-        sp->weak = true;
-      } else if (s == "section") {
-        if (accept(T_LPAREN)) {
-          if (k() != T_STR)
-            cError(loc(), "expected a section name string");
-          Sym sec = string()->sym;
-          expect(T_RPAREN);
-          if (sp)
-            sp->section = sec;
-        }
-      } else {
-        for (const char* bad : {"weak", "alias", "vector_size", "mode", "cleanup", "ms_abi", "regparm", "fastcall", "stdcall"})
-          if (s == bad)
-            cError(al, "the attribute '%s' is not supported yet", bad);
-        if (k() == T_LPAREN)
-          skipParens();
-      }
-    }
-    accept(T_RPAREN);
-    accept(T_RPAREN);
+    expect(T_RPAREN);
   }
 }
 
@@ -973,13 +987,16 @@ void CParser::specifiers(Spec& sp) {
 
 Type* CParser::enumType() {
   at++;
-  attributes();
+  Spec esp;
+  attributes(&esp);
   bool scoped = cxx && (acceptKey(K_class) || acceptKey(K_struct));
   Loc l = loc();
   Sym tag = k() == T_IDENT && !key() ? toks[at++].s : 0;
   Type* under = nullptr;
-  if (cxx && accept(T_COLON))
-    under = typeName_();
+  if (k() == T_COLON && (cxx || isType(1))) {
+    at++;
+    under = typeName_()->plain();
+  }
   if (!accept(T_LBRACE)) {
     Ent* e = tag ? (cxx ? cxxLookupTag(tag) : get(tags, tag)) : nullptr;
     if (!e && cxx && tag && under) {
@@ -1009,27 +1026,47 @@ Type* CParser::enumType() {
       esc->parent = curClass ? curClass->scope : curNs;
     }
   }
-  // 6.7.2.2: the constants are int, the type is one that holds them
+  // 6.7.2.2: the constants are int, or all of the enum's type where one does
+  // not fit; the type is one that holds them
   i64 v = 0;
-  bool neg = false;
+  u64 most = 0;
+  bool neg = false, big = false;  // big: v is above INT64_MAX
+  auto holding = [&](u32 bits) {
+    u32 have = neg ? 65 - (u32)__builtin_clzll(most | 1) : 64 - (u32)__builtin_clzll(most | 1);
+    return have <= bits;
+  };
   Vec<Ent*> es;
   u32 scopedMark = scoped ? enter() : 0;
   while (k() != T_RBRACE) {
     Loc nl = loc();
     Sym s = ident("an enumeration constant");
     attributes();
-    if (accept(T_ASSIGN))
-      v = constInt("an enumeration constant's value");
-    if (!under && (v < INT32_MIN || v > (i64)UINT32_MAX))
-      cError(nl, "the value of '%s' does not fit an int", S(s));
-    neg |= v < 0;
-    Type* ety = under ? under : (v > INT32_MAX ? types.tu32 : types.ti32);
+    if (accept(T_ASSIGN)) {
+      Loc vl = loc();
+      Expr* ve = conditional();
+      v = constOf(ve, "an enumeration constant's value", vl);
+      big = v < 0 && !ve->ty->plain()->sign;
+    } else if (v == INT64_MIN && es.n && es.back()->val == INT64_MAX) {
+      big = true;
+    }
+    bool below = v < 0 && !big;
+    neg |= below;
+    u64 mag = below ? ~(u64)v : (u64)v;
+    if (mag > most)
+      most = mag;
+    if (!under && !holding(64))
+      cError(nl, "no integer type holds the values up to '%s'", S(s));
+    Type* ety = under              ? under
+                : v == (i64)(i32)v ? types.ti32
+                : v == (i64)(u32)v ? types.tu32
+                : big              ? types.tu64
+                                   : types.ti64;
     Ent* e = nullptr;
     if (scoped) {
       e = A.make<Ent>();
       e->k = Ent::Enum;
       e->ty = ety;
-      e->val = v++;
+      e->val = v;
       e->enumScope = esc;
       e->depth = depth;
       e->loc = nl;
@@ -1044,14 +1081,14 @@ Type* CParser::enumType() {
         e = A.make<Ent>();
         e->k = Ent::Enum;
         e->ty = ety;
-        e->val = v++;
+        e->val = v;
         e->enumScope = esc;
         e->depth = depth;
         e->loc = nl;
         cxxRecordScope(s, e, false);
       } else {
         e = bind(s, Ent::Enum, ety, nl);
-        e->val = v++;
+        e->val = v;
         e->enumScope = esc;
         cxxRecordScope(s, e, false);
       }
@@ -1059,15 +1096,22 @@ Type* CParser::enumType() {
         esc->setEnt(s, e);
     }
     es.push(e);
+    v = (i64)((u64)v + 1);
     if (!accept(T_COMMA))
       break;
   }
   if (scoped)
     leave(scopedMark);
   expect(T_RBRACE);
-  attributes();
-  Type* t = under ? under : (neg ? types.ti32 : types.tu32);
-  if (cxx)
+  attributes(&esp);
+  Type* t = under;
+  for (Type* x : {types.tu8, types.tu16, types.tu32, types.tu64})
+    if (!t && (esp.packed || x->bits >= 32) && holding(x->bits))
+      t = !neg ? x : x->bits == 8 ? types.ti8
+                 : x->bits == 16  ? types.ti16
+                 : x->bits == 32  ? types.ti32
+                                  : types.ti64;
+  if (cxx || (!under && (t->bits == 64 || (t->bits == 32 && !t->sign && most > INT32_MAX))))
     for (Ent* ee : es)
       ee->ty = t;
   if (tag) {
@@ -1276,6 +1320,7 @@ Type* CParser::structType() {
       if (d->members[i].name || !d->members[i].isBit)
         d->members[keep++] = d->members[i];
     d->members.n = keep;
+    t->any |= ssp.mayAlias;
     if (ssp.align > d->align) {
       d->align = ssp.align;
       u64 sz = alignUp(d->size, d->align);
@@ -1288,13 +1333,16 @@ Type* CParser::structType() {
 }
 
 void CParser::layoutStruct(CStruct* d, bool structPacked) {
+  // AAPCS32 5.3 and AAPCS64 5.9: unnamed bit-fields align their struct too
+  bool unnamed = (T.cc == CC_AAPCS32 || T.cc == CC_AAPCS64) && !T.macho;
   u64 bit = 0, size = 0, packed = 0;
   Vec<Field> fs;
   d->align = 1;
   for (Member_& x : d->members) {
     Type* t = x.ty;
     bool pk = structPacked || x.packed;
-    u32 al = pk ? 1u : t->align();
+    // #pragma pack replaces a bit-field's packed attribute
+    u32 al = pk && !(x.isBit && (!x.bits || d->pack)) ? 1u : t->align();
     if (x.align > al)
       al = x.align;
     if (d->pack && al > d->pack)
@@ -1309,18 +1357,23 @@ void CParser::layoutStruct(CStruct* d, bool structPacked) {
     }
     if (x.isBit && !x.bits) {
       if (!d->isUnion) {
-        bit = alignUp(bit, t->size() * 8);
+        bit = alignUp(bit, t->align() * 8);
         if (bit > MAX_OBJ_BITS)
           cError(d->loc, "%s '%s' is too large", d->what(), S(d->name));
       }
       if ((bit + 7) / 8 > size)
         size = (bit + 7) / 8;
+      if (unnamed && t->align() > d->align)
+        d->align = t->align();
       continue;
     }
     if (x.bits) {
-      u64 unit = t->size() * 8;
-      if (!pk && bit / unit != (bit + x.bits - 1) / unit)
-        bit = alignUp(bit, unit);
+      // within the span of its type from a multiple of the type's alignment,
+      // with #pragma pack right after the one before
+      if (x.align)
+        bit = alignUp(bit, (d->pack && x.align > d->pack ? d->pack : x.align) * 8);
+      if (!pk && !d->pack && bit % (t->align() * 8) + x.bits > t->size() * 8)
+        bit = alignUp(bit, t->align() * 8);
       if (bit > MAX_OBJ_BITS || x.bits > MAX_OBJ_BITS - bit)
         cError(d->loc, "%s '%s' is too large", d->what(), S(d->name));
       x.bit = (u32)bit;
@@ -1359,7 +1412,7 @@ void CParser::layoutStruct(CStruct* d, bool structPacked) {
       if (!d->isUnion)
         packed = bit / 8;
     }
-    if (x.name || !x.bits)
+    if (x.name || !x.bits || unnamed)
       d->align = d->align > al ? d->align : al;
     if ((bit + 7) / 8 > size)
       size = (bit + 7) / 8;
@@ -3827,15 +3880,8 @@ Func* CParser::declareFunc(Declor& d, const Spec& sp) {
     cError(d.loc, "weak requires an external function declaration");
   f->weak |= lsp.weak;
   fnAttrs(f, lsp);
-  // glibc <sys/cdefs.h> erases __attribute__((__const__)) when __GNUC__ is undefined.
-  if (!f->isConst && ft->params.n == 0) {
-    std::string_view fnm = S(link);
-    if (fnm == "__ctype_b_loc" || fnm == "__ctype_tolower_loc" || fnm == "__ctype_toupper_loc" ||
-        fnm == "__errno_location")
-      f->isConst = true;
-    if (fnm == "__jit_debug_register_code")
-      f->noinline = true;
-  }
+  if (std::string_view(S(link)) == "__jit_debug_register_code")
+    f->noinline = true;
   if (x && !x->fn) {
     if (x->var)
       cError(d.loc, "'%s' is a variable elsewhere", S(link));
@@ -3853,7 +3899,7 @@ Func* CParser::declareFunc(Declor& d, const Spec& sp) {
 
 void CParser::define(Declor& d, const Spec& sp) {
   Func* f = declareFunc(d, sp);
-  if (!cxx && f->weak)
+  if (f->weak)
     cError(d.loc, "weak function definitions are not supported yet");
   Extern* x = f->pub ? ext(f->name) : nullptr;
   if (f->checked || (x && x->defined))
@@ -4181,7 +4227,12 @@ void CParser::declaration(Vec<Stmt*>* out) {
     if (!d.name)
       cError(d.loc, "expected a name, found '%s'", S(peek().s));
     if (sp.store == K_typedef) {
-      attributes();
+      Spec tsp = sp;
+      attributes(&tsp);
+      if (tsp.align && d.ty->kind != Type::Void)
+        d.ty = types.aligned(d.ty, tsp.align);
+      if (tsp.mayAlias)
+        d.ty = types.aliasing(d.ty);
       if (out)
         materializeVla(d.ty, *out, d.loc);
       if (cxx && d.ty->plain() == sp.ty->plain() && d.ty->plain()->kind == Type::Struct) {

@@ -54,13 +54,12 @@ void CParser::members(CStruct* d, bool structPacked) {
           d->members.push(x);
           continue;
         }
-      } else if (x.ty->kind == Type::Array && !x.ty->len && k() == T_SEMI && k(1) == T_RBRACE) {
-        needComplete(x.ty->elem, dc.loc);  // a flexible array member
-      } else {
-        needComplete(x.ty, dc.loc);
       }
+      // a[0] may be anywhere (GNU C), a flexible array is the last member
+      bool flex = x.ty->kind == Type::Array && !x.ty->len, open = flex && toks[at - 2].k == T_LBRACK;
       Spec msp = sp;
       attributes(&msp);
+      needComplete(flex && !(open && !(k() == T_SEMI && k(1) == T_RBRACE)) ? x.ty->elem : x.ty, dc.loc);
       x.align = msp.align;
       x.packed = msp.packed;
       if (cxx && (k() == T_ASSIGN || k() == T_LBRACE)) {

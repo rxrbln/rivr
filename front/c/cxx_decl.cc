@@ -667,6 +667,7 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
         }
         if (ex->fn)
           fnAttrs(ex->fn, sp);
+        ex->weakAttr |= sp.weak;
         ex->hooks |= (sp.ctor ? 1 : 0) | (sp.dtor ? 2 : 0);
         if ((sp.inl || sp.isConstexpr) && ex->fn && ex->fn->pub)
           ex->fn->weak = true;
@@ -722,6 +723,8 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
       x->fn = f;
   }
   fnAttrs(f, sp);
+  f->weak |= sp.weak && !isStat;
+  cand->weakAttr = sp.weak;
   cand->hooks = (sp.ctor ? 1 : 0) | (sp.dtor ? 2 : 0);
   cand->fn = f;
   if (list)
@@ -827,6 +830,8 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
   Extern* x = f->pub ? ext(f->name) : nullptr;
   if (cf->defined || f->checked || (x && x->defined))
     cError(cf->loc, "redefinition of '%s'", S(cf->name));
+  if (cf->weakAttr)
+    cError(cf->loc, "weak function definitions are not supported yet");
   cf->defined = true;
   if (x)
     x->defined = true;
