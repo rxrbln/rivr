@@ -1725,12 +1725,13 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       same = a;
       return true;
     }
+    // a part of a wider load; one that takes two shifts is loaded again
     if (!wid && i->op == Op::Load && a->op == Op::Load && i->ty == IT_W && a->ty == IT_W &&
         !a->aux && !i->aux && !a->imm && !i->imm && a->size >= i->size && i->size && sameAddr(am->base, im->base) &&
         am->off <= im->off) {
       i64 iend = 0, aend = 0;
       if (!__builtin_add_overflow(im->off, (i64)i->size, &iend) && !__builtin_add_overflow(am->off, (i64)a->size, &aend) &&
-          iend <= aend)
+          iend <= aend && ((M.features & FT_FIELD) || (M.bigEndian ? iend == aend : am->off == im->off)))
         wid = a;
     }
     return false;

@@ -304,7 +304,7 @@ HPPA::HPPA(bool wide, bool k) : w64(wide), krnl(k) {
   // change with the PSW W bit) for counted loops
   mulDigits = 5;
   shAdd = 0xe;  // shladd
-  features = FT_UITOF | FT_CAS | FT_ANDN | FT_MUL | FT_ROT32 | FT_BSWAP | FT_FSQRT | FT_FDIV | FT_SELECT | FT_INDEXED | FT_VEC | FT_ABS;
+  features = FT_UITOF | FT_CAS | FT_ANDN | FT_FIELD | FT_MUL | FT_ROT32 | FT_BSWAP | FT_FSQRT | FT_FDIV | FT_SELECT | FT_INDEXED | FT_VEC | FT_ABS;
   // 8-bit SWAR bitwise logic in words (hppa64: doublewords); MAX-1/2 add halfword lanes
   vec.bytes = vec.align = w64 ? 8 : 4;
   vec.regs = 12;

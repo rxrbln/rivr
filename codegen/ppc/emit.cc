@@ -326,7 +326,7 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   // without a vector unit: lanes in integer words
   wordLanes = 12;
   fences = FENCES_ALL & ~(1u << FENCE_POST_STORE);
-  features = FT_PREFETCH_OP | FT_FRINT | (w32 ? (u64)FT_UITOF : 0ull) | FT_ATOMIC | FT_ANDN | FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
+  features = FT_PREFETCH_OP | FT_FRINT | (w32 ? (u64)FT_UITOF : 0ull) | FT_ATOMIC | FT_ANDN | FT_FIELD | FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
              FT_FDIV | FT_INDEXED | FT_CLOOP | FT_CLZ | FT_COUNT32 | FT_MULHS | (w32 ? (u64)FT_CARRY : 0ull);
   // X-form indexed accesses: the index unscaled
   addr.index(1);

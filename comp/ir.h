@@ -729,7 +729,8 @@ enum Feature : u64 {
   FT_UFTOI = 1ull << 54,          // FToI to an unsigned word (else expanded)
   FT_PREFETCH_OP = 1ull << 55,    // Prefetch written in the source (FT_PREFETCH: also made for loops)
   FT_FRINT = 1ull << 56,          // FRint
-  FT_LAST = FT_FRINT,
+  FT_FIELD = 1ull << 57,          // a bit field of a word extracted and extended by one instruction
+  FT_LAST = FT_FIELD,
 };
 // a fused multiply-add instruction for float type ty
 // atomic operations of words: the target's or its runtime helpers'
