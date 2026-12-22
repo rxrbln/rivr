@@ -54,6 +54,15 @@ struct __attribute__((aligned(8))) Nat8 { int a, b; };
 F(int nat16(long a, struct Nat16 s, _Bool c), return (int)a + s.x * 10 + c * 100;)
 F(int nat8(int a, struct Nat8 s, int b), return a + s.a * 10 + s.b * 100 + b * 1000;)
 
+// RISC-V LP64D: a float and a bit-field in two registers, a float and a pointer in integer ones
+struct PtrD { void* p; double d; };
+struct FloatBits { float f; unsigned b : 31; };
+struct FloatTwo { float f; unsigned a : 4, b : 4; };
+F(int ptrD(struct PtrD s, int k), return (int)s.d + (s.p == &((char*)0)[64]) * 10 + k * 100;)
+F(int floatBits(struct FloatBits s, struct FloatTwo t, int k),
+  return (int)s.f + (int)s.b * 10 + (int)t.f * 100 + (t.a + t.b) * 1000 + k * 10000;)
+F(struct FloatBits floatRet(int k), struct FloatBits r; r.f = (float)k; r.b = k + 1u; return r;)
+
 #ifdef CALLER
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
@@ -84,6 +93,13 @@ int check(void) {
   struct Nat16 n16; n16.x = (unsigned short)(2 * k);
   struct Nat8 n8; n8.a = 2 * k; n8.b = 3;
   if (nat16(1, n16, k) != 121 || nat8(1, n8, 4) != 4321) return 8;
+  struct PtrD p; p.p = &((char*)0)[64 * k]; p.d = 1;
+  if (ptrD(p, 2) != 211) return 9;
+  struct FloatBits fb; fb.f = (float)k; fb.b = 2;
+  struct FloatTwo ft; ft.f = 3; ft.a = 1; ft.b = 3u * (unsigned)k;
+  if (floatBits(fb, ft, 5) != 54321) return 10;
+  fb = floatRet(7 * k);
+  if (fb.f != 7 || fb.b != 8) return 11;
   return 0;
 }
 #endif

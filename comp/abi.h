@@ -9,15 +9,18 @@
 // unions overlap.
 enum AbiKind : u8 { AK_INT,
                     AK_UINT,
+                    AK_PTR,
                     AK_FLOAT };
 // field: one of the aggregate's own fields, not in an inner struct or array;
-// in: within an array (1) or a union (2), integers to SPARC V9
+// in: within an array (1) or a union (2), integers to SPARC V9; begins: the
+// fields starting here, not 1 for the bytes of bit-fields
 struct AbiLeaf {
   u32 off;
   u8 size;
   u8 kind;
   bool field = true;
   u8 in = 0;
+  u32 begins = 1;
 };
 struct AbiArg {
   static constexpr bool relocatable = true;

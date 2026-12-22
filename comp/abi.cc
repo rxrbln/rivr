@@ -237,25 +237,27 @@ struct Abi {
       nf++;
     }
   }
-  // RISC-V: one float field, two floats, or a float and an integer; never
-  // with a union
+  // RISC-V: one float field, two floats, or a float and an integer (a
+  // bit-field is one); never with a pointer or union
   RIVR_NOINLINE bool lp64dFlat(const AbiArg& a, AbiPart& p, u32 gfree, u32 ffree) {
-    u32 n = a.leaves.n, nf = 0;
-    if (!n || n > 2 || a.unions)
+    u32 n = 0, nf = 0;
+    if (a.unions)
       return false;
     for (const AbiLeaf& l : a.leaves) {
-      if (l.kind == AK_FLOAT)
-        nf++;
-      if (l.size > 8)
+      if (l.kind == AK_PTR || l.size > 8)
         return false;
+      n += l.begins;
+      nf += l.kind == AK_FLOAT;
     }
-    if (!nf || nf > ffree || n - nf > gfree)
+    if (n > 2 || !nf || nf > ffree || n - nf > gfree)
       return false;
     for (const AbiLeaf& l : a.leaves)
       if (l.kind == AK_FLOAT)
         p.pieces.push(piece(floatTy(l.size), l.size, false, l.off));
-      else
+      else if (l.begins)
         p.pieces.push(piece(IT_W, l.size, l.kind == AK_INT, l.off));
+      else if (AbiPiece& x = p.pieces.back(); l.off >= x.off + x.size)
+        x.size *= 2;
     return true;
   }
 

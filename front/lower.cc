@@ -1296,8 +1296,11 @@ struct Lower {
     switch (t->kind) {
     case Type::Struct:
       a.unions |= t->sd->isUnion;
-      for (Field& fl : t->sd->fields)
+      for (Field& fl : t->sd->fields) {
         abiLeaves(fl.ty, base + (u32)fl.off, a, depth + 1, in | (t->sd->isUnion ? 2 : 0));
+        if (fl.begins != 1)
+          out.back().begins = fl.begins;
+      }
       break;
     case Type::Array:
       for (u64 k = 0; k < t->len; k++)
@@ -1308,7 +1311,7 @@ struct Lower {
     case Type::Int: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->sign ? (u8)AK_INT : (u8)AK_UINT, own, in}); break;
     case Type::Bool: out.push(AbiLeaf{base, 1, AK_UINT, own, in}); break;
     case Type::Ptr:
-    case Type::Fn: out.push(AbiLeaf{base, (u8)types.ptrBytes, AK_UINT, own, in}); break;
+    case Type::Fn: out.push(AbiLeaf{base, (u8)types.ptrBytes, AK_PTR, own, in}); break;
     default: break;
     }
   }

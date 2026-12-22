@@ -329,6 +329,7 @@ struct Field {
   TypeExpr* te = nullptr;
   Type* ty = nullptr;
   u64 off = 0;
+  u32 begins = 1;  // fields starting here: the bit-fields of a C struct are bytes
 };
 
 // member functions (the struct overlay): methods, static ones,

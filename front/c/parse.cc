@@ -1386,12 +1386,16 @@ void CParser::layoutStruct(CStruct* d, bool structPacked) {
       }
       u64 lo = d->isUnion ? (bit + x.bits + 7) / 8 : bit / 8 > packed ? bit / 8
                                                                       : packed;
+      if (lo > bit / 8)
+        fs.back().begins++;
+      u64 first = bit / 8;
       bit += x.bits;
       for (u64 b = lo; b < (bit + 7) / 8; b++) {
         Field f;
         f.name = strtab.intern("");
         f.ty = types.tu8;
         f.off = b;
+        f.begins = b == first;
         fs.push(f);
       }
       if ((bit + 7) / 8 > packed)
