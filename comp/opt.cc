@@ -1598,6 +1598,26 @@ RIVR_NOINLINE bool Opt::simplifySelect(Inst* i) {
   return false;
 }
 
+// ext32(select(x <u K, v, y)) of x = ext32(v), K and y below 2^31: select(x <u K, x, y)
+RIVR_NOINLINE bool Opt::chosenExtended(Inst* i) {
+  Inst *s = i->args[0], *c = s->args[0], *arm[3] = {c, s->args[1], s->args[2]};
+  bool any = false;
+  for (u32 k = 1; k <= 2; k++) {
+    if (bounds(arm[k]).fitsU(31))
+      continue;
+    if (chosenBits(s, k, 32) > 31)
+      return false;
+    arm[k] = c->args[k - 1];
+    if (arm[k]->op != Op::SExt && arm[k]->op != Op::ZExt)
+      return false;
+    any = true;
+  }
+  if (!any)
+    return false;
+  replace(i, insertAt(i->bb, indexOf(i->bb, i), Op::Select, IT_W, i->loc, arm[0], arm[1], arm[2]));
+  return true;
+}
+
 RIVR_NOINLINE bool Opt::simplifyPhi(Inst* i) {
   Inst* same = nullptr;
   bool copies = false, allSame = true;
@@ -2538,7 +2558,7 @@ bool Opt::simplifyInst(Inst* i) {
       replace(i, a);
       return true;
     }
-    return false;
+    return (i->op == Op::SExt || i->op == Op::ZExt) && i->imm == 32 && a->op == Op::Select && chosenExtended(i);
   }
   if (i->op == Op::Phi)
     return simplifyPhi(i);

@@ -122,6 +122,7 @@ struct Opt : OptEpochs {
   RIVR_NOINLINE bool toUnary(Inst* i, Op op, Inst* a);
   RIVR_NOINLINE bool simplifySelect(Inst* i);
   RIVR_NOINLINE bool simplifyPhi(Inst* i);
+  RIVR_NOINLINE bool chosenExtended(Inst* i);
   bool choose(Inst* i);
   bool sameShifted(Inst* i);
   bool negCount(Inst* i);
