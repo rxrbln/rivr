@@ -2441,6 +2441,9 @@ void ISel::run() {
       }
       if (folded[i->id] >= F_EXT32)
         continue;  // computed by its operand's 32-bit form, or its user
+      // a condition in a register, no compare folded into its user
+      if ((i->op == Op::CondBr || i->op == Op::Select) && folded[i->args[0]->id] == F_EXT32)
+        folded[i->args[0]->id] = 0;
       // i defines the extension's vreg; if a 32-bit form is missing, the
       // extension still runs on that vreg
       if (Inst* x = fuse32(i)) {
