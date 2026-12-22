@@ -102,6 +102,13 @@ pub struct KrnlRing {
     [KRNL_RING_ENTRIES]KrnlCqe cq;
 }
 
+pub const u32 KRNL_STAT_MTIME = 8;
+pub struct KrnlClockTime {
+    i64 sec;
+    u32 nsec;
+    u32 reserved;
+}
+
 // 16-byte abi::StatInfo
 pub struct KrnlStatInfo {
     u32 inode, kind, size, blocks;

@@ -72,11 +72,18 @@ fn *u8 ext2_ctl_path(*u8 path, **u8 rel_out) {
 }
 
 pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
+    u32 flags = if (nofollow) KRNL_STAT_NOFOLLOW else 0;
+    u64 aux1 = 0;
     KrnlStatInfo info;
     i64 r = KRNL_ERR_AGAIN;
+    KrnlClockTime mtime;
+    mtime.sec = 0;
+    mtime.nsec = 0;
+    flags |= KRNL_STAT_MTIME;
+    aux1 = (&mtime) as usize as u64;
     while (r == KRNL_ERR_AGAIN)
         r = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path),
-            if (nofollow) KRNL_STAT_NOFOLLOW else 0, 0, (&info) as usize as u64);
+            flags, 0, (&info) as usize as u64, aux1);
     if (r < 0)
         return -2;
     u32 ftype = if (info.kind == 2) S_IFDIR else if (info.kind == 3) S_IFLNK else S_IFREG;
@@ -88,8 +95,8 @@ pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
     sx.ino = info.inode as u64;
     sx.size = info.size as u64;
     sx.blocks = info.blocks as u64;
-    sx.mtime_sec = 0;
-    sx.mtime_nsec = 0;
+    sx.mtime_sec = mtime.sec;
+    sx.mtime_nsec = mtime.nsec;
 
     // For ext2 paths (mounted at / or /ext2), query real mode/nlink/size/mtime in one batched 4-SQE .ctl transaction.
     *u8 rel = null;

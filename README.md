@@ -256,6 +256,10 @@ ext2 and sector and inode counts from `/fs/statfs` for KPFS. As in the
 shell, `df` without a path reports KPFS. Use `df /ext2` or `df -i /ext2`
 for ext2 block or inode usage.
 
+On krnl, `statx` requests modification times through the optional
+`kStatMtime` output. Older kernels retain the ext2 lookup and return zero
+for files without timestamp metadata.
+
 Files keep their position in the kernel (`kFilePosition`), so processes that
 share an open file read and write it one after the other.
 
