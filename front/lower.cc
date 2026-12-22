@@ -2233,11 +2233,12 @@ struct Lower {
     if (ret->kind != Type::Struct) {
       c->ty = half(ret) ? (u8)IT_W : ity(ret);
       // rivr callees return narrow results normalized (except RV64 u32 and
-      // above retBits); external/indirect callees (e.g. libc) may leave upper
-      // bits undefined
-      if (s.retBits && e->fn && e->fn->body)
+      // above retBits); external/indirect callees (e.g. libc) and another
+      // compiler's copy of a weak one may leave upper bits undefined
+      bool own = e->fn && e->fn->body && !e->fn->weak && !(M.interpose && e->fn->pub);
+      if (s.retBits && own)
         return ext(ret->sign && ret->isInt() ? Op::SExt : Op::ZExt, c, s.retBits);
-      bool extRet = (!e->fn || !e->fn->body) && (ret->isInt() || ret->kind == Type::Bool) && ret->bits < M.wordBits;
+      bool extRet = !own && (ret->isInt() || ret->kind == Type::Bool) && ret->bits < M.wordBits;
       return rvU32(ret) || half(ret) || extRet ? fromAbi(c, ret) : c;
     }
     if (s.sret) {

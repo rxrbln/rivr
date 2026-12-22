@@ -854,6 +854,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.syscallFn = T.syscallFn;
   M.argsFn = T.argsFn;
   M.pe = T.pe;
+  M.interpose = opt.object && T.pic && !T.pe && !T.macho;
   M.dynamic = (opt.shared || opt.dynamic) && !T.pe && !T.macho && pltRelocType(T);
   M.bigEndian = T.bigEndian;
   M.debug = opt.debug;
@@ -2135,7 +2136,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
         noteAt(n.second, "null check is here");
       }
   // A PIC object's exported calls may resolve to another definition at load time.
-  if (opt.object && T.pic && !T.pe && !T.macho)
+  if (M.interpose)
     for (IRFunc* f : M.funcs)
       if (f->exported)
         f->noinline = true;

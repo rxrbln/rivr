@@ -983,6 +983,7 @@ struct IRModule {
   const char* syscallFn = nullptr;  // Target::syscallFn
   const char* argsFn = nullptr;     // Target::argsFn
   bool pe = false;                  // Target::pe
+  bool interpose = false;           // a PIC object: its exported functions may be replaced at load time
   bool dynamic = false;             // ELF, dynamically linked: addresses of imported functions are words the loader fills
   Vec<Sym> imports;                 // pe: the functions system calls name, "dll!function"
   i32 ehFrame = -1;                 // the global of the frame table (eh_frame()), -1 none
