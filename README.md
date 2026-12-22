@@ -37,6 +37,8 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
   with or without a PTY. On Linux, `sshd` runs `/bin/sh` with the client's
   `TERM` for PTY sessions. On krnl, it spawns the native `sh` boot module
   for commands and interactive PTYs, and `/ext2/bin/sh` for piped shells.
+  On kernels with controlling terminal support, PTY sessions use their own
+  slave for `/dev/tty` and piped sessions detach from the server terminal.
   Both systems handle terminal window changes.
 
 The `fround` and `prefetch` builtins take constant integer modes. Semantic
