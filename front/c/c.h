@@ -8,6 +8,14 @@
 struct IRModule;
 struct Target;
 bool cNativeLongDouble(const Target& T);
+// long double in the target's C ABI (align 0: its size)
+struct LongDouble {
+  u8 bits;
+  u32 align;
+};
+LongDouble cLongDouble(const Target& T);
+bool cUnsignedWchar(const Target& T);
+u32 cMaxAlign(const Target& T);  // the largest alignment of a scalar type
 
 // C's own tokens after those it shares with rivr (Tok)
 enum CTokKind : u16 {
@@ -37,11 +45,16 @@ struct CTok {
 int cPrec(u16 k);             // of a binary operator, 0 for none
 u32 cEscape(const char*& p);  // the character of an escape sequence at p, p after it
 
+// #pragma pack's alignment (0 none) from token 'tok' on
+struct PackAt {
+  u32 tok, al;
+};
+
 // the tokens of a file and the headers it includes, directives carried out
 // and macros expanded; defs: "NAME VALUE" (or "- NAME" to undef) lines defined
 // before the file; includes: headers pre-included in order before path
 void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>& dirs,
-                 const Vec<const char*>& includes, Vec<CTok>& out, bool c23 = false, bool cxx = false);
+                 const Vec<const char*>& includes, Vec<CTok>& out, Vec<PackAt>& packs, bool c23 = false, bool cxx = false);
 
 // C sources (and the headers they name, looked for in dirs), typed and
 // checked, with defines (NAME or NAME=VALUE, -NAME to undef) and pre-includes,

@@ -759,7 +759,7 @@ void CParser::specifiers(Spec& sp) {
       sp.rank = 4;
       continue;
     case K_wchar_t:
-      ty = T.pe ? types.tu16 : types.ti32;
+      ty = twchar;
       sp.rank = 5;
       continue;
     case K__Alignas:
@@ -1297,6 +1297,8 @@ void CParser::layoutStruct(CStruct* d, bool structPacked) {
     u32 al = pk ? 1u : t->align();
     if (x.align > al)
       al = x.align;
+    if (d->pack && al > d->pack)
+      al = d->pack;
     if (d->isUnion)
       bit = 0;
     if (x.isEmptyBase) {
@@ -6567,7 +6569,7 @@ u32 CParser::cxxFindRangeColon() const {
 }
 
 void CParser::file(const char* path, std::string_view defs, const Vec<const char*>& dirs,
-                   const Vec<const char*>& includes, bool c23, bool isCpp) {
+                   const Vec<const char*>& includes, u32 cStd, bool isCpp) {
   nextFile();
   cxx = isCpp;
   globalNs = A.make<CxxScope>();
@@ -6583,7 +6585,8 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
   externCDepth = 0;
   toks.clear();
   at = 0;
-  cPreprocess(path, defs, dirs, includes, toks, c23, cxx);
+  packs.clear();
+  cPreprocess(path, defs, dirs, includes, toks, packs, !cxx && cStd >= 2023, cxx);
   // exceptions: known before the first constructor (but not for 'throw()')
   for (; cxx && at < toks.n; at++)
     if (key() == K_try || (key() == K_throw && !(k(1) == T_LPAREN && k(2) == T_RPAREN))) {
@@ -6647,7 +6650,7 @@ void cCompile(const Vec<const char*>& paths, const Target& T, const Vec<const ch
     StrBuf& d = isCpp ? dCxx : dC;
     if (!d.size())
       d = mkDefs(isCpp);
-    p.file(paths[i], d.sv(), dirs, includes, !isCpp && cStd >= 2023, isCpp);
+    p.file(paths[i], d.sv(), dirs, includes, cStd, isCpp);
   }
   p.finishAll();
 }

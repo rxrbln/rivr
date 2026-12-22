@@ -424,6 +424,7 @@ struct CStruct : StructDecl {
     u64 off = 0;
   };
   Vec<Member_> members;
+  u32 pack = 0;  // #pragma pack: the largest alignment of a member
   CxxScope* scope = nullptr;
   CStruct* cxxBase = nullptr;
   u8 baseAccess = 0;
@@ -632,7 +633,7 @@ struct CParser {
   Vec<Pair<CxxVarTmpl*, Sym>> activeVarTmpls;
   const Vec<CxxTmplArg>* abbrevAutoArgs = nullptr;
   u32 abbrevAutoIdx = 0;
-  Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tldouble, *tvalist, *tvaTag = nullptr;
+  Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tldouble, *twchar, *tvalist, *tvaTag = nullptr;
   Vec<Pair<Type*, Type*>> fnTypes;  // a function's type (void of elem) by its pointer's
   struct FnRetRefEntry {
     Type* base;
@@ -840,7 +841,11 @@ struct CParser {
     tnoproto = types.A.make<Type>();
     tldouble = types.A.make<Type>();
     tldouble->kind = Type::Float;
-    tldouble->bits = 128;
+    LongDouble ld = cLongDouble(T);
+    tldouble->bits = ld.bits;
+    tldouble->al = ld.align;
+    twchar = T.pe ? types.tu16 : cUnsignedWchar(T) ? types.tu32
+                                                   : types.ti32;
     if (T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64) {
       CStruct* vs = A.make<CStruct>();
       vs->name = strtab.intern(T.cc == CC_AAPCS64 ? "__va_list" : "__va_list_tag");
@@ -1405,7 +1410,8 @@ struct CParser {
   const char* tn(Type* t) { return typeName(t); }
   void needComplete(Type* t, const Loc& l);
   u32 unevalDepth = 0;
-  bool longDouble() const { return cNativeLongDouble(T); }
+  // its arithmetic: x87's, or double's where the ABI makes them one
+  bool longDouble() const { return tldouble->bits == 64 || cNativeLongDouble(T); }
   void checkFloatCast(Type* from, Type* to, const Loc& l) {
     noLongDouble(to, l);
     if (!unevalDepth && from == tldouble && to->isFloat() && to->bits == 16)
@@ -1430,6 +1436,16 @@ struct CParser {
   // attributes that only advise are skipped; layout/linkage ones are parsed
   // or rejected when unsupported
   void attributes(Spec* sp = nullptr);
+  void attribute(Sym name, const Loc& al, Spec* sp);
+  Vec<PackAt> packs;
+  u32 packHere() const {
+    u32 lo = 0, hi = packs.n;
+    while (lo < hi) {
+      u32 mid = (lo + hi) / 2;
+      (packs[mid].tok <= at ? lo : hi) = packs[mid].tok <= at ? mid + 1 : mid;
+    }
+    return lo ? packs[lo - 1].al : 0;
+  }
 
   void specifiers(Spec& sp);
 
@@ -1492,7 +1508,7 @@ struct CParser {
   }
   Expr* fnum(long double v, Type* t, const Loc& l) {
     Expr* e = mk(EK::Float, t == tldouble && !longDouble() ? types.tf64 : t, l);
-    if (t == tldouble && longDouble()) {
+    if (t->bits == 128 && longDouble()) {
       // x87 extended precision: separate sign/exponent and explicit integer bit.
       e->sym = __builtin_signbit(v) ? 0x8000 : 0;
       v = __builtin_fabsl(v);
@@ -1692,7 +1708,7 @@ struct CParser {
     return c;
   }
   Expr* intToFloatConst(Expr* e, Type* t) {
-    if (t == tldouble && longDouble())
+    if (t->bits == 128 && longDouble())
       return fnum(e->ty->sign ? (long double)(i64)e->ival : (long double)e->ival, t, e->loc);
     // one rounding to the float type (through double would round twice)
     i64 r;
@@ -3622,7 +3638,7 @@ struct CParser {
 
   // --- files ---
   void file(const char* path, std::string_view defs, const Vec<const char*>& dirs,
-            const Vec<const char*>& includes, bool c23, bool isCpp = false);
+            const Vec<const char*>& includes, u32 cStd, bool isCpp = false);
   void finish(Extern* x) {
     if (!x->var || (x->defined && !x->init))
       return;

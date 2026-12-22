@@ -405,6 +405,13 @@ struct File {
 
   File(const char* path, Sym pathSym, const char* text, u32 len, u32 fileIdx, const Sym* ps, bool cxx = false)
       : path(path), pathSym(pathSym), lx(text, len, fileIdx, ps, cxx) {}
+  // the physical line after 'at' counts as line 'line' of 'file' from here on
+  void setLine(u32 line, u32 file, u32 at) {
+    for (Loc* l : {&lx.loc, &peek.loc}) {
+      l->line += line - (at + 1);
+      l->file = (u16)file;
+    }
+  }
   bool nextTok(CTok& t) {
     if (hasPeek) {
       hasPeek = false;
@@ -440,6 +447,14 @@ struct PP {
   Vec<Src> srcs;
   Vec<CTok> dirBuf;
   static constexpr Sym ONCE_GUARD = ~0u;
+  Vec<u32> lineFiles;  // by name: the srcFiles index + 1 of #line's files
+  // #pragma pack's largest member alignment (0 none), and the pushed ones
+  struct Pack {
+    Sym name;
+    u32 al;
+  };
+  Vec<Pack> packs;
+  u32 pack = 0;
   Vec<Sym> guardOf;  // by pathSym: 0 = none, ONCE_GUARD = #pragma once, else guard macro Sym
   u32 counter = 0, depth = 0, macroDepth = 0;
   Sym punctSym[C_OTHER + 1] = {};
@@ -447,6 +462,7 @@ struct PP {
   Sym sHasBuiltin, sHasAttr, sHasCppAttr, sHasFeature, sHasExt, sIsIdent;
   Sym sIf, sIfdef, sIfndef, sElif, sElifdef, sElifndef, sElse, sEndif;
   Sym sInclude, sIncludeNext, sImport, sDefine, sUndef, sPragma, sOnce, sError, sWarning, sLine, sIdent;
+  Sym sPack, sPush, sPop, sPragmaOp, sAttribute;
   bool unsignedChar = false;
   bool c23 = false;
   bool cxx = false;
@@ -484,6 +500,11 @@ struct PP {
     sWarning = strtab.intern("warning");
     sLine = strtab.intern("line");
     sIdent = strtab.intern("ident");
+    sPack = strtab.intern("pack");
+    sPush = strtab.intern("push");
+    sPop = strtab.intern("pop");
+    sPragmaOp = strtab.intern("_Pragma");
+    sAttribute = strtab.intern("__attribute__");
     special("__FILE__", SP_FILE);
     special("__LINE__", SP_LINE);
     special("__COUNTER__", SP_COUNTER);
@@ -660,6 +681,12 @@ struct PP {
     free(r);
     return s;
   }
+  static u32 addFile(const SrcFile& sf, const Loc& l) {
+    if (srcFiles.n >= 65535)
+      cError(l, "too many included files");
+    srcFiles.push(sf);
+    return srcFiles.n - 1;
+  }
   void include(const char* path, const Loc& l) {
     // a header of mutually including files without guards
     const u32 maxDepth = 200;
@@ -673,10 +700,7 @@ struct PP {
     sf.len = len;
     sf.owned = true;
     sf.imported = srcFiles.n > 0;
-    if (srcFiles.n >= 65535)
-      cError(l, "too many included files");
-    srcFiles.push(sf);
-    File* f = A.make<File>(path, pathSym, sf.text, sf.len, srcFiles.n - 1, punctSym, cxx);
+    File* f = A.make<File>(path, pathSym, sf.text, sf.len, addFile(sf, l), punctSym, cxx);
     Src& s = srcs.add();
     s.f = f;
   }
@@ -1075,6 +1099,11 @@ struct PP {
       switch (x.k) {
       case T_LPAREN:
         r = tern(eval);
+        // 6.6p3: a comma only where it is not evaluated
+        while (!eval && k() == T_COMMA) {
+          at++;
+          r = tern(eval);
+        }
         if (k() != T_RPAREN)
           cError(x.loc, "expected ')' in #if");
         at++;
@@ -1283,7 +1312,7 @@ struct PP {
     auto hasAttr = [](std::string_view n) -> bool {
       if (n.size() > 4 && n.substr(0, 2) == "__" && n.substr(n.size() - 2) == "__")
         n = n.substr(2, n.size() - 4);
-      static const char* const as[] = {"packed", "aligned", "always_inline", "noinline", "unused", "noreturn",
+      static const char* const as[] = {"const", "pure", "returns_twice", "packed", "aligned", "always_inline", "gnu_inline", "may_alias", "noinline", "unused", "noreturn",
                                        "constructor", "destructor", "section", "deprecated", "visibility"};
       for (const char* a : as)
         if (n == a)
@@ -1486,7 +1515,88 @@ struct PP {
         m->hasPaste = true;
       m->body.push(v[k]);
     }
-    define(v[0].s, m);
+    // <sys/cdefs.h> erases the attributes of compilers it does not know
+    if (v[0].s != sAttribute || m->body.n)
+      define(v[0].s, m);
+  }
+
+  // 6.10.4
+  void line(Vec<CTok>& v, const Loc& l) {
+    File* f = srcs.back().f;
+    Vec<CTok> e;
+    expandAll(v, e);
+    if (!e.n || e[0].k != C_NUM)
+      cError(l, "#line needs a line number");
+    u32 file = f->lx.loc.file;
+    if (e.n > 1) {
+      std::string_view q = S(e[1].s);
+      if (e[1].k != T_STR || q[0] != '"')
+        cError(e[1].loc, "#line needs a file name after the number");
+      Sym name = strtab.intern(q.substr(1, q.size() - 2));
+      if (lineFiles.n <= name)
+        lineFiles.resize(name + 1);
+      if (!lineFiles[name])
+        lineFiles[name] = addFile(SrcFile{S(name), "", 0, false, srcFiles[file].imported}, l) + 1;
+      file = lineFiles[name] - 1;
+    }
+    f->setLine((u32)strtoul(S(e[0].s), nullptr, 10), file, v.n ? v.back().loc.line : l.line);
+  }
+  // pack(), pack(N), pack(push|pop[, NAME][, N]); other pragmas are ignored
+  void pragma(Vec<CTok>& v, const Loc& l) {
+    if (!v.n || !isSym(v[0], sPack))
+      return;
+    u32 k = 1, al = 0;
+    Sym act = 0, name = 0;
+    bool num = false, ok = k < v.n && v[k++].k == T_LPAREN;
+    if (ok && k < v.n && (isSym(v[k], sPush) || isSym(v[k], sPop)))
+      act = v[k++].s;
+    bool sep = !act;
+    for (; ok && k < v.n && v[k].k != T_RPAREN; sep = false) {
+      if (!sep)
+        ok = v[k++].k == T_COMMA && k < v.n;
+      if (ok && v[k].k == C_NUM && !num) {
+        char* end;
+        al = (u32)strtoul(S(v[k++].s), &end, 0);
+        num = true;
+        ok = !*end && al <= 16 && !(al & (al - 1));
+      } else {
+        ok = ok && act && !name && !num && v[k].k == T_IDENT;
+        name = ok ? v[k++].s : 0;
+      }
+    }
+    if (!ok || k + 1 != v.n)
+      cError(l, "malformed #pragma pack");
+    if (act == sPush)
+      packs.push(Pack{name, pack});
+    if (act == sPop) {
+      u32 n = packs.n;
+      while (n && name && packs[n - 1].name != name)
+        n--;
+      if (!n)
+        cError(l, "#pragma pack(pop) without its push");
+      pack = packs[n - 1].al;
+      packs.resize(n - 1);
+    }
+    if (num || !act)
+      pack = al;
+  }
+  // 6.10.9: _Pragma ( "..." )
+  void pragmaOp(const Loc& l) {
+    CTok t[3];
+    for (CTok& x : t)
+      x = next();
+    std::string_view s = S(t[1].s);
+    if (t[0].k != T_LPAREN || t[1].k != T_STR || t[2].k != T_RPAREN)
+      cError(l, "_Pragma needs a string in parentheses");
+    StrBuf b;
+    for (size_t k = s.find('"') + 1; k + 1 < s.size(); k++)
+      b.put(s[s[k] == '\\' ? ++k : k]);
+    const char* text = S(b.intern());
+    Lexer lx(text, b.size(), l.file, punctSym, cxx);
+    Vec<CTok> v;
+    for (CTok x; lx.next(x);)
+      v.push(x);
+    pragma(v, l);
   }
 
   void directive() {
@@ -1568,26 +1678,19 @@ struct PP {
       restOfLine(v);
       if (v.n && isSym(v[0], sOnce))
         setGuard(f->pathSym, ONCE_GUARD);
+      else
+        pragma(v, d.loc);
     } else if (isSym(d, sError)) {
       restOfLine(v);
       StrBuf b;
       spell(v, b);
       cError(d.loc, "#error %s", b.c_str());
-    } else if (isSym(d, sLine)) {
+    } else if (isSym(d, sLine) || d.k == C_NUM) {
+      if (d.k == C_NUM)  // # N "FILE", as preprocessed files have them
+        v.push(d);
       restOfLine(v);
-      Vec<CTok> ev;
-      expandAll(v, ev);
-      if (ev.n && ev[0].k == C_NUM) {
-        u32 ln = (u32)strtoul(S(ev[0].s), nullptr, 10);
-        if (ln)
-          f->lx.loc.line = ln;
-        if (ev.n >= 2 && ev[1].k == T_STR) {
-          std::string_view sv = S(ev[1].s);
-          if (sv.size() >= 2 && sv.front() == '"' && sv.back() == '"')
-            f->lx.loc.file = strtab.intern(sv.substr(1, sv.size() - 2));
-        }
-      }
-    } else if (isSym(d, sWarning) || isSym(d, sIdent) || d.k == C_NUM) {
+      line(v, d.loc);
+    } else if (isSym(d, sWarning) || isSym(d, sIdent)) {
       restOfLine(v);
     } else {
       cError(d.loc, "unknown directive #%s", S(d.s));
@@ -1657,7 +1760,7 @@ u32 cEscape(const char*& p) {
 }
 
 void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>& dirs,
-                 const Vec<const char*>& includes, Vec<CTok>& out, bool c23, bool cxx) {
+                 const Vec<const char*>& includes, Vec<CTok>& out, Vec<PackAt>& packs, bool c23, bool cxx) {
   PP pp(dirs);
   pp.c23 = c23;
   pp.cxx = cxx;
@@ -1688,6 +1791,12 @@ void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>
   }
   out.reserve(4096);
   for (t = pp.next(); t.k != T_EOF; t = pp.next()) {
+    if (PP::isSym(t, pp.sPragmaOp)) {
+      pp.pragmaOp(t.loc);
+      continue;
+    }
+    if (pp.pack != (packs.n ? packs.back().al : 0))
+      packs.push(PackAt{out.n, pp.pack});
     if (cxx && t.k == T_IDENT) {
       std::string_view sv = S(t.s);
       if (sv == "and")
@@ -1867,8 +1976,10 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__INT_MAX__", "2147483647");
   def("__LONG_MAX__", l64 ? "9223372036854775807L" : "2147483647L");
   def("__LONG_LONG_MAX__", "9223372036854775807LL");
-  def("__WCHAR_MAX__", T.pe ? "65535" : isTarget("arm") ? "4294967295U"
-                                                        : "2147483647");
+  def("__WCHAR_MAX__", T.pe ? "65535" : cUnsignedWchar(T) ? "4294967295U"
+                                                          : "2147483647");
+  def("__WCHAR_MIN__", T.pe || cUnsignedWchar(T) ? "0" : "(-__WCHAR_MAX__ - 1)");
+  def("__WCHAR_WIDTH__", T.pe ? "16" : "32");
   def("__SIZE_MAX__", l64 ? "18446744073709551615UL" : w64 ? "18446744073709551615ULL"
                                                            : "4294967295U");
   def("__PTRDIFF_MAX__", l64 ? "9223372036854775807L" : w64 ? "9223372036854775807LL"
@@ -1901,6 +2012,15 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__DBL_HAS_QUIET_NAN__", "1");
   def("__DBL_HAS_DENORM__", "1");
   bool ld80 = cNativeLongDouble(T);
+  auto num = [&](const char* n, u64 v) { out.put(n).put(' ').putU64(v).put('\n'); };
+  num("__SIZEOF_FLOAT__", 4);
+  num("__SIZEOF_DOUBLE__", 8);
+  num("__SIZEOF_LONG_DOUBLE__", cLongDouble(T).bits / 8);
+  num("__SIZEOF_SIZE_T__", w64 ? 8 : 4);
+  num("__SIZEOF_PTRDIFF_T__", w64 ? 8 : 4);
+  num("__SIZEOF_WCHAR_T__", T.pe ? 2 : 4);
+  num("__SIZEOF_WINT_T__", T.pe ? 2 : 4);
+  num("__BIGGEST_ALIGNMENT__", cMaxAlign(T));
   def("__LDBL_MANT_DIG__", ld80 ? "64" : "53");
   def("__LDBL_DIG__", ld80 ? "18" : "15");
   def("__LDBL_DECIMAL_DIG__", ld80 ? "21" : "17");
@@ -1924,8 +2044,11 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__INT_WIDTH__", "32");
   def("__LONG_WIDTH__", l64 ? "64" : "32");
   def("__LONG_LONG_WIDTH__", "64");
-  def("__WCHAR_TYPE__", T.pe ? "unsigned short" : isTarget("arm") ? "unsigned int"
-                                                                  : "int");
+  def("__WCHAR_TYPE__", T.pe ? "unsigned short" : cUnsignedWchar(T) ? "unsigned int"
+                                                                    : "int");
+  def("__WINT_TYPE__", T.pe ? "unsigned short" : T.macho ? "int"
+                                                         : "unsigned int");
+  def(T.bigEndian ? "__BIG_ENDIAN__" : "__LITTLE_ENDIAN__");
   def("__ORDER_LITTLE_ENDIAN__", "1234");
   def("__ORDER_BIG_ENDIAN__", "4321");
   def("__BYTE_ORDER__", T.bigEndian ? "4321" : "1234");
@@ -1941,6 +2064,30 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     def("_CALL_ELF", "2");
   if (cUnsignedChar(T))
     def("__CHAR_UNSIGNED__");
+}
+
+// wchar_t is unsigned in Arm's ABIs (AAPCS32 8.1.1, AAPCS64 10.1.1), not on macOS
+bool cUnsignedWchar(const Target& T) {
+  return (T.cc == CC_AAPCS32 || T.cc == CC_AAPCS64) && !T.macho;
+}
+
+LongDouble cLongDouble(const Target& T) {
+  switch (T.cc) {
+  case CC_I386: return {96, 4};
+  case CC_M68K: return {96, 2};
+  case CC_SPARC32: return {128, 8};
+  case CC_AAPCS32:
+  case CC_O32:
+  case CC_PA32:
+  case CC_SH4:
+  case CC_BPF: return {64, 0};
+  case CC_AAPCS64: return {(u8)(T.macho ? 64 : 128), 0};
+  default: return {128, 0};
+  }
+}
+
+u32 cMaxAlign(const Target& T) {
+  return T.cc == CC_AAPCS32 || T.cc == CC_O32 || T.cc == CC_SPARC32 || T.cc == CC_PA32 || T.cc == CC_SH4 ? 8 : 16;
 }
 
 // char is unsigned in the ABIs of Arm, PowerPC and RISC-V

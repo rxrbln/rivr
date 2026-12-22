@@ -2268,6 +2268,7 @@ void CParser::cxxClassBody(CStruct* d, bool structPacked) {
   CStruct* savedCls = curClass;
   curClass = d;
   u8 curAccess = d->isClass ? 2 : 0;  // 0=public, 1=protected, 2=private
+  d->pack = packHere();
   expect(T_LBRACE);
 
   // Pass 1: collect fields, nested types, static members, and method/ctor/dtor declarations

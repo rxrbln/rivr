@@ -8,6 +8,7 @@ namespace rivr_c {
 
 void CParser::members(CStruct* d, bool structPacked) {
   d->state = 1;
+  d->pack = packHere();
   expect(T_LBRACE);
   while (!accept(T_RBRACE)) {
     if (key() == K__Static_assert) {
@@ -1203,7 +1204,7 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
       ss.push(ifs);
       return seq(ss, deref(retype(nameOf(av, l), types.ptr(ty)), l));
     }
-    if (ty->plain() == tldouble && longDouble()) {
+    if (ty->plain() == tldouble && ty->bits == 128) {
       Expr* p = vaField(pv, 2);
       Type* ut = tuintptr();
       Expr* aligned = binary(T_AMP, binary(T_PLUS, cast(p, ut), num(15, ut, l), l), num(~15ull, ut, l), l);
@@ -1869,7 +1870,7 @@ Expr* CParser::primary() {
       ss.push(let(v, a, l));
       return seq(ss, cast(binary(T_NE, nameOf(v, l), nameOf(v, l), l), types.ti32));
     }
-    if (ft == tldouble) {
+    if (ft->bits == 128) {
       Vec<Stmt*> ss;
       Var* v = newVar(0, ft, l);
       ss.push(let(v, a, l));
