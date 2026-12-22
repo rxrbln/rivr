@@ -416,7 +416,21 @@ bool Opt::strengthReduce() {
           collect(t, t->args[1]->imm);
       msort(cand, [](const SrUse& a, const SrUse& b) { return a.v->id < b.v->id; });
       for (u32 j = 0; j < cand.n;) {
-        Inst* v = cand[j].v;
+        Inst *v = cand[j].v, *g = v;
+        // products only subtracted from one invariant e: e + p * -v steps
+        Inst* e0 = nullptr;
+        bool diff = true;
+        for (u32 q = j; q < cand.n && cand[q].v == g && diff; q++) {
+          Inst* d = nullptr;
+          for (Inst* u : cand[q].u->users)
+            if (u->op != Op::DbgValue)
+              d = d ? cand[q].u : u;
+          diff = d && d->op == Op::Sub && d->args[1] == cand[q].u && d->args[0] != cand[q].u && body[d->bb->id] &&
+                 (!e0 || e0 == d->args[0]) && entry(d->args[0]);
+          e0 = diff ? d->args[0] : nullptr;
+        }
+        if (diff)
+          v = insertAt(D, D->insts.n - 1, Op::Neg, IT_W, p->loc, v);
         Inst* sv = isC(s) ? mulAt(D, v, nullptr, s->imm) : mulAt(D, v, s, 0);
         Inst* q = insertAt(H, 0, Op::Phi, IT_W, p->loc);
         pi++;
@@ -424,16 +438,23 @@ bool Opt::strengthReduce() {
           Block* e = H->preds[k];
           Inst* a = p->args[k];
           Inst* val;
-          if (!body[e->id])
+          if (!body[e->id]) {
             val = insertAt(e, e->insts.n - 1, Op::Mul, IT_W, cand[j].u->loc, a, v);
-          else if (a == p)
+            if (diff)
+              val = insertAt(e, e->insts.n - 1, Op::Add, IT_W, cand[j].u->loc, e0, val);
+          } else if (a == p)
             val = q;
           else
             val = insertAt(e, e->insts.n - 1, Op::Add, IT_W, cand[j].u->loc, q, sv);
           addArg(q, val);
         }
-        for (; j < cand.n && cand[j].v == v; j++) {
+        for (; j < cand.n && cand[j].v == g; j++) {
           Inst* u = cand[j].u;
+          for (Inst* d : u->users)
+            if (diff && d->op != Op::DbgValue) {
+              u = d;
+              break;
+            }
           if (!cand[j].c) {
             replace(u, q);
             continue;
