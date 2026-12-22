@@ -365,7 +365,8 @@ struct Vectorizer : VecBase {
     u32 sz;
     Inst* ix;
     u32 st = 1;
-    bool rev = false;  // base + (ix - iv) * sz + disp
+    bool rev = false;   // base + (ix - iv) * sz + disp
+    bool ineg = false;  // -ix
   };
   Vec<Mem> mem;  // loads and stores in body order
   // indices ext(sign * at), with at = base + offset +- iv
@@ -579,6 +580,7 @@ struct Vectorizer : VecBase {
     if (s)
       role[s->id] = 2;
     m.ix = af.base;
+    m.ineg = af.neg;
     m.rev = af.scale < 0;
     m.disp = (i64)((u64)m.disp + (u64)af.offset * m.sz);
     return true;
@@ -626,7 +628,7 @@ struct Vectorizer : VecBase {
     }
     return false;
   }
-  static bool sameBase(const Mem& a, const Mem& b) { return a.base == b.base && a.ix == b.ix; }
+  static bool sameBase(const Mem& a, const Mem& b) { return a.base == b.base && a.ix == b.ix && a.ineg == b.ineg; }
   static bool same(const Mem& a, const Mem& b) { return sameBase(a, b) && a.rev == b.rev; }
 
   // --- value ranges ---
@@ -1348,6 +1350,7 @@ struct Vectorizer : VecBase {
     Mem a{m, nullptr, 0, m->size, nullptr};
     if (!address(m->args[0], a)) {
       a.ix = nullptr;
+      a.ineg = false;
       if (ty == IT_F16 || !strided(m->args[0], m->size, a.base, a.disp, a.st))
         return false;
     }
@@ -3014,8 +3017,8 @@ struct Vectorizer : VecBase {
     for (const Mem& d : derived)
       if (sameBase(d, m) && d.sz == m.sz)
         return d.op;
-    Inst* a = mkW(G, Op::Add, use(m.base, G), scaled(G, use(m.ix, G), m.sz));
-    derived.push(Mem{a, m.base, 0, m.sz, m.ix});
+    Inst* a = mkW(G, m.ineg ? Op::Sub : Op::Add, use(m.base, G), scaled(G, use(m.ix, G), m.sz));
+    derived.push(Mem{a, m.base, 0, m.sz, m.ix, 1, false, m.ineg});
     return a;
   }
   // the address of m's element idx + off; in a body once per array
@@ -3043,7 +3046,7 @@ struct Vectorizer : VecBase {
     Inst* a = mkW(b, m.rev ? Op::Sub : Op::Add, arr(b, m), sc);
     if (disp)
       a = mkW(b, Op::Add, a, k(b, disp));
-    bodyAddr.push(Mem{a, m.base, disp, m.sz, m.ix, 1, m.rev});
+    bodyAddr.push(Mem{a, m.base, disp, m.sz, m.ix, 1, m.rev, m.ineg});
     return a;
   }
   // The last iteration of a descending vector touches its lowest address.

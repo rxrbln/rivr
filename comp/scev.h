@@ -18,6 +18,7 @@ struct Affine {
   i64 scale = 0;
   i64 offset = 0;
   bool extra = false;
+  bool neg = false;  // the base subtracted (decomposeUnitIndex)
 };
 
 // address decomposed into base + (idx << sh) + off

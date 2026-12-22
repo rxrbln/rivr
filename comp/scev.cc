@@ -163,9 +163,11 @@ RIVR_NOINLINE static bool affineRec(const AffineSpec& sp, Inst* e, i64 s, Affine
   if (sp.flags & AF_ALLOW_BASE) {
     bool inv = sp.pred ? sp.isInvariant(e) : (e->ty == IT_W && (fixedAddr(e) || sp.isInvariant(e)));
     if (inv) {
-      if (s != 1 || out.base)
+      bool neg = s == -1 && (sp.flags & AF_ALLOW_NEG);
+      if ((s != 1 && !neg) || out.base)
         return false;
       out.base = e;
+      out.neg = neg;
       return true;
     }
   } else if (sp.sym && e->ty == IT_W && sp.isInvariant(e)) {
