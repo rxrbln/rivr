@@ -1288,6 +1288,11 @@ RIVR_NOINLINE bool Opt::foldAbsMinMax(Inst* i) {
     return toBin(sg ? Op::SMin : Op::UMin, a, b);
   if (t == b && e == a)
     return toBin(sg ? Op::SMax : Op::UMax, a, b);
+  // (x < k ? k : min(x, m)) -> max(min(x, m), k) for k <= m, (m < x ? m : max(x, k)) -> min(max(x, k), m)
+  if (c->op == Op::LtS && t == b && isC(b) && e->op == Op::SMin && e->args[0] == a && isC(e->args[1]) && b->imm <= e->args[1]->imm)
+    return toBin(Op::SMax, e, t);
+  if (c->op == Op::LtS && t == a && isC(a) && e->op == Op::SMax && e->args[0] == b && isC(e->args[1]) && e->args[1]->imm <= a->imm)
+    return toBin(Op::SMin, e, t);
   // off-by-one constant boundary: (x < k ? x : k - 1) -> min(x, k - 1), etc.
   u32 W = M.wordBits;
   i64 wmin = W >= 64 ? INT64_MIN : -(1ll << (W - 1));
@@ -1307,6 +1312,63 @@ RIVR_NOINLINE bool Opt::foldAbsMinMax(Inst* i) {
   if ((c->op == Op::LeS || c->op == Op::LeU) && isC(b) && canInc(b->imm) && e == a && isK(t, inc(b->imm)))
     return toBin(sg ? Op::SMax : Op::UMax, a, t);
   return false;
+}
+
+// x clamped to k bits by its sign: M <u x ? ~x >> 31 : x with M = 2^k - 1,
+// the shift masked by M or only k bits of the result used, is min(max(x, 0),
+// M); M <u x + H ? x >> 31 ^ (H - 1) : x with M = 2 H - 1 is min(max(x, -H), H - 1)
+RIVR_NOINLINE bool Opt::foldClamp(Inst* i) {
+  Inst *c = i->args[0], *t = i->args[1], *e = i->args[2];
+  if (expanded || i->ty != IT_W || c->op != Op::LtU || !isC(c->args[0]))
+    return false;
+  Inst* y = c->args[1];
+  u32 bits = c->imm ? (u32)c->imm : M.wordBits;
+  if (y->op == Op::ZExt && y->imm < (i64)bits) {
+    bits = (u32)y->imm;
+    y = y->args[0];
+  }
+  u64 m = (u64)c->args[0]->imm;
+  if (!m || m & (m + 1) || m >> (bits - 1))
+    return false;
+  u32 k = (u32)__builtin_popcountll(m);
+  bool low = true;  // the users take k bits only
+  for (Inst* u : i->users)
+    low &= u->op == Op::DbgValue || ((u->op == Op::ZExt || u->op == Op::SExt) && u->imm <= (i64)k) ||
+           (u->op == Op::And && isC(u->args[1]) && !((u64)u->args[1]->imm & ~m)) ||
+           (u->op == Op::Store && u->size * 8u <= k && u->args[0] != i);
+  i64 lo = 0, hi = (i64)m;
+  Inst* s = t;
+  if (t->op == Op::Xor && isK(t->args[1], hi >> 1) && y->op == Op::Add && isK(y->args[1], (hi >> 1) + 1)) {
+    y = y->args[0], s = t->args[0];
+    hi >>= 1;
+    lo = -hi - 1;
+  } else if (t->op == Op::And && isK(t->args[1], hi))
+    s = t->args[0];
+  else if (!low)
+    return false;
+  if (s->op != Op::ShrA || !isC(s->args[1]) || (u64)s->args[1]->imm >= M.wordBits)
+    return false;
+  Inst* z = s->args[0];
+  if (!lo) {
+    if (z->op != Op::Not)
+      return false;
+    z = z->args[0];
+  }
+  // the compare sees all of x, the shift only the sign of z: x or shifted right to x
+  auto full = [&](Inst* v) { return v->op == Op::SExt && v->imm == (i64)bits ? v->args[0] : v; };
+  Inst* x = full(z) == full(y) ? z : y;
+  if (bounds(x).s > bits || bounds(z).s > s->args[1]->imm + 1 ||
+      (x != z && !(x->op == Op::ShrA && isC(x->args[1]) && x->args[0] == z)))
+    return false;
+  // e is x where the compare is false
+  bool ext = (e->op == Op::SExt && e->imm > (i64)k - (lo != 0)) || (e->op == Op::ZExt && !lo && e->imm >= (i64)k);
+  if (e != x && !(low && full(e) == full(x)) && !(ext && e->imm <= (i64)bits && full(e->args[0]) == full(x)))
+    return false;
+  Inst *kl = constBefore(i, lo, IT_W), *kh = constBefore(i, hi, IT_W);
+  u32 at = indexOf(i->bb, i);
+  Inst* v = op2(Op::SMax, x, kl, i->bb, at, i->loc);
+  replace(i, op2(Op::SMin, v, kh, i->bb, at, i->loc));
+  return true;
 }
 
 // Writing bit k of x with its old value XOR a boolean toggles just that bit.
@@ -1481,7 +1543,7 @@ RIVR_NOINLINE bool Opt::simplifySelect(Inst* i) {
       return true;
     }
   }
-  if (foldUAddSat(i) || foldAbsMinMax(i) || foldBitToggle(i) || joinTests(i))
+  if (foldUAddSat(i) || foldAbsMinMax(i) || foldClamp(i) || foldBitToggle(i) || joinTests(i))
     return true;
   // select(c, ext_b(u), ext_b(v)) -> ext_b(select(c, u, v))
   if (i->ty == IT_W) {

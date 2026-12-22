@@ -113,6 +113,7 @@ struct Opt : OptEpochs {
   bool knownBits(Inst* i);
   bool foldUAddSat(Inst* i);
   bool foldAbsMinMax(Inst* i);
+  bool foldClamp(Inst* i);
   bool foldBitToggle(Inst* i);
   bool foldSelectArms(Inst* i);
   RIVR_NOINLINE bool mutate1(Inst* i, Op op, Inst* a);
