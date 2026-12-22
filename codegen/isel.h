@@ -424,6 +424,9 @@ struct ISel {
   virtual bool tailOk(Inst* call) { return false; }
   virtual bool tailStack() { return false; }
   virtual void tailCall(Inst* call) {}
+  // a call through a pointer as one: the register its target waits in, a caller-saved
+  // one that neither arguments nor the epilogue use (~0u: no such jump)
+  virtual u32 tailReg() { return ~0u; }
   bool frameEscapes = false;
   static bool sameLoc(const ArgLoc& a, const ArgLoc& b);
   // x reaches memory only as the address of its own accesses

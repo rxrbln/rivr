@@ -371,7 +371,7 @@ void I860::finalize(MFunc& f) {
   emitRegs(pro, true);
   emitRegs(epi, false);
   markCfiDef(pushI(epi, ADDI, SP, SP, F), 0);
-  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
+  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, need);
 }
 
 // --- encoding: src2 in bits 25-21, dest 20-16, src1 15-11 ---

@@ -639,7 +639,7 @@ void HPPA::finalize(MFunc& f) {
   if (f.hasCalls)
     markCfiRestore(pushI(epi, ld, RP, SP, -F + rpAt), dwarfReg(RP));
   markCfiDef(pushI(epi, LDO, SP, SP, -F), 0);
-  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
+  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, need);
 }
 
 // one instruction word for a backward branch's target-copy delay slot

@@ -3910,7 +3910,9 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
         uses.clear();
         defs.clear();
         instOperands(T, f, m, uses, defs, clobber);
-        ct.propUses(m, defs, clobber);
+        // a tail call's target stays in the register the epilogue leaves alone
+        if (m.op != T.ri.tailCall)
+          ct.propUses(m, defs, clobber);
         if (clobber) {
           if (hasSpills)
             h.clobberCall();
@@ -4022,46 +4024,31 @@ static RIVR_NOINLINE void sinkPostCallCopies(MFunc& f, Target& T) {
   }
 }
 
-// Split vregs live into a single-predecessor shrink-wrap save point s so
-// entry/fast-path uses stay in caller-saved registers.
+// Values that live on both sides of the frame's blocks (frameBlocks) are
+// another vreg within: outside they stay in caller-saved registers.
 static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
-  u32 nb = f.blocks.n, nv = f.nvregs - VREG0;
-  if (nb < 2 || !nv || f.hasAlloca)
+  u32 nv = f.nvregs - VREG0;
+  if (f.blocks.n < 2 || !nv || f.hasAlloca)
     return;
-  Vec<u8> need;
+  Vec<u8> need, at;
   frameNeed(f, T, T.ri.calleeSaved, need, true);
   if (need[0])
     return;
-  bool anyNeed = false;
-  for (u32 b = 1; b < nb; b++)
-    if (need[b]) {
-      anyNeed = true;
-      break;
-    }
-  if (!anyNeed)
+  bool any = false;
+  for (u8 x : need)
+    any |= x;
+  if (!any)
     return;
-  Vec<i32> idom;
-  Vec<u32> domIn, domOut;
-  blockDominators(f, idom);
-  blockDomTour(idom, domIn, domOut);
-  u32 s = savePoint(f, idom, need, &domIn, &domOut);
-  if (!s)
+  if (!frameBlocks(f, T, need, at))
+    savedBlocks(f, need, at);
+  if (at[0] == FA_SAVE)
     return;
-  Vec<u8> inS;
-  inS.resize(nb);
-  for (u32 b = 0; b < nb; b++) {
-    inS[b] = blockDominates(domIn, domOut, s, b);
-    if (inS[b])
+  u32 nb = f.blocks.n;
+  auto within = [&](u32 b) { return at[b] != FA_OUT && at[b] != FA_NONE; };
+  for (u32 b = 0; b < nb; b++)
+    if (within(b))
       for (const MInst& m : f.blocks[b].insts)
         if (m.op == OP_ASM)
-          return;
-  }
-  // s may have multiple predecessors outside inS (e.g. chained early-exit guards),
-  // but must not have a backedge from inside inS.
-  for (u32 b = 0; b < nb; b++)
-    if (inS[b])
-      for (u32 v : f.blocks[b].succs)
-        if (v == s)
           return;
   u32 callerN[RC_COUNT] = {}, calleeN[RC_COUNT] = {};
   for (u32 c = 0; c < RC_COUNT; c++) {
@@ -4072,108 +4059,105 @@ static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
       else
         callerN[c]++;
   }
-  Vec<u8> defOut, useIn, defIn;
-  defOut.resize(nv);
-  useIn.resize(nv);
-  defIn.resize(nv);
+  // referenced without, and live over an edge into or out of the frame
+  Vec<u8> refOut, cross;
+  refOut.resize(nv);
+  cross.resize(nv);
   Vec<u32> uses, defs;
   bool clob = false;
-  for (u32 b = 0; b < nb; b++) {
-    for (const MInst& m : f.blocks[b].insts) {
-      if (m.flags & MF_DBG)
-        continue;
-      uses.clear();
-      defs.clear();
-      instOperands(T, f, m, uses, defs, clob);
-      if (!inS[b]) {
-        for (u32 d : defs)
-          if (isVreg(d))
-            defOut[d - VREG0] = 1;
-      } else {
-        for (u32 u : uses)
-          if (isVreg(u))
-            useIn[u - VREG0] = 1;
-        for (u32 d : defs)
-          if (isVreg(d))
-            defIn[d - VREG0] = 1;
+  for (u32 b = 0; b < nb; b++)
+    if (!within(b))
+      for (const MInst& m : f.blocks[b].insts) {
+        if (m.flags & MF_DBG)
+          continue;
+        uses.clear();
+        defs.clear();
+        instOperands(T, f, m, uses, defs, clob);
+        for (const Vec<u32>* v : {&uses, &defs})
+          for (u32 r : *v)
+            if (isVreg(r))
+              refOut[r - VREG0] = 1;
       }
-    }
+  static LiveSets L;
+  vregLiveness(f, T, L);
+  for (u32 b = 0; b < nb; b++) {
+    if (frameEnters(at[b]))
+      for (u32 k = L.inOff[b]; k < L.inOff[b + 1]; k++)
+        cross[L.in[k]] = 1;
+    if (frameLeaves(at[b]))
+      for (u32 k = L.outOff[b]; k < L.outOff[b + 1]; k++)
+        cross[L.out[k]] = 1;
   }
   Vec<u32> cands;
   u32 liveC[RC_COUNT] = {};
   for (u32 x = 0; x < nv; x++) {
-    if (!defOut[x] || !useIn[x] || defIn[x])
-      continue;
     u8 c = f.vclass[x];
+    if (!refOut[x] || !cross[x])
+      continue;
     liveC[c]++;
     if (calleeN[c] && callerN[c])
       cands.push(x + VREG0);
   }
-  if (!cands.n)
-    return;
   for (u32 c = 0; c < RC_COUNT; c++)
     if (liveC[c] && liveC[c] + 2 > callerN[c])
       return;
-  Vec<u32> map;
-  map.resize(nv);
-  Vec<MInst> copies;
-  for (u32 v : cands) {
-    u8 c = f.vclass[v - VREG0];
+  // to = from, as a reload that finds its value in a register
+  auto copy = [&](u32 to, u32 from, u8 c, MInst& cp) {
     const Vec<u32>& ord = f.order[c].n ? f.order[c] : T.ri.order[c];
-    if (!ord.n)
-      continue;
-    u32 p0 = ord[0];
-    MInst cp = T.spillLoad(p0, 0, c);
-    u32 cd, cs;
+    u32 p0 = ord[0], cd, cs;
+    cp = T.spillLoad(p0, 0, c);
     if (!T.reloadCopy(p0, p0, cp) || !T.isCopy(cp, cd, cs) || cd != p0 || cs != p0)
-      continue;
-    u32 v2 = cloneVreg(f, v - VREG0);
-    cp.r[0] = v2;
+      return false;
+    cp.r[0] = to;
     for (u32 k = cp.nd; k < (u32)cp.nd + cp.nu; k++)
       if (cp.r[k] == p0)
-        cp.r[k] = v;
-    map[v - VREG0] = v2;
-    copies.push(cp);
+        cp.r[k] = from;
+    return true;
+  };
+  Vec<u32> map;
+  map.resize(nv);
+  for (u32 v : cands) {
+    MInst probe;
+    if (copy(v, v, f.vclass[v - VREG0], probe))
+      map[v - VREG0] = cloneVreg(f, v - VREG0);
   }
-  if (!copies.n)
-    return;
+  auto inner = [&](u32 r) { return isVreg(r) && r - VREG0 < nv && map[r - VREG0] ? map[r - VREG0] : r; };
   for (u32 b = 0; b < nb; b++) {
-    if (!inS[b])
+    if (!within(b))
       continue;
-    for (MInst& m : f.blocks[b].insts) {
-      if (m.flags & MF_DBG) {
-        u32 np = dbgPieces(m);
-        for (u32 k = 0; k < np; k++)
-          if (dbgKind(m, k) == DK_REG && isVreg(m.r[k]) && m.r[k] - VREG0 < nv && map[m.r[k] - VREG0])
-            m.r[k] = map[m.r[k] - VREG0];
-        continue;
+    MBlock& B = f.blocks[b];
+    for (MInst& m : B.insts) {
+      u32 np = m.flags & MF_DBG ? dbgPieces(m) : (u32)m.nd + m.nu;
+      for (u32 k = 0; k < np; k++)
+        if (!(m.flags & MF_DBG) || dbgKind(m, k) == DK_REG)
+          m.r[k] = inner(m.r[k]);
+    }
+    auto insert = [&](u32 at, const Vec<u32>& live, u32 from, u32 to, bool enter) {
+      const MInst* pos = nullptr;
+      for (u32 k = enter ? 0 : at; k < B.insts.n && !pos; k++)
+        if (!(B.insts[k].flags & MF_DBG) && B.insts[k].line)
+          pos = &B.insts[k];
+      u32 line = pos ? pos->line : f.line, file = pos ? pos->file : f.file, site = pos ? pos->site : 0;
+      for (u32 k = from; k < to; k++) {
+        u32 x = live[k];
+        if (!map[x])
+          continue;
+        MInst c;
+        copy(enter ? map[x] : x + VREG0, enter ? x + VREG0 : map[x], f.vclass[x], c);
+        c.line = line;
+        c.file = file;
+        c.site = site;
+        B.insts.insert(at++, c);
       }
-      for (u32 k = 0; k < (u32)m.nd + m.nu; k++)
-        if (isVreg(m.r[k]) && m.r[k] - VREG0 < nv && map[m.r[k] - VREG0])
-          m.r[k] = map[m.r[k] - VREG0];
+    };
+    if (frameEnters(at[b]))
+      insert(0, L.in, L.inOff[b], L.inOff[b + 1], true);
+    if (frameLeaves(at[b])) {
+      u32 j = B.insts.n - 1;
+      while (B.insts[j].flags & MF_DBG)
+        j--;
+      insert(j, L.out, L.outOff[b], L.outOff[b + 1], false);
     }
-  }
-  MBlock& sb = f.blocks[s];
-  u32 line = f.line, file = f.file, site = 0;
-  for (const MInst& m : sb.insts)
-    if (!(m.flags & MF_DBG) && m.line) {
-      line = m.line;
-      file = m.file;
-      site = m.site;
-      break;
-    }
-  if (copies.n) {
-    Vec<MInst> merged;
-    merged.reserve(copies.n + sb.insts.n);
-    for (MInst& c : copies) {
-      c.line = line;
-      c.file = file;
-      c.site = site;
-      merged.push(c);
-    }
-    for (const MInst& m : sb.insts)
-      merged.push(m);
-    sb.insts = std::move(merged);
   }
 }
 

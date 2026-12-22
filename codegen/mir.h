@@ -197,12 +197,16 @@ inline u32 dbgKind(const MInst& m, u32 k) { return dbgKind(m.aux, k); }
 inline u32 dbgPieces(const MInst& m) { return dbgPieces(m.aux); }
 inline void setDbgKind(MInst& m, u32 k, u32 kind) { m.aux = (m.aux & ~(15u << (4 * k))) | kind << (4 * k); }
 
-// a block's place to a shrink-wrapped frame: outside it, its save point,
-// inside (the body's CFI state), unreachable
+// a block's place to a shrink-wrapped frame: outside it, a save point, inside
+// (the body's CFI state), left at the block's end, both, unreachable
 enum FrameAt : u8 { FA_OUT,
                     FA_SAVE,
                     FA_IN,
+                    FA_LEAVE,
+                    FA_PASS,
                     FA_NONE };
+inline bool frameEnters(u8 a) { return a == FA_SAVE || a == FA_PASS; }
+inline bool frameLeaves(u8 a) { return a == FA_LEAVE || a == FA_PASS; }
 
 struct MBlock {
   static constexpr bool relocatable = true;

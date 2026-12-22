@@ -392,7 +392,7 @@ void M68K::finalize(MFunc& f) {
   else if (isaved.n)
     emitMulti(epi, MOVEM_LD, imask, ioff, isaved, 4, false);
   markCfiDef(push2i(epi, ADDI, SP, F), 4);
-  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
+  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, need);
 }
 
 // d0-d7 0-7, a0-a7 8-15, fp0-fp7 16-23 (gcc's DWARF frame numbers and gdb's)

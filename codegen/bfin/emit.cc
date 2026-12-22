@@ -394,7 +394,7 @@ void BFIN::finalize(MFunc& f) {
     markCfiRestore(p, DWARF_RETS);
   }
 
-  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
+  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, need);
 }
 
 namespace {

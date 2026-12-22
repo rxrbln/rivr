@@ -1106,7 +1106,7 @@ void ARM32::finalize(MFunc& f) {
     for (u32 r = 0; r < 16; r++)
       if (mask >> r & 1)
         pushCfi(epi, P_CFI, dwarfReg(r), 0, false);
-    insertFrame(f, pro, epi, P_RET, P_TAIL, need);
+    insertFrame(f, *this, pro, epi, P_RET, P_TAIL, need);
     // pop {..., lr}; bx lr is pop {..., pc}
     for (MBlock& b : f.blocks)
       for (u32 k = 0; k < b.insts.n; k++) {

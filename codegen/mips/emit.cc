@@ -119,6 +119,7 @@ static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   stackAlign = n64 ? 16 : 8;
+  frameEdges = true;
   trap = 0x0000000d;  // break
   trapBytes = 4;
   name = krnl ? "mips64-krnl" : n64 ? (be ? "mips64" : "mips64el")

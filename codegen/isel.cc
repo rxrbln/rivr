@@ -369,17 +369,25 @@ void ISel::stdCall(Inst* i, u16 opCall, u16 opCallR) {
 
 void ISel::stdTailCall(Inst* i, u16 opTail) {
   const CallSig& g = callSig(i);
+  u32 first = i->op == Op::CallInd ? 1 : 0;
+  if (first)
+    abiReg(i->args[0]);
   Vec<u32> av;
-  for (Inst* a : i->args)
-    av.push(abiReg(a));
+  for (u32 k = first; k < i->args.n; k++)
+    av.push(abiReg(i->args[k]));
   const Vec<ArgLoc>& al = g.locs;
   for (u32 k = 0; k < av.n; k++)
     if (al[k].stack)
-      abiStoreArg(al[k], av[k], i->args[k]->ty, true);
-  u32 aux = abiMoveArgs(i, 0, av, al, true);
-  MInst& c = putP(opTail);
-  c.aux = aux;
-  c.sym = (u32)i->imm;
+      abiStoreArg(al[k], av[k], i->args[k + first]->ty, true);
+  MInst c = mP(opTail);
+  c.aux = abiMoveArgs(i, first, av, al, true);
+  if (first) {
+    copyTo(tailReg(), i->args[0]);
+    c.nu = 1;
+    c.r[0] = tailReg();
+  } else
+    c.sym = (u32)i->imm;
+  put(c);
 }
 
 void ISel::stdRet(Inst* i, u16 opRet) {
@@ -1783,7 +1791,7 @@ Inst* ISel::sibling(Block* b) {
   for (u32 k = b->insts.n - 1; k-- > 0 && !c;)
     if (!b->insts[k]->dead && b->insts[k]->op != Op::DbgValue && b->insts[k]->op != Op::CallRes)
       c = b->insts[k];
-  if (!c || c->op != Op::Call)
+  if (!c || (c->op != Op::Call && (c->op != Op::CallInd || tailReg() == ~0u)))
     return nullptr;
   for (u32 k = b->insts.n - 1; k-- > 0 && b->insts[k] != c;)
     if (!b->insts[k]->dead && b->insts[k]->op == Op::CallRes && b->insts[k]->args[0] != c)

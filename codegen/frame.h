@@ -22,6 +22,17 @@ void pushCfi(Vec<MInst>& out, u16 op, u32 dwarfReg, i64 cfaOffset, bool save);
 u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need, const Vec<u32>* domIn = nullptr,
               const Vec<u32>* domOut = nullptr);
 
+// Or in several places: the frame is there in the blocks of need, in those
+// between them (so no path, and no loop, saves twice) and where all ways lead
+// into or come out of it; saved on the edges into these blocks and restored on
+// those out of them, critical ones split (Lupo and Wilken, "Post Register
+// Allocation Spill Code Optimization", CGO 2006). Each block's FrameAt; false:
+// from the entry, or edges that cannot be split
+bool frameBlocks(MFunc& f, Target& T, const Vec<u8>& need, Vec<u8>& at);
+
+// the same for one save point
+void savedBlocks(const MFunc& f, const Vec<u8>& need, Vec<u8>& at);
+
 // The blocks that need the frame: accesses to its slots and the stack
 // arguments, calls, writes of the return address register, and every use
 // of the stack pointer or of a register it saves (regs), implicit operands
@@ -40,14 +51,15 @@ void checkFrameSize(const MFunc& f, i64 F, i64 maxFrame = INT32_MAX - 0x10000);
 // Resolve MF_FRAME and MF_INARG immediate offsets and mask instruction flags
 void patchFrame(MFunc& f, i64 inargOff, u32 keepFlags);
 
-// The prologue goes into the save point of the blocks in need (after
-// P_ENTRY at the function's line in the entry), epi before every return it
-// dominates, at the return's line, and before every sibling call's jump
-// (tailOp). Each epilogue remembers the body state and the return restores
-// it, so code after an early return unwinds like the body; blocks laid out
-// across the frame's region switch the CFI state (MFunc::frameAt).
-void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp, const Vec<u8>& need,
-                 u16 jmpOp = 0);
+// The prologue goes to the start of the blocks that enter the frame
+// (frameBlocks, else the save point of the blocks in need; after P_ENTRY at
+// the function's line in the entry), epi before the jump of those that leave
+// it, before every return in it, at the return's line, and before every
+// sibling call's jump (tailOp). Epilogues of returns remember the body state
+// and the return restores it, so code after an early return unwinds like the
+// body; blocks laid out across the frame switch the CFI state (MFunc::frameAt).
+void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp,
+                 const Vec<u8>& need, u16 jmpOp = 0);
 
 enum FrameOrder : u8 {
   FO_SLOTS_SAVED_RA,

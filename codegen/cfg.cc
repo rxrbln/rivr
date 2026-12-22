@@ -847,27 +847,193 @@ void patchFrame(MFunc& f, i64 inargOff, u32 keepFlags) {
     }
 }
 
-void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp, const Vec<u8>& need,
-                 u16 jmpOp) {
+// the last instruction of b if it is a jump to another block, -1 else
+static i32 lastJump(const MFunc& f, Target& T, u32 b) {
+  const Vec<MInst>& is = f.blocks[b].insts;
+  i32 k = (i32)is.n - 1;
+  while (k >= 0 && (is[(u32)k].flags & MF_DBG))
+    k--;
+  if (k < 0)
+    return -1;
+  const MInst& m = is[(u32)k];
+  if (!blockJump(T, m) || m.nd || m.nu || m.pred)
+    return -1;
+  const Vec<MInst>& to = f.blocks[m.sym].insts;
+  return to.n && to[0].op == OP_TABLE ? -1 : k;
+}
+
+bool frameBlocks(MFunc& f, Target& T, const Vec<u8>& need, Vec<u8>& at) {
+  u32 nb = f.blocks.n;
+  at.clear();
+  if (!T.frameEdges || f.size || f.hasAlloca || f.returnsTwice || need[0])
+    return false;
+  for (const MBlock& b : f.blocks)
+    if (b.isEhPad || b.ehPad >= 0)
+      return false;
+  Vec<Vec<u32>> preds;
+  blockPreds(f, preds);
+  Vec<u8> reach, act, up, down;
+  Vec<u32> work;
+  auto flood = [&](Vec<u8>& seen, const Vec<u8>* from, bool fwd) {
+    seen.assign(nb, 0);
+    for (u32 b = 0; b < nb; b++)
+      if (from ? (*from)[b] && reach[b] : !b)
+        work.push(b);
+    while (work.n) {
+      u32 b = work.back();
+      work.pop();
+      for (u32 s : fwd ? f.blocks[b].succs : preds[b])
+        if (!seen[s]) {
+          seen[s] = 1;
+          work.push(s);
+        }
+    }
+  };
+  flood(reach, nullptr, true);
+  reach[0] = 1;
+  flood(down, &need, true);
+  flood(up, &need, false);
+  act.resize(nb);
+  for (u32 b = 0; b < nb; b++)
+    act[b] = reach[b] && (need[b] || (up[b] && down[b]));
+  // all of the edges in (out) from (to) blocks with the frame, any without
+  auto all = [&](const Vec<u32>& bs) {
+    bool r = bs.n;
+    for (u32 b : bs)
+      r &= act[b] || !reach[b];
+    return r;
+  };
+  auto any = [&](const Vec<u32>& bs) {
+    for (u32 b : bs)
+      if (act[b])
+        return true;
+    return false;
+  };
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (u32 b = 0; b < nb; b++) {
+      if (act[b] || !reach[b])
+        continue;
+      const Vec<u32>& to = f.blocks[b].succs;
+      if (all(preds[b]) || (all(to) && (to.n > 1 || any(preds[to[0]]))))
+        act[b] = changed = true;
+    }
+  }
+  if (act[0])
+    return false;
+  struct Edge {
+    u32 from, to;
+  };
+  Vec<Edge> split;
+  i32 jb = -1;
+  at.assign(nb, FA_OUT);
+  for (u32 b = 0; b < nb; b++) {
+    if (!reach[b]) {
+      at[b] = FA_NONE;
+      continue;
+    }
+    if (jb < 0 && lastJump(f, T, b) >= 0)
+      jb = (i32)b;
+    const Vec<u32>& to = f.blocks[b].succs;
+    bool enters = act[b] && !any(preds[b]), leaves = false;
+    for (u32 k = 0; k < to.n; k++) {
+      if (act[b] == act[to[k]] || (act[to[k]] && !any(preds[to[k]])))
+        continue;
+      if (act[b] && to.n == 1) {
+        leaves = true;
+        if (lastJump(f, T, b) < 0)
+          return false;
+        continue;
+      }
+      split.push(Edge{b, to[k]});
+      // a jump to the block itself, not through a table
+      bool found = false, twice = false;
+      for (const MInst& m : f.blocks[b].insts)
+        found |= !(m.flags & MF_DBG) && blockJump(T, m) && m.sym == to[k];
+      for (u32 j = 0; j < k; j++)
+        twice |= to[j] == to[k];
+      if (!found || twice)
+        return false;
+    }
+    if (act[b])
+      at[b] = enters ? leaves ? FA_PASS : FA_SAVE : leaves ? FA_LEAVE
+                                                           : FA_IN;
+  }
+  if (split.n && jb < 0)
+    return false;
+  for (const Edge& e : split) {
+    MInst j = f.blocks[(u32)jb].insts[(u32)lastJump(f, T, (u32)jb)];
+    u32 n = f.blocks.n;
+    MBlock& N = f.blocks.add();
+    MBlock& B = f.blocks[e.from];
+    j.sym = e.to;
+    j.cfi = 0;
+    for (MInst& m : B.insts)
+      if (!(m.flags & MF_DBG) && blockJump(T, m) && m.sym == e.to) {
+        m.sym = n;
+        j.line = m.line;
+        j.file = m.file;
+        j.site = m.site;
+      }
+    for (u32 k = 0; k < B.succs.n; k++)
+      if (B.succs[k] == e.to) {
+        B.succs[k] = n;
+        if (B.weight.n == B.succs.n)
+          N.weight.push(B.weight[k]);
+      }
+    N.succs.push(e.to);
+    N.insts.push(j);
+    at.push(act[e.from] ? FA_LEAVE : FA_SAVE);
+  }
+  return true;
+}
+
+void savedBlocks(const MFunc& f, const Vec<u8>& need, Vec<u8>& at) {
   Vec<i32> idom;
   Vec<u32> domIn, domOut;
   blockDominators(f, idom);
   blockDomTour(idom, domIn, domOut);
-  u32 s = savePoint(f, idom, need, &domIn, &domOut), nb = f.blocks.n;
-  MBlock& e = f.blocks[s];
-  u32 line = f.line, file = f.file;
-  if (s)
-    for (MInst& m : e.insts)
-      if (!(m.flags & MF_DBG) && m.line) {
-        line = m.line;
-        file = m.file;
-        break;
+  u32 s = savePoint(f, idom, need, &domIn, &domOut);
+  at.clear();
+  for (u32 b = 0; b < f.blocks.n; b++)
+    at.push(idom[b] < 0 ? FA_NONE : b == s                            ? FA_SAVE
+                                : blockDominates(domIn, domOut, s, b) ? FA_IN
+                                                                      : FA_OUT);
+}
+
+void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp,
+                 const Vec<u8>& need, u16 jmpOp) {
+  Vec<u8> at;
+  if (!frameBlocks(f, T, need, at))
+    savedBlocks(f, need, at);
+  u32 nb = f.blocks.n, line = f.line, file = f.file;
+  for (u32 b = 0; b < nb; b++) {
+    MBlock& e = f.blocks[b];
+    if (frameEnters(at[b])) {
+      if (b)
+        for (MInst& m : e.insts)
+          if (!(m.flags & MF_DBG) && m.line) {
+            line = m.line;
+            file = m.file;
+            break;
+          }
+      for (u32 k = 0; k < pro.n; k++) {
+        MInst m = pro[k];
+        m.line = line;
+        m.file = file;
+        e.insts.insert((b ? 0 : 1) + k, m);
       }
-  for (u32 k = 0; k < pro.n; k++) {
-    MInst m = pro[k];
-    m.line = line;
-    m.file = file;
-    e.insts.insert((s ? 0 : 1) + k, m);
+    }
+    if (frameLeaves(at[b])) {
+      u32 j = (u32)lastJump(f, T, b);
+      u32 jline = e.insts[j].line, jfile = e.insts[j].file;
+      for (u32 k = 0; k < epi.n; k++) {
+        MInst m = epi[k];
+        m.line = jline;
+        m.file = jfile;
+        e.insts.insert(j + k, m);
+      }
+    }
   }
   // Share a single epilogue block when multiple plain returns share a non-trivial epilogue
   u32 sharedEpi = ~0u;
@@ -889,7 +1055,7 @@ void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 ret
     };
     u32 nPlainRets = 0;
     for (u32 b = 0; b < nb; b++)
-      if (blockDominates(domIn, domOut, s, b) && isPlainRetBlock(f.blocks[b]) != ~0u)
+      if (at[b] != FA_OUT && at[b] != FA_NONE && isPlainRetBlock(f.blocks[b]) != ~0u)
         nPlainRets++;
     if (nPlainRets >= 2) {
       sharedEpi = f.blocks.n;
@@ -911,7 +1077,7 @@ void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 ret
   }
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
-    if (!blockDominates(domIn, domOut, s, b))
+    if (at[b] == FA_OUT || at[b] == FA_NONE || frameLeaves(at[b]))
       continue;
     if (sharedEpi != ~0u && mb.insts.n &&
         (mb.succs.n == 0 || (mb.succs.n == 1 && (i32)mb.succs[0] == mb.ehPad))) {
@@ -952,14 +1118,11 @@ void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 ret
   f.frameAt.clear();
   f.cfiBody.clear();
   f.cfiEntry.clear();
-  if (!s)
+  if (at[0] == FA_SAVE)
     return;
-  for (u32 b = 0; b < nb; b++)
-    f.frameAt.push(idom[b] < 0 ? FA_NONE : b == s                            ? FA_SAVE
-                                       : blockDominates(domIn, domOut, s, b) ? FA_IN
-                                                                             : FA_OUT);
   if (sharedEpi != ~0u)
-    f.frameAt.push(FA_IN);
+    at.push(FA_IN);
+  f.frameAt = std::move(at);
   // the events from the entry state to the body's and back
   auto events = [](const Vec<MInst>& seq, Vec<CfiEvent>& out) {
     for (const MInst& m : seq) {
@@ -1182,5 +1345,5 @@ void Target::emitStandardFrame(MFunc& f, const FrameResult& res, const StdFrameO
   if (res.raOff >= 0)
     markCfiRestore(pushI(epi, ops.ldRa, ops.ra, ops.sp, res.raOff), dw(ops.ra));
   markCfiDef(pushI(epi, ops.addi, ops.sp, ops.sp, F), 0);
-  insertFrame(f, pro, epi, ops.retOp, ops.tailOp, res.need);
+  insertFrame(f, *this, pro, epi, ops.retOp, ops.tailOp, res.need);
 }

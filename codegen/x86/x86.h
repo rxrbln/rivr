@@ -657,6 +657,8 @@ struct X86 : Target {
   bool enableExt64(ExtQuery q);
   bool prefetch = false;  // --cpu +prefetch
   void afterAlloc(MFunc& f) override;
+  void flagsLive(const MFunc& f, Vec<u8>& in);
+  void keepFlags(MFunc& f);
   void finalize(MFunc& f) override;
   u8 flagsRW(const MInst& m);
   void optCompare(MFunc& f, const Vec<u8>& in);

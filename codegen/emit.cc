@@ -532,7 +532,7 @@ void duplicateTails(MFunc& f, Target& T) {
     const MBlock& B = f.blocks[b];
     len[b] = 0;
     lastAt[b] = -1;
-    ok[b] = b && !(f.frameAt.n && f.frameAt[b] == FA_SAVE);
+    ok[b] = b && !(f.frameAt.n && (frameEnters(f.frameAt[b]) || frameLeaves(f.frameAt[b])));
     for (u32 j = 0; j < B.insts.n; j++)
       if (real(B.insts[j])) {
         len[b]++;
@@ -1109,7 +1109,7 @@ void Emitter::run() {
   auto ends = [&]() {
     u8 a = f.frameAt[cb];
     if (!first && a != FA_NONE)
-      body = a != FA_OUT;
+      body = a == FA_SAVE || a == FA_IN;
   };
   for (u32 k = 0; k < list.n; k++) {
     const MInst& m = *list[k];
@@ -1135,7 +1135,7 @@ void Emitter::run() {
     if (wrapped && first && !(m.flags & MF_DBG) && m.op != OP_TABLE) {
       first = false;
       u8 a = f.frameAt[cb];
-      bool want = a == FA_NONE ? body : a == FA_IN;
+      bool want = a == FA_NONE ? body : a == FA_IN || a == FA_LEAVE;
       if (want != body)
         for (CfiEvent e : want ? f.cfiBody : f.cfiEntry) {
           e.off = before;
@@ -1293,7 +1293,10 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
         fprintf(out, "%s%s", sep, S(M.globals[m.sym].name)), sep = ", ";
       switch (T.symKind(m.op)) {
       case SYM_BLOCK: fprintf(out, "%s.Lb%u", sep, m.sym); break;
-      case SYM_FUNC: fprintf(out, "%s%s", sep, S(M.funcs[m.sym]->name)); break;
+      case SYM_FUNC:
+        if (m.op != T.ri.tailCall || !m.nu)
+          fprintf(out, "%s%s", sep, S(M.funcs[m.sym]->name));
+        break;
       case SYM_DATA: fprintf(out, "%s%s", sep, S(M.globals[m.sym].name)); break;
       default: break;
       }

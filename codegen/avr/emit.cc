@@ -185,7 +185,7 @@ void AVR::finalize(MFunc& f) {
     pushP(epi, POP).imm = hi(saved[k]);
     pushP(epi, POP).imm = lo(saved[k]);
   }
-  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
+  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, need);
 }
 
 namespace {

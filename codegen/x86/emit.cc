@@ -392,6 +392,8 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
     cc = CC_MS_X64;
   }
   raOnStack = true;
+  frameEdges = !windows;
+  ri.tailCall = P_TAIL;
   shAdd = 0xe;  // lea
   // [base + index * 1/2/4/8 + disp32]
   addr.index(15);
@@ -468,7 +470,6 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   if (!windows && !macos && !krnl) {
     ri.localRegs = ri.callerSaved;
     ri.directCall = P_CALL;
-    ri.tailCall = P_TAIL;
     ri.entry = P_ENTRY;
   }
   for (u32 r : {RBX, RBP, R12, R13, R14, R15})
@@ -1829,43 +1830,47 @@ bool X86::fromAlu(const MBlock& b, u32 k, u32 r) {
   return false;
 }
 
+// the blocks the flags are live into: that read them before any write
+void X86::flagsLive(const MFunc& f, Vec<u8>& in) {
+  u32 nb = f.blocks.n;
+  Vec<u8> first;
+  first.resize(nb);
+  in.assign(nb, 0);
+  for (u32 b = 0; b < nb; b++)
+    for (const MInst& m : f.blocks[b].insts)
+      if (u8 a = flagsRW(m)) {
+        first[b] = (a & 1) ? 1 : 2;
+        break;
+      }
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (u32 b = nb; b-- > 0;) {
+      u8 l = first[b] == 1;
+      if (!first[b])
+        for (u32 s : f.blocks[b].succs)
+          l |= in[s];
+      changed |= l != in[b];
+      in[b] = l;
+    }
+  }
+}
+
 // lea d, [d + imm] and [d + x] are add (sub; inc and dec where the model
 // takes them) where the flags are dead: never longer, and an ALU operation
 // whose inputs are no addresses (AGI: i486, Pentium); on the Atom only where
 // an ALU operation or a load in the block feeds it
 void X86::afterAlloc(MFunc& f) {
-  // flags liveness: live into a block that reads them before any write
   u32 nb = f.blocks.n;
-  Vec<u8> first, in, live;
-  first.resize(nb);
-  in.resize(nb);
+  Vec<u8> in, live;
   auto liveOut = [&](u32 b) {
     u8 l = 0;
     for (u32 s : f.blocks[b].succs)
       l |= in[s];
     return l;
   };
-  auto solveFlags = [&]() {
-    first.fill(0);
-    in.fill(0);
-    for (u32 b = 0; b < nb; b++)
-      for (const MInst& m : f.blocks[b].insts)
-        if (u8 a = flagsRW(m)) {
-          first[b] = (a & 1) ? 1 : 2;
-          break;
-        }
-    for (bool changed = true; changed;) {
-      changed = false;
-      for (u32 b = nb; b-- > 0;) {
-        u8 l = first[b] == 1 || (!first[b] && liveOut(b));
-        changed |= l != in[b];
-        in[b] = l;
-      }
-    }
-  };
-  solveFlags();
+  flagsLive(f, in);
   optCompare(f, in);
-  solveFlags();
+  flagsLive(f, in);
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
     live.resize(mb.insts.n);
@@ -1982,11 +1987,11 @@ void X86::afterAlloc(MFunc& f) {
     }
     mb.insts.resize(out);
   }
-  solveFlags();
+  flagsLive(f, in);
   optCompare(f, in);
   // xor r32, r32 (2-3 bytes, zero-extends and breaks false dependencies) instead
   // of mov $0, r32 (5-6 bytes) when flags are dead
-  solveFlags();
+  flagsLive(f, in);
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
     u8 l = liveOut(b);
@@ -2005,6 +2010,34 @@ void X86::afterAlloc(MFunc& f) {
         l = 0;
       if (a & 1)
         l = 1;
+    }
+  }
+}
+
+// a shrink-wrapped frame's changes of rsp where a later block reads the flags
+void X86::keepFlags(MFunc& f) {
+  if (!f.frameAt.n)
+    return;
+  Vec<u8> in;
+  flagsLive(f, in);
+  for (MBlock& B : f.blocks) {
+    u8 l = 0;
+    for (u32 s : B.succs)
+      l |= in[s];
+    for (u32 k = B.insts.n; k-- > 0;) {
+      MInst& m = B.insts[k];
+      if (l && (m.op == ADDI || m.op == SUBI) && m.r[0] == RSP) {
+        MInst a = mLd(LEA, RSP, RSP, m.op == ADDI ? m.imm : -m.imm);
+        a.line = m.line;
+        a.file = m.file;
+        a.cfi = m.cfi;
+        a.creg = m.creg;
+        a.coff = m.coff;
+        m = a;
+      }
+      u8 a = flagsRW(m);
+      l = a & 1 ? 1 : a & 2 ? 0
+                            : l;
     }
   }
 }
@@ -2374,7 +2407,8 @@ void X86::finalize(MFunc& f) {
       p.creg = dwarfReg(saved[k].first);
       p.coff = W + (i64)k * W;
     }
-    insertFrame(f, pro, epi, P_RET, P_TAIL, need, P_J);
+    insertFrame(f, *this, pro, epi, P_RET, P_TAIL, need, P_J);
+    keepFlags(f);
     return;
   }
   probe(F);
@@ -2399,7 +2433,8 @@ void X86::finalize(MFunc& f) {
   for (auto& s : saved)
     markCfiRestore(pushLd(epi, LD64, s.first, RSP, s.second), dwarfReg(s.first));
   markCfiDef(push2i(epi, ADDI, RSP, F), W);
-  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
+  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, need);
+  keepFlags(f);
 }
 
 // DWARF numbers rax rdx rcx rbx rsi rdi rbp rsp r8..r15, then rip 16, xmm0.. 17..
@@ -3996,6 +4031,12 @@ struct X64Emitter : Emitter {
       break;
     case P_CALL:
     case P_TAIL:
+      if (m.nu) {
+        rex(false, 0, r0);
+        b8(0xFF);
+        modrr(4, r0);
+        break;
+      }
       b8(m.op == P_CALL ? 0xE8 : 0xE9);
       reloc(REL_CALL32, RS_FUNC, m.sym, -4);
       b32(0);

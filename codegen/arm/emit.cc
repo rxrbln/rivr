@@ -340,6 +340,7 @@ static bool isStore(u16 op) {
 
 ARM::ARM(bool macos, bool krnl) {
   this->krnl = krnl;
+  frameEdges = true;
   trap = 0xd4200020;  // brk #1
   trapBytes = 4;
   name = macos ? "arm64-macos" : krnl ? "arm64-krnl"
@@ -411,9 +412,9 @@ ARM::ARM(bool macos, bool krnl) {
     setRange(ri.localRegs, V0, V0 + 7);
     setRange(ri.localRegs, V0 + 16, V0 + 29);
     ri.directCall = P_CALL;
-    ri.tailCall = P_TAIL;
     ri.entry = P_ENTRY;
   }
+  ri.tailCall = P_TAIL;
   // v16..v29 temporaries, v0..v7 arguments, d8..d15 callee saved
   static constexpr u8 forder[] = {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
                                   7, 6, 5, 4, 3, 2, 1, 0, 8, 9, 10, 11, 12, 13, 14, 15};
@@ -1256,7 +1257,8 @@ void ARM::finalize(MFunc& f) {
   spec.sp = SP;
   spec.nPhys = NPHYS;
   spec.maxFrame = INT32_MAX;
-  spec.order = FO_SLOTS_SAVED_RA;
+  // saved registers at sp: the first pair's store and load move it
+  spec.order = f.outArgs || nVec ? FO_SLOTS_SAVED_RA : FO_SAVED_RA_SLOTS;
   spec.patch = true;
   spec.keepFlags = MF_HERE | MF_DBG | MF_DATA | MF_VOL;
   FrameResult fr;
@@ -1401,7 +1403,43 @@ void ARM::finalize(MFunc& f) {
   emitPairs(gpr, STRX, STPX, LDRX, LDPX, false);
   if (fr.F)
     markCfiDef(pushI(epi, ADDI, SP, SP, fr.F), 0);
-  insertFrame(f, pro, epi, P_RET, P_TAIL, fr.need);
+  // the access of the register or pair at sp, first or last, also moves sp
+  auto fold = [&](Vec<MInst>& seq, bool save) {
+    for (u32 k = 0; k < seq.n; k++) {
+      MInst m = seq[k];
+      bool pair = m.op == (save ? STPX : LDPX) || m.op == (save ? STPD : LDPD);
+      if ((!pair && m.op != (save ? STRX : LDRX) && m.op != (save ? STRD : LDRD)) || m.imm || fr.F > (pair ? 504 : 255))
+        continue;
+      if (!pair) {
+        // the updated base is a result
+        u32 r = save ? m.r[1] : m.r[0];
+        m.nd = save ? 1 : 2;
+        m.nu = save ? 2 : 1;
+        m.r[0] = save ? (u32)SP : r;
+        m.r[1] = SP;
+        m.r[2] = save ? r : (u32)SP;
+      }
+      m.imm = save ? -fr.F : fr.F;
+      m.aux = save ? 2 : 1;
+      markCfiDef(m, save ? fr.F : 0);
+      MInst cfi = seq[k + 1];
+      seq.erase(k);
+      if (pair)
+        seq.erase(k);
+      if (save)
+        seq[0] = m;
+      else
+        seq.back() = m;
+      if (pair)
+        seq.insert(save ? 1 : seq.n, cfi);
+      return;
+    }
+  };
+  if (fr.F && !f.outArgs && !nVec) {
+    fold(pro, true);
+    fold(epi, false);
+  }
+  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, fr.need);
 }
 
 // x0..x30 and sp are 0..31, v0..v31 are 64..95
@@ -1838,8 +1876,9 @@ struct A64Emitter : Emitter {
         break;
       }
       case EF_PAIR: {
-        if ((m.aux & 3) == 1)
-          w ^= 0x01800000u;
+        // post-index (aux 1), pre-index (aux 2)
+        w ^= (m.aux & 3) == 1 ? 0x01800000u : (m.aux & 3) == 2 ? 0x00800000u
+                                                               : 0;
         u32 sh = 2 + ((w >> 26 & 1) ? (w >> 30) : (w >> 31));
         bool ld = w >> 22 & 1;
         w |= (((u32)(m.imm >> sh)) & 0x7fu) << 15 | E(m.r[ld ? 1 : 2]) << 10 | E(m.r[ld ? 2 : 0]) << 5 |
@@ -2252,6 +2291,10 @@ struct A64Emitter : Emitter {
       b32(0x94000000);
       break;
     case P_TAIL:
+      if (m.nu) {
+        b32(0xD61F0000 | E(m.r[0]) << 5);
+        break;
+      }
       reloc(REL_JUMP26, RS_FUNC, m.sym);
       b32(0x14000000);
       break;

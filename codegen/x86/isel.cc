@@ -990,7 +990,7 @@ struct Sel : ISel {
     if (l->ty != IT_W || (l->size != 8 && l->size != 4) || l->size > W)
       return false;
     if (u->op == ::Op::CallInd) {
-      if (!M.size || m32 || l->size != W || a != l)
+      if (!M.size || m32 || l->size != W || a != l || sibling(u->bb) == u)
         return false;
       for (u32 k = 1; k < u->args.n; k++)
         if (u->args[k] == l)
@@ -1365,6 +1365,11 @@ struct Sel : ISel {
       x87 |= l.fp;
     for (const ArgLoc& l : g.rets)
       x87 |= l.fp;
+    if (i->op == ::Op::CallInd) {
+      for (const ArgLoc& l : g.locs)
+        x87 |= !l.stack;
+      return !T->pe && !x87;
+    }
     return !T->pic && !x87;
   }
   u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
@@ -1383,6 +1388,7 @@ struct Sel : ISel {
     endVec();
     stdTailCall(i, P_TAIL);
   }
+  u32 tailReg() override { return m32 ? RCX : R11; }
   // d = result l of type ty
   RIVR_NOINLINE void retCopy(u32 d, const ArgLoc& l, u8 ty) {
     if (m32 && l.fp && sseF(ty)) {

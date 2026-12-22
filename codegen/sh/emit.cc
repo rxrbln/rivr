@@ -507,7 +507,7 @@ void SH4::finalize(MFunc& f) {
         step(epi, FPOP, 0, frOf(fsaved[k]) + h, DWARF_FR0 + frOf(fsaved[k]) + h, false);
     for (u32 k = saved.n; k-- > 0;)
       step(epi, POP, saved[k], 0, dwarfReg(saved[k]), false);
-    insertFrame(f, pro, epi, P_RET, P_TAIL, need);
+    insertFrame(f, *this, pro, epi, P_RET, P_TAIL, need);
   }
   fpscrModes(f);
 }

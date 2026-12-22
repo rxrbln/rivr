@@ -899,6 +899,7 @@ struct Sel : ISel {
   bool tailOk(Inst* i) override { return true; }
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
+  u32 tailReg() override { return T1; }
 
   RIVR_NOINLINE void syscall(Inst* i) { stdSyscall(i, ECALL, P_MV, A7, A0, nullptr, 6); }
 

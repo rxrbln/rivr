@@ -1398,6 +1398,7 @@ struct Sel : ISel {
   bool tailOk(Inst* i) override { return true; }
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
+  u32 tailReg() override { return X16; }
 
   RIVR_NOINLINE void syscall(Inst* i) { stdSyscall(i, SVC, P_MV, tgt->macho ? X16 : X8, X0, nullptr, 6); }
 
@@ -2303,10 +2304,11 @@ struct Sel : ISel {
       m.aux = i->size == 8;
       break;
     }
-    case ::Op::Bswap: putI(i->imm == 16 ? VREV16 : i->imm == 32 ? VREV32
-                                                                : VREV64,
-                           v(i), reg(a), 0);
-        break;
+    case ::Op::Bswap:
+      putI(i->imm == 16 ? VREV16 : i->imm == 32 ? VREV32
+                                                : VREV64,
+           v(i), reg(a), 0);
+      break;
     case ::Op::VReverse:
     case ::Op::VSwap: {
       u32 ra = reg(a);

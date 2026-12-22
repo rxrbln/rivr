@@ -762,7 +762,8 @@ struct Sel : ISel {
 
   // ELFv2: not to a function another module may provide (a call stub
   // saves r2 for the TOC restore after the call)
-  bool tailOk(Inst* i) override { return w32 || !(T.object || T.pic) || !M.funcs[(u32)i->imm]->exported; }
+  bool tailOk(Inst* i) override { return w32 || !(T.object || T.pic) || (i->op == ::Op::Call && !M.funcs[(u32)i->imm]->exported); }
+  u32 tailReg() override { return R12; }
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 

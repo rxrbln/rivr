@@ -307,6 +307,7 @@ static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   stackOps = true;
+  frameEdges = true;
   froundModes = 0x0f;  // frin rounds halves away from zero, none to even
   trap = 0x7fe00008;   // trap
   trapBytes = 4;
@@ -371,9 +372,9 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
     setRange(ri.localRegs, F0 + 1, F0 + 13);
     setRange(ri.localRegs, V0 + 2, V0 + 19);
     ri.directCall = P_CALL;
-    ri.tailCall = P_TAIL;
     ri.entry = P_ENTRY;
   }
+  ri.tailCall = P_TAIL;
   static_assert(OP_COUNT <= 512, "ppcImpOps covers opcodes 0..511");
   static constexpr ImpOpBits ppcImpOps = {
       P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
@@ -1046,7 +1047,7 @@ void PPC::finalize(MFunc& f) {
     mt.r[0] = R0;
     markCfiRestore(mt, LR_DWARF);
   }
-  insertFrame(f, pro, epi, P_RET, P_TAIL, fr.need);
+  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, fr.need);
 }
 
 // a callee saved register at r1 + off of a frame of F bytes stored or
@@ -1795,6 +1796,11 @@ struct PpcEmitter : Emitter {
         b32(0x60000000);
       break;
     case P_TAIL:
+      if (m.nu) {
+        b32(0x7C0903A6 | d << 21);  // mtctr, bctr
+        b32(0x4E800420);
+        break;
+      }
       reloc(REL_REL24, RS_FUNC, m.sym);
       b32(18u << 26);
       break;

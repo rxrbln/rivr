@@ -830,6 +830,7 @@ bool RISCV::enableExt(ExtQuery q) {
 
 RISCV::RISCV(bool krnl) {
   stackOps = true;
+  frameEdges = true;
   this->krnl = krnl;
   trap = 0x00100073;  // ebreak
   trapBytes = 4;
@@ -876,9 +877,9 @@ RISCV::RISCV(bool krnl) {
     setRange(ri.localRegs, F0 + 10, F0 + 17);
     setRange(ri.localRegs, F0 + 28, F0 + 29);
     ri.directCall = P_CALL;
-    ri.tailCall = P_TAIL;
     ri.entry = P_ENTRY;
   }
+  ri.tailCall = P_TAIL;
   // f0..f31: temporaries, then arguments, then callee saved fs0..fs11
   static constexpr u8 forder[] = {0, 1, 2, 3, 4, 5, 6, 7, 28, 29, 17, 16, 15, 14, 13, 12, 11, 10,
                                   8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
@@ -2100,6 +2101,10 @@ struct RvEmitter : Emitter {
         break;
       // the tail pseudo instruction's t1 (RISC-V assembly manual)
       case P_TAIL:
+        if (m.nu) {
+          b32(encI(0x67, 0, ZERO, m.r[0], 0));
+          break;
+        }
         if (jalCall(m.sym, here)) {
           reloc(REL_JAL, RS_FUNC, m.sym);
           b32(encJ(ZERO, 0));
