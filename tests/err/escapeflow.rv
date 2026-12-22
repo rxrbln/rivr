@@ -1,0 +1,84 @@
+// error: address of local variable 'a' escapes function
+// error: address of local variable 'b' escapes function
+// error: address of local variable 'c' escapes function
+// error: address of local variable 'd' escapes function
+// error: address of local variable 'e' escapes function
+// error: address of local variable 'h' escapes function
+i64 g = 7;
+
+// a way on which the local's address is still held
+fn *i64 kept(bool k) {
+    i64 a = 1;
+    *i64 p = &a;
+    if (k)
+        p = &g;
+    return p;
+}
+
+fn *i64 one(bool k) {
+    i64 b = 1;
+    *i64 p = &g;
+    if (k)
+        p = &b;
+    else
+        p = null;
+    p
+}
+
+fn *i64 none(i64 k) {
+    i64 c = 1;
+    *i64 p = &c;
+    switch k {
+    case 0:
+        p = &g;
+    case 1:
+        p = null;
+    }
+    return p;
+}
+
+fn *i64 loop(i64 n) {
+    i64 d = 1;
+    *i64 p = &g;
+    while n > 0 {
+        if n == 3 {
+            p = &d;
+            break;
+        }
+        n -= 1;
+    }
+    return p;
+}
+
+fn *i64 next(i64 n) {
+    i64 e = 1;
+    *i64 p = &g;
+    for (i64 i = 0; i < n; i += 1) {
+        if i == 3 {
+            p = &e;
+            continue;
+        }
+        p = &g;
+    }
+    return p;
+}
+
+fn *i64 arm(bool k) {
+    i64 h = 1;
+    *i64 p = &h;
+    if k {
+        p
+    } else {
+        p = &g;
+        p
+    }
+}
+
+fn main() {
+    kept(true);
+    one(true);
+    none(1);
+    loop(1);
+    next(1);
+    arm(true);
+}

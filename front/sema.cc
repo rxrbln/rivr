@@ -1811,7 +1811,7 @@ Sema::Outside::Outside(Sema& x)
     x.localHead[x.scope[i].name] = x.scope[i].prev;
   scope = static_cast<Vec<ScopeEnt>&&>(x.scope);
   breakStack = static_cast<Vec<LoopState*>&&>(x.breakStack);
-  moved = static_cast<Vec<u8>&&>(x.moved);
+  moved = static_cast<VarStates&&>(x.moved);
   varDepth = static_cast<Vec<u16>&&>(x.varDepth);
   moveLocals = static_cast<Vec<u32>&&>(x.moveLocals);
   defers = static_cast<Vec<Stmt*>&&>(x.defers);
@@ -1843,7 +1843,7 @@ Sema::Outside::~Outside() {
   for (u32 i = 0; i < s.scope.n; i++)
     s.localHead[s.scope[i].name] = (i32)i;
   s.breakStack = static_cast<Vec<LoopState*>&&>(breakStack);
-  s.moved = static_cast<Vec<u8>&&>(moved);
+  s.moved = static_cast<VarStates&&>(moved);
   s.varDepth = static_cast<Vec<u16>&&>(varDepth);
   s.moveLocals = static_cast<Vec<u32>&&>(moveLocals);
   s.defers = static_cast<Vec<Stmt*>&&>(defers);

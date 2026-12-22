@@ -29,14 +29,21 @@ struct Sema {
   void popScope(u32 mark);
   int loops = 0, breaks = 0;  // enclosing loops, and loops and switches
   int deferDepth = 0;         // within deferred statements
+  // what is known of a local at a point of fn: whether it was moved (0 live,
+  // 1 moved, 2 maybe) and a local whose stack address it may hold
+  struct VarState {
+    u8 moved;
+    Var* target;
+  };
+  typedef Vec<VarState> VarStates;
   struct LoopState {
     Stmt* stmt = nullptr;  // null for switch
     u32 defers = 0;
-    Vec<u8> breakMoved, contMoved;
+    VarStates breakMoved, contMoved;
     bool hasBreak = false, hasCont = false;
   };
   Vec<LoopState*> breakStack;  // enclosing loops and switches, innermost last
-  Vec<u8> moved;               // per-local move state in fn: 0 live, 1 moved, 2 maybe-moved
+  VarStates moved;             // by local of fn
   Vec<u16> varDepth;           // per-local lexical scope depth in fn
   u16 scopeDepth = 0;          // current lexical scope depth in fn
   bool inAddrOf = false;       // inside &expr (no memory dereference)
@@ -190,23 +197,24 @@ struct Sema {
   bool needsDtor(StructDecl* d);
   bool noCopy(Type* t);
   void copied(const Loc& l, Type* t) { errorAt(l, "'%s' has a destructor and cannot be copied, use 'move' or pass a pointer", typeName(t)); }
-  u8 moveState(Var* v) const { return deferDepth || !v || v->global || v->id >= moved.n ? 0 : moved[v->id]; }
+  u8 moveState(Var* v) const { return deferDepth || !v || v->global || v->id >= moved.n ? 0 : moved[v->id].moved; }
   u16 depthOf(Var* v) const { return !v || v->global || v->id >= varDepth.n ? 0 : varDepth[v->id]; }
   void setMoveState(Var* v, u8 st);
-  Vec<u8> saveMoved() const;
-  void restoreMoved(const Vec<u8>& s);
-  void joinMoved(const Vec<u8>& other);
-  static void joinMovedInto(Vec<u8>& dst, const Vec<u8>& src, bool& init);
-  void joinIfMoved(const Vec<u8>& first, bool firstDead, bool secondDead);
-  void finishSwitchMoved(const Vec<u8>& before, const Vec<u8>& joined, bool anyLive, bool exhaustive);
+  void setTarget(Var* v, Var* t);
+  VarStates saveMoved() const;
+  void restoreMoved(const VarStates& s);
+  void joinMoved(const VarStates& other);
+  static void joinMovedInto(VarStates& dst, const VarStates& src, bool& init);
+  void joinIfMoved(const VarStates& first, bool firstDead, bool secondDead);
+  void finishSwitchMoved(const VarStates& before, const VarStates& joined, bool anyLive, bool exhaustive);
   Var* checkMovedTarget(Expr* l, bool compound = false);
   LoopState* findBreakTarget(Stmt* s, bool check);
   void recordJumpMoves(Stmt* s, LoopState* target);
-  void finishWhileMoves(Stmt* s, LoopState& ls, const Vec<u8>& before, const Vec<u8>& afterCond, u32 outerVars,
+  void finishWhileMoves(Stmt* s, LoopState& ls, const VarStates& before, const VarStates& afterCond, u32 outerVars,
                         bool movesOnly, u32 lmark = 0);
   static bool isMoveVal(Expr* e);
   static bool isMoveValStmt(Stmt* s);
-  static Var* localAddr(Expr* e);
+  Var* localAddr(Expr* e);
   static Var* localAddrStmt(Stmt* s);
   static int escapesThrough(Expr* l);
   Type* resolvedCall(Expr* e, u32 from);
@@ -244,7 +252,7 @@ struct Sema {
     bool inAddrOf, cfail;
     Vec<ScopeEnt> scope;
     Vec<LoopState*> breakStack;
-    Vec<u8> moved;
+    VarStates moved;
     Vec<u16> varDepth;
     Vec<u32> moveLocals;
     Vec<Stmt*> defers;
@@ -317,17 +325,17 @@ struct Sema {
   void runDeferMoves(u32 to);
   template <class F>
   void branchMoves(F&& f) {
-    Vec<u8> before = saveMoved();
+    VarStates before = saveMoved();
     f();
     joinMoved(before);
   }
   template <class C, class B>
   void walkIfMoves(Stmt* s, C&& onCond, B&& onBranch) {
-    Vec<u8> joined;
+    VarStates joined;
     bool anyLive = false;
     for (Stmt* cur = s;;) {
       onCond(cur);
-      Vec<u8> before = saveMoved();
+      VarStates before = saveMoved();
       onBranch(cur->then_);
       if (!terminates(cur->then_))
         joinMovedInto(joined, moved, anyLive);
@@ -354,7 +362,7 @@ struct Sema {
   void walkInlineMoves(Stmt* s, LoopState& ls, B&& onCopy) {
     bool live = true;
     for (Stmt* c : s->body) {
-      Vec<u8> before = saveMoved();
+      VarStates before = saveMoved();
       ls.hasCont = false;
       onCopy(c);
       bool ends = terminates(c);
@@ -371,7 +379,7 @@ struct Sema {
   }
   template <class B>
   void walkSwitchMoves(Stmt* s, bool trackBreaks, B&& onArm) {
-    Vec<u8> before = saveMoved(), joined;
+    VarStates before = saveMoved(), joined;
     bool anyLive = false;
     LoopState sw;
     sw.defers = defers.n;

@@ -1346,7 +1346,7 @@ Var* Sema::localAddrStmt(Stmt* s) {
   if (!s)
     return nullptr;
   switch (s->k) {
-  case SK::Expr: return localAddr(s->e);
+  case SK::Expr: return s->var;
   case SK::Block: return s->tail ? localAddrStmt(s->body[s->body.n - 1]) : nullptr;
   case SK::If:
     if (Var* v = localAddrStmt(s->then_))
@@ -1383,7 +1383,7 @@ Var* Sema::localAddr(Expr* e) {
     }
     return a && a->k == EK::Name && a->var && !a->var->global ? a->var : nullptr;
   }
-  case EK::Name: return e->var && !e->var->global ? e->var->localTarget : nullptr;
+  case EK::Name: return e->var && !e->var->global && e->var->id < moved.n ? moved[e->var->id].target : nullptr;
   case EK::Move: return localAddr(e->a);
   case EK::Cast:
     if (e->ty && (e->ty->plain()->kind == Type::Ptr || e->ty->plain()->isInt()))
@@ -1662,6 +1662,7 @@ RIVR_NOINLINE Type* Sema::valueOf(Stmt* s, Type* ex) {
     if (isMulti(ex) && s->e->k == EK::Call)
       s->e->multiOk = true;
     t = value(s->e, ex);
+    s->var = localAddr(s->e);
     break;
   case SK::Block: t = block(s, true, ex); break;
   case SK::Switch: t = switchStmt(s, true, ex); break;
@@ -1678,9 +1679,9 @@ RIVR_NOINLINE Type* Sema::valueOf(Stmt* s, Type* ex) {
     Expr *te = tailExpr(s->then_), *ee = tailExpr(s->else_);
     bool elseFirst = te && isContextual(te) && !(ee && isContextual(ee));
     Stmt *first = elseFirst ? s->else_ : s->then_, *second = elseFirst ? s->then_ : s->else_;
-    Vec<u8> before = saveMoved();
+    VarStates before = saveMoved();
     Type* ft = valueOf(first, ex);
-    Vec<u8> afterFirst = saveMoved();
+    VarStates afterFirst = saveMoved();
     restoreMoved(before);
     Type* st = valueOf(second, ft ? ft : ex);
     joinIfMoved(afterFirst, terminates(first), terminates(second));
@@ -1722,7 +1723,7 @@ void Sema::let(Stmt* s, Type* typed) {
   }
   s->var = newVar(s->name, s->loc, t, s->mut, false);
   if (s->e)
-    s->var->localTarget = localAddr(s->e);
+    setTarget(s->var, localAddr(s->e));
   // a const scalar of a constant initializer is a named constant, folded
   CVal c;
   cfail = false;
@@ -1741,29 +1742,37 @@ RIVR_NOINLINE void Sema::setMoveState(Var* v, u8 st) {
     return;
   if (v->id >= moved.n)
     moved.resize(v->id + 1);
-  moved[v->id] = st;
+  moved[v->id].moved = st;
 }
 
-RIVR_NOINLINE Vec<u8> Sema::saveMoved() const {
-  Vec<u8> r;
+void Sema::setTarget(Var* v, Var* t) {
+  if (v->global || (!t && v->id >= moved.n))
+    return;
+  if (v->id >= moved.n)
+    moved.resize(v->id + 1);
+  moved[v->id].target = t;
+}
+
+RIVR_NOINLINE Sema::VarStates Sema::saveMoved() const {
+  VarStates r;
   r.resize(moved.n);
   for (u32 k = 0; k < moved.n; k++)
     r[k] = moved[k];
   return r;
 }
 
-RIVR_NOINLINE void Sema::restoreMoved(const Vec<u8>& s) {
+RIVR_NOINLINE void Sema::restoreMoved(const VarStates& s) {
   moved.resize(s.n);
   for (u32 k = 0; k < s.n; k++)
     moved[k] = s[k];
 }
 
-void Sema::joinMoved(const Vec<u8>& other) {
+void Sema::joinMoved(const VarStates& other) {
   bool init = true;
   joinMovedInto(moved, other, init);
 }
 
-RIVR_NOINLINE void Sema::joinMovedInto(Vec<u8>& dst, const Vec<u8>& src, bool& init) {
+RIVR_NOINLINE void Sema::joinMovedInto(VarStates& dst, const VarStates& src, bool& init) {
   if (!init) {
     dst.resize(src.n);
     for (u32 k = 0; k < src.n; k++)
@@ -1774,19 +1783,21 @@ RIVR_NOINLINE void Sema::joinMovedInto(Vec<u8>& dst, const Vec<u8>& src, bool& i
   u32 n = dst.n > src.n ? dst.n : src.n;
   dst.resize(n);
   for (u32 k = 0; k < n; k++) {
-    u8 a = dst[k], b = k < src.n ? src[k] : 0;
-    dst[k] = a == b ? a : (u8)2;
+    u8 a = dst[k].moved, b = k < src.n ? src[k].moved : 0;
+    dst[k].moved = a == b ? a : (u8)2;
+    if (!dst[k].target && k < src.n)
+      dst[k].target = src[k].target;
   }
 }
 
-void Sema::joinIfMoved(const Vec<u8>& first, bool firstDead, bool secondDead) {
+void Sema::joinIfMoved(const VarStates& first, bool firstDead, bool secondDead) {
   if (!firstDead && secondDead)
     restoreMoved(first);
   else if (!firstDead && !secondDead)
     joinMoved(first);
 }
 
-void Sema::finishSwitchMoved(const Vec<u8>& before, const Vec<u8>& joined, bool anyLive, bool exhaustive) {
+void Sema::finishSwitchMoved(const VarStates& before, const VarStates& joined, bool anyLive, bool exhaustive) {
   if (!anyLive)
     restoreMoved(before);
   else {
@@ -1837,7 +1848,7 @@ RIVR_NOINLINE Sema::LoopState* Sema::findBreakTarget(Stmt* s, bool check) {
 RIVR_NOINLINE void Sema::recordJumpMoves(Stmt* s, LoopState* target) {
   if (!target)
     return;
-  Vec<u8> saved = saveMoved();
+  VarStates saved = saveMoved();
   if (!deferDepth)
     runDeferMoves(target->defers);
   if (s->k == SK::Break)
@@ -1919,10 +1930,10 @@ static bool hasWhile(const Vec<Sema::LoopState*>& bs) {
   return false;
 }
 
-RIVR_NOINLINE void Sema::finishWhileMoves(Stmt* s, LoopState& ls, const Vec<u8>& before, const Vec<u8>& afterCond,
+RIVR_NOINLINE void Sema::finishWhileMoves(Stmt* s, LoopState& ls, const VarStates& before, const VarStates& afterCond,
                                           u32 outerVars, bool movesOnly, u32 lmark) {
   bool hasNext = false;
-  Vec<u8> nextIter;
+  VarStates nextIter;
   if (!terminates(s->then_))
     joinMovedInto(nextIter, moved, hasNext);
   if (ls.hasCont)
@@ -1931,9 +1942,9 @@ RIVR_NOINLINE void Sema::finishWhileMoves(Stmt* s, LoopState& ls, const Vec<u8>&
     for (u32 k = lmark; k < moveLocals.n; k++) {
       u32 id = moveLocals[k];
       if (id < nextIter.n)
-        nextIter[id] = 0;
+        nextIter[id].moved = 0;
       if (id < ls.breakMoved.n)
-        ls.breakMoved[id] = 0;
+        ls.breakMoved[id].moved = 0;
     }
   if (s->else_) {
     if (hasNext)
@@ -1948,14 +1959,19 @@ RIVR_NOINLINE void Sema::finishWhileMoves(Stmt* s, LoopState& ls, const Vec<u8>&
   if (hasNext) {
     u32 lim = outerVars < nextIter.n ? outerVars : nextIter.n;
     for (u32 k = 0; k < lim; k++)
-      if ((k < before.n ? before[k] : 0) == 0 && nextIter[k] != 0)
+      if ((k < before.n ? before[k].moved : 0) == 0 && nextIter[k].moved != 0)
         errorAt(s->loc, "variable '%s' moved in loop", S(fn->vars[k]->name));
   }
-  restoreMoved(afterCond);
-  if (hasNext)
-    joinMoved(nextIter);
-  if (ls.hasBreak)
-    joinMoved(ls.breakMoved);
+  // while true is only left by a break
+  if (ls.hasBreak && s->e->k == EK::Bool && s->e->ival) {
+    restoreMoved(ls.breakMoved);
+  } else {
+    restoreMoved(afterCond);
+    if (hasNext)
+      joinMoved(nextIter);
+    if (ls.hasBreak)
+      joinMoved(ls.breakMoved);
+  }
   if (movesOnly && !hasWhile(breakStack))
     moveLocals.resize(lmark);
 }
@@ -2011,9 +2027,9 @@ RIVR_NOINLINE void Sema::checkMovesStmt(Stmt* s) {
     walkIfMoves(s, [&](Stmt* cur) { checkMovesExpr(cur->e); }, [&](Stmt* b) { checkMovesStmt(b); });
     break;
   case SK::While: {
-    Vec<u8> before = saveMoved();
+    VarStates before = saveMoved();
     checkMovesExpr(s->e);
-    Vec<u8> afterCond = saveMoved();
+    VarStates afterCond = saveMoved();
     u32 lmark = moveLocals.n;
     LoopState ls;
     ls.stmt = s;
@@ -2182,10 +2198,10 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
         }
         if (s->list[k]->k == EK::Name && s->list[k]->var && !s->list[k]->var->global) {
           setMoveState(s->list[k]->var, 0);
-          s->list[k]->var->localTarget = esc;
+          setTarget(s->list[k]->var, esc);
         } else if (esc) {
           if (Var* dst = rootVar(s->list[k]); dst && !dst->global)
-            dst->localTarget = esc;
+            setTarget(dst, esc);
         }
       }
       break;
@@ -2202,7 +2218,7 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
           same(l->loc, rt->params[k], lt);
         if (l->k == EK::Name && l->var && !l->var->global) {
           setMoveState(l->var, 0);
-          l->var->localTarget = nullptr;
+          setTarget(l->var, nullptr);
         }
       }
       break;
@@ -2248,10 +2264,10 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
         warnAt(W_SELF_ASSIGN, s->loc, "explicitly assigning value of variable '%s' to itself", S(s->lhs->var->name));
       if (s->lhs->k == EK::Name && s->op == T_EOF && s->lhs->var && !s->lhs->var->global) {
         setMoveState(s->lhs->var, 0);
-        s->lhs->var->localTarget = esc;
+        setTarget(s->lhs->var, esc);
       } else if (s->op == T_EOF && esc) {
         if (Var* dst = rootVar(s->lhs); dst && !dst->global)
-          dst->localTarget = esc;
+          setTarget(dst, esc);
       }
       break;
     }
@@ -2276,9 +2292,9 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
     break;
   case SK::While: {
     u32 outerVars = fn->vars.n;
-    Vec<u8> before = saveMoved();
+    VarStates before = saveMoved();
     cond(s->e);
-    Vec<u8> afterCond = saveMoved();
+    VarStates afterCond = saveMoved();
     LoopState ls;
     ls.stmt = s;
     ls.defers = defers.n;
@@ -2334,7 +2350,7 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
         errorAt(s->e->loc, "address of local variable '%s' escapes function", S(lv->name));
     }
     if (!deferDepth) {
-      Vec<u8> saved = saveMoved();
+      VarStates saved = saveMoved();
       runDeferMoves(0);
       restoreMoved(saved);
     }
@@ -2352,7 +2368,9 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
     int lo = loops, br = breaks;
     loops = breaks = 0;
     deferDepth++;
+    VarStates before = saveMoved();
     stmt(s->then_);
+    restoreMoved(before);
     deferDepth--;
     loops = lo;
     breaks = br;
@@ -2470,7 +2488,7 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
           }
       if (o.e->k == EK::Name && o.e->var && !o.e->var->global) {
         setMoveState(o.e->var, 0);
-        o.e->var->localTarget = nullptr;
+        setTarget(o.e->var, nullptr);
       }
     }
     for (AsmClob& c : a->clobs) {
@@ -2748,7 +2766,7 @@ Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
     } else
       errorAt(s->loc, "'switch' used as a value needs a 'default' case");
   }
-  Vec<u8> before = saveMoved(), joined;
+  VarStates before = saveMoved(), joined;
   bool anyLive = false;
   Vec<u8> done;
   done.resize(s->cases.n);

@@ -269,6 +269,7 @@ struct CatchClause {
   Stmt* body = nullptr;
 };
 
+// a tail Expr after sema: var is a local whose address its value may be;
 // While: name is its label (0 without), else_ the step of a for loop;
 // Break and Continue: the label named, then_ the loop it names after sema;
 // Defer: then_ runs when its block is left (end, return, break, continue),
@@ -407,12 +408,11 @@ struct Var {
   bool mut = false;
   bool mem = false;  // lives in a stack slot (array or address taken)
   bool param = false;
-  bool inRet = false;          // a struct every return in its scope returns: it is the function's result
-  bool read = false;           // value used
-  bool written = false;        // assigned after its declaration
-  bool everMoved = false;      // moved out at least once (needs SSA drop flag if it has a dtor)
-  Var* localTarget = nullptr;  // local variable whose stack address this variable currently holds
-  bool global = false;         // a module variable, id is its IR global after lowering
+  bool inRet = false;      // a struct every return in its scope returns: it is the function's result
+  bool read = false;       // value used
+  bool written = false;    // assigned after its declaration
+  bool everMoved = false;  // moved out at least once (needs SSA drop flag if it has a dtor)
+  bool global = false;     // a module variable, id is its IR global after lowering
   u32 id = 0;
   Expr* value = nullptr;  // a const scalar global: its literal, used in place of loads
   Stmt* decl = nullptr;   // a global's declaration, checked on first use

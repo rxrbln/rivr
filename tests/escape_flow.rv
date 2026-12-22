@@ -1,0 +1,98 @@
+// a pointer that held a local's address on another way only, or no longer,
+// may be returned
+import std;
+
+i64 g = 7;
+
+fn *i64 early(*i64 q, i64 c) {
+    *i64 p = q;
+    i64 tmp = 0;
+    if c == 1 {
+        p = &tmp;
+        *p = 3;
+        return q;
+    }
+    return p;
+}
+
+fn *i64 again(*i64 q, i64 c) {
+    i64 tmp = 1;
+    *i64 p = &tmp;
+    if c == 1 {
+        p = q;
+        *p += tmp;
+    } else {
+        p = &g;
+    }
+    return p;
+}
+
+fn *i64 arms(*i64 q, i64 c) {
+    *i64 p = q;
+    i64 tmp = 0;
+    if c == 1 {
+        p = &tmp;
+        *p = 4;
+        q
+    } else {
+        p
+    }
+}
+
+fn *i64 cases(*i64 q, i64 c) {
+    *i64 p = null;
+    i64 tmp = 0;
+    switch c {
+    case 0:
+        p = &tmp;
+        *p = 1;
+        return null;
+    case 1:
+        p = q;
+    default:
+        p = &g;
+    }
+    p
+}
+
+fn *i64 loop(*i64 q, i64 n) {
+    i64 tmp = 0;
+    *i64 p = &tmp;
+    while true {
+        *p += 1;
+        if tmp > n {
+            p = q;
+            break;
+        }
+    }
+    return p;
+}
+
+fn *i64 skip(*i64 q, i64 n) {
+    i64 tmp = 0;
+    *i64 p = q;
+    for (i64 i = 0; i < n; i += 1) {
+        *i64 t = &tmp;
+        *t += i;
+        if (tmp > 5)
+            continue;
+        p = &q[0];
+    }
+    p
+}
+
+fn *i64 deferred(*i64 q) {
+    i64 tmp = 0;
+    *i64 p = q;
+    defer p = &tmp;
+    return p;
+}
+
+fn isize main() {
+    i64 x = 5;
+    for (i64 c = 0; c < 3; c += 1)
+        printf("%d %d %d\n", *early(&x, c), *again(&x, c), *arms(&x, c));
+    printf("%d %d %d\n", (cases(&x, 0) == null) as i64, *cases(&x, 1), *cases(&x, 2));
+    printf("%d %d %d\n", *loop(&x, 3), *skip(&x, 5), *deferred(&x));
+    0
+}
