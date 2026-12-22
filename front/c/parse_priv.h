@@ -1697,14 +1697,23 @@ struct CParser {
       if (Expr* c = cxxTryConvOp(e, types.tbool, true, e->loc))
         return c;
     }
-    if (e->k == EK::Cast && e->a->ty->kind == Type::Bool && e->ty->isInt())
-      return e->a;
+    // widening keeps the truth of a _Bool
+    u8 hint = e->expect;
+    Expr* in = e;
+    while (in->k == EK::Cast && in->ty->isInt() && in->a->ty->isInt() && in->ty->bits >= in->a->ty->bits)
+      in = in->a;
+    if (in->k == EK::Cast && in->a->ty->kind == Type::Bool && in->ty->isInt()) {
+      if (hint && !in->a->expect)
+        in->a->expect = hint;
+      return in->a;
+    }
     if (!isScalar(e->ty))
       cError(e->loc, "%s is no condition", tn(e->ty));
     if (e->k == EK::Int || e->k == EK::Float)
       return num(e->k == EK::Int ? e->ival != 0 : fval(e) != 0, types.tbool, e->loc);
     Expr* c = mk(EK::Binary, types.tbool, e->loc);
     c->op = T_NE;
+    c->expect = hint;
     c->a = e;
     c->b = isPtr(e->ty) ? mk(EK::Null, e->ty, e->loc) : zero(e->ty, e->loc);
     return c;
@@ -1966,6 +1975,7 @@ struct CParser {
     e->op = op;
     e->a = a;
     e->b = b;
+    e->noOvf = op == T_SLASH || op == T_PERCENT;
     return e;
   }
   Expr* foldRel(Tok op, i64 x, i64 y, bool u, const Loc& l) {
@@ -2385,6 +2395,7 @@ struct CParser {
   u32 valueDepth = 0;  // the block that gives a value, 0 for none
   Expr* primary();
   Expr* cxxPrimaryBuiltin(const Loc& l);
+  Expr* overflowBuiltin(std::string_view n, const Loc& l);
   // 6.4.4.1 and 6.4.4.2
   Expr* number(const CTok& t);
   Expr* string();

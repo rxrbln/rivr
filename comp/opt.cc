@@ -6707,7 +6707,7 @@ bool Opt::narrowDivisions() {
           // 32-bit signed divide traps/wraps on INT32_MIN / -1, defined in 64-bit
           bool safeA = (isC(a) && a->imm != INT32_MIN) || extendedFrom(a, 31, true) || extendedFrom(a, 32, false);
           bool safeB = (isC(b) && b->imm != -1) || extendedFrom(b, 32, false);
-          if (!safeA && !safeB)
+          if (!i->noOvf && !safeA && !safeB)
             continue;
         } else {
           continue;

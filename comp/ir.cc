@@ -811,6 +811,7 @@ void irCopyMeta(Inst* dst, const Inst* src) {
   dst->sign = src->sign;
   dst->vol = src->vol;
   dst->ptr = src->ptr;
+  dst->noOvf = src->noOvf;
   dst->tc = src->tc;
   dst->aux = src->aux;
 }

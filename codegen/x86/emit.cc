@@ -376,6 +376,7 @@ static const char regNames[] =
 static const char regNames32[] = "eax\0ecx\0edx\0ebx\0esp\0ebp\0esi\0edi\0";
 
 X86::X86(bool i386, bool macos, bool krnl, bool windows) {
+  stackOps = true;
   realign = i386 || !windows;  // finalize: slots above 16 bytes through RBP
   prefetchAhead = 256;
   prefetchLine = 64;

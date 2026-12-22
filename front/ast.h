@@ -191,7 +191,9 @@ struct Expr {
   bool cXval : 1;      // C++ xvalue (rvalue reference result)
   bool cPtrConst : 1;  // C++ pointer-to-const (const T*)
   bool exact : 1;      // Binary T_SLASH: no remainder (a pointer difference)
-  Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false), cPtrConst(false), exact(false) {}
+  bool noOvf : 1;      // Binary T_SLASH, T_PERCENT: never INT_MIN / -1 (undefined in C)
+  u8 expect : 2;       // a condition expected to be 1 true, 2 false (__builtin_expect)
+  Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false), cPtrConst(false), exact(false), noOvf(false), expect(0) {}
   Loc loc;
   Sym sym = 0;  // C extended Float: the x87 sign and exponent word
   Type* ty = nullptr;

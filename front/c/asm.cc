@@ -707,6 +707,18 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
         }
       if (done)
         continue;
+      static const char* const conds[][3] = {{"o"}, {"no"}, {"b", "c", "nae"}, {"ae", "nb", "nc"}, {"e", "z"}, {"ne", "nz"}, {"be", "na"}, {"a", "nbe"}, {"s"}, {"ns"}, {"p", "pe"}, {"np", "po"}, {"l", "nge"}, {"ge", "nl"}, {"le", "ng"}, {"g", "nle"}};
+      if (mn.substr(0, 3) == "set" && na == 1 && !lock) {
+        u32 cc = 0;
+        for (; cc < countof(conds); cc++)
+          if (mn.substr(3) == conds[cc][0] || (conds[cc][1] && mn.substr(3) == conds[cc][1]) || (conds[cc][2] && mn.substr(3) == conds[cc][2]))
+            break;
+        XOp o = xOp(argStrs[0]);
+        if (cc < countof(conds) && (o.k == XOp::Mem || (o.k == XOp::Reg && o.width == 1))) {
+          xEnc(1, 0, 0x0F90 + cc, nullptr, 0, o, false, 0, 0);
+          continue;
+        }
+      }
       // the operations with operands; ALU 0-7 and shifts 8-15 by their ModRM extension
       enum { ADD,
              OR,

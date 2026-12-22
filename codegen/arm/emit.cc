@@ -360,6 +360,7 @@ ARM::ARM(bool macos, bool krnl) {
   addr.post = addr.pre = 0xff;
   addr.updLo = -256;
   addr.updHi = 255;
+  stackOps = true;
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
   vec.reverse = true;

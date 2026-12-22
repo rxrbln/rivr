@@ -301,8 +301,9 @@ struct Inst {
   bool ptr = false;  // Eq, Ne: of pointers; Add: inbounds pointer offset; DivS, DivU: exact (a pointer difference); VLoad, VStore: alias-guarded loop (distinct bases disjoint across copies)
   u8 tc = TC_ANY;    // Load, Store: TypeClass of the source access
   u32 id = 0;
-  u8 lowBits = 0;    // -O1: users read only this many low bits, 0 if unknown
-  u8 zeroAbove = 0;  // -O1: the bits from this one up are zero, 0 if unknown
+  u8 lowBits = 0;      // -O1: users read only this many low bits, 0 if unknown
+  u8 zeroAbove = 0;    // -O1: the bits from this one up are zero, 0 if unknown
+  bool noOvf = false;  // DivS, RemS: not of the least value by -1
   Block* bb = nullptr;
   SmallVec<Inst*, 2> args;
   union {

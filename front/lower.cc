@@ -820,6 +820,8 @@ struct Lower {
         Inst* p = bin(Op::Mul, a, b);
         return norm(bin(s ? Op::ShrA : Op::ShrL, p, icnst(t->bits, ty)), t);
       }
+      if (s && ty == IT_W && M.features & FT_MULHS)
+        return bin(Op::MulHS, a, b);
       Inst* hi = bin(Op::MulHU, a, b);
       if (s) {
         Inst* sh = icnst(t->bits - 1, ty);
@@ -934,7 +936,8 @@ struct Lower {
     edge(cur, t);
   }
   Vec<Block*> foldedTo;  // by block: the way a constant condition does not take
-  RIVR_NOINLINE void condbr(Inst* c, Block* t, Block* e) {
+  // expect: c is expected to be 1 true, 2 false (nine times out of ten)
+  RIVR_NOINLINE void condbr(Inst* c, Block* t, Block* e, u8 expect = 0) {
     if (isC(c)) {
       if (foldedTo.n <= cur->id)
         foldedTo.resize(cur->id + 1);
@@ -944,6 +947,7 @@ struct Lower {
     }
     Inst* i = emit(Op::CondBr, c);
     i->ty = IT_VOID;
+    i->aux = expect ? expect == 1 ? 901 : 101 : 0;
     i->tgt[0] = t;
     i->tgt[1] = e;
     edge(cur, t);
@@ -1929,6 +1933,17 @@ struct Lower {
   // branches on condition e: && and || short-circuit into the targets
   // without a boolean value (plain: none leaves a temporary), ! swaps them
   RIVR_NOINLINE void branch(Expr* e, Block* t, Block* el, bool plain = false) {
+    // what is expected of the whole and so of its parts
+    auto part = [&](Expr* x, u8 h) {
+      if (h && !x->expect)
+        x->expect = h;
+    };
+    if (e->k == EK::Binary && e->op == (e->expect == 1 ? T_ANDAND : T_OROR)) {
+      part(e->a, e->expect);
+      part(e->b, e->expect);
+    } else if (e->k == EK::Unary && e->op == T_BANG && e->expect) {
+      part(e->a, 3 - e->expect);
+    }
     if (e->k == EK::Binary && (e->op == T_ANDAND || e->op == T_OROR) && (plain || !makesTemp(e))) {
       Block* mid = newBlockAfter(cur);
       if (e->op == T_ANDAND)
@@ -1947,7 +1962,7 @@ struct Lower {
     u32 tm = tempDtors.n;
     Inst* v = rval(e);
     runTempDtors(tm);
-    condbr(v, t, el);
+    condbr(v, t, el, e->expect);
   }
 
   RIVR_NOINLINE Inst* logic(Expr* e) {
@@ -2050,6 +2065,11 @@ struct Lower {
       // only this division: a simplification may give another value
       if (e->exact && (r->op == Op::DivS || r->op == Op::DivU) && r->args[0] == a && r->args[1] == b)
         r->ptr = true;
+      if (e->noOvf)
+        if (Inst* d = r->op == Op::DivS || r->op == Op::RemS ? r : r->args.n ? r->args[0]
+                                                                             : nullptr;
+            d && (d->op == Op::DivS || d->op == Op::RemS) && d->args[0] == a && d->args[1] == b)
+          d->noOvf = true;
       return r;
     }
     }

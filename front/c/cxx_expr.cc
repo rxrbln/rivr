@@ -1028,6 +1028,138 @@ Expr* CParser::call(Expr* f) {
   return e;
 }
 
+// [su]{add,sub,mul}{l,ll}_overflow and {add,sub,mul}_overflow[_p], the name past
+// __builtin_: the exact result, whether its type (6.3.1.3) holds it
+Expr* CParser::overflowBuiltin(std::string_view n, const Loc& l) {
+  bool test = n.size() > 2 && n.substr(n.size() - 2) == "_p";
+  if (test)
+    n.remove_suffix(2);
+  std::string_view tail = "_overflow";
+  if (n.size() < 3 + tail.size() || n.substr(n.size() - tail.size()) != tail)
+    return nullptr;
+  n.remove_suffix(tail.size());
+  bool sgn = n[0] == 's' && n[1] != 'u', typed = sgn || n[0] == 'u';
+  if (typed)
+    n.remove_prefix(1);
+  std::string_view len = n.substr(n.size() < 3 ? n.size() : 3);
+  n = n.substr(0, 3);
+  Tok op = n == "add" ? T_PLUS : n == "sub" ? T_MINUS
+                             : n == "mul"   ? T_STAR
+                                            : T_EOF;
+  if (op == T_EOF || (typed ? test || !(len == "" || len == "l" || len == "ll") : len != ""))
+    return nullptr;
+  at += 2;
+  Type* t = !typed ? nullptr : len == "" ? (sgn ? types.ti32 : types.tu32)
+                           : len == "l"  ? (sgn ? tlong : tulong)
+                                         : (sgn ? types.ti64 : types.tu64);
+  Expr* e[2];
+  for (Expr*& x : e) {
+    x = typed ? convert(assignment(), t, "argument") : rv(assignment());
+    expect(T_COMMA);
+    if (x->ty->kind != Type::Bool && !isInt(x->ty))
+      cError(x->loc, "%s is no integer", tn(x->ty));
+  }
+  Expr* rp = rv(assignment());
+  expect(T_RPAREN);
+  Type* rt = rp->ty->plain();
+  if (!test)
+    rt = rt->kind == Type::Ptr ? rt->elem->plain() : types.tvoid;
+  if (!rt->isInt())
+    cError(rp->loc, test ? "expected an integer" : "expected a pointer to an integer");
+
+  Vec<Stmt*> ss;
+  auto var = [&](Expr* x) {
+    Var* v = newVar(0, x->ty->plain(), l);
+    ss.push(let(v, x, l));
+    return v;
+  };
+  auto bin = [&](Tok o, Expr* x, Expr* y) { return mkBin(o, x, y, x->ty->plain(), l); };
+  auto rel = [&](Tok o, Expr* x, Expr* y) { return mkBin(o, x, y, types.tbool, l); };
+  auto get = [&](Var* v) { return nameOf(v, l); };
+  bool s[2];
+  u32 w[2], max = rt->bits;  // of the operands as signed numbers
+  for (u32 k = 0; k < 2; k++) {
+    Type* x = e[k]->ty->plain();
+    u32 b = x->isInt() ? x->bits : 1;
+    s[k] = x->isInt() && x->sign;
+    w[k] = b + !s[k];
+    max = b > max ? b : max;
+  }
+  Type *x0 = e[0]->ty->plain(), *x1 = e[1]->ty->plain();
+  Var* vp = test ? nullptr : var(rp);
+  Var *low, *res = nullptr;
+  Expr* ov;
+  auto result = [&](Expr* x) {
+    res = var(cast(x, rt));
+    return get(res);
+  };
+  u32 need = op == T_STAR ? w[0] + w[1] : (w[0] > w[1] ? w[0] : w[1]) + 1;
+  // an extension of the result says whether it is x, a value of a signed type
+  auto fitsIn = [&](Expr* x) {
+    return rt->bits < x->ty->plain()->bits ? rel(T_NE, cast(result(x), x->ty), get(low))
+           : rt->sign                      ? (result(x), num(0, types.tbool, l))
+                                           : (result(x), rel(T_LT, get(low), num(0, x->ty->plain(), l)));
+  };
+  if (op != T_STAR && x0 == rt && x1 == rt && rt->bits >= 32) {
+    Type* ut = rt->bits == 32 ? types.tu32 : types.tu64;
+    Var *a = var(e[0]), *b = var(e[1]);
+    result(bin(op, cast(get(a), ut), cast(get(b), ut)));
+    // signed: the sign of (r ^ a) & (r ^ b) for a + b, of (r ^ a) & (a ^ b) for a - b
+    if (!rt->sign)
+      ov = op == T_PLUS ? rel(T_LT, get(res), get(a)) : rel(T_LT, get(a), get(b));
+    else
+      ov = rel(T_LT, bin(T_AMP, bin(T_CARET, get(res), get(a)), bin(T_CARET, get(op == T_PLUS ? res : a), get(b))), num(0, rt, l));
+  } else if (u32 regs = types.ptrBytes * 8; need <= 32 || (need <= 64 && (regs == 64 || max > 32 || op != T_STAR))) {
+    // exact in a signed type
+    Type* wt = need <= 32 ? types.ti32 : types.ti64;
+    Expr *a = cast(e[0], wt), *b = cast(e[1], wt);
+    low = var(bin(op, a, b));
+    ov = fitsIn(get(low));
+  } else {
+    // two words: low and what is above it
+    bool half = max <= 32 && regs == 32;
+    u32 bits = half ? 32 : 64;
+    Type *ut = half ? types.tu32 : types.tu64, *st = half ? types.ti32 : types.ti64;
+    Var* v[2];
+    for (u32 k = 0; k < 2; k++)
+      v[k] = var(cast(cast(e[k], s[k] ? st : ut), ut));
+    auto sign = [&](Var* x) { return bin(T_SHR, cast(get(x), st), num(bits - 1, st, l)); };
+    auto high = [&](u8 bi, Type* t) {
+      Expr* c = mk(EK::Call, t, l);
+      Vec<Expr*> av;
+      for (Var* x : v)
+        av.push(cast(get(x), t));
+      c->builtin = bi;
+      c->args = A.slice(av);
+      return c;
+    };
+    low = var(bin(op, get(v[0]), get(v[1])));
+    Expr* hi;
+    if (op == T_STAR) {
+      hi = s[0] && s[1] ? high(BI_SMULH, st) : cast(high(BI_UMULH, ut), st);
+      for (u32 k = 0; k < 2 && !(s[0] && s[1]); k++)
+        if (s[k])
+          hi = bin(T_MINUS, hi, bin(T_AMP, sign(v[k]), cast(get(v[!k]), st)));
+    } else {
+      Expr* carry = cast(op == T_PLUS ? rel(T_LT, get(low), get(v[0])) : rel(T_LT, get(v[0]), get(v[1])), st);
+      hi = s[0] ? sign(v[0]) : num(0, st, l);
+      if (s[1])
+        hi = bin(op, hi, sign(v[1]));
+      hi = bin(op, hi, carry);
+    }
+    ov = rel(T_NE, hi, rt->sign ? sign(low) : num(0, st, l));
+    if (rt->bits < bits)
+      ov = rel(T_OROR, ov, rel(T_NE, cast(result(get(low)), ut), get(low)));
+    else
+      result(get(low));
+  }
+  if (test)
+    return seq(ss, ov);
+  Var* lost = var(ov);
+  ss.push(store(deref(get(vp), l), get(res)));
+  return seq(ss, get(lost));
+}
+
 Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
   if (key() == K__Generic) {
     at++;
@@ -2171,6 +2303,8 @@ Expr* CParser::primary() {
     Vec<Expr*> args;
     args.push(convert(assignment(), tuintptr(), "argument"));
     expect(T_RPAREN);
+    if (!T.stackOps)
+      cError(l, "alloca is not supported on this target yet");
     Expr* e = mk(EK::Call, types.ptr(types.tvoid), l);
     e->builtin = BI_ALLOCA;
     e->args = A.slice(args);
@@ -2189,8 +2323,16 @@ Expr* CParser::primary() {
     expect(T_LPAREN);
     Expr* e = convert(assignment(), tlong, "argument");
     expect(T_COMMA);
-    assignment();
+    Expr* v = fold(assignment());
     expect(T_RPAREN);
+    if (e->k != EK::Int && v->k == EK::Int) {
+      if (e->k != EK::Cast) {
+        Expr* c = mk(EK::Cast, tlong, l);
+        c->a = e;
+        e = c;
+      }
+      e->expect = v->ival ? 1 : 2;
+    }
     return e;
   }
   if (s == "__builtin_prefetch") {
@@ -2251,63 +2393,64 @@ Expr* CParser::primary() {
     ss.push(effect(b));
     return seq(ss, retypeVoid(num(0, types.ti32, l)));
   }
-  if (s == "__builtin_add_overflow" || s == "__builtin_sub_overflow" || s == "__builtin_mul_overflow") {
-    at++;
-    expect(T_LPAREN);
-    Expr* ea = rv(assignment());
-    expect(T_COMMA);
-    Expr* eb = rv(assignment());
-    expect(T_COMMA);
-    Expr* er = rv(assignment());
-    expect(T_RPAREN);
-    Type* rt = er->ty->plain()->elem->plain();
-    Type* ut = !rt->sign ? rt : rt->bits == 8 ? types.tu8
-                            : rt->bits == 16  ? types.tu16
-                            : rt->bits == 32  ? types.tu32
-                                              : types.tu64;
-    Vec<Stmt*> ss;
-    Var* va = newVar(strtab.internf("__ova_%u", statics++), rt, l);
-    Var* vb = newVar(strtab.internf("__ovb_%u", statics++), rt, l);
-    Var* vp = newVar(strtab.internf("__ovp_%u", statics++), er->ty->plain(), l);
-    Var* vr = newVar(strtab.internf("__ovr_%u", statics++), rt, l);
-    ss.push(let(va, convert(ea, rt, "overflow operand"), l));
-    ss.push(let(vb, convert(eb, rt, "overflow operand"), l));
-    ss.push(let(vp, er, l));
-    Tok op = s == "__builtin_add_overflow" ? T_PLUS : s == "__builtin_sub_overflow" ? T_MINUS
-                                                                                    : T_STAR;
-    Expr* res = cast(mkBin(op, cast(nameOf(va, l), ut), cast(nameOf(vb, l), ut), ut, l), rt);
-    ss.push(let(vr, res, l));
-    ss.push(store(deref(nameOf(vp, l), l), nameOf(vr, l)));
-    Expr* ov = nullptr;
-    if (op == T_PLUS) {
-      if (!rt->sign) {
-        ov = mkBin(T_LT, nameOf(vr, l), nameOf(va, l), types.tbool, l);
-      } else {
-        Expr* x1 = mkBin(T_CARET, nameOf(vr, l), nameOf(va, l), rt, l);
-        Expr* x2 = mkBin(T_CARET, nameOf(vr, l), nameOf(vb, l), rt, l);
-        ov = mkBin(T_LT, mkBin(T_AMP, x1, x2, rt, l), num(0, rt, l), types.tbool, l);
-      }
-    } else if (op == T_MINUS) {
-      if (!rt->sign) {
-        ov = mkBin(T_LT, nameOf(va, l), nameOf(vb, l), types.tbool, l);
-      } else {
-        Expr* x1 = mkBin(T_CARET, nameOf(va, l), nameOf(vb, l), rt, l);
-        Expr* x2 = mkBin(T_CARET, nameOf(va, l), nameOf(vr, l), rt, l);
-        ov = mkBin(T_LT, mkBin(T_AMP, x1, x2, rt, l), num(0, rt, l), types.tbool, l);
-      }
-    } else {
-      Expr* aNz = mkBin(T_NE, nameOf(va, l), num(0, rt, l), types.tbool, l);
-      Expr* divNe = mkBin(T_NE, mkBin(T_SLASH, nameOf(vr, l), nameOf(va, l), rt, l), nameOf(vb, l), types.tbool, l);
-      if (!rt->sign) {
-        ov = mkBin(T_ANDAND, aNz, divNe, types.tbool, l);
-      } else {
-        u64 minVal = 1ull << (rt->bits - 1);
-        Expr* neg1 = mkBin(T_EQ, nameOf(va, l), num((u64)-1, rt, l), types.tbool, l);
-        Expr* isMin = mkBin(T_EQ, nameOf(vb, l), num(minVal, rt, l), types.tbool, l);
-        ov = mkBin(T_ANDAND, aNz, mkBin(T_OROR, mkBin(T_ANDAND, neg1, isMin, types.tbool, l), divNe, types.tbool, l), types.tbool, l);
-      }
+  if (k(1) == T_LPAREN && s.substr(0, 10) == "__builtin_") {
+    if (Expr* e = overflowBuiltin(s.substr(10), l))
+      return e;
+    std::string_view n = s.substr(10);
+    bool ffs = n.substr(0, 3) == "ffs", par = n.substr(0, 6) == "parity";
+    std::string_view len = ffs ? n.substr(3) : par ? n.substr(6)
+                                                   : "?";
+    if (len == "" || len == "l" || len == "ll") {
+      at += 2;
+      Type* t = len == "" ? types.tu32 : len == "l" ? tulong
+                                                    : types.tu64;
+      Vec<Stmt*> ss;
+      Var* v = newVar(0, t, l);
+      ss.push(let(v, convert(assignment(), t, "argument"), l));
+      expect(T_RPAREN);
+      Expr* c = mk(EK::Call, t, l);
+      Vec<Expr*> av;
+      av.push(nameOf(v, l));
+      c->builtin = ffs ? BI_CTZ : BI_POPCOUNT;
+      c->args = A.slice(av);
+      c = cast(c, types.ti32);
+      if (par)
+        return seq(ss, mkBin(T_AMP, c, num(1, types.ti32, l), types.ti32, l));
+      // (ctz(x) + 1) & -(x != 0)
+      Expr* some = cast(mkBin(T_NE, nameOf(v, l), num(0, t, l), types.tbool, l), types.ti32);
+      return seq(ss, mkBin(T_AMP, mkBin(T_PLUS, c, num(1, types.ti32, l), types.ti32, l), unary(T_MINUS, some, l), types.ti32, l));
     }
-    return seq(ss, ov);
+    if (n == "choose_expr" && !cxx) {
+      at += 2;
+      bool c = constInt("the condition of __builtin_choose_expr") != 0;
+      Expr* res = nullptr;
+      for (bool take : {c, !c}) {
+        expect(T_COMMA);
+        unevalDepth += !take;
+        Expr* e = assignment();
+        unevalDepth -= !take;
+        if (take)
+          res = e;
+      }
+      expect(T_RPAREN);
+      return res;
+    }
+    if (n == "types_compatible_p" && !cxx) {
+      at += 2;
+      GenericType g[2];
+      for (GenericType& x : g) {
+        if (&x != g)
+          expect(T_COMMA);
+        u8 rk = 0;
+        bool pc = false;
+        Type* t = typeName_(&rk, nullptr, nullptr, nullptr, &pc, nullptr, true);
+        x = genericType(t, rk, pc);
+      }
+      expect(T_RPAREN);
+      bool open = g[0].ty->kind == Type::Array && g[1].ty->kind == Type::Array && g[0].ty->elem == g[1].ty->elem &&
+                  (!g[0].ty->len || !g[1].ty->len);
+      return num(g[0] == g[1] || open, types.ti32, l);
+    }
   }
   if (s == "__atomic_thread_fence" || s == "__sync_synchronize" || s == "__atomic_signal_fence") {
     at++;
