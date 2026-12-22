@@ -172,6 +172,11 @@ struct VecBase {
   virtual Inst* vec(Inst* x) = 0;
   virtual bool isRemat(Inst*) const { return false; }
   virtual bool fitsVal(Inst* x, u32 bits, bool sign) { return fitsBits(x, bits, sign); }
+  struct Range {
+    i64 lo = 0, hi = 0;
+    bool ok = false;
+  };
+  virtual Range range(Inst*, u32 = 6) { return Range(); }
 
   // whether word x is known to fit in b bits (signed or unsigned)
   RIVR_NOINLINE static bool fitsBits(Inst* x, u32 b, bool sign, u32 depth = 4) {
@@ -201,12 +206,19 @@ struct VecBase {
       return false;
     bool uns = x->op == Op::LtU || x->op == Op::LeU, eq = x->op == Op::Eq || x->op == Op::Ne;
     auto both = [&](u32 bits, bool sign) { return fitsVal(x->args[0], bits, sign) && fitsVal(x->args[1], bits, sign); };
-    if (x->imm == 32 && !(eq ? both(32, false) || both(32, true) : both(32, !uns)))
-      return false;
     u32 bits = 8 * S;
+    // a negative operand wraps above the constant in words and in lanes
+    if (uns && isC(x->args[1]) && bits <= 32) {
+      Range a = range(x->args[0]);
+      i64 c = x->args[1]->imm;
+      if (a.ok && a.lo < 0 && a.hi < 1ll << bits && c >= 0 && c < (1ll << bits) + a.lo)
+        return true;
+    }
+    if (x->imm == 32 && !(both(32, true) || ((eq || uns) && both(32, false))))
+      return false;
     if (eq)
       return both(bits, false) || both(bits, true);
-    if (!uns && bits < 32 && both(bits, false))
+    if (bits < M.wordBits && both(bits, uns))
       return true;
     return both(bits, !uns);
   }
@@ -278,7 +290,7 @@ struct VecBase {
       return splats[x->id];
     };
     bool asUns = x->op == Op::LtU || x->op == Op::LeU ||
-                 ((x->op == Op::LtS || x->op == Op::LeS) && bits < 32 && fitsVal(a, bits, false) &&
+                 ((x->op == Op::LtS || x->op == Op::LeS) && bits < M.wordBits && fitsVal(a, bits, false) &&
                   fitsVal(c, bits, false) && !(fitsVal(a, bits, true) && fitsVal(c, bits, true)));
     if (!asUns && x->op == Op::LeS) {
       if (a->op == Op::Const && a->imm > smin)
@@ -647,13 +659,9 @@ struct Vectorizer : VecBase {
   // lanes of L bits compute words modulo 2^L: sums, products, logic and
   // left shifts are exact there, right shifts need operands that fit in L
   // bits; the interval of word x as a signed value, ok false if unknown
-  struct Range {
-    i64 lo = 0, hi = 0;
-    bool ok = false;
-  };
   Vec<Range> ranges;
   Vec<u8> ranged;
-  RIVR_NOINLINE Range range(Inst* x, u32 depth = 6) {
+  RIVR_NOINLINE Range range(Inst* x, u32 depth = 6) override {
     bool memo = inLoop(x) && x->id < ranged.n;
     if (memo && ranged[x->id]) {
       if (ranged[x->id] == 0xff)
@@ -987,6 +995,18 @@ struct Vectorizer : VecBase {
   // x as the lanes compute it: whole words, or a value that fits
   bool exact(Inst* x, bool sign) { return 8 * S >= M.wordBits || fits(range(x), 8 * S, sign); }
 
+  // the low bits of x that its users read, stores and extensions
+  RIVR_NOINLINE u32 readBits(Inst* x) {
+    u32 b = 0;
+    for (Inst* u : x->users)
+      if (!dbg(u)) {
+        u32 w = u->op == Op::Store && u->args[0] != x ? 8u * u->size : isExt(u) ? (u32)u->imm
+                                                                                : M.wordBits;
+        b = w > b ? w : b;
+      }
+    return b;
+  }
+
   // The two adds are wider than the lanes. Only the inputs have to fit.
   RIVR_NOINLINE Inst* avgSum(Inst* x) {
     if (!U.avg || S > 2 || mixed || (x->op != Op::ShrL && x->op != Op::ShrA) || !isC(x->args[1]) || x->args[1]->imm != 1)
@@ -1110,7 +1130,7 @@ struct Vectorizer : VecBase {
     case Op::ShrL:
     case Op::ShrA: {
       bool sign = x->op == Op::ShrA;
-      return !fl && x->ty == IT_W && cnt && (avgSum(x) || ((c & (sign ? VC_SHRA : VC_SHRL)) && exact(x->args[0], sign)));
+      return !fl && x->ty == IT_W && cnt && (avgSum(x) || ((c & (sign ? VC_SHRA : VC_SHRL)) && (exact(x->args[0], sign) || readBits(x) + (u32)x->args[1]->imm < bits)));
     }
     case Op::Bswap: return !fl && x->ty == IT_W && x->imm <= bits && swapFits(x, lt, S);
     case Op::RotL:
@@ -1556,7 +1576,9 @@ struct Vectorizer : VecBase {
       widest = m.sz > widest ? m.sz : widest;
     for (S = widest; S <= M.wordBits / 8; S *= 2) {
       lane = laneType(S);
-      if (lanesFit(S) && opsFit())
+      i64 t;
+      // no lanes that the loop's steps do not fill once
+      if (lanesFit(S) && opsFit() && !(U.bytes && tripBound(t) && t < (i64)(vbytes() / S)))
         return true;
     }
     return false;
@@ -2033,9 +2055,17 @@ struct Vectorizer : VecBase {
     z->imm = !r.minMax() ? 0 : encodeFloat(r.phi->ty, r.mm == Op::FMax ? -HUGE_VAL : HUGE_VAL);
     return dotOnly() ? z : mkV(G, Op::VSplat, z);
   }
-  // scalar min or max(x, acc): acc unless x is beyond it (FMin, FMax), by the
+  // the lanes of v where p < q, else of w
+  RIVR_NOINLINE Inst* pickLess(Block* b, u8 t, Inst* p, Inst* q, Inst* v, Inst* w) {
+    Inst* m = make(b, Op::LtS, t, p, q);
+    return make(b, Op::Xor, t, w, make(b, Op::And, t, make(b, Op::Xor, t, v, w), m));
+  }
+  // min or max(x, acc), signed lanes by a compare where the unit has no such
+  // operation; scalar floats: acc unless x is beyond it (FMin, FMax), by the
   // bits where the target has no such operation
   RIVR_NOINLINE Inst* minMax(Block* b, Op op, u8 ty, Inst* x, Inst* acc) {
+    if (isVecTy(ty) && (op == Op::SMin || op == Op::SMax) && !(U.caps[ty - IT_V8] & VC_SMIN))
+      return op == Op::SMin ? pickLess(b, ty, x, acc, x, acc) : pickLess(b, ty, acc, x, x, acc);
     if (!isFloatTy(ty) || (M.features & FT_FMINMAX))
       return make(b, op, ty, x, acc);
     bool max = op == Op::FMax;
@@ -2316,7 +2346,7 @@ struct Vectorizer : VecBase {
       // them (fixed width: whole vectors only, the lanes' extreme to start)
       if (r.minMax()) {
         bool sg = r.mm == Op::SMin || r.mm == Op::SMax;
-        if (isVecFloat(lane) || (!U.bytes && !U.redMax) || !(c & (sg ? VC_SMIN : VC_UMIN)) || bits >= M.wordBits || !fits(range(r.with), bits, sg))
+        if (isVecFloat(lane) || (!U.bytes && !U.redMax) || !(c & (sg ? VC_SMIN : VC_UMIN) || (sg && U.bytes && (c & VC_LT) && (c & VC_LOGIC))) || !exact(r.with, sg))
           return false;
         continue;
       }
@@ -2796,6 +2826,17 @@ struct Vectorizer : VecBase {
       if (!(dbg(x) || constLike(x) || isHoisted(x) || role[x->id] || x->op == Op::Load || x->op == Op::Store || x->op == Op::Br ||
             x->op == Op::CondBr || x->op == Op::Switch))
         role[x->id] = 1;
+    // an address part that lanes read too is computed for both
+    auto addrUse = [&](Inst* u, Inst* x) {
+      return role[u->id] == 2 || ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == x && (u->op == Op::Load || u->args[1] != x));
+    };
+    Vec<u8> dual;
+    dual.assign(f->nextId, 0);
+    for (u32 j = seq.n; j-- > 0;)
+      if (role[seq[j]->id] == 2)
+        for (Inst* u : seq[j]->users)
+          if (!dbg(u) && inLoop(u) && !addrUse(u, seq[j]))
+            dual[seq[j]->id] = role[seq[j]->id] = 1;
     // operands and users stay within their roles, nothing escapes the loop
     auto laneUse = [&](Inst* u, Inst* x) {
       return role[u->id] == 1 || role[u->id] == 5 || (u->op == Op::Store && u->args[1] == x && u->args[0] != x) ||
@@ -2833,16 +2874,13 @@ struct Vectorizer : VecBase {
           stepLane = ivLane = true;
           continue;
         }
-        if (role[x->id] == 2) {
-          bool addr = (u->op == Op::Load || u->op == Op::Store) && u->args[0] == x && (u->op == Op::Load || u->args[1] != x);
-          if (!addr && role[u->id] != 2)
-            return false;
-        }
+        if (role[x->id] == 2 && !addrUse(u, x))
+          return false;
       }
       // lane values feed lane operations, stored values and branches only
       if (role[x->id] == 1 || x->op == Op::Load)
         for (Inst* u : x->users)
-          if (!dbg(u) && !laneUse(u, x))
+          if (!dbg(u) && !laneUse(u, x) && !(dual[x->id] && addrUse(u, x)))
             return false;
       if (role[x->id] == 1) {
         bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL || x->op == Op::RotR;
@@ -3923,9 +3961,7 @@ struct Vectorizer : VecBase {
         p = make(b, Op::Xor, t, a, h);
         q = make(b, Op::Xor, t, vb, h);
       }
-      Inst* m = make(b, Op::LtS, t, p, q);
-      Inst *tv = mn ? a : vb, *fv = mn ? vb : a;
-      return make(b, Op::Xor, t, fv, make(b, Op::And, t, make(b, Op::Xor, t, tv, fv), m));
+      return pickLess(b, t, p, q, mn ? a : vb, mn ? vb : a);
     }
     if ((x->op == Op::RotL || x->op == Op::RotR) && !(caps() & VC_ROT)) {
       // x << l | x >> (bits - l), the generic rotate
@@ -4167,7 +4203,7 @@ struct Vectorizer : VecBase {
         return;
       }
       bool neg = op == Op::Add && v->op == Op::Neg && v->bb == b;
-      r.acc = r.minMax() ? mkV(b, op, v, r.acc) : mkV(b, neg ? Op::Sub : op, r.acc, neg ? v->args[0] : v);
+      r.acc = r.minMax() ? minMax(b, op, lane, v, r.acc) : mkV(b, neg ? Op::Sub : op, r.acc, neg ? v->args[0] : v);
       if (isRing(r) && ringExact() && vbytes() / S > ring.n)
         r.acc = mkV(b, op, r.acc, mkV(b, Op::VSwap, v));
       return;

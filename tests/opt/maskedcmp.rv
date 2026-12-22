@@ -59,7 +59,8 @@ fn isize main() {
     isize bad = 0;
     // exhaustive over all 256 byte values
     [256]u8 all;
-    for (isize i = 0; i < countof(all); i += 1) {
+    // (the exit keeps the tests out of the lanes)
+    for (isize i = 0; i < countof(all) && bad == 0; i += 1) {
         u8 b = i as u8;
         all[i] = b;
         if (u8_top_signed(b) != (i >= 0x40 && i <= 0x7f))
