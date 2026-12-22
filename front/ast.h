@@ -188,7 +188,7 @@ struct Expr {
   bool exact : 1;      // Binary T_SLASH: no remainder (a pointer difference)
   Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false), cPtrConst(false), exact(false) {}
   Loc loc;
-  Sym sym = 0;
+  Sym sym = 0;  // C extended Float: the x87 sign and exponent word
   Type* ty = nullptr;
   u64 ival = 0;  // integer value, float bit pattern after sema
   Expr* a = nullptr;

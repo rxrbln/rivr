@@ -218,6 +218,11 @@ argument pairs. The `--cpu +EXT` rows list available ISA extensions.
 The `--no-feature NAME` rows show active features that can be disabled
 to test generic code, taking the selected CPU and options into account.
 
+On x86-64 ELF, C `long double` uses x87 extended precision in 16 bytes.
+Arguments use aligned stack slots and results return in ST(0). Literal
+evaluation requires a bootstrap host with the x87 long double format.
+Complex returns and conversion to `_Float16` remain unsupported.
+
 | `--target` | Architecture & Extensions | Output |
 |------------|---------------------------|--------|
 | `x86-64` / `x86-64-krnl` | AMD64 + SSE2; optional AVX, AVX2, AVX-512, FMA4, F16C, BMI1/2, LZCNT, MOVBE, ERMS/FSRM (`rep movs*`/`stos*`), MMX, 3DNow! | ELF64, `.o`, `.so`, JIT |

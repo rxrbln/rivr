@@ -192,6 +192,21 @@ struct Abi {
       p.pieces.push(x);
     }
   }
+  // System V AMD64 ABI §3.2.3: merging an x87 eightbyte with INTEGER yields INTEGER; any
+  // remaining X87UP must still follow X87.
+  static bool x64Extended(const AbiArg& a, bool& x87) {
+    bool extended = false, sse = false, integers[2] = {};
+    for (const AbiLeaf& l : a.leaves)
+      if (l.kind == AK_FLOAT) {
+        extended |= l.size == 16;
+        sse |= l.size != 16;
+      } else {
+        integers[l.off / 8] = true;
+      }
+    x87 = extended && !sse && !integers[0] && !integers[1];
+    return extended && !(integers[0] && integers[1]);
+  }
+
   // x86-64 eightbyte classes: SSE when only floats are in it, a float when
   // nothing follows one at its start
   RIVR_NOINLINE void x64Classes(const AbiArg& a, AbiPart& p, u32& ni, u32& nf) {
@@ -267,9 +282,11 @@ struct Abi {
       return;
     case CC_SYSV_X64: {
       u32 ni = 0, nf = 0;
-      if (a.size <= 16)
+      bool x87;
+      bool memory = a.size > 16 || x64Extended(a, x87);
+      if (!memory)
         x64Classes(a, p, ni, nf);
-      if (a.size > 16 || g + ni > 6 || fr + nf > 8) {
+      if (memory || g + ni > 6 || fr + nf > 8) {
         p.pieces.clear();
         imageWords(a, p);
         if (a.align > 8)
@@ -737,6 +754,12 @@ struct Abi {
     AbiPiece x = piece(ty, ty == IT_F16 ? 2 : ty == IT_F32 ? 4
                                                            : 8,
                        false, 0);
+    if (M.cc == CC_SYSV_X64 && ty == IT_F128) {
+      p.pieces.push(piece(ty, 16, false, 0));
+      st = (u32)alignUp(st, 16);
+      stackSlot(16, true);
+      return;
+    }
     switch (M.cc) {
     case CC_LP64D:
       // floats past the float registers take integer registers
@@ -949,6 +972,12 @@ struct Abi {
     case CC_SYSV_X64: {
       if (a.size > 16)
         return false;
+      bool x87;
+      if (x64Extended(a, x87)) {
+        if (x87)
+          p.pieces.push(piece(IT_F128, 16, false, 0));
+        return x87;
+      }
       u32 ni, nf;
       x64Classes(a, p, ni, nf);
       return true;
@@ -1134,6 +1163,7 @@ struct Abi {
       }
     } else if (ret.ty != IT_VOID) {
       sig.ret.pieces.push(piece(ret.ty, ret.ty == IT_F16 ? 2 : ret.ty == IT_F32 ? 4
+                                                           : ret.ty == IT_F128  ? 16
                                                                                 : 8,
                                 false, 0));
     }
