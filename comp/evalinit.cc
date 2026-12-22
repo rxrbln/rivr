@@ -1,0 +1,492 @@
+// rivr - constant initialization: static initializers run at compile time
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+//
+// ISO C++ [basic.start.static]: an object whose initializer is a constant
+// expression has its value before any dynamic initialization, also that of
+// other files. Each initializer is interpreted on the IR as lowered, with
+// memory as separate objects and addresses as object and offset. What it
+// cannot know (other files' functions, objects that may change, the order of
+// unrelated addresses) ends the attempt, and the initializer runs at startup.
+#include "evalinit.h"
+#include "fold.h"
+
+namespace {
+
+constexpr u64 STEPS = 1 << 21;  // instructions and words of memory for one initializer
+constexpr u32 DEPTH = 512;      // nested calls ([implimits])
+
+// a word or float's bits; with obj an address: object obj - 1, at offset v
+struct Val {
+  i64 v = 0;
+  u32 obj = 0;
+};
+struct Ptr {
+  u64 off;
+  Val to;
+};
+struct Obj {
+  static constexpr bool relocatable = true;
+  enum Kind : u8 { LOCAL,
+                   HEAP,
+                   GLOBAL,
+                   FUNC } kind = LOCAL;
+  bool live = true, writable = true;
+  u32 idx = 0;  // of the global or function
+  u64 size = 0;
+  Vec<u8> data;
+  Vec<Ptr> ptrs;
+};
+
+struct Eval {
+  IRModule& M;
+  const Vec<u8>& known;  // by global: constant from here on
+  const u32 self;        // the global being initialized
+  const bool flip;       // the order of unrelated objects' addresses
+  bool ordered = false;  // it was asked for
+  u32 depth = 0;
+  u64 steps = 0;
+  const u32 word;
+  Vec<Obj> objs;
+  Vec<u32> ofGlobal, ofFunc;  // object + 1
+
+  Eval(IRModule& m, const Vec<u8>& k, u32 g, bool fl) : M(m), known(k), self(g), flip(fl), word(m.wordBits / 8) {
+    ofGlobal.resize(m.globals.n);
+    ofFunc.resize(m.funcs.n);
+  }
+
+  u32 add(Obj::Kind kind, u32 idx, u64 size) {
+    steps += size / 8;
+    Obj o;
+    o.kind = kind;
+    o.idx = idx;
+    o.size = size;
+    if (kind != Obj::FUNC && steps <= STEPS)
+      o.data.resize((u32)size);
+    objs.push(std::move(o));
+    return objs.n;
+  }
+  // of literals only the data is set
+  static u64 sizeOf(const Global& g) { return g.size > g.data.n ? g.size : g.data.n; }
+  u32 global(u32 g) {
+    if (ofGlobal[g])
+      return ofGlobal[g];
+    const Global& G = M.globals[g];
+    const bool ro = (G.sect == Global::RODATA || G.sect == Global::RELRO) && !G.undef;
+    const bool use = !G.tls && (g == self || ro || known[g]);
+    const u32 k = ofGlobal[g] = add(Obj::GLOBAL, g, use ? sizeOf(G) : 0);
+    objs[k - 1].writable = g == self;
+    objs[k - 1].live = use;
+    if (!use || steps > STEPS)
+      return k;
+    for (u32 i = 0; i < G.data.n; i++)
+      objs[k - 1].data[i] = G.data[i];
+    for (const GlobalRef& r : G.refs) {
+      const u32 to = r.func ? func(r.index) : global(r.index);
+      objs[k - 1].ptrs.push(Ptr{r.off, Val{r.addend, to}});
+    }
+    return k;
+  }
+  u32 func(u32 f) {
+    if (!ofFunc[f])
+      ofFunc[f] = add(Obj::FUNC, f, 0);
+    return ofFunc[f];
+  }
+
+  Obj* at(const Val& a, u64 n, bool write) {
+    if (!a.obj || steps > STEPS)
+      return nullptr;
+    Obj& o = objs[a.obj - 1];
+    if (!o.live || o.kind == Obj::FUNC || (write && !o.writable) || a.v < 0 || (u64)a.v > o.size || n > o.size - (u64)a.v)
+      return nullptr;
+    return &o;
+  }
+  // the addresses that [off, off + n) overlaps go; false if one only partly
+  bool dropPtrs(Obj& o, u64 off, u64 n) {
+    u32 w = 0;
+    for (const Ptr& p : o.ptrs)
+      if (p.off + word <= off || p.off >= off + n)
+        o.ptrs[w++] = p;
+      else if (p.off < off || p.off + word > off + n)
+        return false;
+    o.ptrs.resize(w);
+    return true;
+  }
+  bool load(const Inst* i, const Val& a, Val& r) {
+    const u32 n = i->size;
+    Obj* o = at(a, n, false);
+    if (!o || i->vol || n > 8 || !n)
+      return false;
+    const u64 off = (u64)a.v;
+    for (const Ptr& p : o->ptrs)
+      if (p.off < off + n && p.off + word > off) {
+        r = p.to;
+        return p.off == off && n == word && !isFloatTy(i->ty);
+      }
+    u64 v = 0;
+    for (u32 j = 0; j < n; j++)
+      v |= (u64)o->data[(u32)off + (M.bigEndian ? n - 1 - j : j)] << (8 * j);
+    r.v = isFloatTy(i->ty) ? (i64)v : canonTy(extConst((i64)v, 8 * n, i->sign), i->ty, M.wordBits);
+    return true;
+  }
+  bool store(const Inst* i, const Val& a, const Val& x) {
+    const u32 n = i->size;
+    Obj* o = at(a, n, true);
+    if (!o || i->vol || n > 8 || !n || !dropPtrs(*o, (u64)a.v, n) || (x.obj && n != word))
+      return false;
+    if (x.obj)
+      o->ptrs.push(Ptr{(u64)a.v, x});
+    for (u32 j = 0; j < n; j++)
+      o->data[(u32)a.v + (M.bigEndian ? n - 1 - j : j)] = x.obj ? 0 : (u8)((u64)x.v >> (8 * j));
+    return true;
+  }
+  bool copy(const Val& d, const Val& s, const Val& len) {
+    const u64 n = (u64)len.v;
+    if (len.obj)
+      return false;
+    if (!n)
+      return true;
+    steps += n / 8;
+    Obj *to = at(d, n, true), *from = at(s, n, false);
+    if (!to || !from)
+      return false;
+    Vec<u8> bytes;
+    Vec<Ptr> ptrs;
+    for (u64 j = 0; j < n; j++)
+      bytes.push(from->data[(u32)((u64)s.v + j)]);
+    for (const Ptr& p : from->ptrs) {
+      if (p.off + word <= (u64)s.v || p.off >= (u64)s.v + n)
+        continue;
+      if (p.off < (u64)s.v || p.off + word > (u64)s.v + n)
+        return false;
+      ptrs.push(Ptr{p.off - (u64)s.v + (u64)d.v, p.to});
+    }
+    if (!dropPtrs(*to, (u64)d.v, n))
+      return false;
+    for (u64 j = 0; j < n; j++)
+      to->data[(u32)((u64)d.v + j)] = bytes[(u32)j];
+    for (const Ptr& p : ptrs)
+      to->ptrs.push(p);
+    return true;
+  }
+  bool fill(const Val& d, const Val& x, const Val& len) {
+    const u64 n = (u64)len.v;
+    if (len.obj || x.obj)
+      return false;
+    if (!n)
+      return true;
+    steps += n / 8;
+    Obj* o = at(d, n, true);
+    if (!o || !dropPtrs(*o, (u64)d.v, n))
+      return false;
+    for (u64 j = 0; j < n; j++)
+      o->data[(u32)((u64)d.v + j)] = (u8)x.v;
+    return true;
+  }
+
+  // the C library's and the allocation functions a constant expression may use
+  bool library(std::string_view n, const Vec<Val>& a, Vec<Val>& r) {
+    const bool sized = a.n && !a[0].obj;
+    if (a.n == 3 && (n == "memcpy" || n == "memmove")) {
+      r.push(a[0]);
+      return copy(a[0], a[1], a[2]);
+    }
+    if (a.n == 3 && n == "memset") {
+      r.push(a[0]);
+      return fill(a[0], a[1], a[2]);
+    }
+    if (a.n == 1 && n == "strlen") {
+      Val c = a[0];
+      for (;; c.v++, steps++) {
+        Obj* o = at(c, 1, false);
+        if (!o)
+          return false;
+        for (const Ptr& p : o->ptrs)
+          if (p.off <= (u64)c.v && p.off + word > (u64)c.v)
+            return false;
+        if (!o->data[(u32)c.v])
+          break;
+      }
+      r.push(Val{c.v - a[0].v, 0});
+      return true;
+    }
+    if (a.n == 1 && sized && (n == "_Znwm" || n == "_Znwj" || n == "_Znam" || n == "_Znaj")) {
+      if ((u64)a[0].v / 8 > STEPS)
+        return false;
+      r.push(Val{0, add(Obj::HEAP, 0, (u64)a[0].v)});
+      return true;
+    }
+    if (a.n && a.n <= 2 && (n.substr(0, 6) == "_ZdlPv" || n.substr(0, 6) == "_ZdaPv")) {
+      if (sized)
+        return !a[0].v;
+      Obj& o = objs[a[0].obj - 1];
+      const bool ok = o.kind == Obj::HEAP && o.live && !a[0].v;
+      o.live = false;
+      return ok;
+    }
+    return false;
+  }
+
+  bool binary(const Inst* i, const Val& a, const Val& b, Val& r) {
+    if (!a.obj && !b.obj)
+      return foldBinary(i->op, i->args[0]->ty, a.v, b.v, M.wordBits, r.v, (u32)i->imm);
+    const bool same = a.obj == b.obj;
+    if (i->op == Op::Add && !(a.obj && b.obj)) {
+      r = Val{a.v + b.v, a.obj | b.obj};
+      return true;
+    }
+    if (i->op == Op::Sub && a.obj && (same || !b.obj)) {
+      r = Val{a.v - b.v, same ? 0 : a.obj};
+      return true;
+    }
+    if (!isCmp(i->op) || (i->imm && (u32)i->imm < M.wordBits))
+      return false;
+    if (same)
+      return foldBinary(i->op, i->args[0]->ty, a.v, b.v, M.wordBits, r.v);
+    const bool eq = i->op == Op::Eq || i->op == Op::Ne;
+    if (!a.obj || !b.obj) {
+      // an object of this file is not at address 0
+      const Val &p = a.obj ? a : b, &z = a.obj ? b : a;
+      const Obj& o = objs[p.obj - 1];
+      const bool undef = o.kind == Obj::GLOBAL ? M.globals[o.idx].undef : o.kind == Obj::FUNC && !M.funcs[o.idx]->blocks.n;
+      r.v = i->op == Op::Ne;
+      return eq && !z.v && !undef && (o.kind == Obj::FUNC || p.v >= 0);
+    }
+    if (!eq) {
+      ordered = true;
+      r.v = (a.obj < b.obj) != flip;
+      return i->op == Op::LtU || i->op == Op::LeU;
+    }
+    // past one's end another may begin
+    auto inside = [&](const Val& p) {
+      const Obj& o = objs[p.obj - 1];
+      const u64 size = o.kind == Obj::GLOBAL ? sizeOf(M.globals[o.idx]) : o.kind == Obj::FUNC ? 1
+                                                                                              : o.size;
+      return p.v >= 0 && (u64)p.v < size;
+    };
+    r.v = i->op == Op::Ne;
+    return inside(a) && inside(b);
+  }
+
+  bool call(IRFunc* f, const Vec<Val>& args, Vec<Val>& rets) {
+    if (!f->blocks.n)
+      return library(S(f->name), args, rets);
+    steps += f->nextId;
+    if (f->variadic || f->returnsTwice || depth == DEPTH || steps > STEPS)
+      return false;
+    depth++;
+    Vec<Val> val;
+    Vec<u32> slots;
+    val.resize(f->nextId);
+    slots.resize(f->slots.n);
+    const bool ok = run(f, args, rets, val, slots);
+    for (u32 s : slots)
+      if (s) {
+        objs[s - 1].live = false;
+        objs[s - 1].data.reset();
+      }
+    depth--;
+    return ok;
+  }
+
+  bool run(IRFunc* f, const Vec<Val>& args, Vec<Val>& rets, Vec<Val>& val, Vec<u32>& slots) {
+    Vec<Val> phis, as, res;
+    Block *b = f->blocks[0], *from = nullptr;
+    for (;;) {
+      u32 pred = 0, k = 0;
+      while (from && pred < b->preds.n && b->preds[pred] != from)
+        pred++;
+      phis.clear();
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Phi) {
+          if (pred >= i->args.n)
+            return false;
+          phis.push(val[i->args[pred]->id]);
+        }
+      Block* next = nullptr;
+      for (Inst* i : b->insts) {
+        if (i->dead)
+          continue;
+        if (++steps > STEPS)
+          return false;
+        Val r;
+        auto arg = [&](u32 j) -> const Val& { return val[i->args[j]->id]; };
+        switch (i->op) {
+        case Op::Phi: r = phis[k++]; break;
+        case Op::Const:
+          if (isVecTy(i->ty) || i->ty == IT_F128)
+            return false;
+          r.v = i->imm;
+          break;
+        case Op::Arg:
+          if ((u64)i->imm >= args.n)
+            return false;
+          r = args[(u32)i->imm];
+          break;
+        case Op::Slot: {
+          u32& s = slots[(u32)i->imm];
+          if (!s)
+            s = add(Obj::LOCAL, 0, f->slots[(u32)i->imm].size);
+          r.obj = s;
+          break;
+        }
+        case Op::Global: r.obj = global((u32)i->imm); break;
+        case Op::Func: r.obj = func((u32)i->imm); break;
+        case Op::Load:
+          if (!load(i, arg(0), r))
+            return false;
+          break;
+        case Op::Store:
+          if (!store(i, arg(0), arg(1)))
+            return false;
+          break;
+        case Op::MemCopy:
+          if (!copy(arg(0), arg(1), arg(2)))
+            return false;
+          break;
+        case Op::MemSet:
+          if (!fill(arg(0), arg(1), arg(2)))
+            return false;
+          break;
+        case Op::Select: r = arg(0).obj || arg(0).v ? arg(1) : arg(2); break;
+        case Op::Call:
+        case Op::CallInd: {
+          const bool ind = i->op == Op::CallInd;
+          u32 fi = (u32)i->imm;
+          if (ind) {
+            if (!arg(0).obj || arg(0).v || objs[arg(0).obj - 1].kind != Obj::FUNC)
+              return false;
+            fi = objs[arg(0).obj - 1].idx;
+          }
+          as.clear();
+          for (u32 j = ind; j < i->args.n; j++)
+            as.push(arg(j));
+          res.clear();
+          if (!call(M.funcs[fi], as, res) || (i->ty != IT_VOID && !res.n))
+            return false;
+          if (i->ty != IT_VOID)
+            r = res[0];
+          break;
+        }
+        case Op::CallRes:
+          if ((u64)i->imm >= res.n)
+            return false;
+          r = res[(u32)i->imm];
+          break;
+        case Op::Br: next = i->tgt[0]; break;
+        case Op::CondBr: next = i->tgt[!arg(0).obj && !arg(0).v]; break;
+        case Op::Switch: {
+          if (arg(0).obj)
+            return false;
+          u32 t = 0;
+          for (u32 j = 1; j < i->args.n && !t; j++)
+            if (arg(j).v == arg(0).v)
+              t = j;
+          next = b->succs[t];
+          break;
+        }
+        case Op::Ret:
+          for (u32 j = 0; j < i->args.n; j++)
+            rets.push(arg(j));
+          return true;
+        case Op::DbgValue:
+        case Op::SlotEnd:
+        case Op::Prefetch: break;
+        case Op::RotL:
+        case Op::RotR:
+          if (arg(0).obj || arg(1).obj)
+            return false;
+          r.v = foldRot(i->op, arg(0).v, arg(1).v, (u32)i->imm);
+          break;
+        default:
+          if (!isPure(i) || isVecTy(i->ty) || i->ty == IT_F128)
+            return false;
+          if (i->args.n == 2) {
+            if (!binary(i, arg(0), arg(1), r))
+              return false;
+          } else if (i->args.n != 1 || arg(0).obj ||
+                     !foldUnary(i->op, i->ty, i->args[0]->ty, arg(0).v, i->imm, i->sign, M.wordBits, r.v)) {
+            return false;
+          }
+        }
+        val[i->id] = r;
+      }
+      if (!next)
+        return false;
+      from = b;
+      b = next;
+    }
+  }
+
+  // the global's new value; false if it holds the address of something temporary
+  bool result(Global& out, bool constant) {
+    Obj& o = objs[global(self) - 1];
+    bool zero = !o.ptrs.n;
+    for (u8 b : o.data)
+      zero &= !b;
+    for (const Ptr& p : o.ptrs) {
+      const Obj& to = objs[p.to.obj - 1];
+      if (to.kind != Obj::GLOBAL && to.kind != Obj::FUNC)
+        return false;
+      if (to.kind == Obj::GLOBAL && M.globals[to.idx].tls)
+        return false;
+      out.refs.push(GlobalRef{(u32)p.off, to.kind == Obj::FUNC, to.idx, p.to.v});
+    }
+    msort(out.refs, [](const GlobalRef& a, const GlobalRef& b) { return a.off < b.off; });
+    out.sect = constant ? (out.refs.n ? Global::RELRO : Global::RODATA) : zero ? Global::BSS
+                                                                               : Global::DATA;
+    if (out.sect != Global::BSS)
+      out.data = std::move(o.data);
+    return true;
+  }
+};
+
+bool sameData(const Global& a, const Global& b) {
+  if (a.data.n != b.data.n || a.refs.n != b.refs.n)
+    return false;
+  for (u32 i = 0; i < a.data.n; i++)
+    if (a.data[i] != b.data[i])
+      return false;
+  for (u32 i = 0; i < a.refs.n; i++)
+    if (a.refs[i].off != b.refs[i].off || a.refs[i].func != b.refs[i].func || a.refs[i].index != b.refs[i].index ||
+        a.refs[i].addend != b.refs[i].addend)
+      return false;
+  return true;
+}
+
+}  // namespace
+
+void evalInits(IRModule& M, const Vec<StaticInit>& inits) {
+  Vec<u8> known;
+  known.resize(M.globals.n);
+  Vec<Val> none;
+  for (const StaticInit& s : inits) {
+    IRFunc* f = M.funcs[s.func];
+    Global& g = M.globals[s.global];
+    if (g.size / 8 > STEPS || g.undef || g.weak || g.tls)
+      continue;
+    auto attempt = [&](bool flip, Global& out, bool& ordered) {
+      Eval e(M, known, s.global, flip);
+      Vec<Val> rets;
+      const bool ok = e.call(f, none, rets) && e.result(out, s.readOnly);
+      ordered = e.ordered;
+      return ok;
+    };
+    Global r, again;
+    bool ordered = false;
+    // the order of unrelated objects may be asked for, but not matter
+    if (!attempt(false, r, ordered) || (ordered && (!attempt(true, again, ordered) || !sameData(r, again))))
+      continue;
+    g.data = std::move(r.data);
+    g.refs = std::move(r.refs);
+    g.sect = r.sect;
+    known[s.global] = s.isConst;
+    releaseBody(f);
+    f->ehPads.reset();
+    f->ehTypes.reset();
+    f->ehActions.reset();
+    f->hasEh = false;
+    f->cfgEpoch++;
+    f->emitEnd(f->newBlock(nullptr), Op::Ret, IT_VOID, f->loc);
+  }
+}

@@ -9,6 +9,7 @@
 #include "ir.h"
 #include "simplify.h"
 #include "abi.h"
+#include "evalinit.h"
 
 namespace {
 
@@ -3948,4 +3949,8 @@ void lowerModule(Module& m, IRModule& M) {
       M.hasMain = true;
     }
   }
+  Vec<StaticInit> inits;
+  for (const Module::StaticInit& s : m.staticInits)
+    inits.push(StaticInit{s.fn->index, s.var->id, s.isConst, s.readOnly});
+  evalInits(M, inits);
 }

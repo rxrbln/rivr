@@ -4708,14 +4708,16 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     Var* v;
     Extern* x;
     Loc l;
-    u32 from;
+    u32 from, vars;
+    bool cnst;
     ~ExitGuard() {
       if (v) {
+        p.cxxInitFn(v, from, vars, cnst, l);
         p.cxxAtExit(v, l, p.globalInits(x));
         p.cxxInitOnce(v, from, l);
       }
     }
-  } eg{*this, cxx && !out && (sp.store != K_extern || init) ? v : nullptr, x, d.loc, cxxGlobalInits.n};
+  } eg{*this, cxx && !out && (sp.store != K_extern || init) ? v : nullptr, x, d.loc, cxxGlobalInits.n, cxxGlobalInitVars.n, d.cnst && !d.ty->anyVol()};
   struct QualInitGuard {
     CParser& p;
     CxxScope* sns;

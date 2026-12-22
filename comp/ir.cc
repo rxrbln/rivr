@@ -782,6 +782,17 @@ void dropArgs(Inst* u) {
   u->args.clear();
 }
 
+void releaseBody(IRFunc* f) {
+  f->blocks.reset();
+  f->slots.reset();
+  f->rpo.reset();
+  f->domOrder.reset();
+  f->domIdom.reset();
+  f->blockWeights.reset();
+  f->edgeWeights.reset();
+  f->A.reset();
+}
+
 bool hasRealUser(const Inst* i) {
   for (const Inst* u : i->users)
     if (!u->dead && u->op != Op::DbgValue)

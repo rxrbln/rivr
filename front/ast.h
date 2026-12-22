@@ -555,6 +555,14 @@ struct Module {
   Vec<Pair<Stmt*, Sym>> globalSections;
   Vec<Pair<Var*, Var*>> copies;  // globals that are another file's: C++ inline variables
   Vec<Generic*> generics;
+  // C++: functions that only initialize a global, done at compile time where
+  // they are constant; the global is const, and not destroyed either
+  struct StaticInit {
+    Func* fn;
+    Var* var;
+    bool isConst, readOnly;
+  };
+  Vec<StaticInit> staticInits;
   bool emitEhFrame = false;
   Func* fnCxaBeginCatch = nullptr;
   Func* fnUnwindResume = nullptr;

@@ -3751,6 +3751,40 @@ void CParser::cxxAtExit(Var* v, const Loc& l, Vec<Stmt*>& out) {
   out.push(store(nameOf(exits, l), retype(addrOf(nameOf(rec, l), types.ptr(recTy)), pu8)));
 }
 
+bool CParser::cxxHasMutable(const Type* t) {
+  while (t->kind == Type::Array)
+    t = t->elem;
+  bool r = false;
+  if (t->kind == Type::Struct && t->sd)
+    for (const Member_& m : ((const CStruct*)t->sd)->members)
+      r |= m.isMutable || (!m.isRef && cxxHasMutable(m.ty->plain()));
+  return r;
+}
+
+// the initialization of v since 'from' as a function of its own, which the
+// compiler may run (comp/evalinit.cc)
+void CParser::cxxInitFn(Var* v, u32 from, u32 vars, bool cnst, const Loc& l) {
+  if (cxxGlobalInits.n == from || v->weak || v->tls)
+    return;
+  Func* f = cxxSynthFunc("__cxx_init", l);
+  for (u32 k = vars; k < cxxGlobalInitVars.n; k++) {
+    cxxGlobalInitVars[k]->id = f->vars.n;
+    f->vars.push(cxxGlobalInitVars[k]);
+  }
+  cxxGlobalInitVars.resize(vars);
+  Vec<Stmt*> ss;
+  for (u32 k = from; k < cxxGlobalInits.n; k++)
+    ss.push(cxxGlobalInits[k]);
+  f->body = mkS(SK::Block, l);
+  f->body->body = A.slice(ss);
+  cxxGlobalInits.resize(from);
+  Expr* call = mk(EK::Call, types.tvoid, l);
+  call->fn = f;
+  cxxGlobalInits.push(exprStmt(call));
+  const bool ro = cnst && !cxxHasMutable(v->ty->plain());
+  m.staticInits.push(Module::StaticInit{f, v, ro, ro && !cxxNeedsMemberDtor(v->ty->plain())});
+}
+
 // the initialization since 'from' of v, which several object files may have:
 // the first one's is it
 void CParser::cxxInitOnce(Var* v, u32 from, const Loc& l) {

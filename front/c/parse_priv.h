@@ -3825,6 +3825,8 @@ struct CParser {
     for (Stmt* s : ss)
       out.push(s);
   }
+  void cxxInitFn(Var* v, u32 from, u32 vars, bool cnst, const Loc& l);
+  static bool cxxHasMutable(const Type* t);
   void cxxInitOnce(Var* v, u32 from, const Loc& l);
   void cxxAggregate(CStruct* d, Expr* o, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out);
   void cxxElement(Expr* p, Type* t, bool base, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out);

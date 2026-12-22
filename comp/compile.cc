@@ -781,17 +781,6 @@ static i32 indirectExported(IRModule& M, bool exported, bool got) {
   return hdr;
 }
 
-RIVR_NOINLINE static void releaseBody(IRFunc* f) {
-  f->blocks.reset();
-  f->slots.reset();
-  f->rpo.reset();
-  f->domOrder.reset();
-  f->domIdom.reset();
-  f->blockWeights.reset();
-  f->edgeWeights.reset();
-  f->A.reset();
-}
-
 #ifndef RIVR_NO_FRONT
 RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool& own) {
   u32 W = T.wordBits();
