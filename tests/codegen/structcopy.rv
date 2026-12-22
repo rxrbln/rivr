@@ -1,0 +1,74 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// A struct copy loads a group of members before it stores them, which the
+// straight-line vectorizer joins into vector or word pair moves.
+// exit: 0
+// codegen: x86-64 - copy16 ops<=10
+// codegen: x86-64 - copy4 ops<=4
+// codegen: arm64 - copy16 ops<=10
+// codegen: arm64 - copy4 ops<=4
+
+struct A16 {
+    [16]i32 a;
+}
+
+struct A4 {
+    f32 x, y, z, w;
+}
+
+struct Mixed {
+    i64 a;
+    i32 b;
+    i16 c, d;
+    u8 e;
+}
+
+pub fn copy16(*A16 d, *A16 s) {
+    *d = *s;
+}
+
+pub fn copy4(*A4 d, *A4 s) {
+    *d = *s;
+}
+
+pub fn copyMixed(*Mixed d, *Mixed s) {
+    *d = *s;
+}
+
+pub fn Mixed swapPair(*Mixed a, *Mixed b) {
+    Mixed t = *a;
+    *a = *b;
+    *b = t;
+    t
+}
+
+fn isize main() {
+    A16 a, b;
+    for (isize i = 0; i < 16; i += 1) {
+        a.a[i] = (i * 3 + 1) as i32;
+        b.a[i] = 0;
+    }
+    fn (*A16, *A16) c16 = copy16;
+    c16(&b, &a);
+    c16(&a, &a);
+    for (isize i = 0; i < 16; i += 1)
+        if (b.a[i] != (i * 3 + 1) as i32 || a.a[i] != b.a[i])
+            return 1;
+    A4 p = { 1.0, 2.0, 3.0, 4.0 }, q = { 0.0, 0.0, 0.0, 0.0 };
+    fn (*A4, *A4) c4 = copy4;
+    c4(&q, &p);
+    if (q.x != 1.0 || q.y != 2.0 || q.z != 3.0 || q.w != 4.0)
+        return 2;
+    Mixed m = { -1, 2, -3, 4, 5 }, n = { 6, -7, 8, -9, 10 }, o;
+    fn Mixed(*Mixed, *Mixed) sw = swapPair;
+    o = sw(&m, &n);
+    if (o.a != -1 || o.b != 2 || o.c != -3 || o.d != 4 || o.e != 5)
+        return 3;
+    if (m.a != 6 || m.b != -7 || m.c != 8 || m.d != -9 || m.e != 10)
+        return 4;
+    fn (*Mixed, *Mixed) cm = copyMixed;
+    cm(&m, &n);
+    if (m.a != -1 || m.b != 2 || m.c != -3 || m.d != 4 || m.e != 5 || n.e != 5)
+        return 5;
+    0
+}

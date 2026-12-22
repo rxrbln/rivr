@@ -2268,18 +2268,31 @@ struct Lower {
     }
     u32 al = t->align() < from->align() ? t->align() : from->align();
     u32 chunk = al < M.wordBits / 8 && (dv || sv || !(M.features & FT_MISALIGNED)) ? al : M.wordBits / 8;
-    for (u64 off = 0; off < t->size(); off += chunk) {
-      while (off + chunk > t->size())
-        chunk /= 2;
-      Type* ct = chunk == 1 ? types.tu8 : chunk == 2 ? types.tu16
-                                      : chunk == 4   ? types.tu32
-                                                     : types.tu64;
-      ct = types.qual(ct, sv, false, false, al < ct->align() ? al : 0);
-      Inst* s = off ? bin(Op::Add, src, cnst((i64)off)) : src;
-      Inst* d = off ? bin(Op::Add, dst, cnst((i64)off)) : dst;
-      u8 tc = classAt(t, off, chunk);
-      Inst* v = load(s, ct, srcUnion ? (u8)TC_ANY : tc);
-      store(d, v, chunk, dv, dstUnion ? (u8)TC_ANY : tc, al < ct->plain()->align());
+    // a group's loads before its stores: the straight-line vectorizer joins them
+    struct Piece {
+      Inst* v;
+      u64 off;
+      u32 size;
+      u8 tc;
+      bool mis;
+    } part[4];
+    for (u64 off = 0; off < t->size();) {
+      u32 n = 0;
+      for (; n < countof(part) && off < t->size(); off += chunk) {
+        while (off + chunk > t->size())
+          chunk /= 2;
+        Type* ct = chunk == 1 ? types.tu8 : chunk == 2 ? types.tu16
+                                        : chunk == 4   ? types.tu32
+                                                       : types.tu64;
+        ct = types.qual(ct, sv, false, false, al < ct->align() ? al : 0);
+        u8 tc = classAt(t, off, chunk);
+        Inst* v = load(off ? bin(Op::Add, src, cnst((i64)off)) : src, ct, srcUnion ? (u8)TC_ANY : tc);
+        part[n++] = Piece{v, off, chunk, dstUnion ? (u8)TC_ANY : tc, al < ct->plain()->align()};
+      }
+      for (u32 k = 0; k < n; k++) {
+        const Piece& x = part[k];
+        store(x.off ? bin(Op::Add, dst, cnst((i64)x.off)) : dst, x.v, x.size, dv, x.tc, x.mis);
+      }
     }
   }
   // the TypeClass of the scalar field of t at exactly bytes [off, off + n),
