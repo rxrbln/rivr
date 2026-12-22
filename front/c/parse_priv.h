@@ -3365,6 +3365,23 @@ struct CParser {
     CxxScope* enumScope = nullptr;
     Expr* initExpr = nullptr;
   };
+  struct CtadLam {
+    Func* fn;
+    u32 from, to;  // its tokens
+    Expr* e;
+  };
+  Vec<CtadLam> ctadLams;
+  bool ctadInit = false;
+  struct CtadGuard {
+    CParser& p;
+    bool init;
+    u32 n;
+    ~CtadGuard() {
+      p.ctadInit = init;
+      p.ctadLams.resize(n);
+    }
+  };
+  Expr* cxxLambda(const Loc& l);
   Expr* cxxLambdaExpr(const Loc& l);
   // True if tokens at current position inside '(' look like 'T x = expr'
   bool isCxxCondDecl() {

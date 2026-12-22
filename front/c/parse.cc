@@ -3606,6 +3606,7 @@ void CParser::initList(Type* t, Init* i, bool braces) {
               }
             }
             at = argStart;
+            CtadGuard ctadGuard{*this, ctadInit, ctadLams.n};  // a lambda is another one per element
             initOf(subType(t, n), subInit(i, n));
             leave(mark);
             n++;
@@ -4285,6 +4286,8 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   Spec lsp = sp;
   attributes(&lsp);
   noLongDouble(d.ty, d.loc);
+  CtadGuard ctadGuard{*this, ctadInit, ctadLams.n};
+  ctadInit = cxx && sp.ctadTmpl;
   if (cxx && sp.ctadTmpl && d.ty->kind == Type::Void && (k() == T_LBRACE || k() == T_LPAREN)) {
     TokPos sv = savePos();
     bool braced = accept(T_LBRACE);

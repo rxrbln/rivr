@@ -1465,7 +1465,7 @@ Expr* CParser::primary() {
   }
   if (cxx) {
     if (k() == T_LBRACK && k(1) != T_LBRACK)
-      return cxxLambdaExpr(l);
+      return cxxLambda(l);
     switch (key()) {
     case K_true: at++; return num(1, types.tbool, l);
     case K_false: at++; return num(0, types.tbool, l);
@@ -4095,6 +4095,24 @@ void CParser::cxxParseArgList(Vec<Expr*>& args, Vec<bool>* lv, Vec<bool>* cs, u1
       args.push(a);
     }
   } while (accept(T_COMMA));
+}
+
+// the initializer of a variable with a deduced class template is read several
+// times (variable(), initOf()): a lambda in it is one closure of one type
+Expr* CParser::cxxLambda(const Loc& l) {
+  const u32 from = at;
+  for (const CtadLam& c : ctadLams)
+    if (c.from == from && c.fn == fn) {
+      at = c.to;
+      return c.e;
+    }
+  bool keep = ctadInit;
+  ctadInit = false;
+  Expr* e = cxxLambdaExpr(l);
+  ctadInit = keep;
+  if (keep)
+    ctadLams.push(CtadLam{fn, from, at, e});
+  return e;
 }
 
 Expr* CParser::cxxLambdaExpr(const Loc& l) {
