@@ -595,8 +595,9 @@ struct Shell {
     isize optind_off;
     bool had_cmdsub;
     bool returning, exiting;
-    bool opt_e, opt_x, opt_u, opt_f, opt_pipefail;
+    bool opt_e, opt_x, opt_u, opt_f;
     bool interactive;
+    bool opt_pipefail;
 
     Shell(*Map<StrKey, Var> v, *Map<StrKey, *Node> f, *Map<StrKey, *u8> a) {
         vars = v;
@@ -4364,6 +4365,15 @@ fn i64 bi_var_attr(*Shell sh, isize argc, **u8 argv, bool do_export, bool do_ro,
     st
 }
 
+// pipefail has no single-letter equivalent.
+fn bool parse_pipefail(*Shell sh, isize argc, **u8 argv, isize i) {
+    *u8 a = argv[i];
+    if (a[1] != 'o' || a[2] != 0 || i + 1 >= argc || strcmp(argv[i + 1], "pipefail") != 0)
+        return false;
+    sh.opt_pipefail = a[0] == '-';
+    true
+}
+
 fn i64 bi_unset(*Shell sh, isize argc, **u8 argv) {
     bool is_fn = false;
     isize i = 1;
@@ -4381,22 +4391,6 @@ fn i64 bi_unset(*Shell sh, isize argc, **u8 argv) {
             st = 1;
     }
     st
-}
-
-fn bool set_named_option(*Shell sh, *u8 name, bool on) {
-    if (strcmp(name, "errexit") == 0)
-        sh.opt_e = on;
-    else if (strcmp(name, "xtrace") == 0)
-        sh.opt_x = on;
-    else if (strcmp(name, "nounset") == 0)
-        sh.opt_u = on;
-    else if (strcmp(name, "noglob") == 0)
-        sh.opt_f = on;
-    else if (strcmp(name, "pipefail") == 0)
-        sh.opt_pipefail = on;
-    else
-        return false;
-    true
 }
 
 fn i64 bi_set(*Shell sh, isize argc, **u8 argv) {
@@ -4421,10 +4415,21 @@ fn i64 bi_set(*Shell sh, isize argc, **u8 argv) {
             set_args = true;
             break;
         }
+        if parse_pipefail(sh, argc, argv, i) {
+            i += 2;
+            continue;
+        }
         bool on = a[0] == '-';
         if a[1] == 'o' && a[2] == 0 && i + 1 < argc {
             i += 1;
-            set_named_option(sh, argv[i], on);
+            if (strcmp(argv[i], "errexit") == 0)
+                sh.opt_e = on;
+            else if (strcmp(argv[i], "xtrace") == 0)
+                sh.opt_x = on;
+            else if (strcmp(argv[i], "nounset") == 0)
+                sh.opt_u = on;
+            else if (strcmp(argv[i], "noglob") == 0)
+                sh.opt_f = on;
             i += 1;
             continue;
         }
@@ -6359,6 +6364,10 @@ fn isize main(isize argc, **u8 argv) {
             i += 1;
             break;
         }
+        if parse_pipefail(&sh, argc, argv, i) {
+            i += 2;
+            continue;
+        }
         i += 1;
         for (isize j = 1; a[j] != 0; j += 1) {
             switch a[j] {
@@ -6368,12 +6377,6 @@ fn isize main(isize argc, **u8 argv) {
                     return 2;
                 }
                 cmd_str = argv[i];
-                i += 1;
-            case 'o':
-                if i >= argc || !set_named_option(&sh, argv[i], true) {
-                    fprintf(stderr, "sh: -o: expected a valid option name\n");
-                    return 2;
-                }
                 i += 1;
             case 's':
                 read_stdin = true;
