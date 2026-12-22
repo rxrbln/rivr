@@ -1,0 +1,90 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// Where a calling convention leaves the bits above a narrow argument or
+// result undefined, only their 32 low bits are computed: no extension before
+// a call or a return.
+// exit: 0
+// codegen: x86-64 - product !movsxd !mov32
+// codegen: x86-64 - through !movsxd
+// codegen: x86-64 - widened movsxd
+// codegen: arm64 - product !sbfm
+// codegen: arm64 - widened sbfm
+
+pub fn i32 product(i32 a, i32 b) {
+    a * b + 1
+}
+
+pub fn i32 callee(i32 a, u32 b, i8 c, u8 d, bool e) {
+    i64 r = a as i64 / 3 + (b as i64 >> 4) + c as i64 * 5 + d as i64;
+    if (e) (r % 1000003) as i32 else 0 - (r % 1000003) as i32
+}
+
+pub fn i32 forward(i32 a, u32 b, u8 d, bool e) {
+    callee(a * 3, b + b, 7, d, e)
+}
+
+pub fn i32 through(fn i32(i32) f, i32 a) {
+    f(a * 5) + 1
+}
+
+// the caller extends what it reads whole
+pub fn i64 widened(i32 a, i32 b) {
+    product(a, b) as i64
+}
+
+pub fn i8 small(i32 a) {
+    (a * 3) as i8
+}
+
+pub fn u16 half(u32 a) {
+    (a * 3) as u16
+}
+
+pub fn bool odd(u64 a) {
+    (a & 1) != 0
+}
+
+pub fn i32 negate(i32 a) {
+    0 - a
+}
+
+// stack arguments
+pub fn i64 many(i32 a, i32 b, i32 c, i32 d, i32 e, i32 f, i32 g, i32 h, i32 i, u32 j) {
+    (a + b + c + d + e + f + g + h) as i64 * 2 + i as i64 * 3 + j as i64
+}
+
+fn i32 halved(i32 unused, i32 a) {
+    if (a > 100) halved(unused, a / 2) else a * 2147483
+}
+
+fn isize main() {
+    fn i64(i32, i32) wf = widened;
+    if (wf(65536, 32768) != -2147483647 || wf(-3, 5) != -14)
+        return 1;
+    fn i32(i32, u32, u8, bool) ff = forward;
+    // -3 / 3 + (0xfffffffe >> 4) + 35 + 9
+    if (ff(-1, 0xffffffff, 9, true) != ((268435455 + 43) % 1000003) as i32)
+        return 2;
+    // the products wrap: 0x7fffffff * 3 is 0x7ffffffd, 0x80000001 * 2 is 2
+    if (ff(0x7fffffff, 0x80000001, 9, true) != ((715827881 + 44) % 1000003) as i32)
+        return 3;
+    fn i32(fn i32(i32), i32) tf = through;
+    if (tf(negate, 0x40000000) != -1073741823)
+        return 4;
+    fn i8(i32) sf = small;
+    if (sf(43) as i64 != -127 || sf(-43) as i64 != 127)
+        return 5;
+    fn u16(u32) hf = half;
+    if (hf(0xffffffff) as i64 != 65533 || hf(21846) as i64 != 2)
+        return 6;
+    fn bool(u64) of = odd;
+    if (of(0xfffffffffffffffe) || !of(0x8000000000000001))
+        return 7;
+    fn i64(i32, i32, i32, i32, i32, i32, i32, i32, i32, u32) mf = many;
+    i32 k = ff(5, 6, 9, true), m = 0x7fffffff;
+    if (mf(k, 0 - k, 1, 2, 3, 4, 5, 6, m + k - k, m as u32 * 2 + 1) != 42 + 6442450941 + 4294967295)
+        return 8;
+    if (halved(k, 400) as i64 != 100 * 2147483)
+        return 9;
+    0
+}

@@ -6,9 +6,9 @@
 // AArch64 every function is one bfm (a field of y elsewhere extracted first)
 // ir-target: arm64
 // asm-count: 24 bfm	x0 <- x0, x
-// asm: bfm	x0 <- x0, x1, 796
+// asm: bfm	x0 <- x0, x1, 828
 // asm: bfm	x0 <- x0, x1, 7960
-// asm: bfm	x0 <- x0, x9, 1820
+// asm: bfm	x0 <- x0, x9, 1852
 // asm: bfm	x0 <- x0, x9, 828
 const usize N = 4;
 

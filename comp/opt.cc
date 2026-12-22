@@ -6301,6 +6301,14 @@ u32 Opt::needs(Inst* u, u32 k, u32 du) {
   case Op::LtU:
   case Op::LeU: return u->imm ? (u32)u->imm : W;
   case Op::Store: return k ? u->size * 8u : W;
+  case Op::Ret: return !k && f->abi.retBits ? f->abi.retBits : W;
+  case Op::Call:
+  case Op::CallInd: {
+    bool ind = u->op == Op::CallInd;
+    const Vec<u8>& bits = ind ? M.sigs[(u32)u->imm].argBits : M.funcs[(u32)u->imm]->abi.argBits;
+    // (a legalized call's arguments are words, not the signature's)
+    return k >= ind && bits.n == u->args.n - ind && bits[k - ind] ? bits[k - ind] : W;
+  }
   case Op::And: {
     Inst* m = u->args[1 - k];
     if (!isC(m) || m->imm < 0)
@@ -6407,8 +6415,7 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
       }
       return;
     }
-    if (op == Op::CondBr || op == Op::Switch || op == Op::Ret || op == Op::Call || op == Op::CallInd ||
-        op == Op::Syscall || op == Op::Load || op == Op::VLoad || (isCmp(op) && !u->imm)) {
+    if (op == Op::CondBr || op == Op::Switch || op == Op::Syscall || op == Op::Load || op == Op::VLoad || (isCmp(op) && !u->imm)) {
       for (u32 k = 0; k < na; k++) {
         Inst* a = ap[k];
         if (a->ty == IT_W && demP[a->id] < W)

@@ -9,7 +9,7 @@
 namespace {
 
 constexpr u8 RVIR_MAGIC[4] = {'R', 'V', 'I', 'R'};
-constexpr u32 RVIR_VERSION = 7;
+constexpr u32 RVIR_VERSION = 8;
 
 enum InstFlag : u8 {
   IF_SIGN = 1u << 0,
@@ -201,6 +201,8 @@ struct Codec {
     argLocs(s.rets);
     u32Vec(s.locFirst);
     byteVec(s.retTy, true);
+    byteVec(s.argBits);
+    s.retBits = u8b(s.retBits);
     if (!write)
       for (u32 x : s.locFirst)
         chk(x <= s.locs.n);

@@ -1364,6 +1364,18 @@ struct Lower {
     else
       abiArg(ft->elem, r);
     abiSignature(M, ps, r, s);
+    // conventions whose words hold anything above a narrow integer (psABI
+    // x86-64, AAPCS64): both sides extend from 32 bits, which C compilers' callees read
+    if (M.cc != CC_SYSV_X64 && M.cc != CC_MS_X64 && M.cc != CC_AAPCS64)
+      return;
+    auto lowBits = [](Type* t) { return (u8)((t->isInt() || t->kind == Type::Bool) && t->bits <= 32 ? 32 : 0); };
+    if (!retWord && ft->elem && !s.sret)
+      s.retBits = lowBits(ft->elem);
+    if (s.sret)
+      s.argBits.push((u8)0);
+    for (u32 k = 0; k < ft->params.n; k++)
+      for (u32 q = 0; q < s.params[k].pieces.n; q++)
+        s.argBits.push(lowBits(ft->params[k]));
   }
   RIVR_NOINLINE static void callSig(AbiSig& s, CallSig& c) {
     for (ArgLoc& l : s.locs)
@@ -1376,6 +1388,9 @@ struct Lower {
       c.retTy.push(IT_W);
     for (const AbiPiece& p : s.ret.pieces)
       c.retTy.push(p.ty);
+    for (u8 x : s.argBits)
+      c.argBits.push(x);
+    c.retBits = s.retBits;
     c.argStack = s.argStack;
     c.pop = s.pop;
     c.ngr = s.ngr;
@@ -2209,8 +2224,11 @@ struct Lower {
     mem.clear();
     if (ret->kind != Type::Struct) {
       c->ty = half(ret) ? (u8)IT_W : ity(ret);
-      // rivr callees return narrow results normalized (except RV64 u32);
-      // external/indirect callees (e.g. libc) may leave upper bits undefined
+      // rivr callees return narrow results normalized (except RV64 u32 and
+      // above retBits); external/indirect callees (e.g. libc) may leave upper
+      // bits undefined
+      if (s.retBits && e->fn && e->fn->body)
+        return ext(ret->sign && ret->isInt() ? Op::SExt : Op::ZExt, c, s.retBits);
       bool extRet = (!e->fn || !e->fn->body) && (ret->isInt() || ret->kind == Type::Bool) && ret->bits < M.wordBits;
       return rvU32(ret) || half(ret) || extRet ? fromAbi(c, ret) : c;
     }

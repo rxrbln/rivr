@@ -418,6 +418,10 @@ struct CallSig {
   Vec<ArgLoc> locs, rets;
   Vec<u32> locFirst;
   Vec<u8> retTy;  // return piece types before legalization
+  // the low bits of each argument the callee reads (0 all) and of the first
+  // result a caller reads: it extends them itself
+  Vec<u8> argBits;
+  u8 retBits = 0;
   u32 argStack = 0;
   u32 pop = 0;
   u8 ngr = 0, nfr = 0;  // argument registers used up by the parameters (va_start)
@@ -438,6 +442,9 @@ inline void copyCallSig(CallSig& d, const CallSig& s) {
     d.locFirst.push(x);
   for (u8 x : s.retTy)
     d.retTy.push(x);
+  for (u8 x : s.argBits)
+    d.argBits.push(x);
+  d.retBits = s.retBits;
   d.argStack = s.argStack;
   d.pop = s.pop;
   d.ngr = s.ngr;

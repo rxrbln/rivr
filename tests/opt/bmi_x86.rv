@@ -1,6 +1,6 @@
 // exit: 42
 // x86-64 with BMI1, BMI2 and LZCNT: blsr, blsi, blsmsk (32-bit forms for u32,
-// a sign extension after them for i32, blsr's flags for a test), andn without
+// no extension of an i32 result, blsr's flags for a test), andn without
 // copy or not, bzhi for a bit count below 64, shlx, shrx, sarx with the count
 // in any register, rorx for constant rotates, lzcnt for clz
 // ir-target: x86-64
@@ -8,7 +8,7 @@
 // asm-count: 3 blsr	r
 // asm: blsi	rax <- rdi
 // asm: blsmsk	rax <- rdi
-// asm: movsxd	rax <- rax
+// asm-not: movsxd	rax <- rax
 // asm-count: 2 andn	rax <- rsi, rdi
 // asm: bzhi	rax <- rdi, rsi
 // asm: shlx	rax <- rdi, rsi

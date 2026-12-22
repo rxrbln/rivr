@@ -186,6 +186,12 @@ struct Promoter {
           c->args[map[k]] = c->args[k];
       c->args.resize(ps.n);
     }
+    if (g->abi.argBits.n == map.n) {
+      for (u32 k = 0; k < map.n; k++)
+        if (map[k] != ~0u)
+          g->abi.argBits[map[k]] = g->abi.argBits[k];
+      g->abi.argBits.resize(ps.n);
+    }
     g->nparams = ps.n;
     g->paramTy.resize(ps.n);
     for (u32 k = 0; k < ps.n; k++)

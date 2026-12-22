@@ -6,9 +6,9 @@
 // accesses and those through unknown pointers stay as they are
 // ir-count: 1 loads8
 // ir-not: loads16
-// ir-count: 1 store32
-// ir-count: 2 loadu64
-// ir-count: 2 loadu32
+// ir-not: store32
+// ir-count: 1 loadu64
+// ir-count: 1 loadu32
 // modes: soft ext
 
 struct M {
