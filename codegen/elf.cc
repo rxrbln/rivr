@@ -966,7 +966,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   cDataGrpOwn.assign(cDataSyms.n, 0);
   for (u32 c = 0; c < cDataSyms.n; c++) {
     Vec<u8>& buf = e.owned[ownCData + c];
-    u32 secAl = 8;
+    u32 secAl = 1;
     bool zero = true;
     auto copyGlob = [&](u32 g) {
       u32 al = (o.ir && g < o.ir->globals.n && o.ir->globals[g].align) ? o.ir->globals[g].align : 1;
