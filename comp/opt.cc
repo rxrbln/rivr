@@ -376,6 +376,25 @@ enum : u8 { DONE,
             OPEN,
             IN,
             QUEUED };
+// The bits of a select's arm k, itself at most `u`, where its own condition
+// compared that value with a constant: x <u K ? x : y.
+static u32 chosenBits(Inst* sel, u32 k, u32 u) {
+  Inst *c = sel->args[0], *v = sel->args[k];
+  if (c->op != Op::LtU && c->op != Op::LeU)
+    return u;
+  Inst *x = c->args[k - 1], *lim = c->args[2 - k];
+  if (!Opt::isC(lim) || lim->imm < 0)
+    return u;
+  // The arm taken where the test holds has x on its left, the other one on its right.
+  u64 m = (u64)lim->imm;
+  if ((c->op == Op::LtU) == (k == 1) && !m--)
+    return 0;
+  auto ext = [](Inst* i) { return (i->op == Op::ZExt || i->op == Op::SExt) && i->imm == 32; };
+  auto low = [&](Inst* i) { return ext(i) ? i->args[0] : i; };
+  if ((v == x && !c->imm) || (m <= 0x7fffffff && low(v) == low(x) && (ext(v) || u <= 32)))
+    return m ? 64u - (u32)__builtin_clzll(m) : 0u;
+  return u;
+}
 // of an address in a register, narrower than it
 Opt::ValBounds pointerBounds(const IRModule& M) {
   return Opt::ValBounds{(u8)(M.ptrSigned ? M.wordBits : M.ptrBits), (u8)(M.ptrBits + !M.ptrSigned)};
@@ -418,6 +437,12 @@ RIVR_NOINLINE static Opt::ValBounds boundsOfCore(const IRModule& M, Inst* x, con
   }
   case Op::Select: {
     Opt::ValBounds a = arg(1), b = arg(2);
+    if (x->ty == IT_W) {
+      a.u = (u8)min2(a.u, chosenBits(x, 1, a.u));
+      b.u = (u8)min2(b.u, chosenBits(x, 2, b.u));
+      a.s = (u8)min2(a.s, a.u + 1u);
+      b.s = (u8)min2(b.s, b.u + 1u);
+    }
     u = max2(a.u, b.u);
     s = max2(a.s, b.s);
     break;
