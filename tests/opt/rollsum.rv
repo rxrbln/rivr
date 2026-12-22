@@ -1,0 +1,135 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+//
+// exit: 0
+// sums of the same terms of consecutive elements written out (absolute
+// differences, products, averages of neighbours), rolled up for the loop
+// vectorizer: with other terms among them, out of order, two sums in a
+// block; not over a store between the loads, with a gap in the offsets or
+// terms that differ; against references through a pointer
+// ir-target: x86-64
+// ir-count: 4 = vred
+// modes: ext
+
+fn i32 dist(u8 a, u8 b) {
+    abs(a as i32 - b as i32)
+}
+
+fn i32 avg(u8 a, u8 b) {
+    (a as i32 + b as i32 + 1) >> 1
+}
+
+// rows of a stride, as motion search has them
+fn i32 sad16(*u8 a, *u8 b, isize stride, i32 h) {
+    i32 s = 0;
+    for (i32 i = 0; i < h; i += 1) {
+        s += dist(a[0], b[0]) + dist(a[1], b[1]) + dist(a[2], b[2]) + dist(a[3], b[3]);
+        s += dist(a[4], b[4]) + dist(a[5], b[5]) + dist(a[6], b[6]) + dist(a[7], b[7]);
+        s += dist(a[8], b[8]) + dist(a[9], b[9]) + dist(a[10], b[10]) + dist(a[11], b[11]);
+        s += dist(a[12], b[12]) + dist(a[13], b[13]) + dist(a[14], b[14]) + dist(a[15], b[15]);
+        a = &a[stride];
+        b = &b[stride];
+    }
+    s
+}
+
+// other terms between, the elements from the last to the first
+fn i32 sum16(*u8 a, i32 x, *i32 y) {
+    x + a[15] as i32 + a[14] as i32 + a[13] as i32 + a[12] as i32 + a[11] as i32 + a[10] as i32 +
+        a[9] as i32 + a[8] as i32 + y[1] + a[7] as i32 + a[6] as i32 + a[5] as i32 + a[4] as i32 +
+        a[3] as i32 + a[2] as i32 + a[1] as i32 + a[0] as i32 - x * 3
+}
+
+fn i32 dot8(*i16 a, *i16 b) {
+    a[0] as i32 * b[0] as i32 + a[1] as i32 * b[1] as i32 + a[2] as i32 * b[2] as i32 +
+        a[3] as i32 * b[3] as i32 + a[4] as i32 * b[4] as i32 + a[5] as i32 * b[5] as i32 +
+        a[6] as i32 * b[6] as i32 + a[7] as i32 * b[7] as i32
+}
+
+// two sums, the second reads what is stored after the first
+fn i32 two(*u8 a, *u8 b) {
+    i32 s = a[0] as i32 + a[1] as i32 + a[2] as i32 + a[3] as i32 + a[4] as i32 + a[5] as i32 +
+        a[6] as i32 + a[7] as i32 + a[8] as i32 + a[9] as i32 + a[10] as i32 + a[11] as i32 +
+        a[12] as i32 + a[13] as i32 + a[14] as i32 + a[15] as i32;
+    b[3] = s as u8;
+    s * 256 + b[0] as i32 + b[1] as i32 + b[2] as i32 + b[3] as i32 + b[4] as i32 + b[5] as i32 +
+        b[6] as i32 + b[7] as i32 + b[8] as i32 + b[9] as i32 + b[10] as i32 + b[11] as i32 +
+        b[12] as i32 + b[13] as i32 + b[14] as i32 + b[15] as i32
+}
+
+// a store between the loads
+fn i32 stored(*u8 a, *u8 b) {
+    i32 s = a[0] as i32 + a[1] as i32 + a[2] as i32 + a[3] as i32 + a[4] as i32 + a[5] as i32 +
+        a[6] as i32 + a[7] as i32;
+    b[0] = 200;
+    s + a[8] as i32 + a[9] as i32 + a[10] as i32 + a[11] as i32 + a[12] as i32 + a[13] as i32 +
+        a[14] as i32 + a[15] as i32
+}
+
+fn i32 gap(*u8 a) {
+    a[0] as i32 + a[1] as i32 + a[2] as i32 + a[4] as i32 + a[5] as i32 + a[6] as i32 +
+        a[8] as i32 + a[9] as i32 + a[10] as i32 + a[12] as i32
+}
+
+fn i32 differ(*u8 a, *u8 b) {
+    dist(a[0], b[0]) + dist(a[1], b[2]) + dist(a[2], b[1]) + avg(a[3], b[3]) + dist(a[4], b[4]) +
+        dist(a[5], b[7]) + dist(a[6], b[6]) + avg(a[7], b[7])
+}
+
+// neighbours: loads shared by two terms
+fn i32 half8(*u8 a, *u8 b) {
+    abs(a[0] as i32 - avg(b[0], b[1])) + abs(a[1] as i32 - avg(b[1], b[2])) +
+        abs(a[2] as i32 - avg(b[2], b[3])) + abs(a[3] as i32 - avg(b[3], b[4])) +
+        abs(a[4] as i32 - avg(b[4], b[5])) + abs(a[5] as i32 - avg(b[5], b[6])) +
+        abs(a[6] as i32 - avg(b[6], b[7])) + abs(a[7] as i32 - avg(b[7], b[8]))
+}
+
+fn isize main() {
+    const isize N = 160;
+    fn i32(u8, u8) d = dist;
+    fn i32(u8, u8) m = avg;
+    [N]u8 a;
+    [N]u8 b;
+    [N]i16 p;
+    [2]i32 y = [5, 70000];
+    isize bad = 0;
+    u32 x = 1;
+    for (isize i = 0; i < N; i += 1) {
+        x = x * 1103515245 + 12345;
+        a[i] = (x >> 16) as u8;
+        b[i] = (x >> 23) as u8;
+        p[i] = (x >> 15) as i16;
+    }
+    for (isize o = 0; o < 20; o += 1) {
+        *u8 u = &a[o], v = &b[o * 2];
+        i32 s = 0, t = 0, w = 0, g = 0, h = 0;
+        for (isize r = 0; r < 5; r += 1)
+            for (isize i = 0; i < 16; i += 1)
+                s += d(u[r * 21 + i], v[r * 21 + i]);
+        bad += (sad16(u, v, 21, 5) != s) as isize;
+        for (isize i = 0; i < 16; i += 1)
+            t += m(u[i], u[i]);
+        bad += (sum16(u, o as i32, &y[0]) != t + 70000 - o as i32 * 2) as isize;
+        for (isize i = 0; i < 8; i += 1) {
+            w += p[o + i] as i32 * m(1, 1) * p[o * 3 + i] as i32;
+            h += abs(u[i] as i32 - m(v[i], v[i + 1]));
+        }
+        bad += (dot8(&p[o], &p[o * 3]) != w) as isize;
+        bad += (half8(u, v) != h) as isize;
+        for (isize i = 0; i < 13; i += 1)
+            if (i % 4 != 3)
+                g += m(u[i], u[i]);
+        bad += (gap(u) != g) as isize;
+        i32 e = d(u[0], v[0]) + d(u[1], v[2]) + d(u[2], v[1]) + m(u[3], v[3]);
+        e += d(u[4], v[4]) + d(u[5], v[7]) + d(u[6], v[6]) + m(u[7], v[7]);
+        bad += (differ(u, v) != e) as isize;
+        i32 q = 0;
+        i32 k = two(u, v);
+        for (isize i = 0; i < 16; i += 1)
+            q += m(v[i], v[i]);
+        bad += (k != t * 256 + q || v[3] != t as u8) as isize;
+        i32 z = t - u[9] as i32 + 200;
+        bad += (stored(u, &a[o + 9]) != z) as isize;
+    }
+    bad
+}

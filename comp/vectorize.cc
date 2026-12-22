@@ -7112,27 +7112,32 @@ bool Opt::vectorize() {
   return any;
 }
 
+static bool vectorizeRolled(IRModule& m, IRFunc* f, const Rerolled& r) {
+  Vectorizer w(m, f);
+  w.rolled = r.copies;
+  if (!w.analyze(r.head) || !w.feasible() || !w.profitable())
+    return false;
+  w.transform();
+  return true;
+}
+
 bool Opt::vectorizeLoops() {
   IRModule& m = M;
   Opt& o = *this;
   if (!(m.features & FT_VEC) || !m.vec.regs)
     return false;
+  u32 slots = f->slots.n;
   bool anyMultiPred = false;
   for (Block* b : f->blocks)
-    if (b->preds.n >= 2) {
-      anyMultiPred = true;
-      break;
-    }
-  if (!anyMultiPred)
-    return false;
-  ensureDominators(f);
+    anyMultiPred |= b->preds.n >= 2;
   Vec<Block*> heads;
   auto hasBackEdge = [&](Block* h) { return h->preds.n >= 2 && irLoopHeader(f, h); };
-  for (Block* b : f->blocks)
-    if (hasBackEdge(b))
-      heads.push(b);
-  if (!heads.n)
-    return false;
+  if (anyMultiPred) {
+    ensureDominators(f);
+    for (Block* b : f->blocks)
+      if (hasBackEdge(b))
+        heads.push(b);
+  }
   bool any = false;
   u64 epoch = f->cfgEpoch;  // of heads
   // a head collected before the flow graph changed: still a block of f and a loop's header
@@ -7192,13 +7197,18 @@ bool Opt::vectorizeLoops() {
     if (!reroll(m, f, h, r))
       continue;
     any = true;
-    Vectorizer w(m, f);
-    w.rolled = r.copies;
-    if (w.analyze(r.head) && w.feasible() && w.profitable())
-      w.transform();
-    else
+    if (!vectorizeRolled(m, f, r))
       unreroll(f, r);
   }
+  SumIds ids;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      ids.insts += !i->dead && i->op != Op::DbgValue;
+  for (u32 bi = 0; bi < f->blocks.n; bi++)
+    if (!f->blocks[bi]->rem)
+      any |= rollSums(m, f, f->blocks[bi], slots, ids, vectorizeRolled);
+  if (!any && !heads.n)
+    return false;
   // search loops on units with integer lane compares
   bool cmp = false;
   for (u32 k = 0; k <= IT_V64 - IT_V8; k++)

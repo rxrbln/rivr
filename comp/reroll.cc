@@ -18,6 +18,7 @@
 // between them, and the rolled loop counts without extensions.
 #include "fold.h"
 #include "scev.h"
+#include <algorithm>
 
 namespace {
 
@@ -385,6 +386,270 @@ struct Reroller {
   }
 };
 
+// A sum r + x(0) + x(1) + ... + x(K-1) written out in block B, x(j) the same
+// operations on elements j of consecutive loads, becomes the loop
+// `for (i = 0; i < K; i++) s += x(i)` (integers: any order of the terms). The
+// loop stands where the sum does, nothing writes between the loads and there.
+struct SumRoller {
+  static constexpr u32 minTerms = 4, maxNodes = 64;
+  struct Term {
+    Inst *x, *base;
+    i64 off;
+    u32 size;
+  };
+  IRModule& M;
+  IRFunc* f;
+  Block* B;
+  u32 known;  // ids from here on are of rolled sums
+  u32 slots;  // slots from here on are the vectorizer's, whose sums of lanes stay
+  Inst* root = nullptr;
+  Vec<Term> terms;
+  Vec<Inst*> rest, cloned, clones;
+  Vec<u32>& seg;
+  Vec<Inst*>& load;
+  Vec<u32>& varies;
+  u32& mark;
+  Vec<u64> rejected;  // the shapes of sums the vectorizer did not take
+  u64 tried = 0;
+  u32 nodes = 0;
+  u32 pos = 0;  // the sums from here on in B are done
+
+  SumRoller(IRModule& m, IRFunc* fn, Block* b, u32 slots, SumIds& ids)
+      : M(m), f(fn), B(b), known(fn->nextId), slots(slots), seg(ids.seg), load(ids.load), varies(ids.varies), mark(ids.mark) {
+    u32 adds = 0;
+    for (Inst* x : B->insts)
+      adds += link(x, B);
+    if (adds + 1 < minTerms)
+      return;
+    seg.resize(f->nextId);
+    varies.resize(f->nextId);
+    load.resize(f->nextId);
+    u32& w = ids.segs;
+    w++;
+    for (Inst* x : B->insts) {
+      w += !x->dead && !isPure(x) && x->op != Op::DbgValue;
+      seg[x->id] = w;
+      Inst*& l = load[x->id];
+      l = x->op == Op::Load ? x : nullptr;
+      if (isPure(x))
+        for (u32 k = 0; k < x->args.n && !l; k++)
+          l = x->args[k]->bb == B ? load[x->args[k]->id] : nullptr;
+    }
+    pos = B->insts.n;
+  }
+
+  static bool link(Inst* x, Block* b) { return x->op == Op::Add && x->ty == IT_W && x->bb == b && !x->dead; }
+  // whether b is a with every load j elements further
+  RIVR_NOINLINE bool same(Inst* a, Inst* b, i64 j) {
+    if (++nodes > maxNodes || a->op != b->op || a->ty != b->ty || a->id >= known || b->id >= known)
+      return false;
+    if (fixedAddr(a))
+      return a->imm == b->imm;
+    u32 v = mark + (a != b);
+    if (varies[a->id] >= mark && varies[a->id] != v)
+      return false;
+    varies[a->id] = v;
+    if (a == b)
+      return true;
+    if (!isPure(a) || !isPure(b) || a->op == Op::Phi || a->size != b->size || a->sign != b->sign || a->imm != b->imm ||
+        a->aux != b->aux || a->tc != b->tc || a->args.n != b->args.n || !a->args.n)
+      return false;
+    if (a->op == Op::Load) {
+      i64 oa = 0, ob = 0;
+      Inst *pa = peelConst(a->args[0], oa), *pb = peelConst(b->args[0], ob);
+      return seg[a->id] == seg[root->id] && seg[b->id] == seg[root->id] && sameBase(pa, pb) && ob - oa == j * a->size;
+    }
+    for (u32 k = 0; k < a->args.n; k++)
+      if (!same(a->args[k], b->args[k], j))
+        return false;
+    return true;
+  }
+  // the terms of root: those with a load first by its address, the rest as they come
+  RIVR_NOINLINE void split() {
+    terms.clear();
+    rest.clear();
+    Vec<Inst*> work;
+    work.push(root);
+    while (work.n) {
+      Inst* x = work[work.n - 1];
+      work.pop();
+      if (x == root || (link(x, B) && irSoleUser(x))) {
+        work.push(x->args[1]);
+        work.push(x->args[0]);
+        continue;
+      }
+      Inst* l = x->bb == B && irSoleUser(x) && x->id < known ? load[x->id] : nullptr;
+      if (!l || seg[l->id] != seg[root->id]) {
+        rest.push(x);
+        continue;
+      }
+      i64 off = 0;
+      Inst* base = peelConst(l->args[0], off);
+      if (base->op == Op::Slot && (u32)base->imm >= slots) {
+        rest.push(x);
+        continue;
+      }
+      terms.push(Term{x, base, off, l->size});
+    }
+    std::sort(terms.p, terms.p + terms.n, [](const Term& a, const Term& b) {
+      return a.base != b.base ? a.base->id < b.base->id : a.size != b.size ? a.size < b.size
+                                                      : a.off != b.off     ? a.off < b.off
+                                                                           : a.x->id < b.x->id;
+    });
+  }
+  RIVR_NOINLINE u32 run(u32 at) {
+    mark += 2;
+    u32 n = 1;
+    for (; at + n < terms.n; n++) {
+      nodes = 0;
+      if (terms[at + n].base != terms[at].base || !same(terms[at].x, terms[at + n].x, n))
+        break;
+    }
+    return n >= 8 ? n & ~7u : n & ~(minTerms - 1);
+  }
+
+  // the operations of the term x that differ from term to term, as a hash
+  RIVR_NOINLINE u64 shape(Inst* x, u64 h) {
+    bool own = !fixedAddr(x) && varies[x->id] == mark + 1;
+    h = (h ^ ((u64)x->op << 24 | (u64)x->ty << 16 | (u64)x->size << 8 | (u64)x->sign << 1 | own)) * 0x9e3779b97f4a7c15;
+    h ^= h >> 32;
+    if (own && x->op != Op::Load)
+      for (Inst* a : x->args)
+        h = shape(a, h);
+    return h;
+  }
+
+  Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr) {
+    return f->emitEnd(b, op, ty, root->loc, a, c);
+  }
+  Inst* k(Block* b, i64 v) { return f->emitConstEnd(b, v, IT_W, root->loc); }
+  // the first term's value for element iv
+  RIVR_NOINLINE Inst* clone(Inst* x, Block* b, Inst* iv) {
+    if (!fixedAddr(x) && varies[x->id] != mark + 1)
+      return x;
+    for (u32 q = 0; q < cloned.n; q++)
+      if (cloned[q] == x)
+        return clones[q];
+    Vec<Inst*> args;
+    if (x->op == Op::Load) {
+      Inst* i = x->size == 1 ? iv : make(b, Op::Shl, IT_W, iv, k(b, __builtin_ctz(x->size)));
+      args.push(make(b, Op::Add, IT_W, x->args[0], i));
+      args[0]->ptr = x->args[0]->ptr;
+    } else
+      for (Inst* a : x->args)
+        args.push(clone(a, b, iv));
+    Inst* y = irCloneInst(f, x, b, nullptr, true);
+    for (Inst* a : args)
+      addArg(y, a);
+    cloned.push(x);
+    clones.push(y);
+    return y;
+  }
+
+  RIVR_NOINLINE void transform(u32 at, u32 K, Rerolled& out) {
+    Block *H = f->newBlock(B), *L = f->newBlock(B), *Z = f->newBlock(B);
+    f->cfgEpoch++;
+    irEpoch++;
+    // what follows the sum and its block's successors move to Z
+    u32 q = 0;
+    while (B->insts[q] != root)
+      q++;
+    q++;
+    for (u32 i = q; i < B->insts.n; i++) {
+      B->insts[i]->bb = Z;
+      Z->insts.push(B->insts[i]);
+    }
+    B->insts.resize(q);
+    move(B, Z);
+    Inst* init = rest.n ? rest[0] : k(B, 0);
+    for (u32 i = 1; i < rest.n; i++)
+      init = make(B, Op::Add, IT_W, init, rest[i]);
+    for (u32 i = 0; i < terms.n; i++)
+      if (i < at || i >= at + K)
+        init = make(B, Op::Add, IT_W, init, terms[i].x);
+    Inst *zero = k(B, 0), *end = k(B, K), *one = k(B, 1);
+    make(B, Op::Br, IT_VOID)->tgt[0] = H;
+    irAddEdge(B, H);
+    Inst *iv = make(H, Op::Phi, IT_W, zero), *s = make(H, Op::Phi, IT_W, init);
+    Inst* t = make(H, Op::CondBr, IT_VOID, make(H, Op::LtS, IT_W, iv, end));
+    t->tgt[0] = L;
+    t->tgt[1] = Z;
+    irAddEdge(H, L);
+    irAddEdge(H, Z);
+    cloned.clear();
+    clones.clear();
+    Inst* x = clone(terms[at].x, L, iv);
+    addArg(s, make(L, Op::Add, IT_W, s, x));
+    addArg(iv, make(L, Op::Add, IT_W, iv, one));
+    make(L, Op::Br, IT_VOID)->tgt[0] = H;
+    irAddEdge(L, H);
+    replaceAllUses(root, s);
+    out = Rerolled{H, B, Z, K};
+  }
+  static void move(Block* from, Block* to) {
+    for (Block* s : from->succs) {
+      to->succs.push(s);
+      for (Block*& p : s->preds)
+        if (p == from)
+          p = to;
+    }
+    from->succs.clear();
+  }
+
+  RIVR_NOINLINE bool next(Rerolled& out) {
+    while (pos > 0) {
+      Inst* x = B->insts[--pos];
+      Inst* u = link(x, B) ? irSoleUser(x) : nullptr;
+      if (!link(x, B) || x->id >= known || (u && link(u, B)) || !hasRealUser(x))
+        continue;
+      root = x;
+      split();
+      if (terms.n >= minTerms)
+        for (u32 at = 0; at < terms.n; at++)
+          if (u32 K = run(at)) {
+            tried = shape(terms[at].x, K);
+            bool seen = false;
+            for (u64 h : rejected)
+              seen |= h == tried;
+            if (seen)
+              break;
+            transform(at, K, out);
+            return true;
+          }
+    }
+    return false;
+  }
+  // the vectorizer did not take the loop: the block as it was
+  RIVR_NOINLINE void undo(const Rerolled& r) {
+    rejected.push(tried);
+    Inst* s = r.head->insts[1];
+    replaceAllUses(s, root);
+    Block *H = r.head, *L = H->term()->tgt[0], *Z = r.loop;
+    for (Block* b : {H, L}) {
+      b->reachable = false;
+      for (Inst* i : b->insts)
+        killInst(i);
+      b->insts.clear();
+      b->preds.clear();
+      b->succs.clear();
+    }
+    while (B->insts.back() != root) {
+      killInst(B->insts.back());
+      B->insts.pop();
+    }
+    B->succs.clear();
+    for (Inst* i : Z->insts) {
+      i->bb = B;
+      B->insts.push(i);
+    }
+    Z->insts.clear();
+    Z->preds.clear();
+    Z->reachable = false;
+    move(Z, B);
+    f->cfgEpoch++;
+  }
+};
+
 }  // namespace
 
 bool reroll(IRModule& m, IRFunc* f, Block* h, Rerolled& out) {
@@ -396,6 +661,23 @@ bool reroll(IRModule& m, IRFunc* f, Block* h, Rerolled& out) {
   out.loop = h;
   out.copies = r.K;
   return true;
+}
+
+// the vectorizer's analysis of each loop is linear in the function: so many
+// instructions of it for all sums
+static constexpr u64 MAX_WORK = 1 << 18;
+
+bool rollSums(IRModule& m, IRFunc* f, Block* b, u32 slots, SumIds& ids, bool (*vectorize)(IRModule&, IRFunc*, const Rerolled&)) {
+  SumRoller s(m, f, b, slots, ids);
+  Rerolled r;
+  bool any = false;
+  while (ids.work < MAX_WORK && s.next(r)) {
+    ids.work += ids.insts;
+    any = true;
+    if (!vectorize(m, f, r))
+      s.undo(r);
+  }
+  return any;
 }
 
 void unreroll(IRFunc* f, Rerolled& r) {

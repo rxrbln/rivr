@@ -1332,6 +1332,19 @@ struct Linear {
 };
 bool linearize(IRModule& m, IRFunc* f, Block* h, Linear& out);
 void unlinearize(IRFunc* f, Linear& r);
+struct SumIds {     // by id, for all blocks of a function
+  Vec<u32> seg;     // the writes in its block before it, on from the last block's
+  Vec<Inst*> load;  // the first load of its block among its operands' operations
+  Vec<u32> varies;  // of a first term's values: mark the same in all terms, mark + 1 not
+  u32 segs = 0, mark = 0;
+  u32 insts = 0;  // of the function
+  u64 work = 0;   // insts for each sum tried
+};
+// sums of the same terms of consecutive elements written out in b, each as a
+// loop for vectorize, taken back where that returns false (not of loads from slots from
+// number slots on);
+// whether b changed
+bool rollSums(IRModule& m, IRFunc* f, Block* b, u32 slots, SumIds& ids, bool (*vectorize)(IRModule&, IRFunc*, const Rerolled&));
 // replaces operations the target lacks with generic sequences or helper calls
 void expand(IRModule& m, IRFunc* f);
 void alignSlots(IRModule& m, IRFunc* f);
