@@ -1,0 +1,40 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// A prefetch written in the source stays without --cpu +prefetch, which only
+// adds the ones made for loops.
+// exit: 0
+// codegen: x86-64 - hint prefetch
+// codegen: x86-64 - sum !prefetch
+// codegen: arm64 - hint prfm
+// codegen: arm64 - sum !prfm
+// codegen: ppc - hint dcbt
+// codegen: ppc64 - hint dcbt
+// codegen: alpha - hint prefetch
+// codegen: mips64 - hint pref
+// codegen: sparc64 - hint prefetch
+// codegen: ia64 - hint lfetch
+// codegen: i386 - hint !prefetch
+// codegen: i386 +sse hint prefetch
+// codegen: mips - hint !pref
+// codegen: rv64 +zicbop hint prefetch
+
+pub fn i64 hint(*i64 p, isize i) {
+    prefetch(&p[i], 0);
+    prefetch(p, 1);
+    p[0]
+}
+
+pub fn i64 sum(*i64 p, isize n) {
+    i64 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += p[i];
+    s
+}
+
+fn isize main() {
+    [4]i64 a = [1, 2, 3, 4];
+    // a hint never faults
+    *i64 none = null;
+    prefetch(none, 0);
+    if (hint(&a[0], 1 << 20) + sum(&a[0], 4) == 11) 0 else 1
+}

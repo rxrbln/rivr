@@ -147,7 +147,7 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   // 3.2, B 6.2): contraction only (FT_MADD), not fma()
   // without a vector unit: lanes in integer words
   wordLanes = 12;
-  features = FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)(FT_SELECT | FT_DIV32 | FT_MADD | FT_INDEXED) : 0u);
+  features = FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u64)(FT_PREFETCH_OP | FT_SELECT | FT_DIV32 | FT_MADD | FT_INDEXED) : 0ull);
   // pref (--cpu +pref): the R10000's 32-byte D-cache lines (Linux c-r4k.c),
   // 256 bytes ahead as Linux's page copy on it (mm/page.c, tuned on an Origin 200)
   prefetchAhead = 256;

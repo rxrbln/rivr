@@ -146,12 +146,12 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64 || krnl), krnl(krnl) {
   name = v9 ? (krnl ? "sparc64-krnl" : "sparc64") : (krnl ? "sparc-krnl" : "sparc");
   bigEndian = true;
   is64 = v9;
-  elfMachine = v9 ? 43 : 2;   // EM_SPARCV9, EM_SPARC
-  elfFlags = 0;               // total store order; visUnit adds EF_SPARC_SUN_US1
-  elfAbs32 = 23;              // R_SPARC_UA32
-  elfAbsWord = v9 ? 54 : 23;  // R_SPARC_UA64
-  elfRelative = 22;           // R_SPARC_RELATIVE (V8: with pic)
-  elfDynWord = v9 ? 32 : 3;   // R_SPARC_64, R_SPARC_32
+  elfMachine = v9 ? 43 : 2;                    // EM_SPARCV9, EM_SPARC
+  elfFlags = 0;                                // total store order; visUnit adds EF_SPARC_SUN_US1
+  elfAbs32 = 23;                               // R_SPARC_UA32
+  elfAbsWord = v9 ? 54 : 23;                   // R_SPARC_UA64
+  elfRelative = 22;                            // R_SPARC_RELATIVE (V8: with pic)
+  elfDynWord = v9 ? 32 : 3;                    // R_SPARC_64, R_SPARC_32
   pageSize = (!v9 && krnl) ? 0x1000 : 0x2000;  // SRMMU 4 KB on SPARC32 krnl; UltraSPARC 8 KB
   baseAddr = krnl ? 0x10000000ULL : 0x100000ULL;
   prefetchAhead = 256;
@@ -173,7 +173,7 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64 || krnl), krnl(krnl) {
   // words carry in icc (addcc, addx)
   // without a vector unit: lanes in integer words
   wordLanes = 10;
-  features = FT_ANDN | FT_FSQRT | FT_FDIV | FT_INDEXED | (v8 ? (u64)(FT_MUL | FT_DIV) : (u64)FT_MULSTEP) | (v9 ? 0ull : (u64)(FT_CARRY | FT_ATOMIC_CALLS));
+  features = FT_ANDN | FT_FSQRT | FT_FDIV | FT_INDEXED | (v8 ? (u64)(FT_MUL | FT_DIV) : (u64)FT_MULSTEP) | (v9 ? (u64)FT_PREFETCH_OP : (u64)(FT_CARRY | FT_ATOMIC_CALLS));
   // [rs1 + rs2] or [rs1 + simm13]
   addr.index(1);
   addr.dispLo = -4096;
@@ -263,7 +263,7 @@ bool SPARC::enableExt(ExtQuery q) {
     v8 = true;
   if (!v9 && (ext & S_V8P) && !v8plus) {
     v8plus = true;
-    features |= FT_ATOMIC | FT_SELECT | FT_MULDIV64 | FT_BSWAP_MEM | FT_UADDSAT;
+    features |= FT_PREFETCH_OP | FT_ATOMIC | FT_SELECT | FT_MULDIV64 | FT_BSWAP_MEM | FT_UADDSAT;
     features &= ~(u64)FT_ATOMIC_CALLS;
     // 64-bit values only in %g and %o: Linux keeps their upper halves for
     // 32-bit tasks (signal32.c), window spills store words (ttable.h)

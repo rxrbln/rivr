@@ -1504,7 +1504,7 @@ struct Expander : Rewriter {
           continue;
         loc = i->loc;
         // without atomic operations the program runs on one processor: no fences
-        if ((i->op == Op::Prefetch && !has(FT_PREFETCH)) || (i->op == Op::AtomicRmw && i->ty == IT_VOID && !hasAtomics(M.features))) {
+        if ((i->op == Op::Prefetch && !(M.features & (FT_PREFETCH | FT_PREFETCH_OP))) || (i->op == Op::AtomicRmw && i->ty == IT_VOID && !hasAtomics(M.features))) {
           dead.push(i);
           continue;
         }

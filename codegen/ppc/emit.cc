@@ -319,7 +319,7 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   // isel, fsqrt and direct moves are extensions (enableExt); fmadd on all
   // without a vector unit: lanes in integer words
   wordLanes = 12;
-  features = (w32 ? (u64)FT_UITOF : 0ull) | FT_ATOMIC | FT_ANDN | FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
+  features = FT_PREFETCH_OP | (w32 ? (u64)FT_UITOF : 0ull) | FT_ATOMIC | FT_ANDN | FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
              FT_FDIV | FT_INDEXED | FT_CLOOP | FT_CLZ | FT_COUNT32 | FT_MULHS | (w32 ? (u64)FT_CARRY : 0ull);
   // X-form indexed accesses: the index unscaled
   addr.index(1);

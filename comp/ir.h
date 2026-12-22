@@ -696,7 +696,8 @@ enum Feature : u64 {
   FT_ZBYTES = 1ull << 52,         // ZBytes (Alpha cmpbge)
   FT_UITOF = 1ull << 53,          // IToF of an unsigned word (else expanded)
   FT_UFTOI = 1ull << 54,          // FToI to an unsigned word (else expanded)
-  FT_LAST = FT_UFTOI,
+  FT_PREFETCH_OP = 1ull << 55,    // Prefetch written in the source (FT_PREFETCH: also made for loops)
+  FT_LAST = FT_PREFETCH_OP,
 };
 // a fused multiply-add instruction for float type ty
 // atomic operations of words: the target's or its runtime helpers'

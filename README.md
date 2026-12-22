@@ -51,6 +51,8 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 The `fround` and `prefetch` builtins take constant integer modes. Semantic
 analysis folds the mode before lowering, so `2.0 as i32` selects the same
 rounding as `2` (ceiling).
+A written `prefetch` (`__builtin_prefetch` in C) stays on every target whose
+baseline has the instruction. `--cpu +prefetch` adds those `-O3` makes for loops.
 The software implementations of square root and fused multiply-add
 share the same bit-cast helpers.
 

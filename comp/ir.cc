@@ -204,6 +204,7 @@ const char* featureName(u64 bit) {
   case FT_INDEXED: return "indexed";
   case FT_CLOOP: return "cloop";
   case FT_PREFETCH: return "prefetch";
+  case FT_PREFETCH_OP: return "prefetch-op";
   case FT_CLZ: return "clz";
   case FT_DIV32: return "div32";
   case FT_FROUND: return "fround";
