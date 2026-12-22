@@ -1776,6 +1776,67 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
     }
   };
 
+  // a load whose bytes narrower available stores wrote together: their values
+  // joined, instead of a store forwarding no CPU does (of few not constant)
+  auto joinStores = [&](Inst* i, const MemOp& im, i32 s) RIVR_NOINLINE -> bool {
+    constexpr u32 JOINED = 4;
+    if (i->op != Op::Load || i->ty != IT_W || i->size < 2 || M.level < 2)
+      return false;
+    Vec<Inst*>& part = scrInsts3;
+    part.clear();
+    u32 need = (1u << i->size) - 1, vars = 0;
+    for (; s >= 0 && need; s = ents[(u32)s].baseNext) {
+      Inst* x = ents[(u32)s].inst;
+      const MemOp& xm = all[ents[(u32)s].oi];
+      u64 at = (u64)xm.off - (u64)im.off;
+      if (x->dead || x->op != Op::Store || x->args[1]->ty != IT_W || x->size >= i->size || at > (u64)(i->size - x->size) || !sameAddr(xm.base, im.base))
+        continue;
+      u32 m = ((1u << x->size) - 1) << at;
+      if ((need & m) != m)
+        return false;
+      need &= ~m;
+      vars += !isC(x->args[1]);
+      part.push(x);
+    }
+    if (need || vars > (M.size ? JOINED / 2 : JOINED))
+      return false;
+    if (!apply)
+      return true;
+    u32 j = indexOf(i->bb, i);
+    Inst* v = nullptr;
+    u64 cst = 0;
+    for (Inst* x : part) {
+      u32 bits = x->size * 8;
+      u64 at = ((u64)all[idxMap[x->id]].off - (u64)im.off) * 8, sh = M.bigEndian ? i->size * 8 - bits - at : at;
+      if (isC(x->args[1])) {
+        cst |= ((u64)x->args[1]->imm & lowMask(bits)) << sh;
+        continue;
+      }
+      Inst* p = insertAt(i->bb, j++, Op::ZExt, IT_W, i->loc, x->args[1]);
+      p->imm = bits;
+      if (sh) {
+        Inst* c = f->newConst((i64)sh, IT_W, i->bb, i->loc);
+        i->bb->insts.insert(j++, c);
+        p = insertAt(i->bb, j++, Op::Shl, IT_W, i->loc, p, c);
+      }
+      v = v ? insertAt(i->bb, j++, Op::Or, IT_W, i->loc, v, p) : p;
+    }
+    if (cst || !v) {
+      Inst* c = f->newConst(canonW((i64)cst, M.wordBits), IT_W, i->bb, i->loc);
+      i->bb->insts.insert(j++, c);
+      v = v ? insertAt(i->bb, j++, Op::Or, IT_W, i->loc, v, c) : c;
+    }
+    if (usedInAddr(i)) {
+      collectAffected(i);
+      memOpsEpoch = 0;
+    }
+    if (i->size * 8u >= M.wordBits)
+      replace(i, v);
+    else
+      toExt(i, v);
+    return true;
+  };
+
   auto flushAv = [&]() {
     av.reserve(liveCount);
     u32 n = 0;
@@ -1912,7 +1973,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
       if (matchAvailLoad(i, a, &im, &am, st, same, wid))
         break;
     }
-    if (applyLoadMatch(i, st, same, wid)) {
+    if (applyLoadMatch(i, st, same, wid) || joinStores(i, im, baseHead[bh])) {
       if (apply && !memOpsEpoch) {
         refreshMemOps();
         if ((fullRefresh || affectedOps.n) && idx + 1 < nops) {
@@ -3334,7 +3395,8 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
     if (of)
       continue;
     u32 order = elemOrder(off, sh, n, es);
-    if (!order || (es > 1 && ((order == 2) != M.bigEndian)))
+    // (without misaligned accesses the expansion loads bytes, more than these)
+    if (!order || (es > 1 && ((order == 2) != M.bigEndian || !(M.features & FT_MISALIGNED))))
       continue;
     // no store or call from the first load on
     bool clob = false;

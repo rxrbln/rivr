@@ -4,7 +4,7 @@
 // stack slot's alignment plus a constant offset) become byte accesses on
 // targets without misaligned ones, a signed load's top byte signed; aligned
 // accesses and those through unknown pointers stay as they are
-// ir-count: 2 loads8
+// ir-count: 1 loads8
 // ir-not: loads16
 // ir-count: 1 store32
 // ir-count: 2 loadu64

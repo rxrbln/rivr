@@ -1,0 +1,142 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// A struct built from narrow members and returned in a register joins the
+// values instead of reading back several stores at once.
+// exit: 0
+// codegen: x86-64 - pair !ld64 !st32
+// codegen: x86-64 - tagged ops<=5 !st32
+// codegen: x86-64 - halves !st16
+// codegen: x86-64 - partial st16
+// codegen: arm64 - pair !strw
+// codegen: rv64 - pair !sw
+
+struct Pair {
+    i32 x, y;
+}
+
+struct Four {
+    i16 a, b, c, d;
+}
+
+union Word {
+    [2]u16 h;
+    [4]u8 b;
+    u32 u;
+    i32 s;
+}
+
+pub fn Pair pair(Pair p, i32 k) {
+    Pair r = { p.y + k, p.x ^ k };
+    r
+}
+
+pub fn Pair tagged(i32 v) {
+    Pair r = { 7, v };
+    r
+}
+
+pub fn Pair constants() {
+    Pair r = { -2, 3 };
+    r
+}
+
+pub fn Four four(i32 a, i32 b, i32 c, i32 d) {
+    Four r = { a as i16, b as i16, c as i16, d as i16 };
+    r
+}
+
+pub fn i64 halves(u16 a, u16 b) {
+    Word w;
+    w.h[0] = a;
+    w.h[1] = b;
+    w.s as i64
+}
+
+// a later store overlaps one of the two
+pub fn u32 partial(u16 a, u16 b, u8 c) {
+    Word w;
+    w.h[0] = a;
+    w.h[1] = b;
+    w.b[1] = c;
+    w.u
+}
+
+// a store through p may change w
+pub fn u32 aliased(*Word w, *u8 p, u16 a, u16 b) {
+    w.h[0] = a;
+    w.h[1] = b;
+    p[0] = 0xff;
+    w.u
+}
+
+pub fn u32 joinedVol(volatile *u16 v, *Word w, u16 a) {
+    w.h[0] = a;
+    w.h[1] = v[0];
+    w.u
+}
+
+// written on both paths into the block
+pub fn u32 across(u16 a, u16 b, bool c, *i32 n) {
+    Word w;
+    w.h[0] = a;
+    w.h[1] = b;
+    if (c)
+        n[0] += 1;
+    w.u
+}
+
+// the same by volatile stores, which are not joined
+fn u32 word(u16 a, u16 b) {
+    Word w;
+    volatile *u16 v = &w.h[0];
+    v[0] = a;
+    v[1] = b;
+    w.u
+}
+
+fn isize main() {
+    fn Pair(Pair, i32) pf = pair;
+    Pair p = { 5, -9 };
+    for (i32 k = 1; k < 4; k += 1)
+        p = pf(p, k);
+    // 5 -9; -8 4; 6 -6; -3 5
+    if (p.x != -3 || p.y != 5)
+        return 1;
+    fn Pair(i32) tf = tagged;
+    p = tf(-4);
+    if (p.x != 7 || p.y != -4)
+        return 2;
+    fn Pair() cf = constants;
+    p = cf();
+    if (p.x != -2 || p.y != 3)
+        return 3;
+    fn Four(i32, i32, i32, i32) ff = four;
+    Four q = ff(-1, 65538, -32768, 4);
+    if (q.a != -1 || q.b != 2 || q.c != -32768 || q.d != 4)
+        return 4;
+    fn i64(u16, u16) hf = halves;
+    if (hf(0x8001, 0x8002) != word(0x8001, 0x8002) as i32 as i64)
+        return 5;
+    fn u32(u16, u16, u8) lf = partial;
+    Word w;
+    w.h[0] = 0x1122;
+    w.h[1] = 0x3344;
+    volatile *u8 b = &w.b[0];
+    b[1] = 0x55;
+    if (lf(0x1122, 0x3344, 0x55) != w.u)
+        return 6;
+    fn u32(*Word, *u8, u16, u16) af = aliased;
+    Word z;
+    if (af(&z, &z.b[2], 0x1122, 0x3344) != z.u || z.b[2] != 0xff ||
+            af(&z, &w.b[0], 1, 2) != word(1, 2))
+        return 7;
+    fn u32(volatile *u16, *Word, u16) vf = joinedVol;
+    u16 h = 0xabcd;
+    if (vf(&h, &z, 9) != word(9, 0xabcd))
+        return 8;
+    fn u32(u16, u16, bool, *i32) xf = across;
+    i32 n = 0;
+    if (xf(3, 4, true, &n) != word(3, 4) || xf(5, 0xffff, false, &n) != word(5, 0xffff) || n != 1)
+        return 9;
+    0
+}

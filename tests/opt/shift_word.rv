@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // exit: 0
 // ir-target: x86-64
-// ir-count: 2 = loadu64
+// ir-not: = loadu64
 // A word moves up one field before its first half is replaced.
 
 import std;
