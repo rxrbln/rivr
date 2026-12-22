@@ -1283,6 +1283,7 @@ Expr* CParser::primary() {
       u32 outer = valueDepth;
       valueDepth = depth + 1;
       Stmt* b = block();
+      b->full = true;
       valueDepth = outer;
       expect(T_RPAREN);
       Stmt* last = b->body.n ? b->body[b->body.n - 1] : nullptr;

@@ -1,0 +1,118 @@
+// temporaries with destructors in block expressions: those of a statement in
+// the block end with it, those of its value with the expression around it
+// modes: soft jit
+import std;
+
+struct H {
+    i64 id;
+
+    H(i64 x) {
+        id = x;
+        printf(" +%d", x);
+    }
+
+    ~H() {
+        printf(" -%d", id);
+    }
+
+    fn i64 get() {
+        id
+    }
+}
+
+fn i64 loop(i64 n) {
+    i64 x = {
+        i64 i = 0;
+        while i < n {
+            H(i + 1).get();
+            i += 1;
+        }
+        5
+    };
+    x
+}
+
+fn i64 statements(bool c) {
+    i64 r = 1 + {
+        i64 a = H(1).get();
+        a = H(2).get();
+        if (c)
+            H(3).get();
+        H local(4);
+        a + local.get()
+    };
+    r
+}
+
+fn i64 arm(i64 k) {
+    i64 x = H(10).get() + switch k {
+    case 1:
+        H(1).get()
+    case 2:
+        i64 t = H(2).get();
+        t + H(3).get()
+    case 3:
+        return 99;
+    default:
+        7
+    };
+    x
+}
+
+fn i64 nested(i64 k) {
+    i64 x = { if (k > 2) switch k {
+    case 3:
+        H(3).get()
+    default:
+        {
+            H(4).get() + H(5).get()
+        }
+    } else 2 };
+    x
+}
+
+fn i64 jumps(i64 n) {
+    i64 s = 0;
+    for (i64 i = 0; i < n; i += 1)
+        s += {
+            if i == 1 {
+                H(20).get();
+                continue;
+            }
+            if (i == 3)
+                break;
+            H(i).get()
+        };
+    s
+}
+
+fn i64 text(*u8 s) {
+    i64 x = switch s {
+    case "a":
+        H(1).get()
+    case "b":
+        H(2).get()
+    default:
+        0
+    };
+    x
+}
+
+fn show(*u8 name, i64 v) {
+    printf(" = %d (%s)\n", v, name);
+}
+
+fn isize main() {
+    show("loop 3", loop(3));
+    show("loop 0", loop(0));
+    show("statements", statements(true));
+    show("statements", statements(false));
+    for (i64 k = 1; k < 5; k += 1)
+        show("arm", arm(k));
+    for (i64 k = 2; k < 5; k += 1)
+        show("nested", nested(k));
+    show("jumps", jumps(5));
+    show("text", text("a"));
+    show("text", text("c"));
+    0
+}

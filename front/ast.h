@@ -286,6 +286,7 @@ struct Stmt {
   bool pub = false;         // a top-level declaration: exported
   bool tail = false;        // Block: the last statement gives its value; Expr: no ';'
   bool exhaustive = false;  // Switch: has default or covers all enum/bool values
+  bool full = false;        // Block of an expression from the source: its statements end their temporaries
   bool ctor = false;        // Assign: lhs is a new object
   Loc loc;
   Sym name = 0;

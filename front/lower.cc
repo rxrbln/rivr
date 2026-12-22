@@ -41,7 +41,13 @@ struct Lower {
     bool hasEhScope = false;
   };
   Vec<TempDtor> tempDtors;
-  u32 inExprBlock = 0;
+  // who ends the temporaries of a statement: itself, the full expression around
+  // the block whose value it is (TAIL), or that of every statement of a block
+  // the front end made of a single expression (JOINED)
+  enum TempEnd : u8 { OWN,
+                      TAIL,
+                      JOINED };
+  TempEnd tempEnd = OWN;
   Vec<Inst*> callBuf, phiWork;
   RIVR_NOINLINE void emitDtor(const TempDtor& td) {
     if (cur->term())
@@ -93,8 +99,9 @@ struct Lower {
       td.hasEhScope = false;
     }
   }
-  RIVR_NOINLINE void pushTempDtor(Func* dtor, Inst* ptr) {
-    TempDtor td{dtor, ptr};
+  // destroyed when an exception leaves the full expression
+  RIVR_NOINLINE void protectTemp(TempDtor& td) {
+    Inst* ptr = td.ptr;
     if (f->hasEh && !inEhCleanup && !cur->term() && ptr->op == Op::Slot && ehPtrSlot != ~0u) {
       u16 outerPad = curEhPad, outerAct = curEhAction;
       Block* outerDisp = ehScopes.n ? ehScopes.back().dispatch : nullptr;
@@ -127,7 +134,43 @@ struct Lower {
       setEhState(padIdx, act);
       td.hasEhScope = true;
     }
+  }
+  void pushTempDtor(Func* dtor, Inst* ptr) {
+    TempDtor td{dtor, ptr};
+    protectTemp(td);
     tempDtors.push(td);
+  }
+  // the temporaries above 'from' exist only on this path from pre, where
+  // others meet it: each gets a flag its destructor tests
+  RIVR_NOINLINE void flagTemps(u32 from, Block* pre, Inst* zero) {
+    for (u32 k = tempDtors.n; k-- > from;)
+      popTempEhScope(tempDtors[k]);
+    for (u32 k = from; k < tempDtors.n; k++) {
+      TempDtor& td = tempDtors[k];
+      if (!td.flag) {
+        td.flag = newTemp(IT_W) + 1;
+        writeVar(td.flag - 1, cur, cnst(1));
+      }
+      writeVar(td.flag - 1, pre, zero);
+    }
+  }
+  // the block's deferred statements at its end; the temporaries of its value
+  // above 'from' live on
+  RIVR_NOINLINE void leaveBlock(u32 from, u32 mark, u32 ehMark, u32 vmark) {
+    bool eh = ehScopes.n > ehMark;
+    for (u32 k = tempDtors.n; eh && k-- > from;)
+      popTempEhScope(tempDtors[k]);
+    runDefers(mark);
+    defers.resize(mark);
+    endVars(vmark);
+    scopedVars.resize(vmark);
+    if (!eh)
+      return;
+    ehScopes.resize(ehMark);
+    setEhState(ehMark ? ehScopes.back().padIdx : 0, ehMark ? ehScopes.back().action : 0);
+    for (u32 k = from; k < tempDtors.n; k++)
+      if (!tempDtors[k].flag)
+        protectTemp(tempDtors[k]);
   }
   RIVR_NOINLINE void runTempDtors(u32 to) {
     while (tempDtors.n > to) {
@@ -144,6 +187,8 @@ struct Lower {
   // kept: the destructor of the variable that is the result is not
   RIVR_NOINLINE void runDefers(u32 to, Var* kept = nullptr) {
     u16 savedPad = curEhPad, savedAct = curEhAction;
+    TempEnd savedEnd = tempEnd;
+    tempEnd = OWN;
     u32 ehIdx = ehScopes.n;
     for (u32 k = defers.n; k-- > to;) {
       if (f->hasEh && !inEhCleanup) {
@@ -162,6 +207,7 @@ struct Lower {
         defers.resize(dmark);
       }
     }
+    tempEnd = savedEnd;
     if (f->hasEh && !inEhCleanup && !cur->term())
       setEhState(savedPad, savedAct);
   }
@@ -1849,18 +1895,7 @@ struct Lower {
     cur = rhs;
     u32 tm = tempDtors.n;
     Inst* b = rval(e->b);
-    for (u32 k = tempDtors.n; k-- > tm;)
-      popTempEhScope(tempDtors[k]);
-    for (u32 k = tm; k < tempDtors.n; k++) {
-      if (tempDtors[k].flag) {
-        writeVar(tempDtors[k].flag - 1, pre, zero);
-      } else {
-        u32 df = newTemp(IT_W);
-        writeVar(df, pre, zero);
-        writeVar(df, cur, cnst(1));
-        tempDtors[k].flag = df + 1;
-      }
-    }
+    flagTemps(tm, pre, zero);
     writeVar(tv, cur, b);
     br(join);
     region(pre, d0, join);
@@ -2153,28 +2188,27 @@ struct Lower {
   // the object with a destructor that is a block's value, in place: one of
   // the block's own is a temporary of the full expression
   RIVR_NOINLINE Inst* blockTemp(Stmt* b) {
-    u32 vmark = scopedVars.n, mark = defers.n, n = b->body.n - 1;
+    u32 vmark = scopedVars.n, mark = defers.n, ehMark = ehScopes.n, tm = tempDtors.n, n = b->body.n - 1;
     Expr* v = b->body[n]->e;
     bool own = false;
-    inExprBlock++;
+    TempEnd saved = tempEnd;
+    tempEnd = b->full ? OWN : JOINED;
     for (u32 k = 0; k < n; k++) {
       own |= v->k == EK::Name && b->body[k]->k == SK::Let && b->body[k]->var == v->var;
       stmt(b->body[k]);
     }
     Inst* a = addr(v);
-    inExprBlock--;
+    tempEnd = saved;
     if (own) {
-      pushTempDtor(v->ty->plain()->sd->dtor, a);
       u32 dst = mark;
       for (u32 k = mark; k < defers.n; k++)
         if (!defers[k] || defers[k]->var != v->var)
           defers[dst++] = defers[k];
       defers.resize(dst);
     }
-    runDefers(mark);
-    defers.resize(mark);
-    endVars(vmark);
-    scopedVars.resize(vmark);
+    leaveBlock(tm, mark, ehMark, vmark);
+    if (own)
+      pushTempDtor(v->ty->plain()->sd->dtor, a);
     return a;
   }
 
@@ -2229,11 +2263,7 @@ struct Lower {
         return blockTemp(e->st);
       u32 sl = newSlot(e->ty);
       Inst* a = slotAt(sl);
-      if (e->k == EK::Block)
-        inExprBlock++;
-      storeStmt(a, e->st, e->ty, f->slots[sl].align);
-      if (e->k == EK::Block)
-        inExprBlock--;
+      valueIn(e, a, e->ty, f->slots[sl].align);
       if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
         pushTempDtor(e->ty->plain()->sd->dtor, a);
       return a;
@@ -2287,14 +2317,9 @@ struct Lower {
     case EK::Field: return load(addr(e), e->ty, e->ro ? (u8)TC_RO : lvClass(e));
     case EK::AddrOf: return addr(e->a);
     case EK::Cast: return cast(e);
-    case EK::Block: {
-      inExprBlock++;
-      Inst* r = e->ty->kind == Type::Struct ? addr(e) : valueOf(e->st);
-      inExprBlock--;
-      return r;
-    }
+    case EK::Block:
     case EK::If:
-    case EK::Switch: return e->ty->kind == Type::Struct ? addr(e) : valueOf(e->st);
+    case EK::Switch: return e->ty->kind == Type::Struct ? addr(e) : valueIn(e);
     case EK::Ctor: return addr(e);
     // literals are stored into memory, storeLit
     case EK::ArrayLit:
@@ -2317,22 +2342,19 @@ struct Lower {
         storeStruct(dst, s->e, dstTy, dstAl);
       else
         v = rval(s->e);
-      if (!inExprBlock)
+      if (tempEnd == OWN)
         runTempDtors(tm);
       return v;
     }
     case SK::Block: {
       Inst* v = nullptr;
-      u32 vmark = scopedVars.n, mark = defers.n;
+      u32 vmark = scopedVars.n, mark = defers.n, ehMark = ehScopes.n, tm = tempDtors.n;
       for (u32 k = 0; k < s->body.n; k++)
         if (k + 1 == s->body.n && s->tail && (!dst || s->body[k]->ty))
           v = evalStmt(s->body[k], dst, dstTy, dstAl);
         else
           stmt(s->body[k]);
-      runDefers(mark);
-      defers.resize(mark);
-      endVars(vmark);
-      scopedVars.resize(vmark);
+      leaveBlock(tm, mark, ehMark, vmark);
       return v;
     }
     case SK::If: {
@@ -2351,43 +2373,15 @@ struct Lower {
         cur = k ? el : th;
         Stmt* arm = k ? s->else_ : s->then_;
         u32 tm = tempDtors.n;
-        if (dst) {
-          if (arm->ty) {
-            evalStmt(arm, dst, dstTy, dstAl);
-            for (u32 j = tempDtors.n; j-- > tm;)
-              popTempEhScope(tempDtors[j]);
-            for (u32 j = tm; j < tempDtors.n; j++) {
-              if (tempDtors[j].flag) {
-                writeVar(tempDtors[j].flag - 1, pre, zero);
-              } else {
-                u32 df = newTemp(IT_W);
-                writeVar(df, pre, zero);
-                writeVar(df, cur, cnst(1));
-                tempDtors[j].flag = df + 1;
-              }
-            }
-            br(join);
-          } else {
-            stmt(arm);
-            runTempDtors(tm);
-          }
-        } else {
-          if (Inst* v = evalStmt(arm))
-            writeVar(tv, cur, v);
-          for (u32 j = tempDtors.n; j-- > tm;)
-            popTempEhScope(tempDtors[j]);
-          for (u32 j = tm; j < tempDtors.n; j++) {
-            if (tempDtors[j].flag) {
-              writeVar(tempDtors[j].flag - 1, pre, zero);
-            } else {
-              u32 df = newTemp(IT_W);
-              writeVar(df, pre, zero);
-              writeVar(df, cur, cnst(1));
-              tempDtors[j].flag = df + 1;
-            }
-          }
-          br(join);
+        if (dst && !arm->ty) {
+          stmt(arm);
+          runTempDtors(tm);
+          continue;
         }
+        if (Inst* v = evalStmt(arm, dst, dstTy, dstAl))
+          writeVar(tv, cur, v);
+        flagTemps(tm, pre, zero);
+        br(join);
       }
       region(e0, d0, join);
       seal(join);
@@ -2397,6 +2391,17 @@ struct Lower {
     case SK::Switch: return switchStmt(s, true, dst, dstTy, dstAl);
     default: fatal("internal: statement has no value");
     }
+  }
+  // the value of an expression's Block, If or Switch
+  Inst* valueIn(Expr* e, Inst* dst = nullptr, Type* dstTy = nullptr, u32 dstAl = 0) {
+    TempEnd saved = tempEnd;
+    tempEnd = TAIL;
+    // (a GNU statement expression ends those of its last statement too)
+    if (e->k == EK::Block && (!e->st->full || fn->cxx))
+      tempEnd = e->st->full ? OWN : JOINED;
+    Inst* v = evalStmt(e->st, dst, dstTy, dstAl);
+    tempEnd = saved;
+    return v;
   }
   Inst* valueOf(Stmt* s) { return evalStmt(s); }
   void storeStmt(Inst* dst, Stmt* s, Type* t, u32 al) { evalStmt(s, dst, t, al); }
@@ -2414,12 +2419,8 @@ struct Lower {
         call(e, nullptr, dst);
       else
         copyMem(dst, call(e), t, e->ty, dstUnion, false);
-    } else if (e->k == EK::Block) {
-      inExprBlock++;
-      storeStmt(dst, e->st, t, al);
-      inExprBlock--;
-    } else if (e->k == EK::If || e->k == EK::Switch)
-      storeStmt(dst, e->st, t, al);
+    } else if (e->k == EK::Block || e->k == EK::If || e->k == EK::Switch)
+      valueIn(e, dst, t, al);
     else
       copyMem(dst, addr(e), t, e->ty, dstUnion, inUnion(e));
   }
@@ -2511,7 +2512,8 @@ struct Lower {
       skipIdx = bodies.n - 1;
     }
     Vec<TempDtor> swTemps;
-    Block* swDef = nullptr;
+    Block *swDef = nullptr, *pre;
+    Inst* zero;
     if (isStrPtr(st) || isStrStruct(st)) {
       bool isSlice = isStrStruct(st);
       Inst *ptr = nullptr, *len = nullptr;
@@ -2528,6 +2530,8 @@ struct Lower {
         swTemps.push(tempDtors.back());
         tempDtors.pop();
       }
+      pre = cur;
+      zero = cnst(0);
       if (swTemps.n && def == join) {
         swDef = newBlock(false);
         def = swDef;
@@ -2580,6 +2584,8 @@ struct Lower {
       u32 tm = tempDtors.n;
       Inst* v = rval(s->e);
       runTempDtors(tm);
+      pre = cur;
+      zero = cnst(0);
       Vec<CaseTo> cs;
       struct RangeTo {
         i64 lo, hi;
@@ -2630,9 +2636,11 @@ struct Lower {
       cur = bodies[k];
       for (const TempDtor& td : swTemps)
         emitDtor(td);
+      u32 tm = tempDtors.n;
       if (dst) {
         if (s->cases[k].body->ty) {
           storeStmt(dst, s->cases[k].body, dstTy, dstAl);
+          flagTemps(tm, pre, zero);
           br(join);
         } else {
           stmt(s->cases[k].body);
@@ -2641,7 +2649,10 @@ struct Lower {
         if (Inst* r = valueOf(s->cases[k].body)) {
           if (s->ty)
             writeVar(tv, cur, r);
+          flagTemps(tm, pre, zero);
           br(join);
+        } else {
+          tempDtors.resize(tm);
         }
       } else {
         loops.push(LoopCtx{nullptr, join, nullptr, defers.n, scoped.n, scopedVars.n, tempDtors.n});
@@ -2667,8 +2678,14 @@ struct Lower {
     u32 mark = scoped.n, vmark = scopedVars.n;
     if (s->k != SK::Block)
       curLoc = s->loc;
+    // a branch or loop body may run any number of times
+    TempEnd saved = tempEnd;
+    bool line = s->k == SK::Let || s->k == SK::Assign || s->k == SK::Expr || s->k == SK::Block;
+    if (saved != JOINED || !line)
+      tempEnd = OWN;
     stmtOf(s);
-    if (!inExprBlock) {
+    tempEnd = saved;
+    if (saved != JOINED) {
       endSlots(mark, s->k != SK::Block);
       if (s->k == SK::Block) {
         scoped.resize(mark);
@@ -2731,7 +2748,7 @@ struct Lower {
         scopedVars.push(v->id);
         dbgValue(v->id, val);
       }
-      if (!inExprBlock)
+      if (tempEnd == OWN)
         runTempDtors(tm);
       break;
     }
@@ -2805,7 +2822,7 @@ struct Lower {
         }
         store(a, val, (u32)l->ty->size(), l->ty->vol, lvClass(l));
       }
-      if (!inExprBlock)
+      if (tempEnd == OWN)
         runTempDtors(tm);
       break;
     }
@@ -2815,7 +2832,7 @@ struct Lower {
         addr(s->e);
       else
         rval(s->e);
-      if (!inExprBlock)
+      if (tempEnd == OWN)
         runTempDtors(tm);
       break;
     }
@@ -3383,7 +3400,7 @@ struct Lower {
     loops.clear();
     defers.clear();
     tempDtors.clear();
-    inExprBlock = 0;
+    tempEnd = OWN;
     ehScopes.clear();
     curEhPad = 0;
     curEhAction = 0;

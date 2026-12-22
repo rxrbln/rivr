@@ -644,6 +644,7 @@ struct Parser {
       Expr* e = mk(EK::Block, l);
       tk.fmt |= FM_EXPR;
       e->st = block();
+      e->st->full = true;
       return e;
     }
     case T_LBRACK: {
