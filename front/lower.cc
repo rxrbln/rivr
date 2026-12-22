@@ -1917,7 +1917,10 @@ struct Lower {
     case T_SLASH: return s ? norm(bin(Op::DivS, a, b), t) : bin(Op::DivU, a, b);
     case T_PERCENT: return bin(s ? Op::RemS : Op::RemU, a, b);
     case T_AMP: return bin(Op::And, a, b);
-    case T_PIPE: return bin(Op::Or, a, b);
+    case T_PIPE: {
+      Inst* r = s ? nullptr : rotation(a, b, t);
+      return r ? r : bin(Op::Or, a, b);
+    }
     case T_CARET: return bin(Op::Xor, a, b);
     case T_SHL: return norm(bin(Op::Shl, a, b), t);
     case T_SHR: return bin(s ? Op::ShrA : Op::ShrL, a, b);
@@ -1965,6 +1968,22 @@ struct Lower {
       for (const Case& c : s->cases)
         found = found || makesTempIn(c.body);
     return found;
+  }
+
+  // x << n | x >> -n of an unsigned type is a rotate, its counts are below the width
+  RIVR_NOINLINE Inst* rotation(Inst* a, Inst* b, Type* t) {
+    u32 w = t->bits;
+    if (w < 32 || w > M.wordBits)
+      return nullptr;
+    auto shifted = [w](Inst* v) { return v->op == Op::ZExt && v->imm == w && v->args[0]->op == Op::Shl ? v->args[0] : v; };
+    a = shifted(a), b = shifted(b);
+    if (a->op != Op::Shl)
+      std::swap(a, b);
+    bool exact;
+    if (a->op != Op::Shl || b->op != Op::ShrL || a->args[0] != b->args[0])
+      return nullptr;
+    i32 way = oppositeCounts(a->args[1], b->args[1], w, exact);
+    return way ? rot(way > 0 ? Op::RotL : Op::RotR, a->args[0], (way > 0 ? a : b)->args[1], t) : nullptr;
   }
 
   // branches on condition e: && and || short-circuit into the targets

@@ -655,6 +655,17 @@ struct Opt : OptEpochs {
   // element offsets d[k] (multiple of es) cover 0..n-1 once each, shifts are
   // little (8*es*idx) or big endian (8*es*(n - 1 - idx)); 1: LE, 2: BE
   static u32 elemOrder(const i64* d, const u32* sh, u32 n, u32 es);
+  // the origin of a word's bytes: byte from[k] of v, zero or anything else
+  enum : u8 { BYTE_ZERO = 0xfe,
+              BYTE_ANY = 0xff };
+  struct ByteMap {
+    Inst* v = nullptr;
+    u8 from[WIDE_BYTES];
+  };
+  u32 demand(Inst* v);
+  ByteMap bytesOf(Inst* x, u32 depth);
+  bool byteTree(Inst* i);
+  bool rotation(Inst* i);
   void combineLoads(Block* b);
   void combineStores(Block* b);
 

@@ -284,6 +284,25 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
   return false;
 }
 
+i32 oppositeCounts(Inst* c, Inst* d, u32 w, bool& exact) {
+  auto strip = [w](Inst* x, bool masks) {
+    while (((x->op == Op::SExt || x->op == Op::ZExt) && x->imm >= 8) ||
+           (masks && x->op == Op::And && isC(x->args[1]) && !(~x->args[1]->imm & (w - 1))))
+      x = x->args[0];
+    return x;
+  };
+  for (u32 masks = 0; masks < 2; masks++)
+    for (i32 way = 1; way >= -1; way -= 2) {
+      Inst *n = strip(way > 0 ? c : d, masks), *m = strip(way > 0 ? d : c, masks);
+      bool sub = m->op == Op::Sub && isC(m->args[0]) && !(m->args[0]->imm & (w - 1));
+      if ((!sub && m->op != Op::Neg) || strip(m->args[sub], masks) != n)
+        continue;
+      exact = sub && !masks && m->args[0]->imm == w;
+      return way;
+    }
+  return 0;
+}
+
 bool associative(Op o) {
   return o == Op::Add || o == Op::Mul || o == Op::And || o == Op::Or || o == Op::Xor ||
          o == Op::SMin || o == Op::SMax || o == Op::UMin || o == Op::UMax;

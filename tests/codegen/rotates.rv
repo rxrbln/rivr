@@ -1,0 +1,102 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// Rotates by a variable count and byte swaps of registers, written as shifts.
+// exit: 0
+// modes: soft ext
+// codegen: x86-64 - rotl rol !shl !shr
+// codegen: x86-64 - rotr ror !shl !shr
+// codegen: x86-64 - rotlSafe rol !shl !shr
+// codegen: x86-64 - rotrMasked ror !shl !shr
+// codegen: x86-64 - rotl64 rol !shl !shr
+// codegen: x86-64 - notRotate !rol !ror
+// codegen: x86-64 - swap32 bswap ops<=4
+// codegen: x86-64 - swapHalves bswap ops<=4
+// codegen: x86-64 - swap64 bswap ops<=4
+// codegen: x86-64 - middle ops<=5
+// codegen: x86-64 - notSwap !bswap
+// codegen: arm64 - rotr rorvw ops<=4
+// codegen: arm64 - swap32 revw ops<=4
+// codegen: ppc - rotl rotlw|rlwnm ops<=4
+
+pub fn u32 rotl(u32 x, u32 n) {
+    x << n | x >> (32 - n)
+}
+
+pub fn u32 rotr(u32 x, u32 n) {
+    x >> n | x << (32 - n)
+}
+
+pub fn u32 rotlSafe(u32 x, u32 n) {
+    x << n | x >> ((0 - n) & 31)
+}
+
+pub fn u32 rotrMasked(u32 x, u32 n) {
+    x >> (n & 31) | x << ((32 - n) & 31)
+}
+
+pub fn u64 rotl64(u64 x, u64 n) {
+    x << n | x >> (64 - n)
+}
+
+// of 64-bit operands: a count of 32 to 63 is one
+pub fn u32 notRotate(u32 x, u32 n) {
+    u64 v = x as u64;
+    (v << (n & 63) | v >> ((0 - n) & 31)) as u32
+}
+
+pub fn u32 swap32(u32 x) {
+    x >> 24 | (x >> 8 & 0xff00) | (x << 8 & 0xff0000) | x << 24
+}
+
+pub fn u32 swapHalves(u32 x) {
+    u32 y = (x >> 8 & 0xff00ff) | (x & 0xff00ff) << 8;
+    y >> 16 | y << 16
+}
+
+pub fn u64 swap64(u64 x) {
+    x >> 56 | (x >> 40 & 0xff00) | (x >> 24 & 0xff0000) | (x >> 8 & 0xff000000) |
+        (x << 8 & 0xff00000000) | (x << 24 & 0xff0000000000) | (x << 40 & 0xff000000000000) |
+        x << 56
+}
+
+pub fn u32 middle(u64 x) {
+    ((x >> 16 & 0xff) | (x >> 24 & 0xff) << 8) as u32
+}
+
+pub fn u32 notSwap(u32 x) {
+    x >> 24 | (x >> 8 & 0xff00) | (x << 8 & 0xff0000) | (x & 0x7f) << 24
+}
+
+pub fn i16 swapS16(i16 x) {
+    u32 u = x as u16 as u32;
+    (u >> 8 | u << 8) as i16
+}
+
+fn isize main() {
+    fn u32(u32, u32) rl = rotl, rr = rotr, rs = rotlSafe, rm = rotrMasked, nr = notRotate;
+    fn u64(u64, u64) r6 = rotl64;
+    fn u32(u32) s32 = swap32, sh = swapHalves, ns = notSwap;
+    u32 x = 0x81234567;
+    for (u32 n = 1; n < 32; n += 1) {
+        u32 want = x <<< n;
+        if (rl(x, n) != want || rs(x, n) != want || rr(x, 32 - n) != want || rm(x, 32 - n) != want)
+            return 1;
+        if (r6(0x8123456789abcdef, (n * 2) as u64) != 0x8123456789abcdef <<< (n * 2))
+            return 2;
+    }
+    if (rs(x, 0) != x || rm(x, 0) != x || rm(x, 32) != x)
+        return 3;
+    if (nr(x, 40) != x >> 24 || nr(x, 4) != 0x12345678)
+        return 4;
+    if (s32(x) != 0x67452381 || sh(x) != 0x67452381 || ns(x) != 0x67452381 ||
+            ns(0xff) != 0x7f000000)
+        return 5;
+    fn u64(u64) s64 = swap64;
+    fn u32(u64) mid = middle;
+    fn i16(i16) s16 = swapS16;
+    if (s64(0x8123456789abcdef) != 0xefcdab8967452381 || mid(0x8123456789abcdef) != 0x89ab)
+        return 6;
+    if (s16(0x1280) != -32750 || s16(-2) != -257)
+        return 7;
+    0
+}

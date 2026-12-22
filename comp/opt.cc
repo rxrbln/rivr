@@ -1628,6 +1628,161 @@ RIVR_NOINLINE bool Opt::choose(Inst* i) {
   return false;
 }
 
+// the low bits of v that its users read
+RIVR_NOINLINE u32 Opt::demand(Inst* v) {
+  if (v->lowBits)
+    return v->lowBits;
+  u32 n = 0;
+  for (Inst* u : v->users)
+    for (u32 k = 0; k < u->args.n && !u->dead && u->op != Op::DbgValue; k++)
+      if (u->args[k] == v)
+        n = std::max(n, needs(u, k, M.wordBits));
+  return n;
+}
+
+// The bytes of x by their origin, through an or tree (its nodes of one use, no
+// deeper than a word has bytes) and operations that move whole bytes.
+RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth) {
+  u32 W = M.wordBits, nb = W / 8;
+  ByteMap r, p;
+  Inst* c = x->args.n > 1 ? x->args[1] : nullptr;
+  i64 k = c && isC(c) ? c->imm : x->imm;
+  auto from = [&](u32 j, u32 at) { r.from[j] = at < nb ? p.from[at] : (u8)BYTE_ZERO; };
+  bool shift = c && isC(c) && k > 0 && k < W && !(k % 8);
+  u32 n = (u32)k / 8;
+  if (x->op == Op::Or && depth && x->ty == IT_W) {
+    p = bytesOf(x->args[0], depth - 1);
+    ByteMap q = p.v ? bytesOf(c, depth - 1) : ByteMap();
+    if (!p.v || p.v != q.v)
+      return ByteMap();
+    r.v = p.v;
+    for (u32 j = 0; j < nb; j++)
+      r.from[j] = p.from[j] == BYTE_ZERO || p.from[j] == q.from[j] ? q.from[j] : q.from[j] == BYTE_ZERO ? p.from[j]
+                                                                                                        : (u8)BYTE_ANY;
+    return r;
+  }
+  bool ext = (x->op == Op::ZExt || x->op == Op::SExt || x->op == Op::Bswap) && !(k % 8);
+  bool rot = x->op == Op::RotL || x->op == Op::RotR;
+  u32 rb = rot ? (u32)x->imm / 8 : 0;
+  bool moves = (x->op == Op::And && c && isC(c)) || ext || ((x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || rot) && shift);
+  Inst* a = moves && x->ty == IT_W ? x->args[0] : nullptr;
+  if (a && a->ty == IT_W && !(a->op == Op::Or && !irSoleUser(a)))
+    p = bytesOf(a, depth);
+  if (!p.v) {
+    u64 zero = knownZeroBits(x, W);
+    r.v = x;
+    for (u32 j = 0; j < nb; j++)
+      r.from[j] = (zero >> 8 * j & 0xff) == 0xff ? (u8)BYTE_ZERO : (u8)j;
+    return r;
+  }
+  r.v = p.v;
+  for (u32 j = 0; j < nb; j++)
+    switch (x->op) {
+    case Op::And: {
+      u32 m = (u64)k >> 8 * j & 0xff;
+      r.from[j] = !m || p.from[j] == BYTE_ZERO ? (u8)BYTE_ZERO : m == 0xff ? p.from[j]
+                                                                           : (u8)BYTE_ANY;
+      break;
+    }
+    case Op::Shl: from(j, j - n); break;
+    case Op::ShrL: from(j, j + n); break;
+    case Op::Bswap: from(j, n - 1 - j); break;
+    case Op::RotL: from(j, j < rb ? (j + rb - n % rb) % rb : nb); break;
+    case Op::RotR: from(j, j < rb ? (j + n) % rb : nb); break;
+    default:  // ShrA, SExt and ZExt
+      from(j, x->op == Op::ShrA ? j + n : j);
+      if (x->op == Op::ShrA ? j + n >= nb : j >= n)
+        r.from[j] = x->op == Op::ZExt ? (u8)BYTE_ZERO : (u8)BYTE_ANY;
+    }
+  return r;
+}
+
+// An or of one value's bytes that puts them back in order or in reverse is
+// that value, shifted and extended, or its byte swap.
+RIVR_NOINLINE bool Opt::byteTree(Inst* i) {
+  u32 W = M.wordBits, nb = W / 8;
+  Inst* u = irSoleUser(i);
+  if (u && u->op == Op::Or)
+    return false;
+  ByteMap t = bytesOf(i, nb - 1);
+  if (!t.v || t.v == i)
+    return false;
+  u32 d = (demand(i) + 7) / 8;
+  if (!d)
+    return false;
+  u64 zero = knownZeroBits(t.v, W);
+  // byte j of the result is byte e of v
+  auto is = [&](u32 j, u32 e) { return t.from[j] == e || (t.from[j] == BYTE_ZERO && (zero >> 8 * e & 0xff) == 0xff); };
+  for (u32 n = 2; n <= nb && d > 1; n *= 2) {
+    bool ok = true;
+    for (u32 j = 0; ok && j < d; j++)
+      ok = j < n ? is(j, n - 1 - j) : t.from[j] == BYTE_ZERO;
+    if (ok) {
+      i->imm = n * 8;
+      return toUnary(i, Op::Bswap, t.v);
+    }
+  }
+  u32 s = t.from[0], n = 0;
+  if (s >= nb)
+    return false;
+  while (n < d && s + n < nb && is(n, s + n))
+    n++;
+  bool above = n < d;
+  for (u32 j = n; j < d; j++)
+    if (t.from[j] != BYTE_ZERO)
+      return false;
+  if (above && !isPow2(n))
+    return false;
+  Inst* v = t.v;
+  if (s) {
+    if (!above)
+      return mutate2K(i, Op::ShrL, v, s * 8);
+    v = insertAt(i->bb, indexOf(i->bb, i), Op::ShrL, IT_W, i->loc, v, entryConst(f, i, s * 8, IT_W));
+  }
+  if (above) {
+    i->imm = n * 8;
+    return toUnary(i, Op::ZExt, v);
+  }
+  replace(i, v);
+  return true;
+}
+
+// (x << c) | (x >>u d) with c + d a multiple of w -> a rotate of w bits by the
+// count that is not the difference
+RIVR_NOINLINE bool Opt::rotation(Inst* i) {
+  u32 W = M.wordBits;
+  auto low = [&](Inst* v, u32 w) {
+    if ((v->op == Op::ZExt && v->imm == w) || (v->op == Op::And && isC(v->args[1]) && (u64)v->args[1]->imm == lowMask(w)))
+      return v->args[0];
+    return v;
+  };
+  for (u32 side = 0; side < 2; side++)
+    for (u32 w = W; w >= 32; w /= 2) {
+      Inst *l = i->args[side], *r = i->args[1 - side], *l0 = l;
+      if (w < W)
+        l = low(l, w);
+      if (l->op != Op::Shl || l->ty != IT_W || r->op != Op::ShrL || r->ty != IT_W)
+        continue;
+      Inst *c = l->args[1], *d = r->args[1], *x = l->args[0];
+      i32 way = 1;
+      if (isC(c) && isC(d)) {
+        if (c->imm <= 0 || d->imm <= 0 || (u64)c->imm + (u64)d->imm != w)
+          continue;
+      } else {
+        // narrower than the word: both counts below w, or exactly n and w - n
+        bool exact;
+        way = oppositeCounts(c, d, w, exact);
+        if (!way || (w < W && !exact && (bounds(c).uMask() >= w || bounds(d).uMask() >= w)))
+          continue;
+      }
+      if (w == W ? x != r->args[0] : width(r->args[0]) > w || low(x, w) != low(r->args[0], w) || (l == l0 && demand(i) > w))
+        continue;
+      i->imm = w;
+      return mutate2(i, way > 0 ? Op::RotL : Op::RotR, w < W ? low(x, w) : x, way > 0 ? c : d);
+    }
+  return false;
+}
+
 bool Opt::simplifyInst(Inst* i) {
   i64 r;
   if (knownBits(i))
@@ -1951,56 +2106,8 @@ bool Opt::simplifyInst(Inst* i) {
       // A following OR restores every bit the AND could clear.
       if (isC(b) && a->op == Op::And && isC(a->args[1]) && !(bounds(a->args[0]).uMask() & ~(u64)(a->args[1]->imm | b->imm)))
         return mutate2(i, Op::Or, a->args[0], b);
-      // (x << c1) | (x >>u c2) -> rotl_w(x, c1) for w = 32 or 64 (c1 + c2 == w)
-      if (!expanded) {
-        auto strip32 = [](Inst* v) {
-          if (v->op == Op::ZExt && v->imm == 32)
-            return v->args[0];
-          if (v->op == Op::And && isC(v->args[1]) && (u64)v->args[1]->imm == 0xffffffffull)
-            return v->args[0];
-          return v;
-        };
-        auto onlyLow32 = [&](Inst* v) {
-          if (v->lowBits && v->lowBits <= 32)
-            return true;
-          bool any = false;
-          for (Inst* u : v->users) {
-            if (u->dead || u->op == Op::DbgValue)
-              continue;
-            any = true;
-            for (u32 k = 0; k < u->args.n; k++)
-              if (u->args[k] == v && needs(u, k, W) > 32)
-                return false;
-          }
-          return any;
-        };
-        for (u32 side = 0; side < 2; side++) {
-          Inst *l = side ? b : a, *r = side ? a : b;
-          bool maskedL = false;
-          if (W == 64 && ((l->op == Op::ZExt && l->imm == 32) ||
-                          (l->op == Op::And && isC(l->args[1]) && (u64)l->args[1]->imm == 0xffffffffull))) {
-            l = l->args[0];
-            maskedL = true;
-          }
-          if (l->op != Op::Shl || l->ty != IT_W || !isC(l->args[1]) ||
-              r->op != Op::ShrL || r->ty != IT_W || !isC(r->args[1]))
-            continue;
-          i64 c1 = l->args[1]->imm, c2 = r->args[1]->imm;
-          if (c1 <= 0 || c2 <= 0)
-            continue;
-          u64 w = (u64)c1 + (u64)c2;
-          if (w == 64 && W == 64 && !maskedL && l->args[0] == r->args[0]) {
-            i->imm = 64;
-            return mutate2(i, Op::RotL, l->args[0], l->args[1]);
-          }
-          if (w == 32 && (W == 32 || width(r->args[0]) <= 32) &&
-              strip32(l->args[0]) == strip32(r->args[0]) &&
-              (W == 32 || maskedL || onlyLow32(i))) {
-            i->imm = 32;
-            return mutate2(i, Op::RotL, strip32(l->args[0]), l->args[1]);
-          }
-        }
-      }
+      if (!expanded && (byteTree(i) || rotation(i)))
+        return true;
       // (y ^ c1) | c2 -> y ^ (c1 | c2) when bits of c2 are known zero in y and c1
       if (isC(b) && a->op == Op::Xor && a->ty == IT_W && isC(a->args[1])) {
         Inst* y = a->args[0];
@@ -2037,6 +2144,11 @@ bool Opt::simplifyInst(Inst* i) {
       if (isK(b, 1) && invertCmp())
         return true;
       if (i->ty == IT_W && choose(i))
+        return true;
+      break;
+    case Op::RotL:
+    case Op::RotR:
+      if (!expanded && i->ty == IT_W && isC(b) && a->op == Op::Or && irSoleUser(a) && byteTree(i))
         return true;
       break;
     case Op::Shl:

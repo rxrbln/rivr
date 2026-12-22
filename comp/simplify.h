@@ -16,6 +16,9 @@ struct Simplified {
 // imm is the width of RotL and RotR
 bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 imm = 0);
 bool commutative(Op o);
+// 1 when shift count d is -c modulo w (a power of two), -1 when c is -d, else 0;
+// exact: one is w less the other, without a mask
+i32 oppositeCounts(Inst* c, Inst* d, u32 w, bool& exact);
 // x and the constant k when op a, b is x op k by reassociation
 bool reassociate(Op op, Inst* a, Inst* b, u32 wordBits, Inst*& x, i64& k);
 bool associative(Op o);
