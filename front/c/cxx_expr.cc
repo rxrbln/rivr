@@ -1,6 +1,7 @@
 // rivr - C/C++ front end (expressions, casts, lambdas, overload resolution and ADL)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+#include <cmath>
 #include "parse_priv.h"
 
 namespace rivr_c {
@@ -2193,7 +2194,7 @@ Expr* CParser::primary() {
     at++;
     expect(T_LPAREN);
     expect(T_RPAREN);
-    return fnum(__builtin_inf(), f32 ? types.tf32 : types.tf64, l);
+    return fnum(HUGE_VAL, f32 ? types.tf32 : types.tf64, l);
   }
   if (s == "__builtin_nan" || s == "__builtin_nanf" || s == "__builtin_nanl" ||
       s == "__builtin_nans" || s == "__builtin_nansf" || s == "__builtin_nansl") {

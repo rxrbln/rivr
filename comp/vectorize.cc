@@ -22,6 +22,7 @@
 // alignment (a CPU model that only prefers it: unaligned vector loops);
 // congruent ones run scalar steps up to it first. Search loops that
 // leave on lane conditions get a vector loop ahead of them (EarlyExit).
+#include <cmath>
 #include "opt.h"
 
 #ifndef RIVR_NOINLINE
@@ -1868,7 +1869,7 @@ struct Vectorizer : VecBase {
     if (!isFloat(r))
       return make(G, Op::VSplat, aty(r), k(G, r.op->op == Op::And ? -1 : 0));
     Inst* z = make(G, Op::Const, r.phi->ty);
-    z->imm = !r.minMax() ? 0 : encodeFloat(r.phi->ty, r.mm == Op::FMax ? -__builtin_inf() : __builtin_inf());
+    z->imm = !r.minMax() ? 0 : encodeFloat(r.phi->ty, r.mm == Op::FMax ? -HUGE_VAL : HUGE_VAL);
     return dotOnly() ? z : mkV(G, Op::VSplat, z);
   }
   // scalar min or max(x, acc): acc unless x is beyond it (FMin, FMax), by the
