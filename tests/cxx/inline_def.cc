@@ -4,10 +4,11 @@
 #include "tests/cxx/inline_files.h"
 
 int made;
+Pool pool;
 
 int other(Shape* s) {
   alignas(Square) char mem[sizeof(Square)];
   Shape* q = new (mem) Square(3);
   total += 10;
-  return calls(2) * 1000 + sum(1, 2) * 100 + s->area() + q->area() + adder(1)(2) + q->next();
+  return first.get() + pool.get() + calls(2) * 1000 + sum(1, 2) * 100 + s->area() + q->area() + adder(1)(2) + q->next();
 }

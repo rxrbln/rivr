@@ -44,4 +44,23 @@ inline auto adder(int k) {
   return [k](int x) { return x + k; };
 }
 
+// a class template that a member of a global's class uses
+template <class T>
+struct Twice {
+  static constexpr int value = 2 * sizeof(T);
+};
+struct Pool {
+  int n = 1;
+  template <class T>
+  int size(T) { return Twice<T>::value + n; }
+  int get() {
+    if constexpr (Twice<char>::value == 2)
+      return size('a');
+    return 0;
+  }
+  ~Pool() { puti(get()); }
+};
+extern Pool pool;   // defined by the second file
+extern Pool first;  // by the first one
+
 int other(Shape* s);

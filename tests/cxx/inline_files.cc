@@ -4,6 +4,8 @@
 // with: tests/cxx/inline_def.cc
 #include "tests/cxx/inline_files.h"
 
+Pool first;
+
 int main() {
   Square s(4);
   puti(calls(1));
@@ -16,6 +18,7 @@ int main() {
   puti(unit.v + Shape::count + Shape::LIMIT);
   puti(adder(10)(5));
   puti(made);
+  puti(pool.size(1) + first.size(2.0));
   putstr("\n");
   return 0;
 }

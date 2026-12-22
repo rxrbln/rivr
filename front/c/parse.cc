@@ -6982,7 +6982,7 @@ void CParser::inlineNames(bool gnu89) {
 
 void CParser::file(const char* path, std::string_view defs, const Vec<const char*>& dirs,
                    const Vec<const char*>& includes, u32 cStd, bool isCpp) {
-  nextFile();
+  nextFile(isCpp);
   c23 = !isCpp && cStd >= 2023;
   setLang(isCpp);
   globalNs = A.make<CxxScope>();

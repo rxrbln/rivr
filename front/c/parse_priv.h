@@ -3116,7 +3116,7 @@ struct CParser : ConstHooks {
     if (v->pub) {
       Extern* x = ext(v->name);
       x->var = v;
-      x->defined = true;
+      x->defined = !v->undef;
     }
     Stmt* s = v->decl = mkS(SK::Let, v->loc);
     s->var = v;
@@ -4578,7 +4578,8 @@ struct CParser : ConstHooks {
     addGlobal(x->var, x->init);
   }
   // each file has its own copies of C++ functions and variables, with its own
-  // types; joinCopies() makes them one, as a linker
+  // types (and, next to a C++ file, of all global variables); joinCopies()
+  // makes them one, as a linker
   static bool hasStruct(Type* t) {
     if (!t)
       return false;
@@ -4596,13 +4597,13 @@ struct CParser : ConstHooks {
     }
     return false;
   }
-  void nextFile() {
+  void nextFile(bool isCpp) {
     for (Extern* x : externs) {
       if (!x || (!x->fn && !x->var))
         continue;
       bool weak = (x->fn && x->fn->weak) || (x->var && x->var->weak);
-      bool cls = cxx && ((x->fn && hasStruct(x->fn->ty)) || (x->var && hasStruct(x->var->ty)));
-      if (!weak && !isCxxName(x->name) && !cls)
+      bool typed = x->var ? cxx || isCpp : cxx && hasStruct(x->fn->ty);
+      if (!weak && !isCxxName(x->name) && !typed)
         continue;
       const bool def = isDefined(x);  // (finish() also adds undefined ones)
       finish(x);
@@ -4656,10 +4657,14 @@ struct CParser : ConstHooks {
         pick(x->var, s->var, !s->var->undef, x->var && !x->var->undef);
     for (Stmt* s : globals) {
       Extern* x = s->var ? splitOf(s->var->name, s->var->pub) : nullptr;
-      if (x && x->var != s->var)
+      if (x && x->var != s->var) {
+        u64 size = s->var->ty->size(), def = x->var->ty->size();
+        if (s->var->tls != x->var->tls || (size && def && size != def))
+          errorAt(s->var->loc, "'%s' is declared with another type", S(x->name));
         m.copies.push(makePair(s->var, x->var));
-      else
+      } else {
         m.globals.push(s);
+      }
     }
   }
   void finishAll() {
@@ -4691,7 +4696,7 @@ struct CParser : ConstHooks {
         if ((!object || T.pe || T.macho) && x->fn && x->fn->weak && !cxx) {
           errorAt(x->useLoc, "weak function references require ELF object output");
         } else if (!object && !allowUndef) {
-          if (isCxxName(x->name) && !x->var) {
+          if (isCxxName(x->name)) {
             if (x->fn) {
               x->fn->undef = true;
               x->fn->loc = x->useLoc;
