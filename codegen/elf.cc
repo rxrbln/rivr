@@ -71,6 +71,10 @@ enum { DT_NULL = 0,
        DT_RELENT = 19,
        DT_PLTREL = 20,
        DT_JMPREL = 23,
+       DT_INIT_ARRAY = 25,
+       DT_FINI_ARRAY = 26,
+       DT_INIT_ARRAYSZ = 27,
+       DT_FINI_ARRAYSZ = 28,
        DT_FLAGS = 30,
        DT_RELACOUNT = 0x6ffffff9,
        DT_RELCOUNT = 0x6ffffffa,
@@ -1720,7 +1724,7 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
   u64 dtFlags1 = (opt.pie ? DF_1_PIE : 0) | (nplt ? DF_1_NOW : 0);
   bool relCount = nrelative && !T.relSegSym && !mips;
   bool hasPltGot = nplt || T.dynGp || mips;
-  u32 ndyn = 6 + neededOffs.n + (opt.soname ? 1 : 0) + (nrel ? 3 : 0) + (relCount ? 1 : 0) + (hasPltGot ? 1 : 0) +
+  u32 ndyn = 6 + neededOffs.n + (opt.soname ? 1 : 0) + (nrel ? 3 : 0) + (relCount ? 1 : 0) + (hasPltGot ? 1 : 0) + (o.initArray >= 0 ? 2 : 0) + (o.finiArray >= 0 ? 2 : 0) +
              (nplt ? 3 : 0) + (dtFlags ? 1 : 0) + (dtFlags1 ? 1 : 0) + (mips ? 6 : 0);
 
   // headers and tables, the code + .plt, read-only data, relro data ending at a page
@@ -1944,6 +1948,13 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
     tag(DT_JMPREL, base + jmpRelOff);
   } else if (T.dynGp) {
     tag(DT_PLTGOT, L.textVA);
+  }
+  for (bool fini : {false, true}) {
+    i32 g = fini ? o.finiArray : o.initArray;
+    if (g < 0)
+      continue;
+    tag(fini ? DT_FINI_ARRAY : DT_INIT_ARRAY, dataAddr(o, L, (u32)g));
+    tag(fini ? DT_FINI_ARRAYSZ : DT_INIT_ARRAYSZ, o.dataSize[(u32)g]);
   }
   if (dtFlags)
     tag(DT_FLAGS, dtFlags);

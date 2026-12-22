@@ -795,6 +795,13 @@ part_shared() {
 				echo "FAIL $TARGET $OPT shared C $v"; diff tests/shared/main.expect $OUT/shared-$v.out | head -5 | sed 's/^/  /'; fail=$((fail+1))
 			fi
 		done
+		# (i386 has no calls of the C library from shared objects yet)
+		if [ $TARGET != i386 ]; then if $RIVR --target $TARGET $OPT -shared tests/shared/hooks.cc -o $OUT/libhooks.so 2> $OUT/shared-hooks.err \
+			&& $scc -O2 -o $OUT/shared-hooks tests/shared/hooks_main.c -ldl 2>> $OUT/shared-hooks.err \
+			&& $srun $OUT/shared-hooks $PWD/$OUT/libhooks.so 2>> $OUT/shared-hooks.err > $OUT/shared-hooks.out \
+			&& cmp -s $OUT/shared-hooks.out tests/shared/hooks.expect; then pass=$((pass+1)); else
+			echo "FAIL $TARGET $OPT shared hooks"; head -5 $OUT/shared-hooks.err | sed 's/^/  /'; fail=$((fail+1))
+		fi; fi
 	elif sld=$(shared_ld $TARGET) && [ -n "$sld" ] && command -v ${sld%% *} > /dev/null \
 		&& scc=$(obj_cc $TARGET) && [ -n "$scc" ] && command -v ${scc%% *} > /dev/null; then
 		lonly=" (linked only)" scc=

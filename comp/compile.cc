@@ -1600,6 +1600,9 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
   if (o.got >= 0)
     for (u32 gi = (u32)o.got; gi <= (u32)o.got + nexport; gi++)
       use(gi);
+  for (i32 g : {o.initArray, o.finiArray})
+    if (g >= 0)
+      use((u32)g);
   for (const Reloc& r : o.relocs)
     if (r.skind == RS_DATA)
       use(r.sym);
@@ -1797,18 +1800,15 @@ RIVR_NOINLINE static void inferPureConst(IRModule& M, const Vec<u8>& done) {
       tarjan(tarjan, fi);
 }
 
-// a program started by rivr's _start or the JIT calls the functions of
-// .init_array (C constructors, C++ global objects) before main and those of
-// .fini_array after it, last first, as ld orders them: .init_array.N (lower
-// N first) before .init_array; with -lc main's result goes to libc's exit(),
-// which flushes stdio buffers
-RIVR_NOINLINE static void wrapMain(IRModule& M, bool libcExit) {
-  struct Hook {
-    u64 prio;
-    u32 fn;
-  };
-  Vec<Hook> init, fini;
-  for (const Global& g : M.globals) {
+struct Hook {
+  u64 prio;
+  u32 fn;
+};
+// the functions in .init_array (C constructors, C++ global objects) and
+// .fini_array, as ld orders them: .init_array.N (lower N first) before .init_array;
+// take: they are no hooks any more
+RIVR_NOINLINE static void collectHooks(IRModule& M, Vec<Hook>& init, Vec<Hook>& fini, bool take = false) {
+  for (Global& g : M.globals) {
     std::string_view s = g.section ? S(g.section) : std::string_view();
     std::string_view kind = s.substr(0, 11), num = svSub(s, 12);
     if ((kind != ".init_array" && kind != ".fini_array") || (s.size() > 11 && (s[11] != '.' || num.empty())))
@@ -1825,7 +1825,41 @@ RIVR_NOINLINE static void wrapMain(IRModule& M, bool libcExit) {
         at--;
       to.insert(at, Hook{prio, g.refs[k].index});
     }
+    if (take) {
+      g.section = 0;
+      g.refs.clear();
+    }
   }
+}
+
+// a shared object's hooks in one array each, for the dynamic loader
+RIVR_NOINLINE static void hookArrays(IRModule& M, Obj& o) {
+  Vec<Hook> init, fini;
+  collectHooks(M, init, fini, true);
+  u32 W = M.wordBits / 8;
+  auto make = [&](const Vec<Hook>& hooks, const char* name) -> i32 {
+    if (!hooks.n)
+      return -1;
+    Global& g = M.globals.add();
+    g.name = strtab.intern(name);
+    g.sect = Global::RELRO;
+    g.align = W;
+    g.size = hooks.n * W;
+    g.data.assign((u32)g.size, 0);
+    for (u32 k = 0; k < hooks.n; k++)
+      g.refs.push(GlobalRef{k * W, true, hooks[k].fn, 0});
+    return (i32)M.globals.n - 1;
+  };
+  o.initArray = make(init, "__rivr_init_array");
+  o.finiArray = make(fini, "__rivr_fini_array");
+}
+
+// a program started by rivr's _start or the JIT calls the hooks before main
+// and, last first, after it; with -lc main's result goes to libc's exit(),
+// which flushes stdio buffers
+RIVR_NOINLINE static void wrapMain(IRModule& M, bool libcExit) {
+  Vec<Hook> init, fini;
+  collectHooks(M, init, fini);
   if (!libcExit && !init.n && !fini.n)
     return;
   IRFunc* orig = M.funcs[M.mainIdx];
@@ -1968,6 +2002,8 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     pgoApply(M, opt.profileUse);
   if (M.hasMain && !opt.shared)
     wrapMain(M, opt.libcExit && opt.startStub && !T.pe && !T.macho);
+  if (opt.shared && !T.pe && !T.macho)
+    hookArrays(M, o);
   if (!opt.object)
     for (Global& g : M.globals)
       if (g.hidden)
