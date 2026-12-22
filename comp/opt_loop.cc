@@ -2328,6 +2328,10 @@ bool Opt::overwrites(Inst* i, Inst* x, Inst* obj) {
 }
 
 bool Opt::hoistInvariants(bool pureOnly) {
+  struct Edge {
+    Block* H;
+    u32 k;
+  };
   bool any = false;
   Loop L;
   // delete single-exit finite counted loops with no side effects and no live-out uses
@@ -2456,6 +2460,27 @@ bool Opt::hoistInvariants(bool pureOnly) {
       any = true;
       del = true;
       break;
+    }
+  }
+  // a preheader for loops entered by a branch (the vectorizer runs before
+  // their rotation) that compute invariants
+  if (pureOnly) {
+    Vec<Edge> entries;
+    for (Block* H : rpo) {
+      if (!loopAt(H, L) || L.P->succs.n == 1)
+        continue;
+      bool lift = false;
+      for (Block* b : L.blocks)
+        for (Inst* i : b->insts)
+          lift |= !i->dead && !isC(i) && !isCmp(i->op) && i->args.n && liftable(L, i);
+      if (lift)
+        entries.push(Edge{H, L.pk});
+    }
+    for (Edge& e : entries)
+      splitEdge(e.H, e.k);
+    if (entries.n) {
+      any = true;
+      dominators();
     }
   }
   slotEscapeAnalysis();
