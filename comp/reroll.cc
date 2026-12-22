@@ -29,7 +29,7 @@ struct Reroller {
   Inst *next = nullptr, *ext = nullptr;  // iv + K before its extension; an extension of the counter
   i64 d = 0;                             // the test's iv + d
   u32 pb = 0, K = 0, len = 0;
-  Vec<Inst*> roots;  // add(iv, j) by copy j (roots[0] unused)
+  Vec<u32> roots;    // by id: j of iv + j, also extended as the counter is, else 0
   Vec<Inst*> reds;   // the reduction phis
   Vec<Inst*> chain;  // by reduction k: its K operations, chain[k * K + j]
   Vec<Inst*> ring;   // the phis of sums of one copy each, by copy
@@ -93,10 +93,22 @@ struct Reroller {
     return false;
   }
 
+  // x = (iv + s) + j, s invariant: what iv + s, an operation of copy 0, is in copy j
+  RIVR_NOINLINE Inst* shifted(Inst* x, i64& j) {
+    Inst* a = x->op == Op::Add && x->args[1]->op == Op::Const ? x->args[0] : nullptr;
+    if (!a || !inB(a) || a->op != Op::Add || (a->args[0] == iv) == (a->args[1] == iv) || cp[a->id] != 0)
+      return nullptr;
+    Inst* s = a->args[a->args[0] == iv];
+    if (!constLike(s) && (s->bb == H || (inB(s) && cp[s->id] >= 0)))
+      return nullptr;
+    j = x->args[1]->imm;
+    return j >= 1 && j < (i64)K ? a : nullptr;
+  }
+
   // a operand of copy 0's value, b the same operand of copy j's
   RIVR_NOINLINE bool same(Inst* a, Inst* b, u32 j) {
     if (a == iv)
-      return b == roots[j];
+      return roots[b->id] == j;
     i32 k = redOf(a);
     if (k >= 0)
       return b == chain[(u32)k * K + j - 1];
@@ -141,16 +153,19 @@ struct Reroller {
         d >= r.step->imm)
       return false;
     K = (u32)r.step->imm;
-    roots.assign(K, nullptr);
+    roots.assign(f->nextId, 0);
+    Vec<bool> rooted;
+    rooted.assign(K, false);
     auto root = [&](Inst* x) {
-      if (x->op != Op::Add || x->args[0] != iv || x->args[1]->op != Op::Const || x->args[1]->imm < 1 ||
-          x->args[1]->imm >= (i64)K || roots[x->args[1]->imm])
+      if (ext && x->op == ext->op && x->imm == ext->imm)
+        return (roots[x->id] = roots[x->args[0]->id]) != 0;
+      if (x->op != Op::Add || x->args[0] != iv || x->args[1]->op != Op::Const || x->args[1]->imm < 1 || x->args[1]->imm >= (i64)K)
         return false;
-      roots[x->args[1]->imm] = x;
-      return true;
+      roots[x->id] = (u32)x->args[1]->imm;
+      return rooted[roots[x->id]] = true;
     };
     for (Inst* x : H->insts) {
-      if (x->dead || dbg(x) || x == cmp || x == t || x == iv || x == cmp->args[0] || constLike(x) || root(x))
+      if (x->dead || dbg(x) || x == cmp || x == t || x == iv || root(x) || x == cmp->args[0] || constLike(x))
         continue;
       if (x->op != Op::Phi)
         return false;
@@ -178,8 +193,14 @@ struct Reroller {
       if (x->op == Op::Phi || x->vol || (!isPure(x->op) && x->op != Op::Store))
         return false;
       i32 c = cp[x->id] >= 0 ? cp[x->id] : -1;
+      i64 sj = 0;
+      bool sh = c < 0 && shifted(x, sj);
+      if (sh)
+        c = (i32)sj;
       for (Inst* a : x->args) {
-        i32 at = a == iv ? 0 : find(roots, a);
+        if (sh)
+          break;
+        i32 at = a == iv ? 0 : roots[a->id] ? (i32)roots[a->id] : -1;
         if (constLike(x) || constLike(a) || (!inB(a) && at < 0 && redOf(a) < 0))
           continue;
         if (redOf(a) >= 0) {
@@ -217,7 +238,7 @@ struct Reroller {
       order.push(x);
     }
     for (u32 j = 1; j < K; j++)
-      if (!roots[j] || cnt[j] != cnt[0])
+      if (!rooted[j] || cnt[j] != cnt[0])
         return false;
     len = cnt[0];
     if (!len)
@@ -239,6 +260,9 @@ struct Reroller {
     for (u32 j = 1; j < K; j++)
       for (u32 q = 0; q < len; q++) {
         Inst *a = flat[q], *b = flat[j * len + q];
+        i64 sj;
+        if (shifted(b, sj) == a && sj == (i64)j)
+          continue;
         if (a->op != b->op || a->ty != b->ty || a->size != b->size || a->sign != b->sign || a->imm != b->imm ||
             a->aux != b->aux || a->tc != b->tc || a->args.n != b->args.n)
           return false;

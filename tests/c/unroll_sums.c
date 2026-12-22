@@ -2,6 +2,7 @@
 // counters: re-rolled and vectorized, against the same steps one by one
 // codegen: x86-64 - fzero mulps|vmulps
 // codegen: x86-64 - ints2 paddd|vpaddd
+// codegen: x86-64 - offset paddd|vpaddd
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "rt.h"
@@ -69,6 +70,34 @@ __attribute__((noinline)) int crossed(const int *a, int n) {
   return x - 3 * y;
 }
 
+// the bound in memory, an offset added to the index
+struct bank {
+  const int *a, *b;
+  int n;
+};
+__attribute__((noinline)) int offset(const struct bank *k, int from) {
+  const int *a = k->a, *b = k->b;
+  int x = 0, y = 0, i;
+  for (i = 0; i + 1 < k->n; i += 2) {
+    x += a[from + i] * b[i];
+    y += a[from + i + 1] * b[i + 1];
+  }
+  if (i < k->n)
+    x += a[from + i] * b[i];
+  return x - 7 * y;
+}
+
+// the second index is one more than the first's element, not the next element
+__attribute__((noinline)) int indirect(const int *a, const int *b, int n) {
+  int x = 0, y = 0;
+  for (int i = 0; i + 1 < n; i += 2) {
+    long k = i + b[i];
+    x += a[k];
+    y += a[k + 1];
+  }
+  return x - 7 * y;
+}
+
 #define N 75
 static volatile int sink;
 
@@ -105,10 +134,12 @@ CHECK(unsigned, xo2, unsigned, ^, unsigned long)
 
 int main(void) {
   static int a[N];
+  static int d[2 * N];
   static float f[N], g[N];
-  int bad4 = 0, bad3 = 0, badc = 0, badf = 0, wrap = 0;
+  int bad4 = 0, bad3 = 0, badc = 0, bado = 0, badi = 0, badf = 0, wrap = 0;
   for (int j = 0; j < N; j++) {
     a[j] = j * 1234567 ^ j << 27;
+    d[j] = d[N + j] = j * 11 % 17;
     f[j] = j % 9;
     g[j] = j % 5 + 1;
   }
@@ -134,6 +165,16 @@ int main(void) {
       sink = i;
       c[sink % 2 ^ 1] += a[sink];
     }
+    unsigned o[2] = {0, 0}, e[2] = {0, 0};
+    struct bank k = {d, d + 5, n};
+    for (i = 0; i < n; i++) {
+      sink = i;
+      o[sink % 2] += d[3 + sink] * d[5 + sink];
+      if (i < n / 2 * 2)
+        e[sink % 2] += d[(sink & ~1) + d[N + (sink & ~1)] + sink % 2];
+    }
+    bado += (unsigned)offset(&k, 3) != o[0] - 7 * o[1];
+    badi += (unsigned)indirect(d, d + N, n) != e[0] - 7 * e[1];
     badc += (unsigned)crossed(a, n) != c[0] - 3 * c[1];
   }
   // a counter that wraps in the first test (32-bit pointers, a[-1] and a[0])
@@ -146,6 +187,6 @@ int main(void) {
   }
   I(check_fl2()), I(check_db2()), I(check_ints2()), I(check_sh2()), I(check_by2()), I(check_ll2()), I(check_xo2());
   NL;
-  I(bad4), I(badf), I(bad3), I(badc), I(wrap), I(s[0]), I(s[1]);
+  I(bad4), I(badf), I(bad3), I(badc), I(bado), I(badi), I(wrap), I(s[0]), I(s[1]);
   NL;
 }

@@ -2463,7 +2463,7 @@ bool Opt::hoistInvariants(bool pureOnly) {
     }
   }
   // a preheader for loops entered by a branch (the vectorizer runs before
-  // their rotation) that compute invariants
+  // their rotation) that compute invariants or load them in their test
   if (pureOnly) {
     Vec<Edge> entries;
     for (Block* H : rpo) {
@@ -2472,7 +2472,8 @@ bool Opt::hoistInvariants(bool pureOnly) {
       bool lift = false;
       for (Block* b : L.blocks)
         for (Inst* i : b->insts)
-          lift |= !i->dead && !isC(i) && !isCmp(i->op) && i->args.n && liftable(L, i);
+          lift |= !i->dead && !isC(i) && !isCmp(i->op) && i->args.n &&
+                  liftable(L, i->op == Op::Load && b == H ? i->args[0] : i);
       if (lift)
         entries.push(Edge{H, L.pk});
     }
@@ -2617,7 +2618,7 @@ bool Opt::hoistInvariants(bool pureOnly) {
         if (invariantOp(L, x, uncondBlock && !trapped)) {
           hoistExpr(L, x, L.P);
           any = hoistedInB = true;
-        } else if (!pureOnly && x->op == Op::Load && canHoistLoad(x, uncondBlock && !trapped)) {
+        } else if ((!pureOnly || b == L.H) && x->op == Op::Load && canHoistLoad(x, uncondBlock && !trapped)) {
           hoistExpr(L, x, L.P);
           hoistedLoads++;
           any = hoistedInB = true;
