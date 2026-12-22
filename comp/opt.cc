@@ -2749,16 +2749,18 @@ RIVR_NOINLINE bool Opt::factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, const L
   return any;
 }
 
+static Vec<u32> placeAt;  // place: by id, the node + 1 of an instruction in its list, all 0 between calls
+
 // the new operations [from, to) each right after its latest operand, not before
 // the tree's first: a list ordered by labels (Bender, Cole, Demaine, Farach-Colton
 // and Zito, "Two Simplified Algorithms for Maintaining Order in a List", ESA 2002)
 RIVR_NOINLINE void Opt::place(Block* b, u32 lo, u32 from, u32 to) {
+  Vec<u32>& at = placeAt;
   struct Node {
     u32 next, prev;
     u64 label;
   };
   static Vec<Node> nd;
-  static Vec<u32> at;  // by id: the node + 1 of an instruction in the list
   const u64 U = 1ull << 62;
   u32 n = to - lo, head = n;
   nd.resize(n + 1);
@@ -2818,7 +2820,6 @@ RIVR_NOINLINE void Opt::place(Block* b, u32 lo, u32 from, u32 to) {
     b->insts[j++] = old[p];
   }
   trimScratchVec(nd);
-  trimScratchVec(at);
   trimScratchVec(old);
 }
 
@@ -3058,6 +3059,7 @@ bool Opt::reassociateByRank() {
       k = j;
       any = true;
     }
+  trimScratchVec(placeAt);
   return any;
 }
 
