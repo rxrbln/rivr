@@ -4,6 +4,7 @@
 #include "arm.h"
 #include "codegen/arm/neon.h"
 #include "codegen/isel.h"
+#include "comp/simplify.h"
 
 namespace arm {
 
@@ -1305,8 +1306,21 @@ struct Sel : ISel {
   }
   bool dataNear(i64 d, u32 size) override { return (d >= 0 && !(d & (size - 1)) && d / size < 4096) || (d >= -256 && d < 256); }
 
+  // x extends 32 bits of a value in a register: the extension (UXTW 2,
+  // SXTW 6) an index takes along, else 0
+  u32 indexExt(Inst* x) {
+    bool mask = x->op == ::Op::And && isC(x->args[1]) && (u64)x->args[1]->imm == 0xffffffffull;
+    if (!mask && ((x->op != ::Op::SExt && x->op != ::Op::ZExt) || x->imm != 32))
+      return 0;
+    return !inReg(x->args[0]) ? 0 : x->op == ::Op::SExt ? 6
+                                                        : 2;
+  }
+
   RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
+    // unscaled, either operand is the index
+    if (r.index && !r.shift && r.slot < 0 && indexExt(r.base) && !indexExt(r.index))
+      std::swap(r.base, r.index);
     if (r.slot >= 0) {
       m.r[baseIdx] = SP;
       m.flags = MF_FRAME;
@@ -1327,18 +1341,8 @@ struct Sel : ISel {
     m.imm = r.disp;
     if (!r.index)
       return;
-    u32 opt = 0;
-    Inst* idx = r.index;
-    if (idx->op == ::Op::SExt && idx->imm == 32 && inReg(idx->args[0])) {
-      idx = idx->args[0];
-      opt = 6;  // SXTW
-    } else if (idx->op == ::Op::ZExt && idx->imm == 32 && inReg(idx->args[0])) {
-      idx = idx->args[0];
-      opt = 2;  // UXTW
-    } else if (idx->op == ::Op::And && isC(idx->args[1]) && (u64)idx->args[1]->imm == 0xffffffffull && inReg(idx->args[0])) {
-      idx = idx->args[0];
-      opt = 2;  // UXTW
-    }
+    u32 opt = indexExt(r.index);
+    Inst* idx = opt ? r.index->args[0] : r.index;
     u32 x = m.nd + m.nu++;
     m.r[x] = reg(idx);
     m.base = (u8)baseIdx;
@@ -2814,9 +2818,11 @@ struct Sel : ISel {
       }
       break;
     }
-    // the W forms clear the upper 32 bits; 16-bit rev16 swaps both halfwords, so mask to 16 bits
+    // the W forms clear the upper 32 bits; rev16 swaps both halfwords: mask to 16 bits unless the upper one is zero
     case ::Op::Bswap:
-      if (i->imm == 16) {
+      if (i->imm == 16 && (knownZeroBits(a, 64) >> 16 & 0xffff) == 0xffff) {
+        putI(REV16W, v(i), reg(a), 0);
+      } else if (i->imm == 16) {
         u32 t = newV();
         putI(REV16W, t, reg(a), 0);
         putIA(UBFM, v(i), t, 15 << 8, 1);
