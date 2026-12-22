@@ -280,6 +280,8 @@ int main(int argc, char** argv) {
       if (!listing.empty())
         fatal("specify only one listing option");
       listing = a;
+    } else if (a == "-fPIC" || a == "-fpic" || a == "-fPIE" || a == "-fpie") {
+      pic = true;
     } else if (a == "--host-target") {
       if (!host)
         return 1;

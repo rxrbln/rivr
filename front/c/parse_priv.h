@@ -573,6 +573,7 @@ struct Spec {
        isRef = false, isRvalRef = false, isAuto = false, ptrConst = false;
   u32 align = 0;  // _Alignas / __attribute__((aligned))
   Sym section = 0;
+  bool weak = false;
   CxxScope* enumScope = nullptr;
   CxxClassTmpl* ctadTmpl = nullptr;
   u8 store = K_NONE, rank = 0;
@@ -3685,14 +3686,18 @@ struct CParser {
     }
     // a static executable has no other place for them
     for (Extern* x : externs)
-      if (x && !object && !allowUndef && (x->used || x->wanted) && !isDefined(x) && !x->elsewhere) {
-        if (isCxxName(x->name) && !x->var) {
-          if (x->fn) {
-            x->fn->undef = true;
-            x->fn->loc = x->useLoc;
+      if (x && (x->used || x->wanted) && !isDefined(x) && !x->elsewhere) {
+        if ((!object || T.pe || T.macho) && x->fn && x->fn->weak && !cxx) {
+          errorAt(x->useLoc, "weak function references require ELF object output");
+        } else if (!object && !allowUndef) {
+          if (isCxxName(x->name) && !x->var) {
+            if (x->fn) {
+              x->fn->undef = true;
+              x->fn->loc = x->useLoc;
+            }
+          } else {
+            errorAt(x->useLoc, "'%s' is not defined in the files given", S(x->name));
           }
-        } else {
-          errorAt(x->useLoc, "'%s' is not defined in the files given", S(x->name));
         }
       }
     if (!object) {
