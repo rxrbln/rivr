@@ -2127,6 +2127,26 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
   return d;
 }
 
+// the enum of a call's argument, its name looked up from here, then from sc
+CxxScope* CParser::cxxArgEnum(Expr* e, CxxScope* sc) {
+  Sym es = getExprEnum(e);
+  if (!es && e->k == EK::Int && e->sym)
+    es = e->sym;
+  if (!es)
+    return nullptr;
+  if (Ent* te = cxxLookupTag(es); te && te->enumScope)
+    return te->enumScope;
+  if (CxxScope* esc = cxxLookupScope(es))
+    return esc;
+  for (; sc; sc = sc->parent) {
+    if (Ent* te = cxxLookupInScope(sc, es, true); te && te->enumScope)
+      return te->enumScope;
+    if (CxxScope* esc = sc->findSubNs(es))
+      return esc;
+  }
+  return nullptr;
+}
+
 bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicitArgs, const Vec<Expr*>& args,
                                 Vec<CxxTmplArg>& outDeduced) {
   if (ft->isGenericLambda && !ft->lamExplTParams) {
@@ -2140,6 +2160,7 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
       a.rank = args[k]->cRank;
       a.isRef = isLval(args[k]);
       a.cnst = (bool)args[k]->cConst;
+      a.enumScope = cxxArgEnum(args[k], ft->scope);
       outDeduced.push(a);
     }
     return true;
@@ -2355,22 +2376,7 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
       actual.cnst = args[k]->cConst;
       actual.ptrConst = args[k]->cPtrConst;
       actual.isRef = isLval(args[k]);
-      Sym es = getExprEnum(args[k]);
-      if (!es && args[k]->k == EK::Int && args[k]->sym)
-        es = args[k]->sym;
-      if (es) {
-        if (Ent* te = cxxLookupTag(es); te && te->enumScope)
-          actual.enumScope = te->enumScope;
-        else if (CxxScope* esc = cxxLookupScope(es))
-          actual.enumScope = esc;
-        if (!actual.enumScope) {
-          for (CxxScope* sc = ft->scope; sc && !actual.enumScope; sc = sc->parent)
-            if (Ent* te = cxxLookupInScope(sc, es, true); te && te->enumScope)
-              actual.enumScope = te->enumScope;
-            else if (CxxScope* esc = sc->findSubNs(es))
-              actual.enumScope = esc;
-        }
-      }
+      actual.enumScope = cxxArgEnum(args[k], ft->scope);
       if (!cxxMatchPattern(paramRanges[k].first, paramRanges[k].second, actual, ft->params, bound, outDeduced, ft->scope, true)) {
         okMatch = false;
         break;
@@ -2395,22 +2401,7 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
       actual.cnst = args[k]->cConst;
       actual.ptrConst = args[k]->cPtrConst;
       actual.isRef = isLval(args[k]);
-      Sym es = getExprEnum(args[k]);
-      if (!es && args[k]->k == EK::Int && args[k]->sym)
-        es = args[k]->sym;
-      if (es) {
-        if (Ent* te = cxxLookupTag(es); te && te->enumScope)
-          actual.enumScope = te->enumScope;
-        else if (CxxScope* esc = cxxLookupScope(es))
-          actual.enumScope = esc;
-        if (!actual.enumScope) {
-          for (CxxScope* sc = ft->scope; sc && !actual.enumScope; sc = sc->parent)
-            if (Ent* te = cxxLookupInScope(sc, es, true); te && te->enumScope)
-              actual.enumScope = te->enumScope;
-            else if (CxxScope* esc = sc->findSubNs(es))
-              actual.enumScope = esc;
-        }
-      }
+      actual.enumScope = cxxArgEnum(args[k], ft->scope);
       Vec<bool> pb;
       Vec<CxxTmplArg> pd;
       pb.resize(ft->params.n);
@@ -2660,10 +2651,15 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& ar
         if (!pd.isRef)
           pt = pt->kind == Type::Array ? types.ptr(pt->elem) : isFnType(pt) ? pt->elem
                                                                             : pt;
-        u8 prk = psp.isAuto && pi < args.n ? args[pi].rank : 0;
-        d.params.push(Param_{pd.name, pt, pd.loc, 0, pd.isRef, pd.isRvalRef, pd.cnst, pd.ptrConst, prk, 0, 0});
+        bool given = psp.isAuto && pi < args.n;
+        u8 prk = given ? args[pi].rank : pt == psp.ty ? psp.rank
+                                                      : 0;
+        CxxScope* pes = given ? args[pi].enumScope : pt == psp.ty ? psp.enumScope
+                                                                  : nullptr;
+        d.params.push(Param_{pd.name, pt, pd.loc, prk, pd.isRef, pd.isRvalRef, pd.cnst, pd.ptrConst, 0, 0, 0, pes});
         ts.push(pd.isRef ? types.ptr(pt->plain()) : pt->plain());
-        if (psp.isAuto)
+        // a deduced argument for each parameter, not only those of auto
+        if (psp.isAuto || !ft->lamExplTParams)
           pi++;
         if (!accept(T_COMMA))
           break;

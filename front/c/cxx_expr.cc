@@ -4263,7 +4263,8 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
             defEnd = at;
           }
           params.push(Param_{pd.name, pt, pd.loc, pt == psp.ty ? psp.rank : (u8)0, pd.isRef, pd.isRvalRef, pd.cnst,
-                             pd.ptrConst, defStart, defEnd, 0});
+                             pd.ptrConst, defStart, defEnd, 0,
+                             pt == psp.ty ? psp.enumScope : nullptr});
           paramTys.push(pd.isRef ? types.ptr(pt->plain()) : pt->plain());
         } while (accept(T_COMMA));
       }

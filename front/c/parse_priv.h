@@ -3143,6 +3143,7 @@ struct CParser {
                              const Vec<CxxTmplArg>* args, const Loc& l);
   CStruct* instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, const Loc& l, bool fwdOnly = false);
   CxxFunc* cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, Sym tmplKey);
+  CxxScope* cxxArgEnum(Expr* e, CxxScope* sc);
   bool cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicitArgs, const Vec<Expr*>& args,
                          Vec<CxxTmplArg>& outDeduced);
   void cxxDefineTmplFuncBody(CxxFunc* cf) {
