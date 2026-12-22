@@ -1076,9 +1076,15 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
     u8 bk = key();
     at++;
     expect(T_LPAREN);
-    if (T.cc != CC_SYSV_X64 && T.cc != CC_AAPCS64)
+    if (!vaDefs())
       cError(l, "stdarg builtins are not supported on this target yet");
     auto vaPtr = [&](Expr* e) -> Expr* {
+      if (!tvaTag) {
+        if (e->ty->plain() != tvalist || !isLval(e))
+          cError(e->loc, "expected va_list");
+        taken(e);
+        return addrOf(e, types.ptr(tvalist));
+      }
       if (T.cc == CC_AAPCS64 && e->ty->plain() == tvaTag) {
         taken(e);
         Expr* a = mk(EK::AddrOf, types.ptr(tvaTag), e->loc);
@@ -1131,6 +1137,21 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
     expect(T_RPAREN);
     needComplete(ty, l);
     noLongDouble(ty, l);
+    if (!tvaTag) {
+      // System V i386 ABI: the arguments in memory one after another, in words
+      Vec<Stmt*> ss;
+      Var* pv = newVar(0, ap->ty, l);
+      ss.push(let(pv, ap, l));
+      Type* pu8 = types.ptr(types.tu8);
+      Var* av = newVar(0, pu8, l);
+      ss.push(let(av, retype(deref(nameOf(pv, l), l), pu8), l));
+      Expr* next = mk(EK::Binary, pu8, l);
+      next->op = T_PLUS;
+      next->a = nameOf(av, l);
+      next->b = num((i64)((ty->size() + 3) & ~3ull), tintptr(), l);
+      ss.push(exprStmt(assign(deref(nameOf(pv, l), l), retype(next, tvalist), l)));
+      return seq(ss, deref(retype(nameOf(av, l), types.ptr(ty)), l));
+    }
     if (ty->kind == Type::Struct || ty->kind == Type::Array)
       cError(l, "va_arg of aggregate type is not supported yet");
     bool isFp = ty->isFloat();

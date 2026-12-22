@@ -562,7 +562,7 @@ struct Lower {
     }
     if (e->builtin == BI_VASTART) {
       Inst* ap = rval(e->args[0]);
-      Inst* s = emit(Op::VaStart, ap, vaSave);
+      Inst* s = emit(Op::VaStart, ap, vaSave ? vaSave : ap);
       s->ty = IT_VOID;
       memSync();
       mem.clear();
@@ -3361,7 +3361,8 @@ struct Lower {
     sretPtr = sig.sret ? arg(IT_W) : nullptr;
     f->sret = sig.sret;
     vaSave = nullptr;
-    if (f->variadic) {
+    // (i386: all arguments are in memory)
+    if (f->variadic && M.cc != CC_I386) {
       u32 id = f->slots.n;
       f->slots.push(Slot{M.cc == CC_AAPCS64 ? 192u : 176u, 16});
       f->vaSaveSlot = id;

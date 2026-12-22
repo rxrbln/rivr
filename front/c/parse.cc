@@ -3034,7 +3034,7 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l) {
     ts.push(types.tcount);
     return;
   }
-  if (n == "i386")
+  if (T.cc == CC_I386)
     return;
   if (n == "ppc") {
     // without floats cr6 needs no value (System V PowerPC ABI 3-21)
@@ -3867,7 +3867,7 @@ void CParser::define(Declor& d, const Spec& sp) {
     x->defined = true;
   Type* ft = d.ty->elem;
   if (variadic(ft)) {
-    if (T.cc != CC_SYSV_X64 && T.cc != CC_AAPCS64)
+    if (!vaDefs())
       cError(d.loc, "definitions of functions with '...' are not supported yet");
     f->variadic = true;
     Vec<Type*> fixed;
