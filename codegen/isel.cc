@@ -2699,6 +2699,9 @@ bool ISel::placeAddr(const Addr& r, MInst& m, u32 bi, u32 size, u32 dataBase, bo
 
 void ISel::stdJumpTable(Inst* i, const JumpTableOps& jt) {
   u32 t = newV(), e = newV(), tb = table(i->bb);
+  bool abs = jt.flags & JT_ABS;
+  for (u32 k = 0; abs && k < mf.blocks[tb].insts.n; k++)
+    mf.blocks[tb].insts[k].imm = 1;
   MInst& l = putSym(jt.lab, t, tb);
   if (jt.flags & JT_LAB_TEMP)
     l.r[l.nd++] = newV();
@@ -2731,12 +2734,12 @@ void ISel::stdJumpTable(Inst* i, const JumpTableOps& jt) {
       putR(jt.add, p, t, idx);
     putI(jt.ld, e, p, 0);
   }
-  if (jt.sext)
+  if (jt.sext && !abs)
     putI(jt.sext, e, e, jt.sextImm);
   u32 q = e;
-  if (jt.flags & JT_2ADDR_ADD)
+  if (!abs && (jt.flags & JT_2ADDR_ADD))
     put2(jt.add, e, t);
-  else {
+  else if (!abs) {
     q = newV();
     putR(jt.add, q, t, e);
   }

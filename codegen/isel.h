@@ -579,7 +579,8 @@ struct ISel {
               JT_SH2_BASE = 4,    // sh2add(p, t, idx) instead of sh2add(p, idx, t)
               JT_2ADDR_SHL = 8,   // 2-address shift: copyTo(s, a); put2i(shl, s, 2)
               JT_2ADDR_ADD = 16,  // 2-address add: put2(add, e, t)
-              JT_LAB_TEMP = 32    // lab needs a second temp def (SPARC PIC)
+              JT_LAB_TEMP = 32,   // lab needs a second temp def (SPARC PIC)
+              JT_ABS = 64         // entries of the targets' addresses: what ld loads is the jump's operand
   };
   struct JumpTableOps {
     u16 lab = 0, ld = 0, add = 0, jr = 0;

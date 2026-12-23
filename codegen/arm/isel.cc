@@ -118,8 +118,8 @@ static const VecForm sveForms[] = {
 namespace {
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 ext)
-      : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2), fhm(ext & EXT_FHM) {
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 ext, bool abs)
+      : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2), fhm(ext & EXT_FHM), absTables(abs) {
     vec = sve ? sveForms : neonForms;
     nvec = sve ? countof(sveForms) : countof(neonForms);
     foldsData = true;
@@ -137,6 +137,7 @@ struct Sel : ISel {
   }
 
   bool sve, sve2, fhm;  // SVE instead of NEON, SVE2, FEAT_FHM
+  bool absTables;       // jump tables of absolute addresses
   using Shrn = NeonShrn;
   struct StoreGrp {
     Inst* first = nullptr;
@@ -3109,8 +3110,10 @@ struct Sel : ISel {
       break;
     }
     case ::Op::CondBr: branch(i); break;
-    // the table holds the targets' offsets from its start
-    case ::Op::JumpTable: stdJumpTable(i, {ADRB, LDRSW, ADD, BRR, 0, 0, 0, JT_IDX}); break;
+    // the table holds the targets' offsets from its start, in code at a fixed address the targets
+    case ::Op::JumpTable:
+      stdJumpTable(i, {ADRB, absTables ? (u16)LDRW : (u16)LDRSW, ADD, BRR, 0, 0, 0, (u8)(absTables ? JT_IDX | JT_ABS : JT_IDX)});
+      break;
     case ::Op::Ret: {
       if (!i->args.n || !f.abi.rets[0].fp || i->args[0]->ty != IT_W) {
         stdRet(i, P_RET);
@@ -3180,7 +3183,7 @@ void ARM::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   }
   if (f.hasAlloca)
     reserveRegs(mf, RC_INT, X29);
-  Sel s(m, f, mf, ext);
+  Sel s(m, f, mf, ext, fixedLow);
   s.tgt = this;
   s.supportsTls = tls.set;
   if (vec) {

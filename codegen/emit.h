@@ -96,6 +96,7 @@ struct Emitter {
   // a jump table entry (OP_TABLE imm 1) of the absolute address of the
   // function's code at off
   virtual void tableAbs(u32 off) { fatal("internal: no absolute jump tables"); }
+  virtual u32 tableAbsSize() { return o.ir && o.ir->wordBits == 64 ? 8 : 4; }
   // delay slots: the FillWay set of transfer m (0: none to fill), m as the
   // filler sees it, the registers transfer m reads and writes before its
   // slot runs (condition, link register), and the instructions needed

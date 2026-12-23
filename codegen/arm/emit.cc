@@ -1478,6 +1478,12 @@ struct A64Emitter : Emitter {
     for (u32 k = 0; k < bytes; k += 4)
       b32(0xD503201F);
   }
+  // fixed addresses have 31 bits (fixedLow)
+  u32 tableAbsSize() override { return 4; }
+  void tableAbs(u32 off) override {
+    reloc(REL_ABS32, RS_FUNC, f.index, off);
+    b32(0);
+  }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BCC || m.op == CBNZ || m.op == CBZ || m.op == TBZ || m.op == TBNZ; }
@@ -2410,6 +2416,12 @@ void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
 
 void ARM::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 a;
+  if (r.kind == REL_ABS32) {
+    if (S >> 32)
+      fatal("relocation out of range");
+    setN(&o.text[r.off], S, 4, bigEndian);
+    return;
+  }
   a = (u32)getN(&o.text[r.off], 4, bigEndian);
   if (r.kind == REL_CALL26 || r.kind == REL_JUMP26) {
     i64 d = (i64)(S - P);
@@ -2479,6 +2491,10 @@ void arm::ARM::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   if (r.kind == REL_TLSLE) {
     out.push(ElfReloc{r.off, 549, 0, false});      // R_AARCH64_TLSLE_ADD_TPREL_HI12
     out.push(ElfReloc{r.off + 4, 551, 0, false});  // R_AARCH64_TLSLE_ADD_TPREL_LO12_NC
+    return;
+  }
+  if (r.kind == REL_ABS32) {
+    out.push(ElfReloc{r.off, 258, 0, false});  // R_AARCH64_ABS32
     return;
   }
   static const u32 lo[] = {278, 284, 285, 286, 299};  // R_AARCH64_LDST8, 16, 32, 64, 128_ABS_LO12_NC

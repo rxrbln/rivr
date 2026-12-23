@@ -1664,6 +1664,28 @@ Working end to end on all targets:
   924585 to 866408). The benchmark kernels' loops keep their alignment;
   LINPACK's `daxpy_r` had three `nop` runs in its setup before its
   loops, Sobel's outer loop ran three `nop`s per row after its inner loop.
+- AArch64 jump tables of absolute addresses in code that runs where it is
+  linked (`Target::fixedLow`: static executables at a base of 31 bits,
+  objects with `-fno-pie`; not `--pic`, the JIT, shared objects, Mach-O or
+  PE): the entries are the targets' addresses in 32 bits
+  (`R_AARCH64_ABS32` in objects, `Emitter::tableAbsSize`), the jump is
+  `adr x, table`, `ldr w, [x, i, lsl #2]`, `br x` (the load of a W
+  register clears the upper half, Arm ARM C6.2.166) instead of `adr`,
+  `ldrsw`, `add`, `br` with the offsets from the table (`JT_ABS` of
+  `stdJumpTable`; the tables keep their size, where entries of 8 bytes
+  added 2.8% to Lua's code). Measured before the change (executed
+  instructions under qemu, per function and instruction kind by
+  `tests/bench/insnkinds.cc`): Lua's `luaV_execute` ran 4054.9 million
+  instructions against GCC 16's 3834.7 (+5.7%) for 156.7 million table
+  jumps of four instructions against GCC's two (`ldr x, [x24, x0, lsl
+  #3]`, `br`, the table's address kept in a register). Programs (static,
+  `-O2`, qemu): Lua 8419.6 to 8251.6 million instructions (-2.0%), zstd -3
+  119.83 to 119.28 (-0.5%), bzip2 and zstd -d unchanged, Lua's code 320
+  bytes less; Dhrystone -2.3% (`tests/bench/qemu-insns.sh arm64`), the
+  other kernels unchanged (`tests/opt/a64jumptab.rv`). The table's address
+  is still computed at each jump (`adr`, one instruction without inputs):
+  the machine LICM leaves chains of one instruction inside loops with
+  calls, and the tail duplication knows a table jump by its `adr`.
 - Narrow induction increments: an extension from b bits of `p + 1`, `p`
   a b-bit value, is dropped where `p < n` for a b-bit `n`: a branch on it
   dominates the increment, or every value entering the phi `p` is below

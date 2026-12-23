@@ -1002,7 +1002,7 @@ void Emitter::run() {
       if (u32 ba = blockAlign(b))
         pad[b] += (ba - (base + pos + pad[b]) % ba) % ba;
       // jump tables align to their entries (16-bit instructions before)
-      u32 te = f.blocks[b].insts.n && f.blocks[b].insts[0].imm && o.ir && o.ir->wordBits == 64 ? 8 : 4;
+      u32 te = f.blocks[b].insts.n && f.blocks[b].insts[0].imm ? tableAbsSize() : 4;
       if (f.blocks[b].insts.n && f.blocks[b].insts[0].op == OP_TABLE)
         pad[b] += (te - (base + pos + pad[b]) % te) % te;
       pos += pad[b];
@@ -1010,7 +1010,7 @@ void Emitter::run() {
       for (u32 j = 0; j < f.blocks[b].insts.n; j++, k++) {
         tmp.clear();
         dummy.clear();
-        if (list[k]->op == OP_TABLE && list[k]->imm && o.ir && o.ir->wordBits == 64)
+        if (list[k]->op == OP_TABLE && list[k]->imm && tableAbsSize() == 8)
           b64(0);
         else if (list[k]->op == OP_TABLE)
           b32(0);
