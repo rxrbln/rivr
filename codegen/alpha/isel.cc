@@ -253,7 +253,7 @@ struct Sel : ISel {
     return t;
   }
 
-  RIVR_NOINLINE void fop(Inst* i) {
+  void fop(Inst* i) override {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     bool s = a->ty == IT_F32;
@@ -348,19 +348,6 @@ struct Sel : ISel {
     putI(sign ? SRA : SRL, rd, t, 64 - bits);
   }
 
-  // and-not, or-not, xor-not: the operand under a Not
-  RIVR_NOINLINE bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) {
-    Inst* y = b->op == ::Op::Not ? b->args[0] : nullptr;
-    if (!y && a->op == ::Op::Not) {
-      y = a->args[0];
-      std::swap(a, b);
-    }
-    if (!y)
-      return false;
-    u32 ra = reg(a), ry = reg(y);
-    putR(op, v(d), ra, ry);
-    return true;
-  }
   // and, or, xor with a constant whose complement is a literal: bic, ornot, eqv
   RIVR_NOINLINE bool notLit(u16 op, Inst* d, Inst* a, Inst* b) {
     if (!isC(b) || fitsLit(b->imm) || !fitsLit(~b->imm))
@@ -404,9 +391,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {STB, STW, STL, STQ};
-    u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
-                           : i->size == 4   ? 2
-                                            : 3;
+    u32 k = log2u(i->size);
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 4 ? STS : STT) : ops[k], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
@@ -605,25 +590,6 @@ struct Sel : ISel {
     case ::Op::CallRes: putMov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
     case ::Op::Sp: putMov(v(i), SP); break;
     case ::Op::Arg: stdArg(i); break;
-    case ::Op::FEq:
-    case ::Op::FNe:
-    case ::Op::FLt:
-    case ::Op::FLe:
-      if (!folded[i->id])
-        fop(i);
-      break;
-    case ::Op::FAdd:
-    case ::Op::FSub:
-    case ::Op::FMul:
-    case ::Op::FDiv:
-    case ::Op::FNeg:
-    case ::Op::FSqrt:
-    case ::Op::FAbs:
-    case ::Op::IToF:
-    case ::Op::FToI:
-    case ::Op::FConv:
-      fop(i);
-      break;
     // FIX only (FT_FMOVE); ftois sign extends the single's bits
     case ::Op::Bitcast:
       if (isFloatTy(i->ty)) {

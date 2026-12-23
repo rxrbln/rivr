@@ -459,6 +459,13 @@ struct ISel {
   RIVR_NOINLINE u32 reg(Inst* i);
   virtual void copyTo(u32 dst, Inst* a);  // dst = value of a
   virtual void inst(Inst* i) = 0;         // includes terminators
+  // the scalar operations of isFloatOp, compares only where their value is needed
+  virtual void fop(Inst* i) { fatal("internal: no float '%s' on this target", opName(i->op)); }
+  void select(Inst* i);
+  // d = a op ~b or b op ~a for an operand under a Not (and-not, or-not, xnor)
+  bool logicNot(u16 op, Inst* d, Inst* a, Inst* b);
+  // FAdd, FSub, FMul or FDiv by its op of ops
+  void floatArith(Inst* i, const u16 (&ops)[4], i64 imm);
   // standard ABI hooks for stdEntry/stdCall/stdTailCall/stdRet/stdArg (opt-in per backend)
   u16 stLdW = 0, stStW = 0, stLdF32 = 0, stStF32 = 0, stLdF64 = 0, stStF64 = 0;
   i64 inargOff = 0;

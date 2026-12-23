@@ -624,7 +624,7 @@ struct Sel : ISel {
   // arguments and results: x0-x7 (x8), v0-v7; P_RET aux bits 0-1 x, 8-11 v
   static u32 argReg(const ArgLoc& l) { return l.fp ? V0 + l.reg : X0 + l.reg; }
 
-  RIVR_NOINLINE void fop(Inst* i) {
+  void fop(Inst* i) override {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 t = ftype(a->ty);
@@ -634,8 +634,7 @@ struct Sel : ISel {
     case ::Op::FMul:
     case ::Op::FDiv: {
       static const u16 ops[] = {FADD, FSUB, FMUL, FDIV};
-      u32 ra = reg(a), rb = reg(b);
-      putR(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb).imm = t;
+      floatArith(i, ops, t);
       break;
     }
     case ::Op::FNeg:
@@ -859,21 +858,9 @@ struct Sel : ISel {
     return n == b || (inReg(n) && !absorbed(n)) ? n : b;
   }
   // (lo >> k) | (hi << (64 - k)) -> extr d, hi, lo, #k
-  RIVR_NOINLINE bool funnelShift(Inst* s, Inst*& hi, Inst*& lo, u32& k) {
-    if (s->op != ::Op::Or || s->ty != IT_W || (s->id < folded.n && folded[s->id]) || (s->id < insAt.n && insAt[s->id]))
-      return false;
-    Inst *a = s->args[0], *b = s->args[1];
-    if (a->op == ::Op::Shl && b->op == ::Op::ShrL)
-      std::swap(a, b);
-    if (a->op != ::Op::ShrL || b->op != ::Op::Shl || !isC(a->args[1]) || !isC(b->args[1]))
-      return false;
-    u32 kr = (u32)(a->args[1]->imm & 63), kl = (u32)(b->args[1]->imm & 63);
-    if (!kr || kr + kl != 64)
-      return false;
-    lo = a->args[0];
-    hi = b->args[0];
-    k = kr;
-    return true;
+  bool funnelShift(Inst* s, Inst*& hi, Inst*& lo, u32& k) {
+    bool w32;
+    return !(s->id < folded.n && folded[s->id]) && !(s->id < insAt.n && insAt[s->id]) && matchFunnelShift(s, hi, lo, k, w32) && !w32;
   }
   // the length of the chain that computes each value of a block within it, in instructions
   Vec<u32> chain;
@@ -1129,12 +1116,7 @@ struct Sel : ISel {
     }
     m.imm = ftype(a->ty);
     put(m);
-    // MI/LS and GT/GE are false for unordered operands, NE is true
-    if (c->op == ::Op::FEq)
-      return EQ;
-    if (c->op == ::Op::FNe)
-      return NE;
-    return c->op == ::Op::FLt ? (swap ? GT : MI) : (swap ? GE : LS);
+    return cond(c->op, swap);
   }
   // the flags of compare c (fcmp for floats), their w registers for imm 32
   // (aux 1); its condition, of the operands swapped when a constant comes
@@ -1144,15 +1126,13 @@ struct Sel : ISel {
     bool w = c->imm == 32;
     if (isFCmp(c->op))
       return fcmp(c);
-    u8 cc = cond(c->op);
     if (Inst* t = tested(c); t && folded[t->id] == F_AND) {
       testAnd(t, w);
-      return cc;
+      return cond(c->op, false);
     }
-    if (isC(a) && !isC(b)) {
+    bool swap = isC(a) && !isC(b);
+    if (swap)
       std::swap(a, b);
-      cc = swapped(cc);
-    }
     if (isC(b) && addImm(b->imm)) {
       u32 ra = regN(a);
       MInst& m = putP(CMPI);
@@ -1160,20 +1140,20 @@ struct Sel : ISel {
       m.r[0] = ra;
       m.imm = b->imm;
       m.aux = w;
-      return cc;
+      return cond(c->op, swap);
     }
     if (Inst* s = fusedCmpShift(c)) {
       if (s == a) {
         std::swap(a, b);
-        cc = swapped(cc);
+        swap = !swap;
       }
       u32 sh = s->op == ::Op::Shl ? 0u : s->op == ::Op::ShrL ? 1u
                                                              : 2u;
       putS(CMP, reg(a), reg(s->args[0]), (s->args[1]->imm & 63) | sh << 8).aux = w;
-      return cc;
+      return cond(c->op, swap);
     }
     putS(CMP, reg(a), reg(b)).aux = w;
-    return cc;
+    return cond(c->op, swap);
   }
   // --- a condition of several compares: cmp, then ccmp / fccmp under the
   // condition so far, with the flags that fail the next compare's condition
@@ -1212,22 +1192,17 @@ struct Sel : ISel {
     Inst *a = c->args[0], *b = c->args[1];
     MInst m = mP(CCMP);
     m.nu = 2;
-    u8 cc;
+    bool swap = !isFCmp(c->op) && isC(a) && !isC(b);
+    if (swap)
+      std::swap(a, b);
+    u8 cc = cond(c->op, swap);
     i64 k = 0;
     if (isFCmp(c->op)) {
-      cc = c->op == ::Op::FEq ? EQ : c->op == ::Op::FNe ? NE
-                                 : c->op == ::Op::FLt   ? MI
-                                                        : LS;
       m.op = FCCMP;
       k = (i64)ftype(a->ty) << 8;
       m.r[0] = reg(a);
       m.r[1] = reg(b);
     } else {
-      cc = cond(c->op);
-      if (isC(a) && !isC(b)) {
-        std::swap(a, b);
-        cc = swapped(cc);
-      }
       m.aux = c->imm == 32;
       m.r[0] = reg(a);
       if (isC(b) && b->imm >= -31 && b->imm <= 31) {
@@ -1275,28 +1250,16 @@ struct Sel : ISel {
     u64 m = k ? (u64)k->imm : 0;
     return m && !(m & (m - 1)) && (c->imm != 32 || m < 1ull << 32);
   }
-  RIVR_NOINLINE static u8 swapped(u8 cc) {
-    switch (cc) {
-    case LT: return GT;
-    case GT: return LT;
-    case LE: return GE;
-    case GE: return LE;
-    case LO: return HI;
-    case HI: return LO;
-    case LS: return HS;
-    case HS: return LS;
-    default: return cc;
-    }
-  }
   static bool bitImm(i64 v, bool w) {
     return logImm((u64)v, w) >= 0;
   }
 
-  RIVR_NOINLINE static u8 cond(::Op op) {
-    static const u8 cc[] = {EQ, NE, LT, LE, LO, LS};
-    if (op >= ::Op::Eq && op <= ::Op::LeU)
-      return cc[(int)op - (int)::Op::Eq];
-    fatal("internal: bad compare");
+  // the condition of compare op, or of its operands swapped; MI, LS, GT and
+  // GE are false for unordered operands, NE is true
+  static u8 cond(::Op op, bool swap) {
+    static const u8 ints[][2] = {{EQ, EQ}, {NE, NE}, {LT, GT}, {LE, GE}, {LO, HI}, {LS, HS}};
+    static const u8 floats[][2] = {{EQ, EQ}, {NE, NE}, {MI, GT}, {LS, GE}};
+    return isFCmp(op) ? floats[(u32)op - (u32)::Op::FEq][swap] : ints[(u32)op - (u32)::Op::Eq][swap];
   }
 
   // adrp and the access with :lo12:, scaled: the address aligned to the size
@@ -1364,9 +1327,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void load(Inst* i) {
     static const u16 ops[][4] = {{LDRB, LDRH, LDRW, LDRX}, {LDRSB, LDRSH, LDRSW, LDRX}};
-    u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
-                           : i->size == 4   ? 2
-                                            : 3;
+    u32 k = log2u(i->size);
     u16 op = isFloatTy(i->ty) ? (u16)(i->size == 2 ? LDRHF : i->size == 4 ? LDRS
                                                                           : LDRD)
                               : ops[i->sign][k];
@@ -1384,9 +1345,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {STRB, STRH, STRW, STRX};
-    u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
-                           : i->size == 4   ? 2
-                                            : 3;
+    u32 k = log2u(i->size);
     if (isOrdered(i)) {
       u32 val = reg(i->args[1]);
       putS(STLR, reg(i->args[0]), val, k);
@@ -2686,27 +2645,6 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Arg: stdArg(i); break;
-    case ::Op::FAdd:
-    case ::Op::FSub:
-    case ::Op::FMul:
-    case ::Op::FDiv:
-    case ::Op::FNeg:
-    case ::Op::FSqrt:
-    case ::Op::FRound:
-    case ::Op::FAbs:
-    case ::Op::FMin:
-    case ::Op::FMax:
-    case ::Op::FMA:
-    case ::Op::FEq:
-    case ::Op::FNe:
-    case ::Op::FLt:
-    case ::Op::FLe:
-    case ::Op::IToF:
-    case ::Op::FToI:
-    case ::Op::FConv:
-      if (!folded[i->id])
-        fop(i);
-      break;
     case ::Op::Bitcast:
       if (isFloatTy(i->ty))
         putI(FMOV_FX, v(i), reg(a), ftype(i->ty));

@@ -212,9 +212,7 @@ struct Sel : ISel {
   }
   RIVR_NOINLINE void load(Inst* i) {
     static const u16 ops[] = {LD1, LD2, LD4, LD8};
-    u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
-                           : i->size == 4   ? 2
-                                            : 3;
+    u32 k = log2u(i->size);
     bool f = isFloatTy(i->ty);
     MInst m = mI(f ? (u16)(i->size == 4 ? LDFS : LDFD) : ops[k], v(i), 0, 0);
     Update up = update(i);
@@ -231,9 +229,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {ST1, ST2, ST4, ST8};
-    u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
-                           : i->size == 4   ? 2
-                                            : 3;
+    u32 k = log2u(i->size);
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 4 ? STFS : STFD) : ops[k], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
@@ -652,7 +648,7 @@ struct Sel : ISel {
     putMov(v(i), F8);
   }
 
-  RIVR_NOINLINE void fop(Inst* i) {
+  void fop(Inst* i) override {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u8 p = pc(i->ty);
@@ -1294,25 +1290,6 @@ struct Sel : ISel {
       m.r[0] = v(i);
       break;
     }
-    case ::Op::FAdd:
-    case ::Op::FSub:
-    case ::Op::FMul:
-    case ::Op::FDiv:
-    case ::Op::FNeg:
-    case ::Op::FSqrt:
-    case ::Op::FAbs:
-    case ::Op::FMA:
-    case ::Op::FMin:
-    case ::Op::FMax:
-    case ::Op::FEq:
-    case ::Op::FNe:
-    case ::Op::FLt:
-    case ::Op::FLe:
-    case ::Op::IToF:
-    case ::Op::FToI:
-    case ::Op::FConv:
-      fop(i);
-      break;
     case ::Op::Bitcast:
       if (isFloatTy(i->ty))
         putI(i->ty == IT_F32 ? SETFS : SETFD, v(i), reg(a), 0);

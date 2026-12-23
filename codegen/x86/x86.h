@@ -580,6 +580,34 @@ inline MInst mRI(u32 d, i64 imm) {
 }
 inline MInst mMV(u32 d, u32 s) { return mRR(P_MV, d, s); }
 
+// the bytes of the program's start (emitStart)
+struct StartCode {
+  Obj& o;
+  void put(std::initializer_list<u8> bytes) { appendBytes(o.text, bytes.begin(), (u32)bytes.size()); }
+  // a relocated 32-bit field
+  void word(Reloc r) {
+    r.off = o.text.n;
+    o.relocs.push(r);
+    put32(o.text, 0);
+  }
+  void call(u32 fn) {
+    put({0xE8});
+    word(Reloc{0, REL_PC32, RS_FUNC, fn, -4});
+  }
+  // register r = main's result, 0 without one
+  void result(bool ret, u8 r) { put({(u8)(ret ? 0x89 : 0x31), (u8)(0xC0 | (ret ? 0 : r << 3) | r)}); }
+  // the zeroed abi::IoRing at the stack pointer with a kExit SQE
+  void exitRing() {
+    put({0xC7, 0x44, 0x24, 0x04, 0x01, 0x00, 0x00, 0x00});  // mov dword [sp+4], 1 (sq_tail)
+    put({0xC7, 0x44, 0x24, 0x10, 0x10, 0x00, 0x00, 0x00});  // mov dword [sp+16], 16 (capacity)
+    put({0xC7, 0x44, 0x24, 0x14, 0x0F, 0x00, 0x00, 0x00});  // mov dword [sp+20], 15 (mask)
+    put({0xC6, 0x44, 0x24, 0x40, 0x05});                    // mov byte [sp+64], 5 (kExit)
+  }
+  void enterRing() {
+    put({0xB8, 0x01, 0x00, 0x00, 0x00});  // mov eax, 1 (kRingEnter)
+    put({0xCD, 0x80, 0xEB, 0xFE});        // int 0x80; jmp $
+  }
+};
 struct X86 : Target {
   u32 immCost(::Op op, i64 v) const override { return v >= INT32_MIN && v <= INT32_MAX ? 0 : 1; }
   bool m32 = false;   // i386: 32-bit mode, x87 floats (i386.cc, x87.cc)

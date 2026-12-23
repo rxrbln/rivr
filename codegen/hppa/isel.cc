@@ -176,12 +176,9 @@ struct Sel : ISel {
     m.imm = up.c;
     m.aux = 1;
   }
-  static u32 sizeIdx(u32 size) { return size == 1 ? 0 : size == 2 ? 1
-                                                    : size == 4   ? 2
-                                                                  : 3; }
   RIVR_NOINLINE void load(Inst* i) {
     bool f = isFloatTy(i->ty);
-    u16 op = f ? (u16)(i->size == 4 ? FLDW : FLDD) : (u16)(LDB + sizeIdx(i->size));
+    u16 op = f ? (u16)(i->size == 4 ? FLDW : FLDD) : (u16)(LDB + log2u(i->size));
     MInst m = mI(op, v(i), 0, 0);
     fpMem = f;
     memSize = i->size;
@@ -198,7 +195,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void store(Inst* i) {
     bool f = isFloatTy(i->args[1]->ty);
-    MInst m = mS(f ? (u16)(i->size == 4 ? FSTW : FSTD) : (u16)(STB + sizeIdx(i->size)), 0, 0, 0);
+    MInst m = mS(f ? (u16)(i->size == 4 ? FSTW : FSTD) : (u16)(STB + log2u(i->size)), 0, 0, 0);
     m.r[1] = reg(i->args[1]);
     intStore = !f;
     fpMem = f;
@@ -384,7 +381,7 @@ struct Sel : ISel {
       folded[o->id] = 2;
   }
 
-  RIVR_NOINLINE void fop(Inst* i) {
+  void fop(Inst* i) override {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 dbl = a->ty == IT_F64;
@@ -394,8 +391,7 @@ struct Sel : ISel {
     case ::Op::FMul:
     case ::Op::FDiv: {
       static const u16 ops[] = {FADD, FSUB, FMPY, FDIV};
-      u32 ra = reg(a), rb = reg(b);
-      putRI(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb, dbl);
+      floatArith(i, ops, dbl);
       break;
     }
     // PA 1.1 has no fneg: a product with -1 flips the sign of zeros too
@@ -743,25 +739,6 @@ struct Sel : ISel {
     }
     case ::Op::CallRes: putMov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
     case ::Op::Sp: putMov(v(i), SP); break;
-    case ::Op::FAdd:
-    case ::Op::FSub:
-    case ::Op::FMul:
-    case ::Op::FDiv:
-    case ::Op::FNeg:
-    case ::Op::FMA:
-    case ::Op::FSqrt:
-    case ::Op::FAbs:
-    case ::Op::FEq:
-    case ::Op::FNe:
-    case ::Op::FLt:
-    case ::Op::FLe:
-    case ::Op::IToF:
-    case ::Op::FToI:
-    case ::Op::FConv:
-      if (folded[i->id])
-        break;
-      fop(i);
-      break;
     case ::Op::Add: {
       if (isC(a))
         std::swap(a, b);

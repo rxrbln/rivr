@@ -597,9 +597,8 @@ struct Sel : ISel {
     fromSlot(LDDF, t);
   }
 
-  RIVR_NOINLINE void fop(Inst* i) {
+  void fop(Inst* i) override {
     Inst* a = i->args[0];
-    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 single = a->ty == IT_F32;
     switch (i->op) {
     case ::Op::FAdd:
@@ -607,8 +606,7 @@ struct Sel : ISel {
     case ::Op::FMul:
     case ::Op::FDiv: {
       static const u16 ops[] = {FADD, FSUB, FMUL, FDIV};
-      u32 ra = reg(a), rb = reg(b);
-      putRI(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb, single);
+      floatArith(i, ops, single);
       break;
     }
     case ::Op::FMA: {
@@ -709,20 +707,6 @@ struct Sel : ISel {
           return x->args[j];
     return nullptr;
   }
-  // and-not, or-not, xor-not (andn, orn, xnor): the operand under a Not
-  RIVR_NOINLINE bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) {
-    Inst* y = b->op == ::Op::Not ? b->args[0] : nullptr;
-    if (!y && a->op == ::Op::Not) {
-      y = a->args[0];
-      std::swap(a, b);
-    }
-    if (!y)
-      return false;
-    u32 ra = reg(a), ry = reg(y);
-    putR(op, v(d), ra, ry);
-    return true;
-  }
-
   RIVR_NOINLINE void shift(Inst* i, Inst* a, Inst* b) {
     int k = (int)i->op - (int)::Op::Shl;
     u32 bits = v9 ? 64 : 32;
@@ -1188,23 +1172,6 @@ struct Sel : ISel {
         putI(P_MV, v(i), O0 + r.reg, 0);
       break;
     }
-    case ::Op::FAdd:
-    case ::Op::FSub:
-    case ::Op::FMul:
-    case ::Op::FDiv:
-    case ::Op::FMA:
-    case ::Op::FNeg:
-    case ::Op::FSqrt:
-    case ::Op::FAbs:
-    case ::Op::FEq:
-    case ::Op::FNe:
-    case ::Op::FLt:
-    case ::Op::FLe:
-    case ::Op::IToF:
-    case ::Op::FToI:
-    case ::Op::FConv:
-      fop(i);
-      break;
     case ::Op::Add: alu(carryUser(i) ? ADDCC : ADD, v(i), a, b, true, carryUser(i)); break;
     case ::Op::UAddSat: {
       u32 wb = (u32)i->imm, W = v9 ? 64 : 32;

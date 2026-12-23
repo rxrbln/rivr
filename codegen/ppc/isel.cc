@@ -700,9 +700,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void load(Inst* i) {
     static const u16 ops[][4] = {{LBZ, LHZ, LWZ, LD}, {LBZ, LHA, LWA, LD}};
-    u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
-                           : i->size == 4   ? 2
-                                            : 3;
+    u32 k = log2u(i->size);
     u16 op = isFloatTy(i->ty) ? (u16)(i->size == 4 ? LFS : LFD) : ops[i->sign][k];
     if (w32 && op == LWA)
       op = LWZ;
@@ -723,9 +721,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {STB, STH, STW, STD};
-    u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
-                           : i->size == 4   ? 2
-                                            : 3;
+    u32 k = log2u(i->size);
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 4 ? STFS : STFD) : ops[k], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
@@ -767,7 +763,7 @@ struct Sel : ISel {
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
-  RIVR_NOINLINE void fop(Inst* i) {
+  void fop(Inst* i) override {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 single = a->ty == IT_F32;
@@ -777,8 +773,7 @@ struct Sel : ISel {
     case ::Op::FMul:
     case ::Op::FDiv: {
       static const u16 ops[] = {FADD, FSUB, FMUL, FDIV};
-      u32 ra = reg(a), rb = reg(b);
-      putRI(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb, single);
+      floatArith(i, ops, single);
       break;
     }
     case ::Op::FNeg: putI(FNEG, v(i), reg(a), 0); break;
@@ -2287,25 +2282,6 @@ struct Sel : ISel {
     }
     case ::Op::AtomicRmw:
     case ::Op::AtomicCmpXchg: stdAtomic(i, {ATOMIC_RMW, ATOMIC_CAS, R3, R3 + 1, R3 + 1, R3 + 2, R3}); break;
-    case ::Op::FAdd:
-    case ::Op::FSub:
-    case ::Op::FMul:
-    case ::Op::FDiv:
-    case ::Op::FNeg:
-    case ::Op::FSqrt:
-    case ::Op::FRound:
-    case ::Op::FAbs:
-    case ::Op::FMA:
-    case ::Op::FEq:
-    case ::Op::FNe:
-    case ::Op::FLt:
-    case ::Op::FLe:
-    case ::Op::IToF:
-    case ::Op::FToI:
-    case ::Op::FConv:
-      if (!folded[i->id])
-        fop(i);
-      break;
     // singles are in double format in FPRs: converted to word 0 and back
     case ::Op::Bitcast:
       if (isFloatTy(i->ty)) {

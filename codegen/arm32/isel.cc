@@ -922,7 +922,7 @@ struct Sel : ISel {
   }
 
   // the table holds the targets' offsets from its start
-  RIVR_NOINLINE void fop(Inst* i) {
+  void fop(Inst* i) override {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 dbl = a->ty == IT_F64;
@@ -934,8 +934,7 @@ struct Sel : ISel {
     case ::Op::FMul:
     case ::Op::FDiv: {
       static const u16 ops[] = {VADD, VSUB, VMUL, VDIV};
-      u32 ra = reg(a), rb = reg(b);
-      putRI(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb, dbl);
+      floatArith(i, ops, dbl);
       break;
     }
     case ::Op::FNeg: putI(VNEG, v(i), reg(a), dbl); break;
@@ -1333,26 +1332,6 @@ struct Sel : ISel {
     case ::Op::Arg: stdArg(i); break;
     case ::Op::CallRes: putMov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty != IT_F64); break;
     case ::Op::Sp: putMov(v(i), SP, false); break;
-    case ::Op::FAdd:
-    case ::Op::FSub:
-    case ::Op::FMul:
-    case ::Op::FDiv:
-    case ::Op::FNeg:
-    case ::Op::FSqrt:
-    case ::Op::FRound:
-    case ::Op::FAbs:
-    case ::Op::FMA:
-    case ::Op::FMin:
-    case ::Op::FMax:
-    case ::Op::FEq:
-    case ::Op::FNe:
-    case ::Op::FLt:
-    case ::Op::FLe:
-    case ::Op::IToF:
-    case ::Op::FToI:
-    case ::Op::FConv:
-      fop(i);
-      break;
     case ::Op::Bitcast:
       if (isFloatTy(i->ty))
         putI(VMOVSR, v(i), reg(a), 0);

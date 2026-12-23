@@ -586,7 +586,7 @@ struct Sel : ISel {
   // exponent range, then again where subnormal; FFIX corrects it (sums and
   // singles round once as they are)
   bool fixed(Inst* i) { return ieee && i->ty == IT_F64 && (i->op == ::Op::FMul || i->op == ::Op::FDiv); }
-  RIVR_NOINLINE void fop(Inst* i) {
+  void fop(Inst* i) override {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
@@ -761,22 +761,6 @@ struct Sel : ISel {
     }
     case ::Op::CallRes: putMov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
     case ::Op::Sp: putMov(v(i), SP); break;
-    case ::Op::FAdd:
-    case ::Op::FSub:
-    case ::Op::FMul:
-    case ::Op::FDiv:
-    case ::Op::FNeg:
-    case ::Op::FSqrt:
-    case ::Op::FAbs:
-    case ::Op::FEq:
-    case ::Op::FNe:
-    case ::Op::FLt:
-    case ::Op::FLe:
-    case ::Op::IToF:
-    case ::Op::FToI:
-    case ::Op::FConv:
-      fop(i);
-      break;
     case ::Op::Add: add(i); break;
     case ::Op::Sub:
       if (carryUser(i)) {

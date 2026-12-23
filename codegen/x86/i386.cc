@@ -239,175 +239,54 @@ u32 X86::vecPoolEntry(IRModule& M, const u8* d, u32 size) {
 // call main (argc and argv pushed below 8 bytes of padding: esp stays
 // 16-byte aligned at the call), exit(eax) by int 0x80
 void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
+  bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
+  StartCode c{o};
   if (pe) {
     // the loader calls the entry with esp only word aligned and the x87
     // rounding to 53 bits, here to its 64 as elsewhere; argc and argv from
     // the runtime (Target::argsFn), the result to ExitProcess
-    put8(o.text, 0x83);
-    put8(o.text, 0xE4);
-    put8(o.text, 0xF0);  // and esp, -16
-    put8(o.text, 0xDB);
-    put8(o.text, 0xE3);  // fninit
+    c.put({0x83, 0xE4, 0xF0, 0xDB, 0xE3});  // and esp, -16; fninit
     if (args) {
-      put8(o.text, 0xE8);
-      o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, peArgsFn(o), -4});
-      put32(o.text, 0);
-      put8(o.text, 0x8D);
-      put8(o.text, 0x50);
-      put8(o.text, 4);  // lea edx, [eax+4]
-      for (int k = 0; k < 3; k++)
-        put8(o.text, 0x52);  // push edx
-      put8(o.text, 0xFF);
-      put8(o.text, 0x30);  // push dword [eax]
+      c.call(peArgsFn(o));
+      c.put({0x8D, 0x50, 0x04, 0x52, 0x52, 0x52});  // lea edx, [eax+4]; push edx, 3 times
+      c.put({0xFF, 0x30});                          // push dword [eax]
     }
-    put8(o.text, 0xE8);
-    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
-    put32(o.text, 0);
-    if (mainTy != IT_VOID)
-      put8(o.text, 0x50);  // push eax
-    else {
-      put8(o.text, 0x6A);
-      put8(o.text, 0);
-    }  // push 0
-    put8(o.text, 0xFF);
-    put8(o.text, 0x15);
+    c.call(mainIdx);
+    if (mainRet)
+      c.put({0x50});  // push eax
+    else
+      c.put({0x6A, 0x00});  // push 0
+    c.put({0xFF, 0x15});
     u32 exit = peExit(o);
     importArgs(o, exit, 4);
-    o.relocs.push(Reloc{o.text.n, REL_ABS32, RS_IMPORT, exit, 0});
-    put32(o.text, 0);
-    put8(o.text, 0xCC);
-    o.startSize = o.text.n - o.startOff;
-    return;
-  }
-  if (krnl) {
-    // Skip task_init_context's C return address and arg0 to reach the aligned argc/argv frame.
-    put8(o.text, 0x83);
-    put8(o.text, 0xC4);
-    put8(o.text, 8);  // add esp, 8
+    c.word(Reloc{0, REL_ABS32, RS_IMPORT, exit, 0});
+    c.put({0xCC});
+  } else {
+    if (krnl)
+      c.put({0x83, 0xC4, 0x08});  // add esp, 8: task_init_context's return address and argument
     if (args) {
-      put8(o.text, 0x8D);
-      put8(o.text, 0x44);
-      put8(o.text, 0x24);
-      put8(o.text, 4);  // lea eax, [esp+4]
-      for (int k = 0; k < 3; k++)
-        put8(o.text, 0x50);  // push eax (argv + alignment)
-      put8(o.text, 0xFF);
-      put8(o.text, 0x74);
-      put8(o.text, 0x24);
-      put8(o.text, 12);  // push dword [esp+12] (argc)
+      c.put({0x8D, 0x44, 0x24, 0x04, 0x50, 0x50, 0x50});  // lea eax, [esp+4]; push eax, 3 times
+      c.put({0xFF, 0x74, 0x24, 0x0C});                    // push dword [esp+12]
     }
-    put8(o.text, 0xE8);
-    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
-    put32(o.text, 0);
-    if (mainTy != IT_VOID) {
-      put8(o.text, 0x89);
-      put8(o.text, 0xC6);  // mov esi, eax
+    c.call(mainIdx);
+    if (krnl) {
+      c.result(mainRet, 6);  // mov esi, eax or xor esi, esi
+      // the 64-bit start's IoRing with a kExit SQE (emit.cc)
+      c.put({0x83, 0xE4, 0xC0});                    // and esp, -64
+      c.put({0x81, 0xEC, 0x40, 0x05, 0x00, 0x00});  // sub esp, 1344
+      c.put({0x89, 0xE7, 0x31, 0xC0});              // mov edi, esp; xor eax, eax
+      c.put({0xB9, 0x50, 0x01, 0x00, 0x00});        // mov ecx, 336
+      c.put({0xFC, 0xF3, 0xAB});                    // cld; rep stosd
+      c.exitRing();
+      c.put({0x89, 0x74, 0x24, 0x5C});  // mov [esp+92], esi
+      c.put({0x89, 0xE3, 0x31, 0xC9});  // mov ebx, esp; xor ecx, ecx
+      c.enterRing();
     } else {
-      put8(o.text, 0x31);
-      put8(o.text, 0xF6);  // xor esi, esi
+      c.result(mainRet, 3);                               // mov ebx, eax or xor ebx, ebx
+      c.put({0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80});  // mov eax, exit; int 0x80
     }
-    static const u8 kKrnlExit32[] = {
-        0x83,
-        0xE4,
-        0xC0,  // and esp, -64
-        0x81,
-        0xEC,
-        0x40,
-        0x05,
-        0x00,
-        0x00,  // sub esp, 0x540 (1344)
-        0x89,
-        0xE7,  // mov edi, esp
-        0x31,
-        0xC0,  // xor eax, eax
-        0xB9,
-        0x50,
-        0x01,
-        0x00,
-        0x00,  // mov ecx, 336 (dwords)
-        0xFC,
-        0xF3,
-        0xAB,  // cld; rep stosd
-        0xC7,
-        0x44,
-        0x24,
-        0x04,
-        0x01,
-        0x00,
-        0x00,
-        0x00,  // mov dword [esp+4], 1
-        0xC7,
-        0x44,
-        0x24,
-        0x10,
-        0x10,
-        0x00,
-        0x00,
-        0x00,  // mov dword [esp+16], 16
-        0xC7,
-        0x44,
-        0x24,
-        0x14,
-        0x0F,
-        0x00,
-        0x00,
-        0x00,  // mov dword [esp+20], 15
-        0xC6,
-        0x44,
-        0x24,
-        0x40,
-        0x05,  // mov byte  [esp+64], 5 (kExit)
-        0x89,
-        0x74,
-        0x24,
-        0x5C,  // mov dword [esp+92], esi (op_flags)
-        0x89,
-        0xE3,  // mov ebx, esp (ring)
-        0x31,
-        0xC9,  // xor ecx, ecx (flags=0)
-        0xB8,
-        0x01,
-        0x00,
-        0x00,
-        0x00,  // mov eax, 1 (kRingEnter)
-        0xCD,
-        0x80,  // int 0x80
-        0xEB,
-        0xFE,  // jmp $
-    };
-    for (u8 b : kKrnlExit32)
-      put8(o.text, b);
-    o.startSize = o.text.n - o.startOff;
-    return;
   }
-  if (args) {
-    put8(o.text, 0x8D);
-    put8(o.text, 0x44);
-    put8(o.text, 0x24);
-    put8(o.text, 4);  // lea eax, [esp+4]
-    for (int k = 0; k < 3; k++)
-      put8(o.text, 0x50);  // push eax
-    put8(o.text, 0xFF);
-    put8(o.text, 0x74);
-    put8(o.text, 0x24);
-    put8(o.text, 12);  // push dword [esp+12]
-  }
-  put8(o.text, 0xE8);
-  o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
-  put32(o.text, 0);
-  if (mainTy != IT_VOID) {
-    put8(o.text, 0x89);
-    put8(o.text, 0xC3);
-  }  // mov ebx, eax
-  else {
-    put8(o.text, 0x31);
-    put8(o.text, 0xDB);
-  }  // xor ebx, ebx
-  put8(o.text, 0xB8);
-  put32(o.text, 1);  // mov eax, exit
-  put8(o.text, 0xCD);
-  put8(o.text, 0x80);
   o.startSize = o.text.n - o.startOff;
 }
 

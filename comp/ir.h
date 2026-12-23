@@ -1033,6 +1033,9 @@ u32 findGlobal(const IRModule& m, Sym name);
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
 inline bool isCall(Op o) { return o == Op::Call || o == Op::CallInd; }
+inline bool isFloatOp(Op o) {
+  return (o >= Op::FAdd && o <= Op::FLe) || (o >= Op::IToF && o <= Op::FConv) || (o >= Op::FSqrt && o <= Op::FMA) || o == Op::FRound;
+}
 inline bool isFCmp(Op o) { return o >= Op::FEq && o <= Op::FLe; }
 // writes to memory besides Store and VStore (the atomics also read)
 inline bool isMemWrite(Op o) { return o == Op::MemCopy || o == Op::MemSet || o == Op::AtomicRmw || o == Op::AtomicCmpXchg || o == Op::VaStart; }

@@ -449,9 +449,7 @@ struct Sel : ISel {
   }
   RIVR_NOINLINE void load(Inst* i) {
     static const u16 ops[][4] = {{LBU, LHU, LWU, LD}, {LB, LH, LW, LD}};
-    u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
-                           : i->size == 4   ? 2
-                                            : 3;
+    u32 k = log2u(i->size);
     u16 op = isFloatTy(i->ty) ? (u16)(i->size == 4 ? LWC1 : LDC1) : ops[i->sign][k];
     if (!w64 && op == LWU)
       op = LW;
@@ -461,9 +459,7 @@ struct Sel : ISel {
   }
   RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {SB, SH, SW, SD};
-    u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
-                           : i->size == 4   ? 2
-                                            : 3;
+    u32 k = log2u(i->size);
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 4 ? SWC1 : SDC1) : ops[k], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
@@ -526,7 +522,7 @@ struct Sel : ISel {
       putI(P_MV, v(i), V0);
   }
 
-  RIVR_NOINLINE void fop(Inst* i) {
+  void fop(Inst* i) override {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 single = a->ty == IT_F32;
@@ -536,8 +532,7 @@ struct Sel : ISel {
     case ::Op::FMul:
     case ::Op::FDiv: {
       static const u16 ops[] = {FADD, FSUB, FMUL, FDIV};
-      u32 ra = reg(a), rb = reg(b);
-      putRI(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb, single);
+      floatArith(i, ops, single);
       break;
     }
     case ::Op::FNeg:
@@ -661,23 +656,6 @@ struct Sel : ISel {
     case ::Op::Arg: stdArg(i); break;
     case ::Op::CallRes: putMov(v(i), resReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty == IT_F32); break;
     case ::Op::Sp: putMov(v(i), SP); break;
-    case ::Op::FAdd:
-    case ::Op::FSub:
-    case ::Op::FMul:
-    case ::Op::FDiv:
-    case ::Op::FNeg:
-    case ::Op::FMA:
-    case ::Op::FSqrt:
-    case ::Op::FAbs:
-    case ::Op::FEq:
-    case ::Op::FNe:
-    case ::Op::FLt:
-    case ::Op::FLe:
-    case ::Op::IToF:
-    case ::Op::FToI:
-    case ::Op::FConv:
-      fop(i);
-      break;
     // mfc1 sign extends a single's bits on n64: zero extended unless only
     // the low word is read
     case ::Op::Bitcast:

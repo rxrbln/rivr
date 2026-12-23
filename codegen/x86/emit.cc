@@ -4115,199 +4115,59 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   }
   bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
+  StartCode c{o};
   if (pe) {
     // the loader calls the entry like a function (rsp % 16 == 8); argc and
     // argv from the runtime (Target::argsFn), the result to ExitProcess
-    put8(o.text, 0x48);
-    put8(o.text, 0x83);
-    put8(o.text, 0xEC);
-    put8(o.text, 0x28);  // sub rsp, 40
+    c.put({0x48, 0x83, 0xEC, 0x28});  // sub rsp, 40
     o.startCfi.push(CfiEvent{o.text.n, CFI_DEF, 0, 48});
     if (args) {
-      put8(o.text, 0xE8);
-      o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, peArgsFn(o), -4});
-      put32(o.text, 0);
-      put8(o.text, 0x8B);
-      put8(o.text, 0x08);  // mov ecx, [rax]
-      put8(o.text, 0x48);
-      put8(o.text, 0x8D);
-      put8(o.text, 0x50);
-      put8(o.text, 8);  // lea rdx, [rax+8]
+      c.call(peArgsFn(o));
+      c.put({0x8B, 0x08});              // mov ecx, [rax]
+      c.put({0x48, 0x8D, 0x50, 0x08});  // lea rdx, [rax+8]
     }
-    put8(o.text, 0xE8);
-    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
-    put32(o.text, 0);
-    put8(o.text, mainRet ? 0x89 : 0x31);
-    put8(o.text, mainRet ? 0xC1 : 0xC9);  // mov ecx, eax or xor ecx, ecx
-    put8(o.text, 0xFF);
-    put8(o.text, 0x15);
-    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_IMPORT, peExit(o), -4});
-    put32(o.text, 0);
-    put8(o.text, 0xCC);
-    o.startSize = o.text.n - o.startOff;
-    return;
-  }
-  // argc at rsp (below 2^31, the 32-bit load extends it), argv above it
-  if (macho) {
+    c.call(mainIdx);
+    c.result(mainRet, 1);  // mov ecx, eax or xor ecx, ecx
+    c.put({0xFF, 0x15});
+    c.word(Reloc{0, REL_PC32, RS_IMPORT, peExit(o), -4});
+    c.put({0xCC});
+  } else if (macho) {
     // dyld enters LC_MAIN like a C function (rdi = argc, rsi = argv, rsp % 16 == 8)
-    put8(o.text, 0x55);  // push rbp (align rsp % 16 == 0 for call)
-    put8(o.text, 0xE8);
-    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
-    put32(o.text, 0);
-    if (mainRet) {
-      put8(o.text, 0x89);
-      put8(o.text, 0xC7);
-    } else {
-      put8(o.text, 0x31);
-      put8(o.text, 0xFF);
+    c.put({0x55});  // push rbp
+    c.call(mainIdx);
+    c.result(mainRet, 7);                   // mov edi, eax or xor edi, edi
+    c.put({0xB8, 0x01, 0x00, 0x00, 0x02});  // mov eax, SYS_exit (BSD class 2 | 1)
+    c.put({0x0F, 0x05});
+  } else {
+    // argc at rsp (below 2^31, the 32-bit load extends it), argv above it
+    if (krnl)
+      c.put({0x48, 0x83, 0xC4, 0x08});  // add rsp, 8: krnl enters at init_sp - 8, as a C function
+    else if (o.ir->tlsStart >= 0) {
+      c.put({0x48, 0x89, 0xE7});  // mov rdi, rsp
+      c.call((u32)o.ir->tlsStart);
     }
-    put8(o.text, 0xB8);
-    put32(o.text, 0x02000001u);  // mov eax, SYS_exit (BSD class 2 | 1)
-    put8(o.text, 0x0F);
-    put8(o.text, 0x05);
-    o.startSize = o.text.n - o.startOff;
-    return;
-  }
-  if (krnl) {
-    // krnl x86_64 task_init_context sets rsp = init_sp - 8 (for C _start ABI);
-    // restore rsp = init_sp (16-byte aligned) where SysV argc is at [rsp], argv at rsp+8.
-    put8(o.text, 0x48);
-    put8(o.text, 0x83);
-    put8(o.text, 0xC4);
-    put8(o.text, 8);  // add rsp, 8
     if (args) {
-      put8(o.text, 0x8B);
-      put8(o.text, 0x3C);
-      put8(o.text, 0x24);  // mov edi, [rsp]
-      put8(o.text, 0x48);
-      put8(o.text, 0x8D);
-      put8(o.text, 0x74);
-      put8(o.text, 0x24);
-      put8(o.text, 8);  // lea rsi, [rsp+8]
+      c.put({0x8B, 0x3C, 0x24});              // mov edi, [rsp]
+      c.put({0x48, 0x8D, 0x74, 0x24, 0x08});  // lea rsi, [rsp+8]
     }
-    put8(o.text, 0xE8);
-    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
-    put32(o.text, 0);
-    if (mainRet) {
-      put8(o.text, 0x89);
-      put8(o.text, 0xC3);  // mov ebx, eax
+    c.call(mainIdx);
+    if (krnl) {
+      c.result(mainRet, 3);  // mov ebx, eax or xor ebx, ebx
+      // a zeroed abi::IoRing (1344 bytes, aligned to 64) on the stack with a kExit SQE
+      c.put({0x48, 0x83, 0xE4, 0xC0});                    // and rsp, -64
+      c.put({0x48, 0x81, 0xEC, 0x40, 0x05, 0x00, 0x00});  // sub rsp, 1344
+      c.put({0x48, 0x89, 0xE7, 0x31, 0xC0});              // mov rdi, rsp; xor eax, eax
+      c.put({0xB9, 0xA8, 0x00, 0x00, 0x00});              // mov ecx, 168
+      c.put({0xFC, 0xF3, 0x48, 0xAB});                    // cld; rep stosq
+      c.exitRing();
+      c.put({0x89, 0x5C, 0x24, 0x5C});        // mov [rsp+92], ebx (op_flags)
+      c.put({0x48, 0x89, 0xE7, 0x31, 0xF6});  // mov rdi, rsp; xor esi, esi
+      c.enterRing();
     } else {
-      put8(o.text, 0x31);
-      put8(o.text, 0xDB);  // xor ebx, ebx
+      c.result(mainRet, 7);                             // mov edi, eax or xor edi, edi
+      c.put({0xB8, 60, 0x00, 0x00, 0x00, 0x0F, 0x05});  // mov eax, exit; syscall
     }
-    // Allocate & zero a 64-byte aligned abi::IoRing (1344 bytes = 168 qwords) on the stack
-    // and submit a single kExit (opcode=5, op_flags=ebx) SQE via int $0x80 (rax=1, rdi=ring, rsi=0).
-    static const u8 kKrnlExitStub[] = {
-        0x48,
-        0x83,
-        0xE4,
-        0xC0,  // and rsp, -64
-        0x48,
-        0x81,
-        0xEC,
-        0x40,
-        0x05,
-        0x00,
-        0x00,  // sub rsp, 0x540
-        0x48,
-        0x89,
-        0xE7,  // mov rdi, rsp
-        0x31,
-        0xC0,  // xor eax, eax
-        0xB9,
-        0xA8,
-        0x00,
-        0x00,
-        0x00,  // mov ecx, 168
-        0xFC,
-        0xF3,
-        0x48,
-        0xAB,  // cld; rep stosq
-        0xC7,
-        0x44,
-        0x24,
-        0x04,
-        0x01,
-        0x00,
-        0x00,
-        0x00,  // mov dword [rsp+4], 1 (sq_tail)
-        0xC7,
-        0x44,
-        0x24,
-        0x10,
-        0x10,
-        0x00,
-        0x00,
-        0x00,  // mov dword [rsp+16], 16 (capacity)
-        0xC7,
-        0x44,
-        0x24,
-        0x14,
-        0x0F,
-        0x00,
-        0x00,
-        0x00,  // mov dword [rsp+20], 15 (mask)
-        0xC6,
-        0x44,
-        0x24,
-        0x40,
-        0x05,  // mov byte  [rsp+64], 5 (kExit)
-        0x89,
-        0x5C,
-        0x24,
-        0x5C,  // mov dword [rsp+92], ebx (op_flags)
-        0x48,
-        0x89,
-        0xE7,  // mov rdi, rsp
-        0x31,
-        0xF6,  // xor esi, esi
-        0xB8,
-        0x01,
-        0x00,
-        0x00,
-        0x00,  // mov eax, 1 (kRingEnter)
-        0xCD,
-        0x80,  // int 0x80
-        0xEB,
-        0xFE,  // jmp $
-    };
-    appendBytes(o.text, kKrnlExitStub, sizeof(kKrnlExitStub));
-    o.startSize = o.text.n - o.startOff;
-    return;
   }
-  if (o.ir->tlsStart >= 0) {
-    put8(o.text, 0x48);
-    put8(o.text, 0x89);
-    put8(o.text, 0xE7);  // mov rdi, rsp
-    put8(o.text, 0xE8);
-    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, (u32)o.ir->tlsStart, -4});
-    put32(o.text, 0);
-  }
-  if (args) {
-    put8(o.text, 0x8B);
-    put8(o.text, 0x3C);
-    put8(o.text, 0x24);  // mov edi, [rsp]
-    put8(o.text, 0x48);
-    put8(o.text, 0x8D);
-    put8(o.text, 0x74);
-    put8(o.text, 0x24);
-    put8(o.text, 8);  // lea rsi, [rsp+8]
-  }
-  put8(o.text, 0xE8);
-  o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
-  put32(o.text, 0);
-  if (mainRet) {
-    put8(o.text, 0x89);
-    put8(o.text, 0xC7);
-  }  // mov edi, eax
-  else {
-    put8(o.text, 0x31);
-    put8(o.text, 0xFF);
-  }  // xor edi, edi
-  put8(o.text, 0xB8);
-  put32(o.text, 60);  // mov eax, exit
-  put8(o.text, 0x0F);
-  put8(o.text, 0x05);
   o.startSize = o.text.n - o.startOff;
 }
 

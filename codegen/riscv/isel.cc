@@ -477,7 +477,7 @@ struct Sel : ISel {
   // arguments and results in a0-a7, fa0-fa7; P_RET aux bits like argBit
   static u32 argReg(const ArgLoc& l) { return l.fp ? FA0 + l.reg : A0 + l.reg; }
 
-  RIVR_NOINLINE void fop(Inst* i) {
+  void fop(Inst* i) override {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u8 fmt = fpFmt(a->ty);
@@ -487,8 +487,7 @@ struct Sel : ISel {
     case ::Op::FMul:
     case ::Op::FDiv: {
       static const u16 ops[] = {FADD, FSUB, FMUL, FDIV};
-      u32 ra = reg(a), rb = reg(b);
-      putRI(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb, fmt);
+      floatArith(i, ops, fmt);
       break;
     }
     case ::Op::FNeg:
@@ -684,18 +683,8 @@ struct Sel : ISel {
     return true;
   }
 
-  // Zbb and-not, or-not, xnor: the operand of a Not
-  Inst* notOf(Inst* x) { return zbb() && x->op == ::Op::Not ? x->args[0] : nullptr; }
-  RIVR_NOINLINE bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) {
-    Inst* y = notOf(b);
-    if (!y && (y = notOf(a)))
-      std::swap(a, b);
-    if (!y)
-      return false;
-    u32 ra = reg(a), ry = reg(y);
-    putR(op, v(d), ra, ry);
-    return true;
-  }
+  // Zbb andn, orn, xnor
+  bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) { return zbb() && ISel::logicNot(op, d, a, b); }
 
   // --- Zbs: bit n & 63 of x set, cleared, inverted, extracted, tested;
   // exact for every n, the IR's word shifts take their counts modulo 64 ---
@@ -858,9 +847,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void load(Inst* i) {
     static const u16 ops[][4] = {{LBU, LHU, LWU, LD}, {LB, LH, LW, LD}};
-    u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
-                           : i->size == 4   ? 2
-                                            : 3;
+    u32 k = log2u(i->size);
     u16 op = isFloatTy(i->ty) ? (u16)(i->size == 2 ? FLH : i->size == 4 ? FLW
                                                                         : FLD)
                               : ops[i->sign][k];
@@ -872,9 +859,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {SB, SH, SW, SD};
-    u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
-                           : i->size == 4   ? 2
-                                            : 3;
+    u32 k = log2u(i->size);
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 2 ? FSH : i->size == 4 ? FSW
                                                              : FSD)
@@ -1117,47 +1102,34 @@ struct Sel : ISel {
   RIVR_NOINLINE void stopMask(Inst* x) {
     bool nx = x->op == ::Op::Not;
     Inst* e = nx ? x->args[0] : x;
-    if (fusedEq(e)) {
-      Inst *a = e->args[0], *b = e->args[1];
-      if (e->op == ::Op::LtS || e->op == ::Op::LtU) {
-        bool uns = e->op == ::Op::LtU;
-        if (nx) {
-          if (splat(b)) {
-            Inst* s = b->args[0];
-            if (isC(s) && (uns ? (u64)s->imm >= 1 && (u64)s->imm <= 16 : fits5(s->imm - 1)))
-              putI(uns ? VMSLEU_VI : VMSLE_VI, V0, reg(a), s->imm - 1);
-            else
-              putR(uns ? VMSLTU_VX : VMSLT_VX, V0, reg(a), reg(s));
-          } else if (splat(a)) {
-            Inst* s = a->args[0];
-            if (isC(s) && (uns ? (u64)s->imm <= 15 : fits5(s->imm)))
-              putI(uns ? VMSGTU_VI : VMSGT_VI, V0, reg(b), s->imm);
-            else
-              putR(uns ? VMSGTU_VX : VMSGT_VX, V0, reg(b), reg(s));
-          } else
-            putR(uns ? VMSLTU_VV : VMSLT_VV, V0, reg(a), reg(b));
-        } else if (splat(a)) {
-          Inst* s = a->args[0];
-          if (isC(s) && (uns ? (u64)s->imm <= 15 : fits5(s->imm)))
-            putI(uns ? VMSLEU_VI : VMSLE_VI, V0, reg(b), s->imm);
-          else
-            putR(uns ? VMSLEU_VX : VMSLE_VX, V0, reg(b), reg(s));
-        } else {
-          putR(uns ? VMSLEU_VV : VMSLE_VV, V0, reg(b), reg(a));
-        }
-        return;
-      }
-      if (splat(a))
-        std::swap(a, b);
-      if (splat(b) && isC(b->args[0]) && fits5(b->args[0]->imm)) {
-        putI(nx ? VMSEQ_VI : VMSNE_VI, V0, reg(a), b->args[0]->imm);
-        return;
-      }
-      u32 ra = reg(a), rb = reg(splat(b) ? b->args[0] : b);
-      putR(splat(b) ? (nx ? VMSEQ_VX : VMSNE_VX) : (nx ? VMSEQ_VV : VMSNE_VV), V0, ra, rb);
+    if (!fusedEq(e)) {
+      putI(nx ? VMSNE_VI : VMSEQ_VI, V0, reg(e), 0);
       return;
     }
-    putI(nx ? VMSNE_VI : VMSEQ_VI, V0, reg(e), 0);
+    if (nx) {
+      emitCmpMask(e);
+      return;
+    }
+    Inst *a = e->args[0], *b = e->args[1];
+    if (e->op == ::Op::LtS || e->op == ::Op::LtU) {
+      bool uns = e->op == ::Op::LtU;
+      Inst* s = splat(a) ? a->args[0] : nullptr;
+      if (!s)
+        putR(uns ? VMSLEU_VV : VMSLE_VV, V0, reg(b), reg(a));
+      else if (isC(s) && (uns ? (u64)s->imm <= 15 : fits5(s->imm)))
+        putI(uns ? VMSLEU_VI : VMSLE_VI, V0, reg(b), s->imm);
+      else
+        putR(uns ? VMSLEU_VX : VMSLE_VX, V0, reg(b), reg(s));
+      return;
+    }
+    if (splat(a))
+      std::swap(a, b);
+    if (splat(b) && isC(b->args[0]) && fits5(b->args[0]->imm)) {
+      putI(VMSNE_VI, V0, reg(a), b->args[0]->imm);
+      return;
+    }
+    u32 ra = reg(a), rb = reg(splat(b) ? b->args[0] : b);
+    putR(splat(b) ? VMSNE_VX : VMSNE_VV, V0, ra, rb);
   }
   // VAll(m): index of first lane that stops m (-1 when all pass)
   RIVR_NOINLINE u32 stopLanes(Inst* c) {
@@ -2048,25 +2020,6 @@ struct Sel : ISel {
     case ::Op::AtomicCmpXchg: stdAtomic(i, {ATOMIC_RMW, ATOMIC_CAS, A0, A0 + 1, A0 + 1, A0 + 2, A0}); break;
     case ::Op::Fp: putMov(v(i), S0); break;
     case ::Op::Arg: stdArg(i); break;
-    case ::Op::FAdd:
-    case ::Op::FSub:
-    case ::Op::FMul:
-    case ::Op::FDiv:
-    case ::Op::FNeg:
-    case ::Op::FSqrt:
-    case ::Op::FRound:
-    case ::Op::FAbs:
-    case ::Op::FMA:
-    case ::Op::FEq:
-    case ::Op::FNe:
-    case ::Op::FLt:
-    case ::Op::FLe:
-    case ::Op::IToF:
-    case ::Op::FToI:
-    case ::Op::FConv:
-      if (!folded[i->id])
-        fop(i);
-      break;
     // fmv.x.w sign extends: zero extended unless only the low word is read
     case ::Op::Bitcast:
       if (isFloatTy(i->ty)) {

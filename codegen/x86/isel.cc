@@ -286,7 +286,7 @@ struct Sel : ISel {
     put(c);
   }
 
-  RIVR_NOINLINE void fop(Inst* i) {
+  void fop(Inst* i) override {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 p = fprec(a->ty);
@@ -1096,9 +1096,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void load(Inst* i) {
     static const u16 ops[][4] = {{LD8U, LD16U, LD32U, LD64}, {LD8S, LD16S, LD32S, LD64}};
-    u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
-                           : i->size == 4   ? 2
-                                            : 3;
+    u32 k = std::min(log2u(i->size), 3u);  // 3: x87 and larger floats too
     // f16 (F16C, implies AVX): 16 bits directly into lane 0 of a zeroed xmm
     if (i->ty == IT_F16) {
       u32 z = newV(RC_FP);
@@ -1138,9 +1136,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {ST8, ST16, ST32, ST64};
-    u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
-                           : i->size == 4   ? 2
-                                            : 3;
+    u32 k = std::min(log2u(i->size), 3u);  // 3: x87 and larger floats too
     MInst m = mSt(ops[k], 0, 0, 0);
     Inst* val = i->args[1];
     if (folded[val->id] == F_RMW) {
@@ -4211,27 +4207,6 @@ struct Sel : ISel {
       m.flags = MF_INARG;
       break;
     }
-    case ::Op::FAdd:
-    case ::Op::FSub:
-    case ::Op::FMul:
-    case ::Op::FDiv:
-    case ::Op::FNeg:
-    case ::Op::FSqrt:
-    case ::Op::FRound:
-    case ::Op::FAbs:
-    case ::Op::FMin:
-    case ::Op::FMax:
-    case ::Op::FMA:
-    case ::Op::FEq:
-    case ::Op::FNe:
-    case ::Op::FLt:
-    case ::Op::FLe:
-    case ::Op::IToF:
-    case ::Op::FToI:
-    case ::Op::FConv:
-      if (!folded[i->id])
-        fop(i);
-      break;
     case ::Op::Bitcast:
       // i386: x87 values through memory
       if (m32 && (cls(a) == RC_X87 || cls(i) == RC_X87)) {

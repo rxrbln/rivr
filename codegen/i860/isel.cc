@@ -313,7 +313,7 @@ struct Sel : ISel {
       putI(FCVTDS, v(i), r, 0);
   }
 
-  RIVR_NOINLINE void fop(Inst* i) {
+  void fop(Inst* i) override {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 single = a->ty == IT_F32;
@@ -440,20 +440,6 @@ struct Sel : ISel {
     case ::Op::Arg: stdArg(i); break;
     case ::Op::CallRes: putMov(v(i), resReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty == IT_F32); break;
     case ::Op::Sp: putMov(v(i), SP, false); break;
-    case ::Op::FAdd:
-    case ::Op::FSub:
-    case ::Op::FMul:
-    case ::Op::FNeg:
-    case ::Op::FAbs:
-    case ::Op::FEq:
-    case ::Op::FNe:
-    case ::Op::FLt:
-    case ::Op::FLe:
-    case ::Op::IToF:
-    case ::Op::FToI:
-    case ::Op::FConv:
-      fop(i);
-      break;
     case ::Op::Bitcast:
       putI(isFloatTy(i->ty) ? IXFR : FXFR, v(i), reg(a), 0);
       break;

@@ -2470,13 +2470,13 @@ void ISel::run() {
       if (Inst* x = fuse32(i)) {
         vr[i->id] = v(x);
         u32 from = cb->insts.n;
-        inst(i);
+        select(i);
         if (tryW32(vr[i->id], from, false, false))
           folded[x->id] = 2;
         continue;
       }
       u32 from = cb->insts.n;
-      inst(i);
+      select(i);
       if (updStep.n && updStep[i->id])
         fatal("internal: an update form not taken");
       // 32-bit forms compute the low half from the operands' low halves
@@ -2729,6 +2729,28 @@ u32 ISel::abiMoveArgs(Inst* i, u32 first, const Vec<u32>& av, const Vec<ArgLoc>&
       }
   }
   return aux;
+}
+
+void ISel::select(Inst* i) {
+  if (!isFloatOp(i->op) || isVecTy(i->ty))
+    inst(i);
+  else if (!folded[i->id])
+    fop(i);
+}
+
+bool ISel::logicNot(u16 op, Inst* d, Inst* a, Inst* b) {
+  if (b->op != Op::Not)
+    std::swap(a, b);
+  if (b->op != Op::Not)
+    return false;
+  u32 ra = reg(a), rn = reg(b->args[0]);
+  putR(op, v(d), ra, rn);
+  return true;
+}
+
+void ISel::floatArith(Inst* i, const u16 (&ops)[4], i64 imm) {
+  u32 a = reg(i->args[0]), b = reg(i->args[1]);
+  putRI(ops[(u32)i->op - (u32)Op::FAdd], v(i), a, b, imm);
 }
 
 void ISel::stdAtomic(Inst* i, const AtomicRegs& r) {
