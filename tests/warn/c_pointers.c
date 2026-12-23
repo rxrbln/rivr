@@ -9,11 +9,11 @@
 // warning: the string is longer than its array
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-void puts_(const char*);
-void take(char*);
+void puts_(const signed char*);
+void take(signed char*);
 void fill(const int[3], void*);
 void one(int*);
-void f(int* p, const int* c, char* s, int n, void (*g)(const char*)) {
+void f(int* p, const int* c, signed char* s, int n, void (*g)(const signed char*)) {
   take(p);
   int* q = c;
   const int** pp = &p;
