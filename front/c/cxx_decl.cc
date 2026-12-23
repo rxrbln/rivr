@@ -2604,6 +2604,9 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         gv->pub = !isInAnonNs(d->scope);
         gv->weak = gv->pub && (sp.inl || sp.isConstexpr || (dc.cnst && k() == T_ASSIGN) || d->tmpl != nullptr);
         gv->mut = !dc.cnst || dc.ty->anyVol();
+        gv->tls = msp.tls;
+        if (msp.isTlsClass && !msp.isConstinit)
+          cxxTlsVar(gv);
         Extern* x = gv->pub ? ext(link) : nullptr;
         if (x && !x->var)
           x->var = gv;
@@ -2616,7 +2619,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         e->var = gv;
         e->loc = dc.loc;
         d->scope->setEnt(dc.name, e);
-        u32 initMark = cxxGlobalInits.n;
+        u32 initMark = cxxGlobalInits.n, varMark = cxxGlobalInitVars.n;
         if (accept(T_ASSIGN) || k() == T_LBRACE) {
           Vec<Stmt*> pre;
           Expr* raw = rt          ? cxxStaticRef(dc, rt, nullptr, sp.isAuto, pre)
@@ -2665,6 +2668,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
           cxxAtExit(gv, dc.loc, globalInits(x));
         }
         cxxInitOnce(gv, initMark, dc.loc);
+        if (sp.inl || cxxGlobalInits.n > initMark)
+          cxxTlsInit(gv, initMark, varMark, x && x->elsewhere, dc.loc);
         if (!accept(T_COMMA)) {
           expect(T_SEMI);
           break;
@@ -3722,11 +3727,11 @@ Func* CParser::cxxSynthFunc(const char* name, const Loc& l) {
 // a record of the function that does it goes on a list, which any number of
 // objects share (their function-local ones are constructed in any order)
 void CParser::cxxAtExit(Var* v, const Loc& l, Vec<Stmt*>& out) {
-  if (v->tls || !cxxNeedsMemberDtor(v->ty->plain()))
+  if (!cxxNeedsMemberDtor(v->ty->plain()))
     return;
   v->mut = true;
   Type *pu8 = types.ptr(types.tu8), *recTy = types.array(pu8, 2);
-  if (!exits) {
+  if (!v->tls && !exits) {
     exits = global(strtab.intern("__rivr_exits"), pu8, l);
     exits->pub = exits->weak = exits->hidden = true;
     addGlobal(exits, nullptr);
@@ -3738,6 +3743,19 @@ void CParser::cxxAtExit(Var* v, const Loc& l, Vec<Stmt*>& out) {
   f->body = mkS(SK::Block, l);
   f->body->body = A.slice(ss);
   fn = savedFn;
+  if (v->tls) {
+    // (null as the library: the run-time finds it by an address in it)
+    Func* reg = cxxEhFn("__cxa_thread_atexit", types.ti32, {pu8, pu8, pu8}, l, true);
+    Expr* call = mk(EK::Call, types.ti32, l);
+    call->fn = reg;
+    Vec<Expr*> args;
+    args.push(fnAddr(f, pu8, l));
+    args.push(num(0, pu8, l));
+    args.push(fnAddr(f, pu8, l));
+    call->args = A.slice(args);
+    out.push(exprStmt(call));
+    return;
+  }
   Var* rec = global(strtab.internf("__exit_%u", statics++), recTy, l);
   addGlobal(rec, nullptr);
   Expr* fa = mk(EK::Addr, f->ty, l);
@@ -3757,11 +3775,14 @@ bool CParser::cxxHasMutable(const Type* t) {
   return r;
 }
 
-// the initialization of v since 'from' as a function of its own, which the
-// compiler may run (comp/evalinit.cc)
-void CParser::cxxInitFn(Var* v, u32 from, u32 vars, bool cnst, const Loc& l) {
-  if (cxxGlobalInits.n == from || v->weak || v->tls)
-    return;
+Stmt* CParser::cxxCallOf(Func* f, const Loc& l) {
+  Expr* call = mk(EK::Call, f->ret, l);
+  call->fn = f;
+  return exprStmt(call);
+}
+
+// the initializations since 'from' as a function of its own
+Func* CParser::cxxTakeInits(u32 from, u32 vars, const Loc& l) {
   Func* f = cxxSynthFunc("__cxx_init", l);
   for (u32 k = vars; k < cxxGlobalInitVars.n; k++) {
     cxxGlobalInitVars[k]->id = f->vars.n;
@@ -3774,11 +3795,24 @@ void CParser::cxxInitFn(Var* v, u32 from, u32 vars, bool cnst, const Loc& l) {
   f->body = mkS(SK::Block, l);
   f->body->body = A.slice(ss);
   cxxGlobalInits.resize(from);
-  Expr* call = mk(EK::Call, types.tvoid, l);
-  call->fn = f;
-  cxxGlobalInits.push(exprStmt(call));
+  return f;
+}
+
+// the initialization of v since 'from' as a function, which the compiler may
+// run (comp/evalinit.cc)
+void CParser::cxxInitFn(Var* v, u32 from, u32 vars, bool cnst, const Loc& l) {
+  if (cxxGlobalInits.n == from || v->weak || v->tls)
+    return;
+  Func* f = cxxTakeInits(from, vars, l);
+  cxxGlobalInits.push(cxxCallOf(f, l));
   const bool ro = cnst && !cxxHasMutable(v->ty->plain());
   m.staticInits.push(Module::StaticInit{f, v, ro, ro && !cxxNeedsMemberDtor(v->ty->plain())});
+}
+
+// the name of what belongs to v
+Sym CParser::cxxVarSym(const char* pfx, const Var* v) {
+  std::string_view n = S(v->name);
+  return isCxxName(v->name) ? strtab.internf("%s%s", pfx, S(v->name) + 2) : strtab.internf("%s%u%s", pfx, (u32)n.size(), S(v->name));
 }
 
 // the initialization since 'from' of v, which several object files may have:
@@ -3786,10 +3820,9 @@ void CParser::cxxInitFn(Var* v, u32 from, u32 vars, bool cnst, const Loc& l) {
 void CParser::cxxInitOnce(Var* v, u32 from, const Loc& l) {
   if (!v->weak || cxxGlobalInits.n == from)
     return;
-  std::string_view n = S(v->name);
-  Var* g = global(isCxxName(v->name) ? strtab.internf("_ZGV%s", S(v->name) + 2) : strtab.internf("_ZGV%u%s", (u32)n.size(), S(v->name)),
-                  types.tbool, l);
+  Var* g = global(cxxVarSym("_ZGV", v), types.tbool, l);
   g->pub = g->weak = true;
+  g->tls = v->tls;
   addGlobal(g, nullptr);
   Vec<Stmt*> ss;
   for (u32 k = from; k < cxxGlobalInits.n; k++)
@@ -3801,6 +3834,127 @@ void CParser::cxxInitOnce(Var* v, u32 from, const Loc& l) {
   ifs->then_->body = A.slice(ss);
   cxxGlobalInits.resize(from);
   cxxGlobalInits.push(ifs);
+}
+
+// Itanium C++ ABI 2.8: _ZTH<v> constructs what the thread needs, _ZTW<v>, in
+// each object that uses v, calls it if there is one and returns v's address
+Func* CParser::cxxTlsFunc(const char* pfx, const Var* v, Type* ret) {
+  Func* f = A.make<Func>();
+  f->name = v->pub ? cxxVarSym(pfx, v) : strtab.internf("%s_%u", pfx, statics++);
+  f->loc = v->loc;
+  f->pub = v->pub;
+  f->ty = types.fn(ret, Vec<Type*>());
+  f->ret = ret;
+  return f;
+}
+
+void CParser::cxxTlsVar(Var* v) {
+  if (v->tlsGet)
+    return;
+  v->tlsGet = cxxTlsFunc("_ZTW", v, types.ptr(v->ty));
+  v->tlsGet->weak = v->pub;
+  tlsVars.push(TlsVar{v, v->tlsGet, nullptr});
+}
+
+Expr* CParser::cxxVarUse(Var* v, const Loc& l) {
+  if (!v->tlsGet || unevalDepth)
+    return nameOf(v, l);
+  addFunc(v->tlsGet);
+  Expr* call = mk(EK::Call, v->tlsGet->ret, l);
+  call->fn = v->tlsGet;
+  return deref(call, l);
+}
+
+// v's initialization since 'from' is done by the thread that uses it: with
+// those of the file's others, that of a weak one by itself
+void CParser::cxxTlsInit(Var* v, u32 from, u32 vars, bool elsewhere, const Loc& l) {
+  if (!v->tlsGet || elsewhere)
+    return;
+  if (cxxGlobalInits.n == from) {
+    v->tlsGet = nullptr;
+    return;
+  }
+  Func* f = cxxTakeInits(from, vars, l);
+  if (!v->weak) {
+    tlsInits.push(cxxCallOf(f, l));
+    if (!tlsInitFn)
+      tlsInitFn = cxxSynthFunc("__tls_init", l);
+    f = tlsInitFn;
+  }
+  Func* h = cxxTlsFunc("_ZTH", v, types.tvoid);
+  h->weak = v->weak;
+  h->checked = true;
+  h->body = mkS(SK::Block, l);
+  Vec<Stmt*> ss;
+  ss.push(cxxCallOf(f, l));
+  h->body->body = A.slice(ss);
+  addFunc(h);
+  if (h->pub) {
+    Extern* x = ext(h->name);
+    x->fn = h;
+    x->defined = true;
+  }
+  for (TlsVar& t : tlsVars)
+    if (t.v == v)
+      t.init = h;
+}
+
+// if (!done) { done = true; the file's initializations }
+void CParser::cxxTlsInitBody() {
+  Loc l = tlsInitFn->loc;
+  Var* g = global(strtab.internf("__tls_guard_%u", statics++), types.tbool, l);
+  g->tls = true;
+  addGlobal(g, nullptr);
+  Stmt* ifs = mkS(SK::If, l);
+  ifs->e = unary(T_BANG, nameOf(g, l), l);
+  ifs->then_ = mkS(SK::Block, l);
+  Vec<Stmt*> ss;
+  ss.push(store(nameOf(g, l), num(1, types.tbool, l)));
+  for (Stmt* s : tlsInits)
+    ss.push(s);
+  ifs->then_->body = A.slice(ss);
+  tlsInitFn->body = mkS(SK::Block, l);
+  ss.clear();
+  ss.push(ifs);
+  tlsInitFn->body->body = A.slice(ss);
+  tlsInitFn = nullptr;
+  tlsInits.clear();
+}
+
+void CParser::cxxTlsGetBody(const TlsVar& t) {
+  Func* f = t.get;
+  Loc l = f->loc;
+  Vec<Stmt*> ss;
+  Func* init = t.init;
+  if (!init && t.v->pub) {
+    Sym s = cxxVarSym("_ZTH", t.v);
+    Extern* x = ext(s);
+    const bool here = isDefined(x) || x->elsewhere;
+    if (here || object) {
+      init = x->fn;
+      if (!init) {
+        init = cxxTlsFunc("_ZTH", t.v, types.tvoid);
+        init->weak = !here;
+        addFunc(init);
+      }
+      Stmt* call = cxxCallOf(init, l);
+      if (!here) {
+        Stmt* ifs = mkS(SK::If, l);
+        ifs->e = isTrue(fnAddr(init, types.ptr(types.tu8), l));
+        ifs->then_ = call;
+        call = ifs;
+      }
+      ss.push(call);
+    }
+  } else if (init) {
+    ss.push(cxxCallOf(init, l));
+  }
+  Stmt* r = mkS(SK::Return, l);
+  r->e = addrOf(nameOf(t.v, l), f->ret);
+  ss.push(r);
+  f->body = mkS(SK::Block, l);
+  f->body->body = A.slice(ss);
+  f->checked = true;
 }
 
 // while exits { r = exits; exits = r[0]; r[1](); }: a destructor may construct more

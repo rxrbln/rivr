@@ -664,7 +664,7 @@ struct Declor {
 struct Spec {
   Type* ty = nullptr;
   bool cnst = false, inl = false, alwaysInline = false, noinline = false, returnsTwice = false, ctor = false, dtor = false, packed = false, overlaps = false, isConst = false, isPure = false,
-       tls = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
+       tls = false, isTlsClass = false, isConstinit = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
        isRef = false, isRvalRef = false, isAuto = false,
        mayAlias = false, gnuInline = false, transparent = false;
   u32 align = 0;  // _Alignas / __attribute__((aligned))
@@ -937,6 +937,13 @@ struct CParser {
   static bool cxxClassesDone(const CxxFunc* cf);
   void cxxDefinePending(const CStruct* d);
   Vec<Stmt*> cxxGlobalInits;
+  struct TlsVar {
+    Var* v;
+    Func *get, *init;
+  };
+  Vec<TlsVar> tlsVars;    // those with a Var::tlsGet at first
+  Vec<Stmt*> tlsInits;    // what tlsInitFn runs once in a thread
+  Func* tlsInitFn = nullptr;
   Vec<Stmt*> repeatedInits;  // an inline variable is initialized once, by its first file
   Vec<Stmt*>& globalInits(Extern* x) { return x && x->elsewhere ? repeatedInits : cxxGlobalInits; }
   struct MemberPtrInfo {
@@ -3958,6 +3965,16 @@ struct CParser {
   void cxxDestructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& l);
   Var* exits = nullptr;  // the list of the static objects to destroy, the last one first
   Func* cxxSynthFunc(const char* name, const Loc& l);
+  // v's object, a thread's own constructed before
+  Expr* cxxVarUse(Var* v, const Loc& l);
+  Func* cxxTlsFunc(const char* pfx, const Var* v, Type* ret);
+  void cxxTlsVar(Var* v);
+  void cxxTlsInit(Var* v, u32 from, u32 vars, bool elsewhere, const Loc& l);
+  void cxxTlsInitBody();
+  void cxxTlsGetBody(const TlsVar& t);
+  Func* cxxTakeInits(u32 from, u32 vars, const Loc& l);
+  Stmt* cxxCallOf(Func* f, const Loc& l);
+  Sym cxxVarSym(const char* pfx, const Var* v);
   void cxxDynInit(Var* v, Expr* init, const Vec<Stmt*>& pre, Vec<Stmt*>& out);
   void cxxDeferDestroy(Var* v, const Loc& l, Vec<Stmt*>& out);
   bool declAt(u32 i);
@@ -4420,12 +4437,13 @@ struct CParser {
       bool cls = cxx && ((x->fn && hasStruct(x->fn->ty)) || (x->var && hasStruct(x->var->ty)));
       if (!weak && !isCxxName(x->name) && !cls)
         continue;
+      const bool def = isDefined(x);  // (finish() also adds undefined ones)
       finish(x);
       Extern y;
       y.name = x->name;
       y.split = true;
-      y.elsewhere = x->elsewhere || isDefined(x);
-      y.wanted = x->wanted || (x->used && !isDefined(x));
+      y.elsewhere = x->elsewhere || def;
+      y.wanted = x->wanted || (x->used && !def);
       y.useLoc = x->useLoc;
       *x = y;
     }
@@ -4481,6 +4499,9 @@ struct CParser {
     for (Extern* x : externs)
       if (x)
         finish(x);
+    for (const TlsVar& t : tlsVars)
+      if (t.get->used)
+        cxxTlsGetBody(t);
     if (exits)
       cxxExitHook();
     joinCopies();

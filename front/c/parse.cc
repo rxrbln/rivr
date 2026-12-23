@@ -821,7 +821,7 @@ void CParser::specifiers(Spec& sp) {
       outerConst |= !cxx;
       continue;
     case K___auto_type: inferred = true; continue;
-    case K_constinit: continue;
+    case K_constinit: sp.isConstinit = true; continue;
     case K_const: outerConst = true; continue;
     case K_volatile: vol = true; continue;
     case K_virtual: sp.isVirtual = true; continue;
@@ -897,6 +897,7 @@ void CParser::specifiers(Spec& sp) {
       if (!hasTls)
         cError(loc(), "'_Thread_local' is not supported on target '%s'", T.name);
       sp.tls = true;
+      sp.isTlsClass = cxx && key() == K_thread_local;
       continue;
     }
     case K__Complex: cplx = true; continue;
@@ -3443,7 +3444,7 @@ Expr* CParser::use(Ent* e, Sym s, const Loc& l) {
                            !e->var->global && e->var->name && cxxFindField(curClass, e->var->name, loff)) {
     return member(nameOf(thisVar, l), e->var->name, l);
   } else if (e->isRef) {
-    Expr* p = nameOf(e->var, l);
+    Expr* p = cxxVarUse(e->var, l);
     p->sym = s;
     if (e->var->global && e->var->pub) {
       Extern* g = ext(e->var->name);
@@ -3459,7 +3460,7 @@ Expr* CParser::use(Ent* e, Sym s, const Loc& l) {
   } else if (isVla(e->ty)) {
     return mkVlaExpr(nameOf(e->var, l), e->ty, l);
   } else {
-    x = nameOf(e->var, l);
+    x = cxxVarUse(e->var, l);
     x->ty = types.unconst(e->ty);
     x->cRank = e->rank;
     x->cConst = e->cnst || e->ty->isConst();
@@ -4940,6 +4941,8 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   } else if (cxx && !stat && (sp.inl || sp.isConstexpr)) {
     v->weak = true;
   }
+  if (lsp.isTlsClass && !lsp.isConstinit)
+    cxxTlsVar(v);
   if (!x) {
     x = A.make<Extern>();
     x->name = link;
@@ -4997,6 +5000,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
         p.cxxInitFn(v, from, vars, cnst, l);
         p.cxxAtExit(v, l, p.globalInits(x));
         p.cxxInitOnce(v, from, l);
+        p.cxxTlsInit(v, from, vars, x->elsewhere, l);
       }
     }
   } eg{*this, cxx && !out && (sp.store != K_extern || init) ? v : nullptr, x, d.loc, cxxGlobalInits.n, cxxGlobalInitVars.n, d.cnst && !d.ty->anyVol()};
@@ -5116,7 +5120,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     bool dynInit = false;
     auto set = [&](Expr* raw) {
       v->ty = e->ty = t;
-      if (cxx && !sp.isConstexpr && !v->tls && (pre.n || cxxOmits(raw) || !(x->init = tryConstant(raw)))) {
+      if (cxx && !sp.isConstexpr && (!v->tls || v->tlsGet) && (pre.n || cxxOmits(raw) || !(x->init = tryConstant(raw)))) {
         dynInit = true;
         cxxDynInit(v, raw, pre, globalInits(x));
       } else if (!x->init) {
@@ -5261,7 +5265,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     out.push(let(v, iv, d.loc));
     return;
   }
-  if (sp.store == K_static) {
+  if (sp.store == K_static || (cxx && sp.tls)) {
     bool weakLocal = cxx && fn && fn->pub && (fn->weak || fn->inlineHint);
     Sym vSym = 0, gSym = 0;
     if (weakLocal) {
@@ -5307,6 +5311,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     auto guard = [&]() {
       Var* g = global(gSym, types.tbool, d.loc);
       g->pub = g->weak = weakLocal;
+      g->tls = v->tls;
       addGlobal(g, nullptr);
       return g;
     };
@@ -5408,7 +5413,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     }
     needComplete(v->ty, d.loc);
     v->align = sp.align;
-    if (dynInit || (cxx && !v->tls && cxxNeedsMemberDtor(v->ty->plain()))) {
+    if (dynInit || (cxx && cxxNeedsMemberDtor(v->ty->plain()))) {
       addGlobal(v, dynInit ? nullptr : init);
       Vec<Stmt*> gs;
       Var* g = guard();
@@ -6929,6 +6934,8 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
       declaration(nullptr);
   if (cxx)
     cxxDefinePending(nullptr);
+  if (tlsInitFn)
+    cxxTlsInitBody();
   if (cxx && cxxGlobalInits.n) {
     Loc gl;
     Func* initFn = A.make<Func>();
