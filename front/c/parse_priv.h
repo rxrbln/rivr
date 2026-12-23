@@ -629,6 +629,7 @@ struct Param_ {
   u32 defEnd = 0;
   Sym packName = 0;
   Var* var = nullptr;  // C
+  u32 lenTok = 0;      // C, of an array's length
 };
 struct Spec;
 struct Declor {
@@ -646,6 +647,7 @@ struct Declor {
   u8 refQual = 0;
   bool isPure = false;
   bool ownParams = false;  // a parameter list of its own follows the name
+  u32 lenTok = 0;          // of a parameter's array, in C
   bool isDtor = false;
   bool isOp = false;
   bool noexc = false;             // 'noexcept' without a condition or 'throw()'
@@ -870,21 +872,27 @@ struct CParser {
     x->a = ptr;
     return x;
   }
-  void materializeVla(Type* t, Vec<Stmt*>& out, const Loc& l) {
-    if (!t)
-      return;
-    if (t->kind == Type::Ptr) {
-      materializeVla(t->elem, out, l);
-      return;
-    }
-    if (VlaInfo* vi = vlaOf(t)) {
-      if (!vi->lenVar) {
+  // evaluates the lengths in a declared type once, where it is declared; in a cast's
+  // type only those with side effects, for the function's rest
+  void materializeVla(Type* t, Vec<Stmt*>& out, const Loc& l, bool inCast = false) {
+    for (; t && (t->kind == Type::Ptr || t->kind == Type::Array || t->kind == Type::Fn); t = t->elem)
+      if (VlaInfo* vi = vlaOf(t); vi && !vi->lenVar && !(inCast && !hasEffects(vi->lenExpr))) {
         Var* lv = newVar(strtab.internf("__vla_len_%u", statics++), tuintptr(), l);
-        out.push(let(lv, convert(vi->lenExpr, tuintptr(), "array size"), l));
+        Expr* len = convert(vi->lenExpr, tuintptr(), "array size");
+        if (inCast) {
+          hoisted.push(let(lv, nullptr, l));
+          lv->mut = true;
+          out.push(store(nameOf(lv, l), len));
+        } else {
+          out.push(let(lv, len, l));
+        }
         vi->lenVar = lv;
       }
-      materializeVla(t->elem, out, l);
-    }
+  }
+  bool variablyModified(Type* t) {
+    while (t && !isVla(t) && (t->kind == Type::Ptr || t->kind == Type::Array || t->kind == Type::Fn))
+      t = t->elem;
+    return isVla(t);
   }
   Expr* vlaSize(Type* t, const Loc& l) {
     if (VlaInfo* vi = vlaOf(t)) {
@@ -2424,8 +2432,16 @@ struct CParser {
       if (neg)
         idx = unary(T_MINUS, idx, l);
       Expr* off = mkBin(T_STAR, idx, cast(vlaSize(t->elem, l), tintptr()), tintptr(), l);
+      Vec<Stmt*> ss;
+      if (hasEffects(p)) {
+        // it may give the length its value
+        Var* v = newVar(0, t, l);
+        ss.push(let(v, p, l));
+        p = nameOf(v, l);
+      }
       Expr* bp = cast(p, types.ptr(types.tu8));
-      return retype(addrOf(index(bp, off, l), types.ptr(types.tu8)), t);
+      Expr* r = retype(addrOf(index(bp, off, l), types.ptr(types.tu8)), t);
+      return ss.n ? seq(ss, r) : r;
     }
     stride(t, l);
     if (neg)

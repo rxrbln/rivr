@@ -43,6 +43,8 @@ void CParser::members(CStruct* d, bool structPacked) {
       x.ty = dc.ty;
       x.rank = dc.ty == sp.ty || ((dc.ty->kind == Type::Ptr || dc.ty->kind == Type::Array) && dc.ty->elem->plain() == sp.ty->plain()) ? sp.rank : 0;
       x.isConst = dc.cnst;
+      if (variablyModified(x.ty))
+        cError(dc.loc, "the member '%s' has a type of variable length", S(x.name));
       if (accept(T_COLON)) {
         if (x.ty->atom)
           cError(dc.loc, "'_Atomic' bit-field is not allowed");
@@ -709,12 +711,19 @@ Expr* CParser::castExpr() {
   expect(T_RPAREN);
   if (isRef)
     return cxxRefCast(0, castExpr(), t, isConst, isRvalRef, l);
+  if (k() == T_LBRACE && isVla(t))
+    cError(l, "a compound literal of variable length");
   if (k() == T_LBRACE)
     return postfix(compound(t, l));
+  Vec<Stmt*> lens;
+  if (fn && vlaTypes.n)
+    materializeVla(t, lens, l, true);
   Expr* e = rv(castExpr());
   if (t->kind == Type::Struct && t->plain() == e->ty->plain())
     return e;
   Expr* r = cxx ? prvalue(e, t) : cast(e, t);
+  if (lens.n)
+    r = seq(lens, r);
   r->cRank = rk;
   return r;
 }

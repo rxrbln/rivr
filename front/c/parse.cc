@@ -1965,7 +1965,8 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
     CxxTmplArg dep;
     Expr* vlaLen = nullptr;
     if (param) {
-      // a parameter is a pointer, its length is not used
+      // a parameter is a pointer, its length only evaluated by the function
+      decl->lenTok = !cxx && k() != T_RBRACK && !(k() == T_STAR && k(1) == T_RBRACK) ? at : 0;
       for (u32 nest = 0; at < toks.n && (nest || k() != T_RBRACK); at++) {
         nest += k() == T_LBRACK;
         nest -= k() == T_RBRACK;
@@ -2096,6 +2097,7 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
             q.var->ty = p;
             q.var->loc = d.loc;
             q.var->mut = q.var->param = true;
+            q.lenTok = d.lenTok;
             if (d.name)
               bindParam(q);
           }
@@ -2228,7 +2230,7 @@ void CParser::paramDeclarator(Type* t, bool cnst, Declor& d, bool initRef, bool 
   d.loc = loc();
   if (k() == T_IDENT)
     d.name = toks[at++].s;
-  d.ty = suffix(t, nullptr, cnst, true);
+  d.ty = suffix(t, nullptr, cnst, true, false, &d);
 }
 
 Expr* CParser::rv(Expr* e) {
@@ -4344,9 +4346,16 @@ void CParser::define(Declor& d, const Spec& sp) {
   u32 mark = enter();
   fnBaseDepth = depth;
   Vec<Param> ps;
+  Vec<Stmt*> ss;
   for (Param_& p : d.params) {
     needComplete(p.ty, p.loc);
     noLongDouble(p.ty, p.loc);
+    if (p.lenTok) {
+      std::swap(at, p.lenTok);
+      if (Expr* e = rv(assignment()); hasEffects(e))
+        ss.push(effect(e));
+      std::swap(at, p.lenTok);
+    }
     Var* v = p.var;
     v->id = fn->vars.n;
     v->mem = p.ty->kind == Type::Struct || p.ty->vol;
@@ -4360,7 +4369,6 @@ void CParser::define(Declor& d, const Spec& sp) {
       bindParam(p);
   }
   f->params = A.slice(ps);
-  Vec<Stmt*> ss;
   for (Param_& p : d.params)
     materializeVla(p.ty, ss, p.loc);
   Stmt* body = block(false);
