@@ -1655,6 +1655,7 @@ struct CParser {
   // Peek a qualified scope prefix starting at offset n: [::] (ident [<args>] ::)*
   // Returns true if a scope prefix was found, setting outScope and next offset.
   bool peekScopePrefix(u32 n, CxxScope*& outScope, u32& nextOff);
+  Ent* cxxTmplIdType(Ent* e, u32 n, u32* afterOff, bool* outSplitGt);
   Ent* cxxLookupTypeAt(u32 n, u32* afterOff = nullptr, bool* outSplitGt = nullptr);
 
   // --- types ---

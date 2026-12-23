@@ -290,6 +290,33 @@ bool CParser::peekScopePrefix(u32 n, CxxScope*& outScope, u32& nextOff) {
   return true;
 }
 
+// the type e<..> of a class or alias template e, whose name is token n
+Ent* CParser::cxxTmplIdType(Ent* e, u32 n, u32* afterOff, bool* outSplitGt) {
+  CxxClassTmpl* ct = e && k(n + 1) == T_LT ? entAsClassTmpl(e) : nullptr;
+  if (!ct && !(e && e->k == Ent::AliasTmpl && k(n + 1) == T_LT))
+    return nullptr;
+  TokPos saved = savePos();
+  at += n + 1;
+  pendingGt = false;
+  const u32 startAt = at;
+  Vec<CxxTmplArg> targs;
+  parseTemplateArgs(targs, ct ? &ct->params : &e->atmpl->params);
+  if (ct) {
+    bool fwdOnly = pendingGt || k() == T_COMMA || k() == T_GT || k() == T_SHR ||
+                   k() == T_STAR || k() == T_AMP || k() == T_ANDAND ||
+                   (curClass && curClass->instantiating && (k() == T_SEMI || (k() == T_IDENT && !key())));
+    e = instantiateClassTmpl(ct, targs, toks[startAt - 1].loc, fwdOnly)->selfEnt;
+  } else {
+    e = instantiateAliasTmpl(e->atmpl, targs, toks[startAt - 1].loc);
+  }
+  if (afterOff)
+    *afterOff = n + 1 + at - startAt;
+  if (outSplitGt)
+    *outSplitGt = pendingGt;
+  restorePos(saved);
+  return e;
+}
+
 Ent* CParser::cxxLookupTypeAt(u32 n, u32* afterOff, bool* outSplitGt) {
   if (!cxx)
     return nullptr;
@@ -306,43 +333,8 @@ Ent* CParser::cxxLookupTypeAt(u32 n, u32* afterOff, bool* outSplitGt) {
     Ent* e = cxxLookupInScope(sc, s, false);
     if (!e && sc->isClass && sc->cls && sc->cls->uniq && (depSig || (at + n && (key(n) == K_typename || kwAt(at + n - 1) == K_typename))))
       e = cxxDepMember(sc, s, k(i + 1) == T_LT);
-    if (e && e->k == Ent::AliasTmpl && k(i + 1) == T_LT) {
-      TokPos saved = savePos();
-      at += i + 1;
-      pendingGt = false;
-      u32 startAt = at;
-      Vec<CxxTmplArg> targs;
-      parseTemplateArgs(targs, &e->atmpl->params);
-      Ent* inst = instantiateAliasTmpl(e->atmpl, targs, toks[startAt - 1].loc);
-      u32 consumed = at - startAt;
-      bool split = pendingGt;
-      restorePos(saved);
-      if (afterOff)
-        *afterOff = i + 1 + consumed;
-      if (outSplitGt)
-        *outSplitGt = split;
+    if (Ent* inst = cxxTmplIdType(e, i, afterOff, outSplitGt))
       return inst;
-    }
-    if (CxxClassTmpl* ct = (k(i + 1) == T_LT ? entAsClassTmpl(e) : nullptr)) {
-      TokPos saved = savePos();
-      at += i + 1;
-      pendingGt = false;
-      u32 startAt = at;
-      Vec<CxxTmplArg> targs;
-      parseTemplateArgs(targs, &ct->params);
-      bool fwdOnly = pendingGt || k() == T_COMMA || k() == T_GT || k() == T_SHR ||
-                     k() == T_STAR || k() == T_AMP || k() == T_ANDAND ||
-                     (curClass && curClass->instantiating && (k() == T_SEMI || (k() == T_IDENT && !key())));
-      CStruct* inst = instantiateClassTmpl(ct, targs, toks[startAt - 1].loc, fwdOnly);
-      u32 consumed = at - startAt;
-      bool split = pendingGt;
-      restorePos(saved);
-      if (afterOff)
-        *afterOff = i + 1 + consumed;
-      if (outSplitGt)
-        *outSplitGt = split;
-      return inst->selfEnt;
-    }
     if (e && e->k == Ent::Typedef) {
       if (afterOff)
         *afterOff = i + 1;
@@ -441,43 +433,8 @@ Ent* CParser::cxxLookupTypeAt(u32 n, u32* afterOff, bool* outSplitGt) {
   }
   Ent* e = cxxLookupName(s);
   if (e) {
-    if (e->k == Ent::AliasTmpl && k(i + 1) == T_LT) {
-      TokPos saved = savePos();
-      at += i + 1;
-      pendingGt = false;
-      u32 startAt = at;
-      Vec<CxxTmplArg> targs;
-      parseTemplateArgs(targs, &e->atmpl->params);
-      Ent* inst = instantiateAliasTmpl(e->atmpl, targs, toks[startAt - 1].loc);
-      u32 consumed = at - startAt;
-      bool split = pendingGt;
-      restorePos(saved);
-      if (afterOff)
-        *afterOff = i + 1 + consumed;
-      if (outSplitGt)
-        *outSplitGt = split;
+    if (Ent* inst = cxxTmplIdType(e, i, afterOff, outSplitGt))
       return inst;
-    }
-    if (CxxClassTmpl* ct = (k(i + 1) == T_LT ? entAsClassTmpl(e) : nullptr)) {
-      TokPos saved = savePos();
-      at += i + 1;
-      pendingGt = false;
-      u32 startAt = at;
-      Vec<CxxTmplArg> targs;
-      parseTemplateArgs(targs, &ct->params);
-      bool fwdOnly = pendingGt || k() == T_COMMA || k() == T_GT || k() == T_SHR ||
-                     k() == T_STAR || k() == T_AMP || k() == T_ANDAND ||
-                     (curClass && curClass->instantiating && (k() == T_SEMI || (k() == T_IDENT && !key())));
-      CStruct* inst = instantiateClassTmpl(ct, targs, toks[startAt - 1].loc, fwdOnly);
-      u32 consumed = at - startAt;
-      bool split = pendingGt;
-      restorePos(saved);
-      if (afterOff)
-        *afterOff = i + 1 + consumed;
-      if (outSplitGt)
-        *outSplitGt = split;
-      return inst->selfEnt;
-    }
     if (e->k == Ent::Typedef) {
       if (afterOff)
         *afterOff = i + 1;
