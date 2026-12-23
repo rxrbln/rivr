@@ -7589,6 +7589,9 @@ fn isize main() {
   or of one that ends a function with a result.
 - **Bodies:** the bodies of `if`, `else`, `while` and functions are a block
   or a single statement. A single statement gets its own scope.
+  A `while true` without a `break` ends its path like a `return`: a function
+  that ends in one needs no value after it, and what its body's branch moved
+  is not moved behind the branch.
 - **Structs:** `struct Node { i64 key; [4]u8 tag; *Node next; }` at the
   top level, fields declared type first (a list of one type, `i64 x, y;`).
   The layout is C's (every field at

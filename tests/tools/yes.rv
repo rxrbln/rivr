@@ -44,5 +44,4 @@ fn isize main(isize argc, **u8 argv) {
             off += r as isize;
         }
     }
-    0
 }

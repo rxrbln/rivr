@@ -203,7 +203,6 @@ struct SockReader {
                 return false;
             }
         }
-        false
     }
 
     fn bool read_line(*String out) {
@@ -224,7 +223,6 @@ struct SockReader {
             if (!fill())
                 return out.len() > 0;
         }
-        false
     }
 
     fn bool read_exact(i64 n, *Writer out) {
@@ -339,7 +337,6 @@ fn bool gunzip_mem(*u8 data, isize len, *String out) {
             return false;
         first = false;
     }
-    true
 }
 
 fn Str strip_crlf(Str s) {
@@ -887,7 +884,6 @@ fn i64 udp_recv_timeout(i64 fd, *u8 buf, isize cap, i64 timeout_ms, *u32 from_ip
             return -EAGAIN;
         nanosleep(0, 5 * 1000 * 1000);
     }
-    -EAGAIN
 }
 
 fn isize tftp_build_req(*u8 buf, isize cap, u16 op, Str path) {

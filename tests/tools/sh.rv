@@ -6342,7 +6342,6 @@ fn bool read_interactive_line(*Shell sh, *Vec<*u8> hist, *String out) {
             }
         }
     }
-    false
 }
 
 // --- main ---

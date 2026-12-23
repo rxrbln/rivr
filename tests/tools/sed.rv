@@ -1464,7 +1464,6 @@ fn i64 run() {
             return code;
         again = f == Flow.Again;
     }
-    0
 }
 
 // a script piece: an -e expression's text or an -f file's

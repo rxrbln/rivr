@@ -240,7 +240,6 @@ fn bool read_prompt_line(*String out) {
         if (ch != '\r')
             out.push(ch);
     }
-    false
 }
 
 // interactive escape command prompt; returns false to close the session

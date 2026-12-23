@@ -548,7 +548,6 @@ fn bool sink_loop(*SshChannel ch, *u8 target, bool target_is_dir, *u8 buf, isize
             return false;
         }
     }
-    true
 }
 
 fn bool do_download(Spec src, *u8 local_target, bool target_is_dir, *u8 env_pass) {

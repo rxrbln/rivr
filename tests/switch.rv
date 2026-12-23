@@ -104,7 +104,6 @@ fn i64 flag(bool b) {
     case false:
         return 2;
     }
-    0
 }
 
 // switch as expression: exhaustive enum (no default), diverging arm, nested, contextual types

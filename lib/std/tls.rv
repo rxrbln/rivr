@@ -265,7 +265,6 @@ struct HsStream {
             buf.append(&rec[0], rlen);
             return true;
         }
-        false
     }
 
     fn bool next_msg(*u8 htype, *Vec<u8> msg) {
@@ -1002,7 +1001,6 @@ pub fn i64 tls_read(*TlsConn c, *u8 buf, isize n) {
         c.err = "unexpected TLS record type";
         return -1;
     }
-    -1
 }
 
 // send close_notify alert and wipe session secrets

@@ -2017,7 +2017,6 @@ fn isize run_prompt() {
         warned = false;
         exec(w.data(), w.len());
     }
-    0
 }
 
 fn bool open_disk(*u8 path, bool ro) {

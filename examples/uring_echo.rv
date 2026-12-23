@@ -207,7 +207,6 @@ fn bool run_server(u16 port) {
             }
         }
     }
-    true
 }
 
 struct TestClient {

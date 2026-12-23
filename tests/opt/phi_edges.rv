@@ -31,7 +31,6 @@ pub fn usize crossing(usize i, usize limit, *usize count) {
         if (i < limit)
             return 0;
     }
-    0
 }
 
 fn isize main() {

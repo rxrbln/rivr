@@ -463,7 +463,6 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
             return false;
         }
     }
-    true
 }
 
 bool opt_create, opt_extract, opt_list, opt_dirs, opt_verbose, opt_uncond, opt_quiet;

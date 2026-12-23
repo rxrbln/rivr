@@ -716,7 +716,6 @@ fn bool match_bracket(*Vi v, *isize out_r, *isize out_c) {
             return true;
         }
     }
-    false
 }
 
 fn bool search_forward(*Vi v, Str pat) {

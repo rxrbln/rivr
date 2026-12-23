@@ -238,7 +238,6 @@ fn *u8 modifiers(*u8 p) {
             return p;
         p = &p[1];
     }
-    p
 }
 
 // a line and its key (32 bytes, for key-based 3-way radix quicksort)

@@ -59,7 +59,6 @@ fn GzipErr trailing(*Inflate z, u32 first) {
             return GzipErr.Done;
         }
     }
-    GzipErr.Done
 }
 
 // a member's header (RFC 1952 2.3); Done after the last member
@@ -181,7 +180,6 @@ fn isize gunzip_file(*Inflate z, i64 fd, i64 out_fd, *u8 name, *u64 total_out) {
             *total_out += z.size as u64;
         first = false;
     }
-    0
 }
 
 fn check_out_err(*Bits o) {

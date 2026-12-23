@@ -533,7 +533,6 @@ fn *ListHead core_list_mergesort(*ListHead list, fn i32(*ListData, *ListData, *C
             return list;
         insize *= 2;
     }
-    list
 }
 
 fn u16 core_bench_list(*CoreResults res, i16 finder_idx) {

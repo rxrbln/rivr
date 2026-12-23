@@ -325,6 +325,7 @@ struct Stmt {
   bool pub = false;         // a top-level declaration: exported
   bool tail = false;        // Block: the last statement gives its value; Expr: no ';'
   bool exhaustive = false;  // Switch: a case runs for every value (the last one without default)
+  bool endless = false;     // While: no condition or break ends it (set by its check)
   bool full = false;        // Block of an expression from the source: its statements end their temporaries
   bool joined = false;      // Block of one expression's parts: temporaries end after it
   bool ctor = false;        // Assign: lhs is a new object

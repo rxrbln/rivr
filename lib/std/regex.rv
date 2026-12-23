@@ -1798,7 +1798,6 @@ pub struct Regex {
                 return true;
             base = ((en >> ONE_ROW) as isize - 1) * w;
         }
-        false
     }
 
     // whether instruction in takes byte c

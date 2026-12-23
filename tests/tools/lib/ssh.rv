@@ -673,7 +673,6 @@ pub struct SshConn {
                 return true;
             }
         }
-        false
     }
 
     fn bool exchange_banners(*String server_ver) {
@@ -892,7 +891,6 @@ pub struct SshConn {
             }
             return false;
         }
-        false
     }
 
     fn bool auth_password(Str user, Str pass, *String methods, *bool ok) {
@@ -937,7 +935,6 @@ pub struct SshConn {
             if (!send_packet(tx_pkt.p, tx_pkt.n))
                 return false;
         }
-        false
     }
 
     fn bool do_auth(Str user, Str host, *u8 env_pass) {

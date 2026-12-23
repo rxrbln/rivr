@@ -130,7 +130,6 @@ fn isize udp_pump(i64 sfd, bool has_peer, u32 peer_ip, u16 peer_port, i64 timeou
             }
         }
     }
-    0
 }
 
 fn isize main(isize argc, **u8 argv) {

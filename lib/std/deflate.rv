@@ -556,7 +556,6 @@ pub struct Inflate {
                 return entry(0, OP_BAD, 0);
             }
         }
-        0
     }
 
     // the symbols of a block while the input has words and the output room,

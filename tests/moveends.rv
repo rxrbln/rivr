@@ -1,0 +1,89 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// paths that a loop without a break or a switch over both bools ends: what
+// they moved is still there on the others
+
+struct Box {
+    i64 v;
+    Box(i64 x) {
+        v = x;
+    }
+    ~Box() {
+        drops += 1;
+    }
+}
+i64 drops;
+
+fn i64 take(Box b) return b.v;
+
+fn i64 byLoop(bool c, i64 n) {
+    Box b(n);
+    if c {
+        i64 s = take(move b);
+        while true {
+            s += 1;
+            if (s > 100)
+                return s;
+        }
+    }
+    b.v
+}
+
+fn i64 byFor(bool c, i64 n) {
+    Box b(n);
+    if c {
+        i64 s = take(move b);
+        for (;;) {
+            while true {
+                s += 1;
+                if (s % 7 == 0)
+                    break;
+            }
+            if (s > 100)
+                return s;
+        }
+    }
+    b.v
+}
+
+fn i64 byBool(bool c, bool d, i64 n) {
+    Box b(n);
+    if c {
+        i64 s = take(move b);
+        switch d {
+        case true:
+            return s * 2;
+        case false:
+            return s * 3;
+        }
+    }
+    b.v
+}
+
+fn i64 outer(i64 n) {
+    i64 s = 0;
+    rows: for (i64 i = 0; i < n; i += 1) {
+        Box b(i);
+        if i % 2 == 1 {
+            s += take(move b);
+            while true {
+                s += 1;
+                if (s % 5 == 0)
+                    continue rows;
+                if (s > 50)
+                    break rows;
+            }
+        }
+        s += b.v;
+    }
+    s
+}
+
+fn isize main() {
+    printf("%d %d\n", byLoop(true, 5), byLoop(false, 5));
+    printf("%d %d\n", byFor(true, 5), byFor(false, 5));
+    printf("%d %d %d\n", byBool(true, true, 5), byBool(true, false, 5), byBool(false, false, 5));
+    printf("%d\n", outer(9));
+    printf("%d\n", drops);
+    0
+}

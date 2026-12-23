@@ -324,7 +324,6 @@ struct JParser {
             }
             fail("parse error: expected ',' or ']'");
         }
-        0
     }
 
     fn i32 parse_obj() {
@@ -369,7 +368,6 @@ struct JParser {
             }
             fail("parse error: expected ',' or '}'");
         }
-        0
     }
 }
 

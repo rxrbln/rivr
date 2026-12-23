@@ -1516,9 +1516,9 @@ RIVR_NOINLINE bool Sema::terminates(Stmt* s) {
       }
       return terminates(cur->else_);
     }
-  // every way through, the default included, ends without a break out
+  // every way through ends without a break out
   case SK::Switch: {
-    bool def = false;
+    bool def = s->exhaustive;
     for (Case& c : s->cases) {
       def |= !c.labels.n;
       if (!terminates(c.body) || breaksOut(c.body))
@@ -1526,6 +1526,7 @@ RIVR_NOINLINE bool Sema::terminates(Stmt* s) {
     }
     return def;
   }
+  case SK::While: return s->endless;
   default: return false;
   }
 }
@@ -1963,6 +1964,7 @@ RIVR_NOINLINE void Sema::finishWhileMoves(Stmt* s, LoopState& ls, const VarState
         errorAt(s->loc, "variable '%s' moved in loop", S(fn->vars[k]->name));
   }
   // while true is only left by a break
+  s->endless = !ls.hasBreak && s->e->k == EK::Bool && s->e->ival;
   if (ls.hasBreak && s->e->k == EK::Bool && s->e->ival) {
     restoreMoved(ls.breakMoved);
   } else {

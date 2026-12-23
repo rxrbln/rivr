@@ -1,0 +1,41 @@
+// error: use of moved variable 'b'
+// error: use of moved variable 'b'
+struct Box {
+    i64 v;
+    Box(i64 x) {
+        v = x;
+    }
+    ~Box() {}
+}
+
+fn i64 take(Box b) return b.v;
+
+fn i64 unlabelled(bool c, i64 n) {
+    Box b(n);
+    if c {
+        i64 s = take(move b);
+        while true {
+            s += 1;
+            if (s > 100)
+                break;
+        }
+    }
+    b.v
+}
+
+fn i64 labelled(bool c, i64 n) {
+    Box b(n);
+    if c {
+        i64 s = take(move b);
+        rows: while true {
+            while true {
+                s += 1;
+                if (s > 100)
+                    break rows;
+            }
+        }
+    }
+    b.v
+}
+
+fn isize main() return (unlabelled(true, 5) + labelled(true, 5)) as isize;

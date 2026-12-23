@@ -662,7 +662,6 @@ pub fn bool p256_ecdsa_sign_sha256(*u8 priv, *u8 digest, *u8 r_be, *u8 s_be) {
         fe_to_be(&s, s_be);
         return true;
     }
-    false
 }
 
 // verify ECDSA P-256 signature (32-byte BE r, s) over hash using 65-byte uncompressed pubkey

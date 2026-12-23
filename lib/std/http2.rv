@@ -927,7 +927,6 @@ pub struct H2Conn {
             if (!handle_control(ftype, flags, fsid, payload.data(), payload.len(), sid))
                 return false;
         }
-        false
     }
 
     // stream DATA frames for sid into out or sbuf, sending WINDOW_UPDATEs as bytes arrive
@@ -996,7 +995,6 @@ pub struct H2Conn {
             if (!handle_control(ftype, flags, fsid, payload.data(), payload.len(), sid))
                 return false;
         }
-        false
     }
 
     fn bool read_body(u32 sid, *Writer out) return read_body_to(sid, out, null);
