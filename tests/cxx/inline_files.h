@@ -20,6 +20,16 @@ struct Square : Shape {
   int area() override { return v * v; }
 };
 
+// its type information, with a base, is the second file's
+struct Part : Shape {
+  Part(int x) : Shape(x) {}
+  int area() override;
+};
+struct Whole : Part {
+  Whole(int x) : Part(x) {}
+  int area() override { return Part::area() + 1; }
+};
+
 inline Shape unit(1);  // constructed once
 inline int total = 5;
 struct Ended {

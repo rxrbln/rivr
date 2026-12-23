@@ -1545,7 +1545,8 @@ Var* CParser::cxxTypeInfoGlobal(Type* t, const Loc& l) {
   if (fundamental(t) || (t->kind == Type::Ptr && fundamental(t->elem)) || elsewhere) {
     if (d)
       d->typeInfoExt = true;
-    Var* v = cxxExtGlobal(S(ztiSym), types.array(pu8, 2), l);
+    // (its bases, which decide the size, need not be known here)
+    Var* v = cxxExtGlobal(S(ztiSym), types.array(pu8, d ? 0 : 2), l);
     cxxTypeInfos.set(ztiSym, v);
     return v;
   }

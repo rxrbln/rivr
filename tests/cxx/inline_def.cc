@@ -6,6 +6,10 @@
 int made;
 Pool pool;
 
+int Part::area() {
+  return v * 3;
+}
+
 int other(Shape* s) {
   alignas(Square) char mem[sizeof(Square)];
   Shape* q = new (mem) Square(3);

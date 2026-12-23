@@ -19,6 +19,8 @@ int main() {
   puti(adder(10)(5));
   puti(made);
   puti(pool.size(1) + first.size(2.0));
+  Whole w(2);
+  puti(w.area());
   putstr("\n");
   return 0;
 }
