@@ -348,6 +348,7 @@ struct Stmt {
   union {
     TypeExpr* te = nullptr;  // Let
     AsmStmt* asm_;           // Asm
+    u32 at;                  // Label: its place in Lower::labels, if it has one
   };
   Var* var = nullptr;
   union {

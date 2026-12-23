@@ -54,6 +54,18 @@ cases() {
 # one value joined from all cases, and cases almost dense enough for tables
 cases 48000 2 1 "r = g("
 cases 120000 11 100 "g("
+# a label per case, most fall through
+awk 'BEGIN {
+	print "int g(int);\nint f(int a) {\n  int r = 0;\n  switch (a) {"
+	for (i = 0; i < 120000; i++) print "  case " i * 3 ": " (i % 3 ? "r += g(" i ");" : "break;")
+	print "  }\n  return r;\n}" }' > "$d/k.c"
+compile "switch of 120000 cases falling through" -O0
+# a constant returned per case
+awk 'BEGIN {
+	print "int f(int a) {\n  switch (a) {"
+	for (i = 0; i < 64000; i++) print "  case " i ": return " i * 37 % 1009 ";"
+	print "  }\n  return -1;\n}" }' > "$d/k.c"
+compile "switch of 64000 returned constants" -O2
 # returns that need the frame, each block before them once the one behind it has it
 awk 'BEGIN {
 	print "int g(int);\nvoid k(int);\nvoid f(long a, int b) {"

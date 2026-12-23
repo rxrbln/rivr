@@ -301,8 +301,33 @@ struct Lower {
 
   Lower(IRModule& m, Module& a) : M(m), mod(a) {}
 
+  // the layout while blocks move in it, a ring by id + 1 through 0, its start:
+  // f->blocks is in the order of their making until layBlocks
+  struct Link {
+    u32 prev, next;
+  };
+  Vec<Link> layout;
+  void link(Block* b, u32 after) {
+    u32 x = b->id + 1, next = layout[after].next;
+    layout[x] = Link{after, next};
+    layout[after].next = layout[next].prev = x;
+  }
+  void unlink(Block* b) {
+    Link l = layout[b->id + 1];
+    layout[l.prev].next = l.next;
+    layout[l.next].prev = l.prev;
+  }
+  void layBlocks() {
+    Vec<Block*> blocks;
+    blocks.reserve(f->blocks.n);
+    for (u32 x = layout[0].next; x; x = layout[x].next)
+      blocks.push(f->blocks[x - 1]);
+    f->blocks = std::move(blocks);
+  }
   RIVR_NOINLINE Block* newBlock(bool sealed) {
     Block* b = f->newBlock(nullptr, sealed);
+    layout.push(Link{0, 0});
+    link(b, layout[0].prev);
     b->reachable = false;
     b->ehPadIdx = curEhPad;
     b->ehAction = curEhAction;
@@ -399,21 +424,15 @@ struct Lower {
     default: return false;
     }
   }
-  RIVR_NOINLINE void toEnd(Block* b) {
-    u32 k = 0;
-    while (f->blocks[k] != b)
-      k++;
-    f->blocks.erase(k);
-    f->blocks.push(b);
+  void toEnd(Block* b) {
+    unlink(b);
+    link(b, layout[0].prev);
   }
   // a new block placed right after block 'after', for a fall-through layout
   RIVR_NOINLINE Block* newBlockAfter(Block* after) {
     Block* b = newBlock(false);
-    f->blocks.pop();
-    u32 k = f->blocks.n;
-    while (k && f->blocks[k - 1] != after)
-      k--;
-    f->blocks.insert(k, b);
+    unlink(b);
+    link(b, after->id + 1);
     return b;
   }
   Inst* mk(Op op, Block* b) { return f->newInst(op, IT_W, b, curLoc); }
@@ -3638,9 +3657,9 @@ struct Lower {
     }
   }
   RIVR_NOINLINE Block* labelBlock(Stmt* s) {
-    for (auto& l : labels)
-      if (l.first == s)
-        return l.second;
+    if (s->at < labels.n && labels[s->at].first == s)
+      return labels[s->at].second;
+    s->at = labels.n;
     labels.push(makePair(s, newBlock(false)));
     return labels.back().second;
   }
@@ -3875,6 +3894,8 @@ struct Lower {
     ssaReset();
     mem.clear();
     memBlock = nullptr;
+    layout.clear();
+    layout.push(Link{0, 0});
     cur = newBlock(true);
     // the parameters as the calling convention passes them
     AbiSig& sig = sigOf(fn);
@@ -3973,6 +3994,7 @@ struct Lower {
     for (auto& l : labels)
       seal(l.second);
     labels.clear();
+    layBlocks();
     nullChecks();
     irCleanup(f);
     if (f->hasEh)
