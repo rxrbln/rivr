@@ -5018,7 +5018,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
       stat |= !v->pub;
   }
   // static ones are completed at the end of their file too
-  x = stat ? (v ? staticOf(v) : nullptr) : ext(link);
+  x = stat ? (v ? old->stat : nullptr) : ext(link);
   if (!v && x)
     v = x->var;
   if (!v) {
@@ -5070,6 +5070,8 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   }
   if (d.ty == sp.ty || ((d.ty->kind == Type::Ptr || d.ty->kind == Type::Array) && sp.ty && d.ty->elem->plain() == sp.ty->plain()))
     e->rank = sp.rank;
+  if (stat)
+    e->stat = x;
   if (lsp.align > v->align)
     v->align = lsp.align;
   if (lsp.section)

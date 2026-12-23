@@ -564,6 +564,7 @@ struct CStruct : StructDecl {
   u32 deferredAlign = 0;
 };
 
+struct Extern;
 struct Ent {
   enum K : u8 { Var_,
                 Func_,
@@ -589,6 +590,7 @@ struct Ent {
   u8 rank = 0;                     // C, as Expr::cRank
   i64 val = 0;
   Var* var = nullptr;
+  Extern* stat = nullptr;  // of a file's static object
   Func* fn = nullptr;
   const CxxTmplArg* arg = nullptr;  // Enum: of a template, an address
   Vec<CxxFunc*>* overloads = nullptr;
@@ -3086,12 +3088,6 @@ struct CParser {
   void variable(Declor& d, const Spec& sp, Vec<Stmt*>* out);
   void cleanup(Sym name, Sym f, const Loc& l, Vec<Stmt*>& out);
   Vec<Extern*> statObjs;
-  Extern* staticOf(Var* v) {
-    for (Extern* x : statObjs)
-      if (x->var == v)
-        return x;
-    return nullptr;
-  }
   void localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoInit = nullptr);
   // the declared type p, 'auto' read as void, with the initializer's type t for it
   Type* cxxAutoType(Type* p, Type* t, const Loc& l) {
