@@ -108,11 +108,11 @@ struct Tails {
   }
 
   // the longest tail of at most n instructions of b that reads no condition
-  // flags or other implicit state from before it
+  // flags or other implicit state from before it, nor a register a jump to it may overwrite
   u32 validCut(const MBlock& b, u32 n) {
     Vec<u32> uses, defs, live;
     SchedInfo si;
-    bool unknown = false;
+    bool unknown = false, far = false;
     u32 best = 0;
     i32 k = (i32)b.insts.n;
     for (u32 c = 1; c <= n; c++) {
@@ -146,7 +146,11 @@ struct Tails {
           if (u >= RES0)
             live.push(u);
       }
-      if (!unknown && !live.n)
+      for (u32 d : defs)
+        far &= d != T.farJump;
+      for (u32 u : uses)
+        far |= u == T.farJump;
+      if (!unknown && !live.n && !far)
         best = c;
     }
     return best;

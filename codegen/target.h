@@ -125,6 +125,7 @@ struct Target : TargetCost, ObjTarget {
   u8 wordLanes = 0;                         // without FT_VEC: lanes in integer words, registers for their values
   u32 stackAlign = 16;                      // what the frames keep
   bool stackOps = false;                    // Op::Alloca, StackSave, StackRestore
+  u32 farJump = NPHYS;                      // the register jumps out of reach overwrite, if calls return values in it
   bool frameEdges = false;                  // frameBlocks: epilogues before jumps, without a scratch register
   bool saveApart = false;                   // with frameEdges: callee-saved registers saved where needed (planFrame)
   bool realign = false;                     // frames realigned for slots above stackAlign (without alloca)

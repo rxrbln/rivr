@@ -156,6 +156,7 @@ SH4::SH4() {
   addRange(RC_FP, FO0, FO0 + 5, false, false, 1);
   addRange(RC_FP, FO0 + 6, FO0 + NDR - 1, false, false, 0);
   setScratch(RC_FP, D4, D5, 3);
+  farJump = R0;
   // the vector unit: quads of singles, whose only operation is the inner
   // product fipr (SH-4 CPU Core Architecture, 6.5.1); FV4 and FV0 caller
   // saved, FV12 callee saved, FV8 holds the FPU's spill scratch registers
