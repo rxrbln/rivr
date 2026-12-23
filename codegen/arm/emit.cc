@@ -231,6 +231,11 @@ static constexpr char names[] =
     "urhadd.z\0"
     "umulh.z\0"
     "udot.z\0"
+    "sshl.v\0"
+    "ushl.v\0"
+    "lsl.zr\0"
+    "lsr.zr\0"
+    "asr.zr\0"
     "mul.z\0"
     "fdiv.z\0"
     "movprfx\0"
@@ -376,7 +381,7 @@ ARM::ARM(bool macos, bool krnl) {
   // the register file, as x86's (spill scratch, ld4/st4's v28-v31 outside them)
   vec.regs = 32;
   vec.seg = 4;  // ld2-ld4, st2-st4 into v28-v31
-  vec.avg = true;
+  vec.avg = vec.shiftBy = true;
   vec.abd = 1 | 2 | 4;
   vec.mulhi = 2 | 4;  // umull, umull2, uzp2 (SVE: umulh)
   vec.accw = 2;
@@ -599,6 +604,8 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
       {VNOT, scOp(OC_VALU)},
       {VBSL, scOp(OC_VALU)},
       {VNEG, scOp(OC_VALU)},
+      {VSSHL, scOp(OC_VALU)},
+      {VUSHL, scOp(OC_VALU)},
       {VSHL, scOp(OC_VALU)},
       {VUSHR, scOp(OC_VALU)},
       {VSSHR, scOp(OC_VALU)},
@@ -1765,6 +1772,11 @@ struct A64Emitter : Emitter {
         {ZURHADD, 0x44158000, EF_RD_R2_SZ},
         {ZUMULH, 0x04130000, EF_RD_R2_SZ},
         {ZUDOT, 0x44800400, EF_R320},
+        {VSSHL, 0x4E204400, EF_RD_RN_RM_SZ},
+        {VUSHL, 0x6E204400, EF_RD_RN_RM_SZ},
+        {ZLSLR, 0x04138000, EF_RD_R2_SZ},
+        {ZLSRR, 0x04118000, EF_RD_R2_SZ},
+        {ZASRR, 0x04108000, EF_RD_R2_SZ},
         {ZMUL, 0x04100000, EF_RD_R2_SZ},
         {ZFDIV, 0x658D8000, EF_RD_R2_SZ},
         {MOVPRFX, 0x0420BC00, EF_RD_RN},

@@ -1018,6 +1018,20 @@ struct Sel : ISel {
     return lb == 1 ? 0 : lb == 2 ? 1
                                  : 2;
   }
+  void vecShiftBy(MInst& m, Inst* i) override {
+    u32 c = reg(i->args[1]);
+    m.imm = lanes(i->ty);
+    if (i->op != ::Op::Shl) {
+      u32 n = newV(RC_VEC);
+      putI(NNEG, n, c, m.imm);
+      c = n;
+    }
+    m.op = i->op == ::Op::ShrA ? NSHLS : NSHLU;
+    m.nu = 2;
+    m.r[2] = m.r[1];
+    m.r[1] = c;
+    put(m);
+  }
   // the lane size in imm; shifts: lane bits in aux, a right shift by 0 as vshl #0
   void vecPut(MInst& m, const VecForm& f, Inst* i) override {
     if (f.shape != VS_SHIFT)

@@ -927,7 +927,7 @@ struct Vectorizer : VecBase {
       Range a = arg(0);
       i32 c = cnt();
       if (c < 0)
-        return Range();
+        return a.ok && a.lo >= 0 ? mkRange(0, a.hi) : Range();
       if (a.ok && a.lo >= 0)
         return mkRange(a.lo >> c, a.hi >> c);
       return c ? bitsRange(W - (u32)c, false) : Range();
@@ -936,7 +936,7 @@ struct Vectorizer : VecBase {
       Range a = arg(0);
       i32 c = cnt();
       if (c < 0)
-        return Range();
+        return a.ok ? mkRange(a.lo < 0 ? a.lo : 0, a.hi > 0 ? a.hi : 0) : Range();
       return a.ok ? mkRange(a.lo >> c, a.hi >> c) : c ? bitsRange(W - (u32)c, true)
                                                       : Range();
     }
@@ -1132,13 +1132,19 @@ struct Vectorizer : VecBase {
     return make(b, Op::Sub, t, make(b, Op::UMax, t, va, vb), make(b, Op::UMin, t, va, vb));
   }
 
+  // a shift by an invariant count that is not constant
+  bool shiftBy(Inst* x) { return U.shiftBy && x->op >= Op::Shl && x->op <= Op::ShrA && x->args[1]->op != Op::Const && !laneValue(x->args[1]); }
+  // the count of x stays a word
+  bool wordCount(Inst* x) {
+    return (x->op >= Op::Shl && x->op <= Op::ShrA && x->args[1]->op == Op::Const) || x->op == Op::RotL || x->op == Op::RotR;
+  }
   // a lane operation the unit has (rotates also as shifts and or) that
   // computes the scalar code's bits in lanes of S bytes
   RIVR_NOINLINE bool laneOp(Inst* x) {
     u8 lt = vty(x);
     bool fl = isVecFloat(lt), ft = fl && x->ty == laneTy(lane);
     u32 bits = 8 * S, c = U.caps[lt - IT_V8], fc = caps();
-    bool cnt = x->args.n > 1 && x->args[1]->op == Op::Const && (u64)x->args[1]->imm < bits;
+    bool cnt = x->args.n > 1 && x->args[1]->op == Op::Const && (u64)x->args[1]->imm < bits, by = shiftBy(x) && operand(x->args[1]);
     switch (x->op) {
     case Op::Add:
     case Op::Sub:
@@ -1182,11 +1188,13 @@ struct Vectorizer : VecBase {
     case Op::Or:
     case Op::Xor:
     case Op::Not: return !fl && x->ty == IT_W && (c & VC_LOGIC);
-    // constant counts below the lane width, as the scalar code defines them
-    case Op::Shl: return !fl && x->ty == IT_W && cnt && (c & VC_SHL);
+    // counts below the lane width, as the scalar code defines them (checks tests one not constant)
+    case Op::Shl: return !fl && x->ty == IT_W && (cnt || by) && (c & VC_SHL);
     case Op::ShrL:
     case Op::ShrA: {
       bool sign = x->op == Op::ShrA;
+      if (by)
+        return !fl && x->ty == IT_W && (c & (sign ? VC_SHRA : VC_SHRL)) && exact(x->args[0], sign);
       return !fl && x->ty == IT_W && cnt && (avgSum(x) || ((c & (sign ? VC_SHRA : VC_SHRL)) && (exact(x->args[0], sign) || readBits(x) + (u32)x->args[1]->imm < bits)));
     }
     case Op::Bswap: return !fl && x->ty == IT_W && x->imm <= bits && swapFits(x, lt, S);
@@ -2956,7 +2964,7 @@ struct Vectorizer : VecBase {
           if (!dbg(u) && !laneUse(u, x) && !(dual[x->id] && addrUse(u, x)))
             return false;
       if (role[x->id] == 1) {
-        bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL || x->op == Op::RotR;
+        bool count = wordCount(x);
         for (u32 k = 0; k < (count ? 1u : x->args.n); k++)
           if (!operand(x->args[k]))
             return false;
@@ -3446,6 +3454,22 @@ struct Vectorizer : VecBase {
         }
       }
     }
+    // the counts of shifts, unless known below the lane width
+    Vec<u8> tested;
+    for (Inst* x : seq) {
+      if (role[x->id] != 1 || !shiftBy(x) || fits(range(x->args[1]), log2u(8 * S), false))
+        continue;
+      Inst* c = x->args[1];
+      if (!tested.n)
+        tested.resize(f->nextId);
+      if (tested[c->id])
+        continue;
+      tested[c->id] = 1;
+      if (emit)
+        unsafe.push(mkW(G, Op::LeU, k(G, 8 * S), use(c, G)));
+      else
+        nchecks++;
+    }
     // the first vector of every array aligned; full vectors keep it so. With equal steps,
     // arrays congruent modulo align (Larsen, Witchel and Amarasinghe, PACT 2002) peel to it;
     // two checked accesses of one array apart by no multiple of it never pass
@@ -3736,8 +3760,7 @@ struct Vectorizer : VecBase {
       Inst* c = !sad && (x->op == Op::CondBr || x->op == Op::Select) ? x->args[0] : nullptr;
       if (c && !(anyCmp(c->op) && laneValue(c)))
         zero = true;
-      bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL || x->op == Op::RotR ||
-                   x->op == Op::SExt || x->op == Op::ZExt || x->op == Op::CondBr;
+      bool count = wordCount(x) || x->op == Op::SExt || x->op == Op::ZExt || x->op == Op::CondBr;
       u32 first = x->op == Op::Store ? 1 : 0, end = count ? 1 : x->args.n, p = j;
       if (x->op == Op::Store && grp[memIdx(x)] != ~0u)
         p = at[groups[grp[memIdx(x)]].last->id];
@@ -3934,8 +3957,7 @@ struct Vectorizer : VecBase {
         if (!(role[x->id] == 1 || role[x->id] == 5 || x->op == Op::Store || br) || aff[x->id] ||
             (role[x->id] == 5 && reds[chain[x->id]].dep != ~0u))
           continue;
-        bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL ||
-                     x->op == Op::RotR || x->op == Op::SExt || x->op == Op::ZExt || x->op == Op::CondBr;
+        bool count = wordCount(x) || x->op == Op::SExt || x->op == Op::ZExt || x->op == Op::CondBr;
         u32 first = x->op == Op::Store ? 1 : 0, end = count ? 1 : x->args.n;
         bool used = false;
         for (u32 a = first; a < end; a++)
@@ -3959,7 +3981,7 @@ struct Vectorizer : VecBase {
   RIVR_NOINLINE Inst* laneInst(Block* b, Inst* x) {
     if (x->op == Op::FConv)
       return vec(x->args[0]);
-    bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL || x->op == Op::RotR;
+    bool count = wordCount(x);
     i32 sh = mulShift(x);
     u8 t = vty(x);
     if (sh >= 0) {

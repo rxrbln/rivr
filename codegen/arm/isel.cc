@@ -1949,6 +1949,25 @@ struct Sel : ISel {
     m.r[2] = r2;
     m.imm = off;
   }
+  void vecShiftBy(MInst& m, Inst* i) override {
+    u32 k = (u32)i->op - (u32)::Op::Shl, sz = lg(laneBytes(i->ty)), c = reg(i->args[1]);
+    m.imm = sz;
+    m.nu = 2;
+    if (sve) {
+      m.op = (u16)(ZLSLR + k);
+      putI(MOVPRFX, m.r[0], m.r[1], 0);
+      m.r[1] = m.r[0];
+    } else {
+      m.op = k == 2 ? VSSHL : VUSHL;
+      if (k) {
+        u32 n = newV(RC_VEC);
+        putI(VNEG, n, c, sz);
+        c = n;
+      }
+    }
+    m.r[2] = c;
+    put(m);
+  }
   // the lane size in imm (NEON floats: 0 S, 1 D), lane bits of shifts in aux;
   // f.imm != 0: destructive SVE op preceded by movprfx
   void vecPut(MInst& m, const VecForm& f, Inst* i) override {

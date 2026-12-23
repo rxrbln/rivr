@@ -937,7 +937,7 @@ bool PPC::enableExt(ExtQuery q) {
   features |= FT_VEC;
   vec = VecUnit();
   vec.bytes = 16;
-  vec.avg = true;
+  vec.avg = vec.shiftBy = true;
   vec.abd = ext & EXT_ABSDU ? 1 | 2 | 4 : 0;
   vec.accw = 4;
   vec.dotw = true;

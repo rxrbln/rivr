@@ -179,6 +179,8 @@ enum Op : u16 {
   NFMLS,  // d, a, b, d: d + a * b, d - a * b (f32: the product rounded)
   NMVN,
   NNEG,
+  NSHLS,
+  NSHLU,  // d, counts, a: lanes shifted by signed counts, right by negative ones
   NABS,
   NFNEG,
   NFABS,
@@ -293,7 +295,7 @@ struct ARM32 : Target {
   bool remat(const MInst& m) override { return (m.op == P_LI || m.op == P_LA || m.op == P_LAF) && m.nd == 1; }
   // constants, addresses, float constants from integer registers
   bool invariant(const MInst& m) override {
-    return remat(m) || m.op == VMOVI || m.op == VMOVSR || m.op == VMOVDRR || m.op == NDUP || m.op == NDUPS ||
+    return remat(m) || m.op == VMOVI || m.op == VMOVSR || m.op == VMOVDRR || m.op == NDUP || m.op == NNEG || m.op == NDUPS ||
            (m.op == ADDI && (m.flags & MF_FRAME));
   }
   // movw, movt (plus add pc when PIC)

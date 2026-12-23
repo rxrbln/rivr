@@ -261,6 +261,11 @@ enum Op : u16 {
   ZURHADD,
   ZUMULH,  // d, d, m under p0, after movprfx d, n (urhadd: SVE2; umulh: the high halves)
   ZUDOT,   // d, d, n, m: four unsigned byte products per word (udot)
+  VSSHL,
+  VUSHL,  // d, n, m: lanes shifted by signed counts, right by negative ones
+  ZLSLR,
+  ZLSRR,
+  ZASRR,  // like ZMUL, by the lanes of m
   ZMUL,
   ZFDIV,    // d, d, m under p0, after movprfx d, n
   MOVPRFX,  // d, n
@@ -500,7 +505,7 @@ struct ARM : Target {
   // mov and movk chains, addresses, float constants, vector splats and length
   bool invariant(const MInst& m) override {
     return m.op == MOVZ || m.op == MOVN || m.op == MOVK || (m.op == ORRI && !m.nu) || m.op == FMOVI || m.op == P_LA || m.op == P_ADRP || m.op == P_LAF || m.op == FMOV_FX ||
-           (m.op == LDRD && (m.aux & 4)) || m.op == VDUPR || m.op == VDUPE || m.op == ZDUPR || m.op == ZDUPE || m.op == CNTV || (m.op == ADDI && (m.flags & MF_FRAME));
+           (m.op == LDRD && (m.aux & 4)) || m.op == VDUPR || m.op == VNEG || m.op == VDUPE || m.op == ZDUPR || m.op == ZDUPE || m.op == CNTV || (m.op == ADDI && (m.flags & MF_FRAME));
   }
   bool enableExt(ExtQuery q) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;

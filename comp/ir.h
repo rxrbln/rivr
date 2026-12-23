@@ -901,6 +901,7 @@ struct VecUnit {
   u8 perm = 0;               // byte permutes within blocks of perm bytes (VPerm, VLoad and VStore aux 4)
   bool reverse = false;      // VReverse of full fixed-width vectors
   bool avg = false;          // UAvg on 8- and 16-bit lanes
+  bool shiftBy = false;      // shifts also by the splat of a count below the lane width
   u8 abd = 0;                // UAbd on lanes of these bytes (1 | 2 | 4)
   u8 accw = 0;               // VAccW: byte lanes summed into lanes of these bytes (0 none)
   bool sad = false;          // VAccW of the absolute differences of two byte vectors

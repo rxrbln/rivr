@@ -437,7 +437,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   // than or arithmetic right shift; 32-bit products and 64-bit equality as sequences
   vec.bytes = 16;
   vec.reverse = true;
-  vec.avg = true;
+  vec.avg = vec.shiftBy = true;
   vec.mulhi = 2 | 4;
   vec.accw = 8;
   vec.sad = vec.dotw = true;
@@ -3318,7 +3318,7 @@ struct X64Emitter : Emitter {
         {PFRCPIT1, 0xA6, 10 << 4},
         {PFRSQIT1, 0xA7, 10 << 4},
         {PFRCPIT2, 0xB6, 10 << 4},
-        // 11: packed shift imm [fl: ext]
+        // 11: packed shift imm [fl: ext], by the low quadword of r2 with opcodes D1 to F3
         {PSLLW, 0x71, (11 << 4) | 6},
         {PSRLW, 0x71, (11 << 4) | 2},
         {PSRAW, 0x71, (11 << 4) | 4},
@@ -3402,6 +3402,10 @@ struct X64Emitter : Emitter {
           b8((u8)op);
           break;
         case 11:
+          if (m.nu == 2) {
+            vxr(vxB(0x66, 1, (u8)(0xC0 | fl << 3 | (op & 15))), r0, r1, r2);
+            break;
+          }
           vxr(vxB(0x66, 1, (u8)op), fl & 7, r0, m.aux & (X_VEX | X_EVEX) ? r1 : r0);
           b8((u32)m.imm);
           break;

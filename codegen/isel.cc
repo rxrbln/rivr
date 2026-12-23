@@ -1477,6 +1477,12 @@ bool ISel::vecForm(Inst* i) {
     m.r[1] = vecZero();
     break;
   case VS_SHIFT:
+    if (isVecTy(i->args[1]->ty)) {
+      m.r[0] = v(i);
+      vecShiftBy(m, i);
+      return true;
+    }
+    [[fallthrough]];
   case VS_ROTL:
   case VS_ROTR: {
     u32 bits = 8 * laneBytes(i->ty), c = (u32)i->args[1]->imm & (bits - 1);

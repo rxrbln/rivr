@@ -367,6 +367,7 @@ struct ISel {
   u32 nvec = 0;
   const VecForm* vecOf(Op op, u8 ty);
   virtual void vecPut(MInst& m, const VecForm& f, Inst* i) { put(m); }
+  virtual void vecShiftBy(MInst& m, Inst* i) { fatal("internal: no vector shift by a register"); }  // by a splat
   virtual u32 vecZero() { fatal("internal: no vector zero"); }
   bool vecForm(Inst* i);
 

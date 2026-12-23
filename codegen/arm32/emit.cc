@@ -125,6 +125,8 @@ static constexpr char names[] =
     "vmls.f32\0"
     "vmvn\0"
     "vneg.s\0"
+    "vshl.s\0"
+    "vshl.u\0"
     "vabs.s\0"
     "vneg.f32\0"
     "vabs.f32\0"
@@ -329,7 +331,7 @@ bool ARM32::enableExt(ExtQuery q) {
     halfFromDouble = false;
   if ((ext & EXT_NEON) && !hadNeon) {
     vec.bytes = 16;
-    vec.avg = vec.reverse = vec.bswap = true;
+    vec.avg = vec.shiftBy = vec.reverse = vec.bswap = true;
     vec.abd = 1 | 2 | 4;
     vec.mulhi = 2 | 4;  // vmull, vshrn
     // byte sums in halfwords (vpadal.u8, vabal.u8)
@@ -517,6 +519,8 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
       {NQADDU, scOp(OC_VALU)},
       {NMVN, scOp(OC_VALU)},
       {NNEG, scOp(OC_VALU)},
+      {NSHLS, scOp(OC_VALU)},
+      {NSHLU, scOp(OC_VALU)},
       {NABS, scOp(OC_VALU)},
       {NMIN, scOp(OC_VALU)},
       {NMAX, scOp(OC_VALU)},
@@ -1542,6 +1546,8 @@ struct A32Emitter : Emitter {
         {NMAX, 0xF2000600, EF_NQ_SZ},
         {NMINU, 0xF3000610, EF_NQ_SZ},
         {NMAXU, 0xF3000600, EF_NQ_SZ},
+        {NSHLS, 0xF2000400, EF_NQ_SZ},
+        {NSHLU, 0xF3000400, EF_NQ_SZ},
         {NCEQZ, 0xF3B10100, EF_NQ1_SZ},
         {NCLTZ, 0xF3B10200, EF_NQ1_SZ},
         {NMULL, 0xF2800C00, EF_NWIDE},

@@ -2513,6 +2513,27 @@ struct Sel : ISel {
     }
     return true;
   }
+  // a splat only counting shifts: they take the word
+  static bool countOnly(Inst* s) {
+    for (Inst* u : s->users)
+      if (u->op != ::Op::DbgValue && !(u->op >= ::Op::Shl && u->op <= ::Op::ShrA && u->args[0] != s))
+        return false;
+    return true;
+  }
+  void vecShiftBy(MInst& m, Inst* i) override {
+    u32 c = newV(RC_VEC), a = m.r[1];
+    MInst& s = putVmRR(MOVQ_XG, c, reg(i->args[1]->args[0]));
+    if (vex() || evex())
+      s.aux = x128();
+    m.aux |= fpSize(i);
+    if (!vex() && !evex()) {
+      vcopy(m.r[0], a);
+      m.r[1] = m.r[0];
+    }
+    m.nu = 2;
+    m.r[2] = c;
+    put(vm(m));
+  }
   void vecPut(MInst& m, const VecForm& f, Inst* i) override {
     m.aux |= fpSize(i);
     if (f.shape == VS_BIN && (memLoad(i->args[0]) || memLoad(i->args[1]))) {
@@ -3277,6 +3298,8 @@ struct Sel : ISel {
       m.aux |= X_MASK;
   }
   RIVR_NOINLINE void vsplat(Inst* i, Inst* a, u32 k, bool fl, bool f64) {
+    if (countOnly(i))
+      return;
     if (a->op == ::Op::Const && splatZero(i)) {
       vm(putU(VZERO, v(i), 0)).aux |= fpSize(i);
       return;

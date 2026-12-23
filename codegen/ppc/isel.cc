@@ -1757,6 +1757,12 @@ struct Sel : ISel {
     }
   }
 
+  void vecShiftBy(MInst& m, Inst* i) override {
+    m.op = (u16)(m.op + lg(laneBytes(i->ty)));
+    m.nu = 2;
+    m.r[2] = reg(i->args[1]);
+    put(m);
+  }
   void vecPut(MInst& m, const VecForm& f, Inst* i) override {
     u32 k = lg(laneBytes(i->ty));
     if (f.shape == VS_SHIFT || f.shape == VS_ROTL) {
