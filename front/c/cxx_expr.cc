@@ -2281,7 +2281,7 @@ Expr* CParser::primary() {
     at++;
     expect(T_LPAREN);
     expect(T_RPAREN);
-    return fnum((long double)HUGE_VAL, ft, l);
+    return fnum(Real::of(HUGE_VAL), ft, l);
   }
   if (s == "__builtin_nan" || s == "__builtin_nanf" || s == "__builtin_nanl" ||
       s == "__builtin_nans" || s == "__builtin_nansf" || s == "__builtin_nansl") {
@@ -2292,7 +2292,7 @@ Expr* CParser::primary() {
     if (k() != T_RPAREN)
       assignment();
     expect(T_RPAREN);
-    return fnum(__builtin_nanl(""), ft, l);
+    return fnum(Real::special(Real::NaN), ft, l);
   }
   if (s == "__builtin___clear_cache") {
     at++;

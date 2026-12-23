@@ -2402,10 +2402,8 @@ Expr* CParser::converted(Expr* e, Type* want, bool expl) {
     return fnum(fval(e), t, e->loc);
   if (e->k == EK::Int && t->isFloat())
     return intToFloatConst(e, t);
-  if (e->k == EK::Float && t->isInt()) {
-    long double v = fval(e);
-    return num(t->sign || v < 0 ? (u64)(i64)v : (u64)v, t, e->loc);
-  }
+  if (e->k == EK::Float && t->isInt())
+    return num(fval(e).trunc(), t, e->loc);
   if (cxx && t->kind == Type::Ptr && f->kind == Type::Ptr && t->elem->plain()->kind == Type::Struct && f->elem->plain()->kind == Type::Struct) {
     CStruct *to = (CStruct*)t->elem->plain()->sd, *from = (CStruct*)f->elem->plain()->sd;
     if (to != from && isBaseOf(to, from))
@@ -2706,22 +2704,22 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
     if (a->k == EK::Int && b->k == EK::Int)
       return foldRel(op, (i64)a->ival, (i64)b->ival, !t->sign, l);
     if (a->k == EK::Float && b->k == EK::Float) {
-      long double x = fval(a), y = fval(b);
-      bool r = op == T_EQ ? x == y : op == T_NE ? x != y
-                                 : op == T_LT   ? x < y
-                                 : op == T_LE   ? x <= y
-                                 : op == T_GT   ? x > y
-                                                : x >= y;
+      int c = fval(a).cmp(fval(b));
+      bool r = op == T_EQ ? !c : op == T_NE ? c != 0
+                             : op == T_LT   ? c < 0
+                             : op == T_LE   ? c <= 0
+                             : op == T_GT   ? c == 1
+                                            : c == 0 || c == 1;
       return num(r, boolRes, l);
     }
     return cast(mkBin(op, a, b, types.tbool, l), boolRes);
   }
   if (a->k == EK::Float && b->k == EK::Float) {
-    auto eval = [&](auto x, auto y) { return op == T_PLUS ? x + y : op == T_MINUS ? x - y
-                                                                : op == T_STAR    ? x * y
-                                                                                  : x / y; };
-    long double x = fval(a), y = fval(b);
-    return fnum(t == tldouble ? eval(x, y) : eval((double)x, (double)y), t, l);
+    Real x = fval(a), y = fval(b);
+    return fnum(op == T_PLUS ? x + y : op == T_MINUS ? x - y
+                                   : op == T_STAR    ? x * y
+                                                     : x / y,
+                t, l);
   }
   u64 r;
   Expr* e = a->k == EK::Int && b->k == EK::Int && foldInt(op, a->ival, b->ival, t, r) ? num(r, t, l) : mkBin(op, a, b, t, l);
@@ -3673,16 +3671,16 @@ Expr* CParser::number(const CTok& t) {
     std::string_view sfx = e;
     if (sfx == "l" || sfx == "L") {
       noLongDouble(tldouble, t.loc);
-      return fnum(longDouble() ? strtold(p, &e) : v, tldouble, t.loc);
+      return fnum(Real::parse(p), tldouble, t.loc);
     }
     if (sfx == "f" || sfx == "F")
-      return fnum(strtof(p, &e), types.tf32, t.loc);
+      return fnum(Real::of(strtof(p, &e)), types.tf32, t.loc);
     if (sfx.size()) {
       if (cxx) {
         Sym udlSym = strtab.internf("operator\"\"%.*s", (int)sfx.size(), sfx.data());
         if (Ent* ue = cxxLookupName(udlSym); ue && ue->k == Ent::Overload) {
           Vec<Expr*> args;
-          Expr* a = fnum(v, types.tf64, t.loc);
+          Expr* a = fnum(Real::of(v), types.tf64, t.loc);
           args.push(a);
           Vec<bool> lv, cs;
           lv.push(false);
@@ -3702,7 +3700,7 @@ Expr* CParser::number(const CTok& t) {
       }
       cError(t.loc, "'%s' is no number", p);
     }
-    return fnum(v, types.tf64, t.loc);
+    return fnum(Real::of(v), types.tf64, t.loc);
   }
   errno = 0;
   const char* start = bin ? p + 2 : p;

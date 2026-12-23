@@ -1895,7 +1895,9 @@ struct Lower {
     }
     Vec<u8>& out = M.globals[gi].data;
     u64 v = e->k == EK::Int && e->neg ? 0 - e->ival : e->ival;
-    u32 high = e->k == EK::Float && t->bits > 64 ? e->sym : 0;
+    u64 high = 0;
+    if (e->k == EK::Float && e->sym)
+      memcpy(&high, S(e->sym), sizeof high);
     u32 n = (u32)t->size(), hi = M.bigEndian ? 10 : 8;  // the 68881's 16 zero bits below the exponent
     for (u32 j = 0; j < n; j++) {
       u32 b = M.bigEndian ? n - 1 - j : j;

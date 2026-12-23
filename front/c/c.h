@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
+#include "comp/real.h"
 #include "front/ast.h"
 #include <setjmp.h>
 
@@ -12,6 +13,7 @@ bool cNativeLongDouble(const Target& T);
 struct LongDouble {
   u8 bits;
   u32 align;
+  RealFmt fmt = RF_64;
 };
 LongDouble cLongDouble(const Target& T);
 bool cUnsignedWchar(const Target& T);

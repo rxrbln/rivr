@@ -2048,7 +2048,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
                                                   : "2.22507385850720138309023271733240406e-308L");
   def("__LDBL_MAX__", ld80 ? "0x1.fffffffffffffffep16383L" : "1.79769313486231570814527423731704357e+308L");
   def("__LDBL_EPSILON__", ld80 ? "0x1p-63L" : "2.22044604925031308084726333618164062e-16L");
-  def("__LDBL_DENORM_MIN__", ld80 ? "0x1p-16445L" : "4.94065645841246544176568792868221372e-324L");
+  def("__LDBL_DENORM_MIN__", m68k ? "0x1p-16446L" : ld80 ? "0x1p-16445L"
+                                                         : "4.94065645841246544176568792868221372e-324L");
   def("__LDBL_HAS_INFINITY__", "1");
   def("__LDBL_HAS_QUIET_NAN__", "1");
   def("__LDBL_HAS_DENORM__", "1");
@@ -2112,8 +2113,8 @@ LongDouble cLongDouble(const Target& T) {
   if (T.pe)
     return {64, 0};
   switch (T.cc) {
-  case CC_I386: return {96, 4};
-  case CC_M68K: return {96, 2};
+  case CC_I386: return {96, 4, RF_X87};
+  case CC_M68K: return {96, 2, RF_M68K};
   case CC_SPARC32: return {128, 8};
   case CC_AAPCS32:
   case CC_O32:
@@ -2121,7 +2122,7 @@ LongDouble cLongDouble(const Target& T) {
   case CC_SH4:
   case CC_BPF: return {64, 0};
   case CC_AAPCS64: return {(u8)(T.macho ? 64 : 128), 0};
-  default: return {128, 0};
+  default: return {128, 0, T.f128 ? RF_X87 : RF_64};
   }
 }
 

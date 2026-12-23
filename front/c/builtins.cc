@@ -243,27 +243,27 @@ Expr* CParser::fpTest(u8 what, Expr* x, const Loc& l) {
   if (what == TEST_NAN)
     return i(binary(T_NE, x, x, l));
   if (what == TEST_ZERO)
-    return i(binary(T_EQ, x, fnum(0, t, l), l));
+    return i(binary(T_EQ, x, zero(t, l), l));
   if (what == TEST_INF_SIGN)
     return select(fpTest(TEST_INF, x, l), select(fpTest(TEST_SIGN, x, l), num(~0ull, ti, l), num(1, ti, l), l), num(0, ti, l), l);
   if (t->bits > 64) {
     if (what == TEST_SIGN && x->k == EK::Float)
-      return num(x->sym >> 15, ti, l);
+      return num(fval(x).neg, ti, l);
     if (what == TEST_SIGN) {
       Expr* bytes = cast(addrOf(x, types.ptr(t)), types.ptr(types.tu8));
       return binary(T_SHR, deref(advance(bytes, num(T.bigEndian ? 0 : 9, tintptr(), l), false, l), l), num(7, ti, l), l);
     }
-    auto both = [&](Tok op, Tok join, long double v) {
+    auto both = [&](Tok op, Tok join, const Real& v) {
       return i(binary(join, binary(op == T_LT ? T_GT : op, x, fnum(-v, t, l), l), binary(op, x, fnum(v, t, l), l), l));
     };
-    const long double inf = __builtin_infl(), min = ldexpl(1, -16382);
+    const Real inf = Real::special(Real::Inf), min = Real::parse(realFmt(t) == RF_M68K ? "0x1p-16383" : "0x1p-16382");
     if (what == TEST_INF)
       return both(T_EQ, T_OROR, inf);
     if (what == TEST_FINITE)
       return both(T_LT, T_ANDAND, inf);
     Expr* tiny = both(T_LT, T_ANDAND, min);
     if (what == TEST_SUBNORMAL)
-      return i(binary(T_ANDAND, tiny, binary(T_NE, x, fnum(0, t, l), l), l));
+      return i(binary(T_ANDAND, tiny, binary(T_NE, x, zero(t, l), l), l));
     return i(binary(T_ANDAND, both(T_LT, T_ANDAND, inf), unary(T_BANG, tiny, l), l));
   }
   Expr* b = bitsOf(*this, x, l);
@@ -516,11 +516,12 @@ Expr* CParser::powi(Type* t, const Loc& l) {
   ss.push(let(n, convert(assignment(), types.ti32, "argument"), l));
   auto of = [&](Var* v) { return nameOf(v, l); };
   auto k = [&](u64 v) { return num(v, types.tu32, l); };
+  Expr* one = fnum(Real::of(1.0), t, l);
   Expr* neg = binary(T_LT, of(n), num(0, types.ti32, l), l);
   Expr* un = cast(of(n), types.tu32);
   ss.push(let(u, select(neg, unary(T_MINUS, un, l), un, l), l));
   auto odd = [&] { return binary(T_AMP, of(u), k(1), l); };
-  ss.push(let(y, select(odd(), of(x), fnum(1, t, l), l), l));
+  ss.push(let(y, select(odd(), of(x), one, l), l));
   Stmt *w = mkS(SK::While, l), *mul = mkS(SK::If, l), *body = mkS(SK::Block, l);
   ss.push(store(of(u), binary(T_SHR, of(u), k(1), l)));
   w->e = isTrue(of(u));
@@ -532,7 +533,7 @@ Expr* CParser::powi(Type* t, const Loc& l) {
   body->body = A.slice(loop);
   w->then_ = body;
   ss.push(w);
-  return seq(ss, select(binary(T_LT, of(n), num(0, types.ti32, l), l), binary(T_SLASH, fnum(1, t, l), of(y), l), of(y), l));
+  return seq(ss, select(binary(T_LT, of(n), num(0, types.ti32, l), l), binary(T_SLASH, one, of(y), l), of(y), l));
 }
 
 // __builtin_object_size: the bytes from p to the end of its object, or with 'part'
@@ -723,10 +724,10 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
   case BK_ROUND: {
     Expr* a = convert(assignment(), ft, "argument");
     if (a->k == EK::Float && b->arg != FR_EVEN) {
-      long double v = fval(a);
-      return end(fnum(b->arg == FR_TRUNC ? truncl(v) : b->arg == FR_FLOOR ? floorl(v)
-                                                   : b->arg == FR_CEIL    ? ceill(v)
-                                                                          : roundl(v),
+      double v = decodeFloat(ft->bits == 32 ? IT_F32 : IT_F64, a->ival);
+      return end(fnum(Real::of(b->arg == FR_TRUNC ? trunc(v) : b->arg == FR_FLOOR ? floor(v)
+                                                           : b->arg == FR_CEIL    ? ceil(v)
+                                                                                  : round(v)),
                       ft, l));
     }
     return end(call(BI_FROUND, ft, {a, num(b->arg, ti, l)}));
@@ -748,7 +749,7 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
     Expr* sign = num(1ull << (ut->bits - 1), ut, l);
     Expr* r = binary(T_PIPE, binary(T_AMP, xb, unary(T_TILDE, sign, l), l), binary(T_AMP, yb, sign, l), l);
     if (r->k == EK::Int) {
-      Expr* e = fnum(0, ft, l);
+      Expr* e = fnum(Real(), ft, l);
       e->ival = r->ival;
       return end(e);
     }

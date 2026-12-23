@@ -236,7 +236,7 @@ struct Expr {
   u8 expect : 2;     // a condition expected to be 1 true, 2 false (__builtin_expect)
   Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false), exact(false), noOvf(false), expect(0) {}
   Loc loc;
-  Sym sym = 0;  // C extended Float: the x87 sign and exponent word
+  Sym sym = 0;  // C extended Float: the bits above the low 64, a string of 8 bytes
   Type* ty = nullptr;
   u64 ival = 0;  // integer value, float bit pattern after sema
   Expr* a = nullptr;

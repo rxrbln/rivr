@@ -1984,38 +1984,23 @@ struct CParser : ConstHooks {
     e->ival = wrap(v, t);
     return e;
   }
-  Expr* fnum(long double v, Type* t, const Loc& l) {
+  RealFmt realFmt(Type* t) const {
+    return t->bits > 64 ? cLongDouble(T).fmt : t->bits == 64 ? RF_64
+                                           : t->bits == 32   ? RF_32
+                                                             : RF_16;
+  }
+  Expr* fnum(const Real& v, Type* t, const Loc& l) {
     Expr* e = mk(EK::Float, t == tldouble && !longDouble() ? types.tf64 : t, l);
-    if (t->bits > 64 && longDouble()) {
-      // x87 extended precision: separate sign/exponent and explicit integer bit.
-      e->sym = __builtin_signbit(v) ? 0x8000 : 0;
-      v = __builtin_fabsl(v);
-      if (__builtin_isnan(v) || __builtin_isinf(v)) {
-        e->sym |= 0x7fff;
-        e->ival = __builtin_isnan(v) ? 0xc000000000000000ull : 0x8000000000000000ull;
-      } else if (v) {
-        int exp;
-        long double fraction = frexpl(v, &exp);
-        int biased = exp + 16382;
-        if (biased > 0) {
-          e->sym |= (u32)biased;
-          e->ival = (u64)ldexpl(fraction, 64);
-        } else {
-          e->ival = (u64)ldexpl(v, T.cc == CC_M68K ? 16446 : 16445);
-        }
-      }
-    } else {
-      e->ival = (u64)encodeFloat(floatTy(t->bits > 64 ? 64 : t->bits), t->bits == 32 ? (double)(float)v : (double)v);
-    }
+    u64 high;
+    e->ival = v.encode(realFmt(e->ty), high);
+    e->sym = high ? strtab.intern((const char*)&high, sizeof high) : 0;
     return e;
   }
-  long double fval(Expr* e) {
-    if (e->ty->bits <= 64 || !longDouble())
-      return decodeFloat(floatTy(e->ty->bits > 64 ? 64 : e->ty->bits), (i64)e->ival);
-    u32 exp = e->sym & 0x7fff;
-    long double v = exp == 0x7fff ? (e->ival == 1ull << 63 ? __builtin_infl() : __builtin_nanl(""))
-                                  : ldexpl((long double)e->ival, (exp || T.cc == CC_M68K ? (int)exp : 1) - 16446);
-    return e->sym & 0x8000 ? -v : v;
+  Real fval(Expr* e) {
+    u64 high = 0;
+    if (e->sym)
+      memcpy(&high, S(e->sym), sizeof high);
+    return Real::decode(realFmt(e->ty), e->ival, high);
   }
   Expr* zero(Type* t, const Loc& l) {
     t = t->unqual();
@@ -2040,7 +2025,7 @@ struct CParser : ConstHooks {
       e->args = A.slice(none);
       return e;
     }
-    return t->isFloat() ? fnum(0, t, l) : num(0, t, l);
+    return t->isFloat() ? fnum(Real(), t, l) : num(0, t, l);
   }
   Expr* nameOf(Var* v, const Loc& l) {
     Expr* e = mk(EK::Name, v->ty, l);
@@ -2233,7 +2218,7 @@ struct CParser : ConstHooks {
     if (!isScalar(e->ty))
       cError(e->loc, "%s is no condition", tn(e->ty));
     if (e->k == EK::Int || e->k == EK::Float)
-      return num(e->k == EK::Int ? e->ival != 0 : fval(e) != 0, types.tbool, e->loc);
+      return num(e->k == EK::Int ? e->ival != 0 : !fval(e).zero(), types.tbool, e->loc);
     Address a;
     if (isPtr(e->ty) && address(e, a) && truth(a) >= 0)
       return num((u64)truth(a), types.tbool, e->loc);
@@ -2245,14 +2230,8 @@ struct CParser : ConstHooks {
     return c;
   }
   Expr* intToFloatConst(Expr* e, Type* t) {
-    if (t->bits > 64 && longDouble())
-      return fnum(e->ty->sign ? (long double)(i64)e->ival : (long double)e->ival, t, e->loc);
-    // one rounding to the float type (through double would round twice)
-    i64 r;
-    foldUnary(Op::IToF, floatTy(t->bits > 64 ? 64 : t->bits), IT_I64, (i64)e->ival, 0, e->ty->plain()->sign, 64, r);
-    Expr* x = mk(EK::Float, t, e->loc);
-    x->ival = (u64)r;
-    return x;
+    bool neg = e->ty->plain()->sign && (i64)e->ival < 0;
+    return fnum(Real::of(neg ? 0 - e->ival : e->ival, neg), t, e->loc);
   }
   // a value to type t, explicitly or with the checks done
   Expr* cast(Expr* e, Type* t);
@@ -2621,7 +2600,7 @@ struct CParser : ConstHooks {
       im = cast(field(nameOf(tv, l), fe, fe->size(), l), te);
     } else {
       re = cast(e, te);
-      im = te->isFloat() ? fnum(0.0, te, l) : num(0, te, l);
+      im = te->isFloat() ? fnum(Real(), te, l) : num(0, te, l);
     }
     Var* rv_ = newVar(0, ct, l);
     rv_->mem = true;
