@@ -2072,6 +2072,25 @@ struct Lower {
 
   RIVR_NOINLINE Inst* logic(Expr* e) {
     u32 tv = newTemp(IT_W);
+    auto nested = [](Expr* x) { return x->k == EK::Binary && (x->op == T_ANDAND || x->op == T_OROR); };
+    // several operands: one condition, 1 or 0 by where it ends
+    if ((nested(e->a) || nested(e->b)) && !makesTemp(e)) {
+      Block* e0 = cur;
+      u32 d0 = defs;
+      Inst *one = cnst(1), *zero = cnst(0);
+      Block *t = newBlock(false), *el = newBlock(false), *join = newBlock(false);
+      branch(e, t, el, true);
+      for (Block* b : {t, el}) {
+        seal(b);
+        cur = b;
+        writeVar(tv, cur, b == t ? one : zero);
+        br(join);
+      }
+      region(e0, d0, join);
+      seal(join);
+      cur = join;
+      return readVar(tv, join);
+    }
     Inst* a = rval(e->a);
     writeVar(tv, cur, a);
     Block* pre = cur;

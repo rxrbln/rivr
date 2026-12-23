@@ -3219,6 +3219,15 @@ void Opt::ifConvert() {
     }
     if (J == B || J->preds.n < 2)
       continue;
+    // the last test of a chain on one value: mergeConditions joins them
+    // after the vectorizer
+    if (!postVec && B->preds.n == 1) {
+      Inst *pt = B->preds[0]->term(), *x, *y;
+      Ival s;
+      if (pt->op == Op::CondBr && (pt->tgt[0] == J || pt->tgt[1] == J) && condSet(pt->args[0], x, s) &&
+          condSet(t->args[0], y, s) && x == y)
+        continue;
+    }
     bool bothStores = st0 && st1;
     // a single conditional store overwriting an unconditional store to the same
     // address in B, or matching stores on both branches, becomes store(p, select(...))
@@ -3526,6 +3535,19 @@ RIVR_NOINLINE void Opt::testsOf(const Vec<Range>& r, Vec<Test>& t) {
   }
 }
 
+// the set lies within a word's bits
+bool Opt::masked(const Vec<Range>& r) { return r.n && r[r.n - 1].hi - r[0].lo < M.wordBits; }
+
+// x in such a set, before at: one bit of a mask
+RIVR_NOINLINE Inst* Opt::inMask(Inst* at, Inst* x, const Vec<Range>& r) {
+  u64 bits = 0, lo = r[r.n - 1].hi < M.wordBits ? 0 : r[0].lo;
+  for (const Range& e : r)
+    bits |= lowMask((u32)(e.hi - e.lo) + 1) << (e.lo - lo);
+  Inst* y = lo ? opBefore(at, Op::Add, x, wordBefore(at, 0 - lo)) : x;
+  Inst* bit = opBefore(at, Op::ShrL, wordBefore(at, bits), y);
+  return opBefore(at, Op::And, opBefore(at, Op::LtU, y, wordBefore(at, M.wordBits)), bit);
+}
+
 // one test before at: an interval, or a pair
 // (x - lo) & ~d == 0, x & ~d == lo where lo lacks d; x has the bits m
 RIVR_NOINLINE Inst* Opt::emitTest(Inst* at, Inst* x, const Test& te, u64 m) {
@@ -3710,15 +3732,10 @@ RIVR_NOINLINE bool Opt::joinTests(Inst* i) {
       return true;
     }
     // several tests within a word's bits: one bit of a mask
-    in = r.back().hi - r[0].lo < M.wordBits;
+    in = masked(r);
     Vec<Range>& s = in ? r : q;
-    if (t.n > 2 && s.back().hi - s[0].lo < M.wordBits) {
-      u64 bits = 0, lo = s.back().hi < M.wordBits ? 0 : s[0].lo;
-      for (Range& e : s)
-        bits |= (lowMask((u32)(e.hi - e.lo) + 1)) << (e.lo - lo);
-      Inst* y = lo ? opBefore(i, Op::Add, x, wordBefore(i, 0 - lo)) : x;
-      Inst* bit = opBefore(i, Op::ShrL, wordBefore(i, bits), y);
-      Inst* v = opBefore(i, Op::And, opBefore(i, Op::LtU, y, wordBefore(i, M.wordBits)), bit);
+    if (t.n > 2 && masked(s)) {
+      Inst* v = inMask(i, x, s);
       replace(i, in ? v : opBefore(i, Op::Xor, v, wordBefore(i, 1)));
       return true;
     }
@@ -3753,6 +3770,13 @@ void Opt::mergeConditions() {
   if (f->blocks.n <= 1)
     return;
   u64 m = wmask();
+  constexpr u32 DEPTH = 4;
+  auto ownUse = [](Inst* i, Block* b) {
+    for (Inst* u : i->users)
+      if (u->op != Op::DbgValue && u->bb != b)
+        return false;
+    return true;
+  };
   struct MergeScratch {
     Vec<Block*> chain, finals;
     Vec<Vec<Range>> sets;
@@ -3777,11 +3801,14 @@ void Opt::mergeConditions() {
       if (b0 == A || b0->preds.n != 1 || b0->preds[0] != A || !tb0 || tb0->op != Op::CondBr ||
           tb0->tgt[0] == tb0->tgt[1] || (tb0->tgt[0] != O && tb0->tgt[1] != O))
         continue;
-      Inst* x;
-      Ival p;
-      if (!condSet(ta->args[0], x, p) || isC(x) || p.len == m)
+      Inst* x = nullptr;
+      u32 terms = 0;
+      if (!setOf(ta->args[0], x, cur, terms, DEPTH) || !x || !cur.n || (!cur[0].lo && cur[0].hi == m))
         continue;
-      toRanges(bi == 0 ? complement(p) : p, cur);
+      if (bi == 0) {
+        complementRanges(cur, neg);
+        std::swap(cur, neg);
+      }
       u32 ka = 0;
       while (ka < O->preds.n && O->preds[ka] != A)
         ka++;
@@ -3808,10 +3835,10 @@ void Opt::mergeConditions() {
           uses += u2->op != Op::DbgValue;
         bool only = !dup && c2->bb == b && uses == 1;
         for (Inst* i : b->insts)
-          only &= i->dead || i == tb || i == c2 || isC(i) || i->op == Op::DbgValue;
-        Inst* x2;
-        Ival qi;
-        if (!only || !condSet(c2, x2, qi) || x2 != x || qi.len == m)
+          only &= i->dead || i == tb || i == c2 || isC(i) || i->op == Op::DbgValue ||
+                  (isPure(i) && i->ty == IT_W && irRealUsers(i, 2) == 1 && ownUse(i, b));
+        terms = 0;
+        if (!only || !setOf(c2, x, q, terms, DEPTH) || !terms || !q.n || (!q[0].lo && q[0].hi == m))
           break;
         // O's phis take the same value from A and from b
         u32 kb = 0;
@@ -3823,7 +3850,10 @@ void Opt::mergeConditions() {
             same &= i->args[ka] == i->args[kb];
         if (!same)
           break;
-        toRanges(oi == 1 ? complement(qi) : qi, q);
+        if (oi == 1) {
+          complementRanges(q, neg);
+          std::swap(q, neg);
+        }
         uniteRanges(cur, q);
         chain.push(b);
         finals.push(F);
@@ -3843,6 +3873,8 @@ void Opt::mergeConditions() {
         testsOf(sets[n - 1], ts);
         testsOf(neg, tn);
         u32 k = ts.n < tn.n ? ts.n : tn.n;
+        if (k > 2 && postVec && (masked(sets[n - 1]) || masked(neg)))
+          k = 2;
         if (k < n + 1 && n + 1 - k > saved) {
           saved = n + 1 - k;
           best = n;
@@ -3862,7 +3894,12 @@ void Opt::mergeConditions() {
         if (ts.n == 1 && !ts[0].d && !tn[0].d)
           toO = !(tn[0].iv.len < ts[0].iv.len || (tn[0].iv.len == ts[0].iv.len && tn[0].iv.lo < ts[0].iv.lo));
       }
+      bool mask = postVec && ts.n > 2 && tn.n > 2 && (masked(sets[n - 1]) || masked(neg));
+      if (mask)
+        toO = masked(sets[n - 1]);
       Vec<Test>& tests = toO ? ts : tn;
+      if (mask)
+        tests.resize(1);
       Block *F = finals[n - 1], *last = chain[n - 1];
       Block *T = toO ? O : F, *E = toO ? F : O;
       // what T and E's phis take: O's from A, F's from the last block
@@ -3920,7 +3957,7 @@ void Opt::mergeConditions() {
       Block* b = A;
       for (u32 k = 0; k < tests.n; k++) {
         Inst* t = b->term();
-        Inst* c = emitTest(t, x, tests[k], mx);
+        Inst* c = mask ? inMask(t, x, toO ? sets[n - 1] : neg) : emitTest(t, x, tests[k], mx);
         addArg(t, c);
         t->tgt[0] = T;
         edge(b, T, vt);
@@ -8996,7 +9033,7 @@ void Opt::run() {
     if (M.verifyIr)
       irVerify(M, f, stage);
   };
-  postVec = false;
+  postVec = lean() || !hasLoops();
   fixpoint();
   verify("opt-scalar");
   i32 unswitchBudget = -1;

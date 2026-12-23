@@ -196,6 +196,8 @@ struct Opt : OptEpochs {
     u64 d;
   };
   void testsOf(const Vec<Range>& r, Vec<Test>& t);
+  bool masked(const Vec<Range>& r);
+  Inst* inMask(Inst* at, Inst* x, const Vec<Range>& r);
   Inst* emitTest(Inst* at, Inst* x, const Test& te, u64 m);
   bool setOf(Inst* c, Inst*& x, Vec<Range>& r, u32& n, u32 depth);
   // (x & m) == k
