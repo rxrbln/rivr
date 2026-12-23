@@ -728,52 +728,42 @@ void line(DebugSection& s, Obj& o, ObjTarget& T, const Layout& L) {
   }
   w.u8_(0);
   w.lengthEnd(hdr);
-  // with custom code sections (section("...")) or COMDAT weak functions,
-  // functions land in different ELF sections: one sequence per function, each from its own set_address
-  bool split = isSplitCode(o);
-  if (split) {
-    struct Span {
-      u32 off, end;
-    };
-    Vec<Span> spans;
+  // one sequence for the text, or with custom code sections (section("..."))
+  // or COMDAT functions one per function, each from its own address
+  struct Span {
+    u32 off, end;
+  };
+  Vec<Span> spans;
+  if (isSplitCode(o)) {
     for (const ObjFunc& f : o.funcs)
       if (f.emitted && f.size)
         spans.push(Span{f.off, f.off + f.size});
     std::sort(spans.p, spans.p + spans.n, [](const Span& a, const Span& b) { return a.off < b.off; });
-    u32 cur = 0;
-    bool open = false;
-    u64 addr = 0, end = 0;
+  } else
+    spans.push(Span{0, o.text.n});
+  u64 addr = 0;
+  auto advance = [&](u64 to) {
+    if (to != addr) {
+      w.u8_(DW_LNS_advance_pc);
+      w.uleb(to - addr);
+      addr = to;
+    }
+  };
+  u32 k = 0;
+  for (const Span& sp : spans) {
+    while (k < o.lines.n && o.lines[k].off < sp.off)
+      k++;  // outside any function (start code)
+    if (k == o.lines.n || o.lines[k].off >= sp.end)
+      continue;
+    w.u8_(0);
+    w.uleb(1 + w.asz);
+    w.u8_(DW_LNE_set_address);
+    w.text(sp.off);
+    addr = sp.off;
     u32 file = 1;
     i64 ln = 1;
-    auto close = [&]() {
-      if (!open)
-        return;
-      if (end > addr) {
-        w.u8_(DW_LNS_advance_pc);
-        w.uleb(end - addr);
-      }
-      w.u8_(0);
-      w.uleb(1);
-      w.u8_(DW_LNE_end_sequence);
-      open = false;
-    };
-    for (LineRow& r : o.lines) {
-      while (cur < spans.n && spans[cur].end <= r.off)
-        cur++;
-      if (cur >= spans.n || r.off < spans[cur].off)
-        continue;  // outside any function (start code)
-      if (!open || end != spans[cur].end) {
-        close();
-        w.u8_(0);
-        w.uleb(1 + w.asz);
-        w.u8_(DW_LNE_set_address);
-        w.text(spans[cur].off);
-        addr = spans[cur].off;
-        end = spans[cur].end;
-        file = 1;
-        ln = 1;
-        open = true;
-      }
+    for (; k < o.lines.n && o.lines[k].off < sp.end; k++) {
+      const LineRow& r = o.lines[k];
       if (r.file + 1 != file) {
         file = r.file + 1;
         w.u8_(DW_LNS_set_file);
@@ -784,49 +774,14 @@ void line(DebugSection& s, Obj& o, ObjTarget& T, const Layout& L) {
         w.sleb((i64)r.line - ln);
         ln = r.line;
       }
-      if (r.off != addr) {
-        w.u8_(DW_LNS_advance_pc);
-        w.uleb(r.off - addr);
-        addr = r.off;
-      }
+      advance(r.off);
       w.u8_(DW_LNS_copy);
     }
-    close();
-    w.lengthEnd(len);
-    return;
+    advance(sp.end);
+    w.u8_(0);
+    w.uleb(1);
+    w.u8_(DW_LNE_end_sequence);
   }
-  w.u8_(0);
-  w.uleb(1 + w.asz);
-  w.u8_(DW_LNE_set_address);
-  w.text(0);
-  u64 addr = 0;
-  u32 file = 1;
-  i64 ln = 1;
-  for (LineRow& r : o.lines) {
-    if (r.file + 1 != file) {
-      file = r.file + 1;
-      w.u8_(DW_LNS_set_file);
-      w.uleb(file);
-    }
-    if ((i64)r.line != ln) {
-      w.u8_(DW_LNS_advance_line);
-      w.sleb((i64)r.line - ln);
-      ln = r.line;
-    }
-    if (r.off != addr) {
-      w.u8_(DW_LNS_advance_pc);
-      w.uleb(r.off - addr);
-      addr = r.off;
-    }
-    w.u8_(DW_LNS_copy);
-  }
-  if (o.text.n > addr) {
-    w.u8_(DW_LNS_advance_pc);
-    w.uleb(o.text.n - addr);
-  }
-  w.u8_(0);
-  w.uleb(1);
-  w.u8_(DW_LNE_end_sequence);
   w.lengthEnd(len);
 }
 
