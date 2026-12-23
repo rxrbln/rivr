@@ -4586,8 +4586,8 @@ struct Sel : ISel {
     case ::Op::CondBr: branch(i); break;
     // the table holds the targets' offsets from its start
     case ::Op::JumpTable: {
-      // i386 without a PC base: jmp *table(, i, 4) of absolute entries
-      if (m32 && !pcb) {
+      // without a PC base: jmp *table(, i, word) of absolute entries
+      if (m32 ? !pcb : T->fixedLow) {
         u32 t = table(i->bb);
         for (MInst& m : mf.blocks[t].insts)
           m.imm = 1;

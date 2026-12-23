@@ -966,9 +966,10 @@ void Emitter::run() {
         changed = 1;
       if (u32 ba = blockAlign(b))
         pad[b] += (ba - (base + pos + pad[b]) % ba) % ba;
-      // jump tables align to their 4-byte entries (16-bit instructions before)
+      // jump tables align to their entries (16-bit instructions before)
+      u32 te = f.blocks[b].insts.n && f.blocks[b].insts[0].imm && o.ir && o.ir->wordBits == 64 ? 8 : 4;
       if (f.blocks[b].insts.n && f.blocks[b].insts[0].op == OP_TABLE)
-        pad[b] += (4 - (base + pos + pad[b]) % 4) % 4;
+        pad[b] += (te - (base + pos + pad[b]) % te) % te;
       pos += pad[b];
       boff[b] = pos;
       for (u32 j = 0; j < f.blocks[b].insts.n; j++, k++) {

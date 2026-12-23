@@ -2501,8 +2501,8 @@ struct X64Emitter : Emitter {
   }
   u8 padByte() override { return 0xCC; }
   void tableAbs(u32 off) override {
-    reloc(REL_ABS32, RS_FUNC, f.index, off);
-    b32(0);
+    reloc(m32 ? REL_ABS32 : REL_ABS64, RS_FUNC, f.index, off);
+    m32 ? b32(0) : b64(0);
   }
 
   // byte operands of regs 4-7 need a REX prefix to mean spl/bpl/sil/dil
@@ -3611,9 +3611,10 @@ struct X64Emitter : Emitter {
       modrr(4, r0);
       break;
     case JMPT:
+      rex(false, 0, 0, 0, r0);
       b8(0xFF);
       b8(0x24);
-      b8(0x80 | (r0 & 7) << 3 | 5);
+      b8((m32 ? 0x80 : 0xC0) | (r0 & 7) << 3 | 5);
       reloc(REL_ABS32, RS_FUNC, f.index, boff[m.sym]);
       b32(0);
       break;
@@ -4301,8 +4302,12 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
 void X86::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   // i386 addresses are modulo 2^32: an address with a large constant added
   // (folded pointer arithmetic) wraps as the program's own sums do
+  if (r.kind == REL_ABS64) {
+    setN(&o.text[r.off], S, 8, bigEndian);
+    return;
+  }
   if (r.kind == REL_ABS32) {
-    if ((S >> 32) && !m32)
+    if ((S >> 31) && !m32)
       fatal("relocation out of range");
     setN(&o.text[r.off], S, 4, bigEndian);
     return;
@@ -4385,6 +4390,8 @@ void x86::X86::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   u32 type = r.kind == REL_CALL32 ? 4u : r.kind == REL_TPOFF32 ? 23u
                                      : r.kind == REL_GOTTPOFF  ? 22u
                                      : r.kind == REL_GOTPCREL  ? 9u
+                                     : r.kind == REL_ABS32     ? 11u
+                                     : r.kind == REL_ABS64     ? 1u
                                                                : 2u;
   out.push(ElfReloc{r.off, type, 0, false, false, r.kind == REL_GOTPCREL});
 }

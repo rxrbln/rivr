@@ -250,6 +250,7 @@ struct ObjTarget {
   // target's is not always (i386)
   u32 elfRelative = 0;
   bool pic = false;
+  bool fixedLow = false;  // the code runs where it is linked, at addresses of 31 bits
   bool dynRel = false;  // shared objects carry REL relocations (ARM; i386 by elfRel)
   u32 elfDynWord = 0;   // their symbolic word relocation where it is not elfAbsWord
   u8 hashEnt = 4;       // DT_HASH entry bytes (Alpha: 8, as BFD and glibc)

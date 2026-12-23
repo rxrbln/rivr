@@ -462,7 +462,12 @@ X Elite (`-O2` of both, ARMv8.0) with its forced inlining: `-3` 0.87 to 0.78 s
 (0.40); its code grows from 541 to 943 KB (GCC: 717).
 
 The driver accepts
-`-fPIC`, `-fpic`, `-fPIE` and `-fpie` as aliases for `--pic`.
+`-fPIC`, `-fpic`, `-fPIE` and `-fpie` as aliases for `--pic`. `-fno-pie` (or
+`-fno-pic`) makes objects for executables at a fixed address below 2 GiB, the
+default of a GCC not configured for PIE: x86-64 `switch` jumps through a table
+of absolute addresses in one instruction instead of four (rivr's own
+executables at such an address always do; Lua -1.7%, PCRE2 -2.6% cycles).
+Compare with such a GCC using this option.
 
 Common invocations:
 

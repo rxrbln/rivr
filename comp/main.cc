@@ -37,6 +37,8 @@ static void usage() {
           "  --pic         position-independent code also in executables and objects\n"
           "                where it differs (i386, ppc, sparc, m68k, sh4, hppa, i860,\n"
           "                ia64, mips*; -shared implies it)\n"
+          "  -fno-pie      objects (-c) for executables at a fixed address below 2 GiB\n"
+          "                (x86-64: jump tables of absolute addresses)\n"
           "  --jit         compile into memory and run main, exits with its result;\n"
           "                the arguments after -- are main's argv[1..], argv[0] its\n"
           "                source file\n"
@@ -136,7 +138,7 @@ int main(int argc, char** argv) {
   struct Cli {
     const char *out = nullptr, *soname = nullptr, *interp = nullptr, *manifest = nullptr, *icon = nullptr,
                *target = nullptr;
-    bool jit = false, object = false, shared = false, pie = false, pic = false, emitIr = false;
+    bool jit = false, object = false, shared = false, pie = false, pic = false, noPic = false, emitIr = false;
     CompileOptions opt;
   } cli;
   const char* host = hostTarget();
@@ -286,6 +288,10 @@ int main(int argc, char** argv) {
       listing = a;
     } else if (a == "-fPIC" || a == "-fpic" || a == "-fPIE" || a == "-fpie") {
       pic = true;
+      cli.noPic = false;
+    } else if (a == "-fno-PIC" || a == "-fno-pic" || a == "-fno-PIE" || a == "-fno-pie") {
+      pic = false;
+      cli.noPic = true;
     } else if (a == "--host-target") {
       if (!host)
         return 1;
@@ -568,6 +574,8 @@ int main(int argc, char** argv) {
   if (base % T->pageSize)
     fatal("image base must be aligned to the page size %llu", (unsigned long long)T->pageSize);
   T->loadAddr = jit ? ~0ull : base;
+  const u64 LOW = 1u << 30;  // code from below here is in reach of 31-bit addresses
+  T->fixedLow = !T->pic && !T->pe && !T->macho && !jit && !shared && (object ? cli.noPic : base < LOW);
 
   // destroyed only with --free-at-exit: the exit frees them faster than
   // their destructors (as clang's -disable-free)

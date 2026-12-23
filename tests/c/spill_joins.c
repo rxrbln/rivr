@@ -1,4 +1,6 @@
 // modes: ext obj
+// flags-x86-64: -fno-pie
+// obj-reloc: x86-64 R_X86_64_32S R_X86_64_64
 // values in stack slots over the joins of an interpreter's loop: many cases to
 // one latch, more variables than registers, calls, side exits, loops in loops
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
