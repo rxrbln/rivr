@@ -14,6 +14,8 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - Size budget: about 10x LuaJIT (about 5 MB) for the whole toolchain.
 - Targets CISC and RISC (x86-64, AArch64, RISC-V 64, PowerPC 64 LE/BE,
   32-bit PowerPC, IA-64), SIMD later.
+- 32-bit RISC-V (`rv32`): RV32GC with the ILP32D ABI on Linux; `--cpu -d` and
+  `-d-f` select ILP32F and ILP32 (RV32IMAC for microcontrollers, `-c`).
 - Further targets and their baselines: Alpha (Linux ABI, EV56 with BWX;
   EV6's FIX/CIX/MVI as an extension), 32-bit ARM (ARMv7-A, A32 encoding,
   VFPv3, hard-float EABI `gnueabihf`, little endian), MIPS o32 (MIPS II)

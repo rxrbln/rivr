@@ -245,7 +245,7 @@ void preludeSoft(StrBuf& s, u32 wordBits, bool mul, bool wideMul, bool div, bool
 void preludeDiv64(StrBuf& s, bool recip);
 void preludeAtomic64(StrBuf& s);
 void preludeFloat(StrBuf& s, bool sqrt, bool fma, bool round);
-void preludeTls(StrBuf& s, const char* set, u32 mmap, i32 head);
+void preludeTls(StrBuf& s, const char* set, u32 mmap, i32 head, u32 W);
 void preludeSoftFloat(StrBuf& s, bool w64);
 #endif
 
@@ -818,10 +818,11 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
     addBuf(rt);
   if (own)
     addSrc(helpers.source);
-  bool softSqrt = !(features & FT_FSQRT) && !(helpers.provides & RH_SQRT);
-  if (T.fpu && (softSqrt || !(features & FT_FMA) || !(features & FT_FROUND) || T.froundModes != 0x1f)) {
+  bool softSqrt = (!(features & FT_FSQRT) || T.softDouble) && !(helpers.provides & RH_SQRT);
+  bool softRound = !(features & FT_FROUND) || T.froundModes != 0x1f || T.softDouble;
+  if (T.fpu && (softSqrt || !(features & FT_FMA) || softRound)) {
     StrBuf soft;
-    preludeFloat(soft, softSqrt, !(features & FT_FMA), !(features & FT_FROUND) || T.froundModes != 0x1f);
+    preludeFloat(soft, softSqrt, !(features & FT_FMA), softRound);
     addBuf(soft);
   }
   if (T.fpu && (!(features & (FT_F16 | FT_F16CVT)) || !T.halfFromDouble)) {
@@ -830,10 +831,10 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
   }
   if (T.tls.set) {
     StrBuf tls;
-    preludeTls(tls, T.tls.set, T.tls.mmap, T.tls.head);
+    preludeTls(tls, T.tls.set, T.tls.mmap, T.tls.head, W);
     addBuf(tls);
   }
-  if (T.softFloat) {
+  if (T.softFloat || T.softDouble) {
     StrBuf sf;
     preludeSoftFloat(sf, W == 64);
     addBuf(sf);
@@ -1246,6 +1247,7 @@ static void checkPureConstFunc(const IRModule& M, IRFunc* f, const Vec<u32>* scc
 static void expandFunc(IRModule& M, IRFunc* f, u32 optLevel) {
   expand(M, f);
   tidyExpanded(M, f, optLevel);
+  expandProducts(M, f);
   if (optLevel)
     shrinkConstants(M, f);
   expandLoneSwaps(M, f);
@@ -2174,22 +2176,13 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
       alignSlots(M, f);
   if (!T.fpu || !T.f128 || !hasAtomics(M.features) || !T.exceptions)
     unsupportedOps(M, T, live, done);
-  if (T.softFloat) {
+  if (T.softFloat || T.softDouble) {
     for (IRFunc* f : M.funcs)
       if (done[f->index]) {
         expandHalf(M, f);
-        lowerSoftFloat(M, f);
+        lowerSoftFloat(M, f, T.softDouble);
       }
-    for (CallSig& s : M.sigs) {
-      for (ArgLoc& l : s.locs)
-        l.fp = false;
-      for (ArgLoc& l : s.rets)
-        l.fp = false;
-      for (u8& t : s.retTy)
-        if (isFloatTy(t))
-          t = t == IT_F64 ? (W == 64 ? (u8)IT_W : (u8)IT_I64) : t == IT_F32 ? (W >= 32 ? (u8)IT_W : (u8)IT_I32)
-                                                                            : (u8)IT_W;
-    }
+    softFloatSigs(M, T.softDouble);
     verifyIR(M, opt, "softfp", &done);
   }
   if (T.fpAligned || !(M.features & FT_MISALIGNED))

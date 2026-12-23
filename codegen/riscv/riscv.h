@@ -1,4 +1,4 @@
-// rivr - RISC-V target (RV64IMFD; RV32 planned on the same code)
+// rivr - RISC-V target: RV64IMFD, RV32I with M, F and D optional
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
@@ -451,7 +451,9 @@ enum Ext : u32 { EXT_ZBA = 1u << 0,
                  EXT_THCONDMOV = 1u << 17,
                  EXT_THMAC = 1u << 18,
                  EXT_THMEMIDX = 1u << 19,
-                 EXT_THFMEMIDX = 1u << 20 };
+                 EXT_THFMEMIDX = 1u << 20,
+                 EXT_F = 1u << 21,
+                 EXT_D = 1u << 22 };
 
 struct OpInfo {
   u8 fmt, opc, f3, f7, rs2 = 0;
@@ -486,20 +488,21 @@ enum RelKind : u16 { REL_PCREL_PAIR,
                      REL_ALIGN,
                      REL_GP_I,
                      REL_GP_S,
+                     REL_CJAL,  // RV32's c.jal
                      REL_TPREL };
 // byte d of global g is in reach of gp
 inline bool nearGp(const Global& g, i64 d) { return g.near && d >= 0 && (u64)d < g.size; }
 // a pair the linker may shorten to an access from gp
 const u16 REL_RELAX = 0x100;
 
-void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs, bool zba = false);
+void li(Vec<MInst>& out, u32 rd, i64 v, u32 exts, bool w64);
 
 struct RISCV : Target {
-  bool krnl = false;
-  explicit RISCV(bool krnl = false);
+  bool w64, krnl;
+  explicit RISCV(bool rv64, bool krnl = false);
   u32 constCost(i64 v) const override {
     Vec<MInst> t;
-    li(t, 0, v, ext & EXT_ZBS, ext & EXT_ZBA);
+    li(t, 0, v, ext, w64);
     return t.n;
   }
   u32 immCost(::Op op, i64 v) const override { return fits12(v) ? 0 : constCost(v); }
@@ -521,8 +524,10 @@ struct RISCV : Target {
   }
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
-  u32 spillSize(u8 cls) override { return cls == RC_VEC ? 0 : 8; }
-  bool scalableSpills() override { return (ext & EXT_V) && !(ext & EXT_XTHEADVECTOR); }
+  u32 spillSize(u8 cls) override { return cls == RC_VEC ? 0 : (cls == RC_FP ? ext & EXT_D : w64) ? 8
+                                                                                                 : 4; }
+  // their addresses take mul (finalize)
+  bool scalableSpills() override { return (ext & EXT_V) && !(ext & EXT_XTHEADVECTOR) && (features & FT_MUL); }
   void reserveScalable(MFunc& f) override;
   bool reloadCopy(u32 d, u32 s, MInst& m) override;
   bool fullCopy(const MInst& m) override;
@@ -539,7 +544,7 @@ struct RISCV : Target {
     if (m.nu == 1 && m.r[1] == ZERO && (m.op == ADDI || m.op == BSETI))
       return true;
     if (m.nu == 1 && m.r[1] == SP &&
-        ((m.op == ADDI && (m.flags & MF_FRAME)) || ((m.flags & MF_INARG) && (m.op == LD || m.op == FLD))))
+        ((m.op == ADDI && (m.flags & MF_FRAME)) || ((m.flags & MF_INARG) && (m.op == LD || m.op == FLD || (!w64 && (m.op == LW || m.op == FLW))))))
       return true;
     return false;
   }
@@ -558,10 +563,13 @@ struct RISCV : Target {
     case P_LAF:
     case FMV_FX:
     case FLI: return true;
+    case FCVT_FI: return m.r[1] == ZERO;
     default: return false;
     }
   }
   bool enableExt(ExtQuery q) override;
+  void floatAbi();
+  void archAttribute();
   void afterAlloc(MFunc& f) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "parse_priv.h"
+#include "comp/abi.h"
 
 namespace rivr_c {
 
@@ -913,7 +914,7 @@ void CParser::specifiers(Spec& sp) {
       if (sp.tls)
         cError(loc(), "duplicate '_Thread_local'");
       std::string_view tn_ = T.name;
-      bool hasTls = !T.pe && !T.macho && (tn_ == "x86-64" || tn_ == "arm64" || tn_ == "rv64");
+      bool hasTls = !T.pe && !T.macho && (tn_ == "x86-64" || tn_ == "arm64" || tn_ == "rv64" || tn_ == "rv32");
       if (!hasTls)
         cError(loc(), "'_Thread_local' is not supported on target '%s'", T.name);
       sp.tls = true;
@@ -3379,7 +3380,32 @@ static Type* asUnion(Type* t) {
   return d->ty = u;
 }
 
-void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l) {
+// the integer argument registers a call with the arguments ts and the result ret uses
+static u32 intArgRegs(const Target& T, const Vec<Type*>& ts, Type* ret) {
+  IRModule m;
+  m.cc = T.cc;
+  m.wordBits = T.wordBits();
+  auto arg = [&](Type* t, AbiArg& a) {
+    if (t->kind == Type::Struct && t->sd->transparent && t->sd->fields.n)
+      t = t->sd->fields[0].ty;
+    if (t->kind == Type::Struct)
+      return abiAggregate(t->plain(), T.cc, a);
+    a.size = t->kind == Type::Void ? 0 : (u32)t->size();
+    a.ty = !a.size ? IT_VOID : t->isFloat()          ? (a.size == 4 ? IT_F32 : IT_F64)
+                           : a.size * 8 > m.wordBits ? IT_I64
+                                                     : IT_W;
+  };
+  Vec<AbiArg> args;
+  for (Type* t : ts)
+    arg(t, args.add());
+  AbiArg r;
+  arg(ret, r);
+  AbiSig sig;
+  abiSignature(m, args, r, sig);
+  return sig.ngr;
+}
+
+void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const Loc& l) {
   if (unevalDepth)
     return;
   std::string_view n = T.name;
@@ -3401,12 +3427,13 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l) {
         cError(l, "floats as arguments of '...' are not supported on %s yet", T.name);
     return;
   }
-  if (n != "rv64" && n != "arm64")
+  const bool rv32 = n == "rv32", riscv = rv32 || n == "rv64";
+  if (!riscv && n != "arm64")
     cError(l, "calls of functions with '...' are not supported on %s yet", T.name);
   for (u32 i = np; i < av.n; i++) {
     // RISC-V psABI: variadic floats in the integer registers, also those of structs,
     // as in unions
-    if (n == "rv64" && ts[i]->kind == Type::Struct && !ts[i]->sd->isUnion) {
+    if (riscv && ts[i]->kind == Type::Struct && !ts[i]->sd->isUnion) {
       ts[i] = asUnion(ts[i]);
       Vec<Stmt*> ss;
       Expr* o = av[i];
@@ -3419,7 +3446,7 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l) {
       o = deref(retype(addrOf(o, types.ptr(o->ty)), types.ptr(ts[i])), l);
       av[i] = ss.n ? seq(ss, o) : o;
     }
-    if (n == "rv64" && ts[i]->isFloat()) {
+    if (riscv && ts[i]->isFloat()) {
       Expr* b = mk(EK::Call, types.ti64, av[i]->loc);
       b->builtin = BI_BITCAST;
       Vec<Expr*> one;
@@ -3428,6 +3455,21 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l) {
       av[i] = b;
       ts[i] = types.ti64;
     }
+  }
+  if (!rv32)
+    return;
+  // one aligned to two words is in an even register and the next: another argument fills an odd one
+  Vec<Expr*> av0 = std::move(av);
+  Vec<Type*> ts0 = std::move(ts);
+  av.clear();
+  ts.clear();
+  for (u32 i = 0; i < av0.n; i++) {
+    if (i >= np && ts0[i]->align() >= 8 && ts0[i]->size() == 8 && intArgRegs(T, ts, ret) % 2) {
+      av.push(num(0, types.ti32, l));
+      ts.push(types.ti32);
+    }
+    av.push(av0[i]);
+    ts.push(ts0[i]);
   }
 }
 

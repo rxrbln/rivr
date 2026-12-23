@@ -1,0 +1,14 @@
+// rivr - Linux system call numbers of RISC-V 32: those of the generic table,
+// which has only calls with 64-bit times and file offsets for it (std.sys: TIME64)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import common;
+
+pub const i64 NR_LSEEK = 62;           // _llseek
+pub const i64 NR_WAIT4 = 95;           // waitid
+pub const i64 NR_CLOCK_GETTIME = 403;  // clock_gettime64
+pub const i64 NR_CLOCK_SETTIME = 404;  // clock_settime64
+pub const i64 NR_NANOSLEEP = 407;      // clock_nanosleep_time64
+pub const i64 NR_UTIMENSAT = 412;      // utimensat_time64
+pub const i64 NR_PPOLL = 414;          // ppoll_time64

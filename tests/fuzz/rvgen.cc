@@ -126,6 +126,7 @@ static const AsmArch asmArchs[] = {
      "x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28"},
     {"arm", "0xe320f000 as u32", 32, "r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11"},
     {"rv64 rv64-krnl", "0x13 as u32", 64, "s0 s1 a0 a1 a2 a3 a4 a5 a6 a7 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 t3 t4 t5 t6"},
+    {"rv32", "0x13 as u32", 32, "s0 s1 a0 a1 a2 a3 a4 a5 a6 a7 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 t3 t4 t5 t6"},
     {"ppc ppc-krnl", "0x60000000 as u32", 32,
      "r3 r4 r5 r6 r7 r8 r9 r10 r14 r15 r16 r17 r18 r19 r20 r21 r22 r23 r24 r25 r26 r27 r28 r29 r30 r31"},
     {"ppc64 ppc64be ppc64-krnl", "0x60000000 as u32", 64,

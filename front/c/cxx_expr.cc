@@ -1228,7 +1228,7 @@ Expr* CParser::call(Expr* f) {
   if (dots || open) {
     // a call through the type of just these arguments
     if (dots)
-      varArgs(av, ts, np, l);
+      varArgs(av, ts, np, ft->elem, l);
     Type* t = types.fn(ft->elem, ts, dots);
     if (dots && isFnName(f) && !f->fn->checked && f->fn->pub)
       callVariant(e, f->fn, t);
@@ -2954,7 +2954,7 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
   if (cf->isVirtual && !nonVirtual && recvPtr) {
     e->a = cxxVirtualFn(recvPtr, cf->vslot, types.fn(astRet, ts), l);
   } else if (cf->isVariadic) {
-    varArgs(av, ts, np + (cf->owner && cf->member != MK_STATIC ? 1u : 0u), l);
+    varArgs(av, ts, np + (cf->owner && cf->member != MK_STATIC ? 1u : 0u), astRet, l);
     Type* callFnTy = types.fn(astRet, ts);
     if (!cf->fn->checked && cf->fn->pub)
       callVariant(e, cf->fn, callFnTy);

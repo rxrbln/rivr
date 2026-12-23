@@ -688,7 +688,13 @@ void preludeFloat(StrBuf& s, bool sqrt, bool fma, bool round) {
 
 // the main thread's thread-local storage (Drepper, "ELF Handling For Thread-Local
 // Storage", variants I and II): a copy of PT_TLS, found from the initial stack pointer
-void preludeTls(StrBuf& s, const char* set, u32 mmap, i32 head) {
+void preludeTls(StrBuf& s, const char* set, u32 mmap, i32 head, u32 W) {
+  // p_vaddr, p_filesz, p_memsz and p_align by words of a program header, its bytes (ELF gABI, 5)
+  struct Phdr {
+    u8 vaddr, filesz, memsz, align, size;
+  } ph = {2, 4, 5, 6, 56};
+  if (W == 32)
+    ph = {2, 4, 5, 7, 32};
   s.put(R"RIVR(
 fn __rv_tls_start(*usize sp) {
     // behind argv and the environment
@@ -708,21 +714,25 @@ fn __rv_tls_start(*usize sp) {
     while n > 0 {
         *usize p = ph as *usize;
         if *(ph as *u32) == 7 {
-            usize size = p[5], al = p[6] - 1;
-)RIVR");
+            usize size = p[)RIVR")
+      .putU64(ph.memsz)
+      .put("], al = p[")
+      .putU64(ph.align)
+      .put("] - 1;\n");
   if (head < 0)
     s.put("usize lead = 0, end = (size + al) & ~al;\n");
   else
     s.put("usize lead = (").putU64((u64)head).put(" + al) & ~al, end = 0;\n");
   s.put("usize at = syscall(").putU64(mmap).put(R"RIVR(, 0, lead + size + 2 * al + 16, 3, 34, -1, 0) as usize;
             usize tp = ((at + al) & ~al) + end;
-            *u8 from = p[2] as *u8, to = (tp + lead - end) as *u8;
-            for (usize k = 0; k < p[4]; k += 1)
-                to[k] = from[k];
-)RIVR");
+            *u8 from = p[)RIVR")
+      .putU64(ph.vaddr)
+      .put("] as *u8, to = (tp + lead - end) as *u8;\nfor (usize k = 0; k < p[")
+      .putU64(ph.filesz)
+      .put("]; k += 1)\nto[k] = from[k];\n");
   if (head < 0)
     s.put("*(tp as *usize) = tp;\n");
-  s.put(set).put("\nreturn;\n}\nph += 56;\nn -= 1;\n}\n}\n");
+  s.put(set).put("\nreturn;\n}\nph += ").putU64(ph.size).put(";\nn -= 1;\n}\n}\n");
 }
 
 // IEEE 754-2019 binary16 conversions (libgcc's names) of targets without

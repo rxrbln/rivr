@@ -481,7 +481,10 @@ enum CallConv : u8 { CC_SYSV_X64,
                      CC_I386,
                      CC_BFIN,
                      CC_BPF,
-                     CC_MS_X64 };
+                     CC_MS_X64,
+                     CC_ILP32D,
+                     CC_ILP32F,
+                     CC_ILP32 };
 
 struct FuncArena {
   Slab<Inst, 16, 64> insts;
@@ -1329,7 +1332,8 @@ void alignSlots(IRModule& m, IRFunc* f);
 // binary16 operations the target lacks: in f32, rounded back (comp/half.cc)
 void expandHalf(IRModule& m, IRFunc* f);
 // IEEE 754 soft-float lowering for targets without an FPU (comp/softfp.cc)
-void lowerSoftFloat(IRModule& m, IRFunc* f);
+void lowerSoftFloat(IRModule& m, IRFunc* f, bool doubles);
+void softFloatSigs(IRModule& m, bool doubles);
 // whether the generic expansion may turn i into a call of a runtime helper
 bool expandCalls(const IRModule& m, const Inst* i);
 // the helper of a float operation without instructions
@@ -1341,6 +1345,7 @@ void splitCriticalEdges(IRModule& m, IRFunc* f);
 void shrinkConstants(IRModule& m, IRFunc* f);
 // byte swaps left without the swapped load or stores they stayed for (FT_BSWAP_MEM)
 // expanded, after the passes that follow the expansion
+void expandProducts(IRModule& m, IRFunc* f);
 void expandLoneSwaps(IRModule& m, IRFunc* f);
 // vectors of a unit in integer words (VecUnit::words) as word operations
 void lowerWordVectors(IRModule& m, IRFunc* f);

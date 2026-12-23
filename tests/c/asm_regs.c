@@ -1,4 +1,4 @@
-// only: x86-64 arm64 rv64
+// only: x86-64 arm64 rv64 rv32
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 /* GNU extended inline assembly: variables in named registers (as the C libraries' system

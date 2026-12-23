@@ -1967,6 +1967,19 @@ void lowerWordVectors(IRModule& m, IRFunc* f) {
   }
 }
 
+// the products induction variables were reduced to after the expansion
+void expandProducts(IRModule& m, IRFunc* f) {
+  if (m.features & FT_MUL)
+    return;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && i->op == Op::Mul && expandCalls(m, i)) {
+        Expander e(m, f);
+        e.run();
+        return;
+      }
+}
+
 void expandLoneSwaps(IRModule& m, IRFunc* f) {
   if ((m.features & FT_BSWAP) || !(m.features & FT_BSWAP_MEM))
     return;

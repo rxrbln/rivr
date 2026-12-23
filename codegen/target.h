@@ -133,6 +133,7 @@ struct Target : TargetCost, ObjTarget {
   bool gotFuncs = false;                    // objects take the addresses of imported and weak functions from the GOT
   bool exceptions = false;                  // C++ landing pads and their tables (without: a try is an error)
   bool softFloat = false;                   // lower f32/f64 to integer soft-float helpers before legalize
+  bool softDouble = false;                  // f64 alone
   // freestanding targets: system calls are calls of this runtime function
   const char* syscallFn = nullptr;
   // pe: the runtime function the start code calls for main's arguments, the
@@ -310,6 +311,7 @@ inline InstOpsView instOperandsView(Target& T, const MFunc& f, const MInst& m, V
 
 Target* targetRV64();
 Target* targetRV64Krnl();
+Target* targetRV32();
 Target* targetARM64();
 Target* targetARM64MacOS();
 Target* targetARM64Krnl();

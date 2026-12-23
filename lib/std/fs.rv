@@ -6,6 +6,7 @@
 import sys;
 import std.fs_common;
 import std.io;
+import std.sys;
 import std.errno;
 import std.string;
 
@@ -65,28 +66,39 @@ pub fn i64 chown(*u8 path, u32 uid, u32 gid) return syscall(NR_FCHOWNAT, AT_FDCW
 pub fn i64 lchown(*u8 path, u32 uid, u32 gid) return syscall(NR_FCHOWNAT, AT_FDCWD, path,
     uid as i64, gid as i64, AT_SYMLINK_NOFOLLOW);
 
-struct FsTimespec {
-    isize sec, nsec;
-}
-
 pub fn i64 utimens(*u8 path, i64 sec, i64 nsec, bool nofollow) {
-    [2]FsTimespec ts;
-    ts[0].sec = sec as isize;
-    ts[0].nsec = nsec as isize;
-    ts[1].sec = sec as isize;
-    ts[1].nsec = nsec as isize;
+    // the access and the modification time, one after the other
     i64 flags = if (nofollow) AT_SYMLINK_NOFOLLOW else 0;
+    if TIME64 {
+        [4]i64 ts = [sec, nsec, sec, nsec];
+        return syscall(NR_UTIMENSAT, AT_FDCWD, path, &ts[0], flags);
+    }
+    isize s = sec as isize, ns = nsec as isize;
+    [4]isize ts = [s, ns, s, ns];
     syscall(NR_UTIMENSAT, AT_FDCWD, path, &ts[0], flags)
 }
 
-pub fn i64 truncate_file(*u8 path, i64 len) return syscall(NR_TRUNCATE, path, len);
+// a 64-bit length in two words where the system calls take only that
+pub fn i64 truncate_file(*u8 path, i64 len) return if (TIME64) syscall(NR_TRUNCATE, path, len,
+    len >> 32) else syscall(NR_TRUNCATE, path, len);
 
-pub fn i64 ftruncate(i64 fd, i64 len) return syscall(NR_FTRUNCATE, fd, len);
+pub fn i64 ftruncate(i64 fd, i64 len) return if (TIME64) syscall(NR_FTRUNCATE, fd, len,
+    len >> 32) else syscall(NR_FTRUNCATE, fd, len);
 
 pub fn i64 mknod(*u8 path, u32 mode, u64 dev) return syscall(NR_MKNODAT, AT_FDCWD, path,
     mode as i64, dev as i64);
 
+// struct statfs64 of 32-bit targets (uapi asm-generic/statfs.h)
+struct RawStatFs64 {
+    u32 f_type, f_bsize;
+    u64 f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+    [2]i32 f_fsid;
+    [7]u32 rest;
+}
+
 pub fn i64 statfs(*u8 path, *StatFs out) {
+    if (TIME64)
+        return statfs64(path, out);
     RawStatFs raw;
     i64 r = syscall(NR_STATFS, path, &raw);
     if (r < 0)
@@ -98,6 +110,21 @@ pub fn i64 statfs(*u8 path, *StatFs out) {
     out.f_bavail = raw.f_bavail as u64;
     out.f_files = raw.f_files as u64;
     out.f_ffree = raw.f_ffree as u64;
+    0
+}
+
+fn i64 statfs64(*u8 path, *StatFs out) {
+    RawStatFs64 raw;
+    i64 r = syscall(NR_STATFS, path, sizeof(RawStatFs64) as i64, &raw);
+    if (r < 0)
+        return r;
+    out.f_type = raw.f_type as u64;
+    out.f_bsize = raw.f_bsize as u64;
+    out.f_blocks = raw.f_blocks;
+    out.f_bfree = raw.f_bfree;
+    out.f_bavail = raw.f_bavail;
+    out.f_files = raw.f_files;
+    out.f_ffree = raw.f_ffree;
     0
 }
 

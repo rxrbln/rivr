@@ -2042,12 +2042,20 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__FLOAT_WORD_ORDER__", "__BYTE_ORDER__");
   static const struct {
     const char *target, *macro;
-  } arch[] = {{"x86-64", "__x86_64__"}, {"x86-64", "__x86_64"}, {"x86-64", "__amd64__"}, {"x86-64", "__amd64"}, {"i386", "__i386__"}, {"i386", "__i386"}, {"arm64", "__aarch64__"}, {"arm", "__arm__"}, {"arm", "__ARM_EABI__"}, {"arm", "__ARM_PCS_VFP"}, {"rv64", "__riscv"}, {"ppc", "__powerpc__"}, {"ppc", "__PPC__"}, {"ppc64", "__powerpc__"}, {"ppc64", "__powerpc64__"}, {"ppc64be", "__powerpc__"}, {"ppc64be", "__powerpc64__"}, {"mips", "__mips__"}, {"mipsel", "__mips__"}, {"mips64", "__mips__"}, {"mips64el", "__mips__"}, {"sparc", "__sparc__"}, {"sparc64", "__sparc__"}, {"sparc64", "__arch64__"}, {"alpha", "__alpha__"}, {"m68k", "__m68k__"}, {"hppa", "__hppa__"}, {"hppa64", "__hppa__"}, {"ia64", "__ia64__"}, {"sh4", "__sh__"}, {"i860", "__i860__"}};
+  } arch[] = {{"x86-64", "__x86_64__"}, {"x86-64", "__x86_64"}, {"x86-64", "__amd64__"}, {"x86-64", "__amd64"}, {"i386", "__i386__"}, {"i386", "__i386"}, {"arm64", "__aarch64__"}, {"arm", "__arm__"}, {"arm", "__ARM_EABI__"}, {"arm", "__ARM_PCS_VFP"}, {"rv64", "__riscv"}, {"rv32", "__riscv"}, {"ppc", "__powerpc__"}, {"ppc", "__PPC__"}, {"ppc64", "__powerpc__"}, {"ppc64", "__powerpc64__"}, {"ppc64be", "__powerpc__"}, {"ppc64be", "__powerpc64__"}, {"mips", "__mips__"}, {"mipsel", "__mips__"}, {"mips64", "__mips__"}, {"mips64el", "__mips__"}, {"sparc", "__sparc__"}, {"sparc64", "__sparc__"}, {"sparc64", "__arch64__"}, {"alpha", "__alpha__"}, {"m68k", "__m68k__"}, {"hppa", "__hppa__"}, {"hppa64", "__hppa__"}, {"ia64", "__ia64__"}, {"sh4", "__sh__"}, {"i860", "__i860__"}};
   for (auto& a : arch)
     if (isTarget(a.target))
       def(a.macro);
   if (isTarget("rv64"))
     def("__riscv_xlen", "64"), def("__riscv_flen", "64"), def("__riscv_float_abi_double");
+  if (isTarget("rv32")) {
+    def("__riscv_xlen", "32");
+    if (T.cc != CC_ILP32)
+      def("__riscv_flen", T.cc == CC_ILP32D ? "64" : "32");
+    def(T.cc == CC_ILP32D ? "__riscv_float_abi_double" : T.cc == CC_ILP32F ? "__riscv_float_abi_single"
+                                                                           : "__riscv_float_abi_soft");
+    def("__ILP32__"), def("_ILP32");
+  }
   if (isTarget("ppc64") || isTarget("ppc64be"))
     def("_CALL_ELF", "2");
   if (cUnsignedChar(T))
@@ -2081,5 +2089,5 @@ u32 cMaxAlign(const Target& T) {
 // char is unsigned in the ABIs of Arm, PowerPC and RISC-V
 bool cUnsignedChar(const Target& T) {
   std::string_view n = T.name;
-  return n == "arm" || n.substr(0, 5) == "arm64" || n.substr(0, 4) == "rv64" || n.substr(0, 3) == "ppc";
+  return n == "arm" || n.substr(0, 5) == "arm64" || n.substr(0, 2) == "rv" || n.substr(0, 3) == "ppc";
 }

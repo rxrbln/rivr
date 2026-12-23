@@ -41,29 +41,49 @@ pub fn i64 uname(*Utsname out) return syscall(NR_UNAME, out);
 
 pub fn i64 sethostname(*u8 name, isize n) return syscall(NR_SETHOSTNAME, name, n);
 
-struct SysTimespec {
-    isize sec, nsec;
+// system calls with 64-bit times and file offsets only (RV32: clock_gettime64,
+// clock_nanosleep_time64, _llseek, truncate64, statfs64, waitid for wait4)
+pub const bool TIME64 = NR_CLOCK_GETTIME == 403;
+
+// struct timespec of the system calls: two words, with TIME64 of 64 bits
+pub struct SysTime {
+    [2]i64 w;
+
+    SysTime(i64 sec, i64 nsec) {
+        if TIME64 {
+            w[0] = sec;
+            w[1] = nsec;
+        } else {
+            *isize p = &w[0] as *isize;
+            p[0] = sec as isize;
+            p[1] = nsec as isize;
+        }
+    }
+
+    fn i64 sec() return if (TIME64) w[0] else *(&w[0] as *isize) as i64;
+
+    fn i64 nsec() return if (TIME64) w[1] else (&w[0] as *isize)[1] as i64;
 }
 
 pub fn i64 clock_gettime(i64 clk, *i64 sec, *i64 nsec) {
-    SysTimespec ts;
+    SysTime ts(0, 0);
     i64 r = syscall(NR_CLOCK_GETTIME, clk, &ts);
     if (r < 0)
         return r;
-    *sec = ts.sec as i64;
-    *nsec = ts.nsec as i64;
+    *sec = ts.sec();
+    *nsec = ts.nsec();
     0
 }
 
 pub fn i64 clock_settime(i64 clk, i64 sec, i64 nsec) {
-    SysTimespec ts = { .sec = sec as isize, .nsec = nsec as isize };
+    SysTime ts(sec, nsec);
     syscall(NR_CLOCK_SETTIME, clk, &ts)
 }
 
 pub fn i64 nanosleep(i64 sec, i64 nsec) {
-    SysTimespec req;
-    req.sec = sec as isize;
-    req.nsec = nsec as isize;
+    SysTime req(sec, nsec);
+    if (TIME64)
+        return syscall(NR_NANOSLEEP, 1, 0, &req, 0);  // CLOCK_MONOTONIC
     syscall(NR_NANOSLEEP, &req, 0)
 }
 

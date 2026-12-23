@@ -6,7 +6,7 @@
 
 # the machine name (uname -m) of target $1
 target_arch() {
-	case $1 in rv64) echo riscv64 ;; arm64) echo aarch64 ;; x86-64) echo x86_64 ;; ppc64) echo ppc64le ;; ppc64be) echo ppc64 ;;
+	case $1 in rv64) echo riscv64 ;; rv32) echo riscv32 ;; arm64) echo aarch64 ;; x86-64) echo x86_64 ;; ppc64) echo ppc64le ;; ppc64be) echo ppc64 ;;
 	hppa) echo parisc ;; hppa64) echo parisc64 ;; *) echo $1 ;; esac
 }
 
@@ -79,10 +79,11 @@ target_runner() {
 # SPARC (V7; qemu has no V7 CPU), with them for +v8; the UltraSPARC II
 # without VIS 2 (qemu gives its models VIS 2) for sparc64, the T2 with VIS 3
 # (qemu has no T4) for its extensions; the PA-8700 for PA-RISC's (fmpyfadd,
-# MAX-1 and MAX-2 in narrow mode: qemu runs MAX-1 on PA 2.0 CPUs only)
+# MAX-1 and MAX-2 in narrow mode: qemu runs MAX-1 on PA 2.0 CPUs only); RV32GC
+# alone, then all of qemu's extensions for rv32
 qemu_cpu() {
-	case $1 in ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo 5Kf ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; sparc) echo Fujitsu-MB86904,-mul,-div,-fsmuld ;; sparc64) echo TI-UltraSparc-II,-vis2 ;; esac
+	case $1 in rv32) echo rv32i,m=true,a=true,f=true,d=true,c=true ;; ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo 5Kf ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; sparc) echo Fujitsu-MB86904,-mul,-div,-fsmuld ;; sparc64) echo TI-UltraSparc-II,-vis2 ;; esac
 }
 qemu_cpu_ext() {
-	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power10 ;; arm) echo max ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo Haswell-noTSX ;; sparc) echo Fujitsu-MB86904 ;; sparc64) echo Sun-UltraSparc-T2,+vis3,+fmaf ;; hppa) echo pa-8700 ;; *) qemu_cpu $1 ;; esac
+	case $1 in rv32) echo max ;; ppc) echo 7400 ;; ppc64|ppc64be) echo power10 ;; arm) echo max ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo Haswell-noTSX ;; sparc) echo Fujitsu-MB86904 ;; sparc64) echo Sun-UltraSparc-T2,+vis3,+fmaf ;; hppa) echo pa-8700 ;; *) qemu_cpu $1 ;; esac
 }

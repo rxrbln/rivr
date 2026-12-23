@@ -255,6 +255,7 @@ Complex returns and conversion to `_Float16` remain unsupported.
 | `arm64-macos` | Apple Silicon AArch64 + NEON (`ccmp` condition joining); optional FP16, FHM, MOPS (Darwin/XNU ABI & syscalls, ad-hoc SHA-256 signing, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
 | `arm` | ARMv7-A (A32) + VFPv3-D16 (`gnueabihf`); optional idiv, VFPv4 (FMA and native f16 ↔ f32 conversions), FP-ARMv8 rounding (`fpv8`), NEON | ELF32, `.o`, `.so`, JIT |
 | `rv64` / `rv64-krnl` | RISC-V 64 (RV64GC, narrow logic lanes in doublewords); optional Zba/Zbb/Zbs, Zcb, Zicond, Zfa, Zfh, V, Zvbb, Zvfh | ELF64, `.o`, `.so`, JIT |
+| `rv32` | RISC-V 32 (RV32GC, ILP32D); `--cpu -EXT` removes M, A, F (with D), D or C (ILP32F and ILP32 with soft floats, down to RV32I); optional Zba/Zbb/Zbc/Zbs, Zcb, Zicond, Zfa, Zfh, V (no 64-bit integer lanes), Zvbb, Zvfh | ELF32, `.o` with architecture attributes, `.so` |
 | `ppc64` / `ppc64be` / `ppc64-krnl` | PowerPC 64 LE/BE (POWER4 baseline); optional AltiVec, POWER8 VSX, POWER10 ISA 3.0/3.1 (`isa31`) | ELF64 (ELFv2), `.o`, `.so`, JIT |
 | `ppc` / `ppc-krnl` | 32-bit PowerPC BE (G3/G4 FPU); optional AltiVec | ELF32, `.o`, `.so`, JIT |
 | `mips` / `mipsel` | MIPS II o32 BE/LE + FPU; optional MIPS32 / MIPS32r2 | ELF32, `.o`, `.so`, JIT |

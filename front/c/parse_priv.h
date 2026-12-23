@@ -2877,7 +2877,7 @@ struct CParser : ConstHooks {
     return types.fn(ft->elem, fixed);
   }
   // how the ABIs pass the arguments of '...' other than as declared ones
-  void varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l);
+  void varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const Loc& l);
   Expr* builtinCall(const BuiltinName& b) {
     Loc l = loc();
     at++;

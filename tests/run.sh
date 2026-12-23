@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.." || exit 1
 RIVR_BIN=${RIVR:-build/rivr}
 # a compile or program that loops ends after RIVR_TIMEOUT seconds and fails its test
 RIVR="timeout ${RIVR_TIMEOUT:-300} $RIVR_BIN"
-TARGETS=${TARGETS:-"rv64 arm64 x86-64 i386 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr bfin"}
+TARGETS=${TARGETS:-"rv64 rv32 arm64 x86-64 i386 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr bfin"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -74,11 +74,12 @@ gdb_lines() {
 
 # image base above 4 GB (2 GB on 32-bit): the code must not depend on
 # low absolute addresses, like JIT code in a high mapping; RISC-V below
-# 2^38, the end of user space with Sv39 paging (qemu has no such limit);
+# 2^38, the end of user space with Sv39 paging (qemu has no such limit),
+# RV32 below its end near 0x9c000000 with Sv32;
 # MIPS o32 user space ends at 2 GB, SuperH's at 0x7c000000; hppa64 1 GB,
 # tests/narrow.sh gives it 2 GB of address space
 high_base() {
-	case $1 in ppc|arm|sparc|m68k|hppa|i860|i386|bfin) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;;
+	case $1 in ppc|arm|sparc|m68k|hppa|i860|i386|bfin) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; rv32) echo 0x90000000 ;; ia64) echo 0x6000000000000000 ;;
 	hppa64) echo 0x40000000 ;;
 	mips|mipsel|sh4|i386-windows) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
 }
@@ -125,6 +126,7 @@ cpu_models() {
 		arm64) echo "armv8.2/cortex-a76" ;;
 		arm) echo "armv7/cortex-a9" ;;
 		rv64) echo "+xtheadba+xtheadbb+xtheadcondmov+xtheadmac+xtheadmemidx+xtheadfmemidx/thead-c906" ;;
+		rv32) echo "-d-f/rv32i,m=true,a=true,c=true" ;;
 		sparc) echo "ultrasparc3/Sun-UltraSparc-IIIi/qemu-sparc32plus" ;;
 		sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
 		bfin) echo "-wa245-wa371-wa426-wa506/" ;;
@@ -140,6 +142,7 @@ cpu_models() {
 	mips|mipsel) echo "r4000/ r5000/ mips32/ mips32r2/ r10000/" ;;
 	mips64|mips64el) echo "r5000/ r10000/" ;;
 	rv64) echo "rva23/ +xtheadba+xtheadbb+xtheadcondmov+xtheadmac+xtheadmemidx+xtheadfmemidx/thead-c906" ;;
+	rv32) echo "-d-f/rv32i,m=true,a=true,c=true -d/rv32i,m=true,a=true,f=true,c=true -c-m/rv32i,a=true,f=true,d=true" ;;
 	arm64) echo "cortex-a53/cortex-a53 cortex-a55/cortex-a55 armv8.2/cortex-a76 armv9/neoverse-n2" ;;
 	arm) echo "armv6/arm1176 armv7/cortex-a9 cortex-a7/cortex-a7 cortex-a53/max" ;;
 	sparc) echo "ultrasparc/TI-UltraSparc-II,-vis2/qemu-sparc32plus ultrasparc3/Sun-UltraSparc-IIIi/qemu-sparc32plus" ;;
@@ -165,7 +168,7 @@ has_pic() {
 # ppc: the 7400's (qemu's e500mc, which has isel, lacks AltiVec and popcntw)
 ext_all() { case $1 in ppc) echo altivec,prefetch ;; sparc) echo v8 ;; sparc64) echo vis3,fmaf ;; *) echo all ;; esac; }
 has_ext() {
-	case $1 in rv64|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc|sparc64|hppa) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|rv32|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc|sparc64|hppa) return 0 ;; *) return 1 ;; esac
 }
 # a host that runs the ext mode's programs itself has what "all" enables
 # (x86-64: AVX-512 F, BW and DQ, whose CPUs have the rest); a host that does
@@ -181,6 +184,7 @@ host_ext() {
 vector_variants() {
 	case $1 in
 	rv64) echo "all/rv64,v=true,zvbb=true,zicond=true,zfa=true,zicbop=true,zfh=true,zvfh=true,zcb=true,vlen=256 all/rv64,v=true,zvbb=true,zicond=true,zfa=true,zicbop=true,zfh=true,zvfh=true,zcb=true,vlen=1024 zve32f/rv64,v=false,zve32f=true,vlen=128" ;;
+	rv32) echo "all/max,vlen=256 all/max,vlen=1024 zve32f/rv32i,m=true,a=true,f=true,d=true,c=true,zve32f=true,vlen=128" ;;
 	arm64) echo "all/max,sve-default-vector-length=16 all/max,sve-default-vector-length=256" ;;
 	x86-64) echo "avx2/ mmx/ 3dnow/phenom 3dnowext/phenom ssse3/Conroe sse4.1/Penryn avx/SandyBridge" ;;
 	# AltiVec without VSX: the 970, POWER7 for little endian
@@ -303,6 +307,7 @@ shared_relative() { case $1 in ia64) echo R_IA64_REL64LSB ;; hppa) echo R_PARISC
 clang_target() {
 	case $1 in
 	rv64) echo riscv64-linux-gnu ;;
+	rv32) echo "riscv32-linux-gnu -march=rv32gc -mabi=ilp32d" ;;
 	arm64) echo aarch64-linux-gnu ;;
 	x86-64) echo x86_64-linux-gnu ;;
 	i386) echo "i386-linux-gnu -march=i486" ;;
@@ -684,25 +689,26 @@ part_ext() {
 	summary "$TARGET $OPT ext$exthow"
 }
 
-# cabi.c by rivr (r) and the C compiler (c), one as the caller (c-), the
-# other as the functions (f-)
+# FILE.c (cabi) by rivr (r) and the C compiler (c), one as the caller (c-), the
+# other as the functions (f-); with --cpu CPU for rivr and options for the C compiler
 obj_cabi() {
-	set -- -ffreestanding -fno-pic -fno-stack-protector -c
+	f=${1:-cabi} rcpu=${2:+"--cpu $2"} ccopt=$3
+	set -- -ffreestanding -fno-pic -fno-stack-protector $ccopt -c
 	if $occ -O2 "$@" -DENTRY tests/obj/check.c -o $OUT/cabi.o 2> $OUT/cabi.cerr \
-			&& $occ -O2 "$@" tests/obj/cabi.c -o $OUT/cabi-fc.o 2>> $OUT/cabi.cerr \
-			&& $occ -O2 "$@" -DCALLER tests/obj/cabi.c -o $OUT/cabi-cc.o 2>> $OUT/cabi.cerr \
-			&& $RIVR -c --target $TARGET $OPT tests/obj/cabi.c -o $OUT/cabi-fr.o 2>> $OUT/cabi.cerr \
-			&& $RIVR -c --target $TARGET $OPT -DCALLER tests/obj/cabi.c -o $OUT/cabi-cr.o 2>> $OUT/cabi.cerr; then
+			&& $occ -O2 "$@" tests/obj/$f.c -o $OUT/cabi-fc.o 2>> $OUT/cabi.cerr \
+			&& $occ -O2 "$@" -DCALLER tests/obj/$f.c -o $OUT/cabi-cc.o 2>> $OUT/cabi.cerr \
+			&& $RIVR -c --target $TARGET $rcpu $OPT tests/obj/$f.c -o $OUT/cabi-fr.o 2>> $OUT/cabi.cerr \
+			&& $RIVR -c --target $TARGET $rcpu $OPT -DCALLER tests/obj/$f.c -o $OUT/cabi-cr.o 2>> $OUT/cabi.cerr; then
 		for p in cr-fc cc-fr; do
 			$(obj_ld $TARGET) -static -o $OUT/cabi-$p $OUT/cabi.o $OUT/cabi-${p%-*}.o $OUT/cabi-${p#*-}.o $(obj_libs $TARGET) 2> $OUT/cabi.cerr \
 				&& $(obj_run $TARGET) $OUT/cabi-$p
 			code=$?
 			if [ $code = 0 ]; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT obj cabi.c $p $code"; sed 's/^/  /' $OUT/cabi.cerr | head -5; fail=$((fail+1))
+				echo "FAIL $TARGET $OPT obj $f.c $p $rcpu $code"; sed 's/^/  /' $OUT/cabi.cerr | head -5; fail=$((fail+1))
 			fi
 		done
 	else
-		echo "FAIL $TARGET $OPT obj cabi.c (build)"; sed 's/^/  /' $OUT/cabi.cerr | head -5; fail=$((fail+1))
+		echo "FAIL $TARGET $OPT obj $f.c (build) $rcpu"; sed 's/^/  /' $OUT/cabi.cerr | head -5; fail=$((fail+1))
 	fi
 }
 
@@ -790,7 +796,15 @@ part_obj() {
 		else
 			echo "FAIL $TARGET $OPT obj C ABI (build)"; sed 's/^/  /' $OUT/check.cerr | head -5; fail=$((fail+1))
 		fi
-		case $RUN in -|batch) ;; *) obj_cabi ;; esac
+		case $RUN in -|batch) ;; *)
+			obj_cabi
+			# the float ABIs ILP32D, ILP32F and ILP32
+			if [ $TARGET = rv32 ]; then
+				obj_cabi rv32abi
+				obj_cabi rv32abi -d "-march=rv32imafc -mabi=ilp32f"
+				obj_cabi rv32abi -d-f "-march=rv32imac -mabi=ilp32"
+			fi ;;
+		esac
 	fi
 	case $TARGET in *-windows|avr|bfin|i860|bpf*) ;; *) obj_atomic64; obj_weak weak.c; obj_weak weak.cc; obj_weak inst.cc 2 ;; esac
 	[ -z "$host" ] && command -v c++ > /dev/null && obj_unwind

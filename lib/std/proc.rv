@@ -25,7 +25,7 @@ pub fn i64 setsid() {
     if (NR_OPENAT == 257)
         return syscall(112);  // x86-64
     if (NR_OPENAT == 56)
-        return syscall(157);  // arm64, rv64 (asm-generic)
+        return syscall(157);  // arm64, rv64, rv32 (asm-generic)
     if (NR_OPENAT == 286 || NR_OPENAT == 295 || NR_OPENAT == 322)
         return syscall(66);  // ppc, i386, arm
     -1
@@ -33,10 +33,38 @@ pub fn i64 setsid() {
 
 pub fn i64 fork() return syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
 
-pub fn i64 waitpid(i64 pid, *i32 status, i64 opts) return syscall(NR_WAIT4, pid, status, opts, 0);
+pub fn i64 waitpid(i64 pid, *i32 status, i64 opts) return wait4(pid, status, opts, null);
 
-pub fn i64 wait4(i64 pid, *i32 status, i64 opts, *Rusage ru) return syscall(NR_WAIT4, pid, status,
-    opts, ru);
+pub fn i64 wait4(i64 pid, *i32 status, i64 opts, *Rusage ru) {
+    if (TIME64)
+        return waitid(pid, status, opts, ru);
+    syscall(NR_WAIT4, pid, status, opts, ru)
+}
+
+// the siginfo_t of waitid on 32-bit targets (uapi asm-generic/siginfo.h), 128 bytes
+struct ChildInfo {
+    i32 signo, errno, code, pid, uid, status;
+    [26]i32 rest;
+}
+
+const i64 WEXITED = 4;
+
+// wait4 by waitid: its status word from the child's si_code and si_status
+fn i64 waitid(i64 pid, *i32 status, i64 opts, *Rusage ru) {
+    ChildInfo in = {};
+    // P_ALL, P_PID or P_PGID
+    i64 kind = if (pid == -1) 0 else if (pid > 0) 1 else 2;
+    i64 r = syscall(NR_WAIT4, kind, if (pid < 0) -pid else pid, &in, opts | WEXITED, ru);
+    if (r < 0)
+        return r;
+    if status != null && in.pid != 0 {
+        i32 s = in.status;
+        // CLD_EXITED 1, CLD_KILLED, CLD_DUMPED, CLD_TRAPPED, CLD_STOPPED, CLD_CONTINUED
+        *status = if (in.code == 1) (s & 0xff) << 8 else if (in.code == 2) s else if (in.code ==
+            3) s | 0x80 else if (in.code == 6) 0xffff else s << 8 | 0x7f;
+    }
+    in.pid as i64
+}
 
 pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) return syscall(NR_EXECVE, path, argv, envp);
 

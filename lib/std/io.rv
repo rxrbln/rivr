@@ -6,6 +6,7 @@
 
 import sys;
 import std.errno;
+import std.sys;
 
 pub const i64 stdin = 0, stdout = 1, stderr = 2;
 
@@ -95,7 +96,14 @@ pub const i64 SEEK_SET = 0;
 pub const i64 SEEK_CUR = 1;
 pub const i64 SEEK_END = 2;
 
-pub fn i64 lseek(i64 fd, i64 off, i64 whence) return syscall(NR_LSEEK, fd, off, whence);
+pub fn i64 lseek(i64 fd, i64 off, i64 whence) {
+    if TIME64 {
+        i64 at = 0;
+        i64 r = syscall(NR_LSEEK, fd, off >> 32, off, &at, whence);
+        return if (r < 0) r else at;
+    }
+    syscall(NR_LSEEK, fd, off, whence)
+}
 
 pub const i64 F_DUPFD = 0;
 pub const i64 F_SETFD = 2;
@@ -132,17 +140,10 @@ pub struct PollFd {
     i16 events, revents;
 }
 
-struct PollTimespec {
-    isize sec, nsec;
-}
-
 // wait for events on fds; timeout_ms < 0 waits indefinitely
 pub fn i64 poll(*PollFd fds, isize nfds, i64 timeout_ms) {
     if (timeout_ms < 0)
         return syscall(NR_PPOLL, fds, nfds as i64, 0, 0, SIGSET_SIZE);
-    PollTimespec ts = {
-        .sec = (timeout_ms / 1000) as isize,
-        .nsec = ((timeout_ms % 1000) * 1000 * 1000) as isize,
-    };
+    SysTime ts(timeout_ms / 1000, (timeout_ms % 1000) * 1000 * 1000);
     syscall(NR_PPOLL, fds, nfds as i64, &ts, 0, SIGSET_SIZE)
 }

@@ -25,7 +25,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
   bool isX86 = T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64 || T.cc == CC_I386;
   bool isX64 = T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64;
   bool isArm64 = T.cc == CC_AAPCS64;
-  bool isRv64 = T.cc == CC_LP64D;
+  bool isRiscv = T.cc == CC_LP64D || T.cc == CC_ILP32D || T.cc == CC_ILP32F || T.cc == CC_ILP32;
 
   auto mapRegName = [&](std::string_view r, Loc rl) -> u32 {
     if (r.size() && r[0] == '%')
@@ -166,7 +166,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
   } else if (isArm64) {
     for (const char* rn : {"x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x9", "x10", "x11", "x12"})
       gpPool.push(T.regByName(rn));
-  } else if (isRv64) {
+  } else if (isRiscv) {
     for (const char* rn : {"a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t0", "t1", "t2", "t3"})
       gpPool.push(T.regByName(rn));
   } else {
@@ -1015,7 +1015,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
       }
       bad("unsupported instruction", line);
     }
-    if (isRv64) {
+    if (isRiscv) {
       static const struct {
         const char* mn;
         u32 enc;
@@ -1047,7 +1047,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
         static const struct {
           const char* name;
           u32 n;
-        } names[] = {{"fflags", 1}, {"frm", 2}, {"fcsr", 3}, {"cycle", 0xC00}, {"time", 0xC01}, {"instret", 0xC02}};
+        } names[] = {{"fflags", 1}, {"frm", 2}, {"fcsr", 3}, {"cycle", 0xC00}, {"time", 0xC01}, {"instret", 0xC02}, {"cycleh", 0xC80}, {"timeh", 0xC81}, {"instreth", 0xC82}};
         i64 v;
         for (const auto& c : names)
           if (s == c.name)
@@ -1059,6 +1059,9 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
       std::string_view rdc = mn == "rdcycle" ? "cycle" : mn == "rdtime"  ? "time"
                                                      : mn == "rdinstret" ? "instret"
                                                                          : "";
+      // the upper halves, on RV32 only
+      if (T.wordBits() == 32 && (mn == "rdcycleh" || mn == "rdtimeh" || mn == "rdinstreth"))
+        rdc = mn.substr(2);
       if (rdc.size() && na == 1) {
         emit32(csr(rdc) << 20 | 2u << 12 | rReg(argStrs[0]) << 7 | 0x73);
         continue;

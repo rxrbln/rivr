@@ -20,7 +20,7 @@ runner() {
 	case "$2" in
 	*--cpu*)
 		case $1 in
-		arm64) c=max${FUZZ_SVE:+,sve-default-vector-length=$FUZZ_SVE} ;; rv64) c=max${FUZZ_VLEN:+,vlen=$FUZZ_VLEN} ;;
+		arm64) c=max${FUZZ_SVE:+,sve-default-vector-length=$FUZZ_SVE} ;; rv64|rv32) c=max${FUZZ_VLEN:+,vlen=$FUZZ_VLEN} ;;
 		*) c=$(qemu_cpu_ext $1) ;;
 		esac ;;
 	*) c=$(qemu_cpu $1) ;;

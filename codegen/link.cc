@@ -132,13 +132,13 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     w32(0xd61f0220u);
     return true;
   }
-  case EM_RISCV: {  // rv64: auipc t3; ld t3, lo(t3); jr t3; nop
+  case EM_RISCV: {  // auipc t3; ld or lw t3, lo(t3); jr t3; nop
     i64 d = (i64)gotSlotVA - (i64)pltVA;
-    if (d < INT32_MIN || d > INT32_MAX - 0x800)
+    if (T.is64 && (d < INT32_MIN || d > INT32_MAX - 0x800))
       fatal("PLT relocation out of range");
     i64 hi = (d + 0x800) >> 12, lo = d - (hi << 12);
     w32(0x00000e17u | ((u32)(hi & 0xfffff) << 12));
-    w32(0x000e3e03u | ((u32)(lo & 0xfff) << 20));
+    w32((T.is64 ? 0x000e3e03u : 0x000e2e03u) | ((u32)(lo & 0xfff) << 20));
     w32(0x000e0067u);
     w32(0x00000013u);
     return true;

@@ -1,4 +1,5 @@
-// rivr - generic IEEE 754 soft-float lowering for targets without an FPU
+// rivr - generic IEEE 754 soft-float lowering for targets without an FPU, or
+// with one of single precision only (Target::softDouble: f64 alone)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "fold.h"
@@ -366,10 +367,14 @@ namespace {
 
 struct SoftFP : Rewriter {
   Vec<u8> arg0Orig;
+  bool only64;
 
-  SoftFP(IRModule& m, IRFunc* fn) : Rewriter(m, fn) {}
+  SoftFP(IRModule& m, IRFunc* fn, bool doubles) : Rewriter(m, fn), only64(doubles) {}
 
+  bool soft(u8 ty) const { return only64 ? ty == IT_F64 : isFloatTy(ty); }
   RIVR_NOINLINE u8 intTy(u8 ty) const {
+    if (!soft(ty))
+      return ty;
     if (ty == IT_F32)
       return M.wordBits >= 32 ? (u8)IT_W : (u8)IT_I32;
     if (ty == IT_F64)
@@ -387,9 +392,11 @@ struct SoftFP : Rewriter {
     Inst* a = i->args.n ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u8 wt = intTy(i->ty);
+    if (only64 && i->ty != IT_F64 && (!a || arg0Orig[i->id] != IT_F64))
+      return nullptr;
     switch (i->op) {
     case Op::Const:
-      if (isFloatTy(i->ty)) {
+      if (soft(i->ty)) {
         i->ty = wt;
         i->imm = canonTy(i->imm, wt, M.wordBits);
       }
@@ -438,10 +445,16 @@ struct SoftFP : Rewriter {
         return mk(Op::Eq, IT_W, c, konst(IT_W, 0));
       return mk(Op::LeU, IT_W, c, konst(IT_W, 1));
     }
-    case Op::FConv:
-      if (i->ty == IT_F64)
-        return call("__rv_f32_to_f64", wt, a);
-      return call("__rv_f64_to_f32", wt, a);
+    case Op::FConv: {
+      // the helpers take and give the bits of an f32
+      if (i->ty == IT_F64) {
+        if (a->ty == IT_F16)
+          a = mk(Op::FConv, IT_F32, a);
+        return call("__rv_f32_to_f64", wt, only64 ? mk(Op::Bitcast, IT_W, a) : a);
+      }
+      Inst* r = call("__rv_f64_to_f32", only64 ? (u8)IT_W : wt, a);
+      return only64 ? mk(Op::Bitcast, i->ty, r) : r;
+    }
     case Op::FToI: {
       u8 ot = arg0Orig[i->id];
       bool from32 = ot != IT_F64 && ot != IT_I64;
@@ -468,10 +481,20 @@ struct SoftFP : Rewriter {
       return call(h, wt, a);
     }
     default:
-      if (isFloatTy(i->ty))
+      if (soft(i->ty))
         i->ty = wt;
       return nullptr;
     }
+  }
+
+  // f64 alone: the convention has none in float registers
+  RIVR_NOINLINE void signature(CallSig& s) {
+    for (ArgLoc& l : s.locs)
+      l.fp &= only64;
+    for (ArgLoc& l : s.rets)
+      l.fp &= only64;
+    for (u8& t : s.retTy)
+      t = intTy(t);
   }
 
   void run() {
@@ -480,18 +503,10 @@ struct SoftFP : Rewriter {
       for (Inst* i : b->insts)
         if (!i->dead && i->id < arg0Orig.n && i->args.n)
           arg0Orig[i->id] = i->args[0]->ty;
-    if (isFloatTy(f->retTy))
-      f->retTy = intTy(f->retTy);
+    f->retTy = intTy(f->retTy);
     for (u8& t : f->paramTy)
-      if (isFloatTy(t))
-        t = intTy(t);
-    for (u32 k = 0; k < f->abi.locs.n; k++)
-      f->abi.locs[k].fp = false;
-    for (u32 k = 0; k < f->abi.rets.n; k++)
-      f->abi.rets[k].fp = false;
-    for (u8& t : f->abi.retTy)
-      if (isFloatTy(t))
-        t = intTy(t);
+      t = intTy(t);
+    signature(f->abi);
     for (Block* b : f->blocks) {
       cur = b;
       out.clear();
@@ -516,7 +531,13 @@ struct SoftFP : Rewriter {
 
 }  // namespace
 
-void lowerSoftFloat(IRModule& m, IRFunc* f) {
-  SoftFP s(m, f);
+void lowerSoftFloat(IRModule& m, IRFunc* f, bool doubles) {
+  SoftFP s(m, f, doubles);
   s.run();
+}
+
+void softFloatSigs(IRModule& m, bool doubles) {
+  SoftFP s(m, nullptr, doubles);
+  for (CallSig& c : m.sigs)
+    s.signature(c);
 }

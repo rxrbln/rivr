@@ -40,6 +40,9 @@ static bool pgoSyscalls(u8 cc, i64& sysOpenAt, i64& sysWrite, i64& sysClose) {
     return true;
   case CC_AAPCS64:
   case CC_LP64D:
+  case CC_ILP32D:
+  case CC_ILP32F:
+  case CC_ILP32:
     sysOpenAt = 56;
     sysWrite = 64;
     sysClose = 57;

@@ -8,7 +8,9 @@
 // in registers, larger by reference, x8 for indirect results), RISC-V
 // LP64D (flattened structs of one or two fields in float registers, the
 // integer convention otherwise, half in a register and half on the stack
-// at the end), 64-bit PowerPC ELFv2 (the parameter save area, doubleword k
+// at the end) and on RV32 ILP32D, ILP32F and ILP32 (the same with words of 4
+// bytes, floats beyond the ABI's registers as integers, 64-bit pairs in any
+// two registers), 64-bit PowerPC ELFv2 (the parameter save area, doubleword k
 // in r3+k, homogeneous float aggregates in f1-f13, past them as words) and 32-bit PowerPC
 // System V (aggregates by reference and returned through memory), IA-64
 // software conventions (eight argument slots in out0-7, floats and
@@ -100,8 +102,11 @@ constexpr CCDesc ccDesc[] = {
     {8, 8, 3, 0, SK_G_HOME, 3, 4, 1},    // CC_BFIN
     {5, 8, 5, 0, SK_ST, 0, 0, 1},        // CC_BPF
     {4, 8, 5, 4, SK_ST, 0, 0, 1},        // CC_MS_X64
+    {8, 8, 8, 8, SK_ST, 0, 0, 1},        // CC_ILP32D
+    {8, 8, 8, 8, SK_ST, 0, 0, 1},        // CC_ILP32F
+    {8, 0, 8, 0, SK_ST, 0, 0, 1},        // CC_ILP32
 };
-static_assert(countof(ccDesc) == CC_MS_X64 + 1, "ccDesc size");
+static_assert(countof(ccDesc) == CC_ILP32 + 1, "ccDesc size");
 
 struct Abi {
   const IRModule& M;
@@ -237,12 +242,12 @@ struct Abi {
   }
   // RISC-V: one float field, two floats, or a float and an integer (a
   // bit-field is one); never with a pointer or union
-  RIVR_NOINLINE bool lp64dFlat(const AbiArg& a, AbiPart& p, u32 gfree, u32 ffree) {
-    u32 n = 0, nf = 0;
+  RIVR_NOINLINE bool riscvFlat(const AbiArg& a, AbiPart& p, u32 gfree, u32 ffree) {
+    u32 n = 0, nf = 0, xlen = M.wordBits / 8;
     if (a.unions)
       return false;
     for (const AbiLeaf& l : a.leaves) {
-      if (l.kind == AK_PTR || l.size > 8)
+      if (l.kind == AK_PTR || l.size > (l.kind == AK_FLOAT ? flen() : xlen))
         return false;
       n += l.begins;
       nf += l.kind == AK_FLOAT;
@@ -256,12 +261,44 @@ struct Abi {
         p.pieces.push(piece(IT_W, l.size, l.kind == AK_INT, l.off));
       else if (AbiPiece& x = p.pieces.back(); l.off >= x.off + x.size) {
         x.size *= 2;
-        if (x.off + x.size > a.size) {
+        if (x.off + x.size > a.size || x.size > xlen) {
           p.pieces.clear();
           return false;
         }
       }
     return true;
+  }
+
+  // the largest float in a float register of the RISC-V ABIs (ABI_FLEN)
+  u32 flen() const { return M.cc == CC_ILP32 ? 0 : M.cc == CC_ILP32F ? 4
+                                                                     : 8; }
+  // RV32: n words in the next integer registers, the rest on the stack,
+  // aligned to the size there
+  RIVR_NOINLINE void ilp32Words(u32 n, u32 align) {
+    if (g >= 8)
+      st = (u32)alignUp(st, align);
+    for (u32 k = 0; k < n; k++)
+      if (g < 8)
+        place(false);
+      else
+        stackSlot(4, false);
+  }
+  // a scalar; floats without a float register as the integer of their bits
+  RIVR_NOINLINE void ilp32(u8 t, AbiPiece& x) {
+    bool wide = t == IT_I64 || t == IT_F64;
+    u32 size = wide ? 8 : 4;
+    if (isFloatTy(t) && size <= flen() && (fr < 8 || g >= 8)) {
+      if (fr < 8) {
+        place(true);
+        return;
+      }
+      st = (u32)alignUp(st, size);
+      stackSlot(size, true);
+      return;
+    }
+    if (isFloatTy(t))
+      x.ty = wide ? (u8)IT_I64 : (u8)IT_W;
+    ilp32Words(size / 4, size);
   }
 
   // System V AMD64 ABI 3.2.3: an aggregate with unaligned fields is MEMORY
@@ -354,13 +391,21 @@ struct Abi {
       return;
     }
     case CC_LP64D:
-      if (lp64dFlat(a, p, 8 - (g < 8 ? g : 8), 8 - (fr < 8 ? fr : 8))) {
+    case CC_ILP32D:
+    case CC_ILP32F:
+    case CC_ILP32:
+      if (riscvFlat(a, p, 8 - (g < 8 ? g : 8), 8 - (fr < 8 ? fr : 8))) {
         for (AbiPiece& x : p.pieces)
           place(isFloatTy(x.ty));
         return;
       }
-      if (a.size > 16) {
+      if (a.size > M.wordBits / 4) {
         indirect(p);
+        return;
+      }
+      if (M.wordBits == 32) {
+        imageWords(a, p, 4);
+        ilp32Words(p.pieces.n, a.align < 8 ? 4 : 8);
         return;
       }
       imageWords(a, p);
@@ -798,6 +843,12 @@ struct Abi {
       p.pieces.push(x);
       place(fp);
       return;
+    case CC_ILP32D:
+    case CC_ILP32F:
+    case CC_ILP32:
+      ilp32(ty, x);
+      p.pieces.push(x);
+      return;
     case CC_ELFV2:
       // after f13 (used up by singles of aggregates) in their doubleword's register
       if (fp && fr >= 13 && dw < 8) {
@@ -1047,11 +1098,14 @@ struct Abi {
       return true;
     }
     case CC_LP64D:
-      if (lp64dFlat(a, p, 2, 2))
+    case CC_ILP32D:
+    case CC_ILP32F:
+    case CC_ILP32:
+      if (riscvFlat(a, p, 2, 2))
         return true;
-      if (a.size > 16)
+      if (a.size > M.wordBits / 4)
         return false;
-      imageWords(a, p);
+      imageWords(a, p, M.wordBits / 8);
       return true;
     // AAPCS32: up to four floats in s0-s3 or d0-d3, composites of a word in r0
     case CC_AAPCS32: {
@@ -1154,11 +1208,13 @@ struct Abi {
   // i860 r16-r27), floats in the float argument registers (IA-64 f8-f15,
   // Alpha $f0, $f1, $f16-$f21, m68k fp0, fp1, SH-4 dr0, dr2, i860 f8, f10,
   // f12, f14); more, or 64-bit integers of 32-bit targets, through memory
+  bool riscv32() const { return M.cc == CC_ILP32D || M.cc == CC_ILP32F || M.cc == CC_ILP32; }
   RIVR_NOINLINE bool retMulti(const AbiArg& a, AbiPart& p) {
     u32 ni = 0, nf = 0;
     bool vfpOk = true, fits = true;
     for (const AbiLeaf& l : a.leaves) {
       if (l.kind == AK_FLOAT) {
+        fits &= !riscv32() || l.size <= flen();
         nf++;
         p.pieces.push(piece(floatTy(l.size), l.size, false, l.off));
         // AAPCS32: the floats back-filled into s0-s15
@@ -1256,13 +1312,14 @@ struct Abi {
       return;
     }
     for (AbiPiece& x : sig.ret.pieces) {
-      if ((x.ty == IT_I64 || (M.cc == CC_BFIN && x.ty == IT_F64)) && M.wordBits == 32) {
+      bool soft = M.cc == CC_BFIN || M.cc == CC_BPF || (riscv32() && x.size > flen());
+      if ((x.ty == IT_I64 || (soft && x.ty == IT_F64)) && M.wordBits == 32) {
         loc(sig.rets, false, false, M.bigEndian ? ri + 1 : ri, 0);
         loc(sig.rets, false, false, M.bigEndian ? ri : ri + 1, 0);
         ri += 2;
         continue;
       }
-      bool fp = isFloatTy(x.ty) && M.cc != CC_BFIN && M.cc != CC_BPF;
+      bool fp = isFloatTy(x.ty) && !soft;
       if (fp && M.cc == CC_AAPCS32) {
         vfpLoc(sig.rets, (u32)vfpAlloc(1, x.size), x.size);
         continue;

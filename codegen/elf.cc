@@ -32,7 +32,8 @@ enum { SHT_PROGBITS = 1,
        SHT_REL = 9,
        SHT_DYNSYM = 11,
        SHT_GROUP = 17,
-       SHT_SYMTAB_SHNDX = 18 };
+       SHT_SYMTAB_SHNDX = 18,
+       SHT_RISCV_ATTRIBUTES = 0x70000003 };
 enum { SHN_LORESERVE = 0xff00,
        SHN_XINDEX = 0xffff };
 enum { SHF_WRITE = 1,
@@ -1093,6 +1094,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     e.section(".BTF.ext", SHT_PROGBITS, 0, 0, e.owned[ownBtf + 1].n, 4, &e.owned[ownBtf + 1]);
   }
   e.section(".note.GNU-stack", SHT_PROGBITS, 0, 0, 0, 1, nullptr);
+  if (T.riscvAttributes.n)
+    e.section(".riscv.attributes", SHT_RISCV_ATTRIBUTES, 0, 0, T.riscvAttributes.n, 1, &T.riscvAttributes);
 
   // section symbols are relocation bases, then labels, data and functions
   u32 textSym = e.local("", STT_SECTION, textIdx, 0, 0);
@@ -1562,7 +1565,10 @@ static const char* defaultElfInterp(const ObjTarget& T) {
   switch (T.elfMachine) {
   case EM_X86_64: return "/lib64/ld-linux-x86-64.so.2";
   case EM_AARCH64: return "/lib/ld-linux-aarch64.so.1";
-  case EM_RISCV: return "/lib/ld-linux-riscv64-lp64d.so.1";
+  case EM_RISCV: {
+    static const char* const abis[] = {"/lib/ld-linux-riscv32-ilp32.so.1", "/lib/ld-linux-riscv32-ilp32f.so.1", "/lib/ld-linux-riscv32-ilp32d.so.1"};
+    return T.is64 ? "/lib/ld-linux-riscv64-lp64d.so.1" : abis[T.elfFlags >> 1 & 3];
+  }
   case EM_386: return "/lib/ld-linux.so.2";
   case EM_PPC: return "/lib/ld.so.1";
   case EM_PPC64: return "/lib64/ld64.so.2";

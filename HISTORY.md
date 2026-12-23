@@ -63,6 +63,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
 | `rv64` | RISC-V 64, RV64GC (C removable by `--cpu -c`), optionally Zba, Zbb, Zbs, Zicond, Zicbop, Zicclsm, Zfa, Zfh, Zfhmin, V, Zvbb, Zvfhmin, Zvfh | LP64D, static ELF, shared objects, JIT |
+| `rv32` | RISC-V 32, RV32GC (M, A, F, D and C removable: `--cpu -d-f` is RV32IMAC), optionally `rv64`'s extensions without T-Head's; vectors without 64-bit integer lanes | ILP32D, ILP32F without D, ILP32 without F; static ELF, shared objects |
 | `arm64` | AArch64 with NEON (including `mla`/`mls`, widening `umull`/`smull`/`umlal`/`smlal`, `shrn`/`rshrn`, unpacked `ld2`-`ld4`/16-byte widening loads and paired narrowing stores), optionally FP16, FHM (`fmlal`/`fmlal2`), SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
 | `arm64-macos` | Apple Silicon AArch64 with NEON, optionally FP16 and FHM (`--cpu +fhm`); Darwin/XNU ABI (`_`, `x16` + `svc #0x80`, 16 KiB pages) | Mach-O 64-bit PIE executables (with `LC_DYLD_CHAINED_FIXUPS` and built-in ad-hoc SHA-256 `LC_CODE_SIGNATURE`), `-c` `.o`, `-shared` `.dylib`, `-g` `__DWARF`, `MAP_JIT` |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, F16C, MMX, 3DNow! (and its extensions), BMI1, BMI2, LZCNT | System V AMD64, static ELF, shared objects, JIT |

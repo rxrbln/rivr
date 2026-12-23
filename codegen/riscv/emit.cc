@@ -699,6 +699,8 @@ static constexpr char fpNames[] =
     "fs8\0fs9\0fs10\0fs11\0ft8\0ft9\0ft10\0ft11\0";
 static_assert(countStrs(fpNames) == 32, "fpNames");
 
+static constexpr u64 floatOps = FT_UITOF | FT_UFTOI | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV;
+
 static constexpr char abiNames[] =
     "zero\0ra\0sp\0gp\0tp\0t0\0t1\0t2\0"
     "s0\0s1\0a0\0a1\0a2\0a3\0a4\0a5\0"
@@ -722,6 +724,13 @@ bool RISCV::enableExt(ExtQuery q) {
       {"zvfhmin", EXT_ZVFHMIN, 0},
       {"zvfh", EXT_ZVFHMIN | EXT_ZVFH, FT_F16CVT},
   };
+  // RV32's baseline (baseExts): each may be left out, D goes with F
+  static const ExtEntry base[] = {
+      {"m", 0, FT_MUL | FT_DIV | FT_REM | FT_MULHS},
+      {"a", 0, FT_ATOMIC},
+      {"f", EXT_F, floatOps},
+      {"d", EXT_D, 0},
+  };
   // by name only: no CPU has them all
   static const ExtEntry vendor[] = {
       {"xtheadba", EXT_THBA, 0},
@@ -731,10 +740,13 @@ bool RISCV::enableExt(ExtQuery q) {
       {"xtheadmemidx", EXT_THMEMIDX, FT_INDEXED},
       {"xtheadfmemidx", EXT_THMEMIDX | EXT_THFMEMIDX, FT_INDEXED},
   };
-  bool all = q.name == "all", hit = enableExtTable(q, exts, countof(exts)) || enableExtTable(q, vendor, countof(vendor), false);
-  bool elen32 = q.match("zve32f"), v = q.match("v"), zvbb = q.match("zvbb"), thead = q.match("xtheadvector"), c = q.match("c");
+  bool all = q.name == "all", hit = enableExtTable(q, exts, countof(exts));
+  hit |= w64 ? enableExtTable(q, vendor, countof(vendor), false) : enableExtTable(q, base, countof(base), false);
+  bool elen32 = q.match("zve32f"), v = q.match("v"), zvbb = q.match("zvbb"), thead = w64 && q.match("xtheadvector"), c = q.match("c");
   if (q.names)
     return false;
+  if (!w64)
+    floatAbi();
   if (ext & (EXT_ZBA | EXT_THBA))
     shAdd = 0xe;
   if (ext & EXT_THMEMIDX) {
@@ -794,8 +806,13 @@ bool RISCV::enableExt(ExtQuery q) {
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] |= VC_ROT;
   }
-  if (ext & EXT_ZVE32F)
-    vec.caps[3] = vec.caps[5] = 0;
+  // no 64-bit integer lanes on RV32: legalization splits their scalars first
+  if (ext & EXT_ZVE32F || !w64)
+    vec.caps[3] = 0;
+  if (ext & EXT_ZVE32F || !(ext & EXT_D))
+    vec.caps[5] = 0;
+  if (!(ext & EXT_F))
+    vec.caps[4] = 0;
   if ((ext & EXT_V) && (ext & EXT_ZVFHMIN)) {
     vec.caps[4] |= VC_HALF;
     // XTheadVector: no LMUL below 1 for the f16 half, f32 groups of 2 or more
@@ -825,31 +842,122 @@ bool RISCV::enableExt(ExtQuery q) {
       ri.spread.set(F0 + r);
     }
   }
+  if (!w64)
+    archAttribute();
   return hit;
 }
 
-RISCV::RISCV(bool krnl) {
+// the object attributes (RISC-V ELF psABI): the stack alignment and the
+// extensions, with the versions of the ISA manual in its canonical order
+void RISCV::archAttribute() {
+  const bool v = ext & EXT_V, elen32 = ext & EXT_ZVE32F, f = ext & EXT_F, d = ext & EXT_D;
+  const struct {
+    bool on;
+    const char* name;
+  } parts[] = {
+      {true, "rv32i2p1"},
+      {!!(features & FT_MUL), "m2p0"},
+      {!!(features & FT_ATOMIC), "a2p1"},
+      {f, "f2p2"},
+      {d, "d2p2"},
+      {!!(ext & EXT_C), "c2p0"},
+      {v && !elen32 && d, "v1p0"},
+      {!!(ext & EXT_ZICBOP), "zicbop1p0"},
+      {!!(ext & EXT_ZICOND), "zicond1p0"},
+      {f, "zicsr2p0"},
+      {!!(ext & EXT_ZFA), "zfa1p0"},
+      {!!(features & FT_F16), "zfh1p0"},
+      {!!(features & FT_F16CVT), "zfhmin1p0"},
+      {!!(ext & EXT_ZCB), "zcb1p0"},
+      {!!(ext & EXT_ZBA), "zba1p0"},
+      {!!(ext & EXT_ZBB), "zbb1p0"},
+      {!!(ext & EXT_ZBC), "zbc1p0"},
+      {!!(ext & EXT_ZBS), "zbs1p0"},
+      {!!(ext & EXT_ZVBB), "zvbb1p0"},
+      {v && elen32, f ? "zve32f1p0" : "zve32x1p0"},
+      {v && !elen32 && !d, f ? "zve64f1p0" : "zve64x1p0"},
+      {!!(ext & EXT_ZVFH), "zvfh1p0"},
+      {!!(ext & EXT_ZVFHMIN), "zvfhmin1p0"},
+      {v && !elen32 && !d, "zvl128b1p0"},
+  };
+  enum : u8 { Tag_File = 1,
+              Tag_RISCV_stack_align = 4,
+              Tag_RISCV_arch = 5 };
+  Vec<u8> tags;
+  tags.push(Tag_RISCV_stack_align);
+  tags.push(16);
+  tags.push(Tag_RISCV_arch);
+  const char* sep = "";
+  for (auto& p : parts)
+    if (p.on) {
+      for (const char* s : {sep, p.name})
+        while (*s)
+          tags.push((u8)*s++);
+      sep = "_";
+    }
+  tags.push(0);
+  static constexpr char vendor[] = "riscv";
+  const u32 file = 1 + 4 + tags.n;  // the tag, this length and the attributes
+  Vec<u8>& a = riscvAttributes;
+  a.clear();
+  a.push('A');
+  putN(a, 4 + sizeof(vendor) + file, 4, false);
+  for (char ch : vendor)
+    a.push((u8)ch);
+  a.push(Tag_File);
+  putN(a, file, 4, false);
+  for (u8 b : tags)
+    a.push(b);
+}
+
+// ILP32D, ILP32F or ILP32 by the float registers there are (RISC-V ELF psABI)
+void RISCV::floatAbi() {
+  bool f = ext & EXT_F, d = f && (ext & EXT_D);
+  // Zfa and Zfh depend on F
+  if (!f)
+    ext &= ~(EXT_D | EXT_ZFA), features &= ~(floatOps | FT_FROUND | FT_F16CVT);
+  // f16 arithmetic in f32 where its conversions with f64 need the helpers
+  if (!d)
+    features &= ~(u64)FT_F16;
+  cc = d ? CC_ILP32D : f ? CC_ILP32F
+                         : CC_ILP32;
+  softFloat = !f;
+  softDouble = f && !d;
+  halfFromDouble = d;
+  if (f && !d)
+    features = (features & ~(u64)FT_FMA) | FT_FMAF;
+  else if (d)
+    features &= ~(u64)FT_FMAF;
+  elfFlags = (elfFlags & ~6u) | (d ? 4u : f ? 2u
+                                            : 0u);  // EF_RISCV_FLOAT_ABI
+}
+
+RISCV::RISCV(bool rv64, bool krnl) : w64(rv64), krnl(krnl) {
   stackOps = true;
   frameEdges = true;
-  this->krnl = krnl;
   trap = 0x00100073;  // ebreak
   trapBytes = 4;
-  name = krnl ? "rv64-krnl" : "rv64";
+  name = krnl ? "rv64-krnl" : w64 ? "rv64"
+                                  : "rv32";
+  is64 = w64;
   dwarfSP = SP;
   dwarfRA = RA;
   elfMachine = 243;  // EM_RISCV
   framePtr = true;   // s0 below vector spills (finalize)
-  abiExt = ABI_EXT_SEXT32;
+  abiExt = w64 ? ABI_EXT_SEXT32 : ABI_EXT_TYPE;
   cc = CC_LP64D;
   fences = FENCES_ALL;
-  features = FT_UITOF | FT_UFTOI | FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV | FT_MULHS;  // RV64G (C: baseExts); Zbb adds rotates and byte reversal
-  features |= FT_DIV32;                                                                                                       // divw, divuw, remw, remuw
-  // lanes of 8, 16 and 32 bits in doublewords, until V
+  // RV64G (C: baseExts); divw, divuw, remw, remuw; Zbb adds rotates and byte reversal
+  if (w64) {
+    ext = EXT_F | EXT_D;
+    features = floatOps | FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_MULHS | FT_DIV32;
+  }
+  // lanes of 8, 16 and 32 bits in words, until V
   wordLanes = 12;
   addr.dispLo = -2048;
   addr.dispHi = 2047;
-  elfAbs32 = 1;    // R_RISCV_32
-  elfAbsWord = 2;  // R_RISCV_64
+  elfAbs32 = 1;              // R_RISCV_32
+  elfAbsWord = w64 ? 2 : 1;  // R_RISCV_64
   linkRelax = true;
   gpSym = "__global_pointer$";
   smallData = 8;
@@ -861,7 +969,11 @@ RISCV::RISCV(bool krnl) {
   prefetchLine = 64;
   baseAddr = krnl ? 0x1000000000ull : 0x10000;
   schedModel = "generic";
-  baseExts = "c";  // RV64GC
+  baseExts = w64 ? "c" : "m,a,f,d,c";  // RV64GC, RV32GC
+  if (!w64) {
+    floatAbi();
+    archAttribute();
+  }
   static constexpr u8 order[] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10,
                                  9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
   initRegs(RC_INT, order, countof(order), 0, T0, T1, 3);
@@ -1174,7 +1286,9 @@ MInst RISCV::spillLoad(u32 reg, u32 slot, u8 cls) {
     m.sym = slot;
     return m;
   }
-  MInst m = mI(cls == RC_FP ? FLD : LD, reg, SP, 0);
+  MInst m = mI(cls == RC_FP ? (ext & EXT_D ? FLD : FLW) : w64 ? LD
+                                                              : LW,
+               reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
@@ -1190,7 +1304,9 @@ MInst RISCV::spillStore(u32 reg, u32 slot, u8 cls) {
     m.sym = slot;
     return m;
   }
-  MInst m = mS(cls == RC_FP ? FSD : SD, SP, reg, 0);
+  MInst m = mS(cls == RC_FP ? (ext & EXT_D ? FSD : FSW) : w64 ? SD
+                                                              : SW,
+               SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
@@ -1199,7 +1315,7 @@ MInst RISCV::spillStore(u32 reg, u32 slot, u8 cls) {
 bool RISCV::reloadCopy(u32 d, u32 s, MInst& m) {
   if (ri.cls[d] != ri.cls[s] || ri.cls[d] == RC_VEC)
     return false;
-  if (m.op != LD && m.op != FLD)
+  if (m.op != (w64 ? LD : LW) && m.op != (ext & EXT_D ? FLD : FLW))
     return false;
   setI(m, P_MV, d, s, 0);
   if (ri.cls[d] == RC_FP)
@@ -1366,6 +1482,8 @@ void RISCV::finalize(MFunc& f) {
   FrameSpec spec;
   spec.sp = SP;
   spec.nPhys = NPHYS;
+  spec.intSize = spec.raSize = w64 ? 8 : 4;
+  spec.fpSize = ext & EXT_D ? 8 : 4;
   spec.maxFrame = INT32_MAX - 0x1000;
   spec.order = FO_SAVED_RA_SLOTS;
   u32 units = 0, regs = f.order[RC_VEC].n ? f.order[RC_VEC][0] - V0 : 1;
@@ -1424,7 +1542,9 @@ void RISCV::finalize(MFunc& f) {
       b.insts = std::move(out);
     }
   }
-  emitStandardFrame(f, fr, StdFrameOps{ADDI, SD, LD, FSD, FLD, SD, LD, P_RET, P_TAIL, SP, RA, true}, &pro, &epi);
+  u16 st = w64 ? SD : SW, ld = w64 ? LD : LW;
+  bool d = ext & EXT_D;
+  emitStandardFrame(f, fr, StdFrameOps{ADDI, st, ld, (u16)(d ? FSD : FSW), (u16)(d ? FLD : FLW), st, ld, P_RET, P_TAIL, SP, RA, true}, &pro, &epi);
 }
 
 // x0..x31 are 0..31, f0..f31 are 32..63
@@ -1481,13 +1601,13 @@ static u32 cbeqz(bool ne, u32 rs1, i64 off) {
   return (ne ? 7u : 6u) << 13 | bit(off, 8) << 12 | bits(off, 4, 3) << 10 | (rs1 - 8) << 7 | bits(off, 7, 6) << 5 |
          bits(off, 2, 1) << 3 | bit(off, 5) << 2 | 1;
 }
-static u32 cj(i64 off) {
-  return 5u << 13 | bit(off, 11) << 12 | bit(off, 4) << 11 | bits(off, 9, 8) << 9 | bit(off, 10) << 8 | bit(off, 6) << 7 |
+static u32 cj(u32 f3, i64 off) {
+  return f3 << 13 | bit(off, 11) << 12 | bit(off, 4) << 11 | bits(off, 9, 8) << 9 | bit(off, 10) << 8 | bit(off, 6) << 7 |
          bit(off, 7) << 6 | bits(off, 3, 1) << 3 | bit(off, 5) << 2 | 1;
 }
 static bool fitsCB(i64 d) { return d >= -256 && d < 256; }
 static bool fitsCJ(i64 d) { return d >= -2048 && d < 2048; }
-static u32 compress(u32 w) {
+static u32 compress(u32 w, bool w64) {
   u32 op = w & 0x7f, rd = (w >> 7) & 31, f3 = (w >> 12) & 7, rs1 = (w >> 15) & 31, rs2 = (w >> 20) & 31, f7 = w >> 25;
   i64 immI = (i32)w >> 20, immS = (i64)((i32)w >> 25) * 32 | ((w >> 7) & 31);
   // CA: rd' op= rs2'
@@ -1553,13 +1673,12 @@ static u32 compress(u32 w) {
     return 0;
   }
   case 0x03:
-  case 0x07: {  // LOAD: lw, ld; LOAD-FP: fld
-    bool fp = op == 0x07;
-    if ((fp && f3 != 3) || (!fp && f3 != 2 && f3 != 3))
+  case 0x07: {  // LOAD: lw, ld; LOAD-FP: fld, on RV32 flw in the place of ld
+    bool fp = op == 0x07, d = f3 == 3;
+    if (!d && (f3 != 2 || (fp && w64)))
       return 0;
-    bool d = f3 == 3;
-    u32 c3 = fp ? 1 : d ? 3
-                        : 2;
+    u32 c3 = fp && d ? 1 : d || fp ? 3
+                                   : 2;
     if (rs1 == 2 && (rd || fp) && immI >= 0) {
       if (d && !(immI & 7) && immI < 512)
         return c3 << 13 | bit(immI, 5) << 12 | rd << 7 | bits(immI, 4, 3) << 5 | bits(immI, 8, 6) << 2 | 2;
@@ -1576,13 +1695,12 @@ static u32 compress(u32 w) {
     return 0;
   }
   case 0x23:
-  case 0x27: {  // STORE: sw, sd; STORE-FP: fsd
-    bool fp = op == 0x27;
-    if ((fp && f3 != 3) || (!fp && f3 != 2 && f3 != 3))
+  case 0x27: {  // STORE: sw, sd; STORE-FP: fsd, on RV32 fsw
+    bool fp = op == 0x27, d = f3 == 3;
+    if (!d && (f3 != 2 || (fp && w64)))
       return 0;
-    bool d = f3 == 3;
-    u32 c3 = fp ? 5 : d ? 7
-                        : 6;
+    u32 c3 = fp && d ? 5 : d || fp ? 7
+                                   : 6;
     if (rs1 == 2 && immS >= 0) {
       if (d && !(immS & 7) && immS < 512)
         return c3 << 13 | bits(immS, 5, 3) << 10 | bits(immS, 8, 6) << 7 | rs2 << 2 | 2;
@@ -1647,7 +1765,9 @@ static u32 compressZcb(u32 w) {
       return 0;
     return f3 == 4 ? unary(rd, 2) : f3 == 0 ? unary(rd, 4)
                                             : 0;
-  case 0x33:  // mul
+  case 0x33:  // mul, RV32's zext.h
+    if (f7 == 4 && f3 == 4 && !rs2 && rd == rs1 && rvc(rd))
+      return unary(rd, 2);
     if (f7 != 1 || f3 || !rvc(rd) || !rvc(rs1) || !rvc(rs2) || (rd != rs1 && rd != rs2))
       return 0;
     return 0x9c41u | (rd - 8) << 7 | ((rd == rs1 ? rs2 : rs1) - 8) << 2;
@@ -1657,8 +1777,10 @@ static u32 compressZcb(u32 w) {
 
 namespace {
 struct RvEmitter : Emitter {
-  RvEmitter(MFunc& fn, Obj& ob, bool compressed, bool zcb_, bool xthead_, bool pic_, bool obj_, bool smallText_)
-      : Emitter(fn, ob), c(compressed), zcb(zcb_), xthead(xthead_), pic(pic_), obj(obj_), smallText(smallText_) {}
+  RvEmitter(MFunc& fn, Obj& ob, const RISCV& T, bool smallText_)
+      : Emitter(fn, ob), w64(T.w64), fp64(T.ext & EXT_D), c(T.ext & EXT_C), zcb(T.ext & EXT_ZCB),
+        xthead(T.ext & EXT_XTHEADVECTOR), pic(T.pic), obj(T.object), smallText(smallText_) {}
+  bool w64, fp64;
   bool c;  // C: 16-bit forms where they exist
   bool callWord = false;
   bool zcb;        // Zcb: more of them
@@ -1674,6 +1796,11 @@ struct RvEmitter : Emitter {
     if (smallText)
       return true;
     return o.funcs[sym].size && fitsJ((i64)o.funcs[sym].off - ((i64)base + here));
+  }
+  // RV32: c.jal, a function already placed near enough
+  bool cjalCall(u32 sym, i64 here) const {
+    return c && !w64 && !pic && !obj && o.ir && sym < o.ir->funcs.n && o.funcs[sym].size &&
+           fitsCJ((i64)o.funcs[sym].off - ((i64)base + here));
   }
   u32 codeAlign() override { return c ? 2 : 4; }
   // callWord: the last instruction with a 16-bit form before an indirect call
@@ -1784,7 +1911,7 @@ struct RvEmitter : Emitter {
     encode32(m, reach, here);
     if (!c || rel->n != nr || buf->n - at != 4 || info[m.op].fmt == F_B || m.op == P_J)
       return;
-    u32 w = (u32)getN(&(*buf)[at], 4, false), h = compress(w);
+    u32 w = (u32)getN(&(*buf)[at], 4, false), h = compress(w, w64);
     if (!h && zcb)
       h = compressZcb(w);
     if (!h || ((m.flags & MF_TGT) && !((base + here) & 2)))
@@ -1837,7 +1964,15 @@ struct RvEmitter : Emitter {
     const OpInfo& in = info[m.op];
     switch (in.fmt) {
     case F_R: b32(encR(in, m.r[0], m.r[1], m.r[2])); break;
-    case F_R1: b32(encR(in, m.r[0], m.r[1], in.rs2)); break;
+    case F_R1: {
+      OpInfo r = in;
+      if (!w64 && m.op == REV8)
+        r.f7 = 0x34;
+      if (!w64 && m.op == ZEXTH)
+        r.opc = 0x33;
+      b32(encR(r, m.r[0], m.r[1], r.rs2));
+      break;
+    }
     case F_THA: b32(encR(in, m.r[0], m.r[1], m.r[2]) | (u32)(m.imm & 3) << 25); break;
     case F_THX: b32(encI(in.opc, in.f3, m.r[0], m.r[1], m.imm)); break;
     case F_THT: b32(encR(in, m.r[0], m.r[2], m.r[3])); break;
@@ -1990,7 +2125,7 @@ struct RvEmitter : Emitter {
       switch (m.op) {
       case FCVT_FF: rs2 = (u32)(m.imm >> 4) & 3; break;
       case FCVT_FI:
-      case FCVT_IF: rs2 = 2 | ((u32)(m.imm >> 4) & 1); break;  // 64-bit integer side
+      case FCVT_IF: rs2 = (w64 ? 2u : 0u) | ((u32)(m.imm >> 4) & 1); break;  // the integer side: a word
       case FMV_FX:
       case FMV_XF: break;
       case FLI: rs2 = 1; break;
@@ -2026,7 +2161,7 @@ struct RvEmitter : Emitter {
                                      : m.imm == 0xa0   ? 0x04u
                                                        : 0x01u;
         amo(f5, f3, A0, A0, A0 + 1);
-        if (sz == 4) {
+        if (sz == 4 && w64) {
           b32(encI(0x13, 1, A0, A0, 32));  // slli a0, a0, 32
           b32(encI(0x13, 5, A0, A0, 32));  // srli a0, a0, 32
         }
@@ -2040,7 +2175,7 @@ struct RvEmitter : Emitter {
         if (sz < 4)
           fatal("internal: narrow atomic on riscv");
         u32 f3 = sz == 8 ? 3u : 2u, cmpReg = a1;
-        if (sz == 4) {
+        if (sz == 4 && w64) {
           b32(encI(0x1b, 0, T0, a1, 0));  // sext.w t0, a1
           cmpReg = T0;
         }
@@ -2049,7 +2184,7 @@ struct RvEmitter : Emitter {
         amo(0x03, f3, T1, A0, a2);      // sc.{w,d}.aqrl t1, a2, (a0)
         b32(encB(1, T1, ZERO, -12));    // bne t1, zero, -12
         b32(encI(0x13, 0, A0, a3, 0));  // mv a0, a3
-        if (sz == 4) {
+        if (sz == 4 && w64) {
           b32(encI(0x13, 1, A0, A0, 32));  // slli a0, a0, 32
           b32(encI(0x13, 5, A0, A0, 32));  // srli a0, a0, 32
         }
@@ -2057,8 +2192,8 @@ struct RvEmitter : Emitter {
       }
       // ORI with rd x0 (RISC-V CMO 1.0, Zicbop): offset imm[11:5], imm[4:0] 1 (.r) or 3 (.w)
       case PREFETCH: b32(encI(0x13, 6, ZERO, m.r[0], m.imm)); break;
-      case P_FMV:  // fsgnj.d copies all 64 bits, NaN boxed singles included
-        b32(0x53 | (m.r[0] & 31) << 7 | (m.r[1] & 31) << 15 | (m.r[1] & 31) << 20 | (0x04u << 2 | FMT_D) << 25);
+      case P_FMV:  // fsgnj.d copies all 64 bits, NaN boxed singles included; without D fsgnj.s
+        b32(0x53 | (m.r[0] & 31) << 7 | (m.r[1] & 31) << 15 | (m.r[1] & 31) << 20 | (0x04u << 2 | (fp64 ? FMT_D : FMT_S)) << 25);
         break;
       case P_RET: b32(encI(0x67, 0, ZERO, RA, 0)); break;
       case P_JR: b32(encI(0x67, 0, ZERO, m.r[0], 0)); break;
@@ -2072,7 +2207,7 @@ struct RvEmitter : Emitter {
       case P_J: {
         i64 d = dest(m) - here;
         if (reach == 0 && c) {
-          b16(cj(d));
+          b16(cj(5, d));
           break;
         }
         if (reach <= 1) {
@@ -2094,6 +2229,11 @@ struct RvEmitter : Emitter {
         b32(encI(0x67, 0, RA, m.r[0], 0));
         break;
       case P_CALL:
+        if (cjalCall(m.sym, here)) {
+          reloc(REL_CJAL, RS_FUNC, m.sym);
+          b16(cj(1, 0));
+          break;
+        }
         if (jalCall(m.sym, here)) {
           reloc(REL_JAL, RS_FUNC, m.sym);
           b32(encJ(RA, 0));
@@ -2152,7 +2292,7 @@ void RISCV::emit(MFunc& f, Obj& o) {
         for (Inst* i : b->insts)
           if (!i->dead && i->op != ::Op::DbgValue)
             est += 16;
-  RvEmitter e(f, o, ext & EXT_C, ext & EXT_ZCB, ext & EXT_XTHEADVECTOR, pic, object, est < (1u << 19));
+  RvEmitter e(f, o, *this, est < (1u << 19));
   e.run();
 }
 
@@ -2209,8 +2349,8 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put32(o.text, encI(0x67, 0, RA, RA, 0));
   }
   if (args) {
-    put32(o.text, encI(0x03, 3, A0, SP, 0));      // ld a0, 0(sp): argc
-    put32(o.text, encI(0x13, 0, A0 + 1, SP, 8));  // addi a1, sp, 8: argv
+    put32(o.text, encI(0x03, w64 ? 3 : 2, A0, SP, 0));      // ld or lw a0, 0(sp): argc
+    put32(o.text, encI(0x13, 0, A0 + 1, SP, w64 ? 8 : 4));  // addi a1, sp, 8 or 4: argv
   }
   o.relocs.push(Reloc{o.text.n, REL_PCREL_PAIR, RS_FUNC, mainIdx, 0});
   put32(o.text, encU(0x17, RA, 0));
@@ -2223,7 +2363,14 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
 }
 
 void RISCV::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
-  i64 d = (i64)(S - P);
+  // RV32 addresses wrap around
+  i64 d = w64 ? (i64)(S - P) : (i32)(u32)(S - P);
+  if (r.kind == REL_CJAL) {
+    if (!fitsCJ(d))
+      fatal("relocation out of range");
+    setN(&o.text[r.off], cj(1, d), 2, bigEndian);
+    return;
+  }
   if (r.kind == REL_JAL) {
     if (!fitsJ(d))
       fatal("relocation out of range");
@@ -2253,7 +2400,7 @@ void RISCV::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     setN(&o.text[r.off + 8], c, 4, bigEndian);
     return;
   }
-  if (d < INT32_MIN || d > INT32_MAX - 0x800)
+  if (w64 && (d < INT32_MIN || d > INT32_MAX - 0x800))
     fatal("relocation out of range");
   i64 hi, lo;
   hiLo(d, hi, lo);
@@ -2290,8 +2437,9 @@ u8 RISCV::symKind(u16 op) {
 
 }  // namespace riscv
 
-Target* targetRV64() { return new riscv::RISCV(false); }
-Target* targetRV64Krnl() { return new riscv::RISCV(true); }
+Target* targetRV64() { return new riscv::RISCV(true); }
+Target* targetRV64Krnl() { return new riscv::RISCV(true, true); }
+Target* targetRV32() { return new riscv::RISCV(false); }
 
 // auipc+jalr calls are one R_RISCV_CALL_PLT; data pairs refer to the auipc
 void riscv::RISCV::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
@@ -2328,7 +2476,7 @@ void riscv::RISCV::elfBranches(const Obj& o, u32 start, u32 end, Vec<ElfBranch>&
     u32 w = (u32)getN(&o.text[at], 2, false), type = 0, f3 = w >> 13;
     i32 d = 0;
     n = (w & 3) == 3 ? 4 : 2;
-    if (n == 2 && (w & 3) == 1 && f3 == 5) {
+    if (n == 2 && (w & 3) == 1 && (f3 == 5 || (f3 == 1 && !w64))) {
       type = 45;  // R_RISCV_RVC_JUMP
       d = sx(bit(w, 12) << 11 | bit(w, 11) << 4 | bits(w, 10, 9) << 8 | bit(w, 8) << 10 | bit(w, 7) << 6 |
                  bit(w, 6) << 7 | bits(w, 5, 3) << 1 | bit(w, 2) << 5,

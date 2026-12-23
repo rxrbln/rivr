@@ -215,6 +215,7 @@ struct ObjTarget {
   const char* name = "";
   u16 elfMachine = 0;
   u32 elfFlags = 0;
+  Vec<u8> riscvAttributes;  // .riscv.attributes of objects
   u64 pageSize = 4096;
   bool bigEndian = false;
   // --- identity and ABI ---

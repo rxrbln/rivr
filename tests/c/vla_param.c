@@ -1,7 +1,7 @@
 // parameters with arrays of variable length
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: x86-64 i386 arm64 rv64 ppc ppc64 ppc64be
+// only: x86-64 i386 arm64 rv64 rv32 ppc ppc64 ppc64be
 #include "rt.h"
 int trace(int n, int a[n][n]);
 void clear(int n, int m, int a[*][*]);
