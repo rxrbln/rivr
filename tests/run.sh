@@ -1074,7 +1074,7 @@ part_level() {
 
 # the optimized IR of tests/opt is target independent for 64-bit words (rv64,
 # or the target of "// ir-target: T" for a target feature, with the options
-# of "// ir-flags:"); "// asm:" lines check that target's -S listing
+# of "// ir-flags:"; "// ir-only: NAMES" of these functions); "// asm:" lines check that target's -S listing
 check_ir() {
 	it=$(sed -n 's,^// ir-target: *,,p' $t)
 	it=${it:-rv64}
@@ -1082,7 +1082,8 @@ check_ir() {
 	grep -qx "// ir-standalone" "$t" && rt=
 	set -- --target $it -O2 $(sed -n 's,^// ir-flags: *,,p' $t) $rt $t
 	# Only the test's own functions count. Check the producer before filtering.
-	own='BEGIN { while ((getline l < src) > 0) if (l ~ /^(pub )?fn /) { sub(/^(pub )?fn ([a-z0-9_*\[\]; ]+ )?/, "", l); sub(/\(.*/, "", l); keep[l] = 1 } }'
+	own='BEGIN { while ((getline l < src) > 0) if (l ~ /^(pub )?fn /) { sub(/^(pub )?fn ([a-z0-9_*\[\]; ]+ )?/, "", l); sub(/\(.*/, "", l); keep[l] = 1 } else if (sub(/^\/\/ ir-only: */, "", l)) only = l
+		if (only) { split("", keep); n = split(only, a, " "); while (n) keep[a[n--]] = 1 } }'
 	$RIVR "$@" --dump-ir > $OUT/$n.ir || return 1
 	awk -v src="$t" "$own"'
 		/^fn / { name = $2; sub(/\(.*/, "", name); on = (name in keep) } on' $OUT/$n.ir > $OUT/$n.own || return 1

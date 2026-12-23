@@ -595,9 +595,9 @@ struct Sel : ISel {
     };
     // a cmov keeps a condition of one flag (two run at half throughput on Zen 5)
     if ((memLoad(b) && b->size < 4) ||
-        (cImm(a) && !cImm(b) && (!cmov || !a->imm || one(swapped(cc)) || canInc(swapped(cc), a->imm) || !one(cc)))) {
+        (cImm(a) && !cImm(b) && (!cmov || !a->imm || one((u8)swappedCc(cc)) || canInc((u8)swappedCc(cc), a->imm) || !one(cc)))) {
       std::swap(a, b);
-      cc = swapped(cc);
+      cc = (u8)swappedCc(cc);
     }
     // reuse flags of a flag-setting ALU/logic op for == 0 / != 0
     u8 fcc;
@@ -747,17 +747,6 @@ struct Sel : ISel {
     default: fatal("internal: bad compare");
     }
   }
-  // the condition of the operands swapped: l and g, b and a
-  RIVR_NOINLINE static u8 swapped(u8 cc) {
-    switch (cc) {
-    case CL: return 15;
-    case CLE: return 13;
-    case CB: return CA;
-    case CBE: return CAE;
-    default: return cc;
-    }
-  }
-
   // base + index * 1, 2, 4 or 8 + disp32, stack slots as rsp-relative bases
   bool dispOk(i64 d) override { return fits32(d); }
 

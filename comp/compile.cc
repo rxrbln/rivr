@@ -14,6 +14,7 @@
 #include "codegen/cpu.h"
 #include "codegen/dwarf.h"
 #include "codegen/jit.h"
+#include "codegen/spill.h"
 #include "codegen/target.h"
 #include <algorithm>
 #include <unistd.h>
@@ -1060,8 +1061,10 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   if (mf.hasCalls && known.n)
     mf.callPreserved = preservedRegs(T, mf, known, true);
   SpillStats spill;
-  regalloc(mf, T, stats ? &spill : nullptr);
+  u32 slots = regalloc(mf, T, stats ? &spill : nullptr);
   T.afterAlloc(mf);
+  if (opt.optLevel)
+    fuseSpills(mf, T, slots);
   if (opt.optLevel)
     mergeTails(mf, T);
   if (opt.verifyMir)

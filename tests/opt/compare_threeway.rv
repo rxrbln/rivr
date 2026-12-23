@@ -1,0 +1,70 @@
+// Three-way comparisons compare once: the flags of the first compare hold in
+// the block of the second, swapped operands swap its condition. A changed
+// operand or other flags compare again.
+// ir-target: x86-64
+// ir-only: order below sign changed
+// asm-count: 5 cmp
+// asm-count: 1 test
+
+[4]isize out;
+
+pub fn order(isize a, isize b, isize k) {
+    if (a < b)
+        out[0] = k;
+    else if (a > b)
+        out[1] = k;
+    else
+        out[2] = k;
+}
+
+pub fn below(u32 a, u32 b, isize k) {
+    if a <= b {
+        out[3] = k;
+        if (a == b)
+            out[0] = k + 1;
+    } else if b < 100 {
+        out[1] += k;
+    }
+}
+
+pub fn sign(isize a, isize k) {
+    if (a < 0)
+        out[0] = k;
+    else if (a == 0)
+        out[1] = k;
+    else
+        out[2] = k;
+}
+
+pub fn changed(isize a, isize b, isize k) {
+    if a < b {
+        out[0] = k;
+    } else {
+        b += k;
+        out[3] = b;
+        if (a > b)
+            out[1] = k;
+    }
+}
+
+fn show() {
+    printf("%d %d %d %d\n", out[0], out[1], out[2], out[3]);
+}
+
+fn main() {
+    [5]isize v = [-3, 0, 2, 2, 9];
+    for (isize i = 0; i < 5; i += 1) {
+        for (isize j = 0; j < 5; j += 1) {
+            order(v[i], v[j], i * 5 + j + 1);
+            show();
+            below(v[i] as u32, v[j] as u32, i * 5 + j + 1);
+            show();
+            changed(v[i], v[j], (i - 2) * 3);
+            show();
+        }
+    }
+    for (isize i = 0; i < 5; i += 1) {
+        sign(v[i], i + 50);
+        show();
+    }
+}

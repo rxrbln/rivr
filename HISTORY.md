@@ -247,7 +247,22 @@ Working end to end on all targets:
   are shared; gcc keeps h in a register and the counter in memory where
   rivr does the reverse (no interval splitting). Extended basic blocks
   for the reload forwarding (a latch inheriting its single
-  predecessor's registers) measured no gain there or in the suites. Caller saved ones come before the first callee saved register, so leaf functions take them instead
+  predecessor's registers) measured no gain there or in the suites.
+  Loop splits weigh their loads and stores by the static block frequencies
+  instead of the loop depth. A relay (a value that mostly copies between
+  slots) stays in its slot unless its other uses weigh at least twice its
+  copies. A value that crosses exactly one call, which runs less often than
+  the prologue's save and restore cost, is stored around that call rather
+  than opening a callee-saved register (Lueh and Gross, "Call-cost directed
+  register allocation", PLDI 1997); around any number of rare calls SQLite
+  ran no faster for 2% more code. After the allocation `fuseSpills` turns
+  `load r, [s]; op r, x; store [s], r` with `r` dead after it into
+  `op [s], x` (`Target::foldSpill`). x86 shares a compare with a block's
+  only predecessor, also with swapped operands (`optCompare`). Executed
+  instructions of the C programs against GCC, before and after the
+  allocator's part, position independent: Lua +4.8% to +3.0%, PCRE2 +19.9%
+  to +10.8%, SQLite +7.8% to +7.1%.
+  Caller saved ones come before the first callee saved register, so leaf functions take them instead
   of saving one. Allocated where nothing outside the allocator writes
   them: x86-64 `r10`/`r11`, `xmm14`/`xmm15` (for floats and vectors;
   MMX `mm6`/`mm7`); AArch64 `x16`/`x17`, `v30`/`v31` (NEON vectors too);

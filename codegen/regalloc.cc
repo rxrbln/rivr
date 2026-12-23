@@ -1091,7 +1091,7 @@ struct Allocator {
   [[gnu::noinline]] void buildLiveRanges();
   [[gnu::noinline]] i32 pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid,
                                              const RegSet (&inOrd)[RC_COUNT], u32* fixedCur, u32* fixedNoCallCur,
-                                             u32& callsCur, const u32* inactMinNextLo, double* cost);
+                                             u32& callsCur, const u32* inactMinNextLo, double* cost, double save);
   [[gnu::noinline]] void linearScan();
   [[gnu::noinline]] void rewriteLoopSpills(Vec<u8>& split);
   [[gnu::noinline]] void computeSplitDbg(Vec<i32>& varMap, Vec<MInst>& dbgPool, Vec<u32>& dbgHash, Vec<Vec<i32>>& dbgIn, u32& nsv);
@@ -1436,7 +1436,7 @@ void Allocator::buildLiveRanges() {
 
 i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, const RegSet (&inOrd)[RC_COUNT],
                                     u32* fixedCur, u32* fixedNoCallCur, u32& callsCur, const u32* inactMinNextLo,
-                                    double* cost) {
+                                    double* cost, double save) {
   Vec<Ranges>& live = sc.live;
   Vec<u32>& active = sc.active;
   Vec<AllocScratch::Inact>* inactByReg = sc.inactByReg;
@@ -1507,7 +1507,7 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
   i32 pick = -1;
   double budget = weight[x];
   for (u32 r : ord(c))
-    if (cost[r] >= 0 && cost[r] < budget && !conflict(r, fixed, fixedCur) &&
+    if (save == 0 && cost[r] >= 0 && cost[r] < budget && !conflict(r, fixed, fixedCur) &&
         !(callHit && (callClobSet.has(r) || vecCall(c, r)))) {
       pick = (i32)r;
       budget = cost[r];
@@ -1529,13 +1529,15 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
         }
       double spillCost = sc.remat[x] ? sc.useFreq[x] : sc.useFreq[x] + sc.defFreq[x];
       double callCost = sc.remat[x] ? sc.defFreq[x] + callFreq : 2.0 * callFreq;
-      if (nCrossed && callCost < spillCost) {
+      if (nCrossed && callCost < spillCost && (save == 0 || (nCrossed == 1 && callCost < save))) {
         double saveCost = weight[x] == HUGE_VAL ? 0 : weight[x] * (callCost / spillCost);
         i32 csPick = -1, csBest = -1;
         double limit = budget - saveCost;
         // For a free register compare the geometric means of total and
         // normalized costs, so a long interval alone cannot dominate.
-        bool preferFree = false;
+        bool preferFree = save > 0;
+        if (save > 0)
+          limit = 0;
         if (pick >= 0 && limit <= 0)
           for (u32 y : active)
             if (assign[y] == pick && !callSplit[y] && weight[y] * sc.raw[y] > saveCost * callCost)
@@ -1543,7 +1545,7 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
         RegSet freeNoCall;
         bool nonSplitHit = c == RC_VEC && nonSplitCalls.n && ix.intersect(nonSplitCalls) != NONE;
         for (u32 r : ord(c)) {
-          if (cost[r] < 0 || (cost[r] >= limit && !(preferFree && cost[r] == 0)) || conflict(r, fixedNoCall, fixedNoCallCur) ||
+          if (cost[r] < 0 || (save > 0 && !callClobSet.has(r) && !vecCall(c, r)) || (cost[r] >= limit && !(preferFree && cost[r] == 0)) || conflict(r, fixedNoCall, fixedNoCallCur) ||
               (nonSplitHit && ri.vecClobbered.has(r)))
             continue;
           if (cost[r] == 0)
@@ -1578,7 +1580,8 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
     }
   }
   if (pick < 0) {
-    spillTo(x);
+    if (save == 0)
+      spillTo(x);
     return -1;
   }
   return pick;
@@ -1965,9 +1968,18 @@ void Allocator::linearScan() {
             pick = lru;
         }
       }
+      // a value only one rare call crosses is stored around it, no more than
+      // another register's save and restore at the entry (Lueh and Gross,
+      // "Call-cost directed register allocation", PLDI 1997)
+      if (pick >= 0 && callHit && ri.calleeSaved.has((u32)pick) && !used.has((u32)pick) && !f.size) {
+        i32 r = pickSpillOrCallSplit(x, c, pos, end, false, inOrd, fixedCur, fixedNoCallCur, callsCur, inactMinNextLo,
+                                     cost, 2 * sc.bfreq[0]);
+        if (r >= 0)
+          pick = r;
+      }
       if (pick < 0) {
         pick = pickSpillOrCallSplit(x, c, pos, end, avoid, inOrd, fixedCur, fixedNoCallCur, callsCur, inactMinNextLo,
-                                    cost);
+                                    cost, 0);
         if (pick < 0)
           continue;
         for (u32 k = 0; k < active.n;) {
@@ -2293,9 +2305,9 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
           (f.vclass[y] != RC_VEC || T.vecSpills()) && sc.lv.liveIn(h, y) &&
           !(touched[l * W + y / 64] >> (y % 64) & 1) &&
           findLoopExits(f, T, L, sc.lv, l, y, ltExits) && ltExits.n) {
-        double scost = pow8(sc.depth[(u32)L.pre[l]]);
+        double scost = sc.bfreq[(u32)L.pre[l]];
         for (const LoopExit& ex : ltExits)
-          scost += pow8(sc.depth[ex.b]);
+          scost += sc.bfreq[ex.b];
         if (scost < yw) {
           add(c, (u32)assign[y], scost);
           LiveThruSpec& lc = ltList[l].add();
@@ -2408,15 +2420,15 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
         }
         double gain = 0;
         for (u32 u : useAt[x])
-          gain += L.has(l, u) ? pow8(sc.depth[u]) : 0;
+          gain += L.has(l, u) ? sc.bfreq[u] : 0;
         if (rw)
           for (u32 d : defBlocks[x])
-            gain += L.has(l, d) ? pow8(sc.depth[d]) : 0;
+            gain += L.has(l, d) ? sc.bfreq[d] : 0;
         if (hasOutside) {
           if (liveInH)
-            gain -= pow8(sc.depth[(u32)L.pre[l]]);
+            gain -= sc.bfreq[(u32)L.pre[l]];
           for (const LoopExit& ex : rwExits)
-            gain -= pow8(sc.depth[ex.b]);
+            gain -= sc.bfreq[ex.b];
         }
         if (gain <= 0)
           continue;
@@ -2467,18 +2479,20 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
       slot[x] = sp.home[x];
     else if (split[x] && !remat[x])
       slot[x] = (i32)allocSpillSlot(f, T, f.vclass[x]);
-  // Coalesce pure copy-relay vregs (only defined/used by copies, e.g. loop-latch
-  // PHIs) into a non-interfering spilled copy-partner's home slot so the relay
-  // does not reload from and store back to the same slot on every iteration.
-  Vec<u8> pureCopy;
-  pureCopy.assign(nv, 1);
+  // Coalesce copy relays (loop phis) into a non-interfering spilled copy
+  // partner's slot where the reloads and stores of the copies run more often
+  // than the relay's other references (other: with those copies, too).
+  Vec<u8> relay;
+  relay.assign(nv, 1);
+  Vec<double> other;
+  other.assign(nv, 0.0);
   Vec<i32> relayPartner;
   relayPartner.assign(nv, -1);
   Vec<double> relayWeight;
   relayWeight.assign(nv, 0.0);
   for (u32 x = 0; x < nv; x++)
-    if (split[x] || remat[x] || sp.temp[x] || sp.home[x] >= 0 || !live[x].n)
-      pureCopy[x] = 0;
+    if (split[x] || remat[x] || sp.temp[x] || sp.home[x] >= 0 || !live[x].n || sc.pinned[x])
+      relay[x] = 0;
   for (u32 b = 0; b < f.blocks.n; b++) {
     double bf = sc.bfreq[b];
     for (const MInst& m : f.blocks[b].insts) {
@@ -2490,8 +2504,9 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
           if (!isVreg(a) || !isVreg(p))
             return;
           u32 ya = a - VREG0, xp = p - VREG0;
-          if (ya >= nv || xp >= nv || !pureCopy[ya])
+          if (ya >= nv || xp >= nv || !relay[ya])
             return;
+          other[ya] += bf;
           if (split[xp] && !remat[xp] && !at[xp].n && !ltDone[xp].n && slot[xp] >= 0) {
             if (relayPartner[ya] == (i32)xp)
               relayWeight[ya] += bf;
@@ -2507,7 +2522,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
       }
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
         if (isVreg(m.r[j]) && m.r[j] - VREG0 < nv)
-          pureCopy[m.r[j] - VREG0] = 0;
+          other[m.r[j] - VREG0] += bf;
     }
   }
   Vec<Vec<u32>> slotUsers;
@@ -2518,7 +2533,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   for (u32 y = 0; y < nv; y++) {
     // a vreg split around loops keeps its register: spillEverywhere stores and
     // reloads it at those loops, which a relay spilled everywhere never fills
-    if (!pureCopy[y] || relayPartner[y] < 0 || at[y].n || ltDone[y].n)
+    if (!relay[y] || relayPartner[y] < 0 || other[y] >= 2 * relayWeight[y] || at[y].n || ltDone[y].n)
       continue;
     u32 x = (u32)relayPartner[y];
     i32 s = slot[x];
@@ -4043,7 +4058,7 @@ static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
   }
 }
 
-void regalloc(MFunc& f, Target& T, SpillStats* stats) {
+u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
   shrinkWrapSplit(f, T);
   deadDefs(f, T);
   Split& sp = rsc.sp;
@@ -4083,4 +4098,5 @@ void regalloc(MFunc& f, Target& T, SpillStats* stats) {
           stats->folded++;
       }
   trimRegallocScratch();
+  return first;
 }

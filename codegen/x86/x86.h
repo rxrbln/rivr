@@ -539,6 +539,22 @@ enum Cond : u8 { CB = 2,
                  CGE = 13,
                  CLE = 14,
                  CG = 15 };
+// the condition of a compare with its operands swapped, -1 for others
+inline i32 swappedCc(u8 cc) {
+  switch (cc) {
+  case CE:
+  case CNE: return cc;
+  case CB: return CA;
+  case CA: return CB;
+  case CAE: return CBE;
+  case CBE: return CAE;
+  case CL: return CG;
+  case CG: return CL;
+  case CGE: return CLE;
+  case CLE: return CGE;
+  default: return -1;
+  }
+}
 inline u32 fprec(u8 ty) { return ty == IT_F64 ? 1 : 0; }  // f16 needs AVX512-FP16, f128 a library
 enum RelKind : u16 { REL_PC32,
                      REL_PC32_1,

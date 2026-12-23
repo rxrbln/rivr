@@ -1708,11 +1708,32 @@ RIVR_NOINLINE u8 X86::flagsRW(const MInst& m) {
 }
 
 // remove test r, r when an earlier ALU instruction in the block already set
-// ZF/SF for r at the same width and no user needs OF/CF that arithmetic may set
+// ZF/SF for r at the same width and no user needs OF/CF that arithmetic may
+// set, and a compare whose flags hold, from the only predecessor too: C's
+// a < b, else a > b, whose swapped operands swap the conditions
 void X86::optCompare(MFunc& f, const Vec<u8>& in) {
   Vec<u32> uses, defs;
   bool clob;
-  for (u32 b = 0; b < f.blocks.n; b++) {
+  u32 nb = f.blocks.n;
+  Vec<i32> pred;  // the only predecessor, -1 none, -2 several
+  pred.assign(nb, -1);
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs)
+      pred[s] = pred[s] == -1 || pred[s] == (i32)b ? (i32)b : -2;
+  // the compares holding at the ends of the blocks done
+  Vec<MInst> ends;
+  Vec<i32> endAt;
+  endAt.assign(nb, -1);
+  auto writesOf = [&](const MInst& m, const MInst& c) {
+    uses.clear();
+    defs.clear();
+    operands(m, uses, defs, clob);
+    bool w = clob;
+    for (u32 d : defs)
+      w |= d == c.r[0] || (c.nu == 2 && d == c.r[1]);
+    return w;
+  };
+  for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
     u8 lo = 0;
     for (u32 s : mb.succs)
@@ -1720,24 +1741,47 @@ void X86::optCompare(MFunc& f, const Vec<u8>& in) {
     Vec<u8> drop;
     drop.assign(mb.insts.n, 0);
     bool any = false;
-    const MInst* cmp = nullptr;
+    MInst cmp;  // whose flags hold, none: op 0
+    cmp.op = 0;
+    if (b && !mb.isEhPad && pred[b] >= 0 && endAt[(u32)pred[b]] >= 0)
+      cmp = ends[(u32)endAt[(u32)pred[b]]];
+    // the conditions of the users of the compare at k for swapped operands
+    auto swapUsers = [&](u32 k) {
+      for (u32 pass = 0; pass < 2; pass++) {
+        bool killed = false;
+        for (u32 j = k + 1; j < mb.insts.n && !killed; j++) {
+          MInst& u = mb.insts[j];
+          u8 a = u.flags & MF_DBG ? 0 : flagsRW(u);
+          if (a & 1) {
+            i32 cc = u.op == JCC || u.op == CMOVCC || u.op == CMOVCCM || u.op == SETCC ? swappedCc((u8)u.imm) : -1;
+            if (cc < 0)
+              return false;
+            if (pass)
+              u.imm = cc;
+          }
+          killed = a & 2;
+        }
+        if (!killed && lo)
+          return false;
+      }
+      return true;
+    };
     for (u32 k = 0; k < mb.insts.n; k++) {
       const MInst& m = mb.insts[k];
       if (m.flags & MF_DBG)
         continue;
-      // Different conditions can share a compare across moves preserving both inputs.
-      if (m.op == CMP || m.op == CMPI) {
-        if (cmp && cmp->op == m.op && cmp->aux == m.aux && cmp->r[0] == m.r[0] &&
-            (m.op == CMP ? cmp->r[1] == m.r[1] : cmp->imm == m.imm)) {
-          drop[k] = 1;
-          any = true;
-        }
-        cmp = &m;
+      bool plain = m.op == CMP || m.op == CMPI || (m.op == TEST && m.nu == 1);
+      if (plain && cmp.op == m.op && cmp.aux == m.aux && cmp.nu == m.nu &&
+          ((cmp.r[0] == m.r[0] && (m.op == CMP ? cmp.r[1] == m.r[1] : cmp.imm == m.imm)) ||
+           (m.op == CMP && cmp.r[0] == m.r[1] && cmp.r[1] == m.r[0] && swapUsers(k)))) {
+        drop[k] = 1;
+        any = true;
         continue;
       }
-      if (cmp && ((m.op != CMOVCC && m.op != CMOVCCM && m.op != P_MV && m.op != SETCC) ||
-                  m.r[0] == cmp->r[0] || (cmp->op == CMP && m.r[0] == cmp->r[1])))
-        cmp = nullptr;
+      if (plain)
+        cmp = m;
+      else if (cmp.op && ((flagsRW(m) & 2) || writesOf(m, cmp)))
+        cmp.op = 0;
       if (m.op != TEST || m.nu != 1)
         continue;
       u32 reg = m.r[0];
@@ -1804,7 +1848,12 @@ void X86::optCompare(MFunc& f, const Vec<u8>& in) {
       if (ok) {
         drop[k] = 1;
         any = true;
+        cmp.op = 0;
       }
+    }
+    if (cmp.op) {
+      endAt[b] = (i32)ends.n;
+      ends.push(cmp);
     }
     if (any) {
       u32 o = 0;

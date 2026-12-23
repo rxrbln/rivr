@@ -9,6 +9,11 @@
 namespace {
 const u32 NONE = ~0u;
 
+// load r, [s]; op r, r, x; store [s], r at these places of block b
+struct Rmw {
+  u32 b, load, op, store;
+};
+
 // Which spill slots and registers hold the same value: a partition, met over
 // the predecessors (Kildall, "A Unified Approach to Global Program
 // Optimization", POPL 1973). A class has slots of one size and the registers
@@ -603,6 +608,43 @@ struct Spills {
     }
   }
 
+  // the candidates whose register is dead after the store
+  void fuse(const Vec<Rmw>& found) {
+    liveness();
+    Vec<u64> cur;
+    cur.resize(W);
+    for (u32 q = found.n; q > 0;) {
+      u32 b = found[q - 1].b;
+      Vec<MInst>& is = f.blocks[b].insts;
+      for (u32 w = 0; w < W; w++)
+        cur[w] = lout[b * W + w];
+      for (u32 k = is.n; k-- > 0 && q > 0 && found[q - 1].b == b;) {
+        const Rmw c = found[q - 1];
+        if (k == c.store) {
+          u32 r = is[c.op].r[0], s = is[k].sym;
+          bool live = has(cur.p, ns + r);
+          for (u32 a : T.ri.alias[r])
+            live |= has(cur.p, ns + a);
+          q--;
+          if (!live) {
+            for (u32 j : {c.load, c.op, c.store})
+              inSlot(is, j + 1, r, s);
+            MInst x = is[c.op];
+            T.foldSpill(f, x, 1, s);
+            is[k] = x;
+            is.erase(c.op);
+            is.erase(c.load);
+            k = c.load;
+            back(x, cur.p, nullptr, open[b]);
+            continue;
+          }
+        }
+        if (!(is[k].flags & MF_DBG))
+          back(is[k], cur.p, nullptr, open[b]);
+      }
+    }
+  }
+
   void run() {
     const u32 LIMIT = 4u << 20;  // classes of all blocks kept
     if (nb > 1 && (size_t)nb * v.n <= LIMIT) {
@@ -631,4 +673,32 @@ void moveSpills(MFunc& f, Target& T, u32 first, const Vec<double>& freq) {
   // a second return finds the registers of the first
   if (first < f.slots.n && !f.returnsTwice)
     Spills(f, T, first, freq).run();
+}
+
+void fuseSpills(MFunc& f, Target& T, u32 first) {
+  Vec<Rmw> found;
+  for (u32 b = 0; b < f.blocks.n && first < f.slots.n; b++) {
+    const Vec<MInst>& is = f.blocks[b].insts;
+    u32 l = NONE, o = NONE;  // the last two instructions
+    for (u32 k = 0; k < is.n; k++) {
+      const MInst& m = is[k];
+      if (m.flags & MF_DBG)
+        continue;
+      i32 s = l != NONE ? slotOf(f, m, first) : -1;
+      if (s >= 0 && slotOf(f, is[l], first) == s && isSpillLoad(T, is[l])) {
+        const MInst& a = is[o];
+        i32 r = spillStoreReg(T, m);
+        bool ok = r >= 0 && is[l].r[0] == (u32)r && a.nd == 1 && a.nu && a.r[0] == (u32)r && a.r[1] == (u32)r;
+        for (u32 j = 2; j <= a.nu && ok; j++)
+          ok = a.r[j] < NPHYS && !T.ri.overlaps(a.r[j], (u32)r);
+        MInst x = a;
+        if (ok && T.foldSpill(f, x, 1, m.sym) && !x.nd)
+          found.push(Rmw{b, l, o, k});
+      }
+      l = o;
+      o = k;
+    }
+  }
+  if (found.n && !f.returnsTwice)
+    Spills(f, T, first, Vec<double>()).fuse(found);
 }

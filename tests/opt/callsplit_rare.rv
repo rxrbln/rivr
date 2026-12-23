@@ -1,0 +1,64 @@
+// A value that only one rare call crosses is stored around it instead of
+// saving a callee-saved register at the entry; shrink-wrapping covers the
+// functions whose frequent path needs no frame. Two calls, or one in a loop,
+// save a register once.
+// ir-target: x86-64
+// ir-only: after
+// asm: call
+// asm-not: push
+
+[4]u64 store;
+isize used;
+
+// the call, kept out of line by its recursion
+fn u64 grow(u64 v, isize d) {
+    if (d > 0)
+        return grow(v + 1, d - 1) + 1;
+    used = 0;
+    v
+}
+
+pub fn u64 put(u64 v, u64 w) {
+    if (used >= 4)
+        v += grow(v, 3);
+    store[used] = v ^ w;
+    used += 1;
+    v + w
+}
+
+// the frame is needed on every path, r crosses only the rare call
+pub fn u64 after(u64 w) {
+    u64 r = grow(w, 1) * 3;
+    if (used >= 4)
+        r ^= grow(5, 3);
+    r + (r >> 7)
+}
+
+pub fn u64 twice(u64 v, u64 w) {
+    if used >= 3 {
+        v += grow(v, 2);
+        v ^= grow(w, 1);
+    }
+    v + w
+}
+
+pub fn u64 looped(u64 v, isize n) {
+    u64 s = v;
+    for (isize i = 0; i < n; i += 1)
+        s += grow(s + i as u64, 1) ^ v;
+    s + v
+}
+
+fn main() {
+    u64 t = 0;
+    for (isize i = 0; i < 11; i += 1)
+        t = t * 3 + put(i as u64 * 7, t);
+    printf("%u %d\n", t, used);
+    printf("%u %u\n", twice(5, 9), after(11));
+    used = 4;
+    printf("%u\n", after(11));
+    used = 3;
+    printf("%u\n", twice(5, 9));
+    printf("%u %u\n", looped(3, 5), looped(3, 0));
+    printf("%u\n", store[0] ^ store[1] ^ store[2] ^ store[3]);
+}

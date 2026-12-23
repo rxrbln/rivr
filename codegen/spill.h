@@ -18,3 +18,7 @@ i32 spillStoreReg(Target& T, const MInst& m);
 // redundant on all paths, partially redundant at joins (moved into the
 // predecessors that need it, by the blocks' frequencies) and dead
 void moveSpills(MFunc& f, Target& T, u32 first, const Vec<double>& freq);
+
+// load r, [s]; op r, r, x; store [s], r with r dead after it becomes
+// op [s], x where the target has it (Target::foldSpill)
+void fuseSpills(MFunc& f, Target& T, u32 first);

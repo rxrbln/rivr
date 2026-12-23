@@ -356,7 +356,8 @@ Target* targetByName(std::string_view name);
 struct SpillStats {
   u32 stores = 0, loads = 0, folded = 0;
 };
-void regalloc(MFunc& f, Target& T, SpillStats* stats = nullptr);
+// returns the first spill slot
+u32 regalloc(MFunc& f, Target& T, SpillStats* stats = nullptr);
 // moves invariant constants and addresses out of loops (codegen/licm.cc)
 void hoistInvariants(MFunc& f, Target& T);
 // one copy of the instructions blocks end with alike, after register allocation (codegen/tails.cc)
