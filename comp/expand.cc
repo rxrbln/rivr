@@ -1402,10 +1402,7 @@ struct Expander : Rewriter {
       if (isVecTy(i->ty) || (i->op == Op::FMA ? hasFMA(M.features, i->ty) : has(i->op == Op::FSqrt ? FT_FSQRT : FT_FDIV)) ||
           (i->op == Op::FMA && i->aux && has(FT_MADD)))
         return nullptr;
-      bool sg = i->ty == IT_F32;
-      const char* h = i->op == Op::FSqrt ? (sg ? "__rv_sqrtf" : "__rv_sqrt")
-                      : i->op == Op::FMA ? (sg ? "__rv_fmaf" : "__rv_fma")
-                                         : (sg ? "__rv_fdivf" : "__rv_fdiv");
+      const char* h = floatHelper(i);
       if (S(f->name) == std::string_view(h))
         return nullptr;
       return call(h, i->ty, a, i->args.n > 1 ? i->args[1] : nullptr, i->args.n > 2 ? i->args[2] : nullptr);
@@ -1414,9 +1411,7 @@ struct Expander : Rewriter {
     case Op::FRound: {
       if (isVecTy(i->ty) || (has(FT_FROUND) && M.froundModes >> i->imm & 1))
         return nullptr;
-      static const char* const hs[][FR_COUNT] = {{"__rv_trunc", "__rv_floor", "__rv_ceil", "__rv_round", "__rv_rint"},
-                                                 {"__rv_truncf", "__rv_floorf", "__rv_ceilf", "__rv_roundf", "__rv_rintf"}};
-      const char* h = hs[i->ty == IT_F32][i->imm];
+      const char* h = floatHelper(i);
       if (S(f->name) == std::string_view(h))
         return nullptr;
       return call(h, i->ty, a);
@@ -1851,6 +1846,14 @@ bool swapStores(Inst* s) {
     any = true;
   }
   return any;
+}
+
+const char* floatHelper(const Inst* i) {
+  static const char* const names[][2] = {{"__rv_sqrt", "__rv_sqrtf"}, {"__rv_fma", "__rv_fmaf"}, {"__rv_fdiv", "__rv_fdivf"}};
+  static const char* const rounds[FR_COUNT][2] = {
+      {"__rv_trunc", "__rv_truncf"}, {"__rv_floor", "__rv_floorf"}, {"__rv_ceil", "__rv_ceilf"}, {"__rv_round", "__rv_roundf"}, {"__rv_rint", "__rv_rintf"}};
+  return (i->op == Op::FRound ? rounds[i->imm] : names[i->op == Op::FSqrt ? 0 : i->op == Op::FMA ? 1
+                                                                                                 : 2])[i->ty == IT_F32];
 }
 
 bool expandCalls(const IRModule& m, const Inst* i) {

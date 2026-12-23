@@ -143,39 +143,44 @@ struct Lower {
       td.hasEhScope = false;
     }
   }
+  // a landing pad, which keeps the exception and goes on to disp, the current
+  // block then
+  u16 landingPad(Block*& disp) {
+    curEhPad = curEhAction = 0;
+    cur = newBlock(true);
+    disp = newBlock(false);
+    u16 padIdx = regEhPad(cur);
+    Inst *ep = emit(Op::EhPtr), *es = emit(Op::EhSel);
+    emit(Op::Store, slotAt(ehPtrSlot), ep)->size = M.wordBits / 8;
+    emit(Op::Store, slotAt(ehSelSlot), es)->size = M.wordBits / 8;
+    br(disp);
+    cur = disp;
+    return padIdx;
+  }
+  // from here on cleanup() runs when an exception passes
+  template <class F>
+  void cleanupScope(u32 deferIdx, bool isTemp, F cleanup) {
+    u16 outerPad = curEhPad, outerAct = curEhAction;
+    Block* outerDisp = ehScopes.n ? ehScopes.back().dispatch : nullptr;
+    u16 act = outerAct ? addEhAction(0, outerAct) : 0;
+    Block *savedCur = cur, *disp;
+    u16 padIdx = landingPad(disp);
+    inEhCleanup = true;
+    cleanup();
+    inEhCleanup = false;
+    if (!cur->term())
+      emitEhResume(outerDisp);
+    seal(disp);
+    cur = savedCur;
+    curEhPad = outerPad;
+    curEhAction = outerAct;
+    ehScopes.push(EhScope{disp, act, padIdx, deferIdx, isTemp});
+    setEhState(padIdx, act);
+  }
   // destroyed when an exception leaves the full expression
   RIVR_NOINLINE void protectTemp(TempDtor& td) {
-    Inst* ptr = td.ptr;
-    if (f->hasEh && !inEhCleanup && !cur->term() && ptr->op == Op::Slot && ehPtrSlot != ~0u) {
-      u16 outerPad = curEhPad, outerAct = curEhAction;
-      Block* outerDisp = ehScopes.n ? ehScopes.back().dispatch : nullptr;
-      u16 act = outerAct ? addEhAction(0, outerAct) : 0;
-      Block* savedCur = cur;
-      curEhPad = 0;
-      curEhAction = 0;
-      Block* lp = newBlock(true);
-      Block* disp = newBlock(false);
-      u16 padIdx = regEhPad(lp);
-      cur = lp;
-      Inst* ep = emit(Op::EhPtr);
-      Inst* es = emit(Op::EhSel);
-      Inst* stP = emit(Op::Store, slotAt(ehPtrSlot), ep);
-      stP->size = M.wordBits / 8;
-      Inst* stS = emit(Op::Store, slotAt(ehSelSlot), es);
-      stS->size = M.wordBits / 8;
-      br(disp);
-      cur = disp;
-      inEhCleanup = true;
-      emitDtor(td);
-      inEhCleanup = false;
-      if (!cur->term())
-        emitEhResume(outerDisp);
-      seal(disp);
-      cur = savedCur;
-      curEhPad = outerPad;
-      curEhAction = outerAct;
-      ehScopes.push(EhScope{disp, act, padIdx, ~0u, true});
-      setEhState(padIdx, act);
+    if (f->hasEh && !inEhCleanup && !cur->term() && td.ptr->op == Op::Slot && ehPtrSlot != ~0u) {
+      cleanupScope(~0u, true, [&] { emitDtor(td); });
       td.hasEhScope = true;
     }
   }
@@ -3454,37 +3459,8 @@ struct Lower {
     case SK::Defer: {
       u32 dIdx = defers.n;
       defers.push(s->then_);
-      if (f->hasEh && !inEhCleanup && mod.fnUnwindResume) {
-        u16 outerPad = curEhPad, outerAct = curEhAction;
-        Block* outerDisp = ehScopes.n ? ehScopes.back().dispatch : nullptr;
-        u16 act = outerAct ? addEhAction(0, outerAct) : 0;
-        Block* savedCur = cur;
-        curEhPad = 0;
-        curEhAction = 0;
-        Block* lp = newBlock(true);
-        Block* disp = newBlock(false);
-        u16 padIdx = regEhPad(lp);
-        cur = lp;
-        Inst* ep = emit(Op::EhPtr);
-        Inst* es = emit(Op::EhSel);
-        Inst* stP = emit(Op::Store, slotAt(ehPtrSlot), ep);
-        stP->size = M.wordBits / 8;
-        Inst* stS = emit(Op::Store, slotAt(ehSelSlot), es);
-        stS->size = M.wordBits / 8;
-        br(disp);
-        cur = disp;
-        inEhCleanup = true;
-        stmt(s->then_);
-        inEhCleanup = false;
-        if (!cur->term())
-          emitEhResume(outerDisp);
-        seal(disp);
-        cur = savedCur;
-        curEhPad = outerPad;
-        curEhAction = outerAct;
-        ehScopes.push(EhScope{disp, act, padIdx, dIdx});
-        setEhState(padIdx, act);
-      }
+      if (f->hasEh && !inEhCleanup && mod.fnUnwindResume)
+        cleanupScope(dIdx, false, [&] { stmt(s->then_); });
       break;
     }
     case SK::Try: {
@@ -3499,20 +3475,8 @@ struct Lower {
         filters[ci] = filt;
         nextAct = addEhAction(filt, nextAct);
       }
-      Block* savedCur = cur;
-      curEhPad = 0;
-      curEhAction = 0;
-      Block* lp = newBlock(true);
-      Block* disp = newBlock(false);
-      u16 padIdx = regEhPad(lp);
-      cur = lp;
-      Inst* ep = emit(Op::EhPtr);
-      Inst* es = emit(Op::EhSel);
-      Inst* stP = emit(Op::Store, slotAt(ehPtrSlot), ep);
-      stP->size = M.wordBits / 8;
-      Inst* stS = emit(Op::Store, slotAt(ehSelSlot), es);
-      stS->size = M.wordBits / 8;
-      br(disp);
+      Block *savedCur = cur, *disp;
+      u16 padIdx = landingPad(disp);
       cur = savedCur;
       ehScopes.push(EhScope{disp, nextAct, padIdx});
       curEhPad = padIdx;

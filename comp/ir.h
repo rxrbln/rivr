@@ -1326,6 +1326,8 @@ void expandHalf(IRModule& m, IRFunc* f);
 void lowerSoftFloat(IRModule& m, IRFunc* f);
 // whether the generic expansion may turn i into a call of a runtime helper
 bool expandCalls(const IRModule& m, const Inst* i);
+// the helper of a float operation without instructions
+const char* floatHelper(const Inst* i);
 void tidyExpanded(IRModule& m, IRFunc* f, u32 level);
 void splitCriticalEdges(IRModule& m, IRFunc* f);
 // constants of masks and sums replaced by cheaper ones with the bits that

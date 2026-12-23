@@ -3,52 +3,41 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "fold.h"
 
-const char* preludeSoftFloat = R"RIVR(
-fn u32 __rv_round32(u32 s, i32 e, u32 sig) {
-    u32 grs = sig & 7;
-    u32 m = sig >> 3;
+// the operations that are the same for either type: $U its bits, $M those of
+// the mantissa, $X the largest exponent, $F the names' suffix
+static const char* const ops = R"RIVR(
+fn $U __rv_round$W($U s, i32 e, $U sig) {
+    $U grs = sig & 7, m = sig >> 3;
     if grs > 4 || (grs == 4 && (m & 1) != 0) {
         m += 1;
-        if e == 0 && m == 0x800000 { e = 1; }
-        else if m == 0x1000000 { m >>= 1; e += 1; }
+        if e == 0 && m == $ONE << $M { e = 1; }
+        else if m == $ONE << ($M + 1) { m >>= 1; e += 1; }
     }
-    if e >= 255 { return s | 0x7f800000; }
-    s | ((e as u32) << 23) | (m & 0x7fffff)
+    if e >= $X { return s | $INF; }
+    s | ((e as $U) << $M) | (m & $FRAC)
 }
 
-fn u64 __rv_round64(u64 s, i32 e, u64 sig) {
-    u64 grs = sig & 7;
-    u64 m = sig >> 3;
-    if grs > 4 || (grs == 4 && (m & 1) != 0) {
-        m += 1;
-        if e == 0 && m == 0x0010_0000_0000_0000 { e = 1; }
-        else if m == 0x0020_0000_0000_0000 { m >>= 1; e += 1; }
+fn $U __rv_fadd$F($U a, $U b) {
+    $U sa = a & $SIGN, sb = b & $SIGN;
+    u32 ea = ((a >> $M) & $X) as u32, eb = ((b >> $M) & $X) as u32;
+    $U ma = a & $FRAC, mb = b & $FRAC;
+    if ea == $X || eb == $X {
+        if (ea == $X && ma != 0) || (eb == $X && mb != 0) { return $NAN; }
+        if ea == $X && eb == $X { return if sa != sb { $NAN } else { a }; }
+        return if ea == $X { a } else { b };
     }
-    if e >= 2047 { return s | 0x7ff0_0000_0000_0000; }
-    s | ((e as u64) << 52) | (m & 0x000f_ffff_ffff_ffff)
-}
-
-fn u32 __rv_faddf(u32 a, u32 b) {
-    u32 sa = a & 0x80000000, sb = b & 0x80000000;
-    u32 ea = (a >> 23) & 0xff, eb = (b >> 23) & 0xff;
-    u32 ma = a & 0x7fffff, mb = b & 0x7fffff;
-    if ea == 0xff || eb == 0xff {
-        if (ea == 0xff && ma != 0) || (eb == 0xff && mb != 0) { return 0x7fc00000; }
-        if ea == 0xff && eb == 0xff { return if sa != sb { 0x7fc00000 } else { a }; }
-        return if ea == 0xff { a } else { b };
-    }
-    if ea != 0 { ma |= 0x800000; } else { ea = 1; }
-    if eb != 0 { mb |= 0x800000; } else { eb = 1; }
+    if ea != 0 { ma |= $ONE << $M; } else { ea = 1; }
+    if eb != 0 { mb |= $ONE << $M; } else { eb = 1; }
     if ea < eb || (ea == eb && ma < mb) {
-        u32 ts = sa; sa = sb; sb = ts;
+        $U ts = sa; sa = sb; sb = ts;
         u32 te = ea; ea = eb; eb = te;
-        u32 tm = ma; ma = mb; mb = tm;
+        $U tm = ma; ma = mb; mb = tm;
     }
-    u32 fa = ma << 3, fb = mb << 3;
+    $U fa = ma << 3, fb = mb << 3;
     u32 diff = ea - eb;
-    if diff >= 27 { fb = if fb != 0 { 1 } else { 0 }; }
+    if diff >= $M + 4 { fb = if fb != 0 { 1 } else { 0 }; }
     else if diff > 0 {
-        u32 st = if (fb & ((1 << diff) - 1)) != 0 { 1 } else { 0 };
+        $U st = if (fb & (($ONE << diff) - 1)) != 0 { 1 } else { 0 };
         fb = (fb >> diff) | st;
     }
     if sa == sb { fa += fb; }
@@ -57,21 +46,69 @@ fn u32 __rv_faddf(u32 a, u32 b) {
         if fa == 0 { return 0; }
     }
     i32 e = ea as i32;
-    if fa >= (1 << 27) {
+    if fa >= $ONE << ($M + 4) {
         fa = (fa >> 1) | (fa & 1);
         e += 1;
     } else {
-        while fa < (1 << 26) && e > 1 {
+        while fa < $ONE << ($M + 3) && e > 1 {
             fa <<= 1;
             e -= 1;
         }
-        if e == 1 && fa < (1 << 26) { e = 0; }
+        if e == 1 && fa < $ONE << ($M + 3) { e = 0; }
     }
-    __rv_round32(sa, e, fa)
+    __rv_round$W(sa, e, fa)
 }
 
-fn u32 __rv_fsubf(u32 a, u32 b) { __rv_faddf(a, b ^ 0x80000000) }
+fn $U __rv_fsub$F($U a, $U b) { __rv_fadd$F(a, b ^ $SIGN) }
 
+fn $U __rv_fdiv$F($U a, $U b) {
+    $U s = (a ^ b) & $SIGN;
+    i32 ea = ((a >> $M) & $X) as i32, eb = ((b >> $M) & $X) as i32;
+    $U ma = a & $FRAC, mb = b & $FRAC;
+    if ea == $X || eb == $X {
+        if (ea == $X && ma != 0) || (eb == $X && mb != 0) { return $NAN; }
+        if ea == $X && eb == $X { return $NAN; }
+        return if ea == $X { s | $INF } else { s };
+    }
+    if eb == 0 && mb == 0 { return if ea == 0 && ma == 0 { $NAN } else { s | $INF }; }
+    if ea == 0 && ma == 0 { return s; }
+    $U lead = $ONE << $M;
+    if ea != 0 { ma |= lead; } else { ea = 1; while (ma & lead) == 0 { ma <<= 1; ea -= 1; } }
+    if eb != 0 { mb |= lead; } else { eb = 1; while (mb & lead) == 0 { mb <<= 1; eb -= 1; } }
+    i32 e = ea - eb + $X / 2;
+    if ma < mb { ma <<= 1; e -= 1; }
+    $U q = 0, rem = ma;
+    for (u32 k = 0; k < $M + 3; k += 1) {
+        q <<= 1;
+        if rem >= mb {
+            rem -= mb;
+            q |= 1;
+        }
+        rem <<= 1;
+    }
+    $U sig = (q << 1) | (if rem != 0 { 1 } else { 0 });
+    if e <= 0 {
+        i32 sub = 1 - e;
+        if sub >= $M + 6 { return s; }
+        u32 sh = sub as u32;
+        $U st = if (sig & (($ONE << sh) - 1)) != 0 { 1 } else { 0 };
+        sig = (sig >> sh) | st;
+        e = 0;
+    }
+    __rv_round$W(s, e, sig)
+}
+
+fn u32 __rv_fcmp$F($U a, $U b) {
+    if (a & ($INF | $FRAC)) > $INF || (b & ($INF | $FRAC)) > $INF { return 3; }
+    if ((a | b) << 1) == 0 || a == b { return 1; }
+    $U sa = a & $SIGN, sb = b & $SIGN;
+    if sa != sb { return if sa != 0 { 0 } else { 2 }; }
+    if sa != 0 { return if a > b { 0 } else { 2 }; }
+    if a < b { 0 } else { 2 }
+}
+)RIVR";
+
+static const char* const rest = R"RIVR(
 fn u32 __rv_fmulf(u32 a, u32 b) {
     u32 s = (a ^ b) & 0x80000000;
     i32 ea = ((a >> 23) & 0xff) as i32, eb = ((b >> 23) & 0xff) as i32;
@@ -101,90 +138,6 @@ fn u32 __rv_fmulf(u32 a, u32 b) {
     u32 sig = ((p >> sh) as u32) | (if (p & mask) != 0 { 1 } else { 0 });
     __rv_round32(s, e, sig)
 }
-
-fn u32 __rv_fdivf(u32 a, u32 b) {
-    u32 s = (a ^ b) & 0x80000000;
-    i32 ea = ((a >> 23) & 0xff) as i32, eb = ((b >> 23) & 0xff) as i32;
-    u32 ma = a & 0x7fffff, mb = b & 0x7fffff;
-    if ea == 255 || eb == 255 {
-        if (ea == 255 && ma != 0) || (eb == 255 && mb != 0) { return 0x7fc00000; }
-        if ea == 255 && eb == 255 { return 0x7fc00000; }
-        return if ea == 255 { s | 0x7f800000 } else { s };
-    }
-    if eb == 0 && mb == 0 { return if ea == 0 && ma == 0 { 0x7fc00000 } else { s | 0x7f800000 }; }
-    if ea == 0 && ma == 0 { return s; }
-    if ea != 0 { ma |= 0x800000; } else { ea = 1; while (ma & 0x800000) == 0 { ma <<= 1; ea -= 1; } }
-    if eb != 0 { mb |= 0x800000; } else { eb = 1; while (mb & 0x800000) == 0 { mb <<= 1; eb -= 1; } }
-    i32 e = ea - eb + 127;
-    if ma < mb { ma <<= 1; e -= 1; }
-    u64 num = (ma as u64) << 25;
-    u64 den = mb as u64;
-    u32 q = (num / den) as u32;
-    u64 rem = num % den;
-    u32 sig = (q << 1) | (if rem != 0 { 1 } else { 0 });
-    if e <= 0 {
-        i32 sub = 1 - e;
-        if sub >= 28 { return s; }
-        u32 sh = sub as u32;
-        u32 st = if (sig & ((1 << sh) - 1)) != 0 { 1 } else { 0 };
-        sig = (sig >> sh) | st;
-        e = 0;
-    }
-    __rv_round32(s, e, sig)
-}
-
-fn u32 __rv_fcmpf(u32 a, u32 b) {
-    if (a & 0x7fffffff) > 0x7f800000 || (b & 0x7fffffff) > 0x7f800000 { return 3; }
-    if ((a | b) << 1) == 0 || a == b { return 1; }
-    u32 sa = a >> 31, sb = b >> 31;
-    if sa != sb { return if sa != 0 { 0 } else { 2 }; }
-    if sa != 0 { return if a > b { 0 } else { 2 }; }
-    if a < b { 0 } else { 2 }
-}
-
-fn u64 __rv_fadd(u64 a, u64 b) {
-    u64 sa = a & 0x8000_0000_0000_0000, sb = b & 0x8000_0000_0000_0000;
-    u32 ea = ((a >> 52) & 0x7ff) as u32, eb = ((b >> 52) & 0x7ff) as u32;
-    u64 ma = a & 0x000f_ffff_ffff_ffff, mb = b & 0x000f_ffff_ffff_ffff;
-    if ea == 0x7ff || eb == 0x7ff {
-        if (ea == 0x7ff && ma != 0) || (eb == 0x7ff && mb != 0) { return 0x7ff8_0000_0000_0000; }
-        if ea == 0x7ff && eb == 0x7ff { return if sa != sb { 0x7ff8_0000_0000_0000 } else { a }; }
-        return if ea == 0x7ff { a } else { b };
-    }
-    if ea != 0 { ma |= 0x0010_0000_0000_0000; } else { ea = 1; }
-    if eb != 0 { mb |= 0x0010_0000_0000_0000; } else { eb = 1; }
-    if ea < eb || (ea == eb && ma < mb) {
-        u64 ts = sa; sa = sb; sb = ts;
-        u32 te = ea; ea = eb; eb = te;
-        u64 tm = ma; ma = mb; mb = tm;
-    }
-    u64 fa = ma << 3, fb = mb << 3;
-    u32 diff = ea - eb;
-    if diff >= 56 { fb = if fb != 0 { 1 } else { 0 }; }
-    else if diff > 0 {
-        u64 st = if (fb & ((1 as u64 << diff) - 1)) != 0 { 1 } else { 0 };
-        fb = (fb >> diff) | st;
-    }
-    if sa == sb { fa += fb; }
-    else {
-        fa -= fb;
-        if fa == 0 { return 0; }
-    }
-    i32 e = ea as i32;
-    if fa >= (1 as u64 << 56) {
-        fa = (fa >> 1) | (fa & 1);
-        e += 1;
-    } else {
-        while fa < (1 as u64 << 55) && e > 1 {
-            fa <<= 1;
-            e -= 1;
-        }
-        if e == 1 && fa < (1 as u64 << 55) { e = 0; }
-    }
-    __rv_round64(sa, e, fa)
-}
-
-fn u64 __rv_fsub(u64 a, u64 b) { __rv_fadd(a, b ^ 0x8000_0000_0000_0000) }
 
 fn u64 __rv_fmul(u64 a, u64 b) {
     u64 s = (a ^ b) & 0x8000_0000_0000_0000;
@@ -223,51 +176,6 @@ fn u64 __rv_fmul(u64 a, u64 b) {
         e = 0;
     }
     __rv_round64(s, e, sig)
-}
-
-fn u64 __rv_fdiv(u64 a, u64 b) {
-    u64 s = (a ^ b) & 0x8000_0000_0000_0000;
-    i32 ea = ((a >> 52) & 0x7ff) as i32, eb = ((b >> 52) & 0x7ff) as i32;
-    u64 ma = a & 0x000f_ffff_ffff_ffff, mb = b & 0x000f_ffff_ffff_ffff;
-    if ea == 2047 || eb == 2047 {
-        if (ea == 2047 && ma != 0) || (eb == 2047 && mb != 0) { return 0x7ff8_0000_0000_0000; }
-        if ea == 2047 && eb == 2047 { return 0x7ff8_0000_0000_0000; }
-        return if ea == 2047 { s | 0x7ff0_0000_0000_0000 } else { s };
-    }
-    if eb == 0 && mb == 0 { return if ea == 0 && ma == 0 { 0x7ff8_0000_0000_0000 } else { s | 0x7ff0_0000_0000_0000 }; }
-    if ea == 0 && ma == 0 { return s; }
-    if ea != 0 { ma |= 0x0010_0000_0000_0000; } else { ea = 1; while (ma & 0x0010_0000_0000_0000) == 0 { ma <<= 1; ea -= 1; } }
-    if eb != 0 { mb |= 0x0010_0000_0000_0000; } else { eb = 1; while (mb & 0x0010_0000_0000_0000) == 0 { mb <<= 1; eb -= 1; } }
-    i32 e = ea - eb + 1023;
-    if ma < mb { ma <<= 1; e -= 1; }
-    u64 q = 0, rem = ma;
-    for (u32 k = 0; k < 55; k += 1) {
-        q <<= 1;
-        if rem >= mb {
-            rem -= mb;
-            q |= 1;
-        }
-        rem <<= 1;
-    }
-    u64 sig = (q << 1) | (if rem != 0 { 1 } else { 0 });
-    if e <= 0 {
-        i32 sub = 1 - e;
-        if sub >= 58 { return s; }
-        u32 sh = sub as u32;
-        u64 st = if (sig & ((1 as u64 << sh) - 1)) != 0 { 1 } else { 0 };
-        sig = (sig >> sh) | st;
-        e = 0;
-    }
-    __rv_round64(s, e, sig)
-}
-
-fn u32 __rv_fcmp(u64 a, u64 b) {
-    if (a & 0x7fff_ffff_ffff_ffff) > 0x7ff0_0000_0000_0000 || (b & 0x7fff_ffff_ffff_ffff) > 0x7ff0_0000_0000_0000 { return 3; }
-    if ((a | b) << 1) == 0 || a == b { return 1; }
-    u64 sa = a >> 63, sb = b >> 63;
-    if sa != sb { return if sa != 0 { 0 } else { 2 }; }
-    if sa != 0 { return if a > b { 0 } else { 2 }; }
-    if a < b { 0 } else { 2 }
 }
 
 fn u64 __rv_f32_to_f64(u32 a) {
@@ -377,7 +285,7 @@ fn u64 __rv_i32_to_f64(i32 a) {
 }
 )RIVR";
 
-const char* preludeSoftFloat64 = R"RIVR(
+static const char* const words64 = R"RIVR(
 fn u64 __floatundidf(u64 a) {
     if a == 0 { return 0; }
     u32 z = clz(a) as u32;
@@ -431,6 +339,29 @@ fn u64 __fixunssfdi(u32 a) { __fixunsdfdi(__rv_f32_to_f64(a)) }
 fn i64 __fixsfdi(u32 a) { __fixdfdi(__rv_f32_to_f64(a)) }
 )RIVR";
 
+void preludeSoftFloat(StrBuf& o, bool w64) {
+  static const char* const names[] = {"$ONE", "$SIGN", "$FRAC", "$INF", "$NAN", "$U", "$W", "$M", "$X", "$F"};
+  static const char* const types[][countof(names)] = {
+      {"(1 as u32)", "0x80000000", "0x7fffff", "0x7f800000", "0x7fc00000", "u32", "32", "23", "255", "f"},
+      {"(1 as u64)", "0x8000_0000_0000_0000", "0x000f_ffff_ffff_ffff", "0x7ff0_0000_0000_0000", "0x7ff8_0000_0000_0000", "u64", "64", "52",
+       "2047", ""}};
+  for (auto& type : types)
+    for (std::string_view t = ops; !t.empty();) {
+      size_t at = std::min(t.find('$'), t.size());
+      o.put(t.substr(0, at));
+      t.remove_prefix(at);
+      for (u32 k = 0; k < countof(names); k++)
+        if (std::string_view n = names[k]; t.substr(0, n.size()) == n) {
+          o.put(type[k]);
+          t.remove_prefix(n.size());
+          break;
+        }
+    }
+  o.put(rest);
+  if (w64)
+    o.put(words64);
+}
+
 namespace {
 
 struct SoftFP : Rewriter {
@@ -480,17 +411,10 @@ struct SoftFP : Rewriter {
       return call(i->ty == IT_F32 ? "__rv_fsubf" : "__rv_fsub", wt, a, b);
     case Op::FMul:
       return call(i->ty == IT_F32 ? "__rv_fmulf" : "__rv_fmul", wt, a, b);
-    case Op::FDiv:
-      return call(i->ty == IT_F32 ? "__rv_fdivf" : "__rv_fdiv", wt, a, b);
+    case Op::FDiv: return call(floatHelper(i), wt, a, b);
     case Op::FSqrt:
-      return call(i->ty == IT_F32 ? "__rv_sqrtf" : "__rv_sqrt", wt, a);
-    case Op::FMA:
-      return call(i->ty == IT_F32 ? "__rv_fmaf" : "__rv_fma", wt, a, b, i->args[2]);
-    case Op::FRound: {
-      static const char* const hs[][FR_COUNT] = {{"__rv_trunc", "__rv_floor", "__rv_ceil", "__rv_round", "__rv_rint"},
-                                                 {"__rv_truncf", "__rv_floorf", "__rv_ceilf", "__rv_roundf", "__rv_rintf"}};
-      return call(hs[i->ty == IT_F32][i->imm], wt, a);
-    }
+    case Op::FRound: return call(floatHelper(i), wt, a);
+    case Op::FMA: return call(floatHelper(i), wt, a, b, i->args[2]);
     case Op::FMin:
     case Op::FMax: {
       // a < b ? a : b (or a > b ? a : b); note: compares are already lowered

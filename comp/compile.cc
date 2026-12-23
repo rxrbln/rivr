@@ -246,6 +246,7 @@ void preludeDiv64(StrBuf& s, bool recip);
 void preludeAtomic64(StrBuf& s);
 void preludeFloat(StrBuf& s, bool sqrt, bool fma, bool round);
 void preludeTls(StrBuf& s, const char* set, u32 mmap, i32 head);
+void preludeSoftFloat(StrBuf& s, bool w64);
 #endif
 
 // every virtual register an instruction reads is defined somewhere in the
@@ -833,15 +834,9 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
     addBuf(tls);
   }
   if (T.softFloat) {
-    extern const char* preludeSoftFloat;
-    if (W == 64) {
-      extern const char* preludeSoftFloat64;
-      StrBuf sf;
-      sf.put(preludeSoftFloat).put(preludeSoftFloat64);
-      addBuf(sf);
-    } else {
-      addSrc(preludeSoftFloat);
-    }
+    StrBuf sf;
+    preludeSoftFloat(sf, W == 64);
+    addBuf(sf);
   }
 }
 
