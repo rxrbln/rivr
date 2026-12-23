@@ -108,6 +108,27 @@ void vecInsertRaw(VecRaw* v, u32 i, const void* elem, size_t sz);
 void vecEraseRaw(VecRaw* v, u32 i, size_t sz);
 void trimVecRaw(VecRaw* v, size_t sz, u32 maxBytes = 16384);
 void trimNestedVecRaw(VecRaw* v, size_t innerSz, u32 maxOuter = 64, u32 maxInnerBytes = 4096);
+// n elements at p become v, trivial ones of a word or less by the shared code
+template <class T>
+void fillN(VecRaw* r, T* p, u32 n, const T& v) {
+  auto as = [&](auto b, auto fill) {
+    memcpy(&b, &v, sizeof(b));
+    fill(r, b);
+  };
+  constexpr size_t SZ = std::is_trivially_copyable<T>::value ? sizeof(T) : 0;
+  if constexpr (SZ == 1)
+    as(u8(), vecFill1);
+  else if constexpr (SZ == 2)
+    as(u16(), vecFill2);
+  else if constexpr (SZ == 4)
+    as(u32(), vecFill4);
+  else if constexpr (SZ == 8)
+    as(u64(), vecFill8);
+  else
+    for (u32 i = 0; i < n; i++)
+      p[i] = v;
+}
+
 // scratch vectors to trim (trimVecs): each with its element size
 struct TrimVec {
   VecRaw* v;
@@ -320,28 +341,7 @@ struct Vec {
     else
       resizeObj(m);
   }
-  void fill(const T& v) {
-    if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 1) {
-      u8 b;
-      memcpy(&b, &v, 1);
-      vecFill1(raw(), b);
-    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 2) {
-      u16 b;
-      memcpy(&b, &v, 2);
-      vecFill2(raw(), b);
-    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 4) {
-      u32 b;
-      memcpy(&b, &v, 4);
-      vecFill4(raw(), b);
-    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 8) {
-      u64 b;
-      memcpy(&b, &v, 8);
-      vecFill8(raw(), b);
-    } else {
-      for (u32 i = 0; i < n; i++)
-        p[i] = v;
-    }
-  }
+  void fill(const T& v) { fillN(raw(), p, n, v); }
   void assign(u32 m, const T& v) {
     if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 1) {
       u8 b;
@@ -490,28 +490,7 @@ struct SmallVec {
     }
   }
   VecRaw* raw() { return (VecRaw*)this; }
-  void fill(const T& v) {
-    if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 1) {
-      u8 b;
-      memcpy(&b, &v, 1);
-      vecFill1(raw(), b);
-    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 2) {
-      u16 b;
-      memcpy(&b, &v, 2);
-      vecFill2(raw(), b);
-    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 4) {
-      u32 b;
-      memcpy(&b, &v, 4);
-      vecFill4(raw(), b);
-    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 8) {
-      u64 b;
-      memcpy(&b, &v, 8);
-      vecFill8(raw(), b);
-    } else {
-      for (u32 i = 0; i < n; i++)
-        p[i] = v;
-    }
-  }
+  void fill(const T& v) { fillN(raw(), p, n, v); }
   void assign(u32 m, const T& v) {
     reserve(m);
     n = m;

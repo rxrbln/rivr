@@ -241,36 +241,16 @@ static const OpCost p10[OC_COUNT] = {
 // (two fdiv in parallel average 15 cycles); dependent FX ops every other
 // cycle, load-use penalties 2 and 4 (FP) beyond it (970FX User's Manual
 // 1.2.1.1, 6.1); multiply, divide and branch latencies: no public source
+// 970 (G5): the POWER4 core with a VMX unit; its simple, complex and float
+// ops take 19, 22 and 25 stages (970FX User's Manual 1.2.1.1): 2, 5 and 8,
+// the simple one's 2 itself without public source
 enum { P4_FX1 = 1,
        P4_FX2 = 2,
        P4_LS = 12,
        P4_FP = 48,
-       P4_BR = 64 };
+       P4_BR = 64,
+       G5_VX = 128 };
 static const OpCost p4[OC_COUNT] = {
-    {},
-    {2, 1, 1, P4_FX1 | P4_FX2},
-    {2, 1, 1, P4_FX1 | P4_FX2},
-    {5, 4, 1, P4_FX1 | P4_FX2},
-    {7, 6, 1, P4_FX1 | P4_FX2},
-    {36, 35, 1, P4_FX2},
-    {68, 67, 1, P4_FX2},
-    {4, 1, 1, P4_LS},
-    {6, 1, 1, P4_LS},
-    {1, 1, 1, P4_LS},
-    {2, 1, 1, P4_BR},
-    {6, 1, 1, P4_FP},
-    {6, 1, 1, P4_FP},
-    {33, 28, 1, P4_FP},
-    {},
-    {},
-    {},
-};
-
-// 970 (G5): the POWER4 core with a VMX unit; its simple, complex and float
-// ops take 19, 22 and 25 stages (970FX User's Manual 1.2.1.1): 2, 5 and 8,
-// the simple one's 2 itself without public source
-enum { G5_VX = 128 };
-static const OpCost g5[OC_COUNT] = {
     {},
     {2, 1, 1, P4_FX1 | P4_FX2},
     {2, 1, 1, P4_FX1 | P4_FX2},
@@ -1181,7 +1161,7 @@ static const CpuModel models[] = {
     // (about 20 cycles) where a load reads an older store's bytes in its group
     // or fewer than four instructions after it (970FX User's Manual 6.1, 6.2)
     {"power4", "ppc64 ppc64be ppc64le-krnl", "fsqrt", true, 5, 0, false, p4, 0, 0, 0, false, false, 0, 32, 32, 0, 0, false, 0, false, 5, 6, 4, 20},
-    {"970", "ppc64be ppc64-krnl", "fsqrt,altivec", true, 5, 0, false, g5, 0, 0, 0, false, false, 0, 32, 32, 0, 0, false, 0, false, 5, 6, 4, 20},
+    {"970", "ppc64be ppc64-krnl", "fsqrt,altivec", true, 5, 0, false, p4, 0, 0, 0, false, false, 0, 32, 32, 0, 0, false, 0, false, 5, 6, 4, 20},
     {"power6", "ppc64 ppc64be ppc64le-krnl", "fsqrt,altivec,fprnd", false, 5, 0, false, p6s, 0, 0, 0, false, false, 0},
     {"e5500", "ppc64be", "isel,popcntd,ldbrx", false, 2, 0, false, e55, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"e6500", "ppc64be", "isel,popcntd,ldbrx,altivec,prefetch,absdu", false, 2, 0, false, e65, 0, 0, 0, false, false, 0, 0, 0, 64},

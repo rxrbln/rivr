@@ -3,9 +3,9 @@
 # axis at a time: each step's program is four times the last one's size, so
 # a step that costs much more than four times shows a pass that is not
 # linear. The axes: funcs (many functions), fn (one function's statements),
-# expr (an expression's depth), nest (nested blocks), switch (cases), array
-# (a constant array's elements). Each line: source size, CPU seconds, peak
-# memory, image size and whether the program ran.
+# expr (an expression's depth) and nest (nested blocks), both within
+# MAX_NEST, switch (cases), array (a constant array's elements). Each line:
+# source size, CPU seconds, peak memory, image size and whether the program ran.
 # usage: tests/fuzz/scale.sh AXIS [STEPS [TARGET [OPTION...]]]   (default: 4 steps, the host, -O2)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
@@ -16,8 +16,8 @@ RIVR_BIN=${RIVR:-build/rivr}
 case $1 in
 funcs) n=250 gen="--funcs" ;;
 fn) n=500 gen="--funcs 2 --isolate 0 --budget 100000000 --stmts" ;;
-expr) n=250 gen="--funcs 4 --deep-expr" ;;
-nest) n=50 gen="--funcs 4 --deep-nest" ;;
+expr) n=3 gen="--funcs 4 --deep-expr" ;;
+nest) n=3 gen="--funcs 4 --deep-nest" ;;
 switch) n=1000 gen="--funcs 4 --big-switch" ;;
 array) n=100000 gen="--funcs 4 --big-array" ;;
 *) sed -n 's/^# usage: /usage: /p' "$0"; exit 2 ;;
