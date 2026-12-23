@@ -54,5 +54,11 @@ cases() {
 # one value joined from all cases, and cases almost dense enough for tables
 cases 48000 2 1 "r = g("
 cases 120000 11 100 "g("
+# returns that need the frame, each block before them once the one behind it has it
+awk 'BEGIN {
+	print "int g(int);\nvoid k(int);\nvoid f(long a, int b) {"
+	for (i = 0; i < 80000; i++) print "  if ((a * " 2 * i + 3 " ^ b) == " i ") { g(b + " i "); k(b); return; }"
+	print "  g(b - 1);\n  k(b);\n}" }' > "$d/k.c"
+compile "a frame for a chain of blocks" -O1 --target ppc
 [ $fails = 0 ] && echo "scaling passed"
 exit $fails

@@ -897,27 +897,48 @@ bool frameBlocks(MFunc& f, Target& T, const Vec<u8>& need, Vec<u8>& at) {
   act.resize(nb);
   for (u32 b = 0; b < nb; b++)
     act[b] = reach[b] && (need[b] || (up[b] && down[b]));
-  // all of the edges in (out) from (to) blocks with the frame, any without
-  auto all = [&](const Vec<u32>& bs) {
-    bool r = bs.n;
-    for (u32 b : bs)
-      r &= act[b] || !reach[b];
-    return r;
-  };
   auto any = [&](const Vec<u32>& bs) {
     for (u32 b : bs)
       if (act[b])
         return true;
     return false;
   };
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (u32 b = 0; b < nb; b++) {
-      if (act[b] || !reach[b])
-        continue;
-      const Vec<u32>& to = f.blocks[b].succs;
-      if (all(preds[b]) || (all(to) && (to.n > 1 || any(preds[to[0]]))))
-        act[b] = changed = true;
+  // blocks all of whose edges in, or out, are of blocks with the frame get it
+  // as well: in, out count the edges of others, fed has a predecessor with it
+  Vec<u32> in, out;
+  Vec<u8> fed;
+  in.assign(nb, 0);
+  out.assign(nb, 0);
+  fed.assign(nb, 0);
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs) {
+      in[s] += reach[b];
+      out[b] += reach[s];
+    }
+  for (u32 b = 0; b < nb; b++)
+    if (act[b])
+      work.push(b);
+  auto check = [&](u32 b) {
+    const Vec<u32>& to = f.blocks[b].succs;
+    if (!act[b] && reach[b] && ((preds[b].n && !in[b]) || (to.n && !out[b] && (to.n > 1 || fed[to[0]])))) {
+      act[b] = 1;
+      work.push(b);
+    }
+  };
+  while (work.n) {
+    u32 b = work.back();
+    work.pop();
+    for (u32 p : preds[b]) {
+      out[p]--;
+      check(p);
+    }
+    for (u32 s : f.blocks[b].succs) {
+      in[s]--;
+      bool first = !fed[s];
+      fed[s] = 1;
+      check(s);
+      for (u32 k = 0; first && k < preds[s].n; k++)
+        check(preds[s][k]);
     }
   }
   if (act[0])
