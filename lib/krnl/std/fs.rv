@@ -54,6 +54,10 @@ fn i64 file_error(i64 r) {
         return -16;
     if (r == KRNL_ERR_XDEV)
         return -18;
+    if (r == KRNL_ERR_NOTDIR)
+        return -20;
+    if (r == KRNL_ERR_NOTEMPTY)
+        return -ENOTEMPTY;
     if (r == KRNL_ERR_INVAL) -22 else -5
 }
 
@@ -145,14 +149,16 @@ pub fn i64 readlink(*u8 path, *u8 buf, i64 n) {
     len
 }
 
-pub fn i64 unlink(*u8 path) {
+fn i64 remove(*u8 path, u32 flags) {
     i64 r = KRNL_ERR_AGAIN;
     while (r == KRNL_ERR_AGAIN)
-        r = krnl_ring_call(KRNL_OP_UNLINK, 0, path as usize as u64, krnl_cstrlen(path), 0);
+        r = krnl_ring_call(KRNL_OP_UNLINK, 0, path as usize as u64, krnl_cstrlen(path), flags);
     file_error(r)
 }
 
-pub fn i64 rmdir(*u8 path) return unlink(path);
+pub fn i64 unlink(*u8 path) return remove(path, 0);
+
+pub fn i64 rmdir(*u8 path) return remove(path, KRNL_UNLINK_DIR);
 
 pub fn i64 chdir(*u8 path) {
     i64 rc = KRNL_ERR_AGAIN;

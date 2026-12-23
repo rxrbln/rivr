@@ -46,6 +46,7 @@ pub const i64 SIGSYS = 31;
 pub const i64 SIG_MAX = 64;  // the highest signal number
 pub const i64 EAGAIN = 11;
 pub const i64 ENOSYS = 38;
+pub const i64 ENOTEMPTY = 39;
 pub const i64 EADDRINUSE = 98;
 pub const i64 SA_RESTART = 0x10000000;
 pub const i64 SIGSET_SIZE = 8;
@@ -146,7 +147,6 @@ const isize ENOSPC = 28;
 const isize EPIPE = 32;
 const isize ERANGE = 34;
 const isize ENAMETOOLONG = 36;
-const isize ENOTEMPTY = 39;
 const isize EOVERFLOW = 75;
 const isize EALREADY = 114;
 const isize EINPROGRESS = 115;
@@ -204,7 +204,7 @@ fn isize fail() {
     if (e == 112)
         return -ENOSPC;
     if (e == 145)
-        return -ENOTEMPTY;
+        return -(ENOTEMPTY as isize);
     if (e == 193)
         return -ENOEXEC;
     if (e == 206)

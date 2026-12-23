@@ -2,6 +2,10 @@
 -- exit 0 a=no c=no
 == nonempty fails
 -- exit 1 exists=yes
+== text of the error
+rmdir: failed to remove 'nonempty': Directory not empty
+rmdir: failed to remove 'nonempty/f': Not a directory
+-- file=yes
 == missing fails
 -- exit 1
 == -p parents

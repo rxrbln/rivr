@@ -21,6 +21,10 @@ echo "== nonempty fails"
 $PROG "$d/nonempty" 2>/dev/null
 echo "-- exit $? exists=$(test -d "$d/nonempty" && echo yes || echo no)"
 
+echo "== text of the error"
+(cd "$d" && "$prog_abs" nonempty nonempty/f 2>&1) | sed 's,^.*rmdir: ,rmdir: ,'
+echo "-- file=$(test -f "$d/nonempty/f" && echo yes || echo no)"
+
 echo "== missing fails"
 $PROG "$d/nope" 2>/dev/null
 echo "-- exit $?"
