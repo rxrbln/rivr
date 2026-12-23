@@ -12,7 +12,7 @@ typedef unsigned int u32;
 struct cells {
   int n;
   u8 k;
-  u32 sum;
+  _Alignas(4) u32 sum;  // (m68k: 2)
   u16 size[4];
 };
 
