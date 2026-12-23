@@ -172,18 +172,20 @@ RIVR_NOINLINE bool Opt::below(Inst* c, bool truth, Inst* v, u32 b, bool sign, bo
   return false;
 }
 
-// a branch on p < n (or p > lo when dec) with a b-bit bound dominates B
+// a branch on p < n (or p > lo when dec) with a b-bit bound dominates B:
+// among the compares of p, or of what p extends
 RIVR_NOINLINE bool Opt::guardedBelowBlk(Block* B, Inst* p, u32 b, bool sign, bool dec, u32 depth) {
-  for (i32 d = (i32)B->id; d > 0 && idom[d] >= 0 && idom[d] != d; d = idom[d]) {
-    Block* D = f->blocks[(u32)d];
-    if (D->preds.n != 1)
-      continue;
-    Inst* t = D->preds[0]->term();
-    if (t && t->op == Op::CondBr && t->tgt[0] != t->tgt[1] &&
-        ((t->tgt[0] == D && below(t->args[0], true, p, b, sign, dec, depth)) ||
-         (t->tgt[1] == D && below(t->args[0], false, p, b, sign, dec, depth))))
-      return true;
-  }
+  bool ext = (p->op == Op::SExt || p->op == Op::ZExt) && p->imm == b;
+  for (Inst* v : {p, ext ? p->args[0] : nullptr})
+    for (u32 k = 0; v && k < v->users.n; k++) {
+      Inst* c = v->users[k];
+      if (c->op != Op::LtS && c->op != Op::LtU && c->op != Op::LeS && c->op != Op::LeU && c->op != Op::Eq && c->op != Op::Ne)
+        continue;
+      for (Inst* t : c->users)
+        for (u32 q = 0; q < 2 && t->op == Op::CondBr && t->tgt[0] != t->tgt[1]; q++)
+          if (t->tgt[q]->preds.n == 1 && dominates(t->tgt[q], B) && below(c, !q, p, b, sign, dec, depth))
+            return true;
+    }
   return false;
 }
 
