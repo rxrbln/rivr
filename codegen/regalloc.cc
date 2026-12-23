@@ -2120,19 +2120,22 @@ void Allocator::linearScan() {
         });
       bool avoid = false;
       if (pick < 0) {
-        // an unrestricted vreg overlapping restricted ones leaves them their
-        // subset where another register is free; also leave registers held by
+        // an unrestricted vreg overlapping restricted ones leaves them as many
+        // registers of their subset where another one is free; also leave registers held by
         // inactive copy-hinted intervals so their partners can coalesce into them
         if (!(x < f.vsub.n && f.vsub[x])) {
           while (restLo < restricted.n && liveEnd[restricted[restLo]] < pos)
             restLo++;
-          for (u32 k = restLo; k < restricted.n && !avoid; k++) {
+          u32 room = 0;
+          for (u32 r : ord(c))
+            room += inSub(r) && allowed(x, r) && checkFree(r);
+          for (u32 k = restLo; k < restricted.n && room && !avoid; k++) {
             u32 y = restricted[k];
             if (live[y].start() > end)
               break;
             if (liveEnd[y] < pos)
               continue;
-            avoid = ix.intersectFrom(live[y], liveCur[y]) != NONE;
+            avoid = ix.intersectFrom(live[y], liveCur[y]) != NONE && !--room;
           }
         }
         RegSet inact = inactHintSet[c];
