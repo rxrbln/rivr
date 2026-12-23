@@ -365,13 +365,13 @@ pub fn i64 ficlone(i64 dst_fd, i64 src_fd) return -38;
 pub struct Dir {
     i64 fd, err;
     private [2048]u8 raw;
-    private [256]u8 ent;
+    private [257]u8 ent;  // 255 bytes, "/" and the end
     private isize pos, len;
 
     Dir(*u8 path) {
         fd = open(path);
         if fd < 0 {
-            err = -2;
+            err = file_error(fd);
             fd = -1;
         }
     }
