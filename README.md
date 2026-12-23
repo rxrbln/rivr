@@ -63,7 +63,8 @@ indices with a run-time check that they do not wrap. A bound `<=` that may be
 the largest 32-bit value on a 32-bit target, where the loop would not end,
 stays scalar. A counter or sum that the
 loop keeps in memory lives in a register in a vectorized copy of the loop, which
-runs where nothing overlaps it. Byte swaps are lane operations, and values
+runs where nothing overlaps it; a value the loop only loads (`a[i] ^= s->k`) is
+loaded once there. Byte swaps are lane operations, and values
 computed before a widening are computed in the narrow lanes.
 The vectorizer handles unswitched counted loops, private vector accumulators
 across loop branches, adjacent array-row disjointness, descending unit-stride

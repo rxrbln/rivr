@@ -1,0 +1,29 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// a value loaded in every iteration is one load before the vector loop,
+// entered where no store of the loop overlaps it
+// ir-target: x86-64
+// ir-count: 15 :v32 = xor
+struct S {
+    i32 key;
+    *i32 p;
+}
+
+i32 g;
+
+pub fn field(*i32 a, isize n, *S s) {
+    for (isize i = 0; i < n; i += 1)
+        a[i] = a[i] ^ s.key;
+}
+
+pub fn global(*i32 a, *i32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        a[i] = b[i] ^ g;
+}
+
+pub fn pointer(*i32 a, isize n, *S s) {
+    for (isize i = 0; i < n; i += 1)
+        s.p[i] = a[i] ^ 5;
+}
+
+fn main() {}

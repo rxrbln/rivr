@@ -4410,6 +4410,31 @@ RIVR_NOINLINE bool Opt::nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>&
   return true;
 }
 
+// load s of every iteration, from an address the loop does not store to:
+// one load before it, stores that may overlap checked
+RIVR_NOINLINE void Opt::readIn(const Loop& L, Inst* s, Block* latch, const Vec<Inst*>& acc, Vec<Promo>& ps, Vec<Inst*>& chk) {
+  Inst* X = s->args[0];
+  Promo p{X, s->size, s->ty, chk.n, 0, s->tc, (u8)s->aux, s};
+  bool ok = dominates(s->bb, latch);
+  u32 j = 0;
+  Vec<Inst*> st;
+  for (Inst* i : acc) {
+    Inst *a = i->args[0], *lo;
+    if (sameAddr(a, X)) {
+      ok &= i->op == Op::Load && i->size == s->size && i->ty == s->ty && i->sign == s->sign && i->tc == s->tc && i->aux == s->aux;
+    } else if (i->op == Op::Store && mayAlias(a, i->size, X, s->size, nullptr, i->tc, s->tc)) {
+      ok &= dominates(i->bb, latch) && affineOf(&L, nullptr, 1, a, lo, st, false, nullptr, j);
+      chk.push(i);
+    }
+  }
+  p.cn = chk.n - p.c0;
+  if (ok && chk.n <= 8)
+    ps.push(p);
+  else
+    while (chk.n > p.c0)
+      chk.pop();
+}
+
 // with G, a loop tested in its header (before rotation): G, the only
 // predecessor of its preheader, enters it where nothing overlaps and an
 // iteration runs, else other
@@ -4461,6 +4486,10 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
     bool seen = false, sure = false;
     for (Promo& p : ps)
       seen |= sameAddr(p.X, X);
+    if (G && s->op == Op::Load && !seen && invariant(L, X)) {
+      readIn(L, s, cl.L, acc, ps, chk);
+      continue;
+    }
     if (s->op != (vectors ? Op::VStore : Op::Store) || !invariant(L, X) || seen)
       continue;
     Promo p{X, s->size, s->args[1]->ty, chk.n, 0, s->tc, (u8)s->aux};
@@ -4555,7 +4584,12 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
     other->preds.push(G);
     f->cfgEpoch++;
     for (Promo& p : ps)
-      promoteIn(body, L.P, p.X, p.sz, p.ty, p.tc, p.aux);
+      if (!p.load)
+        promoteIn(body, L.P, p.X, p.sz, p.ty, p.tc, p.aux);
+      else if (Inst* x = hoistExpr(L, p.load, L.P); true)
+        for (Inst* i : acc)
+          if (i != x && !i->dead && sameAddr(i->args[0], p.X))
+            replace(i, x);
     return true;
   }
   if (chk.n) {
@@ -4608,7 +4642,8 @@ RIVR_NOINLINE Block* Opt::promotedCopy(Block* H, Inst*& enter) {
       ops += i->op != Op::Phi && !isC(i);
       if (i->vol || i->op == Op::VLoad || i->op == Op::VStore || (i->op != Op::Store && isMemBarrier(i->op)))
         return nullptr;
-      cand |= i->op == Op::Store && (invariant(L, i->args[0]) || invOp(L, i->args[0])) && dominates(b, L.latches[0]);
+      cand |= (i->op == Op::Store || i->op == Op::Load) && (invariant(L, i->args[0]) || invOp(L, i->args[0])) &&
+              dominates(b, L.latches[0]);
     }
   if (!cand || ops > 64)
     return nullptr;

@@ -883,9 +883,10 @@ struct Opt : OptEpochs {
     Inst* X;
     u32 sz;
     u8 ty;
-    u32 c0, cn;  // chk[c0 ..] the cn accesses that may alias X
-    u8 tc;       // the TypeClass of all accesses of X, else TC_ANY
-    u8 aux;      // misaligned flag OR'd across accesses of X
+    u32 c0, cn;            // chk[c0 ..] the cn accesses that may alias X
+    u8 tc;                 // the TypeClass of all accesses of X, else TC_ANY
+    u8 aux;                // misaligned flag OR'd across accesses of X
+    Inst* load = nullptr;  // X is only read: its first load
   };
   bool countedTest(const Loop& L, Inst*& i0, Inst*& n, bool& down);
 
@@ -909,6 +910,7 @@ struct Opt : OptEpochs {
     return affineOf(nullptr, &ls, m, x, a, s, emit, G, j, depth);
   }
   bool nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>& ps, const Vec<Inst*>& chk, bool emit, Block* G, u32& j, Inst*& bad);
+  void readIn(const Loop& L, Inst* s, Block* latch, const Vec<Inst*>& acc, Vec<Promo>& ps, Vec<Inst*>& chk);
   bool promoteLoop(Loop& L, Block* G = nullptr, Block* other = nullptr);
   Block* promotedCopy(Block* H, Inst*& enter);
   bool promoteLoops();
