@@ -2333,28 +2333,29 @@ void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom)
 
 void irLoopBody(IRFunc* f, Block* header, const Vec<Block*>& latches, Vec<u8>& in, Vec<Block*>* body, const Vec<Block*>* rpo) {
   in.assign(f->blocks.n, 0);
-  in[header->id] = 1;
-  Vec<Block*> work;
-  for (Block* l : latches)
-    if (!in[l->id]) {
-      in[l->id] = 1;
-      work.push(l);
+  Vec<Block*> own, &work = body ? *body : own;
+  work.clear();
+  auto add = [&](Block* b) {
+    if (!in[b->id]) {
+      in[b->id] = 1;
+      work.push(b);
     }
-  while (work.n) {
-    Block* b = work.back();
-    work.pop();
+  };
+  add(header);
+  for (Block* l : latches)
+    add(l);
+  for (u32 k = 1; k < work.n; k++) {
+    Block* b = work[k];  // the vector may move
     for (Block* p : b->preds)
-      if (!in[p->id]) {
-        in[p->id] = 1;
-        work.push(p);
-      }
+      add(p);
   }
-  if (body) {
+  if (body && rpo) {
     body->clear();
-    const Vec<Block*>& src = rpo ? *rpo : f->blocks;
-    for (Block* b : src)
+    for (Block* b : *rpo)
       if (in[b->id])
         body->push(b);
+  } else if (body) {
+    msort(*body, [](Block* a, Block* b) { return a->id < b->id; });
   }
 }
 
@@ -2561,10 +2562,16 @@ void removeEdge(IRFunc* f, Block* from, Block* to) {
 // block's start, one used in another block to its end)
 static bool intVal(Inst* i) { return i->ty != IT_VOID && !isFloatTy(i->ty) && !isVecTy(i->ty) && i->op != Op::Const; }
 i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
-  static Vec<u8> seen;
+  static Vec<u32> seen;  // gen: a value of outside, gen + 1: one inside, else neither
   static Vec<i32> from, to, delta;
   static Vec<Inst*> vals;
-  seen.assign(f->nextId, 0);
+  static u32 gen;
+  if (seen.n < f->nextId)
+    seen.resize(f->nextId);
+  if ((gen += 2) == 0) {
+    seen.fill(0);
+    gen = 2;
+  }
   from.resize(f->nextId);
   to.resize(f->nextId);
   auto foldedAddr = [&](Inst* x, Block* b) {
@@ -2590,8 +2597,8 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
     for (Inst* i : b->insts)
       n += i->op != Op::DbgValue;
     auto touch = [&](Inst* v, i32 s, i32 e) {
-      if (seen[v->id] != 2) {
-        seen[v->id] = 2;
+      if (seen[v->id] != gen + 1) {
+        seen[v->id] = gen + 1;
         from[v->id] = s;
         to[v->id] = e;
         vals.push(v);
@@ -2602,9 +2609,10 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
     auto use = [&](Inst* a, i32 k) {
       if (!intVal(a))
         return;
-      if (!in[a->bb->id])
-        inv += !seen[a->id] ? (seen[a->id] = 1) : 0;
-      else
+      if (!in[a->bb->id]) {
+        inv += seen[a->id] != gen;
+        seen[a->id] = gen;
+      } else
         touch(a, a->bb == b ? k : 0, k);
     };
     i32 k = -1;
@@ -2644,9 +2652,6 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
   // values defined outside in that are live through in (used after its exits
   // or in an enclosing outer loop)
   if (!liveThrough) {
-    trimVec(seen);
-    trimVec(from);
-    trimVec(to);
     trimVec(delta);
     trimVec(vals);
     return inv + most;
@@ -2702,7 +2707,7 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
     for (Block* d : doms) {
       u32 dd = dom[d->id];
       for (Inst* a : d->insts) {
-        if (a->dead || !intVal(a) || a->op == Op::Slot || a->op == Op::Global || a->op == Op::Func || seen[a->id])
+        if (a->dead || !intVal(a) || a->op == Op::Slot || a->op == Op::Global || a->op == Op::Func || seen[a->id] == gen)
           continue;
         bool lt = false;
         for (Inst* u : a->users) {
@@ -2721,7 +2726,7 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
             break;
         }
         if (lt) {
-          seen[a->id] = 1;
+          seen[a->id] = gen;
           inv++;
         }
       }
@@ -2732,9 +2737,6 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
     trimVec(reach);
     trimVec(hdrHit);
   }
-  trimVec(seen);
-  trimVec(from);
-  trimVec(to);
   trimVec(delta);
   trimVec(vals);
   return inv + most;

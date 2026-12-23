@@ -5999,18 +5999,18 @@ RIVR_NOINLINE static bool matchSimpleHeaderLoop(Opt& opt, Block* H, SimpleHeader
   lp.term = H->term();
   if (!lp.term || lp.term->op != Op::CondBr || lp.term->tgt[0] == lp.term->tgt[1])
     return false;
+  for (Inst* i : H->insts)
+    if (!i->dead && i->op == Op::Phi)
+      lp.phis.push(i);
+  if (lp.phis.n < minPhis || lp.phis.n > maxPhis)
+    return false;
   irLoopBody(opt.f, H, lp.L, lp.in, &lp.body);
   if (lp.body.n > maxBody)
     return false;
   lp.bk = lp.in[lp.term->tgt[0]->id] ? 0 : 1;
   lp.B = lp.term->tgt[lp.bk];
   lp.Exit = lp.term->tgt[1 - lp.bk];
-  if (!lp.in[lp.B->id] || lp.in[lp.Exit->id] || (!allowSelf && lp.B == H))
-    return false;
-  for (Inst* i : H->insts)
-    if (!i->dead && i->op == Op::Phi)
-      lp.phis.push(i);
-  return lp.phis.n >= minPhis && lp.phis.n <= maxPhis;
+  return lp.in[lp.B->id] && !lp.in[lp.Exit->id] && (allowSelf || lp.B != H);
 }
 
 RIVR_NOINLINE static bool loopHasEscape(const Vec<Block*>& body, const Vec<u8>& in, Block* H, Inst* allow) {
