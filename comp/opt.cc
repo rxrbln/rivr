@@ -3285,8 +3285,12 @@ RIVR_NOINLINE void Opt::foldSwitch(Block* b, Inst* t) {
   changed = true;
 }
 
-// s's operations if it is a side from B to J that may run unconditionally
-RIVR_NOINLINE static bool ifcSafe(Inst* i) {
+// A side may also have one store if the other side stores to the same address.
+RIVR_NOINLINE static bool ifcSafe(Inst* i, Inst** st) {
+  if (st && i->op == Op::Store && !i->vol && !*st && i->args[1]->ty == IT_W) {
+    *st = i;
+    return true;
+  }
   // VFirst stays behind its guard: the branch has the sign bits it needs
   if (i->op == Op::VFirst)
     return false;
@@ -3298,13 +3302,7 @@ static RIVR_NOINLINE bool ifcScanSide(Block* s, Inst* t, u32& cost, Inst** st) {
   for (Inst* i : s->insts) {
     if (i->dead || i == t || i->op == Op::DbgValue || Opt::isC(i))
       continue;
-    if (st && i->op == Op::Store && !i->vol && !*st && i->args[1]->ty == IT_W) {
-      *st = i;
-      if (++cost > Opt::IFC_MAX)
-        return false;
-      continue;
-    }
-    if (!ifcSafe(i) || ++cost > Opt::IFC_MAX)
+    if (!ifcSafe(i, st) || ++cost > Opt::IFC_MAX)
       return false;
   }
   return true;
@@ -5270,15 +5268,20 @@ void Opt::hoistCommon() {
         sunk.push(y);
       }
     }
-    // r: what stays on a side; spec: all of it may run unconditionally
+    // r: what stays on a side; spec: if-conversion can handle the remaining operations
     u32 r[2] = {};
+    Inst* stores[countof(r)] = {};
     bool spec = (J || (t0->op == Op::Ret && t1->op == Op::Ret));
     for (u32 k = 0; k < countof(r); k++)
       for (Inst* i : (k ? s1 : s0)->insts)
         if (!i->dead && !twin[i->id] && !leaf(i) && i->op != Op::DbgValue) {
           r[k]++;
-          spec &= i == t0 || i == t1 || ifcSafe(i);
+          spec &= i == t0 || i == t1 || ifcSafe(i, J ? &stores[k] : nullptr);
         }
+    // Even with other predecessors at the join, if-conversion can combine one store per side.
+    Inst *st0 = stores[0], *st1 = stores[1];
+    if (st0 || st1)
+      spec &= st0 && st1 && rep(st0->args[0]) == rep(st1->args[0]) && st0->size == st1->size && st0->imm == st1->imm;
     for (Inst* i : pairs)
       twin[i->id] = nullptr;
     for (Inst* i : sunk)
