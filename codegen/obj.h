@@ -102,6 +102,7 @@ struct VarRange {
 };
 
 struct EhSite {
+  static const u32 TERM = ~0u;  // lp: an exception ends the program
   u32 start, len, lp, action;
 };
 

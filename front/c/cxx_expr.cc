@@ -2918,6 +2918,8 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
   }
   Type* astRet = retTy(cf);
   Func* target = vtt ? cxxPartFn(cf) : cf->fn;
+  if (m.emitEhFrame && (cf->nothrow || cf->member == MK_DTOR))
+    target->nothrow |= cxxNothrow(cf);
   if (!cf->isVariadic && cf->fn && cf->fn->ty && cf->fn->ty->params.n == ts.n) {
     bool needRefresh = false;
     for (u32 ti = 0; ti < ts.n; ti++)

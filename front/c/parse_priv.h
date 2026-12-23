@@ -3815,7 +3815,7 @@ struct CParser {
     cxxExtGlobals.set(s, v);
     return v;
   }
-  Func* cxxEhFn(const char* nm, Type* ret, std::initializer_list<Type*> ps, const Loc& l) {
+  Func* cxxEhFn(const char* nm, Type* ret, std::initializer_list<Type*> ps, const Loc& l, bool nothrow = false) {
     Sym s = strtab.intern(nm);
     Extern* x = ext(s);
     x->used |= !unevalDepth;
@@ -3833,6 +3833,7 @@ struct CParser {
     f->pub = true;
     f->ty = ft;
     f->ret = ret;
+    f->nothrow = nothrow;
     x->fn = f;
     x->useLoc = l;
     addFunc(f);
@@ -3844,7 +3845,7 @@ struct CParser {
     m.emitEhFrame = T.exceptions;
     Loc l = loc();
     if (!m.fnCxaBeginCatch)
-      m.fnCxaBeginCatch = cxxEhFn("__cxa_begin_catch", types.ptr(types.tvoid), {types.ptr(types.tvoid)}, l);
+      m.fnCxaBeginCatch = cxxEhFn("__cxa_begin_catch", types.ptr(types.tvoid), {types.ptr(types.tvoid)}, l, true);
     if (!m.fnUnwindResume)
       m.fnUnwindResume = cxxEhFn("_Unwind_Resume", types.tvoid, {types.ptr(types.tvoid)}, l);
   }

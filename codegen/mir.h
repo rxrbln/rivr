@@ -43,6 +43,7 @@ enum MFlag : u16 {
   MF_PCREL = 1u << 6,  // global 'sym' plus imm, from the PC base in the base register (i386 position-independent code)
   MF_HERE = 1u << 7,   // the address of this instruction (Op::Pc): its relocations add its offset in the function
   MF_SIDE = 1u << 8,   // side effect (update store, counted loop branch): kept even when its defs are unused
+  MF_TERM = 1u << 9,   // of a call whose exceptions end the program
 };
 
 // Op::Pc before selection: an Op::Func of this function index (codegen

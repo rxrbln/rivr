@@ -1471,16 +1471,18 @@ struct Inliner {
     preOpted.assign(M.funcs.n, 0);
     Vec<u8> noThrow;
     noThrow.assign(M.funcs.n, 0);
+    for (const IRFunc* f : M.funcs)
+      noThrow[f->index] = f->nothrow;
     auto computeNoThrow = [&](IRFunc* f) -> u8 {
-      if (!f->blocks.n || f->hasEh)
-        return 0;
+      if (f->nothrow || !f->blocks.n || f->hasEh)
+        return f->nothrow;
       for (Block* b : f->blocks)
         for (Inst* i : b->insts) {
           if (i->dead)
             continue;
-          if (i->op == Op::CallInd || i->op == Op::Asm)
+          if ((i->op == Op::CallInd && !i->vol) || i->op == Op::Asm)
             return 0;
-          if (i->op == Op::Call) {
+          if (i->op == Op::Call && !i->vol) {
             u32 ci = (u32)i->imm;
             if (ci >= noThrow.n || !noThrow[ci])
               return 0;
@@ -1811,6 +1813,10 @@ struct Inliner {
         if (inlined && f->hasEh)
           demoteOverPads(M, f);
         noThrow[fi] = computeNoThrow(f);
+        if (M.emitEhFrame)
+          for (Block* b : f->blocks)
+            for (Inst* i : b->insts)
+              i->vol &= i->op != Op::Call || (u64)i->imm >= noThrow.n || !noThrow[(u32)i->imm];
       }
   }
 };

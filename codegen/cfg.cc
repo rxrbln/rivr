@@ -845,7 +845,7 @@ void patchFrame(MFunc& f, i64 inargOff, u32 keepFlags) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += inargOff;
-      m.flags &= keepFlags;
+      m.flags &= keepFlags | MF_TERM;
     }
 }
 

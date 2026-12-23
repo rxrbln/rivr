@@ -845,6 +845,8 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
     f->ty = ft = fixedPart(ft);
   }
   f->checked = true;
+  if (m.emitEhFrame)
+    f->nothrow = cf->fn->nothrow = cxxNothrow(cf);
   addFunc(f);
   addHooks(f, cf->hooks, cf->loc);
   cxxDefinedHere(cf);
@@ -1573,6 +1575,8 @@ CxxFunc* CParser::cxxInheritCtor(CStruct* d, CxxFunc* by) {
 
 void CParser::cxxEmitDefaultedFn(CStruct* d, CxxFunc* cf) {
   cf->defined = true;
+  if (m.emitEhFrame)
+    cxxPartFn(cf)->nothrow = cf->fn->nothrow = cxxNothrow(cf);
   cxxDefinedHere(cf);
   if (cf->member == MK_CTOR && !cf->params.n) {
     cxxEmitSynthCtorBody(d, cf);
@@ -1931,7 +1935,7 @@ Expr* CParser::cxxThrowExpr(const Loc& l) {
     e = rv(e);
   Type* et = e->ty->unqual();
   Type* pvoid = types.ptr(types.tvoid);
-  Func* allocFn = cxxEhFn("__cxa_allocate_exception", pvoid, {tuintptr()}, l);
+  Func* allocFn = cxxEhFn("__cxa_allocate_exception", pvoid, {tuintptr()}, l, true);
   Func* throwFn = cxxEhFn("__cxa_throw", types.tvoid, {pvoid, pvoid, pvoid}, l);
   Vec<Stmt*> ss;
   Var* pv = newVar(strtab.internf("__ex_%u", statics++), pvoid, l);

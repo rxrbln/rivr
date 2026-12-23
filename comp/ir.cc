@@ -1921,7 +1921,8 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
         case Op::AtomicCmpXchg: fprintf(out, "%u", i->size * 8); break;
         case Op::Crc32: fprintf(out, "%s%u", i->aux ? "c" : "", i->size * 8); break;
         case Op::Call:
-        case Op::Func: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;
+        case Op::Func: fprintf(out, " %s%s", S(m.funcs[i->imm]->name), i->vol ? " nothrow" : ""); break;
+        case Op::CallInd: fputs(i->vol ? " nothrow" : "", out); break;
         case Op::Asm:
           fprintf(out, " #%lld%s", (long long)i->imm, i->vol ? " volatile" : "");
           for (Inst* a : i->args)
@@ -2283,11 +2284,11 @@ bool pruneDeadEh(IRFunc* f, const Vec<u8>* noThrow) {
     for (Inst* i : b->insts) {
       if (i->dead)
         continue;
-      if (i->op == Op::CallInd || i->op == Op::Asm) {
+      if ((i->op == Op::CallInd && !i->vol) || i->op == Op::Asm) {
         canThrow = true;
         break;
       }
-      if (i->op == Op::Call) {
+      if (i->op == Op::Call && !i->vol) {
         u32 ci = (u32)i->imm;
         if (!noThrow || ci >= noThrow->n || !(*noThrow)[ci]) {
           canThrow = true;

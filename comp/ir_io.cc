@@ -421,7 +421,8 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
                    (f->cConv ? 8u : 0) | (f->sret ? 16u : 0) | (f->hasAlloca ? 32u : 0) |
                    (f->variadic ? 64u : 0) | (f->isConst ? 128u : 0) | (f->isPure ? 256u : 0) |
                    (f->returnsTwice ? 512u : 0) | (f->weak ? 1024u : 0) | (f->noinline ? 2048u : 0) |
-                   (f->undef ? 4096u : 0) | (f->softInline ? 8192u : 0) | (f->replaceable ? 16384u : 0));
+                   (f->undef ? 4096u : 0) | (f->softInline ? 8192u : 0) | (f->replaceable ? 16384u : 0) |
+                   (f->nothrow ? 32768u : 0));
   if (!c.write) {
     c.chk(f->index == fi && f->retTy <= IT_VF16);
     f->retVal = (ffl & 1) != 0;
@@ -439,6 +440,7 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
     f->noinline = (ffl & 2048) != 0;
     f->undef = (ffl & 4096) != 0;
     f->replaceable = (ffl & 16384) != 0;
+    f->nothrow = (ffl & 32768) != 0;
   }
   f->dbgRet = (i32)c.svar(f->dbgRet);
   if (!c.write && hasDbg)

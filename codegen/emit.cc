@@ -1081,6 +1081,7 @@ void Emitter::run() {
   u32 lastLine = 0, lastFile = 0;
   // variable ranges follow the markers
   Vec<i32> open;
+  Vec<Pair<u32, u32>> term;  // the ranges of MF_TERM
   auto closeVar = [&](u32 v) {
     if (v >= open.n || open[v] < 0)
       return;
@@ -1204,6 +1205,8 @@ void Emitter::run() {
       else
         of.sites.push(SiteRange{m.site, before, after});
     }
+    if (m.flags & MF_TERM)
+      term.push(makePair(before - start, after - start));
     if (m.cfi & CFI_DEF)
       of.cfi.push(CfiEvent{after, CFI_DEF, 0, m.coff});
     if (m.cfi & CFI_SAVE)
@@ -1229,20 +1232,27 @@ void Emitter::run() {
   of.emitted = true;
   of.line = f.line;
   of.file = f.file;
-  if (f.hasEh) {
-    for (u32 b = 0; b < nb; b++) {
+  if (f.hasEh || term.n) {
+    auto site = [&](u32 s, u32 e, u32 lp, u32 action) {
+      EhSite* last = of.ehSites.n ? &of.ehSites.back() : nullptr;
+      if (last && last->start + last->len == s && last->lp == lp && last->action == action)
+        last->len += e - s;
+      else if (e > s)
+        of.ehSites.push(EhSite{s, e - s, lp, action});
+    };
+    for (u32 b = 0, t = 0; b < nb; b++) {
       const MBlock& mb = f.blocks[b];
-      if (mb.ehPad < 0)
-        continue;
-      u32 s = boff[b], len = boff[b + 1] - s;
-      if (!len)
-        continue;
-      u32 lp = boff[(u32)mb.ehPad];
-      if (of.ehSites.n && of.ehSites.back().start + of.ehSites.back().len == s &&
-          of.ehSites.back().lp == lp && of.ehSites.back().action == mb.ehAction)
-        of.ehSites.back().len += len;
-      else
-        of.ehSites.push(EhSite{s, len, lp, mb.ehAction});
+      u32 s = boff[b];
+      auto cover = [&](u32 e) {
+        if (mb.ehPad >= 0)
+          site(s, e, boff[(u32)mb.ehPad], mb.ehAction);
+      };
+      for (; t < term.n && term[t].first < boff[b + 1]; t++) {
+        cover(term[t].first);
+        site(term[t].first, term[t].second, EhSite::TERM, 0);
+        s = term[t].second;
+      }
+      cover(boff[b + 1]);
     }
   }
 }

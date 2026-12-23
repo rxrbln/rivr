@@ -1032,7 +1032,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
           break;
       }
     }
-    // Build call-site table covering [0, f.size) with no gaps
+    // the call-site table covers [0, f.size): the personality routine terminates in a gap
     Vec<u8> csBuf;
     W cw{csBuf, T.bigEndian, 4};
     u32 cur = 0;
@@ -1043,10 +1043,12 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
         cw.uleb(0);
         cw.uleb(0);
       }
-      cw.uleb(s.start);
-      cw.uleb(s.len);
-      cw.uleb(s.lp);
-      cw.uleb(s.action ? actOff[s.action - 1] + 1 : 0);
+      if (s.lp != EhSite::TERM) {
+        cw.uleb(s.start);
+        cw.uleb(s.len);
+        cw.uleb(s.lp);
+        cw.uleb(s.action ? actOff[s.action - 1] + 1 : 0);
+      }
       cur = s.start + s.len;
     }
     if (cur < f.size) {

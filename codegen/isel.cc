@@ -1804,7 +1804,7 @@ Inst* ISel::sibling(Block* b) {
   for (u32 k = b->insts.n - 1; k-- > 0 && !c;)
     if (!b->insts[k]->dead && b->insts[k]->op != Op::DbgValue && b->insts[k]->op != Op::CallRes)
       c = b->insts[k];
-  if (!c || (c->op != Op::Call && (c->op != Op::CallInd || tailReg() == ~0u)))
+  if (!c || c->vol || (c->op != Op::Call && (c->op != Op::CallInd || tailReg() == ~0u)))
     return nullptr;
   for (u32 k = b->insts.n - 1; k-- > 0 && b->insts[k] != c;)
     if (!b->insts[k]->dead && b->insts[k]->op == Op::CallRes && b->insts[k]->args[0] != c)
@@ -2502,7 +2502,7 @@ void ISel::run() {
         narrow32(i, from, fits);
       if (i->vol)
         for (u32 mi = from; mi < cb->insts.n; mi++)
-          cb->insts[mi].flags |= MF_VOL;
+          cb->insts[mi].flags |= isCall(i) ? MF_TERM : MF_VOL;
     }
     // a sibling call ends the function
     if (!tail) {

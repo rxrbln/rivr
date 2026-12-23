@@ -531,6 +531,7 @@ struct Func {
   bool variadic = false;    // C function defined with '...'
   bool variant = false;     // the declaration of one with '...' for the calls of one signature
   bool isConst = false, isPure = false;
+  bool nothrow = false;  // C++ noexcept: an exception leaving it ends the program
   u8 retRank = 0;             // C: of the result, as Expr::cRank
   bool returnsTwice = false;  // setjmp and the like
   Sym section = 0;            // custom ELF section name, 0 = default

@@ -3389,7 +3389,7 @@ struct Lower {
       u16 outerPad = curEhPad, outerAct = curEhAction;
       Block* outerDisp = ehScopes.n ? ehScopes.back().dispatch : nullptr;
       // past an outer scope with only cleanups the chain still ends in one
-      u16 nextAct = outerPad && !outerAct ? addEhAction(0, 0) : outerAct;
+      u16 nextAct = (outerPad || fn->nothrow) && !outerAct ? addEhAction(0, 0) : outerAct;
       Vec<i32> filters;
       filters.resize(s->catches.n);
       for (u32 ci = s->catches.n; ci-- > 0;) {
@@ -3745,6 +3745,7 @@ struct Lower {
     f->noinline = fn->noinline;
     f->isConst = fn->isConst;
     f->isPure = fn->isPure;
+    f->nothrow = fn->nothrow;
     f->exported = fn->pub;
     f->weak = fn->weak;
     f->alias = fn->alias;
@@ -3976,6 +3977,9 @@ struct Lower {
       Inst* t = b->term();
       if (t && t->op == Op::Ret && t->imm == 1)
         errorAt(fn->loc, "missing return at end of '%s'", S(fn->name));
+      if (fn->nothrow && !b->ehPadIdx)
+        for (Inst* i : b->insts)
+          i->vol |= i->op == Op::CallInd || (i->op == Op::Call && !mod.funcs[(u32)i->imm]->nothrow);
     }
     return f;
   }
@@ -4003,6 +4007,7 @@ void lowerModule(Module& m, IRModule& M) {
       stub->weak = fn->weak;
       stub->isConst = fn->isConst;
       stub->isPure = fn->isPure;
+      stub->nothrow = fn->nothrow;
       // a C function another object defines
       if (fn->used && fn->ty && (!fn->body || fn->replaceable))
         L.callSig(L.sigOf(fn), stub->abi);
