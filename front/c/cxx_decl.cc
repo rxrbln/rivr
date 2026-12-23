@@ -2689,6 +2689,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
               addGlobal(gv, nullptr);
             cxxDynInit(gv, raw, pre, globalInits(x));
           }
+          if (sp.isConstexpr)
+            cxxConstGlobal(gv, x, initMark, varMark);
           cxxAtExit(gv, dc.loc, globalInits(x));
         } else if (sp.inl) {
           if (x)
@@ -3862,6 +3864,17 @@ Func* CParser::cxxTakeInits(u32 from, u32 vars, const Loc& l) {
   f->body->body = A.slice(ss);
   cxxGlobalInits.resize(from);
   return f;
+}
+
+void CParser::cxxConstGlobal(Var* v, Extern* x, u32 from, u32 vars) {
+  if (from == cxxGlobalInits.n || !cxxConstVar(v, cxxGlobalInits, from))
+    return;
+  if (x) {
+    x->init = v->value;
+    x->defined = true;
+  }
+  cxxGlobalInits.resize(from);
+  cxxGlobalInitVars.resize(vars);
 }
 
 // the initialization of v since 'from' as a function, which the compiler may

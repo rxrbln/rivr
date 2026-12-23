@@ -12,3 +12,13 @@ struct StaticInit {
 };
 // runs them, in order; those that are constant become the global's data
 void evalInits(IRModule& M, const Vec<StaticInit>& inits);
+
+// what a front end's constant expression refers to, given when it is reached
+struct ConstSource {
+  virtual void func(u32 f) = 0;    // M.funcs[f] without a body
+  virtual void global(u32 g) = 0;  // M.globals[g], undefined
+};
+// a function that the evaluation has an own version of
+bool isAllocation(std::string_view name);
+// runs f, which only writes the global g: its data and references
+bool evalConst(IRModule& M, IRFunc* f, u32 g, u32 steps, ConstSource& src, Global& out);

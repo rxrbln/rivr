@@ -178,7 +178,7 @@ bool CParser::address(Expr* e, Address& a) const {
     return s->k == SK::Expr && s->e && address(s->e, a);
   }
   case EK::Call:
-  case EK::Block: return cxxEvalConstExpr(e, a.off);
+  case EK::Block: return cxx && const_cast<CParser*>(this)->cxxEvalInt(e, a.off);
   default: return false;
   }
 }
@@ -240,570 +240,232 @@ bool CParser::evalInt(Expr* e, i64& v) const {
   return true;
 }
 
-bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topExpr, i64& out) const {
-  if (f && (!f->body || f->replaceable || !args || f->params.n != args->n))
-    return false;
-  struct CVal {
-    i64 i = 0;
-    const Expr* arr = nullptr;
-    i64 off = 0;
-    i32 obj = -1;
-    bool valid = true;
-    bool cell = false;  // a variable whose address was taken: its value is in obj
-    bool ref() const { return arr || obj >= 0; }
+// the variables of statements that are run on their own
+struct CParser::ConstVars {
+  struct Seen {
+    Var* v;
+    u32 id;
+    bool global, mem, own;
   };
-  // objects by the scalars at their offsets (zero where none is); structs are
-  // values: a CVal of one names its object, copied where C++ copies
-  struct State {
-    Vec<Vec<Pair<u64, CVal>>> objs;
-    u32 steps = 0;
-    u32 writes = 0;
-    u32 callDepth = 0;
-    i32 newObj() {
-      objs.add();
-      return (i32)objs.n - 1;
+  Vec<Seen> all;
+  bool known = true;  // no others than constants
+  bool ok = true;
+  Seen& see(Var* v) {
+    if (v->id >= all.n || all[v->id].v != v) {
+      all.push(Seen{v, v->id, v->global, v->mem, false});
+      v->id = all.n - 1;
     }
-    void setField(u32 obj, u64 off, CVal v) {
-      writes++;
-      for (auto& f : objs[obj])
-        if (f.first == off) {
-          f.second = v;
-          return;
-        }
-      objs[obj].push(makePair(off, v));
-    }
-    CVal getField(u32 obj, u64 off) const {
-      for (const auto& f : objs[obj])
-        if (f.first == off)
-          return f.second;
-      return CVal{};
-    }
-    void copy(u32 to, u64 toOff, u32 from, u64 off, u64 size) {
-      Vec<Pair<u64, CVal>> vals;
-      for (const auto& f : objs[from])
-        if (f.first - off < size)
-          vals.push(f);
-      for (auto& f : objs[to])
-        if (f.first - toOff < size)
-          f.second = CVal{};
-      for (const auto& v : vals)
-        setField(to, v.first - off + toOff, v.second);
-    }
-  };
-  struct Frame {
-    Vec<Pair<Var*, CVal>> env;
-    u8 flow = 0;  // 0=normal, 1=return, 2=break, 3=continue
-    CVal ret;
-    i32 sretObj = -1;
-  };
-  State st;
-  auto getVar = [&](Frame& fr, Var* v, CVal& val) -> bool {
-    for (u32 i = fr.env.n; i-- > 0;)
-      if (fr.env[i].first == v) {
-        val = fr.env[i].second;
-        if (val.cell)
-          val = st.getField((u32)val.obj, 0);
-        return val.valid;
-      }
-    if (v && v->global && v->value) {
-      if (v->value->k == EK::Int || v->value->k == EK::Bool) {
-        val = CVal{(i64)v->value->ival, nullptr, 0};
-        return true;
-      }
-      if (v->value->k == EK::Str || v->value->k == EK::ArrayLit) {
-        val = CVal{0, v->value, 0};
-        return true;
-      }
-    }
-    return false;
-  };
-  auto isStruct = [](Type* t) { return t->plain()->kind == Type::Struct; };
-  // *(to at off) = v of type t
-  auto put = [&](i32 to, u64 off, const CVal& v, Type* t) -> bool {
-    if (to < 0 || (isStruct(t) && v.obj < 0))
-      return false;
-    if (isStruct(t))
-      st.copy((u32)to, off, (u32)v.obj, (u64)v.off, t->plain()->size());
-    else
-      st.setField((u32)to, off, v);
-    return true;
-  };
-  auto setVar = [&](Frame& fr, Var* v, const CVal& val) -> bool {
-    for (u32 i = fr.env.n; i-- > 0;)
-      if (fr.env[i].first == v) {
-        CVal& e = fr.env[i].second;
-        if (e.cell || isStruct(v->ty))
-          return put(e.obj, (u64)e.off, val, v->ty);
-        e = val;
-        st.writes++;
-        return true;
-      }
-    return false;
-  };
-  // a new variable or parameter
-  auto declare = [&](Frame& fr, Var* v, CVal val) {
-    if (val.valid && isStruct(v->ty)) {
-      CVal own;
-      own.obj = st.newObj();
-      own.valid = put(own.obj, 0, val, v->ty);
-      val = own;
-    }
-    fr.env.push(makePair(v, val));
-  };
-  auto readElem = [&](const Expr* arr, i64 idx, Type* ety, CVal& val) -> bool {
-    if (!arr || idx < 0)
-      return false;
-    if (arr->k == EK::Str) {
-      u32 len = strtab.len(arr->sym);
-      if ((u64)idx > len)
-        return false;
-      u8 ch = (u64)idx < len ? (u8)S(arr->sym)[idx] : 0;
-      val = CVal{ety && ety->sign ? (i64)(i8)ch : (i64)ch, nullptr, 0};
-      return true;
-    }
-    if (arr->k == EK::ArrayLit && (u64)idx < arr->args.n) {
-      Expr* el = arr->args[(u32)idx];
-      if (el->k == EK::Int || el->k == EK::Bool) {
-        val = CVal{(i64)el->ival, nullptr, 0};
-        return true;
-      }
-      if (el->k == EK::StructLit || el->k == EK::ArrayLit || el->k == EK::Str) {
-        val = CVal{0, el, 0};
-        return true;
-      }
-    }
-    return false;
-  };
-  auto evalE = [&](auto& selfE, auto& selfS, Frame& fr, const Expr* e, CVal& val) -> bool {
-    if (!e || ++st.steps > 100000)
-      return false;
-    // (a struct of a constant array is a value too, with no variables)
-    auto elem = [&](const Expr* arr, i64 idx) -> bool {
-      Frame none;
-      return readElem(arr, idx, e->ty->plain(), val) &&
-             (!val.arr || val.arr->k != EK::StructLit || selfE(selfE, selfS, none, val.arr, val));
-    };
-    switch (e->k) {
-    case EK::Int:
-    case EK::Bool: val = CVal{(i64)e->ival, nullptr, 0}; return true;
-    case EK::Null: val = CVal{0, nullptr, 0}; return true;
-    case EK::StructLit: {
-      const StructDecl* sd = e->ty->plain()->sd;
-      i32 oid = st.newObj();
-      auto poison = [&](auto& self, u64 off, Type* ft) -> void {
-        if (isStruct(ft)) {
-          for (const Field& fl : ft->plain()->sd->fields)
-            self(self, off + fl.off, fl.ty);
-        } else {
-          CVal bad;
-          bad.valid = false;
-          st.setField((u32)oid, off, bad);
-        }
-      };
-      for (u32 k = 0; k < e->args.n && k < sd->fields.n; k++) {
-        CVal v;
-        if (!e->args[k])
-          continue;
-        // (only reading an unknown one fails)
-        u32 w = st.writes;
-        if (!selfE(selfE, selfS, fr, e->args[k], v) || !put(oid, sd->fields[k].off, v, sd->fields[k].ty)) {
-          if (st.writes != w || hasEffects(e->args[k]))
-            return false;
-          poison(poison, sd->fields[k].off, sd->fields[k].ty);
-        }
-      }
-      val = CVal{0, nullptr, 0, oid};
-      return true;
-    }
-    case EK::Str:
-    case EK::ArrayLit: val = CVal{0, e, 0}; return true;
-    case EK::Name: return getVar(fr, e->var, val);
-    case EK::AddrOf:
-      if (e->a && (e->a->k == EK::Str || e->a->k == EK::ArrayLit)) {
-        val = CVal{0, e->a, 0};
-        return true;
-      }
-      if (e->a && e->a->k == EK::Name) {
-        Var* v = e->a->var;
-        if (!getVar(fr, v, val))
-          return false;
-        if (isStruct(v->ty) || v->ty->plain()->kind == Type::Array)
-          return true;
-        for (u32 i = fr.env.n; i-- > 0;)
-          if (CVal& c = fr.env[i].second; fr.env[i].first == v) {
-            if (!c.cell) {
-              c = CVal{0, nullptr, 0, st.newObj()};
-              c.cell = true;
-              st.setField((u32)c.obj, 0, val);
-            }
-            val = CVal{0, nullptr, 0, c.obj};
-            return true;
-          }
-        return false;
-      }
-      if (e->a && e->a->k == EK::Index) {
-        CVal b, idx;
-        if (!selfE(selfE, selfS, fr, e->a->a, b) || !selfE(selfE, selfS, fr, e->a->b, idx))
-          return false;
-        val = CVal{0, b.arr, b.off + idx.i, b.obj};
-        return true;
-      }
-      if (e->a && (e->a->k == EK::Call || e->a->k == EK::Block || e->a->k == EK::StructLit)) {
-        if (!selfE(selfE, selfS, fr, e->a, val))
-          return false;
-        if (!val.arr && val.obj < 0) {
-          i32 oid = st.newObj();
-          st.setField((u32)oid, 0, val);
-          val = CVal{0, nullptr, 0, oid};
-        }
-        return true;
-      }
-      if (e->a && e->a->k == EK::Field) {
-        CVal b;
-        if (!selfE(selfE, selfS, fr, e->a->a, b) || b.obj < 0)
-          return false;
-        val = CVal{0, nullptr, b.off + (i64)e->a->ival, b.obj};
-        return true;
-      }
-      return false;
-    case EK::Deref: {
-      CVal p;
-      if (!selfE(selfE, selfS, fr, e->a, p))
-        return false;
-      if (e->ty->plain()->kind == Type::Array || e->ty->plain()->kind == Type::Struct) {
-        val = p;
-        return true;
-      }
-      if (!p.arr && p.obj >= 0) {
-        val = st.getField((u32)p.obj, (u64)p.off);
-        return val.valid;
-      }
-      return elem(p.arr, p.off);
-    }
-    case EK::Index: {
-      CVal b, idx;
-      if (!selfE(selfE, selfS, fr, e->a, b) || !selfE(selfE, selfS, fr, e->b, idx))
-        return false;
-      return elem(b.arr, b.off + idx.i);
-    }
-    case EK::Field: {
-      CVal b;
-      if (!selfE(selfE, selfS, fr, e->a, b))
-        return false;
-      if (b.obj < 0)
-        return false;
-      val = isStruct(e->ty) ? CVal{0, nullptr, b.off + (i64)e->ival, b.obj}
-                            : st.getField((u32)b.obj, (u64)(b.off + (i64)e->ival));
-      return val.valid;
-    }
-    case EK::Call: {
-      // where the value may be needed at run time as well, that decides
-      if (e->builtin == BI_CONST_EVAL) {
-        val = CVal{1, nullptr, 0};
-        return manifest;
-      }
-      if (e->builtin == BI_SRET_ADDR) {
-        if (fr.sretObj < 0)
-          fr.sretObj = st.newObj();
-        val = CVal{0, nullptr, 0, fr.sretObj};
-        return true;
-      }
-      if (e->fn &&
-          (std::string_view(S(e->fn->name)) == "strlen" ||
-           std::string_view(S(e->fn->name)) == "__builtin_strlen" ||
-           std::string_view(S(e->fn->name)) == "wcslen" ||
-           std::string_view(S(e->fn->name)) == "__builtin_wcslen") &&
-          e->args.n == 1) {
-        CVal a0;
-        if (!selfE(selfE, selfS, fr, e->args[0], a0) || !a0.arr)
-          return false;
-        Type* et = e->args[0]->ty->plain()->elem;
-        for (i64 len = 0;; len++) {
-          CVal c;
-          if (++st.steps > 100000 || !readElem(a0.arr, a0.off + len, et ? et->plain() : nullptr, c) || c.ref())
-            return false;
-          if (!c.i) {
-            val = CVal{len, nullptr, 0};
-            return true;
-          }
-        }
-      }
-      Func* fn_ = e->fn ? e->fn : (e->a && e->a->k == EK::Name ? e->a->fn : nullptr);
-      for (u32 i = 0; fn_ && !fn_->body && manifest && i < cxxPendingBodies.n; i++)
-        if (cxxPendingBodies[i]->fn == fn_) {
-          const_cast<CParser*>(this)->cxxDefineBody(cxxPendingBodies[i]);
-          break;
-        }
-      if (e->builtin || !fn_ || !fn_->body || fn_->replaceable || fn_->params.n != e->args.n || st.callDepth >= 64)
-        return false;
-      Frame child;
-      if (e->ty->plain()->kind == Type::Struct)
-        child.sretObj = st.newObj();
-      for (u32 i = 0; i < e->args.n; i++) {
-        CVal av;
-        u32 w = st.writes;
-        if (!selfE(selfE, selfS, fr, e->args[i], av)) {
-          if (st.writes != w || hasEffects(e->args[i]))
-            return false;
-          av.valid = false;
-        }
-        declare(child, fn_->params[i].var, av);
-      }
-      st.callDepth++;
-      bool ok = selfS(selfS, selfE, child, fn_->body, nullptr);
-      st.callDepth--;
-      if (!ok)
-        return false;
-      if (e->ty->plain()->kind == Type::Void) {
-        val = CVal{};
-        return true;
-      }
-      if (child.flow != 1)
-        return false;
-      val = child.ret;
-      return true;
-    }
-    case EK::Cast: {
-      CVal a;
-      if (!selfE(selfE, selfS, fr, e->a, a))
-        return false;
-      if (e->ty->plain()->kind == Type::Bool) {
-        val = CVal{(a.arr || a.obj >= 0 || a.i != 0) ? 1 : 0, nullptr, 0};
-        return true;
-      }
-      if (a.arr || a.obj >= 0) {
-        val = a;
-        return true;
-      }
-      val = CVal{(i64)wrap((u64)a.i, e->ty->plain()), nullptr, 0};
-      return true;
-    }
-    case EK::Unary: {
-      CVal a;
-      if (!selfE(selfE, selfS, fr, e->a, a))
-        return false;
-      Type* ty = e->ty->plain();
-      if (a.ref() && e->op != T_BANG)
-        return false;
-      if (e->op == T_MINUS)
-        val = CVal{(i64)wrap((u64)-a.i, ty), nullptr, 0};
-      else if (e->op == T_TILDE)
-        val = CVal{(i64)wrap(~(u64)a.i, ty), nullptr, 0};
-      else if (e->op == T_BANG)
-        val = CVal{(!a.arr && a.obj < 0 && a.i == 0) ? 1 : 0, nullptr, 0};
-      else if (e->op == T_PLUS)
-        val = a;
-      else
-        return false;
-      return true;
-    }
-    case EK::Binary: {
-      CVal a;
-      if (!selfE(selfE, selfS, fr, e->a, a))
-        return false;
-      if (e->op == T_ANDAND) {
-        if (!a.i && !a.ref()) {
-          val = CVal{0, nullptr, 0};
-          return true;
-        }
-        CVal b;
-        if (!selfE(selfE, selfS, fr, e->b, b))
-          return false;
-        val = CVal{b.i || b.ref() ? 1 : 0, nullptr, 0};
-        return true;
-      }
-      if (e->op == T_OROR) {
-        if (a.i || a.ref()) {
-          val = CVal{1, nullptr, 0};
-          return true;
-        }
-        CVal b;
-        if (!selfE(selfE, selfS, fr, e->b, b))
-          return false;
-        val = CVal{b.i || b.ref() ? 1 : 0, nullptr, 0};
-        return true;
-      }
-      CVal b;
-      if (!selfE(selfE, selfS, fr, e->b, b))
-        return false;
-      Type* at = e->a->ty->plain();
-      Type* ty = e->ty->plain();
-      bool sg = at->sign;
-      u64 ua = (u64)a.i, ub = (u64)b.i, r = 0;
-      if ((a.ref() || b.ref()) && e->op != T_EQ && e->op != T_NE && !(e->op == T_PLUS && a.arr && !b.ref()))
-        return false;
-      switch (e->op) {
-      case T_PLUS:
-        if (a.arr) {
-          val = CVal{0, a.arr, a.off + b.i};
-          return true;
-        }
-        r = ua + ub;
-        break;
-      case T_MINUS: r = ua - ub; break;
-      case T_STAR: r = ua * ub; break;
-      case T_SLASH:
-        if (!ub || (sg && a.i == INT64_MIN && b.i == -1))
-          return false;
-        r = sg ? (u64)(a.i / b.i) : ua / ub;
-        break;
-      case T_PERCENT:
-        if (!ub || (sg && a.i == INT64_MIN && b.i == -1))
-          return false;
-        r = sg ? (u64)(a.i % b.i) : ua % ub;
-        break;
-      case T_AMP: r = ua & ub; break;
-      case T_PIPE: r = ua | ub; break;
-      case T_CARET: r = ua ^ ub; break;
-      case T_SHL: r = ua << (ub & 63); break;
-      case T_SHR: r = sg ? (u64)(a.i >> (ub & 63)) : (ua >> (ub & 63)); break;
-      case T_EQ: {
-        bool eq = (a.arr || b.arr)             ? (a.arr == b.arr && a.off == b.off)
-                  : (a.obj >= 0 || b.obj >= 0) ? (a.obj == b.obj && a.off == b.off)
-                                               : (a.i == b.i);
-        val = CVal{eq ? 1 : 0, nullptr, 0};
-        return true;
-      }
-      case T_NE: {
-        bool eq = (a.arr || b.arr)             ? (a.arr == b.arr && a.off == b.off)
-                  : (a.obj >= 0 || b.obj >= 0) ? (a.obj == b.obj && a.off == b.off)
-                                               : (a.i == b.i);
-        val = CVal{!eq ? 1 : 0, nullptr, 0};
-        return true;
-      }
-      case T_LT: val = CVal{(sg ? a.i < b.i : ua < ub) ? 1 : 0, nullptr, 0}; return true;
-      case T_LE: val = CVal{(sg ? a.i <= b.i : ua <= ub) ? 1 : 0, nullptr, 0}; return true;
-      case T_GT: val = CVal{(sg ? a.i > b.i : ua > ub) ? 1 : 0, nullptr, 0}; return true;
-      case T_GE: val = CVal{(sg ? a.i >= b.i : ua >= ub) ? 1 : 0, nullptr, 0}; return true;
-      default: return false;
-      }
-      val = CVal{(i64)wrap(r, ty), nullptr, 0};
-      return true;
-    }
-    case EK::Block:
-    case EK::If: {
-      if (!e->st)
-        return false;
-      return selfS(selfS, selfE, fr, e->st, &val);
-    }
-    default: return false;
-    }
-  };
-  auto evalS = [&](auto& selfS, auto& selfE, Frame& fr, const Stmt* s, CVal* tailOut) -> bool {
-    if (!s || ++st.steps > 100000)
-      return false;
-    switch (s->k) {
-    case SK::Assign: {
-      if (!s->lhs)
-        return false;
-      CVal b;
-      if (!selfE(selfE, selfS, fr, s->e, b))
-        return false;
-      if (s->lhs->k == EK::Name)
-        return setVar(fr, s->lhs->var, b);
-      if (s->lhs->k != EK::Field && s->lhs->k != EK::Deref)
-        return false;
-      CVal to;
-      return selfE(selfE, selfS, fr, s->lhs->a, to) && put(to.obj, (u64)(to.off + (s->lhs->k == EK::Field ? (i64)s->lhs->ival : 0)), b, s->lhs->ty);
-    }
-    case SK::Block: {
-      u32 mark = fr.env.n;
-      for (u32 i = 0; i < s->body.n; i++) {
-        CVal tv;
-        bool isTail = tailOut && i + 1 == s->body.n;
-        if (!selfS(selfS, selfE, fr, s->body[i], isTail ? tailOut : &tv))
-          return false;
-        if (fr.flow)
-          break;
-      }
-      fr.env.n = mark;
-      return true;
-    }
-    case SK::Let: {
-      CVal v;
-      if (s->e) {
-        if (!selfE(selfE, selfS, fr, s->e, v))
-          return false;
-      } else if (s->var && isStruct(s->var->ty)) {
-        v.obj = st.newObj();
-      }
-      declare(fr, s->var, v);
-      return true;
-    }
-    case SK::Expr: {
-      CVal v;
-      if (!selfE(selfE, selfS, fr, s->e, v))
-        return false;
-      if (tailOut && s->tail)
-        *tailOut = v;
-      return true;
-    }
-    case SK::Return: {
-      CVal v;
-      if (s->e && !selfE(selfE, selfS, fr, s->lhs ? s->lhs : s->e, v))
-        return false;
-      fr.ret = v;
-      fr.flow = 1;
-      return true;
-    }
-    case SK::Break: fr.flow = 2; return true;
-    case SK::Continue: fr.flow = 3; return true;
-    case SK::If: {
-      CVal c;
-      if (!selfE(selfE, selfS, fr, s->e, c))
-        return false;
-      bool take = c.arr || c.obj >= 0 || c.i;
-      if (take)
-        return selfS(selfS, selfE, fr, s->then_, tailOut);
-      if (s->else_)
-        return selfS(selfS, selfE, fr, s->else_, tailOut);
-      return true;
-    }
-    case SK::While: {
-      for (;;) {
-        CVal c;
-        if (!selfE(selfE, selfS, fr, s->e, c))
-          return false;
-        if (!c.i)
-          break;
-        if (!selfS(selfS, selfE, fr, s->then_, nullptr))
-          return false;
-        if (fr.flow == 1)
-          return true;
-        if (fr.flow == 2) {
-          fr.flow = 0;
-          break;
-        }
-        if (fr.flow == 3)
-          fr.flow = 0;
-        if (s->else_ && !selfS(selfS, selfE, fr, s->else_, nullptr))
-          return false;
-      }
-      return true;
-    }
-    default: return false;
-    }
-  };
-  Frame fr;
-  if (f) {
-    for (u32 i = 0; i < args->n; i++) {
-      CVal av;
-      if (!evalE(evalE, evalS, fr, (*args)[i], av)) {
-        if (hasEffects((*args)[i]))
-          return false;
-        av.valid = false;
-      }
-      declare(fr, f->params[i].var, av);
-    }
-    if (!evalS(evalS, evalE, fr, f->body, nullptr) || fr.flow != 1 || fr.ret.ref())
-      return false;
-    out = fr.ret.i;
-    return true;
+    return all[v->id];
   }
-  CVal res;
-  if (!evalE(evalE, evalS, fr, topExpr, res) || res.arr || res.obj >= 0)
+  void expr(const Expr* e) {
+    if (!e)
+      return;
+    ok &= !(e->k == EK::Call && e->builtin == BI_SRET_ADDR);
+    if (e->k == EK::Name && !e->fn && e->var && !e->var->global)
+      see(e->var);
+    expr(e->a);
+    if (e->k == EK::Binary || e->k == EK::Index)
+      expr(e->b);
+    if (e->k == EK::Block || e->k == EK::If || e->k == EK::Switch)
+      stmt(e->st);
+    for (const Expr* x : e->args)
+      expr(x);
+  }
+  void stmt(const Stmt* s) {
+    if (!s)
+      return;
+    if (s->k == SK::Let && s->var && !s->var->global)
+      see(s->var).own = true;
+    expr(s->e);
+    expr(s->lhs);
+    stmt(s->then_);
+    stmt(s->else_);
+    if (s->k == SK::Block)
+      for (const Stmt* x : s->body)
+        stmt(x);
+    if (s->k == SK::Switch)
+      for (const Case& c : s->cases)
+        stmt(c.body);
+    ok &= s->k <= SK::Defer;
+  }
+  // those of the function around are objects of which only constants are known
+  void take(Func& f) {
+    for (Seen& s : all)
+      if (s.own) {
+        s.v->id = f.vars.n;
+        f.vars.push(s.v);
+      } else {
+        known &= s.v->value != nullptr;
+        s.v->global = s.v->mem = true;
+      }
+  }
+  ~ConstVars() {
+    for (const Seen& s : all) {
+      s.v->id = s.id;
+      s.v->global = s.global;
+      s.v->mem = s.mem;
+    }
+  }
+};
+
+Expr* CParser::value(Var* v) {
+  if (v->value)
+    return v->value;
+  if (v->mut)
+    return nullptr;
+  const Extern* x = v->pub ? ext(v->name) : nullptr;
+  return v->decl ? v->decl->e : x && x->var == v ? x->init
+                                                 : nullptr;
+}
+
+void CParser::define(Func* f) {
+  for (u32 i = 0; manifest && i < cxxPendingBodies.n; i++)
+    if (cxxPendingBodies[i]->fn == f)
+      return cxxDefineBody(cxxPendingBodies[i]);
+}
+
+// the literal of an object's bytes, null if it has none; those not zero that it
+// has are counted in 'has'
+Expr* CParser::cxxLiteral(const ConstData& d, Type* t, u64 at, const Loc& l, u32& has) {
+  t = t->unqual();
+  const u64 size = t->size();
+  auto count = [&] {
+    u32 n = 0;
+    for (u64 k = at; k < at + size; k++)
+      n += d.data[(u32)k] != 0;
+    for (const ConstData::Ref& r : d.refs)
+      n += r.off >= at && r.off < at + size;
+    return n;
+  };
+  Vec<Expr*> es;
+  if (t->kind == Type::Struct && t->sd->isUnion) {
+    // any member with all of them, whichever is the active one
+    es.resize(t->sd->fields.n);
+    bool any = !es.n;
+    for (u32 k = 0; k < es.n && !any; k++) {
+      u32 n = 0;
+      Expr* x = cxxLiteral(d, t->sd->fields[k].ty, at, l, n);
+      any = x && n == count();
+      es[k] = any ? x : nullptr;
+    }
+    if (!any)
+      return nullptr;
+    has += count();
+    Expr* e = mk(EK::StructLit, t, l);
+    e->args = A.slice(es);
+    return e;
+  }
+  if (t->kind == Type::Array || t->kind == Type::Struct) {
+    const bool arr = t->kind == Type::Array;
+    for (u32 k = 0, n = arr ? (u32)t->len : t->sd->fields.n; k < n; k++) {
+      es.push(cxxLiteral(d, arr ? t->elem : t->sd->fields[k].ty, at + (arr ? k * t->elem->size() : t->sd->fields[k].off), l, has));
+      if (!es.back())
+        return nullptr;
+    }
+    Expr* e = mk(arr ? EK::ArrayLit : EK::StructLit, t, l);
+    e->args = A.slice(es);
+    return e;
+  }
+  has += count();
+  for (const ConstData::Ref& r : d.refs)
+    if (r.off < at + size && r.off + types.ptrBytes > at) {
+      if (r.off != at || size != types.ptrBytes || t->isFloat())
+        return nullptr;
+      Expr* e = mk(EK::Addr, t, l);
+      e->fn = r.fn;
+      if (!r.fn)
+        e->var = r.var;
+      e->sym = r.sym;
+      e->ival = (u64)r.addend;
+      return e;
+    }
+  if (size > 8)
+    return nullptr;
+  u64 v = 0;
+  for (u32 k = 0; k < size; k++)
+    v |= (u64)d.data[(u32)(at + (T.bigEndian ? size - 1 - k : k))] << (8 * k);
+  if (!t->isFloat())
+    return num(t->isInt() ? wrap(v, t) : v, t, l);
+  Expr* e = mk(EK::Float, t, l);
+  e->ival = v;
+  return e;
+}
+
+// what the statements since 'from', which only write the global to, give it
+Expr* CParser::cxxEval(const Vec<Stmt*>& ss, u32 from, Var& to, const Loc& l) {
+  Func f;
+  f.name = to.name;
+  f.loc = l;
+  f.ret = types.tvoid;
+  f.ty = types.fn(f.ret, Vec<Type*>());
+  f.cxx = f.checked = true;
+  f.body = mkS(SK::Block, l);
+  Vec<Stmt*> body;
+  for (u32 k = from; k < ss.n; k++)
+    body.push(ss[k]);
+  f.body->body = A.slice(body);
+  ConstVars vars;
+  vars.stmt(f.body);
+  vars.take(f);
+  if (!vars.ok || (!manifest && !vars.known))
+    return nullptr;
+  if (!constants)
+    constants = newConstEval(m, T, *this);
+  ConstData d;
+  u32 has = 0;
+  return constants->run(f, to, manifest, manifest ? 1 << 25 : 100000, d) ? cxxLiteral(d, to.ty, 0, l, has) : nullptr;
+}
+
+Expr* CParser::cxxEvalTo(Vec<Stmt*>& ss, Expr* e) {
+  Var to;
+  to.name = strtab.intern("constant");
+  to.ty = e->ty->unqual();
+  to.global = to.mem = to.mut = true;
+  ss.push(store(nameOf(&to, e->loc), e));
+  return cxxEval(ss, 0, to, e->loc);
+}
+
+bool CParser::cxxEvalInt(Expr* e, i64& v) {
+  Vec<Stmt*> ss;
+  Expr* r = cxxEvalTo(ss, e);
+  if (!r || r->k != EK::Int)
     return false;
-  out = res.i;
+  v = (i64)r->ival;
+  return true;
+}
+
+// has t a part of more than 64 bits, which the evaluation cannot represent?
+static bool hasExtended(Type* t) {
+  t = t->plain();
+  if (t->kind == Type::Array)
+    return hasExtended(t->elem);
+  for (u32 k = 0; t->kind == Type::Struct && k < t->sd->fields.n; k++)
+    if (hasExtended(t->sd->fields[k].ty))
+      return true;
+  return t->isFloat() && t->bits > 64;
+}
+
+// the constexpr variable v, which the statements since 'from' initialize, gets
+// its literal; whether the object can be that from the start on
+bool CParser::cxxConstVar(Var* v, const Vec<Stmt*>& ss, u32 from) {
+  if (v->value || v->tls || from == ss.n || cxxHasMutable(v->ty->plain()))
+    return v->value;
+  SaveVal<bool> strict(manifest, true);
+  if (v->global) {
+    v->value = cxxEval(ss, from, *v, v->loc);
+  } else {
+    Vec<Stmt*> own;
+    for (u32 k = from; k < ss.n; k++)
+      own.push(ss[k]);
+    v->value = cxxEvalTo(own, nameOf(v, v->loc));
+  }
+  if (!v->value && !hasExtended(v->ty))
+    cError(v->loc, "the initializer of the constexpr variable '%s' has to be constant", S(v->name));
+  if (!v->value || !cxxTrivial(v->ty->plain(), TrivDtor))
+    return false;
+  v->mut = false;
+  if (v->decl)
+    v->decl->e = v->value;
   return true;
 }
 

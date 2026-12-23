@@ -4882,7 +4882,10 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   if (d.ty->kind == Type::Void && !d.toFn && !(cxx && sp.isAuto))
     cError(d.loc, "'%s' is void", S(d.name));
   if (out && lsp.store != K_extern) {
+    const u32 from = out->n;
     localVar(d, lsp, *out, autoInit);
+    if (Ent* e = cxx && lsp.isConstexpr ? get(names, d.name) : nullptr; e && e->k == Ent::Var_ && !e->var->global)
+      cxxConstVar(e->var, *out, from);
     if (lsp.cleanup && lsp.store != K_static)
       cleanup(d.name, lsp.cleanup, d.loc, *out);
     if (named && lsp.store != K_static)
@@ -5004,9 +5007,11 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     Extern* x;
     Loc l;
     u32 from, vars;
-    bool cnst;
+    bool cnst, cexpr;
     ~ExitGuard() {
       if (v) {
+        if (cexpr)
+          p.cxxConstGlobal(v, x, from, vars);
         p.cxxInitFn(v, from, vars, cnst, l);
         p.cxxAtExit(v, l, p.globalInits(x));
         p.cxxInitOnce(v, from, l);
@@ -5014,7 +5019,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
         p.cxxTlsInit(v, from, vars, x->elsewhere, l);
       }
     }
-  } eg{*this, cxx && !out && (sp.store != K_extern || init) ? v : nullptr, x, d.loc, cxxGlobalInits.n, cxxGlobalInitVars.n, d.cnst && !d.ty->anyVol()};
+  } eg{*this, cxx && !out && (sp.store != K_extern || init) ? v : nullptr, x, d.loc, cxxGlobalInits.n, cxxGlobalInitVars.n, d.cnst && !d.ty->anyVol(), sp.isConstexpr};
   struct QualInitGuard {
     CParser& p;
     CxxScope* sns;
@@ -5108,8 +5113,6 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
         cxxConstructVar(v, cargs, d.loc, globalInits(x), true);
       } else {
         Expr* ie = autoInit ? autoInit : assignment();
-        if (sp.isConstexpr && std::string_view(S(cs->name)) == "basic_string_view" && ie->k == EK::Str)
-          v->value = ie;
         Vec<Expr*> cargs;
         cargs.push(ie);
         cxxConstructVar(v, cargs, d.loc, globalInits(x), false, true);
@@ -5136,7 +5139,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     bool dynInit = false;
     auto set = [&](Expr* raw) {
       v->ty = e->ty = t;
-      if (cxx && !sp.isConstexpr && (!v->tls || v->tlsGet) && (pre.n || cxxOmits(raw) || !(x->init = tryConstant(raw)))) {
+      if (cxx && (!v->tls || v->tlsGet) && (pre.n || cxxOmits(raw) || !(x->init = tryConstant(raw)))) {
         dynInit = true;
         cxxDynInit(v, raw, pre, globalInits(x));
       } else if (!x->init) {
@@ -5337,6 +5340,8 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
       return g;
     };
     auto once = [&](Var* g, Vec<Stmt*>& gs) {
+      if (cxx && sp.isConstexpr && cxxConstVar(v, gs, 0))
+        return;
       cxxAtExit(v, d.loc, gs);
       gs.push(store(nameOf(g, d.loc), num(1, types.tbool, d.loc)));
       Stmt* gb = mkS(SK::Block, d.loc);

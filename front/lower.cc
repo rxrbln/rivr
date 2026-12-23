@@ -10,6 +10,8 @@
 #include "simplify.h"
 #include "abi.h"
 #include "evalinit.h"
+#include "consteval.h"
+#include "codegen/target.h"
 
 static constexpr u32 MAX_CLASSIFIED = 64;
 // scalar fields of an aggregate at their offsets, overlapping in unions;
@@ -105,7 +107,7 @@ struct Lower {
       else if (p->op == Op::Global)
         p = vnEmit(Op::Global, nullptr, nullptr, IT_W, p->imm);
       Inst* c = emit(Op::Call, p);
-      c->imm = td.dtor->index;
+      c->imm = idOf(td.dtor);
       c->ty = IT_VOID;
       memSync();
       mem.clear();
@@ -409,6 +411,36 @@ struct Lower {
       blocks.push(f->blocks[x - 1]);
     f->blocks = std::move(blocks);
   }
+  // for constant expressions: what M's globals are, numbered as they are used
+  struct Owner {
+    Var* var;
+    Sym str;
+  };
+  Vec<Owner>* owners = nullptr;
+  u32 constFlag = 0;  // the global that says whether a value has to be constant
+  AbiSig noSig;       // of a function that is not in the module
+  u32 own(Var* v, Sym s) {
+    owners->resize(M.globals.n);
+    (*owners)[M.globals.n - 1] = Owner{v, s};
+    return M.globals.n - 1;
+  }
+  ConstHooks* hooks = nullptr;
+  u32 idOf(Func* g) {
+    if (owners && (g->index >= mod.funcs.n || mod.funcs[g->index] != g))
+      hooks->use(g);
+    return g->index;
+  }
+  u32 idOf(Var* v) {
+    if (owners && !(v->id < owners->n && (*owners)[v->id].var == v)) {
+      Global& g = M.globals.add();
+      g.undef = true;
+      g.weak = v->weak && v->undef;
+      g.size = v->ty->size();
+      v->id = own(v, 0);
+    }
+    return v->id;
+  }
+
   RIVR_NOINLINE Block* newBlock(bool sealed) {
     Block* b = f->newBlock(nullptr, sealed);
     layout.push(Link{0, 0});
@@ -932,7 +964,7 @@ struct Lower {
       return nullptr;
     }
     if (e->builtin == BI_CONST_EVAL)
-      return cnst(0);
+      return owners ? load(vnEmit(Op::Global, nullptr, nullptr, IT_W, constFlag), e->ty, TC_ANY) : cnst(0);
     if (e->builtin == BI_SRET_ADDR)
       return sretPtr;
     if (e->builtin == BI_TRAP) {
@@ -1479,7 +1511,7 @@ struct Lower {
   // --- memory ---
   RIVR_NOINLINE Inst* slotAddr(Var* v) {
     if (v->global)
-      return vnEmit(Op::Global, nullptr, nullptr, IT_W, v->id);
+      return vnEmit(Op::Global, nullptr, nullptr, IT_W, idOf(v));
     return v->inRet ? sretPtr : slotAt(slotOf[v->id]);
   }
   Inst* slotAt(u32 slot) { return vnEmit(Op::Slot, nullptr, nullptr, IT_W, slot); }
@@ -1505,6 +1537,9 @@ struct Lower {
     a.size = t->kind == Type::Void ? 0 : (u32)t->size();
   }
   RIVR_NOINLINE AbiSig& sigOf(Func* g) {
+    if (g->index == ~0u)
+      return noSig;
+    idOf(g);
     if (sigs.n < mod.funcs.n) {
       sigs.resize(mod.funcs.n);
       sigDone.resize(mod.funcs.n);
@@ -1565,6 +1600,7 @@ struct Lower {
   // the signature of calls through a function type, its locations in
   // M.sigs; arena allocated, nested calls add more while one is in use
   Vec<AbiSig*> typeSigs;
+  Vec<Type*> sigTypes;  // with one
   RIVR_NOINLINE u32 sigOfType(Type* ft) {
     ft = ft->code();
     if (!ft->sigIndex) {
@@ -1575,6 +1611,7 @@ struct Lower {
       callSig(s, cs);
       cs.variadic = ft->variadic;
       ft->sigIndex = M.sigs.n;
+      sigTypes.push(ft);
     }
     return ft->sigIndex - 1;
   }
@@ -1708,8 +1745,8 @@ struct Lower {
     }
     if (e->k == EK::Addr) {
       bool fn = e->fn;
-      u32 idx = fn ? e->fn->index : e->var ? e->var->id
-                                           : strIndex(e->sym);
+      u32 idx = fn ? idOf(e->fn) : e->var ? idOf(e->var)
+                                          : strIndex(e->sym);
       M.globals[gi].refs.push(GlobalRef{(u32)at, fn, idx, (i64)e->ival});
       return;
     }
@@ -1988,7 +2025,8 @@ struct Lower {
     return f->slots.n - 1;
   }
   RIVR_NOINLINE u32 newSlot(Type* t, u32 minAlign = 0) {
-    u32 sz = (u32)alignUp(t->size(), 8), al = t->align() > 8 ? t->align() : 8;
+    // (of an array a constant expression may not read past the end)
+    u32 sz = owners && t->kind == Type::Array ? (u32)t->size() : (u32)alignUp(t->size(), 8), al = t->align() > 8 ? t->align() : 8;
     if (minAlign > al)
       al = minAlign;
     u32 sl = addSlot(sz, al);
@@ -2084,6 +2122,8 @@ struct Lower {
         g.data.push((u8)str[k]);
       g.data.push((u8)0);
       strGlobal[s] = M.globals.n;
+      if (owners)
+        own(nullptr, s);
     }
     return strGlobal[s] - 1;
   }
@@ -2343,7 +2383,8 @@ struct Lower {
         Inst* x = r->args[0];
         bool op = x->op == Op::Add || x->op == Op::Sub || x->op == Op::Mul || x->op == Op::Shl;
         r->noOvf = op && ((x->args[0] == a && (x->args[1] == b || isC(x->args[1]))) || (x->args[0] == b && (x->args[1] == a || isC(x->args[1]))));
-      }
+      } else if (sum && e->noOvf && !M.wrapv && t->isInt() && t->sign && r->id >= id && r->args.n == 2 && r->args[0] == a && r->args[1] == b)
+        r->noOvf = r->op == Op::Add || r->op == Op::Sub || r->op == Op::Mul;
       // only this division: a simplification may give another value
       if (e->exact && (r->op == Op::DivS || r->op == Op::DivU) && r->args[0] == a && r->args[1] == b)
         r->ptr = true;
@@ -2430,7 +2471,7 @@ struct Lower {
     for (u32 k = base; k < callBuf.n; k++)
       addArg(c, callBuf[k]);
     callBuf.resize(base);
-    c->imm = e->fn ? e->fn->index : si;
+    c->imm = e->fn ? idOf(e->fn) : si;
     // the callee may read and write any slot whose address escaped
     memSync();
     mem.clear();
@@ -2625,7 +2666,7 @@ struct Lower {
 
   RIVR_NOINLINE Inst* addr(Expr* e) {
     switch (e->k) {
-    case EK::Name: return e->fn ? vnEmit(Op::Func, nullptr, nullptr, IT_W, e->fn->index) : slotAddr(e->var);
+    case EK::Name: return e->fn ? vnEmit(Op::Func, nullptr, nullptr, IT_W, idOf(e->fn)) : slotAddr(e->var);
     case EK::Call: {
       Inst* a = call(e);
       if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
@@ -2697,13 +2738,13 @@ struct Lower {
     case EK::Str: return vnEmit(Op::Global, nullptr, nullptr, IT_W, strIndex(e->sym));
     case EK::Addr: {
       Inst* g = vnEmit(e->fn ? Op::Func : Op::Global, nullptr, nullptr, IT_W,
-                       e->fn ? e->fn->index : e->var ? e->var->id
-                                                     : strIndex(e->sym));
+                       e->fn ? idOf(e->fn) : e->var ? idOf(e->var)
+                                                    : strIndex(e->sym));
       return e->ival ? bin(Op::Add, g, cnst((i64)e->ival)) : g;
     }
     case EK::Name:
       if (e->fn)
-        return vnEmit(Op::Func, nullptr, nullptr, IT_W, e->fn->index);
+        return vnEmit(Op::Func, nullptr, nullptr, IT_W, idOf(e->fn));
       if (e->var->value)
         return rval(e->var->value);
       if (e->var->mem)
@@ -4056,7 +4097,95 @@ struct Lower {
   }
 };
 
+// functions and objects are lowered into a module of their own when the
+// evaluation reaches them
+struct Constants final : ConstEval, ConstSource {
+  IRModule M;
+  Module& mod;
+  ConstHooks& hooks;
+  Lower L;
+  Vec<Lower::Owner> owners;
+
+  Constants(Module& m, const Target& T, ConstHooks& h) : mod(m), hooks(h), L(M, m) {
+    M.wordBits = T.wordBits();
+    M.bigEndian = T.bigEndian;
+    M.cc = T.cc;
+    M.abiExt = T.abiExt;
+    M.regStack = T.regStack;
+    M.stackAlign = T.stackAlign;
+    M.slotAlign = 1u << 30;
+    M.level = 0;
+    L.owners = &owners;
+    L.hooks = &h;
+    M.globals.add();
+    L.constFlag = L.own(nullptr, 0);
+  }
+  IRFunc* lower(Func* f) {
+    IRFunc* r = L.lowerFn(f);
+    for (Type* t : L.sigTypes)
+      t->sigIndex = 0;
+    L.sigTypes.clear();
+    L.typeSigs.clear();
+    M.sigs.clear();
+    return r;
+  }
+  void func(u32 i) override {
+    if (i >= M.funcs.n)
+      M.funcs.resize(mod.funcs.n);
+    Func* f = mod.funcs[i];
+    if (!f->body)
+      hooks.define(f);
+    if (f->checked && f->body && !f->replaceable && !isAllocation(S(f->name))) {
+      M.funcs[i] = lower(f);
+    } else if (!M.funcs[i]) {
+      M.funcs[i] = M.A.make<IRFunc>();
+      M.funcs[i]->name = f->name;
+      M.funcs[i]->weak = f->weak;
+    }
+  }
+  void global(u32 i) override {
+    Var* v = owners[i].var;
+    Expr* e = v && !v->tls ? hooks.value(v) : nullptr;
+    if (!e)
+      return;
+    const u64 size = v->ty->size(), end = Lower::flexEnd(e);
+    Global& g = M.globals[i];
+    g.undef = false;
+    g.sect = Global::RODATA;
+    g.size = end > size ? end : size;
+    g.data.assign((u32)g.size, 0);
+    L.encode(e, v->ty, i, 0);
+  }
+  bool run(Func& f, Var& to, bool where, u32 steps, ConstData& out) override {
+    f.index = ~0u;
+    IRFunc* ir = lower(&f);
+    const u32 id = L.idOf(&to);
+    M.globals[id].undef = false;
+    M.globals[id].sect = Global::BSS;
+    Global& flag = M.globals[L.constFlag];
+    flag.sect = Global::RODATA;
+    flag.undef = !where;
+    flag.size = 1;
+    flag.data.assign(1, 1);
+    Global r;
+    const bool ok = evalConst(M, ir, id, steps, *this, r);
+    owners[id].var = nullptr;
+    if (!ok)
+      return false;
+    out.data = std::move(r.data);
+    for (const GlobalRef& x : r.refs) {
+      const Lower::Owner o = x.func ? Lower::Owner{nullptr, 0} : owners[x.index];
+      if (!x.func && !o.var && !o.str)
+        return false;
+      out.refs.push(ConstData::Ref{x.off, x.func ? mod.funcs[x.index] : nullptr, o.var, o.str, x.addend});
+    }
+    return true;
+  }
+};
+
 }  // namespace
+
+ConstEval* newConstEval(Module& m, const Target& T, ConstHooks& hooks) { return new Constants(m, T, hooks); }
 
 void lowerModule(Module& m, IRModule& M) {
   M.emitEhFrame = m.emitEhFrame;

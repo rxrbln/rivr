@@ -6,6 +6,7 @@
 #include "codegen/target.h"
 #include "comp/fold.h"
 #include "comp/ir.h"
+#include "front/consteval.h"
 #include <errno.h>
 #include <math.h>
 
@@ -700,7 +701,7 @@ struct Spec {
   u8 store = K_NONE, rank = 0;
 };
 
-struct CParser {
+struct CParser : ConstHooks {
   const Target& T;
   Module& m;
   Arena& A;
@@ -2358,7 +2359,7 @@ struct CParser {
     bool saved = manifest;
     manifest = true;
     e = fold(e);
-    if (i64 v; cxx && e->k != EK::Int && isInt(e->ty) && cxxEvalConstExpr(e, v))
+    if (i64 v; cxx && e->k != EK::Int && isInt(e->ty) && cxxEvalInt(e, v))
       e = num((u64)v, e->ty->unqual(), e->loc);
     manifest = saved;
     return e;
@@ -3071,6 +3072,7 @@ struct CParser {
     if (!v)
       cError(l, "static assertion failed: %s", msg);
   }
+  void use(Func* f) override { addFunc(f); }
   void addFunc(Func* f) {
     if (f->used)
       return;
@@ -3101,7 +3103,7 @@ struct CParser {
       x->var = v;
       x->defined = true;
     }
-    Stmt* s = mkS(SK::Let, v->loc);
+    Stmt* s = v->decl = mkS(SK::Let, v->loc);
     s->var = v;
     s->e = init;
     m.globals.push(s);
@@ -3625,11 +3627,17 @@ struct CParser {
     Vec<const Var*> own;
     return hasEffects(e, own);
   }
-  bool cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topExpr, i64& out) const;
-  bool cxxEvalConstFunc(Func* f, const Vec<Expr*>& args, i64& out) const {
-    return cxxEvalConstCore(f, &args, nullptr, out);
-  }
-  bool cxxEvalConstExpr(const Expr* e, i64& out) const { return cxxEvalConstCore(nullptr, nullptr, e, out); }
+  struct ConstVars;
+  ConstEval* constants = nullptr;
+  Expr* value(Var* v) override;
+  void define(Func* f) override;
+  Expr* cxxLiteral(const ConstData& d, Type* t, u64 at, const Loc& l, u32& has);
+  Expr* cxxEval(const Vec<Stmt*>& ss, u32 from, Var& to, const Loc& l);
+  Expr* cxxEvalTo(Vec<Stmt*>& ss, Expr* e);
+  bool cxxConstVar(Var* v, const Vec<Stmt*>& ss, u32 from);
+  // ... whose statements are cxxGlobalInits since 'from'
+  void cxxConstGlobal(Var* v, Extern* x, u32 from, u32 vars);
+  bool cxxEvalInt(Expr* e, i64& v);
   void cxxDefineUsed(CxxFunc* cf) {
     if (cf->defined || (unevalDepth && !cf->autoRet))
       return;
@@ -4004,7 +4012,7 @@ struct CParser {
   static bool cxxNeedsMemberDtor(Type* t) {
     while (t->kind == Type::Array)
       t = t->elem->plain();
-    return t->kind == Type::Struct && cxxClassOf(t)->dtorFn != nullptr;
+    return t->kind == Type::Struct && cxxClassOf(t)->dtorFn && !cxxTrivial(t, TrivDtor);
   }
   // objects of t, or in it, are constructed, not copied as bytes
   static bool cxxByCtor(Type* t) {

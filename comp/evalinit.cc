@@ -13,8 +13,13 @@
 
 namespace {
 
-constexpr u64 STEPS = 1 << 21;  // instructions and words of memory for one initializer
+constexpr u32 STEPS = 1 << 21;  // instructions and words of memory for one initializer
 constexpr u32 DEPTH = 512;      // nested calls ([implimits])
+
+bool isAlloc(std::string_view n) {
+  return n == "_Znwm" || n == "_Znwj" || n == "_Znam" || n == "_Znaj" || n == "malloc" || n == "alloc";
+}
+bool isFree(std::string_view n) { return n.substr(0, 6) == "_ZdlPv" || n.substr(0, 6) == "_ZdaPv" || n == "free"; }
 
 // a word or float's bits; with obj an address: object obj - 1, at offset v
 struct Val {
@@ -47,7 +52,8 @@ struct Eval {
   const bool flip;       // the order of unrelated objects' addresses
   bool ordered = false;  // it was asked for
   u32 depth = 0;
-  u64 steps = 0;
+  u64 steps = 0, limit = STEPS;
+  ConstSource* src = nullptr;
   const u32 word;
   Vec<Obj> objs;
   Vec<u32> ofGlobal, ofFunc;  // object + 1
@@ -63,7 +69,7 @@ struct Eval {
     o.kind = kind;
     o.idx = idx;
     o.size = size;
-    if (kind != Obj::FUNC && steps <= STEPS)
+    if (kind != Obj::FUNC && steps <= limit)
       o.data.resize((u32)size);
     objs.push(std::move(o));
     return objs.n;
@@ -71,32 +77,39 @@ struct Eval {
   // of literals only the data is set
   static u64 sizeOf(const Global& g) { return g.size > g.data.n ? g.size : g.data.n; }
   u32 global(u32 g) {
+    if (src && M.globals[g].undef)
+      src->global(g);
+    if (g >= ofGlobal.n)
+      ofGlobal.resize(M.globals.n);
     if (ofGlobal[g])
       return ofGlobal[g];
     const Global& G = M.globals[g];
     const bool ro = (G.sect == Global::RODATA || G.sect == Global::RELRO) && !G.undef;
-    const bool use = !G.tls && (g == self || ro || known[g]);
+    const bool use = !G.tls && (g == self || ro || (g < known.n && known[g]));
     const u32 k = ofGlobal[g] = add(Obj::GLOBAL, g, use ? sizeOf(G) : 0);
     objs[k - 1].writable = g == self;
     objs[k - 1].live = use;
-    if (!use || steps > STEPS)
+    if (!use || steps > limit)
       return k;
     for (u32 i = 0; i < G.data.n; i++)
       objs[k - 1].data[i] = G.data[i];
-    for (const GlobalRef& r : G.refs) {
+    for (u32 i = 0; i < M.globals[g].refs.n; i++) {  // (a source may add globals)
+      const GlobalRef r = M.globals[g].refs[i];
       const u32 to = r.func ? func(r.index) : global(r.index);
       putPtr(objs[k - 1], Ptr{r.off, Val{r.addend, to}});
     }
     return k;
   }
   u32 func(u32 f) {
+    if (f >= ofFunc.n)
+      ofFunc.resize(f + 1);
     if (!ofFunc[f])
       ofFunc[f] = add(Obj::FUNC, f, 0);
     return ofFunc[f];
   }
 
   Obj* at(const Val& a, u64 n, bool write) {
-    if (!a.obj || steps > STEPS)
+    if (!a.obj || steps > limit)
       return nullptr;
     Obj& o = objs[a.obj - 1];
     if (!o.live || o.kind == Obj::FUNC || (write && !o.writable) || a.v < 0 || (u64)a.v > o.size || n > o.size - (u64)a.v)
@@ -223,7 +236,7 @@ struct Eval {
       if (!o)
         return false;
       for (; (u64)c.v < o->data.n; c.v++, steps++) {
-        if (steps > STEPS || !eachPtr(*o, (u64)c.v, 1, [](u32) { return false; }))
+        if (steps > limit || !eachPtr(*o, (u64)c.v, 1, [](u32) { return false; }))
           return false;
         if (!o->data[(u32)c.v]) {
           r.push(Val{c.v - a[0].v, 0});
@@ -232,13 +245,13 @@ struct Eval {
       }
       return false;
     }
-    if (a.n == 1 && sized && (n == "_Znwm" || n == "_Znwj" || n == "_Znam" || n == "_Znaj")) {
-      if ((u64)a[0].v / 8 > STEPS)
+    if (a.n == 1 && sized && isAlloc(n)) {
+      if ((u64)a[0].v / 8 > limit)
         return false;
       r.push(Val{0, add(Obj::HEAP, 0, (u64)a[0].v)});
       return true;
     }
-    if (a.n && a.n <= 2 && (n.substr(0, 6) == "_ZdlPv" || n.substr(0, 6) == "_ZdaPv")) {
+    if (a.n && a.n <= 2 && isFree(n)) {
       if (sized)
         return !a[0].v;
       Obj& o = objs[a[0].obj - 1];
@@ -273,7 +286,8 @@ struct Eval {
       // an object of this file is not at address 0
       const Val &p = a.obj ? a : b, &z = a.obj ? b : a;
       const Obj& o = objs[p.obj - 1];
-      const bool undef = o.kind == Obj::GLOBAL ? M.globals[o.idx].undef : o.kind == Obj::FUNC && !M.funcs[o.idx]->blocks.n;
+      const bool undef = o.kind == Obj::GLOBAL ? M.globals[o.idx].undef && M.globals[o.idx].weak
+                                               : o.kind == Obj::FUNC && !body(o.idx)->blocks.n && M.funcs[o.idx]->weak;
       r.v = i->op == Op::Ne;
       return eq && !z.v && !undef && (o.kind == Obj::FUNC || p.v >= 0);
     }
@@ -293,11 +307,16 @@ struct Eval {
     return inside(a) && inside(b);
   }
 
+  IRFunc* body(u32 f) {
+    if (src && (f >= M.funcs.n || !M.funcs[f] || !M.funcs[f]->blocks.n))
+      src->func(f);
+    return M.funcs[f];
+  }
   bool call(IRFunc* f, const Vec<Val>& args, Vec<Val>& rets) {
     if (!f->blocks.n)
       return library(S(f->name), args, rets);
     steps += f->nextId;
-    if (f->variadic || f->returnsTwice || depth == DEPTH || steps > STEPS)
+    if (f->variadic || f->returnsTwice || depth == DEPTH || steps > limit)
       return false;
     depth++;
     Vec<Val> val;
@@ -312,6 +331,24 @@ struct Eval {
       }
     depth--;
     return ok;
+  }
+
+  // a signed result that does not fit, a shift by the width or more: undefined
+  // in C and C++, no constant
+  bool overflows(const Inst* i, const Vec<Val>& val) const {
+    if (i->op == Op::SExt || i->op == Op::ZExt) {
+      const Inst* x = i->args[0];
+      const Val& v = val[x->id];
+      return !v.obj && ((i->noOvf && extConst(v.v, (u32)i->imm, true) != v.v) || (x->op == Op::Shl && (u64)val[x->args[1]->id].v >= (u64)i->imm));
+    }
+    if (!i->noOvf || (i->op != Op::Add && i->op != Op::Sub && i->op != Op::Mul))
+      return false;
+    const i64 a = val[i->args[0]->id].v, b = val[i->args[1]->id].v;
+    i64 r;
+    const bool wide = i->op == Op::Add   ? __builtin_add_overflow(a, b, &r)
+                      : i->op == Op::Sub ? __builtin_sub_overflow(a, b, &r)
+                                         : __builtin_mul_overflow(a, b, &r);
+    return wide || extConst(r, intBits(i->ty, M.wordBits), true) != r;
   }
 
   bool run(IRFunc* f, const Vec<Val>& args, Vec<Val>& rets, Vec<Val>& val, Vec<u32>& slots) {
@@ -332,7 +369,7 @@ struct Eval {
       for (Inst* i : b->insts) {
         if (i->dead)
           continue;
-        if (++steps > STEPS)
+        if (++steps > limit)
           return false;
         Val r;
         auto arg = [&](u32 j) -> const Val& { return val[i->args[j]->id]; };
@@ -387,7 +424,7 @@ struct Eval {
           for (u32 j = ind; j < i->args.n; j++)
             as.push(arg(j));
           res.clear();
-          if (!call(M.funcs[fi], as, res) || (i->ty != IT_VOID && !res.n))
+          if (!call(body(fi), as, res) || (i->ty != IT_VOID && !res.n))
             return false;
           if (i->ty != IT_VOID)
             r = res[0];
@@ -424,7 +461,8 @@ struct Eval {
           r.v = foldRot(i->op, arg(0).v, arg(1).v, (u32)i->imm);
           break;
         default:
-          if (!isPure(i) || isVecTy(i->ty) || i->ty == IT_F128)
+          // (a count's sign: it is never of 0)
+          if (!isPure(i->op) || i->vol || isVecTy(i->ty) || i->ty == IT_F128 || (!isPure(i) && !arg(0).v) || overflows(i, val))
             return false;
           if (i->args.n == 2) {
             if (!binary(i, arg(0), arg(1), r))
@@ -482,28 +520,41 @@ bool sameData(const Global& a, const Global& b) {
   return true;
 }
 
+// runs f, which initializes g; the order of unrelated objects may be asked for,
+// but not matter
+bool initOf(IRModule& M, const Vec<u8>& known, IRFunc* f, u32 g, bool readOnly, u32 steps, ConstSource* src, Global& out) {
+  auto attempt = [&](bool flip, Global& r, bool& ordered) {
+    Eval e(M, known, g, flip);
+    e.limit = steps;
+    e.src = src;
+    Vec<Val> none, rets;
+    const bool ok = e.call(f, none, rets) && e.result(r, readOnly);
+    ordered = e.ordered;
+    return ok;
+  };
+  Global again;
+  bool ordered = false;
+  return attempt(false, out, ordered) && (!ordered || (attempt(true, again, ordered) && sameData(out, again)));
+}
+
 }  // namespace
+
+bool isAllocation(std::string_view name) { return isAlloc(name) || isFree(name); }
+
+bool evalConst(IRModule& M, IRFunc* f, u32 g, u32 steps, ConstSource& src, Global& out) {
+  return initOf(M, {}, f, g, true, steps, &src, out);
+}
 
 void evalInits(IRModule& M, const Vec<StaticInit>& inits) {
   Vec<u8> known;
   known.resize(M.globals.n);
-  Vec<Val> none;
   for (const StaticInit& s : inits) {
     IRFunc* f = M.funcs[s.func];
     Global& g = M.globals[s.global];
     if (g.size / 8 > STEPS || g.undef || g.weak || g.tls)
       continue;
-    auto attempt = [&](bool flip, Global& out, bool& ordered) {
-      Eval e(M, known, s.global, flip);
-      Vec<Val> rets;
-      const bool ok = e.call(f, none, rets) && e.result(out, s.readOnly);
-      ordered = e.ordered;
-      return ok;
-    };
-    Global r, again;
-    bool ordered = false;
-    // the order of unrelated objects may be asked for, but not matter
-    if (!attempt(false, r, ordered) || (ordered && (!attempt(true, again, ordered) || !sameData(r, again))))
+    Global r;
+    if (!initOf(M, known, f, s.global, s.readOnly, STEPS, nullptr, r))
       continue;
     g.data = std::move(r.data);
     g.refs = std::move(r.refs);

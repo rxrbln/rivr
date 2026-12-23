@@ -2598,9 +2598,9 @@ Expr* CParser::cxxBindRef(Expr* arg, Type* targetTy, bool isConstRef, Vec<Stmt*>
   }
   if (!isConstRef && !isRvalRef)
     cError(l, "cannot bind non-const reference to rvalue");
-  if (extendLife && from->kind == Type::Struct && targetTy->kind == Type::Struct && from != targetTy) {
+  if (from->kind == Type::Struct && targetTy->kind == Type::Struct && from != targetTy) {
     if (isBaseOf((CStruct*)targetTy->sd, (CStruct*)from->sd)) {
-      Expr* dp = cxxBindRef(arg, from, isConstRef, pre, l, isRvalRef, true);
+      Expr* dp = cxxBindRef(arg, from, isConstRef, pre, l, isRvalRef, extendLife);
       return cxxToBase(dp, (CStruct*)targetTy->sd, l);
     }
   }
@@ -2901,13 +2901,6 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
     cxxEnsureFuncDefined(((CStruct*)astRet->sd)->dtorFn);
   if (!(cf->isVirtual && !nonVirtual && recvPtr))
     cxxUseFn(target, l);
-  // Constant-evaluate constexpr function calls at compile time
-  if (cf->isConstexpr && cf->fn && cf->fn->body && !pre.n && !cf->retRef &&
-      (astRet->isInt() || astRet->kind == Type::Bool)) {
-    i64 cval = 0;
-    if (cxxEvalConstFunc(cf->fn, av, cval))
-      return num((u64)cval, astRet, l);
-  }
   Expr* e = mk(EK::Call, astRet, l);
   if (cf->isVirtual && !nonVirtual && recvPtr) {
     e->a = cxxVirtualFn(recvPtr, cf->vslot, types.fn(astRet, ts), l);
@@ -2925,6 +2918,8 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
     e->fn = target;
   }
   e->args = A.slice(av);
+  if (i64 v; cf->isConstexpr && e->fn && e->fn->body && !pre.n && !cf->retRef && isInt(astRet) && cxxEvalInt(e, v))
+    return num((u64)v, astRet, l);
   Expr* res = cf->retRef ? deref(e, l) : e;
   res->cConst = cf->retConst && astRet->kind == Type::Struct;
   if (cf->retRef) {

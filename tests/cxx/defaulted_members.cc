@@ -60,6 +60,8 @@ struct Two {
   T t[2];
   constexpr bool operator==(const Two&) const = default;
 };
+static_assert(Two<int>{1, 2} == Two<int>{1, 2});
+static_assert(Two<int>{1, 2} != Two<int>{1, 3});
 
 int main() {
   Based d;
