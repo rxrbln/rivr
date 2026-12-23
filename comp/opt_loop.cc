@@ -4441,7 +4441,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
     for (Inst* i : acc) {
       Inst* a = i->args[0];
       if (!sameAddr(a, X)) {
-        if (mayAlias(X, p.sz, a, i->size, nullptr, p.tc, i->tc))
+        if (mayAlias(X, p.sz, a, i->size, nullptr, p.tc, i->op == Op::Store ? (u8)TC_ANY : i->tc))
           chk.push(i);
         continue;
       }
@@ -4739,7 +4739,7 @@ bool Opt::sinkLoopStores() {
           } else if (i->op == Op::Load || i->op == Op::VLoad) {
             mr = mayAlias(X, sz, i->args[0], irAccessBytes(i), b, tc, i->tc);
           } else if (i->op == Op::Store || i->op == Op::VStore) {
-            mw = mayAlias(i->args[0], irAccessBytes(i), X, sz, b, i->tc, tc);
+            mw = mayAlias(i->args[0], irAccessBytes(i), X, sz, b);
           }
           if (mr || mw) {
             if (needKill)

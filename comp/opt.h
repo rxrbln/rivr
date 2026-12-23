@@ -577,6 +577,16 @@ struct Opt : OptEpochs {
   bool forwards(Inst* l, Inst* s);
   bool forwardStore(Inst* l, Inst* s);
   void toExt(Inst* l, Inst* v);
+  // an access available at a point; mixed: a store of another type class may
+  // have written its memory since, so only loads of its class see its value
+  struct Avail {
+    uintptr_t v = 0;
+    Avail() = default;
+    Avail(Inst* i, bool mixed) : v((uintptr_t)i | mixed) {}
+    Inst* inst() const { return (Inst*)(v & ~(uintptr_t)1); }
+    bool mixed() const { return v & 1; }
+    bool operator==(const Avail& o) const { return v == o.v; }
+  };
   struct MemOp {
     Inst* i;
     Inst* obj;
@@ -606,9 +616,9 @@ struct Opt : OptEpochs {
   void ensureBlkMem();
   Vec<MemOp> scrMemOps;
   Vec<u32> memOpIdx;
-  void transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bool apply);
+  void transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Avail>& av, bool apply);
   bool loads(bool keepOut = false);
-  bool availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out);
+  bool availLoads(Vec<Vec<Avail>>& in, Vec<Vec<Avail>>& out);
   bool loadPRE(bool haveAvail = false);
 
   // --- dead stores ---
@@ -953,13 +963,14 @@ struct Opt : OptEpochs {
   Vec<i16> scrI16;
   Vec<u64> scrU64;
   Vec<Block*> scrBlocks, scrBlocks2;
-  Vec<Inst*> scrInsts, scrInsts2, scrInsts3, scrAv, scrWl;
+  Vec<Inst*> scrInsts, scrInsts2, scrInsts3, scrWl;
+  Vec<Avail> scrAv;
   Vec<Fact> scrFacts;
   Vec<HEnt> scrHEnts;
   Vec<Bytes> scrBytes, scrBytes2;
   Vec<Vec<Bytes>> dseIn;
   Vec<DseOp> dseOps;
-  Vec<Vec<Inst*>> loadIn, loadOut;
+  Vec<Vec<Avail>> loadIn, loadOut;
   Vec<u32> availSeen;
   u32 availGen = 0;
   Vec<EVal> unrollEnv;

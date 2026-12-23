@@ -180,6 +180,8 @@ settled: follow them, do not re-ask. README.md describes the current state.
   Byte-size types (`u8`, `i8`, `bool`) and accesses through union members
   alias everything; accesses at known offsets of the same base, slot or
   global overlap by their bytes, whatever their types.
+  A store gives its memory its type (C11 6.5p6): classes let a load pass an
+  earlier store, never a store another store or an earlier load.
 - `for` loops are C-style: `for (init; cond; step) body`, init a
   declaration (scoped to the loop), assignment or expression, each part
   optional; `continue` runs the step.

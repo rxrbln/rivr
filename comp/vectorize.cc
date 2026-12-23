@@ -7275,7 +7275,8 @@ struct SLP {
       bool isLd = m->op == Op::Load || m->op == Op::VLoad;
       if (isSt || (accIsStore && isLd)) {
         u32 msz = irAccessBytes(m);
-        if (!msz || mayAlias(acc->args[0], acc->size, acc->tc, m->args[0], msz, m->tc))
+        u8 tc = accIsStore && isSt ? (u8)TC_ANY : m->tc;
+        if (!msz || mayAlias(acc->args[0], acc->size, acc->tc, m->args[0], msz, tc))
           return true;
       }
     }

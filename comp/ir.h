@@ -281,8 +281,10 @@ inline u8 floatTy(u32 bits) { return bits == 16 ? IT_F16 : bits == 32 ? IT_F32
                                                        : bits == 64   ? IT_F64
                                                                       : IT_F128; }
 // type-based alias analysis (Diwan, McKinley and Moss, PLDI 1998): the
-// class of a load's or store's source type; accesses of different classes
-// never overlap, TC_ANY (bytes, unions, copies, unknown) overlaps all
+// class of a load's or store's source type; a load of another class never
+// reads what a store wrote, TC_ANY (bytes, unions, copies, unknown) overlaps
+// all. A store gives its memory its type (C11 6.5p6), so two stores, and a
+// load before a store, keep their order whatever their classes
 enum TypeClass : u8 { TC_ANY = 0,
                       TC_INT = 1,     // + log2 of the width in bytes: integers, pointers
                       TC_FLOAT = 16,  // + log2 of the width in bytes

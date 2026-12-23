@@ -1757,7 +1757,7 @@ struct IaEmitter : Emitter {
   // disjoint frame ranges, distinct globals or their disjoint ranges, and
   // disjoint ranges at one base register value do not overlap; frame
   // slots whose address is not taken no pointer reaches: 0 apart, 1 may
-  // overlap, 2 overlaps (known ranges)
+  // overlap, 2 overlaps (known ranges); a comes before b
   RIVR_NOINLINE static u32 alias(const Ins& a, i32 va, const Ins& b, i32 vb) {
     auto apart = [&]() { return a.moff + a.msz <= b.moff || b.moff + b.msz <= a.moff; };
     if (a.mk == MK_ANY || b.mk == MK_ANY)
@@ -1775,7 +1775,7 @@ struct IaEmitter : Emitter {
       if (a.mbase == b.mbase && va == vb)
         return apart() ? 0 : 2;
     }
-    if (a.mtc && b.mtc && a.mtc != b.mtc)
+    if (a.mtc && b.mtc && a.mtc != b.mtc && (a.flags & SF_STORE) && !(b.flags & SF_STORE))
       return 0;
     if (a.mk == MK_FRAME)
       return b.mk == MK_BASE && a.mtaken;

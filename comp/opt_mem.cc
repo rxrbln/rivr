@@ -1424,11 +1424,11 @@ RIVR_NOINLINE void Opt::toExt(Inst* l, Inst* v) {
 // predecessor not visited yet (a loop's back edge) provides nothing.
 // the transfer of block b on the available accesses av; with apply,
 // loads are replaced (the analysis only follows what would happen)
-static inline void copyInstVec(Vec<Inst*>& dst, const Vec<Inst*>& src) {
+static inline void copyAvail(Vec<Opt::Avail>& dst, const Vec<Opt::Avail>& src) {
   dst.reserve(src.n);
   dst.n = src.n;
   if (src.n)
-    memcpy(dst.p, src.p, src.n * sizeof(Inst*));
+    memcpy((void*)dst.p, src.p, src.n * sizeof(Opt::Avail));
 }
 
 RIVR_NOINLINE static bool usedInAddr(Inst* l) {
@@ -1465,7 +1465,7 @@ static inline u32 objHash(Op op, i64 imm) {
   return k ^ (k >> 6);
 }
 
-RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bool apply) {
+RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Avail>& av, bool apply) {
   const MemOp* all = scrMemOps.p;
   const u32* idxMap = memOpIdx.p;
 
@@ -1650,6 +1650,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
     u32 oi, bh, oh;
     i32 allPrev, allNext, basePrev, baseNext, objPrev, objNext, clsPrev, clsNext;
     u8 cls;
+    bool mixed;
   };
   u32 bkt = 16;
   while (bkt < av.n + nops)
@@ -1702,7 +1703,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
       unlinkList(clsHead[e.cls], s, clsP, clsN);
   };
 
-  auto insertSlot = [&](Inst* x) {
+  auto insertSlot = [&](Inst* x, bool mixed) {
     i32 s = (i32)ents.n;
     u32 oi = idxMap[x->id];
     const MemOp& xm = all[oi];
@@ -1721,7 +1722,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
         cls = 0;
       }
     }
-    ents.push(AvailEnt{x, oi, bh, oh, allTail, -1, -1, -1, -1, -1, -1, -1, cls});
+    ents.push(AvailEnt{x, oi, bh, oh, allTail, -1, -1, -1, -1, -1, -1, -1, cls, mixed});
     liveCount++;
     if (allTail >= 0)
       ents[(u32)allTail].allNext = s;
@@ -1743,13 +1744,21 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
     }
   };
 
+  // entry s after store i: gone, or mixed if only the classes tell them apart
+  auto killEnt = [&](i32 s, Inst* sa, const MemOp& im) {
+    AvailEnt& e = ents[(u32)s];
+    const MemOp& xm = all[e.oi];
+    if (mayAliasStore(sa, im, e.inst, xm))
+      unlinkSlot(s);
+    else if (!classesAlias(M, im.tc, xm.tc) && !sameObject(im.base, xm.base))
+      e.mixed = true;
+  };
+
   auto killAliasingCls = [&](u8 c, Inst* i, const MemOp& im) {
     Inst* sa = i->args[0];
     for (i32 s = clsHead[c]; s >= 0;) {
       i32 nxt = ents[(u32)s].clsNext;
-      const MemOp& xm = all[ents[(u32)s].oi];
-      if (mayAliasStore(sa, im, ents[(u32)s].inst, xm))
-        unlinkSlot(s);
+      killEnt(s, sa, im);
       s = nxt;
     }
   };
@@ -1764,8 +1773,8 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
       for (i32 s = objHead[oh]; s >= 0;) {
         i32 nxt = ents[(u32)s].objNext;
         const MemOp& xm = all[ents[(u32)s].oi];
-        if (xm.obj->op == os->op && xm.obj->imm == os->imm && mayAliasStore(sa, im, ents[(u32)s].inst, xm))
-          unlinkSlot(s);
+        if (xm.obj->op == os->op && xm.obj->imm == os->imm)
+          killEnt(s, sa, im);
         s = nxt;
       }
       if (!osPrivAt)
@@ -1841,7 +1850,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
     av.reserve(liveCount);
     u32 n = 0;
     for (i32 s = allHead; s >= 0; s = ents[(u32)s].allNext)
-      av.p[n++] = ents[(u32)s].inst;
+      av.p[n++] = Avail(ents[(u32)s].inst, ents[(u32)s].mixed);
     av.n = n;
   };
 
@@ -1853,7 +1862,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
     clsHead[0] = clsHead[1] = clsHead[2] = -1;
     liveCount = 0;
     for (u32 k = 0; k < av.n; k++)
-      insertSlot(av[k]);
+      insertSlot(av[k].inst(), av[k].mixed());
   };
 
   resetBuckets();
@@ -1909,7 +1918,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
           for (i32 s = objHead[oh]; s >= 0;) {
             i32 nxt = ents[(u32)s].objNext;
             const MemOp& xm = all[ents[(u32)s].oi];
-            if (mayAlias(i->args[0], im.size, ents[(u32)s].inst->args[0], xm.size, b, i->tc, xm.tc))
+            if (mayAlias(i->args[0], im.size, ents[(u32)s].inst->args[0], xm.size, b))
               unlinkSlot(s);
             s = nxt;
           }
@@ -1917,7 +1926,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
           for (i32 s = allHead; s >= 0;) {
             i32 nxt = ents[(u32)s].allNext;
             const MemOp& xm = all[ents[(u32)s].oi];
-            if (!xm.ro && mayAlias(i->args[0], im.size, ents[(u32)s].inst->args[0], xm.size, b, i->tc, xm.tc))
+            if (!xm.ro && mayAlias(i->args[0], im.size, ents[(u32)s].inst->args[0], xm.size, b))
               unlinkSlot(s);
             s = nxt;
           }
@@ -1934,7 +1943,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
         for (i32 s = baseHead[bh]; s >= 0; s = ents[(u32)s].baseNext) {
           Inst* x = ents[(u32)s].inst;
           const MemOp& xm = all[ents[(u32)s].oi];
-          if (x->size == i->size && xm.off == im.off &&
+          if (!ents[(u32)s].mixed && x->size == i->size && xm.off == im.off &&
               (xm.base == im.base || (imFixed && xm.base->op == im.base->op && xm.base->imm == im.base->imm)) &&
               isRedundantStore(x, i)) {
             red = true;
@@ -1949,7 +1958,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
       }
       killByStore(i, im);
       if (i->op == Op::Store || (i->op == Op::VStore && i->args.n == 3 && !i->imm && (i->aux == 0 || i->aux == 2)))
-        insertSlot(i);
+        insertSlot(i, false);
       continue;
     }
     if (i->op != Op::Load && i->op != Op::VLoad)
@@ -1983,7 +1992,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
       }
       continue;
     }
-    insertSlot(i);
+    insertSlot(i, false);
   }
   flushAv();
   trimScratchVec(ents);
@@ -2080,12 +2089,12 @@ bool Opt::loads(bool keepOut) {
     u32 cnt = scrU32b[b->id];
     if (!cnt || !(blkMem[b->id].flags & (BM_LOAD | BM_STORE)))
       continue;
-    Vec<Inst*>& av = loadIn[b->id];
+    Vec<Avail>& av = loadIn[b->id];
     // without the accesses that earlier blocks' replacements removed or made extensions
     u32 w = 0;
-    for (Inst* x : av)
-      if (!x->dead && (x->op == Op::Load || x->op == Op::VLoad || x->op == Op::Store || x->op == Op::VStore))
-        av[w++] = x;
+    for (Avail a : av)
+      if (Inst* x = a.inst(); !x->dead && (x->op == Op::Load || x->op == Op::VLoad || x->op == Op::Store || x->op == Op::VStore))
+        av[w++] = a;
     av.n = w;
     transferLoads(b, scrMemOps.p + scrU32[b->id], cnt, av, true);
   }
@@ -2102,16 +2111,16 @@ bool Opt::loads(bool keepOut) {
 }
 
 // the accesses available at each block's entry and end
-RIVR_NOINLINE bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
+RIVR_NOINLINE bool Opt::availLoads(Vec<Vec<Avail>>& in, Vec<Vec<Avail>>& out) {
   bool haveSum = blkMemEpoch == memEpoch && blkMemCfgEpoch == f->cfgEpoch;
   if (haveSum ? !(fnMemFlags & (BM_LOAD | BM_STORE)) : !hasMemOp(f))
     return false;
   dominators();
   slotEscapeAnalysis();
   u32 nb = f->blocks.n;
-  for (Vec<Inst*>& v : in)
+  for (Vec<Avail>& v : in)
     v.clear();
-  for (Vec<Inst*>& v : out)
+  for (Vec<Avail>& v : out)
     v.clear();
   in.resize(nb);
   out.resize(nb);
@@ -2219,7 +2228,7 @@ RIVR_NOINLINE bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
   }
   if (availSeen.n < f->nextId)
     availSeen.resize(f->nextId);
-  Vec<Inst*>& av = scrAv;
+  Vec<Avail>& av = scrAv;
   auto meet = [&](Block* b, bool pessimistic) {
     av.clear();
     if (b->preds.n > 1) {
@@ -2242,27 +2251,28 @@ RIVR_NOINLINE bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
         }
         continue;
       }
-      const Vec<Inst*>& op = out[p->id];
+      const Vec<Avail>& op = out[p->id];
       if (!op.n) {
         av.clear();
         return;
       }
       if (first) {
-        copyInstVec(av, op);
+        copyAvail(av, op);
         first = false;
         continue;
       }
-      u32 g = ++availGen;
+      // the generation, with the mixed flag in its lowest bit
+      u32 g = availGen += 2;
       if (!g) {
         availSeen.fill(0);
-        g = ++availGen;
+        g = availGen += 2;
       }
-      for (Inst* y : op)
-        availSeen[y->id] = g;
+      for (Avail y : op)
+        availSeen[y.inst()->id] = g | y.mixed();
       u32 w = 0;
-      for (u32 k = 0; k < av.n; k++)
-        if (availSeen[av[k]->id] == g)
-          av[w++] = av[k];
+      for (Avail y : av)
+        if (u32 e = availSeen[y.inst()->id]; (e & ~1u) == g)
+          av[w++] = Avail(y.inst(), y.mixed() || (e & 1));
       av.n = w;
       if (!av.n)
         return;
@@ -2284,7 +2294,7 @@ RIVR_NOINLINE bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
             sameIn = av[k] == in[b->id][k];
           if (sameIn)
             continue;
-          copyInstVec(in[b->id], av);
+          copyAvail(in[b->id], av);
         }
         if (!b->succs.n) {
           done[b->id] = 1;
@@ -2301,7 +2311,7 @@ RIVR_NOINLINE bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
         same = av[k] == out[b->id][k];
       if (!same) {
         stable = false;
-        copyInstVec(out[b->id], av);
+        copyAvail(out[b->id], av);
         done[b->id] = 1;
         for (Block* s : b->succs)
           dirty[s->id] = 1;
@@ -2314,11 +2324,11 @@ RIVR_NOINLINE bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
       done[b->id] = 0;
       meet(b, true);
       if (blkMem[b->id].flags & (BM_LOAD | BM_STORE))
-        copyInstVec(in[b->id], av);
+        copyAvail(in[b->id], av);
       if (b->succs.n) {
         if (u32 cnt = memCnt[b->id])
           transferLoads(b, memOps.p + memOff[b->id], cnt, av, false);
-        copyInstVec(out[b->id], av);
+        copyAvail(out[b->id], av);
       }
       done[b->id] = 1;
     }
@@ -2337,7 +2347,7 @@ bool Opt::loadPRE(bool haveAvail) {
     return false;
   if (!haveAvail && !availLoads(loadIn, loadOut))
     return false;
-  Vec<Vec<Inst*>>& out = loadOut;
+  Vec<Vec<Avail>>& out = loadOut;
   bool any = false, split = false;
   auto dom = [&](Block* a, Block* c) {
     if (c->id >= domIn.n)
@@ -2408,7 +2418,8 @@ bool Opt::loadPRE(bool haveAvail) {
       u32 miss = ~0u;
       for (Block* p : b->preds) {
         Inst* v = nullptr;
-        for (Inst* a : out[p->id]) {
+        for (Avail y : out[p->id]) {
+          Inst* a = y.inst();
           if (a->dead || !covers(a, i))
             continue;
           if (a->op == Op::Store ? a->size == i->size && forwards(i, a) && a->args[1]->ty == i->ty
@@ -2435,7 +2446,7 @@ bool Opt::loadPRE(bool haveAvail) {
           Block* oldP = p;
           p = splitEdge(b, miss);
           out.resize(f->blocks.n);
-          copyInstVec(out[p->id], out[oldP->id]);
+          copyAvail(out[p->id], out[oldP->id]);
           split = true;
         }
         Inst* pad = base;

@@ -196,7 +196,7 @@ struct Expander : Rewriter {
       if (!after || x->dead || x->op == Op::DbgValue)
         continue;
       if (x->op == Op::Store) {
-        if (mayAlias(M, x->args[0], x->size, ld->args[0], ld->size, [](Inst*) { return false; }, x->tc, ld->tc))
+        if (mayAlias(M, x->args[0], x->size, ld->args[0], ld->size, [](Inst*) { return false; }))
           return false;
       } else if (x->op == Op::VStore || isMemBarrier(x->op) || x->op == Op::Bsp || x->vol) {
         return false;
