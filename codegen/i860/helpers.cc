@@ -127,10 +127,21 @@ fn f64 __rv_sqrt(f64 x) {
 
 fn f32 __rv_sqrtf(f32 x) { sqrt(x as f64) as f32 }
 
-// the quotient of words as doubles is exact once truncated
+// 1 / b within 6% from the exponent and leading bits, by Newton-Raphson to
+// 53 bits; the quotient raised by 2^-40 reaches an integer one and stays
+// below the next, at least 2^-32 of it away
 fn u32 __udivsi3(u32 a, u32 b) {
     if b == 0 { return 0xffff_ffff; }
-    (a as f64 / b as f64) as u32
+    f64 x = a as f64;
+    f64 y = b as f64;
+    u64 uy = bitcast(y);
+    f64 z = bitcast(((0x7fde_6239 - (uy >> 32) as u32) as u64) << 32);
+    z = z + z * (1.0 - y * z);
+    z = z + z * (1.0 - y * z);
+    z = z + z * (1.0 - y * z);
+    f64 q = x * z;
+    q = q + z * (x - q * y);
+    (q * 1.0000000000009095) as u32
 }
 fn u32 __umodsi3(u32 a, u32 b) { a - __udivsi3(a, b) * b }
 fn i32 __divsi3(i32 a, i32 b) {
