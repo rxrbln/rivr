@@ -1,0 +1,78 @@
+// 64-bit shifts and rotates by variable counts against one bit at a time
+// modes: soft cpu ext jit
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+import std;
+
+fn u64 shl(u64 x, u32 n) {
+    x << n
+}
+
+fn u64 shr(u64 x, u32 n) {
+    x >> n
+}
+
+fn i64 sar(i64 x, u32 n) {
+    x >> n
+}
+
+fn u64 rol(u64 x, u32 n) {
+    x <<< n
+}
+
+fn u64 ror(u64 x, u32 n) {
+    x >>> n
+}
+
+// counts with bits known: the high half not reached, always reached
+fn u64 low(u64 x, u32 n) {
+    (x << (n & 31)) ^ (x >> (n & 31))
+}
+
+fn u64 high(i64 x, u32 n) {
+    ((x as u64) << (n | 32)) ^ ((x >> (n | 32)) as u64)
+}
+
+fn u64 wide(u64 x, u64 n) {
+    (x >> n) + (x << (63 - n))
+}
+
+fn isize main() {
+    fn u64(u64, u32) s = shl, r = shr, a = rol, b = ror, l = low;
+    fn i64(i64, u32) q = sar;
+    fn u64(i64, u32) h = high;
+    fn u64(u64, u64) w = wide;
+    [4]u64 xs = [0x8123_4567_89ab_cdef, 0x7000_0000_0000_0001, 0xffff_ffff_0000_0000,
+        0x0000_0001_8000_0000];
+    [4]u64 sum;
+    for (u32 k = 0; k < 4; k += 1) {
+        u64 x = xs[k];
+        u64 left = x, right = x, rot = x, back = x;
+        i64 sign = x as i64;
+        for (u32 n = 0; n < 64; n += 1) {
+            if s(x, n) != left || r(x, n) != right || q(x as i64, n) != sign || a(x, n) != rot ||
+                    b(x, n) != back {
+                printf("%d by %d: %x %x %x %x %x\n", k, n, s(x, n), r(x, n), q(x as i64, n),
+                    a(x, n), b(x, n));
+                return 1;
+            }
+            if (n < 32 && l(x, n + 32) != (left ^ right))
+                return 2;
+            if (n >= 32 && h(x as i64, n - 32) != (left ^ (sign as u64)))
+                return 3;
+            if (w(x, n as u64) != right + s(x, 63 - n))
+                return 4;
+            sum[k] = sum[k] * 31 + (left ^ right ^ rot);
+            left += left;
+            i64 prev = sign;
+            sign /= 2;
+            if (prev < 0 && (prev & 1) != 0)
+                sign -= 1;
+            right /= 2;
+            rot = rot + rot + (rot / 0x8000_0000_0000_0000);
+            back = back / 2 + (back & 1) * 0x8000_0000_0000_0000;
+        }
+    }
+    printf("%x %x %x %x\n", sum[0], sum[1], sum[2], sum[3]);
+    0
+}

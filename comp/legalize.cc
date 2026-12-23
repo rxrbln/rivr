@@ -11,6 +11,7 @@
 // conversions to and from floats) call the runtime helpers of the builtin
 // prelude; targets with FT_FCVT64 keep the conversions on word pairs.
 #include "fold.h"
+#include "simplify.h"
 
 namespace {
 
@@ -63,9 +64,6 @@ struct Legalizer : Rewriter {
     Inst* x = v->ty == WT ? P(v).lo : v;
     return x->ty == IT_W ? x : w(Op::Trunc64, x);
   }
-  // shift amount as a word, taken modulo the width
-  RIVR_NOINLINE Inst* amount(Inst* v) { return w(Op::And, word(v), kw(2 * H - 1)); }
-
   RIVR_NOINLINE u32 helper(const char* a, const char* b = "", const char* c = "") {
     char buf[40];
     int n = snprintf(buf, sizeof(buf), "%s%s%s", a, b, c);
@@ -102,8 +100,32 @@ struct Legalizer : Rewriter {
     return call(helper(a, b, c), old->args.p, old->args.n, ty, old, nullptr);
   }
 
-  // all ones in the half where the count s (mod 2H) reaches the high half
-  RIVR_NOINLINE Inst* highMask(Inst* s) { return toH(w(Op::Neg, w(Op::And, w(Op::ShrL, s, kw(lgH)), kw(1))), true); }
+  // whether a count (modulo 2H) reaches the high half: selects on its bit H,
+  // or a mask of that bit
+  struct Reach {
+    Inst *flag = nullptr, *mask = nullptr;
+  };
+  RIVR_NOINLINE Reach reach(Inst* s) {
+    Reach r;
+    if (!(knownZeroBits(s, M.wordBits) >> lgH & 1) && (M.features & FT_SELECT) && HT == IT_W)
+      r.flag = w(Op::Ne, w(Op::And, s, kw(H)), kw(0));
+    else if (!(knownZeroBits(s, M.wordBits) >> lgH & 1))
+      r.mask = w(Op::ShrA, w(Op::Shl, s, kw(M.wordBits - 1 - lgH)), kw(M.wordBits - 1));
+    return r;
+  }
+  // where it does yes, else no
+  Inst* pick(const Reach& r, Inst* yes, Inst* no) {
+    if (r.flag) {
+      Inst* x = h(Op::Select, r.flag, yes);
+      addArg(x, no);
+      return x;
+    }
+    if (!r.mask)
+      return no;
+    Inst* m = toH(r.mask, true);
+    return no->op == Op::Const ? h(Op::And, yes, m) : yes->op == Op::Const ? h(Op::And, no, h(Op::Not, m))
+                                                                           : h(Op::Xor, no, h(Op::And, h(Op::Xor, no, yes), m));
+  }
 
   // the count is a word, lowering truncates it
   RIVR_NOINLINE void rotate(Inst* i) {
@@ -128,13 +150,19 @@ struct Legalizer : Rewriter {
       return;
     }
     // branchless: swap the halves when s >= H, then a funnel shift by s mod H
-    Inst* s = amount(amt);
+    Inst* s = word(amt);
     if (right)
-      s = w(Op::And, w(Op::Neg, s), kw(2 * H - 1));
-    Inst* m = highMask(s);
-    Inst* nm = h(Op::Not, m);
-    Inst* lo = h(Op::Or, h(Op::And, x.lo, nm), h(Op::And, x.hi, m));
-    Inst* hi = h(Op::Or, h(Op::And, x.hi, nm), h(Op::And, x.lo, m));
+      s = w(Op::Neg, s);
+    Reach r = reach(s);
+    Inst *lo = x.lo, *hi = x.hi;
+    if (r.flag) {
+      lo = pick(r, x.hi, x.lo);
+      hi = pick(r, x.lo, x.hi);
+    } else if (r.mask) {
+      Inst* d = h(Op::And, h(Op::Xor, lo, hi), toH(r.mask, true));
+      lo = h(Op::Xor, lo, d);
+      hi = h(Op::Xor, hi, d);
+    }
     Inst* t = w(Op::And, s, kw(H - 1));
     Inst* inv = w(Op::Xor, t, kw(H - 1));  // H - 1 - t, x >> (H - t) is (x >> 1) >> (H - 1 - t)
     setPair(i, h(Op::Or, h(Op::Shl, lo, t), h(Op::ShrL, h(Op::ShrL, hi, kw(1)), inv)),
@@ -222,23 +250,24 @@ struct Legalizer : Rewriter {
       setPair(i, r.lo, r.hi);
       return;
     }
-    // branchless: t = s mod H, m all ones when s >= H; shifts stay below H
-    Inst* s = amount(amt);
+    // branchless: both halves by t = s mod H, then those of a count from H on
+    Inst* s = word(amt);
+    Reach r = reach(s);
     Inst* t = w(Op::And, s, kw(H - 1));
-    Inst* m = highMask(s);
-    Inst* nm = h(Op::Not, m);
     Inst* inv = w(Op::Xor, t, kw(H - 1));  // H - 1 - t
     if (op == Op::Shl) {
       Inst* los = h(Op::Shl, a.lo, t);
       Inst* his = h(Op::Or, h(Op::Shl, a.hi, t), h(Op::ShrL, h(Op::ShrL, a.lo, kw(1)), inv));
-      setPair(i, h(Op::And, los, nm), h(Op::Or, h(Op::And, his, nm), h(Op::And, los, m)));
+      setPair(i, pick(r, kh(0), los), pick(r, los, his));
       return;
     }
     Inst* his = h(op, a.hi, t);
     Inst* los = h(Op::Or, h(Op::ShrL, a.lo, t), h(Op::Shl, h(Op::Shl, a.hi, kw(1)), inv));
-    Inst* lo = h(Op::Or, h(Op::And, los, nm), h(Op::And, his, m));
-    Inst* fill = ar ? h(Op::And, h(Op::ShrA, a.hi, kw(H - 1)), m) : kh(0);
-    setPair(i, lo, h(Op::Or, h(Op::And, his, nm), fill));
+    // the sign: the mask's count H - 1 more shifts it in
+    Inst* hi = !ar      ? pick(r, kh(0), his)
+               : r.mask ? h(Op::ShrA, his, w(Op::And, r.mask, kw(H - 1)))
+                        : pick(r, h(Op::ShrA, a.hi, kw(H - 1)), his);
+    setPair(i, pick(r, his, los), hi);
   }
 
   RIVR_NOINLINE Inst* compare(Inst* i) {
