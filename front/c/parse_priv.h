@@ -99,6 +99,8 @@ inline const KwName kwNames[] = {
     {"__alignof__", K__Alignof},
     {"__alignof", K__Alignof},
     {"__thread", K__Thread_local},
+    {"__real", K___real__},
+    {"__imag", K___imag__},
     {"__complex", K__Complex},
     {"__complex__", K__Complex}};
 

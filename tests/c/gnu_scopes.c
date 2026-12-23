@@ -69,6 +69,9 @@ int main(void) <%
   _Float32 f = 1.5f;
   _Float64 d = f;
   putd(d);
+  __complex double z = 2.5;
+  __imag z = 4;
+  putd(__real z + __imag z);
   NL;
   return 0;
 %>
