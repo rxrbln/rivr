@@ -855,7 +855,7 @@ struct Lower {
       Inst* save = ap;
       if (M.cc != CC_I386 && M.cc != CC_MS_X64) {
         if (f->vaSaveSlot == ~0u)
-          f->vaSaveSlot = addSlot(M.cc == CC_AAPCS64 ? 192u : 176u, 16);
+          f->vaSaveSlot = addSlot(M.cc == CC_PPC32 ? 96u : M.cc == CC_AAPCS64 ? 192u : 176u, 16);
         save = slotAt(f->vaSaveSlot);
       }
       Inst* s = emit(Op::VaStart, ap, save);
@@ -4257,6 +4257,7 @@ struct Lower {
     // the parameters as the calling convention passes them
     AbiSig& sig = sigOf(fn);
     callSig(sig, f->abi);
+    f->abi.variadic = fn->variadic;
     Vec<Inst*> pargs;
     auto arg = [&](u8 ty) {
       Inst* a = emit(Op::Arg);
@@ -4500,8 +4501,10 @@ void lowerModule(Module& m, IRModule& M) {
       stub->nothrow = fn->nothrow;
       stub->cConv = fn->cConv;
       // a C function another object defines
-      if (fn->used && fn->ty && (!fn->body || fn->replaceable))
+      if (fn->used && fn->ty && (!fn->body || fn->replaceable)) {
         L.callSig(L.sigOf(fn), stub->abi);
+        stub->abi.variadic = fn->ty->variadic;
+      }
       M.funcs.push(stub);
     } else {
       M.funcs.push(L.lowerFn(fn));

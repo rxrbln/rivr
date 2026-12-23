@@ -12,7 +12,7 @@
 #endif
 
 // va_start after a result through memory and after structs on the stack, which end the registers
-#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__powerpc__) && !defined(__powerpc64__)
 #define VARIADIC
 struct Big { long a[4]; };
 struct H3 { double a, b, c; };
@@ -207,9 +207,11 @@ __attribute__((weak)) void* memcpy(void* d, const void* s, __SIZE_TYPE__ n) {
   for (; n; n--) ((volatile char*)d)[n - 1] = ((const char*)s)[n - 1];
   return d;
 }
+extern void noFloats(void);  // tests/obj/check.c
 int check(void) {
   int k = opaque;
 #ifdef VARIADIC
+  noFloats();
   struct Big big = vaRet(1 * k, 2, 3l, 4.0);
   if (big.a[0] != 1 || big.a[1] != 2 || big.a[2] != 3 || big.a[3] != 4) return 1;
   struct H3 h; h.a = 1 * k; h.b = 2; h.c = 3;

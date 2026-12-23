@@ -369,8 +369,8 @@ Expr* CParser::bitCount(u8 what, Expr* a, Expr* other, const Loc& l) {
 }
 
 // va_arg(ap, ty): the next argument of '...' where abiSignature() places one of its
-// type, from the registers' save area (System V x86-64 ABI 3.5.7, AAPCS64 appendix B)
-// or the stack
+// type, from the registers' save area (System V x86-64 ABI 3.5.7, AAPCS64 appendix B,
+// System V PowerPC ABI 6-6) or the stack
 Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
   Type *pu8 = types.ptr(types.tu8), *ut = tuintptr();
   Vec<Stmt*> ss;
@@ -408,6 +408,35 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     return result();
   }
   auto ap_ = [&](u32 i) { return field(p, tvaTag->sd->fields[i].ty, tvaTag->sd->fields[i].off, l); };
+  if (T.cc == CC_PPC32) {
+    // words in r3 to r10, a pair in an odd one and the next, then doubles in f1 to f8;
+    // structures by a pointer
+    AbiArg a;
+    if (ty->kind == Type::Struct)
+      abiAggregate(ty->plain(), T.cc, a);
+    if (ty->kind == Type::Struct && !a.complex) {
+      ss.push(set(at_, cast(vaArg(p, types.ptr(ty), l), pu8)));
+      return result();
+    }
+    const bool f = ty->isFloat();
+    const u32 size = (u32)alignUp(ty->size(), 4), step = f ? 8 : 4, n = size / step;
+    Expr *used = ap_(f), *next = cast(used, ut);
+    if (!f && n == 2)
+      next = binary(T_AMP, binary(T_PLUS, next, k(1, ut), l), k(-2, ut), l);
+    next = let_(ut, next);
+    auto count = [&](Expr* c) { return set(used, cast(c, types.tu8)); };
+    Vec<Stmt*> reg, stack;
+    reg.push(set(at_, plus(ap_(3), binary(T_PLUS, binary(T_STAR, next, k(step, ut), l), k(f ? 32 : 0, ut), l))));
+    reg.push(count(binary(T_PLUS, next, k(n, ut), l)));
+    stack.push(count(k(8, ut)));
+    fromStack(stack, ap_(2), size, 4, f || n == 2 ? 8 : 4);
+    Stmt* s = mkS(SK::If, l);
+    s->e = isTrue(binary(T_LE, next, k(8 - (i64)n, ut), l));
+    s->then_ = block(reg);
+    s->else_ = block(stack);
+    ss.push(s);
+    return result();
+  }
   const bool arm = T.cc == CC_AAPCS64;
   // the registers it takes
   AbiPart part;

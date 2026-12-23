@@ -3519,15 +3519,8 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
     ts.push(types.tcount);
     return;
   }
-  if (T.cc == CC_I386 || T.cc == CC_MS_X64)
+  if (T.cc == CC_I386 || T.cc == CC_MS_X64 || T.cc == CC_PPC32)
     return;
-  if (n == "ppc") {
-    // without floats cr6 needs no value (System V PowerPC ABI 3-21)
-    for (u32 i = np; i < av.n; i++)
-      if (ts[i]->isFloat())
-        cError(l, "floats as arguments of '...' are not supported on %s yet", T.name);
-    return;
-  }
   const bool rv32 = n == "rv32", riscv = rv32 || n == "rv64";
   if (!riscv && n != "arm64" && !unevalDepth)
     cError(l, "calls of functions with '...' are not supported on %s yet", T.name);

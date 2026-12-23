@@ -4,6 +4,13 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+// no floats in registers, as after an earlier call of a function with ...
+void noFloats(void) {
+#if defined(__powerpc__) && !defined(__powerpc64__)
+  __asm__ volatile("crclr 6" ::: "cr1");
+#endif
+}
+
 #ifndef ENTRY
 long long add3(long long a, long long b, long long c);
 long long widen(int k);

@@ -1073,10 +1073,10 @@ struct CParser : ConstHooks {
     tldouble->al = ld.align;
     twchar = T.pe ? types.tu16 : cUnsignedWchar(T) ? types.tu32
                                                    : types.ti32;
-    if (T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64) {
+    if (T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64 || T.cc == CC_PPC32) {
       CStruct* vs = A.make<CStruct>();
       vs->name = strtab.intern(T.cc == CC_AAPCS64 ? "__va_list" : "__va_list_tag");
-      vs->size = 8 + (T.cc == CC_AAPCS64 ? 3 : 2) * types.ptrBytes;
+      vs->size = T.cc == CC_PPC32 ? 12 : 8 + (T.cc == CC_AAPCS64 ? 3 : 2) * types.ptrBytes;
       vs->align = types.ptrBytes;
       vs->state = 2;
       Vec<Field> fs;
@@ -1098,6 +1098,11 @@ struct CParser : ConstHooks {
         addF("fp_offset", types.tu32, 4);
         addF("overflow_arg_area", types.ptr(types.tu8), 8);
         addF("reg_save_area", types.ptr(types.tu8), 8 + types.ptrBytes);
+      } else if (T.cc == CC_PPC32) {
+        addF("gpr", types.tu8, 0);
+        addF("fpr", types.tu8, 1);
+        addF("overflow_arg_area", types.ptr(types.tu8), 4);
+        addF("reg_save_area", types.ptr(types.tu8), 8);
       } else {
         addF("__stack", types.ptr(types.tu8), 0);
         addF("__gr_top", types.ptr(types.tu8), 8);
@@ -4550,7 +4555,7 @@ struct CParser : ConstHooks {
     }
   };
   // functions with '...' can be defined (the others lack Op::VaStart)
-  bool vaDefs() const { return T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64 || T.cc == CC_I386 || T.cc == CC_MS_X64; }
+  bool vaDefs() const { return T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64 || T.cc == CC_I386 || T.cc == CC_MS_X64 || T.cc == CC_PPC32; }
   Expr* cxxLambda(const Loc& l);
   Expr* cxxLambdaExpr(const Loc& l);
   // True if tokens at current position inside '(' look like 'T x = expr'

@@ -758,11 +758,34 @@ struct Sel : ISel {
   // first, CallRes takes the high word from r3
   u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
   u32 abiArgReg(const ArgLoc& l) override { return argReg(l); }
-  void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
+  // floats in registers as arguments of '...': cr6's bit 6 tells the callee
+  // to save them (System V PowerPC ABI 3-21)
+  bool varFloats(Inst* i) {
+    if (!w32 || !callSig(i).variadic)
+      return false;
+    for (const ArgLoc& l : callSig(i).locs)
+      if (l.fp && !l.stack)
+        return true;
+    return false;
+  }
+  bool setCr6 = false;
+  void abiCallInd(MInst& c, u32 tgt) override {
+    ISel::abiCallInd(c, tgt);
+    c.imm = setCr6;
+  }
+  void abiCallDir(MInst& c, u32 sym) override {
+    c.sym = sym;
+    c.imm = setCr6;
+  }
+  void call(Inst* i) {
+    setCr6 = varFloats(i);
+    stdCall(i, P_CALL, P_CALLR);
+    setCr6 = false;
+  }
 
   // ELFv2: not to a function another module may provide (a call stub
   // saves r2 for the TOC restore after the call)
-  bool tailOk(Inst* i) override { return w32 || !(T.object || T.pic) || (i->op == ::Op::Call && !M.funcs[(u32)i->imm]->exported); }
+  bool tailOk(Inst* i) override { return w32 ? !varFloats(i) : !(T.object || T.pic) || (i->op == ::Op::Call && !M.funcs[(u32)i->imm]->exported); }
   u32 tailReg() override { return R12; }
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
@@ -2302,6 +2325,23 @@ struct Sel : ISel {
       break;
     }
     case ::Op::StackSave: putMov(v(i), R1); break;
+    case ::Op::VaStart: {
+      // the arguments of '...' on the stack follow the last named one there
+      i64 end = 8;
+      for (u32 k = 0; k < f.nparams; k++)
+        for (u32 j = f.abi.locFirst[k]; j < (k + 1 < f.nparams ? f.abi.locFirst[k + 1] : f.abi.locs.n); j++)
+          if (const ArgLoc& l = f.abi.locs[j]; l.stack)
+            end = std::max(end, (i64)l.off + (f.paramTy[k] == IT_F64 ? 8 : 4));
+      u32 g = newV(), fr = newV(), at = newV(), ap = reg(a);
+      li(cb->insts, g, f.abi.ngr);
+      li(cb->insts, fr, f.abi.nfr);
+      putS(STB, ap, g, 0);
+      putS(STB, ap, fr, 1);
+      putI(ADDI, at, R1, end).flags = MF_INARG;
+      putS(STW, ap, at, 4);
+      putS(STW, ap, reg(b), 8);
+      break;
+    }
     case ::Op::StackRestore: {
       u32 bc = newV();
       putI(w32 ? LWZ : LD, bc, R1, 0);
@@ -2684,7 +2724,19 @@ struct Sel : ISel {
     }
   }
 
-  void entry() override { stdEntry(P_ENTRY); }
+  void entry() override {
+    stdEntry(P_ENTRY);
+    if (f.vaSaveSlot == ~0u)
+      return;
+    // r3 to r10 and f1 to f8 for va_arg
+    MInst& e = mf.blocks[0].insts[mf.blocks[0].insts.n - 1];
+    for (u32 k = 0; k < 8; k++)
+      e.aux |= argBit(R3 + k) | argBit(F1 + k);
+    for (u32 k = 0; k < 8; k++)
+      atSlot(putS(STW, R1, R3 + k, 0), 4 * k, f.vaSaveSlot);
+    for (u32 k = 0; k < 8; k++)
+      atSlot(putS(STFD, R1, F1 + k, 0), 32 + 8 * k, f.vaSaveSlot);
+  }
 };
 
 }  // namespace

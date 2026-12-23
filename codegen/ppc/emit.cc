@@ -1005,6 +1005,8 @@ struct PpcEmitter : Emitter {
     }
     // ELFv2: the callee may set up its TOC from r12 and change r2 (in objects/PIC)
     case P_CALLR:
+      if (m.imm)
+        b32(0x4CC63242);  // creqv 6, 6, 6
       if (w32) {
         b32(0x7C0903A6 | d << 21);
         b32(0x4E800421);
@@ -1062,6 +1064,8 @@ struct PpcEmitter : Emitter {
     // an object's call of a global function may go through the linker's
     // PLT stub, which saves r2: the nop becomes ld r2, 24(r1) (ELFv2)
     case P_CALL:
+      if (m.imm)
+        b32(0x4CC63242);  // creqv 6, 6, 6
       reloc(REL_REL24, RS_FUNC, m.sym);
       b32(18u << 26 | 1);
       if (!w32 && obj && o.ir->funcs[m.sym]->exported)
