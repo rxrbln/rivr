@@ -826,6 +826,84 @@ struct Bundle {
   u32 rawOff = 0;
 };
 
+// software pipelining's units and latencies, and what the passes over machine
+// code may do with an op, by runs of ops (ia64.h's order)
+enum SwpUnit : u8 { SU_LOAD,
+                    SU_STORE,
+                    SU_M,
+                    SU_I,  // I0 or I1
+                    SU_F,
+                    SU_A,
+                    SU_I0,
+                    SWP_CLASSES };
+enum OpIs : u8 { T_PURE = 1,      // computes a register from registers only
+                 T_PIPE = 2,      // in software pipelined loops,
+                 T_PIPEPRED = 4,  // also predicated
+                 T_NOPRED = 8,    // may not be predicated
+                 T_WPRED = 16 };  // writes predicate registers
+struct OpTraits {
+  u8 unit = SU_A, lat = 1, is = 0;
+};
+struct OpRun {
+  u16 first, last;
+  OpTraits t;
+};
+struct TraitTable {
+  OpTraits of[OP_COUNT + 1];  // the last: OP_ASM, OP_TABLE
+  constexpr TraitTable(std::initializer_list<OpRun> runs) {
+    of[OP_COUNT].is = T_NOPRED;
+    for (const OpRun& r : runs)
+      for (u32 op = r.first; op <= r.last; op++)
+        of[op] = r.t;
+  }
+};
+static constexpr u8 T_CALC = T_PURE | T_PIPE, T_ANY = T_CALC | T_PIPEPRED;
+static constexpr TraitTable opTraits = {
+    {ADD, MOVI, {SU_A, 1, T_ANY}},
+    {CMP, CMP, {SU_A, 1, T_NOPRED | T_WPRED}},
+    {SHL, SHRU, {SU_I0, 4, T_CALC}},
+    {DEPZ, SHRP, {SU_I0, 1, T_CALC}},
+    {MUX1REV, POPCNT, {SU_I0, 4, T_CALC}},
+    {CZXR, CZXR, {SU_I, 1, T_CALC}},
+    {UNPACKL, UNPACKH, {SU_I, 4, T_CALC}},
+    {FMIN, FMAX, {SU_F, 4, T_ANY}},
+    {PADD, PCMPEQ, {SU_A, 4, T_CALC}},
+    {PMPY2, PMPY2R, {SU_I0, 4, T_CALC}},
+    {DEP, DEP, {SU_I0, 1, T_CALC}},
+    {MIX2R, PSAD1, {SU_I, 4, T_CALC}},
+    {MUX2, PSPLAT, {SU_I0, 4, T_CALC}},
+    {LDF8, LDF8, {SU_LOAD, 6, T_PIPE}},
+    {STF8, STF8, {SU_STORE, 1, T_PIPE}},
+    {FPMA, FPACK, {SU_F, 4, T_CALC}},
+    {SETP, ADDP, {SU_A, 1, T_NOPRED}},
+    {LD1, LD8, {SU_LOAD, 1, T_PIPE}},
+    {LDFS, LDFD, {SU_LOAD, 6, T_PIPE}},
+    {LDFF, LDFF, {SU_LOAD, 6, 0}},
+    {LFETCH, LFETCH, {SU_LOAD, 1, T_PIPE}},
+    {ST1, STFD, {SU_STORE, 1, T_PIPE}},
+    {STFSP, STFSP, {SU_STORE, 1, 0}},
+    {FMA, FMERGENS, {SU_F, 4, T_ANY}},
+    {FCMP, FCMP, {SU_F, 2, T_PIPE | T_NOPRED | T_WPRED}},
+    {FCVTFX, FCVTXF, {SU_F, 4, T_CALC}},
+    {XMAL, XMAHU, {SU_F, 4, T_PIPE}},
+    {SETFSIG, SETFS, {SU_M, 6, T_PIPE}},
+    {GETFSIG, GETFS, {SU_M, 5, T_PIPE}},
+    {BRC, BRC, {SU_A, 1, T_NOPRED}},
+    {FDIVD, IREMU, {SU_A, 1, T_NOPRED | T_WPRED}},
+    {ALLOC, MOVFB0, {SU_A, 1, T_NOPRED}},
+    {MOVFLC, MOVFLC, {SU_A, 1, T_NOPRED}},
+    {CLOOP, CLOOP, {SU_A, 1, T_NOPRED}},
+    {MOVTPR, MOVTPR, {SU_A, 1, T_WPRED}},
+    {MOVPRROT, CLRRRB, {SU_A, 1, T_WPRED}},
+    {CTOP, WTOP, {SU_A, 1, T_NOPRED | T_WPRED}},
+    {BSP, ATOMIC_CAS, {SU_A, 1, T_NOPRED}},
+    {P_MV, P_MV, {SU_A, 1, T_ANY}},
+    {P_FMV, P_FMV, {SU_F, 4, T_ANY}},
+    {P_LA, P_LAF, {SU_I, 1, T_PIPE}},
+    {P_LAB, P_ENTRY, {SU_A, 1, T_NOPRED}},
+};
+static const OpTraits& traits(const MInst& m) { return opTraits.of[std::min<u32>(m.op, OP_COUNT)]; }
+
 struct IaEmitter : Emitter {
   IA64& T;
   bool gpRel22 = false;
@@ -2444,68 +2522,7 @@ struct IaEmitter : Emitter {
     return u == U_L ? 0 : NOP[u];
   }
 
-  RIVR_NOINLINE static bool pureRegOp(const MInst& m) {
-    switch (m.op) {
-    case ADD:
-    case SUB:
-    case AND:
-    case OR:
-    case XOR:
-    case ANDCM:
-    case ADDS:
-    case SUBI:
-    case ANDI:
-    case ORI:
-    case XORI:
-    case SHLADD:
-    case MOVI:
-    case SHL:
-    case SHR:
-    case SHRU:
-    case DEPZ:
-    case EXTR:
-    case EXTRU:
-    case SHRP:
-    case MUX1REV:
-    case POPCNT:
-    case CZXR:
-    case UNPACKL:
-    case UNPACKH:
-    case FMIN:
-    case FMAX:
-    case PADD:
-    case PADDUS:
-    case PSUB:
-    case PCMPEQ:
-    case PMPY2:
-    case PMPYU16:
-    case PMPY2R:
-    case DEP:
-    case MIX2R:
-    case PACK2USS:
-    case PSAD1:
-    case MUX2:
-    case PSHLI:
-    case PSHRI:
-    case PSHRUI:
-    case PSPLAT:
-    case FPMA:
-    case FPMS:
-    case FPNEG:
-    case FPACK:
-    case FMA:
-    case FMS:
-    case FNMA:
-    case FMERGES:
-    case FMERGENS:
-    case FCVTFX:
-    case FCVTFXU:
-    case FCVTXF:
-    case P_MV:
-    case P_FMV: return true;
-    default: return false;
-    }
-  }
+  static bool pureRegOp(const MInst& m) { return traits(m).is & T_PURE; }
   // fold a phi-copy latch block L (br.cloop L ... L: copies; br H) into H
   // when L's defs are dead at the loop exit: removes a taken branch per
   // iteration and exposes the self-loop to software pipelining
@@ -2693,48 +2710,7 @@ struct IaEmitter : Emitter {
   // and Warren, "Conversion of Control Dependence to Data Dependence",
   // POPL 1983, by predication); after register allocation a register a
   // side writes holds no value live on the other path ---
-  RIVR_NOINLINE static bool predicableOp(const MInst& m) {
-    if (m.flags & MF_DBG)
-      return true;
-    switch (m.op) {
-    case CMP:
-    case FCMP:
-    case SETP:
-    case SEL:
-    case ADDP:
-    case BRC:
-    case CLOOP:
-    case CTOP:
-    case WTOP:
-    case P_J:
-    case P_JR:
-    case P_CALL:
-    case P_CALLR:
-    case P_TAIL:
-    case P_RET:
-    case P_ENTRY:
-    case P_LAB:
-    case SYSCALL:
-    case MF:
-    case ATOMIC_CAS:
-    case OP_ASM:
-    case ALLOC:
-    case FDIVD:
-    case FDIVS:
-    case FSQRTD:
-    case FSQRTS:
-    case IDIVS:
-    case IDIVU:
-    case IREMS:
-    case IREMU:
-    case BSP:
-    case MOVFB0:
-    case MOVFLC:
-    case OP_TABLE:
-      return false;
-    default: return true;
-    }
-  }
+  static bool predicableOp(const MInst& m) { return (m.flags & MF_DBG) || !(traits(m).is & T_NOPRED); }
   // a side: one predecessor (or a bare return), at most MAXSIDE instructions
   // (MAXSIDE_NEST when containing nested cmp.unc if-converted code), then a
   // jump (to) or a return (ret); usedMask gets its internal predicate pairs
@@ -2928,313 +2904,36 @@ struct IaEmitter : Emitter {
     bool ver = false;
   };
   static bool fpReg(u32 r) { return r >= F0 && r < F0 + 128; }
-  RIVR_NOINLINE static u32 swpLat(const MInst& m) {
-    switch (m.op) {
-    case LDFS:
-    case LDFD:
-    case LDFF:
-    case LDF8:
-    case SETFSIG:
-    case SETFD:
-    case SETFS: return 6;
-    case GETFSIG:
-    case GETFD:
-    case GETFS: return 5;
-    case FMA:
-    case FMS:
-    case FNMA:
-    case FMERGES:
-    case FMERGENS:
-    case FCVTFX:
-    case FCVTFXU:
-    case FCVTXF:
-    case XMAL:
-    case XMAHU:
-    case FMIN:
-    case FMAX:
-    case FPMA:
-    case FPMS:
-    case FPNEG:
-    case FPACK:
-    case P_FMV: return 4;
-    case MUX1REV:
-    case POPCNT:
-    case UNPACKL:
-    case UNPACKH:
-    case PMPY2:
-    case PMPYU16:
-    case PMPY2R:
-    case MIX2R:
-    case PACK2USS:
-    case PSAD1:
-    case MUX2:
-    case PSHLI:
-    case PSHRI:
-    case PSHRUI:
-    case PSPLAT:
-    case PADD:
-    case PADDUS:
-    case PSUB:
-    case PCMPEQ:
-    case SHL:
-    case SHR:
-    case SHRU: return 4;
-    case FCMP: return 2;
-    default: return 1;
-    }
-  }
-  RIVR_NOINLINE static bool swpMM(const MInst& m) {
-    switch (m.op) {
-    case MUX1REV:
-    case POPCNT:
-    case UNPACKL:
-    case UNPACKH:
-    case PMPY2:
-    case PMPYU16:
-    case PMPY2R:
-    case MIX2R:
-    case PACK2USS:
-    case PSAD1:
-    case MUX2:
-    case PSHLI:
-    case PSHRI:
-    case PSHRUI:
-    case PSPLAT:
-    case PADD:
-    case PADDUS:
-    case PSUB:
-    case PCMPEQ:
-    case SHL:
-    case SHR:
-    case SHRU: return true;
-    default: return false;
-    }
-  }
-  // the unit of m: 0 load, 1 store, 2 other M, 3 I (I0/I1), 4 F, 5 A, 6 I0-only
-  static const u32 SWP_CLASSES = 7;
+  static u32 swpLat(const MInst& m) { return traits(m).lat; }
+  static bool swpMM(const MInst& m) { return traits(m).lat == 4 && traits(m).unit != SU_F; }
   RIVR_NOINLINE u32 swpUnit(const MInst& m) {
+    u32 len = (u32)(m.imm >> 8) & 255;
     switch (m.op) {
-    case LD1:
-    case LD2:
-    case LD4:
-    case LD8:
-    case LDFS:
-    case LDFD:
-    case LDFF:
-    case LDF8:
-    case LFETCH: return 0;
-    case ST1:
-    case ST2:
-    case ST4:
-    case ST8:
-    case STFS:
-    case STFD:
-    case STFSP:
-    case STF8: return 1;
-    case SETFSIG:
-    case SETFD:
-    case SETFS:
-    case GETFSIG:
-    case GETFD:
-    case GETFS: return 2;
-    case CZXR: return 3;
     case EXTR:
-    case EXTRU: {
-      u32 pos = (u32)m.imm & 255, len = (u32)(m.imm >> 8) & 255;
-      return !pos && (len == 8 || len == 16 || len == 32) ? 3 : 6;
-    }
-    case SHL:
-    case SHR:
-    case SHRU:
-    case DEPZ:
-    case SHRP:
-    case MUX1REV:
-    case POPCNT:
-    case PMPY2:
-    case PMPYU16:
-    case PMPY2R:
-    case DEP:
-    case MUX2:
-    case PSHLI:
-    case PSHRI: return 6;
-    case PSHRUI: return ((m.imm & 255) == 16 && (m.imm >> 8) == 2) ? 3 : 6;
-    case CMP: return (m.aux & CMP_BIT) ? 6 : 5;
-    case FCMP: return 4;
-    case SEL:
-    case ADDP: return 5;
-    case PSPLAT: return (u32)m.imm < 2 ? 6 : 3;
-    case UNPACKL:
-    case UNPACKH:
-    case MIX2R:
-    case PACK2USS:
-    case PSAD1: return 3;
-    case P_LA: return useGpRel22(m.sym) ? 5 : 3;
-    case P_LAF: return 3;
-    case MOVI: return fits22(m.imm) ? 5 : 3;
-    case FMA:
-    case FMS:
-    case FNMA:
-    case FMERGES:
-    case FMERGENS:
-    case FCVTFX:
-    case FCVTFXU:
-    case FCVTXF:
-    case XMAL:
-    case XMAHU:
-    case FMIN:
-    case FMAX:
-    case FPMA:
-    case FPMS:
-    case FPNEG:
-    case FPACK:
-    case P_FMV: return 4;
-    default: return 5;
+    case EXTRU: return !(m.imm & 255) && (len == 8 || len == 16 || len == 32) ? SU_I : SU_I0;
+    case PSHRUI: return (m.imm & 255) == 16 && (m.imm >> 8) == 2 ? SU_I : SU_I0;
+    case CMP: return m.aux & CMP_BIT ? SU_I0 : SU_A;
+    case PSPLAT: return (u32)m.imm < 2 ? SU_I0 : SU_I;
+    case P_LA: return useGpRel22(m.sym) ? SU_A : SU_I;
+    case MOVI: return fits22(m.imm) ? SU_A : SU_I;
+    default: return traits(m).unit;
     }
   }
   RIVR_NOINLINE static bool pipelinable(const MInst& m) {
-    if (m.pred) {
-      if (m.pred != 6 && m.pred != 7)
-        return false;
-      switch (m.op) {
-      case ADD:
-      case SUB:
-      case AND:
-      case OR:
-      case XOR:
-      case ANDCM:
-      case SUBI:
-      case ANDI:
-      case ORI:
-      case XORI:
-      case SHLADD:
-      case MOVI:
-      case P_MV:
-      case P_FMV:
-      case FMA:
-      case FMS:
-      case FNMA:
-      case FMERGES:
-      case FMERGENS:
-      case FMIN:
-      case FMAX: return true;
-      case ADDS: return fits14(m.imm);
-      default: return false;
-      }
-    }
+    if (m.op == ADDS && !fits14(m.imm))
+      return false;
+    if (m.pred)
+      return (m.pred == 6 || m.pred == 7) && (traits(m).is & T_PIPEPRED);
     switch (m.op) {
     case CMP: return !(m.aux & CMP_PAR);
-    case FCMP: return true;
     case SEL: return m.r[0] == m.r[1] || m.r[0] == m.r[2];
     case ADDP: return m.r[0] == m.r[1];
-    case ADD:
-    case SUB:
-    case AND:
-    case OR:
-    case XOR:
-    case ANDCM:
-    case SUBI:
-    case ANDI:
-    case ORI:
-    case XORI:
-    case SHLADD:
-    case MOVI:
-    case SHL:
-    case SHR:
-    case SHRU:
-    case DEPZ:
-    case EXTR:
-    case EXTRU:
-    case SHRP:
-    case MUX1REV:
-    case POPCNT:
-    case CZXR:
-    case UNPACKL:
-    case UNPACKH:
-    case FMIN:
-    case FMAX:
-    case PADD:
-    case PADDUS:
-    case PSUB:
-    case PCMPEQ:
-    case PMPY2:
-    case PMPYU16:
-    case PMPY2R:
-    case DEP:
-    case MIX2R:
-    case PACK2USS:
-    case PSAD1:
-    case MUX2:
-    case PSHLI:
-    case PSHRI:
-    case PSHRUI:
-    case PSPLAT:
-    case LD1:
-    case LD2:
-    case LD4:
-    case LD8:
-    case LDFS:
-    case LDFD:
-    case LDF8:
-    case LFETCH:
-    case ST1:
-    case ST2:
-    case ST4:
-    case ST8:
-    case STFS:
-    case STFD:
-    case STF8:
-    case FMA:
-    case FMS:
-    case FNMA:
-    case FMERGES:
-    case FMERGENS:
-    case FCVTFX:
-    case FCVTFXU:
-    case FCVTXF:
-    case XMAL:
-    case XMAHU:
-    case SETFSIG:
-    case SETFD:
-    case SETFS:
-    case GETFSIG:
-    case GETFD:
-    case GETFS:
-    case FPMA:
-    case FPMS:
-    case FPNEG:
-    case FPACK:
-    case P_MV:
-    case P_FMV:
-    case P_LA:
-    case P_LAF:
-      return !(m.flags & MF_VOL);
-    case ADDS: return fits14(m.imm);
-    default: return false;
+    default: return (traits(m).is & T_PIPE) && !(m.flags & MF_VOL);
     }
   }
   // m writes predicate registers (compares, pr moves and rotation, the
   // sequences of divisions and square roots; calls clobber them)
-  RIVR_NOINLINE static bool writesPred(const MInst& m) {
-    switch (m.op) {
-    case CMP:
-    case FCMP:
-    case MOVTPR:
-    case MOVPRROT:
-    case CLRRRB:
-    case CTOP:
-    case WTOP:
-    case FDIVD:
-    case FDIVS:
-    case FSQRTD:
-    case FSQRTS:
-    case IDIVS:
-    case IDIVU:
-    case IREMS:
-    case IREMU:
-      return true;
-    default: return false;
-    }
-  }
+  static bool writesPred(const MInst& m) { return traits(m).is & T_WPRED; }
   // physical registers live into each block, from Target::operands
   Vec<RegSet> liveIn;
   // rets: returns read the preserved registers (r1, r4-r7, sp, tp, f2-f5,
