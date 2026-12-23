@@ -558,7 +558,7 @@ struct Sel : ISel {
         MInst m = mP(TESTMI);
         m.nu = 1;
         m.aux = (u32)y->imm;
-        m.msize = x->size;
+        m.msize = !self && c->imm == 32 && x->size > 4 ? 4 : x->size;
         memAt(m, x, 0);
         put(m);
         return self ? (u8)CNE : cond(c->op);
