@@ -2602,21 +2602,26 @@ same small freestanding runtime. The vector rows use AVX-512, gcc `-O3
 |--------|------------:|---------:|----:|--------:|------------------:|
 | UTF-8 `valid-m` (MB/s) | 813 | 746 | -8 % | 496 | 1.50x |
 | Adler-32 `sums` (MB/s) | 93083 | 92329 | -1 % | 38190 | 2.42x |
-| Image `planar-y` (Mpixel/s) | 37128 | 28954 | -22 % | 33567 | 0.86x |
-| Image `blend` | 37533 | 28964 | -23 % | 17829 | 1.62x |
-| Image `absdiff` | 50047 | 42427 | -15 % | 50025 | 0.85x |
-| Image `sobel` | 22654 | 21666 | -4 % | 17147 | 1.26x |
-| LINPACK 500 (MFLOPS) | 25992 | 26021 | 0 % | 20449 | 1.27x |
-| LINPACK 500 unrolled | 31979 | 9167 | -71 % | 24866 | 0.37x |
+| Image `planar-y` (Mpixel/s) | 30844 | 29817 | -3 % | 28065 | 1.01x |
+| Image `blend` | 31124 | 29952 | -4 % | 17622 | 1.62x |
+| Image `absdiff` | 49294 | 48936 | -1 % | 45369 | 1.06x |
+| Image `sobel` | 23062 | 22363 | -3 % | 17308 | 1.27x |
+| LINPACK 500 (MFLOPS) | 24742 | 24936 | +1 % | 19997 | 1.25x |
+| LINPACK 500 unrolled | 30362 | 30593 | +1 % | 22891 | 1.34x |
 | SciMark composite | 8647 | 8478 | -2 % | 7045 | 1.20x |
 | CoreMark workloads (iter/s) | 62858 | 62657 | 0 % | 58343 | 1.07x |
 | Richards (ms) | 18.4 | 18.3 | 0 % | 20.5 | 1.12x |
 | Half precision `matmul` (MFLOPS) | 5666 | 5661 | 0 % | - | - |
 | Dhrystone (DMIPS) | 154950 | 150199 | -3 % | - | - |
 
-The loops of `planar-y` and `blend` are x86-64's but for the address-size
-prefix of each access. The unrolled LINPACK is not rerolled
-(`comp/reroll.cc`: 32-bit indices in 64-bit registers).
+The LINPACK and image rows are later than 5649ea784, with unrolled loops of
+32-bit counters rerolled (LINPACK unrolled was 9167 before, `comp/reroll.cc`).
+The image rows of rivr are the best of two alternating runs of both targets on
+one core, gcc's column and the ratio one later run. A first measurement,
+one target after the other, had x32 22 % behind in `planar-y` and `blend`:
+the load of the machine, not the address-size prefix. Built without any
+prefix, x32's kernels run at the same speed within the spread (`planar-y`
+30777 and 30537 with it, 29520 and 30984 without).
 
 ### rivr, gcc, clang and tcc
 

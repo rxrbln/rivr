@@ -12,7 +12,10 @@
 // in copy order, and a reduction r = r op x0 op x1 ... op x(K-1) chained
 // through the copies keeps its order (no reassociation). n' = i0 + K * ceil((n
 // - i0) / K) runs the whole steps of the original; a guard selects the
-// original where i0 >= n or n' would wrap.
+// original where i0 >= n or n' would wrap. A counter narrower than the word
+// is extended by each step (i = ext(i + K), copies at ext(i + j) or i + j);
+// the guard then also asks that i0 and n' are values of its width: so are all
+// between them, and the rolled loop counts without extensions.
 #include "fold.h"
 #include "scev.h"
 
@@ -23,8 +26,9 @@ struct Reroller {
   IRFunc* f;
   Block *H = nullptr, *B = nullptr, *G = nullptr, *X = nullptr;
   Inst *iv = nullptr, *inc = nullptr, *cmp = nullptr, *n = nullptr;
+  Inst* wide = nullptr;  // the step's extension, the counter is narrower than the word
   u32 pb = 0, K = 0, len = 0;
-  Vec<Inst*> roots;  // add(iv, j) by copy j (roots[0] unused)
+  Vec<u8> roots;     // by copy j: iv + j found (roots[0] unused)
   Vec<Inst*> reds;   // the reduction phis
   Vec<Inst*> chain;  // by reduction k: its K operations, chain[k * K + j]
   Vec<i32> cp;       // by id: the copy of a body value, -1 shared (invariant)
@@ -69,10 +73,13 @@ struct Reroller {
     return false;
   }
 
+  // iv + j, also extended as the step is
+  bool isRoot(Inst* x) { return inB(x) && cp[x->id] == -3; }
+  bool stepExt(Inst* x) { return wide && x->op == wide->op && x->imm == wide->imm; }
   // a operand of copy 0's value, b the same operand of copy j's
   RIVR_NOINLINE bool same(Inst* a, Inst* b, u32 j) {
     if (a == iv)
-      return b == roots[j];
+      return isRoot(b) && pos[b->id] == j;
     i32 k = redOf(a);
     if (k >= 0)
       return b == chain[(u32)k * K + j - 1];
@@ -104,7 +111,14 @@ struct Reroller {
     if (n->bb == H || n->bb == B)
       return false;
     i64 stride = 0;
-    if (!inB(inc) || !irMatchConstStep(inc, iv, stride) || stride < 2 || stride > 1024)
+    Inst* step = inc;
+    if (inB(inc) && (inc->op == Op::SExt || inc->op == Op::ZExt)) {
+      wide = inc;
+      step = inc->args[0];
+    }
+    // (unsigned order splits the values of a sign extension)
+    if (!inB(inc) || !inB(step) || (wide && wide->op == Op::SExt && cmp->op == Op::LtU) ||
+        !irMatchConstStep(step, iv, stride) || stride < 2 || stride > 1024)
       return false;
     K = (u32)stride;
     for (Inst* x : H->insts) {
@@ -115,7 +129,7 @@ struct Reroller {
     }
     cp.assign(f->nextId, -2);
     pos.resize(f->nextId);
-    roots.assign(K, nullptr);
+    roots.assign(K, 0);
     for (u32 k = 0; k < reds.n; k++)
       for (u32 j = 0; j < K; j++)
         cp[chain[k * K + j]->id] = (i32)j;
@@ -125,15 +139,20 @@ struct Reroller {
     Vec<Inst*> order;
     i32 mem = 0;
     for (Inst* x : B->insts) {
-      if (x->dead || dbg(x) || x == B->term() || x == inc)
+      if (x->dead || dbg(x) || x == B->term() || x == inc || x == step)
         continue;
       if (x->op == Op::Phi || x->vol || (!isPure(x->op) && x->op != Op::Store))
         return false;
       if (x->op == Op::Add && x->args[0] == iv && x->args[1]->op == Op::Const && x->args[1]->imm >= 1 &&
-          x->args[1]->imm < (i64)K && !roots[x->args[1]->imm]) {
-        roots[x->args[1]->imm] = x;
+          x->args[1]->imm < (i64)K) {
+        roots[(u32)x->args[1]->imm] = 1;
         cp[x->id] = -3;
         pos[x->id] = (u32)x->args[1]->imm;
+        continue;
+      }
+      if (stepExt(x) && isRoot(x->args[0])) {
+        cp[x->id] = -3;
+        pos[x->id] = pos[x->args[0]->id];
         continue;
       }
       i32 c = cp[x->id] >= 0 ? cp[x->id] : -1;
@@ -206,6 +225,9 @@ struct Reroller {
     for (Inst* u : inc->users)
       if (!dbg(u) && u != iv)
         return false;
+    for (Inst* u : step->users)
+      if (!dbg(u) && u != inc && u != iv)
+        return false;
     for (u32 k = 0; k < reds.n; k++) {
       for (Inst* u : reds[k]->users)
         if (!dbg(u) && inB(u) && u != chain[k * K])
@@ -275,6 +297,13 @@ struct Reroller {
       end = make(G, Op::Add, IT_W, i0, make(G, Op::Mul, IT_W, up, kk));
     }
     Inst* ok = make(G, Op::And, IT_W, make(G, lt, IT_W, i0, n), make(G, le, IT_W, n, end));
+    for (Inst* v : {i0, end}) {
+      if (!wide)
+        break;
+      Inst* e = make(G, wide->op, IT_W, v);
+      e->imm = wide->imm;
+      ok = make(G, Op::And, IT_W, ok, make(G, Op::Eq, IT_W, v, e));
+    }
     Block *RH = block(), *RB = block();
     Inst* gb = make(G, Op::CondBr, IT_VOID, ok);
     gb->tgt[0] = RH;

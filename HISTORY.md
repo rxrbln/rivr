@@ -2158,8 +2158,11 @@ Working end to end on all targets:
     the rolled loop, so only its vectorization reassociates (`-O3`,
     `-fassociative-math`). `n' = i0 + K * ceil((n - i0) / K)` runs the
     original's whole steps (a last one that runs past `n` included); a
-    guard takes the original where `i0 >= n` or `n'` would wrap. The
-    cost model weighs the vector step against the unrolled one (its loop
+    guard takes the original where `i0 >= n` or `n'` would wrap. A
+    counter narrower than a register (C's `int`, x32's `isize`) is
+    extended by each step; the guard then also asks that `i0` and `n'`
+    are values of its width, and the rolled loop counts without
+    extensions (`tests/opt/reroll_narrow.rv`). The cost model weighs the vector step against the unrolled one (its loop
     overhead once per K elements). Re-rolling over SLP packing because
     the rolled loop gets everything the loop vectorizer has (partial
     vectors, the alignment peel, overlap checks, interleaving) and SLP of
@@ -8798,11 +8801,10 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   and gcc `-mx32` objects. Not run, only linked or compared in structure:
   its shared objects and C++ exceptions through a runtime (no x32 loader,
   libc or libstdc++ here). qemu-user loads no x32 executables: CPU models
-  and extensions the host lacks stay untested. Next, by their loss (PERF.md):
-  loops unrolled by hand with 32-bit indices are not rerolled (also `i32`
-  indices on x86-64; LINPACK unrolled -71 %), and base + index of a pointer
-  and a loop counter keeps the address-size prefix where neither is known to
-  stay below 2^32 in sum (image kernels up to -23 %).
+  and extensions the host lacks stay untested. An access of a pointer as
+  it was loaded or passed needs no address-size prefix (`inPlace`), base +
+  index keeps it: that costs code size (sqlite's .text would be 2 %
+  smaller without any), no measurable time (PERF.md).
 - 32-bit ARM, current scope: no NEON vectors and no Thumb-2 yet; objects
   carry `RELA`, not `REL`, relocations (fine for `ld.lld`, not for GNU
   `ld`); variables of singles are described by their `d` register. With
