@@ -1079,7 +1079,7 @@ void Emitter::run() {
   rel = &o.relocs;
   ObjFunc& of = o.funcs[f.index];
   u32 lastLine = 0, lastFile = 0;
-  // variable ranges follow the markers and end at block boundaries
+  // variable ranges follow the markers
   Vec<i32> open;
   auto closeVar = [&](u32 v) {
     if (v >= open.n || open[v] < 0)
@@ -1124,9 +1124,6 @@ void Emitter::run() {
       nops(padAt[k]);
     }
     u32 before = o.text.n;
-    if (blockStart[k])
-      for (u32 v = 0; v < open.n; v++)
-        closeVar(v);
     if (wrapped && blockStart[k]) {
       if (k)
         ends();

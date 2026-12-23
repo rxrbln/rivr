@@ -1069,12 +1069,12 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
     markSpillWrites(mf, T);
   T.finalize(mf);
   mf.cfaFromSP = (T.stackUp ? -mf.frameSize : mf.frameSize) + T.cfaEntry;
-  if (M.debug)
-    debugLocations(mf, T);
   if (opt.optLevel)
     placeBlocks(mf, T);
   if (opt.optLevel >= 2 && !opt.optSize)
     duplicateTails(mf, T);
+  if (M.debug)
+    debugLocations(mf, T);
   if (opt.dumpAsm)
     printMFunc(T, M, mf, stdout);
   u32 ops = 0, branches = 0;
