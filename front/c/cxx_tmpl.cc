@@ -1208,7 +1208,7 @@ bool CParser::cxxTrivial(Type* t, u32 what) {
     t = t->elem;
   if (t->kind != Type::Struct)
     return true;
-  const CStruct* c = (const CStruct*)t->sd;
+  const CStruct* c = cxxClassOf(t);
   auto user = [](const CxxFunc* f) { return f && !f->isDefaulted && !f->isImplicit; };
   auto provided = [&](const CxxFunc* f) { return user(f) && !f->isDeleted; };
   if (((what & TrivDtor) && c->dtorFn && (user(c->dtorFn) || c->dtorFn->isVirtual)) ||
