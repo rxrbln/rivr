@@ -510,7 +510,6 @@ fn isize poll(*u8 fds, isize n, *isize ts) {
         if (hit > 0 || left == 0)
             return hit;
     }
-    0
 }
 
 // -errno of the thread's last socket error (winerror.h): 10038 to 10061 are
