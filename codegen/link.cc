@@ -290,6 +290,8 @@ u32 putSymName(Vec<u8>& tab, const ObjTarget& T, const char* s) {
   u32 o = tab.n;
   if (*s != '.' && *T.symPrefix)
     putStr(tab, T.symPrefix);
+  else if (*s == '.' && T.macho)  // ld64 leaves out the names with l
+    putStr(tab, "l");
   putZStr(tab, s);
   return o;
 }
