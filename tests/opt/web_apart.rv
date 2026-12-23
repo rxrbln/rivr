@@ -1,0 +1,42 @@
+// Values that are copied from one register and to another stay apart: the
+// position comes back in the second result register and goes into the first
+// argument register by the copy between them, and the first result is used
+// where the call left it.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: arm64
+// ir-only: scan
+// asm-next: bl	next | ldrw	x9 <- x19, x0
+// asm-count: 1 mov	x0 <- x1
+[4]u32 seen;
+
+struct Step {
+    u32 kind;
+    *u8 at;
+}
+
+// kept out of line by its recursion; two results in registers
+fn Step next(*u8 s, *u32 count, isize d) {
+    if (d > 0)
+        return next(s, count, d - 1);
+    count[s[0] as isize & 3] += 1;
+    { .kind = s[0] as u32 & 3, .at = &s[1] }
+}
+
+pub fn u32 scan(*u8 s) {
+    [4]u32 count = [0, 0, 0, 0];
+    u32 sum = 0;
+    while s[0] != 0 {
+        Step r = next(s, &count[0], 1);
+        seen[r.kind as isize] += 1;
+        s = r.at;
+    }
+    for (isize i = 0; i < 4; i += 1)
+        sum = sum * 5 + count[i];
+    sum
+}
+
+fn main() {
+    [9]u8 text = [1, 2, 3, 7, 6, 5, 9, 4, 0];
+    printf("%u %u %u\n", scan(&text[0]), seen[1], seen[3]);
+}

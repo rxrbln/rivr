@@ -1,0 +1,39 @@
+// Values a loop defines from themselves under register pressure (i386: 7
+// registers) around a rare call: what the scan left in memory takes the
+// register of values that cost less there, or is stored around the call.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: i386
+// ir-only: fold
+// asm: call	hit
+
+[4]u32 seen;
+
+// kept out of line by its recursion
+fn u32 hit(u32 v, u32 d, isize k) {
+    if (k > 0)
+        return hit(d, v + 1, k - 1) ^ v;
+    seen[v & 3] += d;
+    v * 5 + d
+}
+
+pub fn u32 fold(*u32 p, isize n, u32 a, u32 b, u32 c, u32 d) {
+    u32 s = 0, t = 1, u = 2;
+    for (isize i = 0; i < n; i += 1) {
+        u32 v = p[i];
+        s = (s ^ v) * 3 + a;
+        t = (t + s) ^ (b & v);
+        u = (u >>> 5) + (t ^ d);
+        if (v == c)
+            s += hit(v, d, 2);
+    }
+    s ^ t ^ u ^ d
+}
+
+fn main() {
+    [16]u32 mem;
+    for (isize i = 0; i < 16; i += 1)
+        mem[i] = i as u32 * 0x01234567;
+    printf("%x %x\n", fold(&mem[0], 16, 3, 0xff00ff, 0x02468ace, 9), fold(&mem[0], 0, 1, 2, 3, 4));
+    printf("%x\n", seen[0] + seen[1] + seen[2] + seen[3]);
+}

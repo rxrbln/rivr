@@ -101,5 +101,12 @@ Table<1> b;
 C
 src=k.cc
 compile "addresses stored by initializers" -O2
+# a sum joined after each of a row of calls: one value to the allocator
+awk 'BEGIN {
+	print "int g(int);\nint f(int a, int b) {\n  int r = b;"
+	for (i = 0; i < 64000; i++) print "  if (a == " i ") r += g(" i ");"
+	print "  return r;\n}" }' > "$d/k.c"
+src=k.c
+compile "a sum joined after 64000 calls" -O2
 [ $fails = 0 ] && echo "scaling passed"
 exit $fails

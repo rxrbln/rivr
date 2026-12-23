@@ -39,6 +39,15 @@ pub fn isize lback(*u8 s, isize n) {
     n
 }
 
+pub fn u32 lcount(*u8 p, isize n) {
+    u32 h = 0;
+    while n != 0 {
+        h = (h <<< 5) ^ p[n] as u32;
+        n -= 1;
+    }
+    h
+}
+
 // a step of 128 (sub of -128, an 8-bit immediate)
 pub fn u32 levery128(*u8 p, isize n) {
     u32 h = 0;

@@ -93,7 +93,7 @@ pub fn u32 mixes(*u32 p, isize n) {
         d = e * b;
         e = f - c;
         f = g * d;
-        g = h - e;
+        g = (h - e) & b;
         h = (a * f) ^ g;
     }
     a + b + c + d + e + f + g + h

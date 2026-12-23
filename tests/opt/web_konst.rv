@@ -1,0 +1,40 @@
+// A constant copied into a loop's value does not become that value: it is
+// loaded again at each of its four uses and holds no register over the call.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: x86-64
+// ir-only: konst
+// asm-count: 4 81985529216486895
+// asm-count: 5 push
+
+[8]u64 store;
+isize used;
+
+// kept out of line by its recursion
+fn u64 grow(u64 v, isize d) {
+    if (d > 0)
+        return grow(v + 1, d - 1) + 1;
+    used += 1;
+    store[used & 7] ^= v;
+    v
+}
+
+pub fn u64 konst(*u64 p, isize n) {
+    u64 s = 0x123456789abcdef, t = 0;
+    for (isize i = 0; i < n; i += 1) {
+        t += grow(p[i & 7], 1);
+        if (t & 1 != 0)
+            s = 0x123456789abcdef;
+        else
+            s += t;
+    }
+    s ^ t ^ 0x123456789abcdef
+}
+
+fn main() {
+    [8]u64 mem;
+    for (isize i = 0; i < 8; i += 1)
+        mem[i] = i as u64 * 0x0123456789;
+    printf("%x %x\n", konst(&mem[0], 11) as u32, konst(&mem[0], 0) as u32);
+    printf("%x %x\n", used as u32, store[3] as u32);
+}

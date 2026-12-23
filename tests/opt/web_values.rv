@@ -1,0 +1,73 @@
+// Values copied into each other around loops that must stay apart, as they
+// live at the same time: two exchanged, three rotated, a value read after the
+// loop's next one is made (the swap and lost copy cases of Briggs, Cooper,
+// Harvey and Simpson, "Practical improvements to the construction and
+// destruction of static single assignment form", 1998), an exchange on some
+// iterations only, and a value that restarts from an earlier one.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub fn u64 swap(*u64 p, isize n, u64 a, u64 b) {
+    for (isize i = 0; i < n; i += 1) {
+        const u64 t = a;
+        a = b + p[i & 7];
+        b = t;
+    }
+    a - b
+}
+
+pub fn u64 rotate(*u64 p, isize n, u64 a, u64 b, u64 c) {
+    for (isize i = 0; i < n; i += 1) {
+        const u64 t = a;
+        a = b;
+        b = c ^ p[i & 7];
+        c = t;
+    }
+    a + b * 3 + c * 5
+}
+
+pub fn u64 lost(*u64 p, isize n) {
+    u64 x = 1, y = 0;
+    for (isize i = 0; i < n; i += 1) {
+        y = x;
+        x += p[i & 7] | 1;
+    }
+    y * 7 + x
+}
+
+pub fn u64 some(*u64 p, isize n, u64 a, u64 b) {
+    for (isize i = 0; i < n; i += 1) {
+        if p[i & 7] & 2 != 0 {
+            const u64 t = a;
+            a = b;
+            b = t + 1;
+        } else {
+            a += b;
+        }
+    }
+    a * 3 - b
+}
+
+pub fn u64 restart(*u64 p, isize n, u64 a) {
+    u64 s = a, first = a;
+    for (isize i = 0; i < n; i += 1) {
+        s += p[i & 7];
+        if (s & 4 != 0)
+            s = first;
+        else
+            first = s + 1;
+    }
+    s ^ first << 8
+}
+
+fn main() {
+    [8]u64 mem;
+    for (isize i = 0; i < 8; i += 1)
+        mem[i] = i as u64 * 0x0123456789 + 3;
+    printf("%x %x %x\n", swap(&mem[0], 7, 5, 6) as u32, swap(&mem[0], 0, 5, 6) as u32,
+        swap(&mem[0], 8, 5, 6) as u32);
+    printf("%x %x %x\n", rotate(&mem[0], 7, 1, 2, 3) as u32, rotate(&mem[0], 0, 1, 2, 3) as u32,
+        rotate(&mem[0], 9, 1, 2, 3) as u32);
+    printf("%x %x %x\n", lost(&mem[0], 5) as u32, lost(&mem[0], 0) as u32, lost(&mem[0], 1) as u32);
+    printf("%x %x\n", some(&mem[0], 13, 2, 9) as u32, restart(&mem[0], 11, 6) as u32);
+}

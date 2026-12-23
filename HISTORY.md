@@ -553,6 +553,129 @@ Working end to end on all targets:
   -4.1%, Dhrystone -0.3%, the others within 0.2%; x86-64 programs:
   SQLite -0.4%, zstd -3 -0.3%, bzip2 +0.2%, Lua, PCRE2 and zstd -d
   within 0.1% (`tests/opt/frame_regions.rv`).
+- Copies coalesced before the scan (`coalesceCopies`, from `-O1`; Chaitin
+  et al., "Register allocation via coloring", Computer Languages 1981):
+  vregs that a copy relates and whose live ranges (with their holes) do
+  not intersect become one vreg, the most frequent copies first, and their
+  copies go. The machine IR is no SSA form: every phi is a vreg with a copy
+  in each predecessor, so a value around a loop was two vregs or more (the
+  header's, the latch's, one per join), each weighed with those copies as
+  uses and definitions. Measured in `sqlite3VdbeExec` before the change:
+  the nine values of the interpreter's state had 200 to 550 references, of
+  which up to 256 were the copies into the latch's phi, at a summed
+  frequency equal to the header's; the step counter `nVmStep`, incremented
+  at the header and copied once, weighed 48.2 against 51.5 to 163 of state
+  that single cases change, and its loop temporary found every register
+  held by weights of 12300 and more against its gain of 4860 (seven of its
+  141 exits are critical edges besides). As one value each, a web weighs by
+  its real uses, takes one register or one slot, and needs no hints or
+  relays to get them. The union keeps a web's ranges sorted; ranges of
+  small values that join a large web wait in a second list until their
+  number squared exceeds the web's (n^1.5 for a phi of n values; the range
+  intersection searches the longer list when one is 16 times the other).
+  Not merged: vregs of different classes or register subsets, those
+  defined by a branch, a constant that is loaded again at its uses unless
+  the copy is its only use, functions that return twice (a slot would hold
+  two values across `longjmp`), and webs that are copied from or to
+  physical registers with none in common (a value that comes back in one
+  register and goes out in another moves by the copy between them: without
+  this rule CoreMark's `core_bench_state` on `arm64` kept the argument's
+  address in a third register, +1.5% instructions, and SQLite ran 0.34%
+  more on x86-64). `deadDefs` runs first: a dead address computation
+  merged with a used value would stay. A debug marker names a vreg as the
+  value it held; once the vreg takes other values, the marker holds only
+  where its own value is the last one the block read or wrote or lives
+  into the block, else the variable has no location there (`tests/gdb/locals.c`,
+  `va` shown as another variable's sum without it). Executed instructions
+  on x86-64 at `-O2` against c57eedced (in parentheses against GCC 16.1,
+  before and after): SQLite -2.16% (+2.90% to +0.68%), Lua -2.05% (-3.23%
+  to -5.22%), PCRE2 -6.82% (-0.10% to -6.91%), zstd -3 -2.3%, zstd -d
+  -0.28%, bzip2 +0.18%; `.text` -0.1% to -0.7%. `sqlite3VdbeExec` 2391.6
+  to 2241.0 million (GCC 2361.0; its instructions with a stack operand
+  384.5 to 313.0 million, GCC 248.0; `nVmStep` in `r15`), PCRE2's `match`
+  11936 to 10978 million (GCC 11910; stack operands 1496 to 906 million,
+  GCC 1080). The benchmark tests (qemu, executed instructions): x86-64
+  SHA-256 -1.3%, UTF-8 -1.1%, CoreMark +0.17%, adler32 +0.2%, vector
+  +0.4%, `mul32` +52 instructions in the library's number formatting, the
+  others within 0.1%; `ppc` UTF-8 -0.5%, CoreMark -0.1%, SHA-256 +0.15%,
+  the others within 0.05%; `arm64` UTF-8 -1.0%, CoreMark +0.5%
+  (other register choices in `core_state_transition`, an alignment `nop`
+  run before two inner loops of `core_bench_matrix`), vector +1.3% (two
+  unrolled polynomial loops lose a load pair each: their loaded values
+  take the same register now, an `ldp` needs two). Compiling SQLite: +0.24% instructions for x86-64,
+  +0.7% for `arm64` (one more construction of the live ranges, fewer
+  vregs and copies after it); a function of 32000 `if (a == i) r += g(i);`
+  82.3 to 10.2 billion instructions (64000: 12.9 to 2.5 s, now in
+  `tests/scaling.sh`), as its sum is one vreg instead of 32000 and their
+  copies. What remains against GCC in `sqlite3VdbeExec` are values that
+  single cases store and load around their calls, and one of the loop's
+  invariants in memory (43 million loads; GCC keeps two there, 66
+  million). The separate spilling phase by next-use distances (Braun and
+  Hack, CC 2009) was not built: the allocator splits spilled values per loop already
+  (`rewriteLoopSpills`), what kept the counter in memory were the weights,
+  and a next-use distance, the minimum over a dispatch block's 180
+  successors, does not tell the counter from state that one case reads.
+  Not merged either: loop temporaries whose exits are critical edges
+  (refused for five values in all of SQLite, one of them in the
+  interpreter's loop, and four in PCRE2's `match`); with a block on every
+  critical edge that leaves a loop PCRE2 ran the same instructions and
+  SQLite 0.25% more.
+- A second chance after the scan, by total cost (`linearScan`; Traub,
+  Holloway and Smith, "Quality and speed in linear-scan register
+  allocation", PLDI 1998): with merged webs the scan put long values with
+  many definitions into memory, since its weight divides a value's accesses
+  by its length. Measured on `arm64` in zstd's `ZSTD_decompressSequences_default`
+  (a freestanding decoder under qemu, executed instructions): with the
+  coalescing alone 306.1 million against 296.1 before it, stack loads 17.7
+  to 31.0 million and stack stores 3.5 to 16.6 million, the bit stream's
+  pointer and three more values of the loop stored and loaded in every
+  sequence (the Snapdragon X1E ran zstd -d 20.6% more cycles). Now each
+  value the scan left in memory takes the register where its accesses
+  outweigh those of the values it puts out there (their loads and stores,
+  or the stores and loads around its calls in a register that calls
+  clobber), the costliest first, in every round. A value that takes a
+  register in any case (a short range, spill code) puts out the holders
+  that cost least in memory, not those of the least weight, and is stored
+  around its call where that costs less than their accesses: one such
+  value over a rarely run call cost the decoder one of its three FSE
+  states. After it 278.5 million instructions (-5.9% against the base),
+  stack loads 14.8 and stores 6.1 million, no value of the loop stored
+  and loaded per sequence but the source's own `litPtr`, whose address is
+  taken. x86-64 against c8c9ee977 with the coalescing (against GCC 16.1 in
+  parentheses): SQLite -2.23% (+0.44%), Lua -2.01% (-5.35%), PCRE2 -5.91%
+  (-6.92%), zstd -d -1.57%, zstd -3 -3.16%, bzip2 +0.21%; the benchmark
+  tests SHA-256 -1.2%, UTF-8 -1.1%, image -0.5%, linpack +0.18%, adler32
+  +0.17%, the others within 0.1%; `arm64` CoreMark +0.95%, vector +1.2%,
+  UTF-8 -1.0%, the others within 0.1%. Compiling SQLite: -0.9%
+  instructions for x86-64, +0.4% for `arm64`. Tried and dropped: accesses
+  of values defined from themselves around a loop (the cycles of the
+  loops' use-definition graph, Tarjan's components) counted four times for
+  the store forwarding on their dependence cycle: alone it changed no
+  decision in the decoder (308.9 million), with the second chance it saved
+  0.5 million instructions there and cost SQLite 22 million on x86-64 and
+  3 to 7% cycles on a Zen 5; the length in the weight limited to the
+  positions covered changed nothing.
+- The most frequent jumps first in the copies of block tails
+  (`duplicateTails`; as Pettis and Hansen, PLDI 1990, place the heaviest
+  edges first): the pass took the blocks in their order, so a short block
+  was copied into a block that jumps to it before it took the copy of its
+  own target, and a block that was copied keeps its jump. Measured in
+  Lua's `luaV_execute` on `arm64` with the coalescing (a freestanding Lua
+  under qemu, executed instructions; the benchmark dispatches 156.7
+  million instructions): the fetch blocks that cross-jumping merges from
+  the ends of the instructions (three instructions and a jump to the table
+  jump; 94.3 and 37.6 million runs) were copied into rarer blocks first
+  and kept their jump to the one shared table jump. 154.7 million
+  dispatches went through that one where 73.0 million did before the
+  coalescing, with 171.2 million unconditional jumps taken against 100.7
+  (the Snapdragon X1E ran Lua 6% more cycles with the coalescing, at equal
+  branch misses, its samples on the shared table jump). Now the fetch
+  blocks end in their own table jumps: 39.3 million unconditional jumps,
+  `luaV_execute` 4286.2 (before the coalescing), 4186.8 (with it) and now
+  4054.9 million instructions. x86-64 programs (executed instructions,
+  with the coalescing): SQLite -0.26% (taken branches -2.2%), bzip2
+  +0.2%, the others within 0.1%; its `luaV_execute` had its copies
+  already.
 - Sibling calls (`-O1`, `codegen/isel.h`; GCC's sibcall, LLVM's tail
   calls): a direct call whose result the function returns right after it
   (also through a block of only a phi and the return, the returns that

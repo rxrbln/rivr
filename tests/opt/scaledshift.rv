@@ -4,7 +4,7 @@
 // ir-target: x86-64
 // Only the first shift discards exclusively zero bits.
 // asm: ld64	rax <- rdi, rsi << 2
-// asm: shri	rdi <- rdi, 2
+// asm: shri	rax <- rax, 2
 pub fn usize lookup(*usize table, usize i) {
     table[(i & 30) >> 1]
 }

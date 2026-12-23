@@ -1,0 +1,42 @@
+// Nested loops around a call with nine values, six registers that calls
+// preserve: the inner loop's values have the registers (its sum is added to
+// right after the call), the outer loop's sum and counter are each one value
+// in one slot, the sum added to in place.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: x86-64
+// ir-only: nest
+// asm-next: call	grow | lea	r15 <- rax, r15, 1
+// asm: add.mr	rsp, r8, 16
+
+[8]u64 store;
+isize used;
+
+// kept out of line by its recursion
+fn u64 grow(u64 v, isize d) {
+    if (d > 0)
+        return grow(v + 1, d - 1) + 1;
+    used += 1;
+    store[used & 7] ^= v;
+    v
+}
+
+pub fn u64 nest(*u64 p, isize rows, isize cols, u64 a, u64 b) {
+    u64 s = 0, t = 1;
+    for (isize i = 0; i < rows; i += 1) {
+        for (isize j = 0; j < cols; j += 1) {
+            s += grow(p[j & 7] ^ a, 1);
+            t ^= s << 1;
+        }
+        t += i as u64 * b;
+    }
+    s ^ t
+}
+
+fn main() {
+    [8]u64 mem;
+    for (isize i = 0; i < 8; i += 1)
+        mem[i] = i as u64 * 0x0123456789;
+    printf("%x %x\n", nest(&mem[0], 3, 5, 6, 7) as u32, nest(&mem[0], 2, 0, 1, 9) as u32);
+    printf("%x %x\n", used as u32, store[3] as u32);
+}

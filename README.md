@@ -223,6 +223,15 @@ After the scan finishes, a post-scan copy-recoloring pass recolors
 intervals to free copy-partner registers (propagating later-allocated
 callee-saved colors back to earlier intervals) when doing so strictly
 increases coalesced copy weight without adding spills or register saves.
+Before the scan, from `-O1`, vregs related by copies whose live ranges do not
+intersect are merged, the most frequent copies first (Chaitin's coalescing):
+a loop's phis and the values copied into them are one value with one weight,
+one register or one slot, and their copies are gone. Values copied from and to
+different physical registers stay apart, as do constants that are loaded again
+at their uses. After the scan a value left in memory takes the register where
+its accesses outweigh those of the values it puts out (a second chance by
+total cost); a value that needs a register in any case puts out what costs
+least in memory or is stored around its call.
 
 With `--verify-ir`, an SSA failure names the last completed optimizer group.
 The checkpoints cover scalar simplification (`opt-scalar`), loop transformations

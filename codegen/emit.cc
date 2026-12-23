@@ -592,9 +592,16 @@ void duplicateTails(MFunc& f, Target& T) {
   src.assign(nb, 0);
   Vec<MBlock> copies;
   Vec<u32> copyFrom;
-  for (u32 p = 0; p < nb; p++) {
+  // the most frequent jumps first (as Pettis and Hansen place the heaviest edges first, PLDI
+  // 1990): a block takes its own target's copy before the blocks that jump to it copy it
+  Vec<u32> byWeight;
+  for (u32 p = 0; p < nb; p++)
+    if (!skip[p] && len[p] && f.blocks[p].succs.n == 1 && f.blocks[p].weight.n == 1 && toBlock(f.blocks[p].insts[(u32)lastAt[p]]))
+      byWeight.push(p);
+  msort(byWeight, [&](u32 a, u32 b) { return f.blocks[a].weight[0] > f.blocks[b].weight[0]; });
+  for (u32 p : byWeight) {
     MBlock& P = f.blocks[p];
-    if (skip[p] || !len[p] || P.succs.n != 1 || P.weight.n != 1 || src[p] || !toBlock(P.insts[(u32)lastAt[p]]))
+    if (src[p])
       continue;
     u32 s = to[p][0];
     double w = P.weight[0];

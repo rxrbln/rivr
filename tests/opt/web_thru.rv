@@ -1,0 +1,37 @@
+// Eight values around a loop's call, six registers that calls preserve: the
+// value only used after the loop is stored before it and loaded after it, and
+// one value of the loop is loaded at its use.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: x86-64
+// ir-only: thru
+// asm: st64	rsp, r9, 8
+// asm: ld64	r9 <- rsp, 8
+// asm-count: 6 rsp
+
+[8]u64 store;
+isize used;
+
+// kept out of line by its recursion
+fn u64 grow(u64 v, isize d) {
+    if (d > 0)
+        return grow(v + 1, d - 1) + 1;
+    used += 1;
+    store[used & 7] ^= v;
+    v
+}
+
+pub fn u64 thru(*u64 p, isize n, u64 a, u64 b, u64 c, u64 k) {
+    u64 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += grow(p[i & 7] ^ a, 1) * b ^ c;
+    s + k
+}
+
+fn main() {
+    [8]u64 mem;
+    for (isize i = 0; i < 8; i += 1)
+        mem[i] = i as u64 * 0x0123456789;
+    printf("%x %x\n", thru(&mem[0], 9, 1, 2, 3, 4) as u32, thru(&mem[0], 0, 1, 2, 3, 4) as u32);
+    printf("%x %x\n", used as u32, store[3] as u32);
+}
