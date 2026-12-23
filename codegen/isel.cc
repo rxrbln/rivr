@@ -471,16 +471,24 @@ static bool peelableOr(Inst* a) {
 }
 
 RIVR_NOINLINE bool ISel::onlyAddresses(Inst* x) {
+  if (!addrUse.n)
+    addrUse.assign(f.nextId, 0);
+  if (addrUse[x->id] & A_ONLY_SEEN)
+    return addrUse[x->id] & A_ONLY;
+  bool only = true;
   for (Inst* u : x->users) {
     if (u->op == Op::DbgValue || u->op == Op::Add)
       continue;
     if (((u->op == Op::Shl && isC(u->args[1])) || peelableOr(u)) && u->args[0] == x && onlyAddresses(u))
       continue;
     bool mem = u->op == Op::Load || u->op == Op::VLoad || u->op == Op::Store || u->op == Op::VStore;
-    if (!mem || u->args[0] != x || (u->args.n > 1 && u->args[1] == x))
-      return false;
+    if (!mem || u->args[0] != x || (u->args.n > 1 && u->args[1] == x)) {
+      only = false;
+      break;
+    }
   }
-  return true;
+  addrUse[x->id] |= A_ONLY_SEEN | (only ? A_ONLY : 0);
+  return only;
 }
 
 Inst* ISel::peel(Inst* a, i64& d, bool top) {
@@ -501,8 +509,8 @@ u8 ISel::addrUses(Inst* a) {
   if (!addrUse.n)
     addrUse.assign(f.nextId, 0);
   u8& flags = addrUse[a->id];
-  if (!flags) {
-    flags = A_SEEN;
+  if (!(flags & A_SEEN)) {
+    flags |= A_SEEN;
     for (Inst* u : a->users) {
       if (u->op == Op::Phi)
         flags |= A_STEP;

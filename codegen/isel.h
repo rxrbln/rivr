@@ -135,13 +135,15 @@ struct ISel {
   // x only feeds addresses: additions, shifts that only do, and memory
   // accesses at x (debug markers aside); else x is computed anyway, and
   // folding its constant into a displacement would keep its operand live
-  static bool onlyAddresses(Inst* x);
+  bool onlyAddresses(Inst* x);
   // constant terms of an add chain go to d while they fit; below the top
   // (the value an address or lea computes) only of sums nothing else needs
   Inst* peel(Inst* a, i64& d, bool top = false);
   enum : u8 { A_SEEN = 1,
               A_STEP = 2,
-              A_CROSS = 4 };
+              A_CROSS = 4,
+              A_ONLY_SEEN = 8,
+              A_ONLY = 16 };
   Vec<u8> addrUse;
   u8 addrUses(Inst* a);
   // the address a as the target can encode it, for an access of size bytes

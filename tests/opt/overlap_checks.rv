@@ -1,0 +1,53 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// the overlap checks of many stored arrays grow with the square of their
+// number: beyond what a few vector steps save the loop stays scalar
+// ir-target: x86-64
+// ir-not: :v32 =
+const isize ARRAYS = 24, N = 50;
+[ARRAYS][N]i32 a;
+
+fn many(**i32 p, isize n, i32 x) {
+    *i32 p0 = p[0], p1 = p[1], p2 = p[2], p3 = p[3], p4 = p[4], p5 = p[5];
+    *i32 p6 = p[6], p7 = p[7], p8 = p[8], p9 = p[9], p10 = p[10], p11 = p[11];
+    *i32 p12 = p[12], p13 = p[13], p14 = p[14], p15 = p[15], p16 = p[16], p17 = p[17];
+    *i32 p18 = p[18], p19 = p[19], p20 = p[20], p21 = p[21], p22 = p[22], p23 = p[23];
+    for (isize i = 0; i < n; i += 1) {
+        p0[i] = x ^ 0;
+        p1[i] = x ^ 1;
+        p2[i] = x ^ 2;
+        p3[i] = x ^ 3;
+        p4[i] = x ^ 4;
+        p5[i] = x ^ 5;
+        p6[i] = x ^ 6;
+        p7[i] = x ^ 7;
+        p8[i] = x ^ 8;
+        p9[i] = x ^ 9;
+        p10[i] = x ^ 10;
+        p11[i] = x ^ 11;
+        p12[i] = x ^ 12;
+        p13[i] = x ^ 13;
+        p14[i] = x ^ 14;
+        p15[i] = x ^ 15;
+        p16[i] = x ^ 16;
+        p17[i] = x ^ 17;
+        p18[i] = x ^ 18;
+        p19[i] = x ^ 19;
+        p20[i] = x ^ 20;
+        p21[i] = x ^ 21;
+        p22[i] = x ^ 22;
+        p23[i] = x ^ 23;
+    }
+}
+
+fn isize main() {
+    [ARRAYS]*i32 p;
+    for (isize k = 0; k < ARRAYS; k += 1)
+        p[k] = &a[k][0];
+    many(&p[0], N, 5);
+    for (isize k = 0; k < ARRAYS; k += 1)
+        for (isize i = 0; i < N; i += 1)
+            if (a[k][i] != (5 ^ k as i32))
+                return 1;
+    0
+}

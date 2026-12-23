@@ -2834,6 +2834,7 @@ struct Vectorizer : VecBase {
     i64 t;
     return tripBound(t) && t < m;
   }
+  static const u32 PAYBACK = 8, FEW = 64;  // steps
   RIVR_NOINLINE bool profitable() {
     u64 sc = 2, vc = 2, ctl = 2, L = (vbytes() ? vbytes() : 16) / S, K = rolled;
     for (Inst* x : seq) {
@@ -2849,9 +2850,11 @@ struct Vectorizer : VecBase {
     // not in lanes (VRed, the move to a word, the add)
     if (!U.bytes)
       vc += 1 + (flushAt ? 0 : 3 * (u64)reds.n);
-    // a bounded trip count: the checks before the loop count
+    // the checks before the loop count: against a bounded trip count, else
+    // they pay within PAYBACK steps (their pairs grow with the stores squared)
+    u64 setup = 4 + 6 * (u64)nchecks + nsplats;
     i64 t;
-    if (tripBound(t) && t < (i64)(64 * L)) {
+    if (tripBound(t) && t < (i64)(FEW * L)) {
       if (t < 0)
         return false;
       // units of aligned accesses only: the alignment checks and their versions
@@ -2868,11 +2871,12 @@ struct Vectorizer : VecBase {
       Range a = initRange(16), b = range(n);
       if (t < 2 * (i64)L && a.lo == a.hi && b.lo == b.hi)
         sc -= ctl;
-      u64 setup = 4 + 6 * (u64)nchecks + nsplats, steps = (u64)t / L;
+      u64 steps = (u64)t / L;
       return setup + steps * vc + ((u64)t - steps * L) * sc < (u64)t * sc;
     }
     // a re-rolled loop against the original's step of K copies
-    return vc * K < L * (sc * K - 2 * (K - 1));
+    u64 was = L * (sc * K - 2 * (K - 1)), now = vc * K;
+    return now < was && (!nchecks || setup * K < PAYBACK * (was - now));
   }
 
   // --- transformation ---
@@ -3109,7 +3113,9 @@ struct Vectorizer : VecBase {
         if (seen)
           continue;
         if (!emit) {
-          nchecks++;
+          // more than any trip count that profitable() weighs pays for
+          if (6 * (u64)++nchecks > FEW * ((vbytes() ? vbytes() : 16) / S) * (u64)(seq.n + 2))
+            return false;
           continue;
         }
         Inst* cnt = mkW(G, Op::Sub, use(n, G), use(i0, G));
