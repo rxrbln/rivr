@@ -552,6 +552,9 @@ struct Sel : ISel {
     return p;
   }
 
+  // the mask -(a < b): scc and extb without neg
+  bool hasFoldsUse() override { return true; }
+  bool foldsUse(Inst* c, Inst* u) override { return u->op == ::Op::Neg && isCmp(c->op); }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
   RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
@@ -724,6 +727,16 @@ struct Sel : ISel {
       putMov(v(i), d);
   }
 
+  // the outcome of compare c in i's register, as 1 or as a mask
+  void setCc(Inst* i, Inst* c, bool mask) {
+    u8 cc = cmp(c);
+    MInst& s = putP(SCC);
+    s.nd = 1;
+    s.r[0] = v(i);
+    s.imm = cc;
+    s.aux = mask;
+  }
+
   void inst(Inst* i) override {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
@@ -846,7 +859,19 @@ struct Sel : ISel {
       }
       break;
     }
+    case ::Op::Clz: {
+      u32 d = dataV(i);
+      putI(BFFFO, d, dr(a));
+      if (d != v(i))
+        putMov(v(i), d);
+      break;
+    }
     case ::Op::Neg:
+      if (folded[a->id]) {
+        setCc(i, a, true);
+        break;
+      }
+      [[fallthrough]];
     case ::Op::Not:
     case ::Op::SExt:
     case ::Op::ZExt:
@@ -870,13 +895,8 @@ struct Sel : ISel {
     case ::Op::LeS:
     case ::Op::LtU:
     case ::Op::LeU:
-      if (!folded[i->id]) {
-        u8 cc = cmp(i);
-        MInst& s = putP(SCC);
-        s.nd = 1;
-        s.r[0] = v(i);
-        s.imm = cc;
-      }
+      if (!folded[i->id])
+        setCc(i, i, false);
       break;
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;

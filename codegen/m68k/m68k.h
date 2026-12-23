@@ -73,13 +73,14 @@ enum Op : u16 {
   BFINS,   // d, d, s: s's low bits into d's field
   BFEXTU,  // d, s
   BFEXTS,
+  BFFFO,  // the first set bit's offset, 32 if none
   DIVSL,
   DIVUL,  // r, q, q, s: remainder and quotient of q / s
   MULUL,  // h, l, l, s: the 64-bit unsigned product l * s
   CMP,
   CMPI,
   TST,    // a, b / a, imm / a: the flags of a - b
-  SCC,    // d, imm = condition: 1 where it holds, else 0
+  SCC,    // d, imm = condition: 1 (aux: -1) where it holds, else 0
   BCC,    // imm = condition, sym = block
   MOVEI,  // d, imm
   LEA,    // d, memory: address register d
