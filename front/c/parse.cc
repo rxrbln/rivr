@@ -501,45 +501,50 @@ Ent* CParser::cxxLookupTypeAt(u32 n, u32* afterOff, bool* outSplitGt) {
   return nullptr;
 }
 
-void CParser::needComplete(Type* t, const Loc& l) {
-  if (cxx && t->plain()->kind == Type::Struct && t->plain()->sd->state != 2) {
-    CStruct* cs = (CStruct*)t->plain()->sd;
-    if (cs->deferredBodyTok && !cs->instantiating) {
-      TokPos sv = savePos();
-      CStruct* savedCls = curClass;
-      CxxScope* savedNs = curNs;
-      CxxFunc* savedFn = curCxxFn;
-      Func* savedF = fn;
-      curCxxFn = nullptr;
-      fn = nullptr;
-      curClass = cs->deferredOwner;
-      curNs = cs->deferredNs;
-      u32 mark = cxxEnter(cs->deferredOwner->scope);
-      at = cs->deferredBodyTok;
-      pendingGt = false;
-      inTmplArg = false;
-      cs->deferredBodyTok = 0;
-      cs->instantiating = true;
-      if (accept(T_COLON))
-        cxxParseBaseList(cs);
-      Spec sp;
-      sp.packed = cs->deferredPacked;
-      sp.align = cs->deferredAlign;
-      cxxClassBody(cs, sp);
-      cs->instantiating = false;
-      leave(mark);
-      fn = savedF;
-      curCxxFn = savedFn;
-      curClass = savedCls;
-      curNs = savedNs;
-      restorePos(sv);
-    } else if (cs->tmpl && (cs->tmpl->hasBody || cs->tmpl->specs.n) && !cs->instantiating) {
-      Vec<CxxTmplArg> ta;
-      for (const CxxTmplArg& a : cs->tmplArgs)
-        ta.push(a);
-      instantiateClassTmpl(cs->tmpl, ta, l);
-    }
+// defines the class if it is an instance, or a member of one, not needed so far
+void CParser::cxxComplete(CStruct* cs, const Loc& l) {
+  if (cs->state == 2 || cs->instantiating)
+    return;
+  if (cs->deferredBodyTok) {
+    TokPos sv = savePos();
+    CStruct* savedCls = curClass;
+    CxxScope* savedNs = curNs;
+    CxxFunc* savedFn = curCxxFn;
+    Func* savedF = fn;
+    curCxxFn = nullptr;
+    fn = nullptr;
+    curClass = cs->deferredOwner;
+    curNs = cs->deferredNs;
+    u32 mark = cxxEnter(cs->deferredOwner->scope);
+    at = cs->deferredBodyTok;
+    pendingGt = false;
+    inTmplArg = false;
+    cs->deferredBodyTok = 0;
+    cs->instantiating = true;
+    if (accept(T_COLON))
+      cxxParseBaseList(cs);
+    Spec sp;
+    sp.packed = cs->deferredPacked;
+    sp.align = cs->deferredAlign;
+    cxxClassBody(cs, sp);
+    cs->instantiating = false;
+    leave(mark);
+    fn = savedF;
+    curCxxFn = savedFn;
+    curClass = savedCls;
+    curNs = savedNs;
+    restorePos(sv);
+  } else if (cs->tmpl && (cs->tmpl->hasBody || cs->tmpl->specs.n)) {
+    Vec<CxxTmplArg> ta;
+    for (const CxxTmplArg& a : cs->tmplArgs)
+      ta.push(a);
+    instantiateClassTmpl(cs->tmpl, ta, l);
   }
+}
+
+void CParser::needComplete(Type* t, const Loc& l) {
+  if (cxx && t->plain()->kind == Type::Struct)
+    cxxComplete((CStruct*)t->plain()->sd, l);
   if (!complete(t))
     cError(l, "the type %s is incomplete here", isFnType(t) ? "of a function" : tn(t));
 }

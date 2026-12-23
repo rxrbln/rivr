@@ -1315,8 +1315,11 @@ struct CParser {
     }
     return best;
   }
-  static bool isBaseOf(const CStruct* base, const CStruct* derived) {
+  void cxxComplete(CStruct* cs, const Loc& l);
+  bool isBaseOf(const CStruct* base, CStruct* derived) {
     u64 off = 0;
+    if (base != derived)
+      cxxComplete(derived, derived->loc);
     return baseOffset(derived, base, off);
   }
   Expr* cxxPtrAdjust(Expr* ptr, Type* targetPtrTy, i64 delta, const Loc& l, bool nullSafe = false) {
@@ -3415,11 +3418,7 @@ struct CParser {
                ? full(c->tmplArgs[0].ty, c->tmplArgs[0].cnst)
                : nullptr;
   }
-  void cxxComplete(CStruct* c, const Loc& l) {
-    if (c->state != 2 && !c->instantiating && (c->deferredBodyTok || (c->tmpl && (c->tmpl->hasBody || c->tmpl->specs.n))))
-      needComplete(c->ty, l);
-  }
-  Conv cxxStdConv(Type* from, Type* to, bool null) const;
+  Conv cxxStdConv(Type* from, Type* to, bool null);
   Conv cxxConvSeq(Expr* a, bool lv, bool cs, const CxxParam& p, bool user = true);
   Conv cxxListConv(Expr* a, const CxxParam& p, bool user);
   Conv cxxUserConv(Expr* a, bool lv, bool cs, const CxxParam& p);
@@ -3430,7 +3429,7 @@ struct CParser {
   CxxFunc* cxxConvFn(Expr* a, bool lv, bool cs, const CxxParam& p, bool expl, Conv& second);
   CxxFunc* cxxResolveCtor(CStruct* c, const Vec<Expr*>& args, const Vec<bool>& lv, const Vec<bool>& cs, const Loc& l,
                           bool implicit);
-  i32 cxxCmpConv(const Conv& a, const Conv& b) const;
+  i32 cxxCmpConv(const Conv& a, const Conv& b);
   bool cxxBetter(const CxxMatch& a, const CxxMatch& b);
   i32 cxxBest(const Vec<CxxMatch>& v);
   void cxxAddMatch(CxxFunc* cf, const Vec<Expr*>& args, const Vec<bool>& lv, const Vec<bool>& cs, const Conv* obj,

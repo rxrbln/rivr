@@ -8,7 +8,7 @@ namespace rivr_c {
 // --- implicit conversion sequences ([over.best.ics]) ---
 
 // the standard conversion of a value; null: of a null pointer constant
-CParser::Conv CParser::cxxStdConv(Type* from, Type* to, bool null) const {
+CParser::Conv CParser::cxxStdConv(Type* from, Type* to, bool null) {
   from = from->kind == Type::Array ? types.ptr(from->elem) : isFnType(from) ? from->elem
                                                                             : from->unqual();
   to = to->unqual();
@@ -357,7 +357,7 @@ CxxFunc* CParser::cxxResolveCtor(CStruct* c, const Vec<Expr*>& args, const Vec<b
 }
 
 // [over.ics.rank]: below 0 where a is the better one
-i32 CParser::cxxCmpConv(const Conv& a, const Conv& b) const {
+i32 CParser::cxxCmpConv(const Conv& a, const Conv& b) {
   if (a.kind != b.kind)
     return a.kind < b.kind ? -1 : 1;
   if (a.list != b.list)
