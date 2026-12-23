@@ -864,8 +864,10 @@ Expr* CParser::member(Expr* e, Sym s, const Loc& l) {
     }
     // Static data member accessed via obj.statVar or ptr->statVar
     if (Ent* se = cxxLookupInScope(((CStruct*)t->sd)->scope, s, false))
-      if (se->k == Ent::Var_ || se->k == Ent::Enum)
-        return use(se, s, l);
+      if (se->k == Ent::Var_ || se->k == Ent::Enum) {
+        Expr* v = use(se, s, l);
+        return hasEffects(e) ? after(e, v) : v;
+      }
     cError(l, "%s has no member '%s'", tn(t), S(s));
   }
   Vec<const Member_*> path;
@@ -1045,7 +1047,8 @@ Expr* CParser::postfix(Expr* e) {
               CxxFunc* cf = cxxResolveCall(mcands, mftmpls, explArgs, hasExpl, args, lv, cs, l, S(s), false, objConst, objVol,
                                            !arrow && !isLval(e));
               if (cf->member == MK_STATIC) {
-                e = cxxCallFunc(cf, nullptr, args, l, true);
+                Expr* res = cxxCallFunc(cf, nullptr, args, l, true);
+                e = hasEffects(e) ? after(e, res) : res;
               } else {
                 Vec<Stmt*> pre;
                 Expr* objPtr = arrow ? e : (isLval(e) ? addrOf(e, types.ptr(st)) : cxxBindRef(e, st, true, pre, l));
@@ -2901,7 +2904,7 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
     throwing += !cxxNothrow(cf) || (rs && rs->dtorFn && !cxxNothrow(rs->dtorFn));
   }
   cxxDefineUsed(cf);
-  if (!cf->retRef && !cf->isVirtual && cf->defined && cf->fn && cf->fn->body &&
+  if (!cf->retRef && !cf->isVirtual && cf->defined && cf->fn && cf->fn->body && !cf->fn->replaceable &&
       cf->fn->body->k == SK::Block && cf->fn->body->body.n >= 1 && cf->fn->body->body[0]->k == SK::Return &&
       cf->fn->body->body[0]->e &&
       (!rawArgs.n || std::string_view(S(cf->name)) == "__is_complete_or_unbounded")) {
@@ -2912,7 +2915,7 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
       Expr* o = thisPtr;
       while (o && o->k == EK::Cast)
         o = o->a;
-      if (!o || !(o->k == EK::Call || (o->k == EK::AddrOf && !isLval(o->a) && cxxNeedsMemberDtor(o->a->ty->plain()))))
+      if (!hasEffects(o) && !(o && o->k == EK::AddrOf && !isLval(o->a) && cxxNeedsMemberDtor(o->a->ty->plain())))
         return r;
       Vec<Stmt*> ss;
       ss.push(effect(thisPtr));

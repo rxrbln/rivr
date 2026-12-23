@@ -2656,6 +2656,21 @@ struct CParser {
       return addrOf(field(nameOf(thisVar, l), c, curClass->lamThisOff, l), p);
     return field(nameOf(thisVar, l), p, curClass->lamThisOff, l);
   }
+  // r, after e for its effects
+  Expr* after(Expr* e, Expr* r) {
+    Vec<Stmt*> ss;
+    ss.push(effect(e));
+    if (!cxx || !isLval(r) || isBits(r) || r->ty->plain()->kind == Type::Array)
+      return seq(ss, rv(r));
+    Expr* x;
+    if (r->ty->plain()->kind != Type::Struct && !r->ty->atom && !isVla(r->ty) && !isFnType(r->ty))
+      x = seq(ss, r);
+    else
+      x = deref(seq(ss, addrOf(r, types.ptr(r->ty->unqual()))), r->loc);
+    x->cConst = r->cConst;
+    x->cXval = r->cXval;
+    return x;
+  }
   Expr* expr() {
     Expr* e = assignment();
     for (u32 n = 0; k() == T_COMMA; chained(n)) {
@@ -2667,24 +2682,7 @@ struct CParser {
         e = ov;
         continue;
       }
-      Vec<Stmt*> ss;
-      ss.push(exprStmt(rv(e)));
-      dropValue(ss[0]);
-      if (cxx && isLval(r) && !isBits(r) && r->ty->plain()->kind != Type::Array) {
-        if (r->ty->plain()->kind != Type::Struct && !r->ty->atom && !isVla(r->ty) && !isFnType(r->ty)) {
-          e = seq(ss, r);
-          e->cConst = r->cConst;
-          e->cXval = r->cXval;
-        } else {
-          Expr* p = seq(ss, addrOf(r, types.ptr(r->ty->unqual())));
-          Expr* d = deref(p, r->loc);
-          d->cConst = r->cConst;
-          d->cXval = r->cXval;
-          e = d;
-        }
-      } else {
-        e = seq(ss, rv(r));
-      }
+      e = after(e, r);
     }
     return e;
   }
@@ -3524,6 +3522,11 @@ struct CParser {
   Expr* cxxListExpr(CStruct* il, const Vec<Expr*>& args, const Loc& l, Vec<Stmt*>* keep = nullptr);
   void cxxAddDtor(CStruct* d);
   Expr* cxxEvalDefaultArg(const CxxParam& p, CxxFunc* cf = nullptr, const Loc& callLoc = {});
+  static bool hasEffects(const Expr* e, Vec<const Var*>& own);
+  static bool hasEffects(const Expr* e) {
+    Vec<const Var*> own;
+    return hasEffects(e, own);
+  }
   bool cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topExpr, i64& out) const;
   bool cxxEvalConstFunc(Func* f, const Vec<Expr*>& args, i64& out) const {
     return cxxEvalConstCore(f, &args, nullptr, out);

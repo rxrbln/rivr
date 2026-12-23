@@ -680,7 +680,7 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
           fnAttrs(ex->fn, sp);
         ex->weakAttr |= sp.weak;
         ex->hooks |= (sp.ctor ? 1 : 0) | (sp.dtor ? 2 : 0);
-        if ((sp.inl || sp.isConstexpr) && ex->fn && ex->fn->pub)
+        if ((sp.inl || sp.isConstexpr || sp.weak) && ex->fn && ex->fn->pub)
           ex->fn->weak = true;
         return ex;
       }

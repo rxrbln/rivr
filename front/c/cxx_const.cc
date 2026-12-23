@@ -64,8 +64,55 @@ bool CParser::evalInt(Expr* e, i64& v) const {
   }
 }
 
+// whether evaluating e does more than give a value; own: the variables of its blocks
+bool CParser::hasEffects(const Expr* e, Vec<const Var*>& own) {
+  auto stmt = [&](auto& self, const Stmt* s) -> bool {
+    if (!s)
+      return false;
+    switch (s->k) {
+    case SK::Let: own.push(s->var); return hasEffects(s->e, own);
+    case SK::Expr: return hasEffects(s->e, own);
+    case SK::Assign: {
+      const Expr* l = s->lhs;
+      while (l && l->k == EK::Field)
+        l = l->a;
+      bool local = false;
+      for (const Var* v : own)
+        local |= l && l->k == EK::Name && l->var == v;
+      return !local || hasEffects(s->e, own);
+    }
+    case SK::If: return hasEffects(s->e, own) || self(self, s->then_) || self(self, s->else_);
+    case SK::Block:
+      for (const Stmt* x : s->body)
+        if (self(self, x))
+          return true;
+      return false;
+    default: return true;
+    }
+  };
+  if (!e)
+    return false;
+  if (e->ty && e->ty->anyVol())
+    return true;
+  switch (e->k) {
+  case EK::Block:
+  case EK::If: return stmt(stmt, e->st);
+  case EK::Call:
+  case EK::Switch: return true;
+  case EK::Binary:
+  case EK::Index: return hasEffects(e->a, own) || hasEffects(e->b, own);
+  case EK::ArrayLit:
+  case EK::StructLit:
+    for (const Expr* x : e->args)
+      if (hasEffects(x, own))
+        return true;
+    return false;
+  default: return hasEffects(e->a, own);
+  }
+}
+
 bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topExpr, i64& out) const {
-  if (f && (!f->body || !args || f->params.n != args->n))
+  if (f && (!f->body || f->replaceable || !args || f->params.n != args->n))
     return false;
   struct CVal {
     i64 i = 0;
@@ -231,7 +278,7 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
         // (only reading an unknown one fails)
         u32 w = st.writes;
         if (!selfE(selfE, selfS, fr, e->args[k], v) || !put(oid, sd->fields[k].off, v, sd->fields[k].ty)) {
-          if (st.writes != w)
+          if (st.writes != w || hasEffects(e->args[k]))
             return false;
           poison(poison, sd->fields[k].off, sd->fields[k].ty);
         }
@@ -341,20 +388,16 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
         CVal a0;
         if (!selfE(selfE, selfS, fr, e->args[0], a0) || !a0.arr)
           return false;
-        if (a0.arr->k == EK::Str) {
-          i64 len = (i64)strtab.len(a0.arr->sym) - a0.off;
-          val = CVal{len >= 0 ? len : 0, nullptr, 0};
-          return true;
+        Type* et = e->args[0]->ty->plain()->elem;
+        for (i64 len = 0;; len++) {
+          CVal c;
+          if (++st.steps > 100000 || !readElem(a0.arr, a0.off + len, et ? et->plain() : nullptr, c) || c.ref())
+            return false;
+          if (!c.i) {
+            val = CVal{len, nullptr, 0};
+            return true;
+          }
         }
-        if (a0.arr->k == EK::ArrayLit) {
-          i64 len = 0;
-          for (u32 wi = (u32)(a0.off >= 0 ? a0.off : 0); wi < a0.arr->args.n; wi++, len++)
-            if (a0.arr->args[wi]->k == EK::Int && a0.arr->args[wi]->ival == 0)
-              break;
-          val = CVal{len, nullptr, 0};
-          return true;
-        }
-        return false;
       }
       Func* fn_ = e->fn ? e->fn : (e->a && e->a->k == EK::Name ? e->a->fn : nullptr);
       for (u32 i = 0; fn_ && !fn_->body && manifest && i < cxxPendingBodies.n; i++)
@@ -362,7 +405,7 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
           const_cast<CParser*>(this)->cxxDefineBody(cxxPendingBodies[i]);
           break;
         }
-      if (e->builtin || !fn_ || !fn_->body || fn_->params.n != e->args.n || st.callDepth >= 64)
+      if (e->builtin || !fn_ || !fn_->body || fn_->replaceable || fn_->params.n != e->args.n || st.callDepth >= 64)
         return false;
       Frame child;
       if (e->ty->plain()->kind == Type::Struct)
@@ -371,7 +414,7 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
         CVal av;
         u32 w = st.writes;
         if (!selfE(selfE, selfS, fr, e->args[i], av)) {
-          if (st.writes != w)
+          if (st.writes != w || hasEffects(e->args[i]))
             return false;
           av.valid = false;
         }
@@ -616,8 +659,11 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
   if (f) {
     for (u32 i = 0; i < args->n; i++) {
       CVal av;
-      if (!evalE(evalE, evalS, fr, (*args)[i], av))
+      if (!evalE(evalE, evalS, fr, (*args)[i], av)) {
+        if (hasEffects((*args)[i]))
+          return false;
         av.valid = false;
+      }
       declare(fr, f->params[i].var, av);
     }
     if (!evalS(evalS, evalE, fr, f->body, nullptr) || fr.flow != 1 || fr.ret.ref())
