@@ -398,6 +398,7 @@ struct Vectorizer : VecBase {
     Inst* with = nullptr;
     u8 accTy = 0;           // a sum of byte lanes in wider accumulator lanes (VAccW), 0: the lanes
     bool exactSum = false;  // narrow lanes summed exactly into wider word (VRed aux 1)
+    bool perTerm = false;   // the terms of a step reach the accumulator one by one: their sum wraps in a lane
     bool minMax() const { return mm != Op::Const; }
   };
   Vec<Red> reds;
@@ -2232,6 +2233,7 @@ struct Vectorizer : VecBase {
     for (u32 q = 0; q < reds.n; q++) {
       Red& r = reds[q];
       r.accTy = 0;
+      r.perTerm = false;
       u32 c = caps(), bits = 8 * S;
       bool add = r.op->op == Op::Add || r.op->op == Op::Sub;
       if (isFloat(r)) {
@@ -2281,7 +2283,7 @@ struct Vectorizer : VecBase {
         if (!at && wide) {
           r.accTy = laneType(U.accw);
           // (terms of bytes 0 to 255 only: VAccW adds them unsigned)
-          at = narrowSteps(q, 8 * U.accw, U.accw);
+          at = termsFit(q) ? narrowSteps(q, 8 * U.accw, U.accw) : 0;
           if (at && (low ? low : M.wordBits) <= 8 * U.accw)
             at = ~0u;
         }
@@ -2324,8 +2326,9 @@ struct Vectorizer : VecBase {
       if (r.op->op == Op::And && (!low || low > bits) && !fits(range(r.phi->args[1 - pb]), bits, false))
         return false;
     }
-    for (u32 q = 0; flushAt && !U.bytes && q < reds.n; q++)
-      if (reds[q].op->op != Op::Add)
+    // the chunks of a flushed loop are added to the words
+    for (u32 q = 0; flushAt && q < reds.n; q++)
+      if (comb(reds[q]) != Op::Add)
         return false;
     for (Inst* x : seq)
       if (role[x->id] == 5 && !reds[chain[x->id]].minMax() && x->op != Op::Phi && x->op != Op::Select && !isExt(x) && x->op != Op::Add &&
@@ -2351,6 +2354,21 @@ struct Vectorizer : VecBase {
     }
     u64 at = per ? lowMask(bits) / per : ~0u;
     return at >= 4 ? (u32)(at < ~0u ? at : ~0u - 1) : 0;
+  }
+
+  // whether a step's terms of sum id reach its wider accumulator exactly: their
+  // sum on every path fits a lane, or each is added on its own (no joins)
+  RIVR_NOINLINE bool termsFit(u32 id) {
+    u64 all = 0;
+    bool joins = false;
+    for (Inst* x : seq)
+      if (role[x->id] == 5 && chain[x->id] == id) {
+        joins |= x->op == Op::Phi || x->op == Op::Select;
+        if (x->op == Op::Add)
+          all += (u64)range(redX(x)).hi;
+      }
+    reds[id].perTerm = all > lowMask(8 * S);
+    return !reds[id].perTerm || !joins;
   }
 
   // the body from E: the blocks reached without passing H, at most MAXB, no
@@ -2444,7 +2462,7 @@ struct Vectorizer : VecBase {
     blk.resize(R.n);
     auto loc = [&](u32 j, u32 k) {
       if (grp[j] != ~0u || grp[k] != ~0u)
-        return grp[j] == grp[k];
+        return grp[j] == grp[k] && mem[j].disp == mem[k].disp;
       return same(mem[j], mem[k]) && mem[j].disp == mem[k].disp && mem[j].sz == mem[k].sz;
     };
     for (u32 j = 0; j < mem.n; j++) {
@@ -2463,8 +2481,18 @@ struct Vectorizer : VecBase {
         blk[ri[mem[k].op->bb->id]] = 1;
         last = k;
       }
-      if (!cuts(blk))
-        return false;
+      if (!cuts(blk)) {
+        if (grp[j] == ~0u)
+          return false;
+        // a structure whose first element every path loads: all but the last one
+        blk.fill(0);
+        for (u32 k = 0; k < mem.n; k++)
+          if (grp[k] == grp[j] && mem[k].disp == groups[grp[j]].start)
+            blk[ri[mem[k].op->bb->id]] = 1;
+        if (!cuts(blk))
+          return false;
+        tail = tail ? tail : 1;
+      }
       if (st)
         for (u32 k = 0; k < mem.n; k++)
           if (loc(j, k))
@@ -3858,8 +3886,9 @@ struct Vectorizer : VecBase {
       Inst *c = d(role[x->args[0]->id] >= 4 ? x->args[0] : x->args[1]), *y = vec(redX(x));
       v = c ? mkV(b, comb(r), c, y) : y;
     }
-    vmap[x->id] = v;
-    if (x != r.root || !v)
+    bool term = r.perTerm && x->op == Op::Add;
+    vmap[x->id] = term ? nullptr : v;
+    if ((x != r.root && !term) || !v)
       return;
     // the accumulator: lanes, or a word and the vector's reduction
     // a compare's 0 or 1 is its negated mask: subtracted instead
@@ -7051,9 +7080,10 @@ bool Opt::vectorizeLoops() {
   if (!heads.n)
     return false;
   bool any = false;
+  u64 epoch = f->cfgEpoch;  // of heads
   for (u32 hi = 0; hi < heads.n; hi++) {
     Block* h = heads[hi];
-    if (any && !hasBackEdge(h))
+    if (f->cfgEpoch != epoch && !hasBackEdge(h))
       continue;
     Vectorizer v(m, f);
     if (v.analyze(h) && v.feasible() && v.profitable()) {
@@ -7115,8 +7145,8 @@ bool Opt::vectorizeLoops() {
   for (u32 k = 0; k <= IT_V64 - IT_V8; k++)
     cmp |= (m.vec.caps[k] & VC_CMP) != 0;
   if (cmp) {
-    if (any) {
-      ensureDominators(f);
+    ensureDominators(f);
+    if (f->cfgEpoch != epoch) {
       heads.clear();
       for (Block* b : f->blocks)
         if (hasBackEdge(b))
