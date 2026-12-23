@@ -243,14 +243,19 @@ const char* featureName(u64 bit) {
   }
 }
 
-// whether x's arithmetic (no loads, they read stored addresses, which have
-// escaped already) may contain the address of a slot or global: a walk over
-// operands with a visited set (phis form cycles), within a budget
-static bool hasAddress(Inst* x) {
-  if (x->op == Op::Slot || x->op == Op::Global)
-    return true;
-  if (x->op == Op::Const || x->op == Op::Load || x->op == Op::Arg || isCall(x->op) || x->op == Op::Func)
-    return false;
+// whether x's arithmetic may contain the address of a slot or global: a walk
+// over operands with a visited set (phis form cycles), within a budget;
+// loads, arguments and calls (addresses that escaped already) only if any
+static bool hasAddress(Inst* x, bool any = false) {
+  auto leaf = [any](Inst* v) -> int {
+    if (v->op == Op::Slot || v->op == Op::Global)
+      return 1;
+    if ((v->op == Op::Load && v->size >= 4) || v->op == Op::Arg || v->op == Op::CallRes || isCall(v->op))
+      return any;
+    return v->op == Op::Const || v->op == Op::Load || v->op == Op::Func ? 0 : -1;
+  };
+  if (int l = leaf(x); l >= 0)
+    return l;
   const u32 BUDGET = 256;
   const u32 HT_SIZE = 512;
   static Inst* ht[HT_SIZE];
@@ -262,10 +267,8 @@ static bool hasAddress(Inst* x) {
       ht[used[i]] = nullptr;
   };
   auto visit = [&](Inst* v) -> int {
-    if (v->op == Op::Slot || v->op == Op::Global)
-      return 1;
-    if (v->op == Op::Const || v->op == Op::Load || v->op == Op::Arg || isCall(v->op) || v->op == Op::Func)
-      return 0;
+    if (int l = leaf(v); l >= 0)
+      return l;
     u32 h = (u32)(((uintptr_t)v >> 4) * 2654435761u) & (HT_SIZE - 1);
     while (ht[h]) {
       if (ht[h] == v)
@@ -469,7 +472,7 @@ RIVR_NOINLINE static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Inst** see
     }
     // pointer minus integer (not pointer minus pointer)
     if (a->op == Op::Sub) {
-      if (hasAddress(a->args[1]))
+      if (hasAddress(a->args[1], true))
         return nullptr;
       a = a->args[0];
       continue;
@@ -484,10 +487,11 @@ RIVR_NOINLINE static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Inst** see
       a = a->args[1];
       continue;
     }
-    // pointer plus integer: at most one operand carries an address
+    // pointer plus integer: at most one operand carries an address; in a sum
+    // of integers the other one may be the distance to another object
     Inst* l = addrObjectRec(a->args[0], d + 1, budget, seen, nseen);
     Inst* r = addrObjectRec(a->args[1], d + 1, budget, seen, nseen);
-    if (l && r)
+    if ((l && r) || (!a->ptr && (l || r) && hasAddress(a->args[l ? 1 : 0], true)))
       return nullptr;
     return l ? l : r;
   }

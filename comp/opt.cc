@@ -1724,6 +1724,26 @@ RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth) {
   return r;
 }
 
+// x keeps only the bits its users read: the bounds of it and of what is
+// computed from its other bits no longer hold.
+RIVR_NOINLINE void Opt::forgetBounds(Inst* x) {
+  Vec<Inst*> work;
+  auto forget = [&](Inst* i) {
+    if (i->id < btab.n && btab[i->id].s) {
+      btab[i->id].s = 0;
+      work.push(i);
+    }
+  };
+  forget(x);
+  while (work.n) {
+    Inst* i = work.back();
+    work.pop();
+    for (Inst* u : i->users)
+      if (!u->dead && u->ty == IT_W && u->op != Op::ZExt && u->op != Op::SExt)
+        forget(u);
+  }
+}
+
 // An or of one value's bytes that puts them back in order or in reverse is
 // that value, shifted and extended, or its byte swap.
 RIVR_NOINLINE bool Opt::byteTree(Inst* i) {
@@ -1738,6 +1758,9 @@ RIVR_NOINLINE bool Opt::byteTree(Inst* i) {
   if (!d)
     return false;
   u64 zero = knownZeroBits(t.v, W);
+  bool clear = true;  // the bytes nobody reads are zero
+  for (u32 j = d; j < nb; j++)
+    clear &= t.from[j] == BYTE_ZERO;
   // byte j of the result is byte e of v
   auto is = [&](u32 j, u32 e) { return t.from[j] == e || (t.from[j] == BYTE_ZERO && (zero >> 8 * e & 0xff) == 0xff); };
   for (u32 n = 2; n <= nb && d > 1; n *= 2) {
@@ -1745,6 +1768,8 @@ RIVR_NOINLINE bool Opt::byteTree(Inst* i) {
     for (u32 j = 0; ok && j < d; j++)
       ok = j < n ? is(j, n - 1 - j) : t.from[j] == BYTE_ZERO;
     if (ok) {
+      if (d < nb && !(clear && n <= d))
+        forgetBounds(i);
       i->imm = n * 8;
       return toUnary(i, Op::Bswap, t.v);
     }
@@ -1760,6 +1785,8 @@ RIVR_NOINLINE bool Opt::byteTree(Inst* i) {
       return false;
   if (above && !isPow2(n))
     return false;
+  if (d < nb && !(above && clear))
+    forgetBounds(i);
   Inst* v = t.v;
   if (s) {
     if (!above)
@@ -1805,6 +1832,8 @@ RIVR_NOINLINE bool Opt::rotation(Inst* i) {
       }
       if (w == W ? x != r->args[0] : width(r->args[0]) > w || low(x, w) != low(r->args[0], w) || (l == l0 && demand(i) > w))
         continue;
+      if (w < W && l == l0)
+        forgetBounds(i);
       i->imm = w;
       return mutate2(i, way > 0 ? Op::RotL : Op::RotR, w < W ? low(x, w) : x, way > 0 ? c : d);
     }
@@ -6183,6 +6212,17 @@ RIVR_NOINLINE bool Opt::dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
   u32 added = 0;
   bool ok = true, gone = false;
   Inst* t = b->term();
+  // the phis take their values together
+  SmallVec<Pair<Inst*, i64>, 8> phis;
+  for (Inst* i : b->insts) {
+    i64 a;
+    if (i->op != Op::Phi)
+      break;
+    if (!i->dead && i->ty == IT_W && dfaKnown(d, i->args[pk], a))
+      phis.push({i, a});
+  }
+  for (const Pair<Inst*, i64>& p : phis)
+    dfaSet(d, p.first, p.second);
   for (Inst* i : b->insts) {
     if (i->dead || i->op == Op::DbgValue)
       continue;
@@ -6192,9 +6232,7 @@ RIVR_NOINLINE bool Opt::dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
     }
     i64 a, c, r;
     if (i->op == Op::Phi) {
-      if (i->ty == IT_W && dfaKnown(d, i->args[pk], a))
-        dfaSet(d, i, a);
-      else if (i == d.state && !d.stateGone)
+      if (!d.known[i->id] && i == d.state && !d.stateGone)
         gone = d.stateGone = true;
       continue;
     }

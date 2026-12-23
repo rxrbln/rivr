@@ -2180,7 +2180,7 @@ struct Lower {
       // only this division: a simplification may give another value
       if (e->exact && (r->op == Op::DivS || r->op == Op::DivU) && r->args[0] == a && r->args[1] == b)
         r->ptr = true;
-      if (e->noOvf && !sum)
+      if (e->noOvf && !sum && t->size() <= 4)
         if (Inst* d = r->op == Op::DivS || r->op == Op::RemS ? r : r->args.n ? r->args[0]
                                                                              : nullptr;
             d && (d->op == Op::DivS || d->op == Op::RemS) && d->args[0] == a && d->args[1] == b)

@@ -304,7 +304,7 @@ struct Inst {
   u32 id = 0;
   u8 lowBits = 0;      // -O1: users read only this many low bits, 0 if unknown
   u8 zeroAbove = 0;    // -O1: the bits from this one up are zero, 0 if unknown
-  bool noOvf = false;  // DivS, RemS: not of the least value by -1; SExt: its operand is its own extension (lowering)
+  bool noOvf = false;  // DivS, RemS: not of the least 32-bit value by -1; SExt: its operand is its own extension (lowering)
   Block* bb = nullptr;
   SmallVec<Inst*, 2> args;
   union {

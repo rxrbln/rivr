@@ -679,6 +679,7 @@ struct Opt : OptEpochs {
     u8 from[WIDE_BYTES];
   };
   u32 demand(Inst* v);
+  void forgetBounds(Inst* x);
   ByteMap bytesOf(Inst* x, u32 depth);
   bool byteTree(Inst* i);
   bool rotation(Inst* i);

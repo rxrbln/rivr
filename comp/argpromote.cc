@@ -25,6 +25,11 @@ struct Promoter {
   Vec<Vec<Vec<Inst*>>> fnSlots;
   explicit Promoter(IRModule& m) : M(m) {}
 
+  struct Site {
+    Inst* c;
+    IRFunc* f;
+  };
+
   Inst* make(IRFunc* f, Block* b, Op op, u8 ty, Loc loc) { return f->newInst(op, ty, b, loc); }
   static void setArg(Inst* i, u32 k, Inst* v) {
     removeUser(i->args[k], i);
@@ -59,11 +64,23 @@ struct Promoter {
   }
 
   // the scalar a parameter of g points to, if g only loads and stores it
-  bool param(IRFunc* g, Inst* arg, Acc& a) {
+  // (loads only: if its stores must reach memory at once)
+  bool param(IRFunc* g, Inst* arg, Acc& a, bool loads) {
     for (Inst* u : arg->users)
-      if (u->op != Op::DbgValue && !access(u, arg, a))
+      if (u->op != Op::DbgValue && (!access(u, arg, a) || (loads && u->op == Op::Store)))
         return false;
     return a.ty != IT_VOID;
+  }
+  // an exception may leave g for a handler that reads what g stored
+  static bool caught(IRFunc* g, const Vec<Site>& cs) {
+    bool eh = false;
+    for (const Site& c : cs)
+      eh |= c.f->hasEh;
+    for (Block* b : g->blocks)
+      for (Inst* i : b->insts)
+        if (eh && !i->dead && (i->op == Op::Call || i->op == Op::CallInd || i->op == Op::Asm))
+          return true;
+    return false;
   }
   // a caller's slot passed as argument k of call c: only loaded and stored
   // like a, else argument k of calls of g (all promoted alike), and no
@@ -140,10 +157,6 @@ struct Promoter {
     return any;
   }
 
-  struct Site {
-    Inst* c;
-    IRFunc* f;
-  };
   // Specialization or unused parameters can leave holes in the parameter list.
   // Reclassify the surviving IR pieces together, including any moved off the stack.
   bool trimArgs(IRFunc* g, const Vec<Site>& cs) {
@@ -231,9 +244,10 @@ struct Promoter {
         return false;
     Vec<u32> ks;
     Vec<Acc> accs;
+    bool loads = caught(g, cs);
     for (u32 k = 0; k < g->nparams; k++) {
       Acc a;
-      if (!args[k] || args[k]->bb != g->blocks[0] || g->paramTy[k] != IT_W || !param(g, args[k], a))
+      if (!args[k] || args[k]->bb != g->blocks[0] || g->paramTy[k] != IT_W || !param(g, args[k], a, loads))
         continue;
       bool ok = true;
       for (const Site& c : cs)
