@@ -382,8 +382,12 @@ fn bool build(*u32 t, isize cap, *u8 lens, isize n, u32 root, TableKind kind) {
 pub enum InflateErr { None, Eof, Data, Write }
 
 // a raw DEFLATE decompressor from a file descriptor or memory buffer into a
-// file descriptor or String: the output buffer keeps the last WSIZE bytes
+// file descriptor or String, or between callbacks: the output buffer keeps the
+// last WSIZE bytes
 pub struct Inflate {
+    *u8 user;                          // what the callbacks get first
+    fn isize(*u8, *u8, isize) refill;  // reads up to so many bytes, 0 at the end
+    fn (*u8, *u8, isize) sink;
     *u8 in, out, src;
     isize src_pos, src_len;
     *String dst;
@@ -416,6 +420,8 @@ pub struct Inflate {
     }
 
     fn start_fd(i64 in_f, i64 out_f) {
+        refill = null;
+        sink = null;
         src = null;
         src_pos = src_len = 0;
         dst = null;
@@ -425,7 +431,16 @@ pub struct Inflate {
         reset();
     }
 
+    fn start_calls(*u8 u, fn isize(*u8, *u8, isize) input, fn (*u8, *u8, isize) output) {
+        start_fd(-1, -1);
+        user = u;
+        refill = input;
+        sink = output;
+    }
+
     fn start_mem(*u8 data, isize len, *String out_s) {
+        refill = null;
+        sink = null;
         src = data;
         src_pos = 0;
         src_len = len;
@@ -443,6 +458,12 @@ pub struct Inflate {
         mem_move(in, &in[ip], k);
         ip = 0;
         iend = k;
+        if refill != null {
+            k = refill(user, &in[iend], INBUF - iend);
+            iend += k;
+            eof = k == 0;
+            return;
+        }
         if src != null || fd < 0 {
             if src != null {
                 isize avail = src_len - src_pos;
@@ -518,7 +539,9 @@ pub struct Inflate {
         total_out += n as i64;
         crc = crc32_update(crc, &out[flushed], n);
         size += n as u32;
-        if (dst != null)
+        if (sink != null)
+            sink(user, &out[flushed], n);
+        else if (dst != null)
             dst.append(&out[flushed], n);
         else if (werr == 0)
             if (!write_all(out_fd, &out[flushed], n, &werr))
@@ -792,29 +815,69 @@ pub struct Inflate {
     }
 
     // decompress one raw DEFLATE stream
+    // one block, last or not
+    private fn bool block() {
+        const bool last = bits(1) == 1;
+        u32 type = bits(2);
+        if (err != InflateErr.None)
+            return last;
+        if type == STORED {
+            stored();
+        } else if type == FIXED {
+            codes(&flt[0], &fdt[0]);
+        } else if type == DYNAMIC {
+            dynamic();
+            if (err == InflateErr.None)
+                codes(&lt[0], &dt[0]);
+        } else {
+            err = InflateErr.Data;
+        }
+        last
+    }
+
     fn InflateErr inflate_stream() {
         crc = size = 0;
         olo = op;
-        bool last = false;
-        while !last && err == InflateErr.None {
-            last = bits(1) == 1;
-            u32 type = bits(2);
-            if (err != InflateErr.None)
+        while (err == InflateErr.None)
+            if (block())
                 break;
-            if type == STORED {
-                stored();
-            } else if type == FIXED {
-                codes(&flt[0], &fdt[0]);
-            } else if type == DYNAMIC {
-                dynamic();
-                if (err == InflateErr.None)
-                    codes(&lt[0], &dt[0]);
-            } else {
+        flush();
+        err
+    }
+
+    // a further part of a stream, whose input ends after a sync flush
+    fn InflateErr inflate_part() {
+        eof = false;
+        while err == InflateErr.None {
+            if (bc == 0 && ip == iend)
+                fill();
+            if (bc == 0 && ip == iend)
+                break;
+            // the stream goes on, so no block may be its last
+            if (block() && err == InflateErr.None)
                 err = InflateErr.Data;
-            }
         }
         flush();
         err
+    }
+
+    // bytes (p null: zeros) that later distances reach but that are not output
+    fn insert(*u8 p, isize n) {
+        flush();
+        while n > 0 {
+            if (op == OUTBUF)
+                slide();
+            const isize k = min(n, OUTBUF - op);
+            if p != null {
+                mem_copy(&out[op], p, k);
+                p = &p[k];
+            } else {
+                mem_set(&out[op], 0, k);
+            }
+            op += k;
+            flushed = op;
+            n -= k;
+        }
     }
 }
 
@@ -1271,7 +1334,32 @@ pub struct Deflate {
     // the input compressed: zlib's deflate_slow, a match taken only when
     // the next position has none longer; the window filled first
     fn run() {
-        ins_h = (window[0] as u32 << HASH_SHIFT ^ window[1] as u32) & (HASH_SIZE - 1) as u32;
+        if (compress())
+            flush_block(true);
+    }
+
+    // a further part of a stream up to a byte boundary, which ends with an
+    // empty stored block (zlib's Z_SYNC_FLUSH)
+    fn part(*u8 data, isize len) {
+        src = data;
+        src_pos = 0;
+        src_len = len;
+        eof = false;
+        match_length = MIN_MATCH - 1;
+        fill_window();
+        if (!compress())
+            return;
+        if (nsym > 0)
+            flush_block(false);
+        out.send(STORED << 1, 3);
+        out.align();
+        out.le32(0xffff0000);
+        out.flush();
+    }
+
+    private fn bool compress() {
+        ins_h = (window[strstart] as u32 << HASH_SHIFT ^ window[strstart + 1] as u32) &
+            (HASH_SIZE - 1) as u32;
         while out.werr == 0 {
             if lookahead < MIN_LOOKAHEAD {
                 fill_window();
@@ -1318,12 +1406,12 @@ pub struct Deflate {
             }
         }
         if (out.werr != 0)
-            return;
+            return false;
         if match_available {
             literal(window[strstart - 1]);
             match_available = false;
         }
-        flush_block(true);
+        true
     }
 }
 
