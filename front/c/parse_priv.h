@@ -2328,12 +2328,12 @@ struct CParser : ConstHooks {
     }
     return r;
   }
-  // 6.3.1.8; [expr.arith.conv]
+  // 6.3.1.8; [expr.arith.conv]; long double outranks a double of its size
   Type* common(Type* a, Type* b) const {
     a = a->unqual();
     b = b->unqual();
     if (a->isFloat() || b->isFloat())
-      return !b->isFloat() || (a->isFloat() && a->bits >= b->bits) ? a : b;
+      return !b->isFloat() || (a->isFloat() && (a->bits > b->bits || (a->bits == b->bits && b != tldouble))) ? a : b;
     if (cxx) {
       // conversion ranks: int, long, long long
       auto rank = [&](Type* t) { return t->id.rank ? t->id.rank : t->bits <= 32   ? 0
