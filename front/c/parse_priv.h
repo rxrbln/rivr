@@ -153,6 +153,9 @@ struct CxxTmplArg {
   Vec<CxxTmplArg>* packElems = nullptr;
 };
 
+// template parameters by name with their arguments
+using CxxBinds = Vec<Pair<Sym, CxxTmplArg>>;
+
 struct CxxAliasTmpl {
   Sym name = 0;
   CxxScope* scope = nullptr;
@@ -320,6 +323,7 @@ struct CxxFuncTmpl {
   CxxFunc* sig = nullptr;
   Sym sigText = 0;
   bool sigDone = false;
+  const CxxBinds* outer = nullptr;  // as CxxFunc's
   inline void addInst(Sym k, CxxFunc* f);
 };
 
@@ -406,7 +410,8 @@ struct CxxFunc {
   Type* retTy = nullptr;  // logical return type (for T&, this is T)
   Vec<CxxParam> params;
   Vec<Sym> emptyPacks;  // parameter pack names expanded with 0 arguments
-  Vec<Pair<Sym, CxxTmplArg>> tmplBindings;
+  CxxBinds tmplBindings;
+  const CxxBinds* outer = nullptr;  // the class template's, where its definition names them differently
   u32 initListTok = 0;  // ctor initializer list start (':' token), 0 if none
   u32 bodyTok = 0;      // deferred inline body '{' token, 0 if none
   u32 reqTok = 0;       // trailing requires clause token, 0 if none
@@ -549,7 +554,7 @@ struct CStruct : StructDecl {
   Sym tmplArgsMangled = 0;
   CxxClassTmpl* tmpl = nullptr;
   Vec<CxxTmplArg> tmplArgs;
-  Vec<Pair<Sym, CxxTmplArg>> tmplBindings;
+  CxxBinds tmplBindings;
   Ent* selfEnt = nullptr;
   u32 deferredBodyTok = 0;
   CStruct* deferredOwner = nullptr;
@@ -1176,8 +1181,8 @@ struct CParser {
     return undo.n;
   }
   // a scope in sc, with the template arguments of its classes, not in the current
-  // one, whose local names it does not see
-  u32 cxxEnter(const CxxScope* sc);
+  // one, whose local names it does not see; outer hide its class template's
+  u32 cxxEnter(const CxxScope* sc, const CxxBinds* outer = nullptr);
   void cxxBindPack(Sym pack, Ent* e, const Loc& l);
   // the parameters of a function for operands in its declaration
   template <class P>
@@ -3435,16 +3440,16 @@ struct CParser {
   i32 cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args);
   i32 cxxOrderSpecs(const CxxSpec& a, const CxxSpec& b, const Vec<CxxTmplParam>& primary, CxxScope* scope);
   bool cxxMatchSpec(CxxSpec& s, const Vec<CxxTmplParam>& primary, CxxScope* scope, const Vec<CxxTmplArg>& args, Sym key,
-                    Vec<Pair<Sym, CxxTmplArg>>& binds);
+                    CxxBinds& binds);
   // the most specialized one for args ([temp.spec.partial.match])
   template <class S>
   S* cxxPickSpec(const Vec<S*>& specs, const Vec<CxxTmplParam>& primary, CxxScope* scope, const Vec<CxxTmplArg>& args,
-                 Sym key, Vec<Pair<Sym, CxxTmplArg>>& binds, const Loc& l) {
+                 Sym key, CxxBinds& binds, const Loc& l) {
     S *best = nullptr, *tie = nullptr;
     // a match may instantiate what declares further ones
     for (u32 i = 0; i < specs.n; i++) {
       S* s = specs[i];
-      Vec<Pair<Sym, CxxTmplArg>> bs;
+      CxxBinds bs;
       if (!cxxMatchSpec(*s, primary, scope, args, key, bs))
         continue;
       i32 o = !best || !s->params.n ? -1 : !best->params.n ? 1
@@ -4184,6 +4189,7 @@ struct CParser {
   Ent* instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Loc& l);
   bool inOutOfLineReplay = false;
   CStruct* replayClass = nullptr;
+  const CxxBinds* replayOuter = nullptr;
   void cxxReplayOutOfLineMember(CxxOutOfLineMember* om, CStruct* inst);
   bool cxxEvalRequiresClause(u32 reqTok, CxxScope* sc, const Vec<CxxTmplParam>* params,
                              const Vec<CxxTmplArg>* args, const Loc& l);

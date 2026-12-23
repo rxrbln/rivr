@@ -15,8 +15,11 @@ CSaved* cSaved = nullptr;
 
 void cError(const Loc& l, const char* fmt, ...) {
   if (cSfinaeJmp) {
-    while (cSaved != cSfinaeJmp->saved)
-      cSaved->undo(cSaved);
+    while (cSaved != cSfinaeJmp->saved) {
+      CSaved* s = cSaved;
+      cSaved = s->up;
+      s->undo(s);
+    }
     longjmp(cSfinaeJmp->buf, 1);
   }
   va_list ap;

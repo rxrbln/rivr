@@ -63,7 +63,7 @@ void CParser::cxxParseBaseList(CStruct* d) {
   cxxCollectVbases(d);
 }
 
-u32 CParser::cxxEnter(const CxxScope* sc) {
+u32 CParser::cxxEnter(const CxxScope* sc, const CxxBinds* outer) {
   u32 mark = enter();
   for (u32 i = undo.n, from = hidden.n ? hidden.back() : outerUndo; i-- > from;) {
     Undo u = undo[i];
@@ -73,6 +73,8 @@ u32 CParser::cxxEnter(const CxxScope* sc) {
   }
   if (undo.n > mark)
     hidden.push(undo.n);
+  for (u32 i = 0; outer && i < outer->n; i++)
+    cxxBindTmplArg((*outer)[i].first, (*outer)[i].second, {});
   auto bound = [&](const Vec<Ent*>& v, Sym s) { return get(v, s) && v[s]->isTmplParam && v[s]->depth == depth; };
   for (; sc; sc = sc->parent) {
     if (!sc->cls)
@@ -4564,6 +4566,7 @@ void CParser::declaration(Vec<Stmt*>* out) {
         }
         bool alreadyUsed = cf->fn && cf->fn->pub && ext(cf->fn->name)->used;
         if (inOutOfLineReplay && !cf->defined && !alreadyUsed) {
+          cf->outer = replayOuter;
           if (k() == T_COLON)
             cf->initListTok = at;
           else
@@ -4696,6 +4699,7 @@ void CParser::declaration(Vec<Stmt*>* out) {
         if (first && !out && k() == T_LBRACE) {
           bool alreadyUsed = cf->fn && cf->fn->pub && ext(cf->fn->name)->used;
           if (inOutOfLineReplay && cf->owner && cf->owner->tmpl && !cf->isVirtual && !cf->defined && !alreadyUsed) {
+            cf->outer = replayOuter;
             cf->bodyTok = at;
             if (cf->fn && cf->fn->pub)
               cf->fn->weak = true;
@@ -6446,6 +6450,7 @@ CxxFunc* CParser::cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStru
   cxxSetSig(cf, d);
   cf->isConvOp = ft->isConvOp;
   cf->tmpl = ft;
+  cf->outer = ft->outer;
   for (const CxxTmplArg& t : args)
     cf->tmplArgs.push(t);
   cxxTmplSig(ft);

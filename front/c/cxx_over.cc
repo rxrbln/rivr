@@ -866,6 +866,8 @@ const CxxFunc* CParser::cxxTmplSig(CxxFuncTmpl* ft) {
     if (curClass)
       for (const auto& b : curClass->tmplBindings)
         cxxBindTmplArg(b.first, b.second, ft->loc);
+    for (u32 i = 0; ft->outer && i < ft->outer->n; i++)
+      cxxBindTmplArg((*ft->outer)[i].first, (*ft->outer)[i].second, ft->loc);
     cxxBindUnique(ft->params);
     for (u32 i = 0; ft->isAbbrevTmpl && i < ft->params.n; i++)
       autos.push(cxxUnique(ft->params[i], i));
@@ -952,10 +954,12 @@ bool CParser::cxxSameParams(const CxxFuncTmpl* f, const CxxFuncTmpl* g) {
 // binds the arguments of f's class, a pack to its element elem
 u32 CParser::cxxBindOwner(const CxxFuncTmpl* f, u32 elem) {
   u32 mark = enter();
-  if (CStruct* c = f->owner ? f->owner : f->friendClass)
-    for (const auto& b : c->tmplBindings) {
+  const CStruct* c = f->owner ? f->owner : f->friendClass;
+  for (const CxxBinds* bs : {c ? &c->tmplBindings : nullptr, f->outer})
+    for (u32 i = 0; bs && i < bs->n; i++) {
+      const auto& b = (*bs)[i];
       const Vec<CxxTmplArg>* es = b.second.isPack ? b.second.packElems : nullptr;
-      cxxBindTmplArg(b.first, es && elem < es->n ? (*es)[elem] : b.second, c->loc);
+      cxxBindTmplArg(b.first, es && elem < es->n ? (*es)[elem] : b.second, f->loc);
     }
   return mark;
 }
@@ -969,11 +973,12 @@ bool CParser::cxxClassPack(const CxxFuncTmpl* f, const Pair<u32, u32>& p, u32& n
       continue;
     if (i32 i = cxxFindTmplParam(toks[t].s, f->params); i >= 0 && f->params[(u32)i].isPack)
       return false;
-    for (u32 i = 0; c && i < c->tmplBindings.n; i++)
-      if (const auto& b = c->tmplBindings[i]; b.first == toks[t].s && b.second.isPack) {
-        found = true;
-        n = b.second.packElems ? b.second.packElems->n : 0;
-      }
+    for (const CxxBinds* bs : {c ? &c->tmplBindings : nullptr, f->outer})
+      for (u32 i = 0; bs && i < bs->n; i++)
+        if (const auto& b = (*bs)[i]; b.first == toks[t].s && b.second.isPack) {
+          found = true;
+          n = b.second.packElems ? b.second.packElems->n : 0;
+        }
   }
   return found;
 }
@@ -1116,7 +1121,7 @@ i32 CParser::cxxOrderSpecs(const CxxSpec& a, const CxxSpec& b, const Vec<CxxTmpl
 }
 
 bool CParser::cxxMatchSpec(CxxSpec& s, const Vec<CxxTmplParam>& primary, CxxScope* scope, const Vec<CxxTmplArg>& args,
-                           Sym key, Vec<Pair<Sym, CxxTmplArg>>& binds) {
+                           Sym key, CxxBinds& binds) {
   auto defaults = [&](Vec<CxxTmplArg>& as) {
     while (as.n < primary.n && primary[as.n].defStart)
       as.push(cxxEvalTmplDefault(primary[as.n], primary, as, scope));
@@ -1581,7 +1586,7 @@ bool CParser::cxxNothrow(const CxxFunc* cf) {
   bool r = false;
   if (f->noexcTok) {
     CStruct* o = c ? c : f->friendClass;
-    u32 mark = cxxEnter(o ? o->scope : f->scope);
+    u32 mark = cxxEnter(o ? o->scope : f->scope, f->outer);
     for (const auto& b : f->tmplBindings)
       cxxBindTmplArg(b.first, b.second, f->loc);
     cxxBindParams(f->params, f->emptyPacks);
