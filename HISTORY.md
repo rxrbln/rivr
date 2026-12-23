@@ -937,17 +937,45 @@ Working end to end on all targets:
   `addsd` read memory, `vfmadd231sd` takes no memory operand yet), ppc64be
   -7.9% (-12.2%, -10.5%); SciMark -2.5%, -2.9%, -1.8%, -2.1%, -1.9%, its
   FFT -8.3%, -5.2%, -5.2%, -7.7%, -5.0%.
-- Sinking out of loops (`-O1`, before block placement): a pure value
-  of a loop (no load, division or vector) that only code after the loop
-  uses moves to the latest block dominating its uses where that lies in
-  fewer loops (Click, "Global code motion / global value numbering", PLDI
-  1995: scheduled late, at the least loop depth); a phi uses its operand
-  in the predecessor, the exit edge's own block (critical edges into phis
-  are split before). Adler-32's `zext32` of `a` and `b` for the exit join
-  ran in the loop as `mov %edi,%ecx` and `mov %r8d,%ebx` every byte; sunk,
-  they run once and the allocator coalesces the rest (no callee-saved
-  registers left). Debug markers the new place does not dominate become
-  unavailable, so `-g` keeps the code.
+- Late placement (`-O1`, before block placement): a pure value (no
+  division or vector) and a load move to the latest block that dominates
+  their uses, of the blocks from there up to their own the one estimated
+  to run least often (the branch heuristics' frequencies) and in no loop
+  their block is outside of (Click, "Global code motion / global value
+  numbering", PLDI 1995: scheduled late; Knoop, Ruething and Steffen,
+  "Partial dead code elimination", PLDI 1994, without copies on other
+  paths); a phi uses its operand in the predecessor, the exit edge's own
+  block (critical edges into phis are split before). A load moves only
+  where no store, call or end of its local's scope that may change what it
+  reads lies on a path from it to the new block (the alias tests of loop
+  invariant motion, the blocks between walked backwards within a budget).
+  A value that would keep two operands live for itself alone moves only
+  out of a loop (the live ranges would grow), a loop's latch of only a
+  jump stays one, and functions with irreducible cycles are left alone.
+  Lua's `luaC_checkfinalizer` loaded `g = l->l_G` at its entry for the
+  code behind two early returns; Adler-32's `zext32` of `a` and `b` for
+  the exit join ran in the loop as `mov %edi,%ecx` and `mov %r8d,%ebx`
+  every byte and run once after it. Debug markers the new place does not
+  dominate become unavailable, so `-g` keeps the code. The pass replaces
+  the one that sank pure values only out of loops. Executed instructions
+  against it on x86-64: bzip2 -0.02%, Lua -0.3%, PCRE2 +0.02%, SQLite
+  +0.02%, zstd -d -0.4%, zstd -3 -0.7%; of the benchmark tests SHA-256
+  -0.3% (ppc +0.3%), the vector test -0.6%, LINPACK -0.2% on rv64 and ppc,
+  UTF-8 +0.3% on rv64 and +0.1% on ppc, Adler-32 +0.1%, the others within
+  0.1%; compiling `sqlite3.c` takes 0.6% more instructions. Common code
+  hoisting stays: SciMark runs 2.2% (rv64 3.9%, ppc 7.4%) more
+  instructions without it also with this pass, which only moves down
+  (`tests/opt/placelate.rv`). Hoisting only where a side can empty
+  (nothing but pure operations, loads and a jump) was measured and
+  dropped: CoreMark -1.0% (rv64 -0.9%, ppc -0.7%), PCRE2 -0.9%, bzip2
+  -0.3%, Lua -0.3%, SciMark the same, but `thresh` of
+  `tests/opt/altivecfloat.rv` is no longer vectorized (its two stores
+  become one of a select through the hoisted address), `tests/opt/dfa.rv`
+  keeps 8 loads for 6 and the `same` of `tests/codegen/tailmerge.rv` 30
+  instructions for 20 on rv64; with the one store if-conversion takes
+  allowed on a side `thresh` is vectorized again and the gains are
+  CoreMark -0.5% (rv64 -1.0%, ppc -0.3%), bzip2 -0.3%, Lua -0.1%, PCRE2
+  +0.1%.
 - Preheaders (`-O1`, before block placement; LLVM's LoopSimplify): a
   natural loop's header entered from several blocks outside, or from one
   that branches elsewhere too, gets a block of its own that the outside

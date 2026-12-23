@@ -750,7 +750,12 @@ struct Opt : OptEpochs {
   double branchProb(Block* b);
   void branchProbs();
   double edgeProb(Block* b, u32 k) { return prob[b->id][k]; }
-  void sinkFromLoops();
+  // placeLate(): the gain a move needs, the users of an operand looked at,
+  // the blocks walked per block for the loads
+  static constexpr double PLACE_GAIN = 1 - 1.0 / 1024;
+  static constexpr u32 PLACE_USERS = 16, PLACE_WALK = 32;
+  bool overwrites(Inst* i, Inst* x, Inst* obj);
+  void placeLate();
   Vec<u32> loopMark;
   void loopForest();
   void loopDepth(Vec<u32>& depth);

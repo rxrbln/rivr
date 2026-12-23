@@ -1,0 +1,235 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// late placement: a pure value or a load moves to the latest block that
+// dominates its uses and runs least often; early's load of l.g leaves the
+// entry for the block behind both returns
+// ir-target: x86-64
+// ir-only: early
+// asm-next: entry | test
+
+struct G {
+    i64 x, y;
+}
+
+struct L {
+    *G g;
+    i64 n;
+}
+
+struct P {
+    i64 a, b, c;
+}
+
+i64 calls = 0;
+
+pub fn i64 early(*L l, i64 a) {
+    *G g = l.g;
+    if (a < 0)
+        return -1;
+    if (a == 7)
+        return 1;
+    g.x + a
+}
+
+// m may be l: the load stays before the store
+pub fn i64 stored(*L l, *L m, i64 a) {
+    i64 n = l.n;
+    m.n = a;
+    if (a < 0)
+        return -1;
+    if (a == 7)
+        return 1;
+    n + a
+}
+
+// the store is on one of the paths to the use
+pub fn i64 stored_path(*L l, *L m, i64 a) {
+    i64 n = l.n;
+    if (a < 0)
+        return -1;
+    if ((a & 1) != 0)
+        m.n = a;
+    if (a == 7)
+        return 1;
+    n + a
+}
+
+fn bump(*L m) {
+    m.n += 1;
+    calls += 1;
+}
+
+// a call on the way
+pub fn i64 called(*L l, fn (*L) cb, i64 a) {
+    i64 n = l.n;
+    if (a < 0)
+        return -1;
+    cb(l);
+    if (a == 7)
+        return 1;
+    n + a
+}
+
+// a product only the last path stores
+pub fn i64 pure(i64 a, i64 b, *i64 out) {
+    i64 p = a * 77;
+    if b < 0 {
+        out[0] = b;
+        return 0;
+    }
+    if (b == 3)
+        return 1;
+    out[0] = p;
+    2
+}
+
+// two operands would stay live for the product
+pub fn i64 two(i64 a, i64 b, *i64 out) {
+    i64 s = a * b;
+    if a < 0 {
+        out[0] = 0;
+        return 0;
+    }
+    out[0] = s;
+    1
+}
+
+// out of a loop: only the code after it uses the last product
+pub fn i64 after_loop(*i64 v, i64 n) {
+    i64 last = 0, sum = 0;
+    for (i64 i = 0; i < n; i += 1) {
+        last = v[i] * 3 + i;
+        sum += v[i];
+    }
+    sum ^ last
+}
+
+// never into a loop: v may be &p.a, the load runs once before the stores
+pub fn i64 into_loop(*P p, *i64 v, i64 n) {
+    i64 k = p.a, sum = 0;
+    for (i64 i = 0; i < n; i += 1) {
+        v[i] += k;
+        sum += v[i];
+    }
+    sum
+}
+
+// a phi uses its operand at the end of the predecessor
+pub fn i64 phi_edge(*L l, i64 a, *i32 flag) {
+    i64 n = l.n, r = a;
+    if a > 0 {
+        flag[0] = 1;
+        if (a > 100)
+            r = n;
+    }
+    r + 1
+}
+
+// a local written again before the use
+pub fn i64 slot(i64 a, *i32 flag) {
+    [2]i64 t;
+    t[0] = a;
+    t[1] = a + 1;
+    i64 first = t[a & 1];
+    if a < 0 {
+        flag[0] = 2;
+        return 0;
+    }
+    t[0] = 100;
+    t[1] = 200;
+    if (a == 7)
+        return t[a & 1];
+    first
+}
+
+// used on both sides of the second branch: placed at it
+pub fn i64 both_sides(*L l, i64 a, *i32 flag) {
+    i64 n = l.n;
+    if a < 0 {
+        flag[0] = 3;
+        return -1;
+    }
+    if (a & 1) != 0 {
+        flag[0] = 4;
+        return n * 3;
+    }
+    flag[0] = 5;
+    n - 1
+}
+
+// a load of the loop only its exit uses
+pub fn i64 search(*L v, i64 n, i64 key) {
+    for (i64 i = 0; i < n; i += 1) {
+        *G g = v[i].g;
+        if (v[i].n == key)
+            return g.x;
+    }
+    -1
+}
+
+// a value only the loop's phi takes over the back edge stays in the body
+pub fn i64 carried(*i64 v, i64 n) {
+    i64 prev = 0, sum = 0;
+    for (i64 i = 0; i < n; i += 1) {
+        if (v[i] < 0)
+            continue;
+        sum += prev;
+        prev = v[i] * 5;
+    }
+    sum + prev
+}
+
+fn isize main(isize argc, **u8 argv) {
+    i64 one = argc as i64, bad = 0;
+    G g = { 40, 2 };
+    L l = { &g, 9 };
+    [2]L ls;
+    ls[0] = l;
+    ls[1] = { &g, 11 };
+    P p = { 5, 1, 1 };
+    [4]i64 v;
+    v[0] = 3;
+    v[1] = -4;
+    v[2] = 6;
+    v[3] = 2;
+    i64 out = 0;
+    i32 flag = 0;
+
+    if (early(&l, one + 1) != 42 || early(&l, -one) != -1 || early(&l, one + 6) != 1)
+        bad |= 1;
+    if (stored(&l, &l, one + 1) != 11 || l.n != 2 || stored(&l, &l, -one) != -1 || l.n != -1)
+        bad |= 2;
+    l.n = 9;
+    if (stored_path(&l, &l, one + 2) != 12 || l.n != 3 || stored_path(&l, &l, one + 3) != 7 ||
+            l.n != 3)
+        bad |= 4;
+    l.n = 9;
+    if (called(&l, bump, one + 1) != 11 || l.n != 10 || called(&l, bump, one + 6) != 1 ||
+            calls != 2)
+        bad |= 8;
+    if (pure(one + 1, one, &out) != 2 || out != 154 || pure(one, -one, &out) != 0 || out != -1 ||
+            pure(one, one + 2, &out) != 1)
+        bad |= 16;
+    if (two(one + 2, one + 3, &out) != 1 || out != 12 || two(-one, one, &out) != 0 || out != 0)
+        bad |= 32;
+    if (after_loop(&v[0], one + 3) != (7 ^ 9) || after_loop(&v[0], one - 1) != 0)
+        bad |= 64;
+    if (into_loop(&p, &p.a, one + 2) != 22 || p.a != 10 || p.c != 6)
+        bad |= 128;
+    l.n = 9;
+    if (phi_edge(&l, one + 200, &flag) != 10 || phi_edge(&l, one + 1, &flag) != 3 ||
+            phi_edge(&l, -one, &flag) != 0)
+        bad |= 256;
+    if (slot(one + 1, &flag) != 2 || slot(one + 6, &flag) != 200 || slot(one + 2, &flag) != 4 ||
+            slot(-one, &flag) != 0)
+        bad |= 512;
+    if (both_sides(&l, one, &flag) != 27 || flag != 4 || both_sides(&l, one + 1, &flag) != 8 ||
+            both_sides(&l, -one, &flag) != -1)
+        bad |= 1024;
+    if (search(&ls[0], one + 1, 11) != 40 || search(&ls[0], one + 1, 12) != -1)
+        bad |= 2048;
+    if (carried(&v[0], one + 3) != 15 + 30 + 10)
+        bad |= 4096;
+    (bad != 0) as isize
+}

@@ -7291,27 +7291,25 @@ void Opt::branchProbs() {
   }
 }
 
-// A value of a loop that only code after it uses moves to the latest
-// block dominating its uses, where that is in fewer loops (Click, "Global
-// code motion / global value numbering", PLDI 1995: scheduled late, in
-// the block of least loop depth); a phi uses its operand at the end of
-// the predecessor (the exit edge's block, split for the phi copies).
-// A guard can also defer work to a preheader at the same loop depth.
-// Debug markers of it that the new place does not dominate are dropped.
-void Opt::sinkFromLoops() {
-  if (f->blocks.n <= 1 && (!f->blocks.n || !f->blocks[0]->preds.n))
+// A pure value, or a load nothing on the way may overwrite, moves to the
+// latest block dominating its uses, of those up to its own the one run least
+// often and in no loop its block is outside of (Click, "Global code motion /
+// global value numbering", PLDI 1995, scheduled late; Knoop, Ruething and
+// Steffen, "Partial dead code elimination", PLDI 1994, without copies); a
+// phi uses its operand at the end of the predecessor. Two operands kept
+// live for it only move out of a loop. Debug markers of it that the new
+// place does not dominate are dropped.
+void Opt::placeLate() {
+  u32 nb = f->blocks.n;
+  if (nb <= 1)
     return;
-  if (!hasLoops())
-    return;
-  Vec<u32> depth;
-  loopDepth(depth);
-  Vec<u8> preheader;
-  preheader.assign(f->blocks.n, 0);
-  for (Block* h : loopHeaders)
-    for (Block* p : h->preds)
-      if (p->preds.n == 1 && p->succs.n == 1 && !dominates(h, p))
-        preheader[p->id] = 1;
-  // (the common case of a use under the block found so far without a walk)
+  dominators();
+  // a cycle entered past its head hides how often its blocks run
+  for (Block* p : rpo)
+    for (Block* s : p->succs)
+      if (order[s->id] <= order[p->id] && !dominates(s, p))
+        return;
+  // the common case, a use under the block found so far, takes no walk
   auto lca = [&](Block* a, Block* b) {
     if (dominates(a, b))
       return a;
@@ -7323,16 +7321,47 @@ void Opt::sinkFromLoops() {
     }
     return a;
   };
+  Vec<double> freq;
+  Vec<u32>& seen = scrU32;
+  Vec<Block*>& work = scrBlocks;
+  u32 gen = 0, walk = PLACE_WALK * nb;
+  bool mem = false, loads = false;
+  // nothing from x in b to the start of t may overwrite what x loads
+  auto unwritten = [&](Inst* x, u32 j, Block* b, Block* t) {
+    Inst* obj = addrObj(x->args[0]);
+    for (u32 k = j + 1; k < b->insts.n; k++)
+      if (overwrites(b->insts[k], x, obj))
+        return false;
+    work.clear();
+    gen++;
+    auto from = [&](Block* y) {
+      for (Block* p : y->preds)
+        if (p != b && seen[p->id] != gen) {
+          seen[p->id] = gen;
+          work.push(p);
+        }
+    };
+    from(t);
+    for (u32 k = 0; k < work.n; k++) {
+      Block* y = work[k];
+      if (!walk)
+        return false;
+      walk--;
+      if (blkMem[y->id].flags & (BM_STORE | BM_CALL | BM_VOL | BM_SLOTEND))
+        for (Inst* i : y->insts)
+          if (overwrites(i, x, obj))
+            return false;
+      from(y);
+    }
+    return true;
+  };
   for (u32 r = rpo.n; r-- > 0;) {
     Block* b = rpo[r];
-    bool guard = b->succs.n == 2 && b->term()->op == Op::CondBr &&
-                 (preheader[b->succs[0]->id] || preheader[b->succs[1]->id]);
-    if (!depth[b->id] && !guard)
-      continue;
     for (u32 j = b->insts.n; j-- > 0;) {
       Inst* x = b->insts[j];
       Op o = x->op;
-      if (!numberable(x) || !x->args.n || isVecTy(x->ty) || (o >= Op::DivS && o <= Op::RemU))
+      bool load = o == Op::Load && !x->vol && x->size;
+      if (isVecTy(x->ty) || (!load && (!numberable(x) || !x->args.n || (o >= Op::DivS && o <= Op::RemU))))
         continue;
       // after the expansion a byte swap is one with its load where only loads and stores swap
       if (expanded && o == Op::Bswap && !(M.features & FT_BSWAP))
@@ -7353,30 +7382,67 @@ void Opt::sinkFromLoops() {
       }
       if (!l || l == b || !dominates(b, l))
         continue;
-      if (depth[l->id] >= depth[b->id]) {
-        // Delay setup until the loop is entered, without carrying two inputs past the guard.
-        if (!guard || x->ty != IT_W || o > Op::Not || (x->args.n == 2 && !isC(x->args[1])))
+      if (!freq.n)
+        frequencies(freq);
+      Block* t = nullptr;
+      double least = freq[b->id] * PLACE_GAIN;
+      i32 loop = innermost[b->id];
+      for (Block* c = l; c != b; c = f->blocks[(u32)idom[c->id]]) {
+        if (freq[c->id] >= least || c->isEhPad || (innermost[c->id] >= 0 && !inLoop(innermost[c->id], b)))
           continue;
-        Block* p = dominates(b->succs[0], l) ? b->succs[0] : b->succs[1];
-        if (!preheader[p->id] || depth[p->id] != depth[b->id] || !dominates(p, l))
+        // a latch of only a jump stays one: the branch to it is the loop's
+        bool jump = c->succs.n == 1 && dominates(c->succs[0], c);
+        for (u32 k = 0; k < c->insts.n && jump; k++)
+          jump = c->insts[k]->op == Op::Phi || c->insts[k]->op == Op::DbgValue || c->insts[k]->op == Op::Br;
+        if (!jump) {
+          least = freq[c->id];
+          t = c;
+        }
+      }
+      if (!t)
+        continue;
+      u32 kept = 0;
+      for (u32 k = 0; k < x->args.n; k++) {
+        Inst* a = x->args[k];
+        bool live = leaf(a) || (k && a == x->args[0]);
+        u32 others = 0;
+        for (u32 n = 0; n < a->users.n && !live; n++) {
+          Inst* u = a->users[n];
+          if (u != x && u->op != Op::DbgValue)
+            live = ++others > PLACE_USERS || dominates(t, u->bb);
+        }
+        kept += !live;
+      }
+      if (kept > 1 && (loop < 0 || inLoop(loop, t)))
+        continue;
+      if (load) {
+        if (!mem) {
+          ensureBlkMem();
+          slotEscapeAnalysis();
+          seen.assign(nb, 0);
+          mem = true;
+        }
+        if (!unwritten(x, j, b, t))
           continue;
-        l = p;
+        loads = true;
       }
       Vec<Inst*> dbg;
       for (Inst* u : x->users)
-        if (u->op == Op::DbgValue && !dominates(l, u->bb))
+        if (u->op == Op::DbgValue && !dominates(t, u->bb))
           dbg.push(u);
       for (Inst* u : dbg)
         dropArgs(u);
       b->insts.erase(j);
       u32 at = 0;
-      while (at < l->insts.n && l->insts[at]->op == Op::Phi)
+      while (at < t->insts.n && t->insts[at]->op == Op::Phi)
         at++;
-      l->insts.insert(at, x);
-      x->bb = l;
+      t->insts.insert(at, x);
+      x->bb = t;
       changed = true;
     }
   }
+  if (loads)
+    memEpoch++;
 }
 
 // by block id: the number of natural loops the block is in (after dominators())
@@ -8820,7 +8886,7 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     o.preheaders();
     if (o.hoistInvariants())
       irCleanup(f, false);
-    o.sinkFromLoops();
+    o.placeLate();
   }
   // the edge blocks kept for slot ends are bypassed where they are empty now
   Vec<u8> emptied;

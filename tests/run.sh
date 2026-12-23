@@ -40,8 +40,9 @@ expect_diags() {
 }
 
 # "// ir: text" must appear in the optimized IR, "// ir-not: text" must not,
-# "// ir-count: N text" exactly N times; the same for KIND asm (the -S
-# listing) as the third argument
+# "// ir-count: N text" exactly N times, "// ir-next: A | B" a line with A
+# directly before one with B; the same for KIND asm (the -S listing) as the
+# third argument
 expect_ir() {
 	k=${3:-ir}
 	[ -s "$2" ] || { echo "no test functions in $k output"; return 1; }
@@ -50,6 +51,10 @@ expect_ir() {
 	done || return 1
 	sed -n "s,^// $k-not: *,,p" $1 | while IFS= read -r w; do
 		! grep -qF -- "$w" $2 || { echo "  present: $w"; return 1; }
+	done || return 1
+	sed -n "s,^// $k-next: *,,p" $1 | while IFS= read -r w; do
+		awk -v a="${w%% | *}" -v b="${w##* | }" 'p && index($0, b) { f = 1 } { p = index($0, a) } END { exit !f }' $2 ||
+			{ echo "  not in sequence: $w"; return 1; }
 	done || return 1
 	sed -n "s,^// $k-count: *,,p" $1 | while read -r c w; do
 		g=$(grep -cF -- "$w" $2)

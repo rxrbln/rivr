@@ -2319,6 +2319,18 @@ RIVR_NOINLINE bool Opt::liftable(const Loop& L, Inst* x, u32 depth) {
   return true;
 }
 
+// whether i may change what the load x of object obj (if known) reads
+bool Opt::overwrites(Inst* i, Inst* x, Inst* obj) {
+  if (i->dead)
+    return false;
+  if (i->op == Op::SlotEnd)
+    return obj && obj->op == Op::Slot && i->imm == obj->imm;
+  if (isMemBarrier(i->op) || i->vol)
+    return !readOnlyObject(M, obj) && !(obj && obj->op == Op::Slot && slotPrivateAt((u32)obj->imm, i->bb));
+  return (i->op == Op::Store || i->op == Op::VStore) &&
+         mayAlias(i->args[0], irAccessBytes(i), x->args[0], x->size, i->bb, i->tc, x->tc);
+}
+
 bool Opt::hoistInvariants(bool pureOnly) {
   bool any = false;
   Loop L;
@@ -2524,20 +2536,9 @@ bool Opt::hoistInvariants(bool pureOnly) {
       if (!deref(ad, ld->size) && !uncond)
         return false;
       Inst* obj = addrObj(ad);
-      for (Inst* cl : clobbers) {
-        if (cl->op == Op::SlotEnd) {
-          if (obj && obj->op == Op::Slot && cl->imm == obj->imm)
-            return false;
-          continue;
-        }
-        if (isMemBarrier(cl->op) || cl->vol) {
-          if (!readOnlyObject(M, obj) && !(obj && obj->op == Op::Slot && slotPrivateAt((u32)obj->imm, cl->bb)))
-            return false;
-          continue;
-        }
-        if (mayAlias(cl->args[0], irAccessBytes(cl), ad, ld->size, cl->bb, cl->tc, ld->tc))
+      for (Inst* cl : clobbers)
+        if (overwrites(cl, ld, obj))
           return false;
-      }
       return true;
     };
     Vec<u8> blkMayTrap, blkHasBackedge;
