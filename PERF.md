@@ -2626,44 +2626,42 @@ prefix, x32's kernels run at the same speed within the spread (`planar-y`
 ### C programs against gcc
 
 User-mode cycles of C programs built by rivr's C front end and gcc, both
-`-O2` and static, one run each on 2026-12-23; rivr 02d8c38ff with
-frequency-weighted spilling, shared compares and aligned jump targets
-(before) and 541250f39 (new: branch heuristics checked against profiles,
-loop frequencies by cyclic probability, callee-saved registers saved where
-they are needed and weighed against memory, late placement, inlining limits
-by call site frequency, value bounds on demand).
+`-O2` and static, one run each on 2026-12-23; rivr 541250f39 (before) and
+c0e68381f (new: if-conversion by cost, common code of a branch's sides
+hoisted with its stores, and the about fifty commits of other work between
+them).
 Pentium Gold 8505: gcc 16.1.0 `-march=nocona`, position-dependent code
 (rivr's x86-64 baseline with `-fno-pie`), zstd without its run-time choice of
 BMI2 (`-DDYNAMIC_BMI2=0`). Snapdragon X1E: gcc 16.1.0, ARMv8.0 of both, rivr
 built on the machine. The cycles of one binary move by up to 3% between runs
-(zstd `-3` by 10%, PCRE2 on the E-core by 7%). Instructions and `.text` are
-the Pentium's.
+(zstd `-3` by 10%, PCRE2 by 5%). Instructions and `.text` are the Pentium's.
 
 | cycles against gcc | P-core, before | new | E-core, before | new | X1E, before | new | instructions, before | new | `.text`, new |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bzip2 `-9` | +2.0% | +0.8% | -0.5% | -0.3% | +3.9% | +4.0% | -0.7% | -1.1% | +1.5% |
-| Lua 5.5.1 | +0.5% | -4.3% | +1.3% | -3.9% | +2.9% | -4.6% | -2.4% | -3.3% | +3.5% |
-| PCRE2 10.50 | +0.9% | -0.8% | +4.8% | -3.1% | +0.8% | -1.5% | +5.5% | -0.1% | +13.5% |
-| SQLite 3.54.1 | +4.6% | +3.5% | +5.0% | +4.7% | +0.3% | +2.6% | +4.7% | +2.9% | +7.5% |
-| zstd 1.6.0 `-d` | -5.6% | -6.2% | +1.1% | +2.2% | -2.7% | +0.5% | -1.9% | -2.5% | +18.0% |
-| zstd 1.6.0 `-3` | -4.2% | +0.3% | -0.1% | +0.0% | +4.4% | -1.1% | -1.3% | -1.8% | +18.0% |
+| bzip2 `-9` | +0.8% | +0.6% | -0.3% | +0.5% | +4.0% | +2.3% | -1.1% | -6.0% | +2.5% |
+| Lua 5.5.1 | -4.3% | -4.4% | -3.9% | -10.6% | -4.6% | -0.9% | -3.3% | -4.5% | +3.5% |
+| PCRE2 10.50 | -0.8% | -1.2% | -3.1% | +0.1% | -1.5% | -1.4% | -0.1% | +0.7% | +13.7% |
+| SQLite 3.54.1 | +3.5% | +3.5% | +4.7% | +4.0% | +2.6% | +2.5% | +2.9% | +2.2% | +8.4% |
+| zstd 1.6.0 `-d` | -6.2% | -6.2% | +2.2% | +0.6% | +0.5% | -0.6% | -2.5% | -2.8% | +17.9% |
+| zstd 1.6.0 `-3` | +0.3% | -8.3% | +0.0% | +0.9% | -1.1% | +3.7% | -1.8% | -3.7% | +17.9% |
 
-SQLite's `.text` is 2.09 MB (gcc 1.95 MB; 2.32 MB before the inlining
-limits followed the call sites' frequencies, which cost SQLite 1% to 2% of
-its cycles on the Pentium).
+On the X1E rivr runs 5.9% more instructions than gcc for Lua, 9.4% more for
+zstd `-d` and 1.6% more for PCRE2 (2.2%, 1.4% and 1.6% fewer for bzip2,
+SQLite and zstd `-3`).
 
-The kernels (`make bench`, one run of 541250f39 on each machine) are within
-their run-to-run spread of e31a0fa1d's (single values on the Pentium moved
-by up to 10% between runs of one binary that day), with two exceptions.
-(Dhrystone on the X1E reads 226,500 or 241,400 DMIPS from run to run with
-unchanged arm64 code: no gain.) Since the branch heuristics
-changed, Richards is slower (X1E 28.2 to 29.9 ms, Pentium scalar build 23.9
-to 26.3 ms; 22% more taken branches, `st == S_WAITPKT` and its like are no
-longer predicted), and CoreMark on the Pentium's P-core lower (47,159 /
-46,157 / 46,505 to 42,473 / 44,213 / 43,512 for the avx2, scalar and vec
-builds) with 0.3% fewer instructions, byte-identical hot loops in
-`core_bench_list` and no change on the E-core or the X1E (58,405): not
-located.
+The kernels (`make bench`, one run of c0e68381f's code on each machine)
+against 541250f39's: LINPACK 100 gains with if-conversion by cost, which
+leaves the running maxima of the pivot search as branches (Pentium 12,768 /
+6,984 / 11,227 to 13,210 / 7,225 / 11,744 MFLOPS for the avx2, scalar and
+vec builds; X1E 11,743 / 8,328 / 11,742 to 12,551 / 8,737 / 12,563), as
+does SciMark's LU (X1E 12,232 / 8,419 / 12,231 to 13,147 / 8,830 / 13,157;
+composite 5,526 / 4,657 / 5,524 to 5,757 / 4,803 / 5,766). CoreMark on the
+Pentium's P-core is at 49,054 / 48,921 / 50,209 (42,473 / 44,213 / 43,512;
+1% to 2% of it measured for if-conversion, the rest came with the other
+commits and was not attributed), on the X1E unchanged (58,297 / 57,503 /
+58,260). Richards stays where the branch heuristics left it (X1E 29.8 ms,
+Pentium 26.0 to 27.1 ms). Dhrystone on the X1E reads 226,400 or 241,400
+DMIPS from run to run with unchanged arm64 code.
 
 ### rivr, gcc, clang and tcc
 
