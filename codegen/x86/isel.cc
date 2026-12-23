@@ -2438,6 +2438,8 @@ struct Sel : ISel {
         return false;
       if (u->args.n < 2 || u->args[0] == u->args[1])
         return false;
+      if (u->op == ::Op::FDiv && u->aux == 1) // the RCPPS of vinst() takes the divisor in a register
+        return false;
       Inst *a = u->args[0], *b = u->args[1];
       if (memLoad(a) || memLoad(b))
         return false;
