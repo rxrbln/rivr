@@ -1225,6 +1225,13 @@ struct CParser : ConstHooks {
 
   // --- scopes ---
   static Ent* get(const Vec<Ent*>& v, Sym s) { return s < v.n ? v[s] : nullptr; }
+  // a name with a meaning of its own, not only declared as a C function
+  bool definedName(Sym s) {
+    Ent* e = cxx ? cxxLookupName(s) : get(names, s);
+    if (e && e->k == Ent::Overload && e->overloads && e->overloads->n == 1)
+      return !(*e->overloads)[0]->isExternC || (*e->overloads)[0]->defined;
+    return e && (e->k != Ent::Func_ || e->fn->checked);
+  }
   Ent* bind(Sym s, Ent::K kind, Type* ty, const Loc& l) {
     Ent* e = A.make<Ent>();
     e->k = kind;

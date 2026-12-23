@@ -2043,6 +2043,19 @@ Expr* CParser::primary() {
       if (Expr* e = builtin(t.s, l))
         return e;
   }
+  if (k(1) == T_LPAREN && (s == "__builtin_alloca" || s == "alloca" || (T.pe && s == "_alloca")) && !definedName(t.s)) {
+    at++;
+    expect(T_LPAREN);
+    Vec<Expr*> args;
+    args.push(convert(assignment(), tuintptr(), "argument"));
+    expect(T_RPAREN);
+    if (!T.stackOps)
+      cError(l, "alloca is not supported on this target yet");
+    Expr* e = mk(EK::Call, types.ptr(types.tvoid), l);
+    e->builtin = BI_ALLOCA;
+    e->args = A.slice(args);
+    return e;
+  }
   if (cxx) {
     Ent* locE = get(names, t.s);
     if (locE && locE->k == Ent::Overload && fn && locE->depth >= fnBaseDepth && k(1) == T_LPAREN) {
@@ -2198,19 +2211,6 @@ Expr* CParser::primary() {
   } else if (Ent* e = get(names, t.s)) {
     at++;
     return use(e, t.s, l);
-  }
-  if (k(1) == T_LPAREN && (s == "__builtin_alloca" || s == "alloca")) {
-    at++;
-    expect(T_LPAREN);
-    Vec<Expr*> args;
-    args.push(convert(assignment(), tuintptr(), "argument"));
-    expect(T_RPAREN);
-    if (!T.stackOps)
-      cError(l, "alloca is not supported on this target yet");
-    Expr* e = mk(EK::Call, types.ptr(types.tvoid), l);
-    e->builtin = BI_ALLOCA;
-    e->args = A.slice(args);
-    return e;
   }
   if (t.s < bname.n && bname[t.s])
     return builtinCall(builtinNames[bname[t.s] - 1]);

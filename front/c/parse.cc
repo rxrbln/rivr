@@ -622,14 +622,14 @@ bool CParser::isType(u32 n) {
 
 // what only advises, or what rivr does anyway
 static const char* const adviceAttrs[] = {
-    "abi_tag", "access", "alloc_align", "alloc_size", "artificial", "assume", "assume_aligned", "availability", "btf_decl_tag",
+    "abi_tag", "access", "alloc_align", "alloc_size", "allocator", "artificial", "assume", "assume_aligned", "availability", "btf_decl_tag",
     "btf_type_tag", "carries_dependency", "cold", "copy", "counted_by", "deprecated", "designated_init", "diagnose_if",
     "error", "exclude_from_explicit_instantiation", "externally_visible", "fallthrough", "fd_arg", "fd_arg_read", "fd_arg_write", "flag_enum",
     "flatten", "format", "format_arg", "gcc_struct", "hot", "internal_linkage", "leaf", "likely", "malloc", "maybe_unused",
-    "no_icf", "no_instrument_function", "no_profile_instrument_function", "no_reorder", "no_sanitize", "no_sanitize_address",
+    "no_icf", "noalias", "no_instrument_function", "no_profile_instrument_function", "no_reorder", "no_sanitize", "no_sanitize_address",
     "no_sanitize_thread", "no_sanitize_undefined", "no_split_stack", "no_stack_limit", "no_stack_protector",
     "nocf_check", "noclone", "nodebug", "nodiscard", "noescape", "noinit", "noipa", "nonnull", "nonstring", "noplt", "noreturn",
-    "nothrow", "null_terminated_string_arg", "optimize", "reproducible", "retain", "returns_nonnull", "sentinel", "simd",
+    "nothrow", "null_terminated_string_arg", "optimize", "reproducible", "restrict", "retain", "returns_nonnull", "sentinel", "simd",
     "stack_protect", "sysv_abi", "tls_model", "type_visibility", "unavailable", "uninitialized", "unlikely", "unsequenced",
     "unused", "used", "visibility", "warn_if_not_aligned", "warn_unused", "warn_unused_result", "warning"};
 // what changes the meaning of the program
