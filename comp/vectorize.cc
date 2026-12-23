@@ -7193,7 +7193,7 @@ struct SLP {
   IRFunc* f;
   Block* B = nullptr;
   Vec<u32> pos, seg;
-  Vec<i32> liveDelta;  // liveVecs: definitions and last users by position
+  Vec<i32> liveTo;  // liveVecs of the positions, empty: not computed
   Vec<Inst*> segStart;
   u32 curSeg = 0;
   bool domReady = false, loopsReady = false;
@@ -7271,6 +7271,7 @@ struct SLP {
     seg.resize(f->nextId);
     segStart.clear();
     segStart.push(nullptr);
+    liveTo.clear();
     u32 s = 0;
     for (u32 k = 0; k < B->insts.n; k++) {
       Inst* m = B->insts[k];
@@ -8049,26 +8050,66 @@ struct SLP {
   // reindex): from a definition to its last user in B, or to B's end for a
   // user elsewhere
   RIVR_NOINLINE u32 liveVecs(u32 hi) {
-    Vec<i32>& d = liveDelta;
-    d.assign(B->insts.n + 1, 0);
-    for (u32 k = 0; k < B->insts.n; k++) {
-      Inst* x = B->insts[k];
-      if (x->dead || !isVecTy(x->ty))
-        continue;
-      u32 end = k;
-      for (Inst* u : x->users)
-        if (!u->dead && u->op != Op::DbgValue)
-          end = u->bb != B || u->op == Op::Phi ? B->insts.n : pos[u->id] > end ? pos[u->id]
-                                                                               : end;
-      d[k]++;
-      d[end]--;
+    Vec<i32>& d = liveTo;
+    if (!d.n) {
+      d.assign(B->insts.n + 1, 0);
+      for (u32 k = 0; k < B->insts.n; k++) {
+        Inst* x = B->insts[k];
+        if (x->dead || !isVecTy(x->ty))
+          continue;
+        u32 end = k;
+        for (Inst* u : x->users)
+          if (!u->dead && u->op != Op::DbgValue)
+            end = u->bb != B || u->op == Op::Phi ? B->insts.n : pos[u->id] > end ? pos[u->id]
+                                                                                 : end;
+        d[k]++;
+        d[end]--;
+      }
+      i32 live = 0, most = 0;
+      for (i32& x : d) {
+        live += x;
+        x = most = live > most ? live : most;
+      }
     }
-    i32 live = 0, most = 0;
-    for (u32 k = 0; k <= hi && k < B->insts.n; k++) {
-      live += d[k];
-      most = live > most ? live : most;
+    return (u32)d[hi];
+  }
+
+  // a store and its place, ordered by object, index, offset and position
+  struct Place {
+    Inst* st;
+    Addr a;
+    u32 k;
+  };
+  static i32 cmpPlace(const Place& x, const Place& y) {
+    auto cmp = [](auto a, auto b) { return a < b ? -1 : a > b; };
+    auto key = [](const Inst* b) { return !isObject((Inst*)b) ? (u64)b->id << 2 : (u64)b->imm << 2 | (b->op == Op::Slot ? 1 : 2); };
+    i32 c = cmp(key(x.a.base), key(y.a.base));
+    c = c ? c : cmp(x.a.idx ? x.a.idx->id + 1 : 0, y.a.idx ? y.a.idx->id + 1 : 0);
+    c = c ? c : cmp(x.a.sh, y.a.sh);
+    c = c ? c : cmp(x.a.off, y.a.off);
+    return c ? c : cmp(x.k, y.k);
+  }
+  RIVR_NOINLINE static void sortPlaces(const Vec<Inst*>& stores, Vec<Place>& ps) {
+    ps.clear();
+    for (u32 k = 0; k < stores.n; k++)
+      if (!stores[k]->dead)
+        ps.push(Place{stores[k], decomposeScaledAddr(stores[k]->args[0]), k});
+    msort(ps, [](const Place& x, const Place& y) { return cmpPlace(x, y) < 0; });
+  }
+  // the first store d bytes behind a
+  RIVR_NOINLINE static Inst* storeAt(const Vec<Place>& ps, const Addr& a, i64 d) {
+    Place p{nullptr, a, 0};
+    if (__builtin_add_overflow(a.off, d, &p.a.off))
+      return nullptr;
+    u32 lo = 0, hi = ps.n;
+    while (lo < hi) {
+      u32 m = (lo + hi) / 2;
+      cmpPlace(ps[m], p) < 0 ? lo = m + 1 : hi = m;
     }
-    return (u32)most;
+    for (p.k = ~0u; lo < ps.n && cmpPlace(ps[lo], p) <= 0; lo++)
+      if (!ps[lo].st->dead)
+        return ps[lo].st;
+    return nullptr;
   }
   RIVR_NOINLINE bool runConfig(Block* b, u8 scalarTy, u8 vecTy, u8 elemBytes, u8 w) {
     Vec<Inst*> stores;
@@ -8082,30 +8123,21 @@ struct SLP {
     curVecTy = vecTy;
     curElemBytes = elemBytes;
     curW = w;
-    bool any = false;
-    for (;;) {
-      reindex();
-      bool progress = false;
-      for (u32 i = 0; i < stores.n && !progress; i++) {
-        Inst* s0 = stores[i];
+    bool any = false, sorted = false;
+    Vec<Place> ps;
+    reindex();
+    for (bool progress = true; progress;) {
+      progress = false;
+      for (Inst* s0 : stores) {
         if (s0->dead)
           continue;
+        if (!sorted)
+          sortPlaces(stores, ps);
+        sorted = true;
         Addr a0 = decomposeScaledAddr(s0->args[0]);
         Inst* grp[4] = {s0, nullptr, nullptr, nullptr};
-        for (u32 j = 0; j < stores.n; j++) {
-          Inst* c = stores[j];
-          if (c->dead || c == s0)
-            continue;
-          Addr ac = decomposeScaledAddr(c->args[0]);
-          if (!sameObject(a0.base, ac.base) || ac.idx != a0.idx || ac.sh != a0.sh)
-            continue;
-          i64 d = ac.off - a0.off;
-          if (d > 0 && d < (i64)(w * elemBytes) && d % elemBytes == 0) {
-            u32 lane = (u32)(d / elemBytes);
-            if (!grp[lane])
-              grp[lane] = c;
-          }
-        }
+        for (u32 k = 1; k < w; k++)
+          grp[k] = storeAt(ps, a0, k * elemBytes);
         bool full = true;
         for (u32 k = 1; k < w; k++)
           full &= grp[k] != nullptr;
@@ -8187,11 +8219,11 @@ struct SLP {
               dropArgs(x->users[j]);
           replaceAllUses(x, e);
           killInst(x);
+          sorted = false;  // x may be in an address
         }
         any = progress = true;
+        reindex();
       }
-      if (!progress)
-        break;
     }
     return any;
   }
