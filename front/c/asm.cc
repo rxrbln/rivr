@@ -137,7 +137,9 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
             } else {
               u32 phys = mapRegName(cs, cl);
               clobMask.set(phys);
-              clobs.push(AsmClob{nm, cl, phys});
+              // without the unit nothing is kept in its registers
+              if (!T.softFloat || T.ri.cls[phys] != RC_FP)
+                clobs.push(AsmClob{nm, cl, phys});
             }
           } while (accept(T_COMMA));
         }

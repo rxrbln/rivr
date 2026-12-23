@@ -38,7 +38,7 @@ M68K::M68K() {
   // with the X bit
   // without a vector unit: lanes in integer words
   wordLanes = 6;
-  features = FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY | FT_CLZ;
+  features = FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_INDEXED | FT_CARRY | FT_CLZ;
   // (d8, an, xn.l * 1/2/4/8) and (d16, an)
   addr.index(15);
   addr.indexDisp = true;
@@ -49,7 +49,9 @@ M68K::M68K() {
   elfRelative = 22;           // R_68K_RELATIVE, with pic
   pageSize = 0x2000;          // binutils' maximum page size of m68k
   cc = CC_M68K;
-  longDouble = RF_M68K;
+  // the 68881 or 68882 as an extension that --cpu -fpu leaves out (68EC020, 68LC040)
+  baseExts = "fpu";
+  softFloat = true;
   baseAddr = 0x10000000;
   maxAlign = 2;
   // d6, d7, a5, a6, fp6 and fp7 are the spill scratch registers (callee saved)
@@ -1086,6 +1088,16 @@ struct M68kEmitter : Emitter {
 
 }  // namespace
 
+bool M68K::enableExt(ExtQuery q) {
+  static const ExtEntry exts[] = {{"fpu", 1, FT_FSQRT | FT_FDIV}};
+  bool hit = enableExtTable(q, exts, countof(exts));
+  if (!q.names && (ext & 1)) {
+    softFloat = false;
+    longDouble = RF_M68K;
+  }
+  return hit;
+}
+
 void M68K::emit(MFunc& f, Obj& o) {
   M68kEmitter e(f, o, pic);
   e.run();
@@ -1096,10 +1108,12 @@ void M68K::emit(MFunc& f, Obj& o) {
 // i64 in d1)
 void M68K::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto w = [&](u32 v) { putN(o.text, v, 2, true); };
-  w(0xF23C);
-  w(0x9000);
-  w(0);
-  w(0x80);  // fmove.l #$80, fpcr
+  if (!softFloat) {
+    w(0xF23C);
+    w(0x9000);
+    w(0);
+    w(0x80);  // fmove.l #$80, fpcr
+  }
   if (args) {
     w(0x486F);
     w(4);  // pea 4(sp): argv

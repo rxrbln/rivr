@@ -956,8 +956,10 @@ struct Abi {
       ppc32(ty);
       return;
     case CC_M68K:
+      if (fp && M.softFloat)
+        x.ty = ty == IT_F64 ? (u8)IT_I64 : (u8)IT_W;
       p.pieces.push(x);
-      m68k(ty);
+      m68k(x.ty);
       return;
     case CC_SH4:
       p.pieces.push(x);
@@ -1335,7 +1337,7 @@ struct Abi {
     bool vfpOk = true, fits = true;
     for (const AbiLeaf& l : a.leaves) {
       if (l.kind == AK_FLOAT) {
-        fits &= !riscv32() || l.size <= flen();
+        fits &= !M.softFloat && (!riscv32() || l.size <= flen());
         nf++;
         p.pieces.push(piece(floatTy(l.size), l.size, false, l.off));
         // AAPCS32: the floats back-filled into s0-s15
@@ -1435,7 +1437,7 @@ struct Abi {
       return;
     }
     for (AbiPiece& x : sig.ret.pieces) {
-      bool soft = M.cc == CC_BFIN || M.cc == CC_BPF || (riscv32() && x.size > flen());
+      bool soft = M.softFloat || (riscv32() && x.size > flen());
       if ((x.ty == IT_I64 || (soft && x.ty == IT_F64)) && M.wordBits == 32) {
         loc(sig.rets, false, false, M.bigEndian ? ri + 1 : ri, 0);
         loc(sig.rets, false, false, M.bigEndian ? ri : ri + 1, 0);

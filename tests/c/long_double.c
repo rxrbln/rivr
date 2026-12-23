@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // only: x86-64 x32 i386 m68k
 // modes: obj jit
+// not-modes: cpu
 #include <float.h>
 #include <stdarg.h>
 #include "rt.h"

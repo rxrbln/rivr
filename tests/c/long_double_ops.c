@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // only: x86-64 i386 m68k
 // modes: obj ext
+// not-modes: cpu
 // x87 extended precision: conversions, more values than registers, arguments in memory
 #include "rt.h"
 

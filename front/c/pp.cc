@@ -2074,6 +2074,9 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   for (auto& a : arch)
     if (isTarget(a.target))
       def(a.macro);
+  // glibc's fenv_t and jmp_buf hold the unit's registers with it
+  if (T.cc == CC_M68K && !T.softFloat)
+    def("__HAVE_68881__");
   if (T.cc == CC_O32 || isTarget("mips64") || isTarget("mips64el")) {
     def("__mips", p64 ? "4" : "2");
     if (p64)
@@ -2110,7 +2113,7 @@ LongDouble cLongDouble(const Target& T) {
     return {64, 0};
   switch (T.cc) {
   case CC_I386: return {96, 4};
-  case CC_M68K: return {96, 2};
+  case CC_M68K: return T.softFloat ? LongDouble{64, 0} : LongDouble{96, 2};
   case CC_SPARC32: return {128, 8};
   case CC_AAPCS32:
   case CC_O32:

@@ -1055,6 +1055,7 @@ struct IRModule {
   Vec<CallSig> sigs;                // signatures of indirect calls
   const char* syscallFn = nullptr;  // Target::syscallFn
   const char* argsFn = nullptr;     // Target::argsFn
+  bool softFloat = false;           // floats passed and returned as integers
   i32 tlsStart = -1;                // __rv_tls_start(initial stack pointer), which _start calls (Target::tls)
   u32 trap = 0, trapBytes = 0;      // ObjTarget::trap
   bool pe = false;                  // Target::pe

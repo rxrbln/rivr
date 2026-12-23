@@ -100,6 +100,7 @@ struct M68K : Target {
   u32 spillSize(u8 cls) override { return cls != RC_FP ? 4 : extended ? 12
                                                                       : 8; }
   u32 spillAlign(u8 cls) override { return cls == RC_FP && !extended ? 8 : 4; }
+  bool enableExt(ExtQuery q) override;
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   // -mieee: subnormal double products and quotients rounded once
   bool ieee = false;

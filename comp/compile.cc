@@ -859,6 +859,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.syscallFn = T.syscallFn;
   M.argsFn = T.argsFn;
   M.pe = T.pe;
+  M.softFloat = T.softFloat;
   M.trap = T.trap;
   M.trapBytes = T.trapBytes;
   M.interpose = opt.object && T.pic && !T.pe && !T.macho;
