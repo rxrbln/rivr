@@ -12,6 +12,8 @@ __declspec(dllimport) void* __stdcall GetProcAddress(void* dll, const char* name
 __declspec(dllimport) void* __stdcall LoadLibraryA(const char* name);
 
 static int calls;
+extern const __declspec(selectany) int chosen = 7;
+__declspec(selectany) int tables[2] = {3, 4};
 static __declspec(align(64)) char block[3];
 struct __declspec(align(32)) wide {
   char c;
@@ -49,6 +51,7 @@ int main(void) {
   I(where(v, 2) - v);
   I((size_t)block % 64);
   I(sizeof(struct wide));
+  I(chosen * 10 + tables[1]);
   NL;
   return 0;
 }

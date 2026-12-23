@@ -1918,6 +1918,7 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     def("_MSC_EXTENSIONS");
     def("_CRT_DECLARE_NONSTDC_NAMES");
     def("_FORCENAMELESSUNION");
+    def("DECLSPEC_SELECTANY", "__declspec(selectany)");
     def("__forceinline", "__inline__ __attribute__((__always_inline__))");
     for (const char* s : {"__pragma(x)", "__ptr32", "__ptr64", "__unaligned", "__w64"})
       def(s, "");

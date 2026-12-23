@@ -700,8 +700,9 @@ struct Spec {
   bool cnst = false, inl = false, alwaysInline = false, noinline = false, returnsTwice = false, ctor = false, dtor = false, packed = false, overlaps = false, isConst = false, isPure = false,
        tls = false, isTlsClass = false, isConstinit = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
        isRef = false, isRvalRef = false, isAuto = false, isPrefix = false,  // (the decltype before a '::')
-      mayAlias = false, gnuInline = false, transparent = false, cConv = false;
-  u32 align = 0;  // _Alignas / __attribute__((aligned))
+      mayAlias = false, gnuInline = false, transparent = false, cConv = false,
+       selectAny = false;  // Windows: any one of the definitions
+  u32 align = 0;           // _Alignas / __attribute__((aligned))
   Sym section = 0;
   bool weak = false;
   Sym cleanup = 0;  // GNU C: the function called at the end of a variable's scope

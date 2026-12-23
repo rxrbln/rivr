@@ -721,6 +721,11 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
       sp->regparm = (u8)n;
     return;
   }
+  if (s == "selectany" && T.pe) {
+    if (sp)
+      sp->selectAny = true;
+    return;
+  }
   if (s == "weak" && sp) {
     sp->weak = true;
     return;
@@ -5072,7 +5077,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   bool stat = lsp.store == K_static ||
               (cxx && !out &&
                (isInAnonNs(d.qualScope ? d.qualScope : curNs) ||
-                ((d.cnst || sp.isConstexpr) && !rt && sp.store != K_extern && !sp.inl &&
+                ((d.cnst || sp.isConstexpr) && !rt && sp.store != K_extern && !sp.inl && !lsp.selectAny &&
                  !(d.qualScope && d.qualScope->isClass))));
   bool init = autoInit || k() == T_ASSIGN;
   if (cxx && !out && !rt && sp.isAuto && d.ty->kind == Type::Void && init) {
@@ -5106,13 +5111,13 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   if (!v) {
     v = global(link, d.ty, d.loc);
     v->pub = !stat;
-    v->weak = cxx && !stat && (sp.inl || sp.isConstexpr);
+    v->weak = !stat && ((cxx && (sp.inl || sp.isConstexpr)) || lsp.selectAny);
     v->tls = lsp.tls;
     v->mut = !(d.cnst || rt) || d.ty->anyVol();
     v->manifest = !cxx && sp.isConstexpr;
   } else if (v->tls != lsp.tls) {
     cError(d.loc, "conflicting '_Thread_local' declaration of '%s'", S(d.name));
-  } else if (cxx && !stat && (sp.inl || sp.isConstexpr)) {
+  } else if (!stat && ((cxx && (sp.inl || sp.isConstexpr)) || lsp.selectAny)) {
     v->weak = true;
   }
   if (lsp.isTlsClass && !lsp.isConstinit)
@@ -5165,6 +5170,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     v->section = lsp.section;
   if (sp.store != K_extern || init)
     x->tentative = true;
+  v->keep |= lsp.selectAny;
   struct ExitGuard {
     CParser& p;
     Var* v;
@@ -5296,7 +5302,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     bool braceInit = !init && !parenInit && k() == T_LBRACE;
     if (!parenInit && !braceInit && !autoInit)
       at++;
-    if (x->defined)
+    if (x->defined && !lsp.selectAny)
       cError(d.loc, "redefinition of '%s'", S(d.name));
     Type* t = d.ty;
     Vec<Stmt*> pre;
