@@ -4,16 +4,19 @@
 //
 // Bottom-up over the call graph (strongly connected components, callees
 // first), a call to a function outside the caller's component becomes a
-// copy of the callee's IR: for small callees, for a function called once
-// in a program, and for 'inline' hints. Recursion is never inlined. The
-// copy keeps its source positions under a new inline site and its
-// variables, so debug information describes inlined frames.
+// copy of the callee's IR: for callees small for how often their site
+// runs, for a function called once in a program, and for 'inline' hints.
+// Recursion is never inlined. The copy keeps its source positions under a
+// new inline site and its variables, so debug information describes
+// inlined frames.
 #include "abi.h"
 #include "opt.h"
+#include <math.h>
 
 namespace {
 
-const u32 SMALL = 40;              // callees up to this cost are inlined
+const u32 SMALL = 40;              // callees up to this cost are inlined in a loop's body,
+const u32 SITE_FREQ = 8;           // which counts this many runs of a site outside loops
 const u32 SOFT_SMALL = 3 * SMALL;  // C's 'inline' functions
 const u32 GROWTH = 4000;           // a caller grows to at most this cost
 const u32 HINT_GROWTH = 20000;     // and for 'inline' hints
@@ -157,9 +160,34 @@ u32 cost(const IRModule& M, IRFunc* f) {
   return c;
 }
 
-// cost of one run of f by its blocks' frequencies, a call the call sequence
-static double timeOf(IRModule& M, IRFunc* f, Vec<double>& freq) {
-  Opt(M, f).frequencies(freq);
+// cost of one run of f by its blocks' frequencies (a profile's counts where
+// f has them), a call the call sequence; runs: by block, how often it runs
+// in SITE_FREQ iterations of its innermost loop, outside loops per run of f
+static double timeOf(IRModule& M, IRFunc* f, Vec<double>& freq, Vec<double>* runs = nullptr) {
+  Opt opt(M, f);
+  if (M.hasPgo && f->pgoCounts.n == f->blocks.n) {
+    freq.clear();
+    for (u64 c : f->pgoCounts)
+      freq.push(f->pgoEntry ? (double)c / f->pgoEntry : 0);
+    if (runs) {
+      opt.dominators();
+      opt.loopForest();
+    }
+  } else
+    opt.frequencies(freq);
+  if (runs) {
+    // a loop's header runs most often of the blocks not in a loop inside it
+    Vec<double> head;
+    head.assign(opt.loopBlocks.n, 0);
+    for (u32 k = 0; k < freq.n; k++)
+      if (opt.innermost[k] >= 0)
+        head[(u32)opt.innermost[k]] = std::max(head[(u32)opt.innermost[k]], freq[k]);
+    runs->clear();
+    for (u32 k = 0; k < freq.n; k++) {
+      double h = opt.innermost[k] >= 0 ? head[(u32)opt.innermost[k]] : 1;
+      runs->push((opt.innermost[k] >= 0 ? SITE_FREQ : 1) * (freq[k] < h ? freq[k] / h : 1));
+    }
+  }
   double t = 0;
   for (Block* b : f->blocks)
     for (Inst* i : b->insts)
@@ -1512,7 +1540,7 @@ struct Inliner {
       if (opt.changed)
         irCleanup(g);
     };
-    Vec<double> times, freq, calleeFreq;
+    Vec<double> times, freq, rel, calleeFreq;
     times.assign(M.funcs.n, -1);
     Vec<Inst*> calls;
     Vec<u8> atEntry;
@@ -1527,6 +1555,9 @@ struct Inliner {
         u32 hintCap = costs[fi] + HINT_GROWTH > HINT_GROWTH ? costs[fi] + HINT_GROWTH : HINT_GROWTH;
         calls.clear();
         atEntry.clear();
+        // block ids as the analyses renumber them, before anything is kept by them
+        for (u32 k = 0; k < f->blocks.n; k++)
+          f->blocks[k]->id = k;
         // not on a path that throws: cold, and throw's runtime keeps its frame;
         // collect each block's calls last to first so multi-block splits move only the tail
         for (Block* b : f->blocks) {
@@ -1563,25 +1594,40 @@ struct Inliner {
             }
           }
         }
-        // Process hot sites first, then smallest callees in large callers so hot
-        // helpers inline before cold/larger callees consume growthCap.
-        if (calls.n > 1 && costs[fi] >= GROWTH / 2) {
+        // the sites' frequencies where a callee's size decides, and what the budget can take
+        double time = -1;
+        u64 reach = costs[fi];
+        for (Inst* i : calls) {
+          u32 t = (u32)i->imm;
+          if (!M.size && time < 0 && costs[t] > SIZE_SMALL && M.funcs[t]->blocks.n && !always(M.funcs[t]))
+            time = timeOf(M, f, freq, &rel);
+          if (costs[fi] + costs[t] <= growthCap)
+            reach += costs[t];
+        }
+        auto runs = [&](Inst* call) { return time < 0 ? 1 : call->bb->id < rel.n ? rel[call->bb->id]
+                                                                                 : 0; };
+        // the call sequence's part of the time of f and the callee
+        auto share = [&](Inst* call) {
+          u32 t = (u32)call->imm;
+          if (time <= 0)
+            return 0.0;
+          if (times[t] < 0)
+            times[t] = timeOf(M, M.funcs[t], calleeFreq);
+          double n = call->bb->id < freq.n ? freq[call->bb->id] : 0;
+          return n * SIZE_SMALL / (time + n * times[t]);
+        };
+        // Where the caller's budget can bind, the sites in the order of their
+        // benefit per size (Arnold, Fink, Sarkar, Sweeney, "A comparative study
+        // of static and profile-based heuristics for inlining", DYNAMO 2000).
+        if (calls.n > 1 && reach > growthCap) {
           Vec<u32> ord;
+          Vec<double> key;
           ord.resize(calls.n);
-          for (u32 k = 0; k < calls.n; k++)
+          for (u32 k = 0; k < calls.n; k++) {
             ord[k] = k;
-          msort(ord, [&](u32 a, u32 b) {
-            u8 caCold = coldBlk[calls[a]->bb->id], cbCold = coldBlk[calls[b]->bb->id];
-            if (caCold != cbCold)
-              return caCold < cbCold;
-            if (hasPgo) {
-              u64 fa = f->pgoCounts[calls[a]->bb->id], fb = f->pgoCounts[calls[b]->bb->id];
-              if ((fa >= 4 * f->pgoEntry) != (fb >= 4 * f->pgoEntry))
-                return fa > fb;
-            }
-            u32 ca = costs[(u32)calls[a]->imm], cb = costs[(u32)calls[b]->imm];
-            return ca != cb ? ca < cb : a < b;
-          });
+            key.push(coldBlk[calls[k]->bb->id] ? -1 : sqrt(sqrt(runs(calls[k]))) / (costs[(u32)calls[k]->imm] + 1));
+          }
+          msort(ord, [&](u32 a, u32 b) { return key[a] != key[b] ? key[a] > key[b] : a < b; });
           Vec<Inst*> sc;
           Vec<u8> se;
           sc.resize(calls.n);
@@ -1592,21 +1638,6 @@ struct Inliner {
           }
           calls = std::move(sc);
           atEntry = std::move(se);
-        }
-        // larger leaves whose call takes much of the time spent here and in them
-        Vec<u8> pays;
-        pays.resize(calls.n);
-        double time = -1;
-        for (u32 k = 0; k < calls.n && M.level == 2 && !M.size; k++) {
-          u32 t = (u32)calls[k]->imm;
-          if (!isLeaf[t] || costs[t] <= SMALL || costs[t] > 2 * SMALL || !M.funcs[t]->blocks.n)
-            continue;
-          if (time < 0)
-            time = timeOf(M, f, freq);
-          if (times[t] < 0)
-            times[t] = timeOf(M, M.funcs[t], calleeFreq);
-          double n = freq[calls[k]->bb->id];
-          pays[k] = n * SIZE_SMALL * SPEEDUP >= time + n * times[t];
         }
         bool cyclicValid = false, inlined = false, inlinedInd = false, cleanup = false, devirtDone = false;
         for (u32 ci = 0; ci < calls.n || (inlinedInd && !devirtDone && M.level >= 2);) {
@@ -1634,6 +1665,8 @@ struct Inliner {
             }
             cleanup = true;
             costs[fi] = cost(M, f);
+            if (time >= 0)
+              time = timeOf(M, f, freq, &rel);
             for (Inst* ic : indCalls)
               if (!ic->dead && ic->bb->reachable && ic->op == Op::Call && comp[(u32)ic->imm] != comp[fi] &&
                   !(ic->bb->term() && ic->bb->term()->op == Op::Ret && ic->bb->term()->imm == RET_NEVER)) {
@@ -1645,7 +1678,7 @@ struct Inliner {
             continue;
           }
           Inst* call = calls[ci];
-          bool entry = atEntry[ci], paid = ci < pays.n && pays[ci];
+          bool entry = atEntry[ci];
           ci++;
           if (call->dead || !call->bb->reachable)
             continue;
@@ -1679,16 +1712,7 @@ struct Inliner {
           // and the callee can disappear.
           if (once && !entry && gc > 2 * SMALL && hasLoop(g))
             once = !M.size && M.level >= 2 && gc <= SITE_MAX && !pinned[g->index] && loopSite();
-          // a leaf called in a loop: the -O3 budget (its call is all the overhead)
-          bool hot = !M.size && M.level < 3 && !hardHint && !once && gc > SMALL && gc <= 2 * SMALL &&
-                     isLeaf[g->index] && (paid || loopSite());
-          bool tailLeaf = !M.size && M.level >= 2 && M.level < 3 && !hardHint && !once && !hot &&
-                          isLeaf[g->index] && gc <= 3 * SMALL / 2 && isTailCall(call);
           bool soft = g->softInline && g->inlineHint && !g->weak;
-          // C's 'inline' functions called in a loop: the call-site analysis'
-          // limit, unless many copies of the caller take them along
-          bool softHot = soft && !M.size && M.level >= 2 && gc > SOFT_SMALL && gc <= SITE_MAX &&
-                         (u64)gc * copies[fi] <= GROWTH && loopSite();
           // a local structure used in a loop leaves memory with its last calls
           auto frees = [&]() {
             auto inlines = [&](IRFunc* t) {
@@ -1715,34 +1739,55 @@ struct Inliner {
             }
             return false;
           };
-          bool local = !M.size && M.level >= 2 && !hardHint && !once && gc > SMALL && gc <= SITE_MAX && frees();
-          if (local) {
-            preOpt(g);
-            gc = std::min(gc, cost(M, g));
-          }
-          u32 lim = M.size >= 2 ? TINY_SMALL : M.size                             ? SIZE_SMALL
-                                           : softHot                              ? SITE_MAX
-                                           : soft || local                        ? SOFT_SMALL
-                                           : M.level >= 3 || hot || g->inlineHint ? 2 * SMALL
-                                           : tailLeaf                             ? 3 * SMALL / 2
-                                                                                  : SMALL;
-          // a single-block callee passed a stack slot (e.g. a small constructor)
-          // lets SROA remove the slot, its zeroing, address and reload
+          // about what the call takes itself; a single-block callee passed a
+          // stack slot (e.g. a small constructor) lets SROA remove the slot,
+          // its zeroing, address and reload
+          u32 callSize = M.size >= 2 ? TINY_SMALL : SIZE_SMALL;
           if (M.size && g->blocks.n == 1)
             for (Inst* a : call->args)
               if (a->op == Op::Slot) {
-                lim += 2;
+                callSize += 2;
                 break;
               }
-          bool zeroGrowth = gc <= lim && gc <= SIZE_SMALL;
-          bool want = hardHint ? zeroGrowth || costs[fi] + gc <= hintCap
-                               : zeroGrowth || ((gc <= lim || once) && costs[fi] + gc <= growthCap);
+          bool want = gc <= callSize;
+          if (!want && costs[fi] + gc <= (hardHint ? hintCap : growthCap)) {
+            want = hardHint || once;
+            if (!want && !M.size) {
+              // a candidate counts by its simplified body
+              if (M.level >= 2 && !preOpted[g->index] && costs[g->index] <= SITE_MAX) {
+                preOpt(g);
+                costs[g->index] = cost(M, g);
+                isLeaf[g->index] = leaf(g);
+                times[g->index] = -1;
+                gc = callCost(g, call, costs[g->index]);
+              }
+              // The size a site is worth follows its frequency by the fourth root
+              // (estimated frequencies are weak evidence): SMALL in a loop's
+              // body, at least another call sequence.
+              u32 lim = SIZE_SMALL + std::max(SIZE_SMALL, (u32)((SMALL - SIZE_SMALL) * sqrt(sqrt(runs(call) / SITE_FREQ))));
+              bool lf = isLeaf[g->index] && M.level < 3 && gc <= 2 * SMALL;
+              // -O3, hints and a leaf in a loop, whose call is the overhead: twice
+              // SMALL; other leaves by the part of the time their call takes, that
+              // at 1/SPEEDUP
+              if (M.level >= 3 || g->inlineHint || (lf && loopSite()))
+                lim = 2 * SMALL;
+              else if (lf && M.level >= 2 && isTailCall(call))
+                lim = std::max(lim, 3 * SMALL / 2);
+              if (lf && gc > lim)
+                lim = std::max(lim, (u32)(std::min(share(call) * SPEEDUP, 1.0) * 2 * SMALL));
+              // C's 'inline' functions, unless many copies of the caller take them along
+              if (soft && (u64)gc * copies[fi] <= GROWTH / 2)
+                lim = SOFT_SMALL;
+              want = gc <= lim || (M.level >= 2 && gc <= SOFT_SMALL && frees());
+            }
+          }
           if (!want)
             continue;
           if (M.level >= 2 && sites[g->index] > 1 && g->blocks.n)
             preOpt(g);
           u32 oldN = f->blocks.n;
           u8 bIn = cyclicValid ? inLoop[call->bb->id] : 0;
+          double bRuns = runs(call), bFreq = call->bb->id < freq.n ? freq[call->bb->id] : 0;
           u32 cc = instCost(M, call);
           if (!inlinedInd)
             for (Block* gb : g->blocks)
@@ -1767,7 +1812,7 @@ struct Inliner {
                 if (!discard)
                   remSites[t]++;
                 // Revisit a leaf when inlining the wrapper exposed a constant argument.
-                if (!revisit || !isLeaf[t] || costs[t] <= SMALL || costs[t] > SITE_MAX || coldTrap(gb) ||
+                if (!revisit || !isLeaf[t] || costs[t] <= SIZE_SMALL || costs[t] > SITE_MAX || coldTrap(gb) ||
                     comp[t] == comp[fi] || comp[t] == comp[g->index])
                   continue;
                 Inst* copy = inlIm[gi->id];
@@ -1788,6 +1833,10 @@ struct Inliner {
             g->A.reset();
           }
           costs[fi] = costs[fi] + gc > cc ? costs[fi] + gc - cc : 0;
+          while (time >= 0 && freq.n < f->blocks.n) {
+            freq.push(bFreq);
+            rel.push(bRuns);
+          }
           if (!returned) {
             cyclicValid = false;
           } else if (cyclicValid) {

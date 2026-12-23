@@ -1216,10 +1216,11 @@ Working end to end on all targets:
 - Inlining (`-O1`, `comp/inline.cc`): bottom-up over the call graph's
   strongly connected components, so callees are complete before their
   callers and recursion is never inlined. A call becomes a copy of the
-  callee's IR when the callee is small (cost up to 40, roughly its
-  instructions; up to 80, the `-O3` budget, for a leaf called on a cycle
-  of the caller's CFG, where the call is all its overhead, as GCC weighs
-  calls by their frequency), when a program calls it only once and the call is not in
+  callee's IR when the callee is small for how often its site runs (cost
+  up to 40, roughly its instructions, in a loop's body, less elsewhere,
+  see "Inlining by site frequency"; up to 80, the `-O3` budget, for a leaf
+  called on a cycle of the caller's CFG, where the call is all its
+  overhead), when a program calls it only once and the call is not in
   an `inline fn` (whose copies would each take one; objects export every
   function, so there only the size counts), or when it is declared
   `inline fn`. A caller grows to a cost of at most 4000 (20000 for
@@ -1229,6 +1230,59 @@ Working end to end on all targets:
   31 to 67 MFLOPS (gcc `-O2`, which cannot inline across its files, 46),
   Cell 25 to 31 (gcc 36), x86-64 host +17%; the rest of the suites within
   noise but the Cell's LU, 261 to 241 with unchanged code (its layout).
+- Inlining by site frequency (2026-12-23): a callee's size limit follows
+  the frequency of its call site instead of one limit of 40 everywhere:
+  8 + 32 (n / 8)^(1/4), at least 16, where n is how often the site runs in
+  8 iterations of its innermost loop (40 in a loop's body) or, outside
+  loops, per run of its function (27 in straight-line code), from
+  `Opt::frequencies` or a profile's counts. The ratio inside the innermost
+  loop needs only the branch probabilities of that loop's body, not the
+  estimated trip counts (per run of the function every site of an
+  interpreter's dispatch loop counted a million runs and took the largest
+  limit); the fourth root, because estimated frequencies are weak
+  evidence (a linear weight: SQLite +1.1%). A leaf outside loops is
+  taken up to 640 p, at most 80, p the part of the caller's and the
+  callee's time its call sequence takes (before: 80 at p >= 1/8, 40 below).
+  Callees count by their simplified bodies. Where a caller's growth
+  budget can bind, its sites are taken in the order of that benefit per
+  size (Arnold, Fink, Sarkar, Sweeney, "A comparative study of static and
+  profile-based heuristics for inlining", DYNAMO 2000). The single order
+  does not replace the leaf rules (loop, tail call, time share), the local
+  structure rule, functions called once and C's `inline` (120): each was
+  measured as needed (LINPACK's `daxpy` +3%, SciMark's `random_next` +23%
+  to +36%, Richards' `qpkt` +0.8% to +1.5%, zstd's `seqState` +5% in
+  `ZSTD_decompressSequences`, Lua's `precallC` +1.9%). It replaces the
+  flat limit and the zero-growth rule; C's `inline` functions called in a
+  loop keep 120 instead of 320 (with
+  simplified costs no instruction changed at zstd's levels 1 to 19, the
+  text was 3.8% larger with 320) and 80 where the copies of the caller
+  times the size pass 2000 (zstd's lazy match finders: text -3.5%, levels
+  9 and 12 unchanged). A latent defect showed with it: cold sites were
+  looked up by block ids that the frequency analysis had renumbered since
+  (with a profile Lua's `prepCallInfo` then stayed a call on the hot path,
+  +2.5%); the ids are numbered first now.
+  Executed instructions and `.text` on x86-64 against the limit of 40
+  (static executables, the kit's workloads): SQLite -0.09%, text -9.6%
+  (`sqlite3.o` -14.4%; against gcc 16 `-O2` +19.0% to +7.6%); Lua +0.36%,
+  -2.3%; zstd level 3 +0.65% (one function,
+  `ZSTD_compressBlock_doubleFast_extDict_generic`, +2.1% with the same
+  calls inlined), decompression -0.07%, level 19 -1.1%, text -0.4% (84% of
+  its inlined code is `always_inline`); bzip2 -0.09%, -0.3%; PCRE2
+  unchanged, -0.1%. With profiles: SQLite -0.61%, text -6.3%; Lua -0.12%,
+  -1.7%. Compiling `sqlite3.c` executes 11.8% fewer instructions. The
+  benchmark tests (x86-64 and `ppc`, instructions under qemu): CoreMark
+  -0.11% / +0.08%, Dhrystone +0.05% / +0.25%, Richards, LINPACK, SciMark,
+  Adler-32, UTF-8 and the image kernels within 0.03%; the short tests
+  that mostly print (SHA-256's 50,000 instructions, `mul32`, `vector`)
+  +0.4% to +4.4% in `Sink.int_` and `Sink.lead`, their kernels unchanged.
+  Not kept: the site's part of the caller's time as the only weight
+  (SQLite +1.1% for the same text, Dhrystone's `str_copy` lost), the
+  callee's time in place of its size (SQLite text -10.4% at +0.34%, Lua
+  +2.5%), a lowest limit of 20 (Lua -0.13%, SQLite +0.20%, text +0.4%),
+  growth multiplied by the caller's copies (zstd +24% to +34%), a
+  profile's absolute counts as the weight (not conclusive: measured while
+  the block id defect was present). A budget per module is not implemented.
+  `tests/opt/inline_freq.rv`.
 - In-out argument promotion (`-O1`, after inlining, `comp/argpromote.cc`):
   copy-in/copy-out (value-result, Ada's `in out`) for a pointer
   parameter of a private function whose address is never taken, when the

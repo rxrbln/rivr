@@ -7,10 +7,10 @@
 // pointers against words of their width may overlap (their loads stay),
 // and a store that a load of the same type may read stays (kept)
 // ir-count: 3 = loads64
-// ir-count: 2 = loads32
+// ir-count: 4 = loads32
 // ir-count: 0 = loadu32
 // ir-count: 1 = loadu64
-// ir-count: 9 store64
+// ir-count: 13 store64
 // ir-count: 5 store32
 union U {
     f32 f;

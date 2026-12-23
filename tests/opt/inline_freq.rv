@@ -1,0 +1,351 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// A callee is copied by the frequency of its call site: a small one
+// anywhere, a medium one only in a loop; a larger leaf in a loop, as a tail
+// call or where its call is much of the time (a wrapper), one that calls on
+// and a still larger leaf not; behind a rare branch only the smallest.
+// Callees of two sites, so none is merely moved.
+// ir-only: straight looped tail wrap once cold
+// ir-not: call small_plain
+// ir-count: 2 call mid_plain
+// ir-not: call mid_loop
+// ir-count: 2 call leaf_plain
+// ir-not: call leaf_loop
+// ir-count: 2 call calls_loop
+// ir-count: 2 call huge_loop
+// ir-count: 1 call tail_leaf
+// ir-not: call wrap_leaf
+// ir-not: call single
+// ir-not: call tiny_cold
+// ir-count: 2 call mid_cold
+// modes: base obj jit
+i64 seen;
+
+fn i64 sink(i64 v) {
+    seen = seen + v;
+    seen
+}
+
+fn i64 rec(i64 n) {
+    if (n <= 0) 0 else rec(n - 1) + 1
+}
+
+fn i64 small_plain(i64 x, i64 y) {
+    x = (x ^ (y << 1)) + (x >> 2);
+    x = (x ^ (y << 2)) + (x >> 5);
+    x = (x ^ (y << 3)) + (x >> 8);
+    x
+}
+
+fn i64 mid_plain(i64 x, i64 y) {
+    x = (x ^ (y << 2)) + (x >> 3);
+    x = (x ^ (y << 3)) + (x >> 6);
+    x = (x ^ (y << 4)) + (x >> 9);
+    x = (x ^ (y << 5)) + (x >> 12);
+    x = (x ^ (y << 6)) + (x >> 15);
+    x = (x ^ (y << 7)) + (x >> 18);
+    x = (x ^ (y << 8)) + (x >> 4);
+    x = (x ^ (y << 9)) + (x >> 7);
+    x
+}
+
+fn i64 mid_loop(i64 x, i64 y) {
+    x = (x ^ (y << 3)) + (x >> 4);
+    x = (x ^ (y << 4)) + (x >> 7);
+    x = (x ^ (y << 5)) + (x >> 10);
+    x = (x ^ (y << 6)) + (x >> 13);
+    x = (x ^ (y << 7)) + (x >> 16);
+    x = (x ^ (y << 8)) + (x >> 2);
+    x = (x ^ (y << 9)) + (x >> 5);
+    x = (x ^ (y << 10)) + (x >> 8);
+    x
+}
+
+fn i64 leaf_plain(i64 x, i64 y) {
+    x = (x ^ (y << 4)) + (x >> 5);
+    x = (x ^ (y << 5)) + (x >> 8);
+    x = (x ^ (y << 6)) + (x >> 11);
+    x = (x ^ (y << 7)) + (x >> 14);
+    x = (x ^ (y << 8)) + (x >> 17);
+    x = (x ^ (y << 9)) + (x >> 3);
+    x = (x ^ (y << 10)) + (x >> 6);
+    x = (x ^ (y << 11)) + (x >> 9);
+    x = (x ^ (y << 12)) + (x >> 12);
+    x = (x ^ (y << 13)) + (x >> 15);
+    x = (x ^ (y << 1)) + (x >> 18);
+    x = (x ^ (y << 2)) + (x >> 4);
+    x = (x ^ (y << 3)) + (x >> 7);
+    x = (x ^ (y << 4)) + (x >> 10);
+    x = (x ^ (y << 5)) + (x >> 13);
+    x = (x ^ (y << 6)) + (x >> 16);
+    x
+}
+
+fn i64 leaf_loop(i64 x, i64 y) {
+    x = (x ^ (y << 5)) + (x >> 6);
+    x = (x ^ (y << 6)) + (x >> 9);
+    x = (x ^ (y << 7)) + (x >> 12);
+    x = (x ^ (y << 8)) + (x >> 15);
+    x = (x ^ (y << 9)) + (x >> 18);
+    x = (x ^ (y << 10)) + (x >> 4);
+    x = (x ^ (y << 11)) + (x >> 7);
+    x = (x ^ (y << 12)) + (x >> 10);
+    x = (x ^ (y << 13)) + (x >> 13);
+    x = (x ^ (y << 1)) + (x >> 16);
+    x = (x ^ (y << 2)) + (x >> 2);
+    x = (x ^ (y << 3)) + (x >> 5);
+    x = (x ^ (y << 4)) + (x >> 8);
+    x = (x ^ (y << 5)) + (x >> 11);
+    x = (x ^ (y << 6)) + (x >> 14);
+    x = (x ^ (y << 7)) + (x >> 17);
+    x
+}
+
+fn i64 calls_loop(i64 x, i64 y) {
+    x = (x ^ (y << 6)) + (x >> 7);
+    x = (x ^ (y << 7)) + (x >> 10);
+    x = (x ^ (y << 8)) + (x >> 13);
+    x = (x ^ (y << 9)) + (x >> 16);
+    x = (x ^ (y << 10)) + (x >> 2);
+    x = (x ^ (y << 11)) + (x >> 5);
+    x = (x ^ (y << 12)) + (x >> 8);
+    x = (x ^ (y << 13)) + (x >> 11);
+    x = (x ^ (y << 1)) + (x >> 14);
+    x = (x ^ (y << 2)) + (x >> 17);
+    x + rec(y & 3)
+}
+
+fn i64 huge_loop(i64 x, i64 y) {
+    x = (x ^ (y << 11)) + (x >> 12);
+    x = (x ^ (y << 12)) + (x >> 15);
+    x = (x ^ (y << 13)) + (x >> 18);
+    x = (x ^ (y << 1)) + (x >> 4);
+    x = (x ^ (y << 2)) + (x >> 7);
+    x = (x ^ (y << 3)) + (x >> 10);
+    x = (x ^ (y << 4)) + (x >> 13);
+    x = (x ^ (y << 5)) + (x >> 16);
+    x = (x ^ (y << 6)) + (x >> 2);
+    x = (x ^ (y << 7)) + (x >> 5);
+    x = (x ^ (y << 8)) + (x >> 8);
+    x = (x ^ (y << 9)) + (x >> 11);
+    x = (x ^ (y << 10)) + (x >> 14);
+    x = (x ^ (y << 11)) + (x >> 17);
+    x = (x ^ (y << 12)) + (x >> 3);
+    x = (x ^ (y << 13)) + (x >> 6);
+    x = (x ^ (y << 1)) + (x >> 9);
+    x = (x ^ (y << 2)) + (x >> 12);
+    x = (x ^ (y << 3)) + (x >> 15);
+    x = (x ^ (y << 4)) + (x >> 18);
+    x = (x ^ (y << 5)) + (x >> 4);
+    x = (x ^ (y << 6)) + (x >> 7);
+    x = (x ^ (y << 7)) + (x >> 10);
+    x = (x ^ (y << 8)) + (x >> 13);
+    x
+}
+
+fn i64 tail_leaf(i64 x, i64 y) {
+    x = (x ^ (y << 8)) + (x >> 9);
+    x = (x ^ (y << 9)) + (x >> 12);
+    x = (x ^ (y << 10)) + (x >> 15);
+    x = (x ^ (y << 11)) + (x >> 18);
+    x = (x ^ (y << 12)) + (x >> 4);
+    x = (x ^ (y << 13)) + (x >> 7);
+    x = (x ^ (y << 1)) + (x >> 10);
+    x = (x ^ (y << 2)) + (x >> 13);
+    x = (x ^ (y << 3)) + (x >> 16);
+    x = (x ^ (y << 4)) + (x >> 2);
+    x = (x ^ (y << 5)) + (x >> 5);
+    x
+}
+
+fn i64 wrap_leaf(i64 x, i64 y) {
+    x = (x ^ (y << 9)) + (x >> 10);
+    x = (x ^ (y << 10)) + (x >> 13);
+    x = (x ^ (y << 11)) + (x >> 16);
+    x = (x ^ (y << 12)) + (x >> 2);
+    x = (x ^ (y << 13)) + (x >> 5);
+    x = (x ^ (y << 1)) + (x >> 8);
+    x = (x ^ (y << 2)) + (x >> 11);
+    x = (x ^ (y << 3)) + (x >> 14);
+    x = (x ^ (y << 4)) + (x >> 17);
+    x = (x ^ (y << 5)) + (x >> 3);
+    x
+}
+
+fn i64 single(i64 x, i64 y) {
+    x = (x ^ (y << 10)) + (x >> 11);
+    x = (x ^ (y << 11)) + (x >> 14);
+    x = (x ^ (y << 12)) + (x >> 17);
+    x = (x ^ (y << 13)) + (x >> 3);
+    x = (x ^ (y << 1)) + (x >> 6);
+    x = (x ^ (y << 2)) + (x >> 9);
+    x = (x ^ (y << 3)) + (x >> 12);
+    x = (x ^ (y << 4)) + (x >> 15);
+    x = (x ^ (y << 5)) + (x >> 18);
+    x = (x ^ (y << 6)) + (x >> 4);
+    x = (x ^ (y << 7)) + (x >> 7);
+    x = (x ^ (y << 8)) + (x >> 10);
+    x = (x ^ (y << 9)) + (x >> 13);
+    x = (x ^ (y << 10)) + (x >> 16);
+    x = (x ^ (y << 11)) + (x >> 2);
+    x = (x ^ (y << 12)) + (x >> 5);
+    x = (x ^ (y << 13)) + (x >> 8);
+    x = (x ^ (y << 1)) + (x >> 11);
+    x = (x ^ (y << 2)) + (x >> 14);
+    x = (x ^ (y << 3)) + (x >> 17);
+    x = (x ^ (y << 4)) + (x >> 3);
+    x = (x ^ (y << 5)) + (x >> 6);
+    x = (x ^ (y << 6)) + (x >> 9);
+    x = (x ^ (y << 7)) + (x >> 12);
+    x = (x ^ (y << 8)) + (x >> 15);
+    x = (x ^ (y << 9)) + (x >> 18);
+    x = (x ^ (y << 10)) + (x >> 4);
+    x = (x ^ (y << 11)) + (x >> 7);
+    x = (x ^ (y << 12)) + (x >> 10);
+    x = (x ^ (y << 13)) + (x >> 13);
+    x + sink(y)
+}
+
+fn i64 tiny_cold(i64 x, i64 y) {
+    x = (x ^ (y << 12)) + (x >> 13);
+    x
+}
+
+fn i64 mid_cold(i64 x, i64 y) {
+    x = (x ^ (y << 13)) + (x >> 14);
+    x = (x ^ (y << 1)) + (x >> 17);
+    x = (x ^ (y << 2)) + (x >> 3);
+    x = (x ^ (y << 3)) + (x >> 6);
+    x = (x ^ (y << 4)) + (x >> 9);
+    x = (x ^ (y << 5)) + (x >> 12);
+    x = (x ^ (y << 6)) + (x >> 15);
+    x
+}
+
+pub fn i64 straight(i64 a, i64 b) {
+    a = (a ^ (b << 4)) + (a >> 5);
+    a = (a ^ (b << 5)) + (a >> 8);
+    a = (a ^ (b << 6)) + (a >> 11);
+    a = (a ^ (b << 7)) + (a >> 14);
+    a = (a ^ (b << 8)) + (a >> 17);
+    a = (a ^ (b << 9)) + (a >> 3);
+    a = (a ^ (b << 10)) + (a >> 6);
+    a = (a ^ (b << 11)) + (a >> 9);
+    a = (a ^ (b << 12)) + (a >> 12);
+    a = (a ^ (b << 13)) + (a >> 15);
+    a = (a ^ (b << 1)) + (a >> 18);
+    a = (a ^ (b << 2)) + (a >> 4);
+    a = (a ^ (b << 3)) + (a >> 7);
+    a = (a ^ (b << 4)) + (a >> 10);
+    a = (a ^ (b << 5)) + (a >> 13);
+    a = (a ^ (b << 6)) + (a >> 16);
+    a = (a ^ (b << 7)) + (a >> 2);
+    a = (a ^ (b << 8)) + (a >> 5);
+    a = (a ^ (b << 9)) + (a >> 8);
+    a = (a ^ (b << 10)) + (a >> 11);
+    a = (a ^ (b << 11)) + (a >> 14);
+    a = (a ^ (b << 12)) + (a >> 17);
+    a = (a ^ (b << 13)) + (a >> 3);
+    a = (a ^ (b << 1)) + (a >> 6);
+    a = (a ^ (b << 2)) + (a >> 9);
+    a = (a ^ (b << 3)) + (a >> 12);
+    a = (a ^ (b << 4)) + (a >> 15);
+    a = (a ^ (b << 5)) + (a >> 18);
+    a = (a ^ (b << 6)) + (a >> 4);
+    a = (a ^ (b << 7)) + (a >> 7);
+    a = (a ^ (b << 8)) + (a >> 10);
+    a = (a ^ (b << 9)) + (a >> 13);
+    a = (a ^ (b << 10)) + (a >> 16);
+    a = (a ^ (b << 11)) + (a >> 2);
+    a = (a ^ (b << 12)) + (a >> 5);
+    a = (a ^ (b << 13)) + (a >> 8);
+    a = (a ^ (b << 1)) + (a >> 11);
+    a = (a ^ (b << 2)) + (a >> 14);
+    a = (a ^ (b << 3)) + (a >> 17);
+    a = (a ^ (b << 4)) + (a >> 3);
+    i64 r = small_plain(a, b) + small_plain(b, a);
+    r = r + mid_plain(a, r) + mid_plain(r, b);
+    r + leaf_plain(a, r) + leaf_plain(r, b)
+}
+
+pub fn i64 looped(i64 a, i64 n) {
+    i64 r = a;
+    for (i64 i = 0; i < n; i += 1) {
+        r = r + mid_loop(r, i) + mid_loop(i, r);
+        r = r + leaf_loop(r, i) + leaf_loop(i, r);
+        r = r + calls_loop(r, i) + calls_loop(i, r);
+        r = r + huge_loop(r, i) + huge_loop(i, r);
+    }
+    r
+}
+
+pub fn i64 tail(i64 a, i64 b) {
+    a = (a ^ (b << 6)) + (a >> 7);
+    a = (a ^ (b << 7)) + (a >> 10);
+    a = (a ^ (b << 8)) + (a >> 13);
+    a = (a ^ (b << 9)) + (a >> 16);
+    a = (a ^ (b << 10)) + (a >> 2);
+    a = (a ^ (b << 11)) + (a >> 5);
+    a = (a ^ (b << 12)) + (a >> 8);
+    a = (a ^ (b << 13)) + (a >> 11);
+    a = (a ^ (b << 1)) + (a >> 14);
+    a = (a ^ (b << 2)) + (a >> 17);
+    a = (a ^ (b << 3)) + (a >> 3);
+    a = (a ^ (b << 4)) + (a >> 6);
+    a = (a ^ (b << 5)) + (a >> 9);
+    a = (a ^ (b << 6)) + (a >> 12);
+    a = (a ^ (b << 7)) + (a >> 15);
+    a = (a ^ (b << 8)) + (a >> 18);
+    a = (a ^ (b << 9)) + (a >> 4);
+    a = (a ^ (b << 10)) + (a >> 7);
+    a = (a ^ (b << 11)) + (a >> 10);
+    a = (a ^ (b << 12)) + (a >> 13);
+    a = (a ^ (b << 13)) + (a >> 16);
+    a = (a ^ (b << 1)) + (a >> 2);
+    a = (a ^ (b << 2)) + (a >> 5);
+    a = (a ^ (b << 3)) + (a >> 8);
+    a = (a ^ (b << 4)) + (a >> 11);
+    a = (a ^ (b << 5)) + (a >> 14);
+    a = (a ^ (b << 6)) + (a >> 17);
+    a = (a ^ (b << 7)) + (a >> 3);
+    a = (a ^ (b << 8)) + (a >> 6);
+    a = (a ^ (b << 9)) + (a >> 9);
+    a = (a ^ (b << 10)) + (a >> 12);
+    a = (a ^ (b << 11)) + (a >> 15);
+    a = (a ^ (b << 12)) + (a >> 18);
+    a = (a ^ (b << 13)) + (a >> 4);
+    a = (a ^ (b << 1)) + (a >> 7);
+    a = (a ^ (b << 2)) + (a >> 10);
+    a = (a ^ (b << 3)) + (a >> 13);
+    a = (a ^ (b << 4)) + (a >> 16);
+    a = (a ^ (b << 5)) + (a >> 2);
+    a = (a ^ (b << 6)) + (a >> 5);
+    if (a > b)
+        return tail_leaf(a, b);
+    tail_leaf(b, a) + 1
+}
+
+pub fn i64 wrap(i64 a, i64 b) {
+    wrap_leaf(a, b) + 1
+}
+
+pub fn i64 once(i64 a, i64 b) {
+    single(a, b) + 1
+}
+
+pub fn i64 cold(i64 a, i64 b) {
+    if (a == 12345)
+        throw "cold";
+    if b == 54321 {
+        sink(tiny_cold(a, b) + tiny_cold(b, a) + mid_cold(a, b) + mid_cold(b, a));
+        throw "colder";
+    }
+    a
+}
+
+fn isize main() {
+    i64 r = wrap_leaf(1, 2) + straight(1, 2) + looped(3, 4) + tail(6, 7) + wrap(8, 9) +
+        once(10, 11) + cold(1, 2);
+    if (r == 0) 1 else 0
+}

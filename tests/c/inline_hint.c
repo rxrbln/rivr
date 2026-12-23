@@ -1,12 +1,12 @@
 // inline is a hint in C: a small function is inlined, a large one with several
-// callers stays a function; always_inline is a demand.
+// callers stays a function, also in a loop; always_inline is a demand.
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 // codegen: x86-64 - small_twice !call ops<=16
 // codegen: x86-64 - large_twice call|tail ops<=24
 // codegen: x86-64 - forced_twice !call
 // codegen: x86-64 - medium_twice call|tail
-// codegen: x86-64 - medium_loop !call
+// codegen: x86-64 - medium_loop call
 #include "rt.h"
 
 #define ROUND(STEP) \
