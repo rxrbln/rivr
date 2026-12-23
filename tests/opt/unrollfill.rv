@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // exit: 143
 // ir-target: x86-64
-// ir-count: 7 store64
+// ir-count: 6 store64
 // A fill can reuse its temporaries even with many arguments live across it.
 import std.string;
 

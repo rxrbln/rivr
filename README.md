@@ -56,9 +56,12 @@ baseline has the instruction. `--cpu +prefetch` adds those `-O3` makes for loops
 The software implementations of square root and fused multiply-add
 share the same bit-cast helpers.
 
-Loops over pointers (`while (p < e)`, `p != e`) and with several counters
+Loops over pointers (`while (p < e)`, `p != e`), with several counters,
+`i <= n`, `i != n`, counters going down (`while (n--)`) and `do` loops
 become loops of one counter for the vectorizer (`comp/linear.cc`), narrow
-indices with a run-time check that they do not wrap. A counter or sum that the
+indices with a run-time check that they do not wrap. A bound `<=` that may be
+the largest 32-bit value on a 32-bit target, where the loop would not end,
+stays scalar. A counter or sum that the
 loop keeps in memory lives in a register in a vectorized copy of the loop, which
 runs where nothing overlaps it. Byte swaps are lane operations, and values
 computed before a widening are computed in the narrow lanes.

@@ -1289,8 +1289,8 @@ struct Linear {
   struct Var {
     Inst *phi = nullptr, *init = nullptr, *next = nullptr;
     i64 d = 0;
-    Inst* ext = nullptr;  // the extension each step goes through
-    Inst* via = nullptr;  // the phi's extension that the loop uses in its place
+    Inst* ext = nullptr;                 // the extension each step goes through
+    Inst* via = nullptr;                 // the phi's extension that the loop uses in its place
     Inst *val = nullptr, *last[2] = {};  // in the loop, and after it (of phi and via)
   };
   struct Taken {  // an instruction out of its block
@@ -1299,9 +1299,15 @@ struct Linear {
     u32 at;
     Inst* args[2];
   };
+  struct Out {  // operand k of w, after the loop: x of the last iteration, q takes it
+    Inst *w, *x, *q;
+    u32 k;
+  };
   Block *H = nullptr, *X = nullptr, *Z = nullptr;
-  Inst* cmp = nullptr;
-  bool own = false;  // a new counter
+  Block *E = nullptr, *L = nullptr;     // a loop tested at its end L: its body, out of H
+  Inst *cmp = nullptr, *end = nullptr;  // the test, L's branch
+  bool own = false;                     // a new counter
+  Vec<Out> outs;
   Vec<Var> vars;
   Vec<Taken> taken;
   Vec<Inst*> made;
