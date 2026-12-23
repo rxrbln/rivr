@@ -21,6 +21,7 @@ enum InstFlag : u8 {
   IF_TC = 1u << 6,
   IF_SIZE = 1u << 7,
 };
+constexpr u8 TY_NO_OVF = 1u << 7;  // with the type: Inst::noOvf
 
 struct Codec {
   bool write;
@@ -174,12 +175,13 @@ struct Codec {
       v.resize(n);
     for (u32 k = 0; k < n; k++) {
       ArgLoc& a = v[k];
-      u8 fl = u8b((a.stack ? 1 : 0) | (a.fp ? 2 : 0) | (a.single ? 4 : 0) | (a.ptr ? 8 : 0) | (a.byte ? 16 : 0));
+      u8 fl = u8b((a.stack ? 1 : 0) | (a.fp ? 2 : 0) | (a.single ? 4 : 0) | (a.ptr ? 8 : 0) | (a.byte ? 16 : 0) | (a.high ? 32 : 0));
       a.stack = (fl & 1) != 0;
       a.fp = (fl & 2) != 0;
       a.single = (fl & 4) != 0;
       a.ptr = (fl & 8) != 0;
       a.byte = (fl & 16) != 0;
+      a.high = (fl & 32) != 0;
       if (a.stack)
         a.off = (i32)svar(a.off);
       else {
@@ -568,7 +570,9 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
              (hasLoc ? IF_LOC : 0) | (i->tc != TC_ANY ? IF_TC : 0) | (i->size ? IF_SIZE : 0);
       }
       u8 opb = c.u8b(c.write ? (u8)i->op : 0);
-      u8 ty = c.u8b(c.write ? i->ty : 0);
+      u8 ty = c.u8b(c.write ? i->ty | (i->noOvf ? TY_NO_OVF : 0) : 0);
+      bool noOvf = ty & TY_NO_OVF;
+      ty &= ~TY_NO_OVF;
       fl = c.u8b(fl);
       if (!c.write) {
         c.chk(opb < (u8)Op::COUNT && ty <= IT_VF16);
@@ -576,6 +580,7 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
         i->sign = (fl & IF_SIGN) != 0;
         i->vol = (fl & IF_VOL) != 0;
         i->ptr = (fl & IF_PTR) != 0;
+        i->noOvf = noOvf;
       }
       if (fl & IF_SIZE)
         i->size = c.u8b(i->size);
@@ -621,7 +626,7 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
         if (isFence(i))
           c.chk((u64)i->imm >> 8 < FENCE_KINDS);
         if (i->op == Op::Load || i->op == Op::Store)
-          c.chk(i->size == 1 || i->size == 2 || i->size == 4 || i->size == 8 || i->size == 16);
+          c.chk(i->size == 1 || i->size == 2 || i->size == 4 || i->size == 8 || i->size == 12 || i->size == 16);
       }
       u32 na = c.cnt(c.write ? i->args.n : 0);
       if (c.write) {
