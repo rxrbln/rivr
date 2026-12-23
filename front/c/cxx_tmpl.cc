@@ -3045,6 +3045,8 @@ void CParser::cxxExplicitInst() {
 }
 
 void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access, const Loc& l, bool inst) {
+  while (key() == K_template && k(1) == T_LT && k(2) == T_GT)  // of a member template of a specialization
+    at += 3;
   // Explicit specialization of class template constructor/destructor: template<> Cls<T>::~Cls();
   {
     CxxScope* cdQsc = nullptr;
@@ -3083,56 +3085,25 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
   }
   Spec sp;
   specifiers(sp);
-  Type* retTy = sp.ty;
-  bool retConst = sp.cnst, retRef = sp.isRef;
-  for (;;) {
-    if (accept(T_STAR)) {
-      retTy = types.ptr(full(retTy, retConst));
-      retConst = false;
-      while (key() == K_const || key() == K_volatile || key() == K_restrict) {
-        if (key() == K_const)
-          retConst = true;
-        at++;
-      }
-      continue;
-    }
-    if (accept(T_AMP)) {
-      retRef = true;
-      continue;
-    }
-    break;
-  }
-  CxxScope* qsc = nullptr;
-  u32 nextOff = 0;
-  if (peekScopePrefix(0, qsc, nextOff))
-    at += nextOff;
-  CxxScope* fsc = qsc ? qsc : sc;
-  CStruct* owner = (qsc && qsc->isClass) ? qsc->cls : (inClass ? curClass : nullptr);
-  Loc nl = loc();
-  Sym nm = key() == K_operator ? parseOperatorName() : ident("function template specialization name");
+  Vec<CxxTmplArg> explArgs;
+  Declor d;
+  d.tmplArgs = &explArgs;
+  declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
+  const Loc nl = d.loc;
+  const Sym nm = d.name;
+  if (!nm)
+    cError(nl, "expected the name of a specialization");
+  CxxScope* fsc = d.qualScope ? d.qualScope : sc;
+  CStruct* owner = d.qualScope && d.qualScope->isClass ? d.qualScope->cls : (inClass ? curClass : nullptr);
   Ent* ve = cxxLookupInScope(fsc, nm, false);
   CxxVarTmpl* vt = ve && ve->k == Ent::VarTmpl ? ve->vtmpl : nullptr;
-  Vec<CxxTmplArg> explArgs;
-  if (k() == T_LT)
-    parseTemplateArgs(explArgs, vt ? &vt->params : nullptr);
-  Declor d;
-  d.name = nm;
-  d.loc = nl;
-  d.qualScope = qsc;
-  d.isRef = retRef;
-  CStruct* savedCls = curClass;
-  if (owner)
-    curClass = owner;
-  d.ty = suffix(retTy, &d.params, retConst, false, retRef, &d);
-  curClass = savedCls;
-  d.cnst = retConst;
   if (!isFnType(d.ty)) {
     if (vt) {
       cxxVarArgs(vt, explArgs, nl);
       if (inst) {
         cxxInstVar(instantiateVarTmpl(vt, explArgs, nl)->var);
       } else {
-        sp.inl |= retConst || sp.isConstexpr;
+        sp.inl |= d.cnst || sp.isConstexpr;
         vt->instMap.set(mangleTmplArgs(explArgs), cxxDefineVarInst(vt, explArgs, d, sp));
       }
       expect(T_SEMI);

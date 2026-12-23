@@ -1938,6 +1938,12 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
       d.name = toks[at++].s;
       attributes(d.attrs);
     }
+    if (d.tmplArgs && d.name && k() == T_LT) {
+      const Ent* e = cxxLookupInScope(d.qualScope ? d.qualScope : curClass ? curClass->scope
+                                                                           : curNs,
+                                      d.name, false);
+      parseTemplateArgs(*d.tmplArgs, e && e->k == Ent::VarTmpl ? &e->vtmpl->params : nullptr);
+    }
   } else if (k() == T_IDENT && !key()) {
     d.name = toks[at++].s;
   }

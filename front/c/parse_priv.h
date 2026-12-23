@@ -688,6 +688,7 @@ struct Declor {
   Vec<Sym> emptyPacks;
   u32 reqTok = 0;
   Spec* attrs = nullptr;  // takes the attributes after the name
+  Vec<CxxTmplArg>* tmplArgs = nullptr;  // takes those after the name of a specialization
 };
 struct Spec {
   Type* ty = nullptr;
