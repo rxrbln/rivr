@@ -5067,7 +5067,7 @@ struct Vectorizer : VecBase {
       ts.push(v[j]);
     for (u32 w = 1; w < n; w *= 2)
       for (u32 j = 0; j + w < n; j += 2 * w)
-        ts[j] = make(b, op, ts[j]->ty, ts[j], ts[j + w]);
+        ts[j] = op == Op::SMin || op == Op::SMax ? minMax(b, op, ts[j]->ty, ts[j], ts[j + w]) : make(b, op, ts[j]->ty, ts[j], ts[j + w]);
     return ts[0];
   }
   RIVR_NOINLINE void latchBr(Block* from, Block* back, Block* out, bool counted, bool eqEnd, Inst* cPhi, Inst* cZero,
