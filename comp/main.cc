@@ -652,15 +652,23 @@ extern "C"
     // the program writes with system calls, ours must be out first
     fflush(stdout);
     fflush(stderr);
-    // argv[0] main's source file, then the arguments after --, null last
+    // argv[0] main's source file, then the arguments after --, null last;
+    // behind it the environment, as the kernel places it
     const IRFunc* mf = M.funcs[M.mainIdx];
     Vec<char*> args;
     args.push((char*)(mf->loc.file < srcFiles.n ? srcFiles[mf->loc.file].name : inputs[0]));
     for (int i = progArgs; i < argc; i++)
       args.push(argv[i]);
     args.push(nullptr);
+    const intptr_t nargs = (intptr_t)args.n - 1;
+#ifndef _WIN32
+    extern char** environ;
+    for (char** e = environ; e && *e; e++)
+      args.push(*e);
+#endif
+    args.push(nullptr);
     stackRoom(false);
-    i64 r = jitCallMain(img, o, M.mainIdx, mf->retTy, T->is64, mf->nparams != 0, (intptr_t)args.n - 1, args.p);
+    i64 r = jitCallMain(img, o, M.mainIdx, mf->retTy, T->is64, mf->nparams != 0, nargs, args.p);
     return done((int)r);
   }
   if (object || shared) {
