@@ -1072,7 +1072,12 @@ Working end to end on all targets:
   Pentium 8505 in cycles against GCC: SQLite +8.0% to +5.4% on the P-core,
   +8.3% to +6.0% on an E-core, for 0.5% (bzip2) to 4.3% (SQLite) more
   `.text`. Without padding for blocks estimated to run in under 1/8 of the
-  calls most of the gain was lost.
+  calls most of the gain was lost. That was with the former branch
+  estimates: with those checked against profiles, jump targets estimated
+  to run less than an eighth as often as their function is entered stay
+  unpadded, for `.text` 2.6% (SQLite), 1.8% (PCRE2), 1.6% (zstd), 0.6%
+  (Lua) and 0.3% (bzip2) smaller and cycles within the runs' spread on
+  both of the Pentium's cores (SQLite P-core +0.7%, E-core -2.1%).
 - Emission bypasses blocks of only a jump (branches go to its target,
   blocks nobody reaches disappear) before it drops jumps to the following
   block and inverts conditional branches over it.
@@ -1286,6 +1291,24 @@ Working end to end on all targets:
   compare folded in (a compare of the block that only selects and its
   branch use is computed again by each, not materialized and tested); the others (RISC-V, the G3 and G4) get the branch
   free `b ^ ((a ^ b) & -c)` from the generic expansion.
+- Passes measured again by turning each off (2026-12-23; executed
+  instructions of the benchmark tests on x86-64 and PowerPC, of bzip2,
+  Lua, PCRE2, SQLite and zstd on x86-64, cycles on a Pentium Gold 8505).
+  Machine loop-invariant motion on x86-64: the tests +0.4% to +6.3%
+  without it (SciMark), the programs unchanged: stays. Common code
+  hoisting: SciMark +2.2% (PowerPC +7.4%) without it, CoreMark -1.2%, the
+  programs -0.2% to -0.4%: stays. Bounded increments: bzip2 +0.7% without
+  it for 0.1% to 0.5% of the text: stays. Redundant load elimination in
+  the optimizer's second round: no instruction of any test or program
+  changed, 1.6% of SQLite's compile: it runs in the first round only.
+  If-conversion: without it the image kernels fall to a twelfth (the
+  vectorizer needs the selects), Adler-32's sums to a fifth, Richards
+  takes 4% to 13% longer on the Pentium: stays; it costs CoreMark 1.3% to
+  3.2% and LINPACK 100 2.9% to 4.6% there, and where a select is mask
+  arithmetic (the G3 and G4: six instructions for `if (i == 0) i = 16`)
+  SciMark's Monte Carlo 32% more instructions, CoreMark and Dhrystone 7%,
+  while SHA-256, Adler-32 and the 32-bit multiplications run 11% to 18%
+  more without it.
 - Shared condition flags (`ISel::flagsHold`, `flagsSet` in
   `codegen/isel.h`): the users of one compare in a block (its selects,
   `setcc`/`cset` and the branch) compare once while no instruction

@@ -8234,7 +8234,9 @@ RIVR_NOINLINE void Opt::fixpoint(bool late) {
       promote();
       deadSlots();
     }
-    loads();
+    // a second round found nothing in the kernels and five C programs, for 1.6% of the compile
+    if (!round)
+      loads();
     thread();
     clean();
     u64 c4 = f->cfgEpoch;
