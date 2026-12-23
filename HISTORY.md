@@ -8808,7 +8808,10 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   `bla`); dual-instruction mode only for single block `bla`
   loops of one-word instructions; the pipelined loops fuse loop-invariant
   `FMUL` + `FADD`/`FSUB` into dual-operation `pfam`/`pfsm` (`r2p1`/`r2s1`
-  with KR), but do not use `pfld` (it reads the data cache on a hit and
+  with KR) and step a pointer in one of its float accesses (autoincrement,
+  the other accesses relative to it, its registers rebuilt after the
+  kernel: linpack -O3 -8.1 %, scimark -3.3 % executed instructions), but do
+  not use `pfld` (it reads the data cache on a hit and
   only does not fill it on a miss, PRM 5-4: a candidate for long streams, to
   be measured on the machine), `KI`/`T` dual-op paths, or the bypass
   of a popped result into its consumer; a
@@ -8816,8 +8819,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   indexed or non-affine stores stay unpipelined; division and square root are calls
   of correct but long helpers (the `frcp`/`frsqr` estimates could start
   them). Not run on the real machine. Next, by estimated benefit:
-  autoincrement in pipelined loops (daxpy 19 to 13 pairs), dual mode for
-  straight-line code, a two-slot machine for the shared list scheduler (half
+  dual mode for straight-line code, a two-slot machine for the shared list scheduler (half
   of the dual pairs have `d.fnop` as their FP half), reductions by `m12apm`.
 - JIT, current scope:
   - It runs a whole program: there are no calls from rivr into host

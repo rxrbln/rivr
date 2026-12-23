@@ -19,7 +19,8 @@
 // loop becomes S - 1 prologue runs, the kernel N - S + 1 times and S - 1
 // drain runs; in runs without its data a node is left out, a pipelined
 // operation pushes f0 instead (the pops go on). The original loop stays
-// for N < S and for pointers whose ranges overlap at run time. Every
+// for N < S and for pointers whose ranges overlap at run time. In the
+// kernel a float access steps its pointer (autoincrement). Every
 // schedule is checked by simulating its runs against the loop's own
 // definitions before it is used.
 #include "i860.h"
@@ -236,6 +237,17 @@ struct Pipeliner {
   Vec<i32> dualMul, dualAdd;
   Vec<u32> dualX, dualY, dualOps;
 
+  // a pointer the kernel steps in one of its accesses (autoincrement): the
+  // address of that access, node, stays in base
+  struct Update {
+    u32 root, node, base;
+    i64 step;
+  };
+  Vec<Update> updates;
+  Vec<u32> chainRoot;  // per node: a copy or sum of root plus chainOff, 0 none
+  Vec<i64> chainOff;
+  Vec<u8> dropped;  // nodes the updates replace in the kernel
+
   Vec<u32>& defs(u32 r) { return defsOf[r - VREG0]; }
 
   RIVR_NOINLINE bool analyze() {
@@ -298,6 +310,8 @@ struct Pipeliner {
     auto val = [&](u32 r) { return set[r - VREG0] ? cur[r - VREG0] : Val{r, 0, true}; };
     Vec<Val> baseVal;
     baseVal.resize(n);
+    chainRoot.assign(n, 0);
+    chainOff.assign(n, 0);
     for (u32 j = 0; j < n; j++) {
       const MInst& m = body[j];
       bool ld = isLoad(m.op) && m.op != LDLX, st = isStore(m.op);
@@ -320,6 +334,10 @@ struct Pipeliner {
       }
       cur[d - VREG0] = v;
       set[d - VREG0] = 1;
+      if (v.known) {
+        chainRoot[j] = v.root;
+        chainOff[j] = v.off;
+      }
     }
     for (u32 r : touched) {
       rootStep[r - VREG0] = INT64_MIN;
@@ -824,6 +842,50 @@ struct Pipeliner {
     return true;
   }
 
+  // the kernel's displacement of access j from the base of update u
+  i64 updateDisp(const Update& u, u32 j) {
+    if (j == u.node)
+      return u.step;
+    i64 its = (i64)stage[u.node] - (i64)stage[j] + (pos[j] < pos[u.node]);
+    return its * u.step + acc[j].off - acc[u.node].off;
+  }
+  // the pointers only accesses read: one of them, a float access, steps it
+  RIVR_NOINLINE void planUpdates() {
+    updates.clear();
+    dropped.assign(n, 0);
+    for (u32 r : touched) {
+      i64 step = rootStep[r - VREG0];
+      if (rootDef[r - VREG0] < 0 || !step || step == INT64_MIN)
+        continue;
+      bool ok = true;
+      for (u32 j = 0; j < n; j++) {
+        ok &= chainRoot[j] != r || defs(body[j].r[0]).n == 1;
+        for (const Use& u : uses[j])
+          if (u.reg == r || (u.def >= 0 && chainRoot[(u32)u.def] == r))
+            ok &= chainRoot[j] == r || affineBase(j, u.slot);
+      }
+      for (u32 a = 0; ok && a < n; a++) {
+        u16 op = body[a].op;
+        if (acc[a].kind != A_ROOT || acc[a].root != r || (op != FLDL && op != FLDD && op != FSTL && op != FSTD))
+          continue;
+        Update u{r, a, 0, step};
+        bool fits = true;
+        for (u32 j = 0; j < n; j++)
+          if (acc[j].kind == A_ROOT && acc[j].root == r) {
+            i64 d = updateDisp(u, j);
+            fits &= fits16(d) && !(d & (i64)(acc[j].size - 1));
+          }
+        if (!fits)
+          continue;
+        u.base = f.newVreg(RC_INT);
+        updates.push(u);
+        for (u32 j = 0; j < n; j++)
+          dropped[j] |= chainRoot[j] == r;
+        break;
+      }
+    }
+  }
+
   // --- code ---
   RIVR_NOINLINE u32 newBlock() {
     f.blocks.add();
@@ -860,6 +922,24 @@ struct Pipeliner {
         }
       }
       m.imm = acc[j].off + acc[j].step * delta;
+      for (const Update& u : updates) {
+        if (kind != 1 || u.root != acc[j].root)
+          continue;
+        m.r[slot] = u.base;
+        m.imm = updateDisp(u, j);
+        if (j != u.node)
+          continue;
+        m.aux |= AUX_UPD;
+        if (slot) {
+          m.nd = 2;
+          m.r[2] = u.base;
+        } else {
+          m.nd = 1;
+          m.r[2] = m.r[1];
+          m.r[1] = u.base;
+          m.flags |= MF_SIDE;
+        }
+      }
     }
     out.push(m);
   }
@@ -870,7 +950,7 @@ struct Pipeliner {
       ord.push(j);
     msort(ord, [&](u32 a, u32 b) { return pos[a] < pos[b]; });
     for (u32 j : ord) {
-      if (dualMode && dualAdd[j] >= 0)
+      if ((dualMode && dualAdd[j] >= 0) || (kind == 1 && dropped[j]))
         continue;
       if (dualMode && dualMul[j] >= 0) {
         u32 di = dualIdx(j), m = (u32)dualMul[j], aOwn = dualAddOwner(di), pOwn = dualPopOwner(di);
@@ -890,6 +970,7 @@ struct Pipeliner {
   }
 
   RIVR_NOINLINE void generate() {
+    planUpdates();
     MInst bla = f.blocks[h].insts[(u32)lastReal(f.blocks[h].insts, (u32)lastReal(f.blocks[h].insts, f.blocks[h].insts.n))];
     MInst prime;
     u32 o = newBlock(), pro = newBlock(), kb = newBlock(), dr = newBlock();
@@ -941,6 +1022,8 @@ struct Pipeliner {
       }
       for (u32 r = 0; r + 1 < S; r++)
         run(out, r, 0);
+      for (const Update& u : updates)
+        pushI(out, ADDI, u.base, u.root, ((i64)stage[(u32)rootDef[u.root - VREG0]] - (i64)stage[u.node] - 1) * u.step + acc[u.node].off);
       pushI(out, ADDI, cnt2, cnt, -((i64)S - 1));
       MInst& li = pushI(out, LI, step2, 0, -1);
       li.nu = 0;
@@ -964,9 +1047,24 @@ struct Pipeliner {
       f.blocks[kb].succs.push(dr);
     }
     {
-      Vec<MInst> out;
+      Vec<MInst> out, runs;
       for (u32 r = 0; r + 1 < S; r++)
-        run(out, r, 2);
+        run(runs, r, 2);
+      // the replaced registers as the kernel's last run would leave them
+      for (const Update& u : updates)
+        for (u32 j = 0; j < n; j++) {
+          if (chainRoot[j] != u.root)
+            continue;
+          u32 c = body[j].r[0];
+          bool used = live(x, c);
+          for (const MInst& m : runs)
+            for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++)
+              used |= m.r[k] == c;
+          if (used)
+            pushI(out, ADDI, c, u.base, ((i64)stage[u.node] - (i64)stage[j]) * u.step + chainOff[j] - acc[u.node].off);
+        }
+      for (const MInst& m : runs)
+        out.push(m);
       MInst& j = pushP(out, P_J);
       j.sym = x;
       f.blocks[dr].insts = std::move(out);
@@ -1045,6 +1143,35 @@ struct Pipeliner {
     return g1;
   }
 
+  // d = s, d = d + c as d = s + c: one definition of the stepped pointer
+  RIVR_NOINLINE void joinSteps() {
+    auto names = [](const MInst& m, u32 from, u32 to, u32 r) {
+      bool any = false;
+      for (u32 k = from; k < to; k++)
+        any |= m.r[k] == r;
+      return any;
+    };
+    for (u32 j = 1; j < body.n; j++) {
+      u32 d = body[j].r[0];
+      if (body[j].op != ADDI || body[j].r[1] != d)
+        continue;
+      u32 k = j;
+      while (k-- > 0 && !names(body[k], 0, (u32)body[k].nd + body[k].nu, d))
+        ;
+      if (k >= j || body[k].op != P_MV || body[k].r[0] != d)
+        continue;
+      u32 s = body[k].r[1];
+      bool kept = s != d;
+      for (u32 q = k + 1; q < j; q++)
+        kept &= !names(body[q], 0, body[q].nd, s);
+      if (!kept)
+        continue;
+      body[j].r[1] = s;
+      body.erase(k);
+      j--;
+    }
+  }
+
   RIVR_NOINLINE bool loop(u32 hb) {
     h = hb;
     {
@@ -1088,6 +1215,7 @@ struct Pipeliner {
         body.push(li[k]);
       }
     }
+    joinSteps();
     p = NONE;
     for (u32 q : preds[h]) {
       if (q == l || q == h)

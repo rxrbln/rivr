@@ -1,0 +1,53 @@
+// i860 -O3: pointers stepped by one of their accesses, values live after the loop
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// flags: -O3 -ffp-contract=off -fno-associative-math
+import std;
+[600]f64 x, y;
+[600]f32 p, q;
+
+fn daxpy(*f64 dx, *f64 dy, f64 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dy[i] += a * dx[i];
+}
+
+fn saxpy(*f32 dx, *f32 dy, f32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dy[i] = dy[i] + a * dx[i] - dx[i + 1];
+}
+
+fn *f64 fill(*f64 d, f64 v, isize n) {
+    *f64 e = d;
+    for (isize i = 0; i < n; i += 1) {
+        *e = v * 1.5 + *e;
+        e = &e[1];
+    }
+    e
+}
+
+fn isize main() {
+    fn (*f64, *f64, f64, isize) f = daxpy;
+    fn (*f32, *f32, f32, isize) g = saxpy;
+    fn *f64(*f64, f64, isize) h = fill;
+    for (isize n = 0; n < 40; n += 1) {
+        for (isize i = 0; i < 600; i += 1) {
+            x[i] = (i * 3 + n) as f64;
+            y[i] = (i & 31) as f64 * 0.5;
+            p[i] = (i * 5 - n) as f32;
+            q[i] = (i & 15) as f32 * 0.25;
+        }
+        isize m = if (n < 30) n else n * 13;
+        f(&x[1], &y[2], 3.0, m);
+        g(&p[1], &q[3], 0.5, m);
+        *f64 e = h(&x[5], 2.0, m);
+        f64 s = 0.0;
+        f32 t = 0.0;
+        for (isize i = 0; i < 600; i += 1) {
+            s = s * 0.75 + y[i] + x[i];
+            t = t * 0.75 + q[i];
+        }
+        i64 b = bitcast(s);
+        printf("%d %d %d %d\n", n, b, (t * 1000.0) as i64, ((e as isize) - (&x[0] as isize)));
+    }
+    0
+}
