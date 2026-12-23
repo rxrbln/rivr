@@ -2628,9 +2628,10 @@ prefix, x32's kernels run at the same speed within the spread (`planar-y`
 User-mode cycles of C programs built by rivr's C front end and gcc, both
 `-O2` and static, one run each on 2026-12-23; rivr 02d8c38ff with
 frequency-weighted spilling, shared compares and aligned jump targets
-(before) and c612f4937 (new: branch heuristics checked against profiles,
+(before) and 781845e78 (new: branch heuristics checked against profiles,
 loop frequencies by cyclic probability, callee-saved registers saved where
-they are needed, late placement, inlining limits by call site frequency).
+they are needed and weighed against memory, late placement, inlining limits
+by call site frequency, value bounds on demand).
 Pentium Gold 8505: gcc 16.1.0 `-march=nocona`, position-dependent code
 (rivr's x86-64 baseline with `-fno-pie`), zstd without its run-time choice of
 BMI2 (`-DDYNAMIC_BMI2=0`). Snapdragon X1E: gcc 16.1.0, ARMv8.0 of both, rivr
@@ -2640,25 +2641,29 @@ the Pentium's.
 
 | cycles against gcc | P-core, before | new | E-core, before | new | X1E, before | new | instructions, before | new | `.text`, new |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bzip2 `-9` | +2.0% | +1.8% | -0.5% | -0.8% | +3.9% | +3.8% | -0.7% | -1.0% | +1.5% |
-| Lua 5.5.1 | +0.5% | -4.2% | +1.3% | -5.4% | +2.9% | -2.9% | -2.4% | -3.2% | +3.6% |
-| PCRE2 10.50 | +0.9% | -0.5% | +4.8% | -0.6% | +0.8% | -2.0% | +5.5% | -0.1% | +13.5% |
-| SQLite 3.54.1 | +4.6% | +3.4% | +5.0% | +3.7% | +0.3% | +2.8% | +4.7% | +3.9% | +7.5% |
-| zstd 1.6.0 `-d` | -5.6% | -4.6% | +1.1% | +2.4% | -2.7% | -0.6% | -1.9% | -2.4% | +18.0% |
-| zstd 1.6.0 `-3` | -4.2% | +2.3% | -0.1% | +5.4% | +4.4% | -4.8% | -1.3% | -1.8% | +18.0% |
+| bzip2 `-9` | +2.0% | +0.8% | -0.5% | -0.3% | +3.9% | +4.0% | -0.7% | -1.1% | +1.5% |
+| Lua 5.5.1 | +0.5% | -4.3% | +1.3% | -3.9% | +2.9% | -4.6% | -2.4% | -3.3% | +3.5% |
+| PCRE2 10.50 | +0.9% | -0.8% | +4.8% | -3.1% | +0.8% | -1.5% | +5.5% | -0.1% | +13.5% |
+| SQLite 3.54.1 | +4.6% | +3.5% | +5.0% | +4.7% | +0.3% | +2.6% | +4.7% | +2.9% | +7.5% |
+| zstd 1.6.0 `-d` | -5.6% | -6.2% | +1.1% | +2.2% | -2.7% | +0.5% | -1.9% | -2.5% | +18.0% |
+| zstd 1.6.0 `-3` | -4.2% | +0.3% | -0.1% | +0.0% | +4.4% | -1.1% | -1.3% | -1.8% | +18.0% |
 
 SQLite's `.text` is 2.09 MB (gcc 1.95 MB; 2.32 MB before the inlining
 limits followed the call sites' frequencies, which cost SQLite 1% to 2% of
 its cycles on the Pentium).
 
-The kernels (`make bench`, one run of c612f4937 on each machine) are within
-their run-to-run spread of e31a0fa1d's, with two exceptions since the branch
-heuristics changed: Richards (X1E 28.2 to 29.8 ms, Pentium scalar build 23.9
+The kernels (`make bench`, one run of 781845e78 on each machine) are within
+their run-to-run spread of e31a0fa1d's (single values on the Pentium moved
+by up to 10% between runs of one binary that day), with three exceptions.
+Dhrystone on the X1E gains 6.4% (227,011 to 241,450 DMIPS) with the
+callee-saved registers weighed against memory. Since the branch heuristics
+changed, Richards is slower (X1E 28.2 to 29.9 ms, Pentium scalar build 23.9
 to 26.3 ms; 22% more taken branches, `st == S_WAITPKT` and its like are no
-longer predicted), and CoreMark on the Pentium's P-core (47,159 / 46,157 /
-46,505 to 42,446 / 44,464 / 43,214 for the avx2, scalar and vec builds) with
-0.3% fewer instructions, byte-identical hot loops in `core_bench_list` and no
-change on the E-core or the X1E (58,398): not located.
+longer predicted), and CoreMark on the Pentium's P-core lower (47,159 /
+46,157 / 46,505 to 42,473 / 44,213 / 43,512 for the avx2, scalar and vec
+builds) with 0.3% fewer instructions, byte-identical hot loops in
+`core_bench_list` and no change on the E-core or the X1E (58,405): not
+located.
 
 ### rivr, gcc, clang and tcc
 
