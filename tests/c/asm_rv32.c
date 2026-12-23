@@ -35,6 +35,8 @@ int main(void) {
   I(write_(1, "ecall ", 6));
 #ifdef __riscv_float_abi_double
   I(__riscv_flen == 64);
+#elif defined __riscv_float_abi_single
+  I(__riscv_flen == 32);
 #elif defined __riscv_float_abi_soft
 #ifdef __riscv_flen
 #error no float registers
