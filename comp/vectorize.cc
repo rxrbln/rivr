@@ -5805,12 +5805,14 @@ struct Vectorizer : VecBase {
     G = block();
     Vec<Inst*> unsafe;
     Inst* minEnd = nullptr;
+    // Test the first vector's last index in the entry guard when it cannot wrap,
+    // for sums too: no lanes to add up where the scalar loop does all.
+    if (u32 lanes = vbytes() / S; lanes && !cmp->imm && i0->op == Op::Const &&
+                                  (repeat ? nchecks && cmp->op == Op::LtS : reds.n && !tail && n->op != Op::Const && i0->imm >= 0) &&
+                                  i0->imm <= (INT64_MAX >> (64 - M.wordBits)) - (lanes - 1))
+      minEnd = k(G, i0->imm + (lanes - 1));
     if (repeat) {
-      // Test the first vector's last index in the entry guard when it cannot wrap.
       u32 lanes = vbytes() / S;
-      i64 max = INT64_MAX >> (64 - M.wordBits);
-      if (nchecks && cmp->op == Op::LtS && !cmp->imm && i0->op == Op::Const && i0->imm <= max - (lanes - 1))
-        minEnd = k(G, i0->imm + (lanes - 1));
       Block* b = cleanup ? cleanup : G;
       repeatTail = minEnd ? k(b, 1) : fits(b, use(i0, b), lanes, true);
     }
@@ -5825,7 +5827,7 @@ struct Vectorizer : VecBase {
     // when i0 <= n is not yet known, GC checks it before entering G's splats
     bool pl = peel != ~0u;
     bool known = i0->op == Op::Const && i0->imm == 0 && cmp->op == Op::LtU;
-    bool ordered = pl || known;
+    bool ordered = pl || (known && !minEnd);
     if (pl || !ordered)
       G = block();
     // the scalar loop finishes fixed width loops, partial vectors / exact tails the others

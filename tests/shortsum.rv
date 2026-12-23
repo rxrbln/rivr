@@ -1,0 +1,49 @@
+// sums of fewer elements than one vector go to the scalar loop at once
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// flags: -O3
+// modes: soft ext
+import std;
+
+[80]u8 a;
+[80]i16 b;
+
+fn i32 dot(*u8 a, *i16 b, isize n) {
+    i32 s = 5;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] as i32 * b[i] as i32;
+    s
+}
+
+fn u32 bytes(*u8 a, usize n) {
+    u32 s = 0;
+    for (usize i = 0; i < n; i += 1)
+        s += a[i] as u32;
+    s
+}
+
+fn i32 from(*i16 b, isize n) {
+    i32 s = 0;
+    for (isize i = 3; i < n; i += 1)
+        s += b[i] as i32;
+    s
+}
+
+fn i16 least(*i16 b, isize n) {
+    i16 m = 32767;
+    for (isize i = 0; i < n; i += 1)
+        m = min(m, b[i]);
+    m
+}
+
+fn main() {
+    for (isize i = 0; i < 80; i += 1) {
+        a[i] = (i * 37) as u8;
+        b[i] = (i * 1013 % 3001 - 1500) as i16;
+    }
+    for (isize n = -1; n < 70; n += if (n < 20) 1 else 7) {
+        usize u = max(n, 0) as usize;
+        printf("%d %d %u %d %d\n", n, dot(&a[0], &b[0], n), bytes(&a[0], u), from(&b[0], n),
+            least(&b[0], n));
+    }
+}
