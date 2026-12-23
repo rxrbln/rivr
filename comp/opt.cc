@@ -8089,7 +8089,7 @@ RIVR_NOINLINE void Opt::fixpoint(bool late) {
     return;
   }
   bool didAny = false;
-  for (u32 round = 0; round < 4; round++) {
+  for (u32 round = 0; round < 2; round++) {
     bool any = false;
     auto clean = [&](bool cyc = false) {
       if (changed) {
