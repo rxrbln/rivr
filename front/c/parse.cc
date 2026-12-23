@@ -127,7 +127,7 @@ void CParser::cxxKeepEnv(CStruct* d) {
   d->env = A.make<Vec<Pair<Sym, Ent*>>>();
   for (u32 i = hidden.n ? hidden.back() : outerUndo; i < undo.n; i++) {
     const Ent* e = (undo[i].tag ? tags : names)[undo[i].s];
-    if (!e || (e->depth <= 1 && !e->outer))
+    if (!e || (e->depth <= 1 && !e->outer && !e->isTmplParam))  // of the file: found by scope
       continue;
     Ent* c = outer(e);
     if (e->valPack) {
