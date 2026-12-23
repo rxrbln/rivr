@@ -130,6 +130,7 @@ static constexpr char opNames[] =
     "jmp\0"
     "la\0"
     "laf\0"
+    "lit\0"
     "gp\0"
     "lab\0"
     "callsys\0"
@@ -247,6 +248,7 @@ const OpInfo info[OP_COUNT] = {
     {F_BR, 0x31, 0},
     {F_BR, 0x35, 0},
     {F_MISC, 0x18, 0x0000},
+    {F_P, 0, 0},
     {F_P, 0, 0},
     {F_P, 0, 0},
     {F_P, 0, 0},
@@ -444,6 +446,7 @@ void Alpha::schedInfo(const MInst& m, SchedInfo& s) {
       {P_MV, scOp(OC_ALU)},
       {P_LA, scOp(OC_ALU)},
       {P_LAF, scOp(OC_ALU)},
+      {P_LIT, scLd(OC_LOAD, 4)},
       {P_FMV, scOp(OC_FADD)},
       {LDA, scOp(OC_ALU)},
       {LDAH, scOp(OC_ALU)},
@@ -747,6 +750,10 @@ struct AlphaEmitter : Emitter {
         break;
       case P_CALLR: b32(jmp(1, RA, m.r[0], 0)); break;
       case P_TAIL:
+        if (m.nu) {
+          b32(jmp(0, ZERO, m.r[0], 0));
+          break;
+        }
         reloc(REL_BRADDR, RS_FUNC, m.sym);
         b32(bra(OP_BR, ZERO, 0));
         break;
@@ -756,6 +763,10 @@ struct AlphaEmitter : Emitter {
         reloc(REL_GPREL_PAIR, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
         b32(mem(OP_LDAH, m.r[0], m.r[1], 0));
         b32(mem(OP_LDA, m.r[0], m.r[0], 0));
+        break;
+      case P_LIT:
+        reloc(REL_LITERAL, RS_FUNC, m.sym);
+        b32(mem(0x29, m.r[0], m.r[1], 0));
         break;
       // the br's PC is the ldah's address, which GPDISP refers to
       case P_GP:
@@ -833,25 +844,25 @@ void Alpha::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put32(o.text, mem(OP_LDA, 2, A0, 0));                                    // $2 = cursor
     put32(o.text, mem(OP_LDA, 3, A0, 1344));                                 // $3 = end
     // Zero loop: stq zero, 0($2); lda $2, 8($2); cmpult $2, $3, $4; bne $4, -4
-    put32(o.text, mem(0x2D, ZERO, 2, 0));                                    // stq zero, 0($2)
-    put32(o.text, mem(OP_LDA, 2, 2, 8));                                     // lda $2, 8($2)
-    put32(o.text, opr(0x10, 0x1D, 2, 3, 4));                                 // cmpult $2, $3, $4
-    put32(o.text, bra(0x3D, 4, -4));                                         // bne $4, -4
+    put32(o.text, mem(0x2D, ZERO, 2, 0));     // stq zero, 0($2)
+    put32(o.text, mem(OP_LDA, 2, 2, 8));      // lda $2, 8($2)
+    put32(o.text, opr(0x10, 0x1D, 2, 3, 4));  // cmpult $2, $3, $4
+    put32(o.text, bra(0x3D, 4, -4));          // bne $4, -4
     // Populate abi::IoRing: [a0+4]=1 (sq_tail), [a0+16]=16 (cap), [a0+20]=15 (mask),
     // [a0+64]=5 (kExit byte), [a0+92]=$1 (exit code u32)
     put32(o.text, mem(OP_LDA, 2, ZERO, 1));
-    put32(o.text, mem(0x2C, 2, A0, 4));                                      // stl $2, 4(a0)
+    put32(o.text, mem(0x2C, 2, A0, 4));  // stl $2, 4(a0)
     put32(o.text, mem(OP_LDA, 2, ZERO, 16));
-    put32(o.text, mem(0x2C, 2, A0, 16));                                     // stl $2, 16(a0)
+    put32(o.text, mem(0x2C, 2, A0, 16));  // stl $2, 16(a0)
     put32(o.text, mem(OP_LDA, 2, ZERO, 15));
-    put32(o.text, mem(0x2C, 2, A0, 20));                                     // stl $2, 20(a0)
+    put32(o.text, mem(0x2C, 2, A0, 20));  // stl $2, 20(a0)
     put32(o.text, mem(OP_LDA, 2, ZERO, 5));
-    put32(o.text, mem(0x0E, 2, A0, 64));                                     // stb $2, 64(a0)
-    put32(o.text, mem(0x2C, 1, A0, 92));                                     // stl $1, 92(a0)
-    put32(o.text, mem(OP_LDA, A0 + 1, ZERO, 0));                             // a1 = 0 (flags)
-    put32(o.text, mem(OP_LDA, V0, ZERO, 1));                                 // v0 = 1 (kRingEnter)
-    put32(o.text, 0x00000083);                                               // callsys
-    put32(o.text, bra(OP_BR, ZERO, -1));                                     // spin if exit returns
+    put32(o.text, mem(0x0E, 2, A0, 64));          // stb $2, 64(a0)
+    put32(o.text, mem(0x2C, 1, A0, 92));          // stl $1, 92(a0)
+    put32(o.text, mem(OP_LDA, A0 + 1, ZERO, 0));  // a1 = 0 (flags)
+    put32(o.text, mem(OP_LDA, V0, ZERO, 1));      // v0 = 1 (kRingEnter)
+    put32(o.text, 0x00000083);                    // callsys
+    put32(o.text, bra(OP_BR, ZERO, -1));          // spin if exit returns
     o.startSize = o.text.n - o.startOff;
     return;
   }
@@ -898,14 +909,20 @@ const char* Alpha::regName(u32 r, char* buf) {
 }
 
 u8 Alpha::symKind(u16 op) {
+  if (op == P_LIT)
+    return SYM_FUNC;
   return stdSymKind(op, op == P_J || op == P_LAB || (op < OP_COUNT && info[op].fmt == F_BR), P_CALL, P_TAIL, P_LAF, P_LA);
 }
 
-// BRADDR for bsr; GPDISP from the ldah to its lda 4 bytes on; the gp
+// BRADDR for bsr; LITERAL for an address in the GOT; GPDISP from the ldah to its lda 4 bytes on; the gp
 // relative pair of ldah and lda (or the access)
 void Alpha::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   if (r.kind == REL_BRADDR) {
     out.push(ElfReloc{r.off, 7, 0, false});
+    return;
+  }
+  if (r.kind == REL_LITERAL) {
+    out.push(ElfReloc{r.off, 4, 0, false});
     return;
   }
   if (r.kind == REL_GPDISP) {

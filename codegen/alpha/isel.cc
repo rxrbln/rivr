@@ -425,9 +425,26 @@ struct Sel : ISel {
     c.nu = 1;
     c.r[0] = PV;
   }
+  // functions of other objects take their gp from $27
+  bool external(u32 sym) {
+    const IRFunc& fn = *M.funcs[sym];
+    return tgt->object && (fn.imported || fn.weak || fn.replaceable);
+  }
+  void abiCallDir(MInst& c, u32 sym) override {
+    if (!external(sym)) {
+      c.sym = sym;
+      return;
+    }
+    if (c.op == P_CALL)
+      c.op = P_CALLR;
+    c.nu = 1;
+    c.r[0] = PV;
+    putI(P_LIT, PV, gp(), 0).sym = sym;
+  }
   void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
   bool tailOk(Inst*) override { return true; }
+  u32 tailReg() override { return PV; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   // number in v0, arguments in a0-a5

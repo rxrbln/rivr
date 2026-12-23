@@ -255,7 +255,7 @@ struct Sel : ISel {
     putI(P_MV, w64 ? R31 : R22, tgt);
   }
   void abiCallDir(MInst& c, u32 sym) override {
-    if (w64 && callStack) {
+    if (w64 && callStack && c.op == P_CALL) {
       putI(LDO, RET1, SP, callBlock + 64);
       c.aux |= mask(RET1);
     }

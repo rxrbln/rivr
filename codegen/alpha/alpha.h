@@ -154,10 +154,11 @@ enum Op : u16 {
   P_J,
   P_CALL,
   P_CALLR,  // jsr through $27 (r[0])
-  P_TAIL,   // br to function sym: a sibling call (aux as P_CALL's)
+  P_TAIL,   // br to function sym or jmp through $27 (r[0]): a sibling call (aux as P_CALL's)
   P_JR,     // jmp through r[0]
   P_LA,
   P_LAF,       // d = address of global / function sym: ldah, lda from gp (r[1])
+  P_LIT,       // d = address of function sym from the GOT: ldq (LITERAL) from gp (r[1])
   P_GP,        // d = gp: br, ldah, lda (GPDISP)
   P_LAB,       // d = address of block sym: br, ldah, lda
   P_SYS,       // callsys, the error in a3 to -errno in v0; aux = argument count
@@ -219,7 +220,8 @@ inline MInst mMV(u32 d, u32 s) { return mI(P_MV, d, s, 0); }
 
 enum RelKind : u16 { REL_GPDISP,
                      REL_GPREL_PAIR,
-                     REL_BRADDR };
+                     REL_BRADDR,
+                     REL_LITERAL };
 
 void li(Vec<MInst>& out, u32 rd, i64 v);
 

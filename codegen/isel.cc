@@ -386,7 +386,7 @@ void ISel::stdTailCall(Inst* i, u16 opTail) {
     c.nu = 1;
     c.r[0] = tailReg();
   } else
-    c.sym = (u32)i->imm;
+    abiCallDir(c, (u32)i->imm);
   put(c);
 }
 
