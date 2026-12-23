@@ -2187,6 +2187,13 @@ Expr* CParser::primary() {
       }
       e->expect = v->ival ? 1 : 2;
     }
+    if (hasEffects(v)) {
+      Vec<Stmt*> ss;
+      Var* x = newVar(0, tlong, l);
+      ss.push(let(x, e, l));
+      ss.push(effect(v));
+      return seq(ss, nameOf(x, l));
+    }
     return e;
   }
   if (s == "__builtin_prefetch") {

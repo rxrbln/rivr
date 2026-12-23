@@ -3178,6 +3178,14 @@ Expr* CParser::update(Tok op, Expr* l, Expr* r, bool post, const Loc& at_) {
   if (l->ty->atom)
     return atomicUpdate(op, l, r, post, at_);
   Vec<Stmt*> ss;
+  // what r changes is changed before l is read (C++17 [expr.ass]p1; unspecified in C)
+  if (hasEffects(r) && isScalar((r = rv(r))->ty->plain())) {
+    u8 rank = r->cRank;
+    Var* v = newVar(0, r->ty->unqual(), at_);
+    ss.push(let(v, r, at_));
+    r = nameOf(v, at_);
+    r->cRank = rank;
+  }
   l = once(l, ss);
   if (isBits(l))
     if (Expr* e = bitUpdate(op, l, r, post, at_))

@@ -2295,6 +2295,9 @@ struct Lower {
     Type* ft = e->fn ? e->fn->ty : e->a->ty->plain();
     u32 si = e->fn ? 0 : sigOfType(ft);
     AbiSig& s = e->fn ? sigOf(e->fn) : *typeSigs[si];
+    // the frame, and so the arguments at its end, aligned as for a slot
+    if (s.stackAlign > M.stackAlign)
+      addSlot(0, s.stackAlign);
     Type* ret = ft->elem;
     u32 base = callBuf.n;
     if (!e->fn)

@@ -431,7 +431,8 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
   const u32 step[2] = {8, 16}, regs[2] = {arm ? 8u : 6u, 8};
   u64 size = ty->size();
   Vec<Stmt*> reg, stack;
-  fromStack(stack, ap_(arm ? 0 : 2), size, 8, align >= 16 ? 16 : 8);
+  fromStack(stack, ap_(arm ? 0 : 2), size, 8, align < 8 ? 8 : arm && align > 16 ? 16
+                                                                                : align);
   if (memory || !part.pieces.n) {
     for (Stmt* s : stack)
       ss.push(s);

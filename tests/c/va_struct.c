@@ -92,6 +92,29 @@ long long aligned(int n, ...) {
   return s;
 }
 
+struct A32 {
+  _Alignas(32) double a, b, c, d;
+};
+static double over(int n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  double s = 0;
+  for (int i = 0; i < n; i++)
+    s = s * 2 + va_arg(ap, double);
+  struct A32 v = va_arg(ap, struct A32);
+  s = s * 2 + v.a + v.b * 2 + v.c * 4 + v.d * 8;
+  s = s * 2 + va_arg(ap, int);
+  va_end(ap);
+  return s;
+}
+
+// the right operand first
+static int word = 2;
+static int change(void) {
+  word |= 128;
+  return 1;
+}
+
 #ifndef CALLER
 #define ARGS(k)                                                                                                \
   (struct C3){{k, 2, 3}}, (struct I2){k, 5}, (struct D2){k, 7.5}, (struct LD){k, 2.5}, (struct DL){1.5, k}, k, \
@@ -101,6 +124,15 @@ int main(void) {
   I(all(1, ARGS(1)));
   I(all(3, ARGS(1), ARGS(2), ARGS(3)));
   I(aligned(1, 1ll, (struct A16){2, 3}, 4ll, (struct L2){5, 6}, 7, (struct A16){8, 9}, 10));
+  struct A32 v = {1, 2, 3, 4};
+  putd(over(1, 1.0, v, 5));
+  putd(over(10, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, v, 5));
+  word |= change();
+  I(word);
+  int k = 10;
+  if (__builtin_expect(word == 0, k++))
+    I(1);
+  I(k);
   NL;
   return 0;
 }

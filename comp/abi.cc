@@ -308,6 +308,7 @@ struct Abi {
         imageWords(a, p);
         if (a.align > 8)
           st = (u32)alignUp(st, a.align);
+        sig.stackAlign = std::max(sig.stackAlign, a.align);
         for (u32 k = 0; k < p.pieces.n; k++)
           stackSlot(8, false);
         return;

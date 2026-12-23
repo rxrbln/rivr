@@ -70,6 +70,7 @@ struct AbiSig {
   Vec<ArgLoc> locs, rets;
   Vec<u32> locFirst;
   u32 argStack = 0, pop = 0;
+  u32 stackAlign = 0;   // the largest of an aggregate there (x86-64)
   u8 ngr = 0, nfr = 0;  // integer and float argument registers used up
   Vec<u8> argBits;      // CallSig's
   u8 retBits = 0;

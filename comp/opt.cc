@@ -9644,11 +9644,11 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied, bool* merged) {
   };
   if (slot.n >= 2)
     color();
-  // slots nothing uses need no memory
+  // slots nothing uses need no memory; those without a size align the frame
   if (!keepVaSave)
     f->vaSaveSlot = ~0u;
   for (u32 s = 0; s < ns; s++)
-    if (s != f->vaSaveSlot && cand[s] < 0)
+    if (s != f->vaSaveSlot && cand[s] < 0 && f->slots[s].size)
       f->slots[s] = Slot{0, 1};
   for (DbgVar& v : f->dbgVars)
     if (v.slot >= 0)

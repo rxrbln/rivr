@@ -99,6 +99,7 @@ inline const KwName kwNames[] = {
     {"__alignof__", K__Alignof},
     {"__alignof", K__Alignof},
     {"__thread", K__Thread_local},
+    {"__complex", K__Complex},
     {"__complex__", K__Complex}};
 
 struct BuiltinName {
