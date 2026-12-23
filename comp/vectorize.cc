@@ -1243,7 +1243,8 @@ struct Vectorizer : VecBase {
       if (f16Max)
         return x->args[0]->ty == IT_F16 && x->args[1]->ty == IT_F16 && branchesOnly(x);
       if (mixed)
-        return U.bytes && x->args[0]->ty == laneTy(lane) && (fc & (x->op == Op::FEq || x->op == Op::FNe ? VC_CMP : VC_LT)) && choosesOnly(x);
+        return U.bytes && x->args[0]->ty == laneTy(lane) && (fc & (x->op == Op::FEq || x->op == Op::FNe ? VC_CMP : VC_LT)) &&
+               (x->op != Op::FNe || (fc & VC_LOGIC)) && choosesOnly(x);
       return fl &&
              (x->args[0]->ty == laneTy(lane) || (x->args[0]->ty == halfTy() && (c & VC_HALF))) &&
              (c & VC_LOGIC) && (c & (x->op == Op::FEq || x->op == Op::FNe ? VC_CMP : VC_LT)) && branchesOnly(x);
@@ -4152,7 +4153,7 @@ struct Vectorizer : VecBase {
         return mkV(b, tv == c->args[0] ? Op::FMin : Op::FMax, tv, fv);
     }
     if (!ev && e->op == Op::Const && e->imm == 0) {
-      if (t->op == Op::Const && ((u64)t->imm & ones) == ones)
+      if (t->op == Op::Const && ((u64)t->imm & ones) == ones && m->ty == ty)
         return m;
       return make(b, Op::And, ty, m, vec(t));
     }

@@ -1000,6 +1000,7 @@ struct IRModule {
   bool fast = false;         // -ffast-math: approximate division and square root (VC_FAPPROX)
   bool wrapv = false;        // -fwrapv: signed overflow is defined in C
   bool mathErrno = true;     // C's sqrt sets errno for negative arguments
+  bool softDouble = false;   // Target::softDouble (f64 lowered in software)
   bool strictAlias = false;  // -fstrict-aliasing: TypeClass disambiguates (-O2)
   bool restricts = false;    // parameters declared restrict (Inst::tc)
   u32 wordBits = 64;         // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)

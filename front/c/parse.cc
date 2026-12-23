@@ -827,6 +827,8 @@ void CParser::attributes(Spec* sp) {
 // the token after the attributes at n
 u32 CParser::pastAttributes(u32 n) {
   while (key(n) == K___attribute__) {
+    if (k(n + 1) != T_LPAREN)
+      return n + 1;
     u32 nest = 0;
     do {
       n++;
@@ -1893,7 +1895,14 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
     Spec asp;
     attributes(&asp);
     // before a '*' it is the convention of the function pointed to
-    d.cConv |= asp.cConv && k() != T_STAR;
+    if (asp.cConv) {
+      if (k() == T_STAR && isFnType(t) && T.cc == CC_I386 && T.pe) {
+        Type* f = t->elem;
+        t = fnTypeOf(types.fn(f->elem, f->params, f->variadic, true));
+      } else if (k() != T_STAR) {
+        d.cConv = true;
+      }
+    }
     if (cxx) {
       CxxScope* qsc = nullptr;
       u32 nextOff = 0;

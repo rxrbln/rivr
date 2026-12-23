@@ -200,7 +200,8 @@ struct Reroller {
       for (Inst* a : x->args) {
         if (sh)
           break;
-        i32 at = a == iv ? 0 : roots[a->id] ? (i32)roots[a->id] : -1;
+        i32 at = a == iv ? 0 : roots[a->id] ? (i32)roots[a->id]
+                                            : -1;
         if (constLike(x) || constLike(a) || (!inB(a) && at < 0 && redOf(a) < 0))
           continue;
         if (redOf(a) >= 0) {
@@ -530,7 +531,7 @@ struct SumRoller {
     if (a->op == Op::Load) {
       i64 oa = 0, ob = 0;
       Inst *pa = peelConst(a->args[0], oa), *pb = peelConst(b->args[0], ob);
-      return seg[a->id] == seg[root->id] && seg[b->id] == seg[root->id] && sameBase(pa, pb) && ob - oa == j * a->size;
+      return seg[a->id] == seg[root->id] && seg[b->id] == seg[root->id] && sameBase(pa, pb) && (u64)ob - (u64)oa == (u64)j * a->size;
     }
     for (u32 k = 0; k < a->args.n; k++)
       if (!same(a->args[k], b->args[k], j))

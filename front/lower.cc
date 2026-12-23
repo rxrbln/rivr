@@ -1167,7 +1167,7 @@ struct Lower {
     bool has = o.op == Op::FSqrt    ? (M.features & FT_FSQRT) != 0
                : o.op == Op::FMA    ? hasFMA(M.features, o.ty)
                : o.op == Op::FRound ? (M.features & FT_FROUND) && M.froundModes >> o.mode & 1
-               : o.op == Op::FRint  ? (M.features & FT_FRINT) != 0
+               : o.op == Op::FRint  ? (M.features & FT_FRINT) != 0 && !(M.softDouble && o.ty == IT_F64)
                                     : true;
     return has ? &o : nullptr;
   }
@@ -1193,14 +1193,17 @@ struct Lower {
       condbr(fbin(Op::FLt, a[0], fconst(0, o->ty)), lib, join);
       seal(lib);
       cur = lib;
+      memSync();
+      mem.clear();
       Inst* c = emit(Op::Call, a[0]);
-      c->imm = e->fn->index;
+      c->imm = idOf(e->fn);
       c->ty = o->ty;
       writeVar(tv, cur, c);
       br(join);
       region(e0, d0, join);
       seal(join);
       cur = join;
+      mem.clear();
       return readVar(tv, join);
     }
     if (o->op == Op::FRint)
@@ -1768,6 +1771,8 @@ struct Lower {
       AbiSig& s = *M.A.make<AbiSig>();
       typeSigs.push(&s);
       signature(ft, false, s);
+      if ((ft->cConv || ft->variadic) && M.cc == CC_I386 && M.pe)
+        s.pop = 0;
       CallSig& cs = M.sigs.add();
       callSig(s, cs);
       cs.variadic = ft->variadic;
@@ -2291,18 +2296,17 @@ struct Lower {
       return;
     }
     // tested at the end: it runs at least once
-    u32 pv = newTemp(IT_W);
-    writeVar(pv, cur, a);
-    Inst* end = bin(Op::Add, a, cnst(size));
+    u32 iv = newTemp(IT_W);
+    writeVar(iv, cur, cnst(0));
     Block *body = newBlock(false), *exit = newBlock(false);
     br(body);
     cur = body;
-    Inst* p = readVar(pv, body);
-    Inst* z = cnst(0);
-    store(p, z, wb, vol, TC_ANY, mis);
-    Inst* q = bin(Op::Add, p, cnst(wb));
-    writeVar(pv, cur, q);
-    condbr(emit(Op::LtU, q, end), body, exit);
+    Inst* i = readVar(iv, body);
+    Inst* o = wb > 1 ? bin(Op::Shl, i, cnst(__builtin_ctz(wb))) : i;
+    store(bin(Op::Add, a, o), cnst(0), wb, vol, TC_ANY, mis);
+    Inst* q = bin(Op::Add, i, cnst(1));
+    writeVar(iv, cur, q);
+    condbr(emit(Op::LtU, q, cnst((i64)(size / wb))), body, exit);
     seal(body);
     seal(exit);
     cur = exit;

@@ -231,7 +231,7 @@ fn u64 __rv_qnarrow(u64 l, u64 h, u32 p, i64 d, i64 m) {
     i64 e = (h >> 48 & 0x7fff) as i64;
     u64 f = h & 0xffff_ffff_ffff;
     if e == 0x7fff {
-        u64 nan = if ((f | l) != 0) (f << 16 | l >> 48) >> (64 - p) | 1 << (p - 1) else 0;
+        u64 nan = if ((f | l) != 0) (f << 16 | l >> 48) >> (64 - p) | 1 as u64 << (p - 1) else 0;
         return (m as u64) << p | nan;
     }
     // the leading one at bit 62, two or more bits below the result's

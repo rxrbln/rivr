@@ -599,7 +599,7 @@ struct Sel : ISel {
     bool w32 = c->imm == 32 || (c->op != ::Op::LtS && c->op != ::Op::LeS && low(a) && low(b) && ((isC(a) && !cImm(a)) || (isC(b) && !cImm(b))));
     u32 cw = w32 || m32 ? 32 : 64;
     // the low 32 bits compare with any constant
-    auto cImm = [&](Inst* x) { return isC(x) && (cw == 32 || fits32(x->imm)); };
+    auto cmpImm = [&](Inst* x) { return isC(x) && (cw == 32 || fits32(x->imm)); };
     auto val = [&](Inst* x) { return cw == 32 ? (i64)(i32)x->imm : x->imm; };
     // Comparing with the unsigned midpoint tests only the sign bit.
     if (cc == CB && isC(b) && (cw == 32 ? (u32)b->imm == 0x80000000u : (u64)b->imm == (1ull << 63)) && !memLoad(a)) {
@@ -615,28 +615,28 @@ struct Sel : ISel {
     };
     // a cmov keeps a condition of one flag (two run at half throughput on Zen 5)
     if ((memLoad(b) && b->size < 4) ||
-        (cImm(a) && !cImm(b) && (!cmov || !val(a) || one((u8)swappedCc(cc)) || canInc((u8)swappedCc(cc), val(a)) || !one(cc)))) {
+        (cmpImm(a) && !cmpImm(b) && (!cmov || !val(a) || one((u8)swappedCc(cc)) || canInc((u8)swappedCc(cc), val(a)) || !one(cc)))) {
       std::swap(a, b);
       cc = (u8)swappedCc(cc);
     }
     // reuse flags of a flag-setting ALU/logic op for == 0 / != 0
     u8 fcc;
-    if ((c->op == ::Op::Eq || c->op == ::Op::Ne) && cImm(b) && !val(b) && flagsHold(a, fcc) && fcc == CNE &&
+    if ((c->op == ::Op::Eq || c->op == ::Op::Ne) && cmpImm(b) && !val(b) && flagsHold(a, fcc) && fcc == CNE &&
         (cw == 64 || m32 || (a->zeroAbove && a->zeroAbove <= 32) || (a->lowBits && a->lowBits <= 32)))
       return cc;
     // compare with 0 clears OF: SF alone for < 0 / >= 0
-    if (cImm(b) && !val(b)) {
+    if (cmpImm(b) && !val(b)) {
       if (cc == CL)
         cc = CS;
       else if (cc == CGE)
         cc = CNS;
     }
-    i64 k = cImm(b) ? val(b) : 0;
-    if (cmov && cImm(b) && !(memLoad(a) && a->size < 4) && canInc(cc, k)) {
+    i64 k = cmpImm(b) ? val(b) : 0;
+    if (cmov && cmpImm(b) && !(memLoad(a) && a->size < 4) && canInc(cc, k)) {
       k++;
       cc = cc == CA ? (u8)CAE : (u8)CB;
     }
-    cmpOps(a, cImm(b) ? nullptr : b, k, w32);
+    cmpOps(a, cmpImm(b) ? nullptr : b, k, w32);
     return cc;
   }
   // the flags of a - b, of a - k without b
@@ -2273,9 +2273,9 @@ struct Sel : ISel {
     return hi;
   }
   // d = a op b
-  RIVR_NOINLINE void vbin(u16 op, u32 d, u32 a, u32 b) {
+  RIVR_NOINLINE void vbin(u16 op, u32 d, u32 a, u32 b, u32 extra = 0) {
     if (vex() || evex()) {
-      vm(putR(op, d, a, b));
+      vm(putR(op, d, a, b)).aux |= extra;
       return;
     }
     vcopy(d, a);
@@ -2365,8 +2365,9 @@ struct Sel : ISel {
   RIVR_NOINLINE void mulEvenOdd(Inst* i, Inst* a, Inst* b, u32 half) {
     u32 d = v(i), ra = reg(a), rb = reg(b), e = newV(RC_VEC), o = newV(RC_VEC), el = newV(RC_VEC), ol = newV(RC_VEC);
     u32 oa = odd(a, ra), ob = b == a ? oa : odd(b, rb);
-    vbin(PMULUDQ, e, ra, rb);
-    vbin(PMULUDQ, o, oa, ob);
+    u32 extra = evex() ? (u32)X_W : 0u;
+    vbin(PMULUDQ, e, ra, rb, extra);
+    vbin(PMULUDQ, o, oa, ob, extra);
     putVmRRi(PSHUFD, el, e, half);
     putVmRRi(PSHUFD, ol, o, half);
     vbin(PUNPCKLDQ, d, el, ol);
@@ -2494,7 +2495,7 @@ struct Sel : ISel {
         return false;
       if (u->args.n < 2 || u->args[0] == u->args[1])
         return false;
-      if (u->op == ::Op::FDiv && u->aux == 1) // the RCPPS of vinst() takes the divisor in a register
+      if (u->op == ::Op::FDiv && u->aux == 1)  // the RCPPS of vinst() takes the divisor in a register
         return false;
       Inst *a = u->args[0], *b = u->args[1];
       if (memLoad(a) || memLoad(b))
@@ -3642,7 +3643,7 @@ struct Sel : ISel {
       vshuf2(SHUFPS, half, sHalf, sHalf, 0, vaux());
       vbin(MULPS, t1, rx, x0);
       vbin(SUBPS, t2, two, t1);
-      vbin(MAXPS, t3, t2, half); // as above: 0 * inf and -inf keep x0
+      vbin(MAXPS, t3, t2, half);  // as above: 0 * inf and -inf keep x0
       vbin(MULPS, v(i), x0, t3);
       return;
     }

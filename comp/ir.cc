@@ -440,6 +440,7 @@ void escapeAnalysis(IRModule& m, bool program) {
 }
 
 static Inst* const ADDR_SELF = (Inst*)(uintptr_t)1;
+static constexpr u32 ADDR_DEPTH = 16;
 
 // params: pointer parameters are objects as well; an address that several of
 // them make up (q + (p - q)) ends the budget, its object is unknown
@@ -448,7 +449,7 @@ RIVR_NOINLINE static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Inst** see
     Inst* r = addrObjectRec(x, depth + 1, budget, seen, nseen, true);
     return r && r != ADDR_SELF;
   };
-  for (; d < 16 && budget; d++) {
+  for (; d < ADDR_DEPTH && budget; d++) {
     budget--;
     if (a->op == Op::Slot || a->op == Op::Global || (params && a->op == Op::Arg && a->tc))
       return a;
@@ -533,7 +534,7 @@ Inst* addrObject(Inst* a) {
   if (op != Op::Add && op != Op::Sub && op != Op::Phi)
     return nullptr;
   u32 budget = 64, nseen = 0;
-  Inst* seen[16];
+  Inst* seen[ADDR_DEPTH];
   Inst* r = addrObjectRec(a, 0, budget, seen, nseen, false);
   return r == ADDR_SELF ? nullptr : r;
 }
@@ -543,7 +544,7 @@ bool restrictApart(const IRModule& m, Inst* a, Inst* b) {
     return false;
   auto root = [](Inst* x) -> Inst* {
     u32 budget = 64, nseen = 0;
-    Inst* seen[16];
+    Inst* seen[ADDR_DEPTH];
     Inst* r = addrObjectRec(x, 0, budget, seen, nseen, true);
     return r == ADDR_SELF || !budget ? nullptr : r;
   };

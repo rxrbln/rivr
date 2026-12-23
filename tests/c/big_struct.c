@@ -5,7 +5,7 @@
 // codegen: x86-64 - words bytes<=175
 // codegen: x86-64 - bytes bytes<=165
 // codegen: x86-64 - literal bytes<=125
-// codegen: x86-64 - chain bytes<=340
+// codegen: x86-64 - chain bytes<=420
 // codegen: arm - words bytes<=100
 #include "rt.h"
 

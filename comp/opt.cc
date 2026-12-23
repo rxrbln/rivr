@@ -431,7 +431,7 @@ RIVR_NOINLINE static Opt::ValBounds boundsOfCore(const IRModule& M, Inst* x, con
   auto max2 = [](u32 a, u32 b) { return a > b ? a : b; };
   auto min2 = [](u32 a, u32 b) { return a < b ? a : b; };
   u32 u = W, s = W;
-  if (Inst * p, *q; (x->op == Op::Add || x->op == Op::Sub) && differenceMinMax(W, x, p, q)) {
+  if (Inst* p, * q; (x->op == Op::Add || x->op == Op::Sub) && differenceMinMax(W, x, p, q)) {
     Opt::ValBounds a = of(p), b = of(q);
     if (Opt::isC(q) && x->op == Op::Add)
       b = of(x->args[Opt::isC(x->args[1])]);
@@ -545,6 +545,11 @@ RIVR_NOINLINE static Opt::ValBounds boundsOfCore(const IRModule& M, Inst* x, con
     Opt::ValBounds a = arg(0), b = arg(1);
     if (a.u < W && b.u < W)
       u = x->op == Op::SMin ? min2(a.u, b.u) : max2(a.u, b.u);
+    else if (x->op == Op::SMax && (a.u < W || b.u < W))
+      u = max2(a.u < W ? (u32)a.u : a.s ? (u32)a.s - 1
+                                        : W,
+               b.u < W ? (u32)b.u : b.s ? (u32)b.s - 1
+                                        : W);
     s = max2(a.s, b.s);
     break;
   }
@@ -8719,8 +8724,13 @@ RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
       clean();
       mergeBlocks();
     }
+    u64 c5 = f->cfgEpoch;
     ifConvert();
-    if (f->cfgEpoch != c4)
+    if (f->cfgEpoch != c5) {
+      clean();
+      simplify();
+      clean();
+    } else if (f->cfgEpoch != c4)
       clean();
     if (mem) {
       narrow(false);

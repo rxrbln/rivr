@@ -1428,6 +1428,8 @@ struct Inliner {
     Vec<u8> known;
     for (IRFunc* f : M.funcs)
       known.push(!f->exported && !f->weak && f->blocks.n &&
+                 !(M.hasMain && f->index == M.mainIdx) &&
+                 !(M.argsFn && S(f->name) == std::string_view(M.argsFn)) &&
                  !(f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>"));
     for (const Global& gl : M.globals)
       for (const GlobalRef& r : gl.refs)
@@ -1503,6 +1505,7 @@ struct Inliner {
       q.p->imm = q.v;
       q.p->size = 0;
       q.p->sign = false;
+      q.p->zeroAbove = q.p->lowBits = q.p->signBits = 0;
       touched[q.fn] = 1;
       irEpoch++;
       wl.push(k);

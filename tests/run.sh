@@ -1124,6 +1124,7 @@ part_ir() {
 	# a program by way of an IR file is the same
 	for it in x86-64 i386 m68k arm64 mips64 ppc64; do
 		case $it in x86-64|i386|m68k) t=tests/c/long_double.c ;; *) t=tests/c/long_double_128.c ;; esac
+		[ -e "$t" ] || continue
 		if $RIVR --target $it -O2 -w $t tests/c/rt.rv -o $OUT/direct 2> $OUT/file.cerr &&
 			$RIVR --target $it -O2 -w --emit-ir $t tests/c/rt.rv -o $OUT/file.rvir 2>> $OUT/file.cerr &&
 			$RIVR --target $it -O2 $OUT/file.rvir -o $OUT/file 2>> $OUT/file.cerr && cmp $OUT/direct $OUT/file >> $OUT/file.cerr 2>&1; then

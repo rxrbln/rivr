@@ -645,10 +645,12 @@ Expr* CParser::unchecked(Expr* f, Vec<Expr*>& args, const Loc& l) {
   n = n.substr(pre.size(), n.size() - pre.size() - post.size());
   const CBuiltin* b = builtinOf(strtab.internf("__builtin_%.*s", (int)n.size(), n.data())).b;
   i64 size, len;
-  if (!b || b->kind != BK_LIB || std::string_view(b->sig).size() != args.n || !evalInt(args[args.n - 1], size))
+  std::string_view sig = b && b->sig ? b->sig : "";
+  if (!b || b->kind != BK_LIB || sig.size() != args.n || (!sig.empty() && sig.back() == '.') || !evalInt(args[args.n - 1], size))
     return f;
-  bool fits = n.substr(0, 3) == "mem" && args.n == 4 && evalInt(args[2], len) && (u64)len <= (u64)size;
-  if (!fits && (u64)size != ~0ull >> (64 - tuintptr()->bits))
+  u64 mask = ~0ull >> (64 - tuintptr()->bits);
+  bool fits = n.substr(0, 3) == "mem" && args.n == 4 && evalInt(args[2], len) && ((u64)len & mask) <= ((u64)size & mask);
+  if (!fits && ((u64)size & mask) != mask)
     return f;
   args.pop();
   return libFn(strtab.intern(n), b->sig, nullptr, l);

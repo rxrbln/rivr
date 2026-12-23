@@ -37,6 +37,7 @@ struct Type {
   bool any = false;       // C may_alias: its accesses alias every type
   bool word = false;      // isize, usize: of the pointer's width, distinct from the fixed ones
   bool variadic = false;  // Fn: C variadic call signature (for ABI %al / Win64 float shadow)
+  bool cConv = false;     // Fn: i386-windows __cdecl (caller pops stack arguments)
   u32 al = 0;             // an alignment that is not its layout's (C aligned, packed members)
   Type* base = nullptr;
   Type *quals = nullptr, *nextQual = nullptr;  // of an unqualified type: its qualified ones
@@ -93,7 +94,7 @@ struct Types {
   Type* volat(Type* t, bool atom = false);  // atom: C's _Atomic
   Type* aliasing(Type* t);                  // C's may_alias
   Type* aligned(Type* t, u32 al);
-  Type* fn(Type* ret, const Vec<Type*>& params, bool variadic = false);  // interned, equal ones are one
+  Type* fn(Type* ret, const Vec<Type*>& params, bool variadic = false, bool cConv = false);  // interned, equal ones are one
   Type* like(Type* t);
   Type* kin(Type* t, const Type::Ident& id, EnumDecl* ed = nullptr);  // C++: t told apart by id (and ed), interned
   Type* constOf(Type* t);
@@ -258,6 +259,8 @@ struct Expr {
 static_assert(sizeof(Expr) <= 96, "Expr size");
 // a constant whose bytes are all zero
 inline bool allZero(Expr* e) {
+  if (!e)
+    return true;
   if (e->k == EK::ArrayLit || e->k == EK::StructLit) {
     // (the elements of a flexible array member are not in the type's size)
     if (e->k == EK::ArrayLit && !e->ty->len && e->args.n)

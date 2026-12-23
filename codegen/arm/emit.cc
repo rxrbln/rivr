@@ -362,7 +362,7 @@ ARM::ARM(bool macos, bool krnl) {
   elfMachine = 183;  // EM_AARCH64
   abiExt = ABI_EXT_NONE;
   cc = CC_AAPCS64;
-  longDouble = RF_QUAD;
+  longDouble = macos ? RF_64 : RF_QUAD;
   shAdd = ~1ull;  // add with a shifted register
   fences = FENCES_ALL;
   features = FT_PREFETCH_OP | FT_FRINT | FT_UITOF | FT_UFTOI | FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FROUND |

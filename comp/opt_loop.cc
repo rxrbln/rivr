@@ -289,6 +289,7 @@ RIVR_NOINLINE bool Opt::fitsIncrement(Inst* x, u32 b, bool sign, u32 depth) {
 // extensions go. Only as lowered is noOvf true of an extension's operands.
 void Opt::signedSteps() {
   Vec<Inst*> steps;
+  bool dom = false;
   for (Block* bb : f->blocks)
     for (Inst* i : bb->insts) {
       if (i->dead || i->op != Op::SExt || !i->noOvf)
@@ -297,8 +298,10 @@ void Opt::signedSteps() {
       Inst *x = i->args[0], *p = x->args.n ? x->args[0] : nullptr;
       if ((x->op != Op::Add && x->op != Op::Sub) || x->ty != IT_W || p->op != Op::Phi || !isC(x->args[1]))
         continue;
-      if (!steps.n)
+      if (!dom) {
         dominators();
+        dom = true;
+      }
       bool own = false, ext = true;
       for (Inst* a : p->args) {
         own |= a == i;
@@ -1397,9 +1400,11 @@ RIVR_NOINLINE bool Opt::peelShort(Block* H) {
     return false;
   Inst *next = iv->args[1 - L.pk], *wrap = next->op == Op::SExt || next->op == Op::ZExt ? next : nullptr;
   Inst* add = wrap ? wrap->args[0] : next;
-  i64 step;
-  if (H->preds.n != 2 || !irMatchConstStep(add, iv, step) || (v != iv && v != add && v != wrap && (!ext || (ext->args[0] != iv && ext->args[0] != add))))
+  AddRec r;
+  if (H->preds.n != 2 || !addRec(iv, add, r) || !r.konst() ||
+      (v != iv && v != add && v != wrap && (!ext || (ext->args[0] != iv && ext->args[0] != add))))
     return false;
+  i64 step = r.step->imm;
   auto extend = [](Inst* e, i64 x) { return e ? extConst(x, (u32)e->imm, e->op == Op::SExt) : x; };
   u32 trips = 0;
   i64 leave = 0;
@@ -4861,10 +4866,10 @@ RIVR_NOINLINE Block* Opt::promotedCopy(Block* H, Inst*& enter) {
 // alias them checks that their bytes are apart choose that loop or a copy.
 RIVR_NOINLINE bool Opt::versionLoads(Loop& L) {
   Block* H = L.H;
-  Inst* c = hasInnerLoop(*this, L) ? nullptr : loopTest(L, H);
-  if (!c || c->args[0]->op != Op::Phi || c->args[0]->bb != H)
+  LoopTest lt;
+  if (hasInnerLoop(*this, L) || !headerTest(H, lt) || !L.in[H->term()->tgt[0]->id] || L.in[lt.X->id])
     return false;
-  Inst *iv = c->args[0], *n = c->args[1], *x = ivStep(L, iv);
+  Inst *c = lt.cmp, *iv = lt.a, *n = lt.b, *x = ivStep(L, iv);
   Inst* i0 = iv->args[L.pk];
   if (!x || x->args[1]->imm != 1 || !invariant(L, n) || !wordTest(c, i0, n))
     return false;

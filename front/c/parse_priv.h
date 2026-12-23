@@ -27,7 +27,8 @@ bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
   X(bool)               \
   X(true)               \
   X(false)              \
-  X(nullptr) X(static_assert) X(constexpr) X(alignof) X(alignas) X(thread_local) X(typeof_unqual)
+  X(nullptr)            \
+  X(static_assert) X(constexpr) X(alignof) X(alignas) X(thread_local) X(typeof_unqual)
 
 #define CXX_KEYWORDS(X) \
   X(class)              \
@@ -63,7 +64,8 @@ bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
   X(char16_t)           \
   X(char32_t)           \
   X(wchar_t)            \
-  X(concept) X(requires)
+  X(concept)            \
+  X(requires)
 
 enum Kw : u8 {
   K_NONE,
@@ -3154,6 +3156,8 @@ struct CParser : ConstHooks {
   void fnAttrs(Func* f, const Spec& sp, const Declor& d) {
     // a callee with '...' can not know the bytes to pop
     f->cConv |= sp.cConv || d.cConv || variadic(d.ty->elem);
+    if (f->cConv && T.cc == CC_I386 && T.pe && f->ty && f->ty->kind == Type::Fn && !f->ty->cConv)
+      f->ty = types.fn(f->ty->elem, f->ty->params, f->ty->variadic, true);
     if (sp.regparm) {
       if (noproto(d.ty->elem))
         cError(d.loc, "'regparm' needs a prototype");

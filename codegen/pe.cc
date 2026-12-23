@@ -314,9 +314,9 @@ struct Unwind {
     for (u32 j = k + 1; j < cfi.n; j++) {
       const CfiEvent& e = cfi[j];
       if (e.kind == CFI_RESTATE)
-        return at && (text[at] == 0xC3 || text[at] == 0xE9) ? j : k;
+        return at && at < text.n && (text[at] == 0xC3 || text[at] == 0xE9) ? j : k;
       if (e.kind == CFI_DEF) {
-        if (at && !(e.off - at <= 2 && (text[e.off - 1] & 0xF8) == 0x58))
+        if (at && !(e.off > at && e.off - at <= 2 && e.off <= text.n && (text[e.off - 1] & 0xF8) == 0x58))
           return k;
         at = e.off;
       } else if (e.kind != CFI_RESTORE && e.kind != CFI_CFAREG) {

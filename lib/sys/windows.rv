@@ -1025,15 +1025,18 @@ fn isize getcwd_op(isize a, isize b) {
 
 // readlink of the program's own file, there are no links; n when it does not fit
 fn isize program(isize path, *u8 out, isize n) {
-    if (!same(path as usize as *u8, "/proc/self/exe"))
+    if (!same(path as usize as *u8, "/proc/self/exe") || n <= 0)
         return -EINVAL;
     [PATH_UNITS]u16 w;
     isize len = (syscall("kernel32.dll!GetModuleFileNameW", 0, &w[0], PATH_UNITS) as u32) as isize;
     if (len != 0)
         len = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, &w[0], len, out, n, 0,
             0) as u32) as isize;
-    if (len == 0)
-        return if ((syscall("kernel32.dll!GetLastError") as u32) == 122) n else fail();
+    if len == 0 {
+        if ((syscall("kernel32.dll!GetLastError") as u32) != 122)
+            return fail();
+        len = n;
+    }
     for (isize i = 0; i < len; i += 1)
         if (out[i] == '\\')
             out[i] = '/';
