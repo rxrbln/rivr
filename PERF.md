@@ -2591,6 +2591,33 @@ keeps it apart). SpacemiT X100 (`--cpu rva23 --cpu +zfh+zvfh`; gcc's
 matvec 1428, matmul 1441, relu 210 against gcc `-march=native` 878, 873,
 2913 MFLOPS / Melem/s.
 
+### x32 beside x86-64
+
+Ryzen 9 9950X3D at 5649ea784 (a virtual machine with other load), one core,
+gcc 16.1. No x32 C library exists there: both targets ran the C drivers on the
+same small freestanding runtime. The vector rows use AVX-512, gcc `-O3
+-march=native`, both `-mx32`; Dhrystone is the rivr port.
+
+| Kernel | rivr x86-64 | rivr x32 | x32 | gcc x32 | rivr vs gcc (x32) |
+|--------|------------:|---------:|----:|--------:|------------------:|
+| UTF-8 `valid-m` (MB/s) | 813 | 746 | -8 % | 496 | 1.50x |
+| Adler-32 `sums` (MB/s) | 93083 | 92329 | -1 % | 38190 | 2.42x |
+| Image `planar-y` (Mpixel/s) | 37128 | 28954 | -22 % | 33567 | 0.86x |
+| Image `blend` | 37533 | 28964 | -23 % | 17829 | 1.62x |
+| Image `absdiff` | 50047 | 42427 | -15 % | 50025 | 0.85x |
+| Image `sobel` | 22654 | 21666 | -4 % | 17147 | 1.26x |
+| LINPACK 500 (MFLOPS) | 25992 | 26021 | 0 % | 20449 | 1.27x |
+| LINPACK 500 unrolled | 31979 | 9167 | -71 % | 24866 | 0.37x |
+| SciMark composite | 8647 | 8478 | -2 % | 7045 | 1.20x |
+| CoreMark workloads (iter/s) | 62858 | 62657 | 0 % | 58343 | 1.07x |
+| Richards (ms) | 18.4 | 18.3 | 0 % | 20.5 | 1.12x |
+| Half precision `matmul` (MFLOPS) | 5666 | 5661 | 0 % | - | - |
+| Dhrystone (DMIPS) | 154950 | 150199 | -3 % | - | - |
+
+The loops of `planar-y` and `blend` are x86-64's but for the address-size
+prefix of each access. The unrolled LINPACK is not rerolled
+(`comp/reroll.cc`: 32-bit indices in 64-bit registers).
+
 ### rivr, gcc, clang and tcc
 
 Where tcc (Fabrice Bellard's Tiny C Compiler, a single-pass compiler

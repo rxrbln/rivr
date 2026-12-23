@@ -8798,7 +8798,11 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   and gcc `-mx32` objects. Not run, only linked or compared in structure:
   its shared objects and C++ exceptions through a runtime (no x32 loader,
   libc or libstdc++ here). qemu-user loads no x32 executables: CPU models
-  and extensions the host lacks stay untested.
+  and extensions the host lacks stay untested. Next, by their loss (PERF.md):
+  loops unrolled by hand with 32-bit indices are not rerolled (also `i32`
+  indices on x86-64; LINPACK unrolled -71 %), and base + index of a pointer
+  and a loop counter keeps the address-size prefix where neither is known to
+  stay below 2^32 in sum (image kernels up to -23 %).
 - 32-bit ARM, current scope: no NEON vectors and no Thumb-2 yet; objects
   carry `RELA`, not `REL`, relocations (fine for `ld.lld`, not for GNU
   `ld`); variables of singles are described by their `d` register. With
