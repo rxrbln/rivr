@@ -1,4 +1,4 @@
-// only: x86-64 x32 arm64 i386
+// only: x86-64 x32 arm64 i386 x86-64-windows i386-windows
 // with: tests/c/variadic_def.c
 /* functions with '...' called in one file and defined in a later one */
 #include "rt.h"

@@ -2308,6 +2308,16 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
 #endif
         dirs.push("/usr/include");
       }
+#ifdef _WIN32
+      // the C runtime's and the SDK's headers, as Microsoft's compiler finds them
+      if (const char* p = T.pe ? getenv("INCLUDE") : nullptr)
+        for (std::string_view s = p; s.size();) {
+          size_t n = std::min(s.find(';'), s.size());
+          if (n)
+            dirs.push(S(strtab.intern(s.substr(0, n))));
+          s.remove_prefix(std::min(n + 1, s.size()));
+        }
+#endif
       Vec<const char*> defines;
       if (!T.pe) {  // GNU C's, for inline functions in the C library's headers
         defines.push(opt.optLevel ? "__OPTIMIZE__=1" : "__NO_INLINE__=1");

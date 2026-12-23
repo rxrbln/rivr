@@ -26,7 +26,7 @@ struct B {
 };
 int a[5];
 int x;
-unsigned long past = (unsigned long)&x + 1;
+__UINTPTR_TYPE__ past = (__UINTPTR_TYPE__)&x + 1;
 long dist = &a[3] - &a[1];
 _Bool some = &x;
 char par[] = ("abc");
@@ -48,7 +48,7 @@ int main(void) {
   struct T0 s0 = {7, 8};
   struct T1 t = {.s = s0, .s.a = 5}, u = {.s = get(), .s.b = 1, 2}, v = {.s.a = 5, .s = s0};
   I(t.s.a), I(t.z), I(u.s.b), I(u.z), I(v.s.a), I(v.s.b), NL;
-  I(past - (unsigned long)&x), I(dist), I(some), I(sizeof par), putstr(par), NL;
+  I(past - (__UINTPTR_TYPE__)&x), I(dist), I(some), I(sizeof par), putstr(par), NL;
   I(sizeof w4 / sizeof *w4), I(w4[1]), I(w2[0]), I(w2[1]), I(w2[2]), I(w2[3]), I(sizeof u"\U0001F600"), NL;
   putstr(st.s), I(st.w[0]), I(st.w[1]), I(un.s.a), I(un.s.b), I(un.z), NL;
   I(de.v[0].a), I(de.v[0].b), I(de.v[1].a), I(de.v[1].b), I(de.q), NL;

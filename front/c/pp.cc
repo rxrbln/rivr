@@ -1910,6 +1910,17 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
       def("_WIN64");
     // the Windows compilers' keywords, as MinGW's gcc has them
     def("__declspec(x)", "__attribute__((x))");
+    def("__int8", "char");
+    def("__int16", "short");
+    def("__int32", "int");
+    def("__int64", "long long");
+    // and what Microsoft's own headers need
+    def("__forceinline", "__inline__ __attribute__((__always_inline__))");
+    for (const char* s : {"__pragma(x)", "__ptr32", "__ptr64", "__unaligned", "__w64"})
+      def(s, "");
+    def(p64 ? "_M_X64" : "_M_IX86", p64 ? "100" : "600");
+    if (p64)
+      def("_M_AMD64", "100");
     for (const char* s : {"cdecl", "stdcall", "fastcall", "thiscall"})
       for (const char* u : {"_", "__"})
         out.put(u).put(s).put(" __attribute__((").put(s).put("))\n");
@@ -2088,6 +2099,8 @@ bool cUnsignedWchar(const Target& T) {
 }
 
 LongDouble cLongDouble(const Target& T) {
+  if (T.pe)
+    return {64, 0};
   switch (T.cc) {
   case CC_I386: return {96, 4};
   case CC_M68K: return {96, 2};

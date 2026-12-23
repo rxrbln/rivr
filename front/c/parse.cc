@@ -802,7 +802,7 @@ void CParser::attributes(Spec* sp) {
 }
 
 // attributes and then a '*' at n, in the parentheses of a function pointer's declarator
-bool CParser::atAttrStar(u32 n) const {
+bool CParser::atAttrDeclor(u32 n) {
   if (key(n) != K___attribute__)
     return false;
   while (key(n) == K___attribute__) {
@@ -814,7 +814,7 @@ bool CParser::atAttrStar(u32 n) const {
     } while (nest && at + n < toks.n);
     n++;
   }
-  return k(n) == T_STAR;
+  return k(n) == T_STAR || (k(n) == T_IDENT && !isType(n));
 }
 
 void CParser::specifiers(Spec& sp) {
@@ -1947,7 +1947,7 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
       isMemPtrParen = true;
   }
   if (k() == T_LPAREN &&
-      (isMemPtrParen || atAttrStar(1) ||
+      (isMemPtrParen || atAttrDeclor(1) ||
        (k(1) != T_RPAREN && !isType(1) &&
         !(cxx && (k(1) == T_IDENT && !key(1) && k(2) != T_RPAREN && k(2) != T_LBRACK && k(2) != T_LPAREN))))) {
     u32 in = at;
@@ -2107,7 +2107,9 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
     t = suffix(t, nullptr, cnst);
     if (isFnType(t))
       cError(l, "an array of functions");
-    needComplete(t, l);
+    // Windows' headers have parameters '[]' of structs not complete yet
+    if (!(param && T.pe && !complete(t)))
+      needComplete(t, l);
     if (vlaLen || isVla(t))
       return vlaArray(t, vlaLen ? vlaLen : num(n, tuintptr(), l));
     u64 es = t->size();
@@ -3482,7 +3484,7 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
     ts.push(types.tcount);
     return;
   }
-  if (T.cc == CC_I386)
+  if (T.cc == CC_I386 || T.cc == CC_MS_X64)
     return;
   if (n == "ppc") {
     // without floats cr6 needs no value (System V PowerPC ABI 3-21)

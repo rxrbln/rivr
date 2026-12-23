@@ -1108,7 +1108,7 @@ struct CParser : ConstHooks {
       }
       tvalist = T.cc == CC_AAPCS64 ? tvaTag : types.array(tvaTag, 1);
     } else {
-      tvalist = types.ptr(T.cc == CC_I386 ? tchar : types.tvoid);
+      tvalist = types.ptr(T.cc == CC_I386 || T.cc == CC_MS_X64 ? tchar : types.tvoid);
     }
     // rivr's exported functions and globals are visible to C
     for (Func* f : m.funcs)
@@ -1879,7 +1879,7 @@ struct CParser : ConstHooks {
     return lo ? packs[lo - 1].al : 0;
   }
   void classAttrs(Spec& sp);
-  bool atAttrStar(u32 n) const;
+  bool atAttrDeclor(u32 n);
 
   void specifiers(Spec& sp);
 
@@ -4529,7 +4529,7 @@ struct CParser : ConstHooks {
     }
   };
   // functions with '...' can be defined (the others lack Op::VaStart)
-  bool vaDefs() const { return T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64 || T.cc == CC_I386; }
+  bool vaDefs() const { return T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64 || T.cc == CC_I386 || T.cc == CC_MS_X64; }
   Expr* cxxLambda(const Loc& l);
   Expr* cxxLambdaExpr(const Loc& l);
   // True if tokens at current position inside '(' look like 'T x = expr'

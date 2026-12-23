@@ -34,7 +34,9 @@ struct Y {
   unsigned a : 24;
   long long b : 57;
 };
-#ifdef __i386__
+#if defined(__i386__) && defined(_WIN32)
+_Static_assert(sizeof(struct Y) == 16 && sizeof(long double) == 8, "Windows layout");
+#elif defined(__i386__)
 _Static_assert(sizeof(struct Y) == 12 && sizeof(long double) == 12, "i386 layout");
 #elif defined(__aarch64__) || defined(__arm__)
 _Static_assert(sizeof(struct Z) == 8 && _Alignof(struct Z) == 8, "AAPCS layout");

@@ -393,8 +393,13 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     out.push(set(next, cast(plus(at_, k((i64)alignUp(size, word), ut)), next->ty)));
   };
   auto result = [&] { return seq(ss, deref(retype(at_, types.ptr(ty)), l)); };
-  if (T.cc == CC_I386) {
-    fromStack(ss, deref(p, l), ty->size(), 4, 4);
+  if (!tvaTag) {
+    // System V i386 ABI: in words; Microsoft x64: a word each, others than of 1, 2, 4 or 8 bytes by a pointer
+    const u32 word = T.wordBits() / 8;
+    bool ref = T.cc == CC_MS_X64 && (ty->size() > 8 || (ty->size() & (ty->size() - 1)));
+    fromStack(ss, deref(p, l), ref ? word : ty->size(), word, word);
+    if (ref)
+      ss.push(set(at_, deref(retype(at_, types.ptr(pu8)), l)));
     return result();
   }
   auto ap_ = [&](u32 i) { return field(p, tvaTag->sd->fields[i].ty, tvaTag->sd->fields[i].off, l); };
