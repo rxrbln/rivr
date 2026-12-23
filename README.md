@@ -190,6 +190,9 @@ time spent in caller and callee that its call sequence takes (all of it at 1/8).
 The inliner also revisits leaf calls when inlining a wrapper exposes a
 constant argument, including through a signed or unsigned extension.
 The same growth limits apply.
+A private function can forward a pointer to another private function
+without making it escape if every receiving parameter is known to keep
+the pointer local. The call can still read and write through the pointer.
 At `-O2` and above, loop-only integer setup can move past the entry guard
 into the preheader. A left shift can cancel a smaller right shift, signed
 or unsigned. If the discarded bits are not known zero, the optimizer masks
