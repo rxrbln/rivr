@@ -4678,6 +4678,8 @@ void CParser::gotoTable(Vec<Stmt*>& ss, const Loc& l) {
 }
 
 void CParser::declaration(Vec<Stmt*>* out) {
+  while (acceptKey(K___extension__)) {
+  }
   Spec leadAttr;
   attributes(&leadAttr);
   if (key() == K__Static_assert || key() == K_static_assert) {
@@ -4697,8 +4699,6 @@ void CParser::declaration(Vec<Stmt*>* out) {
     cxxNamespace();
     return;
   }
-  if (cxx && key() == K___extension__ && key(1) == K_using)
-    at++;
   if (cxx && key() == K_using) {
     cxxUsing(out);
     return;
@@ -5745,6 +5745,8 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
 
 // a declaration i tokens ahead, not an expression that begins with a type
 bool CParser::declAt(u32 i) {
+  while (key(i) == K___extension__)
+    i++;
   bool isDecl = (isType(i) && !(key(i) == K_NONE && k(i + 1) == T_COLON)) ||
                 key(i) == K__Static_assert || key(i) == K_static_assert ||
                 (cxx && key(i) == K_using);

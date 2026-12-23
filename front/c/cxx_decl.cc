@@ -2245,6 +2245,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
   while (!accept(T_RBRACE)) {
     if (at >= toks.n)
       cError(d->loc, "'{' without '}' in class '%s'", S(d->name));
+    while (acceptKey(K___extension__)) {
+    }
     Spec asp;
     attributes(&asp);
     if (accept(T_SEMI))
@@ -2261,8 +2263,6 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
       cxxParseTemplateDecl(true, curAccess);
       continue;
     }
-    if (key() == K___extension__ && key(1) == K_using)
-      at++;
     if (key() == K_using) {
       cxxUsing(nullptr);
       continue;
