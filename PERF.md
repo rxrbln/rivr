@@ -2626,10 +2626,10 @@ prefix, x32's kernels run at the same speed within the spread (`planar-y`
 ### C programs against gcc
 
 User-mode cycles of C programs built by rivr's C front end and gcc, both
-`-O2` and static, one run each on 2026-12-23; rivr 541250f39 (before) and
-c0e68381f (new: if-conversion by cost, common code of a branch's sides
-hoisted with its stores, and the about fifty commits of other work between
-them).
+`-O2` and static, one run each in one session on 2026-12-23; rivr c0e68381f
+(before) and 432ca1a9e (new: copies coalesced before the register scan, a
+second chance by total cost, the frame's regions in the scan, tail copies
+heaviest first).
 Pentium Gold 8505: gcc 16.1.0 `-march=nocona`, position-dependent code
 (rivr's x86-64 baseline with `-fno-pie`), zstd without its run-time choice of
 BMI2 (`-DDYNAMIC_BMI2=0`). Snapdragon X1E: gcc 16.1.0, ARMv8.0 of both, rivr
@@ -2638,30 +2638,44 @@ built on the machine. The cycles of one binary move by up to 3% between runs
 
 | cycles against gcc | P-core, before | new | E-core, before | new | X1E, before | new | instructions, before | new | `.text`, new |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bzip2 `-9` | +0.8% | +0.6% | -0.3% | +0.5% | +4.0% | +2.3% | -1.1% | -6.0% | +2.5% |
-| Lua 5.5.1 | -4.3% | -4.4% | -3.9% | -10.6% | -4.6% | -0.9% | -3.3% | -4.5% | +3.5% |
-| PCRE2 10.50 | -0.8% | -1.2% | -3.1% | +0.1% | -1.5% | -1.4% | -0.1% | +0.7% | +13.7% |
-| SQLite 3.54.1 | +3.5% | +3.5% | +4.7% | +4.0% | +2.6% | +2.5% | +2.9% | +2.2% | +8.4% |
-| zstd 1.6.0 `-d` | -6.2% | -6.2% | +2.2% | +0.6% | +0.5% | -0.6% | -2.5% | -2.8% | +17.9% |
-| zstd 1.6.0 `-3` | +0.3% | -8.3% | +0.0% | +0.9% | -1.1% | +3.7% | -1.8% | -3.7% | +17.9% |
+| bzip2 `-9` | -0.4% | +1.3% | +0.2% | -0.3% | +1.3% | +2.2% | -6.0% | -5.0% | +2.0% |
+| Lua 5.5.1 | -3.9% | -2.5% | -11.2% | -1.4% | -0.8% | -2.6% | -4.5% | -6.1% | +3.3% |
+| PCRE2 10.50 | -1.5% | +0.2% | +0.2% | +1.2% | -1.9% | -2.9% | +0.7% | -6.2% | +13.0% |
+| SQLite 3.54.1 | +3.6% | +0.5% | +3.2% | -0.7% | +0.6% | -1.5% | +2.2% | -0.1% | +7.6% |
+| zstd 1.6.0 `-d` | -4.4% | -4.3% | +1.0% | +0.3% | +1.5% | -0.9% | -2.8% | -4.3% | +17.4% |
+| zstd 1.6.0 `-3` | -2.8% | -4.3% | -4.0% | -0.4% | -0.8% | -4.2% | -3.7% | -5.3% | +17.4% |
 
-On the X1E rivr runs 5.9% more instructions than gcc for Lua, 9.4% more for
-zstd `-d` and 1.6% more for PCRE2 (2.2%, 1.4% and 1.6% fewer for bzip2,
-SQLite and zstd `-3`).
+On the X1E rivr's instructions against gcc's are now bzip2 -2.6%, Lua +2.1%
+(+5.9%), PCRE2 -4.7% (+1.6%), SQLite -3.5%, zstd `-d` +3.9% (+9.4%), zstd
+`-3` -1.0%.
 
-The kernels (`make bench`, one run of c0e68381f's code on each machine)
-against 541250f39's: LINPACK 100 gains with if-conversion by cost, which
-leaves the running maxima of the pivot search as branches (Pentium 12,768 /
-6,984 / 11,227 to 13,210 / 7,225 / 11,744 MFLOPS for the avx2, scalar and
-vec builds; X1E 11,743 / 8,328 / 11,742 to 12,551 / 8,737 / 12,563), as
-does SciMark's LU (X1E 12,232 / 8,419 / 12,231 to 13,147 / 8,830 / 13,157;
-composite 5,526 / 4,657 / 5,524 to 5,757 / 4,803 / 5,766). CoreMark on the
-Pentium's P-core is at 49,054 / 48,921 / 50,209 (42,473 / 44,213 / 43,512;
-1% to 2% of it measured for if-conversion, the rest came with the other
-commits and was not attributed), on the X1E unchanged (58,297 / 57,503 /
-58,260). Richards stays where the branch heuristics left it (X1E 29.8 ms,
-Pentium 26.0 to 27.1 ms). Dhrystone on the X1E reads 226,400 or 241,400
-DMIPS from run to run with unchanged arm64 code.
+Lua on the E-core is the one loss: c0e68381f's binary ran 2581M cycles (2570M
+to 2607M in three runs), the frame commit's 2785M with the same instructions
+(8814M), branches (1607M) and branch misses (7.5M), the final one 2865M (gcc
+2905M; 541250f39's about 2790M). Only the registers and the placement of
+`luaV_execute` differ: not located.
+
+The kernels (`make bench`, one run of 432ca1a9e on each machine) against
+c0e68381f's: within the spread of the runs on the X1E (CoreMark 58,297 /
+57,503 / 58,260 to 57,986 / 57,088 / 57,956 for the dotprod, scalar and vec
+builds, LINPACK 100 12,519 / 8,721 / 12,492, SciMark composite 5,771 /
+4,795 / 5,769, Richards 29.8 ms) and on the Pentium (LINPACK 100 13,226 /
+7,209 / 11,730, Richards 26.5 to 26.8 ms) but for CoreMark on the P-core:
+49,054 / 48,921 / 50,209 to 46,192 / 46,933 / 43,651 with 0.15% fewer
+instructions, repeated with both builds back to back.
+
+That difference is the placement of `core_bench_list`'s loops, not their
+code: the list reversal (`mov %r12,%r13; mov %rbx,%r12; mov (%r12),%rbx; mov
+%r13,(%r12); test; jne`, the same instructions with another register in
+both builds) takes 1.7 times the cycles for one pass where it begins at a
+multiple of 64 (the new build, 0x402180; precise samples put them on its
+load, with no more cache misses, blocked loads or machine clears, 3.9M
+against 3.1M branch misses and 513M against 443M uops from the loop stream
+detector). Linked 16, 32 or 48 bytes further, the new object reads 47,631 to
+48,221 and the old one 45,870 to 48,564; at 64 bytes further both keep their
+values (43,254 to 43,495 and 50,333 to 50,633, the old build's loop at 32
+modulo 64). This is also the unlocated CoreMark loss recorded for
+541250f39. What in the core makes that placement slow is not known.
 
 ### rivr, gcc, clang and tcc
 
