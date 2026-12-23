@@ -1,0 +1,274 @@
+// rivr - lib.rsync.tokens: a file's data on the wire: literal bytes and numbers
+// of the receiver's blocks, as they are or deflated
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import wire;
+import std;
+import std.deflate;
+import std.string;
+
+const isize LITERAL_MAX = 32 * 1024;
+
+// deflated: the first byte of what follows
+const u32 TOKEN_END = 0;
+const u32 TOKEN_LONG = 0x20;      // a block's number
+const u32 TOKEN_LONG_RUN = 0x21;  // and how many follow it
+const u32 TOKEN_DEFLATED = 0x40;  // with the high bits of the length
+const u32 TOKEN_NEAR = 0x80;      // a block's distance from the last
+const u32 TOKEN_NEAR_RUN = 0xc0;
+const u32 TOKEN_VALUE = 0x3f;
+const isize DEFLATED_MAX = 0x3fff;
+const i64 RUN_MAX = 0xffff;
+const isize INSERT_MAX = 0xffff;
+const isize SYNC_MARK = 4;  // 00 00 ff ff, left out where a part ends
+
+pub struct TokenWriter {
+    private *Conn c;
+    private *Deflate z;
+    private String packed;
+    private i64 first, run, last;  // blocks not yet sent, the end of the previous run
+    private bool marked;           // the mark of the last part is missing
+
+    TokenWriter(*Conn conn) {
+        c = conn;
+        if (c.compression == Compression.None)
+            return;
+        z = alloc(sizeof(Deflate) as i64) as *Deflate;
+        if (z == null)
+            throw "rsync: out of memory";
+        z.out.buf = alloc((OBUF + SLACK) as i64);
+        if (z.out.buf == null)
+            throw "rsync: out of memory";
+        z.start_mem(null, 0, &packed);
+    }
+
+    // of a further file
+    fn start() {
+        first = run = last = 0;
+        marked = false;
+        if (z != null)
+            z.reset();
+    }
+
+    ~TokenWriter() {
+        if (z != null)
+            free(z.out.buf);
+        free(z as *u8);
+    }
+
+    fn literal(*u8 p, isize n) {
+        if z == null {
+            for (isize i = 0; i < n;) {
+                const isize k = min(n - i, LITERAL_MAX);
+                c.put_i32(k as i64);
+                c.put(&p[i], k);
+                i += k;
+            }
+            return;
+        }
+        flush_run();
+        packed.clear();
+        if marked {
+            const [SYNC_MARK]u8 MARK = [0, 0, 0xff, 0xff];
+            packed.append(&MARK[0], SYNC_MARK);
+        } else if c.compression == Compression.Zlib {
+            // the receiver's window has blocks that this one does not know
+            z.reset();
+        }
+        z.part(p, n);
+        marked = true;
+        const isize len = packed.len() - SYNC_MARK;
+        for (isize i = 0; i < len;) {
+            const isize k = min(len - i, DEFLATED_MAX);
+            c.put_u8((TOKEN_DEFLATED | (k >> 8) as u32) as u8);
+            c.put_u8(k as u8);
+            c.put(&packed.c()[i], k);
+            i += k;
+        }
+    }
+
+    fn block(i64 k) {
+        if z == null {
+            c.put_i32(-(k + 1));
+            return;
+        }
+        marked = false;
+        if run > 0 && k == first + run && run <= RUN_MAX {
+            run += 1;
+            return;
+        }
+        flush_run();
+        first = k;
+        run = 1;
+    }
+
+    fn end() {
+        flush_run();
+        if (z == null)
+            c.put_i32(0);
+        else
+            c.put_u8(TOKEN_END as u8);
+    }
+
+    private fn flush_run() {
+        if (run == 0)
+            return;
+        const i64 distance = first - last;
+        if distance >= 0 && distance <= TOKEN_VALUE as i64 {
+            c.put_u8(((if (run > 1) TOKEN_NEAR_RUN else TOKEN_NEAR) | distance as u32) as u8);
+        } else {
+            c.put_u8((if (run > 1) TOKEN_LONG_RUN else TOKEN_LONG) as u8);
+            c.put_i32(first);
+        }
+        if (run > 1)
+            c.put_u16((run - 1) as u32);
+        last = first + run - 1;
+        run = 0;
+    }
+}
+
+// gets the literal bytes, wherever they come from
+pub struct LiteralSink {
+    fn (*LiteralSink, *u8, isize) literal;
+}
+
+pub struct TokenReader {
+    private *Conn c;
+    private *LiteralSink sink;
+    private *Inflate z;
+    private i64 block, run;  // the last block's number, how many follow it
+    private isize chunk;     // what is left of a deflated chunk
+    private isize mark;      // what is left of the mark at a part's end
+    private i64 flag;        // read ahead, or -1
+
+    fn open(*Conn conn) {
+        c = conn;
+        flag = -1;
+        if (c.compression == Compression.None)
+            return;
+        z = alloc(sizeof(Inflate) as i64) as *Inflate;
+        if (z == null)
+            throw "rsync: out of memory";
+        z.in = alloc((INBUF + SLACK) as i64);
+        z.out = alloc((OUTBUF + SLACK) as i64);
+        if (z.in == null || z.out == null)
+            throw "rsync: out of memory";
+        z.init_fixed();
+        z.start_calls(this as *u8, read_deflated, pass_literal);
+    }
+
+    // of a further file
+    fn start() {
+        block = run = 0;
+        if (z != null)
+            z.reset();
+    }
+
+    ~TokenReader() {
+        if z != null {
+            free(z.in);
+            free(z.out);
+        }
+        free(z as *u8);
+    }
+
+    // the next block's number, the literal bytes before it to s; -1 at the end
+    fn i64 next(*LiteralSink s) {
+        sink = s;
+        if (z == null)
+            return next_plain();
+        if run > 0 {
+            run -= 1;
+            block += 1;
+            return block;
+        }
+        u32 f = c.get_u8() as u32;
+        if (f & 0xc0) == TOKEN_DEFLATED {
+            chunk = (f & TOKEN_VALUE) as isize << 8 | c.get_u8() as isize;
+            mark = SYNC_MARK;
+            if (z.inflate_part() != InflateErr.None || flag < 0)
+                die(c, EXIT_STREAM, "invalid compressed data");
+            f = flag as u32;
+            flag = -1;
+        }
+        if (f == TOKEN_END)
+            return -1;
+        bool more;
+        if (f & TOKEN_NEAR) != 0 {
+            block += (f & TOKEN_VALUE) as i64;
+            more = (f & TOKEN_NEAR_RUN) == TOKEN_NEAR_RUN;
+        } else if f == TOKEN_LONG || f == TOKEN_LONG_RUN {
+            block = c.get_i32();
+            more = f == TOKEN_LONG_RUN;
+        } else {
+            die(c, EXIT_STREAM, "invalid compressed data");
+        }
+        if (more)
+            run = c.get_u16() as i64;
+        if (block < 0)
+            die(c, EXIT_PROTOCOL, "invalid block %d", block);
+        block
+    }
+
+    // a matched block's bytes, which later deflated data may refer to; null if lost
+    fn matched(*u8 p, isize n) {
+        if (c.compression != Compression.Zlib)
+            return;
+        while n > 0 {
+            const isize k = min(n, INSERT_MAX);
+            z.insert(p, k);
+            // protocol 30 has the start of a long block again instead of its rest
+            if (p != null && c.proto >= 31)
+                p = &p[k];
+            n -= k;
+        }
+    }
+
+    private fn i64 next_plain() {
+        while true {
+            const i64 token = c.get_i32();
+            if (token <= 0)
+                return -token - 1;
+            for (isize left = token as isize; left > 0;) {
+                isize n;
+                *u8 v = c.view(left, &n);
+                sink.literal(sink, v, n);
+                c.skip(n);
+                left -= n;
+            }
+        }
+    }
+
+    // the chunks up to the next token, then the mark that the sender left out
+    fn isize deflated(*u8 p, isize room) {
+        while chunk == 0 && flag < 0 {
+            const u32 f = c.get_u8() as u32;
+            if ((f & 0xc0) == TOKEN_DEFLATED)
+                chunk = (f & TOKEN_VALUE) as isize << 8 | c.get_u8() as isize;
+            else
+                flag = f as i64;
+        }
+        if chunk > 0 {
+            const isize n = min(chunk, room);
+            c.get(p, n);
+            chunk -= n;
+            return n;
+        }
+        const isize n = min(mark, room);
+        for (isize i = 0; i < n; i += 1)
+            p[i] = if (mark - i > 2) 0 else 0xff;
+        mark -= n;
+        n
+    }
+
+    fn pass(*u8 p, isize n) {
+        sink.literal(sink, p, n);
+    }
+}
+
+fn isize read_deflated(*u8 user, *u8 p, isize room) return (user as *TokenReader).deflated(p, room);
+
+fn pass_literal(*u8 user, *u8 p, isize n) {
+    (user as *TokenReader).pass(p, n);
+}

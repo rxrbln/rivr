@@ -47,6 +47,9 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
   its own controlling terminal. On krnl the default pane shell is `/boot/sh`.
   `scp --help` lists the server modes for receiving (`-t`) and sending
   (`-f`) files and the directory target flag (`-d`).
+  `rsync` speaks protocols 30 and 31 with other rsyncs: over a remote shell
+  (`-e`, `ssh` by default), as the server such a shell starts, and as the client
+  of an rsync daemon; with deltas, `-z` (zlib), `--delete` and filters.
 
 The `fround` and `prefetch` builtins take constant integer modes. Semantic
 analysis folds the mode before lowering, so `2.0 as i32` selects the same

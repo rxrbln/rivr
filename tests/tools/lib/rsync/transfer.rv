@@ -1,0 +1,971 @@
+// rivr - lib.rsync.transfer: the two ends of a transfer: the sender finds the
+// receiver's blocks in its files (Tridgell's rolling checksum, 1996), the
+// receiver asks for files with the sums of what it has and puts them together
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import files;
+import flist;
+import tokens;
+import wire;
+import std;
+import std.bufio;
+import std.crypto.md5;
+import std.errno;
+import std.fs;
+import std.io;
+import std.string;
+import std.vector;
+
+// what a request or its answer says about an entry
+const u32 ITEM_BASIS_TYPE = 1 << 11;
+const u32 ITEM_NAME = 1 << 12;
+const u32 ITEM_NEW = 1 << 13;
+const u32 ITEM_TRANSFER = 1 << 15;
+
+const isize READ_STEP = 32 * 1024;
+const isize BLOCK_MIN = 700;
+pub const isize BLOCK_MAX = 128 * 1024;
+const isize SUM_SHORT = 2;  // least bytes of a block's strong sum
+const i64 PHASES = 2;
+const u32 HASH_MULT = 0x9e3779b1;
+const u32 PERM_BITS = 0o7777;
+
+// Tridgell's weak checksum: s1 = sum(b[i]), s2 = sum((n - i) * b[i]) of signed bytes
+struct Rolling {
+    u32 s1, s2;
+
+    fn start(*u8 p, isize n) {
+        u32 a = 0, b = 0;
+        for (isize i = 0; i < n; i += 1) {
+            a += p[i] as i8 as u32;
+            b += a;
+        }
+        s1 = a;
+        s2 = b;
+    }
+
+    // the window of n bytes loses its first byte
+    fn leave(u8 first, isize n) {
+        const u32 v = first as i8 as u32;
+        s1 -= v;
+        s2 -= n as u32 * v;
+    }
+
+    fn enter(u8 next) {
+        s1 += next as i8 as u32;
+        s2 += s1;
+    }
+
+    fn u32 value() return s2 << 16 | s1 & 0xffff;
+}
+
+struct SumHead {
+    i64 count, block, strong, rest;  // rest: the last block's length if it is shorter
+
+    fn read(*Conn c) {
+        count = c.get_i32();
+        block = c.get_i32();
+        strong = c.get_i32();
+        rest = c.get_i32();
+        if (count < 0 || block < 0 || block > BLOCK_MAX as i64 || (count > 0 && block == 0) ||
+                strong < 0 || strong > MD5_SIZE as i64 || rest < 0 || rest > block)
+            die(c, EXIT_PROTOCOL, "invalid block sums (%d of %d bytes)", count, block);
+    }
+
+    fn write(*Conn c) {
+        c.put_i32(count);
+        c.put_i32(block);
+        c.put_i32(strong);
+        c.put_i32(rest);
+    }
+
+    fn isize len_of(i64 i) return if (i == count - 1 &&
+        rest != 0) rest as isize else block as isize;
+}
+
+struct Block {
+    u32 weak;
+    [MD5_SIZE]u8 strong;
+    isize next;  // in its bucket, -1 at the end
+}
+
+struct Item {
+    u32 flags;
+    u8 basis;
+    String name;
+
+    fn read(*Conn c) {
+        flags = c.get_u16();
+        if ((flags & ITEM_BASIS_TYPE) != 0)
+            basis = c.get_u8();
+        if ((flags & ITEM_NAME) != 0)
+            c.get_vstring(&name, 4096);
+    }
+
+    fn write(*Conn c) {
+        c.put_u16(flags);
+        if ((flags & ITEM_BASIS_TYPE) != 0)
+            c.put_u8(basis);
+        if ((flags & ITEM_NAME) != 0)
+            c.put_vstring(name.view());
+    }
+}
+
+// not a FIFO that has taken the file's name, which would block
+fn i64 open_regular(*u8 path) {
+    Stat st;
+    const i64 r = lstat(path, &st);
+    if (r < 0) r else if (st.is_reg()) open(path) else -ENOENT
+}
+
+pub fn isize exit_status(*Conn c) return if (c.failed ||
+    (c.io_error & ~IOERR_VANISHED) != 0) EXIT_PARTIAL else if (c.io_error !=
+    0) EXIT_VANISHED else 0;
+
+// --- sender ---
+
+// a file on its way out: [lit, pos) goes as literal bytes, [pos, end) is ahead
+struct Source {
+    *Conn c;
+    i64 fd, err;
+    private *u8 p;
+    private isize lit, pos, end, cap;
+    private bool eof;
+    private Md5 sum;
+    private *TokenWriter out;
+
+    Source(*Conn conn, *TokenWriter w, i64 f, isize block) {
+        c = conn;
+        out = w;
+        out.start();
+        fd = f;
+        cap = block + 256 * 1024;
+        p = alloc(cap as i64);
+        if (p == null)
+            throw "rsync: out of memory";
+        sum.init();
+    }
+
+    ~Source() {
+        free(p);
+    }
+
+    // at least want bytes ahead unless the file ends
+    private fn fill(isize want) {
+        while end - pos < want && !eof {
+            if lit > 0 && cap - end < want {
+                mem_move(p, &p[lit], end - lit);
+                pos -= lit;
+                end -= lit;
+                lit = 0;
+            }
+            const i64 r = read(fd, &p[end], (cap - end) as i64);
+            if r > 0 {
+                end += r as isize;
+            } else if r != -EINTR {
+                eof = true;
+                err = r;
+            }
+        }
+    }
+
+    private fn literals() {
+        if (lit == pos)
+            return;
+        out.literal(&p[lit], pos - lit);
+        sum.update(&p[lit], pos - lit);
+        stats.literal_bytes += (pos - lit) as u64;
+        lit = pos;
+        if (c.pending() > OUT_LIMIT)
+            c.drain(OUT_LIMIT / 2);
+    }
+
+    fn send_whole() {
+        while true {
+            fill(READ_STEP);
+            pos = end;
+            if (lit == pos)
+                break;
+            literals();
+        }
+    }
+
+    fn send_delta(*SumHead h, *Vec<Block> blocks) {
+        isize nbuckets = 16;
+        while (nbuckets < blocks.len() * 2)
+            nbuckets *= 2;
+        *isize buckets = alloc(nbuckets as i64 * sizeof(isize) as i64) as *isize;
+        if (buckets == null)
+            throw "rsync: out of memory";
+        defer free(buckets as *u8);
+        for (isize i = 0; i < nbuckets; i += 1)
+            buckets[i] = -1;
+        // backwards, so that the first of equal blocks is found first
+        for (isize i = blocks.len() - 1; i >= 0; i -= 1) {
+            const isize b = bucket(blocks.at(i).weak, nbuckets);
+            blocks.at(i).next = buckets[b];
+            buckets[b] = i;
+        }
+
+        const isize last_len = h.len_of(h.count - 1);
+        Rolling roll;
+        bool started = false;
+        while true {
+            fill(h.block as isize + 1);
+            const isize n = min(h.block as isize, end - pos);
+            if (n < last_len)
+                break;
+            if (!started)
+                roll.start(&p[pos], n);
+            started = true;
+
+            const u32 weak = roll.value();
+            isize i = buckets[bucket(weak, nbuckets)];
+            if (i >= 0)
+                i = find(h, blocks, i, weak, n);
+            if i >= 0 {
+                literals();
+                out.block(i as i64);
+                sum.update(&p[pos], n);
+                stats.matched_bytes += n as u64;
+                pos += n;
+                lit = pos;
+                started = false;
+                continue;
+            }
+            roll.leave(p[pos], n);
+            if (end - pos > n)
+                roll.enter(p[pos + n]);
+            pos += 1;
+            if (pos - lit >= READ_STEP)
+                literals();
+        }
+        pos = end;
+        literals();
+    }
+
+    private fn isize bucket(u32 weak, isize n) return ((weak ^ weak >> 16) * HASH_MULT >>
+        8) as isize & (n - 1);
+
+    private fn isize find(*SumHead h, *Vec<Block> blocks, isize i, u32 weak, isize n) {
+        [MD5_SIZE]u8 strong;
+        bool hashed = false;
+        for (; i >= 0; i = blocks.at(i).next) {
+            *Block b = blocks.at(i);
+            if (b.weak != weak || h.len_of(i as i64) != n)
+                continue;
+            if (!hashed)
+                c.block_sum(&p[pos], n, &strong[0]);
+            hashed = true;
+            if (mem_eq(&strong[0], &b.strong[0], h.strong as isize))
+                return i;
+        }
+        -1
+    }
+
+    fn finish() {
+        out.end();
+        [MD5_SIZE]u8 digest;
+        sum.finish(&digest[0]);
+        // what could not be read must not pass for the file
+        if (err < 0)
+            digest[0] ^= 0xff;
+        c.put(&digest[0], sizeof(digest));
+    }
+}
+
+fn send_file(*Conn c, *TokenWriter out, *FileList l, i64 ndx, *Item item) {
+    *Entry e = l.at(ndx as isize);
+    SumHead h;
+    h.read(c);
+    Vec<Block> blocks;
+    // as they arrive: the count alone is only a claim
+    for (i64 i = 0; i < h.count; i += 1) {
+        Block b;
+        b.weak = c.get_i32() as u32;
+        c.get(&b.strong[0], h.strong as isize);
+        blocks.push(b);
+    }
+
+    String path;
+    l.path_of(e, &path);
+    const i64 fd = open_regular(path.c());
+    if fd < 0 {
+        c.io_error |= if (fd == -ENOENT) IOERR_VANISHED else IOERR_GENERAL;
+        note(c, if (fd == -ENOENT) MSG_WARNING else MSG_ERROR_XFER, "cannot open '%s': %s",
+            path.c(), strerror(fd));
+        c.message(MSG_NO_SEND, ndx);
+        return;
+    }
+    defer close(fd);
+
+    c.put_ndx(ndx);
+    item.write(c);
+    h.write(c);
+    Source src(c, out, fd, h.block as isize);
+    if (h.count > 0)
+        src.send_delta(&h, &blocks);
+    else
+        src.send_whole();
+    src.finish();
+    if src.err < 0 {
+        c.io_error |= IOERR_GENERAL;
+        note(c, MSG_ERROR_XFER, "error reading '%s': %s", path.c(), strerror(src.err));
+        return;
+    }
+    stats.files_transferred += 1;
+    if (o.verbose && !c.server)
+        note(c, MSG_INFO, "%s", e.name);
+}
+
+// answers the receiver's requests until it has no more
+pub fn send_files(*Conn c, *FileList l) {
+    const u32 known_errors = c.io_error;
+    TokenWriter out(c);
+    i64 phase = 0;
+    while true {
+        const i64 ndx = c.get_ndx();
+        if ndx == NDX_DONE {
+            phase += 1;
+            if (phase > PHASES)
+                break;
+            c.put_ndx(NDX_DONE);
+            continue;
+        }
+        Item item;
+        item.read(c);
+        if (ndx >= l.len() as i64)
+            die(c, EXIT_PROTOCOL, "invalid file index %d", ndx);
+        *Entry e = l.at(ndx as isize);
+        if (item.flags & ITEM_TRANSFER) == 0 {
+            c.put_ndx(ndx);
+            item.write(c);
+            continue;
+        }
+        if (!e.is_reg() || phase == PHASES)
+            die(c, EXIT_PROTOCOL, "invalid request for '%s'", e.name);
+        if !o.dry_run {
+            send_file(c, &out, l, ndx, &item);
+            continue;
+        }
+        c.put_ndx(ndx);
+        item.write(c);
+        stats.files_transferred += 1;
+        if (o.verbose && !c.server)
+            note(c, MSG_INFO, "%s", e.name);
+    }
+    if (c.io_error != known_errors)
+        c.message(MSG_IO_ERROR, c.io_error as i64);
+    c.put_ndx(NDX_DONE);
+
+    if c.server {
+        u64 total = 0;
+        for (isize i = 0; i < l.len(); i += 1)
+            if (l.at(i).is_reg() || l.at(i).is_link())
+                total += l.at(i).size;
+        c.put_varlong(c.bytes_in as i64, 3);
+        c.put_varlong(c.bytes_out as i64, 3);
+        c.put_varlong(total as i64, 3);
+        // the times to build and to send the list are not measured
+        c.put_varlong(0, 3);
+        c.put_varlong(0, 3);
+    }
+    if c.proto >= 31 {
+        if (c.get_ndx() != NDX_DONE)
+            die(c, EXIT_PROTOCOL, "request after the end of the transfer");
+        c.put_ndx(NDX_DONE);
+    }
+    c.drain(0);
+    if (c.get_ndx() != NDX_DONE)
+        die(c, EXIT_PROTOCOL, "request after the end of the transfer");
+}
+
+// --- receiver ---
+
+// the file that blocks are copied from, read ahead
+struct Basis {
+    i64 fd;
+    private *u8 p;
+    private isize n, cap;
+    private i64 at;
+
+    ~Basis() {
+        free(p);
+        if (fd >= 0)
+            close(fd);
+    }
+
+    // len bytes at off, or null
+    fn *u8 bytes(i64 off, isize len) {
+        if off < at || off + len as i64 > at + n as i64 {
+            if cap == 0 {
+                cap = max(BLOCK_MAX, 256 * 1024);
+                p = alloc(cap as i64);
+                if (p == null)
+                    throw "rsync: out of memory";
+            }
+            // blocks out of order do not pay for a long read ahead
+            const isize want = if (off == at + n as i64) cap else max(len, 16 * 1024);
+            n = 0;
+            if (lseek(fd, off, SEEK_SET) < 0)
+                return null;
+            const i64 r = read_full(fd, p, want);
+            if (r < len as i64)
+                return null;
+            at = off;
+            n = r as isize;
+        }
+        &p[(off - at) as isize]
+    }
+}
+
+// a file being put together
+struct Target : LiteralSink {
+    *Conn c;
+    i64 err;
+    Md5 sum;
+    u64 taken, matched;
+    bool torn;  // the basis lacked a block
+    *Writer w;
+
+    Target(*Conn conn, *Writer out) {
+        c = conn;
+        w = out;
+        err = min(w.fd, 0);
+        sum.init();
+        literal = take_literal;
+    }
+
+    fn add(*u8 p, isize n) {
+        sum.update(p, n);
+        if (err == 0)
+            w.bytes(p, n);
+        if (err == 0)
+            err = w.err;
+    }
+
+    fn finish(*u8 digest) {
+        if err == 0 {
+            w.flush();
+            err = w.err;
+        }
+        sum.finish(digest);
+    }
+}
+
+fn take_literal(*LiteralSink s, *u8 p, isize n) {
+    *Target t = s as *Target;
+    t.add(p, n);
+    t.taken += n as u64;
+    t.c.got_data = true;
+}
+
+struct ConnRemover : Remover {
+    *Conn c;
+
+    ConnRemover(*Conn conn) {
+        c = conn;
+        deleted = tell_deleted;
+        failed = tell_failed;
+    }
+}
+
+fn tell_deleted(*Remover r, *u8 rel, bool dir) {
+    *Conn c = (r as *ConnRemover).c;
+    // a directory's name goes with its terminating 0
+    if (c.server)
+        c.message(MSG_DELETED, rel, strlen(rel) as isize + if (dir) 1 else 0);
+    else if (o.verbose)
+        note(c, MSG_INFO, "deleting %s%s", rel, if (dir) "/" else "");
+}
+
+fn tell_failed(*Remover r, *u8 what, *u8 path, i64 err) {
+    note((r as *ConnRemover).c, MSG_ERROR_XFER, "cannot %s '%s': %s", what, path, strerror(err));
+}
+
+pub struct Receiver {
+    *Conn c;
+    *FileList l;
+    private String dest;
+    private bool single;  // dest is the name of the only file
+    private u32 mask;
+    private String skipped, absent;  // directories that failed, or that a dry run did not make
+    private Vec<isize> redo;
+    private isize next;  // the entry to look at
+    private i64 done;    // phases the sender has ended
+    private TokenReader tokens;
+
+    Receiver(*Conn conn, *FileList list) {
+        c = conn;
+        l = list;
+        tokens.open(c);
+        const i64 m = umask(0);
+        umask(m);
+        mask = if (m < 0) 0o22 else m as u32;
+    }
+
+    private fn path_of(*Entry e, *String out) {
+        out.clear();
+        if (single || strcmp(e.name, ".") == 0)
+            out.append(dest.view());
+        else
+            path_join(out, dest.c(), e.name);
+    }
+
+    // DEST is a directory, or the name of a single file
+    private fn open_dest(*u8 arg) {
+        Str s(if (arg[0] == 0) "." else arg);
+        const bool slash = s.at(s.n - 1) == '/';
+        while (s.n > 1 && s.at(s.n - 1) == '/')
+            s = s.slice(0, s.n - 1);
+        dest.append(s);
+        const bool several = slash || l.len() > 1 || (l.len() == 1 && l.at(0).is_dir());
+        Stat st;
+        const i64 err = stat(dest.c(), &st);
+        if err == 0 {
+            if (several && !st.is_dir())
+                die(c, EXIT_FILES, "destination '%s' is not a directory", arg);
+            single = !st.is_dir();
+            return;
+        }
+        single = !several && l.len() > 0;
+        if (single || l.len() == 0)
+            return;
+        if o.dry_run {
+            absent.append(".");
+            return;
+        }
+        const i64 r = mkdir(dest.c(), 0o777);
+        if (r < 0)
+            die(c, EXIT_FILEIO, "cannot create directory '%s': %s", dest.c(), strerror(r));
+    }
+
+    private fn bool under(*String dir, Str name) {
+        if (dir.len() == 0)
+            return false;
+        if (dir.view().eq_c("."))
+            return true;
+        name.starts_with(dir.view()) && name.at(dir.len()) == '/'
+    }
+
+    private fn fail(*Entry e, *u8 what, *u8 path, i64 err) {
+        note(c, MSG_ERROR_XFER, "cannot %s '%s': %s", what, path, strerror(err));
+        e.dead = true;
+        if e.is_dir() {
+            skipped.clear();
+            skipped.append(e.name);
+        }
+    }
+
+    // whether the way is free of what is not wanted there
+    private fn bool clear_way(*Entry e, *u8 path, *Stat st) {
+        if (o.dry_run)
+            return true;
+        i64 err;
+        if !st.is_dir() {
+            err = unlink(path);
+        } else {
+            err = rmdir(path);
+            if err < 0 && o.delete_extra {
+                ConnRemover r(c);
+                if (remove_tree(path, e.name, &r))
+                    err = 0;
+            }
+        }
+        if (err < 0)
+            fail(e, "remove", path, err);
+        err >= 0
+    }
+
+    private fn delete_extras(*Entry dir, *u8 path) {
+        StrArena arena;
+        Vec<*u8> names;
+        ConnRemover r(c);
+        const i64 err = read_names(path, &arena, &names);
+        if err < 0 {
+            r.failed(&r, "open directory", path, err);
+            return;
+        }
+        String child, rel;
+        for (isize i = 0; i < names.len(); i += 1) {
+            rel.clear();
+            if (strcmp(dir.name, ".") != 0)
+                path_join(&rel, dir.name, *names.at(i));
+            else
+                rel.append(*names.at(i));
+            if (l.find(rel.view()) != null)
+                continue;
+            child.clear();
+            path_join(&child, path, *names.at(i));
+            remove_tree(child.c(), rel.c(), &r);
+        }
+    }
+
+    private fn make_dir(*Entry e, *u8 path, bool exists, *Stat st) {
+        const bool top = strcmp(e.name, ".") == 0;
+        if (top && exists)
+            exists = stat(path, st) == 0;
+        if exists && st.is_dir() {
+            e.old_mode = st.mode & PERM_BITS;
+            // files have to be made in it before its own mode applies
+            if (!o.dry_run && (st.mode & 0o700) != 0o700)
+                chmod(path, (e.old_mode | 0o700) as i64);
+            if (o.delete_extra && e.content && c.io_error == 0)
+                delete_extras(e, path);
+            return;
+        }
+        if (exists && !clear_way(e, path, st))
+            return;
+        if o.dry_run {
+            if !under(&absent, Str(e.name)) {
+                absent.clear();
+                absent.append(e.name);
+            }
+            return;
+        }
+        e.old_mode = e.mode & 0o777 & ~mask;
+        const i64 r = mkdir(path, (e.old_mode | 0o700) as i64);
+        if (r < 0)
+            fail(e, "create directory", path, r);
+    }
+
+    private fn made(*Entry e, *u8 target) {
+        stats.files_transferred += 1;
+        // a client that sends files prints their names itself
+        if (!o.verbose || (c.server && e.is_reg()))
+            return;
+        if (target != null)
+            note(c, MSG_INFO, "%s -> %s", e.name, target);
+        else
+            note(c, MSG_INFO, "%s", e.name);
+    }
+
+    private fn make_link(*Entry e, *u8 path, bool exists, *Stat st) {
+        if exists && st.is_link() {
+            const isize n = strlen(e.link) as isize;
+            String now;
+            now.reserve(n + 1);
+            if readlink(path, now.c(), n as i64 + 1) == n as i64 && mem_eq(now.c(), e.link, n) {
+                if !o.dry_run {
+                    apply_owner(path, st, e.uid, e.gid);
+                    if (o.times && st.mtime_sec != e.mtime)
+                        utimens(path, e.mtime, e.nsec as i64, true);
+                }
+                return;
+            }
+        }
+        if (exists && !clear_way(e, path, st))
+            return;
+        if !o.dry_run {
+            const i64 r = symlink(e.link, path);
+            if r < 0 {
+                fail(e, "create symbolic link", path, r);
+                return;
+            }
+            if (lstat(path, st) == 0)
+                apply_owner(path, st, e.uid, e.gid);
+            if (o.times)
+                utimens(path, e.mtime, e.nsec as i64, true);
+        }
+        made(e, e.link);
+    }
+
+    private fn make_node(*Entry e, *u8 path, bool exists, *Stat st) {
+        Statx sx;
+        if exists && (st.mode & S_IFMT) == (e.mode & S_IFMT) && statx(path, true, &sx) == 0 &&
+                (is_special(e.mode) || (sx.rdev_major == e.major && sx.rdev_minor == e.minor)) {
+            if (!o.dry_run)
+                apply_meta(e, path, st, st.mode & PERM_BITS);
+            return;
+        }
+        if (exists && !clear_way(e, path, st))
+            return;
+        if !o.dry_run {
+            const i64 r = mknod(path, e.mode, make_dev(e.major, e.minor));
+            if r < 0 {
+                fail(e, "create special file", path, r);
+                return;
+            }
+            if (lstat(path, st) == 0)
+                apply_meta(e, path, st, e.mode & 0o777 & ~mask);
+        }
+        made(e, null);
+    }
+
+    // owner first: a new one takes the set-id bits away
+    private fn apply_meta(*Entry e, *u8 path, *Stat st, u32 kept_mode) {
+        apply_owner(path, st, e.uid, e.gid);
+        const u32 want = if (o.perms) e.mode & PERM_BITS else kept_mode;
+        if (want != (st.mode & PERM_BITS) || (want & 0o6000) != 0)
+            chmod(path, want as i64);
+        if (o.times && (st.mtime_sec != e.mtime || st.mtime_nsec != e.nsec))
+            utimens(path, e.mtime, e.nsec as i64, false);
+    }
+
+    private fn bool same_content(*Entry e, *u8 path, *Stat st) {
+        if (st.size != e.size)
+            return false;
+        if (!o.checksum)
+            return st.mtime_sec == e.mtime;
+        [MD5_SIZE]u8 sum;
+        file_md5(path, &sum[0]) && mem_eq(&sum[0], e.sum, sizeof(sum))
+    }
+
+    // looks at one entry: directories, links and nodes are made, files requested
+    private fn visit(isize i) {
+        *Entry e = l.at(i);
+        const Str name(e.name);
+        if (e.dead)
+            return;
+        if under(&skipped, name) {
+            e.dead = true;
+            return;
+        }
+        String path;
+        path_of(e, &path);
+        Stat st;
+        const bool exists = !under(&absent, name) && lstat(path.c(), &st) == 0;
+        if e.is_dir() {
+            make_dir(e, path.c(), exists, &st);
+        } else if e.is_reg() {
+            if exists && st.is_reg() && same_content(e, path.c(), &st) {
+                if (!o.dry_run)
+                    apply_meta(e, path.c(), &st, st.mode & PERM_BITS);
+                return;
+            }
+            if (exists && st.is_dir() && !clear_way(e, path.c(), &st))
+                return;
+            request(i, path.c(), if (exists && st.is_reg()) &st else null, false);
+        } else if e.is_link() && o.links {
+            make_link(e, path.c(), exists, &st);
+        } else if (is_device(e.mode) && o.devices) || (is_special(e.mode) && o.specials) {
+            make_node(e, path.c(), exists, &st);
+        } else {
+            note(c, MSG_INFO, "skipping non-regular file \"%s\"", e.name);
+        }
+    }
+
+    private fn isize block_size(u64 size) {
+        if (o.block_size > 0)
+            return o.block_size as isize;
+        if (size <= BLOCK_MIN as u64 * BLOCK_MIN as u64)
+            return BLOCK_MIN;
+        if (size >= BLOCK_MAX as u64 * BLOCK_MAX as u64)
+            return BLOCK_MAX;
+        // the square root keeps sums and literal bytes balanced
+        isize b = 0;
+        for (isize bit = BLOCK_MAX; bit >= 8; bit /= 2)
+            if (((b + bit) as u64 * (b + bit) as u64) <= size)
+                b += bit;
+        b
+    }
+
+    // bytes of a strong sum that make a wrong match unlikely in a file this long
+    private fn isize strong_size(u64 size, isize block) {
+        isize bits = 10;
+        for (u64 v = size; v > 1; v /= 2)
+            bits += 2;
+        for (isize v = block; v > 1 && bits > 0; v /= 2)
+            bits -= 1;
+        max(SUM_SHORT, min((bits - 32 + 8) / 8, MD5_SIZE))
+    }
+
+    // asks for entry i, with the sums of the file at path if there is one
+    private fn request(isize i, *u8 path, *Stat st, bool full) {
+        l.at(i).wanted = true;
+        c.put_ndx(i as i64);
+        c.put_u16(ITEM_TRANSFER | if (st == null) ITEM_NEW else 0);
+        if (o.dry_run)
+            return;
+        SumHead h;
+        i64 fd = -1;
+        if (st != null && st.size > 0 && !o.whole_file)
+            fd = open_regular(path);
+        if fd < 0 {
+            h.write(c);
+            return;
+        }
+        Basis basis;
+        basis.fd = fd;
+
+        const isize block = block_size(st.size);
+        h.block = block as i64;
+        h.count = ((st.size + block as u64 - 1) / block as u64) as i64;
+        h.rest = (st.size % block as u64) as i64;
+        h.strong = (if (full) MD5_SIZE else strong_size(st.size, block)) as i64;
+        h.write(c);
+
+        [MD5_SIZE]u8 strong;
+        Rolling roll;
+        for (i64 k = 0; k < h.count; k += 1) {
+            const isize n = h.len_of(k);
+            // no block if the file shrinks meanwhile: the last sums again
+            *u8 p = basis.bytes(k * h.block, n);
+            if p != null {
+                roll.start(p, n);
+                c.block_sum(p, n, &strong[0]);
+            }
+            c.put_i32(roll.value() as i64);
+            c.put(&strong[0], h.strong as isize);
+            if (c.pending() > OUT_LIMIT && k % 256 == 0)
+                c.pump(0);
+        }
+    }
+
+    // one answer of the sender
+    private fn receive() {
+        const i64 ndx = c.get_ndx();
+        if ndx == NDX_DONE {
+            done += 1;
+            return;
+        }
+        Item item;
+        item.read(c);
+        if (ndx >= l.len() as i64 || (item.flags & ITEM_TRANSFER) == 0 ||
+                !l.at(ndx as isize).wanted)
+            die(c, EXIT_PROTOCOL, "unexpected file index %d", ndx);
+        *Entry e = l.at(ndx as isize);
+        e.wanted = false;
+        if (o.dry_run)
+            made(e, null);
+        else if (!receive_file(e))
+            redo.push(ndx as isize);
+    }
+
+    // false if the parts do not make the sender's file
+    private fn bool receive_file(*Entry e) {
+        SumHead h;
+        h.read(c);
+        String path, tmp;
+        path_of(e, &path);
+        Stat old;
+        const bool exists = lstat(path.c(), &old) == 0 && old.is_reg();
+        Basis basis;
+        basis.fd = if (exists && h.count > 0) open_regular(path.c()) else -1;
+        const i64 fd = open_tmp(&tmp, path.c(), 0o600);
+        if fd >= 0 {
+            c.tmp_path = tmp.c();
+            c.tmp_target = path.c();
+            c.got_data = false;
+        }
+
+        Writer w(fd);
+        Target t(c, &w);
+        tokens.start();
+        while true {
+            const i64 k = tokens.next(&t);
+            if (k < 0)
+                break;
+            if (k >= h.count)
+                die(c, EXIT_PROTOCOL, "invalid block %d of %d", k, h.count);
+            const isize n = h.len_of(k);
+            *u8 v = if (basis.fd >= 0) basis.bytes(k * h.block, n) else null;
+            tokens.matched(v, n);
+            if (v != null)
+                t.add(v, n);
+            else
+                t.torn = true;
+            t.matched += n as u64;
+        }
+        [MD5_SIZE]u8 mine, theirs;
+        t.finish(&mine[0]);
+        if (fd >= 0)
+            close(fd);
+        c.get(&theirs[0], sizeof(theirs));
+        c.tmp_path = null;
+        i64 err = t.err;
+
+        const bool good = !t.torn && mem_eq(&mine[0], &theirs[0], sizeof(mine));
+        if err == 0 && good {
+            Stat st;
+            err = lstat(tmp.c(), &st);
+            if err == 0 {
+                apply_meta(e, tmp.c(), &st, if (exists) old.mode & PERM_BITS else e.mode & 0o777 &
+                    ~mask);
+                err = rename(tmp.c(), path.c());
+            }
+        }
+        if err < 0 {
+            if (fd >= 0)
+                unlink(tmp.c());
+            note(c, MSG_ERROR_XFER, "cannot write '%s': %s", path.c(), strerror(err));
+            return true;
+        }
+        if !good {
+            unlink(tmp.c());
+            return false;
+        }
+        stats.literal_bytes += t.taken;
+        stats.matched_bytes += t.matched;
+        made(e, null);
+        true
+    }
+
+    // the directories' own metadata, once nothing in them changes any more
+    private fn finish_dirs() {
+        if (o.dry_run)
+            return;
+        String path;
+        for (isize i = l.len() - 1; i >= 0; i -= 1) {
+            *Entry e = l.at(i);
+            if (e.dead || !e.is_dir())
+                continue;
+            path_of(e, &path);
+            Stat st;
+            if (stat(path.c(), &st) == 0)
+                apply_meta(e, path.c(), &st, e.old_mode);
+        }
+    }
+
+    // answers are read as they come and at the latest when enough requests
+    // are on their way, so neither side waits with its pipe full
+    fn run(*u8 dest_arg) {
+        open_dest(dest_arg);
+        if (o.delete_extra && c.io_error != 0)
+            note(c, MSG_WARNING, "errors on the sending side: nothing is deleted");
+        while next < l.len() {
+            if c.has_data() || c.pending() > OUT_LIMIT {
+                receive();
+                continue;
+            }
+            visit(next);
+            next += 1;
+            c.pump(0);
+        }
+        c.put_ndx(NDX_DONE);
+        while (done < 1)
+            receive();
+
+        // what did not add up once more, with full sums
+        Vec<isize> again;
+        again.append(redo.data(), redo.len());
+        redo.clear();
+        for (isize i = 0; i < again.len(); i += 1) {
+            String path;
+            path_of(l.at(*again.at(i)), &path);
+            Stat st;
+            const bool basis = lstat(path.c(), &st) == 0 && st.is_reg();
+            request(*again.at(i), path.c(), if (basis) &st else null, true);
+        }
+        c.put_ndx(NDX_DONE);
+        c.put_ndx(NDX_DONE);
+        while (done <= PHASES)
+            receive();
+        for (isize i = 0; i < redo.len(); i += 1)
+            note(c, MSG_ERROR_XFER, "'%s' failed verification, not updated",
+                l.at(*redo.at(i)).name);
+        if (!c.server)
+            for (isize i = 0; i < 5; i += 1)
+                c.get_varlong(3);
+        finish_dirs();
+
+        if c.proto >= 31 {
+            c.put_ndx(NDX_DONE);
+            if (c.get_ndx() != NDX_DONE)
+                die(c, EXIT_PROTOCOL, "data after the end of the transfer");
+        }
+        c.put_ndx(NDX_DONE);
+        c.drain(0);
+    }
+}

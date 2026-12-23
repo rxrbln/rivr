@@ -1,9 +1,14 @@
 // driver: tests/tools/rsync.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
-// rsync: fast incremental file transfer with rolling-checksum delta algorithm
+// rsync: fast incremental file transfer with rolling-checksum delta algorithm,
+// between local directories and with other rsyncs (protocols 30 and 31)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import lib.rsync.files;
+import lib.rsync.flist;
+import lib.rsync.remote;
+import lib.rsync.transfer;
 import std;
 import std.string;
 import std.iobuf;
@@ -12,24 +17,12 @@ import std.bufio;
 import std.args;
 import std.errno;
 import std.fs;
-import std.fmt;
-import std.proc;
 import std.crypto.sha;
 
 const isize DEFAULT_BLOCK_SIZE = 2 * 1024;
 const isize MIN_BLOCK_SIZE = 64;
 const isize MAX_BLOCK_SIZE = 1024 * 1024;
 const u32 HASH_MULT = 0x9e3779b1;
-
-struct Opts {
-    bool archive, recursive, links, perms, times, checksum, dry_run, verbose, whole_file,
-        delete_extra, stats;
-    i64 block_size;
-}
-
-struct Stats {
-    u64 files_transferred, literal_bytes, matched_bytes;
-}
 
 struct BlockSig {
     u32 weak;
@@ -38,31 +31,57 @@ struct BlockSig {
     isize next;
 }
 
-Opts o;
-Stats stats;
-u64 tmp_seq;
+struct ServerOpts {
+    bool server, sender, no_specials, old_compress, new_compress;
+    *u8 info;
+}
 
-const []Opt OPTS = [
-    { 'a', "archive", null, Kind.Flag, { .flag = &o.archive }, "archive mode; same as -rlpt" },
-    { 'r', "recursive", null, Kind.Flag, { .flag = &o.recursive }, "recurse into directories" },
-    { 'l', "links", null, Kind.Flag, { .flag = &o.links }, "copy symlinks as symlinks" },
-    { 'p', "perms", null, Kind.Flag, { .flag = &o.perms }, "preserve permissions" },
-    { 't', "times", null, Kind.Flag, { .flag = &o.times }, "preserve modification times" },
-    { 'c', "checksum", null, Kind.Flag, { .flag = &o.checksum },
-    "skip based on checksum, not mod-time & size" },
-    { 'n', "dry-run", null, Kind.Flag, { .flag = &o.dry_run },
-    "perform a trial run with no changes made" },
-    { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "increase verbosity" },
-    { 'W', "whole-file", null, Kind.Flag, { .flag = &o.whole_file },
-    "copy files whole (without delta algorithm)" },
-    { 'B', "block-size", "SIZE", Kind.Int, { .int = &o.block_size },
-    "force a fixed checksum block-size" },
-    { 0, "delete", null, Kind.Flag, { .flag = &o.delete_extra },
-    "delete extraneous files from dest dirs" },
-    { 0, "stats", null, Kind.Flag, { .flag = &o.stats }, "give some file-transfer stats" },
+ServerOpts so;
+bool ignored;
+*u8 ignored_text;
+
+// what clients pass on; anything else, unknown here, ends the server
+const []Opt SERVER_OPTS = [
+    { 0, "server", null, Kind.Flag, { .flag = &so.server }, "" },
+    { 0, "sender", null, Kind.Flag, { .flag = &so.sender }, "" },
+    { 'e', null, "INFO", Kind.Str, { .str = &so.info }, "" },
+    { 'r', "recursive", null, Kind.Flag, { .flag = &o.recursive }, "" },
+    { 'd', "dirs", null, Kind.Flag, { .flag = &o.dirs }, "" },
+    { 'l', "links", null, Kind.Flag, { .flag = &o.links }, "" },
+    { 'p', "perms", null, Kind.Flag, { .flag = &o.perms }, "" },
+    { 't', "times", null, Kind.Flag, { .flag = &o.times }, "" },
+    { 'g', "group", null, Kind.Flag, { .flag = &o.group }, "" },
+    { 'o', "owner", null, Kind.Flag, { .flag = &o.owner }, "" },
+    { 'D', null, null, Kind.Flag, { .flag = &o.special }, "" },
+    { 0, "specials", null, Kind.Flag, { .flag = &o.specials }, "" },
+    { 0, "no-specials", null, Kind.Flag, { .flag = &so.no_specials }, "" },
+    { 'c', "checksum", null, Kind.Flag, { .flag = &o.checksum }, "" },
+    { 'n', "dry-run", null, Kind.Flag, { .flag = &o.dry_run }, "" },
+    { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "" },
+    { 'W', "whole-file", null, Kind.Flag, { .flag = &o.whole_file }, "" },
+    { 'B', "block-size", "SIZE", Kind.Int, { .int = &o.block_size }, "" },
+    { 'z', "compress", null, Kind.Flag, { .flag = &o.compress }, "" },
+    { 0, "compress-choice", "NAME", Kind.Str, { .str = &o.compress_choice }, "" },
+    { 0, "old-compress", null, Kind.Flag, { .flag = &so.old_compress }, "" },
+    { 0, "new-compress", null, Kind.Flag, { .flag = &so.new_compress }, "" },
+    { 0, "delete", null, Kind.Flag, { .flag = &o.delete_extra }, "" },
+    { 0, "delete-before", null, Kind.Flag, { .flag = &o.delete_extra }, "" },
+    { 0, "delete-during", null, Kind.Flag, { .flag = &o.delete_extra }, "" },
+    { 0, "delete-delay", null, Kind.Flag, { .flag = &o.delete_extra }, "" },
+    { 0, "delete-after", null, Kind.Flag, { .flag = &o.delete_extra }, "" },
+    { 0, "numeric-ids", null, Kind.Flag, { .flag = &o.numeric_ids }, "" },
+    { 0, "partial", null, Kind.Flag, { .flag = &o.partial }, "" },
+    { 0, "timeout", "SECONDS", Kind.Int, { .int = &remote.timeout }, "" },
+    { 0, "bwlimit", "RATE", Kind.Int, { .int = &remote.limit }, "" },
+    // these only change what the client prints or how well data is compressed
+    { 0, "compress-level", "LEVEL", Kind.Str, { .str = &ignored_text }, "" },
+    { 0, "skip-compress", "LIST", Kind.Str, { .str = &ignored_text }, "" },
+    { 0, "list-only", null, Kind.Flag, { .flag = &ignored }, "" },
+    { 0, "stats", null, Kind.Flag, { .flag = &ignored }, "" },
+    { 0, "log-format", "FORMAT", Kind.Str, { .str = &ignored_text }, "" },
+    { 0, "info", "FLAGS", Kind.Str, { .str = &ignored_text }, "" },
+    { 0, "debug", "FLAGS", Kind.Str, { .str = &ignored_text }, "" },
 ];
-
-fn bool str_less(**u8 a, **u8 b) return strcmp(*a, *b) < 0;
 
 fn bool str_in_sorted(*Vec<*u8> list, *u8 name) {
     if (list.empty())
@@ -84,22 +103,6 @@ fn strip_trailing_slashes(*String out, *u8 s) {
         n -= 1;
     Str v(s, n);
     out.append(v);
-}
-
-fn make_tmp_path(*String out, *u8 dst) {
-    out.clear();
-    Str s(dst);
-    isize slash = s.rfind_byte('/');
-    if slash >= 0 {
-        out.append(s.slice(0, slash + 1));
-        out.push('.');
-        out.append(s.from(slash + 1));
-    } else {
-        out.push('.');
-        out.append(s);
-    }
-    tmp_seq += 1;
-    fmt(out, ".rsync.%d.%u", getpid(), tmp_seq);
 }
 
 fn bool file_sha256(*u8 path, *u8 digest) {
@@ -129,36 +132,20 @@ fn bool files_same_checksum(*u8 src, *u8 dst) {
 }
 
 fn apply_meta(*u8 path, *Stat st, bool nofollow) {
+    Stat now;
+    if ((o.owner || o.group) && lstat(path, &now) == 0)
+        apply_owner(path, &now, st.uid, st.gid);
     if (o.perms && !nofollow)
         chmod(path, (st.mode & 0xfff) as i64);
     if (o.times)
         utimens(path, st.mtime_sec, st.mtime_nsec as i64, nofollow);
 }
 
-fn bool read_dir_sorted(*u8 path, *Vec<*u8> out) {
-    Dir d(path);
-    if !d.ok() {
-        fprintf(stderr, "rsync: cannot open directory '%s': %s\n", path, strerror(d.err));
-        return false;
-    }
-    *u8 name = null;
-    u8 dtype = 0;
-    while d.next_entry(&name, &dtype) {
-        isize n = strlen(name) as isize;
-        *u8 copy = alloc(n as i64 + 1);
-        if (copy == null)
-            throw "rsync: out of memory";
-        mem_copy(copy, name, n + 1);
-        out.push(copy);
-    }
-    sort(out.data(), out.len(), str_less);
-    true
-}
-
-fn free_names(*Vec<*u8> names) {
-    for (isize i = 0; i < names.len(); i += 1)
-        free(*names.at(i));
-    names.clear();
+fn bool read_dir_sorted(*u8 path, *StrArena arena, *Vec<*u8> out) {
+    const i64 err = read_names(path, arena, out);
+    if (err < 0)
+        fprintf(stderr, "rsync: cannot open directory '%s': %s\n", path, strerror(err));
+    err >= 0
 }
 
 fn bool ensure_dir(*u8 path) {
@@ -179,54 +166,16 @@ fn bool ensure_dir(*u8 path) {
     true
 }
 
-fn bool remove_tree(*u8 path, *u8 rel) {
-    Stat st;
-    i64 sr = lstat(path, &st);
-    if sr < 0 {
-        fprintf(stderr, "rsync: cannot stat '%s': %s\n", path, strerror(sr));
-        return false;
-    }
-
-    if st.is_dir() {
-        Vec<*u8> names;
-        if (!read_dir_sorted(path, &names))
-            return false;
-        defer free_names(&names);
-
-        bool ok = true;
-        String child, child_rel;
-        for (isize i = 0; i < names.len(); i += 1) {
-            *u8 entry = *names.at(i);
-            child.clear();
-            path_join(&child, path, entry);
-            child_rel.clear();
-            path_join(&child_rel, rel, entry);
-            if (!remove_tree(child.c(), child_rel.c()))
-                ok = false;
-        }
-        if (o.verbose)
-            printf("deleting %s/\n", rel);
-        if !o.dry_run {
-            i64 r = rmdir(path);
-            if r < 0 {
-                fprintf(stderr, "rsync: cannot remove directory '%s': %s\n", path, strerror(r));
-                return false;
-            }
-        }
-        return ok;
-    }
-
+fn tell_deleted(*Remover r, *u8 rel, bool dir) {
     if (o.verbose)
-        printf("deleting %s\n", rel);
-    if !o.dry_run {
-        i64 r = unlink(path);
-        if r < 0 {
-            fprintf(stderr, "rsync: cannot remove '%s': %s\n", path, strerror(r));
-            return false;
-        }
-    }
-    true
+        printf("deleting %s%s\n", rel, if (dir) "/" else "");
 }
+
+fn tell_failed(*Remover r, *u8 what, *u8 path, i64 err) {
+    fprintf(stderr, "rsync: cannot %s '%s': %s\n", what, path, strerror(err));
+}
+
+const Remover LOCAL_REMOVER = { tell_deleted, tell_failed };
 
 // Tridgell's 32-bit rolling weak checksum (1996): s1 = sum(b[i]), s2 = sum((B - i) * b[i])
 fn u32 weak_checksum(*u8 buf, isize n, *u32 s1_out, *u32 s2_out) {
@@ -254,9 +203,8 @@ fn bool sync_file_whole(*u8 src, *u8 dst, *Stat src_st) {
     defer close(sfd);
 
     String tmp;
-    make_tmp_path(&tmp, dst);
     i64 mode = (src_st.mode & 0x1ff) as i64;
-    i64 tfd = open(tmp.c(), O_WRONLY | O_CREAT | O_EXCL | O_TRUNC, mode);
+    i64 tfd = open_tmp(&tmp, dst, mode);
     if tfd < 0 {
         fprintf(stderr, "rsync: cannot create temp file '%s': %s\n", tmp.c(), strerror(tfd));
         return false;
@@ -357,9 +305,8 @@ fn bool sync_file_delta(*u8 src, *u8 dst, *Stat src_st, *Stat dst_st) {
     defer close(sfd);
 
     String tmp;
-    make_tmp_path(&tmp, dst);
     i64 mode = (src_st.mode & 0x1ff) as i64;
-    i64 tfd = open(tmp.c(), O_WRONLY | O_CREAT | O_EXCL | O_TRUNC, mode);
+    i64 tfd = open_tmp(&tmp, dst, mode);
     if tfd < 0 {
         fprintf(stderr, "rsync: cannot create temp file '%s': %s\n", tmp.c(), strerror(tfd));
         return false;
@@ -567,7 +514,7 @@ fn bool sync_symlink(*u8 src, *u8 dst, *u8 rel, *Stat src_st) {
     if !o.dry_run {
         if dst_ok {
             if dst_st.is_dir() {
-                if (!remove_tree(dst, rel))
+                if (!remove_tree(dst, rel, &LOCAL_REMOVER))
                     return false;
             } else {
                 unlink(dst);
@@ -584,6 +531,41 @@ fn bool sync_symlink(*u8 src, *u8 dst, *u8 rel, *Stat src_st) {
     stats.files_transferred += 1;
     if (o.verbose)
         printf("%s -> %s\n", rel, &lbuf[0]);
+    true
+}
+
+fn bool sync_node(*u8 src, *u8 dst, *u8 rel, *Stat src_st) {
+    if !(if (is_device(src_st.mode)) o.devices else o.specials) {
+        printf("skipping non-regular file \"%s\"\n", rel);
+        return true;
+    }
+    Statx a, b;
+    Stat dst_st;
+    i64 err = statx(src, true, &a);
+    if err == 0 && lstat(dst, &dst_st) == 0 {
+        if (dst_st.mode & S_IFMT) == (src_st.mode & S_IFMT) && statx(dst, true, &b) == 0 &&
+                a.rdev_major == b.rdev_major && a.rdev_minor == b.rdev_minor {
+            if (!o.dry_run)
+                apply_meta(dst, src_st, false);
+            return true;
+        }
+        if (dst_st.is_dir() && !remove_tree(dst, rel, &LOCAL_REMOVER))
+            return false;
+        if (!dst_st.is_dir() && !o.dry_run)
+            err = unlink(dst);
+    }
+    if err == 0 && !o.dry_run {
+        err = mknod(dst, src_st.mode, make_dev(a.rdev_major, a.rdev_minor));
+        if (err == 0)
+            apply_meta(dst, src_st, false);
+    }
+    if err < 0 {
+        fprintf(stderr, "rsync: cannot create special file '%s': %s\n", dst, strerror(err));
+        return false;
+    }
+    stats.files_transferred += 1;
+    if (o.verbose)
+        printf("%s\n", rel);
     true
 }
 
@@ -605,6 +587,8 @@ fn bool sync_path(*u8 src, *u8 dst, *u8 rel) {
         }
         return sync_dir(src, dst, rel, &st);
     }
+    if (!st.is_reg())
+        return sync_node(src, dst, rel, &st);
 
     sync_file(src, dst, rel, &st)
 }
@@ -630,17 +614,17 @@ fn bool sync_dir(*u8 src, *u8 dst, *u8 rel, *Stat src_st) {
         }
     }
 
+    StrArena arena;
     Vec<*u8> src_names;
-    if (!read_dir_sorted(src, &src_names))
+    if (!read_dir_sorted(src, &arena, &src_names))
         return false;
-    defer free_names(&src_names);
 
     bool ok = true;
     String sc, dc, rc;
 
     if o.delete_extra && dst_exists {
         Vec<*u8> dst_names;
-        if read_dir_sorted(dst, &dst_names) {
+        if read_dir_sorted(dst, &arena, &dst_names) {
             for (isize i = 0; i < dst_names.len(); i += 1) {
                 *u8 entry = *dst_names.at(i);
                 if !str_in_sorted(&src_names, entry) {
@@ -651,11 +635,10 @@ fn bool sync_dir(*u8 src, *u8 dst, *u8 rel, *Stat src_st) {
                         path_join(&rc, rel, entry);
                     else
                         rc.append(entry);
-                    if (!remove_tree(dc.c(), rc.c()))
+                    if (!remove_tree(dc.c(), rc.c(), &LOCAL_REMOVER))
                         ok = false;
                 }
             }
-            free_names(&dst_names);
         } else {
             ok = false;
         }
@@ -672,6 +655,8 @@ fn bool sync_dir(*u8 src, *u8 dst, *u8 rel, *Stat src_st) {
             path_join(&rc, rel, entry);
         else
             rc.append(entry);
+        if (filter.excluded(rc.view(), is_dir(sc.c())))
+            continue;
         if (!sync_path(sc.c(), dc.c(), rc.c()))
             ok = false;
     }
@@ -681,25 +666,152 @@ fn bool sync_dir(*u8 src, *u8 dst, *u8 rel, *Stat src_st) {
     ok
 }
 
-fn isize main(isize argc, **u8 argv) {
-    o.block_size = DEFAULT_BLOCK_SIZE as i64;
-    Args a("rsync", "[OPTION]... SRC... DEST",
-        "Fast incremental file transfer with rolling-checksum delta algorithm.", &OPTS[0],
-        countof(OPTS));
+// the argument that s points into: options of two lists in their common order
+fn isize arg_index(*Vec<*u8> args, *u8 s) {
+    for (isize i = 0; i < args.len(); i += 1) {
+        const usize start = *args.at(i) as usize, at = s as usize;
+        if (at >= start && at <= start + strlen(*args.at(i)) as usize)
+            return i;
+    }
+    args.len()
+}
+
+fn add_filters(*Vec<*u8> args, *Vec<*u8> excludes, *Vec<*u8> includes) {
+    isize x = 0, n = 0;
+    while x < excludes.len() || n < includes.len() {
+        const bool include = x == excludes.len() || (n < includes.len() &&
+            arg_index(args, *includes.at(n)) < arg_index(args, *excludes.at(x)));
+        if include {
+            filter.add(Str(*includes.at(n)), true);
+            n += 1;
+        } else {
+            filter.add(Str(*excludes.at(x)), false);
+            x += 1;
+        }
+    }
+}
+
+fn print_stats() {
+    printf("files transferred: %u\n", stats.files_transferred);
+    printf("literal bytes: %u\n", stats.literal_bytes);
+    printf("matched bytes: %u\n", stats.matched_bytes);
+}
+
+fn isize serve(isize argc, **u8 argv) {
+    Args a("rsync", "--server [OPTION]... . [FILE]...", null, &SERVER_OPTS[0],
+        countof(SERVER_OPTS));
     a.parse(argc, argv);
+    o.devices = o.special;
+    o.specials = (o.special || o.specials) && !so.no_specials;
+    if (o.block_size < 0 || o.block_size > BLOCK_MAX as i64)
+        usage_error("invalid block size '%d'", o.block_size);
+    if (so.old_compress || so.new_compress)
+        o.compress_choice = if (so.old_compress) "zlib" else "zlibx";
+    if (o.compress_choice != null)
+        o.compress = strcmp(o.compress_choice, "none") != 0;
+    run_server(&a, so.sender, so.info)
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Filter rules;
+    filter = &rules;
+    if (argc > 1 && strcmp(argv[1], "--server") == 0)
+        return serve(argc, argv);
+
+    Vec<*u8> args, excludes, includes;
+    args.append(argv, argc);
+    []Opt opts = [
+        { 'a', "archive", null, Kind.Flag, { .flag = &o.archive },
+        "archive mode; same as -rlptgoD" },
+        { 'r', "recursive", null, Kind.Flag, { .flag = &o.recursive }, "recurse into directories" },
+        { 'l', "links", null, Kind.Flag, { .flag = &o.links }, "copy symlinks as symlinks" },
+        { 'p', "perms", null, Kind.Flag, { .flag = &o.perms }, "preserve permissions" },
+        { 't', "times", null, Kind.Flag, { .flag = &o.times }, "preserve modification times" },
+        { 'g', "group", null, Kind.Flag, { .flag = &o.group }, "preserve group" },
+        { 'o', "owner", null, Kind.Flag, { .flag = &o.owner },
+        "preserve owner (needs privileges)" },
+        { 'D', null, null, Kind.Flag, { .flag = &o.special },
+        "preserve device files (needs privileges), FIFOs and sockets" },
+        { 'c', "checksum", null, Kind.Flag, { .flag = &o.checksum },
+        "skip based on checksum, not mod-time & size" },
+        { 'n', "dry-run", null, Kind.Flag, { .flag = &o.dry_run },
+        "perform a trial run with no changes made" },
+        { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "increase verbosity" },
+        { 'W', "whole-file", null, Kind.Flag, { .flag = &o.whole_file },
+        "copy files whole (without delta algorithm)" },
+        { 'z', "compress", null, Kind.Flag, { .flag = &o.compress },
+        "compress file data during a remote transfer" },
+        { 'B', "block-size", "SIZE", Kind.Int, { .int = &o.block_size },
+        "force a fixed checksum block-size" },
+        { 'e', "rsh", "COMMAND", Kind.Str, { .str = &remote.shell },
+        "remote shell to use (default ssh)" },
+        { 0, "rsync-path", "PROGRAM", Kind.Str, { .str = &remote.program },
+        "rsync to run on the remote machine" },
+        { 0, "delete", null, Kind.Flag, { .flag = &o.delete_extra },
+        "delete extraneous files from dest dirs" },
+        { 0, "exclude", "PATTERN", Kind.List, { .list = &excludes },
+        "exclude files matching PATTERN" },
+        { 0, "include", "PATTERN", Kind.List, { .list = &includes },
+        "don't exclude files matching PATTERN" },
+        { 0, "numeric-ids", null, Kind.Flag, { .flag = &o.numeric_ids },
+        "don't map uid/gid values by user/group name" },
+        { 0, "partial", null, Kind.Flag, { .flag = &o.partial },
+        "keep partially transferred files" },
+        { 0, "timeout", "SECONDS", Kind.Int, { .int = &remote.timeout },
+        "set I/O timeout in seconds" },
+        { 0, "bwlimit", "RATE", Kind.Int, { .int = &remote.limit },
+        "limit socket I/O bandwidth to RATE KiB per second" },
+        { 0, "port", "PORT", Kind.Int, { .int = &remote.port }, "port of the rsync daemon" },
+        { 0, "password-file", "FILE", Kind.Str, { .str = &remote.password_file },
+        "read daemon-access password from FILE" },
+        { 0, "stats", null, Kind.Flag, { .flag = &o.stats }, "give some file-transfer stats" },
+    ];
+    Args a("rsync", "[OPTION]... SRC... DEST",
+        "Fast incremental file transfer. A remote SRC or DEST is HOST:PATH or HOST::MODULE/PATH.",
+        &opts[0], countof(opts));
+    a.parse(argc, argv);
+    add_filters(&args, &excludes, &includes);
 
     if (o.archive)
-        o.recursive = o.links = o.perms = o.times = true;
+        o.recursive = o.links = o.perms = o.times = o.group = o.owner = o.special = true;
+    o.devices = o.specials = o.special;
 
-    if (o.block_size < MIN_BLOCK_SIZE as i64 || o.block_size > MAX_BLOCK_SIZE as i64)
+    if (a.given("B") > 0 && (o.block_size < MIN_BLOCK_SIZE as i64 ||
+            o.block_size > MAX_BLOCK_SIZE as i64))
         usage_error("invalid block size '%d' (expected %d..%d)", o.block_size, MIN_BLOCK_SIZE,
             MAX_BLOCK_SIZE);
+    if (o.delete_extra && !o.recursive)
+        usage_error("--delete does not work without -r");
+    if (remote.timeout < 0 || remote.timeout > 86400)
+        usage_error("invalid timeout '%d'", remote.timeout);
+    if (remote.limit < 0 || remote.limit > 1 << 30)
+        usage_error("invalid bandwidth limit '%d'", remote.limit);
+    if (remote.port < 0 || remote.port > 65535)
+        usage_error("invalid port '%d'", remote.port);
 
     if (a.operands == 0)
         usage_error("missing source and destination operands");
+    RemotePath from, to;
+    const bool pull = from.parse(a.operand(0));
+    const bool push = a.operands > 1 && to.parse(a.operand(a.operands - 1));
+    if (pull && push)
+        usage_error("the source and the destination cannot both be remote");
+    // a daemon without a module lists its modules
+    const bool list = pull && a.operands == 1 && from.daemon && from.path.n == 0;
+    if (pull || push) && (a.operands > 1 || list) {
+        if (o.block_size > BLOCK_MAX as i64)
+            usage_error("block size '%d' is above the protocol's limit %d", o.block_size,
+                BLOCK_MAX);
+        const isize status = run_client(&a, push, &argv[argc + 1]);
+        if (o.stats)
+            print_stats();
+        return status;
+    }
     if (a.operands == 1)
         usage_error("missing destination operand after '%s'", a.operand(0));
 
+    if (o.block_size == 0)
+        o.block_size = DEFAULT_BLOCK_SIZE as i64;
     isize nsrc = a.operands - 1;
     *u8 raw_dest = a.operand(nsrc);
     bool dest_slash = has_trailing_slash(raw_dest);
@@ -733,6 +845,8 @@ fn isize main(isize argc, **u8 argv) {
             continue;
         }
 
+        if (!src_slash && filter.excluded(base_name(src_clean.c()), st.is_dir()))
+            continue;
         if st.is_dir() {
             if !o.recursive {
                 fprintf(stderr, "rsync: skipping directory '%s'\n", raw_src);
@@ -776,10 +890,7 @@ fn isize main(isize argc, **u8 argv) {
         }
     }
 
-    if o.stats {
-        printf("files transferred: %u\n", stats.files_transferred);
-        printf("literal bytes: %u\n", stats.literal_bytes);
-        printf("matched bytes: %u\n", stats.matched_bytes);
-    }
+    if (o.stats)
+        print_stats();
     status
 }

@@ -59,3 +59,141 @@ matched bytes: 0
 -- exit 0 cmp=0
 == CLI error cases
 -- exits 1,1,1,1,1,0 nodir_exists=no
+== remote: push and pull 
+user me
+a b'c
+big
+fifo
+link -> big
+zero
+obj/keep.o
+sub/n.c
+sub/n.o
+-- push 0
+deleting gone/x
+deleting gone/
+fifo
+link -> big
+a b'c
+zero
+obj/keep.o
+sub/n.c
+sub/n.o
+-- same
+== remote: push and pull -z
+user me
+a b'c
+big
+fifo
+link -> big
+zero
+obj/keep.o
+sub/n.c
+sub/n.o
+-- push 0
+deleting gone/x
+deleting gone/
+fifo
+link -> big
+a b'c
+zero
+obj/keep.o
+sub/n.c
+sub/n.o
+-- same
+== remote: push and pull -c
+user me
+a b'c
+big
+fifo
+link -> big
+zero
+obj/keep.o
+sub/n.c
+sub/n.o
+-- push 0
+deleting gone/x
+deleting gone/
+fifo
+link -> big
+a b'c
+zero
+obj/keep.o
+sub/n.c
+sub/n.o
+-- same
+== remote: push and pull -W
+user me
+a b'c
+big
+fifo
+link -> big
+zero
+obj/keep.o
+sub/n.c
+sub/n.o
+-- push 0
+deleting gone/x
+deleting gone/
+fifo
+link -> big
+a b'c
+zero
+obj/keep.o
+sub/n.c
+sub/n.o
+-- same
+== remote: push and pull -B 700
+user me
+a b'c
+big
+fifo
+link -> big
+zero
+obj/keep.o
+sub/n.c
+sub/n.o
+-- push 0
+deleting gone/x
+deleting gone/
+fifo
+link -> big
+a b'c
+zero
+obj/keep.o
+sub/n.c
+sub/n.o
+-- same
+== remote: only the changes travel
+-- exit 0 few literal bytes
+== remote: filters and --delete
+fifo
+link -> big
+deleting sub/old.c
+a b'c
+zero
+obj/keep.o
+sub/n.c
+-- exit 0
+.
+./a b'c
+./fifo
+./link
+./obj
+./obj/keep.o
+./sub
+./sub/empty
+./sub/n.c
+./sub/old.o
+./zero
+== remote: dry run
+deleting keep.o
+n.c
+n.o
+-- exit 0 keep.o
+== remote: wildcards, a missing source, wrong usage
+n.c
+-- exit 23 n.c zero 
+-- both remote 1
+-- unknown server option 1
+-- no server 12

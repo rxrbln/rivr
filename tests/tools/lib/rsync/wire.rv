@@ -1,0 +1,851 @@
+// rivr - lib.rsync.wire: the rsync wire protocol, versions 30 and 31: numbers,
+// file indexes, message frames and the handshake over a pair of descriptors
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.crypto;
+import std.crypto.md5;
+import std.errno;
+import std.fmt;
+import std.fs;
+import std.int;
+import std.io;
+import std.proc;
+import std.string;
+import std.time;
+
+pub const i64 PROTOCOL = 31, PROTOCOL_MIN = 30;
+
+// exit statuses, as rsync's
+pub const isize EXIT_USAGE = 1;
+pub const isize EXIT_PROTOCOL = 2;
+pub const isize EXIT_FILES = 3;
+pub const isize EXIT_UNSUPPORTED = 4;
+pub const isize EXIT_CONNECT = 10;
+pub const isize EXIT_FILEIO = 11;
+pub const isize EXIT_STREAM = 12;
+pub const isize EXIT_PARTIAL = 23;
+pub const isize EXIT_VANISHED = 24;
+pub const isize EXIT_TIMEOUT = 30;
+
+// tags of the message frames, on the wire plus MPLEX_BASE
+const u32 MPLEX_BASE = 7;
+pub const u8 MSG_DATA = 0;
+pub const u8 MSG_ERROR_XFER = 1;
+pub const u8 MSG_INFO = 2;
+pub const u8 MSG_ERROR = 3;
+pub const u8 MSG_WARNING = 4;
+pub const u8 MSG_IO_ERROR = 22;
+pub const u8 MSG_IO_TIMEOUT = 33;
+pub const u8 MSG_NOOP = 42;
+pub const u8 MSG_ERROR_EXIT = 86;
+pub const u8 MSG_SUCCESS = 100;
+pub const u8 MSG_DELETED = 101;
+pub const u8 MSG_NO_SEND = 102;
+
+// file indexes that are none
+pub const i64 NDX_DONE = -1;
+const i64 NDX_DEL_STATS = -3;
+
+// bits of the errors that keep a receiver from deleting
+pub const u32 IOERR_GENERAL = 1;
+pub const u32 IOERR_VANISHED = 2;
+const u32 IOERR_MASK = 7;
+
+// what the server announces in reply to the letters after the client's -e.
+const u32 COMPAT_SYMLINK_TIMES = 1 << 1;
+const u32 COMPAT_SAFE_FLIST = 1 << 3;
+const u32 COMPAT_AVOID_XATTR_OPTIM = 1 << 4;
+const u32 COMPAT_SEED_FIX = 1 << 5;
+const u32 COMPAT_VARINT_FLAGS = 1 << 7;
+const u32 COMPAT_ID0_NAMES = 1 << 8;
+const u32 COMPAT_INC_RECURSE = 1 << 0;
+
+pub const *u8 CLIENT_INFO = ".LfxCvu";
+const *u8 DIGESTS = "md5", COMPRESSIONS = "zlibx zlib";
+
+// how file data goes: as it is; deflated; deflated with the matched data in
+// the window too, all that rsyncs before 3.2 agree on
+pub enum Compression { None, Zlibx, Zlib }
+
+const isize IN_LIMIT = 1024 * 1024;
+pub const isize OUT_LIMIT = 256 * 1024;
+const isize FRAME_MAX = 64 * 1024;
+const isize MSG_MAX = 64 * 1024;
+const isize IO_STEP = 64 * 1024;
+const isize PIPE_STEP = 4 * 1024;  // fits any pipe that polls as writable
+
+// bytes appended at the end and taken from the front
+struct Queue {
+    private *u8 p;
+    private isize pos, n, cap;
+
+    ~Queue() {
+        free(p);
+    }
+
+    fn isize len() return n - pos;
+    fn *u8 front() return &p[pos];
+    fn *u8 at(isize i) return &p[pos + i];
+
+    // room for k bytes at the end, to be claimed by grow
+    fn *u8 room(isize k) {
+        if n + k > cap && pos > 0 {
+            mem_move(p, &p[pos], n - pos);
+            n -= pos;
+            pos = 0;
+        }
+        if n + k > cap {
+            isize c = max(cap * 2, max(n + k, 4096));
+            *u8 q = alloc(c as i64);
+            if (q == null)
+                throw "rsync: out of memory";
+            if (n > 0)
+                mem_copy(q, p, n);
+            free(p);
+            p = q;
+            cap = c;
+        }
+        &p[n]
+    }
+
+    fn grow(isize k) {
+        n += k;
+    }
+
+    fn put(*u8 s, isize k) {
+        if (k <= 0)
+            return;
+        mem_copy(room(k), s, k);
+        n += k;
+    }
+
+    fn drop(isize k) {
+        pos += k;
+        if (pos == n)
+            pos = n = 0;
+    }
+}
+
+pub struct Conn {
+    i64 in_fd, out_fd, child;
+    i64 proto, timeout_ms;
+    bool server, varint_flags, safe_flist, id0_names, seed_fix, verbose;
+    u32 seed, io_error;
+    u64 bytes_in, bytes_out;
+    Compression compression;
+    bool failed;  // a file was not transferred, on either side
+    bool keep_partial, got_data;
+    *u8 tmp_path, tmp_target;  // the file being received
+    i64 rate;                  // the most bytes to send per second, or 0
+    private i64 rate_start, rate_sent;
+    private Queue in, out;
+    private bool mux, in_eof, out_dead, closing;
+    private isize frame_left, frame_len, chunk;  // frame_len: data bytes of the open output frame
+    private i64 last_in, last_in_neg, last_out, last_out_neg;
+
+    Conn(i64 input, i64 output) {
+        in_fd = input;
+        out_fd = output;
+        child = -1;
+        bool plain = set_nonblock(input, true);
+        chunk = if (set_nonblock(output, true) && plain) IO_STEP else PIPE_STEP;
+        last_in = last_out = -1;
+        last_in_neg = last_out_neg = 1;
+    }
+
+    // --- transport ---
+
+    // moves what the descriptors take and give, both ways, so that two peers
+    // with full pipes never wait for each other; false when the time is up
+    fn bool pump(i64 ms) {
+        seal();
+        [2]PollFd fds;
+        isize n = 0, rd = -1, wr = -1;
+        if !in_eof && in.len() < IN_LIMIT {
+            fds[n].fd = in_fd as i32;
+            fds[n].events = POLLIN;
+            fds[n].revents = 0;
+            rd = n;
+            n += 1;
+        }
+        if out.len() > 0 && !out_dead {
+            fds[n].fd = out_fd as i32;
+            fds[n].events = POLLOUT;
+            fds[n].revents = 0;
+            wr = n;
+            n += 1;
+        }
+        if (n == 0)
+            return false;
+        i64 r = poll(&fds[0], n, ms);
+        if (r == -EINTR)
+            return true;
+        if (r < 0)
+            die(this, EXIT_STREAM, "poll failed: %s", strerror(r));
+        if (r == 0)
+            return false;
+        if (rd >= 0 && fds[rd].revents != 0)
+            receive();
+        if (wr >= 0 && fds[wr].revents != 0)
+            transmit();
+        true
+    }
+
+    private fn receive() {
+        i64 r = read(in_fd, in.room(IO_STEP), IO_STEP as i64);
+        if r > 0 {
+            in.grow(r as isize);
+            bytes_in += r as u64;
+        } else if r != -EAGAIN && r != -EINTR {
+            in_eof = true;
+        }
+    }
+
+    // sleeps until what was sent conforms to the rate; idle time is not made up for
+    private fn wait_turn() {
+        const i64 now = now_ns() / 1000000;
+        const i64 ready = rate_start + rate_sent * 1000 / rate;
+        if now >= ready {
+            rate_start = now;
+            rate_sent = 0;
+            return;
+        }
+        PollFd none;
+        poll(&none, 0, ready - now);
+    }
+
+    private fn transmit() {
+        // with a rate, steps of an eighth of a second
+        const isize step = if (rate > 0) max(min(rate / 8, chunk as i64), 1) as isize else chunk;
+        if (rate > 0)
+            wait_turn();
+        i64 r = write(out_fd, out.front(), min(out.len(), step) as i64);
+        if r > 0 {
+            rate_sent += r;
+            out.drop(r as isize);
+            bytes_out += r as u64;
+        } else if r != -EAGAIN && r != -EINTR {
+            // what the peer said before it closed is still to be read
+            out_dead = true;
+            out.drop(out.len());
+        }
+    }
+
+    private fn i64 wait_ms() return if (timeout_ms > 0) timeout_ms else -1;
+
+    // waits until n raw bytes have arrived
+    private fn need(isize n) {
+        while in.len() < n {
+            if (in_eof)
+                lost();
+            if (!pump(wait_ms()))
+                die(this, EXIT_TIMEOUT, "timeout waiting for the other side");
+        }
+    }
+
+    fn isize pending() return out.len();
+
+    // writes until at most left bytes are waiting
+    fn drain(isize left) {
+        while out.len() > left && !out_dead {
+            if in_eof || in.len() >= IN_LIMIT {
+                [1]PollFd fd;
+                fd[0].fd = out_fd as i32;
+                fd[0].events = POLLOUT;
+                fd[0].revents = 0;
+                seal();
+                i64 r = poll(&fd[0], 1, wait_ms());
+                if (r == 0)
+                    die(this, EXIT_TIMEOUT, "timeout waiting for the other side");
+                if (r > 0)
+                    transmit();
+            } else if !pump(wait_ms()) {
+                die(this, EXIT_TIMEOUT, "timeout waiting for the other side");
+            }
+        }
+        if (out_dead && !closing)
+            drain_input();
+    }
+
+    // the peer closed its input: read its last messages, then give up
+    private fn drain_input() {
+        while true {
+            while frame_left > 0 {
+                need(1);
+                isize k = min(frame_left, in.len());
+                in.drop(k);
+                frame_left -= k;
+            }
+            if (mux)
+                next_frame();
+            else
+                lost();
+        }
+    }
+
+    private fn lost() {
+        i64 status = wait_child();
+        if (closing)
+            exit(status);
+        if (status > 0)
+            die(this, status as isize, "connection closed by the remote command, status %d",
+                status);
+        die(this, EXIT_STREAM, "connection unexpectedly closed");
+    }
+
+    // the exit status of the remote shell, 0 without one
+    fn i64 wait_child() {
+        if (child < 0)
+            return 0;
+        close(out_fd);
+        close(in_fd);
+        i32 status = 0;
+        i64 r = -EINTR;
+        while (r == -EINTR)
+            r = waitpid(child, &status, 0);
+        child = -1;
+        if (r < 0)
+            return 0;
+        if (wifsignaled(status)) 128 + wtermsig(status) else wexitstatus(status)
+    }
+
+    // --- messages ---
+
+    // text for the user: from a server through the client
+    fn say(u8 tag, *String s) {
+        if (tag == MSG_ERROR_XFER)
+            failed = true;
+        if server && mux && !out_dead {
+            message(tag, s.c(), s.len());
+            return;
+        }
+        write_all(if (tag == MSG_INFO && !server) stdout else stderr, s.c(), s.len());
+    }
+
+    fn message(u8 tag, *u8 p, isize n) {
+        seal();
+        [4]u8 h;
+        store_le32(&h[0], (tag as u32 + MPLEX_BASE) << 24 | n as u32);
+        out.put(&h[0], sizeof(h));
+        out.put(p, n);
+    }
+
+    fn message(u8 tag, i64 v) {
+        [4]u8 b;
+        store_le32(&b[0], v as u32);
+        message(tag, &b[0], sizeof(b));
+    }
+
+    // closes the open data frame
+    private fn seal() {
+        if (frame_len == 0)
+            return;
+        *u8 h = out.at(out.len() - frame_len - 4);
+        store_le32(h, (MSG_DATA as u32 + MPLEX_BASE) << 24 | frame_len as u32);
+        frame_len = 0;
+    }
+
+    // the next frame's header, messages handled on the way
+    private fn next_frame() {
+        need(4);
+        u32 h = load_le32(in.front());
+        in.drop(4);
+        isize n = (h & 0xffffff) as isize;
+        i64 tag = (h >> 24) as i64 - MPLEX_BASE as i64;
+        if tag == MSG_DATA as i64 {
+            frame_left = n;
+            return;
+        }
+        if (tag < 0 || n > MSG_MAX)
+            die(this, EXIT_STREAM, "invalid message (tag %d, %d bytes)", tag, n);
+        need(n);
+        String body(in.front(), n);
+        in.drop(n);
+        got_message(tag as u8, &body);
+    }
+
+    private fn i64 int_of(*String body) {
+        if (body.len() != 4)
+            die(this, EXIT_STREAM, "invalid message length %d", body.len());
+        load_le32(body.c()) as i32 as i64
+    }
+
+    private fn got_message(u8 tag, *String body) {
+        switch tag {
+        case MSG_INFO:
+            write_all(if (server) stderr else stdout, body.c(), body.len());
+        case MSG_ERROR, MSG_WARNING:
+            write_all(stderr, body.c(), body.len());
+        case MSG_ERROR_XFER:
+            failed = true;
+            write_all(stderr, body.c(), body.len());
+        case MSG_IO_ERROR:
+            io_error |= int_of(body) as u32 & IOERR_MASK;
+        case MSG_IO_TIMEOUT:
+            i64 ms = int_of(body) * 1000;
+            if (ms > 0 && (timeout_ms == 0 || ms < timeout_ms))
+                timeout_ms = ms;
+        case MSG_DELETED:
+            // a directory's name comes with its terminating 0
+            Str name = body.view();
+            bool dir = name.n > 0 && name.at(name.n - 1) == 0;
+            if (dir)
+                name = name.slice(0, name.n - 1);
+            String line;
+            fmt(&line, "deleting %s%s\n", name, if (dir) "/" else "");
+            if (verbose)
+                say(MSG_INFO, &line);
+        case MSG_NO_SEND:
+            failed = true;
+        case MSG_NOOP, MSG_SUCCESS:
+        case MSG_ERROR_EXIT:
+            i64 status = if (body.len() == 0) 0 else int_of(body);
+            if (closing)
+                exit(status);
+            closing = true;
+            discard_tmp();
+            if body.len() > 0 {
+                message(MSG_ERROR_EXIT, null, 0);
+                linger();
+            }
+            exit(if (status > 0) status else EXIT_STREAM as i64);
+        default:
+            die(this, EXIT_STREAM, "unexpected message %d", tag);
+        }
+    }
+
+    // a last chance to write, within a few seconds
+    private fn linger() {
+        for (isize i = 0; i < 50 && out.len() > 0 && !out_dead && !in_eof; i += 1) {
+            in.drop(in.len());
+            pump(100);
+        }
+    }
+
+    // the interrupted file: kept under its name with --partial
+    private fn discard_tmp() {
+        if (tmp_path == null)
+            return;
+        if (!keep_partial || !got_data || rename(tmp_path, tmp_target) < 0)
+            unlink(tmp_path);
+        tmp_path = null;
+    }
+
+    // ends the program after an error, the peer told
+    fn quit(isize status, *String s) {
+        if (closing)
+            exit(status as i64);
+        say(MSG_ERROR, s);
+        closing = true;
+        discard_tmp();
+        if mux && !out_dead && !in_eof {
+            if (proto >= 31)
+                message(MSG_ERROR_EXIT, status as i64);
+            linger();
+        }
+        exit(status as i64);
+    }
+
+    // --- values ---
+
+    fn put(*u8 p, isize n) {
+        if !mux {
+            out.put(p, n);
+            return;
+        }
+        while n > 0 {
+            if frame_len == 0 {
+                out.room(4);
+                out.grow(4);
+            }
+            isize k = min(n, FRAME_MAX - frame_len);
+            out.put(p, k);
+            frame_len += k;
+            p = &p[k];
+            n -= k;
+            if (frame_len == FRAME_MAX)
+                seal();
+        }
+    }
+
+    fn put_u8(u8 v) {
+        put(&v, 1);
+    }
+
+    fn put_u16(u32 v) {
+        [2]u8 b;
+        store_le16(&b[0], v as u16);
+        put(&b[0], sizeof(b));
+    }
+
+    fn put_i32(i64 v) {
+        [4]u8 b;
+        store_le32(&b[0], v as u32);
+        put(&b[0], sizeof(b));
+    }
+
+    // v in up to width bytes and at least least: the first byte's leading ones
+    // count the bytes beyond least, its other bits are the highest
+    private fn put_var(u64 v, isize width, isize least) {
+        [10]u8 b;
+        store_le64(&b[1], v);
+        isize n = width;
+        while (n > least && b[n] == 0)
+            n -= 1;
+        const u32 bit = 1 << (7 - n + least) as u32;
+        if b[n] as u32 >= bit {
+            n += 1;
+            b[0] = ~(bit - 1) as u8;
+        } else if n > least {
+            b[0] = (b[n] as u32 | ~(bit * 2 - 1)) as u8;
+        } else {
+            b[0] = b[n];
+        }
+        put(&b[0], n);
+    }
+
+    fn put_varint(i64 v) {
+        put_var(v as u32 as u64, 4, 1);
+    }
+
+    fn put_varlong(i64 v, isize least) {
+        put_var(v as u64, 8, least);
+    }
+
+    fn put_vstring(Str s) {
+        if s.n > 0x7f {
+            put_u8((s.n >> 8 | 0x80) as u8);
+            put_u8(s.n as u8);
+        } else {
+            put_u8(s.n as u8);
+        }
+        put(s.p, s.n);
+    }
+
+    fn put_ndx(i64 ndx) {
+        if ndx == NDX_DONE {
+            put_u8(0);
+            return;
+        }
+        *i64 last = &last_out;
+        if ndx < 0 {
+            put_u8(0xff);
+            ndx = -ndx;
+            last = &last_out_neg;
+        }
+        const i64 diff = ndx - *last;
+        *last = ndx;
+        if diff > 0 && diff < 0xfe {
+            put_u8(diff as u8);
+            return;
+        }
+        put_u8(0xfe);
+        if diff < 0 || diff > 0x7fff {
+            put_u8((ndx >> 24) as u8 | 0x80);
+            put_u8(ndx as u8);
+            put_u8((ndx >> 8) as u8);
+            put_u8((ndx >> 16) as u8);
+        } else {
+            put_u8((diff >> 8) as u8);
+            put_u8(diff as u8);
+        }
+    }
+
+    // up to most data bytes in place, at least one, valid until the next read
+    fn *u8 view(isize most, *isize n) {
+        if mux {
+            while (frame_left == 0)
+                next_frame();
+            most = min(most, frame_left);
+        }
+        need(1);
+        *n = min(most, in.len());
+        in.front()
+    }
+
+    fn skip(isize n) {
+        in.drop(n);
+        if (mux)
+            frame_left -= n;
+    }
+
+    // whether data can be read without waiting for a request to be sent
+    fn bool has_data() {
+        while frame_left == 0 {
+            if (in.len() < 4)
+                return false;
+            const u32 h = load_le32(in.front());
+            if (h >> 24 != MPLEX_BASE && in.len() - 4 < (h & 0xffffff) as isize)
+                return false;
+            next_frame();
+        }
+        in.len() > 0
+    }
+
+    fn get(*u8 p, isize n) {
+        while n > 0 {
+            isize k;
+            *u8 v = view(n, &k);
+            mem_copy(p, v, k);
+            skip(k);
+            p = &p[k];
+            n -= k;
+        }
+    }
+
+    fn u8 get_u8() {
+        u8 v;
+        get(&v, 1);
+        v
+    }
+
+    fn u32 get_u16() {
+        [2]u8 b;
+        get(&b[0], sizeof(b));
+        load_le16(&b[0]) as u32
+    }
+
+    fn i64 get_i32() {
+        [4]u8 b;
+        get(&b[0], sizeof(b));
+        load_le32(&b[0]) as i32 as i64
+    }
+
+    private fn u64 get_var(isize width, isize least) {
+        [16]u8 b;
+        mem_set(&b[0], 0, sizeof(b));
+        const u8 first = get_u8();
+        isize more = 0;
+        while (more < 7 && (first << more as u8 & 0x80) != 0)
+            more += 1;
+        // beyond the width only the empty rest of the first byte may follow
+        if (least + more > width + 1)
+            die(this, EXIT_PROTOCOL, "invalid number in the stream");
+        get(&b[0], least - 1 + more);
+        const u8 high = first & (0xff >> more) as u8;
+        if (least + more == width + 1 && high != 0)
+            die(this, EXIT_PROTOCOL, "number out of range in the stream");
+        b[least - 1 + more] = high;
+        load_le64(&b[0])
+    }
+
+    fn i64 get_varint() return get_var(4, 1) as i32 as i64;
+    fn i64 get_varlong(isize least) return get_var(8, least) as i64;
+
+    fn get_vstring(*String s, isize most) {
+        isize n = get_u8() as isize;
+        if (n > 0x7f)
+            n = (n & 0x7f) << 8 | get_u8() as isize;
+        if (n > most)
+            die(this, EXIT_PROTOCOL, "string of %d bytes in the stream", n);
+        get_string(s, n);
+    }
+
+    fn get_string(*String s, isize n) {
+        s.clear();
+        s.reserve(n);
+        while n > 0 {
+            isize k;
+            *u8 v = view(n, &k);
+            s.append(v, k);
+            skip(k);
+            n -= k;
+        }
+    }
+
+    // a file index or NDX_DONE; deletion counts in between are read over
+    fn i64 get_ndx() {
+        while true {
+            const i64 ndx = raw_ndx();
+            if (ndx >= NDX_DONE)
+                return ndx;
+            if (ndx != NDX_DEL_STATS)
+                die(this, EXIT_PROTOCOL, "invalid file index %d", ndx);
+            for (isize i = 0; i < 5; i += 1)
+                get_varint();
+        }
+        NDX_DONE
+    }
+
+    private fn i64 raw_ndx() {
+        u8 b = get_u8();
+        if (b == 0)
+            return NDX_DONE;
+        const bool negative = b == 0xff;
+        *i64 last = if (negative) &last_in_neg else &last_in;
+        if (negative)
+            b = get_u8();
+        i64 ndx = *last + b as i64;
+        if b == 0xfe {
+            [4]u8 v;
+            get(&v[0], 2);
+            if (v[0] & 0x80) != 0 {
+                get(&v[2], 2);
+                ndx = (v[0] & 0x7f) as i64 << 24 | v[3] as i64 << 16 | v[2] as i64 << 8 |
+                    v[1] as i64;
+            } else {
+                ndx = *last + load_be16(&v[0]) as i64;
+            }
+        }
+        *last = ndx;
+        if (negative) -ndx else ndx
+    }
+
+    // --- handshake ---
+
+    // a line before the protocol starts, without its end; false at the end
+    fn bool get_line(*String s) {
+        s.clear();
+        while s.len() < MSG_MAX {
+            while in.len() == 0 {
+                if (in_eof)
+                    return false;
+                if (!pump(wait_ms()))
+                    die(this, EXIT_TIMEOUT, "timeout waiting for the other side");
+            }
+            const u8 c = *in.front();
+            in.drop(1);
+            if (c == '\n')
+                return true;
+            s.push(c);
+        }
+        false
+    }
+
+    // both sides' versions; a daemon has them in its greeting instead
+    fn versions() {
+        put_i32(PROTOCOL);
+        const i64 theirs = get_i32();
+        if (theirs < 20 || theirs > 255)
+            die(this, EXIT_PROTOCOL, "protocol mismatch: the remote shell must not print anything");
+        agree(theirs);
+    }
+
+    fn agree(i64 theirs) {
+        if (theirs < PROTOCOL_MIN)
+            die(this, EXIT_PROTOCOL, "the other rsync speaks protocol %d, %d is needed", theirs,
+                PROTOCOL_MIN);
+        proto = min(theirs, PROTOCOL);
+    }
+
+    // features, checksum, compression (choice: not negotiated) and seed;
+    // info: what the client's -e says, for a server
+    fn setup(Str info, bool compress, Str choice) {
+        u32 flags = 0;
+        if server {
+            if (info.find_byte('L', 0) >= 0 && CAN_SET_TIMES)
+                flags |= COMPAT_SYMLINK_TIMES;
+            if (info.find_byte('f', 0) >= 0)
+                flags |= COMPAT_SAFE_FLIST;
+            if (info.find_byte('x', 0) >= 0)
+                flags |= COMPAT_AVOID_XATTR_OPTIM;
+            if (info.find_byte('C', 0) >= 0)
+                flags |= COMPAT_SEED_FIX;
+            if (info.find_byte('v', 0) >= 0)
+                flags |= COMPAT_VARINT_FLAGS;
+            if (info.find_byte('u', 0) >= 0)
+                flags |= COMPAT_ID0_NAMES;
+            // clients that do not know bit 7 read a byte
+            if ((flags & COMPAT_VARINT_FLAGS) != 0)
+                put_varint(flags as i64);
+            else
+                put_u8(flags as u8);
+        } else {
+            flags = get_varint() as u32;
+            if ((flags & COMPAT_INC_RECURSE) != 0)
+                die(this, EXIT_PROTOCOL, "the server insists on incremental recursion");
+        }
+        varint_flags = (flags & COMPAT_VARINT_FLAGS) != 0;
+        safe_flist = (flags & COMPAT_SAFE_FLIST) != 0 || proto >= 31;
+        seed_fix = (flags & COMPAT_SEED_FIX) != 0;
+        id0_names = (flags & COMPAT_ID0_NAMES) != 0;
+
+        compression = if (compress) Compression.Zlib else Compression.None;
+        if (compress && choice.n > 0)
+            compression = compression_named(choice);
+        if varint_flags {
+            const bool open = compress && choice.n == 0;
+            String common;
+            put_vstring(Str(DIGESTS));
+            if (open)
+                put_vstring(Str(COMPRESSIONS));
+            choose("checksum", DIGESTS, &common);
+            if open {
+                choose("compression", COMPRESSIONS, &common);
+                compression = compression_named(common.view());
+            }
+        }
+
+        if server {
+            [4]u8 b;
+            if (!rand_bytes(&b[0], sizeof(b)))
+                die(this, EXIT_FILEIO, "no random numbers from the system");
+            seed = load_le32(&b[0]);
+            put_i32(seed as i64);
+        } else {
+            seed = get_i32() as u32;
+        }
+        mux = true;
+        frame_left = 0;
+    }
+
+    private fn Compression compression_named(Str name) {
+        if (name.eq_c("zlibx"))
+            return Compression.Zlibx;
+        if (!name.eq_c("zlib"))
+            die(this, EXIT_UNSUPPORTED, "compression '%s' is not supported", name);
+        Compression.Zlib
+    }
+
+    // the first name in the client's list that the server's has too
+    private fn choose(*u8 what, *u8 ours, *String common) {
+        String list;
+        get_vstring(&list, MSG_MAX);
+        const Str theirs = list.view();
+        const Str mine(ours);
+        Words names(if (server) theirs else mine);
+        Str name, other;
+        while names.next(&name) {
+            Words others(if (server) mine else theirs);
+            while others.next(&other) {
+                if name.eq(other) {
+                    common.clear();
+                    common.append(name);
+                    return;
+                }
+            }
+        }
+        die(this, EXIT_UNSUPPORTED, "no common %s: the other side has '%s'", what, &list);
+    }
+
+    // the checksum of a block, seeded so that collisions do not repeat
+    fn block_sum(*u8 p, isize n, *u8 out16) {
+        [4]u8 s;
+        store_le32(&s[0], seed);
+        Md5 h;
+        h.init();
+        if (seed != 0 && seed_fix)
+            h.update(&s[0], sizeof(s));
+        h.update(p, n);
+        if (seed != 0 && !seed_fix)
+            h.update(&s[0], sizeof(s));
+        h.finish(out16);
+    }
+}
+
+pub fn die<>(*Conn c, isize status, *u8 f, ...args) {
+    String s("rsync: ");
+    fmt(&s, f, ...args);
+    s.push('\n');
+    c.quit(status, &s);
+}
+
+// a line for the user, an error after the program's name
+pub fn note<>(*Conn c, u8 tag, *u8 f, ...args) {
+    String s(if (tag == MSG_INFO) "" else "rsync: ");
+    fmt(&s, f, ...args);
+    s.push('\n');
+    c.say(tag, &s);
+}

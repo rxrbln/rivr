@@ -1,0 +1,298 @@
+// rivr - lib.rsync.files: what local copies and transfers share: the options,
+// filter rules, temporary names and the removal of trees
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.errno;
+import std.fmt;
+import std.fs;
+import std.io;
+import std.proc;
+import std.string;
+import std.vector;
+
+pub const u32 S_IFIFO = 0x1000, S_IFCHR = 0x2000, S_IFBLK = 0x6000, S_IFSOCK = 0xc000;
+
+pub struct Opts {
+    bool compress;
+    *u8 compress_choice;
+    bool archive, recursive, dirs, links, perms, times, owner, group, devices, specials, special;
+    bool checksum, dry_run, verbose, whole_file, delete_extra, stats, partial, numeric_ids;
+    i64 block_size;
+}
+
+pub struct Stats {
+    u64 files_transferred, literal_bytes, matched_bytes;
+}
+
+pub Opts o;
+pub Stats stats;
+u64 tmp_seq;
+
+// a rule of --exclude or --include; the first that matches decides
+pub struct Rule {
+    bool include, dir_only, anchored, whole;  // whole: matches paths, not last names
+    Str pattern;
+}
+
+fn isize class_end(Str pat, isize i) {
+    isize j = i + 1;
+    if (pat.at(j) == '!' || pat.at(j) == '^')
+        j += 1;
+    if (pat.at(j) == ']')
+        j += 1;
+    while (j < pat.n && pat.at(j) != ']')
+        j += if (pat.at(j) == '\\') 2 else 1;
+    if (j < pat.n) j else -1
+}
+
+fn bool class_has(Str set, u8 c) {
+    isize i = 0;
+    const bool negated = set.at(0) == '!' || set.at(0) == '^';
+    if (negated)
+        i = 1;
+    bool found = false;
+    while i < set.n {
+        if (set.at(i) == '\\' && i + 1 < set.n)
+            i += 1;
+        const u8 lo = set.at(i);
+        u8 hi = lo;
+        if set.at(i + 1) == '-' && i + 2 < set.n {
+            hi = set.at(i + 2);
+            i += 2;
+        }
+        if (c >= lo && c <= hi)
+            found = true;
+        i += 1;
+    }
+    found != negated
+}
+
+// whether pat matches all of s: * and ? stop at a slash, ** does not
+pub fn bool wild_match(Str pat, Str s) {
+    isize i = 0, k = 0;
+    // where to go on after a mismatch, one byte further into the last * and **
+    isize star_i = -1, star_k = 0, deep_i = -1, deep_k = 0;
+    while true {
+        if (i == pat.n && k == s.n)
+            return true;
+        const u8 p = pat.at(i);
+        bool ok = false;
+        if i < pat.n && p == '*' {
+            isize j = i;
+            while (pat.at(j) == '*')
+                j += 1;
+            if j - i > 1 {
+                deep_i = j;
+                deep_k = k;
+                star_i = -1;
+            } else {
+                star_i = j;
+                star_k = k;
+            }
+            i = j;
+            continue;
+        }
+        if i < pat.n && k < s.n {
+            const u8 c = s.at(k);
+            const isize end = if (p == '[') class_end(pat, i) else -1;
+            if end > 0 {
+                ok = c != '/' && class_has(pat.slice(i + 1, end), c);
+                i = end + 1;
+            } else if p == '?' {
+                ok = c != '/';
+                i += 1;
+            } else {
+                if (p == '\\' && i + 1 < pat.n)
+                    i += 1;
+                ok = pat.at(i) == c;
+                i += 1;
+            }
+            k += 1;
+        }
+        if (ok)
+            continue;
+        if star_i >= 0 && star_k < s.n && s.at(star_k) != '/' {
+            star_k += 1;
+            i = star_i;
+            k = star_k;
+        } else if deep_i >= 0 && deep_k < s.n {
+            deep_k += 1;
+            i = deep_i;
+            k = deep_k;
+            star_i = -1;
+        } else {
+            return false;
+        }
+    }
+    false
+}
+
+pub fn bool has_wildcard(Str s) return s.find_byte('*', 0) >= 0 || s.find_byte('?', 0) >= 0 ||
+    s.find_byte('[', 0) >= 0;
+
+pub fn bool pattern_match(Str pat, Str s) {
+    // backslashes are for wildcards only
+    if (!has_wildcard(pat))
+        return pat.eq(s);
+    // "dir/***" is the directory and all in it
+    if (pat.ends_with(Str("/***")) && wild_match(pat.slice(0, pat.n - 4), s))
+        return true;
+    wild_match(pat, s)
+}
+
+pub struct Filter {
+    private Vec<Rule> rules;
+
+    // a pattern of --exclude or --include, "+ " or "- " before it overriding
+    fn add(Str s, bool include) {
+        Rule r;
+        if s.starts_with(Str("+ ")) || s.starts_with(Str("- ")) {
+            include = s.at(0) == '+';
+            s = s.from(2);
+        }
+        r.include = include;
+        if s.n > 1 && s.at(s.n - 1) == '/' {
+            r.dir_only = true;
+            s = s.slice(0, s.n - 1);
+        }
+        if s.at(0) == '/' {
+            r.anchored = true;
+            s = s.from(1);
+        }
+        r.whole = s.find_byte('/', 0) >= 0 || s.find(Str("**"), 0) >= 0;
+        r.pattern = s;
+        rules.push(r);
+    }
+
+    fn isize len() return rules.len();
+    fn *Rule at(isize i) return rules.at(i);
+
+    // path: the name in the transfer, without a leading slash
+    fn bool excluded(Str path, bool dir) {
+        for (isize i = 0; i < rules.len(); i += 1) {
+            *Rule r = rules.at(i);
+            if (r.dir_only && !dir)
+                continue;
+            bool hit = false;
+            if r.anchored {
+                hit = pattern_match(r.pattern, path);
+            } else if !r.whole {
+                hit = pattern_match(r.pattern, base_name(path));
+            } else {
+                for (isize k = 0; k >= 0 && !hit;) {
+                    hit = pattern_match(r.pattern, path.from(k));
+                    k = path.find_byte('/', k) + 1;
+                    if (k == 0)
+                        break;
+                }
+            }
+            if (hit)
+                return !r.include;
+        }
+        false
+    }
+}
+
+pub *Filter filter;  // the rules in effect, set by main
+
+pub fn bool str_less(**u8 a, **u8 b) return strcmp(*a, *b) < 0;
+
+// the names in the directory path, sorted; 0 or -errno
+pub fn i64 read_names(*u8 path, *StrArena arena, *Vec<*u8> out) {
+    Dir d(path);
+    if (!d.ok())
+        return d.err;
+    *u8 name = null;
+    u8 dtype = 0;
+    while (d.next_entry(&name, &dtype))
+        out.push(arena.dup(name));
+    sort(out.data(), out.len(), str_less);
+    d.err
+}
+
+// the last name shortened so that the temporary name fits a directory entry
+const isize TMP_STEM_MAX = 200;
+
+// a new file beside dst, its name in out; the descriptor or -errno
+pub fn i64 open_tmp(*String out, *u8 dst, i64 mode) {
+    Str s(dst);
+    const isize slash = s.rfind_byte('/');
+    Str stem = s.from(slash + 1);
+    while true {
+        out.clear();
+        out.append(s.slice(0, slash + 1));
+        tmp_seq += 1;
+        fmt(out, ".%s.rsync.%d.%u", stem.slice(0, TMP_STEM_MAX), getpid(), tmp_seq);
+        const i64 fd = open(out.c(), O_WRONLY | O_CREAT | O_EXCL, mode);
+        if (fd != -EEXIST)
+            return fd;
+    }
+    -EEXIST
+}
+
+// the kernel's device number as mknod takes it
+pub fn u64 make_dev(u32 major, u32 minor) return (minor & 0xff) as u64 | major as u64 << 8 |
+    (minor & ~0xff) as u64 << 12;
+
+// owner and group where asked for and permitted; others keep what they made
+pub fn apply_owner(*u8 path, *Stat now, u32 uid, u32 gid) {
+    const u32 u = if (o.owner && uid != now.uid) uid else ~0 as u32;
+    const u32 g = if (o.group && gid != now.gid) gid else ~0 as u32;
+    if (!CAN_CHOWN || (u == ~0 as u32 && g == ~0 as u32))
+        return;
+    if (lchown(path, u, g) < 0 && u != ~0 as u32 && g != ~0 as u32)
+        lchown(path, ~0 as u32, g);
+}
+
+// what remove_tree reports to
+pub struct Remover {
+    fn (*Remover, *u8, bool) deleted;     // the name in the transfer, whether a directory
+    fn (*Remover, *u8, *u8, i64) failed;  // what was tried, the path, -errno
+}
+
+// removes path, its name in the transfer rel, bar what the filter excludes;
+// false when something stays
+pub fn bool remove_tree(*u8 path, *u8 rel, *Remover r) {
+    Stat st;
+    const i64 sr = lstat(path, &st);
+    if sr < 0 {
+        r.failed(r, "stat", path, sr);
+        return false;
+    }
+    if (filter.excluded(Str(rel), st.is_dir()))
+        return false;
+
+    bool ok = true;
+    if st.is_dir() {
+        StrArena arena;
+        Vec<*u8> names;
+        const i64 err = read_names(path, &arena, &names);
+        if err < 0 {
+            r.failed(r, "open directory", path, err);
+            return false;
+        }
+        String child, child_rel;
+        for (isize i = 0; i < names.len(); i += 1) {
+            child.clear();
+            path_join(&child, path, *names.at(i));
+            child_rel.clear();
+            path_join(&child_rel, rel, *names.at(i));
+            if (!remove_tree(child.c(), child_rel.c(), r))
+                ok = false;
+        }
+        if (!ok)
+            return false;
+    }
+
+    if !o.dry_run {
+        const i64 err = if (st.is_dir()) rmdir(path) else unlink(path);
+        if err < 0 {
+            r.failed(r, "remove", path, err);
+            return false;
+        }
+    }
+    r.deleted(r, rel, st.is_dir());
+    true
+}

@@ -1,0 +1,700 @@
+// rivr - lib.rsync.flist: the list of files of a transfer: made from the
+// sources, coded on the wire and ordered the same way on both sides
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import files;
+import wire;
+import std;
+import std.bufio;
+import std.crypto.md5;
+import std.errno;
+import std.fs;
+import std.io;
+import std.iobuf;
+import std.string;
+import std.vector;
+
+const u32 X_TOP_DIR = 1 << 0;
+const u32 X_SAME_MODE = 1 << 1;
+const u32 X_EXTENDED = 1 << 2;
+const u32 X_SAME_UID = 1 << 3;
+const u32 X_SAME_GID = 1 << 4;
+const u32 X_SAME_NAME = 1 << 5;
+const u32 X_LONG_NAME = 1 << 6;
+const u32 X_SAME_TIME = 1 << 7;
+const u32 X_SAME_MAJOR = 1 << 8;  // devices
+const u32 X_NO_CONTENT = 1 << 8;  // directories
+const u32 X_HARD_LINK = 1 << 9;
+const u32 X_USER_NAME = 1 << 10;
+const u32 X_GROUP_NAME = 1 << 11;
+const u32 X_ERROR_END = 1 << 12;
+const u32 X_NSEC = 1 << 13;
+
+const isize PATH_MAX = 4096;
+const u32 NSEC_MAX = 999999999;
+
+pub fn bool is_device(u32 mode) return (mode & S_IFMT) == S_IFCHR || (mode & S_IFMT) == S_IFBLK;
+pub fn bool is_special(u32 mode) return (mode & S_IFMT) == S_IFIFO || (mode & S_IFMT) == S_IFSOCK;
+
+pub struct Entry {
+    *u8 name, link, sum;  // link: a symbolic link's target; sum: MD5 with -c
+    u64 size;
+    i64 mtime;
+    u32 nsec, mode, uid, gid, major, minor;
+    isize root;         // the source it comes from, on the sender
+    bool top, content;  // content: a directory listed with what is in it
+    bool dead;          // a duplicate or failed: keeps its index, is not touched
+    bool wanted;        // requested from the sender
+    u32 old_mode;       // of an existing directory
+
+    fn bool is_dir() return (mode & S_IFMT) == S_IFDIR;
+    fn bool is_reg() return (mode & S_IFMT) == S_IFREG;
+    fn bool is_link() return (mode & S_IFMT) == S_IFLNK;
+}
+
+fn isize part_end(*u8 s, isize i) {
+    while (s[i] != 0 && s[i] != '/')
+        i += 1;
+    i
+}
+
+// the protocol's order: "." first, in a directory its files before its
+// directories, each by unsigned bytes, a directory's name ending in a slash
+pub fn i32 name_cmp(*Entry a, *Entry b) {
+    const bool a_dot = a.is_dir() && strcmp(a.name, ".") == 0;
+    const bool b_dot = b.is_dir() && strcmp(b.name, ".") == 0;
+    if (a_dot || b_dot)
+        return if (a_dot && b_dot) 0 else if (a_dot) -1 else 1;
+    isize i = 0;
+    while true {
+        const isize ea = part_end(a.name, i), eb = part_end(b.name, i);
+        const bool da = a.name[ea] == '/' || a.is_dir(), db = b.name[eb] == '/' || b.is_dir();
+        if (da != db)
+            return if (da) 1 else -1;
+        const i32 end = if (da) '/' else 0;
+        isize k = i;
+        for (; k < ea && k < eb && a.name[k] == b.name[k]; k += 1) {}
+        const i32 ca = if (k < ea) a.name[k] as i32 else end;
+        const i32 cb = if (k < eb) b.name[k] as i32 else end;
+        if (ca != cb)
+            return ca - cb;
+        if (a.name[ea] == 0 || b.name[eb] == 0)
+            return if (a.name[ea] == b.name[eb]) 0 else if (a.name[ea] == 0) -1 else 1;
+        i = ea + 1;
+    }
+    0
+}
+
+fn bool entry_less(*Entry a, *Entry b) return name_cmp(a, b) < 0;
+
+// a name and its place in the list, for finding entries
+struct NameRef {
+    Str name;
+    isize entry;
+}
+
+fn bool ref_less(*NameRef a, *NameRef b) return a.name.cmp(b.name) < 0;
+
+struct IdName {
+    u32 id;
+    Str name;
+}
+
+// the names of /etc/passwd or /etc/group
+struct IdTable {
+    private String text;
+    private Vec<IdName> ids;
+
+    fn load(*u8 file) {
+        const i64 fd = open(file);
+        if (fd < 0)
+            return;
+        Reader r(fd);
+        r.read_all(&text);
+        close(fd);
+        Lines lines(text.view());
+        Str line;
+        while lines.next(&line) {
+            const isize a = line.find_byte(':', 0);
+            const isize b = if (a > 0) line.find_byte(':', a + 1) else -1;
+            if (b < 0)
+                continue;
+            const isize c = line.find_byte(':', b + 1);
+            Str num = line.slice(b + 1, if (c < 0) line.n else c);
+            const i64 id, bool ok = num.to_i64();
+            if (!ok || id < 0)
+                continue;
+            IdName e;
+            e.id = id as u32;
+            e.name = line.slice(0, a);
+            ids.push(e);
+        }
+    }
+
+    fn Str name_of(u32 id) {
+        for (isize i = 0; i < ids.len(); i += 1)
+            if (ids.at(i).id == id)
+                return ids.at(i).name;
+        Str("")
+    }
+
+    fn bool id_of(Str name, *u32 id) {
+        for (isize i = 0; i < ids.len(); i += 1) {
+            if ids.at(i).name.eq(name) {
+                *id = ids.at(i).id;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+struct IdPair {
+    u32 theirs, ours;
+}
+
+fn u32 map_id(*Vec<IdPair> pairs, u32 id) {
+    for (isize i = 0; i < pairs.len(); i += 1)
+        if (pairs.at(i).theirs == id)
+            return pairs.at(i).ours;
+    id
+}
+
+pub fn bool file_md5(*u8 path, *u8 digest) {
+    const i64 fd = open(path);
+    if (fd < 0)
+        return false;
+    defer close(fd);
+    IoBuf buf;
+    Md5 h;
+    h.init();
+    while true {
+        const i64 n = buf.input(fd);
+        if (n < 0)
+            return false;
+        if (n == 0)
+            break;
+        h.update(buf.p, n as isize);
+    }
+    h.finish(digest);
+    true
+}
+
+pub struct FileList {
+    *Conn c;
+    private Vec<Entry> list;
+    private Vec<*u8> roots;
+    private StrArena arena;
+    private Vec<NameRef> names;  // sorted, each name once
+    // the coder's previous entry
+    private String last_name;
+    private i64 last_mtime;
+    private u32 last_mode, last_uid, last_gid, last_major;
+
+    FileList(*Conn conn) {
+        c = conn;
+    }
+
+    fn isize len() return list.len();
+    fn *Entry at(isize i) return list.at(i);
+
+    // the entry of a name after sort_names, or null
+    fn *Entry find(Str name) {
+        NameRef key;
+        key.name = name;
+        const isize i = lower_bound(names.data(), names.len(), &key, ref_less);
+        if (i == names.len() || !names.at(i).name.eq(name))
+            return null;
+        list.at(names.at(i).entry)
+    }
+
+    // orders the list; a receiver keeps the first of equal names, and a
+    // directory before anything else of its name
+    fn sort_names(bool receiver) {
+        sort(list.data(), list.len(), entry_less);
+        if (!receiver)
+            return;
+        names.clear();
+        for (isize i = 0; i < list.len(); i += 1) {
+            NameRef r;
+            r.name = Str(list.at(i).name);
+            r.entry = i;
+            names.push(r);
+        }
+        sort(names.data(), names.len(), ref_less);
+        isize kept = 0;
+        for (isize i = 1; i < names.len(); i += 1) {
+            *NameRef first = names.at(kept), r = names.at(i);
+            if !r.name.eq(first.name) {
+                kept += 1;
+                *names.at(kept) = *r;
+                continue;
+            }
+            *Entry a = list.at(first.entry), b = list.at(r.entry);
+            if b.is_dir() && !a.is_dir() {
+                a.dead = true;
+                *first = *r;
+            } else {
+                a.content = a.content || b.content;
+                b.dead = true;
+            }
+        }
+        names.truncate(min(kept + 1, names.len()));
+    }
+
+    // --- sender ---
+
+    fn path_of(*Entry e, *String out) {
+        out.clear();
+        *u8 root = *roots.at(e.root);
+        if (strcmp(e.name, ".") == 0)
+            out.append(root);
+        else if (root[0] == '.' && root[1] == 0)
+            out.append(e.name);
+        else
+            path_join(out, root, e.name);
+    }
+
+    // SRC, or the contents of SRC/
+    fn add_source(*u8 arg) {
+        Str s(arg);
+        const Str last = base_name(s);
+        const bool contents = s.n == 0 || s.at(s.n - 1) == '/' || last.eq_c(".") || last.eq_c("..");
+        Str dir = s, name = Str(".");
+        if contents {
+            while (dir.n > 1 && dir.at(dir.n - 1) == '/')
+                dir = dir.slice(0, dir.n - 1);
+        } else {
+            const isize slash = s.rfind_byte('/');
+            name = s.from(slash + 1);
+            dir = s.slice(0, if (slash == 0) 1 else max(slash, 0));
+        }
+        roots.push(arena.dup(if (dir.n == 0) Str(".") else dir));
+
+        Stat st;
+        String path;
+        Entry e;
+        e.root = roots.len() - 1;
+        e.name = arena.dup(name);
+        path_of(&e, &path);
+        const i64 err = if (contents) stat(path.c(), &st) else lstat(path.c(), &st);
+        if err < 0 {
+            note(c, MSG_ERROR_XFER, "cannot stat '%s': %s", arg, strerror(err));
+            if (err != -ENOENT)
+                c.io_error |= IOERR_GENERAL;
+            return;
+        }
+        if (!contents && filter.excluded(name, st.is_dir()))
+            return;
+        if st.is_dir() && !o.recursive && !o.dirs {
+            note(c, MSG_INFO, "skipping directory %s", arg);
+            return;
+        }
+        const bool walk = o.recursive || (o.dirs && contents);
+        if (add(&e, path.c(), &st, walk) && st.is_dir() && walk)
+            add_dir(e.root, name, path.c());
+    }
+
+    private fn bool add(*Entry proto, *u8 path, *Stat st, bool top) {
+        Entry e = *proto;
+        e.mode = st.mode;
+        e.size = st.size;
+        e.mtime = st.mtime_sec;
+        e.nsec = st.mtime_nsec;
+        e.uid = st.uid;
+        e.gid = st.gid;
+        e.top = top;
+        e.content = e.is_dir() && (o.recursive || top);
+        const bool dev = is_device(e.mode), spec = is_special(e.mode);
+        if (e.is_link() && !o.links) || (dev && !o.devices) || (spec && !o.specials) {
+            note(c, MSG_INFO, "skipping non-regular file \"%s\"", e.name);
+            return false;
+        }
+        if e.is_link() {
+            [PATH_MAX]u8 target;
+            const i64 n = readlink(path, &target[0], sizeof(target) as i64 - 1);
+            if (n <= 0)
+                return gone(path, n);
+            e.link = arena.dup(&target[0], n as isize);
+            e.size = n as u64;
+        }
+        if dev {
+            Statx sx;
+            const i64 err = statx(path, true, &sx);
+            if (err < 0)
+                return gone(path, err);
+            e.major = sx.rdev_major;
+            e.minor = sx.rdev_minor;
+        }
+        if o.checksum && e.is_reg() {
+            [MD5_SIZE]u8 sum;
+            // as the reference: zeros for a file that cannot be read
+            if (!file_md5(path, &sum[0]))
+                mem_set(&sum[0], 0, sizeof(sum));
+            e.sum = arena.dup(&sum[0], sizeof(sum));
+        }
+        list.push(e);
+        true
+    }
+
+    private fn bool gone(*u8 path, i64 err) {
+        if err == -ENOENT {
+            c.io_error |= IOERR_VANISHED;
+            note(c, MSG_WARNING, "file has vanished: \"%s\"", path);
+        } else {
+            c.io_error |= IOERR_GENERAL;
+            note(c, MSG_ERROR_XFER, "cannot read '%s': %s", path, strerror(err));
+        }
+        false
+    }
+
+    private fn add_dir(isize root, Str name, *u8 path) {
+        StrArena found_arena;
+        Vec<*u8> found;
+        const i64 err = read_names(path, &found_arena, &found);
+        if (err < 0)
+            gone(path, err);
+        String child, sub;
+        for (isize i = 0; i < found.len(); i += 1) {
+            sub.clear();
+            if !name.eq_c(".") {
+                sub.append(name);
+                sub.push('/');
+            }
+            sub.append(*found.at(i));
+            child.clear();
+            path_join(&child, path, *found.at(i));
+            if sub.len() >= PATH_MAX {
+                c.io_error |= IOERR_GENERAL;
+                note(c, MSG_ERROR_XFER, "name too long: '%s'", child.c());
+                continue;
+            }
+            Stat st;
+            const i64 r = lstat(child.c(), &st);
+            if r < 0 {
+                gone(child.c(), r);
+                continue;
+            }
+            if (filter.excluded(sub.view(), st.is_dir()))
+                continue;
+            Entry e;
+            e.root = root;
+            e.name = arena.dup(sub.view());
+            if (add(&e, child.c(), &st, false) && st.is_dir() && o.recursive)
+                add_dir(root, Str(e.name), child.c());
+        }
+    }
+
+    fn send() {
+        for (isize i = 0; i < list.len(); i += 1) {
+            send_entry(list.at(i));
+            if (c.pending() > OUT_LIMIT)
+                c.drain(OUT_LIMIT / 2);
+        }
+        if c.varint_flags {
+            c.put_varint(0);
+            c.put_varint(c.io_error as i64);
+        } else if c.io_error != 0 && c.safe_flist {
+            c.put_u16(X_EXTENDED | X_ERROR_END);
+            c.put_varint(c.io_error as i64);
+        } else {
+            c.put_u8(0);
+        }
+        if !o.numeric_ids {
+            if (o.owner)
+                send_names("/etc/passwd", false);
+            if (o.group)
+                send_names("/etc/group", true);
+        }
+        if (c.io_error != 0 && !c.safe_flist && !c.varint_flags)
+            c.message(MSG_IO_ERROR, c.io_error as i64);
+    }
+
+    private fn send_entry(*Entry e) {
+        u32 x = 0;
+        const bool dev = is_device(e.mode);
+        const bool rdev = dev || (is_special(e.mode) && c.proto < 31);
+        if e.is_dir() {
+            if (!e.content)
+                x |= X_NO_CONTENT;
+            else if (e.top)
+                x |= X_TOP_DIR;
+        }
+        if (e.mode == last_mode)
+            x |= X_SAME_MODE;
+        if (!o.owner || (e.uid == last_uid && last_name.len() > 0))
+            x |= X_SAME_UID;
+        if (!o.group || (e.gid == last_gid && last_name.len() > 0))
+            x |= X_SAME_GID;
+        if (e.mtime == last_mtime)
+            x |= X_SAME_TIME;
+        if (e.nsec != 0 && c.proto >= 31)
+            x |= X_NSEC;
+        if (rdev && e.major == last_major)
+            x |= X_SAME_MAJOR;
+
+        Str name(e.name);
+        isize same = 0;
+        const isize most = min(min(name.n, last_name.len()), 255);
+        while (same < most && name.at(same) == last_name.at(same))
+            same += 1;
+        const Str rest = name.from(same);
+        if (same > 0)
+            x |= X_SAME_NAME;
+        if (rest.n > 255)
+            x |= X_LONG_NAME;
+
+        // no flags at all would end the list
+        if c.varint_flags {
+            c.put_varint(if (x != 0) x as i64 else X_EXTENDED as i64);
+        } else {
+            if (x == 0 && !e.is_dir())
+                x = X_TOP_DIR;
+            if (x > 0xff || x == 0)
+                c.put_u16(x | X_EXTENDED);
+            else
+                c.put_u8(x as u8);
+        }
+        if (same > 0)
+            c.put_u8(same as u8);
+        if (rest.n > 255)
+            c.put_varint(rest.n as i64);
+        else
+            c.put_u8(rest.n as u8);
+        c.put(rest.p, rest.n);
+        c.put_varlong(e.size as i64, 3);
+        if ((x & X_SAME_TIME) == 0)
+            c.put_varlong(e.mtime, 4);
+        if ((x & X_NSEC) != 0)
+            c.put_varint(e.nsec as i64);
+        if ((x & X_SAME_MODE) == 0)
+            c.put_i32(e.mode as i64);
+        if ((x & X_SAME_UID) == 0)
+            c.put_varint(e.uid as i64);
+        if ((x & X_SAME_GID) == 0)
+            c.put_varint(e.gid as i64);
+        if rdev {
+            if ((x & X_SAME_MAJOR) == 0)
+                c.put_varint(e.major as i64);
+            c.put_varint(e.minor as i64);
+            last_major = e.major;
+        }
+        if e.is_link() {
+            Str target(e.link);
+            c.put_varint(target.n as i64);
+            c.put(target.p, target.n);
+        }
+        if (o.checksum && e.is_reg())
+            c.put(e.sum, MD5_SIZE);
+
+        last_name.assign(name);
+        last_mode = e.mode;
+        last_mtime = e.mtime;
+        if (o.owner)
+            last_uid = e.uid;
+        if (o.group)
+            last_gid = e.gid;
+    }
+
+    private fn send_names(*u8 file, bool group) {
+        IdTable ids;
+        ids.load(file);
+        Vec<u32> sent;
+        for (isize i = 0; i < list.len(); i += 1) {
+            const u32 id = if (group) list.at(i).gid else list.at(i).uid;
+            bool known = id == 0;
+            for (isize k = 0; k < sent.len() && !known; k += 1)
+                known = *sent.at(k) == id;
+            if (known)
+                continue;
+            sent.push(id);
+            const Str name = ids.name_of(id);
+            if name.n > 0 && name.n <= 255 {
+                c.put_varint(id as i64);
+                c.put_u8(name.n as u8);
+                c.put(name.p, name.n);
+            }
+        }
+        c.put_varint(0);
+        if c.id0_names {
+            Str name = ids.name_of(0);
+            name = name.slice(0, 255);
+            c.put_u8(name.n as u8);
+            c.put(name.p, name.n);
+        }
+    }
+
+    // --- receiver ---
+
+    fn receive() {
+        Vec<IdPair> uids, gids;
+        while true {
+            u32 x;
+            if c.varint_flags {
+                x = c.get_varint() as u32;
+                if x == 0 {
+                    c.io_error |= c.get_varint() as u32;
+                    break;
+                }
+            } else {
+                x = c.get_u8() as u32;
+                if (x == 0)
+                    break;
+                if ((x & X_EXTENDED) != 0)
+                    x |= c.get_u8() as u32 << 8;
+                if x == (X_EXTENDED | X_ERROR_END) && c.safe_flist {
+                    c.io_error |= c.get_varint() as u32;
+                    break;
+                }
+            }
+            receive_entry(x, &uids, &gids);
+        }
+        if !o.numeric_ids {
+            if (o.owner)
+                receive_names("/etc/passwd", &uids);
+            if (o.group)
+                receive_names("/etc/group", &gids);
+            for (isize i = 0; i < list.len(); i += 1) {
+                *Entry e = list.at(i);
+                e.uid = map_id(&uids, e.uid);
+                e.gid = map_id(&gids, e.gid);
+            }
+        }
+        sort_names(true);
+        check_parents();
+    }
+
+    // a name must stay inside the destination and be spelled one way only
+    private fn check_name(*String s) {
+        const Str name = s.view();
+        if (name.eq_c("."))
+            return;
+        bool ok = name.n > 0 && name.find_byte(0, 0) < 0;
+        for (isize i = 0; ok && i <= name.n;) {
+            isize e = name.find_byte('/', i);
+            if (e < 0)
+                e = name.n;
+            const Str part = name.slice(i, e);
+            ok = part.n > 0 && !part.eq_c(".") && !part.eq_c("..");
+            i = e + 1;
+        }
+        if (!ok)
+            die(c, EXIT_PROTOCOL, "unsafe name in the file list: '%s'", name);
+    }
+
+    // every directory on the way must be an entry itself, so that no file is
+    // written through a link that this transfer or someone else made
+    private fn check_parents() {
+        for (isize i = 0; i < list.len(); i += 1) {
+            const Str name(list.at(i).name);
+            const isize slash = name.rfind_byte('/');
+            if (slash < 0)
+                continue;
+            *Entry dir = find(name.slice(0, slash));
+            if (dir == null || !dir.is_dir())
+                die(c, EXIT_PROTOCOL, "no directory for '%s' in the file list", name);
+        }
+    }
+
+    private fn receive_entry(u32 x, *Vec<IdPair> uids, *Vec<IdPair> gids) {
+        const isize same = if ((x & X_SAME_NAME) != 0) c.get_u8() as isize else 0;
+        const i64 rest = if ((x & X_LONG_NAME) != 0) c.get_varint() else c.get_u8() as i64;
+        if (same > last_name.len() || rest < 0 || same as i64 + rest >= PATH_MAX as i64)
+            die(c, EXIT_PROTOCOL, "invalid name length in the file list");
+        String tail;
+        c.get_string(&tail, rest as isize);
+        last_name.set_len(same);
+        last_name.append(&tail);
+        check_name(&last_name);
+        if ((x & X_HARD_LINK) != 0)
+            die(c, EXIT_PROTOCOL, "unexpected hard link in the file list");
+
+        Entry e;
+        e.name = arena.dup(last_name.view());
+        const i64 size = c.get_varlong(3);
+        if (size < 0)
+            die(c, EXIT_PROTOCOL, "invalid file size in the file list");
+        e.size = size as u64;
+        if ((x & X_SAME_TIME) == 0)
+            last_mtime = c.get_varlong(4);
+        e.mtime = last_mtime;
+        if ((x & X_NSEC) != 0)
+            e.nsec = c.get_varint() as u32;
+        if (e.nsec > NSEC_MAX)
+            die(c, EXIT_PROTOCOL, "invalid time in the file list");
+        if ((x & X_SAME_MODE) == 0)
+            last_mode = c.get_i32() as u32;
+        e.mode = last_mode;
+        if (strcmp(e.name, ".") == 0 && !e.is_dir())
+            die(c, EXIT_PROTOCOL, "the top of the file list is not a directory");
+        if o.owner {
+            if (x & X_SAME_UID) == 0 {
+                last_uid = c.get_varint() as u32;
+                if ((x & X_USER_NAME) != 0)
+                    receive_name("/etc/passwd", last_uid, uids);
+            }
+            e.uid = last_uid;
+        }
+        if o.group {
+            if (x & X_SAME_GID) == 0 {
+                last_gid = c.get_varint() as u32;
+                if ((x & X_GROUP_NAME) != 0)
+                    receive_name("/etc/group", last_gid, gids);
+            }
+            e.gid = last_gid;
+        }
+        if (o.devices && is_device(e.mode)) || (o.specials && is_special(e.mode) && c.proto < 31) {
+            if ((x & X_SAME_MAJOR) == 0)
+                last_major = c.get_varint() as u32;
+            e.major = last_major;
+            e.minor = c.get_varint() as u32;
+        }
+        if o.links && e.is_link() {
+            const i64 n = c.get_varint();
+            if (n <= 0 || n >= PATH_MAX as i64)
+                die(c, EXIT_PROTOCOL, "invalid link length in the file list");
+            c.get_string(&tail, n as isize);
+            if (tail.view().find_byte(0, 0) >= 0)
+                die(c, EXIT_PROTOCOL, "invalid link target in the file list");
+            e.link = arena.dup(tail.view());
+        }
+        if o.checksum && e.is_reg() {
+            [MD5_SIZE]u8 sum;
+            c.get(&sum[0], sizeof(sum));
+            e.sum = arena.dup(&sum[0], sizeof(sum));
+        }
+        e.top = e.is_dir() && (x & X_TOP_DIR) != 0;
+        e.content = e.is_dir() && (x & X_NO_CONTENT) == 0;
+        list.push(e);
+    }
+
+    private fn receive_name(*u8 file, u32 id, *Vec<IdPair> pairs) {
+        IdTable ids;
+        ids.load(file);
+        add_name(&ids, id, pairs);
+    }
+
+    // the same name's number here, else the number as it is
+    private fn add_name(*IdTable ids, u32 id, *Vec<IdPair> pairs) {
+        String name;
+        c.get_string(&name, c.get_u8() as isize);
+        IdPair p = { .theirs = id, .ours = id };
+        if (name.len() > 0)
+            ids.id_of(name.view(), &p.ours);
+        pairs.push(p);
+    }
+
+    private fn receive_names(*u8 file, *Vec<IdPair> pairs) {
+        IdTable ids;
+        ids.load(file);
+        while true {
+            const u32 id = c.get_varint() as u32;
+            if (id == 0)
+                break;
+            add_name(&ids, id, pairs);
+        }
+        if (c.id0_names)
+            add_name(&ids, 0, pairs);
+    }
+}

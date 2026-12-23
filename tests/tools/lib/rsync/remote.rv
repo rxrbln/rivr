@@ -1,0 +1,546 @@
+// rivr - lib.rsync.remote: transfers with another rsync: through a remote
+// shell, from an rsync daemon, and as the server that such a shell starts
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import files;
+import flist;
+import transfer;
+import wire;
+import std;
+import std.args;
+import std.bufio;
+import std.crypto.md5;
+import std.errno;
+import std.fmt;
+import std.fs;
+import std.io;
+import std.net;
+import std.proc;
+import std.signal;
+import std.string;
+import std.termios;
+import std.vector;
+
+const i64 DAEMON_PORT = 873;
+const isize RULE_MAX = 8 * 1024;
+
+pub struct RemoteOpts {
+    *u8 shell, program, password_file;
+    i64 port, timeout, limit;  // limit: KiB per second
+}
+
+pub RemoteOpts remote;
+
+// [USER@]HOST:PATH, [USER@]HOST::MODULE/PATH or rsync://[USER@]HOST[:PORT]/MODULE/PATH
+pub struct RemotePath {
+    Str user, host, path;
+    bool daemon;
+    i64 port;
+
+    fn bool parse(*u8 arg) {
+        Str s(arg);
+        const Str scheme("rsync://");
+        if s.starts_with(scheme) {
+            daemon = true;
+            s = s.from(scheme.n);
+            const isize slash = s.find_byte('/', 0);
+            host = if (slash < 0) s else s.slice(0, slash);
+            path = if (slash < 0) Str("") else s.from(slash + 1);
+        } else {
+            const isize colon = s.find_byte(':', 0), slash = s.find_byte('/', 0);
+            if (colon <= 0 || (slash >= 0 && slash < colon))
+                return false;
+            host = s.slice(0, colon);
+            path = s.from(colon + 1);
+            daemon = path.at(0) == ':';
+            if (daemon)
+                path = path.from(1);
+        }
+        const isize at = host.rfind_byte('@');
+        if at >= 0 {
+            user = host.slice(0, at);
+            host = host.from(at + 1);
+        }
+        port = if (remote.port > 0) remote.port else DAEMON_PORT;
+        const isize colon = host.find_byte(':', 0);
+        if colon >= 0 {
+            const i64 n, bool ok = host.from(colon + 1).to_i64();
+            if (!ok || n < 1 || n > 65535)
+                usage_error("invalid port in '%s'", arg);
+            port = n;
+            host = host.slice(0, colon);
+        }
+        // a host that starts with a dash would be an option of the shell
+        if (host.n == 0 || host.at(0) == '-')
+            usage_error("invalid host in '%s'", arg);
+        true
+    }
+
+    fn bool same_host(*RemotePath b) return daemon == b.daemon && port == b.port &&
+        host.eq(b.host) && user.eq(b.user);
+}
+
+// the arguments of the server, each ending in 0
+struct ServerArgs {
+    StrArena arena;
+    Vec<*u8> list;
+
+    fn add(*u8 s) {
+        list.push(arena.dup(s));
+    }
+
+    fn add(*String s) {
+        list.push(arena.dup(s.view()));
+    }
+
+    fn options(bool push) {
+        add("--server");
+        if (!push)
+            add("--sender");
+        String s("-");
+        if (o.verbose)
+            s.push('v');
+        if (o.dry_run)
+            s.push('n');
+        if (o.links)
+            s.push('l');
+        if (o.dirs && !o.recursive)
+            s.push('d');
+        if (o.whole_file)
+            s.push('W');
+        if (o.owner)
+            s.push('o');
+        if (o.group)
+            s.push('g');
+        if (o.devices)
+            s.push('D');
+        if (o.times)
+            s.push('t');
+        if (o.perms)
+            s.push('p');
+        if (o.recursive)
+            s.push('r');
+        if (o.checksum)
+            s.push('c');
+        if (o.compress)
+            s.push('z');
+        s.push('e');
+        s.append(CLIENT_INFO);
+        add(&s);
+        if o.block_size > 0 {
+            s.clear();
+            fmt(&s, "-B%d", o.block_size);
+            add(&s);
+        }
+        if remote.timeout > 0 {
+            s.clear();
+            fmt(&s, "--timeout=%d", remote.timeout);
+            add(&s);
+        }
+        if remote.limit > 0 {
+            s.clear();
+            fmt(&s, "--bwlimit=%d", remote.limit);
+            add(&s);
+        }
+        if (push && o.delete_extra)
+            add("--delete");
+        if (push && o.partial)
+            add("--partial");
+        if (o.numeric_ids)
+            add("--numeric-ids");
+        add(".");
+    }
+}
+
+// path for the remote shell, which still expands ~ and, in sources, wildcards
+fn quote_path(*String out, Str path, bool source) {
+    if (path.n == 0)
+        path = Str(".");
+    if (path.at(0) == '-')
+        out.append("./");
+    for (isize i = 0; i < path.n; i += 1) {
+        const u8 ch = path.at(i);
+        const bool wild = source && (ch == '*' || ch == '?' || ch == '[' || ch == ']');
+        const bool plain = is_alnum(ch) || ch >= 0x80 || ch == '/' || ch == '.' || ch == '_' ||
+            ch == '-' || ch == '+' || ch == ',' || ch == ':' || ch == '@' || ch == '%' ||
+            ch == '=' || (ch == '~' && i == 0);
+        if ch == '\n' {
+            out.append("'\n'");
+            continue;
+        }
+        // what the user has escaped stays so
+        if ch == '\\' && source && has_wildcard(path) && i + 1 < path.n {
+            out.push(ch);
+            i += 1;
+            out.push(path.at(i));
+            continue;
+        }
+        if (!plain && !wild)
+            out.push('\\');
+        out.push(ch);
+    }
+}
+
+// the words of a command line, with quotes and backslashes as a shell has them
+fn split_words(*u8 s, *StrArena arena, *Vec<*u8> out) {
+    String word;
+    bool open = false;
+    u8 quote = 0;
+    for (isize i = 0;; i += 1) {
+        const u8 ch = s[i];
+        if ch == 0 || (quote == 0 && (ch == ' ' || ch == '\t')) {
+            if (quote != 0)
+                usage_error("missing quote in '%s'", s);
+            if (open)
+                out.push(arena.dup(word.view()));
+            word.clear();
+            open = false;
+            if (ch == 0)
+                break;
+            continue;
+        }
+        open = true;
+        if quote == 0 && (ch == '\'' || ch == '"') {
+            quote = ch;
+        } else if ch == quote {
+            quote = 0;
+        } else if ch == '\\' && quote != '\'' && s[i + 1] != 0 {
+            i += 1;
+            word.push(s[i]);
+        } else {
+            word.push(ch);
+        }
+    }
+}
+
+// starts the remote shell with the server's command line
+fn i64 start_shell_server(*RemotePath host, *Vec<*RemotePath> specs, bool push, **u8 envp, *i64 to,
+        *i64 from) {
+    StrArena arena;
+    Vec<*u8> argv;
+    *u8 shell = remote.shell;
+    if (shell == null)
+        shell = getenv(envp, "RSYNC_RSH");
+    split_words(if (shell == null || shell[0] == 0) "ssh" else shell, &arena, &argv);
+    if (argv.empty())
+        usage_error("empty remote shell");
+    if host.user.n > 0 {
+        argv.push("-l");
+        argv.push(arena.dup(host.user));
+    }
+    argv.push(arena.dup(host.host));
+    argv.push(if (remote.program != null) remote.program else "rsync");
+    ServerArgs args;
+    args.options(push);
+    for (isize i = 0; i < args.list.len(); i += 1)
+        argv.push(*args.list.at(i));
+    for (isize i = 0; i < specs.len(); i += 1) {
+        String path;
+        quote_path(&path, (*specs.at(i)).path, !push);
+        argv.push(arena.dup(path.view()));
+    }
+    argv.push(null);
+    const i64 pid = start_piped(*argv.at(0), argv.data(), envp, to, from);
+    if (pid < 0)
+        fail("cannot start '%s': %s", *argv.at(0), strerror(pid));
+    pid
+}
+
+// --- daemon ---
+
+fn base64(*u8 p, isize n, *String out) {
+    const *u8 DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (isize bit = 0; bit < n * 8; bit += 6) {
+        const isize i = bit / 8;
+        const u32 pair = p[i] as u32 << 8 | if (i + 1 < n) p[i + 1] as u32 else 0;
+        out.push(DIGITS[pair >> (10 - bit % 8) as u32 & 63]);
+    }
+}
+
+fn read_password(*String out, **u8 envp) {
+    if remote.password_file != null {
+        Stat st;
+        const i64 fd = open(remote.password_file);
+        if (fd < 0)
+            fail("cannot open '%s': %s", remote.password_file, strerror(fd));
+        if (stat(remote.password_file, &st) == 0 && (st.mode & 0o7) != 0)
+            fail("'%s' must not be accessible to others", remote.password_file);
+        Reader r(fd);
+        Str line;
+        if (r.line('\n', &line))
+            out.append(line.strip_suffix('\n'));
+        close(fd);
+        return;
+    }
+    *u8 value = getenv(envp, "RSYNC_PASSWORD");
+    if value != null {
+        out.append(value);
+        return;
+    }
+
+    const i64 tty = open("/dev/tty", O_RDWR);
+    if (tty < 0)
+        fail("a password is needed: RSYNC_PASSWORD or --password-file");
+    Termios old;
+    const bool restore = tcgetattr(tty, &old) == 0;
+    if restore {
+        Termios quiet = old;
+        quiet.c_lflag &= ~TERM_ECHO;
+        tcsetattr(tty, &quiet);
+    }
+    write_all(tty, "Password: ", 10);
+    u8 ch = 0;
+    while (read(tty, &ch, 1) == 1 && ch != '\n' && ch != '\r')
+        out.push(ch);
+    if restore {
+        tcsetattr(tty, &old);
+        write_all(tty, "\n", 1);
+    }
+    close(tty);
+}
+
+fn send_line(*Conn c, *String s) {
+    s.push('\n');
+    c.put(s.c(), s.len());
+}
+
+// the daemon's greeting, its module and the server's arguments
+fn open_module(*Conn c, *RemotePath spec, *Vec<*RemotePath> specs, bool push, **u8 envp) {
+    String line, reply;
+    fmt(&reply, "@RSYNCD: %d.0", PROTOCOL);
+    send_line(c, &reply);
+    if (!c.get_line(&line))
+        die(c, EXIT_CONNECT, "no greeting from the server");
+    const Str greeting("@RSYNCD: ");
+    if (!line.view().starts_with(greeting))
+        die(c, EXIT_PROTOCOL, "not an rsync server: '%s'", &line);
+    const Str version = line.view().from(greeting.n);
+    const isize dot = version.find_byte('.', 0);
+    i64 theirs, bool ok = version.slice(0, if (dot < 0) version.n else dot).to_i64();
+    if (!ok)
+        die(c, EXIT_PROTOCOL, "not an rsync server: '%s'", &line);
+    // a version still in development differs from the final one
+    if (theirs <= PROTOCOL && dot >= 0 && version.at(dot + 1) != '0')
+        theirs -= 1;
+    c.agree(theirs);
+
+    const isize slash = spec.path.find_byte('/', 0);
+    const Str module = if (slash < 0) spec.path else spec.path.slice(0, slash);
+    reply.clear();
+    reply.append(module);
+    send_line(c, &reply);
+    while true {
+        if (!c.get_line(&line))
+            die(c, EXIT_CONNECT, "connection closed by the server");
+        const Str text = line.view();
+        const Str auth("@RSYNCD: AUTHREQD ");
+        if text.eq_c("@RSYNCD: OK") {
+            break;
+        } else if text.eq_c("@RSYNCD: EXIT") {
+            exit(0);
+        } else if text.starts_with(Str("@ERROR")) {
+            die(c, 5, "%s", text);
+        } else if text.starts_with(auth) {
+            String secret, response;
+            read_password(&secret, envp);
+            Md5 h;
+            [MD5_SIZE]u8 digest;
+            h.init();
+            h.update(secret.c(), secret.len());
+            const Str challenge = text.from(auth.n);
+            h.update(challenge.p, challenge.n);
+            h.finish(&digest[0]);
+            *u8 user = getenv(envp, "USER");
+            if (spec.user.n > 0)
+                response.append(spec.user);
+            else
+                response.append(if (user == null || user[0] == 0) "nobody" else user);
+            response.push(' ');
+            base64(&digest[0], sizeof(digest), &response);
+            send_line(c, &response);
+        } else {
+            // the message of the day, or the list of modules
+            printf("%s\n", line.c());
+        }
+    }
+
+    ServerArgs args;
+    args.options(push);
+    for (isize i = 0; i < args.list.len(); i += 1)
+        c.put(*args.list.at(i), strlen(*args.list.at(i)) as isize + 1);
+    for (isize i = 0; i < specs.len(); i += 1) {
+        String path((*specs.at(i)).path);
+        if (path.view().find_byte('/', 0) < 0)
+            path.push('/');
+        c.put(path.c(), path.len() + 1);
+    }
+    c.put_u8(0);
+}
+
+// --- client ---
+
+fn send_rules(*Conn c) {
+    for (isize i = 0; i < filter.len(); i += 1) {
+        *Rule r = filter.at(i);
+        String s(if (r.include) "+ " else "- ");
+        if (r.anchored)
+            s.push('/');
+        s.append(r.pattern);
+        if (r.dir_only)
+            s.push('/');
+        c.put_i32(s.len() as i64);
+        c.put(s.c(), s.len());
+    }
+    c.put_i32(0);
+}
+
+fn receive_rules(*Conn c, *StrArena arena) {
+    while true {
+        const i64 n = c.get_i32();
+        if (n == 0)
+            break;
+        if (n < 0 || n > RULE_MAX as i64)
+            die(c, EXIT_PROTOCOL, "invalid filter rule");
+        String s;
+        c.get_string(&s, n as isize);
+        const Str rule = s.view();
+        if (rule.n < 3 || !(rule.starts_with(Str("- ")) || rule.starts_with(Str("+ "))))
+            die(c, EXIT_UNSUPPORTED, "filter rule '%s' is not supported", rule);
+        filter.add(Str(arena.dup(rule)), false);
+    }
+}
+
+// a server may only send what was asked for
+fn check_asked(*Conn c, *FileList l, *Vec<*RemotePath> specs) {
+    for (isize i = 0; i < specs.len(); i += 1) {
+        const Str path = (*specs.at(i)).path, last = base_name(path);
+        if (path.n == 0 || path.at(path.n - 1) == '/' || last.eq_c(".") || last.eq_c("..") ||
+                last.at(0) == '~' || ((*specs.at(i)).daemon && path.find_byte('/', 0) < 0))
+            return;
+    }
+    for (isize i = 0; i < l.len(); i += 1) {
+        const Str name(l.at(i).name);
+        const isize slash = name.find_byte('/', 0);
+        const Str top = if (slash < 0) name else name.slice(0, slash);
+        bool asked = false;
+        for (isize k = 0; k < specs.len() && !asked; k += 1)
+            asked = pattern_match(base_name((*specs.at(k)).path), top);
+        if (!asked)
+            die(c, EXIT_PROTOCOL, "the server sent '%s', which was not asked for", name);
+    }
+}
+
+// push: the operands but the last to a remote one, else remote ones to the last
+pub fn isize run_client(*Args a, bool push, **u8 envp) {
+    const isize last = a.operands - 1;
+    Vec<RemotePath> parsed;
+    for (isize i = if (push) last else 0; i < if (push) last + 1 else max(last, 1); i += 1) {
+        RemotePath s;
+        if (!s.parse(a.operand(i)))
+            usage_error("remote and local sources cannot be mixed ('%s')", a.operand(i));
+        parsed.push(s);
+    }
+    Vec<*RemotePath> specs;
+    for (isize i = 0; i < parsed.len(); i += 1) {
+        if (!parsed.at(i).same_host(parsed.at(0)))
+            usage_error("all sources must be on the same host");
+        specs.push(parsed.at(i));
+    }
+    *RemotePath host = parsed.at(0);
+
+    i64 to = -1, from = -1, child = -1;
+    if host.daemon {
+        u32 ip;
+        if (!resolve_ipv4(host.host, &ip))
+            fail("cannot resolve '%s'", str_dup(host.host));
+        to = tcp_connect(ip, host.port as u16);
+        if to < 0 {
+            fprintf(stderr, "rsync: cannot connect to '%s' port %d: %s\n", str_dup(host.host),
+                host.port, strerror(to));
+            return EXIT_CONNECT;
+        }
+        from = to;
+    } else {
+        child = start_shell_server(host, &specs, push, envp, &to, &from);
+    }
+    signal_ignore(SIGPIPE);
+
+    Conn c(from, to);
+    c.child = child;
+    c.verbose = o.verbose;
+    c.keep_partial = o.partial;
+    c.rate = remote.limit * 1024;
+    c.timeout_ms = remote.timeout * 1000;
+    if (host.daemon)
+        open_module(&c, host, &specs, push, envp);
+    else
+        c.versions();
+    c.setup(Str(""), o.compress, Str(""));
+
+    FileList l(&c);
+    if push {
+        if (o.delete_extra)
+            send_rules(&c);
+        for (isize i = 0; i < last; i += 1)
+            l.add_source(a.operand(i));
+        l.sort_names(false);
+        l.send();
+        send_files(&c, &l);
+    } else {
+        send_rules(&c);
+        l.receive();
+        check_asked(&c, &l, &specs);
+        // a server with nothing to send ends right away
+        if l.len() > 0 {
+            Receiver r(&c, &l);
+            r.run(a.operand(last));
+        }
+    }
+    const isize status = exit_status(&c);
+    const i64 theirs = c.wait_child();
+    if (status != 0) status else theirs as isize
+}
+
+// --- server ---
+
+// the server on standard input and output; info: the client's -e
+pub fn isize run_server(*Args a, bool sender, *u8 info) {
+    signal_ignore(SIGPIPE);
+    Conn c(stdin, stdout);
+    c.server = true;
+    c.verbose = o.verbose;
+    c.keep_partial = o.partial;
+    c.rate = remote.limit * 1024;
+    c.timeout_ms = remote.timeout * 1000;
+    c.versions();
+    c.setup(Str(if (info == null) "" else info), o.compress,
+        Str(if (o.compress_choice == null) "" else o.compress_choice));
+
+    StrArena arena;
+    FileList l(&c);
+    if a.operands < 1 || (!sender && a.operands != 2) {
+        die(&c, EXIT_USAGE, "unexpected arguments for a server");
+    } else if sender {
+        receive_rules(&c, &arena);
+        const i64 r = chdir(a.operand(0));
+        if (r < 0)
+            die(&c, EXIT_FILES, "cannot change to '%s': %s", a.operand(0), strerror(r));
+        for (isize i = 1; i < a.operands; i += 1)
+            l.add_source(a.operand(i));
+        if (a.operands == 1)
+            l.add_source(".");
+        l.sort_names(false);
+        l.send();
+        if (l.len() > 0)
+            send_files(&c, &l);
+    } else {
+        if (o.delete_extra)
+            receive_rules(&c, &arena);
+        l.receive();
+        Receiver r(&c, &l);
+        r.run(a.operand(1));
+    }
+    c.drain(0);
+    exit_status(&c)
+}

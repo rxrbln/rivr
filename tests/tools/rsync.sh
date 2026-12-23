@@ -115,4 +115,74 @@ $PROG "$d/src" "$d/nodir" 2>/dev/null
 r6=$?
 echo "-- exits $r1,$r2,$r3,$r4,$r5,$r6 nodir_exists=$(test -e "$d/nodir" && echo yes || echo no)"
 
+# the other end of the wire is the tool itself, started as by a remote shell
+cat > "$d/rsh" <<'EOF'
+#!/bin/sh
+[ "$1" = -l ] && { echo "user $2"; shift 2; } >&2
+shift
+exec sh -c "$*"
+EOF
+chmod +x "$d/rsh"
+r="--rsh=$d/rsh --rsync-path=$PROG"
+list() { (cd "$1" && find . -printf '%P %y %m %s %Ts %l\n' | sed 's/ d \([0-9]*\) [0-9]*/ d \1/' | sort); }
+rm -rf "$d/src"
+mkdir -p "$d/src/sub/empty" "$d/src/obj"
+printf 'hello\n' > "$d/src/a b'c"
+printf 'nested\n' > "$d/src/sub/n.c"
+printf 'object\n' > "$d/src/sub/n.o"
+printf 'keep\n' > "$d/src/obj/keep.o"
+: > "$d/src/zero"
+seq 1 60000 > "$d/src/big"
+ln -s big "$d/src/link"
+mkfifo "$d/src/fifo"
+chmod 4750 "$d/src/sub/n.c"
+find "$d/src" -exec touch -h -d @1700000000 {} +
+list "$d/src" > "$d/want"
+
+for opt in "" -z -c -W "-B 700"; do
+	echo "== remote: push and pull $opt"
+	rm -rf "$d/up" "$d/down"
+	$PROG -av $opt $r "$d/src/" "me@host:$d/up"
+	echo "-- push $?"
+	list "$d/up" | cmp - "$d/want" && cmp "$d/src/big" "$d/up/big"
+	mkdir "$d/down"
+	{ echo changed; sed 30000d "$d/src/big"; } > "$d/down/big"
+	mkdir "$d/down/zero" "$d/down/gone"
+	echo x > "$d/down/gone/x"
+	echo x > "$d/down/sub"
+	$PROG -av --delete $opt $r "host:$d/src/" "$d/down" | grep -v '^big$'
+	list "$d/down" | cmp - "$d/want" && cmp "$d/src/big" "$d/down/big" && echo "-- same"
+done
+
+echo "== remote: only the changes travel"
+{ echo changed; sed 30000d "$d/src/big"; } > "$d/changed"
+$PROG -t --stats $r "$d/changed" "host:$d/up/big" > "$d/stats"
+echo "-- exit $? $(awk '/^literal/ { print ($3 < 5000) ? "few" : "many" }' "$d/stats") literal bytes"
+cmp "$d/changed" "$d/up/big"
+
+echo "== remote: filters and --delete"
+rm -rf "$d/down"
+mkdir -p "$d/down/sub"
+echo x > "$d/down/sub/old.o"
+echo x > "$d/down/sub/old.c"
+$PROG -av --delete --include=keep.o --exclude='*.o' --exclude=/big $r "host:$d/src/" "$d/down"
+echo "-- exit $?"
+(cd "$d/down" && find . | sort)
+
+echo "== remote: dry run"
+$PROG -avn --delete $r "$d/src/sub/" "host:$d/down/obj"
+echo "-- exit $? $(ls "$d/down/obj")"
+
+echo "== remote: wildcards, a missing source, wrong usage"
+rm -rf "$d/down"
+mkdir "$d/down"
+$PROG -a $r "host:$d/src/sub/*.c" "$d/down/" && ls "$d/down"
+$PROG -a $r "host:$d/src/zero" "host:$d/src/none" "$d/down/" 2>/dev/null
+echo "-- exit $? $(ls "$d/down" | tr '\n' ' ')"
+$PROG -a $r "host:$d/src/" "host:$d/down/" 2>/dev/null
+echo "-- both remote $?"
+$PROG --server --no-such-option . "$d/down" 2>/dev/null < /dev/null
+echo "-- unknown server option $?"
+$PROG -a --rsh="$d/rsh" --rsync-path=true "host:$d/src/" "$d/down/" 2>/dev/null
+echo "-- no server $?"
 rm -rf "$d"
