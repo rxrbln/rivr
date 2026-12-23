@@ -20,7 +20,7 @@ enum E : unsigned char { A = 200,
 static_assert(sizeof(enum E) == 1);
 static int* none = nullptr;
 alignas(16) char al[3];
-static_assert(alignof(int) == 4);
+static_assert(alignof(short) == 2);
 [[nodiscard]] static int f(int, [[maybe_unused]] int y) { return 3; }
 [[noreturn]] void die();
 static int nn(void* p) { return _Generic(nullptr, nullptr_t: 1, default: 2) + (p == nullptr); }

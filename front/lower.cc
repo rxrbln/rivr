@@ -2097,7 +2097,7 @@ struct Lower {
     u32 wb = M.wordBits / 8;
     while (lo < hi) {
       Inst* p = lo ? bin(Op::Add, a, cnst((i64)lo)) : a;
-      if (!vol && hi - lo > 64 && wantMemOp(M, Op::MemSet, (i64)(hi - lo))) {
+      if (!vol && (hooks || (hi - lo > 64 && wantMemOp(M, Op::MemSet, (i64)(hi - lo))))) {
         memSync();
         mem.clear();
         Inst* z = cnst(0);
@@ -2789,7 +2789,8 @@ struct Lower {
   // at any address), at most a word; volatile parts make all accesses so
   RIVR_NOINLINE void copyMem(Inst* dst, Inst* src, Type* t, Type* from, bool dstUnion = false, bool srcUnion = false) {
     bool dv = t->anyVol(), sv = from->anyVol();
-    if (!dv && !sv && t->size() > 64 && wantMemOp(M, Op::MemCopy, (i64)t->size())) {
+    // the evaluation of constants copies classes whole: no pieces that split an address
+    if (!dv && !sv && (hooks || (t->size() > 64 && wantMemOp(M, Op::MemCopy, (i64)t->size())))) {
       memSync();
       mem.clear();
       Inst* n = cnst((i64)t->size());

@@ -86,6 +86,28 @@ constexpr int closures() {
   x = 5;
   return f() * 10 + g();
 }
+struct Odd {
+  short a;
+  const int* p;
+};
+constexpr int oddPointer() {
+  int x = 4;
+  Odd s = {1, &x}, t = s;
+  short k = 2;
+  auto f = [k, &x] { return x * k; };
+  auto g = f;
+  return *t.p * 10 + t.a + g();
+}
+constexpr int oddZero() {
+  int x = 5, sum = 0;
+  for (int i = 0; i < 3; i++) {
+    Odd z{};
+    z.p = &x;
+    sum += *z.p;
+  }
+  return sum;
+}
+static_assert(oddPointer() == 49 && oddZero() == 15);
 static_assert(recurse(T{7, 0}, 2) == 91 && copy() == 15 && byValue() == 3 && assign() == 47);
 static_assert(result() == 83 && literal(1) == 3 && nested() == 721 && alias() == 5);
 static_assert(byReference() == 3 && pointers() == 2 && closures() == 51);
