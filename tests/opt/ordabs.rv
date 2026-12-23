@@ -1,0 +1,30 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 9
+// differences ordered by their operands' comparison are an abs; one that may wrap is not
+// ir-target: x86-64
+// ir-flags: -fno-inline
+// ir-count: 2 = abs
+// ir-count: 1 = select
+
+[2]u8 u = [3, 5];
+[2]i16 s = [-2, 2];
+[2]i64 l = [7, 4];
+
+fn i32 bytes(*u8 p) {
+    i32 a = p[0] as i32, b = p[1] as i32;
+    if (a > b) a - b else b - a
+}
+
+fn i32 negated(*i16 p) {
+    i32 a = p[0] as i32, b = p[1] as i32;
+    if (a <= b) b - a else -(b - a)
+}
+
+fn i64 wide(i64 a, i64 b) {
+    if (a < b) b - a else a - b
+}
+
+fn isize main() {
+    (bytes(&u[0]) + negated(&s[0])) as isize + wide(l[0], l[1]) as isize
+}

@@ -1356,6 +1356,14 @@ RIVR_NOINLINE bool Opt::foldAbsMinMax(Inst* i) {
   if (c->op == Op::Eq || c->op == Op::Ne)
     return false;
   bool sg = c->op == Op::LtS || c->op == Op::LeS;
+  // |a - b|: (a < b ? b - a : a - b), either arm a negation, where the difference fits
+  auto isDiff = [&](Inst* d, Inst* x, Inst* y) { return d->op == Op::Sub && d->args[0] == x && d->args[1] == y; };
+  if (Inst* d = isDiff(e, a, b) ? e : isDiff(t, b, a) ? t
+                                                      : nullptr;
+      d && (d == e ? isDiff(t, b, a) || isNegOf(t, e) : isNegOf(e, t)))
+    if (ValBounds x = bounds(a), y = bounds(b); x.fitsS(M.wordBits - 1) && y.fitsS(M.wordBits - 1) &&
+                                                (sg || (x.nonNeg(M.wordBits) && y.nonNeg(M.wordBits))))
+      return toUn(Op::Abs, d);
   if (t == a && e == b)
     return toBin(sg ? Op::SMin : Op::UMin, a, b);
   if (t == b && e == a)

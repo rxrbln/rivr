@@ -1,0 +1,49 @@
+// absolute differences chosen by a comparison of the operands
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+import std;
+
+fn i32 bytes(*u8 p, *u8 q) {
+    i32 a = p[0] as i32, b = q[0] as i32;
+    if (a > b) a - b else b - a
+}
+
+fn i32 again(*u8 p, *u8 q) {
+    if (p[0] as i32 - q[0] as i32 >= 0) p[0] as i32 - q[0] as i32 else -(p[0] as i32 - q[0] as i32)
+}
+
+fn i32 shorts(*i16 p, *i16 q) {
+    i32 a = p[0] as i32, b = q[0] as i32;
+    if (a <= b) b - a else -(b - a)
+}
+
+fn u32 unsigned(*u16 p, *u16 q) {
+    u32 a = p[0] as u32, b = q[0] as u32;
+    if (a < b) b - a else a - b
+}
+
+// not absolute: negated, and a difference that wraps
+fn i32 negated(*u8 p, *u8 q) {
+    i32 a = p[0] as i32, b = q[0] as i32;
+    if (a < b) a - b else b - a
+}
+
+fn i64 wide(i64 a, i64 b) {
+    if (a < b) b - a else a - b
+}
+
+fn u64 wideu(u64 a, u64 b) {
+    if (a < b) b - a else a - b
+}
+
+fn main() {
+    [6]u8 u = [0, 1, 127, 128, 254, 255];
+    [6]i16 s = [0, -1, 32767, -32768, 300, -300];
+    [6]u16 w = [0, 1, 32767, 32768, 65534, 65535];
+    [6]i64 l = [0, -1, 9223372036854775807, -9223372036854775807, 5, -5];
+    for (isize i = 0; i < 6; i += 1)
+        for (isize j = 0; j < 6; j += 1)
+            printf("%d %d %d %u %d %d %u\n", bytes(&u[i], &u[j]), again(&u[i], &u[j]),
+                shorts(&s[i], &s[j]), unsigned(&w[i], &w[j]), negated(&u[i], &u[j]),
+                wide(l[i], l[j]), wideu(l[i] as u64, l[j] as u64));
+}
