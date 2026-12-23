@@ -3,6 +3,8 @@
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
+# the checks run a stub compiler here, whatever machine the suite uses
+unset REMOTE
 cd "$(dirname "$0")/.."
 mkdir -p tmp
 d=$(mktemp -d "$PWD/tmp/runners.XXXXXXXX")

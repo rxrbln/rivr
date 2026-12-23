@@ -2786,6 +2786,8 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
         continue;
 
       u32 at = j;
+      // the operands first: they insert too, and a call's arguments have no order
+      auto ins = [&](Op op, u8 ty, Inst* x, Inst* y = nullptr) { return insertAt(b, at++, op, ty, i->loc, x, y); };
       auto ptrAt = [&](Inst* base, u64 off) -> Inst* {
         if (!off)
           return base;
@@ -2815,7 +2817,7 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
             c *= 2;
             off = n - c;
           }
-          Inst* ld = insertAt(b, at++, Op::Load, IT_W, i->loc, ptrAt(src, off));
+          Inst* ld = ins(Op::Load, IT_W, ptrAt(src, off));
           ld->size = (u8)c;
           ld->aux = 1;
           ld->tc = TC_ANY;
@@ -2826,7 +2828,7 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
           off += c;
         }
         for (u32 k = 0; k < nc; k++) {
-          Inst* st = insertAt(b, at++, Op::Store, IT_VOID, i->loc, ptrAt(dst, offs[k]), vals[k]);
+          Inst* st = ins(Op::Store, IT_VOID, ptrAt(dst, offs[k]), vals[k]);
           st->size = (u8)sz[k];
           st->aux = 1;
           st->tc = TC_ANY;
@@ -2842,7 +2844,8 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
             u64 idx = off + (M.bigEndian ? k : c - 1 - k);
             v = (v << 8) | (idx < copyN ? (u64)src[idx] : 0ull);
           }
-          Inst* st = insertAt(b, at++, Op::Store, IT_VOID, i->loc, ptrAt(dst, off), emitConst((i64)v));
+          Inst* k = emitConst((i64)v);
+          Inst* st = ins(Op::Store, IT_VOID, ptrAt(dst, off), k);
           st->size = (u8)c;
           st->aux = 1;
           st->tc = TC_ANY;
@@ -2856,7 +2859,7 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
           while (c > n - off)
             c >>= 1;
           Inst* v = emitConst((i64)(pat & lowMask(c * 8)));
-          Inst* st = insertAt(b, at++, Op::Store, IT_VOID, i->loc, ptrAt(dst, off), v);
+          Inst* st = ins(Op::Store, IT_VOID, ptrAt(dst, off), v);
           st->size = (u8)c;
           st->aux = 1;
           st->tc = TC_ANY;
@@ -2871,11 +2874,11 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
           u32 c = maxChunk;
           while (c > n - off)
             c >>= 1;
-          Inst* la = insertAt(b, at++, Op::Load, IT_W, i->loc, ptrAt(a, off));
+          Inst* la = ins(Op::Load, IT_W, ptrAt(a, off));
           la->size = (u8)c;
           la->aux = 1;
           la->tc = TC_ANY;
-          Inst* lb = insertAt(b, at++, Op::Load, IT_W, i->loc, ptrAt(bPtr, off));
+          Inst* lb = ins(Op::Load, IT_W, ptrAt(bPtr, off));
           lb->size = (u8)c;
           lb->aux = 1;
           lb->tc = TC_ANY;
@@ -2892,7 +2895,7 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
           off += c;
         }
         return nc == 1 ? insertAt(b, at++, Op::Ne, IT_W, i->loc, la0, lb0)
-                       : insertAt(b, at++, Op::Ne, IT_W, i->loc, diff, emitConst(0));
+                       : ins(Op::Ne, IT_W, diff, emitConst(0));
       };
 
       if (isStrlen) {
@@ -2993,7 +2996,7 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
           ld->size = 1;
           ld->sign = false;
           ld->tc = TC_ANY;
-          Inst* r = ra ? insertAt(b, at++, Op::Sub, IT_W, i->loc, emitConst(0), ld) : ld;
+          Inst* r = ra ? ins(Op::Sub, IT_W, emitConst(0), ld) : ld;
           j = at;
           replace(i, r);
           continue;
