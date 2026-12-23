@@ -2675,7 +2675,10 @@ detector). Linked 16, 32 or 48 bytes further, the new object reads 47,631 to
 48,221 and the old one 45,870 to 48,564; at 64 bytes further both keep their
 values (43,254 to 43,495 and 50,333 to 50,633, the old build's loop at 32
 modulo 64). This is also the unlocated CoreMark loss recorded for
-541250f39. What in the core makes that placement slow is not known.
+541250f39. The loop alone, over 200 or 2,000 nodes, takes 5.0 cycles a node
+at each of the four placements in a line (the load's latency): the loss
+needs the loops around it, and what in the core makes that placement slow
+is not known.
 
 ### rivr, gcc, clang and tcc
 
