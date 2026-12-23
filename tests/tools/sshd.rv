@@ -143,8 +143,8 @@ fn bool load_or_create_host_key(*HostKey hk, *u8 key_path, bool verbose) {
                 bool ok = write_all(wfd, &raw[0], 36);
                 close(wfd);
                 if (verbose)
-                    fprintf(stderr, "sshd: %s host key %s\n",
-                        if (ok) "saved" else "failed to save", key_path);
+                    fprintf(stderr, "sshd: %s host key %s\n", if (ok) "saved" else "failed to save",
+                        key_path);
             } else if verbose {
                 fprintf(stderr, "sshd: using ephemeral host key (cannot write %s)\n", key_path);
             }
@@ -838,10 +838,8 @@ fn bool server_auth(*SshConn conn, *u8 allow_user, *u8 allow_pass, *u8 cli_auth_
     bool allow_password = sys_auth || has_cli_pass;
     bool allow_none = !sys_auth && !has_cli_pass && !allow_pubkey;
 
-    *u8 adv_methods = if (allow_pubkey && allow_password) "publickey,password"
-        else if (allow_pubkey) "publickey"
-        else if (allow_password) "password"
-        else "none";
+    *u8 adv_methods = if (allow_pubkey &&
+        allow_password) "publickey,password" else if (allow_pubkey) "publickey" else if (allow_password) "password" else "none";
 
     isize failures = 0;
     for (isize tries = 0; tries < 24 && failures < MAX_AUTH_TRIES; tries += 1) {
@@ -871,8 +869,8 @@ fn bool server_auth(*SshConn conn, *u8 allow_user, *u8 allow_pass, *u8 cli_auth_
             bool has_sig = false;
             Str pk_alg, pk_blob;
             if r.get_bool(&has_sig) && r.get_s(&pk_alg) && r.get_s(&pk_blob) {
-                bool alg_ok = pk_alg.eq_c("ecdsa-sha2-nistp256") ||
-                    pk_alg.eq_c("rsa-sha2-256") || pk_alg.eq_c("rsa-sha2-512");
+                bool alg_ok = pk_alg.eq_c("ecdsa-sha2-nistp256") || pk_alg.eq_c("rsa-sha2-256") ||
+                    pk_alg.eq_c("rsa-sha2-512");
                 bool key_ok = user_ok && alg_ok && (!sys_auth || acc.valid) &&
                     check_user_pubkey(user, &acc, cli_auth_keys, sys_auth, pk_blob);
                 if !has_sig {
@@ -1395,8 +1393,8 @@ fn bool server_session(*SshConn conn, Str client_ver, *HostKey host_key, *Accoun
                     command.append(text);
                     cmd = command.c();
                 }
-                return run_session(conn, client_ver, host_key, rchan, &rwin, rmax, cmd, envp,
-                    &pty, acc, want_reply);
+                return run_session(conn, client_ver, host_key, rchan, &rwin, rmax, cmd, envp, &pty,
+                    acc, want_reply);
             }
             bool ok = rtype.eq_c("env") || (rtype.eq_c("pty-req") && pty.request(&r));
             if (want_reply && !send_chan_reply(conn, rchan, ok))

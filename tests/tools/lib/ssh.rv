@@ -410,8 +410,8 @@ fn bool mpint_to_fixed(Str mp, *u8 out, isize out_len) {
     true
 }
 
-pub fn bool verify_ssh_sig(Str expected_alg, *u8 ks, isize ks_len, *u8 sig, isize sig_len,
-        *u8 msg, isize msg_len) {
+pub fn bool verify_ssh_sig(Str expected_alg, *u8 ks, isize ks_len, *u8 sig, isize sig_len, *u8 msg,
+        isize msg_len) {
     SshReader sr(sig, sig_len);
     Str sig_alg, sig_blob;
     if (!sr.get_s(&sig_alg) || !sr.get_s(&sig_blob) || sr.pos != sr.n)
