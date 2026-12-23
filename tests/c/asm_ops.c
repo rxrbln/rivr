@@ -28,12 +28,22 @@ static uint32_t cas(uint32_t* p, uint32_t old, uint32_t nw) {
 }
 
 static uint32_t above(uint32_t a, uint32_t b) {
+#ifdef __x86_64__
   asm(".p2align 4\n\tcmpl %1, %0\n\tcmova %1, %0" : "+r"(a) : "r"(b) : "cc");
+#else  // the i486 has no cmov
+  if (a > b)
+    a = b;
+#endif
   return a;
 }
 
 static uint32_t below(uint32_t a, uint32_t b) {
+#ifdef __x86_64__
   asm("cmpl %1, %0\n\tcmovbl %1, %0" : "+r"(a) : "rm"(b) : "cc");
+#else  // the i486 has no cmov
+  if (a < b)
+    a = b;
+#endif
   return a;
 }
 
