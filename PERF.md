@@ -2628,7 +2628,7 @@ prefix, x32's kernels run at the same speed within the spread (`planar-y`
 User-mode cycles of C programs built by rivr's C front end and gcc, both
 `-O2` and static, one run each on 2026-12-23; rivr 02d8c38ff with
 frequency-weighted spilling, shared compares and aligned jump targets
-(before) and 781845e78 (new: branch heuristics checked against profiles,
+(before) and 541250f39 (new: branch heuristics checked against profiles,
 loop frequencies by cyclic probability, callee-saved registers saved where
 they are needed and weighed against memory, late placement, inlining limits
 by call site frequency, value bounds on demand).
@@ -2652,7 +2652,7 @@ SQLite's `.text` is 2.09 MB (gcc 1.95 MB; 2.32 MB before the inlining
 limits followed the call sites' frequencies, which cost SQLite 1% to 2% of
 its cycles on the Pentium).
 
-The kernels (`make bench`, one run of 781845e78 on each machine) are within
+The kernels (`make bench`, one run of 541250f39 on each machine) are within
 their run-to-run spread of e31a0fa1d's (single values on the Pentium moved
 by up to 10% between runs of one binary that day), with three exceptions.
 Dhrystone on the X1E gains 6.4% (227,011 to 241,450 DMIPS) with the
