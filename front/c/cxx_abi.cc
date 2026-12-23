@@ -259,7 +259,8 @@ static bool wholeObject(const Expr* p) {
 struct VNeg {
   CStruct* vbase = nullptr;
   CxxFunc* fn = nullptr;
-  u64 off = 0;  // the part of c that declares fn
+  u64 off = 0;  // the part of c that declares fn, in the virtual base in
+  const CStruct* in = nullptr;
 };
 
 template <typename F>
@@ -277,38 +278,38 @@ static bool cxxSameVirtual(const CxxFunc* f, const CxxFunc* of) {
          (f->member == MK_DTOR || (f->member == MK_METHOD && f->name == of->name && CParser::cxxSameSig(f, of)));
 }
 
-static void vcallNegs(const CStruct* c, u64 off, Vec<VNeg>& out) {
+static void vcallNegs(const CStruct* c, u64 off, const CStruct* in, Vec<VNeg>& out) {
   if (c->vptrBase)
-    vcallNegs(c->vptrBase, off, out);
+    vcallNegs(c->vptrBase, c->primaryVirt ? 0 : off, c->primaryVirt ? c->vptrBase : in, out);
   forVirtuals(c, [&](CxxFunc* f) {
     for (const VNeg& n : out)
       if (n.fn && cxxSameVirtual(f, n.fn))
         return;
-    out.push(VNeg{nullptr, f, off});
+    out.push(VNeg{nullptr, f, off, in});
   });
   for (const CStruct::BaseSub& b : c->cxxBases)
     if (!b.isVirtual && b.base != c->vptrBase && b.base->hasVptr)
-      vcallNegs(b.base, off + b.off, out);
+      vcallNegs(b.base, off + b.off, in, out);
 }
 
-static void vtableNegs(const CStruct* c, bool virt, Vec<VNeg>& out) {
+static void vtableNegs(const CStruct* c, bool virt, const CStruct* in, Vec<VNeg>& out) {
   if (c->vptrBase)
-    vtableNegs(c->vptrBase, c->primaryVirt, out);
+    vtableNegs(c->vptrBase, c->primaryVirt, c->primaryVirt ? c->vptrBase : in, out);
   for (const CStruct::VBase& v : c->vbases) {
     bool dup = false;
     for (const VNeg& n : out)
       dup |= n.vbase == v.base;
     if (!dup)
-      out.push(VNeg{v.base, nullptr, 0});
+      out.push(VNeg{v.base, nullptr, 0, nullptr});
   }
   if (virt)
-    vcallNegs(c, 0, out);
+    vcallNegs(c, 0, in, out);
 }
 
 // the entry for a virtual base or function, in bytes from the address point
 static i64 negEntry(const CStruct* c, bool virt, const CStruct* vbase, const CxxFunc* fn) {
   Vec<VNeg> negs;
-  vtableNegs(c, virt, negs);
+  vtableNegs(c, virt, nullptr, negs);
   for (u32 i = 0; i < negs.n; i++)
     if (vbase ? negs[i].vbase == vbase : negs[i].fn && cxxSameVirtual(fn, negs[i].fn))
       return -(i64)(i + 3) * types.ptrBytes;
@@ -698,13 +699,13 @@ static void vtTable(CParser& p, VtGroup& g, CStruct* c, u64 at, bool virt) {
     return o;
   };
   Vec<VNeg> negs;
-  vtableNegs(c, virt, negs);
+  vtableNegs(c, virt, nullptr, negs);
   for (u32 i = negs.n; i-- > 0;) {
     if (negs[i].vbase) {
       word((i64)(g.virtOff(negs[i].vbase) - at));
       continue;
     }
-    VtGroup::Over o = final(negs[i].fn, at + negs[i].off);
+    VtGroup::Over o = final(negs[i].fn, (negs[i].in ? g.virtOff(negs[i].in) : at) + negs[i].off);
     word(o.fn ? (i64)(o.off - at) : 0);
   }
   word(-(i64)(at - g.off));

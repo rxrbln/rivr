@@ -56,18 +56,58 @@ struct F : virtual D {
   int id() override { return 5 + d; }
   F* self() override { return this; }
 };
-struct I0 { virtual int m() = 0; };
+struct I0 {
+  virtual int m() = 0;
+};
 struct I1 : virtual I0 {};
-struct I2 : virtual I0 { int m() override { return 77; } };
+struct I2 : virtual I0 {
+  int m() override { return 77; }
+};
 struct I3 : I1, I2 {};
-struct G { int g = 4; };
-struct G1 : virtual G { int g1 = 1; };
-struct G2 : virtual G { int g2 = 2; };
-struct G3 : G1, G2 { int g3 = 3; };
+struct G {
+  int g = 4;
+};
+struct G1 : virtual G {
+  int g1 = 1;
+};
+struct G2 : virtual G {
+  int g2 = 2;
+};
+struct G3 : G1, G2 {
+  int g3 = 3;
+};
 // secondary tables
-struct M1 { int p = 1; virtual int f() { return p; } virtual ~M1() {} };
-struct M2 { int q = 2; virtual int g(int x) { return q + x; } virtual M2* me() { return this; } virtual ~M2() { P("~M2:", q); } };
-struct M3 : M1, M2 { int r = 3; int g(int x) override { return r * x; } M3* me() override { return this; } ~M3() { P("~M3:", r); } };
+struct M1 {
+  int p = 1;
+  virtual int f() { return p; }
+  virtual ~M1() {}
+};
+struct M2 {
+  int q = 2;
+  virtual int g(int x) { return q + x; }
+  virtual M2* me() { return this; }
+  virtual ~M2() { P("~M2:", q); }
+};
+struct M3 : M1, M2 {
+  int r = 3;
+  int g(int x) override { return r * x; }
+  M3* me() override { return this; }
+  ~M3() { P("~M3:", r); }
+};
+// a virtual primary base that is elsewhere in the whole object
+struct N {
+  virtual int f() { return 1; }
+  virtual int g() { return 2; }
+};
+struct N1 : virtual N {
+  int n = 20;
+  int f() override { return n; }
+};
+struct N2 : virtual N, virtual N1 {
+  int n2 = 30;
+  int f() override { return n2; }
+  int g() override { return n2 + 1; }
+};
 
 int main() {
   {
@@ -119,4 +159,8 @@ int main() {
   I(m->g(5)), I(m->me() == m), I(static_cast<M3*>(m)->f()), I(((M3*)m)->r), putstr(" ");
   delete m;
   NL;
+  N2 n;
+  N1* n1 = &n;
+  N* n0 = n1;
+  I(n1->f()), I(n1->g()), I(n0->f()), I(n0->g()), NL;
 }
