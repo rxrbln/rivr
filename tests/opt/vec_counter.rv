@@ -1,0 +1,36 @@
+// a counter whose address is taken after the loop stays in a register in it,
+// which lets the loop be vectorized (SQLite's balance_nonroot)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 10
+// ir-target: arm64
+// ir: vload
+// ir: vstore
+fn i32(*u64, *u16, isize, u64) widen = wide;
+fn (*i32) done = plus2;
+
+fn plus2(*i32 n) {
+    *n += 2;
+}
+
+fn i32 wide(*u64 d, *u16 s, isize k, u64 base) {
+    i32 n = 0;
+    for (isize i = 0; i < k; i += 1) {
+        d[n] = base + s[i] as u64;
+        n += 1;
+    }
+    done(&n);
+    n
+}
+
+pub fn isize main() {
+    [8]u16 s;
+    [8]u64 d;
+    for (isize i = 0; i < 8; i += 1)
+        s[i] = i as u16;
+    i32 n = widen(&d[0], &s[0], 8, 100);
+    for (isize i = 0; i < 8; i += 1)
+        if (d[i] != 100 + i as u64)
+            return 1;
+    n as isize
+}

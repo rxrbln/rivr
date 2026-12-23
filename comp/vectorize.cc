@@ -2881,6 +2881,26 @@ struct Vectorizer : VecBase {
     i64 t;
     return tripBound(t) && t < m;
   }
+  // structures of whole vectors only copied, each loaded before it is stored:
+  // SLP does that without checks
+  RIVR_NOINLINE bool copiesVectors() {
+    auto pos = [&](u32 j) { return mem[j].disp - groups[grp[j]].start; };
+    for (u32 j = 0; j < mem.n; j++) {
+      const Mem& s = mem[j];
+      if (!U.bytes || grp[j] == ~0u || s.st * s.sz % U.bytes)
+        return false;
+      if (s.op->op != Op::Store)
+        continue;
+      Inst* v = s.op->args[1];
+      u32 l = v->op == Op::Load && inBody(v) ? memIdx(v) : ~0u;
+      if (l == ~0u || grp[l] == ~0u || mem[l].st != s.st || mem[l].sz != s.sz || pos(l) != pos(j))
+        return false;
+      for (u32 k = j; k < mem.n; k++)
+        if (grp[k] == grp[l] && pos(k) / U.bytes == pos(j) / U.bytes)
+          return false;
+    }
+    return mem.n && !reds.n;
+  }
   static const u32 PAYBACK = 8, FEW = 64;  // steps
   RIVR_NOINLINE bool profitable() {
     u64 sc = 2, vc = 2, ctl = 2, L = (vbytes() ? vbytes() : 16) / S, K = rolled;
@@ -2901,6 +2921,8 @@ struct Vectorizer : VecBase {
     // they pay within PAYBACK steps (their pairs grow with the stores squared)
     u64 setup = 4 + 6 * (u64)nchecks + nsplats;
     i64 t;
+    if (copiesVectors())
+      return false;
     if (tripBound(t) && t < (i64)(FEW * L)) {
       if (t < 0)
         return false;

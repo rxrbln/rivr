@@ -4550,7 +4550,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
     for (Inst* i : acc) {
       Inst* a = i->args[0];
       if (!sameAddr(a, X)) {
-        if (mayAlias(X, p.sz, a, i->size, nullptr, p.tc, i->op == Op::Store ? (u8)TC_ANY : i->tc))
+        if (mayAlias(X, p.sz, a, i->size, i->bb, p.tc, i->op == Op::Store ? (u8)TC_ANY : i->tc))
           chk.push(i);
         continue;
       }
