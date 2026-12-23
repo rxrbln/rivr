@@ -938,11 +938,16 @@ struct CParser {
   struct Depth {
     CParser& p;
     Depth(CParser& x, const Loc& l) : p(x) {
-      if (++p.parseDepth > 512)
+      if (++p.parseDepth > MAX_NEST)
         cError(l, "nesting too deep");
     }
     ~Depth() { p.parseDepth--; }
   };
+
+  void chained(u32& n) {
+    if (++n > MAX_CHAIN)
+      cError(loc(), "expression too long");
+  }
 
   CParser(const Target& t, Module& mod, bool obj, bool undef)
       : T(t), m(mod), A(mod.A), object(obj), allowUndef(undef) {
@@ -2680,7 +2685,7 @@ struct CParser {
   }
   Expr* expr() {
     Expr* e = assignment();
-    while (k() == T_COMMA) {
+    for (u32 n = 0; k() == T_COMMA; chained(n)) {
       Loc cl = loc();
       at++;
       Expr* ops[2] = {e, nullptr};

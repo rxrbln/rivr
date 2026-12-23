@@ -9,6 +9,8 @@
 #include <cerrno>
 #ifdef _MSC_VER
 #include <fcntl.h>
+#else
+#include <sys/resource.h>
 #endif
 
 static void usage() {
@@ -123,6 +125,21 @@ static void usage() {
 
 int formatMain(int argc, char** argv);
 
+// the stack for walks over long expressions (MAX_CHAIN), which grows up to the soft
+// limit; back to the program's own for --jit (Windows: the linker's /STACK, msvc.bat)
+static void stackRoom(bool on) {
+#ifndef _MSC_VER
+  static rlimit was;
+  const rlim_t room = 64 << 20;
+  if (on && getrlimit(RLIMIT_STACK, &was))
+    return;
+  rlimit r = was;
+  if (on && r.rlim_cur != RLIM_INFINITY && r.rlim_cur < room)
+    r.rlim_cur = r.rlim_max == RLIM_INFINITY || r.rlim_max > room ? room : r.rlim_max;
+  setrlimit(RLIMIT_STACK, &r);
+#endif
+}
+
 #ifdef RIVR_HOST_TARGET
 extern "C"
 #endif
@@ -133,6 +150,7 @@ int main(int argc, char** argv) {
   _set_fmode(_O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);
 #endif
+  stackRoom(true);
   if (argc > 1 && std::string_view(argv[1]) == "--format")
     return formatMain(argc - 2, argv + 2);
   struct Cli {
@@ -639,6 +657,7 @@ int main(int argc, char** argv) {
     for (int i = progArgs; i < argc; i++)
       args.push(argv[i]);
     args.push(nullptr);
+    stackRoom(false);
     i64 r = jitCallMain(img, o, M.mainIdx, mf->retTy, T->is64, mf->nparams != 0, (intptr_t)args.n - 1, args.p);
     return done((int)r);
   }

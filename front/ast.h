@@ -409,6 +409,10 @@ struct StructDecl {
   const char* what() const { return isUnion ? "union" : "struct"; }
 };
 
+// what the walks over the tree recurse into, on the driver's stack: statements,
+// parentheses and prefixes, and the operators of one level (a + b + c, p.n.n)
+const u32 MAX_NEST = 512, MAX_CHAIN = 100000;
+
 inline bool isStrPtr(Type* t) {
   t = t->plain();
   return t->kind == Type::Ptr && t->elem->plain() == types.tu8;

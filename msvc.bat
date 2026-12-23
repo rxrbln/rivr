@@ -18,4 +18,4 @@ for %%d in (%DIRS%) do (
 )
 dir /s /b build\msvc\*.obj > build\msvc\objs.rsp
 rem the stack of a Linux process: the recursive passes need more than Windows' 1 MiB
-link /nologo /OUT:build\rivr.exe /STACK:8388608 @build\msvc\objs.rsp
+link /nologo /OUT:build\rivr.exe /STACK:67108864 @build\msvc\objs.rsp

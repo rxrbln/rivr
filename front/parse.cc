@@ -199,7 +199,7 @@ struct Parser {
   struct Depth {
     Parser& p;
     bool ok;
-    Depth(Parser& x) : p(x), ok(++x.parseDepth <= 512) {
+    Depth(Parser& x) : p(x), ok(++x.parseDepth <= MAX_NEST) {
       if (!ok) {
         p.err(p.cur().loc, "nesting too deep");
         p.i = p.t.n - 1;
@@ -207,6 +207,13 @@ struct Parser {
     }
     ~Depth() { p.parseDepth--; }
   };
+
+  void chained(u32& n) {
+    if (++n != MAX_CHAIN)
+      return;
+    err(cur().loc, "expression too long");
+    i = t.n - 1;
+  }
 
   Parser(Vec<Token>& toks, Module& mod) : t(toks), m(mod), A(mod.A) {}
 
@@ -460,7 +467,7 @@ struct Parser {
 
   RIVR_NOINLINE Expr* binary(int minp) {
     Expr* l = castExpr();
-    for (;;) {
+    for (u32 n = 0;; chained(n)) {
       Tok op = cur().k;
       int p = prec(op);
       if (!p || p < minp)
@@ -480,7 +487,7 @@ struct Parser {
 
   RIVR_NOINLINE Expr* castExpr() {
     Expr* e = unary();
-    while (is(T_AS)) {
+    for (u32 n = 0; is(T_AS); chained(n)) {
       Expr* c = mk(EK::Cast, cur().loc);
       i++;
       c->a = e;
@@ -530,7 +537,7 @@ struct Parser {
   }
 
   RIVR_NOINLINE Expr* postfix(Expr* e) {
-    for (;;) {
+    for (u32 n = 0;; chained(n)) {
       if (is(T_LBRACK)) {
         Expr* x = mk(EK::Index, cur().loc);
         i++;

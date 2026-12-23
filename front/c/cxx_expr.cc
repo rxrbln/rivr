@@ -575,7 +575,7 @@ Expr* CParser::conditional() {
 
 Expr* CParser::binaries(int min) {
   Expr* a = castExpr();
-  for (;;) {
+  for (u32 n = 0;; chained(n)) {
     u16 op = k();
     if (inTmplArg && (op == T_GT || op == T_SHR))
       return a;
@@ -885,7 +885,7 @@ Expr* CParser::member(Expr* e, Sym s, const Loc& l) {
 }
 
 Expr* CParser::postfix(Expr* e) {
-  for (;;) {
+  for (u32 n = 0;; chained(n)) {
     Loc l = loc();
     switch (k()) {
     case T_LBRACK: {
