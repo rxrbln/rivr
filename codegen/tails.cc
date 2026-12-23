@@ -9,9 +9,11 @@
 // The blocks sorted by their instructions from the last one backwards are the
 // leaves of the trie of their tails; its inner nodes, from the deepest up,
 // are the tails to merge. Merged successors make further tails equal: rounds
-// until nothing changes. Every transfer is explicit here, and calls covered
+// over the changed blocks and those with the same last jump, until nothing
+// changes. Every transfer is explicit here, and calls covered
 // by different landing pads or actions differ.
 namespace {
+const u32 NONE = ~0u;
 constexpr u32 MIN_TAIL = 4;       // the shortest tail worth a jump
 constexpr u32 MIN_TAIL_SIZE = 3;  // for -Os, -Oz
 
@@ -22,6 +24,9 @@ struct Tails {
   double entry = 0;
   MInst jump;  // an unconditional jump
   bool haveJump = false;
+  Vec<Vec<u32>> from;  // by block: its predecessors, also former ones
+  Vec<i32> dest;       // by block of only a jump: its target, -1 others
+  Vec<u32> changed;    // the blocks a round changed
 
   Tails(MFunc& f, Target& T) : f(f), T(T) {}
 
@@ -153,6 +158,10 @@ struct Tails {
     return k >= 0 && (jumps(b.insts[(u32)k]) || !b.succs.n || (b.succs.n == 1 && (i32)b.succs[0] == b.ehPad));
   }
 
+  void addEdge(u32 at, u32 s, double w, bool known) {
+    from[s].push(at);
+    addEdge(f.blocks[at], s, w, known);
+  }
   static void addEdge(MBlock& b, u32 s, double w, bool known) {
     for (u32 k = 0; k < b.succs.n; k++)
       if (b.succs[k] == s) {
@@ -166,7 +175,8 @@ struct Tails {
   }
 
   // b's insts from at on are gone: its successors by the jumps left, to s as well
-  void retarget(MBlock& b, u32 at, u32 s, double w, MBlock* tail) {
+  void retarget(u32 block, u32 at, u32 s, double w, u32 tail) {
+    MBlock& b = f.blocks[block];
     bool known = b.weight.n == b.succs.n;
     auto jumpsTo = [&](u32 from, u32 to, u32 x) {
       for (u32 k = from; k < to; k++)
@@ -184,11 +194,11 @@ struct Tails {
       if (head && in)
         wx /= 2;
       if (head)
-        addEdge(b, x, wx, known);
-      if (in && tail)
-        addEdge(*tail, x, wx, known);
+        addEdge(block, x, wx, known);
+      if (in)
+        addEdge(tail, x, wx, known);
     }
-    addEdge(b, s, w, known);
+    addEdge(block, s, w, known);
   }
 
   // the debug markers of the merged tail: the variables' places if all blocks
@@ -267,11 +277,14 @@ struct Tails {
       t = (i32)f.blocks.n;
       f.blocks.push(std::move(N));
       freq.push(0.0);
+      from.add();
+      dest.push(-1);
     }
     to = (u32)t;
     j.sym = to;
     markers(run, n, to);
     for (u32 b : run) {
+      changed.push(b);
       if (b == to)
         continue;
       MBlock& B = f.blocks[b];
@@ -280,42 +293,60 @@ struct Tails {
       j.line = first.line;
       j.file = first.file;
       j.site = first.site;
-      retarget(B, at, to, freq[b], &f.blocks[to]);
+      retarget(b, at, to, freq[b], to);
       freq[to] += freq[b];
       B.insts.resize(at);
       B.insts.push(j);
     }
+    changed.push(to);
     if (f.blocks[to].weight.n != f.blocks[to].succs.n)
       f.blocks[to].weight.clear();
     return true;
   }
 
-  // jumps to blocks of only a jump go to its target, landing pads as well
+  static void unique(Vec<u32>& v) {
+    msort(v, [](u32 a, u32 b) { return a < b; });
+    u32 n = 0;
+    for (u32 x : v)
+      if (!n || v[n - 1] != x)
+        v[n++] = x;
+    v.resize(n);
+  }
+
+  // jumps to changed blocks of only a jump go to its target, landing pads as well
   void forward() {
     u32 nb = f.blocks.n;
-    Vec<i32> dest;
-    dest.assign(nb, -1);
-    for (u32 b = 1; b < nb; b++) {
+    Vec<u32> preds;
+    unique(changed);
+    for (u32 b : changed) {
       const MBlock& B = f.blocks[b];
       i32 k = before(B, (i32)B.insts.n);
-      if (k >= 0 && before(B, k) < 0 && jumps(B.insts[(u32)k]) && B.insts[(u32)k].sym != b)
+      if (b && k >= 0 && before(B, k) < 0 && jumps(B.insts[(u32)k]) && B.insts[(u32)k].sym != b) {
         dest[b] = (i32)B.insts[(u32)k].sym;
+        for (u32 p : from[b])
+          preds.push(p);
+      }
     }
+    unique(preds);
     auto last = [&](u32 s) {
       for (u32 k = 0; k < nb && dest[s] >= 0; k++)
         s = (u32)dest[s];
       return s;
     };
-    for (MBlock& B : f.blocks)
+    for (u32 b : preds) {
+      MBlock& B = f.blocks[b];
       if (B.ehPad >= 0 && dest[(u32)B.ehPad] >= 0) {
         u32 pad = last((u32)B.ehPad);
         for (u32& x : B.succs)
           if ((i32)x == B.ehPad)
             x = pad;
         B.ehPad = (i32)pad;
+        from[pad].push(b);
+        changed.push(b);
         f.blocks[pad].isEhPad = true;
       }
-    for (u32 b = 0; b < nb; b++) {
+    }
+    for (u32 b : preds) {
       MBlock& B = f.blocks[b];
       i32 e = before(B, (i32)B.insts.n);
       if (e < 0 || !jumps(B.insts[(u32)e]))
@@ -325,6 +356,7 @@ struct Tails {
         any |= dest[s] >= 0;
       if (!any)
         continue;
+      changed.push(b);
       for (MInst& m : B.insts)
         if (real(m) && jumps(m))
           m.sym = last(m.sym);
@@ -339,7 +371,7 @@ struct Tails {
         for (u32 x = ss[k]; x != s; x = (u32)dest[x])
           if (f.blocks[x].weight.n)
             f.blocks[x].weight[0] = f.blocks[x].weight[0] > w ? f.blocks[x].weight[0] - w : 0;
-        addEdge(B, s, w, known);
+        addEdge(b, s, w, known);
       }
       // a branch and the jump after it to the same block
       i32 c = before(B, e);
@@ -348,25 +380,50 @@ struct Tails {
     }
   }
 
-  bool round() {
+  bool candidate(u32 b) {
+    const MBlock& B = f.blocks[b];
+    i32 k = prev(B, (i32)B.insts.n);
+    return k >= 0 && (before(B, k) >= 0 || !jumps(B.insts[(u32)k])) && explicitEnd(B);
+  }
+  // the block candidate b's last instruction jumps to, NONE without a jump
+  u32 lastTarget(u32 b) {
+    const MBlock& B = f.blocks[b];
+    const MInst& m = B.insts[(u32)before(B, (i32)B.insts.n)];
+    return jumps(m) ? m.sym : NONE;
+  }
+
+  // the candidates that may share a tail with a changed one
+  void related(Vec<u32>& cand) {
+    Vec<u32> to;
+    for (u32 b : changed)
+      if (candidate(b))
+        to.push(lastTarget(b));
+    unique(to);
+    cand.clear();
+    for (u32 s : to) {
+      u32 n = s == NONE ? f.blocks.n : from[s].n;
+      for (u32 k = 0; k < n; k++) {
+        u32 b = s == NONE ? k : from[s][k];
+        if (candidate(b) && lastTarget(b) == s)
+          cand.push(b);
+      }
+    }
+    unique(cand);
+    changed.clear();
+  }
+
+  bool round(Vec<u32>& cand) {
     struct Member {
       u32 b, lcp;     // the common tail with the member before it
       u32 len = ~0u;  // of a merged tail
     };
-    Vec<u32> cand;
-    for (u32 b = 0; b < f.blocks.n; b++) {
-      MBlock& B = f.blocks[b];
-      i32 k = prev(B, (i32)B.insts.n);
-      if (k >= 0 && (before(B, k) >= 0 || !jumps(B.insts[(u32)k])) && explicitEnd(B))
-        cand.push(b);
-    }
     if (cand.n < 2)
       return false;
     msort(cand, [&](u32 a, u32 b) {
       u32 n;
       return order(a, b, n) < 0;
     });
-    bool changed = false;
+    bool any = false;
     Vec<Member> st;
     Vec<u32> run;
     auto close = [&](u32 l) {
@@ -382,7 +439,7 @@ struct Tails {
           st.back().b = to;
           st.back().lcp = std::min(st.back().lcp, n);
           st.back().len = n;
-          changed = true;
+          any = true;
         }
       }
     };
@@ -396,7 +453,7 @@ struct Tails {
       st.push(Member{cand[k], std::min(lcp[k], st.back().len)});
     }
     close(0);
-    return changed;
+    return any;
   }
 
   void run() {
@@ -418,8 +475,25 @@ struct Tails {
         haveJump = true;
       }
     }
-    while (round())
+    from.resize(f.blocks.n);
+    dest.assign(f.blocks.n, -1);
+    for (u32 b = 0; b < f.blocks.n; b++) {
+      changed.push(b);
+      for (u32 s : f.blocks[b].succs)
+        from[s].push(b);
+    }
+    Vec<u32> cand;
+    related(cand);
+    if (!round(cand))
+      return;
+    // the first time also the jumps there were before
+    changed.clear();
+    for (u32 b = 0; b < f.blocks.n; b++)
+      changed.push(b);
+    do {
       forward();
+      related(cand);
+    } while (round(cand));
   }
 };
 }  // namespace
