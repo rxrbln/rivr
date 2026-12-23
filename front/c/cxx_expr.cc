@@ -58,11 +58,11 @@ void CParser::members(CStruct* d, bool structPacked) {
           continue;
         }
       }
-      // a[0] may be anywhere (GNU C), a flexible array is the last member
+      // a[0] may be anywhere (GNU C), a flexible array is the last member or one of a union
       bool flex = x.ty->kind == Type::Array && !x.ty->len, open = flex && toks[at - 2].k == T_LBRACK;
       Spec msp = sp;
       attributes(&msp);
-      needComplete(flex && !(open && !(k() == T_SEMI && k(1) == T_RBRACE)) ? x.ty->elem : x.ty, dc.loc);
+      needComplete(flex && !(open && !d->isUnion && !(k() == T_SEMI && k(1) == T_RBRACE)) ? x.ty->elem : x.ty, dc.loc);
       x.align = msp.align;
       x.packed = msp.packed;
       if (cxx && (k() == T_ASSIGN || k() == T_LBRACE)) {

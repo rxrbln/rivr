@@ -57,4 +57,12 @@ int main(void) {
   I((sizeof(int[]){1, 2, 3})), I((sizeof(struct T0){1, 2}.a)), NL;
   int* p = &x;
   I(0 == p), I(p == 0), I((void*)0 != p), NL;
+  static struct {
+    int n;
+    union {
+      struct T0 pairs[];
+      short halves[];
+    };
+  } tail = {4};
+  I((sizeof tail)), I((char*)tail.halves - (char*)&tail), I(tail.n), NL;
 }
