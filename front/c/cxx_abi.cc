@@ -805,8 +805,10 @@ static Var* vtGlobal(CParser& p, CStruct* d, Sym name, Vec<Expr*>& elems, bool p
 // the first function neither pure nor inline, none in templates
 CxxFunc* CParser::cxxKeyFn(const CStruct* d) {
   for (const CxxScope* s = d->scope; s; s = s->parent)
-    if (s->isAnon || (s->cls && (s->cls->localId || s->cls->tmplArgsMangled || s->cls->tmpl)))
+    if (s->isAnon || (s->cls && s->cls->localId))
       return nullptr;
+  if (cxxOfTmpl(d->scope))
+    return nullptr;
   CxxFunc* key = nullptr;
   forVirtuals(d, [&](CxxFunc* f) {
     if (!key && !f->isPure && !f->fn->weak && !f->bodyTok && !f->isImplicit && !f->isDefaulted && !f->isDeleted)

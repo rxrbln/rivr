@@ -488,7 +488,8 @@ struct Var {
   u8 state = 0;           // global: 0 unchecked, 1 in progress, 2 done
   bool pub = false;       // global: exported, visible in every file
   bool weak = false;      // ELF STB_WEAK linkage (C++ inline/template)
-  bool keep = false;      // weak, but emitted without a use (C++ vtables)
+  bool keep = false;      // weak, but emitted without a use (C++ vtables, explicit instantiations)
+  bool ofTmpl = false;    // C++: a static member of a class template's instance
   bool hidden = false;    // shared by the objects of one program or library only
   u32 align = 0;          // at least this alignment (C's _Alignas)
   bool undef = false;     // global: declared only, a symbol another object defines

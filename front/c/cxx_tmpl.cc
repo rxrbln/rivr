@@ -1894,6 +1894,7 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
     d->state = 2;
   }
   d->isTmplSpec = chosenSpec != nullptr;
+  d->isExplSpec = chosenSpec && !chosenSpec->params.n;
   if (!existing)
     for (const CxxTmplArg& a : args)
       d->tmplArgs.push(a);
@@ -2812,6 +2813,40 @@ void CParser::cxxSkipRequiresClause() {
   }
 }
 
+// does the list at 'open' name one of the template parameters?
+bool CParser::cxxNamesAny(u32 open, const Vec<CxxTmplParam>& params) const {
+  for (u32 i = open, end = skipAngleBrackets(open); i < end; i++)
+    for (const CxxTmplParam& p : params)
+      if (toks[i].k == T_IDENT && toks[i].s == p.name)
+        return true;
+  return false;
+}
+
+// a definition from start on of a member of ct<open ...>, for its instances
+void CParser::cxxOutMember(CxxClassTmpl* ct, u32 open, Vec<CxxTmplParam>& params, CxxScope* sc, u32 start, const Loc& l) {
+  CxxOutOfLineMember* om = A.make<CxxOutOfLineMember>();
+  om->specArgsStart = open;
+  Vec<Pair<u32, u32>> args;
+  cxxSplitAngleArgs(open, args);
+  om->isPartialSpec = args.n != params.n;
+  for (u32 i = 0; i < args.n && !om->isPartialSpec; i++) {
+    const u32 s = args[i].first, e = args[i].second;
+    om->isPartialSpec = e - s != 1 + (toks[e - 1].k == T_ELLIPSIS) || toks[s].k != T_IDENT || toks[s].s != params[i].name;
+  }
+  om->params = std::move(params);
+  om->scope = sc;
+  om->startTok = at = start;
+  om->loc = l;
+  cxxSkipDeclOrBody();
+  om->endTok = at;
+  if (!ct)
+    return;
+  ct->outMembers.push(om);
+  for (u32 i = 0; i < ct->instances.n; i++)
+    if (ct->instances[i].second->state == 2)
+      cxxReplayOutOfLineMember(om, ct->instances[i].second);
+}
+
 void CParser::cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, CxxScope* sc, bool inClass, const Loc& l) {
   u32 clsStart = at;
   u8 what = key();
@@ -2825,7 +2860,7 @@ void CParser::cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, C
   }
   CxxScope* qsc = nullptr;
   u32 qoff = 0;
-  if (k(1) != T_LT && peekScopePrefix(0, qsc, qoff)) {
+  if ((k(1) != T_LT || !cxxNamesAny(at + 1, params)) && peekScopePrefix(0, qsc, qoff)) {
     sc = qsc;
     at += qoff;
   }
@@ -2838,36 +2873,7 @@ void CParser::cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, C
       CxxClassTmpl* ct = cxxLookupClassTmpl(sc, name);
       if (!ct)
         ct = cxxLookupClassTmpl(nullptr, name);
-      CxxOutOfLineMember* om = A.make<CxxOutOfLineMember>();
-      om->specArgsStart = angStart;
-      Vec<Pair<u32, u32>> aargs;
-      cxxSplitAngleArgs(angStart, aargs);
-      if (aargs.n != params.n) {
-        om->isPartialSpec = true;
-      } else {
-        for (u32 ai = 0; ai < aargs.n; ai++) {
-          u32 as = aargs[ai].first, ae = aargs[ai].second;
-          if (ae > as && toks[ae - 1].k == T_ELLIPSIS)
-            ae--;
-          if (ae != as + 1 || toks[as].k != T_IDENT || toks[as].s != params[ai].name) {
-            om->isPartialSpec = true;
-            break;
-          }
-        }
-      }
-      om->params = std::move(params);
-      om->scope = sc;
-      om->startTok = clsStart;
-      om->loc = l;
-      at = clsStart;
-      cxxSkipDeclOrBody();
-      om->endTok = at;
-      if (ct) {
-        ct->outMembers.push(om);
-        for (u32 ii = 0; ii < ct->instances.n; ii++)
-          if (ct->instances[ii].second->state == 2)
-            cxxReplayOutOfLineMember(om, ct->instances[ii].second);
-      }
+      cxxOutMember(ct, angStart, params, sc, clsStart, l);
       return;
     }
     // Explicit or partial specialization: template <...> class Name<...> { ... };
@@ -2982,6 +2988,41 @@ void CParser::cxxInstFunc(CxxFunc* cf) {
     cf->fn->weak = false;
 }
 
+// a member of a class template's instance declared with 'template <>': not the template's
+void CParser::cxxSpecFunc(CxxFunc* cf, bool inl) {
+  cf->bodyTok = cf->initListTok = 0;
+  cf->defined = false;
+  for (Func* f : {cf->fn, cf->partFn})
+    if (f) {
+      f->weak = f->pub && inl;
+      f->checked = false;
+      f->body = nullptr;
+      if (f->pub)
+        ext(f->name)->defined = false;
+    }
+}
+
+void CParser::cxxInstVar(Var* v) {
+  if (v->pub && isDefined(ext(v->name)))
+    v->keep = true;
+}
+
+// the class c's members, of its nested classes too ([temp.explicit]/11)
+void CParser::cxxInstClass(CStruct* c, const Loc& l) {
+  for (const Vec<CxxFunc*>* fs : {&c->ctors, &c->methods})
+    for (u32 i = 0; i < fs->n; i++)
+      if (CxxFunc* f = (*fs)[i]; f->owner == c && (!f->reqTok || cxxEvalRequiresClause(f->reqTok, c->scope, nullptr, nullptr, l)))
+        cxxInstFunc(f);
+  cxxInstFunc(c->dtorFn);
+  for (const auto& s : c->scope->entries.tab)
+    if (s.key && s.val->var)
+      cxxInstVar(s.val->var);
+  for (const auto& s : c->scope->tags.tab)
+    if (s.key && s.val->ty && s.val->ty->plain()->kind == Type::Struct)
+      if (CStruct* in = cxxClassOf(s.val->ty); in->scope && in->scope->parent == c->scope && in->state == 2)
+        cxxInstClass(in, l);
+}
+
 // 'template' declaration ([temp.explicit])
 void CParser::cxxExplicitInst() {
   Loc l = loc();
@@ -3000,11 +3041,7 @@ void CParser::cxxExplicitInst() {
   CStruct* c = (CStruct*)e->ty->plain()->sd;
   needComplete(c->ty, l);
   expect(T_SEMI);
-  for (const Vec<CxxFunc*>* fs : {&c->ctors, &c->methods})
-    for (u32 i = 0; i < fs->n; i++)
-      if (CxxFunc* f = (*fs)[i]; !f->reqTok || cxxEvalRequiresClause(f->reqTok, c->scope, nullptr, nullptr, l))
-        cxxInstFunc(f);
-  cxxInstFunc(c->dtorFn);
+  cxxInstClass(c, l);
 }
 
 void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access, const Loc& l, bool inst) {
@@ -3031,10 +3068,12 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
         CxxFunc* cf = isDtorSpec ? cls->dtorFn : cxxDeclareFunc(dc, csp, cls->scope, cls, MK_CTOR, 0);
         if (inst)
           cxxInstFunc(cf);
+        else if (cf)
+          cxxSpecFunc(cf, false);
         if (accept(T_SEMI))
           return;
-        if (cf && k() == T_LBRACE) {
-          cxxDefineFunc(cf, false);
+        if (cf && (k() == T_LBRACE || k() == T_COLON)) {
+          cxxDefineFunc(cf, k() == T_COLON);
           return;
         }
         cxxSkipDeclOrBody();
@@ -3091,7 +3130,7 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
     if (vt) {
       cxxVarArgs(vt, explArgs, nl);
       if (inst) {
-        instantiateVarTmpl(vt, explArgs, nl);
+        cxxInstVar(instantiateVarTmpl(vt, explArgs, nl)->var);
       } else {
         sp.inl |= retConst || sp.isConstexpr;
         vt->instMap.set(mangleTmplArgs(explArgs), cxxDefineVarInst(vt, explArgs, d, sp));
@@ -3103,13 +3142,15 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
       // of a static data member of a class template: instead of the instance's initializer
       if (ve && ve->k == Ent::Enum)
         cError(nl, "specialization of the constant '%s'", S(nm));
+      if (inst && ve && ve->var)
+        cxxInstVar(ve->var);
       if (!inst && k() != T_SEMI) {
         if (ve && ve->var) {
           Extern* x = ext(ve->var->name);
           x->defined = false;
           x->init = nullptr;
           ve->var->value = nullptr;
-          ve->var->weak = false;
+          ve->var->weak = ve->var->ofTmpl = false;
         }
         variable(d, sp, nullptr);
       }
@@ -3123,20 +3164,14 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
     // Explicit specialization of a member function of a class template:
     // template<> ret Cls<Args>::method(...) { ... }
     CxxFunc* cf = cxxDeclareFunc(d, sp, fsc, fsc->cls, sp.store == K_static ? MK_STATIC : MK_METHOD, 0);
-    if (k() == T_LBRACE) {
-      if (cf->defined) {
-        cf->defined = false;
-        cf->fn->checked = false;
-        cf->fn->body = nullptr;
-        if (Extern* x = cf->fn->pub ? ext(cf->fn->name) : nullptr)
-          x->defined = false;
-      }
+    if (inst)
+      cxxInstFunc(cf);
+    else
+      cxxSpecFunc(cf, sp.inl || sp.isConstexpr);
+    if (inst || k() != T_LBRACE)
+      expect(T_SEMI);
+    else
       cxxDefineFunc(cf, false);
-    } else {
-      if (inst)
-        cxxInstFunc(cf);
-      accept(T_SEMI);
-    }
     return;
   }
   if (!ov || ov->k != Ent::Overload || !ov->ftmpls || !ov->ftmpls->n)
@@ -3420,36 +3455,8 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
       scan++;
     }
     cxxSkipDeclOrBody();
-    if (outCt) {
-      CxxOutOfLineMember* om = A.make<CxxOutOfLineMember>();
-      om->specArgsStart = outAngStart;
-      if (outAngStart) {
-        Vec<Pair<u32, u32>> aargs;
-        cxxSplitAngleArgs(outAngStart, aargs);
-        if (aargs.n != params.n) {
-          om->isPartialSpec = true;
-        } else {
-          for (u32 ai = 0; ai < aargs.n; ai++) {
-            u32 as = aargs[ai].first, ae = aargs[ai].second;
-            if (ae > as && toks[ae - 1].k == T_ELLIPSIS)
-              ae--;
-            if (ae != as + 1 || toks[as].k != T_IDENT || toks[as].s != params[ai].name) {
-              om->isPartialSpec = true;
-              break;
-            }
-          }
-        }
-      }
-      om->params = std::move(params);
-      om->scope = sc;
-      om->startTok = innerTmplStart;
-      om->endTok = at;
-      om->loc = l;
-      outCt->outMembers.push(om);
-      for (u32 ii = 0; ii < outCt->instances.n; ii++)
-        if (outCt->instances[ii].second->state == 2)
-          cxxReplayOutOfLineMember(om, outCt->instances[ii].second);
-    }
+    if (outCt)
+      cxxOutMember(outCt, outAngStart, params, sc, innerTmplStart, l);
     return;
   }
   if (!inClass && !inOutOfLineReplay && params.n > 0) {
@@ -3479,35 +3486,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
                 isMem = true;
             }
             if (isMem) {
-              CxxOutOfLineMember* om = A.make<CxxOutOfLineMember>();
-              om->specArgsStart = lastAngStart;
-              if (lastAngStart) {
-                Vec<Pair<u32, u32>> aargs;
-                cxxSplitAngleArgs(lastAngStart, aargs);
-                if (aargs.n != params.n) {
-                  om->isPartialSpec = true;
-                } else {
-                  for (u32 ai = 0; ai < aargs.n; ai++) {
-                    u32 as = aargs[ai].first, ae = aargs[ai].second;
-                    if (ae > as && toks[ae - 1].k == T_ELLIPSIS)
-                      ae--;
-                    if (ae != as + 1 || toks[as].k != T_IDENT || toks[as].s != params[ai].name) {
-                      om->isPartialSpec = true;
-                      break;
-                    }
-                  }
-                }
-              }
-              om->params = std::move(params);
-              om->scope = sc;
-              om->startTok = at;
-              om->loc = l;
-              cxxSkipDeclOrBody();
-              om->endTok = at;
-              outCt->outMembers.push(om);
-              for (u32 ii = 0; ii < outCt->instances.n; ii++)
-                if (outCt->instances[ii].second->state == 2)
-                  cxxReplayOutOfLineMember(om, outCt->instances[ii].second);
+              cxxOutMember(outCt, lastAngStart, params, sc, at, l);
               return;
             }
           }
@@ -3516,7 +3495,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
       }
       if (tk == T_IDENT && scan + 1 < toks.n && toks[scan + 1].k == T_LT) {
         CxxClassTmpl* cand = cxxClassTmplAt(scan);
-        if (cand) {
+        if (cand && cxxNamesAny(scan + 1, params)) {
           u32 afterAng = skipAngleBrackets(scan + 1);
           if (afterAng < toks.n && toks[afterAng].k == C_DCOLON) {
             outCt = cand;

@@ -559,6 +559,7 @@ struct CStruct : StructDecl {
   bool hasVptr = false;
   bool ownsVptr = false;
   bool isTmplSpec = false;
+  bool isExplSpec = false;
   bool instantiating = false;
   Type* complexElem = nullptr;
   u8 wide = 0;  // 1 __int128, 2 unsigned __int128
@@ -971,6 +972,7 @@ struct CParser {
   Vec<TlsVar> tlsVars;  // those with a Var::tlsGet at first
   Vec<Stmt*> tlsInits;  // what tlsInitFn runs once in a thread
   Func* tlsInitFn = nullptr;
+  Vec<Pair<Stmt*, const Var*>> instInits;  // those for members of class templates
   Vec<Stmt*> repeatedInits;  // an inline variable is initialized once, by its first file
   Vec<Stmt*>& globalInits(Extern* x) { return x && x->elsewhere ? repeatedInits : cxxGlobalInits; }
   struct MemberPtrInfo {
@@ -4041,6 +4043,8 @@ struct CParser {
   void cxxInitFn(Var* v, u32 from, u32 vars, bool cnst, const Loc& l);
   static bool cxxHasMutable(const Type* t);
   void cxxInitOnce(Var* v, u32 from, const Loc& l);
+  void cxxInitLate(const Var* v, u32 from);
+  void cxxLateInits();
   void cxxAggregate(CStruct* d, Expr* o, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out);
   void cxxElement(Expr* p, Type* t, bool base, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out);
   Var* cxxUndoParts(const Vec<Stmt*>& parts, SK k, const Loc& l, Vec<Stmt*>& out, Var* n = nullptr);
@@ -4372,7 +4376,18 @@ struct CParser {
   void cxxParseTemplateDecl(bool inClass, u8 access);
   void cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, CxxScope* sc, bool inClass, const Loc& l);
   void cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access, const Loc& l, bool inst = false);
+  bool cxxNamesAny(u32 open, const Vec<CxxTmplParam>& params) const;
+  void cxxOutMember(CxxClassTmpl* ct, u32 open, Vec<CxxTmplParam>& params, CxxScope* sc, u32 start, const Loc& l);
   void cxxExplicitInst();
+  void cxxInstClass(CStruct* c, const Loc& l);
+  void cxxInstVar(Var* v);
+  void cxxSpecFunc(CxxFunc* cf, bool inl);
+  // is s part of an instance of a class template? (an explicit specialization is none)
+  static bool cxxOfTmpl(const CxxScope* s) {
+    while (s && !(s->cls && s->cls->tmpl && !s->cls->isExplSpec))
+      s = s->parent;
+    return s;
+  }
   void cxxInstFunc(CxxFunc* cf);
 
   // --- C++ Operator Overloading ---

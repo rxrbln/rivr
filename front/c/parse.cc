@@ -5010,6 +5010,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
         p.cxxInitFn(v, from, vars, cnst, l);
         p.cxxAtExit(v, l, p.globalInits(x));
         p.cxxInitOnce(v, from, l);
+        p.cxxInitLate(v, from);
         p.cxxTlsInit(v, from, vars, x->elsewhere, l);
       }
     }
@@ -6972,7 +6973,8 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
     cxxDefinePending(nullptr);
   if (tlsInitFn)
     cxxTlsInitBody();
-  if (cxx && cxxGlobalInits.n) {
+  cxxLateInits();
+  if (cxxGlobalInits.n) {
     Loc gl;
     Func* initFn = A.make<Func>();
     initFn->name = strtab.internf("__cxx_global_init_%u", statics++);

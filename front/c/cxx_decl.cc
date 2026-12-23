@@ -753,11 +753,7 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
     f->name = cand->mangled;
     f->loc = d.loc;
     f->pub = !isStat;
-    bool inTmpl = false;
-    for (CxxScope* sc = owner ? owner->scope : nullptr; sc; sc = sc->parent)
-      if (sc->isClass && sc->cls && sc->cls->tmpl)
-        inTmpl = true;
-    f->weak = !isStat && (sp.inl || sp.isConstexpr || inTmpl);
+    f->weak = !isStat && (sp.inl || sp.isConstexpr || (owner && cxxOfTmpl(owner->scope)));
     f->ty = astFt;
     f->ret = astRet;
     f->inlineHint = sp.inl || sp.alwaysInline;
@@ -2640,7 +2636,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         Var* gv = global(link, dc.ty, dc.loc);
         gv->align = msp.align;
         gv->pub = !isInAnonNs(d->scope);
-        gv->weak = gv->pub && (sp.inl || sp.isConstexpr || (dc.cnst && k() == T_ASSIGN) || d->tmpl != nullptr);
+        gv->ofTmpl = cxxOfTmpl(d->scope);
+        gv->weak = gv->pub && (sp.inl || sp.isConstexpr || (dc.cnst && k() == T_ASSIGN) || gv->ofTmpl);
         gv->mut = !dc.cnst || dc.ty->anyVol();
         gv->tls = msp.tls;
         if (msp.isTlsClass && !msp.isConstinit)
@@ -2706,6 +2703,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
           cxxAtExit(gv, dc.loc, globalInits(x));
         }
         cxxInitOnce(gv, initMark, dc.loc);
+        cxxInitLate(gv, initMark);
         if (sp.inl || cxxGlobalInits.n > initMark)
           cxxTlsInit(gv, initMark, varMark, x && x->elsewhere, dc.loc);
         if (!accept(T_COMMA)) {
@@ -3902,6 +3900,23 @@ void CParser::cxxInitOnce(Var* v, u32 from, const Loc& l) {
   ifs->then_->body = A.slice(ss);
   cxxGlobalInits.resize(from);
   cxxGlobalInits.push(ifs);
+}
+
+// v's since 'from', of a member of a class template, run after those of the
+// file and only if something uses it ([temp.inst]/3)
+void CParser::cxxInitLate(const Var* v, u32 from) {
+  if (!v->ofTmpl || v->tls)
+    return;
+  for (u32 k = from; k < cxxGlobalInits.n; k++)
+    instInits.push(makePair(cxxGlobalInits[k], v));
+  cxxGlobalInits.resize(from);
+}
+
+void CParser::cxxLateInits() {
+  for (const auto& i : instInits)
+    if (const Var* v = i.second; !v->pub || v->keep || ext(v->name)->used)
+      cxxGlobalInits.push(i.first);
+  instInits.clear();
 }
 
 // Itanium C++ ABI 2.8: _ZTH<v> constructs what the thread needs, _ZTW<v>, in
