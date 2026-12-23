@@ -961,7 +961,15 @@ Working end to end on all targets:
   Algorithm 2 instead of a header's times 8: loops from the innermost
   out, a header's frequency its entries' divided by one less the
   probability that an iteration returns to it (at most 4096), so a
-  profile's loop counts weigh too. Taken branches against before: Lua
+  profile's loop counts weigh too. Without a profile that probability is
+  at least the loop branch heuristic's 88%: the exit branches along a
+  large body compound to few iterations (PCRE2's `match`, 5400 blocks: 1.2
+  per entry for its interpreter loop), which cost PCRE2 9.5% of its cycles
+  on a Snapdragon X1E through the spill weights and the block order, and
+  with the floor is 1.9% faster there than with the former estimates
+  (Lua 2.7%); on x86-64 PCRE2 then runs 4.6% fewer instructions (as many
+  as GCC's), Lua 1.6% fewer, SQLite 1.4% more. The figures that follow
+  are from before the floor. Taken branches against before: Lua
   -10%, PCRE2 -8%, SQLite -7%, bzip2 -3%; instructions SQLite -1.6%, PCRE2
   -0.8%, Lua +1.2%. Cycles on a Pentium Gold 8505 (P-core / E-core): Lua
   -1.5% / -4.7%, SQLite -2.7% / -1.1%, the others within their spread.

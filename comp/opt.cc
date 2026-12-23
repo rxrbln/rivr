@@ -7682,6 +7682,10 @@ void Opt::frequencies(Vec<double>& freq) {
     freq[head->id] = 1;
     for (u32 k : byOrder)
       flow(f->blocks[k], head);
+    // a body's many exit branches compound to few iterations (an interpreter's loop: 1.2):
+    // without a profile a loop returns at least as often as the loop branch heuristic says
+    if (!f->pgoCounts.n && cyc[head->id] < LBH)
+      cyc[head->id] = LBH;
     if (cyc[head->id] > most)
       cyc[head->id] = most;
   }
