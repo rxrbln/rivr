@@ -1,0 +1,66 @@
+#!/bin/sh
+# rivr - functions in sections of their own leave the others where the
+# emitter placed them for their loops
+# Copyright (C) 2026 René Rebe <rene@exactco.de>
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+cd "$(dirname "$0")/.."
+ulimit -d "${RIVR_MEMLIMIT:-2097152}"
+mkdir -p tmp
+d=$(mktemp -d tmp/sections.XXXXXX)
+trap 'rm -rf "$d"' EXIT
+fails=0
+
+cat > "$d/k.cc" <<'C'
+typedef unsigned long size;
+extern "C" {
+long sum(const int* p, size n) {
+  long s = 0;
+  for (size i = 0; i < n; i++)
+    s += p[i] ^ (long)i;
+  return s;
+}
+void lower(int* p, size n, int k) {
+  if (!k)
+    return;
+  for (size i = 0; i < n; i++)
+    if (p[i] > k)
+      p[i] -= k;
+}
+int count(const char* s) {
+  int n = 0;
+  while (*s)
+    n += *s++ == 'x';
+  return n;
+}
+unsigned gcd(unsigned a, unsigned b) {
+  while (b) {
+    unsigned t = a % b;
+    a = b;
+    b = t;
+  }
+  return a;
+}
+}
+MORE
+C
+# the functions' places modulo 64
+places() {
+	"${RIVR:-build/rivr}" -O2 -c --target $1 "-DMORE=$2" "$d/k.cc" -o "$d/k.o"
+	nm "$d/k.o" | sed -n 's/^\(.*\) T \(sum\|lower\|count\|gcd\)$/\1 \2/p' | while read -r at name; do
+		echo "$name $((0x$at % 64))"
+	done
+}
+for t in x86-64 arm64 rv64; do
+	want=$(places $t "")
+	for more in '__attribute__((section(".text.x"))) int x(int a) { return a * 3; }' \
+		'inline int y(int a) { return a * 3; } extern int (*const z)(int) = y;'; do
+		got=$(places $t "$more")
+		if [ -z "$want" ] || [ "$want" != "$got" ]; then
+			echo "FAIL sections $t: $more"
+			fails=1
+		fi
+	done
+done
+[ $fails = 0 ] && echo "sections passed"
+exit $fails

@@ -140,6 +140,11 @@ test test-all: test-fences
 test-fences: $(BUILD)/rivr
 	RIVR=$< tests/fences.sh
 
+.PHONY: test-sections
+test test-all: test-sections
+test-sections: $(BUILD)/rivr
+	RIVR=$< tests/sections.sh
+
 .PHONY: test-scaling
 test test-all: test-scaling
 test-scaling: $(BUILD)/rivr

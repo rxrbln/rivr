@@ -792,21 +792,23 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   Vec<i32> cCodeWeakFn, cDataWeakGlob;
   Vec<i32> fCustomIdx, dCustomIdx;
   Vec<u8> cDataWrite;
+  Vec<i32> byName;  // by name: its section
+  auto shared = [&](::Sym name) -> i32& {
+    while (byName.n <= name)
+      byName.push(-1);
+    return byName[name];
+  };
   fCustomIdx.assign(o.funcs.n, -1);
   dCustomIdx.assign(o.dataOff.n, -1);
   u32 nComdat = 0;
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && fSecName[i]) {
       bool isComdat = !o.funcs[i].section && !o.funcs[i].local && o.funcs[i].weak;
-      i32 found = -1;
-      if (!isComdat)
-        for (u32 k = 0; k < cCodeSyms.n; k++)
-          if (cCodeWeakFn[k] < 0 && cCodeSyms[k] == fSecName[i]) {
-            found = (i32)k;
-            break;
-          }
+      i32 found = isComdat ? -1 : shared(fSecName[i]);
       if (found < 0) {
         found = (i32)cCodeSyms.n;
+        if (!isComdat)
+          shared(fSecName[i]) = found;
         cCodeSyms.push(fSecName[i]);
         cCodeWeakFn.push(isComdat ? (i32)i : -1);
         if (isComdat)
@@ -814,6 +816,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       }
       fCustomIdx[i] = found;
     }
+  byName.clear();
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (o.dataSec[g] != Global::NONE && dSecName[g]) {
       bool isComdat = !(g < o.dataSection.n && o.dataSection[g]) && g < o.dataExport.n && o.dataExport[g] == 2;
@@ -821,15 +824,11 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
                 o.dataSec[g] == Global::RELRO || o.dataSec[g] == Global::TDATA || o.dataSec[g] == Global::TBSS;
       bool tls = o.dataSec[g] == Global::TDATA || o.dataSec[g] == Global::TBSS;
       u8 fl = (u8)((wr ? 1 : 0) | (tls ? 2 : 0));
-      i32 found = -1;
-      if (!isComdat)
-        for (u32 k = 0; k < cDataSyms.n; k++)
-          if (cDataWeakGlob[k] < 0 && cDataSyms[k] == dSecName[g]) {
-            found = (i32)k;
-            break;
-          }
+      i32 found = isComdat ? -1 : shared(dSecName[g]);
       if (found < 0) {
         found = (i32)cDataSyms.n;
+        if (!isComdat)
+          shared(dSecName[g]) = found;
         cDataSyms.push(dSecName[g]);
         cDataWrite.push(fl);
         cDataWeakGlob.push(isComdat ? (i32)g : -1);
@@ -898,22 +897,32 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   fOffOv.assign(o.funcs.n, 0);
   for (u32 i = 0; i < o.funcs.n; i++)
     fOffOv[i] = o.funcs[i].off;
-  u32 fAl = o.usedAlign ? o.usedAlign : 4;
+  // functions keep their places relative to the alignment their loops rely on
+  auto place = [&](Vec<u8>& buf, u32 i) {
+    const ObjFunc& fn = o.funcs[i];
+    u32 align = fn.align ? fn.align : std::max(o.usedAlign, SECT_ALIGN);
+    while ((buf.n ^ fn.off) & (align - 1))
+      buf.push(o.padByte);
+    fOffOv[i] = buf.n;
+    buf.resize(buf.n + fn.size);
+    if (fn.size)
+      memcpy(&buf[fOffOv[i]], &o.text[fn.off], fn.size);
+  };
+  // the functions in the order of their code
+  Vec<u32> inText;
+  for (u32 i = 0; i < o.funcs.n; i++)
+    if (o.funcs[i].emitted)
+      inText.push(i);
+  msort(inText, [&](u32 a, u32 b) { return o.funcs[a].off < o.funcs[b].off; });
   if (filterText) {
     // Strip custom-section and COMDAT functions out of .text.
     Vec<u8>& tbuf = e.owned[ownText];
     if (o.startSize)
       for (u32 b = 0; b < o.startSize; b++)
         tbuf.push(o.text[o.startOff + b]);
-    for (u32 i = 0; i < o.funcs.n; i++) {
-      if (!o.funcs[i].emitted || fSecName[i])
-        continue;
-      while (tbuf.n & (fAl - 1))
-        tbuf.push(o.padByte);
-      fOffOv[i] = tbuf.n;
-      for (u32 b = 0; b < o.funcs[i].size; b++)
-        tbuf.push(o.text[o.funcs[i].off + b]);
-    }
+    for (u32 i : inText)
+      if (!fSecName[i])
+        place(tbuf, i);
     e.secs[textIdx].data = tbuf.n ? &tbuf : nullptr;
     e.secs[textIdx].size = tbuf.n;
   }
@@ -921,15 +930,23 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   Vec<u32> cCodeGrpOwn;
   cCodeGrp.assign(cCodeSyms.n, 0);
   cCodeGrpOwn.assign(cCodeSyms.n, 0);
-  u32 nextGrp = 0;
+  u32 nextGrp = 0, next = 0;
+  // the members of the custom sections, section by section
+  Vec<u32> codeOf, dataOf;
+  for (u32 i : inText)
+    if (fCustomIdx[i] >= 0)
+      codeOf.push(i);
+  for (u32 g = 0; g < o.dataOff.n; g++)
+    if (dCustomIdx[g] >= 0)
+      dataOf.push(g);
+  msort(codeOf, [&](u32 a, u32 b) { return fCustomIdx[a] < fCustomIdx[b]; });
+  msort(dataOf, [&](u32 a, u32 b) { return dCustomIdx[a] < dCustomIdx[b]; });
   for (u32 c = 0; c < cCodeSyms.n; c++) {
     Vec<u8>& buf = e.owned[ownCCode + c];
     if (cCodeWeakFn[c] >= 0) {
       u32 fi = (u32)cCodeWeakFn[c];
-      fOffOv[fi] = 0;
-      buf.resize(o.funcs[fi].size);
-      if (o.funcs[fi].size)
-        memcpy(buf.p, &o.text[o.funcs[fi].off], o.funcs[fi].size);
+      place(buf, fi);
+      next++;
       u32 go = ownGroup + nextGrp++;
       u32 gs = e.section(".group", SHT_GROUP, 0, 0, 0, 4, &e.owned[go]);
       e.secs[gs].entsize = 4;
@@ -940,20 +957,13 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       fSecOv[fi] = si;
       continue;
     }
-    for (u32 i = 0; i < o.funcs.n; i++) {
-      if (!o.funcs[i].emitted || fCustomIdx[i] != (i32)c)
-        continue;
-      while (buf.n & (fAl - 1))
-        buf.push(o.padByte);
-      fOffOv[i] = buf.n;
-      for (u32 b = 0; b < o.funcs[i].size; b++)
-        buf.push(o.text[o.funcs[i].off + b]);
-    }
+    u32 first = next;
+    for (; next < codeOf.n && fCustomIdx[codeOf[next]] == (i32)c; next++)
+      place(buf, codeOf[next]);
     u32 si = e.section(S(cCodeSyms[c]), SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, buf.n, o.textAlign, &buf);
     cCodeIdx.push(si);
-    for (u32 i = 0; i < o.funcs.n; i++)
-      if (o.funcs[i].emitted && fCustomIdx[i] == (i32)c)
-        fSecOv[i] = si;
+    for (; first < next; first++)
+      fSecOv[codeOf[first]] = si;
   }
 
   Vec<u32> dSecOv;
@@ -966,8 +976,10 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     dOffOv[g] = o.dataOff[g];
   cDataGrp.assign(cDataSyms.n, 0);
   cDataGrpOwn.assign(cDataSyms.n, 0);
+  next = 0;
   for (u32 c = 0; c < cDataSyms.n; c++) {
     Vec<u8>& buf = e.owned[ownCData + c];
+    u32 first = next;
     u32 secAl = 1;
     bool zero = true;
     auto copyGlob = [&](u32 g) {
@@ -991,13 +1003,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
         memset(&buf[at], 0, (size_t)sz);
       zero &= o.dataSec[g] == Global::BSS || o.dataSec[g] == Global::TBSS;
     };
-    if (cDataWeakGlob[c] >= 0) {
-      copyGlob((u32)cDataWeakGlob[c]);
-    } else {
-      for (u32 g = 0; g < o.dataOff.n; g++)
-        if (dCustomIdx[g] == (i32)c)
-          copyGlob(g);
-    }
+    for (; next < dataOf.n && dCustomIdx[dataOf[next]] == (i32)c; next++)
+      copyGlob(dataOf[next]);
     u64 fl = SHF_ALLOC | ((cDataWrite[c] & 1) ? SHF_WRITE : 0) | ((cDataWrite[c] & 2) ? SHF_TLS : 0) |
              (cDataWeakGlob[c] >= 0 ? (u64)SHF_GROUP : 0);
     std::string_view sn = S(cDataSyms[c]);
@@ -1015,13 +1022,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     }
     u32 si = e.section(S(cDataSyms[c]), sht, fl, 0, buf.n, secAl, zero ? nullptr : &buf);
     cDataIdx.push(si);
-    if (cDataWeakGlob[c] >= 0) {
-      dSecOv[(u32)cDataWeakGlob[c]] = si;
-    } else {
-      for (u32 g = 0; g < o.dataOff.n; g++)
-        if (dCustomIdx[g] == (i32)c)
-          dSecOv[g] = si;
-    }
+    for (; first < next; first++)
+      dSecOv[dataOf[first]] = si;
   }
 
   // Clear core data sections that contain only custom-section globals, and

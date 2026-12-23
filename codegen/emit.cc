@@ -1229,6 +1229,7 @@ void Emitter::run() {
   of.name = f.name;
   of.off = start;
   of.size = o.text.n - start;
+  of.align = used;
   of.emitted = true;
   of.line = f.line;
   of.file = f.file;

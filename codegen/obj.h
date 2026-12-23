@@ -112,6 +112,7 @@ struct ObjFunc {
   Sym name = 0;
   Sym section = 0;
   u32 off = 0, size = 0;
+  u32 align = 0;  // the placing of its loops relies on its offset modulo this, 0: unknown
   bool emitted = false;
   bool local = false;  // not exported from an object, like built-in helpers
   bool weak = false;   // STB_WEAK linkage
