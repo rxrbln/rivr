@@ -1219,106 +1219,6 @@ struct PP {
                v[3].k == T_IDENT && v[4].k == T_RPAREN)
         *guardOut = v[3].s;
     }
-    auto hasBuiltin = [](std::string_view n) -> bool {
-      static const char* const bs[] = {
-          "__builtin_expect",
-          "__builtin_unreachable",
-          "__builtin_trap",
-          "__builtin_clz",
-          "__builtin_clzl",
-          "__builtin_clzll",
-          "__builtin_ctz",
-          "__builtin_ctzl",
-          "__builtin_ctzll",
-          "__builtin_popcount",
-          "__builtin_popcountl",
-          "__builtin_popcountll",
-          "__builtin_bswap16",
-          "__builtin_bswap32",
-          "__builtin_bswap64",
-          "__builtin_memcpy",
-          "__builtin_memmove",
-          "__builtin_memset",
-          "__builtin_memcmp",
-          "__builtin_memchr",
-          "__builtin_strlen",
-          "__builtin_strcmp",
-          "__builtin_strncmp",
-          "__builtin_strcpy",
-          "__builtin_strchr",
-          "__builtin_alloca",
-          "__builtin_offsetof",
-          "__builtin_add_overflow",
-          "__builtin_sub_overflow",
-          "__builtin_mul_overflow",
-          "__builtin_add_overflow_p",
-          "__builtin_sub_overflow_p",
-          "__builtin_mul_overflow_p",
-          "__builtin_ffs",
-          "__builtin_ffsl",
-          "__builtin_ffsll",
-          "__builtin_parity",
-          "__builtin_parityl",
-          "__builtin_parityll",
-          "__builtin_constant_p",
-          "__builtin_is_constant_evaluated",
-          "__builtin_prefetch",
-          "__builtin_huge_val",
-          "__builtin_huge_valf",
-          "__builtin_inf",
-          "__builtin_inff",
-          "__builtin_nan",
-          "__builtin_nanf",
-          "__builtin_fabs",
-          "__builtin_fabsf",
-          "__builtin_fabsl",
-          "__builtin_sqrt",
-          "__builtin_sqrtf",
-          "__builtin_sqrtl",
-          "__builtin_ceil",
-          "__builtin_ceilf",
-          "__builtin_floor",
-          "__builtin_floorf",
-          "__builtin_abort",
-          "__builtin_vsnprintf",
-          "__builtin_addressof",
-          "__builtin_source_location",
-          "__is_same",
-          "__is_same_as",
-          "__is_base_of",
-          "__is_class",
-          "__is_enum",
-          "__is_union",
-          "__is_empty",
-          "__is_polymorphic",
-          "__is_abstract",
-          "__is_final",
-          "__is_pod",
-          "__is_trivial",
-          "__is_standard_layout",
-          "__is_literal_type",
-          "__is_aggregate",
-          "__is_trivially_copyable",
-          "__is_trivially_destructible",
-          "__is_trivially_constructible",
-          "__is_trivially_assignable",
-          "__has_trivial_constructor",
-          "__has_trivial_copy",
-          "__has_trivial_assign",
-          "__has_trivial_destructor",
-          "__has_virtual_destructor",
-          "__has_unique_object_representations",
-          "__is_constructible",
-          "__is_assignable",
-          "__is_nothrow_constructible",
-          "__is_nothrow_assignable",
-          "__is_convertible",
-      };
-      for (const char* b : bs)
-        if (n == b)
-          return true;
-      return false;
-    };
     auto hasAttr = [](std::string_view n) -> bool {
       if (n.size() > 4 && n.substr(0, 2) == "__" && n.substr(n.size() - 2) == "__")
         n = n.substr(2, n.size() - 4);
@@ -1369,7 +1269,7 @@ struct PP {
           }
           std::string_view sv = arg ? S(arg) : std::string_view();
           if (at.s == sHasBuiltin)
-            yes = hasBuiltin(sv);
+            yes = arg && cHasBuiltin(arg);
           else if (at.s == sHasAttr)
             yes = hasAttr(sv);
           else if (at.s == sIsIdent)

@@ -2049,54 +2049,12 @@ Expr* CParser::primary() {
   if (t.k != T_IDENT || key())
     cError(l, "expected an expression, found '%s'", at < toks.n ? S(t.s) : "end of file");
   std::string_view s = S(t.s);
-  if (k(1) == T_LPAREN &&
-      (s == "__isnan" || s == "__isnanf" || s == "__builtin_isnan" || s == "__isinf" || s == "__isinff" ||
-       s == "__builtin_isinf" || s == "__isfinite" || s == "__isfinitef" || s == "__builtin_isfinite" ||
-       s == "__signbit" || s == "__signbitf" || s == "__builtin_signbit")) {
-    at++;
-    expect(T_LPAREN);
-    Expr* a = rv(assignment());
-    expect(T_RPAREN);
-    bool isF = s == "__isnanf" || s == "__isinff" || s == "__isfinitef" || s == "__signbitf";
-    bool isGen = s.size() > 10 && s.substr(0, 10) == "__builtin_";
-    Type* ft = isGen && a->ty->plain()->isFloat() ? a->ty->plain() : (isF ? types.tf32 : types.tf64);
-    noLongDouble(ft, l);
-    if (ft == tldouble && !longDouble())
-      ft = types.tf64;
-    a = convert(a, ft, "argument");
-    if (s == "__isnan" || s == "__isnanf" || s == "__builtin_isnan") {
-      Vec<Stmt*> ss;
-      Var* v = newVar(0, ft, l);
-      ss.push(let(v, a, l));
-      return seq(ss, cast(binary(T_NE, nameOf(v, l), nameOf(v, l), l), types.ti32));
-    }
-    if (ft->bits == 128) {
-      Vec<Stmt*> ss;
-      Var* v = newVar(0, ft, l);
-      ss.push(let(v, a, l));
-      if (s == "__builtin_signbit") {
-        Expr* bytes = cast(addrOf(nameOf(v, l), types.ptr(ft)), types.ptr(types.tu8));
-        Expr* hi = deref(advance(bytes, num(9, tintptr(), l), false, l), l);
-        return seq(ss, binary(T_SHR, hi, num(7, types.ti32, l), l));
-      }
-      bool finite = s == "__builtin_isfinite";
-      Expr* lo = binary(finite ? T_GT : T_EQ, nameOf(v, l), fnum(-(long double)HUGE_VAL, ft, l), l);
-      Expr* hi = binary(finite ? T_LT : T_EQ, nameOf(v, l), fnum((long double)HUGE_VAL, ft, l), l);
-      return seq(ss, binary(finite ? T_ANDAND : T_OROR, lo, hi, l));
-    }
-    Type* ut = ft->bits == 32 ? types.tu32 : types.tu64;
-    Vec<Expr*> ba;
-    ba.push(a);
-    Expr* bc = mk(EK::Call, ut, l);
-    bc->builtin = BI_BITCAST;
-    bc->args = A.slice(ba);
-    if (s == "__signbit" || s == "__signbitf" || s == "__builtin_signbit")
-      return cast(binary(T_SHR, bc, num(ft->bits - 1, ut, l), l), types.ti32);
-    u64 mask = ft->bits == 32 ? 0x7fffffffu : 0x7fffffffffffffffull;
-    u64 inf = ft->bits == 32 ? 0x7f800000u : 0x7ff0000000000000ull;
-    if (s == "__isfinite" || s == "__isfinitef" || s == "__builtin_isfinite")
-      return cast(binary(T_NE, binary(T_AMP, bc, num(inf, ut, l), l), num(inf, ut, l), l), types.ti32);
-    return cast(binary(T_EQ, binary(T_AMP, bc, num(mask, ut, l), l), num(inf, ut, l), l), types.ti32);
+  if (k(1) == T_LPAREN) {
+    if (Expr* e = fpClassFn(s, l))
+      return e;
+    if (!cxx || !cLibBuiltin(t.s))
+      if (Expr* e = builtin(t.s, l))
+        return e;
   }
   if (cxx) {
     Ent* locE = get(names, t.s);
@@ -2497,40 +2455,6 @@ Expr* CParser::primary() {
       ss.push(let(tmp, src, l));
       return seq(ss, deref(retype(addrOf(nameOf(tmp, l), types.ptr(st)), types.ptr(dst)), l));
     }
-    if (s == "__builtin_popcountg" || s == "__builtin_clzg" || s == "__builtin_ctzg") {
-      at++;
-      expect(T_LPAREN);
-      Expr* a = fold(assignment());
-      Expr* defVal = nullptr;
-      if (accept(T_COMMA))
-        defVal = fold(assignment());
-      expect(T_RPAREN);
-      if (a->k == EK::Int) {
-        u64 v = a->ival;
-        u32 bits = a->ty->bits ? a->ty->bits : 32;
-        if (bits < 64)
-          v &= (1ull << bits) - 1;
-        i64 res = 0;
-        if (s == "__builtin_popcountg")
-          res = __builtin_popcountll(v);
-        else if (v == 0)
-          res = defVal && defVal->k == EK::Int ? (i64)defVal->ival : (i64)bits;
-        else if (s == "__builtin_clzg")
-          res = __builtin_clzll(v) - (64 - (i64)bits);
-        else
-          res = __builtin_ctzll(v);
-        return num((u64)res, types.ti32, l);
-      }
-      u8 bi = s == "__builtin_popcountg" ? BI_POPCOUNT : s == "__builtin_clzg" ? BI_CLZ
-                                                                               : BI_CTZ;
-      Type* ut = a->ty->bits <= 32 ? types.tu32 : types.tu64;
-      Vec<Expr*> av;
-      av.push(convert(a, ut, "argument"));
-      Expr* ce = mk(EK::Call, ut, l);
-      ce->builtin = bi;
-      ce->args = A.slice(av);
-      return cast(ce, types.ti32);
-    }
     if (s == "__builtin_ia32_pause") {
       at++;
       expect(T_LPAREN);
@@ -2551,43 +2475,6 @@ Expr* CParser::primary() {
       unevalDepth--;
       expect(T_RPAREN);
       return num(a->k == EK::Int || a->k == EK::Float ? 1 : 0, types.ti32, l);
-    }
-    if (s == "__builtin_fpclassify") {
-      at++;
-      expect(T_LPAREN);
-      Expr* cNan = assignment();
-      expect(T_COMMA);
-      Expr* cInf = assignment();
-      expect(T_COMMA);
-      Expr* cNorm = assignment();
-      expect(T_COMMA);
-      Expr* cSub = assignment();
-      expect(T_COMMA);
-      Expr* cZero = assignment();
-      expect(T_COMMA);
-      Expr* x = rv(assignment());
-      expect(T_RPAREN);
-      (void)cSub;
-      Expr* xd = x->ty->plain() == types.tf64 ? x : cast(x, types.tf64);
-      Var* xv = newVar(strtab.internf("__fpc_%u", statics++), types.tf64, l);
-      Expr* isNan = mkBin(T_NE, nameOf(xv, l), nameOf(xv, l), types.tbool, l);
-      Expr* isZero = mkBin(T_EQ, nameOf(xv, l), fnum(0.0, types.tf64, l), types.tbool, l);
-      Expr* diff = mkBin(T_MINUS, nameOf(xv, l), nameOf(xv, l), types.tf64, l);
-      Expr* isInf = mkBin(T_NE, diff, diff, types.tbool, l);
-      auto mkCond = [&](Expr* cond, Expr* th, Expr* el) {
-        Stmt* st = mkS(SK::If, l);
-        st->ty = types.ti32;
-        st->e = cond;
-        st->then_ = effect(convert(th, types.ti32, "fpclassify"));
-        st->else_ = effect(convert(el, types.ti32, "fpclassify"));
-        st->then_->tail = st->else_->tail = true;
-        Expr* r = mk(EK::If, types.ti32, l);
-        r->st = st;
-        return r;
-      };
-      Vec<Stmt*> ss;
-      ss.push(let(xv, xd, l));
-      return seq(ss, mkCond(isNan, cNan, mkCond(isZero, cZero, mkCond(isInf, cInf, cNorm))));
     }
     if (s == "__builtin_addressof") {
       at++;
@@ -2650,128 +2537,9 @@ Expr* CParser::primary() {
       e->builtin = BI_TRAP;
       return e;
     }
-    if ((!ge || ge->k != Ent::Func_) && s.size() > 11 && s.substr(0, 11) == "__builtin_c") {
-      std::string_view fn = s.substr(10);
-      Type* et = types.tf64;
-      if (fn.size() > 4 && fn.substr(fn.size() - 4) == "f128")
-        et = types.tf64, fn = fn.substr(0, fn.size() - 4);
-      else if (fn.size() > 1 && fn.back() == 'f')
-        et = types.tf32, fn = fn.substr(0, fn.size() - 1);
-      else if (fn.size() > 1 && fn.back() == 'l')
-        et = tldouble, fn = fn.substr(0, fn.size() - 1);
-      bool isRealRet = fn == "cabs" || fn == "carg";
-      bool isCplx1 = fn == "ccos" || fn == "ccosh" || fn == "cexp" || fn == "clog" || fn == "csin" ||
-                     fn == "csinh" || fn == "csqrt" || fn == "ctan" || fn == "ctanh" || fn == "cacos" ||
-                     fn == "cacosh" || fn == "casin" || fn == "casinh" || fn == "catan" || fn == "catanh" ||
-                     fn == "cproj";
-      bool isCplx2 = fn == "cpow";
-      if (isRealRet || isCplx1 || isCplx2) {
-        Type* ct = complexType(et, l);
-        Vec<Type*> ps;
-        ps.push(ct);
-        if (isCplx2)
-          ps.push(ct);
-        Type* rt = isRealRet ? et : ct;
-        Type* ft = types.fn(rt, ps);
-        Func* fn_ = A.make<Func>();
-        fn_->name = raw;
-        fn_->loc = l;
-        fn_->pub = true;
-        fn_->ty = ft;
-        fn_->ret = rt;
-        Extern* x = ext(raw);
-        x->fn = fn_;
-        x->used = true;
-        x->useLoc = l;
-        at++;
-        Expr* e = mk(EK::Name, ft, l);
-        e->fn = fn_;
-        addFunc(fn_);
+    if (!ge || (cLibBuiltin(t.s) && ge->k != Ent::Func_ && ge->k != Ent::Overload))
+      if (Expr* e = builtin(t.s, l))
         return e;
-      }
-    }
-    if (!ge && (s == "__builtin_vsnprintf" || s == "__builtin_strlen" || s == "__builtin_abort" ||
-                s == "__builtin_memcpy" || s == "__builtin_memmove" || s == "__builtin_memset" ||
-                s == "__builtin_memcmp" || s == "__builtin_memchr" || s == "__builtin_ceil" ||
-                s == "__builtin_ceilf" || s == "__builtin_floor" || s == "__builtin_floorf" ||
-                s == "__builtin_frexp" || s == "__builtin_frexpf" || s == "__builtin_frexpl" ||
-                s == "__builtin_strcmp" || s == "__builtin_strncmp" || s == "__builtin_strcpy" ||
-                s == "__builtin_strchr")) {
-      Vec<Type*> ps;
-      Type* rt = types.ti32;
-      if (s == "__builtin_vsnprintf") {
-        ps.push(ptrTo(tchar));
-        ps.push(tuintptr());
-        ps.push(ptrTo(tchar));
-        ps.push(tvalist->kind == Type::Array ? ptrTo(tvalist->elem) : tvalist);
-      } else if (s == "__builtin_strlen") {
-        ps.push(ptrTo(tchar));
-        rt = tuintptr();
-      } else if (s == "__builtin_strcmp") {
-        ps.push(ptrTo(tchar));
-        ps.push(ptrTo(tchar));
-      } else if (s == "__builtin_strncmp") {
-        ps.push(ptrTo(tchar));
-        ps.push(ptrTo(tchar));
-        ps.push(tuintptr());
-      } else if (s == "__builtin_strcpy") {
-        ps.push(ptrTo(tchar));
-        ps.push(ptrTo(tchar));
-        rt = ptrTo(tchar);
-      } else if (s == "__builtin_strchr") {
-        ps.push(ptrTo(tchar));
-        ps.push(types.ti32);
-        rt = ptrTo(tchar);
-      } else if (s == "__builtin_memcpy" || s == "__builtin_memmove") {
-        ps.push(ptrTo(types.tvoid));
-        ps.push(ptrTo(types.tvoid));
-        ps.push(tuintptr());
-        rt = ptrTo(types.tvoid);
-      } else if (s == "__builtin_memset") {
-        ps.push(ptrTo(types.tvoid));
-        ps.push(types.ti32);
-        ps.push(tuintptr());
-        rt = ptrTo(types.tvoid);
-      } else if (s == "__builtin_memcmp") {
-        ps.push(ptrTo(types.tvoid));
-        ps.push(ptrTo(types.tvoid));
-        ps.push(tuintptr());
-      } else if (s == "__builtin_memchr") {
-        ps.push(ptrTo(types.tvoid));
-        ps.push(types.ti32);
-        ps.push(tuintptr());
-        rt = ptrTo(types.tvoid);
-      } else if (s == "__builtin_ceil" || s == "__builtin_floor") {
-        ps.push(types.tf64);
-        rt = types.tf64;
-      } else if (s == "__builtin_ceilf" || s == "__builtin_floorf") {
-        ps.push(types.tf32);
-        rt = types.tf32;
-      } else if (s == "__builtin_frexp" || s == "__builtin_frexpf" || s == "__builtin_frexpl") {
-        rt = s.back() == 'l' ? tldouble : s.back() == 'f' ? types.tf32
-                                                          : types.tf64;
-        ps.push(rt);
-        ps.push(ptrTo(types.ti32));
-      } else {
-        rt = types.tvoid;
-      }
-      Type* ft = types.fn(rt, ps);
-      Func* fn_ = A.make<Func>();
-      fn_->name = raw;
-      fn_->loc = l;
-      fn_->pub = true;
-      fn_->ty = ft;
-      fn_->ret = rt;
-      Extern* x = ext(raw);
-      x->fn = fn_;
-      x->used = true;
-      x->useLoc = l;
-      at++;
-      Expr* e = mk(EK::Name, ft, l);
-      e->fn = fn_;
-      addFunc(fn_);
-      return e;
-    }
     if (ge && ge->k == Ent::Func_) {
       at++;
       return use(ge, raw, l);

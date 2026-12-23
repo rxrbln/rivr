@@ -71,6 +71,7 @@ void cCompile(const Vec<const char*>& paths, const Target& T, const Vec<const ch
 // the macros defined before a source's first line
 void cPredefine(const Target& T, StrBuf& out, u32 cStd = 2011, bool cxx = false, u32 cxxStd = 1998);
 bool cUnsignedChar(const Target& T);
+bool cHasBuiltin(Sym s);  // __has_builtin
 
 // parser state to restore, also when an error leaves its scope for a CTry
 struct CSaved {

@@ -10,6 +10,7 @@
 #include <math.h>
 
 namespace rivr_c {
+bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
 
 #define C_KEYWORDS(X)                                                                                                    \
   X(auto) X(break) X(case) X(char) X(const) X(continue) X(default) X(do) X(double) X(else) X(enum) X(extern) \
@@ -2510,6 +2511,16 @@ struct CParser {
     return seq(ss, nameOf(rv_, l));
   }
   Expr* complexBinary(Tok op, Expr* a, Expr* b, const Loc& l);
+  // builtins.cc
+  Expr* builtin(Sym s, const Loc& l);
+  Expr* fpClassFn(std::string_view s, const Loc& l);
+  Expr* fpArg(Vec<Stmt*>& ss, Type* t, const Loc& l);
+  Expr* fpKeep(Expr* a, Vec<Stmt*>& ss, const Loc& l);
+  Expr* fpTest(u8 what, Expr* x, const Loc& l);
+  Expr* bitCount(u8 what, Expr* a, Expr* other, const Loc& l);
+  Expr* powi(Type* t, const Loc& l);
+  bool bytesLeft(Expr* p, bool part, u64& left);
+  Expr* libFn(Sym name, const char* sig, Type* ft, const Loc& l);
   // __int128 (wide.cc): CStruct::wide, 0 for other types
   Type* wideTypes[2] = {};
   static u8 wideOf(Type* t) {

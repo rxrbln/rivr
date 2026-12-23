@@ -1,0 +1,647 @@
+// rivr - C/C++ front end: the __builtin_ functions: bit counts, floating-point
+// classes, rounding, and those of the C library under their names
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "parse_priv.h"
+
+namespace rivr_c {
+
+enum BuiltinKind : u8 {
+  BK_ELSEWHERE,  // read by primary() and the functions it calls
+  BK_COUNT,
+  BK_CLRSB,
+  BK_TEST,
+  BK_CLASSIFY,
+  BK_COMPARE,
+  BK_ROUND,
+  BK_FMA,
+  BK_COPYSIGN,
+  BK_POWI,
+  BK_ABS,
+  BK_OBJECT_SIZE,
+  BK_ALIGNED,
+  BK_COMPLEX,
+  BK_TYPE_CLASS,
+  BK_LIB,
+};
+enum : u8 { COUNT_ONES,
+            COUNT_LEAD,
+            COUNT_TRAIL };
+enum : u8 { TEST_NAN,
+            TEST_INF,
+            TEST_INF_SIGN,
+            TEST_FINITE,
+            TEST_NORMAL,
+            TEST_SUBNORMAL,
+            TEST_ZERO,
+            TEST_SIGN };
+enum : u8 { ANY_LEN,  // the operands' type
+            FLOATS,   // by the name's suffix: none double, 'f' float, 'l' long double
+            INTS };   // none int, 'l' long, "ll" long long
+
+struct CBuiltin {
+  const char* name;  // without __builtin_ and its suffix
+  u8 kind;
+  u8 arg = 0;
+  u8 suffix = ANY_LEN;
+  // BK_LIB: the types of the result and the parameters: v void, i int, l long, L long long,
+  // z size_t, p void*, P const void*, s char*, S const char*, V va_list, I int*, '.' any
+  // others; m the suffix's float type, M a pointer to it, c the complex one
+  const char* sig = nullptr;
+};
+
+static const CBuiltin builtins[] = {
+    {"popcountg", BK_COUNT, COUNT_ONES},
+    {"clzg", BK_COUNT, COUNT_LEAD},
+    {"ctzg", BK_COUNT, COUNT_TRAIL},
+    {"clrsb", BK_CLRSB, 0, INTS},
+    {"abs", BK_ABS, 0},
+    {"labs", BK_ABS, 1},
+    {"llabs", BK_ABS, 2},
+    {"isnan", BK_TEST, TEST_NAN, FLOATS},
+    {"isinf", BK_TEST, TEST_INF, FLOATS},
+    {"isinf_sign", BK_TEST, TEST_INF_SIGN},
+    {"isfinite", BK_TEST, TEST_FINITE, FLOATS},
+    {"finite", BK_TEST, TEST_FINITE, FLOATS},
+    {"isnormal", BK_TEST, TEST_NORMAL},
+    {"issubnormal", BK_TEST, TEST_SUBNORMAL},
+    {"iszero", BK_TEST, TEST_ZERO},
+    {"signbit", BK_TEST, TEST_SIGN, FLOATS},
+    {"fpclassify", BK_CLASSIFY},
+    {"isgreater", BK_COMPARE, T_GT},
+    {"isgreaterequal", BK_COMPARE, T_GE},
+    {"isless", BK_COMPARE, T_LT},
+    {"islessequal", BK_COMPARE, T_LE},
+    {"islessgreater", BK_COMPARE, T_NE},
+    {"isunordered", BK_COMPARE, 0},
+    {"trunc", BK_ROUND, FR_TRUNC, FLOATS, "mm"},
+    {"floor", BK_ROUND, FR_FLOOR, FLOATS, "mm"},
+    {"ceil", BK_ROUND, FR_CEIL, FLOATS, "mm"},
+    {"round", BK_ROUND, FR_ROUND, FLOATS, "mm"},
+    {"rint", BK_ROUND, FR_EVEN, FLOATS, "mm"},
+    {"nearbyint", BK_ROUND, FR_EVEN, FLOATS, "mm"},
+    {"fma", BK_FMA, 0, FLOATS, "mmmm"},
+    {"copysign", BK_COPYSIGN, 0, FLOATS, "mmm"},
+    {"powi", BK_POWI, 0, FLOATS},
+    {"object_size", BK_OBJECT_SIZE},
+    {"dynamic_object_size", BK_OBJECT_SIZE},
+    {"assume_aligned", BK_ALIGNED},
+    {"complex", BK_COMPLEX},
+    {"classify_type", BK_TYPE_CLASS},
+
+#define LIB(name, sig) {name, BK_LIB, 0, ANY_LEN, sig},
+#define LIBM(name, sig) {name, BK_LIB, 0, FLOATS, sig},
+    LIB("abort", "v") LIB("exit", "vi") LIB("_exit", "vi") LIB("malloc", "pz") LIB("calloc", "pzz")
+        LIB("realloc", "ppz") LIB("free", "vp")
+            LIB("printf", "iS.") LIB("fprintf", "ipS.") LIB("sprintf", "isS.") LIB("snprintf", "iszS.")
+                LIB("vprintf", "iSV") LIB("vfprintf", "ipSV") LIB("vsprintf", "isSV") LIB("vsnprintf", "iszSV")
+                    LIB("scanf", "iS.") LIB("fscanf", "ipS.") LIB("sscanf", "iSS.") LIB("vscanf", "iSV") LIB("vsscanf", "iSSV")
+                        LIB("puts", "iS") LIB("putchar", "ii") LIB("fputs", "iSp") LIB("fputc", "iip") LIB("fwrite", "zPzzp")
+                            LIB("memcpy", "ppPz") LIB("memmove", "ppPz") LIB("mempcpy", "ppPz") LIB("memset", "ppiz") LIB("memcmp", "iPPz")
+                                LIB("memchr", "pPiz") LIB("bcmp", "iPPz") LIB("bzero", "vpz") LIB("bcopy", "vPpz")
+                                    LIB("strlen", "zS") LIB("strnlen", "zSz") LIB("strcmp", "iSS") LIB("strncmp", "iSSz")
+                                        LIB("strcasecmp", "iSS") LIB("strncasecmp", "iSSz") LIB("strcpy", "ssS") LIB("strncpy", "ssSz")
+                                            LIB("stpcpy", "ssS") LIB("stpncpy", "ssSz") LIB("strcat", "ssS") LIB("strncat", "ssSz")
+                                                LIB("strchr", "sSi") LIB("strrchr", "sSi") LIB("index", "sSi") LIB("rindex", "sSi") LIB("strstr", "sSS")
+                                                    LIB("strpbrk", "sSS") LIB("strspn", "zSS") LIB("strcspn", "zSS") LIB("strdup", "sS") LIB("strndup", "sSz")
+                                                        LIB("isalnum", "ii") LIB("isalpha", "ii") LIB("isblank", "ii") LIB("iscntrl", "ii") LIB("isdigit", "ii")
+                                                            LIB("isgraph", "ii") LIB("islower", "ii") LIB("isprint", "ii") LIB("ispunct", "ii") LIB("isspace", "ii")
+                                                                LIB("isupper", "ii") LIB("isxdigit", "ii") LIB("tolower", "ii") LIB("toupper", "ii")
+                                                                    LIB("__memcpy_chk", "ppPzz") LIB("__memmove_chk", "ppPzz") LIB("__mempcpy_chk", "ppPzz") LIB("__memset_chk", "ppizz")
+                                                                        LIB("__strcpy_chk", "ssSz") LIB("__stpcpy_chk", "ssSz") LIB("__strcat_chk", "ssSz") LIB("__strncpy_chk", "ssSzz")
+                                                                            LIB("__stpncpy_chk", "ssSzz") LIB("__strncat_chk", "ssSzz")
+                                                                                LIB("__sprintf_chk", "isizS.") LIB("__snprintf_chk", "iszizS.") LIB("__vsprintf_chk", "isizSV")
+                                                                                    LIB("__vsnprintf_chk", "iszizSV") LIB("__printf_chk", "iiS.") LIB("__fprintf_chk", "ipiS.")
+                                                                                        LIB("__vprintf_chk", "iiSV") LIB("__vfprintf_chk", "ipiSV")
+                                                                                            LIBM("acos", "mm") LIBM("acosh", "mm") LIBM("asin", "mm") LIBM("asinh", "mm") LIBM("atan", "mm") LIBM("atanh", "mm")
+                                                                                                LIBM("cbrt", "mm") LIBM("cos", "mm") LIBM("cosh", "mm") LIBM("erf", "mm") LIBM("erfc", "mm") LIBM("exp", "mm")
+                                                                                                    LIBM("exp2", "mm") LIBM("expm1", "mm") LIBM("lgamma", "mm") LIBM("log", "mm") LIBM("log10", "mm") LIBM("log1p", "mm")
+                                                                                                        LIBM("log2", "mm") LIBM("logb", "mm") LIBM("roundeven", "mm") LIBM("sin", "mm") LIBM("sinh", "mm") LIBM("tan", "mm")
+                                                                                                            LIBM("tanh", "mm") LIBM("tgamma", "mm") LIBM("atan2", "mmm") LIBM("pow", "mmm") LIBM("fmod", "mmm")
+                                                                                                                LIBM("hypot", "mmm") LIBM("fmax", "mmm") LIBM("fmin", "mmm") LIBM("fdim", "mmm") LIBM("remainder", "mmm")
+                                                                                                                    LIBM("nextafter", "mmm") LIBM("ldexp", "mmi") LIBM("scalbn", "mmi") LIBM("scalbln", "mml") LIBM("frexp", "mmI")
+                                                                                                                        LIBM("modf", "mmM") LIBM("remquo", "mmmI") LIBM("ilogb", "im") LIBM("lrint", "lm") LIBM("lround", "lm")
+                                                                                                                            LIBM("llrint", "Lm") LIBM("llround", "Lm") LIBM("sincos", "vmMM")
+                                                                                                                                LIBM("cabs", "mc") LIBM("carg", "mc") LIBM("creal", "mc") LIBM("cimag", "mc") LIBM("conj", "cc") LIBM("cproj", "cc")
+                                                                                                                                    LIBM("cexp", "cc") LIBM("clog", "cc") LIBM("csqrt", "cc") LIBM("cpow", "ccc") LIBM("csin", "cc") LIBM("ccos", "cc")
+                                                                                                                                        LIBM("ctan", "cc") LIBM("csinh", "cc") LIBM("ccosh", "cc") LIBM("ctanh", "cc") LIBM("casin", "cc") LIBM("cacos", "cc")
+                                                                                                                                            LIBM("catan", "cc") LIBM("casinh", "cc") LIBM("cacosh", "cc") LIBM("catanh", "cc")
+#undef LIB
+#undef LIBM
+
+                                                                                                                                                {"expect", BK_ELSEWHERE},
+    {"expect_with_probability", BK_ELSEWHERE},
+    {"unreachable", BK_ELSEWHERE},
+    {"trap", BK_ELSEWHERE},
+    {"prefetch", BK_ELSEWHERE},
+    {"constant_p", BK_ELSEWHERE},
+    {"is_constant_evaluated", BK_ELSEWHERE},
+    {"offsetof", BK_ELSEWHERE},
+    {"alloca", BK_ELSEWHERE},
+    {"addressof", BK_ELSEWHERE},
+    {"source_location", BK_ELSEWHERE},
+    {"bit_cast", BK_ELSEWHERE},
+    {"va_start", BK_ELSEWHERE},
+    {"va_arg", BK_ELSEWHERE},
+    {"va_copy", BK_ELSEWHERE},
+    {"va_end", BK_ELSEWHERE},
+    {"clz", BK_ELSEWHERE, 0, INTS},
+    {"ctz", BK_ELSEWHERE, 0, INTS},
+    {"popcount", BK_ELSEWHERE, 0, INTS},
+    {"ffs", BK_ELSEWHERE, 0, INTS},
+    {"parity", BK_ELSEWHERE, 0, INTS},
+    {"bswap16", BK_ELSEWHERE},
+    {"bswap32", BK_ELSEWHERE},
+    {"bswap64", BK_ELSEWHERE},
+    {"fabs", BK_ELSEWHERE, 0, FLOATS},
+    {"sqrt", BK_ELSEWHERE, 0, FLOATS},
+    {"huge_val", BK_ELSEWHERE, 0, FLOATS},
+    {"inf", BK_ELSEWHERE, 0, FLOATS},
+    {"nan", BK_ELSEWHERE, 0, FLOATS},
+    {"nans", BK_ELSEWHERE, 0, FLOATS},
+};
+
+// [su]{add,sub,mul}{,l,ll}_overflow and {add,sub,mul}_overflow[_p]
+static bool isOverflow(std::string_view n) {
+  bool test = n.size() > 2 && n.substr(n.size() - 2) == "_p", typed = n.size() && (n[0] == 's' || n[0] == 'u') && n.substr(0, 4) != "sub_";
+  n.remove_suffix(test ? 2 : 0);
+  n.remove_prefix(typed);
+  std::string_view op = n.substr(0, 3), tail = n.size() < 3 ? n : n.substr(3);
+  while (typed && tail.size() && tail[0] == 'l')
+    tail.remove_prefix(1);
+  return (op == "add" || op == "sub" || op == "mul") && tail == "_overflow" && !(typed && test);
+}
+
+// the entry of a name and its suffix (0 none, else 1 or 2), 0 for none
+struct BuiltinId {
+  const CBuiltin* b = nullptr;
+  u32 suffix = 0;
+};
+static BuiltinId builtinOf(Sym s) {
+  static const char* const suffixes[][3] = {{""}, {"", "f", "l"}, {"", "l", "ll"}};
+  constexpr u32 n = countof(suffixes[0]);
+  static Vec<u16> byName;
+  if (!byName.n)
+    for (u32 i = 0; i < countof(builtins); i++)
+      for (u32 k = 0; k < n && suffixes[builtins[i].suffix][k]; k++) {
+        Sym x = strtab.internf("__builtin_%s%s", builtins[i].name, suffixes[builtins[i].suffix][k]);
+        if (byName.n <= x)
+          byName.resize(x + 1);
+        byName[x] = (u16)(i * n + k + 1);
+      }
+  if (s >= byName.n || !byName[s])
+    return {};
+  u32 i = byName[s] - 1u;
+  return {&builtins[i / n], i % n};
+}
+
+// of the C library's functions: C++ finds their overloads
+bool cLibBuiltin(Sym s) {
+  BuiltinId id = builtinOf(s);
+  return id.b && (id.b->kind == BK_LIB || (id.b->sig && id.suffix == 2));
+}
+
+static Expr* bitsOf(CParser& p, Expr* x, const Loc& l) {
+  Type* ut = x->ty->bits == 32 ? types.tu32 : types.tu64;
+  if (x->k == EK::Float)
+    return p.num(x->ival, ut, l);
+  Expr* e = p.mk(EK::Call, ut, l);
+  Vec<Expr*> av;
+  av.push(x);
+  e->builtin = BI_BITCAST;
+  e->args = p.A.slice(av);
+  return e;
+}
+
+// an argument as a floating-point value, a constant or a variable
+Expr* CParser::fpArg(Vec<Stmt*>& ss, Type* t, const Loc& l) {
+  Expr* a = rv(assignment());
+  if (!t)
+    t = a->ty->plain()->isFloat() ? a->ty->plain() : types.tf64;
+  if (t->bits == 16)
+    t = types.tf32;
+  noLongDouble(t, l);
+  if (t == tldouble && !longDouble())
+    t = types.tf64;
+  return fpKeep(convert(a, t, "argument"), ss, l);
+}
+
+Expr* CParser::fpKeep(Expr* a, Vec<Stmt*>& ss, const Loc& l) {
+  if (a->k == EK::Float)
+    return a;
+  Var* v = newVar(0, a->ty->plain(), l);
+  ss.push(let(v, a, l));
+  return nameOf(v, l);
+}
+
+// a class of the value x (a constant or variable) as an int; min: the
+// smallest normal number of its type
+Expr* CParser::fpTest(u8 what, Expr* x, const Loc& l) {
+  Type *t = x->ty->plain(), *ti = types.ti32;
+  auto i = [&](Expr* e) { return cast(e, ti); };
+  if (what == TEST_NAN)
+    return i(binary(T_NE, x, x, l));
+  if (what == TEST_ZERO)
+    return i(binary(T_EQ, x, fnum(0, t, l), l));
+  if (what == TEST_INF_SIGN)
+    return select(fpTest(TEST_INF, x, l), select(fpTest(TEST_SIGN, x, l), num(~0ull, ti, l), num(1, ti, l), l), num(0, ti, l), l);
+  if (t->bits > 64) {
+    if (what == TEST_SIGN && x->k == EK::Float)
+      return num(x->sym >> 15, ti, l);
+    if (what == TEST_SIGN) {
+      Expr* bytes = cast(addrOf(x, types.ptr(t)), types.ptr(types.tu8));
+      return binary(T_SHR, deref(advance(bytes, num(9, tintptr(), l), false, l), l), num(7, ti, l), l);
+    }
+    auto both = [&](Tok op, Tok join, long double v) {
+      return i(binary(join, binary(op == T_LT ? T_GT : op, x, fnum(-v, t, l), l), binary(op, x, fnum(v, t, l), l), l));
+    };
+    const long double inf = __builtin_infl(), min = ldexpl(1, -16382);
+    if (what == TEST_INF)
+      return both(T_EQ, T_OROR, inf);
+    if (what == TEST_FINITE)
+      return both(T_LT, T_ANDAND, inf);
+    Expr* tiny = both(T_LT, T_ANDAND, min);
+    if (what == TEST_SUBNORMAL)
+      return i(binary(T_ANDAND, tiny, binary(T_NE, x, fnum(0, t, l), l), l));
+    return i(binary(T_ANDAND, both(T_LT, T_ANDAND, inf), unary(T_BANG, tiny, l), l));
+  }
+  Expr* b = bitsOf(*this, x, l);
+  Type* ut = b->ty;
+  auto k = [&](u64 v) { return num(v, ut, l); };
+  auto bin = [&](Tok op, Expr* p, u64 v) { return binary(op, p, k(v), l); };
+  const u64 sign = 1ull << (t->bits - 1), min = 1ull << (t->bits == 32 ? 23 : 52), inf = t->bits == 32 ? 0x7f800000 : 0x7ffull << 52;
+  switch (what) {
+  case TEST_INF: return i(bin(T_EQ, bin(T_AMP, b, sign - 1), inf));
+  case TEST_FINITE: return i(bin(T_NE, bin(T_AMP, b, inf), inf));
+  case TEST_NORMAL: return i(bin(T_LT, bin(T_MINUS, bin(T_AMP, b, sign - 1), min), inf - min));
+  case TEST_SUBNORMAL: return i(bin(T_LT, bin(T_MINUS, bin(T_AMP, b, sign - 1), 1), min - 1));
+  default: return i(bin(T_SHR, b, t->bits - 1));
+  }
+}
+
+// glibc's __isnan, __isnanf and others, by name: the call, as an int
+Expr* CParser::fpClassFn(std::string_view s, const Loc& l) {
+  static const struct {
+    const char* name;
+    u8 what;
+  } fns[] = {{"__isnan", TEST_NAN}, {"__isinf", TEST_INF_SIGN}, {"__isfinite", TEST_FINITE}, {"__finite", TEST_FINITE}, {"__signbit", TEST_SIGN}};
+  Type* t = types.tf64;
+  if (s.back() == 'f' && s != "__isinf")
+    s.remove_suffix(1), t = types.tf32;
+  for (auto& f : fns)
+    if (s == f.name) {
+      at++;
+      expect(T_LPAREN);
+      Vec<Stmt*> ss;
+      Expr* x = fpArg(ss, t, l);
+      expect(T_RPAREN);
+      Expr* e = fpTest(f.what, x, l);
+      return ss.n ? seq(ss, e) : e;
+    }
+  return nullptr;
+}
+
+// the ones, or the zeros above or below them, of a value of any integer type; other
+// (or null) where there is no one
+Expr* CParser::bitCount(u8 what, Expr* a, Expr* other, const Loc& l) {
+  Type *ti = types.ti32, *t = a->ty->plain();
+  if (!isInt(t) && !wideOf(t))
+    cError(a->loc, "%s is no integer", tn(t));
+  Vec<Stmt*> ss;
+  u32 bits = wideOf(t) ? 128 : t->kind == Type::Bool ? 1
+                                                     : t->bits;
+  Words w{};
+  Type* ut = bits <= 32 ? types.tu32 : types.tu64;
+  if (bits == 128) {
+    w = wideWords(a, ss);
+  } else {
+    // (its extension taken off)
+    Type* own = bits == 1 ? t : bits == 8 ? types.tu8
+                            : bits == 16  ? types.tu16
+                                          : ut;
+    a = cast(cast(a, own), ut);
+    if (a->k != EK::Int)
+      a = nameOf(wideVar(a, ss), l);
+  }
+  auto count = [&](Expr* x) {
+    if (x->k == EK::Int && (x->ival || what == COUNT_ONES))
+      return num((u64)(what == COUNT_ONES ? __builtin_popcountll(x->ival) : what == COUNT_TRAIL ? __builtin_ctzll(x->ival)
+                                                                                                : (int)__builtin_clzll(x->ival) - (64 - (int)ut->bits)),
+                 ti, l);
+    Expr* e = mk(EK::Call, ut, l);
+    Vec<Expr*> av;
+    av.push(x);
+    e->builtin = what == COUNT_ONES ? BI_POPCOUNT : what == COUNT_LEAD ? BI_CLZ
+                                                                       : BI_CTZ;
+    e->noOvf = what != COUNT_ONES;
+    e->args = A.slice(av);
+    return cast(e, ti);
+  };
+  auto of = [&](Var* v) { return nameOf(v, l); };
+  Expr *n, *some;
+  if (bits < 128) {
+    n = count(a);
+    if (what == COUNT_LEAD && bits < 32)
+      n = binary(T_MINUS, n, num(32 - bits, ti, l), l);
+    some = a;
+  } else if (what == COUNT_ONES) {
+    n = binary(T_PLUS, count(of(w.lo)), count(of(w.hi)), l);
+    some = nullptr;
+  } else {
+    Var *first = what == COUNT_LEAD ? w.hi : w.lo, *then = what == COUNT_LEAD ? w.lo : w.hi;
+    n = select(of(first), count(of(first)), binary(T_PLUS, count(of(then)), num(64, ti, l), l), l);
+    some = binary(T_PIPE, of(w.lo), of(w.hi), l);
+  }
+  if (other) {
+    // (evaluated in any case)
+    other = convert(other, ti, "argument");
+    if (other->k != EK::Int)
+      other = nameOf(wideVar(other, ss), l);
+    n = select(some, n, other, l);
+  }
+  return ss.n ? seq(ss, n) : n;
+}
+
+// x to the power of the int n by squaring, 1 / it where n is negative
+Expr* CParser::powi(Type* t, const Loc& l) {
+  Vec<Stmt*> ss, loop;
+  Var* x = newVar(0, t, l);
+  ss.push(let(x, convert(assignment(), t, "argument"), l));
+  expect(T_COMMA);
+  Var *n = newVar(0, types.ti32, l), *u = newVar(0, types.tu32, l), *y = newVar(0, t, l);
+  ss.push(let(n, convert(assignment(), types.ti32, "argument"), l));
+  auto of = [&](Var* v) { return nameOf(v, l); };
+  auto k = [&](u64 v) { return num(v, types.tu32, l); };
+  Expr* neg = binary(T_LT, of(n), num(0, types.ti32, l), l);
+  Expr* un = cast(of(n), types.tu32);
+  ss.push(let(u, select(neg, unary(T_MINUS, un, l), un, l), l));
+  auto odd = [&] { return binary(T_AMP, of(u), k(1), l); };
+  ss.push(let(y, select(odd(), of(x), fnum(1, t, l), l), l));
+  Stmt *w = mkS(SK::While, l), *mul = mkS(SK::If, l), *body = mkS(SK::Block, l);
+  ss.push(store(of(u), binary(T_SHR, of(u), k(1), l)));
+  w->e = isTrue(of(u));
+  loop.push(store(of(x), binary(T_STAR, of(x), of(x), l)));
+  mul->e = isTrue(odd());
+  mul->then_ = store(of(y), binary(T_STAR, of(y), of(x), l));
+  loop.push(mul);
+  loop.push(store(of(u), binary(T_SHR, of(u), k(1), l)));
+  body->body = A.slice(loop);
+  w->then_ = body;
+  ss.push(w);
+  return seq(ss, select(binary(T_LT, of(n), num(0, types.ti32, l), l), binary(T_SLASH, fnum(1, t, l), of(y), l), of(y), l));
+}
+
+// __builtin_object_size: the bytes from p to the end of its object, or with 'part'
+// of the member or element's array it is in; false where the declarations do not tell
+bool CParser::bytesLeft(Expr* p, bool part, u64& left) {
+  while (p->k == EK::Cast && isPtr(p->ty) && isPtr(p->a->ty))
+    p = p->a;
+  if (p->k == EK::Str) {
+    left = strtab.len(p->sym) + 1;
+    return true;
+  }
+  if (p->k != EK::AddrOf)
+    return false;
+  i64 off = 0;
+  for (Expr* e = p->a;; e = e->a) {
+    Type* t = e->ty->plain();
+    // an array at the end of a struct may be longer
+    bool whole = e->k == EK::Name || (part && e->k == EK::Field && t->size() && e->ival + t->size() < (isPtr(e->a->ty) ? e->a->ty->elem : e->a->ty)->size());
+    if (whole) {
+      Type* last = t;
+      while (last->kind == Type::Struct && last->sd->fields.n)
+        last = last->sd->fields[last->sd->fields.n - 1].ty->plain();
+      if (e->k == EK::Name && (e->fn || !complete(t) || isVla(t) || (last->kind == Type::Array && !last->len)))
+        return false;
+      left = off < 0 || (u64)off > t->size() ? 0 : t->size() - (u64)off;
+      return true;
+    }
+    i64 i;
+    if (e->k == EK::Field && !isBits(e))
+      off += (i64)e->ival;
+    else if (e->k == EK::Index && evalInt(e->b, i))
+      off += i * (i64)t->size();
+    else
+      return false;
+    if (isPtr(e->a->ty)) {
+      u64 rest;
+      if (!bytesLeft(e->a, part, rest))
+        return false;
+      left = off < 0 || (u64)off > rest ? 0 : rest - (u64)off;
+      return true;
+    }
+  }
+}
+
+// the function of the C library that a builtin stands for
+Expr* CParser::libFn(Sym name, const char* sig, Type* ft, const Loc& l) {
+  auto type = [&](char c) -> Type* {
+    switch (c) {
+    case 'v': return types.tvoid;
+    case 'l': return tlong;
+    case 'L': return tllong;
+    case 'z': return tuintptr();
+    case 'p': return types.ptr(types.tvoid);
+    case 'P': return types.ptr(types.constOf(types.tvoid));
+    case 's': return types.ptr(tchar);
+    case 'S': return types.ptr(types.constOf(tchar));
+    case 'V': return tvalist->kind == Type::Array ? types.ptr(tvalist->elem) : tvalist;
+    case 'I': return types.ptr(types.ti32);
+    case 'm': return ft;
+    case 'M': return types.ptr(ft);
+    case 'c': return complexType(ft, l);
+    case '.': return tdots;
+    default: return types.ti32;
+    }
+  };
+  Extern* x = ext(name);
+  if (!x->fn) {
+    Vec<Type*> ps;
+    for (const char* c = sig + 1; *c; c++)
+      ps.push(type(*c));
+    Func* f = x->fn = A.make<Func>();
+    f->name = name;
+    f->loc = l;
+    f->pub = true;
+    f->ty = types.fn(type(sig[0]), ps);
+    f->ret = f->ty->elem;
+  }
+  if (!x->used)
+    x->useLoc = l;
+  x->used = true;
+  addFunc(x->fn);
+  Expr* e = mk(EK::Name, x->fn->ty, l);
+  e->fn = x->fn;
+  return e;
+}
+
+// at a name with '(': the call of a builtin, only the function of one of the C
+// library's, null for another name
+Expr* CParser::builtin(Sym s, const Loc& l) {
+  BuiltinId id = builtinOf(s);
+  const CBuiltin* b = id.b;
+  if (!b || b->kind == BK_ELSEWHERE)
+    return nullptr;
+  Sym raw = strtab.intern(std::string_view(S(s)).substr(std::string_view("__builtin_").size()));
+  Type *ti = types.ti32, *none = nullptr;
+  Type* ft = b->suffix != FLOATS || !id.suffix ? types.tf64 : id.suffix == 1 ? types.tf32
+                                                                             : tldouble;
+  // of the FLOATS kinds that take any type without a suffix
+  Type* own = b->suffix == FLOATS && id.suffix ? ft : none;
+  if (b->kind == BK_LIB || (b->sig && ft == tldouble)) {
+    // the program's own declaration
+    Ent* ge = get(names, raw);
+    at++;
+    return ge && ge->k == Ent::Func_ && ge->fn->pub ? use(ge, raw, l) : libFn(raw, b->sig, ft, l);
+  }
+  at += 2;
+  Vec<Stmt*> ss;
+  auto end = [&](Expr* e) {
+    expect(T_RPAREN);
+    return ss.n ? seq(ss, e) : e;
+  };
+  auto call = [&](u8 bi, Type* t, std::initializer_list<Expr*> args) {
+    Vec<Expr*> av;
+    for (Expr* a : args)
+      av.push(a);
+    Expr* e = mk(EK::Call, t, l);
+    e->builtin = bi;
+    e->args = A.slice(av);
+    return e;
+  };
+  switch (b->kind) {
+  case BK_COUNT: {
+    Expr *a = rv(assignment()), *other = nullptr;
+    if (b->arg != COUNT_ONES && accept(T_COMMA))
+      other = assignment();
+    return end(bitCount(b->arg, a, other, l));
+  }
+  case BK_CLRSB: {
+    // the copies of the sign bit are zeros of x ^ sign, with a one below them
+    Type* t = !id.suffix ? ti : id.suffix == 1 ? tlong
+                                               : types.ti64;
+    Type* ut = t->bits == 32 ? types.tu32 : types.tu64;
+    Expr* x = nameOf(wideVar(convert(assignment(), t, "argument"), ss), l);
+    Expr* d = cast(binary(T_CARET, x, binary(T_SHR, x, num(t->bits - 1, ti, l), l), l), ut);
+    d = binary(T_PIPE, binary(T_SHL, d, num(1, ti, l), l), num(1, ut, l), l);
+    return end(bitCount(COUNT_LEAD, d, nullptr, l));
+  }
+  case BK_ABS: {
+    Expr* a = convert(assignment(), !b->arg ? ti : b->arg == 1 ? tlong
+                                                               : tllong,
+                      "argument");
+    if (a->k == EK::Int)
+      return end((i64)a->ival < 0 ? unary(T_MINUS, a, l) : a);
+    return end(call(BI_ABS, a->ty->plain(), {a}));
+  }
+  case BK_TEST: return end(fpTest(b->arg, fpArg(ss, own, l), l));
+  case BK_CLASSIFY: {
+    Expr* c[5];  // nan, infinite, normal, subnormal, zero
+    for (Expr*& x : c) {
+      x = convert(assignment(), ti, "argument");
+      expect(T_COMMA);
+    }
+    Expr* x = fpArg(ss, nullptr, l);
+    Expr* e = select(fpTest(TEST_ZERO, x, l), c[4], select(fpTest(TEST_NORMAL, x, l), c[2], select(fpTest(TEST_NAN, x, l), c[0], select(fpTest(TEST_INF, x, l), c[1], c[3], l), l), l), l);
+    return end(e);
+  }
+  case BK_COMPARE: {
+    Expr* a = rv(assignment());
+    expect(T_COMMA);
+    Expr* c = rv(assignment());
+    if (!a->ty->isNum() || !c->ty->isNum() || !(a->ty->isFloat() || c->ty->isFloat()))
+      cError(l, "no floating-point comparison of %s and %s", tn(a->ty), tn(c->ty));
+    Type* t = common(a->ty, c->ty);
+    a = fpKeep(cast(a, t), ss, l), c = fpKeep(cast(c, t), ss, l);
+    Expr* e = !b->arg          ? binary(T_OROR, fpTest(TEST_NAN, a, l), fpTest(TEST_NAN, c, l), l)
+              : b->arg == T_NE ? binary(T_OROR, binary(T_LT, a, c, l), binary(T_GT, a, c, l), l)
+                               : binary((Tok)b->arg, a, c, l);
+    return end(cast(e, ti));
+  }
+  case BK_ROUND: {
+    Expr* a = convert(assignment(), ft, "argument");
+    if (a->k == EK::Float && b->arg != FR_EVEN) {
+      long double v = fval(a);
+      return end(fnum(b->arg == FR_TRUNC ? truncl(v) : b->arg == FR_FLOOR ? floorl(v)
+                                                   : b->arg == FR_CEIL    ? ceill(v)
+                                                                          : roundl(v),
+                      ft, l));
+    }
+    return end(call(BI_FROUND, ft, {a, num(b->arg, ti, l)}));
+  }
+  case BK_FMA: {
+    Expr* a[3];
+    for (Expr*& x : a) {
+      if (&x != a)
+        expect(T_COMMA);
+      x = convert(assignment(), ft, "argument");
+    }
+    return end(call(BI_FMA, ft, {a[0], a[1], a[2]}));
+  }
+  case BK_COPYSIGN: {
+    Expr* x = convert(assignment(), ft, "argument");
+    expect(T_COMMA);
+    Expr *y = convert(assignment(), ft, "argument"), *xb = bitsOf(*this, x, l), *yb = bitsOf(*this, y, l);
+    Type* ut = xb->ty;
+    Expr* sign = num(1ull << (ut->bits - 1), ut, l);
+    Expr* r = binary(T_PIPE, binary(T_AMP, xb, unary(T_TILDE, sign, l), l), binary(T_AMP, yb, sign, l), l);
+    if (r->k == EK::Int) {
+      Expr* e = fnum(0, ft, l);
+      e->ival = r->ival;
+      return end(e);
+    }
+    return end(call(BI_BITCAST, ft, {r}));
+  }
+  case BK_POWI: return end(powi(ft == tldouble && !longDouble() ? types.tf64 : ft, l));
+  case BK_OBJECT_SIZE: {
+    unevalDepth++;
+    Expr* p = rv(assignment());
+    unevalDepth--;
+    expect(T_COMMA);
+    i64 mode = constInt("the kind of object size");
+    u64 left = 0;
+    if (!isPtr(p->ty) || mode < 0 || mode > 3)
+      cError(l, "expected a pointer and a kind from 0 to 3");
+    if (!bytesLeft(p, mode & 1, left))
+      left = mode & 2 ? 0 : ~0ull;
+    return end(num(left, tuintptr(), l));
+  }
+  case BK_ALIGNED: {
+    Expr* p = convert(assignment(), types.ptr(types.tvoid), "argument");
+    while (accept(T_COMMA))
+      ss.push(effect(assignment()));
+    return end(p);
+  }
+  case BK_COMPLEX: {
+    Expr* a = rv(assignment());
+    expect(T_COMMA);
+    Expr* c = rv(assignment());
+    if (a->ty->plain() != c->ty->plain() || !a->ty->isFloat())
+      cError(l, "expected two values of one floating-point type");
+    Expr* e = zero(complexType(a->ty->plain(), l), l);
+    e->args[0] = a;
+    e->args[1] = c;
+    return end(e);
+  }
+  default: {
+    // GCC's type classes
+    unevalDepth++;
+    Type* t = rv(assignment())->ty->plain();
+    unevalDepth--;
+    u32 c = t->kind == Type::Void ? 0 : isInt(t) || wideOf(t) ? 1
+                                    : isPtr(t)                ? 5
+                                    : t->isFloat()            ? 8
+                                    : complexElemOf(t)        ? 9
+                                    : t->sd->isUnion          ? 13
+                                                              : 12;
+    return end(num(c, ti, l));
+  }
+  }
+}
+
+}  // namespace rivr_c
+
+bool cHasBuiltin(Sym s) {
+  std::string_view n = S(s), pre = "__builtin_";
+  return rivr_c::builtinOf(s).b || rivr_c::CParser::cxxIsTypeTraitName(n) || (n.substr(0, pre.size()) == pre && rivr_c::isOverflow(n.substr(pre.size())));
+}
