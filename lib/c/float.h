@@ -5,7 +5,7 @@
 #define _FLOAT_H
 #define FLT_RADIX 2
 #define FLT_ROUNDS 1
-#define FLT_EVAL_METHOD 0
+#define FLT_EVAL_METHOD __FLT_EVAL_METHOD__
 #define FLT_MANT_DIG 24
 #define FLT_DIG 6
 #define FLT_DECIMAL_DIG 9

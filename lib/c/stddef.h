@@ -16,6 +16,10 @@ typedef struct {
 #endif
   double d;
 } max_align_t;
+#if __STDC_VERSION__ >= 202311L
+typedef typeof(nullptr) nullptr_t;
+#define unreachable() __builtin_unreachable()
+#endif
 #define NULL ((void*)0)
 #define offsetof(type, member) __builtin_offsetof(type, member)
 #endif

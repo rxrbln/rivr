@@ -1674,6 +1674,8 @@ Expr* CParser::primary() {
       r->cRank = 3;
       return r;
     }
+    if (!cxx && c23 && u8c)
+      return num(wrap((u64)v, tchar8), tchar8, l);
     if (!cxx)
       return num((u64)v, types.ti32, l);
     Type* wt = u8c ? tchar8 : pre == 'u' ? tchar16
@@ -1684,16 +1686,16 @@ Expr* CParser::primary() {
   case T_STR: return string();
   default: break;
   }
+  switch (key()) {
+  case K_true:
+  case K_false: return num(toks[at++].s == strtab.intern("true"), types.tbool, l);
+  case K_nullptr: at++; return mk(EK::Null, tnullptr, l);
+  default: break;
+  }
   if (cxx) {
     if (k() == T_LBRACK && k(1) != T_LBRACK)
       return cxxLambda(l);
     switch (key()) {
-    case K_true: at++; return num(1, types.tbool, l);
-    case K_false: at++; return num(0, types.tbool, l);
-    case K_nullptr: {
-      at++;
-      return mk(EK::Null, tnullptr, l);
-    }
     case K_noexcept:
       if (k(1) == T_LPAREN) {
         at += 2;
@@ -2192,6 +2194,7 @@ Expr* CParser::primary() {
     at++;
     Expr* e = mk(EK::Str, types.array(tchar, strtab.len(fn ? fn->name : 0) + 1), l);
     e->sym = fn ? fn->name : strtab.intern("");
+    e->cRank = 3;
     return e;
   }
   if (s == "__builtin_expect") {

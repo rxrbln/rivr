@@ -64,7 +64,7 @@ struct Punct {
   u16 k;
 };
 constexpr Punct puncts[] = {
-    {"...", T_ELLIPSIS}, {"<=>", C_SPACESHIP}, {"<<=", T_SHLEQ}, {">>=", T_SHREQ}, {"->", C_ARROW}, {"++", C_INC}, {"--", C_DEC}, {"<<", T_SHL}, {">>", T_SHR}, {"<=", T_LE}, {">=", T_GE}, {"==", T_EQ}, {"!=", T_NE}, {"&&", T_ANDAND}, {"||", T_OROR}, {"*=", T_STAREQ}, {"/=", T_SLASHEQ}, {"%=", T_PERCENTEQ}, {"+=", T_PLUSEQ}, {"-=", T_MINUSEQ}, {"&=", T_AMPEQ}, {"^=", T_CARETEQ}, {"|=", T_PIPEEQ}, {"##", C_PASTE}, {"::", C_DCOLON}, {"[", T_LBRACK}, {"]", T_RBRACK}, {"(", T_LPAREN}, {")", T_RPAREN}, {"{", T_LBRACE}, {"}", T_RBRACE}, {".", T_DOT}, {"&", T_AMP}, {"*", T_STAR}, {"+", T_PLUS}, {"-", T_MINUS}, {"~", T_TILDE}, {"!", T_BANG}, {"/", T_SLASH}, {"%", T_PERCENT}, {"<", T_LT}, {">", T_GT}, {"^", T_CARET}, {"|", T_PIPE}, {"?", C_QUEST}, {":", T_COLON}, {";", T_SEMI}, {"=", T_ASSIGN}, {",", T_COMMA}, {"#", C_HASH}};
+    {"...", T_ELLIPSIS}, {"<=>", C_SPACESHIP}, {"<<=", T_SHLEQ}, {">>=", T_SHREQ}, {"->", C_ARROW}, {"++", C_INC}, {"--", C_DEC}, {"<<", T_SHL}, {">>", T_SHR}, {"<=", T_LE}, {">=", T_GE}, {"==", T_EQ}, {"!=", T_NE}, {"&&", T_ANDAND}, {"||", T_OROR}, {"*=", T_STAREQ}, {"/=", T_SLASHEQ}, {"%=", T_PERCENTEQ}, {"+=", T_PLUSEQ}, {"-=", T_MINUSEQ}, {"&=", T_AMPEQ}, {"^=", T_CARETEQ}, {"|=", T_PIPEEQ}, {"%:%:", C_PASTE}, {"%:", C_HASH}, {"<:", T_LBRACK}, {":>", T_RBRACK}, {"<%", T_LBRACE}, {"%>", T_RBRACE}, {"##", C_PASTE}, {"::", C_DCOLON}, {"[", T_LBRACK}, {"]", T_RBRACK}, {"(", T_LPAREN}, {")", T_RPAREN}, {"{", T_LBRACE}, {"}", T_RBRACE}, {".", T_DOT}, {"&", T_AMP}, {"*", T_STAR}, {"+", T_PLUS}, {"-", T_MINUS}, {"~", T_TILDE}, {"!", T_BANG}, {"/", T_SLASH}, {"%", T_PERCENT}, {"<", T_LT}, {">", T_GT}, {"^", T_CARET}, {"|", T_PIPE}, {"?", C_QUEST}, {":", T_COLON}, {";", T_SEMI}, {"=", T_ASSIGN}, {",", T_COMMA}, {"#", C_HASH}};
 
 struct PunctTab {
   static constexpr u32 N = sizeof(puncts) / sizeof(puncts[0]);
@@ -106,6 +106,8 @@ struct Lexer {
   inline bool isSplice() const {
     return p + 1 < end && *p == '\\' && (p[1] == '\n' || (p[1] == '\r' && p + 2 < end && p[2] == '\n'));
   }
+  // a universal character name (C11 6.4.3)
+  inline bool isUcn() const { return p + 2 < end && *p == '\\' && (p[1] == 'u' || p[1] == 'U') && (isDigit(p[2]) || ((p[2] | 32) >= 'a' && (p[2] | 32) <= 'f')); }
   void splice() {
     while (isSplice()) {
       p += p[1] == '\n' ? 2 : 3;
@@ -141,8 +143,12 @@ struct Lexer {
       if (commentNl)
         nl = false;
     } else if (c == '/' && p + 1 < end && p[1] == '*') {
+      Loc from = loc;
+      from.col = (u32)(p - line) + 1;
       p += 2;
-      while (p < end) {
+      for (;;) {
+        if (p >= end)
+          cError(from, "a comment without its end");
         if (*p == '*' && p + 1 < end && p[1] == '/') {
           p += 2;
           break;
@@ -169,9 +175,9 @@ struct Lexer {
       if (skipWs(bol, sp, true))
         continue;
       char c = *p;
-      if (c == '#' && bol) {
+      if (bol && (c == '#' || (c == '%' && p + 1 < end && p[1] == ':'))) {
         loc.col = (u32)(p - line) + 1;
-        p++;
+        p += c == '#' ? 1 : 2;
         return true;
       } else if (c == '"' || c == '\'') {
         bol = false;
@@ -304,15 +310,17 @@ struct Lexer {
       }
       return true;
     }
-    if (idStart(c)) {
-      p++;
+    if (idStart(c) || isUcn()) {
       while (p < end && idCont(*p))
         p++;
-      if (p < end && *p == '\\' && isSplice()) {
+      if (p < end && *p == '\\' && (isSplice() || isUcn())) {
         buf.clear();
         buf.put(std::string_view(s, (size_t)(p - s)));
-        while (idCont(cur()))
-          take();
+        for (char ch; idCont(ch = cur()) || isUcn();)
+          if (ch == '\\')
+            cPutUtf8(buf, cEscape(p));
+          else
+            take();
         t.s = buf.intern();
       } else {
         t.s = strtab.intern(s, (u32)(p - s));
@@ -365,7 +373,10 @@ struct Lexer {
     for (u32 i = PT.off[(u8)c], e = i + PT.cnt[(u8)c]; i < e; i++) {
       u32 j = PT.idx[i], l = PT.len[j];
       const char* q = puncts[j].s;
-      if (p + l <= end && (l == 1 || (p[1] == q[1] && (l == 2 || p[2] == q[2])))) {
+      if (p + l <= end && (l == 1 || (p[1] == q[1] && (l == 2 || (p[2] == q[2] && (l == 3 || p[3] == q[3])))))) {
+        // C++ [lex.pptoken]: <:: is < and :: before anything but : and >
+        if (cxx && puncts[j].k == T_LBRACK && l == 2 && p + 3 < end && p[2] == ':' && p[3] != ':' && p[3] != '>')
+          continue;
         k = puncts[j].k;
         n = l;
         break;
@@ -373,7 +384,7 @@ struct Lexer {
     }
     p += n;
     t.k = k;
-    t.s = k != C_OTHER ? punctSym[k] : strtab.intern(s, 1);
+    t.s = k == C_OTHER || (n > 1 && (*s == '%' || *s == '<' || *s == ':')) ? strtab.intern(s, n) : punctSym[k];
     return true;
   }
 };
@@ -471,7 +482,7 @@ struct PP {
   u32 counter = 0, depth = 0, macroDepth = 0;
   Sym punctSym[C_OTHER + 1] = {};
   Sym sDefined, sVaArgs, sVaOpt, sHasInclude, sHasNext;
-  Sym sHasBuiltin, sHasAttr, sHasCppAttr, sHasFeature, sHasExt, sIsIdent;
+  Sym sHasBuiltin, sHasAttr, sHasCAttr, sHasCppAttr, sHasFeature, sHasExt, sIsIdent;
   Sym sIf, sIfdef, sIfndef, sElif, sElifdef, sElifndef, sElse, sEndif;
   Sym sInclude, sIncludeNext, sImport, sDefine, sUndef, sPragma, sOnce, sError, sWarning, sLine, sIdent;
   Sym sPack, sPush, sPop, sPushMacro, sPopMacro, sPragmaOp, sAttribute;
@@ -489,6 +500,7 @@ struct PP {
     sHasNext = strtab.intern("__has_include_next");
     sHasBuiltin = strtab.intern("__has_builtin");
     sHasAttr = strtab.intern("__has_attribute");
+    sHasCAttr = strtab.intern("__has_c_attribute");
     sHasCppAttr = strtab.intern("__has_cpp_attribute");
     sHasFeature = strtab.intern("__has_feature");
     sHasExt = strtab.intern("__has_extension");
@@ -1157,8 +1169,22 @@ struct PP {
     }
   };
   bool isFeatureOp(Sym s) const {
-    return s == sHasInclude || s == sHasNext || s == sHasBuiltin || s == sHasAttr || s == sHasCppAttr ||
+    return s == sHasInclude || s == sHasNext || s == sHasBuiltin || s == sHasAttr || s == sHasCppAttr || (s == sHasCAttr && !cxx) ||
            s == sHasFeature || s == sHasExt || s == sIsIdent;
+  }
+
+  // the version of a standard attribute [[n]] (C23 6.7.13.2), null for others
+  static const char* cAttribute(std::string_view n) {
+    static constexpr struct {
+      std::string_view name;
+      const char* since;
+    } as[] = {{"deprecated", "201904L"}, {"fallthrough", "201910L"}, {"maybe_unused", "202106L"}, {"nodiscard", "202003L"}, {"noreturn", "202202L"}, {"_Noreturn", "202202L"}, {"unsequenced", "202207L"}, {"reproducible", "202207L"}};
+    if (n.size() > 4 && n.substr(0, 2) == "__" && n.substr(n.size() - 2) == "__")
+      n = n.substr(2, n.size() - 4);
+    for (auto& a : as)
+      if (n == a.name)
+        return a.since;
+    return nullptr;
   }
 
   bool condition(const Loc& l, Sym* guardOut = nullptr) {
@@ -1191,6 +1217,7 @@ struct PP {
         }
         CTok at = in[k];
         bool paren = k + 1 < in.n && in[k + 1].k == T_LPAREN, yes = false;
+        const char* since = "1";
         k += 1 + paren;
         if (def) {
           if (k >= in.n || in[k].k != T_IDENT)
@@ -1224,10 +1251,12 @@ struct PP {
             yes = arg && cHasBuiltin(arg);
           else if (at.s == sHasAttr)
             yes = hasAttr(sv);
+          else if (at.s == sHasCAttr)
+            yes = (since = cAttribute(sv));
           else if (at.s == sIsIdent)
             yes = true;
         }
-        out.push(mkTok(at, C_NUM, yes ? "1" : "0"));
+        out.push(mkTok(at, C_NUM, yes ? since : "0"));
       }
     };
     foldFeatureOps(v, w);
@@ -1638,6 +1667,18 @@ u32 cWideChar(const char*& p) {
   return c;
 }
 
+void cPutUtf8(StrBuf& b, u32 c) {
+  if (c < 0x80) {
+    b.put((char)c);
+    return;
+  }
+  u32 n = c >= 0x10000 ? 3 : c >= 0x800 ? 2
+                                        : 1;
+  b.put((char)(0xff00 >> (n + 1) | c >> 6 * n));
+  while (n--)
+    b.put((char)(0x80 | (c >> 6 * n & 0x3f)));
+}
+
 u32 cEscape(const char*& p) {
   p++;
   char c = *p++;
@@ -1822,8 +1863,10 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
       def("__cpp_if_consteval", "202106L");
       def("__cpp_size_t_suffix", "202011L");
     }
-  } else
-    def("__STDC_VERSION__", cStd >= 2023 ? "202311L" : "201112L");
+  } else if (cStd >= 1999)
+    def("__STDC_VERSION__", cStd >= 2023 ? "202311L" : cStd >= 2017 ? "201710L"
+                                                   : cStd >= 2011   ? "201112L"
+                                                                    : "199901L");
   def("__INT8_TYPE__", "signed char");
   def("__INT16_TYPE__", "short int");
   def("__INT32_TYPE__", "int");
@@ -1848,10 +1891,6 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__UINT_FAST16_TYPE__", l64 ? "long unsigned int" : "unsigned int");
   def("__UINT_FAST32_TYPE__", l64 ? "long unsigned int" : "unsigned int");
   def("__UINT_FAST64_TYPE__", l64 ? "long unsigned int" : "long long unsigned int");
-  def("__INTMAX_TYPE__", l64 ? "long int" : "long long int");
-  def("__UINTMAX_TYPE__", l64 ? "long unsigned int" : "long long unsigned int");
-  def("__INTPTR_TYPE__", l64 ? "long int" : "int");
-  def("__UINTPTR_TYPE__", l64 ? "long unsigned int" : "unsigned int");
   def("__CHAR_BIT__", "8");
   def("__GCC_ATOMIC_TEST_AND_SET_TRUEVAL", "1");
   def("__GCC_ATOMIC_BOOL_LOCK_FREE", "2");
@@ -1873,7 +1912,7 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     def("__APPLE__");
     def("__MACH__");
   } else {
-    for (const char* s : {"__linux__", "__linux", "__unix__", "__unix", "__ELF__"})
+    for (const char* s : {"__linux__", "__linux", "__unix__", "__unix", "__ELF__", "__gnu_linux__"})
       def(s);
   }
   if (l64)
@@ -1937,6 +1976,29 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__DBL_HAS_DENORM__", "1");
   bool ld80 = cNativeLongDouble(T);
   auto num = [&](const char* n, u64 v) { out.put(n).put(' ').putU64(v).put('\n'); };
+  // the limits of <stdint.h>
+  for (u32 b = 8; b <= 64; b *= 2) {
+    const char* suffix = b < 64 ? "" : l64 ? "L"
+                                           : "LL";
+    u64 max = ~0ull >> (64 - b);
+    out.put("__INT").putU64(b).put("_MAX__ ").putU64(max >> 1).put(suffix).put('\n');
+    out.put("__UINT").putU64(b).put("_MAX__ ").putU64(max).put(b < 32 ? "" : "U").put(suffix).put('\n');
+  }
+  def("__INTPTR_MAX__", "__PTRDIFF_MAX__");
+  def("__UINTPTR_MAX__", "__SIZE_MAX__");
+  def("__CHAR16_TYPE__", "short unsigned int");
+  def("__CHAR32_TYPE__", "unsigned int");
+  def("__SIG_ATOMIC_TYPE__", "int");
+  def("__STDC_UTF_16__");
+  def("__STDC_UTF_32__");
+  def("__FLT_EVAL_METHOD__", T.excessFloat ? "2" : "0");
+  def("__FINITE_MATH_ONLY__", "0");
+  def("__FLT_DECIMAL_DIG__", "9");
+  def("__DBL_DECIMAL_DIG__", "17");
+  def("__DECIMAL_DIG__", "__LDBL_DECIMAL_DIG__");
+  // the widths with atomic instructions
+  for (u32 b = 1; (T.features & (FT_ATOMIC | FT_CAS)) && b <= T.wordBits() / 8; b *= 2)
+    out.put("__GCC_HAVE_SYNC_COMPARE_AND_SWAP_").putU64(b).put(" 1\n");
   num("__SIZEOF_FLOAT__", 4);
   num("__SIZEOF_DOUBLE__", 8);
   num("__SIZEOF_LONG_DOUBLE__", cLongDouble(T).bits / 8);
@@ -1975,10 +2037,12 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def(T.bigEndian ? "__BIG_ENDIAN__" : "__LITTLE_ENDIAN__");
   def("__ORDER_LITTLE_ENDIAN__", "1234");
   def("__ORDER_BIG_ENDIAN__", "4321");
+  def("__ORDER_PDP_ENDIAN__", "3412");
   def("__BYTE_ORDER__", T.bigEndian ? "4321" : "1234");
+  def("__FLOAT_WORD_ORDER__", "__BYTE_ORDER__");
   static const struct {
     const char *target, *macro;
-  } arch[] = {{"x86-64", "__x86_64__"}, {"x86-64", "__x86_64"}, {"x86-64", "__amd64__"}, {"i386", "__i386__"}, {"i386", "__i386"}, {"arm64", "__aarch64__"}, {"arm", "__arm__"}, {"arm", "__ARM_EABI__"}, {"arm", "__ARM_PCS_VFP"}, {"rv64", "__riscv"}, {"ppc", "__powerpc__"}, {"ppc", "__PPC__"}, {"ppc64", "__powerpc__"}, {"ppc64", "__powerpc64__"}, {"ppc64be", "__powerpc__"}, {"ppc64be", "__powerpc64__"}, {"mips", "__mips__"}, {"mipsel", "__mips__"}, {"mips64", "__mips__"}, {"mips64el", "__mips__"}, {"sparc", "__sparc__"}, {"sparc64", "__sparc__"}, {"sparc64", "__arch64__"}, {"alpha", "__alpha__"}, {"m68k", "__m68k__"}, {"hppa", "__hppa__"}, {"hppa64", "__hppa__"}, {"ia64", "__ia64__"}, {"sh4", "__sh__"}, {"i860", "__i860__"}};
+  } arch[] = {{"x86-64", "__x86_64__"}, {"x86-64", "__x86_64"}, {"x86-64", "__amd64__"}, {"x86-64", "__amd64"}, {"i386", "__i386__"}, {"i386", "__i386"}, {"arm64", "__aarch64__"}, {"arm", "__arm__"}, {"arm", "__ARM_EABI__"}, {"arm", "__ARM_PCS_VFP"}, {"rv64", "__riscv"}, {"ppc", "__powerpc__"}, {"ppc", "__PPC__"}, {"ppc64", "__powerpc__"}, {"ppc64", "__powerpc64__"}, {"ppc64be", "__powerpc__"}, {"ppc64be", "__powerpc64__"}, {"mips", "__mips__"}, {"mipsel", "__mips__"}, {"mips64", "__mips__"}, {"mips64el", "__mips__"}, {"sparc", "__sparc__"}, {"sparc64", "__sparc__"}, {"sparc64", "__arch64__"}, {"alpha", "__alpha__"}, {"m68k", "__m68k__"}, {"hppa", "__hppa__"}, {"hppa64", "__hppa__"}, {"ia64", "__ia64__"}, {"sh4", "__sh__"}, {"i860", "__i860__"}};
   for (auto& a : arch)
     if (isTarget(a.target))
       def(a.macro);

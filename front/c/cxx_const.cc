@@ -68,6 +68,27 @@ bool CParser::foldAddresses(Tok op, const Address& x, const Address& y, Address&
   }
 }
 
+// the literal of a constexpr object, its member or element, null for others
+const Expr* CParser::constObject(const Expr* e) const {
+  if (cxx)
+    return nullptr;
+  if (e->k == EK::Name)
+    return e->var && e->var->manifest ? e->var->value : nullptr;
+  if ((e->k != EK::Field && e->k != EK::Index) || isPtr(e->a->ty))
+    return nullptr;
+  const Expr* o = constObject(e->a);
+  i64 i;
+  if (o && e->k == EK::Index)
+    return o->k == EK::ArrayLit && evalInt(e->b, i) && i >= 0 && (u64)i < o->args.n ? o->args[(u32)i] : nullptr;
+  if (!o || o->k != EK::StructLit)
+    return nullptr;
+  const StructDecl* d = o->ty->plain()->sd;
+  for (u32 k = 0; k < o->args.n && k < d->fields.n; k++)
+    if (d->fields[k].off == (u64)e->ival && d->fields[k].ty->plain() == e->ty->plain())
+      return o->args[k];
+  return nullptr;
+}
+
 // the constant value of e: an address of static storage plus an offset, or an integer
 bool CParser::address(Expr* e, Address& a) const {
   auto integer = [&](i64 v) { return a.off = v, true; };
@@ -82,8 +103,15 @@ bool CParser::address(Expr* e, Address& a) const {
       a.fn = e->fn;
       return true;
     }
-    return e->var && e->var->value && e->var->value->k == EK::Int && integer((i64)e->var->value->ival);
+    return e->var && e->var->value && e->var->value->k == EK::Int && !(strictConst && !e->var->manifest) &&
+           integer((i64)e->var->value->ival);
+  case EK::Field: {
+    const Expr* v = isBits(e) ? nullptr : constObject(e);
+    return v && v->k == EK::Int && integer((i64)v->ival);
+  }
   case EK::Index: {
+    if (const Expr* v = constObject(e))
+      return v->k == EK::Int && integer((i64)v->ival);
     Expr* base = e->a;
     while (base && (base->k == EK::AddrOf || base->k == EK::Cast))
       base = base->a;

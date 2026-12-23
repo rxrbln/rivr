@@ -19,53 +19,53 @@ bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
   X(_Alignas) X(_Alignof) X(_Bool) X(_Noreturn) X(_Static_assert) X(_Thread_local) X(_Atomic) X(_Complex) \
   X(_Generic) X(__attribute__) X(__asm__) X(__extension__) X(__typeof__) X(__builtin_offsetof) X(__builtin_va_list) \
   X(__builtin_va_start) X(__builtin_va_end) X(__builtin_va_arg) X(__builtin_va_copy) X(_Float16) X(__real__) X(__imag__) \
-  X(__int128) X(__int128_t) X(__uint128_t)
+  X(__int128) X(__int128_t) X(__uint128_t) X(__auto_type) X(__label__)
 
-#define CXX_KEYWORDS(X)                              \
-  X(bool)                                            \
-  X(true)                                            \
-  X(false)                                           \
-  X(nullptr)                                         \
-  X(class)                                           \
-  X(public)                                          \
-  X(private)                                         \
-  X(protected)                                       \
-  X(this)                                            \
-  X(virtual)                                         \
-  X(namespace)                                       \
-  X(using)                                           \
-  X(new)                                             \
-  X(delete)                                          \
-  X(operator)                                        \
-  X(template)                                        \
-  X(typename)                                        \
-  X(explicit)                                        \
-  X(mutable)                                         \
-  X(friend)                                          \
-  X(static_cast)                                     \
-  X(reinterpret_cast)                                \
-  X(const_cast)                                      \
-  X(dynamic_cast)                                    \
-  X(typeid)                                          \
-  X(try)                                             \
-  X(catch)                                           \
-  X(throw)                                           \
-  X(static_assert)                                   \
-  X(constexpr)                                       \
-  X(consteval)                                       \
-  X(constinit)                                       \
-  X(decltype)                                        \
-  X(__decltype)                                      \
-  X(noexcept)                                        \
-  X(alignof)                                         \
-  X(alignas)                                         \
-  X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
+// C23's and C++'s
+#define C23_KEYWORDS(X) \
+  X(bool)               \
+  X(true) X(false) X(nullptr) X(static_assert) X(constexpr) X(alignof) X(alignas) X(thread_local) X(typeof_unqual)
+
+#define CXX_KEYWORDS(X)   \
+  X(class)                \
+  X(public)               \
+  X(private)              \
+  X(protected)            \
+  X(this)                 \
+  X(virtual)              \
+  X(namespace)            \
+  X(using)                \
+  X(new)                  \
+  X(delete)               \
+  X(operator)             \
+  X(template)             \
+  X(typename)             \
+  X(explicit)             \
+  X(mutable)              \
+  X(friend)               \
+  X(static_cast)          \
+  X(reinterpret_cast)     \
+  X(const_cast)           \
+  X(dynamic_cast)         \
+  X(typeid)               \
+  X(try)                  \
+  X(catch)                \
+  X(throw)                \
+  X(consteval)            \
+  X(constinit)            \
+  X(decltype)             \
+  X(__decltype)           \
+  X(noexcept)             \
+  X(char8_t)              \
+  X(char16_t) X(char32_t) \
       X(wchar_t) X(concept) X(requires)
 
 enum Kw : u8 {
   K_NONE,
 #define X(k) K_##k,
   C_KEYWORDS(X)
+      K_C23_FIRST,
+  C23_KEYWORDS(X)
       K_CXX_FIRST,
   CXX_KEYWORDS(X)
 #undef X
@@ -77,7 +77,8 @@ struct KwName {
 inline const KwName kwNames[] = {
 #define X(k) {#k, K_##k},
     C_KEYWORDS(X)
-        CXX_KEYWORDS(X)
+        C23_KEYWORDS(X)
+            CXX_KEYWORDS(X)
 #undef X
     // other spellings in headers
     {"__const", K_const},
@@ -667,6 +668,7 @@ struct Spec {
   u32 align = 0;  // _Alignas / __attribute__((aligned))
   Sym section = 0;
   bool weak = false;
+  Sym cleanup = 0;  // GNU C: the function called at the end of a variable's scope
   u32 mode = 0;  // bytes of __attribute__((mode)), of a typedef
   CxxClassTmpl* ctadTmpl = nullptr;
   u8 store = K_NONE, rank = 0;
@@ -678,6 +680,7 @@ struct CParser {
   Arena& A;
   bool object, allowUndef;
   bool cxx = false;
+  bool c23 = false;
   Vec<CTok> toks;
   u32 at = 0;
   Vec<u8> kw, bname;
@@ -793,6 +796,7 @@ struct CParser {
     u32 number = 0;  // its address
   };
   Vec<LabelRef> labels;
+  Vec<Pair<Sym, Sym>> localLabels;  // those of blocks (GNU C's __label__), their unique names
   u32 labelNumbers = 0;
   Var* gotoTarget = nullptr;  // of 'goto *', and the jump by it
   Stmt* gotoLabel = nullptr;
@@ -1068,7 +1072,9 @@ struct CParser {
     tulong = id(l64 ? types.tu64 : types.tu32, 1);
     tllong = id(types.ti64, 2);
     tullong = id(types.tu64, 2);
-    tnullptr = id(types.ptr(types.tvoid), 6);
+    Type::Ident nul;
+    nul.rank = 6;
+    tnullptr = cxx || c23 ? types.kin(types.ptr(types.tvoid), nul) : types.ptr(types.tvoid);
     tchar8 = id(types.tu8, 4);
     tchar16 = id(types.tu16, 4);
     tchar32 = id(types.tu32, 4);
@@ -1104,7 +1110,7 @@ struct CParser {
     if (t.k != T_IDENT || t.s >= kw.n)
       return K_NONE;
     u8 r = kw[t.s];
-    if (!cxx && r >= K_CXX_FIRST)
+    if (r >= K_C23_FIRST && (cxx ? r == K_typeof_unqual : !c23 || r > K_CXX_FIRST))
       return K_NONE;
     if (cxx && r == K_restrict && std::string_view(S(t.s)) == "restrict")
       return K_NONE;
@@ -2250,7 +2256,8 @@ struct CParser {
     return isInt(e->ty) && e->k != EK::Int && evalInt(e, v) ? num((u64)v, e->ty->unqual(), e->loc) : e;
   }
   // of an expression that has to be constant, or is where it can ([expr.const])
-  bool manifest = false;
+  bool manifest = false, strictConst = false;  // strictConst: C 6.6p6, without const objects
+  const Expr* constObject(const Expr* e) const;
   Expr* foldConst(Expr* e) {
     bool saved = manifest;
     manifest = true;
@@ -2270,7 +2277,10 @@ struct CParser {
     return constOf(conditional(), what, l);
   }
   i64 constOf(Expr* e, const char* what, const Loc& l) {
+    bool saved = strictConst;
+    strictConst = !cxx;
     e = foldConst(e);
+    strictConst = saved;
     if (e->k != EK::Int || !isInt(e->ty))
       cError(l, "%s has to be an integer constant", what);
     return (i64)e->ival;
@@ -2405,10 +2415,7 @@ struct CParser {
     Expr* e = mk(EK::Index, a->ty->elem, l);
     e->a = a;
     e->b = i;
-    if (a->cRank)
-      e->cRank = a->cRank;
-    else if (a->k == EK::Str && a->ty->elem->plain() == tchar->plain())
-      e->cRank = 3;
+    e->cRank = a->cRank;
     if (a->ty->kind == Type::Array)
       e->cConst = a->cConst;
     return e;
@@ -3045,6 +3052,7 @@ struct CParser {
   // true if a declaration was read; the statements of local ones in out
   void declaration(Vec<Stmt*>* out);
   void variable(Declor& d, const Spec& sp, Vec<Stmt*>* out);
+  void cleanup(Sym name, Sym f, const Loc& l, Vec<Stmt*>& out);
   Vec<Extern*> statObjs;
   Extern* staticOf(Var* v) {
     for (Extern* x : statObjs)
@@ -3112,6 +3120,11 @@ struct CParser {
     return s;
   }
   LabelRef& labelRef(Sym s, const Loc& l) {
+    for (u32 i = localLabels.n; i--;)
+      if (localLabels[i].first == s) {
+        s = localLabels[i].second;
+        break;
+      }
     for (LabelRef& r : labels)
       if (r.name == s)
         return r;

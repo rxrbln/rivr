@@ -46,6 +46,7 @@ int cPrec(u16 k);  // of a binary operator, 0 for none
 u32 cWideChar(const char*& p);
 // the value of a character constant from after its opening quote
 i64 cCharValue(const char* p, bool wide, bool unsignedChar);
+void cPutUtf8(StrBuf& b, u32 c);
 u32 cEscape(const char*& p);  // the character of an escape sequence at p, p after it
 
 // #pragma pack's alignment (0 none) from token 'tok' on

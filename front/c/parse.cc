@@ -579,6 +579,7 @@ bool CParser::isType(u32 n) {
   case K___uint128_t:
   case K___attribute__:
   case K___typeof__:
+  case K_typeof_unqual:
   case K___builtin_va_list:
   case K__Float16:
   case K_bool:
@@ -591,6 +592,7 @@ bool CParser::isType(u32 n) {
   case K_constexpr:
   case K_consteval:
   case K_constinit:
+  case K___auto_type:
   case K_decltype:
   case K___decltype:
   case K_alignas:
@@ -649,7 +651,7 @@ static const char* const adviceAttrs[] = {
     "unused", "used", "visibility", "warn_if_not_aligned", "warn_unused", "warn_unused_result", "warning"};
 // what changes the meaning of the program
 static const char* const missingAttrs[] = {
-    "address_space", "alias", "cleanup", "dllexport", "dllimport", "fastcall", "ifunc", "interrupt", "mode", "ms_abi",
+    "address_space", "alias", "dllexport", "dllimport", "fastcall", "ifunc", "interrupt", "mode", "ms_abi",
     "ms_struct", "naked", "pcs", "regparm", "scalar_storage_order", "signal", "stdcall", "symver", "target_clones", "thiscall",
     "vector_size", "weakref"};
 
@@ -709,6 +711,15 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
     if (!sp->mode)
       cError(al, "the mode '%.*s' is not supported yet", (int)m.size(), m.data());
     expect(T_RPAREN);
+    return;
+  }
+  if (s == "cleanup" && accept(T_LPAREN)) {
+    Sym f = ident("a function");
+    expect(T_RPAREN);
+    if (cxx)
+      cError(al, "the attribute 'cleanup' is not supported in C++ yet");
+    if (sp)
+      sp->cleanup = f;
     return;
   }
   if (s == "weak" && sp) {
@@ -804,7 +815,7 @@ void CParser::attributes(Spec* sp) {
 
 void CParser::specifiers(Spec& sp) {
   u32 nlong = 0, nshort = 0, nchar = 0, nint = 0, sign = 0, uns = 0, flt = 0, dbl = 0, boolean = 0, vd = 0, wide = 0;
-  bool vol = false, atom = false, cplx = false, outerConst = false, refConst = false;
+  bool vol = false, atom = false, cplx = false, outerConst = false, refConst = false, inferred = false;
   Type* ty = nullptr;
   Loc l = loc();
   for (;; at++) {
@@ -827,6 +838,10 @@ void CParser::specifiers(Spec& sp) {
         ty = depSig ? cxxDepType(strtab.internf("Da"), CStruct::UniqText) : types.tvoid;
         continue;
       }
+      if (c23) {
+        inferred = true;
+        continue;
+      }
       // fall through
     case K_typedef:
     case K_extern:
@@ -840,8 +855,10 @@ void CParser::specifiers(Spec& sp) {
     case K_constexpr:
     case K_consteval:
       sp.isConstexpr = true;
-      sp.inl = true;
+      sp.inl |= cxx;
+      outerConst |= !cxx;
       continue;
+    case K___auto_type: inferred = true; continue;
     case K_constinit: continue;
     case K_const: outerConst = true; continue;
     case K_volatile: vol = true; continue;
@@ -935,8 +952,10 @@ void CParser::specifiers(Spec& sp) {
       at--;
       continue;
     case K___typeof__:
+    case K_typeof_unqual:
     case K_decltype:
     case K___decltype: {
+      bool unqual = key() == K_typeof_unqual;
       bool isDecltype = key() == K_decltype || key() == K___decltype;
       at++;
       expect(T_LPAREN);
@@ -977,6 +996,8 @@ void CParser::specifiers(Spec& sp) {
         }
         unevalDepth--;
       }
+      if (unqual)
+        ty = ty->plain();
       if (k() != T_RPAREN)
         expect(T_RPAREN);
       continue;
@@ -1061,6 +1082,11 @@ void CParser::specifiers(Spec& sp) {
   u32 basic = nlong + nshort + nchar + nint + sign + uns + flt + dbl + boolean + vd + wide;
   if (cplx && !ty && !basic)
     dbl = 1, basic = 1;
+  // C23 6.7.10: the type of the initializer, as GNU C's __auto_type
+  if (inferred && !ty && !basic) {
+    sp.isAuto = true;
+    ty = types.tvoid;
+  }
   if (ty ? basic : !basic)
     cError(l, ty ? "conflicting types" : "expected a type, found '%s'", at < toks.n ? S(peek().s) : "end of file");
   if (!ty) {
@@ -2014,7 +2040,7 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
     if (cxx && decl && decl->qualScope && decl->qualScope->isClass && decl->qualScope->cls)
       curClass = decl->qualScope->cls;
     if (k() == T_RPAREN) {
-      if (!cxx)
+      if (!cxx && !c23)
         ts.push(tnoproto);
     } else if (key() == K_void && k(1) == T_RPAREN) {
       at++;
@@ -3696,34 +3722,30 @@ Expr* CParser::string() {
   }
   StrBuf b;
   Type* et = tchar;
+  u8 rank = 3;
   for (; k() == T_STR; at++) {
     const char* p = S(peek().s);
-    if (cxxStd >= 2020 && cxx && *p == 'u')
+    if ((cxx ? cxxStd >= 2020 : c23) && *p == 'u') {
       et = tchar8;
+      rank = cxx ? 3 : 0;
+    }
     while (*p++ != '"')
       ;
     while (*p != '"')
       if (*p == '\\') {
         bool uni = p[1] == 'u' || p[1] == 'U';
         u32 c = cEscape(p);
-        if (uni && c >= 0x80) {
-          // UTF-8
-          if (c >= 0x10000)
-            b.put((char)(0xf0 | c >> 18)).put((char)(0x80 | (c >> 12 & 0x3f))).put((char)(0x80 | (c >> 6 & 0x3f)));
-          else if (c >= 0x800)
-            b.put((char)(0xe0 | c >> 12)).put((char)(0x80 | (c >> 6 & 0x3f)));
-          else
-            b.put((char)(0xc0 | c >> 6));
-          c = 0x80 | (c & 0x3f);
-        }
-        b.put((char)c);
+        if (uni)
+          cPutUtf8(b, c);
+        else
+          b.put((char)c);
       } else {
         b.put(*p++);
       }
   }
   Expr* e = mk(EK::Str, types.array(et, b.size() + 1), l);
   e->sym = b.intern();
-  e->cRank = 3;
+  e->cRank = rank;
   e->cConst = cxx;
   if (cxx && k() == T_IDENT && !key()) {
     Sym udlName = strtab.internf("operator\"\"%s", S(peek().s));
@@ -4496,7 +4518,7 @@ void CParser::gotoTable(Vec<Stmt*>& ss, const Loc& l) {
 void CParser::declaration(Vec<Stmt*>* out) {
   Spec leadAttr;
   attributes(&leadAttr);
-  if (key() == K__Static_assert || (cxx && key() == K_static_assert)) {
+  if (key() == K__Static_assert || key() == K_static_assert) {
     staticAssert();
     return;
   }
@@ -4818,6 +4840,24 @@ void CParser::declaration(Vec<Stmt*>* out) {
   expect(T_SEMI);
 }
 
+// f(&name) at the end of its scope
+void CParser::cleanup(Sym name, Sym f, const Loc& l, Vec<Stmt*>& out) {
+  Ent* g = get(names, f);
+  if (!g || g->k != Ent::Func_)
+    cError(l, "'%s' is not a function", S(f));
+  Expr *fe = use(g, f, l), *v = use(get(names, name), name, l), *c = mk(EK::Call, fe->ty->elem, l);
+  if (fe->ty->params.n != 1 || variadic(fe->ty) || noproto(fe->ty))
+    cError(l, "'%s' has to take one pointer", S(f));
+  taken(v);
+  Vec<Expr*> one;
+  one.push(convert(addrOf(v, types.ptr(v->ty)), fe->ty->params[0], "argument"));
+  c->fn = fe->fn;
+  c->args = A.slice(one);
+  Stmt* def = mkS(SK::Defer, l);
+  def->then_ = effect(c);
+  out.push(def);
+}
+
 void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   bool named = key() == K___asm__;
   Sym link = asmName(d.name);
@@ -4830,6 +4870,18 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   if (lsp.weak)
     cError(d.loc, "weak requires an external function declaration");
   noLongDouble(d.ty, d.loc);
+  Expr* autoInit = nullptr;
+  if (!cxx && sp.isAuto) {
+    if (d.ty != sp.ty || !accept(T_ASSIGN))
+      cError(d.loc, "'%s' of an inferred type has to be a name with an initializer", S(d.name));
+    autoInit = rv(assignment());
+    d.ty = autoInit->ty->plain();
+    lsp.rank = autoInit->cRank;
+    lsp.ty = d.ty;
+  }
+  // an object of constant value, so that one in memory serves all calls
+  if (!cxx && sp.isConstexpr && !lsp.store)
+    lsp.store = K_static;
   CtadGuard ctadGuard{*this, ctadInit, ctadLams.n};
   ctadInit = cxx && sp.ctadTmpl;
   if (cxx && sp.ctadTmpl && d.ty->kind == Type::Void && (k() == T_LBRACE || k() == T_LPAREN)) {
@@ -4851,7 +4903,9 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   if (d.ty->kind == Type::Void && !d.toFn && !(cxx && sp.isAuto))
     cError(d.loc, "'%s' is void", S(d.name));
   if (out && lsp.store != K_extern) {
-    localVar(d, lsp, *out);
+    localVar(d, lsp, *out, autoInit);
+    if (lsp.cleanup && lsp.store != K_static)
+      cleanup(d.name, lsp.cleanup, d.loc, *out);
     if (named && lsp.store != K_static)
       get(names, d.name)->var->section = link;  // its register, for asm statements
     else if (named)
@@ -4866,13 +4920,12 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   Type* rt = cxx && d.isRef ? d.ty->plain() : nullptr;
   if (rt)
     d.ty = types.ptr(rt);
-  bool stat = sp.store == K_static ||
+  bool stat = lsp.store == K_static ||
               (cxx && !out &&
                (isInAnonNs(d.qualScope ? d.qualScope : curNs) ||
                 ((d.cnst || sp.isConstexpr) && !rt && sp.store != K_extern && !sp.inl &&
                  !(d.qualScope && d.qualScope->isClass))));
-  bool init = k() == T_ASSIGN;
-  Expr* autoInit = nullptr;
+  bool init = autoInit || k() == T_ASSIGN;
   if (cxx && !out && !rt && sp.isAuto && d.ty->kind == Type::Void && init) {
     at++;
     autoInit = assignment();
@@ -4900,6 +4953,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     v->weak = cxx && !stat && (sp.inl || sp.isConstexpr);
     v->tls = lsp.tls;
     v->mut = !(d.cnst || rt) || d.ty->anyVol();
+    v->manifest = !cxx && sp.isConstexpr;
   } else if (v->tls != lsp.tls) {
     cError(d.loc, "conflicting '_Thread_local' declaration of '%s'", S(d.name));
   } else if (cxx && !stat && (sp.inl || sp.isConstexpr)) {
@@ -5360,7 +5414,8 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
         init = raw;
       } else {
         init = constant(raw);
-        if ((d.cnst || sp.isConstexpr) && !d.ty->anyVol() && init->k == EK::Int)
+        v->manifest = !cxx && sp.isConstexpr;
+        if ((d.cnst || sp.isConstexpr) && !d.ty->anyVol() && (init->k == EK::Int || v->manifest))
           v->value = init;
       }
     }
@@ -5476,7 +5531,9 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     return;
   }
   Expr* init = nullptr;
-  if (accept(T_ASSIGN)) {
+  if (autoInit) {
+    init = autoInit;
+  } else if (accept(T_ASSIGN)) {
     init = cxxNamedInit(d.ty, d.loc, out);
     v->ty = e->ty = d.ty;
   } else if (cxx && accept(T_LPAREN)) {
@@ -5501,8 +5558,8 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
 // a declaration i tokens ahead, not an expression that begins with a type
 bool CParser::declAt(u32 i) {
   bool isDecl = (isType(i) && !(key(i) == K_NONE && k(i + 1) == T_COLON)) ||
-                key(i) == K__Static_assert ||
-                (cxx && (key(i) == K_static_assert || key(i) == K_using));
+                key(i) == K__Static_assert || key(i) == K_static_assert ||
+                (cxx && key(i) == K_using);
   if (cxx && isDecl && key(i) != K_static_assert && key(i) != K__Static_assert &&
       key(i) != K_using) {
     // Distinguish 'T(args)...' or 'T{args}...' temporary/functional-cast expression from declaration
@@ -5518,8 +5575,15 @@ bool CParser::declAt(u32 i) {
 Stmt* CParser::block(bool scope) {
   Stmt* b = mkS(SK::Block, loc());
   expect(T_LBRACE);
-  u32 mark = scope ? enter() : 0;
+  u32 mark = scope ? enter() : 0, outerLabels = localLabels.n;
   Vec<Stmt*> ss;
+  while (acceptKey(K___label__)) {
+    do {
+      Sym s = ident("a label");
+      localLabels.push(Pair<Sym, Sym>{s, strtab.internf("%s.%u", S(s), statics++)});
+    } while (accept(T_COMMA));
+    expect(T_SEMI);
+  }
   while (k() != T_RBRACE) {
     if (at >= toks.n)
       cError(b->loc, "'{' without '}'");
@@ -5587,6 +5651,7 @@ Stmt* CParser::block(bool scope) {
   }
   b->end = loc();
   at++;
+  localLabels.resize(outerLabels);
   if (scope)
     leave(mark);
   b->body = A.slice(ss);
@@ -6825,6 +6890,7 @@ void CParser::inlineNames(bool gnu89) {
 void CParser::file(const char* path, std::string_view defs, const Vec<const char*>& dirs,
                    const Vec<const char*>& includes, u32 cStd, bool isCpp) {
   nextFile();
+  c23 = !isCpp && cStd >= 2023;
   setLang(isCpp);
   globalNs = A.make<CxxScope>();
   srcLocImplTy = nullptr;
@@ -6843,7 +6909,7 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
   toks.clear();
   at = 0;
   packs.clear();
-  cPreprocess(path, defs, dirs, includes, toks, packs, !cxx && cStd >= 2023, cxx);
+  cPreprocess(path, defs, dirs, includes, toks, packs, c23, cxx);
   // exceptions: known before the first constructor (but not for 'throw()')
   for (; cxx && at < toks.n; at++)
     if (key() == K_try || (key() == K_throw && !(k(1) == T_LPAREN && k(2) == T_RPAREN))) {
@@ -6855,6 +6921,14 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
   inlineNames(cStd < 1999);
   at = 0;
   u32 mark = enter();
+  // C23 H.2.3's, which headers may declare themselves
+  const struct {
+    const char* name;
+    Type* ty;
+  } floats[] = {{"_Float32", types.tf32}, {"_Float64", types.tf64}, {"_Float32x", types.tf64}, {"_Float64x", tldouble}};
+  for (auto& f : floats)
+    if (!cxx)
+      bind(strtab.intern(f.name), Ent::Typedef, f.ty, Loc());
   while (at < toks.n)
     if (!accept(T_SEMI))
       declaration(nullptr);
