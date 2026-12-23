@@ -474,6 +474,14 @@ FileOffs fileOffs(const Obj& o) {
   return f;
 }
 
+static void checkFits(const Obj& o, const ObjTarget& T, const Layout& L) {
+  u64 code = L.loadVA + (L.bssVA - L.roVA), data = L.bssVA + o.bss - L.roVA;
+  if (code > T.codeMem)
+    fatal("the program takes %llu bytes of code memory, %s has %llu", (unsigned long long)code, T.name, (unsigned long long)T.codeMem);
+  if (data > T.dataMem)
+    fatal("the data takes %llu bytes, %s has %llu", (unsigned long long)data, T.name, (unsigned long long)T.dataMem);
+}
+
 Layout layoutFile(const Obj& o, u64 base, u64 page) {
   FileOffs f = fileOffs(o);
   Layout L;
@@ -2043,6 +2051,8 @@ void buildElfShared(Vec<u8>& out, Obj& o, ObjTarget& T, const char* soname, bool
 
 bool writeElfExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug) {
   Layout L = T.dataVA ? harvardLayout(o, base, T.dataVA, T.maxAlign ? T.maxAlign : 16) : layoutFile(o, base, T.pageSize);
+  if (T.codeMem)
+    checkFits(o, T, L);
   checkDefined(o, T);
   link(o, T, L);
   Vec<u8> img;

@@ -3132,8 +3132,8 @@ struct Lower {
       } else if (s->ctor) {
         storeStruct(addr(l), s->e, l->ty, l->ty->align(), inUnion(l));
       } else if (l->ty->kind == Type::Struct || l->ty->kind == Type::Array) {
-        Inst* src = addr(s->e);
-        copyMem(addr(l), src, l->ty, s->e->ty, inUnion(l), inUnion(s->e));
+        Inst* to = addr(l);
+        copyMem(to, addr(s->e), l->ty, s->e->ty, inUnion(l), inUnion(s->e));
       } else {
         Inst* a = addr(l);
         Inst* val;

@@ -1,0 +1,54 @@
+// operands are evaluated left to right, whatever their type: an assignment's
+// place, then its value
+// modes: soft
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+import std;
+
+struct P {
+    i64 a, b;
+}
+
+struct N {
+    i64 k;
+    P p;
+}
+
+i64 seen;
+
+fn i64 at(i64 k) {
+    seen = seen * 10 + k;
+    k
+}
+
+fn P pair(i64 k) {
+    P p = { at(k), at(k + 1) };
+    p
+}
+
+fn i64, i64 two(i64 k) {
+    return at(k), at(k + 1);
+}
+
+fn show(*u8 what, i64 v) {
+    printf("%s %d %d\n", what, seen, v);
+    seen = 0;
+}
+
+fn isize main() {
+    [4]i64 s;
+    [4]P t;
+    [4]N n;
+    s[at(1)] = at(5);
+    show("scalar", s[1]);
+    t[at(1)] = pair(5);
+    show("struct", t[1].b);
+    n[at(2)].p = t[at(1)];
+    show("copy", n[2].p.a);
+    s[at(1)] += at(2);
+    show("update", s[1]);
+    s[at(2)], s[at(3)] = two(5);
+    show("results", s[3]);
+    show("operands", at(1) - at(2) * at(3));
+    0
+}

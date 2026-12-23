@@ -253,10 +253,10 @@ struct ObjTarget {
   u32 elfRelative = 0;
   bool pic = false;
   bool fixedLow = false;  // the code runs where it is linked, at addresses of 31 bits
-  bool dynRel = false;  // shared objects carry REL relocations (ARM; i386 by elfRel)
-  u32 elfDynWord = 0;   // their symbolic word relocation where it is not elfAbsWord
-  u8 hashEnt = 4;       // DT_HASH entry bytes (Alpha: 8, as BFD and glibc)
-  bool dynGp = false;   // DT_PLTGOT: the gp (LS_GP) of descriptors the loader makes (IA-64, PA-RISC)
+  bool dynRel = false;    // shared objects carry REL relocations (ARM; i386 by elfRel)
+  u32 elfDynWord = 0;     // their symbolic word relocation where it is not elfAbsWord
+  u8 hashEnt = 4;         // DT_HASH entry bytes (Alpha: 8, as BFD and glibc)
+  bool dynGp = false;     // DT_PLTGOT: the gp (LS_GP) of descriptors the loader makes (IA-64, PA-RISC)
   // relocations by the load address are elfRelative against a local section
   // symbol of the text (hppa64: BFD's __text_seg), not without a symbol
   bool relSegSym = false;
@@ -280,6 +280,7 @@ struct ObjTarget {
   // Harvard targets: the data runs at this address, its image loads into
   // the code memory after the text (0: one address space)
   u64 dataVA = 0;
+  u64 codeMem = 0, dataMem = 0;  // the device's bytes for each, 0: no limit
 
   virtual ~ObjTarget() {}
   virtual void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) = 0;

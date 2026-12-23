@@ -1209,6 +1209,11 @@ struct Expander : Rewriter {
   static bool sameOpnd(Inst* x, Inst* y) {
     return x == y || (x->op == Op::Const && y->op == Op::Const && x->ty == y->ty && x->imm == y->imm);
   }
+  Inst* mulCall(Inst* x, Inst* y) {
+    return call(W == 64 ? "__muldi3" : W == 32 ? "__mulsi3"
+                                               : "__mulhi3",
+                IT_W, x, y);
+  }
   // remainder without FT_REM: a - (a / b) * b, sharing an existing Div of the
   // same operands in the block (before or after i)
   RIVR_NOINLINE Inst* expandRem(Inst* i) {
@@ -1237,7 +1242,7 @@ struct Expander : Rewriter {
         }
       }
     }
-    Inst* r = w(Op::Sub, a, w(Op::Mul, q, b));
+    Inst* r = w(Op::Sub, a, has(FT_MUL) ? w(Op::Mul, q, b) : mulCall(q, b));
     if (i->imm == 32) {
       Inst* ext = raw(i->op == Op::RemS ? Op::SExt : Op::ZExt, r, nullptr);
       ext->imm = 32;
@@ -1386,9 +1391,7 @@ struct Expander : Rewriter {
         return w(Op::And, w(Op::Neg, x), y);
       if (has(FT_MUL) || ownProduct() || (has(FT_MULSTEP) && fewSteps(x, y, W)))
         return nullptr;
-      return call(W == 64 ? "__muldi3" : W == 32 ? "__mulsi3"
-                                                 : "__mulhi3",
-                  IT_W, i->args[0], i->args[1]);
+      return mulCall(i->args[0], i->args[1]);
     }
     // square root, fused multiply-add and division without instructions:
     // the helpers, those of the target are its sequences for the operation
@@ -1499,7 +1502,7 @@ struct Expander : Rewriter {
         return divide(i);
       if (Inst* r = divFast(i))
         return r;
-      if ((i->op == Op::RemS || i->op == Op::RemU) && !has(FT_REM) && has(FT_MUL))
+      if ((i->op == Op::RemS || i->op == Op::RemU) && !has(FT_REM))
         return expandRem(i);
       return nullptr;
     default: return nullptr;
@@ -1862,9 +1865,9 @@ bool expandCalls(const IRModule& m, const Inst* i) {
   case Op::FDiv: return !isVecTy(i->ty) && !(m.features & FT_FDIV);
   case Op::FRound: return !isVecTy(i->ty) && (!(m.features & FT_FROUND) || !(m.froundModes >> i->imm & 1));
   case Op::DivS:
-  case Op::DivU:
+  case Op::DivU: return i->ty == IT_W && !(m.features & FT_DIV);
   case Op::RemS:
-  case Op::RemU: return i->ty == IT_W && !(m.features & FT_DIV);
+  case Op::RemU: return i->ty == IT_W && (!(m.features & FT_DIV) || !(m.features & (FT_REM | FT_MUL)));
   default: return false;
   }
 }

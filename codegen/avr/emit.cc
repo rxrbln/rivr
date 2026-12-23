@@ -68,6 +68,7 @@ enum : u32 { IO_RAMPZ = 0x3b,
              IO_SMCR = 0x33,
              UCSR1B = 0xc9,
              UDR1 = 0xce,
+             RAMSTART = 0x200,
              RAMEND = 0x21ff };
 
 AVR::AVR() {
@@ -78,8 +79,10 @@ AVR::AVR() {
   elfMachine = 83;  // EM_AVR
   elfFlags = 6;     // E_AVR_MACH_AVR6: the ATmega2560's ISA, 3-byte return addresses
   pageSize = 2;
-  baseAddr = 0;       // the reset vector
-  dataVA = 0x800200;  // avr-gcc's data addresses, the SRAM from 0x200
+  baseAddr = 0;                  // the reset vector
+  dataVA = 0x800000 + RAMSTART;  // avr-gcc's data addresses
+  codeMem = 256 << 10;
+  dataMem = RAMEND + 1 - RAMSTART;
   dwarfSP = 32;
   dwarfRA = 36;
   elfAbs32 = 1;     // R_AVR_32

@@ -143,7 +143,7 @@ static void stackRoom(bool on) {
 #ifdef RIVR_HOST_TARGET
 extern "C"
 #endif
-int main(int argc, char** argv) {
+    int main(int argc, char** argv) {
 #ifdef _MSC_VER
   // the output's bytes as they are: no CR before each LF, in files open()
   // creates (the images) as on stdout
@@ -424,6 +424,8 @@ int main(int argc, char** argv) {
             bit = b;
         if (!bit)
           fatal("unknown feature '%.*s'", (int)n.size(), n.data());
+        if (bit == FT_FDIV)
+          fatal("no generic code replaces the feature '%.*s'", (int)n.size(), n.data());
         opt.noFeatures |= bit;
       }
     } else if (a == "--cpu") {
@@ -532,7 +534,7 @@ int main(int argc, char** argv) {
     for (const char* n : names)
       printf("--cpu\t+%s\n", n);
     for (u64 b = 1; b <= FT_LAST; b <<= 1)
-      if ((T->features & ~opt.noFeatures & b) && featureName(b)[0] != '?')
+      if ((T->features & ~opt.noFeatures & ~(u64)FT_FDIV & b) && featureName(b)[0] != '?')
         printf("--no-feature\t%s\n", featureName(b));
     delete T;
     return 0;
