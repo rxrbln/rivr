@@ -159,6 +159,7 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64 || krnl), krnl(krnl) {
   prefetchAhead = 256;
   prefetchLine = 64;
   cc = v9 ? CC_SPARC64 : CC_SPARC32;
+  longDouble = RF_QUAD;
   // the CFA is the caller's stack pointer (biased on V9), the return
   // address in %o7, after a save in %i7
   dwarfSP = SP;

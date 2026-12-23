@@ -177,6 +177,7 @@ static constexpr char names[] =
     "addv.v\0"
     "uaddlv.v\0"
     "addp.d\0"
+    "ins\0"
     "umov\0"
     "pmull\0"
     "bsl.v\0"
@@ -361,6 +362,7 @@ ARM::ARM(bool macos, bool krnl) {
   elfMachine = 183;  // EM_AARCH64
   abiExt = ABI_EXT_NONE;
   cc = CC_AAPCS64;
+  longDouble = RF_QUAD;
   shAdd = ~1ull;  // add with a shifted register
   fences = FENCES_ALL;
   features = FT_PREFETCH_OP | FT_FRINT | FT_UITOF | FT_UFTOI | FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FROUND |
@@ -638,6 +640,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
       {VUADDLV, scOp(OC_VALU)},
       {VADDP, scOp(OC_VALU)},
       {VUMOV, scOp(OC_VALU)},
+      {VINS, scOp(OC_VALU)},
       {VADDL, scOp(OC_VALU)},
       {VADDW, scOp(OC_VALU)},
       {ZADD, scOp(OC_VALU)},
@@ -1604,6 +1607,7 @@ struct A64Emitter : Emitter {
     EF_VLONG,
     EF_VADDV,
     EF_VDUP,
+    EF_VINS,
     EF_ZUNPK,
     EF_FRINT,
     EF_CMP,
@@ -1829,6 +1833,7 @@ struct A64Emitter : Emitter {
         {VDUPR, 0x4E000C00, EF_VDUP},
         {VDUPE, 0x4E000400, EF_VDUP},
         {VUMOV, 0x0E003C00, EF_VDUP},
+        {VINS, 0x4E181C00, EF_VINS},
         {ZUNPK, 0x05323800, EF_ZUNPK},
         {ZUZP1, 0x05206800, EF_ZUNPK},
         {ZRED, 0x04012000, EF_ZUNPK},
@@ -1932,6 +1937,7 @@ struct A64Emitter : Emitter {
         w |= (m.op == VFCVTL ? (u32)(m.imm & 1) << 30 | (u32)(m.imm >> 1 & 1) << 22 : (u32)(m.imm >> 2 & 1) << 30 | (u32)(m.imm & 3) << 22) |
              E(m.r[1]) << 5 | E(m.r[0]);
         break;
+      case EF_VINS: w |= E(m.r[2]) << 5 | E(m.r[0]); break;
       case EF_VDUP: {
         u32 imm5 = m.op == VDUPR   ? 1u << m.imm
                    : m.op == VDUPE ? (m.imm == 3 ? 2u : m.imm ? 8u

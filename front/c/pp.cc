@@ -8,8 +8,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-bool cNativeLongDouble(const Target& T) { return T.f128; }
-
 CTry* cSfinaeJmp = nullptr;
 CSaved* cSaved = nullptr;
 
@@ -2002,8 +2000,6 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__DBL_HAS_INFINITY__", "1");
   def("__DBL_HAS_QUIET_NAN__", "1");
   def("__DBL_HAS_DENORM__", "1");
-  // the 68881's exponent 0 is a normal number's too
-  bool ld80 = cNativeLongDouble(T), m68k = T.cc == CC_M68K;
   auto num = [&](const char* n, u64 v) { out.put(n).put(' ').putU64(v).put('\n'); };
   // the limits of <stdint.h>
   for (u32 b = 8; b <= 64; b *= 2) {
@@ -2031,25 +2027,25 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   num("__SIZEOF_FLOAT__", 4);
   num("__SIZEOF_DOUBLE__", 8);
   num("__SIZEOF_LONG_DOUBLE__", cLongDouble(T).bits / 8);
+  if (T.longDouble == RF_IBM)
+    def("__LONG_DOUBLE_IBM128__", "1"), def("__LONGDOUBLE128", "1");
+  if (T.longDouble == RF_IBM || (T.longDouble == RF_QUAD && (T.cc == CC_ALPHA || T.cc == CC_SPARC32)))
+    def("__LONG_DOUBLE_128__", "1");  // glibc's headers read it
   num("__SIZEOF_SIZE_T__", p64 ? 8 : 4);
   num("__SIZEOF_PTRDIFF_T__", p64 ? 8 : 4);
   num("__SIZEOF_WCHAR_T__", T.pe ? 2 : 4);
   num("__SIZEOF_WINT_T__", T.pe ? 2 : 4);
   num("__BIGGEST_ALIGNMENT__", cMaxAlign(T));
-  def("__LDBL_MANT_DIG__", ld80 ? "64" : "53");
-  def("__LDBL_DIG__", ld80 ? "18" : "15");
-  def("__LDBL_DECIMAL_DIG__", ld80 ? "21" : "17");
-  def("__LDBL_MIN_EXP__", m68k ? "(-16382)" : ld80 ? "(-16381)"
-                                                   : "(-1021)");
-  def("__LDBL_MAX_EXP__", ld80 ? "16384" : "1024");
-  def("__LDBL_MIN_10_EXP__", ld80 ? "(-4931)" : "(-307)");
-  def("__LDBL_MAX_10_EXP__", ld80 ? "4932" : "308");
-  def("__LDBL_MIN__", m68k ? "0x1p-16383L" : ld80 ? "0x1p-16382L"
-                                                  : "2.22507385850720138309023271733240406e-308L");
-  def("__LDBL_MAX__", ld80 ? "0x1.fffffffffffffffep16383L" : "1.79769313486231570814527423731704357e+308L");
-  def("__LDBL_EPSILON__", ld80 ? "0x1p-63L" : "2.22044604925031308084726333618164062e-16L");
-  def("__LDBL_DENORM_MIN__", m68k ? "0x1p-16446L" : ld80 ? "0x1p-16445L"
-                                                         : "4.94065645841246544176568792868221372e-324L");
+  // of the formats from double on (the 68881's exponent 0 is a normal number's too)
+  static const char* const names[] = {"MANT_DIG", "DIG", "DECIMAL_DIG", "MIN_EXP", "MAX_EXP", "MIN_10_EXP", "MAX_10_EXP", "MIN", "MAX", "EPSILON", "DENORM_MIN"};
+  static const char* const values[][countof(names)] = {
+      {"53", "15", "17", "(-1021)", "1024", "(-307)", "308", "0x1p-1022L", "0x1.fffffffffffffp1023L", "0x1p-52L", "0x1p-1074L"},
+      {"64", "18", "21", "(-16381)", "16384", "(-4931)", "4932", "0x1p-16382L", "0x1.fffffffffffffffep16383L", "0x1p-63L", "0x1p-16445L"},
+      {"64", "18", "21", "(-16382)", "16384", "(-4931)", "4932", "0x1p-16383L", "0x1.fffffffffffffffep16383L", "0x1p-63L", "0x1p-16446L"},
+      {"113", "33", "36", "(-16381)", "16384", "(-4931)", "4932", "0x1p-16382L", "0x1.ffffffffffffffffffffffffffffp16383L", "0x1p-112L", "0x1p-16494L"},
+      {"106", "31", "33", "(-968)", "1024", "(-291)", "308", "0x1p-969L", "0x1.fffffffffffff7ffffffffffff8p1023L", "0x1p-1074L", "0x1p-1074L"}};
+  for (u32 k = 0; k < countof(names); k++)
+    out.put("__LDBL_").put(names[k]).put("__ ").put(values[cLongDouble(T).bits > 64 ? T.longDouble - RF_64 : 0][k]).put('\n');
   def("__LDBL_HAS_INFINITY__", "1");
   def("__LDBL_HAS_QUIET_NAN__", "1");
   def("__LDBL_HAS_DENORM__", "1");
@@ -2113,8 +2109,8 @@ LongDouble cLongDouble(const Target& T) {
   if (T.pe)
     return {64, 0};
   switch (T.cc) {
-  case CC_I386: return {96, 4, RF_X87};
-  case CC_M68K: return {96, 2, RF_M68K};
+  case CC_I386: return {96, 4};
+  case CC_M68K: return {96, 2};
   case CC_SPARC32: return {128, 8};
   case CC_AAPCS32:
   case CC_O32:
@@ -2122,7 +2118,7 @@ LongDouble cLongDouble(const Target& T) {
   case CC_SH4:
   case CC_BPF: return {64, 0};
   case CC_AAPCS64: return {(u8)(T.macho ? 64 : 128), 0};
-  default: return {128, 0, T.f128 ? RF_X87 : RF_64};
+  default: return {128, 0};
   }
 }
 

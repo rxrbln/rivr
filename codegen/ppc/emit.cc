@@ -352,6 +352,7 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   prefetchLine = w32 ? 32 : 128;
   prefetchAhead = 256;
   cc = w32 ? CC_PPC32 : CC_ELFV2;
+  longDouble = RF_IBM;
   baseAddr = (!w32 && krnl) ? 0x1000000000ULL : 0x10000000ULL;
   // the 64-bit baseline (POWER4 level) scheduled for the 970, 32-bit for the 7400 (README.md, CPU models)
   schedModel = w32 ? "7400" : "970";

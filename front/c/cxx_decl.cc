@@ -311,9 +311,11 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
     return;
   }
   if (t->kind == Type::Float) {
-    b.put(t->plain() == tldouble ? "e" : t->bits == 32 ? "f"
-                                     : t->bits == 64   ? "d"
-                                                       : "DF16_");
+    // the 128-bit one where the ABI had one of 64 bits before
+    const bool wide = T.longDouble == RF_IBM || (T.longDouble == RF_QUAD && (T.cc == CC_ALPHA || T.cc == CC_SPARC32));
+    b.put(t->plain() == tldouble ? wide ? "g" : "e" : t->bits == 32 ? "f"
+                                                  : t->bits == 64   ? "d"
+                                                                    : "DF16_");
     return;
   }
   if (mi) {

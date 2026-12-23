@@ -22,15 +22,22 @@ struct Halves {
 };
 
 struct Legalizer : Rewriter {
-  u8 WT, HT;          // the type split, and the type of its halves
-  u32 H, lgH;         // bits of a half, log2
-  Vec<Halves> parts;  // by instruction id
-  Vec<i64> resIdx;    // new CallRes slot index by instruction id
+  u8 WT, HT;           // the type split, and the type of its halves
+  u32 H, lgH;          // bits of a half, log2
+  bool hiFirst;        // the high half at the lower address
+  bool doubles;        // an f128 is the sum of two doubles, the first the high half
+  u32 pairSlot = ~0u;  // for helper results through memory
+  Vec<Halves> parts;   // by instruction id
+  Vec<i64> resIdx;     // new CallRes slot index by instruction id
 
   Legalizer(IRModule& m, IRFunc* fn, u8 wt, u8 ht) : Rewriter(m, fn), WT(wt), HT(ht) {
-    H = intBits(wt, m.wordBits) / 2;
+    H = wt == IT_F128 ? 64 : intBits(wt, m.wordBits) / 2;
     lgH = H == 32 ? 5 : 4;
+    doubles = ht == IT_F64;
+    hiFirst = m.bigEndian || doubles;
   }
+  // (of an f128 the only constant is 0)
+  i64 high(i64 v) const { return H < 64 ? v >> H : 0; }
 
   Inst* kw(i64 v) { return konst(IT_W, v); }
   Inst* kh(i64 v) { return konst(HT, v); }
@@ -52,7 +59,7 @@ struct Legalizer : Rewriter {
   }
   RIVR_NOINLINE Halves P(Inst* v) {
     if (v->op == Op::Const && v->ty == WT)
-      return Halves{kh(v->imm), kh(v->imm >> H)};
+      return Halves{kh(v->imm), kh(high(v->imm))};
     if (v->id >= parts.n || !parts[v->id].lo)
       fatal("internal: wide value used before its definition");
     return parts[v->id];
@@ -78,8 +85,8 @@ struct Legalizer : Rewriter {
     for (u32 j = 0; j < n; j++)
       if (args[j]->ty == WT) {
         Halves p = P(args[j]);
-        words.push(p.lo);
-        words.push(p.hi);
+        words.push(doubles ? p.hi : p.lo);
+        words.push(doubles ? p.lo : p.hi);
       } else
         words.push(args[j]);
     Inst* c = mk(templ ? templ->op : Op::Call, ty == WT ? HT : ty);
@@ -90,9 +97,9 @@ struct Legalizer : Rewriter {
     // the result in pieces, CallRes may become dead
     if (ty == WT) {
       c->aux = 1;
-      Inst* hi = mk(Op::CallRes, HT, c);
-      hi->imm = 1;
-      setPair(old, c, hi);
+      Inst* second = mk(Op::CallRes, HT, c);
+      second->imm = 1;
+      setPair(old, doubles ? second : c, doubles ? c : second);
     }
     return c;
   }
@@ -311,7 +318,7 @@ struct Legalizer : Rewriter {
     first->vol = second->vol = i->vol;
     first->aux = second->aux = i->aux;
     first->tc = second->tc = i->tc;
-    if (M.bigEndian)
+    if (hiFirst)
       setPair(i, second, first);
     else
       setPair(i, first, second);
@@ -320,8 +327,8 @@ struct Legalizer : Rewriter {
     Inst* a = i->args[0];
     Halves v = P(i->args[1]);
     Inst* a2 = w(Op::Add, a, kw(H / 8));
-    Inst* s1 = mk(Op::Store, IT_VOID, a, M.bigEndian ? v.hi : v.lo);
-    Inst* s2 = mk(Op::Store, IT_VOID, a2, M.bigEndian ? v.lo : v.hi);
+    Inst* s1 = mk(Op::Store, IT_VOID, a, hiFirst ? v.hi : v.lo);
+    Inst* s2 = mk(Op::Store, IT_VOID, a2, hiFirst ? v.lo : v.hi);
     s1->size = s2->size = (u8)(H / 8);
     s1->vol = s2->vol = i->vol;
     s1->aux = s2->aux = i->aux;
@@ -385,13 +392,113 @@ struct Legalizer : Rewriter {
     setPair(i, r.lo, r.hi);
   }
 
+  // --- f128 as two 64-bit integers or two doubles, the arithmetic in comp/quad.cc ---
+
+  RIVR_NOINLINE Inst* quadCall(const char* name, Inst* const* args, u32 n, u8 ty, Inst* old) {
+    u32 fn = helperFunc(M, name);
+    if (ty != WT || !M.funcs[fn]->sret)
+      return call(fn, args, n, ty, old, nullptr);
+    // two i64 of 32-bit targets
+    if (pairSlot == ~0u) {
+      pairSlot = f->slots.n;
+      f->slots.push(Slot{16, 8});
+    }
+    Inst* s = mk(Op::Slot, IT_W);
+    s->imm = pairSlot;
+    Vec<Inst*> as;
+    as.push(s);
+    for (u32 k = 0; k < n; k++)
+      as.push(args[k]);
+    call(fn, as.p, as.n, IT_VOID, old, nullptr);
+    Inst *lo = h(Op::Load, s), *hi = h(Op::Load, w(Op::Add, s, kw(8)));
+    lo->size = hi->size = 8;
+    setPair(old, lo, hi);
+    return nullptr;
+  }
+  RIVR_NOINLINE Inst* quadCmp(Inst* i) { return quadCall("__rv_qcmp", i->args.p, 2, IT_W, i); }
+  // false: an operation on values of any type
+  RIVR_NOINLINE bool quad(Inst* i, Inst*& r) {
+    Inst* a = i->args.n ? i->args[0] : nullptr;
+    const u8 I64 = M.wordBits == 64 ? (u8)IT_W : (u8)IT_I64;
+    r = nullptr;
+    switch (i->op) {
+    case Op::FNeg:
+    case Op::FAbs: {
+      Halves x = P(a);
+      bool neg = i->op == Op::FNeg;
+      if (doubles && neg)
+        setPair(i, h(Op::FNeg, x.lo), h(Op::FNeg, x.hi));
+      else if (doubles)
+        quadCall("__rv_qabs", &a, 1, WT, i);
+      else
+        setPair(i, x.lo, h(neg ? Op::Xor : Op::And, x.hi, kh(neg ? INT64_MIN : INT64_MAX)));
+      return true;
+    }
+    case Op::FAdd: quadCall("__rv_qadd", i->args.p, 2, WT, i); return true;
+    case Op::FSub: quadCall("__rv_qsub", i->args.p, 2, WT, i); return true;
+    case Op::FMul: quadCall("__rv_qmul", i->args.p, 2, WT, i); return true;
+    case Op::FDiv: quadCall("__rv_qdiv", i->args.p, 2, WT, i); return true;
+    // 0 less, 1 equal, 2 greater, 3 unordered
+    case Op::FEq: r = w(Op::Eq, quadCmp(i), kw(1)); return true;
+    case Op::FNe: r = w(Op::Ne, quadCmp(i), kw(1)); return true;
+    case Op::FLt: r = w(Op::Eq, quadCmp(i), kw(0)); return true;
+    case Op::FLe: r = w(Op::LeU, quadCmp(i), kw(1)); return true;
+    case Op::FMin:
+    case Op::FMax: {
+      if (doubles) {
+        quadCall(i->op == Op::FMin ? "__rv_qmin" : "__rv_qmax", i->args.p, 2, WT, i);
+        return true;
+      }
+      Inst* c = w(Op::Eq, quadCmp(i), kw(i->op == Op::FMin ? 0 : 2));
+      Halves x = P(a), y = P(i->args[1]);
+      Inst *lo = h(Op::Select, c, x.lo), *hi = h(Op::Select, c, x.hi);
+      addArg(lo, y.lo);
+      addArg(hi, y.hi);
+      setPair(i, lo, hi);
+      return true;
+    }
+    case Op::FConv:
+      if (doubles && i->ty == IT_F64) {
+        r = P(a).hi;
+        return true;
+      }
+      if (i->ty != WT) {
+        r = quadCall(i->ty == IT_F32 ? "__rv_q_to_f32" : "__rv_q_to_f64", &a, 1, i->ty, i);
+        return true;
+      }
+      if (a->ty != IT_F64)
+        a = mk(Op::FConv, IT_F64, a);
+      if (doubles) {
+        setPair(i, kh(0), a);
+        return true;
+      }
+      quadCall("__rv_f64_to_q", &a, 1, WT, i);
+      return true;
+    case Op::IToF:
+      if (a->ty != I64) {
+        a = mk(Op::Ext64, I64, a);
+        a->sign = i->sign;
+      }
+      quadCall(i->sign ? "__rv_i64_to_q" : "__rv_u64_to_q", &a, 1, WT, i);
+      return true;
+    case Op::FToI:
+      r = quadCall(i->sign ? "__rv_q_to_i64" : "__rv_q_to_u64", &a, 1, I64, i);
+      if (i->ty != I64)
+        r = mk(Op::Trunc64, i->ty, r);
+      return true;
+    default: return false;
+    }
+  }
+
   // returns the replacement for a narrower or float result, or null
   RIVR_NOINLINE Inst* expand(Inst* i) {
     Inst* a = i->args.n ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     const char* sfx = mode();
+    if (Inst * r; WT == IT_F128 && quad(i, r))
+      return r;
     switch (i->op) {
-    case Op::Const: setPair(i, kh(i->imm), kh(i->imm >> H)); return nullptr;
+    case Op::Const: setPair(i, kh(i->imm), kh(high(i->imm))); return nullptr;
     case Op::Arg: {
       Inst *lo = h(Op::Arg, nullptr), *hi = h(Op::Arg, nullptr);
       u32 at = i->aux ? 2 * (i->aux - 1) : 0;
@@ -538,7 +645,7 @@ struct Legalizer : Rewriter {
         a0->size = 2;
         Inst* a1 = mk(Op::Load, IT_W, w(Op::Add, addr, kw(2)));
         a1->size = 2;
-        Inst *eLo = M.bigEndian ? a1 : a0, *eHi = M.bigEndian ? a0 : a1;
+        Inst *eLo = hiFirst ? a1 : a0, *eHi = hiFirst ? a0 : a1;
         crc.lo = w(Op::Xor, w(Op::Or, w(Op::ShrL, crc.lo, kw(8)), w(Op::Shl, crc.hi, kw(8))), eLo);
         crc.hi = w(Op::Xor, w(Op::ShrL, crc.hi, kw(8)), eHi);
       }
@@ -636,15 +743,15 @@ struct Legalizer : Rewriter {
         first->size = second->size = (u8)(n / 2);
         if (M.level)
           mk(Op::SlotEnd, IT_VOID)->imm = s->imm;
-        if (M.bigEndian)
+        if (hiFirst)
           setPair(i, second, first);
         else
           setPair(i, first, second);
         return nullptr;
       }
       Halves x = P(a);
-      Inst* t1 = mk(Op::Store, IT_VOID, s, M.bigEndian ? x.hi : x.lo);
-      Inst* t2 = mk(Op::Store, IT_VOID, s2, M.bigEndian ? x.lo : x.hi);
+      Inst* t1 = mk(Op::Store, IT_VOID, s, hiFirst ? x.hi : x.lo);
+      Inst* t2 = mk(Op::Store, IT_VOID, s2, hiFirst ? x.lo : x.hi);
       t1->size = t2->size = (u8)(n / 2);
       Inst* l = mk(Op::Load, i->ty, s);
       l->size = (u8)n;
@@ -712,8 +819,8 @@ struct Legalizer : Rewriter {
       f->slots.push(Slot{8, 8});
       Halves exp = P(i->args[1]);
       Inst* s2 = w(Op::Add, s, kw(4));
-      Inst* t1 = mk(Op::Store, IT_VOID, s, M.bigEndian ? exp.hi : exp.lo);
-      Inst* t2 = mk(Op::Store, IT_VOID, s2, M.bigEndian ? exp.lo : exp.hi);
+      Inst* t1 = mk(Op::Store, IT_VOID, s, hiFirst ? exp.hi : exp.lo);
+      Inst* t2 = mk(Op::Store, IT_VOID, s2, hiFirst ? exp.lo : exp.hi);
       t1->size = t2->size = 4;
       Inst* args[5] = {i->args[0], s, i->args[2], kw(5), kw(5)};
       call(helper("__atomic_compare_exchange_8"), args, 5, IT_W, i, nullptr);
@@ -722,7 +829,7 @@ struct Legalizer : Rewriter {
       l1->size = l2->size = 4;
       if (M.level)
         mk(Op::SlotEnd, IT_VOID)->imm = s->imm;
-      if (M.bigEndian)
+      if (hiFirst)
         setPair(i, l2, l1);
       else
         setPair(i, l1, l2);
@@ -840,7 +947,7 @@ struct Legalizer : Rewriter {
     };
     for (Inst* p : phis)
       for (Inst* a : p->args) {
-        Halves x = a->op == Op::Const ? Halves{entryK(a->imm), entryK(a->imm >> H)} : P(a);
+        Halves x = a->op == Op::Const ? Halves{entryK(a->imm), entryK(high(a->imm))} : P(a);
         addArg(parts[p->id].lo, x.lo);
         addArg(parts[p->id].hi, x.hi);
       }
@@ -849,6 +956,18 @@ struct Legalizer : Rewriter {
 };
 
 }  // namespace
+
+void legalizeQuad(IRModule& m, IRFunc* f) {
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && (i->ty == IT_F128 || (i->args.n && i->args[i->args.n - 1]->ty == IT_F128))) {
+        Legalizer L(m, f, IT_F128, m.longDouble == RF_IBM ? (u8)IT_F64 : m.wordBits == 64 ? (u8)IT_W
+                                                                                          : (u8)IT_I64);
+        L.run();
+        irCleanup(f);
+        return;
+      }
+}
 
 void legalize(IRModule& m, IRFunc* f) {
   // 64-bit integers into halves of 32 bits, those into words on 16-bit targets

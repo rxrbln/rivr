@@ -4,16 +4,6 @@
 #pragma once
 #include "ir.h"
 
-// the formats: IEEE 754's, the 80 bits of the x87 and of the 68881 (whose
-// exponent 0 scales one bit lower), and IBM's sum of two doubles
-enum RealFmt : u8 { RF_16,
-                    RF_32,
-                    RF_64,
-                    RF_X87,
-                    RF_M68K,
-                    RF_QUAD,
-                    RF_IBM };
-
 // hi:lo 2^(e - 128) with the top bit set. A result of the arithmetic has 128
 // bits, the last one set if any beyond it is: it rounds to every format once
 struct Real {

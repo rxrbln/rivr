@@ -956,6 +956,7 @@ RISCV::RISCV(bool rv64, bool krnl) : w64(rv64), krnl(krnl) {
   // RV64G (C: baseExts); divw, divuw, remw, remuw; Zbb adds rotates and byte reversal
   if (w64) {
     ext = EXT_F | EXT_D;
+    longDouble = RF_QUAD;
     features = floatOps | FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_MULHS | FT_DIV32;
   }
   // lanes of 8, 16 and 32 bits in words, until V

@@ -1856,8 +1856,8 @@ struct CParser : ConstHooks {
   const char* tn(Type* t) { return typeName(t); }
   void needComplete(Type* t, const Loc& l);
   u32 unevalDepth = 0;
-  // its arithmetic: x87's, or double's where the ABI makes them one
-  bool longDouble() const { return tldouble->bits == 64 || cNativeLongDouble(T); }
+  // its arithmetic, or double's where the ABI makes them one
+  bool longDouble() const { return tldouble->bits == 64 || T.longDouble != RF_64; }
   void checkFloatCast(Type* from, Type* to, const Loc& l) {
     noLongDouble(to, l);
     if (!unevalDepth && from == tldouble && to->isFloat() && to->bits == 16)
@@ -1986,9 +1986,9 @@ struct CParser : ConstHooks {
     return e;
   }
   RealFmt realFmt(Type* t) const {
-    return t->bits > 64 ? cLongDouble(T).fmt : t->bits == 64 ? RF_64
-                                           : t->bits == 32   ? RF_32
-                                                             : RF_16;
+    return t->bits > 64 ? (RealFmt)T.longDouble : t->bits == 64 ? RF_64
+                                              : t->bits == 32   ? RF_32
+                                                                : RF_16;
   }
   Expr* fnum(const Real& v, Type* t, const Loc& l) {
     Expr* e = mk(EK::Float, t == tldouble && !longDouble() ? types.tf64 : t, l);
@@ -2893,8 +2893,10 @@ struct CParser : ConstHooks {
   Expr* builtinCall(const BuiltinName& b) {
     Loc l = loc();
     at++;
-    expect(T_LPAREN);
     u32 w = b.bits ? b.bits : tulong->bits;
+    if (b.bi == BI_SQRT && w == 80 && T.longDouble >= RF_QUAD)  // no instruction
+      return libFn(strtab.intern("sqrtl"), "mm", tldouble, l);
+    expect(T_LPAREN);
     Type* t = b.fp                 ? (w == 32 ? types.tf32 : w == 80 && longDouble() ? tldouble
                                                                                      : types.tf64)
               : w == 16            ? types.tu16

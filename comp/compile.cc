@@ -426,10 +426,10 @@ RIVR_NOINLINE static void unsupportedOps(IRModule& M, Target& T, const Vec<u8>& 
       for (Inst* i : b->insts) {
         if (i->dead || any)
           continue;
-        bool fl = !fpu && isFloatTy(i->ty), ld = !T.f128 && i->ty == IT_F128;
+        bool fl = !fpu && isFloatTy(i->ty), ld = T.longDouble == RF_64 && i->ty == IT_F128;
         for (Inst* a : i->args) {
           fl |= !fpu && isFloatTy(a->ty);
-          ld |= !T.f128 && a->ty == IT_F128;
+          ld |= T.longDouble == RF_64 && a->ty == IT_F128;
         }
         bool at = !atomics && i->ty != IT_VOID && (i->op == Op::AtomicRmw || i->op == Op::AtomicCmpXchg);
         bool eh = !T.exceptions && i->op == Op::EhPtr;
@@ -867,6 +867,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.debug = opt.debug;
   M.abiExt = T.abiExt;
   M.cc = T.cc;
+  M.longDouble = T.longDouble;
   M.regStack = T.regStack;
   M.framePtr = T.framePtr;
   M.stackAlign = T.stackAlign;
@@ -2199,7 +2200,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   for (IRFunc* f : M.funcs)
     if (done[f->index])
       alignSlots(M, f);
-  if (!T.fpu || !T.f128 || !hasAtomics(M.features) || !T.exceptions)
+  if (!T.fpu || T.longDouble == RF_64 || !hasAtomics(M.features) || !T.exceptions)
     unsupportedOps(M, T, live, done);
   if (T.softFloat || T.softDouble) {
     for (IRFunc* f : M.funcs)
@@ -2209,6 +2210,12 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
       }
     softFloatSigs(M, T.softDouble);
     verifyIR(M, opt, "softfp", &done);
+  }
+  if (T.longDouble >= RF_QUAD) {
+    for (IRFunc* f : M.funcs)
+      if (done[f->index])
+        legalizeQuad(M, f);
+    verifyIR(M, opt, "quad", &done);
   }
   if (T.fpAligned || !(M.features & FT_MISALIGNED))
     for (IRFunc* f : M.funcs)
@@ -2290,6 +2297,11 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       }
       if (!loadOnce(m, path))
         fatal("cannot open '%s'", path);
+    }
+    if (cFiles.n && T.longDouble >= RF_QUAD) {
+      extern const char *preludeQuad, *preludeDoubles;
+      const char* src = T.longDouble == RF_IBM ? preludeDoubles : preludeQuad;
+      parseSource(m, "<builtin>", src, (u32)std::string_view(src).size());
     }
     loadImports(m, opt, T.name);
     for (Vec<Token>& t : srcToks) {

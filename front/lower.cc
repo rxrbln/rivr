@@ -16,7 +16,7 @@
 static constexpr u32 MAX_CLASSIFIED = 64;
 // scalar fields of an aggregate at their offsets, overlapping in unions;
 // depth 1 are its own fields, in marks those within arrays (1) and unions (2)
-static void abiLeaves(Type* t, u32 base, AbiArg& a, u32 depth = 0, u8 in = 0) {
+static void abiLeaves(Type* t, u8 cc, u32 base, AbiArg& a, u32 depth = 0, u8 in = 0) {
   Vec<AbiLeaf>& out = a.leaves;
   bool own = depth == 1;
   switch (t->kind) {
@@ -25,17 +25,25 @@ static void abiLeaves(Type* t, u32 base, AbiArg& a, u32 depth = 0, u8 in = 0) {
     for (Field& fl : t->sd->fields) {
       if (base + fl.off >= MAX_CLASSIFIED && !a.multi)
         break;
-      abiLeaves(fl.ty, base + (u32)fl.off, a, depth + 1, in | (t->sd->isUnion ? 2 : 0));
+      abiLeaves(fl.ty, cc, base + (u32)fl.off, a, depth + 1, in | (t->sd->isUnion ? 2 : 0));
       if (fl.begins != 1)
         out.back().begins = fl.begins;
     }
     break;
   case Type::Array:
     for (u64 k = 0; k < t->len && (a.multi || base + k * t->elem->size() < MAX_CLASSIFIED); k++)
-      abiLeaves(t->elem, base + (u32)(k * t->elem->size()), a, depth + 1, in | 1);
+      abiLeaves(t->elem, cc, base + (u32)(k * t->elem->size()), a, depth + 1, in | 1);
     break;
-  // f16 passes as its bits (no C ABI for _Float16 yet)
-  case Type::Float: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->bits == 16 ? (u8)AK_UINT : (u8)AK_FLOAT, own, in}); break;
+  // f16 passes as its bits (no C ABI for _Float16 yet), the two doubles of
+  // PowerPC and the registers of SPARC V9 as such
+  case Type::Float:
+    if (t->bits > 64 && (cc == CC_ELFV2 || cc == CC_PPC32 || cc == CC_SPARC64)) {
+      out.push(AbiLeaf{base, 8, AK_FLOAT, own, in});
+      out.push(AbiLeaf{base + 8, 8, AK_FLOAT, own, in});
+      break;
+    }
+    out.push(AbiLeaf{base, (u8)(t->bits / 8), t->bits == 16 ? (u8)AK_UINT : (u8)AK_FLOAT, own, in});
+    break;
   case Type::Int: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->sign ? (u8)AK_INT : (u8)AK_UINT, own, in}); break;
   case Type::Bool: out.push(AbiLeaf{base, 1, AK_UINT, own, in}); break;
   case Type::Ptr:
@@ -53,7 +61,7 @@ void abiAggregate(Type* t, u8 cc, AbiArg& a) {
   a.complex = t->sd->complex;
   a.nonTrivial = t->sd->nonTrivial;
   if (a.size <= MAX_CLASSIFIED || a.multi || cc == CC_N64)
-    abiLeaves(t, 0, a);
+    abiLeaves(t, cc, 0, a);
 }
 
 namespace {
@@ -1654,13 +1662,25 @@ struct Lower {
   Vec<u8> sigDone;
   Inst* sretPtr = nullptr;  // the hidden result pointer of this function
 
+  // a long double in halves passes as an aggregate of 16 bytes
+  bool halves(Type* t) const { return t->kind == Type::Float && t->bits > 64 && M.longDouble >= RF_QUAD; }
+  bool aggregate(Type* t) const { return t->kind == Type::Struct || halves(t); }
   RIVR_NOINLINE void abiArg(Type* t, AbiArg& a) {
     if (t->kind == Type::Struct && t->sd->transparent && t->sd->fields.n) {
       abiArg(t->sd->fields[0].ty, a);
       return;
     }
+    if (halves(t)) {
+      a.size = 16;
+      a.align = a.natAlign = M.longDouble == RF_IBM ? 8 : 16;
+      a.extended = true;
+      a.even = t == types.tquadarg;
+      abiLeaves(t, M.cc, 0, a, 1);
+      return;
+    }
     if (t->kind == Type::Struct) {
       abiAggregate(t, M.cc, a);
+      a.even = t->sd->variadic && a.align >= 16;
       return;
     }
     a.ty = t->kind == Type::Void ? (u8)IT_VOID : t->isFloat() && t->bits == 16 ? (u8)IT_W
@@ -1781,7 +1801,7 @@ struct Lower {
   }
   // the pieces of an argument of type t from expression e
   RIVR_NOINLINE void argPieces(Expr* e, Type* t, const AbiPart& p, Vec<Inst*>& out) {
-    if (t->kind != Type::Struct) {
+    if (!aggregate(t)) {
       Inst* v = toAbi(rval(e), t);
       const AbiPiece& x = p.pieces[0];
       out.push(x.ty != v->ty ? bits(v, x.ty, x.size) : v);
@@ -1790,8 +1810,11 @@ struct Lower {
     // a copy: by reference, or loaded in pieces within its padded slot
     u32 sl = newSlot(t);
     Inst* tmp = slotAt(sl);
-    storeStruct(tmp, e, t, f->slots[sl].align);
-    if (Func* dtor = fn->cxx ? nullptr : t->plain()->sd->dtor) {
+    if (halves(t))
+      store(tmp, rval(e), t, typeClass(t));
+    else
+      storeStruct(tmp, e, t, f->slots[sl].align);
+    if (Func* dtor = fn->cxx || halves(t) ? nullptr : t->plain()->sd->dtor) {
       TempDtor td{dtor, tmp, defers.n};
       td.arg = true;
       tempDtors.push(td);
@@ -1843,6 +1866,22 @@ struct Lower {
   Vec<Inst*> loadPieces(Inst* src, Type* t, Type* from, bool srcUnion) {
     Inst* tmp = slotAt(newSlot(t));
     copyMem(tmp, src, t, from, false, srcUnion);
+    return retLoaded(tmp);
+  }
+  RIVR_NOINLINE void leaveHalves(Inst* v, u32 tm) {
+    const u8 tc = typeClass(fn->ret);
+    if (sigOf(fn).sret) {
+      runTempDtors(tm);
+      runDefers(0, nullptr, 0);
+      store(sretPtr, v, fn->ret, tc);
+      emitRet(sretValue());
+      return;
+    }
+    Inst* tmp = slotAt(newSlot(fn->ret));
+    store(tmp, v, fn->ret, tc);
+    leaveFn(tm, retLoaded(tmp));
+  }
+  Vec<Inst*> retLoaded(Inst* tmp) {
     Vec<Inst*> vs;
     for (const AbiPiece& x : sigOf(fn).ret.pieces)
       vs.push(loadPiece(tmp, x));
@@ -1898,11 +1937,15 @@ struct Lower {
     u64 high = 0;
     if (e->k == EK::Float && e->sym)
       memcpy(&high, S(e->sym), sizeof high);
-    u32 n = (u32)t->size(), hi = M.bigEndian ? 10 : 8;  // the 68881's 16 zero bits below the exponent
+    const bool extended = e->k == EK::Float && t->plain()->bits > 64;
+    // the first double at the lower address
+    if (extended && M.longDouble == RF_IBM && M.bigEndian)
+      std::swap(v, high);
+    u32 n = (u32)t->size(), hi = extended && M.longDouble == RF_M68K ? 10 : 8;  // the 68881's 16 zero bits below the exponent
     for (u32 j = 0; j < n; j++) {
       u32 b = M.bigEndian ? n - 1 - j : j;
-      out[at + j] = b < 8 ? (u8)(v >> (8 * b)) : b - hi < 2 ? (u8)(high >> (8 * (b - hi)))
-                                                            : 0;
+      out[at + j] = b < 8 ? (u8)(v >> (8 * b)) : b < hi ? 0
+                                                        : (u8)(high >> (8 * (b - hi)));
     }
   }
   // the element that value k of an ArrayLit is for
@@ -2652,7 +2695,7 @@ struct Lower {
     // the callee may read and write any slot whose address escaped
     memSync();
     mem.clear();
-    if (ret->kind != Type::Struct) {
+    if (!aggregate(ret)) {
       c->ty = half(ret) ? (u8)IT_W : ity(ret);
       // rivr callees return narrow results normalized (except RV64 u32 and
       // above retBits); external/indirect callees (e.g. libc) and another
@@ -2665,7 +2708,7 @@ struct Lower {
     }
     if (s.sret) {
       c->ty = s.retPtr ? (u8)IT_W : (u8)IT_VOID;
-      return res;
+      return halves(ret) ? load(res, ret, typeClass(ret)) : res;
     }
     // the result pieces, the first the call's value, into a copy
     const Vec<AbiPiece>& ps = s.ret.pieces;
@@ -2689,7 +2732,7 @@ struct Lower {
     res = slotAt(newSlot(ret));
     for (u32 k = 0; k < ps.n; k++)
       storePiece(res, rs[k], ps[k]);
-    return res;
+    return halves(ret) ? load(res, ret, typeClass(ret)) : res;
   }
 
   // an index as a word: C's sums and products of ints do not overflow, so in
@@ -3668,6 +3711,11 @@ struct Lower {
       }
       Inst* v = s->e ? toAbi(rval(s->e), fn->ret) : mainVoid ? cnst(0)
                                                              : nullptr;
+      if (v && halves(fn->ret)) {
+        leaveHalves(v, tm);
+        deadBlock();
+        break;
+      }
       Vec<Inst*> vs;
       if (v)
         vs.push(v);
@@ -4226,6 +4274,14 @@ struct Lower {
         else
           for (const AbiPiece& x : p.pieces)
             storePiece(sa, pargs[q++], x);
+        continue;
+      }
+      if (halves(v->ty)) {
+        Inst* sa = p.indirect ? pargs[q++] : slotAt(newSlot(v->ty));
+        for (const AbiPiece& x : p.pieces)
+          if (!p.indirect)
+            storePiece(sa, pargs[q++], x);
+        bind(v, load(sa, v->ty, typeClass(v->ty)));
         continue;
       }
       Inst* a = pargs[q++];

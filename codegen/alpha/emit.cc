@@ -325,6 +325,7 @@ Alpha::Alpha(bool krnl) : krnl(krnl) {
   dwarfRA = RA;
   abiExt = ABI_EXT_SEXT32;
   cc = CC_ALPHA;
+  longDouble = RF_QUAD;
   shAdd = shSub = 0xc;                                                             // s4addq, s8addq, s4subq, s8subq
   features = FT_PREFETCH_OP | FT_ATOMIC | FT_MUL | FT_SELECT | FT_FDIV | FT_ANDN;  // EV56: no division, FIX adds sqrt and register moves
   elfAbs32 = 1;                                                                    // R_ALPHA_REFLONG

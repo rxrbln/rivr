@@ -472,9 +472,12 @@ struct Sel : ISel {
   // bits 0-7 are $4-$11, 8-15 f12-f19, P_RET's the result registers
   static u32 argReg(const ArgLoc& l) { return l.fp ? F12 + l.reg : A0 + l.reg; }
   static u32 argBit(u32 r) { return r >= F0 ? 1u << (AUX_REGS + r - F12) : 1u << (r - A0); }
-  static u32 resReg(const ArgLoc& l) { return l.fp ? F0 + 2 * l.reg : l.reg < 2 ? V0 + l.reg
-                                                                                : A0 + l.reg - 2; }
-  static u32 resBit(const ArgLoc& l) { return 1u << (l.fp ? AUX_REGS + l.reg : l.reg); }
+  // (high: f1, the second half of a struct of one long double)
+  static u32 resReg(const ArgLoc& l) { return l.high ? F0 + 1 : l.fp    ? F0 + 2 * l.reg
+                                                            : l.reg < 2 ? V0 + l.reg
+                                                                        : A0 + l.reg - 2; }
+  static u32 resBit(const ArgLoc& l) { return 1u << (l.high ? 2 * AUX_REGS : l.fp ? AUX_REGS + l.reg
+                                                                                  : l.reg); }
   u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
   u32 abiArgReg(const ArgLoc& l) override { return argReg(l); }
   void abiMoveArg(const ArgLoc& l, u32 val, u8 ty, bool) override {

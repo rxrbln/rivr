@@ -62,6 +62,7 @@ RIVR_NOINLINE void Types::init(u32 pb, u32 ma) {
   tf32 = mkFloat(32);
   tf64 = mkFloat(64);
   tcount = mkInt(32, false);
+  tquadarg = mkFloat(128);
 }
 
 Type* Types::ptr(Type* e) {

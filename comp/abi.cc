@@ -465,12 +465,12 @@ struct Abi {
         place(false);
       return;
     case CC_ELFV2: {
-      if (!a.complex)
-        evenSlot(a);
       if (complexFloat(a, p))
         return;
-      u32 s;
-      if (u32 n = homogeneous(a, 8, s)) {
+      u32 s, n = homogeneous(a, 8, s);
+      if (!a.complex && !n)
+        evenSlot(a);
+      if (n) {
         // members beyond f13 in their doubleword's integer register (before a
         // float that shares it) or on the stack, right-justified below one
         u32 nf = std::min(n, 13 - fr), pad = M.bigEndian && a.size < 8 ? 8 - a.size : 0;

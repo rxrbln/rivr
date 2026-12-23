@@ -1370,6 +1370,28 @@ struct Sel : ISel {
 
   u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
   u32 abiArgReg(const ArgLoc& l) override { return argReg(l); }
+  // a word in a half of a float register
+  void half(u32 d, u32 r, bool high) {
+    if (high)
+      putIA(VUMOV, d, r, 24, 1);
+    else
+      putI(FMOV_XF, d, r, 1);
+  }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8 ty, bool) override {
+    u32 d = abiArgReg(l);
+    if (l.high)
+      put2(VINS, d, val);
+    else if (l.fp && ty == IT_W)
+      putI(FMOV_FX, d, val, 1);
+    else
+      selMov(d, val, ty);
+  }
+  void abiMoveRet(u32 d, const ArgLoc& l, u8 ty) override {
+    if (l.fp && ty == IT_W)
+      half(d, abiRetReg(l), l.high);
+    else
+      selMov(d, abiRetReg(l), ty);
+  }
   void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
   bool tailOk(Inst* i) override { return true; }
@@ -2628,7 +2650,7 @@ struct Sel : ISel {
     case ::Op::Slot:
     case ::Op::Global:
     case ::Op::Func: break;
-    case ::Op::CallRes: putMov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
+    case ::Op::CallRes: abiMoveRet(v(i), callSig(i->args[0]).rets[(u32)i->imm], i->ty); break;
     case ::Op::Sp: putI(ADDI, v(i), SP, 0); break;
     case ::Op::Alloca: {
       u32 out = (mf.outArgs + 15) & ~15u;
@@ -2670,7 +2692,12 @@ struct Sel : ISel {
       putS(STRW, ap, vo, 28);
       break;
     }
-    case ::Op::Arg: stdArg(i); break;
+    case ::Op::Arg:
+      if (const ArgLoc& l = paramLoc(i); l.fp && !l.stack && i->ty == IT_W)
+        half(v(i), abiArgReg(l), l.high);
+      else
+        stdArg(i);
+      break;
     case ::Op::Bitcast:
       if (isFloatTy(i->ty))
         putI(FMOV_FX, v(i), reg(a), ftype(i->ty));
@@ -3075,7 +3102,22 @@ struct Sel : ISel {
     case ::Op::CondBr: branch(i); break;
     // the table holds the targets' offsets from its start
     case ::Op::JumpTable: stdJumpTable(i, {ADRB, LDRSW, ADD, BRR, 0, 0, 0, JT_IDX}); break;
-    case ::Op::Ret: stdRet(i, P_RET); break;
+    case ::Op::Ret: {
+      if (!i->args.n || !f.abi.rets[0].fp || i->args[0]->ty != IT_W) {
+        stdRet(i, P_RET);
+        break;
+      }
+      Vec<u32> vals;
+      for (Inst* x : i->args)
+        vals.push(reg(x));
+      u32 aux = 0;
+      for (u32 k = 0; k < vals.n; k++) {
+        abiMoveArg(f.abi.rets[k], vals[k], IT_W, false);
+        aux |= abiRetBit(f.abi.rets[k]);
+      }
+      putP(P_RET).aux = aux;
+      break;
+    }
     default: fatal("internal: unexpected '%s' for this target", opName(i->op));
     }
   }
@@ -3099,7 +3141,7 @@ struct Sel : ISel {
         m.sym = f.vaSaveSlot;
       }
       for (u32 k = 0; k < 8; k++) {
-        MInst& m = putS(STRD, SP, V0 + k, 64 + (i64)k * 16);
+        MInst& m = putS(STRQ, SP, V0 + k, 64 + (i64)k * 16);
         m.flags = MF_FRAME;
         m.sym = f.vaSaveSlot;
       }

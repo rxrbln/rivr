@@ -143,6 +143,7 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   picObjects = false;
   startSym = "__start";  // the default entry of MIPS linkers
   cc = n64 ? CC_N64 : CC_O32;
+  longDouble = n64 ? RF_QUAD : RF_64;
   // n64 keeps 32-bit values sign extended, also unsigned ones
   abiExt = n64 ? ABI_EXT_SEXT32 : ABI_EXT_TYPE;
   // MIPS IV has conditional moves; misaligned words need lwl/lwr pairs.
@@ -231,13 +232,13 @@ bool MIPS::enableExt(ExtQuery q) {
 }
 
 // implicit operands: P_ENTRY and P_CALL aux bits 0-7 for $4-$11, 8-15 for
-// f12-f19; P_RET's bits the result registers (v0, v1, a0..; f0, f2, ...)
+// f12-f19; P_RET's bits the result registers (v0, v1, a0..; f0, f2, ..., f1)
 void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   static constexpr u8 regs[] = {A0, A0 + 1, A0 + 2, A0 + 3, A0 + 4, A0 + 5, A0 + 6, A0 + 7,
                                 F12, F12 + 1, F12 + 2, F12 + 3, F12 + 4, F12 + 5, F12 + 6, F12 + 7};
   static constexpr u8 rets[] = {V0, V0 + 1, A0, A0 + 1, A0 + 2, A0 + 3, A0 + 4, A0 + 5,
-                                F0, F0 + 2, F0 + 4, F0 + 6, F0 + 8, F0 + 10, F0 + 12, F0 + 14};
-  static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0xffffu, countof(rets), rets};
+                                F0, F0 + 2, F0 + 4, F0 + 6, F0 + 8, F0 + 10, F0 + 12, F0 + 14, F0 + 1};
+  static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0x1ffffu, countof(rets), rets};
   if (stdOperands(m, co, uses, defs, clobber)) {
     // pic: t9 holds the function's address at its entry
     if (m.op == P_ENTRY && pic)

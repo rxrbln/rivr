@@ -3458,7 +3458,7 @@ Expr* CParser::bitMember(Expr* e, const Member_& x, bool vol, const Loc& l) {
 static Type* asUnion(Type* t) {
   StructDecl* d = types.A.make<StructDecl>();
   d->name = t->sd->name;
-  d->isUnion = true;
+  d->isUnion = d->variadic = true;
   Vec<Field> fs;
   fs.add().ty = t->plain();
   d->fields = types.A.slice(fs);
@@ -3525,7 +3525,7 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
   for (u32 i = np; i < av.n; i++) {
     // RISC-V psABI: variadic floats in the integer registers, also those of structs,
     // as in unions
-    if (riscv && ts[i]->kind == Type::Struct && !ts[i]->sd->isUnion) {
+    if (riscv && ts[i]->kind == Type::Struct && (!ts[i]->sd->isUnion || ts[i]->align() >= 16)) {
       ts[i] = asUnion(ts[i]);
       Vec<Stmt*> ss;
       Expr* o = av[i];
@@ -3538,7 +3538,9 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
       o = deref(retype(addrOf(o, types.ptr(o->ty)), types.ptr(ts[i])), l);
       av[i] = ss.n ? seq(ss, o) : o;
     }
-    if (riscv && ts[i]->isFloat()) {
+    if (n == "rv64" && ts[i]->isFloat() && ts[i]->bits > 64)
+      ts[i] = types.tquadarg;
+    else if (riscv && ts[i]->isFloat()) {
       Expr* b = mk(EK::Call, types.ti64, av[i]->loc);
       b->builtin = BI_BITCAST;
       Vec<Expr*> one;

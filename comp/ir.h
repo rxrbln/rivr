@@ -269,6 +269,15 @@ enum IType : u8 {
   IT_VF64,
   IT_VF16,
 };
+// floating-point formats: IEEE 754's, the 80 bits of the x87 and of the 68881
+// (whose exponent 0 scales one bit lower), and IBM's sum of two doubles
+enum RealFmt : u8 { RF_16,
+                    RF_32,
+                    RF_64,
+                    RF_X87,
+                    RF_M68K,
+                    RF_QUAD,
+                    RF_IBM };
 constexpr u32 VEC_TYPES = IT_VF16 - IT_V8 + 1;  // IT_V8 .. IT_VF16
 inline bool isFloatTy(u8 t) { return t >= IT_F16 && t <= IT_F128; }
 inline bool isWideTy(u8 t) { return t == IT_I64 || t == IT_I32; }
@@ -1033,6 +1042,7 @@ struct IRModule {
   bool fpAligned = false;      // Target::fpAligned: misaligned float accesses as integers
   AddrModes addr;              // the target's address modes
   u8 cc = 0;                   // CallConv of the target
+  u8 longDouble = RF_64;       // Target::longDouble
   u64 features = 0;            // Feature bits of the target
   VecUnit vec;                 // the target's vector unit (FT_VEC)
   bool debug = false;
@@ -1384,6 +1394,7 @@ void expandHalf(IRModule& m, IRFunc* f);
 // IEEE 754 soft-float lowering for targets without an FPU (comp/softfp.cc)
 void lowerSoftFloat(IRModule& m, IRFunc* f, bool doubles);
 void softFloatSigs(IRModule& m, bool doubles);
+void legalizeQuad(IRModule& m, IRFunc* f);
 // whether the generic expansion may turn i into a call of a runtime helper
 bool expandCalls(const IRModule& m, const Inst* i);
 // the helper of a float operation without instructions

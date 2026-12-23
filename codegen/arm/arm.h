@@ -206,6 +206,7 @@ enum Op : u16 {
   VADDV,    // d, n: addv <v>d, vn.<t>; imm = sz | (q << 2)
   VUADDLV,  // d, n: uaddlv <v>d, vn.<t>; imm = sz (0 16b, 1 8h, 2 4s)
   VADDP,    // d, n: addp dd, vn.2d (scalar pairwise)
+  VINS,     // d, d, n: ins vd.d[1], xn
   VUMOV,    // rd, n: umov wd/xd, vn.<T>[idx]; imm = imm5, aux = Q (0 W, 1 X)
   VPMULL,   // d, n, m: pmull vd.1q, vn.1d, vm.1d (64x64->128)
   VBSL,     // d, d, n, m: bsl vd.16b, vn.16b, vm.16b (d = (n & d) | (m & ~d))

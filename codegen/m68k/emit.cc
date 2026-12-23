@@ -172,7 +172,7 @@ M68K::M68K() {
   elfRelative = 22;           // R_68K_RELATIVE, with pic
   pageSize = 0x2000;          // binutils' maximum page size of m68k
   cc = CC_M68K;
-  f128 = true;
+  longDouble = RF_M68K;
   baseAddr = 0x10000000;
   maxAlign = 2;
   // d6, d7, a5, a6, fp6 and fp7 are the spill scratch registers (callee saved)

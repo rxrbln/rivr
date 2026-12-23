@@ -152,6 +152,34 @@ F(int upperZero(char* p, unsigned n), unsigned (*volatile f)(char*) = (unsigned 
 F(char* wrapped(char* p, unsigned n), return p + n;)
 #endif
 
+// long doubles of 128 bits, only moved: their arithmetic takes the C compiler's library
+// (rv32: not supported yet)
+#if defined(COMPLEX) && __LDBL_MANT_DIG__ > 64 && __riscv_xlen != 32
+struct OneLong { long double x; };
+struct TwoLongs { int a; long double x, y; };
+F(long double quadArg(int k, long double a, double d, struct OneLong s, struct TwoLongs t, long double b, _Complex long double c, int l, long double e),
+  return k == 0 ? a : k == 1 ? s.x : k == 2 ? t.y : k == 3 ? b : k == 4 ? __imag__ c : l == 7 && d == 0.5 ? e : 0;)
+F(struct OneLong quadOne(struct OneLong a, long double b), a.x = b; return a;)
+F(struct TwoLongs quadTwo(struct TwoLongs a, int k), long double t = a.x; a.x = a.y; a.y = t; a.a += k; return a;)
+F(_Complex long double quadComplex(long double a, _Complex long double b), __real__ b = a; return b;)
+// from odd registers and slots on
+union LongInt { long double x; int i; };
+F(int quadOdd(int a, struct OneLong s, int b, union LongInt t, int c, long double* out),
+  out[0] = s.x; out[1] = t.x; return a + b * 10 + c * 100;)
+#if defined(__aarch64__) || (defined(__riscv) && (defined(CALLER) ? defined(__rivr__) : !defined(__rivr__)))
+#define VAQUAD
+F(int vaQuad(int n, ...),
+  va_list ap; va_start(ap, n); struct OneLong s = va_arg(ap, struct OneLong); int r = n + va_arg(ap, int) * 10;
+  long double x = va_arg(ap, long double); union LongInt t = va_arg(ap, union LongInt); r += va_arg(ap, int) * 100;
+  struct OneLong* out = va_arg(ap, struct OneLong*); out[0] = s; out[1].x = x; out[2].x = t.x; va_end(ap); return r;)
+#ifdef __aarch64__
+F(int vaQuads(int n, ...),
+  va_list ap; va_start(ap, n); _Complex long double z = va_arg(ap, _Complex long double); int r = n + va_arg(ap, int) * 10;
+  r += (int)va_arg(ap, double) * 100; *va_arg(ap, _Complex long double*) = z; va_end(ap); return r;)
+#endif
+#endif
+#endif
+
 // i386: integers in eax, edx and ecx, the first that does not fit ends them
 #if defined(__i386__) && !defined(_WIN32)
 #define REGPARM(n) __attribute__((regparm(n)))
@@ -164,6 +192,15 @@ F(REGPARM(1) int regOne(int* a, int b), return *a + b * 10;)
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
 
+static int differ(const void* a, const void* b) {
+  for (int k = 0; k < 16; k++)
+    if (((const volatile char*)a)[k] != ((const volatile char*)b)[k]) return 1;
+  return 0;
+}
+__attribute__((weak)) void* memcpy(void* d, const void* s, __SIZE_TYPE__ n) {
+  for (; n; n--) ((volatile char*)d)[n - 1] = ((const char*)s)[n - 1];
+  return d;
+}
 int check(void) {
   int k = opaque;
 #ifdef VARIADIC
@@ -257,6 +294,34 @@ int check(void) {
   if (__real__ z != 1 || __imag__ z != 2 || __real__ w != 3 || __imag__ w != 4) return 17;
   if (complexArg(z, w, 5) != 54321) return 18;
   if (complexMany(1 * k, w, complexF(3 * k, 7), z, 6, w) != 462341) return 29;
+#endif
+#if defined(COMPLEX) && __LDBL_MANT_DIG__ > 64 && __riscv_xlen != 32
+  static const long double val[] = { 0.1L, -0.2L, 0.3L, 0.4L, 0.7L, 1.1L };
+  struct OneLong q1 = { val[1] };
+  struct TwoLongs q2 = { 5, val[4], val[2] };
+  _Complex long double qc;
+  __real__ qc = val[0];
+  __imag__ qc = val[4];
+  for (int j = 0; j < 6; j++) {
+    long double x = quadArg(j * k, val[0], 0.5, q1, q2, val[3], qc, 7, val[5]);
+    if (differ(&x, &val[j])) return 30 + j;
+  }
+  q1 = quadOne(q1, val[5]);
+  q2 = quadTwo(q2, k);
+  qc = quadComplex(val[3], qc);
+  if (differ(&q1.x, &val[5]) || q2.a != 6 || differ(&q2.x, &val[2]) || differ(&q2.y, &val[4])) return 36;
+  if (differ(&qc, &val[3]) || differ((char*)&qc + 16, &val[4])) return 37;
+  long double got[3];
+  union LongInt qi;
+  qi.x = val[3];
+  q1.x = val[1];
+  if (quadOdd(1, q1, 2 * k, qi, 3, got) != 321 || differ(&got[0], &val[1]) || differ(&got[1], &val[3])) return 38;
+#ifdef VAQUAD
+  if (vaQuad(1, q1, 2 * k, val[4], qi, 3, got) != 321 || differ(&got[0], &val[1]) || differ(&got[1], &val[4]) || differ(&got[2], &val[3])) return 39;
+#ifdef __aarch64__
+  if (vaQuads(1, qc, 2 * k, 3.0, got) != 321 || differ(&got[0], &val[3]) || differ(&got[1], &val[4])) return 40;
+#endif
+#endif
 #endif
 
 #ifdef REGPARM

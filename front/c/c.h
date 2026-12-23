@@ -8,12 +8,10 @@
 
 struct IRModule;
 struct Target;
-bool cNativeLongDouble(const Target& T);
 // long double in the target's C ABI (align 0: its size)
 struct LongDouble {
   u8 bits;
   u32 align;
-  RealFmt fmt = RF_64;
 };
 LongDouble cLongDouble(const Target& T);
 bool cUnsignedWchar(const Target& T);

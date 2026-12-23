@@ -313,8 +313,8 @@ Real Real::parse(const char* s) {
 }
 
 Real Real::decode(RealFmt f, u64 bits, u64 high) {
-  if (f == RF_IBM)
-    return decode(RF_64, bits, 0) + decode(RF_64, high, 0);
+  if (f == RF_IBM)  // (-0 + 0 is 0)
+    return high << 1 ? decode(RF_64, bits, 0) + decode(RF_64, high, 0) : decode(RF_64, bits, 0);
   const Format& F = formats[f];
   bool ext = f == RF_X87 || f == RF_M68K;
   u32 at = ext ? 0 : F.prec - 1, emax = (1u << F.ebits) - 1;  // the exponent's place

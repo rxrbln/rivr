@@ -251,12 +251,17 @@ Expr* CParser::fpTest(u8 what, Expr* x, const Loc& l) {
       return num(fval(x).neg, ti, l);
     if (what == TEST_SIGN) {
       Expr* bytes = cast(addrOf(x, types.ptr(t)), types.ptr(types.tu8));
-      return binary(T_SHR, deref(advance(bytes, num(T.bigEndian ? 0 : 9, tintptr(), l), false, l), l), num(7, ti, l), l);
+      const u32 at = T.bigEndian ? 0 : T.longDouble == RF_X87 ? 9
+                                   : T.longDouble == RF_IBM   ? 7
+                                                              : 15;
+      return binary(T_SHR, deref(advance(bytes, num(at, tintptr(), l), false, l), l), num(7, ti, l), l);
     }
     auto both = [&](Tok op, Tok join, const Real& v) {
       return i(binary(join, binary(op == T_LT ? T_GT : op, x, fnum(-v, t, l), l), binary(op, x, fnum(v, t, l), l), l));
     };
-    const Real inf = Real::special(Real::Inf), min = Real::parse(realFmt(t) == RF_M68K ? "0x1p-16383" : "0x1p-16382");
+    const RealFmt fmt = realFmt(t);
+    const Real inf = Real::special(Real::Inf), min = Real::parse(fmt == RF_M68K ? "0x1p-16383" : fmt == RF_IBM ? "0x1p-969"
+                                                                                                               : "0x1p-16382");
     if (what == TEST_INF)
       return both(T_EQ, T_OROR, inf);
     if (what == TEST_FINITE)
@@ -406,11 +411,13 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
   const bool arm = T.cc == CC_AAPCS64;
   // the registers it takes
   AbiPart part;
+  Vec<ArgLoc> locs;
   AbiPiece one{(u8)(ty->isFloat() ? IT_F64 : IT_W), (u8)(ty->isFloat() ? ty->size() : 8), false, 0, 0};
   u32 align = 8;
   bool memory = ty->plain() == tldouble && ty->bits > 64;
   if (memory)
     align = 16;
+  memory &= !arm;
   if (ty->kind != Type::Struct) {
     part.pieces.push(one);
   } else {
@@ -423,6 +430,7 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     part = std::move(sig.params[0]);
     for (const ArgLoc& a : sig.locs)
       memory |= a.stack;
+    locs = std::move(sig.locs);
     align = arm ? args[0].natAlign : args[0].align;
   }
   if (part.indirect) {
@@ -431,8 +439,11 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     return result();
   }
   u32 n[2] = {};  // integer and float registers
-  for (const AbiPiece& x : part.pieces)
-    n[isFloatTy(x.ty)]++;
+  // the upper half of a long double is in the register of the lower
+  auto inFloat = [&](u32 j) { return locs.n ? locs[j].fp : isFloatTy(part.pieces[j].ty); };
+  auto upper = [&](u32 j) { return locs.n && locs[j].high; };
+  for (u32 j = 0; j < part.pieces.n; j++)
+    n[inFloat(j)] += !upper(j);
   const u32 step[2] = {8, 16}, regs[2] = {arm ? 8u : 6u, 8};
   u64 size = ty->size();
   Vec<Stmt*> reg, stack;
@@ -483,18 +494,20 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     ss.push(let(v, nullptr, l));
     Expr* to = cast(addrOf(nameOf(v, l), types.ptr(ty->plain())), pu8);
     u32 i[2] = {};
-    for (const AbiPiece& x : part.pieces) {
-      bool f = isFloatTy(x.ty);
+    for (u32 j = 0; j < part.pieces.n; j++) {
+      const AbiPiece& x = part.pieces[j];
+      bool f = inFloat(j), up = upper(j);
+      Expr* from = up ? plus(saved(f, i[f] - 1), k(8, ut)) : saved(f, i[f]);
       Type* t = x.ty == IT_F32 ? types.tf32 : x.ty == IT_F64 ? types.tf64
                                                              : types.tu64;
       if (x.off + t->size() <= size) {
-        reg.push(store(deref(retype(plus(to, k(x.off, ut)), types.ptr(t)), l), deref(retype(saved(f, i[f]), types.ptr(t)), l)));
+        reg.push(store(deref(retype(plus(to, k(x.off, ut)), types.ptr(t)), l), deref(retype(from, types.ptr(t)), l)));
       } else {
         // the last word of an aggregate that ends within it
         for (u32 b = x.off; b < size; b++)
-          reg.push(store(deref(plus(to, k(b, ut)), l), deref(plus(saved(f, i[f]), k(b - x.off, ut)), l)));
+          reg.push(store(deref(plus(to, k(b, ut)), l), deref(plus(from, k(b - x.off, ut)), l)));
       }
-      i[f]++;
+      i[f] += !up;
     }
     reg.push(set(at_, to));
   }
@@ -580,6 +593,9 @@ bool CParser::bytesLeft(Expr* p, bool part, u64& left) {
 
 // the function of the C library that a builtin stands for
 Expr* CParser::libFn(Sym name, const char* sig, Type* ft, const Loc& l) {
+  // the program's own declaration
+  if (Ent* ge = get(names, name); ge && ge->k == Ent::Func_ && ge->fn->pub)
+    return use(ge, name, l);
   auto type = [&](char c) -> Type* {
     switch (c) {
     case 'v': return types.tvoid;
@@ -651,11 +667,9 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
                                                                              : tldouble;
   // of the FLOATS kinds that take any type without a suffix
   Type* own = b->suffix == FLOATS && id.suffix ? ft : none;
-  if (b->kind == BK_LIB || (b->sig && ft == tldouble)) {
-    // the program's own declaration
-    Ent* ge = get(names, raw);
+  if (b->kind == BK_LIB || (b->sig && ft == tldouble && !(b->kind == BK_COPYSIGN && longDouble()))) {
     at++;
-    return ge && ge->k == Ent::Func_ && ge->fn->pub ? use(ge, raw, l) : libFn(raw, b->sig, ft, l);
+    return libFn(raw, b->sig, ft, l);
   }
   at += 2;
   Vec<Stmt*> ss;
@@ -742,6 +756,12 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
     return end(call(BI_FMA, ft, {a[0], a[1], a[2]}));
   }
   case BK_COPYSIGN: {
+    if (ft == tldouble) {
+      Expr* x = fpArg(ss, ft, l);
+      expect(T_COMMA);
+      Expr* y = fpArg(ss, ft, l);
+      return end(select(binary(T_NE, fpTest(TEST_SIGN, x, l), fpTest(TEST_SIGN, y, l), l), unary(T_MINUS, x, l), x, l));
+    }
     Expr* x = convert(assignment(), ft, "argument");
     expect(T_COMMA);
     Expr *y = convert(assignment(), ft, "argument"), *xb = bitsOf(*this, x, l), *yb = bitsOf(*this, y, l);
