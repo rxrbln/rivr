@@ -113,6 +113,7 @@ struct Opt : OptEpochs {
   RIVR_NOINLINE bool simplifySelect(Inst* i);
   RIVR_NOINLINE bool simplifyPhi(Inst* i);
   bool choose(Inst* i);
+  bool sameShifted(Inst* i);
   bool negCount(Inst* i);
   bool composeSwitch(Block* b);
   bool simplifyInst(Inst* i);

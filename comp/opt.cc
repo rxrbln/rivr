@@ -1612,6 +1612,15 @@ RIVR_NOINLINE bool Opt::simplifyPhi(Inst* i) {
   return false;
 }
 
+// 0 shifted is 0, and -1 stays -1 where the sign comes in
+bool Opt::sameShifted(Inst* i) {
+  Inst* x = i->args[0];
+  if (!isC(x) || x->ty != i->ty || (x->imm && !(i->op == Op::ShrA && x->imm == -1)))
+    return false;
+  replace(i, x);
+  return true;
+}
+
 // a shift by W - n, or W - m - n, is one by -n, or -(m + n): counts are
 // modulo W, a mask of them too (late: W - n tells rotates that n is not 0)
 RIVR_NOINLINE bool Opt::negCount(Inst* i) {
@@ -2231,7 +2240,7 @@ bool Opt::simplifyInst(Inst* i) {
         return true;
       break;
     case Op::Shl:
-      if (negCount(i))
+      if (sameShifted(i) || negCount(i))
         return true;
       if (i->ty != IT_W || !isC(b) || (u64)b->imm >= W)
         break;
@@ -2260,7 +2269,7 @@ bool Opt::simplifyInst(Inst* i) {
       break;
     case Op::ShrL:
     case Op::ShrA:
-      if (negCount(i))
+      if (sameShifted(i) || negCount(i))
         return true;
       if (i->ty != IT_W || !isC(b) || (u64)b->imm >= W)
         break;

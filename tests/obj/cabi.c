@@ -46,6 +46,17 @@ struct __attribute__((packed)) PkI { char c; int i; };
 struct __attribute__((packed)) PkD { char c; double d; };
 F(int packArg(int x, struct PkI s, struct PkD t, int y), return x + s.i * 10 + (int)t.d * 100 + y * 1000;)
 F(struct PkD packRet(int x), struct PkD r; r.c = (char)x; r.d = x + 0.5; return r;)
+// aligned on the stack also below a frame that grows at run time
+struct __attribute__((aligned(64))) Al64 { long a[4]; };
+F(long alignedArg(int x, struct Al64 s), struct Al64* volatile p = &s; return (long)p & 63 ? 0 : x + p->a[3] * 10;)
+#ifdef CALLER
+static long growing(int n) {
+  char buf[n];
+  struct Al64 s = {{0, 0, 0, 2}};
+  buf[n - 1] = 3;
+  return alignedArg(1, s) + buf[n - 1] * 100;
+}
+#endif
 #endif
 
 // AAPCS: aligned by the members, not by an attribute of the struct itself
@@ -184,6 +195,10 @@ int check(void) {
   if (splitFloats(1, 0, 0, 0, 0, 0, d4, f3, 6) != 654321) return 22;
   struct D1 d1; d1.d = k; f1.f = 3;
   if (oneFloat(d1, 2, f1, 4, 5) != 54321) return 23;
+#ifdef __x86_64__
+  for (int n = 1; n < 80; n += 13)
+    if (growing(n * k) != 321) return 25;
+#endif
 #ifdef LATESINGLE
   if (lateSingle(f8, f5, 5, 6) != 6543) return 24;
 #endif

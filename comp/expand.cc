@@ -1878,6 +1878,32 @@ void expand(IRModule& m, IRFunc* f) {
   e.run();
 }
 
+// the stack pointer, below which a call's arguments lie, aligned around the
+// calls with arguments there
+static void alignCalls(IRModule& m, IRFunc* f, u32 align) {
+  for (Block* b : f->blocks)
+    for (u32 j = 0; j < b->insts.n; j++) {
+      Inst* i = b->insts[j];
+      if (i->dead || (i->op != Op::Call && i->op != Op::CallInd) ||
+          !(i->op == Op::Call ? m.funcs[(u32)i->imm]->abi : m.sigs[(u32)i->imm]).argStack)
+        continue;
+      auto put = [&](Op op, u8 ty) {
+        Inst* x = f->newInst(op, ty, b, i->loc);
+        b->insts.insert(j++, x);
+        return x;
+      };
+      Inst *sp = put(Op::StackSave, IT_W), *k = put(Op::Const, IT_W), *to = put(Op::And, IT_W);
+      k->imm = -(i64)align;
+      addArg(to, sp);
+      addArg(to, k);
+      addArg(put(Op::StackRestore, IT_VOID), to);
+      for (j++; j < b->insts.n && b->insts[j]->op == Op::CallRes;)
+        j++;
+      addArg(put(Op::StackRestore, IT_VOID), sp);
+      j--;
+    }
+}
+
 // slots aligned beyond the types' 8 bytes and what the frames keep: grown by
 // the difference, their address rounded up at run time (with alloca the frame
 // is not realigned)
@@ -1886,15 +1912,21 @@ void alignSlots(IRModule& m, IRFunc* f) {
   Vec<u32> want;
   want.resize(f->slots.n);
   bool any = false;
+  u32 args = 0;  // the alignment calls want of their stack arguments
   for (u32 k = 0; k < f->slots.n; k++) {
     Slot& s = f->slots[k];
     want[k] = s.align > lim ? s.align : 0;
-    if (want[k]) {
+    if (want[k] && !s.size) {
+      args = std::max(args, s.align);
+      s.align = keep;
+    } else if (want[k]) {
       s.size += s.align - keep;
       s.align = keep;
       any = true;
     }
   }
+  if (args)
+    alignCalls(m, f, args);
   if (!any)
     return;
   for (Block* b : f->blocks)
