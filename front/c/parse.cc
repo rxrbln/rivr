@@ -2264,11 +2264,10 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
       cError(l, "a function cannot give a function or an array");
     Type* retAst = cxx ? full(t, cnst, retRef, retRvalRef) : t->unqual();
     ts.push(retAst);
-    for (Type* x : ts)
-      if (x == types.tf16)
-        cError(l, "_Float16 parameters and results are not supported yet");
     ts.pop();
     Type* fnPtr = types.fn(retAst, ts);
+    if (cxx)
+      noFloat16(fnPtr, l);
     if (cxx && decl) {
       u8 quals = (decl->isConstMethod ? FQ_CONST : 0) | (decl->isVolatileMethod ? FQ_VOLATILE : 0) |
                  (decl->refQual == 1 ? FQ_LREF : decl->refQual == 2 ? FQ_RREF
@@ -4552,6 +4551,7 @@ void CParser::define(Declor& d, const Spec& sp) {
   if (ft->elem->kind != Type::Void)
     needComplete(ft->elem, d.loc);
   checkReturnAbi(ft->elem, d.loc);
+  noFloat16(ft, d.loc);
   if (variadic(ft)) {
     if (!vaDefs())
       cError(d.loc, "definitions of functions with '...' are not supported yet");

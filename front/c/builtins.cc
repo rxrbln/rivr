@@ -102,7 +102,7 @@ static const CBuiltin builtins[] = {
                                 LIB("memchr", "pPiz") LIB("bcmp", "iPPz") LIB("bzero", "vpz") LIB("bcopy", "vPpz")
                                     LIB("strlen", "zS") LIB("strnlen", "zSz") LIB("strcmp", "iSS") LIB("strncmp", "iSSz")
                                         LIB("strcasecmp", "iSS") LIB("strncasecmp", "iSSz") LIB("strcpy", "ssS") LIB("strncpy", "ssSz")
-                                            LIB("stpcpy", "ssS") LIB("stpncpy", "ssSz") LIB("strcat", "ssS") LIB("strncat", "ssSz")
+                                            LIB("stpcpy", "ssS") LIB("stpncpy", "ssSz") LIB("strcat", "ssS") LIB("strncat", "ssSz") LIB("strlcpy", "zsSz") LIB("strlcat", "zsSz") LIB("memccpy", "ppPiz")
                                                 LIB("strchr", "sSi") LIB("strrchr", "sSi") LIB("index", "sSi") LIB("rindex", "sSi") LIB("strstr", "sSS")
                                                     LIB("strpbrk", "sSS") LIB("strspn", "zSS") LIB("strcspn", "zSS") LIB("strdup", "sS") LIB("strndup", "sSz")
                                                         LIB("isalnum", "ii") LIB("isalpha", "ii") LIB("isblank", "ii") LIB("iscntrl", "ii") LIB("isdigit", "ii")
@@ -110,7 +110,7 @@ static const CBuiltin builtins[] = {
                                                                 LIB("isupper", "ii") LIB("isxdigit", "ii") LIB("tolower", "ii") LIB("toupper", "ii")
                                                                     LIB("__memcpy_chk", "ppPzz") LIB("__memmove_chk", "ppPzz") LIB("__mempcpy_chk", "ppPzz") LIB("__memset_chk", "ppizz")
                                                                         LIB("__strcpy_chk", "ssSz") LIB("__stpcpy_chk", "ssSz") LIB("__strcat_chk", "ssSz") LIB("__strncpy_chk", "ssSzz")
-                                                                            LIB("__stpncpy_chk", "ssSzz") LIB("__strncat_chk", "ssSzz")
+                                                                            LIB("__stpncpy_chk", "ssSzz") LIB("__strncat_chk", "ssSzz") LIB("__strlcpy_chk", "zsSzz") LIB("__strlcat_chk", "zsSzz") LIB("__memccpy_chk", "ppPizz")
                                                                                 LIB("__sprintf_chk", "isizS.") LIB("__snprintf_chk", "iszizS.") LIB("__vsprintf_chk", "isizSV")
                                                                                     LIB("__vsnprintf_chk", "iszizSV") LIB("__printf_chk", "iiS.") LIB("__fprintf_chk", "ipiS.")
                                                                                         LIB("__vprintf_chk", "iiSV") LIB("__vfprintf_chk", "ipiSV")
@@ -617,6 +617,24 @@ Expr* CParser::libFn(Sym name, const char* sig, Type* ft, const Loc& l) {
   Expr* e = mk(EK::Name, x->fn->ty, l);
   e->fn = x->fn;
   return e;
+}
+
+// a call of a checked function (__memcpy_chk) whose object has an unknown size,
+// or bytes enough for a constant length, calls the plain one
+Expr* CParser::unchecked(Expr* f, Vec<Expr*>& args, const Loc& l) {
+  std::string_view n = S(f->fn->name), pre = "__", post = "_chk";
+  if (n.size() <= pre.size() + post.size() || n.substr(0, pre.size()) != pre || n.substr(n.size() - post.size()) != post)
+    return f;
+  n = n.substr(pre.size(), n.size() - pre.size() - post.size());
+  const CBuiltin* b = builtinOf(strtab.internf("__builtin_%.*s", (int)n.size(), n.data())).b;
+  i64 size, len;
+  if (!b || b->kind != BK_LIB || std::string_view(b->sig).size() != args.n || !evalInt(args[args.n - 1], size))
+    return f;
+  bool fits = n.substr(0, 3) == "mem" && args.n == 4 && evalInt(args[2], len) && (u64)len <= (u64)size;
+  if (!fits && (u64)size != ~0ull >> (64 - tuintptr()->bits))
+    return f;
+  args.pop();
+  return libFn(strtab.intern(n), b->sig, nullptr, l);
 }
 
 // at a name with '(': the call of a builtin, only the function of one of the C

@@ -1169,6 +1169,7 @@ Expr* CParser::call(Expr* f) {
     cError(l, "a call of %s, not a function", tn(f->ty));
   Type* ft = f->ty->unqual();
   checkReturnAbi(ft->elem, l);
+  noFloat16(ft, l);
   bool dots = variadic(ft), open = noproto(ft), hidden = false;
   u32 np = ft->params.n - (dots || open);
   Vec<Expr*> av;
@@ -1235,7 +1236,7 @@ Expr* CParser::call(Expr* f) {
     else
       e->a = retype(f, t);
   } else if (isFnName(f)) {
-    e->fn = f->fn;
+    e->fn = unchecked(f, av, l)->fn;
   } else {
     e->a = hidden ? retype(f, types.fn(ft->elem, ts)) : f;
   }

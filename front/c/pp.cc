@@ -1931,6 +1931,9 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   } else if (T.macho) {
     def("__APPLE__");
     def("__MACH__");
+    def("__APPLE_CC__");
+    if (isTarget("arm64-macos"))
+      def("__arm64__"), def("__arm64");
   } else {
     for (const char* s : {"__linux__", "__linux", "__unix__", "__unix", "__ELF__", "__gnu_linux__"})
       def(s);

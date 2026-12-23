@@ -1868,6 +1868,14 @@ struct CParser : ConstHooks {
       cError(l, "long double is not supported yet");
   }
 
+  // calls and definitions; headers declare such functions
+  void noFloat16(Type* ft, const Loc& l) {
+    bool f16 = ft->elem == types.tf16;
+    for (Type* p : ft->params)
+      f16 |= p == types.tf16;
+    if (f16 && !unevalDepth)
+      cError(l, "_Float16 parameters and results are not supported yet");
+  }
   void checkReturnAbi(Type* t, const Loc& l) {
     if (unevalDepth)
       return;
@@ -2634,6 +2642,7 @@ struct CParser : ConstHooks {
   Expr* vaArg(Expr* ap, Type* ty, const Loc& l);
   bool bytesLeft(Expr* p, bool part, u64& left);
   Expr* libFn(Sym name, const char* sig, Type* ft, const Loc& l);
+  Expr* unchecked(Expr* f, Vec<Expr*>& args, const Loc& l);
   // __int128 (wide.cc): CStruct::wide, 0 for other types
   Type* wideTypes[2] = {};
   // is d no class for the language?
@@ -3152,6 +3161,9 @@ struct CParser : ConstHooks {
       expect(T_LPAREN);
       s = string()->sym;
       expect(T_RPAREN);
+      // it has the prefix that every name gets
+      if (u32 n = strlen(T.symPrefix); n && std::string_view(S(s)).substr(0, n) == T.symPrefix)
+        s = strtab.intern(S(s) + n);
     }
     return s;
   }
