@@ -198,6 +198,8 @@ in one register across branches when its scale needs a separate shift.
 After eliminating redundant loads, jump threading can bypass repeated
 tests. It keeps phi values from different blocks distinct even when they
 have identical inputs, since different edges can select those inputs.
+Static branch prediction follows an unconditional jump to a shared call.
+A call reached on both paths gives neither path a preference.
 Duplicating a short return on the only path with a call lets the other
 paths avoid saving and restoring registers.
 At `-O2` and above on System V x86-64, linear scan can keep values in
