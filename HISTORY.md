@@ -688,6 +688,16 @@ Working end to end on all targets:
   -832, Lua -384; executed instructions less padding `nop`s the same in all
   (qemu; the code differs in displacement widths only), as the benchmark
   tests (`tests/opt/slotuse.rv`).
+- x86-64 loads the address of a global, constant or function as a 32-bit
+  constant where the code runs at a fixed address below 2 GiB
+  (`Target::fixedLow`: an executable that is not PIE, an object with
+  `-fno-pie`): `mov r32, imm32` (5 bytes, 6 with a prefix for r8 to r15;
+  `R_X86_64_32S` in objects) instead of `lea` relative to the instruction
+  (7 bytes), which stays at a high base, in position independent code and
+  under the JIT. `.text` of the C programs (`-O2 -fno-pie`, static,
+  against the step before): SQLite -13248 bytes, zstd -5504, Lua -2048,
+  PCRE2 -1024, bzip2 -768; the instructions are the same in number
+  (`tests/opt/absaddr.rv`).
 - Sibling calls (`-O1`, `codegen/isel.h`; GCC's sibcall, LLVM's tail
   calls): a direct call whose result the function returns right after it
   (also through a block of only a phi and the return, the returns that

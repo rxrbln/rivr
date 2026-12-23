@@ -2540,7 +2540,7 @@ struct X64Emitter : Emitter {
   // base); ps: SSE without SSE2's packed doubles
   bool m32, ps, macos, krnl;
   // FMA4 in place of FMA3 (AMD's Family 15h before the Piledriver)
-  bool fma4 = false, pic = false, gottpoff = false, pe = false, x32 = false;
+  bool fma4 = false, pic = false, gottpoff = false, pe = false, x32 = false, fixedLow = false;
   const MInst* cur = nullptr;
   X64Emitter(MFunc& fn, Obj& ob, bool v, bool i386 = false, bool p = false, bool m = false, bool k = false)
       : Emitter(fn, ob), vexAll(v), m32(i386), ps(p), macos(m), krnl(k) {}
@@ -4082,6 +4082,14 @@ struct X64Emitter : Emitter {
       break;
     case P_LA:
     case P_LAF:
+      // at a fixed address of 31 bits: mov r32, imm32
+      if (fixedLow && !m.imm) {
+        rex(false, 0, r0);
+        b8(0xB8 + (r0 & 7));
+        reloc(REL_ABS32, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym, 0);
+        b32(0);
+        break;
+      }
       rex(!x32 || m.imm, r0, 0);
       b8(m.imm ? 0x8B : 0x8D);
       b8(0x05 | (r0 & 7) << 3);  // rip relative
@@ -4156,6 +4164,7 @@ void X86::emit(MFunc& f, Obj& o) {
   X64Emitter e(f, o, ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512), m32, m32 && !(ext & EXT_SSE2), macho, krnl);
   e.fma4 = ext & EXT_FMA4;
   e.pic = pic;
+  e.fixedLow = fixedLow;
   e.gottpoff = object;
   e.pe = pe;
   e.x32 = ptr32;

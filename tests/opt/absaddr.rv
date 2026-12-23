@@ -1,0 +1,85 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// The addresses of globals, constants and functions: at a fixed address
+// below 2 GiB (an executable that is not PIE, an object with -fno-pie)
+// x86-64 loads them as 32-bit constants (mov r32, imm32, R_X86_64_32S in
+// the object), into registers with and without a prefix; relative to the
+// instruction at a high base, in position independent code and under JIT
+// flags-x86-64: -fno-pie
+// obj-reloc: x86-64 R_X86_64_32S
+// modes: base pic obj jit
+// exit: 0
+struct S {
+    i32 a;
+    i64 b;
+    [3]u16 c;
+}
+
+i64 scalar = 41;
+i64 zero;
+[8]i32 table = [1, 2, 3, 4, 5, 6, 7, 8];
+[5000]u64 big;
+S pair = { .a = -7, .b = 1 << 40, .c = [10, 20, 30] };
+*i64 kept;
+volatile isize three = 3;
+
+fn i64 inc(i64 v) {
+    v + 1
+}
+
+fn i64 dbl(i64 v) {
+    v * 2
+}
+
+fn i64 neg(i64 v) {
+    -v
+}
+
+// kept out of line by their recursion: the addresses are arguments in registers
+fn i64 six(*i64 a, *i64 b, *i32 c, *u64 d, *S e, *u8 f, i32 depth) {
+    if (depth > 0)
+        return six(a, b, c, d, e, f, depth - 1) + 1;
+    *a + *b + c[2] as i64 + d[0] as i64 + e.a as i64 + f[1] as i64
+}
+
+fn i64 apply(fn i64(i64) f, fn i64(i64) g, fn i64(i64) h, i64 v, i32 depth) {
+    if (depth > 0)
+        return apply(g, h, f, v, depth - 1);
+    f(g(h(v)))
+}
+
+fn bool same(*i32 p, *i32 q, i32 depth) {
+    if (depth > 0)
+        return same(q, p, depth - 1);
+    p == q
+}
+
+fn isize main() {
+    big[0] = 1000;
+    big[4000] = 77;
+    if (six(&scalar, &zero, &table[0], &big[0], &pair, "xyz", 1) != 41 + 0 + 3 + 1000 - 7 + 'y' + 1)
+        return 1;
+    *u8 text = "abc";
+    if (six(&pair.b, &scalar, &table[three], &big[4000], &pair, &text[1], 2) !=
+            (1 << 40) + 41 + 6 + 77 - 7 + 'c' + 2)
+        return 2;
+    // inc(dbl(neg(5))), then the functions rotated
+    if (apply(inc, dbl, neg, 5, 0) != -9 || apply(inc, dbl, neg, 5, 1) != -12 ||
+            apply(inc, dbl, neg, 5, 2) != -11)
+        return 3;
+    [3]fn i64(i64) fns = [inc, dbl, neg];
+    if (fns[three - 1](9) != -9 || fns[three - 3] != inc || fns[1] == fns[three - 1])
+        return 4;
+    if (!same(&table[3], &table[three], 3) || same(&table[2], &table[three], 2))
+        return 5;
+    if (&table[7] as usize - &table[three] as usize != 16 ||
+            (&big[4000] as usize - &big[0] as usize) != 32000)
+        return 6;
+    kept = &zero;
+    *kept += three as i64;
+    if (zero != 3 || kept == &scalar || kept == null)
+        return 7;
+    if (pair.c[three - 1] != 30 || (&pair.c[0] as *u16)[1] != 20)
+        return 8;
+    0
+}
