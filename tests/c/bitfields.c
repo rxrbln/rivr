@@ -47,6 +47,11 @@ int f(int n) {
   struct U s = {n, -n, n + 1};
   return s.b == n && s.s == -n && s.w == n + 1;
 }
+// the right side of an update is a bit-field, too
+struct Q { unsigned a : 3, b : 7, c : 9; int d : 5; _Bool e : 1, g : 1; };
+__attribute__((noinline)) void update(struct Q* p, const struct Q* q) {
+  p->a += q->b, p->b |= q->c, p->c ^= q->b, p->d -= q->d, p->e |= q->g;
+}
 int main(void) {
   static struct P p;
   p.b = -7, p.u = -7, p.w = -7;
@@ -54,4 +59,7 @@ int main(void) {
   struct U s = {0xffffffff, -1, 0x1ffffffff};
   I(s.b + 1), I(s.b << 4), I(s.s >> 1), I(f(5)), NL;
   I(sizeof(struct L)), I(sizeof(struct K)), NL;
+  struct Q x = {1, 2, 3, 4, 0, 0}, y = {6, 65, 300, -7, 0, 1};
+  update(&x, &y);
+  I(x.a), I(x.b), I(x.c), I(x.d), I(x.e), I(x.g), NL;
 }

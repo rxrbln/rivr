@@ -2899,7 +2899,7 @@ Expr* CParser::bitUpdate(Tok op, Expr* l, Expr* r, bool post, const Loc& at_) {
   Type* u = unit->ty->plain();
   u64 ones = p.bits < 64 ? (1ull << p.bits) - 1 : ~0ull;
   auto k = [&](u64 v) { return num(v, u, at_); };
-  Expr *old = unit, *x = cast(r, u);
+  Expr *old = unit, *x = cast(rv(r), u);
   bool arith = op == T_PLUS || op == T_MINUS, top = p.shift + p.bits == u->bits;
   if (post || (arith && !top)) {
     Var* v = newVar(0, u, at_);
