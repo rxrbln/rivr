@@ -169,6 +169,7 @@ bool X86::enableExt32(ExtQuery q) {
     vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN | VC_USAT | VC_SMIN | VC_NARROW;
     vec.caps[2] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN | VC_NARROW;
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_RED;
+    vec.caps[4] |= VC_FTOI | VC_CVT;
     // splats beyond the 8 registers made at each use, as on x86-64
     vec.splatLocal = true;
     if (all) {

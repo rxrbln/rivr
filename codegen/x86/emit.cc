@@ -452,7 +452,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_RED;
   // f32 elements in f64 lanes (cvtps2pd, cvtpd2ps)
   vec.caps[5] |= VC_HALF;
-  vec.caps[4] |= VC_FTOI;
+  vec.caps[4] |= VC_FTOI | VC_CVT;
   vec.caps[1] |= VC_EXTRACT;
   vec.caps[3] |= VC_EXTRACT;
   elfAbs32 = 10;   // R_X86_64_32
@@ -1610,7 +1610,7 @@ bool X86::enableExt64(ExtQuery q) {
   vec.fpBytes = 0;
   vec.entry = 0;
   vec.regs = p->regs;
-  vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FTOI | VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
+  vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FTOI | VC_CVT | VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
   vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED | VC_HALF;
   if (p->bytes == 64) {
     // short scans by ymm: a k register's mask costs latency, zmm loads split lines

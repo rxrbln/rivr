@@ -1,0 +1,17 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// integers of up to 32 signed bits become float lanes (cvtdq2ps)
+// ir-target: x86-64
+// asm: cvtdq2ps
+// ir-count: 10 :vf32 = itof
+pub fn ints(*f32 x, *i32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        x[i] = a[i] as f32;
+}
+
+pub fn bytes(*f32 x, *u8 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        x[i] = a[i] as f32 * 0.25;
+}
+
+fn main() {}
