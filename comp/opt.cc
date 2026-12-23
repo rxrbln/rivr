@@ -6198,7 +6198,8 @@ void Opt::thread() {
       plans.push(ThreadPlan{T, p, t->tgt[v ? 0 : 1]});
     }
   }
-  bool threaded = false;
+  Repair r(*this);
+  Vec<Pair<Block*, Block*>> placed;
   for (ThreadPlan& pl : plans) {
     Block *T = pl.T, *p = pl.p, *S = pl.S;
     u32 k = UINT32_MAX;
@@ -6220,18 +6221,38 @@ void Opt::thread() {
       }
     if (!hasTS)
       continue;
-    threadEdge(T, k, S);
-    threaded = true;
+    threadEdge(T, k, S, &r, &placed);
     changed = true;
   }
-  if (threaded)
-    domDirty = true;
+  if (!placed.n)
+    return;
+  domDirty = true;
+  // the new blocks from the end to right after their predecessors
+  Vec<Block*> bs;
+  Vec<u32> next;
+  u32 nb = f->blocks.n;
+  next.assign(nb, ~0u);
+  bs.reserve(nb);
+  for (u32 k = 0; k < nb; k++) {
+    f->blocks[k]->id = k;
+    bs.push(f->blocks[k]);
+  }
+  for (const Pair<Block*, Block*>& e : placed) {
+    next[e.second->id] = next[e.first->id];
+    next[e.first->id] = e.second->id;
+  }
+  f->blocks.clear();
+  for (u32 k = 0; k < nb - placed.n; k++)
+    for (u32 b = k; b != ~0u; b = next[b])
+      f->blocks.push(bs[b]);
+  for (u32 k = 0; k < nb; k++)
+    f->blocks[k]->id = k;
 }
 
 // With no successor, copy the return directly into its jumping predecessor.
-void Opt::threadEdge(Block* T, u32 k, Block* S) {
+void Opt::threadEdge(Block* T, u32 k, Block* S, Repair* r, Vec<Pair<Block*, Block*>>* placed) {
   Block* p = T->preds[k];
-  Block* Tp = S ? f->newBlock(T, true, false) : p;
+  Block* Tp = S ? f->newBlock(T, true, true) : p;
   if (!S)
     kill(p->term());
   if (!++stamp) {
@@ -6281,19 +6302,15 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
   Tp->succs.push(S);
   // p's edge moves from T to Tp
   moveEdge(f, p, T, Tp);
-  u32 at = 0;
-  while (f->blocks[at] != p)
-    at++;
-  f->blocks.insert(at + 1, Tp);
+  placed->push(Pair<Block*, Block*>{p, Tp});
   // T without a way in left: so is what only it reached, whose edges go
   // before the repair walks predecessors
   if (!T->preds.n)
     cutUnreachable(f);
   // T's values now also come from Tp
-  Repair r(*this);
   for (Inst* i : T->insts)
     if (!i->dead && i != T->term() && has(i->id) && map[i->id])
-      r.copied(T, i, Tp, map[i->id]);
+      r->copied(T, i, Tp, map[i->id]);
 }
 
 RIVR_NOINLINE bool Opt::dfaKnown(DfaPath& d, Inst* x, i64& v) {

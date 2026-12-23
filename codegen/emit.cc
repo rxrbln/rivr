@@ -286,14 +286,18 @@ void placeBlocks(MFunc& f, Target& T) {
   };
   auto join = [&]() {
     for (const Edge& e : es) {
-      u32 hu = (u32)head[e.from], hv = (u32)head[e.to];
-      if (hu == hv || (u32)tail[hu] != e.from || hv != e.to)
+      // the ends know each other here, the blocks between their head afterwards
+      if (next[e.from] >= 0 || prev[e.to] >= 0 || head[e.from] == (i32)e.to)
         continue;
+      i32 h = head[e.from], t = tail[e.to];
       next[e.from] = (i32)e.to;
       prev[e.to] = (i32)e.from;
-      tail[hu] = tail[hv];
-      setHead(e.to, (i32)hu);
+      tail[(u32)h] = t;
+      head[(u32)t] = h;
     }
+    for (u32 b = 0; b < nb; b++)
+      if (prev[b] < 0)
+        setHead(b, (i32)b);
   };
   join();
   // the cost of block b's branches followed by block nx (-1: none yet; the
@@ -319,7 +323,7 @@ void placeBlocks(MFunc& f, Target& T) {
   for (u32 l = 0; l < loops.n; l++)
     byLoopSize.push(l);
   msort(byLoopSize, [&](u32 x, u32 y) { return loops[x].n < loops[y].n; });
-  Vec<u8> in;
+  Vec<u32> in;  // by block: the last loop with it, plus 1
   in.resize(nb);
   bool rotated = false;
   for (u32 l : byLoopSize) {
@@ -327,11 +331,10 @@ void placeBlocks(MFunc& f, Target& T) {
     u32 h = body[0];
     if (!h || skip[h])
       continue;
-    in.fill(0);
     for (u32 b : body)
-      in[b] = 1;
+      in[b] = l + 1;
     run.clear();
-    for (i32 x = (i32)h; x >= 0 && in[(u32)x]; x = next[(u32)x])
+    for (i32 x = (i32)h; x >= 0 && in[(u32)x] == l + 1; x = next[(u32)x])
       run.push((u32)x);
     // run[0 .. j-1] moves behind latch run[m]: p, run[j .. m], run[0 .. j-1], nx
     i32 p = prev[h];
