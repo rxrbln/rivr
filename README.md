@@ -69,7 +69,9 @@ computed before a widening are computed in the narrow lanes.
 The vectorizer handles unswitched counted loops, private vector accumulators
 across loop branches, adjacent array-row disjointness, descending unit-stride
 accesses (x86-64, AArch64 NEON), integers of up to 32 signed bits to float
-lanes (SSE2 too), and clamped float-to-integer lane conversions.
+lanes (SSE2 too), and clamped float-to-integer lane conversions. Sums of
+products of signed halfwords or bytes add pairs of them in words (`pmaddwd`,
+`vmsumshm`).
 For unsigned byte and halfword inputs, the widened expression
 `(a + b + 1) >> 1` can use a single rounded average on SSE2, NEON or
 AltiVec. In alpha blending, NEON can combine a right shift and add.

@@ -1,0 +1,22 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// sums of products of signed halfwords accumulate pairs in words (pmaddwd),
+// bytes extended to halfwords too
+// ir-target: x86-64
+// ir-count: 10 vaccw
+// asm: pmaddwd
+pub fn i32 dot(*i16 a, *i16 b, isize n) {
+    i32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] as i32 * b[i] as i32;
+    s
+}
+
+pub fn i32 bytes(*u8 a, *i8 b, isize n) {
+    i32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] as i32 * b[i] as i32;
+    s
+}
+
+fn main() {}

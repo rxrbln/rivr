@@ -2131,8 +2131,14 @@ struct Sel : ISel {
         putR(VOR, v(i), d, reg(i->args[2]));
       break;
     }
-    // VAccW: each word plus its four bytes (vmsumubm by ones, modulo 2^32)
-    case ::Op::VAccW: putR3(VMSUMUBM, v(i), reg(b), vsplti(0, 1), reg(a)); break;
+    // VAccW: each word plus its four bytes (vmsumubm by ones, modulo 2^32) or
+    // its two halfwords' products
+    case ::Op::VAccW:
+      if (b->ty == IT_V16)
+        putR3(VMSUMSHM, v(i), reg(b), reg(i->args[2]), reg(a));
+      else
+        putR3(VMSUMUBM, v(i), reg(b), vsplti(0, 1), reg(a));
+      break;
     case ::Op::VDotB: {
       u32 c = reg(i->args[2]), z = vecZero(), lo = newV(RC_VEC), hi = newV(RC_VEC);
       putR3(VMSUMUBM, lo, reg(a), c, z);

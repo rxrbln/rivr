@@ -225,7 +225,8 @@ enum class Op : u8 {
   StackRestore,   // args[0]=saved stack pointer (IT_W), restores SP
   UAbd,           // unsigned absolute difference of integer lanes, |a - b| (VecUnit::abd)
   // VAccW(acc, v[, b]): acc plus v's byte lanes (or their absolute differences
-  // from b's), each of acc's wider lanes a group of them, modulo its width (VecUnit::accw)
+  // from b's), each of acc's wider lanes a group of them, modulo its width (VecUnit::accw);
+  // of halfword lanes: the signed products v * b (VecUnit::dotw)
   VAccW,
   // VMask(v): extracts one sign bit per vector lane into the low N bits of IT_W
   VMask,
@@ -887,6 +888,7 @@ struct VecUnit {
   u8 abd = 0;                // UAbd on lanes of these bytes (1 | 2 | 4)
   u8 accw = 0;               // VAccW: byte lanes summed into lanes of these bytes (0 none)
   bool sad = false;          // VAccW of the absolute differences of two byte vectors
+  bool dotw = false;         // VAccW of the products of two vectors of signed halfwords into words
   bool mulhi16 = false;      // MulHU on 16-bit lanes
   enum Dot4 : u8 { NONE,
                    U8S8,

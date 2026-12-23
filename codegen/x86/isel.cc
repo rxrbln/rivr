@@ -2282,6 +2282,14 @@ struct Sel : ISel {
       vecPut(m, f, i);
       return;
     }
+    // signed halves: one's high half cleared, its product with the other's is 0
+    if (isS16(a) && isS16(b)) {
+      u32 t = newV(RC_VEC);
+      vshift(PSLLD, t, reg(a), 16);
+      vshift(PSRLD, t, t, 16);
+      vbin(PMADDWD, v(i), t, reg(b));
+      return;
+    }
     u32 d = v(i), ra = reg(a), rb = reg(b), e = newV(RC_VEC), o = newV(RC_VEC), el = newV(RC_VEC), ol = newV(RC_VEC);
     u32 oa = odd(a, ra), ob = b == a ? oa : odd(b, rb);
     vbin(PMULUDQ, e, ra, rb);
@@ -3681,9 +3689,15 @@ struct Sel : ISel {
         vbin(POR, v(i), d, reg(i->args[2]));
       break;
     }
-    // VAccW: psadbw sums each 8 bytes (or their absolute differences) into a quadword
+    // VAccW: psadbw sums each 8 bytes (or their absolute differences) into a quadword,
+    // pmaddwd the products of pairs of halfwords into words
     case ::Op::VAccW: {
       u32 s = newV(RC_VEC);
+      if (b->ty == IT_V16) {
+        vbin(PMADDWD, s, reg(b), reg(i->args[2]));
+        vbin(PADDD, v(i), reg(a), s);
+        break;
+      }
       u64 sb = b->op == ::Op::VLoad && isC(b->args[1]) ? (u64)b->args[1]->imm : 0;
       bool s128 = sb == 16 && M.vec.bytes > 16;
       bool s256 = sb == 32 && evex();

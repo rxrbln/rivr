@@ -268,6 +268,7 @@ static constexpr char names[] =
     "vmladduhm\0"
     "vmsumubm\0"
     "vmsumuhm\0"
+    "vmsumshm\0"
     "vperm\0"
     "vsel\0"
     "lvsl\0"
@@ -705,6 +706,7 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
       {VMULOSH, scOp(OC_VMUL)},
       {VMSUMUBM, scOp(OC_VMUL)},
       {VMSUMUHM, scOp(OC_VMUL)},
+      {VMSUMSHM, scOp(OC_VMUL)},
       {VMLADDUHM, scOp(OC_VMUL)},
       {XVADDSP, scOp(OC_VFP)},
       {XVSUBSP, scOp(OC_VFP)},
@@ -928,6 +930,7 @@ bool PPC::enableExt(ExtQuery q) {
   vec.avg = true;
   vec.abd = ext & EXT_ABSDU ? 1 | 2 | 4 : 0;
   vec.accw = 4;
+  vec.dotw = true;
   vec.mulhi16 = true;  // vmuleuh, vmulouh
   vec.dot4 = VecUnit::U8U8;
   // AltiVec and VSX: v2..v31 (v20..v31 saved by the callees)
@@ -1417,6 +1420,7 @@ struct PpcEmitter : Emitter {
         {VMLADDUHM, 34, EF_VA},
         {VMSUMUBM, 36, EF_VA},
         {VMSUMUHM, 38, EF_VA},
+        {VMSUMSHM, 40, EF_VA},
         {VSEL, 42, EF_VA},
         {VPERM, 43, EF_VA},
         {VUPKHSB, 526, EF_VX1},

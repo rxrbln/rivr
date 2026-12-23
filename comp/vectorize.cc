@@ -398,6 +398,7 @@ struct Vectorizer : VecBase {
     Inst* with = nullptr;
     u8 accTy = 0;           // a sum of byte lanes in wider accumulator lanes (VAccW), 0: the lanes
     bool exactSum = false;  // narrow lanes summed exactly into wider word (VRed aux 1)
+    bool prod = false;      // its terms are products of signed halfwords (prodTerm)
     bool perTerm = false;   // the terms of a step reach the accumulator one by one: their sum wraps in a lane
     bool minMax() const { return mm != Op::Const; }
   };
@@ -1748,11 +1749,28 @@ struct Vectorizer : VecBase {
     }
     return false;
   }
+  // products and extensions that only sums of products read are consumed by
+  // their VAccW (uses follow their operation in seq)
+  RIVR_NOINLINE void prodNodes() {
+    for (u32 j = seq.n; j-- > 0;) {
+      Inst* x = seq[j];
+      bool own = role[x->id] == 1 && (x->op == Op::Mul || isExt(x)), sum = false;
+      for (Inst* u : x->users) {
+        bool in = role[u->id] == 5 && reds[chain[u->id]].prod;
+        sum |= in || dotDead[u->id] == 2;
+        own &= in || dbg(u) || dotDead[u->id] == 2;
+      }
+      if (own && sum)
+        dotDead[x->id] = 2;
+    }
+  }
   // a wide sum's single term, the absolute difference of byte lanes that only it
   // adds: one fused VAccW of the two vectors (VecUnit::sad), its nodes consumed
   RIVR_NOINLINE void sadTerms() {
+    if (U.dotw)
+      prodNodes();
     for (Inst* x : seq) {
-      if (!U.sad || role[x->id] != 5 || x->op != Op::Add || !reds[chain[x->id]].accTy || x != reds[chain[x->id]].root ||
+      if (!U.sad || role[x->id] != 5 || x->op != Op::Add || !reds[chain[x->id]].accTy || reds[chain[x->id]].prod || x != reds[chain[x->id]].root ||
           role[x->args[0]->id] + role[x->args[1]->id] != 4 + 1)
         continue;
       Inst *t = redX(x), *p, *q;
@@ -2233,7 +2251,7 @@ struct Vectorizer : VecBase {
     for (u32 q = 0; q < reds.n; q++) {
       Red& r = reds[q];
       r.accTy = 0;
-      r.perTerm = false;
+      r.perTerm = r.prod = false;
       u32 c = caps(), bits = 8 * S;
       bool add = r.op->op == Op::Add || r.op->op == Op::Sub;
       if (isFloat(r)) {
@@ -2286,6 +2304,11 @@ struct Vectorizer : VecBase {
           at = termsFit(q) ? narrowSteps(q, 8 * U.accw, U.accw) : 0;
           if (at && (low ? low : M.wordBits) <= 8 * U.accw)
             at = ~0u;
+        }
+        if (!at && (low ? low : M.wordBits) <= 32 && prodTerms(q)) {
+          r.accTy = IT_V32;
+          r.prod = true;
+          continue;
         }
         if (!at)
           return false;
@@ -2356,6 +2379,30 @@ struct Vectorizer : VecBase {
     return at >= 4 ? (u32)(at < ~0u ? at : ~0u - 1) : 0;
   }
 
+  static Inst* unext(Inst* x, u32 bits) {
+    while (isExt(x) && x->imm >= bits)
+      x = x->args[0];
+    return x;
+  }
+  // a term modulo 2^32, the product of p and q that fit signed halfwords
+  RIVR_NOINLINE bool prodTerm(Inst* t, Inst*& p, Inst*& q) {
+    t = unext(t, 32);
+    if (t->op != Op::Mul || role[t->id] != 1)
+      return false;
+    p = unext(t->args[0], 16);
+    q = unext(t->args[1], 16);
+    return operand(p) && operand(q) && fits(range(p), 16, true) && fits(range(q), 16, true);
+  }
+  // whether sum id only adds such products, one after the other
+  RIVR_NOINLINE bool prodTerms(u32 id) {
+    if (!U.dotw || S != 2 || mixed)
+      return false;
+    Inst *p, *q;
+    for (Inst* x : seq)
+      if (role[x->id] == 5 && chain[x->id] == id && !(isExt(x) && x->imm >= 32) && (x->op != Op::Add || !prodTerm(redX(x), p, q)))
+        return false;
+    return true;
+  }
   // whether a step's terms of sum id reach its wider accumulator exactly: their
   // sum on every path fits a lane, or each is added on its own (no joins)
   RIVR_NOINLINE bool termsFit(u32 id) {
@@ -3845,8 +3892,14 @@ struct Vectorizer : VecBase {
     Red& r = reds[id];
     if (r.dep != ~0u || (r.minMax() && x != r.root))
       return;
+    Inst *p, *q;
+    if (r.prod) {
+      if (x->op == Op::Add && prodTerm(redX(x), p, q))
+        r.acc = make(b, Op::VAccW, r.accTy, r.acc, vec(p), vec(q));
+      return;
+    }
     // a fused absolute difference (sadTerms): the accumulator takes both vectors
-    Inst *p, *q, *t = r.accTy && x == r.root && x->op == Op::Add ? redX(x) : nullptr;
+    Inst* t = r.accTy && x == r.root && x->op == Op::Add ? redX(x) : nullptr;
     while (t && isExt(t))
       t = t->args[0];
     if (t && dotDead.n && dotDead[t->id] && absDiff(t, p, q)) {
