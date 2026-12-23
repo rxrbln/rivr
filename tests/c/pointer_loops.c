@@ -83,6 +83,27 @@ NI static void every2(u16* d, const u16* p, const u16* e) {
   for (; p < e; p += 2)
     *d++ = *p;
 }
+// the step comes before the test: used there alone, in the body, after the loop
+NI static void ahead(u32* d, const u32* s, const u32* e) {
+  const u32* p;
+  while (p = s++, p < e)
+    *d++ = *p + 2;
+}
+NI static void olds(u32* d, const u32* p, const u32* e, u32 k) {
+  u32 o;
+  while (o = k, k += 3, p < e)
+    *d++ = *p++ + o;
+}
+NI static void next(u32* d, const u32* s, const u32* e) {
+  while (s++ < e)
+    *d++ = *s ^ 5;
+}
+NI static u32* past(u32* d, const u32* p, const u32* e) {
+  u32* q;
+  while (q = d++, p < e)
+    *q = *p++ + 2;
+  return d;
+}
 // the index wraps around
 NI static void wraps(u8* d, const u8* s, int n) {
   u8 k = 250;
@@ -122,7 +143,7 @@ static void fill(void) {
 int main(void) {
   static const u8* ptr[80];
   static u32 off[80];
-  u32 h[16] = {0};
+  u32 h[24] = {0};
   int k = 0;
   fill();
   for (int n = 0; n < 45; n++) {
@@ -159,6 +180,14 @@ int main(void) {
     HASH(w16);
     wraps(out, in, n);
     HASH(out);
+    ahead(w32, s32, s32 + n);
+    HASH(w32);
+    olds(w32 + 1, s32, s32 + n, n);
+    HASH(w32);
+    next(w32, s32, s32 + n);
+    HASH(w32);
+    h[k] += (u32)(past(w32 + 2, s32, s32 + n) - w32);
+    HASH(w32);
     // overlapping: each store reaches a later load
     add(w32 + 1, w32, w32 + n);
     swap32(w32 + 2, w32, w32 + n);

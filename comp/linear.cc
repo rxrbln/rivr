@@ -140,11 +140,15 @@ struct Linearizer {
         continue;
       // uses beside the step
       Inst *u = v.next, *add = isExt(u) ? u->args[0] : u;
-      bool used = false, header = add->bb == H || u->bb == H || (v.via && v.via->bb == H);
+      bool used = false, header = false;
       for (Inst* y : {q, v.via, add, u})
         for (u32 k = 0; y && k < y->users.n; k++) {
           Inst* w = y->users[k];
-          if (dbg(w) || !inLoop(w) || w == q || w == u || w == add || w == v.via)
+          if (dbg(w) || w == q || w == u || w == add || w == v.via)
+            continue;
+          // a step of the header that stays would use the closed form of E
+          header |= y->bb == H && (y == add || y == u);
+          if (!inLoop(w))
             continue;
           header |= w->bb == H && w != cl.cmp;
           used |= w->bb != H;
