@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 // flags: -O3 -ffp-contract=off -fno-associative-math
+// flags-i386: -mieee
 import std;
 [600]f64 x, y;
 [600]f32 p, q;
