@@ -3137,6 +3137,27 @@ void Opt::ifConvert() {
   auto expensive = [](Block* side, Inst* v, u32 cost) {
     return cost && cost + selectDepth(side, v) > IFC_MAX;
   };
+  // the phis a switch decides on, itself or through further phis
+  Vec<u8> switched;
+  Vec<Inst*> work;
+  auto decides = [&](Inst* x) {
+    if (x->op == Op::Phi && !switched[x->id]) {
+      switched[x->id] = 1;
+      work.push(x);
+    }
+  };
+  for (Block* b : f->blocks)
+    if (Inst* t = b->term(); t && t->op == Op::Switch) {
+      if (!switched.n)
+        switched.assign(f->nextId, 0);
+      decides(t->args[0]);
+    }
+  while (work.n) {
+    Inst* x = work.back();
+    work.pop();
+    for (Inst* a : x->args)
+      decides(a);
+  }
   Vec<Inst*> phiVals;
   for (Block* B : f->blocks) {
     Inst* t = B->term();
@@ -3253,29 +3274,7 @@ void Opt::ifConvert() {
         // of two objects, the next one followed would wait for the compare
         // and its mask operations: a predicted branch does not
         ok &= p->ty != IT_W || (M.features & FT_SELECT) || !dereferenced(p->args[k0]) || !dereferenced(p->args[k1]);
-        SmallVec<Inst*, 8> q;
-        q.push(p);
-        for (u32 qh = 0; qh < q.n && ok; qh++) {
-          Inst* cur = q[qh];
-          for (Inst* u : cur->users) {
-            if (u->dead)
-              continue;
-            if (u->op == Op::Switch && u->args[0] == cur) {
-              ok = false;
-              break;
-            }
-            if (u->op == Op::Phi) {
-              bool seen = false;
-              for (Inst* x : q)
-                if (x == u) {
-                  seen = true;
-                  break;
-                }
-              if (!seen)
-                q.push(u);
-            }
-          }
-        }
+        ok &= p->id >= switched.n || !switched[p->id];
       }
     if (!ok || !nphis)
       continue;
