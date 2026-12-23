@@ -971,6 +971,85 @@ struct Inliner {
       r.first->imm = r.second;
   }
 
+  // the calling convention for these values; false where one is not a single piece
+  RIVR_NOINLINE bool plainSig(const Vec<Inst*>& params, u8 retTy, AbiSig& sig) {
+    Vec<AbiArg> ps;
+    for (Inst* p : params)
+      ps.add().ty = p->ty;
+    AbiArg r;
+    r.ty = retTy;
+    abiSignature(M, ps, r, sig);
+    bool ret = retTy != IT_VOID;
+    bool ok = !sig.sret && !sig.pop && sig.ret.pieces.n == ret && (!ret || sig.ret.pieces[0].ty == retTy) && sig.params.n == params.n;
+    for (u32 k = 0; k < params.n && ok; k++)
+      ok = sig.params[k].pieces.n == 1 && sig.params[k].pieces[0].ty == params[k]->ty;
+    return ok;
+  }
+
+  // a cold function of blocks of g (the first is the entry) with params and
+  // consts from outside them
+  RIVR_NOINLINE IRFunc* outline(IRFunc* g, const Vec<Block*>& blocks, const Vec<Inst*>& params, const Vec<Inst*>& consts,
+                                bool retVal, AbiSig& sig, Vec<u8>& coldFn) {
+    IRFunc* cold = M.A.make<IRFunc>();
+    cold->index = M.funcs.n;
+    cold->nparams = params.n;
+    cold->retVal = retVal;
+    cold->retTy = retVal ? g->retTy : (u8)IT_VOID;
+    cold->cold = true;
+    for (Inst* p : params)
+      cold->paramTy.push(p->ty);
+    copyAbiMeta(cold->abi, sig.locs, sig.rets, sig.locFirst, sig.argStack, sig.pop);
+    if (retVal)
+      cold->abi.retTy.push(g->retTy);
+    for (InlineSite s : g->sites)
+      cold->sites.push(s);
+    M.funcs.push(cold);
+    if (coldFn.n <= cold->index)
+      coldFn.resize(cold->index + 1);
+    coldFn[cold->index] = 1;
+
+    for (u32 k = 0; k < g->blocks.n; k++)
+      g->blocks[k]->id = k;
+    Vec<Block*> bm;
+    bm.resize(g->blocks.n);
+    for (u32 k = 0; k < blocks.n; k++) {
+      Block* nb = block(cold, nullptr);
+      nb->id = k;
+      bm[blocks[k]->id] = nb;
+      cold->blocks.push(nb);
+    }
+    Vec<Inst*> im;
+    im.resize(g->nextId);
+    Block* entry = cold->blocks[0];
+    auto start = [&](Inst* i, Op op) {
+      Inst* c = im[i->id] = make(cold, entry, op, i->ty, i->loc);
+      entry->insts.push(c);
+      return c;
+    };
+    for (u32 k = 0; k < params.n; k++)
+      start(params[k], Op::Arg)->imm = k;
+    for (Inst* i : consts) {
+      Inst* c = start(i, i->op);
+      c->imm = i->imm;
+      c->aux = i->aux;
+    }
+    cloneRegion(
+        cold, blocks, bm, im,
+        [](Block*, Inst*) { return false; },
+        [&](Block* p) { return bm[p->id] != nullptr; },
+        [&](Block* sb, Inst* i) {
+          Inst* c = im[i->id];
+          if (i->op == Op::DbgValue)
+            for (Inst* a : i->args)
+              if (!im[a->id])
+                return;
+          for (u32 k = 0; k < i->args.n; k++)
+            if (i->op != Op::Phi || bm[sb->preds[k]->id])
+              addArg(c, im[i->args[k]->id]);
+        });
+    return cold;
+  }
+
   // outlines the slow path of non-recursive functions with a small single-block
   // early return so the fast path can inline into callers
   RIVR_NOINLINE void splitEarlyReturn(Vec<u8>& coldFn) {
@@ -1145,97 +1224,22 @@ struct Inliner {
         continue;
       for (Inst* v : extraLive)
         coldParams.push(v);
-      Vec<AbiArg> ps;
-      for (Inst* p : coldParams)
-        ps.add().ty = p->ty;
-      AbiArg r;
-      r.ty = g->retVal ? g->retTy : (u8)IT_VOID;
       AbiSig sig;
-      abiSignature(M, ps, r, sig);
-      if (sig.sret || sig.pop || sig.ret.pieces.n != (g->retVal ? 1u : 0u) ||
-          (g->retVal && sig.ret.pieces[0].ty != g->retTy))
-        continue;
-      bool sigOk = sig.params.n == coldParams.n;
-      for (u32 k = 0; k < coldParams.n && sigOk; k++)
-        sigOk &= sig.params[k].pieces.n == 1 && sig.params[k].pieces[0].ty == coldParams[k]->ty;
-      if (!sigOk)
+      if (!plainSig(coldParams, g->retVal ? g->retTy : (u8)IT_VOID, sig))
         continue;
 
-      IRFunc* cold = M.A.make<IRFunc>();
+      IRFunc* cold = outline(g, slowBlocks, coldParams, b0Consts, g->retVal, sig, coldFn);
       cold->name = strtab.internf("%s.cold", strtab.str(g->name));
       cold->loc = g->loc;
-      cold->index = M.funcs.n;
-      cold->nparams = coldParams.n;
-      cold->retVal = g->retVal;
-      cold->retTy = g->retTy;
       cold->dbgRet = g->dbgRet;
-      cold->exported = false;
-      cold->inlineHint = false;
-      for (Inst* p : coldParams)
-        cold->paramTy.push(p->ty);
-      copyAbiMeta(cold->abi, sig.locs, sig.rets, sig.locFirst, sig.argStack, sig.pop);
-      if (g->retVal)
-        cold->abi.retTy.push(g->retTy);
       for (Slot& s : g->slots)
         cold->slots.push(s);
       g->slots.clear();
-      for (InlineSite s : g->sites)
-        cold->sites.push(s);
       for (DbgVar& v : g->dbgVars) {
         cold->dbgVars.push(v);
         if (v.slot >= 0)
           v.slot = -1;
       }
-      M.funcs.push(cold);
-      cold->cold = true;
-      if (coldFn.n <= cold->index)
-        coldFn.resize(cold->index + 1);
-      coldFn[cold->index] = 1;
-
-      Vec<Block*> bm;
-      bm.resize(g->blocks.n);
-      for (u32 k = 0; k < slowBlocks.n; k++) {
-        Block* nb = block(cold, nullptr);
-        nb->id = k;
-        bm[slowBlocks[k]->id] = nb;
-        cold->blocks.push(nb);
-      }
-      Vec<Inst*> im;
-      im.resize(g->nextId);
-      Block* coldEntry = cold->blocks[0];
-      for (u32 k = 0; k < coldParams.n; k++) {
-        Inst* a = make(cold, coldEntry, Op::Arg, coldParams[k]->ty, coldParams[k]->loc);
-        a->imm = k;
-        im[coldParams[k]->id] = a;
-        coldEntry->insts.push(a);
-      }
-      for (Inst* i : b0Consts) {
-        Inst* c = make(cold, coldEntry, i->op, i->ty, i->loc);
-        c->imm = i->imm;
-        c->aux = i->aux;
-        im[i->id] = c;
-        coldEntry->insts.push(c);
-      }
-      cloneRegion(
-          cold, slowBlocks, bm, im,
-          [](Block*, Inst*) { return false; },
-          [&](Block* p) { return inSlow[p->id] != 0; },
-          [&](Block* sb, Inst* i) {
-            Inst* c = im[i->id];
-            if (i->op == Op::DbgValue) {
-              for (Inst* a : i->args)
-                if (!im[a->id])
-                  return;
-            }
-            if (i->op == Op::Phi) {
-              for (u32 k = 0; k < i->args.n && k < sb->preds.n; k++)
-                if (inSlow[sb->preds[k]->id])
-                  addArg(c, im[i->args[k]->id]);
-              return;
-            }
-            for (Inst* a : i->args)
-              addArg(c, im[a->id]);
-          });
       irCleanup(cold);
 
       Block* callBlk = block(g, b0);
@@ -1349,82 +1353,18 @@ struct Inliner {
         }
         if (!ok || bc < 10)
           continue;
-        // Build outlined cold helper function
-        IRFunc* cold = M.A.make<IRFunc>();
+        AbiSig sig;
+        if (!plainSig(liveIn, term->args.n ? f->retTy : (u8)IT_VOID, sig))
+          continue;
+        Vec<Block*> blocks;
+        blocks.push(b);
+        IRFunc* cold = outline(f, blocks, liveIn, localConsts, term->args.n != 0, sig, coldFn);
         StrBuf nm;
         nm.put("__cold_").put(S(f->name)).put('_').putU64(outIdx++);
         cold->name = nm.intern();
-        cold->loc = b->insts.n ? b->insts[0]->loc : f->loc;
-        cold->index = M.funcs.n;
-        cold->nparams = liveIn.n;
-        cold->retVal = term->args.n != 0;
-        cold->retTy = cold->retVal ? f->retTy : (u8)IT_VOID;
+        cold->loc = b->insts[0]->loc;
         cold->noinline = true;
-        cold->cold = true;
-        for (Inst* p : liveIn)
-          cold->paramTy.push(p->ty);
-        Vec<AbiArg> abiP;
-        abiP.resize(liveIn.n);
-        for (u32 k = 0; k < liveIn.n; k++) {
-          u8 ty = liveIn[k]->ty;
-          abiP[k].ty = ty;
-          abiP[k].size = isFloatTy(ty) ? floatBits(ty) / 8 : (ty == IT_I64 ? 8 : ty == IT_I32 ? 4
-                                                                                              : M.wordBits / 8);
-        }
-        AbiArg abiR;
-        abiR.ty = cold->retTy;
-        abiR.size = cold->retTy == IT_VOID ? 0 : isFloatTy(cold->retTy) ? floatBits(cold->retTy) / 8
-                                             : cold->retTy == IT_I64    ? 8
-                                             : cold->retTy == IT_I32    ? 4
-                                                                        : M.wordBits / 8;
-        AbiSig sig;
-        abiSignature(M, abiP, abiR, sig);
-        cold->abi.locs = std::move(sig.locs);
-        cold->abi.rets = std::move(sig.rets);
-        cold->abi.locFirst = std::move(sig.locFirst);
-        if (cold->retTy != IT_VOID)
-          cold->abi.retTy.push(cold->retTy);
-        cold->abi.argStack = sig.argStack;
-        cold->abi.pop = sig.pop;
-        M.funcs.push(cold);
-        if (coldFn.n <= cold->index)
-          coldFn.resize(cold->index + 1);
-        coldFn[cold->index] = 1;
 
-        Block* cb = block(cold, nullptr);
-        cb->id = 0;
-        cold->blocks.push(cb);
-        Vec<Inst*> im;
-        im.resize(f->nextId);
-        for (u32 k = 0; k < liveIn.n; k++) {
-          Inst* a = make(cold, cb, Op::Arg, liveIn[k]->ty, liveIn[k]->loc);
-          a->imm = k;
-          im[liveIn[k]->id] = a;
-          cb->insts.push(a);
-        }
-        for (Inst* c0 : localConsts) {
-          Inst* c = make(cold, cb, c0->op, c0->ty, c0->loc);
-          c->imm = c0->imm;
-          c->aux = c0->aux;
-          im[c0->id] = c;
-          cb->insts.push(c);
-        }
-        for (Inst* i : b->insts) {
-          if (i->dead || i->op == Op::DbgValue)
-            continue;
-          Inst* c = make(cold, cb, i->op, i->ty, i->loc);
-          c->size = i->size;
-          c->sign = i->sign;
-          c->vol = i->vol;
-          c->ptr = i->ptr;
-          c->tc = i->tc;
-          c->imm = i->imm;
-          c->aux = i->aux;
-          for (Inst* a : i->args)
-            addArg(c, im[a->id]);
-          im[i->id] = c;
-          cb->insts.push(c);
-        }
         // Replace b's body with Call(cold, liveIn...) + Ret
         bool trap = coldTrap(b);
         Loc cloc = b->insts.n ? b->insts[0]->loc : f->loc;

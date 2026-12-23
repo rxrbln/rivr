@@ -8235,41 +8235,27 @@ struct TablePred {
 };
 
 bool peelGlobal(Opt& O, Inst* x, u32& g, i64& off) {
-  i64 d = 0;
-  for (u32 step = 0; step < 4; step++) {
-    if (x->op == Op::Global) {
-      const Global& gl = O.M.globals[(u32)x->imm];
-      if (gl.sect != Global::RODATA || gl.refs.n || !gl.data.n)
-        return false;
-      g = (u32)x->imm;
-      off += d;
-      return true;
-    }
-    if (x->op == Op::Add && x->args.n == 2 && Opt::isC(x->args[1]) && !isFloatTy(x->args[1]->ty)) {
-      d += x->args[1]->imm;
-      x = x->args[0];
-    } else if (x->op == Op::Sub && x->args.n == 2 && Opt::isC(x->args[1]) && !isFloatTy(x->args[1]->ty)) {
-      d -= x->args[1]->imm;
-      x = x->args[0];
-    } else {
+  i64 d = 0, k;
+  while (x->op != Op::Global) {
+    Inst* y = splitAddConst(x, k);
+    if (y == x)
       return false;
-    }
+    d += k;
+    x = y;
   }
-  return false;
+  const Global& gl = O.M.globals[(u32)x->imm];
+  if (gl.sect != Global::RODATA || gl.refs.n || !gl.data.n)
+    return false;
+  g = (u32)x->imm;
+  off += d;
+  return true;
 }
 
 RIVR_NOINLINE bool matchTableLoad(Opt& O, Inst* L, TableLoad& tl) {
   if (!L || L->dead || L->op != Op::Load || L->vol || L->ty != IT_W || !L->size || L->size > 8)
     return false;
-  i64 baseOff = 0;
-  Inst* a = L->args[0];
-  if (a->op == Op::Add && a->args.n == 2 && Opt::isC(a->args[1]) && !isFloatTy(a->args[1]->ty)) {
-    baseOff += a->args[1]->imm;
-    a = a->args[0];
-  } else if (a->op == Op::Sub && a->args.n == 2 && Opt::isC(a->args[1]) && !isFloatTy(a->args[1]->ty)) {
-    baseOff -= a->args[1]->imm;
-    a = a->args[0];
-  }
+  i64 baseOff, off;
+  Inst* a = splitAddConst(L->args[0], baseOff);
   if (a->op != Op::Add || a->args.n != 2)
     return false;
   u32 g = 0;
@@ -8280,13 +8266,8 @@ RIVR_NOINLINE bool matchTableLoad(Opt& O, Inst* L, TableLoad& tl) {
     scaled = a->args[0];
   else
     return false;
-  if (scaled->op == Op::Add && scaled->args.n == 2 && Opt::isC(scaled->args[1]) && !isFloatTy(scaled->args[1]->ty)) {
-    baseOff += scaled->args[1]->imm;
-    scaled = scaled->args[0];
-  } else if (scaled->op == Op::Sub && scaled->args.n == 2 && Opt::isC(scaled->args[1]) && !isFloatTy(scaled->args[1]->ty)) {
-    baseOff -= scaled->args[1]->imm;
-    scaled = scaled->args[0];
-  }
+  scaled = splitAddConst(scaled, off);
+  baseOff += off;
   Inst* idx = scaled;
   u64 stride = 1;
   if (scaled->op == Op::Shl && scaled->args.n == 2 && Opt::isC(scaled->args[1]) && !isFloatTy(scaled->args[1]->ty) &&
@@ -8458,77 +8439,25 @@ bool tryFoldTableRange(Opt& O, Inst* target, const TableLoad& tl, const TablePre
     return false;
   if (!O.dominates(tl.idx->bb, target->bb))
     return false;
-  u32 tCnt = 0, fCnt = 0;
-  u64 tLo = 0, tHi = 0, fLo = 0, fHi = 0;
-  bool inT = false, inF = false;
-  for (u64 k = 0; k < N; k++) {
+  // the runs of indices where the predicate is false and true
+  u32 runs[2] = {};
+  u64 first[2] = {}, end[2] = {};
+  for (u64 k = 0, last = 2; k < N; k++) {
     u64 raw = 0;
     if (!O.rodata(tl.g, tl.baseOff + (i64)(k * tl.stride), tl.size, raw))
       return false;
-    bool pv = evalTablePred(O, tp, extConst((i64)raw, tl.size * 8, tl.sign));
-    if (pv) {
-      if (!inT) {
-        if (++tCnt > 1 && (hasFixedDef && !defPred))
-          return false;
-        tLo = k;
-        inT = true;
-      }
-      tHi = k;
-      inF = false;
-    } else {
-      if (!inF) {
-        if (++fCnt > 1 && (hasFixedDef && defPred))
-          return false;
-        fLo = k;
-        inF = true;
-      }
-      fHi = k;
-      inT = false;
-    }
-    if (tCnt > 1 && fCnt > 1)
-      return false;
-  }
-  bool isConst = false, constVal = false, invert = false;
-  u64 lo = 0, hi = 0;
-  if (hasFixedDef) {
-    if (!defPred) {
-      if (tCnt == 0) {
-        isConst = true;
-        constVal = false;
-      } else if (tCnt == 1) {
-        lo = tLo;
-        hi = tHi;
-        invert = false;
-      } else {
+    bool v = evalTablePred(O, tp, extConst((i64)raw, tl.size * 8, tl.sign));
+    if (v != last) {
+      if (++runs[v] > 1 && (runs[!v] > 1 || (hasFixedDef && defPred != v)))
         return false;
-      }
-    } else if (fCnt == 0) {
-      isConst = true;
-      constVal = true;
-    } else if (fCnt == 1) {
-      lo = fLo;
-      hi = fHi;
-      invert = true;
-    } else {
-      return false;
+      first[v] = k;
     }
-  } else if (tCnt == 0) {
-    isConst = true;
-    constVal = false;
-  } else if (fCnt == 0) {
-    isConst = true;
-    constVal = true;
-  } else if (tCnt == 1) {
-    lo = tLo;
-    hi = tHi;
-    invert = false;
-  } else if (fCnt == 1) {
-    lo = fLo;
-    hi = fHi;
-    invert = true;
-  } else {
-    return false;
+    end[v] = k;
+    last = v;
   }
+  // past the table the predicate is the default's, or free
+  bool invert = hasFixedDef ? defPred : runs[1] > 1 || !runs[0];
+  u64 lo = first[!invert], hi = end[!invert];
   Block* b = target->bb;
   u32 pos = 0;
   if (target->op == Op::Phi)
@@ -8549,8 +8478,8 @@ bool tryFoldTableRange(Opt& O, Inst* target, const TableLoad& tl, const TablePre
     return r;
   };
   Inst* res = nullptr;
-  if (isConst) {
-    res = emitK(constVal ? 1 : 0);
+  if (!runs[!invert]) {
+    res = emitK(invert);
   } else if (lo == hi) {
     res = emitBin(invert ? Op::Ne : Op::Eq, tl.idx, emitK(lo));
   } else if (lo == 0) {
