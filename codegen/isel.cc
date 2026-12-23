@@ -229,39 +229,55 @@ MInst& ISel::put(const MInst& m) {
 
 MInst& ISel::putP(u16 op) { return finish(addInst(cb->insts, op)); }
 
-MInst& ISel::putI(u16 op, u32 d, u32 a, i64 imm) { return finish(pushI(cb->insts, op, d, a, imm)); }
+MInst& ISel::putI(u16 op, VReg d, VReg a, i64 imm) {
+  u32 ra = a.get(), rd = d.get();
+  return finish(pushI(cb->insts, op, rd, ra, imm));
+}
 
-MInst& ISel::putIA(u16 op, u32 d, u32 a, i64 imm, u32 aux) {
-  MInst& m = pushI(cb->insts, op, d, a, imm);
+MInst& ISel::putIA(u16 op, VReg d, VReg a, i64 imm, u32 aux) {
+  u32 ra = a.get(), rd = d.get();
+  MInst& m = pushI(cb->insts, op, rd, ra, imm);
   m.aux = aux;
   return finish(m);
 }
 
-MInst& ISel::putR(u16 op, u32 d, u32 a, u32 b) { return finish(pushR(cb->insts, op, d, a, b)); }
+MInst& ISel::putR(u16 op, VReg d, VReg a, VReg b) {
+  u32 rb = b.get(), ra = a.get(), rd = d.get();
+  return finish(pushR(cb->insts, op, rd, ra, rb));
+}
 
-MInst& ISel::putRA(u16 op, u32 d, u32 a, u32 b, u32 aux) {
-  MInst& m = pushR(cb->insts, op, d, a, b);
+MInst& ISel::putRA(u16 op, VReg d, VReg a, VReg b, u32 aux) {
+  u32 rb = b.get(), ra = a.get(), rd = d.get();
+  MInst& m = pushR(cb->insts, op, rd, ra, rb);
   m.aux = aux;
   return finish(m);
 }
 
-MInst& ISel::putRI(u16 op, u32 d, u32 a, u32 b, i64 imm) {
-  MInst& m = pushR(cb->insts, op, d, a, b);
+MInst& ISel::putRI(u16 op, VReg d, VReg a, VReg b, i64 imm) {
+  u32 rb = b.get(), ra = a.get(), rd = d.get();
+  MInst& m = pushR(cb->insts, op, rd, ra, rb);
   m.imm = imm;
   return finish(m);
 }
 
-MInst& ISel::putS(u16 op, u32 base, u32 val, i64 imm) { return finish(pushS(cb->insts, op, base, val, imm)); }
+MInst& ISel::putS(u16 op, VReg base, VReg val, i64 imm) {
+  u32 rv = val.get(), rb = base.get();
+  return finish(pushS(cb->insts, op, rb, rv, imm));
+}
 
-MInst& ISel::putSA(u16 op, u32 base, u32 val, i64 imm, u32 aux) {
-  MInst& m = pushS(cb->insts, op, base, val, imm);
+MInst& ISel::putSA(u16 op, VReg base, VReg val, i64 imm, u32 aux) {
+  u32 rv = val.get(), rb = base.get();
+  MInst& m = pushS(cb->insts, op, rb, rv, imm);
   m.aux = aux;
   return finish(m);
 }
 
-MInst& ISel::putU(u16 op, u32 d, i64 imm) { return finish(pushU(cb->insts, op, d, imm)); }
+MInst& ISel::putU(u16 op, VReg d, i64 imm) { return finish(pushU(cb->insts, op, d.get(), imm)); }
 
-MInst& ISel::putR3(u16 op, u32 d, u32 a, u32 b, u32 c) { return finish(pushR3(cb->insts, op, d, a, b, c)); }
+MInst& ISel::putR3(u16 op, VReg d, VReg a, VReg b, VReg c) {
+  u32 rc = c.get(), rb = b.get(), ra = a.get(), rd = d.get();
+  return finish(pushR3(cb->insts, op, rd, ra, rb, rc));
+}
 
 MInst& ISel::putFrame(u16 op, u32 d, u32 base, u32 slot, i64 imm) {
   MInst& m = pushI(cb->insts, op, d, base, imm);
@@ -292,18 +308,25 @@ MInst& ISel::putBr1(u16 op, u32 a, u32 sym) {
   return finish(m);
 }
 
-MInst& ISel::putBr2(u16 op, u32 a, u32 b, u32 sym) {
+MInst& ISel::putBr2(u16 op, VReg a, VReg b, u32 sym) {
+  u32 rb = b.get(), ra = a.get();
   MInst& m = addInst(cb->insts, op);
   m.nu = 2;
-  m.r[0] = a;
-  m.r[1] = b;
+  m.r[0] = ra;
+  m.r[1] = rb;
   m.sym = sym;
   return finish(m);
 }
 
-MInst& ISel::put2(u16 op, u32 d, u32 b) { return putR(op, d, d, b); }
+MInst& ISel::put2(u16 op, VReg d, VReg b) {
+  u32 rb = b.get(), rd = d.get();
+  return putR(op, rd, rd, rb);
+}
 
-MInst& ISel::put2A(u16 op, u32 d, u32 b, u32 aux) { return putRA(op, d, d, b, aux); }
+MInst& ISel::put2A(u16 op, VReg d, VReg b, u32 aux) {
+  u32 rb = b.get(), rd = d.get();
+  return putRA(op, rd, rd, rb, aux);
+}
 
 MInst& ISel::put2i(u16 op, u32 d, i64 imm) { return putI(op, d, d, imm); }
 
@@ -325,7 +348,7 @@ bool ISel::writesFlags(const MInst& m) {
   return clob;
 }
 
-u32 ISel::v(Inst* i) {
+u32 ISel::vNow(Inst* i) {
   if (i == physTmp)
     return physReg;
   if (folded[i->id] >= F_MEM)
@@ -2610,7 +2633,7 @@ u32 ISel::selSym(Inst* i) {
   return t;
 }
 
-RIVR_NOINLINE u32 ISel::reg(Inst* i) {
+RIVR_NOINLINE u32 ISel::regNow(Inst* i) {
   switch (i->op) {
   case Op::Const:
     if (isFloatTy(i->ty)) {
@@ -2633,7 +2656,7 @@ RIVR_NOINLINE u32 ISel::reg(Inst* i) {
       fatal("TLS is not supported on this target");
     [[fallthrough]];
   case Op::Func: return selSym(i);
-  default: return v(i);
+  default: return vNow(i);
   }
 }
 

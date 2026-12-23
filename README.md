@@ -385,8 +385,24 @@ make test                                    # run all targets (natively or unde
 make test-all                                # full sweep across -O0, -O1, -O2, -O3
 make test-tools                              # test the Unix tool ports against recorded and local results
 make test-posix                              # shared POSIX.1-2024 utility cases
+make test-host                               # same code from a g++ and a clang++ build of rivr
 make bench                                   # SHA-256, Dhrystone, and kernel suites vs gcc
 ```
+
+`make test-host` checks that the compiler writes the same code whatever C++
+compiler built it. It builds a second compiler with `HOST_CXX` (`clang++`
+beside a `g++` build and the reverse) in `objs/host`, compiles the suite's
+programs (`tests/*.rv`, `tests/opt`, `tests/c`, `tests/cxx`) with both at
+`OPT` (default `-O2`) for `TARGETS` (default `x86-64 ppc`) and compares the
+images; `tests/hostdiff.sh` compares any two builds (`RIVR`, `RIVR2`), a
+cross-built one under qemu as well. C++ leaves the order of a call's
+arguments open (g++ evaluates the last first on x86-64, clang++ the first),
+so no call creates two instructions or registers in its arguments: the
+instruction selectors' `v` and `reg` return a register that is assigned
+where the `put` helper takes it (`LazyReg`, `VReg` in `codegen/isel.h`),
+the IR builders' operands are statements of their own. `tests/argorder.sh`
+searches the sources for such calls (a tool on clang's libraries,
+`tests/argorder.cc`, built by the script; not part of `make test`).
 
 `make test-posix` builds the host utilities and runs `tests/posix/cases.sh`.
 Cases cover shell expansion, redirection and pipeline status, `printf`

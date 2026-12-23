@@ -77,8 +77,9 @@ struct Sel : ISel {
   bool cI(Inst* c) const { return isC(c) && !isFloatTy(c->ty); }
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
   // FPR copies in the value's format: mov.d of a single is unpredictable (the R12000 loses it)
-  RIVR_NOINLINE MInst& putMov(u32 d, u32 s, bool single = false) {
-    return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) ? (i64)single : 0);
+  RIVR_NOINLINE MInst& putMov(VReg d, VReg s, bool single = false) {
+    u32 rs = s.get(), rd = d.get();
+    return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs, fp(rd) ? (i64)single : 0);
   }
 
   i32 cvtSlot = -1;  // o32: a stack slot for unsigned conversions
@@ -688,7 +689,8 @@ struct Sel : ISel {
     case ::Op::Mul:
       if (r1 && (!w64 || mul32(i))) {
         bool w = mul32(i);
-        putR(MUL, v(i), w ? sext32(a) : reg(a), w ? sext32(b) : reg(b));
+        u32 _h0 = w ? sext32(b) : reg(b);
+        putR(MUL, v(i), w ? sext32(a) : reg(a), _h0);
         break;
       }
       [[fallthrough]];
@@ -728,7 +730,8 @@ struct Sel : ISel {
     case ::Op::And: {
       u32 n = maskWidthOf(cI(a) ? a : b);
       if (n > 16) {
-        zext(v(i), reg(cI(a) ? b : a), n);
+        u32 _h1 = reg(cI(a) ? b : a);
+        zext(v(i), _h1, n);
         break;
       }
       rri(AND, ANDI, i, a, b, true, true);
@@ -784,8 +787,14 @@ struct Sel : ISel {
       m.r[3] = d;
       break;
     }
-    case ::Op::SExt: sext(v(i), reg(a), (u32)i->imm); break;
-    case ::Op::ZExt: zext(v(i), reg(a), (u32)i->imm); break;
+    case ::Op::SExt: {
+      u32 _h2 = reg(a);
+      sext(v(i), _h2, (u32)i->imm);
+    } break;
+    case ::Op::ZExt: {
+      u32 _h3 = reg(a);
+      zext(v(i), _h3, (u32)i->imm);
+    } break;
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
     case ::Op::Prefetch: {

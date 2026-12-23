@@ -337,7 +337,10 @@ struct Linearizer {
     }
     if (post)
       n = pre(Op::Add, n, preK(1));
-    return endless ? pre(Op::Or, n, pre(Op::Sub, preK(0), pre(Op::Eq, e, preK(extreme())))) : n;
+    if (!endless)
+      return n;
+    Inst* atEnd = pre(Op::Eq, e, preK(extreme()));
+    return pre(Op::Or, n, pre(Op::Sub, preK(0), atEnd));
   }
   // base + i * d, extended as ext, at position at of b
   RIVR_NOINLINE Inst* closed(Block* b, u32& at, Inst* base, Inst* i, i64 d, Inst* ext) {
@@ -530,8 +533,10 @@ struct Linearizer {
     u32 atE = 0, atZ = 0;
     for (Linear::Var& v : R.vars) {
       Inst* base = outer(v.init);
-      if (!R.own)
-        base = pre(Op::Sub, base, pre(Op::Mul, outer(cl.iv->args[cl.pk]), preK(v.d)));
+      if (!R.own) {
+        Inst* _h0 = preK(v.d);
+        base = pre(Op::Sub, base, pre(Op::Mul, outer(cl.iv->args[cl.pk]), _h0));
+      }
       if (used(v, v.phi, true) || used(v, v.via, true))
         v.val = closed(E, atE, base, i, v.d, v.ext);
       for (u32 k = 0; k < (R.Z ? v.via ? 2u : 1u : 0u); k++)

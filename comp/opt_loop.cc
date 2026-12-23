@@ -249,7 +249,8 @@ RIVR_NOINLINE u32 Opt::inductionWidth(Inst* p) {
     // an unsigned comparison the same subtraction can wrap above it.
     if (c->op == Op::LtS && limit->op == Op::Add && isC(limit->args[1]) && canonW(limit->args[1]->imm, cmp) < 0)
       limit = limit->args[0];
-    u32 bits = std::max(bound(p->args[1 - k]), bound(limit));
+    u8 lb = bound(limit);
+    u32 bits = std::max(bound(p->args[1 - k]), lb);
     if (bits < room && bits < cmp - (c->op == Op::LtS))
       return bits;
   }
@@ -592,8 +593,10 @@ RIVR_NOINLINE Opt::EVal Opt::evalInst(Inst* i, const Vec<u32>& inMark, u32 inGen
     r.g = (u32)i->imm;
     return r;
   }
-  if (i->op == Op::Add)
-    return add(arg(0), arg(1));
+  if (i->op == Op::Add) {
+    EVal b = arg(1);
+    return add(arg(0), b);
+  }
   if (i->op == Op::Select) {
     EVal c = arg(0);
     if (c.k != EV_CONST)
@@ -4527,8 +4530,10 @@ RIVR_NOINLINE bool Opt::nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>&
     if ((ls[l].g && !invariant(top, ls[l].g)) || !nestAffine(ls, m, ls[l].i0, i0, s, emit, G, j) || !fixed(s) ||
         !nestAffine(ls, m, ls[l].n, n, s, emit, G, j) || !fixed(s))
       return false;
-    if (emit)
-      tm1.push(sub(ls[l].down ? sub(i0, n) : sub(n, i0), K(1)));
+    if (emit) {
+      Inst* _h0 = K(1);
+      tm1.push(sub(ls[l].down ? sub(i0, n) : sub(n, i0), _h0));
+    }
   }
   u64 wm = lowMask(M.wordBits);
   bad = nullptr;
@@ -4557,7 +4562,8 @@ RIVR_NOINLINE bool Opt::nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>&
           Inst* ks = op2(Op::ShrA, s[l], K(M.wordBits - 1), G, j, loc);
           Inst* as = sub(op2(Op::Xor, s[l], ks, G, j, loc), ks);
           ad = op2(Op::Mul, tm1[l], as, G, j, loc);
-          addBad(op2(Op::Ne, op2(Op::MulHU, tm1[l], as, G, j, loc), K(0), G, j, loc));
+          Inst* _h1 = K(0);
+          addBad(op2(Op::Ne, op2(Op::MulHU, tm1[l], as, G, j, loc), _h1, G, j, loc));
           lo = sub(lo, op2(Op::And, ad, ks, G, j, loc));
         }
         Inst* nlen = add(len, ad);

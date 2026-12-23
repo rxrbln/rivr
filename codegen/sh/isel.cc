@@ -26,8 +26,9 @@ struct Sel : ISel {
   Vec<u32> dotQ;    // by VDot: the quad of its fipr, which its one FAdd reads
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : isFP(r); }
-  RIVR_NOINLINE MInst& putMov(u32 d, u32 s, bool single) {
-    return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) ? (i64)(single || isFO(d) || isFO(s)) : 0);
+  RIVR_NOINLINE MInst& putMov(VReg d, VReg s, bool single) {
+    u32 rs = s.get(), rd = d.get();
+    return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs, fp(rd) ? (i64)(single || isFO(rd) || isFO(rs)) : 0);
   }
   RIVR_NOINLINE void li(u32 d, i64 v) {
     MInst& m = putI(P_LI, d, 0, (i32)(u32)v);
@@ -133,7 +134,7 @@ struct Sel : ISel {
       if (isC(a) && !isC(b))
         std::swap(a, b);
       if (isC(b) && fits8(b->imm)) {
-        auto _h0 = reg(a);
+        u32 _h0 = reg(a);
         MInst& m = putP(CMPEQI);
         m.nu = 1;
         m.r[0] = _h0;

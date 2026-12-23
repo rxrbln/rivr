@@ -171,7 +171,7 @@ struct Sel : ISel {
     if (folded[c->id])
       j.imm = cmp(c);
     else {
-      auto _h0 = reg(c);
+      u32 _h0 = reg(c);
       MInst& m = putP(CMPI);
       m.nu = 1;
       m.r[0] = _h0;

@@ -4,6 +4,30 @@
 #pragma once
 #include "codegen/target.h"
 
+// C++ leaves the order of a call's arguments open, and the code must not
+// depend on it: v and reg return a value's register unassigned (LazyReg);
+// it is assigned, and reg's constant or address materialized, where it
+// converts to its number. The put helpers take their operands as VReg, a
+// register or such a value, and convert them last first.
+struct ISel;
+struct LazyReg {
+  ISel* s;
+  Inst* i;
+  bool mat;
+  LazyReg(ISel* s, Inst* i, bool mat) : s(s), i(i), mat(mat) {}
+  LazyReg(const LazyReg&) = delete;
+  inline operator u32() &&;
+};
+struct VReg {
+  ISel* s = nullptr;
+  Inst* i = nullptr;
+  u32 r = 0;
+  bool mat = false;
+  VReg(u32 r) : r(r) {}
+  VReg(LazyReg&& l) : s(l.s), i(l.i), mat(l.mat) {}
+  inline u32 get();
+};
+
 // Walks the SSA IR block by block. Phis become a copy from a per-phi
 // temporary at block start; predecessors write the temporary before
 // their terminator, which avoids the lost copy and swap problems.
@@ -58,26 +82,26 @@ struct ISel {
   MInst& finish(MInst& m);
   MInst& put(const MInst& m);
   MInst& putP(u16 op);
-  MInst& putI(u16 op, u32 d, u32 a, i64 imm = 0);
-  MInst& putIA(u16 op, u32 d, u32 a, i64 imm, u32 aux);
-  MInst& putR(u16 op, u32 d, u32 a, u32 b);
-  MInst& putRA(u16 op, u32 d, u32 a, u32 b, u32 aux);
-  MInst& putRI(u16 op, u32 d, u32 a, u32 b, i64 imm);
-  MInst& putS(u16 op, u32 base, u32 val, i64 imm = 0);
-  MInst& putSA(u16 op, u32 base, u32 val, i64 imm, u32 aux);
-  MInst& putU(u16 op, u32 d, i64 imm);
-  MInst& putR3(u16 op, u32 d, u32 a, u32 b, u32 c);
+  MInst& putI(u16 op, VReg d, VReg a, i64 imm = 0);
+  MInst& putIA(u16 op, VReg d, VReg a, i64 imm, u32 aux);
+  MInst& putR(u16 op, VReg d, VReg a, VReg b);
+  MInst& putRA(u16 op, VReg d, VReg a, VReg b, u32 aux);
+  MInst& putRI(u16 op, VReg d, VReg a, VReg b, i64 imm);
+  MInst& putS(u16 op, VReg base, VReg val, i64 imm = 0);
+  MInst& putSA(u16 op, VReg base, VReg val, i64 imm, u32 aux);
+  MInst& putU(u16 op, VReg d, i64 imm);
+  MInst& putR3(u16 op, VReg d, VReg a, VReg b, VReg c);
   MInst& putFrame(u16 op, u32 d, u32 base, u32 slot, i64 imm = 0);
   MInst& putSym(u16 op, u32 d, u32 sym);
   MInst& putBr(u16 op, u32 sym);
   MInst& putBr1(u16 op, u32 a, u32 sym);
-  MInst& putBr2(u16 op, u32 a, u32 b, u32 sym);
-  MInst& put2(u16 op, u32 d, u32 b);
-  MInst& put2A(u16 op, u32 d, u32 b, u32 aux);
+  MInst& putBr2(u16 op, VReg a, VReg b, u32 sym);
+  MInst& put2(u16 op, VReg d, VReg b);
+  MInst& put2A(u16 op, VReg d, VReg b, u32 aux);
   MInst& put2i(u16 op, u32 d, i64 imm);
-  MInst& putLd(u16 op, u32 d, u32 base, i64 disp = 0) { return putI(op, d, base, disp); }
-  MInst& putSt(u16 op, u32 base, u32 val, i64 disp = 0) { return putS(op, base, val, disp); }
-  MInst& putRR(u16 op, u32 d, u32 s) { return putI(op, d, s, 0); }
+  MInst& putLd(u16 op, VReg d, VReg base, i64 disp = 0) { return putI(op, d, base, disp); }
+  MInst& putSt(u16 op, VReg base, VReg val, i64 disp = 0) { return putS(op, base, val, disp); }
+  MInst& putRR(u16 op, VReg d, VReg s) { return putI(op, d, s, 0); }
 
   // Condition flags shared by the users of one compare: flagsCond's
   // compare set them (true where condition flagsCc holds) and no
@@ -98,7 +122,8 @@ struct ISel {
   // keeps them in its integer or float registers (IA-64)
   virtual u8 cls(Inst* i) { return isVecTy(i->ty) ? RC_VEC : isFloatTy(i->ty) ? RC_FP
                                                                               : RC_INT; }
-  u32 v(Inst* i);
+  u32 vNow(Inst* i);
+  [[nodiscard]] LazyReg v(Inst* i) { return LazyReg(this, i, false); }
   Inst* physTmp = nullptr;
   u32 physReg = 0;
   virtual void selectAsm(Inst* i);
@@ -466,7 +491,8 @@ struct ISel {
   virtual void selLa(u32 d, Inst* i);
   virtual u32 selSym(Inst* i);
   virtual void selMov(u32 d, u32 s, u8 ty) { fatal("internal: no selMov"); }
-  RIVR_NOINLINE u32 reg(Inst* i);
+  RIVR_NOINLINE u32 regNow(Inst* i);
+  [[nodiscard]] LazyReg reg(Inst* i) { return LazyReg(this, i, true); }
   virtual void copyTo(u32 dst, Inst* a);  // dst = value of a
   virtual void inst(Inst* i) = 0;         // includes terminators
   // the scalar operations of isFloatOp, compares only where their value is needed
@@ -573,3 +599,12 @@ struct ISel {
   void dbg(Inst* i);
   void run();
 };
+
+inline LazyReg::operator u32() && { return mat ? s->regNow(i) : s->vNow(i); }
+inline u32 VReg::get() {
+  if (i) {
+    r = mat ? s->regNow(i) : s->vNow(i);
+    i = nullptr;
+  }
+  return r;
+}

@@ -414,7 +414,10 @@ struct Sel : ISel {
 
   static bool cImm(Inst* i) { return isC(i) && !isFloatTy(i->ty) && fits12(i->imm); }
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0 && r < V0; }
-  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
+  RIVR_NOINLINE MInst& putMov(VReg d, VReg s) {
+    u32 rs = s.get(), rd = d.get();
+    return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs);
+  }
 
   // Zfa's fli constants (RISC-V Zfa 1.0, table 25): the entry of bits v, or -1
   RIVR_NOINLINE static i32 fliIndex(u8 ty, i64 v) {
@@ -2231,7 +2234,8 @@ struct Sel : ISel {
         break;
       }
       if (lo == 32 && zba()) {
-        zext32(v(i), reg(a));
+        u32 _h0 = reg(a);
+        zext32(v(i), _h0);
         break;
       }
       if (lo > 11 && lo < XL) {

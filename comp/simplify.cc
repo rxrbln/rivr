@@ -22,11 +22,15 @@ static u64 zeroBits(Inst* i, u32 wordBits, u32 depth, u32& left) {
   switch (i->op) {
   case Op::Const:
     return ~(u64)i->imm & wmask;
-  case Op::And:
-    return (zeroBits(i->args[0], wordBits, depth + 1, left) | zeroBits(i->args[1], wordBits, depth + 1, left)) & wmask;
+  case Op::And: {
+    u64 z = zeroBits(i->args[0], wordBits, depth + 1, left);
+    return (z | zeroBits(i->args[1], wordBits, depth + 1, left)) & wmask;
+  }
   case Op::Or:
-  case Op::Xor:
-    return zeroBits(i->args[0], wordBits, depth + 1, left) & zeroBits(i->args[1], wordBits, depth + 1, left);
+  case Op::Xor: {
+    u64 z = zeroBits(i->args[0], wordBits, depth + 1, left);
+    return z & zeroBits(i->args[1], wordBits, depth + 1, left);
+  }
   case Op::Shl:
     if (isC(i->args[1]) && (u64)i->args[1]->imm < wordBits) {
       u32 c = (u32)i->args[1]->imm;
@@ -55,8 +59,8 @@ static u64 zeroBits(Inst* i, u32 wordBits, u32 depth, u32& left) {
   case Op::LeU:
     return ~1ull & wmask;
   case Op::Mul: {
-    u32 z = trailingOnes(zeroBits(i->args[0], wordBits, depth + 1, left)) +
-            trailingOnes(zeroBits(i->args[1], wordBits, depth + 1, left));
+    u32 z = trailingOnes(zeroBits(i->args[0], wordBits, depth + 1, left));
+    z += trailingOnes(zeroBits(i->args[1], wordBits, depth + 1, left));
     return z >= wordBits ? wmask : z ? (1ull << z) - 1
                                      : 0;
   }
@@ -77,17 +81,21 @@ static u64 zeroBits(Inst* i, u32 wordBits, u32 depth, u32& left) {
       if ((k & (k - 1)) == 0)
         return (k - 1) & wmask;
     }
-    u32 z = trailingOnes(zeroBits(a, wordBits, depth + 1, left) & zeroBits(b, wordBits, depth + 1, left));
+    u64 za = zeroBits(a, wordBits, depth + 1, left);
+    u32 z = trailingOnes(za & zeroBits(b, wordBits, depth + 1, left));
     return z >= wordBits ? wmask : z ? (1ull << z) - 1
                                      : 0;
   }
   case Op::Add: {
-    u32 z = trailingOnes(zeroBits(i->args[0], wordBits, depth + 1, left) & zeroBits(i->args[1], wordBits, depth + 1, left));
+    u64 za = zeroBits(i->args[0], wordBits, depth + 1, left);
+    u32 z = trailingOnes(za & zeroBits(i->args[1], wordBits, depth + 1, left));
     return z >= wordBits ? wmask : z ? (1ull << z) - 1
                                      : 0;
   }
-  case Op::Select:
-    return zeroBits(i->args[1], wordBits, depth + 1, left) & zeroBits(i->args[2], wordBits, depth + 1, left);
+  case Op::Select: {
+    u64 z = zeroBits(i->args[1], wordBits, depth + 1, left);
+    return z & zeroBits(i->args[2], wordBits, depth + 1, left);
+  }
   case Op::Phi: {
     if (!i->args.n)
       return 0;

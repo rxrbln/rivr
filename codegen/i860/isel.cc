@@ -44,8 +44,9 @@ struct Sel : ISel {
   bool prime = false;     // LCC to prime before the block's terminator
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : isFP(r); }
-  RIVR_NOINLINE MInst& putMov(u32 d, u32 s, bool single) {
-    return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) ? (i64)single : 0);
+  RIVR_NOINLINE MInst& putMov(VReg d, VReg s, bool single) {
+    u32 rs = s.get(), rd = d.get();
+    return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs, fp(rd) ? (i64)single : 0);
   }
   RIVR_NOINLINE void li(u32 d, i64 v) {
     MInst& m = putI(LI, d, 0, (i32)v);
@@ -288,8 +289,11 @@ struct Sel : ISel {
     u32 a = reg(i->args[0]), b = reg(i->args[1]);
     u32 al = imm(ANDI, a, 0xffff), ah = imm(SHRI, a, 16), bl = imm(ANDI, b, 0xffff), bh = imm(SHRI, b, 16);
     u32 p0 = mul(al, bl), p1 = mul(al, bh), p2 = mul(ah, bl), p3 = mul(ah, bh);
-    u32 mid = bin(ADDU, bin(ADDU, imm(SHRI, p0, 16), imm(ANDI, p1, 0xffff)), imm(ANDI, p2, 0xffff));
-    u32 hi = bin(ADDU, bin(ADDU, p3, imm(SHRI, p1, 16)), imm(SHRI, p2, 16));
+    u32 _h0 = imm(ANDI, p2, 0xffff);
+    u32 _h1 = imm(ANDI, p1, 0xffff);
+    u32 mid = bin(ADDU, bin(ADDU, imm(SHRI, p0, 16), _h1), _h0);
+    u32 _h2 = imm(SHRI, p2, 16);
+    u32 hi = bin(ADDU, bin(ADDU, p3, imm(SHRI, p1, 16)), _h2);
     putR(ADDU, v(i), hi, imm(SHRI, mid, 16));
   }
 

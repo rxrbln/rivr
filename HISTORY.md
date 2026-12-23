@@ -7141,6 +7141,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
 make                  # builds build/rivr
 make test             # compiles tests/*.rv for every target, runs them under qemu
 make test-all         # also -O0 in every mode, -O1 and -O3 for the programs (releases)
+make test-host        # the suite's programs by a g++ and a clang++ build of rivr: the same images
 make cross            # rivr for arm64, rv64, ppc64be, ia64, arm, mips64, i386 (static): make test runs their JIT under qemu
 TARGETS="x86-64 arm64 rv64 ppc" make test   # the targets a change tests
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels (also -Os)
@@ -7173,6 +7174,72 @@ samples (default 3, target 100 ms each) or the median for thorough runs
 (500 ms or more per sample, see README.md). Earlier results
 used fixed workloads and the best time, usually of two samples and five
 for LINPACK.
+
+The compiler writes the same code whatever C++ compiler built it, and
+`make test-host` checks that: it builds a second compiler with `HOST_CXX`
+(`clang++` beside a `g++` build, and the reverse) in `objs/host`, and
+`tests/hostdiff.sh` compiles the suite's programs (`tests/*.rv`,
+`tests/opt`, `tests/c`, `tests/cxx`) with both (`RIVR`, `RIVR2`) at `OPT`
+(default `-O2`) for `TARGETS` (default `x86-64 ppc`) and compares the
+images: `HOST DIFF` for a program the two write differently (both images
+stay in `tmp/hostdiff/TARGET`), `HOST FAIL` for one only one of them
+compiles. Before, a g++ and a clang++ build differed in 295 of 726 programs
+for x86-64, 515 of 713 for ppc and 322 of 722 for arm64, all for one reason:
+C++ leaves the order of a call's arguments open (g++ evaluates the last
+first on x86-64, clang++ the first), and calls such as `putR(op, v(i),
+reg(a), reg(b))` or `mk(Op::Add, k(1), use(x))` created two registers or
+instructions in their arguments, whose numbers then followed the host
+compiler. Now
+
+- the instruction selectors' `v` and `reg` return a register that is not
+  assigned yet (`LazyReg`, `codegen/isel.h`); the shared `put` helpers take
+  their operands as `VReg` (a register or such a value) and assign them
+  last first, the order g++ had. A backend's helpers that pass operands on
+  (`putMov`, x86's `putMv`, `putSse1`, `putVm...`, arm's `putVm`, `vmove`)
+  take `VReg` too. `LazyReg` converts to a number only as a temporary, so a
+  site that needs the register at once says so (`u32 r = reg(a);`, `vNow`,
+  `regNow`), and it cannot be copied or kept;
+- where IR builders took two created operands (comp/expand.cc, vectorize.cc,
+  legalize.cc, half.cc, linear.cc, opt.cc, opt_loop.cc, reroll.cc, switch.cc,
+  unroll.cc, front/lower.cc) and in the backends' calls of other functions,
+  all operands but the first are statements of their own before the call,
+  the last first (about 230 operands);
+- memoising evaluators called twice in one call's arguments (the value
+  ranges of comp/vectorize.cc, `evalOf` and `bound` in comp/opt_loop.cc) and
+  `narrowCompares() | narrowDivisions()` in comp/opt.cc are sequenced too,
+  and so are walks that share a budget by reference: `ifcDepth` twice in
+  `std::max`'s arguments (comp/opt.cc `cycleLatency`), `zeroBits` on both
+  sides of `|`, `&` and `+` (comp/simplify.cc; there g++ and clang++ both
+  take the left side first, measured with the function in a program of its
+  own), the two `find` of the slot coloring's `join` (codegen/regalloc.cc).
+
+The order chosen is g++'s everywhere, so its build writes what it wrote
+before: all programs of the suite on the 23 Linux targets and the five
+programs of the benchmark kit (bzip2, Lua, PCRE2, SQLite, zstd) are
+byte-identical to the compiler before the change. The g++ and the clang++
+build now agree in every program on all 23 targets at `-O2`, on x86-64, ppc
+and arm64 also at `-O0`, `-O1` and `-O3`, in the kit's five programs and in
+300 random programs of `make fuzz` (`RIVR2`).
+
+`tests/argorder.sh` is the static side (`tests/argorder.cc`, a tool on
+clang's libraries, built by the script and not by the Makefile): for each
+function it collects what it writes and reads (members by declaration,
+globals, captured variables) and calls (virtual and indirect calls
+included), closes that over the call graph and reports every call or
+operator with two unsequenced operands of which one writes what the other
+reads or writes; an argument for a reference that is not const counts as
+written. By default it looks at the two creation counters
+(`IRFunc::nextId`, `MFunc::nvregs`) and at locals (a budget passed by
+reference, a counter a lambda captures): 655 places before, none now. The
+constant evaluator's own lowering is left out there (52 places of the C
+front end reach it from two operands; it lowers into functions of a module
+of its own). With `-a` alone the report has about 600 places, most of them
+in the C front end and most for members that are one declaration but
+different objects (`Vec::p`, `Type`, `Expr` fields): places to read, not a
+proof. The compilers' own warnings (`-Wsequence-point`, `-Wunsequenced`,
+both in `-Wall`) see only two modifications of one scalar in an expression
+and find none of this; clang's `-Wbitwise-instead-of-logical` finds `|`
+between two calls.
 
 `tests/run.sh` runs each mode of each target and level (plain with the
 error, warning and debug tests, `base`, `soft`, `pic`, `cpu`, `ext`, `obj`,

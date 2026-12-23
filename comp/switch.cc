@@ -419,8 +419,10 @@ struct Lower {
         x = cmp(b, Op::LeS, v, k(b, c.hi));
       else if (!above)
         x = cmp(b, Op::LeS, k(b, c.lo), v);
-      else
-        x = cmp(b, Op::LeU, d = offset(b, c.lo), k(b, (i64)((u64)c.hi - (u64)c.lo)));
+      else {
+        Inst* _h0 = k(b, (i64)((u64)c.hi - (u64)c.lo));
+        x = cmp(b, Op::LeU, d = offset(b, c.lo), _h0);
+      }
       condbr(b, x, to, miss);
     } else if (c.to) {
       br(b, to);
@@ -441,7 +443,8 @@ struct Lower {
             if (x == ranges[r].hi)
               break;
           }
-        Inst* bit = make(to, Op::And, IT_W, make(to, Op::ShrL, IT_W, k(to, (i64)mask), idx), k(to, 1));
+        Inst* _h1 = k(to, 1);
+        Inst* bit = make(to, Op::And, IT_W, make(to, Op::ShrL, IT_W, k(to, (i64)mask), idx), _h1);
         condbr(to, bit, t, def);
         return;
       }

@@ -153,8 +153,9 @@ struct Sel : ISel {
   }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
-  RIVR_NOINLINE MInst& putMov(u32 d, u32 s, u8 ty) {
-    return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) && ty == IT_F32 ? FMV_SINGLE : 0);
+  RIVR_NOINLINE MInst& putMov(VReg d, VReg s, u8 ty) {
+    u32 rs = s.get(), rd = d.get();
+    return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs, fp(rd) && ty == IT_F32 ? FMV_SINGLE : 0);
   }
 
   // address of data or a function, some forms with a temporary
@@ -312,7 +313,7 @@ struct Sel : ISel {
   }
   // a value tested against zero
   u32 testZero(Inst* a) {
-    auto _h0 = reg(a);
+    u32 _h0 = reg(a);
     MInst& m = putP(CMP);
     m.nu = 1;
     m.r[0] = _h0;
@@ -667,7 +668,7 @@ struct Sel : ISel {
     u32 rc = 0;
     if (!T.cbcond)
       if (Inst* z = zeroCmp(c, rc)) {
-        auto _h0 = reg(z);
+        u32 _h0 = reg(z);
         MInst& b = putP(BPR);
         b.nu = 1;
         b.r[0] = _h0;
@@ -806,7 +807,7 @@ struct Sel : ISel {
       p = q;
     }
     if (lo && na == 32) {
-      auto _h0 = v(lo);
+      u32 _h0 = v(lo);
       MInst& r = putP(RDY);
       r.nd = 1;
       r.r[0] = _h0;

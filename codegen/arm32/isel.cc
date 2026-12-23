@@ -435,8 +435,9 @@ struct Sel : ISel {
   }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : dOf(r) >= D0; }
-  RIVR_NOINLINE MInst& putMov(u32 d, u32 s, bool single) {
-    return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) ? (i64)single : 0);
+  RIVR_NOINLINE MInst& putMov(VReg d, VReg s, bool single) {
+    u32 rs = s.get(), rd = d.get();
+    return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs, fp(rd) ? (i64)single : 0);
   }
   RIVR_NOINLINE void li(u32 d, i64 v) {
     MInst& m = putI(P_LI, d, 0, (i32)(u32)v);
@@ -622,7 +623,9 @@ struct Sel : ISel {
       k = ~(u32)k;
     }
     u32 ra = reg(a);
-    MInst m = isC(b) && armImm((u32)k) >= 0 ? mI(iop, v(i), ra, k) : mR(rop, v(i), ra, reg(b));
+    bool imm = isC(b) && armImm((u32)k) >= 0;
+    u32 rb = imm ? 0u : reg(b);
+    MInst m = imm ? mI(iop, v(i), ra, k) : mR(rop, v(i), ra, rb);
     if (rop == ADDSR || rop == SUBSR)
       m.flags |= MF_VOL;
     put(m);
@@ -657,8 +660,8 @@ struct Sel : ISel {
       return (Cond)cc;
     Inst *a = c->args[0], *b = c->args[1];
     if (isFCmp(c->op)) {
-      auto _h0 = reg(a);
-      auto _h1 = reg(b);
+      u32 _h0 = reg(a);
+      u32 _h1 = reg(b);
       MInst& m = putP(VCMP);
       m.nu = 2;
       m.r[0] = _h0;
@@ -695,7 +698,7 @@ struct Sel : ISel {
       return (Cond)cc;
     if (folded[c->id])
       return c->op == ::Op::VAll ? allLanes(c) : cmp(c);
-    auto _h0 = reg(c);
+    u32 _h0 = reg(c);
     MInst& m = putP(CMPI);
     m.nu = 1;
     m.r[0] = _h0;
@@ -1108,7 +1111,8 @@ struct Sel : ISel {
       putR(NMULL, hi, ra, rb).imm = sz | 4 | 8;
       MInst& n = putI(NSHRN, v(i), lo, bits);
       n.aux = (u8)bits;
-      MInst x = mR(NSHRN, v(i), hi, v(i));
+      u32 _h1 = v(i);
+      MInst x = mR(NSHRN, v(i), hi, _h1);
       x.imm = bits;
       x.aux = (u8)(bits | 128);
       put(x);
@@ -1140,7 +1144,8 @@ struct Sel : ISel {
       return;
     }
     if (invMask.n && invMask[i->id] && i->op == ::Op::And) {
-      putR(NORR, v(i), invReg(i->args[0]), invReg(i->args[1]));
+      u32 _h2 = invReg(i->args[1]);
+      putR(NORR, v(i), invReg(i->args[0]), _h2);
       return;
     }
     if (vecForm(i))
@@ -1239,7 +1244,8 @@ struct Sel : ISel {
       u32 d = v(i);
       putMov(d, reg(a), false);
       for (u32 h = 0; h < (i->args.n > 2 ? 2u : 1u); h++) {
-        MInst x = i->args.n > 2 ? mR(NABAL, d, reg(i->args[1]), reg(i->args[2])) : mR(NPADAL, d, reg(i->args[1]), d);
+        u32 acc = i->args.n > 2 ? reg(i->args[2]) : d;
+        MInst x = i->args.n > 2 ? mR(NABAL, d, reg(i->args[1]), acc) : mR(NPADAL, d, reg(i->args[1]), d);
         x.nu = i->args.n > 2 ? 3 : 2;
         x.r[3] = d;
         x.imm = i->args.n > 2 ? 4 | h << 3 : 0;

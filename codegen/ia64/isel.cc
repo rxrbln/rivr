@@ -46,7 +46,10 @@ struct Sel : ISel {
   }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
-  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
+  RIVR_NOINLINE MInst& putMov(VReg d, VReg s) {
+    u32 rs = s.get(), rd = d.get();
+    return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs);
+  }
   void li(u32 d, i64 v) { putU(MOVI, d, v); }
   static u8 pc(u8 ty) { return ty == IT_F32 ? PC_S : PC_D; }
   RIVR_NOINLINE void fma(u16 op, u32 d, u32 a, u32 b, u32 c, u8 p) {
@@ -295,7 +298,7 @@ struct Sel : ISel {
     Inst* sb = nullptr;
     bool lt0 = false;
     if (signBitCmp(c, sb, lt0) && sb->op == ::Op::Load && !isFloatTy(sb->ty) && sb->sign && sb->size < 4 && skipLoadSext(sb)) {
-      auto _h0 = reg(sb);
+      u32 _h0 = reg(sb);
       auto _h1 = CMP_BIT | CMP_IMM | (lt0 ? (u32)CMP_NOT : 0);
       MInst& m = putP(CMP);
       m.nu = 1;
@@ -337,7 +340,7 @@ struct Sel : ISel {
     };
     if (Inst* a = tested(c); a && folded[a->id] == F_AND) {
       Inst* k = isC(a->args[1]) ? a->args[1] : a->args[0];
-      auto _h0 = reg(k == a->args[1] ? a->args[0] : a->args[1]);
+      u32 _h0 = reg(k == a->args[1] ? a->args[0] : a->args[1]);
       auto _h1 = __builtin_ctzll((u64)k->imm);
       auto _h2 = CMP_BIT | CMP_IMM | (neg ? (u32)CMP_NOT : 0);
       MInst& m = putP(CMP);
@@ -351,7 +354,7 @@ struct Sel : ISel {
       std::swap(x, y);
     // x < k is not k - 1 < x
     if (rel != CMP_EQ && isC(y) && !isC(x) && y->imm != INT64_MIN && (rel != CMP_LTU || y->imm >= 1) && imm(y, y->imm - 1)) {
-      auto _h0 = reg(x);
+      u32 _h0 = reg(x);
       auto _h1 = aux | CMP_IMM | (neg ? 0 : (u32)CMP_NOT);
       MInst& m = putP(CMP);
       m.nu = 1;
@@ -450,8 +453,8 @@ struct Sel : ISel {
       std::swap(x, y);
       neg = !neg;
     }
-    auto _h0 = reg(x);
-    auto _h1 = reg(y);
+    u32 _h0 = reg(x);
+    u32 _h1 = reg(y);
     auto _h2 = aux | (neg ? (u32)CMP_NOT : 0);
     MInst& m = putP(CMP);
     m.nu = 2;
@@ -486,7 +489,7 @@ struct Sel : ISel {
     }
     if (folded[c->id] && c->op == ::Op::And) {
       Inst* k = isC(c->args[1]) ? c->args[1] : c->args[0];
-      auto _h0 = reg(k == c->args[1] ? c->args[0] : c->args[1]);
+      u32 _h0 = reg(k == c->args[1] ? c->args[0] : c->args[1]);
       auto _h1 = __builtin_ctzll((u64)k->imm);
       MInst& m = putP(CMP);
       m.nu = 1;
@@ -499,7 +502,7 @@ struct Sel : ISel {
       fcmp(c);
       return;
     }
-    auto _h0 = reg(c);
+    u32 _h0 = reg(c);
     MInst& m = putP(CMP);
     m.nu = 1;
     m.r[0] = _h0;
@@ -751,9 +754,10 @@ struct Sel : ISel {
     // registers hold any float exactly: narrowing rounds, widening is
     // fnorm.d for the f32 denormals that ldfs and setf.s leave unnormalized
     // (getf.d of those gives no double)
-    case ::Op::FConv:
-      fma(FMA, v(i), reg(a), F1, F0, i->ty == IT_F32 ? PC_S : PC_D);
-      break;
+    case ::Op::FConv: {
+      u32 _h0 = reg(a);
+      fma(FMA, v(i), _h0, F1, F0, i->ty == IT_F32 ? PC_S : PC_D);
+    } break;
     default: fatal("internal: bad float operation");
     }
   }
@@ -1443,7 +1447,7 @@ struct Sel : ISel {
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
     case ::Op::Prefetch: {
-      auto _h0 = reg(a);
+      u32 _h0 = reg(a);
       MInst& m = putP(LFETCH);
       m.nu = 1;
       m.r[0] = _h0;
@@ -1475,7 +1479,7 @@ struct Sel : ISel {
     case ::Op::CondBr: branch(i); break;
     case ::Op::JumpTable: stdJumpTable(i, {P_LAB, LD4, ADD, P_JR, 0, SHLADD, EXTR, 0, 2, 32 << 8}); break;
     case ::Op::CountSet: {
-      auto _h0 = reg(a);
+      u32 _h0 = reg(a);
       MInst& m = putP(MOVTLC);
       m.nu = 1;
       m.r[0] = _h0;

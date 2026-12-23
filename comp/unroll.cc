@@ -344,7 +344,8 @@ struct Unroller {
   RIVR_NOINLINE Inst* steps(Block* b, u32 K) {
     Inst *i0 = iv->args[pk], *d = make(b, Op::Sub, IT_W, n, i0);
     if (step > 1) {
-      Inst* q = make(b, Op::ShrL, IT_W, make(b, Op::Sub, IT_W, d, k(b, 1)), k(b, log2u((u64)step)));
+      Inst* _h0 = k(b, log2u((u64)step));
+      Inst* q = make(b, Op::ShrL, IT_W, make(b, Op::Sub, IT_W, d, k(b, 1)), _h0);
       d = make(b, Op::Add, IT_W, q, k(b, 1));
     }
     tc = d;

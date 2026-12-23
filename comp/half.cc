@@ -60,7 +60,10 @@ struct Half : Rewriter {
     case Op::FMax:
       if (!to)
         return nullptr;
-      return narrow(mk(i->op, IT_F32, wide(a), wide(i->args[1])));
+      {
+        Inst* _h0 = wide(i->args[1]);
+        return narrow(mk(i->op, IT_F32, wide(a), _h0));
+      }
     // integral values of f16 are exact in f32
     case Op::FSqrt:
     case Op::FRound: {
@@ -84,11 +87,18 @@ struct Half : Rewriter {
     case Op::FEq:
     case Op::FNe:
     case Op::FLt:
-    case Op::FLe: return from ? mk(i->op, IT_W, wide(a), wide(i->args[1])) : nullptr;
+    case Op::FLe: {
+      if (!from)
+        return nullptr;
+      Inst* y = wide(i->args[1]);
+      return mk(i->op, IT_W, wide(a), y);
+    }
     case Op::FMA: {
       if (!to)
         return nullptr;
-      Inst* x = f->newInst(Op::FMA, IT_F32, cur, loc, wide(a), wide(i->args[1]), wide(i->args[2]));
+      Inst* _h1 = wide(i->args[2]);
+      Inst* _h2 = wide(i->args[1]);
+      Inst* x = f->newInst(Op::FMA, IT_F32, cur, loc, wide(a), _h2, _h1);
       x->aux = i->aux;
       out.push(x);
       return narrow(x);

@@ -511,14 +511,16 @@ struct Sel : ISel {
     // Check P + (x << 1) or P + (x << 2)
     auto shAdd = [&](Inst* base, Inst* off) -> bool {
       if (off->op == ::Op::Shl && isC(off->args[1]) && (off->args[1]->imm == 1 || off->args[1]->imm == 2)) {
-        putR(off->args[1]->imm == 1 ? PADD1 : PADD2, d, toP(base), toP(off->args[0]));
+        u32 _h0 = toP(off->args[0]);
+        putR(off->args[1]->imm == 1 ? PADD1 : PADD2, d, toP(base), _h0);
         return true;
       }
       return false;
     };
     if (shAdd(a, b) || shAdd(b, a))
       return;
-    putR(PADD, d, toP(a), toP(b));
+    u32 _h1 = toP(b);
+    putR(PADD, d, toP(a), _h1);
   }
 
   void inst(Inst* i) override {
@@ -574,7 +576,8 @@ struct Sel : ISel {
     case ::Op::Add: {
       u32 d = v(i);
       if (isVecTy(i->ty)) {
-        putR(VADD16, d, toR(a), toR(b));
+        u32 _h1 = toR(b);
+        putR(VADD16, d, toR(a), _h1);
       } else if (folded[a->id] == F_MAC || folded[b->id] == F_MAC) {
         mac(i);
       } else if (rc(d) == RC_ADDR) {
@@ -584,14 +587,16 @@ struct Sel : ISel {
         if ((i32)b->imm != 0)
           putI(ADDI, d, d, (i32)b->imm);
       } else {
-        putR(ADD, d, toR(a), toR(b));
+        u32 _h2 = toR(b);
+        putR(ADD, d, toR(a), _h2);
       }
       break;
     }
     case ::Op::Sub: {
       u32 d = v(i);
       if (isVecTy(i->ty)) {
-        putR(VSUB16, d, toR(a), toR(b));
+        u32 _h3 = toR(b);
+        putR(VSUB16, d, toR(a), _h3);
       } else if (folded[a->id] == F_MAC || folded[b->id] == F_MAC) {
         mac(i);
       } else if (rc(d) == RC_ADDR) {
@@ -608,7 +613,8 @@ struct Sel : ISel {
         if ((i32)b->imm != 0)
           putI(ADDI, d, d, (i32)(0 - (u32)b->imm));
       } else {
-        putR(SUB, d, toR(a), toR(b));
+        u32 _h4 = toR(b);
+        putR(SUB, d, toR(a), _h4);
       }
       break;
     }
@@ -637,7 +643,8 @@ struct Sel : ISel {
     case ::Op::Xor: {
       Op op = i->op == ::Op::And ? AND : i->op == ::Op::Or ? OR
                                                            : XOR;
-      putR(op, v(i), toR(a), toR(b));
+      u32 _h5 = toR(b);
+      putR(op, v(i), toR(a), _h5);
       break;
     }
     case ::Op::Shl:
@@ -703,12 +710,14 @@ struct Sel : ISel {
       putR(VMAX16, v(i), x, n);
       break;
     }
-    case ::Op::SMin:
-      putR(VMIN16, v(i), toR(a), toR(b));
-      break;
-    case ::Op::SMax:
-      putR(VMAX16, v(i), toR(a), toR(b));
-      break;
+    case ::Op::SMin: {
+      u32 _h6 = toR(b);
+      putR(VMIN16, v(i), toR(a), _h6);
+    } break;
+    case ::Op::SMax: {
+      u32 _h7 = toR(b);
+      putR(VMAX16, v(i), toR(a), _h7);
+    } break;
     case ::Op::SExt:
     case ::Op::ZExt: {
       u32 d = v(i);

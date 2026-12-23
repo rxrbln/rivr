@@ -277,7 +277,8 @@ struct VecBase {
   RIVR_NOINLINE Inst* emitIntCmpMask(Block* b, Block* hoistB, Inst* x, bool hoistXor) {
     Inst *a = x->args[0], *c = x->args[1];
     if (x->op == Op::Eq || x->op == Op::Ne) {
-      Inst* e = mkV(b, Op::Eq, vec(a), vec(c));
+      Inst* _h2 = vec(c);
+      Inst* e = mkV(b, Op::Eq, vec(a), _h2);
       return x->op == Op::Ne ? mkV(b, Op::Not, e) : e;
     }
     u32 bits = 8 * S;
@@ -295,27 +296,39 @@ struct VecBase {
                  ((x->op == Op::LtS || x->op == Op::LeS) && bits < M.wordBits && fitsVal(a, bits, false) &&
                   fitsVal(c, bits, false) && !(fitsVal(a, bits, true) && fitsVal(c, bits, true)));
     if (!asUns && x->op == Op::LeS) {
-      if (a->op == Op::Const && a->imm > smin)
-        return mkV(b, Op::LtS, splatAdj(a, a->imm - 1), vec(c));
-      if (c->op == Op::Const && c->imm < smax)
-        return mkV(b, Op::LtS, vec(a), splatAdj(c, c->imm + 1));
+      if (a->op == Op::Const && a->imm > smin) {
+        Inst* _h3 = vec(c);
+        return mkV(b, Op::LtS, splatAdj(a, a->imm - 1), _h3);
+      }
+      if (c->op == Op::Const && c->imm < smax) {
+        Inst* _h4 = splatAdj(c, c->imm + 1);
+        return mkV(b, Op::LtS, vec(a), _h4);
+      }
     }
     if (asUns) {
       bool le = x->op == Op::LeU || x->op == Op::LeS;
       if (caps() & VC_LTU) {
-        if (le && a->op == Op::Const && (u64)a->imm > 0)
-          return mkV(b, Op::LtU, splatAdj(a, (i64)((u64)a->imm - 1)), vec(c));
-        if (le && c->op == Op::Const && (u64)c->imm < umax)
-          return mkV(b, Op::LtU, vec(a), splatAdj(c, (i64)((u64)c->imm + 1)));
+        if (le && a->op == Op::Const && (u64)a->imm > 0) {
+          Inst* _h5 = vec(c);
+          return mkV(b, Op::LtU, splatAdj(a, (i64)((u64)a->imm - 1)), _h5);
+        }
+        if (le && c->op == Op::Const && (u64)c->imm < umax) {
+          Inst* _h6 = splatAdj(c, (i64)((u64)c->imm + 1));
+          return mkV(b, Op::LtU, vec(a), _h6);
+        }
         Inst *p = vec(a), *q = vec(c);
         Inst* m = le ? mkV(b, Op::LtU, q, p) : mkV(b, Op::LtU, p, q);
         return le ? mkV(b, Op::Not, m) : m;
       }
       // unsigned compare at the sign bit boundary: x <u half is x >=s 0, x >=u half is x <s 0
-      if (c->op == Op::Const && (u64)c->imm == (le ? half - 1 : half))
-        return mkV(b, Op::LtS, splatAdj(c, -1), vec(a));
-      if (a->op == Op::Const && (u64)a->imm == (le ? half : half - 1))
-        return mkV(b, Op::LtS, vec(c), splatAdj(a, 0));
+      if (c->op == Op::Const && (u64)c->imm == (le ? half - 1 : half)) {
+        Inst* _h7 = vec(a);
+        return mkV(b, Op::LtS, splatAdj(c, -1), _h7);
+      }
+      if (a->op == Op::Const && (u64)a->imm == (le ? half : half - 1)) {
+        Inst* _h8 = splatAdj(a, 0);
+        return mkV(b, Op::LtS, vec(c), _h8);
+      }
       bool flip = !(fitsVal(a, bits - 1, false) && fitsVal(c, bits - 1, false));
       auto xored = [&](Inst* v) RIVR_NOINLINE {
         if (!flip)
@@ -323,10 +336,14 @@ struct VecBase {
         return mkV(hoistXor && v->bb == hoistB ? hoistB : b, Op::Xor, v, splatKAt(hoistB, signSplat, (i64)half));
       };
       auto adjC = [&](Inst* orig, u64 v) RIVR_NOINLINE { return splatAdj(orig, (i64)(flip ? (v ^ half) : v)); };
-      if (le && a->op == Op::Const && (u64)a->imm > 0)
-        return mkV(b, Op::LtS, adjC(a, (u64)a->imm - 1), xored(vec(c)));
-      if (le && c->op == Op::Const && (u64)c->imm < umax)
-        return mkV(b, Op::LtS, xored(vec(a)), adjC(c, (u64)c->imm + 1));
+      if (le && a->op == Op::Const && (u64)a->imm > 0) {
+        Inst* _h0 = xored(vec(c));
+        return mkV(b, Op::LtS, adjC(a, (u64)a->imm - 1), _h0);
+      }
+      if (le && c->op == Op::Const && (u64)c->imm < umax) {
+        Inst* _h1 = adjC(c, (u64)c->imm + 1);
+        return mkV(b, Op::LtS, xored(vec(a)), _h1);
+      }
       Inst* p = a->op == Op::Const ? adjC(a, (u64)a->imm) : xored(vec(a));
       Inst* q = c->op == Op::Const ? adjC(c, (u64)c->imm) : xored(vec(c));
       Inst* m = le ? mkV(b, Op::LtS, q, p) : mkV(b, Op::LtS, p, q);
@@ -874,7 +891,8 @@ struct Vectorizer : VecBase {
         if (lr.ok)
           return lr;
       }
-      return arithRange(x->op, arg(0), arg(1));
+      Range rb = arg(1);
+      return arithRange(x->op, arg(0), rb);
     }
     // remainders by constants: below the divisor's magnitude, signed by a's
     case Op::RemS:
@@ -903,7 +921,10 @@ struct Vectorizer : VecBase {
     case Op::SMin:
     case Op::SMax:
     case Op::UMin:
-    case Op::UMax: return minMaxRange(x->op, arg(0), arg(1));
+    case Op::UMax: {
+      Range rb = arg(1);
+      return minMaxRange(x->op, arg(0), rb);
+    }
     case Op::Or:
     case Op::Xor: {
       Range a = arg(0), b = arg(1);
@@ -972,7 +993,10 @@ struct Vectorizer : VecBase {
         return mkRange(-a.hi, -a.lo);
       return mkRange(0, -a.lo > a.hi ? -a.lo : a.hi);
     }
-    case Op::Select: return joinRange(arg(1), arg(2));
+    case Op::Select: {
+      Range rc = arg(2);
+      return joinRange(arg(1), rc);
+    }
     // a join's phi: its operands' union (header phis are reductions)
     case Op::Phi: {
       if (x->bb == H)
@@ -1130,7 +1154,8 @@ struct Vectorizer : VecBase {
     Inst *va = vec(p), *vb = vec(q);
     if (U.abd & S)
       return make(b, Op::UAbd, t, va, vb);
-    return make(b, Op::Sub, t, make(b, Op::UMax, t, va, vb), make(b, Op::UMin, t, va, vb));
+    Inst* _h0 = make(b, Op::UMin, t, va, vb);
+    return make(b, Op::Sub, t, make(b, Op::UMax, t, va, vb), _h0);
   }
 
   // a shift by an invariant count that is not constant
@@ -1311,7 +1336,8 @@ struct Vectorizer : VecBase {
       swapCtl(imm, w, c);
       return make(b, Op::VPerm, t, a, ctl(c));
     }
-    Inst* s = make(b, Op::Or, t, make(b, Op::Shl, t, a, k(b, 8)), make(b, Op::ShrL, t, a, k(b, 8)));
+    Inst* _h0 = make(b, Op::ShrL, t, a, k(b, 8));
+    Inst* s = make(b, Op::Or, t, make(b, Op::Shl, t, a, k(b, 8)), _h0);
     return imm < bits ? make(b, Op::And, t, s, splatK(splats[x->id], 0xffff)) : s;
   }
   // values computed in vectors of the narrow elements w bytes wide that they
@@ -2153,7 +2179,8 @@ struct Vectorizer : VecBase {
       return make(b, op, ty, x, acc);
     bool max = op == Op::FMax;
     Inst *lt = mkW(b, Op::FLt, max ? acc : x, max ? x : acc), *a = mkW(b, Op::Bitcast, acc);
-    Inst* d = mkW(b, Op::And, mkW(b, Op::Xor, mkW(b, Op::Bitcast, x), a), mkW(b, Op::Sub, k(b, 0), lt));
+    Inst* _h0 = mkW(b, Op::Sub, k(b, 0), lt);
+    Inst* d = mkW(b, Op::And, mkW(b, Op::Xor, mkW(b, Op::Bitcast, x), a), _h0);
     return make(b, Op::Bitcast, ty, mkW(b, Op::Xor, a, d));
   }
   // a VRed's word, modulo the lanes' width: logic and unsigned extremes clear
@@ -3218,7 +3245,8 @@ struct Vectorizer : VecBase {
     for (const Mem& d : derived)
       if (sameBase(d, m) && d.sz == m.sz)
         return d.op;
-    Inst* a = mkW(G, m.ineg ? Op::Sub : Op::Add, use(m.base, G), scaled(G, use(m.ix, G), m.sz));
+    Inst* _h0 = scaled(G, use(m.ix, G), m.sz);
+    Inst* a = mkW(G, m.ineg ? Op::Sub : Op::Add, use(m.base, G), _h0);
     derived.push(Mem{a, m.base, 0, m.sz, m.ix, 1, false, m.ineg});
     return a;
   }
@@ -3262,7 +3290,8 @@ struct Vectorizer : VecBase {
   }
   // base + (idx + off) * bytes + disp, elements of bytes bytes apart
   RIVR_NOINLINE Inst* saddr(Block* b, Inst* base, u32 bytes, i64 disp, Inst* idx, i64 off) {
-    Inst* a = mkW(b, Op::Add, use(base, b), make(b, Op::Mul, IT_W, idx, k(b, bytes)));
+    Inst* _h0 = make(b, Op::Mul, IT_W, idx, k(b, bytes));
+    Inst* a = mkW(b, Op::Add, use(base, b), _h0);
     disp = (i64)((u64)disp + (u64)off * bytes);
     return disp ? mkW(b, Op::Add, a, k(b, disp)) : a;
   }
@@ -3335,8 +3364,10 @@ struct Vectorizer : VecBase {
         nchecks++;
         continue;
       }
-      Inst *first = use(i0, G), *last = mkW(G, Op::Sub, use(n, G), k(G, 1));
-      unsafe.push(mkW(G, Op::LtU, k(G, (i64)((1ull << w.ext->imm) - 1)), mkW(G, Op::Sub, last, first)));
+      Inst *first = use(i0, G), *one = k(G, 1);
+      Inst* last = mkW(G, Op::Sub, use(n, G), one);
+      Inst* _h0 = mkW(G, Op::Sub, last, first);
+      unsafe.push(mkW(G, Op::LtU, k(G, (i64)((1ull << w.ext->imm) - 1)), _h0));
       for (Inst* x : {first, last}) {
         Inst* c = k(G, (i64)((u64)w.at.offset * (u64)(i64)w.sign));
         Inst* b = w.at.base ? use(w.at.base, G) : nullptr;
@@ -3404,7 +3435,8 @@ struct Vectorizer : VecBase {
             return false;
           continue;
         }
-        Inst* cnt = mkW(G, Op::Sub, use(n, G), use(i0, G));
+        Inst* _h1 = use(i0, G);
+        Inst* cnt = mkW(G, Op::Sub, use(n, G), _h1);
         i64 pLo = p.disp, pHi = p.disp;
         if (grp[o] == ~0u && p.st == 1) {
           for (u32 e = o + 1; e < mem.n; e++)
@@ -3433,8 +3465,11 @@ struct Vectorizer : VecBase {
           Inst *eq = extent(G, cnt, q), *ep = extent(G, cnt, p);
           if (pExtra)
             ep = mkW(G, Op::Add, ep, k(G, pExtra));
-          Inst* d = mkW(G, Op::Add, make(G, Op::Sub, IT_W, qa, pa), make(G, Op::Sub, IT_W, eq, k(G, 1)));
-          unsafe.push(mkW(G, Op::LtU, apart(G, d), make(G, Op::Sub, IT_W, make(G, Op::Add, IT_W, eq, ep), k(G, 1))));
+          Inst* _h2 = make(G, Op::Sub, IT_W, eq, k(G, 1));
+          Inst* d = mkW(G, Op::Add, make(G, Op::Sub, IT_W, qa, pa), _h2);
+          Inst* _h3 = k(G, 1);
+          Inst* _h4 = make(G, Op::Sub, IT_W, make(G, Op::Add, IT_W, eq, ep), _h3);
+          unsafe.push(mkW(G, Op::LtU, apart(G, d), _h4));
           continue;
         }
         // unsafe if 0 < q - p < span, both ways for an access after the store
@@ -3442,8 +3477,10 @@ struct Vectorizer : VecBase {
         if (cls(o))
           noAliasPair = false;
         Inst*& span = spans[log2u(q.sz)];
-        if (!span)
-          span = mkW(G, Op::Sub, scaled(G, cnt, q.sz), k(G, 1));
+        if (!span) {
+          Inst* _h5 = k(G, 1);
+          span = mkW(G, Op::Sub, scaled(G, cnt, q.sz), _h5);
+        }
         Mem gp = p;
         gp.disp = pLo;
         Inst* sp = pExtra ? mkW(G, Op::Add, span, k(G, pExtra)) : span;
@@ -3539,7 +3576,8 @@ struct Vectorizer : VecBase {
         }
         if (peel != ~0u)
           a = mkW(G, Op::Sub, a, addr(G, mem[peel], use(i0, G)));
-        unsafe.push(mkW(G, Op::Ne, make(G, Op::And, IT_W, a, k(G, U.align - 1)), k(G, 0)));
+        Inst* _h6 = k(G, 0);
+        unsafe.push(mkW(G, Op::Ne, make(G, Op::And, IT_W, a, k(G, U.align - 1)), _h6));
       }
     }
     return true;
@@ -3992,11 +4030,16 @@ struct Vectorizer : VecBase {
     u8 t = vty(x);
     if (sh >= 0) {
       Inst* y = x->args[x->args[0]->op == Op::Const && x->args[0]->imm == (1ll << sh) ? 1 : 0];
-      return sh ? make(b, Op::Shl, t, vec(y), k(b, sh)) : vec(y);
+      if (!sh)
+        return vec(y);
+      Inst* by = k(b, sh);
+      return make(b, Op::Shl, t, vec(y), by);
     }
     if (x->op == Op::ShrL || x->op == Op::ShrA)
-      if (Inst* sum = avgSum(x))
-        return make(b, Op::UAvg, t, vec(sum->args[0]), vec(sum->args[1]));
+      if (Inst* sum = avgSum(x)) {
+        Inst* _h0 = vec(sum->args[1]);
+        return make(b, Op::UAvg, t, vec(sum->args[0]), _h0);
+      }
     if (LaneDiv v; x->op >= Op::DivS && x->op <= Op::RemU && divLanes(x, v))
       return divInst(b, x, v);
     Inst* a = vec(x->args[0]);
@@ -4103,7 +4146,8 @@ struct Vectorizer : VecBase {
         m = make(G, Op::VSplat, t, k(G, (i64)((1ull << from) - 1)));
       return make(b, Op::And, t, a, m);
     }
-    return make(b, Op::ShrA, t, make(b, Op::Shl, t, a, k(b, up)), k(b, up));
+    Inst* _h0 = k(b, up);
+    return make(b, Op::ShrA, t, make(b, Op::Shl, t, a, k(b, up)), _h0);
   }
 
   // the lane mask of compare x: a < b signed; constant bounds of <= folded to
@@ -4111,8 +4155,10 @@ struct Vectorizer : VecBase {
   // with the sign bits flipped unless both fit below them
   RIVR_NOINLINE Inst* cmpMask(Block* b, Inst* x) {
     Inst *a = x->args[0], *c = x->args[1];
-    if (mixed && !isFCmp(x->op))
-      return make(b, Op::ShrA, vty(x), vec(a), k(b, 8 * S - 1));
+    if (mixed && !isFCmp(x->op)) {
+      Inst* _h0 = k(b, 8 * S - 1);
+      return make(b, Op::ShrA, vty(x), vec(a), _h0);
+    }
     // floats: a != b (true unordered) as not a == b (ordered)
     if (isFCmp(x->op)) {
       Inst *p = vec(a), *q = vec(c);
@@ -4127,7 +4173,8 @@ struct Vectorizer : VecBase {
   RIVR_NOINLINE Inst* condMask(Block* b, Inst* c) {
     if (anyCmp(c->op) && laneValue(c))
       return masks[c->id];
-    return mkV(b, Op::Not, make(b, Op::Eq, lane, vec(c), splatK(zeroSplat, 0)));
+    Inst* _h0 = splatK(zeroSplat, 0);
+    return mkV(b, Op::Not, make(b, Op::Eq, lane, vec(c), _h0));
   }
   // t where mask m is set, else e (or the vector ev): e ^ ((t ^ e) & m), an
   // and when one side is 0, the mask itself for all ones and 0, -e as (e ^ m)
@@ -4157,8 +4204,10 @@ struct Vectorizer : VecBase {
         return m;
       return make(b, Op::And, ty, m, vec(t));
     }
-    if (t->op == Op::Const && t->imm == 0)
-      return make(b, Op::And, ty, notMask(b, m), ev ? ev : vec(e));
+    if (t->op == Op::Const && t->imm == 0) {
+      Inst* _h0 = ev ? ev : vec(e);
+      return make(b, Op::And, ty, notMask(b, m), _h0);
+    }
     if (!neg && !ev && t->op == Op::Neg && t->args[0] == e)
       return make(b, Op::Sub, ty, make(b, Op::Xor, ty, vec(e), m), m);
     Inst* tv = vec(t);
@@ -4218,8 +4267,10 @@ struct Vectorizer : VecBase {
   }
   // the sum of the lanes of term t (a product: of its operands' lanes)
   RIVR_NOINLINE Inst* dot(Block* b, Inst* t) {
-    if (t->op == Op::FMul && role[t->id] == 1)
-      return make(b, Op::VDot, t->ty, vec(t->args[0]), vec(t->args[1]));
+    if (t->op == Op::FMul && role[t->id] == 1) {
+      Inst* _h0 = vec(t->args[1]);
+      return make(b, Op::VDot, t->ty, vec(t->args[0]), _h0);
+    }
     if (!oneSplat) {
       Inst* one = make(G, Op::Const, t->ty);
       one->imm = encodeFloat(t->ty, 1.0);
@@ -4236,8 +4287,10 @@ struct Vectorizer : VecBase {
       return;
     Inst *p, *q;
     if (r.prod) {
-      if (x->op == Op::Add && prodTerm(redX(x), p, q))
-        r.acc = make(b, Op::VAccW, r.accTy, r.acc, vec(p), vec(q));
+      if (x->op == Op::Add && prodTerm(redX(x), p, q)) {
+        Inst* _h0 = vec(q);
+        r.acc = make(b, Op::VAccW, r.accTy, r.acc, vec(p), _h0);
+      }
       return;
     }
     // a fused absolute difference (sadTerms): the accumulator takes both vectors
@@ -4246,9 +4299,10 @@ struct Vectorizer : VecBase {
       t = t->args[0];
     if (t && dotDead.n && dotDead[t->id] && absDiff(t, p, q)) {
       // (a scalable unit's partial step: the differences' exact sum onto the word)
-      if (isVecTy(r.acc->ty))
-        r.acc = make(b, Op::VAccW, r.accTy, r.acc, vec(p), vec(q));
-      else
+      if (isVecTy(r.acc->ty)) {
+        Inst* _h1 = vec(q);
+        r.acc = make(b, Op::VAccW, r.accTy, r.acc, vec(p), _h1);
+      } else
         r.acc = mkW(b, Op::Add, r.acc, sum(b, absDiffInst(b, t), curVl));
       return;
     }
@@ -4312,7 +4366,8 @@ struct Vectorizer : VecBase {
       if (d.dep != id)
         continue;
       Inst* w0 = d.pre ? mkW(b, Op::Sub, curVl, k(b, 1)) : curVl;
-      Inst* w = mkV(b, Op::Sub, make(b, Op::VSplat, lane, w0), make(b, Op::VIota, lane, k(b, 0), curVl));
+      Inst* _h2 = make(b, Op::VIota, lane, k(b, 0), curVl);
+      Inst* w = mkV(b, Op::Sub, make(b, Op::VSplat, lane, w0), _h2);
       Inst* wt = mkW(b, Op::VRed, make(b, Op::Mul, lane, v, w), curVl);
       wt->imm = (i64)Op::Add;
       d.acc = mkW(b, Op::Add, make(b, Op::Add, IT_W, d.acc, make(b, Op::Mul, IT_W, curVl, r.acc)), wt);
@@ -4611,7 +4666,8 @@ struct Vectorizer : VecBase {
         u32 part = (u32)(off / (vbytes() / S)) % np;
         if (!part) {
           if (x == g.first) {
-            g.v = make(b, Op::VLoad, laneType(g.sz), saddr(b, g.base, g.st * g.sz, g.start, idx, off), k(b, vbytes() / g.sz));
+            Inst* _h0 = k(b, vbytes() / g.sz);
+            g.v = make(b, Op::VLoad, laneType(g.sz), saddr(b, g.base, g.st * g.sz, g.start, idx, off), _h0);
             g.v->size = (u8)g.sz;
             g.v->imm = g.st;
             g.v->tc = groupTc(grp[mi]);
@@ -4746,7 +4802,8 @@ struct Vectorizer : VecBase {
       for (u32 p = 0; p < g.st; p++)
         if (permCtl(g, p, false, q, c))
           v = make(b, Op::VPerm, IT_V8, fs[p], ctl(c), v);
-      Inst* st = make(b, Op::VStore, IT_VOID, at(q), v, k(b, U.bytes));
+      Inst* _h1 = k(b, U.bytes);
+      Inst* st = make(b, Op::VStore, IT_VOID, at(q), v, _h1);
       u32 w = window(g) - srcOff(g, q);
       st->size = (u8)(w < U.perm ? w : U.perm);
       st->aux = 4;
@@ -4830,8 +4887,10 @@ struct Vectorizer : VecBase {
   }
   // the vector of lane value x in block b
   RIVR_NOINLINE Inst* lane1(Block* b, Inst* x) {
-    if (x == step)
-      return mkV(b, Op::Add, vec(iv), splat(x->args[1]));
+    if (x == step) {
+      Inst* _h0 = splat(x->args[1]);
+      return mkV(b, Op::Add, vec(iv), _h0);
+    }
     if (x->op == Op::Phi)
       return phiSel(b, x);
     return x->op == Op::SExt || x->op == Op::ZExt ? ext(b, x) : x->op == Op::Select ? select(b, x)
@@ -4921,7 +4980,8 @@ struct Vectorizer : VecBase {
             // unpacked: a whole vector at the first of np vectors, a part each
             u32 part = (u32)(off / (vbytes() / S)) % np;
             if (!part) {
-              Inst* w = vload(b, m, addr(b, m, idx, off), k(b, vbytes() / m.sz), laneType(m.sz));
+              Inst* _h0 = k(b, vbytes() / m.sz);
+              Inst* w = vload(b, m, addr(b, m, idx, off), _h0, laneType(m.sz));
               if (w->op == Op::VLoad) {
                 w->size = (u8)m.sz;
                 w->aux = aligned(m);
@@ -5122,12 +5182,14 @@ struct Vectorizer : VecBase {
       Inst* sp = mkW(lxit, Op::VRed, acc[q * c], lv);
       sp->imm = (i64)Op::Add;
       Inst* w0 = r.pre ? mkW(lxit, Op::Sub, lv, k(lxit, 1)) : lv;
-      Inst* w = mkV(lxit, Op::Sub, make(lxit, Op::VSplat, lane, w0), make(lxit, Op::VIota, lane, k(lxit, 0), lv));
+      Inst* _h0 = make(lxit, Op::VIota, lane, k(lxit, 0), lv);
+      Inst* w = mkV(lxit, Op::Sub, make(lxit, Op::VSplat, lane, w0), _h0);
       Inst* sw = mkW(lxit, Op::VRed, make(lxit, Op::Mul, lane, acc[r.dep * c], w), lv);
       sw->imm = (i64)Op::Add;
       Inst* ta = mkW(lxit, Op::Mul, total, reds[r.dep].wide);
       Inst* tp = mkW(lxit, Op::Mul, sp, lv);
-      wout[q] = mkW(lxit, Op::Add, make(lxit, Op::Add, IT_W, r.wide, ta), make(lxit, Op::Add, IT_W, tp, sw));
+      Inst* _h1 = make(lxit, Op::Add, IT_W, tp, sw);
+      wout[q] = mkW(lxit, Op::Add, make(lxit, Op::Add, IT_W, r.wide, ta), _h1);
     }
     for (u32 q = 0; q < reds.n; q++) {
       Red& r = reds[q];
@@ -5186,12 +5248,15 @@ struct Vectorizer : VecBase {
     Inst* chunkSpan = nullptr;
     if (x.end)
       chunkSpan = k(x.pre, (i64)((u64)x.steps * x.step));
-    else if (x.wend)
-      chunkSpan = mkW(x.pre, Op::Mul, x.whole ? x.stepV : k(x.pre, x.step), k(x.pre, x.steps));
+    else if (x.wend) {
+      Inst* _h0 = k(x.pre, x.steps);
+      chunkSpan = mkW(x.pre, Op::Mul, x.whole ? x.stepV : k(x.pre, x.step), _h0);
+    }
     br(x.pre, x.outer);
     if (x.counted) {
       Inst* krem = mkW(x.outer, Op::Sub, x.trips, x.oki);
-      x.ktrips = make(x.outer, Op::Select, IT_W, mkW(x.outer, Op::LtU, krem, k(x.outer, x.steps)), krem, k(x.outer, x.steps));
+      Inst* _h1 = k(x.outer, x.steps);
+      x.ktrips = make(x.outer, Op::Select, IT_W, mkW(x.outer, Op::LtU, krem, k(x.outer, x.steps)), krem, _h1);
       x.chunkK = mkW(x.outer, Op::Add, x.oki, x.ktrips);
     } else {
       Inst* lim = x.end ? x.end : x.wend;
@@ -5318,9 +5383,11 @@ struct Vectorizer : VecBase {
     condbr(cur, run, x.pre, x.exit);
     if (x.whole) {
       Inst* cl = tail ? mkW(x.pre, Op::Add, x.stepV, k(x.pre, tail)) : x.stepV;
-      x.wend = mkW(x.pre, Op::Sub, use(n, x.pre), mkW(x.pre, Op::Sub, cl, k(x.pre, 1)));
+      Inst* _h0 = mkW(x.pre, Op::Sub, cl, k(x.pre, 1));
+      x.wend = mkW(x.pre, Op::Sub, use(n, x.pre), _h0);
     } else if (x.fl && !x.counted && !x.end) {
-      x.wend = mkW(x.pre, Op::Sub, use(n, x.pre), k(x.pre, x.step + tail - 1));
+      Inst* _h1 = k(x.pre, x.step + tail - 1);
+      x.wend = mkW(x.pre, Op::Sub, use(n, x.pre), _h1);
     }
     x.c = copies >= inter ? inter : 1;
     u32 flPer = x.fl ? (copies + x.c - 1) / x.c : 0;
@@ -5348,7 +5415,8 @@ struct Vectorizer : VecBase {
       if (x.fl)
         x.osphi.push(make(x.outer, Op::Phi, s.ty));
       s.prev = s.phi = make(x.b, Op::Phi, s.ty);
-      s.init = make(x.pre, Op::VLoad, s.ty, addr(x.pre, s.m, i), k(x.pre, vbytes() / laneBytes(s.ty)));
+      Inst* _h2 = k(x.pre, vbytes() / laneBytes(s.ty));
+      s.init = make(x.pre, Op::VLoad, s.ty, addr(x.pre, s.m, i), _h2);
       s.init->size = (u8)laneBytes(s.ty);
       s.init->aux = 3;
       if (s.m.op)
@@ -5426,7 +5494,10 @@ struct Vectorizer : VecBase {
         reds[q].acc = x.acc[q];
       for (u32 q = 0; q < inds.n; q++)
         inds[q].cur = x.dph[q];
-      Inst* end = tail ? mkW(x.b, Op::Sub, use(n, x.b), k(x.b, tail)) : use(n, x.b);
+      Inst* kt = tail ? k(x.b, tail) : nullptr;
+      Inst* end = use(n, x.b);
+      if (tail)
+        end = mkW(x.b, Op::Sub, end, kt);
       x.vl = mkW(x.b, Op::VLen, make(x.b, Op::Sub, IT_W, end, x.vi));
       x.vl->imm = S;
       body(x.b, x.vi, 0, x.vl);
@@ -5634,7 +5705,8 @@ struct Vectorizer : VecBase {
         if (sm != ~0u) {
           Block *t = block(), *exit = block();
           Inst* a = addr(cur, mem[sm], i);
-          Inst* half = mkW(cur, Op::Eq, make(cur, Op::And, IT_W, a, k(cur, vbytes() - 1)), k(cur, vbytes() / 2));
+          Inst* _h0 = k(cur, vbytes() / 2);
+          Inst* half = mkW(cur, Op::Eq, make(cur, Op::And, IT_W, a, k(cur, vbytes() - 1)), _h0);
           Inst* cond = mkW(cur, Op::And, fits(cur, i, unroll * lanes + lanes / 2, true), half);
           condbr(cur, cond, t, exit);
           curCopies = 0;
@@ -5663,7 +5735,10 @@ struct Vectorizer : VecBase {
         if (!knownTrips || remTrips) {
           Block *t = block(), *exit = block();
           condbr(cur, fits(cur, i, 0), t, exit);
-          Inst* end = tail ? mkW(t, Op::Sub, use(n, t), k(t, tail)) : use(n, t);
+          Inst* kt = tail ? k(t, tail) : nullptr;
+          Inst* end = use(n, t);
+          if (tail)
+            end = mkW(t, Op::Sub, end, kt);
           Inst* vl = mkW(t, Op::VLen, make(t, Op::Sub, IT_W, end, i));
           vl->imm = S;
           vl->aux = 1;  // rem < lanes guaranteed after the 1x loop
@@ -5711,7 +5786,8 @@ struct Vectorizer : VecBase {
           Inst* sw = weightedLanes(cur, reds[r.dep].acc, r.pre);
           Inst* ta = mkW(cur, Op::Mul, total, reds[r.dep].wide);
           Inst* tp = mkW(cur, Op::Mul, sp, k(cur, vbytes() / S));
-          v = mkW(cur, Op::Add, make(cur, Op::Add, IT_W, r.wide, ta), make(cur, Op::Add, IT_W, tp, sw));
+          Inst* _h1 = make(cur, Op::Add, IT_W, tp, sw);
+          v = mkW(cur, Op::Add, make(cur, Op::Add, IT_W, r.wide, ta), _h1);
         } else if (flushAt) {
           v = r.wide;
         } else {
@@ -5901,8 +5977,10 @@ struct Vectorizer : VecBase {
       }
       if (ov)
         na = mkW(GC, Op::And, na, make(GC, Op::Xor, IT_W, ov, k(GC, 1)));
-      if (na && !known)
-        na = mkW(GC, Op::And, na, make(GC, cmp->op, IT_W, use(i0, GC), use(n, GC)));
+      if (na && !known) {
+        Inst* _h0 = use(n, GC);
+        na = mkW(GC, Op::And, na, make(GC, cmp->op, IT_W, use(i0, GC), _h0));
+      }
       Inst* gb = make(GC, na ? Op::CondBr : Op::Br, IT_VOID, na);
       gb->tgt[0] = na ? GU : H;
       if (na) {
@@ -5928,14 +6006,17 @@ struct Vectorizer : VecBase {
             q = H2;
       }
       H->succs.clear();
-      Inst* m = mkW(H, Op::And, addr(H, mem[peel], iv), k(H, U.align - 1));
+      Inst* _h1 = k(H, U.align - 1);
+      Inst* m = mkW(H, Op::And, addr(H, mem[peel], iv), _h1);
       condbr(H, mkW(H, Op::Eq, m, want), D, H2);
       Block* Q = ra ? block() : G;
       condbr(D, fits(D, iv, vbytes() / S), Q, H2);
       // the loads realign unless aligned where the vector loops start
       Inst* soft = nullptr;
       for (u32 j = 0; ra && j < ldChk.n; j++) {
-        Inst* c = mkW(Q, Op::Ne, make(Q, Op::And, IT_W, addr(Q, mem[ldChk[j]], iv), k(Q, U.align - 1)), k(Q, 0));
+        Inst* _h2 = k(Q, 0);
+        Inst* _h3 = k(Q, U.align - 1);
+        Inst* c = mkW(Q, Op::Ne, make(Q, Op::And, IT_W, addr(Q, mem[ldChk[j]], iv), _h3), _h2);
         soft = soft ? mkW(Q, Op::Or, soft, c) : c;
       }
       if (ra)
@@ -5949,7 +6030,8 @@ struct Vectorizer : VecBase {
         gb->aux = 1 + 50;
         GC->succs.push(G2);
         G2->preds.push(GC);
-        Inst* lt = mkW(G2, cmp->op, minEnd ? minEnd : use(i0, G2), use(n, G2));
+        Inst* _h4 = use(n, G2);
+        Inst* lt = mkW(G2, cmp->op, minEnd ? minEnd : use(i0, G2), _h4);
         Inst* gb2 = make(G2, Op::CondBr, IT_VOID, lt);
         gb2->tgt[0] = G;
         gb2->tgt[1] = H;
@@ -5967,7 +6049,8 @@ struct Vectorizer : VecBase {
             v->users.push(ph);
           }
       } else {
-        Inst* lt = mkW(GC, cmp->op, minEnd ? minEnd : use(i0, GC), use(n, GC));
+        Inst* _h5 = use(n, GC);
+        Inst* lt = mkW(GC, cmp->op, minEnd ? minEnd : use(i0, GC), _h5);
         Inst* gb = make(GC, Op::CondBr, IT_VOID, lt);
         gb->tgt[0] = G;
         gb->tgt[1] = H;
@@ -6445,7 +6528,8 @@ struct EarlyExit : VecBase {
     return splats[x->id];
   }
   RIVR_NOINLINE Inst* elem(Block* b, const Mem& m, Inst* idx) {
-    Inst* a = mkW(b, Op::Add, inv(m.base), scaled(b, idx, S));
+    Inst* _h0 = scaled(b, idx, S);
+    Inst* a = mkW(b, Op::Add, inv(m.base), _h0);
     return m.disp ? mkW(b, Op::Add, a, k(b, m.disp)) : a;
   }
 
@@ -6467,7 +6551,10 @@ struct EarlyExit : VecBase {
       }
     return al;
   }
-  Inst* misalign(Block* b, i32 al, Inst* i, u32 bytes) { return mkW(b, Op::And, elem(b, mem[(u32)al], i), k(b, bytes - 1)); }
+  Inst* misalign(Block* b, i32 al, Inst* i, u32 bytes) {
+    Inst* _h0 = k(b, bytes - 1);
+    return mkW(b, Op::And, elem(b, mem[(u32)al], i), _h0);
+  }
   RIVR_NOINLINE Block* checkGuard(Block* cur, Inst* ok, Inst* vi) {
     Block* next = blockAfter(cur);
     condbr(cur, ok, next, H);
@@ -6538,7 +6625,8 @@ struct EarlyExit : VecBase {
       if (seen)
         continue;
       Inst* prev = mkW(cur, Op::Sub, vi, k(cur, 1));
-      Inst* low = mkW(cur, Op::And, elem(cur, mem[j], prev), k(cur, PAGE - 1));
+      Inst* _h0 = k(cur, PAGE - 1);
+      Inst* low = mkW(cur, Op::And, elem(cur, mem[j], prev), _h0);
       check(mkW(cur, Op::LeU, low, k(cur, (i64)PAGE - (i64)(step + 1) * S)));
     }
     // the body continues in the last check's block
@@ -6567,7 +6655,8 @@ struct EarlyExit : VecBase {
         Inst* o23 = mkV(VB, Op::Or, v2, v3);
         all = mkV(VB, Op::LtS, neg1, make(VB, Op::Or, lane, o01, o23));
       } else {
-        all = make(VB, Op::And, all->ty, make(VB, Op::And, all->ty, all, a1), make(VB, Op::And, all->ty, a2, a3));
+        Inst* _h1 = make(VB, Op::And, all->ty, a2, a3);
+        all = make(VB, Op::And, all->ty, make(VB, Op::And, all->ty, all, a1), _h1);
       }
     }
     Inst* go = mkW(VB, Op::VAll, all);
@@ -6666,7 +6755,8 @@ struct EarlyExit : VecBase {
     }
     Block *VAP = blockAfter(E), *VU = strict() ? H : blockAfter(VAP);
     u32 alignBytes = unrollOf(al, true) * U.bytes;
-    condbr(E, mkW(E, Op::Eq, misalign(E, al, ei, alignBytes), k(E, 0)), VAP, VU);
+    Inst* _h0 = k(E, 0);
+    condbr(E, mkW(E, Op::Eq, misalign(E, al, ei, alignBytes), _h0), VAP, VU);
     if (strict())
       addArg(iv, ei);
     // check i < n and n - i >= step once before the aligned loop so its header
@@ -6909,11 +6999,13 @@ struct EarlyExit : VecBase {
             }
             // a != b (true unordered) as not a == b (ordered)
             if (isFCmp(x->op)) {
-              Inst* m = mkV(VB, x->op == Op::FNe ? Op::FEq : x->op, vec(x->args[0]), vec(x->args[1]));
+              Inst* _h0 = vec(x->args[1]);
+              Inst* m = mkV(VB, x->op == Op::FNe ? Op::FEq : x->op, vec(x->args[0]), _h0);
               vmap[x->id] = x->op == Op::FNe ? notMask(VB, m) : m;
               continue;
             }
-            vmap[x->id] = mkV(VB, x->op, vec(x->args[0]), x->args.n > 1 ? vec(x->args[1]) : nullptr);
+            Inst* _h1 = x->args.n > 1 ? vec(x->args[1]) : nullptr;
+            vmap[x->id] = mkV(VB, x->op, vec(x->args[0]), _h1);
           } else if (x->op == Op::CondBr) {
             Inst* c = x->args[0];
             bool onTrue = in[x->tgt[0]->id];

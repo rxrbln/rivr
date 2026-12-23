@@ -80,6 +80,15 @@ test:
 test-all:
 	ALL=1 tests/run.sh
 
+# the same code whatever C++ compiler built rivr: the suite's programs by
+# $(BUILD)/rivr and by a build of HOST_CXX in objs/host (TARGETS, OPT)
+HOST_CXX ?= $(if $(findstring clang,$(CXX)),g++,clang++)
+.PHONY: test-host
+test-host: $(BUILD)/rivr
+	@mkdir -p objs && ln -sfn ../lib objs/lib  # as beside build/
+	$(MAKE) BUILD=objs/host CXX="$(HOST_CXX)" objs/host/rivr
+	RIVR=$(BUILD)/rivr RIVR2=objs/host/rivr tests/hostdiff.sh $(TARGETS)
+
 # the Unix tool ports (cut, sort, tr) against GNU's output, on the host
 test-tools:
 	tests/tools/run.sh

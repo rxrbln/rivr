@@ -3513,7 +3513,8 @@ RIVR_NOINLINE u32 Opt::cycleLatency(Block* J, u32 k0, u32 k1, Inst* c) {
   u32 arm = 0, sel = 0, budget = IFC_WALK;
   for (u32 k = 0; k < own; k++) {
     Inst* p = phis[k];
-    u32 d = std::max(ifcDepth(p->args[k0], phis, budget), ifcDepth(p->args[k1], phis, budget));
+    u32 dk = ifcDepth(p->args[k1], phis, budget);
+    u32 d = std::max(ifcDepth(p->args[k0], phis, budget), dk);
     if (d) {
       arm = std::max(arm, (d - 1) * lat);
       sel = std::max(sel, isFloatTy(p->ty) ? std::max<u32>(M.latFAdd, lat) : lat);
@@ -3896,7 +3897,8 @@ RIVR_NOINLINE Inst* Opt::inSet(Inst* at, Inst* x, Ival s) {
     return op(Op::LeU, x, k(s.len));
   if (s.lo + s.len == m)
     return op(Op::LeU, k(s.lo), x);
-  return op(Op::LeU, op(Op::Add, x, k(0 - s.lo)), k(s.len));
+  Inst* _h0 = k(s.len);
+  return op(Op::LeU, op(Op::Add, x, k(0 - s.lo)), _h0);
 }
 
 RIVR_NOINLINE void Opt::toRanges(Ival s, Vec<Range>& r) {
@@ -4014,7 +4016,8 @@ RIVR_NOINLINE Inst* Opt::emitTest(Inst* at, Inst* x, const Test& te, u64 m) {
   }
   // the mask within x's bits, which lanes of its width hold
   m = te.iv.lo + d <= m ? m : wmask();
-  return opBefore(at, Op::Eq, opBefore(at, Op::And, v, wordBefore(at, m & ~d)), wordBefore(at, lo));
+  Inst* _h0 = wordBefore(at, lo);
+  return opBefore(at, Op::Eq, opBefore(at, Op::And, v, wordBefore(at, m & ~d)), _h0);
 }
 
 // The values of x where the 0 or 1 of c holds, c an expression of compares
@@ -9388,9 +9391,12 @@ void Opt::run() {
   }
   if (changed)
     irCleanup(f, false);
-  if (M.level >= 2 && (narrowCompares() | narrowDivisions())) {
-    narrow();
-    irCleanup(f, false);
+  if (M.level >= 2) {
+    bool cmps = narrowCompares(), divs = narrowDivisions();
+    if (cmps | divs) {
+      narrow();
+      irCleanup(f, false);
+    }
   }
   if ((M.features & FT_PREFETCH) && !M.size && M.level >= 3 && prefetchLoops())
     irCleanup(f, false);

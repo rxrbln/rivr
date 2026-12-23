@@ -314,7 +314,10 @@ struct Sel : ISel {
   bool fpcvt() const { return !w32 && (ext & EXT_FPCVT); }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
-  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
+  RIVR_NOINLINE MInst& putMov(VReg d, VReg s) {
+    u32 rs = s.get(), rd = d.get();
+    return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs);
+  }
 
   // FPUs before POWER8 cannot move to and from GPRs, data goes through memory
   RIVR_NOINLINE u32 cvtSlot() {
@@ -456,19 +459,26 @@ struct Sel : ISel {
     if (d->op == ::Op::Add)
       if (c && fits16(k))
         setI(m, ADDIC, v(d), ra, k);
-      else
-        setR(m, ADDC, v(d), ra, reg(b));
+      else {
+        u32 _h0 = reg(b);
+        setR(m, ADDC, v(d), ra, _h0);
+      }
     else if (d->op == ::Op::Sub)
       if (c && k && fits16(-(u64)k))
         setI(m, ADDIC, v(d), ra, -k);
-      else
-        setR(m, SUBFC, v(d), reg(b), ra);
-    else if (d->op == ::Op::SubC && !c)
-      setR(m, SUBFE, v(d), reg(b), ra);
-    else if (c && (k == 0 || k == -1))
+      else {
+        u32 _h1 = reg(b);
+        setR(m, SUBFC, v(d), _h1, ra);
+      }
+    else if (d->op == ::Op::SubC && !c) {
+      u32 _h2 = reg(b);
+      setR(m, SUBFE, v(d), _h2, ra);
+    } else if (c && (k == 0 || k == -1))
       setI(m, k ? ADDME : ADDZE, v(d), ra, 0);
-    else
-      setR(m, ADDE, v(d), ra, c ? kreg(k) : reg(b));
+    else {
+      u32 _h3 = c ? kreg(k) : reg(b);
+      setR(m, ADDE, v(d), ra, _h3);
+    }
     if (d->op == ::Op::Add || d->op == ::Op::Sub)
       m.flags |= MF_VOL;
     put(m);
@@ -807,8 +817,8 @@ struct Sel : ISel {
           putRI(ISEL, v(i), R0, t, 3);
         break;
       }
-      auto _h0 = reg(a);
-      auto _h1 = reg(b);
+      u32 _h0 = reg(a);
+      u32 _h1 = reg(b);
       MInst& c = putP(FCMPU);
       c.nu = 2;
       c.r[0] = _h0;
@@ -918,7 +928,7 @@ struct Sel : ISel {
       putRI(ISEL, d, ra, rb, bit);
       return;
     }
-    auto diff = [&]() {
+    auto diff = [&]() -> u32 {
       if (isC(a) && !isC(b))
         std::swap(a, b);
       if (isC(b) && !b->imm)
@@ -1215,8 +1225,8 @@ struct Sel : ISel {
     u8 cc;
     if (flagsHold(c, cc))
       return;
-    auto _h0 = reg(c->args[0]);
-    auto _h1 = reg(c->args[1]);
+    u32 _h0 = reg(c->args[0]);
+    u32 _h1 = reg(c->args[1]);
     MInst& m = putP(FCMPU);
     m.nu = 2;
     m.r[0] = _h0;
@@ -2017,7 +2027,7 @@ struct Sel : ISel {
     case ::Op::VAll:
       if (!folded[i->id]) {
         auto _h0 = allLanes(i);
-        auto _h1 = v(i);
+        u32 _h1 = v(i);
         MInst& s = putP(SETCR);
         s.imm = _h0;
         s.nd = 1;
@@ -2233,7 +2243,8 @@ struct Sel : ISel {
         break;
       if (i->op == ::Op::FSqrt) {
         u32 rx = reg(a), p = newV(RC_VEC), m = newV(RC_VEC);
-        putR3(VMADDFP, p, rx, rsqrt(rx), signMask());
+        u32 _h2 = signMask();
+        putR3(VMADDFP, p, rx, rsqrt(rx), _h2);
         putR(VCMPGTFP, m, rx, vsplti(2, 0));
         putR(VAND, v(i), p, m);
         break;
@@ -2405,7 +2416,8 @@ struct Sel : ISel {
       if (u32 n, len; isC(b) && maskRun((u64)b->imm, w32 || (i->lowBits && i->lowBits <= 32), n, len)) {
         if (emitShiftMask(i, a, n, len))
           break;
-        putMaskRot(v(i), reg(a), n, len);
+        u32 _h1 = reg(a);
+        putMaskRot(v(i), _h1, n, len);
         break;
       }
       if (isC(b) && fitsU16(b->imm) && !sr) {
@@ -2658,7 +2670,7 @@ struct Sel : ISel {
       break;
     // counted loops: mtctr of the count plus one (CL_DEC), bdnz
     case ::Op::CountSet: {
-      auto _h0 = reg(a);
+      u32 _h0 = reg(a);
       MInst& m = putP(MTCTR);
       m.nu = 1;
       m.r[0] = _h0;

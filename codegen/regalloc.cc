@@ -3765,8 +3765,10 @@ static RIVR_NOINLINE void coalesceSlots(MFunc& f, Target& T, u32 first) {
     rep[b] = a;
     return true;
   };
-  for (u32 k : order)
-    join(find(cp[k].second), find(cp[k].first));
+  for (u32 k : order) {
+    u32 to = find(cp[k].first);
+    join(find(cp[k].second), to);
+  }
   // For functions with many spill slots, greedily color remaining
   // non-interfering spill slots of matching size/align to keep the stack frame
   // compact (disp8 encodings and lower L1i/L1d footprint).

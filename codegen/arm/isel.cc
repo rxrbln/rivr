@@ -590,7 +590,10 @@ struct Sel : ISel {
   bool ffr = false;  // setffr done for the first-faulting loads since the last VLen
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= V0; }
-  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
+  RIVR_NOINLINE MInst& putMov(VReg d, VReg s) {
+    u32 rs = s.get(), rd = d.get();
+    return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs);
+  }
 
   // float constants go through an integer register, or the constant pool for multi-movk f64
   RIVR_NOINLINE void fconst(u32 d, Inst* c) {
@@ -1572,7 +1575,7 @@ struct Sel : ISel {
       b.sym = t->tgt[0]->id;
     } else if (folded[c->id] && c->op == ::Op::VAll) {
       if (sve) {
-        auto _h0 = reg(c->args[0]);
+        u32 _h0 = reg(c->args[0]);
         auto _h1 = lg(laneBytes(c->args[0]->ty));
         MInst& z = putP(ZALL);
         z.nu = 1;
@@ -1650,7 +1653,7 @@ struct Sel : ISel {
         std::swap(y, k);
       u64 m = isC(k) ? (u64)k->imm : 0;
       if (m && !(m & (m - 1))) {
-        auto _h0 = reg(y);
+        u32 _h0 = reg(y);
         auto _h1 = __builtin_ctzll(m);
         MInst& b = putP(TBNZ);
         b.nu = 1;
@@ -1669,7 +1672,7 @@ struct Sel : ISel {
       b.imm = _h0;
       b.sym = t->tgt[0]->id;
     } else {
-      auto _h0 = reg(c);
+      u32 _h0 = reg(c);
       MInst& b = putP(CBNZ);
       b.nu = 1;
       b.r[0] = _h0;
@@ -1682,7 +1685,7 @@ struct Sel : ISel {
   static u32 lg(u32 bytes) { return bytes == 1 ? 0 : bytes == 2 ? 1
                                                  : bytes == 4   ? 2
                                                                 : 3; }
-  RIVR_NOINLINE MInst& putVm(u16 op, u32 d, u32 n, u32 m, u32 size) {
+  RIVR_NOINLINE MInst& putVm(u16 op, VReg d, VReg n, VReg m, u32 size) {
     MInst& x = putR(op, d, n, m);
     x.imm = size;
     return x;
@@ -1799,7 +1802,7 @@ struct Sel : ISel {
     } else {
       for (u32 k = 0; k < n; k++)
         vmove(V0 + 28 + k, g.regs[k]);
-      auto _h0 = reg(g.first->args[0]);
+      u32 _h0 = reg(g.first->args[0]);
       MInst& m = putP(VSTSEG);
       m.nu = 1;
       m.r[0] = _h0;
@@ -1827,7 +1830,7 @@ struct Sel : ISel {
   RIVR_NOINLINE u32 segPred(Inst* vl, u32 s, u32 L) {
     if (s == L)
       return 0;
-    auto _h0 = reg(vl);
+    u32 _h0 = reg(vl);
     MInst& w = putP(WHILELT);
     w.nu = 1;
     w.r[0] = _h0;
@@ -1849,7 +1852,7 @@ struct Sel : ISel {
     }
     u32 bytes = 16u >> (L - s);
     if (bytes >= 8) {
-      auto _h0 = reg(a);
+      u32 _h0 = reg(a);
       auto _h1 = s | (bytes == 16 ? 4u : 0u);
       MInst& m = putP(st ? VSTSEG : VLDSEG);
       m.nu = 1;
@@ -1921,7 +1924,10 @@ struct Sel : ISel {
     return (u->op == ::Op::RotL || u->op == ::Op::RotR) && u->args[0] == x && u->bb == x->bb;
   }
   // a vector register copy: orr of the source with itself
-  RIVR_NOINLINE void vmove(u32 d, u32 s) { putVm(sve ? ZORR : VORR, d, s, s, 0); }
+  RIVR_NOINLINE void vmove(VReg d, VReg s) {
+    u32 rs = s.get();
+    putVm(sve ? ZORR : VORR, d, rs, rs, 0);
+  }
   RIVR_NOINLINE void bindVec(Inst* i, u32 r) {
     if (!vr[i->id])
       vr[i->id] = r;
@@ -2177,7 +2183,7 @@ struct Sel : ISel {
         MInst& p = putP(PTRUE);
         p.imm = sz;
       } else {
-        auto _h0 = reg(a);
+        u32 _h0 = reg(a);
         MInst& w = putP(WHILELT);
         w.nu = 1;
         w.r[0] = _h0;
@@ -2336,7 +2342,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VPack: {
-      auto laneReg = [&](Inst* x) {
+      auto laneReg = [&](Inst* x) -> u32 {
         if (fl)
           return reg(x);
         u32 tv = newV(RC_VEC);
@@ -2351,7 +2357,8 @@ struct Sel : ISel {
         putVm(VZIP1, hi, r2, r3, 2);
         putVm(VZIP1, v(i), lo, hi, 3);
       } else {
-        putVm(VZIP1, v(i), laneReg(a), laneReg(b), 3);
+        u32 _h2 = laneReg(b);
+        putVm(VZIP1, v(i), laneReg(a), _h2, 3);
       }
       break;
     }
@@ -2382,7 +2389,7 @@ struct Sel : ISel {
       bool loaded = i->op == ::Op::VLoaded;
       if (loaded && loadedLen(i))
         break;
-      auto _h0 = v(i);
+      u32 _h0 = v(i);
       auto _h1 = lg((u32)i->imm);
       MInst& m = putP(loaded ? ZLOADED : CNTV);
       m.nd = 1;
@@ -2760,7 +2767,8 @@ struct Sel : ISel {
           u16 nop = op == AND ? BIC : op == ORR ? ORN
                                                 : EON;
           if (Inst* s = fusedShift(n)) {
-            emitShifted(nop, v(i), reg(o), s);
+            u32 _h1 = reg(o);
+            emitShifted(nop, v(i), _h1, s);
             break;
           }
           u32 rn = reg(o), rm = reg(n->args[0]);
@@ -2797,7 +2805,8 @@ struct Sel : ISel {
         if (Inst* s = fusedShift(i)) {
           Inst* o = s == b ? a : b;
           bool z32 = s->op == ::Op::ShrL && ((u32)s->args[1]->imm & 63u) < 32 && low32(i) && fusedShrZExt(s->args[0]);
-          emitShifted(op, v(i), reg(o), s, z32);
+          u32 _h2 = reg(o);
+          emitShifted(op, v(i), _h2, s, z32);
           break;
         }
         if (isC(a))

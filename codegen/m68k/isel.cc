@@ -42,7 +42,10 @@ struct Sel : ISel {
   u8 rc(u32 r) { return isVreg(r) ? mf.vregClass(r) : r >= FP0 ? (u8)RC_FP
                                                   : r >= A0    ? (u8)RC_ADDR
                                                                : (u8)RC_INT; }
-  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(rc(d) == RC_FP ? (u16)P_FMV : (u16)P_MV, d, s); }
+  RIVR_NOINLINE MInst& putMov(VReg d, VReg s) {
+    u32 rs = s.get(), rd = d.get();
+    return putI(rc(rd) == RC_FP ? (u16)P_FMV : (u16)P_MV, rd, rs);
+  }
 
   // --- register classes: a value an address register can compute goes
   // there when it is the base of memory accesses, the target of indirect
@@ -568,7 +571,7 @@ struct Sel : ISel {
     } else if (folded[c->id]) {
       j.imm = cmp(c);
     } else {
-      auto _h0 = reg(c);
+      u32 _h0 = reg(c);
       MInst& m = putP(TST);
       m.nu = 1;
       m.r[0] = _h0;
@@ -840,7 +843,8 @@ struct Sel : ISel {
       if (aluMem(SUBM, i, a, b, false))
         break;
       if (isC(b) && cls(i) == RC_ADDR && fits32(-b->imm)) {
-        MInst m = mLd(LEA, v(i), ar(a), -b->imm);
+        u32 _h1 = ar(a);
+        MInst m = mLd(LEA, v(i), _h1, -b->imm);
         put(m);
       } else {
         alu(SUB, SUBI, i, a, b, false, false);

@@ -114,10 +114,13 @@ struct Legalizer : Rewriter {
   };
   RIVR_NOINLINE Reach reach(Inst* s) {
     Reach r;
-    if (!(knownZeroBits(s, M.wordBits) >> lgH & 1) && (M.features & FT_SELECT) && HT == IT_W)
-      r.flag = w(Op::Ne, w(Op::And, s, kw(H)), kw(0));
-    else if (!(knownZeroBits(s, M.wordBits) >> lgH & 1))
-      r.mask = w(Op::ShrA, w(Op::Shl, s, kw(M.wordBits - 1 - lgH)), kw(M.wordBits - 1));
+    if (!(knownZeroBits(s, M.wordBits) >> lgH & 1) && (M.features & FT_SELECT) && HT == IT_W) {
+      Inst* _h0 = kw(0);
+      r.flag = w(Op::Ne, w(Op::And, s, kw(H)), _h0);
+    } else if (!(knownZeroBits(s, M.wordBits) >> lgH & 1)) {
+      Inst* _h1 = kw(M.wordBits - 1);
+      r.mask = w(Op::ShrA, w(Op::Shl, s, kw(M.wordBits - 1 - lgH)), _h1);
+    }
     return r;
   }
   // where it does yes, else no
@@ -152,8 +155,11 @@ struct Legalizer : Rewriter {
         setPair(i, lo, hi);
         return;
       }
-      setPair(i, h(Op::Or, h(Op::Shl, lo, kw(s)), h(Op::ShrL, hi, kw(H - s))),
-              h(Op::Or, h(Op::Shl, hi, kw(s)), h(Op::ShrL, lo, kw(H - s))));
+      Inst* _h0 = h(Op::ShrL, lo, kw(H - s));
+      Inst* _h1 = h(Op::Or, h(Op::Shl, hi, kw(s)), _h0);
+      Inst* _h2 = h(Op::ShrL, hi, kw(H - s));
+      setPair(i, h(Op::Or, h(Op::Shl, lo, kw(s)), _h2),
+              _h1);
       return;
     }
     // branchless: swap the halves when s >= H, then a funnel shift by s mod H
@@ -166,14 +172,18 @@ struct Legalizer : Rewriter {
       lo = pick(r, x.hi, x.lo);
       hi = pick(r, x.lo, x.hi);
     } else if (r.mask) {
-      Inst* d = h(Op::And, h(Op::Xor, lo, hi), toH(r.mask, true));
+      Inst* _h3 = toH(r.mask, true);
+      Inst* d = h(Op::And, h(Op::Xor, lo, hi), _h3);
       lo = h(Op::Xor, lo, d);
       hi = h(Op::Xor, hi, d);
     }
     Inst* t = w(Op::And, s, kw(H - 1));
     Inst* inv = w(Op::Xor, t, kw(H - 1));  // H - 1 - t, x >> (H - t) is (x >> 1) >> (H - 1 - t)
-    setPair(i, h(Op::Or, h(Op::Shl, lo, t), h(Op::ShrL, h(Op::ShrL, hi, kw(1)), inv)),
-            h(Op::Or, h(Op::Shl, hi, t), h(Op::ShrL, h(Op::ShrL, lo, kw(1)), inv)));
+    Inst* _h4 = h(Op::ShrL, h(Op::ShrL, lo, kw(1)), inv);
+    Inst* _h5 = h(Op::Or, h(Op::Shl, hi, t), _h4);
+    Inst* _h6 = h(Op::ShrL, h(Op::ShrL, hi, kw(1)), inv);
+    setPair(i, h(Op::Or, h(Op::Shl, lo, t), _h6),
+            _h5);
   }
 
   RIVR_NOINLINE Halves shiftK(Op op, Halves a, u32 s) {
@@ -183,21 +193,28 @@ struct Legalizer : Rewriter {
     if (op == Op::Shl) {
       if (s >= H)
         return Halves{kh(0), h(Op::Shl, a.lo, kw(s - H))};
-      Inst* hi = h(Op::Or, h(Op::Shl, a.hi, kw(s)), h(Op::ShrL, a.lo, kw(H - s)));
+      Inst* _h0 = h(Op::ShrL, a.lo, kw(H - s));
+      Inst* hi = h(Op::Or, h(Op::Shl, a.hi, kw(s)), _h0);
       return Halves{h(Op::Shl, a.lo, kw(s)), hi};
     }
     if (s >= H)
       return Halves{h(op, a.hi, kw(s - H)), op == Op::ShrA ? h(Op::ShrA, a.hi, kw(H - 1)) : kh(0)};
-    Inst* lo = h(Op::Or, h(Op::ShrL, a.lo, kw(s)), h(Op::Shl, a.hi, kw(H - s)));
+    Inst* _h1 = h(Op::Shl, a.hi, kw(H - s));
+    Inst* lo = h(Op::Or, h(Op::ShrL, a.lo, kw(s)), _h1);
     return Halves{lo, h(op, a.hi, kw(s))};
   }
   RIVR_NOINLINE Halves addSub(Op op, Halves x, Halves y) {
     Inst* lo = h(op, x.lo, y.lo);
     // the carry against a variable y: x, often the loop-carried sum, dies at the add
     Inst* carry = op == Op::Add ? w(Op::LtU, lo, y.lo->op == Op::Const ? x.lo : y.lo) : w(Op::LtU, x.lo, y.lo);
-    return Halves{lo, h(op, h(op, x.hi, y.hi), toH(carry, false))};
+    Inst* c = toH(carry, false);
+    return Halves{lo, h(op, h(op, x.hi, y.hi), c)};
   }
-  RIVR_NOINLINE Halves negate(Halves x) { return Halves{h(Op::Neg, x.lo), h(Op::Sub, h(Op::Neg, x.hi), toH(w(Op::Ne, x.lo, kh(0)), false))}; }
+  RIVR_NOINLINE Halves negate(Halves x) {
+    Inst* lo = h(Op::Neg, x.lo);
+    Inst* borrow = toH(w(Op::Ne, x.lo, kh(0)), false);
+    return Halves{lo, h(Op::Sub, h(Op::Neg, x.hi), borrow)};
+  }
   RIVR_NOINLINE Halves andK(Halves x, i64 m) { return Halves{h(Op::And, x.lo, kh(m)), h(Op::And, x.hi, kh(m >> H))}; }
 
   // by a constant power of two or its negation: masks and shifts, as
@@ -249,7 +266,8 @@ struct Legalizer : Rewriter {
             break;
           }
         if (narrow) {
-          setPair(i, h(Op::ShrL, a.lo, kw(s)), kh(0));
+          Inst* _h0 = kh(0);
+          setPair(i, h(Op::ShrL, a.lo, kw(s)), _h0);
           return;
         }
       }
@@ -264,12 +282,15 @@ struct Legalizer : Rewriter {
     Inst* inv = w(Op::Xor, t, kw(H - 1));  // H - 1 - t
     if (op == Op::Shl) {
       Inst* los = h(Op::Shl, a.lo, t);
-      Inst* his = h(Op::Or, h(Op::Shl, a.hi, t), h(Op::ShrL, h(Op::ShrL, a.lo, kw(1)), inv));
-      setPair(i, pick(r, kh(0), los), pick(r, los, his));
+      Inst* _h1 = h(Op::ShrL, h(Op::ShrL, a.lo, kw(1)), inv);
+      Inst* his = h(Op::Or, h(Op::Shl, a.hi, t), _h1);
+      Inst* _h2 = pick(r, los, his);
+      setPair(i, pick(r, kh(0), los), _h2);
       return;
     }
     Inst* his = h(op, a.hi, t);
-    Inst* los = h(Op::Or, h(Op::ShrL, a.lo, t), h(Op::Shl, h(Op::Shl, a.hi, kw(1)), inv));
+    Inst* _h3 = h(Op::Shl, h(Op::Shl, a.hi, kw(1)), inv);
+    Inst* los = h(Op::Or, h(Op::ShrL, a.lo, t), _h3);
     // the sign: the mask's count H - 1 more shifts it in
     Inst* hi = !ar      ? pick(r, kh(0), his)
                : r.mask ? h(Op::ShrA, his, w(Op::And, r.mask, kw(H - 1)))
@@ -281,8 +302,11 @@ struct Legalizer : Rewriter {
     Halves a = P(i->args[0]), b = P(i->args[1]);
     switch (i->op) {
     case Op::Eq:
-    case Op::Ne:
-      return w(i->op, h(Op::Or, h(Op::Xor, a.lo, b.lo), h(Op::Xor, a.hi, b.hi)), kh(0));
+    case Op::Ne: {
+      Inst* _h0 = kh(0);
+      Inst* _h1 = h(Op::Xor, a.hi, b.hi);
+      return w(i->op, h(Op::Or, h(Op::Xor, a.lo, b.lo), _h1), _h0);
+    }
     default: {
       Op hiLt = i->op == Op::LtS || i->op == Op::LeS ? Op::LtS : Op::LtU;
       Op loOp = i->op == Op::LtS || i->op == Op::LtU ? Op::LtU : Op::LeU;
@@ -300,13 +324,17 @@ struct Legalizer : Rewriter {
     Inst* t = h(Op::MulHU, a.lo, b.lo);
     Inst* s1 = h(Op::Add, t, h(Op::Mul, a.hi, b.lo));
     Inst* s2 = h(Op::Add, s1, h(Op::Mul, a.lo, b.hi));
-    Inst* c = w(Op::Add, w(Op::LtU, s1, t), w(Op::LtU, s2, s1));
+    Inst* _h0 = w(Op::LtU, s2, s1);
+    Inst* c = w(Op::Add, w(Op::LtU, s1, t), _h0);
     Inst* q = h(Op::Mul, a.hi, b.hi);
     Inst* r0 = h(Op::Add, q, h(Op::MulHU, a.hi, b.lo));
     Inst* r1 = h(Op::Add, r0, h(Op::MulHU, a.lo, b.hi));
     Inst* r2 = h(Op::Add, r1, toH(c, false));
-    Inst* k = w(Op::Add, w(Op::Add, w(Op::LtU, r0, q), w(Op::LtU, r1, r0)), w(Op::LtU, r2, r1));
-    setPair(i, r2, h(Op::Add, h(Op::MulHU, a.hi, b.hi), toH(k, false)));
+    Inst* _h1 = w(Op::LtU, r2, r1);
+    Inst* _h2 = w(Op::LtU, r1, r0);
+    Inst* k = w(Op::Add, w(Op::Add, w(Op::LtU, r0, q), _h2), _h1);
+    Inst* _h3 = toH(k, false);
+    setPair(i, r2, h(Op::Add, h(Op::MulHU, a.hi, b.hi), _h3));
   }
 
   // byte order decides which half is the high one
@@ -498,7 +526,11 @@ struct Legalizer : Rewriter {
     if (Inst * r; WT == IT_F128 && quad(i, r))
       return r;
     switch (i->op) {
-    case Op::Const: setPair(i, kh(i->imm), kh(high(i->imm))); return nullptr;
+    case Op::Const: {
+      Inst* _h0 = kh(high(i->imm));
+      setPair(i, kh(i->imm), _h0);
+    }
+      return nullptr;
     case Op::Arg: {
       Inst *lo = h(Op::Arg, nullptr), *hi = h(Op::Arg, nullptr);
       u32 at = i->aux ? 2 * (i->aux - 1) : 0;
@@ -524,7 +556,8 @@ struct Legalizer : Rewriter {
     }
     case Op::Add:
     case Op::Sub: {
-      Halves r = addSub(i->op, P(a), P(b));
+      Halves _h1 = P(b);
+      Halves r = addSub(i->op, P(a), _h1);
       setPair(i, r.lo, r.hi);
       return nullptr;
     }
@@ -541,8 +574,10 @@ struct Legalizer : Rewriter {
         return nullptr;
       }
       Halves x = P(a), y = P(b);
-      Inst* cross = h(Op::Add, h(Op::Mul, x.lo, y.hi), h(Op::Mul, x.hi, y.lo));
-      setPair(i, h(Op::Mul, x.lo, y.lo), h(Op::Add, h(Op::MulHU, x.lo, y.lo), cross));
+      Inst* _h2 = h(Op::Mul, x.hi, y.lo);
+      Inst* cross = h(Op::Add, h(Op::Mul, x.lo, y.hi), _h2);
+      Inst* _h3 = h(Op::Add, h(Op::MulHU, x.lo, y.lo), cross);
+      setPair(i, h(Op::Mul, x.lo, y.lo), _h3);
       return nullptr;
     }
     case Op::MulHU: mulHigh(i); return nullptr;
@@ -559,12 +594,14 @@ struct Legalizer : Rewriter {
     case Op::Or:
     case Op::Xor: {
       Halves x = P(a), y = P(b);
-      setPair(i, h(i->op, x.lo, y.lo), h(i->op, x.hi, y.hi));
+      Inst* _h4 = h(i->op, x.hi, y.hi);
+      setPair(i, h(i->op, x.lo, y.lo), _h4);
       return nullptr;
     }
     case Op::Not: {
       Halves x = P(a);
-      setPair(i, h(Op::Not, x.lo), h(Op::Not, x.hi));
+      Inst* _h5 = h(Op::Not, x.hi);
+      setPair(i, h(Op::Not, x.lo), _h5);
       return nullptr;
     }
     case Op::Neg: {
@@ -608,12 +645,14 @@ struct Legalizer : Rewriter {
       lo->imm = hi->imm = H;
       if (i->op == Op::Bswap || i->op == Op::BitRev)
         setPair(i, hi, lo);
-      else if (i->op == Op::Popcnt)
-        setPair(i, h(Op::Add, lo, hi), kh(0));
-      else {
+      else if (i->op == Op::Popcnt) {
+        Inst* _h6 = kh(0);
+        setPair(i, h(Op::Add, lo, hi), _h6);
+      } else {
         bool clz = i->op == Op::Clz;
         Inst* z = w(Op::Eq, clz ? x.hi : x.lo, kh(0));
-        setPair(i, h(Op::Add, clz ? hi : lo, h(Op::And, toH(w(Op::Neg, z), true), clz ? lo : hi)), kh(0));
+        Inst* _h7 = kh(0);
+        setPair(i, h(Op::Add, clz ? hi : lo, h(Op::And, toH(w(Op::Neg, z), true), clz ? lo : hi)), _h7);
       }
       return nullptr;
     }
@@ -639,14 +678,16 @@ struct Legalizer : Rewriter {
       for (u32 j = 0; j < i->size; j++) {
         Inst* half = j < 2 ? val.lo : val.hi;
         Inst* byte = (j & 1) ? w(Op::ShrL, half, kw(8)) : half;
-        Inst* idx = w(Op::And, w(Op::Xor, crc.lo, byte), kw(0xff));
+        Inst* _h8 = kw(0xff);
+        Inst* idx = w(Op::And, w(Op::Xor, crc.lo, byte), _h8);
         Inst* addr = w(Op::Add, tbl, w(Op::Shl, idx, kw(2)));
         Inst* a0 = mk(Op::Load, IT_W, addr);
         a0->size = 2;
         Inst* a1 = mk(Op::Load, IT_W, w(Op::Add, addr, kw(2)));
         a1->size = 2;
         Inst *eLo = hiFirst ? a1 : a0, *eHi = hiFirst ? a0 : a1;
-        crc.lo = w(Op::Xor, w(Op::Or, w(Op::ShrL, crc.lo, kw(8)), w(Op::Shl, crc.hi, kw(8))), eLo);
+        Inst* _h9 = w(Op::Shl, crc.hi, kw(8));
+        crc.lo = w(Op::Xor, w(Op::Or, w(Op::ShrL, crc.lo, kw(8)), _h9), eLo);
         crc.hi = w(Op::Xor, w(Op::ShrL, crc.hi, kw(8)), eHi);
       }
       setPair(i, crc.lo, crc.hi);

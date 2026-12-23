@@ -117,7 +117,8 @@ struct Expander : Rewriter {
     u32 wb = (u32)i->imm, n = 0;
     Inst* x0 = i->args[0];
     Inst* s = w(Op::And, i->args[1], k(wb - 1));
-    Inst* r = w(Op::And, w(Op::Neg, s), k(wb - 1));
+    Inst* _h0 = k(wb - 1);
+    Inst* r = w(Op::And, w(Op::Neg, s), _h0);
     if (i->op == Op::RotR)
       std::swap(s, r);
     for (Inst* u : x0->users)
@@ -134,10 +135,12 @@ struct Expander : Rewriter {
         d = w(Op::Or, hi, lo);
         doubled.push(Doubled{x0, d, wb});
       }
-      return w(Op::And, w(Op::ShrL, d, r), k((i64)lowMask(wb)));
+      Inst* _h1 = k((i64)lowMask(wb));
+      return w(Op::And, w(Op::ShrL, d, r), _h1);
     }
     Inst* x = wb < W ? w(Op::And, x0, k((i64)lowMask(wb))) : x0;
-    Inst* v = w(Op::Or, w(Op::Shl, x, s), w(Op::ShrL, x, r));
+    Inst* _h2 = w(Op::ShrL, x, r);
+    Inst* v = w(Op::Or, w(Op::Shl, x, s), _h2);
     return wb < W ? w(Op::And, v, k((i64)lowMask(wb))) : v;
   }
 
@@ -171,7 +174,8 @@ struct Expander : Rewriter {
   RIVR_NOINLINE void storeBytes(Inst* addr, Inst* val, u32 bytes, bool reversed) {
     for (u32 j = 0; j < bytes; j++) {
       u32 sh = 8 * (firstHigh(reversed) ? bytes - 1 - j : j);
-      Inst* s = raw(Op::Store, at(addr, j), w(Op::ShrL, val, k(sh)));
+      Inst* _h0 = w(Op::ShrL, val, k(sh));
+      Inst* s = raw(Op::Store, at(addr, j), _h0);
       s->ty = IT_VOID;
       s->size = 1;
     }
@@ -384,7 +388,8 @@ struct Expander : Rewriter {
       if (!sign)
         return rem ? w(Op::And, a, k((i64)(c - 1))) : w(Op::ShrL, a, k(sh));
       // round toward zero: add |d| - 1 to negative dividends first
-      Inst* bias = w(Op::ShrL, sh == 1 ? a : w(Op::ShrA, a, k(W - 1)), k(W - sh));
+      Inst* _h0 = k(W - sh);
+      Inst* bias = w(Op::ShrL, sh == 1 ? a : w(Op::ShrA, a, k(W - 1)), _h0);
       Inst* t = w(Op::Add, a, bias);
       if (rem)
         return w(Op::Sub, a, w(Op::And, t, k((i64)(0 - ad))));
@@ -501,7 +506,9 @@ struct Expander : Rewriter {
   RIVR_NOINLINE Inst* clzSearch(Inst* x, Inst*& norm) {
     Inst* s = k(0);
     for (i32 l = (i32)log2u(W) - 1; l >= 0; l--) {
-      Inst* sh = w(Op::Shl, w(Op::Eq, w(Op::ShrL, x, k(W - (1u << l))), k(0)), k(l));
+      Inst* _h0 = k(l);
+      Inst* _h1 = k(0);
+      Inst* sh = w(Op::Shl, w(Op::Eq, w(Op::ShrL, x, k(W - (1u << l))), _h1), _h0);
       x = w(Op::Shl, x, sh);
       s = w(Op::Add, s, sh);
     }
@@ -511,10 +518,13 @@ struct Expander : Rewriter {
   // the low n bits at the top and ones below them, so that 0 counts n
   RIVR_NOINLINE Inst* clz(Inst* x, u32 n) {
     Inst* norm;
-    if (n < W)
-      return clzSearch(w(Op::Or, w(Op::Shl, x, k(W - n)), k((i64)lowMask(W - n))), norm);
+    if (n < W) {
+      Inst* _h0 = k((i64)lowMask(W - n));
+      return clzSearch(w(Op::Or, w(Op::Shl, x, k(W - n)), _h0), norm);
+    }
     Inst* s = clzSearch(x, norm);
-    return w(Op::Add, s, w(Op::Xor, w(Op::ShrL, norm, k(W - 1)), k(1)));
+    Inst* _h1 = k(1);
+    return w(Op::Add, s, w(Op::Xor, w(Op::ShrL, norm, k(W - 1)), _h1));
   }
   // the width of the target's count for n bits: 32 by FT_COUNT32, else the word
   u32 countWidth(u32 n) const { return n <= 32 && has(FT_COUNT32) ? 32 : W; }
@@ -567,7 +577,8 @@ struct Expander : Rewriter {
       addArg(sel, nz);
       return sel;
     }
-    return w(Op::Add, nz, w(Op::And, k(n + 1), w(Op::Neg, isz)));
+    Inst* _h0 = w(Op::Neg, isz);
+    return w(Op::Add, nz, w(Op::And, k(n + 1), _h0));
   }
   // the low bit of popcnt: the halves' parity, 4 bits by a table
   RIVR_NOINLINE Inst* parity(Inst* x, u32 n) {
@@ -582,9 +593,13 @@ struct Expander : Rewriter {
     u64 m1 = 0x5555555555555555ull & lowMask(n);
     u64 m2 = 0x3333333333333333ull & lowMask(n);
     u64 m4 = 0x0f0f0f0f0f0f0f0full & lowMask(n);
-    x = w(Op::Sub, x, w(Op::And, w(Op::ShrL, x, k(1)), k((i64)m1)));
-    x = w(Op::Add, w(Op::And, x, k((i64)m2)), w(Op::And, w(Op::ShrL, x, k(2)), k((i64)m2)));
-    x = w(Op::And, w(Op::Add, x, w(Op::ShrL, x, k(4))), k((i64)m4));
+    Inst* _h0 = k((i64)m1);
+    x = w(Op::Sub, x, w(Op::And, w(Op::ShrL, x, k(1)), _h0));
+    Inst* _h1 = k((i64)m2);
+    Inst* _h2 = w(Op::And, w(Op::ShrL, x, k(2)), _h1);
+    x = w(Op::Add, w(Op::And, x, k((i64)m2)), _h2);
+    Inst* _h3 = k((i64)m4);
+    x = w(Op::And, w(Op::Add, x, w(Op::ShrL, x, k(4))), _h3);
     if (n >= 16)
       x = w(Op::Add, x, w(Op::ShrL, x, k(8)));
     if (n >= 32)
@@ -609,9 +624,18 @@ struct Expander : Rewriter {
     u64 m1 = 0x5555555555555555ull & lowMask(n);
     u64 m2 = 0x3333333333333333ull & lowMask(n);
     u64 m4 = 0x0f0f0f0f0f0f0f0full & lowMask(n);
-    x = w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m1)), k(1)), w(Op::And, w(Op::ShrL, x, k(1)), k((i64)m1)));
-    x = w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m2)), k(2)), w(Op::And, w(Op::ShrL, x, k(2)), k((i64)m2)));
-    return w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m4)), k(4)), w(Op::And, w(Op::ShrL, x, k(4)), k((i64)m4)));
+    Inst* _h0 = k((i64)m1);
+    Inst* _h1 = w(Op::And, w(Op::ShrL, x, k(1)), _h0);
+    Inst* _h2 = k(1);
+    x = w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m1)), _h2), _h1);
+    Inst* _h3 = k((i64)m2);
+    Inst* _h4 = w(Op::And, w(Op::ShrL, x, k(2)), _h3);
+    Inst* _h5 = k(2);
+    x = w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m2)), _h5), _h4);
+    Inst* _h6 = k((i64)m4);
+    Inst* _h7 = w(Op::And, w(Op::ShrL, x, k(4)), _h6);
+    Inst* _h8 = k(4);
+    return w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m4)), _h8), _h7);
   }
   RIVR_NOINLINE Inst* crc32(Inst* crc, Inst* val, u32 bytes, bool castagnoli) {
     Inst* tbl = raw(Op::Global, nullptr, nullptr);
@@ -620,7 +644,8 @@ struct Expander : Rewriter {
       crc = w(Op::And, crc, k(0xffffffffll));
     for (u32 j = 0; j < bytes; j++) {
       Inst* byte = j ? w(Op::ShrL, val, k(8 * j)) : val;
-      Inst* idx = w(Op::And, w(Op::Xor, crc, byte), k(0xff));
+      Inst* _h0 = k(0xff);
+      Inst* idx = w(Op::And, w(Op::Xor, crc, byte), _h0);
       Inst* addr = w(Op::Add, tbl, w(Op::Shl, idx, k(2)));
       Inst* entry = raw(Op::Load, addr, nullptr);
       entry->size = 4;
@@ -639,9 +664,13 @@ struct Expander : Rewriter {
     Inst *b0 = w(Op::And, b, hm), *b1 = w(Op::ShrL, b, k(h));
     Inst *p00 = call(fn, IT_W, a0, b0), *p01 = call(fn, IT_W, a0, b1);
     Inst *p10 = call(fn, IT_W, a1, b0), *p11 = call(fn, IT_W, a1, b1);
-    Inst* mid = w(Op::Add, w(Op::Add, w(Op::ShrL, p00, k(h)), w(Op::And, p01, hm)), w(Op::And, p10, hm));
-    return w(Op::Add, w(Op::Add, p11, w(Op::Add, w(Op::ShrL, p01, k(h)), w(Op::ShrL, p10, k(h)))),
-             w(Op::ShrL, mid, k(h)));
+    Inst* _h0 = w(Op::And, p10, hm);
+    Inst* _h1 = w(Op::And, p01, hm);
+    Inst* mid = w(Op::Add, w(Op::Add, w(Op::ShrL, p00, k(h)), _h1), _h0);
+    Inst* _h2 = w(Op::ShrL, mid, k(h));
+    Inst* _h3 = w(Op::ShrL, p10, k(h));
+    return w(Op::Add, w(Op::Add, p11, w(Op::Add, w(Op::ShrL, p01, k(h)), _h3)),
+             _h2);
   }
   // carry-less multiplication over GF(2) by an inline loop over the multiplier's bits
   RIVR_NOINLINE Inst* clmul(Inst* a, Inst* b, u32 n, bool hi) {
@@ -788,7 +817,8 @@ struct Expander : Rewriter {
     Block* side = sideBranch(w(Op::LtS, x, k(0)), join);
     if (wrap)
       return joined(side, join, i->ty, c, addBlkInst(side, Op::FAdd, i->ty, c, wrap));
-    Inst* h = addBlkInst(side, Op::Or, IT_W, addBlkInst(side, Op::ShrL, IT_W, x, one), addBlkInst(side, Op::And, IT_W, x, one));
+    Inst* _h0 = addBlkInst(side, Op::And, IT_W, x, one);
+    Inst* h = addBlkInst(side, Op::Or, IT_W, addBlkInst(side, Op::ShrL, IT_W, x, one), _h0);
     Inst* hc = conv(side, Op::IToF, i->ty, h);
     return joined(side, join, i->ty, c, addBlkInst(side, Op::FAdd, i->ty, hc, hc));
   }
@@ -911,7 +941,8 @@ struct Expander : Rewriter {
       nw = addBlkInst(blk, Op::Or, IT_W, addBlkInst(blk, Op::And, IT_W, old, nmask), d);
     } else if (i->imm == 0x00) {
       nw = addBlkInst(blk, Op::Add, IT_W, old, v);
-      nw = addBlkInst(blk, Op::Or, IT_W, addBlkInst(blk, Op::And, IT_W, nw, mask), addBlkInst(blk, Op::And, IT_W, old, nmask));
+      Inst* _h0 = addBlkInst(blk, Op::And, IT_W, old, nmask);
+      nw = addBlkInst(blk, Op::Or, IT_W, addBlkInst(blk, Op::And, IT_W, nw, mask), _h0);
     } else if (i->imm == 0x50) {
       nw = addBlkInst(blk, Op::And, IT_W, old, addBlkInst(blk, Op::Or, IT_W, v, nmask));
     } else if (i->imm == 0xe0) {
@@ -945,7 +976,8 @@ struct Expander : Rewriter {
     addArg(old, got);
     cur = exit;
     f->cfgEpoch++;
-    return w(Op::And, w(Op::ShrL, old, sh), k(low));
+    Inst* _h1 = k(low);
+    return w(Op::And, w(Op::ShrL, old, sh), _h1);
   }
 
   RIVR_NOINLINE void expandMemSet(Inst* i) {
@@ -1097,24 +1129,40 @@ struct Expander : Rewriter {
     } else {
       s = clzSearch(d, x);
     }
-    Inst* u1 = w(Op::ShrL, w(Op::ShrL, n, k(1)), w(Op::Sub, k(63), s));
+    Inst* _h0 = w(Op::Sub, k(63), s);
+    Inst* u1 = w(Op::ShrL, w(Op::ShrL, n, k(1)), _h0);
     Inst* u0 = w(Op::Shl, n, s);
     Inst* tab = raw(Op::Global, nullptr, nullptr);
     tab->imm = recipTable();
-    Inst* v0 = raw(Op::Load, w(Op::Add, tab, w(Op::And, w(Op::ShrL, x, k(54)), k(0x1fe))), nullptr);
+    Inst* _h1 = k(0x1fe);
+    Inst* v0 = raw(Op::Load, w(Op::Add, tab, w(Op::And, w(Op::ShrL, x, k(54)), _h1)), nullptr);
     v0->size = 2;
-    Inst* d40 = w(Op::Add, w(Op::ShrL, x, k(24)), k(1));
-    Inst* v1 = w(Op::Sub, w(Op::Sub, w(Op::Shl, v0, k(11)), w(Op::ShrL, w(Op::Mul, w(Op::Mul, v0, v0), d40), k(40))), k(1));
+    Inst* _h2 = k(1);
+    Inst* d40 = w(Op::Add, w(Op::ShrL, x, k(24)), _h2);
+    Inst* _h3 = k(1);
+    Inst* _h4 = k(40);
+    Inst* _h5 = w(Op::ShrL, w(Op::Mul, w(Op::Mul, v0, v0), d40), _h4);
+    Inst* v1 = w(Op::Sub, w(Op::Sub, w(Op::Shl, v0, k(11)), _h5), _h3);
+    Inst* _h6 = k(47);
+    Inst* _h7 = w(Op::Mul, v1, d40);
+    Inst* _h8 = w(Op::ShrL, w(Op::Mul, v1, w(Op::Sub, k(1ll << 60), _h7)), _h6);
     Inst* v2 = w(Op::Add, w(Op::Shl, v1, k(13)),
-                 w(Op::ShrL, w(Op::Mul, v1, w(Op::Sub, k(1ll << 60), w(Op::Mul, v1, d40))), k(47)));
+                 _h8);
     Inst* d0 = w(Op::And, x, k(1));
-    Inst* e = w(Op::Sub, w(Op::And, w(Op::ShrL, v2, k(1)), w(Op::Neg, d0)), w(Op::Mul, v2, w(Op::Add, w(Op::ShrL, x, k(1)), d0)));
-    Inst* v3 = w(Op::Add, w(Op::Shl, v2, k(31)), w(Op::ShrL, w(Op::MulHU, v2, e), k(1)));
+    Inst* _h9 = w(Op::Mul, v2, w(Op::Add, w(Op::ShrL, x, k(1)), d0));
+    Inst* _h10 = w(Op::Neg, d0);
+    Inst* e = w(Op::Sub, w(Op::And, w(Op::ShrL, v2, k(1)), _h10), _h9);
+    Inst* _h11 = k(1);
+    Inst* _h12 = w(Op::ShrL, w(Op::MulHU, v2, e), _h11);
+    Inst* v3 = w(Op::Add, w(Op::Shl, v2, k(31)), _h12);
     Inst* t = w(Op::Add, w(Op::Mul, v3, x), x);
-    Inst* v = w(Op::Sub, v3, w(Op::Add, w(Op::Add, w(Op::MulHU, v3, x), x), w(Op::LtU, t, x)));
+    Inst* _h13 = w(Op::LtU, t, x);
+    Inst* v = w(Op::Sub, v3, w(Op::Add, w(Op::Add, w(Op::MulHU, v3, x), x), _h13));
     // the quotient estimate of (u1 u0) / x, corrected at most twice
     Inst* q0 = w(Op::Add, w(Op::Mul, v, u1), u0);
-    Inst* q = w(Op::Add, w(Op::Add, w(Op::MulHU, v, u1), w(Op::Add, u1, k(1))), w(Op::LtU, q0, u0));
+    Inst* _h14 = w(Op::LtU, q0, u0);
+    Inst* _h15 = w(Op::Add, u1, k(1));
+    Inst* q = w(Op::Add, w(Op::Add, w(Op::MulHU, v, u1), _h15), _h14);
     Inst* r = w(Op::Sub, u0, w(Op::Mul, q, x));
     Inst* c = w(Op::LtU, q0, r);
     q = w(Op::Sub, q, c);
@@ -1178,11 +1226,15 @@ struct Expander : Rewriter {
     Inst* x = pre ? w(Op::ShrL, n, k(pre)) : n;
     if (N < W) {
       u64 mm = m.lo | (u64)m.top << N;
-      if (!m.top || 2 * p < W)
-        return w(Op::ShrL, w(Op::Mul, x, k((i64)mm)), k(N + sh));
+      if (!m.top || 2 * p < W) {
+        Inst* _h0 = k(N + sh);
+        return w(Op::ShrL, w(Op::Mul, x, k((i64)mm)), _h0);
+      }
       // m of N + 1 bits and 2N = W: figure 4.2's correction
-      Inst* t = w(Op::ShrL, w(Op::Mul, n, k((i64)m.lo)), k(N));
-      Inst* s = w(Op::Add, t, w(Op::ShrL, w(Op::Sub, n, t), k(1)));
+      Inst* _h1 = k(N);
+      Inst* t = w(Op::ShrL, w(Op::Mul, n, k((i64)m.lo)), _h1);
+      Inst* _h2 = k(1);
+      Inst* s = w(Op::Add, t, w(Op::ShrL, w(Op::Sub, n, t), _h2));
       return sh > 1 ? w(Op::ShrL, s, k(sh - 1)) : s;
     }
     if (!m.top) {
@@ -1190,7 +1242,8 @@ struct Expander : Rewriter {
       return sh ? w(Op::ShrL, t, k(sh)) : t;
     }
     Inst* t = w(Op::MulHU, n, k((i64)m.lo));
-    Inst* s = w(Op::Add, t, w(Op::ShrL, w(Op::Sub, n, t), k(1)));
+    Inst* _h3 = k(1);
+    Inst* s = w(Op::Add, t, w(Op::ShrL, w(Op::Sub, n, t), _h3));
     return sh > 1 ? w(Op::ShrL, s, k(sh - 1)) : s;
   }
   // n / d by figure 5.2. A dividend of s bits with 2s <= W: the s-bit m and
@@ -1203,7 +1256,8 @@ struct Expander : Rewriter {
     Inst *neg = w(Op::ShrA, n, k(W - 1)), *q;
     Wide m;
     if (2 * s <= W && ceilLog2(ad) < s && !(m = chooseMultiplier(ad, s, s - 1, sh)).top) {
-      q = w(Op::Sub, w(Op::ShrA, w(Op::Mul, n, k((i64)m.lo)), k(s + sh)), neg);
+      Inst* _h0 = k(s + sh);
+      q = w(Op::Sub, w(Op::ShrA, w(Op::Mul, n, k((i64)m.lo)), _h0), neg);
     } else {
       m = chooseMultiplier(ad, W, W - 1, sh);
       Inst* mk = k((i64)m.lo);
@@ -1212,8 +1266,10 @@ struct Expander : Rewriter {
         hs = w(Op::MulHS, n, mk);
         if (m.lo >> (W - 1))
           hs = w(Op::Add, hs, n);
-      } else
-        hs = w(Op::Sub, w(Op::MulHU, n, mk), w(Op::And, neg, mk));
+      } else {
+        Inst* _h1 = w(Op::And, neg, mk);
+        hs = w(Op::Sub, w(Op::MulHU, n, mk), _h1);
+      }
       q = w(Op::Sub, sh ? w(Op::ShrA, hs, k(sh)) : hs, neg);
     }
     return d < 0 ? w(Op::Neg, q) : q;
@@ -1392,7 +1448,8 @@ struct Expander : Rewriter {
         addArg(sel, fv);
         return sel;
       }
-      return w(Op::Xor, fv, w(Op::And, w(Op::Xor, tv, fv), w(Op::Neg, c)));
+      Inst* _h0 = w(Op::Neg, c);
+      return w(Op::Xor, fv, w(Op::And, w(Op::Xor, tv, fv), _h0));
     }
     case Op::Load:
       if (oddSize(i))
@@ -1543,7 +1600,8 @@ struct Expander : Rewriter {
         return r;
       if (Inst* r = deltaOp(e, t, true))
         return r;
-      return w(Op::Xor, e, w(Op::And, w(Op::Xor, t, e), mkMask(false)));
+      Inst* _h1 = mkMask(false);
+      return w(Op::Xor, e, w(Op::And, w(Op::Xor, t, e), _h1));
     }
     case Op::MulHU:
       if (i->ty == IT_W && !has(FT_MUL | FT_MULSTEP) && !ownProduct())
@@ -1694,10 +1752,16 @@ struct WordLanes : Expander {
   Inst* top(u32 lb) { return lanes(lb, 1ull << (lb - 1)); }
   Inst* truth(u8 fm, u32 lb) { return fm == BITS ? k((i64)lowMask(W / 8)) : top(lb); }
   // the false lanes: set bits of the bits form, top bits of the sign form
-  Inst* falseLanes(Inst* x, u8 fm) { return fm == BITS ? as(x, BITS) : w(Op::Xor, as(x, SIGN), top(laneBits(x))); }
+  Inst* falseLanes(Inst* x, u8 fm) {
+    if (fm == BITS)
+      return as(x, BITS);
+    Inst* t = top(laneBits(x));
+    return w(Op::Xor, as(x, SIGN), t);
+  }
   Inst* nonzero(Inst* d, u32 lb) {
     Inst* l = lanes(lb, lowMask(lb - 1));
-    return w(Op::And, w(Op::Or, w(Op::Add, w(Op::And, d, l), l), d), top(lb));
+    Inst* _h0 = top(lb);
+    return w(Op::And, w(Op::Or, w(Op::Add, w(Op::And, d, l), l), d), _h0);
   }
   Inst* zeroBytes(Inst* d) { return w(Op::ZBytes, d); }
   // x's word in form fm: a sign mask's lanes all ones where set, any value's
@@ -1738,19 +1802,26 @@ struct WordLanes : Expander {
     }
     case Op::SExt:
     case Op::ZExt: return as(a, fm);
-    case Op::Not: return fm == WORD ? w(Op::Not, rep[a->id]) : w(Op::Xor, as(a, fm), truth(fm, lb));
+    case Op::Not: {
+      if (fm == WORD)
+        return w(Op::Not, rep[a->id]);
+      Inst* t = truth(fm, lb);
+      return w(Op::Xor, as(a, fm), t);
+    }
     case Op::And:
     case Op::Or:
     case Op::Xor: {
       // bits: false where either (and) or both (or) are, xor where they are the same
       Op op = fm != BITS || x->op == Op::Xor ? x->op : x->op == Op::And ? Op::Or
                                                                         : Op::And;
-      Inst* r = w(op, as(a, fm), as(b, fm));
+      Inst* _h0 = as(b, fm);
+      Inst* r = w(op, as(a, fm), _h0);
       return fm == BITS && x->op == Op::Xor ? w(Op::Xor, r, truth(fm, lb)) : r;
     }
     case Op::Eq:
     case Op::Ne: {
-      Inst* d = w(Op::Xor, as(a, WORD), as(b, WORD));
+      Inst* _h1 = as(b, WORD);
+      Inst* d = w(Op::Xor, as(a, WORD), _h1);
       Inst* ne = fm == BITS ? zeroBytes(d) : nonzero(d, lb);
       return x->op == Op::Ne ? ne : w(Op::Xor, ne, truth(fm, lb));
     }

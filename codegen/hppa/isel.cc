@@ -50,7 +50,10 @@ struct Sel : ISel {
   u32 ap = 0;  // hppa64: the incoming argument pointer (r29 at the entry)
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
-  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
+  RIVR_NOINLINE MInst& putMov(VReg d, VReg s) {
+    u32 rs = s.get(), rd = d.get();
+    return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs);
+  }
   // a constant operand as the word it is
   i64 cval(Inst* c) { return w64 ? c->imm : (i32)c->imm; }
   RIVR_NOINLINE void li(u32 d, i64 v) {
@@ -121,11 +124,13 @@ struct Sel : ISel {
   RIVR_NOINLINE void carry(Inst* d, Inst* a, Inst* b) {
     bool sub = d->op == ::Op::Sub;
     MInst m;
-    if (sub && isC(a) && fits11(cval(a)))
-      setI(m, SUBI, v(d), reg(b), cval(a));
-    else if (isC(b) && cval(b) && fits11(sub ? -cval(b) : cval(b)))
-      setI(m, ADDI, v(d), reg(a), sub ? -cval(b) : cval(b));
-    else {
+    if (sub && isC(a) && fits11(cval(a))) {
+      u32 _h0 = reg(b);
+      setI(m, SUBI, v(d), _h0, cval(a));
+    } else if (isC(b) && cval(b) && fits11(sub ? -cval(b) : cval(b))) {
+      u32 _h1 = reg(a);
+      setI(m, ADDI, v(d), _h1, sub ? -cval(b) : cval(b));
+    } else {
       u32 ra = reg(a), rb = reg(b);
       setR(m, sub ? SUB : ADD, v(d), ra, rb);
     }
@@ -578,8 +583,8 @@ struct Sel : ISel {
     Inst* c = t->args[0];
     u32 tb = t->tgt[0]->id;
     if (folded[c->id] && isFCmp(c->op)) {
-      auto _h0 = reg(c->args[0]);
-      auto _h1 = reg(c->args[1]);
+      u32 _h0 = reg(c->args[0]);
+      u32 _h1 = reg(c->args[1]);
       auto _h2 = fcond(c->op);
       MInst& m = putP(FBR);
       m.nu = 2;
@@ -880,9 +885,10 @@ struct Sel : ISel {
         c = commute(c);
       }
       MInst m;
-      if (isC(b) && fits11(cval(b)))
-        setI(m, SETCI, v(i), reg(a), cval(b));
-      else {
+      if (isC(b) && fits11(cval(b))) {
+        u32 _h0 = reg(a);
+        setI(m, SETCI, v(i), _h0, cval(b));
+      } else {
         u32 ra = reg(a), rb = reg(b);
         setR(m, SETC, v(i), ra, rb);
       }
@@ -944,7 +950,8 @@ struct Sel : ISel {
     // counted loops (32-bit): the decrement and its test become addib,uv in the emitter
     case ::Op::CountSet: putI(P_MV, counter(), reg(a)); break;
     case ::Op::CountBr: {
-      putI(LDO, counter(), counter(), -1);
+      u32 _h1 = counter();
+      putI(LDO, counter(), _h1, -1);
       MInst m;
       m.op = CMPIB;
       m.nu = 1;

@@ -75,7 +75,10 @@ struct Sel : ISel {
   bool fix() const { return (exts & EXT_FIX) && (M.features & FT_FMOVE); }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
-  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
+  RIVR_NOINLINE MInst& putMov(VReg d, VReg s) {
+    u32 rs = s.get(), rd = d.get();
+    return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs);
+  }
   RIVR_NOINLINE u32 gp() {
     if (!gpv)
       gpv = newV();
@@ -273,7 +276,10 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FAbs: putR(CPYS, v(i), FZERO, reg(a)); break;
-    case ::Op::FSqrt: trapping(s ? SQRTS : SQRTT, v(i), FZERO, reg(a)); break;
+    case ::Op::FSqrt: {
+      u32 _h0 = reg(a);
+      trapping(s ? SQRTS : SQRTT, v(i), FZERO, _h0);
+    } break;
     // 2.0 to 1: ftoit and the top bits, else a float branch
     case ::Op::FEq:
     case ::Op::FNe:
@@ -304,7 +310,10 @@ struct Sel : ISel {
       toInt(v(i), t);
       break;
     }
-    case ::Op::FConv: trapping(i->ty == IT_F32 ? CVTTS : CVTST, v(i), FZERO, reg(a)); break;
+    case ::Op::FConv: {
+      u32 _h1 = reg(a);
+      trapping(i->ty == IT_F32 ? CVTTS : CVTST, v(i), FZERO, _h1);
+    } break;
     default: fatal("internal: bad float operation");
     }
   }
