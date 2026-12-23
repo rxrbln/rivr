@@ -1,0 +1,222 @@
+// a generated program: the vectorizer's loop walk reached a header an earlier loop's
+// transformation had removed (found by a sanitizer build of the compiler)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// flags: -w
+import std;
+volatile u64 vseed = 41118;
+u64 gsum, gd;
+bool verbose;
+
+fn note(i64 id, u64 v) {
+    if (verbose)
+        printf("f%d %u\n", id, v);
+}
+
+fn u64 shash(*u8 s) {
+    u64 h = 5381;
+    for (isize i = 0; s[i] != 0; i += 1)
+        h = h * 33 + s[i] as u64;
+    h
+}
+
+struct V0 {
+    u64 k;
+    V0(u64 x) {}
+    virtual fn u64 vf(u64 x) {
+        k + x
+    }
+}
+
+struct V1 : V0 {
+    V1(u64 x) : V0(x + 1) {}
+}
+
+struct P0 {
+    i8 m0;
+    u32 m1;
+    i8 m2;
+    i32 m3;
+    bool m4;
+    i8 m5;
+}
+
+P0 gs_0;
+
+struct P1 {
+    [4]f64 m0;
+    u16 m1;
+}
+
+fn P1 mk_P1(u64 x) {
+    P1 r;
+    r.m0[0] = ((((x >> 17) + 0) & 511) as f64);
+    r
+}
+
+P1 gs_1;
+
+struct P2 {
+    bool m1;
+}
+
+P2 gs_2;
+i8 g_i8_0 = 0;
+i8 g_i8_1 = 0;
+const [64]i8 kt_i8 = [(-43), (-124), 1, 0, (-49), (-4), 13, 45, 127, 51, 108, (-127), (-3), (-34),
+    63, (-128), 24, 88, (-2), (-2), 26, (-10), 98, 49, 7, 60, 1, (-15), 1, (-3), (-127), (-118), 2,
+    2, 127, 4, 0, 7, (-108), (-1), (-32), (-27), (-2), (-62), 117, (-82), 7, 15, 41, 85, 10, 11,
+    (-128), (-127), (-64), (-128), 127, 127, (-128), 127, 127, (-38), (-2), (-127)];
+u8 g_u8_0 = 0;
+u8 g_u8_2 = 0;
+const u8 K_u8 = 29;
+[128]u8 ga_u8_1;
+i16 g_i16_1 = 0;
+i16 g_i16_2 = 937;
+const i16 K_i16 = 6;
+u16 g_u16_0 = 0xf;
+u16 g_u16_1 = 0;
+u16 g_u16_2 = 0xc878;
+const u16 K_u16 = 3;
+[64]u16 ga_u16_0;
+const [16]u16 kt_u16 = [22120, 0x455d, 30464, 56398, 48795, 17, 35422, 24300, 58022, 31519, 32768,
+    6471, 14, 190, 28997, 0xe914];
+i32 g_i32_0 = 0;
+i32 g_i32_1 = 0;
+const [16]u32 kt_u32 = [0xfffffffd, 1984052652, 4294967294, 44, 0x1e46c848, 3022458221, 96767,
+    4068111677, 2541412063, 13, 1667957344, 0x7fffffff, 2147483649, 0xffffffff, 11, 2147483647];
+i64 g_i64_1 = 475990918629;
+i64 g_i64_2 = 0;
+[64]i64 ga_i64_1;
+u64 g_u64_1 = 0x2e;
+const u64 K_u64 = 242996290032;
+f32 g_f32_0 = (-510.0);
+f32 g_f32_2 = (-265.0);
+[256]f32 ga_f32_1;
+f64 g_f64_2 = 382.0;
+const f64 K_f64 = 128.0;
+
+fn init0() {
+    for (isize i = 0; i < 64; i += 1) {}
+    for (isize i = 0; i < 128; i += 1) {}
+}
+
+fn init3() {
+    u64 x = vseed ^ 3;
+    gs_1 = mk_P1(x + 1);
+}
+
+fn reinit() {
+    init0();
+    init3();
+}
+
+fn u64 gstate() {
+    u64 r = gsum;
+    r
+}
+
+fn i64 f0(i32 p0) {
+    u64 h = 10710374753585;
+    (h as i64)
+}
+
+fn u8 f24() {
+    u64 h = 88858422487507;
+    P0 s4;
+    h ^= (((g_u16_1 - (s4.m4 as u16)) ^ (popcount((if ((g_i64_1 >=
+        3342397)) (65533 as u16) else (g_u16_2 * kt_u16[13]))) as u16)) as u64);
+    [4]i64 a5 = [(ga_i64_1[14] * ga_i64_1[58]), (g_i64_1 << 36), ((22129629909 as i64) * g_i64_2),
+        g_i64_1];
+    u64 v6 = (h * (((h << 59) | (h + h)) & ((((((((700474156 as u32) >> 24) & 0xff) ^
+        (((700474156 as u32) & 0xff0000) >> 8)) ^ (((700474156 as u32) & 0xff00) << 8)) ^
+        (((700474156 as u32) & 0xff) << 24)) ^ (((700474156 as u32) & 0xff000000) >> 24)) as u64)));
+    s4.m3 = ((-(((K_f64 as i64) as u64) as i32)) | ((fma(((-113.0) as f32), ((g_i8_1 & 127) as f32),
+        ((-388.0) as f32)) - g_f32_2) as i32));
+    i64 r8 = f0((((((((s4.m1 & 0xff0000) >> 16) ^ ((s4.m1 & 0xffff00) >> 0)) ^
+        ((s4.m1 >> 8) & 0xffff0000)) ^ (((0x80000000 as u32) & 0xff00) << 16)) as i32) >> (({
+        i8 t7 = s4.m2;
+        (t7 * s4.m5)
+    }) & 31)));
+    g_i16_1 -= (if (((a5[0] != (~a5[1])) || ((s4.m2 > s4.m0) !=
+        ((0x80 as u16) < 10166)))) K_i16 else (g_i16_2 >> 4));
+    for (isize i17 = 3 - 1; i17 >= 0; i17 -= 1) {
+        s4.m1 = (((((((s4.m1 & 0xff000000) >> 24) | ((s4.m1 & 0xffff0000) >> 8)) |
+            ((s4.m1 & 0xff00) << 8)) | ((s4.m1 & 0xff) << 24)) as u32) - s4.m1);
+        switch (((s4.m1 < 5) as u8) & 15) {
+        case 15, 9:
+            {
+                f64 v18 = fma(fma((0.0 as f64), (0.0 as f64), ((1.0 as f64) * (1.0 as f64))),
+                    ((((0 - g_i8_0) & 7) as f64) + ((1.0 as f64) * (0.0 as f64))),
+                    ((((g_u8_0 as u64) / 7) & 7) as f64));
+                P1 s19 = mk_P1(((abs((((((s4.m3 & 3) as f64) - ((g_u8_2 & 31) as f64)) + (-v18)) *
+                    (((kt_i8[22] & 1) as f64) * ((h & 15) as f64)))) as u32) as u64));
+            }
+        case 5, 0:
+            {
+                g_i8_0 = (((~(if ((s4.m0 >= (-125))) (1 as i8) else s4.m2)) *
+                    (popcount(s4.m0) as i8)) | (((kt_i8[i17] % (-9)) ^ ((i17 as i8) + (-120))) >>>
+                    ((s4.m0 <= s4.m0) as i64)));
+            }
+        default:
+            {
+                g_u16_0 += (g_u16_2 ^ (if (((0.0 * K_f64) >
+                    (if (true) ((s4.m1 & 2097151) as f64) else (-135.0)))) (((i17 as u16) /
+                    ((35498 as u16) | 1)) << (({
+                    u16 t20 = K_u16;
+                    (t20 ^ g_u16_2)
+                }) & 15)) else gs_1.m1));
+            }
+        }
+        g_u16_2 &= ((65534 as u16) << ((({
+            i64 t21 = (r8 ^ a5[3]);
+            (t21 + ((abs(g_f64_2) as u64) as i64))
+        }) >> (((s4.m2 | 43) * s4.m0) & 63)) & 15));
+    }
+    if (((4294967293 as u32) & (s4.m1 - kt_u32[4])) <<
+            (((s4.m3 * s4.m3) | (shash("qzqjmoufafphp") as i32)) & 31)) <=
+            ((((59.0 as f32) as i32) as u32) - gs_0.m1) {
+        if (((((((h & 0xff) >> 0) | ((h >> 24) & 0xff00)) | ((g_u64_1 << 8) & 0xff0000)) as i8) -
+                s4.m2) > s4.m5)
+            return ((h ^ (h >> 35)) as u8);
+        s4.m5 <<= (((((0x80000000 as u32) ^ s4.m1) & (s4.m1 + s4.m1)) | s4.m1) & 7);
+    }
+    if (!s4.m4)
+        return ((h ^ (h >> 27)) as u8);
+    g_f32_0 = (if ((!((K_u16 != ga_u16_0[15]) || ((3596 as u64) <=
+        v6)))) ((if (gs_2.m1) (-((s4.m3 & 1) as f32)) else ((s4.m0 & 63) as f32)) +
+        (((85.0 as f32) - ((s4.m1 & 63) as f32)) + ((ga_u8_1[100] &
+        31) as f32))) else (if ((s4.m3 != g_i32_1)) ((s4.m1 &
+        7) as f32) else (((219.0 as f32) + ((K_u8 & 1) as f32)) -
+        (if (s4.m4) ((s4.m1 & 511) as f32) else ((a5[1] & 7) as f32)))));
+    L28: for (isize i27 = 0; i27 < 3; i27 += 2) {
+        for (isize i29 = 3; i29 < 32; i29 += 1)
+            if (ga_f32_1[i29] == (10.0 as f32))
+                break;
+        V1 o31_0(h);
+        V1 o31_1(((((g_i32_0 as u64) <<< K_i16) >>> 6) / (K_u64 | 1)));
+        [3]*V0 p32 = [&o31_0, &o31_1, &o31_1];
+        for (isize i33 = 0; i33 < 3; i33 += 1)
+            h = ((h * 31) ^ p32[i33].vf(h));
+    }
+    P0 s42 = s4;
+    (h as u8)
+}
+
+fn drv0() {
+    reinit();
+    u64 r = (f24() as u64);
+    note(24, r * 31 + gstate());
+    printf("d0 %u\n", gsum);
+}
+
+fn drv1() {
+    printf("d1 %u\n", gsum);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    drv0();
+    drv1();
+    printf("%u %u\n", gsum, gd);
+    0
+}

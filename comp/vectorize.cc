@@ -7135,9 +7135,14 @@ bool Opt::vectorizeLoops() {
     return false;
   bool any = false;
   u64 epoch = f->cfgEpoch;  // of heads
+  // a head collected before the flow graph changed: still a block of f and a loop's header
+  auto stillHead = [&](Block* h) {
+    ensureDominators(f);
+    return h->id < f->blocks.n && f->blocks[h->id] == h && hasBackEdge(h);
+  };
   for (u32 hi = 0; hi < heads.n; hi++) {
     Block* h = heads[hi];
-    if (f->cfgEpoch != epoch && !hasBackEdge(h))
+    if (f->cfgEpoch != epoch && !stillHead(h))
       continue;
     Vectorizer v(m, f);
     if (v.analyze(h) && v.feasible() && v.profitable()) {
@@ -7179,7 +7184,7 @@ bool Opt::vectorizeLoops() {
     if (enter) {
       o.foldBranches();
       irCleanup(f, false);
-      if (!hasBackEdge(h))
+      if (!stillHead(h))
         continue;
     }
     // a loop unrolled by hand, rolled up again for the vector loop
@@ -7208,11 +7213,8 @@ bool Opt::vectorizeLoops() {
     }
     bool earlyAny = false;
     for (Block* h : heads) {
-      if (earlyAny) {
-        ensureDominators(f);
-        if (!hasBackEdge(h))
-          continue;
-      }
+      if (earlyAny && !stillHead(h))
+        continue;
       EarlyExit e(o, m, f);
       if (e.analyze(h)) {
         e.transform();
