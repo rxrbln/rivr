@@ -112,7 +112,7 @@ struct Licm {
   Vec<u32>& us;
   Vec<u32>& ds;
   Vec<u32>& touched;
-  bool clob = false, calls = false, hoisted = false, hasLoops = false;
+  bool clob = false, calls = false, hoisted = false, hasLoops = false, markers = false;
   RegSet defd;
   Vec<VReg>& v;
   Vec<u8>& in;
@@ -139,8 +139,11 @@ struct Licm {
   RIVR_NOINLINE void liveness() {
     vregLiveness(f, T, lv);
     added.resize(nb);
-    for (u32 b = 0; b < nb; b++)
+    for (u32 b = 0; b < nb; b++) {
       added[b].clear();
+      for (const MInst& m : f.blocks[b].insts)
+        markers |= (m.flags & MF_DBG) != 0;
+    }
   }
   bool liveIn(u32 b, u32 x) {
     if (lv.liveIn(b, x))
@@ -408,9 +411,9 @@ struct Licm {
       return;
     hoisted = true;
     bool merged = number(moved);
+    Vec<u32> gone;
     // the vregs number() merged into others (moved definitions) live as those
     if (merged) {
-      Vec<u32> gone;
       for (MInst& m : moved)
         if (isVreg(m.r[0]) && rep(m.r[0]) != m.r[0])
           gone.push(m.r[0] - VREG0);
@@ -426,12 +429,17 @@ struct Licm {
       m.site = pi[jt].site;
       pi.insert(jt++, m);
     }
-    if (merged)
-      for (MBlock& mb : f.blocks)
-        for (MInst& m : mb.insts)
+    // their readers: here, in the loop and where they are live (markers anywhere)
+    for (u32 b = 0; b < f.blocks.n && merged; b++) {
+      bool read = markers || in[b] || b == (u32)P;
+      for (u32 k = 0; k < gone.n && !read; k++)
+        read = liveIn(b, gone[k]);
+      if (read)
+        for (MInst& m : f.blocks[b].insts)
           for (u32 j = 0; j < MI_OPS; j++)
             if (m.flags & MF_DBG ? j < dbgPieces(m) && dbgKind(m, j) == DK_REG : j >= m.nd && j < (u32)m.nd + m.nu)
               m.r[j] = rep(m.r[j]);
+    }
   }
 
   // an instruction of a chain as numbers: its operands' representatives,

@@ -3226,7 +3226,6 @@ RIVR_NOINLINE static bool pickIVPlan(Opt& O, const Opt::Loop& L, Inst* iv, Inst*
   };
   rwMode.assign(gs.n, 0);
   if (exitRw) {
-    O.setZeroAbove();
     for (u32 k = 0; k < gs.n; k++) {
       Opt::Group& g = gs[k];
       if (g.back || g.s >= O.M.wordBits)
@@ -3550,63 +3549,105 @@ RIVR_NOINLINE static void rewriteIVExits(Opt& O, const Opt::Loop& L, Inst* iv, I
   }
 }
 
+namespace {
+struct IVWork {
+  static constexpr bool relocatable = true;
+  Block* H;
+  Vec<Inst*> phis;
+  u32 next = 0;
+};
+}  // namespace
+
+// The loops change in rounds: one induction variable of each loop of
+// separate nests, then the function is cleaned up once for all of them.
 bool Opt::reduceIVs() {
   if (!hasLoops())
     return false;
-  bool any = false;
   Vec<Block*> heads;
   for (Block* b : loopHeaders)
     heads.push(b);
   msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
+  Vec<IVWork> work;
+  for (Block* b : heads)
+    work.add().H = b;
+  bool any = false;
   Loop L;
-  Vec<Inst*> phis;
   Vec<Group> gs;
   Vec<u8> gone, rwMode;
   Vec<i64> ms;
   Vec<Inst*> scaled, syms;
   Vec<Sym> sym;
-  for (Block* H : heads) {
-    if (!loopAt(H, L))
-      continue;
-    phis.clear();
-    for (Inst* x : H->insts) {
-      if (x->op != Op::Phi)
-        break;
-      phis.push(x);
+  Vec<u8> busy;  // by block, this round: 1 in a loop that changed or waits, 2 its header
+  while (work.n) {
+    bool changed = false, bounds = false;
+    u32 left = 0;
+    busy.assign(f->blocks.n, 0);
+    for (u32 w = 0; w < work.n; w++) {
+      Block* H = work[w].H;
+      // (new blocks renumber them: the other loops wait too)
+      bool wait = busy.n != f->blocks.n;
+      if (!wait && !loopAt(H, L))
+        continue;
+      wait = wait || (busy[H->id] & 1);
+      for (u32 k = 0; k < L.blocks.n && !wait; k++)
+        wait = busy[L.blocks[k]->id] & 2;
+      Vec<Inst*>& phis = work[w].phis;
+      if (!wait && !phis.n)
+        for (Inst* x : H->insts) {
+          if (x->op != Op::Phi)
+            break;
+          phis.push(x);
+        }
+      bool did = false;
+      while (!wait && !did && work[w].next < phis.n) {
+        Inst *iv = phis[work[w].next++], *x = ivStepReg(L, iv);
+        if (!x)
+          continue;
+        // a register step: pointers stepped by its multiples
+        Inst* sr = isC(x->args[1]) ? nullptr : x->args[1];
+        i64 c = sr ? 0 : x->args[1]->imm;
+        if (!collectIVGroups(*this, L, iv, x, gs, sym))
+          continue;
+        // the exit: a counted loop's register (FT_CLOOP), or a test of
+        // another induction variable (linear function test replacement)
+        Inst* n = nullptr;
+        bool down = false;
+        Block* T = nullptr;
+        Inst* cmp = (!sr || posRegStep(sr)) ? exitTest(L, x, n, down, T, true) : nullptr;
+        u32 bestMask = 0;
+        bool bestScaled = false, bestRw = false;
+        // the round's changes keep every value, and so its zeroAbove
+        if (!bounds)
+          setZeroAbove();
+        bounds = true;
+        if (!pickIVPlan(*this, L, iv, x, sr, c, cmp, n, down, T, gs, rwMode, gone, ms, syms, bestMask, bestScaled, bestRw))
+          continue;
+        Inst *rwQ = nullptr, *rwBase = nullptr;
+        u32 rwS = 0;
+        bool rwSign = false;
+        did = applyIVPlan(*this, L, H, iv, x, sr, c, gs, rwMode, bestMask, bestScaled, bestRw, ms, scaled, rwQ, rwBase, rwS, rwSign);
+        if (rwQ)
+          rewriteIVExits(*this, L, iv, x, sr, c, rwQ, rwBase, rwS, rwSign);
+      }
+      if (!did && !wait)
+        continue;
+      changed |= did;
+      dominators();
+      if (busy.n == f->blocks.n) {
+        for (Block* b : L.blocks)
+          busy[b->id] |= 1;
+        busy[H->id] |= 2;
+      }
+      if (left != w)
+        work[left] = std::move(work[w]);
+      left++;
     }
-    for (Inst* iv : phis) {
-      Inst* x = ivStepReg(L, iv);
-      if (!x)
-        continue;
-      // a register step: pointers stepped by its multiples
-      Inst* sr = isC(x->args[1]) ? nullptr : x->args[1];
-      i64 c = sr ? 0 : x->args[1]->imm;
-      if (!collectIVGroups(*this, L, iv, x, gs, sym))
-        continue;
-      // the exit: a counted loop's register (FT_CLOOP), or a test of
-      // another induction variable (linear function test replacement)
-      Inst* n = nullptr;
-      bool down = false;
-      Block* T = nullptr;
-      Inst* cmp = (!sr || posRegStep(sr)) ? exitTest(L, x, n, down, T, true) : nullptr;
-      u32 bestMask = 0;
-      bool bestScaled = false, bestRw = false;
-      if (!pickIVPlan(*this, L, iv, x, sr, c, cmp, n, down, T, gs, rwMode, gone, ms, syms, bestMask, bestScaled, bestRw))
-        continue;
-      Inst *rwQ = nullptr, *rwBase = nullptr;
-      u32 rwS = 0;
-      bool rwSign = false;
-      bool did = applyIVPlan(*this, L, H, iv, x, sr, c, gs, rwMode, bestMask, bestScaled, bestRw, ms, scaled, rwQ, rwBase, rwS, rwSign);
-      if (rwQ)
-        rewriteIVExits(*this, L, iv, x, sr, c, rwQ, rwBase, rwS, rwSign);
-      if (!did)
-        continue;
-      any = true;
+    work.resize(left);
+    if (changed) {
       irCleanup(f);
       dominators();
-      if (!loopAt(H, L))
-        break;
     }
+    any |= changed;
   }
   return any;
 }
