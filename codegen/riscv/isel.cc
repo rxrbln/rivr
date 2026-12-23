@@ -184,7 +184,7 @@ struct Sel : ISel {
     vec = vecForms;
     nvec = rvv() ? countof(vecForms) : 0;
     foldsData = true;
-    supportsTls = true;
+    supportsTls = T->tls.set;
     zeroReg = ZERO;
     spReg = SP;
     slotOp = ADDI;

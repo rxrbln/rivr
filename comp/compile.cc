@@ -245,6 +245,7 @@ void preludeSoft(StrBuf& s, u32 wordBits, bool mul, bool wideMul, bool div, bool
 void preludeDiv64(StrBuf& s, bool recip);
 void preludeAtomic64(StrBuf& s);
 void preludeFloat(StrBuf& s, bool sqrt, bool fma, bool round);
+void preludeTls(StrBuf& s, const char* set, u32 mmap, i32 head);
 #endif
 
 // every virtual register an instruction reads is defined somewhere in the
@@ -380,7 +381,7 @@ static void reachRoots(IRModule& M, bool object, bool helpers, Vec<u8>& live, Ve
       if (S(f->name) == std::string_view(M.argsFn))
         argsFn = f;
   for (IRFunc* f : M.funcs)
-    if ((M.hasMain && f->index == M.mainIdx) || (object ? f->exported && (!f->weak || f->replaceable) : argsFn && f == argsFn) ||
+    if ((M.hasMain && f->index == M.mainIdx) || (i32)f->index == M.tlsStart || (object ? f->exported && (!f->weak || f->replaceable) : argsFn && f == argsFn) ||
         (helpers && f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>")) {
       live[f->index] = 1;
       work.push(f->index);
@@ -825,6 +826,11 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
   if (T.fpu && (!(features & (FT_F16 | FT_F16CVT)) || !T.halfFromDouble)) {
     extern const char* preludeHalf;
     addSrc(preludeHalf);
+  }
+  if (T.tls.set) {
+    StrBuf tls;
+    preludeTls(tls, T.tls.set, T.tls.mmap, T.tls.head);
+    addBuf(tls);
   }
   if (T.softFloat) {
     extern const char* preludeSoftFloat;
@@ -2098,6 +2104,12 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     bool libc = opt.libc && !T.pe && !T.macho;
     wrapMain(M, libc, libc && opt.dynamic && opt.startStub);
   }
+  if (T.tls.set && opt.startStub && M.hasMain && !opt.shared && !opt.libc && !opt.dynamic)
+    for (const Global& g : M.globals)
+      if (g.tls) {
+        M.tlsStart = (i32)helperFunc(M, "__rv_tls_start");
+        break;
+      }
   if (opt.shared && T.pe)
     dllHooks(M, o);
   else if (opt.shared && !T.macho)

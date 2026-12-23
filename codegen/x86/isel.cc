@@ -5657,7 +5657,7 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     s.cw = s.pc || conv;
   }
   s.vecUsed = vec;
-  s.supportsTls = !m32 && !pe && !macho;
+  s.supportsTls = tls.set;
   bool mm = ext & (EXT_MMX | EXT_3DNOW);
   s.vec = mm ? vecForms : vecForms + N3DNOW;
   s.nvec = mm ? NVEC - NSSEF : NVEC - N3DNOW;

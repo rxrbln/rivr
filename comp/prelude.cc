@@ -686,6 +686,45 @@ void preludeFloat(StrBuf& s, bool sqrt, bool fma, bool round) {
     s.put(softSqrt);
 }
 
+// the main thread's thread-local storage (Drepper, "ELF Handling For Thread-Local
+// Storage", variants I and II): a copy of PT_TLS, found from the initial stack pointer
+void preludeTls(StrBuf& s, const char* set, u32 mmap, i32 head) {
+  s.put(R"RIVR(
+fn __rv_tls_start(*usize sp) {
+    // behind argv and the environment
+    usize i = *sp + 2;
+    while (sp[i] != 0)
+        i += 1;
+    i += 1;
+    // AT_PHDR and AT_PHNUM of the auxiliary vector
+    usize ph = 0, n = 0;
+    while sp[i] != 0 {
+        if (sp[i] == 3)
+            ph = sp[i + 1];
+        if (sp[i] == 5)
+            n = sp[i + 1];
+        i += 2;
+    }
+    while n > 0 {
+        *usize p = ph as *usize;
+        if *(ph as *u32) == 7 {
+            usize size = p[5], al = p[6] - 1;
+)RIVR");
+  if (head < 0)
+    s.put("usize lead = 0, end = (size + al) & ~al;\n");
+  else
+    s.put("usize lead = (").putU64((u64)head).put(" + al) & ~al, end = 0;\n");
+  s.put("usize at = syscall(").putU64(mmap).put(R"RIVR(, 0, lead + size + 2 * al + 16, 3, 34, -1, 0) as usize;
+            usize tp = ((at + al) & ~al) + end;
+            *u8 from = p[2] as *u8, to = (tp + lead - end) as *u8;
+            for (usize k = 0; k < p[4]; k += 1)
+                to[k] = from[k];
+)RIVR");
+  if (head < 0)
+    s.put("*(tp as *usize) = tp;\n");
+  s.put(set).put("\nreturn;\n}\nph += 56;\nn -= 1;\n}\n}\n");
+}
+
 // IEEE 754-2019 binary16 conversions (libgcc's names) of targets without
 // f16 conversion instructions, the f16 values their bits in words
 const char* preludeHalf = R"RIVR(

@@ -870,6 +870,7 @@ RISCV::RISCV(bool krnl) {
   setRange(ri.calleeSaved, 8, 9);
   setRange(ri.calleeSaved, 18, 27);
   if (!krnl) {
+    tls = {"asm volatile(0x00050213 as u32 : : \"a0\"(tp));", 222, 0};  // mv tp, a0
     // T0-T1 are ri.scratch and T2 is the emitter's scratch register
     setRange(ri.localRegs, A0, A0 + 7);
     setRange(ri.localRegs, T3, T6);
@@ -2197,6 +2198,12 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     putWords(o.text, krnlExit);
     o.startSize = o.text.n - o.startOff;
     return;
+  }
+  if (o.ir->tlsStart >= 0) {
+    put32(o.text, encI(0x13, 0, A0, SP, 0));
+    o.relocs.push(Reloc{o.text.n, REL_PCREL_PAIR, RS_FUNC, (u32)o.ir->tlsStart, 0});
+    put32(o.text, encU(0x17, RA, 0));
+    put32(o.text, encI(0x67, 0, RA, RA, 0));
   }
   if (args) {
     put32(o.text, encI(0x03, 3, A0, SP, 0));      // ld a0, 0(sp): argc

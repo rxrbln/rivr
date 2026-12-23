@@ -407,6 +407,7 @@ ARM::ARM(bool macos, bool krnl) {
   setRange(ri.callerSaved, 0, 17);
   setRange(ri.calleeSaved, 19, 29);
   if (!macos && !krnl) {
+    tls = {"asm volatile(0xd51bd040 as u32 : : \"x0\"(tp));", 222, 16};  // msr tpidr_el0, x0
     // X15 is the emitter's scratch register; X16-X17 are ri.scratch
     setRange(ri.localRegs, 0, 14);
     setRange(ri.localRegs, V0, V0 + 7);
@@ -2361,6 +2362,11 @@ void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     putWords(o.text, krnlExit);
     o.startSize = o.text.n - o.startOff;
     return;
+  }
+  if (o.ir->tlsStart >= 0) {
+    put32(o.text, 0x910003E0);  // mov x0, sp
+    o.relocs.push(Reloc{o.text.n, REL_CALL26, RS_FUNC, (u32)o.ir->tlsStart, 0});
+    put32(o.text, 0x94000000);
   }
   if (args) {
     put32(o.text, 0xF94003E0);  // ldr x0, [sp]: argc

@@ -137,6 +137,13 @@ struct Target : TargetCost, ObjTarget {
   // pe: the runtime function the start code calls for main's arguments, the
   // address of argc with argv's words after it
   const char* argsFn = nullptr;
+  // the program's own setup of thread-local storage (preludeTls): the statement that sets
+  // the thread pointer tp (null: none), mmap's number, the bytes from tp to the image (-1: tp ends it)
+  struct TlsStart {
+    const char* set = nullptr;
+    u16 mmap = 0;
+    i8 head = 0;
+  } tls;
   // --- register file and codegen hooks ---
   const u64* impOpBits = nullptr;  // opcodes 0..511 with implicit operands (non-set: explicit m.r[] only)
   RegInfo ri;

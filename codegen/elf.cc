@@ -516,7 +516,9 @@ void buildElf(Vec<u8>& out, Obj& o, ObjTarget& T, const Layout& L, bool debug) {
   addSymbols(e, o, textIdx, secIdx, L.textVA, L, STB_GLOBAL);
 
   Vec<Seg> segs;
-  segs.push(Seg{PT_LOAD, PF_R | PF_X, textOff, L.textVA, o.text.n});
+  // with the headers, whose address the kernel then gives __rv_tls_start (AT_PHDR)
+  u64 head = hasTls && !T.dataVA ? textOff : 0;
+  segs.push(Seg{PT_LOAD, PF_R | PF_X, textOff - head, L.textVA - head, o.text.n + head});
   if (T.dataVA) {
     u64 img = L.bssVA - L.roVA;
     if (img + o.bss)

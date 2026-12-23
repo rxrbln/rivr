@@ -468,6 +468,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   for (u32 r : {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11})
     (windows && (r == RSI || r == RDI) ? ri.calleeSaved : ri.callerSaved).set(r);
   if (!windows && !macos && !krnl) {
+    tls = {"syscall(158, 0x1002, tp);", 9, -1};  // arch_prctl(ARCH_SET_FS, tp)
     ri.localRegs = ri.callerSaved;
     ri.directCall = P_CALL;
     ri.entry = P_ENTRY;
@@ -4272,6 +4273,14 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     appendBytes(o.text, kKrnlExitStub, sizeof(kKrnlExitStub));
     o.startSize = o.text.n - o.startOff;
     return;
+  }
+  if (o.ir->tlsStart >= 0) {
+    put8(o.text, 0x48);
+    put8(o.text, 0x89);
+    put8(o.text, 0xE7);  // mov rdi, rsp
+    put8(o.text, 0xE8);
+    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, (u32)o.ir->tlsStart, -4});
+    put32(o.text, 0);
   }
   if (args) {
     put8(o.text, 0x8B);
