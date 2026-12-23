@@ -1,0 +1,172 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// If-conversion by cost (Opt::selectPays): a branch becomes a select where
+// that is expected to cost less.
+// exit: 0
+// codegen: x86-64 - clipsum !cmov
+// codegen: x86-64 - argmax !cmov
+// codegen: x86-64 - fargmax !cmov !fmax
+// codegen: x86-64 - crc cmov
+// codegen: x86-64 - lower cmov
+// codegen: x86-64 - gcd cmov
+// codegen: x86-64 - last cmov
+// codegen: x86-64 - pick cmov branches<=0
+// codegen: x86-64 - guard jcc !cmov
+// codegen: x86-64 - wrap cmov branches<=0
+// codegen: x86-64 - fold cmov branches<=0
+// codegen: x86-64 - dist branches<=0
+// codegen: arm64 - clipsum !csel !csinc
+// codegen: arm64 - fargmax !csel !fcsel !fmax
+// codegen: arm64 - lower csel
+// codegen: arm64 - guard b.cc !csel
+// codegen: ppc - pick bc
+// codegen: ppc - wrap bc
+// codegen: ppc - guard bc
+// codegen: ppc - fold branches<=0
+// codegen: ppc - dist branches<=0
+// codegen: rv64 - pick blt|bge
+// codegen: rv64 - fold branches<=0
+// codegen: rv64 rva23 gcd czero.eqz|czero.nez
+
+// a carried sum against a bound: the select would put the compare on the
+// loop-carried cycle, also in the unrolled copies
+pub fn i32 clipsum(*i32 a, isize n, i32 lim) {
+    i32 s = 0, r = 0;
+    for (isize i = 0; i < n; i += 1) {
+        s += a[i];
+        if s > lim {
+            r += 10;
+            s = 0;
+        }
+    }
+    r
+}
+
+// a running maximum and its index
+pub fn isize argmax(*i32 a, isize n) {
+    isize k = 0;
+    i32 m = a[0];
+    for (isize i = 1; i < n; i += 1) {
+        if a[i] > m {
+            m = a[i];
+            k = i;
+        }
+    }
+    k
+}
+
+pub fn isize fargmax(*f64 a, isize n) {
+    isize k = 0;
+    f64 m = a[0];
+    for (isize i = 1; i < n; i += 1) {
+        if a[i] > m {
+            m = a[i];
+            k = i;
+        }
+    }
+    k
+}
+
+// data: a bit of the carried value, a load addressed by it, two carried
+// values, new values each iteration
+pub fn u32 crc(u32 c, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        if ((c & 1) != 0)
+            c = (c >> 1) ^ 0xedb88320;
+        else
+            c >>= 1;
+    }
+    c
+}
+
+pub fn isize lower(*i32 a, isize n, i32 key) {
+    isize lo = 0, hi = n;
+    while lo < hi {
+        isize mid = (lo + hi) >> 1;
+        if (a[mid] < key)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    lo
+}
+
+pub fn u32 gcd(u32 a, u32 b) {
+    while a != b {
+        if (a > b)
+            a -= b;
+        else
+            b -= a;
+    }
+    a
+}
+
+pub fn isize last(*i32 a, isize n, i32 t) {
+    isize k = -1;
+    for (isize i = 0; i < n; i += 1)
+        if (a[i] > t)
+            k = i;
+    k
+}
+
+// off any cycle: two values select, a constant's bound does not pay for
+// four operations of which two are not needed
+pub fn isize pick(isize a, isize b, isize x, isize y) {
+    if (a < b) x else y
+}
+
+pub fn isize guard(isize a, isize x, isize y) {
+    if (a == 7) (x ^ y) * 3 else (x & y) + 5
+}
+
+// without a select: the wrapped index branches, the sign of a difference is
+// a mask, an absolute value stays one
+pub fn isize wrap(isize i) {
+    if (i == 0) 16 else i - 1
+}
+
+pub fn isize fold(isize a, isize b, isize m) {
+    isize k = a - b;
+    if (k < 0)
+        k += m;
+    k
+}
+
+pub fn isize dist(isize a, isize b) {
+    isize d = a - b;
+    if (d < 0) -d else d
+}
+
+[11]i32 v = [3, 9, -4, 7, 12, 1, 12, 5, 8, 2, 6];
+[8]i32 s = [1, 3, 4, 7, 9, 12, 15, 20];
+[5]f64 w = [1.5, -2.0, 8.25, 8.0, 0.5];
+volatile isize one = 1;
+
+fn isize main() {
+    if (clipsum(&v[0], countof(v), 10) != 40 || clipsum(&v[0], countof(v), 100) != 0)
+        return 1;
+    if (argmax(&v[0], countof(v)) != 4 || argmax(&v[0], 3) != 1)
+        return 2;
+    if (fargmax(&w[0], countof(w)) != 2)
+        return 3;
+    if (crc(0xffffffff, 8) != 0x2dfd1072)
+        return 4;
+    if (lower(&s[0], countof(s), 9) != 4 || lower(&s[0], countof(s), 21) != 8 ||
+            lower(&s[0], countof(s), 0) != 0)
+        return 5;
+    if (gcd(84, 36) != 12)
+        return 6;
+    if (last(&v[0], countof(v), 7) != 8 || last(&v[0], countof(v), 50) != -1)
+        return 7;
+    if (pick(one, 2, 5, 3) != 5 || pick(2, one, 5, 3) != 3)
+        return 8;
+    if (guard(7 * one, 6, 3) != 15 || guard(one, 6, 3) != 7)
+        return 9;
+    if (wrap(0 * one) != 16 || wrap(5 * one) != 4)
+        return 10;
+    if (fold(one, 3, 10) != 8 || fold(3, one, 10) != 2)
+        return 11;
+    if (dist(one, 4) != 3 || dist(4, one) != 3)
+        return 12;
+    0
+}

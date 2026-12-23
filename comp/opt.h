@@ -170,6 +170,17 @@ struct Opt : OptEpochs {
   // and cannot trap: the path not taken adds at most IFC_MAX operations,
   // less than a branch that may be mispredicted.
   static const u32 IFC_MAX = 3;
+  // by cost: operations followed for a carried cycle; permille mispredicted of branches on a compare with a constant
+  // and of two values (measured: HISTORY.md), a misprediction's cycles, instructions per cycle without a CPU model
+  static const u32 IFC_WALK = 32, IFC_MISS = 20, IFC_MISS_VAR = 80, IFC_PENALTY = 15, IFC_WIDTH = 6;
+  // selects for a branch: their operations, the mask's they share, all of them range operations
+  struct SelectCost {
+    u32 ops = 0, mask = 0;
+    bool range = true;
+  };
+  void selectOps(Inst* c, Inst* a0, Inst* a1, SelectCost& k);
+  u32 cycleLatency(Block* J, u32 k0, u32 k1, Inst* c);
+  bool selectPays(Inst* t, const SelectCost& k, u32 lat, u32 c0, u32 c1);
   bool side(Block* s, Block* B, Block* J, u32& cost);
   void hoist(Block* s, Block* B);
   void ifConvert();

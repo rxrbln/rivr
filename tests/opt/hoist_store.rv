@@ -7,7 +7,8 @@
 // select; join's store moves into the join, of a phi, as its side empties.
 // What stays: size's stores of two sizes, alias's (q may be p: a load before
 // the store keeps it from moving up, one after it from moving down), vol's
-// volatile stores
+// volatile stores (with a select, Zicond: if-conversion decides by cost)
+// ir-flags: --cpu +zicond
 // ir-only: up sel join size alias vol
 // ir-count: 10 store32
 // ir-count: 2 store32 volatile

@@ -3,7 +3,9 @@
 // side of a select, 2 sign extensions per iteration before): its adds need
 // only 16 bits in the loop, so the sign extension happens once, where the
 // result leaves the loop: in count (2 without); its inlined copy in main,
-// unrolled completely, fits 16 bits by its sign width and needs none
+// unrolled completely, fits 16 bits by its sign width and needs none (a
+// four-wide model with a select: if-conversion by cost takes the branch)
+// ir-flags: --cpu rva23 --no-feature vec
 // ir-count: 1 sext16
 fn i16 count(*i32 c, isize n) {
     i16 ret = 0;

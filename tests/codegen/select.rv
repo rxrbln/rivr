@@ -6,11 +6,15 @@
 // codegen: arm64 cortex-a53 scale madd bytes<=8
 // codegen: arm64 cortex-a55 scale madd bytes<=8
 // codegen: x86-64 - pick cmov branches<=0 frame<=0
-// codegen: ppc - pick branches<=0 spills<=0
+// codegen: ppc - keep branches<=0 spills<=0
 // codegen: rv64 +zicond pick czero.eqz czero.nez branches<=0
 
 pub fn u32 pick(u32 a, u32 b, u32 x, u32 y) {
     if (a < b) x else y
+}
+
+pub fn u32 keep(u32 a, u32 b, u32 x) {
+    if (a < b) x else 0
 }
 
 pub fn u32 scale(u32 x, u32 a, u32 b) {
@@ -22,6 +26,9 @@ fn isize main() {
     fn u32(u32, u32, u32) s = scale;
     if (p(7, 7, 5, 3) != 3 || p(0, 0xffffffff, 5, 3) != 5)
         return 1;
+    fn u32(u32, u32, u32) k = keep;
+    if (k(7, 7, 5) != 0 || k(0, 0xffffffff, 5) != 5)
+        return 3;
     if (s(0xffffffff, 2, 3) != 1 || s(4, 9, 7) != 43)
         return 2;
     0

@@ -1923,6 +1923,17 @@ const char* floatHelper(const Inst* i) {
                                                                                                  : 2])[i->ty == IT_F32];
 }
 
+// the operations of the select's mask form above: its own, in mask those of the mask that selects of c share
+u32 maskSelectOps(const Inst* c, const Inst* t, const Inst* e, u32& mask) {
+  auto zero = [](const Inst* x) { return x->op == Op::Const && !x->imm; };
+  auto delta = [](const Inst* alt, const Inst* base) {
+    return (alt->op == Op::Add || alt->op == Op::Sub || alt->op == Op::Or || alt->op == Op::Xor) &&
+           (alt->args[0] == base || (alt->op != Op::Sub && alt->args[1] == base));
+  };
+  mask = c->op == Op::LtS && zero(c->args[1]) ? 1 : 2;
+  return zero(t) || zero(e) || delta(t, e) || delta(e, t) ? 1 : 3;
+}
+
 bool expandCalls(const IRModule& m, const Inst* i) {
   // f16 without conversion instructions: the soft prelude's (comp/half.cc)
   bool half = i->ty == IT_F16 || (i->args.n && i->args[0]->ty == IT_F16);

@@ -935,6 +935,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.latFMA = T.latFMA;
   if (opt.cpu && opt.cpu->cost) {
     const CpuModel& c = *opt.cpu;
+    M.width = c.width;
     M.latAlu = c.of(OC_ALU).lat;
     M.latShift = c.of(OC_SHIFT).lat;
     M.latMul = c.of(W == 64 ? OC_MUL64 : OC_MUL).lat;

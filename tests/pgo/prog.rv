@@ -1,4 +1,4 @@
-// rivr - end-to-end PGO test (branch layout, switch peeling, indirect-call devirt, cold ordering)
+// rivr - end-to-end PGO test (branch layout, switch peeling, indirect-call devirt, cold ordering, if-conversion)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -55,6 +55,19 @@ fn mostly(i64 i) {
     seen = seen + 1;
 }
 
+volatile i64 picked = 0;
+
+// if-conversion by cost: a branch for its sides' four operations without a
+// profile, a select taken half the time
+pub fn i64 half(i64 i, i64 x, i64 y) {
+    if (i % 2 == 0) (x ^ y) * 3 else (x & y) + 5
+}
+
+// a select without a profile, a branch taken once in 100 times
+pub fn i64 rare(i64 i, i64 x) {
+    if (i % 100 == 0) x * 7 + i else x
+}
+
 fn isize main() {
     i64 acc = 0;
     for (i64 i = 0; i < 1000; i += 1) {
@@ -63,6 +76,7 @@ fn isize main() {
         acc += dispatch(op, i);
         fn i64(i64) fp = if (i % 50 == 0) cold_op else hot_op;
         acc += run_ind(fp, i);
+        picked = picked + half(i, i, 3) + rare(i, i);
     }
     if (acc == -1)
         acc += cold_unused(acc);

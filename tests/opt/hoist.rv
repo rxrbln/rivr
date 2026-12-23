@@ -5,7 +5,8 @@
 // stores of their own, so its load, product and conversion stay where they
 // are needed, as late as before; after's loads follow a store on their
 // sides (q may be p) and stay there; pick's load moves up as its sides are
-// left with what if-conversion takes (no branch)
+// left with what if-conversion takes (no branch, with a select: Zicond)
+// ir-flags: --cpu +zicond
 // ir-only: one next both after pick
 // ir-count: 3 = mul
 // ir-count: 3 itof

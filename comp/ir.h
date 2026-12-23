@@ -1025,6 +1025,7 @@ struct IRModule {
   // the CPU model's word latencies: divisions by constants stay where the
   // divide is faster; 0: no model
   u16 latAlu = 0, latShift = 0, latMul = 0, latDiv = 0, latFAdd = 0, latFMA = 0;
+  u8 width = 0;  // the CPU model's instructions issued per cycle, 0: no model
   // counts k where y + (x << k) is one instruction: products by 2^a + 2^b
   u64 shAdd = 0;
   // counts k where (x << k) - y is one instruction
@@ -1389,6 +1390,7 @@ u32 ceilLog2(u64 d);
 // n / d = m * n >> (N + sh) for every n < 2^prec; every multiplier above low
 // up to m does (theorem 4.2)
 Wide chooseMultiplier(u64 d, u32 N, u32 prec, u32& sh, Wide* low = nullptr);
+u32 maskSelectOps(const Inst* c, const Inst* t, const Inst* e, u32& mask);
 void alignSlots(IRModule& m, IRFunc* f);
 // binary16 operations the target lacks: in f32, rounded back (comp/half.cc)
 void expandHalf(IRModule& m, IRFunc* f);

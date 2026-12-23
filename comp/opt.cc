@@ -3415,6 +3415,162 @@ static RIVR_NOINLINE bool dereferenced(Inst* x) {
   return false;
 }
 
+// a sum of x, or a select of it: what passes a carried value on
+static bool ifcPasses(Inst* u, Inst* x) {
+  return u->op == Op::Add || u->op == Op::Sub || u->op == Op::FAdd || u->op == Op::FSub || u->op == Op::SExt || u->op == Op::ZExt ||
+         (u->op == Op::Select && u->args[0] != x);
+}
+
+// the operations that pass one of phis on to x, itself counted; 0: none does
+static RIVR_NOINLINE u32 ifcDepth(Inst* x, const Vec<Inst*>& phis, u32& budget) {
+  for (Inst* h : phis)
+    if (x == h)
+      return 1;
+  if (x->op == Op::Phi || !budget)
+    return 0;
+  budget--;
+  u32 r = 0;
+  for (Inst* a : x->args)
+    if (ifcPasses(x, a))
+      if (u32 d = ifcDepth(a, phis, budget))
+        r = std::max(r, d + 1);
+  return r;
+}
+
+// the select is an operation of value ranges: a minimum, maximum, absolute
+// value or absolute difference (the differences both ways, as extended)
+static bool ifcIdiom(Inst* c, Inst* a0, Inst* a1) {
+  if (!isCmp(c->op) || c->op == Op::Eq || c->op == Op::Ne || c->imm)
+    return false;
+  Inst *x = c->args[0], *y = c->args[1];
+  auto neg = [](Inst* n, Inst* v) { return (n->op == Op::Neg && n->args[0] == v) || (n->op == Op::Sub && Opt::isK(n->args[0], 0) && n->args[1] == v); };
+  auto diff = [](Inst* d, Inst* p, Inst* q) {
+    while (d->op == Op::SExt || d->op == Op::ZExt)
+      d = d->args[0];
+    return d->op == Op::Sub && d->args[0] == p && d->args[1] == q;
+  };
+  return (a0 == x && a1 == y) || (a0 == y && a1 == x) || (Opt::isK(y, 0) && ((a1 == x && neg(a0, x)) || (a0 == x && neg(a1, x)))) ||
+         (Opt::isK(x, 0) && ((a0 == y && neg(a1, y)) || (a1 == y && neg(a0, y)))) || (diff(a0, x, y) && diff(a1, y, x)) ||
+         (diff(a0, y, x) && diff(a1, x, y));
+}
+
+// a side's operations that selects run where its branch would not: not the
+// extensions, which narrow arithmetic drops from selects (not from phis)
+static u32 ifcWork(Block* s) {
+  u32 n = 0;
+  for (Inst* i : s->insts)
+    n += !i->dead && i->op != Op::Br && i->op != Op::Ret && i->op != Op::Store && i->op != Op::DbgValue && i->op != Op::SExt &&
+         i->op != Op::ZExt && !Opt::isC(i);
+  return n;
+}
+
+// k with a select of a0 and a1 under c: nothing for a truth value and a constant (a logic operation),
+// one operation with the target's select or as a range operation, else the mask form's
+void Opt::selectOps(Inst* c, Inst* a0, Inst* a1, SelectCost& k) {
+  auto bit = [](Inst* x) { return isK(x, 0) || isK(x, 1); };
+  auto truth = [&](Inst* x) { return bit(x) || isCmp(x->op) || isFCmp(x->op); };
+  bool idiom = ifcIdiom(c, a0, a1);
+  k.range &= idiom;
+  if (a0 == a1 || (a0->ty == IT_W && ((bit(a0) && truth(a1)) || (bit(a1) && truth(a0)))))
+    return;
+  if (a0->ty == IT_W && !(M.features & FT_SELECT) && !idiom) {
+    k.ops += maskSelectOps(c, a0, a1, k.mask);
+    return;
+  }
+  k.ops++;
+}
+
+// The cycles / 1000 that selects for J's phis add to a loop-carried cycle whose value c compares with a bound, beyond
+// the loop's issue time (dependence height: Mahlke et al., "Effective compiler support for predicated execution", MICRO 1992)
+RIVR_NOINLINE u32 Opt::cycleLatency(Block* J, u32 k0, u32 k1, Inst* c) {
+  if (!isCmp(c->op) && !isFCmp(c->op))
+    return 0;
+  // the phis that sums and selects of the selects' values reach
+  Vec<Inst*> phis, work;
+  for (Inst* p : J->insts)
+    if (!p->dead && p->op == Op::Phi && p->args[k0] != p->args[k1]) {
+      phis.push(p);
+      work.push(p);
+    }
+  u32 own = phis.n;
+  auto seen = [&](Inst* u) {
+    for (Inst* w : work)
+      if (w == u)
+        return true;
+    return false;
+  };
+  for (u32 k = 0; k < work.n; k++)
+    for (Inst* u : work[k]->users) {
+      if (u->dead || (u->op != Op::Phi && !ifcPasses(u, work[k])) || seen(u))
+        continue;
+      if (work.n == own + IFC_WALK)
+        return 0;
+      work.push(u);
+      if (u->op == Op::Phi)
+        phis.push(u);
+    }
+  u32 lat = std::max<u32>(M.latAlu, 1), width = M.width ? M.width : IFC_WIDTH;
+  u32 arm = 0, sel = 0, budget = IFC_WALK;
+  for (u32 k = 0; k < own; k++) {
+    Inst* p = phis[k];
+    u32 d = std::max(ifcDepth(p->args[k0], phis, budget), ifcDepth(p->args[k1], phis, budget));
+    if (d) {
+      arm = std::max(arm, (d - 1) * lat);
+      sel = std::max(sel, isFloatTy(p->ty) ? std::max<u32>(M.latFAdd, lat) : lat);
+    }
+  }
+  u32 d0 = ifcDepth(c->args[0], phis, budget), d1 = ifcDepth(c->args[1], phis, budget);
+  if (!sel || !d0 == !d1)
+    return 0;
+  // an iteration's instructions per join on the cycle that it always passes
+  dominators();
+  loopForest();
+  i32 l = innermost[J->id];
+  Block* H = l < 0 ? nullptr : f->blocks[loopBlocks[(u32)l][0]];
+  Vec<Block*> at;
+  bool carried = false;
+  for (Inst* h : phis) {
+    carried |= h->bb == H;
+    bool is = h->bb != H && inLoop(l, h->bb->id);
+    for (u32 k = 0; is && k < H->preds.n; k++)
+      is = !inLoop(l, H->preds[k]->id) || dominates(h->bb, H->preds[k]);
+    for (Block* b : at)
+      is &= b != h->bb;
+    if (is)
+      at.push(h->bb);
+  }
+  if (!carried)
+    return 0;
+  u32 joins = std::max(at.n, 1u), with = std::max(arm, (d0 + d1) * lat) + sel, n = 0;
+  for (u32 k : loopBlocks[(u32)l])
+    for (Inst* i : f->blocks[k]->insts) {
+      if (i->op == Op::Call || i->op == Op::CallInd)
+        return 0;
+      n += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && i->op != Op::Br && i->op != Op::CondBr && !isC(i);
+    }
+  u32 issue = 1000 * n / (width * joins);
+  return std::max(1000 * with, issue) - std::max(1000 * arm, issue);
+}
+
+// Selects cost less than t's branch (August, Hwu, Mahlke, "A framework for balancing control flow and predication", MICRO
+// 1997): their operations, the sides' c0, c1 where not needed and lat against the mispredictions' cycles, in instructions / 1000
+RIVR_NOINLINE bool Opt::selectPays(Inst* t, const SelectCost& k, u32 lat, u32 c0, u32 c1) {
+  u32 p = t->aux ? t->aux - 1 : 500, q = 1000 - p;
+  Inst* c = t->args[0];
+  bool cmp = isCmp(c->op) || isFCmp(c->op);
+  // the sign of a difference compares its values
+  if (cmp && isK(c->args[1], 0) && c->args[0]->op == Op::Sub)
+    c = c->args[0];
+  // two values have no usual order, as a constant's or a carried value's bound have; of a profile's independent
+  // outcomes a two-bit counter (Smith, "A study of branch prediction strategies", ISCA 1981) misses pq / (p^2 + q^2)
+  bool var = cmp && !lat && !isC(c->args[0]) && !isC(c->args[1]);
+  u32 miss = t->aux ? 1000 * p * q / (p * p + q * q) : var ? IFC_MISS_VAR
+                                                           : IFC_MISS;
+  u32 width = M.width ? M.width : IFC_WIDTH;
+  i64 sides = k.range ? 0 : (i64)c0 * q + (i64)c1 * p;
+  return 1000 * ((i64)k.ops + k.mask - 1) + sides + (i64)lat * width <= (i64)miss * IFC_PENALTY * width;
+}
+
 void Opt::ifConvert() {
   if (f->blocks.n <= 1)
     return;
@@ -3459,6 +3615,10 @@ void Opt::ifConvert() {
       bool isFmm = ifcFMinMax(M, c, v0->ty, v0, v1);
       bool isFSel = ifcFSel(*this, v0->ty);
       if (v0->ty == IT_W ? (M.features & FT_SELECT) : (v0 == v1 || isFmm || isFSel)) {
+        SelectCost k;
+        selectOps(c, v0, v1, k);
+        if (v0 != v1 && !selectPays(t, k, 0, h0 ? ifcWork(s0) : 0, h1 ? ifcWork(s1) : 0))
+          continue;
         if (h0)
           hoist(s0, B);
         if (h1)
@@ -3554,11 +3714,17 @@ void Opt::ifConvert() {
     bool ok = k0 != ~0u && k1 != ~0u && k0 != k1 && !(h0 && h1 && hasB);
     u32 nphis = (bothStores || stPrior) ? 1u : 0u;
     Inst* c = t->args[0];
+    SelectCost sc;
+    if (bothStores)
+      selectOps(c, st0->args[1], st1->args[1], sc);
+    else if (stPrior)
+      selectOps(c, (st0 ? st0 : stPrior)->args[1], (st1 ? st1 : stPrior)->args[1], sc);
     auto fminmax = [&](Inst* p, Inst* a0, Inst* a1) { return ifcFMinMax(M, c, p->ty, a0, a1); };
     auto fsel = [&](Inst* p) { return ifcFSel(*this, p->ty); };
     for (Inst* p : J->insts)
       if (!p->dead && p->op == Op::Phi && p->args[k0] != p->args[k1]) {
         nphis++;
+        selectOps(c, p->args[k0], p->args[k1], sc);
         if ((h0 && expensive(s0, p->args[k0], cost)) || (h1 && expensive(s1, p->args[k1], cost1))) {
           ok = false;
           break;
@@ -3574,6 +3740,9 @@ void Opt::ifConvert() {
     // on register-tight targets too many simultaneous phis cause spills
     // (especially without hardware select, where each expands to mask ops)
     if (M.addr.intRegs <= 8 && nphis > ((M.features & FT_SELECT) ? 2u : 1u))
+      continue;
+    u32 lat = cycleLatency(J, k0, k1, c);
+    if (!selectPays(t, sc, lat, h0 ? ifcWork(s0) : 0, h1 ? ifcWork(s1) : 0))
       continue;
     Inst *stAddr = nullptr, *stV0 = nullptr, *stV1 = nullptr;
     u32 stSize = 0, stTc = 0, stAux = 0;

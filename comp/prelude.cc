@@ -37,9 +37,10 @@ fn u64 __udivmoddi4(u64 n, u64 d, *u64 rem) {
 // for a d with its top bit set (algorithm 3, from the table __rv_rtab of
 // floor((2^24 - 2^14 + 2^9) / d9) for d's top 10 bits d9), __rv_div21 the
 // quotient (high word) and remainder of the two words (u1 u0), u1 < d, by d
-// and its reciprocal v (algorithm 4). A divisor of two words takes its top 32
-// bits for an estimate that one multiplication corrects (Warren, "Hacker's
-// Delight", 2nd edition, 9-5); n / 0 is ~0, n % 0 n
+// and its reciprocal v (algorithm 4; its first adjustment, on the low
+// quotient word, by a mask, the second by a branch). A divisor of two words
+// takes its top 32 bits for an estimate that one multiplication corrects
+// (Warren, "Hacker's Delight", 2nd edition, 9-5); n / 0 is ~0, n % 0 n
 static const char* div64Recip = R"RIVR(
 inline fn u32 __rv_recip(u32 d) {
     u32 v0 = __rv_rtab[(d >> 22) - 512] as u32, d0 = d & 1;
@@ -52,7 +53,9 @@ inline fn u32 __rv_recip(u32 d) {
 inline fn u64 __rv_div21(u32 u1, u32 u0, u32 d, u32 v) {
     u64 q = v as u64 * u1 as u64 + (u1 as u64 << 32 | u0 as u64);
     u32 q1 = (q >> 32) as u32 + 1, r = u0 - q1 * d;
-    if (r > q as u32) { q1 -= 1; r += d; }
+    u32 m = 0 - (r > q as u32) as u32;
+    q1 += m;
+    r += m & d;
     if (r >= d) { q1 += 1; r -= d; }
     q1 as u64 << 32 | r as u64
 }

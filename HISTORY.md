@@ -1649,6 +1649,116 @@ Working end to end on all targets:
   SciMark's Monte Carlo 32% more instructions, CoreMark and Dhrystone 7%,
   while SHA-256, Adler-32 and the 32-bit multiplications run 11% to 18%
   more without it.
+- If-conversion by cost (`Opt::selectPays`, `cycleLatency`, `selectOps`
+  in `comp/opt.cc`; 2026-12-23): a diamond or triangle that may become
+  selects becomes them only where they are expected to cost less than
+  its branch (August, Hwu and Mahlke, "A framework for balancing control
+  flow and predication", MICRO 1997; Intel 64 and IA-32 Architectures
+  Optimization Reference Manual, 3.4.1.1 on `cmov` and predictable
+  branches). In instructions, a cycle counted as the instructions the
+  target issues in it (`CpuModel::width`, 6 without a model): the
+  selects' operations less the branch, plus the sides' operations where
+  they run without need (each side by the probability of the other),
+  plus the cycles the selects add to a loop-carried dependence, against
+  the mispredicted share of a misprediction (15 cycles).
+  - Operations of a select (`selectOps`): one where the target has it
+    (`FT_SELECT`); those of the generic mask form elsewhere
+    (`maskSelectOps` next to the expansion in `comp/expand.cc`: one for a
+    zero arm or an arm that is the other plus, minus, or or xor a value,
+    three otherwise, and one or two for the mask, once per condition as
+    its selects share it); none for a truth value and a constant (the
+    condition itself or a logic operation, which joins conditions into
+    sets); one, the sides not counted, for a range operation (minimum,
+    maximum, absolute value, absolute difference), which is first class
+    for the value ranges, trip counts and vector lanes (`psadbw`,
+    `vabal`) that read it. Extensions on a side are not counted: narrow
+    arithmetic drops them from selects.
+  - Misprediction share: with a profile the rate of a two-bit counter on
+    independent outcomes, pq / (p² + q²) (Smith, "A study of branch
+    prediction strategies", ISCA 1981). Without one 2% for a compare
+    with a constant and for conditions that are no compare, 8% for a
+    compare of two values (also as the sign of their difference).
+    Measured on a Zen 5 by leaving one class of conditions as branches
+    in bzip2, Lua, PCRE2, SQLite and zstd: the added branches of compares
+    with a constant mispredict 0.2% to 2.1%, of two values 0.6% to
+    13.4%; all convertible branches of a program together 0.1% to 4.4%;
+    in the benchmark tests single sites 0.15% to 24%.
+  - Dependence height (Mahlke, Lin, Chen, Hank and Bringmann, "Effective
+    compiler support for predicated execution using the hyperblock",
+    MICRO 1992): where the join's phis are on a loop-carried cycle
+    (followed through sums, extensions, selects and phis) and the branch
+    compares the carried value, or a sum of it, with a value that is not
+    carried (a bound: predictable until it is crossed, so it takes the
+    constant's rate), a select puts the compare and itself on the cycle
+    and a predicted branch takes them off. `cycleLatency` is the cycle's
+    latency with them (`latAlu`, a float select `latFAdd`) less the
+    time the loop's instructions take to issue per join on the cycle
+    (the two bounds of an iteration's time), in the innermost loop
+    (`loopForest`); a loop with a call is not judged. Other functions of
+    the carried value (a bit of it, a load it addresses, two carried
+    values) are data that a branch would mispredict: no latency is
+    charged, a CRC's bit test, a binary search and a subtractive gcd
+    stay selects.
+  What changes (executed instructions against the commit before, `-O2`;
+  x86-64 natively, the others under qemu):
+
+  | test | x86-64 | ppc | rv64 | mips |
+  |---|---|---|---|---|
+  | SHA-256 | -0.8% | +4.6% | -2.6% | -0.6% |
+  | Dhrystone | -0.1% | -6.7% | -7.3% | -5.7% |
+  | CoreMark | -1.5% | -6.5% | -3.1% | -2.7% |
+  | Richards | 0 | 0 | +0.4% | 0 |
+  | LINPACK | +1.1% | 0 | 0 | 0 |
+  | SciMark | -0.2% | -14.9% | -15.5% | -14.0% |
+  | image | 0 | +0.1% | -0.2% | +0.1% |
+  | UTF-8 | 0 | -1.5% | -1.5% | -0.9% |
+  | Adler-32 | 0 | 0 | -0.1% | 0 |
+  | vector | 0 | +1.3% | -0.3% | +0.1% |
+  | mul32 | -1.9% | +6.3% | -3.5% | +0.4% |
+
+  On x86-64 the branch of CoreMark's `matrix_sum` (a sum against its
+  clip bound: add, compare and `cmov` on the cycle before) is a branch
+  again (taken branches +2.3%, 323 more mispredicted of 25.8 thousand
+  more; cycles -3.7% on a Zen 5), and so are LINPACK's `idamax` and
+  `matgen` maxima (a running maximum with its index, 10 `maxsd` and 5
+  `cmov` of `solve`: branches +14%, 1889 more mispredicted of 65
+  thousand, cycles +2.9% on the Zen 5; on the Pentium Gold LINPACK ran
+  2.9% to 4.6% faster without any if-conversion, whether by these is to
+  be measured there), the pivot search of SciMark's LU (630 more
+  mispredicted, cycles +0.7%) and one branch of the library's integer
+  printing (`Sink.int_`, in every program). SciMark's Monte
+  Carlo count (22.8% mispredicted as a branch) and its generator's `k <
+  0` (24%) stay selects. Without a select (ppc, rv64 without Zicond,
+  MIPS II) the wrapped index of Monte Carlo's generator (`if (i == 0) i
+  = 16`: six instructions as a mask), Dhrystone's and CoreMark's
+  compares are branches. bzip2, Lua, PCRE2, SQLite and zstd on x86-64:
+  instructions -0.2% to 0, taken branches +0.3 points for bzip2 and
+  +0.15 for SQLite, text within 256 bytes, cycles within the machine's
+  spread. Compiling `sqlite3.c` takes 0.23% more instructions.
+  The 64-bit division helper of 32-bit targets (`__rv_div21`,
+  `comp/prelude.cc`) writes its first adjustment as a mask (its
+  condition is data); its second is a branch now, and on ppc the
+  function then keeps five callee-saved registers for three and saves
+  them before the one-word fast path: SHA-256, mul32 and vector there,
+  whose tests mostly print, run 1.3% to 6.3% more instructions (the
+  register allocator's and shrink wrapping's, not the select's).
+  With a branch, `phi(sext(a), sext(b))` keeps an extension on each side
+  that a select's narrowing removed (`tests/opt/cmp32.rv`: 2 `sext32`
+  for 1; `narrowacc.rv`).
+  Tried and not kept: latency for every select on a cycle (Monte
+  Carlo's count became a branch: 25.8 thousand mispredictions for 2
+  thousand, cycles +77%; Adler-32's `min` +46% instructions); a range
+  operation counted by its mask form where the target lacks it (the
+  image kernels -0.3% to -0.9% on ppc and rv64, but the vector units'
+  sums of absolute differences need the operation); a select's
+  constants counted as loaded on both ways (one more diamond of
+  `tests/opt/selectshift.rv` stayed a branch and its compares of the
+  selected constants no longer folded); common code hoisting asking the
+  model before it relies on if-conversion (no instruction of any test
+  changed on four targets).
+  Tests: `tests/codegen/ifconvert.rv` (12 functions on x86-64, arm64,
+  ppc, rv64), `tests/pgo` (a branch taken half the time is a select, one
+  taken once in 100 a branch), `tests/codegen/select.rv` (`keep`).
 - Shared condition flags (`ISel::flagsHold`, `flagsSet` in
   `codegen/isel.h`): the users of one compare in a block (its selects,
   `setcc`/`cset` and the branch) compare once while no instruction
