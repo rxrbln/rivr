@@ -138,7 +138,7 @@ struct Opt : OptEpochs {
   void outerLoops();
   const Vec<u64>& feeds(u32 g);
   // x is an inner node of r's tree: of its operation, its one user in the tree
-  static bool innerOf(Inst* x, Inst* r) { return x->op == r->op && x->ty == r->ty && x->bb == r->bb && irRealUsers(x) == 1; }
+  static bool innerOf(Inst* x, Inst* r) { return x->op == r->op && x->ty == r->ty && x->bb == r->bb && irRealUsers(x, 2) == 1; }
   bool factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, const Loc& loc);
   void place(Block* b, u32 lo, u32 from, u32 to);
   u32 liveLeaves(const Vec<Inst*>& xs, Block* b, u32 lo, u32 k, bool chain);

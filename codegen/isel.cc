@@ -1095,52 +1095,56 @@ bool ISel::uses(Inst* x, Inst* v) {
   return false;
 }
 
+// What findUpdate asks of the block, in one pass: each step belongs to the last
+// access at its operand before it, and each value has its first use
+void ISel::indexSteps(Block* b) {
+  if (!lastAccess.n) {
+    lastAccess.resize(f.nextId);
+    firstUse.resize(f.nextId);
+  }
+  accessSteps.assign(b->insts.n, nullptr);
+  nextStep.assign(b->insts.n, nullptr);
+  lastStep.assign(b->insts.n, nullptr);
+  for (u32 k = 0; k < b->insts.n; k++) {
+    Inst* i = b->insts[k];
+    firstUse[i->id] = nullptr;
+    if (i->dead || i->op == Op::DbgValue)
+      continue;
+    for (Inst* a : i->args)
+      if (!firstUse[a->id] && i->op != Op::Phi)
+        firstUse[a->id] = i;
+    Inst* p = i->args.n ? i->args[0] : nullptr;
+    if (i->op == Op::Load || i->op == Op::Store) {
+      lastAccess[p->id] = i;
+    } else if (Inst* m = i->op == Op::Add ? lastAccess[p->id] : nullptr; m && m->bb == b) {
+      u32 mk = at[m->id];
+      (lastStep[mk] ? nextStep[at[lastStep[mk]->id]] : accessSteps[mk]) = i;
+      lastStep[mk] = i;
+    }
+  }
+}
+
 ISel::Update ISel::findUpdate(Inst* m) {
   Update r;
   Inst* a = m->args[0];
   bool st = m->op == Op::Store;
-  if (!M.level || m->vol)
+  if (m->vol)
     return r;
-  u32 mk = at[m->id];
-  if (stepAdd(a) && a->bb == m->bb && !folded[a->id] && !fixedAddr(a->args[0]) && !onlyAddresses(a) &&
+  if (a->bb == m->bb && firstUse[a->id] == m && stepAdd(a) && !folded[a->id] && !fixedAddr(a->args[0]) && !onlyAddresses(a) &&
       !(st && (m->args[1] == a || m->args[1] == a->args[0])) && updateOk(m, a, stepC(a), true)) {
-    u32 ak = at[a->id];
-    if (ak < mk) {
-      bool first = true;
-      for (Inst* x : a->users)
-        if (!x->dead && x->op != Op::DbgValue && x->bb == m->bb && at[x->id] > ak && at[x->id] < mk) {
-          first = false;
-          break;
-        }
-      if (first) {
-        r.u = a;
-        r.p = a->args[0];
-        r.pre = true;
-        return r;
-      }
-    }
-  }
-  if (fixedAddr(a))
+    r.u = a;
+    r.p = a->args[0];
+    r.pre = true;
     return r;
-  for (Inst* u : a->users) {
-    if (!stepAdd(u) || u->bb != m->bb || u->args[0] != a || folded[u->id] || onlyAddresses(u) ||
-        (st && (m->args[1] == u || m->args[1] == a)) || !updateOk(m, u, stepC(u), false))
+  }
+  if (fixedAddr(a) || (st && m->args[1] == a))
+    return r;
+  for (Inst* u = accessSteps[at[m->id]]; u; u = nextStep[at[u->id]]) {
+    if (!stepAdd(u) || folded[u->id] || onlyAddresses(u) || (st && m->args[1] == u) || !updateOk(m, u, stepC(u), false))
       continue;
-    u32 uk = at[u->id];
-    if (uk <= mk)
-      continue;
-    bool later = false;
-    for (Inst* x : a->users)
-      if (!x->dead && (x->op == Op::Load || x->op == Op::Store) && x->args[0] == a && x->bb == m->bb &&
-          at[x->id] > mk && at[x->id] < uk) {
-        later = true;
-        break;
-      }
-    if (!later) {
-      r.u = u;
-      r.p = a;
-      return r;
-    }
+    r.u = u;
+    r.p = a;
+    return r;
   }
   return r;
 }
@@ -1148,6 +1152,7 @@ ISel::Update ISel::findUpdate(Inst* m) {
 void ISel::updates(Block* b) {
   if (!M.level || !(M.addr.post | M.addr.pre))
     return;
+  indexSteps(b);
   for (Inst* m : b->insts) {
     updStep[m->id] = nullptr;
     if (m->dead || (m->op != Op::Load && m->op != Op::Store) || folded[m->id] ||
@@ -1830,8 +1835,8 @@ Inst* ISel::tested(Inst* c) {
 
 u32 ISel::realUsers(Inst* x) {
   u32 n = 0;
-  for (Inst* u : x->users)
-    n += u->op != Op::DbgValue;
+  for (u32 k = 0; k < x->users.n && n <= 2; k++)
+    n += x->users[k]->op != Op::DbgValue;
   return n;
 }
 

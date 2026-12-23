@@ -2032,25 +2032,34 @@ void formCarries(IRModule& m, IRFunc* f) {
       bool eq0 = c->op == Op::Eq && c->args[1]->op == Op::Const && !c->args[1]->imm;
       if (c->dead || (!eq0 && c->op != Op::LtU) || c->imm || c->ty != IT_W)
         continue;
+      Inst* u = irSoleUser(c);
+      if (!u || u->bb != bb || u->ty != IT_W || (u->op != Op::Add && u->op != Op::Sub) || u->args[0] == u->args[1] ||
+          (u->op == Op::Sub && u->args[1] != c))
+        continue;
       Inst *x = c->args[0], *y = c->args[1];
       auto isY = [&](Inst* v) { return eq0 ? v->op == Op::Const && canonW(v->imm, W) == 1 : v == y; };
       i64 yImm = eq0 ? 1 : (y->op == Op::Const ? canonW(y->imm, W) : 0);
       bool yConst = eq0 || (y->op == Op::Const && yImm);
       bool sub = false, negK = false;
-      if (x->op == Op::Add && x->bb == bb && (isY(x->args[0]) || isY(x->args[1])))
+      if (x->op == Op::Add && x->bb == bb && (isY(x->args[0]) || isY(x->args[1]))) {
         s = x;
-      for (Inst* w : x->users)
-        if (!s && !w->dead && w->op == Op::Sub && w->bb == bb && w->args[0] == x && isY(w->args[1]))
-          s = w, sub = true;
-      for (Inst* w : x->users) {
-        Inst* k = w->op == Op::Add && w->args[0] == x ? w->args[1] : nullptr;
-        if (!s && !w->dead && k && w->bb == bb && k->op == Op::Const && yConst &&
-            canonW((i64)(0 - (u64)yImm), W) == canonW(k->imm, W))
-          s = w, sub = negK = true;
+      } else if (u->op == Op::Sub) {
+        sub = true;
+        // x - y, among the users of the one that has fewer
+        Inst* few = !eq0 && y->users.n < x->users.n ? y : x;
+        for (u32 k = 0; !s && k < few->users.n; k++) {
+          Inst* w = few->users[k];
+          if (!w->dead && w->op == Op::Sub && w->bb == bb && w->args[0] == x && isY(w->args[1]))
+            s = w;
+        }
+        for (u32 k = 0; !s && yConst && k < x->users.n; k++) {
+          Inst* w = x->users[k];
+          if (!w->dead && w->op == Op::Add && w->bb == bb && w->args[0] == x && w->args[1]->op == Op::Const &&
+              canonW((i64)(0 - (u64)yImm), W) == canonW(w->args[1]->imm, W))
+            s = w, negK = true;
+        }
       }
-      Inst* u = s ? irSoleUser(c) : nullptr;
-      if (!u || u->bb != bb || u->ty != IT_W || u->op != (sub ? Op::Sub : Op::Add) || u->args[0] == u->args[1] ||
-          (sub && u->args[1] != c) || s->ty != IT_W)
+      if (!s || u->op != (sub ? Op::Sub : Op::Add) || s->ty != IT_W)
         continue;
       for (Inst* w : s->users)
         u = w->op == Op::AddC || w->op == Op::SubC ? nullptr : u;

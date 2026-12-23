@@ -262,10 +262,13 @@ struct ISel {
   // elements zero-extended, constants, and sums, differences and products of them
   u64 laneMax(Inst* x, u32 depth = 6);
   static bool uses(Inst* x, Inst* v);
+  void indexSteps(Block* b);
   Update findUpdate(Inst* m);
   // the forms of a block, decided before its selection (a pre-update
   // access computes a step that comes before it): by access, the step
   Vec<Inst*> updStep;
+  Vec<Inst*> lastAccess, firstUse;             // by id: of the block being indexed
+  Vec<Inst*> accessSteps, nextStep, lastStep;  // by position: an access's steps as a list
   void updates(Block* b);
   Update update(Inst* m);
   // the registers of an update form: the step's from a copy of p, defined
@@ -508,6 +511,7 @@ struct ISel {
   virtual bool testsAnd(Inst* a) { return false; }
   // of == or != 0 of an And used only there: the And (F_AND), else null
   Inst* tested(Inst* c);
+  // the users but debug markers, counted up to 3: none, one, two or more
   static u32 realUsers(Inst* x);
   // a condition of its block that each of its selects and its branch
   // compute again themselves

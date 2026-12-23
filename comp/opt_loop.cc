@@ -2043,7 +2043,7 @@ Inst* Opt::op2(Op op, Inst* x, Inst* y, Block* b, u32& j, const Loc& loc) {
 RIVR_NOINLINE void Opt::sumLeaves(Inst* x, Vec<Inst*>& out, u32& depth, u32 d) {
   depth = d > depth ? d : depth;
   for (Inst* a : x->args)
-    if (a->op == Op::Add && a->ty == IT_W && a->bb == x->bb && irRealUsers(a) == 1)
+    if (a->op == Op::Add && a->ty == IT_W && a->bb == x->bb && irRealUsers(a, 2) == 1)
       sumLeaves(a, out, depth, d + 1);
     else
       out.push(a);
@@ -2060,7 +2060,7 @@ bool Opt::balanceSums() {
       Inst* r = b->insts[k];
       if (r->dead || r->op != Op::Add || r->ty != IT_W)
         continue;
-      bool inner = irRealUsers(r) == 1;
+      bool inner = irRealUsers(r, 2) == 1;
       for (Inst* u : r->users)
         inner &= u->op == Op::DbgValue || u->dead || (u->op == Op::Add && u->ty == IT_W && u->bb == b);
       u32 depth = 0, levels = 0;
@@ -2076,7 +2076,7 @@ bool Opt::balanceSums() {
         fuse.clear();
         rest.clear();
         for (Inst* x : items) {
-          bool sh = x->op == Op::Shl && isC(x->args[1]) && (u64)x->args[1]->imm < 64 && (M.shAdd >> x->args[1]->imm & 1) && irRealUsers(x) == 1;
+          bool sh = x->op == Op::Shl && isC(x->args[1]) && (u64)x->args[1]->imm < 64 && (M.shAdd >> x->args[1]->imm & 1) && irRealUsers(x, 2) == 1;
           (sh ? fuse : rest).push(x);
         }
         // constants last, where the sum adds them
@@ -2731,7 +2731,7 @@ RIVR_NOINLINE Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, 
   i64 step = reg ? 0 : x->args[1]->imm;
   for (Block* b : L.blocks) {
     Inst* c = loopTest(L, b, multi && !reg);
-    if (!c || irRealUsers(c) != 1)
+    if (!c || irRealUsers(c, 2) != 1)
       continue;
     if (c->op == Op::Ne) {
       if (!step)

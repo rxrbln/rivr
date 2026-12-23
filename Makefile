@@ -140,6 +140,11 @@ test test-all: test-fences
 test-fences: $(BUILD)/rivr
 	RIVR=$< tests/fences.sh
 
+.PHONY: test-scaling
+test test-all: test-scaling
+test-scaling: $(BUILD)/rivr
+	RIVR=$< tests/scaling.sh
+
 # rivr built statically for other hosts: tests/run.sh runs their JIT under
 # qemu (objs/cross/T/rivr --jit); T2's cross toolchains by default
 T2 ?= /srv/t2/build
