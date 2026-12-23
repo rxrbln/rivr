@@ -228,7 +228,7 @@ struct Lower {
         popTempEhScope(tempDtors[k]);
     }
     runDefers(mark);
-    defers.resize(mark);
+    cutDefers(mark);
     endVars(vmark);
     scopedVars.resize(vmark);
     if (!eh)
@@ -281,10 +281,90 @@ struct Lower {
     if (f->hasEh && !inEhCleanup && !cur->term())
       setEhState(savedPad, savedAct);
   }
-  // a return's way out: its own temporaries above tm, then all others
-  void leaveFn(u32 tm, Var* kept = nullptr) {
+  // The returns' way out: a return copies the deferred statements until
+  // COPIED_DEFERS are, the others share a chain, whose block k runs the last
+  // of k statements and goes on to block k - 1. It is lowered as the
+  // statements leave scope (cutDefers).
+  enum : u32 { COPIED_DEFERS = 16 };
+  struct WayOut {
+    u32 copied = 0;
+    bool used = false;
+    Var* kept = nullptr;
+    Vec<u32> vals;   // the results' variables
+    Vec<Block*> at;  // by k
+  } out;
+  void goOut(u32 k) {
+    if (out.at.n <= k)
+      out.at.resize(k + 1);
+    if (!out.at[k])
+      out.at[k] = newBlock(false);
+    br(out.at[k]);
+  }
+  void emitRet(const Vec<Inst*>& vs) {
+    Inst* r = emit(Op::Ret);
+    r->ty = IT_VOID;
+    for (Inst* v : vs)
+      addArg(r, v);
+  }
+  RIVR_NOINLINE bool sharesOut(const Vec<Inst*>& vs, Var* kept) {
+    if (tempDtors.n || !defers.n || inEhCleanup || (out.copied += defers.n) <= COPIED_DEFERS)
+      return false;
+    if (!out.used) {
+      out.used = true;
+      out.kept = kept;
+      for (Inst* v : vs)
+        out.vals.push(newTemp(v->ty));
+    }
+    bool same = out.kept == kept && out.vals.n == vs.n;
+    for (u32 k = 0; k < vs.n && same; k++)
+      same = varTy[out.vals[k]] == vs[k]->ty;
+    return same;
+  }
+  // a return of vs: its own temporaries above tm, then all others go first
+  RIVR_NOINLINE void leaveFn(u32 tm, const Vec<Inst*>& vs, Var* kept = nullptr) {
     runTempDtors(tm);
+    if (sharesOut(vs, kept)) {
+      for (u32 k = 0; k < vs.n; k++)
+        writeVar(out.vals[k], cur, vs[k]);
+      goOut(defers.n);
+      return;
+    }
     runDefers(0, kept, 0);
+    emitRet(vs);
+  }
+  // the statements above 'to' leave scope: their part of the shared way out
+  RIVR_NOINLINE void cutDefers(u32 to) {
+    for (; defers.n > to; defers.pop()) {
+      u32 k = defers.n;
+      if (k >= out.at.n || !out.at[k])
+        continue;
+      Block* after = cur;
+      u16 pad = curEhPad, act = curEhAction;
+      cur = out.at[k];
+      out.at[k] = nullptr;
+      seal(cur);
+      toEnd(cur);
+      curEhPad = cur->ehPadIdx;
+      curEhAction = cur->ehAction;
+      runDefers(k - 1, out.kept);
+      if (k > 1) {
+        goOut(k - 1);
+      } else {
+        Vec<Inst*> vs;
+        for (u32 v : out.vals)
+          vs.push(readVar(v, cur));
+        emitRet(vs);
+      }
+      cur = after;
+      curEhPad = pad;
+      curEhAction = act;
+    }
+  }
+  Vec<Inst*> sretValue() {
+    Vec<Inst*> vs;
+    if (sigOf(fn).retPtr)
+      vs.push(sretPtr);
+    return vs;
   }
   Vec<u32> strGlobal;  // Sym -> global index + 1
   struct EhScope {
@@ -1573,31 +1653,37 @@ struct Lower {
     call(e, &vs);
     for (u32 k = 0; k < vs.n; k++)
       vs[k] = toAbi(vs[k], fn->ret->sd->fields[k].ty);
-    leaveFn(tm);
-    Inst* r = emit(Op::Ret);
-    r->ty = IT_VOID;
-    for (Inst* v : vs)
-      addArg(r, v);
+    leaveFn(tm, vs);
     return true;
   }
   // the pieces of a returned aggregate at address src
-  RIVR_NOINLINE void retPieces(Inst* src, Type* t, Type* from, bool srcUnion = false) {
-    AbiSig& s = sigOf(fn);
-    if (s.sret) {
-      copyMem(sretPtr, src, t, from, false, srcUnion);
-      Inst* r = s.retPtr ? emit(Op::Ret, sretPtr) : emit(Op::Ret);
-      r->ty = IT_VOID;
-      return;
-    }
+  Vec<Inst*> loadPieces(Inst* src, Type* t, Type* from, bool srcUnion) {
     Inst* tmp = slotAt(newSlot(t));
     copyMem(tmp, src, t, from, false, srcUnion);
     Vec<Inst*> vs;
-    for (const AbiPiece& x : s.ret.pieces)
+    for (const AbiPiece& x : sigOf(fn).ret.pieces)
       vs.push(loadPiece(tmp, x));
-    Inst* r = emit(Op::Ret);
-    r->ty = IT_VOID;
-    for (Inst* v : vs)
-      addArg(r, v);
+    return vs;
+  }
+  RIVR_NOINLINE void retPieces(Inst* src, Type* t, Type* from, bool srcUnion = false) {
+    if (sigOf(fn).sret) {
+      copyMem(sretPtr, src, t, from, false, srcUnion);
+      emitRet(sretValue());
+    } else {
+      emitRet(loadPieces(src, t, from, srcUnion));
+    }
+  }
+  // the return of the aggregate at tmp (the caller's result may be an object
+  // a destructor reads: written last)
+  void leaveWith(Inst* tmp, u32 tm) {
+    runTempDtors(tm);
+    if (out.copied + defers.n > COPIED_DEFERS && !sigOf(fn).sret) {
+      leaveFn(tm, loadPieces(tmp, fn->ret, fn->ret, false));
+      return;
+    }
+    out.copied += defers.n;
+    runDefers(0, nullptr, 0);
+    retPieces(tmp, fn->ret, fn->ret);
   }
 
   // the bytes of a constant initializer at g.data[at], in target byte
@@ -2518,11 +2604,13 @@ struct Lower {
     Inst* a = addr(v);
     tempEnd = saved;
     if (own) {
-      u32 dst = mark;
+      Vec<Stmt*> all;
       for (u32 k = mark; k < defers.n; k++)
-        if (!defers[k] || defers[k]->var != v->var)
-          defers[dst++] = defers[k];
-      defers.resize(dst);
+        all.push(defers[k]);
+      cutDefers(mark);
+      for (Stmt* d : all)
+        if (!d || d->var != v->var)
+          defers.push(d);
     }
     leaveBlock(tm, mark, ehMark, vmark);
     if (own)
@@ -3273,11 +3361,7 @@ struct Lower {
         Vec<Inst*> vs;
         for (u32 k = 0; k < s->list.n; k++)
           vs.push(toAbi(rval(s->list[k]), fn->ret->sd->fields[k].ty));
-        leaveFn(tm);
-        Inst* r = emit(Op::Ret);
-        r->ty = IT_VOID;
-        for (Inst* v : vs)
-          addArg(r, v);
+        leaveFn(tm, vs);
         deadBlock();
         break;
       }
@@ -3288,15 +3372,12 @@ struct Lower {
           Inst* v = rval(s->list[k]);
           store(fl.off ? bin(Op::Add, tmp, cnst((i64)fl.off)) : tmp, v, fl.ty, typeClass(fl.ty));
         }
-        leaveFn(tm);
-        retPieces(tmp, fn->ret, fn->ret);
+        leaveWith(tmp, tm);
         deadBlock();
         break;
       }
       if (s->e && ((s->e->k == EK::Call && s->e->builtin == BI_SRET_ADDR) || (s->e->k == EK::Name && s->e->var && s->e->var->inRet))) {
-        leaveFn(tm, s->lhs ? s->lhs->var : nullptr);
-        Inst* r = sigOf(fn).retPtr ? emit(Op::Ret, sretPtr) : emit(Op::Ret);
-        r->ty = IT_VOID;
+        leaveFn(tm, sretValue(), s->lhs ? s->lhs->var : nullptr);
         deadBlock();
         break;
       }
@@ -3311,9 +3392,7 @@ struct Lower {
         bool isSret = (s->e->fn ? sigOf(s->e->fn) : *typeSigs[sigOfType(ft)]).sret;
         if (isSret) {
           call(s->e, nullptr, sretPtr);
-          leaveFn(tm);
-          Inst* r = sigOf(fn).retPtr ? emit(Op::Ret, sretPtr) : emit(Op::Ret);
-          r->ty = IT_VOID;
+          leaveFn(tm, sretValue());
           deadBlock();
           break;
         }
@@ -3322,16 +3401,16 @@ struct Lower {
         u32 sl = newSlot(fn->ret);
         Inst* tmp = slotAt(sl);
         storeStruct(tmp, s->e, fn->ret, f->slots[sl].align);
-        leaveFn(tm);
-        retPieces(tmp, fn->ret, fn->ret);
+        leaveWith(tmp, tm);
         deadBlock();
         break;
       }
       Inst* v = s->e ? toAbi(rval(s->e), fn->ret) : mainVoid ? cnst(0)
                                                              : nullptr;
-      leaveFn(tm);
-      Inst* r = emit(Op::Ret, v);
-      r->ty = IT_VOID;
+      Vec<Inst*> vs;
+      if (v)
+        vs.push(v);
+      leaveFn(tm, vs);
       deadBlock();
       break;
     }
@@ -3363,7 +3442,7 @@ struct Lower {
         break;
       }
       runDefers(mark);
-      defers.resize(mark);
+      cutDefers(mark);
       if (ehScopes.n > ehMark) {
         ehScopes.resize(ehMark);
         u16 op = ehScopes.n ? ehScopes.back().padIdx : 0;
@@ -3809,6 +3888,7 @@ struct Lower {
     slotOf.resize(nvars);
     loops.clear();
     defers.clear();
+    out = WayOut();
     tempDtors.clear();
     tempEnd = OWN;
     foldedTo.clear();
@@ -3970,7 +4050,7 @@ struct Lower {
           retPieces(tmp, fn->ret, fn->ret);
         }
       }
-      defers.clear();
+      cutDefers(0);
       tempDtors.clear();
     } else if (fn->ret->kind != Type::Void && fn->body->tail) {
       tail = valueOf(fn->body);
@@ -3991,6 +4071,7 @@ struct Lower {
       if (f->retVal && !mainVoid)
         r->imm = 1;  // missing return marker
     }
+    cutDefers(0);
     for (auto& l : labels)
       seal(l.second);
     labels.clear();

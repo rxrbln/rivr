@@ -12,8 +12,9 @@ struct Table {
       p[i] = &x[i & 7];
     for (int i = 0; i < 12; i += 3)
       p[i] = i % 2 ? nullptr : &x[7 - i / 3];
-    __builtin_memmove(&p[1], &p[0], 6 * sizeof(p[0]));
-    __builtin_memset(&p[9], 0, 2 * sizeof(p[0]));
+    for (int i = 6; i > 0; i--)
+      p[i] = p[i - 1];
+    p[9] = p[10] = nullptr;
   }
 };
 Table table;

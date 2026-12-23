@@ -1,0 +1,87 @@
+// many returns past the same deferred statements share their code
+// modes: soft jit
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+import std;
+
+i64 trace;
+
+struct P {
+    i32 a, b;
+}
+
+fn mark(i64 k) {
+    trace = trace * 10 + k;
+}
+
+fn i64, i64 two(i64 k) {
+    i64 sum = 0;
+    defer mark(sum);
+    for (i64 i = 0; i < 4; i += 1) {
+        defer mark(i);
+        sum += 1;
+        if (k == i)
+            return sum, k;
+        defer {
+            mark(8);
+            mark(9);
+        }
+        if (k == 10 + i)
+            return sum, k;
+        if (k == 20 + i)
+            return -sum, trace;
+        if (k == 30 + i)
+            break;
+        if (k == 40 + i)
+            continue;
+        if (k == 50 + i)
+            return k, k;
+        defer mark(7);
+        if (k == 60 + i)
+            return 6, 6;
+    }
+    return 0, sum;
+}
+
+fn P pieces(i32 k) {
+    defer mark(1);
+    defer mark(2);
+    {
+        defer mark(3);
+        defer mark(4);
+        defer mark(5);
+        if (k == 0)
+            return { 1, k };
+        if (k == 1)
+            return { 2, k };
+        if (k == 2)
+            return { 3, k };
+        if (k == 3)
+            return { 4, k };
+        if (k == 4)
+            return { 5, k };
+    }
+    defer mark(6);
+    if (k == 5)
+        return { 6, k };
+    return { 7, k };
+}
+
+fn isize main() {
+    for (i64 k = 0; k < 70; k += 9) {
+        trace = 0;
+        auto a, b = two(k);
+        printf("%d: %d %d %d\n", k, a, b, trace);
+    }
+    for (i64 k = 10; k < 61; k += 10) {
+        trace = 0;
+        auto a, b = two(k);
+        printf("%d: %d %d %d\n", k, a, b, trace);
+    }
+    for (i32 k = 0; k < 7; k += 1) {
+        trace = 0;
+        P p = pieces(k);
+        printf("%d %d %d\n", p.a, p.b, trace);
+    }
+    0
+}
