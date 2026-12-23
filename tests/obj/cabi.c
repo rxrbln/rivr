@@ -149,6 +149,14 @@ F(int upperZero(char* p, unsigned n), unsigned (*volatile f)(char*) = (unsigned 
 F(char* wrapped(char* p, unsigned n), return p + n;)
 #endif
 
+// i386: integers in eax, edx and ecx, the first that does not fit ends them
+#if defined(__i386__) && !defined(_WIN32)
+#define REGPARM(n) __attribute__((regparm(n)))
+F(REGPARM(3) int regWide(short a, double d, long long b, int c), return a + (int)d * 10 + (int)(b >> 32) * 100 + c * 1000;)
+F(REGPARM(3) long long regEnd(int a, int b, long long c, int d), return a + b * 10 + c * 100 + d * 1000;)
+F(REGPARM(1) int regOne(int* a, int b), return *a + b * 10;)
+#endif
+
 #ifdef CALLER
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
@@ -245,6 +253,12 @@ int check(void) {
   _Complex double w = complexD(3 * k, 4);
   if (__real__ z != 1 || __imag__ z != 2 || __real__ w != 3 || __imag__ w != 4) return 17;
   if (complexArg(z, w, 5) != 54321) return 18;
+#endif
+
+#ifdef REGPARM
+  if (regWide((short)k, 2, (3ll * k) << 32, 4) != 4321) return 26;
+  if (regEnd(1, 2 * k, 3, 4) != 4321) return 27;
+  if (regOne(&k, 2) != 21) return 28;
 #endif
   return 0;
 }

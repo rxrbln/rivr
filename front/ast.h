@@ -544,6 +544,7 @@ struct Func {
   bool softInline = false;  // C's inline: a larger budget, not a demand
   bool noinline = false;    // never inlined (C noinline attribute)
   bool cConv = false;       // 'fn cdecl'
+  u8 regparm = 0;           // C, i386: the integer words passed in registers
   bool cxx = false;         // C++: a block's value may be an object that lives on
   bool variadic = false;    // C function defined with '...'
   bool variant = false;     // the declaration of one with '...' for the calls of one signature

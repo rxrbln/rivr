@@ -707,7 +707,7 @@ struct Spec {
   Sym cleanup = 0;  // GNU C: the function called at the end of a variable's scope
   u32 mode = 0;     // bytes of __attribute__((mode)), of a typedef
   CxxClassTmpl* ctadTmpl = nullptr;
-  u8 store = K_NONE, rank = 0;
+  u8 store = K_NONE, rank = 0, regparm = 0;
 };
 
 struct CParser : ConstHooks {
@@ -885,6 +885,14 @@ struct CParser : ConstHooks {
   }
   bool isVla(Type* t) { return vlaOf(t) != nullptr; }
   u32 paramDepth = 0;  // in C's parameter lists
+  u32 regparmTok = 0;  // behind a 'regparm' that no function took yet
+  Loc regparmLoc;
+  void regparmTaken() {
+    if (!regparmTok)
+      return;
+    regparmTok = 0;
+    cError(regparmLoc, "'regparm' is only supported on functions");
+  }
   // t with arrays of unknown length for those of variable length, for function types
   Type* fixedType(Type* t) {
     if (t->kind != Type::Ptr && t->kind != Type::Array)
@@ -3150,6 +3158,12 @@ struct CParser : ConstHooks {
   void fnAttrs(Func* f, const Spec& sp, const Declor& d) {
     // a callee with '...' can not know the bytes to pop
     f->cConv |= sp.cConv || d.cConv || variadic(d.ty->elem);
+    if (sp.regparm) {
+      if (noproto(d.ty->elem))
+        cError(d.loc, "'regparm' needs a prototype");
+      f->regparm = sp.regparm;
+      regparmTok = 0;
+    }
     f->isConst |= sp.isConst;
     f->isPure |= sp.isPure;
     f->noinline |= sp.noinline;

@@ -538,8 +538,10 @@ part_plain() {
 		[ -f "$t" ] || continue
 		[ -e "$t" ] || continue
 		n=err-$(basename $t .rv)
-		# "// not-on: TARGET ..." leaves it out there
+		# "// not-on: TARGET ..." leaves it out there, "// only: TARGET ..." elsewhere
 		case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*) continue ;; esac
+		only=$(sed -n 's,^// only: *,,p' $t)
+		case " ${only:-$TARGET} " in *" $TARGET "*) ;; *) continue ;; esac
 		flags=$(sed -n 's,^// flags: *,,p' $t)
 		# "// runtime" compiles it with the runtime (lib/std.rv)
 		rt=

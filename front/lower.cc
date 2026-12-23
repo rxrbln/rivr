@@ -1683,6 +1683,14 @@ struct Lower {
     sigDone[g->index] = 1;
     bool mainVoid = g->ret->kind == Type::Void && std::string_view(S(g->name)) == "main";
     signature(g->ty, mainVoid, s);
+    if (g->regparm && !g->variadic && !g->variant) {
+      bool mem = s.sret;
+      for (Type* p : g->ty->params)
+        mem |= p->kind == Type::Struct;
+      if (mem)
+        errorAt(g->loc, "structures of a 'regparm' function are not supported yet");
+      i386Regs(s, g->regparm, true);
+    }
     // 'fn cdecl' where the functions pop their arguments: the caller does
     if (g->cConv && M.cc == CC_I386 && M.pe)
       s.pop = 0;
@@ -1878,6 +1886,8 @@ struct Lower {
     }
     if (e->k == EK::Addr) {
       bool fn = e->fn;
+      if (fn)
+        addressed(e);
       u32 idx = fn ? idOf(e->fn) : e->var ? idOf(e->var)
                                           : strIndex(e->sym);
       M.globals[gi].refs.push(GlobalRef{(u32)at, fn, idx, (i64)e->ival});
@@ -2857,9 +2867,19 @@ struct Lower {
     return a;
   }
 
+  // a call through the address would not know the convention
+  void addressed(const Expr* e) {
+    if (e->fn->regparm)
+      errorAt(e->loc, "the address of the 'regparm' function '%s' is not supported yet", S(e->fn->name));
+  }
+  Inst* fnAddr(const Expr* e) {
+    addressed(e);
+    return vnEmit(Op::Func, nullptr, nullptr, IT_W, idOf(e->fn));
+  }
+
   RIVR_NOINLINE Inst* addr(Expr* e) {
     switch (e->k) {
-    case EK::Name: return e->fn ? vnEmit(Op::Func, nullptr, nullptr, IT_W, idOf(e->fn)) : slotAddr(e->var);
+    case EK::Name: return e->fn ? fnAddr(e) : slotAddr(e->var);
     case EK::Call: {
       Inst* a = call(e);
       if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
@@ -2930,14 +2950,12 @@ struct Lower {
     case EK::Null: return cnst(0);
     case EK::Str: return vnEmit(Op::Global, nullptr, nullptr, IT_W, strIndex(e->sym));
     case EK::Addr: {
-      Inst* g = vnEmit(e->fn ? Op::Func : Op::Global, nullptr, nullptr, IT_W,
-                       e->fn ? idOf(e->fn) : e->var ? idOf(e->var)
-                                                    : strIndex(e->sym));
+      Inst* g = e->fn ? fnAddr(e) : vnEmit(Op::Global, nullptr, nullptr, IT_W, e->var ? idOf(e->var) : strIndex(e->sym));
       return e->ival ? bin(Op::Add, g, cnst((i64)e->ival)) : g;
     }
     case EK::Name:
       if (e->fn)
-        return vnEmit(Op::Func, nullptr, nullptr, IT_W, idOf(e->fn));
+        return fnAddr(e);
       if (e->var->value)
         return rval(e->var->value);
       if (e->var->mem)

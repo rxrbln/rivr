@@ -706,14 +706,32 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
       sp->cleanup = f;
     return;
   }
+  if (s == "regparm" && T.cc == CC_I386 && !T.pe && accept(T_LPAREN)) {
+    i64 n = constInt("a number of registers");
+    expect(T_RPAREN);
+    if (n < 0 || n > 3)
+      cError(al, "'regparm' takes 0 to 3 registers");
+    if (regparmTok != at)
+      regparmTaken();
+    if (!n)
+      return;
+    regparmTok = at;
+    regparmLoc = al;
+    if (sp)
+      sp->regparm = (u8)n;
+    return;
+  }
   if (s == "weak" && sp) {
     sp->weak = true;
     return;
   }
   // the functions' convention without it, 64-bit targets have only one; what a DLL has needs no mark
   if (((s == "stdcall" || s == "dllimport" || s == "dllexport") && T.pe) ||
-      ((s == "stdcall" || s == "fastcall" || s == "thiscall") && T.cc != CC_I386))
+      ((s == "stdcall" || s == "fastcall" || s == "thiscall" || s == "regparm") && T.cc != CC_I386)) {
+    if (k() == T_LPAREN)
+      skipParens();
     return;
+  }
   for (const char* m : missingAttrs)
     if (s == m)
       cError(al, "the attribute '%s' is not supported yet", m);
@@ -7119,8 +7137,10 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
     if (!cxx)
       bind(strtab.intern(f.name), Ent::Typedef, f.ty, Loc());
   while (at < toks.n)
-    if (!accept(T_SEMI))
+    if (!accept(T_SEMI)) {
       declaration(nullptr);
+      regparmTaken();
+    }
   if (cxx)
     cxxDefinePending(nullptr);
   if (tlsInitFn)

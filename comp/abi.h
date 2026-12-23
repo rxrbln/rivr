@@ -77,5 +77,31 @@ struct AbiSig {
 };
 
 void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig);
+// up to n words of integers in eax, edx, ecx; whole: a 64-bit one that does not fit ends them (GCC's regparm)
+template <class Sig>
+void i386Regs(Sig& sig, u32 n, bool whole) {
+  for (const ArgLoc& l : sig.locs)
+    if (!l.stack)
+      return;
+  Vec<u32> sz;
+  for (u32 k = 0; k < sig.locs.n; k++)
+    sz.push((k + 1 < sig.locs.n ? (u32)sig.locs[k + 1].off : sig.argStack) - (u32)sig.locs[k].off);
+  u32 reg = 0, st = 0;
+  for (u32 k = 0, p = 0; k < sig.locs.n; k++) {
+    ArgLoc& l = sig.locs[k];
+    if (whole && p < sig.locFirst.n && sig.locFirst[p] == k) {
+      u32 end = ++p < sig.locFirst.n ? sig.locFirst[p] : sig.locs.n;
+      if (!l.fp && reg + end - k > n)
+        reg = n;
+    }
+    l.stack = l.fp || sz[k] != 4 || reg >= n;
+    l.off = l.stack ? (i32)st : 0;
+    if (l.stack)
+      st += sz[k];
+    else
+      l.reg = reg++;
+  }
+  sig.argStack = st;
+}
 // internal non-escaping i386 functions: up to 3 integer words in eax, edx, ecx
 void i386Regparm(IRModule& M);

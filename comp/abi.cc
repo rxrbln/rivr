@@ -1375,24 +1375,7 @@ void i386Regparm(IRModule& M) {
   for (IRFunc* f : M.funcs) {
     if (f->exported || !f->blocks.n || (M.hasMain && f->index == M.mainIdx) || esc[f->index] || f->sret || f->variadic || (f->abi.pop && !M.pe) || !f->abi.locs.n)
       continue;
-    CallSig& sig = f->abi;
-    Vec<u32> sz;
-    for (u32 k = 0; k < sig.locs.n; k++)
-      sz.push((k + 1 < sig.locs.n ? (u32)sig.locs[k + 1].off : sig.argStack) - (u32)sig.locs[k].off);
-    u32 reg = 0, st = 0;
-    for (u32 k = 0; k < sig.locs.n; k++) {
-      ArgLoc& l = sig.locs[k];
-      if (!l.fp && sz[k] == 4 && reg < 3) {
-        l.stack = false;
-        l.reg = reg++;
-        l.off = 0;
-      } else {
-        l.stack = true;
-        l.off = (i32)st;
-        st += sz[k];
-      }
-    }
-    sig.argStack = st;
-    sig.pop = 0;
+    i386Regs(f->abi, 3, false);
+    f->abi.pop = 0;
   }
 }
