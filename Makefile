@@ -4,7 +4,9 @@
 
 CXX ?= g++
 CXXFLAGS ?= -O2 -g
-RIVR_CXXFLAGS := $(CXXFLAGS) -I. -Icomp -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables
+# -ffp-contract=off: the compiler's own arithmetic is the same on hosts with
+# and without fused multiply-add, and with it the code it writes
+RIVR_CXXFLAGS := $(CXXFLAGS) -I. -Icomp -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables -ffp-contract=off
 
 ALL_BACKENDS := alpha arm arm32 avr bfin bpf hppa i860 ia64 m68k mips ppc riscv sh sparc x86
 BACKENDS ?= $(ALL_BACKENDS)

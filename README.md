@@ -400,9 +400,12 @@ arguments open (g++ evaluates the last first on x86-64, clang++ the first),
 so no call creates two instructions or registers in its arguments: the
 instruction selectors' `v` and `reg` return a register that is assigned
 where the `put` helper takes it (`LazyReg`, `VReg` in `codegen/isel.h`),
-the IR builders' operands are statements of their own. `tests/argorder.sh`
-searches the sources for such calls (a tool on clang's libraries,
-`tests/argorder.cc`, built by the script; not part of `make test`).
+the IR builders' operands are statements of their own. Constant folding
+gives a NaN result the bits of x86's SSE unit on every host, and the
+compiler is built with `-ffp-contract=off`. `tests/argorder.sh` searches the
+sources for such calls (a tool on clang's libraries, `tests/argorder.cc`,
+built by the script; not part of `make test`). A compiler built for i386
+with x87 arithmetic still decides differently in some programs.
 
 `make test-posix` builds the host utilities and runs `tests/posix/cases.sh`.
 Cases cover shell expansion, redirection and pipeline status, `printf`

@@ -172,11 +172,29 @@ static bool foldF(Op op, F x, F y, u8 ty, i64& r) {
   }
 }
 
+// A NaN result as x86's SSE unit gives it, whatever the host's unit does:
+// the first NaN operand made quiet, else the default NaN with the sign set
+static i64 nanResult(u8 ty, i64 a, i64 b, i64 r) {
+  u32 n = floatBits(ty), m = n == 64 ? 52 : n == 32 ? 23
+                                                    : 10;
+  u64 frac = lowMask(m), exp = lowMask(n - 1) & ~frac, quiet = 1ull << (m - 1);
+  auto nan = [&](i64 v) { return ((u64)v & exp) == exp && ((u64)v & frac); };
+  if (!nan(r))
+    return r;
+  u64 v = nan(a) ? (u64)a | quiet : nan(b) ? (u64)b | quiet
+                                           : exp | quiet | 1ull << (n - 1);
+  return (i64)(v & lowMask(n));
+}
+
 bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r, u32 cmpBits) {
-  if (ty == IT_F32 || ty == IT_F16)
-    return foldF<float>(op, (float)decodeFloat(ty, a), (float)decodeFloat(ty, b), ty, r);
-  if (ty == IT_F64)
-    return foldF<double>(op, decodeFloat(ty, a), decodeFloat(ty, b), ty, r);
+  if (ty == IT_F32 || ty == IT_F16 || ty == IT_F64) {
+    if (!(ty == IT_F64 ? foldF<double>(op, decodeFloat(ty, a), decodeFloat(ty, b), ty, r)
+                       : foldF<float>(op, (float)decodeFloat(ty, a), (float)decodeFloat(ty, b), ty, r)))
+      return false;
+    if (op == Op::FAdd || op == Op::FSub || op == Op::FMul || op == Op::FDiv)
+      r = nanResult(ty, a, b, r);
+    return true;
+  }
   if (isFloatTy(ty))
     return false;
   if (op == Op::UAddSat) {

@@ -7241,6 +7241,28 @@ both in `-Wall`) see only two modifications of one scalar in an expression
 and find none of this; clang's `-Wbitwise-instead-of-logical` finds `|`
 between two calls.
 
+The compiler's own floating-point arithmetic is the other host property:
+
+- a constant fold that gives a NaN takes its bits from the host's unit
+  (x86's SSE: the first NaN operand made quiet, else a negative quiet NaN;
+  Arm, RISC-V and Alpha: a positive one). `foldBinary` now gives SSE's bits
+  on every host (Intel SDM volume 1, table 4-7). rivr built for Alpha and
+  run under qemu wrote other images for `float`, `fpstack` and
+  `opt/vfsearch`; now none differs on x86-64, ppc, arm64, rv64 and i386;
+- a host compiler that contracts `a * b + c` (GCC's default for GNU C++
+  where the host has a fused multiply-add, as AArch64) changed the last
+  bits of the compiler's cost and frequency arithmetic: built with `-mfma`
+  on x86-64, 11 programs for x86-64, 10 for ppc and 7 for arm64 differed.
+  The Makefile builds with `-ffp-contract=off`; none differs.
+
+Still open: a compiler built for i386 with x87 arithmetic (`g++ -m32`, as
+`make cross`) keeps intermediate results in 80 bits and decides differently
+(39 of 730 programs for x86-64, 34 of 717 for ppc, 11 for arm64, 58 for
+rv64, 62 for i386); built with `-msse2 -mfpmath=sse` it writes the same
+images as the x86-64 build in all of them. The C front end's `long double`
+constants do not use the host's `long double` (the exact evaluator of
+`comp/real.cc`).
+
 `tests/run.sh` runs each mode of each target and level (plain with the
 error, warning and debug tests, `base`, `soft`, `pic`, `cpu`, `ext`, `obj`,
 `shared`, `jit`, the further levels) and the target-independent `ir`,
