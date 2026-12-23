@@ -9008,6 +9008,7 @@ RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
     ifConvert();
     if (f->cfgEpoch != c5) {
       clean();
+      mergeBlocks();
       simplify();
       clean();
     } else if (f->cfgEpoch != c4)
