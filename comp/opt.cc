@@ -2397,7 +2397,7 @@ bool Opt::simplifyInst(Inst* i) {
           Inst* u = a->users[j];
           seen += u->op != Op::DbgValue;
           if (u != i && u->op == Op::Mul && u->args[0] == a && isK(u->args[1], k))
-            return toUnary(i, Op::Neg, insertAt(i->bb, indexOf(i->bb, i), Op::Mul, IT_W, i->loc, a, entryConst(f, i, k, IT_W)));
+            return toUnary(i, Op::Neg, opBefore(i, Op::Mul, a, entryConst(f, i, k, IT_W)));
         }
       }
       break;
