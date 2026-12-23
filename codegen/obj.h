@@ -219,10 +219,16 @@ struct ObjTarget {
   u64 pageSize = 4096;
   bool bigEndian = false;
   // --- identity and ABI ---
-  bool is64 = true;     // ELF class and pointer size
+  bool is64 = true;     // general registers of 64 bits; pointers and ELF class too without ptr32
   bool word16 = false;  // words and pointers of 16 bits (AVR), in an ELF32
+  // pointers of 32 bits in 64-bit registers (ILP32), in an ELF32; a register
+  // holds them zero extended, with ptrSigned sign extended (as MIPS n32)
+  bool ptr32 = false, ptrSigned = false;
+  // the width of a register (spills, frames, argument words) and of an address in memory
   u32 wordBits() const { return word16 ? 16 : is64 ? 64
                                                    : 32; }
+  u32 ptrBits() const { return ptr32 ? 32 : wordBits(); }
+  bool elf64() const { return is64 && !ptr32; }
   // --- DWARF call frame ---
   // DWARF call frame description: stack pointer and return address columns,
   // CFA = SP + cfaEntry at entry; x86 keeps the return address at CFA - 8
@@ -310,7 +316,7 @@ struct ObjTarget {
   // (changed here by what the type implies)
   virtual u16 coffReloc(const Reloc& r, i64& addend) { return 0; }
   // r_info of a relocation to symbol sym (MIPS64 little endian differs)
-  virtual u64 elfRelInfo(u32 sym, u32 type) { return is64 ? (u64)sym << 32 | type : sym << 8 | (type & 0xff); }
+  virtual u64 elfRelInfo(u32 sym, u32 type) { return elf64() ? (u64)sym << 32 | type : sym << 8 | (type & 0xff); }
   // an address word in data of address S (AVR: functions as word addresses)
   virtual u64 addrWord(u64 S, u8 skind) { return S; }
   virtual u32 dwarfReg(u32 r) = 0;

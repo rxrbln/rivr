@@ -50,7 +50,7 @@ void checkDefined(const Obj& o, const ObjTarget& T) {
 void link(Obj& o, ObjTarget& T, const Layout& L) {
   // a 32-bit target's addresses wrap: a displacement may point below its
   // symbol (an induction variable's bias) and is still an address
-  u64 wrap = T.wordBits() == 32 ? 0xffffffffull : ~0ull;
+  u64 wrap = T.ptrBits() == 32 ? 0xffffffffull : ~0ull;
   o.gpVA = layoutAddr(o, L, LS_GP);
   o.tdataVA = L.tdataVA;
   o.tlsMemsz = L.tlsMemsz;
@@ -63,7 +63,7 @@ void link(Obj& o, ObjTarget& T, const Layout& L) {
     u64 S = symAddr(o, L, r.skind, r.sym) + r.addend;
     Vec<u8>& sec = r.sect == Global::RELRO ? o.relro : r.sect == Global::TDATA ? o.tdata
                                                                                : o.data;
-    setN(sec.p + r.off, T.addrWord(S, r.skind), T.wordBits() / 8, T.bigEndian);
+    setN(sec.p + r.off, T.addrWord(S, r.skind), T.ptrBits() / 8, T.bigEndian);
   }
 }
 

@@ -6,7 +6,7 @@
 namespace rivr_c {
 
 Type* CParser::wideType(bool sign, const Loc& l) {
-  if (types.ptrBytes != 8)
+  if (T.wordBits() != 64)
     cError(l, "__int128 is not supported on target '%s'", T.name);
   Type*& t = wideTypes[sign];
   if (t)

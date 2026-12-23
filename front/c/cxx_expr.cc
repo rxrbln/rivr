@@ -1332,7 +1332,7 @@ Expr* CParser::overflowBuiltin(std::string_view n, const Loc& l) {
       ov = op == T_PLUS ? rel(T_LT, get(res), get(a)) : rel(T_LT, get(a), get(b));
     else
       ov = rel(T_LT, bin(T_AMP, bin(T_CARET, get(res), get(a)), bin(T_CARET, get(op == T_PLUS ? res : a), get(b))), num(0, rt, l));
-  } else if (u32 regs = types.ptrBytes * 8; need <= 32 || (need <= 64 && (regs == 64 || max > 32 || op != T_STAR))) {
+  } else if (u32 regs = T.wordBits(); need <= 32 || (need <= 64 && (regs == 64 || max > 32 || op != T_STAR))) {
     // exact in a signed type
     Type* wt = need <= 32 ? types.ti32 : types.ti64;
     Expr *a = cast(e[0], wt), *b = cast(e[1], wt);

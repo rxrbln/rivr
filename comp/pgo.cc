@@ -278,7 +278,7 @@ void pgoInstrument(IRModule& M, const char* path) {
   }
   padTo(buf.data, alignUp(buf.data.n, 8));
   for (const FnRec& r : fns) {
-    u32 refOff = buf.data.n;
+    u32 refOff = buf.data.n + (be ? wb - M.ptrBits / 8 : 0);
     putPad(buf.data, wb);
     buf.refs.push(GlobalRef{refOff, true, r.fi, 0});
     if (wb < 8)

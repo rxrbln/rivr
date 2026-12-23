@@ -9,7 +9,7 @@
 namespace {
 
 constexpr u8 RVIR_MAGIC[4] = {'R', 'V', 'I', 'R'};
-constexpr u32 RVIR_VERSION = 9;
+constexpr u32 RVIR_VERSION = 10;
 
 enum InstFlag : u8 {
   IF_SIGN = 1u << 0,
@@ -220,7 +220,7 @@ struct Codec {
 };
 
 struct Header {
-  u8 wordBits = 0, cc = 0, abiExt = 0;
+  u8 wordBits = 0, ptrBits = 0, cc = 0, abiExt = 0;
   bool bigEndian = false, pe = false, regStack = false;
   bool ownHelpers = false, hasMain = false, debug = false, lib = false;
   u64 features = 0;
@@ -237,6 +237,7 @@ RIVR_NOINLINE void codecHeader(Codec& c, Header& h) {
   if (!c.write && ver != RVIR_VERSION)
     c.bad("unsupported version");
   h.wordBits = c.u8b(h.wordBits);
+  h.ptrBits = c.u8b(h.ptrBits);
   h.bigEndian = c.flag(h.bigEndian);
   h.cc = c.u8b(h.cc);
   h.abiExt = c.u8b(h.abiExt);
@@ -830,11 +831,11 @@ bool isIRFile(const char* path) {
 
 bool writeIR(const char* path, const IRModule& M, bool lib, const Vec<u8>* keep) {
   Codec c(true);
-  codecBody(c, const_cast<IRModule&>(M), M.wordBits / 8, M.debug, M.debug, keep);
+  codecBody(c, const_cast<IRModule&>(M), M.ptrBits / 8, M.debug, M.debug, keep);
   Vec<u8> body = std::move(c.buf);
   c.buf.clear();
 
-  Header h{(u8)M.wordBits, M.cc, M.abiExt, M.bigEndian, M.pe, M.regStack,
+  Header h{(u8)M.wordBits, (u8)M.ptrBits, M.cc, M.abiExt, M.bigEndian, M.pe, M.regStack,
            M.ownHelpers, M.hasMain, M.debug, lib, M.features, M.mainIdx, M.ehFrame};
   codecHeader(c, h);
   c.u32v(c.syms.n);
@@ -869,7 +870,7 @@ void readIR(const char* path, IRModule& M, const Target& T, bool lib, u64 featur
   M.mainIdx = h.mainIdx;
   M.ehFrame = h.ehFrame;
 
-  if (h.wordBits != T.wordBits() || h.bigEndian != T.bigEndian || h.cc != T.cc ||
+  if (h.wordBits != T.wordBits() || h.ptrBits != T.ptrBits() || h.bigEndian != T.bigEndian || h.cc != T.cc ||
       h.abiExt != T.abiExt || h.pe != T.pe || h.regStack != T.regStack)
     fatal("IR file '%s' was compiled for a different target/ABI", path);
   if (!lib && !M.hasMain)
@@ -894,7 +895,7 @@ void readIR(const char* path, IRModule& M, const Target& T, bool lib, u64 featur
     srcFiles.push(SrcFile{S(nm), "", 0, false, false});
   }
 
-  codecBody(c, M, h.wordBits / 8, hasDbg, wantDbg && hasDbg, nullptr);
+  codecBody(c, M, h.ptrBits / 8, hasDbg, wantDbg && hasDbg, nullptr);
   c.chk(c.pos == len);
   free(raw);
   for (IRFunc* f : M.funcs)

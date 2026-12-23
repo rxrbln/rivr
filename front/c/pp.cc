@@ -1786,7 +1786,7 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   auto isTarget = [&](std::string_view p) {
     return n == p || (n.size() > p.size() && n.substr(0, p.size()) == p && n[p.size()] == '-');
   };
-  bool w64 = T.wordBits() == 64, l64 = w64 && !T.pe;
+  bool p64 = T.ptrBits() == 64, l64 = p64 && !T.pe;
   bool atomics = hasAtomics(T.features);
   for (const char* s : {"__STDC__", "__STDC_HOSTED__", "__STDC_NO_COMPLEX__", "__STDC_NO_THREADS__", "__rivr__"})
     def(s);
@@ -1906,7 +1906,7 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__GCC_ATOMIC_POINTER_LOCK_FREE", "2");
   if (T.pe) {
     def("_WIN32");
-    if (w64)
+    if (p64)
       def("_WIN64");
   } else if (T.macho) {
     def("__APPLE__");
@@ -1921,14 +1921,14 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__SIZEOF_INT__", "4");
   def("__SIZEOF_LONG__", l64 ? "8" : "4");
   def("__SIZEOF_LONG_LONG__", "8");
-  def("__SIZEOF_POINTER__", w64 ? "8" : "4");
-  def("__SIZE_TYPE__", l64 ? "unsigned long" : w64 ? "unsigned long long"
+  def("__SIZEOF_POINTER__", p64 ? "8" : "4");
+  def("__SIZE_TYPE__", l64 ? "unsigned long" : p64 ? "unsigned long long"
                                                    : "unsigned int");
-  def("__PTRDIFF_TYPE__", l64 ? "long" : w64 ? "long long"
+  def("__PTRDIFF_TYPE__", l64 ? "long" : p64 ? "long long"
                                              : "int");
-  def("__UINTPTR_TYPE__", l64 ? "unsigned long" : w64 ? "unsigned long long"
+  def("__UINTPTR_TYPE__", l64 ? "unsigned long" : p64 ? "unsigned long long"
                                                       : "unsigned int");
-  def("__INTPTR_TYPE__", l64 ? "long" : w64 ? "long long"
+  def("__INTPTR_TYPE__", l64 ? "long" : p64 ? "long long"
                                             : "int");
   def("__INTMAX_TYPE__", l64 ? "long" : "long long");
   def("__UINTMAX_TYPE__", l64 ? "unsigned long" : "unsigned long long");
@@ -1943,9 +1943,9 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
                                                           : "2147483647");
   def("__WCHAR_MIN__", T.pe || cUnsignedWchar(T) ? "0" : "(-__WCHAR_MAX__ - 1)");
   def("__WCHAR_WIDTH__", T.pe ? "16" : "32");
-  def("__SIZE_MAX__", l64 ? "18446744073709551615UL" : w64 ? "18446744073709551615ULL"
+  def("__SIZE_MAX__", l64 ? "18446744073709551615UL" : p64 ? "18446744073709551615ULL"
                                                            : "4294967295U");
-  def("__PTRDIFF_MAX__", l64 ? "9223372036854775807L" : w64 ? "9223372036854775807LL"
+  def("__PTRDIFF_MAX__", l64 ? "9223372036854775807L" : p64 ? "9223372036854775807LL"
                                                             : "2147483647");
   def("__FLT_RADIX__", "2");
   def("__FLT_MANT_DIG__", "24");
@@ -2002,8 +2002,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   num("__SIZEOF_FLOAT__", 4);
   num("__SIZEOF_DOUBLE__", 8);
   num("__SIZEOF_LONG_DOUBLE__", cLongDouble(T).bits / 8);
-  num("__SIZEOF_SIZE_T__", w64 ? 8 : 4);
-  num("__SIZEOF_PTRDIFF_T__", w64 ? 8 : 4);
+  num("__SIZEOF_SIZE_T__", p64 ? 8 : 4);
+  num("__SIZEOF_PTRDIFF_T__", p64 ? 8 : 4);
   num("__SIZEOF_WCHAR_T__", T.pe ? 2 : 4);
   num("__SIZEOF_WINT_T__", T.pe ? 2 : 4);
   num("__BIGGEST_ALIGNMENT__", cMaxAlign(T));
@@ -2021,10 +2021,10 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__LDBL_HAS_INFINITY__", "1");
   def("__LDBL_HAS_QUIET_NAN__", "1");
   def("__LDBL_HAS_DENORM__", "1");
-  def("__SIZE_WIDTH__", w64 ? "64" : "32");
-  def("__PTRDIFF_WIDTH__", w64 ? "64" : "32");
-  def("__INTPTR_WIDTH__", w64 ? "64" : "32");
-  def("__UINTPTR_WIDTH__", w64 ? "64" : "32");
+  def("__SIZE_WIDTH__", p64 ? "64" : "32");
+  def("__PTRDIFF_WIDTH__", p64 ? "64" : "32");
+  def("__INTPTR_WIDTH__", p64 ? "64" : "32");
+  def("__UINTPTR_WIDTH__", p64 ? "64" : "32");
   def("__SCHAR_WIDTH__", "8");
   def("__SHRT_WIDTH__", "16");
   def("__INT_WIDTH__", "32");

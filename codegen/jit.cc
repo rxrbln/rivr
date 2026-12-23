@@ -99,13 +99,12 @@ void enableHostExts(Target& T, bool allowWide) {
   }
   // Note: avoid enabling VEX (AVX/FMA) for in-process 128-bit JIT unless allowWide is set,
   // because mixing legacy SSE host code with VEX without vzeroupper incurs SSE-AVX transition penalties.
-  if (hasAvx2) {
+  if (hasAvx2)
     T.enableExt({"avx2"});
-  } else if (hasSse42) {
+  else if (hasSse42)
     T.enableExt({"sse4.2"});
-  } else if (hasSse41) {
+  else if (hasSse41)
     T.enableExt({"sse4.1"});
-  }
 #else
   (void)T;
   (void)allowWide;
@@ -311,7 +310,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
           u64 S = (u64)(uintptr_t)extWords[k] + r.addend;
           Vec<u8>& sec = r.sect == Global::RELRO ? o.relro : r.sect == Global::TDATA ? o.tdata
                                                                                      : o.data;
-          setN(sec.p + r.off, T.addrWord(S, r.skind), T.wordBits() / 8, T.bigEndian);
+          setN(sec.p + r.off, T.addrWord(S, r.skind), T.ptrBits() / 8, T.bigEndian);
         }
   };
 

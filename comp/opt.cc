@@ -299,7 +299,7 @@ RIVR_NOINLINE bool Opt::foldLoad(Inst* i) {
   i64 off;
   Inst* b = addrBase(i->args[0], off);
   u64 v;
-  if (i->ty == IT_W && i->size * 8u == M.wordBits) {
+  if (i->ty == IT_W && i->size * 8u == M.ptrBits && (M.ptrBits == M.wordBits || i->sign == M.ptrSigned)) {
     u32 fnIdx = 0;
     Inst* seen[8];
     if (rodataFunc(b, off, fnIdx, 0, seen, 0) && !(M.funcs[fnIdx]->imported && (M.dynamic || M.funcs[fnIdx]->weak))) {
@@ -331,11 +331,11 @@ RIVR_NOINLINE bool Opt::devirtCall(Inst* i) {
   if (!M.hasMain || i->args.n < 2 || (u32)i->imm >= M.sigs.n)
     return false;
   Inst* ld = i->args[0];
-  if (ld->op != Op::Load || ld->vol || ld->tc != TC_RO || ld->ty != IT_W || ld->size * 8u != M.wordBits)
+  if (ld->op != Op::Load || ld->vol || ld->tc != TC_RO || ld->ty != IT_W || ld->size * 8u != M.ptrBits)
     return false;
   i64 off = 0;
   addrBase(ld->args[0], off);
-  if (off < 0 || (u64)off % (M.wordBits / 8) != 0)
+  if (off < 0 || (u64)off % (M.ptrBits / 8) != 0)
     return false;
   const CallSig& sig = M.sigs[(u32)i->imm];
   u32 cand = ~0u;
@@ -370,8 +370,13 @@ RIVR_NOINLINE bool Opt::devirtCall(Inst* i) {
 }
 
 namespace {
-RIVR_NOINLINE static Opt::ValBounds boundsOfCore(u32 W, Inst* x, const Opt::ValBounds* tab, u32 ntab,
+// of an address in a register, narrower than it
+Opt::ValBounds pointerBounds(const IRModule& M) {
+  return Opt::ValBounds{(u8)(M.ptrSigned ? M.wordBits : M.ptrBits), (u8)(M.ptrBits + !M.ptrSigned)};
+}
+RIVR_NOINLINE static Opt::ValBounds boundsOfCore(const IRModule& M, Inst* x, const Opt::ValBounds* tab, u32 ntab,
                                                  Opt::ValBounds (*argFn)(Inst*, void*), void* ctx) {
+  const u32 W = M.wordBits;
   auto arg = [&](u32 k) -> Opt::ValBounds {
     Inst* a = x->args[k];
     if (tab)
@@ -423,6 +428,11 @@ RIVR_NOINLINE static Opt::ValBounds boundsOfCore(u32 W, Inst* x, const Opt::ValB
     Opt::ValBounds a = arg(0), b = arg(1);
     u = max2(a.u, b.u) + 1;
     s = max2(a.s, b.s) + 1;
+    if (x->ptr && x->noOvf) {
+      Opt::ValBounds p = pointerBounds(M);
+      u = min2(u, p.u);
+      s = min2(s, p.s);
+    }
     break;
   }
   case Op::Sub: {  // c - x of an x at most c is at most c
@@ -578,7 +588,8 @@ RIVR_NOINLINE static Opt::ValBounds boundsOfCore(u32 W, Inst* x, const Opt::ValB
     s = W;
   return Opt::ValBounds{(u8)u, (u8)s};
 }
-static bool leafBounds(u32 W, Inst* x, Opt::ValBounds& out) {
+static bool leafBounds(const IRModule& M, Inst* x, Opt::ValBounds& out) {
+  const u32 W = M.wordBits;
   Op op = x->op;
   if (op == Op::Const) {
     u32 u = x->imm >= 0 ? (x->imm ? 64u - (u32)__builtin_clzll((u64)x->imm) : 0u) : W;
@@ -603,6 +614,10 @@ static bool leafBounds(u32 W, Inst* x, Opt::ValBounds& out) {
                            : Opt::ValBounds{(u8)W, (u8)W};
     return true;
   }
+  if (M.ptrBits < W && (op == Op::Slot || op == Op::Global || op == Op::Func)) {
+    out = pointerBounds(M);
+    return true;
+  }
   if (op == Op::Slot || op == Op::Global || op == Op::Func ||
       op == Op::Call || op == Op::CallInd || op == Op::Syscall) {
     out = Opt::ValBounds{(u8)W, (u8)W};
@@ -613,7 +628,7 @@ static bool leafBounds(u32 W, Inst* x, Opt::ValBounds& out) {
 }  // namespace
 
 Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ctx) {
-  return boundsOfCore(M.wordBits, x, nullptr, 0, argFn, ctx);
+  return boundsOfCore(M, x, nullptr, 0, argFn, ctx);
 }
 
 void Opt::computeBounds() {
@@ -643,13 +658,13 @@ void Opt::computeBounds() {
       if (x->dead || x->ty != IT_W || !hasRealUser(x))
         continue;
       ValBounds leaf;
-      if (leafBounds(W, x, leaf)) {
+      if (leafBounds(M, x, leaf)) {
         byteP[x->id] = 3;
         btabP[x->id] = leaf;
         continue;
       }
       Op op = x->op;
-      ValBounds v = boundsOfCore(W, x, btabP, n, nullptr, nullptr);
+      ValBounds v = boundsOfCore(M, x, btabP, n, nullptr, nullptr);
       if (op == Op::Phi) {
         bool back = false;
         for (Inst* a : x->args)
@@ -695,7 +710,7 @@ void Opt::computeBounds() {
   };
   while (wlN) {
     Inst* x = wlP[--wlN];
-    ValBounds v = boundsOfCore(W, x, btabP, n, nullptr, nullptr);
+    ValBounds v = boundsOfCore(M, x, btabP, n, nullptr, nullptr);
     ValBounds prev = btabP[x->id];
     if (x->op == Op::Phi) {
       if (hasInd && indW.p[x->id]) {
@@ -737,7 +752,7 @@ Opt::ValBounds Opt::bounds(Inst* x) {
   if (x->ty != IT_W)
     return ValBounds{W, W};
   ValBounds leaf;
-  if (leafBounds(W, x, leaf))
+  if (leafBounds(M, x, leaf))
     return leaf;
   if (wEpoch != irEpoch && !(wKeep && wEpoch))
     computeBounds();
@@ -763,7 +778,7 @@ Opt::ValBounds Opt::boundsTo(Inst* x, u32 depth) {
     u32 d;
   } ctx{this, depth - 1};
   return boundsOfCore(
-      W, x, nullptr, 0, [](Inst* a, void* c) { return ((Ctx*)c)->o->boundsTo(a, ((Ctx*)c)->d); }, &ctx);
+      M, x, nullptr, 0, [](Inst* a, void* c) { return ((Ctx*)c)->o->boundsTo(a, ((Ctx*)c)->d); }, &ctx);
 }
 
 // masked compare (x & m) == c (or !=) as a range compare when the matching
@@ -2898,6 +2913,7 @@ bool Opt::reassociateByRank() {
         acc = emit(r->op, acc, sorted[p], b, j, r->loc);
         if (r->op == Op::Add && r->ptr && (hasPtr || p + 1 == sorted.n))
           acc->ptr = true;
+        acc->noOvf = acc->ptr && r->noOvf && p + 1 == sorted.n;
       }
       replace(r, acc);
       place(b, lo, k, j);
@@ -6486,7 +6502,9 @@ u32 Opt::needs(Inst* u, u32 k, u32 du) {
   case Op::LeS:
   case Op::LtU:
   case Op::LeU: return u->imm ? (u32)u->imm : W;
-  case Op::Store: return k ? u->size * 8u : W;
+  // an address counts modulo 2^ptrBits
+  case Op::Load: return M.ptrBits;
+  case Op::Store: return k ? u->size * 8u : M.ptrBits;
   case Op::Ret: return !k && f->abi.retBits ? f->abi.retBits : W;
   case Op::Call:
   case Op::CallInd: {
@@ -6592,8 +6610,8 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
       return;
     }
     if (op == Op::Store) {
-      if (na >= 1 && ap[0]->ty == IT_W && demP[ap[0]->id] < W)
-        pushArg(ap[0], W);
+      if (na >= 1 && ap[0]->ty == IT_W && demP[ap[0]->id] < M.ptrBits)
+        pushArg(ap[0], M.ptrBits);
       if (na >= 2 && ap[1]->ty == IT_W) {
         u32 n = u->size * 8u;
         if (n > demP[ap[1]->id])
@@ -6601,7 +6619,12 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
       }
       return;
     }
-    if (op == Op::CondBr || op == Op::Switch || op == Op::Syscall || op == Op::Load || op == Op::VLoad || (isCmp(op) && !u->imm)) {
+    if (op == Op::Load) {
+      if (demP[ap[0]->id] < M.ptrBits)
+        pushArg(ap[0], M.ptrBits);
+      return;
+    }
+    if (op == Op::CondBr || op == Op::Switch || op == Op::Syscall || op == Op::VLoad || (isCmp(op) && !u->imm)) {
       for (u32 k = 0; k < na; k++) {
         Inst* a = ap[k];
         if (a->ty == IT_W && demP[a->id] < W)
@@ -6738,9 +6761,13 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
       wEpoch = irEpoch;
     propagate();
   }
+  // (an address of narrowed terms is no pointer's extension any more)
   for (Inst* i : narrowList)
-    if (!i->dead && demP[i->id] < W)
+    if (!i->dead && demP[i->id] < W) {
       i->lowBits = demP[i->id];
+      if (i->ptr)
+        i->noOvf = false;
+    }
   trimScratchVec(narrowList);
   if (setZero)
     setZeroAbove();

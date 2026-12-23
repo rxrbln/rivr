@@ -302,7 +302,7 @@ struct Inst {
   bool sign = false;
   bool dead = false;
   bool vol = false;  // Load, Store: volatile, kept as written and ordered with all memory accesses; Call, CallInd: of a noexcept function, an exception ends the program
-  bool ptr = false;  // Eq, Ne: of pointers; Add: inbounds pointer offset; DivS, DivU: exact (a pointer difference); VLoad, VStore: alias-guarded loop (distinct bases disjoint across copies)
+  bool ptr = false;  // Eq, Ne: of pointers; Add: inbounds pointer offset, with noOvf the pointer extended from ptrBits; DivS, DivU: exact (a pointer difference); VLoad, VStore: alias-guarded loop (distinct bases disjoint across copies)
   u8 tc = TC_ANY;    // Load, Store: TypeClass of the source access
   u32 id = 0;
   u8 lowBits = 0;      // -O1: users read only this many low bits, 0 if unknown
@@ -976,6 +976,11 @@ struct IRModule {
   bool wrapv = false;        // -fwrapv: signed overflow is defined in C
   bool strictAlias = false;  // -fstrict-aliasing: TypeClass disambiguates (-O2)
   u32 wordBits = 64;         // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
+  // the width of addresses (ObjTarget::ptrBits): narrower than the word, a
+  // pointer's value is its extension (zero, sign with ptrSigned), and the
+  // address operand of an access counts modulo 2^ptrBits
+  u32 ptrBits = 64;
+  bool ptrSigned = false;
   // the alignment frames keep, and that slots may claim (larger where the
   // backend realigns frames without alloca): above it alignSlots' rounding
   u32 stackAlign = 16, slotAlign = 16;

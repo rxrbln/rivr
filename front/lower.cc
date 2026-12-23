@@ -837,7 +837,7 @@ struct Lower {
         Global& g = M.globals.add();
         g.name = strtab.intern("__rv_eh_frame");
         g.sect = Global::RELRO;
-        g.align = M.wordBits / 8;
+        g.align = M.ptrBits / 8;
         M.ehFrame = (i32)M.globals.n - 1;
       }
       return vnEmit(Op::Global, nullptr, nullptr, IT_W, M.ehFrame);
@@ -1143,9 +1143,33 @@ struct Lower {
     }
     if ((isCmp(v->op) || isFCmp(v->op)) && (!sign || bits > 1))
       return v;
+    // an address within an object
+    if (v->op == Op::Add && v->ptr && v->noOvf && bits == M.ptrBits && sign == M.ptrSigned)
+      return v;
     return vnEmit(op, v, nullptr, IT_W, bits);
   }
-  Inst* norm(Inst* v, Type* t) { return t->isInt() ? normBits(v, t->bits, t->sign) : v; }
+  static bool isAddr(Type* t) { return t->kind == Type::Ptr || t->kind == Type::Fn; }
+  Inst* norm(Inst* v, Type* t) {
+    return t->isInt() ? normBits(v, t->bits, t->sign) : isAddr(t) ? normBits(v, M.ptrBits, M.ptrSigned)
+                                                                  : v;
+  }
+  // the address v as an access needs it: modulo 2^ptrBits
+  Inst* place(Inst* v) { return M.ptrBits < M.wordBits && (v->op == Op::ZExt || v->op == Op::SExt) && v->imm >= M.ptrBits ? v->args[0] : v; }
+  // base + off as a pointer; exact: neither leaves the address space
+  RIVR_NOINLINE Inst* pointer(Inst* base, Inst* off, bool exact, u32 bound = 0) {
+    bool narrow = M.ptrBits < M.wordBits;
+    if (narrow && isC(off))
+      off = cnst(extConst(off->imm, M.ptrBits, true));
+    u32 id = f->nextId;
+    Inst* p = bin(Op::Add, base, off, bound);
+    if (p->op == Op::Add)
+      p->ptr = true;
+    if (!narrow || isC(p) || !exact)
+      return normBits(p, M.ptrBits, M.ptrSigned);
+    if (p->op == Op::Add && p->id >= id)
+      p->noOvf = true;
+    return p;
+  }
 
   Inst* ext(Op op, Inst* v, u32 bits) { return vnEmit(op, v, nullptr, IT_W, bits); }
   bool rvU32(Type* t) { return M.abiExt == ABI_EXT_SEXT32 && t->isInt() && !t->sign && t->bits == 32 && M.wordBits == 64; }
@@ -1961,8 +1985,7 @@ struct Lower {
           continue;
         // forwarded, so a pending store is not read by this load; a stored
         // narrow value reads back sign or zero extended
-        return t->isInt() ? norm(e.val, t) : t->kind == Type::Bool ? normBits(e.val, 8, false)
-                                                                   : e.val;
+        return t->kind == Type::Bool ? normBits(e.val, 8, false) : norm(e.val, t);
       }
       for (MemEnt& e : mem)
         if (overlap(e, sl, off, size))
@@ -1970,9 +1993,9 @@ struct Lower {
     } else {
       memReadAll();
     }
-    Inst* i = emit(Op::Load, a);
+    Inst* i = emit(Op::Load, place(a));
     i->size = (u8)size;
-    i->sign = t->isInt() && t->sign;
+    i->sign = t->isInt() ? t->sign : isAddr(t) && M.ptrSigned;
     i->ty = ity(t);
     i->vol = t->vol;
     i->tc = tc;
@@ -2010,7 +2033,7 @@ struct Lower {
     } else {
       mem.clear();
     }
-    Inst* i = emit(Op::Store, a, v);
+    Inst* i = emit(Op::Store, place(a), v);
     i->ty = IT_VOID;
     i->size = (u8)size;
     i->vol = vol;
@@ -2562,11 +2585,14 @@ struct Lower {
         return icnst(s ? v->imm : extConst(v->imm, fb, false), tt);
       return conv(Op::Ext64, v, tt, s);
     }
-    if (to->isInt() && to->bits < 64 && (from->isInt() || from->kind == Type::Bool)) {
-      u32 fb = from->kind == Type::Bool ? 1 : from->bits;
-      bool fs = from->isInt() && from->sign;
-      bool widen = to->bits > fb && (!fs || to->sign);
-      bool same = to->bits == fb && to->sign == fs;
+    if ((to->isInt() || isAddr(to)) && (from->isInt() || from->kind == Type::Bool || isAddr(from))) {
+      u32 fb = from->isInt() ? from->bits : isAddr(from) ? M.ptrBits
+                                                         : 1;
+      u32 tb = to->isInt() ? to->bits : M.ptrBits;
+      bool fs = from->isInt() ? from->sign : isAddr(from) && M.ptrSigned;
+      bool ts = to->isInt() ? to->sign : M.ptrSigned;
+      bool widen = tb > fb && (!fs || ts);
+      bool same = tb == fb && ts == fs;
       if (!widen && !same)
         v = norm(v, to);
     }
@@ -2696,7 +2722,8 @@ struct Lower {
     // through a pointer, or within a struct in memory
     case EK::Field: {
       Inst* base = e->a->ty->kind == Type::Ptr ? rval(e->a) : addr(e->a);
-      return e->ival ? bin(Op::Add, base, cnst((i64)e->ival)) : base;
+      return !e->ival ? base : M.ptrBits < M.wordBits ? pointer(base, cnst((i64)e->ival), !M.wrapv)
+                                                      : bin(Op::Add, base, cnst((i64)e->ival));
     }
     case EK::Index: {
       bool arr = e->a->ty->kind == Type::Array;
@@ -2706,10 +2733,9 @@ struct Lower {
       Inst* sz = cnst((i64)e->ty->size());
       Inst* off = bin(Op::Mul, idx, sz);
       u32 bound = arr && !isC(off) && e->a->ty->len > 1 && e->a->ty->size() <= UINT32_MAX ? (u32)e->a->ty->size() : 0;
-      Inst* p = bin(Op::Add, base, off, bound);
-      if (p->op == Op::Add)
-        p->ptr = true;
-      return p;
+      // an unsigned index of the pointer's width or more may stand for a negative one
+      Type* it = e->b->ty;
+      return pointer(base, off, !M.wrapv && (!it->isInt() || it->sign || it->bits < M.ptrBits), bound);
     }
     // a literal in a temporary
     case EK::ArrayLit:
@@ -4039,6 +4065,10 @@ struct Lower {
       // extended from their width, unsigned ones zero extended (RV64: but
       // 32-bit ones sign extended)
       bool ext = v->ty->sign || M.abiExt == ABI_EXT_TYPE || v->ty->bits < 32;
+      if (isAddr(v->ty) && M.ptrBits < M.wordBits) {  // extended as rivr's values
+        a->sign = M.ptrSigned;
+        a->size = (u8)(M.ptrBits / 8);
+      }
       if (M.abiExt != ABI_EXT_NONE && v->ty->isInt() && ext && v->ty->bits <= 32 && a->ty == IT_W) {
         a->sign = v->ty->sign;
         a->size = (u8)(v->ty->bits / 8);
@@ -4129,6 +4159,8 @@ struct Constants final : ConstEval, ConstSource {
 
   Constants(Module& m, const Target& T, ConstHooks& h) : mod(m), hooks(h), L(M, m) {
     M.wordBits = T.wordBits();
+    M.ptrBits = T.ptrBits();
+    M.ptrSigned = T.ptrSigned;
     M.bigEndian = T.bigEndian;
     M.cc = T.cc;
     M.abiExt = T.abiExt;

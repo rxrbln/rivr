@@ -766,7 +766,7 @@ RIVR_NOINLINE bool Opt::memoryAt(KnownMem& km) {
                                                                                         : 0;
     // addresses are known after linking
     for (const GlobalRef& r : gl.refs)
-      for (u32 k = 0; k < M.wordBits / 8; k++)
+      for (u32 k = 0; k < M.ptrBits / 8; k++)
         init[r.off + k] = -1;
   }
   // a dataflow over the blocks that reach the preheader; a block without
@@ -4363,6 +4363,14 @@ RIVR_NOINLINE bool Opt::nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>&
   };
   auto sub = [&](Inst* x, Inst* y) { return op2(Op::Sub, x, y, G, j, loc); };
   auto add = [&](Inst* x, Inst* y) { return op2(Op::Add, x, y, G, j, loc); };
+  // a difference of addresses modulo 2^ptrBits
+  auto apart = [&](Inst* x) {
+    if (M.ptrBits == M.wordBits)
+      return x;
+    Inst* z = op2(Op::ZExt, x, nullptr, G, j, loc);
+    z->imm = M.ptrBits;
+    return z;
+  };
   auto fixed = [](const Vec<Inst*>& s) {
     for (Inst* x : s)
       if (x)
@@ -4430,7 +4438,7 @@ RIVR_NOINLINE bool Opt::nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>&
         continue;
       Inst* sum = add(na, nx1);
       addBad(op2(Op::LtU, sum, na, G, j, loc));
-      addBad(op2(Op::LtU, add(sub(lx, la), nx1), sum, G, j, loc));
+      addBad(op2(Op::LtU, apart(add(sub(lx, la), nx1)), sum, G, j, loc));
     }
   }
   return true;
@@ -6537,6 +6545,15 @@ RIVR_NOINLINE static Inst* memScale(Opt& opt, Block* blk, u32& at, Inst* x, u32 
   return memMkInst(opt, blk, at++, Op::Shl, IT_W, loc, x, sh);
 }
 
+// an access's address as a value: it counts modulo 2^ptrBits only
+RIVR_NOINLINE static Inst* addrExt(Opt& opt, Block* blk, u32& at, Inst* x, bool sign, const Loc& loc) {
+  if (opt.M.ptrBits == opt.M.wordBits)
+    return x;
+  Inst* e = memMkInst(opt, blk, at++, sign ? Op::SExt : Op::ZExt, IT_W, loc, x);
+  e->imm = opt.M.ptrBits;
+  return e;
+}
+
 RIVR_NOINLINE static void addExitPred(Block* from, Block* H, Block* X) {
   u32 hx = 0;
   while (hx < X->preds.n && X->preds[hx] != H)
@@ -6891,6 +6908,8 @@ bool Opt::recognizeMemLoops() {
               srcStart = mkInst(B, at++, Op::Add, IT_W, loc, srcStart, off);
           }
         }
+        dstStart = addrExt(*this, B, at, dstStart, M.ptrSigned, loc);
+        srcStart = isCopy ? addrExt(*this, B, at, srcStart, M.ptrSigned, loc) : srcStart;
         if (useMemmove) {
           IRFunc* mmf = M.funcs[(u32)memmoveIdx];
           u8 rty = mmf->blocks.n ? mmf->retTy : (mmf->abi.retTy.n ? mmf->abi.retTy[0] : (u8)IT_VOID);
@@ -6931,11 +6950,15 @@ bool Opt::recognizeMemLoops() {
           dstStart = mkInst(G, at++, Op::Add, IT_W, loc, dstStart, off);
           srcStart = mkInst(G, at++, Op::Add, IT_W, loc, srcStart, off);
         }
+        dstStart = addrExt(*this, G, at, dstStart, M.ptrSigned, loc);
+        srcStart = addrExt(*this, G, at, srcStart, M.ptrSigned, loc);
         Inst* cnt = isK(cl.init, 0) ? bnd : mkInst(G, at++, Op::Sub, IT_W, loc, bnd, ini);
         Inst* len = memScale(*this, G, at, cnt, sz, loc);
         Inst* pos = mkInst(G, at++, cl.lt, IT_W, loc, ini, bnd);
         Inst* d1 = mkInst(G, at++, Op::Sub, IT_W, loc, dstStart, srcStart);
         Inst* d2 = mkInst(G, at++, Op::Sub, IT_W, loc, srcStart, dstStart);
+        d1 = addrExt(*this, G, at, d1, false, loc);
+        d2 = addrExt(*this, G, at, d2, false, loc);
         Inst* ok1 = mkInst(G, at++, Op::LeU, IT_W, loc, len, d1);
         Inst* ok2 = mkInst(G, at++, Op::LeU, IT_W, loc, len, d2);
         Inst* ok12 = mkInst(G, at++, Op::And, IT_W, loc, ok1, ok2);

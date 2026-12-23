@@ -133,7 +133,7 @@ struct ElfFile {
   Vec<Sym> locals, globals;
   Vec<Vec<u8>> owned;  // generated section contents
 
-  RIVR_NOINLINE explicit ElfFile(ObjTarget& t) : T(t), be(t.bigEndian), is64(t.is64) {
+  RIVR_NOINLINE explicit ElfFile(ObjTarget& t) : T(t), be(t.bigEndian), is64(t.elf64()) {
     shstr.push((u8)0);
     str.push((u8)0);
     secs.push(Sec{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nullptr, false});
@@ -1422,14 +1422,14 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       i32 sc = routeData(sect, r.off, siteOff);
       if (sc >= 0) {
         Out cr{std::move(e.owned[ownCDataRela + (u32)sc]), e.be, e.is64};
-        rela(cr, T, (u64)siteOff, s, type, a, e.owned[ownCData + (u32)sc], T.wordBits() / 8);
+        rela(cr, T, (u64)siteOff, s, type, a, e.owned[ownCData + (u32)sc], T.ptrBits() / 8);
         e.owned[ownCDataRela + (u32)sc] = std::move(cr.b);
         continue;
       }
       Vec<u8>& secBuf = compactCore[sect] ? e.owned[ownCoreBase + ownCoreData[sect]] : k == 0 ? o.data
                                                                                    : k == 1   ? o.relro
                                                                                               : o.tdata;
-      rela(rd, T, (u64)siteOff, s, type, a, secBuf, T.wordBits() / 8);
+      rela(rd, T, (u64)siteOff, s, type, a, secBuf, T.ptrBits() / 8);
     }
     e.owned[OWN_RELA_DATA + k] = std::move(rd.b);
     relaSec(k == 0 ? ".data" : k == 1 ? ".data.rel.ro"
@@ -1605,7 +1605,7 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
   bool hasInterp = !opt.shared, hasPhdr = !opt.shared;
   u64 base = isDyn ? 0 : opt.base;
   bool rel = T.elfRel || T.dynRel;
-  u32 W = T.is64 ? 8 : 4, symEnt = T.is64 ? 24 : 16, relEnt = W * (rel ? 2 : 3);
+  u32 W = T.elf64() ? 8 : 4, symEnt = T.elf64() ? 24 : 16, relEnt = W * (rel ? 2 : 3);
   u64 page = T.pageSize;
   const char* interpPath = hasInterp ? (opt.interp ? opt.interp : defaultElfInterp(T)) : nullptr;
   if (hasInterp && !interpPath)
@@ -1756,7 +1756,7 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
   // headers and tables, the code + .plt, read-only data, relro data ending at a page
   bool hasTls = o.tdata.n || o.tbss;
   u32 tlsAl = o.tlsAlign ? o.tlsAlign : 1;
-  u32 ehsize = T.is64 ? 64 : 52, phsize = T.is64 ? 56 : 32;
+  u32 ehsize = T.elf64() ? 64 : 52, phsize = T.elf64() ? 56 : 32;
   u32 nph = (hasPhdr ? 1 : 0) + (hasInterp ? 1 : 0) + 6 + (o.rodata.n ? 1 : 0) + (hasTls ? 1 : 0);
   u64 afterPhdr = ehsize + (u64)nph * phsize;
   u64 interpOff = afterPhdr;

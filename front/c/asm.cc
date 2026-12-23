@@ -188,7 +188,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
       if (!p->isFloat())
         cError(rl, "floating-point operand required for inline assembly constraint");
     } else {
-      if (!(p->isInt() || p->kind == Type::Bool || p->kind == Type::Ptr) || p->size() > types.ptrBytes)
+      if (!(p->isInt() || p->kind == Type::Bool || p->kind == Type::Ptr) || p->size() > T.wordBits() / 8)
         cError(rl, "scalar word-sized operand required for inline assembly constraint");
     }
   };

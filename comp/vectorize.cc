@@ -3068,6 +3068,14 @@ struct Vectorizer : VecBase {
     const Group& g = groups[grp[j]];
     return memIdx(g.store ? g.last : g.first);
   }
+  // a difference of addresses modulo 2^ptrBits
+  Inst* apart(Block* b, Inst* d) {
+    if (M.ptrBits == M.wordBits)
+      return d;
+    Inst* z = mkW(b, Op::ZExt, d);
+    z->imm = M.ptrBits;
+    return z;
+  }
   static i64 floorDiv(i64 a, i64 b) { return a >= 0 ? a / b : a / b - (a % b != 0); }
   // store s and access o of one array, both B bytes per iteration: o of
   // iteration i + d overlaps s of iteration i for d * B in (ds - do - szo,
@@ -3083,7 +3091,7 @@ struct Vectorizer : VecBase {
     if (q.st == 1 && p.st == 1 && (q.disp != p.disp || q.rev != p.rev)) {
       Range r = range(iv);
       auto low = [&](const Mem& m) { return (u64)m.disp + (m.rev ? -(u64)r.hi : (u64)r.lo) * m.sz; };
-      i64 d = canonW((i64)(low(q) - low(p)), M.wordBits);
+      i64 d = canonW((i64)(low(q) - low(p)), M.ptrBits);
       u64 gap = d < 0 ? -(u64)d : (u64)d;
       if (r.ok && (u64)r.hi - (u64)r.lo < gap / q.sz)
         return true;
@@ -3217,7 +3225,7 @@ struct Vectorizer : VecBase {
           if (pExtra)
             ep = mkW(G, Op::Add, ep, k(G, pExtra));
           Inst* d = mkW(G, Op::Add, make(G, Op::Sub, IT_W, qa, pa), make(G, Op::Sub, IT_W, eq, k(G, 1)));
-          unsafe.push(mkW(G, Op::LtU, d, make(G, Op::Sub, IT_W, make(G, Op::Add, IT_W, eq, ep), k(G, 1))));
+          unsafe.push(mkW(G, Op::LtU, apart(G, d), make(G, Op::Sub, IT_W, make(G, Op::Add, IT_W, eq, ep), k(G, 1))));
           continue;
         }
         // unsafe if 0 < q - p < span, both ways for an access after the store
@@ -3235,11 +3243,10 @@ struct Vectorizer : VecBase {
         // lanes also needs the start of the load range outside the store range.
         if (repeatTail) {
           Block* b = cleanup ? cleanup : G;
-          Inst* apart = mkW(b, Op::LtU, span, mkW(b, Op::Sub, pa, qa));
-          repeatTail = mkW(b, Op::And, repeatTail, apart);
+          repeatTail = mkW(b, Op::And, repeatTail, mkW(b, Op::LtU, span, apart(b, mkW(b, Op::Sub, pa, qa))));
         }
         for (u32 dir = 0; dir < (cls(o) ? 2u : 1u); dir++) {
-          Inst* d = dir ? mkW(G, Op::Sub, pa, qa) : mkW(G, Op::Sub, qa, pa);
+          Inst* d = apart(G, dir ? mkW(G, Op::Sub, pa, qa) : mkW(G, Op::Sub, qa, pa));
           unsafe.push(mkW(G, Op::LtU, make(G, Op::Sub, IT_W, d, k(G, 1)), sp));
         }
       }

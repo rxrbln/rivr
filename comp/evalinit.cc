@@ -58,7 +58,7 @@ struct Eval {
   Vec<Obj> objs;
   Vec<u32> ofGlobal, ofFunc;  // object + 1
 
-  Eval(IRModule& m, const Vec<u8>& k, u32 g, bool fl) : M(m), known(k), self(g), flip(fl), word(m.wordBits / 8) {
+  Eval(IRModule& m, const Vec<u8>& k, u32 g, bool fl) : M(m), known(k), self(g), flip(fl), word(m.ptrBits / 8) {
     ofGlobal.resize(m.globals.n);
     ofFunc.resize(m.funcs.n);
   }
@@ -337,7 +337,7 @@ struct Eval {
   // in C and C++, no constant
   bool overflows(const Inst* i, const Vec<Val>& val) const {
     const bool shift = i->op == Op::Shl || i->op == Op::ShrL || i->op == Op::ShrA;
-    if (!i->noOvf || (!shift && i->op != Op::Add && i->op != Op::Sub && i->op != Op::Mul))
+    if (!i->noOvf || i->ptr || (!shift && i->op != Op::Add && i->op != Op::Sub && i->op != Op::Mul))
       return false;
     const i64 a = val[i->args[0]->id].v, b = val[i->args[1]->id].v;
     if (shift)
@@ -465,6 +465,8 @@ struct Eval {
           if (i->args.n == 2) {
             if (!binary(i, arg(0), arg(1), r))
               return false;
+          } else if ((i->op == Op::ZExt || i->op == Op::SExt) && arg(0).obj && i->imm == M.ptrBits) {
+            r = Val{extConst(arg(0).v, M.ptrBits, true), arg(0).obj};
           } else if (i->args.n != 1 || arg(0).obj ||
                      !foldUnary(i->op, i->ty, i->args[0]->ty, arg(0).v, i->imm, i->sign, M.wordBits, r.v)) {
             return false;

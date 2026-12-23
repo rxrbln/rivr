@@ -731,7 +731,7 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
 }
 
 void line(DebugSection& s, Obj& o, ObjTarget& T, const Layout& L) {
-  W w{s.data, T.bigEndian, T.is64 ? 8u : 4u, &s.fixes, &L, &o};
+  W w{s.data, T.bigEndian, T.elf64() ? 8u : 4u, &s.fixes, &L, &o};
   u32 len = w.lengthStart();
   w.u16_(4);
   u32 hdr = w.lengthStart();
@@ -975,15 +975,15 @@ RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<Pair<u32, u32>>* eh) {
 }  // namespace
 
 void buildEhFrame(Obj& o, ObjTarget& T, Vec<u8>& out, Vec<Pair<u32, u32>>& starts) {
-  W w{out, T.bigEndian, T.is64 ? 8u : 4u};
+  W w{out, T.bigEndian, T.elf64() ? 8u : 4u};
   frame(w, o, T, &starts);
 }
 
 void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
                 Vec<u8>& exceptTab, Vec<EhReloc>& exceptRelocs,
                 Vec<Pair<u32, u32>>* lsdaSpan, bool abs) {
-  W ew{ehFrame, T.bigEndian, T.is64 ? 8u : 4u};
-  W xw{exceptTab, T.bigEndian, T.is64 ? 8u : 4u};
+  W ew{ehFrame, T.bigEndian, T.elf64() ? 8u : 4u};
+  W xw{exceptTab, T.bigEndian, T.elf64() ? 8u : 4u};
   u32 ptr = abs ? ew.asz : 4;  // bytes of an address, its encodings: DW_EH_PE_absptr or relative
   u8 encRef = abs ? 0 : 0x9b, encPc = abs ? 0 : 0x1b;
   auto address = [&](W& w, u64 v) { putN(w.b, v, ptr, w.be); };
@@ -1182,7 +1182,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
 }
 
 void buildDwarf(Obj& o, ObjTarget& T, const Layout& L, Vec<DebugSection>& out) {
-  Ctx c{o, T, L, T.bigEndian, T.is64 ? 8u : 4u};
+  Ctx c{o, T, L, T.bigEndian, T.elf64() ? 8u : 4u};
   // sized up front, references stay valid
   out.resize(DS_COUNT);
   static const char* const names[DS_COUNT] = {".debug_abbrev", ".debug_info", ".debug_loc", ".debug_line", ".debug_frame", ".debug_ranges"};
@@ -1191,6 +1191,6 @@ void buildDwarf(Obj& o, ObjTarget& T, const Layout& L, Vec<DebugSection>& out) {
   abbrev(out[DS_ABBREV].data, T.bigEndian);
   info(out[DS_INFO], out[DS_LOC], out[DS_RANGES], c);
   line(out[DS_LINE], o, T, L);
-  W fw{out[DS_FRAME].data, T.bigEndian, T.is64 ? 8u : 4u, &out[DS_FRAME].fixes, &L, &o};
+  W fw{out[DS_FRAME].data, T.bigEndian, T.elf64() ? 8u : 4u, &out[DS_FRAME].fixes, &L, &o};
   frame(fw, o, T, nullptr);
 }

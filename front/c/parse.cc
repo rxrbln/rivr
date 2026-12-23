@@ -687,7 +687,8 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
     std::string_view m = S(ident("a mode"));
     if (m.size() > 4 && m.substr(0, 2) == "__" && m.substr(m.size() - 2) == "__")
       m = m.substr(2, m.size() - 4);
-    sp->mode = m == "word" || m == "pointer" ? types.ptrBytes : 0;
+    sp->mode = m == "word" ? T.wordBits() / 8 : m == "pointer" ? types.ptrBytes
+                                                               : 0;
     for (auto& x : modes)
       if (m == x.s)
         sp->mode = x.bytes;
@@ -1604,7 +1605,7 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
       x.runLo = run < i ? d->members[run].runLo : (u32)((bit + 7) / 8);
       if (cxx && x.bits > unit) {
         // wider than its type (ABI 2.4): aligned as the largest integer it holds, the rest padding
-        u32 big = types.ptrBytes;
+        u32 big = T.wordBits() / 8;
         while (big * 8 > x.bits)
           big /= 2;
         al = pk ? al : al > big ? al
@@ -3037,7 +3038,7 @@ Expr* CParser::atomicBuiltin(std::string_view s, const Loc& l) {
     unevalDepth++;
     arg();
     unevalDepth--;
-    bool lf = sz > 0 && (u64)sz <= types.ptrBytes && !(sz & (sz - 1)) && (T.features & (FT_ATOMIC | FT_CAS));
+    bool lf = sz > 0 && (u64)sz <= T.wordBits() / 8 && !(sz & (sz - 1)) && (T.features & (FT_ATOMIC | FT_CAS));
     return done(num(lf, types.tbool, l));
   }
   Expr* p = rv(assignment());

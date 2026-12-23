@@ -730,7 +730,7 @@ static i32 indirectExported(IRModule& M, bool exported, bool got, bool weak) {
   Vec<u32> word, fnWord;  // by global, by function: its address word + 1
   word.assign(M.globals.n, 0);
   fnWord.assign(M.funcs.n, 0);
-  u32 W = M.wordBits / 8, n = M.globals.n;
+  u32 W = M.ptrBits / 8, n = M.globals.n;
   StrBuf gname;
   auto add = [&](std::string_view name) -> Global& {
     Global& s = M.globals.add();
@@ -846,6 +846,8 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
 RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const CompileOptions& opt, u64 features, bool own) {
   u32 W = T.wordBits();
   M.wordBits = W;
+  M.ptrBits = T.ptrBits();
+  M.ptrSigned = T.ptrSigned;
   M.syscallFn = T.syscallFn;
   M.argsFn = T.argsFn;
   M.pe = T.pe;
@@ -1623,7 +1625,7 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
   for (auto& s : ehStarts)
     o.dataRelocs.push(DataReloc{Global::RELRO, o.dataOff[(u32)M.ehFrame] + s.first, RS_FUNC, s.second, 0});
   if (ehStarts.n)
-    o.ehSyms = (i64)(o.dataOff[(u32)M.ehFrame] + o.dataSize[(u32)M.ehFrame]) - M.wordBits / 8;
+    o.ehSyms = (i64)(o.dataOff[(u32)M.ehFrame] + o.dataSize[(u32)M.ehFrame]) - M.ptrBits / 8;
   // an executable's descriptors of the functions whose values are taken:
   // the entry, and gp 0 (rivr code does not use it; LS_GP with pic, the
   // loader's DT_PLTGOT); objects get the linker's
@@ -1772,7 +1774,7 @@ RIVR_NOINLINE static void collectHooks(IRModule& M, Vec<Hook>& init, Vec<Hook>& 
 RIVR_NOINLINE static void hookArrays(IRModule& M, Obj& o) {
   Vec<Hook> init, fini;
   collectHooks(M, init, fini, true);
-  u32 W = M.wordBits / 8;
+  u32 W = M.ptrBits / 8;
   auto make = [&](const Vec<Hook>& hooks, const char* name) -> i32 {
     if (!hooks.n)
       return -1;
@@ -1844,7 +1846,7 @@ RIVR_NOINLINE static void dllHooks(IRModule& M, Obj& o) {
   Global& g = M.globals.add();
   g.name = strtab.intern("__rivr_dll_entry");
   g.sect = Global::RELRO;
-  g.size = g.align = M.wordBits / 8;
+  g.size = g.align = M.ptrBits / 8;
   g.data.assign((u32)g.size, 0);
   g.refs.push(GlobalRef{0, true, f->index, 0});
 }
@@ -1871,7 +1873,7 @@ RIVR_NOINLINE static void registerFrames(IRModule& M, bool shared) {
     M.funcs.push(f);
     return f;
   };
-  u32 W = M.wordBits / 8;
+  u32 W = M.ptrBits / 8;
   M.ehPersonality = add("__gxx_personality_v0", 0)->index;
   M.ehTable = (i32)M.globals.n;
   Global& t = M.globals.add();
@@ -2232,7 +2234,6 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     }
   } owner{&m, opt.freeAtExit};
   u64 features = T.features & ~opt.noFeatures;
-  u32 W = T.wordBits();
   bool lib = opt.object || opt.shared, own = false;
   if (inputs.n && isIRFile(inputs[0])) {
     if (inputs.n > 1)
@@ -2278,7 +2279,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     loadedPath.reset();
     exitOnErrors();
     // main may be in C, which uses the pub functions
-    sema(m, W / 8, T.maxAlign, !lib && !cFiles.n, T.syscallFn && !T.argsFn, &T, opt.dumpIr);
+    sema(m, T.ptrBits() / 8, T.maxAlign, !lib && !cFiles.n, T.syscallFn && !T.argsFn, &T, opt.dumpIr);
     exitOnErrors();
     if (cFiles.n) {
       Vec<const char*> dirs;

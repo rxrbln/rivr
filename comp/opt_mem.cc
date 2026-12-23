@@ -1142,7 +1142,7 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
       }
     }
     if (ps == pl) {
-      u64 wm = lowMask(M.wordBits);
+      u64 wm = lowMask(M.ptrBits);
       return (((u64)(da - db)) & wm) < nb || (((u64)(db - da)) & wm) < na;
     }
     Inst* diffAdd = nullptr;
@@ -1300,7 +1300,7 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
           clampMin(maxK, upperBound(k, true));
           if (pow2Shift && (inb || (diffAdd && diffAdd->ptr)))
             clampMin(maxK, ((1ull << (W - 1)) - 1) / stride);
-          if ((__int128)maxK * stride + da + na - db <= ((__int128)1 << W))
+          if ((__int128)maxK * stride + da + na - db <= ((__int128)1 << M.ptrBits))
             return false;
         }
       }
