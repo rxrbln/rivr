@@ -2335,14 +2335,13 @@ Expr* CParser::rv(Expr* e) {
 
 Expr* CParser::cast(Expr* e, Type* t) { return as(castRep(e, t), t); }
 
-Expr* CParser::castRep(Expr* e, Type* t) {
-  e = cxxChosen(e, t);
-  Type *want = t, *f = e->ty->plain();
-  t = t->plain();
+// what casts (expl) and implicit conversions to want have in common, null for the others
+Expr* CParser::converted(Expr* e, Type* want, bool expl) {
+  Type *t = want->plain(), *f = e->ty->plain();
   if (f == t)
     return e;
   if (cxx)
-    if (Expr* c = cxxMemberPtrCast(e, t, true))
+    if (Expr* c = cxxMemberPtrCast(e, t, expl))
       return c;
   checkFloatCast(f, t, e->loc);
   if (e->k == EK::Float && t->isFloat())
@@ -2350,18 +2349,18 @@ Expr* CParser::castRep(Expr* e, Type* t) {
   if (e->k == EK::Int && t->isFloat())
     return intToFloatConst(e, t);
   if (e->k == EK::Float && t->isInt()) {
-    long double dv = fval(e);
-    return num(t->sign ? (u64)(i64)dv : (u64)dv, t, e->loc);
+    long double v = fval(e);
+    return num(t->sign || v < 0 ? (u64)(i64)v : (u64)v, t, e->loc);
   }
-  if (t->kind == Type::Void)
-    return retypeVoid(e);
   if (cxx && t->kind == Type::Ptr && f->kind == Type::Ptr && t->elem->plain()->kind == Type::Struct && f->elem->plain()->kind == Type::Struct) {
     CStruct *to = (CStruct*)t->elem->plain()->sd, *from = (CStruct*)f->elem->plain()->sd;
     if (to != from && isBaseOf(to, from))
       return cxxToBase(e, to, e->loc, true);
-    if (to != from && isBaseOf(from, to))
+    if (expl && to != from && isBaseOf(from, to))
       return cxxToDerived(e, to, e->loc, true);
   }
+  if (t->kind == Type::Void)
+    return nullptr;
   if (wideOf(t))
     return toWide(e, t);
   if (wideOf(f))
@@ -2374,41 +2373,35 @@ Expr* CParser::castRep(Expr* e, Type* t) {
     if (t->isNum())
       return cast(field(e, fe, 0, e->loc), t);
   }
-  if (cxx && t->kind == Type::Struct && f->kind == Type::Struct) {
-    if (isBaseOf((CStruct*)t->sd, (CStruct*)f->sd)) {
-      if (isLval(e))
-        return deref(cxxToBase(addrOf(e, types.ptr(f)), (CStruct*)t->sd, e->loc), e->loc);
-      Vec<Stmt*> pre;
-      Var* tmp = newVar(strtab.internf("__sl_%u", statics++), f, e->loc);
-      tmp->mem = true;
-      pre.push(let(tmp, e, e->loc));
-      return seq(pre, deref(cxxToBase(addrOf(nameOf(tmp, e->loc), types.ptr(f)), (CStruct*)t->sd, e->loc), e->loc));
-    }
+  if (cxx && t->kind == Type::Struct && f->kind == Type::Struct && isBaseOf((CStruct*)t->sd, (CStruct*)f->sd)) {
+    if (isLval(e))
+      return deref(cxxToBase(addrOf(e, types.ptr(f)), (CStruct*)t->sd, e->loc), e->loc);
+    Vec<Stmt*> pre;
+    Var* tmp = newVar(strtab.internf("__sl_%u", statics++), f, e->loc);
+    tmp->mem = true;
+    pre.push(let(tmp, e, e->loc));
+    return seq(pre, deref(cxxToBase(addrOf(nameOf(tmp, e->loc), types.ptr(f)), (CStruct*)t->sd, e->loc), e->loc));
   }
-  if (cxx && f->kind == Type::Struct) {
-    if (Expr* c = cxxTryConvOp(e, want, true, e->loc))
+  if (cxx && f->kind == Type::Struct)
+    if (Expr* c = cxxTryConvOp(e, want, expl, e->loc))
       return c;
-  }
-  if (cxx && t->kind == Type::Struct) {
-    if (Expr* c = cxxTryConvCtor(e, (CStruct*)t->sd, true, e->loc))
-      return c;
-  }
+  return cxx && t->kind == Type::Struct ? cxxTryConvCtor(e, (CStruct*)t->sd, expl, e->loc) : nullptr;
+}
+
+Expr* CParser::castRep(Expr* e, Type* t) {
+  e = cxxChosen(e, t);
+  if (Expr* c = converted(e, t, true))
+    return c;
+  Type* f = e->ty->plain();
+  t = t->plain();
+  if (t->kind == Type::Void)
+    return retypeVoid(e);
   if (!isScalar(f) || !isScalar(t) || (f->isFloat() && isPtr(t)) || (isPtr(f) && t->isFloat()))
     cError(e->loc, "cannot convert %s to %s", tn(f), tn(t));
   if (t->kind == Type::Bool)
     return isTrue(e);
-  if (e->k == EK::Int && !isPtr(t)) {
-    if (!t->isFloat())
-      return num(e->ival, t, e->loc);
-    return intToFloatConst(e, t);
-  }
-  if (e->k == EK::Float) {
-    long double v = fval(e);
-    if (t->isFloat())
-      return fnum(v, t, e->loc);
-    if (t->isInt() && v >= -9223372036854775808.0 && v < 18446744073709551616.0)
-      return num(v < 0 ? (u64)(i64)v : (u64)v, t, e->loc);
-  }
+  if (e->k == EK::Int && !isPtr(t))
+    return num(e->ival, t, e->loc);
   // _Bool and floats through int
   if (f->kind == Type::Bool && t->isFloat())
     e = retype(e, types.ti32);
@@ -2464,58 +2457,10 @@ Expr* CParser::convertRep(Expr* e, Type* t, const char* what) {
   t = t->plain();
   if (!cxx && isPtr(t) && isPtr(f) && want != e->ty && !isNullConst(e))
     checkPointers(want, e->ty, what, e->loc);
-  if (f == t)
-    return e;
-  if (cxx)
-    if (Expr* c = cxxMemberPtrCast(e, t, false))
-      return c;
-  checkFloatCast(f, t, e->loc);
-  if (e->k == EK::Float && t->isFloat())
-    return fnum(fval(e), t, e->loc);
-  if (e->k == EK::Int && t->isFloat())
-    return intToFloatConst(e, t);
-  if (e->k == EK::Float && t->isInt()) {
-    long double dv = fval(e);
-    return num(t->sign ? (u64)(i64)dv : (u64)dv, t, e->loc);
-  }
   if ((wideOf(t) && isPtr(f)) || (wideOf(f) && isPtr(t)))
     cError(e->loc, "%s: %s from %s needs a cast", what, tn(t), tn(f));
-  if (wideOf(t))
-    return toWide(e, t);
-  if (wideOf(f))
-    return fromWide(e, t);
-  if (Type* te = complexElemOf(t))
-    return makeComplex(e, t, te, e->loc);
-  if (Type* fe = complexElemOf(f)) {
-    if (t->kind == Type::Bool)
-      return mkBin(T_OROR, isTrue(field(e, fe, 0, e->loc)), isTrue(field(e, fe, fe->size(), e->loc)), types.tbool, e->loc);
-    if (t->isNum())
-      return cast(field(e, fe, 0, e->loc), t);
-  }
-  if (cxx && t->kind == Type::Ptr && f->kind == Type::Ptr &&
-      t->elem->plain()->kind == Type::Struct && f->elem->plain()->kind == Type::Struct) {
-    if (isBaseOf((CStruct*)t->elem->plain()->sd, (CStruct*)f->elem->plain()->sd))
-      return cxxToBase(e, (CStruct*)t->elem->plain()->sd, e->loc, true);
-  }
-  if (cxx && t->kind == Type::Struct && f->kind == Type::Struct) {
-    if (isBaseOf((CStruct*)t->sd, (CStruct*)f->sd)) {
-      if (isLval(e))
-        return deref(cxxToBase(addrOf(e, types.ptr(f)), (CStruct*)t->sd, e->loc), e->loc);
-      Vec<Stmt*> pre;
-      Var* tmp = newVar(strtab.internf("__sl_%u", statics++), f, e->loc);
-      tmp->mem = true;
-      pre.push(let(tmp, e, e->loc));
-      return seq(pre, deref(cxxToBase(addrOf(nameOf(tmp, e->loc), types.ptr(f)), (CStruct*)t->sd, e->loc), e->loc));
-    }
-  }
-  if (cxx && f->kind == Type::Struct) {
-    if (Expr* c = cxxTryConvOp(e, want, false, e->loc))
-      return c;
-  }
-  if (cxx && t->kind == Type::Struct) {
-    if (Expr* c = cxxTryConvCtor(e, (CStruct*)t->sd, false, e->loc))
-      return c;
-  }
+  if (Expr* c = converted(e, want, false))
+    return c;
   if (t->kind == Type::Struct && ((CStruct*)t->sd)->transparent && std::string_view(what) == "argument" &&
       (isPtr(f) || isNullConst(e))) {
     CStruct* cs = (CStruct*)t->sd;

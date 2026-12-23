@@ -2142,6 +2142,7 @@ struct CParser {
   }
   // a value to type t, explicitly or with the checks done
   Expr* cast(Expr* e, Type* t);
+  Expr* converted(Expr* e, Type* want, bool expl);
   Expr* castRep(Expr* e, Type* t);
   Type* tintptr() { return tdiff; }
   Type* tuintptr() const { return tsize; }
