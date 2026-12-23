@@ -360,7 +360,7 @@ struct Legalizer : Rewriter {
   // a conversion between a float and an integer of two words the target
   // keeps as an operation (FT_FCVT64)
   bool cvt(u8 ft) {
-    return (M.features & FT_FCVT64) && HT == IT_W && (ft == IT_F32 || ft == IT_F64);
+    return (M.features & FT_FCVT64) && HT == IT_W && (ft == IT_F32 || ft == IT_F64 || ft == IT_F128);
   }
 
   // returns the replacement for a narrower or float result, or null

@@ -1198,7 +1198,7 @@ struct Sel : ISel {
       m.aux = xkind(val->ty);
     }
     // i386: a float constant as its bits, the words of a double
-    if (f && m32 && isC(val)) {
+    if (f && m32 && isC(val) && val->ty != IT_F128) {
       m.op = STI32;
       m.aux = (u32)val->imm;
       m.nu = 1;
@@ -5164,9 +5164,9 @@ struct Sel : ISel {
         return false;
     return true;
   }
-  // v(i) = t in i's format, through memory
+  // v(i) = t in i's format, through memory (the registers' own as it is)
   RIVR_NOINLINE void round(Inst* i, u32 t) {
-    if (stored(i)) {
+    if (i->ty == IT_F128 || stored(i)) {
       putMov(v(i), t);
       return;
     }
@@ -5270,10 +5270,10 @@ struct Sel : ISel {
   // the integer of two words (FT_FCVT64) through a slot as an x87 value
   // (fild is exact); unsigned ones get 2^64 added where the top bit is set
   // (the f32 constant by that bit's mask, beside them), exact at 64-bit
-  // precision, which an f32 result switches to under -mieee (from 53 bits,
-  // the sum would round twice); one rounding by the store to the type
+  // precision, which f32 and f128 results switch to under -mieee (from 53
+  // bits, an f32 sum would round twice); one rounding by the store to the type
   RIVR_NOINLINE void itof64(Inst* i) {
-    bool u = !i->sign, p64 = u && ieee && i->ty == IT_F32;
+    bool u = !i->sign, p64 = u && ieee && i->ty != IT_F64;
     u32 t = newV(RC_X87);
     if (memLoad(i->args[0]) && memLoad(i->args[1])) {
       xldMem(t, i->args[0], XK_I64);
@@ -5357,9 +5357,12 @@ struct Sel : ISel {
       x = t;
     }
     bool wide = i->imm || !i->sign, big = i->imm && !i->sign, tt = unit & EXT_SSE3;
+    bool p64 = big && ieee && a->ty == IT_F128;
     u32 ts = tmpSlot(big ? 16 : 8), vals[] = {x, 0};
     if (big) {
       vals[1] = newV(RC_X87);
+      if (p64)
+        ldcw(cwWord(false, false));
       xopPool(vals[1], x, 0x5F000000, XA_SUB);
     }
     if (!tt)
@@ -5367,7 +5370,7 @@ struct Sel : ISel {
     // the difference first, from the top of the stack
     for (u32 k = big ? 2 : 1; k-- > 0;)
       putSlotSt(XST, vals[k], ts, 8 * k, (wide ? XK_I64 : XK_I32) | (tt ? (u32)XK_TRUNC : 0u));
-    if (!tt)
+    if (!tt || p64)
       cwRestore();
     u32 m = 0;
     if (big) {
@@ -5530,14 +5533,19 @@ struct Sel : ISel {
     }
   }
 
+  // f128 operations that round to the precision control
+  static bool prec64(Inst* i) {
+    return i->ty == IT_F128 && (i->op == ::Op::FAdd || i->op == ::Op::FSub || i->op == ::Op::FMul || i->op == ::Op::FDiv || i->op == ::Op::FSqrt);
+  }
+
   // i386 float operations the x87 or memory transfers do; false for those
   // of the SSE registers (fop)
   RIVR_NOINLINE bool fop32(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    // between the register files through memory, the f32 rounding of the store
+    // between the register files through memory, the store rounds
     if (i->op == ::Op::FConv && sseF(i->ty) != sseF(a->ty)) {
-      xfer(v(i), reg(a), IT_F32);
+      xfer(v(i), reg(a), sseF(i->ty) ? i->ty : a->ty);
       return true;
     }
     if (i->op == ::Op::IToF && i->args.n == 2) {
@@ -5561,14 +5569,17 @@ struct Sel : ISel {
     }
     if (sseF(i->op == ::Op::IToF ? i->ty : a->ty))
       return false;
-    bool f32 = i->ty == IT_F32;
+    // -mieee computes at 53 bits, f128 at 64
+    bool f32 = i->ty == IT_F32, p64 = ieee && prec64(i);
+    if (p64)
+      ldcw(cwWord(false, false));
     switch (i->op) {
     case ::Op::FAdd:
     case ::Op::FSub:
     case ::Op::FMul:
     case ::Op::FDiv: {
       static const u32 ops[] = {XA_ADD, XA_SUB, XA_MUL, XA_DIV};
-      bool sc = ieee && !f32 && (i->op == ::Op::FMul || i->op == ::Op::FDiv);
+      bool sc = ieee && i->ty == IT_F64 && (i->op == ::Op::FMul || i->op == ::Op::FDiv);
       u32 op = ops[(int)i->op - (int)::Op::FAdd], t = ieee ? newV(RC_X87) : v(i);
       if (!sc)
         xop(t, a, 0, b, 0, op);
@@ -5663,13 +5674,15 @@ struct Sel : ISel {
     }
     // a cast rounds to its type (also to the same one) where the value may be wider
     case ::Op::FConv:
-      if ((f32 && a->ty != IT_F32) || (!ieee && !exact(a)))
+      if (i->ty < a->ty || (!ieee && !exact(a)))
         round(i, reg(a));
       else
         putMov(v(i), reg(a));
       break;
     default: fatal("internal: no x87 form of '%s'", opName(i->op));
     }
+    if (p64)
+      cwRestore();
     return true;
   }
 };
@@ -5783,9 +5796,11 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
         u8 t = i->op == ::Op::IToF || !i->args.n ? i->ty : i->args[0]->ty;
         if (i->dead || !isFloatTy(t))
           continue;
-        // fistp without SSE3; an unsigned pair to f32 sums at 64 bits under -mieee
+        // fistp without SSE3; unsigned pairs and f128 at 64 bits under -mieee
         conv |= i->op == ::Op::FToI && (i->imm || !s.sseF(t)) && !(ext & EXT_SSE3);
-        conv |= i->op == ::Op::IToF && i->args.n == 2 && !i->sign && ieee && t == IT_F32;
+        conv |= ieee && ((i->op == ::Op::IToF && i->args.n == 2 && !i->sign && t != IT_F64) || (t == IT_F128 && (i->op == ::Op::FToI || s.prec64(i))));
+        if (t == IT_F128)
+          continue;
         if (s.sseF(t))
           continue;
         switch (i->op) {

@@ -1895,7 +1895,7 @@ struct Lower {
     }
     Vec<u8>& out = M.globals[gi].data;
     u64 v = e->k == EK::Int && e->neg ? 0 - e->ival : e->ival;
-    u32 high = e->k == EK::Float && t->bits == 128 ? e->sym : 0;
+    u32 high = e->k == EK::Float && t->bits > 64 ? e->sym : 0;
     u32 n = (u32)t->size();
     for (u32 j = 0; j < n; j++) {
       u32 b = M.bigEndian ? n - 1 - j : j;
@@ -2460,17 +2460,17 @@ struct Lower {
     if (from->isFloat() && to->isFloat()) {
       // the same type: a rounding where values may hold more
       if (from->bits == to->bits)
-        return M.excess && from->bits >= 32 && !foldable(v) ? conv(Op::FConv, v, ity(to), true) : v;
-      if ((from->bits == 16 && to->bits == 128) || (from->bits == 128 && to->bits == 16))
+        return M.excess && from->bits >= 32 && from->bits <= 64 && !foldable(v) ? conv(Op::FConv, v, ity(to), true) : v;
+      if ((from->bits == 16 && to->bits > 64) || (from->bits > 64 && to->bits == 16))
         return fcast(fcast(v, from, types.tf32), types.tf32, to);
-      if (foldable(v) && to->bits != 128)
+      if (foldable(v) && to->bits <= 64)
         return fconst(fval(v), ity(to));
       return conv(Op::FConv, v, ity(to), true);
     }
     // f16 through f32 is exact (integers from 65520 on are infinite), where
     // the target has no f16 conversion or the integer is wider than a word
     bool half = (to->isFloat() && to->bits == 16) || (from->isFloat() && from->bits == 16);
-    if (half && !isC(v) && (!(M.features & FT_F16) || ity(to->isFloat() ? from : to) != IT_W || from->bits == 128 || to->bits == 128))
+    if (half && !isC(v) && (!(M.features & FT_F16) || ity(to->isFloat() ? from : to) != IT_W || from->bits > 64 || to->bits > 64))
       return fcast(fcast(v, from, types.tf32), types.tf32, to);
     if (to->isFloat()) {
       // unsigned conversion when the value fills its register
@@ -2482,7 +2482,7 @@ struct Lower {
         memcpy(&u, &fl, 4);
         return fcnst(u, IT_F32);
       }
-      if (isC(v) && to->bits != 128)
+      if (isC(v) && to->bits <= 64)
         return fconst(uns ? (double)uv : (double)v->imm, ity(to));
       return conv(Op::IToF, v, ity(to), !uns);
     }
@@ -2945,7 +2945,7 @@ struct Lower {
   RIVR_NOINLINE Inst* rval(Expr* e) {
     switch (e->k) {
     case EK::Int: return icnst(e->neg ? (i64)(0 - e->ival) : (i64)e->ival, ity(e->ty));
-    case EK::Float: return e->ty->bits == 128 ? extendedConst(e) : fcnst(e->ival, ity(e->ty));
+    case EK::Float: return e->ty->bits > 64 ? extendedConst(e) : fcnst(e->ival, ity(e->ty));
     case EK::Bool: return cnst((i64)e->ival);
     case EK::Null: return cnst(0);
     case EK::Str: return vnEmit(Op::Global, nullptr, nullptr, IT_W, strIndex(e->sym));

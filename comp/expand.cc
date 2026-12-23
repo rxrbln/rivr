@@ -213,6 +213,8 @@ struct Expander : Rewriter {
     bool w = (m->op == Op::Load ? m->ty : m->args[1]->ty) == IT_W;
     return w && !m->vol && m->size > 1 && (v & (m->size - 1u) & lowMask(n));
   }
+  // of a size no access has (the three bytes of a struct's image; but an f128 in 12)
+  static bool oddSize(Inst* m) { return (m->size & (m->size - 1)) && (m->op == Op::Load ? m->ty : m->args[1]->ty) != IT_F128; }
   // a misaligned load that its byte swap reads in reversed order
   bool swappedLoad(Inst* ld, Inst* next) {
     if (ld->vol)
@@ -1393,8 +1395,7 @@ struct Expander : Rewriter {
       return w(Op::Xor, fv, w(Op::And, w(Op::Xor, tv, fv), w(Op::Neg, c)));
     }
     case Op::Load:
-      // of a size no load has (the three bytes of a struct's image): its bytes
-      if (i->size & (i->size - 1))
+      if (oddSize(i))
         return loadBytes(a, i->size, false, i->sign);
       if (!misaligned(i) || has(FT_MISALIGNED) || swappedLoad(i, next))
         return nullptr;
@@ -1610,7 +1611,7 @@ struct Expander : Rewriter {
         }
         // a misaligned store as bytes, of a stored byte swap's operand reversed
         // unless the swap stays its operand's swapped load (the load's only user)
-        if (i->op == Op::Store && ((misaligned(i) && !has(FT_MISALIGNED)) || (i->size & (i->size - 1)))) {
+        if (i->op == Op::Store && ((misaligned(i) && !has(FT_MISALIGNED)) || oddSize(i))) {
           Inst* v = i->args[1];
           bool rev = v->op == Op::Bswap && v->imm == i->size * 8u && (has(FT_BSWAP) || swappedStores(v) || !swapLoad(v));
           storeBytes(i->args[0], rev ? v->args[0] : v, i->size, rev);

@@ -1,6 +1,6 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: x86-64 x32
+// only: x86-64 x32 i386
 // modes: obj jit
 #include <float.h>
 #include <stdarg.h>
@@ -42,8 +42,8 @@ int main(void) {
     return 1;
   struct value v = { next };
   long double a = difference(v, one).number;
-  I(sizeof a);
-  I(_Alignof(long double));
+  I(sizeof a == (sizeof(void*) == 4 ? 12 : 16));
+  I(_Alignof(long double) == (sizeof(void*) == 4 ? 4 : 16));
   I(LDBL_MANT_DIG);
   I(a == 0x1p-63L);
   I(tiny != 0 && (double)tiny == 0);

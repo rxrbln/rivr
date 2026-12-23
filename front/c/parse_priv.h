@@ -1986,7 +1986,7 @@ struct CParser : ConstHooks {
   }
   Expr* fnum(long double v, Type* t, const Loc& l) {
     Expr* e = mk(EK::Float, t == tldouble && !longDouble() ? types.tf64 : t, l);
-    if (t->bits == 128 && longDouble()) {
+    if (t->bits > 64 && longDouble()) {
       // x87 extended precision: separate sign/exponent and explicit integer bit.
       e->sym = __builtin_signbit(v) ? 0x8000 : 0;
       v = __builtin_fabsl(v);
@@ -2010,7 +2010,7 @@ struct CParser : ConstHooks {
     return e;
   }
   long double fval(Expr* e) {
-    if (e->ty->bits != 128 || !longDouble())
+    if (e->ty->bits <= 64 || !longDouble())
       return decodeFloat(floatTy(e->ty->bits > 64 ? 64 : e->ty->bits), (i64)e->ival);
     u32 exp = e->sym & 0x7fff;
     long double v = exp == 0x7fff ? (e->ival == 1ull << 63 ? __builtin_infl() : __builtin_nanl(""))
@@ -2245,7 +2245,7 @@ struct CParser : ConstHooks {
     return c;
   }
   Expr* intToFloatConst(Expr* e, Type* t) {
-    if (t->bits == 128 && longDouble())
+    if (t->bits > 64 && longDouble())
       return fnum(e->ty->sign ? (long double)(i64)e->ival : (long double)e->ival, t, e->loc);
     // one rounding to the float type (through double would round twice)
     i64 r;

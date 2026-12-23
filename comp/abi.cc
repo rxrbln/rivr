@@ -898,7 +898,8 @@ struct Abi {
       p.pieces.push(x);
       for (u32 k = 0; k < (ty == IT_I64 ? 2u : 1u); k++)
         loc(sig.locs, true, fp, 0, (i32)st + 4 * k);
-      st += ty == IT_I64 || ty == IT_F64 ? 8 : 4;
+      st += ty == IT_F128 ? 12 : ty == IT_I64 || ty == IT_F64 ? 8
+                                                              : 4;
       return;
     case CC_BFIN:
       if (fp)
