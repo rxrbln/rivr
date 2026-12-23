@@ -10,7 +10,7 @@
 cd "$(dirname "$0")/.." || exit 1
 . tests/targets.sh
 RIVR_BIN=${RIVR:-build/rivr}
-# a compile that loops ends after RIVR_TIMEOUT seconds and fails its test
+# a compile or program that loops ends after RIVR_TIMEOUT seconds and fails its test
 RIVR="timeout ${RIVR_TIMEOUT:-300} $RIVR_BIN"
 TARGETS=${TARGETS:-"rv64 arm64 x86-64 i386 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr bfin"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
@@ -25,6 +25,8 @@ ulimit -c 0
 # a compiler or program that allocates without bound fails at RIVR_MEMLIMIT
 # KiB of data (RLIMIT_DATA: qemu's reserved guest space is not counted)
 ulimit -d ${RIVR_MEMLIMIT:-2097152}
+# one that prints without end at 1 GiB (blocks of 512 bytes)
+ulimit -f 2097152
 
 # every "// KIND: text" line of a test must match one reported diagnostic
 # of that kind, in order, and no other diagnostics of that kind may appear
@@ -366,14 +368,14 @@ run_test() {
 		# a driver's cases need the runner here: compile only on batch and remote runners
 		if [ -n "$drv" ]; then
 			case $RUN in batch|tests/remote.sh|build/avrrun*) return 0 ;; esac
-			PROG="$RUN $exe" sh $drv $OUT/$n.d > $OUT/$n.out 2> $OUT/$n.err
+			PROG="$RUN $exe" timeout ${RIVR_TIMEOUT:-300} sh $drv $OUT/$n.d > $OUT/$n.out 2> $OUT/$n.err
 			code=$?
 			check_test $t $n $code
 			return
 		fi
 		# a batch runner runs the programs later, check_test compares them
 		if [ "$RUN" = batch ]; then pending="$pending $t:$n"; return 3; fi
-		$RUN $exe $args > $OUT/$n.out 2> $OUT/$n.err
+		timeout ${RIVR_TIMEOUT:-300} $RUN $exe $args > $OUT/$n.out 2> $OUT/$n.err
 		code=$?
 	fi
 	check_test $t $n $code

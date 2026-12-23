@@ -27,7 +27,6 @@ struct OptEpochs {
   u64 escEpoch = 0, escCfgEpoch = 0;
   u32 writersAt = 0;  // memoryAt's index: IRFunc::writerGen + 1 when built
   u64 aoEpoch = 0;
-  u64 memOpsEpoch = 0;
   u64 blkMemEpoch = 0, blkMemCfgEpoch = 0;
   u64 loadsEpoch = 0, loadsCfgEpoch = 0;
   bool changed = false;
@@ -42,8 +41,8 @@ struct OptEpochs {
   i8 mainCalled = -1;
   u32 globalEscGen = 0;
   u32 slotReachW = 0;
-  bool loadsStable = false;
-  bool loadOutValid = false;
+  bool loadsAny = false;  // loads and stores to look at
+  bool preValid = false;
 };
 
 struct Opt : OptEpochs {
@@ -579,16 +578,6 @@ struct Opt : OptEpochs {
   bool forwards(Inst* l, Inst* s);
   bool forwardStore(Inst* l, Inst* s);
   void toExt(Inst* l, Inst* v);
-  // an access available at a point; mixed: a store of another type class may
-  // have written its memory since, so only loads of its class see its value
-  struct Avail {
-    uintptr_t v = 0;
-    Avail() = default;
-    Avail(Inst* i, bool mixed) : v((uintptr_t)i | mixed) {}
-    Inst* inst() const { return (Inst*)(v & ~(uintptr_t)1); }
-    bool mixed() const { return v & 1; }
-    bool operator==(const Avail& o) const { return v == o.v; }
-  };
   struct MemOp {
     Inst* i;
     Inst* obj;
@@ -597,6 +586,12 @@ struct Opt : OptEpochs {
     u32 size;
     u8 tc;
     bool ro, priv;
+    bool noop;  // a store of what the memory holds
+  };
+  struct PreLoad {
+    Inst* i;
+    u32 op;
+    Inst* from;  // what the predecessor provides
   };
   // per-block memory-effect summary, lazily computed and cached by irEpoch/cfgEpoch
   enum : u8 {
@@ -617,11 +612,15 @@ struct Opt : OptEpochs {
   u8 fnMemFlags = 0;
   void ensureBlkMem();
   Vec<MemOp> scrMemOps;
-  Vec<u32> memOpIdx;
-  void transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Avail>& av, bool apply);
-  bool loads(bool keepOut = false);
-  bool availLoads(Vec<Vec<Avail>>& in, Vec<Vec<Avail>>& out);
-  bool loadPRE(bool haveAvail = false);
+  // per join the loads phis may replace, each for all its predecessors
+  Vec<PreLoad> preLoads;
+  Vec<u32> preFirst;
+  void memOpsOf(Block* b, Vec<MemOp>& ops);
+  void describe(MemOp& mo);
+  static bool phiLoad(Inst* i);
+  bool walkLoads(bool apply, bool pre);
+  bool loads(bool pre = false);
+  bool loadPRE();
 
   // --- dead stores ---
 
@@ -966,15 +965,11 @@ struct Opt : OptEpochs {
   Vec<u64> scrU64;
   Vec<Block*> scrBlocks, scrBlocks2;
   Vec<Inst*> scrInsts, scrInsts2, scrInsts3, scrWl;
-  Vec<Avail> scrAv;
   Vec<Fact> scrFacts;
   Vec<HEnt> scrHEnts;
   Vec<Bytes> scrBytes, scrBytes2;
   Vec<Vec<Bytes>> dseIn;
   Vec<DseOp> dseOps;
-  Vec<Vec<Avail>> loadIn, loadOut;
-  Vec<u32> availSeen;
-  u32 availGen = 0;
   Vec<EVal> unrollEnv;
   Vec<i32> unrollSlotOf;
   Vec<Inst*> unrollMap;

@@ -9098,10 +9098,10 @@ void Opt::run() {
   if (M.level >= 2) {
     verify("opt-control");
     changed = false;
-    bool stable = loads(true);
+    bool any = loads(true);
     if (changed)
       irCleanup(f, false);
-    if (M.size < 2 && (changed || stable) && loadPRE(!changed)) {
+    if (M.size < 2 && any && loadPRE()) {
       irCleanup(f, false);
       // A load phi can make a repeated branch decidable on one edge.
       if (!lean()) {
@@ -9138,9 +9138,6 @@ void Opt::run() {
     changed = false;
   }
   if (M.level >= 2) {
-    loadIn.reset();
-    loadOut.reset();
-    loadOutValid = false;
     deadStores();
     dseIn.reset();
   }
@@ -9191,9 +9188,7 @@ void Opt::run() {
 }
 
 void Opt::trimScratch() {
-  trimNestedVec(loadIn, 64, 1024);
-  trimNestedVec(loadOut, 64, 1024);
-  loadOutValid = false;
+  preValid = false;
   trimNestedVec(dseIn, 64, 1024);
   trimNestedVec(feedBits, 64, 1024);
   rpo = {};
@@ -9226,7 +9221,8 @@ void Opt::trimScratch() {
       TRIM_VEC(aoVal),
       TRIM_VEC(blkMem),
       TRIM_VEC(scrMemOps),
-      TRIM_VEC(memOpIdx),
+      TRIM_VEC(preLoads),
+      TRIM_VEC(preFirst),
       TRIM_VEC(scrDem),
       TRIM_VEC(scrByte),
       TRIM_VEC(scrByte2),
@@ -9241,14 +9237,12 @@ void Opt::trimScratch() {
       TRIM_VEC(scrInsts),
       TRIM_VEC(scrInsts2),
       TRIM_VEC(scrInsts3),
-      TRIM_VEC(scrAv),
       TRIM_VEC(scrWl),
       TRIM_VEC(scrFacts),
       TRIM_VEC(scrHEnts),
       TRIM_VEC(scrBytes),
       TRIM_VEC(scrBytes2),
       TRIM_VEC(dseOps),
-      TRIM_VEC(availSeen),
       TRIM_VEC(unrollEnv),
       TRIM_VEC(unrollSlotOf),
       TRIM_VEC(unrollMap),
@@ -9265,8 +9259,6 @@ void Opt::trimScratch() {
     tree = 0;
   if (!aoSeen.n)
     aoGen = 0;
-  if (!availSeen.n)
-    availGen = 0;
 }
 
 static Opt& getOpt(IRModule& m, IRFunc* f) {
