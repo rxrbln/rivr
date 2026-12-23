@@ -2014,6 +2014,37 @@ struct IaEmitter : Emitter {
     }
     take(plain, pmeta);
   }
+  // a pipelined loop's rows as the bundler's cycles: in a row an instruction
+  // follows the earlier ones it depends on, the branch all
+  Vec<u32> rowEnd;
+  RIVR_NOINLINE void kernelRows(u32 b, u32 from, const Vec<u32>& region, Vec<u32>& seq, Vec<u32>& meta) {
+    const Rows& rows = rowsOf[b];
+    auto pos = [&](u32 k) { u32 p = from; while (rowEnd[p] <= k) p++; return p - from; };
+    auto clash = [&](const u16* a, u32 na, const u16* c, u32 nc) {
+      for (u32 x = 0; x < na; x++)
+        for (u32 y = 0; y < nc; y++)
+          if (a[x] == c[y])
+            return true;
+      return false;
+    };
+    u32 s = 0, sp = 0;  // the row's first instruction and position
+    for (u32 k = 0; k < region.n; k++) {
+      const Ins& x = ins[region[k]];
+      u32 p = pos(region[k]);
+      bool br = p >= rows.n;
+      if (!k || (br ? p > rows.n : rows[p].first != rows[sp].first))
+        cycTag++, s = k, sp = p;
+      u32 before = 0;
+      for (u32 q = s; q < k && q < s + PLACE_MAX; q++) {
+        const Ins& y = ins[region[q]];
+        u32 yp = pos(region[q]);
+        if (br || yp == p || (yp - sp < PLACE_MAX && (rows[p].second >> (yp - sp) & 1)) || clash(y.wr, y.nw, x.rd, x.nr) || clash(y.wr, y.nw, x.wr, x.nw) || clash(y.rd, y.nr, x.wr, x.nw))
+          before |= 1u << (q - s);
+      }
+      seq.push(region[k]);
+      meta.push(cycTag << 8 | before);
+    }
+  }
   // the cycles of the schedule
   RIVR_NOINLINE u32 listSchedule(const Vec<u32>& R, Vec<u32>& seq, Vec<u32>& meta) {
     u32 n = R.n;
@@ -2241,6 +2272,32 @@ struct IaEmitter : Emitter {
     tmplIdx.push(t);
     n = 0;
   }
+  // a pipelined loop's instructions: as they come, by rows, or by rows that
+  // each start a bundle, whichever issues in the fewest cycles
+  RIVR_NOINLINE void placeKernel(const Vec<u32>& region, u32 b, u32 from) {
+    Vec<u32> seq[2], meta[2];
+    for (u32 k : region)
+      unscheduled(k, seq[0], meta[0]);
+    kernelRows(b, from, region, seq[1], meta[1]);
+    Snap snap;
+    save(snap);
+    u32 best = 0, cost = ~0u;
+    auto put = [&](u32 v) {
+      rowAlign = v == 2;
+      placeSeq(seq[v > 0], meta[v > 0]);
+      rowAlign = false;
+    };
+    for (u32 v = 0; v < 3; v++) {
+      put(v);
+      close(false);
+      u32 c = issueCycles(snap.on) * 64 + (out.n - snap.on);
+      restore(snap);
+      if (c < cost)
+        cost = c, best = v;
+    }
+    put(best);
+  }
+  bool rowAlign = false;
   // inline assembly k: its bytes as whole bundles, an instruction group of their own
   RIVR_NOINLINE void rawBundles(u32 k) {
     close(true);
@@ -2395,6 +2452,8 @@ struct IaEmitter : Emitter {
       pre.clear();
       for (u32 j = p; j < q; j++)
         pre.push(meta[j] & 255);
+      if (rowAlign && n)
+        close(false), start();
       placeCycle(&seq[p], &pre[0], q - p);
       p = q;
     }
@@ -3332,8 +3391,16 @@ struct IaEmitter : Emitter {
         continue;
       MInst &a = body[(u32)j1], &b = body[(u32)j2];
       bool plainA = !(a.aux & 9) && !a.imm && a.nd + a.nu == 2u;
+      // addresses from it (prefetches): between the accesses they then see it stepped
+      i64 stepB = body[(u32)j2].imm;
+      auto addrOf = [&](const MInst& m) { return m.op == ADDS && !m.pred && m.r[1] == r && m.r[0] != r; };
+      u32 addrs = 0;
+      bool addrsFit = true;
+      for (u32 j = 0; j < n; j++)
+        if (addrOf(body[j]))
+          addrs++, addrsFit &= (i32)j < j1 || (i32)j > j2 || fits14(body[j].imm - stepB);
       bool postB = (b.aux & 1) && !(b.aux & 8);
-      if (plainA && postB && uses == 3 && b.imm >= -256 && b.imm <= 255) {
+      if (plainA && postB && uses == 3 + addrs && addrsFit && b.imm >= -256 && b.imm <= 255) {
         u32 q = allocFreeGr();
         if (!q)
           continue;
@@ -3351,6 +3418,9 @@ struct IaEmitter : Emitter {
           a.r[1] = r;
           a.r[2] = r;
         }
+        for (i32 j = j1 + 1; j < j2; j++)
+          if (addrOf(body[(u32)j]))
+            body[(u32)j].imm -= stepB;
         a.aux |= 1;
         a.imm = b.imm;
         for (u32 k = 0; k < (u32)b.nd + b.nu; k++)
@@ -3761,6 +3831,7 @@ struct IaEmitter : Emitter {
     u32 iiAll = 0, iiVer = 0;
     bool all = best(st.deps, iiAll);
     Vec<MInst> kAll = std::move(kOut);
+    Rows rAll = std::move(rowOut);
     u32 sAll = sOut;
     Vec<SDep> dv;
     Vec<Pair<u32, u32>> pairs;
@@ -3872,16 +3943,16 @@ struct IaEmitter : Emitter {
       for (MInst& m : f.blocks[h].insts)
         orig.push(m);
       if (ver)
-        applyKernel(h, (u32)P, X, kOut, sOut, isWhile, wPred);
+        applyKernel(h, (u32)P, X, kOut, sOut, rowOut, isWhile, wPred);
       else
-        applyKernel(h, (u32)P, X, kAll, sAll, isWhile, wPred);
+        applyKernel(h, (u32)P, X, kAll, sAll, rAll, isWhile, wPred);
       Vec<Range> none;
       Vec<Pair<u32, u32>> nopairs;
       version(h, (u32)P, X, orig, ver ? rs : none, ver ? pairs : nopairs, byCount ? minIter : 0, isWhile);
       return true;
     }
     if (all) {
-      applyKernel(h, (u32)P, X, kAll, sAll, isWhile, wPred);
+      applyKernel(h, (u32)P, X, kAll, sAll, rAll, isWhile, wPred);
       return true;
     }
     return false;
@@ -4117,6 +4188,19 @@ struct IaEmitter : Emitter {
         return stage(a) > stage(b);
       return a < b;
     });
+    // per kernel instruction its row and the earlier ones of the row it must
+    // follow: dependences within the stages' distance
+    rowOut.clear();
+    for (u32 k = 0, s = 0; k < n; k++) {
+      u32 j = ko[k], row = (u32)(t[j] % II), before = 0;
+      if (rowOut.n && rowOut.back().first != row)
+        s = k;
+      for (const SDep& d : deps)
+        for (u32 q = s; q < k && q < s + PLACE_MAX && d.to == j; q++)
+          if (d.from == ko[q] && stage(ko[q]) >= stage(j) + d.dist)
+            before |= 1u << (q - s);
+      rowOut.push(makePair(row, before));
+    }
     Vec<MInst> kern;
     u32 stageBase = wCmpBodyIdx >= 0 ? 17u : 16u;
     for (u32 j : ko) {
@@ -4159,6 +4243,9 @@ struct IaEmitter : Emitter {
     return true;
   }
   Vec<MInst> kOut;
+  using Rows = Vec<Pair<u32, u32>>;
+  Rows rowOut;
+  Vec<Rows> rowsOf;  // per block
   u32 sOut = 0;
   // the position before a block's closing branches
   RIVR_NOINLINE static u32 beforeBranches(Vec<MInst>& pi) {
@@ -4167,7 +4254,7 @@ struct IaEmitter : Emitter {
       at--;
     return at;
   }
-  RIVR_NOINLINE void applyKernel(u32 h, u32 P, u32 X, Vec<MInst>& kern, u32 S, bool isWhile = false, u8 wPred = 0) {
+  RIVR_NOINLINE void applyKernel(u32 h, u32 P, u32 X, Vec<MInst>& kern, u32 S, Rows& rows, bool isWhile = false, u8 wPred = 0) {
     Vec<MInst>& in = f.blocks[h].insts;
     MInst ct = mP(isWhile ? WTOP : CTOP);
     ct.sym = h;
@@ -4180,6 +4267,9 @@ struct IaEmitter : Emitter {
       kern.push(in.back());
     in = std::move(kern);
     kernel[h] = 1;
+    if (rowsOf.n <= h)
+      rowsOf.resize(h + 1);
+    rowsOf[h] = std::move(rows);
     // the entry: the epilogue count and p16 alone; the exit: rotation off
     Vec<MInst>& pi = f.blocks[P].insts;
     u32 at = beforeBranches(pi);
@@ -5166,6 +5256,8 @@ struct IaEmitter : Emitter {
     u32 nb = f.blocks.n;
     Vec<u32> first;
     first.resize(nb + 1);
+    Vec<u32> rowFrom;
+    rowFrom.resize(nb);
     Vec<u8> isTable, target;
     isTable.resize(nb);
     target.resize(nb);
@@ -5218,10 +5310,14 @@ struct IaEmitter : Emitter {
     }
     for (u32 b = 0; b < nb; b++) {
       first[b] = ins.n;
+      rowFrom[b] = rowEnd.n;
       curBlock = b;
       for (MInst& m : f.blocks[b].insts)
-        if (!(m.flags & MF_DBG) && m.op != OP_TABLE)
+        if (!(m.flags & MF_DBG) && m.op != OP_TABLE) {
           expand(m);
+          if (kernel[b])  // instructions of each kernel position
+            rowEnd.push(ins.n);
+        }
     }
     first[nb] = ins.n;
     where.resize(ins.n);
@@ -5254,8 +5350,7 @@ struct IaEmitter : Emitter {
         if (!kernel[b])
           schedule(region, seq, meta);
         else
-          for (u32 q : region)
-            unscheduled(q, seq, meta);
+          placeKernel(region, b, rowFrom[b]);
         if (ins[k].blob < 0)
           unscheduled(k, seq, meta);
         placeSeq(seq, meta);
@@ -5268,8 +5363,7 @@ struct IaEmitter : Emitter {
       if (!kernel[b])
         schedule(region, seq, meta);
       else
-        for (u32 q : region)
-          unscheduled(q, seq, meta);
+        placeKernel(region, b, rowFrom[b]);
       placeSeq(seq, meta);
       b = e;
     }
