@@ -28,6 +28,14 @@ __attribute__((noinline)) int alias(int* p, mf* q) {
 }
 const volatile int hw = 3;
 [[noreturn]] void stop(void);
+int fall(int x) {
+  switch (x) {
+  case 1: x++; __attribute__((fallthrough));
+  case 2: { x += 2; } __attribute__((__fallthrough__));
+  case 3: __attribute__((unused)) int y = x; return y * 10;
+  }
+  return 0;
+}
 int main(void) {
   I(sizeof(struct A)), I(sizeof(struct G)), NL;
   I(_Alignof(int16a)), I(sizeof(struct H)), I(__builtin_offsetof(struct H, i)), NL;
@@ -35,5 +43,5 @@ int main(void) {
   enum R r = R0;
   I(sizeof(enum P)), I(sizeof(enum Q)), I(q), I(sizeof(R0)), I(r), NL;
   int x;
-  I(alias(&x, (mf*)&x)), I(hw), NL;
+  I(alias(&x, (mf*)&x)), I(hw), I(fall(1)), I(fall(2)), I(fall(3)), NL;
 }

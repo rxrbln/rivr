@@ -824,10 +824,8 @@ void CParser::attributes(Spec* sp) {
   }
 }
 
-// attributes and then a '*' at n, in the parentheses of a function pointer's declarator
-bool CParser::atAttrDeclor(u32 n) {
-  if (key(n) != K___attribute__)
-    return false;
+// the token after the attributes at n
+u32 CParser::pastAttributes(u32 n) {
   while (key(n) == K___attribute__) {
     u32 nest = 0;
     do {
@@ -837,6 +835,14 @@ bool CParser::atAttrDeclor(u32 n) {
     } while (nest && at + n < toks.n);
     n++;
   }
+  return n;
+}
+
+// attributes and then a '*' at n, in the parentheses of a function pointer's declarator
+bool CParser::atAttrDeclor(u32 n) {
+  if (key(n) != K___attribute__)
+    return false;
+  n = pastAttributes(n);
   return k(n) == T_STAR || (k(n) == T_IDENT && !isType(n));
 }
 
@@ -5745,6 +5751,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
 bool CParser::declAt(u32 i) {
   while (key(i) == K___extension__)
     i++;
+  i = pastAttributes(i);  // a statement's too: fallthrough
   bool isDecl = (isType(i) && !(key(i) == K_NONE && k(i + 1) == T_COLON)) ||
                 key(i) == K__Static_assert || key(i) == K_static_assert ||
                 (cxx && key(i) == K_using);

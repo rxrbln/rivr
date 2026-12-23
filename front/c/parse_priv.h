@@ -1903,6 +1903,7 @@ struct CParser : ConstHooks {
     return lo ? packs[lo - 1].al : 0;
   }
   void classAttrs(Spec& sp);
+  u32 pastAttributes(u32 n);
   bool atAttrDeclor(u32 n);
 
   void specifiers(Spec& sp);
