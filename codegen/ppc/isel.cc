@@ -1072,6 +1072,8 @@ struct Sel : ISel {
   }
   // unsigned compare with 16-bit constant where addic/subfic sets CA directly to the result
   static bool immCarry(i64 k, bool ca, bool lt, u16& op, i64& imm) {
+    if ((u64)k > 32768)
+      return false;
     if (ca) {
       i64 m = lt ? k + 1 : k;
       if (m < 1 || m > 32768)
