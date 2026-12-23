@@ -644,6 +644,23 @@ static void pairsToCSR(u32 nb, const Vec<u64>& pairs, Vec<u32>& off, Vec<u32>& d
   trimVec(fill);
 }
 
+// lists of blocks by vreg into lists of vregs by block, ascending; frees list
+static void transpose(u32 nb, Vec<u32>& listOff, Vec<u32>& list, Vec<u32>& off, Vec<u32>& data) {
+  listOff.push(list.n);
+  // off[b + 1]: where the next vreg of block b goes, in the end b's end
+  off.assign(nb + 2, 0);
+  for (u32 b : list)
+    off[b + 2]++;
+  for (u32 b = 0; b < nb; b++)
+    off[b + 2] += off[b + 1];
+  off.resize(nb + 1);
+  data.resize(list.n);
+  for (u32 x = 0; x + 1 < listOff.n; x++)
+    for (u32 k = listOff[x]; k < listOff[x + 1]; k++)
+      data[off[list[k] + 1]++] = x;
+  list.reset();
+}
+
 // one vreg at a time (Appel, "Modern Compiler Implementation", 10.1;
 // Brandner et al. 2011): backward from the blocks that read it before any
 // write to it, through predecessors until blocks that write it
@@ -684,11 +701,11 @@ void vregLiveness(MFunc& f, Target& T, LiveSets& L) {
   inMark.assign(nb, 0);
   outMark.assign(nb, 0);
   defMark.assign(nb, 0);
-  Vec<u64>& ins = genPairs;
-  Vec<u64>& outs = defPairs;
-  ins.clear();
-  outs.clear();
+  // by vreg the blocks it is live into and out of
+  Vec<u32> ins, outs, insOff, outsOff;
   for (u32 x = 0; x < nv; x++) {
+    insOff.push(ins.n);
+    outsOff.push(outs.n);
     u32 stamp = x + 1;
     for (u32 k = defOff[x]; k < defOff[x + 1]; k++)
       defMark[defBlk[k]] = stamp;
@@ -700,12 +717,12 @@ void vregLiveness(MFunc& f, Target& T, LiveSets& L) {
     while (work.n) {
       u32 b = work.back();
       work.pop();
-      ins.push((u64)b << 32 | x);
+      ins.push(b);
       for (u32 e = predOff[b]; e < predOff[b + 1]; e++) {
         u32 p = predData[e];
         if (outMark[p] != stamp) {
           outMark[p] = stamp;
-          outs.push((u64)p << 32 | x);
+          outs.push(p);
         }
         if (defMark[p] != stamp && inMark[p] != stamp) {
           inMark[p] = stamp;
@@ -714,8 +731,8 @@ void vregLiveness(MFunc& f, Target& T, LiveSets& L) {
       }
     }
   }
-  pairsToCSR(nb, ins, L.inOff, L.in);
-  pairsToCSR(nb, outs, L.outOff, L.out);
+  transpose(nb, insOff, ins, L.inOff, L.in);
+  transpose(nb, outsOff, outs, L.outOff, L.out);
   for (Vec<u32>* v : {&genAt, &defAt, &genOff, &genBlk, &defOff, &defBlk, &predOff, &predData, &fill, &inMark, &outMark,
                       &defMark, &work})
     trimVec(*v);
