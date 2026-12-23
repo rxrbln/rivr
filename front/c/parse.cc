@@ -4708,6 +4708,7 @@ void CParser::declaration(Vec<Stmt*>* out) {
 }
 
 void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
+  bool named = key() == K___asm__;
   Sym link = asmName(d.name);
   if (cxx && !out) {
     CxxScope* vsc = d.qualScope ? d.qualScope : curNs;
@@ -4740,8 +4741,14 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     cError(d.loc, "'%s' is void", S(d.name));
   if (out && lsp.store != K_extern) {
     localVar(d, lsp, *out);
+    if (named && lsp.store != K_static)
+      get(names, d.name)->var->section = link;  // its register, for asm statements
+    else if (named)
+      cError(d.loc, "a symbol name for the static variable '%s' in a function is not supported", S(d.name));
     return;
   }
+  if (named && sp.store == K_register)
+    cError(d.loc, "global register variables are not supported");
   if (cxx)
     cxxCheckAbstract(d.ty, d.loc);
   // a reference is a pointer

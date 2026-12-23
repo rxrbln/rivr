@@ -198,8 +198,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
     ParsedOp& op = ops[idx];
     if (isBits(op.e))
       cError(op.loc, "bit-field in inline assembly operand");
-    if (op.isOut)
-      modifiable(op.e);
+    Sym own = op.e->k == EK::Name && op.e->var && !op.e->var->global ? op.e->var->section : 0;
     std::string_view cs = op.constr;
     while (cs.size() && (cs[0] == '=' || cs[0] == '+' || cs[0] == '&' || cs[0] == '%')) {
       if (cs[0] == '+')
@@ -253,6 +252,13 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
         hasImm = true;
       }
     }
+    if (own && fixed == ~0u && (hasReg || hasXmm)) {
+      fixed = mapRegName(S(own), op.loc);
+      op.isXmm = hasXmm && op.e->ty->plain()->isFloat();
+    }
+    bool memory = fixed == ~0u && hasMem && !hasReg && !hasXmm;
+    if (op.isOut && !(memory && isLval(op.e) && !op.e->cConst))
+      modifiable(op.e);
     if (fixed != ~0u) {
       if (clobMask.has(fixed))
         cError(op.loc, "inline assembly operand conflicts with clobber");
@@ -262,7 +268,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
           cError(op.loc, "duplicate fixed output register in inline assembly");
         if (op.isRW && usedIn.has(fixed))
           cError(op.loc, "duplicate fixed input register in inline assembly");
-        checkRegType(op.e->ty, false, op.loc);
+        checkRegType(op.e->ty, op.isXmm, op.loc);
         usedOut.set(fixed);
         if (op.isRW)
           usedIn.set(fixed);
@@ -274,12 +280,12 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
         if (earlyClobMask.has(fixed))
           cError(op.loc, "fixed input register conflicts with early-clobber output");
         op.e = rv(op.e);
-        checkRegType(op.e->ty, false, op.loc);
+        checkRegType(op.e->ty, op.isXmm, op.loc);
         usedIn.set(fixed);
       }
     } else if (!op.isOut && hasImm && evalInt(op.e, op.immVal)) {
       op.isImm = true;
-    } else if (hasMem && !hasReg && !hasXmm) {
+    } else if (memory) {
       if (!op.isOut && !isLval(op.e))
         cError(op.loc, "memory operand in inline assembly must be an lvalue");
       op.isMem = true;
@@ -980,6 +986,14 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
       }
       if ((mn == "isb" || mn == "clrex") && na <= 1) {
         emit32((mn == "isb" ? 0xD50330DFu : 0xD503305Fu) | (na ? option(argStrs[0], false) : 15) << 8);
+        continue;
+      }
+      if (mn == "svc" && na == 1) {
+        i64 v;
+        std::string_view s = argStrs[0];
+        if (!number(s.substr(s[0] == '#'), v) || v < 0 || v > 0xffff)
+          bad("invalid immediate", s);
+        emit32(0xD4000001u | (u32)v << 5);
         continue;
       }
       if ((mn == "mrs" || mn == "msr") && na == 2) {

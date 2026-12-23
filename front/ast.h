@@ -483,7 +483,7 @@ struct Var {
   u32 align = 0;          // at least this alignment (C's _Alignas)
   bool undef = false;     // global: declared only, a symbol another object defines
   bool tls = false;       // global: thread-local storage (_Thread_local / __thread)
-  Sym section = 0;        // custom ELF section name, 0 = default
+  Sym section = 0;        // custom ELF section name, 0 = default; of a C local, its register in asm statements
   Var* nextSame = nullptr;
 };
 
