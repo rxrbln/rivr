@@ -614,28 +614,15 @@ Expr* CParser::binaries(int min) {
       unevalDepth++;
     Expr* volatile b = nullptr;
     if (dead && cSfinaeJmp) {
-      u32 savedParseDepth = parseDepth;
-      u32 savedDepth = depth;
-      u32 savedBlockUsedNs = blockUsedNs.n;
-      u32 instMark = sfinaeInsts.n;
-      u32 savedUneval = unevalDepth;
-      u32 smark = enter();
-      CTry jb;
-      CTry* prevJmp = cSfinaeJmp;
-      cSfinaeJmp = &jb;
-      volatile bool rhsOk = false;
-      if (setjmp(jb.buf) == 0) {
-        b = binaries(p + 1);
-        rhsOk = true;
-      }
-      cSfinaeJmp = prevJmp;
-      unevalDepth = savedUneval;
-      parseDepth = savedParseDepth;
-      if (!rhsOk) {
-        rollbackSfinaeInsts(instMark);
-        leave(smark);
-        depth = savedDepth;
-        blockUsedNs.resize(savedBlockUsedNs);
+      const bool inArg = inTmplArg;
+      volatile u32 end = 0;
+      if (sfinae([&] {
+            inTmplArg = inArg;
+            b = binaries(p + 1);
+            end = at;
+          })) {
+        at = end;
+      } else {
         // Skip remaining tokens of the dead RHS operand
         u32 par = 0, ang = 0, brc = 0;
         while (at < toks.n) {
@@ -667,9 +654,6 @@ Expr* CParser::binaries(int min) {
           at++;
         }
         b = num(0, types.tbool, l);
-      } else {
-        sfinaeInsts.resize(instMark);
-        leave(smark);
       }
     } else {
       b = binaries(p + 1);
@@ -2539,47 +2523,16 @@ CxxFunc* CParser::tryInstConvOp(CxxFuncTmpl* ft, Type* to, const Loc& l) {
   ta.isType = true;
   ta.ty = to;
   targs.push(ta);
-  CTry jb;
-  CTry* prevJmp = cSfinaeJmp;
-  TokPos savedP = savePos();
-  CxxScope* savedNs = curNs;
-  CStruct* savedCls = curClass;
-  u32 savedDepth = depth;
-  u32 savedParseDepth = parseDepth;
-  u32 savedBlockUsedNs = blockUsedNs.n;
-  u32 instMark = sfinaeInsts.n;
-  u32 savedUndo = undo.n;
-  u32 savedUneval = unevalDepth;
-  cSfinaeJmp = &jb;
   CxxFunc* volatile inst = nullptr;
-  if (setjmp(jb.buf) == 0) {
-    for (u32 pi = 1; pi < ft->params.n; pi++) {
-      if (!ft->params[pi].defStart) {
-        cSfinaeJmp = prevJmp;
-        unevalDepth = savedUneval;
-        parseDepth = savedParseDepth;
-        sfinaeInsts.resize(instMark);
-        return nullptr;
-      }
-      targs.push(cxxEvalTmplDefault(ft->params[pi], ft->params, targs, ft->scope));
+  sfinae([&] {
+    for (u32 i = 1; i < ft->params.n; i++) {
+      if (!ft->params[i].defStart)
+        return;
+      targs.push(cxxEvalTmplDefault(ft->params[i], ft->params, targs, ft->scope));
     }
     if (targs.n == ft->params.n)
       inst = instantiateFuncTmpl(ft, targs, l);
-  } else {
-    rollbackSfinaeInsts(instMark);
-    leave(savedUndo);
-    depth = savedDepth;
-    blockUsedNs.resize(savedBlockUsedNs);
-    curNs = savedNs;
-    curClass = savedCls;
-    restorePos(savedP);
-    inst = nullptr;
-  }
-  cSfinaeJmp = prevJmp;
-  unevalDepth = savedUneval;
-  parseDepth = savedParseDepth;
-  if (inst)
-    sfinaeInsts.resize(instMark);
+  });
   return inst;
 }
 

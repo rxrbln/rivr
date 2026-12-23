@@ -1562,35 +1562,13 @@ Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Lo
 
 // the value of a concept's definition at tok: false where the substitution fails
 Expr* CParser::cxxConceptValue(u32 tok, Type* t, const Loc& l) {
-  at = tok;
   Expr* volatile iv = nullptr;
-  u32 savedParseDepth = parseDepth;
-  u32 savedDepth = depth;
-  u32 savedBlockUsedNs = blockUsedNs.n;
-  u32 instMark = sfinaeInsts.n;
-  u32 savedUneval = unevalDepth;
-  u32 smark = enter();
-  CTry jb;
-  CTry* prevJmp = cSfinaeJmp;
-  cSfinaeJmp = &jb;
-  volatile bool ok = false;
-  if (setjmp(jb.buf) == 0) {
+  return sfinae([&] {
+    at = tok;
     iv = foldConst(assignment());
-    ok = true;
-  }
-  cSfinaeJmp = prevJmp;
-  unevalDepth = savedUneval;
-  parseDepth = savedParseDepth;
-  if (!ok) {
-    rollbackSfinaeInsts(instMark);
-    iv = num(0, t, l);
-  } else {
-    sfinaeInsts.resize(instMark);
-  }
-  leave(smark);
-  depth = savedDepth;
-  blockUsedNs.resize(savedBlockUsedNs);
-  return iv;
+  })
+             ? iv
+             : num(0, t, l);
 }
 
 Sym CParser::mangleVarInst(const CxxVarTmpl* vt, const Vec<CxxTmplArg>& args) const {
@@ -1766,54 +1744,16 @@ void CParser::cxxReplayOutOfLineMember(CxxOutOfLineMember* om, CStruct* inst) {
 
 bool CParser::cxxEvalRequiresClause(u32 reqTok, CxxScope* sc, const Vec<CxxTmplParam>* params,
                                     const Vec<CxxTmplArg>* args, const Loc& l) {
-  TokPos savedP = savePos();
-  CxxScope* savedNs = curNs;
-  CStruct* savedCls = curClass;
-  Func* savedFn = fn;
-  CxxFunc* savedCxxFn = curCxxFn;
-  Var* savedThis = thisVar;
-  bool savedThisConst = thisConst;
-  u32 savedFnBaseDepth = fnBaseDepth;
-  curNs = sc;
-  u32 savedParseDepth = parseDepth;
-  u32 savedBlockUsedNs = blockUsedNs.n;
-  u32 savedUneval = unevalDepth;
-  u32 instMark = sfinaeInsts.n;
-  u32 smark = enter();
-  u32 enterDepth = depth;
-  if (params && args)
-    for (u32 i = 0; i < params->n && i < args->n; i++)
-      cxxBindTmplArg((*params)[i].name, (*args)[i], l);
-  CTry jb;
-  CTry* prevJmp = cSfinaeJmp;
-  cSfinaeJmp = &jb;
-  volatile bool reqOk = false;
-  if (setjmp(jb.buf) == 0) {
-    at = reqTok;
-    pendingGt = false;
-    inTmplArg = false;
-    reqOk = constInt("requires clause") != 0;
-  }
-  cSfinaeJmp = prevJmp;
-  curClass = savedCls;
-  fn = savedFn;
-  curCxxFn = savedCxxFn;
-  thisVar = savedThis;
-  thisConst = savedThisConst;
-  fnBaseDepth = savedFnBaseDepth;
-  unevalDepth = savedUneval;
-  parseDepth = savedParseDepth;
-  if (!reqOk) {
-    rollbackSfinaeInsts(instMark);
-    depth = enterDepth;
-    blockUsedNs.resize(savedBlockUsedNs);
-  } else {
-    sfinaeInsts.resize(instMark);
-  }
-  leave(smark);
-  curNs = savedNs;
-  restorePos(savedP);
-  return reqOk;
+  volatile bool holds = false;
+  return sfinae([&] {
+           curNs = sc;
+           if (params && args)
+             for (u32 i = 0; i < params->n && i < args->n; i++)
+               cxxBindTmplArg((*params)[i].name, (*args)[i], l);
+           at = reqTok;
+           holds = constInt("requires clause") != 0;
+         }) &&
+         holds;
 }
 
 // the type of the value parameter i with the arguments before it, null: any (auto)
@@ -2276,59 +2216,22 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
         prevP.push(ft->params[j]);
         prevA.push(outDeduced[j]);
       }
-      {
-        SavedFnState sv(*this, true, false);
-        u32 savedParseDepth = parseDepth;
-        u32 savedDepth = depth;
-        u32 savedBlockUsedNs = blockUsedNs.n;
-        u32 savedUneval = unevalDepth;
-        u32 instMark = sfinaeInsts.n;
-        u32 smark = enter();
-        TokPos savedP = savePos();
-        CxxScope* savedNs = curNs;
-        CStruct* savedCls = curClass;
-        CTry jb;
-        CTry* prevJmp = cSfinaeJmp;
-        cSfinaeJmp = &jb;
-        volatile bool ok = false;
-        if (setjmp(jb.buf) == 0) {
-          if (ft->params[k].depTypeStart) {
-            // SFINAE-check dependent non-type template parameter type (e.g. __enable_if_t<..., bool> = true)
-            curClass = ft->owner;
-            curNs = ft->scope;
-            u32 tmark = cxxEnter(ft->owner ? ft->owner->scope : ft->scope, ft->outer);
-            for (u32 j = 0; j < prevA.n; j++)
-              cxxBindTmplArg(prevP[j].name, prevA[j], prevP[j].loc);
-            at = ft->params[k].depTypeStart;
-            pendingGt = false;
-            inTmplArg = false;
-            Spec dsp;
-            specifiers(dsp);
-            leave(tmark);
-            curClass = savedCls;
-            curNs = savedNs;
-            restorePos(savedP);
-          }
-          outDeduced[k] = cxxEvalTmplDefault(ft->params[k], prevP, prevA, ft->scope, ft->owner);
-          ok = true;
-        } else {
-          curClass = savedCls;
-          curNs = savedNs;
-          restorePos(savedP);
-        }
-        cSfinaeJmp = prevJmp;
-        unevalDepth = savedUneval;
-        parseDepth = savedParseDepth;
-        if (!ok)
-          rollbackSfinaeInsts(instMark);
-        else
-          sfinaeInsts.resize(instMark);
-        leave(smark);
-        depth = savedDepth;
-        blockUsedNs.resize(savedBlockUsedNs);
-        if (!ok)
-          return false;
-      }
+      if (!sfinae([&] {
+            if (ft->params[k].depTypeStart) {
+              // the type of the parameter, e.g. enable_if_t<..., bool> = true
+              SaveVal<CStruct*> cls(curClass, ft->owner);
+              SaveVal<CxxScope*> ns(curNs, ft->scope);
+              const u32 mark = cxxEnter(ft->owner ? ft->owner->scope : ft->scope, ft->outer);
+              for (u32 j = 0; j < prevA.n; j++)
+                cxxBindTmplArg(prevP[j].name, prevA[j], prevP[j].loc);
+              at = ft->params[k].depTypeStart;
+              Spec dsp;
+              specifiers(dsp);
+              leave(mark);
+            }
+            outDeduced[k] = cxxEvalTmplDefault(ft->params[k], prevP, prevA, ft->scope, ft->owner);
+          }))
+        return false;
       bound[k] = true;
     }
   }
@@ -2815,180 +2718,59 @@ void CParser::cxxSkipDeclOrBody() {
 }
 
 Expr* CParser::cxxRequiresExpr(const Loc& l) {
-  at++;  // consume 'requires'
-  u32 bodyMark = enter();
-  volatile bool ok = true;
-  u32 savedParseDepth = parseDepth;
-  u32 savedDepth = depth;
-  u32 savedBlockUsedNs = blockUsedNs.n;
-  u32 instMark = sfinaeInsts.n;
-  unevalDepth++;
-  if (accept(T_LPAREN)) {
-    if (k() != T_RPAREN) {
-      for (;;) {
-        // Check for parameter pack: [const] Pack [*|&|&&] ... [name]
-        u32 pkOff = 0;
-        bool pkConst = false;
-        while (key(pkOff) == K_const || key(pkOff) == K_volatile) {
-          if (key(pkOff) == K_const)
-            pkConst = true;
-          pkOff++;
-        }
-        if (k(pkOff) == T_IDENT && !key(pkOff)) {
-          Ent* pe = cxxLookupName(peek(pkOff).s);
-          if (pe && pe->k == Ent::Pack && pe->packElems) {
-            u32 after = pkOff + 1;
-            bool pkPtr = false, pkRef = false, pkRval = false;
-            while (k(after) == T_STAR || k(after) == T_AMP || k(after) == T_ANDAND ||
-                   key(after) == K_const || key(after) == K_volatile) {
-              if (k(after) == T_STAR)
-                pkPtr = true;
-              else if (k(after) == T_AMP)
-                pkRef = true;
-              else if (k(after) == T_ANDAND) {
-                pkRef = true;
-                pkRval = true;
-              } else if (key(after) == K_const)
-                pkConst = true;
-              after++;
-            }
-            if (k(after) == T_ELLIPSIS) {
-              at += after + 1;
-              Sym pName = (k() == T_IDENT && !key()) ? toks[at++].s : 0;
-              Vec<Ent*>* vp = A.make<Vec<Ent*>>();
-              for (u32 pi = 0; pi < pe->packElems->n; pi++) {
-                const CxxTmplArg& ea = (*pe->packElems)[pi];
-                if (!ea.isType)
-                  continue;
-                bool eRef = pkRef || ea.isRef;
-                Type* et = pkPtr ? types.ptr(full(ea.ty, pkConst || ea.cnst)) : ea.ty;
-                Sym elemName = pName ? strtab.internf("%s_%u", S(pName), pi) : strtab.internf("__rpk_%u", pi);
-                Var* v = newVar(elemName, eRef ? types.ptr(et) : et, l);
-                Ent* ee = bind(elemName, Ent::Var_, et, l);
-                ee->var = v;
-                ee->isRef = eRef;
-                ee->isRvalRef = pkRval && !ea.isRef ? true : (pkRef ? false : ea.isRvalRef);
-                ee->cnst = !pkPtr && (pkConst || ea.cnst);
-                vp->push(ee);
-              }
-              if (pName) {
-                Ent* vpe = bind(pName, Ent::ValPack, types.tvoid, l);
-                vpe->valPack = vp;
-              }
-              if (!accept(T_COMMA))
-                break;
-              continue;
-            }
-          }
-        }
-        Spec psp;
-        specifiers(psp);
-        Declor pd;
-        paramDeclarator(psp.ty, psp.cnst, pd, psp.isRef, psp.isRvalRef);
-        if (pd.name) {
-          Var* v = newVar(pd.name, pd.isRef ? types.ptr(pd.ty) : pd.ty, pd.loc);
-          Ent* e = bind(pd.name, Ent::Var_, pd.ty, pd.loc);
-          e->var = v;
-          e->isRef = pd.isRef;
-          e->isRvalRef = pd.isRvalRef;
-          e->cnst = pd.cnst;
-        }
-        if (!accept(T_COMMA))
-          break;
-      }
+  const u32 s = at + 1, body = toks[s].k == T_LPAREN ? skipGroup(s) : s, end = skipGroup(body);
+  const bool ok = sfinae([&] {
+    at = s;
+    unevalDepth++;
+    if (at < body) {
+      Declor d;
+      suffix(types.tvoid, &d.params, false, false, false, &d);
+      cxxBindParams(d.params, d.emptyPacks);
     }
-    expect(T_RPAREN);
-  }
-  expect(T_LBRACE);
-  u32 endBrace = at;
-  {
-    u32 d = 1;
-    while (endBrace < toks.n && d > 0) {
-      d += toks[endBrace].k == T_LBRACE;
-      d -= toks[endBrace].k == T_RBRACE;
-      endBrace++;
-    }
-  }
-  u32 savedUneval = unevalDepth;
-  CxxScope* savedNs = curNs;
-  CStruct* savedCls = curClass;
-  CTry jb;
-  CTry* prevJmp = cSfinaeJmp;
-  cSfinaeJmp = &jb;
-  if (setjmp(jb.buf) == 0) {
-    while (at < toks.n && k() != T_RBRACE) {
+    expect(T_LBRACE);
+    for (; at < end - 1; expect(T_SEMI)) {
       if (acceptKey(K_typename)) {
         typeName_();
-        expect(T_SEMI);
       } else if (acceptKey(K_requires)) {
-        i64 cv = constInt("nested requirement");
-        expect(T_SEMI);
-        if (!cv)
+        if (!constInt("nested requirement"))
           cError(l, "nested requirement not satisfied");
-      } else if (accept(T_LBRACE)) {
-        Expr* e = expr();
+      } else if (k() == T_LBRACE) {
+        const bool mustQuiet = kwAt(skipGroup(at)) == K_noexcept;
+        at++;
+        Expr* e = nullptr;
+        if (mustQuiet ? !cxxQuiet([&] { e = expr(); }) : !(e = expr()))
+          cError(l, "the expression may throw");
+        CxxTmplArg t;
+        t.isType = true;
+        cxxDeclAuto(t, e, true);
         expect(T_RBRACE);
         acceptKey(K_noexcept);
         if (accept(C_ARROW)) {
           CxxScope* qsc = nullptr;
-          u32 nextOff = 0;
-          if (peekScopePrefix(0, qsc, nextOff))
-            at += nextOff;
-          if (k() == T_IDENT && !key()) {
-            Sym cnm = toks[at++].s;
-            Ent* ce = qsc ? cxxLookupInScope(qsc, cnm, false) : cxxLookupName(cnm);
-            Vec<CxxTmplArg> cargs;
-            CxxTmplArg ea;
-            ea.isType = true;
-            ea.ty = e->ty->unqual();
-            ea.cnst = e->cConst;
-            ea.isRef = isLval(e) || (e->cXval && e->k == EK::Deref);
-            ea.isRvalRef = e->cXval && e->k == EK::Deref;
-            cargs.push(ea);
-            if (k() == T_LT) {
-              Vec<CxxTmplArg> extra;
-              parseTemplateArgs(extra, (ce && ce->k == Ent::VarTmpl) ? &ce->vtmpl->params : nullptr);
-              for (const CxxTmplArg& x : extra)
-                cargs.push(x);
-            }
-            if (ce && ce->k == Ent::VarTmpl && ce->vtmpl && ce->vtmpl->typeTok == 0) {
-              Ent* cr = instantiateVarTmpl(ce->vtmpl, cargs, l);
-              if (!cr || cr->k != Ent::Enum || !cr->val)
-                cError(l, "compound requirement constraint not satisfied");
-            }
-          }
-          while (at < toks.n && k() != T_SEMI) {
-            if (k() == T_LT) {
-              at = skipAngleBrackets(at);
-              continue;
-            }
-            at++;
-          }
+          u32 off = 0;
+          if (peekScopePrefix(0, qsc, off))
+            at += off;
+          const Sym nm = ident("a concept");
+          const Ent* c = qsc ? cxxLookupInScope(qsc, nm, false) : cxxLookupName(nm);
+          if (!c || c->k != Ent::VarTmpl || c->vtmpl->typeTok)
+            cError(l, "'%s' is no concept", S(nm));
+          Vec<CxxTmplArg> args, more;
+          args.push(t);
+          if (k() == T_LT)
+            parseTemplateArgs(more, &c->vtmpl->params);
+          for (const CxxTmplArg& x : more)
+            args.push(x);
+          const Ent* v = instantiateVarTmpl(c->vtmpl, args, l);
+          if (v->k != Ent::Enum || !v->val)
+            cError(l, "compound requirement constraint not satisfied");
         }
-        expect(T_SEMI);
       } else {
         expr();
-        expect(T_SEMI);
       }
     }
-  } else {
-    ok = false;
-  }
-  cSfinaeJmp = prevJmp;
-  unevalDepth = savedUneval - 1;
-  parseDepth = savedParseDepth;
-  curNs = savedNs;
-  curClass = savedCls;
-  if (!ok) {
-    rollbackSfinaeInsts(instMark);
-    depth = savedDepth;
-    blockUsedNs.resize(savedBlockUsedNs);
-  } else {
-    sfinaeInsts.resize(instMark);
-  }
-  leave(bodyMark);
-  at = endBrace;
-  return num(ok ? 1 : 0, types.tbool, l);
+  });
+  at = end;
+  return num(ok, types.tbool, l);
 }
 
 void CParser::cxxSkipRequiresClause() {

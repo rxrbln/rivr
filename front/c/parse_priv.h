@@ -1262,6 +1262,7 @@ struct CParser {
       e->var->name = p.name;
       e->var->ty = full(p.ty, p.isConst, p.isRef, p.isRvalRef)->unqual();
       e->var->loc = p.loc;
+      e->var->mut = true;
       e->cnst = p.isConst;
       e->isRef = p.isRef;
       e->isRvalRef = p.isRvalRef;
@@ -2395,27 +2396,8 @@ struct CParser {
   }
   // an initializer of static storage as literals and addresses
   Expr* tryConstant(Expr* raw) {
-    TokPos savedP = savePos();
-    CxxScope* savedNs = curNs;
-    CStruct* savedCls = curClass;
-    u32 savedUneval = unevalDepth;
-    u32 savedParseDepth = parseDepth;
-    CTry jb;
-    CTry* prevJmp = cSfinaeJmp;
-    cSfinaeJmp = &jb;
     Expr* volatile iv = nullptr;
-    if (setjmp(jb.buf) == 0) {
-      iv = constant(raw);
-    } else {
-      curNs = savedNs;
-      curClass = savedCls;
-      restorePos(savedP);
-      iv = nullptr;
-    }
-    cSfinaeJmp = prevJmp;
-    unevalDepth = savedUneval;
-    parseDepth = savedParseDepth;
-    return iv;
+    return sfinae([&] { iv = constant(raw); }) ? iv : nullptr;
   }
   Expr* constant(Expr* e) {
     if (cxx && e->k == EK::Name && e->var && e->var->value)
@@ -2916,11 +2898,13 @@ struct CParser {
     cxxNamed = Entity{x, m.ty, u8(m.isRef ? 1 + m.isRvalRef : 0), m.isConst};
     return x;
   }
-  Entity cxxDecltype(Expr* e, u32 from);
+  Entity cxxDecltype(Expr* e, bool paren);
+  // are the tokens read since 'from' one group?
+  bool inParens(u32 from) const { return toks[from].k == T_LPAREN && skipGroup(from) == at; }
   // the placeholder type decltype(auto) of D, a declarator or a specifier, by the same
   template <class D>
-  void cxxDeclAuto(D& d, Expr* e, u32 from) {
-    const Entity t = cxxDecltype(e, from);
+  void cxxDeclAuto(D& d, Expr* e, bool paren) {
+    const Entity t = cxxDecltype(e, paren);
     d.ty = t.ty;
     d.isRef = t.ref;
     d.isRvalRef = t.ref == 2;

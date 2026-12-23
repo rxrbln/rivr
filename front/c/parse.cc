@@ -963,7 +963,7 @@ void CParser::specifiers(Spec& sp) {
         ty = te->ty;
         sp.rank = te->cRank;
         if (isDecltype) {
-          const Entity d = cxxDecltype(te, from);
+          const Entity d = cxxDecltype(te, inParens(from));
           ty = d.ty;
           sp.isRef = d.ref;
           sp.isRvalRef = d.ref == 2;
@@ -3432,9 +3432,9 @@ Expr* CParser::use(Ent* e, Sym s, const Loc& l) {
   return x;
 }
 
-// the type decltype gives for e, read from the token 'from' on (9.2.9.6)
-CParser::Entity CParser::cxxDecltype(Expr* e, u32 from) {
-  if (e == cxxNamed.e && !(toks[from].k == T_LPAREN && skipGroup(from) == at))
+// the type decltype gives for e, or for (e) (9.2.9.6)
+CParser::Entity CParser::cxxDecltype(Expr* e, bool paren) {
+  if (e == cxxNamed.e && !paren)
     return cxxNamed;
   Entity r{e, e->ty, 0, e->cConst};
   Expr* o = e;
@@ -3442,7 +3442,7 @@ CParser::Entity CParser::cxxDecltype(Expr* e, u32 from) {
     o = o->a;
   if (isFnLval(e)) {
     r.ty = fnTypeOf(e->ty);
-    r.ref = !isFnName(e) || toks[from].k == T_LPAREN;
+    r.ref = !isFnName(e) || paren;
   } else if (o != e || (e->cXval && e->k != EK::Block && e->ty->kind != Type::Fn)) {
     r.ref = 2;
   } else {
@@ -4898,7 +4898,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   if (cxx && !out && d.ty == tdeclauto && k() == T_ASSIGN) {
     const u32 from = ++at;
     autoInit = assignment();
-    cxxDeclAuto(d, autoInit, from);
+    cxxDeclAuto(d, autoInit, inParens(from));
     if (d.isRef) {
       autoInit = nullptr;
       at = from - 1;
@@ -5226,7 +5226,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     }
     const bool declAuto = d.ty == tdeclauto;
     if (declAuto) {
-      cxxDeclAuto(d, ie, from);
+      cxxDeclAuto(d, ie, inParens(from));
     } else if (d.isRef) {
       if (d.isRvalRef && (isLval(ie) || isFnLval(ie)))
         d.isRvalRef = false;
@@ -6069,7 +6069,7 @@ void CParser::statement(Vec<Stmt*>& out) {
           if (cxx && curCxxFn && curCxxFn->autoRet) {
             Declor d;
             if (curCxxFn->retTy == tdeclauto) {
-              cxxDeclAuto(d, e, from);
+              cxxDeclAuto(d, e, inParens(from));
               curCxxFn->retRef = d.isRef;
               curCxxFn->retRvalRef = d.isRvalRef;
               curCxxFn->retConst = d.cnst;
@@ -6547,39 +6547,11 @@ void CParser::cxxSplitAngleArgs(u32 ltPos, Vec<Pair<u32, u32>>& out) const {
 }
 
 bool CParser::tryEvalNonTypePattern(u32 s, CxxScope* scope, CxxTmplArg& out) {
-  TokPos saved = savePos();
-  CxxScope* savedNs = curNs;
-  CStruct* savedCls = curClass;
-  u32 savedParseDepth = parseDepth;
-  u32 savedBlockUsedNs = blockUsedNs.n;
-  u32 instMark = sfinaeInsts.n;
-  u32 smark = enter();
-  u32 savedUneval = unevalDepth;
-  u32 enterDepth = depth;
-  CTry jb;
-  CTry* prevJmp = cSfinaeJmp;
-  cSfinaeJmp = &jb;
-  volatile bool ok = false;
-  if (setjmp(jb.buf) == 0) {
+  return sfinae([&] {
     curNs = scope;
     at = s;
-    pendingGt = false;
     cxxValueArg(out, nullptr, false);
-    ok = true;
-  }
-  cSfinaeJmp = prevJmp;
-  unevalDepth = savedUneval;
-  parseDepth = savedParseDepth;
-  if (!ok) {
-    rollbackSfinaeInsts(instMark);
-    blockUsedNs.resize(savedBlockUsedNs);
-    depth = enterDepth;
-  }
-  leave(smark);
-  curNs = savedNs;
-  curClass = savedCls;
-  restorePos(saved);
-  return ok;
+  });
 }
 
 bool CParser::cxxIsTypeTraitName(std::string_view tr) {
