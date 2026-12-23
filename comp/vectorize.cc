@@ -506,6 +506,7 @@ struct Vectorizer : VecBase {
   // the copies of a step interleave by this factor (LLVM's interleave
   // count, by the registers): accumulators each, inductions as cur + j * step
   u32 inter = 1;
+  u64 cost = 0;       // the operations of a vector step
   u32 rolled = 1;     // the copies of a step of a loop re-rolled (comp/reroll.cc)
   u32 peel = ~0u;     // the access the scalar loop steps to an aligned address, ~0u none
   u32 nov = 0;        // the overlap checks, before the alignment checks
@@ -3105,6 +3106,7 @@ struct Vectorizer : VecBase {
     return mem.n && !reds.n;
   }
   static const u32 PAYBACK = 8, FEW = 64;  // steps
+  static constexpr u32 UNROLL_COST = 128;
   RIVR_NOINLINE bool profitable() {
     u64 sc = 2, vc = 2, ctl = 2, L = (vbytes() ? vbytes() : 16) / S, K = rolled;
     for (Inst* x : seq) {
@@ -3120,6 +3122,7 @@ struct Vectorizer : VecBase {
     // not in lanes (VRed, the move to a word, the add)
     if (!U.bytes)
       vc += 1 + (flushAt ? 0 : 3 * (u64)reds.n);
+    cost = vc;
     // the checks before the loop count: against a bounded trip count, else
     // they pay within PAYBACK steps (their pairs grow with the stores squared)
     u64 setup = 4 + 6 * (u64)nchecks + nsplats;
@@ -5617,6 +5620,9 @@ struct Vectorizer : VecBase {
         cur = exit;
       };
       u32 unroll = vbytes() >= 64 && !reds.n ? 2 : 4;
+      // the counter's test and the latencies are little of a long step
+      while (unroll > 1 && cost * unroll > UNROLL_COST)
+        unroll /= 2;
       if (useHalf() && !pl && !knownTrips && !halfPeelBaseInLoop) {
         u32 sm = ~0u;
         for (u32 j = 0; j < mem.n; j++)
@@ -5642,7 +5648,8 @@ struct Vectorizer : VecBase {
           peeled = true;
         }
       }
-      emitStep(unroll);
+      if (unroll > 1)
+        emitStep(unroll);
       if (cleanup) {
         condbr(cur, mkW(cur, Op::Ne, i, use(n, cur)), cleanup, X);
         cur = cleanup;
