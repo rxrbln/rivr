@@ -138,6 +138,11 @@ struct PPN { char *p, *q; int n; };
 F(int pointerInt(struct PN s, int k), return s.p[s.n] + s.p[-1] * 10 + k * 100;)
 F(int pointers(struct PPN s, int k), return (int)(s.q - s.p) + s.n * 10 + k * 100;)
 F(struct PPN pointersRet(char* p, int n), struct PPN r; r.p = p + n; r.q = p - n; r.n = n; return r;)
+// narrow results of wider sums
+F(unsigned char narrowU8(int x), return (unsigned char)(x * 5);)
+F(short narrowS16(int x), return (short)(x * 5);)
+F(_Bool narrowBool(int* p), return *p & 1;)
+F(int narrowArgs(signed char a, unsigned short b, _Bool c), return a + b * 10 + c * 100;)
 F(char* back(long long a, long long b, long long c, long long d, long long e, long long f, long long g, long long h, long long i, char* p, int n), return p + n;)
 F(int through(int (*f)(struct PN, int), struct PN s), return f(s, 3);)
 #ifdef VARIADIC
@@ -283,6 +288,13 @@ int check(void) {
   ppn = pointersRet(text + 2, -k);
   if (ppn.p != text + 1 || ppn.q != text + 3 || ppn.n != -1) return 28;
   if (back(1, 2, 3, 4, 5, 6, 7, 8, 9, text + 3, -2 * k) != text + 1) return 29;
+  int wide = 0x70102 * k, two = 0x7002 * k;
+  if (narrowU8(wide) != 10 || narrowS16(wide) != 0x50a || narrowBool(&two) || narrowArgs((signed char)(k - 2), (unsigned short)(wide >> 1), wide > 1) != 0x8081 * 10 + 99) return 41;
+#if defined(__m68k__) || defined(__hppa__)
+  // as g++ passes scoped enums: the upper bits are undefined
+  int (*volatile unextended)(int, int, int) = (int (*)(int, int, int))narrowArgs;
+  if (unextended(0x701ff, wide >> 1, 0x70101) != 0x8081 * 10 + 99) return 42;
+#endif
 #ifdef VARIADIC
   if (vaPass(4, text, 0., text + k, 1., text + 2, 2., text + 3, 3.) != 1357) return 30;
 #endif

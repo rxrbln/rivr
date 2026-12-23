@@ -237,9 +237,9 @@ HPPA::HPPA(bool wide, bool k) : w64(wide), krnl(k) {
   cc = w64 ? CC_PA64 : CC_PA32;
   // bl's 17-bit word displacement, less the pc's 8 and a stub's own way
   callReach = w64 ? 0 : 262144 - 64;
-  // hppa64: GCC callees extend narrow arguments themselves (extrd), callers
-  // leave the upper bits; results come extended
-  abiExt = w64 ? ABI_EXT_NONE : ABI_EXT_TYPE;
+  // GCC callees extend narrow arguments themselves (extrd, extru), callers leave
+  // the upper bits (32-bit: g++ those of scoped enums); results come extended
+  abiExt = ABI_EXT_NONE;
   // multiplication goes through the float unit (xmpyu): constant products
   // of few digits are shifts and adds. 32-bit: division by the divide step
   // helpers; hppa64: by the generic ones, and no addib (its conditions

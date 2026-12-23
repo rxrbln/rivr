@@ -49,6 +49,8 @@ M68K::M68K() {
   elfRelative = 22;           // R_68K_RELATIVE, with pic
   pageSize = 0x2000;          // binutils' maximum page size of m68k
   cc = CC_M68K;
+  // GCC leaves narrow results unextended, and as g++ arguments of scoped enums
+  abiExt = ABI_EXT_NONE;
   // the 68881 or 68882 as an extension that --cpu -fpu leaves out (68EC020, 68LC040)
   baseExts = "fpu";
   softFloat = true;
