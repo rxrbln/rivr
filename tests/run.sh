@@ -63,6 +63,15 @@ gdb_log() {
 	grep -v 'auto-load\|Auto-loading\|^To \|^line to \|^For more \|^	\(info\|set\|add-auto-load\) \|^$' $1 | tail -n 25 | sed 's/^/  /'
 }
 
+# gdb_lines TEST OUTPUT: the test's want and not lines hold
+gdb_lines() {
+	sed -n 's,^// want: ,,p' $1 | while read -r w; do
+		grep -qE -- "$w" $2 || { echo "  no line: $w"; exit 1; }
+	done && sed -n 's,^// not: ,,p' $1 | while read -r w; do
+		! grep -E -- "$w" $2 || { echo "  unwanted: $w"; exit 1; }
+	done
+}
+
 # image base above 4 GB (2 GB on 32-bit): the code must not depend on
 # low absolute addresses, like JIT code in a high mapping; RISC-V below
 # 2^38, the end of user space with Sv39 paging (qemu has no such limit);
@@ -571,6 +580,19 @@ part_plain() {
 		else
 			echo "FAIL $TARGET $OPT debug (gdb)"; gdb_log $OUT/debug.gdb; fail=$((fail+1))
 		fi
+	fi
+	# tests/gdb: the "// gdb:" commands run natively, each "// want:" regular
+	# expression matches a line of the output and no "// not:" one does
+	if [ -z "$RUN" ] && command -v gdb > /dev/null; then
+		for t in tests/gdb/*.*; do
+			n=gdb-$(basename ${t%.*})
+			sed -n 's,^// gdb: ,,p' $t > $OUT/$n.gdb
+			if $RIVR --target $TARGET $OPT -g lib/sys/$TARGET.rv lib/std.rv $t -o $OUT/$n 2> $OUT/$n.cerr \
+				&& timeout ${RIVR_TIMEOUT:-300} gdb -nx -batch -x $OUT/$n.gdb $OUT/$n > $OUT/$n.out 2>&1 \
+				&& gdb_lines $t $OUT/$n.out; then pass=$((pass+1)); else
+				echo "FAIL $TARGET $OPT $n"; sed 's/^/  /' $OUT/$n.cerr; gdb_log $OUT/$n.out; fail=$((fail+1))
+			fi
+		done
 	fi
 	summary "$TARGET $OPT$how"
 }

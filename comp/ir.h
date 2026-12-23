@@ -321,6 +321,10 @@ struct Inst {
 static_assert(offsetof(Inst, args) + sizeof(Inst::args) <= 64, "Inst hot fields exceed 1 cache line");
 static_assert(sizeof(Inst) <= 112, "Inst size");
 bool hasRealUser(const Inst* i);
+// an extension from at least the low bits of its operand (bits 0: unknown)
+inline bool keepsBits(const Inst* i, u32 bits) {
+  return bits && (i->op == Op::SExt || i->op == Op::ZExt) && i->imm >= bits && i->args[0]->ty == IT_W;
+}
 Inst* irSoleUser(const Inst* i);
 u32 irRealUsers(const Inst* i, u32 limit = ~0u);
 void irCopyMeta(Inst* dst, const Inst* src);

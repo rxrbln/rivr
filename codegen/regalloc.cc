@@ -849,6 +849,7 @@ struct AllocScratch {
   };
   Vec<u32> active, liveCur, liveEnd;
   Vec<Inact> inactByReg[NPHYS];
+  bool dbg;  // the function has debug markers
 };
 
 static thread_local AllocScratch asc;
@@ -1066,6 +1067,7 @@ struct Allocator {
   [[gnu::noinline]] void linearScan();
   [[gnu::noinline]] void rewriteLoopSpills(Vec<u8>& split);
   [[gnu::noinline]] void computeSplitDbg(Vec<i32>& varMap, Vec<MInst>& dbgPool, Vec<u32>& dbgHash, Vec<Vec<i32>>& dbgIn, u32& nsv);
+  [[gnu::noinline]] void endDeadDbg();
   [[gnu::noinline]] void rewriteOperands();
 };
 
@@ -1081,6 +1083,9 @@ void Allocator::buildLiveRanges() {
       ni += !(m.flags & MF_DBG);
   }
   first[nb] = ni;
+  sc.dbg = false;
+  for (u32 b = 0; b < nb && !sc.dbg; b++)
+    sc.dbg = first[b + 1] - first[b] != f.blocks[b].insts.n;
 
   vregLiveness(f, T, sc.lv);
   Vec<u32>& uses = sc.uses;
@@ -2627,6 +2632,49 @@ RIVR_NOINLINE void Allocator::computeSplitDbg(Vec<i32>& varMap, Vec<MInst>& dbgP
   }
 }
 
+// a marker behind the end of its vreg's live range names the register only
+// while the block has not written it again
+void Allocator::endDeadDbg() {
+  u32 holds[NPHYS];
+  bool clob = false;
+  for (u32 b = 0; b < nb; b++) {
+    memset(holds, 0, sizeof holds);
+    u32 at = sc.first[b];
+    for (MInst& m : f.blocks[b].insts) {
+      if (m.flags & MF_DBG) {
+        for (u32 p = 0; p < dbgPieces(m); p++) {
+          if (dbgKind(m, p) != DK_REG || !isVreg(m.r[p]))
+            continue;
+          u32 x = m.r[p] - VREG0;
+          i32 r = sc.assign[x];
+          if (r >= 0 && holds[r] != m.r[p] && !(at < sc.first[b + 1] && sc.live[x].covers(2 * at)))
+            setDbgKind(m, p, DK_NONE);
+        }
+        continue;
+      }
+      at++;
+      sc.uses.clear();
+      sc.defs.clear();
+      instOperands(T, f, m, sc.uses, sc.defs, clob);
+      for (u32 u : sc.uses)
+        if (isVreg(u) && sc.assign[u - VREG0] >= 0)
+          holds[sc.assign[u - VREG0]] = u;
+      if (clob)
+        for (u32 r = 0; r < NPHYS; r++)
+          if (!f.callPreserved.has(r) && (!ri.calleeSaved.has(r) || ri.vecClobbered.has(r)))
+            holds[r] = 0;
+      for (u32 d : sc.defs) {
+        i32 r = isVreg(d) ? sc.assign[d - VREG0] : (i32)d;
+        if (r < 0)
+          continue;
+        for (u32 a : ri.alias[r])
+          holds[a] = 0;
+        holds[r] = d;
+      }
+    }
+  }
+}
+
 void Allocator::rewriteOperands() {
   Vec<i32>& assign = sc.assign;
   Vec<i32>& spill = sc.spill;
@@ -2635,6 +2683,9 @@ void Allocator::rewriteOperands() {
   Vec<MInst>& rematDefs = sc.rematDefs;
   Vec<Ranges>& live = sc.live;
   Vec<CallSite>& callSites = sc.callSites;
+
+  if (sc.dbg)
+    endDeadDbg();
 
   // rewrite operands, insert spill code; spilled operands use the scratch
   // registers of their class, a spilled def the first one like its first use
@@ -2853,8 +2904,11 @@ void Allocator::rewriteOperands() {
                 }
           if (!hit)
             continue;
-          splitDbg.push(curDbg[k]);
           MInst pre = dm;
+          for (u32 p = 0; p < dbgPieces(pre); p++)
+            if (dbgKind(pre, p) == DK_REG && isVreg(pre.r[p]) && !live[pre.r[p] - VREG0].covers(2 * curIdx + 1))
+              setDbgKind(pre, p, DK_NONE);
+          splitDbg.push(internDbg(dbgPool, dbgHash, pre));
           if (mapDbg(pre, &liveSplits, callSlot))
             emitAt(out, pre, m);
         }
@@ -3419,14 +3473,34 @@ static RIVR_NOINLINE void coalesceSlots(MFunc& f, Target& T, u32 first) {
         reps.push(x);
     }
   }
-  for (MBlock& mb : f.blocks)
-    for (MInst& m : mb.insts) {
+  // the slot whose value a shared one holds, by the block's accesses: a
+  // marker of another one's has no location
+  struct Holder {
+    u32 slot, block;
+  };
+  Vec<Holder> holds;
+  Vec<u8> shared;
+  holds.assign(ns, Holder{0, NONE});
+  shared.assign(ns, 0);
+  for (u32 x = 0; x < ns; x++)
+    shared[find(x)] |= find(x) != x;
+  for (u32 b = 0; b < nb; b++)
+    for (MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG) {
         for (u32 p = 0; p < dbgPieces(m); p++)
-          if (dbgKind(m, p) == DK_SPILL && m.r[p] >= first && m.r[p] < f.slots.n)
-            m.r[p] = first + find(m.r[p] - first);
-      } else if (slotOf(f, m, first) >= 0)
-        m.sym = first + find(m.sym - first);
+          if (dbgKind(m, p) == DK_SPILL && m.r[p] >= first && m.r[p] < f.slots.n) {
+            u32 x = m.r[p] - first, r = find(x);
+            bool in = lin.p[(size_t)b * W + x / 64] >> (x % 64) & 1;
+            if (shared[r] && (holds[r].block == b ? holds[r].slot != x : !in))
+              setDbgKind(m, p, DK_NONE);
+            else
+              m.r[p] = first + r;
+          }
+      } else if (slotOf(f, m, first) >= 0) {
+        u32 x = m.sym - first, r = find(x);
+        holds[r] = {x, b};
+        m.sym = first + r;
+      }
     }
   for (u32 x = 0; x < ns; x++)
     if (find(x) != x)

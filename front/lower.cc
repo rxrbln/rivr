@@ -1113,6 +1113,11 @@ struct Lower {
     return t->dbgIndex - 1;
   }
   bool described(u32 v) { return M.debug && v < fn->vars.n && !fn->vars[v]->mem && fn->vars[v]->name; }
+  // the bytes of a variable in one register, 0 for others
+  u8 dbgSize(u32 v) {
+    u64 n = fn->vars[v]->ty->size();
+    return n <= M.wordBits / 8 ? (u8)n : 0;
+  }
   // the variable v has the value val from here on
   RIVR_NOINLINE void dbgValue(u32 v, Inst* val) {
     if (!described(v))
@@ -1120,6 +1125,7 @@ struct Lower {
     Inst* d = emit(Op::DbgValue, val);
     d->ty = IT_VOID;
     d->imm = v;
+    d->size = dbgSize(v);
   }
   // the marker of a phi follows the phis of its block
   RIVR_NOINLINE void dbgPhi(u32 v, Block* b, Inst* phi) {
@@ -1128,6 +1134,7 @@ struct Lower {
     Inst* d = mk(Op::DbgValue, b);
     d->ty = IT_VOID;
     d->imm = v;
+    d->size = dbgSize(v);
     addArg(d, phi);
     b->insts.insert(phiEnd(b), d);
   }

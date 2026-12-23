@@ -2120,9 +2120,17 @@ void ISel::dbg(Inst* i) {
       put(m);
       return;
     }
+  u32 bits = i->args.n == 1 ? i->size * 8 : 0;
   for (u32 k = 0; k < i->args.n; k++) {
     Inst* a = i->args[k];
     u32 kind = DK_REG;
+    // an extension without users of its own: the narrow value
+    while (!hasRealUser(a) && keepsBits(a, bits))
+      a = a->args[0];
+    if (a->lowBits && a->lowBits < bits) {  // the bits above are any
+      m.aux = 0;
+      break;
+    }
     i64 val = 0;
     if (a->op == Op::Const) {
       kind = isFloatTy(a->ty) ? DK_FCONST : DK_CONST;

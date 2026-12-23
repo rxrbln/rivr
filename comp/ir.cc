@@ -1073,19 +1073,29 @@ static void removePred(Block* s, Block* p) {
   }
 }
 
+// a marker of the dead value i takes the narrow value it extended
+static bool markOperand(Inst* u, Inst* i) {
+  if (u->args.n != 1 || !i->args.n || !keepsBits(i, u->size * 8) || i->args[0]->dead)
+    return false;
+  u->args[0] = i->args[0];
+  bump(u);
+  i->args[0]->users.push(u);
+  return true;
+}
+
 void killInst(Inst* i) {
   bump(i);
   if (isMemOrAddrOp(i->op))
     memEpoch++;
-  dropArgs(i);
   // its debug markers lose their value (as irCleanup's of a value it finds dead)
   for (Inst* u : i->users)
-    if (u->op == Op::DbgValue && !u->dead) {
+    if (u->op == Op::DbgValue && !u->dead && !markOperand(u, i)) {
       for (Inst* a : u->args)
         if (a != i)
           removeUser(a, u);
       u->args.clear();
     }
+  dropArgs(i);
   i->dead = true;
 }
 
@@ -1490,7 +1500,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
       i->dead = true;
       if (hasDbg)
         for (Inst* u : i->users)
-          if (u->op == Op::DbgValue) {
+          if (u->op == Op::DbgValue && !u->dead && !markOperand(u, i)) {
             for (Inst* a : u->args)
               if (a != i && !a->dead)
                 detachUser(a, u);
@@ -1735,7 +1745,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
         }
         if ((liveP[i->id] & ~1u) != mark && i->op != Op::DbgValue) {
           for (Inst* u : i->users)
-            if (u->op == Op::DbgValue) {
+            if (u->op == Op::DbgValue && !(i->args.n && (liveP[i->args[0]->id] & ~1u) == mark && markOperand(u, i))) {
               for (Inst* a : u->args)
                 if (a != i && !a->dead && (liveP[a->id] & ~1u) == mark)
                   detachUser(a, u);
