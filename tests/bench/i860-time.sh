@@ -25,7 +25,7 @@ mkdir -p $D
 base=$((0x20000000))
 for t in $TESTS; do
 	src="lib/sys/i860.rv lib/std.rv $(sed -n 's,^// flags: *,,p' tests/$t.rv) tests/$t.rv"
-	$RIVR --target i860 $OPT $RIVR_FLAGS --image-base $(printf 0x%x $base) $src -o $D/$t || exit 1
+	$RIVR --target i860 $OPT -I . $RIVR_FLAGS --image-base $(printf 0x%x $base) $src -o $D/$t || exit 1
 	base=$((base + 0x1000000))
 done
 I860_PROFILE=$PWD/$D/profile tests/i860/batch.sh $D $TESTS > $D/batch.log 2>&1 || { tail -5 $D/batch.log >&2; exit 1; }
