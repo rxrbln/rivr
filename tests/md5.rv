@@ -1,0 +1,34 @@
+// MD5 test vectors of RFC 1321 (A.5), then one million bytes in uneven parts
+// so that updates start and end at every offset of a block
+// modes: base pic obj soft cpu
+import lib.testing;
+import std;
+import std.crypto.md5;
+
+fn main() {
+    const [7]*u8 VECTORS = [
+        "", "a", "abc", "message digest", "abcdefghijklmnopqrstuvwxyz",
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+        "12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+    ];
+    [MD5_SIZE]u8 d;
+    for (isize i = 0; i < countof(VECTORS); i += 1) {
+        md5(VECTORS[i], strlen(VECTORS[i]) as isize, &d[0]);
+        print_hex(&d[0], sizeof(d));
+    }
+
+    [200]u8 a;
+    for (isize i = 0; i < sizeof(a); i += 1)
+        a[i] = 'a';
+    Md5 st;
+    st.init();
+    isize left = 1000000, n = 0;
+    while left > 0 {
+        n = n % sizeof(a) + 1;
+        isize take = min(n, left);
+        st.update(&a[0], take);
+        left -= take;
+    }
+    st.finish(&d[0]);
+    print_hex(&d[0], sizeof(d));
+}
