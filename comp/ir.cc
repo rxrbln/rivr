@@ -793,10 +793,27 @@ void passMarkers(IRFunc* f, Block* X, Block* S, bool end) {
                                                    : 0;
   while (!end && at < S->insts.n && (S->insts[at]->dead || S->insts[at]->op == Op::Phi))
     at++;
+  // one per variable: those lost already in the markers next to the place
+  Vec<u8> seen;
+  seen.resize(f->dbgVars.n);
+  for (u32 k = at; end ? k > 0 : k < S->insts.n; k += end ? -1u : 1u) {
+    Inst* m = S->insts[end ? k - 1 : k];
+    if (m->dead)
+      continue;
+    if (m->op != Op::DbgValue)
+      break;
+    u8& v = seen[(u32)m->imm];
+    if (!m->args.n)
+      v |= !end || !v;
+    if (end)
+      v |= 2;
+  }
   for (u32 k = 0; k < X->insts.n; k++) {
     Inst* i = X->insts[k];
-    if (i->op == Op::DbgValue && !i->dead)
-      f->emitAt(S, at++, Op::DbgValue, IT_VOID, i->loc)->imm = i->imm;
+    if (i->op != Op::DbgValue || i->dead || (seen[(u32)i->imm] & 1))
+      continue;
+    seen[(u32)i->imm] = 1;
+    f->emitAt(S, at++, Op::DbgValue, IT_VOID, i->loc)->imm = i->imm;
   }
 }
 

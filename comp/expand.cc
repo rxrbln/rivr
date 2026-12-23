@@ -1556,6 +1556,11 @@ struct Expander : Rewriter {
           dead.push(i);
           continue;
         }
+        if (i->op == Op::DbgValue) {
+          i->bb = cur;
+          out.push(i);
+          continue;
+        }
         u32 k = j + 1;
         while (k < orig.n && orig[k]->op == Op::DbgValue)
           k++;
