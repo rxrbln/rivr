@@ -1,4 +1,4 @@
-// only: x86-64
+// only: x86-64 x32
 // modes: obj jit
 /* GNU extended inline assembly: barriers, symbolic names, constraints, clobbers, x86-64 ops */
 #include <stdint.h>

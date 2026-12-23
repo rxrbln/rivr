@@ -1563,7 +1563,7 @@ static const char* defaultElfInterp(const ObjTarget& T) {
   if (tn.size() > 5 && svSub(tn, tn.size() - 5) == "-krnl")
     return "/boot/ld.so";
   switch (T.elfMachine) {
-  case EM_X86_64: return "/lib64/ld-linux-x86-64.so.2";
+  case EM_X86_64: return T.elf64() ? "/lib64/ld-linux-x86-64.so.2" : "/libx32/ld-linux-x32.so.2";
   case EM_AARCH64: return "/lib/ld-linux-aarch64.so.1";
   case EM_RISCV: {
     static const char* const abis[] = {"/lib/ld-linux-riscv32-ilp32.so.1", "/lib/ld-linux-riscv32-ilp32f.so.1", "/lib/ld-linux-riscv32-ilp32d.so.1"};
@@ -1745,7 +1745,8 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
       nrelative++;
   }
   u32 nplt = pltFuncs.n, pltEnt = pltStubSize(T) ? pltStubSize(T) : 16, gotRes = T.elfMachine == EM_RISCV ? 2 : 3;
-  u64 pltSize = (u64)nplt * pltEnt, gotPltSize = nplt ? (u64)(gotRes + nplt) * W : 0;
+  u32 slot = T.wordBits() / 8;  // the stubs jump through registers' words
+  u64 pltSize = (u64)nplt * pltEnt, gotPltSize = nplt ? (u64)(gotRes + nplt) * slot : 0;
   u64 dtFlags = nplt ? DF_BIND_NOW : 0;
   u64 dtFlags1 = (opt.pie ? DF_1_PIE : 0) | (nplt ? DF_1_NOW : 0);
   bool relCount = nrelative && !T.relSegSym && !mips;
@@ -1906,11 +1907,10 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
   Out jr{Vec<u8>(), e.be, e.is64}, gp{Vec<u8>(), e.be, e.is64};
   Vec<u8> pltBytes;
   if (nplt) {
-    gp.word(dynVA);
-    for (u32 k = 1; k < gotRes + nplt; k++)
-      gp.word(0);
+    putN(gp.b, dynVA, slot, e.be);
+    gp.b.resize((u32)gotPltSize);
     for (u32 k = 0; k < nplt; k++) {
-      u64 slotVA = gotPltVA + (u64)(gotRes + k) * W;
+      u64 slotVA = gotPltVA + (u64)(gotRes + k) * slot;
       emitPltStub(pltBytes, T, pltVA + (u64)k * pltEnt, slotVA);
       jr.word(slotVA);
       jr.word(T.elfRelInfo(pltDyn[k], jumpSlotType));

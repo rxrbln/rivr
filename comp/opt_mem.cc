@@ -1037,10 +1037,10 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
   i64 ds, dl;
   Inst *bs = addrBase(s, ds), *bl = addrBase(l, dl);
   if (sameObject(bs, bl))
-    return constOffsetsOverlap(ds, n, dl, m);
+    return constOffsetsOverlap(M, ds, n, dl, m);
   ScaledAddr sa = decomposeScaledAddr(s, true), la = decomposeScaledAddr(l, true);
   if (sa.idx && sa.idx == la.idx && sa.sh == la.sh && sameObject(sa.base, la.base))
-    return constOffsetsOverlap(sa.off, n, la.off, m);
+    return constOffsetsOverlap(M, sa.off, n, la.off, m);
   Inst *rs, *rl;
   i64 loS, hiS, loL, hiL;
   if (addrRange(s, n, rs, loS, hiS) && addrRange(l, m, rl, loL, hiL) && sameObject(rs, rl))
@@ -1740,14 +1740,14 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     if (!classesAlias(M, itc, xtc)) {
       ScaledAddr d1 = decomposeScaledAddr(sa, true), d2 = decomposeScaledAddr(xa, true);
       bool idxSame = d1.idx && d1.idx == d2.idx && d1.sh == d2.sh && sameObject(d1.base, d2.base);
-      return idxSame && constOffsetsOverlap(d1.off, isz, d2.off, xsz);
+      return idxSame && constOffsetsOverlap(M, d1.off, isz, d2.off, xsz);
     }
     return mayAlias(sa, isz, xa, xsz, at, itc, xtc);
   };
 
   auto mayAliasStore = [&](Inst* sa, const MemOp& im, Inst* x, const MemOp& xm) -> bool {
     if (sameObject(im.base, xm.base))
-      return constOffsetsOverlap(im.off, im.size, xm.off, xm.size);
+      return constOffsetsOverlap(M, im.off, im.size, xm.off, xm.size);
     return storeMayAlias(sa, im.size, im.tc, x->args[0], xm.size, xm.tc);
   };
 

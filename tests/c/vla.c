@@ -1,4 +1,4 @@
-// only: x86-64 i386 arm64 rv64 rv32 ppc ppc64 ppc64be
+// only: x86-64 x32 i386 arm64 rv64 rv32 ppc ppc64 ppc64be
 // modes: obj jit
 /* C99 variable-length arrays (1D, 2D, typedef, ptr-to-VLA, loop StackRestore) and __builtin_alloca */
 #include <float.h>

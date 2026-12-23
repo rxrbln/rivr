@@ -1,0 +1,17 @@
+// rivr - the kernel's structures of x32: its words are x86-64's
+// (__kernel_long_t in uapi asm/posix_types_x32.h)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub struct Rusage {
+    i64 utime_sec, utime_usec;
+    i64 stime_sec, stime_usec;
+    [14]i64 rest;
+}
+
+pub struct RawStatFs {
+    u64 f_type, f_bsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+    [2]i32 f_fsid;
+    u64 f_namelen, f_frsize, f_flags;
+    [4]u64 f_spare;
+}

@@ -6,7 +6,7 @@
 
 # the machine name (uname -m) of target $1
 target_arch() {
-	case $1 in rv64) echo riscv64 ;; rv32) echo riscv32 ;; arm64) echo aarch64 ;; x86-64) echo x86_64 ;; ppc64) echo ppc64le ;; ppc64be) echo ppc64 ;;
+	case $1 in rv64) echo riscv64 ;; rv32) echo riscv32 ;; arm64) echo aarch64 ;; x86-64|x32) echo x86_64 ;; ppc64) echo ppc64le ;; ppc64be) echo ppc64 ;;
 	hppa) echo parisc ;; hppa64) echo parisc64 ;; *) echo $1 ;; esac
 }
 

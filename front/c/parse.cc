@@ -915,7 +915,7 @@ void CParser::specifiers(Spec& sp) {
       if (sp.tls)
         cError(loc(), "duplicate '_Thread_local'");
       std::string_view tn_ = T.name;
-      bool hasTls = !T.pe && !T.macho && (tn_ == "x86-64" || tn_ == "arm64" || tn_ == "rv64" || tn_ == "rv32");
+      bool hasTls = !T.pe && !T.macho && (tn_ == "x86-64" || tn_ == "x32" || tn_ == "arm64" || tn_ == "rv64" || tn_ == "rv32");
       if (!hasTls)
         cError(loc(), "'_Thread_local' is not supported on target '%s'", T.name);
       sp.tls = true;
@@ -3410,7 +3410,7 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
   if (unevalDepth)
     return;
   std::string_view n = T.name;
-  if (n.substr(0, 6) == "x86-64" && !T.pe) {
+  if (T.cc == CC_SYSV_X64) {
     // al bounds the vector registers used (System V x86-64 ABI 3.5.7)
     u32 fp = 0;
     for (Type* t : ts)

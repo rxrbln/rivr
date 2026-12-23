@@ -10,8 +10,16 @@ fn i64 outer(i64 x) {
     return r;
 }
 
-fn isize main() return outer(seed) as isize;
+fn isize main() return whole(outer(seed));
 // not a constant, so inlined code remains when optimized
 i64 seed = 3;
+// all bits used, also where isize is narrower
+volatile i64 sink;
+
+fn isize whole(i64 v) {
+    sink = v;
+    v as isize
+}
+
 // used by value, no data: described by its value
 const i64 STEP = 2;

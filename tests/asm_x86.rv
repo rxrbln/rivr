@@ -1,4 +1,4 @@
-// only: x86-64
+// only: x86-64 x32
 // modes: soft jit obj
 
 fn i64 asm_add(i64 a, i64 b) {

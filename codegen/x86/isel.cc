@@ -791,6 +791,18 @@ struct Sel : ISel {
     m.shift = (u8)dataShift;
     dataIndex = nullptr;
   }
+  // pointers narrower than registers: r is within the address space without
+  // wrapping, or outside of it in the first or last page, never mapped
+  bool inPlace(const Addr& r) const {
+    if (r.index)
+      return false;
+    if (r.slot >= 0)
+      return true;
+    const Inst* b = r.base;
+    const i64 page = (i64)T->pageSize;
+    return r.disp > -page && r.disp < page &&
+           ((b->zeroAbove && b->zeroAbove <= M.ptrBits) || b->op == ::Op::Global || (b->op == ::Op::Load && !b->sign && b->size * 8u <= M.ptrBits));
+  }
   RIVR_NOINLINE void setAddr(const Addr& r, MInst& m, u32 baseIdx) {
     if (r.slot >= 0) {
       m.r[baseIdx] = RSP;
@@ -804,6 +816,8 @@ struct Sel : ISel {
       m.r[baseIdx] = reg(r.base);
     }
     m.imm = r.disp;
+    if (M.ptrBits < M.wordBits && m.op != LEA && !inPlace(r))
+      m.flags |= MF_ADDR;
     if (!r.index)
       return;
     u32 x = m.nd + m.nu++;
@@ -4198,8 +4212,8 @@ struct Sel : ISel {
       lea.r[1] = RSP;
       lea.imm = 8 + f.abi.argStack;
       lea.flags = MF_INARG;
-      putSt(ST64, ap, ov, 8);
-      putSt(ST64, ap, save, 16);
+      putSt(M.ptrBits == 32 ? ST32 : ST64, ap, ov, 8);
+      putSt(M.ptrBits == 32 ? ST32 : ST64, ap, save, 8 + M.ptrBits / 8);
       break;
     }
     case ::Op::Arg: {
@@ -4209,7 +4223,8 @@ struct Sel : ISel {
         break;
       }
       // above the return address
-      MInst& m = putLd(m32 ? LD32U : LD64, v(i), RSP, (m32 ? 4 : 8) + l.off);
+      // (a pointer's upper half is only defined in registers)
+      MInst& m = putLd(m32 || (M.ptrBits < 64 && i->size * 8u == M.ptrBits) ? LD32U : LD64, v(i), RSP, (m32 ? 4 : 8) + l.off);
       if (isFloatTy(i->ty)) {
         m.op = LDF;
         m.aux = fprec(i->ty);

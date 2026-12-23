@@ -16,14 +16,14 @@
 // want: ^vc = 23$
 // not: ^va = [^8<]
 // not: ^#1 .* in joined \(v0=[^,]*, v1=[^5<]
-long arr[16];
+long long arr[16];
 
 #define AT(n) __attribute__((noinline)) void n(void) { __asm__ volatile("" : : : "memory"); }
 AT(at1) AT(at2)
 
-__attribute__((noinline)) long ext(long x) { return x * 7 + 3; }
+__attribute__((noinline)) long long ext(long long x) { return x * 7 + 3; }
 
-__attribute__((noinline)) long narrow(short v0, unsigned char v1) {
+__attribute__((noinline)) long long narrow(short v0, unsigned char v1) {
   unsigned char v2 = v0 + 2, va = v1 + 3;
   int vb = v1 + 4;
   v1 = arr[v1 & 15];
@@ -37,7 +37,7 @@ __attribute__((noinline)) long narrow(short v0, unsigned char v1) {
   return v0 + v1 + v2 + va + vb;
 }
 
-__attribute__((noinline)) long joined(int v0, unsigned v1) {
+__attribute__((noinline)) long long joined(int v0, unsigned v1) {
   short vc = v1 + 2, vd = v0 + 3;
   vc = 25;
   arr[(vc & ext(v0)) & 15] = vd;
@@ -59,7 +59,7 @@ __attribute__((noinline)) long joined(int v0, unsigned v1) {
 }
 
 int main(void) {
-  long s = narrow(0, 5);
+  long long s = narrow(0, 5);
   s += joined(0, 5);
   return s & 0;
 }

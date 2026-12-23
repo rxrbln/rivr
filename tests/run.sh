@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.." || exit 1
 RIVR_BIN=${RIVR:-build/rivr}
 # a compile or program that loops ends after RIVR_TIMEOUT seconds and fails its test
 RIVR="timeout ${RIVR_TIMEOUT:-300} $RIVR_BIN"
-TARGETS=${TARGETS:-"rv64 rv32 arm64 x86-64 i386 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr bfin"}
+TARGETS=${TARGETS:-"rv64 rv32 arm64 x86-64 x32 i386 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr bfin"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -79,7 +79,7 @@ gdb_lines() {
 # MIPS o32 user space ends at 2 GB, SuperH's at 0x7c000000; hppa64 1 GB,
 # tests/narrow.sh gives it 2 GB of address space
 high_base() {
-	case $1 in ppc|arm|sparc|m68k|hppa|i860|i386|bfin) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; rv32) echo 0x90000000 ;; ia64) echo 0x6000000000000000 ;;
+	case $1 in ppc|arm|sparc|m68k|hppa|i860|i386|x32|bfin) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; rv32) echo 0x90000000 ;; ia64) echo 0x6000000000000000 ;;
 	hppa64) echo 0x40000000 ;;
 	mips|mipsel|sh4|i386-windows) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
 }
@@ -119,7 +119,7 @@ cpu_models() {
 	[ -n "${CPUS+x}" ] && { echo "$CPUS"; return; }
 	if [ -z "$ALL" ]; then
 		case $1 in
-		x86-64) echo "atom/" ;;
+		x86-64|x32) echo "atom/" ;;
 		i386) echo "i686/pentium2" ;;
 		ppc) echo "7400/7400" ;;
 		ppc64be) echo "970/970" ;;
@@ -134,7 +134,7 @@ cpu_models() {
 		return
 	fi
 	case $1 in
-	x86-64) echo "atom/ bulldozer/ x86-64-v2/ x86-64-v3/ x86-64-v4/" ;;
+	x86-64|x32) echo "atom/ bulldozer/ x86-64-v2/ x86-64-v3/ x86-64-v4/" ;;
 	i386) echo "i486/ i586/pentium i686/pentium2 k6/athlon atom/n270 bulldozer/Opteron_G4,bmi1=on" ;;
 	ppc) echo "603/603 7400/7400 e5500-popcntd/e500mc e6500-popcntd-isel-absdu/7400" ;;
 	ppc64) echo "power4/ power8/power8 power10/power10" ;;
@@ -168,14 +168,14 @@ has_pic() {
 # ppc: the 7400's (qemu's e500mc, which has isel, lacks AltiVec and popcntw)
 ext_all() { case $1 in ppc) echo altivec,prefetch ;; sparc) echo v8 ;; sparc64) echo vis3,fmaf ;; *) echo all ;; esac; }
 has_ext() {
-	case $1 in rv64|rv32|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc|sparc64|hppa) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|rv32|arm64|ppc|ppc64|ppc64be|x86-64|x32|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc|sparc64|hppa) return 0 ;; *) return 1 ;; esac
 }
 # a host that runs the ext mode's programs itself has what "all" enables
 # (x86-64: AVX-512 F, BW and DQ, whose CPUs have the rest); a host that does
 # not tell is taken to
 host_ext() {
 	[ -r /proc/cpuinfo ] || return 0
-	case $1 in x86-64) for x in avx512f avx512bw avx512dq; do grep -qw $x /proc/cpuinfo || return 1; done ;; esac
+	case $1 in x86-64|x32) for x in avx512f avx512bw avx512dq; do grep -qw $x /proc/cpuinfo || return 1; done ;; esac
 	return 0
 }
 
@@ -187,6 +187,8 @@ vector_variants() {
 	rv32) echo "all/max,vlen=256 all/max,vlen=1024 zve32f/rv32i,m=true,a=true,f=true,d=true,c=true,zve32f=true,vlen=128" ;;
 	arm64) echo "all/max,sve-default-vector-length=16 all/max,sve-default-vector-length=256" ;;
 	x86-64) echo "avx2/ mmx/ 3dnow/phenom 3dnowext/phenom ssse3/Conroe sse4.1/Penryn avx/SandyBridge" ;;
+	# natively: qemu-x86_64 loads no ELF32
+	x32) echo "avx2/ mmx/ ssse3/ sse4.1/ avx/" ;;
 	# AltiVec without VSX: the 970, POWER7 for little endian
 	ppc64be) echo "altivec/970" ;;
 	ppc64) echo "altivec/power7" ;;
@@ -232,6 +234,7 @@ obj_ld() {
 	hppa64) echo "${HPPA64_CROSS}ld -e _start --no-dynamic-linker" ;;
 	bfin) echo "$BFIN_LD" ;;
 	avr|bpf|bpfel|bpfeb) ;;
+	x32) echo "ld -m elf32_x86_64" ;;
 	x86-64-windows|i386-windows) [ -n "$WIN_LIBS" ] && echo winld ;;
 	*) echo ld.lld ;;
 	esac
@@ -310,6 +313,7 @@ clang_target() {
 	rv32) echo "riscv32-linux-gnu -march=rv32gc -mabi=ilp32d" ;;
 	arm64) echo aarch64-linux-gnu ;;
 	x86-64) echo x86_64-linux-gnu ;;
+	x32) echo x86_64-linux-gnux32 ;;
 	i386) echo "i386-linux-gnu -march=i486" ;;
 	ppc64) echo "powerpc64le-linux-gnu -mcpu=pwr7" ;;
 	ppc64be) echo "powerpc64-linux-gnu -mabi=elfv2 -mcpu=e5500" ;;
@@ -769,9 +773,9 @@ part_obj() {
 	pass=0 fail=0
 	MODE=obj
 	run_all
-	# the host's C compiler and gdb are not for Windows objects
+	# the host's C compiler and gdb are not for Windows objects, x32 has no C library
 	host=$RUN
-	case $TARGET in *-windows) host=- ;; esac
+	case $TARGET in *-windows|x32) host=- ;; esac
 	occ=$(obj_cc $TARGET)
 	if [ -n "$occ" ] && command -v ${occ%% *} > /dev/null; then
 		if $occ -O2 -ffreestanding -fno-pic -fno-stack-protector \

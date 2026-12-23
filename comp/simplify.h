@@ -48,6 +48,10 @@ inline u64 valueArgKey(Inst* a) {
                             : ((u64)(uintptr_t)a >> 3) * 0xC2B2AE3D27D4EB4Full;
 }
 
+// a constant offset is the same value with and without the pointer's mark
+inline bool valuePtr(const Inst* i) {
+  return i->ptr && (i->op == Op::DivS || i->op == Op::DivU || (i->op == Op::Add && i->args[1]->op != Op::Const));
+}
 inline u32 valueEffAux(const Inst* i) {
   if (i->op == Op::Crc32 || i->op == Op::FMA)
     return i->aux;
@@ -57,9 +61,8 @@ inline u32 valueEffAux(const Inst* i) {
 }
 
 inline u64 valueHash(Inst* i) {
-  bool hasPtr = i->op == Op::Add || i->op == Op::DivS || i->op == Op::DivU;
   u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign ^
-          ((u64)(hasPtr && i->ptr) << 16) ^ (u64)valueEffAux(i) * 131u;
+          ((u64)valuePtr(i) << 16) ^ (u64)valueEffAux(i) * 131u;
   if (!i->args.n)
     return h;
   if (i->args.n > 2) {

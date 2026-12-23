@@ -1,4 +1,4 @@
-// only: x86-64 i386
+// only: x86-64 x32 i386
 // modes: obj jit
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

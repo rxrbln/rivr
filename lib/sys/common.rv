@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import flags;
+import statfs;
 
 pub const i64 NR_GETCWD = 17;
 pub const i64 NR_DUP3 = 24;

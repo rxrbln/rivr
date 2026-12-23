@@ -2043,6 +2043,12 @@ bool Opt::simplifyInst(Inst* i) {
         return mutate2(i, Op::FMul, a->args[0], b->args[0]);
       break;
     case Op::Add:
+      // a pointer's constant offset counts modulo 2^ptrBits
+      if (i->ptr && M.ptrBits < W && isC(b) && b->imm != extConst(b->imm, M.ptrBits, true)) {
+        setArg(i, 1, constBefore(i, extConst(b->imm, M.ptrBits, true), IT_W));
+        changed = true;
+        return true;
+      }
       // (x - y) + y -> x, x + (-y) -> x - y
       if (i->ty == IT_W) {
         if (a->op == Op::Sub && a->ty == IT_W && a->args[1] == b) {
@@ -4591,6 +4597,8 @@ void Opt::cseBlock(Block* root, u32 mask) {
           break;
         }
       if (found && (!isVecTy(i->ty) || (found->bb == b && (M.vec.bytes || foundCallGen == callGen)))) {
+        if (found->ptr)
+          found->noOvf &= i->noOvf;
         replace(i, found);
         continue;
       }
@@ -8743,7 +8751,7 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
             i64 mo = 0;
             Inst* mb = addrBase(m->args[0], mo);
             u32 msz = irAccessBytes(m);
-            if (mb->op != Op::Slot || !msz || ((u32)mb->imm == s1 && constOffsetsOverlap(mo, msz, o1, stSz))) {
+            if (mb->op != Op::Slot || !msz || ((u32)mb->imm == s1 && constOffsetsOverlap(o.M, mo, msz, o1, stSz))) {
               safe = false;
               break;
             }

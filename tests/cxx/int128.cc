@@ -1,5 +1,5 @@
 // __int128 as an arithmetic type of C++: overloads, templates, conversions, mangling
-// only: x86-64 arm64 rv64 ppc64
+// only: x86-64 x32 arm64 rv64 ppc64
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "../c/rt.h"

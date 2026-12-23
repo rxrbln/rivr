@@ -27,8 +27,7 @@ bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
   X(bool)               \
   X(true)               \
   X(false)              \
-  X(nullptr)            \
-  X(static_assert) X(constexpr) X(alignof) X(alignas) X(thread_local) X(typeof_unqual)
+  X(nullptr) X(static_assert) X(constexpr) X(alignof) X(alignas) X(thread_local) X(typeof_unqual)
 
 #define CXX_KEYWORDS(X) \
   X(class)              \
@@ -64,8 +63,7 @@ bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
   X(char16_t)           \
   X(char32_t)           \
   X(wchar_t)            \
-  X(concept)            \
-  X(requires)
+  X(concept) X(requires)
 
 enum Kw : u8 {
   K_NONE,
@@ -1061,8 +1059,8 @@ struct CParser : ConstHooks {
     if (T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64) {
       CStruct* vs = A.make<CStruct>();
       vs->name = strtab.intern(T.cc == CC_AAPCS64 ? "__va_list" : "__va_list_tag");
-      vs->size = T.cc == CC_AAPCS64 ? 32 : 24;
-      vs->align = 8;
+      vs->size = 8 + (T.cc == CC_AAPCS64 ? 3 : 2) * types.ptrBytes;
+      vs->align = types.ptrBytes;
       vs->state = 2;
       Vec<Field> fs;
       auto addF = [&](const char* nm, Type* fty, u64 off) {
@@ -1082,7 +1080,7 @@ struct CParser : ConstHooks {
         addF("gp_offset", types.tu32, 0);
         addF("fp_offset", types.tu32, 4);
         addF("overflow_arg_area", types.ptr(types.tu8), 8);
-        addF("reg_save_area", types.ptr(types.tu8), 16);
+        addF("reg_save_area", types.ptr(types.tu8), 8 + types.ptrBytes);
       } else {
         addF("__stack", types.ptr(types.tu8), 0);
         addF("__gr_top", types.ptr(types.tu8), 8);

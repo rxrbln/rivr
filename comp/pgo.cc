@@ -31,13 +31,15 @@ static bool pgoEligible(const IRFunc* f) {
   return true;
 }
 
-static bool pgoSyscalls(u8 cc, i64& sysOpenAt, i64& sysWrite, i64& sysClose) {
-  switch (cc) {
-  case CC_SYSV_X64:
-    sysOpenAt = 257;
-    sysWrite = 1;
-    sysClose = 3;
+static bool pgoSyscalls(const IRModule& M, i64& sysOpenAt, i64& sysWrite, i64& sysClose) {
+  switch (M.cc) {
+  case CC_SYSV_X64: {
+    const i64 bit = M.ptrBits == 32 ? 0x40000000 : 0;  // x32
+    sysOpenAt = bit | 257;
+    sysWrite = bit | 1;
+    sysClose = bit | 3;
     return true;
+  }
   case CC_AAPCS64:
   case CC_LP64D:
   case CC_ILP32D:
@@ -203,7 +205,7 @@ void pgoInstrument(IRModule& M, const char* path) {
   if (!path || !*path)
     return;
   i64 sysOpenAt = 0, sysWrite = 0, sysClose = 0;
-  if (!pgoSyscalls(M.cc, sysOpenAt, sysWrite, sysClose))
+  if (!pgoSyscalls(M, sysOpenAt, sysWrite, sysClose))
     fatal("-fprofile-generate is not supported on this target yet");
   u32 wb = M.wordBits / 8;
   bool be = M.bigEndian;

@@ -14,16 +14,9 @@ import std.vector;
 pub const isize SPAWN_ARG_COUNT = 0, SPAWN_ARG_BYTES = 0;
 pub const i64 WNOHANG = 1;
 
-// Linux struct rusage (18 isize words on 32- and 64-bit targets)
-pub struct Rusage {
-    isize utime_sec, utime_usec;
-    isize stime_sec, stime_usec;
-    [14]isize rest;
-}
-
 pub fn i64 setsid() {
-    if (NR_OPENAT == 257)
-        return syscall(112);  // x86-64
+    if (NR_OPENAT & 0x3fff_ffff == 257)
+        return syscall(NR_OPENAT - 257 + 112);  // x86-64, x32
     if (NR_OPENAT == 56)
         return syscall(157);  // arm64, rv64, rv32 (asm-generic)
     if (NR_OPENAT == 286 || NR_OPENAT == 295 || NR_OPENAT == 322)

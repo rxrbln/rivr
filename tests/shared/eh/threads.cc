@@ -1,4 +1,4 @@
-// only: x86-64
+// only: x86-64 x32
 // each thread constructs its own thread_local objects and destroys them at its end
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

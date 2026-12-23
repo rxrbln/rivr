@@ -129,6 +129,26 @@ F(double complexArg(_Complex float z, _Complex double w, int k),
   return __real__ z + __imag__ z * 10 + __real__ w * 100 + __imag__ w * 1000 + k * 10000;)
 #endif
 
+// pointers beside integers in one register, in structs of three words, on the stack, returned
+struct PN { char* p; int n; };
+struct PPN { char *p, *q; int n; };
+F(int pointerInt(struct PN s, int k), return s.p[s.n] + s.p[-1] * 10 + k * 100;)
+F(int pointers(struct PPN s, int k), return (int)(s.q - s.p) + s.n * 10 + k * 100;)
+F(struct PPN pointersRet(char* p, int n), struct PPN r; r.p = p + n; r.q = p - n; r.n = n; return r;)
+F(char* back(long long a, long long b, long long c, long long d, long long e, long long f, long long g, long long h, long long i, char* p, int n), return p + n;)
+F(int through(int (*f)(struct PN, int), struct PN s), return f(s, 3);)
+#ifdef VARIADIC
+F(int vaPointers(int n, va_list ap), int r = 0; for (; n; n--) r = r * 10 + *va_arg(ap, char*) + (int)va_arg(ap, double); return r;)
+F(int vaPass(int n, ...), va_list ap; va_start(ap, n); int r = vaPointers(n, ap); va_end(ap); return r;)
+#endif
+// x32: bits 32 to 63 of a pointer are zero in registers (psABI 10.1) and any on the stack
+#if defined(__x86_64__) && defined(__ILP32__)
+F(int stackPointer(int a, int b, int c, int d, int e, int f, char* p), return *p + a + f;)
+F(unsigned upperHalf(unsigned long long p), return (unsigned)(p >> 32);)
+F(int upperZero(char* p, unsigned n), unsigned (*volatile f)(char*) = (unsigned (*)(char*))upperHalf; return f(p + n) == 0;)
+F(char* wrapped(char* p, unsigned n), return p + n;)
+#endif
+
 #ifdef CALLER
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
@@ -198,6 +218,24 @@ int check(void) {
 #ifdef __x86_64__
   for (int n = 1; n < 80; n += 13)
     if (growing(n * k) != 321) return 25;
+#endif
+  char text[4]; text[0] = 1; text[1] = (char)(2 * k); text[2] = 3; text[3] = 4;
+  struct PN pn; pn.p = text + k; pn.n = 1;
+  if (pointerInt(pn, 2) != 213 || through(pointerInt, pn) != 313) return 26;
+  struct PPN ppn; ppn.p = text; ppn.q = text + 3 * k; ppn.n = 2;
+  if (pointers(ppn, 1) != 123) return 27;
+  ppn = pointersRet(text + 2, -k);
+  if (ppn.p != text + 1 || ppn.q != text + 3 || ppn.n != -1) return 28;
+  if (back(1, 2, 3, 4, 5, 6, 7, 8, 9, text + 3, -2 * k) != text + 1) return 29;
+#ifdef VARIADIC
+  if (vaPass(4, text, 0., text + k, 1., text + 2, 2., text + 3, 3.) != 1357) return 30;
+#endif
+#if defined(__x86_64__) && defined(__ILP32__)
+  int (*volatile sp)(int, int, int, int, int, int, unsigned long long) = (int (*)(int, int, int, int, int, int, unsigned long long))stackPointer;
+  if (sp(k, 0, 0, 0, 0, 5, 0xdeadbeef00000000ull | (unsigned)(text + 3)) != 10) return 31;
+  if (!upperZero(text, 1) || !upperZero(text, -1u) || !upperZero(text + 8, -16u)) return 32;
+  unsigned long long (*volatile wp)(char*, unsigned) = (unsigned long long (*)(char*, unsigned))wrapped;
+  if (wp(text, -8u) >> 32) return 33;
 #endif
 #ifdef LATESINGLE
   if (lateSingle(f8, f5, 5, 6) != 6543) return 24;

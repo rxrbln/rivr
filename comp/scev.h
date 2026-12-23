@@ -38,11 +38,6 @@ inline bool distinctObjects(Inst* a, Inst* b) { return a && b && (a->op != b->op
 bool sameAddr(Inst* a, Inst* b);
 inline bool sameBase(Inst* a, Inst* b) { return a == b || (a && b && sameAddr(a, b)); }
 
-// whether [offA, offA + szA) and [offB, offB + szB) overlap (0: unknown size)
-inline bool constOffsetsOverlap(i64 offA, u32 szA, i64 offB, u32 szB) {
-  return !szA || !szB || ((__int128)offA < (__int128)offB + szB && (__int128)offB < (__int128)offA + szA);
-}
-
 // whether accesses of sizes szA and szB at offset difference dk = offA - offB
 // are provably disjoint modulo period > 0
 inline bool modDisjoint(i64 dk, u64 period, u32 szA, u32 szB) {
@@ -51,6 +46,14 @@ inline bool modDisjoint(i64 dk, u64 period, u32 szA, u32 szB) {
   i64 r = dk % (i64)period;
   u64 rd = (period & (period - 1)) == 0 ? (u64)dk & (period - 1) : (u64)(r < 0 ? r + (i64)period : r);
   return rd >= szB && period - rd >= szA;
+}
+
+// whether [offA, offA + szA) and [offB, offB + szB) overlap (0: unknown size),
+// modulo the address space where pointers are narrower than registers
+inline bool constOffsetsOverlap(const IRModule& M, i64 offA, u32 szA, i64 offB, u32 szB) {
+  if (M.ptrBits < M.wordBits)
+    return !modDisjoint(offA - offB, 1ull << M.ptrBits, szA, szB);
+  return !szA || !szB || ((__int128)offA < (__int128)offB + szB && (__int128)offB < (__int128)offA + szA);
 }
 
 // peel a constant Mul/Shl scale factor from e into inner * fac

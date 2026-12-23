@@ -44,13 +44,15 @@ pub fn i64 sethostname(*u8 name, isize n) return syscall(NR_SETHOSTNAME, name, n
 // system calls with 64-bit times and file offsets only (RV32: clock_gettime64,
 // clock_nanosleep_time64, _llseek, truncate64, statfs64, waitid for wait4)
 pub const bool TIME64 = NR_CLOCK_GETTIME == 403;
+// 64-bit times: those, and x32 with x86-64's calls
+pub const bool WIDE_TIME = TIME64 || NR_CLOCK_GETTIME == 0x4000_00e4;
 
-// struct timespec of the system calls: two words, with TIME64 of 64 bits
+// struct timespec of the system calls: two words, with WIDE_TIME of 64 bits
 pub struct SysTime {
     [2]i64 w;
 
     SysTime(i64 sec, i64 nsec) {
-        if TIME64 {
+        if WIDE_TIME {
             w[0] = sec;
             w[1] = nsec;
         } else {
@@ -60,9 +62,9 @@ pub struct SysTime {
         }
     }
 
-    fn i64 sec() return if (TIME64) w[0] else *(&w[0] as *isize) as i64;
+    fn i64 sec() return if (WIDE_TIME) w[0] else *(&w[0] as *isize) as i64;
 
-    fn i64 nsec() return if (TIME64) w[1] else (&w[0] as *isize)[1] as i64;
+    fn i64 nsec() return if (WIDE_TIME) w[1] else (&w[0] as *isize)[1] as i64;
 }
 
 pub fn i64 clock_gettime(i64 clk, *i64 sec, *i64 nsec) {

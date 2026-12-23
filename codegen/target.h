@@ -143,7 +143,7 @@ struct Target : TargetCost, ObjTarget {
   // the thread pointer tp (null: none), mmap's number, the bytes from tp to the image (-1: tp ends it)
   struct TlsStart {
     const char* set = nullptr;
-    u16 mmap = 0;
+    u32 mmap = 0;
     i8 head = 0;
   } tls;
   // --- register file and codegen hooks ---
@@ -316,6 +316,7 @@ Target* targetARM64();
 Target* targetARM64MacOS();
 Target* targetARM64Krnl();
 Target* targetX86_64();
+Target* targetX32();
 Target* targetX86_64MacOS();
 Target* targetX86_64Krnl();
 Target* targetX86_64Windows();

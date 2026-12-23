@@ -44,6 +44,7 @@ enum MFlag : u16 {
   MF_HERE = 1u << 7,   // the address of this instruction (Op::Pc): its relocations add its offset in the function
   MF_SIDE = 1u << 8,   // side effect (update store, counted loop branch): kept even when its defs are unused
   MF_TERM = 1u << 9,   // of a call whose exceptions end the program
+  MF_ADDR = 1u << 10,  // the memory operand's address wraps at ObjTarget::ptrBits, narrower than its registers
 };
 
 // Op::Pc before selection: an Op::Func of this function index (codegen

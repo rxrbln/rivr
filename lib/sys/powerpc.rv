@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import flags;
+import statfs;
 
 pub const i64 NR_EXIT = 1;
 pub const i64 NR_READ = 3;

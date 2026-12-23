@@ -69,7 +69,7 @@ pub fn i64 lchown(*u8 path, u32 uid, u32 gid) return syscall(NR_FCHOWNAT, AT_FDC
 pub fn i64 utimens(*u8 path, i64 sec, i64 nsec, bool nofollow) {
     // the access and the modification time, one after the other
     i64 flags = if (nofollow) AT_SYMLINK_NOFOLLOW else 0;
-    if TIME64 {
+    if WIDE_TIME {
         [4]i64 ts = [sec, nsec, sec, nsec];
         return syscall(NR_UTIMENSAT, AT_FDCWD, path, &ts[0], flags);
     }

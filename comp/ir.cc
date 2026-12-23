@@ -1032,7 +1032,7 @@ bool mayAliasImpl(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, bool (*priv
   i64 ds, dl;
   Inst *bs = addrBase(s, ds), *bl = addrBase(l, dl);
   if (sameObject(bs, bl))
-    return constOffsetsOverlap(ds, n, dl, m);
+    return constOffsetsOverlap(M, ds, n, dl, m);
   Inst *rs, *rl;
   i64 loS, hiS, loL, hiL;
   if (addrRange(s, n, rs, loS, hiS) && addrRange(l, m, rl, loL, hiL) && sameObject(rs, rl))

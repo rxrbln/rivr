@@ -920,7 +920,7 @@ static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f, i64 dAlign
 }
 
 RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<Pair<u32, u32>>* eh) {
-  i64 dAlign = chooseDataAlign(o, T, w.asz);
+  i64 dAlign = chooseDataAlign(o, T, T.wordBits() / 8);
   u32 cie = w.lengthStart();
   w.u32_(eh ? 0 : 0xffffffff);  // CIE id
   bool v1 = eh && T.dwarfRA < 256;
@@ -1103,7 +1103,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     if (lsdaSpan)
       (*lsdaSpan)[fi] = makePair((u32)lsdaOff[fi], exceptTab.n - (u32)lsdaOff[fi]);
   }
-  i64 dAlign = chooseDataAlign(o, T, ew.asz);
+  i64 dAlign = chooseDataAlign(o, T, T.wordBits() / 8);
   auto emitCie = [&](bool withPers) -> u32 {
     u32 cie = ew.lengthStart();
     bool v3 = T.dwarfRA >= 256;

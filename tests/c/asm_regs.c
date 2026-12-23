@@ -1,16 +1,21 @@
-// only: x86-64 arm64 rv64 rv32
+// only: x86-64 x32 arm64 rv64 rv32
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 /* GNU extended inline assembly: variables in named registers (as the C libraries' system
    calls with six arguments use them), arrays and structs in memory */
 #include "rt.h"
 #ifdef __x86_64__
-long mmap_(long a, long b, long c, long d, long e, long f) {
-  register long r10 __asm__("r10") = d;
-  register long r8 __asm__("r8") = e;
-  register long r9 __asm__("r9") = f;
+#ifdef __ILP32__
+#define NR_MMAP 0x40000009L /* x32's system calls have their own bit */
+#else
+#define NR_MMAP 9L
+#endif
+long mmap_(long a, long b, long c, long long d, long long e, long long f) {
+  register long long r10 __asm__("r10") = d;
+  register long long r8 __asm__("r8") = e;
+  register long long r9 __asm__("r9") = f;
   long ret;
-  __asm__ volatile("syscall" : "=a"(ret) : "a"(9L), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+  __asm__ volatile("syscall" : "=a"(ret) : "a"(NR_MMAP), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
   return ret;
 }
 #elif defined __aarch64__

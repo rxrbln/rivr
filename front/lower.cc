@@ -1181,7 +1181,8 @@ struct Lower {
       return conv(Op::Bitcast, v, IT_F16, false);
     if (rvU32(t))
       return ext(Op::ZExt, v, 32);
-    if (M.abiExt != ABI_EXT_NONE)
+    // pointers narrower than registers are passed extended as rivr's values
+    if (M.abiExt != ABI_EXT_NONE || isAddr(t))
       return v;
     if (t->kind == Type::Bool)
       return ext(Op::ZExt, v, 8);

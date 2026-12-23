@@ -1,4 +1,4 @@
-// only: x86-64 arm64 rv64 rv32
+// only: x86-64 x32 arm64 rv64 rv32
 // modes: base soft obj
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

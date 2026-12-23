@@ -435,7 +435,7 @@ RIVR_NOINLINE void modAddrInfo(Inst* p, Block* B, Inst*& root, i64& modOff, u64&
 bool mayAliasBlock(const IRModule& M, Block* B, Inst* a, u32 szA, u8 tcA, Inst* b, u32 szB, u8 tcB) {
   ScaledAddr da = decomposeScaledAddr(a), db = decomposeScaledAddr(b);
   if (sameObject(da.base, db.base) && da.idx == db.idx && da.sh == db.sh)
-    return constOffsetsOverlap(da.off, szA, db.off, szB);
+    return constOffsetsOverlap(M, da.off, szA, db.off, szB);
   Inst *ra = nullptr, *rb = nullptr;
   i64 oa = 0, ob = 0;
   u64 ga = 64, gb = 64;

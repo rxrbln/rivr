@@ -34,6 +34,8 @@ const char* hostTarget() {
   return "i386-windows";
 #elif defined(__x86_64__) && defined(__APPLE__)
   return "x86-64-macos";
+#elif defined(__x86_64__) && defined(__ILP32__)
+  return nullptr;
 #elif defined(__x86_64__)
   return "x86-64";
 #elif defined(__aarch64__) && defined(__APPLE__)
@@ -99,12 +101,13 @@ void enableHostExts(Target& T, bool allowWide) {
   }
   // Note: avoid enabling VEX (AVX/FMA) for in-process 128-bit JIT unless allowWide is set,
   // because mixing legacy SSE host code with VEX without vzeroupper incurs SSE-AVX transition penalties.
-  if (hasAvx2)
+  if (hasAvx2) {
     T.enableExt({"avx2"});
-  else if (hasSse42)
+  } else if (hasSse42) {
     T.enableExt({"sse4.2"});
-  else if (hasSse41)
+  } else if (hasSse41) {
     T.enableExt({"sse4.1"});
+  }
 #else
   (void)T;
   (void)allowWide;

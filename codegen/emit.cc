@@ -1349,6 +1349,7 @@ static const auto& targetRegistry() {
 #endif
 #ifdef RIVR_BACKEND_X86
       {"x86-64", "x86", targetX86_64},
+      {"x32", "x86", targetX32},
       {"x86-64-macos", "x86", targetX86_64MacOS},
       {"x86-64-krnl", "x86", targetX86_64Krnl},
       {"x86-64-windows", "x86", targetX86_64Windows},
@@ -1357,6 +1358,7 @@ static const auto& targetRegistry() {
       {"i386-windows", "x86", targetI386Windows},
 #else
       {"x86-64", "x86", nullptr},
+      {"x32", "x86", nullptr},
       {"x86-64-macos", "x86", nullptr},
       {"x86-64-krnl", "x86", nullptr},
       {"x86-64-windows", "x86", nullptr},

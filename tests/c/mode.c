@@ -14,5 +14,5 @@ int main() {
   u8_t b = 300;
   i16_t h = 40000;
   g <<= 40;
-  I(sizeof g), I(g >> 38), I(b), I(h), I(sizeof(plain_t)), I(sizeof(u32_t)), I(sizeof(word_t) == sizeof(void*)), NL;
+  I(sizeof g), I(g >> 38), I(b), I(h), I(sizeof(plain_t)), I(sizeof(u32_t)), I(sizeof(word_t) >= sizeof(void*)), NL;
 }

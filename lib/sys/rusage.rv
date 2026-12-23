@@ -1,0 +1,11 @@
+// rivr - the kernel's struct rusage of native words (uapi linux/resource.h);
+// x32 has 64-bit ones, x32words.rv
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// 18 words
+pub struct Rusage {
+    isize utime_sec, utime_usec;
+    isize stime_sec, stime_usec;
+    [14]isize rest;
+}

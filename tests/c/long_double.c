@@ -1,6 +1,6 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: x86-64
+// only: x86-64 x32
 // modes: obj jit
 #include <float.h>
 #include <stdarg.h>

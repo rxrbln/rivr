@@ -8794,6 +8794,11 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   are called but not defined; tested under qemu only, not on hardware and
   not with a C library. bzip2's .text is 37 % larger than clang's (rv64:
   32 %).
+- x32, current scope: no JIT; C callers tested freestanding against clang
+  and gcc `-mx32` objects. Not run, only linked or compared in structure:
+  its shared objects and C++ exceptions through a runtime (no x32 loader,
+  libc or libstdc++ here). qemu-user loads no x32 executables: CPU models
+  and extensions the host lacks stay untested.
 - 32-bit ARM, current scope: no NEON vectors and no Thumb-2 yet; objects
   carry `RELA`, not `REL`, relocations (fine for `ld.lld`, not for GNU
   `ld`); variables of singles are described by their `d` register. With

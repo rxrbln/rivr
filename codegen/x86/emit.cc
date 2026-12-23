@@ -375,7 +375,7 @@ static const char regNames[] =
     "r8\0r9\0r10\0r11\0r12\0r13\0r14\0r15\0";
 static const char regNames32[] = "eax\0ecx\0edx\0ebx\0esp\0ebp\0esi\0edi\0";
 
-X86::X86(bool i386, bool macos, bool krnl, bool windows) {
+X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   stackOps = true;
   realign = i386 || !windows;  // finalize: slots above 16 bytes through RBP
   prefetchAhead = 256;
@@ -416,6 +416,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   }
   name = macos ? "x86-64-macos" : krnl  ? "x86-64-krnl"
                               : windows ? "x86-64-windows"
+                              : ilp32   ? "x32"
                                         : "x86-64";
   macho = macos;
   if (macos)
@@ -455,8 +456,9 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   vec.caps[4] |= VC_FTOI | VC_CVT;
   vec.caps[1] |= VC_EXTRACT;
   vec.caps[3] |= VC_EXTRACT;
-  elfAbs32 = 10;   // R_X86_64_32
-  elfAbsWord = 1;  // R_X86_64_64
+  ptr32 = ilp32;
+  elfAbs32 = 10;                  // R_X86_64_32
+  elfAbsWord = ilp32 ? 10u : 1u;  // R_X86_64_64
   pageSize = 4096;
   baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull
                                             : 0x400000ull;
@@ -469,7 +471,8 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   for (u32 r : {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11})
     (windows && (r == RSI || r == RDI) ? ri.calleeSaved : ri.callerSaved).set(r);
   if (!windows && !macos && !krnl) {
-    tls = {"syscall(158, 0x1002, tp);", 9, -1};  // arch_prctl(ARCH_SET_FS, tp)
+    // arch_prctl(ARCH_SET_FS, tp), with the bit of x32's system calls
+    tls = {ilp32 ? "syscall(0x4000009e, 0x1002, tp);" : "syscall(158, 0x1002, tp);", ilp32 ? 0x40000009u : 9u, -1};
     ri.localRegs = ri.callerSaved;
     ri.directCall = P_CALL;
     ri.entry = P_ENTRY;
@@ -2462,7 +2465,7 @@ struct X64Emitter : Emitter {
   // base); ps: SSE without SSE2's packed doubles
   bool m32, ps, macos, krnl;
   // FMA4 in place of FMA3 (AMD's Family 15h before the Piledriver)
-  bool fma4 = false, pic = false, gottpoff = false, pe = false;
+  bool fma4 = false, pic = false, gottpoff = false, pe = false, x32 = false;
   const MInst* cur = nullptr;
   X64Emitter(MFunc& fn, Obj& ob, bool v, bool i386 = false, bool p = false, bool m = false, bool k = false)
       : Emitter(fn, ob), vexAll(v), m32(i386), ps(p), macos(m), krnl(k) {}
@@ -3012,6 +3015,8 @@ struct X64Emitter : Emitter {
         mv = m.r[data ? 0 : 1];
     if (m32 && enc32(m, r0, r1, mb, mv, reach, here))
       return;
+    if (m.flags & MF_ADDR)
+      b8(0x67);  // 32-bit effective address (SDM volume 1, 3.7.5)
     cur = &m;
     // fmt high 4 bits: 1=rr2(op,r0/r2), 2=rrext(op,ext,r0), 3=rrext+i8,
     // 4=rr1(pfx,w,op,r0,r1,byte), 5=rm(0,w,op,r0,r1/mb,imm), 6=st, 7=aluImm,
@@ -3992,7 +3997,7 @@ struct X64Emitter : Emitter {
       break;
     case P_LA:
     case P_LAF:
-      rex(true, r0, 0);
+      rex(!x32 || m.imm, r0, 0);
       b8(m.imm ? 0x8B : 0x8D);
       b8(0x05 | (r0 & 7) << 3);  // rip relative
       reloc(m.imm ? REL_GOTPCREL : REL_PC32, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym, -4);
@@ -4002,19 +4007,21 @@ struct X64Emitter : Emitter {
       if (m32 || macos || pe)
         fatal("TLS is only supported on x86-64 Linux ELF");
       b8(0x64);  // mov %fs:0, %reg
-      rex(true, r0, 0);
+      rex(!x32, r0, 0);
       b8(0x8B);
       b8(0x04 | (r0 & 7) << 3);
       b8(0x25);
       b32(0);
       if (gottpoff) {
-        rex(true, r0, 0);  // add sym@GOTTPOFF(%rip), %reg
+        if (x32 && r0 < 8)
+          b8(0x40);        // the sequence of the psABI: a linker may rewrite it
+        rex(!x32, r0, 0);  // add sym@GOTTPOFF(%rip), %reg
         b8(0x03);
         b8(0x05 | (r0 & 7) << 3);
         reloc(REL_GOTTPOFF, RS_DATA, m.sym, -4);
         b32(0);
       } else {
-        rex(true, r0, r0);  // lea sym@TPOFF(%reg), %reg
+        rex(!x32, r0, r0);  // lea sym@TPOFF(%reg), %reg
         b8(0x8D);
         b8(0x80 | (r0 & 7) << 3 | (r0 & 7));
         if ((r0 & 7) == 4)
@@ -4066,6 +4073,7 @@ void X86::emit(MFunc& f, Obj& o) {
   e.pic = pic;
   e.gottpoff = object;
   e.pe = pe;
+  e.x32 = ptr32;
   // the thunk of the PC base (the anchor of the code that precedes it in
   // the layout is the previous sizing round's, unchanged in the last one)
   bool base = false;
@@ -4147,8 +4155,8 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
       c.call((u32)o.ir->tlsStart);
     }
     if (args) {
-      c.put({0x8B, 0x3C, 0x24});              // mov edi, [rsp]
-      c.put({0x48, 0x8D, 0x74, 0x24, 0x08});  // lea rsi, [rsp+8]
+      c.put({0x8B, 0x3C, 0x24});                             // mov edi, [rsp]
+      c.put({0x48, 0x8D, 0x74, 0x24, (u8)(ptrBits() / 8)});  // lea rsi, [rsp+8]
     }
     c.call(mainIdx);
     if (krnl) {
@@ -4164,8 +4172,8 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
       c.put({0x48, 0x89, 0xE7, 0x31, 0xF6});  // mov rdi, rsp; xor esi, esi
       c.enterRing();
     } else {
-      c.result(mainRet, 7);                             // mov edi, eax or xor edi, edi
-      c.put({0xB8, 60, 0x00, 0x00, 0x00, 0x0F, 0x05});  // mov eax, exit; syscall
+      c.result(mainRet, 7);                                               // mov edi, eax or xor edi, edi
+      c.put({0xB8, 60, 0x00, 0x00, (u8)(ptr32 ? 0x40 : 0), 0x0F, 0x05});  // mov eax, exit; syscall
     }
   }
   o.startSize = o.text.n - o.startOff;
@@ -4248,6 +4256,7 @@ u8 X86::symKind(u16 op) {
 }  // namespace x86
 
 Target* targetX86_64() { return new x86::X86(false, false); }
+Target* targetX32() { return new x86::X86(false, false, false, false, true); }
 Target* targetX86_64MacOS() { return new x86::X86(false, true); }
 Target* targetX86_64Krnl() { return new x86::X86(false, false, true); }
 Target* targetX86_64Windows() { return new x86::X86(false, false, false, true); }

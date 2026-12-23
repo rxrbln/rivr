@@ -363,9 +363,8 @@ static bool sameArg(Inst* a, Inst* b) {
   return isC(a) && isC(b) && a->ty == b->ty && a->imm == b->imm;
 }
 bool valueEqual(Inst* x, Inst* y) {
-  bool hasPtr = x->op == Op::Add || x->op == Op::DivS || x->op == Op::DivU;
   if (x->op != y->op || x->ty != y->ty || x->imm != y->imm || x->size != y->size || x->sign != y->sign ||
-      (hasPtr && x->ptr != y->ptr) || valueEffAux(x) != valueEffAux(y) || x->args.n != y->args.n)
+      valuePtr(x) != valuePtr(y) || valueEffAux(x) != valueEffAux(y) || x->args.n != y->args.n)
     return false;
   if (!x->args.n)
     return true;

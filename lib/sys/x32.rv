@@ -1,0 +1,74 @@
+// rivr - Linux system call numbers of x32: x86-64's with a bit, own ones from
+// 512 on where the structures hold pointers (arch/x86/entry/syscalls/syscall_64.tbl)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import flags;
+import x32words;
+
+const i64 X32 = 0x4000_0000;
+
+pub const i64 NR_READ = X32 + 0;
+pub const i64 NR_WRITE = X32 + 1;
+pub const i64 NR_CLOSE = X32 + 3;
+pub const i64 NR_LSEEK = X32 + 8;
+pub const i64 NR_MMAP = X32 + 9;
+pub const i64 NR_MPROTECT = X32 + 10;
+pub const i64 NR_MUNMAP = X32 + 11;
+pub const i64 NR_RT_SIGACTION = X32 + 512;
+pub const i64 NR_IOCTL = X32 + 514;
+pub const i64 NR_NANOSLEEP = X32 + 35;
+pub const i64 NR_GETPID = X32 + 39;
+pub const i64 NR_SOCKET = X32 + 41;
+pub const i64 NR_CONNECT = X32 + 42;
+pub const i64 NR_SENDTO = X32 + 44;
+pub const i64 NR_RECVFROM = X32 + 517;
+pub const i64 NR_SHUTDOWN = X32 + 48;
+pub const i64 NR_BIND = X32 + 49;
+pub const i64 NR_LISTEN = X32 + 50;
+pub const i64 NR_GETSOCKNAME = X32 + 51;
+pub const i64 NR_SETSOCKOPT = X32 + 541;
+pub const i64 NR_CLONE = X32 + 56;
+pub const i64 NR_EXECVE = X32 + 520;
+pub const i64 NR_EXIT = X32 + 60;
+pub const i64 NR_WAIT4 = X32 + 61;
+pub const i64 NR_KILL = X32 + 62;
+pub const i64 NR_UNAME = X32 + 63;
+pub const i64 NR_FCNTL = X32 + 72;
+pub const i64 NR_TRUNCATE = X32 + 76;
+pub const i64 NR_FTRUNCATE = X32 + 77;
+pub const i64 NR_GETCWD = X32 + 79;
+pub const i64 NR_CHDIR = X32 + 80;
+pub const i64 NR_UMASK = X32 + 95;
+pub const i64 NR_STATFS = X32 + 137;
+pub const i64 NR_SETPRIORITY = X32 + 141;
+pub const i64 NR_PIVOT_ROOT = X32 + 155;
+pub const i64 NR_CHROOT = X32 + 161;
+pub const i64 NR_SYNC = X32 + 162;
+pub const i64 NR_MOUNT = X32 + 165;
+pub const i64 NR_UMOUNT2 = X32 + 166;
+pub const i64 NR_SWAPON = X32 + 167;
+pub const i64 NR_SWAPOFF = X32 + 168;
+pub const i64 NR_SETHOSTNAME = X32 + 170;
+pub const i64 NR_GETDENTS64 = X32 + 217;
+pub const i64 NR_CLOCK_SETTIME = X32 + 227;
+pub const i64 NR_CLOCK_GETTIME = X32 + 228;
+pub const i64 NR_OPENAT = X32 + 257;
+pub const i64 NR_MKDIRAT = X32 + 258;
+pub const i64 NR_MKNODAT = X32 + 259;
+pub const i64 NR_FCHOWNAT = X32 + 260;
+pub const i64 NR_UNLINKAT = X32 + 263;
+pub const i64 NR_LINKAT = X32 + 265;
+pub const i64 NR_SYMLINKAT = X32 + 266;
+pub const i64 NR_READLINKAT = X32 + 267;
+pub const i64 NR_FCHMODAT = X32 + 268;
+pub const i64 NR_PPOLL = X32 + 271;
+pub const i64 NR_UTIMENSAT = X32 + 280;
+pub const i64 NR_ACCEPT4 = X32 + 288;
+pub const i64 NR_DUP3 = X32 + 292;
+pub const i64 NR_PIPE2 = X32 + 293;
+pub const i64 NR_RENAMEAT2 = X32 + 316;
+pub const i64 NR_STATX = X32 + 332;
+pub const i64 NR_IO_URING_SETUP = X32 + 425;
+pub const i64 NR_IO_URING_ENTER = X32 + 426;
+pub const i64 NR_IO_URING_REGISTER = X32 + 427;

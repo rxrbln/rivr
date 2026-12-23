@@ -512,6 +512,12 @@ RIVR_NOINLINE static void checkIRWarnings(IRModule& M, IRFunc* f) {
       return;
     Inst* a = orig;
     i64 off = 0;
+    // the extension of a pointer keeps the address
+    auto peel = [&] {
+      while (M.ptrBits < M.wordBits && (a->op == Op::ZExt || a->op == Op::SExt) && a->imm == M.ptrBits)
+        a = a->args[0];
+    };
+    peel();
     for (u32 hop = 0; hop < 4 && (a->op == Op::Add || a->op == Op::Sub) && a->args.n == 2; hop++) {
       Op op = a->op;
       Inst* c = a->args[1];
@@ -528,6 +534,7 @@ RIVR_NOINLINE static void checkIRWarnings(IRModule& M, IRFunc* f) {
       i64 delta = op == Op::Sub ? -c->imm : c->imm;
       if (__builtin_add_overflow(off, delta, &off))
         return;
+      peel();
     }
     i64 addr = 0;
     if (chkNull && a->op == Op::Const && !__builtin_add_overflow(a->imm, off, &addr) && addr >= 0 && addr < 4096) {
@@ -831,7 +838,7 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
   }
   if (T.tls.set) {
     StrBuf tls;
-    preludeTls(tls, T.tls.set, T.tls.mmap, T.tls.head, W);
+    preludeTls(tls, T.tls.set, T.tls.mmap, T.tls.head, T.ptrBits());
     addBuf(tls);
   }
   if (T.softFloat || T.softDouble) {
