@@ -79,7 +79,9 @@ void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need, bool stop
 void framePointer(MFunc& f, u32 sp, u32 fp);
 
 // stack slot placement from off (smallFirst: 0 order, 1 <=8 first, 2 <=8
-// then <=16 first; slots sized at run time are not placed), its end; size check
+// then <=16 first, SLOTS_BY_USE by references per byte for short
+// displacements; slots sized at run time are not placed), its end; size check
+constexpr u32 SLOTS_BY_USE = ~0u;
 i64 placeSlots(MFunc& f, i64 off, u32 smallFirst = 0);
 void checkFrameSize(const MFunc& f, i64 F, i64 maxFrame = INT32_MAX - 0x10000);
 

@@ -676,6 +676,18 @@ Working end to end on all targets:
   with the coalescing): SQLite -0.26% (taken branches -2.2%), bzip2
   +0.2%, the others within 0.1%; its `luaV_execute` had its copies
   already.
+- x86-64 and i386 place stack slots by their references per byte
+  (`placeSlots` with `SLOTS_BY_USE`, the greedy order of the knapsack
+  problem: the slots with the most accesses for their size nearest the
+  stack pointer), so the accesses that are written most often take the
+  8-bit displacement, which reaches 128 bytes. In declaration order a
+  buffer ahead of the scalars pushed them out of reach: zstd had 17539
+  `rsp` accesses with a 32-bit displacement where gcc has 4788. `.text` of
+  the C programs (x86-64 `-O2 -fno-pie`, static, against the step before):
+  zstd -31360 bytes (-2.1%), SQLite -20800 (-1.0%), PCRE2 -7360, bzip2
+  -832, Lua -384; executed instructions less padding `nop`s the same in all
+  (qemu; the code differs in displacement widths only), as the benchmark
+  tests (`tests/opt/slotuse.rv`).
 - Sibling calls (`-O1`, `codegen/isel.h`; GCC's sibcall, LLVM's tail
   calls): a direct call whose result the function returns right after it
   (also through a block of only a phi and the return, the returns that

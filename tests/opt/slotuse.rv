@@ -1,0 +1,81 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// x86-64 places stack slots by their references per byte, so the ones used
+// most take the short displacements: sum's counters (addressed by step)
+// lie below its two buffers, whichever is declared first, the buffer
+// touched once last; slots of other sizes and alignments (mix) keep theirs
+// ir-target: x86-64
+// ir-only: sum
+// asm: sti64	rsp, 8
+// asm: lea	rdi <- rsp, 16
+// asm: lea	rdi <- rsp, 528
+// asm-not: sti64	rsp, 10
+// exit: 0
+fn step(*i64 total, *i64 count, i64 v) {
+    *total += v;
+    *count += 1;
+}
+
+fn fill(*i64 p, usize n, i64 v) {
+    for (usize i = 0; i < n; i += 1)
+        p[i] = v + i as i64;
+}
+
+pub fn i64 sum(i64 seed, fn (*i64, *i64, i64) add, fn (*i64, usize, i64) set) {
+    [64]i64 once;
+    [64]i64 data;
+    i64 total = 0, count = 0;
+    set(&once[0], 64, seed);
+    set(&data[0], 64, seed * 2);
+    add(&total, &count, data[0]);
+    add(&total, &count, data[1]);
+    add(&total, &count, data[2]);
+    add(&total, &count, data[3]);
+    add(&total, &count, data[63]);
+    total + count + once[5]
+}
+
+fn bump8(*u8 p) {
+    *p += 1;
+}
+
+fn bump32(*i32 p) {
+    *p += 3;
+}
+
+fn scale(*f64 p) {
+    *p *= 2.0;
+}
+
+fn mark(*u8 p, usize n) {
+    for (usize i = 0; i < n; i += 1)
+        p[i] = (p[i] ^ i as u8) + 1;
+}
+
+pub fn i64 mix(i64 seed, fn (*u8) b8, fn (*i32) b32, fn (*f64) sc, fn (*u8, usize) mk) {
+    [100]u8 wide;
+    [3]u8 odd;
+    u8 flag = seed as u8;
+    i32 word = seed as i32;
+    f64 real = seed as f64;
+    [24]u8 mid;
+    mk(&wide[0], 100);
+    mk(&odd[0], 3);
+    mk(&mid[0], 24);
+    b8(&flag);
+    b8(&flag);
+    b8(&flag);
+    b32(&word);
+    b32(&word);
+    sc(&real);
+    mk(&mid[0], 24);
+    flag as i64 + word as i64 + real as i64 + wide[99] as i64 + odd[2] as i64 + mid[23] as i64
+}
+
+fn isize main() {
+    if (sum(1, step, fill) != 90 || sum(-9, step, fill) != -20)
+        return 1;
+    if (mix(5, bump8, bump32, scale, mark) != 148)
+        return 2;
+    0
+}

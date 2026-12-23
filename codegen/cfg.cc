@@ -1441,6 +1441,29 @@ void Target::markCalleeSavedDefs(MFunc& f, u32 watchReg, bool* watchSeen) {
 }
 
 i64 placeSlots(MFunc& f, i64 off, u32 smallFirst) {
+  if (smallFirst == SLOTS_BY_USE) {
+    // the most references per byte first (the greedy knapsack order)
+    Vec<u32> uses, order;
+    uses.assign(f.slots.n, 0);
+    for (const MBlock& b : f.blocks)
+      for (const MInst& m : b.insts)
+        if ((m.flags & (MF_FRAME | MF_DBG)) == MF_FRAME)
+          uses[m.sym]++;
+    for (u32 k = 0; k < f.slots.n; k++)
+      if (f.slots[k].size && !f.slots[k].scalable)
+        order.push(k);
+    msort(order, [&](u32 x, u32 y) {
+      u64 dx = (u64)uses[x] * f.slots[y].size, dy = (u64)uses[y] * f.slots[x].size;
+      return dx > dy || (dx == dy && x < y);
+    });
+    for (u32 k : order) {
+      MSlot& s = f.slots[k];
+      off = alignUp(off, s.align);
+      s.offset = off;
+      off += s.size;
+    }
+    return off;
+  }
   u32 passes = smallFirst + 1;
   for (u32 pass = 0; pass < passes; pass++)
     for (MSlot& s : f.slots) {

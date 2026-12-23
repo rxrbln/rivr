@@ -2360,7 +2360,7 @@ void X86::finalize(MFunc& f) {
     }
     b.insts = std::move(out);
   }
-  i64 off = alignUp(placeSlots(f, alignUp(f.outArgs, W)), W);
+  i64 off = alignUp(placeSlots(f, alignUp(f.outArgs, W), SLOTS_BY_USE), W);
   u32 maxSlotAlign = W;
   for (MSlot& s : f.slots)
     maxSlotAlign = std::max(maxSlotAlign, s.align);
