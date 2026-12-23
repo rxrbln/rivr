@@ -538,20 +538,20 @@ struct Lower {
       br(b, def);
     else {
       cluster();
+      // the tree starts from what is known of the value
+      u64 top = known ? known - 1 : ~knownZeroBits(v, M.wordBits) & lowMask(v->zeroAbove ? v->zeroAbove : M.wordBits);
+      if (v->ty == IT_W && top <= (u64)hi) {
+        lo = 0;
+        hi = (i64)top;
+      }
       // Cover a bounded index with a dense table instead of a range check.
-      if (M.level >= 2 && !M.size && cls.n == 1 && !cls[0].to && cls[0].lo == 0 && v->ty == IT_W) {
+      if (M.level >= 2 && !M.size && cls.n == 1 && !cls[0].to && cls[0].lo == 0 && !lo) {
         Cluster& c = cls[0];
-        u64 top = known ? known - 1 : ~knownZeroBits(v, M.wordBits) & (~0ull >> (64 - M.wordBits));
-        if (top <= (u64)hi && top < MAX_VALTAB && top >= (u64)c.hi && top + 1 <= 2ull * cases &&
-            !bitTest(ranges, c.first, c.last, cases)) {
-          lo = 0;
-          hi = (i64)top;
-          if (hi > c.hi) {
-            padding = (u32)(hi - c.hi - 1);
-            ranges.push(Cluster{c.hi + 1, hi, def, 0, 0});
-            c.hi = hi;
-            c.last++;
-          }
+        if (hi < MAX_VALTAB && hi > c.hi && (u64)hi + 1 <= 2ull * cases && !bitTest(ranges, c.first, c.last, cases)) {
+          padding = (u32)(hi - c.hi - 1);
+          ranges.push(Cluster{c.hi + 1, hi, def, 0, 0});
+          c.hi = hi;
+          c.last++;
         }
       }
       // an int extended for the switch alone is compared as it is, but for

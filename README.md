@@ -164,6 +164,8 @@ cycles on Zen 5, AVX2 701M).
 At `-O2` and above, a bounded switch index can address a dense table
 directly. Unused high entries select the default without a separate
 range check. The extra entries share one control-flow edge.
+At every level a switch's compares start from what is known of its value:
+a state joined around a loop from a few constants needs no range check.
 Scalar passes also combine byte accesses in straight-line `inline` helpers
 before costing, lower single-bit products to masks, fold conditional bit
 toggles into a shifted XOR, discard masks overwritten by later bitwise

@@ -86,17 +86,26 @@ struct Opt : OptEpochs {
     bool fitsS(u32 b) const { return s <= b; }
     bool fits(u32 b, bool sign) const { return sign ? s <= b : u <= b; }
     u64 uMask() const { return lowMask(u); }
+    bool operator==(ValBounds o) const { return u == o.u && s == o.s; }
   };
-  // upper bounds on the unsigned and signed bit widths of word x from its
-  // operands' bounds (argFn(operand, ctx), or {W, W} if argFn is null)
-  ValBounds boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ctx);
-  // known unsigned and signed widths of the words of f, cached by irEpoch
-  // (single optimistic fixpoint over RPO)
-  Vec<ValBounds> btab;
+  // a value's bounds while generation gen stands; st: its state in solveBounds
+  struct BoundsEnt {
+    ValBounds b;
+    u8 gen, st;
+  };
+  // upper bounds on the unsigned and signed bit widths of word x by its
+  // operation alone (operands unknown)
+  ValBounds boundsOf(Inst* x);
+  // known unsigned and signed widths of the words of f: found when asked
+  // for, kept while irEpoch stands
+  Vec<BoundsEnt> btab;
+  Vec<u32> bLow;  // by id in solveBounds: the lowlink, then a phi's inductionWidth
+  u8 bGen = 0;
   u32 inductionWidth(Inst* p);
-  void computeBounds();
+  void syncBounds();
+  bool boundsKnown(Inst* a);
+  void solveBounds(Inst* root);
   RIVR_NOINLINE ValBounds bounds(Inst* x);
-  RIVR_NOINLINE ValBounds boundsTo(Inst* x, u32 depth);
   u32 width(Inst* x) { return bounds(x).u; }
   u32 signWidth(Inst* x) { return bounds(x).s; }
   bool foldMaskedCmp(Inst* i);

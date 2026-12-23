@@ -1,0 +1,49 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 51
+// A state joined around a loop has the bits of the states assigned to it
+// (Opt::solveBounds): the jump table over all eight needs no range check.
+// ir-flags: -O1
+// ir-only: scan
+// ir-count: 1 jumptable
+// ir-count: 1 condbr
+
+pub fn i64 scan(*u8 p, isize n) {
+    i64 st = 0, sum = 0;
+    for (isize i = 0; i < n; i += 1) {
+        i64 c = p[i] as i64;
+        switch st {
+        case 0:
+            st = (c >> 5) & 5;
+            sum += 1;
+        case 1:
+            st = 2 | (c & 4);
+            sum += 3;
+        case 2:
+            sum += c;
+            st = 5 ^ (c & 2);
+        case 3:
+            sum -= 1;
+            st = 7 & (c >> 1);
+        case 4:
+            sum += 7;
+            st = 3;
+        case 5:
+            sum ^= 1;
+            st = 6;
+        case 6:
+            sum += 11;
+            st = 7;
+        case 7:
+            sum *= 3;
+            st = c & 1;
+        }
+    }
+    sum
+}
+
+fn isize main() {
+    [8]u8 v = [101, 9, 7, 4, 200, 0, 60, 255];
+    fn i64(*u8, isize) s = scan;
+    (s(&v[0], 8) & 63) as isize
+}

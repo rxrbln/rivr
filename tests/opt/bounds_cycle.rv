@@ -1,0 +1,189 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// Bounds of loop-carried values (Opt::solveBounds): a cycle of phis keeps
+// the bits of what enters it, a counted one is rounded up, a masked or
+// shifted one comes down again; none may be taken narrower than it is.
+// ir-flags: -O1
+// ir-only: flag masked shrink
+// ir-not: = ne
+// ir-count: 1 = and
+
+// a flag joined around the loop is 0 or 1: flag != 0 is the flag
+pub fn i64 flag(*u8 p, isize n) {
+    i64 found = 0;
+    for (isize i = 0; i < n; i += 1)
+        if (p[i] == 7)
+            found = 1;
+    if (found != 0)
+        return 5;
+    3
+}
+
+// states 0 to 5 around the loop: the table needs no range check
+pub fn i64 state(*u8 p, isize n) {
+    i64 st = 0, sum = 0;
+    for (isize i = 0; i < n; i += 1) {
+        switch st {
+        case 0:
+            st = if (p[i] > 3) 1 else 4;
+        case 1:
+            sum += 3;
+            st = 2;
+        case 2:
+            sum += p[i] as i64;
+            st = 5;
+        case 3:
+            sum -= 1;
+            st = 0;
+        case 4:
+            sum += 7;
+            st = 3;
+        default:
+            sum ^= 1;
+            st = 0;
+        }
+    }
+    sum
+}
+
+// (x + 300) & 1023 has 10 bits, its phi 16 on the way up and 10 again
+// on the way down: the second mask goes
+pub fn u64 masked(isize n) {
+    u64 x = 0, sum = 0;
+    for (isize i = 0; i < n; i += 1) {
+        sum += x & 4095;
+        x = (x + 300) & 1023;
+    }
+    sum
+}
+
+// 1000 halved each round keeps its 10 bits
+pub fn u64 shrink(isize n) {
+    u64 x = 1000, sum = 0;
+    for (isize i = 0; i < n; i += 1) {
+        sum += x & 1023;
+        x = x >> 1;
+    }
+    sum
+}
+
+// a byte counter wraps: its sum is not that of a counter of the word
+pub fn u64 wrap(isize n) {
+    u8 c = 250;
+    u64 sum = 0;
+    for (isize i = 0; i < n; i += 1) {
+        sum += c as u64;
+        c += 1;
+    }
+    sum
+}
+
+// x * 3 + 1 needs every bit after 41 rounds, and the sign bit at times
+pub fn i64 grow(isize n) {
+    u64 x = 1;
+    i64 neg = 0;
+    for (isize i = 0; i < n; i += 1) {
+        x = x * 3 + 1;
+        if ((x as i64) < 0)
+            neg += 1;
+    }
+    ((x as i64) >> 60) + neg
+}
+
+// two values that feed each other: both grow past 32 bits
+pub fn u64 fib(isize n) {
+    u64 a = 0, b = 1;
+    for (isize i = 0; i < n; i += 1) {
+        u64 t = a + b;
+        a = b;
+        b = t;
+    }
+    (a >> 32) + ((b as u32) as u64 & 15)
+}
+
+// a negative seed stays negative under an arithmetic shift
+pub fn i64 sticky(isize n) {
+    i64 s = -256;
+    for (isize i = 0; i < n; i += 1)
+        s = s >> 1;
+    if (s < 0)
+        return 1;
+    0
+}
+
+// an inner counter seeded by the outer one, which the inner loop feeds
+pub fn u64 nested(isize n) {
+    u64 i = 1, total = 0;
+    while total < n as u64 {
+        u64 j = i;
+        while (j & 7) != 0 {
+            j += 1;
+            total += 1;
+        }
+        i = j + 1;
+    }
+    i
+}
+
+// the largest of bytes is a byte
+pub fn u64 peak(*u8 p, isize n) {
+    u64 m = 0;
+    for (isize i = 0; i < n; i += 1)
+        if (p[i] as u64 > m)
+            m = p[i] as u64;
+    m & 255
+}
+
+// a sign that alternates, and a count down past zero
+pub fn i64 flip(i64 seed, isize n) {
+    i64 x = seed, neg = 0, left = 10;
+    for (isize i = 0; i < n; i += 1) {
+        x = 0 - x;
+        left -= 3;
+        if (x < 0 || left < 0)
+            neg += 1;
+    }
+    neg * 1000 + left
+}
+
+// shifted by counts only known when run: every bit is reached
+pub fn u64 shifts(*u8 p, isize n) {
+    u64 s = 1;
+    for (isize i = 0; i < n; i += 1)
+        s = s << (p[i] & 63) as u64;
+    s >> 40
+}
+
+fn isize main() {
+    [6]u8 v = [1, 9, 7, 4, 200, 0];
+    fn i64(*u8, isize) f = flag, s = state;
+    fn u64(*u8, isize) pk = peak, shf = shifts;
+    fn i64(i64, isize) fl = flip;
+    fn u64(isize) sh = shrink, mk = masked, w = wrap, fb = fib, ne = nested;
+    fn i64(isize) g = grow, st = sticky;
+    if (f(&v[0], 6) != 5 || f(&v[0], 2) != 3)
+        return 1;
+    if (s(&v[0], 6) != 9)
+        return 2;
+    if (sh(12) != 1994 || mk(9) != 3632)
+        return 3;
+    if (w(10) != 1521)
+        return 4;
+    if (g(41) != 1 || g(45) != 7 || g(64) != 16)
+        return 5;
+    if (fb(60) != 369 || fb(90) != 670567903)
+        return 6;
+    if (st(70) != 1)
+        return 7;
+    if (ne(20) != 25)
+        return 8;
+    if (pk(&v[0], 6) != 200 || pk(&v[0], 3) != 9)
+        return 9;
+    if (fl(5, 7) != 5989 || fl(-5, 2) != 1004)
+        return 10;
+    [5]u8 w = [20, 13, 9, 200, 30];
+    if (shf(&w[0], 4) != 1024 || shf(&w[0], 5) != 0 || shf(&v[0], 6) != 0)
+        return 11;
+    42
+}

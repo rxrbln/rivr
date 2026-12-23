@@ -1645,12 +1645,33 @@ Working end to end on all targets:
   like LLVM's `computeKnownBits`: masks that keep every possible bit,
   extensions of values that fit, `x == 1` of a 0 or 1 disappear; where a
   query reaches the depth limit, the simplification takes the widths of
-  the whole function, computed once per run as an optimistic fixpoint over
-  reverse postorder, phis widened to the full word where they grow after
-  their first evaluation (Cousot and Cousot, POPL 1977): CoreMark's bitwise
-  CRC keeps no `& 0x7fff` in its 16 steps, which the depth of 6 kept from
-  the third on; the table also spares the queries' recursion: the compiler
-  runs 7% fewer instructions for `tests/regex.rv`, 5% for CoreMark), and dead
+  a table that is filled on demand and kept per value (`Opt::bounds`,
+  `solveBounds`): a query solves what the value is computed from, the
+  strongly connected components of its operand graph in topological order
+  (Tarjan, "Depth-first search and linear graph algorithms", SIAM J.
+  Comput. 1972), without recursion. A component of one value takes its
+  operands' final bounds; a cycle is iterated up from below, its phis
+  rounded up to 16, 32 or the word above 8 bits where an operation of the
+  cycle adds bits and at once where the phi itself counts (widening:
+  Cousot and Cousot, POPL 1977), then down again with the phis exact
+  (narrowing). Both fixed points are unique, so the bounds do not depend on
+  which value was asked first (nor on `-g`: debug markers are no users). A
+  flag or a state number joined around a loop keeps its bits (`found != 0`
+  is `found`, a jump table over all states has no range check), `(x + 300)
+  & 1023` its ten. Entries end with their generation when the IR changes
+  outside `simplify`, the dominating-condition pass and the removal of
+  extensions, whose rewrites keep each value. Before, every such change
+  recomputed the widths of the whole function (an optimistic pass over
+  reverse postorder, phis widened to the full word where they grew): 3.2%
+  of compiling sqlite3.c, of 6 to 7% for all range-like analyses together.
+  Compiling sqlite3.c at `-O2` takes 12097M instructions instead of 12229M
+  (-1.1%), the compiler's text 4669764 to 4668132 bytes, `comp/` the same
+  number of lines; one cycle of 30000 statements chained around a loop
+  4198M instead of 3963M (+5.9%: the search and two iterations for the
+  one pass before; `tests/scaling.sh` has the case). Executed instructions
+  of the C programs (x86-64): PCRE2 +0.01%, SQLite -0.02%, the others the
+  same; the kernels (qemu, x86-64 and ppc) the same but CoreMark on ppc,
+  -0.19%. `tests/opt/bounds_cycle.rv`, `bounds_switch.rv`), and dead
   code removal (unused values, then mark and sweep from the effects, which
   also removes cycles of phis no effect reads, like an induction variable
   a counted loop no longer tests). Jump threading: a block of phis and
@@ -1720,7 +1741,9 @@ Working end to end on all targets:
   consecutive values with one target, and jump tables for at least 4 cases
   filling at least 10% of their entries, chosen by the dynamic program of
   Kannan and Proebsting (the fewest clusters, as in LLVM). The tree tracks
-  the bounds its compares establish, so leaves check only what is unknown.
+  the bounds its compares establish, so leaves check only what is unknown;
+  it starts from what is known of the value (the optimizer's bounds, known
+  zero bits, the count of an indirect jump's targets), at every level.
   A table's index `x - lo` is computed once for its range check and the
   table, and is `x` itself for tables from 0.
   A jump table holds 32-bit offsets of the targets from the table, after

@@ -370,30 +370,27 @@ RIVR_NOINLINE bool Opt::devirtCall(Inst* i) {
 }
 
 namespace {
+// Opt::BoundsEnt::st
+enum : u8 { DONE,
+            OPEN,
+            IN,
+            QUEUED };
 // of an address in a register, narrower than it
 Opt::ValBounds pointerBounds(const IRModule& M) {
   return Opt::ValBounds{(u8)(M.ptrSigned ? M.wordBits : M.ptrBits), (u8)(M.ptrBits + !M.ptrSigned)};
 }
-RIVR_NOINLINE static Opt::ValBounds boundsOfCore(const IRModule& M, Inst* x, const Opt::ValBounds* tab, u32 ntab,
-                                                 Opt::ValBounds (*argFn)(Inst*, void*), void* ctx) {
+// from the operands' entries of tab, or unknown operands without one
+RIVR_NOINLINE static Opt::ValBounds boundsOfCore(const IRModule& M, Inst* x, const Opt::BoundsEnt* tab) {
   const u32 W = M.wordBits;
   auto arg = [&](u32 k) -> Opt::ValBounds {
     Inst* a = x->args[k];
-    if (tab)
-      return a->ty == IT_W && a->id < ntab ? tab[a->id] : Opt::ValBounds{(u8)W, (u8)W};
-    return argFn ? argFn(a, ctx) : Opt::ValBounds{(u8)W, (u8)W};
+    return tab && a->ty == IT_W ? tab[a->id].b : Opt::ValBounds{(u8)W, (u8)W};
   };
   auto bitsOf = [](u64 v) { return v ? 64u - (u32)__builtin_clzll(v) : 0u; };
   auto max2 = [](u32 a, u32 b) { return a > b ? a : b; };
   auto min2 = [](u32 a, u32 b) { return a < b ? a : b; };
   u32 u = W, s = W;
   switch (x->op) {
-  case Op::Const: {
-    u = x->imm >= 0 ? bitsOf((u64)x->imm) : W;
-    u64 v = x->imm < 0 ? ~(u64)x->imm : (u64)x->imm;
-    s = v ? 65u - (u32)__builtin_clzll(v) : 1u;
-    break;
-  }
   case Op::ZExt: {
     Opt::ValBounds a = arg(0);
     u = min2(a.u, (u32)x->imm);
@@ -556,14 +553,6 @@ RIVR_NOINLINE static Opt::ValBounds boundsOfCore(const IRModule& M, Inst* x, con
                                          : W;
     break;
   }
-  case Op::Load:
-  case Op::Arg:
-    if (x->size && x->size * 8u < W) {
-      if (!x->sign)
-        u = x->size * 8u;
-      s = x->size * 8u + !x->sign;
-    }
-    break;
   case Op::Phi: {
     u = 0;
     s = 0;
@@ -575,10 +564,7 @@ RIVR_NOINLINE static Opt::ValBounds boundsOfCore(const IRModule& M, Inst* x, con
       }
     break;
   }
-  default:
-    if (isCmp(x->op) || isFCmp(x->op))
-      u = 1;
-    break;
+  default: break;
   }
   if (u > W)
     u = W;
@@ -627,158 +613,161 @@ static bool leafBounds(const IRModule& M, Inst* x, Opt::ValBounds& out) {
 }
 }  // namespace
 
-Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ctx) {
-  return boundsOfCore(M, x, nullptr, 0, argFn, ctx);
+Opt::ValBounds Opt::boundsOf(Inst* x) {
+  ValBounds leaf;
+  return leafBounds(M, x, leaf) ? leaf : boundsOfCore(M, x, nullptr);
 }
 
-void Opt::computeBounds() {
-  const Vec<Block*>& po = irRPO(f);
-  u32 n = f->nextId;
-  btab.resize(n);
-  static Vec<u8> bState;
-  static Vec<Inst*> bWl;
-  bState.resize(n);
-  if (n) {
-    memset(btab.p, 0, (size_t)n * sizeof(ValBounds));
-    memset(bState.p, 0, n);
-  }
-  ValBounds* btabP = btab.p;
-  u8* byteP = bState.p;
-  bWl.clear();
-  bWl.reserve(n);
-  Inst** wlP = bWl.p;
-  u32 wlN = 0;
-  u32 W = M.wordBits;
-  ValBounds full{(u8)W, (u8)W};
-  static Vec<u8> indW;
-  bool hasInd = false;
-  for (Block* b : po)
-    for (Inst* x : b->insts) {
-      // (debug markers are no users: -g must not change the code)
-      if (x->dead || x->ty != IT_W || !hasRealUser(x))
-        continue;
-      ValBounds leaf;
-      if (leafBounds(M, x, leaf)) {
-        byteP[x->id] = 3;
-        btabP[x->id] = leaf;
-        continue;
-      }
-      Op op = x->op;
-      ValBounds v = boundsOfCore(M, x, btabP, n, nullptr, nullptr);
-      if (op == Op::Phi) {
-        bool back = false;
-        for (Inst* a : x->args)
-          if (a != x && a->ty == IT_W && a->id < n && !byteP[a->id]) {
-            back = true;
-            break;
-          }
-        if (back) {
-          if (x->args.n == 2 && b->preds.n == 2) {
-            u32 iw = inductionWidth(x);
-            if (iw < W) {
-              if (!hasInd) {
-                indW.resize(n);
-                memset(indW.p, 0, n);
-                hasInd = true;
-              }
-              indW.p[x->id] = (u8)(iw + 1);
-              if (iw < v.u) {
-                v.u = (u8)iw;
-                if (v.u < W && v.u + 1 < v.s)
-                  v.s = (u8)(v.u + 1);
-              }
-            }
-          }
-          if (v.u >= W && v.s >= W) {
-            byteP[x->id] = 3;
-            btabP[x->id] = full;
-          } else {
-            byteP[x->id] = 2;
-            btabP[x->id] = v;
-            wlP[wlN++] = x;
-          }
-          continue;
-        }
-      }
-      byteP[x->id] = (v.u >= W && v.s >= W) ? 3 : 1;
-      btabP[x->id] = v;
+// entries of an older IR end with their generation (inside simplify() they stay: wKeep)
+void Opt::syncBounds() {
+  if (wEpoch != irEpoch && !(wKeep && wEpoch)) {
+    wEpoch = irEpoch;
+    if (!++bGen) {
+      btab.clear();
+      bGen = 1;
     }
-  auto widen = [&](u8 v) -> u8 {
-    return v <= 8 ? 8 : v <= 16 ? 16
-                    : v <= 32   ? 32
-                                : (u8)W;
+  }
+  if (btab.n < f->nextId) {
+    btab.resize(f->nextId);
+    bLow.resize(f->nextId);
+  }
+}
+
+// a's bounds are known: found before, or by its operation alone
+bool Opt::boundsKnown(Inst* a) {
+  BoundsEnt& e = btab[a->id];
+  ValBounds leaf{(u8)M.wordBits, (u8)M.wordBits};
+  if (e.gen != bGen && (a->dead || leafBounds(M, a, leaf)))
+    e = BoundsEnt{leaf, bGen, DONE};
+  return e.gen == bGen && e.st == DONE;
+}
+
+// The bounds of x and of what it is computed from: the operand graph's strongly connected components in
+// topological order (Tarjan, SIAM J. Comput. 1972), a cyclic one iterated up from below with its phis
+// rounded up (widening: Cousot and Cousot, POPL 1977), then down with them exact (narrowing).
+RIVR_NOINLINE void Opt::solveBounds(Inst* root) {
+  struct Frame {
+    Inst* x;
+    u32 k, idx;
   };
-  while (wlN) {
-    Inst* x = wlP[--wlN];
-    ValBounds v = boundsOfCore(M, x, btabP, n, nullptr, nullptr);
-    ValBounds prev = btabP[x->id];
-    if (x->op == Op::Phi) {
-      if (hasInd && indW.p[x->id]) {
-        u8 iw = (u8)(indW.p[x->id] - 1);
-        if (iw < v.u) {
-          v.u = iw;
-          if (v.u < W && v.u + 1 < v.s)
-            v.s = (u8)(v.u + 1);
+  static Vec<Frame> dfs;
+  static Vec<Inst*> open, wl;
+  const u8 W = (u8)M.wordBits;
+  BoundsEnt* tab = btab.p;
+  u32* low = bLow.p;
+  u32 next = 0;
+  auto enter = [&](Inst* x) {
+    tab[x->id] = BoundsEnt{ValBounds{0, 0}, bGen, OPEN};
+    low[x->id] = next;
+    open.pushFast(x);
+    dfs.pushFast(Frame{x, 0, next++});
+  };
+  enter(root);
+  while (dfs.n) {
+    Frame& fr = dfs.back();
+    Inst* x = fr.x;
+    if (fr.k < x->args.n) {
+      Inst* a = x->args[fr.k++];
+      if (a->ty != IT_W || a == x || boundsKnown(a))
+        continue;
+      if (tab[a->id].gen != bGen)
+        enter(a);
+      else if (low[a->id] < low[x->id])
+        low[x->id] = low[a->id];
+      continue;
+    }
+    u32 idx = fr.idx;
+    dfs.pop();
+    if (dfs.n && low[x->id] < low[dfs.back().x->id])
+      low[dfs.back().x->id] = low[x->id];
+    if (low[x->id] != idx)
+      continue;
+    // x roots a component: alone, its operands are final
+    u32 first = open.n - 1;
+    while (open[first] != x)
+      first--;
+    u32 nm = open.n - first;
+    if (nm == 1)
+      tab[x->id].b = boundsOfCore(M, x, tab);
+    // Where an operation adds bits, phis above 8 bits take 16, 32 or W on the way up: few steps to a
+    // fixed point above the least one. Both fixed points are unique: the same result in any order
+    // (whatever was asked first).
+    bool rounded = nm > 1, grows = false;
+    for (u32 j = first; j < open.n && nm > 1; j++) {
+      Op o = open[j]->op;
+      grows |= o == Op::Add || o == Op::Sub || o == Op::Mul || o == Op::Shl || o == Op::Neg || o == Op::Abs || o == Op::UAddSat;
+    }
+    for (u32 down = 0; down < 2 && rounded; down++) {
+      rounded = false;
+      for (u32 j = first; j < open.n; j++) {
+        Inst* m = open[j];
+        if (!down && m->op == Op::Phi) {
+          // (above its inductionWidth, the bits it is exact up to: none if it counts)
+          low[m->id] = inductionWidth(m) | (grows ? 8 : W) << 8;
+          for (Inst* a : m->args)
+            if ((a->op == Op::Add || a->op == Op::Sub) && (a->args[0] == m || a->args[1] == m))
+              low[m->id] &= 255;
         }
+        tab[m->id].st = QUEUED;
+        wl.pushFast(m);
       }
-      if (v.u > prev.u)
-        v.u = widen(v.u);
-      if (v.s > prev.s)
-        v.s = widen(v.s);
-      if (v.u < W && v.u + 1 < v.s)
-        v.s = (u8)(v.u + 1);
-    }
-    byteP[x->id] = (v.u >= W && v.s >= W) ? 3 : 1;
-    if (v.u != prev.u || v.s != prev.s) {
-      btabP[x->id] = v;
-      for (Inst* u : x->users)
-        if (!u->dead && u->ty == IT_W && u->id < n && byteP[u->id] == 1) {
-          byteP[u->id] = 2;
-          wlP[wlN++] = u;
+      while (wl.n) {
+        Inst* m = wl.back();
+        wl.pop();
+        BoundsEnt& e = tab[m->id];
+        ValBounds v = boundsOfCore(M, m, tab), cur = e.b;
+        e.st = IN;
+        if (m->op == Op::Phi) {
+          auto wide = [&](u8 b) -> u8 {
+            u8 r = 8;
+            while (r < b)
+              r *= 2;
+            return down || b <= low[m->id] >> 8 ? b : std::min(r, W);
+          };
+          rounded |= wide(v.u) != v.u || wide(v.s) != v.s;
+          v.u = std::min((u32)wide(v.u), low[m->id] & 255);
+          v.s = v.u < W && v.u + 1 < wide(v.s) ? v.u + 1 : wide(v.s);
         }
+        v.u = down ? std::min(v.u, cur.u) : std::max(v.u, cur.u);
+        v.s = down ? std::min(v.s, cur.s) : std::max(v.s, cur.s);
+        if (v == cur)
+          continue;
+        e.b = v;
+        for (Inst* u : m->users)
+          if (!u->dead && u->ty == IT_W && tab[u->id].gen == bGen && tab[u->id].st == IN) {
+            tab[u->id].st = QUEUED;
+            wl.pushFast(u);
+          }
+      }
     }
+    for (u32 j = first; j < open.n; j++)
+      tab[open[j]->id].st = DONE;
+    open.n = first;
   }
-  if (indW.cap > 65536)
-    indW.reset();
-  if (bState.cap > 65536)
-    bState.reset();
-  if (bWl.cap > 65536)
-    bWl.reset();
-  wEpoch = irEpoch;
+  trimScratchVec(dfs);
+  trimScratchVec(open);
+  trimScratchVec(wl);
 }
 
 Opt::ValBounds Opt::bounds(Inst* x) {
   u8 W = (u8)M.wordBits;
+  ValBounds leaf{W, W};
   if (x->ty != IT_W)
-    return ValBounds{W, W};
-  ValBounds leaf;
-  if (leafBounds(M, x, leaf))
     return leaf;
-  if (wEpoch != irEpoch && !(wKeep && wEpoch))
-    computeBounds();
-  if (x->id < btab.n) {
-    ValBounds b = btab[x->id];
-    return b.s ? b : ValBounds{W, W};
+  syncBounds();
+  if (btab[x->id].gen != bGen) {
+    // (debug markers are no users: -g must not change the code)
+    if (leafBounds(M, x, leaf) || x->dead || !hasRealUser(x))
+      return leaf;
+    bool ready = true;
+    for (Inst* a : x->args)
+      ready &= a->ty != IT_W || a == x || boundsKnown(a);
+    if (ready)
+      btab[x->id] = BoundsEnt{boundsOfCore(M, x, btab.p), bGen, DONE};
+    else
+      solveBounds(x);
   }
-  return boundsTo(x, 4);
-}
-
-Opt::ValBounds Opt::boundsTo(Inst* x, u32 depth) {
-  u8 W = (u8)M.wordBits;
-  if (x->ty != IT_W)
-    return ValBounds{W, W};
-  if (wEpoch && x->id < btab.n) {
-    ValBounds b = btab[x->id];
-    return b.s ? b : ValBounds{W, W};
-  }
-  if (!depth)
-    return ValBounds{W, W};
-  struct Ctx {
-    Opt* o;
-    u32 d;
-  } ctx{this, depth - 1};
-  return boundsOfCore(
-      M, x, nullptr, 0, [](Inst* a, void* c) { return ((Ctx*)c)->o->boundsTo(a, ((Ctx*)c)->d); }, &ctx);
+  return btab[x->id].b;
 }
 
 // masked compare (x & m) == c (or !=) as a range compare when the matching
@@ -1757,9 +1746,10 @@ RIVR_NOINLINE void Opt::forgetBounds(Inst* x) {
     dropMarkers(f, x, demand(x), seen);
   }
   Vec<Inst*> work;
+  ValBounds top{(u8)M.wordBits, (u8)M.wordBits};
   auto forget = [&](Inst* i) {
-    if (i->id < btab.n && btab[i->id].s) {
-      btab[i->id].s = 0;
+    if (i->id < btab.n && btab[i->id].gen == bGen && !(btab[i->id].b == top)) {
+      btab[i->id].b = top;
       work.push(i);
     }
   };
@@ -5457,6 +5447,10 @@ void Opt::dominatingConditions() {
   ensureDomKids();
   if (!rpo.n)
     return;
+  // (the rewrites keep every value: bounds found on the way stay)
+  if (wEpoch != irEpoch)
+    wEpoch = 0;
+  wKeep = true;
   struct Frame {
     i32 nextKid;
     u32 stackMark;
@@ -5579,7 +5573,7 @@ void Opt::dominatingConditions() {
           if (cond->dead || cond->ty != IT_W || isC(cond))
             return;
           pushFact(cond, taken);
-          if (!taken || boundsTo(cond, 4).isBool())
+          if (!taken || bounds(cond).isBool())
             pushEq(b, cond, taken ? 1 : 0);
           if (!cond->imm && ((cond->op == Op::Eq && taken) || (cond->op == Op::Ne && !taken)) &&
               cond->args.n == 2 && cond->args[0]->ty == IT_W) {
@@ -5825,6 +5819,7 @@ void Opt::dominatingConditions() {
     eqSlot.reset();
   if (factCnt.cap > 65536)
     factCnt.reset();
+  wKeep = false;
   if (irEpoch == e0 && f->cfgEpoch == c0) {
     domCondEpoch = e0;
     domCondCfgEpoch = c0;
@@ -6547,15 +6542,11 @@ void Opt::setZeroAbove() {
   if (zeroEpoch == irEpoch)
     return;
   u32 W = M.wordBits;
-  if (wEpoch != irEpoch)
-    computeBounds();
-  const ValBounds* btabP = btab.p;
-  u32 btabN = btab.n;
   for (Block* bb : f->blocks)
     for (Inst* i : bb->insts) {
       if (i->dead || i->ty != IT_W)
         continue;
-      u32 wd = i->id < btabN && btabP[i->id].s ? (u32)btabP[i->id].u : W;
+      u32 wd = bounds(i).u;
       i->zeroAbove = wd && wd < W ? (u8)wd : 0;
     }
   zeroEpoch = irEpoch;
@@ -6745,14 +6736,14 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
         needSign = true;
         break;
       }
-  if (needSign && wEpoch != irEpoch)
-    computeBounds();
   // a value that is the sign extension of its low bits already (of loads:
   // loadExtends, so narrowLoads keeps their sign); its operands then feed
   // the extension's users: their demanded bits are propagated again
   if (needSign) {
-    bool boundsValid = wEpoch == irEpoch;
-    // computeBounds used the scratch flags
+    // (an extension replaced by its operand keeps every value and its bounds)
+    bool keep = wKeep;
+    syncBounds();
+    wKeep = true;
     queued.resize(f->nextId);
     queuedP = queued.p;
     if (queued.n)
@@ -6760,13 +6751,13 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
     for (Inst* i : cands) {
       Inst* x = i->dead || i->op != Op::SExt ? nullptr : i->args[0];
       if (!x || demP[i->id] <= i->imm || x->ty != IT_W || (x->op == Op::Load && (x->sign || x->size * 8u >= (u32)i->imm)) ||
-          x->id >= btab.n || !btab[x->id].s || !btab[x->id].fitsS((u32)i->imm))
+          !bounds(x).fitsS((u32)i->imm))
         continue;
       replace(i, x);
       pushArg(x, demP[i->id]);
     }
-    if (boundsValid)
-      wEpoch = irEpoch;
+    wKeep = keep;
+    wEpoch = irEpoch;
     propagate();
   }
   // (an address of narrowed terms is no pointer's extension any more)

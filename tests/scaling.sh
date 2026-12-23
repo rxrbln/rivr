@@ -30,6 +30,12 @@ compile() {
 
 # a product and its sums
 check arm64 60000 "long x, long y, long z" "s = (s ^ (v + z)) + (s >> 3); z += s;"
+# the sums around a loop: one cycle of values for their bounds
+awk 'BEGIN {
+	print "long f(long x, long y, long n) {\n  long s = 0, z = y;\n  for (long i = 0; i < n; i++) {"
+	for (i = 0; i < 30000; i++) print "    s = (s ^ (x + z)) + (s >> 3); z += s & 255;"
+	print "  }\n  return s + z;\n}" }' > "$d/k.c"
+compile "a cycle of 30000 sums" -O2
 # accesses at one address, no update forms
 check ppc 40000 "long x, long y, int *p, int *q" "*p += x; *q = *p ^ y;"
 # compares of one value that are no carries

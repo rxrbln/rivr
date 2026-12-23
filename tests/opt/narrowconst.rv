@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // ir-target: x86-64
 // ir-flags: -Os
-// ir: = leu
+// ir: = les
 // flags: -Wno-unused-variable
 // a loop's value that folds to the constant 0 is no part of its narrowed
 // web: the constant's other users, the switch's case A0 among them, get no
