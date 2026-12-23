@@ -754,6 +754,7 @@ bool CParser::cxxMatchArg(u32 s, u32 e, const CxxTmplArg& a, TmplDeduct& d, bool
     if (idx >= 0)
       return d.params[(u32)idx].isTmplTmpl == (a.tmplEnt != nullptr) && cxxBindParam(d, (u32)idx, a);
     if (a.tmplEnt) {
+      SaveVal<u32> look(lookAt, s);
       Ent* te = cxxLookupInScope(d.scope, toks[s].s, false);
       return e - s == 1 && te && te->ctmpl == a.tmplEnt->ctmpl && te->atmpl == a.tmplEnt->atmpl;
     }
@@ -944,8 +945,10 @@ u32 CParser::cxxTmplNameAt(u32 i, u32 e, CxxScope* scope, CxxScope*& qsc) const 
   return i;
 }
 
-// the template of the name s, in qsc or else from scope on
-Ent* CParser::cxxTmplEnt(Sym s, CxxScope* qsc, CxxScope* scope) const {
+// the template of the name at token i, in qsc or else from scope on
+Ent* CParser::cxxTmplEnt(u32 i, CxxScope* qsc, CxxScope* scope) const {
+  SaveVal<u32> look(lookAt, i);
+  const Sym s = toks[i].s;
   Ent* te = nullptr;
   for (CxxScope* sc = qsc ? qsc : scope; sc && !te; sc = qsc ? nullptr : sc->parent) {
     te = cxxLookupInScope(sc, s, false);
@@ -987,7 +990,7 @@ bool CParser::cxxDeduces(u32 s, u32 e, const Vec<CxxTmplParam>& ps, const Vec<bo
     if (!of && last + 1 < end && toks[last + 1].k == T_LT) {
       CxxScope* qsc = nullptr;
       u32 at_ = cxxTmplNameAt(s, end, scope, qsc);
-      const Ent* te = at_ == last ? cxxTmplEnt(toks[last].s, qsc, scope) : nullptr;
+      const Ent* te = at_ == last ? cxxTmplEnt(last, qsc, scope) : nullptr;
       Vec<Pair<u32, u32>> args;
       cxxSplitAngleArgs(last + 1, args);
       for (u32 k = 0; k < args.n; k++) {
@@ -1047,7 +1050,7 @@ bool CParser::cxxMatchBase(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, boo
     i32 tt = qsc ? -1 : cxxFindTmplParam(toks[i].s, d.params);
     if (tt >= 0 && !d.params[(u32)tt].isTmplTmpl)
       tt = -1;
-    Ent* te = tt < 0 ? cxxTmplEnt(toks[i].s, qsc, d.scope) : nullptr;
+    Ent* te = tt < 0 ? cxxTmplEnt(i, qsc, d.scope) : nullptr;
     CxxClassTmpl* ct = te ? entAsClassTmpl(te) : nullptr;
     Vec<Pair<u32, u32>> pats;
     cxxSplitAngleArgs(i + 1, pats);
@@ -1752,10 +1755,11 @@ CxxClassTmpl* CParser::cxxClassTmplAt(u32 i) const {
   u32 s = i;
   while (s >= 2 && toks[s - 1].k == C_DCOLON && toks[s - 2].k == T_IDENT && !kwAt(s - 2))
     s -= 2;
+  SaveVal<u32> look(lookAt, i);
   if (s == i)
     return cxxLookupClassTmpl(nullptr, toks[i].s);
   CxxScope* qsc = nullptr;
-  Ent* e = cxxTmplNameAt(s, i + 2, curClass ? curClass->scope : curNs, qsc) == i ? cxxTmplEnt(toks[i].s, qsc, nullptr) : nullptr;
+  Ent* e = cxxTmplNameAt(s, i + 2, curClass ? curClass->scope : curNs, qsc) == i ? cxxTmplEnt(i, qsc, nullptr) : nullptr;
   return e ? entAsClassTmpl(e) : nullptr;
 }
 
@@ -3215,7 +3219,7 @@ void CParser::cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, C
     e->ctmpl = ct;
     e->depth = depth;
     e->loc = l;
-    sc->setEnt(name, e);
+    sc->setEnt(name, e, inClass ? 0 : declares());
     if (!inClass && sc == globalNs) {
       if (names.n <= name)
         names.resize(name + 1);
@@ -3567,7 +3571,7 @@ void CParser::cxxBindVarTmpl(CxxVarTmpl* vt, bool inClass) {
   e->vtmpl = vt;
   e->depth = depth;
   e->loc = vt->loc;
-  vt->scope->setEnt(vt->name, e);
+  vt->scope->setEnt(vt->name, e, inClass ? 0 : declares());
   if (!inClass && vt->scope == globalNs) {
     if (names.n <= vt->name)
       names.resize(vt->name + 1);
@@ -3663,7 +3667,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
     e->atmpl = atm;
     e->depth = depth;
     e->loc = l;
-    sc->setEnt(name, e);
+    sc->setEnt(name, e, inClass ? 0 : declares());
     if (!inClass && sc == globalNs) {
       if (names.n <= name)
         names.resize(name + 1);
@@ -3914,6 +3918,8 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
   }
   cxxSkipDeclOrBody();
   CxxFuncTmpl* ft = A.make<CxxFuncTmpl>();
+  declares();
+  ft->pos = inClass ? 0 : paramStart;
   CxxScope* ftScope = sc;
   CStruct* ftOwner = inClass ? curClass : nullptr;
   if (!inClass && paramStart > declTok + 1) {

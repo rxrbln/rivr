@@ -1218,7 +1218,11 @@ u32 CParser::cxxNormal(u32 s, u32 e, const Vec<Pair<Sym, Sym>>& map, Vec<Constra
       sc = sc ? cxxLookupScopeIn(sc, toks[last].s) : cxxLookupScope(toks[last].s);
       last += 2;
     }
-    Ent* c = sc ? cxxLookupInScope(sc, toks[last].s, false) : cxxLookupName(toks[last].s);
+    Ent* c = nullptr;
+    {
+      SaveVal<u32> look(lookAt, last);
+      c = sc ? cxxLookupInScope(sc, toks[last].s, false) : cxxLookupName(toks[last].s);
+    }
     if (c && c->k == Ent::VarTmpl && c->vtmpl && !c->vtmpl->typeTok) {
       Vec<Pair<u32, u32>> args;
       cxxSplitAngleArgs(last + 1, args);

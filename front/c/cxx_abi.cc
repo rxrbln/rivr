@@ -1179,7 +1179,8 @@ CParser::FieldAt CParser::cxxFieldAt(CStruct* d, Sym s) const {
     if (Ent* e = c->scope ? c->scope->findEnt(s) : nullptr; e && e->k == Ent::Overload)
       return;
     for (const CStruct::BaseSub& b : c->cxxBases)
-      self(self, b.base, b.isVirtual ? b.base : virt, b.isVirtual ? 0 : off + b.off);
+      if (!b.dep || c != unqualIn)
+        self(self, b.base, b.isVirtual ? b.base : virt, b.isVirtual ? 0 : off + b.off);
   };
   walk(walk, d, nullptr, 0);
   FieldAt r;
@@ -1218,7 +1219,8 @@ void CParser::cxxCollectMethods(CStruct* d, Sym s, Vec<CxxFunc*>& out, Vec<CxxFu
       return;  // derived name hides base overloads
     }
     for (u32 i = 0; i < c->cxxBases.n; i++)
-      self(self, c->cxxBases[i].base, c->cxxBases[i].isVirtual ? c->cxxBases[i].base : virt);
+      if (!c->cxxBases[i].dep || c != unqualIn)
+        self(self, c->cxxBases[i].base, c->cxxBases[i].isVirtual ? c->cxxBases[i].base : virt);
   };
   walk(walk, d, nullptr);
   for (const Hit& h : hits) {

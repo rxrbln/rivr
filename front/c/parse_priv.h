@@ -303,6 +303,7 @@ struct CxxClassTmpl {
 
 struct CxxFuncTmpl {
   Sym name = 0;
+  u32 pos = 0;  // as Ent's
   CxxScope* scope = nullptr;
   CStruct* owner = nullptr;
   CStruct* friendClass = nullptr;
@@ -355,8 +356,10 @@ struct CxxScope {
   Ent* findEnt(Sym s) const { return entries.find(s); }
   Ent* findTag(Sym s) const { return tags.find(s); }
   CxxScope* findSubNs(Sym s) const { return subNs.find(s); }
-  void setEnt(Sym s, Ent* e) { entries.set(s, e); }
-  void setTag(Sym s, Ent* e) { tags.set(s, e); }
+  // pos: the token that declares e in a namespace
+  void setEnt(Sym s, Ent* e, u32 pos = 0) { set(entries, s, e, pos); }
+  void setTag(Sym s, Ent* e, u32 pos = 0) { set(tags, s, e, pos); }
+  static void set(SymMap<Ent*>& m, Sym s, Ent* e, u32 pos);
   void setSubNs(Sym s, CxxScope* ns) { subNs.set(s, ns); }
 };
 
@@ -374,6 +377,7 @@ struct CxxParam {
 
 struct CxxFunc {
   Func* fn = nullptr;
+  u32 pos = 0;  // as Ent's
   Sym name = 0;
   Sym mangled = 0;
   CxxScope* scope = nullptr;
@@ -471,8 +475,10 @@ struct CStruct : StructDecl {
     CStruct* base = nullptr;
     u8 access = 0;
     bool isVirtual = false;
+    bool dep = false;  // depends on template parameters
     u64 off = 0;
   };
+  Vec<Sym> usingNames;  // of using-declarations
   Vec<Member_> members;
   u32 pack = 0;  // #pragma pack: the largest alignment of a member
   // in place of a template parameter, in a template's own signature 1 + its number
@@ -612,8 +618,17 @@ struct Ent {
   u32 depth = 0;
   u32 fnBaseDepth = 0;
   bool outer = false;  // of a function around the local class whose code is read
+  u32 pos = 0;         // the token that first declares it in a namespace, 0: visible everywhere
   Loc loc;
 };
+inline void CxxScope::set(SymMap<Ent*>& m, Sym s, Ent* e, u32 pos) {
+  const Ent* old = pos ? m.find(s) : nullptr;
+  if (old && old != e)
+    e->pos = std::min(old->pos, pos);
+  else if (!e->pos && !old)
+    e->pos = pos;
+  m.set(s, e);
+}
 
 // an object or function of external linkage, shared by the files
 struct Extern {
@@ -694,7 +709,8 @@ struct CParser {
   bool cxx = false;
   bool c23 = false;
   Vec<CTok> toks;
-  u32 at = 0;
+  u32 at = 0, lastDecl = 0;
+  mutable u32 lookAt = 0;  // the token whose name is looked up, 0: at
   Vec<u8> kw, bname;
   Vec<Extern*> externs;   // by name
   Vec<Ent*> names, tags;  // the visible declaration of each name
@@ -1394,21 +1410,34 @@ struct CParser {
     CxxScope* sc = curClass ? curClass->scope : curNs;
     if (!sc)
       return;
+    const u32 pos = curClass ? 0 : declares();
     if (isTag)
-      sc->setTag(s, e);
+      sc->setTag(s, e, pos);
     else
-      sc->setEnt(s, e);
+      sc->setEnt(s, e, pos);
   }
+  // the current token as the place of a declaration
+  u32 declares() {
+    lastDecl = std::max(lastDecl, at);
+    return at;
+  }
+  // [temp.nondep]: e, or those of its functions, that are declared before the code that is
+  // read, which may be a template's definition far behind the last declaration
+  Ent* cxxSeen(Ent* e) const { return seenAt() >= lastDecl || !e || (e->k != Ent::Overload && e->pos <= seenAt()) ? e : cxxSeenOf(e); }
+  u32 seenAt() const { return lookAt ? lookAt : at; }
+  Ent* cxxSeenOf(Ent* e) const;
   Ent* cxxLookupInScope(CxxScope* sc, Sym s, bool isTag, u32 gen) const {
     if (!sc || sc->visitGen == gen)
       return nullptr;
     sc->visitGen = gen;
     Ent* e = isTag ? sc->findTag(s) : sc->findEnt(s);
+    if (!sc->isClass)
+      e = cxxSeen(e);
     if (e)
       return e;
     if (sc->isClass && sc->cls)
       for (const CStruct::BaseSub& bs : sc->cls->cxxBases)
-        if (bs.base->scope)
+        if (bs.base->scope && !(bs.dep && sc->cls == unqualIn))
           if (Ent* b = cxxLookupInScope(bs.base->scope, s, isTag, gen))
             return b;
     for (CxxScope* u : sc->usedNs)
@@ -1419,7 +1448,7 @@ struct CParser {
   Ent* cxxLookupInScope(CxxScope* sc, Sym s, bool isTag) const {
     if (!sc)
       return nullptr;
-    if (Ent* e = isTag ? sc->findTag(s) : sc->findEnt(s))
+    if (Ent* e = isTag ? sc->findTag(s) : sc->findEnt(s); e && (sc->isClass || (e = cxxSeen(e))))
       return e;
     if (!sc->usedNs.n && (!sc->isClass || !sc->cls || !sc->cls->cxxBases.n))
       return nullptr;
@@ -1610,6 +1639,12 @@ struct CParser {
   }
   u32 skipAngleBrackets(u32 i) const;
   CxxScope* cxxLookupScope(Sym s) const;
+  // [temp.dep.type]: whether c has the member s, not only a base that depends on template
+  // parameters, in which an unqualified name is not looked up
+  bool cxxOwnMember(CStruct* c, Sym s) const;
+  mutable const CStruct* unqualIn = nullptr;  // the class whose dependent bases a lookup passes over
+  // whether s in the code of c is no member of c for that, but a name outside
+  bool cxxPastBases(CStruct* c, Sym s) const;
   Ent* cxxLookupName(Sym s) const {
     if (!cxx)
       return get(names, s);
@@ -1617,9 +1652,13 @@ struct CParser {
     if (loc && (loc->isTmplParam || loc->k == Ent::Pack || loc->k == Ent::ValPack ||
                 (fn && loc->depth >= fnBaseDepth) || (!fn && loc->k == Ent::Enum && loc->depth > 0)))
       return loc;
+    Ent* dep = nullptr;
     for (CxxScope* csc = curClass ? curClass->scope : nullptr; csc && csc->isClass; csc = csc->parent) {
-      if (Ent* m = cxxLookupInScope(csc, s, false))
-        return m;
+      if (Ent* m = cxxLookupInScope(csc, s, false)) {
+        if (cxxOwnMember(csc->cls, s))
+          return m;
+        dep = dep ? dep : m;
+      }
       if (loc && (loc->outer || loc->depth) && csc->cls && (csc->cls->localId || csc->cls->isLambda))
         return loc;
     }
@@ -1629,7 +1668,9 @@ struct CParser {
     for (CxxScope* sc = curNs; sc; sc = sc->parent)
       if (Ent* r = cxxLookupInScope(sc, s, false))
         return r;
-    return loc;
+    if (loc && loc->depth <= 1 && !loc->outer)
+      loc = cxxSeen(loc);
+    return loc ? loc : dep;
   }
   Ent* cxxLookupTag(Sym s) const {
     if (!cxx)
@@ -1637,16 +1678,21 @@ struct CParser {
     Ent* loc = get(tags, s);
     if (loc && (loc->depth > 1 || loc->outer || loc->isTmplParam))
       return loc;
+    Ent* dep = nullptr;
     for (CxxScope* csc = curClass ? curClass->scope : nullptr; csc && csc->isClass; csc = csc->parent)
-      if (Ent* m = cxxLookupInScope(csc, s, true))
-        return m;
+      if (Ent* m = cxxLookupInScope(csc, s, true)) {
+        if (cxxOwnMember(csc->cls, s))
+          return m;
+        dep = dep ? dep : m;
+      }
     for (u32 i = blockUsedNs.n; i-- > 0;)
       if (Ent* r = cxxLookupInScope(blockUsedNs[i].second, s, true))
         return r;
     for (CxxScope* sc = curNs; sc; sc = sc->parent)
       if (Ent* r = cxxLookupInScope(sc, s, true))
         return r;
-    return loc;
+    loc = cxxSeen(loc);
+    return loc ? loc : dep;
   }
   static CxxClassTmpl* entAsClassTmpl(Ent* e) {
     if (!e)
@@ -4183,7 +4229,7 @@ struct CParser {
   }
   CxxClassTmpl* cxxClassTmplAt(u32 i) const;
   u32 cxxTmplNameAt(u32 i, u32 e, CxxScope* scope, CxxScope*& qsc) const;
-  Ent* cxxTmplEnt(Sym s, CxxScope* qsc, CxxScope* scope) const;
+  Ent* cxxTmplEnt(u32 i, CxxScope* qsc, CxxScope* scope) const;
   bool cxxDeduces(u32 s, u32 e, const Vec<CxxTmplParam>& ps, const Vec<bool>* given, CxxScope* scope) const;
   i32 cxxFindTmplParam(Sym s, const Vec<CxxTmplParam>& tparams) const {
     for (u32 i = 0; i < tparams.n; i++)

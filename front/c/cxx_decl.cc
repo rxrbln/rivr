@@ -558,6 +558,8 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
   if (std::string_view n = S(d.name); owner && (n.substr(0, 12) == "operator new" || n.substr(0, 15) == "operator delete"))
     member = MK_STATIC;
   CxxFunc* cand = A.make<CxxFunc>();
+  if (!owner)
+    cand->pos = declares();
   cand->name = d.name;
   cand->scope = sc ? sc : curNs;
   cand->owner = owner;
@@ -678,6 +680,7 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
         }
         if (ex->fn)
           fnAttrs(ex->fn, sp);
+        ex->pos = std::min(ex->pos, cand->pos);
         ex->weakAttr |= sp.weak;
         ex->hooks |= (sp.ctor ? 1 : 0) | (sp.dtor ? 2 : 0);
         if ((sp.inl || sp.isConstexpr || sp.weak) && ex->fn && ex->fn->pub)
@@ -4117,7 +4120,7 @@ void CParser::cxxUsing(Vec<Stmt*>* out) {
       td->isRvalRef = isRvalRef;
       td->depth = depth;
       td->loc = l;
-      curNs->setEnt(alias, td);
+      curNs->setEnt(alias, td, declares());
     } else {
       td = bind(alias, Ent::Typedef, ty, l);
       td->cnst = isCnst;
@@ -4180,6 +4183,8 @@ void CParser::cxxUsingName(Vec<Stmt*>* out, const Loc& l) {
     }
     return;
   }
+  if (curClass && !out)
+    curClass->usingNames.push(nm);
   Ent* e = cxxLookupInScope(sc, nm, false);
   Ent* t = cxxLookupInScope(sc, nm, true);
   if (!e && !t && sc == globalNs) {

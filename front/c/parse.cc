@@ -8,6 +8,7 @@ namespace rivr_c {
 void CParser::cxxParseBaseList(CStruct* d) {
   do {
     u8 ba = d->isClass ? 2 : 0;
+    bool dep = false;
     bool isVirt = acceptKey(K_virtual);
     if (acceptKey(K_public))
       ba = 0;
@@ -45,6 +46,7 @@ void CParser::cxxParseBaseList(CStruct* d) {
       bs.base = base;
       bs.access = ba;
       bs.isVirtual = isVirt;
+      bs.dep = dep;
       d->cxxBases.push(bs);
       if (!d->cxxBase) {
         d->cxxBase = base;
@@ -52,6 +54,10 @@ void CParser::cxxParseBaseList(CStruct* d) {
       }
     };
     const u32 s = at, body = cxxFindTop(T_LBRACE, s, toks.n), e = cxxFindTop(T_COMMA, s, body);
+    for (u32 i = s; i < e; i++) {
+      const Ent* p = toks[i].k == T_IDENT ? get(names, toks[i].s) : nullptr;
+      dep |= p && p->isTmplParam;
+    }
     Packs packs;
     if (e > s && toks[e - 1].k == T_ELLIPSIS && cxxPacksIn(s, e - 1, packs)) {
       cxxExpand(packs, s, one);
@@ -135,6 +141,26 @@ void CParser::cxxKeepEnv(CStruct* d) {
     }
     d->env->push(makePair(undo[i].s, c));
   }
+}
+
+bool CParser::cxxOwnMember(CStruct* c, Sym s) const {
+  bool own = true;
+  for (const CStruct::BaseSub& b : c->cxxBases)
+    own &= !b.dep;
+  own |= c->pending != nullptr;
+  for (u32 i = 0; !own && i < c->usingNames.n; i++)
+    own = c->usingNames[i] == s;
+  if (own)
+    return true;
+  SaveVal<const CStruct*> in(unqualIn, c);
+  return cxxFieldAt(c, s).m || cxxLookupInScope(c->scope, s, false) || cxxLookupInScope(c->scope, s, true);
+}
+
+bool CParser::cxxPastBases(CStruct* c, Sym s) const {
+  if (cxxOwnMember(c, s))
+    return false;
+  const Ent *e = cxxLookupName(s), *t = cxxLookupTag(s);
+  return (e && e != cxxLookupInScope(c->scope, s, false)) || (t && t != cxxLookupInScope(c->scope, s, true));
 }
 
 CxxScope* CParser::cxxLookupScope(Sym s) const {
@@ -395,6 +421,8 @@ Ent* CParser::cxxLookupTypeAt(u32 n, u32* afterOff, bool* outSplitGt) {
         }
         break;
       }
+      if (cxxPastBases(sc2->cls, s))
+        continue;
       if (Ent* ct = cxxLookupInScope(sc2, s, true)) {
         if (afterOff)
           *afterOff = i + 1;
@@ -4963,7 +4991,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
       if (d.instLink)
         d.instEnt = e;
       else
-        vsc->setEnt(d.name, e);
+        vsc->setEnt(d.name, e, vsc->isClass ? 0 : declares());
     }
   } else {
     e = bind(d.name, Ent::Var_, d.ty->kind == Type::Array && !d.ty->len ? v->ty : d.ty, d.loc);
@@ -6908,7 +6936,7 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
   thisVar = nullptr;
   externCDepth = 0;
   toks.clear();
-  at = 0;
+  at = lastDecl = 0;
   packs.clear();
   cPreprocess(path, defs, dirs, includes, toks, packs, c23, cxx);
   // exceptions: known before the first constructor (but not for 'throw()')

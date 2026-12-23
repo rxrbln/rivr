@@ -2044,13 +2044,18 @@ Expr* CParser::primary() {
       at++;
       return use(locE, t.s, l);
     }
-    if (curClass) {
+    CStruct* inCls = curClass && curClass->lamOuterClass ? curClass->lamOuterClass : curClass;
+    if (inCls && !cxxPastBases(inCls, t.s)) {
       u64 off = 0;
+      bool viaUsing = false;
+      for (Sym u : inCls->usingNames)
+        viaUsing |= u == t.s;
+      SaveVal<const CStruct*> own(unqualIn, !viaUsing && cxxOwnMember(inCls, t.s) ? inCls : nullptr);
       if (curClass->lamOuterClass && thisVar && cxxFindField(curClass, t.s, off)) {
         at++;
         return member(nameOf(thisVar, l), t.s, l);
       }
-      CStruct* cls = curClass->lamOuterClass ? curClass->lamOuterClass : curClass;
+      CStruct* cls = inCls;
       Expr* clsThis = curClass->lamOuterClass ? (curClass->lamHasThis ? cxxOuterThis(l) : nullptr)
                                               : (thisVar ? nameOf(thisVar, l) : nullptr);
       Vec<CxxFunc*> mcands;
@@ -2058,6 +2063,7 @@ Expr* CParser::primary() {
       cxxCollectMethods(cls, t.s, mcands, &mftmpls);
       bool hasExpl = mftmpls.n && k(1) == T_LT && skipAngleBrackets(at + 1) < toks.n && toks[skipAngleBrackets(at + 1)].k == T_LPAREN;
       if (hasExpl || ((mcands.n || mftmpls.n) && k(1) == T_LPAREN)) {
+        unqualIn = nullptr;
         at++;
         Vec<CxxTmplArg> explArgs;
         if (hasExpl)
@@ -2089,6 +2095,7 @@ Expr* CParser::primary() {
         return member(retype(num(0, tuintptr(), l), types.ptr(cls->ty)), t.s, l);
       }
       if (Ent* cm = cxxLookupInScope(cls->scope, t.s, false)) {
+        unqualIn = nullptr;
         if (cm->k == Ent::VarTmpl && k(1) == T_LT) {
           at++;
           Vec<CxxTmplArg> targs;
@@ -2992,6 +2999,32 @@ void CParser::cxxCollectFreeOps(Sym opSym, Type* t1, Type* t2, Vec<CxxFunc*>& ou
   cxxCollectAdl(opSym, ts, out, outTmpls);
 }
 
+Ent* CParser::cxxSeenOf(Ent* e) const {
+  if (e->k != Ent::Overload)
+    return nullptr;
+  auto later = [&](auto* fs) {
+    bool r = false;
+    for (u32 i = 0; fs && i < fs->n; i++)
+      r |= (*fs)[i]->pos > seenAt();
+    return r;
+  };
+  if (!later(e->overloads) && !later(e->ftmpls))
+    return e;
+  Ent* r = A.make<Ent>(*e);
+  auto seen = [&](auto*& fs) {
+    if (!fs)
+      return false;
+    auto* some = A.make<std::remove_reference_t<decltype(*fs)>>();
+    for (auto* f : *fs)
+      if (f->pos <= seenAt())
+        some->push(f);
+    fs = some;
+    return some->n != 0;
+  };
+  const bool fns = seen(r->overloads), tmpls = seen(r->ftmpls);
+  return fns || tmpls ? r : nullptr;
+}
+
 // f(entity, of a friend) of name's in sc and its inline namespaces, all: also those its using-directives name
 template <class F>
 bool CParser::cxxEachNs(CxxScope* sc, Sym name, bool all, u32 gen, F&& f) const {
@@ -2999,6 +3032,8 @@ bool CParser::cxxEachNs(CxxScope* sc, Sym name, bool all, u32 gen, F&& f) const 
     return false;
   sc->visitGen = gen;
   Ent* e = sc->findEnt(name);
+  if (all)
+    e = cxxSeen(e);
   if (e)
     f(e, false);
   bool any = e;
