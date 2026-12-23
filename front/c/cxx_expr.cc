@@ -193,6 +193,22 @@ Type* CParser::cxxComposite(Type* x, Type* y, bool top) const {
   return r ? types.ptr(full(vol ? volatOf(r) : r, cnst)) : nullptr;
 }
 
+// the type of a conditional's pointers x and y (C11 6.5.15p6): void * wins, the
+// qualifiers of both; null for no such pair
+Type* CParser::composite(Type* x, Type* y) {
+  if (x->kind == Type::Fn && y->kind == Type::Fn)
+    return noproto(x) ? y : x;
+  if (x == y || x->kind != Type::Ptr || y->kind != Type::Ptr || x->elem->atom || y->elem->atom || isVla(x->elem) || isVla(y->elem))
+    return nullptr;
+  Type *ex = x->elem, *ey = y->elem, *px = ex->plain(), *py = ey->plain();
+  Type* t = py->kind == Type::Void || (px->kind == Type::Array && !complete(px)) ? py : px;
+  if (px != t && py != t)
+    return nullptr;
+  if (ex->vol || ey->vol)
+    t = volatOf(t);
+  return types.ptr(ex->isConst() || ey->isConst() ? types.constOf(t) : t);
+}
+
 Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
   // [expr.cond]/2: the type and category of the operand that is no throw
   if (cxx && isThrow(a) != isThrow(b)) {
@@ -331,7 +347,8 @@ Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
     t = x;
   } else {
     // 6.5.15: a null constant takes the other type, void * wins
-    t = cxx && !isNullConst(a) && !isNullConst(b) ? cxxComposite(x, y) : nullptr;
+    t = isNullConst(a) || isNullConst(b) ? nullptr : cxx ? cxxComposite(x, y)
+                                                         : composite(x, y);
     if (t)
       ;
     else
@@ -835,7 +852,14 @@ Expr* CParser::unaryExpr() {
     Expr* e = unaryExpr();
     if (Type* ce = complexElemOf(e->ty))
       return field(e, ce, isImag ? ce->size() : 0, l);
-    return isImag ? (e->ty->isFloat() ? fnum(0.0, e->ty->plain(), l) : num(0, e->ty->plain(), l)) : e;
+    if (!isImag)
+      return e;
+    Expr* zero_ = zero(e->ty->plain(), l);
+    if (!hasEffects(e))
+      return zero_;
+    Vec<Stmt*> ss;
+    ss.push(effect(e));
+    return seq(ss, zero_);
   }
   if (key() == K_sizeof || key() == K__Alignof || key() == K_alignof)
     return sizeofExpr(key() == K__Alignof || key() == K_alignof);

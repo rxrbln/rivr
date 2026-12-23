@@ -5560,6 +5560,16 @@ void CParser::statement(Vec<Stmt*>& out) {
     }
     return;
   }
+  // C11 6.8.4p3, 6.8.5p5: a scope of their own, for tags in the condition
+  struct Scope {
+    CParser& p;
+    bool on;
+    u32 mark = on ? p.enter() : 0;
+    ~Scope() {
+      if (on)
+        p.leave(mark);
+    }
+  } scope{*this, !cxx && (key() == K_if || key() == K_while || key() == K_do || key() == K_switch)};
   switch (key()) {
   case K__Static_assert:
   case K_static_assert:

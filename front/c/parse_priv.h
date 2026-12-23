@@ -2664,6 +2664,7 @@ struct CParser {
   }
 
   Type* cxxComposite(Type* x, Type* y, bool top = true) const;
+  Type* composite(Type* x, Type* y);
   Expr* select(Expr* c, Expr* a, Expr* b, const Loc& l);
 
   Expr* cxxOuterThis(const Loc& l) {

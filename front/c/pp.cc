@@ -387,6 +387,7 @@ enum Special : u8 { SP_NONE,
 
 struct Macro {
   bool func = false, dots = false, hasPaste = false;
+  bool active = false;  // its expansion is read: its name in it stays (6.10.3.4p2)
   u8 special = SP_NONE;
   Vec<Sym> params;  // the last one takes the variable arguments (dots)
   Vec<CTok> body;
@@ -448,8 +449,13 @@ struct PP {
     u32 n = 0, at = 0;
     File* f = nullptr;
     bool barrier = false;
+    Macro* m = nullptr;          // expanded, active until the end
+    const CTok* name = nullptr;  // of an object-like one: the tokens are its body's
+    Vec<CTok>* own = nullptr;    // holds the tokens
   };
   Vec<Src> srcs;
+  Vec<Vec<CTok>*> buffers;  // unused ones
+  bool gap = false;         // white space came before a macro that gave nothing
   Vec<CTok> dirBuf;
   static constexpr Sym ONCE_GUARD = ~0u;
   Vec<u32> lineFiles;  // by name: the srcFiles index + 1 of #line's files
@@ -460,14 +466,15 @@ struct PP {
   };
   Vec<Pack> packs;
   u32 pack = 0;
-  Vec<Sym> guardOf;  // by pathSym: 0 = none, ONCE_GUARD = #pragma once, else guard macro Sym
+  Vec<Pair<Sym, Macro*>> pushed;  // #pragma push_macro
+  Vec<Sym> guardOf;               // by pathSym: 0 = none, ONCE_GUARD = #pragma once, else guard macro Sym
   u32 counter = 0, depth = 0, macroDepth = 0;
   Sym punctSym[C_OTHER + 1] = {};
   Sym sDefined, sVaArgs, sVaOpt, sHasInclude, sHasNext;
   Sym sHasBuiltin, sHasAttr, sHasCppAttr, sHasFeature, sHasExt, sIsIdent;
   Sym sIf, sIfdef, sIfndef, sElif, sElifdef, sElifndef, sElse, sEndif;
   Sym sInclude, sIncludeNext, sImport, sDefine, sUndef, sPragma, sOnce, sError, sWarning, sLine, sIdent;
-  Sym sPack, sPush, sPop, sPragmaOp, sAttribute;
+  Sym sPack, sPush, sPop, sPushMacro, sPopMacro, sPragmaOp, sAttribute;
   bool unsignedChar = false;
   bool c23 = false;
   bool cxx = false;
@@ -508,6 +515,8 @@ struct PP {
     sPack = strtab.intern("pack");
     sPush = strtab.intern("push");
     sPop = strtab.intern("pop");
+    sPushMacro = strtab.intern("push_macro");
+    sPopMacro = strtab.intern("pop_macro");
     sPragmaOp = strtab.intern("_Pragma");
     sAttribute = strtab.intern("__attribute__");
     special("__FILE__", SP_FILE);
@@ -515,92 +524,12 @@ struct PP {
     special("__COUNTER__", SP_COUNTER);
     special("__DATE__", SP_DATE);
     special("__TIME__", SP_TIME);
-    hideSets.add();  // index 0 = empty hide set
   }
-  Vec<Slice<Sym>> hideSets;
-  bool hideHas(u32 hs, Sym s) const {
-    if (!hs)
-      return false;
-    for (Sym x : hideSets[hs])
-      if (x == s)
-        return true;
-    return false;
-  }
-  u32 hideMake(Vec<Sym>& v) {
-    if (!v.n)
-      return 0;
-    Slice<Sym> sl = A.slice(v);
-    u32 id = hideSets.n;
-    hideSets.push(sl);
-    return id;
-  }
-  u32 hideAdd(u32 hs, Sym s) {
-    if (hideHas(hs, s))
-      return hs;
-    Vec<Sym> v;
-    bool ins = false;
-    for (Sym x : hideSets[hs]) {
-      if (!ins && s < x) {
-        v.push(s);
-        ins = true;
-      }
-      v.push(x);
-    }
-    if (!ins)
-      v.push(s);
-    return hideMake(v);
-  }
-  u32 hideUnion(u32 a, u32 b) {
-    if (!a)
-      return b;
-    if (!b || a == b)
-      return a;
-    Slice<Sym> sa = hideSets[a], sb = hideSets[b];
-    Vec<Sym> v;
-    u32 ia = 0, ib = 0;
-    while (ia < sa.n && ib < sb.n) {
-      if (sa[ia] == sb[ib]) {
-        v.push(sa[ia++]);
-        ib++;
-      } else if (sa[ia] < sb[ib]) {
-        v.push(sa[ia++]);
-      } else {
-        v.push(sb[ib++]);
-      }
-    }
-    while (ia < sa.n)
-      v.push(sa[ia++]);
-    while (ib < sb.n)
-      v.push(sb[ib++]);
-    if (v.n == sa.n)
-      return a;
-    if (v.n == sb.n)
-      return b;
-    return hideMake(v);
-  }
-  u32 hideIntersect(u32 a, u32 b) {
-    if (!a || !b)
-      return 0;
-    if (a == b)
-      return a;
-    Slice<Sym> sa = hideSets[a], sb = hideSets[b];
-    Vec<Sym> v;
-    u32 ia = 0, ib = 0;
-    while (ia < sa.n && ib < sb.n) {
-      if (sa[ia] == sb[ib]) {
-        v.push(sa[ia++]);
-        ib++;
-      } else if (sa[ia] < sb[ib]) {
-        ia++;
-      } else {
-        ib++;
-      }
-    }
-    if (v.n == sa.n)
-      return a;
-    if (v.n == sb.n)
-      return b;
-    return hideMake(v);
+  ~PP() {
+    while (srcs.n)
+      pop();
+    for (Vec<CTok>* b : buffers)
+      delete b;
   }
   void special(const char* n, u8 k) {
     Macro* m = A.make<Macro>();
@@ -623,19 +552,33 @@ struct PP {
   static bool isSym(const CTok& t, Sym s) { return t.k == T_IDENT && t.s == s; }
 
   // --- input ---
-  void push(Vec<CTok>& v, bool barrier = false) {
+  Src& push(Vec<CTok>& v) {
+    Vec<CTok>* b = buffers.n ? buffers.back() : new Vec<CTok>;
+    if (buffers.n)
+      buffers.pop();
+    std::swap(*b, v);
     Src& s = srcs.add();
-    Slice<CTok> k = A.slice(v);
-    s.p = k.p;
-    s.n = k.n;
-    s.barrier = barrier;
+    s.p = b->p;
+    s.n = b->n;
+    s.own = b;
+    return s;
   }
   void back(const CTok& t) {
-    Src& s = srcs.add();
-    CTok* p = A.make<CTok>(t);
-    s.p = p;
-    s.n = 1;
+    Vec<CTok> v;
+    v.push(t);
+    push(v);
   }
+  void pop() {
+    Src& s = srcs.back();
+    if (s.m)
+      s.m->active = false;
+    if (s.own) {
+      s.own->clear();
+      buffers.push(s.own);
+    }
+    srcs.pop();
+  }
+  // the next token; the source of the last one is on srcs until then
   CTok raw() {
     while (srcs.n) {
       Src& s = srcs.back();
@@ -653,15 +596,32 @@ struct PP {
       }
       if (s.at < s.n) {
         CTok t = s.p[s.at++];
-        if (s.at == s.n && !s.barrier)
-          srcs.pop();
+        if (s.name) {
+          t.loc = s.name->loc;
+          t.nl = s.at == 1 && s.name->nl;
+          if (s.at == 1)
+            t.sp = s.name->sp;
+        }
         return t;
       }
       if (s.barrier)
         break;
-      srcs.pop();
+      pop();
     }
     return CTok();
+  }
+  // the next one behind directives, which may also be within a macro's arguments
+  CTok fetch() {
+    for (;;) {
+      CTok t = raw();
+      if (!srcs.n || !srcs.back().f)
+        return t;
+      if (t.k != C_HASH || !t.nl) {
+        spoilGuard(srcs.back().f);
+        return t;
+      }
+      directive();
+    }
   }
   // the rest of a directive's line
   void restOfLine(Vec<CTok>& out) {
@@ -833,11 +793,12 @@ struct PP {
     t.loc = a.loc;
     t.sp = a.sp;
     t.nl = a.nl;
-    t.hide = hideIntersect(a.hide, b.hide);
     a = t;
   }
   // v with all its macros replaced, as if it were the rest of the input
   void expandAll(Vec<CTok>& v, Vec<CTok>& out) {
+    bool before = gap;
+    gap = false;
     Src& s = srcs.add();
     s.p = v.p;
     s.n = v.n;
@@ -846,19 +807,19 @@ struct PP {
     for (CTok t = next(); t.k != T_EOF; t = next())
       out.push(t);
     while (srcs.n >= base)
-      srcs.pop();
+      pop();
+    gap = before;
   }
-  void args(Macro* m, const CTok& name, Vec<Vec<CTok>>& out, CTok& rparen) {
+  // the arguments of a call; false for ones without the variable ones (GNU)
+  bool args(Macro* m, const CTok& name, Vec<Vec<CTok>>& out) {
     out.add();
     u32 nest = 0;
     for (;;) {
-      CTok t = raw();
+      CTok t = fetch();
       if (t.k == T_EOF)
         cError(name.loc, "unterminated call of macro '%s'", S(name.s));
-      if (t.k == T_RPAREN && !nest) {
-        rparen = t;
+      if (t.k == T_RPAREN && !nest)
         break;
-      }
       if (t.k == T_COMMA && !nest && !(m->dots && out.n == m->params.n)) {
         out.add();
         continue;
@@ -869,10 +830,12 @@ struct PP {
     }
     if (!m->params.n && out.n == 1 && !out[0].n)
       out.clear();
+    bool all = !m->dots || (out.n == m->params.n && (out.n > 1 || out[0].n));
     if (m->dots && out.n + 1 == m->params.n)
       out.add();
     if (out.n != m->params.n)
       cError(name.loc, "macro '%s' needs %u arguments, %u given", S(name.s), m->params.n, out.n);
+    return all;
   }
   i32 param(Macro* m, const CTok& t) {
     if (t.k == T_IDENT)
@@ -882,16 +845,29 @@ struct PP {
     return -1;
   }
   // the body [from, to) with the arguments in place (6.10.3)
-  void subst(Macro* m, u32 from, u32 to, Vec<Vec<CTok>>& av, Vec<CTok>& out) {
+  void subst(Macro* m, u32 from, u32 to, Vec<Vec<CTok>>& av, bool all, Vec<CTok>& out) {
     const Vec<CTok>& b = m->body;
     bool glue = false;     // the next token joins the last one
     bool nothing = false;  // ... which was an empty argument
+    bool space = false;    // an empty one had white space before it
     auto add = [&](const CTok& t) {
-      if (glue && out.n && !nothing)
+      if (glue && out.n && !nothing) {
         paste(out.back(), t);
-      else
+      } else {
         out.push(t);
-      glue = nothing = false;
+        out.back().sp |= space;
+      }
+      glue = nothing = space = false;
+    };
+    auto addAll = [&](const Vec<CTok>& v, const CTok& at) {
+      for (u32 j = 0; j < v.n; j++)
+        if (j) {
+          out.push(v[j]);
+        } else {
+          CTok x = v[j];
+          x.sp = at.sp;
+          add(x);
+        }
     };
     for (u32 k = from; k < to; k++) {
       const CTok& t = b[k];
@@ -906,11 +882,10 @@ struct PP {
         if (m->dots && p == (i32)m->params.n - 1 && out.n && out.back().k == T_COMMA) {
           k++;
           glue = false;
-          if (!av[(u32)p].n)
+          if (!all)
             out.pop();
-          else
-            for (const CTok& x : av[(u32)p])
-              out.push(x);
+          for (const CTok& x : av[(u32)p])
+            out.push(x);
         }
         continue;
       }
@@ -926,22 +901,14 @@ struct PP {
           Vec<CTok> vaExp;
           expandAll(av.back(), vaExp);
           if (vaExp.n)
-            subst(m, k + 2, e, av, v);
+            subst(m, k + 2, e, av, all, v);
         }
         if (!v.n) {
           nothing = e + 1 < to && b[e + 1].k == C_PASTE && !(glue && out.n && !nothing);
           glue = false;
-        } else {
-          for (u32 j = 0; j < v.n; j++) {
-            CTok x = v[j];
-            if (!j) {
-              x.sp = t.sp;
-              add(x);
-            } else {
-              out.push(x);
-            }
-          }
+          space |= t.sp;
         }
+        addAll(v, t);
         k = e;
         continue;
       }
@@ -960,17 +927,9 @@ struct PP {
         // an empty operand of ##: the other one stays as it is
         nothing = k + 1 < to && b[k + 1].k == C_PASTE && !(glue && out.n && !nothing);
         glue = false;
-        continue;
+        space |= t.sp;
       }
-      for (u32 j = 0; j < v.n; j++) {
-        CTok x = v[j];
-        if (!j) {
-          x.sp = t.sp;
-          add(x);
-        } else {
-          out.push(x);
-        }
-      }
+      addAll(v, t);
     }
   }
   bool expand(const CTok& t, Macro* m) {
@@ -999,21 +958,15 @@ struct PP {
       return true;
     }
     if (!m->func && !m->hasPaste) {
-      u32 n = m->body.n;
-      if (!n)
+      gap |= !m->body.n && (t.sp || t.nl);
+      if (!m->body.n)
         return true;
-      u32 hs = hideAdd(t.hide, t.s);
-      Slice<CTok> k = A.slice(m->body);
-      for (u32 j = 0; j < n; j++) {
-        k.p[j].loc = t.loc;
-        k.p[j].nl = false;
-        k.p[j].hide = hideUnion(k.p[j].hide, hs);
-      }
-      k.p[0].sp = t.sp;
-      k.p[0].nl = t.nl;
       Src& s = srcs.add();
-      s.p = k.p;
-      s.n = n;
+      s.p = m->body.p;
+      s.n = m->body.n;
+      s.name = A.make<CTok>(t);
+      s.m = m;
+      m->active = true;
       return true;
     }
     if (macroDepth >= 256)
@@ -1025,26 +978,27 @@ struct PP {
     } _md(macroDepth);
     Vec<CTok> out;
     Vec<Vec<CTok>> av;
-    CTok rparen;
+    bool all = true;
     if (m->func) {
-      CTok n = raw();
+      CTok n = fetch();
       if (n.k != T_LPAREN) {
         if (n.k != T_EOF)
           back(n);
         return false;
       }
-      args(m, t, av, rparen);
+      all = args(m, t, av);
     }
-    u32 hs = hideAdd(m->func ? hideIntersect(t.hide, rparen.hide) : t.hide, t.s);
-    subst(m, 0, m->body.n, av, out);
+    subst(m, 0, m->body.n, av, all, out);
     for (CTok& x : out) {
       x.loc = t.loc;
       x.nl = false;
-      x.hide = hideUnion(x.hide, hs);
     }
-    if (out.n)
-      out[0].sp = t.sp, out[0].nl = t.nl;
-    push(out);
+    if (!out.n)
+      return gap |= t.sp || t.nl, true;
+    out[0].sp = t.sp;
+    out[0].nl = t.nl;
+    push(out).m = m;
+    m->active = true;
     return true;
   }
   static void spoilGuard(File* f) {
@@ -1053,18 +1007,13 @@ struct PP {
   }
   CTok next() {
     for (;;) {
-      CTok t = raw();
-      if (srcs.n && srcs.back().f) {
-        if (t.k == C_HASH && t.nl) {
-          directive();
-          continue;
-        }
-        spoilGuard(srcs.back().f);
-      }
+      CTok t = fetch();
+      t.sp |= gap;
+      gap = false;
       Macro* m = t.k == T_IDENT && !t.noexp ? macro(t.s) : nullptr;
       if (!m)
         return t;
-      if (hideHas(t.hide, t.s)) {
+      if (m->active) {
         t.noexp = true;
         return t;
       }
@@ -1454,10 +1403,34 @@ struct PP {
     }
     f->setLine((u32)strtoul(S(e[0].s), nullptr, 10), file, v.n ? v.back().loc.line : l.line);
   }
-  // pack(), pack(N), pack(push|pop[, NAME][, N]); other pragmas are ignored
-  void pragma(Vec<CTok>& v, const Loc& l) {
-    if (!v.n || !isSym(v[0], sPack))
+  // push_macro("NAME"), pop_macro("NAME"): the definition of NAME, or that it has none
+  void pragmaMacro(const Vec<CTok>& v, const Loc& l) {
+    std::string_view s = v.n > 2 && v[2].k == T_STR ? S(v[2].s) : std::string_view();
+    if (v.n < 4 || v[1].k != T_LPAREN || s.size() < 3 || s[0] != '"' || v[3].k != T_RPAREN)
+      cError(l, "malformed #pragma %s", S(v[0].s));
+    Sym name = strtab.intern(s.substr(1, s.size() - 2));
+    if (isSym(v[0], sPushMacro)) {
+      pushed.push(makePair(name, macro(name)));
       return;
+    }
+    u32 n = pushed.n;
+    while (n && pushed[n - 1].first != name)
+      n--;
+    if (!n)
+      return;
+    define(name, pushed[n - 1].second);
+    for (; n < pushed.n; n++)
+      pushed[n - 1] = pushed[n];
+    pushed.pop();
+  }
+  // pack(), pack(N), pack(push|pop[, NAME][, N]), its macros replaced; other pragmas are ignored
+  void pragma(Vec<CTok>& in, const Loc& l) {
+    if (in.n && (isSym(in[0], sPushMacro) || isSym(in[0], sPopMacro)))
+      pragmaMacro(in, l);
+    if (!in.n || !isSym(in[0], sPack))
+      return;
+    Vec<CTok> v;
+    expandAll(in, v);
     u32 k = 1, al = 0;
     Sym act = 0, name = 0;
     bool num = false, ok = k < v.n && v[k++].k == T_LPAREN;
