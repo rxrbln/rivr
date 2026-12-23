@@ -854,6 +854,48 @@ Expr* CParser::unaryExpr() {
   return postfix(primary());
 }
 
+// [class.access]: may the member `name` of the class `of`, named as one of `in`, be
+// used here? Friends are known by their names, so more may than should
+void CParser::cxxCheckAccess(const CStruct* in, const CStruct* of, u8 access, Sym name, const Loc& l) {
+  if (!access)
+    return;
+  auto has = [](const Vec<Sym>& v, Sym s) {
+    for (Sym x : v)
+      if (x == s)
+        return true;
+    return false;
+  };
+  auto derives = [&](const CStruct* c) { return c == of || isBaseOf(of, (CStruct*)c); };
+  auto befriended = [&](Sym s) {
+    if (has(of->friends, s))
+      return true;
+    bool hit = false;
+    auto scan = [&](auto& self, const CStruct* c) -> void {
+      hit |= has(c->friends, s) && access == 1;
+      for (u32 k = 0; k < c->cxxBases.n && !hit; k++)
+        self(self, c->cxxBases[k].base);
+    };
+    scan(scan, in);
+    return hit;
+  };
+  auto published = [&](auto& self, const CStruct* c) -> bool {
+    bool hit = has(c->usingNames, name);
+    for (u32 k = 0; k < c->cxxBases.n && !hit; k++)
+      hit = self(self, c->cxxBases[k].base);
+    return hit;
+  };
+  auto allowed = [&](const CStruct* c) {
+    const CxxScope* sc = c ? c->scope : nullptr;
+    for (; sc; sc = sc->parent)
+      if (const CStruct* x = sc->cls; sc->isClass && x && (x == of || x->localId || x->isLambda || (access == 1 && derives(x)) || befriended(x->name)))
+        return true;
+    return false;
+  };
+  if (allowed(curClass) || (curCxxFn && (allowed(curCxxFn->owner) || allowed(curCxxFn->friendClass) || befriended(curCxxFn->name))) || published(published, in))
+    return;
+  cError(l, "'%s' is a %s member of '%s'", S(name), access == 1 ? "protected" : "private", S(of->name));
+}
+
 Expr* CParser::member(Expr* e, Sym s, const Loc& l) {
   Type* t = e->ty->kind == Type::Ptr ? e->ty->elem : e->ty;
   if (t->kind != Type::Struct)
@@ -864,6 +906,7 @@ Expr* CParser::member(Expr* e, Sym s, const Loc& l) {
       const Member_* x = at.m;
       if (at.many)
         cError(l, "the member '%s' of '%s' is ambiguous", S(s), S(t->sd->name));
+      cxxCheckAccess((CStruct*)t->sd, at.cls, x->access, s, l);
       u64 off = at.at.off + at.off;
       bool vol = t->vol, objConst = e->ty->kind == Type::Ptr ? e->ty->elem->isConst() : e->cConst;
       if (at.at.virt && (e->ty->kind == Type::Ptr || isLval(e))) {
@@ -2807,6 +2850,11 @@ Expr* CParser::cxxPassArg(Expr* a, const CxxParam& p, Vec<Stmt*>& pre, const Loc
 Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs, const Loc& l, bool nonVirtual, Expr* vtt) {
   if (cf->isDeleted)
     cError(l, "use of deleted function '%s'", S(cf->name));
+  if (cf->access && cf->owner) {
+    const Type* o = thisPtr ? thisPtr->ty->plain() : cf->owner->ty;
+    o = o->kind == Type::Ptr ? o->elem->plain() : o;
+    cxxCheckAccess(o->kind == Type::Struct ? (const CStruct*)o->sd : cf->owner, cf->owner, cf->access, cf->name, l);
+  }
   if (noexcOperand) {
     const CStruct* rs = !cf->retRef && cf->retTy->kind == Type::Struct ? (CStruct*)cf->retTy->sd : nullptr;
     throwing += !cxxNothrow(cf) || (rs && rs->dtorFn && !cxxNothrow(rs->dtorFn));

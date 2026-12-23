@@ -1594,6 +1594,7 @@ bool CParser::cxxNoDefault(CStruct* d) {
 }
 
 void CParser::cxxEmitDefaultedFn(CStruct* d, CxxFunc* cf) {
+  SaveVal<CStruct*> cls(curClass, d);
   cf->defined = true;
   if (m.emitEhFrame)
     cxxPartFn(cf)->nothrow = cf->fn->nothrow = cxxNothrow(cf);
@@ -2308,6 +2309,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         declarator(fsp.ty, fsp.cnst, fdc, fsp.isRef, fsp.isRvalRef);
         if (isFnType(fdc.ty) && fdc.name) {
           CxxFunc* cf = cxxDeclareFunc(fdc, fsp, cxxNamespaceOf(curNs), nullptr, MK_NONE, 0, true);
+          d->friends.push(cf->name);
           cf->manyFriends |= cf->friendClass && cf->friendClass != d;
           if (!cf->friendClass || k() == T_LBRACE)
             cf->friendClass = d;
@@ -2334,8 +2336,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
           continue;
         }
       }
-      while (at < toks.n && k() != T_SEMI && k() != T_LBRACE)
-        at++;
+      cxxFriendName(d);
       if (k() == T_LBRACE)
         skipBraces();
       else
@@ -2653,6 +2654,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         e->cnst = dc.cnst;
         e->var = gv;
         e->loc = dc.loc;
+        e->privateOf = curAccess == 2 ? d : nullptr;
         d->scope->setEnt(dc.name, e);
         u32 initMark = cxxGlobalInits.n, varMark = cxxGlobalInitVars.n;
         if (accept(T_ASSIGN) || k() == T_LBRACE) {
@@ -2922,6 +2924,25 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
     at = savedAt;
   }
   curClass = savedCls;
+}
+
+// to the end of a friend declaration that declares nothing here, for d's list
+void CParser::cxxFriendName(CStruct* d) {
+  Sym s = 0;
+  for (u32 nest = 0; at < toks.n && k() != T_SEMI && k() != T_LBRACE && (nest || k() != T_LPAREN); at++)
+    if (k() == T_LT)
+      nest++;
+    else if (nest && (k() == T_GT || k() == T_SHR))
+      nest -= k() == T_SHR && nest > 1 ? 2 : 1;
+    else if (k() == T_IDENT && !nest)
+      s = peek().s;
+  while (at < toks.n && k() != T_SEMI && k() != T_LBRACE)
+    at++;
+  if (!s)
+    return;
+  d->friends.push(s);
+  if (Ent* e = cxxLookupName(s); e && e->k == Ent::Typedef && e->ty && e->ty->plain()->kind == Type::Struct)
+    d->friends.push(e->ty->plain()->sd->name);
 }
 
 // are the classes around the member cf complete (its body may use all of them)?

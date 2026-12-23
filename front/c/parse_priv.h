@@ -401,6 +401,7 @@ struct CxxFunc {
   bool isCopyCtor = false;
   bool isDeleted = false;
   bool isDefaulted = false;
+  bool usable() const { return !isDeleted && !access; }  // from outside of its class
   bool isConvOp = false;
   bool autoRet = false;
   u8 hooks = 0;      // 1 = constructor, 2 = destructor attribute
@@ -476,6 +477,7 @@ struct CStruct : StructDecl {
     u64 off = 0;
   };
   Vec<Sym> usingNames;  // of using-declarations
+  Vec<Sym> friends;     // the names of the classes and functions
   Vec<Member_> members;
   u32 pack = 0;  // #pragma pack: the largest alignment of a member
   // in place of a template parameter, in a template's own signature 1 + its number
@@ -597,6 +599,7 @@ struct Ent {
   bool isBinding = false;  // a structured binding: isRef, but of the type itself
   bool isTmplParam = false;
   u8 tag = 0;
+  const CStruct* privateOf = nullptr;  // of a private static data member: its class
   enum : u8 { HOOK_WEAK = 4,       // a C function: declared weak in this file
               HOOK_DEFINED = 8 };  // and defined in it
   u8 hooks = 0;                    // 1 = constructor, 2 = destructor, and these
@@ -3699,6 +3702,8 @@ struct CParser : ConstHooks {
     bool many = false;
   };
   FieldAt cxxFieldAt(CStruct* d, Sym s) const;
+  void cxxFriendName(CStruct* d);
+  void cxxCheckAccess(const CStruct* in, const CStruct* of, u8 access, Sym name, const Loc& l);
   const Member_* cxxFindField(CStruct* d, Sym s, u64& outOff) const {
     FieldAt f = cxxFieldAt(d, s);
     outOff = f.off + f.at.off + (f.at.virt ? cxxVbaseOff(d, f.at.virt) : 0);
@@ -4170,7 +4175,7 @@ struct CParser : ConstHooks {
   void parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* expectedParams = nullptr);
   void cxxBindTmplArg(Sym name, const CxxTmplArg& arg, const Loc& l);
   void takeDefaults(Vec<CxxTmplParam>& to, const Vec<CxxTmplParam>& from);
-  CxxTmplArg cxxEvalTmplDefault(const CxxTmplParam& p, const Vec<CxxTmplParam>& prevParams, const Vec<CxxTmplArg>& prevArgs, CxxScope* sc, CStruct* owner = nullptr);
+  CxxTmplArg cxxEvalTmplDefault(const CxxTmplParam& p, const Vec<CxxTmplParam>& prevParams, const Vec<CxxTmplArg>& prevArgs, CxxScope* sc);
   static bool cxxTmplArgEq(const CxxTmplArg& a, const CxxTmplArg& b) {
     if (a.isType != b.isType || a.isPack != b.isPack)
       return false;

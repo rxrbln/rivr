@@ -420,13 +420,13 @@ void CParser::takeDefaults(Vec<CxxTmplParam>& to, const Vec<CxxTmplParam>& from)
   }
 }
 
-CxxTmplArg CParser::cxxEvalTmplDefault(const CxxTmplParam& p, const Vec<CxxTmplParam>& prevParams, const Vec<CxxTmplArg>& prevArgs, CxxScope* sc, CStruct* owner) {
+CxxTmplArg CParser::cxxEvalTmplDefault(const CxxTmplParam& p, const Vec<CxxTmplParam>& prevParams, const Vec<CxxTmplArg>& prevArgs, CxxScope* sc) {
   TokPos savedPos = savePos();
   CxxScope* savedNs = curNs;
   CStruct* savedCls = curClass;
-  curClass = owner;
+  curClass = sc && sc->isClass ? sc->cls : nullptr;
   curNs = sc;
-  u32 mark = cxxEnter(owner ? owner->scope : sc);
+  u32 mark = cxxEnter(sc);
   for (u32 i = 0; i < prevArgs.n && i < prevParams.n; i++)
     cxxBindTmplArg(p.defNames && i < p.defNames->n ? (*p.defNames)[i] : prevParams[i].name, prevArgs[i], prevParams[i].loc);
   at = p.defStart;
@@ -1170,7 +1170,7 @@ bool CParser::cxxConstructible(const CxxTmplArg& to, const Vec<Expr*>& args, boo
   auto byConvFn = [&]() {
     Conv second;
     CxxFunc* f = cxxConvFn(args[0], lv[0], cs[0], p, direct, second);
-    return f && !f->isDeleted;
+    return f && f->usable();
   };
   CStruct* c = !to.isRef && to.ty->kind == Type::Struct ? (CStruct*)to.ty->sd : nullptr;
   if (!to.isRef && (isFnType(to.ty) || (to.ty->kind == Type::Array && (args.n || !to.ty->len))))
@@ -1179,26 +1179,26 @@ bool CParser::cxxConstructible(const CxxTmplArg& to, const Vec<Expr*>& args, boo
     Loc l = args.n ? args[0]->loc : loc();
     if (c->state != 2 && (c->deferredBodyTok || (c->tmpl && (c->tmpl->hasBody || c->tmpl->specs.n))) && !c->instantiating)
       needComplete(to.ty, l);
-    if (c->isAbstract || (c->dtorFn && c->dtorFn->isDeleted))
+    if (c->isAbstract || (c->dtorFn && !c->dtorFn->usable()))
       return false;
     if (args.n == 1 && args[0]->ty->kind == Type::Struct &&
         isBaseOf(c, (CStruct*)args[0]->ty->sd)) {
       CxxFunc* f = !lv[0] && !cs[0] && c->moveCtor ? c->moveCtor : c->copyCtor;
-      return !f || !f->isDeleted;
+      return !f || f->usable();
     }
     if (args.n == 1 && args[0]->ty->kind == Type::Struct && byConvFn())
       return true;
     if (!args.n && !c->hasUserCtor)
-      return !c->defCtor || !c->defCtor->isDeleted;
+      return !c->defCtor || c->defCtor->usable();
     CxxFunc* f = cxxResolveCtor(c, args, lv, cs, l, !direct);
-    return f && !f->isDeleted;
+    return f && f->usable();
   }
   if (args.n != 1)
     return !args.n && !to.isRef;
   if (direct && args[0]->ty->kind == Type::Struct && byConvFn())
     return true;
   Conv s = cxxConvSeq(args[0], lv[0], cs[0], p);
-  return (s.kind && !(s.conv && s.conv->isDeleted)) ||
+  return (s.kind && !(s.conv && !s.conv->usable())) ||
          (direct && !to.isRef && to.ty->kind == Type::Bool && isNullptr(args[0]->ty));
 }
 
@@ -1336,7 +1336,7 @@ Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
         csv.push((bool)v->cConst);
         Vec<CxxTmplArg> noExpl;
         CxxFunc* cf = cxxResolveCall(mcands, mftmpls, noExpl, false, args, lv, csv, l, "operator=", true, a0.cnst);
-        res = cf && !cf->isDeleted;
+        res = cf && cf->usable();
       } else {
         CxxParam cp;
         cp.ty = to.ty;
@@ -2230,7 +2230,7 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
               specifiers(dsp);
               leave(mark);
             }
-            outDeduced[k] = cxxEvalTmplDefault(ft->params[k], prevP, prevA, ft->scope, ft->owner);
+            outDeduced[k] = cxxEvalTmplDefault(ft->params[k], prevP, prevA, ft->owner ? ft->owner->scope : ft->scope);
           }))
         return false;
       bound[k] = true;
@@ -3340,8 +3340,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
   CStruct* friendCls = nullptr;
   if (inClass && acceptKey(K_friend)) {
     if (key() == K_class || key() == K_struct || key() == K_union) {
-      while (at < toks.n && k() != T_SEMI)
-        at++;
+      cxxFriendName(curClass);
       accept(T_SEMI);
       return;
     }
@@ -3655,6 +3654,8 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
   ft->scope = ftScope;
   ft->owner = ftOwner;
   ft->friendClass = ftHasBody ? friendCls : nullptr;
+  if (friendCls)
+    friendCls->friends.push(fnName);
   for (u32 ti = declTok; ti < paramStart; ti++)
     if (toks[ti].k == T_IDENT && toks[ti].s < kw.n && kw[toks[ti].s] == K_static)
       ft->isStatic = true;

@@ -3426,6 +3426,8 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l) {
 }
 
 Expr* CParser::use(Ent* e, Sym s, const Loc& l) {
+  if (e->privateOf)
+    cxxCheckAccess(e->privateOf, e->privateOf, 2, s, l);
   Expr* x = useOf(e, s, l);
   if (cxx)
     cxxNames(x, e);
