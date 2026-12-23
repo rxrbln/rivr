@@ -21,6 +21,8 @@ $D/use
 # Verify switch peeling, speculative devirtualization + inlining, and cold ordering
 $RIVR -O2 -fprofile-use=$D/p.prof --dump-ir tests/pgo/prog.rv > $D/ir.txt
 grep -q 'condbr .* p950' $D/ir.txt
+# a branch whose other edge enters a join: 900 of 1000, not 900 of 1900
+grep -qE 'condbr .* p(100|900)$' $D/ir.txt
 $RIVR -O2 -fprofile-use=$D/p.prof -S tests/pgo/prog.rv > $D/asm.txt
 last_fn=$(grep -E '^[a-zA-Z_][a-zA-Z0-9_]*:' $D/asm.txt | tail -n 1 | cut -d: -f1)
 [ "$last_fn" = cold_unused ]

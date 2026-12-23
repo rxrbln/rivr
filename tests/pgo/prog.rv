@@ -46,9 +46,19 @@ fn i64 run_ind(fn i64(i64) f, i64 x) {
     return f(x);
 }
 
+volatile i64 seen = 0;
+
+// taken 9 times of 10, the other edge enters a join
+fn mostly(i64 i) {
+    if (i % 10 != 0)
+        seen = seen + i;
+    seen = seen + 1;
+}
+
 fn isize main() {
     i64 acc = 0;
     for (i64 i = 0; i < 1000; i += 1) {
+        mostly(i);
         i64 op = if (i % 20 == 0) i % 10 else 7;
         acc += dispatch(op, i);
         fn i64(i64) fp = if (i % 50 == 0) cold_op else hot_op;

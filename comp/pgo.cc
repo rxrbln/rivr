@@ -543,8 +543,13 @@ void pgoApply(IRModule& M, const char* path) {
       u64 cb = f->pgoCounts[b->id];
       if (!cb)
         continue;
-      u64 c0 = t0->preds.n == 1 ? f->pgoCounts[t0->id] : (f->pgoCounts[t0->id] < cb ? f->pgoCounts[t0->id] : cb);
-      u64 c1 = t1->preds.n == 1 ? f->pgoCounts[t1->id] : (f->pgoCounts[t1->id] < cb ? f->pgoCounts[t1->id] : cb);
+      u64 c0 = f->pgoCounts[t0->id] < cb ? f->pgoCounts[t0->id] : cb;
+      u64 c1 = f->pgoCounts[t1->id] < cb ? f->pgoCounts[t1->id] : cb;
+      // a join's count includes its other predecessors: the edge is the block's rest
+      if (t0->preds.n == 1 && t1->preds.n > 1)
+        c1 = cb - c0;
+      else if (t1->preds.n == 1 && t0->preds.n > 1)
+        c0 = cb - c1;
       u64 sum = c0 + c1;
       if (!sum)
         continue;
