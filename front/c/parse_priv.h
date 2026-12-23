@@ -954,6 +954,7 @@ struct CParser : ConstHooks {
         vi->lenVar = lv;
       }
   }
+  Loc noVla = noLoc;  // the first variable-length array on a target without them
   void vmScope() {
     vmOuter.push(vmCur);
     vmCur = vmOuter.n;

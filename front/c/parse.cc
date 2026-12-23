@@ -4639,6 +4639,8 @@ void CParser::define(Declor& d, const Spec& sp) {
       if (gotos[g].label == r.label && vm != r.vm)
         cError(gotos[g].loc, "a jump into the scope of a variable-length type");
     }
+  if (noVla.line)
+    cError(noVla, "variable-length arrays are not supported on this target yet");
   // a jump may enter any block, so variables are in memory until the
   // optimizer gives them values again
   if (jumps)
@@ -5350,6 +5352,8 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
       cError(d.loc, "variable-length array cannot be '_Thread_local'");
     if (k() == T_ASSIGN)
       cError(d.loc, "variable-length array cannot have an initializer");
+    if (!T.stackOps && !noVla.line)
+      noVla = d.loc;
     vmScope();
     materializeVla(d.ty, out, d.loc);
     Var* spVar = newVar(strtab.internf("__vla_sp_%u", statics++), types.ptr(types.tvoid), d.loc);
