@@ -291,8 +291,10 @@ struct ISel {
   // access computes a step that comes before it): by access, the step
   Vec<Inst*> updStep;
   Vec<u32> predAt;                             // predOf by block
-  Vec<Inst*> lastAccess, firstUse;             // by id: of the block being indexed
+  Vec<Inst*> lastAccess, firstUse, lastUse;    // by id: of the block being indexed
+  Vec<Inst*> stepAhead;                        // by id: the step before any access at its operand
   Vec<Inst*> accessSteps, nextStep, lastStep;  // by position: an access's steps as a list
+  Vec<Inst*> earlyStep;                        // by position: an access's step ahead of it, unread until there
   void updates(Block* b);
   Update update(Inst* m);
   // the registers of an update form: the step's from a copy of p, defined

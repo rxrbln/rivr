@@ -3842,6 +3842,19 @@ Working end to end on all targets:
   FFT butterfly on PowerPC 22 to 18 instructions (four `mr` fewer), G5
   `--cpu 970` 604 to 636 MFLOPS; other targets unchanged. Not yet: IA-64's `ld8 r = [p], r2` (its bundling and renaming know
   immediate post-increments only).
+  A post form also takes a step that comes before the access (`i = *pc++`
+  lowered as the sum, then the load at the old pointer): the step ahead of
+  the pointer's first access in the block that nothing reads before it,
+  where that access is the pointer's last use there (`earlyStep` of
+  `indexSteps`; with a later use both values stay live and a pair of
+  loads would be lost). The pointer and its sum share one register then.
+  Measured in Lua's `luaV_execute` on AArch64, whose shared fetch block
+  (94.3 million executions) ran `add x25, x23, #4`, `ldr w23, [x23]` and
+  copies of the stepped pointer in the blocks around it: `ldr w, [x], #4`
+  now, Lua 8251.9 to 8135.3 million instructions (-1.4%, qemu; its code
+  0.2% smaller), `luaV_execute` 3782 million against GCC 16's 3835; bzip2
+  and zstd unchanged, as the benchmark kernels on AArch64 and PowerPC
+  (`tests/opt/stepahead.rv`).
 - Global addresses (AArch64, RISC-V 64; `ISel::dataStretch`, the
   backends state `dataFold` and `dataNear`): an access at a global plus a
   constant takes the low part of the address as its offset (`MF_DATA`):

@@ -1,0 +1,179 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// update forms where the step comes before the access it belongs to (a
+// fetch `i = *pc++` lowered as the sum, then the load of the old pointer):
+// the access takes the step when nothing reads the sum before it, so the
+// pointer and the stepped one share a register. Loads and stores of each
+// width, a float, a step back, a dispatch loop; no form where the sum is
+// stored first or the pointer is read again.
+// ir-target: arm64
+// asm: ldrw	x9, x0 <- x0, 4
+// asm: ldrb	x9, x0 <- x0, 1
+// asm: ldrsh	x9, x0 <- x0, 2
+// asm: ldrx	x9, x0 <- x0, 8
+// asm: ldrx	x9, x0 <- x0, -8
+// asm: ldrd	d0, x0 <- x0, 8
+// asm: strw	x0 <- x0, x2, 4
+// asm: strb	x0 <- x0, x2, 1
+// asm-next: addi	x9 <- x0, 8 | ldpw	x10, x11 <- x0
+// asm-next: ldrx	x9 <- x0 | addi	x10 <- x9, 4
+[24]u32 code;
+[24]u8 bytes;
+[24]i16 halves;
+[12]u64 words;
+[12]f64 reals;
+i64 vn;
+
+fn i64 r(i64 n) {
+    vn = n;
+    vn
+}
+
+pub fn u32 get32(*u32 p, **u32 next) {
+    *u32 q = &p[1];
+    u32 i = *p;
+    *next = q;
+    i
+}
+
+pub fn u8 get8(*u8 p, **u8 next) {
+    *u8 q = &p[1];
+    u8 i = *p;
+    *next = q;
+    i
+}
+
+pub fn i16 get16(*i16 p, **i16 next) {
+    *i16 q = &p[1];
+    i16 i = *p;
+    *next = q;
+    i
+}
+
+pub fn u64 get64(*u64 p, **u64 next) {
+    *u64 q = &p[1];
+    u64 i = *p;
+    *next = q;
+    i
+}
+
+pub fn u64 back64(*u64 p, **u64 next) {
+    *u64 q = &p[-1];
+    u64 i = *p;
+    *next = q;
+    i
+}
+
+pub fn f64 getf(*f64 p, **f64 next) {
+    *f64 q = &p[1];
+    f64 i = *p;
+    *next = q;
+    i
+}
+
+pub fn put32(*u32 p, **u32 next, u32 v) {
+    *u32 q = &p[1];
+    *p = v;
+    *next = q;
+}
+
+pub fn put8(*u8 p, **u8 next, u8 v) {
+    *u8 q = &p[1];
+    *p = v;
+    *next = q;
+}
+
+// the first access steps, the second reads behind the stepped pointer
+pub fn u64 pair(*u32 p, **u32 next) {
+    *u32 q = &p[2];
+    u64 s = p[0] as u64;
+    s += p[1] as u64 * 3;
+    *next = q;
+    s
+}
+
+// the stepped pointer is stored first, then the old one read: no form
+pub fn u32 fetch(**u32 pp) {
+    *u32 q = *pp;
+    *pp = &q[1];
+    *q
+}
+
+// op in the low 3 bits, an operand above; 3 skips the next word
+pub fn i64 interp(*u32 pc) {
+    i64 acc = 0;
+    while true {
+        *u32 q = pc;
+        pc = &pc[1];
+        u32 i = *q;
+        i64 a = (i >> 3) as i64;
+        switch i & 7 {
+        case 0:
+            acc += a;
+        case 1:
+            acc -= a;
+        case 2:
+            acc *= a;
+        case 3:
+            pc = &pc[1];
+        case 4:
+            acc ^= a;
+        case 5:
+            acc = -acc;
+        default:
+            return acc;
+        }
+    }
+}
+
+fn isize main() {
+    *u32 p32 = &code[r(2)];
+    *u8 p8 = &bytes[r(3)];
+    for (u32 k = 0; k < 6; k += 1) {
+        put32(p32, &p32, k * 0x01010101 + 7);
+        put8(p8, &p8, (k * 37 + 200) as u8);
+    }
+    if (p32 != &code[r(8)] || p8 != &bytes[r(9)] || code[7] != 0x0505050c || code[8] != 0 ||
+            bytes[8] != 129)
+        return 1;
+    p32 = &code[r(2)];
+    p8 = &bytes[r(4)];
+    if (get32(p32, &p32) != 7 || get32(p32, &p32) != 0x01010108 || p32 != &code[4])
+        return 2;
+    if (get8(p8, &p8) != 237 || get8(p8, &p8) != 18 || p8 != &bytes[6])
+        return 3;
+    for (isize k = 0; k < 12; k += 1) {
+        halves[k] = (k * 9001 - 30000) as i16;
+        words[k] = k as u64 * 0x100000001 + 5;
+        reals[k] = k as f64 * 0.75;
+    }
+    *i16 p16 = &halves[r(0)];
+    if (get16(p16, &p16) != -30000 || get16(p16, &p16) != -20999 || p16 != &halves[2])
+        return 4;
+    *u64 p64 = &words[r(10)];
+    if (get64(p64, &p64) != 0xa0000000f || get64(p64, &p64) != 0xb00000010 || p64 != &words[r(12)])
+        return 5;
+    p64 = &words[r(1)];
+    if (back64(p64, &p64) != 0x100000006 || back64(p64, &p64) != 5)
+        return 6;
+    *f64 pf = &reals[r(3)];
+    if (getf(pf, &pf) != 2.25 || getf(pf, &pf) != 3.0 || pf != &reals[5])
+        return 7;
+    p32 = &code[r(2)];
+    if (pair(p32, &p32) != 7 + 3 * 0x01010108 || p32 != &code[4])
+        return 8;
+    if (fetch(&p32) != 0x02020209 || fetch(&p32) != 0x0303030a || p32 != &code[6])
+        return 9;
+    code[0] = 5 << 3;
+    code[1] = 3 << 3 | 2;
+    code[2] = 3;
+    code[3] = 0xfffffff8;
+    code[4] = 9 << 3 | 4;
+    code[5] = 5;
+    code[6] = 100 << 3 | 1;
+    code[7] = 7;
+    if (interp(&code[r(0)]) != -106)
+        return 10;
+    0
+}

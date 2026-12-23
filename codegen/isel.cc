@@ -1126,13 +1126,17 @@ bool ISel::uses(Inst* x, Inst* v) {
 }
 
 // What findUpdate asks of the block, in one pass: each step belongs to the last
-// access at its operand before it, and each value has its first use
+// access at its operand before it, and each value has its first and last use. A step
+// ahead of the first access, read by nothing until there, is that access's (earlyStep).
 void ISel::indexSteps(Block* b) {
   if (!lastAccess.n) {
     lastAccess.resize(f.nextId);
     firstUse.resize(f.nextId);
+    lastUse.resize(f.nextId);
+    stepAhead.resize(f.nextId);
   }
   accessSteps.assign(b->insts.n, nullptr);
+  earlyStep.assign(b->insts.n, nullptr);
   nextStep.assign(b->insts.n, nullptr);
   lastStep.assign(b->insts.n, nullptr);
   for (u32 k = 0; k < b->insts.n; k++) {
@@ -1140,16 +1144,26 @@ void ISel::indexSteps(Block* b) {
     firstUse[i->id] = nullptr;
     if (i->dead || i->op == Op::DbgValue)
       continue;
-    for (Inst* a : i->args)
-      if (!firstUse[a->id] && i->op != Op::Phi)
+    for (Inst* a : i->args) {
+      if (i->op == Op::Phi)
+        break;
+      if (!firstUse[a->id])
         firstUse[a->id] = i;
+      lastUse[a->id] = i;
+    }
     Inst* p = i->args.n ? i->args[0] : nullptr;
     if (i->op == Op::Load || i->op == Op::Store) {
+      if (Inst* u = stepAhead[p->id]; u && u->bb == b && !firstUse[u->id])
+        earlyStep[k] = u;
+      stepAhead[p->id] = nullptr;
       lastAccess[p->id] = i;
-    } else if (Inst* m = i->op == Op::Add ? lastAccess[p->id] : nullptr; m && m->bb == b) {
-      u32 mk = at[m->id];
-      (lastStep[mk] ? nextStep[at[lastStep[mk]->id]] : accessSteps[mk]) = i;
-      lastStep[mk] = i;
+    } else if (i->op == Op::Add) {
+      if (Inst* m = lastAccess[p->id]; m && m->bb == b) {
+        u32 mk = at[m->id];
+        (lastStep[mk] ? nextStep[at[lastStep[mk]->id]] : accessSteps[mk]) = i;
+        lastStep[mk] = i;
+      } else
+        stepAhead[p->id] = i;
     }
   }
 }
@@ -1169,7 +1183,9 @@ ISel::Update ISel::findUpdate(Inst* m) {
   }
   if (fixedAddr(a) || (st && m->args[1] == a))
     return r;
-  for (Inst* u = accessSteps[at[m->id]]; u; u = nextStep[at[u->id]]) {
+  // the step ahead where the access is the pointer's last use here: both in one register
+  Inst* e = lastUse[a->id] == m ? earlyStep[at[m->id]] : nullptr;
+  for (Inst* u = e ? e : accessSteps[at[m->id]]; u; u = u == e ? accessSteps[at[m->id]] : nextStep[at[u->id]]) {
     if (!stepAdd(u) || folded[u->id] || onlyAddresses(u) || (st && m->args[1] == u) || !updateOk(m, u, stepC(u), false))
       continue;
     r.u = u;
