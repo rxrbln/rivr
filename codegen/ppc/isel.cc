@@ -940,8 +940,7 @@ struct Sel : ISel {
   // X ABI Function Call Guide, 32-bit PowerPC): each argument has its place in
   // a list from r1 + 24 on, whose first eight words are r3-r10 and always have
   // their memory; floats go in f1-f13 and leave their words' registers out
-  RIVR_NOINLINE void importCall(Inst* i) {
-    CallSig g;
+  void importSig(Inst* i, CallSig& g) override {
     u32 words = 0, floats = 0;
     for (Inst* a : i->args) {
       ArgLoc l;
@@ -952,17 +951,38 @@ struct Sel : ISel {
       words += a->ty == IT_F64 ? 2 : 1;
       g.locs.push(l);
     }
+    g.argStack = 16 + std::max(words, (u32)ARG_GPRS) * 4;
+  }
+  RIVR_NOINLINE void importCall(Inst* i) {
+    CallSig g;
+    importSig(i, g);
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(abiReg(a));
-    mf.outArgs = std::max(mf.outArgs, 16 + std::max(words, (u32)ARG_GPRS) * 4);
+    mf.outArgs = std::max(mf.outArgs, g.argStack);
     for (u32 k = 0; k < av.n; k++)
-      if (g.locs[k].stack)
+      if (g.locs[k].stack || g.locs[k].fp)
         abiStoreArg(g.locs[k], av[k], i->args[k]->ty, false);
+    // a variadic function reads a float's words where integers are
+    Vec<ArgLoc> copies;
+    Vec<u32> cv;
+    for (u32 k = 0; k < av.n; k++)
+      for (u32 off = g.locs[k].off, end = off + (i->args[k]->ty == IT_F64 ? 8 : 4); g.locs[k].fp && off < end; off += 4)
+        if ((off - 24) / 4 < ARG_GPRS) {
+          ArgLoc l;
+          l.reg = (off - 24) / 4;
+          copies.push(l);
+          cv.push(newV());
+          putI(LWZ, cv.back(), R1, off);
+        }
     u32 to = newV();
     putSym(P_LAI, to, (u32)i->imm);
     MInst c = mP(P_CALLR);
     c.aux = abiMoveArgs(i, 0, av, g.locs, false);
+    for (u32 k = 0; k < cv.n; k++) {
+      abiMoveArg(copies[k], cv[k], IT_I32, false);
+      c.aux |= abiArgBit(copies[k]);
+    }
     abiCallInd(c, to);
     put(c);
     mf.hasCalls = true;
@@ -971,7 +991,7 @@ struct Sel : ISel {
   }
 
   RIVR_NOINLINE void syscall(Inst* i) {
-    if (T.libCalls) {
+    if (i->ptr) {
       importCall(i);
       return;
     }

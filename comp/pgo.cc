@@ -205,7 +205,7 @@ void pgoInstrument(IRModule& M, const char* path) {
   if (!path || !*path)
     return;
   i64 sysOpenAt = 0, sysWrite = 0, sysClose = 0;
-  if (!pgoSyscalls(M, sysOpenAt, sysWrite, sysClose))
+  if (M.syscallFn || !pgoSyscalls(M, sysOpenAt, sysWrite, sysClose))
     fatal("-fprofile-generate is not supported on this target yet");
   u32 wb = M.wordBits / 8;
   bool be = M.bigEndian;

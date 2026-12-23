@@ -321,6 +321,7 @@ OP(STLR,       "stlr")  // base, value; imm = log2 of the size: a store-release
 OP(ATOMIC_CAS, "atomic.cas", 0,                   0,              0,          OF_IMP)  // fixed X0=ptr, X1=exp, X2=des -> X0=old, clobbers X3..X5; aux=size(1|2|4|8)
 OP(P_CALLR,    "blr",        0,                   EF_RN0,         0xD63F0000, OF_IMP)
 OP(P_LAF,      "laf",        scOp(OC_ALU),        0,              0,          OF_INV)  // blr n / d = address of function sym
+OP(P_LAI,      "lai",        scOp(OC_LOAD))  // d = the address word of the imported function sym (macOS)
 OP(P_MV,       "mov",        scOp(OC_ALU),        EF_RD_RM1,      0xAA0003E0)
 OP(P_LA,       "la",         scOp(OC_ALU),        0,              0,          OF_INV)
 OP(P_TLS,      "tls",        scOp(OC_ALU))

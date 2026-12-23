@@ -1,12 +1,19 @@
-// Mac OS X on PowerPC: functions of shared libraries by name, their
-// arguments beyond the registers, floats, a call back into the program, what
-// libSystem.dylib needs set up before main
-// only: ppc-macos
+// macOS: functions of shared libraries by name, their arguments beyond the
+// registers, floats, a call back into the program, what libSystem.dylib needs
+// set up before main
+// only: ppc-macos x86-64-macos arm64-macos
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 import sys;
 import std;
+
+[4]isize zeros;  // .bss beside the imports' words
+
+// not called: abort is not imported
+fn unused() {
+    syscall("/usr/lib/libSystem.B.dylib!abort");
+}
 
 fn i32 less(*i32 a, *i32 b) return *a - *b;
 
@@ -15,10 +22,7 @@ fn isize main() {
     syscall("/usr/lib/libSystem.B.dylib!qsort", &v[0], countof(v), sizeof(i32), less as usize);
     for (isize i = 0; i < countof(v); i += 1)
         printf("%d ", v[i]);
-    [64]u8 b;
-    syscall("/usr/lib/libSystem.B.dylib!snprintf", &b[0], sizeof(b), "%d %d %d %d %d %d %d %d", 1,
-        2, 3, 4, 5, 6, 7, 8);
-    printf("[%s]\n", &b[0]);
+    printf("\n");
     f64 x = v[2] as f64 + 0.75;
     printf("%d\n", syscall("/usr/lib/libSystem.B.dylib!lround", x) as i32);
     *u8 p = syscall("/usr/lib/libSystem.B.dylib!malloc", 100) as usize as *u8;
@@ -30,5 +34,7 @@ fn isize main() {
     printf("%d\n",
         syscall("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation!CFStringGetLength",
         s) as i32);
+    syscall("/usr/lib/libSystem.B.dylib!memset", &zeros[1], 1, sizeof(isize));
+    printf("%d %d %d\n", zeros[0], zeros[1] as u8, zeros[2]);
     0
 }

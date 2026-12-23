@@ -1,0 +1,22 @@
+// macOS: a variadic function of a shared library: arguments beyond the
+// registers, floats among integers (arm64 has such arguments elsewhere)
+// only: ppc-macos x86-64-macos
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+
+volatile f64 half = 0.5;
+
+fn isize main() {
+    [96]u8 b;
+    syscall("/usr/lib/libSystem.B.dylib!snprintf", &b[0], sizeof(b), "%d %d %d %d %d %d %d %d", 1,
+        2, 3, 4, 5, 6, 7, 8);
+    printf("[%s]\n", &b[0]);
+    f64 x = half;
+    syscall("/usr/lib/libSystem.B.dylib!snprintf", &b[0], sizeof(b), "%.2f %d %.2f %.2f %d %.2f", x,
+        1, x + 1.0, x + 2.0, 2, x + 3.0);
+    printf("[%s]\n", &b[0]);
+    0
+}

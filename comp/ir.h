@@ -327,7 +327,7 @@ struct Inst {
   bool sign = false;
   bool dead = false;
   bool vol = false;  // Load, Store: volatile, kept as written and ordered with all memory accesses; Call, CallInd: of a noexcept function, an exception ends the program
-  bool ptr = false;  // Eq, Ne: of pointers; Add: inbounds pointer offset, with noOvf the pointer extended from ptrBits; DivS, DivU: exact (a pointer difference); VLoad, VStore: alias-guarded loop (distinct bases disjoint across copies)
+  bool ptr = false;  // Eq, Ne: of pointers; Syscall: of the library function imm (IRModule::imports); Add: inbounds pointer offset, with noOvf the pointer extended from ptrBits; DivS, DivU: exact (a pointer difference); VLoad, VStore: alias-guarded loop (distinct bases disjoint across copies)
   u8 tc = TC_ANY;    // Load, Store: TypeClass of the source access; Arg: 1 a pointer, 2 one declared restrict
   u32 id = 0;
   u8 lowBits = 0;    // -O1: users read only this many low bits, 0 if unknown
@@ -1097,6 +1097,7 @@ struct IRModule {
   bool interpose = false;           // a PIC object: its exported functions may be replaced at load time
   bool dynamic = false;             // ELF, dynamically linked: addresses of imported functions are words the loader fills
   Vec<Sym> imports;                 // libCalls: the functions system calls name, "dll!function"
+  Vec<u32> importOf;                // of a name, the index in imports + 1
   i32 ehFrame = -1;                 // the global of the frame table (eh_frame()), -1 none
   i32 ehTable = -1;                 // the global of the C++ exception tables that the program registers
   u32 ehPersonality = 0;            // the function they name

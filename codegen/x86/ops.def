@@ -91,7 +91,7 @@ OP(LDF,           "ldf")
 OP(STF,           "stf",            0,                    8 << 4 | 11,     0x11)  // movss/movsd load and store
 OP(MOVQ_ST,       "movq.st",        scSt(OC_STORE, 4),    8 << 4 | 12,     0xD6)  // movq m64, xmm (integer-domain 8-byte store)
 OP(SYSCALL,       "syscall",        0,                    0,               0,                  OF_IMP)
-OP(WINCALL,       "wincall",        0,                    0,               0,                  OF_IMP)  // call of the imported function sym (Windows), aux as P_CALL's
+OP(WINCALL,       "wincall",        0,                    0,               0,                  OF_IMP)  // call of the imported function sym, aux as P_CALL's
 OP(WINPROBE,      "winprobe",       0,                    0,               0,                  OF_IMP)  // Windows stack probe loop for frames > 4 pages; imm = frame bytes
 // SSE2 vectors: two-address d, d, s (sseOps table order)
 OP(PADDB,         "paddb",          scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xFC))

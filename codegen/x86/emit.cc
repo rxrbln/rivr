@@ -100,7 +100,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
                               : windows ? "x86-64-windows"
                               : ilp32   ? "x32"
                                         : "x86-64";
-  macho = macos;
+  macho = libCalls = macos;
   if (macos)
     symPrefix = "_";
   latFAdd = 4;

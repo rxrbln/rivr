@@ -370,6 +370,70 @@ RIVR_NOINLINE void putBuildVersion(Vec<u8>& b, u32 ver) {
   putWords(b, w);
 }
 
+// The shared libraries of the functions that system calls name
+// ("path!function"), for dyld (Mac OS X ABI Mach-O File Format Reference)
+struct MachoImports {
+  struct Import {
+    std::string_view name;
+    u32 lib;  // its library's ordinal, from 1 on
+  };
+  Vec<std::string_view> libs;
+  Vec<Import> syms;  // in the order of their address words
+
+  void add(std::string_view n) {
+    size_t bang = n.find('!');
+    std::string_view lib = svSub(n, 0, bang);
+    u32 k = 0;
+    while (k < libs.n && libs[k] != lib)
+      k++;
+    if (k == libs.n)
+      libs.push(lib);
+    if (k >= 253)  // an ordinal is a byte, the last ones have other meanings
+      fatal("functions of more than 253 libraries");
+    syms.push(Import{svSub(n, bang + 1), k + 1});
+  }
+  // the functions the code calls, their words of size bytes from at on
+  void addCalled(Obj& o, u32 at, u32 size) {
+    Vec<u8> used;
+    used.resize(o.imports.n);
+    for (const Reloc& r : o.relocs)
+      if (r.skind == RS_IMPORT && r.sym < o.imports.n)
+        used[r.sym] = 1;
+    o.iatSlot.resize(o.imports.n + 1);
+    for (u32 i = 0; i < o.imports.n; i++)
+      if (used[i]) {
+        o.iatSlot[i] = at + syms.n * size;
+        add(S(o.imports[i]));
+      }
+  }
+};
+u32 putImportName(Vec<u8>& b, std::string_view n) {
+  u32 at = b.n;
+  b.push((u8)'_');
+  appendBytes(b, (const u8*)n.data(), n.size());
+  b.push((u8)0);
+  return at;
+}
+
+// binding opcodes of the imports' address words from off on in segment seg
+void buildBindOps(Vec<u8>& out, const MachoImports& imp, u32 seg, u64 off) {
+  if (!imp.syms.n)
+    return;
+  out.push((u8)0x51);          // BIND_OPCODE_SET_TYPE_IMM | BIND_TYPE_POINTER
+  out.push((u8)(0x70 | seg));  // BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB
+  putULEB(out, off);
+  for (const MachoImports::Import& i : imp.syms) {
+    out.push((u8)0x20);  // BIND_OPCODE_SET_DYLIB_ORDINAL_ULEB
+    putULEB(out, i.lib);
+    out.push((u8)0x40);  // BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM
+    putImportName(out, i.name);
+    out.push((u8)0x90);  // BIND_OPCODE_DO_BIND, then on to the next word
+  }
+  out.push((u8)0);
+  while (out.n % 8)
+    out.push((u8)0);
+}
+
 // Rebase opcodes for LC_DYLD_INFO_ONLY (compatible with macOS 10.14+ x86-64 dyld)
 void buildRebaseOps(Vec<u8>& out, const Obj& o, const Layout& L, u32 dataSegIdx) {
   if (!o.dataRelocs.n)
@@ -391,16 +455,16 @@ void buildRebaseOps(Vec<u8>& out, const Obj& o, const Layout& L, u32 dataSegIdx)
     out.push((u8)0);
 }
 
-RIVR_NOINLINE void putDylibCmd(Vec<u8>& b, u32 cmd, const char* name, u32 curVer, u32 compatVer) {
-  u32 nlen = (u32)strlen(name) + 1;
-  u32 sz = (u32)alignUp(24 + nlen, 8);
+RIVR_NOINLINE void putDylibCmd(Vec<u8>& b, u32 cmd, std::string_view name, u32 curVer, u32 compatVer) {
+  u32 sz = (u32)alignUp(24 + name.size() + 1, 8);
   put32le(b, cmd);
   put32le(b, sz);
   put32le(b, 24);
   put32le(b, 2);
   put32le(b, curVer);
   put32le(b, compatVer);
-  appendBytes(b, (const u8*)name, nlen);
+  appendBytes(b, (const u8*)name.data(), (u32)name.size());
+  b.push((u8)0);
   while (b.n % 8)
     b.push((u8)0);
 }
@@ -507,17 +571,21 @@ void buildExportsTrie(Vec<u8>& out, const Vec<u8>& names, const Vec<ExportSym>& 
 }
 
 // Encodes DYLD_CHAINED_PTR_64_OFFSET fixups in __DATA for all o.dataRelocs
-void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layout& L, u64 base, u32 segCount, u32 dataSegIdx) {
+void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layout& L, u64 base, u32 segCount, u32 dataSegIdx,
+                        const MachoImports& imp) {
   struct Fix {
     u64 segOff;  // byte offset inside __DATA
-    u64 target;  // target VA - base
+    u64 target;  // target VA - base, of a bind the import's index
+    bool bind;
   };
   Vec<Fix> fixes;
   for (const DataReloc& r : o.dataRelocs) {
     u64 secVA = r.sect == Global::RELRO ? L.relroVA : L.dataVA;
     u64 S = symAddr(o, L, r.skind, r.sym) + r.addend;
-    fixes.push(Fix{secVA - L.relroVA + r.off, S - base});
+    fixes.push(Fix{secVA - L.relroVA + r.off, S - base, false});
   }
+  for (u32 k = 0; k < imp.syms.n; k++)
+    fixes.push(Fix{L.iatVA - L.relroVA + k * 8, k, true});
   msort(fixes, [](const Fix& a, const Fix& b) { return a.segOff < b.segOff; });
 
   const u32 page = 0x4000;
@@ -539,7 +607,7 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
       }
       if (fixes[i].target >= (1ull << 36))
         fatal("mach-o chained fixup target out of range");
-      u64 encoded = ((u64)nextDelta << 51) | fixes[i].target;
+      u64 encoded = (u64)fixes[i].bind << 63 | (u64)nextDelta << 51 | fixes[i].target;
       setN(dataBuf.p + fixes[i].segOff, encoded, 8, false);
     }
   }
@@ -550,13 +618,13 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
   u32 segInfoOff = !fixes.n ? 0 : segHeaderSz;
   u32 segInfoSz = !fixes.n ? 0 : (u32)alignUp(22 + pageStarts.n * 2, 4);
   u32 importsOff = (u32)alignUp(startsOff + segHeaderSz + segInfoSz, 4);
-  u32 symbolsOff = importsOff;
+  u32 symbolsOff = importsOff + imp.syms.n * 4;
 
   put32le(out, 0);           // fixups_version
   put32le(out, startsOff);   // starts_offset
   put32le(out, importsOff);  // imports_offset
   put32le(out, symbolsOff);  // symbols_offset
-  put32le(out, 0);           // imports_count
+  put32le(out, imp.syms.n);  // imports_count
   put32le(out, 1);           // DYLD_CHAINED_IMPORT
   put32le(out, 0);           // symbols_format
   put32le(out, 0);           // pad to 32
@@ -579,7 +647,12 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
     while (out.n % 4)
       out.push((u8)0);
   }
-  out.push((u8)0);  // empty symbol pool
+  // the imports (library, the name's place) and the names, the first one empty
+  Vec<u8> pool;
+  pool.push((u8)0);
+  for (const MachoImports::Import& i : imp.syms)
+    put32le(out, i.lib | putImportName(pool, i.name) << 9);
+  appendBytes(out, pool.p, pool.n);
   while (out.n % 8)
     out.push((u8)0);
 }
@@ -652,7 +725,11 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   const bool x64 = T.elfMachine == 62;
   const u64 page = T.pageSize;  // 0x4000 (arm64) or 0x1000 (x86-64)
   const char* ident = baseName(path);
-  bool hasData = o.relro.n || o.data.n || o.bss;
+  MachoImports imp;
+  imp.libs.push("/usr/lib/libSystem.B.dylib");
+  imp.addCalled(o, 0, 8);
+  const bool hasInit = o.relro.n || o.data.n || imp.syms.n;
+  bool hasData = hasInit || o.bss;
   bool hasRo = o.rodata.n != 0;
 
   // Compute load commands size first; reserve space for __DWARF so -g never shifts textOff
@@ -669,7 +746,7 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   ncmds++;
   cmdsSize += 72 + textNsects * 80;  // __TEXT
   segCount++;
-  u32 dataNsects = (o.relro.n || o.data.n ? 1 : 0) + (o.bss ? 1 : 0);
+  u32 dataNsects = hasInit + (o.bss ? 1 : 0);
   if (hasData) {
     dataSegIdx = segCount;
     ncmds++;
@@ -685,11 +762,10 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   // plus LC_SYMTAB, LC_DYSYMTAB, LC_UUID, LC_BUILD_VERSION, LC_CODE_SIGNATURE
   ncmds += x64 ? 6 : 7;
   cmdsSize += (x64 ? 48 : 32) + 24 + 80 + 24 + 24 + 16;
-  // LC_LOAD_DYLIB (/usr/lib/libSystem.B.dylib)
-  const char* libSys = "/usr/lib/libSystem.B.dylib";
-  u32 libSysSz = (u32)alignUp(24 + strlen(libSys) + 1, 8);
-  ncmds++;
-  cmdsSize += libSysSz;
+  // LC_LOAD_DYLIB
+  ncmds += imp.libs.n;
+  for (std::string_view l : imp.libs)
+    cmdsSize += (u32)alignUp(24 + l.size() + 1, 8);
   if (isExec) {
     // LC_LOAD_DYLINKER (/usr/lib/dyld: 32 bytes) + LC_MAIN (24 bytes)
     ncmds += 2;
@@ -711,7 +787,8 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   L.roVA = base + roOff;
   L.relroVA = base + textSegSize;
   L.dataVA = L.relroVA + (o.relro.n ? alignUp(o.relro.n, al.data) : 0);
-  L.bssVA = alignUp(L.dataVA + o.data.n, al.bss);
+  L.iatVA = alignUp(L.dataVA + o.data.n, 8);
+  L.bssVA = alignUp(imp.syms.n ? L.iatVA + imp.syms.n * 8 : L.dataVA + o.data.n, al.bss);
   L.loadVA = L.roVA;
   link(o, T, L);
 
@@ -734,6 +811,8 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   Vec<u8> dataBuf;
   if (hasData)
     mergeMachoData(o, dataBuf, L.dataVA - L.relroVA);
+  if (imp.syms.n)
+    padTo(dataBuf, L.iatVA + imp.syms.n * 8 - L.relroVA);
   u64 dataFileSize = hasData ? alignUp(dataBuf.n, page) : 0;
   u64 dataVmSize = hasData ? alignUp((L.bssVA - L.relroVA) + o.bss, page) : 0;
   u64 dataFileOff = textSegSize;
@@ -756,11 +835,12 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   u64 linkeditVA = dwarfVA + dwarfVmSize;
 
   // Build __LINKEDIT blobs
-  Vec<u8> fixups, exports;
-  if (x64)
+  Vec<u8> fixups, binds, exports;
+  if (x64) {
     buildRebaseOps(fixups, o, L, dataSegIdx);
-  else
-    buildChainedFixups(fixups, dataBuf, o, L, base, segCount, dataSegIdx);
+    buildBindOps(binds, imp, dataSegIdx, L.iatVA - L.relroVA);
+  } else
+    buildChainedFixups(fixups, dataBuf, o, L, base, segCount, dataSegIdx, imp);
 
   Vec<u8> expNames;
   Vec<ExportSym> expSyms;
@@ -781,14 +861,14 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   // Build symbol table (locals first, then extdefs)
   Vec<u8> strtab;
   Vec<NList> locals, extdefs;
-  u8 dataSect = (o.relro.n || o.data.n) ? (u8)(textNsects + 1) : 0;
+  u8 dataSect = hasInit ? (u8)(textNsects + 1) : 0;
   buildMachoNLists(o, T, L, 1, hasRo ? 2 : 0, dataSect, o.bss ? (u8)(textNsects + (dataSect ? 2 : 1)) : 0,
                    false, strtab, locals, extdefs);
   while (strtab.n % 8)
     strtab.push((u8)0);
 
   u32 fixupsOff = (u32)linkeditOff;
-  u32 exportsOff = fixupsOff + fixups.n;
+  u32 bindsOff = fixupsOff + fixups.n, exportsOff = bindsOff + binds.n;
   u32 symOff = (u32)alignUp(exportsOff + exports.n, 8);
   u32 nsyms = locals.n + extdefs.n;
   u32 strOff = symOff + nsyms * 16;
@@ -840,7 +920,7 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
 
   if (x64) {
     u32 w[] = {LC_DYLD_INFO_ONLY, 48, fixups.n ? fixupsOff : 0, fixups.n,
-               0, 0, 0, 0, 0, 0, exportsOff, exports.n};
+               binds.n ? bindsOff : 0, binds.n, 0, 0, 0, 0, exportsOff, exports.n};
     putWords(img, w);
   } else {
     u32 w[] = {LC_DYLD_CHAINED_FIXUPS, 16, fixupsOff, fixups.n,
@@ -870,7 +950,8 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
     put64le(img, textOff + o.startOff);
     put64le(img, 0);
   }
-  putDylibCmd(img, LC_LOAD_DYLIB, libSys, 0x05470000, 0x00010000);
+  for (std::string_view l : imp.libs)
+    putDylibCmd(img, LC_LOAD_DYLIB, l, 0x05470000, 0x00010000);
   {
     u32 w[] = {LC_CODE_SIGNATURE, 16, sigOff, sigSz};
     putWords(img, w);
@@ -897,6 +978,7 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
 
   // __LINKEDIT payload
   appendBytes(img, fixups.p, fixups.n);
+  appendBytes(img, binds.p, binds.n);
   appendBytes(img, exports.p, exports.n);
   putSymTable(img, symOff, locals, extdefs, strtab);
   padTo(img, sigOff);
@@ -908,52 +990,12 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   return writeFile(path, img, isExec);
 }
 
-// The shared libraries of the functions that system calls name
-// ("path!function"), for dyld (Mac OS X ABI Mach-O File Format Reference)
-struct MachoImports {
-  // the start of what L.iatVA addresses, struct Libraries of
-  // lib/sys/ppc-macos.rv: argc, argv, the environment and the name, which
-  // the libraries look up, then the two words dyld fills in (__dyld)
-  static constexpr const char* words[] = {"_NXArgc", "_NXArgv", "_environ", "___progname"};
-  static constexpr u32 DYLD = countof(words) * 4, PTRS = DYLD + 8;
-  Vec<std::string_view> libs;
-  Vec<NList> syms;  // in the order of their words from PTRS on
-
-  MachoImports(Obj& o, Vec<u8>& names) {
-    names.push((u8)0);
-    o.iatSlot.resize(o.imports.n + 1);
-    if (!o.imports.n)
-      return;
-    for (const char* s : {"/usr/lib/libSystem.B.dylib!mach_init_routine", "/usr/lib/libSystem.B.dylib!_cthread_init_routine"})
-      add(s, names);
-    Vec<u8> used;
-    used.resize(o.imports.n);
-    for (const Reloc& r : o.relocs)
-      if (r.skind == RS_IMPORT && r.sym < o.imports.n)
-        used[r.sym] = 1;
-    for (u32 i = 0; i < o.imports.n; i++)
-      if (used[i]) {
-        o.iatSlot[i] = bytes();
-        add(S(o.imports[i]), names);
-      }
-  }
-  void add(std::string_view n, Vec<u8>& names) {
-    size_t bang = n.find('!');
-    std::string_view lib = svSub(n, 0, bang);
-    u32 k = 0;
-    while (k < libs.n && libs[k] != lib)
-      k++;
-    if (k == libs.n)
-      libs.push(lib);
-    if (k >= 253)  // an ordinal is a byte, the last ones have other meanings
-      fatal("functions of more than 253 libraries");
-    StrBuf s;
-    s.put('_').put(svSub(n, bang + 1));
-    syms.push(NList{putZStr(names, s.c_str()), N_UNDF | N_EXT, 0, (u16)((k + 1) << 8), 0});
-  }
-  u32 bytes() const { return PTRS + syms.n * 4; }
-  static u32 cmdSize(u32 head, std::string_view s) { return (u32)alignUp(head + s.size() + 1, 4); }
-};
+// what the libraries of Mac OS X 10.4 and 10.5 look up in a program, the start
+// of struct Libraries of lib/sys/ppc-macos.rv (at L.iatVA): argc, argv, the
+// environment and the name; then two words dyld fills in (__dyld), then the
+// symbol pointers
+constexpr const char* PROG_WORDS[] = {"_NXArgc", "_NXArgv", "_environ", "___progname"};
+constexpr u32 DYLD_WORDS = countof(PROG_WORDS) * 4, SYM_PTRS = DYLD_WORDS + 8;
 
 // An executable for 32-bit PowerPC, started at LC_UNIXTHREAD's srr0: by the
 // kernel, or by dyld where it calls functions of shared libraries
@@ -964,11 +1006,21 @@ RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 bas
   const bool dyn = o.imports.n;
   const bool hasRo = o.rodata.n, hasInit = o.relro.n || o.data.n || dyn, hasData = hasInit || o.bss;
   Vec<u8> names;
-  MachoImports imp(o, names);
+  MachoImports imp;
+  Vec<NList> undefs;
+  names.push((u8)0);
+  if (dyn)
+    for (const char* n : {"/usr/lib/libSystem.B.dylib!mach_init_routine", "/usr/lib/libSystem.B.dylib!_cthread_init_routine"})
+      imp.add(n);
+  imp.addCalled(o, SYM_PTRS, 4);
+  for (const MachoImports::Import& i : imp.syms)
+    undefs.push(NList{putImportName(names, i.name), N_UNDF | N_EXT, 0, (u16)(i.lib << 8), 0});
+  const u32 impBytes = SYM_PTRS + undefs.n * 4;
+  auto cmdSize = [](u32 head, std::string_view n) { return (u32)alignUp(head + n.size() + 1, 4); };
   const std::string_view dyld = "/usr/lib/dyld";
-  u32 dynCmds = dyn ? 68 + 80 + MachoImports::cmdSize(12, dyld) : 0;
+  u32 dynCmds = dyn ? 2 * 68 + 80 + cmdSize(12, dyld) : 0;
   for (std::string_view s : imp.libs)
-    dynCmds += MachoImports::cmdSize(24, s);
+    dynCmds += cmdSize(24, s);
   // the headers' size does not depend on the debug information
   const u32 threadWords = 4 + 40;  // PPC_THREAD_STATE: srr0, srr1, r0-r31, cr, xer, lr, ctr, mq, vrsave
   u64 textOff = alignUp(28 + 5 * 56 + (4 + DS_COUNT) * 68 + 24 + threadWords * 4 + dynCmds, al.text);
@@ -985,7 +1037,7 @@ RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 bas
   L.relroVA = base + textSize;
   L.dataVA = L.relroVA + (o.relro.n ? alignUp(o.relro.n, al.data) : 0);
   L.iatVA = alignUp(L.dataVA + o.data.n, 4);
-  L.bssVA = alignUp(dyn ? L.iatVA + imp.bytes() : L.dataVA + o.data.n, al.bss);
+  L.bssVA = alignUp(dyn ? L.iatVA + impBytes : L.dataVA + o.data.n, al.bss);
   link(o, T, L);
   if (o.ehSyms >= 0) {
     buildSyms(esyms, o, T, L);
@@ -995,10 +1047,10 @@ RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 bas
   Vec<u8> data;
   mergeMachoData(o, data, L.dataVA - L.relroVA);
   if (dyn)
-    padTo(data, L.iatVA + MachoImports::DYLD - L.relroVA);
+    padTo(data, L.iatVA + DYLD_WORDS - L.relroVA);
   const u32 initSize = data.n;
   if (dyn)
-    padTo(data, L.iatVA + imp.bytes() - L.relroVA);
+    padTo(data, L.iatVA + impBytes - L.relroVA);
   u64 dataSize = alignUp(data.n, page), dataMem = hasData ? alignUp(L.bssVA + o.bss - L.relroVA, page) : 0;
   Vec<MachSec> text, writable, dwarf;
   text.push(MachSec{"__text", "__TEXT", L.textVA, o.text.n, (u32)textOff, alignPow2(al.text), 0, 0,
@@ -1008,8 +1060,8 @@ RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 bas
   if (hasInit)
     writable.push(MachSec{"__data", "__DATA", L.relroVA, initSize, (u32)textSize, alignPow2(al.dataSec), 0, 0, S_REGULAR});
   if (dyn) {
-    writable.push(MachSec{"__dyld", "__DATA", L.iatVA + MachoImports::DYLD, 8, (u32)textSize + initSize, 2, 0, 0, S_REGULAR});
-    writable.push(MachSec{"__nl_symbol_ptr", "__DATA", L.iatVA + MachoImports::PTRS, imp.syms.n * 4, (u32)textSize + initSize + 8, 2, 0, 0,
+    writable.push(MachSec{"__dyld", "__DATA", L.iatVA + DYLD_WORDS, 8, (u32)textSize + initSize, 2, 0, 0, S_REGULAR});
+    writable.push(MachSec{"__nl_symbol_ptr", "__DATA", L.iatVA + SYM_PTRS, undefs.n * 4, (u32)textSize + initSize + 8, 2, 0, 0,
                           S_NON_LAZY_SYMBOL_POINTERS});
   }
   if (o.bss)
@@ -1029,8 +1081,8 @@ RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 bas
   u8 roSect = hasRo ? 2 : 0, dataSect = hasInit ? 2 + hasRo : 0, bssSect = o.bss ? 2 + hasRo + hasInit + 2 * dyn : 0;
   buildMachoNLists(o, T, L, 1, roSect, dataSect, bssSect, false, names, locals, extdefs);
   if (dyn) {
-    for (u32 k = 0; k < countof(MachoImports::words); k++)
-      extdefs.push(NList{putZStr(names, MachoImports::words[k]), N_SECT | N_EXT, dataSect, 0, L.iatVA + k * 4});
+    for (u32 k = 0; k < countof(PROG_WORDS); k++)
+      extdefs.push(NList{putZStr(names, PROG_WORDS[k]), N_SECT | N_EXT, dataSect, 0, L.iatVA + k * 4});
     // the libraries find the program's sections from its header
     extdefs.push(NList{putZStr(names, "__mh_execute_header"), N_ABS | N_EXT, 0, 0, base});
     // dyld searches them by halves
@@ -1038,7 +1090,7 @@ RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 bas
       return std::string_view((const char*)&names[a.strx]) < std::string_view((const char*)&names[b.strx]);
     });
   }
-  const u32 nsyms = locals.n + extdefs.n + imp.syms.n;
+  const u32 nsyms = locals.n + extdefs.n + undefs.n;
 
   Vec<u8> cmds, img;
   u32 ncmds = 2;
@@ -1063,14 +1115,14 @@ RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 bas
     segment("__DATA", L.relroVA, dataMem, textSize, dataSize, 3, writable);
   if (dwarf.n)
     segment("__DWARF", dwarfVA, dwarfSize, dwarfOff, dwarfSize, 1, dwarf);
-  const u32 indirect = dyn ? imp.syms.n * 4 : 0;  // the pointers' symbols, by index
+  const u32 indirect = dyn ? undefs.n * 4 : 0;  // the pointers' symbols, by index
   u64 linkSize = nsyms * 12 + indirect + names.n;
   segment("__LINKEDIT", dwarfVA + dwarfSize, alignUp(linkSize, page), linkOff, linkSize, 1, Vec<MachSec>());
   for (u64 v : {(u64)LC_SYMTAB, (u64)24, linkOff, (u64)nsyms, linkOff + nsyms * 12 + indirect, (u64)names.n})
     put(cmds, v);
   if (dyn) {
     auto named = [&](u32 cmd, std::initializer_list<u32> head, std::string_view s) {
-      u32 at = cmds.n, size = MachoImports::cmdSize(8 + head.size() * 4, s);
+      u32 at = cmds.n, size = cmdSize(8 + head.size() * 4, s);
       ncmds++;
       put(cmds, cmd);
       put(cmds, size);
@@ -1084,7 +1136,7 @@ RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 bas
       named(LC_LOAD_DYLIB, {24, 0, 0, 0}, s);
     ncmds++;
     for (u64 v : {(u64)LC_DYSYMTAB, (u64)80, (u64)0, (u64)locals.n, (u64)locals.n, (u64)extdefs.n, (u64)locals.n + extdefs.n,
-                  (u64)imp.syms.n, (u64)0, (u64)0, (u64)0, (u64)0, (u64)0, (u64)0, linkOff + nsyms * 12, (u64)imp.syms.n,
+                  (u64)undefs.n, (u64)0, (u64)0, (u64)0, (u64)0, (u64)0, (u64)0, linkOff + nsyms * 12, (u64)undefs.n,
                   (u64)0, (u64)0, (u64)0, (u64)0})
       put(cmds, v);
   }
@@ -1098,6 +1150,8 @@ RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 bas
   for (u32 v : {(u32)MH_MAGIC, (u32)CPU_TYPE_POWERPC, 0u, (u32)MH_EXECUTE, ncmds, cmds.n, (u32)(dyn ? MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL : MH_NOUNDEFS)})
     put(img, v);
   appendBytes(img, cmds.p, cmds.n);
+  if (img.n > textOff)
+    fatal("internal: %u bytes of Mach-O headers", img.n);
   padTo(img, textOff);
   appendBytes(img, o.text.p, o.text.n);
   padTo(img, roOff);
@@ -1110,7 +1164,7 @@ RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 bas
   for (const DebugSection& d : dsecs)
     appendBytes(img, d.data.p, d.data.n);
   padTo(img, linkOff);
-  for (const Vec<NList>* v : {&locals, &extdefs, &imp.syms})
+  for (const Vec<NList>* v : {&locals, &extdefs, &undefs})
     for (const NList& s : *v) {
       put(img, s.strx);
       img.push(s.type);
@@ -1118,7 +1172,7 @@ RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 bas
       putN(img, s.desc, 2, true);
       put(img, s.value);
     }
-  for (u32 k = 0; k < imp.syms.n && dyn; k++)
+  for (u32 k = 0; k < undefs.n && dyn; k++)
     put(img, locals.n + extdefs.n + k);
   appendBytes(img, names.p, names.n);
   return writeFile(path, img, true);

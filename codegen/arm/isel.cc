@@ -1399,7 +1399,32 @@ struct Sel : ISel {
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
   u32 tailReg() override { return X16; }
 
-  RIVR_NOINLINE void syscall(Inst* i) { stdSyscall(i, SVC, P_MV, tgt->macho ? X16 : X8, X0, nullptr, 6); }
+  RIVR_NOINLINE void importCall(Inst* i) {
+    CallSig g;
+    importSig(i, g);
+    Vec<u32> av;
+    for (Inst* a : i->args)
+      av.push(abiReg(a));
+    mf.outArgs = std::max(mf.outArgs, g.argStack);
+    for (u32 k = 0; k < av.n; k++)
+      if (g.locs[k].stack)
+        abiStoreArg(g.locs[k], av[k], i->args[k]->ty, false);
+    u32 to = newV();
+    putSym(P_LAI, to, (u32)i->imm);
+    MInst c = mP(P_CALLR);
+    c.aux = abiMoveArgs(i, 0, av, g.locs, false);
+    abiCallInd(c, to);
+    put(c);
+    mf.hasCalls = true;
+    if (hasRealUser(i))
+      abiMoveRet(v(i), g.rets[0], i->ty);
+  }
+  RIVR_NOINLINE void syscall(Inst* i) {
+    if (i->ptr)
+      importCall(i);
+    else
+      stdSyscall(i, SVC, P_MV, tgt->macho ? X16 : X8, X0, nullptr, 6);
+  }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || scalarFCmp(c) || c->op == ::Op::VAll; }
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || scalarFCmp(c); }

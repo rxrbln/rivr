@@ -1327,15 +1327,15 @@ struct Sel : ISel {
         if (al[k].fp)
           fpArgs++;
         // Microsoft x64: a variadic function reads a float's integer register
-        if ((op == WINCALL || (T->pe && g.variadic)) && al[k].fp) {
+        if (T->pe && (op == WINCALL || g.variadic) && al[k].fp) {
           MInst& m = putRR(MOVQ_XF, winRegs[al[k].reg], av[k]);
           m.imm = i->args[k + first]->ty == IT_F32;
           c.aux |= argBit(winRegs[al[k].reg]);
         }
       }
     // System V x86-64 ABI §3.5.7: %al holds the count of vector/XMM arguments (0..8),
-    // where the front end passes none
-    if (!m32 && !T->pe && g.variadic && !(c.aux & argBit(RAX))) {
+    // where the front end passes none, and for a library's function, which may be variadic
+    if (!m32 && !T->pe && (op == WINCALL || g.variadic) && !(c.aux & argBit(RAX))) {
       putU(MOVRI, RAX, fpArgs > 8 ? 8u : fpArgs);
       c.aux |= argBit(RAX);
     }
@@ -1449,28 +1449,10 @@ struct Sel : ISel {
   // r10 is a spill scratch register too, so it is written last; i386: int
   // 0x80 with the arguments in ebx, ecx, edx, esi, edi, ebp
   RIVR_NOINLINE void syscall(Inst* i) {
-    // Windows: a call of the imported function, its arguments as the
-    // system's convention places words and floats
-    if (T->pe) {
-      Vec<AbiArg> ps;
-      for (Inst* a : i->args) {
-        AbiArg& p = ps.add();
-        p.ty = a->ty;
-        p.size = a->ty == IT_F32 ? 4 : a->ty == IT_F64 ? 8
-                                                       : M.wordBits / 8;
-      }
-      AbiArg r;
-      r.ty = IT_W;
-      r.size = M.wordBits / 8;
-      AbiSig s;
-      abiSignature(M, ps, r, s);
+    if (T->pe || i->ptr) {
       CallSig g;
-      for (ArgLoc& l : s.locs)
-        g.locs.push(l);
-      for (ArgLoc& l : s.rets)
-        g.rets.push(l);
-      g.argStack = s.argStack;
-      call(i, g, WINCALL, (u32)i->imm, s.argStack);
+      importSig(i, g);
+      call(i, g, WINCALL, (u32)i->imm, g.argStack);
       return;
     }
     if (m32)

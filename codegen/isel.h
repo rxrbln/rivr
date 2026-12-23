@@ -550,6 +550,9 @@ struct ISel {
   void selVaArea(Inst* i);
   void stdCall(Inst* i, u16 opCall, u16 opCallR);
   void stdTailCall(Inst* i, u16 opTail);
+  // of a system call that names a library's function: its arguments as the C
+  // ABI places words and floats (arm64-macos: beyond the registers 8 bytes each)
+  virtual void importSig(Inst* i, CallSig& g);
   void stdRet(Inst* i, u16 opRet);
   void stdSyscall(Inst* i, u16 op, u16 mvOp, u32 nrReg, u32 retReg, const u32* sysRegs, u32 nRegs, u32 lastReg = ~0u);
   // AtomicRmw (imm FENCE_OP: a fence without operands, aux its Fence) and AtomicCmpXchg as the

@@ -2690,6 +2690,35 @@ struct Lower {
     }
   }
 
+  // Apple's arm64 packs the arguments beyond the registers, each aligned to its
+  // size (ARM64 Function Calling Conventions): those of an imported function's
+  // call from callBuf[base] on, in words of the class whose registers are used up
+  RIVR_NOINLINE void packStackArgs(Expr* e, u32 base) {
+    const u32 regs = 8;
+    u32 n[2] = {}, kept = base, at = 0;  // integers, floats
+    Vec<Inst*> words;
+    for (u32 k = 1; k < e->args.n; k++) {
+      Inst* a = callBuf[base + k - 1];
+      if (n[isFloatTy(a->ty)]++ < regs) {
+        callBuf[kept++] = a;
+        continue;
+      }
+      u32 size = e->args[k]->ty->plain()->size();
+      if (isFloatTy(a->ty))
+        a = conv(Op::Bitcast, a, size == 4 ? (u8)IT_I32 : (u8)IT_W, false);
+      a = normBits(a, size * 8, false);
+      at = alignUp(at, size);
+      if (at % 8)
+        words.back() = bin(Op::Or, words.back(), bin(Op::Shl, a, cnst(at % 8 * 8)));
+      else
+        words.push(a);
+      at += size;
+    }
+    callBuf.resize(kept);
+    for (Inst* w : words)
+      callBuf.push(n[0] >= regs ? w : conv(Op::Bitcast, w, IT_F64, false));
+  }
+
   // a call's value; for an aggregate result the address of a copy
   // pieces: several results in registers are given there, not in a slot
   RIVR_NOINLINE Inst* call(Expr* e, Vec<Inst*>* pieces = nullptr, Inst* sretDst = nullptr) {
@@ -2709,6 +2738,8 @@ struct Lower {
         Inst* a = rval(e->args[k]);
         callBuf.push(a->ty == IT_F32 || a->ty == IT_F64 ? a : toWord(a));
       }
+      if (imp && M.macho && M.cc == CC_AAPCS64)
+        packStackArgs(e, base);
       // freestanding: a call of the runtime's function of word parameters,
       // missing arguments 0 (before the call that reads them)
       Func* g = imp ? nullptr : sysFn(e->loc);
@@ -2719,12 +2750,15 @@ struct Lower {
       }
       Inst* c = emit(g ? Op::Call : Op::Syscall);
       if (imp) {
-        u32 k = 0;
-        while (k < M.imports.n && M.imports[k] != e->args[0]->sym)
-          k++;
-        if (k == M.imports.n)
-          M.imports.push(e->args[0]->sym);
-        c->imm = k;
+        Sym s = e->args[0]->sym;
+        if (s >= M.importOf.n)
+          M.importOf.resize(s + 1);
+        if (!M.importOf[s]) {
+          M.imports.push(s);
+          M.importOf[s] = M.imports.n;
+        }
+        c->imm = M.importOf[s] - 1;
+        c->ptr = true;
       } else if (g)
         c->imm = g->index;
       for (u32 k = base; k < callBuf.n; k++)

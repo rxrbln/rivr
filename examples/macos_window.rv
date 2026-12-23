@@ -1,0 +1,134 @@
+// rivr - examples/macos_window: a macOS program with a window: an entry with
+// its button and the entries so far, with Cocoa through the Objective-C
+// runtime's C functions. The button's action is a rivr function, a method of
+// a class made at run time.
+// Usage: macos_window [-t]   (-t adds two entries itself, prints them and ends)
+// Build: rivr --target x86-64-macos -O2 examples/macos_window.rv -o window
+// (or --target arm64-macos)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+
+usize window, edit, list, entries;
+
+fn usize cls(*u8 name) return syscall("/usr/lib/libobjc.A.dylib!objc_getClass", name) as usize;
+
+fn usize sel(*u8 name) return syscall("/usr/lib/libobjc.A.dylib!sel_registerName", name) as usize;
+
+// [object name:args]; a CGSize or CGFloat argument is its f64 values
+inline fn usize send<>(usize object, *u8 name, ...args) {
+    syscall("/usr/lib/libobjc.A.dylib!objc_msgSend", object, sel(name), ...args) as usize
+}
+
+fn usize new(*u8 name) return send(cls(name), "new");
+
+fn usize string(*u8 s) return send(cls("NSString"), "stringWithUTF8String:", s);
+
+// a's edge that many points from b's
+fn pin(*u8 edge, usize a, usize b, f64 points) {
+    usize c = send(send(a, edge), "constraintEqualToAnchor:constant:", send(b, edge), points);
+    send(c, "setActive:", 1);
+}
+
+fn show() {
+    [32]u8 b;
+    snprintf(&b[0], sizeof(b) as isize, "%d entries\n", send(entries, "count"));
+    usize lines = send(entries, "componentsJoinedByString:", string("\n"));
+    send(list, "setStringValue:", send(string(&b[0]), "stringByAppendingString:", lines));
+}
+
+// the methods: the object, the selector, the sender
+fn add(usize self, usize cmd, usize sender) {
+    usize text = send(send(edit, "stringValue"), "copy");
+    if send(text, "length") != 0 {
+        send(entries, "addObject:", text);
+        send(edit, "setStringValue:", string(""));
+        show();
+    }
+    send(text, "release");
+    send(window, "makeFirstResponder:", edit);
+}
+
+fn bool ends(usize self, usize cmd, usize sender) return true;
+
+// an object with these methods, the application's delegate
+fn usize handler() {
+    usize c = syscall("/usr/lib/libobjc.A.dylib!objc_allocateClassPair", cls("NSObject"), "Handler",
+        0) as usize;
+    syscall("/usr/lib/libobjc.A.dylib!class_addMethod", c, sel("add:"), add as usize, "v@:@");
+    syscall("/usr/lib/libobjc.A.dylib!class_addMethod", c,
+        sel("applicationShouldTerminateAfterLastWindowClosed:"), ends as usize, "B@:@");
+    syscall("/usr/lib/libobjc.A.dylib!objc_registerClassPair", c);
+    send(c, "new")
+}
+
+fn usize view(usize content, usize v) {
+    send(v, "setTranslatesAutoresizingMaskIntoConstraints:", 0);
+    send(content, "addSubview:", v);
+    v
+}
+
+// the application's menu, for Command-Q
+fn menu(usize app) {
+    usize bar = new("NSMenu"), item = new("NSMenuItem"), sub = new("NSMenu");
+    send(sub, "addItemWithTitle:action:keyEquivalent:", string("Quit"), sel("terminate:"),
+        string("q"));
+    send(item, "setSubmenu:", sub);
+    send(bar, "addItem:", item);
+    send(app, "setMainMenu:", bar);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    syscall("/usr/lib/libobjc.A.dylib!objc_autoreleasePoolPush");
+    if syscall("/System/Library/Frameworks/AppKit.framework/AppKit!NSApplicationLoad") as u8 == 0 {
+        printf("no window: is this a graphical session?\n");
+        return 1;
+    }
+    usize app = send(cls("NSApplication"), "sharedApplication"), h = handler();
+    // a program without a bundle: NSApplicationActivationPolicyRegular
+    send(app, "setActivationPolicy:", 0);
+    send(app, "setDelegate:", h);
+    menu(app);
+
+    usize content = new("NSView");
+    edit = view(content, send(cls("NSTextField"), "textFieldWithString:", string("")));
+    usize button = view(content, send(cls("NSButton"), "buttonWithTitle:target:action:",
+        string("Add"), h, sel("add:")));
+    list = view(content, send(cls("NSTextField"), "labelWithString:", string("")));
+    // the Enter key presses it
+    send(button, "setKeyEquivalent:", string("\r"));
+    pin("topAnchor", edit, content, 20.0);
+    pin("leadingAnchor", edit, content, 20.0);
+    pin("trailingAnchor", edit, content, -110.0);
+    pin("centerYAnchor", button, edit, 0.0);
+    pin("trailingAnchor", button, content, -20.0);
+    pin("topAnchor", list, content, 60.0);
+    pin("leadingAnchor", list, content, 20.0);
+    pin("trailingAnchor", list, content, -20.0);
+
+    window = new("NSWindow");
+    // titled, closable, miniaturizable, resizable
+    send(window, "setStyleMask:", 15);
+    send(window, "setContentView:", content);
+    send(window, "setTitle:", string("A window in rivr"));
+    send(window, "setContentSize:", 360.0, 260.0);
+    send(window, "setContentMinSize:", 240.0, 120.0);
+    send(window, "center");
+    entries = new("NSMutableArray");
+    show();
+    send(window, "makeKeyAndOrderFront:", 0);
+    send(window, "makeFirstResponder:", edit);
+    if argc > 1 && strcmp(argv[1], "-t") == 0 {
+        send(edit, "setStringValue:", string("first"));
+        send(button, "performClick:", 0);
+        send(edit, "setStringValue:", string("second"));
+        send(button, "performClick:", 0);
+        printf("%s\n", send(send(list, "stringValue"), "UTF8String") as *u8);
+        return 0;
+    }
+    send(app, "activateIgnoringOtherApps:", 1);
+    send(app, "run");
+    0
+}

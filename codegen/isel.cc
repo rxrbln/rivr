@@ -418,6 +418,26 @@ void ISel::stdCall(Inst* i, u16 opCall, u16 opCallR) {
     abiMoveRet(v(i), g.rets[0], i->ty);
 }
 
+void ISel::importSig(Inst* i, CallSig& g) {
+  Vec<AbiArg> ps;
+  for (Inst* a : i->args) {
+    AbiArg& p = ps.add();
+    p.ty = a->ty;
+    p.size = a->ty == IT_F32 ? 4 : a->ty == IT_F64 ? 8
+                                                   : M.wordBits / 8;
+  }
+  AbiArg r;
+  r.ty = IT_W;
+  r.size = M.wordBits / 8;
+  AbiSig s;
+  abiSignature(M, ps, r, s);
+  for (ArgLoc& l : s.locs)
+    g.locs.push(l);
+  for (ArgLoc& l : s.rets)
+    g.rets.push(l);
+  g.argStack = s.argStack;
+}
+
 void ISel::stdTailCall(Inst* i, u16 opTail) {
   const CallSig& g = callSig(i);
   u32 first = i->op == Op::CallInd ? 1 : 0;
@@ -2342,20 +2362,10 @@ void ISel::run() {
         u32 st = 0;
         if (i->op == Op::Call || i->op == Op::CallInd) {
           st = callSig(i).argStack;
-        } else if (i->op == Op::Syscall && tgt && tgt->pe) {
-          Vec<AbiArg> ps;
-          for (Inst* a : i->args) {
-            AbiArg& p = ps.add();
-            p.ty = a->ty;
-            p.size = a->ty == IT_F32 ? 4 : a->ty == IT_F64 ? 8
-                                                           : M.wordBits / 8;
-          }
-          AbiArg r;
-          r.ty = IT_W;
-          r.size = M.wordBits / 8;
-          AbiSig s;
-          abiSignature(M, ps, r, s);
-          st = tgt->is64 && s.argStack < 32 ? 32 : s.argStack;
+        } else if (i->op == Op::Syscall && (i->ptr || (tgt && tgt->pe))) {
+          CallSig g;
+          importSig(i, g);
+          st = tgt && tgt->pe && tgt->is64 && g.argStack < 32 ? 32 : g.argStack;
         } else if (i->op == Op::MemCopy || i->op == Op::MemSet) {
           Vec<AbiArg> ps;
           for (u32 k = 0; k < 3; k++) {

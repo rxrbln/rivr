@@ -115,7 +115,7 @@ ARM::ARM(bool macos, bool krnl) {
   trapBytes = 4;
   name = macos ? "arm64-macos" : krnl ? "arm64-krnl"
                                       : "arm64";
-  macho = macos;
+  macho = libCalls = macos;
   if (macos)
     symPrefix = "_";
   dwarfSP = 31;
@@ -1502,6 +1502,12 @@ struct A64Emitter : Emitter {
       reloc(m.imm ? REL_ADRP_GOT : REL_ADRP_ADD, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
       b32(0x90000000 | E(m.r[0]));
       b32((m.imm ? 0xF9400000 : 0x91000000) | E(m.r[0]) << 5 | E(m.r[0]));
+      break;
+    case P_LAI:
+      reloc(REL_ADRP, RS_IMPORT, m.sym);
+      b32(0x90000000 | E(m.r[0]));
+      reloc(REL_LO12 + 3, RS_IMPORT, m.sym);
+      b32(0xF9400000 | E(m.r[0]) << 5 | E(m.r[0]));  // ldr
       break;
     case P_TLS:
       if (macos || pic)

@@ -865,7 +865,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.pe = T.pe;
   M.macho = T.macho;
   M.softFloat = T.softFloat;
-  M.libCalls = T.pe || T.libCalls;
+  M.libCalls = T.pe || (T.libCalls && !opt.object);
   M.trap = T.trap;
   M.trapBytes = T.trapBytes;
   M.interpose = opt.object && T.pic && !T.pe && !T.macho;
@@ -1627,6 +1627,17 @@ RIVR_NOINLINE static void compileBatch(IRModule& M, Target& T, const CompileOpti
       if (live[f->index] && f->blocks.n)
         codegenFunc(M, T, opt, o, f, opt.optStats ? &stats[f->index] : nullptr, known);
   }
+}
+
+// a program whose live functions call none of the libraries' needs no dynamic linker
+static void dropImports(IRModule& M, const Vec<u8>& live) {
+  for (IRFunc* f : M.funcs)
+    if (M.imports.n && live[f->index])
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::Syscall && i->ptr)
+            return;
+  M.imports.clear();
 }
 
 // the small writable globals the code uses are placed around gp, the
@@ -2429,6 +2440,8 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
       if (!live[k])
         drop(M.funcs[k]);
     }
+  if (!M.pe)
+    dropImports(M, done);
   for (IRFunc* f : M.funcs)
     if (done[f->index])
       alignSlots(M, f);
@@ -2529,6 +2542,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     bool hasDbg = false;
     readIR(inputs[0], M, T, lib, features, opt.debug, own, hasDbg);
     configureIRModule(M, T, opt, features, own);
+    if (M.imports.n && !M.libCalls)
+      fatal("IR file '%s' calls functions of shared libraries, which this output cannot import", inputs[0]);
     M.debug = opt.debug && hasDbg;
   } else {
     loadedPath.clear();
@@ -2570,7 +2585,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     loadedPath.reset();
     exitOnErrors();
     // main may be in C, which uses the pub functions
-    sema(m, T.ptrBits() / 8, T.maxAlign, !lib && !cFiles.n, T.syscallFn && !T.argsFn && !T.macho, &T, opt.dumpIr);
+    sema(m, T.ptrBits() / 8, T.maxAlign, !lib && !cFiles.n, T.syscallFn && !T.argsFn, &T, opt.dumpIr);
     exitOnErrors();
     if (cFiles.n) {
       Vec<const char*> dirs;
