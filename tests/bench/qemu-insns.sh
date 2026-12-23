@@ -2,7 +2,9 @@
 # rivr - executed instructions of the benchmark tests under qemu user mode
 # (tests/bench/insns.cc), per test and, with PROFILE=1, per function in
 # build/bench/insns-TARGET/TEST.prof: compares builds of one target, not
-# clocks. TARGET as for --target; QEMU_CPU picks the CPU model, RIVR_FLAGS
+# clocks. On x86 the padding nops among them are counted apart: they move
+# with the code's size, insns less nops is the work. TARGET as for
+# --target; QEMU_CPU picks the CPU model, RIVR_FLAGS
 # adds options (-mieee, --cpu +EXT ...), NOFLAGS (a sed pattern) drops some
 # of a test's own (-ffp-contract=off, to measure contraction). The qemu is
 # tests/targets.sh's (objs/ builds of qemu-ia64, qemu-sparc64 and qemu-sh4
@@ -22,7 +24,7 @@ D=build/bench/insns-$T
 mkdir -p $D
 ${CXX:-g++} -O2 -std=c++17 -shared -fPIC -fno-exceptions -fno-rtti $(pkg-config --cflags glib-2.0) ${QEMU_INC:+-I"$QEMU_INC"} \
 	-o $D/insns.so tests/bench/insns.cc || exit 1
-printf "%-10s %14s\n" test insns
+printf "%-10s %14s %10s\n" test insns nops
 for t in $TESTS; do
 	f="$(sed -n 's,^// flags: *,,p' tests/$t.rv) $(sed -n "s,^// flags-$T: *,,p" tests/$t.rv)"
 	[ -z "$NOFLAGS" ] || f=$(printf "%s\n" "$f" | sed "s,$NOFLAGS,,g")
@@ -33,7 +35,7 @@ for t in $TESTS; do
 	want=$(sed -n 's,^// exit: *,,p' tests/$t.rv)
 	[ "$rc" = "${want:-0}" ] || { echo "$t: exit $rc" >&2; exit 1; }
 	[ ! -f tests/$t.expect ] || cmp -s $D/$t.out tests/$t.expect || { echo "$t: wrong output" >&2; exit 1; }
-	printf "%-10s %14s\n" $t "$(sed -n 's/^insns: //p' $D/$t.log)"
+	printf "%-10s %14s %10s\n" $t "$(sed -n 's/^insns: //p' $D/$t.log)" "$(sed -n 's/^nops: //p' $D/$t.log)"
 	if [ -n "$PROFILE" ]; then
 		llvm-nm -n $D/$t | awk 'NR == FNR { if ($2 ~ /^[tT]$/) { a[++n] = sprintf("%16s", $1); gsub(/ /, "0", a[n]); a[n] = "x" a[n]; s[n] = $3 } next }
 			{ x = "x" $1; lo = 1; hi = n; while (lo < hi) { m = int((lo + hi + 1) / 2); if (a[m] <= x) lo = m; else hi = m - 1 }

@@ -1012,6 +1012,17 @@ one function's listing with the count of each instruction (`insnkinds -a
 A.dis A.raw FUNC`). A kind is the mnemonic with the form of its memory
 operand (`[sp]`, register offset, pre and post index) or of a move.
 
+On x86 the plugin counts the executed padding `nop`s apart (`nops:` in its
+log, a column of `qemu-insns.sh`): they move with the layout of the code,
+by up to 0.3% of a program's instructions for a change that only shifts
+it, so instructions less `nop`s compare the work of two builds.
+`tests/bench/textsize.cc` splits the bytes of x86-64 code from `objdump -d
+--insn-width=16` (the ranges of a program's own objects with
+`ranges=FILE`): padding, prefixes, displacement and immediate widths, jump
+forms, frame code, stack slot accesses, jump tables inside the code
+(`tables=FILE`) and, with the plugin's block profile (`profile=FILE`), the
+bytes by how often they ran; `funcs=FILE` writes the same per function.
+
 `tests/bench/i860-time.sh` runs them in one boot of Linux/i860 on MAME,
 each linked at its own address, and prints each one's executed
 instructions from MAME's per-address profile (`I860_PROFILE`), of them
