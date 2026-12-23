@@ -1,6 +1,8 @@
 // driver: tests/tools/sshd.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
-// sshd: minimal OpenSSH-compatible SSH-2 server (RFC 4251-4254 / 5656 / 5647)
+// sshd: OpenSSH-compatible SSH-2 server (RFC 4251-4254 / 5656 / 5647)
+// Features: persistent host key, publickey (ECDSA-P256/RSA-SHA2) & /etc/shadow ($6$) auth,
+// privilege drop, concurrent sessions, auth timeout/backoff, PTY/TERM, and mid-session rekeying.
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -11,20 +13,24 @@ import std.crypto;
 import std.crypto.aes;
 import std.crypto.sha;
 import std.errno;
+import std.fs;
 import std.int;
 import std.io;
 import std.net;
 import std.proc;
 import std.signal;
 import std.string;
+import std.sys;
 import std.termios;
+import std.time;
 import std.session;
+import std.vector;
 import lib.ssh;
 
 struct Opts {
     i64 port;
-    *u8 bind_ip, user, pass;
-    bool once, verbose;
+    *u8 bind_ip, user, pass, host_key, auth_keys;
+    bool once, verbose, sys_auth;
 }
 
 Opts o = { .port = 2222, .bind_ip = "0.0.0.0" };
@@ -37,13 +43,534 @@ const []Opt OPTS = [
     { 'u', "user", "USER", Kind.Str, { .str = &o.user }, "allowed username" },
     { 'w', "password", "PASS", Kind.Str, { .str = &o.pass },
     "allowed password (or SSHPASS env var; none if unset)" },
+    { 'h', "host-key", "PATH", Kind.Str, { .str = &o.host_key },
+    "persistent P-256 host key file (created if absent)" },
+    { 'k', "authorized-keys", "PATH", Kind.Str, { .str = &o.auth_keys },
+    "authorized_keys file for publickey auth" },
+    { 'A', "login", null, Kind.Flag, { .flag = &o.sys_auth },
+    "authenticate against /etc/passwd, /etc/shadow ($6$) and ~/.ssh/authorized_keys" },
     { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "verbose diagnostic messages" },
 ];
 
-const *u8 SERVER_BANNER = "SSH-2.0-rivr_sshd_0.1";
+const *u8 SERVER_BANNER = "SSH-2.0-rivr_sshd_0.2";
 const *u8 SERVER_HOST_KEY_ALGO = "ecdsa-sha2-nistp256";
 const u32 SSH_EXTENDED_DATA_STDERR = 1;
 const u32 WIN_ADJUST_STEP = 64 * 1024;
+const isize MAX_CONCURRENT = 16;
+const isize MAX_AUTH_TRIES = 6;
+const i64 AUTH_TIMEOUT_NS = 30 * NS_PER_SEC;
+const u64 REKEY_BYTES = 256 * 1024 * 1024;
+const u64 REKEY_PKTS = 1000000;
+
+// =========================================================================
+// Seeded Randomness & Persistent Host Key (magic "RVP2" + 32-byte P-256 scalar)
+// =========================================================================
+
+fn bool rand_bytes_seeded(*u8 buf, isize n) {
+    i64 fd = open("/dev/random");
+    if fd >= 0 {
+        defer close(fd);
+        if (read_full(fd, buf, n) == n as i64)
+            return true;
+    }
+    rand_bytes(buf, n)
+}
+
+struct HostKey {
+    [P256_SIZE]u8 priv;
+    SshBuf blob;
+    ~HostKey() {
+        wipe_bytes(&priv[0], P256_SIZE);
+    }
+}
+
+fn ensure_parent_dir(*u8 path) {
+    Str s(path);
+    isize slash = -1;
+    for (isize i = 0; i < s.n; i += 1)
+        if (s.p[i] == '/')
+            slash = i;
+    if (slash <= 0)
+        return;
+    String dir;
+    dir.append(s.slice(0, slash));
+    mkdir(dir.c(), 0o700);
+}
+
+fn bool load_or_create_host_key(*HostKey hk, *u8 key_path, bool verbose) {
+    [P256_PUB_SIZE]u8 host_pub;
+    bool loaded = false;
+
+    if key_path != null && key_path[0] != 0 {
+        i64 fd = open(key_path);
+        if fd >= 0 {
+            [36]u8 raw;
+            i64 nr = read_full(fd, &raw[0], 36);
+            close(fd);
+            defer wipe_bytes(&raw[0], sizeof(raw));
+            if nr == 36 && raw[0] == 'R' && raw[1] == 'V' && raw[2] == 'P' && raw[3] == '2' {
+                mem_copy(&hk.priv[0], &raw[4], P256_SIZE);
+                if p256_base_mul(&hk.priv[0], &host_pub[0]) {
+                    loaded = true;
+                    if (verbose)
+                        fprintf(stderr, "sshd: loaded host key from %s\n", key_path);
+                }
+            }
+        }
+    }
+
+    if !loaded {
+        bool generated = false;
+        for (isize attempt = 0; attempt < 16 && !generated; attempt += 1) {
+            if (!rand_bytes_seeded(&hk.priv[0], P256_SIZE))
+                return false;
+            generated = p256_base_mul(&hk.priv[0], &host_pub[0]);
+        }
+        if (!generated)
+            return false;
+
+        if key_path != null && key_path[0] != 0 {
+            ensure_parent_dir(key_path);
+            i64 wfd = open(key_path, O_WRONLY | O_CREAT | O_TRUNC, 0o600);
+            if wfd >= 0 {
+                [36]u8 raw;
+                defer wipe_bytes(&raw[0], sizeof(raw));
+                raw[0] = 'R';
+                raw[1] = 'V';
+                raw[2] = 'P';
+                raw[3] = '2';
+                mem_copy(&raw[4], &hk.priv[0], P256_SIZE);
+                bool ok = write_all(wfd, &raw[0], 36);
+                close(wfd);
+                if (verbose)
+                    fprintf(stderr, "sshd: %s host key %s\n",
+                        if (ok) "saved" else "failed to save", key_path);
+            } else if verbose {
+                fprintf(stderr, "sshd: using ephemeral host key (cannot write %s)\n", key_path);
+            }
+        }
+    }
+
+    hk.blob.clear();
+    hk.blob.put_cstr(SERVER_HOST_KEY_ALGO);
+    hk.blob.put_cstr("nistp256");
+    hk.blob.put_str(&host_pub[0], P256_PUB_SIZE);
+    true
+}
+
+// =========================================================================
+// Base64 Decoder & OpenSSH authorized_keys Matching
+// =========================================================================
+
+fn i32 b64_val(u8 c) {
+    if (c >= 'A' && c <= 'Z')
+        return (c - 'A') as i32;
+    if (c >= 'a' && c <= 'z')
+        return (c - 'a' + 26) as i32;
+    if (c >= '0' && c <= '9')
+        return (c - '0' + 52) as i32;
+    if (c == '+')
+        return 62;
+    if (c == '/')
+        return 63;
+    -1
+}
+
+fn bool base64_decode(Str src, *SshBuf out) {
+    out.clear();
+    u32 acc = 0;
+    isize bits = 0;
+    for (isize i = 0; i < src.n; i += 1) {
+        u8 c = src.p[i];
+        if (c == '=')
+            break;
+        i32 v = b64_val(c);
+        if (v < 0)
+            return false;
+        acc = (acc << 6) | (v as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.put_u8(((acc >> bits) & 0xff) as u8);
+        }
+    }
+    out.n > 0
+}
+
+fn bool read_file_all(*u8 path, *String out, isize max_bytes = 65536) {
+    out.clear();
+    i64 fd = open(path);
+    if (fd < 0)
+        return false;
+    defer close(fd);
+    [1024]u8 buf;
+    while out.len() < max_bytes {
+        isize want = min(countof(buf), max_bytes - out.len());
+        i64 n = read(fd, &buf[0], want as i64);
+        if (n <= 0)
+            break;
+        out.append(&buf[0], n as isize);
+    }
+    true
+}
+
+fn bool key_in_authorized_file(*u8 path, Str pk_blob) {
+    String text;
+    if (!read_file_all(path, &text))
+        return false;
+    Str all = text.view();
+    isize pos = 0;
+    SshBuf decoded;
+    while pos < all.n {
+        isize nl = all.find_byte('\n', pos);
+        isize end = if (nl < 0) all.n else nl;
+        Str line = all.slice(pos, end);
+        pos = if (nl < 0) all.n else nl + 1;
+        while (line.n > 0 && (line.p[line.n - 1] == '\r' || line.p[line.n - 1] == ' ' ||
+                line.p[line.n - 1] == '\t'))
+            line.n -= 1;
+        isize start = 0;
+        while (start < line.n && (line.p[start] == ' ' || line.p[start] == '\t'))
+            start += 1;
+        line = line.slice(start, line.n);
+        if (line.n == 0 || line.p[0] == '#')
+            continue;
+
+        // Scan whitespace-separated tokens to find the key type ("ecdsa-sha2-nistp256" or "ssh-rsa")
+        // followed by the base64 key blob (tolerates leading authorized_keys options).
+        isize p = 0;
+        while p < line.n {
+            while (p < line.n && (line.p[p] == ' ' || line.p[p] == '\t'))
+                p += 1;
+            isize t0 = p;
+            while (p < line.n && line.p[p] != ' ' && line.p[p] != '\t')
+                p += 1;
+            Str tok = line.slice(t0, p);
+            if tok.eq_c("ecdsa-sha2-nistp256") || tok.eq_c("ssh-rsa") {
+                while (p < line.n && (line.p[p] == ' ' || line.p[p] == '\t'))
+                    p += 1;
+                isize b0 = p;
+                while (p < line.n && line.p[p] != ' ' && line.p[p] != '\t')
+                    p += 1;
+                Str b64 = line.slice(b0, p);
+                if (b64.n > 0 && base64_decode(b64, &decoded) && decoded.n == pk_blob.n &&
+                        ct_eq(decoded.p, pk_blob.p, pk_blob.n))
+                    return true;
+                break;
+            }
+        }
+    }
+    false
+}
+
+// =========================================================================
+// SHA-512 Crypt ($6$[rounds=N$]salt$hash) for /etc/shadow Password Verification
+// =========================================================================
+
+const *u8 CRYPT_DIGITS = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+fn sha512_repeat(*Sha512 h, *u8 data, isize dlen, isize count) {
+    isize rem = count;
+    while rem >= dlen {
+        h.update(data, dlen);
+        rem -= dlen;
+    }
+    if (rem > 0)
+        h.update(data, rem);
+}
+
+fn sha512_crypt_hash(*u8 out86, *u8 key, isize klen, *u8 salt, isize slen, u32 rounds) {
+    [SHA512_SIZE]u8 a, b, p, s;
+    defer {
+        wipe_bytes(&a[0], SHA512_SIZE);
+        wipe_bytes(&b[0], SHA512_SIZE);
+        wipe_bytes(&p[0], SHA512_SIZE);
+        wipe_bytes(&s[0], SHA512_SIZE);
+    }
+
+    Sha512 h;
+    h.init();
+    h.update(key, klen);
+    h.update(salt, slen);
+    h.update(key, klen);
+    h.finish(&b[0]);
+
+    h.init();
+    h.update(key, klen);
+    h.update(salt, slen);
+    sha512_repeat(&h, &b[0], SHA512_SIZE, klen);
+    isize n = klen;
+    while n > 0 {
+        if ((n & 1) != 0)
+            h.update(&b[0], SHA512_SIZE);
+        else
+            h.update(key, klen);
+        n >>= 1;
+    }
+    h.finish(&a[0]);
+
+    h.init();
+    for (isize i = 0; i < klen; i += 1)
+        h.update(key, klen);
+    h.finish(&p[0]);
+
+    h.init();
+    isize s_reps = 16 + a[0] as isize;
+    for (isize i = 0; i < s_reps; i += 1)
+        h.update(salt, slen);
+    h.finish(&s[0]);
+
+    for (u32 i = 0; i < rounds; i += 1) {
+        h.init();
+        if ((i & 1) != 0)
+            sha512_repeat(&h, &p[0], SHA512_SIZE, klen);
+        else
+            h.update(&a[0], SHA512_SIZE);
+        if (i % 3 != 0)
+            sha512_repeat(&h, &s[0], SHA512_SIZE, slen);
+        if (i % 7 != 0)
+            sha512_repeat(&h, &p[0], SHA512_SIZE, klen);
+        if ((i & 1) != 0)
+            h.update(&a[0], SHA512_SIZE);
+        else
+            sha512_repeat(&h, &p[0], SHA512_SIZE, klen);
+        h.finish(&a[0]);
+    }
+
+    isize pos = 0;
+    isize x = 0, y = 21, z = 42;
+    for (isize i = 0; i < 21; i += 1) {
+        u32 v = (a[x] as u32 << 16) | (a[y] as u32 << 8) | a[z] as u32;
+        for (isize d = 0; d < 4; d += 1) {
+            out86[pos] = CRYPT_DIGITS[(v & 63) as isize];
+            pos += 1;
+            v >>= 6;
+        }
+        x = (x + 22) % 63;
+        y = (y + 22) % 63;
+        z = (z + 22) % 63;
+    }
+    u32 v63 = a[63] as u32;
+    out86[pos] = CRYPT_DIGITS[(v63 & 63) as isize];
+    out86[pos + 1] = CRYPT_DIGITS[((v63 >> 6) & 63) as isize];
+}
+
+fn bool sha512_crypt_verify(*u8 key, isize klen, Str hash_str) {
+    // Always run a real hash pass so unknown/locked accounts take identical time.
+    const *u8 DUMMY = "$6$........$......................................................................................";
+    bool valid_fmt = hash_str.starts_with(Str("$6$"));
+    Str use = if (valid_fmt) hash_str else Str(DUMMY);
+
+    isize p = 3;
+    u32 rounds = 5000;
+    if use.slice(p, use.n).starts_with(Str("rounds=")) {
+        p += 7;
+        u32 n = 0;
+        while p < use.n && use.p[p] >= '0' && use.p[p] <= '9' {
+            if (n < 100000000)
+                n = n * 10 + (use.p[p] - '0') as u32;
+            p += 1;
+        }
+        if (p >= use.n || use.p[p] != '$')
+            return false;
+        p += 1;
+        rounds = if (n < 1000) 1000 else n;
+    }
+    isize dollar = use.find_byte('$', p);
+    if (dollar < 0)
+        return false;
+    isize slen = dollar - p;
+    if (slen > 16)
+        slen = 16;
+    Str want = use.slice(dollar + 1, use.n);
+    if (want.n != 86)
+        return false;
+
+    [86]u8 got;
+    defer wipe_bytes(&got[0], 86);
+    sha512_crypt_hash(&got[0], key, klen, &use.p[p], slen, rounds);
+    ct_eq(&got[0], want.p, 86) && valid_fmt
+}
+
+// =========================================================================
+// System Account Database (/etc/passwd, /etc/shadow, /etc/group)
+// =========================================================================
+
+struct Account {
+    bool valid;
+    u32 uid, gid;
+    String name, home, shell;
+    Vec<u16> groups;
+
+    fn SessionUser as_session_user() {
+        SessionUser su;
+        su.switch_user = valid;
+        su.uid = uid;
+        su.gid = gid;
+        su.name = name.c();
+        su.home = home.c();
+        su.shell = shell.c();
+        su.groups = if (groups.len() > 0) groups.data() else null;
+        su.ngroups = groups.len();
+        su
+    }
+}
+
+fn *u8 pick_etc_file(*u8 primary, *u8 fallback) {
+    i64 fd = open(primary);
+    if fd >= 0 {
+        close(fd);
+        return primary;
+    }
+    fallback
+}
+
+fn bool parse_u32_str(Str s, *u32 out) {
+    if (s.n <= 0)
+        return false;
+    u32 v = 0;
+    for (isize i = 0; i < s.n; i += 1) {
+        if (s.p[i] < '0' || s.p[i] > '9')
+            return false;
+        v = v * 10 + (s.p[i] - '0') as u32;
+    }
+    *out = v;
+    true
+}
+
+fn bool split_colon(Str line, *isize pos, *Str out) {
+    if (*pos > line.n)
+        return false;
+    isize c = line.find_byte(':', *pos);
+    if c < 0 {
+        *out = line.slice(*pos, line.n);
+        *pos = line.n + 1;
+    } else {
+        *out = line.slice(*pos, c);
+        *pos = c + 1;
+    }
+    true
+}
+
+fn bool lookup_account(Str user, *Account out) {
+    out.valid = false;
+    out.name.clear();
+    out.home.clear();
+    out.shell.clear();
+    out.groups.clear();
+
+    String text;
+    *u8 pfile = pick_etc_file("/etc/passwd", "/ext2/etc/passwd");
+    if (!read_file_all(pfile, &text))
+        return false;
+    Str all = text.view();
+    isize pos = 0;
+    while pos < all.n {
+        isize nl = all.find_byte('\n', pos);
+        isize end = if (nl < 0) all.n else nl;
+        Str line = all.slice(pos, end);
+        pos = if (nl < 0) all.n else nl + 1;
+        if (line.n > 0 && line.p[line.n - 1] == '\r')
+            line.n -= 1;
+        if (line.n == 0 || line.p[0] == '#')
+            continue;
+        isize fp = 0;
+        Str f_name, f_pw, f_uid, f_gid, f_gecos, f_home, f_shell;
+        if (!split_colon(line, &fp, &f_name) || !split_colon(line, &fp, &f_pw) ||
+                !split_colon(line, &fp, &f_uid) || !split_colon(line, &fp, &f_gid) ||
+                !split_colon(line, &fp, &f_gecos) || !split_colon(line, &fp, &f_home) ||
+                !split_colon(line, &fp, &f_shell))
+            continue;
+        if (!f_name.eq(user))
+            continue;
+        u32 uid = 0, gid = 0;
+        if (!parse_u32_str(f_uid, &uid) || !parse_u32_str(f_gid, &gid))
+            return false;
+        out.valid = true;
+        out.uid = uid;
+        out.gid = gid;
+        out.name.append(f_name);
+        out.home.append(if (f_home.n > 0) f_home else Str("/"));
+        out.shell.append(f_shell);
+        break;
+    }
+    if (!out.valid)
+        return false;
+
+    // Collect supplementary groups from /etc/group.
+    String gtext;
+    *u8 gfile = pick_etc_file("/etc/group", "/ext2/etc/group");
+    if read_file_all(gfile, &gtext) {
+        Str gall = gtext.view();
+        isize gpos = 0;
+        while gpos < gall.n {
+            isize nl = gall.find_byte('\n', gpos);
+            isize end = if (nl < 0) gall.n else nl;
+            Str line = gall.slice(gpos, end);
+            gpos = if (nl < 0) gall.n else nl + 1;
+            if (line.n > 0 && line.p[line.n - 1] == '\r')
+                line.n -= 1;
+            if (line.n == 0 || line.p[0] == '#')
+                continue;
+            isize fp = 0;
+            Str g_name, g_pw, g_gid, g_members;
+            if (!split_colon(line, &fp, &g_name) || !split_colon(line, &fp, &g_pw) ||
+                    !split_colon(line, &fp, &g_gid) || !split_colon(line, &fp, &g_members))
+                continue;
+            u32 ggid = 0;
+            if (!parse_u32_str(g_gid, &ggid) || ggid > 65535)
+                continue;
+            // Check comma-separated member list.
+            isize mp = 0;
+            while mp < g_members.n {
+                isize comma = g_members.find_byte(',', mp);
+                isize mend = if (comma < 0) g_members.n else comma;
+                Str m = g_members.slice(mp, mend);
+                mp = if (comma < 0) g_members.n else comma + 1;
+                if m.eq(user) {
+                    out.groups.push(ggid as u16);
+                    break;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn bool lookup_shadow_hash(Str user, *String out_hash) {
+    out_hash.clear();
+    String text;
+    *u8 sfile = pick_etc_file("/etc/shadow", "/ext2/etc/shadow");
+    if (!read_file_all(sfile, &text))
+        return false;
+    defer if (text.len() > 0)
+        wipe_bytes(text.c(), text.len());
+    Str all = text.view();
+    isize pos = 0;
+    while pos < all.n {
+        isize nl = all.find_byte('\n', pos);
+        isize end = if (nl < 0) all.n else nl;
+        Str line = all.slice(pos, end);
+        pos = if (nl < 0) all.n else nl + 1;
+        if (line.n > 0 && line.p[line.n - 1] == '\r')
+            line.n -= 1;
+        if (line.n == 0 || line.p[0] == '#')
+            continue;
+        isize fp = 0;
+        Str s_name, s_hash;
+        if (!split_colon(line, &fp, &s_name) || !split_colon(line, &fp, &s_hash))
+            continue;
+        if s_name.eq(user) {
+            out_hash.append(s_hash);
+            return true;
+        }
+    }
+    false
+}
+
+// =========================================================================
+// SSH-2 Banner Exchange & Key (Re-)Exchange
+// =========================================================================
 
 fn bool server_exchange_banners(*SshConn conn, *String client_ver) {
     String out;
@@ -56,7 +583,7 @@ fn bool server_exchange_banners(*SshConn conn, *String client_ver) {
         client_ver.clear();
         while client_ver.len() < 255 {
             u8 ch = 0;
-            if (!read_exact_fd(conn.fd, &ch, 1))
+            if (!read_exact_deadline(conn.fd, &ch, 1, conn.read_deadline_ns))
                 return false;
             if (ch == '\n')
                 break;
@@ -75,20 +602,20 @@ fn bool server_exchange_banners(*SshConn conn, *String client_ver) {
     false
 }
 
-struct HostKey {
-    [P256_SIZE]u8 priv;
-    SshBuf blob;
-    ~HostKey() {
-        wipe_bytes(&priv[0], P256_SIZE);
-    }
-}
-
 fn Str namelist_first(Str list) {
     isize comma = list.find_byte(',', 0);
     if (comma < 0) list else list.slice(0, comma)
 }
 
-fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key) {
+// Handles both initial KEX (peer_kex_in_rx=false) and client-initiated mid-session rekey (true).
+fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_kex_in_rx = false) {
+    SshBuf ic_buf;
+    if peer_kex_in_rx {
+        if (conn.rx_pkt.n < 17 || conn.rx_pkt.p[0] != SSH_MSG_KEXINIT)
+            return false;
+        ic_buf.put_bytes(conn.rx_pkt.p, conn.rx_pkt.n);
+    }
+
     SshBuf is_buf;
     is_buf.put_u8(SSH_MSG_KEXINIT);
     [16]u8 cookie;
@@ -110,11 +637,12 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key) {
 
     if (!conn.send_packet(is_buf.p, is_buf.n))
         return false;
-    if (!conn.recv_packet() || conn.rx_pkt.p[0] != SSH_MSG_KEXINIT || conn.rx_pkt.n < 17)
-        return false;
 
-    SshBuf ic_buf;
-    ic_buf.put_bytes(conn.rx_pkt.p, conn.rx_pkt.n);
+    if !peer_kex_in_rx {
+        if (!conn.recv_packet() || conn.rx_pkt.p[0] != SSH_MSG_KEXINIT || conn.rx_pkt.n < 17)
+            return false;
+        ic_buf.put_bytes(conn.rx_pkt.p, conn.rx_pkt.n);
+    }
 
     SshReader r(&ic_buf.p[17], ic_buf.n - 17);
     Str c_kex, c_host, c_c2s_enc, c_s2c_enc, c_c2s_mac, c_s2c_mac, c_c2s_cmp, c_s2c_cmp;
@@ -150,7 +678,8 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key) {
         return false;
 
     if (conn.verbose)
-        fprintf(stderr, "sshd: kex=%.*s cipher=%.*s/%.*s\n", neg_kex.n as i64, neg_kex.p,
+        fprintf(stderr, "sshd: %s=%.*s cipher=%.*s/%.*s\n",
+            if (conn.has_session_id) "rekey" else "kex", neg_kex.n as i64, neg_kex.p,
             neg_c2s.n as i64, neg_c2s.p, neg_s2c.n as i64, neg_s2c.p);
 
     if (first_follows && (!namelist_first(c_kex).eq(srv_kex) ||
@@ -195,7 +724,8 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key) {
     st.update(k_mpint.p, k_mpint.n);
     st.finish(&h_val[0]);
 
-    if !conn.has_session_id {
+    bool initial_kex = !conn.has_session_id;
+    if initial_kex {
         mem_copy(&conn.session_id[0], &h_val[0], SHA256_SIZE);
         conn.has_session_id = true;
     }
@@ -252,12 +782,43 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key) {
         conn.tx.aes.init(&conn.tx.key[0]);
     conn.rx.mode = rx_mode;
     conn.tx.mode = tx_mode;
+    conn.kex_bytes = 0;
+    conn.kex_pkts = 0;
+    // RFC 8308: advertise supported publickey signature algorithms (enables RSA-SHA2 in OpenSSH 8.8+).
+    if initial_kex && namelist_has_c(c_kex, "ext-info-c") {
+        conn.tx_pkt.clear();
+        conn.tx_pkt.put_u8(SSH_MSG_EXT_INFO);
+        conn.tx_pkt.put_u32(1);
+        conn.tx_pkt.put_cstr("server-sig-algs");
+        conn.tx_pkt.put_cstr("ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256");
+        if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
+            return false;
+    }
     if (conn.verbose)
         fprintf(stderr, "sshd: newkeys active\n");
     true
 }
 
-fn bool server_auth(*SshConn conn, *u8 allow_user, *u8 allow_pass) {
+// =========================================================================
+// User Authentication (publickey + password + /etc/shadow + backoff)
+// =========================================================================
+
+fn bool check_user_pubkey(Str user, *Account acc, *u8 cli_auth_keys, bool sys_auth, Str pk_blob) {
+    if (cli_auth_keys != null && cli_auth_keys[0] != 0 &&
+            key_in_authorized_file(cli_auth_keys, pk_blob))
+        return true;
+    if sys_auth && acc.valid && acc.home.len() > 0 {
+        String kp;
+        kp.append(acc.home.view());
+        kp.append("/.ssh/authorized_keys");
+        if (key_in_authorized_file(kp.c(), pk_blob))
+            return true;
+    }
+    false
+}
+
+fn bool server_auth(*SshConn conn, *u8 allow_user, *u8 allow_pass, *u8 cli_auth_keys, bool sys_auth,
+        *Account authed_acc) {
     if (!conn.recv_packet() || conn.rx_pkt.p[0] != SSH_MSG_SERVICE_REQUEST)
         return false;
     SshReader sr(&conn.rx_pkt.p[1], conn.rx_pkt.n - 1);
@@ -271,10 +832,19 @@ fn bool server_auth(*SshConn conn, *u8 allow_user, *u8 allow_pass) {
     if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
         return false;
 
-    bool need_pass = allow_pass != null;
-    isize pass_len = if (need_pass) strlen(allow_pass) as isize else 0;
+    bool has_cli_pass = allow_pass != null;
+    isize pass_len = if (has_cli_pass) strlen(allow_pass) as isize else 0;
+    bool allow_pubkey = sys_auth || (cli_auth_keys != null && cli_auth_keys[0] != 0);
+    bool allow_password = sys_auth || has_cli_pass;
+    bool allow_none = !sys_auth && !has_cli_pass && !allow_pubkey;
 
-    for (isize tries = 0; tries < 16; tries += 1) {
+    *u8 adv_methods = if (allow_pubkey && allow_password) "publickey,password"
+        else if (allow_pubkey) "publickey"
+        else if (allow_password) "password"
+        else "none";
+
+    isize failures = 0;
+    for (isize tries = 0; tries < 24 && failures < MAX_AUTH_TRIES; tries += 1) {
         if (!conn.recv_packet())
             return false;
         if (conn.rx_pkt.p[0] != SSH_MSG_USERAUTH_REQUEST)
@@ -286,27 +856,95 @@ fn bool server_auth(*SshConn conn, *u8 allow_user, *u8 allow_pass) {
             return false;
 
         bool user_ok = req_svc.eq_c("ssh-connection") &&
-            (allow_user == null || user.eq_c(allow_user)), authed = false;
+            (allow_user == null || user.eq_c(allow_user));
 
-        if !need_pass && method.eq_c("none") {
+        Account acc;
+        if (sys_auth && user_ok)
+            lookup_account(user, &acc);
+
+        bool authed = false;
+        bool is_probe = false;
+
+        if allow_none && method.eq_c("none") {
             authed = user_ok;
-        } else if need_pass && method.eq_c("password") {
+        } else if allow_pubkey && method.eq_c("publickey") {
+            bool has_sig = false;
+            Str pk_alg, pk_blob;
+            if r.get_bool(&has_sig) && r.get_s(&pk_alg) && r.get_s(&pk_blob) {
+                bool alg_ok = pk_alg.eq_c("ecdsa-sha2-nistp256") ||
+                    pk_alg.eq_c("rsa-sha2-256") || pk_alg.eq_c("rsa-sha2-512");
+                bool key_ok = user_ok && alg_ok && (!sys_auth || acc.valid) &&
+                    check_user_pubkey(user, &acc, cli_auth_keys, sys_auth, pk_blob);
+                if !has_sig {
+                    is_probe = true;
+                    if key_ok {
+                        conn.tx_pkt.clear();
+                        conn.tx_pkt.put_u8(SSH_MSG_USERAUTH_PK_OK);
+                        conn.tx_pkt.put_s(pk_alg);
+                        conn.tx_pkt.put_s(pk_blob);
+                        if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
+                            return false;
+                        continue;
+                    }
+                } else {
+                    Str sig_blob;
+                    if key_ok && r.get_s(&sig_blob) {
+                        // RFC 4252 section 7 signed payload
+                        SshBuf signed_data;
+                        signed_data.put_str(&conn.session_id[0], SHA256_SIZE);
+                        signed_data.put_u8(SSH_MSG_USERAUTH_REQUEST);
+                        signed_data.put_s(user);
+                        signed_data.put_s(req_svc);
+                        signed_data.put_cstr("publickey");
+                        signed_data.put_bool(true);
+                        signed_data.put_s(pk_alg);
+                        signed_data.put_s(pk_blob);
+                        authed = verify_ssh_sig(pk_alg, pk_blob.p, pk_blob.n, sig_blob.p,
+                            sig_blob.n, signed_data.p, signed_data.n);
+                    }
+                }
+            }
+        } else if allow_password && method.eq_c("password") {
             bool change_pw = false;
             Str pw;
             if r.get_bool(&change_pw) && r.get_s(&pw) {
-                [SHA256_SIZE]u8 got_h, exp_h;
-                defer {
-                    wipe_bytes(&got_h[0], sizeof(got_h));
-                    wipe_bytes(&exp_h[0], sizeof(exp_h));
+                bool pw_ok = false;
+                if has_cli_pass {
+                    [SHA256_SIZE]u8 got_h, exp_h;
+                    defer {
+                        wipe_bytes(&got_h[0], sizeof(got_h));
+                        wipe_bytes(&exp_h[0], sizeof(exp_h));
+                    }
+                    sha256(pw.p, pw.n, &got_h[0]);
+                    sha256(allow_pass, pass_len, &exp_h[0]);
+                    pw_ok = ct_eq(&got_h[0], &exp_h[0], SHA256_SIZE);
+                } else if sys_auth {
+                    String shash;
+                    defer if (shash.len() > 0)
+                        wipe_bytes(shash.c(), shash.len());
+                    bool has_sh = acc.valid && lookup_shadow_hash(user, &shash);
+                    pw_ok = sha512_crypt_verify(pw.p, pw.n,
+                        if (has_sh) shash.view() else Str("!")) && has_sh;
                 }
-                sha256(pw.p, pw.n, &got_h[0]);
-                sha256(allow_pass, pass_len, &exp_h[0]);
-                bool pw_ok = ct_eq(&got_h[0], &exp_h[0], SHA256_SIZE);
-                authed = user_ok && !change_pw && pw_ok;
+                authed = user_ok && !change_pw && pw_ok && (!sys_auth || acc.valid);
             }
         }
 
         if authed {
+            if sys_auth {
+                authed_acc.valid = acc.valid;
+                authed_acc.uid = acc.uid;
+                authed_acc.gid = acc.gid;
+                authed_acc.name.clear();
+                authed_acc.name.append(acc.name.view());
+                authed_acc.home.clear();
+                authed_acc.home.append(acc.home.view());
+                authed_acc.shell.clear();
+                authed_acc.shell.append(acc.shell.view());
+                authed_acc.groups.clear();
+                for (isize gi = 0; gi < acc.groups.len(); gi += 1)
+                    authed_acc.groups.push(*acc.groups.at(gi));
+            }
             u8 ok_msg = SSH_MSG_USERAUTH_SUCCESS;
             if (conn.verbose)
                 fprintf(stderr, "sshd: auth ok for %.*s (%.*s)\n", user.n as i64, user.p,
@@ -317,15 +955,28 @@ fn bool server_auth(*SshConn conn, *u8 allow_user, *u8 allow_pass) {
         if (conn.verbose)
             fprintf(stderr, "sshd: auth failed for %.*s (%.*s)\n", user.n as i64, user.p,
                 method.n as i64, method.p);
+
+        // Count real failed auth attempts (ignore initial "none" method discovery & pk probe).
+        if !method.eq_c("none") && !is_probe {
+            failures += 1;
+            // Progressive brute-force delay: 500ms, 1000ms, 1500ms...
+            i64 delay_ms = (failures as i64) * 500;
+            nanosleep(delay_ms / 1000, (delay_ms % 1000) * 1000000);
+        }
+
         conn.tx_pkt.clear();
         conn.tx_pkt.put_u8(SSH_MSG_USERAUTH_FAILURE);
-        conn.tx_pkt.put_cstr(if (need_pass) "password" else "none");
+        conn.tx_pkt.put_cstr(adv_methods);
         conn.tx_pkt.put_bool(false);
         if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
             return false;
     }
     false
 }
+
+// =========================================================================
+// Channel & PTY / Piped Session Relay (with mid-session rekeying)
+// =========================================================================
 
 fn bool send_chan_reply(*SshConn conn, u32 rchan, bool ok) {
     conn.tx_pkt.clear();
@@ -402,25 +1053,30 @@ struct SessionPty {
             return false;
         }
         master = fd;
+        term.clear();
         term.append("TERM=");
         term.append(name);
         true
     }
 }
 
-fn bool run_session(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, *u8 cmd, **u8 envp,
-        *SessionPty pty, bool want_reply) {
+fn bool run_session(*SshConn conn, Str client_ver, *HostKey host_key, u32 rchan, *u32 rwin,
+        u32 rmax, *u8 cmd, **u8 envp, *SessionPty pty, *Account acc, bool want_reply) {
+    SessionUser su = acc.as_session_user();
+    *SessionUser su_ptr = if (acc.valid) &su else null;
+
     if pty.master >= 0 {
         i64 done = -1;
         i64 pid = start_terminal(conn.fd, cmd, envp, pty.master, pty.slave, pty.path.c(),
-            pty.term.c(), &done);
+            pty.term.c(), &done, su_ptr);
         if (pid < 0)
             return false;
         close(pty.slave);
         pty.slave = -1;
         i64 master = pty.master;
         pty.master = -1;
-        return relay(conn, rchan, rwin, rmax, pid, master, master, -1, want_reply, done);
+        return relay(conn, client_ver, host_key, rchan, rwin, rmax, pid, master, master, -1,
+            want_reply, done);
     }
 
     [2]i32 in_p, out_p, err_p;
@@ -439,7 +1095,7 @@ fn bool run_session(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, *u8 cmd, **u8
         return false;
     }
 
-    i64 pid = start_piped(conn.fd, cmd, envp, &in_p[0], &out_p[0], &err_p[0]);
+    i64 pid = start_piped(conn.fd, cmd, envp, &in_p[0], &out_p[0], &err_p[0], su_ptr);
     if pid < 0 {
         close(in_p[0] as i64);
         close(in_p[1] as i64);
@@ -453,12 +1109,12 @@ fn bool run_session(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, *u8 cmd, **u8
     close(out_p[1] as i64);
     close(err_p[1] as i64);
 
-    return relay(conn, rchan, rwin, rmax, pid, in_p[1] as i64, out_p[0] as i64, err_p[0] as i64,
-        want_reply);
+    return relay(conn, client_ver, host_key, rchan, rwin, rmax, pid, in_p[1] as i64,
+        out_p[0] as i64, err_p[0] as i64, want_reply);
 }
 
-fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_in, i64 child_out,
-        i64 child_err, bool want_reply, i64 status_fd = -1) {
+fn bool relay(*SshConn conn, Str client_ver, *HostKey host_key, u32 rchan, *u32 rwin, u32 rmax,
+        i64 pid, i64 child_in, i64 child_out, i64 child_err, bool want_reply, i64 status_fd = -1) {
     bool tty = child_in == child_out, last_cr = false, child_exited = false;
     defer if (status_fd >= 0)
         close(status_fd);
@@ -467,6 +1123,13 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
     [IO_BUF]u8 buf;
 
     while !client_closed && (child_out >= 0 || child_err >= 0) {
+        if conn.kex_bytes >= REKEY_BYTES || conn.kex_pkts >= REKEY_PKTS {
+            if !server_kex(conn, client_ver, host_key, false) {
+                client_closed = true;
+                break;
+            }
+        }
+
         [3]PollFd pfds;
         isize nfds = 1, idx_out = -1, idx_aux = -1;
         pfds[0].fd = conn.fd as i32;
@@ -551,6 +1214,11 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
             u8 msg = conn.rx_pkt.p[0];
             SshReader r(&conn.rx_pkt.p[1], conn.rx_pkt.n - 1);
             switch msg {
+            case SSH_MSG_KEXINIT:
+                if !server_kex(conn, client_ver, host_key, true) {
+                    client_closed = true;
+                    break;
+                }
             case SSH_MSG_CHANNEL_DATA:
                 u32 ch = 0;
                 Str payload;
@@ -666,7 +1334,7 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
     true
 }
 
-fn bool server_session(*SshConn conn, **u8 envp) {
+fn bool server_session(*SshConn conn, Str client_ver, *HostKey host_key, *Account acc, **u8 envp) {
     u32 rchan = 0, rwin = 0, rmax = 0;
     bool chan_open = false;
     SessionPty pty;
@@ -675,6 +1343,9 @@ fn bool server_session(*SshConn conn, **u8 envp) {
         u8 msg = conn.rx_pkt.p[0];
         SshReader r(&conn.rx_pkt.p[1], conn.rx_pkt.n - 1);
         switch msg {
+        case SSH_MSG_KEXINIT:
+            if (!server_kex(conn, client_ver, host_key, true))
+                return false;
         case SSH_MSG_CHANNEL_OPEN:
             Str ctype;
             u32 c_rchan = 0, c_rwin = 0, c_rmax = 0;
@@ -724,7 +1395,8 @@ fn bool server_session(*SshConn conn, **u8 envp) {
                     command.append(text);
                     cmd = command.c();
                 }
-                return run_session(conn, rchan, &rwin, rmax, cmd, envp, &pty, want_reply);
+                return run_session(conn, client_ver, host_key, rchan, &rwin, rmax, cmd, envp,
+                    &pty, acc, want_reply);
             }
             bool ok = rtype.eq_c("env") || (rtype.eq_c("pty-req") && pty.request(&r));
             if (want_reply && !send_chan_reply(conn, rchan, ok))
@@ -739,27 +1411,49 @@ fn bool server_session(*SshConn conn, **u8 envp) {
     true
 }
 
-fn handle_client(i64 cfd, *HostKey host_key, *u8 allow_user, *u8 allow_pass, bool verbose,
-        **u8 envp) {
+fn handle_client(i64 cfd, *HostKey host_key, *u8 allow_user, *u8 allow_pass, *u8 cli_auth_keys,
+        bool sys_auth, bool verbose, **u8 envp) {
     SshConn conn;
     conn.fd = cfd;
     conn.prog = "sshd";
     conn.verbose = verbose;
+    // Enforce 30-second deadline across banner + KEX + authentication.
+    conn.read_deadline_ns = now_ns() + AUTH_TIMEOUT_NS;
 
     String client_ver;
     if (!server_exchange_banners(&conn, &client_ver))
         return;
-    if (!server_kex(&conn, client_ver.view(), host_key))
+    if (!server_kex(&conn, client_ver.view(), host_key, false))
         return;
-    if (!server_auth(&conn, allow_user, allow_pass))
+    Account acc;
+    if (!server_auth(&conn, allow_user, allow_pass, cli_auth_keys, sys_auth, &acc))
         return;
-    server_session(&conn, envp);
+
+    // Authenticated: clear pre-auth timeout for interactive/long-running sessions.
+    conn.read_deadline_ns = 0;
+    server_session(&conn, client_ver.view(), host_key, &acc, envp);
+}
+
+fn reap_workers(*Vec<i64> workers) {
+    isize i = 0;
+    while i < workers.len() {
+        i64 pid = *workers.at(i);
+        i32 st = 0;
+        i64 r = waitpid(pid, &st, WNOHANG);
+        if r == pid || r < 0 {
+            isize last = workers.len() - 1;
+            if (i < last)
+                *workers.at(i) = *workers.at(last);
+            workers.pop();
+        } else {
+            i += 1;
+        }
+    }
 }
 
 fn isize main(isize argc, **u8 argv) {
     **u8 envp = &argv[argc + 1];
-    Args a("sshd", "[OPTION]...", "Minimal OpenSSH-compatible SSH-2 server.", &OPTS[0],
-        countof(OPTS));
+    Args a("sshd", "[OPTION]...", "OpenSSH-compatible SSH-2 server.", &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
 
     if (o.port < 1 || o.port > 65535)
@@ -779,17 +1473,18 @@ fn isize main(isize argc, **u8 argv) {
 
     signal_ignore(SIGPIPE);
 
-    // generate ephemeral NIST P-256 host key
     HostKey host_key;
-    [P256_PUB_SIZE]u8 host_pub;
-    if (!p256_keygen(&host_key.priv[0], &host_pub[0]))
-        fail("failed to generate host key");
+    if (!load_or_create_host_key(&host_key, o.host_key, o.verbose))
+        fail("failed to initialize host key");
 
-    host_key.blob.put_cstr(SERVER_HOST_KEY_ALGO);
-    host_key.blob.put_cstr("nistp256");
-    host_key.blob.put_str(&host_pub[0], P256_PUB_SIZE);
-
-    i64 lfd = tcp_listen(ip, o.port as u16);
+    // Retry briefly if /dev/net is still initializing during early boot.
+    i64 lfd = -1;
+    for (isize attempt = 0; attempt < 50; attempt += 1) {
+        lfd = tcp_listen(ip, o.port as u16);
+        if (lfd >= 0 || lfd != -2)
+            break;
+        nanosleep(0, 100 * 1000000);
+    }
     if (lfd < 0)
         fail("listen %s:%d: %s", o.bind_ip, o.port, strerror(-lfd));
 
@@ -798,7 +1493,10 @@ fn isize main(isize argc, **u8 argv) {
     if (o.verbose)
         fprintf(stderr, "sshd: listening on %s:%d\n", o.bind_ip, o.port);
 
+    Vec<i64> workers;
+
     while true {
+        reap_workers(&workers);
         i64 cfd = tcp_accept(lfd);
         if cfd < 0 {
             if (cfd == -EINTR)
@@ -806,11 +1504,36 @@ fn isize main(isize argc, **u8 argv) {
             fprintf(stderr, "sshd: accept: %s\n", strerror(-cfd));
             break;
         }
-        handle_client(cfd, &host_key, o.user, allow_pass, o.verbose, envp);
-        if (o.once)
+        reap_workers(&workers);
+        if o.once {
+            handle_client(cfd, &host_key, o.user, allow_pass, o.auth_keys, o.sys_auth, o.verbose,
+                envp);
             break;
+        }
+        if workers.len() >= MAX_CONCURRENT {
+            close(cfd);
+            continue;
+        }
+        i64 pid = fork();
+        if pid == 0 {
+            close(lfd);
+            handle_client(cfd, &host_key, o.user, allow_pass, o.auth_keys, o.sys_auth, o.verbose,
+                envp);
+            exit(0);
+        } else if pid > 0 {
+            close(cfd);
+            workers.push(pid);
+        } else {
+            // Fallback inline if fork is unavailable.
+            handle_client(cfd, &host_key, o.user, allow_pass, o.auth_keys, o.sys_auth, o.verbose,
+                envp);
+        }
     }
 
+    for (isize i = 0; i < workers.len(); i += 1) {
+        i32 st = 0;
+        waitpid(*workers.at(i), &st, 0);
+    }
     close(lfd);
     0
 }

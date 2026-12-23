@@ -1,4 +1,4 @@
-// rivr - shell sessions over pipes or a pseudo-terminal
+// rivr - shell sessions over pipes or a pseudo-terminal on krnl
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -9,6 +9,15 @@ import std.signal;
 import std.proc;
 import std.string;
 import std.termios;
+import std.vector;
+
+pub struct SessionUser {
+    bool switch_user;
+    u32 uid, gid;
+    *u8 name, home, shell;
+    *u16 groups;
+    isize ngroups;
+}
 
 // kSpawn only inherits explicitly selected descriptors.
 pub fn bool session_listener(i64 fd) return true;
@@ -40,7 +49,7 @@ pub fn bool session_open(*i64 master, *String path) {
 pub fn i64 session_slave(*u8 path) return open(path, O_RDWR);
 
 // krnl include/abi/tty.h
-const u32 GET_ATTRIBUTES = 0, SET_ATTRIBUTES = 1, SET_WINDOW = 4;
+const u32 GET_ATTRIBUTES = 0, SET_ATTRIBUTES = 1, SET_WINDOW = 4, SET_OWNER = 5;
 
 pub fn bool session_size(i64 fd, isize rows, isize cols) {
     Winsize ws = { .ws_row = rows as u16, .ws_col = cols as u16 };
@@ -126,9 +135,135 @@ pub fn bool pane_exited(i64 pid) {
 // pane_exited already reaps each child by PID.
 pub fn reap_panes() {}
 
+fn bool env_skip_entry(Str e, *u8 term, *SessionUser user) {
+    if (e.len() == 0)
+        return true;
+    if (e.starts_with(Str("SSHPASS=")) || (term != null && term[0] != 0 &&
+            e.starts_with(Str("TERM="))))
+        return true;
+    if (user != null && user.switch_user && (e.starts_with(Str("HOME=")) ||
+            e.starts_with(Str("USER=")) || e.starts_with(Str("LOGNAME=")) ||
+            e.starts_with(Str("SHELL="))))
+        return true;
+    false
+}
+
+// Update /proc/env for the child (forwarding TERM, HOME, USER, LOGNAME, SHELL and stripping SSHPASS).
+fn write_child_env(**u8 envp, *u8 term, *SessionUser user, *u8 sh_path) {
+    String env;
+    // Preserve inherited /proc/env entries (e.g. PATH from init).
+    i64 efd = krnl_open("/proc/env", O_RDONLY);
+    if efd >= 0 {
+        String cur;
+        [512]u8 eb;
+        while true {
+            i64 en = krnl_read(efd, &eb[0], countof(eb) as i64);
+            if (en <= 0)
+                break;
+            cur.append(&eb[0], en as isize);
+        }
+        krnl_close(efd);
+        Str cv = cur.view();
+        isize pos = 0;
+        while pos < cv.len() {
+            isize end = cv.find_byte(0, pos);
+            if (end < 0)
+                end = cv.len();
+            Str e = cv.slice(pos, end);
+            if !env_skip_entry(e, term, user) {
+                env.append(e);
+                env.push(0);
+            }
+            pos = end + 1;
+        }
+    } else if envp != null {
+        for (isize i = 0; envp[i] != null; i += 1) {
+            Str e(envp[i]);
+            if (env_skip_entry(e, term, user))
+                continue;
+            env.append(e);
+            env.push(0);
+        }
+    }
+    if term != null && term[0] != 0 {
+        env.append(term);
+        env.push(0);
+    }
+    if user != null && user.switch_user {
+        env.append("HOME=");
+        env.append(if (user.home != null && user.home[0] != 0) user.home else "/");
+        env.push(0);
+        if user.name != null && user.name[0] != 0 {
+            env.append("USER=");
+            env.append(user.name);
+            env.push(0);
+            env.append("LOGNAME=");
+            env.append(user.name);
+            env.push(0);
+        }
+        if sh_path != null && sh_path[0] != 0 {
+            env.append("SHELL=");
+            env.append(sh_path);
+            env.push(0);
+        }
+    }
+    if (env.len() > 0)
+        krnl_write_proc_env(env.c(), env.len() as i64);
+}
+
+fn bool apply_user_creds(i64 tty_fd, *SessionUser user) {
+    if (user == null || !user.switch_user)
+        return true;
+    if tty_fd >= 0 {
+        u32 owner = user.uid;
+        krnl_tty_control(tty_fd, SET_OWNER, &owner as *u8, sizeof(owner) as u32, true);
+    }
+    if (krnl_setgroups(user.groups, user.ngroups) != 0)
+        return false;
+    if (krnl_setuid(user.uid, user.gid) != 0)
+        return false;
+    if (user.home == null || user.home[0] == 0 || chdir(user.home) < 0)
+        chdir("/");
+    true
+}
+
+fn exec_krnl_shell(*u8 cmd, **u8 envp, *u8 term, *SessionUser user) {
+    *u8 pref = if (user != null && user.switch_user && user.shell != null &&
+        user.shell[0] != 0) user.shell else null;
+    [4]*u8 cands = [pref, "/bin/sh", "/ext2/bin/sh", "/boot/sh"];
+    for (isize i = 0; i < countof(cands); i += 1) {
+        *u8 sh = cands[i];
+        if (sh == null)
+            continue;
+        write_child_env(envp, term, user, sh);
+        [4]*u8 av = [sh, "-c", cmd, null];
+        if (cmd == null)
+            av[1] = null;
+        execve(sh, &av[0], null);
+    }
+    exit(127);
+}
+
 pub fn i64 start_terminal(i64 sock, *u8 cmd, **u8 envp, i64 master, i64 slave, *u8 path, *u8 term,
-        *i64 done) {
-    i64 pid = spawn_shell(cmd, slave, slave, slave, KRNL_SPAWN_TTY);
+        *i64 done, *SessionUser user = null) {
+    bool custom = (user != null && user.switch_user) || (term != null && term[0] != 0);
+    i64 pid = -1;
+    if custom {
+        pid = fork();
+        if pid == 0 {
+            close(sock);
+            close(master);
+            if (!apply_user_creds(slave, user))
+                exit(126);
+            if (dup2(slave, stdin) < 0 || dup2(slave, stdout) < 0 || dup2(slave, stderr) < 0)
+                exit(127);
+            if (slave > stderr)
+                close(slave);
+            exec_krnl_shell(cmd, envp, term, user);
+        }
+    } else {
+        pid = spawn_shell(cmd, slave, slave, slave, KRNL_SPAWN_TTY);
+    }
     if (pid < 0)
         return pid;
     // A PTY master can stay open after shell exit. Poll the process for hangup.
@@ -146,6 +281,32 @@ pub fn i64 start_terminal(i64 sock, *u8 cmd, **u8 envp, i64 master, i64 slave, *
     pid
 }
 
-pub fn i64 start_piped(i64 sock, *u8 cmd, **u8 envp, *i32 in_p, *i32 out_p, *i32 err_p) {
+pub fn i64 start_piped(i64 sock, *u8 cmd, **u8 envp, *i32 in_p, *i32 out_p, *i32 err_p,
+        *SessionUser user = null) {
+    if user != null && user.switch_user {
+        i64 pid = fork();
+        if pid == 0 {
+            close(sock);
+            if (!apply_user_creds(-1, user))
+                exit(126);
+            dup2(in_p[0] as i64, stdin);
+            dup2(out_p[1] as i64, stdout);
+            dup2(err_p[1] as i64, stderr);
+            if (in_p[0] as i64 > stderr)
+                close(in_p[0] as i64);
+            if (in_p[1] as i64 > stderr)
+                close(in_p[1] as i64);
+            if (out_p[0] as i64 > stderr)
+                close(out_p[0] as i64);
+            if (out_p[1] as i64 > stderr)
+                close(out_p[1] as i64);
+            if (err_p[0] as i64 > stderr)
+                close(err_p[0] as i64);
+            if (err_p[1] as i64 > stderr)
+                close(err_p[1] as i64);
+            exec_krnl_shell(cmd, envp, null, user);
+        }
+        return pid;
+    }
     spawn_shell(cmd, in_p[0] as i64, out_p[1] as i64, err_p[1] as i64, KRNL_SPAWN_DETACH)
 }

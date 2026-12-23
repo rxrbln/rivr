@@ -16,6 +16,7 @@ import std.net;
 import std.signal;
 import std.string;
 import std.termios;
+import std.time;
 
 pub const isize IO_BUF = 16 * 1024;
 const isize MAX_PACKET = 256 * 1024;
@@ -46,6 +47,7 @@ pub const u8 SSH_MSG_USERAUTH_REQUEST = 50;
 pub const u8 SSH_MSG_USERAUTH_FAILURE = 51;
 pub const u8 SSH_MSG_USERAUTH_SUCCESS = 52;
 pub const u8 SSH_MSG_USERAUTH_BANNER = 53;
+pub const u8 SSH_MSG_USERAUTH_PK_OK = 60;
 pub const u8 SSH_MSG_USERAUTH_INFO_REQUEST = 60;
 pub const u8 SSH_MSG_USERAUTH_INFO_RESPONSE = 61;
 pub const u8 SSH_MSG_GLOBAL_REQUEST = 80;
@@ -238,6 +240,33 @@ pub fn bool read_exact_fd(i64 fd, *u8 dst, isize n) {
     read_full(fd, dst, n) == n as i64
 }
 
+pub fn bool read_exact_deadline(i64 fd, *u8 dst, isize n, i64 deadline_ns) {
+    if (deadline_ns <= 0)
+        return read_exact_fd(fd, dst, n);
+    isize off = 0;
+    while off < n {
+        i64 rem_ns = deadline_ns - now_ns();
+        if (rem_ns <= 0)
+            return false;
+        i64 rem_ms = rem_ns / 1000000;
+        if (rem_ms < 1)
+            rem_ms = 1;
+        PollFd p = { fd as i32, POLLIN, 0 };
+        i64 pr = poll(&p, 1, rem_ms);
+        if (pr == -EINTR)
+            continue;
+        if (pr <= 0 || (p.revents & (POLLIN | POLLHUP | POLLERR)) == 0)
+            return false;
+        i64 r = read(fd, &dst[off], (n - off) as i64);
+        if (r == -EINTR)
+            continue;
+        if (r <= 0)
+            return false;
+        off += r as isize;
+    }
+    true
+}
+
 fn ctr_inc(*u8 iv) {
     for (isize i = AES_BLOCK_SIZE - 1; i >= 0; i -= 1) {
         iv[i] += 1;
@@ -381,12 +410,13 @@ fn bool mpint_to_fixed(Str mp, *u8 out, isize out_len) {
     true
 }
 
-fn bool verify_host_sig(Str neg_host, *u8 ks, isize ks_len, *u8 sig, isize sig_len, *u8 h_val) {
+pub fn bool verify_ssh_sig(Str expected_alg, *u8 ks, isize ks_len, *u8 sig, isize sig_len,
+        *u8 msg, isize msg_len) {
     SshReader sr(sig, sig_len);
     Str sig_alg, sig_blob;
     if (!sr.get_s(&sig_alg) || !sr.get_s(&sig_blob) || sr.pos != sr.n)
         return false;
-    if (!sig_alg.eq(neg_host))
+    if (!sig_alg.eq(expected_alg))
         return false;
 
     SshReader kr(ks, ks_len);
@@ -394,7 +424,7 @@ fn bool verify_host_sig(Str neg_host, *u8 ks, isize ks_len, *u8 sig, isize sig_l
     if (!kr.get_s(&key_type))
         return false;
 
-    if neg_host.eq_c("ecdsa-sha2-nistp256") {
+    if expected_alg.eq_c("ecdsa-sha2-nistp256") {
         if (!key_type.eq_c("ecdsa-sha2-nistp256"))
             return false;
         Str curve, q;
@@ -410,11 +440,11 @@ fn bool verify_host_sig(Str neg_host, *u8 ks, isize ks_len, *u8 sig, isize sig_l
         if (!mpint_to_fixed(mr, &r_be[0], P256_SIZE) || !mpint_to_fixed(ms, &s_be[0], P256_SIZE))
             return false;
         [SHA256_SIZE]u8 digest;
-        sha256(h_val, SHA256_SIZE, &digest[0]);
+        sha256(msg, msg_len, &digest[0]);
         return p256_ecdsa_verify_raw(q.p, &digest[0], SHA256_SIZE, &r_be[0], &s_be[0]);
     }
 
-    if neg_host.eq_c("rsa-sha2-256") || neg_host.eq_c("rsa-sha2-512") {
+    if expected_alg.eq_c("rsa-sha2-256") || expected_alg.eq_c("rsa-sha2-512") {
         if (!key_type.eq_c("ssh-rsa"))
             return false;
         Str me, mn;
@@ -428,17 +458,21 @@ fn bool verify_host_sig(Str neg_host, *u8 ks, isize ks_len, *u8 sig, isize sig_l
         [512]u8 s_pad;
         mem_set(&s_pad[0], 0, n_sl.n);
         mem_copy(&s_pad[n_sl.n - sig_blob.n], sig_blob.p, sig_blob.n);
-        if neg_host.eq_c("rsa-sha2-256") {
+        if expected_alg.eq_c("rsa-sha2-256") {
             [SHA256_SIZE]u8 digest;
-            sha256(h_val, SHA256_SIZE, &digest[0]);
+            sha256(msg, msg_len, &digest[0]);
             return rsa_pkcs1_verify(n_sl, e_sl, &s_pad[0], n_sl.n, &digest[0], SHA256_SIZE);
         }
         [SHA512_SIZE]u8 digest;
-        sha512(h_val, SHA256_SIZE, &digest[0]);
+        sha512(msg, msg_len, &digest[0]);
         return rsa_pkcs1_verify(n_sl, e_sl, &s_pad[0], n_sl.n, &digest[0], SHA512_SIZE);
     }
 
     false
+}
+
+fn bool verify_host_sig(Str neg_host, *u8 ks, isize ks_len, *u8 sig, isize sig_len, *u8 h_val) {
+    verify_ssh_sig(neg_host, ks, ks_len, sig, sig_len, h_val, SHA256_SIZE)
 }
 
 fn bool prompt_password(Str user, Str host, *String out) {
@@ -482,6 +516,8 @@ fn bool prompt_password(Str user, Str host, *String out) {
 
 pub struct SshConn {
     i64 fd;
+    i64 read_deadline_ns;
+    u64 kex_bytes, kex_pkts;
     bool verbose, quiet;
     *u8 prog;
     CipherState tx, rx;
@@ -552,6 +588,8 @@ pub struct SshConn {
                 return false;
         }
         tx.seq += 1;
+        kex_bytes += len as u64;
+        kex_pkts += 1;
         true
     }
 
@@ -562,13 +600,13 @@ pub struct SshConn {
         switch rx.mode {
         case CipherMode.None:
             [4]u8 hdr;
-            if (!read_exact_fd(fd, &hdr[0], 4))
+            if (!read_exact_deadline(fd, &hdr[0], 4, read_deadline_ns))
                 return false;
             pkt_len = load_be32(&hdr[0]) as isize;
             if (pkt_len < 6 || pkt_len > MAX_PACKET)
                 return false;
             wire.resize(pkt_len);
-            if (!read_exact_fd(fd, wire.p, pkt_len))
+            if (!read_exact_deadline(fd, wire.p, pkt_len, read_deadline_ns))
                 return false;
             pad = wire.p[0] as isize;
             if (pad < 4 || pad >= pkt_len)
@@ -576,7 +614,7 @@ pub struct SshConn {
             rx_pkt.put_bytes(&wire.p[1], pkt_len - 1 - pad);
         case CipherMode.Aes128Ctr:
             [AES_BLOCK_SIZE]u8 first;
-            if (!read_exact_fd(fd, &first[0], AES_BLOCK_SIZE))
+            if (!read_exact_deadline(fd, &first[0], AES_BLOCK_SIZE, read_deadline_ns))
                 return false;
             aes_ctr_crypt(&rx, &first[0], AES_BLOCK_SIZE);
             pkt_len = load_be32(&first[0]) as isize;
@@ -587,12 +625,13 @@ pub struct SshConn {
             wire.resize(total);
             mem_copy(wire.p, &first[0], AES_BLOCK_SIZE);
             if total > AES_BLOCK_SIZE {
-                if (!read_exact_fd(fd, &wire.p[AES_BLOCK_SIZE], total - AES_BLOCK_SIZE))
+                if (!read_exact_deadline(fd, &wire.p[AES_BLOCK_SIZE], total - AES_BLOCK_SIZE,
+                        read_deadline_ns))
                     return false;
                 aes_ctr_crypt(&rx, &wire.p[AES_BLOCK_SIZE], total - AES_BLOCK_SIZE);
             }
             [SHA256_SIZE]u8 got_mac, exp_mac;
-            if (!read_exact_fd(fd, &got_mac[0], SHA256_SIZE))
+            if (!read_exact_deadline(fd, &got_mac[0], SHA256_SIZE, read_deadline_ns))
                 return false;
             [4]u8 seq_be;
             store_be32(&seq_be[0], rx.seq);
@@ -609,14 +648,15 @@ pub struct SshConn {
             rx_pkt.put_bytes(&wire.p[5], pkt_len - 1 - pad);
         case CipherMode.Aes128Gcm:
             [4]u8 aad;
-            if (!read_exact_fd(fd, &aad[0], 4))
+            if (!read_exact_deadline(fd, &aad[0], 4, read_deadline_ns))
                 return false;
             pkt_len = load_be32(&aad[0]) as isize;
             if (pkt_len < AES_BLOCK_SIZE || pkt_len > MAX_PACKET || pkt_len % AES_BLOCK_SIZE != 0)
                 return false;
             wire.resize(pkt_len);
             [GCM_TAG_SIZE]u8 tag;
-            if (!read_exact_fd(fd, wire.p, pkt_len) || !read_exact_fd(fd, &tag[0], GCM_TAG_SIZE))
+            if (!read_exact_deadline(fd, wire.p, pkt_len, read_deadline_ns) ||
+                    !read_exact_deadline(fd, &tag[0], GCM_TAG_SIZE, read_deadline_ns))
                 return false;
             if (!rx.gcm.open(&rx.iv[0], &aad[0], 4, wire.p, pkt_len, &tag[0], wire.p))
                 return false;
@@ -627,6 +667,8 @@ pub struct SshConn {
             rx_pkt.put_bytes(&wire.p[1], pkt_len - 1 - pad);
         }
         rx.seq += 1;
+        kex_bytes += rx_pkt.n as u64;
+        kex_pkts += 1;
         rx_pkt.n > 0
     }
 

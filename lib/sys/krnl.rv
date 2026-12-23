@@ -32,6 +32,7 @@ pub const u8 KRNL_OP_POLL = 30;
 pub const u8 KRNL_OP_YIELD = 31;
 pub const u8 KRNL_OP_SIGNAL = 32;
 pub const u8 KRNL_OP_PROTECT = 33;
+pub const u8 KRNL_OP_SETUID = 39;
 pub const u8 KRNL_OP_FORK = 41;
 pub const u8 KRNL_OP_EXEC = 42;
 pub const u8 KRNL_OP_SIGACTION = 43;
@@ -41,6 +42,8 @@ pub const u8 KRNL_OP_ISATTY = 53;
 pub const u8 KRNL_OP_FILE_STATUS = 59;
 pub const u8 KRNL_OP_FILE_POSITION = 60;
 pub const u8 KRNL_OP_TTY_CONTROL = 64;
+pub const u8 KRNL_OP_GROUPS = 73;
+pub const u32 KRNL_GROUPS_SET = 1;
 
 // krnl abi::SqeFlags & spawn flags
 pub const u8 KRNL_SQE_SHM = 1;
@@ -676,6 +679,27 @@ pub fn i64 krnl_unmap(*u8 p, i64 n) {
 
 pub fn i64 krnl_protect(*u8 p, i64 n, i64 prot) {
     krnl_ring_call(KRNL_OP_PROTECT, 0, p as usize as u64, n as u32, prot as u32)
+}
+
+pub fn i64 krnl_setuid(u32 uid, u32 gid) {
+    krnl_ring_call(KRNL_OP_SETUID, uid, 0, 0, gid)
+}
+
+pub fn i64 krnl_setgroups(*u16 groups, isize count) {
+    krnl_ring_call(KRNL_OP_GROUPS, 0, groups as usize as u64, count as u32, KRNL_GROUPS_SET)
+}
+
+// /proc/env writes copy directly from user VA (no SHM flag).
+pub fn i64 krnl_write_proc_env(*u8 buf, i64 len) {
+    if (len < 0 || (len > 0 && buf == null))
+        return -22;
+    *u8 path = "/proc/env";
+    i64 fd = krnl_ring_call(KRNL_OP_OPEN, 0, path as usize as u64, 9, KRNL_OPEN_WRITE);
+    if (fd < 0)
+        return fd;
+    i64 r = krnl_ring_call(KRNL_OP_WRITE, fd as u32, buf as usize as u64, len as u32, 0);
+    krnl_close(fd);
+    r
 }
 
 fn krnl_push_sqe(u8 opcode, u8 sqe_flags, u32 handle, u64 addr, u32 len, u32 op_flags,

@@ -11,6 +11,14 @@ import std.termios;
 import std.signal;
 import std.vector;
 
+pub struct SessionUser {
+    bool switch_user;
+    u32 uid, gid;
+    *u8 name, home, shell;
+    *u16 groups;
+    isize ngroups;
+}
+
 pub fn bool session_listener(i64 fd) return fcntl(fd, F_SETFD, FD_CLOEXEC) >= 0;
 pub fn bool session_open(*i64 master, *String path) return pty_open(master, path);
 pub fn i64 session_slave(*u8 path) return open(path, O_RDWR | O_NOCTTY);
@@ -21,25 +29,62 @@ pub fn i64 session_setattr(i64 fd, *Termios t) return tcsetattr(fd, t);
 pub fn i64 terminal_read(i64 fd, *u8 buf, isize cap, *bool last_cr) return read(fd, buf,
     cap as i64);
 
-fn exec_shell(i64 sock, *u8 cmd, **u8 envp, *u8 term) {
+fn exec_shell(i64 sock, *u8 cmd, **u8 envp, *u8 term, *SessionUser user = null) {
     signal_default(SIGPIPE);
     signal_default(SIGINT);
     signal_default(SIGQUIT);
     signal_default(SIGHUP);
     close(sock);
+
+    String env_home, env_user, env_logname, env_shell;
+    *u8 sh = "/bin/sh";
+    if user != null && user.switch_user {
+        if user.home != null && user.home[0] != 0 {
+            if (chdir(user.home) < 0)
+                chdir("/");
+            env_home.append("HOME=");
+            env_home.append(user.home);
+        }
+        if user.name != null && user.name[0] != 0 {
+            env_user.append("USER=");
+            env_user.append(user.name);
+            env_logname.append("LOGNAME=");
+            env_logname.append(user.name);
+        }
+        if (user.shell != null && user.shell[0] != 0)
+            sh = user.shell;
+        env_shell.append("SHELL=");
+        env_shell.append(sh);
+    }
+
     Vec<*u8> env;
     for (isize i = 0; envp[i] != null; i += 1) {
         Str entry(envp[i]);
         if (entry.starts_with(Str("SSHPASS=")) || (term != null && entry.starts_with(Str("TERM="))))
             continue;
+        if (user != null && user.switch_user && (entry.starts_with(Str("HOME=")) ||
+                entry.starts_with(Str("USER=")) || entry.starts_with(Str("LOGNAME=")) ||
+                entry.starts_with(Str("SHELL="))))
+            continue;
         env.push(envp[i]);
     }
     if (term != null)
         env.push(term);
+    if (env_home.len() > 0)
+        env.push(env_home.c());
+    if (env_user.len() > 0)
+        env.push(env_user.c());
+    if (env_logname.len() > 0)
+        env.push(env_logname.c());
+    if (env_shell.len() > 0)
+        env.push(env_shell.c());
     env.push(null);
-    [4]*u8 av = ["/bin/sh", "-c", cmd, null];
+
+    [4]*u8 av = [sh, "-c", cmd, null];
     if (cmd == null)
         av[1] = null;
+    execve(av[0], &av[0], env.data());
+    av[0] = "/bin/sh";
     execve(av[0], &av[0], env.data());
     exit(127);
 }
@@ -74,7 +119,7 @@ pub fn reap_panes() {
 }
 
 pub fn i64 start_terminal(i64 sock, *u8 cmd, **u8 envp, i64 master, i64 slave, *u8 path, *u8 term,
-        *i64 done) {
+        *i64 done, *SessionUser user = null) {
     i64 pid = fork();
     if pid == 0 {
         close(master);
@@ -83,12 +128,13 @@ pub fn i64 start_terminal(i64 sock, *u8 cmd, **u8 envp, i64 master, i64 slave, *
             exit(127);
         if (slave > stderr)
             close(slave);
-        exec_shell(sock, cmd, envp, term);
+        exec_shell(sock, cmd, envp, term, user);
     }
     pid
 }
 
-pub fn i64 start_piped(i64 sock, *u8 cmd, **u8 envp, *i32 in_p, *i32 out_p, *i32 err_p) {
+pub fn i64 start_piped(i64 sock, *u8 cmd, **u8 envp, *i32 in_p, *i32 out_p, *i32 err_p,
+        *SessionUser user = null) {
     i64 pid = fork();
     if pid == 0 {
         dup2(in_p[0] as i64, stdin);
@@ -106,7 +152,7 @@ pub fn i64 start_piped(i64 sock, *u8 cmd, **u8 envp, *i32 in_p, *i32 out_p, *i32
             close(err_p[0] as i64);
         if (err_p[1] as i64 > stderr)
             close(err_p[1] as i64);
-        exec_shell(sock, cmd, envp, null);
+        exec_shell(sock, cmd, envp, null, user);
     }
 
     pid

@@ -91,12 +91,12 @@ pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) {
             new_env.append(envp[i], n);
             new_env.push(0);
         }
-        krnl_writefile("/proc/env", new_env.c(), new_env.len() as i64);
+        krnl_write_proc_env(new_env.c(), new_env.len() as i64);
     }
     i64 r = krnl_ring_call(KRNL_OP_EXEC, 0, elf_buf as usize as u64, total as u32,
         KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV, 0, args.c() as usize as u64, args.len() as u64);
     if (envp != null && had_env)
-        krnl_writefile("/proc/env", old_env.c(), old_env.len() as i64);
+        krnl_write_proc_env(old_env.c(), old_env.len() as i64);
     free(elf_buf);
     r
 }
