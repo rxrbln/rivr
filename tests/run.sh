@@ -970,7 +970,7 @@ part_shared() {
 			for t in tests/shared/eh/*.cc; do
 				command -v ${CXX:-g++} > /dev/null || break
 				only=$(sed -n 's,^// only: *,,p' $t)
-				[ -z "$only" ] || [[ " $only " = *" $TARGET "* ]] || continue
+				case " ${only:-$TARGET} " in *" $TARGET "*) ;; *) continue ;; esac
 				n=eh-$(basename $t .cc)
 				if $RIVR --target $TARGET $OPT --verify-ir -c $t -o $OUT/$n.o 2> $OUT/$n.err && $RIVR --target $TARGET $OPT -g -c $t -o $OUT/$n.g.o 2>> $OUT/$n.err \
 					&& llvm-objcopy -O binary -j .text $OUT/$n.o $OUT/$n.text && llvm-objcopy -O binary -j .text $OUT/$n.g.o $OUT/$n.g.text \
