@@ -1139,6 +1139,16 @@ struct Expander : Rewriter {
       b = x->size * 8u;
     return b;
   }
+  // the smaller or larger of two signed values whose difference d is exact:
+  // b + m or a - m of the "difference or zero" m = d & d >> W - 1 (Hacker's Delight 2-19)
+  RIVR_NOINLINE Inst* exactMinMax(Inst* a, Inst* b, bool min) {
+    // a compare of the low words needs no extensions
+    if ((b->op != Op::Const || b->imm) && (signedBits(a) >= W || signedBits(b) >= W || (has(FT_CMP32) && (a->op == Op::SExt || b->op == Op::SExt))))
+      return nullptr;
+    Inst* d = w(Op::Sub, a, b);
+    Inst* m = w(Op::And, d, w(Op::ShrA, d, k(W - 1)));
+    return min ? w(Op::Add, b, m) : w(Op::Sub, a, m);
+  }
   // n / d by figure 4.2 for a dividend of p bits (its known zero high bits),
   // even divisors whose multiplier exceeds the precision shifting n first.
   // With a high-word multiply the multiplier of the lowest constant cost
@@ -1350,7 +1360,12 @@ struct Expander : Rewriter {
       Inst *x = a, *y = i->args[1];
       if (x->op == Op::Const && y->op != Op::Const)
         std::swap(x, y);
-      Inst *c = w(cmpOp, x, y), *tv = isMin ? x : y, *fv = isMin ? y : x;
+      Inst *tv = isMin ? x : y, *fv = isMin ? y : x;
+      // (unsigned ones where the signed order is the same)
+      if (!has(FT_SELECT) && (cmpOp == Op::LtS || (unsignedBits(x) < W && unsignedBits(y) < W)))
+        if (Inst* r = exactMinMax(x, y, isMin))
+          return r;
+      Inst* c = w(cmpOp, x, y);
       if (has(FT_SELECT)) {
         Inst* sel = raw(Op::Select, c, tv);
         addArg(sel, fv);
@@ -1457,18 +1472,52 @@ struct Expander : Rewriter {
         }
         return inv ? w(Op::Add, c, k(-1)) : w(Op::Neg, c);
       };
+      // c or d, of the 0 or 1 of d
+      if (t->op == Op::Const && t->imm == 1 && unsignedBits(e) <= 1)
+        return w(Op::Or, c, e);
       if (e->op == Op::Const && !e->imm)
         return w(Op::And, t, mkMask(false));
       if (t->op == Op::Const && !t->imm)
         return w(Op::And, e, mkMask(true));
+      // an arm sign extended from 32 bits (as the other one is): its operation
+      // computed, then the result extended
+      auto inner = [&](Inst* x, Inst* other) {
+        return W > 32 && x->op == Op::SExt && x->imm == 32 && signedBits(other) <= 32 ? x->args[0] : x;
+      };
+      auto outer = [&](Inst* r, bool ext) {
+        if (ext && !(i->lowBits && i->lowBits <= 32)) {
+          r = raw(Op::SExt, r, nullptr);
+          r->imm = 32;
+        }
+        return r;
+      };
+      // x or -x: (x ^ m) - m, m all ones where negated
+      auto negated = [&](Inst* n, Inst* x) {
+        return (n->op == Op::Neg && n->args[0] == x) ||
+               (n->op == Op::Sub && x->op == Op::Sub && n->args[0] == x->args[1] && n->args[1] == x->args[0]);
+      };
+      for (u32 inv = 0; inv < 2; inv++) {
+        Inst *x = inv ? t : e, *n = inv ? e : t, *in = inner(n, x);
+        if (!negated(in, x))
+          continue;
+        Inst* m = mkMask(inv);
+        x = w(Op::Xor, x, m);
+        return outer(!inv && !sign ? w(Op::Add, x, c) : w(Op::Sub, x, m), in != n);
+      }
+      Inst *p = c->args[0], *q = c->args[1];
+      if ((c->op == Op::LtS || c->op == Op::LeS) && !c->imm && ((t == p && e == q) || (t == q && e == p)))
+        if (Inst* r = exactMinMax(p, q, t == p))
+          return r;
       auto deltaOp = [&](Inst* alt, Inst* base, bool inv) -> Inst* {
+        Inst* full = alt;
+        alt = inner(alt, base);
         Op op = alt->op;
         if (op != Op::Add && op != Op::Sub && op != Op::Or && op != Op::Xor)
           return nullptr;
         Inst* d = alt->args[0] == base                    ? alt->args[1]
                   : op != Op::Sub && alt->args[1] == base ? alt->args[0]
                                                           : nullptr;
-        return d ? w(op, base, w(Op::And, d, mkMask(inv))) : nullptr;
+        return d ? outer(w(op, base, w(Op::And, d, mkMask(inv))), alt != full) : nullptr;
       };
       if (Inst* r = deltaOp(t, e, false))
         return r;
@@ -1985,7 +2034,7 @@ void expandLoneSwaps(IRModule& m, IRFunc* f) {
   e.loneSwaps();
 }
 
-// The constant of x & c, x | c, x ^ c and x + c, of whose bits only those
+// The constant of x & c, x | c, x ^ c, x + c and x * c, of whose bits only those
 // below b matter (the users' demanded bits; of a mask also x's known zero
 // high bits), becomes the one of the target's lowest immediate cost among
 // those with the same low b bits: zero, one or sign filled above (LLVM's

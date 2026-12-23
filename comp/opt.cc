@@ -395,6 +395,27 @@ static u32 chosenBits(Inst* sel, u32 k, u32 u) {
     return m ? 64u - (u32)__builtin_clzll(m) : 0u;
   return u;
 }
+// x is q + m or p - m, m = d & d >> W - 1 of the exact d = p - q: the smaller
+// or larger one (Expander::exactMinMax); a constant q is d's, negated
+static bool differenceMinMax(u32 W, Inst* x, Inst*& p, Inst*& q) {
+  for (u32 k = x->op == Op::Sub; k < 2; k++) {
+    Inst *m = x->args[k], *o = x->args[1 - k];
+    if (m->op != Op::And)
+      continue;
+    for (u32 j = 0; j < 2; j++) {
+      Inst *d = m->args[j], *s = m->args[1 - j];
+      if (s->op != Op::ShrA || s->args[0] != d || !Opt::isC(s->args[1]) || s->args[1]->imm != W - 1 ||
+          (d->op != Op::Sub && (d->op != Op::Add || !Opt::isC(d->args[1]))))
+        continue;
+      p = d->args[0];
+      q = d->args[1];
+      if (x->op == Op::Sub ? o == p : d->op == Op::Sub ? o == q
+                                                       : Opt::isC(o) && (u64)o->imm == 0 - (u64)q->imm)
+        return true;
+    }
+  }
+  return false;
+}
 // of an address in a register, narrower than it
 Opt::ValBounds pointerBounds(const IRModule& M) {
   return Opt::ValBounds{(u8)(M.ptrSigned ? M.wordBits : M.ptrBits), (u8)(M.ptrBits + !M.ptrSigned)};
@@ -402,14 +423,21 @@ Opt::ValBounds pointerBounds(const IRModule& M) {
 // from the operands' entries of tab, or unknown operands without one
 RIVR_NOINLINE static Opt::ValBounds boundsOfCore(const IRModule& M, Inst* x, const Opt::BoundsEnt* tab) {
   const u32 W = M.wordBits;
-  auto arg = [&](u32 k) -> Opt::ValBounds {
-    Inst* a = x->args[k];
+  auto of = [&](Inst* a) -> Opt::ValBounds {
     return tab && a->ty == IT_W ? tab[a->id].b : Opt::ValBounds{(u8)W, (u8)W};
   };
+  auto arg = [&](u32 k) { return of(x->args[k]); };
   auto bitsOf = [](u64 v) { return v ? 64u - (u32)__builtin_clzll(v) : 0u; };
   auto max2 = [](u32 a, u32 b) { return a > b ? a : b; };
   auto min2 = [](u32 a, u32 b) { return a < b ? a : b; };
   u32 u = W, s = W;
+  if (Inst * p, *q; (x->op == Op::Add || x->op == Op::Sub) && differenceMinMax(W, x, p, q)) {
+    Opt::ValBounds a = of(p), b = of(q);
+    if (Opt::isC(q) && x->op == Op::Add)
+      b = of(x->args[Opt::isC(x->args[1])]);
+    if (a.s < W && b.s < W && !(Opt::isC(q) && x->op == Op::Sub))
+      return Opt::ValBounds{(u8)max2(a.u, b.u), (u8)max2(a.s, b.s)};
+  }
   switch (x->op) {
   case Op::ZExt: {
     Opt::ValBounds a = arg(0);
@@ -759,11 +787,21 @@ RIVR_NOINLINE void Opt::solveBounds(Inst* root) {
         if (v == cur)
           continue;
         e.b = v;
-        for (Inst* u : m->users)
+        auto again = [&](Inst* u) {
           if (!u->dead && u->ty == IT_W && tab[u->id].gen == bGen && tab[u->id].st == IN) {
             tab[u->id].st = QUEUED;
             wl.pushFast(u);
           }
+        };
+        for (Inst* u : m->users) {
+          again(u);
+          // differenceMinMax reads the operands of the difference
+          if (u->op == Op::Sub || u->op == Op::Add)
+            for (Inst* k : u->users)
+              if (k->op == Op::And)
+                for (Inst* y : k->users)
+                  again(y);
+        }
       }
     }
     for (u32 j = first; j < open.n; j++)
