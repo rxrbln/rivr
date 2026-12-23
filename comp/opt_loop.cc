@@ -4612,10 +4612,17 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
     for (Promo& p : ps)
       if (!p.load)
         promoteIn(body, L.P, p.X, p.sz, p.ty, p.tc, p.aux);
-      else if (Inst* x = hoistExpr(L, p.load, L.P); true)
+    // promoteIn numbers the blocks anew
+    L.in.assign(f->blocks.n, 0);
+    for (Block* b : body)
+      L.in[b->id] = 1;
+    for (Promo& p : ps)
+      if (p.load) {
+        Inst* x = hoistExpr(L, p.load, L.P);
         for (Inst* i : acc)
-          if (i != x && !i->dead && sameAddr(i->args[0], p.X))
+          if (i != x && !i->dead && sameAddr(i->args[0], x->args[0]))
             replace(i, x);
+      }
     return true;
   }
   if (chk.n) {
