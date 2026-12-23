@@ -340,10 +340,12 @@ struct Block {
   // SSA construction state
   bool sealed = false;
   bool reachable = false;
-  bool rem = false;  // a remainder loop's block (vector, unrolled loops): not unrolled
+  bool rem : 1;     // a remainder loop's block (vector, unrolled loops): not unrolled
+  bool called : 1;  // a call of several blocks was inlined here (the call heuristic)
   bool isEhPad = false;
   u16 ehPadIdx = 0;  // 1-based index into IRFunc::ehPads, 0 = none
   u16 ehAction = 0;  // 1-based index into IRFunc::ehActions, 0 = cleanup only
+  Block() : rem(false), called(false) {}
   Inst* term() const {
     if (!insts.n)
       return nullptr;

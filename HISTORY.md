@@ -1040,6 +1040,15 @@ Working end to end on all targets:
   CoreMark) for mixed results: i386 CoreMark +0.16% instead of +0.45%,
   linpack +0.23% instead of -0.14%, x86-64 sha256 -0.73% instead of
   -0.50%, Richards 9.5 instead of 11.5 million jumps (in its tasks).
+- A block where a call of several blocks was inlined still counts as calling
+  for the call heuristic (`Block::called`), SQLite -0.4% instructions.
+  At `-O2` a block that only jumps reach starts at a multiple of
+  `jumpAlign()` where that takes at most `jumpPad()` bytes, which nobody
+  runs, else at a multiple of its half; x86: 16 and 10. Both together, on a
+  Pentium 8505 in cycles against GCC: SQLite +8.0% to +5.4% on the P-core,
+  +8.3% to +6.0% on an E-core, for 0.5% (bzip2) to 4.3% (SQLite) more
+  `.text`. Without padding for blocks estimated to run in under 1/8 of the
+  calls most of the gain was lost.
 - Emission bypasses blocks of only a jump (branches go to its target,
   blocks nobody reaches disappear) before it drops jumps to the following
   block and inverts conditional branches over it.

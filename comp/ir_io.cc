@@ -9,7 +9,7 @@
 namespace {
 
 constexpr u8 RVIR_MAGIC[4] = {'R', 'V', 'I', 'R'};
-constexpr u32 RVIR_VERSION = 10;
+constexpr u32 RVIR_VERSION = 11;
 
 enum InstFlag : u8 {
   IF_SIGN = 1u << 0,
@@ -540,6 +540,7 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
   for (u32 bi = 0; bi < nblks; bi++) {
     Block* b = f->blocks[bi];
     b->rem = c.flag(b->rem);
+    b->called = c.flag(b->called);
     c.edges(f, b->preds, nblks);
     c.edges(f, b->succs, nblks);
 

@@ -311,6 +311,7 @@ struct Inliner {
                           F1&& onInst, F2&& keepPred, F3&& wire) {
     for (Block* sb : blocks) {
       Block* nb = bm[sb->id];
+      nb->called |= sb->called;
       if (sb->insts.n)
         nb->insts.reserve(nb->insts.n + sb->insts.n);
       if (sb->preds.n)
@@ -516,6 +517,7 @@ struct Inliner {
     }
 
     // the instructions after the call continue in a new block; g->blocks[0] merges into b
+    b->called = true;
     Block* cont = block(f, b);
     u32 tailN = b->insts.n - (at + 1);
     if (tailN)

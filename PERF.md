@@ -2623,6 +2623,29 @@ the load of the machine, not the address-size prefix. Built without any
 prefix, x32's kernels run at the same speed within the spread (`planar-y`
 30777 and 30537 with it, 29520 and 30984 without).
 
+### C programs against gcc
+
+User-mode cycles of C programs built by rivr's C front end and gcc, both
+`-O2` and static, one run each on 2026-12-23; rivr 02d8c38ff and the same
+with frequency-weighted spilling, shared compares and aligned jump targets
+(new). Pentium Gold 8505: gcc 16.1.0 `-march=nocona`, position-dependent code
+(rivr's x86-64 baseline with `-fno-pie`), zstd without its run-time choice of
+BMI2 (`-DDYNAMIC_BMI2=0`). Snapdragon X1E: gcc 16.1.0, ARMv8.0 of both. The
+cycles of one binary move by up to 3% between runs (zstd `-3` by 10%,
+PCRE2 on the E-core by 7%). Instructions are the Pentium's.
+
+| cycles against gcc | P-core, before | new | E-core, before | new | X1E, before | new | instructions, before | new |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| bzip2 `-9` | +1.4% | +2.0% | -0.8% | -0.5% | +3.8% | +3.9% | -0.3% | -0.7% |
+| Lua 5.5.1 | -0.2% | +0.5% | -1.8% | +1.3% | +5.7% | +2.9% | -0.7% | -2.4% |
+| PCRE2 10.50 | +1.4% | +0.9% | +14.4% | +4.8% | +3.6% | +0.8% | +14.1% | +5.5% |
+| SQLite 3.54.1 | +8.3% | +4.6% | +7.9% | +5.0% | +2.8% | +0.3% | +5.9% | +4.7% |
+| zstd 1.6.0 `-d` | -5.3% | -5.6% | -0.5% | +1.1% | -1.3% | -2.7% | -1.9% | -1.9% |
+| zstd 1.6.0 `-3` | -0.3% | -4.2% | +3.8% | -0.1% | +0.4% | +4.4% | -0.4% | -1.3% |
+
+The aligned jump targets grow SQLite's `.text` from 2.25 to 2.35 MB (gcc
+1.95 MB).
+
 ### rivr, gcc, clang and tcc
 
 Where tcc (Fabrice Bellard's Tiny C Compiler, a single-pass compiler

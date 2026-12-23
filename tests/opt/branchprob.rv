@@ -6,7 +6,7 @@
 // ir-count: 2 p400
 // ir-count: 1 p620
 // ir-count: 1 p685
-// ir-count: 1 p720
+// ir-count: 1 p420
 // ir-count: 1 p458
 // ir-count: 1 p69
 // ir-count: 1 p115
@@ -78,8 +78,9 @@ fn tick(i64 y) {
     ga += y;
 }
 
-// with tick inlined: x < z avoids the return (72%); y <= 100 avoids the
-// call (78%), but the return (72%) and the guard (62%) count against it
+// with tick inlined: x < z avoids the return (72%), and the inlined call
+// (78%) counts against it: 42%; y <= 100 avoids the call (78%), but the
+// return (72%) and the guard (62%) count against it
 pub fn calls(i64 x, i64 z, i64 y) {
     if (x < z)
         tick(y);

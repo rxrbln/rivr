@@ -795,9 +795,12 @@ void Emitter::run() {
   // before its head (970FX User's Manual 6.2: branch targets at fetch block
   // boundaries)
   Vec<u32> host, carry;
+  u32 ja = f.size || f.level < 2 ? 0 : jumpAlign();
+  Vec<u8> apart;  // no code falls into it
+  apart.assign(nb, 0);
   host.assign(nb, ~0u);
   carry.assign(nb + 1, 0);
-  if (fw || la || ll) {
+  if (fw || la || ll || ja) {
     u32 gap = nb;
     bool falls = false, seen = false;
     Vec<u8> used;
@@ -810,7 +813,7 @@ void Emitter::run() {
       if (!lastM)
         continue;
       if (seen && !falls)
-        gap = b;
+        gap = b, apart[b] = 1;
       if ((((fw || ll) && inner[b]) || (la && head[b] && b && !f.blocks[b].rem)) && !used[gap]) {
         used[gap] = 1;
         host[b] = gap;
@@ -905,6 +908,9 @@ void Emitter::run() {
         u32 p = (la - (base + pos) % la) % la;
         if (p <= lp)
           pad[b] = p;
+      } else if (ja && apart[b] && !carry[b]) {
+        u32 p = (ja - (base + pos) % ja) % ja;
+        pad[b] = p <= jumpPad() ? p : p % (ja / 2);
       }
       pad[b] += carry[b];
       // the line placement settles in a few rounds, then stays

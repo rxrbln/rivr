@@ -7071,6 +7071,8 @@ bool Opt::narrowDivisions() {
 }
 
 bool Opt::calls(Block* b) {
+  if (b->called)
+    return true;
   for (Inst* i : b->insts)
     if (!i->dead && isMemBarrier(i->op))
       return true;

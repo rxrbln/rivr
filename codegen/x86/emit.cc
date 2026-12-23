@@ -2530,6 +2530,9 @@ struct X64Emitter : Emitter {
   // 64-byte op-cache window so denser loops split across two windows
   u32 loopAlign() override { return 16; }
   u32 loopPad() override { return 15; }
+  // branch targets 16-byte aligned (Intel Optimization Reference Manual)
+  u32 jumpAlign() override { return 16; }
+  u32 jumpPad() override { return 10; }
   u32 loopLine() override { return 64; }
   u32 loopLineOps() override { return m32 ? 0 : 12; }
   // the SDM's recommended multi-byte nops
