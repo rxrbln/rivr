@@ -24,40 +24,42 @@ bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
 // C23's and C++'s
 #define C23_KEYWORDS(X) \
   X(bool)               \
-  X(true) X(false) X(nullptr) X(static_assert) X(constexpr) X(alignof) X(alignas) X(thread_local) X(typeof_unqual)
+  X(true)               \
+  X(false) X(nullptr) X(static_assert) X(constexpr) X(alignof) X(alignas) X(thread_local) X(typeof_unqual)
 
-#define CXX_KEYWORDS(X)   \
-  X(class)                \
-  X(public)               \
-  X(private)              \
-  X(protected)            \
-  X(this)                 \
-  X(virtual)              \
-  X(namespace)            \
-  X(using)                \
-  X(new)                  \
-  X(delete)               \
-  X(operator)             \
-  X(template)             \
-  X(typename)             \
-  X(explicit)             \
-  X(mutable)              \
-  X(friend)               \
-  X(static_cast)          \
-  X(reinterpret_cast)     \
-  X(const_cast)           \
-  X(dynamic_cast)         \
-  X(typeid)               \
-  X(try)                  \
-  X(catch)                \
-  X(throw)                \
-  X(consteval)            \
-  X(constinit)            \
-  X(decltype)             \
-  X(__decltype)           \
-  X(noexcept)             \
-  X(char8_t)              \
-  X(char16_t) X(char32_t) \
+#define CXX_KEYWORDS(X) \
+  X(class)              \
+  X(public)             \
+  X(private)            \
+  X(protected)          \
+  X(this)               \
+  X(virtual)            \
+  X(namespace)          \
+  X(using)              \
+  X(new)                \
+  X(delete)             \
+  X(operator)           \
+  X(template)           \
+  X(typename)           \
+  X(explicit)           \
+  X(mutable)            \
+  X(friend)             \
+  X(static_cast)        \
+  X(reinterpret_cast)   \
+  X(const_cast)         \
+  X(dynamic_cast)       \
+  X(typeid)             \
+  X(try)                \
+  X(catch)              \
+  X(throw)              \
+  X(consteval)          \
+  X(constinit)          \
+  X(decltype)           \
+  X(__decltype)         \
+  X(noexcept)           \
+  X(char8_t)            \
+  X(char16_t)           \
+  X(char32_t)           \
       X(wchar_t) X(concept) X(requires)
 
 enum Kw : u8 {
@@ -177,7 +179,8 @@ struct CxxSpec {
 };
 
 struct CxxVarSpec : CxxSpec {
-  u32 initTok = 0;
+  u32 typeTok = 0;  // of the whole declaration
+  u32 initTok = 0;  // its '=', '{' or ';'
 };
 
 template <class V>
@@ -238,16 +241,14 @@ struct CxxVarTmpl {
   Sym name = 0;
   CxxScope* scope = nullptr;
   Vec<CxxTmplParam> params;
-  u32 typeTok = 0;
-  u32 initTok = 0;
+  u32 typeTok = 0;  // 0: a concept
+  u32 initTok = 0;  // of a variable: its '=', '{' or ';', of a concept after the '='
+  const CxxBinds* outer = nullptr;
+  bool defined = false;  // a static member, outside of its class
   Loc loc;
   Vec<CxxVarSpec*> specs;
-  Vec<Pair<Sym, Ent*>> instances;
+  Vec<Vec<CxxTmplArg>*> declared;  // the arguments of instances used before the definition
   SymMap<Ent*> instMap;
-  void addInst(Sym k, Ent* e) {
-    instances.push(makePair(k, e));
-    instMap.set(k, e);
-  }
 };
 
 struct CxxOutOfLineMember {
@@ -413,9 +414,9 @@ struct CxxFunc {
   Vec<Sym> emptyPacks;  // parameter pack names expanded with 0 arguments
   CxxBinds tmplBindings;
   const CxxBinds* outer = nullptr;  // the class template's, where its definition names them differently
-  u32 initListTok = 0;  // ctor initializer list start (':' token), 0 if none
-  u32 bodyTok = 0;      // deferred inline body '{' token, 0 if none
-  u32 reqTok = 0;       // trailing requires clause token, 0 if none
+  u32 initListTok = 0;              // ctor initializer list start (':' token), 0 if none
+  u32 bodyTok = 0;                  // deferred inline body '{' token, 0 if none
+  u32 reqTok = 0;                   // trailing requires clause token, 0 if none
   Loc loc;
 };
 
@@ -444,7 +445,7 @@ struct Member_ {
   u32 bits = 0;
   u32 runLo = 0, runHi = 0;  // the bytes it and the bit-fields next to it may be stored with
   u32 align = 0;             // explicit member alignment (_Alignas / __attribute__((aligned)))
-  u8 rank = 0;    // C, as Expr::cRank
+  u8 rank = 0;               // C, as Expr::cRank
   bool isBit = false;
   bool packed = false;
   bool isRef = false;
@@ -651,6 +652,8 @@ struct Declor {
   bool isPure = false;
   bool ownParams = false;  // a parameter list of its own follows the name
   u32 lenTok = 0;          // of a parameter's array, in C
+  Sym instLink = 0;        // the symbol of an instance of a variable template
+  Ent* instEnt = nullptr;  // out: it
   bool isDtor = false;
   bool isOp = false;
   bool noexc = false;             // 'noexcept' without a condition or 'throw()'
@@ -671,7 +674,7 @@ struct Spec {
   Sym section = 0;
   bool weak = false;
   Sym cleanup = 0;  // GNU C: the function called at the end of a variable's scope
-  u32 mode = 0;  // bytes of __attribute__((mode)), of a typedef
+  u32 mode = 0;     // bytes of __attribute__((mode)), of a typedef
   CxxClassTmpl* ctadTmpl = nullptr;
   u8 store = K_NONE, rank = 0;
 };
@@ -941,8 +944,8 @@ struct CParser {
     Var* v;
     Func *get, *init;
   };
-  Vec<TlsVar> tlsVars;    // those with a Var::tlsGet at first
-  Vec<Stmt*> tlsInits;    // what tlsInitFn runs once in a thread
+  Vec<TlsVar> tlsVars;  // those with a Var::tlsGet at first
+  Vec<Stmt*> tlsInits;  // what tlsInitFn runs once in a thread
   Func* tlsInitFn = nullptr;
   Vec<Stmt*> repeatedInits;  // an inline variable is initialized once, by its first file
   Vec<Stmt*>& globalInits(Extern* x) { return x && x->elsewhere ? repeatedInits : cxxGlobalInits; }
@@ -4226,6 +4229,13 @@ struct CParser {
   bool cxxCheckParamConcepts(const Vec<CxxTmplParam>& params, const Vec<CxxTmplArg>& deduced, CxxScope* scope,
                              const Loc& l, CStruct* ownerCls = nullptr);
   Ent* instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Loc& l);
+  u32 cxxAngleStart(u32 i) const;
+  void cxxVarArgs(const CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Loc& l);
+  void cxxBindVarTmpl(CxxVarTmpl* vt, bool inClass);
+  Expr* cxxConceptValue(u32 tok, Type* t, const Loc& l);
+  Sym mangleVarInst(const CxxVarTmpl* vt, const Vec<CxxTmplArg>& args) const;
+  Ent* cxxDefineVarInst(CxxVarTmpl* vt, const Vec<CxxTmplArg>& args, Declor& d, Spec& sp);
+  bool cxxVarTemplate(CxxScope* sc, Vec<CxxTmplParam>& params, u32 reqTok, bool inClass, const Loc& l);
   bool inOutOfLineReplay = false;
   CStruct* replayClass = nullptr;
   const CxxBinds* replayOuter = nullptr;

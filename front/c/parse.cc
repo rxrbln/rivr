@@ -4843,7 +4843,9 @@ void CParser::cleanup(Sym name, Sym f, const Loc& l, Vec<Stmt*>& out) {
 void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   bool named = key() == K___asm__;
   Sym link = asmName(d.name);
-  if (cxx && !out) {
+  if (d.instLink) {
+    link = d.instLink;
+  } else if (cxx && !out) {
     CxxScope* vsc = d.qualScope ? d.qualScope : curNs;
     link = mangleGlobal(d.name, vsc, d.ty);
   }
@@ -4915,7 +4917,8 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     d.ty = cxxAutoType(d.ty, autoInit->ty->unqual(), d.loc);
   }
   CxxScope* vsc = cxx && !out ? (d.qualScope ? d.qualScope : curNs) : nullptr;
-  Ent* old = (cxx && !out && vsc) ? vsc->findEnt(d.name) : get(names, d.name);
+  Ent* old = d.instLink ? nullptr : (cxx && !out && vsc) ? vsc->findEnt(d.name)
+                                                         : get(names, d.name);
   Extern* x = nullptr;
   Var* v = nullptr;
   if (old && old->k == Ent::Var_ && old->var->global && (old->depth == depth || out || (cxx && vsc))) {
@@ -4958,7 +4961,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     cError(d.loc, "'%s' is declared with another type", S(d.name));
   // the type as declared here, with the length known from before
   Ent* e = nullptr;
-  if (cxx && !out && vsc && (vsc->isClass || vsc != globalNs)) {
+  if (d.instLink || (cxx && !out && vsc && (vsc->isClass || vsc != globalNs))) {
     if (old) {
       e = old;
     } else {
@@ -4969,7 +4972,10 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
       e->loc = d.loc;
       e->var = v;
       e->cnst = d.cnst;
-      vsc->setEnt(d.name, e);
+      if (d.instLink)
+        d.instEnt = e;
+      else
+        vsc->setEnt(d.name, e);
     }
   } else {
     e = bind(d.name, Ent::Var_, d.ty->kind == Type::Array && !d.ty->len ? v->ty : d.ty, d.loc);

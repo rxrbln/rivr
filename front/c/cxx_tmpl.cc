@@ -1529,7 +1529,7 @@ bool CParser::cxxCheckParamConcepts(const Vec<CxxTmplParam>& params, const Vec<C
   return ok;
 }
 
-Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Loc& l) {
+void CParser::cxxVarArgs(const CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Loc& l) {
   bool hasPack = vt->params.n && vt->params[vt->params.n - 1].isPack;
   if (!hasPack && args.n > vt->params.n)
     cError(l, "too many template arguments for variable template '%s'", S(vt->name));
@@ -1540,6 +1540,11 @@ Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Lo
     args.push(cxxEvalTmplDefault(p, vt->params, args, vt->scope));
   }
   cxxTypeValues(vt->params, args);
+}
+
+Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Loc& l) {
+  bool hasPack = vt->params.n && vt->params[vt->params.n - 1].isPack;
+  cxxVarArgs(vt, args, l);
   Sym key = mangleTmplArgs(args);
   if (Ent* cached = vt->instMap.find(key))
     return cached;
@@ -1553,18 +1558,14 @@ Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Lo
       return e;
     }
   activeVarTmpls.push(makePair(vt, key));
-  struct VarTmplGuard {
-    Vec<Pair<CxxVarTmpl*, Sym>>& v;
-    ~VarTmplGuard() { v.pop(); }
-  } vtGuard{activeVarTmpls};
-  TokPos savedPos = savePos();
-  CxxScope* savedNs = curNs;
-  CStruct* savedCls = curClass;
-  curNs = vt->scope;
+  SavedFnState sv(*this);
+  curNs = cxxNamespaceOf(vt->scope);
   curClass = vt->scope && vt->scope->isClass ? vt->scope->cls : nullptr;
+  if (!vt->typeTok)
+    fn = sv.fn;
   CxxBinds chosenBindings;
   CxxVarSpec* chosenSpec = cxxPickSpec(vt->specs, vt->params, vt->scope, args, key, chosenBindings, l);
-  u32 mark = cxxEnter(vt->scope);
+  u32 mark = cxxEnter(vt->scope, vt->outer);
   if (chosenSpec) {
     for (const auto& b : chosenBindings)
       cxxBindTmplArg(b.first, b.second, chosenSpec->loc);
@@ -1581,98 +1582,99 @@ Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Lo
       cxxBindTmplArg(vt->params[fixedN].name, pk, vt->loc);
     }
   }
-  Spec sp;
-  if (vt->typeTok) {
-    at = vt->typeTok;
-    pendingGt = false;
-    inTmplArg = false;
+  Ent* e;
+  if (!vt->typeTok) {
+    e = A.make<Ent>();
+    e->k = Ent::Enum;
+    e->ty = types.tbool;
+    e->val = (i64)cxxConceptValue(vt->initTok, types.tbool, l)->ival;
+    e->loc = l;
+  } else {
+    Spec sp;
+    Declor d;
+    at = chosenSpec ? chosenSpec->typeTok : vt->typeTok;
     specifiers(sp);
-  } else {
-    sp.ty = types.tbool;
-    sp.isConstexpr = true;
-    sp.cnst = true;
-  }
-  u32 itok = chosenSpec ? chosenSpec->initTok : vt->initTok;
-  Expr* iv = nullptr;
-  if (itok) {
-    at = itok;
-    pendingGt = false;
-    inTmplArg = false;
-    if (!vt->typeTok) {
-      // C++20 concept: substitution failure evaluates to false
-      u32 savedParseDepth = parseDepth;
-      u32 savedDepth = depth;
-      u32 savedBlockUsedNs = blockUsedNs.n;
-      u32 instMark = sfinaeInsts.n;
-      u32 savedUneval = unevalDepth;
-      u32 smark = enter();
-      CTry jb;
-      CTry* prevJmp = cSfinaeJmp;
-      cSfinaeJmp = &jb;
-      volatile bool ok = false;
-      if (setjmp(jb.buf) == 0) {
-        iv = foldConst(assignment());
-        ok = true;
-      }
-      cSfinaeJmp = prevJmp;
-      unevalDepth = savedUneval;
-      parseDepth = savedParseDepth;
-      if (!ok) {
-        rollbackSfinaeInsts(instMark);
-        iv = num(0, types.tbool, l);
-      } else {
-        sfinaeInsts.resize(instMark);
-      }
-      leave(smark);
-      depth = savedDepth;
-      blockUsedNs.resize(savedBlockUsedNs);
-    } else if (accept(T_LBRACE)) {
-      iv = k() == T_RBRACE ? zero(sp.ty, l) : foldConst(assignment());
-      expect(T_RBRACE);
-    } else {
-      iv = foldConst(assignment());
+    declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
+    at = chosenSpec ? chosenSpec->initTok : vt->initTok;
+    if (sp.store == K_static && vt->scope->isClass)
+      sp.store = K_NONE;
+    if (k() == T_SEMI && vt->scope->isClass && !sp.inl && !vt->defined) {
+      sp.store = K_extern;
+      Vec<CxxTmplArg>* as = A.make<Vec<CxxTmplArg>>();
+      for (const CxxTmplArg& a : args)
+        as->push(a);
+      vt->declared.push(as);
     }
-  } else {
-    iv = zero(sp.ty, l);
+    sp.inl = true;
+    d.loc = vt->loc;
+    e = cxxDefineVarInst(vt, args, d, sp);
   }
   leave(mark);
-  curClass = savedCls;
-  curNs = savedNs;
-  restorePos(savedPos);
-  Ent* e = A.make<Ent>();
-  if ((sp.cnst || sp.isConstexpr) && iv->k == EK::Int) {
-    e->k = Ent::Enum;
-    e->ty = sp.ty;
-    e->val = (i64)iv->ival;
-    e->loc = l;
-  } else {
-    StrBuf nm;
-    nm.put("_Z");
-    if (vt->scope && vt->scope != globalNs) {
-      nm.put('N');
-      mangleScopeChain(nm, vt->scope);
-      mangleNamePart(nm, S(vt->name));
-      nm.put(S(key)).put('E');
-    } else {
-      mangleNamePart(nm, S(vt->name));
-      nm.put(S(key));
-    }
-    Var* gv = global(nm.intern(), sp.ty, l);
-    gv->pub = false;
-    gv->mut = !(sp.cnst || sp.isConstexpr);
-    Expr* civ = constant(iv);
-    if ((sp.cnst || sp.isConstexpr) &&
-        (civ->k == EK::Int || civ->k == EK::Float || civ->k == EK::StructLit || civ->k == EK::ArrayLit))
-      gv->value = civ;
-    addGlobal(gv, civ);
-    e->k = Ent::Var_;
-    e->ty = sp.ty;
-    e->cnst = sp.cnst || sp.isConstexpr;
-    e->var = gv;
-    e->loc = l;
-  }
-  vt->addInst(key, e);
+  activeVarTmpls.pop();
+  vt->instMap.set(key, e);
   return e;
+}
+
+// the value of a concept's definition at tok: false where the substitution fails
+Expr* CParser::cxxConceptValue(u32 tok, Type* t, const Loc& l) {
+  at = tok;
+  Expr* iv = nullptr;
+  u32 savedParseDepth = parseDepth;
+  u32 savedDepth = depth;
+  u32 savedBlockUsedNs = blockUsedNs.n;
+  u32 instMark = sfinaeInsts.n;
+  u32 savedUneval = unevalDepth;
+  u32 smark = enter();
+  CTry jb;
+  CTry* prevJmp = cSfinaeJmp;
+  cSfinaeJmp = &jb;
+  volatile bool ok = false;
+  if (setjmp(jb.buf) == 0) {
+    iv = foldConst(assignment());
+    ok = true;
+  }
+  cSfinaeJmp = prevJmp;
+  unevalDepth = savedUneval;
+  parseDepth = savedParseDepth;
+  if (!ok) {
+    rollbackSfinaeInsts(instMark);
+    iv = num(0, t, l);
+  } else {
+    sfinaeInsts.resize(instMark);
+  }
+  leave(smark);
+  depth = savedDepth;
+  blockUsedNs.resize(savedBlockUsedNs);
+  return iv;
+}
+
+Sym CParser::mangleVarInst(const CxxVarTmpl* vt, const Vec<CxxTmplArg>& args) const {
+  StrBuf b;
+  MangleSubs subs;
+  const bool nested = vt->scope && vt->scope != globalNs && !mangleIsDirectStd(vt->scope);
+  b.put(nested ? "_ZN" : "_Z");
+  mangleTmplName(b, vt->scope, vt->name, &subs, 0);
+  b.put('I');
+  for (const CxxTmplArg& a : args)
+    mangleTmplArgOne(b, a, &subs);
+  b.put('E');
+  if (nested)
+    b.put('E');
+  return b.intern();
+}
+
+// the instance or explicit specialization of vt that d declares, at its initializer
+Ent* CParser::cxxDefineVarInst(CxxVarTmpl* vt, const Vec<CxxTmplArg>& args, Declor& d, Spec& sp) {
+  if (sp.isConstexpr)
+    d.cnst = true;
+  d.name = vt->name;
+  d.qualScope = vt->scope;
+  d.instLink = mangleVarInst(vt, args);
+  for (const CxxTmplArg& a : args)
+    if (cxxInternal(a))
+      sp.store = sp.store == K_extern ? sp.store : (u8)K_static;
+  variable(d, sp, nullptr);
+  return d.instEnt;
 }
 
 bool CParser::cxxPacksIn(u32 s, u32 e, Packs& p) const {
@@ -3160,29 +3162,11 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
   CStruct* owner = (qsc && qsc->isClass) ? qsc->cls : (inClass ? curClass : nullptr);
   Loc nl = loc();
   Sym nm = key() == K_operator ? parseOperatorName() : ident("function template specialization name");
-  if (Ent* specEnt = cxxLookupInScope(fsc, nm, false);
-      specEnt && specEnt->k == Ent::VarTmpl && specEnt->vtmpl && k() == T_LT) {
-    Vec<CxxTmplArg> vargs;
-    parseTemplateArgs(vargs, &specEnt->vtmpl->params);
-    if (accept(T_ASSIGN)) {
-      Expr* iv = foldConst(assignment());
-      expect(T_SEMI);
-      Sym key = mangleTmplArgs(vargs);
-      Ent* ve = A.make<Ent>();
-      ve->k = Ent::Var_;
-      ve->ty = retTy;
-      ve->cnst = retConst;
-      Var* v = newVar(strtab.internf("%s_%s", S(nm), S(key)), retTy, nl);
-      v->global = true;
-      v->value = iv;
-      ve->var = v;
-      specEnt->vtmpl->addInst(key, ve);
-      return;
-    }
-  }
+  Ent* ve = cxxLookupInScope(fsc, nm, false);
+  CxxVarTmpl* vt = ve && ve->k == Ent::VarTmpl ? ve->vtmpl : nullptr;
   Vec<CxxTmplArg> explArgs;
   if (k() == T_LT)
-    parseTemplateArgs(explArgs);
+    parseTemplateArgs(explArgs, vt ? &vt->params : nullptr);
   Declor d;
   d.name = nm;
   d.loc = nl;
@@ -3195,31 +3179,15 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
   curClass = savedCls;
   d.cnst = retConst;
   if (!isFnType(d.ty)) {
-    Ent* ov = cxxLookupInScope(fsc, nm, false);
-    if (ov && ov->k == Ent::VarTmpl && (k() == T_ASSIGN || k() == T_LBRACE)) {
-      Expr* iv = nullptr;
-      if (accept(T_ASSIGN)) {
-        iv = foldConst(assignment());
+    if (vt) {
+      cxxVarArgs(vt, explArgs, nl);
+      if (inst) {
+        instantiateVarTmpl(vt, explArgs, nl);
       } else {
-        expect(T_LBRACE);
-        iv = k() != T_RBRACE ? foldConst(assignment()) : num(0, d.ty, nl);
-        expect(T_RBRACE);
+        sp.inl |= retConst || sp.isConstexpr;
+        vt->instMap.set(mangleTmplArgs(explArgs), cxxDefineVarInst(vt, explArgs, d, sp));
       }
       expect(T_SEMI);
-      Sym key = mangleTmplArgs(explArgs);
-      Ent* e = A.make<Ent>();
-      if ((sp.cnst || sp.isConstexpr) && iv->k == EK::Int) {
-        e->k = Ent::Enum;
-        e->ty = d.ty;
-        e->val = (i64)iv->ival;
-        e->loc = nl;
-      } else {
-        e->k = Ent::Var_;
-        e->ty = d.ty;
-        e->cnst = sp.cnst || sp.isConstexpr;
-        e->loc = nl;
-      }
-      ov->vtmpl->addInst(key, e);
       return;
     }
     if (owner) {
@@ -3286,6 +3254,125 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
   return;
 }
 
+static bool cxxTakesParens(u16 kw) {
+  return kw == K_decltype || kw == K___decltype || kw == K_alignas || kw == K___attribute__;
+}
+
+// where the '<' is that token i closes
+u32 CParser::cxxAngleStart(u32 i) const {
+  u32 open = toks[i].k == T_SHR ? 2 : 1;
+  while (i-- > 0 && open)
+    open += toks[i].k == T_SHR ? 2 : toks[i].k == T_GT ? 1
+                                 : toks[i].k == T_LT   ? -1
+                                                       : 0;
+  return i + 1;
+}
+
+// template <...> [static] [constexpr] Type name [= expr];, of a specialization name<..>, of a member A::name
+bool CParser::cxxVarTemplate(CxxScope* sc, Vec<CxxTmplParam>& params, u32 reqTok, bool inClass, const Loc& l) {
+  u32 end = at, nameEnd = 0;
+  while (end < toks.n) {
+    u16 tk = toks[end].k, kwd = kwAt(end);
+    if (tk == T_ASSIGN || tk == T_LBRACE || tk == T_SEMI)
+      break;
+    if (kwd == K_operator || (tk == T_LPAREN && !(end > at && cxxTakesParens(kwAt(end - 1)))))
+      return false;
+    if (tk == T_LBRACK && end > at && toks[end - 1].k == T_IDENT)
+      nameEnd = end;
+    end = tk == T_LPAREN || tk == T_LBRACK                       ? skipGroup(end)
+          : tk == T_LT && end > at && toks[end - 1].k == T_IDENT ? skipAngleBrackets(end)
+                                                                 : end + 1;
+  }
+  if (!nameEnd)
+    nameEnd = end;
+  if (end >= toks.n || nameEnd < at + 2)
+    return false;
+  const u32 start = at;
+  u32 nm = nameEnd - 1;
+  const bool spec = toks[nm].k == T_GT || toks[nm].k == T_SHR;
+  if (spec)
+    nm = cxxAngleStart(nm) - 1;
+  if (nm <= at || toks[nm].k != T_IDENT || kwAt(nm))
+    return false;
+  // the scope that qualifies the name
+  u32 q = nm;
+  while (q > at && toks[q - 1].k == C_DCOLON) {
+    q--;
+    if (q > at && (toks[q - 1].k == T_GT || toks[q - 1].k == T_SHR))
+      q = cxxAngleStart(q - 1);
+    if (q > at && toks[q - 1].k == T_IDENT && !kwAt(q - 1))
+      q--;
+  }
+  Ent* ve = nullptr;
+  if (q < nm) {
+    CxxScope* qsc = nullptr;
+    u32 off = 0;
+    if (peekScopePrefix(q - at, qsc, off))
+      ve = qsc->findEnt(toks[nm].s);
+  } else if (spec) {
+    ve = cxxLookupInScope(sc, toks[nm].s, false);
+    if (!ve)
+      ve = cxxLookupName(toks[nm].s);
+  }
+  CxxVarTmpl* vt = ve && ve->k == Ent::VarTmpl ? ve->vtmpl : nullptr;
+  if ((q < nm || spec) && !vt)
+    cError(toks[nm].loc, "'%s' is not a variable template", S(toks[nm].s));
+  at = cxxFindTop(T_SEMI, end, toks.n);
+  expect(T_SEMI);
+  if (spec) {
+    CxxVarSpec* vsp = A.make<CxxVarSpec>();
+    vsp->params = std::move(params);
+    vsp->reqTok = reqTok;
+    vsp->specArgsStart = nm + 1;
+    vsp->specArgsEnd = nameEnd;
+    vsp->typeTok = start;
+    vsp->initTok = end;
+    vsp->loc = l;
+    vt->specs.push(vsp);
+    return true;
+  }
+  const bool member = vt;
+  if (!vt)
+    vt = A.make<CxxVarTmpl>();
+  if (!member || !vt->defined) {
+    vt->params = std::move(params);
+    vt->typeTok = start;
+    vt->initTok = end;
+    vt->loc = toks[nm].loc;
+    vt->defined = member;
+    vt->outer = inOutOfLineReplay ? replayOuter : nullptr;
+  }
+  if (member) {
+    TokPos sv = savePos();
+    for (Vec<CxxTmplArg>* a : vt->declared) {
+      vt->instMap.set(mangleTmplArgs(*a), nullptr);
+      instantiateVarTmpl(vt, *a, vt->loc);
+    }
+    vt->declared.clear();
+    restorePos(sv);
+    return true;
+  }
+  vt->name = toks[nm].s;
+  vt->scope = sc;
+  cxxBindVarTmpl(vt, inClass);
+  return true;
+}
+
+void CParser::cxxBindVarTmpl(CxxVarTmpl* vt, bool inClass) {
+  Ent* e = A.make<Ent>();
+  e->k = Ent::VarTmpl;
+  e->vtmpl = vt;
+  e->depth = depth;
+  e->loc = vt->loc;
+  vt->scope->setEnt(vt->name, e);
+  if (!inClass && vt->scope == globalNs) {
+    if (names.n <= vt->name)
+      names.resize(vt->name + 1);
+    undo.push(Undo{vt->name, false, names[vt->name]});
+    names[vt->name] = e;
+  }
+}
+
 void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
   Loc l = loc();
   at++;  // consume 'template'
@@ -3330,18 +3417,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
       at++;
     }
     expect(T_SEMI);
-    Ent* e = A.make<Ent>();
-    e->k = Ent::VarTmpl;
-    e->vtmpl = vt;
-    e->depth = depth;
-    e->loc = l;
-    sc->setEnt(name, e);
-    if (!inClass && sc == globalNs) {
-      if (names.n <= name)
-        names.resize(name + 1);
-      undo.push(Undo{name, false, names[name]});
-      names[name] = e;
-    }
+    cxxBindVarTmpl(vt, inClass);
     return;
   }
 
@@ -3570,142 +3646,8 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
   }
 
   // 2b. Variable template: template <...> [static] [constexpr] Type name = expr;
-  if (params.n > 0) {
-    u32 scan = at;
-    u32 eqPos = 0;
-    u32 par = 0, ang = 0;
-    bool sawParen = false;
-    while (scan < toks.n && toks[scan].k != T_LBRACE && toks[scan].k != T_SEMI) {
-      u16 tk = toks[scan].k;
-      if (tk == T_LPAREN) {
-        if (par == 0 && ang == 0)
-          sawParen = true;
-        par++;
-      } else if (tk == T_RPAREN && par > 0) {
-        par--;
-      } else if (par == 0) {
-        if (tk == T_LT && !(scan > at && toks[scan - 1].k == T_IDENT && toks[scan - 1].s < kw.n && kw[toks[scan - 1].s] == K_operator))
-          ang++;
-        else if (tk == T_GT && ang > 0)
-          ang--;
-        else if (tk == T_SHR && ang > 0)
-          ang = ang >= 2 ? ang - 2 : 0;
-        else if (tk == T_ASSIGN && ang == 0) {
-          eqPos = scan;
-          break;
-        }
-      }
-      scan++;
-    }
-    if (!sawParen && !eqPos && scan < toks.n && toks[scan].k == T_LBRACE && scan > at &&
-        toks[scan - 1].k == T_IDENT) {
-      Sym name = toks[scan - 1].s;
-      CxxVarTmpl* vt = A.make<CxxVarTmpl>();
-      vt->name = name;
-      vt->scope = sc;
-      vt->params = std::move(params);
-      vt->typeTok = at;
-      vt->initTok = 0;
-      vt->loc = l;
-      at = scan;
-      skipBraces();
-      accept(T_SEMI);
-      Ent* e = A.make<Ent>();
-      e->k = Ent::VarTmpl;
-      e->vtmpl = vt;
-      e->depth = depth;
-      e->loc = l;
-      sc->setEnt(name, e);
-      if (!inClass && sc == globalNs) {
-        if (names.n <= name)
-          names.resize(name + 1);
-        undo.push(Undo{name, false, names[name]});
-        names[name] = e;
-      }
-      return;
-    }
-    if (eqPos && !sawParen && eqPos > at && (toks[eqPos - 1].k == T_GT || toks[eqPos - 1].k == T_SHR)) {
-      // Partial specialization of variable template: template<...> Type name<pat...> = expr;
-      u32 angEnd = eqPos - 1;
-      u32 angStart = angEnd;
-      u32 angD = toks[angEnd].k == T_SHR ? 2 : 1;
-      while (angStart > at && angD > 0) {
-        angStart--;
-        if (toks[angStart].k == T_GT)
-          angD++;
-        else if (toks[angStart].k == T_SHR)
-          angD += 2;
-        else if (toks[angStart].k == T_LT)
-          angD--;
-      }
-      CxxVarTmpl* vt = nullptr;
-      if (angStart > at && toks[angStart - 1].k == T_IDENT) {
-        Ent* ve = cxxLookupInScope(sc, toks[angStart - 1].s, false);
-        if (!ve)
-          ve = cxxLookupName(toks[angStart - 1].s);
-        if (ve && ve->k == Ent::VarTmpl)
-          vt = ve->vtmpl;
-      }
-      at = eqPos + 1;
-      u32 vnest = 0;
-      while (at < toks.n && (vnest || k() != T_SEMI)) {
-        if (k() == T_LPAREN || k() == T_LBRACK || k() == T_LBRACE)
-          vnest++;
-        else if ((k() == T_RPAREN || k() == T_RBRACK || k() == T_RBRACE) && vnest > 0)
-          vnest--;
-        at++;
-      }
-      expect(T_SEMI);
-      if (vt) {
-        CxxVarSpec* vsp = A.make<CxxVarSpec>();
-        vsp->params = std::move(params);
-        vsp->reqTok = reqTok;
-        vsp->specArgsStart = angStart;
-        vsp->specArgsEnd = eqPos;
-        vsp->initTok = eqPos + 1;
-        vsp->loc = l;
-        vt->specs.push(vsp);
-      }
-      return;
-    }
-    u32 nameEnd = eqPos ? eqPos : (!sawParen && scan < toks.n && toks[scan].k == T_SEMI ? scan : 0);
-    if (nameEnd && !sawParen && nameEnd > at && toks[nameEnd - 1].k == T_IDENT &&
-        !(toks[nameEnd - 1].s < kw.n && kw[toks[nameEnd - 1].s] == K_operator)) {
-      Sym name = toks[nameEnd - 1].s;
-      CxxVarTmpl* vt = A.make<CxxVarTmpl>();
-      vt->name = name;
-      vt->scope = sc;
-      vt->params = std::move(params);
-      vt->typeTok = at;
-      vt->initTok = eqPos ? eqPos + 1 : 0;
-      vt->loc = l;
-      at = eqPos ? eqPos + 1 : nameEnd;
-      if (eqPos) {
-        u32 vnest = 0;
-        while (at < toks.n && (vnest || k() != T_SEMI)) {
-          if (k() == T_LPAREN || k() == T_LBRACK || k() == T_LBRACE)
-            vnest++;
-          else if ((k() == T_RPAREN || k() == T_RBRACK || k() == T_RBRACE) && vnest > 0)
-            vnest--;
-          at++;
-        }
-      }
-      expect(T_SEMI);
-      Ent* e = A.make<Ent>();
-      e->k = Ent::VarTmpl;
-      e->vtmpl = vt;
-      e->depth = depth;
-      e->loc = l;
-      sc->setEnt(name, e);
-      if (!inClass && sc == globalNs) {
-        if (names.n <= name)
-          names.resize(name + 1);
-        undo.push(Undo{name, false, names[name]});
-        names[name] = e;
-      }
-      return;
-    }
-  }
+  if (params.n > 0 && cxxVarTemplate(sc, params, reqTok, inClass, l))
+    return;
 
   // 3. Explicit function template specialization: template <> ret name<args>(params) { ... }
   if (params.n == 0) {
