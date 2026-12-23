@@ -113,7 +113,38 @@ pub fn i64 execvp(*u8 cmd, **u8 argv, **u8 envp) {
 }
 
 // Return a child PID to callers that need to poll or collect resource usage.
-pub fn i64 start_command(*u8 cmd, **u8 argv, **u8 envp) {
+pub fn i64 start_command(*u8 cmd, **u8 argv, **u8 envp) return start_with(cmd, argv, envp, stdin,
+    stdout);
+
+// start_command with the child's standard input written through *to and its
+// output read through *from
+pub fn i64 start_piped(*u8 cmd, **u8 argv, **u8 envp, *i64 to, *i64 from) {
+    [2]i32 input, output;
+    i64 r = pipe(&input[0]);
+    if (r < 0)
+        return r;
+    r = pipe(&output[0]);
+    if r < 0 {
+        close(input[0] as i64);
+        close(input[1] as i64);
+        return r;
+    }
+    fcntl(input[1] as i64, F_SETFD, FD_CLOEXEC);
+    fcntl(output[0] as i64, F_SETFD, FD_CLOEXEC);
+    i64 pid = start_with(cmd, argv, envp, input[0] as i64, output[1] as i64);
+    close(input[0] as i64);
+    close(output[1] as i64);
+    if pid < 0 {
+        close(input[1] as i64);
+        close(output[0] as i64);
+        return pid;
+    }
+    *to = input[1] as i64;
+    *from = output[0] as i64;
+    pid
+}
+
+fn i64 start_with(*u8 cmd, **u8 argv, **u8 envp, i64 input, i64 output) {
     [2]i32 errp;
     bool has_pipe = pipe(&errp[0]) == 0;
     if has_pipe {
@@ -131,6 +162,14 @@ pub fn i64 start_command(*u8 cmd, **u8 argv, **u8 envp) {
     if pid == 0 {
         if (has_pipe)
             close(errp[0] as i64);
+        if input != stdin {
+            dup2(input, stdin);
+            close(input);
+        }
+        if output != stdout {
+            dup2(output, stdout);
+            close(output);
+        }
         i64 r = execvp(cmd, argv, envp);
         if has_pipe {
             write(errp[1] as i64, (&r) as *u8, sizeof(r) as i64);

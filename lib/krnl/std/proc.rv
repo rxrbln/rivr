@@ -216,12 +216,41 @@ fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1, u3
 }
 
 pub fn i64 start_command(*u8 path, **u8 argv, **u8 envp, i64 tty = -1) {
-    u32 input = if (tty < 0) 0 else tty as u32;
-    i64 output = if (tty < 0) 1 else tty;
-    u32 flags = if (tty < 0) 0 else KRNL_SPAWN_TTY;
+    if (tty < 0)
+        return launch_search(path, argv, envp, 0, 1, tty, 0);
+    launch_search(path, argv, envp, tty as u32, tty, tty, KRNL_SPAWN_TTY)
+}
+
+// start_command with the child's standard input written through *to and its
+// output read through *from
+pub fn i64 start_piped(*u8 path, **u8 argv, **u8 envp, *i64 to, *i64 from) {
+    [2]i32 input, output;
+    i64 r = pipe(&input[0]);
+    if (r < 0)
+        return r;
+    r = pipe(&output[0]);
+    if r < 0 {
+        close(input[0] as i64);
+        close(input[1] as i64);
+        return r;
+    }
+    i64 pid = launch_search(path, argv, envp, input[0] as u32, output[1] as i64, stderr, 0);
+    close(input[0] as i64);
+    close(output[1] as i64);
+    if pid < 0 {
+        close(input[1] as i64);
+        close(output[0] as i64);
+        return pid;
+    }
+    *to = input[1] as i64;
+    *from = output[0] as i64;
+    pid
+}
+
+fn i64 launch_search(*u8 path, **u8 argv, **u8 envp, u32 input, i64 output, i64 error, u32 flags) {
     Str name(path);
     if (name.find_byte('/', 0) >= 0)
-        return launch(path, argv, input, output, tty, flags);
+        return launch(path, argv, input, output, error, flags);
     *u8 search = getenv(envp, "PATH");
     Str dirs(if (search == null) "/ext2/bin:/fs/bin" else search);
     isize pos = 0;
@@ -236,7 +265,7 @@ pub fn i64 start_command(*u8 path, **u8 argv, **u8 envp, i64 tty = -1) {
             candidate.append("./");
         }
         candidate.append(name);
-        i64 pid = launch(candidate.c(), argv, input, output, tty, flags);
+        i64 pid = launch(candidate.c(), argv, input, output, error, flags);
         if (pid != -2 || colon < 0)
             return pid;
         pos = colon + 1;
