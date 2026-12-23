@@ -8844,10 +8844,11 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   locations (line rows only); no vector compares or f64 lanes; the
   scheduler crosses blocks only within superblocks (no hyperblocks).
   Half of the instruction groups of the integer kernels hold one or two
-  instructions: dependences and branches limit them, not the ports. Next:
-  predicate pairs of pipelined loops allocated by their live rows
-  (`swpBuildRegDeps` has 5 static ones and gives up on loops with more
-  compares, as scimark's Monte Carlo loop, half of its modelled cycles), then
+  instructions: dependences and branches limit them, not the ports. The
+  compares of pipelined loops write rotating predicates (two runs after the
+  stages', p62 at most), so their number and the stages to their users are
+  free; loops with a branch left inside stay unpipelined (scimark's Monte
+  Carlo loop at -O2, where its invariant test is not unswitched). Next:
   hyperblocks formed on the IR (Mahlke et al., MICRO 1992).
 - Alpha, current scope: objects (GNU ld) and the JIT on an Alpha host are
   untested, there is neither here; calls reach 4 MB (`bsr`); no

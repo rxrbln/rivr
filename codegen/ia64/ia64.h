@@ -197,7 +197,13 @@ enum CmpKind : u32 { CMP_EQ = 0,
                      CMP_PAR = 3u << 6,
                      CMP_PAIR_SHIFT = 8,
                      CMP_UNC = 1u << 11,
-                     CMP_WTOP = 1u << 12 };
+                     CMP_WTOP = 1u << 12,
+                     CMP_ROT_SHIFT = 16 };  // a kernel's two rotating predicates, 6 bits each
+// the predicates of a compare and its users: for true (k 0) and false (1)
+inline u32 cmpPred(u32 aux, u32 k) {
+  u32 rot = aux >> (CMP_ROT_SHIFT + 6 * k) & 63;
+  return rot ? rot : 6 + 2 * (aux >> CMP_PAIR_SHIFT & 7) + k;
+}
 // FMA precision: the register format (status field 1), single, double
 enum FpPc : u8 { PC_EXT = 0,
                  PC_S = 1,

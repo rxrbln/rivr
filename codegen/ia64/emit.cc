@@ -784,15 +784,18 @@ struct Ins {
   i32 coff = 0;
   i32 blob = -1;  // inline assembly: its MInst's blob, bundles of their own
   u32 line = 0, file = 0;
-  // the rotating predicates p16-p63 are one resource
-  static u32 res1(u32 x) { return x >= RES_P + 16 && x < RES_B ? RES_PROT : x; }
+  // what rotates or sets p16-p63 writes one resource all their readers read;
+  // a compare in a kernel writes its two alone
+  static bool rotPred(u32 x) { return x >= RES_P + 16 && x < RES_B; }
   RIVR_NOINLINE void r(u32 x) {
     if (x && !(x >= RES_F && x <= RES_F + 1) && x != RES_P)
-      rd[slot(nr, countof(rd))] = (u16)res1(x);
+      rd[slot(nr, countof(rd))] = (u16)x;
+    if (rotPred(x))
+      rd[slot(nr, countof(rd))] = RES_PROT;
   }
   RIVR_NOINLINE void w(u32 x) {
     if (x && !(x >= RES_F && x <= RES_F + 1) && x != RES_P)
-      wr[slot(nw, countof(wr))] = (u16)res1(x);
+      wr[slot(nw, countof(wr))] = (u16)x;
   }
   // the next entry of a resource list, fatal past INS_RES
   RIVR_NOINLINE static u32 slot(u8& n, u32 cap) {
@@ -1318,22 +1321,22 @@ struct IaEmitter : Emitter {
     case MOVI: movi(d, m.imm); break;
     case CMP: {
       bool imm = m.aux & CMP_IMM, neg = m.aux & CMP_NOT;
-      u32 pb = 6 + 2 * ((m.aux >> CMP_PAIR_SHIFT) & 7);
+      u32 pt = cmpPred(m.aux, 0), pf = cmpPred(m.aux, 1);
       u32 par = m.aux & CMP_PAR;
       if (par) {
         bool inv = par == CMP_PAR_AND;
-        u32 p1 = inv ? pb + 1 : pb, p2 = inv ? pb : pb + 1;
+        u32 p1 = inv ? pf : pt, p2 = inv ? pt : pf;
         Ins& x = imm ? add(U_A, cmpParOp(m.aux & 3, m.aux & CMP_W32, true, neg, p1, p2, m.imm, m.r[0]))
                      : add(U_A, cmpParOp(m.aux & 3, m.aux & CMP_W32, false, neg, p1, p2, m.r[0], m.r[1]));
         x.r(m.r[0]);
         if (!imm)
           x.r(m.r[1]);
-        x.w(RES_P + pb);
-        x.w(RES_P + pb + 1);
+        x.w(RES_P + pt);
+        x.w(RES_P + pf);
         x.pcmp = (u8)(par >> 6);
         break;
       }
-      u32 p1 = neg ? pb + 1 : pb, p2 = neg ? pb : pb + 1;
+      u32 p1 = neg ? pf : pt, p2 = neg ? pt : pf;
       if (m.aux & CMP_WTOP) {
         p1 = neg ? 0 : 16;
         p2 = neg ? 16 : 0;
@@ -1349,10 +1352,10 @@ struct IaEmitter : Emitter {
       if (!imm)
         x.r(m.r[1]);
       if (m.aux & CMP_WTOP)
-        x.w(RES_P + 16);
+        x.w(RES_PROT);
       else {
-        x.w(RES_P + pb);
-        x.w(RES_P + pb + 1);
+        x.w(RES_P + pt);
+        x.w(RES_P + pf);
       }
       break;
     }
@@ -1447,28 +1450,28 @@ struct IaEmitter : Emitter {
     }
     case FPNEG: addRW(U_F, opc(1) | fld(0x11, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(a), 20, 7), d, a); break;
     case SETP: {
-      u32 pb = 6 + 2 * ((m.aux >> CMP_PAIR_SHIFT) & 7);
-      Ins& x = add(U_A, addl(d, 1), pb);
+      u32 pt = cmpPred(m.aux, 0), pf = cmpPred(m.aux, 1);
+      Ins& x = add(U_A, addl(d, 1), pt);
       x.w(d);
-      Ins& y = add(U_A, addl(d, 0), pb + 1);
+      Ins& y = add(U_A, addl(d, 0), pf);
       y.w(d);
       break;
     }
     case SEL: {
-      u32 pb = 6 + 2 * ((m.aux >> CMP_PAIR_SHIFT) & 7);
+      u32 pt = cmpPred(m.aux, 0), pf = cmpPred(m.aux, 1);
       if (d != a)
-        mov(d, a, pb);
+        mov(d, a, pt);
       if (d != b)
-        mov(d, b, pb + 1);
+        mov(d, b, pf);
       break;
     }
     case ADDP: {
-      u32 pb = 6 + 2 * ((m.aux >> CMP_PAIR_SHIFT) & 7);
-      Ins& x = add(U_A, adds(d, m.imm, a), pb);
+      u32 pt = cmpPred(m.aux, 0), pf = cmpPred(m.aux, 1);
+      Ins& x = add(U_A, adds(d, m.imm, a), pt);
       x.r(a);
       x.w(d);
       if (d != a)
-        mov(d, a, pb + 1);
+        mov(d, a, pf);
       break;
     }
     case LDF8:
@@ -1525,8 +1528,8 @@ struct IaEmitter : Emitter {
     case FNMA: fm(m.op - FMA, (u8)m.imm, 0, d, a, b, m.r[3]); break;
     case FCMP: {
       bool neg = m.aux & CMP_NOT;
-      u32 pb = 6 + 2 * ((m.aux >> CMP_PAIR_SHIFT) & 7);
-      u32 p1 = neg ? pb + 1 : pb, p2 = neg ? pb : pb + 1;
+      u32 pt = cmpPred(m.aux, 0), pf = cmpPred(m.aux, 1);
+      u32 p1 = neg ? pf : pt, p2 = neg ? pt : pf;
       if (m.aux & CMP_WTOP) {
         p1 = neg ? 0 : 16;
         p2 = neg ? 16 : 0;
@@ -1536,10 +1539,10 @@ struct IaEmitter : Emitter {
       x.r(m.r[0]);
       x.r(m.r[1]);
       if (m.aux & CMP_WTOP)
-        x.w(RES_P + 16);
+        x.w(RES_PROT);
       else {
-        x.w(RES_P + pb);
-        x.w(RES_P + pb + 1);
+        x.w(RES_P + pt);
+        x.w(RES_P + pf);
       }
       x.lat = 2;
       break;
@@ -2979,12 +2982,14 @@ struct IaEmitter : Emitter {
   RIVR_NOINLINE static bool pipelinable(const MInst& m) {
     if (m.op == ADDS && !fits14(m.imm))
       return false;
+    bool cmp = m.op == CMP || m.op == FCMP;
     if (m.pred)
-      return (m.pred == 6 || m.pred == 7) && (traits(m).is & T_PIPEPRED);
+      return m.pred >= 6 && m.pred < 16 && (cmp ? (m.aux & CMP_UNC) && !(m.aux & CMP_PAR) : (traits(m).is & T_PIPEPRED) != 0);
     switch (m.op) {
     case CMP: return !(m.aux & CMP_PAR);
-    case SEL: return m.r[0] == m.r[1] || m.r[0] == m.r[2];
-    case ADDP: return m.r[0] == m.r[1];
+    case SETP:
+    case SEL:
+    case ADDP: return true;
     default: return (traits(m).is & T_PIPE) && !(m.flags & MF_VOL);
     }
   }
@@ -3309,7 +3314,7 @@ struct IaEmitter : Emitter {
     Vec<SwpSplit> split;
     Vec<u32> aReg, aDef, vstep, lat;
     Vec<i64> aOff, step, before;
-    Vec<u8> fixedReg, writtenAny, cmpPair, affine, isMem;
+    Vec<u8> fixedReg, writtenAny, affine, isMem;
     Vec<i32> predSrc, reach;
     Vec<SDep> deps;
     Vec<SMem> mi;
@@ -3467,7 +3472,30 @@ struct IaEmitter : Emitter {
       f.usedRegs.set(q);
     }
   }
-  RIVR_NOINLINE bool swpBuildRegDeps(u32 X, bool isWhile, SwpState& st) {
+  // m for a kernel: a value selected into a register of its own as a move
+  // and a predicated half
+  RIVR_NOINLINE static void swpPush(Vec<MInst>& body, const MInst& m) {
+    bool own = m.op == SETP || (m.op == SEL && m.r[0] != m.r[1] && m.r[0] != m.r[2]) || (m.op == ADDP && m.r[0] != m.r[1]);
+    if (!own) {
+      body.push(m);
+      return;
+    }
+    MInst mv = m;
+    mv.aux = 0;
+    mv.op = m.op == SETP ? MOVI : P_MV;
+    mv.nu = m.op != SETP;
+    mv.imm = m.op == SETP;
+    body.push(mv);
+    MInst half = m;
+    if (m.op == SETP) {
+      half = mv;
+      half.imm = 0;
+      half.pred = (u8)cmpPred(m.aux, 1);
+    } else
+      half.r[1] = m.r[0];
+    body.push(half);
+  }
+  RIVR_NOINLINE bool swpBuildRegDeps(u32 X, bool isWhile, u8 wBrP, SwpState& st) {
     const Vec<MInst>& body = st.body;
     u32 n = body.n;
     // float registers whose definitions all rotate (none carried into the
@@ -3507,27 +3535,29 @@ struct IaEmitter : Emitter {
         }
       }
     }
-    // static predicate pairs (p6/p7 .. p14/p15) for compares + selects/predicated ops
-    st.cmpPair.assign(n, 0);
+    // the compare each predicated operation reads, by the pair of predicates
     st.predSrc.assign(n, -1);
-    u8 nPairs = 0;
-    i32 lastCmp = -1;
+    i32 lastCmp[8];
+    for (i32& c : lastCmp)
+      c = -1;
     for (u32 j = 0; j < n; j++) {
       const MInst& m = body[j];
-      if (m.op == CMP || m.op == FCMP) {
-        if (nPairs >= 5)
+      u32 pair = m.aux >> CMP_PAIR_SHIFT & 7;
+      if (m.pred || m.op == SEL || m.op == ADDP) {
+        st.predSrc[j] = lastCmp[m.pred ? (m.pred - 6u) / 2 : pair];
+        if (st.predSrc[j] < 0)
           return false;
-        st.cmpPair[j] = nPairs++;
-        lastCmp = (i32)j;
-      } else if (m.op == SEL || m.op == ADDP || m.pred) {
-        if (lastCmp < 0)
-          return false;
-        st.predSrc[j] = lastCmp;
       }
+      if (m.op == CMP || m.op == FCMP)
+        lastCmp[pair] = (i32)j;
     }
-    st.wCmpBodyIdx = isWhile ? lastCmp : -1;
-    if (isWhile && st.wCmpBodyIdx < 0)
+    // the loop's own condition goes to p16, nothing else may read it
+    st.wCmpBodyIdx = isWhile ? lastCmp[(wBrP - 6u) / 2] : -1;
+    if (isWhile && (st.wCmpBodyIdx < 0 || body[(u32)st.wCmpBodyIdx].pred))
       return false;
+    for (u32 j = 0; isWhile && j < n; j++)
+      if (st.predSrc[j] == st.wCmpBodyIdx)
+        return false;
     // register dependences with distances; reaching definitions of uses
     Vec<i32> lastW, firstW, lastWk;
     lastWk.resize(NPHYS);
@@ -3551,10 +3581,8 @@ struct IaEmitter : Emitter {
     };
     for (u32 j = 0; j < n; j++) {
       const MInst& m = body[j];
-      if (st.predSrc[j] >= 0) {
+      if (st.predSrc[j] >= 0)
         st.deps.push(SDep{(u32)st.predSrc[j], j, (i32)st.lat[(u32)st.predSrc[j]], 0});
-        st.deps.push(SDep{j, (u32)st.predSrc[j], 1, 1});
-      }
       for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++) {
         u32 r = m.r[k];
         if (!r || r == F0 || r == F0 + 1)
@@ -3824,7 +3852,7 @@ struct IaEmitter : Emitter {
     // versioned) when that pipelines better
     auto best = [&](const Vec<SDep>& ds, u32& II) {
       for (II = resMII; (i32)II < flat; II++)
-        if (tryII(h, P, X, st.body, ds, st.reach, st.lat, st.fixedReg, st.cmpPair, st.predSrc, st.wCmpBodyIdx, wBrP, II))
+        if (tryII(h, P, X, st.body, ds, st.reach, st.lat, st.fixedReg, st.predSrc, st.wCmpBodyIdx, wBrP, II))
           return true;
       return false;
     };
@@ -4059,18 +4087,18 @@ struct IaEmitter : Emitter {
       for (u32 j = 0; j < (u32)in[k].nd + in[k].nu; j++)
         if (in[k].r[j] >= NPHYS)
           return false;
-      st.body.push(in[k]);
+      swpPush(st.body, in[k]);
     }
     if (st.body.n < 2 || st.body.n > (f.level >= 3 ? 128u : 64u))
       return false;
     swpSplitPtrs(h, (u32)P, X, st);
-    if (!swpBuildRegDeps(X, isWhile, st))
+    if (!swpBuildRegDeps(X, isWhile, wBrP, st))
       return false;
     swpBuildMemDeps(h, (u32)P, st);
     return swpFinish(h, P, X, isWhile, wBrP, st);
   }
   RIVR_NOINLINE bool tryII(u32 h, i32 P, u32 X, const Vec<MInst>& body, const Vec<SDep>& deps, const Vec<i32>& reach, const Vec<u32>& lat,
-                           const Vec<u8>& fixedReg, const Vec<u8>& cmpPair, const Vec<i32>& predSrc, i32 wCmpBodyIdx, u8 wBrP, u32 II) {
+                           const Vec<u8>& fixedReg, const Vec<i32>& predSrc, i32 wCmpBodyIdx, u8 wBrP, u32 II) {
     u32 n = body.n;
     // a modulo reservation table
     Vec<u32> mrt;
@@ -4107,13 +4135,33 @@ struct IaEmitter : Emitter {
     if (S < 2)
       return false;
     auto stage = [&](u32 j) { return (u32)(t[j] / II); };
-    // br.wtop loop condition must run in stage 0; static predicate consumers
-    // must run in the same stage as their cmp.unc producer
+    // br.wtop loop condition must run in stage 0
     if (wCmpBodyIdx >= 0 && stage((u32)wCmpBodyIdx) != 0)
       return false;
+    // a compare's predicates rotate too, two runs after the stages' up to p62
+    // (br.ctop writes p63), as long as the stages to its last user
+    u32 stageBase = wCmpBodyIdx >= 0 ? 17u : 16u, rotP = stageBase + S;
+    Vec<u32> predSpan, predBase;
+    predSpan.resize(n);
+    predBase.resize(n);
     for (u32 j = 0; j < n; j++)
-      if (predSrc[j] >= 0 && stage(j) != stage((u32)predSrc[j]))
-        return false;
+      if (predSrc[j] >= 0) {
+        u32 c = (u32)predSrc[j], span = stage(j) - stage(c) + 1;
+        if (span > predSpan[c])
+          predSpan[c] = span;
+      }
+    for (u32 j = 0; j < n; j++)
+      if ((body[j].op == CMP || body[j].op == FCMP) && (i32)j != wCmpBodyIdx) {
+        predSpan[j] = std::max(predSpan[j], 1u);
+        predBase[j] = rotP;
+        rotP += 2 * predSpan[j];
+      }
+    if (rotP > 63)
+      return false;
+    auto rotAux = [&](u32 aux, u32 c, u32 d) {
+      u32 pt = predBase[c] + d;
+      return (aux & ~(7u << CMP_PAIR_SHIFT)) | pt << CMP_ROT_SHIFT | (pt + predSpan[c]) << (CMP_ROT_SHIFT + 6);
+    };
     // lifetimes: each definition's (node * MI_OPS + operand) last use; long
     // float values rotate (not live out, not carried into the next
     // iteration), other long ones fail
@@ -4202,27 +4250,24 @@ struct IaEmitter : Emitter {
       rowOut.push(makePair(row, before));
     }
     Vec<MInst> kern;
-    u32 stageBase = wCmpBodyIdx >= 0 ? 17u : 16u;
     for (u32 j : ko) {
       MInst m = body[j];
+      m.pred = (u8)(stageBase + stage(j));
+      if (predSrc[j] >= 0) {
+        u32 c = (u32)predSrc[j], aux = rotAux(0, c, stage(j) - stage(c));
+        if (body[j].pred)
+          m.pred = (u8)cmpPred(aux, body[j].pred & 1);
+        else {
+          m.pred = 0;
+          m.aux = aux;
+        }
+      }
       if ((i32)j == wCmpBodyIdx) {
-        m.pred = (u8)(stageBase + stage(j));
         m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | CMP_UNC | CMP_WTOP;
         if (wBrP & 1)
           m.aux ^= CMP_NOT;
-      } else if (m.op == CMP || m.op == FCMP) {
-        m.pred = (u8)(stageBase + stage(j));
-        m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | ((u32)cmpPair[j] << CMP_PAIR_SHIFT) | CMP_UNC;
-      } else if (m.op == SEL || m.op == ADDP) {
-        u32 cp = cmpPair[(u32)predSrc[j]];
-        m.pred = 0;
-        m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | (cp << CMP_PAIR_SHIFT);
-      } else if (predSrc[j] >= 0) {
-        u32 cp = cmpPair[(u32)predSrc[j]];
-        m.pred = (u8)((6 + 2 * cp) | (m.pred & 1));
-      } else {
-        m.pred = (u8)(stageBase + stage(j));
-      }
+      } else if (m.op == CMP || m.op == FCMP)
+        m.aux = rotAux(m.aux, j, 0) | CMP_UNC;
       for (u32 k = 0; k < m.nd; k++)
         if (rot[j * MI_OPS + k])
           m.r[k] = F0 + 32 + base[j * MI_OPS + k];

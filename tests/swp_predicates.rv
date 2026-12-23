@@ -1,0 +1,82 @@
+// loops with more conditions than static predicate pairs, conditions read
+// some stages later, selections into registers of their own
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+import std;
+
+const isize N = 200;
+[N]i32 a, b, c;
+[N]f64 x, y;
+
+// a lagged generator's step, twice an iteration
+fn isize lagged(isize n) {
+    isize i = 4, j = 16, hits = 0;
+    for (isize k = 0; k < n; k += 1) {
+        i32 p = a[i] - a[j];
+        if (p < 0)
+            p += 2147483647;
+        a[j] = p;
+        i = if (i == 0) 16 else i - 1;
+        j = if (j == 0) 16 else j - 1;
+        i32 q = a[i] - a[j];
+        if (q < 0)
+            q += 2147483647;
+        a[j] = q;
+        i = if (i == 0) 16 else i - 1;
+        j = if (j == 0) 16 else j - 1;
+        f64 u = p as f64 / 2147483648.0, v = q as f64 / 2147483648.0;
+        if (u * u + v * v <= 1.0)
+            hits += 1;
+    }
+    hits
+}
+
+// eight independent conditions
+fn i64 classes(isize n) {
+    i64 s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 0;
+    for (isize k = 0; k < n; k += 1) {
+        i64 v = b[k] as i64;
+        s0 += if (v < 10) 1 else 0;
+        s1 += if (v < 100) v else 3;
+        s2 += if (v == 77) 5 else v;
+        s3 = if (v > s3) v else s3;
+        s4 += if (v & 16 != 0) v else 1;
+        s5 = if (s5 > 1000) s5 - v else s5 + v;
+        s6 += if (v > 500) k as i64 else 2;
+        s7 = if (v != 9) s7 + 1 else 0;
+    }
+    s0 + s1 * 3 + s2 * 5 + s3 * 7 + s4 * 11 + s5 * 13 + s6 * 17 + s7 * 19
+}
+
+// a condition computed early, its result used after long operations
+fn late(isize n) {
+    for (isize k = 0; k < n; k += 1) {
+        i32 v = b[k];
+        f64 f = x[k] * 1.5 + 2.0;
+        f = f * f + x[k];
+        y[k] = if (v < 300) f * 3.0 else f - 1.0;
+        c[k] = if (v < 300) v + 7 else v * v;
+    }
+}
+
+fn isize main() {
+    u32 r = 12345;
+    for (isize k = 0; k < N; k += 1) {
+        r = r * 1103515245 + 12345;
+        a[k] = (r >> 1) as i32;
+        b[k] = (r >> 16 & 1023) as i32;
+        x[k] = (r >> 20) as f64;
+    }
+    fn isize(isize) lag = lagged;
+    fn i64(isize) cls = classes;
+    fn (isize) lat = late;
+    for (isize n = 1; n < 8; n += 1)
+        printf("%d %d\n", lag(n), cls(n));
+    printf("%d %d\n", lag(5000), cls(N));
+    lat(N);
+    i64 h = 0;
+    for (isize k = 0; k < N; k += 1)
+        h = h * 31 + c[k] as i64 + y[k] as i64;
+    printf("%d\n", h);
+    0
+}
