@@ -1324,6 +1324,11 @@ void misalignedFloats(IRModule& m, IRFunc* f);
 bool slpVectorize(IRModule& m, IRFunc* f);
 // small counted loops of unknown trip counts unrolled with a remainder loop (comp/unroll.cc)
 bool unrollRuntime(IRModule& m, IRFunc* f);
+// Copies of code for speed pay where they save an executed operation per run of their
+// function for every COPY_GAIN operations added (by the estimated frequencies, which
+// are sound by margins only)
+constexpr u32 COPY_GAIN = 2;
+inline bool copyPays(double saved, double ops) { return saved * COPY_GAIN >= ops; }
 // a loop unrolled by hand at header loop (comp/reroll.cc): its rolled copy at
 // head, entered from guard where it runs the same steps; unreroll removes it
 struct Rerolled {

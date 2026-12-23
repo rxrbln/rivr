@@ -874,7 +874,7 @@ struct Inliner {
     u32 origN = M.funcs.n;
     struct Candidate {
       u64 calls, branches, forwarded, repeated;
-      u32 cost, spent;
+      u32 cost, spent, made;
     };
     Vec<Candidate> candidates;
     candidates.resize(origN);
@@ -908,11 +908,78 @@ struct Inliner {
             for (Inst* a : i->args)
               forwarded |= paramBit(a);
         }
-      candidates[gi] = {mask, branches, forwarded, repeated, gc, 0};
+      candidates[gi] = {mask, branches, forwarded, repeated, gc, 0, 0};
     }
+    // by callee: the bindings asked for, with their clone or none where it does not pay
     Vec<Vec<SpecEntry>> clones;
     clones.resize(origN);
-    Vec<Binding> spec;
+    Vec<Binding> spec, other;
+    // the parameters of call that a clone of its callee binds: function addresses for its
+    // indirect calls, else constants for its branches (the result: their parameters)
+    auto bind = [&](Inst* call, const Candidate& c, Vec<Binding>& out) {
+      out.clear();
+      u64 constants = 0;
+      for (u32 k = 0; k < call->args.n && k < 64; k++) {
+        Inst* a = call->args[k];
+        if (c.calls) {
+          if ((c.calls >> k & 1) && a->op == Op::Func && (u64)a->imm < origN)
+            out.push(Binding{k, a->op, a->imm});
+        } else if ((c.branches >> k & 1) && a->op == Op::Const) {
+          constants |= 1ull << k;
+          out.push(Binding{k, a->op, a->imm});
+        }
+      }
+      return constants;
+    };
+    auto sameSpec = [](const Vec<Binding>& x, const Vec<Binding>& y) {
+      bool eq = x.n == y.n;
+      for (u32 j = 0; eq && j < x.n; j++)
+        eq = x[j] == y[j];
+      return eq;
+    };
+    Vec<Vec<Pair<u32, Inst*>>> sites;
+    sites.resize(origN);
+    for (u32 fi = 0; fi < origN; fi++)
+      for (Block* b : M.funcs[fi]->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::Call && (u64)i->imm < origN && (candidates[(u32)i->imm].calls || candidates[(u32)i->imm].branches))
+            sites[(u32)i->imm].push(makePair(fi, i));
+    // a block's frequency per run of its function
+    Vec<Vec<double>> freqs;
+    auto freqOf = [&](IRFunc* x, Block* b) {
+      if (freqs.n <= x->index)
+        freqs.resize(x->index + 1);
+      if (!freqs[x->index].n)
+        timeOf(M, x, freqs[x->index]);
+      return freqs[x->index][b->id];
+    };
+    // what a clone of g with these parameters bound decides per run: indirect calls (a call
+    // sequence each), branches and the arguments of calls to inline
+    auto decided = [&](IRFunc* g, const Vec<Binding>& bound) {
+      u64 mask = 0;
+      for (const Binding& x : bound)
+        mask |= 1ull << x.param;
+      double n = 0;
+      for (Block* b : g->blocks)
+        for (Inst* i : b->insts) {
+          if (i->dead)
+            continue;
+          u32 k = 0;
+          if (i->op == Op::CallInd && i->args.n && (paramBit(i->args[0]) & mask))
+            k = SIZE_SMALL;
+          else if (i->op == Op::CondBr || i->op == Op::Switch) {
+            Inst* cond = i->args[0];
+            if (isCmp(cond->op))
+              cond = cond->args[cond->args[1]->op == Op::Const ? 0 : 1];
+            k = (paramBit(cond) & mask) != 0;
+          } else if (i->op == Op::Call && M.funcs[(u32)i->imm]->inlineHint)
+            for (Inst* a : i->args)
+              k += (paramBit(a) & mask) != 0;
+          if (k)
+            n += k * freqOf(g, b);
+        }
+      return n;
+    };
     Vec<u32> origins;
     Vec<Pair<Inst*, u32>> redirects;
     // Visit new clones with the same budgets. Keep the originals available
@@ -946,51 +1013,53 @@ struct Inliner {
           Candidate& candidate = candidates[gi];
           if (!candidate.calls && !candidate.branches)
             continue;
-          spec.clear();
-          u64 constants = 0;
-          for (u32 k = 0; k < call->args.n && k < 64; k++) {
-            Inst* a = call->args[k];
-            if (candidate.calls) {
-              if ((candidate.calls >> k & 1) && a->op == Op::Func && (u64)a->imm < origN)
-                spec.push(Binding{k, a->op, a->imm});
-            } else if ((candidate.branches >> k & 1) && a->op == Op::Const) {
-              constants |= 1ull << k;
-              spec.push(Binding{k, a->op, a->imm});
-            }
-          }
+          u64 constants = bind(call, candidate, spec);
           if (!spec.n)
             continue;
-          IRFunc* nf = nullptr;
-          for (SpecEntry& e : clones[gi]) {
-            if (e.spec.n != spec.n)
-              continue;
-            bool eq = true;
-            for (u32 j = 0; j < spec.n; j++)
-              eq &= e.spec[j] == spec[j];
-            if (eq) {
-              nf = e.fn;
-              break;
-            }
-          }
+          SpecEntry* known = nullptr;
+          for (SpecEntry& e : clones[gi])
+            if (sameSpec(e.spec, spec))
+              known = &e;
+          if (known && !known->fn)
+            continue;
+          IRFunc* nf = known ? known->fn : nullptr;
           if (!nf) {
-            if (clones[gi].n >= SPEC_CLONES)
+            if (candidate.made >= SPEC_CLONES)
               continue;
+            u32 size = candidate.cost;
             if (constants) {
               // Charge only reachable blocks. Repeated mode tests can simplify several paths.
               u32 full = candidate.cost;
-              u32 remaining = callCost(M.funcs[gi], call, full, constants);
-              if (remaining <= SMALL || remaining + candidate.spent > SPEC_MAX)
+              size = callCost(M.funcs[gi], call, full, constants);
+              if (size <= SMALL || size + candidate.spent > SPEC_MAX)
                 continue;
               u32 saving = constants & candidate.repeated ? SIZE_SMALL : full / 3;
-              if (!(constants & candidate.forwarded) && full - remaining < saving)
+              if (!(constants & candidate.forwarded) && full - size < saving)
                 continue;
-              candidate.spent += remaining;
             }
-            nf = cloneFunc(M.funcs[gi], spec, clones[gi].n);
-            origins.push(gi);
             SpecEntry& e = clones[gi].add();
             for (auto& kv : spec)
               e.spec.push(kv);
+            // the clone's sites: in the original functions and in the clone visited
+            double runs = 0;
+            auto add = [&](IRFunc* x, Inst* site) {
+              bind(site, candidate, other);
+              if (sameSpec(other, spec))
+                runs += freqOf(x, site->bb);
+            };
+            for (auto& site : sites[gi])
+              add(M.funcs[site.first], site.second);
+            if (fi >= origN)
+              for (Block* sb : f->blocks)
+                for (Inst* s : sb->insts)
+                  if (!s->dead && s->op == Op::Call && (u32)s->imm == gi)
+                    add(f, s);
+            if (!copyPays(runs * decided(M.funcs[gi], spec), size))
+              continue;
+            if (constants)
+              candidate.spent += size;
+            nf = cloneFunc(M.funcs[gi], spec, candidate.made++);
+            origins.push(gi);
             e.fn = nf;
           }
           redirects.push(makePair(call, nf->index));

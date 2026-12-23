@@ -1,0 +1,237 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// A clone of a function for a call's constants pays by what it decides, as
+// often as its sites run: one site outside loops keeps the function (lone,
+// its second site too), sites in a loop nest take a clone (busy), as do
+// many sites of the same constants together (many, 16 in chain and again
+// in main); bindings that did not pay do not count as clones (lim: three
+// that run once, then four clones).
+// A function passed to a loop of indirect calls pays at one site (each),
+// one indirect call outside loops does not (once).
+// exit: 0
+// ir-target: x86-64
+// ir-only: main cold drive chain
+// ir-count: 4 call lone %
+// ir-not: call lone$s
+// ir: call busy$s0
+// ir-count: 32 call many$s0
+// ir: call lim$s3
+// ir-not: call lim$s4
+// ir: call each$s0
+// ir-not: call once$s
+inline fn u64 mix(u64 x, u64 k) {
+    ((x ^ k) * 17) >>> 7
+}
+
+// each kept out of line by its recursion
+fn u64 lone(u64 x, u64 key, bool reverse, i32 n) {
+    if (n == 0)
+        return x;
+    if key == 1 {
+        x = mix(x, key);
+        x ^= (x << 3) + (x >> 5);
+    } else {
+        x = mix(x, key);
+        x += (x >> 4) ^ (x << 9);
+    }
+    if reverse {
+        x = mix(x, key + 2);
+        x ^= (x >> 5) + (x << 4);
+    } else {
+        x = mix(x, key - 1);
+        x += (x << 9) ^ (x >> 3);
+    }
+    x = mix(x, key + 3);
+    x = mix(x, key + 5);
+    x = mix(x, key + 7);
+    x = mix(x, key + 11);
+    lone(x, key, reverse, n - 1)
+}
+
+fn u64 busy(u64 x, u64 key, bool reverse, i32 n) {
+    if (n == 0)
+        return x;
+    if key == 1 {
+        x = mix(x, key);
+        x ^= (x << 5) + (x >> 3);
+    } else {
+        x = mix(x, key);
+        x += (x >> 6) ^ (x << 7);
+    }
+    if reverse {
+        x = mix(x, key + 2);
+        x ^= (x >> 3) + (x << 6);
+    } else {
+        x = mix(x, key - 1);
+        x += (x << 7) ^ (x >> 5);
+    }
+    x = mix(x, key + 2);
+    x = mix(x, key + 4);
+    x = mix(x, key + 6);
+    x = mix(x, key + 10);
+    busy(x, key, reverse, n - 1)
+}
+
+fn u64 many(u64 x, u64 key, bool reverse, i32 n) {
+    if (n == 0)
+        return x;
+    if key == 1 {
+        x = mix(x, key);
+        x ^= (x << 7) + (x >> 2);
+    } else {
+        x = mix(x, key);
+        x += (x >> 3) ^ (x << 11);
+    }
+    if reverse {
+        x = mix(x, key + 2);
+        x ^= (x >> 2) + (x << 3);
+    } else {
+        x = mix(x, key - 1);
+        x += (x << 11) ^ (x >> 7);
+    }
+    x = mix(x, key + 1);
+    x = mix(x, key + 9);
+    x = mix(x, key + 13);
+    x = mix(x, key + 17);
+    many(x, key, reverse, n - 1)
+}
+
+fn u64 lim(u64 x, u64 key, bool reverse, i32 n) {
+    if (n == 0)
+        return x;
+    if key == 1 {
+        x = mix(x, key);
+        x ^= (x << 2) + (x >> 9);
+    } else {
+        x = mix(x, key);
+        x += (x >> 5) ^ (x << 6);
+    }
+    if reverse {
+        x = mix(x, key + 2);
+        x ^= (x >> 9) + (x << 5);
+    } else {
+        x = mix(x, key - 1);
+        x += (x << 6) ^ (x >> 2);
+    }
+    x = mix(x, key + 19);
+    x = mix(x, key + 23);
+    x = mix(x, key + 29);
+    x = mix(x, key + 31);
+    lim(x, key, reverse, n - 1)
+}
+
+fn u64 twice(u64 v) {
+    v * 2 + 1
+}
+
+fn u64 each(*u64 a, isize n, fn u64(u64) f, i32 depth) {
+    if (depth == 0)
+        return 0;
+    u64 sum = 0;
+    for (isize i = 0; i < n; i += 1) {
+        a[i] = f(a[i]);
+        sum += mix(a[i], sum);
+        sum ^= mix(sum, a[i] + 3);
+        sum += mix(a[i] + 5, sum);
+        sum ^= mix(sum, a[i] + 7);
+    }
+    sum + each(a, n, f, depth - 1)
+}
+
+fn u64 once(*u64 a, isize n, fn u64(u64) f, i32 depth) {
+    if (depth == 0)
+        return 0;
+    u64 sum = f(a[0]);
+    for (isize i = 0; i < n; i += 1) {
+        sum += mix(a[i], sum);
+        sum ^= mix(sum, a[i] + 3);
+        sum += mix(a[i] + 5, sum);
+        sum ^= mix(sum, a[i] + 7);
+    }
+    sum + once(a, n, f, depth - 1)
+}
+
+volatile u64 one = 1;
+volatile u64 two = 2;
+volatile bool yes = true;
+volatile i32 rounds = 2;
+
+// sites that run once
+fn u64 cold(u64 x) {
+    x ^= lim(x, 11, true, 2);
+    x ^= lim(x, 12, true, 2);
+    x ^= lim(x, 13, true, 2);
+    x
+}
+
+fn u64 chain(u64 x) {
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x = many(x, 1, true, 2);
+    x
+}
+
+fn u64 drive(u64 x) {
+    for (i32 i = 0; i < rounds; i += 1) {
+        for (i32 j = 0; j < rounds; j += 1) {
+            x ^= busy(x, 1, true, 3);
+            x ^= lim(x, 1, true, 2);
+            x ^= lim(x, 2, true, 2);
+            x ^= lim(x, 3, true, 2);
+            x ^= lim(x, 4, true, 2);
+            x ^= lim(x, 5, true, 2);
+        }
+    }
+    x
+}
+
+// the same without constants
+fn u64 driven(u64 x) {
+    for (i32 i = 0; i < rounds; i += 1) {
+        for (i32 j = 0; j < rounds; j += 1) {
+            x ^= busy(x, one, yes, 3);
+            for (u64 k = one; k <= 5; k += 1)
+                x ^= lim(x, k, yes, 2);
+        }
+    }
+    x
+}
+
+fn isize main() {
+    [4]u64 a = [1, 2, 3, 4], b = [1, 2, 3, 4];
+    fn u64(u64) f = twice;
+    if (each(&a[0], 4, twice, 2) != each(&b[0], 4, f, 2))
+        return 6;
+    if (once(&a[0], 4, twice, 2) != once(&b[0], 4, f, 2))
+        return 7;
+    if (lone(7, 1, true, 4) != lone(7, one, yes, 4))
+        return 1;
+    if (lone(9, 1, true, 4) != lone(9, one, yes, 4))
+        return 2;
+    u64 c = 5;
+    for (u64 k = 10 + one; k <= 13; k += 1)
+        c ^= lim(c, k, yes, 2);
+    if (cold(5) != c)
+        return 3;
+    if (drive(3) != driven(3))
+        return 4;
+    u64 y = 1;
+    for (i32 i = 0; i < 16; i += 1)
+        y = many(y, one, yes, 2);
+    if (chain(1) != y)
+        return 5;
+    0
+}

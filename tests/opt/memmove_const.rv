@@ -5,8 +5,11 @@
 // ir-not: call mem_move
 // ir: loadu64
 // ir: store64
-// Constant lengths inline both the short path and the directional loops.
+// Constant lengths inline both the short path and the directional loops, at sites that
+// run often enough to pay for the copies.
 import std.string;
+
+volatile isize once = 1;
 
 fn bool check(isize off, bool small) {
     const isize N = 24, K = 15;
@@ -14,10 +17,14 @@ fn bool check(isize off, bool small) {
     for (isize i = 0; i < countof(a); i += 1)
         a[i] = i as u8;
     isize d = N + off;
-    if (small)
-        mem_move(&a[d], &a[N], K);
-    else
-        mem_move(&a[d], &a[N], N);
+    for (isize r = 0; r < once; r += 1) {
+        for (isize q = 0; q < once; q += 1) {
+            if (small)
+                mem_move(&a[d], &a[N], K);
+            else
+                mem_move(&a[d], &a[N], N);
+        }
+    }
 
     isize n = if (small) K else N;
     for (isize i = 0; i < countof(a); i += 1) {

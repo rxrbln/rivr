@@ -1656,6 +1656,30 @@ Working end to end on all targets:
   profile's absolute counts as the weight (not conclusive: measured while
   the block id defect was present). A budget per module is not implemented.
   `tests/opt/inline_freq.rv`.
+- Copies that pay (`copyPays`, `comp/ir.h`): a transformation that copies
+  code for speed takes the copy where it saves one executed operation per
+  run of its function for every two operations it adds (`COPY_GAIN`), by
+  the estimated block frequencies. Their order is not reliable, a margin
+  is: code in a loop nest counts hundreds of runs, straight-line code one.
+  The first user is the specialization of functions for a call's constant
+  arguments and function addresses (`specializeCalls`, clones named
+  `f$s0`...): a clone is made where the tests it decides (a branch or
+  switch on a bound parameter 1, an indirect call through one 8, a call
+  sequence, an argument of a call to inline 1; each by its block's
+  frequency per run of the callee), times the runs of all sites that pass
+  the same constants (each by its block's frequency per run of its
+  caller), pay for the clone's size. Before, a clone was made for every
+  site whose constants removed a third of the callee or were passed on:
+  SQLite had 46 clones with 30729 bytes, of which 10 ran, for 0.13% of
+  its instructions. Bindings that do not pay are remembered and do not
+  count among a callee's four clones. `.text` of the C programs (x86-64
+  `-O2 -fno-pie`, static, against the step before): SQLite -21376 bytes
+  (-1.0%), zstd -7040, PCRE2 -2048, bzip2 -832, Lua -704; executed
+  instructions less padding `nop`s (qemu): SQLite +0.04%, the others the
+  same; the benchmark tests on x86-64 and `ppc` the same (CoreMark keeps
+  the clone of its list sort for the compare function: +1.1% to +1.2%
+  without any specialization). `tests/opt/specfreq.rv`; the sites of
+  `specialize.rv`, `trimargs.rv` and `memmove_const.rv` moved into loops.
 - In-out argument promotion (`-O1`, after inlining, `comp/argpromote.cc`):
   copy-in/copy-out (value-result, Ada's `in out`) for a pointer
   parameter of a private function whose address is never taken, when the
