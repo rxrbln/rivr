@@ -300,7 +300,7 @@ static bool hasAddress(Inst* x, bool any = false) {
   return false;
 }
 
-bool addressEscapes(Inst* x, Vec<Inst*>* uses) {
+bool addressEscapes(Inst* x, Vec<Inst*>* uses, const IRModule* m) {
   static Vec<Inst*> work, seen, ht;
   work.clear();
   seen.clear();
@@ -341,6 +341,36 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses) {
   auto push = [&](Inst* v) {
     if (insertHt(v))
       work.push(v);
+  };
+  // Follow each forwarded argument in the same worklist, including recursive calls.
+  auto forwarded = [&](Inst* u, Inst* v) {
+    if (!m)
+      return false;
+    const IRFunc* g = m->funcs[(u32)u->imm];
+    if (g->exported || g->nparams != u->args.n)
+      return false;
+    for (u32 j = 0; j < u->args.n; j++) {
+      if (u->args[j] != v)
+        continue;
+      if (j < g->noCapture.n && g->noCapture[j]) {
+        if (g->noCapture[j] != 1)
+          return false;
+        continue;
+      }
+      if (!g->blocks.n)
+        return false;
+      Inst* arg = nullptr;
+      for (Inst* a : g->blocks[0]->insts)
+        if (!a->dead && a->op == Op::Arg && a->imm == j) {
+          if (arg || a->aux || a->ty != IT_W)
+            return false;
+          arg = a;
+        }
+      if (!arg)
+        return false;
+      push(arg);
+    }
+    return true;
   };
   push(x);
   bool esc = false;
@@ -408,6 +438,10 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses) {
         }
         push(u);
         break;
+      case Op::Call:
+        if (forwarded(u, v))
+          break;
+        [[fallthrough]];
       default:
         if (escape(u)) {
           clearHt();

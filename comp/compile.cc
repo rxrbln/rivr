@@ -1400,7 +1400,7 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
           if (!a->dead && a->op == Op::Arg && (u32)a->imm < f->nparams) {
             u32 j = (u32)a->imm;
             if (!prev[j])
-              f->noCapture[j] = !f->noCapture[j] && !a->aux && a->ty == IT_W && !addressEscapes(a) ? 1 : 2;
+              f->noCapture[j] = !f->noCapture[j] && !a->aux && a->ty == IT_W && !addressEscapes(a, nullptr, &M) ? 1 : 2;
           }
         for (u8& v : f->noCapture)
           if (!v)
