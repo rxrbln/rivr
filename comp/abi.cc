@@ -21,8 +21,9 @@
 // homogeneous float aggregates, r0-r3 for words, even pairs for 8-byte
 // aligned ones, composites split between r0-r3 and the stack), Alpha
 // (six argument slots, $16-$21 or $f16-$f21 by the word's class, the rest at
-// 0(sp); aggregates by value as words in the integer slots; results in $0 or
-// $f0, aggregates through memory at $16), MIPS o32 (the argument words as a
+// 0(sp); aggregates by value as words in the integer slots, _Complex as two
+// floats; results in $0 or $f0, _Complex in $f0 and $f1, aggregates through
+// memory at $16), MIPS o32 (the argument words as a
 // memory image with a0-a3 for the first four, at most two leading floats in
 // f12 and f14, aggregates returned through memory) and n64 (eight doubleword
 // slots, a float in f12+k for slot k, also an aggregate's doubles; one or two
@@ -488,11 +489,20 @@ struct Abi {
       aapcsCore(p.pieces.n, a.natAlign >= 8);
       return;
     }
-    case CC_ALPHA:
+    case CC_ALPHA: {
+      u32 s;
+      // _Complex as two scalars, structures as their words
+      if (a.complex && homogeneous(a, 2, s)) {
+        floatPieces(2, s, p);
+        for (u32 k = 0; k < 2; k++)
+          slot(dw++, 6, true, -48, 8);
+        return;
+      }
       imageWords(a, p);
       for (u32 k = 0; k < p.pieces.n; k++)
         slot(dw++, 6, false, -48, 8);
       return;
+    }
     case CC_O32: {
       // the memory image's words, an 8-byte aligned aggregate at an even one
       dw = (u32)alignUp(dw, a.align >= 8 ? 2 : 1);
@@ -1133,6 +1143,14 @@ struct Abi {
       }
       for (const AbiLeaf& l : a.leaves)
         p.pieces.push(piece(floatTy(l.size), l.size, false, l.off));
+      return true;
+    }
+    // _Complex in $f0 and $f1
+    case CC_ALPHA: {
+      u32 s;
+      if (!a.complex || !homogeneous(a, 2, s))
+        return false;
+      floatPieces(2, s, p);
       return true;
     }
     // %o0-%o3 and %f0-%f7

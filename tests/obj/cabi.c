@@ -122,7 +122,7 @@ F(double withUnion(struct WithUnion s, double x), return s.d + s.u.i * 10 + x * 
 
 // i386: a _Complex float is returned in edx:eax, a _Complex double through memory (MIPS, Alpha and ELFv2
 // pass the two parts as two arguments, not supported yet)
-#if !defined(__mips__) && !defined(__alpha__) && !defined(__powerpc64__)
+#if !defined(__mips__) && !defined(__powerpc64__)
 F(_Complex float complexF(float a, float b), _Complex float z; __real__ z = a; __imag__ z = b; return z;)
 F(_Complex double complexD(double a, double b), _Complex double z; __real__ z = a; __imag__ z = b; return z;)
 F(double complexArg(_Complex float z, _Complex double w, int k),
@@ -240,7 +240,7 @@ int check(void) {
 #ifdef LATESINGLE
   if (lateSingle(f8, f5, 5, 6) != 6543) return 24;
 #endif
-#if !defined(__mips__) && !defined(__alpha__) && !defined(__powerpc64__)
+#if !defined(__mips__) && !defined(__powerpc64__)
   _Complex float z = complexF(1 * (float)k, 2);
   _Complex double w = complexD(3 * k, 4);
   if (__real__ z != 1 || __imag__ z != 2 || __real__ w != 3 || __imag__ w != 4) return 17;
