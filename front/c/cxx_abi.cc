@@ -650,38 +650,65 @@ struct VtGroup {
     u64 off = 0;
     CxxFunc* fn = nullptr;
   };
-  // the final overrider [class.virtual]/2 of f, a function of the class part at `at`
-  Over overrider(CxxFunc* f, u64 at, bool& many) const {
-    Vec<Over> found;
-    auto scan = [&](auto& self, CStruct* c, u64 o) -> void {
-      if (!contains(c, o, f->owner, at))
-        return;
-      CxxFunc* own = nullptr;
-      forVirtuals(c, [&](CxxFunc* g) {
-        if (cxxSameVirtual(g, f))
-          own = g;
-      });
-      if (own) {
-        for (const Over& x : found)
-          if (x.cls == c && x.off == o)
-            return;
-        found.push(Over{c, o, own});
-        return;
-      }
-      for (const CStruct::BaseSub& b : c->cxxBases)
-        self(self, b.base, b.isVirtual ? virtOff(b.base) : o + b.off);
-    };
-    scan(scan, cls, off);
-    Over best;
-    u32 n = 0;
-    for (const Over& x : found) {
-      bool hidden = false;
-      for (const Over& y : found)
-        hidden |= &x != &y && contains(y.cls, y.off, x.cls, x.off);
-      if (!hidden && !n++)
-        best = x;
+  // the parts of cls, each with the parts that it is a direct base of
+  struct Part {
+    CStruct* cls;
+    u64 off;
+    Vec<u32> derived;
+    static constexpr bool relocatable = true;
+  };
+  Vec<Part> parts;
+  u32 partAt(const CStruct* c, u64 o) const {
+    u32 k = 0;
+    while (k < parts.n && (parts[k].cls != c || parts[k].off != o))
+      k++;
+    return k;
+  }
+  void addParts(CStruct* c, u64 o) {
+    const u32 k = parts.n;
+    parts.push(Part{c, o, {}});
+    for (const CStruct::BaseSub& b : c->cxxBases) {
+      const u64 to = b.isVirtual ? virtOff(b.base) : o + b.off;
+      const u32 x = b.isVirtual ? partAt(b.base, to) : parts.n;
+      if (x == parts.n)
+        addParts(b.base, to);
+      parts[x].derived.push(k);
     }
-    many = n > 1;
+  }
+  // the final overrider [class.virtual]/2 of f, a function of the class part at `at`:
+  // of the parts derived from it those that declare one and no further derived one does
+  Over overrider(CxxFunc* f, u64 at, bool& many) {
+    if (!parts.n)
+      addParts(cls, off);
+    enum : u8 { Unseen,
+                None,
+                Found };
+    Vec<u8> state;
+    state.resize(parts.n);
+    Over best;
+    many = false;
+    auto up = [&](auto& self, u32 k) -> bool {
+      if (state[k])
+        return state[k] == Found;
+      bool hit = false;
+      for (u32 d : parts[k].derived)
+        hit |= self(self, d);
+      CxxFunc* own = nullptr;
+      if (!hit)
+        forVirtuals(parts[k].cls, [&](CxxFunc* g) {
+          if (cxxSameVirtual(g, f))
+            own = g;
+        });
+      if (own) {
+        many |= best.fn != nullptr;
+        if (!best.fn)
+          best = Over{parts[k].cls, parts[k].off, own};
+      }
+      state[k] = hit || own ? Found : None;
+      return state[k] == Found;
+    };
+    if (const u32 k = partAt(f->owner, at); k < parts.n)
+      up(up, k);
     return best;
   }
 };
@@ -819,7 +846,7 @@ CxxFunc* CParser::cxxKeyFn(const CStruct* d) {
 
 // the thunks of cf, which this file defines, for its class's virtual tables
 void CParser::cxxEmitThunks(CxxFunc* cf) {
-  VtGroup g{cf->owner, cf->owner, 0, VtGroup::Thunks, cf, {}, {}};
+  VtGroup g{cf->owner, cf->owner, 0, VtGroup::Thunks, cf, {}, {}, {}};
   vtTables(*this, g);
 }
 
@@ -837,7 +864,7 @@ void CParser::cxxEmitVtable(CStruct* d) {
   };
   bool pub = !d->localId && !isInAnonNs(d->scope);
   VtGroup::Mode mode = cxxVtableElsewhere(d) ? VtGroup::Layout : VtGroup::Tables;
-  VtGroup g{d, d, 0, mode, nullptr, {}, {}};
+  VtGroup g{d, d, 0, mode, nullptr, {}, {}, {}};
   vtTables(*this, g);
   d->cxxVtable = vtGlobal(*this, d, name("_ZTV"), g.elems, pub);
   d->vtPoints.clear();
@@ -863,7 +890,7 @@ void CParser::cxxEmitVtable(CStruct* d) {
     auto sub = [&](CStruct* b, CStruct* bv, u64 bo) {
       if (top)
         d->vttSubs.push(CStruct::VttEntry{b, bv, bo, tt.n});
-      VtGroup bg{b, d, place(bv, bo), mode, nullptr, {}, {}};
+      VtGroup bg{b, d, place(bv, bo), mode, nullptr, {}, {}, {}};
       vtTables(*this, bg);
       StrBuf ctc;
       MangleSubs subs;
@@ -1207,6 +1234,14 @@ void CParser::cxxCollectMethods(CStruct* d, Sym s, Vec<CxxFunc*>& out, Vec<CxxFu
     Ent* e;
   };
   Vec<Hit> hits;
+  Vec<const CStruct*> seen;  // virtual bases
+  auto once = [&](const CStruct* b) {
+    for (const CStruct* x : seen)
+      if (x == b)
+        return false;
+    seen.push(b);
+    return true;
+  };
   auto walk = [&](auto& self, CStruct* c, CStruct* virt) -> void {
     if (c->deferredBodyTok && !c->instantiating)
       needComplete(c->ty, c->loc);
@@ -1221,7 +1256,7 @@ void CParser::cxxCollectMethods(CStruct* d, Sym s, Vec<CxxFunc*>& out, Vec<CxxFu
       return;  // derived name hides base overloads
     }
     for (u32 i = 0; i < c->cxxBases.n; i++)
-      if (!c->cxxBases[i].dep || c != unqualIn)
+      if ((!c->cxxBases[i].dep || c != unqualIn) && (!c->cxxBases[i].isVirtual || once(c->cxxBases[i].base)))
         self(self, c->cxxBases[i].base, c->cxxBases[i].isVirtual ? c->cxxBases[i].base : virt);
   };
   walk(walk, d, nullptr);
