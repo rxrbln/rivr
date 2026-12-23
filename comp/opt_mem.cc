@@ -1589,7 +1589,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     u8 cls;
     bool mixed;
   };
-  constexpr u32 CLASSES = 5;
+  constexpr u32 CLASSES = 5, AVAIL_WINDOW = 1024;
   u32 bkt = 16;
   while (bkt < ops.n)
     bkt <<= 1;
@@ -1648,7 +1648,20 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     live--;
     undo.push(Undo{s, REMOVE});
   };
+  // each entry of a list that test accepts goes
+  auto removeIf = [&](i32 s, auto next, auto test) {
+    while (s >= 0) {
+      i32 n = next(s);
+      if (test(ents[(u32)s], ops[ents[(u32)s].oi]))
+        remove(s);
+      s = n;
+    }
+  };
   auto insert = [&](u32 oi) {
+    // searches stay short: of too many accesses the older half is forgotten
+    if (live >= AVAIL_WINDOW)
+      for (i32 h : clsHead)
+        removeIf(h, clsN, [&](AvailEnt& e, const MemOp&) { return (u32)(&e - ents.p) + AVAIL_WINDOW / 2 < ents.n; });
     const MemOp& xm = ops[oi];
     AvailEnt e{};
     e.inst = xm.i;
@@ -1735,15 +1748,6 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     return storeMayAlias(sa, im.size, im.tc, x->args[0], xm.size, xm.tc);
   };
 
-  // each entry of a list that test accepts goes
-  auto removeIf = [&](i32 s, auto next, auto test) {
-    while (s >= 0) {
-      i32 n = next(s);
-      if (test(ents[(u32)s], ops[ents[(u32)s].oi]))
-        remove(s);
-      s = n;
-    }
-  };
   auto all = [](AvailEnt&, const MemOp&) { return true; };
   // a landing pad is entered from inside blocks: nothing is known there
   auto pad = [&] {
