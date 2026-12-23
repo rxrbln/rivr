@@ -75,6 +75,8 @@ static void usage() {
           "                the output can be passed back as input for AOT or --jit\n"
           "  --dump-ir     print SSA IR\n"
           "  --verify-ir   verify SSA IR invariants between passes\n"
+          "  --branch-stats  with -fprofile-use: each branch's weight, taken share and\n"
+          "                static evidence on stderr (tests/bench/branchrates.awk)\n"
           "  --verify-mir  check machine IR before and after register allocation\n"
           "  --dump-mir    print machine IR before register allocation\n"
           "  --target T    select a target (default: this host, else rv64)\n"
@@ -239,6 +241,7 @@ extern "C"
       {"-S", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.dumpAsm)},
       {"--dump-ir", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.dumpIr)},
       {"--verify-ir", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.verifyIr)},
+      {"--branch-stats", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.branchStats)},
       {"--dump-mir", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.dumpMir)},
       {"--verify-mir", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.verifyMir)},
       {"--sched-stats", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.schedStats)},

@@ -897,6 +897,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.size = opt.optSize;
   M.level = (u8)opt.optLevel;
   M.verifyIr = opt.verifyIr;
+  M.branchStats = opt.branchStats;
   M.contract = opt.contract;
   M.strictAlias = opt.strictAlias < 0 ? opt.optLevel >= 2 : opt.strictAlias != 0;
   M.wrapv = opt.wrapv != 0 || !opt.optLevel;

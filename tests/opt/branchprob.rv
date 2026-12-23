@@ -2,20 +2,22 @@
 // Static branch probabilities (Wu and Larus, MICRO 1994): Ball and Larus'
 // heuristics with their hit rates, all that apply combined by
 // Dempster-Shafer; the IR shows the permille of a branch's first target
-// ir-count: 4 p160
-// ir-count: 2 p400
+// ir-count: 1 p500
+// ir-count: 2 p450
+// ir-count: 1 p160
+// ir-count: 2 p230
 // ir-count: 1 p620
 // ir-count: 1 p685
 // ir-count: 1 p420
 // ir-count: 1 p458
-// ir-count: 1 p69
+// ir-count: 1 p241
 // ir-count: 1 p115
 // ir-count: 1 p120
 // ir-count: 1 p944
 volatile i64 ga = 0;
 volatile i64 gb = 0;
 
-// an integer equal to a constant fails (opcode, 84%)
+// an integer equal to a constant says nothing (profiles differ by program)
 pub fn eqc(i64 x, i64 y) {
     if (x == 5)
         ga = y;
@@ -23,7 +25,7 @@ pub fn eqc(i64 x, i64 y) {
         gb = y;
 }
 
-// less than zero fails
+// less than zero fails (55%)
 pub fn ltz(i64 x, i64 y) {
     if (x < 0)
         ga = y;
@@ -47,7 +49,7 @@ pub fn feq(f64 a, f64 b, i64 y) {
         gb = y;
 }
 
-// a pointer equal to null, or to another pointer, fails (pointer, 60%)
+// a pointer equal to null, or to another pointer, fails (pointer, 77%)
 pub fn isnull(*i64 p, i64 y) {
     if (p == null)
         ga = y;
@@ -87,7 +89,7 @@ pub fn calls(i64 x, i64 z, i64 y) {
     gb = y;
 }
 
-// n <= 0 fails (opcode) and returns: 6.9%; the peeled first test avoids
+// n <= 0 fails (55%) and returns: 24.1%; the peeled first test avoids
 // the return and enters the loop (loop header, 75%): 11.5%; in the loop the
 // branch to the latch is a back edge (loop branch, 88%), the rotated test
 // stays in the loop (loop exit 80%, return, guard): 94.4%

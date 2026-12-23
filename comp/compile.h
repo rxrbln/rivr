@@ -37,6 +37,7 @@ struct CompileOptions {
   bool verifyMir = false;
   const char* emitIr = nullptr;      // --emit-ir: write binary SSA IR after lowering and stop
   bool verifyIr = false;             // --verify-ir: check SSA IR invariants between passes
+  bool branchStats = false;          // --branch-stats: with -fprofile-use, each branch and its static evidence
   u64 noFeatures = 0;                // target features to replace by generic code
   bool freeAtExit = false;           // destroy what compile() allocates (leak checkers)
   Vec<const char*> importDirs;       // -I: where imports are looked for after the importer's directory

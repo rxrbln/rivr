@@ -971,6 +971,7 @@ struct IRModule {
   u8 size = 0;               // 1: -Os, 2: -Oz
   u8 level = 0;              // -O level
   bool verifyIr = false;     // --verify-ir: check SSA between optimizer groups
+  bool branchStats = false;  // --branch-stats: profiled branches against the static heuristics
   bool contract = true;      // -ffp-contract=fast: a * b + c into fused multiply-adds (-O2)
   bool assoc = true;         // -fassociative-math: float sums reassociated (-O2)
   bool minMax = true;        // float minima and maxima in lanes, a zero result's sign any (but -fno-associative-math)

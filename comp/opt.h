@@ -707,9 +707,9 @@ struct Opt : OptEpochs {
   // free", PLDI 1993) that apply, each predicting its successor with the
   // hit rate measured there, by Dempster-Shafer; a successor that throws
   // 1/2^20. Successors are seen as the machine code branches, past blocks of
-  // only a jump. Block frequencies follow in reverse postorder, a loop
-  // header's times 8; an edge weighs its block's frequency times its
-  // probability. Chains are formed by Pettis and
+  // only a jump. Block frequencies follow from the loops' cyclic
+  // probabilities (their Algorithm 2); an edge weighs its block's frequency
+  // times its probability. Chains are formed by Pettis and
   // Hansen's bottom-up placement (1990): the heaviest edges first join the
   // tail of a chain to the head of another (not back edges, which stay the
   // branch at a loop's bottom; a loop chain from its testing header is
@@ -730,7 +730,6 @@ struct Opt : OptEpochs {
   }
   bool inLoop(i32 l, Block* b) const { return inLoop(l, b->id); }
   static bool calls(Block* b);
-  static bool stores(Block* b);
   static bool returns(Block* b);
   static bool throws(Block* b);
   static Block* jumpsTo(Block* b);
@@ -746,6 +745,7 @@ struct Opt : OptEpochs {
   bool postdominates(Block* a, Block* b) const {
     return pdomIn[a->id] < pdomIn[b->id] && pdomIn[b->id] < pdomOut[a->id];
   }
+  bool branchEvidence(Block* b, i8* dir, double* q);
   double branchProb(Block* b);
   void branchProbs();
   double edgeProb(Block* b, u32 k) { return prob[b->id][k]; }

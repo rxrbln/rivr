@@ -506,6 +506,7 @@ build/rivr --emit-ir -o prog.rvir prog.rv    # save binary SSA IR (usable as AOT
 build/rivr --verify-mir -O2 prog.rv          # check machine IR before and after register allocation
 build/rivr --dump-ir -S -O2 prog.rv          # inspect SSA IR and allocated assembly
 build/rivr --verify-ir -O2 prog.rv           # check SSA invariants between passes without changing optimization
+build/rivr -O2 -fprofile-use=p.prof --branch-stats prog.rv 2>&1 | awk -f tests/bench/branchrates.awk  # static branch heuristics against a profile
 ```
 
 `--opt-stats` writes one line per generated function to stderr, for example

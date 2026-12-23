@@ -7079,13 +7079,6 @@ bool Opt::calls(Block* b) {
   return false;
 }
 
-bool Opt::stores(Block* b) {
-  for (Inst* i : b->insts)
-    if (!i->dead && (i->op == Op::Store || i->op == Op::VStore || isMemWrite(i->op)))
-      return true;
-  return false;
-}
-
 bool Opt::returns(Block* b) {
   Inst* t = b->term();
   return t && t->op == Op::Ret && t->imm != RET_NEVER;
@@ -7136,69 +7129,80 @@ void Opt::postDominators() {
   graphIntervals(ipdom, nb, pdomIn, pdomOut);
 }
 
-double Opt::branchProb(Block* b) {
-  const double LBH = 0.88, PH = 0.60, CH = 0.78, OH = 0.84, LEH = 0.80, RH = 0.72, SH = 0.55, LHH = 0.75, GH = 0.62;
+// Ball and Larus' heuristics, without those that profiles showed right or wrong by
+// program (integers against zero or a constant, stores); BH_PTR's and BH_NEG's rates measured
+enum : u8 { BH_PTR,
+            BH_CALL,
+            BH_NEG,
+            BH_FEQ,
+            BH_EXIT,
+            BH_RET,
+            BH_HEAD,
+            BH_GUARD,
+            BH_N };
+static const char* const bhName[BH_N] = {"ptr", "call", "neg", "feq", "exit", "ret", "head", "guard"};
+// the probability of the successor each predicts
+static const double bhRate[BH_N] = {0.77, 0.78, 0.55, 0.84, 0.80, 0.72, 0.75, 0.62};
+static const double LBH = 0.88;
+
+// per heuristic 1 where it predicts b's first successor, -1 the second, 0
+// where it does not apply; false for a branch decided otherwise (*q)
+bool Opt::branchEvidence(Block* b, i8* dir, double* q) {
   Inst* t = b->term();
-  if (t->aux) {
-    double q = (t->aux - 1) / 1000.0;
-    return b->succs[0] == t->tgt[0] ? q : 1 - q;
-  }
+  for (u32 h = 0; h < BH_N; h++)
+    dir[h] = 0;
   Block *s = through(b->succs[0]), *o = through(b->succs[1]);
   bool st = throws(s), ot = throws(o);
-  if (st != ot)
-    return st ? 1.0 / (1 << 20) : 1 - 1.0 / (1 << 20);
+  if (st != ot) {
+    *q = st ? 1.0 / (1 << 20) : 1 - 1.0 / (1 << 20);
+    return false;
+  }
   bool sb = dominates(s, b), ob = dominates(o, b);
-  if (sb || ob)
-    return sb == ob ? 0.5 : sb ? LBH
-                               : 1 - LBH;
-  double p = 0.5;
-  // evidence for s with probability q (Dempster-Shafer for two outcomes)
-  auto ds = [&](double q) { p = p * q / (p * q + (1 - p) * (1 - q)); };
-  // a property of exactly one successor predicts it taken (q) or not
-  auto one = [&](bool hs, bool ho, double q) {
+  if (sb || ob) {
+    *q = sb == ob ? 0.5 : sb ? LBH
+                             : 1 - LBH;
+    return false;
+  }
+  // a property of exactly one successor predicts it taken or not
+  auto one = [&](u32 h, bool hs, bool ho, bool taken) {
     if (hs != ho)
-      ds(hs ? q : 1 - q);
+      dir[h] = hs == taken ? 1 : -1;
   };
-  // the condition predicted to hold with probability q
+  // the condition predicted to hold
   bool sTrue = b->succs[0] == t->tgt[0];
-  auto holds = [&](bool h, double q) { ds(h == sTrue ? q : 1 - q); };
+  auto holds = [&](u32 h, bool c) { dir[h] = c == sTrue ? 1 : -1; };
   Inst* c = t->op == Op::CondBr ? t->args[0] : nullptr;
   if (c && (c->op == Op::Eq || c->op == Op::Ne) && c->ptr)
-    holds(c->op == Op::Ne, PH);
+    holds(BH_PTR, c->op == Op::Ne);
   // calls (the successor's, or of a block it passes control to and dominates)
   auto call = [&](Block* x) {
     Block* y = jumpsTo(x);
     return (calls(x) || (y && dominates(x, y) && calls(y))) && !postdominates(x, b);
   };
-  one(call(s), call(o), 1 - CH);
-  // integers less than or equal to zero, equal to a constant; floats equal
-  if (c && !c->ptr && (c->op == Op::Eq || c->op == Op::Ne || c->op == Op::LtS || c->op == Op::LeS)) {
+  one(BH_CALL, call(s), call(o), false);
+  // integers less than or equal to zero; floats equal
+  if (c && !c->ptr && (c->op == Op::LtS || c->op == Op::LeS)) {
     Inst *x = c->args[0], *y = c->args[1];
     bool zx = isC(x) && !x->imm && !isFloatTy(x->ty), zy = isC(y) && !y->imm && !isFloatTy(y->ty);
-    if (c->op == Op::Eq || c->op == Op::Ne) {
-      if ((isC(x) && !isFloatTy(x->ty)) || (isC(y) && !isFloatTy(y->ty)))
-        holds(c->op == Op::Ne, OH);
-    } else if (zy || zx)
-      holds(zx, OH);
+    if (zy || zx)
+      holds(BH_NEG, zx);
   } else if (c && (c->op == Op::FEq || c->op == Op::FNe))
-    holds(c->op == Op::FNe, OH);
+    holds(BH_FEQ, c->op == Op::FNe);
   i32 l = innermost[b->id];
   bool sh = loopOfHead[s->id] >= 0, oh = loopOfHead[o->id] >= 0;
   if (l >= 0 && !sh && !oh)
-    one(inLoop(l, s), inLoop(l, o), LEH);
+    one(BH_EXIT, inLoop(l, s), inLoop(l, o), true);
   auto ret = [&](Block* x) {
     Block* y = jumpsTo(x);
     return returns(x) || (y && returns(y));
   };
-  one(ret(s), ret(o), 1 - RH);
-  auto store = [&](Block* x) { return stores(x) && !postdominates(x, b); };
-  one(store(s), store(o), 1 - SH);
+  one(BH_RET, ret(s), ret(o), false);
   // loop headers and preheaders
   auto head = [&](Block* x) {
     Block* y = jumpsTo(x);
     return (loopOfHead[x->id] >= 0 || (y && loopOfHead[y->id] >= 0 && dominates(x, y))) && !postdominates(x, b);
   };
-  one(head(s), head(o), LHH);
+  one(BH_HEAD, head(s), head(o), true);
   // the compared values used in a successor (guarded uses)
   if (c) {
     auto guard = [&](Block* x) {
@@ -7229,8 +7233,27 @@ double Opt::branchProb(Block* b) {
           return true;
       return false;
     };
-    one(guard(s), guard(o), GH);
+    one(BH_GUARD, guard(s), guard(o), true);
   }
+  return true;
+}
+
+double Opt::branchProb(Block* b) {
+  Inst* t = b->term();
+  if (t->aux) {
+    double q = (t->aux - 1) / 1000.0;
+    return b->succs[0] == t->tgt[0] ? q : 1 - q;
+  }
+  i8 dir[BH_N];
+  double p = 0.5;
+  if (!branchEvidence(b, dir, &p))
+    return p;
+  // all evidence combined (Dempster-Shafer for two outcomes)
+  for (u32 h = 0; h < BH_N; h++)
+    if (dir[h]) {
+      double q = dir[h] > 0 ? bhRate[h] : 1 - bhRate[h];
+      p = p * q / (p * q + (1 - p) * (1 - q));
+    }
   return p;
 }
 
@@ -7619,22 +7642,53 @@ void Opt::loopForest() {
   }
 }
 
-// each block's frequency per run of f, in reverse postorder over the forward
-// edges
+// Each block's frequency per run of f (Wu and Larus, Algorithm 2): loops
+// from the innermost out, a header's frequency its entries' divided by one
+// less the probability that an iteration returns to it.
 void Opt::frequencies(Vec<double>& freq) {
   dominators();
   loopForest();
   postDominators();
   branchProbs();
-  freq.assign(f->blocks.n, 0);
-  freq[0] = 1;
-  for (Block* b : rpo) {
-    if (loopOfHead[b->id] >= 0)
-      freq[b->id] *= 8;
-    for (u32 k = 0; k < b->succs.n; k++)
-      if (order[b->succs[k]->id] > order[b->id])
-        freq[b->succs[k]->id] += freq[b->id] * edgeProb(b, k);
+  u32 nb = f->blocks.n;
+  // cyc: by header, the probability of coming back; loops by size, inner first
+  Vec<double> cyc;
+  cyc.assign(nb, 0);
+  Vec<u32> byOrder, loops;
+  for (u32 l = 0; l < loopParent.n; l++)
+    loops.push(l);
+  msort(loops, [&](u32 x, u32 y) { return loopBlocks[x].n < loopBlocks[y].n || (loopBlocks[x].n == loopBlocks[y].n && x < y); });
+  freq.assign(nb, 0);
+  auto flow = [&](Block* b, Block* head) {
+    if (b != head && cyc[b->id] > 0)
+      freq[b->id] /= 1 - cyc[b->id];
+    for (u32 k = 0; k < b->succs.n; k++) {
+      Block* s = b->succs[k];
+      if (order[s->id] > order[b->id])
+        freq[s->id] += freq[b->id] * edgeProb(b, k);
+      else if (s == head)
+        cyc[s->id] += freq[b->id] * edgeProb(b, k);
+    }
+  };
+  const double most = 1 - 1.0 / (1 << 12);
+  for (u32 l : loops) {
+    Block* head = f->blocks[loopBlocks[l][0]];
+    byOrder.clear();
+    for (u32 k : loopBlocks[l]) {
+      byOrder.push(k);
+      freq[k] = 0;
+    }
+    msort(byOrder, [&](u32 x, u32 y) { return order[x] < order[y]; });
+    freq[head->id] = 1;
+    for (u32 k : byOrder)
+      flow(f->blocks[k], head);
+    if (cyc[head->id] > most)
+      cyc[head->id] = most;
   }
+  freq.fill(0);
+  freq[0] = 1;
+  for (Block* b : rpo)
+    flow(b, nullptr);
 }
 
 void Opt::layout() {
@@ -7643,6 +7697,24 @@ void Opt::layout() {
     return;
   Vec<double> freq;
   frequencies(freq);
+  // --branch-stats: each profiled branch's weight, its first successor's share, its evidence
+  if (M.branchStats && f->pgoEntry)
+    for (Block* b : rpo) {
+      Inst* t = b->term();
+      if (!t || t->op != Op::CondBr || b->succs.n != 2 || b->succs[0] == b->succs[1] || !t->aux)
+        continue;
+      i8 dir[BH_N];
+      double q;
+      bool ev = branchEvidence(b, dir, &q);
+      fprintf(stderr, "bh %g %g", freq[b->id] * (double)f->pgoEntry, edgeProb(b, 0));
+      if (!ev)
+        fprintf(stderr, " loop:%d", q > 0.5 ? 1 : q < 0.5 ? -1
+                                                          : 0);
+      for (u32 h = 0; ev && h < BH_N; h++)
+        if (dir[h])
+          fprintf(stderr, " %s:%d", bhName[h], dir[h]);
+      fprintf(stderr, "\n");
+    }
   // the branches' probabilities of tgt[0], in permille plus one (aux),
   // for targets' hints
   for (Block* b : rpo) {

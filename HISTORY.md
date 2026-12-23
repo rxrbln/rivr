@@ -929,21 +929,45 @@ Working end to end on all targets:
   combines all of Ball and Larus' heuristics ("Branch prediction for
   free", PLDI 1993) that apply, each predicting with the hit rate Wu and
   Larus list, by Dempster-Shafer (`p q / (p q + (1 - p)(1 - q))`):
-  pointer 60% (pointers equal to null or to each other fail; the front
+  pointer 77% (pointers equal to null or to each other fail; the front
   end marks pointer compares, `Inst::ptr`), call 78% (a successor that
   calls, or passes control to a block it dominates that calls, is
-  avoided), opcode 84% (integers less than or equal to zero, or equal to a
-  constant, fail, as Wu and Larus state it; floats equal fail), loop exit
+  avoided), opcode (integers less than or equal to zero fail, 55%; floats
+  equal fail, 84%), loop exit
   80% (a branch in a loop whose successors are no loop headers stays),
   return 72% (a successor that returns, or jumps to a return, is
-  avoided), store 55%, loop header 75% (a successor that is a loop's
+  avoided), loop header 75% (a successor that is a loop's
   header or preheader is taken), guard 62% (a successor that uses a
-  compared value is taken). Call, store, loop header and guard apply to
+  compared value is taken). Call, loop header and guard apply to
   successors that do not postdominate the branch (postdominators by
   Cooper, Harvey and Kennedy's algorithm on the reversed graph);
   successors are seen as the machine code branches, past blocks of only a
   jump. A successor that throws stays 1/2^20. The IR listing shows each
   branch's permille (`condbr %3, b3, b1 p160`; `tests/opt/branchprob.rv`).
+  The rates were checked against profiles (`-fprofile-use --branch-stats`
+  prints each profiled branch's weight, taken share and evidence,
+  `tests/bench/branchrates.awk` sums the hit rates) of bzip2, Lua, PCRE2,
+  SQLite and zstd compressing and decompressing, 12,300 branches. Weighted
+  by executions, per program: integers equal to a constant unequal 8% to
+  98% of the time (Lua's type tags are equal), integers against zero 2% to
+  81%, the store heuristic 30% to 76%: these three predicted wrongly as
+  often as rightly and are gone (Wu and Larus list 84% and 55%). Overall:
+  pointer 77%, call 74%, sign 53%, loop exit 82%, return 71%, loop header
+  69%, guard 57%, loop branch 90%; pointer and sign take the measured
+  rates, the others confirm the published ones. All combined missed 39.5%
+  of the executed branches without a back edge; a perfect static
+  prediction misses 9%. Rates fitted for the fewest misses did not hold
+  for a program left out. Block frequencies follow Wu and Larus'
+  Algorithm 2 instead of a header's times 8: loops from the innermost
+  out, a header's frequency its entries' divided by one less the
+  probability that an iteration returns to it (at most 4096), so a
+  profile's loop counts weigh too. Taken branches against before: Lua
+  -10%, PCRE2 -8%, SQLite -7%, bzip2 -3%; instructions SQLite -1.6%, PCRE2
+  -0.8%, Lua +1.2%. Cycles on a Pentium Gold 8505 (P-core / E-core): Lua
+  -1.5% / -4.7%, SQLite -2.7% / -1.1%, the others within their spread.
+  Kernels in executed instructions: x86-64 CoreMark -1.5%, Richards
+  +0.65%, the others within 0.3%; PowerPC SHA-256 -5.8%, vector -2.8%,
+  CoreMark +0.4%, Richards +0.4%.
   Before, LLVM's subset in its order (the first that applied; no `x ==
   c`, pointer, store, guard or loop header heuristics) estimated
   Richards' `st == S_WAITPKT` even. qemu-insns at `-O2` against it: i386
