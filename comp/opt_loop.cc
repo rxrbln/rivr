@@ -4255,7 +4255,8 @@ RIVR_NOINLINE void Opt::versionLoop(const Loop& L, const Vec<Block*>& body, Inst
 // copies, one per outcome, behind a test of it before the loop (Allen and
 // Cocke, "A catalogue of optimizing transformations", 1971; Muchnick
 // 1997, ch. 18): the outermost such loop of at most 64 operations (-O3
-// 128), the copies at most doubling the function (-O2).
+// 128), the copies at most doubling the function (-O2) and paying for
+// their operations by the tests they decide (copyPays).
 bool Opt::unswitchLoops(i32& budget, bool early) {
   if (!hasLoops())
     return false;
@@ -4267,6 +4268,7 @@ bool Opt::unswitchLoops(i32& budget, bool early) {
   bool any = false;
   Loop L;
   Vec<Inst*> brCands;
+  Vec<double> freq;
   for (bool again = true; again;) {
     again = false;
     dominators();
@@ -4346,6 +4348,20 @@ bool Opt::unswitchLoops(i32& budget, bool early) {
             budget += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
       }
       if (netGrowth > budget)
+        continue;
+      // the copies decide these tests per run of the function, a mixed one by half
+      frequencies(freq);
+      double decided = 0;
+      for (Block* b : body)
+        for (Inst* i : b->insts)
+          if (!i->dead && (i->op == Op::CondBr || i->op == Op::Select)) {
+            Inst* test = i->args[0];
+            if (test == c)
+              decided += freq[b->id];
+            else if (mixed(test) && (test->args[0] == c || test->args[1] == c))
+              decided += freq[b->id] / 2;
+          }
+      if (!copyPays(decided, netGrowth))
         continue;
       budget -= netGrowth;
       if (L.P->succs.n != 1) {

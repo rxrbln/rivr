@@ -1,0 +1,126 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// The two copies of an unswitched loop pay by the tests they decide: a
+// short loop is copied for a test each iteration runs (small, two loadu8),
+// a long one is not (large, one loads16) unless it runs in a loop nest
+// (nest, two loadu16); there a test on a path that rarely runs stays too
+// (rare, one loads32). A select counts as a branch (pick, two loads64), a
+// loop that runs no iteration takes neither copy's effects.
+// ir-flags: --unroll 0
+// ir-only: small large nest rare pick
+// ir-count: 2 loadu8
+// ir-count: 1 loads16
+// ir-count: 2 loadu16
+// ir-count: 1 loads32
+// ir-count: 2 loads64
+pub fn i64 small(*u8 a, *i64 out, isize n, i64 flag) {
+    i64 s = 0;
+    for (isize i = 0; i < n; i += 1) {
+        if flag != 0 {
+            s -= a[i] as i64;
+            out[i] = s;
+        } else {
+            s += a[i] as i64;
+        }
+    }
+    s
+}
+
+pub fn i64 large(*i16 a, *i64 out, isize n, i64 flag) {
+    i64 s = 0;
+    for (isize i = 0; i < n; i += 1) {
+        i64 v = a[i] as i64;
+        s = (s ^ v) * 31 + (v >> 2);
+        s = (s <<< 7) + (v * v) ^ (s >> 9);
+        s = (s - v * 5) ^ (s <<< 11) + 17;
+        s = (s ^ (v + 3) * 7) + (s >> 13);
+        s = (s <<< 3) - (v ^ s >> 5) * 9;
+        s = (s + v * 11) ^ (s <<< 17) - 23;
+        if flag != 0 {
+            s -= v;
+            out[i] = s;
+        } else {
+            s += v;
+        }
+    }
+    s
+}
+
+pub fn i64 nest(*u16 a, *i64 out, isize n, isize m, i64 flag) {
+    i64 s = 0;
+    for (isize j = 0; j < m; j += 1) {
+        for (isize i = 0; i < n; i += 1) {
+            i64 v = a[i] as i64;
+            s = (s ^ v) * 31 + (v >> 2);
+            s = (s <<< 7) + (v * v) ^ (s >> 9);
+            s = (s - v * 5) ^ (s <<< 11) + 17;
+            s = (s ^ (v + 3) * 7) + (s >> 13);
+            if flag != 0 {
+                s -= v;
+                out[i] = s;
+            } else {
+                s += v;
+            }
+        }
+    }
+    s
+}
+
+pub fn i64 rare(*i32 a, **i64 p, **i64 q, **i64 r, isize n, isize m, i64 flag) {
+    i64 s = 0;
+    for (isize j = 0; j < m; j += 1) {
+        for (isize i = 0; i < n; i += 1) {
+            i64 v = a[i] as i64;
+            s = (s ^ v) * 31 + (v >> 2);
+            s = (s <<< 7) + (v * v) ^ (s >> 9);
+            s = (s - v * 5) ^ (s <<< 11) + 17;
+            if p[i] == null {
+                if q[i] == null {
+                    if r[i] == null {
+                        if (flag != 0)
+                            s -= v;
+                        else
+                            s += v * 3;
+                    }
+                }
+            }
+        }
+    }
+    s
+}
+
+pub fn i64 pick(*i64 a, *i64 b, isize n, i64 flag) {
+    i64 s = 0;
+    for (isize i = 0; i < n; i += 1) {
+        s += if (flag != 0) a[i] else b[i] * 3;
+        b[i] = s;
+    }
+    s
+}
+
+volatile i64 on = 1;
+volatile i64 off = 0;
+
+fn main() {
+    [5]u8 a8 = [3, 200, 7, 0, 91];
+    [5]i16 a16 = [-3, 2000, 7, 0, -9100];
+    [5]u16 u16s = [3, 60000, 7, 0, 9100];
+    [5]i32 a32 = [-3, 2000000, 7, 0, -91];
+    [5]i64 a64 = [5, -6, 7, 1 << 40, 9], b64 = [1, 2, 3, 4, 5];
+    [5]i64 out;
+    i64 x = 1, y = 2;
+    [5]*i64 p = [&x, null, null, &y, null], q = [null, null, &x, &y, null],
+        r = [&y, null, null, null, null];
+    for (isize n = 0; n <= 5; n += 5) {
+        printf("small %d %d", small(&a8[0], &out[0], n, off), small(&a8[0], &out[0], n, on));
+        printf(" %d\n", out[4]);
+        printf("large %d %d", large(&a16[0], &out[0], n, off), large(&a16[0], &out[0], n, on));
+        printf(" %d\n", out[4]);
+        printf("nest %d %d", nest(&u16s[0], &out[0], n, 3, off), nest(&u16s[0], &out[0], n, 3, on));
+        printf(" %d\n", out[4]);
+        printf("rare %d %d\n", rare(&a32[0], &p[0], &q[0], &r[0], n, 3, off),
+            rare(&a32[0], &p[0], &q[0], &r[0], n, 3, on));
+        printf("pick %d %d", pick(&a64[0], &b64[0], n, off), pick(&a64[0], &b64[0], n, on));
+        printf(" %d\n", b64[4]);
+    }
+}

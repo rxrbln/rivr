@@ -2393,6 +2393,24 @@ Working end to end on all targets:
   unrolled loop keeps its counter); Pentium model clocks (`--cpu
   i586+mmx`) CoreMark -1.7%, LINPACK -1.8%; `.text` +0.9 to 1.7 KB per
   target over the tests, most of it LINPACK's (`tests/opt/unswitch.rv`).
+  The copies pay by `copyPays` (see "Copies that pay"): the branches and
+  selects on the condition that a run of the function executes in the
+  loop (one that tests it together with a varying condition by half),
+  against the operations the second copy adds. A loop of up to about 15
+  operations is copied for a test of every iteration, a longer one where
+  it runs in a loop nest; before, every such loop of up to 64 operations
+  was. `.text` of the C programs (x86-64 `-O2 -fno-pie`, static, against
+  the step before): SQLite -16320 bytes, zstd -13824, PCRE2 -5824, Lua
+  -1280, bzip2 -512 (without any unswitching -33.7, -41.0, -14.2, -2.5,
+  -2.4 KB, with zstd -3 at +0.87% instructions, all in
+  `ZSTD_compressBlock_doubleFast_noDict_5`, whose copies stay); executed
+  instructions less padding `nop`s the same in all (qemu); the benchmark
+  tests: CoreMark x86-64 -0.02%, the others and `ppc` the same (their
+  unswitched loops stay: without unswitching LINPACK +1.7% and +0.8%,
+  CoreMark +0.3%). One saved operation for one added (not two) lost
+  SciMark +0.14% on x86-64 and LINPACK +0.21% on `ppc` for 1.3 KB less in
+  SQLite (`tests/opt/unswitchfreq.rv`; `partialunswitch.rv`'s loops moved
+  into a loop).
 - Loop-invariant code motion in the IR (`-O1` on, after the loop
   passes, when the preheaders exist; Aho, Lam, Sethi and Ullman 2006,
   9.5.2): a pure operation of a loop whose operands are defined outside
