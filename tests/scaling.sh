@@ -69,7 +69,7 @@ compile "switch of 64000 returned constants" -O2
 # a return past each more object with a destructor
 awk 'BEGIN {
 	print "int g(int);\nvoid h(int*);"
-	print "struct R { int v; R(int n) : v(n) {} ~R() { h(&v); } };\nint f() {"
+	print "struct R { int v; R(int n) : v(n) { h(&v); } ~R() { h(&v); } };\nint f() {"
 	for (i = 0; i < 4000; i++) print "  R r" i "(" i ");\n  if (g(" i ")) return " i * 7 ";"
 	print "  return -1;\n}" }' > "$d/k.cc"
 src=k.cc compile "4000 returns past growing scopes" -O0
