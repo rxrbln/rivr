@@ -117,9 +117,73 @@ pub fn i64 nanosleep(i64 sec, i64 nsec) {
     0
 }
 
+fn bool word_eq(*u8 word, isize n, *u8 name) {
+    isize i = 0;
+    while (i < n && name[i] != 0 && word[i] == name[i])
+        i += 1;
+    i == n && name[i] == 0
+}
+
+// all of a file of unknown size, 0-terminated; null if it cannot be read
+fn *u8 read_text(*u8 path, *isize len) {
+    i64 room = 4096;
+    while true {
+        *u8 text = alloc(room);
+        if (text == null)
+            return null;
+        i64 n = krnl_readfile(path, text, room - 1);
+        if n >= 0 && n < room - 1 {
+            text[n] = 0;
+            *len = n as isize;
+            return text;
+        }
+        free(text);
+        if (n < 0)
+            return null;
+        room *= 2;
+    }
+    null
+}
+
+// the file systems of /proc/mounts ("service directory type ...") that have a .ctl file, then the block cache
 pub fn sync() {
-    krnl_writefile("/ext2/.ctl", "sync", 4);
-    krnl_writefile("/fs/ctl", "sync", 4);
+    isize len = 0;
+    *u8 text = read_text("/proc/mounts", &len);
+    isize at = 0;
+    while text != null && at < len {
+        [4]isize word;
+        isize n = 1;
+        word[0] = at;
+        while at < len && text[at] != '\n' {
+            if text[at] == ' ' && n < 4 {
+                word[n] = at + 1;
+                n += 1;
+            }
+            at += 1;
+        }
+        at += 1;
+        if (n < 4)
+            continue;
+        *u8 kind = &text[word[2]];
+        isize kind_len = word[3] - word[2] - 1;
+        if (!word_eq(kind, kind_len, "ext2") && !word_eq(kind, kind_len, "btrfs") &&
+            !word_eq(kind, kind_len, "vfat") && !word_eq(kind, kind_len, "exfat"))
+            continue;
+        isize dir_len = word[2] - word[1] - 1;
+        if (dir_len == 1)
+            dir_len = 0;
+        *u8 path = alloc((dir_len + 6) as i64);
+        if (path == null)
+            break;
+        for (isize i = 0; i < dir_len; i += 1)
+            path[i] = text[word[1] + i];
+        *u8 ctl = "/.ctl";
+        for (isize i = 0; i < 6; i += 1)
+            path[dir_len + i] = ctl[i];
+        krnl_writefile(path, "sync", 4);
+        free(path);
+    }
+    free(text);
     krnl_writefile("/dev/blk0.ctl", "sync", 4);
 }
 
