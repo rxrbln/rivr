@@ -843,6 +843,7 @@ struct AllocScratch {
   Vec<CallSite> callSites;
   Vec<u32> starts[RC_COUNT], ordS[RC_COUNT];
   Vec<u32> hintAt, hints, fill, order, restricted;
+  Vec<RegSet> hintRegs;  // the registers of each vreg's copy partners, also ones they lost
   struct Inact {
     u32 y, end, nextLo;
     u8 cls;
@@ -900,6 +901,7 @@ static RIVR_NOINLINE void trimRegallocScratch() {
       TRIM_VEC(asc.callSites),
       TRIM_VEC(asc.hintAt),
       TRIM_VEC(asc.hints),
+      TRIM_VEC(asc.hintRegs),
       TRIM_VEC(asc.fill),
       TRIM_VEC(asc.order),
       TRIM_VEC(asc.restricted),
@@ -989,6 +991,32 @@ struct Allocator {
       if (sc.hints[g] != VREG0 + x && hintReg(sc.hints[g], ordSet) == r)
         w += sc.hintW[g];
     return w;
+  }
+  void setReg(u32 x, u32 r) {
+    sc.assign[x] = (i32)r;
+    for (u32 h = sc.hintAt[x]; h < sc.hintAt[x + 1]; h++)
+      if (isVreg(sc.hints[h]))
+        sc.hintRegs[sc.hints[h] - VREG0].set(r);
+  }
+  // one hop through an unallocated copy partner q (e.g. phi copy chain): the
+  // first register r of q's partners with ok(q, r), -1: none
+  template <class F>
+  i32 hopReg(u32 x, const RegSet& ordSet, F ok) const {
+    for (u32 h = sc.hintAt[x]; h < sc.hintAt[x + 1]; h++) {
+      if (!isVreg(sc.hints[h]) || sc.assign[sc.hints[h] - VREG0] >= 0)
+        continue;
+      u32 q = sc.hints[h] - VREG0;
+      bool any = false;
+      for (u32 w = 0; w < countof(ordSet.w) && !any; w++)
+        for (u64 m = sc.hintRegs[q].w[w] & ordSet.w[w]; m && !any; m &= m - 1)
+          any = ok(q, w * 64 + (u32)__builtin_ctzll(m));
+      for (u32 g = sc.hintAt[q]; g < sc.hintAt[q + 1] && any; g++) {
+        i32 r = hintReg(sc.hints[g], ordSet);
+        if (r >= 0 && ok(q, (u32)r))
+          return r;
+      }
+    }
+    return -1;
   }
   bool local(const Ranges& r) const { return blockOf(r.start()) == blockOf(r.end()); }
   [[gnu::noinline]] void spillTo(u32 x) {
@@ -1529,18 +1557,10 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
           if (r >= 0 && freeNoCall.has((u32)r))
             csPick = r;
         }
-        for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++) {
-          u32 p = hints[h];
-          if (isVreg(p) && assign[p - VREG0] < 0) {
-            u32 q = p - VREG0;
-            for (u32 g = hintAt[q]; g < hintAt[q + 1] && csPick < 0; g++) {
-              i32 r = hintReg(hints[g], inOrd[c]);
-              if (r >= 0 && freeNoCall.has((u32)r) && allowed(q, (u32)r) &&
-                  (!fixedNoCall[r].n || live[q].intersect(fixedNoCall[r]) == NONE))
-                csPick = r;
-            }
-          }
-        }
+        if (csPick < 0)
+          csPick = hopReg(x, inOrd[c], [&](u32 q, u32 r) {
+            return freeNoCall.has(r) && allowed(q, r) && (!fixedNoCall[r].n || live[q].intersect(fixedNoCall[r]) == NONE);
+          });
         for (u32 pass = avoid ? 0 : 1; pass < 2 && csPick < 0; pass++)
           for (u32 r : ord(c))
             if (freeNoCall.has(r) && (pass || !inSub(r))) {
@@ -1646,6 +1666,11 @@ void Allocator::linearScan() {
     spill.fill(-1);
     callSplit.fill(0);
     liveCur.fill(0);
+    sc.hintRegs.assign(nv, RegSet());
+    for (u32 x = 0; x < nv; x++)
+      for (u32 h = hintAt[x]; h < hintAt[x + 1]; h++)
+        if (!isVreg(hints[h]))
+          sc.hintRegs[x].set(hints[h]);
     for (u32 x = 0; x < nv; x++)
       effWeight[x] = sc.weight[x];
     f.slots.resize(slots0);
@@ -1839,10 +1864,12 @@ void Allocator::linearScan() {
       i32 pick = -1;
       if (hintAt[x] < hintAt[x + 1]) {
         double best = 0;
+        RegSet tried;
         for (u32 h = hintAt[x]; h < hintAt[x + 1]; h++) {
           i32 r = hintReg(hints[h], inOrd[c]);
-          if (r < 0 || !allowed(x, (u32)r) || !checkFree((u32)r))
+          if (r < 0 || tried.has((u32)r) || !allowed(x, (u32)r) || !checkFree((u32)r))
             continue;
+          tried.set((u32)r);
           double w = hintWeight(x, r, inOrd[c]);
           if (w > best) {
             best = w;
@@ -1850,20 +1877,11 @@ void Allocator::linearScan() {
           }
         }
       }
-      // one hop through an unallocated copy partner (e.g. phi copy chain)
-      for (u32 h = hintAt[x]; h < hintAt[x + 1] && pick < 0; h++) {
-        u32 p = hints[h];
-        if (isVreg(p) && assign[p - VREG0] < 0) {
-          u32 q = p - VREG0;
-          for (u32 g = hintAt[q]; g < hintAt[q + 1] && pick < 0; g++) {
-            i32 r = hintReg(hints[g], inOrd[c]);
-            if (r >= 0 && allowed(x, (u32)r) && checkFree((u32)r) &&
-                allowed(q, (u32)r) && (!fixed[r].n || live[q].intersect(fixed[r]) == NONE) &&
-                (!calls.n || !allocCallerSaved.has((u32)r) || live[q].intersect(calls) == NONE))
-              pick = r;
-          }
-        }
-      }
+      if (pick < 0)
+        pick = hopReg(x, inOrd[c], [&](u32 q, u32 r) {
+          return allowed(x, r) && checkFree(r) && allowed(q, r) && (!fixed[r].n || live[q].intersect(fixed[r]) == NONE) &&
+                 (!calls.n || !allocCallerSaved.has(r) || live[q].intersect(calls) == NONE);
+        });
       bool avoid = false;
       if (pick < 0) {
         // an unrestricted vreg overlapping restricted ones leaves them their
@@ -1986,7 +2004,7 @@ void Allocator::linearScan() {
         if (!v.n)
           inactNonEmpty.clr((u32)pick);
       }
-      assign[x] = pick;
+      setReg(x, (u32)pick);
       used.set((u32)pick);
       windowUsed |= f.window.has((u32)pick);
       pushActive(x, (u32)pick);

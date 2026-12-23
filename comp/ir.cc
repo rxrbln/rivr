@@ -2544,6 +2544,35 @@ void removeEdge(IRFunc* f, Block* from, Block* to) {
     }
 }
 
+// all edges of from, in time linear in its successors' predecessors
+void removeOutEdges(IRFunc* f, Block* from) {
+  irEpoch++;
+  f->cfgEpoch++;
+  for (Block* to : from->succs) {
+    u32 n = 0;
+    while (n < to->preds.n && to->preds[n] != from)
+      n++;
+    if (n == to->preds.n)
+      continue;
+    for (Inst* i : to->insts) {
+      if (i->op != Op::Phi || i->dead)
+        continue;
+      u32 q = n;
+      for (u32 k = n; k < to->preds.n; k++)
+        if (to->preds[k] == from)
+          removeUser(i->args[k], i);
+        else
+          i->args[q++] = i->args[k];
+      i->args.resize(q);
+    }
+    for (u32 k = n; k < to->preds.n; k++)
+      if (to->preds[k] != from)
+        to->preds[n++] = to->preds[k];
+    to->preds.resize(n);
+  }
+  from->succs.clear();
+}
+
 // the integer registers a loop takes (MaxLive, as GCC's ivopts weighs
 // register pressure): the invariants it reads, and the most values of the
 // loop live at once in one block (a value of another block from the

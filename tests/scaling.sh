@@ -1,6 +1,7 @@
 #!/bin/sh
-# rivr - functions with one value used tens of thousands of times compile in
-# linear time: a limit of processor time that quadratic scans of users exceed
+# rivr - functions with one value used tens of thousands of times, as many
+# blocks or cases compile in linear time: a limit of processor time that
+# quadratic scans exceed
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
@@ -17,8 +18,13 @@ check() {
 		print "void g(void);\nlong f(" p ") {\n  long s = 0, v = x * y;"
 		for (i = 0; i < n; i++) print "  " s
 		print "  return s;\n}" }' > "$d/k.c"
-	(ulimit -t 6; "${RIVR:-build/rivr}" -O2 -c --target $1 "$d/k.c" -o "$d/k.o") 2> "$d/err" && return
-	echo "FAIL scaling $1: $4"
+	compile "$4" -O2 --target $1
+}
+compile() {
+	what=$1
+	shift
+	(ulimit -t 6; "${RIVR:-build/rivr}" "$@" -c "$d/k.c" -o "$d/k.o") 2> "$d/err" && return
+	echo "FAIL scaling $*: $what"
 	fails=1
 }
 
@@ -28,5 +34,25 @@ check arm64 60000 "long x, long y, long z" "s = (s ^ (v + z)) + (s >> 3); z += s
 check ppc 40000 "long x, long y, int *p, int *q" "*p += x; *q = *p ^ y;"
 # compares of one value that are no carries
 check ppc 60000 "unsigned long x, unsigned long y" "s = (s ^ (x < (s ^ y))) * 3;"
+# equal chains of ifs in both arms: tail merging
+awk 'BEGIN {
+	print "void g(int);\nvoid f(int a, int b) {\n  if (a) {\n    g(-1);"
+	for (k = 0; k < 2; k++) {
+		for (i = 0; i < 10000; i++) print "    if (b != " i ") g(" i ");"
+		print k ? "  }\n}" : "  } else {\n    g(-2);"
+	}
+}' > "$d/k.c"
+compile "equal tails" -O2
+# COUNT STEP EACH CASE: cases STEP apart, one in EACH with a statement
+cases() {
+	awk -v n=$1 -v s=$2 -v e=$3 -v c="$4" 'BEGIN {
+		print "int g(int);\nint f(int a, int b) {\n  int r = b;\n  switch (a) {"
+		for (i = 1; i <= n; i++) print "  case " i * s ": " (i % e ? "" : c i "); break;")
+		print "  }\n  return r;\n}" }' > "$d/k.c"
+	compile "switch of $1 cases, $4" -O0
+}
+# one value joined from all cases, and cases almost dense enough for tables
+cases 48000 2 1 "r = g("
+cases 120000 11 100 "g("
 [ $fails = 0 ] && echo "scaling passed"
 exit $fails

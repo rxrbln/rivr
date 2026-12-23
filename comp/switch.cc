@@ -36,8 +36,13 @@ struct Lower {
   Vec<Cluster> ranges, cls;
   u32 padding = 0;  // extra copies of the final default entry
   Vec<Block*> made;
-  // phi values of the switch block's targets, given again on new edges
+  // phi values of the switch block's targets, given again on new edges: a
+  // target's follow each other, from phiAt[its id] - 1 on
   Vec<Pair<Inst*, Inst*>> phiVals;
+  Vec<u32> phiAt;
+  // the predecessors of join by their id
+  Block* join = nullptr;
+  Vec<u32> joinPred;
 
   Lower(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
 
@@ -48,14 +53,16 @@ struct Lower {
   Inst* offset(Block* b, i64 lo) { return lo ? make(b, Op::Add, IT_W, v, k(b, (i64)(0 - (u64)lo))) : v; }
   RIVR_NOINLINE Block* block() {
     Block* b = f->newBlock(from, true, false);
+    b->id = phiAt.n;
+    phiAt.push(0u);
     made.push(b);
     return b;
   }
   RIVR_NOINLINE void edge(Block* from, Block* to) {
     irAddEdge(from, to);
-    for (auto& pv : phiVals)
-      if (pv.first->bb == to)
-        addArg(pv.first, pv.second);
+    if (u32 q = phiAt[to->id])
+      for (q--; q < phiVals.n && phiVals[q].first->bb == to; q++)
+        addArg(phiVals[q].first, phiVals[q].second);
   }
   void br(Block* b, Block* to) {
     Inst* j = make(b, Op::Br, IT_VOID);
@@ -85,47 +92,81 @@ struct Lower {
         return false;
     return true;
   }
-  // ranges i..j with n cases are a table: enough of them, densely (-Os/-Oz: denser)
+  // a table: enough cases, densely (-Os/-Oz: denser), over less than 2^31 values
   u32 density() const { return M.size >= 2 ? 60 : M.size ? 50
                                                          : DENSITY; }
-  bool table(const Vec<Cluster>& r, u32 i, u32 j, u64 n) const {
-    u32 minT = M.size ? 6 : MIN_TABLE;
-    u64 span = (u64)r[j].hi - (u64)r[i].lo;  // exact: hi >= lo
-    return n >= minT && span < (u64)1 << 31 && (span + 1) * density() <= n * 100;
-  }
-  // the fewest clusters for the ranges: minimal partitions of each suffix
+  u32 minTable() const { return M.size ? 6 : MIN_TABLE; }
+  // the fewest clusters for the ranges: minimal partitions of each suffix.
+  // With cases(j) those of ranges 0..j, ranges i..j are dense enough where
+  // 100 cases(j) - D hi(j) >= 100 cases(i - 1) - D (lo(i) - 1): a tree over
+  // the last ranges in the order of the left side finds the best j of all
+  // that reach the right side, O(m log m)
   RIVR_NOINLINE void cluster() {
     u32 m = ranges.n;
-    Vec<u32> best, end, same;
+    struct Last {
+      u32 best = ~0u, j = ~0u;
+      bool operator<(const Last& o) const { return best < o.best || (best == o.best && j < o.j); }
+    };
+    Vec<u32> best, end, same, order, rank;
     Vec<u64> rest;  // cases in ranges i..m-1
+    Vec<__int128> key;
+    Vec<Last> tree;
     best.resize(m + 1);
     end.resize(m + 1);
     same.resize(m + 1);
     rest.resize(m + 1);
+    key.reserve(m);
+    rank.resize(m);
+    tree.resize(2 * m);
     for (u32 i = m; i-- > 0;) {
       rest[i] = rest[i + 1] + ((u64)ranges[i].hi - (u64)ranges[i].lo) + 1;
       same[i] = i + 1 < m && ranges[i + 1].to == ranges[i].to ? same[i + 1] : i;
     }
+    for (u32 j = 0; j < m; j++) {
+      key.push((__int128)(rest[0] - rest[j + 1]) * 100 - (__int128)ranges[j].hi * density());
+      order.push(j);
+    }
+    msort(order, [&](u32 a, u32 b) { return key[a] < key[b]; });
+    for (u32 k = 0; k < m; k++)
+      rank[order[k]] = k;
+    auto set = [&](u32 j, Last l) {
+      u32 k = rank[j] + m;
+      for (tree[k] = l; k > 1; k /= 2)
+        tree[k / 2] = std::min(tree[k], tree[k ^ 1]);
+    };
+    // last ranges in the tree: from in on, below out
+    u32 in = m, out = m;
     for (u32 i = m; i-- > 0;) {
       best[i] = 1 + best[i + 1];
       end[i] = i;
-      // the rest as one cluster: no partition has fewer, the loop's choice too
-      if (i + 1 < m && (bitTest(ranges, i, m - 1, rest[i], &same) || table(ranges, i, m - 1, rest[i]))) {
-        best[i] = 1;
-        end[i] = m - 1;
-        continue;
+      Last l;
+      auto cases = [&](u32 j) { return rest[i] - rest[j + 1]; };
+      auto span = [&](u32 j) { return (u64)ranges[j].hi - (u64)ranges[i].lo; };
+      for (; in > i + 1 && cases(in - 1) >= minTable(); in--)
+        set(in - 1, Last{best[in], in - 1});
+      for (; out > in && span(out - 1) >= (u64)1 << 31; out--)
+        set(out - 1, Last());
+      __int128 from = (__int128)(rest[0] - rest[i]) * 100 - ((__int128)ranges[i].lo - 1) * density();
+      u32 lo = 0, hi = m;
+      while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (key[order[mid]] < from)
+          lo = mid + 1;
+        else
+          hi = mid;
       }
-      u64 n = ((u64)ranges[i].hi - (u64)ranges[i].lo) + 1;
-      for (u32 j = i + 1; j < m; j++) {
-        n += ((u64)ranges[j].hi - (u64)ranges[j].lo) + 1;
-        // spans only grow, cases are at most rest[i]: no later j is either
-        u64 span = (u64)ranges[j].hi - (u64)ranges[i].lo;
-        if (span >= M.wordBits && (span >= (u64)1 << 31 || (rest[i] < (u64)1 << 40 && (span + 1) * density() > rest[i] * 100)))
-          break;
-        if ((bitTest(ranges, i, j, n, &same) || table(ranges, i, j, n)) && 1 + best[j + 1] < best[i]) {
-          best[i] = 1 + best[j + 1];
-          end[i] = j;
-        }
+      for (u32 a = lo + m, b = 2 * m; a < b; a /= 2, b /= 2) {
+        if (a & 1)
+          l = std::min(l, tree[a++]);
+        if (b & 1)
+          l = std::min(l, tree[--b]);
+      }
+      for (u32 j = i + 1; j <= same[i] && span(j) < M.wordBits; j++)
+        if (bitTest(ranges, i, j, cases(j), &same))
+          l = std::min(l, Last{best[j + 1], j});
+      if (l.j != ~0u && 1 + l.best < best[i]) {
+        best[i] = 1 + l.best;
+        end[i] = l.j;
       }
     }
     for (u32 i = 0; i < m; i = end[i] + 1) {
@@ -162,11 +203,10 @@ struct Lower {
     if (T == J) {
       for (Inst* p : phis) {
         Inst* v = nullptr;
-        for (auto& pv : phiVals)
-          if (pv.first == p) {
-            v = pv.second;
-            break;
-          }
+        if (u32 q = phiAt[J->id])
+          for (q--; q < phiVals.n && phiVals[q].first->bb == J && !v; q++)
+            if (phiVals[q].first == p)
+              v = phiVals[q].second;
         if (!v || v->op != Op::Const || v->ty != IT_W)
           return false;
         out.push(v->imm);
@@ -178,14 +218,13 @@ struct Lower {
     Inst* t = T->term();
     if (t->op != Op::Br || t->tgt[0] != J)
       return false;
-    u32 pk = J->preds.n;
-    for (u32 i = 0; i < J->preds.n; i++)
-      if (J->preds[i] == T) {
-        pk = i;
-        break;
-      }
-    if (pk == J->preds.n)
-      return false;
+    if (join != J) {
+      join = J;
+      joinPred.resize(phiAt.n);
+      for (u32 k = 0; k < J->preds.n; k++)
+        joinPred[J->preds[k]->id] = k;
+    }
+    u32 pk = joinPred[T->id];
     for (Inst* p : phis) {
       Inst* v = p->args[pk];
       if (!v || v->op != Op::Const || v->ty != IT_W)
@@ -470,12 +509,10 @@ struct Lower {
     // the edges from b go, their phi values come again on the new ones
     Vec<Block*> ss;
     for (Block* s : b->succs) {
-      bool seen = false;
-      for (Block* x : ss)
-        seen |= x == s;
-      if (seen)
+      if (phiAt[s->id])
         continue;
       ss.push(s);
+      phiAt[s->id] = phiVals.n + 1;
       u32 pk = 0;
       while (s->preds[pk] != b)
         pk++;
@@ -483,15 +520,7 @@ struct Lower {
         if (!p->dead && p->op == Op::Phi)
           phiVals.push(makePair(p, p->args[pk]));
     }
-    for (Block* s : ss)
-      while (true) {
-        bool any = false;
-        for (Block* p : s->preds)
-          any |= p == b;
-        if (!any)
-          break;
-        removeEdge(f, b, s);
-      }
+    removeOutEdges(f, b);
     u64 known = (u64)t->imm;
     dropArgs(t);
     t->dead = true;
@@ -520,12 +549,9 @@ struct Lower {
       }
       tree(b, 0, cls.n - 1, lo, hi);
     }
-    // the new blocks follow b
-    u32 at = 0;
-    while (f->blocks[at] != b)
-      at++;
-    for (u32 x = 0; x < made.n; x++)
-      f->blocks.insert(at + 1 + x, made[x]);
+    for (Block* s : ss)
+      phiAt[s->id] = 0;
+    join = nullptr;
     f->cfgEpoch++;
   }
 };
@@ -534,14 +560,27 @@ struct Lower {
 
 void lowerSwitches(IRModule& m, IRFunc* f) {
   Lower l(m, f);
-  Vec<Block*> blocks;
-  for (Block* b : f->blocks)
-    blocks.push(b);
-  for (Block* b : blocks) {
-    Inst* t = b->term();
-    if (t && t->op == Op::Switch)
-      l.run(b, t);
+  bool any = false;
+  for (u32 x = 0; x < f->blocks.n; x++) {
+    Inst* t = f->blocks[x]->term();
+    f->blocks[x]->id = x;
+    any |= t && t->op == Op::Switch;
   }
+  if (!any)
+    return;
+  l.phiAt.assign(f->blocks.n, 0);
+  Vec<Block*> blocks;
+  for (Block* b : f->blocks) {
+    blocks.push(b);
+    Inst* t = b->term();
+    if (!t || t->op != Op::Switch)
+      continue;
+    // the new blocks follow b
+    l.run(b, t);
+    for (Block* n : l.made)
+      blocks.push(n);
+  }
+  f->blocks = std::move(blocks);
   for (u32 x = 0; x < f->blocks.n; x++)
     f->blocks[x]->id = x;
 }

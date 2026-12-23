@@ -1765,6 +1765,15 @@ bool ISel::escapes(Inst* x) {
   return false;
 }
 
+// b's place among the predecessors of s
+u32 ISel::predOf(Block* s, Block* b) {
+  u32 k = predAt[b->id];
+  if (k >= s->preds.n || s->preds[k] != b)
+    for (k = 0; s->preds[k] != b;)
+      k++;
+  return k;
+}
+
 Inst* ISel::sibling(Block* b) {
   Inst* t = b->term();
   if (!M.level || frameEscapes || !t)
@@ -1789,11 +1798,7 @@ Inst* ISel::sibling(Block* b) {
     }
     for (u32 j = 0; j < vals.n; j++)
       if (vals[j]->bb == r)
-        for (u32 k = 0; k < r->preds.n; k++)
-          if (r->preds[k] == b) {
-            vals[j] = vals[j]->args[k];
-            break;
-          }
+        vals[j] = vals[j]->args[predOf(r, b)];
   } else {
     for (Inst* v : ret->args)
       vals.push(v);
@@ -2007,9 +2012,7 @@ void ISel::phiCopies(Block* b) {
       dup |= b->succs[k] == s;
     if (dup)
       continue;
-    u32 pi = 0;
-    while (s->preds[pi] != b)
-      pi++;
+    u32 pi = predOf(s, b);
     Vec<Copy> copies;
     for (Inst* p : s->insts) {
       if (p->op != Op::Phi)
@@ -2398,6 +2401,15 @@ void ISel::run() {
       if (!seen[b->id])
         order.push(b);
   }
+  // where a block is among its phi successor's predecessors (its first place),
+  // and among the successors of the block selected last
+  Vec<u32> succAt;
+  succAt.assign(f.blocks.n, 0);
+  predAt.assign(f.blocks.n, 0);
+  for (Block* b : f.blocks)
+    if (b->insts.n && b->insts[0]->op == Op::Phi)
+      for (u32 k = b->preds.n; k-- > 0;)
+        predAt[b->preds[k]->id] = k;
   for (Block* b : order) {
     cb = &mf.blocks[b->id];
     flagsCond = nullptr;
@@ -2509,15 +2521,13 @@ void ISel::run() {
       bool hasW = weightIdx.n && weightIdx[b->id] != ~0u && f.blockWeights[weightIdx[b->id]].len == b->succs.n;
       u32 wOff = hasW ? f.blockWeights[weightIdx[b->id]].off : 0;
       for (u32 k = 0; k < b->succs.n; k++) {
-        u32 sid = b->succs[k]->id;
-        u32 j = 0;
-        for (; j < cb->succs.n && cb->succs[j] != sid; j++)
-          ;
-        if (j < cb->succs.n) {
+        u32 sid = b->succs[k]->id, j = succAt[sid];
+        if (j < cb->succs.n && cb->succs[j] == sid) {
           if (hasW)
             cb->weight[j] += f.edgeWeights[wOff + k];
           continue;
         }
+        succAt[sid] = cb->succs.n;
         cb->succs.push(sid);
         if (hasW)
           cb->weight.push(f.edgeWeights[wOff + k]);

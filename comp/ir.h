@@ -1250,6 +1250,7 @@ void reversePostorder(IRFunc* f, Vec<Block*>& rpo);
 i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed = false, bool liveThrough = true);
 // removes one CFG edge and the matching phi operands
 void removeEdge(IRFunc* f, Block* from, Block* to);
+void removeOutEdges(IRFunc* f, Block* from);
 // moves the edge p -> oldSucc to p -> newSucc at the same successor position (a
 // Switch keeps its order); oldSucc loses the edge's phi operands, newSucc's phis
 // are the caller's

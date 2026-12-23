@@ -267,6 +267,7 @@ struct ISel {
   // the forms of a block, decided before its selection (a pre-update
   // access computes a step that comes before it): by access, the step
   Vec<Inst*> updStep;
+  Vec<u32> predAt;                             // predOf by block
   Vec<Inst*> lastAccess, firstUse;             // by id: of the block being indexed
   Vec<Inst*> accessSteps, nextStep, lastStep;  // by position: an access's steps as a list
   void updates(Block* b);
@@ -556,6 +557,7 @@ struct ISel {
   };
   void stdJumpTable(Inst* i, const JumpTableOps& jt);
   void phiCopies(Block* b);
+  u32 predOf(Block* s, Block* b);
 
   // a variable location marker; constants and addresses need no code
   static constexpr u32 PENDING = 1u << 31;
