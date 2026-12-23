@@ -217,8 +217,8 @@ store around one rare call), frequencies outside the entry block counted
 twice as estimates; a value stored around a call moves into a callee-saved
 register opened after it. What a register's saves cost comes from the target
 (`Target::saveInsns`: AArch64 saves pairs) and from where they run: each
-register's regions where registers are saved apart, else the frame's save
-point.
+register's regions where registers are saved apart, else the frame's regions
+(PowerPC, i386: a short path outside them takes no saved register).
 After the scan finishes, a post-scan copy-recoloring pass recolors
 intervals to free copy-partner registers (propagating later-allocated
 callee-saved colors back to earlier intervals) when doing so strictly

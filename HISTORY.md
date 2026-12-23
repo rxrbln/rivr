@@ -526,6 +526,33 @@ Working end to end on all targets:
   2009) was not attempted: these decisions are where the measured gap to
   GCC was; what such a phase would add is a register for `nVmStep` in the
   cases without pressure, which needs intervals split per case.
+- The frame's regions in the scan where one save point holds all
+  registers (`frameAdd`, `frameSave`; PowerPC, i386 and the other targets
+  without `saveApart`): the scan kept one block, the nearest common
+  dominator of all that needs the frame, while the placement
+  (`frameBlocks`) wraps each region of blocks apart. With two regions on
+  both sides of a branch that block was above both, and from then on every
+  saved register counted as free everywhere: short paths took them (the
+  least recently used choice prefers them once they are in use) and so got
+  the frame. Now the scan keeps the heads of the regions as the registers
+  saved apart keep theirs (George and Appel, TOPLAS 1996), also for the
+  blocks that need the frame for a call: a value outside them is charged
+  what the saves of all registers run more often there, and a register in
+  use is no longer a free choice outside.
+  With it, on all targets, the scan's first pass (which leaves the
+  registers of inactive copy-related values to their partners) no longer
+  ends with a register that needs saves: the second pass then takes one of
+  those left out. Measured in the library's 64-bit division
+  `__udivmoddi4` on `ppc`: a value of its one-word path found `r8`, `r11`
+  and `r12` left out, opened `r14`, put a constant into memory, and the
+  next round had that block in the frame. The division now saves three
+  registers, in the path of a two-word divisor only, where it saved five
+  in each of two regions, one of them ahead of the one-word path; `ppc`
+  benchmark tests (qemu, executed
+  instructions) against 82de089c2: SHA-256 -7.7%, `mul32` -12.1%, vector
+  -4.1%, Dhrystone -0.3%, the others within 0.2%; x86-64 programs:
+  SQLite -0.4%, zstd -3 -0.3%, bzip2 +0.2%, Lua, PCRE2 and zstd -d
+  within 0.1% (`tests/opt/frame_regions.rv`).
 - Sibling calls (`-O1`, `codegen/isel.h`; GCC's sibcall, LLVM's tail
   calls): a direct call whose result the function returns right after it
   (also through a block of only a phi and the return, the returns that

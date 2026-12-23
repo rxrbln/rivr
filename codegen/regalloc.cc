@@ -846,6 +846,10 @@ struct AllocScratch {
   Vec<u32> ddepth, spot, din, dsize;
   Vec<u32> saveAt[NPHYS];  // by register: where its saves go, none of them below another
   double saveSum[NPHYS];   // their frequencies
+  // one save point for all registers: the heads of the frame's regions and their frequencies,
+  // frameAt0 of the blocks that need it whatever the registers
+  Vec<u32> frameAt, frameAt0;
+  double frameSum = 0, frameSum0 = 0;
   Vec<Ranges> live;
   Vec<CopyHint> copies;
   Vec<HeldCopy> heldCopies;
@@ -922,6 +926,8 @@ static RIVR_NOINLINE void trimRegallocScratch() {
       TRIM_VEC(asc.rdefIdx),
       TRIM_VEC(asc.assign),
       TRIM_VEC(asc.spill),
+      TRIM_VEC(asc.frameAt),
+      TRIM_VEC(asc.frameAt0),
       TRIM_VEC(asc.rematDefs),
       TRIM_VEC(asc.pinned),
       TRIM_VEC(asc.zeroBase),
@@ -987,7 +993,6 @@ struct Allocator {
   // an estimated frequency counts this much against one of the entry block
   static constexpr double UNSURE = 2;
   // the nearest dominator of the blocks that need the frame: before the scan, with its values
-  i32 frame0 = -1, frame = -1;
 
   Allocator(MFunc& fn, Target& t, Split& s, AllocScratch& scr, Ranges (&fx)[NPHYS], Ranges (&fxNC)[NPHYS],
             Ranges& cl, Ranges& nscl, RegSet& pa)
@@ -1118,21 +1123,62 @@ struct Allocator {
     double c = 2 * (saveCost(sum) - saveCost(sc.saveSum[r]));
     return c > 0 ? c : 0;
   }
-  // The same where one save point holds the frame with all its registers: what the target's
-  // instructions for one more run at the least frequent dominator of all that needs the frame
-  double frameSave(u32 x, u32 r, const RegSet& used) const {
-    if (used.has(r))
-      return 0;
-    u32 n = 0, d = !frame || domOf(x) < 0 ? 0 : (u32)domOf(x);
-    for (u32 q = 0; q < NPHYS; q++)
-      n += used.has(q) && ri.calleeSaved.has(q) && ri.cls[q] == ri.cls[r];
-    return T.saveInsns(ri.cls[r], n, f.hasCalls) * sc.bfreq[sc.spot[frame < 0 ? d : ncd((u32)frame, d)]];
+  // The same where one save point holds the frame with all its registers. What its saves run
+  // at with x's blocks among those that need it: at the heads of their regions (frameBlocks)
+  double frameFreq(u32 x) const {
+    i32 d = domOf(x);
+    if (d < 0)
+      return sc.frameSum;
+    u32 s = sc.spot[(u32)d];
+    double sum = sc.bfreq[s];
+    for (u32 p : sc.frameAt) {
+      if (dominates(p, (u32)d))
+        return sc.frameSum;
+      if (!dominates(s, p))
+        sum += sc.bfreq[p];
+    }
+    return sum < sc.bfreq[0] ? sum : sc.bfreq[0];
   }
-  // x's blocks need the frame (one save point: nothing to follow once it is at the entry)
+  // what the target's instructions for one more register run there, and those of the
+  // registers saved already more often with x's blocks in the frame
+  double frameSave(u32 x, u32 r, const RegSet& used) const {
+    if (!ri.calleeSaved.has(r))
+      return 0;
+    double at = frameFreq(x), c = 0;
+    if (used.has(r) && at <= sc.frameSum)
+      return 0;
+    u32 n[RC_COUNT] = {};
+    for (u32 q = 0; q < NPHYS; q++)
+      n[ri.cls[q]] += used.has(q) && ri.calleeSaved.has(q);
+    for (u32 k = 0; k < RC_COUNT && at > sc.frameSum; k++)
+      for (u32 j = 0; j < n[k]; j++)
+        c += T.saveInsns((u8)k, j, f.hasCalls) * (at - sc.frameSum);
+    return used.has(r) ? c : c + T.saveInsns(ri.cls[r], n[ri.cls[r]], f.hasCalls) * (domOf(x) < 0 ? sc.bfreq[0] : at);
+  }
+  // block d needs the frame: a region of its own, the entry where the regions run more
+  void frameAdd(Vec<u32>& at, double& sum, u32 d) const {
+    u32 s = sc.spot[d], n = 0;
+    double all = sc.bfreq[s];
+    for (u32 p : at) {
+      if (dominates(p, d))
+        return;
+      if (!dominates(s, p)) {
+        at[n++] = p;
+        all += sc.bfreq[p];
+      }
+    }
+    at.resize(n);
+    if (all >= sc.bfreq[0]) {
+      at.clear();
+      s = 0;
+      all = sc.bfreq[0];
+    }
+    at.push(s);
+    sum = all;
+  }
   void needFrame(u32 x) {
-    if (apart || !frame || domOf(x) < 0)
-      return;
-    frame = frame < 0 ? domOf(x) : (i32)ncd((u32)frame, (u32)domOf(x));
+    if (!apart && domOf(x) >= 0)
+      frameAdd(sc.frameAt, sc.frameSum, (u32)domOf(x));
   }
   // x lives outside a region of shrinkWrapSplit: there it takes no register
   // that the values within have to save, which the split is for
@@ -1306,7 +1352,10 @@ void Allocator::buildLiveRanges() {
     }
   }
 
-  frame0 = f.hasAlloca ? 0 : -1;
+  sc.frameAt0.clear();
+  sc.frameSum0 = 0;
+  if (f.hasAlloca)
+    frameAdd(sc.frameAt0, sc.frameSum0, 0);
   // live ranges by a backward walk of each block; spill weights; copy hints
   Vec<Ranges>& live = sc.live;
   if (nv > live.n)
@@ -1398,8 +1447,8 @@ void Allocator::buildLiveRanges() {
       InstOpsView ov = instOperandsView(T, f, m, uses, defs);
       bool splitCall = ov.clobber && !m.pred && !m.nd;
       // as frameNeed's
-      if (!apart && frame0 && (!b || sc.idom[b] >= 0) && (ov.clobber || mb.isEhPad || (m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m)))
-        frame0 = frame0 < 0 ? (i32)b : (i32)ncd((u32)frame0, b);
+      if (!apart && (!b || sc.idom[b] >= 0) && (ov.clobber || mb.isEhPad || (m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m)))
+        frameAdd(sc.frameAt0, sc.frameSum0, b);
       if (splitCall)
         callSites.push(CallSite{idx, pu, pd, bfreq[b]});
       u32 pv = T.earlyDef(m) ? pu : pd;
@@ -1896,7 +1945,10 @@ void Allocator::linearScan() {
     callSplit.fill(0);
     liveCur.fill(0);
     sc.vdom.assign(nv, -2);
-    frame = frame0;
+    sc.frameAt.clear();
+    for (u32 p : sc.frameAt0)
+      sc.frameAt.push(p);
+    sc.frameSum = sc.frameSum0;
     for (u32 r = 0; apart && r < NPHYS; r++) {
       sc.saveAt[r].clear();
       sc.saveSum[r] = 0;
@@ -2095,6 +2147,8 @@ void Allocator::linearScan() {
         }
         return true;
       };
+      auto saveOf = [&](u32 r) { return !ri.calleeSaved.has(r) ? 0 : apart ? openCost(x, r)
+                                                                           : frameSave(x, r, used); };
       // a register free for the whole interval, the highest-frequency copy
       // partner's first; a physical partner only from the order of this pass
       i32 pick = -1;
@@ -2161,7 +2215,8 @@ void Allocator::linearScan() {
               if (pick < 0)
                 pick = (i32)r;
               // of the callee-saved registers the one that costs the least to save
-              double oc = openCost(x, r);
+              double oc = apart ? openCost(x, r) : used.has(r) ? frameSave(x, r, used)
+                                                               : 0;
               if (!spread) {
                 if (sc.zeroBase[x] && ri.needsDisp.has(r))
                   continue;
@@ -2215,13 +2270,14 @@ void Allocator::linearScan() {
             pick = lru;
           if (!fit && low >= 0)
             pick = low;
+          // none without saves but those left to the inactive intervals' partners: these too
+          if (!pass && pick >= 0 && saveOf((u32)pick) > 0)
+            pick = -1;
         }
       }
       // what opening pick, a callee-saved register, costs: weighed against the value in
       // memory or stored around a call (pickSpillOrCallSplit)
-      double save = 0;
-      if (pick >= 0 && ri.calleeSaved.has((u32)pick))
-        save = apart ? openCost(x, (u32)pick) : frameSave(x, (u32)pick, used);
+      double save = pick >= 0 ? saveOf((u32)pick) : 0;
       // the values in pick go to memory
       auto evictFrom = [&]() {
         for (u32 k = 0; k < active.n;) {

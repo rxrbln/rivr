@@ -1,0 +1,24 @@
+// A frame with one save point (PowerPC) covers only the slow path of the
+// 64-bit division with a two-word divisor: the other paths (a one-word
+// divisor, a dividend below the divisor) take no register that the frame
+// saves, also none before the registers left to other values' copies, and
+// return without it.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: ppc
+// ir-only: __udivmoddi4
+// asm-count: 1 stwu
+// asm-count: 1 addi	r1 <- r1
+
+pub fn u64 mix(u64 a, u64 b) {
+    a / (b | 1) + a % (b + 3)
+}
+
+fn main() {
+    u64 s = 0, a = 0x1234_5678_9abc_def0;
+    for (u64 i = 0; i < 40; i += 1) {
+        s = s * 31 + mix(a >> (i & 63), i * i * 0x1_0000_0001 >> (i & 31));
+        s ^= mix(i, a >> (i + 20));
+    }
+    printf("%x %x\n", (s >> 32) as u32, s as u32);
+}
