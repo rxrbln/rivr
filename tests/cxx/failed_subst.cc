@@ -59,6 +59,27 @@ struct Text {
 Str<char> made = Text{"abc", 3};
 // the parameter is not in the scope of the functions of its name
 auto after(int level) -> int { return level; }
+// in the body of a function that a conversion to Any instantiates, values convert to Any as well
+struct Any {
+  int k;
+  Any(int) : k(1) {}
+  Any(double) : k(2) {}
+  template <class T>
+  Any(const T& t) : k(t.make()) {}
+};
+struct Two {
+  Any v[2];
+};
+template <class... T>
+int kinds(const T&... a) {
+  Two s{{a...}};
+  return s.v[0].k * 10 + s.v[1].k;
+}
+struct Lazy {
+  template <class T = int>
+  auto make() const { return kinds(1.5, 2); }
+};
+int take(Any v) { return v.k; }
 
 int main() {
   Num a{1}, b{2};
@@ -70,6 +91,7 @@ int main() {
   I(x);
   I(made.size());
   I(after(3));
+  I(take(Lazy()));
   NL;
   return 0;
 }

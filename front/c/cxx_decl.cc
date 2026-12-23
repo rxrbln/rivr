@@ -851,6 +851,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
   addHooks(f, cf->hooks, cf->loc);
   cxxDefinedHere(cf);
   SavedFnState sv(*this, false, true);
+  SaveVal<CStruct*> conv(inConvCtorFor, nullptr);
 
   fn = f;
   curCxxFn = cf;
