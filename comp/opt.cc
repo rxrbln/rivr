@@ -8715,6 +8715,10 @@ RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
     boundedIncrements();
     mergeConditions();
     changed |= joinBranches(false);
+    if (f->cfgEpoch != c4) {
+      clean();
+      mergeBlocks();
+    }
     ifConvert();
     if (f->cfgEpoch != c4)
       clean();
