@@ -8203,7 +8203,9 @@ RIVR_NOINLINE bool Opt::composeSwitch(Block* b) {
   return changed = true;
 }
 
-RIVR_NOINLINE void Opt::fixpoint(bool late) {
+// late: after the loop transformations, no slots; mem: with load forwarding
+// and narrowing (not after copies of only tests and pure operations)
+RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
   if (M.level < 2) {
     changed = false;
     sroa();
@@ -8267,7 +8269,7 @@ RIVR_NOINLINE void Opt::fixpoint(bool late) {
       deadSlots();
     }
     // a second round found nothing in the kernels and five C programs, for 1.6% of the compile
-    if (!round)
+    if (mem && !round)
       loads();
     thread();
     clean();
@@ -8278,9 +8280,11 @@ RIVR_NOINLINE void Opt::fixpoint(bool late) {
     ifConvert();
     if (f->cfgEpoch != c4)
       clean();
-    narrow(false);
-    narrowLoads();
-    clean();
+    if (mem) {
+      narrow(false);
+      narrowLoads();
+      clean();
+    }
     changed = any;
     if (!changed)
       break;
@@ -8530,7 +8534,7 @@ void Opt::run() {
   if (!lean()) {
     if (rotateLoops()) {
       irCleanup(f, false);
-      fixpoint(true);
+      fixpoint(true, false);
     }
     if ((M.features & FT_VEC) && M.vec.regs && hoistOuterVRed()) {
       irCleanup(f);
@@ -8546,7 +8550,7 @@ void Opt::run() {
     }
     if (unswitchLoops(unswitchBudget, false)) {
       irCleanup(f, false);
-      fixpoint(true);
+      fixpoint(true, false);
     }
     if (hoistInvariants()) {
       irCleanup(f, false);
@@ -8584,7 +8588,7 @@ void Opt::run() {
     thread();
     if (changed) {
       irCleanup(f, false);
-      fixpoint(true);
+      fixpoint(true, false);
     }
   }
   if (M.level >= 2) {

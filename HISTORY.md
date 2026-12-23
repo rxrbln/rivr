@@ -1659,7 +1659,16 @@ Working end to end on all targets:
   of their own.
   Several entries or latches are funneled into one block each first; the SSA repair merges
   the header's values and the copy's where they meet. The fixpoint runs
-  again afterwards. Last, edges from a branch into a block with phis get
+  again afterwards, as after the late unswitching and after jump
+  threading without redundant loads and narrowing: those copy tests and
+  pure operations, the load passes that follow forward what they expose
+  (the function-wide memory and demanded-bits analyses were 1.8% of the
+  instructions rivr runs compiling `sqlite3.c`; bzip2, Lua, PCRE2, SQLite
+  and zstd run within 0.1% of before, the kernels the same on x86-64,
+  rv64 and ppc). Cleaning up only the changed blocks instead (a worklist of
+  them for the simplifier and the dominator walks) gained 0.6%: bounds,
+  memory summaries and dominators are recomputed for the function after
+  any change. Last, edges from a branch into a block with phis get
   blocks of their own, so the phi copies only run on that edge (loop
   exits).
 - Scalar promotion with loop versioning (`-O2`, after loop rotation; Lu

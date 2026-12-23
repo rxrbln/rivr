@@ -952,7 +952,7 @@ struct Opt : OptEpochs {
   bool countedLoops();
   void tidy();
   void collapsePhiCycles();
-  void fixpoint(bool late = false);
+  void fixpoint(bool late = false, bool mem = true);
   void combineConstStores(Block* b);
   u32 flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j);
   bool fusable(u8 ty);
