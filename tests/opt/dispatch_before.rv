@@ -1,6 +1,7 @@
 // a switch in a loop on a value from before the loop is no state machine:
-// no copies of the loop's body for the constants it is clamped to
-// ir-count: 1 call step
+// no copies of run()'s loop body for the constants it is clamped to (three
+// more; the others are step()'s own call and main's, that unrolls its loop)
+// ir-count: 6 call step
 i64 sum;
 
 fn step(i64 x) {

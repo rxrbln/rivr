@@ -1,6 +1,6 @@
 // i386 without a PC base: a jump table of absolute addresses, one jmp
 // *table(, i, 4) (with --pic the table of offsets stays, tests/switch.rv);
-// code() lowers to a .rodata value table, printf's switch stays a jump table
+// code() lowers to a .rodata value table, act()'s switch stays a jump table
 // ir-target: i386
 // asm-count: 1 jmpt
 // asm-not: jmpr
@@ -24,6 +24,31 @@ fn i32 code(i32 x) {
     }
 }
 
+i32 acc = 1;
+
+fn act(i32 x) {
+    if (x > 20)
+        act(x - 20);
+    switch x {
+    case 0:
+        acc *= 3;
+    case 1:
+        acc += code(acc & 7);
+    case 2:
+        acc ^= 0x55;
+    case 3:
+        acc = acc << 2 | 1;
+    case 4:
+        acc -= x * acc;
+    case 5:
+        acc /= 7;
+    case 6:
+        acc = 100 - acc;
+    default:
+        acc += 9;
+    }
+}
+
 fn main() {
     i32 s = 0;
     for (i32 x = -2; x < 9; x += 1) {
@@ -31,4 +56,7 @@ fn main() {
         s = s * 3 + code(x);
     }
     printf("%d\n", s);
+    for (i32 x = 0; x < 30; x += 1)
+        act(x);
+    printf("%d\n", acc);
 }

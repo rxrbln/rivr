@@ -12,6 +12,7 @@ struct Box {
         drops += 1;
     }
 }
+
 i64 drops;
 
 fn i64 take(Box b) return b.v;
