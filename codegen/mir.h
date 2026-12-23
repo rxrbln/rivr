@@ -62,6 +62,7 @@ enum DsFill : u8 { DS_SLOT = 1,
 // global addresses in imm. Register allocation turns vregs into DK_REG or
 // DK_SPILL (slot index in r[k]).
 const u16 OP_DBG = 0xffff;
+const u32 DBG_ARG = 1u << 16;  // in aux: a parameter's value from its caller
 // a jump table entry, 4 bytes in the code: the offset of block sym from
 // block aux (the table's own block, placed after the function's code)
 const u16 OP_TABLE = 0xfffe;

@@ -9,7 +9,7 @@
 namespace {
 
 constexpr u8 RVIR_MAGIC[4] = {'R', 'V', 'I', 'R'};
-constexpr u32 RVIR_VERSION = 8;
+constexpr u32 RVIR_VERSION = 9;
 
 enum InstFlag : u8 {
   IF_SIGN = 1u << 0,
@@ -768,6 +768,7 @@ RIVR_NOINLINE void codecBody(Codec& c, IRModule& M, u32 ptrBytes, bool hasDbg, b
         t.members[j].name = c.sym(t.members[j].name);
         t.members[j].type = c.u32v(t.members[j].type);
         t.members[j].off = c.uvar(t.members[j].off);
+        t.members[j].bits = c.u32v(t.members[j].bits);
         if (!c.write && (t.kind == DbgType::Struct || t.kind == DbgType::Union || t.kind == DbgType::Function))
           c.chk(t.members[j].type < nt);
       }

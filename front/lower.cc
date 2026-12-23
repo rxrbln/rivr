@@ -1087,12 +1087,19 @@ struct Lower {
       M.dbgTypes.add();
       t->dbgIndex = M.dbgTypes.n;
       Vec<DbgMember> ms;
-      for (Field& fl : t->sd->fields)
-        ms.push(DbgMember{fl.name, dbgType(fl.ty), fl.off});
+      const StructDecl& sd = *t->sd;
+      for (const Field& fl : sd.fields)
+        if (!sd.bitFields.n || fl.ty->kind != Type::Int || *S(fl.name))
+          ms.push(DbgMember{fl.name, dbgType(fl.ty), fl.off});
+      for (const BitField& x : sd.bitFields)
+        ms.push(DbgMember{x.name, dbgType(x.ty), x.bit, x.bits});
+      if (sd.bitFields.n)
+        msort(ms, [](const DbgMember& a, const DbgMember& b) { return a.off * (a.bits ? 1 : 8) < b.off * (b.bits ? 1 : 8); });
       DbgType& d = M.dbgTypes[t->dbgIndex - 1];
       d.kind = t->sd->isUnion ? DbgType::Union : DbgType::Struct;
       d.name = t->sd->name;
       d.size = (u32)t->size();
+      d.count = sd.state != 2;
       d.members = std::move(ms);
       return t->dbgIndex - 1;
     }

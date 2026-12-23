@@ -1670,6 +1670,11 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
     endParts();
   d->dSize = d->isUnion ? size : (bit + 7) / 8;
   d->fields = A.slice(fs);
+  Vec<BitField> bf;
+  for (const Member_& x : d->members)
+    if (x.isBit && x.bits && x.name)
+      bf.push(BitField{x.name, x.ty, x.bit, x.bits});
+  d->bitFields = A.slice(bf);
   u64 finalSize = alignUp(size > whole ? size : whole, d->align);
   if (finalSize > MAX_OBJ_SIZE)
     cError(d->loc, "%s '%s' is too large", d->what(), S(d->name));

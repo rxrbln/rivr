@@ -10,6 +10,7 @@
 // markers where a variable's location changes in the order of the code, so
 // emission only follows them.
 #include "codegen/cfg.h"
+#include "codegen/spill.h"
 #include "codegen/target.h"
 
 namespace {
@@ -36,7 +37,7 @@ DLoc of(const MInst& m) {
   DLoc l;
   if (!dbgPieces(m))
     return l;
-  l.aux = m.aux;
+  l.aux = m.aux & ~DBG_ARG;
   l.r[0] = m.r[0];
   l.r[1] = m.r[1];
   l.imm = m.imm;
@@ -237,12 +238,56 @@ struct Flow {
     }
   }
 
+  // A parameter's marker names a copy or extension of its argument: from the
+  // function's start on the argument's register holds it.
+  void entryMark(u32 end) {
+    Mark k = Mark{insts[end]->sym, insts[0]->op == T.ri.entry ? 2u : 0u, of(*insts[end])};
+    for (u32 q = 0; q < k.loc.pieces(); q++) {
+      u32 r = k.loc.reg(q) ? k.loc.r[q] : NOREG;
+      for (u32 p = end; p-- > 0;) {
+        const MInst& m = *insts[p];
+        if (m.flags & MF_DBG)
+          continue;
+        if (dbgKind(k.loc.aux, q) == DK_SPILL && r == NOREG) {
+          if ((m.flags & MF_FRAME) && m.sym == k.loc.r[q] && spillStoreReg(T, m) >= 0)
+            r = (u32)spillStoreReg(T, m);
+          continue;
+        }
+        uses.clear();
+        defs.clear();
+        bool clob;
+        instOperands(T, f, m, uses, defs, clob);
+        if (clob || r == NOREG)
+          return;
+        // the pseudo instruction that defines the argument registers
+        if (m.op == T.ri.entry)
+          break;
+        if (defined(r)) {
+          SchedInfo si;
+          T.schedInfo(m, si);
+          if (m.nd != 1 || m.nu != 1 || m.r[0] != r || si.load)
+            return;
+          r = m.r[1];
+        }
+      }
+      if (r == NOREG)
+        return;
+      k.loc.aux = (k.loc.aux & ~(15u << (4 * q))) | DK_REG << (4 * q);
+      k.loc.r[q] = r;
+    }
+    if (k.loc.live())
+      marks.push(k);
+  }
+
   void run() {
     collect();
     if (!marks.n)
       return;
     hoist();
-    msort(marks, [](const Mark& a, const Mark& b) { return a.var < b.var; });
+    for (u32 p = 0; p < base[1]; p++)
+      if ((insts[p]->flags & MF_DBG) && (insts[p]->aux & DBG_ARG))
+        entryMark(p);
+    msort(marks, [](const Mark& a, const Mark& b) { return a.var != b.var ? a.var < b.var : a.at < b.at; });
     u32 nb = f.blocks.n;
     Vec<Vec<u32>> preds;
     blockPreds(f, preds);

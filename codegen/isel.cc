@@ -2121,12 +2121,17 @@ void ISel::dbg(Inst* i) {
       return;
     }
   u32 bits = i->args.n == 1 ? i->size * 8 : 0;
+  bool param = i->bb == f.blocks[0] && f.dbgVars[m.sym].param;
   for (u32 k = 0; k < i->args.n; k++) {
     Inst* a = i->args[k];
     u32 kind = DK_REG;
     // an extension without users of its own: the narrow value
     while (!hasRealUser(a) && keepsBits(a, bits))
       a = a->args[0];
+    Inst* arg = a;
+    while (keepsBits(arg, bits))
+      arg = arg->args[0];
+    param &= arg->op == ::Op::Arg;
     if (a->lowBits && a->lowBits < bits) {  // the bits above are any
       m.aux = 0;
       break;
@@ -2154,6 +2159,8 @@ void ISel::dbg(Inst* i) {
     else
       m.coff = (i32)val;
   }
+  if (param)
+    m.aux |= DBG_ARG;
   put(m);
 }
 

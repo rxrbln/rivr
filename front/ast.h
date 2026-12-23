@@ -384,10 +384,18 @@ enum Member : u8 { MK_NONE,
                    MK_CTOR,
                    MK_DTOR };
 
+// a C bit-field as declared; the fields hold the bytes it shares
+struct BitField {
+  Sym name;
+  Type* ty;
+  u32 bit, bits;  // the first from the start of the struct, in memory order
+};
+
 struct StructDecl {
   Sym name = 0;
   Loc loc;
   Slice<Field> fields;
+  Slice<BitField> bitFields;
   Vec<Func*> funcs;      // member functions, implicit ones included
   Func* dtor = nullptr;  // explicit, or for members with destructors
   // single inheritance: the base is a hidden first field (.base), so its

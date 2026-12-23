@@ -362,13 +362,14 @@ struct BlockWeight {
 struct DbgMember {
   Sym name;
   u32 type;
-  u64 off;
-};  // enumerators: off is the value
+  u64 off;       // of enumerators the value
+  u32 bits = 0;  // of a bit-field, off is its first bit then
+};
 struct DbgType {
   static constexpr bool relocatable = true;
   static constexpr bool zeroInit = true;
   // Function: a subroutine type, result elem (when count is 1), the
-  // parameters' types in members
+  // parameters' types in members; Struct, Union: count 1 if only declared
   enum Kind : u8 { Base,
                    Pointer,
                    Array,
