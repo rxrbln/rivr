@@ -8789,8 +8789,11 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   a separate register class or register pairs for f128. The IR types, ISA
   format fields and register-class tables are prepared for them.
 - The 32-bit support (legalization, runtime helpers, ELF32, byte order) is
-  target independent; RV32 and i386 need only their backend parts (32-bit
-  ARM has one).
+  target independent.
+- RV32, current scope: no JIT and no 64-bit vector lanes, `...` functions
+  are called but not defined; tested under qemu only, not on hardware and
+  not with a C library. bzip2's .text is 37 % larger than clang's (rv64:
+  32 %).
 - 32-bit ARM, current scope: no NEON vectors and no Thumb-2 yet; objects
   carry `RELA`, not `REL`, relocations (fine for `ld.lld`, not for GNU
   `ld`); variables of singles are described by their `d` register. With
