@@ -2704,14 +2704,14 @@ RIVR_NOINLINE bool Opt::countable(const Loop& L) {
 // the step of a basic induction variable: a header phi's recurrence (addRec) by a constant
 RIVR_NOINLINE Inst* Opt::ivStep(const Loop& L, Inst* iv) {
   AddRec r;
-  return addRec(iv, L.in, r) && r.konst() ? r.add : nullptr;
+  return addRec(iv, L.pk, r) && r.konst() ? r.add : nullptr;
 }
 
 // or by a loop invariant register: an induction variable for the address
 // induction variables only
 RIVR_NOINLINE Inst* Opt::ivStepReg(const Loop& L, Inst* iv) {
   AddRec r;
-  if (!addRec(iv, L.in, r))
+  if (!addRec(iv, L.pk, r))
     return nullptr;
   Inst* s = r.step;
   return isC(s) || (s->ty == IT_W && (!L.in[s->bb->id] || invOp(L, s))) ? r.add : nullptr;
@@ -2753,8 +2753,8 @@ RIVR_NOINLINE bool Opt::countedAt(const Loop& L, Block* b, Counted& c) {
 RIVR_NOINLINE Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi) {
   bool reg = !isC(x->args[1]);
   i64 step = reg ? 0 : x->args[1]->imm;
+  Counted c;
   for (Block* b : L.blocks) {
-    Counted c;
     if (!countedAt(L, b, c) || c.r.add != x || c.t.rel == LoopTest::LE || irRealUsers(c.t.cmp, 2) != 1)
       continue;
     bool ne = c.t.rel == LoopTest::NE, dn = ne ? step < 0 : c.down;

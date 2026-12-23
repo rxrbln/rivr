@@ -90,8 +90,8 @@ struct AddRec {
 };
 // next as iv + step (iv first), with exts also an extension of the sum
 bool addRec(Inst* iv, Inst* next, AddRec& r, bool exts = false);
-// iv as a recurrence of the loop its block heads (in, by block id): every back edge passes one next
-bool addRec(Inst* iv, const Vec<u8>& in, AddRec& r, bool exts = false);
+// iv as a recurrence of the loop its block heads, entered by edge pk alone: the others pass one next
+bool addRec(Inst* iv, u32 pk, AddRec& r, bool exts = false);
 
 // the branch of T as a loop's test: the loop goes on while a rel b, in cmp's order
 struct LoopTest {

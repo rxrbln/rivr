@@ -272,15 +272,14 @@ bool addRec(Inst* iv, Inst* next, AddRec& r, bool exts) {
   return true;
 }
 
-bool addRec(Inst* iv, const Vec<u8>& in, AddRec& r, bool exts) {
-  Inst* next = nullptr;
+bool addRec(Inst* iv, u32 pk, AddRec& r, bool exts) {
+  if (iv->dead || iv->op != Op::Phi || iv->args.n < 2)
+    return false;
+  Inst* next = iv->args[!pk];
   for (u32 k = 0; k < iv->args.n; k++)
-    if (in[iv->bb->preds[k]->id]) {
-      if (next && next != iv->args[k])
-        return false;
-      next = iv->args[k];
-    }
-  return next && addRec(iv, next, r, exts);
+    if (k != pk && iv->args[k] != next)
+      return false;
+  return addRec(iv, next, r, exts);
 }
 
 bool loopTest(Block* T, bool cont, LoopTest& t) {
