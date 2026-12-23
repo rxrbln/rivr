@@ -7241,6 +7241,17 @@ both in `-Wall`) see only two modifications of one scalar in an expression
 and find none of this; clang's `-Wbitwise-instead-of-logical` finds `|`
 between two calls.
 
+The fifty commits written beside this work (c8c9ee977 to 82de089c2) had 17
+such places of their own in the static search: comp/expand.cc `parity` and
+the sign test of `LtS`, comp/legalize.cc binary128's negation, compares
+and minimum (`quad`) and the two words' conversion to it (`expand`),
+comp/opt_loop.cc `versionLoads`, comp/vectorize.cc `divInst`, the shift
+count's test in `checks` and `pairSum`, front/lower.cc `intAbs` and
+`zeroMem`. The suite saw one of them (`c/long_double_128` on ppc). They are
+statements of their own in g++'s order too: none in the search, no program
+differs between the builds (x86-64, ppc, arm64, rv64, i386, m68k at `-O2`,
+the first three at every level), and the g++ build writes what it wrote.
+
 The compiler's own floating-point arithmetic is the other host property:
 
 - a constant fold that gives a NaN takes its bits from the host's unit

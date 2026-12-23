@@ -1106,7 +1106,10 @@ struct Lower {
 
   Inst* intAbs(Inst* a, Type* t) {
     u8 ty = ity(t);
-    return norm(ty == IT_W ? un(Op::Abs, a) : select(bin(Op::LtS, a, icnst(0, ty)), un(Op::Neg, a), a, ty), t);
+    if (ty == IT_W)
+      return norm(un(Op::Abs, a), t);
+    Inst* neg = un(Op::Neg, a);
+    return norm(select(bin(Op::LtS, a, icnst(0, ty)), neg, a, ty), t);
   }
 
   // C library functions that are an operation of the target, by name and type
@@ -2303,7 +2306,8 @@ struct Lower {
     cur = body;
     Inst* i = readVar(iv, body);
     Inst* o = wb > 1 ? bin(Op::Shl, i, cnst(__builtin_ctz(wb))) : i;
-    store(bin(Op::Add, a, o), cnst(0), wb, vol, TC_ANY, mis);
+    Inst* _h0 = cnst(0);
+    store(bin(Op::Add, a, o), _h0, wb, vol, TC_ANY, mis);
     Inst* q = bin(Op::Add, i, cnst(1));
     writeVar(iv, cur, q);
     condbr(emit(Op::LtU, q, cnst((i64)(size / wb))), body, exit);

@@ -454,9 +454,10 @@ struct Legalizer : Rewriter {
     case Op::FAbs: {
       Halves x = P(a);
       bool neg = i->op == Op::FNeg;
-      if (doubles && neg)
-        setPair(i, h(Op::FNeg, x.lo), h(Op::FNeg, x.hi));
-      else if (doubles)
+      if (doubles && neg) {
+        Inst* _h0 = h(Op::FNeg, x.hi);
+        setPair(i, h(Op::FNeg, x.lo), _h0);
+      } else if (doubles)
         quadCall("__rv_qabs", &a, 1, WT, i);
       else
         setPair(i, x.lo, h(neg ? Op::Xor : Op::And, x.hi, kh(neg ? INT64_MIN : INT64_MAX)));
@@ -467,17 +468,34 @@ struct Legalizer : Rewriter {
     case Op::FMul: quadCall("__rv_qmul", i->args.p, 2, WT, i); return true;
     case Op::FDiv: quadCall("__rv_qdiv", i->args.p, 2, WT, i); return true;
     // 0 less, 1 equal, 2 greater, 3 unordered
-    case Op::FEq: r = w(Op::Eq, quadCmp(i), kw(1)); return true;
-    case Op::FNe: r = w(Op::Ne, quadCmp(i), kw(1)); return true;
-    case Op::FLt: r = w(Op::Eq, quadCmp(i), kw(0)); return true;
-    case Op::FLe: r = w(Op::LeU, quadCmp(i), kw(1)); return true;
+    case Op::FEq: {
+      Inst* _h0 = kw(1);
+      r = w(Op::Eq, quadCmp(i), _h0);
+      return true;
+    }
+    case Op::FNe: {
+      Inst* _h0 = kw(1);
+      r = w(Op::Ne, quadCmp(i), _h0);
+      return true;
+    }
+    case Op::FLt: {
+      Inst* _h0 = kw(0);
+      r = w(Op::Eq, quadCmp(i), _h0);
+      return true;
+    }
+    case Op::FLe: {
+      Inst* _h0 = kw(1);
+      r = w(Op::LeU, quadCmp(i), _h0);
+      return true;
+    }
     case Op::FMin:
     case Op::FMax: {
       if (doubles) {
         quadCall(i->op == Op::FMin ? "__rv_qmin" : "__rv_qmax", i->args.p, 2, WT, i);
         return true;
       }
-      Inst* c = w(Op::Eq, quadCmp(i), kw(i->op == Op::FMin ? 0 : 2));
+      Inst* _h0 = kw(i->op == Op::FMin ? 0 : 2);
+      Inst* c = w(Op::Eq, quadCmp(i), _h0);
       Halves x = P(a), y = P(i->args[1]);
       Inst *lo = h(Op::Select, c, x.lo), *hi = h(Op::Select, c, x.hi);
       addArg(lo, y.lo);
@@ -811,7 +829,8 @@ struct Legalizer : Rewriter {
         r->sign = i->sign;
       } else if (dst == IT_F128) {
         Halves x = P(a);
-        r = mk(Op::FAdd, IT_F128, scaleF(wordF(x.hi, i->sign), true), wordF(x.lo, false));
+        Inst* _h0 = wordF(x.lo, false);
+        r = mk(Op::FAdd, IT_F128, scaleF(wordF(x.hi, i->sign), true), _h0);
       } else {
         r = callHelper(i->sign ? "__float" : "__floatun", sfx, dst == IT_F32 ? "sf" : "df", i, dst);
       }

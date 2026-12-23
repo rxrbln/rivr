@@ -584,7 +584,8 @@ struct Expander : Rewriter {
   RIVR_NOINLINE Inst* parity(Inst* x, u32 n) {
     for (; n > 4; n /= 2)
       x = w(Op::Xor, x, w(Op::ShrL, x, k(n / 2)));
-    return w(Op::ShrL, k(0x6996), w(Op::And, x, k(15)));
+    Inst* _h0 = w(Op::And, x, k(15));
+    return w(Op::ShrL, k(0x6996), _h0);
   }
   // branchless SWAR parallel bit-count (Hacker's Delight, 2nd ed., Fig. 5-2)
   RIVR_NOINLINE Inst* popcnt(Inst* x, u32 n) {
@@ -1412,7 +1413,8 @@ struct Expander : Rewriter {
         if (u->op == Op::CondBr || u->op == Op::Select || u->op == Op::And || u->op == Op::Or || u->op == Op::Mul)
           return nullptr;
       bool half = i->imm && i->imm < W;
-      return w(Op::ShrL, half ? w(Op::And, a, k(0xffffffff)) : a, k(half ? 31 : W - 1));
+      Inst* _h0 = k(half ? 31 : W - 1);
+      return w(Op::ShrL, half ? w(Op::And, a, k(0xffffffff)) : a, _h0);
     }
     case Op::Abs: {
       if (i->ty != IT_W || has(FT_ABS) || (i->aux && M.satAbs))

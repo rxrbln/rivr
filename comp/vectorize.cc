@@ -1109,9 +1109,10 @@ struct Vectorizer : VecBase {
       q = op(Op::MulHU, shift(Op::ShrL, n, v.pre), m);
       if (v.sign)
         q = op(Op::Sub, shift(Op::ShrA, op(Op::Sub, q, op(Op::And, neg, m)), v.sh), neg);
-      else if (v.add)
-        q = shift(Op::ShrL, op(Op::Add, q, op(Op::ShrL, op(Op::Sub, n, q), k(b, 1))), v.sh - 1);
-      else
+      else if (v.add) {
+        Inst* _h0 = k(b, 1);
+        q = shift(Op::ShrL, op(Op::Add, q, op(Op::ShrL, op(Op::Sub, n, q), _h0)), v.sh - 1);
+      } else
         q = shift(Op::ShrL, q, v.sh);
     }
     if (v.rem)
@@ -3508,9 +3509,10 @@ struct Vectorizer : VecBase {
       if (tested[c->id])
         continue;
       tested[c->id] = 1;
-      if (emit)
-        unsafe.push(mkW(G, Op::LeU, k(G, 8 * S), use(c, G)));
-      else
+      if (emit) {
+        Inst* _h0 = use(c, G);
+        unsafe.push(mkW(G, Op::LeU, k(G, 8 * S), _h0));
+      } else
         nchecks++;
     }
     // the first vector of every array aligned; full vectors keep it so. With equal steps,
@@ -3719,10 +3721,16 @@ struct Vectorizer : VecBase {
     auto dot = [&](Inst* y1, Inst* c1) {
       Inst*& cv = splats[first->id];
       if (!cv) {
-        Inst* w = mkW(G, Op::And, use(c0, G), k(G, 0xffff));
-        cv = make(G, Op::VSplat, lane, c1 ? mkW(G, Op::Or, w, mkW(G, Op::Shl, use(c1, G), k(G, 16))) : w);
+        Inst* _h0 = k(G, 0xffff);
+        Inst* w = mkW(G, Op::And, use(c0, G), _h0);
+        if (c1) {
+          Inst* _h1 = k(G, 16);
+          w = mkW(G, Op::Or, w, mkW(G, Op::Shl, use(c1, G), _h1));
+        }
+        cv = make(G, Op::VSplat, lane, w);
       }
-      Inst* d = y1 ? make(b, Op::VDotB, lane, vec(y0), vec(y1), cv) : make(b, Op::VDotB, lane, vec(y0), cv);
+      Inst* _h2 = y1 ? vec(y1) : nullptr;
+      Inst* d = y1 ? make(b, Op::VDotB, lane, vec(y0), _h2, cv) : make(b, Op::VDotB, lane, vec(y0), cv);
       d->imm = y1 ? 2 : 1;
       add(d);
       first = nullptr;

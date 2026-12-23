@@ -4981,7 +4981,8 @@ RIVR_NOINLINE bool Opt::versionLoads(Loop& L) {
   nestCheck(ls, 1, ps, chk, true, G, j, bad);
   Loc loc = G->term()->loc;
   auto at = [&](Inst* v) { return L.in[v->bb->id] ? fixedCopy(v, G, j) : v; };
-  Inst* runs = op2(c->op, at(i0), at(n), G, j, loc);
+  Inst* _h0 = at(n);
+  Inst* runs = op2(c->op, at(i0), _h0, G, j, loc);
   runs->imm = c->imm;
   Block *P1, *P2;
   if (chk.n) {
