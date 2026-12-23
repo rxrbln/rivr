@@ -449,6 +449,83 @@ Working end to end on all targets:
   Blocks added on split edges started as covered by landing pad 0
   (`MBlock` was zero filled, `ehPad` is -1 without one), which kept
   frames from being placed on edges after the allocator's splits: fixed.
+- A callee-saved register against its alternatives (`pickSpillOrCallSplit`;
+  Lueh and Gross, "Call-cost directed register allocation", PLDI 1997):
+  where the scan would open one (or extend the region it is saved in), the
+  saves and restores that costs are compared with the value in memory, with
+  the values of an occupied register in memory (the cheapest such register,
+  which the value then takes) and with the value stored around the one call
+  it crosses, each by its loads and stores; the cheapest is taken. Loads
+  and stores in the entry block run exactly as often as the saves, those
+  elsewhere have estimated frequencies and count twice (`UNSURE`): an
+  argument that only a rare path reads costs one store at the entry against
+  a save and a restore. The values that avoid one register this way are
+  accounted together until they have cost as much as opening it, then it is
+  opened (ski rental: Karlin, Manasse, Rudolph and Sleator, "Competitive
+  snoopy caching", Algorithmica 1988), as several values share an opened
+  register for nothing more; values that overlap count for different
+  registers. Memory is chosen in the first scan only, the later ones place
+  the spill code of its choices (allowed in every round, the 64-bit division
+  of 32-bit PowerPC spilled more each round: `__udivmoddi4` +6%). After the
+  scan a value stored around a call moves into a callee-saved register that
+  a later value opened, where its blocks are saved already. The cost of a
+  register saved apart follows `planFrame`'s regions: per register the
+  blocks its saves go to (the least frequent dominators of its values'
+  blocks, none below another; dominance by preorder numbers of the
+  dominator tree), their frequencies summed, with the frame beyond
+  `APART_PAYS`; one common dominator per register had charged two rare
+  parts as a save at the entry. Where one save point holds the frame with
+  all its registers (the targets without `saveApart`), a register costs
+  what the target's frame code runs more for it (`Target::saveInsns`: a
+  store and a load, AArch64's pairs one `stp` and one `ldp` for two
+  registers, the first beside the return address for nothing) at that save
+  point: the least frequent dominator of the blocks that need the frame
+  (calls, slots, the values in memory and in callee-saved registers so
+  far), not the entry. The first version charged a store and a load at
+  the entry on these targets: on the Snapdragon X1E SQLite ran 0.54% more
+  instructions (1.0% more cycles) and bzip2 0.23% more. Measured by
+  cross compiling for `arm64`: `vdbeSorterCompareInt` (13.8 million
+  calls), whose frame only its rare part set up, stored an argument and
+  the return address on every call, the rare part's values being cheaper
+  in memory than registers "saved at the entry"; over SQLite 628 fewer
+  registers were saved for 392 fewer save instructions and 975 more stack
+  stores, and bzip2's `mainGtU` stored and loaded pairs of values around
+  the steps of its loop. On x86-64 compiled without `saveApart` bzip2 ran
+  0.54% more instructions with that version and 0.00% with the cost at
+  the save point (SQLite -1.10%, Lua -0.11% on that path). Executed
+  instructions on x86-64 (`-O2`,
+  against c612f4937): SQLite -0.94% (against GCC +3.89% to +2.91%), Lua
+  -0.08%, bzip2 -0.04%, PCRE2 -0.01%, zstd -0.02% and unchanged; `.text`
+  -0.01% to -0.07%; `vdbeSorterCompareInt` 691.2 to 630.3 million (GCC
+  626.7: two of its six arguments are stored at the entry, one register
+  pushed instead of four); the benchmark tests within 0.07% on x86-64 and
+  0.05% on `ppc`, 0.14% on `arm64` (qemu); compiling SQLite +0.16%
+  instructions for x86-64, +2.0% for `arm64`. Measured
+  with callgrind before the change, by instruction class against GCC:
+  SQLite ran 96.8 million more saves and restores of callee-saved
+  registers (`vdbeSorterCompareInt` 62.5) and 165 million more stack loads
+  and stores (`sqlite3VdbeExec` 133, of which 82.5 are the step counter
+  `nVmStep`, reloaded on every way into the dispatch block and stored
+  there: its weight is one of nine nearly equal ones of the interpreter's
+  state, by estimates that take the 180 cases as equally frequent), Lua
+  71.3 million more saves (`luaD_precall` 95.3, the others fewer than GCC)
+  and fewer stack accesses. Not merged: splits around any number of rare
+  calls against opening a register, the frequencies of several calls
+  counted twice (`luaD_precall` 12 to 4 pushes and pops per call; x86-64
+  instructions Lua -0.77%, SQLite +0.27%, `.text` +0.1% to +0.4%,
+  compiling SQLite +0.44%; `vdbeRecordCompareString`'s `memcmp` and
+  `fillInCell`'s `memcpy` run on every call and are estimated as rare):
+  on the Pentium Gold 8505 Lua gained no cycles on either core (2342
+  against 2344 on the P-core, 2811 against 2802 on the E-core) and SQLite
+  lost 0.6% on the E-core; on the Snapdragon X1E SQLite +0.74% and Lua
+  -0.69% instructions against the state before both, cycles no better
+  than without it. Without
+  `UNSURE` CoreMark on `ppc` ran 2.0% more instructions (values of
+  `core_bench_state`'s switch in memory). A replacement of the scan by one
+  spilling and splitting phase by next-use distances (Braun and Hack, CC
+  2009) was not attempted: these decisions are where the measured gap to
+  GCC was; what such a phase would add is a register for `nVmStep` in the
+  cases without pressure, which needs intervals split per case.
 - Sibling calls (`-O1`, `codegen/isel.h`; GCC's sibcall, LLVM's tail
   calls): a direct call whose result the function returns right after it
   (also through a block of only a phi and the return, the returns that

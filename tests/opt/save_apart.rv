@@ -1,13 +1,14 @@
 // A function whose frame is set up at the entry saves the callee-saved
 // registers of a rarely run part there (stores into the frame, loads where
 // it ends) instead of pushing them at the entry; a part estimated to run
-// often keeps the pushes.
+// often keeps the pushes. The pointer only the rare part reads is stored at
+// the entry instead of taking a register saved there.
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 // ir-target: x86-64
 // ir-only: rare often
-// asm-count: 9 push
-// asm-count: 3 st64	rsp, r
+// asm-count: 8 push
+// asm-count: 3 st64	rsp, r1
 
 [8]u64 store;
 isize used, sel;

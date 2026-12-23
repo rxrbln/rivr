@@ -1,0 +1,78 @@
+// Opening a callee-saved register is weighed against its alternatives (Lueh
+// and Gross, PLDI 1997): an argument only a rare path reads stays in memory,
+// one store at the entry instead of a register the entry saves and restores
+// (compare: nb); a value stored around a rare call takes the register that a
+// later value opens for a call on every path (later: b).
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: x86-64
+// ir-only: compare later
+// asm: st64	rsp, r9
+// asm-count: 4 st64	rsp, r
+// asm-count: 4 push
+
+[8]u64 store;
+isize used;
+
+// kept out of line by its recursion
+fn u64 grow(u64 v, isize d) {
+    if (d > 0)
+        return grow(v + 1, d - 1) + 1;
+    used += 1;
+    store[used & 7] ^= v;
+    v
+}
+
+// six arguments, three of them for the rare call; the frequent path needs
+// more values at once than the registers a call clobbers
+pub fn i64 compare(*u64 task, *isize cached, *u8 a, isize na, *u8 b, isize nb) {
+    isize ha = a[0] as isize, hb = b[0] as isize, ta = a[1] as isize, tb = b[1] as isize;
+    *u8 va = &a[ha], vb = &b[hb];
+    i64 res = 0;
+    if ta == tb {
+        isize n = ta & 7;
+        for (isize i = 0; i < n; i += 1) {
+            res = va[i] as i64 - vb[i] as i64;
+            if (res != 0)
+                break;
+        }
+        if (res == 0 && ((va[0] ^ vb[0]) & 0x80) != 0)
+            res = if ((va[0] & 0x80) != 0) -1 else 1;
+    } else {
+        res = (ta - tb) as i64;
+    }
+    if res == 0 {
+        if *task > 1 {
+            if (*cached == 0)
+                *cached = grow(nb as u64, 1) as isize;
+            res = grow(na as u64 + *task, 2) as i64;
+        }
+    }
+    res
+}
+
+// x crosses only the rare call and would be stored around it; z opens a
+// register for the call every path runs, which x takes as well
+pub fn u64 later(u64 a, u64 b) {
+    u64 x = a * 3 + b;
+    if (used >= 100)
+        x += grow(b, 2);
+    u64 z = x ^ (b >> 3);
+    z + grow(z + 1, 1)
+}
+
+fn main() {
+    [4]u8 k1 = [2, 3, 7, 9], k2 = [2, 3, 7, 8], k3 = [2, 4, 7, 9], k4 = [2, 3, 0x87, 9];
+    u64 task = 1;
+    isize cached = 0;
+    printf("%d %d %d %d\n", compare(&task, &cached, &k1[0], 4, &k2[0], 4),
+        compare(&task, &cached, &k2[0], 4, &k1[0], 4),
+        compare(&task, &cached, &k1[0], 4, &k3[0], 4),
+        compare(&task, &cached, &k1[0], 4, &k4[0], 4));
+    printf("%d", compare(&task, &cached, &k1[0], 4, &k1[0], 4));
+    task = 5;
+    printf(" %d %d\n", compare(&task, &cached, &k1[0], 4, &k1[0], 4), cached);
+    printf("%x %x %x", later(3, 9), later(4, 8), later(5, 7));
+    used = 100;
+    printf(" %x %x\n", later(3, 9), later(6, 6));
+}

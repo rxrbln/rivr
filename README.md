@@ -211,6 +211,14 @@ frequent uses to keep loop invariants in registers.
 When a caller-saved register is otherwise free, linear scan also compares
 the geometric means of total and per-instruction costs before evicting
 a long-lived value to avoid a save around a call.
+Opening a callee-saved register competes with its alternatives by their
+loads and stores (the value in memory, a register of cheaper values, a
+store around one rare call), frequencies outside the entry block counted
+twice as estimates; a value stored around a call moves into a callee-saved
+register opened after it. What a register's saves cost comes from the target
+(`Target::saveInsns`: AArch64 saves pairs) and from where they run: each
+register's regions where registers are saved apart, else the frame's save
+point.
 After the scan finishes, a post-scan copy-recoloring pass recolors
 intervals to free copy-partner registers (propagating later-allocated
 callee-saved colors back to earlier intervals) when doing so strictly

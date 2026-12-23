@@ -835,19 +835,25 @@ struct CallSite {
 struct AllocScratch {
   Vec<u32> first, uses, defs, depth, ndefs, openEnd, opened;
   LiveSets lv;
-  Vec<double> bfreq, weight, useFreq, defFreq, raw, hintW, effWeight;
+  Vec<double> bfreq, weight, useFreq, defFreq, useEntry, defEntry, raw, hintW, effWeight;
   // registers saved apart (planFrame): the dominator tree, its depths, the least frequency
   // among each block's dominators; by vreg and register the nearest dominator of their blocks
   Vec<i32> idom, vdom;
-  Vec<u32> ddepth;
-  Vec<double> cheap;
-  i32 saveDom[NPHYS];
+  Vec<u32> ddepth, spot, din, dsize;
+  Vec<u32> saveAt[NPHYS];  // by register: where its saves go, none of them below another
+  double saveSum[NPHYS];   // their frequencies
   Vec<Ranges> live;
   Vec<CopyHint> copies;
   Vec<i32> rdefIdx, assign, spill;
   Vec<MInst> rematDefs;
   Vec<u8> pinned, remat, callSplit, zeroBase, intoPad;
   Vec<CallSite> callSites;
+  // registers not opened: the end of the values that would be in each, what they cost elsewhere
+  struct Rent {
+    u32 end;
+    double paid;
+  };
+  Vec<Rent> rents;
   Vec<u32> starts[RC_COUNT], ordS[RC_COUNT];
   Vec<u32> hintAt, hints, fill, order, restricted;
   Vec<RegSet> hintRegs;  // the registers of each vreg's copy partners, also ones they lost
@@ -893,10 +899,14 @@ static RIVR_NOINLINE void trimRegallocScratch() {
       TRIM_VEC(asc.idom),
       TRIM_VEC(asc.vdom),
       TRIM_VEC(asc.ddepth),
-      TRIM_VEC(asc.cheap),
+      TRIM_VEC(asc.spot),
+      TRIM_VEC(asc.din),
+      TRIM_VEC(asc.dsize),
       TRIM_VEC(asc.weight),
       TRIM_VEC(asc.useFreq),
       TRIM_VEC(asc.defFreq),
+      TRIM_VEC(asc.useEntry),
+      TRIM_VEC(asc.defEntry),
       TRIM_VEC(asc.raw),
       TRIM_VEC(asc.hintW),
       TRIM_VEC(asc.effWeight),
@@ -966,6 +976,10 @@ struct Allocator {
   u8 withScratch[RC_COUNT] = {};
   Vec<AddrCand> addresses;
   static constexpr double bias = 25;
+  // an estimated frequency counts this much against one of the entry block
+  static constexpr double UNSURE = 2;
+  // the nearest dominator of the blocks that need the frame: before the scan, with its values
+  i32 frame0 = -1, frame = -1;
 
   Allocator(MFunc& fn, Target& t, Split& s, AllocScratch& scr, Ranges (&fx)[NPHYS], Ranges (&fxNC)[NPHYS],
             Ranges& cl, Ranges& nscl, RegSet& pa)
@@ -1047,26 +1061,75 @@ struct Allocator {
           d = d < 0 ? (i32)b : (i32)ncd((u32)d, b);
     return d;
   }
+  bool dominates(u32 a, u32 b) const { return sc.din[b] - sc.din[a] < sc.dsize[a]; }
+  // the saves of a register in blocks of this frequency together: with the frame beyond APART_PAYS
+  double saveCost(double sum) const { return sum <= APART_PAYS * sc.bfreq[0] ? sum : sc.bfreq[0]; }
   // The saves and restores r runs more with x in it: a callee-saved register is a value
-  // spilled around its uses (George and Appel, TOPLAS 1996) at their cheapest dominator
+  // spilled around its uses (George and Appel, TOPLAS 1996), around each region of them at
+  // the cheapest dominator (the regions of planFrame)
   double openCost(u32 x, u32 r) const {
     if (!apart || !ri.calleeSaved.has(r))
       return 0;
-    i32 d = domOf(x), o = sc.saveDom[r];
+    i32 d = domOf(x);
     if (d < 0)
       return 0;
-    // where planFrame saves the register of the values below block b
-    auto at = [&](u32 b) { return sc.cheap[b] <= APART_PAYS * sc.bfreq[0] ? sc.cheap[b] : sc.bfreq[0]; };
-    return o < 0 ? 2 * at((u32)d) : 2 * (at(ncd((u32)o, (u32)d)) - at((u32)o));
+    u32 s = sc.spot[(u32)d];
+    double sum = sc.bfreq[s];
+    for (u32 p : sc.saveAt[r]) {
+      if (dominates(p, (u32)d))
+        return 0;
+      if (!dominates(s, p))
+        sum += sc.bfreq[p];
+    }
+    double c = 2 * (saveCost(sum) - saveCost(sc.saveSum[r]));
+    return c > 0 ? c : 0;
+  }
+  // The same where one save point holds the frame with all its registers: what the target's
+  // instructions for one more run at the least frequent dominator of all that needs the frame
+  double frameSave(u32 x, u32 r, const RegSet& used) const {
+    if (used.has(r))
+      return 0;
+    u32 n = 0, d = !frame || domOf(x) < 0 ? 0 : (u32)domOf(x);
+    for (u32 q = 0; q < NPHYS; q++)
+      n += used.has(q) && ri.calleeSaved.has(q) && ri.cls[q] == ri.cls[r];
+    return T.saveInsns(ri.cls[r], n, f.hasCalls) * sc.bfreq[sc.spot[frame < 0 ? d : ncd((u32)frame, d)]];
+  }
+  // x's blocks need the frame (one save point: nothing to follow once it is at the entry)
+  void needFrame(u32 x) {
+    if (apart || !frame || domOf(x) < 0)
+      return;
+    frame = frame < 0 ? domOf(x) : (i32)ncd((u32)frame, (u32)domOf(x));
   }
   // x lives outside a region of shrinkWrapSplit: there it takes no register
   // that the values within have to save, which the split is for
   bool keptOut(u32 x, u32 r) const { return x < sp.outer.n && sp.outer[x] && openCost(x, r) > 0; }
   void saveFor(u32 x, u32 r) {
-    if (!apart || !ri.calleeSaved.has(r) || domOf(x) < 0)
+    if (!apart) {
+      if (ri.calleeSaved.has(r))
+        needFrame(x);
       return;
-    i32& o = sc.saveDom[r];
-    o = o < 0 ? domOf(x) : (i32)ncd((u32)o, (u32)domOf(x));
+    }
+    if (!ri.calleeSaved.has(r) || domOf(x) < 0)
+      return;
+    u32 d = (u32)domOf(x), s = sc.spot[d], n = 0;
+    Vec<u32>& at = sc.saveAt[r];
+    double sum = sc.bfreq[s];
+    for (u32 p : at) {
+      if (dominates(p, d))
+        return;
+      if (!dominates(s, p)) {
+        at[n++] = p;
+        sum += sc.bfreq[p];
+      }
+    }
+    at.resize(n);
+    if (sum > APART_PAYS * sc.bfreq[0]) {
+      at.clear();
+      s = 0;
+      sum = sc.bfreq[0];
+    }
+    at.push(s);
+    sc.saveSum[r] = sum;
   }
   [[gnu::noinline]] void spillTo(u32 x) {
     if (sc.remat[x])
@@ -1082,6 +1145,7 @@ struct Allocator {
       }
     }
     sc.spill[x] = (i32)allocSpillSlot(f, T, f.vclass[x]);
+    needFrame(x);
   }
   [[gnu::noinline]] static void emitAt(Vec<MInst>& out, const MInst& x, const MInst& at) {
     out.push(x);
@@ -1140,7 +1204,8 @@ struct Allocator {
   [[gnu::noinline]] void buildLiveRanges();
   [[gnu::noinline]] i32 pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid,
                                              const RegSet (&inOrd)[RC_COUNT], u32* fixedCur, u32* fixedNoCallCur,
-                                             u32& callsCur, const u32* inactMinNextLo, double* cost, double save);
+                                             u32& callsCur, const u32* inactMinNextLo, double* cost, double* mem, double save,
+                                             bool* evict);
   [[gnu::noinline]] void linearScan();
   [[gnu::noinline]] void rewriteLoopSpills(Vec<u8>& split);
   [[gnu::noinline]] void computeSplitDbg(Vec<i32>& varMap, Vec<MInst>& dbgPool, Vec<u32>& dbgHash, Vec<Vec<i32>>& dbgIn, u32& nsv);
@@ -1175,7 +1240,7 @@ void Allocator::buildLiveRanges() {
   Vec<double>& bfreq = sc.bfreq;
   blockFreqs(f, depth, bfreq);
   apart = T.saveApart && edgeFrames(f, T);
-  if (apart) {
+  {
     Vec<i32> place;
     Vec<u32> rpo;
     blockDominators(f, sc.idom, &place);
@@ -1184,16 +1249,30 @@ void Allocator::buildLiveRanges() {
     for (u32 b = 0; b < nb; b++)
       if (place[b] >= 0)
         rpo[(u32)place[b]] = b, n++;
+    // each block's depth in the dominator tree, its least frequent dominator (the nearest
+    // to the entry), and the tree's preorder numbers with the subtrees' sizes
+    Vec<u32> next;
     sc.ddepth.assign(nb, 0);
-    sc.cheap.resize(nb);
-    sc.cheap[0] = bfreq[0];
+    sc.spot.assign(nb, 0);
+    sc.din.assign(nb, 0);
+    sc.dsize.assign(nb, 1);
+    next.assign(nb, 1);
     for (u32 k = 1; k < n; k++) {
       u32 b = rpo[k], d = (u32)sc.idom[b];
       sc.ddepth[b] = sc.ddepth[d] + 1;
-      sc.cheap[b] = bfreq[b] < sc.cheap[d] ? bfreq[b] : sc.cheap[d];
+      sc.spot[b] = bfreq[b] < bfreq[sc.spot[d]] ? b : sc.spot[d];
+    }
+    for (u32 k = n; k-- > 1;)
+      sc.dsize[(u32)sc.idom[rpo[k]]] += sc.dsize[rpo[k]];
+    for (u32 k = 1; k < n; k++) {
+      u32 b = rpo[k], d = (u32)sc.idom[b];
+      sc.din[b] = next[d];
+      next[d] += sc.dsize[b];
+      next[b] = sc.din[b] + 1;
     }
   }
 
+  frame0 = f.hasAlloca ? 0 : -1;
   // live ranges by a backward walk of each block; spill weights; copy hints
   Vec<Ranges>& live = sc.live;
   if (nv > live.n)
@@ -1207,6 +1286,8 @@ void Allocator::buildLiveRanges() {
   weight.assign(nv, 0);
   useFreq.assign(nv, 0);
   defFreq.assign(nv, 0);
+  sc.useEntry.assign(nv, 0);
+  sc.defEntry.assign(nv, 0);
   wLen.assign(nv, 0);
   peakFreq.assign(nv, 0);
   Vec<CopyHint>& copies = sc.copies;  // vreg, partner (vreg or physical), block frequency
@@ -1278,6 +1359,9 @@ void Allocator::buildLiveRanges() {
         sc.zeroBase[m.r[m.base] - VREG0] = 1;
       InstOpsView ov = instOperandsView(T, f, m, uses, defs);
       bool splitCall = ov.clobber && !m.pred && !m.nd;
+      // as frameNeed's
+      if (!apart && frame0 && (!b || sc.idom[b] >= 0) && (ov.clobber || mb.isEhPad || (m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m)))
+        frame0 = frame0 < 0 ? (i32)b : (i32)ncd((u32)frame0, b);
       if (splitCall)
         callSites.push(CallSite{idx, pu, pd, bfreq[b]});
       u32 pv = T.earlyDef(m) ? pu : pd;
@@ -1294,6 +1378,8 @@ void Allocator::buildLiveRanges() {
           u32 x = d - VREG0;
           weight[x] += freq;
           defFreq[x] += bfreq[b];
+          if (!b)
+            sc.defEntry[x] += bfreq[b];
           pinned[x] |= T.branchDef(m);
           if (!ndefs[x]++ && !(m.flags & MF_HERE) && T.remat(m) && m.r[0] == d &&
               (!(m.flags & MF_INARG) || !hasInArgStore)) {
@@ -1343,6 +1429,8 @@ void Allocator::buildLiveRanges() {
           u32 x = u - VREG0;
           weight[x] += freq;
           useFreq[x] += bfreq[b];
+          if (!b)
+            sc.useEntry[x] += bfreq[b];
           if (freq > peakFreq[x])
             peakFreq[x] = freq;
           if (openEnd[x] == NONE) {
@@ -1476,7 +1564,7 @@ void Allocator::buildLiveRanges() {
 
 i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, const RegSet (&inOrd)[RC_COUNT],
                                     u32* fixedCur, u32* fixedNoCallCur, u32& callsCur, const u32* inactMinNextLo,
-                                    double* cost, double save) {
+                                    double* cost, double* mem, double save, bool* evict) {
   Vec<Ranges>& live = sc.live;
   Vec<u32>& active = sc.active;
   Vec<AllocScratch::Inact>* inactByReg = sc.inactByReg;
@@ -1490,14 +1578,23 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
   Vec<CallSite>& callSites = sc.callSites;
   const Ranges& ix = live[x];
 
+  // the loads and stores of y in memory; outside the entry block their frequencies are estimates
+  auto inMem = [&](u32 y) {
+    double e = sc.remat[y] ? sc.useEntry[y] : sc.useEntry[y] + sc.defEntry[y];
+    return UNSURE * (sc.remat[y] ? sc.useFreq[y] : sc.useFreq[y] + sc.defFreq[y]) - (UNSURE - 1) * e;
+  };
   // Charge each register for all overlapping intervals it would evict.
-  for (u32 r : ord(c))
+  for (u32 r : ord(c)) {
     cost[r] = allowed(x, r) ? 0 : -1;
+    mem[r] = 0;
+  }
   for (u32 y : active) {
     u32 r = (u32)assign[y];
     if (f.vclass[y] == c) {
-      if (cost[r] >= 0)
+      if (cost[r] >= 0) {
         cost[r] += effWeight[y];
+        mem[r] += inMem(y);
+      }
     } else {
       if (inOrd[c].has(r))
         cost[r] = -1;
@@ -1512,9 +1609,10 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
       for (const AllocScratch::Inact& it : inactByReg[r]) {
         if (it.nextLo > end || ix.intersectFrom(live[it.y], liveCur[it.y]) == NONE)
           continue;
-        if (it.cls == c)
+        if (it.cls == c) {
           cost[r] += effWeight[it.y];
-        else {
+          mem[r] += inMem(it.y);
+        } else {
           cost[r] = -1;
           break;
         }
@@ -1553,6 +1651,34 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
       budget = cost[r];
     }
 
+  // Opening a callee-saved register (save) competes with x in memory, with a register whose
+  // values go to memory for it, and with a split around the calls x crosses (Lueh and Gross,
+  // "Call-cost directed register allocation", PLDI 1997), by their loads and stores
+  double alt = save;
+  i32 ev = -1;
+  bool xMem = false;
+  u32 rent = 0;
+  if (save > 0) {
+    while (rent < sc.rents.n && sc.rents[rent].end >= pos)
+      rent++;
+    if (rent == sc.rents.n)
+      sc.rents.push(AllocScratch::Rent{0, 0});
+    alt -= sc.rents[rent].paid;
+  }
+  // (in the first scan: the later ones place the spill code of its choices)
+  if (save > 0 && !sp.rounds) {
+    if (weight[x] != HUGE_VAL && inMem(x) < alt) {
+      alt = inMem(x);
+      xMem = true;
+    }
+    for (u32 r : ord(c))
+      if (cost[r] > 0 && cost[r] != HUGE_VAL && mem[r] < alt && !conflict(r, fixed, fixedCur) &&
+          !(callHit && (callClobSet.has(r) || vecCall(c, r))) && openCost(x, r) <= 0) {
+        ev = (i32)r;
+        alt = mem[r];
+        xMem = false;
+      }
+  }
   // A split around calls competes with both spilling x and evicting
   // the cheapest occupants of a register preserved across the calls. A call
   // that throws does not return to the reload after it: not into a landing pad.
@@ -1569,7 +1695,7 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
         }
       double spillCost = sc.remat[x] ? sc.useFreq[x] : sc.useFreq[x] + sc.defFreq[x];
       double callCost = sc.remat[x] ? sc.defFreq[x] + callFreq : 2.0 * callFreq;
-      if (nCrossed && callCost < spillCost && (save == 0 || (nCrossed == 1 && callCost < save))) {
+      if (nCrossed && callCost < spillCost && (save == 0 || (nCrossed == 1 && callCost < alt))) {
         double saveCost = weight[x] == HUGE_VAL ? 0 : weight[x] * (callCost / spillCost);
         i32 csPick = -1, csBest = -1;
         double limit = budget - saveCost;
@@ -1615,14 +1741,31 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
           pick = csPick;
           callSplit[x] = 1;
           effWeight[x] = weight[x] - saveCost;
+          ev = -1;
+          xMem = false;
+          alt = callCost;
         }
       }
     }
   }
+  if (save > 0) {
+    // as long as not opening the register has cost less than opening it (ski rental: Karlin,
+    // Manasse, Rudolph and Sleator, "Competitive snoopy caching", Algorithmica 1988)
+    if (pick < 0 && ev < 0 && !xMem) {
+      sc.rents.erase(rent);
+      return -1;
+    }
+    sc.rents[rent].paid += alt;
+    if (end > sc.rents[rent].end)
+      sc.rents[rent].end = end;
+  }
+  if (pick < 0 && ev >= 0) {
+    *evict = true;
+    return ev;
+  }
   if (pick < 0) {
-    if (save == 0)
-      spillTo(x);
-    return -1;
+    spillTo(x);
+    return xMem ? -2 : -1;
   }
   return pick;
 }
@@ -1697,7 +1840,7 @@ void Allocator::linearScan() {
       liveEnd[x] = live[x].end();
   u32 lastUse[NPHYS], fixedCur[NPHYS], fixedNoCallCur[NPHYS], callsCur;
   u32 inactMinEv[NPHYS], inactMinNextLo[NPHYS];
-  double cost[NPHYS];
+  double cost[NPHYS], mem[NPHYS];
   for (bool again = true; again;) {
     RegSet inOrd[RC_COUNT], used, activeRegs, inactNonEmpty;
     u32 activeAliased = 0;
@@ -1709,10 +1852,11 @@ void Allocator::linearScan() {
     spill.fill(-1);
     callSplit.fill(0);
     liveCur.fill(0);
-    if (apart) {
-      sc.vdom.assign(nv, -2);
-      for (i32& d : sc.saveDom)
-        d = -1;
+    sc.vdom.assign(nv, -2);
+    frame = frame0;
+    for (u32 r = 0; apart && r < NPHYS; r++) {
+      sc.saveAt[r].clear();
+      sc.saveSum[r] = 0;
     }
     sc.hintRegs.assign(nv, RegSet());
     for (u32 x = 0; x < nv; x++)
@@ -1722,6 +1866,7 @@ void Allocator::linearScan() {
     for (u32 x = 0; x < nv; x++)
       effWeight[x] = sc.weight[x];
     f.slots.resize(slots0);
+    sc.rents.clear();
     active.clear();
     u32 inactHintCnt[RC_COUNT][NPHYS] = {};
     RegSet inactHintSet[RC_COUNT];
@@ -2026,22 +2171,13 @@ void Allocator::linearScan() {
             pick = low;
         }
       }
-      // a value only one rare call crosses is stored around it, no more than
-      // another register's save and restore at the entry (Lueh and Gross,
-      // "Call-cost directed register allocation", PLDI 1997)
-      double save = pick < 0 || !ri.calleeSaved.has((u32)pick) || used.has((u32)pick) ? 0 : apart ? openCost(x, (u32)pick)
-                                                                                                  : 2 * sc.bfreq[0];
-      if (callHit && save > 0 && !f.size) {
-        i32 r = pickSpillOrCallSplit(x, c, pos, end, false, inOrd, fixedCur, fixedNoCallCur, callsCur, inactMinNextLo,
-                                     cost, save);
-        if (r >= 0)
-          pick = r;
-      }
-      if (pick < 0) {
-        pick = pickSpillOrCallSplit(x, c, pos, end, avoid, inOrd, fixedCur, fixedNoCallCur, callsCur, inactMinNextLo,
-                                    cost, 0);
-        if (pick < 0)
-          continue;
+      // what opening pick, a callee-saved register, costs: weighed against the value in
+      // memory or stored around a call (pickSpillOrCallSplit)
+      double save = 0;
+      if (pick >= 0 && ri.calleeSaved.has((u32)pick))
+        save = apart ? openCost(x, (u32)pick) : frameSave(x, (u32)pick, used);
+      // the values in pick go to memory
+      auto evictFrom = [&]() {
         for (u32 k = 0; k < active.n;) {
           u32 y = active[k];
           if (assign[y] == pick) {
@@ -2075,6 +2211,24 @@ void Allocator::linearScan() {
         inactMinNextLo[pick] = rLo;
         if (!v.n)
           inactNonEmpty.clr((u32)pick);
+      };
+      if (save > 0 && !f.size && f.level) {
+        bool evict = false;
+        i32 r = pickSpillOrCallSplit(x, c, pos, end, false, inOrd, fixedCur, fixedNoCallCur, callsCur, inactMinNextLo,
+                                     cost, mem, save, &evict);
+        if (r == -2)
+          continue;
+        if (r >= 0)
+          pick = r;
+        if (evict)
+          evictFrom();
+      }
+      if (pick < 0) {
+        pick = pickSpillOrCallSplit(x, c, pos, end, avoid, inOrd, fixedCur, fixedNoCallCur, callsCur, inactMinNextLo,
+                                    cost, mem, 0, nullptr);
+        if (pick < 0)
+          continue;
+        evictFrom();
       }
       setReg(x, (u32)pick);
       used.set((u32)pick);
@@ -2103,7 +2257,7 @@ void Allocator::linearScan() {
               again = true;
               break;
             }
-    if (!again && sc.copies.n) {
+    if (!again && (sc.copies.n || apart)) {
       // Post-scan copy recoloring: linear scan visits intervals in start-position
       // order, so an earlier vreg (e.g. a pre-dispatch phi) cannot see the
       // register later assigned to a call-crossing copy partner. Recolor vregs to
@@ -2150,6 +2304,47 @@ void Allocator::linearScan() {
             return false;
         return true;
       };
+      auto moveTo = [&](u32 x, u32 r) {
+        Vec<RegSpan>& oldv = byReg[assign[x]];
+        for (u32 j = 0; j < oldv.n; j++)
+          if (oldv[j].y == x) {
+            oldv.erase(j);
+            u32 m = j ? oldv[j - 1].maxE : 0;
+            for (u32 k = j; k < oldv.n; k++) {
+              if (oldv[k].e > m)
+                m = oldv[k].e;
+              if (oldv[k].maxE == m)
+                break;
+              oldv[k].maxE = m;
+            }
+            break;
+          }
+        Vec<RegSpan>& newv = byReg[r];
+        u32 xs = live[x].start(), xe = liveEnd[x];
+        u32 lo = lowerBoundIdx(0, newv.n, [&](u32 m) { return newv[m].s < xs; });
+        u32 m = lo ? newv[lo - 1].maxE : 0;
+        if (xe > m)
+          m = xe;
+        newv.insert(lo, RegSpan{xs, xe, m, x});
+        for (u32 k = lo + 1; k < newv.n && newv[k].maxE < m; k++)
+          newv[k].maxE = m;
+        assign[x] = (i32)r;
+        used.set(r);
+        saveFor(x, r);
+      };
+      // a value stored around its calls takes a callee-saved register that others opened
+      // after it, where that saves it nowhere else
+      for (u32 x : order) {
+        if (!apart || assign[x] < 0 || !callSplit[x])
+          continue;
+        u8 c = f.vclass[x];
+        for (u32 r : ord(c))
+          if (ri.calleeSaved.has(r) && used.has(r) && openCost(x, r) <= 0 && regFree(x, c, r)) {
+            moveTo(x, r);
+            callSplit[x] = 0;
+            break;
+          }
+      }
       for (u32 pass = 0; pass < 3; pass++) {
         bool changed = false;
         for (u32 k = order.n; k--;) {
@@ -2177,33 +2372,7 @@ void Allocator::linearScan() {
             }
           }
           if (bestR >= 0) {
-            Vec<RegSpan>& oldv = byReg[cur];
-            u32 xs = live[x].start();
-            for (u32 j = 0; j < oldv.n; j++)
-              if (oldv[j].y == x) {
-                oldv.erase(j);
-                u32 m = j ? oldv[j - 1].maxE : 0;
-                for (u32 k = j; k < oldv.n; k++) {
-                  if (oldv[k].e > m)
-                    m = oldv[k].e;
-                  if (oldv[k].maxE == m)
-                    break;
-                  oldv[k].maxE = m;
-                }
-                break;
-              }
-            Vec<RegSpan>& newv = byReg[bestR];
-            u32 lo = lowerBoundIdx(0, newv.n, [&](u32 m) { return newv[m].s < xs; });
-            u32 xe = liveEnd[x];
-            u32 m = lo ? newv[lo - 1].maxE : 0;
-            if (xe > m)
-              m = xe;
-            newv.insert(lo, RegSpan{xs, xe, m, x});
-            for (u32 k = lo + 1; k < newv.n && newv[k].maxE < m; k++)
-              newv[k].maxE = m;
-            assign[x] = bestR;
-            used.set((u32)bestR);
-            saveFor(x, (u32)bestR);
+            moveTo(x, (u32)bestR);
             changed = true;
           }
         }

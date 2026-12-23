@@ -224,6 +224,9 @@ struct Target : TargetCost, ObjTarget {
   // m reads its use r[j] from spill slot s instead (a memory operand form,
   // MF_FRAME); a def tied to r[j] then goes to the slot too (read-modify-write)
   virtual bool foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) { return false; }
+  // the instructions that saving and restoring one more callee-saved register of a class add to
+  // a frame with n of them (calls: and the return address); AArch64 stores and loads pairs
+  virtual u32 saveInsns(u8 cls, u32 n, bool calls) { return 2; }
   virtual u32 spillSize(u8 cls) { return 8; }
   // below the size where the stack is aligned less (x86's 32 and 64-byte
   // vectors through unaligned moves)

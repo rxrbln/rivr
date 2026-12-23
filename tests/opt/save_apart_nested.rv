@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // ir-target: x86-64
 // ir-only: nested
-// asm-count: 4 push
+// asm-count: 2 push
 // asm: st64	rsp, r15
 // asm: st64	rsp, rbp
 
