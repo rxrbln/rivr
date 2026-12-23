@@ -3139,10 +3139,12 @@ struct Vectorizer : VecBase {
         min = 1;
       if (U.align && !U.alignOpt && t < min * (i64)L)
         return false;
-      // a known count below two steps unrolls: no branches, constant addresses
+      // a known count below two steps unrolls, the vector step too: no branches, constant addresses
       Range a = initRange(16), b = range(n);
-      if (t < 2 * (i64)L && a.lo == a.hi && b.lo == b.hi)
+      if (t < 2 * (i64)L && a.lo == a.hi && b.lo == b.hi) {
         sc -= ctl;
+        vc -= ctl;
+      }
       u64 steps = (u64)t / L;
       return setup + steps * vc + ((u64)t - steps * L) * sc < (u64)t * sc;
     }
