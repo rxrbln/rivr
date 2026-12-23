@@ -1618,7 +1618,7 @@ Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Lo
 // the value of a concept's definition at tok: false where the substitution fails
 Expr* CParser::cxxConceptValue(u32 tok, Type* t, const Loc& l) {
   at = tok;
-  Expr* iv = nullptr;
+  Expr* volatile iv = nullptr;
   u32 savedParseDepth = parseDepth;
   u32 savedDepth = depth;
   u32 savedBlockUsedNs = blockUsedNs.n;
