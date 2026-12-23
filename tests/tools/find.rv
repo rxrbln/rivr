@@ -218,6 +218,14 @@ fn bool eval_node(*Node n, *u8 path, *Stat st) {
             return st.is_dir();
         case 'l':
             return st.is_link();
+        case 'b':
+            return st.is_block();
+        case 'c':
+            return st.is_char();
+        case 'p':
+            return st.is_fifo();
+        case 's':
+            return st.is_socket();
         default:
             return false;
         }
@@ -391,7 +399,13 @@ struct Parser {
                 exit(1);
             }
             *u8 t = next();
-            if t[1] != 0 || (t[0] != 'f' && t[0] != 'd' && t[0] != 'l') {
+            bool known = t[0] != 0 && t[1] == 0;
+            switch t[0] {
+            case 'f', 'd', 'l', 'b', 'c', 'p', 's':
+            default:
+                known = false;
+            }
+            if !known {
                 fprintf(stderr, "find: unknown argument to -type: %s\n", t);
                 exit(1);
             }

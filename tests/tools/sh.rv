@@ -4004,8 +4004,9 @@ struct TestEval {
         if (s[0] != '-' || s[1] == 0 || s[2] != 0)
             return false;
         u8 c = s[1];
-        c == 'e' || c == 'f' || c == 'd' || c == 'L' || c == 'h' || c == 'r' || c == 'w' ||
-            c == 'x' || c == 's' || c == 'z' || c == 'n'
+        c == 'e' || c == 'f' || c == 'd' || c == 'b' || c == 'c' || c == 'p' || c == 'S' ||
+            c == 'L' || c == 'h' || c == 'r' || c == 'w' || c == 'x' || c == 's' || c == 'z' ||
+            c == 'n'
     }
 
     static fn bool is_binop(*u8 s) {
@@ -4031,6 +4032,14 @@ struct TestEval {
             return st.is_reg();
         case 'd':
             return st.is_dir();
+        case 'b':
+            return st.is_block();
+        case 'c':
+            return st.is_char();
+        case 'p':
+            return st.is_fifo();
+        case 'S':
+            return st.is_socket();
         case 's':
             return st.size > 0;
         case 'r':

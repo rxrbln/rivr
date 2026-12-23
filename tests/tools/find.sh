@@ -32,6 +32,12 @@ echo "== -type l and -type d"
 (cd "$d" && $PROG a -type l | sort)
 (cd "$d" && $PROG . -type d | sort)
 
+echo "== -type c, -type p and -type b"
+$PROG /dev/null -type c
+mkfifo "$d/fifo"
+(cd "$d" && $PROG . -type p && $PROG . -type b)
+rm "$d/fifo"
+
 echo "== -empty"
 (cd "$d" && $PROG . -empty | sort)
 

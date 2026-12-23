@@ -14,6 +14,7 @@ printf '#!/bin/sh\n' > $d/exec
 chmod 755 $d/exec
 printf 'ro\n' > $d/ro
 chmod 444 $d/ro
+mkfifo $d/fifo
 printf 'none\n' > $d/none
 chmod 000 $d/none
 
@@ -86,3 +87,10 @@ run '!' '(' -f @missing -o -d @file ')'
 
 chmod 644 $d/none
 rm -rf $d
+run -c /dev/null
+run -b /dev/null
+run -f /dev/null
+run -c @file
+run -p @fifo
+run -p @file
+run -S @fifo

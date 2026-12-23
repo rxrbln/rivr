@@ -39,7 +39,7 @@ struct Parser {
         if (s[0] != '-' || s[1] == 0 || s[2] != 0)
             return false;
         switch s[1] {
-        case 'e', 'f', 'd', 'L', 'h', 'r', 'w', 'x', 's', 'z', 'n':
+        case 'e', 'f', 'd', 'b', 'c', 'p', 'S', 'L', 'h', 'r', 'w', 'x', 's', 'z', 'n':
             true
         default:
             false
@@ -63,6 +63,14 @@ struct Parser {
             return st.is_reg();
         case 'd':
             return st.is_dir();
+        case 'b':
+            return st.is_block();
+        case 'c':
+            return st.is_char();
+        case 'p':
+            return st.is_fifo();
+        case 'S':
+            return st.is_socket();
         case 's':
             return st.size > 0;
         case 'r':

@@ -29,6 +29,9 @@ a/link.txt
 ./a/b
 ./del
 ./empty_dir
+== -type c, -type p and -type b
+/dev/null
+./fifo
 == -empty
 ./a/empty.txt
 ./empty_dir

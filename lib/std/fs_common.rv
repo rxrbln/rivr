@@ -52,6 +52,10 @@ pub struct Stat {
     fn bool is_dir() return (mode & S_IFMT) == S_IFDIR;
     fn bool is_reg() return (mode & S_IFMT) == S_IFREG;
     fn bool is_link() return (mode & S_IFMT) == S_IFLNK;
+    fn bool is_char() return (mode & S_IFMT) == 0x2000;
+    fn bool is_block() return (mode & S_IFMT) == 0x6000;
+    fn bool is_fifo() return (mode & S_IFMT) == 0x1000;
+    fn bool is_socket() return (mode & S_IFMT) == 0xc000;
 }
 
 pub struct StatFs {

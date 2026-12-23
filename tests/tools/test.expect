@@ -106,3 +106,17 @@
 -- exit 1
 == ! ( -f @missing -o -d @file )
 -- exit 0
+== -c /dev/null
+-- exit 0
+== -b /dev/null
+-- exit 1
+== -f /dev/null
+-- exit 1
+== -c @file
+-- exit 1
+== -p @fifo
+-- exit 1
+== -p @file
+-- exit 1
+== -S @fifo
+-- exit 1
