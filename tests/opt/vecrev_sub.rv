@@ -1,0 +1,67 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// flags: --verify-ir
+// modes: cpu ext
+// loops of 16 and 32 steps in one vector narrower than the unit's (AVX2,
+// AVX-512), walked downwards: the lanes reverse within the vector's own bytes
+const isize N = 96;
+
+[N]u8 a, b, d;
+volatile isize one = 1;
+
+fn i64 sad16(*u8 p, *u8 q) {
+    i64 e = 0;
+    for (isize x = 15; x >= 0; x -= 1) {
+        i64 t = p[x] as i64 - q[x] as i64;
+        e += if (t < 0) -t else t;
+    }
+    e
+}
+
+fn i64 sad32(*u8 p, *u8 q) {
+    i64 e = 0;
+    for (isize x = 31; x >= 0; x -= 1) {
+        i64 t = p[x] as i64 - q[x] as i64;
+        e += if (t < 0) -t else t;
+    }
+    e
+}
+
+fn flip16(*u8 to, *u8 from) {
+    for (isize x = 0; x < 16; x += 1)
+        to[15 - x] = from[x];
+}
+
+fn flip32(*u8 to, *u8 from) {
+    for (isize x = 0; x < 32; x += 1)
+        to[31 - x] = from[x];
+}
+
+fn isize main() {
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = ((i * 131) % 256) as u8;
+        b[i] = ((i * 77 + 3) % 256) as u8;
+    }
+    isize bad = 0;
+    for (isize o = 0; o < 8; o += 1) {
+        // the expected values by loops of a volatile step: scalar
+        i64 e16 = 0, e32 = 0;
+        for (isize x = 0; x < 32; x += one) {
+            i64 t = a[o + x] as i64 - b[3 + x] as i64;
+            t = if (t < 0) -t else t;
+            e32 += t;
+            if (x < 16)
+                e16 += t;
+        }
+        bad += (sad16(&a[o], &b[3]) != e16) as isize;
+        bad += (sad32(&a[o], &b[3]) != e32) as isize;
+        flip16(&d[0], &a[o]);
+        flip32(&d[32], &a[o]);
+        for (isize x = 0; x < 16; x += one)
+            bad += (d[15 - x] != a[o + x]) as isize;
+        for (isize x = 0; x < 32; x += one)
+            bad += (d[63 - x] != a[o + x]) as isize;
+    }
+    bad
+}

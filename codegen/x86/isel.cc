@@ -3888,11 +3888,14 @@ struct Sel : ISel {
         src = newV(RC_VEC);
         vbin(POR, src, lo, hi);
       }
-      u32 d = blocks() == 1 ? v(i) : newV(RC_VEC);
+      // the vector's own 16-byte blocks: a narrower one than the unit's is reversed within its bytes
+      u32 nb = i->size ? i->size / 16u : blocks();
+      u32 d = nb == 1 ? v(i) : newV(RC_VEC);
       MInst& p = putI(PSHUFD, d, src, lane == 3 ? 0x4e : 0x1b);
       p.aux = evex() ? (u32)X_EVEX : vaux();
-      if (blocks() > 1)
-        vshuf2(evex() ? VSHUFI32X4 : VPERM2I128, v(i), d, d, evex() ? 0x1b : 0x01, evex() ? (u32)X_EVEX : (u32)X_VEX);
+      if (nb > 1)
+        vshuf2(evex() ? VSHUFI32X4 : VPERM2I128, v(i), d, d, nb > 2 ? 0x1b : 0x01,
+               evex() ? X_EVEX | (nb > 2 ? 0u : (u32)X_V256) : (u32)X_VEX);
       break;
     }
     case ::Op::VSwap: {
