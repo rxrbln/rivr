@@ -436,7 +436,7 @@ struct Sel : ISel {
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : dOf(r) >= D0; }
   RIVR_NOINLINE MInst& putMov(VReg d, VReg s, bool single) {
-    u32 rs = s.get(), rd = d.get();
+    u32 rs = s.get(this), rd = d.get(this);
     return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs, fp(rd) ? (i64)single : 0);
   }
   RIVR_NOINLINE void li(u32 d, i64 v) {

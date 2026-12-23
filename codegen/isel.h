@@ -18,14 +18,12 @@ struct LazyReg {
   LazyReg(const LazyReg&) = delete;
   inline operator u32() &&;
 };
+// one word: a register's number, or an unassigned value (its Inst, bit 1 for reg's form)
 struct VReg {
-  ISel* s = nullptr;
-  Inst* i = nullptr;
-  u32 r = 0;
-  bool mat = false;
-  VReg(u32 r) : r(r) {}
-  VReg(LazyReg&& l) : s(l.s), i(l.i), mat(l.mat) {}
-  inline u32 get();
+  u64 w;
+  VReg(u32 r) : w((u64)r << 2) {}
+  VReg(LazyReg&& l) : w((u64)(uintptr_t)l.i | 1 | (l.mat ? 2 : 0)) {}
+  inline u32 get(ISel* s);
 };
 
 // Walks the SSA IR block by block. Phis become a copy from a per-phi
@@ -601,10 +599,10 @@ struct ISel {
 };
 
 inline LazyReg::operator u32() && { return mat ? s->regNow(i) : s->vNow(i); }
-inline u32 VReg::get() {
-  if (i) {
-    r = mat ? s->regNow(i) : s->vNow(i);
-    i = nullptr;
+inline u32 VReg::get(ISel* s) {
+  if (w & 1) {
+    Inst* i = (Inst*)(uintptr_t)(w & ~(u64)3);
+    w = (u64)(w & 2 ? s->regNow(i) : s->vNow(i)) << 2;
   }
-  return r;
+  return (u32)(w >> 2);
 }

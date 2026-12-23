@@ -43,7 +43,7 @@ struct Sel : ISel {
                                                   : r >= A0    ? (u8)RC_ADDR
                                                                : (u8)RC_INT; }
   RIVR_NOINLINE MInst& putMov(VReg d, VReg s) {
-    u32 rs = s.get(), rd = d.get();
+    u32 rs = s.get(this), rd = d.get(this);
     return putI(rc(rd) == RC_FP ? (u16)P_FMV : (u16)P_MV, rd, rs);
   }
 

@@ -230,52 +230,52 @@ MInst& ISel::put(const MInst& m) {
 MInst& ISel::putP(u16 op) { return finish(addInst(cb->insts, op)); }
 
 MInst& ISel::putI(u16 op, VReg d, VReg a, i64 imm) {
-  u32 ra = a.get(), rd = d.get();
+  u32 ra = a.get(this), rd = d.get(this);
   return finish(pushI(cb->insts, op, rd, ra, imm));
 }
 
 MInst& ISel::putIA(u16 op, VReg d, VReg a, i64 imm, u32 aux) {
-  u32 ra = a.get(), rd = d.get();
+  u32 ra = a.get(this), rd = d.get(this);
   MInst& m = pushI(cb->insts, op, rd, ra, imm);
   m.aux = aux;
   return finish(m);
 }
 
 MInst& ISel::putR(u16 op, VReg d, VReg a, VReg b) {
-  u32 rb = b.get(), ra = a.get(), rd = d.get();
+  u32 rb = b.get(this), ra = a.get(this), rd = d.get(this);
   return finish(pushR(cb->insts, op, rd, ra, rb));
 }
 
 MInst& ISel::putRA(u16 op, VReg d, VReg a, VReg b, u32 aux) {
-  u32 rb = b.get(), ra = a.get(), rd = d.get();
+  u32 rb = b.get(this), ra = a.get(this), rd = d.get(this);
   MInst& m = pushR(cb->insts, op, rd, ra, rb);
   m.aux = aux;
   return finish(m);
 }
 
 MInst& ISel::putRI(u16 op, VReg d, VReg a, VReg b, i64 imm) {
-  u32 rb = b.get(), ra = a.get(), rd = d.get();
+  u32 rb = b.get(this), ra = a.get(this), rd = d.get(this);
   MInst& m = pushR(cb->insts, op, rd, ra, rb);
   m.imm = imm;
   return finish(m);
 }
 
 MInst& ISel::putS(u16 op, VReg base, VReg val, i64 imm) {
-  u32 rv = val.get(), rb = base.get();
+  u32 rv = val.get(this), rb = base.get(this);
   return finish(pushS(cb->insts, op, rb, rv, imm));
 }
 
 MInst& ISel::putSA(u16 op, VReg base, VReg val, i64 imm, u32 aux) {
-  u32 rv = val.get(), rb = base.get();
+  u32 rv = val.get(this), rb = base.get(this);
   MInst& m = pushS(cb->insts, op, rb, rv, imm);
   m.aux = aux;
   return finish(m);
 }
 
-MInst& ISel::putU(u16 op, VReg d, i64 imm) { return finish(pushU(cb->insts, op, d.get(), imm)); }
+MInst& ISel::putU(u16 op, VReg d, i64 imm) { return finish(pushU(cb->insts, op, d.get(this), imm)); }
 
 MInst& ISel::putR3(u16 op, VReg d, VReg a, VReg b, VReg c) {
-  u32 rc = c.get(), rb = b.get(), ra = a.get(), rd = d.get();
+  u32 rc = c.get(this), rb = b.get(this), ra = a.get(this), rd = d.get(this);
   return finish(pushR3(cb->insts, op, rd, ra, rb, rc));
 }
 
@@ -309,7 +309,7 @@ MInst& ISel::putBr1(u16 op, u32 a, u32 sym) {
 }
 
 MInst& ISel::putBr2(u16 op, VReg a, VReg b, u32 sym) {
-  u32 rb = b.get(), ra = a.get();
+  u32 rb = b.get(this), ra = a.get(this);
   MInst& m = addInst(cb->insts, op);
   m.nu = 2;
   m.r[0] = ra;
@@ -319,12 +319,12 @@ MInst& ISel::putBr2(u16 op, VReg a, VReg b, u32 sym) {
 }
 
 MInst& ISel::put2(u16 op, VReg d, VReg b) {
-  u32 rb = b.get(), rd = d.get();
+  u32 rb = b.get(this), rd = d.get(this);
   return putR(op, rd, rd, rb);
 }
 
 MInst& ISel::put2A(u16 op, VReg d, VReg b, u32 aux) {
-  u32 rb = b.get(), rd = d.get();
+  u32 rb = b.get(this), rd = d.get(this);
   return putRA(op, rd, rd, rb, aux);
 }
 

@@ -51,7 +51,7 @@ struct Sel : ISel {
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
   RIVR_NOINLINE MInst& putMov(VReg d, VReg s) {
-    u32 rs = s.get(), rd = d.get();
+    u32 rs = s.get(this), rd = d.get(this);
     return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs);
   }
   // a constant operand as the word it is

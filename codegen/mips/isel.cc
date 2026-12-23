@@ -78,7 +78,7 @@ struct Sel : ISel {
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
   // FPR copies in the value's format: mov.d of a single is unpredictable (the R12000 loses it)
   RIVR_NOINLINE MInst& putMov(VReg d, VReg s, bool single = false) {
-    u32 rs = s.get(), rd = d.get();
+    u32 rs = s.get(this), rd = d.get(this);
     return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs, fp(rd) ? (i64)single : 0);
   }
 

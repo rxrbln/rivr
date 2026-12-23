@@ -591,7 +591,7 @@ struct Sel : ISel {
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= V0; }
   RIVR_NOINLINE MInst& putMov(VReg d, VReg s) {
-    u32 rs = s.get(), rd = d.get();
+    u32 rs = s.get(this), rd = d.get(this);
     return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs);
   }
 
@@ -1925,7 +1925,7 @@ struct Sel : ISel {
   }
   // a vector register copy: orr of the source with itself
   RIVR_NOINLINE void vmove(VReg d, VReg s) {
-    u32 rs = s.get();
+    u32 rs = s.get(this);
     putVm(sve ? ZORR : VORR, d, rs, rs, 0);
   }
   RIVR_NOINLINE void bindVec(Inst* i, u32 r) {
