@@ -1,6 +1,7 @@
 // exit: 0
 // ordered IEEE-754 float sum reduction on RVV (vfredosum.vs) and Zvfh
 // widening f16->f32 product (vfwmul.vv) without -fassociative-math
+// flags: -fno-associative-math
 // ir-target: rv64
 // ir-flags: --cpu rva23 --cpu +zfh+zvfh -fno-associative-math
 // asm: vfredosum.vs
