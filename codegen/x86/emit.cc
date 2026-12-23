@@ -469,8 +469,8 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull
                                             : 0x400000ull;
   // Microsoft x64 keeps rsi, rdi and xmm6-xmm15 (their low 128 bits) over calls
-  static const u8 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R12, R13, R14, R15, RBP};
-  static const u8 winOrder[] = {R9, R8, RDX, RCX, RAX, RBX, RSI, RDI, R12, R13, R14, R15, RBP};
+  static const u8 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, RBP, R12, R13, R14, R15};
+  static const u8 winOrder[] = {R9, R8, RDX, RCX, RAX, RBX, RSI, RDI, RBP, R12, R13, R14, R15};
   initRegs(RC_INT, windows ? winOrder : order, countof(order), 0, R10, R11, 3);
   ri.needsDisp.set(R13);
   ri.needsDisp.set(RBP);

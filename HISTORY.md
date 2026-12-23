@@ -698,6 +698,17 @@ Working end to end on all targets:
   against the step before): SQLite -13248 bytes, zstd -5504, Lua -2048,
   PCRE2 -1024, bzip2 -768; the instructions are the same in number
   (`tests/opt/absaddr.rv`).
+- x86-64's allocation order takes `rbp` before `r12` to `r15` among the
+  registers that calls preserve (it was the last): `rbp` needs no prefix
+  byte in 32-bit operations, pushes and pops, and its displacement byte as
+  a base is what `r13` needs too. `.text` of the C programs (`-O2
+  -fno-pie`, static, against the step before): SQLite -4864 bytes, Lua
+  -1920, zstd -1792, PCRE2 -128, bzip2 the same; executed instructions
+  less padding `nop`s the same (qemu). The registers that calls clobber
+  keep their order, `r9` and `r8` first: with `rax` to `rdi` ahead of them
+  the programs were 1.1 to 14.6 KB smaller, but SQLite ran 0.23% and zstd
+  -3 0.12% more instructions (more moves into the argument registers);
+  such a preference needs the allocator's conflicts, not an order.
 - Sibling calls (`-O1`, `codegen/isel.h`; GCC's sibcall, LLVM's tail
   calls): a direct call whose result the function returns right after it
   (also through a block of only a phi and the return, the returns that

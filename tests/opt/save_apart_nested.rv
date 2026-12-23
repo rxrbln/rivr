@@ -6,8 +6,8 @@
 // ir-target: x86-64
 // ir-only: nested
 // asm-count: 2 push
+// asm: st64	rsp, r13
 // asm: st64	rsp, r15
-// asm: st64	rsp, rbp
 
 [8]u64 store;
 isize used, sel;
