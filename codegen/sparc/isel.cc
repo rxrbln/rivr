@@ -779,7 +779,7 @@ struct Sel : ISel {
     if (stepped[i->id])
       return;
     Inst *lo = i->op == ::Op::Mul ? i : nullptr, *hi = lo ? nullptr : i;
-    for (Inst* u : a->users)
+    for (Inst* u : (a->users.n < b->users.n ? a : b)->users)
       if (u != i && !u->dead && u->bb == i->bb && (u->op == ::Op::Mul || u->op == ::Op::MulHU) && u->op != i->op &&
           ((u->args[0] == a && u->args[1] == b) || (u->args[0] == b && u->args[1] == a))) {
         (lo ? hi : lo) = u;
