@@ -1,6 +1,7 @@
 #!/bin/sh
 # rivr - functions in sections of their own leave the others where the
-# emitter placed them for their loops
+# emitter placed them for their loops; -g of initializers evaluated at
+# compile time, whose bodies and objects are gone
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
@@ -61,6 +62,22 @@ for t in x86-64 arm64 rv64; do
 			fails=1
 		fi
 	done
+done
+cat > "$d/i.cc" <<'C'
+struct N {
+  int v;
+  N(int x) : v(x) {}
+  N(const N&) = delete;
+};
+N make() { return 5; }
+N made = make();
+int (*fn)(int) = [](int x) { return 2 * x; };
+C
+for o in -O0 -O2; do
+	if ! "${RIVR:-build/rivr}" $o -g -std=c++17 -c "$d/i.cc" -o "$d/i.o"; then
+		echo "FAIL sections $o -g: evaluated initializers"
+		fails=1
+	fi
 done
 [ $fails = 0 ] && echo "sections passed"
 exit $fails

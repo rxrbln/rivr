@@ -510,6 +510,7 @@ void evalInits(IRModule& M, const Vec<StaticInit>& inits) {
     g.sect = r.sect;
     known[s.global] = s.isConst;
     releaseBody(f);
+    f->dbgVars.reset();
     f->ehPads.reset();
     f->ehTypes.reset();
     f->ehActions.reset();
