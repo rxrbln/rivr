@@ -9,18 +9,18 @@
 // LP64D (flattened structs of one or two fields in float registers, the
 // integer convention otherwise, half in a register and half on the stack
 // at the end), 64-bit PowerPC ELFv2 (the parameter save area, doubleword k
-// in r3+k, homogeneous float aggregates in f1-f13) and 32-bit PowerPC
+// in r3+k, homogeneous float aggregates in f1-f13, past them as words) and 32-bit PowerPC
 // System V (aggregates by reference and returned through memory), IA-64
 // software conventions (eight argument slots in out0-7, floats and
-// homogeneous float aggregates in f8-f15 taking their slots, the rest at
-// 16(sp); results in r8-r11 or f8-f15, larger ones through memory at r8),
+// homogeneous float aggregates in f8-f15 taking their slots, past them in
+// out0-7, the rest at 16(sp); results in r8-r11 or f8-f15, larger ones
+// through memory at r8),
 // AAPCS32 with the VFP variant (s0-s15 back-filled for floats, doubles and
 // homogeneous float aggregates, r0-r3 for words, even pairs for 8-byte
 // aligned ones, composites split between r0-r3 and the stack), Alpha
 // (six argument slots, $16-$21 or $f16-$f21 by the word's class, the rest at
-// 0(sp); aggregates by value as words in the slots, a record of one float as
-// that float, as GCC gives it the float's mode; results in $0 or $f0,
-// aggregates through memory at $16), MIPS o32 (the argument words as a
+// 0(sp); aggregates by value as words in the integer slots; results in $0 or
+// $f0, aggregates through memory at $16), MIPS o32 (the argument words as a
 // memory image with a0-a3 for the first four, at most two leading floats in
 // f12 and f14, aggregates returned through memory) and n64 (eight doubleword
 // slots, a float in f12+k for slot k, also an aggregate's doubles; one or two
@@ -178,21 +178,17 @@ struct Abi {
     else
       loc(sig.locs, true, fp, 0, base + (i32)(scale * k));
   }
-  void ia64Slot(bool fp) {
-    u32 k = dw++;
-    slot(k, 8, fp, -64, 8, fp && k < 8 ? fr++ : k);
+  // word k of the memory image as words of wb bytes
+  AbiPiece imageWord(const AbiArg& a, u32 k, u32 wb = 8, bool clamp = false) {
+    AbiPiece x = piece(IT_W, clamp && a.size < wb ? (u8)a.size : (u8)wb, false, wb * k);
+    // big-endian ELFv2 and m68k aggregates below a word are right-justified
+    if ((M.cc == CC_M68K || (M.cc == CC_ELFV2 && M.bigEndian)) && a.size < wb)
+      x.shift = (u8)(8 * (wb - a.size));
+    return x;
   }
-  // the memory image as words of wb bytes
   RIVR_NOINLINE void imageWords(const AbiArg& a, AbiPart& p, u32 wb = 8, bool clamp = false) {
-    u32 n = (a.size + wb - 1) / wb;
-    u8 sz = clamp && a.size < wb ? (u8)a.size : (u8)wb;
-    for (u32 k = 0; k < n; k++) {
-      AbiPiece x = piece(IT_W, sz, false, wb * k);
-      // big-endian ELFv2 and m68k aggregates below a word are right-justified
-      if ((M.cc == CC_M68K || (M.cc == CC_ELFV2 && M.bigEndian)) && a.size < wb)
-        x.shift = (u8)(8 * (wb - a.size));
-      p.pieces.push(x);
-    }
+    for (u32 k = 0; k < (a.size + wb - 1) / wb; k++)
+      p.pieces.push(imageWord(a, k, wb, clamp));
   }
   // System V AMD64 ABI §3.2.3: merging an x87 eightbyte with INTEGER yields INTEGER; any
   // remaining X87UP must still follow X87.
@@ -374,16 +370,23 @@ struct Abi {
       return;
     case CC_ELFV2: {
       evenSlot(a);
-      u32 s, n = homogeneous(a, 8, s), dw0 = dw;
-      if (n) {
-        // members beyond f13 go to their place in the save area, less than a doubleword right-justified
-        floatPieces(n, s, p);
-        u32 pad = M.bigEndian && a.size < 8 ? 8 - a.size : 0;
+      u32 s;
+      if (u32 n = homogeneous(a, 8, s)) {
+        // members beyond f13 in their doubleword's integer register (before a
+        // float that shares it) or on the stack, right-justified below one
+        u32 nf = std::min(n, 13 - fr), pad = M.bigEndian && a.size < 8 ? 8 - a.size : 0;
+        for (u32 k = nf * s / 8; nf < n && k < words(a.size) && dw + k < 8; k++) {
+          p.pieces.push(imageWord(a, k));
+          loc(sig.locs, false, false, dw + k, 0);
+        }
         for (u32 k = 0; k < n; k++) {
-          if (fr < 13)
+          if (k >= nf && dw + k * s / 8 < 8)
+            continue;
+          p.pieces.push(piece(floatTy(s), (u8)s, false, k * s));
+          if (k < nf)
             loc(sig.locs, false, true, fr++, 0);
           else {
-            loc(sig.locs, true, true, 0, (i32)(32 + 8 * dw0 + pad + k * s));
+            loc(sig.locs, true, true, 0, (i32)(32 + 8 * dw + pad + k * s));
             sig.locs.back().single = s == 4;
           }
         }
@@ -402,17 +405,18 @@ struct Abi {
     }
     case CC_IA64: {
       evenSlot(a);
-      u32 s, n = homogeneous(a, 8, s), w = words(a.size);
-      if (n && fr + n <= 8 && dw + w <= 8) {
-        floatPieces(n, s, p);
-        for (u32 k = 0; k < n; k++)
-          loc(sig.locs, false, true, fr++, 0);
-        dw += w;
-        return;
+      // floats while there are float registers and slots, the words of the
+      // others in their slots, a single from the middle of one in the low half
+      u32 s, off = 0;
+      for (u32 n = homogeneous(a, 8, s); off < n * s && fr < 8 && dw + off / 8 < 8; off += s) {
+        p.pieces.push(piece(floatTy(s), (u8)s, false, off));
+        loc(sig.locs, false, true, fr++, 0);
       }
-      imageWords(a, p);
-      for (u32 k = 0; k < p.pieces.n; k++)
-        ia64Slot(false);
+      for (; off < a.size; off = (off / 8 + 1) * 8) {
+        p.pieces.push(piece(IT_W, off % 8 ? 4 : 8, false, off));
+        slot(dw + off / 8, 8, false, -64, 8);
+      }
+      dw += words(a.size);
       return;
     }
     case CC_AAPCS32: {
@@ -438,18 +442,11 @@ struct Abi {
       aapcsCore(p.pieces.n, a.natAlign >= 8);
       return;
     }
-    case CC_ALPHA: {
-      u32 s;
-      if (!a.unions && homogeneous(a, 1, s)) {
-        floatPieces(1, s, p);
-        slot(dw++, 6, true, -48, 8);
-        return;
-      }
+    case CC_ALPHA:
       imageWords(a, p);
       for (u32 k = 0; k < p.pieces.n; k++)
         slot(dw++, 6, false, -48, 8);
       return;
-    }
     case CC_O32: {
       // the memory image's words, an 8-byte aligned aggregate at an even one
       dw = (u32)alignUp(dw, a.align >= 8 ? 2 : 1);
@@ -801,6 +798,11 @@ struct Abi {
       place(fp);
       return;
     case CC_ELFV2:
+      // after f13 (used up by singles of aggregates) in their doubleword's register
+      if (fp && fr >= 13 && dw < 8) {
+        x.ty = IT_W;
+        fp = false;
+      }
       p.pieces.push(x);
       if (fp ? fr < 13 : dw < 8)
         loc(sig.locs, false, fp, fp ? fr++ : dw, 0);
@@ -863,8 +865,14 @@ struct Abi {
       return;
     }
     case CC_IA64:
+      // after f15 (used up by singles of aggregates) in their slot's register
+      if (fp && fr >= 8 && dw < 8) {
+        x.ty = IT_W;
+        fp = false;
+      }
       p.pieces.push(x);
-      ia64Slot(fp);
+      slot(dw, 8, fp, -64, 8, fp && dw < 8 ? fr++ : dw);
+      dw++;
       return;
     case CC_AAPCS32:
       p.pieces.push(x);

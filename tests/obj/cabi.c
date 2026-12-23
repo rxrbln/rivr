@@ -74,6 +74,31 @@ struct F1 { float f; };
 F(double lateFloat(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j,
                    double k, double l, double m, struct F1 s), return a + m * 10 + s.f * 100;)
 
+// ELFv2, IA-64: singles use up the float registers before the slots, the next in integer registers,
+// also one from the middle of a doubleword; IA-64: a struct across the last slot is split; Alpha: a
+// struct of one float in an integer register
+struct F8 { float f[8]; };
+struct F5 { float f[5]; };
+struct F3 { float f[3]; };
+struct D1 { double d; };
+struct D4 { double d[4]; };
+F(double manyFloats(struct F8 s, struct F5 t, double x, long k), double r = 0;
+  for (int i = 0; i < 8; i++) r = r * 2 + s.f[i];
+  for (int i = 0; i < 5; i++) r = r * 2 + t.f[i]; return (r * 2 + x) * 2 + k;)
+// (clang's big-endian callee takes such a single from the high half, its caller has it in the low one)
+#if !defined(__powerpc64__) || defined(__LITTLE_ENDIAN__)
+#define LATESINGLE
+F(double lateSingle(struct F8 s, struct F5 t, float x, float y), return s.f[7] + t.f[4] * 10 + x * 100 + y * 1000;)
+#endif
+F(double tailFloats(struct F8 s, struct F3 t, struct F3 u, struct F1 v, double x, float y, int k),
+  return s.f[7] + t.f[2] * 10 + u.f[0] * 100 + u.f[2] * 1000 + v.f * 10000 + x * 100000 + y * 1000000 + k * 10000000;)
+F(double oddFloats(double x, struct F8 s, struct F5 t, struct F3 u, long k),
+  return x + s.f[6] * 10 + s.f[7] * 100 + t.f[4] * 1000 + u.f[1] * 10000 + u.f[2] * 100000 + k * 1000000;)
+F(double splitFloats(int a, int b, int c, int d, int e, int f, struct D4 s, struct F3 t, int k),
+  return a + s.d[1] * 10 + s.d[2] * 100 + s.d[3] * 1000 + t.f[2] * 10000 + k * 100000;)
+F(double oneFloat(struct D1 s, double x, struct F1 t, double y, int k),
+  return s.d + x * 10 + t.f * 100 + y * 1000 + k * 10000;)
+
 // MIPS n64: doubles of the first eight doublewords in float registers, whatever the size and
 // further unions
 #if defined(__mips__) && defined(__LP64__)
@@ -84,9 +109,9 @@ F(double longStruct(struct Long s), return s.a + s.b[5] * 10 + s.c * 100;)
 F(double withUnion(struct WithUnion s, double x), return s.d + s.u.i * 10 + x * 100;)
 #endif
 
-// i386: a _Complex float is returned in edx:eax, a _Complex double through memory (MIPS and ELFv2
+// i386: a _Complex float is returned in edx:eax, a _Complex double through memory (MIPS, Alpha and ELFv2
 // pass the two parts as two arguments, not supported yet)
-#if !defined(__mips__) && !defined(__powerpc64__)
+#if !defined(__mips__) && !defined(__alpha__) && !defined(__powerpc64__)
 F(_Complex float complexF(float a, float b), _Complex float z; __real__ z = a; __imag__ z = b; return z;)
 F(_Complex double complexD(double a, double b), _Complex double z; __real__ z = a; __imag__ z = b; return z;)
 F(double complexArg(_Complex float z, _Complex double w, int k),
@@ -142,7 +167,27 @@ int check(void) {
   struct WithUnion wu; wu.d = 1 * k; wu.u.i = 2;
   if (withUnion(wu, 3) != 321) return 16;
 #endif
-#if !defined(__mips__) && !defined(__powerpc64__)
+  struct F8 f8;
+  struct F5 f5;
+  struct F3 f3, g3;
+  struct D4 d4;
+  double sum = 0;
+  for (int i = 0; i < 8; i++) sum = sum * 2 + (f8.f[i] = (float)(i + k));
+  for (int i = 0; i < 5; i++) sum = sum * 2 + (f5.f[i] = (float)(9 - i * k));
+  if (manyFloats(f8, f5, 3, 7) != (sum * 2 + 3) * 2 + 7) return 19;
+  f3.f[0] = f3.f[1] = 0; f3.f[2] = 2; g3.f[0] = 3; g3.f[1] = 0; g3.f[2] = 4 * (float)k;
+  f8.f[7] = 1; f1.f = 5;
+  if (tailFloats(f8, f3, g3, f1, 6, 7, 8 * k) != 87654321) return 20;
+  f8.f[6] = 2; f8.f[7] = 3; f5.f[4] = 4; g3.f[1] = 5; g3.f[2] = 6;
+  if (oddFloats(1, f8, f5, g3, 7 * k) != 7654321) return 21;
+  d4.d[0] = 0; d4.d[1] = 2; d4.d[2] = 3; d4.d[3] = 4 * k; f3.f[2] = 5;
+  if (splitFloats(1, 0, 0, 0, 0, 0, d4, f3, 6) != 654321) return 22;
+  struct D1 d1; d1.d = k; f1.f = 3;
+  if (oneFloat(d1, 2, f1, 4, 5) != 54321) return 23;
+#ifdef LATESINGLE
+  if (lateSingle(f8, f5, 5, 6) != 6543) return 24;
+#endif
+#if !defined(__mips__) && !defined(__alpha__) && !defined(__powerpc64__)
   _Complex float z = complexF(1 * (float)k, 2);
   _Complex double w = complexD(3 * k, 4);
   if (__real__ z != 1 || __imag__ z != 2 || __real__ w != 3 || __imag__ w != 4) return 17;
