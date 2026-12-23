@@ -1710,7 +1710,7 @@ struct Lower {
       zeroRange(a, lo, hi, al, vol);
       return;
     }
-    if (p->kind == Type::Struct) {
+    if (p->kind == Type::Struct || p->kind == Type::Array) {
       storeStruct(a, e, t, al, dstUnion);
       return;
     }
