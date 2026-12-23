@@ -791,6 +791,22 @@ struct Sel : ISel {
     m.shift = (u8)dataShift;
     dataIndex = nullptr;
   }
+  // whether v's register holds a pointer narrower than it as it was loaded or
+  // passed (zero extended), also merged from such ones
+  bool extended(const Inst* v, u32 depth = 2) const {
+    if ((v->zeroAbove && v->zeroAbove <= M.ptrBits) || v->op == ::Op::Global)
+      return true;
+    if (v->op == ::Op::Load || v->op == ::Op::Arg)
+      return !v->sign && v->size && v->size * 8u <= M.ptrBits;
+    if (v->op == ::Op::Const)
+      return !((u64)v->imm >> M.ptrBits);
+    if ((v->op != ::Op::Phi && v->op != ::Op::Select) || !depth || v->args.n > 8)
+      return false;
+    for (u32 k = v->op == ::Op::Select; k < v->args.n; k++)
+      if (v->args[k] != v && !extended(v->args[k], depth - 1))
+        return false;
+    return true;
+  }
   // pointers narrower than registers: r is within the address space without
   // wrapping, or outside of it in the first or last page, never mapped
   bool inPlace(const Addr& r) const {
@@ -798,10 +814,8 @@ struct Sel : ISel {
       return false;
     if (r.slot >= 0)
       return true;
-    const Inst* b = r.base;
     const i64 page = (i64)T->pageSize;
-    return r.disp > -page && r.disp < page &&
-           ((b->zeroAbove && b->zeroAbove <= M.ptrBits) || b->op == ::Op::Global || (b->op == ::Op::Load && !b->sign && b->size * 8u <= M.ptrBits));
+    return r.disp > -page && r.disp < page && extended(r.base);
   }
   RIVR_NOINLINE void setAddr(const Addr& r, MInst& m, u32 baseIdx) {
     if (r.slot >= 0) {
