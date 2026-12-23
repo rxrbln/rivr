@@ -662,8 +662,9 @@ extern "C"
     args.push(nullptr);
     const intptr_t nargs = (intptr_t)args.n - 1;
 #ifndef _WIN32
-    extern char** environ;
-    for (char** e = environ; e && *e; e++)
+    // (not by environ: a reference here would give rivr its own copy, and a
+    // program that looks it up in the C library the unused one there)
+    for (char** e = argv + argc + 1; *e; e++)
       args.push(*e);
 #endif
     args.push(nullptr);
