@@ -524,6 +524,7 @@ struct Opt : OptEpochs {
   bool recognizeMemLoops();
   bool rotate(Block* H);
   Block* splitEdge(Block* S, u32 k);
+  Block* edgeBlock(Block* S, u32 k, u32 j);
   bool splitCritical();
   bool remainderPointers();
   static bool passes(Inst* v, Inst* x, u32 depth = 0);

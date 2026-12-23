@@ -119,7 +119,10 @@ void Opt::sroa() {
     for (u32 s = 0; s < ns; s++) {
       if (bad[s] || !acc[s].n)
         continue;
-      if (!M.bigEndian) {
+      bool whole = !offset[s];  // every access covers the same bytes
+      for (const Acc& x : acc[s])
+        whole &= x.u->size == acc[s][0].u->size;
+      if (!M.bigEndian && !whole) {
         // Narrow integer loads whose trailing bytes in an unescaped slot are never written (struct padding).
         for (const Acc& x : acc[s]) {
           Inst* u = x.u;

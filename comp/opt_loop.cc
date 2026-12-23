@@ -1622,27 +1622,30 @@ RIVR_NOINLINE bool Opt::rotate(Block* H) {
 // a block on the edge into S from its k-th predecessor, S's phis keep
 // their operands
 RIVR_NOINLINE Block* Opt::splitEdge(Block* S, u32 k) {
+  u32 at = 0, j = 0;
+  while (f->blocks[at] != S)
+    at++;
+  while (S->preds[k]->succs[j] != S)
+    j++;
+  Block* E = edgeBlock(S, k, j);
+  f->blocks.insert(at, E);
+  E->id = f->blocks.n - 1;
+  return E;
+}
+
+// that block, not in f->blocks yet; the edge is the predecessor's j-th
+Block* Opt::edgeBlock(Block* S, u32 k, u32 j) {
   Block* p = S->preds[k];
   Inst* pt = p->term();
   Block* E = f->newBlock(p, true, false);
-  u32 at = 0;
-  while (f->blocks[at] != S)
-    at++;
-  f->blocks.insert(at, E);
-  E->id = f->blocks.n - 1;
   f->cfgEpoch++;
-  Inst* j = f->emitEnd(E, Op::Br, IT_VOID, pt->loc);
-  j->tgt[0] = S;
+  f->emitEnd(E, Op::Br, IT_VOID, pt->loc)->tgt[0] = S;
   for (u32 q = 0; q < countof(pt->tgt); q++)
     if (pt->tgt[q] == S) {
       pt->tgt[q] = E;
       break;
     }
-  for (Block*& s : p->succs)
-    if (s == S) {
-      s = E;
-      break;
-    }
+  p->succs[j] = E;
   S->preds[k] = E;
   E->preds.push(p);
   E->succs.push(S);
@@ -1819,34 +1822,57 @@ bool Opt::remainderPointers() {
 }
 
 bool Opt::splitCritical() {
-  bool any = false;
-  Vec<Block*> blocks;
-  for (Block* b : f->blocks)
-    blocks.push(b);
-  for (Block* S : blocks) {
-    if (S->preds.n < 2)
-      continue;
-    bool phis = false;
-    for (Inst* i : S->insts) {
-      if (i->op != Op::Phi)
-        break;
-      if (!i->dead) {
-        phis = true;
-        break;
+  struct Edge {
+    Block* p;
+    u32 j;
+  };
+  u32 n = f->blocks.n;
+  Vec<u8> phis;
+  phis.assign(n, 0);
+  for (Block* S : f->blocks)
+    if (S->preds.n >= 2)
+      for (Inst* i : S->insts) {
+        if (i->op != Op::Phi || !i->dead) {
+          phis[S->id] = i->op == Op::Phi;
+          break;
+        }
       }
+  auto branches = [](Block* p) { return p->succs.n > 1 && !(p->term()->op == Op::CondBr && p->term()->tgt[0] == p->term()->tgt[1]); };
+  auto edges = [&](auto take) {
+    for (Block* p : f->blocks)
+      if (branches(p))
+        for (u32 j = 0; j < p->succs.n; j++)
+          if (phis[p->succs[j]->id])
+            take(p->succs[j]->id, p, j);
+  };
+  // sorted by the block they enter, then the one they leave
+  Vec<u32> end, next;
+  end.assign(n + 1, 0);
+  edges([&](u32 to, Block*, u32) { end[to + 1]++; });
+  for (u32 k = 0; k < n; k++)
+    end[k + 1] += end[k];
+  if (!end[n])
+    return false;
+  Vec<Edge> in;
+  in.resize(end[n]);
+  edges([&](u32 to, Block* p, u32 j) { in[end[to]++] = Edge{p, j}; });
+  next.resize(n);
+  Vec<Block*> blocks;
+  for (Block* S : f->blocks) {
+    if (phis[S->id]) {
+      for (u32 k = end[S->id]; k-- > (S->id ? end[S->id - 1] : 0);)
+        next[in[k].p->id] = k;
+      for (u32 k = 0; k < S->preds.n; k++)
+        if (Block* p = S->preds[k]; branches(p)) {
+          Block* E = edgeBlock(S, k, in[next[p->id]++].j);
+          E->id = n++;
+          blocks.push(E);
+        }
     }
-    if (!phis)
-      continue;
-    for (u32 k = 0; k < S->preds.n; k++) {
-      Block* p = S->preds[k];
-      Inst* pt = p->term();
-      if (p->succs.n < 2 || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1]))
-        continue;
-      splitEdge(S, k);
-      any = true;
-    }
+    blocks.push(S);
   }
-  return any;
+  f->blocks = std::move(blocks);
+  return true;
 }
 
 void splitCriticalEdges(IRModule& m, IRFunc* f) {

@@ -7935,19 +7935,11 @@ void Opt::frequencies(Vec<double>& freq) {
   freq.assign(f->blocks.n, 0);
   freq[0] = 1;
   for (Block* b : rpo) {
-    if (b->id) {
-      double v = 0;
-      for (Block* p : b->preds) {
-        if (order[p->id] < 0 || dominates(b, p))
-          continue;
-        for (u32 k = 0; k < p->succs.n; k++)
-          if (p->succs[k] == b)
-            v += freq[p->id] * edgeProb(p, k);
-      }
-      freq[b->id] = v;
-    }
     if (loopOfHead[b->id] >= 0)
       freq[b->id] *= 8;
+    for (u32 k = 0; k < b->succs.n; k++)
+      if (order[b->succs[k]->id] > order[b->id])
+        freq[b->succs[k]->id] += freq[b->id] * edgeProb(b, k);
   }
 }
 
