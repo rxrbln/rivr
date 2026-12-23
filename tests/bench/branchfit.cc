@@ -8,8 +8,10 @@
 // fit is checked on programs it has not seen (cross-validation), which also picks
 // the ridge penalty that keeps rates of little evidence near one half. "lp WEIGHT
 // CYCLIC BLOCKS" lines give the loops' measured cyclic probabilities.
-// usage: branchfit [--rates name=RATE,...] [--group] FILE... (the programs after
-// each --group weigh the same together as each other group's, e.g. a language's)
+// usage: branchfit [--rates name=RATE,...] [--hold] [--group] FILE... [--test FILE...]
+// (--hold keeps the given rates and fits only the heuristics without one; the
+// programs after each --group weigh the same together as each other group's, e.g.
+// a language's; those after --test are only predicted, by the fit of the others)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <algorithm>
@@ -36,6 +38,7 @@ struct Loop {
 };
 struct Prog {
   size_t row, n, group;
+  bool test;
 };
 
 constexpr unsigned ROUNDS = 16;
@@ -47,6 +50,9 @@ std::vector<Ev> evs;
 std::vector<Row> rows;
 std::vector<Loop> loops;
 std::vector<Prog> progs;
+// --hold: the given rates (log-odds) and which heuristics have one
+std::vector<double> given;
+std::vector<char> held;
 
 unsigned nameOf(const std::string& s) {
   for (unsigned h = 0; h < names.size(); h++)
@@ -94,11 +100,14 @@ void solve(std::vector<std::vector<double>>& a, std::vector<double>& b) {
 std::vector<double> fit(unsigned fold, double ridge) {
   size_t n = names.size();
   std::vector<double> th(n, 0);
+  for (size_t h = 0; h < n; h++)
+    if (held[h])
+      th[h] = given[h];
   for (unsigned it = 0; it < ROUNDS; it++) {
     std::vector<double> g(n, 0);
     std::vector<std::vector<double>> hs(n, std::vector<double>(n, 0));
     for (size_t pi = 0; pi < progs.size(); pi++) {
-      if (pi % FOLDS == fold)
+      if (pi % FOLDS == fold || progs[pi].test)
         continue;
       for (size_t i = progs[pi].row; i < progs[pi].row + progs[pi].n; i++) {
         const Row& r = rows[i];
@@ -113,6 +122,11 @@ std::vector<double> fit(unsigned fold, double ridge) {
     for (size_t h = 0; h < n; h++) {
       g[h] -= ridge * progs.size() * th[h];
       hs[h][h] += ridge * progs.size() + 1e-9;
+      if (held[h]) {
+        g[h] = 0;
+        for (size_t k = 0; k < n; k++)
+          hs[h][k] = hs[k][h] = k == h;
+      }
     }
     solve(hs, g);
     for (size_t h = 0; h < n; h++)
@@ -128,7 +142,7 @@ std::vector<double> marginals(unsigned fold, std::vector<double>* weight = nullp
   if (count)
     count->assign(n, 0);
   for (size_t pi = 0; pi < progs.size(); pi++) {
-    if (pi % FOLDS == fold)
+    if (pi % FOLDS == fold || progs[pi].test)
       continue;
     for (size_t i = progs[pi].row; i < progs[pi].row + progs[pi].n; i++)
       for (size_t k = rows[i].ev; k < rows[i].ev + rows[i].n; k++) {
@@ -149,10 +163,11 @@ struct Loss {
   double miss = 0, bits = 0, best = 0;
 };
 
-// the missed share of the fold's branches' runs and the bits per run, by the rates th
-void lossOf(unsigned fold, const std::vector<double>& th, Loss& l) {
+// the missed share of the fold's (or the test programs') branches' runs and the
+// bits per run, by the rates th
+void lossOf(unsigned fold, const std::vector<double>& th, Loss& l, bool test = false) {
   for (size_t pi = 0; pi < progs.size(); pi++) {
-    if (pi % FOLDS != fold)
+    if (progs[pi].test != test || (!test && pi % FOLDS != fold))
       continue;
     for (size_t i = progs[pi].row; i < progs[pi].row + progs[pi].n; i++) {
       const Row& r = rows[i];
@@ -168,22 +183,27 @@ void lossOf(unsigned fold, const std::vector<double>& th, Loss& l) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::vector<double> given;
   std::vector<size_t> groups(1, 0);
   std::string rates;
+  bool test = false, hold = false;
   for (int a = 1; a < argc; a++) {
     std::string arg = argv[a];
     if (arg == "--rates" && a + 1 < argc) {
       rates = argv[++a];
       continue;
     }
-    if (arg == "--group") {
+    if (arg == "--hold") {
+      hold = true;
+      continue;
+    }
+    if (arg == "--group" || arg == "--test") {
       groups.push_back(0);
+      test = arg == "--test";
       continue;
     }
     std::ifstream in(arg);
     std::string line, tag, e;
-    Prog p = {rows.size(), 0, groups.size() - 1};
+    Prog p = {rows.size(), 0, groups.size() - 1, test};
     double total = 0;
     size_t loop0 = loops.size();
     while (std::getline(in, line)) {
@@ -221,9 +241,13 @@ int main(int argc, char** argv) {
     groups.back()++;
     progs.push_back(p);
   }
-  double np = 0;
+  double np = 0, nt = 0;
+  size_t trained = groups.size() - test;
   for (const Prog& p : progs) {
-    double scale = progs.size() / (double)(groups.size() * groups[p.group]);
+    double scale = p.test ? 1 : (progs.size() - groups.back() * test) / (double)(trained * groups[p.group]);
+    nt += p.test;
+    if (p.test)
+      continue;
     for (size_t i = p.row; i < p.row + p.n; i++)
       rows[i].w *= scale;
     np += scale;
@@ -237,10 +261,16 @@ int main(int argc, char** argv) {
     FOLDS = progs.size();
   size_t n = names.size();
   given.assign(n, 0);
+  held.assign(n, 0);
   for (size_t at = 0; at < rates.size();) {
     size_t end = std::min(rates.find(',', at), rates.size()), eq = rates.find('=', at);
-    if (eq < end)
-      given[nameOf(rates.substr(at, eq - at))] = logit(atof(rates.c_str() + eq + 1));
+    if (eq < end) {
+      unsigned h = nameOf(rates.substr(at, eq - at));
+      if (h < n) {
+        given[h] = logit(atof(rates.c_str() + eq + 1));
+        held[h] = hold;
+      }
+    }
     at = end + 1;
   }
   if (names.size() != n) {
@@ -287,6 +317,16 @@ int main(int argc, char** argv) {
   show("given rates", givenl);
   show("no heuristics", nonel);
   printf("%-22s %5.1f%%\n", "a perfect prediction", 100 * fitted.best / np);
+  if (nt > 0) {
+    Loss tf, tg;
+    lossOf(0, all, tf, true);
+    lossOf(0, given, tg, true);
+    np = nt;
+    printf("\nthe %g test programs: missed runs, bits per run\n", nt);
+    show("fitted on the others", tf);
+    show("given rates", tg);
+    printf("%-22s %5.1f%%\n", "a perfect prediction", 100 * tf.best / np);
+  }
 
   // the loops' cyclic probabilities, by loop and by the weight of their headers
   std::sort(loops.begin(), loops.end(), [](const Loop& a, const Loop& b) { return a.cyc < b.cyc; });

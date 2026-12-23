@@ -7138,8 +7138,8 @@ void Opt::postDominators() {
 
 // Ball and Larus' heuristics, each with the probability of the successor it predicts
 // (BH_PTR's and BH_NEG's measured). Integers against zero or a constant and stores are right
-// or wrong by program: without evidence (one half), computed only for --branch-stats, whose
-// output tests/bench/branchfit.cc fits rates to
+// or wrong by program: without evidence (one half), as the candidates after them, all
+// computed only for --branch-stats, whose output tests/bench/branchfit.cc fits rates to
 enum : u8 { BH_PTR,
             BH_CALL,
             BH_NEG,
@@ -7151,9 +7151,13 @@ enum : u8 { BH_PTR,
             BH_ZERO,
             BH_CONST,
             BH_STORE,
+            BH_FIELD,
+            BH_ELEM,
+            BH_FLAG,
+            BH_CHAIN,
             BH_N };
-static const char* const bhName[BH_N] = {"ptr", "call", "neg", "feq", "exit", "ret", "head", "guard", "zero", "const", "store"};
-static const double bhRate[BH_N] = {0.77, 0.78, 0.55, 0.84, 0.80, 0.72, 0.75, 0.62, 0.50, 0.50, 0.50};
+static const char* const bhName[BH_N] = {"ptr", "call", "neg", "feq", "exit", "ret", "head", "guard", "zero", "const", "store", "field", "elem", "flag", "chain"};
+static const double bhRate[BH_N] = {0.77, 0.78, 0.55, 0.84, 0.80, 0.72, 0.75, 0.62, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50};
 static const double LBH = 0.88;
 
 // per heuristic 1 where it predicts b's first successor, -1 the second, 0
@@ -7252,7 +7256,44 @@ bool Opt::branchEvidence(Block* b, i8* dir, double* q) {
     };
     one(BH_GUARD, guard(s), guard(o), true);
   }
+  if (M.branchStats)
+    candidates(b, dir);
   return true;
+}
+
+// --branch-stats: evidence without a rate so far, for tests/bench/branchfit.cc to judge
+void Opt::candidates(Block* b, i8* dir) {
+  Inst* t = b->term();
+  Block *s = through(b->succs[0]), *o = through(b->succs[1]);
+  bool sTrue = b->succs[0] == t->tgt[0];
+  auto holds = [&](u32 h, bool c) { dir[h] = c == sTrue ? 1 : -1; };
+  auto strip = [](Inst* v) {
+    while (v->op == Op::SExt || v->op == Op::ZExt || (v->op == Op::And && isC(v->args[1])))
+      v = v->args[0];
+    return v;
+  };
+  Inst* c = t->op == Op::CondBr ? t->args[0] : nullptr;
+  if (c && isCmp(c->op) && !c->ptr) {
+    Inst *x = strip(c->args[0]), *y = strip(c->args[1]);
+    bool eq = c->op == Op::Eq || c->op == Op::Ne;
+    Inst* v = isC(y) ? x : isC(x) ? y
+                                  : nullptr;
+    // against a constant: a value loaded at a fixed offset of its base (a field) or
+    // at a varying address (an element)
+    if (eq && v && v->op == Op::Load) {
+      Inst* a = v->args[0];
+      while (a->op == Op::Add && isC(a->args[1]))
+        a = a->args[0];
+      holds(a->op == Op::Add || a->op == Op::Phi ? BH_ELEM : BH_FIELD, c->op == Op::Ne);
+    }
+    // the unequal successor compares the same value again (a chain of cases)
+    Block* ne = (c->op == Op::Ne) == sTrue ? s : o;
+    Inst* nt = ne->term();
+    Inst* nc = eq && v && nt && nt->op == Op::CondBr ? nt->args[0] : nullptr;
+    if (nc && (nc->op == Op::Eq || nc->op == Op::Ne) && (strip(nc->args[0]) == v || strip(nc->args[1]) == v))
+      holds(BH_CHAIN, c->op == Op::Ne);
+  } else if (c && !isCmp(c->op) && !isFCmp(c->op))
+    holds(BH_FLAG, true);
 }
 
 double Opt::branchProb(Block* b) {

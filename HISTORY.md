@@ -1042,7 +1042,19 @@ Working end to end on all targets:
   determine rates (pointers unequal 77% there, 59% in the tools; integers
   unequal to a constant 18% and 58%), so the table stays; integers against
   zero or a constant and stores are computed for `--branch-stats` only, as
-  candidates. The loops' measured cyclic probabilities ("lp" lines): a
+  candidates. Further candidates judged the same way (`--test` predicts
+  programs by the fit of the others, `--hold` fits only the heuristics
+  without a rate): a constant against a value loaded at a fixed offset (a
+  field: unequal 58% in the rivr programs, 18% in the C programs) or at a
+  varying address (an element: 76% and 67%), a compare whose unequal side
+  tests the same value again (82% and 18%), a condition that is a plain
+  value (true 29% and 41%); a successor returning a negative, zero or
+  positive constant and a call's result against a constant added nothing
+  to the return heuristic. A fit of the rivr programs with them predicts
+  the C programs no better than the table (0.845 against 0.809 bits), and
+  the one that agrees in both, the plain value at 34%, changes no kernel
+  and the C programs by under 0.1% of their instructions: none has a rate.
+  The loops' measured cyclic probabilities ("lp" lines): a
   median of 0.60 by loop but 0.996 by the weight of the headers, 0.89 at
   the lower quartile of the weight, which is the floor below. Block
   frequencies follow Wu and Larus'

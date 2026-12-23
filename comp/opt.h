@@ -747,6 +747,7 @@ struct Opt : OptEpochs {
     return pdomIn[a->id] < pdomIn[b->id] && pdomIn[b->id] < pdomOut[a->id];
   }
   bool branchEvidence(Block* b, i8* dir, double* q);
+  void candidates(Block* b, i8* dir);
   double branchProb(Block* b);
   void branchProbs();
   double edgeProb(Block* b, u32 k) { return prob[b->id][k]; }
