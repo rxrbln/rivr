@@ -65,6 +65,23 @@ D dyn2{N * 2};
 template <class T>
 const int& ref = braced<T>;
 
+int eight() { return 8; }
+template <class T>
+struct Stat {
+  static int s;
+  static const int c;
+};
+template <class T>
+int Stat<T>::s = 1;
+template <class T>
+const int Stat<T>::c = 2;
+template <>
+int Stat<int>::s = 5;
+template <>
+const int Stat<int>::c = 6;
+template <>
+int Stat<long>::s = eight();
+
 int main() {
   NL;
   shared<int> ++;
@@ -100,5 +117,9 @@ int main() {
   I(*p + (p == &constant<int>));
   NL;
   I(dyn2<3>.v);
+  NL;
+  I(Stat<int>::s * 10 + Stat<int>::c);
+  I(Stat<char>::s * 10 + Stat<char>::c);
+  I(Stat<long>::s * 10 + Stat<long>::c);
   NL;
 }

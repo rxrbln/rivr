@@ -1655,8 +1655,15 @@ Sym CParser::mangleVarInst(const CxxVarTmpl* vt, const Vec<CxxTmplArg>& args) co
   b.put(nested ? "_ZN" : "_Z");
   mangleTmplName(b, vt->scope, vt->name, &subs, 0);
   b.put('I');
-  for (const CxxTmplArg& a : args)
-    mangleTmplArgOne(b, a, &subs);
+  for (u32 i = 0; i < vt->params.n; i++) {
+    const bool pack = vt->params[i].isPack;
+    if (pack)
+      b.put('J');
+    for (u32 j = i; j < args.n && (j == i || pack); j++)
+      mangleTmplArgOne(b, args[j], &subs);
+    if (pack)
+      b.put('E');
+  }
   b.put('E');
   if (nested)
     b.put('E');
@@ -3191,11 +3198,20 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
       return;
     }
     if (owner) {
-      // Explicit specialization of a static data member of a class template
-      if (accept(T_ASSIGN))
-        cxxSkipDeclOrBody();
-      else
-        accept(T_SEMI);
+      // of a static data member of a class template: instead of the instance's initializer
+      if (ve && ve->k == Ent::Enum)
+        cError(nl, "specialization of the constant '%s'", S(nm));
+      if (!inst && k() != T_SEMI) {
+        if (ve && ve->var) {
+          Extern* x = ext(ve->var->name);
+          x->defined = false;
+          x->init = nullptr;
+          ve->var->value = nullptr;
+          ve->var->weak = false;
+        }
+        variable(d, sp, nullptr);
+      }
+      expect(T_SEMI);
       return;
     }
     cError(nl, "expected function specialization for '%s'", S(nm));
