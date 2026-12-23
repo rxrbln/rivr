@@ -5942,7 +5942,7 @@ bool Opt::prefetchLoops() {
           x = x->args[0];
         }
         i64 s = loopStride(x, H, lp.in);
-        if (!s || (u64)(s < 0 ? -s : s) * 4 < M.prefetchLine)
+        if (!s || s == INT64_MIN || (u64)(s < 0 ? -s : s) * 4 < M.prefetchLine)
           continue;
         Stream* g = nullptr;
         for (Stream& e : streams)

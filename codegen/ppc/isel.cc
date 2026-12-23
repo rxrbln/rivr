@@ -459,7 +459,7 @@ struct Sel : ISel {
       else
         setR(m, ADDC, v(d), ra, reg(b));
     else if (d->op == ::Op::Sub)
-      if (c && k && fits16(-k))
+      if (c && k && fits16(-(u64)k))
         setI(m, ADDIC, v(d), ra, -k);
       else
         setR(m, SUBFC, v(d), reg(b), ra);

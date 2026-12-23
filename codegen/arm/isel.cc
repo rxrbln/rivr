@@ -39,7 +39,7 @@ RIVR_NOINLINE void li(Vec<MInst>& out, u32 rd, i64 v) {
 static bool addImm(i64 v) {
   if (v == INT64_MIN)
     return false;
-  u64 a = v < 0 ? (u64)(-v) : (u64)v;
+  u64 a = v < 0 ? 0 - (u64)v : (u64)v;
   return a < 4096 || (!(a & 0xfff) && (a >> 12) < 4096);
 }
 

@@ -2129,7 +2129,7 @@ struct Vectorizer : VecBase {
     if (!isFloat(r) && r.minMax()) {
       u64 top = 1ull << (8 * S - 1);
       bool sg = r.mm == Op::SMin || r.mm == Op::SMax, max = r.mm == Op::SMax || r.mm == Op::UMax;
-      return mkV(G, Op::VSplat, k(G, max ? (sg ? -(i64)top : 0) : (i64)(sg ? top - 1 : 2 * top - 1)));
+      return mkV(G, Op::VSplat, k(G, max ? (sg ? (i64)(0 - top) : 0) : (i64)(sg ? top - 1 : 2 * top - 1)));
     }
     if (!isFloat(r))
       return make(G, Op::VSplat, aty(r), k(G, r.op->op == Op::And ? -1 : 0));
