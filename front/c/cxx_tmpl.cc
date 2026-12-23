@@ -1006,6 +1006,16 @@ bool CParser::cxxMatchBase(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, boo
         if (bound[k] && !cxxMatchArg(pats[k].first, pats[k].second, args[k], d, false))
           return false;
       }
+      // its default arguments have to exist for these
+      if (deduced && at_->params.n > pats.n && at_->params[pats.n].defStart && !depSig) {
+        while (args.n > pats.n)
+          args.pop();
+        if (!sfinae([&] {
+              while (args.n < at_->params.n && at_->params[args.n].defStart)
+                args.push(cxxEvalTmplDefault(at_->params[args.n], at_->params, args, at_->scope));
+            }))
+          return false;
+      }
       // (the alias of a type that is not deduced is not either)
       for (u32 q = s; !deduced && q < e; q++)
         if (i32 pi = toks[q].k == T_IDENT ? cxxFindTmplParam(toks[q].s, d.params) : -1; pi >= 0)

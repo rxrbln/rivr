@@ -2614,6 +2614,8 @@ struct CParser {
   Expr* libFn(Sym name, const char* sig, Type* ft, const Loc& l);
   // __int128 (wide.cc): CStruct::wide, 0 for other types
   Type* wideTypes[2] = {};
+  // is d no class for the language?
+  static bool cxxPlain(const CStruct* d) { return d->isMemberFn || d->wide || d->complexElem; }
   static u8 wideOf(Type* t) {
     t = t->plain();
     return t->kind == Type::Struct && t->sd ? ((CStruct*)t->sd)->wide : 0;
@@ -3470,7 +3472,8 @@ struct CParser {
                 Ellipsis } kind = None;
     enum : u8 { Exact,
                 Promotion,
-                Conversion };
+                Conversion,
+                ToComplex };  // GNU C++, of a real number
     u8 rank = Exact;
     u8 ref = 0;           // of an lvalue (1) or rvalue (2) reference
     bool rval = false;    // ... bound to an rvalue
@@ -3579,6 +3582,7 @@ struct CParser {
   i32 cxxCmpConstraints(const Vec<CxxTmplParam>* pa, u32 ra, CxxScope* sa, const Vec<CxxTmplParam>* pb, u32 rb, CxxScope* sb);
   Expr* cxxOperator(const char* name, Expr** ops, u32 n, const Loc& l, u16 op, bool post = false);
   CxxFunc* tryInstConvOp(CxxFuncTmpl* ft, Type* to, const Loc& l);
+  void cxxSpecial(CxxFunc* f);
   Expr* cxxTryConvOp(Expr* e, Type* to, bool allowExplicit, const Loc& l);
   CStruct* inConvCtorFor = nullptr;
   Expr* cxxTryConvCtor(Expr* e, CStruct* to, bool allowExplicit, const Loc& l) {
@@ -3790,6 +3794,7 @@ struct CParser {
   void cxxEmitCopyOrMoveMembers(CStruct* d, Var* tv, Var* other, bool isMove, bool isAssign, Vec<Stmt*>& ss, const Loc& l);
   void cxxEmitSynthCopyOrMove(CStruct* d, bool isMove, bool isAssign, bool isDeleted = false);
   void cxxSynthesizeSpecialMembers(CStruct* d);
+  bool cxxNoDefault(CStruct* d);
   void cxxEmitSynthCtor(CStruct* d) {
     CxxFunc* cf = A.make<CxxFunc>();
     cf->name = d->name;
@@ -3810,7 +3815,9 @@ struct CParser {
     f->ty = types.fn(types.tvoid, ps);
     f->ret = types.tvoid;
     cf->fn = f;
-    cxxEmitSynthCtorBody(d, cf);
+    cf->isDeleted = cxxNoDefault(d);
+    if (!cf->isDeleted)
+      cxxEmitSynthCtorBody(d, cf);
     d->defCtor = cf;
     d->ctors.push(cf);
   }
@@ -3991,13 +3998,15 @@ struct CParser {
     Vec<Expr*> none;
     return exprStmt(cxxCallFunc(d->dtorFn, objPtr, none, l, !virt, vtt));
   }
+  // does T x; call a constructor of d, or have to?
+  static bool cxxHasInit(const CStruct* d) { return d->defCtor || d->hasUserCtor || d->ctorTmpls.n || d->hasVptr; }
   static bool cxxNeedsMemberCtor(Type* t) {
     while (t->kind == Type::Array)
       t = t->elem->plain();
     if (t->kind != Type::Struct)
       return false;
     CStruct* ms = cxxClassOf(t);
-    return ms->defCtor || ms->ctorTmpls.n || ms->hasVptr;
+    return cxxHasInit(ms);
   }
   // a class whose implicit default constructor only initializes its members
   static bool cxxImplicitInit(Type* t) {
@@ -4077,6 +4086,9 @@ struct CParser {
   bool cxxArgsAt(u32 i);
   void cxxAtExit(Var* v, const Loc& l, Vec<Stmt*>& out);
   void cxxExitHook();
+  CStruct* cxxStdInst(const char* name, Vec<CxxTmplArg>& args, const Loc& l);
+  bool cxxTupleSize(Type* t, u64& n, const Loc& l);
+  bool cxxHasFields(const CStruct* d) const;
   void cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef, bool sbConst, const Loc& sbl,
                             Vec<Stmt*>& out);
   // what the variable of a temporary's expression holds: T(args), or
@@ -4393,6 +4405,7 @@ struct CParser {
                     bool isAssign = false);
   Expr* cxxTryAssignOp(Expr* a, Expr* b, const Loc& l);
   Expr* cxxTrySubscript(Expr* a, Expr* idx, const Loc& l);
+  Type* cxxSurrogate(Expr* a, const Vec<Expr*>& args, const Loc& l);
   Expr* cxxTryCallOp(Expr* a, Vec<Expr*>& args, const Loc& l);
   Expr* cxxTryArrowOp(Expr* a, const Loc& l);
 

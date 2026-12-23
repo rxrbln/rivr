@@ -965,11 +965,16 @@ Expr* CParser::postfix(Expr* e) {
     }
     case T_LPAREN:
       if (cxx && e->ty->plain()->kind == Type::Struct) {
-        at++;
+        const u32 open = at++;
         Vec<Expr*> args;
         cxxParseArgList(args, nullptr, nullptr, T_RPAREN);
         expect(T_RPAREN);
-        e = cxxTryCallOp(e, args, l);
+        if (Type* f = cxxSurrogate(e, args, l)) {
+          at = open;
+          e = call(cxxTryConvOp(e, f, false, l));
+        } else {
+          e = cxxTryCallOp(e, args, l);
+        }
       } else {
         e = call(e);
       }
@@ -4454,6 +4459,45 @@ Expr* CParser::cxxTrySubscript(Expr* a, Expr* idx, const Loc& l) {
 
 Expr* CParser::cxxTryCallOp(Expr* a, Vec<Expr*>& args, const Loc& l) {
   return cxxMemberOp(a, "operator()", args, l, true);
+}
+
+// [over.call.object]/2: the type of the function pointer (or reference) to call that a
+// conversion function of a gives, null where an operator() can be called
+Type* CParser::cxxSurrogate(Expr* a, const Vec<Expr*>& args, const Loc& l) {
+  Vec<CxxFunc*> convs, cands;
+  cxxConvFns((CStruct*)a->ty->plain()->sd, types.tvoid, convs, l);
+  for (const CxxFunc* f : convs) {
+    Type* t = isFnType(f->retTy) ? f->retTy->elem : f->retTy->unqual();
+    if (t->kind != Type::Fn || f->isExplicit || (a->cConst && !f->isConstMethod))
+      continue;
+    CxxFunc* c = A.make<CxxFunc>();
+    c->name = f->name;
+    c->scope = globalNs;
+    c->retTy = t;
+    c->isVariadic = variadic(t);
+    for (u32 i = 0; i < t->params.n - c->isVariadic; i++) {
+      CxxTmplArg x;
+      part(x, t->params[i]);
+      CxxParam p;
+      p.ty = x.ty;
+      p.isRef = x.isRef;
+      p.isRvalRef = x.isRvalRef;
+      p.isConst = x.cnst;
+      c->params.push(p);
+    }
+    cands.push(c);
+  }
+  if (!cands.n)
+    return nullptr;
+  Vec<bool> lv, cs;
+  argCats(args, lv, cs);
+  Vec<CxxFunc*> ops;
+  Vec<CxxFuncTmpl*> tmpls;
+  cxxCollectMethods((CStruct*)a->ty->plain()->sd, strtab.intern("operator()"), ops, &tmpls);
+  if ((ops.n || tmpls.n) && cxxResolveCall(ops, tmpls, {}, false, args, lv, cs, l, "operator()", true, a->cConst))
+    return nullptr;
+  const CxxFunc* f = cxxResolveOverload(cands, args, lv, cs, l, tn(a->ty), ops.n || tmpls.n);
+  return f ? f->retTy : nullptr;
 }
 
 Expr* CParser::cxxTryArrowOp(Expr* a, const Loc& l) {

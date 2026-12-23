@@ -552,6 +552,24 @@ Sym CParser::mangleFunc(const CxxFunc* cf, char variant) const {
   return b.intern();
 }
 
+// [special]: the member function f as one of its class
+void CParser::cxxSpecial(CxxFunc* f) {
+  CStruct* d = f->owner;
+  auto fits = [&] { return !f->reqTok || cxxEvalRequiresClause(f->reqTok, d->scope, nullptr, nullptr, f->loc); };
+  const bool one = f->params.n && f->params[0].isRef && f->params[0].ty->plain() == d->ty &&
+                   (f->params.n == 1 || f->params[1].defStart);
+  if (f->member == MK_CTOR) {
+    if ((!f->params.n || f->params[0].defStart) && fits())
+      d->defCtor = f;
+    if (one && fits()) {
+      f->isCopyCtor = !f->params[0].isRvalRef;
+      (f->isCopyCtor ? d->copyCtor : d->moveCtor) = f;
+    }
+  } else if (f->member != MK_DTOR && one && f->name == strtab.intern("operator=") && fits()) {
+    (f->params[0].isRvalRef ? d->moveAssign : d->copyAssign) = f;
+  }
+}
+
 CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, bool friend_) {
   Type* ft = d.ty->elem;
   // [class.free]: static also without the word
@@ -626,6 +644,12 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
         pov->overloads->push(f);
     }
   };
+  // [dcl.fct.default]/4, with those of earlier declarations
+  auto defaults = [&](const CxxFunc* f) {
+    for (u32 i = 1; i < f->params.n; i++)
+      if (f->params[i - 1].defStart && !f->params[i].defStart && !f->params[i].packName)
+        cError(d.loc, "missing default argument on parameter %u of '%s'", i + 1, S(d.name));
+  };
   // Check existing overload with identical signature
   Vec<CxxFunc*>* list = nullptr;
   bool hidden = false;
@@ -678,6 +702,9 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
           if (!ex->params[i].isRef)
             ex->params[i].isConst = cand->params[i].isConst;
         }
+        defaults(ex);
+        if (owner)
+          cxxSpecial(ex);
         if (ex->fn)
           fnAttrs(ex->fn, sp);
         ex->pos = std::min(ex->pos, cand->pos);
@@ -689,6 +716,7 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
       }
     }
   }
+  defaults(cand);
   cand->mangled = mangleFunc(cand);
   if (cand->reqTok && list) {
     for (CxxFunc* ex : *list)
@@ -750,39 +778,18 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
   if (!owner && !hidden)
     expose(cand);
   if (owner) {
-    auto specialReqOk = [&]() -> bool {
-      return !cand->reqTok || cxxEvalRequiresClause(cand->reqTok, owner->scope, nullptr, nullptr, cand->loc);
-    };
     if (member == MK_DTOR) {
-      if (specialReqOk()) {
+      if (!cand->reqTok || cxxEvalRequiresClause(cand->reqTok, owner->scope, nullptr, nullptr, cand->loc)) {
         owner->dtorFn = cand;
         owner->dtorPos = owner->methods.n;
         owner->dtor = cand->isDeleted ? nullptr : cand->fn;
       }
     } else if (member != MK_CTOR) {
       owner->methods.push(cand);
-      if (cand->name == strtab.intern("operator=") && cand->params.n >= 1 && cand->params[0].isRef &&
-          cand->params[0].ty->plain() == owner->ty && (cand->params.n == 1 || cand->params[1].defStart) &&
-          specialReqOk()) {
-        if (cand->params[0].isRvalRef)
-          owner->moveAssign = cand;
-        else
-          owner->copyAssign = cand;
-      }
     } else {
       owner->hasUserCtor = true;
-      if ((!cand->params.n || cand->params[0].defStart) && specialReqOk())
-        owner->defCtor = cand;
-      if (cand->params.n >= 1 && cand->params[0].isRef && cand->params[0].ty->plain() == owner->ty &&
-          (cand->params.n == 1 || cand->params[1].defStart) && specialReqOk()) {
-        if (cand->params[0].isRvalRef) {
-          owner->moveCtor = cand;
-        } else {
-          cand->isCopyCtor = true;
-          owner->copyCtor = cand;
-        }
-      }
     }
+    cxxSpecial(cand);
   }
   return cand;
 }
@@ -1074,7 +1081,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
         if (bs.isVirtual)
           continue;
         idx++;
-        if (bs.base->defCtor || bs.base->ctorTmpls.n || bs.base->hasVptr)
+        if (cxxHasInit(bs.base))
           lastMayThrow = idx;
       }
       if (!cf->owner->isUnion)
@@ -1167,7 +1174,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
             found = &mi;
         if (found && !found->args.n)
           cxxValueInit(base, ptr, cf->loc, to);
-        if (found || base->defCtor || base->ctorTmpls.n || base->hasVptr)
+        if (found || cxxHasInit(base))
           cxxConstruct(base, ptr, found ? const_cast<Vec<Expr*>&>(found->args) : none, cf->loc, to, true, found && found->braced, vtt);
       };
       if (wholeVar)
@@ -1486,7 +1493,7 @@ void CParser::cxxEmitSynthCtorBody(CStruct* d, CxxFunc* cf, CxxFunc* by, CStruct
           pass.params.back().isRef = pass.params.back().isRvalRef = true;
       }
       to.push(exprStmt(cxxCallFunc(&pass, ptr, given, d->loc, true, vtt)));
-    } else if (b->defCtor || b->ctorTmpls.n || b->hasVptr)
+    } else if (cxxHasInit(b))
       cxxConstruct(b, ptr, none, d->loc, to, true, false, vtt);
   };
   for (CStruct* v : virt) {
@@ -1563,6 +1570,31 @@ CxxFunc* CParser::cxxInheritCtor(CStruct* d, CxxFunc* by) {
   cxxEmitSynthCtorBody(d, cf, direct, base);
   leave(mark);
   return cf;
+}
+
+// [class.default.ctor]/2: is the implicit default constructor of d deleted?
+bool CParser::cxxNoDefault(CStruct* d) {
+  auto none = [&](CStruct* c) {
+    if (c->defCtor || !c->hasUserCtor)
+      return c->defCtor && c->defCtor->isDeleted;
+    return !cxxResolveCall(c->ctors, c->ctorTmpls, {}, false, {}, {}, {}, d->loc, S(c->name), true);
+  };
+  for (const CStruct::BaseSub& b : d->cxxBases)
+    if (none(b.base))
+      return true;
+  bool given = false, bad = false;
+  for (const Member_& m : d->members) {
+    Type* t = m.ty->plain();
+    while (t->kind == Type::Array)
+      t = t->elem->plain();
+    if ((m.name && isSynthMember(m.name)) || m.isBase)
+      continue;
+    given |= m.defInitTok != 0;
+    if (!m.defInitTok)
+      bad |= m.isRef || (t->kind != Type::Struct ? m.isConst && !m.isBit : d->isUnion ? cxxNeedsMemberCtor(t)
+                                                                                      : none(cxxClassOf(t)));
+  }
+  return bad && !(d->isUnion && given);
 }
 
 void CParser::cxxEmitDefaultedFn(CStruct* d, CxxFunc* cf) {
@@ -2568,7 +2600,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         declarator(sp.ty, sp.cnst, dc, sp.isRef, sp.isRvalRef);
       else
         dc.ty = sp.ty, dc.loc = loc();
-      if (isFnType(dc.ty)) {
+      if (isFnType(dc.ty) && !dc.toFn) {
         u8 mk = sp.store == K_static ? MK_STATIC : MK_METHOD;
         attributes(&msp);
         CxxFunc* cf = cxxDeclareFunc(dc, msp, d->scope, d, mk, curAccess);
@@ -2807,7 +2839,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
   // Emit implicit default ctor if needed
   bool anyBaseDefCtor = false;
   for (const CStruct::BaseSub& bs : d->cxxBases)
-    if (bs.base->defCtor)
+    if (cxxHasInit(bs.base))
       anyBaseDefCtor = true;
   // inherited constructors do not replace it, those with an own one's parameters are hidden
   bool ownCtor = false;
@@ -2820,11 +2852,12 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
     bool hidden = false;
     for (const CxxFunc* o : d->ctors)
       hidden |= o->owner == d && d->ctors[i]->owner != d && cxxSameSig(o, d->ctors[i]);
+    hidden |= !ownCtor && !d->ctors[i]->params.n;
     if (!hidden)
       d->ctors[kept++] = d->ctors[i];
   }
   d->ctors.resize(kept);
-  bool needSynthCtor = !ownCtor && (d->hasVptr || anyBaseDefCtor);
+  bool needSynthCtor = !ownCtor && (d->hasVptr || d->hasUserCtor || anyBaseDefCtor);
   if (!needSynthCtor && !ownCtor)
     for (const Member_& mb : dataMembers) {
       if (mb.defInitTok || (!mb.isRef && cxxNeedsMemberCtor(mb.ty->plain())))
@@ -2838,6 +2871,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
     d->dtor = nullptr;
   if (needSynthCtor)
     cxxEmitSynthCtor(d);
+  else if (d->defCtor && d->defCtor->isDefaulted && d->defCtor->owner == d)
+    d->defCtor->isDeleted |= cxxNoDefault(d);
   cxxSynthesizeSpecialMembers(d);
   if ((d->dtorFn && (d->dtorFn->isVirtual || (!d->dtorFn->isDefaulted && !d->dtorFn->isImplicit))) ||
       (d->copyCtor && !d->copyCtor->isDefaulted && !d->copyCtor->isImplicit) ||
@@ -3053,8 +3088,17 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
     return;
   }
   TempsOf temps(*this);
-  if (d->isMemberFn || d->wide) {
-    if (args.n)
+  if (cxxPlain(d)) {
+    if (args.n > (d->complexElem ? 2 : 1))
+      cError(l, "too many initializers");
+    if (args.n == 2) {
+      Expr* lit = mk(EK::StructLit, d->ty, l);
+      Vec<Expr*> parts;
+      for (Expr* a : args)
+        parts.push(convert(a, d->complexElem, "initializer"));
+      lit->args = A.slice(parts);
+      out.push(store(deref(objPtr, l), lit));
+    } else if (args.n)
       out.push(store(deref(objPtr, l), convert(args[0], d->ty, "initializer")));
     return;
   }
@@ -3090,14 +3134,8 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
       out.push(exprStmt(cxxCallFunc(d->defCtor, objPtr, none, l, true, vtt)));
       return;
     }
-    if (d->ctorTmpls.n) {
-      Vec<bool> nl, nc;
-      Vec<CxxTmplArg> noExpl;
-      if (CxxFunc* ctor = cxxResolveCall(d->ctors, d->ctorTmpls, noExpl, false, args, nl, nc, l, S(d->name), true)) {
-        out.push(exprStmt(cxxCallFunc(ctor, objPtr, args, l, true, vtt)));
-        return;
-      }
-    }
+    if (d->hasUserCtor)
+      out.push(exprStmt(cxxCallFunc(cxxInheritCtor(d, cxxResolveCall(d->ctors, d->ctorTmpls, {}, false, args, {}, {}, l, S(d->name))), objPtr, args, l, true, vtt)));
     return;
   }
   if (d->ctors.n || d->ctorTmpls.n) {
@@ -3267,7 +3305,7 @@ void CParser::cxxElement(Expr* p, Type* t, bool base, const Vec<Expr*>& args, u3
 void CParser::cxxConstructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& l) {
   if (t->kind == Type::Struct) {
     CStruct* ms = cxxClassOf(t);
-    if (ms->defCtor || ms->ctorTmpls.n || ms->hasVptr) {
+    if (cxxHasInit(ms)) {
       Vec<Expr*> none;
       cxxConstruct(ms, addrOf(fld, types.ptr(ms->ty)), none, l, ss, t->sd->partOf);
     }
@@ -3341,17 +3379,17 @@ void CParser::cxxConstructVar(Var* v, Vec<Expr*>& args, const Loc& l, Vec<Stmt*>
 
 // std::initializer_list of the type of args
 CStruct* CParser::cxxListClass(const Vec<Expr*>& args, const Loc& l) {
-  CxxScope* std = cxxLookupScopeIn(globalNs, strtab.intern("std"));
-  Ent* t = std ? cxxLookupInScope(std, strtab.intern("initializer_list"), false) : nullptr;
-  if (!args.n || !t || t->k != Ent::ClassTmpl)
-    cError(l, !args.n ? "cannot deduce the type of an empty initializer list" : "an initializer list needs <initializer_list>");
-  Expr* e = rv(args[0]);
+  if (!args.n)
+    cError(l, "cannot deduce the type of an empty initializer list");
   Vec<CxxTmplArg> targs;
   CxxTmplArg a;
   a.isType = true;
-  a.ty = e->ty->unqual();
+  a.ty = rv(args[0])->ty->unqual();
   targs.push(a);
-  return instantiateClassTmpl(t->ctmpl, targs, l);
+  CStruct* c = cxxStdInst("initializer_list", targs, l);
+  if (!c)
+    cError(l, "an initializer list needs <initializer_list>");
+  return c;
 }
 
 // the elements of an initializer_list<ety>, constructed in out
@@ -3643,16 +3681,30 @@ void CParser::cxxInitAs(Expr* dst, Expr* e, const Loc& l, Vec<Stmt*>& to) {
   } else if (e->k == EK::StructLit && !cxxClassOf(t)->hasUserCtor) {
     StructDecl* cs = t->sd;
     built = cs->isUnion ? nullptr : cxxUndo(dst, l, out);
-    for (u32 k = 0; k < e->args.n; k++)
-      if (e->args[k] || !cs->isUnion)
-        part(field(dst, cs->fields[k].ty, cs->fields[k].off, l), e->args[k], k);
-    if (e->names.n) {
-      SaveVal<Var*> obj(thisVar, newVar(0, types.ptr(t), l));
-      SaveVal<CStruct*> cls(curClass, cxxClassOf(t));
+    // the members with default initializers that use the object in their places
+    SaveVal<Var*> obj(thisVar, e->names.n ? newVar(0, types.ptr(t), l) : thisVar);
+    SaveVal<CStruct*> cls(curClass, e->names.n ? cxxClassOf(t) : curClass);
+    if (e->names.n)
       out.push(let(thisVar, addrOf(dst, thisVar->ty), l));
-      for (u32 k : e->names)
-        cxxEmitMemberDefInit(curClass->members[k], memberField(dst, curClass->members[k], l), out, l);
+    u32 n = 0;
+    auto own = [&] {
+      const Member_& m = curClass->members[e->names[n++]];
+      cxxEmitMemberDefInit(m, memberField(dst, m, l), out, l);
+    };
+    for (u32 k = 0; k < e->args.n; k++) {
+      // (bit-fields behind the zeros of all they are stored with)
+      while (n < e->names.n && curClass->members[e->names[n]].field < 0 && curClass->members[e->names[n]].runHi <= cs->fields[k].off)
+        own();
+      if (n < e->names.n && curClass->members[e->names[n]].field == (i32)k) {
+        own();
+        if (built)
+          out.push(store(nameOf(built, l), num(k + 1, tuintptr(), l)));
+      } else if (e->args[k] || !cs->isUnion) {
+        part(field(dst, cs->fields[k].ty, cs->fields[k].off, l), e->args[k], k);
+      }
     }
+    while (n < e->names.n)
+      own();
   } else if (t->kind == Type::Array && (isLval(e) || e->cXval)) {
     Var* src = newVar(strtab.internf("__src_%u", statics++), types.ptr(t), l);
     out.push(let(src, addrOf(e, types.ptr(t)), l));
@@ -4170,7 +4222,7 @@ void CParser::cxxUsingName(Vec<Stmt*>* out, const Loc& l) {
     // C++11 inheriting constructors: using Base::Base;
     CStruct* base = sc->cls;
     for (CxxFunc* bc : base->ctors) {
-      if (bc == base->copyCtor || bc == base->moveCtor || !bc->params.n)
+      if (bc == base->copyCtor || bc == base->moveCtor)
         continue;
       curClass->ctors.push(bc);
       curClass->hasUserCtor = true;

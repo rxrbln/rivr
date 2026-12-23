@@ -623,7 +623,7 @@ bool CParser::isType(u32 n) {
 static const char* const adviceAttrs[] = {
     "abi_tag", "access", "alloc_align", "alloc_size", "artificial", "assume", "assume_aligned", "availability", "btf_decl_tag",
     "btf_type_tag", "carries_dependency", "cdecl", "cold", "copy", "counted_by", "deprecated", "designated_init", "diagnose_if",
-    "error", "exclude_from_explicit_instantiation", "externally_visible", "fallthrough", "fd_arg", "fd_arg_read", "fd_arg_write",
+    "error", "exclude_from_explicit_instantiation", "externally_visible", "fallthrough", "fd_arg", "fd_arg_read", "fd_arg_write", "flag_enum",
     "flatten", "format", "format_arg", "gcc_struct", "hot", "internal_linkage", "leaf", "likely", "malloc", "maybe_unused",
     "no_icf", "no_instrument_function", "no_profile_instrument_function", "no_reorder", "no_sanitize", "no_sanitize_address",
     "no_sanitize_thread", "no_sanitize_undefined", "no_split_stack", "no_stack_limit", "no_stack_protector",
@@ -2081,7 +2081,6 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
     } else if (key() == K_void && k(1) == T_RPAREN) {
       at++;
     } else {
-      bool sawDef = false;
       const u32 close = skipGroup(at - 1) - 1;
       paramDepth += !cxx;
       do {
@@ -2128,7 +2127,6 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
             attributes();
           u32 defStart = 0, defEnd = 0;
           if (cxx && accept(T_ASSIGN)) {
-            sawDef = true;
             defStart = at;
             u32 nest = 0;
             while (at < toks.n && (nest || (k() != T_COMMA && k() != T_RPAREN))) {
@@ -2139,8 +2137,6 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
               at++;
             }
             defEnd = at;
-          } else if (sawDef && !dots) {
-            cError(d.loc, "missing default argument on parameter");
           }
           if (depSig && dots) {
             p = cxxDots(full(p, d.cnst, d.isRef, d.isRvalRef));
@@ -5078,7 +5074,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
         v->value = c;
       return;
     }
-    if (!aggregate(cs, 0) && (hasArgs || cs->defCtor || cs->ctorTmpls.n || cs->hasVptr)) {
+    if (!aggregate(cs, 0) && (hasArgs || cxxHasInit(cs))) {
       Vec<Expr*> cargs;
       bool fromBraced = false;
       if (accept(T_LPAREN)) {
@@ -5528,7 +5524,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
       }
     } else {
       out.push(let(v, nullptr, d.loc));
-      if (cs->defCtor || cs->ctorTmpls.n || cs->hasVptr) {
+      if (cxxHasInit(cs)) {
         Vec<Expr*> none;
         cxxConstructVar(v, none, d.loc, out);
       }
@@ -6334,6 +6330,40 @@ Ent* CParser::cxxEnsureOverloadEnt(CxxScope* sc, Sym name, const Loc& l) {
   return ov;
 }
 
+// the instance std::name<args>, null if there is none that is complete
+CStruct* CParser::cxxStdInst(const char* name, Vec<CxxTmplArg>& args, const Loc& l) {
+  CxxScope* std = cxxLookupScopeIn(globalNs, strtab.intern("std"));
+  const Ent* t = std ? cxxLookupInScope(std, strtab.intern(name), false) : nullptr;
+  if (!t || t->k != Ent::ClassTmpl)
+    return nullptr;
+  CStruct* c = instantiateClassTmpl(t->ctmpl, args, l);
+  return complete(c->ty) ? c : nullptr;
+}
+
+bool CParser::cxxTupleSize(Type* t, u64& n, const Loc& l) {
+  Vec<CxxTmplArg> args;
+  args.push(CxxTmplArg());
+  args[0].isType = true;
+  part(args[0], t);
+  CStruct* c = cxxStdInst("tuple_size", args, l);
+  const Ent* v = c ? cxxLookupInScope(c->scope, strtab.intern("value"), false) : nullptr;
+  if (!v || v->k != Ent::Enum)
+    return false;
+  n = (u64)v->val;
+  return true;
+}
+
+// has d members, or a base class of it?
+bool CParser::cxxHasFields(const CStruct* d) const {
+  for (const Member_& m : d->members)
+    if (!isSynthMember(m.name))
+      return true;
+  for (const CStruct::BaseSub& b : d->cxxBases)
+    if (cxxHasFields(b.base))
+      return true;
+  return false;
+}
+
 void CParser::cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef, bool sbConst, const Loc& sbl,
                                    Vec<Stmt*>& out) {
   Type* ity = ie->ty->unqual();
@@ -6378,78 +6408,78 @@ void CParser::cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef,
       be->isRef = be->isBinding = true;
       be->cnst = sbConst || ity->elem->isConst();
     }
+  } else if (u64 n = 0; ity->kind == Type::Struct && cxxTupleSize(full(ity, sbConst), n, sbl)) {
+    // std::tuple_size<E> is complete: the elements are references to what get<i>(e) gives
+    if (bnames.n != n)
+      cError(sbl, "structured binding count does not match the tuple size of '%s'", tn(ity));
+    const bool isRval = !(sbRef && isLval(ie));
+    Expr* obj = A.make<Expr>(*baseObj);
+    obj->cConst = sbConst;
+    obj->cXval = isRval;
+    const Sym getSym = strtab.intern("get");
+    Vec<CxxFunc*> ms, fs;
+    Vec<CxxFuncTmpl*> mts, fts;
+    cxxCollectMethods((CStruct*)ity->sd, getSym, ms, &mts);
+    cxxCollectFreeOps(getSym, ity, nullptr, fs, &fts);
+    for (u32 i = 0; i < bnames.n; i++) {
+      Vec<CxxTmplArg> targs, expl;
+      expl.push(CxxTmplArg());
+      expl[0].isType = false;
+      expl[0].val = i;
+      expl[0].valTy = tuintptr();
+      targs.push(expl[0]);
+      targs.push(CxxTmplArg());
+      targs[1].isType = true;
+      part(targs[1], full(ity, sbConst));
+      CStruct* el = cxxStdInst("tuple_element", targs, sbl);
+      const Ent* t = el ? cxxLookupInScope(el->scope, strtab.intern("type"), false) : nullptr;
+      if (!t || t->k != Ent::Typedef)
+        cError(sbl, "no type 'std::tuple_element<%u, %s>::type'", i, tn(ity));
+      Vec<Expr*> args;
+      Vec<bool> lv, cs;
+      Expr* ge;
+      if (mts.n) {
+        CxxFunc* gf = cxxResolveCall({}, mts, expl, true, args, lv, cs, sbl, "get", false, sbConst, false, isRval);
+        ge = cxxCallFunc(gf, addrOf(baseObj, types.ptr(full(ity, sbConst))), args, sbl);
+      } else {
+        args.push(obj);
+        lv.push(!isRval);
+        cs.push(sbConst);
+        ge = cxxCallFunc(cxxResolveCall({}, fts, expl, true, args, lv, cs, sbl, "get"), nullptr, args, sbl);
+      }
+      const bool rval = t->isRef ? t->isRvalRef : !isLval(ge);
+      Expr* p = cxxBindRef(ge, t->ty, t->cnst, out, sbl, rval, true);
+      Var* v = newVar(bnames[i], full(t->ty, t->cnst, true, rval), sbl);
+      v->mut = false;
+      out.push(let(v, p, sbl));
+      Ent* be = bind(bnames[i], Ent::Var_, t->ty, sbl);
+      be->var = v;
+      be->isRef = true;
+      be->isRvalRef = t->isRvalRef;
+      be->isBinding = !t->isRef;
+      be->cnst = t->cnst;
+    }
   } else if (ity->kind == Type::Struct) {
+    // the members, all of it or of one base class
     CStruct* cs = (CStruct*)ity->sd;
     Vec<const Member_*> flds;
-    for (const Member_& mb : cs->members)
-      if (!isSynthMember(mb.name))
-        flds.push(&mb);
-    if (bnames.n != flds.n) {
-      // C++17 [dcl.struct.bind]: tuple-like protocol via member or ADL get<I>(e)
-      Sym getSym = strtab.intern("get");
-      Vec<CxxFunc*> mcands, fcands;
-      Vec<CxxFuncTmpl*> mftmpls, fftmpls;
-      cxxCollectMethods(cs, getSym, mcands, &mftmpls);
-      cxxCollectFreeOps(getSym, ity, nullptr, fcands, &fftmpls);
-      if (mcands.n || mftmpls.n || fcands.n || fftmpls.n) {
-        Expr* bptr = addrOf(baseObj, types.ptr(ity));
-        for (u32 bi = 0; bi < bnames.n; bi++) {
-          Vec<CxxTmplArg> expl;
-          CxxTmplArg ia;
-          ia.isType = false;
-          ia.val = bi;
-          ia.valTy = tuintptr();
-          expl.push(ia);
-          CxxFunc* gf = nullptr;
-          bool isMem = false;
-          if (mcands.n || mftmpls.n) {
-            Vec<Expr*> margs;
-            Vec<bool> lv, cs_;
-            gf = cxxResolveCall(mcands, mftmpls, expl, true, margs, lv, cs_, sbl, "get", true, sbConst);
-            isMem = gf != nullptr;
-          }
-          if (!gf && (fcands.n || fftmpls.n)) {
-            Vec<Expr*> fargs;
-            fargs.push(baseObj);
-            Vec<bool> lv, cs_;
-            lv.push(true);
-            cs_.push(sbConst);
-            gf = cxxResolveCall(fcands, fftmpls, expl, true, fargs, lv, cs_, sbl, "get", true);
-          }
-          if (!gf)
-            cError(sbl, "structured binding count does not match member count of '%s'", S(cs->name));
-          Expr* ge = nullptr;
-          if (isMem) {
-            Vec<Expr*> margs;
-            ge = cxxCallFunc(gf, bptr, margs, sbl);
-          } else {
-            Vec<Expr*> fargs;
-            fargs.push(baseObj);
-            ge = cxxCallFunc(gf, nullptr, fargs, sbl);
-          }
-          Type* ety = ge->ty->unqual();
-          if (gf->retRef) {
-            Var* rv_ = newVar(bnames[bi], types.ptr(ety), sbl);
-            rv_->mut = false;
-            out.push(let(rv_, addrOf(ge, types.ptr(ety)), sbl));
-            Ent* be = bind(bnames[bi], Ent::Var_, ety, sbl);
-            be->var = rv_;
-            be->isRef = be->isBinding = true;
-            be->cnst = sbConst || gf->retConst;
-          } else {
-            Var* bv_ = newVar(bnames[bi], ety, sbl);
-            bv_->mut = true;
-            out.push(let(bv_, rv(ge), sbl));
-            Ent* be = bind(bnames[bi], Ent::Var_, ety, sbl);
-            be->var = bv_;
-            be->cnst = sbConst;
-          }
+    for (CStruct* in = cs; in;) {
+      for (const Member_& mb : in->members)
+        if (!isSynthMember(mb.name))
+          flds.push(&mb);
+      CStruct* next = nullptr;
+      for (const CStruct::BaseSub& b : in->cxxBases)
+        if (cxxHasFields(b.base)) {
+          if (flds.n || next)
+            cError(sbl, "cannot decompose '%s': it and its base classes have members", tn(ity));
+          next = b.base;
         }
-        return;
-      }
-      cError(sbl, "structured binding count does not match member count of '%s'", S(cs->name));
+      if ((in = next))
+        cs = next;
     }
-    Expr* bptr = addrOf(baseObj, types.ptr(ity));
+    if (bnames.n != flds.n)
+      cError(sbl, "structured binding count does not match member count of '%s'", tn(ity));
+    Expr* bptr = convert(addrOf(baseObj, types.ptr(ity)), types.ptr(cs->ty), "structured binding");
     for (u32 bi = 0; bi < bnames.n; bi++) {
       const Member_* mb = flds[bi];
       Type* fty = mb->ty->unqual();

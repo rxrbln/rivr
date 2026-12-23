@@ -28,6 +28,10 @@ CParser::Conv CParser::cxxStdConv(Type* from, Type* to, bool null) {
   auto arith = [](Type* t) { return wideOf(t) || isInt(t); };
   if ((wideOf(from) || wideOf(to)) && arith(from) && arith(to) && (wideOf(from) || !from->ed || !enumOf(from)->scoped) && !to->ed)
     return is(Conv::Conversion);
+  // GNU C++: _Complex
+  if (Type* te = complexElemOf(to), *fe = complexElemOf(from); te && (fe || from->isNum()) && (!from->ed || !enumOf(from)->scoped))
+    return is(fe && fe->bits == 32 && te == types.tf64 ? Conv::Promotion : fe ? Conv::Conversion
+                                                                              : Conv::ToComplex);
   if ((!isScalar(from) && !mf) || (!isScalar(to) && !mt))
     return r;
   if (isPtr(to) || mt)
@@ -653,7 +657,7 @@ Expr* CParser::cxxChosen(Expr* e, Type* t) {
 void CParser::cxxCopyConstruct(CStruct* d, Expr* objPtr, Expr* e, const Loc& l, Vec<Stmt*>& out) {
   CxxFunc* ctor = nullptr;
   Type* f = e->ty->unqual();
-  if (!d->isMemberFn && !d->wide && (f->kind != Type::Struct || !isBaseOf(d, (CStruct*)f->sd))) {
+  if (!cxxPlain(d) && (f->kind != Type::Struct || !isBaseOf(d, (CStruct*)f->sd))) {
     CxxParam p;
     p.ty = d->ty;
     Conv c = cxxUserConv(e, isLval(e), e->cConst, p);
