@@ -1631,28 +1631,15 @@ void CParser::cxxEmitDefaultedFn(CStruct* d, CxxFunc* cf) {
   if (cf->name == strtab.intern("operator==") && ((cf->owner && other) || (!cf->owner && p0 && p1))) {
     Var* lhsV = cf->owner ? tv : p0;
     Var* rhsV = cf->owner ? other : p1;
-    Expr* eq = num(1, types.tbool, cf->loc);
     Expr* lhsPtr = lhsV->ty->kind == Type::Ptr ? nameOf(lhsV, cf->loc) : addrOf(nameOf(lhsV, cf->loc), types.ptr(d->ty));
     Expr* rhsPtr = rhsV->ty->kind == Type::Ptr ? nameOf(rhsV, cf->loc) : addrOf(nameOf(rhsV, cf->loc), types.ptr(d->ty));
-    for (const CStruct::BaseSub& bs : d->cxxBases) {
-      if (bs.base->isEmptyClass)
-        continue;
-      Expr* lb = deref(cxxToBase(lhsPtr, bs.base, cf->loc), cf->loc);
-      Expr* rb = deref(cxxToBase(rhsPtr, bs.base, cf->loc), cf->loc);
-      Expr* cmp = binary(T_EQ, lb, rb, cf->loc);
-      eq = binary(T_ANDAND, eq, cmp, cf->loc);
-    }
-    for (const Member_& mb : d->members) {
-      if (isSynthMember(mb.name) || mb.isRef)
-        continue;
-      Expr* lf = field(nameOf(lhsV, cf->loc), mb.ty, mb.off, cf->loc);
-      Expr* rf = field(nameOf(rhsV, cf->loc), mb.ty, mb.off, cf->loc);
-      Expr* cmp = binary(T_EQ, lf, rf, cf->loc);
-      eq = binary(T_ANDAND, eq, cmp, cf->loc);
-    }
-    Stmt* rs = mkS(SK::Return, cf->loc);
-    rs->e = eq;
-    ss.push(rs);
+    for (const CStruct::BaseSub& bs : d->cxxBases)
+      cxxEmitEqual(bs.base->ty, deref(cxxToBase(lhsPtr, bs.base, cf->loc), cf->loc), deref(cxxToBase(rhsPtr, bs.base, cf->loc), cf->loc), ss, cf->loc);
+    for (const Member_& mb : d->members)
+      if (mb.name && !isSynthMember(mb.name) && !mb.isRef)
+        cxxEmitEqual(mb.ty->plain(), memberField(lhsPtr, mb, cf->loc), memberField(rhsPtr, mb, cf->loc), ss, cf->loc);
+    ss.push(mkS(SK::Return, cf->loc));
+    ss.back()->e = num(1, types.tbool, cf->loc);
   } else if (cf->member == MK_DTOR) {
     cxxInitVptrs(d, tv, ss, cf->loc);
     if (!d->isUnion)
@@ -1686,6 +1673,33 @@ void CParser::cxxEmitDefaultedFn(CStruct* d, CxxFunc* cf) {
   fn = savedFn;
 }
 
+Stmt* CParser::countUp(Var* i, Expr* n, Vec<Stmt*>& body, const Loc& l) {
+  body.push(store(nameOf(i, l), mkBin(T_PLUS, nameOf(i, l), num(1, i->ty, l), i->ty, l)));
+  Stmt* wh = mkS(SK::While, l);
+  wh->e = mkBin(T_LT, nameOf(i, l), n, types.tbool, l);
+  wh->then_ = mkS(SK::Block, l);
+  wh->then_->body = A.slice(body);
+  return wh;
+}
+
+// if (!(a == b)) return false; of each element of an array
+void CParser::cxxEmitEqual(Type* t, Expr* a, Expr* b, Vec<Stmt*>& ss, const Loc& l) {
+  if (t->kind == Type::Array) {
+    Var* iv = newVar(strtab.internf("__eq_%u", statics++), tuintptr(), l);
+    ss.push(let(iv, num(0, tuintptr(), l), l));
+    Vec<Stmt*> body;
+    cxxEmitEqual(t->elem->plain(), index(a, nameOf(iv, l), l), index(b, nameOf(iv, l), l), body, l);
+    ss.push(countUp(iv, num(t->len, tuintptr(), l), body, l));
+    return;
+  }
+  a->cConst = b->cConst = true;
+  Stmt* s = mkS(SK::If, l);
+  s->e = unary(T_BANG, isTrue(binary(T_EQ, a, b, l)), l);
+  s->then_ = mkS(SK::Return, l);
+  s->then_->e = num(0, types.tbool, l);
+  ss.push(s);
+}
+
 void CParser::cxxEmitCopyOrMoveOne(Type* t, Expr* dst, Expr* src, bool isMove, bool isAssign, Vec<Stmt*>& ss, const Loc& l,
                                    Expr* vtt) {
   if (t->kind == Type::Array) {
@@ -1704,20 +1718,12 @@ void CParser::cxxEmitCopyOrMoveOne(Type* t, Expr* dst, Expr* src, bool isMove, b
       Vec<Stmt*> body;
       cxxEmitCopyOrMoveOne(et, index(dst, nameOf(iv, l), l), index(src, nameOf(iv, l), l), isMove, isAssign, body,
                            l);
-      body.push(store(nameOf(iv, l), mkBin(T_PLUS, nameOf(iv, l), num(1, tuintptr(), l), tuintptr(), l)));
-      Stmt* b = mkS(SK::Block, l);
-      b->body = A.slice(body);
-      Stmt* wh = mkS(SK::While, l);
-      wh->e = mkBin(T_LT, nameOf(iv, l), num(t->len, tuintptr(), l), types.tbool, l);
-      wh->then_ = b;
-      ss.push(wh);
+      ss.push(countUp(iv, num(t->len, tuintptr(), l), body, l));
     }
     return;
   }
   if (t->kind == Type::Struct) {
     CStruct* ms = (CStruct*)t->sd;
-    if (ms->isEmptyClass)
-      return;
     CxxFunc* op = nullptr;
     if (isAssign)
       op = (isMove && ms->moveAssign && !ms->moveAssign->isDeleted) ? ms->moveAssign
@@ -1735,6 +1741,8 @@ void CParser::cxxEmitCopyOrMoveOne(Type* t, Expr* dst, Expr* src, bool isMove, b
       ss.push(effect(cxxCallFunc(op, addrOf(dst, types.ptr(ms->ty)), args, l, true, vtt)));
       return;
     }
+    if (ms->isEmptyClass)
+      return;
   }
   ss.push(store(partOf(dst), rv(src)));
 }
@@ -3282,12 +3290,7 @@ void CParser::cxxConstructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& 
       }
       Vec<Stmt*> body;
       cxxConstructMember(et, index(fld, nameOf(n, l), l), body, l);
-      body.push(store(nameOf(n, l), mkBin(T_PLUS, nameOf(n, l), num(1, tuintptr(), l), tuintptr(), l)));
-      Stmt* wh = mkS(SK::While, l);
-      wh->e = mkBin(T_LT, nameOf(n, l), num(t->len, tuintptr(), l), types.tbool, l);
-      wh->then_ = mkS(SK::Block, l);
-      wh->then_->body = A.slice(body);
-      bs.push(wh);
+      bs.push(countUp(n, num(t->len, tuintptr(), l), body, l));
       if (undo)
         bs.push(store(nameOf(n, l), num(0, tuintptr(), l)));
     }

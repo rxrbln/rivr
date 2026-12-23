@@ -3407,12 +3407,7 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
       else if (value)
         lb.push(store(elem, zero(one, l)));
       cxxConstructMember(one, elem, lb, l);
-      lb.push(store(nameOf(iv, l), mkBin(T_PLUS, nameOf(iv, l), num(1, tuintptr(), l), tuintptr(), l)));
-      Stmt* loop = mkS(SK::While, l);
-      loop->e = mkBin(T_LT, nameOf(iv, l), nameOf(nv, l), types.tbool, l);
-      loop->then_ = mkS(SK::Block, l);
-      loop->then_->body = A.slice(lb);
-      init.push(loop);
+      init.push(countUp(iv, nameOf(nv, l), lb, l));
       if (going)
         init.push(store(nameOf(going, l), num(0, tuintptr(), l)));
     }

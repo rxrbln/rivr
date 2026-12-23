@@ -1,0 +1,4 @@
+copy move copy= move= eq 1 
+copy copy copy copy copy= copy= copy= copy= eq eq eq eq 1 0 
+1 0 1 1 0 
+1 0 0 1 0 1 

@@ -3671,6 +3671,9 @@ struct CParser {
       return cs->moveAssign->isDeleted;
     return cs->copyAssign && cs->copyAssign->isDeleted;
   }
+  // while (i < n) { body; i = i + 1; }
+  Stmt* countUp(Var* i, Expr* n, Vec<Stmt*>& body, const Loc& l);
+  void cxxEmitEqual(Type* t, Expr* a, Expr* b, Vec<Stmt*>& ss, const Loc& l);
   void cxxEmitCopyOrMoveOne(Type* t, Expr* dst, Expr* src, bool isMove, bool isAssign, Vec<Stmt*>& ss, const Loc& l,
                             Expr* vtt = nullptr);
   void cxxEmitCopyOrMoveMembers(CStruct* d, Var* tv, Var* other, bool isMove, bool isAssign, Vec<Stmt*>& ss, const Loc& l);
