@@ -42,8 +42,24 @@ pub const u8 KRNL_OP_ISATTY = 53;
 pub const u8 KRNL_OP_FILE_STATUS = 59;
 pub const u8 KRNL_OP_FILE_POSITION = 60;
 pub const u8 KRNL_OP_TTY_CONTROL = 64;
+pub const u8 KRNL_OP_FILE_CONTROL = 70;
 pub const u8 KRNL_OP_GROUPS = 73;
 pub const u32 KRNL_GROUPS_SET = 1;
+pub const u8 KRNL_OP_UMASK = 74;
+
+// krnl abi::FileControl
+pub const u32 KRNL_FILE_STAT = 0;
+pub const u32 KRNL_FILE_LSTAT = 1;
+pub const u32 KRNL_FILE_READLINK = 2;
+pub const u32 KRNL_FILE_SET_TIMES = 3;
+pub const u32 KRNL_FILE_CHMOD = 4;
+pub const u32 KRNL_FILE_CHOWN = 5;
+pub const u32 KRNL_FILE_SYMLINK = 9;
+
+pub struct KrnlFileAttributes {
+    u32 inode, mode, size, blocks, block_size, links, uid, gid;
+    u32 atime, mtime, ctime;
+}
 
 // krnl abi::SqeFlags & spawn flags
 pub const u8 KRNL_SQE_SHM = 1;
@@ -79,7 +95,9 @@ const u32 KRNL_POSITION_SET = 2;
 pub const i64 KRNL_ERR_INVAL = -1;
 pub const i64 KRNL_ERR_NOENT = -2;
 pub const i64 KRNL_ERR_BADFD = -3;
+pub const i64 KRNL_ERR_PERM = -4;
 const i64 KRNL_ERR_NOMEM = -5;
+pub const i64 KRNL_ERR_NOTIMPL = -6;
 pub const i64 KRNL_ERR_AGAIN = -7;
 pub const i64 KRNL_ERR_EXISTS = -9;
 
@@ -238,6 +256,21 @@ pub fn i64 krnl_tty_control(i64 fd, u32 op, *u8 data, u32 len, bool set) {
         if (!set)
             krnl_copy(data, g_krnl_shm_buf, len as i64);
     }
+    rc
+}
+
+// One request about a path: `put` bytes of data go to the server, up to `get` come back
+pub fn i64 krnl_file_control(*u8 path, u32 op, *u8 data, u32 put, u32 get = 0) {
+    if (put > 4096 || get > 4096 || !krnl_ensure_shm())
+        return KRNL_ERR_INVAL;
+    if (put > 0)
+        krnl_copy(g_krnl_shm_buf, data, put as i64);
+    i64 rc = KRNL_ERR_AGAIN;
+    while (rc == KRNL_ERR_AGAIN)
+        rc = krnl_ring_call(KRNL_OP_FILE_CONTROL, 0, path as usize as u64, krnl_cstrlen(path), op,
+            0, g_krnl_shm_id as u64);
+    if (rc >= 0 && get > 0)
+        krnl_copy(data, g_krnl_shm_buf, get as i64);
     rc
 }
 

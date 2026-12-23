@@ -1,5 +1,5 @@
 // rivr - std.fs overlay for krnl microkernel (Plan 9 / ext2-srv IoRing ABI)
-// Uses batched krnl_writefile / krnl_ctl_query for /ext2/.ctl and /fs/ctl metadata ops.
+// Metadata goes to the server of the file by kFileControl, hard links by the .ctl file of ext2-srv.
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -8,7 +8,7 @@ import std.fs_common;
 import std.io;
 import std.string;
 
-pub const bool CAN_CHOWN = false, CAN_SET_TIMES = false;
+pub const bool CAN_CHOWN = true, CAN_SET_TIMES = true;
 
 pub fn i64 open_noclobber(*u8 path, i64 mode) {
     i64 fd = open(path, O_WRONLY | O_CREAT | O_EXCL, mode);
@@ -39,47 +39,18 @@ fn isize buf_append(*u8 dst, isize pos, isize cap, *u8 src) {
     pos
 }
 
-fn u64 parse_num_base(*u8 s, isize start, u64 base) {
-    u64 v = 0;
-    isize i = start;
-    while s[i] >= '0' && s[i] <= '9' {
-        u64 d = (s[i] - '0') as u64;
-        if (d >= base)
-            break;
-        v = v * base + d;
-        i += 1;
-    }
-    v
-}
-
-fn isize find_key(*u8 buf, *u8 key, isize klen) {
-    for (isize i = 0; buf[i] != 0; i += 1) {
-        bool m = true;
-        for (isize j = 0; j < klen; j += 1) {
-            if buf[i + j] != key[j] {
-                m = false;
-                break;
-            }
-        }
-        if (m)
-            return i + klen;
-    }
-    -1
-}
-
-fn *u8 ext2_ctl_path(*u8 path, **u8 rel_out) {
-    if has_prefix(path, "/ext2/", 6) && path[6] != 0 {
-        *rel_out = &path[6];
-        return "/ext2/.ctl";
-    }
-    if path[0] == '/' && path[1] != 0 && !has_prefix(path, "/proc/", 6) &&
-            !has_prefix(path, "/dev/", 5) && !has_prefix(path, "/tmp/", 5) &&
-            !has_prefix(path, "/boot/", 6) && !has_prefix(path, "/srv/", 5) &&
-            !has_prefix(path, "/fs/", 4) {
-        *rel_out = &path[1];
-        return "/.ctl";
-    }
-    null
+fn i64 file_error(i64 r) {
+    if (r >= 0)
+        return 0;
+    if (r == KRNL_ERR_PERM)
+        return -1;
+    if (r == KRNL_ERR_NOENT)
+        return -2;
+    if (r == KRNL_ERR_EXISTS)
+        return -17;
+    if (r == KRNL_ERR_NOTIMPL)
+        return -38;
+    if (r == KRNL_ERR_INVAL) -22 else -5
 }
 
 pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
@@ -111,31 +82,23 @@ pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
     if ((r as u32 & KRNL_STAT_MODE_VALID) != 0)
         sx.mode = (ftype | (r as u32 & 0o7777)) as u16;
 
-    // For ext2 paths (mounted at / or /ext2), query real mode/nlink/size/mtime in one batched 4-SQE .ctl transaction.
-    *u8 rel = null;
-    *u8 ctl = if (info.kind != 3) ext2_ctl_path(path, &rel) else null;
-    if ctl != null && rel != null {
-        [104]u8 cmd;
-        isize cl = buf_append(&cmd[0], 0, countof(cmd), "stat ");
-        cl = buf_append(&cmd[0], cl, countof(cmd), rel);
-        [128]u8 resp;
-        i64 rn = krnl_ctl_query(ctl, &cmd[0], cl as i64, &resp[0], countof(resp));
-        if rn > 5 && has_prefix(&resp[0], "mode=", 5) {
-            u64 perm = parse_num_base(&resp[0], 5, 8);
-            sx.mode = (ftype | (perm as u32 & 0o7777)) as u16;
-            isize ino = find_key(&resp[0], "ino=", 4);
-            if (ino >= 0)
-                sx.ino = parse_num_base(&resp[0], ino, 10);
-            isize nl = find_key(&resp[0], "nlink=", 6);
-            if (nl >= 0)
-                sx.nlink = parse_num_base(&resp[0], nl, 10) as u32;
-            isize sz = find_key(&resp[0], "size=", 5);
-            if (sz >= 0)
-                sx.size = parse_num_base(&resp[0], sz, 10);
-            isize mt = find_key(&resp[0], "mtime=", 6);
-            if (mt >= 0)
-                sx.mtime_sec = parse_num_base(&resp[0], mt, 10) as i64;
-        }
+    // The server has owner, links and times; those without file control return an error.
+    KrnlFileAttributes a;
+    u32 op = if (nofollow) KRNL_FILE_LSTAT else KRNL_FILE_STAT;
+    if krnl_file_control(path, op, (&a) as *u8, 0, sizeof(a) as u32) > 0 {
+        sx.mode = a.mode as u16;
+        sx.ino = a.inode as u64;
+        sx.nlink = a.links;
+        sx.uid = a.uid;
+        sx.gid = a.gid;
+        sx.size = a.size as u64;
+        sx.blocks = a.blocks as u64;
+        sx.blksize = a.block_size;
+        sx.atime_sec = a.atime as i64;
+        sx.ctime_sec = a.ctime as i64;
+        if (mtime.sec != a.mtime as i64)
+            sx.mtime_nsec = 0;
+        sx.mtime_sec = a.mtime as i64;
     }
     0
 }
@@ -151,77 +114,26 @@ pub fn i64 mkdir(*u8 path, i64 mode) {
 pub fn i64 chmod(*u8 path, i64 mode) {
     if (path == null)
         return -22;
-    [6]u8 oct;
-    oct[0] = '0';
-    oct[1] = ('0' as i64 + ((mode >> 6) & 7)) as u8;
-    oct[2] = ('0' as i64 + ((mode >> 3) & 7)) as u8;
-    oct[3] = ('0' as i64 + (mode & 7)) as u8;
-    oct[4] = ' ';
-    oct[5] = 0;
-    [104]u8 cmd;
-    *u8 rel = null;
-    *u8 ctl = ext2_ctl_path(path, &rel);
-    if ctl != null && rel != null {
-        isize cl = buf_append(&cmd[0], 0, 104, "chmod ");
-        cl = buf_append(&cmd[0], cl, 104, &oct[0]);
-        cl = buf_append(&cmd[0], cl, 104, rel);
-        return if (krnl_writefile(ctl, &cmd[0], cl as i64) > 0) 0 else -1;
-    }
-    if has_prefix(path, "/fs/", 4) {
-        isize cl = buf_append(&cmd[0], 0, 104, "chmod ");
-        cl = buf_append(&cmd[0], cl, 104, &oct[0]);
-        cl = buf_append(&cmd[0], cl, 104, &path[4]);
-        return if (krnl_writefile("/fs/ctl", &cmd[0], cl as i64) > 0) 0 else -1;
-    }
-    0
+    KrnlFileAttributes a;
+    a.mode = mode as u32 & 0o7777;
+    file_error(krnl_file_control(path, KRNL_FILE_CHMOD, (&a) as *u8, sizeof(a) as u32))
 }
 
 pub fn i64 symlink(*u8 target, *u8 linkpath) {
     if (target == null || linkpath == null)
         return -22;
-    [104]u8 cmd;
-    if has_prefix(linkpath, "/ext2/", 6) {
-        isize cl = buf_append(&cmd[0], 0, countof(cmd), "symlink ");
-        cl = buf_append(&cmd[0], cl, countof(cmd), &linkpath[6]);
-        cl = buf_append(&cmd[0], cl, countof(cmd), " ");
-        cl = buf_append(&cmd[0], cl, countof(cmd), target);
-        return if (krnl_writefile("/ext2/.ctl", &cmd[0], cl as i64) > 0) 0 else -1;
-    }
-    if has_prefix(linkpath, "/fs/", 4) {
-        isize cl = buf_append(&cmd[0], 0, countof(cmd), "symlink ");
-        cl = buf_append(&cmd[0], cl, countof(cmd), target);
-        cl = buf_append(&cmd[0], cl, countof(cmd), " ");
-        cl = buf_append(&cmd[0], cl, countof(cmd), &linkpath[4]);
-        return if (krnl_writefile("/fs/ctl", &cmd[0], cl as i64) > 0) 0 else -1;
-    }
-    -38
+    i64 r = krnl_file_control(linkpath, KRNL_FILE_SYMLINK, target, krnl_cstrlen(target) + 1);
+    // EPERM: a file system without symbolic links
+    if (r == KRNL_ERR_NOTIMPL) -1 else file_error(r)
 }
 
 pub fn i64 readlink(*u8 path, *u8 buf, i64 n) {
     if (path == null || buf == null || n <= 0)
         return -22;
-    String full;
-    if path[0] != '/' {
-        [256]u8 cwd;
-        i64 rc = getcwd(&cwd[0], sizeof(cwd));
-        if (rc < 0)
-            return rc;
-        path_join(&full, &cwd[0], path);
-        path = full.c();
-    }
-    bool ext = has_prefix(path, "/ext2/", 6);
-    if (!ext && !has_prefix(path, "/fs/", 4))
-        return -22;
-    String cmd;
-    cmd.append("readlink ");
-    cmd.append(if (ext) &path[6] else &path[4]);
-    if (cmd.len() > KRNL_INLINE_BYTES as isize)
-        return -36;
-    [128]u8 target;
-    i64 len = krnl_ctl_query(if (ext) "/ext2/.ctl" else "/fs/ctl", cmd.c(), cmd.len() as i64,
-        &target[0], sizeof(target));
-    if (len <= 0)
-        return -22;
+    [4096]u8 target;
+    i64 len = krnl_file_control(path, KRNL_FILE_READLINK, &target[0], 0, 4096);
+    if (len < 0)
+        return file_error(len);
     if (len > n)
         len = n;
     for (i64 i = 0; i < len; i += 1)
@@ -287,21 +199,41 @@ pub fn i64 rename(*u8 oldpath, *u8 newpath) {
     if (r < 0) -2 else 0
 }
 
-pub fn i64 chown(*u8 path, u32 uid, u32 gid) return 0;
-pub fn i64 lchown(*u8 path, u32 uid, u32 gid) return 0;
+pub fn i64 chown(*u8 path, u32 uid, u32 gid) {
+    if (path == null)
+        return -22;
+    KrnlFileAttributes a;
+    a.uid = uid;
+    a.gid = gid;
+    file_error(krnl_file_control(path, KRNL_FILE_CHOWN, (&a) as *u8, sizeof(a) as u32))
+}
+
+// The kernel changes the target of a link only, not the link itself.
+fn i64 not_a_link(*u8 path) {
+    Statx sx;
+    i64 r = statx(path, true, &sx);
+    if (r < 0)
+        return r;
+    if ((sx.mode as u32 & S_IFMT) == S_IFLNK) -95 else 0
+}
+
+pub fn i64 lchown(*u8 path, u32 uid, u32 gid) {
+    i64 r = not_a_link(path);
+    if (r < 0) r else chown(path, uid, gid)
+}
 
 pub fn i64 utimens(*u8 path, i64 sec, i64 nsec, bool nofollow) {
     if (path == null)
         return -22;
-    if has_prefix(path, "/ext2/", 6) {
-        [104]u8 cmd;
-        isize cl = buf_append(&cmd[0], 0, 104, "touch ");
-        cl = buf_append(&cmd[0], cl, 104, &path[6]);
-        [16]u8 resp;
-        i64 rn = krnl_ctl_query("/ext2/.ctl", &cmd[0], cl as i64, &resp[0], 16);
-        return if (rn >= 2 && resp[0] == 'o' && resp[1] == 'k') 0 else -2;
+    if nofollow {
+        i64 r = not_a_link(path);
+        if (r < 0)
+            return r;
     }
-    0
+    KrnlFileAttributes a;
+    a.atime = sec as u32;
+    a.mtime = sec as u32;
+    file_error(krnl_file_control(path, KRNL_FILE_SET_TIMES, (&a) as *u8, sizeof(a) as u32))
 }
 
 pub fn i64 truncate_file(*u8 path, i64 len) {
