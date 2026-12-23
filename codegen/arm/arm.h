@@ -377,6 +377,10 @@ enum Cond : u8 { EQ = 0,
                  LE = 13 };
 inline u32 ftype(u8 ty) { return ty == IT_F32 ? 0 : ty == IT_F64 ? 1
                                                                  : 3; }
+// ADD and SUB take their second operand shifted (imm = amount | lsl 0, lsr 1,
+// asr 2 << 8) or extended (imm = AEXT | left shift 0..4 | option << 8: uxtb 0,
+// uxth 1, uxtw 2, sxtb 4, sxth 5, sxtw 6)
+enum : u32 { AEXT = 0x1000 };
 // REL_ADRP: adrp alone; REL_ADRP_ADD: adrp + add :lo12:; REL_ADRP_GOT:
 // adrp + ldr of the GOT's word (Mach-O objects); REL_ABS32: an address of 32 bits
 // (a jump table's entry); REL_LO12 + log2 of

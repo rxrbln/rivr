@@ -1875,8 +1875,10 @@ struct A64Emitter : Emitter {
       case EF_RD_SZ: w |= (u32)(m.imm & 3) << 22 | E(m.r[0]); break;
       case EF_ALU: {
         u32 sf = m.aux & 2 ? (m.op == AND || m.op == BIC ? 0x60000000u : 0x20000000u) : 0u;
-        w = ((w | sf) & (m.aux & 1 ? 0x7fffffffu : ~0u)) | (u32)(m.imm >> 8 & 3) << 22 | E(m.r[2]) << 16 |
-            (u32)(m.imm & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]);
+        // extended register: bit 21, the option at 13, the shift at 10
+        u32 x = m.imm & AEXT ? 1u << 21 | (u32)(m.imm >> 8 & 7) << 13 | (u32)(m.imm & 7) << 10
+                             : (u32)(m.imm >> 8 & 3) << 22 | (u32)(m.imm & 63) << 10;
+        w = ((w | sf) & (m.aux & 1 ? 0x7fffffffu : ~0u)) | x | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]);
         break;
       }
       case EF_MADD:

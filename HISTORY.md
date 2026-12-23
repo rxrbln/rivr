@@ -1686,6 +1686,25 @@ Working end to end on all targets:
   is still computed at each jump (`adr`, one instruction without inputs):
   the machine LICM leaves chains of one instruction inside loops with
   calls, and the tail duplication knows a table jump by its `adr`.
+- AArch64 add and sub with an extended register (Arm ARM C6.2.4 ADD and
+  C6.2.357 SUB, extended register: `add x0, x1, w2, sxtw #4`; `uxtb`,
+  `uxth`, `uxtw`, `sxtb`, `sxth`, `sxtw`, shifted left by 0 to 4): the
+  sign or zero extension of 8, 16 or 32 bits (`SExt`, `ZExt`, an `And`
+  with their masks), also under a shift, is the sum's operand form
+  (`Sel::fusedExt`, `AEXT` in the operand's `imm`). The extension is
+  bypassed, not absorbed: it is selected as before and goes as a dead
+  definition where every user takes its operand this way, so an
+  extension that also indexes a load (`[x, w, uxtw #2]`) or is a field
+  above bit 0 (`ubfx`) keeps its form; an extension in another block is
+  taken where its operand is in a register there (an argument, a phi, a
+  load, a value of a third block). The first operand is never the zero
+  register, whose number is `sp` in this form. Measured before: Lua ran
+  46.6 million `sxtw` more than GCC 16's code (`lua_compare`, `lua_geti`,
+  `lua_type`: stack indices added to pointers). A first version that
+  absorbed the extension cost bzip2 1.9% and zstd -3 0.8% (index modes and
+  `ubfx` lost to it). Executed instructions (qemu, static, `-O2`): Lua
+  8135.8 to 8095.4 million (-0.5%), zstd -3 -0.13%, bzip2 -0.06%, zstd -d
+  unchanged; the benchmark kernels unchanged (`tests/opt/a64addext.rv`).
 - Narrow induction increments: an extension from b bits of `p + 1`, `p`
   a b-bit value, is dropped where `p < n` for a b-bit `n`: a branch on it
   dominates the increment, or every value entering the phi `p` is below

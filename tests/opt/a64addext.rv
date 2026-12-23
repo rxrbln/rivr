@@ -1,0 +1,131 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// AArch64 add and sub with an extended register operand (add x0, x0, w1,
+// sxtw #4): the extension of 8, 16 or 32 bits, signed or not, also shifted
+// left by up to 4, is part of the add where all its users take it so; the
+// operand's upper bits are anything. A shift above 4, an extended minuend
+// and an extension another user needs keep their own instruction.
+// ir-target: arm64
+// asm: add	x0 <- x0, x1, 5636
+// asm: add	x0 <- x0, x1, 4612
+// asm: add	x0 <- x0, x1, 5632
+// asm: sub	x0 <- x0, x1, 5632
+// asm: add	x0 <- x0, x1, 4096
+// asm: sub	x0 <- x0, x1, 5379
+// asm: add	x0 <- x0, x1, 4352
+// asm: add	x0 <- x0, x1, 4608
+// asm: add	x0 <- x0, x1, 5120
+// asm: sub	x0 <- x9, x0, 5376
+// ir-only: at atu adds32 subs32 addu8 subs16x8 addu16 addu32 adds8 csubs16 rsubs32 adds8x32 both twice
+// asm-count: 3 sbfm
+// asm-not: ubfm
+struct Slot {
+    i64 v;
+    i64 t;
+}
+
+[8]Slot slots;
+i64 vn;
+
+fn i64 r(i64 n) {
+    vn = n;
+    vn
+}
+
+pub fn *Slot at(*Slot b, i32 i) {
+    &b[i]
+}
+
+pub fn *Slot atu(*Slot b, u32 i) {
+    &b[i]
+}
+
+pub fn i64 adds32(i64 x, i32 y) {
+    x + y as i64
+}
+
+pub fn i64 subs32(i64 x, i32 y) {
+    x - y as i64
+}
+
+pub fn i64 addu8(i64 x, u8 y) {
+    x + y as i64
+}
+
+pub fn i64 subs16x8(i64 x, i16 y) {
+    x - y as i64 * 8
+}
+
+pub fn i64 addu16(i64 x, i64 y) {
+    x + (y & 0xffff)
+}
+
+pub fn i64 addu32(i64 x, i64 y) {
+    x + (y & 0xffffffff)
+}
+
+pub fn i64 adds8(i64 x, i8 y) {
+    x + y as i64
+}
+
+// a constant minuend is in a register (31 is sp in this form)
+pub fn i64 csubs16(i16 y) {
+    4096 - y as i64
+}
+
+// the minuend extended: its own instruction
+pub fn i64 rsubs32(i64 x, i32 y) {
+    y as i64 - x
+}
+
+// a shift of 5: the shifted register form of the extended value
+pub fn i64 adds8x32(i64 x, i8 y) {
+    x + (y as i64 << 5)
+}
+
+// the extension has a user that needs it in a register
+pub fn i64 both(i64 x, i32 y) {
+    i64 t = y as i64;
+    (x + t) * t
+}
+
+pub fn i64 twice(i64 x, i64 z, i32 y) {
+    i64 t = y as i64;
+    (x + t) ^ (z - (t << 2))
+}
+
+fn isize main() {
+    i64 big = r(0x7654321087654321);
+    if (at(&slots[4], r(-3) as i32) != &slots[1] || at(&slots[0], (big + 6 - 0x87654321) as i32) !=
+            &slots[6])
+        return 1;
+    if (atu(&slots[0], (big - 0x87654321 + 7) as u32) != &slots[7])
+        return 2;
+    if (adds32(r(100), big as i32) != 100 - 0x789abcdf ||
+            adds32(r(-5), (big >> 4) as i32) != 0x08765432 - 5)
+        return 3;
+    if (subs32(r(100), big as i32) != 100 + 0x789abcdf ||
+            subs32(0, r(-0x80000000) as i32) != 0x80000000)
+        return 4;
+    if (addu8(r(1000), big as u8) != 1033 || addu8(r(-1), (big >> 28) as u8) != 7)
+        return 5;
+    if (subs16x8(r(7), big as i16) != 7 - 0x4321 * 8 ||
+            subs16x8(r(7), (big >> 16) as i16) != 7 + 0x789b * 8)
+        return 6;
+    if (addu16(r(1), big) != 0x4322 || addu16(r(-0x10000), r(-1)) != -1)
+        return 7;
+    if (addu32(r(1), big) != 0x87654322 || addu32(r(-1), r(-1)) != 0xfffffffe)
+        return 8;
+    if (adds8(r(0), (big >> 8) as i8) != 0x43 || adds8(r(0), (big >> 28) as i8) != 8 ||
+            adds8(r(3), r(0x180) as i8) != -125)
+        return 9;
+    if (csubs16(r(0x18000) as i16) != 4096 + 32768 ||
+            rsubs32(r(10), big as i32) != -0x789abcdf - 10)
+        return 10;
+    if (adds8x32(r(1), r(0x1ff) as i8) != -31 || adds8x32(r(1), r(0x7f) as i8) != 0xfe1)
+        return 11;
+    if (both(r(3), r(0x1fffffffe) as i32) != -2 || twice(r(8), r(1), r(0x100000003) as i32) != -2)
+        return 12;
+    0
+}

@@ -750,7 +750,7 @@ struct Sel : ISel {
     case EOR:
     case ORN:
     case BIC:
-      if (m.imm && ((m.imm >> 8) || (m.imm & 63) >= 32))
+      if (m.imm && !(m.imm & AEXT) && ((m.imm >> 8) || (m.imm & 63) >= 32))
         return false;
       m.aux = 1;
       return true;
@@ -953,6 +953,70 @@ struct Sel : ISel {
     }
     return nullptr;
   }
+  // The extension of 8, 16 or 32 bits, also shifted left by up to 4, that add or sub d can
+  // take as its extended register (Arm ARM C6.2.4, C6.2.357): form is the operand's imm,
+  // o the other operand. The extension's operand is in a register where d is.
+  RIVR_NOINLINE Inst* extOperand(Inst* d, u32& form, Inst*& o) {
+    if ((d->op != ::Op::Add && d->op != ::Op::Sub) || d->ty != IT_W || (d->id < folded.n && folded[d->id]) ||
+        (d->id < insAt.n && insAt[d->id]) || fusedProduct(d) || fusedSelOp(d))
+      return nullptr;
+    Inst* fs = fusedShift(d);
+    for (u32 k = d->op == ::Op::Sub ? 1 : 0; k < 2; k++) {
+      Inst *m = d->args[k], *e = m;
+      o = d->args[1 - k];
+      u32 sh = 0;
+      if (fs) {
+        if (m != fs || m->op != ::Op::Shl || (u64)m->args[1]->imm > 4)
+          continue;
+        e = m->args[0];
+        sh = (u32)m->args[1]->imm;
+      }
+      bool mask = e->op == ::Op::And && isC(e->args[1]);
+      u64 bits = mask ? (u64)e->args[1]->imm + 1 : e->op == ::Op::SExt || e->op == ::Op::ZExt ? 1ull << e->imm
+                                                                                              : 0;
+      u32 opt = bits == 1ull << 8 ? 0 : bits == 1ull << 16 ? 1
+                                    : bits == 1ull << 32   ? 2
+                                                           : 3;
+      Inst* x = e->args.n ? e->args[0] : nullptr;
+      if (opt == 3 || o == m || (isC(o) && d->op != ::Op::Sub) || o->op == ::Op::Slot || !inReg(o) || isC(x) || (e->id < insAt.n && insAt[e->id]))
+        continue;
+      // a value another block reads, or its own block has selected, is in its register
+      bool held = x->bb != e->bb || x->op == ::Op::Arg || x->op == ::Op::Phi || x->op == ::Op::Load;
+      if (!(e->bb == d->bb ? inReg(x) && !absorbed(x) : held))
+        continue;
+      // a field from above bit 0 is as short by its ubfx and a plain add
+      Inst* bx;
+      u32 lsb, bw;
+      bool sgn;
+      if (bitField(e, 64, bx, lsb, bw, sgn) && lsb)
+        continue;
+      form = sh | (opt | (e->op == ::Op::SExt ? 4 : 0)) << 8 | AEXT;
+      return e;
+    }
+    return nullptr;
+  }
+  // d takes extension e's operand where every user of e does: e is left without readers
+  RIVR_NOINLINE Inst* fusedExt(Inst* d, u32& form, Inst*& o) {
+    Inst* e = extOperand(d, form, o);
+    if (!e)
+      return nullptr;
+    u32 uf;
+    Inst* uo;
+    auto takes = [&](Inst* u) { return extOperand(u, uf, uo) == e; };
+    for (Inst* u : e->users) {
+      if (u->dead || u->op == ::Op::DbgValue)
+        continue;
+      bool all = takes(u);
+      if (!all && u->op == ::Op::Shl && u->args[0] == e) {
+        all = true;
+        for (Inst* w : u->users)
+          all &= w->dead || w->op == ::Op::DbgValue || takes(w);
+      }
+      if (!all)
+        return nullptr;
+    }
+    return e;
+  }
   RIVR_NOINLINE Inst* fusedCmpShift(Inst* c) {
     if (!isCmp(c->op) || c->args[0]->ty != IT_W)
       return nullptr;
@@ -1067,6 +1131,13 @@ struct Sel : ISel {
       Inst* o = m == b ? a : b;
       u32 rn = reg(m->args[0]), rm = reg(m->args[1]), ro = reg(o);
       putR3(sub ? MSUB : MADD, v(d), rn, rm, ro).aux = low32(d);
+      return;
+    }
+    u32 form;
+    Inst* o;
+    if (Inst* e = fusedExt(d, form, o)) {
+      u32 rn = regN(o), rm = reg(e->args[0]);  // 31 is sp here
+      putR(sub ? SUB : ADD, v(d), rn, rm).imm = form;
       return;
     }
     if (Inst* s = fusedShift(d)) {
