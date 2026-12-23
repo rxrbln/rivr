@@ -749,6 +749,7 @@ struct Opt : OptEpochs {
     for (Block* p : H->preds)
       (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
   }
+  void frequencies(Vec<double>& freq);
   void layout();
   Inst* make(Op op, Inst* a, Inst* b, Block* bb, const Loc& loc);
   static void putAt(Block* b, u32 j, Inst* x) { b->insts.insert(j, x); }

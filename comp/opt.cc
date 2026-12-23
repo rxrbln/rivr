@@ -7824,17 +7824,14 @@ void Opt::loopForest() {
   }
 }
 
-void Opt::layout() {
-  u32 nb = f->blocks.n;
-  if (nb < 3)
-    return;
+// each block's frequency per run of f, in reverse postorder over the forward
+// edges
+void Opt::frequencies(Vec<double>& freq) {
   dominators();
   loopForest();
   postDominators();
   branchProbs();
-  // frequencies in reverse postorder over the forward edges
-  Vec<double> freq;
-  freq.assign(nb, 0);
+  freq.assign(f->blocks.n, 0);
   freq[0] = 1;
   for (Block* b : rpo) {
     if (b->id) {
@@ -7851,6 +7848,14 @@ void Opt::layout() {
     if (loopOfHead[b->id] >= 0)
       freq[b->id] *= 8;
   }
+}
+
+void Opt::layout() {
+  u32 nb = f->blocks.n;
+  if (nb < 3)
+    return;
+  Vec<double> freq;
+  frequencies(freq);
   // the branches' probabilities of tgt[0], in permille plus one (aux),
   // for targets' hints
   for (Block* b : rpo) {

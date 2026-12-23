@@ -19,6 +19,7 @@ const u32 GROWTH = 4000;           // a caller grows to at most this cost
 const u32 HINT_GROWTH = 20000;     // and for 'inline' hints
 const u32 SIZE_SMALL = 8;          // -Os: about what a call sequence costs
 const u32 TINY_SMALL = 5;          // -Oz: only trivial getters/wrappers
+const u32 SPEEDUP = 8;             // a call sequence worth its callee's copy: 1/8 of the time
 const u32 PTR_DEPTH = 4;           // calls an address is followed through
 const u32 SPEC_MAX = 400;          // max callee cost for specialization
 const u32 SPEC_CLONES = 4;         // max specialized clones per callee
@@ -154,6 +155,17 @@ u32 cost(const IRModule& M, IRFunc* f) {
         c += instCost(M, i);
   }
   return c;
+}
+
+// cost of one run of f by its blocks' frequencies, a call the call sequence
+static double timeOf(IRModule& M, IRFunc* f, Vec<double>& freq) {
+  Opt(M, f).frequencies(freq);
+  double t = 0;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead)
+        t += freq[b->id] * (instCost(M, i) + (i->op == Op::Call || i->op == Op::CallInd ? SIZE_SMALL : 0));
+  return t;
 }
 
 struct Binding {
@@ -1544,6 +1556,8 @@ struct Inliner {
       if (opt.changed)
         irCleanup(g);
     };
+    Vec<double> times, freq, calleeFreq;
+    times.assign(M.funcs.n, -1);
     Vec<Inst*> calls;
     Vec<u8> atEntry;
     Vec<u8> inLoop;
@@ -1623,6 +1637,21 @@ struct Inliner {
           calls = std::move(sc);
           atEntry = std::move(se);
         }
+        // larger leaves whose call takes much of the time spent here and in them
+        Vec<u8> pays;
+        pays.resize(calls.n);
+        double time = -1;
+        for (u32 k = 0; k < calls.n && M.level == 2 && !M.size; k++) {
+          u32 t = (u32)calls[k]->imm;
+          if (!isLeaf[t] || costs[t] <= SMALL || costs[t] > 2 * SMALL || !M.funcs[t]->blocks.n)
+            continue;
+          if (time < 0)
+            time = timeOf(M, f, freq);
+          if (times[t] < 0)
+            times[t] = timeOf(M, M.funcs[t], calleeFreq);
+          double n = freq[calls[k]->bb->id];
+          pays[k] = n * SIZE_SMALL * SPEEDUP >= time + n * times[t];
+        }
         bool cyclicValid = false, inlined = false, inlinedInd = false, cleanup = false, devirtDone = false;
         for (u32 ci = 0; ci < calls.n || (inlinedInd && !devirtDone && M.level >= 2);) {
           if (ci == calls.n) {
@@ -1660,7 +1689,7 @@ struct Inliner {
             continue;
           }
           Inst* call = calls[ci];
-          bool entry = atEntry[ci];
+          bool entry = atEntry[ci], paid = ci < pays.n && pays[ci];
           ci++;
           if (call->dead || !call->bb->reachable)
             continue;
@@ -1696,7 +1725,7 @@ struct Inliner {
             once = !M.size && M.level >= 2 && gc <= SITE_MAX && !pinned[g->index] && loopSite();
           // a leaf called in a loop: the -O3 budget (its call is all the overhead)
           bool hot = !M.size && M.level < 3 && !hardHint && !once && gc > SMALL && gc <= 2 * SMALL &&
-                     isLeaf[g->index] && loopSite();
+                     isLeaf[g->index] && (paid || loopSite());
           bool tailLeaf = !M.size && M.level >= 2 && M.level < 3 && !hardHint && !once && !hot &&
                           isLeaf[g->index] && gc <= 3 * SMALL / 2 && isTailCall(call);
           bool soft = g->softInline && g->inlineHint && !g->weak;
