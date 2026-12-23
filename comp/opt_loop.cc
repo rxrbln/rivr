@@ -285,6 +285,34 @@ RIVR_NOINLINE bool Opt::fitsIncrement(Inst* x, u32 b, bool sign, u32 depth) {
   return true;
 }
 
+// The steps of C's signed induction variables do not overflow: their
+// extensions go. Only as lowered is noOvf true of an extension's operands.
+void Opt::signedSteps() {
+  Vec<Inst*> steps;
+  for (Block* bb : f->blocks)
+    for (Inst* i : bb->insts) {
+      if (i->dead || i->op != Op::SExt || !i->noOvf)
+        continue;
+      i->noOvf = false;
+      Inst *x = i->args[0], *p = x->args.n ? x->args[0] : nullptr;
+      if ((x->op != Op::Add && x->op != Op::Sub) || x->ty != IT_W || p->op != Op::Phi || !isC(x->args[1]))
+        continue;
+      if (!steps.n)
+        dominators();
+      bool own = false, ext = true;
+      for (Inst* a : p->args) {
+        own |= a == i;
+        ext &= a == i || a == p || extendedFrom(a, (u32)i->imm, true);
+      }
+      if (own && ext)
+        steps.push(i);
+    }
+  for (Inst* i : steps)
+    replace(i, i->args[0]);
+  if (steps.n)
+    irCleanup(f, false);
+}
+
 // An extension from b bits of an increment that fits b bits is the
 // increment itself (induction counters of narrow types).
 void Opt::boundedIncrements() {
@@ -3732,6 +3760,9 @@ bool Opt::reduceIVs() {
             break;
           phis.push(x);
         }
+      // one round over the loop each: not for many times the registers' number
+      if (phis.n > 8 * M.addr.intRegs)
+        continue;
       bool did = false;
       while (!wait && !did && work[w].next < phis.n) {
         Inst *iv = phis[work[w].next++], *x = ivStepReg(L, iv);

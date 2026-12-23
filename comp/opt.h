@@ -392,6 +392,7 @@ struct Opt : OptEpochs {
   bool guardedBelow(Inst* x, Inst* p, u32 b, bool sign, bool dec, u32 depth);
   bool edgeBelow(Block* blk, u32 k, Inst* v, u32 b, bool sign, bool dec, u32 depth);
   bool fitsIncrement(Inst* x, u32 b, bool sign, u32 depth);
+  void signedSteps();
   void boundedIncrements();
 
   // --- operator strength reduction ---

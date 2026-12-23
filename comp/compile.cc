@@ -2168,6 +2168,10 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     for (IRFunc* f : M.funcs)
       if (f->exported)
         f->noinline = true;
+  if (opt.optLevel)
+    for (IRFunc* f : M.funcs)
+      if (f->blocks.n)
+        signedSteps(M, f);
   if (opt.optLevel && !opt.noInline) {
     u32 firstNew = M.funcs.n;
     inlineCalls(M, !lib, !opt.dumpIr);

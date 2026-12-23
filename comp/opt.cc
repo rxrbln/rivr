@@ -9350,6 +9350,8 @@ void knownZeros(IRModule& m, IRFunc* f) {
   getOpt(m, f).setZeroAbove();
 }
 
+void signedSteps(IRModule& m, IRFunc* f) { getOpt(m, f).signedSteps(); }
+
 void optimize(IRModule& m, IRFunc* f, u32 level) {
   if (!level)
     return;

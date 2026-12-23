@@ -1291,6 +1291,8 @@ void moveEdge(IRFunc* f, Block* p, Block* oldSucc, Block* newSucc);
 Block* decided(Inst* t, i64 v);
 // Switch terminators become compare trees and jump tables (comp/switch.cc)
 void lowerSwitches(IRModule& m, IRFunc* f);
+// before any other transformation
+void signedSteps(IRModule& m, IRFunc* f);
 void optimize(IRModule& m, IRFunc* f, u32 level);
 // inlines calls bottom-up over the call graph (-O1); program: no exported
 // functions besides main, a function called once is inlined at any size
