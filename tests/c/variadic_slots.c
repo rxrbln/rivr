@@ -1,4 +1,4 @@
-// only: x86-64 x32 arm64 i386 ppc x86-64-windows i386-windows
+// only: x86-64 x32 arm64 i386 ppc m68k x86-64-windows i386-windows
 /* a variadic function's variables keep their values: the save area of the registers is a stack
    slot as well */
 // Copyright (C) 2026 René Rebe <rene@exactco.de>

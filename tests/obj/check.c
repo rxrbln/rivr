@@ -235,13 +235,15 @@ __asm__(".globl _start\n.ent _start\n_start:\n br $29, 1f\n1: ldgp $29, 0($29)\n
         " mov $0, $16\n lda $0, 1($31)\n callsys\n.end _start\n");
 #elif defined(__i860__)
 __asm__(".globl _start\n_start:\n call check\n nop\n adds 93,%r0,%r28\n trap %r0,%r0,%r0\n");
+#elif defined(__m68k__)
+__asm__(".globl _start\n_start:\n bsr check\n move.l %d0, %d1\n moveq #1, %d0\n trap #0\n");
 #elif defined(__bfin__)
 // C names have a leading underscore; 12 bytes of argument area
 __asm__(".globl __start\n__start:\n SP += -12;\n call _check;\n P0 = 1 (X);\n EXCPT 0;\n");
 #endif
 
-// gcc copies structures by memcpy also when freestanding (i860)
-#if defined(__i860__)
+// gcc copies structures by memcpy also when freestanding (i860, m68k)
+#if defined(__i860__) || defined(__m68k__)
 __attribute__((optimize("no-tree-loop-distribute-patterns")))
 void* memcpy(void* d, const void* s, unsigned long n) {
   unsigned char* p = d;

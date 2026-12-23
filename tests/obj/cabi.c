@@ -12,7 +12,7 @@
 #endif
 
 // va_start after a result through memory and after structs on the stack, which end the registers
-#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__powerpc__) && !defined(__powerpc64__)
+#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__m68k__) || defined(__powerpc__) && !defined(__powerpc64__)
 #define VARIADIC
 struct Big { long a[4]; };
 struct H3 { double a, b, c; };

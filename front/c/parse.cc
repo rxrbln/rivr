@@ -3519,7 +3519,7 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
     ts.push(types.tcount);
     return;
   }
-  if (T.cc == CC_I386 || T.cc == CC_MS_X64 || T.cc == CC_PPC32)
+  if (T.cc == CC_I386 || T.cc == CC_MS_X64 || T.cc == CC_PPC32 || T.cc == CC_M68K)
     return;
   const bool rv32 = n == "rv32", riscv = rv32 || n == "rv64";
   if (!riscv && n != "arm64" && !unevalDepth)

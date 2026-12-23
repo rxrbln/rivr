@@ -853,7 +853,7 @@ struct Lower {
     if (e->builtin == BI_VASTART) {
       Inst* ap = rval(e->args[0]);
       Inst* save = ap;
-      if (M.cc != CC_I386 && M.cc != CC_MS_X64) {
+      if (M.cc != CC_I386 && M.cc != CC_MS_X64 && M.cc != CC_M68K) {
         if (f->vaSaveSlot == ~0u)
           f->vaSaveSlot = addSlot(M.cc == CC_PPC32 ? 96u : M.cc == CC_AAPCS64 ? 192u : 176u, 16);
         save = slotAt(f->vaSaveSlot);

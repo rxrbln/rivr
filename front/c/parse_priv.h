@@ -4555,7 +4555,7 @@ struct CParser : ConstHooks {
     }
   };
   // functions with '...' can be defined (the others lack Op::VaStart)
-  bool vaDefs() const { return T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64 || T.cc == CC_I386 || T.cc == CC_MS_X64 || T.cc == CC_PPC32; }
+  bool vaDefs() const { return T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64 || T.cc == CC_I386 || T.cc == CC_MS_X64 || T.cc == CC_PPC32 || T.cc == CC_M68K; }
   Expr* cxxLambda(const Loc& l);
   Expr* cxxLambdaExpr(const Loc& l);
   // True if tokens at current position inside '(' look like 'T x = expr'
