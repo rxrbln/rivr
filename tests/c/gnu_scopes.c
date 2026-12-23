@@ -1,4 +1,4 @@
-// GNU C: cleanup, __label__, __auto_type, __typeof_unqual__; digraphs, names with \u, comments
+// GNU C: cleanup, __label__, __auto_type; digraphs, names with \u, comments
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 %:include "rt.h"

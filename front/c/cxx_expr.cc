@@ -908,8 +908,11 @@ Expr* CParser::member(Expr* e, Sym s, const Loc& l) {
     cError(l, "%s has no member '%s'", tn(t), S(s));
   bool vol = t->vol, cnst = e->ty->kind == Type::Ptr ? e->ty->elem->isConst() : e->cConst;
   for (const Member_* x : path) {
-    if (x->bits)
-      return bitMember(e, *x, vol, l);
+    if (x->bits) {
+      e = bitMember(e, *x, vol, l);
+      e->cConst = cnst || x->isConst;
+      return e;
+    }
     e = field(e, vol ? types.volat(x->ty) : x->ty, x->off, l);
     e->sym = x->name;
     e->cRank = x->rank;
@@ -2218,7 +2221,7 @@ Expr* CParser::primary() {
     at++;
     expect(T_LPAREN);
     Vec<Expr*> args;
-    args.push(convert(assignment(), types.ptr(types.tu8), "argument"));
+    args.push(cast(convert(assignment(), types.ptr(types.constOf(types.tvoid)), "argument"), types.ptr(types.tu8)));
     if (accept(T_COMMA)) {
       args.push(convert(assignment(), types.ti32, "argument"));
       if (accept(T_COMMA))

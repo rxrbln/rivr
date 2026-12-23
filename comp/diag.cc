@@ -28,6 +28,9 @@ const WarnInfo warnInfo[W_COUNT] = {
     {"duplicated-branches", true},
     {"use-after-free", true},
     {"attributes", true},
+    {"incompatible-pointer-types", true},
+    {"discarded-qualifiers", true},
+    {"excess-initializers", true},
 };
 
 struct State {

@@ -786,6 +786,7 @@ struct CParser {
     };
     Vec<Item> items;
     Vec<Stmt*> breaks;
+    u32 vm;  // CParser::vmCur where it starts
   };
   Vec<Sw*> ctl;  // the enclosing loops (null) and switches
   struct LabelRef {
@@ -794,7 +795,18 @@ struct CParser {
     bool defined;
     Loc loc;
     u32 number = 0;  // its address
+    u32 vm = 0;      // CParser::vmCur where it is
   };
+  // the declarations of variable-length types in the function, each with the one in whose
+  // scope it is, and the innermost here (0: none); no jump goes into their scopes (6.8.6.1)
+  Vec<u32> vmOuter;
+  u32 vmCur = 0;
+  struct GotoAt {
+    Stmt* label;
+    u32 vm;
+    Loc loc;
+  };
+  Vec<GotoAt> gotos;
   Vec<LabelRef> labels;
   Vec<Pair<Sym, Sym>> localLabels;  // those of blocks (GNU C's __label__), their unique names
   u32 labelNumbers = 0;
@@ -846,7 +858,7 @@ struct CParser {
     Ent* e = bind(p.name, Ent::Var_, p.ty, p.loc);
     e->var = p.var;
     e->rank = p.rank;
-    e->cnst = p.isConst && p.ty->kind != Type::Ptr;
+    e->cnst = p.isConst;
   }
   enum : u8 { IN_STATIC = 1,
               IN_EXTERN = 2,
@@ -892,6 +904,10 @@ struct CParser {
         }
         vi->lenVar = lv;
       }
+  }
+  void vmScope() {
+    vmOuter.push(vmCur);
+    vmCur = vmOuter.n;
   }
   bool variablyModified(Type* t) {
     while (t && !isVla(t) && (t->kind == Type::Ptr || t->kind == Type::Array || t->kind == Type::Fn))
@@ -1167,7 +1183,7 @@ struct CParser {
     Vec<Ent*>& v = kind == Ent::Tag ? tags : names;
     if (v.n <= s)
       v.resize(s + 1);
-    if (kind != Ent::Tag && v[s] && v[s]->depth == depth && !(kind == v[s]->k && (kind == Ent::Func_ || kind == Ent::Var_ || (kind == Ent::Typedef && ty == v[s]->ty))))
+    if (kind != Ent::Tag && v[s] && v[s]->depth == depth && !(kind == v[s]->k && (kind == Ent::Func_ || (kind == Ent::Var_ && (cxx || (v[s]->var && v[s]->var->global))) || (kind == Ent::Typedef && ty == v[s]->ty))))
       cError(l, "redefinition of '%s'", S(s));
     undo.push(Undo{s, kind == Ent::Tag, v[s]});
     v[s] = e;
@@ -2449,6 +2465,19 @@ struct CParser {
     s->ctor = true;
     return s;
   }
+  // C11 6.3.2.1p1: a struct with a const member, also in its members
+  static bool hasConst(const Type* t) {
+    while (t->kind == Type::Array)
+      t = t->elem->plain();
+    if (t->kind != Type::Struct || !t->sd)
+      return false;
+    for (const Member_& m : ((const CStruct*)t->sd)->members)
+      if (m.isConst || hasConst(m.ty->plain()))
+        return true;
+    return false;
+  }
+  bool compatible(Type* x, Type* y) const;
+  void checkPointers(Type* t, Type* f, const char* what, const Loc& l);
   void modifiable(Expr* l) {
     if (!isLval(l) || l->ty->kind == Type::Array)
       cError(l->loc, "not a modifiable lvalue");
@@ -2458,6 +2487,8 @@ struct CParser {
       r = r->a;
     if (r->k == EK::Name && r->var && !r->var->mut)
       cError(l->loc, "assignment to read-only variable");
+    if (!cxx && (l->cConst || l->ty->isConst() || hasConst(l->ty->plain())))
+      cError(l->loc, "assignment to a const object");
   }
   // C11 _Atomic objects (6.2.6.1, 7.17.7): scalars of 1, 2, 4 or 8 bytes whose
   // loads, stores and compound assignments are sequentially consistent
@@ -2885,6 +2916,7 @@ struct CParser {
   bool literalBraces(Type*& t);
   void initOf(Type* t, Init* i);
   void initList(Type* t, Init* i, u32 n, bool braces);
+  void excessInit(bool first);
   void overrides(Expr* lv, Type* t, Init* i, const Loc& l);
   static void setUnion(Init* i, u32 n) {
     if (i->which != (i32)n)

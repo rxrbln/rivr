@@ -539,9 +539,9 @@ part_plain() {
 		pass=$((pass+1))
 	done
 
-	for t in tests/warn/*.rv; do
+	for t in tests/warn/*.rv tests/warn/*.c; do
 		[ -e "$t" ] || continue
-		n=warn-$(basename $t .rv)
+		n=warn-$(basename ${t%.*})
 		case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*) continue ;; esac
 		flags=$(sed -n 's,^// flags: *,,p' $t)
 		rt=

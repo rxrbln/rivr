@@ -745,7 +745,7 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
     return end(num(left, tuintptr(), l));
   }
   case BK_ALIGNED: {
-    Expr* p = convert(assignment(), types.ptr(types.tvoid), "argument");
+    Expr* p = convert(assignment(), types.ptr(types.constOf(types.tvoid)), "argument");
     while (accept(T_COMMA))
       ss.push(effect(assignment()));
     return end(p);

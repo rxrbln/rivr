@@ -2117,6 +2117,7 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
                          d.isRef, d.isRvalRef, d.cnst, defStart, defEnd, pName});
           if (!cxx) {
             Param_& q = ps.back();
+            q.isConst &= d.ty->kind != Type::Array;  // of an array the elements are
             // the arrays' lengths after it may use it
             q.var = A.make<Var>();
             q.var->name = d.name;
@@ -2257,6 +2258,7 @@ void CParser::paramDeclarator(Type* t, bool cnst, Declor& d, bool initRef, bool 
   if (k() == T_IDENT)
     d.name = toks[at++].s;
   d.ty = suffix(t, nullptr, cnst, true, false, &d);
+  d.cnst = cnst;
 }
 
 Expr* CParser::rv(Expr* e) {
@@ -2417,6 +2419,41 @@ Expr* CParser::castRep(Expr* e, Type* t) {
 
 Expr* CParser::convert(Expr* e, Type* t, const char* what) { return as(convertRep(e, t, what), t); }
 
+// C11 6.2.7, as far as types are kept apart here; integers of either sign alike
+bool CParser::compatible(Type* x, Type* y) const {
+  Type *p = x->plain(), *q = y->plain();
+  if (p->kind != q->kind)
+    return false;
+  switch (p->kind) {
+  case Type::Int: return p->bits == q->bits;
+  case Type::Ptr:
+    return x->elem->isConst() == y->elem->isConst() && x->elem->vol == y->elem->vol && compatible(x->elem, y->elem);
+  case Type::Array: return (!x->len || !y->len || x->len == y->len) && compatible(x->elem, y->elem);
+  case Type::Fn:
+    if (p == q)
+      return true;
+    if (!compatible(x->elem, y->elem))
+      return false;
+    if (noproto(x) || noproto(y))
+      return true;
+    for (u32 i = 0; i < x->params.n && x->params.n == y->params.n; i++)
+      if (!compatible(x->params[i], y->params[i]))
+        return false;
+    return x->params.n == y->params.n;
+  default: return p == q;
+  }
+}
+
+// 6.5.16.1: warns where a pointer f becomes the pointer t of another type, or loses a qualifier
+void CParser::checkPointers(Type* t, Type* f, const char* what, const Loc& l) {
+  bool fns = t->kind == Type::Fn && f->kind == Type::Fn;
+  Type *te = t->kind == Type::Ptr ? t->elem : t, *fe = f->kind == Type::Ptr ? f->elem : f;
+  if (te->plain()->kind != Type::Void && fe->plain()->kind != Type::Void && !compatible(te, fe))
+    warnAt(W_INCOMPATIBLE_POINTER, l, "%s: %s from the incompatible %s", what, tn(t), tn(f));
+  else if (!fns && ((fe->isConst() && !te->isConst()) || (fe->vol && !te->vol)))
+    warnAt(W_DISCARDED_QUALIFIERS, l, "%s: %s from a pointer to %s data", what, tn(t), fe->isConst() && !te->isConst() ? "const" : "volatile");
+}
+
 Expr* CParser::convertRep(Expr* e, Type* t, const char* what) {
   e = cxxChosen(e, t);
   if (cxx && t->plain()->kind == Type::Struct && e->ty->plain()->kind == Type::Array)
@@ -2425,6 +2462,8 @@ Expr* CParser::convertRep(Expr* e, Type* t, const char* what) {
   e = rv(e);
   Type *want = t, *f = e->ty->plain();
   t = t->plain();
+  if (!cxx && isPtr(t) && isPtr(f) && want != e->ty && !isNullConst(e))
+    checkPointers(want, e->ty, what, e->loc);
   if (f == t)
     return e;
   if (cxx)
@@ -3805,8 +3844,12 @@ bool CParser::strInit(Type* t, Init* i) {
     expect(T_RBRACE);
   }
   u32 n = cs.n;
-  if (t->len && n > t->len)
-    cError(l, "the string is longer than its array");
+  if (t->len && n > t->len) {
+    if (cxx)
+      cError(l, "the string is longer than its array");
+    warnAt(W_EXCESS_INIT, l, "the string is longer than its array");
+    cs.resize(n = (u32)t->len);
+  }
   if (!t->len || n < t->len)
     cs.push(0u);
   for (u32 c = 0; c < cs.n; c++)
@@ -3907,7 +3950,8 @@ void CParser::initOf(Type* t, Init* i) {
       i->e = zero(t, loc());
     } else {
       initOf(t, i);
-      accept(T_COMMA);
+      for (bool first = true; accept(T_COMMA) && k() != T_RBRACE; first = false)
+        excessInit(first);
     }
     expect(T_RBRACE);
     return;
@@ -3947,6 +3991,21 @@ void CParser::initOf(Type* t, Init* i) {
   }
   initList(t, i, 0, false);
   initValue = {};
+}
+
+// an initializer without an object
+void CParser::excessInit(bool first) {
+  if (cxx)
+    cError(loc(), "too many initializers");
+  if (first)
+    warnAt(W_EXCESS_INIT, loc(), "too many initializers");
+  if (k() == T_LBRACE) {
+    skipBraces();
+    return;
+  }
+  unevalDepth++;
+  assignment();
+  unevalDepth--;
 }
 
 // from subobject n on; within the braces of an object around it, or after a
@@ -4014,8 +4073,10 @@ void CParser::initList(Type* t, Init* i, u32 n, bool braces) {
       }
       while (cxx && t->kind == Type::Struct && n < max && !takesInit(((CStruct*)t->sd)->members[n]))
         n++;
-      if (n >= max)
-        cError(loc(), "too many initializers");
+      if (n >= max) {
+        excessInit(n++ == max);
+        continue;
+      }
       if (t->kind == Type::Struct && t->sd->isUnion)
         setUnion(i, n);
       if (cxx && t->kind == Type::Struct && ((CStruct*)t->sd)->members[n].isRef) {
@@ -4423,6 +4484,9 @@ void CParser::define(Declor& d, const Spec& sp) {
   fn = f;
   jumps = false;
   labels.clear();
+  gotos.clear();
+  vmOuter.clear();
+  vmCur = 0;
   hoisted.clear();
   bitRefs.clear();
   u32 mark = enter();
@@ -4471,6 +4535,14 @@ void CParser::define(Declor& d, const Spec& sp) {
   for (LabelRef& r : labels)
     if (!r.defined)
       cError(r.loc, "the label '%s' is not defined", S(r.name));
+  for (LabelRef& r : labels)
+    for (u32 g = 0; r.vm && g < gotos.n; g++) {
+      u32 vm = gotos[g].vm;
+      while (gotos[g].label == r.label && vm > r.vm)
+        vm = vmOuter[vm - 1];
+      if (gotos[g].label == r.label && vm != r.vm)
+        cError(gotos[g].loc, "a jump into the scope of a variable-length type");
+    }
   // a jump may enter any block, so variables are in memory until the
   // optimizer gives them values again
   if (jumps)
@@ -4741,8 +4813,10 @@ void CParser::declaration(Vec<Stmt*>* out) {
       Spec tsp = dsp;
       attributes(&tsp);
       d.ty = typedefType(d.ty, tsp, d.loc);
-      if (out)
+      if (out && vlaTypes.n && variablyModified(d.ty)) {
+        vmScope();
         materializeVla(d.ty, *out, d.loc);
+      }
       if (cxx && d.ty->plain() == sp.ty->plain() && d.ty->plain()->kind == Type::Struct) {
         CStruct* cs = (CStruct*)d.ty->plain()->sd;
         if (std::string_view(S(cs->name)) == "anonymous") {
@@ -4969,7 +5043,8 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   x->var = v;
   if (v->ty->kind == Type::Array && !v->ty->len && d.ty->kind == Type::Array)
     v->ty = d.ty;
-  if (!(d.ty->kind == Type::Array && !d.ty->len) && d.ty->size() != v->ty->size())
+  bool here = !cxx && old && old->var == v;  // declared in this file, whose struct types are not another file's
+  if ((!(d.ty->kind == Type::Array && !d.ty->len) && d.ty->size() != v->ty->size()) || (here && !compatible(d.ty, v->ty)))
     cError(d.loc, "'%s' is declared with another type", S(d.name));
   // the type as declared here, with the length known from before
   Ent* e = nullptr;
@@ -5167,6 +5242,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
       cError(d.loc, "variable-length array cannot be '_Thread_local'");
     if (k() == T_ASSIGN)
       cError(d.loc, "variable-length array cannot have an initializer");
+    vmScope();
     materializeVla(d.ty, out, d.loc);
     Var* spVar = newVar(strtab.internf("__vla_sp_%u", statics++), types.ptr(types.tvoid), d.loc);
     Expr* saveCall = mk(EK::Call, types.ptr(types.tvoid), d.loc);
@@ -5191,6 +5267,8 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     e->var = v;
     return;
   }
+  if (vlaTypes.n && variablyModified(d.ty))
+    vmScope();
   materializeVla(d.ty, out, d.loc);
   if (cxx && sp.isAuto && !autoInit) {
     // C++11 auto variable type deduction
@@ -5575,7 +5653,7 @@ bool CParser::declAt(u32 i) {
 Stmt* CParser::block(bool scope) {
   Stmt* b = mkS(SK::Block, loc());
   expect(T_LBRACE);
-  u32 mark = scope ? enter() : 0, outerLabels = localLabels.n;
+  u32 mark = scope ? enter() : 0, outerLabels = localLabels.n, outerVm = vmCur;
   Vec<Stmt*> ss;
   while (acceptKey(K___label__)) {
     do {
@@ -5652,6 +5730,7 @@ Stmt* CParser::block(bool scope) {
   b->end = loc();
   at++;
   localLabels.resize(outerLabels);
+  vmCur = outerVm;
   if (scope)
     leave(mark);
   b->body = A.slice(ss);
@@ -5673,6 +5752,7 @@ void CParser::statement(Vec<Stmt*>& out) {
     if (r.defined)
       cError(l, "the label '%s' is already defined", S(r.name));
     r.defined = true;
+    r.vm = vmCur;
     r.label->loc = l;
     out.push(r.label);
     at += 2;
@@ -5921,6 +6001,8 @@ void CParser::statement(Vec<Stmt*>& out) {
           cError(l, "a second 'default'");
     }
     expect(T_COLON);
+    if (sw->vm != vmCur)
+      cError(l, "the switch jumps into the scope of a variable-length type");
     sw->items.push(it);
     out.push(it.label);
     if (k() != T_RBRACE) {
@@ -5970,6 +6052,7 @@ void CParser::statement(Vec<Stmt*>& out) {
     }
     Sym s = ident("a label");
     out.push(jump(labelRef(s, l).label, l));
+    gotos.push(GotoAt{out.back()->then_, vmCur, l});
     expect(T_SEMI);
     return;
   }
@@ -6062,6 +6145,8 @@ void CParser::statement(Vec<Stmt*>& out) {
             fn->ty = types.fn(fn->ret, fn->ty->params);
             curCxxFn->autoRet = false;
           }
+          if (!cxx && fn->ret->kind == Type::Void && e->ty->kind != Type::Void)
+            cError(l, "a value returned from a void function");
           if (fn->ret->kind == Type::Void)
             out.push(effect(e));
           else if (cxx && curCxxFn && curCxxFn->retRef)
@@ -6142,6 +6227,7 @@ void CParser::switchStmt(Vec<Stmt*>& out) {
     cError(l, "a switch on %s", tn(e->ty));
   Sw sw;
   sw.ty = e->ty->plain();
+  sw.vm = vmCur;
   ctl.push(&sw);
   Stmt* body = one();
   ctl.pop();
