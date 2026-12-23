@@ -36,6 +36,30 @@ struct Out {
   };
 };
 
+// naming an instance in a declaration defines it no more than a pointer does
+template <class T>
+struct Wrap {};
+template <class T>
+struct Expr {
+  int v;
+  Expr<Wrap<T>> operator+() const { return {v + 1}; }
+  Bad<T> never(Bad<T>);
+  typedef Bad<T> Name;
+};
+template <class T>
+struct Late;
+template <class T>
+Late<T> late(T t);
+template <class T>
+struct Late {
+  T v;
+  int get() const { return v; }
+};
+template <class T>
+Late<T> late(T t) {
+  return {t};
+}
+
 int main() {
   I(ptr((Der<int>*)nullptr));
   I(ptr((Other*)nullptr));
@@ -52,5 +76,8 @@ int main() {
   Bad<Other>* bad = nullptr;
   Bad<Other>* same = bad;
   I(same == bad);
+  Expr<int> e{1};
+  I((+(+e)).v + sizeof(Expr<char>));
+  I(late(5).get());
   NL;
 }

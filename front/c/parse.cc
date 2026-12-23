@@ -301,14 +301,10 @@ Ent* CParser::cxxTmplIdType(Ent* e, u32 n, u32* afterOff, bool* outSplitGt) {
   const u32 startAt = at;
   Vec<CxxTmplArg> targs;
   parseTemplateArgs(targs, ct ? &ct->params : &e->atmpl->params);
-  if (ct) {
-    bool fwdOnly = pendingGt || k() == T_COMMA || k() == T_GT || k() == T_SHR ||
-                   k() == T_STAR || k() == T_AMP || k() == T_ANDAND ||
-                   (curClass && curClass->instantiating && (k() == T_SEMI || (k() == T_IDENT && !key())));
-    e = instantiateClassTmpl(ct, targs, toks[startAt - 1].loc, fwdOnly)->selfEnt;
-  } else {
+  if (ct)
+    e = instantiateClassTmpl(ct, targs, toks[startAt - 1].loc, true)->selfEnt;
+  else
     e = instantiateAliasTmpl(e->atmpl, targs, toks[startAt - 1].loc);
-  }
   if (afterOff)
     *afterOff = n + 1 + at - startAt;
   if (outSplitGt)
@@ -6690,6 +6686,8 @@ const char* CParser::tokToOpName(u16 op) {
   case T_AMP: return "operator&";
   case T_PIPE: return "operator|";
   case T_CARET: return "operator^";
+  case T_TILDE: return "operator~";
+  case T_BANG: return "operator!";
   case T_PLUSEQ: return "operator+=";
   case T_MINUSEQ: return "operator-=";
   case T_STAREQ: return "operator*=";

@@ -100,13 +100,13 @@ void CParser::members(CStruct* d, bool structPacked) {
 }
 
 Expr* CParser::unary(Tok op, Expr* e, const Loc& l) {
-  if (cxx) {
-    const char* on = op == T_MINUS ? "operator-" : op == T_BANG ? "operator!"
-                                               : op == T_TILDE  ? "operator~"
-                                                                : nullptr;
-    if (on)
-      if (Expr* ov = cxxOperator(on, &e, 1, l, op))
-        return ov;
+  if (cxx)
+    if (Expr* ov = cxxOperator(tokToOpName(op), &e, 1, l, op))
+      return ov;
+  if (op == T_PLUS) {
+    if (e->ty->kind == Type::Struct && !complexElemOf(e->ty) && !wideOf(e->ty))
+      cError(l, "invalid operand %s", tn(e->ty));
+    return complexElemOf(e->ty) || wideOf(e->ty) ? rv(e) : promote(e);
   }
   if (wideOf(e->ty))
     return wideUnary(op, e, l);
@@ -827,11 +827,7 @@ Expr* CParser::unaryExpr() {
       r.number = ++labelNumbers;
     return cast(num(r.number, tuintptr(), l), types.ptr(types.tvoid));
   }
-  case T_PLUS: {
-    at++;
-    Expr* e = castExpr();
-    return complexElemOf(e->ty) || wideOf(e->ty) ? rv(e) : promote(e);
-  }
+  case T_PLUS:
   case T_MINUS:
   case T_TILDE:
   case T_BANG: {
