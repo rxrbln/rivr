@@ -23,7 +23,7 @@ check() {
 compile() {
 	what=$1
 	shift
-	(ulimit -t 6; "${RIVR:-build/rivr}" "$@" -c "$d/k.c" -o "$d/k.o") 2> "$d/err" && return
+	(ulimit -t 6; "${RIVR:-build/rivr}" "$@" -c "$d/${src:-k.c}" -o "$d/k.o") 2> "$d/err" && return
 	echo "FAIL scaling $*: $what"
 	fails=1
 }
@@ -72,5 +72,20 @@ awk 'BEGIN {
 	for (i = 0; i < 80000; i++) print "  if ((a * " 2 * i + 3 " ^ b) == " i ") { g(b + " i "); k(b); return; }"
 	print "  g(b - 1);\n  k(b);\n}" }' > "$d/k.c"
 compile "a frame for a chain of blocks" -O1 --target ppc
+# tables of addresses that initializers fill
+cat > "$d/k.cc" <<'C'
+int x;
+template <int K> struct Table {
+  const int* p[200000];
+  Table() {
+    for (int i = 0; i < 200000; i++)
+      p[i] = &x;
+  }
+};
+Table<0> a;
+Table<1> b;
+C
+src=k.cc
+compile "addresses stored by initializers" -O2
 [ $fails = 0 ] && echo "scaling passed"
 exit $fails

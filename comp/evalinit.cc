@@ -35,7 +35,9 @@ struct Obj {
   u32 idx = 0;  // of the global or function
   u64 size = 0;
   Vec<u8> data;
+  // addresses stored in it: no two overlap, so at most one starts in each word
   Vec<Ptr> ptrs;
+  Vec<u32> inWord;  // by word: the one that starts in it, index + 1
 };
 
 struct Eval {
@@ -83,7 +85,7 @@ struct Eval {
       objs[k - 1].data[i] = G.data[i];
     for (const GlobalRef& r : G.refs) {
       const u32 to = r.func ? func(r.index) : global(r.index);
-      objs[k - 1].ptrs.push(Ptr{r.off, Val{r.addend, to}});
+      putPtr(objs[k - 1], Ptr{r.off, Val{r.addend, to}});
     }
     return k;
   }
@@ -101,16 +103,35 @@ struct Eval {
       return nullptr;
     return &o;
   }
+  void putPtr(Obj& o, const Ptr& p) {
+    if (!o.inWord.n)
+      o.inWord.assign((u32)(o.size / word) + 1, 0);
+    o.ptrs.push(p);
+    o.inWord[(u32)(p.off / word)] = o.ptrs.n;
+  }
+  // f(index of an address) for those that [off, off + n) overlaps until it is false
+  template <class F>
+  bool eachPtr(const Obj& o, u64 off, u64 n, F f) {
+    if (!o.ptrs.n || !n)
+      return true;
+    for (u64 w = (off < word ? 0 : off - word + 1) / word; w <= (off + n - 1) / word; w++)
+      if (u32 k = o.inWord[(u32)w])
+        if (o.ptrs[k - 1].off < off + n && o.ptrs[k - 1].off + word > off && !f(k - 1))
+          return false;
+    return true;
+  }
+  static bool within(const Ptr& p, u64 off, u64 n, u32 word) { return p.off >= off && p.off + word <= off + n; }
   // the addresses that [off, off + n) overlaps go; false if one only partly
   bool dropPtrs(Obj& o, u64 off, u64 n) {
-    u32 w = 0;
-    for (const Ptr& p : o.ptrs)
-      if (p.off + word <= off || p.off >= off + n)
-        o.ptrs[w++] = p;
-      else if (p.off < off || p.off + word > off + n)
+    return eachPtr(o, off, n, [&](u32 k) {
+      if (!within(o.ptrs[k], off, n, word))
         return false;
-    o.ptrs.resize(w);
-    return true;
+      o.inWord[(u32)(o.ptrs.back().off / word)] = k + 1;
+      o.inWord[(u32)(o.ptrs[k].off / word)] = 0;
+      o.ptrs[k] = o.ptrs.back();
+      o.ptrs.pop();
+      return true;
+    });
   }
   bool load(const Inst* i, const Val& a, Val& r) {
     const u32 n = i->size;
@@ -118,11 +139,13 @@ struct Eval {
     if (!o || i->vol || n > 8 || !n)
       return false;
     const u64 off = (u64)a.v;
-    for (const Ptr& p : o->ptrs)
-      if (p.off < off + n && p.off + word > off) {
-        r = p.to;
-        return p.off == off && n == word && !isFloatTy(i->ty);
-      }
+    bool whole = true, none = eachPtr(*o, off, n, [&](u32 k) {
+                         r = o->ptrs[k].to;
+                         whole = o->ptrs[k].off == off && n == word && !isFloatTy(i->ty);
+                         return false;
+                       });
+    if (!none)
+      return whole;
     u64 v = 0;
     for (u32 j = 0; j < n; j++)
       v |= (u64)o->data[(u32)off + (M.bigEndian ? n - 1 - j : j)] << (8 * j);
@@ -135,7 +158,7 @@ struct Eval {
     if (!o || i->vol || n > 8 || !n || !dropPtrs(*o, (u64)a.v, n) || (x.obj && n != word))
       return false;
     if (x.obj)
-      o->ptrs.push(Ptr{(u64)a.v, x});
+      putPtr(*o, Ptr{(u64)a.v, x});
     for (u32 j = 0; j < n; j++)
       o->data[(u32)a.v + (M.bigEndian ? n - 1 - j : j)] = x.obj ? 0 : (u8)((u64)x.v >> (8 * j));
     return true;
@@ -154,19 +177,18 @@ struct Eval {
     Vec<Ptr> ptrs;
     for (u64 j = 0; j < n; j++)
       bytes.push(from->data[(u32)((u64)s.v + j)]);
-    for (const Ptr& p : from->ptrs) {
-      if (p.off + word <= (u64)s.v || p.off >= (u64)s.v + n)
-        continue;
-      if (p.off < (u64)s.v || p.off + word > (u64)s.v + n)
-        return false;
-      ptrs.push(Ptr{p.off - (u64)s.v + (u64)d.v, p.to});
-    }
+    if (!eachPtr(*from, (u64)s.v, n, [&](u32 k) {
+          const Ptr& p = from->ptrs[k];
+          ptrs.push(Ptr{p.off - (u64)s.v + (u64)d.v, p.to});
+          return within(p, (u64)s.v, n, word);
+        }))
+      return false;
     if (!dropPtrs(*to, (u64)d.v, n))
       return false;
     for (u64 j = 0; j < n; j++)
       to->data[(u32)((u64)d.v + j)] = bytes[(u32)j];
     for (const Ptr& p : ptrs)
-      to->ptrs.push(p);
+      putPtr(*to, p);
     return true;
   }
   bool fill(const Val& d, const Val& x, const Val& len) {
@@ -200,12 +222,8 @@ struct Eval {
       Obj* o = at(c, 1, false);
       if (!o)
         return false;
-      u64 lim = o->data.n;
-      for (const Ptr& p : o->ptrs)
-        if (p.off + word > (u64)c.v && p.off < lim)
-          lim = p.off;
-      for (; (u64)c.v < lim; c.v++, steps++) {
-        if (steps > STEPS)
+      for (; (u64)c.v < o->data.n; c.v++, steps++) {
+        if (steps > STEPS || !eachPtr(*o, (u64)c.v, 1, [](u32) { return false; }))
           return false;
         if (!o->data[(u32)c.v]) {
           r.push(Val{c.v - a[0].v, 0});
@@ -228,6 +246,7 @@ struct Eval {
       o.live = false;
       o.data.reset();
       o.ptrs.reset();
+      o.inWord.reset();
       return ok;
     }
     return false;
