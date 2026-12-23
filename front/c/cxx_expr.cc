@@ -2642,12 +2642,26 @@ Expr* CParser::cxxBindRef(Expr* arg, Type* targetTy, bool isConstRef, Vec<Stmt*>
     cxxEnsureFuncDefined(((CStruct*)targetTy->sd)->dtorFn);
     return addrOf(val, types.ptr(targetTy));
   }
+  if (!extendLife && val->cXval && cxxMadeIn(val))
+    return addrOf(val, types.ptr(targetTy));
   if (extendLife)
     return addrOf(nameOf(cxxKeepTemp(val, pre, l), l), types.ptr(targetTy));
   Var* tmp = newVar(strtab.internf("__reftmp_%u", statics++), targetTy, l);
   tmp->mem = true;
   pre.push(let(tmp, val, l));
   return addrOf(nameOf(tmp, l), types.ptr(targetTy));
+}
+
+// whether e is a block that makes the object it has the value of
+bool CParser::cxxMadeIn(const Expr* e) {
+  if (e->k != EK::Block || !e->st || e->st->full || !e->st->body.n)
+    return false;
+  const Expr* v = e->st->body[e->st->body.n - 1]->e;
+  if (v && v->k == EK::Name && !v->fn)
+    for (const Stmt* s : e->st->body)
+      if (s->k == SK::Let && s->var == v->var)
+        return true;
+  return false;
 }
 
 // a variable of the scope of out for the temporary val
@@ -4144,7 +4158,8 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
   }
   bool isMut = false, noexc = false;
   u32 noexcTok = 0;
-  while (key() == K_mutable || key() == K_constexpr || key() == K_consteval || key() == K_noexcept) {
+  Spec osp;
+  while (key() == K_mutable || key() == K_constexpr || key() == K_consteval || key() == K_noexcept || key() == K___attribute__) {
     if (key() == K_mutable)
       isMut = true;
     else if (key() == K_noexcept) {
@@ -4153,6 +4168,9 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
       noexcTok = noexc ? 0 : at + 1;
       if (!noexc)
         skipParens();
+      continue;
+    } else if (key() == K___attribute__) {
+      attributes(&osp);
       continue;
     }
     at++;
@@ -4315,7 +4333,6 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
     Type* rty = retTy ? retTy : types.tvoid;
     Type* rAst = full(rty, retConst, retRef, retRval);
     dc.ty = fnTypeOf(types.fn(rAst, paramTys));
-    Spec osp;
     osp.inl = true;
     CxxFunc* cf = cxxDeclareFunc(dc, osp, lam->scope, lam, MK_METHOD, 0);
     if (!retTy)

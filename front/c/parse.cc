@@ -125,7 +125,7 @@ void CParser::cxxKeepEnv(CStruct* d) {
   d->env = A.make<Vec<Pair<Sym, Ent*>>>();
   for (u32 i = hidden.n ? hidden.back() : outerUndo; i < undo.n; i++) {
     const Ent* e = (undo[i].tag ? tags : names)[undo[i].s];
-    if (!e || (!e->depth && !e->outer))
+    if (!e || (e->depth <= 1 && !e->outer))
       continue;
     Ent* c = outer(e);
     if (e->valPack) {
@@ -4087,7 +4087,10 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
   auto object = [&](Expr* e) {
     Var* v = newVar(0, t->plain(), l);
     v->mem = true;
-    initPre.push(let(v, e, l));
+    const bool parts = cxxOmits(e);
+    initPre.push(let(v, parts ? nullptr : e, l));
+    if (parts)
+      cxxInitAs(nameOf(v, l), e, l, initPre);
     return nameOf(v, l);
   };
   if (i->e) {
@@ -4125,6 +4128,7 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
   Expr* e = zero(t, l);
   bool flex = flexInit;
   Vec<Pair<const Member_*, Expr*>> late;  // bit-fields with values of run time, and bases
+  Vec<Sym> byObj;                         // members whose default initializers use others
   i->order();
   for (u32 n = 0; n < (cxx && !d->isUnion ? d->members.n : i->len); n++) {
     const Member_& x = d->members[n];
@@ -4135,7 +4139,8 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
       if (cxxInitUsesObj(d, x)) {
         if (!i->sub.n)
           return zero(t, l);  // the default constructor's work
-        cError(l, "'%s' is initialized by other members, not supported next to given values", S(x.name));
+        byObj.push(n);
+        continue;
       }
       MemberInitScope scope(*this, d, x);
       if (accept(T_ASSIGN)) {
@@ -4193,6 +4198,7 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
         }
     }
   }
+  e->names = A.slice(byObj);
   if (!late.n)
     return e;
   Expr* v = object(e);
@@ -5238,7 +5244,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     if (d.ty->plain()->kind == Type::Struct) {
       CStruct* cs = (CStruct*)d.ty->plain()->sd;
       v->mem = true;
-      if (!cs->copyCtor && !cs->moveCtor) {
+      if (!cs->copyCtor && !cs->moveCtor && !cxxMadeIn(ie)) {
         out.push(let(v, rv(ie), d.loc));
       } else {
         out.push(let(v, nullptr, d.loc));
@@ -5486,7 +5492,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
         }
       } else {
         Expr* ie = assignment();
-        if (ie->ty->plain() == cs->ty && !cs->copyCtor && !cs->moveCtor) {
+        if (ie->ty->plain() == cs->ty && !cs->copyCtor && !cs->moveCtor && !cxxMadeIn(ie)) {
           out.push(let(v, rv(ie), d.loc));
         } else {
           out.push(let(v, nullptr, d.loc));

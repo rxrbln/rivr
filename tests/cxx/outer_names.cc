@@ -88,6 +88,30 @@ int braces(long) {
   return 5;
 }
 
+// a class of the file, not another's member of its name
+struct Item {
+  int v;
+};
+struct Box {
+  struct Item {
+    int w;
+  };
+};
+int items(Item* p) {
+  struct L {
+    int get(Item* q) {
+      Item* r = q;
+      return r->v;
+    }
+  };
+  auto add = [&](const Item& a, Item* b) __attribute__((noinline)) -> int { return a.v + b->v; };
+  auto twice = [&](auto& self, int n) -> int {
+    Item i{n};
+    return n ? add(i, p) + self(self, n - 1) : 0;
+  };
+  return L().get(p) + twice(twice, 2);
+}
+
 int main() {
   {
     S<char, short> s(1, 2);
@@ -104,5 +128,8 @@ int main() {
   I((S<short, char*>().f(4)));
   I((Seq<1, 2, 3>().sum()));
   I(braces<One>(0));
+  NL;
+  Item it{7};
+  I(items(&it));
   NL;
 }

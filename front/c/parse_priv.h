@@ -1226,7 +1226,7 @@ struct CParser {
   void endNamed();
   void namedReturn(Var* v, Stmt* copy, Stmt* ret);
   u32 enter() {
-    if (!depth++)
+    if (depth++ == 1)  // (that of the file)
       outerUndo = undo.n;
     return undo.n;
   }
@@ -4010,6 +4010,7 @@ struct CParser {
     CxxFunc* ctor = nullptr;  // where the conversion chose it
   };
   SymMap<TempArgs*> tempArgs;  // by the variable's name
+  static bool cxxMadeIn(const Expr* e);
   bool cxxInitFrom(CStruct* d, Expr* objPtr, Expr* e, const Loc& l, Vec<Stmt*>& out, bool isBaseSubobj = false, Expr* vtt = nullptr);
   // a temporary t of the initializer init, after the statements ss
   Expr* cxxTempInit(Type* t, Expr* init, Vec<Stmt*>& ss, const Loc& l) {

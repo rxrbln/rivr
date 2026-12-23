@@ -3519,17 +3519,20 @@ bool CParser::cxxTempAt(u32 i) {
 
 // an element or member e of an initializer that is not given but has a constructor
 bool CParser::cxxOmitted(Type* t, Expr* e) {
-  if (e && e->k == EK::StructLit)
+  if (e && e->k == EK::StructLit) {
+    if (e->names.n)
+      return false;
     for (Expr* a : e->args)
       if (a)
         return false;
+  }
   return (!e || e->k == EK::StructLit) && cxxNeedsMemberCtor(t->plain());
 }
 bool CParser::cxxOmits(Expr* e) {
   if (!e || (e->k != EK::ArrayLit && e->k != EK::StructLit))
     return false;
   Type* t = e->ty->plain();
-  if (cxxOmitted(t, e))
+  if (cxxOmitted(t, e) || (e->k == EK::StructLit && e->names.n))
     return true;
   if (t->kind == Type::Array && e->args.n < t->len && cxxOmitted(t->elem, nullptr))
     return true;
@@ -3637,6 +3640,13 @@ void CParser::cxxInitAs(Expr* dst, Expr* e, const Loc& l, Vec<Stmt*>& to) {
     for (u32 k = 0; k < e->args.n; k++)
       if (e->args[k] || !cs->isUnion)
         part(field(dst, cs->fields[k].ty, cs->fields[k].off, l), e->args[k], k);
+    if (e->names.n) {
+      SaveVal<Var*> obj(thisVar, newVar(0, types.ptr(t), l));
+      SaveVal<CStruct*> cls(curClass, cxxClassOf(t));
+      out.push(let(thisVar, addrOf(dst, thisVar->ty), l));
+      for (u32 k : e->names)
+        cxxEmitMemberDefInit(curClass->members[k], memberField(dst, curClass->members[k], l), out, l);
+    }
   } else if (t->kind == Type::Array && (isLval(e) || e->cXval)) {
     Var* src = newVar(strtab.internf("__src_%u", statics++), types.ptr(t), l);
     out.push(let(src, addrOf(e, types.ptr(t)), l));
