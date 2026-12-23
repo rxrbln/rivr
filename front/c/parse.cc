@@ -3494,7 +3494,7 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
     return;
   }
   const bool rv32 = n == "rv32", riscv = rv32 || n == "rv64";
-  if (!riscv && n != "arm64")
+  if (!riscv && n != "arm64" && !unevalDepth)
     cError(l, "calls of functions with '...' are not supported on %s yet", T.name);
   for (u32 i = np; i < av.n; i++) {
     // RISC-V psABI: variadic floats in the integer registers, also those of structs,
