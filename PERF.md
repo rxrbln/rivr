@@ -2654,9 +2654,23 @@ built on the machine. The cycles of one binary move by up to 3% between runs
 | zstd 1.6.0 `-d` | -4.4% | -4.3% | +1.0% | +0.3% | +1.5% | -0.9% | -2.8% | -4.3% | +17.4% |
 | zstd 1.6.0 `-3` | -2.8% | -4.3% | -4.0% | -0.4% | -0.8% | -4.2% | -3.7% | -5.3% | +17.4% |
 
-On the X1E rivr's instructions against gcc's are now bzip2 -2.6%, Lua +2.1%
-(+5.9%), PCRE2 -4.7% (+1.6%), SQLite -3.5%, zstd `-d` +3.9% (+9.4%), zstd
-`-3` -1.0%.
+On the X1E rivr's instructions against gcc's were bzip2 -2.6%, Lua +2.1%
+(+5.9% at c0e68381f), PCRE2 -4.7% (+1.6%), SQLite -3.5%, zstd `-d` +3.9%
+(+9.4%), zstd `-3` -1.0%. With absolute jump tables and the extended
+register operands of add and sub (34c5c28c4, 2026-12-24, one run next to
+432ca1a9e's code, x86-64 unchanged):
+
+| X1E, against gcc | instructions, 432ca1a9e | 34c5c28c4 | cycles, 432ca1a9e | 34c5c28c4 |
+|---|---:|---:|---:|---:|
+| bzip2 `-9` | -2.6% | -2.7% | +2.3% | +3.5% |
+| Lua 5.5.1 | +2.1% | -0.5% | -2.8% | +0.6% |
+| PCRE2 10.50 | -4.7% | -6.2% | -2.0% | -4.7% |
+| SQLite 3.54.1 | -3.5% | -4.2% | +0.5% | +0.5% |
+| zstd 1.6.0 `-d` | +3.9% | +3.9% | -2.0% | -1.1% |
+| zstd 1.6.0 `-3` | -1.0% | -1.6% | +3.1% | -1.5% |
+
+Lua's cycles are within the machine's spread (a second pair: 2267M and
+2280M).
 
 Lua on the E-core is the one loss: c0e68381f's binary ran 2581M cycles (2570M
 to 2607M in three runs), the frame commit's 2785M with the same instructions
