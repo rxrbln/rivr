@@ -312,174 +312,68 @@ void CParser::parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* 
         return (*expectedParams)[j].isType;
     return i < expectedParams->n ? (*expectedParams)[i].isType : isType();
   };
-  for (u32 idx = 0;; idx++) {
-    u32 argEnd = 0;
-    // Check for pack expansion: <pattern>...
-    {
-      u32 scan = at, ang = 0, par = 0;
-      u32 ellPos = 0;
-      while (scan < toks.n) {
-        u16 tk = toks[scan].k;
-        if (tk == T_LPAREN || tk == T_LBRACK)
-          par++;
-        else if ((tk == T_RPAREN || tk == T_RBRACK) && par > 0)
-          par--;
-        else if (par == 0) {
-          if (tk == T_LT)
-            ang++;
-          else if (tk == T_GT) {
-            if (ang == 0)
-              break;
-            ang--;
-          } else if (tk == T_SHR) {
-            if (ang == 0)
-              break;
-            if (ang == 1)
-              break;
-            ang -= 2;
-          } else if (tk == T_COMMA && ang == 0) {
-            break;
-          }
-        }
-        scan++;
+  do {
+    const u32 s = at, end = cxxTmplArgEnd(at);
+    if (std::string_view(S(toks[s].s)) == "__integer_pack" && toks[s].k == T_IDENT && k(1) == T_LPAREN && toks[end - 1].k == T_ELLIPSIS) {
+      at += 2;
+      const i64 n = constInt("__integer_pack");
+      at = end;
+      Type* it = nullptr;
+      if (expectedParams && expectedParams->n) {
+        const CxxTmplParam& ep = (*expectedParams)[expectedParams->n - 1];
+        const Ent* te = !ep.valTy && ep.depTyParam ? cxxLookupName(ep.depTyParam) : nullptr;
+        it = te ? te->ty : ep.valTy;
       }
-      argEnd = scan;
-      if (ang == 0 && scan > at && toks[scan - 1].k == T_ELLIPSIS)
-        ellPos = scan - 1;
-      if (ellPos) {
-        if (toks[at].k == T_IDENT && std::string_view(S(toks[at].s)) == "__integer_pack" &&
-            at + 1 < ellPos && toks[at + 1].k == T_LPAREN) {
-          at += 2;
-          i64 n = constInt("__integer_pack");
-          expect(T_RPAREN);
-          expect(T_ELLIPSIS);
-          Type* it = nullptr;
-          if (expectedParams && expectedParams->n) {
-            const CxxTmplParam& ep = (*expectedParams)[expectedParams->n - 1];
-            if (ep.valTy)
-              it = ep.valTy;
-            else if (ep.depTyParam)
-              if (Ent* te = cxxLookupName(ep.depTyParam))
-                it = te->ty;
-          }
-          if (!it)
-            it = tuintptr();
-          for (i64 ii = 0; ii < n; ii++) {
-            CxxTmplArg a;
-            a.isType = false;
-            a.val = ii;
-            a.valTy = it;
-            args.push(a);
-          }
-          if (!accept(T_COMMA)) {
-            consumeTemplateGt();
-            return;
-          }
-          continue;
-        }
-        Vec<Pair<Sym, Ent*>> packs;
-        u32 packLen = 0;
-        bool foundPack = false;
-        for (u32 p = at; p < ellPos; p++) {
-          if (toks[p].k == T_IDENT && !(toks[p].s < kw.n && kw[toks[p].s])) {
-            Ent* pe = cxxLookupName(toks[p].s);
-            if (pe && pe->k == Ent::Pack) {
-              bool dup = false;
-              for (const auto& x : packs)
-                if (x.first == toks[p].s) {
-                  dup = true;
-                  break;
-                }
-              if (!dup) {
-                packs.push(makePair(toks[p].s, pe));
-                if (!foundPack) {
-                  packLen = pe->packElems ? pe->packElems->n : 0;
-                  foundPack = true;
-                }
-              }
-            }
-          }
-        }
-        if (foundPack) {
-          u32 patStart = at;
-          for (u32 pi = 0; pi < packLen; pi++) {
-            TokPos saved = savePos();
-            u32 mark = enter();
-            for (const auto& pk : packs)
-              if (pk.second->packElems && pi < pk.second->packElems->n)
-                cxxBindTmplArg(pk.first, (*pk.second->packElems)[pi], toks[patStart].loc);
-            at = patStart;
-            pendingGt = false;
-            CxxTmplArg a;
-            u32 aidx = args.n;
-            bool wantType = paramIsType(aidx);
-            if (wantType) {
-              a.isType = true;
-              bool savedInTmpl = inTmplArg;
-              inTmplArg = false;
-              part(a, typeId());
-              inTmplArg = savedInTmpl;
-              if (depSig && cxxDependent(a))
-                a.ty = cxxDots(full(a.ty, a.cnst, a.isRef, a.isRvalRef)), a.cnst = a.isRef = a.isRvalRef = false;
-            } else if (depSig && cxxDepArg(ellPos, a, true)) {
-            } else {
-              bool isRef = false;
-              Type* want = expectedParams ? cxxValueType(*expectedParams, aidx, args, isRef) : nullptr;
-              cxxValueArg(a, want, isRef);
-            }
-            leave(mark);
-            restorePos(saved);
-            args.push(a);
-          }
-          at = ellPos + 1;
-          if (!pendingGt && accept(T_COMMA))
-            continue;
-          consumeTemplateGt();
-          break;
-        }
+      for (i64 i = 0; i < n; i++) {
+        CxxTmplArg a;
+        a.isType = false;
+        a.val = i;
+        a.valTy = it ? it : tuintptr();
+        args.push(a);
       }
+      continue;
     }
-    CxxTmplArg a;
-    bool wantType = paramIsType(idx);
-    if (wantType) {
+    auto one = [&](u32 e, bool dots) {
+      CxxTmplArg a;
+      const u32 idx = args.n;
+      if (!paramIsType(idx)) {
+        if (!depSig || !cxxDepArg(e, a, dots)) {
+          bool isRef = false;
+          Type* want = expectedParams ? cxxValueType(*expectedParams, idx, args, isRef) : nullptr;
+          cxxValueArg(a, want, isRef);
+        }
+        args.push(a);
+        return;
+      }
       a.isType = true;
-      // Template-template argument: bare alias/class template name when parameter expects a template-template arg (or not a type)
-      {
-        bool wantTmpl = (expectedParams && idx < expectedParams->n)
-                            ? (*expectedParams)[idx].isTmplTmpl
-                            : (!expectedParams && !cxxLookupTypeAt(0));
+      // the name of a template, for a parameter that is one or that is not known
+      if (expectedParams && idx < expectedParams->n ? (*expectedParams)[idx].isTmplTmpl : !expectedParams && !cxxLookupTypeAt(0)) {
         CxxScope* qsc = nullptr;
-        u32 nextOff = 0;
-        bool hasQ = peekScopePrefix(0, qsc, nextOff);
-        u32 nmOff = hasQ ? nextOff : 0;
-        if (wantTmpl && k(nmOff) == T_IDENT && !key(nmOff) && k(nmOff + 1) != T_LT) {
-          Ent* te = hasQ ? cxxLookupInScope(qsc, peek(nmOff).s, false) : cxxLookupName(peek(nmOff).s);
+        u32 off = 0;
+        const bool qual = peekScopePrefix(0, qsc, off);
+        off = qual ? off : 0;
+        if (k(off) == T_IDENT && !key(off) && k(off + 1) != T_LT) {
+          Ent* te = qual ? cxxLookupInScope(qsc, peek(off).s, false) : cxxLookupName(peek(off).s);
           if (te && (te->k == Ent::AliasTmpl || te->k == Ent::ClassTmpl)) {
-            at += nmOff + 1;
+            at += off + 1;
             a.tmplEnt = te;
             args.push(a);
-            if (!pendingGt && accept(T_COMMA))
-              continue;
-            consumeTemplateGt();
-            break;
+            return;
           }
         }
       }
-      bool savedInTmpl = inTmplArg;
-      inTmplArg = false;
+      SaveVal<bool> in(inTmplArg, false);
       part(a, typeId());
-      inTmplArg = savedInTmpl;
-    } else if (!depSig || !cxxDepArg(argEnd, a)) {
-      bool isRef = false;
-      Type* want = expectedParams ? cxxValueType(*expectedParams, idx, args, isRef) : nullptr;
-      cxxValueArg(a, want, isRef);
-    }
-    args.push(a);
-    if (!pendingGt && accept(T_COMMA))
-      continue;
-    consumeTemplateGt();
-    break;
-  }
+      if (dots && depSig && cxxDependent(a))
+        a.ty = cxxDots(full(a.ty, a.cnst, a.isRef, a.isRvalRef)), a.cnst = a.isRef = a.isRvalRef = false;
+      args.push(a);
+    };
+    if (cxxExpansion(end, [&] { pendingGt = false; one(end - 1, true); }))
+      pendingGt = false;
+    else
+      one(end, false);
+  } while (!pendingGt && accept(T_COMMA));
+  consumeTemplateGt();
 }
 
 void CParser::cxxBindTmplArg(Sym name, const CxxTmplArg& arg, const Loc& l) {
@@ -588,7 +482,36 @@ u32 CParser::skipQualified(u32 i) const {
   return i;
 }
 
-// the first token of kind tk in [i, e) outside of brackets, else e
+// does token i name a variable or a constant? then no '<' of arguments follows
+bool CParser::cxxValueAt(u32 i) const {
+  if (i && (toks[i - 1].k == C_DCOLON || toks[i - 1].k == T_DOT || toks[i - 1].k == C_ARROW))
+    return false;
+  SaveVal<u32> look(lookAt, i);
+  const Ent* e = cxxLookupName(toks[i].s);
+  return e && (e->k == Ent::Var_ || e->k == Ent::Enum || e->k == Ent::ValPack);
+}
+
+// the end of the template argument at i
+u32 CParser::cxxTmplArgEnd(u32 i) const {
+  for (u32 ang = 0; i < toks.n; i++) {
+    const u16 x = toks[i].k;
+    if (x == T_LPAREN || x == T_LBRACK || x == T_LBRACE) {
+      i = skipGroup(i) - 1;
+    } else if (x == T_LT) {
+      ang += toks[i - 1].k == T_IDENT && !cxxValueAt(i - 1);
+    } else if (x == T_GT || x == T_SHR) {
+      const u32 n = 1 + (x == T_SHR);
+      if (ang < n)
+        break;
+      ang -= n;
+    } else if (x == T_COMMA && !ang) {
+      break;
+    }
+  }
+  return i;
+}
+
+// the first token tk from i on outside of brackets, or where the group or [i, e) ends
 u32 CParser::cxxFindTop(u16 tk, u32 i, u32 e) const {
   u32 ang = 0;
   for (; i < e; i++) {
@@ -597,7 +520,9 @@ u32 CParser::cxxFindTop(u16 tk, u32 i, u32 e) const {
       return i;
     if (x == T_LPAREN || x == T_LBRACK || x == T_LBRACE)
       i = skipGroup(i) - 1;
-    else if (x == T_LT && i && toks[i - 1].k == T_IDENT)
+    else if (x == T_RPAREN || x == T_RBRACK || x == T_RBRACE)
+      return i;
+    else if (x == T_LT && i && toks[i - 1].k == T_IDENT && !cxxValueAt(i - 1))
       ang++;
     else if (x == T_GT || x == T_SHR)
       ang -= x == T_SHR && ang > 1 ? 2 : ang ? 1
@@ -2751,28 +2676,22 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& gi
   at = ft->declTok;
   CxxFunc* cf = nullptr;
   if (ft->isGenericLambda) {
-    at = ft->paramStartTok;
-    Declor d;
-    d.name = ft->name;
-    d.loc = ft->loc;
-    d.isConstMethod = !ft->lamMutable;
-    d.isRef = ft->lamRetRef;
-    d.cnst = ft->lamRetConst;
-    Type* retTy = ft->lamRetTy ? ft->lamRetTy : types.tvoid;
-    d.isOp = true;
-    if (at) {
-      at--;
-      d.ty = suffix(retTy, &d.params, d.cnst, false, d.isRef, &d);
-    } else {
-      d.ty = fnTypeOf(types.fn(full(retTy, d.cnst, d.isRef), {}));
-    }
     Spec sp;
-    sp.inl = true;
+    Declor d;
+    d.loc = ft->loc;
+    volatile u32 end = 0;
+    if (!sfinae([&] {
+          at = ft->declTok;
+          cxxLambdaDeclor(d, sp);
+          end = at;
+        })) {
+      leave(mark);
+      return nullptr;
+    }
     cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_METHOD, ft->access, ft, args, key);
-    if (!ft->lamRetTy)
-      cf->autoRet = true;
+    cf->autoRet = !d.hasTrailingRet;
     ft->addInst(key, cf);
-    at = ft->declTok;
+    at = end;
     cxxDefineFunc(cf, false);
   } else {
     Spec sp;
@@ -2835,7 +2754,7 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& gi
       if (i < args.n)
         cf->tmplBindings.push(makePair(ft->params[i].name, args[i]));
     }
-    if (sp.isAuto && !d.hasTrailingRet && cf->retTy->plain() == types.tvoid)
+    if (sp.isAuto && !d.hasTrailingRet && cf->retTy->kind == Type::Void)
       cf->autoRet = true;
     // Cache before compiling body so recursive template calls resolve to cf
     ft->addInst(key, cf);

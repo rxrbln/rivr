@@ -688,7 +688,7 @@ Expr* CParser::cxxPendingField(const CStruct* d, Sym s, bool cnst, const Loc& l)
     if (const Member_& m = (*d->pending)[i]; m.name == s) {
       Expr* e = deref(retype(num(0, tuintptr(), l), types.ptr(m.ty)), l);
       e->cConst = m.isConst || (cnst && !m.isMutable);
-      return e;
+      return cxxNames(e, m);
     }
   return nullptr;
 }
@@ -888,22 +888,22 @@ Expr* CParser::member(Expr* e, Sym s, const Loc& l) {
       } else if (at.at.virt)
         off += cxxVbaseOff((CStruct*)t->sd, at.at.virt);
       if (x->bits)
-        return bitMember(off ? field(e, at.in->ty, off, l) : e, *x, vol, l);
+        return cxxNames(bitMember(off ? field(e, at.in->ty, off, l) : e, *x, vol, l), *x);
       if (x->isRef) {
         Expr* fp = field(e, full(x->ty, x->isConst, true), off, l);
         fp->sym = x->name;
-        return deref(fp, l);
+        return cxxNames(deref(fp, l), *x);
       }
       Expr* f = field(e, vol ? types.volat(x->ty) : x->ty, off, l);
       f->sym = x->name;
       f->cConst = x->isConst || (objConst && !x->isMutable);
-      return f;
+      return cxxNames(f, *x);
     }
     // Static data member accessed via obj.statVar or ptr->statVar
     if (Ent* se = cxxLookupInScope(((CStruct*)t->sd)->scope, s, false))
       if (se->k == Ent::Var_ || se->k == Ent::Enum) {
         Expr* v = use(se, s, l);
-        return hasEffects(e) ? after(e, v) : v;
+        return cxxNamed.e = hasEffects(e) ? after(e, v) : v;
       }
     cError(l, "%s has no member '%s'", tn(t), S(s));
   }
@@ -991,7 +991,9 @@ Expr* CParser::postfix(Expr* e) {
         Vec<Stmt*> pre;
         Expr* obj = arrow ? rv(e) : isLval(e) ? addrOf(e, types.ptr(full(e->ty, e->cConst)))
                                               : cxxBindRef(e, e->ty->unqual(), true, pre, l);
+        const bool xval = !arrow && !isLval(e);
         e = cxxMemberPtrCall(pre.n ? seq(pre, obj) : obj, pm, l);
+        e->cXval |= xval && e->k == EK::Deref;
         break;
       }
       if (cxx && arrow && e->ty->plain()->kind == Type::Struct) {
@@ -3962,47 +3964,14 @@ void CParser::cxxParseArgList(Vec<Expr*>& args, Vec<bool>* lv, Vec<bool>* cs, u1
   do {
     if (k() == endTok)
       break;
-    u32 argStart = at;
-    u32 scan = at, par = 0, ang = 0;
-    u32 ellPos = 0;
-    while (scan < toks.n) {
-      u16 tk = toks[scan].k;
-      if (tk == T_LPAREN || tk == T_LBRACK || tk == T_LBRACE)
-        par++;
-      else if (tk == T_RPAREN || tk == T_RBRACK || tk == T_RBRACE) {
-        if (par == 0)
-          break;
-        par--;
-      } else if (par == 0) {
-        if (tk == T_LT)
-          ang++;
-        else if (tk == T_GT && ang > 0)
-          ang--;
-        else if (tk == T_SHR && ang > 0)
-          ang = ang >= 2 ? ang - 2 : 0;
-        else if (tk == T_COMMA && ang == 0)
-          break;
-        else if (tk == T_ELLIPSIS && ang == 0 && scan + 1 < toks.n &&
-                 (toks[scan + 1].k == T_COMMA || toks[scan + 1].k == endTok)) {
-          ellPos = scan;
-          break;
-        }
-      }
-      scan++;
-    }
-    if (ellPos) {
-      Packs packs;
-      if (!cxxPacksIn(argStart, ellPos, packs))
-        cError(toks[ellPos].loc, "pack expansion contains no parameter packs");
-      cxxExpand(packs, argStart, [&] {
-        Expr* a = assignment();
-        if (lv)
-          lv->push(isLval(a) || (a->k == EK::Name && a->fn));
-        if (cs)
-          cs->push((bool)a->cConst);
-        args.push(a);
-      });
-      at = ellPos + 1;
+    if (cxxExpansion(cxxFindTop(T_COMMA, at, toks.n), [&] {
+          Expr* a = assignment();
+          if (lv)
+            lv->push(isLval(a) || (a->k == EK::Name && a->fn));
+          if (cs)
+            cs->push((bool)a->cConst);
+          args.push(a);
+        })) {
     } else if (k() == T_LBRACE) {
       Loc bl = loc();
       u32 bs = at;
@@ -4043,7 +4012,23 @@ Expr* CParser::cxxLambda(const Loc& l) {
   return e;
 }
 
+// '(parameters) specifiers -> type' of a lambda, or a part of it
+void CParser::cxxLambdaDeclor(Declor& d, Spec& sp) {
+  d.name = strtab.intern("operator()");
+  d.isOp = d.isConstMethod = true;
+  d.lambda = &sp;
+  sp.inl = true;
+  if (k() == T_LPAREN) {
+    d.ty = suffix(types.tvoid, &d.params, false, false, false, &d);
+    return;
+  }
+  Type* t = types.tvoid;
+  cxxFnSpecs(d.params, d, t);
+  d.ty = fnTypeOf(types.fn(full(t, d.cnst, d.isRef, d.isRvalRef), {}));
+}
+
 Expr* CParser::cxxLambdaExpr(const Loc& l) {
+  const u32 capMark = enter();
   expect(T_LBRACK);
   u8 defCap = 0;  // 0=none, 1=val (=), 2=ref (&)
   Vec<LamCap> caps;
@@ -4086,29 +4071,63 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
         if (!hasCap(strtab.intern("__this")))
           makeThisCap(copy);
       } else {
-        Sym nm = ident("capture name");
-        LamCap lc;
-        lc.name = nm;
-        lc.byRef = byRef;
-        if (accept(T_ASSIGN)) {
-          lc.initExpr = assignment();
-          if (!lc.byRef)
-            lc.initExpr = rvArray(lc.initExpr);
-          lc.ty = lc.initExpr->ty->unqual();
-          lc.cnst = lc.byRef && lc.initExpr->cConst;
-        } else {
-          Ent* e = get(names, nm);
-          if (!e || e->k != Ent::Var_)
-            cError(l, "cannot capture '%s'", S(nm));
-          lc.ty = e->ty->unqual();
-          lc.cnst = e->cnst;
-          u64 loff = 0;
-          if (curClass && curClass->isLambda && thisVar && cxxFindField(curClass, nm, loff))
-            lc.initExpr = member(nameOf(thisVar, l), nm, l);
-          else
-            lc.initExpr = use(e, nm, l);
+        auto one = [&](Sym as) {
+          Ent* e = get(names, ident("capture name"));
+          LamCap lc;
+          lc.byRef = byRef;
+          if (k() == T_ASSIGN || k() == T_LPAREN || k() == T_LBRACE) {
+            const u32 close = k() == T_ASSIGN ? 0 : skipGroup(at) - 1;
+            at++;
+            lc.name = as;
+            lc.initExpr = assignment();
+            if (!lc.byRef)
+              lc.initExpr = rvArray(lc.initExpr);
+            lc.ty = lc.initExpr->ty->unqual();
+            lc.cnst = lc.byRef && lc.initExpr->cConst;
+            if (close)
+              expect(toks[close].k);
+          } else {
+            if (!e || e->k != Ent::Var_)
+              cError(l, "cannot capture '%s'", S(as));
+            lc.of = e;
+            lc.name = e->var->name;
+            lc.ty = e->ty->unqual();
+            lc.cnst = e->cnst;
+            u64 loff = 0;
+            if (curClass && curClass->isLambda && thisVar && cxxFindField(curClass, lc.name, loff))
+              lc.initExpr = member(nameOf(thisVar, l), lc.name, l);
+            else
+              lc.initExpr = use(e, lc.name, l);
+          }
+          caps.push(lc);
+        };
+        const Sym nm = peek(k() == T_ELLIPSIS).s;
+        if (accept(T_ELLIPSIS)) {
+          // a pack of the variables name#0 ..., as of a function's parameters
+          const u32 s = at, e = cxxFindTop(T_COMMA, s, toks.n);
+          Packs packs;
+          if (!cxxPacksIn(s + 1, e, packs))
+            cError(l, "pack expansion contains no parameter packs");
+          Vec<Ent*> es;
+          cxxExpand(packs, s, [&] {
+            one(strtab.internf("%s#%u", S(nm), es.n));
+            Ent* v = A.make<Ent>();
+            v->ty = caps.back().ty;
+            v->cnst = caps.back().cnst;
+            v->isRef = byRef;
+            v->depth = depth - 1;
+            v->loc = l;
+            v->var = A.make<Var>();
+            v->var->name = caps.back().name;
+            es.push(v);
+          });
+          at = e;
+          cxxBindPack(nm, nullptr, l);
+          for (Ent* v : es)
+            cxxBindPack(nm, v, l);
+        } else if (!cxxExpansion(cxxFindTop(T_COMMA, at, toks.n), [&] { one(nm); })) {
+          one(nm);
         }
-        caps.push(lc);
       }
       if (!accept(T_COMMA))
         break;
@@ -4122,103 +4141,31 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
     parseTemplateParams(lamTParams);
     isGeneric = true;
   }
-  // Optional parameter list
-  u32 paramStart = 0, paramEnd = 0;
-  Vec<Param_> params;
-  Vec<Type*> paramTys;
-  if (accept(T_LPAREN)) {
-    paramStart = at;
-    u32 scan = at, par = 0;
-    while (scan < toks.n && (par || toks[scan].k != T_RPAREN)) {
-      if (toks[scan].k == T_LPAREN)
-        par++;
-      else if (toks[scan].k == T_RPAREN)
-        par--;
-      else if (par == 0 && toks[scan].k == T_IDENT)
-        isGeneric |= cxxInventParam(scan, lamTParams);
-      scan++;
-    }
-    paramEnd = scan;
-    if (isGeneric) {
-      at = paramEnd;
-      expect(T_RPAREN);
-    } else {
-      if (k() != T_RPAREN) {
-        do {
-          if (k() == T_ELLIPSIS)
-            break;
-          Spec psp;
-          specifiers(psp);
-          Declor pd;
-          paramDeclarator(psp.ty, psp.cnst, pd, psp.isRef, psp.isRvalRef);
-          Type* pt = pd.ty;
-          if (!pd.isRef)
-            pt = pt->kind == Type::Array ? types.ptr(full(pt, pd.cnst)->elem) : isFnType(pt) ? pt->elem
-                                                                                             : pt;
-          u32 defStart = 0, defEnd = 0;
-          if (accept(T_ASSIGN)) {
-            defStart = at;
-            u32 par = 0, brc = 0, brk = 0;
-            while (at < toks.n) {
-              u16 tk = k();
-              if (tk == T_LPAREN)
-                par++;
-              else if (tk == T_RPAREN) {
-                if (par == 0 && brc == 0 && brk == 0)
-                  break;
-                if (par)
-                  par--;
-              } else if (tk == T_LBRACE)
-                brc++;
-              else if (tk == T_RBRACE && brc)
-                brc--;
-              else if (tk == T_LBRACK)
-                brk++;
-              else if (tk == T_RBRACK && brk)
-                brk--;
-              else if (tk == T_COMMA && par == 0 && brc == 0 && brk == 0)
-                break;
-              at++;
-            }
-            defEnd = at;
-          }
-          params.push(Param_{pd.name, pt, pd.loc, 0, pd.isRef, pd.isRvalRef, pd.cnst, defStart, defEnd, 0});
-          paramTys.push(pd.isRef ? full(pt, pd.cnst, true, pd.isRvalRef) : pt->unqual());
-        } while (accept(T_COMMA));
-        if (accept(T_ELLIPSIS))
-          paramTys.push(tdots);
-      }
-      expect(T_RPAREN);
-    }
-  }
-  bool isMut = false, noexc = false;
-  u32 noexcTok = 0;
+  // the parameters and what follows them, of a generic lambda read for each instance
+  const u32 declTok = at;
+  bool isMut = false;
   Spec osp;
-  while (key() == K_mutable || key() == K_constexpr || key() == K_consteval || key() == K_noexcept || key() == K___attribute__) {
-    if (key() == K_mutable)
-      isMut = true;
-    else if (key() == K_noexcept) {
-      at++;
-      noexc = k() != T_LPAREN;
-      noexcTok = noexc ? 0 : at + 1;
-      if (!noexc)
-        skipParens();
-      continue;
-    } else if (key() == K___attribute__) {
-      attributes(&osp);
-      continue;
-    }
-    at++;
+  Declor dc;
+  dc.loc = l;
+  if (k() == T_LPAREN) {
+    for (u32 i = at + 1, end = skipGroup(at) - 1; i < end; i++)
+      if (toks[i].k == T_LPAREN)
+        i = skipGroup(i) - 1;
+      else if (toks[i].k == T_IDENT)
+        isGeneric |= cxxInventParam(i, lamTParams);
   }
-  Type* retTy = nullptr;
-  bool retRef = false, retConst = false, retRval = false, retAuto = false;
-  if (accept(C_ARROW)) {
-    u32 mark = enter();
-    cxxBindParams(params, {});
-    retTy = typeName_(nullptr, &retRef, &retConst, &retRval, &retAuto);
-    leave(mark);
-    if (retAuto && retTy->plain() == types.tvoid)
-      retTy = nullptr;
+  if (isGeneric) {
+    while (at < toks.n && k() != T_LBRACE) {
+      isMut |= key() == K_mutable;
+      if (key() == K_requires)
+        cxxSkipRequiresClause();
+      else
+        at = k() == T_LPAREN || k() == T_LBRACK ? skipGroup(at) : k() == T_LT ? skipAngleBrackets(at)
+                                                                              : at + 1;
+    }
+  } else {
+    cxxLambdaDeclor(dc, osp);
+    isMut = !dc.isConstMethod;
   }
   u32 bodyTok = at;
   skipBraces();
@@ -4237,6 +4184,7 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
         return;
       LamCap lc;
       lc.name = s;
+      lc.of = e;
       lc.byRef = defCap == 2;
       lc.ty = e->ty->unqual();
       lc.cnst = e->cnst;
@@ -4262,7 +4210,7 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
         continue;
       // Skip parameter names of this lambda
       bool isPar = false;
-      for (const Param_& p : params)
+      for (const Param_& p : dc.params)
         if (p.name == s)
           isPar = true;
       if (isPar)
@@ -4302,6 +4250,7 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
     mb.ty = lc.byRef ? types.ptr(lc.ty) : lc.ty->unqual();
     mb.isRef = lc.byRef;
     mb.isConst = lc.cnst;
+    mb.capOf = lc.of;
     lam->members.push(mb);
   }
   layoutStruct(lam, false);
@@ -4339,13 +4288,11 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
     ft->scope = lam->scope;
     ft->owner = lam;
     ft->isGenericLambda = true;
-    ft->lamMutable = isMut;
-    ft->lamRetTy = retTy;
-    ft->lamRetRef = retRef;
-    ft->lamRetConst = retConst;
-    ft->declTok = bodyTok;
-    ft->paramStartTok = paramStart;
-    ft->paramEndTok = paramEnd;
+    ft->declTok = declTok;
+    if (toks[declTok].k == T_LPAREN) {
+      ft->paramStartTok = declTok + 1;
+      ft->paramEndTok = skipGroup(declTok) - 1;
+    }
     ft->endTok = bodyEnd;
     ft->loc = l;
     ft->params = std::move(lamTParams);
@@ -4354,24 +4301,8 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
       ov->ftmpls = A.make<Vec<CxxFuncTmpl*>>();
     ov->ftmpls->push(ft);
   } else {
-    Declor dc;
-    dc.name = opCall;
-    dc.loc = l;
-    dc.isOp = true;
-    dc.isConstMethod = !isMut;
-    dc.noexc = noexc;
-    dc.noexcTok = noexcTok;
-    dc.isRef = retRef;
-    dc.isRvalRef = retRval;
-    dc.cnst = retConst;
-    dc.params = std::move(params);
-    Type* rty = retTy ? retTy : types.tvoid;
-    Type* rAst = full(rty, retConst, retRef, retRval);
-    dc.ty = fnTypeOf(types.fn(rAst, paramTys));
-    osp.inl = true;
     CxxFunc* cf = cxxDeclareFunc(dc, osp, lam->scope, lam, MK_METHOD, 0);
-    if (!retTy)
-      cf->autoRet = true;
+    cf->autoRet = !dc.hasTrailingRet;
     TokPos saved = savePos();
     at = bodyTok;
     cxxDefineFunc(cf, false);
@@ -4379,7 +4310,7 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
 
     // Captureless lambda: emit static thunk & conversion operator to function pointer
     if (!caps.n && !cf->isVariadic) {
-      Type* fnPtrTy = types.fn(cf->fn->ret, paramTys);
+      Type* fnPtrTy = types.fn(cf->fn->ret, dc.ty->elem->params);
       Func* inv = A.make<Func>();
       inv->name = strtab.internf("%s_inv", S(lam->name));
       inv->loc = l;
@@ -4463,6 +4394,7 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
   }
 
   // Materialize closure object
+  leave(capMark);
   if (!caps.n)
     return zero(lamTy, l);
   Vec<Stmt*> pre;

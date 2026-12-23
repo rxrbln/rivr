@@ -1038,26 +1038,29 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
     // Parse optional member initializer list: : Base(args), m1(v1), ...
     Vec<CxxMemInit> minits;
     if (hasInitList && accept(T_COLON)) {
-      do {
+      auto one = [&] {
         CxxMemInit mi;
         mi.loc = loc();
         cxxMemInitName(cf->owner, mi);
         u64 off = 0;
         const Member_* mb = mi.cls ? nullptr : cxxFindField(cf->owner, mi.name, off);
-        if (k() == T_LBRACE && mb && !mb->isRef && mb->ty->plain()->kind == Type::Array) {
+        mi.braced = k() == T_LBRACE;
+        if (mi.braced && mb && !mb->isRef && mb->ty->plain()->kind == Type::Array) {
           mi.tok = at;
+          mi.braced = false;
           skipBraces();
-          minits.push(std::move(mi));
-          continue;
+        } else {
+          if (!accept(T_LBRACE))
+            expect(T_LPAREN);
+          cxxParseArgList(mi.args, nullptr, nullptr, mi.braced ? T_RBRACE : T_RPAREN);
+          expect(mi.braced ? T_RBRACE : T_RPAREN);
         }
-        bool braced = accept(T_LBRACE);
-        if (!braced)
-          expect(T_LPAREN);
-        mi.braced = braced;
-        u16 endTok = braced ? T_RBRACE : T_RPAREN;
-        cxxParseArgList(mi.args, nullptr, nullptr, endTok);
-        expect(endTok);
         minits.push(std::move(mi));
+      };
+      do {
+        const u32 open = std::min(cxxFindTop(T_LPAREN, at, toks.n), cxxFindTop(T_LBRACE, at, toks.n));
+        if (!cxxExpansion(open < toks.n && toks[skipGroup(open)].k == T_ELLIPSIS ? skipGroup(open) + 1 : at, one))
+          one();
       } while (accept(T_COMMA));
     }
     // Check for C++11 delegating constructor: : ClassName(args)
@@ -2496,7 +2499,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
             } else if (k() == T_LBRACE) {
               u32 bSave = at;
               skipBraces();
-              if (k() == T_COMMA || k() == T_LBRACE)
+              if (k() == T_COMMA || k() == T_LBRACE || k() == T_ELLIPSIS)
                 continue;
               at = bSave;
               break;
@@ -4133,14 +4136,9 @@ void CParser::cxxUsing(Vec<Stmt*>* out) {
   }
   // using [::] scope::name [...], ...;
   do {
-    const u32 s = at, e = cxxFindTop(T_COMMA, s, cxxFindTop(T_SEMI, s, toks.n));
-    Packs packs;
-    if (e > s && toks[e - 1].k == T_ELLIPSIS && cxxPacksIn(s, e - 1, packs)) {
-      cxxExpand(packs, s, [&] { cxxUsingName(out, l); });
-      at = e;
-    } else {
-      cxxUsingName(out, l);
-    }
+    auto one = [&] { cxxUsingName(out, l); };
+    if (!cxxExpansion(cxxFindTop(T_COMMA, at, cxxFindTop(T_SEMI, at, toks.n)), one))
+      one();
   } while (accept(T_COMMA));
   expect(T_SEMI);
 }

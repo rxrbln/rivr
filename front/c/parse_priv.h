@@ -314,10 +314,6 @@ struct CxxFuncTmpl {
   bool ctorGuide = false;           // of a constructor: its first parameters are the class template's
   bool isConvOp = false;
   bool isStatic = false;
-  bool lamMutable = false;
-  Type* lamRetTy = nullptr;
-  bool lamRetRef = false;
-  bool lamRetConst = false;
   Vec<CxxTmplParam> params;
   u32 declTok = 0;
   u32 reqTok = 0;          // C++20 requires-clause expression start, 0 if none
@@ -390,7 +386,6 @@ struct CxxFunc {
   bool isPure = false;
   bool isConstMethod = false;
   bool isVolatileMethod = false;
-  bool hasTrailingRet = false;
   u8 refQual = 0;
   bool isConstexpr = false;
   bool weakAttr = false;
@@ -467,6 +462,7 @@ struct Member_ {
   bool isVirtBase = false;  // allocated behind all else of the complete object
   bool overlaps = false;    // [[no_unique_address]]
   u8 access = 0;
+  const Ent* capOf = nullptr;  // of a lambda: the variable it holds
   u32 defInitTok = 0;  // C++11 in-class default member initializer ('=' or '{'), 0 if none
   u32 defInitEnd = 0;
 };
@@ -596,6 +592,7 @@ struct Ent {
   bool cnst = false;
   bool isRef = false;
   bool isRvalRef = false;
+  bool isBinding = false;  // a structured binding: isRef, but of the type itself
   bool isTmplParam = false;
   u8 tag = 0;
   enum : u8 { HOOK_WEAK = 4,       // a C function: declared weak in this file
@@ -669,7 +666,8 @@ struct Declor {
   bool toFn = false;  // a reference to a function
   bool isConstMethod = false;
   bool isVolatileMethod = false;
-  bool hasTrailingRet = false;
+  bool isTrailing = false, hasTrailingRet = false;  // '-> T', not '-> auto'
+  Spec* lambda = nullptr;                          // of one, for its attributes
   u8 refQual = 0;
   bool isPure = false;
   bool ownParams = false;  // a parameter list of its own follows the name
@@ -757,7 +755,7 @@ struct CParser {
   const CxxClassTmpl* guideClass = nullptr;  // deduced from one of its constructors, which name its member typedefs
   const Vec<CxxTmplArg>* abbrevAutoArgs = nullptr;
   u32 abbrevAutoIdx = 0;
-  Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tdep, *tldouble, *tvalist, *tvaTag = nullptr;
+  Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tdep, *tdeclauto, *tldouble, *tvalist, *tvaTag = nullptr;
   // C++: with their identities; C: the representations
   Type *tllong, *tullong, *tnullptr, *tsize, *tdiff, *tchar8, *tchar16, *tchar32, *twchar;
   // the name of several functions, of type void: its context has to choose ([over.over])
@@ -952,6 +950,8 @@ struct CParser {
     return num(t->size(), tuintptr(), l);
   }
   u32 parseDepth = 0;
+  static const u32 MAX_CODE = 2048, CODE_NEST = 16;  // (a level of each)
+  u32 codeDepth = 0;                                 // the functions and classes read within others
   Vec<CxxFunc*> cxxPendingBodies;
   // the template instances whose definition is read, with their scope's depth
   Vec<Pair<CStruct*, u32>> openInsts;
@@ -1015,7 +1015,7 @@ struct CParser {
   struct Depth {
     CParser& p;
     Depth(CParser& x, const Loc& l) : p(x) {
-      if (++p.parseDepth > MAX_NEST)
+      if (++p.parseDepth > MAX_NEST + p.codeDepth * CODE_NEST)
         cError(l, "nesting too deep");
     }
     ~Depth() { p.parseDepth--; }
@@ -1035,6 +1035,7 @@ struct CParser {
     setLang(false);
     tdots = types.A.make<Type>();
     tnoproto = types.A.make<Type>();
+    tdeclauto = types.A.make<Type>();
     tdep = types.A.make<Type>();
     tdep->kind = Type::Int;
     tdep->bits = 64;
@@ -1594,10 +1595,13 @@ struct CParser {
         p.inTmplArg = false;
         p.pendingGt = false;
       }
+      if (++p.codeDepth > MAX_CODE)
+        cError(p.loc(), "templates are instantiated too deeply");
     }
     ~SavedFnState() { restore(); }
     void restore() {
       cSaved = up;
+      p.codeDepth--;
       p.fn = fn;
       p.curCxxFn = curCxxFn;
       p.curClass = curClass;
@@ -1905,6 +1909,8 @@ struct CParser {
   // 6.7.6; a nested declarator is read again once the type around it is known
   void declarator(Type* t, bool cnst, Declor& d, bool initRef = false, bool initRvalRef = false,
                   bool allowName = true);
+  void cxxFnSpecs(const Vec<Param_>& ps, Declor& d, Type*& t);
+  void cxxLambdaDeclor(Declor& d, Spec& sp);
   Type* suffix(Type* t, Vec<Param_>* params, bool cnst, bool param = false, bool retRef = false, Declor* decl = nullptr,
                bool retRvalRef = false);
   // T name[n]: the outermost length of a parameter may be anything
@@ -2891,7 +2897,35 @@ struct CParser {
     e->args = A.slice(av);
     return b.same ? e : cast(e, types.ti32);
   }
+  // the last variable or member named: its expression and declared type
+  struct Entity {
+    Expr* e = nullptr;
+    Type* ty = nullptr;
+    u8 ref = 0;  // 1 '&', 2 '&&'
+    bool cnst = false;
+  } cxxNamed;
+  Expr* cxxNames(Expr* x, const Ent* e) {
+    cxxNamed = Entity{x, e->ty, u8(e->isRef && !e->isBinding ? 1 + e->isRvalRef : 0), e->cnst};
+    return x;
+  }
+  Expr* cxxNames(Expr* x, const Member_& m) {
+    if (m.capOf)
+      return cxxNames(x, m.capOf);
+    cxxNamed = Entity{x, m.ty, u8(m.isRef ? 1 + m.isRvalRef : 0), m.isConst};
+    return x;
+  }
+  Entity cxxDecltype(Expr* e, u32 from);
+  // the placeholder type decltype(auto) of D, a declarator or a specifier, by the same
+  template <class D>
+  void cxxDeclAuto(D& d, Expr* e, u32 from) {
+    const Entity t = cxxDecltype(e, from);
+    d.ty = t.ty;
+    d.isRef = t.ref;
+    d.isRvalRef = t.ref == 2;
+    d.cnst = t.cnst;
+  }
   Expr* use(Ent* e, Sym s, const Loc& l);
+  Expr* useOf(Ent* e, Sym s, const Loc& l);
   u32 valueDepth = 0;  // the block that gives a value, 0 for none
   Expr* primary();
   Expr* cxxPrimaryBuiltin(const Loc& l);
@@ -4227,6 +4261,17 @@ struct CParser {
       leave(mark);
     }
   }
+  // the element of a list up to e, if it is an expansion
+  template <class F>
+  bool cxxExpansion(u32 e, F&& read) {
+    const u32 s = at;
+    Packs packs;
+    if (e < s + 2 || toks[e - 1].k != T_ELLIPSIS || cxxFindTop(T_ELLIPSIS, s, e) != e - 1 || !cxxPacksIn(s, e - 1, packs))
+      return false;
+    cxxExpand(packs, s, read);
+    at = e;
+    return true;
+  }
   CxxClassTmpl* cxxClassTmplAt(u32 i) const;
   u32 cxxTmplNameAt(u32 i, u32 e, CxxScope* scope, CxxScope*& qsc) const;
   Ent* cxxTmplEnt(u32 i, CxxScope* qsc, CxxScope* scope) const;
@@ -4252,6 +4297,8 @@ struct CParser {
   u8 kwAt(u32 i) const { return i < toks.n && toks[i].k == T_IDENT && toks[i].s < kw.n ? kw[toks[i].s] : (u8)K_NONE; }
   u32 skipGroup(u32 i) const;
   u32 skipQualified(u32 i) const;
+  bool cxxValueAt(u32 i) const;
+  u32 cxxTmplArgEnd(u32 i) const;
   u32 cxxFindTop(u16 tk, u32 i, u32 e) const;
   void cxxSplitList(u32 s, u32 e, Vec<Pair<u32, u32>>& out) const;
   u32 cxxDeclStart(u32 s, u32 e) const;
@@ -4424,6 +4471,7 @@ struct CParser {
     Type* ty = nullptr;
     bool cnst = false;
     Expr* initExpr = nullptr;
+    const Ent* of = nullptr;  // without an own initializer
   };
   struct CtadLam {
     Func* fn;

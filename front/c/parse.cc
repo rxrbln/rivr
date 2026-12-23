@@ -58,13 +58,8 @@ void CParser::cxxParseBaseList(CStruct* d) {
       const Ent* p = toks[i].k == T_IDENT ? get(names, toks[i].s) : nullptr;
       dep |= p && p->isTmplParam;
     }
-    Packs packs;
-    if (e > s && toks[e - 1].k == T_ELLIPSIS && cxxPacksIn(s, e - 1, packs)) {
-      cxxExpand(packs, s, one);
-      at = e;
-    } else {
+    if (!cxxExpansion(e, one))
       one();
-    }
   } while (accept(T_COMMA));
   cxxCollectVbases(d);
 }
@@ -953,14 +948,14 @@ void CParser::specifiers(Spec& sp) {
       Sym text = depSig ? cxxDepText(at, skipGroup(at - 1) - 1, dep) : 0;
       if (isDecltype && acceptKey(K_auto)) {
         sp.isAuto = true;
-        ty = depSig ? cxxDepType(strtab.internf("Dc"), CStruct::UniqText) : types.tvoid;
+        ty = depSig ? cxxDepType(strtab.internf("Dc"), CStruct::UniqText) : tdeclauto;
       } else if (dep) {
         ty = cxxDepType(strtab.internf("DT%sE", S(text)), CStruct::UniqText);
         at = skipGroup(at - 1) - 1;
       } else if (!isDecltype && isType()) {
         ty = typeName_(&sp.rank);
       } else {
-        bool isBareId = k() == T_IDENT && k(1) == T_RPAREN;
+        const u32 from = at;
         unevalDepth++;
         u32 savedThrowing = throwing;
         Expr* te = expr();
@@ -968,21 +963,11 @@ void CParser::specifiers(Spec& sp) {
         ty = te->ty;
         sp.rank = te->cRank;
         if (isDecltype) {
-          if (isFnLval(te)) {
-            ty = fnTypeOf(ty);
-            sp.isRef = !isFnName(te) || !isBareId;
-          } else if (te->cXval && te->k != EK::Block && te->ty->kind != Type::Fn) {
-            sp.isRef = true;
-            sp.isRvalRef = true;
-            if (te->cConst)
-              refConst = true;
-          } else if (te->k == EK::Deref || (!isBareId && isLval(te) && te->k != EK::Field)) {
-            sp.isRef = true;
-            if (te->cConst)
-              refConst = true;
-          } else if (te->cConst) {
-            sp.cnst = true;
-          }
+          const Entity d = cxxDecltype(te, from);
+          ty = d.ty;
+          sp.isRef = d.ref;
+          sp.isRvalRef = d.ref == 2;
+          (d.ref ? refConst : sp.cnst) |= d.cnst;
         }
         unevalDepth--;
       }
@@ -1969,6 +1954,67 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
   d.cnst |= cnst;
 }
 
+// what follows the parameters ps of the function d with the result t
+void CParser::cxxFnSpecs(const Vec<Param_>& ps, Declor& d, Type*& t) {
+  auto pure = [&] {
+    if (k() == T_ASSIGN && k(1) == C_NUM && std::string_view(S(peek(1).s)) == "0") {
+      d.isPure = true;
+      at += 2;
+    }
+  };
+  for (;; at++) {
+    if (key() == K_const) {
+      d.isConstMethod = true;
+    } else if (key() == K_volatile) {
+      d.isVolatileMethod = true;
+    } else if (k() == T_AMP) {
+      d.refQual = 1;
+    } else if (k() == T_ANDAND) {
+      d.refQual = 2;
+    } else if (key() == K_noexcept || key() == K_throw) {
+      at++;
+      d.noexc = k() != T_LPAREN || k(1) == T_RPAREN;
+      d.noexcTok = d.noexc ? 0 : at + 1;
+      if (k() == T_LPAREN && !d.name && !d.noexc)
+        // of a type
+        d.noexc = constInt("noexcept");
+      else if (k() == T_LPAREN)
+        skipParens();
+      at--;
+    } else if (key() == K_requires) {
+      d.reqTok = at + 1;
+      cxxSkipRequiresClause();
+      at--;
+    } else if (d.lambda && key() == K_mutable) {
+      d.isConstMethod = false;
+    } else if (d.lambda && key() == K___attribute__) {
+      attributes(d.lambda);
+      at--;
+    } else if (!isCtxKey("override") && !isCtxKey("final") && !(d.lambda && (key() == K_constexpr || key() == K_consteval))) {
+      break;
+    }
+  }
+  pure();
+  // C++11 trailing return type: auto f(...) -> Ret (parameter names are in scope)
+  if (!accept(C_ARROW))
+    return;
+  SaveVal<CStruct*> cls(curClass, d.qualScope && d.qualScope->isClass && d.qualScope->cls ? d.qualScope->cls : curClass);
+  SaveVal<Var*> obj(thisVar, thisVar);
+  SaveVal<bool> cnst(thisConst, thisConst);
+  if (curClass && !d.lambda)
+    cxxDeclThis(d.isConstMethod, d.isVolatileMethod);
+  const u32 mark = enter();
+  cxxBindParams(ps, d.emptyPacks);
+  bool isAuto = false;
+  t = typeName_(nullptr, &d.isRef, &d.cnst, &d.isRvalRef, &isAuto);
+  leave(mark);
+  d.isTrailing = true;
+  d.hasTrailingRet = !isAuto || t->kind != Type::Void;
+  while (isCtxKey("override") || isCtxKey("final"))
+    at++;
+  pure();
+}
+
 Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool retRef, Declor* decl,
                       bool retRvalRef) {
   Loc l = loc();
@@ -2128,66 +2174,11 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
     }
     expect(T_RPAREN);
     if (cxx && decl) {
-      while (key() == K_const || key() == K_volatile || key() == K_noexcept || key() == K_throw ||
-             key() == K_requires || k() == T_AMP || k() == T_ANDAND || isCtxKey("override") || isCtxKey("final")) {
-        if (key() == K_const)
-          decl->isConstMethod = true;
-        else if (key() == K_volatile)
-          decl->isVolatileMethod = true;
-        else if (k() == T_AMP)
-          decl->refQual = 1;
-        else if (k() == T_ANDAND)
-          decl->refQual = 2;
-        else if (key() == K_noexcept || key() == K_throw) {
-          at++;
-          decl->noexc = k() != T_LPAREN || k(1) == T_RPAREN;
-          decl->noexcTok = decl->noexc ? 0 : at + 1;
-          if (k() == T_LPAREN && !decl->name && !decl->noexc)
-            // of a type
-            decl->noexc = constInt("noexcept");
-          else if (k() == T_LPAREN)
-            skipParens();
-          continue;
-        } else if (key() == K_requires) {
-          decl->reqTok = at + 1;
-          cxxSkipRequiresClause();
-          continue;
-        }
-        at++;
-      }
-      if (k() == T_ASSIGN && k(1) == C_NUM && std::string_view(S(peek(1).s)) == "0") {
-        decl->isPure = true;
-        at += 2;
-      }
-      // C++11 trailing return type: auto f(...) -> Ret (parameter names are in scope)
-      if (accept(C_ARROW)) {
-        if (decl)
-          decl->hasTrailingRet = true;
-        CStruct* savedArrowCls = curClass;
-        if (decl && decl->qualScope && decl->qualScope->isClass && decl->qualScope->cls)
-          curClass = decl->qualScope->cls;
-        Var* savedThis = thisVar;
-        const bool savedThisConst = thisConst;
-        if (curClass)
-          cxxDeclThis(decl->isConstMethod, decl->isVolatileMethod);
-        cxxBindParams(ps, decl->emptyPacks);
-        bool rRef = false, rCnst = false, rRval = false;
-        t = typeName_(nullptr, &rRef, &rCnst, &rRval);
-        retRef = rRef;
-        retRvalRef = rRval;
-        decl->isRef = rRef;
-        decl->isRvalRef = rRval;
-        decl->cnst = rCnst;
-        cnst = rCnst;
-        curClass = savedArrowCls;
-        thisVar = savedThis;
-        thisConst = savedThisConst;
-        while (isCtxKey("override") || isCtxKey("final"))
-          at++;
-        if (k() == T_ASSIGN && k(1) == C_NUM && std::string_view(S(peek(1).s)) == "0") {
-          decl->isPure = true;
-          at += 2;
-        }
+      cxxFnSpecs(ps, *decl, t);
+      if (decl->isTrailing) {
+        retRef = decl->isRef;
+        retRvalRef = decl->isRvalRef;
+        cnst = decl->cnst;
       }
     }
     curClass = savedParamCls;
@@ -3439,6 +3430,32 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l) {
 }
 
 Expr* CParser::use(Ent* e, Sym s, const Loc& l) {
+  Expr* x = useOf(e, s, l);
+  if (cxx)
+    cxxNames(x, e);
+  return x;
+}
+
+// the type decltype gives for e, read from the token 'from' on (9.2.9.6)
+CParser::Entity CParser::cxxDecltype(Expr* e, u32 from) {
+  if (e == cxxNamed.e && !(toks[from].k == T_LPAREN && skipGroup(from) == at))
+    return cxxNamed;
+  Entity r{e, e->ty, 0, e->cConst};
+  Expr* o = e;
+  while (!isLval(o) && (o->k == EK::Field || o->k == EK::Index) && !isPtr(o->a->ty))
+    o = o->a;
+  if (isFnLval(e)) {
+    r.ty = fnTypeOf(e->ty);
+    r.ref = !isFnName(e) || toks[from].k == T_LPAREN;
+  } else if (o != e || (e->cXval && e->k != EK::Block && e->ty->kind != Type::Fn)) {
+    r.ref = 2;
+  } else {
+    r.ref = isLval(e);
+  }
+  return r;
+}
+
+Expr* CParser::useOf(Ent* e, Sym s, const Loc& l) {
   Expr* x;
   if (e->k == Ent::Enum && e->arg) {
     x = A.make<Expr>(*e->arg->obj);
@@ -3969,38 +3986,7 @@ void CParser::initList(Type* t, Init* i, u32 n, bool braces) {
     if (braces && (k() == T_DOT || (k() == T_LBRACK && (!cxx || t->kind == Type::Array)))) {
       n = designator(t, i) + 1;
     } else {
-      if (cxx) {
-        u32 argStart = at, scan = at, par = 0, ang = 0, ellPos = 0;
-        while (scan < toks.n) {
-          u16 tk = toks[scan].k;
-          if (tk == T_LPAREN || tk == T_LBRACK || tk == T_LBRACE)
-            par++;
-          else if (tk == T_RPAREN || tk == T_RBRACK || tk == T_RBRACE) {
-            if (par == 0)
-              break;
-            par--;
-          } else if (par == 0) {
-            if (tk == T_LT)
-              ang++;
-            else if (tk == T_GT && ang > 0)
-              ang--;
-            else if (tk == T_SHR && ang > 0)
-              ang = ang >= 2 ? ang - 2 : 0;
-            else if (tk == T_COMMA && ang == 0)
-              break;
-            else if (tk == T_ELLIPSIS && ang == 0 && scan + 1 < toks.n &&
-                     (toks[scan + 1].k == T_COMMA || toks[scan + 1].k == T_RBRACE)) {
-              ellPos = scan;
-              break;
-            }
-          }
-          scan++;
-        }
-        if (ellPos) {
-          Packs packs;
-          if (!cxxPacksIn(argStart, ellPos, packs))
-            cError(toks[ellPos].loc, "pack expansion contains no parameter packs");
-          cxxExpand(packs, argStart, [&] {
+      if (cxx && cxxExpansion(cxxFindTop(T_COMMA, at, toks.n), [&] {
             while (t->kind == Type::Struct && n < max && !takesInit(((CStruct*)t->sd)->members[n]))
               n++;
             if (n >= max)
@@ -4008,11 +3994,8 @@ void CParser::initList(Type* t, Init* i, u32 n, bool braces) {
             CtadGuard ctadGuard{*this, ctadInit, ctadLams.n};  // a lambda is another one per element
             initOf(subType(t, n), subInit(i, n));
             n++;
-          });
-          at = ellPos + 1;
-          continue;
-        }
-      }
+          }))
+        continue;
       while (cxx && t->kind == Type::Struct && n < max && !takesInit(((CStruct*)t->sd)->members[n]))
         n++;
       if (n >= max) {
@@ -4916,6 +4899,15 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     cError(d.loc, "global register variables are not supported");
   if (cxx)
     cxxCheckAbstract(d.ty, d.loc);
+  if (cxx && !out && d.ty == tdeclauto && k() == T_ASSIGN) {
+    const u32 from = ++at;
+    autoInit = assignment();
+    cxxDeclAuto(d, autoInit, from);
+    if (d.isRef) {
+      autoInit = nullptr;
+      at = from - 1;
+    }
+  }
   // a reference is a pointer
   Type* rt = cxx && d.isRef ? d.ty->plain() : nullptr;
   if (rt)
@@ -5213,6 +5205,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
   if (cxx && sp.isAuto && !autoInit) {
     // C++11 auto variable type deduction
     Expr* ie = nullptr;
+    const u32 from = at + 1;
     if (accept(T_ASSIGN)) {
       if (k() == T_LBRACE) {
         // an initializer_list, its elements in this scope
@@ -5235,7 +5228,10 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     } else {
       cError(d.loc, "'auto' variable '%s' requires an initializer", S(d.name));
     }
-    if (d.isRef) {
+    const bool declAuto = d.ty == tdeclauto;
+    if (declAuto) {
+      cxxDeclAuto(d, ie, from);
+    } else if (d.isRef) {
       if (d.isRvalRef && (isLval(ie) || isFnLval(ie)))
         d.isRvalRef = false;
       if (d.ty->kind == Type::Void)
@@ -5243,7 +5239,8 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     } else if (ie->ty->kind == Type::Array) {
       ie = rv(ie);
     }
-    d.ty = cxxAutoType(d.ty, d.isRef && isFnLval(ie) ? fnTypeOf(ie->ty) : ie->ty->unqual(), d.loc);
+    if (!declAuto)
+      d.ty = cxxAutoType(d.ty, d.isRef && isFnLval(ie) ? fnTypeOf(ie->ty) : ie->ty->unqual(), d.loc);
     if (!d.isRef)
       needComplete(d.ty, d.loc);
     if (d.isRef && sp.store != K_static) {
@@ -6069,11 +6066,18 @@ void CParser::statement(Vec<Stmt*>& out) {
             restorePos(rp);
         }
         if (!directPrval) {
+          const u32 from = at;
           Expr* e = expr();
           if (cxx && curCxxFn)
             e = cxxChosen(e, curCxxFn->retTy);
           if (cxx && curCxxFn && curCxxFn->autoRet) {
-            if (curCxxFn->retRef) {
+            Declor d;
+            if (curCxxFn->retTy == tdeclauto) {
+              cxxDeclAuto(d, e, from);
+              curCxxFn->retRef = d.isRef;
+              curCxxFn->retRvalRef = d.isRvalRef;
+              curCxxFn->retConst = d.cnst;
+            } else if (curCxxFn->retRef) {
               if (curCxxFn->retRvalRef && isLval(e) && !e->cXval)
                 curCxxFn->retRvalRef = false;
               if (curCxxFn->retTy->kind == Type::Void)
@@ -6081,7 +6085,7 @@ void CParser::statement(Vec<Stmt*>& out) {
             } else if (e->ty->kind == Type::Array || isFnType(e->ty)) {
               e = rv(e);
             }
-            curCxxFn->retTy = cxxAutoType(curCxxFn->retTy, e->ty->unqual(), l);
+            curCxxFn->retTy = d.ty ? d.ty->unqual() : cxxAutoType(curCxxFn->retTy, e->ty->unqual(), l);
             fn->ret = retTy(curCxxFn);
             fn->ty = types.fn(fn->ret, fn->ty->params);
             curCxxFn->autoRet = false;
@@ -6371,7 +6375,7 @@ void CParser::cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef,
       out.push(let(rv_, addrOf(el, types.ptr(ity->elem->unqual())), sbl));
       Ent* be = bind(bnames[bi], Ent::Var_, types.unconst(ity->elem), sbl);
       be->var = rv_;
-      be->isRef = true;
+      be->isRef = be->isBinding = true;
       be->cnst = sbConst || ity->elem->isConst();
     }
   } else if (ity->kind == Type::Struct) {
@@ -6430,7 +6434,7 @@ void CParser::cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef,
             out.push(let(rv_, addrOf(ge, types.ptr(ety)), sbl));
             Ent* be = bind(bnames[bi], Ent::Var_, ety, sbl);
             be->var = rv_;
-            be->isRef = true;
+            be->isRef = be->isBinding = true;
             be->cnst = sbConst || gf->retConst;
           } else {
             Var* bv_ = newVar(bnames[bi], ety, sbl);
@@ -6460,6 +6464,7 @@ void CParser::cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef,
       Ent* be = bind(bnames[bi], Ent::Var_, fty, sbl);
       be->var = rv_;
       be->isRef = true;
+      be->isBinding = !mb->isRef;
       be->bits = mb->isBit ? mb : nullptr;
       be->cnst = mb->isRef ? mb->isConst : (sbConst && !mb->isMutable) || mb->isConst;
     }
