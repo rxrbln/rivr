@@ -366,7 +366,7 @@ void ARM32::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
       uses.push(R0 + k);
     uses.push(R7);
     defs.push(R0);
-  } else if (m.op == ATOMIC_RMW && m.imm == 0xf0) {
+  } else if (m.op == ATOMIC_RMW && m.imm == FENCE_OP) {
     defs.push(R12);
   } else if (m.op == ATOMIC_CAS || m.op == ATOMIC_RMW) {
     u32 n = m.op == ATOMIC_CAS ? 3 : 2;
@@ -600,7 +600,7 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   }
   if (m.pred)
     s.uses.push(FLAGS);
-  if ((m.aux & AUX_S) || m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != 0xf0))
+  if ((m.aux & AUX_S) || m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != FENCE_OP))
     s.defs.push(FLAGS);
 }
 
@@ -1701,7 +1701,7 @@ struct A32Emitter : Emitter {
           b32(0xF57FF05B);
       };
       barrier();
-      if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+      if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
         break;
       // ldrexb/strexb and ldrexh/strexh (ARMv6K) for bytes and halfwords
       u32 sz = m.aux, ex = sz == 1 ? 0x00400000u : sz == 2 ? 0x00600000u

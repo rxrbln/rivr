@@ -706,15 +706,19 @@ struct Lower {
     // the frame pointer where CFAs may be based on it, else 0
     if (e->builtin == BI_FRAME_POINTER)
       return M.framePtr ? emit(Op::Fp) : cnst(0);
-    auto fence = [&]() {
+    auto fence = [&](Fence k) {
       memSync();
       mem.clear();
       Inst* r = emit(Op::AtomicRmw);
       r->ty = IT_VOID;
-      r->imm = 0xf0;
+      r->imm = fenceImm(k);
     };
+    // C passes the memory order as a last constant argument, else the
+    // operations are sequentially consistent
+    auto order = [&](u32 k) { return e->args.n > k ? (MemOrder)e->args[k]->ival : MO_SEQ_CST; };
     if (e->builtin == BI_ATOMIC_FENCE) {
-      fence();
+      static const Fence kinds[MO_COUNT] = {FENCE_ACQUIRE, FENCE_ACQUIRE, FENCE_ACQUIRE, FENCE_RELEASE, FENCE_ACQ_REL, FENCE_SEQ_CST};
+      fence(kinds[order(0)]);
       return nullptr;
     }
     if ((e->builtin >= BI_ATOMIC_ADD && e->builtin <= BI_ATOMIC_CMPXCHG) || e->builtin == BI_ATOMIC_LOAD ||
@@ -729,14 +733,22 @@ struct Lower {
       // operations (the lock of 32-bit targets' 64-bit atomics), stores too
       // where the operations take a lock (SPARC V7/V8)
       if ((ld || st) && sz * 8u <= M.wordBits && !(st && (M.features & FT_ATOMIC_CALLS))) {
-        Inst* v = st ? rval(e->args[1]) : nullptr;
-        fence();
-        Inst* r = nullptr;
-        if (st)
+        if (st) {
+          Inst* v = rval(e->args[1]);
+          MemOrder mo = order(2);
+          if (mo != MO_RELAXED)
+            fence(mo == MO_SEQ_CST ? FENCE_PRE_STORE_SC : FENCE_PRE_STORE);
           store(ptr, v, sz, true);
-        else
-          r = load(ptr, types.volat(t), TC_ANY);
-        fence();
+          if (mo == MO_SEQ_CST)
+            fence(FENCE_POST_STORE);
+          return nullptr;
+        }
+        MemOrder mo = order(1);
+        if (mo == MO_SEQ_CST)
+          fence(FENCE_PRE_LOAD);
+        Inst* r = load(ptr, types.volat(t), TC_ANY);
+        if (mo != MO_RELAXED)
+          fence(FENCE_POST_LOAD);
         return r;
       }
       if (e->builtin == BI_ATOMIC_CMPXCHG) {

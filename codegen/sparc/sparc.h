@@ -104,7 +104,7 @@ enum Op : u16 {
   FSTOD,
   FDTOS,       // d, a
   TA,          // Linux system call, aux arguments
-  ATOMIC_RMW,  // fixed O0=ptr, O1=val -> O2=old, clobbers O3 and the flags; aux=size (4|8), imm=subOp (0xf0: barrier only, also V7 and V8)
+  ATOMIC_RMW,  // fixed O0=ptr, O1=val -> O2=old, clobbers O3 and the flags; aux=size (4|8), imm=subOp (FENCE_OP: barrier only, also V7 and V8)
   ATOMIC_CAS,  // fixed O0=ptr, O1=exp, O2=des -> O2=old; aux=size (V9 instructions)
   FLUSHW,      // the register windows to the stack (V8: Linux trap 3)
   SAVE,        // imm = -frame size

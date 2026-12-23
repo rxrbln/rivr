@@ -613,6 +613,8 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
         }
         if (bound >= 0)
           c.chk(i->imm >= 0 && i->imm < bound);
+        if (isFence(i))
+          c.chk((u64)i->imm >> 8 < FENCE_KINDS);
         if (i->op == Op::Load || i->op == Op::Store)
           c.chk(i->size == 1 || i->size == 2 || i->size == 4 || i->size == 8 || i->size == 16);
       }

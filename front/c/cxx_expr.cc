@@ -2460,8 +2460,7 @@ Expr* CParser::primary() {
       e->st = bl;
       return e;
     }
-    Expr* e = mk(EK::Call, types.tvoid, l);
-    e->builtin = BI_ATOMIC_FENCE;
+    Expr* e = atomCall(BI_ATOMIC_FENCE, types.tvoid, num(mo > 0 && mo < MO_COUNT ? (u64)mo : (u64)MO_SEQ_CST, types.ti32, l), nullptr, nullptr, l);
     return side.n ? seq(side, e) : e;
   }
   if (Expr* e = atomicBuiltin(s, l))

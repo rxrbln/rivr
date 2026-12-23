@@ -135,6 +135,11 @@ test test-all: test-opt-stats
 test-opt-stats: $(BUILD)/rivr
 	RIVR=$< tests/opt-stats.sh
 
+.PHONY: test-fences
+test test-all: test-fences
+test-fences: $(BUILD)/rivr
+	RIVR=$< tests/fences.sh
+
 # rivr built statically for other hosts: tests/run.sh runs their JIT under
 # qemu (objs/cross/T/rivr --jit); T2's cross toolchains by default
 T2 ?= /srv/t2/build

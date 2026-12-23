@@ -808,6 +808,20 @@ struct Expander : Rewriter {
     return got;
   }
 
+  // one the target's memory order makes unnecessary only orders the code: an empty asm
+  void fence(Fence k) {
+    bool need = M.fences >> k & 1;
+    if (!need && M.orderAsm == ~0u) {
+      M.orderAsm = M.asms.n;
+      AsmBlob& b = M.asms.add();
+      b.vol = b.clobMem = true;
+    }
+    Inst* i = raw(need ? Op::AtomicRmw : Op::Asm, nullptr, nullptr);
+    i->ty = IT_VOID;
+    i->imm = need ? fenceImm(k) : M.orderAsm;
+    i->vol = !need;
+  }
+
   // a byte or halfword atomic: a compare-and-swap loop on its aligned 32-bit
   // word, the other bytes kept; a compare-exchange whose field differs ends
   // without a store. The old value zero extended.
@@ -825,9 +839,14 @@ struct Expander : Rewriter {
     Inst* v = w(Op::Shl, w(Op::And, i->args[1], k(low)), sh);
     Inst* d = cas ? w(Op::Shl, w(Op::And, i->args[2], k(low)), sh) : nullptr;
     Inst* m32 = W == 64 ? k(0xffffffff) : nullptr;
+    // a compare-exchange that fails at once is only this load
+    if (cas)
+      fence(FENCE_PRE_LOAD);
     Inst* ld = raw(Op::Load, aw, nullptr);
     ld->size = 4;
     ld->vol = true;
+    if (cas)
+      fence(FENCE_POST_LOAD);
     Block *hdr = nullptr, *body = nullptr;
     Block* exit = splitForLoop(hdr, body);
     Inst* old = addBlkInst(hdr, Op::Phi);
@@ -877,12 +896,6 @@ struct Expander : Rewriter {
     addArg(old, ld);
     addArg(old, got);
     cur = exit;
-    if (cas) {
-      // failed compare-exchange may skip AtomicCmpXchg; fence for acquire/seq_cst
-      Inst* fnc = raw(Op::AtomicRmw, nullptr, nullptr);
-      fnc->ty = IT_VOID;
-      fnc->imm = 0xf0;
-    }
     f->cfgEpoch++;
     return w(Op::And, w(Op::ShrL, old, sh), k(low));
   }
@@ -1517,6 +1530,11 @@ struct Expander : Rewriter {
         loc = i->loc;
         // without atomic operations the program runs on one processor: no fences
         if ((i->op == Op::Prefetch && !(M.features & (FT_PREFETCH | FT_PREFETCH_OP))) || (i->op == Op::AtomicRmw && i->ty == IT_VOID && !hasAtomics(M.features))) {
+          dead.push(i);
+          continue;
+        }
+        if (isFence(i)) {
+          fence(fenceKind(i));
           dead.push(i);
           continue;
         }

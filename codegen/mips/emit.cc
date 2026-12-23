@@ -258,7 +258,7 @@ void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     break;
   case ATOMIC_RMW:
   case ATOMIC_CAS:
-    if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+    if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
       break;
     for (u32 k = 0; k < (m.op == ATOMIC_CAS ? 3u : 2u); k++)
       uses.push(A0 + k);
@@ -861,7 +861,7 @@ struct MipsEmitter : Emitter {
     case ATOMIC_RMW:
     case ATOMIC_CAS: {
       b32(0x0000000f);  // sync
-      if (m.op == ATOMIC_RMW && im == 0xf0)
+      if (m.op == ATOMIC_RMW && im == FENCE_OP)
         break;
       bool dw = m.aux == 8;
       u32 ll = (dw ? 0x34u : 0x30u) << 26 | A0 << 21, sc = (dw ? 0x3cu : 0x38u) << 26 | A0 << 21;

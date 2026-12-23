@@ -2541,7 +2541,7 @@ struct CParser {
                                        : types.tu64;
   }
   Expr* atomBits(Expr* v, Type* to) {
-    if (!v->ty->isFloat() && !to->isFloat())
+    if (v->ty->isFloat() == to->isFloat())
       return cast(v, to);
     Vec<Expr*> aa;
     aa.push(v);
@@ -2562,19 +2562,15 @@ struct CParser {
     e->args = A.slice(aa);
     return e;
   }
-  Stmt* atomFence(const Loc& l) { return exprStmt(atomCall(BI_ATOMIC_FENCE, types.tvoid, nullptr, nullptr, nullptr, l)); }
-  // the object at pointer p of type t: through the lock where wider than the
-  // word, else a load between fences
-  Expr* atomLoad(Expr* p, Type* t, const Loc& l) {
-    Type* r = atomRep(t);
-    if (t->size() > types.ptrBytes || ((T.features & FT_ATOMIC_CALLS) && t->size() > 1))
-      return atomBits(atomCall(BI_ATOMIC_LOAD, r, retype(p, types.ptr(r)), nullptr, nullptr, l), t);
-    Vec<Stmt*> ss;
-    ss.push(atomFence(l));
-    Var* v = newVar(0, t, l);
-    ss.push(let(v, deref(retype(p, types.ptr(types.volat(t))), l), l));
-    ss.push(atomFence(l));
-    return seq(ss, nameOf(v, l));
+  // the object at pointer p of type t, with memory order mo; a float through
+  // the lock or an exchange (lower.cc) as its bits
+  Expr* atomLoad(Expr* p, Type* t, MemOrder mo, const Loc& l) {
+    Type* r = t->isFloat() && t->size() > types.ptrBytes ? atomRep(t) : t;
+    return atomBits(atomCall(BI_ATOMIC_LOAD, r, retype(p, types.ptr(r)), num(mo, types.ti32, l), nullptr, l), t);
+  }
+  Expr* atomStore(Expr* p, Type* t, Expr* v, MemOrder mo, const Loc& l) {
+    Type* r = t->isFloat() && (t->size() > types.ptrBytes || (T.features & FT_ATOMIC_CALLS)) ? atomRep(t) : t;
+    return atomCall(BI_ATOMIC_STORE, types.tvoid, retype(p, types.ptr(r)), atomBits(v, r), num(mo, types.ti32, l), l);
   }
   Expr* atomicAssign(Expr* l, Expr* r, const Loc& at_) {
     Type* t = l->ty->unqual();
@@ -2582,15 +2578,7 @@ struct CParser {
     Vec<Stmt*> ss;
     Var* v = newVar(0, t, at_);
     ss.push(let(v, r, at_));
-    Expr* p = addrOf(l, types.ptr(l->ty));
-    Type* rt = atomRep(t);
-    if (t->size() >= 4 || t->size() > types.ptrBytes || (T.features & FT_ATOMIC_CALLS)) {
-      ss.push(exprStmt(retypeVoid(atomCall(BI_ATOMIC_XCHG, rt, retype(p, types.ptr(rt)), atomBits(nameOf(v, at_), rt), nullptr, at_))));
-    } else {
-      ss.push(atomFence(at_));
-      ss.push(store(deref(retype(p, types.ptr(types.volat(t))), at_), nameOf(v, at_)));
-      ss.push(atomFence(at_));
-    }
+    ss.push(exprStmt(atomStore(addrOf(l, types.ptr(l->ty)), t, nameOf(v, at_), MO_SEQ_CST, at_)));
     return seq(ss, nameOf(v, at_));
   }
   // *p op= x on the object of type t at p (T_TILDE: GCC's nand, ~(old & x)),
@@ -2602,49 +2590,11 @@ struct CParser {
   }
   // GCC's __atomic and __sync builtins (GCC manual, "Built-in Functions for
   // Memory Model Aware Atomic Operations" and "Legacy __sync Built-in
-  // Functions"), at the name's '('; nullptr for other names. Every order is
-  // sequentially consistent except the loads' and stores' relaxed, acquire
-  // and release.
+  // Functions"), at the name's '('; nullptr for other names. Loads, stores and
+  // fences have their order, read-modify-write operations are always
+  // sequentially consistent.
   // __c11_atomic_fetch_add and _sub (stdatomic.h's) scale pointers' operands.
   Expr* atomicBuiltin(std::string_view s, const Loc& l);
-  // __atomic_load_n's and __atomic_store_n's: through the lock where wider
-  // than the word, seq_cst stores of words and every store where the
-  // operations take a lock exchanges, else accesses between the fences of
-  // their order
-  Expr* atomBuiltinLoad(Expr* p, Type* vt, i64 mo, const Loc& l) {
-    if (vt->size() > types.ptrBytes || ((T.features & FT_ATOMIC_CALLS) && vt->size() > 1)) {
-      Type* rt = vt->isFloat() ? atomRep(vt) : vt;
-      Expr* r = atomCall(BI_ATOMIC_LOAD, rt, vt->isFloat() ? retype(p, types.ptr(rt)) : p, nullptr, nullptr, l);
-      return vt->isFloat() ? atomBits(r, vt) : r;
-    }
-    Expr* ld = deref(retype(p, types.ptr(types.volat(vt))), l);
-    if (mo == 0)
-      return ld;
-    Vec<Stmt*> ss;
-    if (mo >= 5)
-      ss.push(atomFence(l));
-    Var* res = newVar(0, vt, l);
-    ss.push(let(res, ld, l));
-    ss.push(atomFence(l));
-    return seq(ss, nameOf(res, l));
-  }
-  Expr* atomBuiltinStore(Expr* p, Type* vt, Expr* v, i64 mo, const Loc& l) {
-    if ((mo >= 5 && vt->size() >= 4) || vt->size() > types.ptrBytes || (T.features & FT_ATOMIC_CALLS)) {
-      Type* rt = vt->isFloat() ? atomRep(vt) : vt;
-      return retypeVoid(atomCall(BI_ATOMIC_XCHG, rt, vt->isFloat() ? retype(p, types.ptr(rt)) : p, atomBits(v, rt), nullptr, l));
-    }
-    Vec<Stmt*> ss;
-    if (mo != 0)
-      ss.push(atomFence(l));
-    ss.push(exprStmt(assign(deref(retype(p, types.ptr(types.volat(vt))), l), v, l)));
-    if (mo >= 5)
-      ss.push(atomFence(l));
-    Stmt* bl = mkS(SK::Block, l);
-    bl->body = A.slice(ss);
-    Expr* e = mk(EK::Block, types.tvoid, l);
-    e->st = bl;
-    return e;
-  }
   Expr* assign(Expr* l, Expr* r, const Loc& at_);
   // l op= r; post: the value is the one before
   Expr* update(Tok op, Expr* l, Expr* r, bool post, const Loc& at_);

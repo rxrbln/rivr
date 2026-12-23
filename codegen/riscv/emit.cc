@@ -841,6 +841,7 @@ RISCV::RISCV(bool krnl) {
   framePtr = true;   // s0 below vector spills (finalize)
   abiExt = ABI_EXT_SEXT32;
   cc = CC_LP64D;
+  fences = FENCES_ALL;
   features = FT_UITOF | FT_UFTOI | FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV | FT_MULHS;  // RV64G (C: baseExts); Zbb adds rotates and byte reversal
   features |= FT_DIV32;                                                                                                       // divw, divuw, remw, remuw
   // lanes of 8, 16 and 32 bits in doublewords, until V
@@ -924,7 +925,7 @@ void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     uses.push(A7);
     defs.push(A0);
   } else if (m.op == ATOMIC_RMW) {
-    if (m.imm != 0xf0) {
+    if (m.imm != FENCE_OP) {
       uses.push(A0);
       uses.push(A0 + 1);
       defs.push(A0);
@@ -2007,8 +2008,10 @@ struct RvEmitter : Emitter {
       case P_MV: b32(encI(0x13, 0, m.r[0], m.r[1], 0)); break;
       case P_ENTRY: break;
       case ATOMIC_RMW: {
-        if (m.imm == 0xf0) {
-          b32(0x0330000Fu);  // fence rw, rw
+        if (m.imm == FENCE_OP) {
+          // fm, predecessors and successors (r 2, w 1): rw, rw; r, rw; rw, w; fence.tso
+          static const u16 sets[FENCE_KINDS] = {0x033, 0x023, 0x031, 0x833, 0x033, 0x023, 0x031, 0x031, 0x033};
+          b32((u32)sets[m.aux] << 20 | 0x0F);
           break;
         }
         auto amo = [&](u32 f5, u32 f3, u32 rd, u32 rs1, u32 rs2) {

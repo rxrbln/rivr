@@ -558,7 +558,7 @@ struct Sel : ISel {
       break;
     case ::Op::Syscall: selectSyscall(i); break;
     case ::Op::AtomicRmw: {
-      if (i->imm == 0xf0) {
+      if (isFence(i)) {
         MInst& f = putP(P_FENCE);
         f.flags = MF_SIDE;
         break;

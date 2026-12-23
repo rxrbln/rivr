@@ -322,6 +322,7 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   // isel, fsqrt and direct moves are extensions (enableExt); fmadd on all
   // without a vector unit: lanes in integer words
   wordLanes = 12;
+  fences = FENCES_ALL & ~(1u << FENCE_POST_STORE);
   features = FT_PREFETCH_OP | (w32 ? (u64)FT_UITOF : 0ull) | FT_ATOMIC | FT_ANDN | FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
              FT_FDIV | FT_INDEXED | FT_CLOOP | FT_CLZ | FT_COUNT32 | FT_MULHS | (w32 ? (u64)FT_CARRY : 0ull);
   // X-form indexed accesses: the index unscaled
@@ -402,7 +403,7 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     defs.push(R3);
     clobber = true;
   } else if (m.op == ATOMIC_RMW) {
-    if (m.imm != 0xf0) {
+    if (m.imm != FENCE_OP) {
       uses.push(R3);
       uses.push(R3 + 1);
       defs.push(R3);
@@ -1690,8 +1691,10 @@ struct PpcEmitter : Emitter {
       }
       break;
     case ATOMIC_RMW: {
-      b32(0x7C0004AC);  // sync
-      if (m.imm == 0xf0)
+      // sync before sequentially consistent accesses, else lwsync
+      bool light = m.imm == FENCE_OP && m.aux != FENCE_SEQ_CST && m.aux != FENCE_PRE_LOAD && m.aux != FENCE_PRE_STORE_SC;
+      b32(light ? 0x7C2004AC : 0x7C0004AC);
+      if (m.imm == FENCE_OP)
         break;
       u32 sz = m.aux;
       if (sz < 4 || (w32 && sz == 8))

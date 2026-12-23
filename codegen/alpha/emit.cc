@@ -390,7 +390,7 @@ void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
       defs.push(r);
     defs.push(PV);
   }
-  if (m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != 0xf0)) {
+  if (m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != FENCE_OP)) {
     for (u32 k = 0; k < (m.op == ATOMIC_CAS ? 3u : 2u); k++)
       uses.push(A0 + k);
     defs.push(V0);
@@ -788,7 +788,7 @@ struct AlphaEmitter : Emitter {
       case ATOMIC_RMW:
       case ATOMIC_CAS: {
         b32(0x63FF4000);  // mb
-        if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+        if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
           break;
         bool q = m.aux == 8;
         b32(mem(q ? 0x2B : 0x2A, V0, A0, 0));  // ldq_l/ldl_l v0, 0(a0)

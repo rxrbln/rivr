@@ -186,6 +186,15 @@ enum Builtin : u8 { BI_NONE,
                     BI_SRET_ADDR,
                     BI_CONST_EVAL,  // C++: is this constant evaluation?
                     BI_COUNT };
+// C's memory orders (__ATOMIC_*), a last argument of BI_ATOMIC_LOAD, _STORE
+// and _FENCE; without it MO_SEQ_CST
+enum MemOrder : u8 { MO_RELAXED,
+                     MO_CONSUME,
+                     MO_ACQUIRE,
+                     MO_RELEASE,
+                     MO_ACQ_REL,
+                     MO_SEQ_CST,
+                     MO_COUNT };
 enum class EK : u8 { Int,
                      Float,
                      Bool,

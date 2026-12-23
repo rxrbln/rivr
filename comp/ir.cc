@@ -1900,12 +1900,17 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
         case Op::Load: fprintf(out, "%c%u%s", i->sign ? 's' : 'u', i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Store: fprintf(out, "%u%s", i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::AtomicRmw: {
+          if (isFence(i)) {
+            static const char* const kinds[] = {"", " acquire", " release", " acq_rel", " pre_load", " post_load", " pre_store", " pre_store_sc", " post_store"};
+            static_assert(countof(kinds) == FENCE_KINDS);
+            fprintf(out, "fence%s", kinds[fenceKind(i)]);
+            break;
+          }
           const char* sub = i->imm == 0x00 ? "add" : i->imm == 0x40 ? "or"
                                                  : i->imm == 0x50   ? "and"
                                                  : i->imm == 0xa0   ? "xor"
                                                  : i->imm == 0xe0   ? "xchg"
                                                  : i->imm == 0x10   ? "load"
-                                                 : i->imm == 0xf0   ? "fence"
                                                                     : "?";
           fprintf(out, "%u %s", i->size * 8, sub);
           break;
@@ -2901,6 +2906,8 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
         fail("arg index out of range", b, i);
       if (i->op == Op::Asm && (u64)i->imm >= m.asms.n)
         fail("asm index out of range", b, i);
+      if (isFence(i) && (u64)fenceKind(i) >= FENCE_KINDS)
+        fail("unknown fence", b, i);
       if (i->op == Op::Br) {
         if (b->succs.n != 1 || !i->tgt[0] || b->succs[0] != i->tgt[0])
           fail("Br succ/tgt mismatch", b, i);

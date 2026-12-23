@@ -120,6 +120,7 @@ struct Target : TargetCost, ObjTarget {
   AddrModes addr;                           // IRModule's
   u8 cc = CC_SYSV_X64;                      // CallConv
   u64 features = 0;                         // Feature bits
+  u16 fences = FENCES_FULL;                 // IRModule::fences
   VecUnit vec;                              // vector unit for the loop vectorizer (FT_VEC)
   u8 wordLanes = 0;                         // without FT_VEC: lanes in integer words, registers for their values
   u32 stackAlign = 16;                      // what the frames keep

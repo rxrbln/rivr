@@ -292,6 +292,8 @@ static constexpr char names[] =
     "mops.cpy\0"
     "mops.set\0"
     "atomic.rmw\0"
+    "ldar\0"
+    "stlr\0"
     "atomic.cas\0"
     "blr\0"
     "laf\0"
@@ -355,6 +357,7 @@ ARM::ARM(bool macos, bool krnl) {
   abiExt = ABI_EXT_NONE;
   cc = CC_AAPCS64;
   shAdd = ~1ull;  // add with a shifted register
+  fences = FENCES_ALL;
   features = FT_PREFETCH_OP | FT_UITOF | FT_UFTOI | FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FROUND |
              FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_F16CVT | FT_BITREV | FT_CLZ | FT_CTZ | FT_POPCNT | FT_COUNT32 | FT_ABS | FT_MULHS | FT_FSELECT |
              FT_CCMP | FT_ANDN;
@@ -474,7 +477,7 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     defs.push(X0 + 11);
     break;
   case ATOMIC_RMW:
-    if (m.imm != 0xf0) {
+    if (m.imm != FENCE_OP) {
       uses.push(X0);
       uses.push(X0 + 1);
       defs.push(X0);
@@ -2177,9 +2180,12 @@ struct A64Emitter : Emitter {
       b32(0x14000000 | (u32)(((d - 4) >> 2) & 0x3ffffff));
       break;
     }
+    case LDAR: b32((u32)m.imm << 30 | 0x08DFFC00 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case STLR: b32((u32)m.imm << 30 | 0x089FFC00 | E(m.r[0]) << 5 | E(m.r[1])); break;
     case ATOMIC_RMW: {
-      if (m.imm == 0xf0) {
-        b32(0xD5033BBF);  // dmb ish
+      if (m.imm == FENCE_OP) {
+        // dmb ishld orders loads before it with everything after it, else dmb ish
+        b32(m.aux == FENCE_ACQUIRE || m.aux == FENCE_POST_LOAD ? 0xD50339BF : 0xD5033BBF);
         break;
       }
       u32 sz = m.aux;

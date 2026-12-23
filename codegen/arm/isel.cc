@@ -149,6 +149,7 @@ struct Sel : ISel {
   Vec<u8> vnarrow, wmul, wadd, vmulFused, vshrnSkip, vstoreGpos, vstoreGlen, vqSkip, vfhm;
   Vec<Inst*> vmlaMul, vqPair;
   Vec<u32> vstoreGid;
+  Vec<u8> ordered;  // by id: a load or store that is a load-acquire or store-release
   Vec<StoreGrp> vstoreGrps;
   Vec<Shrn> vshrnInfo;
   Vec<Bsl> vbsl;
@@ -1369,6 +1370,12 @@ struct Sel : ISel {
     u16 op = isFloatTy(i->ty) ? (u16)(i->size == 2 ? LDRHF : i->size == 4 ? LDRS
                                                                           : LDRD)
                               : ops[i->sign][k];
+    if (isOrdered(i)) {
+      putI(LDAR, v(i), reg(i->args[0]), k);
+      if (i->sign && i->size < 8)
+        putI(SBFM, v(i), v(i), (8 * i->size - 1) << 8);
+      return;
+    }
     MInst m = mI(op, v(i), 0, 0);
     if (!updateForm(m, i, false))
       addrMode(i->args[0], m, 1, i->size);
@@ -1380,6 +1387,11 @@ struct Sel : ISel {
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
+    if (isOrdered(i)) {
+      u32 val = reg(i->args[1]);
+      putS(STLR, reg(i->args[0]), val, k);
+      return;
+    }
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 2 ? STRHF : i->size == 4 ? STRS
                                                                : STRD)
@@ -1413,7 +1425,40 @@ struct Sel : ISel {
     // either compare width: the mask's 64-bit and 32-bit encodings
     return !k || (bitImm(k->imm, false) && bitImm(k->imm, true));
   }
+  // Loads and stores between the fences of their memory order as ldar and stlr,
+  // which a later ldar does not pass (Arm ARM B2.3): no barrier either side.
+  // Integers only, the accesses' fences are next to them among the memory ops.
+  bool isOrdered(Inst* i) { return ordered.n && ordered[i->id]; }
+  bool updateOk(Inst* m, Inst* u, i64 c, bool pre) override { return !isOrdered(m) && ISel::updateOk(m, u, c, pre); }
+  void orderedAccesses(Block* b) {
+    Inst *before = nullptr, *access = nullptr;  // the last two memory operations
+    auto mark = [&](Inst* i) {
+      if (!ordered.n)
+        ordered.resize(f.nextId);
+      ordered[i->id] = 1;
+    };
+    auto isKind = [](Inst* i, Fence k) { return i && isFence(i) && fenceKind(i) == k; };
+    for (Inst* i : b->insts) {
+      if (i->dead || (i->op != ::Op::Load && isPure(i)) || i->op == ::Op::DbgValue)
+        continue;
+      if (access && access->vol && access->op == ::Op::Load && isKind(i, FENCE_POST_LOAD) && !isFloatTy(access->ty)) {
+        mark(access);
+        folded[i->id] = F_EXT32;
+        if (isKind(before, FENCE_PRE_LOAD))
+          folded[before->id] = F_EXT32;
+      } else if (i->op == ::Op::Store && i->vol && !isFloatTy(i->args[1]->ty) &&
+                 (isKind(access, FENCE_PRE_STORE) || isKind(access, FENCE_PRE_STORE_SC))) {
+        mark(i);
+        folded[access->id] = F_EXT32;
+      } else if (isKind(i, FENCE_POST_STORE) && access && access->op == ::Op::Store && isOrdered(access)) {
+        folded[i->id] = F_EXT32;
+      }
+      before = access;
+      access = i;
+    }
+  }
   void prepare(Block* b) override {
+    orderedAccesses(b);
     // an And / Or of compares only a branch or select of b takes: cmp, ccmp
     for (Inst* i : b->insts) {
       Inst* a = i->dead || (i->op != ::Op::Select && i->op != ::Op::CondBr) ? nullptr : i->args[0];

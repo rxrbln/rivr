@@ -386,7 +386,7 @@ enum Op : u16 {
   P_TAIL,  // tail call to function sym (auipc t1, jr t1): a sibling call (aux as P_CALL's)
   P_VSLD,  // d / s: vector spill slot sym, addressed at run time by finalize (scalableSpills)
   P_VSST,
-  ATOMIC_RMW,  // fixed A0=ptr, A1=val -> A0=old; aux=size(1|2|4|8), imm=subOp (0xf0=fence)
+  ATOMIC_RMW,  // fixed A0=ptr, A1=val -> A0=old; aux=size(1|2|4|8), imm=subOp (FENCE_OP=fence)
   ATOMIC_CAS,  // fixed A0=ptr, A1=exp, A2=des -> A0=old; aux=size(1|2|4|8)
   OP_COUNT
 };

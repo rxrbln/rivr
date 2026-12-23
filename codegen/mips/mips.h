@@ -105,7 +105,7 @@ enum Op : u16 {
   MOVN,
   MOVZ,        // d, a, c, d: d = a if c != 0 (== 0), MIPS IV
   SYSCALL,     // aux = arguments; -errno on errors
-  ATOMIC_RMW,  // fixed A0=ptr, A1=val -> V0=old, clobbers V1; aux=size (4|8), imm=subOp (0xf0: sync only)
+  ATOMIC_RMW,  // fixed A0=ptr, A1=val -> V0=old, clobbers V1; aux=size (4|8), imm=subOp (FENCE_OP: sync only)
   ATOMIC_CAS,  // fixed A0=ptr, A1=exp (sign extended), A2=des -> V0=old, clobbers V1; aux=size
   PREF,        // base, imm; aux = hint (MIPS IV: 0 load, 1 store)
   // MIPS32r2 / MIPS64r2 (--cpu +r2)

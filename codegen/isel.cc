@@ -2720,8 +2720,10 @@ u32 ISel::abiMoveArgs(Inst* i, u32 first, const Vec<u32>& av, const Vec<ArgLoc>&
 
 void ISel::stdAtomic(Inst* i, const AtomicRegs& r) {
   bool isRmw = i->op == ::Op::AtomicRmw;
-  if (isRmw && i->imm == 0xf0) {
-    putP(r.rmw).imm = 0xf0;
+  if (isFence(i)) {
+    MInst& m = putP(r.rmw);
+    m.imm = FENCE_OP;
+    m.aux = fenceKind(i);
     return;
   }
   u32 ptr = reg(i->args[0]), x = isRmw ? reg(i->args[1]) : casExpected(i), des = isRmw ? 0 : reg(i->args[2]);

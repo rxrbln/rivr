@@ -162,7 +162,7 @@ enum Op : u16 {
   P_GP,        // d = gp: br, ldah, lda (GPDISP)
   P_LAB,       // d = address of block sym: br, ldah, lda
   P_SYS,       // callsys, the error in a3 to -errno in v0; aux = argument count
-  ATOMIC_RMW,  // fixed A0=ptr, A1=val -> V0=old, clobbers T0; aux=size (4|8), imm=subOp (0xf0: mb only)
+  ATOMIC_RMW,  // fixed A0=ptr, A1=val -> V0=old, clobbers T0; aux=size (4|8), imm=subOp (FENCE_OP: mb only)
   ATOMIC_CAS,  // fixed A0=ptr, A1=exp (sign extended), A2=des -> V0=old, clobbers T0; aux=size
   P_FSET,      // d = (r[1] != 0.0), imm 1; (r[1] == 0.0), imm 0: by a float branch
   P_KEEP,      // reads the sources of the trapping operation before it, until finalize

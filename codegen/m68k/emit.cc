@@ -202,7 +202,7 @@ void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     defs.push(D0);
     clobber = true;
   }
-  if (m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != 0xf0)) {
+  if (m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != FENCE_OP)) {
     uses.push(A0);
     if (m.op == ATOMIC_CAS)
       uses.push(D0);
@@ -1064,7 +1064,7 @@ struct M68kEmitter : Emitter {
     // waits for pending bus cycles (the 68040 manual, 9.2.5)
     case ATOMIC_RMW:
     case ATOMIC_CAS:
-      if (m.op == ATOMIC_RMW && m.imm == 0xf0) {
+      if (m.op == ATOMIC_RMW && m.imm == FENCE_OP) {
         b16(0x4E71);  // nop
         break;
       }

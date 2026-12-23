@@ -941,7 +941,7 @@ struct Sel : ISel {
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::AtomicRmw:
-      if (i->imm != 0xf0)
+      if (!isFence(i))
         fatal("internal: hppa atomic_rmw %#x", (u32)i->imm);
       putP(SYNC);
       break;

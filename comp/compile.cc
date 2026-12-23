@@ -866,6 +866,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.stackAlign = T.stackAlign;
   M.slotAlign = T.realign ? 1u << 30 : std::max(T.stackAlign, 8u);
   M.features = features;
+  M.fences = T.fences;
   M.vec = T.vec;
   if (!(features & FT_VEC) && T.wordLanes && !(opt.noFeatures & FT_VEC)) {
     M.features |= FT_VEC;

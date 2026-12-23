@@ -2250,7 +2250,7 @@ Expr* CParser::rv(Expr* e) {
     return r;
   }
   if (e->ty->atom && isLval(e))
-    return atomLoad(addrOf(e, types.ptr(e->ty)), e->ty->unqual(), e->loc);
+    return atomLoad(addrOf(e, types.ptr(e->ty)), e->ty->unqual(), MO_SEQ_CST, e->loc);
   if (isBits(e)) {
     const BitRef& r = bitRefs[(u32)e->ival];
     if (r.byByte) {
@@ -2953,20 +2953,18 @@ Expr* CParser::atomicBuiltin(std::string_view s, const Loc& l) {
     return assignment();
   };
   Vec<Stmt*> side;
-  auto evalSide = [&](Expr* e) {
-    i64 v = 0;
-    if (!evalInt(e, v))
+  // a constant, or evaluated for its effects only
+  auto evalSide = [&](Expr* e, i64 other) {
+    i64 v = other;
+    if (!evalInt(e, v)) {
       side.push(exprStmt(rv(e)));
+      v = other;
+    }
     return v;
   };
   auto order = [&]() {
-    Expr* e = arg();
-    i64 mo = 5;
-    if (!evalInt(e, mo)) {
-      side.push(exprStmt(rv(e)));
-      mo = 5;
-    }
-    return mo;
+    i64 mo = evalSide(arg(), MO_SEQ_CST);
+    return mo >= 0 && mo < MO_COUNT ? (MemOrder)mo : MO_SEQ_CST;
   };
   auto done = [&](Expr* e) {
     expect(T_RPAREN);
@@ -2992,20 +2990,20 @@ Expr* CParser::atomicBuiltin(std::string_view s, const Loc& l) {
   if (n == "load_n") {
     if (!scalar)
       cError(p->loc, "atomic builtin requires a scalar operand of 1, 2, 4 or 8 bytes");
-    return done(atomBuiltinLoad(p, vt, order(), l));
+    return done(atomLoad(p, vt, order(), l));
   }
   if (n == "store_n") {
     if (!scalar)
       cError(p->loc, "atomic builtin requires a scalar operand of 1, 2, 4 or 8 bytes");
     Expr* v = convert(arg(), vt, "argument");
-    return done(atomBuiltinStore(p, vt, v, order(), l));
+    return done(atomStore(p, vt, v, order(), l));
   }
   if (n == "clear")
-    return done(atomBuiltinStore(p, vt, num(0, vt, l), order(), l));
+    return done(atomStore(p, vt, num(0, vt, l), order(), l));
   if (n == "lock_release") {
     if (!word)
       cError(p->loc, "atomic builtin requires an integer or pointer operand of 1, 2, 4 or 8 bytes");
-    return done(atomBuiltinStore(p, vt, num(0, vt, l), 3, l));
+    return done(atomStore(p, vt, num(0, vt, l), MO_RELEASE, l));
   }
   // the generic forms: values through pointers
   auto ptrArg = [&]() {
@@ -3020,14 +3018,14 @@ Expr* CParser::atomicBuiltin(std::string_view s, const Loc& l) {
     if (!scalar)
       cError(p->loc, "atomic builtin requires a scalar operand of 1, 2, 4 or 8 bytes");
     Expr* r = ptrArg();
-    i64 mo = order();
-    return done(retypeVoid(assign(deref(r, l), atomBuiltinLoad(p, vt, mo, l), l)));
+    MemOrder mo = order();
+    return done(retypeVoid(assign(deref(r, l), atomLoad(p, vt, mo, l), l)));
   }
   if (n == "store") {
     if (!scalar)
       cError(p->loc, "atomic builtin requires a scalar operand of 1, 2, 4 or 8 bytes");
     Expr* v = convert(val(), vt, "argument");
-    return done(atomBuiltinStore(p, vt, v, order(), l));
+    return done(atomStore(p, vt, v, order(), l));
   }
   if (n == "exchange_n" || n == "exchange" || n == "lock_test_and_set" || n == "test_and_set") {
     if (n == "exchange_n" || n == "exchange" ? !scalar : !word)
@@ -3050,7 +3048,7 @@ Expr* CParser::atomicBuiltin(std::string_view s, const Loc& l) {
       cError(p->loc, "atomic builtin requires a scalar operand of 1, 2, 4 or 8 bytes");
     Expr* ep = ptrArg();
     Expr* des = n == "compare_exchange" ? val() : convert(arg(), vt, "argument");
-    evalSide(arg());  // weak
+    evalSide(arg(), 0);  // weak
     order();
     order();
     // old = cas(p, *ep, des); if (old != *ep) *ep = old; old == *ep

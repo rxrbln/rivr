@@ -330,7 +330,9 @@ enum Op : u16 {
   PRFM,        // base, imm as the stores' (no update forms); aux = prfop (0 pldl1keep, 16 pstl1keep)
   MOPSCOPY,    // FEAT_MOPS: cpyfp/cpyfm/cpyfe [x9]!, [x10]!, x11!
   MOPSSET,     // FEAT_MOPS: setp/setm/sete [x9]!, x11!, x10
-  ATOMIC_RMW,  // fixed X0=ptr, X1=val -> X0=old, clobbers X2..X4; aux=size(1|2|4|8), imm=subOp (0xf0=dmb)
+  ATOMIC_RMW,  // fixed X0=ptr, X1=val -> X0=old, clobbers X2..X4; aux=size(1|2|4|8), imm=subOp (FENCE_OP: dmb, aux=Fence)
+  LDAR,        // d, base; imm = log2 of the size, zero extended: a load-acquire
+  STLR,        // base, value; imm = log2 of the size: a store-release
   ATOMIC_CAS,  // fixed X0=ptr, X1=exp, X2=des -> X0=old, clobbers X3..X5; aux=size(1|2|4|8)
   P_CALLR,
   P_LAF,  // blr n / d = address of function sym

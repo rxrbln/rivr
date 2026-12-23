@@ -175,6 +175,9 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64 || krnl), krnl(krnl) {
   // words carry in icc (addcc, addx)
   // without a vector unit: lanes in integer words
   wordLanes = 10;
+  // Linux runs 64-bit programs under TSO (the V9 manual, 8.4.4)
+  if (v9)
+    fences = FENCES_TSO;
   features = FT_ANDN | FT_FSQRT | FT_FDIV | FT_INDEXED | (v8 ? (u64)(FT_MUL | FT_DIV) : (u64)FT_MULSTEP) | (v9 ? (u64)FT_PREFETCH_OP : (u64)(FT_CARRY | FT_ATOMIC_CALLS));
   // [rs1 + rs2] or [rs1 + simm13]
   addr.index(1);
@@ -401,7 +404,7 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     break;
   case ATOMIC_RMW:
   case ATOMIC_CAS:
-    if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+    if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
       break;
     for (u32 k = 0; k < (m.op == ATOMIC_CAS ? 3u : 2u); k++)
       uses.push(O0 + k);
@@ -752,7 +755,7 @@ struct SparcEmitter : Emitter {
     T.operands(m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
     if (m.op == CMP || m.op == ADDCC || m.op == SUBCC || (m.op <= XNOR && (m.aux & 1)) || m.op == FCMP || m.op == TA ||
-        m.op == CBCOND || m.op == MULSCC || (m.op == ATOMIC_RMW && m.imm != 0xf0))
+        m.op == CBCOND || m.op == MULSCC || (m.op == ATOMIC_RMW && m.imm != FENCE_OP))
       d.defs.push(CC);
     if (m.op == MULSCC)
       d.uses.push(CC);
@@ -1321,7 +1324,7 @@ struct SparcEmitter : Emitter {
       }
       const u32 MEMBAR = 0x8143E00F;  // membar #LoadLoad | #StoreLoad | #LoadStore | #StoreStore
       b32(MEMBAR);
-      if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+      if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
         break;
       bool x = m.aux == 8;
       u32 cas = x ? 0x3E : 0x3C, o1 = O0 + 1, o2 = O0 + 2, o3 = O0 + 3;

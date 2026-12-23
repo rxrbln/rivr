@@ -127,7 +127,7 @@ enum Op : u16 {
   VEXT,        // single d, quad a: its lane 3
   FIPR,        // quad d, d, a: lane 3 of d = the inner product of a and d
   TRAPA,       // aux = argument count
-  ATOMIC_RMW,  // fixed r4=ptr, r5=val -> r2=old, clobbers r0, r1, r3; imm=subOp (0xf0: fence, no code)
+  ATOMIC_RMW,  // fixed r4=ptr, r5=val -> r2=old, clobbers r0, r1, r3; imm=subOp (FENCE_OP: fence, no code)
   ATOMIC_CAS,  // fixed r4=ptr, r5=exp, r6=des -> r2=old, clobbers r0, r1, T
   PUSH,
   POP,  // mov.l r, @-r15 / @r15+, r: r[0]

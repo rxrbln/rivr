@@ -217,7 +217,7 @@ enum class Op : u8 {
   Asm,
   UAvg,           // unsigned rounded average of byte or halfword lanes, (a + b + 1) >> 1
   Fp,             // as Sp, the frame pointer of a target that bases CFAs on it (IRModule::framePtr: RISC-V s0)
-  AtomicRmw,      // args[0]=ptr, args[1]=val; size=1|2|4|8 (narrower than the word: the bits above undefined), imm=subOp (0x00 add, 0x40 or, 0x50 and, 0xa0 xor, 0xe0 xchg, 0x10 load, 0xf0 fence)
+  AtomicRmw,      // args[0]=ptr, args[1]=val; size=1|2|4|8 (narrower than the word: the bits above undefined), imm=subOp (0x00 add, 0x40 or, 0x50 and, 0xa0 xor, 0xe0 xchg, 0x10 load, 0xf0 fence, its Fence from bit 8 on)
   AtomicCmpXchg,  // args[0]=ptr, args[1]=expected, args[2]=desired; size=1|2|4|8, the result as AtomicRmw's
   VaStart,        // args[0]=va_list ptr, args[1]=vaSave slot ptr
   Alloca,         // args[0]=byte count (IT_W), returns 16-byte-aligned stack pointer (IT_W)
@@ -920,6 +920,25 @@ enum AbiExt : u8 { ABI_EXT_TYPE,
                    ABI_EXT_NONE,
                    ABI_EXT_SEXT32 };
 
+// a fence's order: of the thread, or before (PRE) or after (POST) the atomic load or
+// store next to it, by "C/C++11 mappings to processors" (Sewell et al., Cambridge)
+enum Fence : u8 { FENCE_SEQ_CST,
+                  FENCE_ACQUIRE,
+                  FENCE_RELEASE,
+                  FENCE_ACQ_REL,
+                  FENCE_PRE_LOAD,
+                  FENCE_POST_LOAD,
+                  FENCE_PRE_STORE,
+                  FENCE_PRE_STORE_SC,
+                  FENCE_POST_STORE,
+                  FENCE_KINDS };
+constexpr i64 FENCE_OP = 0xf0;
+// TSO only delays stores past later loads; full barriers after stores and loads
+// leave none to do before a load
+constexpr u16 FENCES_ALL = (1u << FENCE_KINDS) - 1;
+constexpr u16 FENCES_TSO = 1u << FENCE_SEQ_CST | 1u << FENCE_POST_STORE;
+constexpr u16 FENCES_FULL = FENCES_ALL & ~(1u << FENCE_PRE_LOAD);
+
 struct AsmBlob {
   static constexpr bool relocatable = true;
   static constexpr bool zeroInit = true;
@@ -950,7 +969,9 @@ struct IRModule {
   // backend realigns frames without alloca): above it alignSlots' rounding
   u32 stackAlign = 16, slotAlign = 16;
   bool bigEndian = false;
-  u8 abiExt = 0;  // AbiExt of the target
+  u16 fences = FENCES_FULL;  // by Fence: those that need an instruction, the others only order the code
+  u32 orderAsm = ~0u;        // the empty asms entry that stands for them
+  u8 abiExt = 0;             // AbiExt of the target
   // constant products of at most this many signed digits become shifts and
   // adds where multiplication is slow (IA-64: through the float unit)
   u8 mulDigits = 0;
@@ -1017,6 +1038,9 @@ inline bool isFCmp(Op o) { return o >= Op::FEq && o <= Op::FLe; }
 inline bool isMemWrite(Op o) { return o == Op::MemCopy || o == Op::MemSet || o == Op::AtomicRmw || o == Op::AtomicCmpXchg || o == Op::VaStart; }
 // effects on memory: calls, system calls, inline assembly and the writes above
 inline bool isMemEffect(Op o) { return isCall(o) || o == Op::Syscall || o == Op::Asm || isMemWrite(o); }
+inline i64 fenceImm(Fence k) { return FENCE_OP | (i64)k << 8; }
+inline bool isFence(const Inst* i) { return i->op == Op::AtomicRmw && (i->imm & 0xff) == FENCE_OP; }
+inline Fence fenceKind(const Inst* i) { return (Fence)(i->imm >> 8); }
 inline bool isStackOp(Op o) { return o == Op::Alloca || o == Op::StackSave || o == Op::StackRestore; }
 inline bool isMemBarrier(Op o) { return isMemEffect(o) || isStackOp(o); }
 inline bool wantMemOp(const IRModule& m, Op o, i64 constLen) {

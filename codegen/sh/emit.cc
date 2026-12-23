@@ -233,7 +233,7 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   switch (m.op) {
   case ATOMIC_RMW:
   case ATOMIC_CAS:
-    if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+    if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
       break;
     for (u32 k = 4; k < (m.op == ATOMIC_CAS ? 7u : 6u); k++)
       uses.push(k);
@@ -1175,7 +1175,7 @@ struct ShEmitter : Emitter {
     // the store last. SH-4 has one processor and no barrier: no fence code
     case ATOMIC_RMW:
     case ATOMIC_CAS: {
-      if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+      if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
         break;
       // mov.b, mov.w and mov.l (bytes and halfwords sign extended: a
       // compare-exchange compares them zero extended)

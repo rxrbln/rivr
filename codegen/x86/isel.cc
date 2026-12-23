@@ -4121,7 +4121,7 @@ struct Sel : ISel {
     case ::Op::StackSave: putMov(v(i), RSP); break;
     case ::Op::StackRestore: putMov(RSP, reg(a)).flags |= MF_SIDE; break;
     case ::Op::AtomicRmw: {
-      if (i->imm == 0xf0) {
+      if (isFence(i)) {
         putP(MFENCE);
         break;
       }
