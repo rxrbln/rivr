@@ -1850,6 +1850,19 @@ bool Opt::splitCritical() {
 }
 
 void splitCriticalEdges(IRModule& m, IRFunc* f) {
+  // a branch whose ways all lead to one block is a jump: code placed on its
+  // edge has no block of its own
+  bool any = false;
+  for (Block* b : f->blocks) {
+    bool one = b->succs.n > 1;
+    for (Block* s : b->succs)
+      one &= s == b->succs[0];
+    if (one)
+      Opt(m, f).foldBranch(b);
+    any |= one;
+  }
+  if (any)
+    irCleanup(f);
   for (Block* s : f->blocks) {
     if (s->preds.n < 2 || !s->insts.n || s->insts[0]->op != Op::Phi)
       continue;

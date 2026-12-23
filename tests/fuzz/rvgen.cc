@@ -411,6 +411,7 @@ static const Var* pickVar(VKind k, int sidx) {
   return c.empty() ? nullptr : c[R.below((unsigned)c.size())];
 }
 
+static uint64_t maskOf(Ty t);
 static Str genExpr(Ty t, int d, bool bare) {
   if (isInt(t))
     return genInt(t, d, bare);
@@ -478,6 +479,32 @@ static Str leafInt(Ty t, int d, bool bare) {
   if (r >= 22 && pickPlace(t, false, d - 1, &s))
     return s;
   return litInt(t, bare);
+}
+
+// bytes of one or two values moved and joined: whole byte swaps, parts of
+// them and trees that look like one, converted to t
+static Str genBytes(Ty t, int d) {
+  Ty u = R.chance(60) ? U32 : U64;
+  int n = bitsOf(u) / 8, terms = 2 + (int)R.below((unsigned)n), delta = R.chance(50) ? 8 * (1 + (int)R.below((unsigned)n - 1)) : 0;
+  Str x[2] = {leafInt(u, d, false), leafInt(u, d, false)}, e;
+  const char* join = R.chance(70) ? " | " : R.chance(50) ? " ^ "
+                                                         : " + ";
+  bool swap = R.chance(50);
+  for (int k = 0; k < terms; k++) {
+    int to = k % n, from = swap ? n - 1 - to : (int)R.below((unsigned)n);
+    if (delta)
+      from = (to + delta / 8) % n;
+    const Str& v = x[R.chance(15)];
+    uint64_t mask = R.chance(90) ? 0xff : 0xffff;
+    int s = 8 * (from - to);
+    // masked before or after the shift
+    bool after = R.chance(50);
+    Str m = hex(mask << 8 * (after ? to : from) & maskOf(u));
+    Str sh = (s < 0 ? " << " : " >> ") + dec((uint64_t)(s < 0 ? -s : s));
+    Str b = after ? "((" + v + sh + ") & " + m + ")" : "((" + v + " & " + m + ")" + sh + ")";
+    e = k ? "(" + e + join + b + ")" : b;
+  }
+  return "(" + e + " as " + tyName[t] + ")";
 }
 
 // a u64 from the helpers and overlays: function values, strings, packs,
@@ -556,6 +583,8 @@ static Str genInt0(Ty t, int d, bool bare) {
   const char* T = tyName[t];
   int w = bitsOf(t);
   static const char* const arith[] = {" + ", " - ", " * ", " & ", " | ", " ^ "};
+  if (R.chance(4))
+    return genBytes(t, d);
   unsigned r = R.below(26);
   // narrow: counts, swaps, selects and casts; wide: division, rotates, shifts
   if (O.profile == P_NARROW && R.chance(30))
@@ -1032,7 +1061,18 @@ static bool genVecLoop(int ind) {
     emit(ind, "{");
     emit(ind + 1, Str(tyName[u]) + " " + s + " = 0;");
     emit(ind + 1, head);
-    emit(ind + 2, s + " += (" + a.name + at + " as " + tyName[u] + ");");
+    int k = R.chance(30) ? 2 + (int)R.below(3) : 1;
+    if (k > 1)
+      emit(ind + 1, "{");
+    for (int j = 0; j < k; j++) {
+      if (j && !pickArr(t, n, false, &a))
+        break;
+      if (j && R.chance(25))
+        emit(ind + 2, "if (" + a.name + at + " > " + c + ")");
+      emit(ind + 2, s + (R.chance(80) ? " += (" : " -= (") + a.name + at + " as " + tyName[u] + ");");
+    }
+    if (k > 1)
+      emit(ind + 1, "}");
     hmix(ind + 1, asU64(s, u));
     emit(ind, "}");
     return true;

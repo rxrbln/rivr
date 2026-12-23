@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "fold.h"
+#include "scev.h"
 
 IRFunc::~IRFunc() = default;
 
@@ -972,25 +973,17 @@ bool mayAliasImpl(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, bool (*priv
   Inst *os = addrObject(s), *ol = addrObject(l);
   if (readOnlyObject(M, ol))
     return false;
-  if (os && ol && (os->op != ol->op || os->imm != ol->imm))
+  if (distinctObjects(os, ol))
     return false;
   if ((!os && ol && priv(ol, ctx)) || (!ol && os && priv(os, ctx)))
     return false;
   i64 ds, dl;
   Inst *bs = addrBase(s, ds), *bl = addrBase(l, dl);
-  bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
-  if (same) {
-    if (!n || !m)
-      return true;
-    i64 endL, endS;
-    if (__builtin_add_overflow(dl, (i64)m, &endL) || __builtin_add_overflow(ds, (i64)n, &endS))
-      return true;
-    return ds < endL && dl < endS;
-  }
+  if (sameObject(bs, bl))
+    return constOffsetsOverlap(ds, n, dl, m);
   Inst *rs, *rl;
   i64 loS, hiS, loL, hiL;
-  if (addrRange(s, n, rs, loS, hiS) && addrRange(l, m, rl, loL, hiL) &&
-      (rs == rl || (rs->op == rl->op && (rs->op == Op::Slot || rs->op == Op::Global) && rs->imm == rl->imm)))
+  if (addrRange(s, n, rs, loS, hiS) && addrRange(l, m, rl, loL, hiL) && sameObject(rs, rl))
     return loS < hiL && loL < hiS;
   return classesAlias(M, cs, cl);
 }

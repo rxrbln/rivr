@@ -423,7 +423,14 @@ struct Legalizer : Rewriter {
       shift(i);
       return nullptr;
     case Op::RotL:
-    case Op::RotR: rotate(i); return nullptr;
+    case Op::RotR:
+      if (i->ty != WT) {
+        Inst* r = mk(i->op, i->ty, i->args[0], word(i->args[1]));
+        r->imm = i->imm;
+        return r;
+      }
+      rotate(i);
+      return nullptr;
     // the high half's, plus the low half's when the high half is 0
     case Op::Clz:
     case Op::Ctz:

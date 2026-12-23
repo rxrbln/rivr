@@ -1,0 +1,170 @@
+// a branch whose two ways become one late in the optimizer, with a reload on its
+// edge: reduced from tests/fuzz (i386 -O2)
+// flags: -w
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+volatile u64 vseed = 179;
+u64 gsum, gd;
+
+fn note(i64 id, u64 v) {
+    gsum = ((gsum ^ v) * 1099511628211);
+}
+
+fn u64 op5(u64 a, u64 b) return (a >> 3) | (b << 5);
+
+fn u64 shash(*u8 s) {
+    u64 h = 5381;
+    for (isize i = 0; s[i] != 0; i += 1)
+        h = h * 33 + s[i] as u64;
+    h
+}
+
+fn T gsel<T>(T a, T b, bool c) {
+    if (c) a else b
+}
+
+fn u64 rtail(u64 x, u64 acc, i32 d) {
+    if (d <= 0)
+        return acc ^ x;
+    rtail(x <<< 5, acc * 33 + x, d - 1)
+}
+
+fn u64 reven(u64 x, i32 d) {
+    if (d <= 0)
+        return x;
+    rodd(x + d as u64, d - 1)
+}
+
+fn u64 rodd(u64 x, i32 d) {
+    if (d <= 0)
+        return ~x;
+    reven(x * 3, d - 1)
+}
+
+struct P0 {
+    i16 m0;
+    i16 m1;
+    i16 m2;
+    f64 m5;
+}
+
+struct P1 {
+    u32 m0;
+    u64 m1;
+}
+
+struct P2 {
+    i8 m0;
+    [4]i64 m4;
+    P0 m5;
+    [8]u16 m6;
+}
+
+fn P2 mk_P2(u64 x) {
+    P2 r;
+    r
+}
+
+P2 gs_2;
+
+struct P3 {
+    u32 m1;
+    i16 m3;
+    [4]u64 m4;
+    [2]u16 m6;
+}
+
+fn P3 mk_P3(u64 x) {
+    P3 r;
+    r
+}
+
+P3 gs_3;
+i8 g_i8_1 = (-47);
+[64]i8 ga_i8_0;
+u8 g_u8_1 = 31;
+const [32]u8 kt_u8 = [0x5b, 107, 40, 98, 0xbc, 0xdb, 45, 4, 1, 127, 40, 0x6, 0x85, 139, 254, 247,
+    235, 8, 253, 8, 15, 18, 2, 129, 3, 249, 0x37, 1, 0x40, 0x35, 92, 88];
+i16 g_i16_2 = (-5652);
+[16]u16 ga_u16_1;
+const [64]u16 kt_u16 = [0, 13543, 0xad2a, 63838, 0x8000, 40681, 33286, 49964, 14031, 50355, 11823,
+    2194, 11550, 0x770f, 6, 13, 32767, 64, 16, 43, 0x8b3b, 1, 45161, 47759, 0xc516, 65532, 0x7, 2,
+    5590, 62548, 1, 0x4f4a, 62343, 22778, 7, 32769, 36682, 1, 0xc, 0x8001, 44635, 0xe134, 3, 56131,
+    18392, 0xc, 13, 65535, 32769, 0xd8bc, 0x1, 58902, 0xc187, 1, 0x14, 0xbbe, 0x8001, 0xc, 0x519f,
+    511, 0x9c01, 62452, 1, 1947];
+i32 g_i32_0 = 25435;
+i32 g_i32_2 = 425145167;
+const i32 K_i32 = (-4);
+u32 g_u32_0 = 1000863325;
+u32 g_u32_2 = 0xaf790f06;
+[32]i64 ga_i64_1;
+u64 g_u64_2 = 0;
+const u64 K_u64 = 9223372036854775807;
+[64]u64 ga_u64_0;
+const [16]f32 kt_f32 = [163.0, 251.0, (-184.0), 461.0, 508.0, (-261.0), 45.0, (-257.0), (-187.0),
+    498.0, (-359.0), (-97.0), (-298.0), (-110.0), (-447.0), 346.0];
+f64 g_f64_2 = 0.0;
+bool g_bool_0 = false;
+bool g_bool_1 = false;
+
+fn u64 gstate() {
+    u64 r = gsum;
+    r
+}
+
+fn i8, i64 f22(*P3 p0, P3 p1, f64 p2) {
+    u64 h = 0xfffffffffff;
+    h = ((h <<< 16) + (p1.m6[(((0 - p0.m3) as i32) & 1)] as u64));
+    i8 v3 = (((g_i8_1 ^ ga_i8_0[(g_u32_2 & 63)]) % 1) +
+        (rtail((p0.m4[(p1.m1 & 3)] - 18446744073709551615), (g_bool_1 as u64),
+        ((if (((g_bool_0 == g_bool_0) || ((p0.m1 < g_u32_0) ||
+        ((63 as u8) >= g_u8_1)))) ((g_f64_2 as i64) as i32) else (K_i32 /
+        (((g_i32_0 * g_i32_2) & 131071) + 1))) & 15)) as i8));
+    isize i8 = 7;
+    while (i8 > 0)
+        i8 -= 1;
+    [8]i8 a9;
+    P1 s14;
+    {
+        defer h = ((h <<< 39) ^ ((((((((h >> 56) & 0xff) | ((h & 0xff000000000000) >> 40)) |
+            ((h >> 24) & 0xff0000)) | ((h & 0xff00000000) >> 8)) |
+            ((h & 0xff000000) << 8)) as i16) as u64));
+        if (if (((((0x3 as u8) >= kt_u8[8]) as i16) !=
+                gs_2.m5.m2)) p1.m6[((0x80 as u8) & 1)] else (if ((((abs(((((-112) as i8) &
+                15) as f64)) as u32) as i16) != (((-26940) as i16) +
+                g_i16_2))) p1.m6[(ga_i64_1[i8] & 1)] else ((s14.m0 <= p0.m1) as u16))) !=
+                (p0.m6[(p0.m4[2] & 1)] ^ (kt_u16[i8] / (({
+            u16 t20 = ((32769 as u16) - p1.m6[0]);
+            (t20 & p1.m6[1])
+        }) | 1))) {
+            P2 s22 = mk_P2((~(clz(bitrev(((~ga_u64_0[21]) << ((a9[2] | (-128)) & 63)))) as u64)));
+            [8]u16 a23;
+            for (isize i24 = 0; i24 < 8; i24 += 1)
+                a23[i24] = ((i24 as u16) * 0x6);
+        } else {
+            [16]f64 a25;
+            u16 v26 = (((if (((!g_bool_0) != (p1.m6[0] != p1.m6[0]))) (((i8 as u16) ^ p1.m6[1]) ^
+                (0 - p1.m6[0])) else (shash("nflvgld") as u16)) &
+                (if ((K_i32 != ((44 as u64) as i32))) (op5((s14.m1 <<<
+                (~(9223372036854775806 as u64))), (K_u64 &
+                0x119557ce3e1f)) as u16) else gsel<u16>((p1.m6[1] - 0x3),
+                (ctz((p1.m6[1] | 1)) as u16), (g_u64_2 >= p0.m4[1])))) ^ (ga_u16_1[i8] & 0xeb40));
+        }
+    }
+    return (h as i8), (h as i64);
+}
+
+fn drv0() {
+    u64 x = vseed + 0;
+    auto a, b = f22(&gs_3, mk_P3(x), (kt_f32[12] as f64));
+    u64 r = (a as u64) ^ (b as u64);
+    note(22, r * 31 + gstate());
+    printf("d0 %u\n", gsum);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    drv0();
+    0
+}

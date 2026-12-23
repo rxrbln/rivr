@@ -1,0 +1,48 @@
+// bytes of a 64-bit value that are a 32-bit rotate, on 32-bit targets by a wide
+// constant
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+
+struct V {
+    u64 k;
+
+    V(u64 x) {
+        k = x;
+    }
+
+    virtual fn u64 f(u64 x) {
+        k + x
+    }
+}
+
+fn u64 call(*V p, u64 x) {
+    p.f(x)
+}
+
+[8]u32 a;
+u64 g = 0;
+
+fn u32 mix(u32 n) {
+    u64 h = 13;
+    if n > 126 {
+        u32 v = ctz(a[2] | 0x80000000) as u32;
+        h ^= ((((((v >> 24) & 0xff) | ((v & 0xff) << 8)) | ((v & 0xff00) << 8)) |
+            ((v << 8) & 0xff000000)) | ((v >> 24) & 0xff)) as u64;
+    }
+    if (a[1] & 15) == 6 {
+        V o(h >> 55);
+        h ^= call(&o, g);
+    }
+    (h ^ (h >> 4)) as u32
+}
+
+pub fn isize main() {
+    for (u32 i = 0; i < 4; i += 1) {
+        a[1] = 5 + i;
+        a[2] = 0x80 << i;
+        printf("%x\n", mix(125 + i));
+    }
+    0
+}

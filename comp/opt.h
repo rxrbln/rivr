@@ -143,6 +143,7 @@ struct Opt : OptEpochs {
   void place(Block* b, u32 lo, u32 from, u32 to);
   u32 liveLeaves(const Vec<Inst*>& xs, Block* b, u32 lo, u32 k, bool chain);
   bool reassociateByRank();
+  void foldBranch(Block* b);
   void foldBranches();
   void foldSwitch(Block* b, Inst* t);
 
