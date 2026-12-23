@@ -1,0 +1,50 @@
+// A function whose frame is set up at the entry saves the callee-saved
+// registers of a rarely run part there (stores into the frame, loads where
+// it ends) instead of pushing them at the entry; a part estimated to run
+// often keeps the pushes.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: x86-64
+// ir-only: rare often
+// asm-count: 9 push
+// asm-count: 3 st64	rsp, r
+
+[8]u64 store;
+isize used, sel;
+
+// kept out of line by its recursion
+fn u64 grow(u64 v, isize d) {
+    if (d > 0)
+        return grow(v + 1, d - 1) + 1;
+    used += 1;
+    store[used & 7] ^= v;
+    v
+}
+
+// a call on every path, four values across the calls of the rare part
+pub fn u64 rare(u64 a, *u64 p) {
+    u64 r = grow(a, 1);
+    if (sel & 1) != 0 {
+        u64 x = grow(*p, 2), y = grow(x, 1), z = grow(y ^ x, 1), w = grow(z + y, 2);
+        *p = x * y + z - w;
+        r += x ^ w;
+    }
+    r + a
+}
+
+// the same with a part that pointers mostly reach
+pub fn u64 often(u64 a, *u64 p) {
+    u64 r = grow(a, 1);
+    if p != null {
+        u64 x = grow(*p, 2), y = grow(x, 1), z = grow(y ^ x, 1), w = grow(z + y, 2);
+        *p = x * y + z - w;
+        r += x ^ w;
+    }
+    r + a
+}
+
+fn main() {
+    u64 m = 9;
+    sel = 1;
+    printf("%x %x %x\n", rare(3, &m), often(5, &m), often(7, null));
+}

@@ -151,7 +151,7 @@ void Emitter::fallthrough() {
       // merge a single-predecessor fall-through block into b so delay-slot
       // filling can reach across the elided jump
       if (t == b + 1 && nx == b + 1 && !refs[nx] && !blockAlign(nx) && (prev < 0 || !cond(in[(u32)prev])) &&
-          (!f.frameAt.n || f.frameAt[b] == f.frameAt[nx]) &&
+          (!f.frameAt.n || f.frameAt[b] == f.frameAt[nx]) && f.blocks[b].savedOut == f.blocks[nx].savedIn &&
           !f.blocks[nx].isEhPad && f.blocks[b].ehPad == f.blocks[nx].ehPad &&
           f.blocks[b].ehAction == f.blocks[nx].ehAction) {
         Vec<MInst>& ni = f.blocks[nx].insts;
@@ -164,6 +164,7 @@ void Emitter::fallthrough() {
           ni.clear();
           f.blocks[b].succs = std::move(f.blocks[nx].succs);
           f.blocks[b].weight = std::move(f.blocks[nx].weight);
+          f.blocks[b].savedOut = f.blocks[nx].savedOut;
           b--;
         }
       }
@@ -533,7 +534,7 @@ void duplicateTails(MFunc& f, Target& T) {
     const MBlock& B = f.blocks[b];
     len[b] = 0;
     lastAt[b] = -1;
-    ok[b] = b && !(f.frameAt.n && (frameEnters(f.frameAt[b]) || frameLeaves(f.frameAt[b])));
+    ok[b] = b && !(f.frameAt.n && (frameEnters(f.frameAt[b]) || frameLeaves(f.frameAt[b]))) && B.savedIn == B.savedOut;
     for (u32 j = 0; j < B.insts.n; j++)
       if (real(B.insts[j])) {
         len[b]++;
@@ -617,6 +618,7 @@ void duplicateTails(MFunc& f, Target& T) {
       continue;
     copies.push(S.covered());
     MBlock& C = copies.back();
+    C.savedIn = C.savedOut = S.savedIn;
     for (const MInst& m : S.insts)
       C.insts.push(m);
     for (u32 k = 0; k < S.succs.n; k++) {
@@ -1129,12 +1131,14 @@ void Emitter::run() {
   }
   // a shrink-wrapped frame: the CFI state each block's code starts in, the
   // body's within the frame's region, else the entry's
-  bool wrapped = f.frameAt.n, body = false, first = false;
-  u32 cb = 0;
+  bool wrapped = f.frameAt.n, regs = f.savedSets.n, body = false, first = false;
+  u32 cb = 0, saved = 0;
   auto ends = [&]() {
-    u8 a = f.frameAt[cb];
+    u8 a = wrapped ? f.frameAt[cb] : (u8)FA_NONE;
     if (!first && a != FA_NONE)
       body = a == FA_SAVE || a == FA_IN;
+    if (!first)
+      saved = f.blocks[cb].savedOut;
   };
   for (u32 k = 0; k < list.n; k++) {
     const MInst& m = *list[k];
@@ -1148,15 +1152,15 @@ void Emitter::run() {
       nops(padAt[k]);
     }
     u32 before = o.text.n;
-    if (wrapped && blockStart[k]) {
+    if ((wrapped || regs) && blockStart[k]) {
       if (k)
         ends();
       cb = blockAt[k];
       first = true;
     }
-    if (wrapped && first && !(m.flags & MF_DBG) && m.op != OP_TABLE) {
+    if ((wrapped || regs) && first && !(m.flags & MF_DBG) && m.op != OP_TABLE) {
       first = false;
-      u8 a = f.frameAt[cb];
+      u8 a = wrapped ? f.frameAt[cb] : (u8)FA_NONE;
       bool want = a == FA_NONE ? body : a == FA_IN || a == FA_LEAVE;
       if (want != body)
         for (CfiEvent e : want ? f.cfiBody : f.cfiEntry) {
@@ -1164,6 +1168,15 @@ void Emitter::run() {
           of.cfi.push(e);
         }
       body = want;
+      // the registers saved apart that the block starts with
+      u32 in = f.blocks[cb].savedIn;
+      for (u32 k = 0; in != saved && k < f.savedCfi.n; k++) {
+        const CfiEvent& e = f.savedCfi[k];
+        bool w = f.savedSets[in].has(e.off);
+        if (w != f.savedSets[saved].has(e.off))
+          of.cfi.push(w ? CfiEvent{before, CFI_SAVE, e.reg, e.val} : CfiEvent{before, CFI_RESTORE, e.reg, 0});
+      }
+      saved = in;
     }
     if (m.flags & MF_DBG) {
       closeVar(m.sym);

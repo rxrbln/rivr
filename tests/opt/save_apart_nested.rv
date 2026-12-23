@@ -1,0 +1,41 @@
+// Registers saved where they are needed: a rare part within a rare part
+// saves its register there, the outer one its own; the entry pushes only
+// what every path uses.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: x86-64
+// ir-only: nested
+// asm-count: 4 push
+// asm: st64	rsp, r15
+// asm: st64	rsp, rbp
+
+[8]u64 store;
+isize used, sel;
+
+// kept out of line by its recursion
+fn u64 grow(u64 v, isize d) {
+    if (d > 0)
+        return grow(v + 1, d - 1) + 1;
+    used += 1;
+    store[used & 7] ^= v;
+    v
+}
+
+pub fn u64 nested(u64 a, *u64 p, *u64 q) {
+    u64 r = grow(a, 1);
+    if (sel & 1) != 0 {
+        u64 x = grow(*p, 1), y = grow(x, 1);
+        if (sel & 2) != 0 {
+            u64 z = grow(*q, 2), w = grow(z ^ y, 1), v = grow(w + x, 1);
+            *q = z + w * v;
+        }
+        r += x * y;
+    }
+    r + a
+}
+
+fn main() {
+    u64 m = 9, k = 4;
+    sel = 3;
+    printf("%x %x\n", nested(3, &m, &k), k);
+}

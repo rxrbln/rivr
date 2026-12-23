@@ -413,6 +413,42 @@ Working end to end on all targets:
   The call frame information follows the layout: a block outside the
   frame's region placed after one inside starts in the entry state again.
   One save point for the whole frame; IA-64 places its parts separately.
+- Callee-saved registers saved where they are needed (`planFrame`,
+  `codegen/frame.h`; Chow, PLDI 1988, per register): a register that only
+  a part of a function refers to is stored into its frame slot on the way
+  into the region of those blocks and loaded on the way out and before
+  the region's returns (the regions of `frameBlocks`, one per register,
+  within the frame's), where that runs at most half of the saves with the
+  frame by the blocks' estimated frequencies. A region whose borders need
+  a block on an edge is compared with the larger one that needs none (a
+  jump on a split edge counts as two saves); the frame itself is set up
+  once, x86 pushes what remains and stores the others behind the pushes.
+  The allocator counts a callee-saved register as a value spilled around
+  its uses (George and Appel, TOPLAS 1996): opening one costs twice the
+  frequency of the cheapest dominator of the value's blocks where that is
+  under the threshold, else the entry's, and the values that live across
+  calls of a rare region are split at its border (`apartBlocks`) so the
+  part outside stays in caller-saved registers. The call frame
+  information carries each block's set of registers saved apart
+  (`MBlock::savedIn`, `savedOut`), switched at block starts in layout
+  order; `-g` changes no code. On x86 (not Windows), RISC-V, MIPS and
+  Alpha (the shared `emitStandardFrame`); not with landing pads, `alloca`,
+  `-Os`, a realigned stack or `setjmp`. Executed instructions on x86-64
+  (bzip2, Lua, PCRE2, SQLite, zstd at `-O2`): SQLite -0.37% (taken
+  branches +0.15%, `.text` +0.63%), Lua -0.33% (`.text` +0.12%), PCRE2
+  -0.02%, zstd -0.02%, bzip2 unchanged; `vdbeSorterCompareInt` 12 to 10.4
+  saves and restores per call (GCC 5.8), the executed saves of SQLite 616.6
+  to 600.4 million (GCC 493.0), of Lua 410.5 to 391.2 million (GCC 341.0).
+  The benchmark tests are unchanged on x86-64 and RV64 (qemu: CoreMark
+  -0.05%, Dhrystone -0.07% on RV64). What remains against GCC are values
+  kept in callee-saved registers on a hot path for its rare calls
+  (`luaD_precall`: 12 per call, GCC 3.9), a matter of splitting live
+  ranges, not of where registers are saved. With the registers' regions
+  split on edges wherever cheaper by the estimates, the jumps cancelled
+  the gain (SQLite -0.04%, taken branches +1.2%, `.text` +2.3%).
+  Blocks added on split edges started as covered by landing pad 0
+  (`MBlock` was zero filled, `ehPad` is -1 without one), which kept
+  frames from being placed on edges after the allocator's splits: fixed.
 - Sibling calls (`-O1`, `codegen/isel.h`; GCC's sibcall, LLVM's tail
   calls): a direct call whose result the function returns right after it
   (also through a block of only a phi and the return, the returns that

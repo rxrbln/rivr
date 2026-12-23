@@ -689,19 +689,39 @@ i32 lastJump(const MFunc& f, Target& T, u32 b) {
   return to.n && to[0].op == OP_TABLE ? -1 : k;
 }
 
-bool frameBlocks(MFunc& f, Target& T, const Vec<u8>& need, Vec<u8>& at) {
-  u32 nb = f.blocks.n;
-  at.clear();
-  if (!T.frameEdges || f.size || f.hasAlloca || f.returnsTwice || need[0])
+bool edgeFrames(const MFunc& f, const Target& T) {
+  if (!T.frameEdges || f.size || f.hasAlloca || f.returnsTwice)
     return false;
   for (const MBlock& b : f.blocks)
     if (b.isEhPad || b.ehPad >= 0)
       return false;
+  return true;
+}
+
+namespace {
+struct Edge {
+  u32 from, to;
+};
+
+// The regions of frameBlocks: of the frame, and of each register saved apart
+struct Regions {
+  MFunc& f;
+  Target& T;
+  u32 nb;
+  i32 jb = -1;  // a block that ends in a jump, to copy
   Vec<Vec<u32>> preds;
-  blockPreds(f, preds);
-  Vec<u8> reach, act, up, down;
-  Vec<u32> work;
-  auto flood = [&](Vec<u8>& seen, const Vec<u8>* from, bool fwd) {
+  Vec<u8> reach, up, down, fed;
+  Vec<u32> work, in, out;
+
+  Regions(MFunc& f, Target& T) : f(f), T(T), nb(f.blocks.n) {
+    blockPreds(f, preds);
+    flood(reach, nullptr, true);
+    reach[0] = 1;
+    for (u32 b = 0; b < nb && jb < 0; b++)
+      if (reach[b] && lastJump(f, T, b) >= 0)
+        jb = (i32)b;
+  }
+  void flood(Vec<u8>& seen, const Vec<u8>* from, bool fwd) {
     seen.assign(nb, 0);
     for (u32 b = 0; b < nb; b++)
       if (from ? (*from)[b] && reach[b] : !b)
@@ -715,101 +735,174 @@ bool frameBlocks(MFunc& f, Target& T, const Vec<u8>& need, Vec<u8>& at) {
           work.push(s);
         }
     }
-  };
-  flood(reach, nullptr, true);
-  reach[0] = 1;
-  flood(down, &need, true);
-  flood(up, &need, false);
-  act.resize(nb);
-  for (u32 b = 0; b < nb; b++)
-    act[b] = reach[b] && (need[b] || (up[b] && down[b]));
-  auto any = [&](const Vec<u32>& bs) {
+  }
+  bool any(const Vec<u8>& act, const Vec<u32>& bs) const {
     for (u32 b : bs)
       if (act[b])
         return true;
     return false;
-  };
-  // blocks all of whose edges in, or out, are of blocks with the frame get it
-  // as well: in, out count the edges of others, fed has a predecessor with it
-  Vec<u32> in, out;
-  Vec<u8> fed;
-  in.assign(nb, 0);
-  out.assign(nb, 0);
-  fed.assign(nb, 0);
-  for (u32 b = 0; b < nb; b++)
-    for (u32 s : f.blocks[b].succs) {
-      in[s] += reach[b];
-      out[b] += reach[s];
-    }
-  for (u32 b = 0; b < nb; b++)
-    if (act[b])
-      work.push(b);
-  auto check = [&](u32 b) {
-    const Vec<u32>& to = f.blocks[b].succs;
-    if (!act[b] && reach[b] && ((preds[b].n && !in[b]) || (to.n && !out[b] && (to.n > 1 || fed[to[0]])))) {
-      act[b] = 1;
-      work.push(b);
-    }
-  };
-  while (work.n) {
-    u32 b = work.back();
-    work.pop();
-    for (u32 p : preds[b]) {
-      out[p]--;
-      check(p);
-    }
-    for (u32 s : f.blocks[b].succs) {
-      in[s]--;
-      bool first = !fed[s];
-      fed[s] = 1;
-      check(s);
-      for (u32 k = 0; first && k < preds[s].n; k++)
-        check(preds[s][k]);
-    }
   }
-  if (act[0])
-    return false;
-  struct Edge {
-    u32 from, to;
-  };
-  Vec<Edge> split;
-  i32 jb = -1;
-  at.assign(nb, FA_OUT);
-  for (u32 b = 0; b < nb; b++) {
-    if (!reach[b]) {
-      at[b] = FA_NONE;
-      continue;
-    }
-    if (jb < 0 && lastJump(f, T, b) >= 0)
-      jb = (i32)b;
-    const Vec<u32>& to = f.blocks[b].succs;
-    bool enters = act[b] && !any(preds[b]), leaves = false;
-    for (u32 k = 0; k < to.n; k++) {
-      if (act[b] == act[to[k]] || (act[to[k]] && !any(preds[to[k]])))
-        continue;
-      if (act[b] && to.n == 1) {
-        leaves = true;
-        if (lastJump(f, T, b) < 0)
-          return false;
-        continue;
+  void region(const Vec<u8>& need, Vec<u8>& act) {
+    flood(down, &need, true);
+    flood(up, &need, false);
+    act.resize(nb);
+    for (u32 b = 0; b < nb; b++)
+      act[b] = reach[b] && (need[b] || (up[b] && down[b]));
+    // blocks all of whose edges in, or out, are of blocks with the frame get it
+    // as well: in, out count the edges of others, fed has a predecessor with it
+    in.assign(nb, 0);
+    out.assign(nb, 0);
+    fed.assign(nb, 0);
+    for (u32 b = 0; b < nb; b++)
+      for (u32 s : f.blocks[b].succs) {
+        in[s] += reach[b];
+        out[b] += reach[s];
       }
-      split.push(Edge{b, to[k]});
-      // a jump to the block itself, not through a table
-      bool found = false, twice = false;
-      for (const MInst& m : f.blocks[b].insts)
-        found |= !(m.flags & MF_DBG) && blockJump(T, m) && m.sym == to[k];
-      for (u32 j = 0; j < k; j++)
-        twice |= to[j] == to[k];
-      if (!found || twice)
-        return false;
+    for (u32 b = 0; b < nb; b++)
+      if (act[b])
+        work.push(b);
+    auto check = [&](u32 b) {
+      const Vec<u32>& to = f.blocks[b].succs;
+      if (!act[b] && reach[b] && ((preds[b].n && !in[b]) || (to.n && !out[b] && (to.n > 1 || fed[to[0]])))) {
+        act[b] = 1;
+        work.push(b);
+      }
+    };
+    while (work.n) {
+      u32 b = work.back();
+      work.pop();
+      for (u32 p : preds[b]) {
+        out[p]--;
+        check(p);
+      }
+      for (u32 s : f.blocks[b].succs) {
+        in[s]--;
+        bool first = !fed[s];
+        fed[s] = 1;
+        check(s);
+        for (u32 k = 0; first && k < preds[s].n; k++)
+          check(preds[s][k]);
+      }
     }
-    if (act[b])
-      at[b] = enters ? leaves ? FA_PASS : FA_SAVE : leaves ? FA_LEAVE
-                                                           : FA_IN;
   }
-  if (split.n && jb < 0)
+  bool splits(u32 b, u32 k) const {
+    const Vec<u32>& to = f.blocks[b].succs;
+    // a jump to the block itself, not through a table
+    bool found = false;
+    for (const MInst& m : f.blocks[b].insts)
+      found |= !(m.flags & MF_DBG) && blockJump(T, m) && m.sym == to[k];
+    for (u32 j = 0; j < k; j++)
+      found &= to[j] != to[k];
+    return found && jb >= 0;
+  }
+  // Where act changes: at a block's start (enter: no predecessor has it), its end
+  // (leave: one successor), else on the edge (split); false: one cannot be split
+  bool changes(const Vec<u8>& act, Vec<u8>& enter, Vec<u8>& leave, Vec<Edge>& split) const {
+    enter.assign(nb, 0);
+    leave.assign(nb, 0);
+    split.clear();
+    bool ok = true;
+    for (u32 b = 0; b < nb; b++) {
+      if (!reach[b])
+        continue;
+      const Vec<u32>& to = f.blocks[b].succs;
+      enter[b] = act[b] && !any(act, preds[b]);
+      for (u32 k = 0; k < to.n; k++) {
+        if (act[b] == act[to[k]] || (act[to[k]] && !any(act, preds[to[k]])))
+          continue;
+        if (act[b] && to.n == 1 && lastJump(f, T, b) >= 0) {
+          leave[b] = 1;
+          continue;
+        }
+        ok &= !(act[b] && to.n == 1) && splits(b, k);
+        split.push(Edge{b, to[k]});
+      }
+    }
+    return ok;
+  }
+  // The same with no edge to split: the blocks beyond such edges join the
+  // region, all of a round at once; false: the entry joins, or ROUNDS do not do
+  bool inlined(Vec<u8>& need, Vec<u8>& act, Vec<u8>& enter, Vec<u8>& leave) {
+    const u32 ROUNDS = 8;
+    Vec<Edge> split;
+    for (u32 k = 0; k < ROUNDS; k++) {
+      region(need, act);
+      if (act[0])
+        return false;
+      changes(act, enter, leave, split);
+      if (!split.n)
+        return true;
+      for (const Edge& e : split)
+        need[act[e.from] ? e.to : e.from] = 1;
+    }
     return false;
-  for (const Edge& e : split) {
+  }
+  Vec<double> bfreq;
+  Vec<Edge> have;  // the edges that get a block anyway
+  void freqs() {
+    Vec<u32> depth;
+    loopDepth(f, depth);
+    blockFreqs(f, depth, bfreq);
+  }
+  bool has(const Edge& e) const {
+    for (const Edge& s : have)
+      if (s.from == e.from && s.to == e.to)
+        return true;
+    return false;
+  }
+  // The saves and restores a region runs by the blocks' estimated frequencies
+  // (a return restores); an edge to split runs a jump as well, as JUMP of them
+  double cost(const Vec<u8>& act, const Vec<u8>& enter, const Vec<u8>& leave, const Vec<Edge>& split) const {
+    const double JUMP = 2;
+    double c = 0;
+    for (u32 b = 0; b < nb; b++)
+      if (act[b] && reach[b])
+        c += bfreq[b] * (enter[b] + leave[b] + !f.blocks[b].succs.n);
+    for (const Edge& e : split) {
+      const MBlock& B = f.blocks[e.from];
+      double w = 0;
+      for (u32 k = 0; k < B.succs.n && w <= 0; k++)
+        if (B.succs[k] == e.to)
+          w = B.weight.n == B.succs.n ? B.weight[k] : bfreq[e.from] / B.succs.n;
+      c += w * (has(e) ? 1 : 1 + JUMP);
+    }
+    return c;
+  }
+  // need's region as it is or without edges to split, whichever costs less, at
+  // most limit; within: of these blocks only. false: neither
+  bool cheapest(Vec<u8>& need, const Vec<u8>* within, double limit, Vec<u8>& act, Vec<u8>& enter, Vec<u8>& leave,
+                Vec<Edge>& split) {
+    auto inside = [&](const Vec<u8>& a) {
+      for (u32 b = 0; within && b < nb; b++)
+        if (a[b] && !(*within)[b])
+          return false;
+      return true;
+    };
+    Vec<u8> ga, genter, gleave;
+    region(need, act);
+    if (act[0] || !inside(act))
+      return false;
+    bool own = changes(act, enter, leave, split);
+    if (own) {
+      double c = cost(act, enter, leave, split);
+      own = c <= limit;
+      if (own)
+        limit = c;
+    }
+    if (split.n && inlined(need, ga, genter, gleave) && inside(ga)) {
+      Vec<Edge> none;
+      if (cost(ga, genter, gleave, none) <= limit) {
+        act = std::move(ga);
+        enter = std::move(genter);
+        leave = std::move(gleave);
+        split.clear();
+        return true;
+      }
+    }
+    return own;
+  }
+  // a block on the edge e, its number
+  u32 splitEdge(const Edge& e) {
     MInst j = f.blocks[(u32)jb].insts[(u32)lastJump(f, T, (u32)jb)];
     u32 n = f.blocks.n;
     MBlock& N = f.blocks.add();
@@ -831,6 +924,63 @@ bool frameBlocks(MFunc& f, Target& T, const Vec<u8>& need, Vec<u8>& at) {
       }
     N.succs.push(e.to);
     N.insts.push(j);
+    return n;
+  }
+  static u8 frameAt(bool act, bool enter, bool leave) {
+    return !act ? FA_OUT : enter ? leave ? FA_PASS : FA_SAVE
+                       : leave   ? FA_LEAVE
+                                 : FA_IN;
+  }
+  bool frame(const Vec<u8>& need, Vec<u8>& act, Vec<u8>& at, Vec<Edge>& split) {
+    Vec<u8> enter, leave;
+    region(need, act);
+    if (act[0] || !changes(act, enter, leave, split))
+      return false;
+    at.resize(nb);
+    for (u32 b = 0; b < nb; b++)
+      at[b] = reach[b] ? frameAt(act[b], enter[b], leave[b]) : (u8)FA_NONE;
+    return true;
+  }
+};
+}  // namespace
+
+bool frameBlocks(MFunc& f, Target& T, const Vec<u8>& need, Vec<u8>& at) {
+  at.clear();
+  if (need[0] || !edgeFrames(f, T))
+    return false;
+  Regions R(f, T);
+  Vec<u8> act;
+  Vec<Edge> split;
+  if (!R.frame(need, act, at, split)) {
+    at.clear();
+    return false;
+  }
+  for (const Edge& e : split) {
+    R.splitEdge(e);
+    at.push(act[e.from] ? FA_LEAVE : FA_SAVE);
+  }
+  return true;
+}
+
+bool apartBlocks(MFunc& f, Target& T, Vec<u8>& need, Vec<u8>& at) {
+  at.clear();
+  if (need[0] || !T.saveApart || !edgeFrames(f, T))
+    return false;
+  Regions R(f, T);
+  Vec<u8> act, enter, leave;
+  Vec<Edge> split;
+  // against a save at the entry
+  act.assign(R.nb, 1);
+  enter.assign(R.nb, 0);
+  leave.assign(R.nb, 0);
+  enter[0] = 1;
+  R.freqs();
+  if (!R.cheapest(need, nullptr, R.cost(act, enter, leave, split) * APART_PAYS, act, enter, leave, split))
+    return false;
+  for (u32 b = 0; b < R.nb; b++)
+    at.push(R.reach[b] ? Regions::frameAt(act[b], enter[b], leave[b]) : (u8)FA_NONE);
+  for (const Edge& e : split) {
+    R.splitEdge(e);
     at.push(act[e.from] ? FA_LEAVE : FA_SAVE);
   }
   return true;
@@ -849,15 +999,187 @@ void savedBlocks(const MFunc& f, const Vec<u8>& need, Vec<u8>& at) {
                                                                       : FA_OUT);
 }
 
+void blockFreqs(const MFunc& f, const Vec<u32>& depth, Vec<double>& bfreq) {
+  u32 nb = f.blocks.n;
+  auto pow8 = [](u32 d) {
+    double q = 1;
+    for (u32 k = 0; k < d && k < 8; k++)
+      q *= 8;
+    return q;
+  };
+  bfreq.resize(nb);
+  bfreq.fill(0);
+  for (u32 b = 0; b < nb; b++) {
+    const MBlock& mb = f.blocks[b];
+    if (mb.weight.n == mb.succs.n)
+      for (double w : mb.weight)
+        bfreq[b] += w;
+  }
+  for (u32 b = 0; b < nb; b++) {
+    const MBlock& mb = f.blocks[b];
+    if (mb.weight.n == mb.succs.n)
+      for (u32 k = 0; k < mb.succs.n; k++)
+        if (!f.blocks[mb.succs[k]].weight.n)
+          bfreq[mb.succs[k]] += mb.weight[k];
+  }
+  for (u32 b = 0; b < nb; b++)
+    if (bfreq[b] <= 0)
+      bfreq[b] = pow8(depth[b]);
+}
+
+void planFrame(MFunc& f, Target& T, const Vec<u8>& need, const RegSet& regs, SavePlan& p) {
+  p.apart.clear();
+  p.act.clear();
+  p.enter.clear();
+  p.leave.clear();
+  if (!edgeFrames(f, T)) {
+    savedBlocks(f, need, p.at);
+    return;
+  }
+  Regions R(f, T);
+  u32 nb = R.nb;
+  Vec<u8> act, enter, leave;
+  Vec<Edge> fsplit, es;
+  if (need[0] || !R.frame(need, act, p.at, fsplit)) {
+    fsplit.clear();
+    savedBlocks(f, need, p.at);
+    act.resize(nb);
+    for (u32 b = 0; b < nb; b++)
+      act[b] = p.at[b] == FA_SAVE || p.at[b] == FA_IN;
+  }
+  // the blocks that refer to each register
+  Vec<RegSet> refs;
+  Vec<u32> uses, defs, cand;
+  for (u32 r = 0; r < NPHYS; r++)
+    if (regs.has(r))
+      cand.push(r);
+  if (cand.n) {
+    refs.resize(nb);
+    bool clob;
+    for (u32 b = 0; b < nb; b++)
+      for (const MInst& m : f.blocks[b].insts) {
+        if (m.flags & MF_DBG)
+          continue;
+        uses.clear();
+        defs.clear();
+        instOperands(T, f, m, uses, defs, clob);
+        for (const Vec<u32>* v : {&uses, &defs})
+          for (u32 r : *v) {
+            if (r >= NPHYS)
+              continue;
+            refs[b].set(r);
+            for (u32 a : T.ri.alias[r])
+              refs[b].set(a);
+          }
+      }
+  }
+  // per register its region where that runs at most APART_PAYS of the saves with the frame's
+  double whole = 0;
+  if (cand.n) {
+    Vec<u8> fen, flv;
+    fen.resize(nb);
+    flv.resize(nb);
+    for (u32 b = 0; b < nb; b++) {
+      fen[b] = frameEnters(p.at[b]);
+      flv[b] = frameLeaves(p.at[b]);
+    }
+    R.freqs();
+    for (const Edge& e : fsplit)
+      R.have.push(e);
+    whole = R.cost(act, fen, flv, fsplit);
+  }
+  Vec<u8> rneed, ra;
+  for (u32 r : cand) {
+    rneed.resize(nb);
+    bool any = false;
+    for (u32 b = 0; b < nb; b++)
+      any |= rneed[b] = refs[b].has(r);
+    if (!any || rneed[0] || !R.cheapest(rneed, &act, whole * APART_PAYS, ra, enter, leave, es))
+      continue;
+    for (const Edge& e : es)
+      if (!R.has(e))
+        R.have.push(e);
+    if (!p.apart.n) {
+      p.act.resize(nb);
+      p.enter.resize(nb);
+      p.leave.resize(nb);
+    }
+    p.apart.push(r);
+    for (u32 b = 0; b < nb; b++) {
+      if (ra[b])
+        p.act[b].set(r);
+      if (enter[b])
+        p.enter[b].set(r);
+      if (leave[b])
+        p.leave[b].set(r);
+    }
+  }
+  if (!cand.n)
+    for (const Edge& e : fsplit)
+      R.have.push(e);
+  const Vec<Edge>& split = R.have;
+  for (const Edge& e : split) {
+    // the frame is set up or left on its own edges, else as on both sides
+    u8 at = act[e.from] && act[e.to] ? FA_IN : FA_OUT;
+    for (const Edge& s : fsplit)
+      if (s.from == e.from && s.to == e.to)
+        at = act[e.from] ? FA_LEAVE : FA_SAVE;
+    R.splitEdge(e);
+    p.at.push(at);
+    if (!p.apart.n)
+      continue;
+    // a register that changes on it and not in the blocks at its ends
+    RegSet a, en, lv;
+    for (u32 r : p.apart) {
+      bool from = p.act[e.from].has(r), to = p.act[e.to].has(r);
+      if (from == to ? !from : to ? p.enter[e.to].has(r)
+                                  : p.leave[e.from].has(r))
+        continue;
+      a.set(r);
+      if (from != to)
+        (from ? lv : en).set(r);
+    }
+    p.act.push(a);
+    p.enter.push(en);
+    p.leave.push(lv);
+  }
+}
+
 void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp,
                  const Vec<u8>& need, u16 jmpOp) {
-  Vec<u8> at;
-  if (!frameBlocks(f, T, need, at))
-    savedBlocks(f, need, at);
+  SavePlan p;
+  planFrame(f, T, need, RegSet(), p);
+  insertFrame(f, T, pro, epi, retOp, tailOp, p, Vec<RegSave>(), jmpOp);
+}
+
+void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp,
+                 SavePlan& p, const Vec<RegSave>& saves, u16 jmpOp) {
+  Vec<u8>& at = p.at;
   u32 nb = f.blocks.n, line = f.line, file = f.file;
+  bool apart = p.apart.n;
+  Vec<MInst> seq;
+  auto regs = [&](const RegSet& s, bool save) {
+    for (const RegSave& r : saves)
+      if (s.has(r.reg))
+        for (const MInst& m : save ? r.save : r.restore)
+          seq.push(m);
+  };
+  auto insert = [&](MBlock& e, u32 k, u32 l, u32 fl) {
+    for (MInst& m : seq) {
+      m.line = l;
+      m.file = fl;
+      e.insts.insert(k++, m);
+    }
+  };
   for (u32 b = 0; b < nb; b++) {
     MBlock& e = f.blocks[b];
-    if (frameEnters(at[b])) {
+    seq.clear();
+    if (frameEnters(at[b]))
+      for (const MInst& m : pro)
+        seq.push(m);
+    if (apart)
+      regs(p.enter[b], true);
+    if (seq.n) {
       u32 bline = line, bfile = file;
       if (b)
         for (MInst& m : e.insts)
@@ -866,22 +1188,17 @@ void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& e
             bfile = m.file;
             break;
           }
-      for (u32 k = 0; k < pro.n; k++) {
-        MInst m = pro[k];
-        m.line = bline;
-        m.file = bfile;
-        e.insts.insert((b ? 0 : 1) + k, m);
-      }
+      insert(e, b ? 0 : 1, bline, bfile);
     }
-    if (frameLeaves(at[b])) {
+    seq.clear();
+    if (apart)
+      regs(p.leave[b], false);
+    if (frameLeaves(at[b]))
+      for (const MInst& m : epi)
+        seq.push(m);
+    if (seq.n) {
       u32 j = (u32)lastJump(f, T, b);
-      u32 jline = e.insts[j].line, jfile = e.insts[j].file;
-      for (u32 k = 0; k < epi.n; k++) {
-        MInst m = epi[k];
-        m.line = jline;
-        m.file = jfile;
-        e.insts.insert(j + k, m);
-      }
+      insert(e, j, e.insts[j].line, e.insts[j].file);
     }
   }
   auto isPlainRetBlock = [&](const MBlock& mb) -> u32 {
@@ -936,24 +1253,61 @@ void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& e
       m.line = rline;
       m.file = rfile;
       mb.succs.push(sharedEpi);
+      // the block's registers are restored before the jump: it leaves them
+      seq.clear();
+      if (apart) {
+        regs(p.act[b], false);
+        p.leave[b] = p.act[b];
+      }
+      insert(mb, ri, rline, rfile);
       continue;
     }
     for (u32 k = 0; k < mb.insts.n; k++) {
       if ((mb.insts[k].op != retOp && mb.insts[k].op != tailOp) || (mb.insts[k].flags & MF_DBG))
         continue;
-      if (!epi.n)
+      seq.clear();
+      if (apart)
+        regs(p.act[b], false);
+      for (const MInst& m : epi)
+        seq.push(m);
+      if (!seq.n)
         continue;
-      u32 rline = mb.insts[k].line, rfile = mb.insts[k].file;
       mb.insts[k].cfi |= CFI_RESTATE;
-      for (u32 j = 0; j < epi.n; j++) {
-        MInst m = epi[j];
-        m.line = rline;
-        m.file = rfile;
-        if (!j)
-          m.cfi |= CFI_REMEMBER;
-        mb.insts.insert(k + j, m);
+      seq[0].cfi |= CFI_REMEMBER;
+      insert(mb, k, mb.insts[k].line, mb.insts[k].file);
+      k += seq.n;
+    }
+  }
+  // the CFI's saved registers at each block's start and end, by their place in saves
+  f.savedSets.clear();
+  f.savedCfi.clear();
+  if (apart) {
+    f.savedSets.push(RegSet());
+    for (u32 k = 0; k < saves.n; k++)
+      for (const MInst& m : saves[k].save)
+        if (m.cfi & CFI_SAVE)
+          f.savedCfi.push(CfiEvent{k, CFI_SAVE, m.creg, m.coff});
+    auto setOf = [&](const RegSet& in, const RegSet& not_) {
+      RegSet s;
+      bool any = false;
+      for (u32 k = 0; k < saves.n; k++)
+        if (in.has(saves[k].reg) && !not_.has(saves[k].reg)) {
+          s.set(k);
+          any = true;
+        }
+      for (u32 k = any ? 1 : 0; k < f.savedSets.n; k++) {
+        bool same = true;
+        for (u32 w = 0; w < countof(s.w); w++)
+          same &= s.w[w] == f.savedSets[k].w[w];
+        if (same)
+          return k;
       }
-      k += epi.n;
+      f.savedSets.push(s);
+      return f.savedSets.n - 1;
+    };
+    for (u32 b = 0; b < p.act.n; b++) {
+      f.blocks[b].savedIn = setOf(p.act[b], p.enter[b]);
+      f.blocks[b].savedOut = setOf(p.act[b], p.leave[b]);
     }
   }
   f.frameAt.clear();
@@ -1168,23 +1522,41 @@ void Target::emitStandardFrame(MFunc& f, const FrameResult& res, const StdFrameO
     return;
   auto dw = [&](u32 r) { return ops.useDwarfReg ? dwarfReg(r) : r; };
   Vec<MInst> pro, epi;
+  // the registers needed in a part of the function are saved there (planFrame);
+  // not where the stack pointer moves after the saves
+  SavePlan plan;
+  Vec<RegSave> apart;
+  RegSet cand;
+  if (saveApart && !(proTail && proTail->n) && !(epiHead && epiHead->n))
+    for (auto& s : res.saved)
+      cand.set(s.first);
+  planFrame(f, *this, res.need, cand, plan);
+  auto own = [&](u32 r) {
+    for (u32 a : plan.apart)
+      if (a == r)
+        return true;
+    return false;
+  };
   markCfiDef(pushI(pro, ops.addi, ops.sp, ops.sp, -F), F);
   if (res.raOff >= 0)
     markCfiSave(pushS(pro, ops.stRa, ops.sp, ops.ra, res.raOff), dw(ops.ra), res.raOff - F);
   for (auto& s : res.saved) {
-    pushS(pro, ri.cls[s.first] == RC_FP ? ops.stFp : ops.stInt, ops.sp, s.first, s.second);
-    savedCfi(pro, s.first, dw(s.first), s.second - F, true);
+    Vec<MInst>& to = own(s.first) ? (apart.add().reg = s.first, apart.back().save) : pro;
+    pushS(to, ri.cls[s.first] == RC_FP ? ops.stFp : ops.stInt, ops.sp, s.first, s.second);
+    savedCfi(to, s.first, dw(s.first), s.second - F, true);
   }
   for (u32 k = 0; proTail && k < proTail->n; k++)
     pro.push((*proTail)[k]);
   for (u32 k = 0; epiHead && k < epiHead->n; k++)
     epi.push((*epiHead)[k]);
+  u32 na = 0;
   for (auto& s : res.saved) {
-    pushI(epi, ri.cls[s.first] == RC_FP ? ops.ldFp : ops.ldInt, s.first, ops.sp, s.second);
-    savedCfi(epi, s.first, dw(s.first), 0, false);
+    Vec<MInst>& to = own(s.first) ? apart[na++].restore : epi;
+    pushI(to, ri.cls[s.first] == RC_FP ? ops.ldFp : ops.ldInt, s.first, ops.sp, s.second);
+    savedCfi(to, s.first, dw(s.first), 0, false);
   }
   if (res.raOff >= 0)
     markCfiRestore(pushI(epi, ops.ldRa, ops.ra, ops.sp, res.raOff), dw(ops.ra));
   markCfiDef(pushI(epi, ops.addi, ops.sp, ops.sp, F), 0);
-  insertFrame(f, *this, pro, epi, ops.retOp, ops.tailOp, res.need);
+  insertFrame(f, *this, pro, epi, ops.retOp, ops.tailOp, plan, apart);
 }

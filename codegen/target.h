@@ -126,6 +126,7 @@ struct Target : TargetCost, ObjTarget {
   u32 stackAlign = 16;                      // what the frames keep
   bool stackOps = false;                    // Op::Alloca, StackSave, StackRestore
   bool frameEdges = false;                  // frameBlocks: epilogues before jumps, without a scratch register
+  bool saveApart = false;                   // with frameEdges: callee-saved registers saved where needed (planFrame)
   bool realign = false;                     // frames realigned for slots above stackAlign (without alloca)
   u32 ext = 0;                              // enabled optional ISA extensions, target specific bits
   bool fpu = true;                          // floating point (without: float operations are an error)

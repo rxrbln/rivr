@@ -1,0 +1,170 @@
+// Callee-saved registers are saved where they are needed: a function whose
+// frame is set up at the entry stores the registers of a rarely run part
+// there, into the frame, and loads them where that part ends.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 134
+// stderr: throw: rare trouble
+// stderr: last+
+// stderr: thrower+
+// stderr: main+
+// modes: base pic obj jit
+
+[8]u64 store;
+isize used, fail, sel;
+[2]fn u64(u64, isize) steps = [grow, last];
+
+// calls through writable tables, which no optimization makes direct or inlines
+[4]fn u64(u64, *u64) two = [rare, leaves, tail, thrower];
+[2]fn u64(u64, *u64, *u64) three = [nested, beside];
+[1]fn u64(u64, *u64, isize) loops = [looped];
+[1]fn u64(u64, u64, u64, u64, *u64) five = [pressed];
+[1]fn f64(f64, *f64) fp = [floats];
+
+// kept out of line by its recursion
+fn u64 grow(u64 v, isize d) {
+    if (d > 0)
+        return grow(v + 1, d - 1) + 1;
+    used += 1;
+    store[used & 7] ^= v;
+    v
+}
+
+fn u64 last(u64 v, isize d) {
+    if (fail != 0)
+        throw "rare trouble";
+    grow(v, d)
+}
+
+// a call on every path, four values across the calls of the rare part
+pub fn u64 rare(u64 a, *u64 p) {
+    u64 r = grow(a, 1);
+    if (sel & 1) != 0 {
+        u64 x = grow(*p, 2), y = grow(x, 1), z = grow(y ^ x, 1), w = grow(z + y, 2);
+        *p = x * y + z - w;
+        r += x ^ w;
+    }
+    r + a
+}
+
+// the rare part returns by itself
+pub fn u64 leaves(u64 a, *u64 p) {
+    u64 r = grow(a, 2);
+    if (sel & 1) != 0 {
+        u64 x = grow(*p, 1), y = grow(x, 2), z = grow(y + x, 1);
+        return x * 3 + y * 5 + z * 7 + r;
+    }
+    r ^ a
+}
+
+// two rare parts with registers of their own, one within the other
+pub fn u64 nested(u64 a, *u64 p, *u64 q) {
+    u64 r = grow(a, 1);
+    if (sel & 1) != 0 {
+        u64 x = grow(*p, 1), y = grow(x, 1);
+        if (sel & 2) != 0 {
+            u64 z = grow(*q, 2), w = grow(z ^ y, 1), v = grow(w + x, 1);
+            *q = z + w * v;
+        }
+        r += x * y;
+    }
+    r + a
+}
+
+// two rare parts beside each other
+pub fn u64 beside(u64 a, *u64 p, *u64 q) {
+    u64 r = grow(a, 1);
+    if (sel & 1) != 0 {
+        u64 x = grow(*p, 1), y = grow(x, 1), z = grow(y, 1);
+        r += x * y + z;
+    }
+    r = grow(r, 1);
+    if (sel & 2) != 0 {
+        u64 x = grow(*q, 2), y = grow(x, 2), z = grow(y, 2);
+        r ^= x + y * z;
+    }
+    r + a
+}
+
+// a loop with calls in the rare part
+pub fn u64 looped(u64 a, *u64 p, isize n) {
+    u64 r = grow(a, 1);
+    if (sel & 1) != 0 {
+        u64 s = *p, t = a;
+        for (isize i = 0; i < n; i += 1) {
+            s += grow(t + i as u64, 1);
+            t ^= grow(s, 2);
+        }
+        r += s * t;
+    }
+    r + a
+}
+
+// the rare part ends in a tail call
+pub fn u64 tail(u64 a, *u64 p) {
+    u64 r = grow(a, 1);
+    if (sel & 1) != 0 {
+        u64 x = grow(*p, 1), y = grow(x, 1), z = grow(y + r, 1);
+        return grow(x + y * z, 2);
+    }
+    r + a
+}
+
+// more values across the first call than caller-saved registers take
+pub fn u64 pressed(u64 a, u64 b, u64 c, u64 d, *u64 p) {
+    u64 r = grow(a ^ b, 1);
+    if (sel & 1) != 0 {
+        u64 x = grow(*p + c, 1), y = grow(x + d, 1), z = grow(y + a, 1), w = grow(z + b, 1);
+        *p = x + y + z + w;
+        r += x * w;
+    }
+    r + a * b + c * d
+}
+
+// floating-point values across the calls of the rare part (exact ones)
+pub fn f64 floats(f64 a, *f64 p) {
+    f64 r = a * grow(3, 1) as f64;
+    if (sel & 1) != 0 {
+        f64 x = *p * 1.5, y = x + grow(5, 1) as f64, z = y * grow(7, 1) as f64;
+        *p = x + y + z;
+        r += x - z;
+    }
+    r + a
+}
+
+// a throw from the rare part: the backtrace passes its saved registers
+pub fn u64 thrower(u64 a, *u64 p) {
+    u64 r = steps[0](a, 1);
+    if (sel & 1) != 0 {
+        u64 x = steps[0](*p, 1), y = steps[0](x, 1), z = steps[1](y, 2);
+        r += x * y + z;
+    }
+    r + a
+}
+
+fn isize main() {
+    u64 m = 9, k = 4, t = 0;
+    f64 g = 2.5, h = 1.25;
+    for (isize i = 0; i < 5; i += 1) {
+        *u64 p = &m, q = &k;
+        sel = i;
+        t = t * 3 + two[0](t + i as u64, p);
+        t = t * 5 + two[1](t, q);
+        t = t * 7 + three[0](t, p, q);
+        t = t * 11 + three[1](t, q, p);
+        t = t * 13 + loops[0](t, p, i);
+        t = t * 17 + two[2](t, q);
+        t = t * 19 + five[0](t, m, k, i as u64, p);
+        g = fp[0](g, &h) * 0.25;
+        t = t * 23 + two[3](t, p);
+    }
+    printf("%x %x %x %d\n", t, m, k, used);
+    printf("%d %d\n", (g * 1024.0) as i64, (h * 1024.0) as i64);
+    u64 s = 0;
+    for (isize i = 0; i < 8; i += 1)
+        s = s * 31 + store[i];
+    printf("%x\n", s);
+    fail = sel = 1;
+    two[3](1, &m);
+    0
+}

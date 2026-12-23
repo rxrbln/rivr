@@ -30,8 +30,40 @@ u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need, const V
 // from the entry, or edges that cannot be split
 bool frameBlocks(MFunc& f, Target& T, const Vec<u8>& need, Vec<u8>& at);
 
+// whether frameBlocks applies to f at all
+bool edgeFrames(const MFunc& f, const Target& T);
+
 // the last instruction of b if it is only a jump to another block, -1 else
 i32 lastJump(const MFunc& f, Target& T, u32 b);
+
+// A register is saved apart where that runs at most this much of the saves
+// with the frame, by the estimated frequencies (which are no measurements)
+constexpr double APART_PAYS = 0.5;
+
+// Callee-saved registers saved apart from the frame: each around the region
+// of the blocks that refer to it (frameBlocks by register; Chow, PLDI 1988)
+struct SavePlan {
+  Vec<u8> at;                     // each block's FrameAt
+  Vec<u32> apart;                 // the registers saved apart
+  Vec<RegSet> act, enter, leave;  // by block: those saved in it, saved at its start, restored at its end
+};
+
+// a register's store into the frame and its load, with their CFI
+struct RegSave {
+  static constexpr bool relocatable = true;
+  u32 reg;
+  Vec<MInst> save, restore;
+};
+
+// the same for need's region where registers are saved apart, as planFrame
+// chooses it (need may grow); false: no better than at the entry
+bool apartBlocks(MFunc& f, Target& T, Vec<u8>& need, Vec<u8>& at);
+
+// the frame's blocks (frameBlocks, else savedBlocks) and of regs those to save apart
+void planFrame(MFunc& f, Target& T, const Vec<u8>& need, const RegSet& regs, SavePlan& p);
+
+// each block's estimated frequency: of its edges' weights, 8^depth without
+void blockFreqs(const MFunc& f, const Vec<u32>& depth, Vec<double>& bfreq);
 
 // the same for one save point
 void savedBlocks(const MFunc& f, const Vec<u8>& need, Vec<u8>& at);
@@ -63,6 +95,9 @@ void patchFrame(MFunc& f, i64 inargOff, u32 keepFlags);
 // body; blocks laid out across the frame switch the CFI state (MFunc::frameAt).
 void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp,
                  const Vec<u8>& need, u16 jmpOp = 0);
+// the same for a plan, with the saves of its registers
+void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp, SavePlan& p,
+                 const Vec<RegSave>& saves, u16 jmpOp = 0);
 
 enum FrameOrder : u8 {
   FO_SLOTS_SAVED_RA,

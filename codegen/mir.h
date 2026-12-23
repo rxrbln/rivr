@@ -213,7 +213,6 @@ inline bool frameLeaves(u8 a) { return a == FA_LEAVE || a == FA_PASS; }
 
 struct MBlock {
   static constexpr bool relocatable = true;
-  static constexpr bool zeroInit = true;
   Vec<MInst> insts;
   Vec<u32> succs;
   Vec<double> weight;  // each successor edge's estimated frequency (Block::weight), empty: unknown
@@ -221,6 +220,9 @@ struct MBlock {
   bool isEhPad = false;
   i32 ehPad = -1;
   u32 ehAction = 0;
+  // the registers saved apart from the frame (MFunc::savedSets' index) that
+  // the CFI holds saved where the block's code starts and where it ends
+  u32 savedIn = 0, savedOut = 0;
   // an empty block that the same landing pad covers: for a copy or a split off part
   MBlock covered() const {
     MBlock b;
@@ -274,6 +276,10 @@ struct MFunc {
   // the CFI events from the entry state to the body's and back
   Vec<u8> frameAt;
   Vec<CfiEvent> cfiBody, cfiEntry;
+  // registers saved apart (insertFrame): the sets of MBlock::savedIn (the first
+  // one empty), their CFI_SAVE events (off: the register's place in the sets)
+  Vec<RegSet> savedSets;
+  Vec<CfiEvent> savedCfi;
   u32 newVreg(u8 cls);
   void restrict(u32 r, u8 k) {
     while (vsub.n <= r - VREG0)

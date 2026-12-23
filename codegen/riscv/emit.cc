@@ -934,7 +934,7 @@ void RISCV::floatAbi() {
 
 RISCV::RISCV(bool rv64, bool krnl) : w64(rv64), krnl(krnl) {
   stackOps = true;
-  frameEdges = true;
+  frameEdges = saveApart = true;
   trap = 0x00100073;  // ebreak
   trapBytes = 4;
   name = krnl ? "rv64-krnl" : w64 ? "rv64"

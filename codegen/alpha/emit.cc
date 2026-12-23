@@ -319,7 +319,7 @@ Alpha::Alpha(bool krnl) : krnl(krnl) {
   trap = 0x00000081;  // call_pal bugchk
   trapBytes = 4;
   name = krnl ? "alpha-krnl" : "alpha";
-  frameEdges = true;
+  frameEdges = saveApart = true;
   elfMachine = 0x9026;  // EM_ALPHA
   dwarfSP = SP;
   dwarfRA = RA;

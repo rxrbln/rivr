@@ -392,7 +392,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
     cc = CC_MS_X64;
   }
   raOnStack = true;
-  frameEdges = !windows;
+  frameEdges = saveApart = !windows;
   ri.tailCall = P_TAIL;
   shAdd = 0xe;  // lea
   // [base + index * 1/2/4/8 + disp32]
@@ -2424,6 +2424,34 @@ void X86::finalize(MFunc& f) {
       pushSt(pro, m32 ? ST32 : ST64, RSP, RSP, -(d < n ? d : n));
   };
   if (m32 || (!pe && !savedX.n)) {
+    // registers needed in a part of the function are stored into their slots
+    // there (planFrame), the others pushed
+    SavePlan plan;
+    RegSet cand;
+    if (realign)
+      need[0] = 1;  // ANDI RSP clobbers live EFLAGS; keep realignment at entry
+    else
+      for (auto& s : saved)
+        cand.set(s.first);
+    planFrame(f, *this, need, cand, plan);
+    Vec<RegSave> apart;
+    u32 np = 0;
+    i64 base = saved.n ? saved[0].second : 0;
+    for (auto& s : saved) {
+      bool own = false;
+      for (u32 r : plan.apart)
+        own |= r == s.first;
+      if (!own) {
+        saved[np++] = s;
+        continue;
+      }
+      i64 o = base + (i64)apart.n * W;
+      RegSave& a = apart.add();
+      a.reg = s.first;
+      markCfiSave(pushSt(a.save, m32 ? ST32 : ST64, RSP, s.first, o), dwarfReg(s.first), o - F - W);
+      markCfiRestore(pushLd(a.restore, m32 ? LD32U : LD64, s.first, RSP, o), dwarfReg(s.first));
+    }
+    saved.resize(np);
     i64 local = F - (i64)saved.n * W;
     i64 cfa = W;
     for (auto& s : saved) {
@@ -2436,7 +2464,6 @@ void X86::finalize(MFunc& f) {
       p.coff = cfa;
     }
     if (realign) {
-      need[0] = 1;  // ANDI RSP clobbers live EFLAGS; keep realignment at entry
       i64 alLocal = alignUp(local, maxSlotAlign);
       markCfiCfaReg(pushI(pro, P_MV, RBP, RSP), dwarfReg(RBP), cfa);
       push2i(pro, ANDI, RSP, -(i64)maxSlotAlign);
@@ -2463,7 +2490,7 @@ void X86::finalize(MFunc& f) {
       p.creg = dwarfReg(saved[k].first);
       p.coff = W + (i64)k * W;
     }
-    insertFrame(f, *this, pro, epi, P_RET, P_TAIL, need, P_J);
+    insertFrame(f, *this, pro, epi, P_RET, P_TAIL, plan, apart, P_J);
     keepFlags(f);
     return;
   }
