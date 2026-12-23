@@ -1880,7 +1880,7 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
     declarator(t, cnst, d);
     expect(T_RPAREN);
     at = end;
-    if (!d.params.n && ps.n)
+    if (!d.ownParams)
       d.params = std::move(ps);
     return;
   }
@@ -1913,6 +1913,7 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
   CStruct* savedCls = curClass;
   if (d.qualScope && d.qualScope->isClass && d.qualScope->cls)
     curClass = d.qualScope->cls;
+  d.ownParams = k() == T_LPAREN;
   d.ty = suffix(t, &d.params, cnst, false, isRef, &d, isRvalRef);
   d.toFn = isRef && isFnType(t) && d.ty == t;
   curClass = savedCls;
@@ -3109,6 +3110,11 @@ Expr* CParser::assign(Expr* l, Expr* r, const Loc& at_) {
       r = deref(addrOf(r, types.ptr(r->ty->plain())), at_);
     ss.push(store(partOf(l), r));
     ss.back()->loc = at_;
+    if (!cxx && l->ty->vol) {
+      // the value is not read again
+      l = A.make<Expr>(*l);
+      l->ty = l->ty->plain();
+    }
     return seq(ss, l);
   }
   Var* v = newVar(0, l->ty->unqual(), at_);
@@ -3687,6 +3693,7 @@ bool CParser::strInit(Type* t, Init* i) {
   if (brace ? !(k(j) == T_RBRACE || (k(j) == T_COMMA && k(j + 1) == T_RBRACE)) : !(k(j) == T_COMMA || k(j) == T_SEMI || k(j) == T_RBRACE || k(j) == T_RPAREN))
     return false;
   at += brace + par;
+  i->all();
   Loc l = loc();
   Vec<u32> cs;
   if (et) {
@@ -3714,21 +3721,16 @@ bool CParser::strInit(Type* t, Init* i) {
 
 void CParser::initOf(Type* t, Init* i) {
   Depth _d(*this, loc());
-  // what was given for its parts before is overridden
-  i->sub.clear();
-  i->e = nullptr;
-  i->which = -1;
-  i->whole = true;
   if (strInit(t, i))
     return;
   bool parts = (t->kind == Type::Array || t->kind == Type::Struct) && !findMemberPtr(t) && !wideOf(t);
   if (accept(T_LBRACE)) {
+    i->all();
     if (parts) {
       if (cxx && t->kind == Type::Struct) {
         needComplete(t, loc());
         if (((CStruct*)t->sd)->hasUserCtor || ctorBases((CStruct*)t->sd)) {
           at--;
-          i->sub.clear();
           i->e = cxxBracedExpr(t, loc(), extendInit ? &initPre : nullptr);
           return;
         }
@@ -3768,7 +3770,6 @@ void CParser::initOf(Type* t, Init* i) {
           Expr* e = assignment();
           if (e->ty->plain() == t->plain() && (k() == T_RBRACE || (k() == T_COMMA && k(1) == T_RBRACE))) {
             accept(T_COMMA);
-            i->sub.clear();
             i->e = rv(e);
             expect(T_RBRACE);
             return;
@@ -3786,25 +3787,41 @@ void CParser::initOf(Type* t, Init* i) {
     expect(T_RBRACE);
     return;
   }
+  auto value = [&] {
+    if (initValue.e && initValue.from == at) {
+      at = initValue.end;
+      Expr* e = initValue.e;
+      initValue = {};
+      return e;
+    }
+    return assignment();
+  };
   if (!parts) {
-    i->e = convert(assignment(), t, "initializer");
+    i->all();
+    i->e = convert(value(), t, "initializer");
     return;
   }
+  // without braces the values are its parts', the others keep what they have (6.7.9p19)
   if (t->kind == Type::Struct) {
-    // a value of the struct, else of its first member without braces
+    // a value of the struct, else of its first member
     u32 from = at;
-    Expr* e = assignment();
+    Expr* e = value();
     if (e->ty->plain() == t->plain()) {
+      i->all();
       i->e = e;
       return;
     }
     if (cxx && ((CStruct*)t->sd)->hasUserCtor) {
+      i->all();
       i->e = convert(e, t, "initializer");
       return;
     }
+    if (!cxx)
+      initValue = {from, at, e};
     at = from;
   }
   initList(t, i, 0, false);
+  initValue = {};
 }
 
 // from subobject n on; within the braces of an object around it, or after a
@@ -3919,43 +3936,33 @@ u32 CParser::designator(Type* t, Init* i) {
       at -= 2;
   }
   Type* st = subType(t, n);
-  if (k() == T_DOT || k() == T_LBRACK) {
-    // the list goes on after the part of the part named last
-    if (to == n) {
-      u32 last = designator(st, subInit(i, n));
-      initList(st, subInit(i, n), last + 1, false);
-    } else {
-      Init* tmp = A.make<Init>();
-      u32 last = designator(st, tmp);
-      hoistInit(tmp);
-      for (u32 j = n; j <= to; j++)
-        mergeInit(subInit(i, j), tmp);
-      initList(st, subInit(i, to), last + 1, false);
-    }
+  bool deeper = k() == T_DOT || k() == T_LBRACK;
+  Init* x = to == n ? subInit(i, n) : A.make<Init>();
+  u32 last = 0;
+  if (deeper) {
+    last = designator(st, x);
   } else {
     expect(T_ASSIGN);
-    Init* first = subInit(i, n);
-    initOf(st, first);
-    if (to > n) {
-      hoistInit(first);
-      for (u32 j = n + 1; j <= to; j++) {
-        Init* x = subInit(i, j);
-        x->sub.clear();
-        x->e = nullptr;
-        x->which = -1;
-        x->whole = true;
-        mergeInit(x, first);
-      }
-    }
+    initOf(st, x);
   }
+  if (to > n) {
+    hoistInit(x);
+    for (u32 j = n; j <= to; j++)
+      mergeInit(subInit(i, j), x);
+  }
+  // the list goes on after the part of the part named last
+  if (deeper)
+    initList(st, subInit(i, to), last + 1, false);
   return to;
 }
 
 // the parts of i given after its value, into the object lv
 void CParser::overrides(Expr* lv, Type* t, Init* i, const Loc& l) {
-  for (u32 n = 0; n < i->sub.n; n++) {
-    Init* s = i->sub[n];
-    if (!s || (t->kind == Type::Struct && t->sd->isUnion && i->which != (i32)n))
+  i->order();
+  for (const Init::Part& p : i->sub) {
+    u32 n = p.at;
+    Init* s = p.i;
+    if (t->kind == Type::Struct && t->sd->isUnion && i->which != (i32)n)
       continue;
     Type* st = subType(t, n);
     Expr* part;
@@ -3995,10 +4002,18 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
       cError(l, "only a static object initializes its flexible array member");
     Expr* e = mk(EK::ArrayLit, t, l);
     Vec<Expr*> es;
-    for (Init* s : i->sub) {
-      Expr* x = literal(t->elem, s, l);
+    Vec<Sym> places;
+    i->order();
+    const bool sparse = !cxx && i->len / 2 > i->sub.n;
+    for (const Init::Part& s : i->sub) {
+      while (!sparse && es.n < s.at)
+        es.push(zero(t->elem, l));
+      Expr* x = literal(t->elem, s.i, l);
       es.push(x ? x : zero(t->elem, l));
+      if (sparse)
+        places.push(s.at);
     }
+    e->names = A.slice(places);
     while (es.n && es.n < t->len && hasMemberPtr(t->elem))
       es.push(zero(t->elem, l));
     e->args = A.slice(es);
@@ -4010,10 +4025,11 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
   Expr* e = zero(t, l);
   bool flex = flexInit;
   Vec<Pair<const Member_*, Expr*>> late;  // bit-fields with values of run time, and bases
-  for (u32 n = 0; n < (cxx && !d->isUnion ? d->members.n : i->sub.n); n++) {
+  i->order();
+  for (u32 n = 0; n < (cxx && !d->isUnion ? d->members.n : i->len); n++) {
     const Member_& x = d->members[n];
     flexInit = flex && n + 1 == d->members.n;
-    Expr* v = n < i->sub.n ? literal(x.ty, i->sub[n], l) : nullptr;
+    Expr* v = literal(x.ty, i->find(n), l);
     flexInit = flex;
     if (!v && cxx && !d->isUnion && x.defInitTok && !x.isRef) {
       if (cxxInitUsesObj(d, x)) {
@@ -4124,7 +4140,7 @@ Expr* CParser::initializer(Type*& t, const Loc& l, Vec<Stmt*>* pre) {
   if (t->kind == Type::Array && !t->len) {
     if (!i->sub.n)
       cError(l, "an array without elements");
-    t = types.array(t->elem, i->sub.n);
+    t = types.array(t->elem, i->len);
   }
   flexInit = flex && t->kind == Type::Struct;
   Expr* e = literal(t, i, l);

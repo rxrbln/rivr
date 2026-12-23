@@ -638,6 +638,7 @@ struct Declor {
   bool hasTrailingRet = false;
   u8 refQual = 0;
   bool isPure = false;
+  bool ownParams = false;  // a parameter list of its own follows the name
   bool isDtor = false;
   bool isOp = false;
   bool noexc = false;             // 'noexcept' without a condition or 'throw()'
@@ -2616,7 +2617,7 @@ struct CParser {
       Stmt* last = s->body[s->body.n - 1];
       last->tail = false;
       last->ty = nullptr;
-      if (last->e->k == EK::Name) {
+      if (last->e->k == EK::Name && !last->e->ty->vol) {
         s->body.n--;
         return;
       }
@@ -2806,18 +2807,73 @@ struct CParser {
   // --- initializers (6.7.9) ---
   struct Init {
     static constexpr bool relocatable = true;
-    Vec<Init*> sub;  // elements, or members as written
+    // the elements, or the members as written, that are given: by index until one
+    // comes before the last, then 'far' finds them until order()
+    struct Part {
+      u32 at;
+      Init* i;
+    };
+    Vec<Part> sub;
+    SymMap<Init*>* far = nullptr;
+    u32 len = 0;  // the last one's index + 1
     Expr* e = nullptr;
     i32 which = -1;      // a union's member
     bool whole = false;  // given as one, not only by designators of its parts
+    // to be given as one: what its parts were given before is overridden
+    void all() {
+      none();
+      e = nullptr;
+      which = -1;
+      whole = true;
+    }
+    void none() {
+      sub.clear();
+      far = nullptr;
+      len = 0;
+    }
+    Init* find(u32 n) const {
+      if (far)
+        return far->find(n);
+      if (n >= len)
+        return nullptr;
+      u32 lo = 0, hi = sub.n;
+      while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (sub[mid].at < n)
+          lo = mid + 1;
+        else
+          hi = mid;
+      }
+      return lo < sub.n && sub[lo].at == n ? sub[lo].i : nullptr;
+    }
+    void add(u32 n, Init* x, Arena& A) {
+      if (n < len && !far) {
+        far = A.make<SymMap<Init*>>();
+        for (const Part& p : sub)
+          far->set(p.at, p.i);
+      }
+      if (far)
+        far->set(n, x);
+      sub.push(Part{n, x});
+      len = n < len ? len : n + 1;
+    }
+    void order() {
+      if (far)
+        msort(sub, [](const Part& a, const Part& b) { return a.at < b.at; });
+      far = nullptr;
+    }
   };
+  // the value read at token 'from' to see whether it is the whole struct's
+  struct {
+    u32 from, end;
+    Expr* e;
+  } initValue = {};
   static bool isChar(Type* t) { return t->kind == Type::Int && t->bits == 8; }
   Init* subInit(Init* i, u32 n) {
-    while (i->sub.n <= n)
-      i->sub.push(nullptr);
-    if (!i->sub[n])
-      i->sub[n] = A.make<Init>();
-    return i->sub[n];
+    Init* x = i->find(n);
+    if (!x)
+      i->add(n, x = A.make<Init>(), A);
+    return x;
   }
   // an aggregate whose bases are not all values: initialized by its constructors' code
   static bool ctorBases(const CStruct* d) {
@@ -2835,7 +2891,7 @@ struct CParser {
   void overrides(Expr* lv, Type* t, Init* i, const Loc& l);
   static void setUnion(Init* i, u32 n) {
     if (i->which != (i32)n)
-      i->sub.clear();
+      i->none();
     i->which = (i32)n;
   }
   bool flexInit = false;  // of an object whose flexible array member takes elements
@@ -2854,21 +2910,19 @@ struct CParser {
       }
       i->e = val;
     }
-    for (Init* s : i->sub)
-      hoistInit(s);
+    i->order();
+    for (const Init::Part& s : i->sub)
+      hoistInit(s.i);
   }
   void mergeInit(Init* dst, const Init* src) {
-    if (src->e) {
-      dst->sub.clear();
+    if (src->whole) {
+      dst->all();
       dst->e = src->e;
-      dst->which = src->which;
     }
-    dst->whole |= src->whole;
     if (src->which >= 0)
       setUnion(dst, (u32)src->which);
-    for (u32 k = 0; k < src->sub.n; k++)
-      if (src->sub[k])
-        mergeInit(subInit(dst, k), src->sub[k]);
+    for (const Init::Part& s : src->sub)
+      mergeInit(subInit(dst, s.at), s.i);
   }
   // .a[3].b = value; the index after the first is where the list goes on
   u32 designator(Type* t, Init* i);
@@ -2932,6 +2986,9 @@ struct CParser {
   }
   static bool allZero(Expr* e) {
     if (e->k == EK::ArrayLit || e->k == EK::StructLit) {
+      // (the elements of a flexible array member are not in the type's size)
+      if (e->k == EK::ArrayLit && !e->ty->len && e->args.n)
+        return false;
       for (Expr* x : e->args)
         if (x && !allZero(x))
           return false;

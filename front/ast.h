@@ -132,7 +132,8 @@ struct Func;
 struct Stmt;
 
 // Field: a.sym, through a pointer too; ival is the field offset after sema
-// ArrayLit: [args], an array of the type its context gives
+// ArrayLit: [args], an array of the type its context gives; from C names their
+// places where most elements are zero
 // StructLit: {args} of the struct type its context gives, names their
 // designators (none positional); after sema a value per field, null zero
 // SizeOf: sizeof(te) or alignof(te) (op), an Int literal after sema
@@ -250,7 +251,7 @@ struct Expr {
   Slice<Expr*> args;
   union {
     Slice<TypeExpr*> targs{};  // Name, Call: type arguments of a generic
-    Slice<Sym> names;          // StructLit: field designators
+    Slice<Sym> names;          // StructLit: field designators, ArrayLit: places
   };
 };
 static_assert(sizeof(Expr) <= 96, "Expr size");
