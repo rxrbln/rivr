@@ -2094,10 +2094,14 @@ struct Sel : ISel {
       putVm(VUZP2, v(i), lo, hi, 1);
       return;
     }
-    // SVE signed conversions between integer and float lanes of a width
+    // SVE conversions between integer and float lanes of a width; unsigned
+    // words in 32-bit lanes fit the signed ones (the vectorizer checks them)
     if (sve && (i->op == ::Op::IToF || i->op == ::Op::FToI)) {
       bool d = laneBytes(i->ty) == 8;
-      putI(i->op == ::Op::IToF ? (d ? ZSCVTFD : ZSCVTFS) : (d ? ZFCVTZSD : ZFCVTZSS), v(i), reg(a), 0);
+      u16 op = d ? ZFCVTZSD : ZFCVTZSS;
+      if (i->op == ::Op::IToF)
+        op = d ? (i->sign ? ZSCVTFD : ZUCVTFD) : ZSCVTFS;
+      putI(op, v(i), reg(a), 0);
       return;
     }
     if (vecForm(i))

@@ -245,8 +245,9 @@ enum Op : u16 {
   ZFRINTA,  // d, n under p0
   ZSCVTFS,
   ZSCVTFD,
+  ZUCVTFD,
   ZFCVTZSS,
-  ZFCVTZSD,  // d, n under p0: signed integers and floats of the lane width (32, 64)
+  ZFCVTZSD,  // d, n under p0: integers (signed, ZUCVTFD unsigned) and floats of the lane width (32, 64)
   ZFCVTSD,
   ZFCVTDS,
   ZFCVTHS,
