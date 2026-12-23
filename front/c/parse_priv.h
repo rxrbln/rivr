@@ -200,11 +200,11 @@ struct SymMap {
   }
   V find(Sym s) const {
     if (!tab.n)
-      return nullptr;
+      return V();
     u32 mask = tab.n - 1, k = s + 1;
     for (u32 i = (s * 2654435761u) & mask;; i = (i + 1) & mask) {
       if (!tab[i].key)
-        return nullptr;
+        return V();
       if (tab[i].key == k)
         return tab[i].val;
     }
@@ -292,7 +292,9 @@ struct CxxClassTmpl {
   Vec<CxxOutOfLineMember*> outMembers;
   Vec<Pair<Sym, CStruct*>> instances;
   SymMap<CStruct*> instMap;
-  Vec<CxxFuncTmpl*> guides;
+  Vec<CxxFuncTmpl*> guides;  // for class template argument deduction: declared, of its constructors
+  bool ctorGuides = false;   // the latter are among them
+  SymMap<Pair<u32, u32>> memberTypes;  // the tokens of what its member typedefs name
   void addInst(Sym k, CStruct* d) {
     instances.push(makePair(k, d));
     instMap.set(k, d);
@@ -307,6 +309,8 @@ struct CxxFuncTmpl {
   u8 access = 0;
   bool isGenericLambda = false;
   bool isAbbrevTmpl = false;
+  CxxClassTmpl* guideOf = nullptr;  // a deduction guide,
+  bool ctorGuide = false;           // of a constructor: its first parameters are the class template's
   bool isConvOp = false;
   bool isStatic = false;
   bool lamMutable = false;
@@ -671,7 +675,7 @@ struct Spec {
   Type* ty = nullptr;
   bool cnst = false, inl = false, alwaysInline = false, noinline = false, returnsTwice = false, ctor = false, dtor = false, packed = false, overlaps = false, isConst = false, isPure = false,
        tls = false, isTlsClass = false, isConstinit = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
-       isRef = false, isRvalRef = false, isAuto = false,
+       isRef = false, isRvalRef = false, isAuto = false, isPrefix = false,  // (the decltype before a '::')
        mayAlias = false, gnuInline = false, transparent = false;
   u32 align = 0;  // _Alignas / __attribute__((aligned))
   Sym section = 0;
@@ -734,6 +738,7 @@ struct CParser {
     }
   }
   Vec<Pair<CxxVarTmpl*, Sym>> activeVarTmpls;
+  const CxxClassTmpl* guideClass = nullptr;  // deduced from one of its constructors, which name its member typedefs
   const Vec<CxxTmplArg>* abbrevAutoArgs = nullptr;
   u32 abbrevAutoIdx = 0;
   Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tdep, *tldouble, *tvalist, *tvaTag = nullptr;
@@ -4251,7 +4256,17 @@ struct CParser {
   bool cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicitArgs, const Vec<Expr*>& args,
                          Vec<CxxTmplArg>& outDeduced, Type* fty = nullptr);
   void cxxDefineTmplFuncBody(CxxFunc* cf);
-  CStruct* cxxCtadDeduce(CxxClassTmpl* ct, const Vec<Expr*>& args, const Loc& l);
+  CStruct* cxxCtadDeduce(CxxClassTmpl* ct, const Vec<Expr*>& args, u32 brace, const Loc& l);
+  CStruct* cxxCtadOf(CxxClassTmpl* ct, const Loc& l);
+  void cxxCtorGuides(CxxClassTmpl* ct);
+  // what the member typedef in [s, e) of guideClass names, or none
+  Pair<u32, u32> cxxMemberTypedef(u32 s, u32 e) const {
+    return guideClass && e == s + 1 && toks[s].k == T_IDENT ? guideClass->memberTypes.find(toks[s].s) : Pair<u32, u32>();
+  }
+  CxxFunc* cxxGuideFunc(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& args, const Loc& l);
+  CStruct* cxxCtadAggregate(CxxClassTmpl* ct, const Vec<Expr*>& args, const Loc& l);
+  bool cxxGuide(CxxScope* sc, Vec<CxxTmplParam>& params, u32 reqTok, const Loc& l);
+  void cxxClassArgs(const CxxClassTmpl* ct, const Vec<CxxTmplArg>& bound, Vec<CxxTmplArg>& args) const;
   CxxFunc* instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& args, const Loc& l, bool sfinaeSig = false,
                                bool deferBody = false);
   void cxxAddInstances(const Vec<CxxFuncTmpl*>& tmpls, const Vec<CxxTmplArg>& expl, const Vec<Expr*>& args,

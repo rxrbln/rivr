@@ -982,6 +982,8 @@ bool CParser::cxxDeduces(u32 s, u32 e, const Vec<CxxTmplParam>& ps, const Vec<bo
       of |= isParam(i);
     if (!of && isParam(last))
       return true;
+    if (const Pair<u32, u32> m = cxxMemberTypedef(s, end); m.first && cxxDeduces(m.first, m.second, ps, given, scope))
+      return true;
     if (!of && last + 1 < end && toks[last + 1].k == T_LT) {
       CxxScope* qsc = nullptr;
       u32 at_ = cxxTmplNameAt(s, end, scope, qsc);
@@ -1037,6 +1039,8 @@ bool CParser::cxxMatchBase(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, boo
       part(a, t);
       return cxxBindParam(d, (u32)i, a);
     }
+  if (const Pair<u32, u32> m = cxxMemberTypedef(s, e); m.first)
+    return cxxMatchType(m.first, m.second, t, d, relax, param);
   CxxScope* qsc = nullptr;
   u32 i = cxxTmplNameAt(s, e, d.scope, qsc);
   if (i + 1 < e && toks[i].k == T_IDENT && toks[i + 1].k == T_LT && skipAngleBrackets(i + 1) >= e) {
@@ -1171,6 +1175,9 @@ bool CParser::cxxMatchPattern(u32 s, u32 e, CxxTmplArg actual, const Vec<CxxTmpl
   if (actual.ty->kind == Type::Void && !actual.ty->elem)
     return true;
   u32 ds = cxxDeclStart(s, e), ref = cxxDeclRef(ds, e);
+  // a parameter of a member typedef's type, which may be a reference
+  if (const Pair<u32, u32> m = cxxMemberTypedef(s, ds); m.first && (ds == e || (ds + 1 == e && toks[ds].k == T_IDENT)))
+    return cxxMatchPattern(m.first, m.second, actual, tparams, bound, deduced, scope, true);
   Type* t = full(actual.ty->unqual(), actual.cnst);
   if (!ref) {
     // [temp.deduct.call]/2: decayed, without cv at the top
@@ -2389,84 +2396,264 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
   return true;
 }
 
-CStruct* CParser::cxxCtadDeduce(CxxClassTmpl* ct, const Vec<Expr*>& args, const Loc& l) {
-  Vec<CxxTmplArg> noExpl;
-  for (volatile u32 gi = 0; gi < ct->guides.n; gi++) {
-    CxxFuncTmpl* g = ct->guides[gi];
-    Vec<CxxTmplArg> deduced;
-    if (!cxxDeduceFuncTmpl(g, noExpl, args, deduced))
+// template <...> [explicit[(expr)]] ClassName(...) -> ClassName<...>;
+bool CParser::cxxGuide(CxxScope* sc, Vec<CxxTmplParam>& params, u32 reqTok, const Loc& l) {
+  const u32 decl = at;
+  if (acceptKey(K_explicit) && k() == T_LPAREN)
+    skipParens();
+  CxxClassTmpl* ct = k() == T_IDENT && !key() && k(1) == T_LPAREN ? entAsClassTmpl(cxxLookupName(peek().s)) : nullptr;
+  const u32 open = at + 1;
+  if (!ct || k(skipGroup(open) - at) != C_ARROW) {
+    at = decl;
+    return false;
+  }
+  CxxFuncTmpl* g = A.make<CxxFuncTmpl>();
+  g->name = ct->name;
+  g->guideOf = ct;
+  g->scope = sc;
+  g->params = std::move(params);
+  g->reqTok = reqTok;
+  g->paramStartTok = open + 1;
+  g->paramEndTok = skipGroup(open) - 1;
+  g->declTok = g->paramEndTok + 2;
+  g->loc = l;
+  ct->guides.push(g);
+  at = cxxFindTop(T_SEMI, g->declTok, toks.n);
+  expect(T_SEMI);
+  return true;
+}
+
+// [over.match.class.deduct]/1.1: from the constructors that the primary template's definition declares
+void CParser::cxxCtorGuides(CxxClassTmpl* ct) {
+  if (ct->ctorGuides || !ct->defTok)
+    return;
+  ct->ctorGuides = true;
+  SavedFnState sv(*this);
+  curNs = ct->scope;
+  at = cxxFindTop(T_LBRACE, ct->defTok, toks.n);
+  const u32 end = skipGroup(at) - 1;
+  at++;
+  while (at < end) {
+    const u32 decl = at;
+    Vec<CxxTmplParam> own;
+    u32 reqTok = 0;
+    if (acceptKey(K_template) && k() == T_LT) {
+      parseTemplateParams(own);
+      reqTok = key() == K_requires ? at + 1 : 0;
+      cxxSkipRequiresClause();
+    }
+    attributes();
+    while (key() == K_explicit || key() == K_constexpr || key() == K_inline || key() == K_consteval)
+      if (at++; toks[at - 1].s < kw.n && kwAt(at - 1) == K_explicit && k() == T_LPAREN)
+        skipParens();
+    if ((key() == K_public || key() == K_protected || key() == K_private) && k(1) == T_COLON) {
+      at += 2;
       continue;
-    TokPos saved = savePos();
-    CxxScope* savedNs = curNs;
-    CStruct* savedCls = curClass;
-    u32 savedParseDepth = parseDepth, savedDepth = depth, savedBlockUsedNs = blockUsedNs.n;
-    u32 instMark = sfinaeInsts.n;
-    u32 mark = cxxEnter(g->scope);
-    curNs = g->scope;
-    curClass = g->scope && g->scope->isClass ? g->scope->cls : nullptr;
-    for (u32 i = 0; i < g->params.n && i < deduced.n; i++)
-      if (g->params[i].name)
-        cxxBindTmplArg(g->params[i].name, deduced[i], l);
-    at = g->declTok;
-    u32 savedUneval = unevalDepth;
-    pendingGt = false;
-    CTry jb;
-    CTry* prevJmp = cSfinaeJmp;
-    cSfinaeJmp = &jb;
-    Type* volatile retTy = nullptr;
-    if (setjmp(jb.buf) == 0)
-      retTy = typeName_();
-    cSfinaeJmp = prevJmp;
-    unevalDepth = savedUneval;
-    parseDepth = savedParseDepth;
-    Type* rt = retTy;
-    if (!rt || rt->plain()->kind != Type::Struct)
-      rollbackSfinaeInsts(instMark);
+    }
+    if (accept(T_SEMI))
+      continue;
+    const u32 semi = cxxFindTop(T_SEMI, at, end);
+    if (key() == K_using && k(2) == T_ASSIGN && !own.n && (semi > at + 4 || peek(3).s != peek(1).s))
+      ct->memberTypes.set(peek(1).s, makePair(at + 3, semi));
+    else if (key() == K_typedef && toks[semi - 1].k == T_IDENT)
+      ct->memberTypes.set(toks[semi - 1].s, makePair(at + 1, semi - 1));
+    if (k() == T_IDENT && peek().s == ct->name && k(1) == T_LPAREN) {
+      CxxFuncTmpl* g = A.make<CxxFuncTmpl>();
+      g->name = ct->name;
+      g->guideOf = ct;
+      g->ctorGuide = true;
+      g->scope = ct->scope;
+      for (const CxxTmplParam& p : ct->params)
+        g->params.push(p);
+      for (const CxxTmplParam& p : own)
+        g->params.push(p);
+      g->reqTok = reqTok;
+      g->loc = loc();
+      g->declTok = decl;
+      g->paramStartTok = at + 2;
+      g->paramEndTok = skipGroup(at + 1) - 1;
+      ct->guides.push(g);
+    }
+    cxxSkipDeclOrBody();
+  }
+}
+
+// the arguments for ct where its parameters are bound to those
+void CParser::cxxClassArgs(const CxxClassTmpl* ct, const Vec<CxxTmplArg>& bound, Vec<CxxTmplArg>& args) const {
+  for (u32 i = 0; i < ct->params.n && i < bound.n; i++)
+    if (ct->params[i].isPack && bound[i].isPack)
+      for (const CxxTmplArg& a : *bound[i].packElems)
+        args.push(a);
     else
-      sfinaeInsts.resize(instMark);
-    leave(mark);
-    depth = savedDepth;
-    blockUsedNs.resize(savedBlockUsedNs);
-    curNs = savedNs;
-    curClass = savedCls;
-    restorePos(saved);
-    if (rt && rt->plain()->kind == Type::Struct)
-      return (CStruct*)rt->plain()->sd;
+      args.push(bound[i]);
+}
+
+// the function that stands for the guide ft with these arguments, its result the class
+CxxFunc* CParser::cxxGuideFunc(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& args, const Loc& l) {
+  CxxFunc* cf = nullptr;
+  bool ok = sfinae([&] {
+    curNs = ft->scope;
+    curClass = nullptr;
+    for (u32 i = 0; i < ft->params.n && i < args.n; i++)
+      cxxBindTmplArg(ft->params[i].name, args[i], l);
+    if (!cxxCheckParamConcepts(ft->params, args, ft->scope, ft->loc) ||
+        (ft->reqTok && !cxxEvalRequiresClause(ft->reqTok, ft->scope, nullptr, nullptr, ft->loc)))
+      return;
+    CStruct* d = nullptr;
+    if (ft->ctorGuide) {
+      Vec<CxxTmplArg> cargs;
+      cxxClassArgs(ft->guideOf, args, cargs);
+      d = instantiateClassTmpl(ft->guideOf, cargs, l);
+      curClass = d;
+    }
+    Spec sp;
+    Declor dc;
+    dc.name = ft->name;
+    dc.loc = ft->loc;
+    cxxTmplDeclor(ft, sp, dc, l);
+    CxxFunc* f = A.make<CxxFunc>();
+    f->name = ft->name;
+    f->scope = ft->scope;
+    f->loc = ft->loc;
+    f->isTmplInst = true;
+    f->tmpl = ft;
+    cxxSetSig(f, dc);
+    f->retTy = d ? d->ty : nullptr;
+    if (!d) {
+      at = ft->declTok;
+      f->retTy = typeName_();
+    }
+    if (f->retTy->plain()->kind == Type::Struct)
+      cf = f;
+  });
+  return ok ? cf : nullptr;
+}
+
+// [over.match.class.deduct]/1.5, C++20: the members of an aggregate from its initializers
+CStruct* CParser::cxxCtadAggregate(CxxClassTmpl* ct, const Vec<Expr*>& args, const Loc& l) {
+  if (!ct->defTok || toks[ct->defTok].k != T_LBRACE)
+    return nullptr;
+  Vec<bool> bound;
+  Vec<CxxTmplArg> deduced;
+  bound.resize(ct->params.n);
+  deduced.resize(ct->params.n);
+  SavedFnState sv(*this);
+  curNs = ct->scope;
+  const u32 end = skipGroup(ct->defTok) - 1;
+  at = ct->defTok + 1;
+  for (u32 n = 0; at < end && n < args.n;) {
+    const u32 s = at, e = cxxFindTop(T_SEMI, s, end), kwd = key();
+    at = e + 1;
+    if (kwd == K_static || kwd == K_using || kwd == K_typedef || kwd == K_template || kwd == K_friend || e == s)
+      continue;
+    u32 nm = e;
+    for (u16 t : {T_ASSIGN, T_LBRACE, T_LBRACK, T_COLON})
+      nm = std::min(nm, cxxFindTop(t, s, e));
+    if (cxxFindTop(T_LPAREN, s, nm) < nm || cxxFindTop(T_COMMA, s, nm) < nm || nm < s + 2 || toks[--nm].k != T_IDENT)
+      return nullptr;
+    CxxTmplArg a;
+    a.ty = args[n]->ty->unqual();
+    if (toks[nm + 1].k == T_LBRACK || isBraces(args[n++]))
+      continue;
+    if (cxxDeduces(s, nm, ct->params, nullptr, ct->scope) &&
+        !cxxMatchPattern(s, nm, a, ct->params, bound, deduced, ct->scope, true))
+      return nullptr;
   }
-  // Implicit CTAD fallback when no explicit deduction guide matched (e.g. std::lock_guard g { mtx })
-  if (args.n && ct->params.n) {
-    u32 reqParams = 0;
-    bool allTypes = true;
-    for (const CxxTmplParam& tp : ct->params) {
-      if (!tp.isType)
-        allTypes = false;
-      if (!tp.defStart && !tp.isPack)
-        reqParams++;
-    }
-    if (allTypes && args.n >= reqParams && (args.n <= ct->params.n || ct->params.back().isPack)) {
-      Vec<CxxTmplArg> ta;
-      for (u32 i = 0; i < args.n; i++) {
-        CxxTmplArg a;
-        a.isType = true;
-        a.ty = args[i]->ty->unqual();
-        ta.push(a);
-      }
-      return instantiateClassTmpl(ct, ta, l, false);
-    }
-    if (allTypes && reqParams == 1 && args.n > ct->params.n) {
-      Vec<CxxTmplArg> ta;
-      CxxTmplArg a;
-      a.isType = true;
-      a.ty = args[0]->ty->unqual();
-      ta.push(a);
-      return instantiateClassTmpl(ct, ta, l, false);
-    }
+  Vec<CxxTmplArg> given, cargs;
+  for (u32 i = 0; i < ct->params.n && (bound[i] || !ct->params[i].defStart); i++) {
+    if (!bound[i])
+      return nullptr;
+    given.push(deduced[i]);
   }
-  return nullptr;
+  cxxClassArgs(ct, given, cargs);
+  return instantiateClassTmpl(ct, cargs, l);
+}
+
+// the class that ct stands for in an initialization with args; brace: the token of their '{' or 0
+CStruct* CParser::cxxCtadDeduce(CxxClassTmpl* ct, const Vec<Expr*>& args, u32 brace, const Loc& l) {
+  // of an object of an instance or of a class derived from one: that
+  CStruct* one = args.n == 1 && args[0]->ty->kind == Type::Struct ? (CStruct*)args[0]->ty->sd : nullptr;
+  auto instance = [&](auto& self, CStruct* c) -> CStruct* {
+    if (c->tmpl == ct)
+      return c;
+    cxxComplete(c, l);
+    for (const CStruct::BaseSub& b : c->cxxBases)
+      if (CStruct* r = self(self, b.base))
+        return r;
+    return nullptr;
+  };
+  if (one)
+    if (CStruct* r = instance(instance, one))
+      return r;
+  cxxCtorGuides(ct);
+  // [over.match.list]: first the constructors that take the braces as one list
+  for (u32 phase = brace && args.n ? 0 : 1; phase < 2; phase++) {
+    Vec<Expr*> list;
+    if (!phase) {
+      Expr* x = mk(EK::Block, types.tvoid, l);
+      x->ival = brace;
+      list.push(x);
+    }
+    const Vec<Expr*>& as = phase ? args : list;
+    for (Expr* a : as)
+      if (isBraces(a))
+        cxxListElems(a);
+    Vec<CxxFunc*> cands;
+    Vec<CxxTmplArg> none, deduced;
+    for (u32 i = 0; i < ct->guides.n; i++) {
+      CxxFuncTmpl* g = ct->guides[i];
+      SaveVal<const CxxClassTmpl*> in(guideClass, g->ctorGuide ? ct : nullptr);
+      const bool ok = cxxDeduceFuncTmpl(g, none, as, deduced);
+      guideClass = nullptr;
+      CxxFunc* f = ok ? cxxGuideFunc(g, deduced, l) : nullptr;
+      if (f && (phase || (f->params.n && initListElem(f->params[0].ty) && (f->params.n == 1 || f->params[1].defStart))))
+        cands.push(f);
+    }
+    Vec<bool> lv, cs;
+    for (Expr* a : as) {
+      lv.push(isLval(a));
+      cs.push(bool(a->cConst));
+    }
+    if (cands.n)
+      if (CxxFunc* f = cxxResolveOverload(cands, as, lv, cs, l, S(ct->name), true))
+        return (CStruct*)f->retTy->plain()->sd;
+  }
+  if (brace && args.n)
+    if (CStruct* r = cxxCtadAggregate(ct, args, l))
+      return r;
+  if (!args.n) {
+    Vec<CxxTmplArg> none;
+    return instantiateClassTmpl(ct, none, l);
+  }
+  cError(l, "cannot deduce the template arguments of '%s'", S(ct->name));
+}
+
+// at the initializer of a declaration: '(..)', '{..}', '= ..' or none
+CStruct* CParser::cxxCtadOf(CxxClassTmpl* ct, const Loc& l) {
+  TokPos sv = savePos();
+  Vec<Expr*> args;
+  const bool assign = accept(T_ASSIGN);
+  const u32 brace = k() == T_LBRACE ? at : 0;
+  if (brace || (!assign && k() == T_LPAREN)) {
+    at++;
+    const u16 end = brace ? T_RBRACE : T_RPAREN;
+    cxxParseArgList(args, nullptr, nullptr, end);
+    expect(end);
+  } else if (assign) {
+    args.push(assignment());
+  }
+  CStruct* c = cxxCtadDeduce(ct, args, brace, l);
+  restorePos(sv);
+  return c;
 }
 
 // the declaration of ft with the arguments now bound
 void CParser::cxxTmplDeclor(const CxxFuncTmpl* ft, Spec& sp, Declor& d, const Loc& l) {
+  if (ft->guideOf) {
+    at = ft->paramStartTok - 1;
+    d.ty = suffix(types.tvoid, &d.params, false, false, false, &d);
+    return;
+  }
   if (!ft->isConvOp && !(ft->owner && ft->name == ft->owner->name)) {
     specifiers(sp);
     declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
@@ -3437,41 +3624,9 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
     return;
   }
 
-  // 0b. C++17 deduction guide: template <...> [explicit[(expr)]] ClassName(...) -> ClassName<...>;
-  {
-    u32 sv = at;
-    if (key() == K_explicit) {
-      at++;
-      if (k() == T_LPAREN)
-        skipParens();
-    }
-    if (k() == T_IDENT && !key() && k(1) == T_LPAREN) {
-      if (Ent* ce = cxxLookupName(peek().s))
-        if (CxxClassTmpl* gct = entAsClassTmpl(ce)) {
-          u32 pStart = at + 2;
-          at++;
-          skipParens();
-          u32 pEnd = at - 1;
-          if (accept(C_ARROW)) {
-            CxxFuncTmpl* g = A.make<CxxFuncTmpl>();
-            g->name = gct->name;
-            g->scope = sc;
-            g->params = std::move(params);
-            g->reqTok = reqTok;
-            g->paramStartTok = pStart;
-            g->paramEndTok = pEnd;
-            g->declTok = at;  // target type after '->'
-            g->loc = l;
-            gct->guides.push(g);
-            while (at < toks.n && k() != T_SEMI)
-              at++;
-            accept(T_SEMI);
-            return;
-          }
-        }
-    }
-    at = sv;
-  }
+  // 0b. C++17 deduction guide
+  if (cxxGuide(sc, params, reqTok, l))
+    return;
   // 0. Alias template: template <...> using Name = Type;
   if (key() == K_using) {
     at++;

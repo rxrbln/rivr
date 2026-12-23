@@ -766,8 +766,15 @@ Expr* CParser::unaryExpr() {
     if (cxx) {
       CxxScope* qsc = nullptr;
       u32 nextOff = 0;
-      if (peekScopePrefix(0, qsc, nextOff) && qsc->isClass && qsc->cls && k(nextOff) == T_IDENT && !key(nextOff)) {
+      if (peekScopePrefix(0, qsc, nextOff) && qsc->isClass && qsc->cls && k(nextOff) == T_IDENT &&
+          (!key(nextOff) || key(nextOff) == K_operator)) {
         Sym fnm = peek(nextOff).s;
+        if (key(nextOff)) {
+          TokPos sv = savePos();
+          at += nextOff;
+          fnm = parseOperatorName();
+          restorePos(sv);
+        }
         if (FieldAt f = cxxFieldAt(qsc->cls, fnm); f.m) {
           if (f.many)
             cError(l, "the member '%s' of '%s' is ambiguous", S(fnm), S(qsc->cls->name));
@@ -1510,6 +1517,8 @@ Expr* CParser::primary() {
         Vec<Expr*> one;
         one.push(last->e);
         last->e = cxxTempConstruct((CStruct*)last->e->ty->plain()->sd, one, l);
+      } else if (val && cxx && isLval(last->e) && last->e->ty->kind != Type::Struct && last->e->ty->kind != Type::Array) {
+        last->e = prvalue(last->e, last->e->ty->unqual());
       }
       Expr* e = mk(EK::Block, val ? last->e->ty->unqual() : types.tvoid, l);
       if (val) {
@@ -1780,6 +1789,8 @@ Expr* CParser::primary() {
       break;
     case K_decltype:
     case K___decltype: {
+      if (!isType())
+        break;
       TokPos dsv = savePos();
       Spec sp;
       specifiers(sp);
@@ -3219,7 +3230,18 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
     expect(T_RPAREN);
   }
   Type* elemTy = nullptr;
-  if (k() == T_LPAREN && isType(1)) {
+  CtadGuard ctadGuard{*this, ctadInit, ctadLams.n};
+  CxxScope* q = nullptr;
+  u32 nm = 0;
+  const bool qual = peekScopePrefix(0, q, nm);
+  Ent* e = k(nm) != T_IDENT || key(nm) || (k(nm + 1) != T_LPAREN && k(nm + 1) != T_LBRACE) ? nullptr
+           : qual                                                                          ? cxxLookupInScope(q, peek(nm).s, false)
+                                                                                           : cxxLookupName(peek().s);
+  if (e && e->k == Ent::ClassTmpl) {
+    ctadInit = true;
+    at += nm + 1;
+    elemTy = cxxCtadOf(e->ctmpl, l)->ty;
+  } else if (k() == T_LPAREN && isType(1)) {
     at++;
     elemTy = typeName_();
     expect(T_RPAREN);
@@ -3380,7 +3402,7 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
         init.push(store(nameOf(going, l), num(0, tuintptr(), l)));
     }
     ifAllocated(mayFail, ptrV, init);
-    return seq(ss, retype(nameOf(ptrV, l), types.ptr(elemTy)));
+    return seq(ss, prvalue(nameOf(ptrV, l), types.ptr(elemTy)));
   }
   // Single object new T[(args)] or new T{args}
   Vec<Expr*> initArgs;
@@ -3424,7 +3446,7 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
     init.push(store(deref(nameOf(ptrV, l), l), iv));
   }
   ifAllocated(alloc && cxxNothrow(alloc), ptrV, init);
-  return seq(ss, nameOf(ptrV, l));
+  return seq(ss, prvalue(nameOf(ptrV, l), ptrV->ty));
 }
 
 Expr* CParser::cxxDeleteExpr(const Loc& l) {

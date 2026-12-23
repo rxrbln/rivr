@@ -458,6 +458,9 @@ bool CParser::cxxBetter(const CxxMatch& a, const CxxMatch& b) {
   if (a.cf->tmpl) {
     if (i32 o = cxxOrder(a.cf->tmpl, b.cf->tmpl, a.args))
       return o < 0;
+    // [over.match.best.general]/2.10
+    if (a.cf->tmpl->ctorGuide != b.cf->tmpl->ctorGuide)
+      return b.cf->tmpl->ctorGuide;
   } else if (i32 o = cxxCmpConstraints(nullptr, a.cf->reqTok, scopeOf(a.cf), nullptr, b.cf->reqTok, scopeOf(b.cf))) {
     return o < 0;
   }

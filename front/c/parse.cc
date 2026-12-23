@@ -188,6 +188,7 @@ bool CParser::peekScopePrefix(u32 n, CxxScope*& outScope, u32& nextOff) {
     }
     if (scan < toks.n && toks[scan].k == C_DCOLON) {
       Spec dsp;
+      dsp.isPrefix = true;
       specifiers(dsp);
       Type* dt = dsp.ty ? dsp.ty->plain() : nullptr;
       if (dt && dt->kind == Type::Struct && dt->sd) {
@@ -436,8 +437,7 @@ Ent* CParser::cxxLookupTypeAt(u32 n, u32* afterOff, bool* outSplitGt) {
         *afterOff = i + 1;
       return e;
     }
-    if (e->k == Ent::ClassTmpl && k(i + 1) == T_IDENT && !key(i + 1) &&
-        (k(i + 2) == T_ASSIGN || k(i + 2) == T_LBRACE || k(i + 2) == T_LPAREN)) {
+    if (e->k == Ent::ClassTmpl && k(i + 1) == T_IDENT && !key(i + 1)) {
       if (afterOff)
         *afterOff = i + 1;
       return e;
@@ -551,14 +551,15 @@ bool CParser::isType(u32 n) {
   case K_consteval:
   case K_constinit:
   case K___auto_type:
-  case K_decltype:
-  case K___decltype:
   case K_alignas:
   case K_thread_local:
   case K_char8_t:
   case K_char16_t:
   case K_char32_t:
   case K_wchar_t: return true;
+  case K_decltype:
+  case K___decltype:
+    return k(n + 1) != T_LPAREN || toks[skipGroup(at + n + 1)].k != C_DCOLON || cxxLookupTypeAt(n);
   case K___extension__: return isType(n + 1);  // else of an expression
   default: return false;
   }
@@ -914,6 +915,8 @@ void CParser::specifiers(Spec& sp) {
     case K_typeof_unqual:
     case K_decltype:
     case K___decltype: {
+      if (cxx && !sp.isPrefix && k(1) == T_LPAREN && toks[skipGroup(at + 1)].k == C_DCOLON)
+        break;
       bool unqual = key() == K_typeof_unqual;
       bool isDecltype = key() == K_decltype || key() == K___decltype;
       at++;
@@ -3431,6 +3434,7 @@ Expr* CParser::use(Ent* e, Sym s, const Loc& l) {
   } else if (!e->var) {
     if (cxx) {
       if (CxxClassTmpl* ct = entAsClassTmpl(e); ct && (k() == T_LPAREN || k() == T_LBRACE)) {
+        const u32 open = at;
         bool braced = accept(T_LBRACE);
         if (!braced)
           expect(T_LPAREN);
@@ -3438,9 +3442,7 @@ Expr* CParser::use(Ent* e, Sym s, const Loc& l) {
         Vec<Expr*> cargs;
         cxxParseArgList(cargs, nullptr, nullptr, endTok);
         expect(endTok);
-        CStruct* cls = cxxCtadDeduce(ct, cargs, l);
-        if (cls)
-          return cxxTempConstruct(cls, cargs, l, braced);
+        return cxxTempConstruct(cxxCtadDeduce(ct, cargs, braced ? open : 0, l), cargs, l, braced);
       }
     }
     cError(l, "cannot use '%s' as a value", S(s));
@@ -4513,6 +4515,8 @@ void CParser::declaration(Vec<Stmt*>* out) {
       cxxExplicitInst();
     return;
   }
+  if (Vec<CxxTmplParam> none; cxx && !out && cxxGuide(curNs, none, 0, loc()))
+    return;
   if (cxx && !out && (key() == K_namespace || (key() == K_inline && key(1) == K_namespace))) {
     cxxNamespace();
     return;
@@ -4555,20 +4559,6 @@ void CParser::declaration(Vec<Stmt*>* out) {
         at++;
       } else {
         attributes();
-      }
-    }
-    if (k() == T_IDENT && !key() && k(1) == T_LPAREN) {
-      if (Ent* ce = cxxLookupName(peek().s); ce && ce->k == Ent::ClassTmpl) {
-        u32 dgSave = at;
-        at++;
-        skipParens();
-        if (k() == C_ARROW) {
-          while (at < toks.n && k() != T_SEMI)
-            at++;
-          accept(T_SEMI);
-          return;
-        }
-        at = dgSave;
       }
     }
     CxxScope* qsc = nullptr;
@@ -4872,21 +4862,9 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     lsp.store = K_static;
   CtadGuard ctadGuard{*this, ctadInit, ctadLams.n};
   ctadInit = cxx && sp.ctadTmpl;
-  if (cxx && sp.ctadTmpl && d.ty->kind == Type::Void && (k() == T_LBRACE || k() == T_LPAREN)) {
-    TokPos sv = savePos();
-    bool braced = accept(T_LBRACE);
-    if (!braced)
-      expect(T_LPAREN);
-    u16 endTok = braced ? T_RBRACE : T_RPAREN;
-    Vec<Expr*> cargs;
-    cxxParseArgList(cargs, nullptr, nullptr, endTok);
-    expect(endTok);
-    CStruct* cls = cxxCtadDeduce(sp.ctadTmpl, cargs, d.loc);
-    restorePos(sv);
-    if (cls) {
-      d.ty = cls->ty;
-      lsp.isAuto = false;
-    }
+  if (cxx && sp.ctadTmpl && d.ty->kind == Type::Void) {
+    d.ty = cxxCtadOf(sp.ctadTmpl, d.loc)->ty;
+    lsp.isAuto = false;
   }
   if (d.ty->kind == Type::Void && !d.toFn && !(cxx && sp.isAuto))
     cError(d.loc, "'%s' is void", S(d.name));
