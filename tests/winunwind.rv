@@ -5,8 +5,9 @@
 // integer and float registers, to the start code and the system's own
 // frames; the function table entry around each return address. Then every
 // instruction of such calls, single stepped: RtlVirtualUnwind from each one
-// (in a prologue, an epilogue, a jump table's branch, the library's
-// formatting, a frame of more than 512 KiB) reaches the start code's caller
+// (in a prologue, an epilogue, a jump table's branch, a tail call through a
+// pointer, the library's formatting, a frame of more than 512 KiB) reaches the
+// start code's caller
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -104,6 +105,20 @@ fn i64 pick(i64 k, f64 x) {
     r + snprintf(&text[0], sizeof(text) as isize, "%d %x %s %f", r, k, "rivr", x) as i64
 }
 
+fn i64 half(i64 k) return k / 2;
+
+fn i64 none(i64 a, i64 b) return a - b;
+
+fn i64(i64) next = null;
+
+// keeps registers over the first call, then a tail call
+fn i64 hop(i64 a, i64 b) {
+    i64 r = next(a);
+    next(r * b + a)
+}
+
+fn i64(i64, i64) hops = none;
+
 // a frame of more than 512 KiB (the unwind operations' far forms); the
 // steps start once it is cleared
 fn f64 wide(i64 n, *i64 sum) {
@@ -148,9 +163,15 @@ fn isize main() {
     image_end = image + *((image + *((image + 0x3c) as *u32) as usize + 80) as *u32) as usize;
     outside = trace[frames - 2];
     capture = false;
+    if frames > 0 {
+        next = half;
+        hops = hop;
+    }
     syscall("kernel32.dll!AddVectoredExceptionHandler", 1, (step as *u8) as usize);
     sum = 0;
     r = wide(3, &sum);
+    // outside the large frame, where a wrong slot is beyond the stack
+    sum += hops(40, 3);
     stepping = false;
     printf("steps=%d wrong=%d sum=%d result=%d\n", (steps > 100) as i64, wrong, sum, r as i64);
     0

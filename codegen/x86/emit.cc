@@ -2375,12 +2375,6 @@ void X86::finalize(MFunc& f) {
           }
         }
   }
-  Vec<Pair<u32, i64>> saved;
-  for (u32 r = 0; r < 16; r++)
-    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
-      saved.push(makePair(r, off));
-      off += W;
-    }
   // Microsoft x64: the callee's xmm registers, 16 bytes each
   Vec<Pair<u32, i64>> savedX;
   for (u32 r = XMM0; !m32 && r < XMM0 + 16; r++)
@@ -2388,6 +2382,13 @@ void X86::finalize(MFunc& f) {
       off = alignUp(off, 16);
       savedX.push(makePair(r, off));
       off += 16;
+    }
+  // pushed, on top of the frame (apart ones in their slots below them)
+  Vec<Pair<u32, i64>> saved;
+  for (u32 r = 0; r < 16; r++)
+    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
+      saved.push(makePair(r, off));
+      off += W;
     }
   // SysV x86-64 128-byte red zone for small leaf functions (not Windows or kernel)
   if (!m32 && !pe && !krnl && !realign && !f.hasCalls && !f.hasAlloca && !f.hasEh && !saved.n && !savedX.n && off > 0) {
@@ -2431,100 +2432,84 @@ void X86::finalize(MFunc& f) {
     for (i64 d = (i64)pageSize; d < n + (i64)pageSize; d += (i64)pageSize)
       pushSt(pro, m32 ? ST32 : ST64, RSP, RSP, -(d < n ? d : n));
   };
-  if (m32 || (!pe && !savedX.n)) {
-    // registers needed in a part of the function are stored into their slots
-    // there (planFrame), the others pushed
-    SavePlan plan;
-    RegSet cand;
-    if (realign)
-      need[0] = 1;  // ANDI RSP clobbers live EFLAGS; keep realignment at entry
-    else
-      for (auto& s : saved)
-        cand.set(s.first);
-    planFrame(f, *this, need, cand, plan);
-    Vec<RegSave> apart;
-    u32 np = 0;
-    i64 base = saved.n ? saved[0].second : 0;
-    for (auto& s : saved) {
-      bool own = false;
-      for (u32 r : plan.apart)
-        own |= r == s.first;
-      if (!own) {
-        saved[np++] = s;
-        continue;
-      }
-      i64 o = base + (i64)apart.n * W;
-      RegSave& a = apart.add();
-      a.reg = s.first;
-      markCfiSave(pushSt(a.save, m32 ? ST32 : ST64, RSP, s.first, o), dwarfReg(s.first), o - F - W);
-      markCfiRestore(pushLd(a.restore, m32 ? LD32U : LD64, s.first, RSP, o), dwarfReg(s.first));
+  // registers needed in a part of the function are stored into their slots
+  // there (planFrame), the others pushed
+  SavePlan plan;
+  RegSet cand;
+  if (realign)
+    need[0] = 1;  // ANDI RSP clobbers live EFLAGS; keep realignment at entry
+  else
+    for (auto& s : saved)
+      cand.set(s.first);
+  planFrame(f, *this, need, cand, plan);
+  Vec<RegSave> apart;
+  u32 np = 0;
+  i64 base = saved.n ? saved[0].second : 0;
+  for (auto& s : saved) {
+    bool own = false;
+    for (u32 r : plan.apart)
+      own |= r == s.first;
+    if (!own) {
+      saved[np++] = s;
+      continue;
     }
-    saved.resize(np);
-    i64 local = F - (i64)saved.n * W;
-    i64 cfa = W;
-    for (auto& s : saved) {
-      MInst& p = pushP(pro, PUSH);
-      p.nu = 1;
-      p.r[0] = s.first;
-      cfa += W;
-      p.cfi = CFI_DEF | CFI_SAVE;
-      p.creg = dwarfReg(s.first);
-      p.coff = cfa;
+    i64 o = base + (i64)apart.n * W;
+    RegSave& a = apart.add();
+    a.reg = s.first;
+    markCfiSave(pushSt(a.save, m32 ? ST32 : ST64, RSP, s.first, o), dwarfReg(s.first), o - F - W);
+    markCfiRestore(pushLd(a.restore, m32 ? LD32U : LD64, s.first, RSP, o), dwarfReg(s.first));
+  }
+  saved.resize(np);
+  i64 local = F - (i64)saved.n * W;
+  i64 cfa = W;
+  for (auto& s : saved) {
+    MInst& p = pushP(pro, PUSH);
+    p.nu = 1;
+    p.r[0] = s.first;
+    cfa += W;
+    p.cfi = CFI_DEF | CFI_SAVE;
+    p.creg = dwarfReg(s.first);
+    p.coff = cfa;
+  }
+  if (realign) {
+    i64 alLocal = alignUp(local, maxSlotAlign);
+    markCfiCfaReg(pushI(pro, P_MV, RBP, RSP), dwarfReg(RBP), cfa);
+    push2i(pro, ANDI, RSP, -(i64)maxSlotAlign);
+    probe(alLocal);
+    if (alLocal)
+      push2i(pro, SUBI, RSP, alLocal);
+    markCfiCfaReg(pushI(epi, P_MV, RSP, RBP), dwarfReg(RSP), cfa);
+  } else {
+    probe(local);
+    if (local)
+      markCfiDef(push2i(pro, SUBI, RSP, local), F + W);
+    u32 xaux = vexAll ? X_VEX | X_V128 : 0u;
+    for (auto& s : savedX) {
+      MInst& m = pushSt(pro, MOVDQU_ST, RSP, s.first, s.second);
+      m.aux = xaux;
+      markCfiSave(m, dwarfReg(s.first), s.second - F - W);
     }
-    if (realign) {
-      i64 alLocal = alignUp(local, maxSlotAlign);
-      markCfiCfaReg(pushI(pro, P_MV, RBP, RSP), dwarfReg(RBP), cfa);
-      push2i(pro, ANDI, RSP, -(i64)maxSlotAlign);
-      probe(alLocal);
-      if (alLocal)
-        push2i(pro, SUBI, RSP, alLocal);
-      markCfiCfaReg(pushI(epi, P_MV, RSP, RBP), dwarfReg(RSP), cfa);
-    } else {
-      probe(local);
-      if (local)
-        markCfiDef(push2i(pro, SUBI, RSP, local), F + W);
-      if (f.hasAlloca) {
-        markCfiCfaReg(pushI(pro, P_MV, RBP, RSP), dwarfReg(RBP), F + W);
-        markCfiCfaReg(pushI(epi, P_MV, RSP, RBP), dwarfReg(RSP), F + W);
-      }
-      if (local)
-        markCfiDef(push2i(epi, ADDI, RSP, local), W + (i64)saved.n * W);
+    if (f.hasAlloca) {
+      markCfiCfaReg(pushI(pro, P_MV, RBP, RSP), dwarfReg(RBP), F + W);
+      markCfiCfaReg(pushI(epi, P_MV, RSP, RBP), dwarfReg(RSP), F + W);
     }
-    for (u32 k = saved.n; k-- > 0;) {
-      MInst& p = pushP(epi, POP);
-      p.nd = 1;
-      p.r[0] = saved[k].first;
-      p.cfi = CFI_RESTORE | CFI_DEF;
-      p.creg = dwarfReg(saved[k].first);
-      p.coff = W + (i64)k * W;
+    for (auto& s : savedX) {
+      MInst& m = pushLd(epi, MOVDQU_LD, s.first, RSP, s.second);
+      m.aux = xaux;
+      markCfiRestore(m, dwarfReg(s.first));
     }
-    insertFrame(f, *this, pro, epi, P_RET, P_TAIL, plan, apart, P_J);
-    keepFlags(f);
-    return;
+    if (local)
+      markCfiDef(push2i(epi, ADDI, RSP, local), W + (i64)saved.n * W);
   }
-  probe(F);
-  markCfiDef(push2i(pro, SUBI, RSP, F), F + W);
-  for (auto& s : saved)
-    markCfiSave(pushSt(pro, ST64, RSP, s.first, s.second), dwarfReg(s.first), s.second - F - W);
-  u32 xaux = vexAll ? X_VEX | X_V128 : 0u;
-  for (auto& s : savedX) {
-    MInst& m = pushSt(pro, MOVDQU_ST, RSP, s.first, s.second);
-    m.aux = xaux;
-    markCfiSave(m, dwarfReg(s.first), s.second - F - W);
+  for (u32 k = saved.n; k-- > 0;) {
+    MInst& p = pushP(epi, POP);
+    p.nd = 1;
+    p.r[0] = saved[k].first;
+    p.cfi = CFI_RESTORE | CFI_DEF;
+    p.creg = dwarfReg(saved[k].first);
+    p.coff = W + (i64)k * W;
   }
-  if (f.hasAlloca) {
-    markCfiCfaReg(pushI(pro, P_MV, RBP, RSP), dwarfReg(RBP), F + W);
-    markCfiCfaReg(pushI(epi, P_MV, RSP, RBP), dwarfReg(RSP), F + W);
-  }
-  for (auto& s : savedX) {
-    MInst& m = pushLd(epi, MOVDQU_LD, s.first, RSP, s.second);
-    m.aux = xaux;
-    markCfiRestore(m, dwarfReg(s.first));
-  }
-  for (auto& s : saved)
-    markCfiRestore(pushLd(epi, LD64, s.first, RSP, s.second), dwarfReg(s.first));
-  markCfiDef(push2i(epi, ADDI, RSP, F), W);
-  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, need);
+  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, plan, apart, P_J);
   keepFlags(f);
 }
 

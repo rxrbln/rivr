@@ -80,7 +80,8 @@ const u32 BASED_HIGHLOW = 3, BASED_DIR64 = 10, BASED_PAGE = 4096;
 // a DLL's preferred addresses (Microsoft's linker's defaults)
 const u64 DLL_BASE = 0x10000000, DLL_BASE64 = 0x180000000;
 // unwind operations, the bytes a prologue's code offset reaches
-enum : u8 { UWOP_ALLOC_LARGE = 1,
+enum : u8 { UWOP_PUSH_NONVOL = 0,
+            UWOP_ALLOC_LARGE = 1,
             UWOP_ALLOC_SMALL = 2,
             UWOP_SET_FPREG = 3,
             UWOP_SAVE_NONVOL = 4,
@@ -224,8 +225,9 @@ RIVR_NOINLINE void buildImports(Vec<u8>& out, Obj& o, u32 rva, u32 w, u32& dir, 
 // start, in a function's first range those of the next bytes as its prologue.
 // The other ranges chain to the first (a jump between them is none out of
 // the function, which the unwinder takes for an epilogue's) with what they
-// save more. Code with the return address at rsp is a leaf without an
-// entry, as from an epilogue's stack release on
+// save more. Epilogues of the form the unwinder knows from the code stay in
+// their range; other code with the return address at rsp is a leaf without
+// an entry, as from another epilogue's stack release on
 struct Unwind {
   struct Range {
     u32 begin, end, info;
@@ -275,11 +277,53 @@ struct Unwind {
       op += far;
     codes.push(Code{off, op, info, (u32)(far ? v : v / scale), (u8)(far ? 2 : 1)});
   }
-  void alloc(i64 n) {
+  void alloc(i64 n, u32 off = 0) {
     if (n > 0 && n <= 128)
-      codes.push(Code{0, UWOP_ALLOC_SMALL, (u8)(n / 8 - 1), 0, 0});
+      codes.push(Code{off, UWOP_ALLOC_SMALL, (u8)(n / 8 - 1), 0, 0});
     else if (n > 0)
-      code(0, UWOP_ALLOC_LARGE, 0, n, 8);
+      code(off, UWOP_ALLOC_LARGE, 0, n, 8);
+  }
+  bool inPrologue(u32 off) const { return open && parts.n == 1 && off - parts[0].begin <= PROLOG_MAX; }
+  // pushes and the stack allocation of the first range's prologue
+  RIVR_NOINLINE bool grow(const CfiEvent& e, const CfiEvent* next) {
+    if (fpReg || marks.n || e.val <= cfa ||
+        (open ? !inPrologue(e.off) || codes.back().op > UWOP_ALLOC_SMALL : parts.n || saves.n || cfa != 8))
+      return false;
+    if (!open)
+      parts.push(Part{e.off, e.off, 0, 0, 0, 0, 0, 0});
+    open = true;
+    Part& p = parts[0];
+    u32 at = e.off - p.begin;
+    bool push = next && next->kind == CFI_SAVE && next->off == e.off && next->val == -e.val && e.val == cfa + 8;
+    if (push) {
+      Saved s{next->reg, next->val};
+      codes.push(Code{at, UWOP_PUSH_NONVOL, x64Reg(s.reg), 0, 0});
+      saves.push(s);
+      all.push(s);
+      p.ns++;
+    } else {
+      alloc(e.val - cfa, at);
+    }
+    p.cfa = cfa = e.val;
+    return push;
+  }
+  // the end of an epilogue from event k on in the form the unwinder knows from
+  // its code (the stack's release, pops, a return or direct jump), or k
+  static u32 epilogueEnd(const Vec<u8>& text, const Vec<CfiEvent>& cfi, u32 k) {
+    u32 at = 0;
+    for (u32 j = k + 1; j < cfi.n; j++) {
+      const CfiEvent& e = cfi[j];
+      if (e.kind == CFI_RESTATE)
+        return at && (text[at] == 0xC3 || text[at] == 0xE9) ? j : k;
+      if (e.kind == CFI_DEF) {
+        if (at && !(e.off - at <= 2 && (text[e.off - 1] & 0xF8) == 0x58))
+          return k;
+        at = e.off;
+      } else if (e.kind != CFI_RESTORE && e.kind != CFI_CFAREG) {
+        return k;
+      }
+    }
+    return k;
   }
   // DWARF's rax rdx rcx rbx rsi rdi rbp rsp and xmm0 at 17 as the machine's
   // numbers; the slot's offset from rsp of a frame with the CFA at frame
@@ -398,23 +442,34 @@ struct Unwind {
     codes.clear();
     all.clear();
   }
-  RIVR_NOINLINE void function(u32 off, u32 size, const Vec<CfiEvent>& cfi) {
+  RIVR_NOINLINE void function(const Vec<u8>& text, u32 off, u32 size, const Vec<CfiEvent>& cfi) {
     cfa = 8;
     fpReg = 0;
     open = false;
     saves.clear();
     kept.clear();
     marks.clear();
-    for (const CfiEvent& e : cfi)
+    for (u32 i = 0; i < cfi.n; i++) {
+      const CfiEvent& e = cfi[i];
       switch (e.kind) {
       case CFI_DEF:
+        if (grow(e, i + 1 < cfi.n ? &cfi[i + 1] : nullptr))
+          i++;
+        if (cfa == e.val)
+          break;
         cfa = e.val;
+        // popped registers: their slots are below rsp
+        for (u32 k = 0; k < saves.n && !fpReg;)
+          if (cfa + saves[k].val < 0)
+            saves.erase(k);
+          else
+            k++;
         turn(e.off);
         break;
       case CFI_CFAREG: {
         u8 nr = (e.reg < 16 && e.reg != 7) ? x64Reg(e.reg) : 0;
         cfa = e.val;
-        if (nr && !fpReg && open && (e.off == parts.back().begin || (parts.n == 1 && e.off - parts[0].begin <= PROLOG_MAX))) {
+        if (nr && !fpReg && open && (e.off == parts.back().begin || inPrologue(e.off))) {
           fpReg = nr;
           parts.back().fpReg = nr;
           codes.push(Code{e.off - parts.back().begin, UWOP_SET_FPREG, 0, 0, 0});
@@ -435,7 +490,7 @@ struct Unwind {
         else
           saves[k] = s;
         // the first range's prologue
-        if (open && fresh && (e.off == parts.back().begin || (parts.n == 1 && e.off - parts[0].begin <= PROLOG_MAX)))
+        if (open && fresh && (e.off == parts.back().begin || inPrologue(e.off)))
           add(s, e.off - parts.back().begin);
         else
           turn(e.off);
@@ -450,6 +505,10 @@ struct Unwind {
           turn(e.off);
         break;
       case CFI_REMEMBER:
+        if (u32 end = epilogueEnd(text, cfi, i); end != i) {
+          i = end;
+          break;
+        }
         marks.push(cfa);
         marks.push(fpReg);
         marks.push(saves.n);
@@ -472,6 +531,7 @@ struct Unwind {
       }
       default: break;
       }
+    }
     close(off + size);
     emit();
   }
@@ -485,9 +545,9 @@ void buildUnwind(Vec<u8>& infos, Vec<u8>& table, const Obj& o, u32 textRva, u32 
   u.rva = rva;
   for (const ObjFunc& f : o.funcs)
     if (f.emitted)
-      u.function(f.off, f.size, f.cfi);
+      u.function(o.text, f.off, f.size, f.cfi);
   if (o.startSize)
-    u.function(o.startOff, o.startSize, o.startCfi);
+    u.function(o.text, o.startOff, o.startSize, o.startCfi);
   msort(u.ranges, [](const Unwind::Range& a, const Unwind::Range& b) { return a.begin < b.begin; });
   appendBytes(infos, u.infos);
   for (u32 c : u.chains)

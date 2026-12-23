@@ -4507,8 +4507,6 @@ void CParser::define(Declor& d, const Spec& sp) {
   self->hooks |= Ent::HOOK_DEFINED;
   if (weak && object && (T.pe || T.macho))
     cError(d.loc, "weak function definitions require ELF object output");
-  // Microsoft's compilers define an inline function wherever it is used, one copy linked
-  f->weak = T.pe && f->pub && sp.inl;
   Extern* x = f->pub ? ext(f->name) : nullptr;
   if (f->checked && x && !again && (weak || f->weak)) {
     // of the files compiled together a strong definition is used, else the first
@@ -4522,7 +4520,8 @@ void CParser::define(Declor& d, const Spec& sp) {
     weak = false;
   } else if (f->checked || (x && x->defined))
     cError(d.loc, "redefinition of '%s'", S(d.name));
-  f->weak = weak;
+  // Microsoft's compilers define an inline function wherever it is used, one copy linked
+  f->weak = weak || (T.pe && f->pub && sp.inl);
   f->replaceable = weak && object;
   if (x)
     x->defined = true;
