@@ -4,7 +4,7 @@
 // modes: soft
 // ir-target: x86-64
 // ir-count: 1 = mul %
-// ir-count: 3 = neg %
+// ir-count: 2 = neg %
 // A bit selects a word or zero. A two-bit operand still needs a product.
 
 pub fn i64 low(i64 x, i64 y) {

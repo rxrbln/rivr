@@ -1319,9 +1319,10 @@ Expr* CParser::overflowBuiltin(std::string_view n, const Loc& l) {
   u32 need = op == T_STAR ? w[0] + w[1] : (w[0] > w[1] ? w[0] : w[1]) + 1;
   // an extension of the result says whether it is x, a value of a signed type
   auto fitsIn = [&](Expr* x) {
-    return rt->bits < x->ty->plain()->bits ? rel(T_NE, cast(result(x), x->ty), get(low))
-           : rt->sign                      ? (result(x), num(0, types.tbool, l))
-                                           : (result(x), rel(T_LT, get(low), num(0, x->ty->plain(), l)));
+    Type* wide = x->ty->plain()->bits == 32 ? types.ti32 : types.ti64;
+    return rt->bits < x->ty->plain()->bits    ? rel(T_NE, cast(result(x), x->ty), get(low))
+           : rt->sign == x->ty->plain()->sign ? (result(x), num(0, types.tbool, l))
+                                              : (result(x), rel(T_LT, cast(get(low), wide), num(0, wide, l)));
   };
   if (op != T_STAR && x0 == rt && x1 == rt && rt->bits >= 32) {
     Type* ut = rt->bits == 32 ? types.tu32 : types.tu64;
@@ -1332,9 +1333,10 @@ Expr* CParser::overflowBuiltin(std::string_view n, const Loc& l) {
       ov = op == T_PLUS ? rel(T_LT, get(res), get(a)) : rel(T_LT, get(a), get(b));
     else
       ov = rel(T_LT, bin(T_AMP, bin(T_CARET, get(res), get(a)), bin(T_CARET, get(op == T_PLUS ? res : a), get(b))), num(0, rt, l));
-  } else if (u32 regs = T.wordBits(); need <= 32 || (need <= 64 && (regs == 64 || max > 32 || op != T_STAR))) {
-    // exact in a signed type
-    Type* wt = need <= 32 ? types.ti32 : types.ti64;
+  } else if (u32 regs = T.wordBits(); need <= 32 || (need - (op == T_STAR && !s[0] && !s[1]) * 2 <= 64 && (regs == 64 || max > 32 || op != T_STAR))) {
+    // exact in a signed type, or as an unsigned product
+    Type* wt = need <= 32 ? types.ti32 : need <= 64 ? types.ti64
+                                                    : types.tu64;
     Expr *a = cast(e[0], wt), *b = cast(e[1], wt);
     low = var(bin(op, a, b));
     ov = fitsIn(get(low));

@@ -216,6 +216,7 @@ struct Opt : OptEpochs {
   struct MaskTest {
     Inst* x;
     u64 m, k;
+    u32 sign;  // the width of a test of the sign, else 0
   };
   bool maskTest(Inst* c, bool neg, MaskTest& t);
   static bool joinMasks(const MaskTest& a, const MaskTest& b);

@@ -544,7 +544,7 @@ struct Expander : Rewriter {
   }
   // trailing zeros via clz(x & -x): x == 0 ? n : (c - 1) - clz(x & -x, c), c the
   // width of that count
-  RIVR_NOINLINE Inst* ctz(Inst* x, u32 n) {
+  RIVR_NOINLINE Inst* ctz(Inst* x, u32 n, bool nonzero) {
     if (n < W)
       x = w(Op::And, x, k((i64)lowMask(n)));
     Inst* lsb = w(Op::And, x, w(Op::Neg, x));
@@ -553,17 +553,25 @@ struct Expander : Rewriter {
     if (!has(FT_CLZ))
       c = clz(lsb, n);
     else if (has(FT_CLZNZ) && n < countWidth(n))
-      c = wideCount(Op::Clz, lsb, n, false);
+      c = wideCount(Op::Clz, lsb, n, nonzero);
     else  // lsb has no bits above n
-      c = count(Op::Clz, lsb, cn = countWidth(n), false);
-    Inst* isz = w(Op::Eq, x, k(0));
+      c = count(Op::Clz, lsb, cn = countWidth(n), nonzero);
     Inst* nz = w(Op::Sub, k(cn - 1), c);
+    if (nonzero)
+      return nz;
+    Inst* isz = w(Op::Eq, x, k(0));
     if (has(FT_SELECT)) {
       Inst* sel = raw(Op::Select, isz, k(n));
       addArg(sel, nz);
       return sel;
     }
     return w(Op::Add, nz, w(Op::And, k(n + 1), w(Op::Neg, isz)));
+  }
+  // the low bit of popcnt: the halves' parity, 4 bits by a table
+  RIVR_NOINLINE Inst* parity(Inst* x, u32 n) {
+    for (; n > 4; n /= 2)
+      x = w(Op::Xor, x, w(Op::ShrL, x, k(n / 2)));
+    return w(Op::ShrL, k(0x6996), w(Op::And, x, k(15)));
   }
   // branchless SWAR parallel bit-count (Hacker's Delight, 2nd ed., Fig. 5-2)
   RIVR_NOINLINE Inst* popcnt(Inst* x, u32 n) {
@@ -1301,8 +1309,9 @@ struct Expander : Rewriter {
       if (has(i->op == Op::Clz ? FT_CLZ : i->op == Op::Ctz ? FT_CTZ
                                                            : FT_POPCNT))
         return n < countWidth(n) ? wideCount(i->op, a, n, i->sign) : nullptr;
-      return i->op == Op::Clz ? clz(a, n) : i->op == Op::Ctz ? ctz(a, n)
-                                                             : popcnt(a, n);
+      return i->op == Op::Clz ? clz(a, n) : i->op == Op::Ctz                     ? ctz(a, n, i->sign)
+                                        : i->lowBits == 1 && isPow2(n) && n >= 4 ? parity(a, n)
+                                                                                 : popcnt(a, n);
     }
     case Op::BitRev:
       if (i->ty != IT_W || has(FT_BITREV))
@@ -1336,6 +1345,16 @@ struct Expander : Rewriter {
       }
       Inst* ov = w(Op::ShrL, s, k((i64)wb));
       return w(Op::And, w(Op::Or, s, w(Op::Neg, ov)), m);
+    }
+    // the sign as a value
+    case Op::LtS: {
+      if (i->ty != IT_W || i->args[1]->op != Op::Const || i->args[1]->imm || (i->imm && i->imm != W && i->imm != 32))
+        return nullptr;
+      for (Inst* u : i->users)
+        if (u->op == Op::CondBr || u->op == Op::Select || u->op == Op::And || u->op == Op::Or || u->op == Op::Mul)
+          return nullptr;
+      bool half = i->imm && i->imm < W;
+      return w(Op::ShrL, half ? w(Op::And, a, k(0xffffffff)) : a, k(half ? 31 : W - 1));
     }
     case Op::Abs: {
       if (i->ty != IT_W || has(FT_ABS) || (i->aux && M.satAbs))
@@ -2048,7 +2067,7 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
     for (u32 j = 0; j < bb->insts.n; j++) {
       Inst* i = bb->insts[j];
       bool andOp = i->op == Op::And;
-      if (i->dead || i->ty != IT_W || !(andOp || i->op == Op::Or || i->op == Op::Xor || i->op == Op::Add))
+      if (i->dead || i->ty != IT_W || !(andOp || i->op == Op::Or || i->op == Op::Xor || i->op == Op::Add || i->op == Op::Mul))
         continue;
       Inst *x = i->args[0], *c = i->args[1];
       if (c->op != Op::Const || x->op == Op::Const)
@@ -2067,7 +2086,7 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
         if (cost(i->op, k) < cost(i->op, best))
           best = k;
       // all bits that matter kept, or none changed
-      if ((andOp && (best | ~care) == ~0ull) || (!andOp && !(best & care))) {
+      if ((andOp && (best | ~care) == ~0ull) || (!andOp && i->op != Op::Mul && !(best & care))) {
         if (i->lowBits && f->dbgVars.n)
           dropMarkers(f, i, i->lowBits, seen);
         replaceAllUses(i, x);

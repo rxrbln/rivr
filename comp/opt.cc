@@ -982,6 +982,7 @@ RIVR_NOINLINE bool Opt::foldMaskedCmp(Inst* i) {
 RIVR_NOINLINE bool Opt::foldRemZero(Inst* i) {
   if (expanded || !M.level)
     return false;
+  i64 c0 = 0;
   Inst* rem = nullptr;
   if (i->op == Op::CondBr) {
     rem = i->args[0];
@@ -989,9 +990,10 @@ RIVR_NOINLINE bool Opt::foldRemZero(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     if (isC(a))
       std::swap(a, b);
-    if (!isK(b, 0))
+    if (!isC(b))
       return false;
     rem = a;
+    c0 = b->imm;
   } else {
     return false;
   }
@@ -1009,6 +1011,9 @@ RIVR_NOINLINE bool Opt::foldRemZero(Inst* i) {
   if (d <= 1)
     return false;
   bool power = !(d & (d - 1));
+  // an equal remainder not 0 has the dividend's sign
+  if (c0 && (!power || !sign || (c0 < 0 ? 0 - (u64)c0 : (u64)c0) >= d))
+    return false;
   if (!power && (M.size >= 2 || !(M.features & FT_MUL)))
     return false;
   u32 at = 0;
@@ -1026,7 +1031,11 @@ RIVR_NOINLINE bool Opt::foldRemZero(Inst* i) {
   auto kc = [&](u64 v) { return ins(Op::Const, nullptr, nullptr, canonW((i64)v, M.wordBits)); };
   // The low bits test divisibility even for a negative dividend.
   if (power) {
-    setArg(i, i->args[0] == rem ? 0 : 1, ins(Op::And, rem->args[0], kc(d - 1)));
+    u64 m = (d - 1) | (c0 ? 1ull << (w - 1) : 0);
+    u32 r = i->args[0] != rem;
+    setArg(i, r, ins(Op::And, rem->args[0], kc(m)));
+    if (c0)
+      setArg(i, !r, kc((u64)c0 & m));
     kill(rem);
     return true;
   }
@@ -2038,8 +2047,41 @@ bool Opt::simplifyInst(Inst* i) {
       }
     }
   }
+  // of an operation with a constant too, the select of the results
+  if (i->ty == IT_W && (i->op == Op::Add || (i->op >= Op::And && i->op <= Op::Xor)) && isC(i->args[1])) {
+    Inst* s = i->args[0];
+    i64 t, e;
+    if (s->op == Op::Select && isC(s->args[1]) && isC(s->args[2]) && irRealUsers(s, 2) == 1 &&
+        foldBinary(i->op, IT_W, s->args[1]->imm, i->args[1]->imm, M.wordBits, t) &&
+        foldBinary(i->op, IT_W, s->args[2]->imm, i->args[1]->imm, M.wordBits, e)) {
+      Inst* r = opBefore(i, Op::Select, s->args[0], wordBefore(i, t));
+      addArg(r, wordBefore(i, e));
+      replace(i, r);
+      return true;
+    }
+  }
   if (i->op == Op::Select)
     return simplifySelect(i);
+  // -(x < 0) -> x >> (W - 1), -((x >> k) & 1) -> x << (W - 1 - k) >> (W - 1)
+  if (i->op == Op::Neg && i->ty == IT_W && irRealUsers(i->args[0], 2) == 1) {
+    Inst *c = i->args[0], *x = nullptr;
+    u32 W = M.wordBits;
+    if (c->op == Op::LtS && !c->ptr && isK(c->args[1], 0) && c->args[0]->ty == IT_W) {
+      x = c->args[0];
+      if (c->imm && c->imm != W) {
+        x = insertAt(i->bb, indexOf(i->bb, i), Op::SExt, IT_W, i->loc, x);
+        x->imm = c->imm;
+      }
+    } else if (c->op == Op::And && isK(c->args[1], 1)) {
+      Inst* s = c->args[0];
+      if ((s->op == Op::ShrL || s->op == Op::ShrA) && isC(s->args[1]) && (u64)s->args[1]->imm < W)
+        x = opBefore(i, Op::Shl, s->args[0], wordBefore(i, W - 1 - s->args[1]->imm));
+    }
+    if (x) {
+      replace(i, opBefore(i, Op::ShrA, x, wordBefore(i, W - 1)));
+      return true;
+    }
+  }
   // ((x >> k) & m) ==/!= 0 -> (x & (m << k)) ==/!= 0 when m << k fits in 31 bits
   auto shiftMaskZero = [&](Inst* a, u32 w) -> bool {
     if (a->ty != IT_W ||
@@ -2202,10 +2244,24 @@ bool Opt::simplifyInst(Inst* i) {
           replace(i, b->args[0]);
           return true;
         }
+        // disjoint fields
+        if (a->op == Op::And && b->op == Op::And && isC(a->args[1]) && isC(b->args[1]) && !(a->args[1]->imm & b->args[1]->imm))
+          return mutate2(i, Op::Or, a, b);
         if (b->op == Op::Neg && b->ty == IT_W)
           return mutate2(i, Op::Sub, a, b->args[0]);
         if (a->op == Op::Neg && a->ty == IT_W)
           return mutate2(i, Op::Sub, b, a->args[0]);
+        // (x ^ s) + -s of an x below 2 * s -> the extension of its sign bit s
+        if (u64 s = isC(b) ? (0 - (u64)b->imm) & wmask : 0; a->op == Op::Xor && isPow2(s) && isK(a->args[1], canonW((i64)s, W))) {
+          Inst* x = a->args[0];
+          u64 m = 2 * s - 1;
+          if (m < wmask && !(bounds(x).uMask() & ~m)) {
+            if (x->op == Op::And && isC(x->args[1]) && !(~(u64)x->args[1]->imm & m))
+              x = x->args[0];
+            Inst* n = wordBefore(i, W - 1 - log2u(s));
+            return mutate2(i, Op::ShrA, opBefore(i, Op::Shl, x, n), n);
+          }
+        }
         // Fold multi-term shift-add chains of one base (e.g. FNV-1a: h + (h<<1) + (h<<4) + ...) into Mul.
         if (M.features & FT_MUL) {
           Inst* base = nullptr;
@@ -2305,6 +2361,9 @@ bool Opt::simplifyInst(Inst* i) {
               sh->args[0] == a && isC(sh->args[1]) && (u64)sh->args[1]->imm == k)
             return mutate2K(i, Op::And, a, canonW((i64)((1ull << k) - 1), W));
         }
+        // x - (x & c) -> x & ~c
+        if (b->op == Op::And && b->args[0] == a && isC(b->args[1]))
+          return mutate2K(i, Op::And, a, ~b->args[1]->imm);
         // 0 - x becomes neg x
         if (isK(a, 0))
           return toUnary(i, Op::Neg, b);
@@ -3869,11 +3928,16 @@ RIVR_NOINLINE bool Opt::setOf(Inst* c, Inst*& x, Vec<Range>& r, u32& n, u32 dept
   return true;
 }
 
-// c, inverted for neg, as (x & m) == k
+// c, inverted for neg, as (x & m) == k, a sign as x's top bit
 RIVR_NOINLINE bool Opt::maskTest(Inst* c, bool neg, MaskTest& t) {
+  if (((c->op == Op::LtS && isK(c->args[1], 0)) || (c->op == Op::LeS && isK(c->args[0], 0))) && !c->ptr && c->args[0]->ty == IT_W) {
+    bool lt = c->op == Op::LtS;
+    t = MaskTest{c->args[!lt], 1, lt != neg, c->imm ? (u32)c->imm : M.wordBits};
+    return !isC(t.x);
+  }
   if ((c->op != Op::Eq && c->op != Op::Ne) || c->imm || c->ptr || c->args[0]->ty != IT_W || !isC(c->args[1]) || isC(c->args[0]))
     return false;
-  t = MaskTest{c->args[0], wmask(), (u64)c->args[1]->imm & wmask()};
+  t = MaskTest{c->args[0], wmask(), (u64)c->args[1]->imm & wmask(), 0};
   if (t.x->op == Op::And && isC(t.x->args[1])) {
     t.m = (u64)t.x->args[1]->imm & wmask();
     t.x = t.x->args[0];
@@ -3886,9 +3950,9 @@ RIVR_NOINLINE bool Opt::maskTest(Inst* c, bool neg, MaskTest& t) {
   return !(t.k & ~t.m);
 }
 
-// a and b as one test: of the same value, or both of zero
+// a and b as one test: of the same value, both of zero, or of one bit set
 RIVR_NOINLINE bool Opt::joinMasks(const MaskTest& a, const MaskTest& b) {
-  return a.x == b.x || (!a.k && !b.k && a.m == b.m);
+  return a.sign == b.sign && ((a.x == b.x && !a.sign) || (a.k == b.k && a.m == b.m && (!a.k || a.k == a.m)));
 }
 
 // both of them before at, inverted for neg
@@ -3896,7 +3960,13 @@ RIVR_NOINLINE Inst* Opt::emitMasks(Inst* at, const MaskTest& a, const MaskTest& 
   if (a.x == b.x && ((a.k ^ b.k) & a.m & b.m))
     return wordBefore(at, neg);
   u64 m = a.m | b.m;
-  Inst* v = a.x == b.x ? a.x : opBefore(at, Op::Or, a.x, b.x);
+  Inst* v = a.x == b.x ? a.x : opBefore(at, a.k ? Op::And : Op::Or, a.x, b.x);
+  if (a.sign) {
+    Inst* z = wordBefore(at, 0);
+    v = (a.k != 0) != neg ? opBefore(at, Op::LtS, v, z) : opBefore(at, Op::LeS, z, v);
+    v->imm = a.sign == M.wordBits ? 0 : a.sign;
+    return v;
+  }
   if (m != wmask())
     v = opBefore(at, Op::And, v, wordBefore(at, m));
   return opBefore(at, neg ? Op::Ne : Op::Eq, v, wordBefore(at, a.k | b.k));
