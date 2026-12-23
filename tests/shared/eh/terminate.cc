@@ -1,11 +1,18 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 // an exception that leaves a noexcept function ends the program
-#include <csetjmp>
-#include <cstdio>
-#include <exception>
+extern "C" {
+int printf(const char*, ...);
+int puts(const char*);
+__attribute__((returns_twice)) int _setjmp(void**);
+[[noreturn]] void longjmp(void**, int);
+}
+namespace std {
+using terminate_handler = void (*)();
+terminate_handler set_terminate(terminate_handler) noexcept;
+}  // namespace std
 
-static std::jmp_buf back;
+static void* back[64];  // glibc's jmp_buf fits
 static int destroyed;
 struct S {
   int v;
@@ -69,10 +76,10 @@ void rethrow(int k) noexcept {
 }
 
 int main() {
-  std::set_terminate([] { std::longjmp(back, 1); });
+  std::set_terminate([] { longjmp(back, 1); });
   void (*fns[])(int) = {plain, tail, ptr, cond, other, cleanup, dtor, inlined, caught, rethrow};
   for (volatile unsigned i = 0; i < sizeof fns / sizeof *fns; i++) {
-    if (setjmp(back)) {
+    if (_setjmp(back)) {
       printf("%u terminate\n", (unsigned)i);
       continue;
     }
