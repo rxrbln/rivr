@@ -1054,6 +1054,20 @@ Working end to end on all targets:
   the C programs no better than the table (0.845 against 0.809 bits), and
   the one that agrees in both, the plain value at 34%, changes no kernel
   and the C programs by under 0.1% of their instructions: none has a rate.
+  Measures of the code around a branch that no source idiom decides were
+  judged likewise (the fit takes real values), by what each successor
+  dominates, the code run only through it: its size, calls and loops in it,
+  whether it ends without rejoining or leaves the enclosing loop for good,
+  each successor's distance to a return, and which successor is the join.
+  Free, they take the place of the heuristics they generalize (the farther
+  from a return 0.65 and the return heuristic 0.49; leaving the loop 0.30
+  and the exit heuristic 0.63) at the same loss; with the table held the
+  cross-validation shrinks them to one half (0.748 against 0.747 bits for
+  both languages, 0.673 against 0.674 for the rivr programs): the region
+  around a branch holds what the return, exit and call heuristics already
+  say. The join as the successor taken (conditional code skipped) is 81%
+  in the C programs and 44% in the rivr programs: a candidate like the
+  others.
   The loops' measured cyclic probabilities ("lp" lines): a
   median of 0.60 by loop but 0.996 by the weight of the headers, 0.89 at
   the lower quartile of the weight, which is the floor below. Block

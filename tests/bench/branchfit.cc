@@ -1,6 +1,7 @@
 // rivr - rates of the static branch heuristics fitted to profiles: the lines
 // "bh WEIGHT SHARE name:dir ..." of rivr -fprofile-use=F --branch-stats (dir 1
-// predicts the first successor, whose share of the branch's runs is SHARE), one
+// predicts the first successor, whose share of the branch's runs is SHARE; other
+// values are measures, a rate then that of the value 1), one
 // file per program (tests/bench/branchcorpus.sh). Combining evidence by
 // Dempster-Shafer adds the heuristics' log-odds, so the rates of maximum
 // likelihood are those of a logistic regression without intercept (rates from a
@@ -27,7 +28,7 @@ namespace {
 
 struct Ev {
   unsigned h;
-  int dir;
+  double dir;
 };
 struct Row {
   double w, q;
@@ -220,7 +221,7 @@ int main(int argc, char** argv) {
         continue;
       while (ls >> e) {
         size_t c = e.find(':');
-        int dir = c == std::string::npos ? 0 : atoi(e.c_str() + c + 1);
+        double dir = c == std::string::npos ? 0 : atof(e.c_str() + c + 1);
         if (dir)
           evs.push_back({nameOf(e.substr(0, c)), dir});
       }

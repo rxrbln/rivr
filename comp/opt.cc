@@ -7155,9 +7155,10 @@ enum : u8 { BH_PTR,
             BH_ELEM,
             BH_FLAG,
             BH_CHAIN,
+            BH_SKIP,
             BH_N };
-static const char* const bhName[BH_N] = {"ptr", "call", "neg", "feq", "exit", "ret", "head", "guard", "zero", "const", "store", "field", "elem", "flag", "chain"};
-static const double bhRate[BH_N] = {0.77, 0.78, 0.55, 0.84, 0.80, 0.72, 0.75, 0.62, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50};
+static const char* const bhName[BH_N] = {"ptr", "call", "neg", "feq", "exit", "ret", "head", "guard", "zero", "const", "store", "field", "elem", "flag", "chain", "skip"};
+static const double bhRate[BH_N] = {0.77, 0.78, 0.55, 0.84, 0.80, 0.72, 0.75, 0.62, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50};
 static const double LBH = 0.88;
 
 // per heuristic 1 where it predicts b's first successor, -1 the second, 0
@@ -7294,6 +7295,10 @@ void Opt::candidates(Block* b, i8* dir) {
       holds(BH_CHAIN, c->op == Op::Ne);
   } else if (c && !isCmp(c->op) && !isFCmp(c->op))
     holds(BH_FLAG, true);
+  // the successor that is the join: the conditional code is skipped
+  bool ps = postdominates(s, b), po = postdominates(o, b);
+  if (ps != po)
+    dir[BH_SKIP] = ps ? 1 : -1;
 }
 
 double Opt::branchProb(Block* b) {
