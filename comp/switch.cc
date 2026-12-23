@@ -7,7 +7,8 @@
 // for dense runs. The clustering is the dynamic program of Kannan and
 // Proebsting ("Correction to 'Producing Good Code for the Case
 // Statement'", 1994, as in LLVM): the fewest clusters, where a run of
-// clusters is a table when it holds enough cases densely. The tree tracks
+// clusters is a table when it holds enough cases densely, a range of
+// values counted as the two compares a tree takes for it. The tree tracks
 // the bounds its compares establish, so leaves test only what is unknown.
 #include "ir.h"
 #include "fold.h"
@@ -15,8 +16,8 @@
 
 namespace {
 
-const u32 MIN_TABLE = 4;     // cases for a jump table
-const u32 DENSITY = 10;      // percent of a table's entries that are cases
+const u32 MIN_TABLE = 4;     // compares a jump table replaces at least,
+const u32 DENSITY = 10;      // in percent of its entries
 const u32 MAX_VALTAB = 256;  // max entries in a .rodata value table
 const u32 CHAIN = 3;         // clusters tested in turn, not split
 
@@ -114,7 +115,7 @@ struct Lower {
       bool operator<(const Last& o) const { return best < o.best || (best == o.best && j < o.j); }
     };
     Vec<u32> best, end, same, order, rank;
-    Vec<u64> rest;  // cases in ranges i..m-1
+    Vec<u64> rest;  // compares for ranges i..m-1: one for a value, else two
     Vec<__int128> key;
     Vec<Last> tree;
     best.resize(m + 1);
@@ -125,7 +126,7 @@ struct Lower {
     rank.resize(m);
     tree.resize(2 * m);
     for (u32 i = m; i-- > 0;) {
-      rest[i] = rest[i + 1] + ((u64)ranges[i].hi - (u64)ranges[i].lo) + 1;
+      rest[i] = rest[i + 1] + std::min<u64>((u64)ranges[i].hi - (u64)ranges[i].lo, 1) + 1;
       same[i] = i + 1 < m && ranges[i + 1].to == ranges[i].to ? same[i + 1] : i;
     }
     for (u32 j = 0; j < m; j++) {

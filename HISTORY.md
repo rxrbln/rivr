@@ -2194,6 +2194,19 @@ Working end to end on all targets:
   `auipc`/`addi`, `bcl`/`mflr`), the entry, and jump through a register.
   On 32-bit targets a 64-bit value switches on its high word, then on its
   low word.
+  A table's cases count as the compares it replaces: a range of
+  consecutive values with one target is two in a tree whatever its length
+  (one for a single value), so 4 such compares in at least 10% of the
+  entries make a table. Counted by their values, two ranges of 48
+  characters made a table of 96 entries with two targets: PCRE2 had 145
+  tables with 7128 entries in its code (13 of them the 96 entries for the
+  spaces U+2000 to U+205F), now 113 with 4806; SQLite 120 with 4210 to 115
+  with 4110, Lua 73 with 2159 to 72 with 2104. x86-64 `.text` of the C
+  programs (`-O2 -fno-pie`, static with the C library, against 29b51c2e2):
+  PCRE2 -17664 bytes (-2.1%), zstd -768, SQLite -512, Lua -384, bzip2 the
+  same; executed instructions less padding `nop`s (qemu) Lua +0.07%, the
+  others and the benchmark tests (x86-64, `ppc`) the same
+  (`tests/opt/switchdense.rv`).
 - Complete unrolling by evaluation (after vectorizing; `-O1` and `-Os`
   only where it does not grow the code, `-O3` up to 1200 instructions): a loop
   whose values entering it decide when it exits is evaluated iteration by
