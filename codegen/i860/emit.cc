@@ -829,6 +829,19 @@ struct I860Emitter : Emitter {
           return true;
     return false;
   }
+  // whether FP and core instruction may be a pair: next to fxfr no integer
+  // load, store, ixfr or write of an integer register (manual 6.8.2, 6)
+  static bool pairable(const MInst& fp, const MInst& c, const Acc& ca) {
+    if (fp.op != FXFR && fp.op != FXFRH)
+      return true;
+    if (c.op == IXFR || c.op == IXFRH || (ca.mem && !isFpMem(c.op)))
+      return false;
+    for (u32 d : ca.defs)
+      if (d != R0 && d < F0)
+        return false;
+    return true;
+  }
+  static bool isFpMem(u16 op) { return (op >= FLDL && op <= FLDQ) || (op >= FSTL && op <= FSTQ); }
   void prepare() override {
     if (f.size || !f.level)
       return;
@@ -918,7 +931,7 @@ struct I860Emitter : Emitter {
             cOK = false;
             break;
           }
-      if (fOK && cOK && !conflict(acc[F[i]], acc[C[j]])) {
+      if (fOK && cOK && !conflict(acc[F[i]], acc[C[j]]) && pairable(body[F[i]], body[C[j]], acc[C[j]])) {
         pairs.push(makePair((i32)F[i++], (i32)C[j++]));
         continue;
       }
@@ -928,7 +941,7 @@ struct I860Emitter : Emitter {
         pairs.push(makePair(-1, (i32)C[j++]));
     }
     // bla with the last FP half alone, if independent
-    bool joined = pairs.n && pairs.back().second < 0 && !conflict(acc[(u32)pairs.back().first], ab);
+    bool joined = pairs.n && pairs.back().second < 0 && !conflict(acc[(u32)pairs.back().first], ab) && pairable(body[(u32)pairs.back().first], bla, ab);
     if (pairs.n + (joined ? 0 : 1) + 1 >= n + 2)
       return;
     Vec<MInst> out;
@@ -1224,7 +1237,7 @@ struct I860Emitter : Emitter {
     case P_NOP: nop(); break;
     case P_FNOP: b32(O_FNOP); break;
     case P_DIN:
-      b32(O_FNOP | D_BIT);
+      b32(fop(F_IADD | F_DD, F0, F0, F0) | D_BIT);
       nop();
       break;
     default: fatal("internal: cannot encode '%s'", nthStr(names, m.op));
