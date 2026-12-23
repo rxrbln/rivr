@@ -1003,6 +1003,15 @@ where neither the machine nor a cycle model is at hand; `QEMU` names another
 qemu (32-bit SPARC V8+: `qemu-sparc32plus` with `QEMU_CPU` and
 `RIVR_FLAGS="--cpu ultrasparc3"`, its plugin header in `QEMU_INC`).
 
+`tests/bench/insnkinds.cc` compares two builds of one program from the
+plugin's block profiles (`profile=FILE`) and `llvm-objdump -d
+--no-show-raw-insn` listings: the functions by the difference of their
+executed instructions and the instruction kinds overall (`insnkinds A.dis
+A.raw B.dis B.raw`), the kinds within named functions (`... FUNC`), and
+one function's listing with the count of each instruction (`insnkinds -a
+A.dis A.raw FUNC`). A kind is the mnemonic with the form of its memory
+operand (`[sp]`, register offset, pre and post index) or of a move.
+
 `tests/bench/i860-time.sh` runs them in one boot of Linux/i860 on MAME,
 each linked at its own address, and prints each one's executed
 instructions from MAME's per-address profile (`I860_PROFILE`), of them
