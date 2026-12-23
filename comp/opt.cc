@@ -993,7 +993,7 @@ RIVR_NOINLINE bool Opt::foldRemZero(Inst* i) {
     return true;
   }
   Inst* x = rem->args[0];
-  if (w == 64 && (M.features & FT_CMP32) && d <= lowMask(32 - sign) &&
+  if (w == 64 && ((M.features & FT_CMP32) || M.abiExt == ABI_EXT_SEXT32) && d <= lowMask(32 - sign) &&
       bounds(x).fits(32, sign)) {
     w = 32;
     maskW = lowMask(w);
@@ -7130,13 +7130,53 @@ void Opt::splitPhis(const Vec<u8>& dem) {
   }
 }
 
+RIVR_NOINLINE bool Opt::signedCompares() {
+  bool any = false;
+  auto plain = [&](Inst* x) { return bounds(x).fits(31, false); };
+  // a 32-bit rotation's expansion ends in such an extension
+  auto zext = [](Inst* x) { return (x->op == Op::ZExt || x->op == Op::RotL || x->op == Op::RotR) && x->imm == 32; };
+  auto fits = [&](Inst* x) { return zext(x) || plain(x) || (isC(x) && !((u64)x->imm >> 32)); };
+  for (Block* bb : f->blocks)
+    for (u32 k = 0; k < bb->insts.n; k++) {
+      Inst* i = bb->insts[k];
+      if (i->dead || i->imm || i->ptr || (i->op != Op::Eq && i->op != Op::Ne && i->op != Op::LtU && i->op != Op::LeU) ||
+          i->args[0]->ty != IT_W || !fits(i->args[0]) || !fits(i->args[1]) || (!zext(i->args[0]) && !zext(i->args[1])))
+        continue;
+      for (u32 a = 0; a < 2; a++) {
+        Inst *x = i->args[a], *s = x;
+        if (isC(x) && !plain(x)) {
+          s = wordBefore(i, (u64)(i64)(i32)x->imm);
+        } else if (zext(x)) {
+          s = x->op == Op::ZExt ? x->args[0] : x;
+          if (!extendedFrom(s, 32, true)) {
+            while (bb->insts[k] != i)
+              k++;
+            s = insertAt(bb, k++, Op::SExt, IT_W, i->loc, s);
+            s->imm = 32;
+          }
+        }
+        setArg(i, a, s);
+      }
+      while (bb->insts[k] != i)
+        k++;
+      any = true;
+    }
+  if (any)
+    irEpoch++;
+  return any;
+}
+
 // A word compare of two values extended from 32 bits compares their low
 // 32 bits, so their extensions may go (32-bit instruction forms): signed
 // order of sign extended values is that of i32, unsigned order that of
 // u32, either for zero extended ones; last, so earlier passes see words.
+// Without such compares, where registers keep 32-bit values sign extended:
+// that keeps the unsigned order of zero extended ones.
 bool Opt::narrowCompares() {
-  if (M.wordBits != 64 || !(M.features & FT_CMP32))
+  if (M.wordBits != 64)
     return false;
+  if (!(M.features & FT_CMP32))
+    return M.abiExt == ABI_EXT_SEXT32 && signedCompares();
   bool any = false;
   for (Block* bb : f->blocks)
     for (Inst* i : bb->insts) {

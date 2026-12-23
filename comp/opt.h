@@ -545,6 +545,7 @@ struct Opt : OptEpochs {
   void setZeroAbove();
   void narrow(bool setZero = true);
   void splitPhis(const Vec<u8>& dem);
+  bool signedCompares();
   bool narrowCompares();
   bool narrowDivisions();
 

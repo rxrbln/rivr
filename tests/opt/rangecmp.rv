@@ -3,7 +3,7 @@
 // (u)x <= hi when a dominating branch rules out x <u lo; sign-extended
 // 32-bit values drop zext32 in unsigned compares against c < 2^31
 // ir-target: rv64
-// asm-count: 1 srli	a
+// asm-not: srli	a
 // asm-count: 1 , -2
 // asm: addi	a4 <- zero, 10
 // asm: addi	a5 <- zero, 7

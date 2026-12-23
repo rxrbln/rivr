@@ -4216,13 +4216,12 @@ struct Lower {
       // conventions that extend narrow arguments deliver signed ones sign
       // extended from their width, unsigned ones zero extended (RV64: but
       // 32-bit ones sign extended)
-      bool ext = v->ty->sign || M.abiExt == ABI_EXT_TYPE || v->ty->bits < 32;
       if (isAddr(v->ty) && M.ptrBits < M.wordBits) {  // extended as rivr's values
         a->sign = M.ptrSigned;
         a->size = (u8)(M.ptrBits / 8);
       }
-      if (M.abiExt != ABI_EXT_NONE && v->ty->isInt() && ext && v->ty->bits <= 32 && a->ty == IT_W) {
-        a->sign = v->ty->sign;
+      if (M.abiExt != ABI_EXT_NONE && v->ty->isInt() && v->ty->bits <= 32 && a->ty == IT_W) {
+        a->sign = v->ty->sign || rvU32(v->ty);
         a->size = (u8)(v->ty->bits / 8);
       }
       if (a->ty != ity(v->ty) && !half(v->ty))
