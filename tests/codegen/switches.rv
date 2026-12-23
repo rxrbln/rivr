@@ -1,0 +1,37 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// an int extended for a switch of sparse cases alone is compared as it is
+// exit: 0
+// modes: soft
+// codegen: x86-64 - sparse !movsxd !movslq
+// codegen: arm64 - sparse !sbfm
+
+pub fn i32 sparse(i32 a, i32 b) {
+    switch a {
+    case -70000:
+        return b + 1;
+    case 100:
+        return b ^ 5;
+    case 1000..1007:
+        return b * 9;
+    case 5000:
+        return b - 3;
+    case 777777:
+        return b & 12;
+    case 0x7fff_fff0:
+        return ~b;
+    default:
+        return 0;
+    }
+}
+
+fn isize main() {
+    fn i32(i32, i32) f = sparse;
+    if (f(-70000, 6) != 7 || f(100, 6) != 3 || f(1007, 6) != 54 || f(1008, 6) != 0)
+        return 1;
+    if (f(5000, 6) != 3 || f(777777, 6) != 4 || f(0x7fff_fff0, 6) != -7 || f(0x7fff_ffff, 6) != 0)
+        return 2;
+    if (f(-0x7fff_ffff - 1, 6) != 0 || f(999, 6) != 0)
+        return 3;
+    0
+}

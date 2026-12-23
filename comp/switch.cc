@@ -30,6 +30,7 @@ struct Lower {
   IRModule& M;
   IRFunc* f;
   Inst* v = nullptr;
+  u32 bits = 0;                           // 32: compares of v's low 32 bits, else words
   Block* from = nullptr;                  // the block the switch ends
   Block *def = nullptr, *miss = nullptr;  // the default; where a cluster's test goes when it fails
   Loc loc;
@@ -51,6 +52,11 @@ struct Lower {
   }
   Inst* k(Block* b, i64 x) { return f->emitConstEnd(b, canonW(x, M.wordBits), IT_W, loc); }
   Inst* offset(Block* b, i64 lo) { return lo ? make(b, Op::Add, IT_W, v, k(b, (i64)(0 - (u64)lo))) : v; }
+  Inst* cmp(Block* b, Op op, Inst* a, Inst* c) {
+    Inst* x = make(b, op, IT_W, a, c);
+    x->imm = bits;
+    return x;
+  }
   RIVR_NOINLINE Block* block() {
     Block* b = f->newBlock(from, true, false);
     b->id = phiAt.n;
@@ -408,13 +414,13 @@ struct Lower {
     if (below || above) {
       Inst* x;
       if (c.lo == c.hi)
-        x = make(b, Op::Eq, IT_W, v, k(b, c.lo));
+        x = cmp(b, Op::Eq, v, k(b, c.lo));
       else if (!below)
-        x = make(b, Op::LeS, IT_W, v, k(b, c.hi));
+        x = cmp(b, Op::LeS, v, k(b, c.hi));
       else if (!above)
-        x = make(b, Op::LeS, IT_W, k(b, c.lo), v);
+        x = cmp(b, Op::LeS, k(b, c.lo), v);
       else
-        x = make(b, Op::LeU, IT_W, d = offset(b, c.lo), k(b, (i64)((u64)c.hi - (u64)c.lo)));
+        x = cmp(b, Op::LeU, d = offset(b, c.lo), k(b, (i64)((u64)c.hi - (u64)c.lo)));
       condbr(b, x, to, miss);
     } else if (c.to) {
       br(b, to);
@@ -476,13 +482,14 @@ struct Lower {
     u32 mid = (i + j + 1) / 2;
     i64 pivot = cls[mid].lo;
     Block *l = block(), *r = block();
-    condbr(b, make(b, Op::LtS, IT_W, v, k(b, pivot)), l, r);
+    condbr(b, cmp(b, Op::LtS, v, k(b, pivot)), l, r);
     tree(l, i, mid - 1, lo, pivot - 1);
     tree(r, mid, j, pivot, hi);
   }
 
   RIVR_NOINLINE void run(Block* b, Inst* t) {
     v = t->args[0];
+    bool sole = irSoleUser(v) == t;
     from = b;
     def = miss = b->succs[0];
     loc = t->loc;
@@ -546,6 +553,17 @@ struct Lower {
             c.last++;
           }
         }
+      }
+      // an int extended for the switch alone is compared as it is, but for
+      // a table, whose index needs the word
+      bool tables = false;
+      for (const Cluster& c : cls)
+        tables |= !c.to;
+      bits = 0;
+      if (M.wordBits == 64 && (M.features & FT_CMP32) && sole && !tables && v->op == Op::SExt && v->imm == 32 &&
+          ranges[0].lo >= INT32_MIN && ranges.back().hi <= INT32_MAX) {
+        bits = 32;
+        v = v->args[0];
       }
       tree(b, 0, cls.n - 1, lo, hi);
     }
