@@ -5,61 +5,152 @@
 
 namespace rivr_c {
 
-bool CParser::evalInt(Expr* e, i64& v) const {
+bool CParser::lvAddress(Expr* e, Address& a) const {
+  i64 i;
   switch (e->k) {
+  case EK::Str:
+    a.str = true;
+    a.sym = e->sym;
+    return true;
+  case EK::Name:
+    if (e->fn || !e->var->global || e->var->tls)
+      return false;
+    a.var = e->var;
+    return true;
+  case EK::Deref: return address(e->a, a);
+  case EK::Field:
+    if (isBits(e) || !(isPtr(e->a->ty) ? address(e->a, a) : lvAddress(e->a, a)))
+      return false;
+    a.off += (i64)e->ival;
+    return true;
+  case EK::Index:
+    if (!(isPtr(e->a->ty) ? address(e->a, a) : lvAddress(e->a, a)) || !evalInt(e->b, i))
+      return false;
+    a.off += i * (i64)e->ty->size();
+    return true;
+  default: return false;
+  }
+}
+
+// x op y where at least one is an address: integers are added and subtracted, the
+// distance and order is of two in one object
+bool CParser::foldAddresses(Tok op, const Address& x, const Address& y, Address& r) const {
+  bool same = x.fn == y.fn && x.var == y.var && !x.str && !y.str;
+  auto within = [](const Address& a) { return a.fn ? !a.fn->weak && !a.off : a.var && !a.var->weak && a.off >= 0 && (u64)a.off < a.var->ty->size(); };
+  i64 d = x.off - y.off;
+  switch (op) {
+  case T_PLUS:
+    if (x.any() && y.any())
+      return false;
+    r = x.any() ? x : y;
+    r.off = x.off + y.off;
+    return true;
+  case T_MINUS:
+    if (y.any() && !same)
+      return false;
+    r = y.any() ? Address() : x;
+    r.off = d;
+    return true;
+  case T_EQ:
+  case T_NE:
+    if (same)
+      r.off = (d == 0) == (op == T_EQ);
+    else if (x.any() && y.any() ? within(x) && within(y) : truth(x.any() ? x : y) > 0 && !(x.any() ? y : x).off)
+      r.off = op == T_NE;
+    else
+      return false;
+    return true;
+  case T_LT: r.off = d < 0; return same;
+  case T_LE: r.off = d <= 0; return same;
+  case T_GT: r.off = d > 0; return same;
+  case T_GE: r.off = d >= 0; return same;
+  default: return false;
+  }
+}
+
+// the constant value of e: an address of static storage plus an offset, or an integer
+bool CParser::address(Expr* e, Address& a) const {
+  auto integer = [&](i64 v) { return a.off = v, true; };
+  switch (e->k) {
+  case EK::Str: return lvAddress(e, a);
   case EK::Int:
-  case EK::Bool: v = (i64)e->ival; return true;
-  case EK::Null: v = 0; return true;
+  case EK::Bool: return integer((i64)e->ival);
+  case EK::Null: return true;
+  case EK::AddrOf: return lvAddress(e->a, a);
+  case EK::Name:
+    if (e->fn) {
+      a.fn = e->fn;
+      return true;
+    }
+    return e->var && e->var->value && e->var->value->k == EK::Int && integer((i64)e->var->value->ival);
   case EK::Index: {
     Expr* base = e->a;
     while (base && (base->k == EK::AddrOf || base->k == EK::Cast))
       base = base->a;
-    if (base && base->k == EK::Str) {
-      i64 idx = 0;
-      if (evalInt(e->b, idx) && idx >= 0) {
-        std::string_view sv = strtab.str(base->sym);
-        if ((u64)idx <= sv.size()) {
-          u8 ch = (u64)idx < sv.size() ? (u8)sv[(size_t)idx] : 0;
-          v = (e->ty && e->ty->plain()->sign) ? (i64)(i8)ch : (i64)ch;
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-  case EK::Name:
-    if (e->var && e->var->value && e->var->value->k == EK::Int) {
-      v = (i64)e->var->value->ival;
-      return true;
-    }
-    return false;
-  case EK::AddrOf: {
-    Address a;
-    if (!lvAddress(e->a, a) || a.any())
+    i64 idx = 0;
+    if (!base || base->k != EK::Str || !evalInt(e->b, idx) || idx < 0)
       return false;
-    v = a.off;
-    return true;
+    std::string_view sv = strtab.str(base->sym);
+    if ((u64)idx > sv.size())
+      return false;
+    u8 ch = (u64)idx < sv.size() ? (u8)sv[(size_t)idx] : 0;
+    return integer(e->ty && e->ty->plain()->sign ? (i64)(i8)ch : (i64)ch);
+  }
+  case EK::Cast: {
+    Type* t = e->ty;
+    if (t->isFloat() || e->a->ty->isFloat() || !isScalar(t) || !address(e->a, a))
+      return false;
+    if (t->kind == Type::Bool && e->a->ty->kind != Type::Bool) {
+      i32 is = truth(a);
+      a = {};
+      return is >= 0 && integer(is);
+    }
+    if (a.any())
+      return t->size() == types.ptrBytes;
+    return integer((i64)wrap((u64)a.off, t));
+  }
+  case EK::Unary: {
+    if (!address(e->a, a) || e->ty->isFloat() || e->a->ty->isFloat())
+      return false;
+    if (e->op == T_BANG) {
+      i32 is = truth(a);
+      a = {};
+      return is >= 0 && integer(!is);
+    }
+    return !a.any() && (e->op == T_MINUS || e->op == T_TILDE) && integer((i64)wrap(e->op == T_MINUS ? 0 - (u64)a.off : ~(u64)a.off, e->ty));
   }
   case EK::Binary: {
-    // the distance of two addresses in one object
-    Address a;
-    if (e->op == T_SLASH && address(e->a, a) && !a.any() && evalInt(e->b, v) && v) {
-      v = a.off / v;
-      return true;
+    Address x, y;
+    if (e->ty->isFloat() || e->a->ty->isFloat() || !address(e->a, x))
+      return false;
+    if (e->op == T_ANDAND || e->op == T_OROR) {
+      if (truth(x) < 0)
+        return false;
+      if (truth(x) == (e->op == T_OROR))
+        return integer(truth(x));
+      return address(e->b, y) && truth(y) >= 0 && integer(truth(y));
     }
-    a = {};
-    if (e->op != T_MINUS || !address(e, a) || a.any())
+    if (!address(e->b, y))
       return false;
-    v = a.off;
-    return true;
+    if (x.any() || y.any())
+      return foldAddresses((Tok)e->op, x, y, a) && (!a.any() || e->ty->size() == types.ptrBytes);
+    bool compares = e->op == T_EQ || e->op == T_NE || e->op == T_LT || e->op == T_LE || e->op == T_GT || e->op == T_GE;
+    Type* t = compares ? e->a->ty->plain() : e->ty->plain();
+    u64 r;
+    if (!isInt(t))
+      t = tuintptr();
+    return foldInt((Tok)e->op, (u64)x.off, (u64)y.off, t, r) && integer((i64)(compares ? r : wrap(r, e->ty)));
   }
-  case EK::Cast:
-    if (e->a->ty->isFloat() || e->ty->isFloat() || !evalInt(e->a, v))
+  case EK::If: {
+    const Stmt* s = e->st;
+    i64 c;
+    if (!isScalar(e->ty) || !s || !s->e || !s->else_ || !evalInt(s->e, c))
       return false;
-    v = (i64)wrap((u64)v, e->ty);
-    return true;
+    s = c ? s->then_ : s->else_;
+    return s->k == SK::Expr && s->e && address(s->e, a);
+  }
   case EK::Call:
-  case EK::Block: return cxxEvalConstExpr(e, v);
+  case EK::Block: return cxxEvalConstExpr(e, a.off);
   default: return false;
   }
 }
@@ -109,6 +200,16 @@ bool CParser::hasEffects(const Expr* e, Vec<const Var*>& own) {
     return false;
   default: return hasEffects(e->a, own);
   }
+}
+
+bool CParser::evalInt(Expr* e, i64& v) const {
+  Address a;
+  if (e->ty && e->ty->isFloat())
+    return false;
+  if (!address(e, a) || a.any())
+    return false;
+  v = a.off;
+  return true;
 }
 
 bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topExpr, i64& out) const {

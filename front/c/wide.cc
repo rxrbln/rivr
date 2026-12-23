@@ -95,6 +95,20 @@ Expr* CParser::toWide(Expr* e, Type* t) {
   return wideOfWords(t, nameOf(w.lo, e->loc), nameOf(w.hi, e->loc), ss, e->loc);
 }
 
+// the constant value of e, null for none
+Expr* CParser::wideConst(Expr* e) {
+  if (e->k == EK::StructLit)
+    return e;
+  Expr* x = zero(e->ty->plain(), e->loc);
+  for (u32 i = 0; i < x->args.n; i++) {
+    i64 v;
+    if (!evalInt(field(e, types.tu64, i * 8, e->loc), v))
+      return nullptr;
+    x->args[i] = num((u64)v, types.tu64, e->loc);
+  }
+  return x;
+}
+
 Expr* CParser::fromWide(Expr* e, Type* t) {
   if (!isScalar(t) || t->isFloat())
     cError(e->loc, t->isFloat() ? "conversions between __int128 and floating point are not supported yet" : "cannot convert __int128");

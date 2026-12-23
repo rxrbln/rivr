@@ -2096,6 +2096,9 @@ struct CParser {
       cError(e->loc, "%s is no condition", tn(e->ty));
     if (e->k == EK::Int || e->k == EK::Float)
       return num(e->k == EK::Int ? e->ival != 0 : fval(e) != 0, types.tbool, e->loc);
+    Address a;
+    if (isPtr(e->ty) && address(e, a) && truth(a) >= 0)
+      return num((u64)truth(a), types.tbool, e->loc);
     Expr* c = mk(EK::Binary, types.tbool, e->loc);
     c->op = T_NE;
     c->expect = hint;
@@ -2117,7 +2120,7 @@ struct CParser {
   Expr* cast(Expr* e, Type* t);
   Expr* castRep(Expr* e, Type* t);
   Type* tintptr() { return tdiff; }
-  Type* tuintptr() { return tsize; }
+  Type* tuintptr() const { return tsize; }
   Expr* retypeVoid(Expr* e) {
     if (e->ty->kind == Type::Void)
       return e;
@@ -2233,65 +2236,12 @@ struct CParser {
     i64 off = 0;
     bool any() const { return fn || var || str; }
   };
-  bool lvAddress(Expr* e, Address& a) const {
-    switch (e->k) {
-    case EK::Name:
-      if (e->fn || !e->var->global || e->var->tls)
-        return false;
-      a.var = e->var;
-      return true;
-    case EK::Deref: return address(e->a, a);
-    case EK::Field:
-      if (isBits(e) || !(isPtr(e->a->ty) ? address(e->a, a) : lvAddress(e->a, a)))
-        return false;
-      a.off += (i64)e->ival;
-      return true;
-    case EK::Index: {
-      i64 i;
-      if (!(isPtr(e->a->ty) ? address(e->a, a) : lvAddress(e->a, a)) || !evalInt(e->b, i))
-        return false;
-      a.off += i * (i64)e->ty->size();
-      return true;
-    }
-    default: return false;
-    }
-  }
-  bool address(Expr* e, Address& a) const {
-    switch (e->k) {
-    case EK::Str:
-      a.str = true;
-      a.sym = e->sym;
-      return true;
-    case EK::Name:
-      a.fn = e->fn;
-      return e->fn != nullptr;
-    case EK::Null: return true;
-    case EK::Int: a.off += (i64)e->ival; return true;
-    case EK::AddrOf: return lvAddress(e->a, a);
-    case EK::Cast: return e->ty->size() == types.ptrBytes && !e->ty->isFloat() && !e->a->ty->isFloat() && address(e->a, a);
-    case EK::Binary: {
-      Address x, y;
-      i64 n;
-      if (e->op == T_PLUS && evalInt(e->b, n) && address(e->a, x))
-        ;
-      else if (e->op == T_PLUS && evalInt(e->a, n) && address(e->b, x))
-        ;
-      else if (e->op == T_MINUS && address(e->a, x) && address(e->b, y)) {
-        // of one object: the addresses cancel out
-        if (y.any() && (x.fn != y.fn || x.var != y.var || x.str || y.str))
-          return false;
-        x.fn = y.any() ? nullptr : x.fn;
-        x.var = y.any() ? nullptr : x.var;
-        n = -y.off;
-      } else
-        return false;
-      x.off += n;
-      a = x;
-      return e->ty->size() == types.ptrBytes;
-    }
-    default: return false;
-    }
-  }
+  // whether it is known to be not null, or an integer's value (1, 0), else -1
+  static i32 truth(const Address& a) { return !a.any() ? a.off != 0 : a.str || a.fn ? (a.fn && a.fn->weak ? -1 : 1)
+                                                                                    : (a.var->weak ? -1 : 1); }
+  bool lvAddress(Expr* e, Address& a) const;
+  bool address(Expr* e, Address& a) const;
+  bool foldAddresses(Tok op, const Address& x, const Address& y, Address& r) const;
   bool evalInt(Expr* e, i64& v) const;
   // an integer constant expression as its literal; the operators fold theirs
   Expr* fold(Expr* e) {
@@ -2376,12 +2326,10 @@ struct CParser {
     e = foldConst(e);
     if (e->k == EK::Int || e->k == EK::Float)
       return e;
+    if (wideOf(e->ty))
+      if (Expr* w = wideConst(e))
+        return w;
     Address a;
-    // an object's address is not null
-    if (e->k == EK::Binary && (e->op == T_NE || e->op == T_EQ) && isPtr(e->a->ty) && isNullConst(e->b) && address(e->a, a) && a.any() &&
-        !(a.fn && a.fn->weak))
-      return num(e->op == T_NE, e->ty->plain(), e->loc);
-    a = {};
     if (e->ty->size() != types.ptrBytes || e->ty->isFloat() || !address(e, a))
       cError(e->loc, "the initializer of a static object has to be constant");
     if (!a.any())
@@ -2562,6 +2510,7 @@ struct CParser {
   Words wideWords(Expr* e, Vec<Stmt*>& ss);
   Expr* wideOfWords(Type* t, Expr* lo, Expr* hi, Vec<Stmt*>& ss, const Loc& l);
   Expr* toWide(Expr* e, Type* t);
+  Expr* wideConst(Expr* e);
   Expr* fromWide(Expr* e, Type* t);
   Expr* wideUnary(Tok op, Expr* e, const Loc& l);
   Expr* wideBinary(Tok op, Expr* a, Expr* b, const Loc& l);
@@ -2925,6 +2874,7 @@ struct CParser {
                                                                                                        : UINT32_MAX; }
   static Type* subType(Type* t, u32 n) { return t->kind == Type::Struct ? ((CStruct*)t->sd)->members[n].ty : t->elem; }
   bool strInit(Type* t, Init* i);
+  bool literalBraces(Type*& t);
   void initOf(Type* t, Init* i);
   void initList(Type* t, Init* i, u32 n, bool braces);
   void overrides(Expr* lv, Type* t, Init* i, const Loc& l);

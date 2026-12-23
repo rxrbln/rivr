@@ -3762,8 +3762,38 @@ bool CParser::strInit(Type* t, Init* i) {
   return true;
 }
 
+// at (T){..} for a value of type T: moves to its braces, which say the same
+bool CParser::literalBraces(Type*& t) {
+  if (cxx || k() != T_LPAREN || !isType(1))
+    return false;
+  u32 from = at, open = skipGroup(at);
+  for (u32 j = at; j < open; j++)
+    if (toks[j].k == T_LBRACE)
+      return false;
+  if (toks[open].k != T_LBRACE)
+    return false;
+  u16 next = toks[skipGroup(open)].k;
+  if (next != T_COMMA && next != T_SEMI && next != T_RBRACE)
+    return false;
+  at++;
+  Type* x = typeName_()->plain();
+  at = open;
+  if (t->kind == Type::Array && x->kind == Type::Array && x->elem->plain() == t->elem->plain() && !isVla(x) &&
+      (!t->len || !x->len || t->len == x->len)) {
+    if (!t->len)
+      t = types.array(t->elem, x->len);
+    return true;
+  }
+  if (t->kind == Type::Struct && x == t->plain())
+    return true;
+  at = from;
+  return false;
+}
+
 void CParser::initOf(Type* t, Init* i) {
   Depth _d(*this, loc());
+  if (t->kind == Type::Struct)
+    literalBraces(t);
   if (strInit(t, i))
     return;
   bool parts = (t->kind == Type::Array || t->kind == Type::Struct) && !findMemberPtr(t) && !wideOf(t);
@@ -4177,7 +4207,7 @@ Expr* CParser::initializer(Type*& t, const Loc& l, Vec<Stmt*>* pre) {
   u32 par = 0;
   while (k(par) == T_LPAREN)
     par++;
-  if (t->kind == Type::Array && k() != T_LBRACE && k(par) != T_STR)
+  if (t->kind == Type::Array && !literalBraces(t) && k() != T_LBRACE && k(par) != T_STR)
     cError(loc(), "an array's initializer needs braces");
   initOf(t, i);
   if (t->kind == Type::Array && !t->len) {
