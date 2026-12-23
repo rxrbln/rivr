@@ -1628,6 +1628,38 @@ struct Sel : ISel {
           folded[c->id] = F_PART;
       }
     }
+    // the same by a variable count: shld and shrd
+    for (Inst* i : b->insts) {
+      Inst *d, *s, *n;
+      if (Inst* o = m32 && !i->dead && !folded[i->id] ? funnelVar(i, d, s, n) : nullptr)
+        for (Inst* x : {i->args[0], i->args[1], o->args[0], o->args[1]})
+          folded[x->id] = F_PART;
+    }
+  }
+  // d << n | (s >> 1) >> (31 - n), the halves of a wide shift (Legalize), or
+  // d >> n | (s << 1) << (31 - n), nothing else reading its parts: the shift
+  // by 31 - n, else null
+  RIVR_NOINLINE Inst* funnelVar(Inst* i, Inst*& d, Inst*& s, Inst*& n) {
+    if (i->op != ::Op::Or || i->ty != IT_W)
+      return nullptr;
+    for (u32 k = 0; k < 2; k++) {
+      Inst *a = i->args[k], *o = i->args[1 - k];
+      if ((a->op != ::Op::Shl && a->op != ::Op::ShrL) || o->op != (a->op == ::Op::Shl ? ::Op::ShrL : ::Op::Shl))
+        continue;
+      Inst *one = o->args[0], *inv = o->args[1];
+      d = a->args[0];
+      n = a->args[1];
+      if (one->op != o->op || !isC(one->args[1]) || one->args[1]->imm != 1 || inv->op != ::Op::Xor || inv->args[0] != n ||
+          !isC(inv->args[1]) || inv->args[1]->imm != 31 || n->op != ::Op::And || !isC(n->args[1]) || n->args[1]->imm != 31 ||
+          !oneRealUse(a, i) || !oneRealUse(o, i) || !oneRealUse(one, o) || !oneRealUse(inv, o))
+        continue;
+      s = one->args[0];
+      bool here = true;
+      for (Inst* x : {a, o, one, inv})
+        here = here && x->bb == i->bb && (!folded[x->id] || folded[x->id] == F_PART);
+      return here ? o : nullptr;
+    }
+    return nullptr;
   }
   // a <= b as b >= a: the flags of b - a
   RIVR_NOINLINE u8 pairCmp(Inst* c) {
@@ -4452,7 +4484,7 @@ struct Sel : ISel {
       }
       break;
     case ::Op::Or: {
-      Inst *hi, *lo;
+      Inst *hi, *lo, *n;
       u32 fk;
       bool f32;
       BitMux bm;
@@ -4463,6 +4495,11 @@ struct Sel : ISel {
         MInst& m = put2(SHRDI, d, rhi);
         m.imm = fk;
         m.aux = f32 ? 1 : 0;
+      } else if (Inst* o = m32 && folded[a->id] == F_PART ? funnelVar(i, hi, lo, n) : nullptr) {
+        u32 rs = reg(lo), rn = reg(count(n)), d = v(i);
+        putMv(d, reg(hi));
+        putMv(RCX, rn);
+        put2(o->op == ::Op::ShrL ? SHLD : SHRD, d, rs);
       } else if (matchScalarBitMux(i, bm)) {
         u32 rf = reg(bm.tv), rg = reg(bm.ev), re = reg(bm.m), d = v(i);
         putMv(d, rf);

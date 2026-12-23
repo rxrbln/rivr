@@ -35,6 +35,8 @@ static constexpr char names[] =
     "roli\0"
     "rori\0"
     "shrdi\0"
+    "shld\0"
+    "shrd\0"
     "cmp\0"
     "cmpi\0"
     "test\0"
@@ -510,7 +512,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   static_assert(OP32_END <= 512, "x64ImpOps covers opcodes 0..511");
   static constexpr ImpOpBits x64ImpOps = {
       P_ENTRY, P_TAIL, P_CALL, P_CALLR, WINCALL, SYSCALL, INT80,
-      SHL, SHR, SAR, ROL, ROR, BLENDVPS, BLENDVPD, PBLENDVB,
+      SHL, SHR, SAR, ROL, ROR, SHLD, SHRD, BLENDVPS, BLENDVPD, PBLENDVB,
       CQO, IDIV, DIV, MULW, IMULW, REPMOVSB, REPMOVSW, REPSTOSB,
       REPSTOSW, ATOMIC_RMW, ATOMIC_CAS, WINPROBE, XCMP, PUSH, POP, P_RET};
   impOpBits = x64ImpOps.w;
@@ -592,7 +594,9 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case SHR:
   case SAR:
   case ROL:
-  case ROR: up[un++] = RCX; break;
+  case ROR:
+  case SHLD:
+  case SHRD: up[un++] = RCX; break;
   case BLENDVPS:
   case BLENDVPD:
   case PBLENDVB:
@@ -783,6 +787,8 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
       {ROLI, scOp(OC_SHIFT, 0, 1)},
       {RORI, scOp(OC_SHIFT, 0, 1)},
       {SHRDI, scOp(OC_SHIFT, 0, 1)},
+      {SHLD, scOp(OC_SHIFT, 0, 1)},
+      {SHRD, scOp(OC_SHIFT, 0, 1)},
       {CRC32, scOp(OC_MUL)},
       {SETCC, scOp(OC_ALU, 1, 0)},
       {CMOVCC, scOp(OC_ALU, 1, 0)},
@@ -3070,7 +3076,7 @@ struct X64Emitter : Emitter {
       r1 = r0;
       r0 = 0;
     }
-    if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= SHRDI) ||
+    if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= SHRD) ||
          (((m.op >= FADD && m.op <= FMAX && m.op != FZERO) || m.op == CMPS) && !vexAll) ||
          (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD) ||
            (m.op >= BLENDVPS && m.op <= PBLENDVB)) &&
@@ -3105,6 +3111,8 @@ struct X64Emitter : Emitter {
         {BTR, 0x0FB3, (1 << 4) | 1},
         {BTC, 0x0FBB, (1 << 4) | 1},
         {SHRDI, 0x0FAC, (1 << 4) | 3},
+        {SHLD, 0x0FA5, (1 << 4) | 1},
+        {SHRD, 0x0FAD, (1 << 4) | 1},
         {SBBR, 0x1B, (1 << 4) | 4},
         // 2: rr(0, fl&8 ? true : !aux, op, fl&7, r0)
         {NEG, 0xF7, (2 << 4) | 3},

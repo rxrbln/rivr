@@ -119,6 +119,8 @@ enum Op : u16 {
   ROLI,
   RORI,   // d, d, imm
   SHRDI,  // d, d, s, imm: shrd r/m, r, imm8
+  SHLD,   // d, d, s, rcx
+  SHRD,
   CMP,
   CMPI,
   TEST,  // a, b / a, imm / a
