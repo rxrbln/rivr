@@ -251,7 +251,7 @@ Expr* CParser::fpTest(u8 what, Expr* x, const Loc& l) {
       return num(x->sym >> 15, ti, l);
     if (what == TEST_SIGN) {
       Expr* bytes = cast(addrOf(x, types.ptr(t)), types.ptr(types.tu8));
-      return binary(T_SHR, deref(advance(bytes, num(9, tintptr(), l), false, l), l), num(7, ti, l), l);
+      return binary(T_SHR, deref(advance(bytes, num(T.bigEndian ? 0 : 9, tintptr(), l), false, l), l), num(7, ti, l), l);
     }
     auto both = [&](Tok op, Tok join, long double v) {
       return i(binary(join, binary(op == T_LT ? T_GT : op, x, fnum(-v, t, l), l), binary(op, x, fnum(v, t, l), l), l));

@@ -2001,7 +2001,7 @@ struct CParser : ConstHooks {
           e->sym |= (u32)biased;
           e->ival = (u64)ldexpl(fraction, 64);
         } else {
-          e->ival = (u64)ldexpl(v, 16445);
+          e->ival = (u64)ldexpl(v, T.cc == CC_M68K ? 16446 : 16445);
         }
       }
     } else {
@@ -2014,7 +2014,7 @@ struct CParser : ConstHooks {
       return decodeFloat(floatTy(e->ty->bits > 64 ? 64 : e->ty->bits), (i64)e->ival);
     u32 exp = e->sym & 0x7fff;
     long double v = exp == 0x7fff ? (e->ival == 1ull << 63 ? __builtin_infl() : __builtin_nanl(""))
-                                  : ldexpl((long double)e->ival, (exp ? (int)exp : 1) - 16446);
+                                  : ldexpl((long double)e->ival, (exp || T.cc == CC_M68K ? (int)exp : 1) - 16446);
     return e->sym & 0x8000 ? -v : v;
   }
   Expr* zero(Type* t, const Loc& l) {

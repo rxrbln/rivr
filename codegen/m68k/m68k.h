@@ -99,7 +99,12 @@ enum Op : u16 {
   FLDS,
   FLDD,
   FSTS,
-  FSTD,    // like the integer loads and stores
+  FSTD,  // like the integer loads and stores
+  FLDX,
+  FSTX,  // 12 bytes by fmovem.x, which rounds to no precision
+  FSVCR,
+  FLDCR,   // the FPCR to and from memory
+  FSETX,   // the FPCR at extended precision
   FMOVEI,  // d, imm = bits; aux = 1 for single
   FADD,
   FSUB,
@@ -200,6 +205,9 @@ enum RelKind : u16 { REL_ABS32,
 const u32 RA_DWARF = 24;
 // aux of a load or store: (an)+ and -(an), the address register stepped by the size
 const u32 AUX_POST = 1u << 30, AUX_PRE = 1u << 29;
+// aux of FADD to FDIV, FSQRT, FFIX and the memory forms: at double precision in a
+// function at extended precision (M68K::extended)
+const u32 AUX_F64 = 1u << 28;
 
 inline MInst m2(u16 op, u32 d, u32 s) { return mR(op, d, d, s); }
 inline MInst m2i(u16 op, u32 d, i64 imm) { return ::mI(op, d, d, imm); }
@@ -223,7 +231,11 @@ inline MInst mMV(u32 d, u32 s) { return m1(P_MV, d, s); }
 
 struct M68K : Target {
   M68K();
-  u32 spillSize(u8 cls) override { return cls == RC_FP ? 8 : 4; }
+  // the function has f128 values: at extended precision, but for its calls
+  bool extended = false;
+  u32 spillSize(u8 cls) override { return cls != RC_FP ? 4 : extended ? 12
+                                                                      : 8; }
+  u32 spillAlign(u8 cls) override { return cls == RC_FP && !extended ? 8 : 4; }
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   // -mieee: subnormal double products and quotients rounded once
   bool ieee = false;

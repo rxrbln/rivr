@@ -175,6 +175,7 @@ struct Abi {
       p.pieces.push(piece(floatTy(s), (u8)s, false, k * s));
   }
   static u8 floatTy(u32 size) { return size == 2 ? (u8)IT_F16 : size == 4 ? (u8)IT_F32
+                                                            : size > 8    ? (u8)IT_F128
                                                                           : (u8)IT_F64; }
   // quadword aligned aggregates start at an even doubleword
   void evenSlot(const AbiArg& a) { dw += a.align >= 16 && (dw & 1); }
@@ -736,7 +737,8 @@ struct Abi {
       return;
     }
     loc(sig.locs, true, isFloatTy(t), 0, (i32)st);
-    st += t == IT_F64 ? 8 : 4;
+    st += t == IT_F128 ? 12 : t == IT_F64 ? 8
+                                          : 4;
   }
   // SH-4: n words in r4 + g on, all of them, else on the stack (a later
   // argument may still take the registers left); reg is the register
@@ -1163,8 +1165,7 @@ struct Abi {
     case CC_M68K:
       // gcc's modes: a record of one float in its float mode, else an
       // integer mode of the size or memory (BLKmode)
-      if (!a.unions && a.leaves.n == 1 && a.leaves[0].kind == AK_FLOAT && a.leaves[0].size == a.size &&
-          a.size <= 8) {
+      if (!a.unions && a.leaves.n == 1 && a.leaves[0].kind == AK_FLOAT && a.leaves[0].size == a.size) {
         floatPieces(1, a.size, p);
         return true;
       }

@@ -1896,11 +1896,11 @@ struct Lower {
     Vec<u8>& out = M.globals[gi].data;
     u64 v = e->k == EK::Int && e->neg ? 0 - e->ival : e->ival;
     u32 high = e->k == EK::Float && t->bits > 64 ? e->sym : 0;
-    u32 n = (u32)t->size();
+    u32 n = (u32)t->size(), hi = M.bigEndian ? 10 : 8;  // the 68881's 16 zero bits below the exponent
     for (u32 j = 0; j < n; j++) {
       u32 b = M.bigEndian ? n - 1 - j : j;
-      out[at + j] = b < 8 ? (u8)(v >> (8 * b)) : b < 10 ? (u8)(high >> (8 * (b - 8)))
-                                                        : 0;
+      out[at + j] = b < 8 ? (u8)(v >> (8 * b)) : b - hi < 2 ? (u8)(high >> (8 * (b - hi)))
+                                                            : 0;
     }
   }
   // the element that value k of an ArrayLit is for

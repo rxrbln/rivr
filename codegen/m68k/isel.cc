@@ -9,7 +9,7 @@ namespace m68k {
 namespace {
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool i, bool p) : ISel(m, fn, out), ieee(i), pic(p) {
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool i, bool p, bool e) : ISel(m, fn, out), ieee(i), pic(p), extended(e) {
     rmw = rmwForms;
     nrmw = countof(rmwForms);
     spReg = SP;
@@ -27,6 +27,8 @@ struct Sel : ISel {
   }
   bool ieee;         // -mieee
   bool pic;          // globals PC-relative, never written through such operands
+  bool extended;     // f128 values: the FPCR at extended precision
+  u32 crSlot = 0;    // the caller's FPCR
   i32 fixSlot = -1;  // FFIX's slot: the result, the first operand
 
   Vec<u8> inA;       // by instruction: its value is computed in an address register
@@ -244,7 +246,7 @@ struct Sel : ISel {
 
   // (an)+ and -(an): a step in an address register, no immediate stores
   bool updateOk(Inst* m, Inst* u, i64 c, bool pre) override {
-    if (cls(u) != RC_ADDR || (m->op == ::Op::Store && !isFloatTy(m->args[1]->ty) && isC(m->args[1])))
+    if (cls(u) != RC_ADDR || m->size == 12 || (m->op == ::Op::Store && !isFloatTy(m->args[1]->ty) && isC(m->args[1])))
       return false;
     return ISel::updateOk(m, u, c, pre);
   }
@@ -263,7 +265,8 @@ struct Sel : ISel {
     m.nd = 1;
     m.r[0] = v(i);
     if (isFloatTy(i->ty))
-      m.op = i->size == 4 ? FLDS : FLDD;
+      m.op = i->ty == IT_F128 ? FLDX : i->size == 4 ? FLDS
+                                                    : FLDD;
     else
       m.op = i->size == 1 ? (i->sign ? LD8S : LD8U) : i->size == 2 ? (i->sign ? LD16S : LD16U)
                                                                    : LD32;
@@ -287,7 +290,8 @@ struct Sel : ISel {
     // an index of a global would be the first operand (r[0], index 0 is none)
     bool imm = !isFloatTy(val->ty) && isC(val) && !(x.data && x.index);
     if (isFloatTy(val->ty)) {
-      m.op = i->size == 4 ? FSTS : FSTD;
+      m.op = val->ty == IT_F128 ? FSTX : i->size == 4 ? FSTS
+                                                      : FSTD;
       rv = reg(val);
     } else if (imm) {
       m.op = i->size == 1 ? STI8 : i->size == 2 ? STI16
@@ -316,8 +320,6 @@ struct Sel : ISel {
   bool memSource(Inst* u, Inst* l) override {
     Inst *a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
     if (isFloatTy(l->ty)) {
-      if (l->ty != IT_F32 && l->ty != IT_F64)
-        return false;
       switch (u->op) {
       case ::Op::FAdd:
       case ::Op::FMul: return dies(a == l ? b : a, u) && !fixed(u);
@@ -580,6 +582,8 @@ struct Sel : ISel {
   // precision (_start) every result is rounded once to 53 bits, then to its
   // format through memory, which also gives the format's exponent range ---
   RIVR_NOINLINE void round(u32 d, u8 ty) {
+    if (ty == IT_F128)
+      return;
     MInst& m = put2(FRND, d, SP);
     m.flags = MF_FRAME;
     m.sym = cachedSlot(rndSlot, 8, 4);
@@ -588,7 +592,19 @@ struct Sel : ISel {
   // -mieee: a double product or quotient rounds to 53 bits in the extended
   // exponent range, then again where subnormal; FFIX corrects it (sums and
   // singles round once as they are)
+  // rounded to 53 bits by the FPCR also where it is at extended precision
+  RIVR_NOINLINE MInst& prec(MInst& m, u8 ty) {
+    if (extended && ty != IT_F128)
+      m.aux |= AUX_F64;
+    return m;
+  }
   bool fixed(Inst* i) { return ieee && i->ty == IT_F64 && (i->op == ::Op::FMul || i->op == ::Op::FDiv); }
+  RIVR_NOINLINE u32 two31() {
+    u32 c = newV(RC_FP);
+    MInst& m = putU(FMOVEI, c, 0x4F000000);
+    m.aux = 1;
+    return c;
+  }
   void fop(Inst* i) override {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
@@ -610,11 +626,12 @@ struct Sel : ISel {
         st.flags = MF_FRAME;
         st.sym = _h0;
         putMov(v(i), ra);
-        put2(ops[(u32)i->op - (u32)::Op::FAdd], v(i), rb);
+        prec(put2(ops[(u32)i->op - (u32)::Op::FAdd], v(i), rb), i->ty);
         MInst& x = put2(FFIX, v(i), rb);
         x.flags = MF_FRAME;
         x.sym = (u32)fixSlot;
         x.aux = i->op == ::Op::FMul;
+        prec(x, i->ty);
         break;
       }
       if (memLoad(b)) {
@@ -624,11 +641,11 @@ struct Sel : ISel {
         m.msize = b->size;
         memAt(m, b);
         putMov(v(i), ra);
-        put(m);
+        put(prec(m, i->ty));
       } else {
         u32 ra = reg(a), rb = reg(b);
         putMov(v(i), ra);
-        put2(ops[(u32)i->op - (u32)::Op::FAdd], v(i), rb);
+        prec(put2(ops[(u32)i->op - (u32)::Op::FAdd], v(i), rb), i->ty);
       }
       round(v(i), i->ty);
       break;
@@ -636,7 +653,7 @@ struct Sel : ISel {
     case ::Op::FNeg: putI(FNEG, v(i), reg(a)); break;
     case ::Op::FAbs: putI(FABS, v(i), reg(a)); break;
     case ::Op::FSqrt:
-      putI(FSQRT, v(i), reg(a));
+      prec(putI(FSQRT, v(i), reg(a)), i->ty);
       round(v(i), i->ty);
       break;
     case ::Op::FEq:
@@ -650,8 +667,16 @@ struct Sel : ISel {
       s.imm = p;
       break;
     }
-    // words convert exactly (unsigned ones are expand.cc's)
+    // words convert exactly (unsigned ones are expand.cc's, but to f128: x - 2^31 + 2^31)
     case ::Op::IToF: {
+      if (i->ty == IT_F128 && !i->sign) {
+        u32 t = newV();
+        copyTo(t, a);
+        put2i(EORI, t, 0x80000000);
+        putI(FFROMI, v(i), t);
+        put2(FADD, v(i), two31());
+        break;
+      }
       putI(FFROMI, v(i), dr(a));
       if (i->ty == IT_F32)
         round(v(i), i->ty);
@@ -661,12 +686,18 @@ struct Sel : ISel {
     case ::Op::FToI: {
       u32 t = newV(RC_FP);
       putI(FINTRZ, t, reg(a));
+      if (a->ty == IT_F128 && !i->sign) {
+        put2(FSUB, t, two31());
+        putI(FTOI, v(i), t);
+        put2i(EORI, v(i), 0x80000000);
+        break;
+      }
       putI(FTOI, v(i), t);
       break;
     }
     case ::Op::FConv:
       putMov(v(i), reg(a));
-      if (i->ty == IT_F32)
+      if (i->ty == IT_F32 || a->ty == IT_F128)
         round(v(i), i->ty);
       break;
     default: fatal("internal: bad float operation");
@@ -694,8 +725,34 @@ struct Sel : ISel {
     c.nu = 1;
     c.r[0] = tgt;
   }
-  RIVR_NOINLINE void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
-  bool tailOk(Inst*) override { return true; }
+  u16 abiStackOp(const ArgLoc& l, u8 ty, bool load) override {
+    return ty != IT_F128 ? ISel::abiStackOp(l, ty, load) : load ? (u16)FLDX
+                                                                : (u16)FSTX;
+  }
+  MInst crAt(u16 op) {
+    MInst m = mP(op);
+    m.nu = 1;
+    m.r[0] = SP;
+    m.flags = MF_FRAME;
+    m.sym = crSlot;
+    return m;
+  }
+  // the callee at the caller's precision, its result taken at extended precision
+  RIVR_NOINLINE void call(Inst* i) {
+    stdCall(i, P_CALL, P_CALLR);
+    if (!extended)
+      return;
+    u32 k = cb->insts.n - 1;
+    while (cb->insts[k].op != P_CALL && cb->insts[k].op != P_CALLR)
+      k--;
+    MInst c = cb->insts[k], r = crAt(FLDCR), x = mP(FSETX);
+    r.line = x.line = c.line;
+    r.file = x.file = c.file;
+    r.site = x.site = c.site;
+    cb->insts.insert(k + 1, x);
+    cb->insts.insert(k, r);
+  }
+  bool tailOk(Inst*) override { return !extended; }
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
@@ -767,7 +824,7 @@ struct Sel : ISel {
         break;
       }
       // above the return address
-      MInst m = mLd(isFloatTy(i->ty) ? (i->ty == IT_F32 ? FLDS : FLDD) : LD32, v(i), SP, 4 + l.off);
+      MInst m = mLd(abiStackOp(l, i->ty, true), v(i), SP, 4 + l.off);
       m.flags = MF_INARG;
       put(m);
       break;
@@ -943,6 +1000,8 @@ struct Sel : ISel {
           r.aux |= B_A0;
         }
       }
+      if (extended)
+        put(crAt(FLDCR));
       put(r);
       break;
     }
@@ -950,13 +1009,28 @@ struct Sel : ISel {
     }
   }
 
-  void entry() override { stdEntry(P_ENTRY); }
+  void entry() override {
+    stdEntry(P_ENTRY);
+    if (!extended)
+      return;
+    crSlot = mf.slots.n;
+    mf.slots.push(MSlot{4, 4, 0});
+    put(crAt(FSVCR));
+    putP(FSETX);
+  }
 };
 
 }  // namespace
 
 void M68K::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf, ieee, this->pic);
+  extended = false;
+  for (Block* b : f.blocks)
+    for (Inst* i : b->insts) {
+      extended |= i->ty == IT_F128;
+      for (Inst* a : i->args)
+        extended |= a->ty == IT_F128;
+    }
+  Sel s(m, f, mf, ieee, this->pic, extended);
   s.classify();
   s.run();
 }

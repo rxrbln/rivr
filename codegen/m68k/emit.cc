@@ -76,6 +76,11 @@ static constexpr char names[] =
     "fldd\0"
     "fsts\0"
     "fstd\0"
+    "fldx\0"
+    "fstx\0"
+    "fsvcr\0"
+    "fldcr\0"
+    "fsetx\0"
     "fmovei\0"
     "fadd\0"
     "fsub\0"
@@ -167,6 +172,7 @@ M68K::M68K() {
   elfRelative = 22;           // R_68K_RELATIVE, with pic
   pageSize = 0x2000;          // binutils' maximum page size of m68k
   cc = CC_M68K;
+  f128 = true;
   baseAddr = 0x10000000;
   maxAlign = 2;
   // d6, d7, a5, a6, fp6 and fp7 are the spill scratch registers (callee saved)
@@ -215,14 +221,18 @@ void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
 }
 
 MInst M68K::spillLoad(u32 reg, u32 slot, u8 cls) {
-  MInst m = mLd(cls == RC_FP ? FLDD : LD32, reg, SP, 0);
+  MInst m = mLd(cls != RC_FP ? LD32 : extended ? FLDX
+                                               : FLDD,
+                reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
 MInst M68K::spillStore(u32 reg, u32 slot, u8 cls) {
-  MInst m = mSt(cls == RC_FP ? FSTD : ST32, SP, reg, 0);
+  MInst m = mSt(cls != RC_FP ? ST32 : extended ? FSTX
+                                               : FSTD,
+                SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
@@ -307,7 +317,8 @@ bool M68K::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
     x.r[0] = x.r[1] = m.r[0];
     x.r[2] = SP;
     x.base = 2;
-    x.msize = 8;
+    x.msize = (u8)spillSize(RC_FP);
+    x.aux = m.aux;
     break;
   case FCMP:
     if (j != 1)
@@ -317,7 +328,7 @@ bool M68K::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
     x.r[0] = m.r[0];
     x.r[1] = SP;
     x.base = 1;
-    x.msize = 8;
+    x.msize = (u8)spillSize(RC_FP);
     break;
   default: return false;
   }
@@ -654,8 +665,8 @@ struct M68kEmitter : Emitter {
     auto restore = [&]() {
       for (u32 k = countof(t); k-- > 0;) {
         b16(0xF21F);
-        b16(0x4800 | reg(t[k]) << 7);
-      }  // fmove.x (sp)+
+        b16(0xD000 | 0x80 >> reg(t[k]));
+      }  // fmovem.x (sp)+, not rounded
       b16(0x201F);  // move.l (sp)+, d0
     };
     b16(0xF200 | ea(s));
@@ -746,7 +757,21 @@ struct M68kEmitter : Emitter {
     land(end);
   }
 
+  void fpcr(u32 v) {
+    b16(0xF23C);
+    b16(0x9000);
+    b32(v);
+  }
+
   void encode(const MInst& m, u8 reach, i64 here) override {
+    if (m.aux & AUX_F64 && ((m.op >= FADD && m.op <= FDIV) || m.op == FSQRT || m.op == FFIX || (m.op >= FADDM && m.op <= FDIVM))) {
+      MInst x = m;
+      x.aux &= ~AUX_F64;
+      fpcr(0x80);
+      encode(x, reach, here);
+      fpcr(0);
+      return;
+    }
     // fmt: 1=b16(op|d), 2=b16(op|d)+b32(imm), 3=b16(op|reg(s)<<9|d),
     // 4=b16(op|d<<9|s), 5=b16(op|d<<9|eaR(s)), 6=fgen(op,d,s), 7=fgen(op,d,a), 8=b16(op)
     static constexpr EncTable16<OP_COUNT> encTab = {
@@ -835,7 +860,10 @@ struct M68kEmitter : Emitter {
       case 11: {
         Mem x = mem(m, m.op == FCMPM ? 1 : 2);
         b16(0xF200 | ea(x));
-        b16(0x4000 | (m.msize == 4 ? 1u : 5u) << 10 | reg(d) << 7 | op);
+        b16(0x4000 | (m.msize == 4 ? 1u : m.msize == 12 ? 2u
+                                                        : 5u)
+                         << 10 |
+            reg(d) << 7 | op);
         ext(x);
         break;
       }
@@ -1040,6 +1068,24 @@ struct M68kEmitter : Emitter {
       else
         b64((u64)m.imm);
       break;
+    case FLDX:
+    case FSTX: {
+      bool st = m.op == FSTX;
+      Mem x = mem(m, st ? 0 : 1);
+      b16(0xF200 | ea(x));
+      b16((st ? 0xF000 : 0xD000) | 0x80 >> reg(st ? m.r[m.flags & MF_DATA ? 0 : 1] : d));
+      ext(x);
+      break;
+    }
+    case FSVCR:
+    case FLDCR: {
+      Mem x = mem(m, 0);
+      b16(0xF200 | ea(x));
+      b16(m.op == FSVCR ? 0xB000 : 0x9000);
+      ext(x);
+      break;
+    }
+    case FSETX: fpcr(0); break;
     case P_FMV:
       if (d != a)
         fgen(0x00, d, a);

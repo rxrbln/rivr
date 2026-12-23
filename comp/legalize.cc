@@ -363,6 +363,28 @@ struct Legalizer : Rewriter {
     return (M.features & FT_FCVT64) && HT == IT_W && (ft == IT_F32 || ft == IT_F64 || ft == IT_F128);
   }
 
+  // integers of two words to and from an f128 of 64 or more bits, exactly, in
+  // 32-bit halves: x = hi 2^32 + lo
+  RIVR_NOINLINE Inst* wordF(Inst* x, bool sign) {
+    Inst* r = mk(Op::IToF, IT_F128, x);
+    r->sign = sign;
+    return r;
+  }
+  RIVR_NOINLINE Inst* scaleF(Inst* x, bool up) {
+    return mk(Op::FMul, IT_F128, x, mk(Op::FConv, IT_F128, konst(IT_F32, up ? 0x4F800000 : 0x2F800000)));
+  }
+  RIVR_NOINLINE void fix(Inst* i, Inst* x) {
+    Inst* a = i->sign ? mk(Op::FAbs, IT_F128, x) : x;
+    Halves r;
+    r.hi = w(Op::FToI, scaleF(a, false));
+    r.lo = w(Op::FToI, mk(Op::FSub, IT_F128, a, scaleF(wordF(r.hi, false), true)));
+    if (i->sign) {
+      Inst* m = w(Op::Neg, w(Op::FLt, x, mk(Op::FConv, IT_F128, konst(IT_F32, 0))));
+      r = addSub(Op::Sub, {w(Op::Xor, r.lo, m), w(Op::Xor, r.hi, m)}, {m, m});
+    }
+    setPair(i, r.lo, r.hi);
+  }
+
   // returns the replacement for a narrower or float result, or null
   RIVR_NOINLINE Inst* expand(Inst* i) {
     Inst* a = i->args.n ? i->args[0] : nullptr;
@@ -639,6 +661,9 @@ struct Legalizer : Rewriter {
         Halves x = P(a);
         r = mk(Op::IToF, dst, x.lo, x.hi);
         r->sign = i->sign;
+      } else if (dst == IT_F128) {
+        Halves x = P(a);
+        r = mk(Op::FAdd, IT_F128, scaleF(wordF(x.hi, i->sign), true), wordF(x.lo, false));
       } else {
         r = callHelper(i->sign ? "__float" : "__floatun", sfx, dst == IT_F32 ? "sf" : "df", i, dst);
       }
@@ -653,6 +678,10 @@ struct Legalizer : Rewriter {
         lo->imm = 1;
         hi->imm = 2;
         setPair(i, lo, hi);
+        return nullptr;
+      }
+      if (src->ty == IT_F128) {
+        fix(i, src);
         return nullptr;
       }
       call(helper(i->sign ? "__fix" : "__fixuns", fm, sfx), &src, 1, WT, i, nullptr);

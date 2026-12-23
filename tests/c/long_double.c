@@ -1,10 +1,18 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: x86-64 x32 i386
+// only: x86-64 x32 i386 m68k
 // modes: obj jit
 #include <float.h>
 #include <stdarg.h>
 #include "rt.h"
+
+#ifdef __x86_64__
+enum { SIZE = 16, ALIGN = 16 };
+#elif defined(__i386__)
+enum { SIZE = 12, ALIGN = 4 };
+#else
+enum { SIZE = 12, ALIGN = 2 };
+#endif
 
 _Static_assert(_Generic(__builtin_huge_val(), double: 1, default: 0), "huge_val");
 _Static_assert(_Generic(__builtin_huge_valf(), float: 1, default: 0), "huge_valf");
@@ -26,6 +34,7 @@ static __attribute__((noinline)) struct value difference(struct value a, long do
   return r;
 }
 
+#ifndef __m68k__  // no variadic functions yet
 static __attribute__((noinline)) long double sum(int a, ...) {
   va_list ap;
   va_start(ap, a);
@@ -36,14 +45,17 @@ static __attribute__((noinline)) long double sum(int a, ...) {
   va_end(ap);
   return a + b + c + d + e;
 }
+#else
+#define sum(a, b, c, d, e) ((a) + (b) + (c) + (d) + (e))
+#endif
 
 int main(void) {
   if (!__builtin_signbit(negative_zero) || __builtin_signbit(zeros[0]) || !__builtin_signbit(zeros[1]))
     return 1;
   struct value v = { next };
   long double a = difference(v, one).number;
-  I(sizeof a == (sizeof(void*) == 4 ? 12 : 16));
-  I(_Alignof(long double) == (sizeof(void*) == 4 ? 4 : 16));
+  I(sizeof a == SIZE);
+  I(_Alignof(long double) == ALIGN);
   I(LDBL_MANT_DIG);
   I(a == 0x1p-63L);
   I(tiny != 0 && (double)tiny == 0);

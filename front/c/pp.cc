@@ -2002,7 +2002,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__DBL_HAS_INFINITY__", "1");
   def("__DBL_HAS_QUIET_NAN__", "1");
   def("__DBL_HAS_DENORM__", "1");
-  bool ld80 = cNativeLongDouble(T);
+  // the 68881's exponent 0 is a normal number's too
+  bool ld80 = cNativeLongDouble(T), m68k = T.cc == CC_M68K;
   auto num = [&](const char* n, u64 v) { out.put(n).put(' ').putU64(v).put('\n'); };
   // the limits of <stdint.h>
   for (u32 b = 8; b <= 64; b *= 2) {
@@ -2038,11 +2039,13 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__LDBL_MANT_DIG__", ld80 ? "64" : "53");
   def("__LDBL_DIG__", ld80 ? "18" : "15");
   def("__LDBL_DECIMAL_DIG__", ld80 ? "21" : "17");
-  def("__LDBL_MIN_EXP__", ld80 ? "(-16381)" : "(-1021)");
+  def("__LDBL_MIN_EXP__", m68k ? "(-16382)" : ld80 ? "(-16381)"
+                                                   : "(-1021)");
   def("__LDBL_MAX_EXP__", ld80 ? "16384" : "1024");
   def("__LDBL_MIN_10_EXP__", ld80 ? "(-4931)" : "(-307)");
   def("__LDBL_MAX_10_EXP__", ld80 ? "4932" : "308");
-  def("__LDBL_MIN__", ld80 ? "0x1p-16382L" : "2.22507385850720138309023271733240406e-308L");
+  def("__LDBL_MIN__", m68k ? "0x1p-16383L" : ld80 ? "0x1p-16382L"
+                                                  : "2.22507385850720138309023271733240406e-308L");
   def("__LDBL_MAX__", ld80 ? "0x1.fffffffffffffffep16383L" : "1.79769313486231570814527423731704357e+308L");
   def("__LDBL_EPSILON__", ld80 ? "0x1p-63L" : "2.22044604925031308084726333618164062e-16L");
   def("__LDBL_DENORM_MIN__", ld80 ? "0x1p-16445L" : "4.94065645841246544176568792868221372e-324L");
