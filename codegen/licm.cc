@@ -411,18 +411,14 @@ struct Licm {
     if (!moved.n)
       return;
     hoisted = true;
-    bool merged = number(moved);
+    // the vregs merged into others live as those
     Vec<u32> gone;
-    // the vregs number() merged into others (moved definitions) live as those
-    if (merged) {
-      for (MInst& m : moved)
-        if (isVreg(m.r[0]) && rep(m.r[0]) != m.r[0])
-          gone.push(m.r[0] - VREG0);
-      for (u32 b = 0; b < f.blocks.n; b++)
-        for (u32 r : gone)
-          if (liveIn(b, r))
-            addLive(b, rep(r + VREG0) - VREG0);
-    }
+    number(moved, gone);
+    bool merged = gone.n != 0;
+    for (u32 b = 0; b < f.blocks.n; b++)
+      for (u32 r : gone)
+        if (liveIn(b, r))
+          addLive(b, rep(r + VREG0) - VREG0);
     // before the preheader's jump, at its source position
     for (MInst& m : moved) {
       m.line = pi[jt].line;
@@ -459,8 +455,8 @@ struct Licm {
   }
 
   // value numbering: a moved chain (the definitions of a vreg, besides
-  // scratch vregs nothing reads) equal to an earlier one gives way to it
-  RIVR_NOINLINE bool number(Vec<MInst>& moved) {
+  // scratch vregs nothing reads) equal to an earlier one gives way to it (gone)
+  RIVR_NOINLINE void number(Vec<MInst>& moved, Vec<u32>& gone) {
     Vec<u32> prev;  // a chain's previous definition
     Vec<u64> keys;
     Vec<u8> drop;
@@ -479,7 +475,6 @@ struct Licm {
     Vec<i32> heads;
     heads.assign(nbuk, -1);
     Vec<Ent> ents;
-    bool any = false;
     for (u32 i = 0; i < moved.n; i++) {
       VReg& x = v[moved[i].r[0] - VREG0];
       prev[i] = x.seen++ ? x.at : NO;
@@ -511,7 +506,8 @@ struct Licm {
       }
       for (u32 a = i; eq && a != NO; a = prev[a])
         drop[a] = 1;
-      any |= eq;
+      if (eq)
+        gone.push(moved[i].r[0] - VREG0);
     }
     u32 w = 0;
     for (u32 i = 0; i < moved.n; i++) {
@@ -520,7 +516,6 @@ struct Licm {
         moved[w++] = moved[i];
     }
     moved.resize(w);
-    return any;
   }
 
   // dominator-based value numbering of chains (Briggs, Cooper and Simpson,

@@ -1,0 +1,24 @@
+// the address of v8 taken in two blocks of a loop merges before the loop: what
+// reads it after the loop, there from the second block, takes the kept one
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+volatile u8 v8 = 3;
+volatile i32 v32 = 6;
+
+fn u32 f(u32 p) {
+    u32 h = 1;
+    isize n = 5;
+    while n > 0 {
+        n -= 1;
+        if ((v32 & 3) == 2)
+            h += p ^ (v8 as u32);
+        h = h * (if (((v8 as u32) ^ p) != p) (v32 as u32) else 3);
+    }
+    h = (h <<< 5) ^ (v8 as u32);
+    h * 7 + (v8 as u32)
+}
+
+fn isize main() {
+    printf("%u %u\n", f(v32 as u32), f(v8 as u32));
+    0
+}
