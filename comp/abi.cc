@@ -174,6 +174,15 @@ struct Abi {
     for (u32 k = 0; k < n; k++)
       p.pieces.push(piece(floatTy(s), (u8)s, false, k * s));
   }
+  // AAPCS64: n long doubles in halves, each in one register
+  RIVR_NOINLINE void quadPieces(u32 n, AbiPart& p, Vec<ArgLoc>& out, u32& r) {
+    for (u32 k = 0; k < 2 * n; k++) {
+      p.pieces.push(piece(IT_W, 8, false, 8 * k));
+      loc(out, false, true, r, 0);
+      out.back().high = k & 1;
+      r += k & 1;
+    }
+  }
   static u8 floatTy(u32 size) { return size == 2 ? (u8)IT_F16 : size == 4 ? (u8)IT_F32
                                                             : size > 8    ? (u8)IT_F128
                                                                           : (u8)IT_F64; }
@@ -313,6 +322,37 @@ struct Abi {
 
   // --- parameters ---
 
+  // a long double in halves where it is not passed as an aggregate of its size
+  bool extended(const AbiArg& a, AbiPart& p) {
+    if (M.cc == CC_ALPHA) {  // a record of one and _Complex too (GCC's modes)
+      indirect(p);
+      return true;
+    }
+    if (M.cc != CC_N64 && M.cc != CC_PPC32)
+      return false;
+    evenSlot(a);
+    if (M.cc == CC_PPC32 && fr >= 7)
+      fr = 8;
+    floatPieces(2, 8, p);
+    for (u32 k = 0; k < 2; k++)
+      if (M.cc == CC_N64)
+        slot(dw++, 8, true, -64, 8);
+      else
+        ppc32(IT_F64);
+    return true;
+  }
+
+  // the parts of a _Complex float as two arguments
+  RIVR_NOINLINE bool complexFloat(const AbiArg& a, AbiPart& p) {
+    if (!a.complex || a.size != 8 || a.leaves[0].kind != AK_FLOAT)
+      return false;
+    for (u32 k = 0; k < 2; k++) {
+      scalar(IT_F32, p);
+      p.pieces.back().off = 4 * k;
+    }
+    return true;
+  }
+
   RIVR_NOINLINE void param(const AbiArg& a, AbiPart& p) {
     if (a.count) {
       p.pieces.push(piece(IT_W, 8, false, 0));
@@ -324,6 +364,8 @@ struct Abi {
       scalar(a.ty, p);
       return;
     }
+    if ((a.extended || (M.cc == CC_ALPHA && !a.unions && (a.leaves.n == 1 || a.complex) && a.leaves[0].size == 16)) && extended(a, p))
+      return;
     switch (M.cc) {
     // 1, 2, 4 or 8 bytes in an integer register, others as a pointer to a copy
     case CC_MS_X64:
@@ -359,6 +401,10 @@ struct Abi {
     case CC_AAPCS64: {
       u32 s;
       if (u32 n = homogeneous(a, 4, s)) {
+        if (fr + n <= 8 && s == 16) {
+          quadPieces(n, p, sig.locs, fr);
+          return;
+        }
         if (fr + n <= 8) {
           floatPieces(n, s, p);
           for (u32 k = 0; k < n; k++)
@@ -411,13 +457,18 @@ struct Abi {
         return;
       }
       imageWords(a, p);
+      if (a.even)
+        g += g & 1;
       if (g >= 8 && a.align >= 16)
         st = (u32)alignUp(st, 16);
       for (u32 k = 0; k < p.pieces.n; k++)
         place(false);
       return;
     case CC_ELFV2: {
-      evenSlot(a);
+      if (!a.complex)
+        evenSlot(a);
+      if (complexFloat(a, p))
+        return;
       u32 s;
       if (u32 n = homogeneous(a, 8, s)) {
         // members beyond f13 in their doubleword's integer register (before a
@@ -493,7 +544,7 @@ struct Abi {
     case CC_ALPHA: {
       u32 s;
       // _Complex as two scalars, structures as their words
-      if (a.complex && homogeneous(a, 2, s)) {
+      if (a.complex && homogeneous(a, 2, s) && s <= 8) {
         floatPieces(2, s, p);
         for (u32 k = 0; k < 2; k++)
           slot(dw++, 6, true, -48, 8);
@@ -513,17 +564,41 @@ struct Abi {
         slot(dw++, 4, false, 0, 4);
       return;
     }
-    case CC_N64:
+    case CC_PPC32: {
+      if (!a.complex) {
+        indirect(p);
+        return;
+      }
+      // _Complex in the general registers or on the stack as a whole (GCC),
+      // two words aligned as a 64-bit integer
+      imageWords(a, p, 4);
+      u32 n = p.pieces.n;
+      if (n == 2) {
+        g += g & 1;
+        if (g + n > 8)
+          st = (u32)alignUp(st, 8);
+      }
+      if (g + n > 8)
+        g = 8;
+      for (u32 k = 0; k < n; k++)
+        ppc32(IT_W);
+      return;
+    }
+    case CC_N64: {
       // doubles filling a doubleword in the float register of their slot
       evenSlot(a);
+      const bool split = a.complex && a.size <= 16 && dw >= 7;  // GCC: its memory's words
+      if (!split && complexFloat(a, p))
+        return;
       for (u32 k = 0; k < words(a.size); k++) {
         bool d = false;
-        for (const AbiLeaf& l : a.leaves)
-          d |= l.field && !(l.in & 2) && l.kind == AK_FLOAT && l.size == 8 && l.off == 8 * k;
+        for (const AbiLeaf& l : a.leaves)  // (a long double's halves only in a _Complex)
+          d |= l.field && !(l.in & 2) && l.kind == AK_FLOAT && (l.size == 8 || a.complex) && !split && l.off / 8 <= k && 8 * k < l.off + l.size;
         p.pieces.push(piece(d ? (u8)IT_F64 : (u8)IT_W, 8, false, 8 * k));
         slot(dw++, 8, d, -64, 8);
       }
       return;
+    }
     case CC_SPARC64:
       if (a.size > 16) {
         indirect(p);
@@ -1069,6 +1144,10 @@ struct Abi {
 
   // registers of a returned aggregate, false for memory (sret)
   RIVR_NOINLINE bool retAggregate(const AbiArg& a, AbiPart& p) {
+    if (a.extended && (M.cc == CC_N64 || M.cc == CC_PPC32)) {
+      floatPieces(2, 8, p);
+      return true;
+    }
     switch (M.cc) {
     case CC_SYSV_X64: {
       // class COMPLEX_X87: the parts in st(0) and st(1)
@@ -1102,7 +1181,10 @@ struct Abi {
     case CC_IA64: {
       u32 s;
       if (u32 n = homogeneous(a, M.cc == CC_AAPCS64 ? 4 : 8, s)) {
-        floatPieces(n, s, p);
+        if (u32 r = 0; M.cc == CC_AAPCS64 && s == 16)
+          quadPieces(n, p, sig.rets, r);
+        else
+          floatPieces(n, s, p);
         return true;
       }
       if (a.size > (M.cc == CC_IA64 ? 32u : 16u))
@@ -1144,14 +1226,33 @@ struct Abi {
         imageWords(a, p);
         return true;
       }
+      if (a.size == 16 && a.leaves.n == 1) {
+        floatPieces(2, 8, p);  // a long double, in f0 and f1 (GCC, not the f2 of the N64 ABI)
+        return true;
+      }
       for (const AbiLeaf& l : a.leaves)
         p.pieces.push(piece(floatTy(l.size), l.size, false, l.off));
       return true;
     }
-    // _Complex in $f0 and $f1
-    case CC_ALPHA: {
+    // _Complex in %f0 and on (GCC)
+    case CC_SPARC32: {
       u32 s;
       if (!a.complex || !homogeneous(a, 2, s))
+        return false;
+      floatPieces(s == 16 ? 4 : 2, s == 16 ? 8 : s, p);
+      return true;
+    }
+    // _Complex as the words of its memory from r3 on (GCC)
+    case CC_PPC32:
+      if (!a.complex)
+        return false;
+      imageWords(a, p, 4);
+      return true;
+    // _Complex in $f0 and $f1, MIPS $f0 and $f2
+    case CC_O32:
+    case CC_ALPHA: {
+      u32 s;
+      if (!a.complex || !homogeneous(a, 2, s) || s > 8)
         return false;
       floatPieces(2, s, p);
       return true;
@@ -1255,7 +1356,7 @@ struct Abi {
       if (ret.nonTrivial || !(ret.multi ? retMulti(ret, sig.ret) : retAggregate(ret, sig.ret))) {
         sig.ret.pieces.clear();
         sig.sret = true;
-        sig.retPtr = M.cc == CC_SYSV_X64 || M.cc == CC_MS_X64 || M.cc == CC_O32 || M.cc == CC_N64 || M.cc == CC_I860 || M.cc == CC_I386;
+        sig.retPtr = M.cc == CC_SYSV_X64 || M.cc == CC_MS_X64 || M.cc == CC_O32 || M.cc == CC_N64 || M.cc == CC_I860 || M.cc == CC_I386 || M.cc == CC_ALPHA;
         if (M.cc == CC_I386)
           sig.pop = 4;
         sig.locFirst.push(sig.locs.n);
@@ -1318,6 +1419,8 @@ struct Abi {
     u32 ri = 0, rf = 0;
     vfp = 0;
     bool sparc = M.cc == CC_SPARC32 || M.cc == CC_SPARC64, at = M.cc == CC_SPARC64 && !ret.multi;
+    if (sig.rets.n)
+      return;
     if (sig.retPtr)
       loc(sig.rets, false, false, ri++, 0);
     // AVR: rivr's several results in r24, r22, r20, r18, the others' words
@@ -1347,10 +1450,11 @@ struct Abi {
       u32 r = fp ? rf++ : ri++;
       if (at)
         r = fp ? x.off / 4 : x.off / 8;
-      else if ((sparc || M.cc == CC_SH4) && fp)
+      else if ((sparc || M.cc == CC_SH4) && fp && !(M.cc == CC_SPARC32 && ret.complex && x.size == 4))
         r *= 2;
       loc(sig.rets, false, fp, r, 0);
       sig.rets.back().ptr = ret.ptr;
+      sig.rets.back().high = M.cc == CC_N64 && !ret.extended && ret.leaves.n == 1 && fp && r;
     }
   }
 };

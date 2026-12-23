@@ -425,6 +425,7 @@ struct Slot {
 struct ArgLoc {
   bool stack = false;
   bool fp = false, single = false, ptr = false, byte = false;
+  bool high = false;  // the upper 64 bits of a 128-bit float register, an integer word like the lower
   u16 reg = 0;
   i32 off = 0;
 };
@@ -447,7 +448,7 @@ struct CallSig {
   bool variadic = false;
 };
 inline bool operator==(const ArgLoc& a, const ArgLoc& b) {
-  return a.stack == b.stack && a.fp == b.fp && a.single == b.single && a.ptr == b.ptr && a.byte == b.byte &&
+  return a.stack == b.stack && a.fp == b.fp && a.single == b.single && a.ptr == b.ptr && a.byte == b.byte && a.high == b.high &&
          a.reg == b.reg && a.off == b.off;
 }
 inline bool operator!=(const ArgLoc& a, const ArgLoc& b) { return !(a == b); }

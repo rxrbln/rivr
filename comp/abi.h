@@ -32,6 +32,8 @@ struct AbiArg {
   bool unions = false;      // holds a union
   bool multi = false;       // several results: each in its own register, like arguments
   bool complex = false;     // C's _Complex
+  bool extended = false;    // no aggregate, but a long double in halves
+  bool even = false;        // from an even integer register on (RISC-V, in '...')
   bool nonTrivial = false;  // C++ non-trivial return: always via sret
   bool ptr = false;         // a pointer scalar
   bool count = false;       // the vector registers used by a call of '...' (x86-64: in al)

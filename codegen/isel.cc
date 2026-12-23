@@ -1760,8 +1760,7 @@ Inst* ISel::fmaArg(Inst* i, u32 k, u32& neg) {
 }
 
 bool ISel::sameLoc(const ArgLoc& a, const ArgLoc& b) {
-  return a.stack == b.stack && a.fp == b.fp && a.single == b.single && a.ptr == b.ptr && a.byte == b.byte && a.reg == b.reg &&
-         a.off == b.off;
+  return a == b;
 }
 
 bool ISel::escapes(Inst* x) {
