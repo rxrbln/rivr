@@ -76,7 +76,7 @@ static void usage() {
           "  --dump-ir     print SSA IR\n"
           "  --verify-ir   verify SSA IR invariants between passes\n"
           "  --branch-stats  with -fprofile-use: each branch's weight, taken share and\n"
-          "                static evidence on stderr (tests/bench/branchrates.awk)\n"
+          "                static evidence on stderr (tests/bench/branchfit.cc)\n"
           "  --verify-mir  check machine IR before and after register allocation\n"
           "  --dump-mir    print machine IR before register allocation\n"
           "  --target T    select a target (default: this host, else rv64)\n"

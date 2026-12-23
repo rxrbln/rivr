@@ -7079,6 +7079,13 @@ bool Opt::calls(Block* b) {
   return false;
 }
 
+bool Opt::stores(Block* b) {
+  for (Inst* i : b->insts)
+    if (!i->dead && (i->op == Op::Store || i->op == Op::VStore || isMemWrite(i->op)))
+      return true;
+  return false;
+}
+
 bool Opt::returns(Block* b) {
   Inst* t = b->term();
   return t && t->op == Op::Ret && t->imm != RET_NEVER;
@@ -7129,8 +7136,10 @@ void Opt::postDominators() {
   graphIntervals(ipdom, nb, pdomIn, pdomOut);
 }
 
-// Ball and Larus' heuristics, without those that profiles showed right or wrong by
-// program (integers against zero or a constant, stores); BH_PTR's and BH_NEG's rates measured
+// Ball and Larus' heuristics, each with the probability of the successor it predicts
+// (BH_PTR's and BH_NEG's measured). Integers against zero or a constant and stores are right
+// or wrong by program: without evidence (one half), computed only for --branch-stats, whose
+// output tests/bench/branchfit.cc fits rates to
 enum : u8 { BH_PTR,
             BH_CALL,
             BH_NEG,
@@ -7139,10 +7148,12 @@ enum : u8 { BH_PTR,
             BH_RET,
             BH_HEAD,
             BH_GUARD,
+            BH_ZERO,
+            BH_CONST,
+            BH_STORE,
             BH_N };
-static const char* const bhName[BH_N] = {"ptr", "call", "neg", "feq", "exit", "ret", "head", "guard"};
-// the probability of the successor each predicts
-static const double bhRate[BH_N] = {0.77, 0.78, 0.55, 0.84, 0.80, 0.72, 0.75, 0.62};
+static const char* const bhName[BH_N] = {"ptr", "call", "neg", "feq", "exit", "ret", "head", "guard", "zero", "const", "store"};
+static const double bhRate[BH_N] = {0.77, 0.78, 0.55, 0.84, 0.80, 0.72, 0.75, 0.62, 0.50, 0.50, 0.50};
 static const double LBH = 0.88;
 
 // per heuristic 1 where it predicts b's first successor, -1 the second, 0
@@ -7180,11 +7191,15 @@ bool Opt::branchEvidence(Block* b, i8* dir, double* q) {
     return (calls(x) || (y && dominates(x, y) && calls(y))) && !postdominates(x, b);
   };
   one(BH_CALL, call(s), call(o), false);
-  // integers less than or equal to zero; floats equal
-  if (c && !c->ptr && (c->op == Op::LtS || c->op == Op::LeS)) {
+  // integers equal to zero or a constant, less than or equal to zero; floats equal
+  if (c && !c->ptr && (c->op == Op::Eq || c->op == Op::Ne || c->op == Op::LtS || c->op == Op::LeS)) {
     Inst *x = c->args[0], *y = c->args[1];
-    bool zx = isC(x) && !x->imm && !isFloatTy(x->ty), zy = isC(y) && !y->imm && !isFloatTy(y->ty);
-    if (zy || zx)
+    bool kx = isC(x) && !isFloatTy(x->ty), ky = isC(y) && !isFloatTy(y->ty);
+    bool zx = kx && !x->imm, zy = ky && !y->imm;
+    if (c->op == Op::Eq || c->op == Op::Ne) {
+      if (M.branchStats && (kx || ky))
+        holds(zx || zy ? BH_ZERO : BH_CONST, c->op == Op::Ne);
+    } else if (zy || zx)
       holds(BH_NEG, zx);
   } else if (c && (c->op == Op::FEq || c->op == Op::FNe))
     holds(BH_FEQ, c->op == Op::FNe);
@@ -7197,6 +7212,8 @@ bool Opt::branchEvidence(Block* b, i8* dir, double* q) {
     return returns(x) || (y && returns(y));
   };
   one(BH_RET, ret(s), ret(o), false);
+  auto store = [&](Block* x) { return M.branchStats && stores(x) && !postdominates(x, b); };
+  one(BH_STORE, store(s), store(o), false);
   // loop headers and preheaders
   auto head = [&](Block* x) {
     Block* y = jumpsTo(x);
@@ -7645,7 +7662,7 @@ void Opt::loopForest() {
 // Each block's frequency per run of f (Wu and Larus, Algorithm 2): loops
 // from the innermost out, a header's frequency its entries' divided by one
 // less the probability that an iteration returns to it.
-void Opt::frequencies(Vec<double>& freq) {
+void Opt::frequencies(Vec<double>& freq, bool stats) {
   dominators();
   loopForest();
   postDominators();
@@ -7684,7 +7701,7 @@ void Opt::frequencies(Vec<double>& freq) {
       flow(f->blocks[k], head);
     // a body's many exit branches compound to few iterations (an interpreter's loop: 1.2):
     // without a profile a loop returns at least as often as the loop branch heuristic says
-    if (!f->pgoCounts.n && cyc[head->id] < LBH)
+    if (!f->pgoEntry && cyc[head->id] < LBH)
       cyc[head->id] = LBH;
     if (cyc[head->id] > most)
       cyc[head->id] = most;
@@ -7693,6 +7710,17 @@ void Opt::frequencies(Vec<double>& freq) {
   freq[0] = 1;
   for (Block* b : rpo)
     flow(b, nullptr);
+  // --branch-stats: a loop of profiled branches' weight, the share of its iterations that return, its blocks
+  for (u32 l = 0; stats && f->pgoEntry && l < loopParent.n; l++) {
+    Block* head = f->blocks[loopBlocks[l][0]];
+    bool known = true;
+    for (u32 k : loopBlocks[l]) {
+      Inst* t = f->blocks[k]->term();
+      known &= !t || t->op != Op::CondBr || t->aux;
+    }
+    if (known && freq[head->id] > 0)
+      fprintf(stderr, "lp %g %g %u\n", freq[head->id] * (double)f->pgoEntry, cyc[head->id], loopBlocks[l].n);
+  }
 }
 
 void Opt::layout() {
@@ -7700,7 +7728,7 @@ void Opt::layout() {
   if (nb < 3)
     return;
   Vec<double> freq;
-  frequencies(freq);
+  frequencies(freq, M.branchStats);
   // --branch-stats: each profiled branch's weight, its first successor's share, its evidence
   if (M.branchStats && f->pgoEntry)
     for (Block* b : rpo) {

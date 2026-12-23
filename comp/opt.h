@@ -730,6 +730,7 @@ struct Opt : OptEpochs {
   }
   bool inLoop(i32 l, Block* b) const { return inLoop(l, b->id); }
   static bool calls(Block* b);
+  static bool stores(Block* b);
   static bool returns(Block* b);
   static bool throws(Block* b);
   static Block* jumpsTo(Block* b);
@@ -762,7 +763,7 @@ struct Opt : OptEpochs {
     for (Block* p : H->preds)
       (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
   }
-  void frequencies(Vec<double>& freq);
+  void frequencies(Vec<double>& freq, bool stats = false);
   void layout();
   Inst* make(Op op, Inst* a, Inst* b, Block* bb, const Loc& loc);
   static void putAt(Block* b, u32 j, Inst* x) { b->insts.insert(j, x); }

@@ -981,8 +981,7 @@ Working end to end on all targets:
   jump. A successor that throws stays 1/2^20. The IR listing shows each
   branch's permille (`condbr %3, b3, b1 p160`; `tests/opt/branchprob.rv`).
   The rates were checked against profiles (`-fprofile-use --branch-stats`
-  prints each profiled branch's weight, taken share and evidence,
-  `tests/bench/branchrates.awk` sums the hit rates) of bzip2, Lua, PCRE2,
+  prints each profiled branch's weight, taken share and evidence) of bzip2, Lua, PCRE2,
   SQLite and zstd compressing and decompressing, 12,300 branches. Weighted
   by executions, per program: integers equal to a constant unequal 8% to
   98% of the time (Lua's type tags are equal), integers against zero 2% to
@@ -993,7 +992,32 @@ Working end to end on all targets:
   rates, the others confirm the published ones. All combined missed 39.5%
   of the executed branches without a back edge; a perfect static
   prediction misses 9%. Rates fitted for the fewest misses did not hold
-  for a program left out. Block frequencies follow Wu and Larus'
+  for a program left out. A fit by method instead of by trial:
+  `tests/bench/branchcorpus.sh` profiles the 131 tool ports under their
+  drivers and the benchmark tests (305,000 branches with evidence), and
+  `tests/bench/branchfit.cc` fits the rates as a logistic regression
+  (combining by Dempster-Shafer adds log-odds, so the rates of maximum
+  likelihood are its weights; rates from a corpus as Calder et al., TOPLAS
+  1997), each program weighing the same, with a ridge penalty picked by
+  cross-validation over programs, and reports the loss on programs not
+  fitted on. On the rivr programs the fit is stable over the folds (call
+  0.70, loop exit 0.81, return 0.63, loop header 0.64, guard 0.62, zero
+  0.63, constant 0.57, store 0.57, sign 0.56, pointer 0.44, loop branch
+  0.93) and misses 18.0% of the runs at 0.620 bits per run, the table above
+  19.0% at 0.652, the published constants 19.5% at 0.688, a perfect static
+  prediction 8.3%. It does not carry over to C: the five C programs with
+  those rates run 1.3% to 2.0% more instructions (PCRE2, SQLite, zstd; zstd
+  decompressing 49% more taken branches), and a fit of both languages
+  weighing the same, no better than the table on programs left out (0.732
+  bits either way), costs them the same, while Dhrystone gains 2.4% and
+  Richards 14% of its taken branches with either. Five C programs do not
+  determine rates (pointers unequal 77% there, 59% in the tools; integers
+  unequal to a constant 18% and 58%), so the table stays; integers against
+  zero or a constant and stores are computed for `--branch-stats` only, as
+  candidates. The loops' measured cyclic probabilities ("lp" lines): a
+  median of 0.60 by loop but 0.996 by the weight of the headers, 0.89 at
+  the lower quartile of the weight, which is the floor below. Block
+  frequencies follow Wu and Larus'
   Algorithm 2 instead of a header's times 8: loops from the innermost
   out, a header's frequency its entries' divided by one less the
   probability that an iteration returns to it (at most 4096), so a
