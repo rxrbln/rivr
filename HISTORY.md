@@ -8804,13 +8804,17 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   `bla`); dual-instruction mode only for single block `bla`
   loops of one-word instructions; the pipelined loops fuse loop-invariant
   `FMUL` + `FADD`/`FSUB` into dual-operation `pfam`/`pfsm` (`r2p1`/`r2s1`
-  with KR), but do not use `pfld` (bypasses the write-back data cache on
-  i860XR, unsound for dirty arrays), `KI`/`T` dual-op paths, or the bypass
+  with KR), but do not use `pfld` (it reads the data cache on a hit and
+  only does not fill it on a miss, PRM 5-4: a candidate for long streams, to
+  be measured on the machine), `KI`/`T` dual-op paths, or the bypass
   of a popped result into its consumer; a
   recurrence through a pipelined unit keeps that unit scalar; loops with
   indexed or non-affine stores stay unpipelined; division and square root are calls
   of correct but long helpers (the `frcp`/`frsqr` estimates could start
-  them). Not run on the real machine.
+  them). Not run on the real machine. Next, by estimated benefit:
+  autoincrement in pipelined loops (daxpy 19 to 13 pairs), dual mode for
+  straight-line code, a two-slot machine for the shared list scheduler (half
+  of the dual pairs have `d.fnop` as their FP half), reductions by `m12apm`.
 - JIT, current scope:
   - It runs a whole program: there are no calls from rivr into host
     functions, and functions are not compiled one at a time.
@@ -8839,6 +8843,12 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - IA-64, current scope: no DWARF call frames or variable
   locations (line rows only); no vector compares or f64 lanes; the
   scheduler crosses blocks only within superblocks (no hyperblocks).
+  Half of the instruction groups of the integer kernels hold one or two
+  instructions: dependences and branches limit them, not the ports. Next:
+  predicate pairs of pipelined loops allocated by their live rows
+  (`swpBuildRegDeps` has 5 static ones and gives up on loops with more
+  compares, as scimark's Monte Carlo loop, half of its modelled cycles), then
+  hyperblocks formed on the IR (Mahlke et al., MICRO 1992).
 - Alpha, current scope: objects (GNU ld) and the JIT on an Alpha host are
   untested, there is neither here; calls reach 4 MB (`bsr`); no
   scheduling, so trap shadows often end at the next float instruction's
