@@ -3907,94 +3907,6 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
   }
 }
 
-// Erase spill stores to spill slots (>= first) that no instruction in the function reads.
-static RIVR_NOINLINE void deadSpillStores(MFunc& f, Target& T, u32 first) {
-  if (first >= f.slots.n)
-    return;
-  u32 ns = f.slots.n - first;
-  Vec<u8> read;
-  read.assign(ns, 0);
-  for (const MBlock& mb : f.blocks)
-    for (MInst m : mb.insts) {
-      i32 s = slotOf(f, m, first);
-      if (s >= 0 && spillStoreReg(T, m) < 0)
-        read[(u32)s - first] = 1;
-    }
-  bool anyUnread = false;
-  for (u32 k = 0; k < ns; k++)
-    if (!read[k]) {
-      anyUnread = true;
-      break;
-    }
-  if (!anyUnread)
-    return;
-  for (MBlock& mb : f.blocks) {
-    u32 w = 0;
-    for (u32 k = 0; k < mb.insts.n; k++) {
-      const MInst& m = mb.insts[k];
-      i32 s = slotOf(f, m, first);
-      if (s >= 0 && !read[(u32)s - first] && spillStoreReg(T, m) >= 0)
-        continue;
-      mb.insts[w++] = m;
-    }
-    mb.insts.n = w;
-  }
-}
-
-// Sink v_res <- RET_REG past immediately following ARG_REG <- v_arg copies so
-// dead arguments do not interfere with the call result across a subsequent call.
-static RIVR_NOINLINE void sinkPostCallCopies(MFunc& f, Target& T) {
-  auto aliases = [&](u32 a, u32 b) { return T.ri.overlaps(a, b); };
-  Vec<u32>& uses = rsc.us;
-  Vec<u32>& defs = rsc.ds;
-  for (MBlock& mb : f.blocks) {
-    Vec<MInst>& is = mb.insts;
-    bool clob = false;
-    for (u32 i = is.n; i-- > 0;) {
-      MInst& m = is[i];
-      u32 d, s;
-      if ((m.flags & MF_DBG) || m.pred || !T.isCopy(m, d, s) || !isVreg(d) || isVreg(s))
-        continue;
-      uses.clear();
-      defs.clear();
-      instOperands(T, f, m, uses, defs, clob);
-      if (clob || defs.n != 1 || defs[0] != d || uses.n != 1 || uses[0] != s)
-        continue;
-      u32 j = i + 1, last = i;
-      while (j < is.n) {
-        MInst& mj = is[j];
-        if (mj.flags & MF_DBG) {
-          j++;
-          continue;
-        }
-        u32 jd, js;
-        if (mj.pred || !T.isCopy(mj, jd, js) || isVreg(jd) || !isVreg(js) || js == d || aliases(jd, s))
-          break;
-        uses.clear();
-        defs.clear();
-        instOperands(T, f, mj, uses, defs, clob);
-        if (clob)
-          break;
-        bool ok = true;
-        for (u32 u : uses)
-          ok &= u != d && (isVreg(u) || !aliases(u, s));
-        for (u32 df : defs)
-          ok &= df != d && (isVreg(df) || !aliases(df, s));
-        if (!ok)
-          break;
-        last = j;
-        j++;
-      }
-      if (last > i) {
-        MInst tmp = is[i];
-        for (u32 k = i; k < last; k++)
-          is[k] = is[k + 1];
-        is[last] = tmp;
-      }
-    }
-  }
-}
-
 // Values that live on both sides of the frame's blocks (frameBlocks) are
 // another vreg within: outside they stay in caller-saved registers.
 static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
@@ -4132,7 +4044,6 @@ static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
 }
 
 void regalloc(MFunc& f, Target& T, SpillStats* stats) {
-  sinkPostCallCopies(f, T);
   shrinkWrapSplit(f, T);
   deadDefs(f, T);
   Split& sp = rsc.sp;
@@ -4159,7 +4070,6 @@ void regalloc(MFunc& f, Target& T, SpillStats* stats) {
     coalesceSlots(f, T, first);
   moveSpills(f, T, first, asc.bfreq);
   redundantReloads(f, T, first);
-  deadSpillStores(f, T, first);
   if (stats && first < f.slots.n)
     for (const MBlock& b : f.blocks)
       for (const MInst& m : b.insts) {

@@ -272,7 +272,6 @@ struct Opt : OptEpochs {
   static bool sameOp(Inst* x, Inst* y);
   static void moveToEnd(Inst* i, Block* B);
   void hoistCommon();
-  void sinkCommon();
 
   // --- SSA repair ---
 
@@ -361,7 +360,6 @@ struct Opt : OptEpochs {
   // copy of the block, which folds to a jump. Loop headers stay, their
   // shape is the vectorizer's and loop rotation's.
   void thread();
-  void splitCallExit();
   void threadEdge(Block* T, u32 k, Block* S);
 
   // --- increments that cannot wrap ---
