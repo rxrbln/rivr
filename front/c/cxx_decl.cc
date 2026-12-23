@@ -824,6 +824,87 @@ void CParser::cxxDefinedHere(CxxFunc* cf) {
   cxxEmitThunks(cf);
 }
 
+// whether m, a member of s or an anonymous part of it, has an initializer in inits
+static bool isNamed(const Member_& m, const Vec<CParser::CxxMemInit>& inits) {
+  if (m.name) {
+    for (const CParser::CxxMemInit& mi : inits)
+      if (!mi.cls && mi.name == m.name)
+        return true;
+    return false;
+  }
+  if (m.ty->plain()->kind == Type::Struct)
+    for (const Member_& x : ((CStruct*)m.ty->plain()->sd)->members)
+      if (isNamed(x, inits))
+        return true;
+  return false;
+}
+
+// whether the member m of the union u is the one that inits, else a default initializer, make active
+bool CParser::cxxInitializes(const CStruct* u, const Member_& m, const Vec<CxxMemInit>& inits) {
+  if (isNamed(m, inits))
+    return true;
+  for (const Member_& x : u->members)
+    if (isNamed(x, inits))
+      return false;
+  return true;
+}
+
+// the member mb of obj, or those of an anonymous one, by inits, default initializers and constructors
+void CParser::cxxInitMember(const Member_& mb, Expr* obj, bool inUnion, const Vec<CxxMemInit>& inits, Vec<Stmt*>& out, const Loc& l) {
+  Type* t = mb.ty->plain();
+  if (!mb.name) {
+    if (mb.isBit || t->kind != Type::Struct)
+      return;
+    const CStruct* anon = (CStruct*)t->sd;
+    Expr* part = field(obj, mb.ty, mb.off, l);
+    for (const Member_& x : anon->members)
+      if (!anon->isUnion || cxxInitializes(anon, x, inits))
+        cxxInitMember(x, part, inUnion || anon->isUnion, inits, out, l);
+    return;
+  }
+  const CxxMemInit* found = nullptr;
+  for (const CxxMemInit& mi : inits)
+    if (!mi.cls && mi.name == mb.name) {
+      found = &mi;
+      break;
+    }
+  Expr* fld = memberField(obj, mb, l);
+  if (found) {
+    if (mb.isRef) {
+      if (found->args.n != 1)
+        cError(found->loc, "reference member '%s' requires one initializer", S(mb.name));
+      Expr* rptr = cxxBindRef(found->args[0], mb.ty, mb.isConst, out, found->loc, mb.isRvalRef);
+      out.push(store(fld, rptr));
+    } else if (mb.ty->plain()->kind == Type::Struct) {
+      if (!found->args.n)
+        cxxValueInit((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), found->loc, out);
+      cxxConstruct((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), const_cast<Vec<Expr*>&>(found->args), found->loc, out, mb.overlaps, found->braced);
+    } else if (mb.ty->plain()->kind == Type::Array) {
+      Expr* lit = mk(EK::ArrayLit, t->unqual(), found->loc);
+      if (found->tok) {
+        TokPos sv = savePos();
+        at = found->tok;
+        Type* aty = mb.ty;
+        lit = initializer(aty, found->loc, &out);
+        restorePos(sv);
+      } else {
+        Vec<Expr*> es;
+        for (Expr* a : found->args)
+          es.push(t->elem->plain()->kind == Type::Struct ? a : convert(a, t->elem, "member initializer"));
+        lit->args = A.slice(es);
+      }
+      cxxInitAs(fld, lit, found->loc, out);
+    } else {
+      Expr* iv = found->args.n ? convert(found->args[0], mb.ty, "member initializer") : zero(mb.ty, found->loc);
+      out.push(store(fld, iv));
+    }
+  } else if (mb.defInitTok) {
+    cxxEmitMemberDefInit(mb, fld, out, l);
+  } else if (!inUnion && !mb.isRef && (t->kind == Type::Struct || t->kind == Type::Array)) {
+    cxxConstructMember(t, fld, out, l);
+  }
+}
+
 void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
   Func* f = cxxPartFn(cf);
   Extern* x = f->pub ? ext(f->name) : nullptr;
@@ -958,6 +1039,14 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
         CxxMemInit mi;
         mi.loc = loc();
         cxxMemInitName(cf->owner, mi);
+        u64 off = 0;
+        const Member_* mb = mi.cls ? nullptr : cxxFindField(cf->owner, mi.name, off);
+        if (k() == T_LBRACE && mb && !mb->isRef && mb->ty->plain()->kind == Type::Array) {
+          mi.tok = at;
+          skipBraces();
+          minits.push(std::move(mi));
+          continue;
+        }
         bool braced = accept(T_LBRACE);
         if (!braced)
           expect(T_LPAREN);
@@ -1100,96 +1189,11 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
       cxxInitVptrs(cf->owner, thisVar, prologue, cf->loc);
       // 3. Initialize members in declaration order
       for (const Member_& mb : cf->owner->members) {
-        if (!mb.name) {
-          if (mb.ty->plain()->kind == Type::Struct) {
-            CStruct* anon = (CStruct*)mb.ty->plain()->sd;
-            for (const Member_& sub : anon->members) {
-              const CxxMemInit* sfound = nullptr;
-              for (const CxxMemInit& mi : minits)
-                if (!mi.cls && mi.name == sub.name) {
-                  sfound = &mi;
-                  break;
-                }
-              if (!sub.name && sub.isBit)
-                continue;
-              Expr* sfld = sub.isBit ? bitMember(field(nameOf(thisVar, cf->loc), mb.ty, mb.off, cf->loc), sub, false, cf->loc)
-                                     : field(nameOf(thisVar, cf->loc), sub.ty, mb.off + sub.off, cf->loc);
-              if (sfound) {
-                if (sub.ty->plain()->kind == Type::Struct) {
-                  cxxConstruct((CStruct*)sub.ty->plain()->sd, addrOf(sfld, types.ptr(sub.ty->plain())),
-                               const_cast<Vec<Expr*>&>(sfound->args), sfound->loc, prologue, false, sfound->braced);
-                } else {
-                  Expr* iv = sfound->args.n ? convert(sfound->args[0], sub.ty, "member initializer") : zero(sub.ty, sfound->loc);
-                  prologue.push(store(sfld, iv));
-                }
-              } else if (sub.defInitTok) {
-                cxxEmitMemberDefInit(sub, sfld, prologue, cf->loc);
-              }
-            }
-          }
+        if ((mb.name && isSynthMember(mb.name)) || (cf->owner->isUnion && !cxxInitializes(cf->owner, mb, minits)))
           continue;
-        }
-        if (isSynthMember(mb.name))
+        cxxInitMember(mb, nameOf(thisVar, cf->loc), cf->owner->isUnion, minits, prologue, cf->loc);
+        if (!mb.name)
           continue;
-        const CxxMemInit* found = nullptr;
-        for (const CxxMemInit& mi : minits)
-          if (!mi.cls && mi.name == mb.name) {
-            found = &mi;
-            break;
-          }
-        Expr* fld = memberField(nameOf(thisVar, cf->loc), mb, cf->loc);
-        if (found) {
-          if (mb.isRef) {
-            if (found->args.n != 1)
-              cError(found->loc, "reference member '%s' requires one initializer", S(mb.name));
-            Expr* rptr = cxxBindRef(found->args[0], mb.ty, mb.isConst, prologue, found->loc, mb.isRvalRef);
-            prologue.push(store(fld, rptr));
-          } else if (mb.ty->plain()->kind == Type::Struct) {
-            if (!found->args.n)
-              cxxValueInit((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), found->loc, prologue);
-            cxxConstruct((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), const_cast<Vec<Expr*>&>(found->args), found->loc, prologue, mb.overlaps, found->braced);
-          } else if (mb.ty->plain()->kind == Type::Array) {
-            Type* aty = mb.ty->plain();
-            Type* ety = aty->elem->plain();
-            Vec<Stmt*> bs;
-            Var* built = cxxUndo(fld, found->loc, bs);
-            for (u64 ai = 0; ai < aty->len; ai++) {
-              Expr* ef = index(memberField(nameOf(thisVar, cf->loc), mb, cf->loc), num(ai, types.ti64, found->loc), found->loc);
-              if (ai < found->args.n) {
-                Expr* a = found->args[(u32)ai];
-                if (a->k == EK::Block && !a->st && a->ty->kind == Type::Void) {
-                  TokPos sv = savePos();
-                  at = (u32)a->ival;
-                  a = cxxBracedExpr(ety, a->loc);
-                  restorePos(sv);
-                  bs.push(store(ef, a));
-                } else if (ety->kind == Type::Struct) {
-                  Vec<Expr*> ea;
-                  ea.push(a);
-                  cxxConstruct((CStruct*)ety->sd, addrOf(ef, types.ptr(ety)), ea, found->loc, bs);
-                } else {
-                  bs.push(store(ef, convert(a, ety, "member initializer")));
-                }
-              } else if (cxxNeedsMemberCtor(ety)) {
-                cxxConstructMember(ety, ef, bs, found->loc);
-              } else {
-                bs.push(store(ef, zero(ety, found->loc)));
-              }
-              if (built)
-                bs.push(store(nameOf(built, found->loc), num(ai + 1 < aty->len ? ai + 1 : 0, tuintptr(), found->loc)));
-            }
-            prologue.push(mkS(SK::Block, found->loc));
-            prologue.back()->body = A.slice(bs);
-          } else {
-            Expr* iv = found->args.n ? convert(found->args[0], mb.ty, "member initializer") : zero(mb.ty, found->loc);
-            prologue.push(store(fld, iv));
-          }
-        } else if (mb.defInitTok) {
-          cxxEmitMemberDefInit(mb, fld, prologue, cf->loc);
-        } else if (!cf->owner->isUnion && !mb.isRef &&
-                   (mb.ty->plain()->kind == Type::Struct || mb.ty->plain()->kind == Type::Array)) {
-          cxxConstructMember(mb.ty->plain(), fld, prologue, cf->loc);
-        }
         subobjIdx++;
         if (ctorOk && !cf->owner->isUnion && !mb.isRef && cxxNeedsMemberDtor(mb.ty->plain())) {
           Vec<Stmt*> ds;
@@ -1498,27 +1502,8 @@ void CParser::cxxEmitSynthCtorBody(CStruct* d, CxxFunc* cf, CxxFunc* by, CStruct
       decltype(next)& f;
       ~Next() { f(); }
     } after{next};
-    if (!mb.name) {
-      if (mb.ty->plain()->kind == Type::Struct) {
-        CStruct* anon = (CStruct*)mb.ty->plain()->sd;
-        for (const Member_& sub : anon->members)
-          if (sub.defInitTok) {
-            Expr* sfld = sub.isBit ? bitMember(field(nameOf(tv, d->loc), mb.ty, mb.off, d->loc), sub, false, d->loc)
-                                   : field(nameOf(tv, d->loc), sub.ty, mb.off + sub.off, d->loc);
-            cxxEmitMemberDefInit(sub, sfld, ss, d->loc);
-          }
-      }
-      continue;
-    }
-    if (isSynthMember(mb.name))
-      continue;
-    if (mb.defInitTok) {
-      Expr* fld = memberField(nameOf(tv, d->loc), mb, d->loc);
-      cxxEmitMemberDefInit(mb, fld, ss, d->loc);
-    } else if (!d->isUnion && !mb.isRef && (mb.ty->plain()->kind == Type::Struct || mb.ty->plain()->kind == Type::Array)) {
-      Expr* fld = field(nameOf(tv, d->loc), mb.ty, mb.off, d->loc);
-      cxxConstructMember(mb.ty->plain(), fld, ss, d->loc);
-    }
+    if (!mb.name || !isSynthMember(mb.name))
+      cxxInitMember(mb, nameOf(tv, d->loc), d->isUnion, {}, ss, d->loc);
   }
   if (built)
     ss.push(store(nameOf(built, d->loc), num(0, tuintptr(), d->loc)));
@@ -3604,13 +3589,7 @@ void CParser::cxxInitAs(Expr* dst, Expr* e, const Loc& l, Vec<Stmt*>& to) {
   Type* t = dst->ty->plain();
   bool lit = e->k == EK::ArrayLit || e->k == EK::StructLit;
   auto plain = [&](Expr* d, Expr* x) {
-    if (x->k == EK::ArrayLit || x->k == EK::StructLit) {
-      Var* tmp = newVar(strtab.internf("__sinit_%u", statics++), d->ty, l);
-      tmp->mem = true;
-      out.push(let(tmp, x, l));
-      x = nameOf(tmp, l);
-    }
-    out.push(store(d, x));
+    out.push(x->k == EK::ArrayLit || x->k == EK::StructLit ? initStore(d, x) : store(d, x));
   };
   if (!cxxByCtor(t)) {
     plain(dst, e);

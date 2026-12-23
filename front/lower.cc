@@ -1755,16 +1755,18 @@ struct Lower {
         m->ty = IT_VOID;
         break;
       }
+      bool any = !vol && (M.features & FT_MISALIGNED);
       u32 s = wb;
-      while (s > 1 && (s > al || lo % s || lo + s > hi))
+      while (s > 1 && ((!any && (s > al || lo % s)) || lo + s > hi))
         s /= 2;
-      if (s == wb && hi - lo > 64) {
-        u64 n = (hi - lo) / wb * wb;
-        zeroMem(p, (u32)n, vol);
+      bool mis = s > al || lo % s;
+      if ((any || s == wb || s == al) && hi - lo > 64) {
+        u64 n = (hi - lo) / s * s;
+        zeroMem(p, (u32)n, vol, s, mis);
         lo += n;
         continue;
       }
-      store(p, cnst(0), s, vol);
+      store(p, cnst(0), s, vol, TC_ANY, mis);
       lo += s;
     }
   }
@@ -1925,8 +1927,7 @@ struct Lower {
       scoped.resize(k);
   }
   // word sized stores, slot sizes are multiples of 8
-  RIVR_NOINLINE void zeroMem(Inst* a, u32 size, bool vol) {
-    u32 wb = M.wordBits / 8;
+  RIVR_NOINLINE void zeroMem(Inst* a, u32 size, bool vol, u32 wb, bool mis = false) {
     if (!vol && size > 64 && wantMemOp(M, Op::MemSet, (i64)size)) {
       memSync();
       mem.clear();
@@ -1941,7 +1942,7 @@ struct Lower {
       for (u32 o = 0; o < size; o += wb) {
         Inst* p = bin(Op::Add, a, cnst(o));
         Inst* z = cnst(0);
-        store(p, z, wb, vol);
+        store(p, z, wb, vol, TC_ANY, mis);
       }
       return;
     }
@@ -1954,7 +1955,7 @@ struct Lower {
     cur = body;
     Inst* p = readVar(pv, body);
     Inst* z = cnst(0);
-    store(p, z, wb, vol);
+    store(p, z, wb, vol, TC_ANY, mis);
     Inst* q = bin(Op::Add, p, cnst(wb));
     writeVar(pv, cur, q);
     condbr(emit(Op::LtU, q, end), body, exit);
@@ -2712,7 +2713,7 @@ struct Lower {
 
   // store a struct expression into an unaliased destination at dst (aligned to al)
   RIVR_NOINLINE void storeStruct(Inst* dst, Expr* e, Type* t, u32 al, bool dstUnion = false) {
-    if (e->k == EK::StructLit)
+    if (e->k == EK::StructLit || e->k == EK::ArrayLit)
       storeLit(dst, e, t, al, dstUnion);
     else if (e->k == EK::Ctor)
       constructAt(dst, e, al);
@@ -3036,7 +3037,7 @@ struct Lower {
         } else if (v->inRet) {
           zeroRange(sretPtr, 0, v->ty->size(), v->ty->align(), v->ty->anyVol());
         } else if (v->ty->kind == Type::Array || v->ty->kind == Type::Struct) {
-          zeroMem(slotAddr(v), f->slots[slotOf[v->id]].size, v->ty->anyVol());
+          zeroMem(slotAddr(v), f->slots[slotOf[v->id]].size, v->ty->anyVol(), M.wordBits / 8);
         } else {
           // a scalar: one zero of its type, like its other stores
           Inst* z = v->ty->isFloat() ? fcnst(0, ity(v->ty)) : icnst(0, ity(v->ty));
@@ -3107,7 +3108,7 @@ struct Lower {
         writeVar(l->var->id, cur, val);
         dbgValue(l->var->id, val);
       } else if (s->ctor) {
-        storeStruct(addr(l), s->e, l->ty, l->ty->align());
+        storeStruct(addr(l), s->e, l->ty, l->ty->align(), inUnion(l));
       } else if (l->ty->kind == Type::Struct || l->ty->kind == Type::Array) {
         Inst* src = addr(s->e);
         copyMem(addr(l), src, l->ty, s->e->ty, inUnion(l), inUnion(s->e));

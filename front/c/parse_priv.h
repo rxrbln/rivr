@@ -3575,9 +3575,12 @@ struct CParser {
     Sym name = 0;
     CStruct* cls = nullptr;  // a base class or, delegating, the class itself
     bool braced = false;
+    u32 tok = 0;  // the list of an array, parsed with its type
     Vec<Expr*> args;
     Loc loc;
   };
+  static bool cxxInitializes(const CStruct* u, const Member_& m, const Vec<CxxMemInit>& inits);
+  void cxxInitMember(const Member_& mb, Expr* obj, bool inUnion, const Vec<CxxMemInit>& inits, Vec<Stmt*>& out, const Loc& l);
   void cxxDefineFunc(CxxFunc* cf, bool hasInitList = false);
   void cxxDefinedHere(CxxFunc* cf);
   void cxxMemInitName(CStruct* d, CxxMemInit& mi);
