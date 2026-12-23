@@ -126,7 +126,7 @@ cpu_models() {
 		arm64) echo "armv8.2/cortex-a76" ;;
 		arm) echo "armv7/cortex-a9" ;;
 		rv64) echo "+xtheadba+xtheadbb+xtheadcondmov+xtheadmac+xtheadmemidx+xtheadfmemidx/thead-c906" ;;
-		rv32) echo "-d-f/rv32i,m=true,a=true,c=true" ;;
+		rv32) echo "-d-f/rv32i,m=true,a=true,c=true,zicsr=true" ;;
 		sparc) echo "ultrasparc3/Sun-UltraSparc-IIIi/qemu-sparc32plus" ;;
 		sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
 		bfin) echo "-wa245-wa371-wa426-wa506/" ;;
@@ -142,7 +142,7 @@ cpu_models() {
 	mips|mipsel) echo "r4000/ r5000/ mips32/ mips32r2/ r10000/" ;;
 	mips64|mips64el) echo "r5000/ r10000/" ;;
 	rv64) echo "rva23/ +xtheadba+xtheadbb+xtheadcondmov+xtheadmac+xtheadmemidx+xtheadfmemidx/thead-c906" ;;
-	rv32) echo "-d-f/rv32i,m=true,a=true,c=true -d/rv32i,m=true,a=true,f=true,c=true -c-m/rv32i,a=true,f=true,d=true" ;;
+	rv32) echo "-d-f/rv32i,m=true,a=true,c=true,zicsr=true -d/rv32i,m=true,a=true,f=true,c=true -c-m/rv32i,a=true,f=true,d=true" ;;
 	arm64) echo "cortex-a53/cortex-a53 cortex-a55/cortex-a55 armv8.2/cortex-a76 armv9/neoverse-n2" ;;
 	arm) echo "armv6/arm1176 armv7/cortex-a9 cortex-a7/cortex-a7 cortex-a53/max" ;;
 	sparc) echo "ultrasparc/TI-UltraSparc-II,-vis2/qemu-sparc32plus ultrasparc3/Sun-UltraSparc-IIIi/qemu-sparc32plus" ;;
