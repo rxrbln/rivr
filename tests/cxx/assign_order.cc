@@ -67,6 +67,12 @@ B& gb() {
   return b;
 }
 
+int set(int& x, int v) {
+  x = v;
+  return 2;
+}
+char str[8];
+
 int main() {
   int i = 0;
   ar[i++] = i;
@@ -101,6 +107,24 @@ int main() {
   (i = 3) = 4;
   I(i);
   d.v = 50;
+  NL;
+  int x = 5;
+  x += set(x, 10);
+  I(x);
+  x -= x++;
+  I(x);
+  ar[1] = 3;
+  ar[1] *= set(ar[1], 7);
+  I(ar[1]);
+  double f = 2;
+  f /= (f = 8);
+  I((int)f);
+  char* s = str;
+  s += (s = str + 2, 1);
+  I((int)(s - str));
+  w.x = 1;
+  w.x |= set(w.x, 4);
+  I(w.x);
   NL;
   return 0;
 }

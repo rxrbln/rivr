@@ -477,11 +477,12 @@ static bool isPlace(const Expr* e) {
   return e->k == EK::Name || (e->k == EK::Deref && e->a->k == EK::Name && e->a->var && !e->a->var->mut);
 }
 
-// [expr.ass]/1, C++17: the right operand r is sequenced before l; into ss where that matters
-Expr* CParser::cxxRightFirst(Expr* l, Expr* r, Vec<Stmt*>& ss) {
+// [expr.ass]/1, C++17: the right operand r is sequenced before l; into ss where that matters;
+// reads: l's value is an operand, too
+Expr* CParser::cxxRightFirst(Expr* l, Expr* r, Vec<Stmt*>& ss, bool reads) {
   bool cls = l->ty->kind == Type::Struct;
   if (cxxStd < 2017 || unevalDepth || r->ty->kind == Type::Void || r->k == EK::Int || r->k == EK::Float || r->k == EK::Null || r->k == EK::Str ||
-      isFnName(r) || !(changes(l) || (changes(r) && !isPlace(l))))
+      isFnName(r) || !(changes(l) || (changes(r) && ((reads && !cls) || !isPlace(l)))))
     return r;
   if (r->ty->kind != Type::Struct && !(cls && isLval(r))) {
     Var* v = newVar(strtab.internf("__right_%u", statics++), rv(r)->ty->unqual(), r->loc);
@@ -536,7 +537,7 @@ Expr* CParser::assignWith(u16 op, Expr* l, Expr* r, const Loc& at_) {
   Vec<Stmt*> first;
   auto after = [&](Expr* x) { return first.n ? seq(first, x) : x; };
   if (cxx)
-    r = cxxRightFirst(l, r, first);
+    r = cxxRightFirst(l, r, first, op != T_ASSIGN);
   if (op == T_ASSIGN) {
     if (cxx) {
       if (Expr* ov = cxxTryAssignOp(l, r, at_))

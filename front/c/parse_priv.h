@@ -2695,7 +2695,7 @@ struct CParser {
     return e;
   }
   Expr* cxxBracedExpr(Type* rt, const Loc& l, Vec<Stmt*>* keep = nullptr);
-  Expr* cxxRightFirst(Expr* l, Expr* r, Vec<Stmt*>& ss);
+  Expr* cxxRightFirst(Expr* l, Expr* r, Vec<Stmt*>& ss, bool reads);
   Expr* assignment();
   Expr* assignWith(u16 op, Expr* l, Expr* r, const Loc& at_);
   static u16 assignedOp(u16 op);
