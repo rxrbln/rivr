@@ -3590,7 +3590,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
     u32 par = 0;
     while (scan < toks.n && toks[scan].k != T_LBRACE) {
       u16 tk = toks[scan].k;
-      if ((tk == T_LPAREN || tk == T_ASSIGN || tk == T_SEMI) && par == 0) {
+      if ((tk == T_LPAREN || tk == T_ASSIGN || tk == T_SEMI || tk == T_LBRACK) && par == 0) {
         // Check if the member name before '(' or '=' was preceded by ClsTmpl<...>::
         if (outCt && lastTmplEnd) {
           u32 j = lastTmplEnd;

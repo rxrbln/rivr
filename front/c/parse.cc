@@ -5067,10 +5067,15 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     needComplete(d.ty, d.loc);
     CStruct* cs = (CStruct*)d.ty->plain()->sd;
     bool hasArgs = k() == T_LPAREN || k() == T_LBRACE;
-    if (Expr* c = hasArgs || x->defined ? nullptr : cxxDefaultConst(d.ty, d.loc)) {
+    Expr* c = hasArgs || x->defined ? nullptr : cxxDefaultConst(d.ty, d.loc);
+    if (!c && !hasArgs && sp.isConstexpr && !cxxNeedsMemberCtor(d.ty))
+      c = zero(d.ty, d.loc);
+    if (c) {
       x->init = c;
       x->defined = true;
       v->mut = !d.cnst || d.ty->anyVol();
+      if (!v->mut)
+        v->value = c;
       return;
     }
     if (!aggregate(cs, 0) && (hasArgs || cs->defCtor || cs->ctorTmpls.n || cs->hasVptr)) {

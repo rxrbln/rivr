@@ -65,6 +65,22 @@ D dyn2{N * 2};
 template <class T>
 const int& ref = braced<T>;
 
+template <int N>
+struct Fn {
+  constexpr int operator()() const { return N; }
+};
+template <int N>
+inline constexpr Fn<N> fns;
+inline constexpr auto seven = fns<7>;
+template <class T>
+struct Names {
+  static const T list[2];
+};
+template <>
+const char Names<char>::list[2];
+template <class T>
+const T Names<T>::list[2] = {1, 2};
+
 int eight() { return 8; }
 template <class T>
 struct Stat {
@@ -121,5 +137,6 @@ int main() {
   I(Stat<int>::s * 10 + Stat<int>::c);
   I(Stat<char>::s * 10 + Stat<char>::c);
   I(Stat<long>::s * 10 + Stat<long>::c);
+  I(seven() + Names<int>::list[1]);
   NL;
 }
