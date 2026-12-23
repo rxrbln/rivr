@@ -3522,7 +3522,7 @@ struct Sel : ISel {
       if (b->op == ::Op::FSqrt) {
         // Fast ~23-bit rsqrtps + 1 Newton-Raphson step: x0 * (1.5 - 0.5 * x * x0 * x0)
         u32 rx = reg(b->args[0]), x0 = newV(RC_VEC), sq = newV(RC_VEC), half = newV(RC_VEC), threeHalf = newV(RC_VEC);
-        u32 sHalf = newV(RC_VEC), sThreeHalf = newV(RC_VEC), t1 = newV(RC_VEC), t2 = newV(RC_VEC);
+        u32 sHalf = newV(RC_VEC), sThreeHalf = newV(RC_VEC), t1 = newV(RC_VEC), t2 = newV(RC_VEC), t3 = newV(RC_VEC);
         putVmRR(RSQRTPS, x0, rx);
         putPoolLoad(LDF, sHalf, 0x3f000000u, 4);
         putPoolLoad(LDF, sThreeHalf, 0x3fc00000u, 4);
@@ -3532,17 +3532,23 @@ struct Sel : ISel {
         vbin(MULPS, t1, half, rx);
         vbin(MULPS, t2, t1, sq);
         vbin(SUBPS, t1, threeHalf, t2);
-        vbin(MULPS, v(i), x0, t1);
+        // 0 * inf (x = 0 or inf) and -inf (denormal x) keep x0: MAXPS returns its second operand for a NaN
+        vbin(MAXPS, t3, t1, half);
+        vbin(MULPS, v(i), x0, t3);
         return;
       }
       // Fast ~23-bit rcpps + 1 Newton-Raphson step: x0 * (2.0 - x * x0)
       u32 rx = reg(b), x0 = newV(RC_VEC), sTwo = newV(RC_VEC), two = newV(RC_VEC), t1 = newV(RC_VEC), t2 = newV(RC_VEC);
+      u32 sHalf = newV(RC_VEC), half = newV(RC_VEC), t3 = newV(RC_VEC);
       putVmRR(RCPPS, x0, rx);
       putPoolLoad(LDF, sTwo, 0x40000000u, 4);
+      putPoolLoad(LDF, sHalf, 0x3f000000u, 4);
       vshuf2(SHUFPS, two, sTwo, sTwo, 0, vaux());
+      vshuf2(SHUFPS, half, sHalf, sHalf, 0, vaux());
       vbin(MULPS, t1, rx, x0);
       vbin(SUBPS, t2, two, t1);
-      vbin(MULPS, v(i), x0, t2);
+      vbin(MAXPS, t3, t2, half); // as above: 0 * inf and -inf keep x0
+      vbin(MULPS, v(i), x0, t3);
       return;
     }
     if (i->op == ::Op::Bitcast) {
