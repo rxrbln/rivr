@@ -1,0 +1,148 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// An interpreter whose handlers each end with their own fetch and dispatch
+// (replicated dispatch): the equal fetch blocks are not merged into one where
+// they run more often than the function is entered, so each handler falls
+// into its own jump through the table; the rare hook paths share one, and
+// a handler of only the fetch (case 6) stays the table's. A dispatch
+// outside a loop (once) is merged as before.
+// ir-target: arm64
+// ir-only: run once
+// asm-count: 9 br	x
+i64 hooks;
+i64 trap;
+[32]u32 code;
+[8]i64 reg;
+i64 vn;
+
+fn i64 r(i64 n) {
+    vn = n;
+    vn
+}
+
+fn hook(i64 n) {
+    if (n > 9)
+        hook(n / 3);
+    hooks += n;
+}
+
+// op in the low 3 bits, register a in bits 3..5, operand b above; n runs
+pub fn i64 run(*u32 start, *i64 g, i64 n) {
+    i64 s = 0;
+    for (i64 k = 0; k < n; k += 1) {
+        *u32 pc = start;
+        u32 i = *pc;
+        pc = &pc[1];
+        ops: while true {
+            u32 a = i >> 3 & 7;
+            i64 b = (i >> 6) as i64;
+            switch i & 7 {
+            case 0:
+                g[a] = b;
+                if (trap != 0)
+                    hook(11);
+                i = *pc;
+                pc = &pc[1];
+            case 1:
+                g[a] += g[b & 7];
+                if (trap != 0)
+                    hook(12);
+                i = *pc;
+                pc = &pc[1];
+            case 2:
+                g[a] -= b;
+                if (trap != 0)
+                    hook(13);
+                i = *pc;
+                pc = &pc[1];
+            case 3:
+                g[a] *= g[b & 7];
+                if (trap != 0)
+                    hook(14);
+                i = *pc;
+                pc = &pc[1];
+            case 4:
+                if (g[a] != 0)
+                    pc = &pc[b - 16];
+                if (trap != 0)
+                    hook(15);
+                i = *pc;
+                pc = &pc[1];
+            case 5:
+                g[a] ^= g[b & 7] << 3;
+                if (trap != 0)
+                    hook(16);
+                i = *pc;
+                pc = &pc[1];
+            case 6:
+                i = *pc;
+                pc = &pc[1];
+            default:
+                s += g[a];
+                break ops;
+            }
+        }
+    }
+    s
+}
+
+// the same choice once: the two equal blocks before the jump are one
+pub fn i64 once(*u32 pc, *i64 g, i64 x) {
+    if x > 3 {
+        g[0] += x;
+        if (trap != 0)
+            hook(2);
+    } else {
+        g[1] -= x;
+        if (trap != 0)
+            hook(2);
+    }
+    u32 i = *pc;
+    switch i & 7 {
+    case 0:
+        g[2] = 1;
+    case 1:
+        g[2] += 5;
+    case 2:
+        g[2] -= 7;
+    case 3:
+        g[2] *= 3;
+    case 4:
+        g[2] ^= 9;
+    default:
+        g[2] = 0;
+    }
+    g[2]
+}
+
+fn isize main() {
+    // r1 = 10; r2 = 1; r3 = 0; loop: r3 += r1; r3 *= r2; r3 ^= r2 << 3; r1 -= 1; nop; if r1 goto loop; nop; ret r3
+    code[0] = 10 << 6 | 1 << 3;
+    code[1] = 1 << 6 | 2 << 3;
+    code[2] = 0 << 6 | 3 << 3;
+    code[3] = 1 << 6 | 3 << 3 | 1;
+    code[4] = 2 << 6 | 3 << 3 | 3;
+    code[5] = 2 << 6 | 3 << 3 | 5;
+    code[6] = 1 << 6 | 1 << 3 | 2;
+    code[7] = 6;
+    code[8] = (16 - 6) << 6 | 1 << 3 | 4;
+    code[9] = 6;
+    code[10] = 3 << 3 | 7;
+    i64 want = 0;
+    for (i64 k = 10; k > 0; k -= 1)
+        want = (want + k) ^ 8;
+    if (run(&code[r(0)], &reg[0], r(3)) != want * 3 || hooks != 0)
+        return 1;
+    trap = r(1);
+    if (run(&code[r(0)], &reg[0], r(2)) != want * 2 || hooks <= 0)
+        return 2;
+    i64 seen = hooks;
+    reg[2] = 4;
+    if (once(&code[r(3)], &reg[0], r(5)) != 9 || once(&code[r(10)], &reg[0], r(1)) != 0 ||
+            hooks != seen + 4)
+        return 3;
+    if (reg[0] != 5 || reg[1] != -1)
+        return 4;
+    0
+}

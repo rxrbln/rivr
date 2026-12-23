@@ -676,6 +676,38 @@ Working end to end on all targets:
   with the coalescing): SQLite -0.26% (taken branches -2.2%), bzip2
   +0.2%, the others within 0.1%; its `luaV_execute` had its copies
   already.
+- A dispatch of its own per handler (`Tails::keepFor`, `codegen/tails.cc`;
+  Ertl and Gregg, "Optimizing indirect branch prediction accuracy in
+  virtual machine interpreters", PLDI 2003, replicated dispatch):
+  cross-jumping merged whole blocks that are equal at any frequency, as
+  that adds no jump to them. The fetch blocks at the ends of an
+  interpreter's handlers (the load of the next instruction and the jump
+  to the table jump) are such blocks: Lua's `luaV_execute` has 84 before
+  the pass and had 10 after it, those that differed in a register or a
+  copy, and `duplicateTails` gave each of these its table jump. How many
+  jumps a function dispatches through was so decided by the allocation:
+  with the post-indexed fetch of the update forms' step ahead 4 blocks were
+  left and 3 table jumps, 133.9 of 156.7 million dispatches through one
+  (94.3, 37.6 and 22.8 million before; GCC 16's code has 7 table jumps
+  with 96.3, 37.6 and 22.8 million), and the Snapdragon X1E ran Lua 3 to
+  5% more cycles at equal branch misses. Now a whole block that jumps
+  through a table, or to the block that does, stays for its most frequent
+  predecessor where that one runs more often than the function is
+  entered (the frequency rule of the merged tails), so that block falls
+  into its own fetch and table jump; its other predecessors (the rare
+  paths) go to the one shared copy and merge as before. By the estimates
+  the handlers of a `switch` are equally frequent, so the rule keeps all
+  or none; not at `-Os`. Lua's `luaV_execute`, `arm64` and x86-64 alike:
+  80 table jumps, 30 of them run by the benchmark, the most frequent 27.1
+  million times. Executed instructions (qemu, `-O2`): `arm64` Lua -0.1%
+  (unconditional jumps in `luaV_execute` 39.3 to 32.6 million), `.text`
+  +0.96%, bzip2 and zstd the same code; x86-64 (hardware counters) Lua
+  -0.14%, taken branches -11.8%, `.text` +0.30%, PCRE2 -0.03%, `.text`
+  +0.03%, SQLite, bzip2 and zstd the same code; the benchmark tests
+  unchanged on `arm64`, `ppc` and x86-64 (`tests/opt/dispatch_own.rv`).
+  The rule for all whole blocks (not only those at a table jump) left the
+  rare paths of the handlers apart as well, every block of a loop being
+  more frequent than the entry: Lua's `.text` +1.7% for nothing more.
 - x86-64 and i386 place stack slots by their references per byte
   (`placeSlots` with `SLOTS_BY_USE`, the greedy order of the knapsack
   problem: the slots with the most accesses for their size nearest the

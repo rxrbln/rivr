@@ -11,7 +11,10 @@
 // are the tails to merge. Merged successors make further tails equal: rounds
 // over the changed blocks and those with the same last jump, until nothing
 // changes. Every transfer is explicit here, and calls covered
-// by different landing pads or actions differ.
+// by different landing pads or actions differ. Frequent blocks at a table
+// jump are not merged (replicated dispatch: Ertl and Gregg, "Optimizing
+// indirect branch prediction accuracy in virtual machine interpreters", PLDI
+// 2003): each handler of an interpreter keeps its own fetch and table jump.
 namespace {
 const u32 NONE = ~0u;
 constexpr u32 MIN_TAIL = 4;       // the shortest tail worth a jump
@@ -178,6 +181,14 @@ struct Tails {
       b.weight.push(w);
   }
 
+  // a branch and the jump after it to the same block: the jump alone
+  void sameTwice(MBlock& B) {
+    i32 e = before(B, (i32)B.insts.n), c = e < 0 ? -1 : before(B, e);
+    if (c >= 0 && jumps(B.insts[(u32)e]) && jumps(B.insts[(u32)c]) && !B.insts[(u32)c].nd && !(B.insts[(u32)c].flags & MF_SIDE) &&
+        B.insts[(u32)c].sym == B.insts[(u32)e].sym)
+      B.insts.erase((u32)c);
+  }
+
   // b's insts from at on are gone: its successors by the jumps left, to s as well
   void retarget(u32 block, u32 at, u32 s, double w, u32 tail) {
     MBlock& b = f.blocks[block];
@@ -243,6 +254,64 @@ struct Tails {
     f.blocks[t].insts = std::move(out);
   }
 
+  // a reference to a jump table: the block jumps through it
+  bool viaTable(u32 b) const {
+    for (const MInst& m : f.blocks[b].insts)
+      if (real(m) && m.op != OP_TABLE && m.op != OP_ASM && T.symKind(m.op) == SYM_BLOCK && f.blocks[m.sym].insts.n &&
+          f.blocks[m.sym].insts[0].op == OP_TABLE)
+        return true;
+    return false;
+  }
+
+  // Whole block b, equal to block to, that jumps through a table or to the block that does stays for its
+  // most frequent predecessor, one running more often than the function is entered; the others go to block to.
+  bool keepFor(u32 b, u32 to, bool& moved) {
+    const MBlock& B = f.blocks[b];
+    i32 e = before(B, (i32)B.insts.n);
+    if (f.size || !(viaTable(b) || (e >= 0 && B.succs.n == 1 && jumps(B.insts[(u32)e]) && viaTable(B.insts[(u32)e].sym))))
+      return false;
+    i32 hot = -1;
+    double w = entry;
+    for (u32 p : from[b]) {
+      const MBlock& P = f.blocks[p];
+      for (u32 k = 0; k < P.succs.n && P.weight.n == P.succs.n && p != b; k++)
+        if (P.succs[k] == b && P.weight[k] > w) {
+          hot = (i32)p;
+          w = P.weight[k];
+        }
+    }
+    if (hot < 0)
+      return false;
+    // the others by their jumps; one that reaches b through a table keeps it
+    for (u32 p : from[b]) {
+      MBlock& P = f.blocks[p];
+      bool known = P.weight.n == P.succs.n, by = false;
+      if ((i32)p == hot || p == b || (i32)b == P.ehPad || viaTable(p))
+        continue;
+      for (MInst& m : P.insts)
+        if (real(m) && jumps(m) && m.sym == b) {
+          m.sym = to;
+          by = true;
+        }
+      for (u32 k = 0; by && k < P.succs.n; k++) {
+        if (P.succs[k] != b)
+          continue;
+        double pw = known ? P.weight[k] : 0;
+        P.succs.erase(k);
+        if (known)
+          P.weight.erase(k);
+        addEdge(p, to, pw, known);
+        sameTwice(P);
+        freq[to] += pw;
+        freq[b] = freq[b] > pw ? freq[b] - pw : 0;
+        changed.push(p);
+        moved = true;
+        break;
+      }
+    }
+    return true;
+  }
+
   // one copy of the last n instructions of the blocks of run (shorter where
   // the cut needs it): its block and length, false: nothing to gain
   bool merge(Vec<u32>& run, u32& n, u32& to) {
@@ -286,6 +355,17 @@ struct Tails {
     }
     to = (u32)t;
     j.sym = to;
+    bool moved = false;
+    k = 0;
+    for (u32 b : run)
+      if (b == to || !whole(b) || !keepFor(b, to, moved))
+        run[k++] = b;
+    run.resize(k);
+    if (k < 2) {
+      if (moved)
+        changed.push(to);
+      return moved;
+    }
     markers(run, n, to);
     for (u32 b : run) {
       changed.push(b);
@@ -377,10 +457,7 @@ struct Tails {
             f.blocks[x].weight[0] = f.blocks[x].weight[0] > w ? f.blocks[x].weight[0] - w : 0;
         addEdge(b, s, w, known);
       }
-      // a branch and the jump after it to the same block
-      i32 c = before(B, e);
-      if (c >= 0 && jumps(B.insts[(u32)c]) && !B.insts[(u32)c].nd && !(B.insts[(u32)c].flags & MF_SIDE) && B.insts[(u32)c].sym == B.insts[(u32)e].sym)
-        B.insts.erase((u32)c);
+      sameTwice(B);
     }
   }
 
