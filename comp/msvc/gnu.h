@@ -4,11 +4,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 #include <intrin.h>
+#include <math.h>
 #include <io.h>
 #include <cstdint>
 
 #define __attribute__(x)
 #define __builtin_expect(x, v) (x)
+#define __builtin_nanl(s) nanl(s)
 typedef intptr_t ssize_t;
 typedef int mode_t;
 
