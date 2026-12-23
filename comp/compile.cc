@@ -2227,6 +2227,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o) {
   // the syntax tree is freed by the exit, with --free-at-exit on return
   Module& m = *new Module;
+  m.wrapv = opt.wrapv != 0;
   struct Owner {
     Module* m;
     bool on;

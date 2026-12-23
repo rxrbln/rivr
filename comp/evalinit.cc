@@ -316,7 +316,7 @@ struct Eval {
     if (!f->blocks.n)
       return library(S(f->name), args, rets);
     steps += f->nextId;
-    if (f->variadic || f->returnsTwice || depth == DEPTH || steps > limit)
+    if (f->returnsTwice || depth == DEPTH || steps > limit)
       return false;
     depth++;
     Vec<Val> val;
@@ -336,19 +336,17 @@ struct Eval {
   // a signed result that does not fit, a shift by the width or more: undefined
   // in C and C++, no constant
   bool overflows(const Inst* i, const Vec<Val>& val) const {
-    if (i->op == Op::SExt || i->op == Op::ZExt) {
-      const Inst* x = i->args[0];
-      const Val& v = val[x->id];
-      return !v.obj && ((i->noOvf && extConst(v.v, (u32)i->imm, true) != v.v) || (x->op == Op::Shl && (u64)val[x->args[1]->id].v >= (u64)i->imm));
-    }
-    if (!i->noOvf || (i->op != Op::Add && i->op != Op::Sub && i->op != Op::Mul))
+    const bool shift = i->op == Op::Shl || i->op == Op::ShrL || i->op == Op::ShrA;
+    if (!i->noOvf || (!shift && i->op != Op::Add && i->op != Op::Sub && i->op != Op::Mul))
       return false;
     const i64 a = val[i->args[0]->id].v, b = val[i->args[1]->id].v;
+    if (shift)
+      return (u64)b >= (u64)i->imm;
     i64 r;
     const bool wide = i->op == Op::Add   ? __builtin_add_overflow(a, b, &r)
                       : i->op == Op::Sub ? __builtin_sub_overflow(a, b, &r)
                                          : __builtin_mul_overflow(a, b, &r);
-    return wide || extConst(r, intBits(i->ty, M.wordBits), true) != r;
+    return wide || extConst(r, (u32)i->imm, true) != r;
   }
 
   bool run(IRFunc* f, const Vec<Val>& args, Vec<Val>& rets, Vec<Val>& val, Vec<u32>& slots) {

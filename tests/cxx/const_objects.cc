@@ -145,6 +145,26 @@ constexpr unsigned hash(const char* s) {
 }
 static_assert(hash("abc") == 0x1a47e90b);
 
+// the last results that fit, and undefined ones that are no constants
+constexpr int negate(int x) { return -x; }
+constexpr long long rotate(unsigned long long x, int n) { return x << n | x >> (64 - n); }
+static_assert(negate(2147483647) - 1 < -2147483647 && rotate(3, 1) == 6 && (rotate(3, 63) & 3) == 1);
+static_assert((1 || 2147483647 + 1) && (unsigned)-1 + 1 == 0);
+template <int N, int = N + 1>
+constexpr int fits(int) { return 1; }
+template <int N>
+constexpr int fits(long) { return 0; }
+template <int N, int = 1 << N>
+constexpr int shifts(int) { return 1; }
+template <int N>
+constexpr int shifts(long) { return 0; }
+template <int N, int = negate(N)>
+constexpr int negates(int) { return 1; }
+template <int N>
+constexpr int negates(long) { return 0; }
+static_assert(fits<2147483646>(0) && !fits<2147483647>(0) && shifts<30>(0) && !shifts<32>(0));
+static_assert(negates<-2147483647>(0) && !negates<-2147483647 - 1>(0));
+
 template <int... I>
 constexpr int total() {
   constexpr int v[] = {I...};
@@ -163,6 +183,12 @@ constexpr int third(int n) {
 template <int N>
 constexpr bool inRange = requires { typename Arr<int, third(N)>; };
 static_assert(inRange<2> && !inRange<3>);
+
+#ifndef __powerpc__
+// arguments of `...` that the function does not read
+constexpr int dots(int x, ...) { return x; }
+static_assert(dots(3, 2.5) == 3 && dots(4) == 4);
+#endif
 
 int main() {
   constexpr P l(8, 9);

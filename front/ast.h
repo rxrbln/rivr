@@ -594,6 +594,7 @@ struct Module {
   };
   Vec<StaticInit> staticInits;
   bool emitEhFrame = false;
+  bool wrapv = false;  // -fwrapv
   Func* fnCxaBeginCatch = nullptr;
   Func* fnUnwindResume = nullptr;
 };

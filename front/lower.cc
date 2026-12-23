@@ -2344,6 +2344,17 @@ struct Lower {
     return norm(conv(Op::FToI, v, rty, !uns), to);
   }
 
+  // in a constant expression a signed result that does not fit and a shift by
+  // the width are errors, also of constants: left to the evaluation
+  bool checks(const Type* t, bool shift = false) const { return owners && t->isInt() && t->bits <= 64 && (shift || (t->sign && !M.wrapv)); }
+  Inst* checked(Op op, Inst* a, Inst* b, const Type* t) {
+    Inst* r = emit(op, a, b);
+    r->ty = a->ty;
+    r->imm = t->bits;
+    r->noOvf = true;
+    return r;
+  }
+
   RIVR_NOINLINE Inst* binary(Expr* e) {
     if (e->op == T_ANDAND || e->op == T_OROR)
       return logic(e);
@@ -2375,16 +2386,24 @@ struct Lower {
     case T_GT: return bin(u ? Op::LtU : Op::LtS, b, a);
     case T_GE: return bin(u ? Op::LeU : Op::LeS, b, a);
     default: {
+      bool sum = e->op == T_PLUS || e->op == T_MINUS || e->op == T_STAR;
+      if (sum && e->noOvf && checks(t))
+        return checked(e->op == T_PLUS ? Op::Add : e->op == T_MINUS ? Op::Sub
+                                                                    : Op::Mul,
+                       a, b, t);
+      if ((e->op == T_SHL || e->op == T_SHR) && checks(t, true))
+        return norm(checked(e->op == T_SHL ? Op::Shl : t->sign ? Op::ShrA
+                                                               : Op::ShrL,
+                            a, b, t),
+                    t);
       u32 id = f->nextId;
       Inst* r = arith(e->op, a, b, t);
-      bool sum = e->op == T_PLUS || e->op == T_MINUS || e->op == T_STAR;
       // made here (an equal value from before may wrap) and of these operands
       if (sum && e->noOvf && !M.wrapv && t->isInt() && t->sign && r->op == Op::SExt && r->id >= id) {
         Inst* x = r->args[0];
         bool op = x->op == Op::Add || x->op == Op::Sub || x->op == Op::Mul || x->op == Op::Shl;
         r->noOvf = op && ((x->args[0] == a && (x->args[1] == b || isC(x->args[1]))) || (x->args[0] == b && (x->args[1] == a || isC(x->args[1]))));
-      } else if (sum && e->noOvf && !M.wrapv && t->isInt() && t->sign && r->id >= id && r->args.n == 2 && r->args[0] == a && r->args[1] == b)
-        r->noOvf = r->op == Op::Add || r->op == Op::Sub || r->op == Op::Mul;
+      }
       // only this division: a simplification may give another value
       if (e->exact && (r->op == Op::DivS || r->op == Op::DivU) && r->args[0] == a && r->args[1] == b)
         r->ptr = true;
@@ -2756,6 +2775,8 @@ struct Lower {
         return bin(Op::Xor, a, cnst(1));
       if (e->ty->isFloat())
         return fneg(a);
+      if (e->op == T_MINUS && checks(e->ty))
+        return checked(Op::Sub, icnst(0, a->ty), a, e->ty);
       return norm(un(e->op == T_MINUS ? Op::Neg : Op::Not, a), e->ty);
     }
     case EK::Binary: return binary(e);
@@ -4115,6 +4136,7 @@ struct Constants final : ConstEval, ConstSource {
     M.stackAlign = T.stackAlign;
     M.slotAlign = 1u << 30;
     M.level = 0;
+    M.wrapv = m.wrapv;
     L.owners = &owners;
     L.hooks = &h;
     M.globals.add();

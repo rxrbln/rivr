@@ -142,7 +142,8 @@ Expr* CParser::unary(Tok op, Expr* e, const Loc& l) {
   if (e->k == EK::Float)
     return fnum(-fval(e), t, l);
   u8 rank = op == T_BANG ? 0 : arithRank(t, e, e);
-  if (e->k == EK::Int) {
+  const bool least = cxx && op == T_MINUS && t->sign && !m.wrapv && t->bits <= 64 && e->k == EK::Int && (i64)e->ival == INT64_MIN >> (64 - t->bits);
+  if (e->k == EK::Int && !least) {
     u64 v = e->ival;
     Expr* n = num(op == T_MINUS ? 0 - v : op == T_TILDE ? ~v
                                                         : !v,

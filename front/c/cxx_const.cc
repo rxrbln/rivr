@@ -145,6 +145,9 @@ bool CParser::address(Expr* e, Address& a) const {
       a = {};
       return is >= 0 && integer(!is);
     }
+    // (0 - the least value is no constant)
+    if (u64 r; !a.any() && e->op == T_MINUS && isInt(e->ty))
+      return foldInt(T_MINUS, 0, (u64)a.off, e->ty->plain(), r) && integer((i64)wrap(r, e->ty));
     return !a.any() && (e->op == T_MINUS || e->op == T_TILDE) && integer((i64)wrap(e->op == T_MINUS ? 0 - (u64)a.off : ~(u64)a.off, e->ty));
   }
   case EK::Binary: {

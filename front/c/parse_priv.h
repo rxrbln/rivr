@@ -2451,11 +2451,20 @@ struct CParser : ConstHooks {
     return num(r, cxx ? types.tbool : types.ti32, l);
   }
   // not where the behaviour is undefined
-  static bool foldInt(Tok op, u64 x, u64 y, Type* t, u64& r) {
+  bool foldInt(Tok op, u64 x, u64 y, Type* t, u64& r) const {
     if ((op == T_SLASH || op == T_PERCENT) && (!y || (t->sign && (i64)y == -1 && (i64)x == INT64_MIN)))
       return false;
     if ((op == T_SHL || op == T_SHR) && y >= t->bits)
       return false;
+    if (cxx && !m.wrapv && t->sign && t->bits <= 64) {
+      // in C a constant expression that overflows is only warned about
+      i64 v = 0;
+      const bool wide = op == T_PLUS    ? __builtin_add_overflow((i64)x, (i64)y, &v)
+                        : op == T_MINUS ? __builtin_sub_overflow((i64)x, (i64)y, &v)
+                                        : op == T_STAR && __builtin_mul_overflow((i64)x, (i64)y, &v);
+      if (wide || extConst(v, t->bits, true) != v)
+        return false;
+    }
     return foldTokInt(op, x, y, t->bits, t->sign, r);
   }
   // the size of what a pointer points to; void and functions count bytes
