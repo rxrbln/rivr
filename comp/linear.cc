@@ -199,7 +199,7 @@ struct Linearizer {
   }
   RIVR_NOINLINE bool analyze(Block* h) {
     ensureDominators(f);
-    if (!irMatchSingleLatch(h, f->domOrder, f->domIdom, cl) || h->preds.n != 2)
+    if (!irMatchSingleLatch(f, h, cl) || h->preds.n != 2)
       return false;
     H = h;
     P = cl.P;

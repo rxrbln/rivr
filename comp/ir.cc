@@ -988,18 +988,6 @@ bool mayAliasImpl(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, bool (*priv
   return classesAlias(M, cs, cl);
 }
 
-bool irDominates(const Vec<i32>& idom, Block* a, Block* b) {
-  i32 aid = (i32)a->id;
-  const i32* idomP = idom.p;
-  for (i32 x = (i32)b->id; x >= 0; x = idomP[(u32)x]) {
-    if (x == aid)
-      return true;
-    if (!x)
-      break;
-  }
-  return false;
-}
-
 bool irMatchConstStep(Inst* inc, Inst* iv, i64& step) {
   if (!inc || inc->op != Op::Add || inc->ty != IT_W || inc->args[0] != iv || inc->args[1]->op != Op::Const)
     return false;
@@ -2365,14 +2353,14 @@ void irLoopBody(IRFunc* f, Block* header, Block* latch, Vec<u8>& in, Vec<Block*>
   irLoopBody(f, header, one, in, body, rpo);
 }
 
-bool irMatchLoopHeader(Block* H, const Vec<i32>& domOrder, const Vec<i32>& domIdom, Block*& P, u32& pk, Vec<Block*>& latches) {
+bool irMatchLoopHeader(const IRFunc* f, Block* H, Block*& P, u32& pk, Vec<Block*>& latches) {
   if (H->preds.n < 2)
     return false;
   P = nullptr;
   latches.clear();
   for (u32 k = 0; k < H->preds.n; k++) {
     Block* p = H->preds[k];
-    if (p->id < domOrder.n && domOrder[p->id] >= 0 && irDominates(domIdom, H, p)) {
+    if (irDominates(f, H, p)) {
       latches.push(p);
     } else {
       if (P)
@@ -2384,7 +2372,7 @@ bool irMatchLoopHeader(Block* H, const Vec<i32>& domOrder, const Vec<i32>& domId
   return P && latches.n;
 }
 
-bool irMatchSingleLatch(Block* H, const Vec<i32>& domOrder, const Vec<i32>& domIdom, CountedLoop& cl, bool singlePreheader) {
+bool irMatchSingleLatch(const IRFunc* f, Block* H, CountedLoop& cl, bool singlePreheader) {
   cl = CountedLoop{};
   cl.H = H;
   if (H->preds.n < 2)
@@ -2392,7 +2380,7 @@ bool irMatchSingleLatch(Block* H, const Vec<i32>& domOrder, const Vec<i32>& domI
   u32 entries = 0;
   for (u32 k = 0; k < H->preds.n; k++) {
     Block* p = H->preds[k];
-    if (p->id < domOrder.n && domOrder[p->id] >= 0 && irDominates(domIdom, H, p)) {
+    if (irDominates(f, H, p)) {
       if (cl.L)
         return false;
       cl.L = p;

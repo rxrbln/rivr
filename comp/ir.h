@@ -1175,7 +1175,6 @@ void ensureDominators(IRFunc* f);
 // position there (-1 unreachable), idom[id] the immediate dominator
 void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom);
 // whether block a dominates block b (after dominatorTree / ensureDominators)
-bool irDominates(const Vec<i32>& idom, Block* a, Block* b);
 inline bool irDominates(const IRFunc* f, Block* a, Block* b) {
   if (a == b)
     return true;
@@ -1209,9 +1208,9 @@ struct CountedLoop {
   bool cont = true;
 };
 // splits H's predecessors into latches (dominated by H) and a single preheader P
-bool irMatchLoopHeader(Block* H, const Vec<i32>& domOrder, const Vec<i32>& domIdom, Block*& P, u32& pk, Vec<Block*>& latches);
+bool irMatchLoopHeader(const IRFunc* f, Block* H, Block*& P, u32& pk, Vec<Block*>& latches);
 // matches a single-latch loop header (and single preheader when required)
-bool irMatchSingleLatch(Block* H, const Vec<i32>& domOrder, const Vec<i32>& domIdom, CountedLoop& cl, bool singlePreheader = true);
+bool irMatchSingleLatch(const IRFunc* f, Block* H, CountedLoop& cl, bool singlePreheader = true);
 // matches a latch-tested counter: i += s < n, !(n <= i += s), or countdown 0 < i -= 1
 bool irMatchLatchCounter(CountedLoop& cl, bool allowDown = true);
 // matches a header-tested loop: CondBr(iv < n, body, X) with word Phi iv in H

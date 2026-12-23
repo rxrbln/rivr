@@ -2145,7 +2145,7 @@ u32 Opt::exactLog2(i64 m) {
 
 RIVR_NOINLINE bool Opt::loopAt(Block* H, Loop& L) {
   L.H = H;
-  if (!irMatchLoopHeader(H, f->domOrder, f->domIdom, L.P, L.pk, L.latches))
+  if (!irMatchLoopHeader(f, H, L.P, L.pk, L.latches))
     return false;
   if (L.in.n == f->blocks.n && L.cfgEpoch == f->cfgEpoch) {
     for (Block* b : L.blocks)

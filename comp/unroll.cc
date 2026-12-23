@@ -35,7 +35,7 @@ struct Unroller {
 
   Unroller(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
 
-  bool dom(Block* a, Block* b) { return irDominates(f->domIdom, a, b); }
+  bool dom(Block* a, Block* b) { return irDominates(f, a, b); }
   bool inLoop(Inst* x) const { return x->bb->id < in.n && in[x->bb->id]; }
   RIVR_NOINLINE bool addrOnly(Inst* x, u32 d = 0) const {
     if (d > 4 || x->ty != IT_W || (x->op != Op::Shl && x->op != Op::Add))
@@ -60,7 +60,7 @@ struct Unroller {
     if (h->rem || f->domOrder[h->id] < 0 || h == f->blocks[0])
       return false;
     CountedLoop cl;
-    if (!irMatchSingleLatch(h, f->domOrder, f->domIdom, cl, true))
+    if (!irMatchSingleLatch(f, h, cl))
       return false;
     Inst* pt = cl.P->term();
     if (!pt || (pt->op != Op::Br && pt->op != Op::CondBr) || pt->tgt[0] == pt->tgt[1])

@@ -5705,11 +5705,11 @@ struct EarlyExit : VecBase {
   bool laneValue(Inst* x) { return inLoop(x) && (role[x->id] == 1 || x->op == Op::Load); }
   bool operand(Inst* x) { return laneValue(x) || (invariant(x) && !role[x->id] && x != iv); }
 
-  RIVR_NOINLINE bool analyze(Block* h, const Vec<i32>& domOrder, const Vec<i32>& domIdom) {
+  RIVR_NOINLINE bool analyze(Block* h) {
     if ((strict() && !U.alignSearch) || (!ff && !U.bytes))
       return false;
     CountedLoop cl;
-    if (!irMatchSingleLatch(h, domOrder, domIdom, cl, false) || cl.L == h)
+    if (!irMatchSingleLatch(f, h, cl, false) || cl.L == h)
       return false;
     H = cl.H;
     L = cl.L;
@@ -7166,7 +7166,7 @@ bool Opt::vectorizeLoops() {
           continue;
       }
       EarlyExit e(o, m, f);
-      if (e.analyze(h, f->domOrder, f->domIdom)) {
+      if (e.analyze(h)) {
         e.transform();
         any = earlyAny = true;
       }
