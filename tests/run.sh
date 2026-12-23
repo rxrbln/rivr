@@ -1022,7 +1022,7 @@ part_shared() {
 }
 
 # the JIT runs on the host; the JIT of another target: rivr built for it
-# (make cross), in qemu
+# (make cross), in qemu or natively (x32)
 part_jit() {
 	pass=0 fail=0
 	MODE=jit
@@ -1056,12 +1056,12 @@ part_jit() {
 			echo "FAIL $TARGET $OPT jit C with -lc -lm"; cat $OUT/jit-libc.err; fail=$((fail+1))
 		fi
 		summary "$TARGET $OPT jit"
-	elif [ -n "$RUN" ] && [ "$RUN" != tests/remote.sh ] && [ -x objs/cross/$TARGET/rivr ]; then
+	elif [ "$RUN" != tests/remote.sh ] && [ "$RUN" != - ] && [ -x objs/cross/$TARGET/rivr ]; then
 		cpu=$(qemu_cpu_host $TARGET)
-		JITRIVR="timeout ${RIVR_TIMEOUT:-300} $RUN ${cpu:+-cpu $cpu} objs/cross/$TARGET/rivr"
+		JITRIVR="timeout ${RIVR_TIMEOUT:-300} ${RUN:+$RUN ${cpu:+-cpu $cpu}} objs/cross/$TARGET/rivr"
 		run_all
 		JITRIVR=
-		summary "$TARGET $OPT jit (qemu)"
+		summary "$TARGET $OPT jit${RUN:+ (qemu)}"
 	fi
 }
 

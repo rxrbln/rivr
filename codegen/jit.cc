@@ -35,7 +35,7 @@ const char* hostTarget() {
 #elif defined(__x86_64__) && defined(__APPLE__)
   return "x86-64-macos";
 #elif defined(__x86_64__) && defined(__ILP32__)
-  return nullptr;
+  return "x32";
 #elif defined(__x86_64__)
   return "x86-64";
 #elif defined(__aarch64__) && defined(__APPLE__)
@@ -234,6 +234,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   Vec<void*> extFnAddrs, extWords;  // of the PLT stubs; by data relocation
   bool hasExtWords = false;
   u32 pltBase = 0, pltEnt = pltStubSize(T);
+  const u32 gotEnt = T.wordBits() / 8;  // the stubs jump through registers' words (x32)
   // a word of an external datum's or function's address, not of the stub's
   auto extWord = [&](const DataReloc& r) {
     return r.skind == RS_DATA ? o.dataSec[r.sym] == Global::NONE : o.importWords && r.skind == RS_FUNC && !o.funcs[r.sym].emitted;
@@ -301,10 +302,10 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
       Vec<u8> stub;
       for (u32 k = 0; k < extFns.n; k++) {
         stub.n = 0;
-        if (!emitPltStub(stub, T, L.textVA + pltBase + (u64)k * pltEnt, extGotVA + (u64)k * sizeof(void*)))
+        if (!emitPltStub(stub, T, L.textVA + pltBase + (u64)k * pltEnt, extGotVA + (u64)k * gotEnt))
           fatal("target '%s': external function calls are not supported in JIT yet", T.name);
         memcpy(o.text.p + pltBase + (u64)k * pltEnt, stub.p, stub.n);
-        memcpy(extGotPtr + (u64)k * sizeof(void*), &extFnAddrs[k], sizeof(void*));
+        setN(extGotPtr + (u64)k * gotEnt, (u64)(uintptr_t)extFnAddrs[k], gotEnt, T.bigEndian);
       }
     }
     if (hasExtWords)
@@ -330,7 +331,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
     fatal("cannot map %llu bytes for JIT code", (unsigned long long)size);
   base = (u8*)p;
   u64 extGotOff = roSize + rwSize;
-  dataSize = alignUp(extGotOff + sizeof(void*) * extFns.n, page);
+  dataSize = alignUp(extGotOff + (u64)gotEnt * extFns.n, page);
   if (dataSize) {
     void* dp = mmap(base + size, dataSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (dp == MAP_FAILED)
@@ -373,7 +374,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   Vec<u8> xdata, pdata;
   u64 iatOff = textSize + roSize + rwSize;
   u64 extGotOff = iatOff + sizeof(void*) * o.imports.n;
-  u64 xdataOff = extGotOff + sizeof(void*) * extFns.n, pdataOff = xdataOff;
+  u64 xdataOff = extGotOff + (u64)gotEnt * extFns.n, pdataOff = xdataOff;
   if (T.pe && T.is64) {
     buildUnwind(xdata, pdata, o, 0, (u32)xdataOff);
     pdataOff = alignUp(xdataOff + xdata.n, 4);

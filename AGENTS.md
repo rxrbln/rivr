@@ -27,7 +27,7 @@ settled: follow them, do not re-ask. README.md describes the current state.
   Linux SH ABI), i860XR (the Linux/i860 ABI of ~/src/i860's port), and as a
   freestanding proof of concept the 8-bit AVR ATmega2560 (avr-gcc's ABI).
 - `x32` is the ILP32 model of the x86-64 psABI (64-bit registers, 32-bit
-  pointers and `long`, ELF32, Linux x32 system calls, no JIT).
+  pointers and `long`, ELF32, Linux x32 system calls, JIT in a rivr built for x32).
 - The x86 targets are named `x86-64` and `i386` (never `x64`). `i386` is
   32-bit x86 with the i486 as the code baseline (System V i386 ABI, ELF32),
   x87 floating point through a stackifier (virtual FP registers turned

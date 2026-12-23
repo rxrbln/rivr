@@ -169,8 +169,11 @@ CROSS_mips64 ?= $(T2)/mips64-desktop-26.10-desktop-mips64-EB-r5000-linux/TOOLCHA
 CROSS_arm ?= $(T2)/armv7-desktop-26.8.15-desktop-arm-gnueabi-armv7-a-linux/TOOLCHAIN/cross/bin/armv7-t2-linux-gnueabihf-g++ -marm
 # i386: the host compiler in 32-bit mode
 CROSS_i386 ?= $(CXX) -m32
+# x32: needs the C and C++ libraries for -mx32, so not in CROSS_TARGETS
+CROSS_x32 ?= $(CXX) -mx32
 CROSS_TARGETS ?= arm64 rv64 ppc64be ia64 arm mips64 i386
 cross:
+	@mkdir -p objs/cross && ln -sfn ../../lib objs/cross/lib  # as beside build/
 	$(foreach t,$(CROSS_TARGETS),$(MAKE) BUILD=objs/cross/$(t) CXX="$(CROSS_$(t))" CXXFLAGS="-O2 -g -DRIVR_NO_DLOPEN" LDFLAGS=-static objs/cross/$(t)/rivr &&) true
 
 # Model predictions build on every host. Native probes run on Linux x86-64, arm64 and rv64.
