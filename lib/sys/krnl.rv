@@ -100,6 +100,8 @@ const i64 KRNL_ERR_NOMEM = -5;
 pub const i64 KRNL_ERR_NOTIMPL = -6;
 pub const i64 KRNL_ERR_AGAIN = -7;
 pub const i64 KRNL_ERR_EXISTS = -9;
+pub const i64 KRNL_ERR_BUSY = -16;
+pub const i64 KRNL_ERR_XDEV = -17;
 
 // 64-byte abi::Sqe
 pub struct KrnlSqe {
@@ -292,6 +294,13 @@ pub fn i64 krnl_console_fd() {
     fd
 }
 
+// EACCES and EEXIST for the results of KRNL_OP_OPEN
+pub fn i64 krnl_open_error(i64 r) {
+    if (r == KRNL_ERR_PERM)
+        return -13;
+    if (r == KRNL_ERR_EXISTS) -17 else r
+}
+
 pub fn i64 krnl_open(*u8 path, i64 flags, i64 mode = 0o644) {
     u32 kf = 0;
     i64 acc = flags & 3;
@@ -312,9 +321,9 @@ pub fn i64 krnl_open(*u8 path, i64 flags, i64 mode = 0o644) {
     i64 fd = KRNL_ERR_AGAIN;
     while (fd == KRNL_ERR_AGAIN)
         fd = krnl_ring_call(KRNL_OP_OPEN, 0, path as usize as u64, krnl_cstrlen(path), kf);
-    if (fd == KRNL_ERR_EXISTS)
-        return -17;
-    if fd >= 0 && fd < KRNL_FDS {
+    if (fd < 0)
+        return krnl_open_error(fd);
+    if fd < KRNL_FDS {
         g_krnl_fd_append[fd] = if ((kf & KRNL_OPEN_APPEND) != 0) 2 else 1;
         g_krnl_fd_sized[fd] = false;
         g_krnl_fd_chunk[fd] = KRNL_SHM_SMALL;
@@ -785,7 +794,7 @@ pub fn i64 krnl_readfile(*u8 path, *u8 buf, i64 count) {
         [3]i64 res;
         if krnl_drain_cqes(countof(res), &res[0]) {
             if (res[0] < 0)
-                return res[0];
+                return krnl_open_error(res[0]);
             if (res[1] < 0)
                 return res[1];
             i64 n = if (res[1] < count) res[1] else count;
@@ -826,7 +835,7 @@ pub fn i64 krnl_writefile(*u8 path, *u8 buf, i64 count) {
         krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
         [3]i64 res;
         if (!krnl_drain_cqes(countof(res), &res[0]) || res[0] < 0 || res[1] < 0)
-            return if (res[0] < 0) res[0] else if (res[1] < 0) res[1] else -2;
+            return if (res[0] < 0) krnl_open_error(res[0]) else if (res[1] < 0) res[1] else -2;
         return res[1];
     }
     if count <= KRNL_INLINE_BYTES {
