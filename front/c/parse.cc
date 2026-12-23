@@ -1489,6 +1489,13 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
   Vec<Field> fs;
   d->align = minAlign;
   bool parts = false;
+  // adjacent bit-fields, which may share the units they are stored in
+  u32 run = ~0u;
+  auto endRun = [&](u32 i, u64 end) {
+    for (; run < i; run++)
+      d->members[run].runHi = (u32)end;
+    run = ~0u;
+  };
   // the end of what is not a virtual base
   auto endParts = [&]() {
     parts = true;
@@ -1529,6 +1536,8 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
       al = part->layoutPod ? part->align : part->nvAlign;
     if (d->pack && al > d->pack)
       al = d->pack;
+    if (!x.isBit)
+      endRun(i, d->isUnion ? size : alignUp((bit + 7) / 8, al));
     if (cxx && !x.isBit) {
       // Itanium C++ ABI 2.4: a part that may overlap others without its tail
       // padding, an empty one at 0 if it can be; no two objects of a class at one place
@@ -1565,6 +1574,7 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
         bit = alignUp(bit, t->align() * 8);
         if (bit > MAX_OBJ_BITS)
           cError(d->loc, "%s '%s' is too large", d->what(), S(d->name));
+        endRun(i, bit / 8);
       }
       if ((bit + 7) / 8 > size)
         size = (bit + 7) / 8;
@@ -1574,6 +1584,9 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
     }
     if (x.bits) {
       u64 unit = t->size() * 8, pad = 0;
+      if (run == ~0u)
+        run = i;
+      x.runLo = run < i ? d->members[run].runLo : (u32)((bit + 7) / 8);
       if (cxx && x.bits > unit) {
         // wider than its type (ABI 2.4): aligned as the largest integer it holds, the rest padding
         u32 big = types.ptrBytes;
@@ -1648,6 +1661,8 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
   if (finalSize > MAX_OBJ_SIZE)
     cError(d->loc, "%s '%s' is too large", d->what(), S(d->name));
   d->size = finalSize;
+  // (a derived class may use the tail padding of others)
+  endRun(d->members.n, !cxx || d->layoutPod ? finalSize : d->dSize);
 }
 
 // the declaration of a conversion function behind 'operator' ([class.conv.fct])
@@ -2253,65 +2268,17 @@ Expr* CParser::rv(Expr* e) {
   if (e->ty->atom && isLval(e))
     return atomLoad(addrOf(e, types.ptr(e->ty)), e->ty->unqual(), MO_SEQ_CST, e->loc);
   if (isBits(e)) {
-    const BitRef& r = bitRefs[(u32)e->ival];
-    if (r.byByte) {
-      Vec<Stmt*> ss;
-      Expr* base = r.unit;
-      if (base->ty->kind == Type::Ptr) {
-        if (base->k != EK::Name) {
-          Var* p = newVar(0, base->ty->unqual(), base->loc);
-          ss.push(let(p, base, base->loc));
-          base = nameOf(p, base->loc);
-        }
-      } else {
-        base = once(base, ss);
-      }
-      u32 n = r.bits > 32 ? 64 : 32;
-      Type* ut = n == 64 ? types.tu64 : types.tu32;
-      Type* bt = r.vol ? types.volat(types.tu8) : types.tu8;
-      u64 b0 = r.shift / 8, b1 = (r.shift + r.bits - 1) / 8;
-      Expr* acc = nullptr;
-      for (u64 b = b0; b <= b1; b++) {
-        u32 lo = b == b0 ? r.shift % 8 : 0;
-        u32 hi = b == b1 ? (r.shift + r.bits - 1) % 8 : 7;
-        u32 cnt = hi - lo + 1;
-        Expr* bv = cast(field(field(base, bitUnitUnion(1), b, e->loc), bt, 0, e->loc), ut);
-        if (T.bigEndian) {
-          u32 bsh = 7 - hi;
-          if (bsh)
-            bv = shift(T_SHR, bv, bsh);
-          if (cnt < 8 - bsh)
-            bv = mkBin(T_AMP, bv, num((1ull << cnt) - 1, ut, e->loc), ut, e->loc);
-          u32 vpos = (r.shift + r.bits) - (u32)(b * 8 + hi + 1);
-          if (vpos)
-            bv = shift(T_SHL, bv, vpos);
-        } else {
-          if (lo)
-            bv = shift(T_SHR, bv, lo);
-          if (cnt < 8 - lo)
-            bv = mkBin(T_AMP, bv, num((1ull << cnt) - 1, ut, e->loc), ut, e->loc);
-          u32 vpos = (u32)(b * 8 + lo) - r.shift;
-          if (vpos)
-            bv = shift(T_SHL, bv, vpos);
-        }
-        acc = acc ? mkBin(T_PIPE, acc, bv, ut, e->loc) : bv;
-      }
-      if (e->ty->sign)
-        acc = shift(T_SHR, cast(shift(T_SHL, acc, n - r.bits), n == 64 ? types.ti64 : types.ti32), n - r.bits);
-      Expr* res = cast(acc, e->ty->unqual());
-      return ss.n ? seq(ss, res) : res;
-    }
-    u32 n = r.unit->ty->bits > 32 ? 64 : 32;
-    Type* ut = n == 64 ? types.tu64 : types.tu32;
-    Expr* x = cast(r.unit, ut);
-    if (!e->ty->sign && r.shift == 0) {
-      if (r.bits < r.unit->ty->bits)
-        x = mkBin(T_AMP, x, num((1ull << r.bits) - 1, ut, e->loc), ut, e->loc);
-      return cast(x, e->ty->unqual());
-    }
-    x = shift(T_SHL, x, n - r.shift - r.bits);
-    x = shift(T_SHR, cast(x, e->ty->sign ? (n == 64 ? types.ti64 : types.ti32) : ut), n - r.bits);
-    return cast(x, e->ty->unqual());
+    BitRef r = bitRefs[(u32)e->ival];
+    Vec<BitPart> ps;
+    bitParts(r, false, ps);
+    Vec<Stmt*> ss;
+    if (ps.n > 1)
+      r = bitRefs[(u32)once(e, ss)->ival];
+    Vec<Expr*> units;
+    for (const BitPart& p : ps)
+      units.push(bitUnit(r, p, e->loc));
+    Expr* x = bitValue(r, ps, units, e->ty, e->loc);
+    return ss.n ? seq(ss, x) : x;
   }
   if (e->ty->plain() == tldouble)
     noLongDouble(e->ty, e->loc);
@@ -2681,14 +2648,12 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
 Expr* CParser::once(Expr* e, Vec<Stmt*>& ss) {
   if (isBits(e)) {
     BitRef r = bitRefs[(u32)e->ival];
-    if (r.byByte && r.unit->ty->kind == Type::Ptr) {
-      if (r.unit->k != EK::Name) {
-        Var* p = newVar(0, r.unit->ty->unqual(), r.unit->loc);
-        ss.push(let(p, r.unit, r.unit->loc));
-        r.unit = nameOf(p, r.unit->loc);
-      }
-    } else {
-      r.unit = once(r.unit, ss);
+    if (!isPtr(r.base->ty)) {
+      r.base = once(r.base, ss);
+    } else if (r.base->k != EK::Name || (r.base->var->name && r.base->var != thisVar)) {
+      Var* p = newVar(0, r.base->ty->unqual(), r.base->loc);
+      ss.push(let(p, r.base, r.base->loc));
+      r.base = nameOf(p, r.base->loc);
     }
     return bitRef(r, e);
   }
@@ -2721,66 +2686,148 @@ Stmt* CParser::store(Expr* l, Expr* v) {
     s->e = v;
     return s;
   }
-  const BitRef r = bitRefs[(u32)l->ival];
-  if (r.byByte) {
-    Vec<Stmt*> ss;
-    Expr* base = r.unit;
-    if (base->ty->kind == Type::Ptr) {
-      if (base->k != EK::Name) {
-        Var* p = newVar(0, base->ty->plain(), base->loc);
-        ss.push(let(p, base, base->loc));
-        base = nameOf(p, base->loc);
-      }
-    } else {
-      base = once(base, ss);
-    }
-    u32 n = r.bits > 32 ? 64 : 32;
-    Type* ut = n == 64 ? types.tu64 : types.tu32;
-    Type* bt = r.vol ? types.volat(types.tu8) : types.tu8;
-    Var* vv = newVar(0, ut, l->loc);
-    ss.push(let(vv, cast(v, ut), l->loc));
-    u64 b0 = r.shift / 8, b1 = (r.shift + r.bits - 1) / 8;
-    for (u64 b = b0; b <= b1; b++) {
-      u32 lo = b == b0 ? r.shift % 8 : 0;
-      u32 hi = b == b1 ? (r.shift + r.bits - 1) % 8 : 7;
-      u32 cnt = hi - lo + 1;
-      u32 bsh = T.bigEndian ? 7 - hi : lo;
-      u32 vpos = T.bigEndian ? (r.shift + r.bits) - (u32)(b * 8 + hi + 1) : (u32)(b * 8 + lo) - r.shift;
-      u8 bmask = (u8)(((1u << cnt) - 1) << bsh);
-      Expr* piece = shift(T_SHR, nameOf(vv, l->loc), vpos);
-      if (bsh)
-        piece = shift(T_SHL, piece, bsh);
-      Expr* dst = field(field(base, bitUnitUnion(1), b, l->loc), bt, 0, l->loc);
-      Stmt* st = mkS(SK::Assign, l->loc);
-      st->lhs = dst;
-      if (bmask == 0xff) {
-        st->e = cast(piece, types.tu8);
-      } else {
-        Expr* keep = mkBin(T_AMP, dst, num((u8)~bmask, types.tu8, l->loc), types.tu8, l->loc);
-        Expr* put = mkBin(T_AMP, cast(piece, types.tu8), num(bmask, types.tu8, l->loc), types.tu8, l->loc);
-        st->e = mkBin(T_PIPE, keep, put, types.tu8, l->loc);
-      }
-      ss.push(st);
-    }
-    Stmt* blk = mkS(SK::Block, l->loc);
-    blk->body = A.slice(ss);
-    return blk;
-  }
-  Type* u = r.unit->ty->plain();
-  u64 mask = (r.bits < 64 ? 1ull << r.bits : 0) - 1;
+  BitRef r = bitRefs[(u32)l->ival];
+  Vec<BitPart> ps;
+  bitParts(r, true, ps);
   Vec<Stmt*> ss;
-  Expr* unit = once(r.unit, ss);
-  Expr* keep = mkBin(T_AMP, unit, num(~(mask << r.shift), u, l->loc), u, l->loc);
-  Expr* put = mkBin(T_AMP, cast(v, u), num(mask, u, l->loc), u, l->loc);
-  put = shift(T_SHL, put, r.shift);
-  s->lhs = unit;
-  s->e = mkBin(T_PIPE, keep, put, u, l->loc);
-  if (!ss.n)
-    return s;
-  ss.push(s);
+  r = bitRefs[(u32)once(l, ss)->ival];
+  if (ps.n > 1) {
+    Var* all = newVar(0, r.bits > 32 ? types.tu64 : types.tu32, l->loc);
+    ss.push(let(all, cast(v, all->ty), l->loc));
+    v = nameOf(all, l->loc);
+  }
+  for (const BitPart& p : ps) {
+    Expr* unit = bitUnit(r, p, l->loc);
+    Type *u = unit->ty->plain(), *wide = v->ty->plain()->bits > u->bits ? v->ty->plain() : u;
+    if (!isInt(wide))
+      wide = u;
+    u64 mask = p.bits < 64 ? (1ull << p.bits) - 1 : ~0ull;
+    Stmt* st = mkS(SK::Assign, l->loc);
+    st->lhs = unit;
+    st->e = cast(ps.n > 1 ? shift(T_SHR, v, p.pos) : v, u);
+    if (p.bits < u->bits) {
+      Expr* keep = mkBin(T_AMP, unit, num(~(mask << p.shift), u, l->loc), u, l->loc);
+      Expr* put = shift(T_SHL, mkBin(T_AMP, st->e, num(mask, u, l->loc), u, l->loc), p.shift);
+      st->e = mkBin(T_PIPE, keep, put, u, l->loc);
+    }
+    ss.push(st);
+  }
+  if (ss.n == 1)
+    return ss[0];
   Stmt* b = mkS(SK::Block, l->loc);
   b->body = A.slice(ss);
   return b;
+}
+
+// the aligned units an access of r reads or writes: one where it can, else its bytes in
+// the largest pieces. Only bit-fields next to it may share them where it writes: any
+// other member is a memory location of its own (C11 3.14)
+void CParser::bitParts(const BitRef& r, bool write, Vec<BitPart>& ps) {
+  Type* st = isPtr(r.base->ty) ? r.base->ty->elem : r.base->ty;
+  u32 align = st->align(), end = r.bit + r.bits;
+  auto add = [&](u32 off, u32 n) {
+    BitPart p;
+    p.off = off;
+    p.size = n;
+    u32 from = off * 8 > r.bit ? off * 8 : r.bit, to = (off + n) * 8 < end ? (off + n) * 8 : end;
+    p.bits = to - from;
+    p.shift = T.bigEndian ? (off + n) * 8 - to : from - off * 8;
+    p.pos = T.bigEndian ? end - to : from - r.bit;
+    ps.push(p);
+  };
+  auto whole = [&](u32 lo, u64 hi) {
+    for (u32 n : {r.size, 1u, 2u, 4u, 8u}) {
+      u32 off = r.bit / (n * 8) * n;
+      if (n <= align && end <= (off + n) * 8 && off >= lo && off + n <= hi)
+        return add(off, n), true;
+    }
+    return false;
+  };
+  if (whole(r.lo, r.hi) || (!write && !r.vol && whole(0, st->sd->size)))
+    return;
+  for (u32 off = r.bit / 8, n; off * 8 < end; off += n) {
+    n = align < 8 ? align : 8;
+    while (off % n || (off + n) * 8 > alignUp(end, 8))
+      n /= 2;
+    add(off, n);
+  }
+}
+
+// a union's field, so that it aliases the members it shares bytes with
+Expr* CParser::bitUnit(const BitRef& r, const BitPart& p, const Loc& l) {
+  Type* u = p.size == 1 ? types.tu8 : p.size == 2 ? types.tu16
+                                  : p.size == 4   ? types.tu32
+                                                  : types.tu64;
+  return field(field(r.base, bitUnitUnion(p.size), p.off, l), r.vol ? types.volat(u) : u, 0, l);
+}
+
+// r's value of type t from the values of its units
+Expr* CParser::bitValue(const BitRef& r, const Vec<BitPart>& ps, const Vec<Expr*>& units, Type* t, const Loc& l) {
+  bool one = ps.n == 1, sign = t->plain()->sign;
+  u32 n = (one ? ps[0].size * 8 : r.bits) > 32 ? 64 : 32;
+  Type *ut = n == 64 ? types.tu64 : types.tu32, *vt = !sign ? ut : n == 64 ? types.ti64
+                                                                           : types.ti32;
+  if (one && (sign || ps[0].shift)) {
+    Expr* x = shift(T_SHL, cast(units[0], ut), n - ps[0].shift - r.bits);
+    return cast(shift(T_SHR, cast(x, vt), n - r.bits), t->unqual());
+  }
+  Expr* x = nullptr;
+  for (u32 i = 0; i < ps.n; i++) {
+    const BitPart& p = ps[i];
+    Expr* v = shift(T_SHR, cast(units[i], ut), p.shift);
+    if (p.bits + p.shift < p.size * 8)
+      v = mkBin(T_AMP, v, num((1ull << p.bits) - 1, ut, l), ut, l);
+    v = shift(T_SHL, v, p.pos);
+    x = x ? mkBin(T_PIPE, x, v, ut, l) : v;
+  }
+  if (sign)
+    x = shift(T_SHR, cast(shift(T_SHL, x, n - r.bits), vt), n - r.bits);
+  return cast(x, t->unqual());
+}
+
+// l op= r of a bit-field in its place, where no bits from outside it reach it; null for others
+Expr* CParser::bitUpdate(Tok op, Expr* l, Expr* r, bool post, const Loc& at_) {
+  if (op != T_PLUS && op != T_MINUS && op != T_AMP && op != T_PIPE && op != T_CARET)
+    return nullptr;
+  Type* rt = r->ty->plain();
+  const BitRef b = bitRefs[(u32)l->ival];
+  Vec<BitPart> ps;
+  bitParts(b, true, ps);
+  bool isBool = l->ty->plain()->kind == Type::Bool;
+  if (ps.n > 1 || !(isInt(rt) || rt->kind == Type::Bool) || (isBool && (op == T_PLUS || op == T_MINUS || !(rt->kind == Type::Bool || (r->k == EK::Int && r->ival < 2)))))
+    return nullptr;
+  const BitPart& p = ps[0];
+  Vec<Stmt*> ss;
+  Expr* unit = bitUnit(b, p, at_);
+  Type* u = unit->ty->plain();
+  u64 ones = p.bits < 64 ? (1ull << p.bits) - 1 : ~0ull;
+  auto k = [&](u64 v) { return num(v, u, at_); };
+  Expr *old = unit, *x = cast(r, u);
+  bool arith = op == T_PLUS || op == T_MINUS, top = p.shift + p.bits == u->bits;
+  if (post || (arith && !top)) {
+    Var* v = newVar(0, u, at_);
+    ss.push(let(v, unit, at_));
+    old = nameOf(v, at_);
+  }
+  if (!arith)
+    x = x->k == EK::Int ? k(x->ival & ones) : mkBin(T_AMP, x, k(ones), u, at_);
+  x = shift(T_SHL, x, p.shift);
+  if (op == T_AMP)
+    x = x->k == EK::Int ? k(x->ival | ~(ones << p.shift)) : mkBin(T_PIPE, x, k(~(ones << p.shift)), u, at_);
+  x = cast(mkBin(op, old, x, u, at_), u);
+  if (arith && !top)
+    x = mkBin(T_PIPE, mkBin(T_AMP, old, k(~(ones << p.shift)), u, at_), mkBin(T_AMP, x, k(ones << p.shift), u, at_), u, at_);
+  Var* v = newVar(0, u, at_);
+  ss.push(let(v, x, at_));
+  Stmt* st = mkS(SK::Assign, at_);
+  st->lhs = unit;
+  st->e = nameOf(v, at_);
+  ss.push(st);
+  Vec<Expr*> units;
+  units.push(post ? old : nameOf(v, at_));
+  Expr* e = bitValue(b, ps, units, l->ty, at_);
+  e->cRank = l->cRank;
+  return seq(ss, e);
 }
 
 Type* CParser::complexType(Type* elem, const Loc& l) {
@@ -3139,6 +3186,9 @@ Expr* CParser::update(Tok op, Expr* l, Expr* r, bool post, const Loc& at_) {
     return atomicUpdate(op, l, r, post, at_);
   Vec<Stmt*> ss;
   l = once(l, ss);
+  if (isBits(l))
+    if (Expr* e = bitUpdate(op, l, r, post, at_))
+      return ss.n ? seq(ss, e) : e;
   Expr* old = rv(l);
   if (post) {
     Var* v = newVar(0, l->ty->unqual(), at_);
@@ -3274,41 +3324,14 @@ Expr* CParser::sizeofExpr(bool align) {
 }
 
 Expr* CParser::bitMember(Expr* e, const Member_& x, bool vol, const Loc& l) {
-  Type* st = e->ty->kind == Type::Ptr ? e->ty->elem : e->ty;
-  u64 ssize = st->sd->size;
-  u32 salign = st->align();
-  u32 n = (u32)x.ty->size();
-  auto fits = [&](u32 u) {
-    return u <= salign && u * 8 >= x.bits && x.bit / (u * 8) == (x.bit + x.bits - 1) / (u * 8) &&
-           (x.bit / (u * 8)) * u + u <= ssize;
-  };
-  if (!fits(n)) {
-    n = 0;
-    for (u32 u : {1u, 2u, 4u, 8u})
-      if (fits(u)) {
-        n = u;
-        break;
-      }
-  }
   BitRef r;
+  r.base = e;
+  r.bit = x.bit;
   r.bits = x.bits;
-  if (n) {
-    Type* u = n == 1 ? types.tu8 : n == 2 ? types.tu16
-                               : n == 4   ? types.tu32
-                                          : types.tu64;
-    if (vol || x.ty->vol)
-      u = types.volat(u);
-    r.shift = x.bit % (n * 8);
-    if (T.bigEndian)
-      r.shift = n * 8 - r.shift - r.bits;
-    u64 off = x.bit / (n * 8) * n;
-    r.unit = field(field(e, bitUnitUnion(n), off, l), u, 0, l);
-  } else {
-    r.shift = x.bit;
-    r.byByte = true;
-    r.vol = vol || x.ty->vol;
-    r.unit = e;
-  }
+  r.size = (u32)x.ty->size();
+  r.lo = x.runLo;
+  r.hi = x.runHi;
+  r.vol = vol || x.ty->vol;
   Expr* f = mk(EK::Field, x.ty, l);
   f->op = T_COLON;
   f->ival = bitRefs.n;

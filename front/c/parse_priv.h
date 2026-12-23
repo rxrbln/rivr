@@ -436,7 +436,8 @@ struct Member_ {
   i32 field = -1;  // in StructDecl::fields, -1 for a bit-field
   u32 bit = 0;     // its first bit from the start of the struct, in memory order
   u32 bits = 0;
-  u32 align = 0;  // explicit member alignment (_Alignas / __attribute__((aligned)))
+  u32 runLo = 0, runHi = 0;  // the bytes it and the bit-fields next to it may be stored with
+  u32 align = 0;             // explicit member alignment (_Alignas / __attribute__((aligned)))
   u8 rank = 0;    // C, as Expr::cRank
   bool isBit = false;
   bool packed = false;
@@ -792,11 +793,16 @@ struct CParser {
   bool jumps = false;
   Vec<Stmt*> hoisted;
   SymSet symSet;
+  // a bit-field as an lvalue: of the struct, or pointer to it, base (as Member_)
   struct BitRef {
-    Expr* unit;
-    u32 shift, bits;
-    bool byByte = false;
-    bool vol = false;
+    Expr* base;
+    u32 bit, bits, lo, hi;
+    u32 size;  // of its type
+    bool vol;
+  };
+  // bits of it from pos on, in the unit of size bytes at off
+  struct BitPart {
+    u32 off, size, shift, bits, pos;
   };
   Vec<BitRef> bitRefs;
   Type* bitUnion[4] = {};
@@ -2738,8 +2744,10 @@ struct CParser {
     }
     return bitUnion[idx];
   }
-  // its unit is the aligned one of its type; a union field, so that it
-  // aliases the members it shares bytes with
+  void bitParts(const BitRef& r, bool write, Vec<BitPart>& ps);
+  Expr* bitUnit(const BitRef& r, const BitPart& p, const Loc& l);
+  Expr* bitValue(const BitRef& r, const Vec<BitPart>& ps, const Vec<Expr*>& units, Type* t, const Loc& l);
+  Expr* bitUpdate(Tok op, Expr* l, Expr* r, bool post, const Loc& at_);
   Expr* bitMember(Expr* e, const Member_& x, bool vol, const Loc& l);
   Expr* memberField(Expr* base, const Member_& mb, const Loc& l) {
     return mb.isBit ? bitMember(base, mb, false, l)
