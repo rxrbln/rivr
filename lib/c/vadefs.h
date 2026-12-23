@@ -6,6 +6,7 @@
 #define _INC_VADEFS
 #include <stddef.h>
 #include <stdarg.h>
+#include <intrin.h>
 #define _UINTPTR_T_DEFINED
 typedef __UINTPTR_TYPE__ uintptr_t;
 #define __crt_va_start(ap, last) __builtin_va_start(ap, last)

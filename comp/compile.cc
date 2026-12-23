@@ -1275,7 +1275,14 @@ static void initObj(IRModule& M, Target& T, const CompileOptions& opt, Obj& o) {
   for (Sym s : M.imports)
     o.imports.push(s);
   o.funcs.resize(M.funcs.n);
-  if (opt.startStub && M.hasMain)
+  // an object for Windows without rivr's runtime starts by the C runtime's mainCRTStartup
+  bool stub = opt.startStub && M.hasMain;
+  if (stub && opt.object && T.pe) {
+    stub = false;
+    for (IRFunc* f : M.funcs)
+      stub |= T.argsFn && S(f->name) == std::string_view(T.argsFn);
+  }
+  if (stub)
     T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);
 }
 

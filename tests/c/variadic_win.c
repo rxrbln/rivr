@@ -1,7 +1,7 @@
 // only: x86-64-windows i386-windows
 // The '...' of Windows' ABIs: structs by value and by a pointer to a copy,
 // floats before and in it, calls through a pointer; the integer keywords,
-// long double as double, calling conventions of function types
+// long double as double, calling conventions of function types, i64 suffixes
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <float.h>
@@ -75,6 +75,8 @@ int main(void) {
   I(mix(0.25, "888iii", a, a, a, 1, 2, 3));
   I(f(1, 20));
   I(later(1, v));
+  I(sizeof 1i64 + sizeof 1i32 * 10);
+  I(0xffffffffffffffffui64 > 0);
   NL;
   return 0;
 }

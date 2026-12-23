@@ -1914,7 +1914,10 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     def("__int16", "short");
     def("__int32", "int");
     def("__int64", "long long");
-    // and what Microsoft's own headers need
+    // and what Microsoft's own headers need (without them no unnamed structs, no POSIX names)
+    def("_MSC_EXTENSIONS");
+    def("_CRT_DECLARE_NONSTDC_NAMES");
+    def("_FORCENAMELESSUNION");
     def("__forceinline", "__inline__ __attribute__((__always_inline__))");
     for (const char* s : {"__pragma(x)", "__ptr32", "__ptr64", "__unaligned", "__w64"})
       def(s, "");

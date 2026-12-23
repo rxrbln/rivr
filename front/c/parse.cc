@@ -3693,6 +3693,20 @@ Expr* CParser::number(const CTok& t) {
   bool u = false, badSfx = false;
   u32 l = 0;
   char lc = 0;
+  // the suffixes of Microsoft's headers: i64, ui64 (and of 8 to 32 bits)
+  if (T.pe) {
+    std::string_view x = e;
+    bool un = x.size() && (x[0] | 32) == 'u';
+    x.remove_prefix(un);
+    if (x.size() > 1 && (x[0] | 32) == 'i') {
+      x.remove_prefix(1);
+      if (x == "8" || x == "16" || x == "32" || x == "64") {
+        u = un;
+        l = x == "64" ? 2 : 0;
+        e += strlen(e);
+      }
+    }
+  }
   for (; *e; e++)
     if ((*e | 32) == 'u') {
       if (u) {
@@ -4493,6 +4507,8 @@ void CParser::define(Declor& d, const Spec& sp) {
   self->hooks |= Ent::HOOK_DEFINED;
   if (weak && object && (T.pe || T.macho))
     cError(d.loc, "weak function definitions require ELF object output");
+  // Microsoft's compilers define an inline function wherever it is used, one copy linked
+  f->weak = T.pe && f->pub && sp.inl;
   Extern* x = f->pub ? ext(f->name) : nullptr;
   if (f->checked && x && !again && (weak || f->weak)) {
     // of the files compiled together a strong definition is used, else the first
