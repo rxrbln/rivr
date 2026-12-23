@@ -1736,6 +1736,10 @@ RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth) {
 // x keeps only the bits its users read: the bounds of it and of what is
 // computed from its other bits no longer hold.
 RIVR_NOINLINE void Opt::forgetBounds(Inst* x) {
+  if (f->dbgVars.n) {
+    Vec<u8> seen;
+    dropMarkers(f, x, demand(x), seen);
+  }
   Vec<Inst*> work;
   auto forget = [&](Inst* i) {
     if (i->id < btab.n && btab[i->id].s) {
@@ -2962,6 +2966,9 @@ void Opt::foldBranch(Block* b) {
     }
     if (!same)
       return;
+    for (Block* x : t->tgt)
+      for (; x != m0; x = x->term()->tgt[0])
+        passMarkers(f, x, m0);
     bool dir1 = t->tgt[1] == m1 && t->tgt[0] != m0;
     keep = dir1 ? t->tgt[1] : t->tgt[0];
     drop = dir1 ? t->tgt[0] : t->tgt[1];
@@ -3105,10 +3112,8 @@ RIVR_NOINLINE void Opt::hoist(Block* s, Block* B) {
     if (i->dead || i == s->term())
       continue;
     // markers of one path describe values the other does not have
-    if (i->op == Op::DbgValue) {
-      kill(i);
-      continue;
-    }
+    if (i->op == Op::DbgValue)
+      dropArgs(i);
     i->bb = B;
     B->insts.insert(B->insts.n - 1, i);
   }
@@ -3943,10 +3948,12 @@ void Opt::mergeConditions() {
         }
       Vec<Inst*>&vt = toO ? vo : vf, &ve = toO ? vf : vo;
       // the chain is left without a way in
-      for (u32 k = 0; k < n; k++)
+      for (u32 k = 0; k < n; k++) {
+        passMarkers(f, chain[k], A, true);
         for (Inst* i : chain[k]->insts)
           if (!i->dead && i->op == Op::DbgValue)
             kill(i);
+      }
       for (u32 k = 0; k < n; k++)
         removeEdge(f, chain[k], O);
       removeEdge(f, last, F);
@@ -4178,7 +4185,7 @@ bool Opt::joinBranches(bool ccmp) {
       for (u32 j = 0; j < B->insts.n;) {
         Inst* i = B->insts[j];
         if (!i->dead && i->op == Op::DbgValue)
-          kill(i);
+          dropArgs(i);
         if (i->dead || i == tb) {
           j++;
           continue;
@@ -4286,7 +4293,8 @@ RIVR_NOINLINE void Opt::forward(const Vec<u8>* only) {
       phis |= !i->dead && i->op == Op::Phi;
     if (only && phis)
       continue;
-    for (u32 k = X->preds.n; k-- > 0;) {
+    u32 np = X->preds.n;
+    for (u32 k = np; k-- > 0;) {
       Block* p = X->preds[k];
       // a predecessor of S already would need two values in S's phis
       bool already = false;
@@ -4319,6 +4327,8 @@ RIVR_NOINLINE void Opt::forward(const Vec<u8>* only) {
           addArg(i, i->args[xs]);
       changed = true;
     }
+    if (X->preds.n != np)
+      passMarkers(f, X, S);
     // unreachable now, irCleanup removes it and its phi operands
     if (!X->preds.n)
       for (Inst* i : X->insts)
@@ -4388,7 +4398,8 @@ bool Opt::collapsePhiBlocks() {
       }
       if (!ok)
         continue;
-      for (u32 k = X->preds.n; k-- > 0;) {
+      u32 np = X->preds.n;
+      for (u32 k = np; k-- > 0;) {
         Block* p = X->preds[k];
         Inst* pt = p->term();
         if (!pt || pt->op != Op::Br || p->succs.n != 1)
@@ -4421,6 +4432,8 @@ bool Opt::collapsePhiBlocks() {
         irEpoch++;
         any = again = true;
       }
+      if (X->preds.n != np)
+        passMarkers(f, X, S);
       if (!X->preds.n) {
         for (Inst* i : X->insts)
           if (i->op == Op::DbgValue && !i->dead)
@@ -7633,7 +7646,7 @@ void Opt::sinkFromLoops() {
         if (u->op == Op::DbgValue && !dominates(l, u->bb))
           dbg.push(u);
       for (Inst* u : dbg)
-        kill(u);
+        dropArgs(u);
       b->insts.erase(j);
       u32 at = 0;
       while (at < l->insts.n && l->insts[at]->op == Op::Phi)

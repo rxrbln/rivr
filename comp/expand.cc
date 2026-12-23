@@ -1983,6 +1983,7 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
   u32 W = m.wordBits;
   auto cost = [&](Op op, u64 v) { return m.cost ? m.cost->immCost(op, canonW((i64)v, W)) : 1; };
   bool any = false;
+  Vec<u8> seen;
   for (Block* bb : f->blocks)
     for (u32 j = 0; j < bb->insts.n; j++) {
       Inst* i = bb->insts[j];
@@ -2007,6 +2008,8 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
           best = k;
       // all bits that matter kept, or none changed
       if ((andOp && (best | ~care) == ~0ull) || (!andOp && !(best & care))) {
+        if (i->lowBits && f->dbgVars.n)
+          dropMarkers(f, i, i->lowBits, seen);
         replaceAllUses(i, x);
         any = true;
         continue;
@@ -2024,6 +2027,8 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
         if (shared)
           continue;
       }
+      if (i->lowBits && f->dbgVars.n)
+        dropMarkers(f, i, i->lowBits, seen);
       Inst* k = f->newConst(canonW((i64)best, W), IT_W, bb, i->loc);
       bb->insts.insert(j++, k);
       removeUser(c, i);

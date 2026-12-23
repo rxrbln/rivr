@@ -1111,6 +1111,12 @@ Inst* irCloneInst(IRFunc* f, Inst* i, Block* b, const Vec<Block*>* bm = nullptr,
 void releaseBody(IRFunc* f);
 // detaches u from its operands
 void dropArgs(Inst* u);
+// paths no longer pass X on their way through S: what X's markers set is unknown
+// from S's start (end: its end) on
+void passMarkers(IRFunc* f, Block* X, Block* S, bool end = false);
+// x keeps only its low bits: markers that show more of it, or of values of which users
+// read only low bits computed from it, lose their value (seen: by id, of this function)
+void dropMarkers(IRFunc* f, Inst* x, u32 bits, Vec<u8>& seen);
 // a block of its own, after `after` in f's blocks (null: last), for the edges into b
 // from its predecessors ks (ascending), in the place of the first: b's phis take their
 // values from it, merged by phis there where they differ (LLVM's SplitBlockPredecessors)

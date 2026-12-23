@@ -787,6 +787,40 @@ void dropArgs(Inst* u) {
   u->args.clear();
 }
 
+void passMarkers(IRFunc* f, Block* X, Block* S, bool end) {
+  u32 at = end && S->term() ? S->insts.n - 1 : end ? S->insts.n
+                                                   : 0;
+  while (!end && at < S->insts.n && (S->insts[at]->dead || S->insts[at]->op == Op::Phi))
+    at++;
+  for (u32 k = 0; k < X->insts.n; k++) {
+    Inst* i = X->insts[k];
+    if (i->op == Op::DbgValue && !i->dead)
+      f->emitAt(S, at++, Op::DbgValue, IT_VOID, i->loc)->imm = i->imm;
+  }
+}
+
+void dropMarkers(IRFunc* f, Inst* x, u32 bits, Vec<u8>& seen) {
+  Vec<Inst*> work;
+  if (seen.n < f->nextId)
+    seen.resize(f->nextId);
+  for (;;) {
+    for (u32 k = x->users.n; k-- > 0;) {
+      Inst* u = x->users[k];
+      if (u->op == Op::DbgValue && !u->dead && (!u->size || u->size * 8u > bits))
+        dropArgs(u);
+      else if (!u->dead && u->lowBits && u->id < seen.n && !seen[u->id]) {
+        seen[u->id] = 1;
+        work.push(u);
+      }
+    }
+    if (!work.n)
+      return;
+    x = work.back();
+    work.pop();
+    bits = x->lowBits;
+  }
+}
+
 void releaseBody(IRFunc* f) {
   f->blocks.reset();
   f->slots.reset();

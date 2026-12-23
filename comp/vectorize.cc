@@ -5469,6 +5469,10 @@ struct Vectorizer : VecBase {
     }
     checks(true, unsafe);
     Block *cur = block(), *start = cur, *GC = G;
+    // the vector loops do not tell what the loop's variables are
+    for (Inst* x : seq)
+      if (dbg(x) && !x->dead)
+        f->emitAt(start, start->insts.n, Op::DbgValue, IT_VOID, x->loc)->imm = x->imm;
     // peeling: the vector loops start where H's counter reached an aligned
     // address, their splats in a block of their own, not live in H's loop;
     // when i0 <= n is not yet known, GC checks it before entering G's splats

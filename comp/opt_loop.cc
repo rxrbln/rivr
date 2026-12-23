@@ -2668,7 +2668,7 @@ bool Opt::hoistInvariants(bool pureOnly) {
                 if (u->op == Op::DbgValue && !dominates(exitB, u->bb))
                   xs.push(u);
               for (Inst* u : xs)
-                kill(u);
+                dropArgs(u);
               b->insts.erase(j);
               u32 at = 0;
               while (at < exitB->insts.n && exitB->insts[at]->op == Op::Phi)
