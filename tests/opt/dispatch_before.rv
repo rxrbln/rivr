@@ -1,0 +1,46 @@
+// a switch in a loop on a value from before the loop is no state machine:
+// no copies of the loop's body for the constants it is clamped to
+// ir-count: 1 call step
+i64 sum;
+
+fn step(i64 x) {
+    if (x > 9)
+        step(x / 3);
+    sum = sum * 5 - x;
+}
+
+pub fn run(*i64 p, i64 n, i64 mode) {
+    i64 m = mode;
+    if (m < 4)
+        m = 4;
+    else if (m > 6)
+        m = 6;
+    for (i64 i = 0; i < n; i += 1) {
+        if (p[i] == 0)
+            continue;
+        if (p[i] > 2)
+            sum += p[i];
+        step(i);
+        switch m {
+        case 4:
+            sum += i * 7;
+        case 5:
+            sum ^= i << 4;
+        case 6:
+            sum -= i;
+        default:
+            sum = 0;
+        }
+    }
+}
+
+pub fn isize main() {
+    [50]i64 a;
+    for (i64 i = 0; i < 50; i += 1)
+        a[i] = i * i % 5;
+    for (i64 m = 2; m < 9; m += 1) {
+        run(&a[0], 50, m);
+        printf("%d\n", sum);
+    }
+    0
+}

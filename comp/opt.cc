@@ -6480,6 +6480,7 @@ bool Opt::dfaThread() {
   const u32 DFA_TOTAL_STEPS = 16384;
   u32 totalSteps = 0;
   DfaPath d(*this);
+  Vec<u8> reach;
   auto clearOn = [&]() {
     for (Block* blk : d.blocks)
       d.on[blk->id] = 0;
@@ -6514,6 +6515,20 @@ bool Opt::dfaThread() {
       if (!t || t->op != Op::Switch || t->args[0]->op != Op::Phi)
         continue;
       bool siChanged = false;
+      // a state changes in the switch's loop; a constant from before the
+      // loop would save one dispatch for its copy of the way there
+      reach.assign(f->blocks.n, 0);
+      Vec<Block*>& bfs = scrBlocks;
+      bfs.clear();
+      bfs.push(X);
+      for (u32 q = 0; q < bfs.n; q++)
+        for (Block* n : bfs[q]->succs)
+          if (!reach[n->id]) {
+            reach[n->id] = 1;
+            bfs.push(n);
+          }
+      if (!reach[t->args[0]->bb->id])
+        continue;
       // the state's phis, and the constants on edges into them
       Vec<Inst*> web;
       web.push(t->args[0]);
@@ -6575,7 +6590,7 @@ bool Opt::dfaThread() {
             continue;
           Block* P = B->preds[k];
           Inst* pt = P->term();
-          if (P == B || !pt || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1]) || pt->op == Op::Switch)
+          if (P == B || !reach[P->id] || !pt || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1]) || pt->op == Op::Switch)
             continue;
           d.on[P->id] = 1;
           d.steps = 0;

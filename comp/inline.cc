@@ -1424,6 +1424,18 @@ struct Inliner {
             hasBuildError = true;
         }
     }
+    // how often functions always inlined are copied, callers first
+    auto always = [](IRFunc* g) { return g->inlineHint && !g->weak && !g->softInline; };
+    Vec<u32> copies;
+    copies.assign(M.funcs.n, 1);
+    for (u32 c = sccs.n; c-- > 0;)
+      for (u32 fi : sccs[c])
+        for (Block* b : M.funcs[fi]->blocks)
+          for (Inst* i : b->insts)
+            if (!i->dead && i->op == Op::Call && always(M.funcs[(u32)i->imm])) {
+              u32& n = copies[(u32)i->imm];
+              n = std::min(n + copies[fi], GROWTH);
+            }
     remSites.resize(M.funcs.n);
     for (u32 k = 0; k < M.funcs.n; k++)
       remSites[k] = sites[k];
@@ -1637,7 +1649,7 @@ struct Inliner {
           if (own[g->index] || coldFn[g->index] || g->cold || !g->blocks.n || g->noinline)
             continue;
           bool isColdSite = call->bb->id < coldBlk.n && coldBlk[call->bb->id] != 0;
-          bool hardHint = g->inlineHint && !g->weak && !g->softInline;
+          bool hardHint = always(g);
           // don't pull a multi-page frame from a conditional call into the caller
           if (!hardHint && !entry && slotBytes[g->index] >= 4096)
             continue;
@@ -1669,8 +1681,10 @@ struct Inliner {
           bool tailLeaf = !M.size && M.level >= 2 && M.level < 3 && !hardHint && !once && !hot &&
                           isLeaf[g->index] && gc <= 3 * SMALL / 2 && isTailCall(call);
           bool soft = g->softInline && g->inlineHint && !g->weak;
-          // C's 'inline' functions called in a loop: the call-site analysis' limit
-          bool softHot = soft && !M.size && M.level >= 2 && gc > SOFT_SMALL && gc <= SITE_MAX && loopSite();
+          // C's 'inline' functions called in a loop: the call-site analysis'
+          // limit, unless many copies of the caller take them along
+          bool softHot = soft && !M.size && M.level >= 2 && gc > SOFT_SMALL && gc <= SITE_MAX &&
+                         (u64)gc * copies[fi] <= GROWTH && loopSite();
           // a local structure used in a loop leaves memory with its last calls
           auto frees = [&]() {
             auto inlines = [&](IRFunc* t) {
