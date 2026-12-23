@@ -44,6 +44,8 @@ const char* hostTarget() {
   return "arm64";
 #elif defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_float_abi_double)
   return "rv64";
+#elif defined(__riscv) && __riscv_xlen == 32 && defined(__riscv_float_abi_double)
+  return "rv32";
 #elif defined(__i386__)
   return "i386";
 #elif defined(__powerpc64__) && defined(__LITTLE_ENDIAN__)
@@ -54,8 +56,9 @@ const char* hostTarget() {
   return "ppc";
 #elif defined(__ia64__)
   return "ia64";
-// main takes and returns integers in r0 (r1) with soft and hard float alike
-#elif defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH >= 7 && !defined(__ARMEB__)
+// main takes and returns integers in r0 (r1) with soft and hard float alike;
+// ARMv6 (enableHostExts) only with its optional VFP
+#elif defined(__arm__) && defined(__ARM_ARCH) && (__ARM_ARCH >= 7 || (__ARM_ARCH == 6 && defined(__ARM_FP))) && !defined(__ARMEB__)
   return "arm";
 #elif defined(__alpha__)
   return "alpha";
@@ -71,6 +74,10 @@ const char* hostTarget() {
   return "hppa";
 #elif defined(__SH4__) && defined(__LITTLE_ENDIAN__)
   return "sh4";
+#elif defined(__sparc__) && (defined(__arch64__) || defined(__sparcv9))
+  return "sparc64";
+#elif defined(__sparc__)
+  return "sparc";
 #else
   return nullptr;
 #endif
@@ -108,6 +115,27 @@ void enableHostExts(Target& T, bool allowWide) {
   } else if (hasSse41) {
     T.enableExt({"sse4.1"});
   }
+#elif defined(__riscv) && __riscv_xlen == 32
+  // RV32's baseline extensions (baseExts) are options: those of the host
+  (void)allowWide;
+#if defined(__riscv_mul)
+  T.enableExt({"m"});
+#endif
+#if defined(__riscv_atomic)
+  T.enableExt({"a"});
+#endif
+#if defined(__riscv_flen) && __riscv_flen >= 32
+  T.enableExt({"f"});
+#endif
+#if defined(__riscv_flen) && __riscv_flen >= 64
+  T.enableExt({"d"});
+#endif
+#elif defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH < 7
+  (void)allowWide;
+  T.enableExt({"v6"});
+#elif defined(__sparc__) && !defined(__arch64__) && !defined(__sparcv9) && (defined(__sparc_v8__) || defined(__sparcv8))
+  (void)allowWide;
+  T.enableExt({"v8"});
 #else
   (void)T;
   (void)allowWide;
