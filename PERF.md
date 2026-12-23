@@ -2654,9 +2654,9 @@ its cycles on the Pentium).
 
 The kernels (`make bench`, one run of 541250f39 on each machine) are within
 their run-to-run spread of e31a0fa1d's (single values on the Pentium moved
-by up to 10% between runs of one binary that day), with three exceptions.
-Dhrystone on the X1E gains 6.4% (227,011 to 241,450 DMIPS) with the
-callee-saved registers weighed against memory. Since the branch heuristics
+by up to 10% between runs of one binary that day), with two exceptions.
+(Dhrystone on the X1E reads 226,500 or 241,400 DMIPS from run to run with
+unchanged arm64 code: no gain.) Since the branch heuristics
 changed, Richards is slower (X1E 28.2 to 29.9 ms, Pentium scalar build 23.9
 to 26.3 ms; 22% more taken branches, `st == S_WAITPKT` and its like are no
 longer predicted), and CoreMark on the Pentium's P-core lower (47,159 /
