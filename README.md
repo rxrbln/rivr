@@ -452,7 +452,8 @@ end (`front/c/wide.cc`), passed as the ABIs pass such a structure (checked
 against GCC on x86-64 and AArch64); division and conversions from and to
 floating point are not supported yet, so `__SIZEOF_INT128__` is not defined.
 
-Outside Windows both languages define `__GNUC__` 4.2.1, as clang does: the
+Outside Windows both languages define `__GNUC__` 4.2.1, as clang does (and
+`__OPTIMIZE__`, `__OPTIMIZE_SIZE__` or `__NO_INLINE__` by the level): the
 level headers and programs expect for `always_inline`, computed `goto` and
 statement expressions. Not supported of what they may then use: the
 `vector_size` attribute and the intrinsic headers. zstd 1.6.0 on a Snapdragon

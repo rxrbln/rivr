@@ -48,3 +48,6 @@ int main(void) {
   I(99);
   return 0 /* x */;
 }
+#if defined(__GNUC__) && defined(__OPTIMIZE__) == defined(__NO_INLINE__)
+#error either __OPTIMIZE__ or __NO_INLINE__
+#endif

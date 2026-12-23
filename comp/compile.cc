@@ -2291,7 +2291,15 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
 #endif
         dirs.push("/usr/include");
       }
-      cCompile(cFiles, T, dirs, opt.defines, opt.includes, lib, m, opt.dynamic, opt.cStd, &cIsCxx, opt.cxxStd);
+      Vec<const char*> defines;
+      if (!T.pe) {  // GNU C's, for inline functions in the C library's headers
+        defines.push(opt.optLevel ? "__OPTIMIZE__=1" : "__NO_INLINE__=1");
+        if (opt.optSize)
+          defines.push("__OPTIMIZE_SIZE__=1");
+      }
+      for (const char* d : opt.defines)
+        defines.push(d);
+      cCompile(cFiles, T, dirs, defines, opt.includes, lib, m, opt.dynamic, opt.cStd, &cIsCxx, opt.cxxStd);
       exitOnErrors();
     }
 
