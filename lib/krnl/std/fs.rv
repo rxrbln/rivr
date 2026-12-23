@@ -149,7 +149,7 @@ pub fn i64 unlink(*u8 path) {
     i64 r = KRNL_ERR_AGAIN;
     while (r == KRNL_ERR_AGAIN)
         r = krnl_ring_call(KRNL_OP_UNLINK, 0, path as usize as u64, krnl_cstrlen(path), 0);
-    if (r < 0) -2 else 0
+    file_error(r)
 }
 
 pub fn i64 rmdir(*u8 path) return unlink(path);
@@ -234,6 +234,11 @@ pub fn i64 utimens(*u8 path, i64 sec, i64 nsec, bool nofollow) {
         if (r < 0)
             return r;
     }
+    i64 now_ns = 0;
+    if (nsec == UTIME_OMIT)
+        return 0;
+    if (nsec == UTIME_NOW)
+        clock_gettime(CLOCK_REALTIME, &sec, &now_ns);
     KrnlFileAttributes a;
     a.atime = sec as u32;
     a.mtime = sec as u32;
