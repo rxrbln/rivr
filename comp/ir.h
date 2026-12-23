@@ -926,7 +926,7 @@ struct AsmBlob {
   Vec<u8> bytes;
   Vec<u32> outRegs, inRegs, clobRegs;
   Vec<u8> outTys;
-  bool vol = false, clobMem = false, clobCC = false;
+  bool vol = false, readMem = false, clobMem = false, clobCC = false;
 };
 
 struct IRModule {

@@ -183,7 +183,9 @@ struct Sched {
         clob = false;
         if (m.op == OP_ASM) {
           instOperands(T, f, m, uses, defs, clob);
-          si.load = si.store = (*f.asms)[m.sym].clobMem;
+          const AsmBlob& b = (*f.asms)[m.sym];
+          si.load = b.clobMem || b.readMem;
+          si.store = b.clobMem;
         } else if (m.op != OP_TABLE) {
           T.operands(m, uses, defs, clob);
           T.schedInfo(m, si);

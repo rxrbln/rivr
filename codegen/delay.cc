@@ -68,7 +68,8 @@ struct Filler {
       for (u32 r : b.clobRegs)
         d.defs.push(r);
       d.barrier = true;
-      d.load = d.store = b.clobMem;
+      d.load = b.clobMem || b.readMem;
+      d.store = b.clobMem;
       return;
     }
     e.dsInfo(m, d);

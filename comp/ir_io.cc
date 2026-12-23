@@ -695,10 +695,11 @@ RIVR_NOINLINE void codecBody(Codec& c, IRModule& M, u32 ptrBytes, bool hasDbg, b
     c.u32Vec(a.inRegs);
     c.u32Vec(a.clobRegs);
     c.byteVec(a.outTys, true);
-    u8 fl = c.u8b((a.vol ? 1 : 0) | (a.clobMem ? 2 : 0) | (a.clobCC ? 4 : 0));
+    u8 fl = c.u8b((a.vol ? 1 : 0) | (a.clobMem ? 2 : 0) | (a.clobCC ? 4 : 0) | (a.readMem ? 8 : 0));
     a.vol = (fl & 1) != 0;
     a.clobMem = (fl & 2) != 0;
     a.clobCC = (fl & 4) != 0;
+    a.readMem = (fl & 8) != 0;
   }
 
   u32 nglob = c.cnt(M.globals.n, 11);

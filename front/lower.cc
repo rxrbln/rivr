@@ -3439,6 +3439,7 @@ struct Lower {
       {
         AsmBlob& blob = M.asms.add();
         blob.vol = a->vol;
+        blob.readMem = a->readMem;
         blob.clobMem = a->clobMem;
         blob.clobCC = a->clobCC;
         for (const AsmCode& c : a->code) {
@@ -3466,7 +3467,7 @@ struct Lower {
       ai->ty = a->outs.n ? M.asms[bi].outTys[0] : (u8)IT_VOID;
       for (Inst* v : ins)
         addArg(ai, v);
-      if (a->clobMem || a->vol) {
+      if (a->readMem || a->clobMem || a->vol) {
         memSync();
         mem.clear();
       }

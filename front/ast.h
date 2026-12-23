@@ -286,7 +286,7 @@ struct AsmClob {
 
 struct AsmStmt {
   bool vol = false;
-  bool clobMem = false, clobCC = false;
+  bool readMem = false, clobMem = false, clobCC = false;  // readMem: reads its "m" inputs
   Slice<AsmCode> code;
   Slice<AsmOp> outs, ins;
   Slice<AsmClob> clobs;

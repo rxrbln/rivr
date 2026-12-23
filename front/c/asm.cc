@@ -365,6 +365,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
           ins.push(AsmOp{cs, op.loc, rv(op.e), op.phys});
       }
     } else {
+      a->readMem |= op.isMem;
       Expr* ie = op.isMem ? addrOf(op.e, types.ptr(types.tu8)) : op.e;
       ins.push(AsmOp{cs, op.loc, ie, op.phys});
     }
