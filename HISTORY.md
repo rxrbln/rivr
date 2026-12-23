@@ -1071,15 +1071,75 @@ Working end to end on all targets:
   instructions without it also with this pass, which only moves down
   (`tests/opt/placelate.rv`). Hoisting only where a side can empty
   (nothing but pure operations, loads and a jump) was measured and
-  dropped: CoreMark -1.0% (rv64 -0.9%, ppc -0.7%), PCRE2 -0.9%, bzip2
-  -0.3%, Lua -0.3%, SciMark the same, but `thresh` of
-  `tests/opt/altivecfloat.rv` is no longer vectorized (its two stores
-  become one of a select through the hoisted address), `tests/opt/dfa.rv`
-  keeps 8 loads for 6 and the `same` of `tests/codegen/tailmerge.rv` 30
-  instructions for 20 on rv64; with the one store if-conversion takes
-  allowed on a side `thresh` is vectorized again and the gains are
-  CoreMark -0.5% (rv64 -1.0%, ppc -0.3%), bzip2 -0.3%, Lua -0.1%, PCRE2
-  +0.1%.
+  not taken alone: CoreMark -1.0% (rv64 -0.9%, ppc -0.7%), PCRE2 -0.9%,
+  bzip2 -0.3%, Lua -0.3%, SciMark the same, but `thresh` of
+  `tests/opt/altivecfloat.rv` was no longer vectorized (its two stores
+  become one of a select through the hoisted address); it came with the
+  stores as common code (next entry).
+- Common code of the two sides of a branch (`-O2`, `Opt::hoistCommon`)
+  includes their stores and moves only where that removes the branch or
+  a side. What
+  both sides do is matched first, nothing moved: values and loads as
+  before, and a store both sides begin with (one address, value and size;
+  before it on each side only pure operations and what is matched too, so
+  loads and stores move up in their order), after which the loads behind
+  it match as well. A store to one address both sides end with (no load,
+  call or other store behind it on its side) goes into their join, of a
+  phi where the values differ, which if-conversion makes a select:
+  `if (x[i] >= t) y[i] = 7; else y[i] = 2;` is one store and vectorized
+  (`tests/opt/hoist_vec.rv`); if-conversion's own store of a select
+  remains for joins with further predecessors. Then the matched
+  operations move only if a side is left with nothing but its jump (its
+  block and jump go) or both are left with what if-conversion runs
+  unconditionally (at most its three pure operations a side: the branch
+  goes, the join's phis become selects), or with `-Os` and `-Oz`: both
+  sides compute the
+  value on every path (it is anticipated: Morel and Renvoise, "Global
+  optimization by suppression of partial redundancies", CACM 1979), so
+  moving it up is safe and saves a copy of the code, but nothing runs
+  less often for it and the value lives longer, across the branch and
+  whatever its side did first; of the placements with as many
+  computations the latest is the one to take (Knoop, Ruething and
+  Steffen, "Lazy code motion", PLDI 1992). Hoisted without that, the load
+  and add of `transition_count[s] += 1` on both sides of a branch of
+  CoreMark's state machine left a store of a register on each side for
+  x86-64's one `addl $1, 8(%rsi)`; with the store they move as one
+  (`tests/opt/hoist_rmw.rv`, `hoist_store.rv`, `hoist.rv`; for size
+  `hoist_size.rv`). Late placement does not move a hoisted value back: it
+  is used on both sides, the latest block that dominates its uses is the
+  branch's, and hoisting needs two computations where late placement
+  never copies one.
+  Executed instructions on x86-64 `-O2` against the pass as it was: PCRE2
+  -0.98%, bzip2 -0.45%, Lua -0.2%, SQLite -0.14%, zstd unchanged (taken
+  branches bzip2 -1.0%, PCRE2 -0.1%, Lua the same, SQLite +0.2%); of the
+  benchmark tests CoreMark -1.1% (arm64 -2.0%, rv64 -0.8%, ppc -0.7%),
+  Richards -0.3% (x86-64 only), UTF-8 +0.2% (ppc -0.1%), the others
+  the same on x86-64, arm64, rv64 and ppc, SciMark among them. PCRE2's
+  gain is the register allocator's, with the shorter live ranges: a value
+  in memory that one opcode's case of `match` tests was reloaded at the
+  head of the dispatch (`mov 0x38(%rsp),%r15`, 131 million times for 112
+  million tests) and is now compared in its stack slot. The code
+  the sides no longer share costs text: PCRE2 +4672 bytes (+1.4% of its
+  objects), zstd +1664, SQLite +1344 (+0.1%), Lua and bzip2 within 64;
+  `same` of `tests/codegen/tailmerge.rv` keeps 30 instructions for 21 on
+  rv64 (its two sides are scheduled differently and their tails no longer
+  equal), `tests/opt/dfa.rv` 7 loads for 6. Compiling `sqlite3.c` takes
+  0.35% more instructions (what is matched and not moved is matched again
+  when the function has changed), `pcre2_match.c` 0.36% fewer. Without the
+  stores the same rule gave CoreMark -1.07% and SQLite -0.20%; with the
+  stores and without the rule CoreMark -0.75% and the programs within
+  0.06%; with only an empty side as the rule the counts are the same
+  (Lua within its spread of 0.05%), but a loop storing `x[i] + a` or
+  `x[i] << 1` to `y[i]` was no longer vectorized, as each side kept its
+  operation and the address was not shared (`two` of `hoist_vec.rv`,
+  `pick` of `hoist.rv`). Measured and left out: a side counted as empty
+  only where it ends in a jump (Lua -0.27%, SQLite -0.09%, the sum over
+  the programs the same; LINPACK +0.05%), also hoisting what ends an
+  operand's life
+  (nothing in the programs, CoreMark +0.03%), and keeping a load with the
+  store back to its address that stays on a side, for targets with memory
+  operands (5 places in the five programs, SQLite the same to 0.1 million
+  instructions, none in the benchmark tests).
 - Preheaders (`-O1`, before block placement; LLVM's LoopSimplify): a
   natural loop's header entered from several blocks outside, or from one
   that branches elsewhere too, gets a block of its own that the outside
@@ -1698,10 +1758,11 @@ Working end to end on all targets:
   x86-64, AArch64, RISC-V, ppc64be -0.03 to -0.04%, ppc -0.1%), code
   hoisting (an operation both successors of a branch compute, each with
   the branch's block as its only predecessor, runs once before the
-  branch; loads and divisions only from before any side effect of their
-  blocks; Muchnick, "Advanced Compiler Design and Implementation", 13.5:
-  SciMark's `random_next` converts `k` to a double on both of its
-  `haveRange` paths, `tests/opt/hoist.rv`), jump threading,
+  branch where that removes the branch or a side; loads and divisions only from before
+  any side effect that stays in their blocks; Muchnick, "Advanced Compiler
+  Design and Implementation", 13.5: SciMark's `random_next` converts `k`
+  to a double on both of its `haveRange` paths, `tests/opt/hoist.rv`; the
+  stores and the rule under "Common code" below), jump threading,
   demanded bits (an `and` with a constant demands only the mask's bits, a
   right shift by c of d bits only c + d; an extension or mask that keeps
   every bit its users read goes, a single user reading only such bits

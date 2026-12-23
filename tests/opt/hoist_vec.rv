@@ -1,0 +1,46 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// loops whose two sides store to one element: the address is common code
+// and the stores one store of a select, which the vectorizer takes, also
+// where each side keeps an operation of its own (two); what is left of
+// each loop is the one store of the scalar iterations
+// ir-target: x86-64
+// ir-only: thresh two
+// ir: vstore
+// ir-count: 2 store32
+const isize N = 103;
+
+[N]i32 x;
+[N]i32 y;
+
+pub fn thresh(i32 t) {
+    for (isize i = 0; i < N; i += 1) {
+        if (x[i] >= t)
+            y[i] = 7;
+        else
+            y[i] = 2;
+    }
+}
+
+pub fn two(i32 t, i32 a) {
+    for (isize i = 0; i < N; i += 1) {
+        if (x[i] >= t)
+            y[i] = x[i] + a;
+        else
+            y[i] = x[i] << 1;
+    }
+}
+
+fn isize main() {
+    for (isize i = 0; i < N; i += 1)
+        x[i] = (i * 37 % 101) as i32;
+    thresh(50);
+    isize bad = 0;
+    for (isize i = 0; i < N; i += 1)
+        bad += (y[i] != if (x[i] >= 50) 7 else 2) as isize;
+    two(40, 3);
+    for (isize i = 0; i < N; i += 1)
+        bad += (y[i] != if (x[i] >= 40) x[i] + 3 else x[i] * 2) as isize;
+    bad
+}

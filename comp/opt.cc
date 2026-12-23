@@ -4919,42 +4919,22 @@ bool Opt::ordered(Inst* i) {
          ((i->op == Op::Clz || i->op == Op::Ctz) && i->sign);
 }
 
-// i computes its value from operands available at the end of s's predecessor
-bool Opt::hoistable(Inst* i, Block* s) {
-  if (i->dead || i->op == Op::Phi || leaf(i) || isVecTy(i->ty) ||
-      !(numberable(i) || (i->op == Op::Load && !i->vol)))
+// x and y are one operation of operands equal by eq
+template <class Eq>
+static bool sameOpBy(Inst* x, Inst* y, Eq eq) {
+  if (x->op != y->op || x->ty != y->ty || x->imm != y->imm || x->size != y->size || x->sign != y->sign ||
+      x->aux != y->aux || x->args.n != y->args.n)
     return false;
-  for (Inst* a : i->args)
-    if (a->bb == s && !leaf(a))
+  if (x->args.n == 2 && commutative(x->op) && eq(x->args[0], y->args[1]) && eq(x->args[1], y->args[0]))
+    return true;
+  for (u32 k = 0; k < x->args.n; k++)
+    if (!eq(x->args[k], y->args[k]))
       return false;
   return true;
 }
 
-u64 Opt::hoistKey(Inst* i) {
-  u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign;
-  u64 sum = 0, seq = 0;
-  for (Inst* a : i->args) {
-    u64 k = leaf(a) ? valueHash(a) : ((u64)(uintptr_t)a >> 3) * 0xC2B2AE3D27D4EB4Full;
-    sum += k;
-    seq = seq * 31 ^ k;
-  }
-  return h ^ (commutative(i->op) ? sum : seq);
-}
-
 bool Opt::sameOp(Inst* x, Inst* y) {
-  if (x->op != y->op || x->ty != y->ty || x->imm != y->imm || x->size != y->size || x->sign != y->sign ||
-      x->aux != y->aux || x->args.n != y->args.n)
-    return false;
-  if (x->args.n == 1)
-    return sameOperand(x->args[0], y->args[0]);
-  if (x->args.n > 2) {
-    for (u32 k = 0; k < x->args.n; k++)
-      if (!sameOperand(x->args[k], y->args[k]))
-        return false;
-    return true;
-  }
-  return (sameOperand(x->args[0], y->args[0]) && sameOperand(x->args[1], y->args[1])) ||
-         (commutative(x->op) && sameOperand(x->args[0], y->args[1]) && sameOperand(x->args[1], y->args[0]));
+  return sameOpBy(x, y, sameOperand);
 }
 
 void Opt::moveToEnd(Inst* i, Block* B) {
@@ -4965,12 +4945,19 @@ void Opt::moveToEnd(Inst* i, Block* B) {
 }
 
 void Opt::hoistCommon() {
-  if (f->blocks.n <= 1)
+  if (f->blocks.n <= 1 || (hoistEpoch == irEpoch && hoistCfgEpoch == f->cfgEpoch))
     return;
+  u64 e0 = irEpoch, c0 = f->cfgEpoch;
   Vec<u8>& late = scrByte;
   Vec<HEnt>& ents = scrHEnts;
   Vec<i32>& heads = scrI32;
   bool haveDom = false;
+  // twin: s0's operation for a matched one of either side; pairs: s0's and
+  // s1's to move up, in s0's order; sunk: their stores for the join, last first
+  Vec<Inst*>&twin = scrInsts, &pairs = scrInsts2, &sunk = scrInsts3;
+  twin.assign(f->nextId, nullptr);
+  auto rep = [&](Inst* a) { return twin[a->id] ? twin[a->id] : a; };
+  auto eq = [&](Inst* a, Inst* b) { return sameOperand(rep(a), rep(b)); };
   for (Block* B : f->blocks) {
     Inst* t = B->term();
     if (!t || t->op != Op::CondBr)
@@ -4993,42 +4980,145 @@ void Opt::hoistCommon() {
         continue;
     }
     late.resize(f->nextId);
+    twin.resize(f->nextId);
     u32 n = 16;
     while (n < 2 * s1->insts.n)
       n *= 2;
     heads.assign(n, -1);
     ents.clear();
-    // s1's candidates, more as their operands are hoisted
+    pairs.clear();
+    sunk.clear();
+    // i's operands are available at the end of B
+    auto avail = [&](Inst* i, Block* s) {
+      for (Inst* a : i->args)
+        if (a->bb == s && !leaf(a) && !twin[a->id])
+          return false;
+      return true;
+    };
+    auto can = [&](Inst* i, Block* s) {
+      return !i->dead && i->op != Op::Phi && !leaf(i) && !isVecTy(i->ty) &&
+             (numberable(i) || (i->op == Op::Load && !i->vol)) && avail(i, s);
+    };
+    auto key = [&](Inst* i) {
+      u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign;
+      u64 sum = 0, seq = 0;
+      for (Inst* a : i->args) {
+        u64 k = leaf(a) ? valueHash(a) : ((u64)(uintptr_t)rep(a) >> 3) * 0xC2B2AE3D27D4EB4Full;
+        sum += k;
+        seq = seq * 31 ^ k;
+      }
+      return h ^ (commutative(i->op) ? sum : seq);
+    };
+    // s1's candidates, more as their operands and the stores before them are matched
     auto offer = [&](Inst* j) {
-      if (j->bb != s1 || !hoistable(j, s1) || (late[j->id] && ordered(j)))
+      if (j->bb != s1 || twin[j->id] || !can(j, s1) || (late[j->id] && ordered(j)))
         return;
-      u64 h = hoistKey(j);
+      u64 h = key(j);
       ents.push(HEnt{h, j, heads[h & (n - 1)]});
       heads[h & (n - 1)] = (i32)ents.n - 1;
     };
-    bool side = false;
-    for (Inst* j : s1->insts) {
-      late[j->id] = side;
-      side |= effect(j);
+    auto match = [&](Inst* i, Inst* j) {
+      twin[i->id] = twin[j->id] = i;
+      pairs.push(i);
+      pairs.push(j);
+    };
+    // e1: s1's first effect not matched; o1: the loads and divisions before
+    // it are matched up to here
+    u32 e1 = s1->insts.n, o1 = 0;
+    for (u32 k = s1->insts.n; k-- > 0;) {
+      late[s1->insts[k]->id] = 0;
+      if (effect(s1->insts[k])) {
+        for (u32 l = k + 1; l < e1; l++)
+          late[s1->insts[l]->id] = 1;
+        e1 = k;
+      }
     }
     for (Inst* j : s1->insts)
       offer(j);
-    side = false;
-    bool any = false;
+    // side, ord: an effect, a load or division of s0 before i stays
+    bool side = false, ord = false;
     for (Inst* i : s0->insts) {
       if (i->dead)
         continue;
+      Inst* j = nullptr;
+      // a store both sides begin with, after what moves up as well
+      if (i->op == Op::Store && !i->vol && !side && !ord && avail(i, s0) && e1 < s1->insts.n &&
+          sameOpBy(i, s1->insts[e1], eq) && !s1->insts[e1]->vol) {
+        j = s1->insts[e1];
+        for (; j && o1 < e1; o1++)
+          if (!s1->insts[o1]->dead && ordered(s1->insts[o1]) && !twin[s1->insts[o1]->id])
+            j = nullptr;
+        if (j) {
+          match(i, j);
+          for (o1 = ++e1; e1 < s1->insts.n && !effect(s1->insts[e1]); e1++) {
+            late[s1->insts[e1]->id] = 0;
+            if (ordered(s1->insts[e1]))
+              offer(s1->insts[e1]);
+          }
+          continue;
+        }
+      }
       bool now = side;
       side |= effect(i);
-      if (!hoistable(i, s0) || (now && ordered(i)))
+      if (can(i, s0) && !(now && ordered(i))) {
+        u64 h = key(i);
+        for (i32 e = heads[h & (n - 1)]; e >= 0 && !j; e = ents[e].next)
+          if (ents[e].h == h && !twin[ents[e].i->id] && sameOpBy(i, ents[e].i, eq))
+            j = ents[e].i;
+      }
+      if (!j) {
+        ord |= ordered(i);
         continue;
-      u64 h = hoistKey(i);
-      Inst* j = nullptr;
-      for (i32 e = heads[h & (n - 1)]; e >= 0 && !j; e = ents[e].next)
-        if (ents[e].h == h && !ents[e].i->dead && sameOp(i, ents[e].i))
-          j = ents[e].i;
-      if (!j)
-        continue;
+      }
+      match(i, j);
+      for (u32 u = 0; u < j->users.n; u++)
+        offer(j->users[u]);
+    }
+    // stores to one address both sides end with move into their join
+    Inst *t0 = s0->term(), *t1 = s1->term();
+    Block* J = t0->op == Op::Br && t1->op == Op::Br && t0->tgt[0] == t1->tgt[0] ? t0->tgt[0] : nullptr;
+    if (J && J->preds.n == 2) {
+      auto last = [&](Block* s, u32& k) -> Inst* {
+        while (k-- > 0) {
+          Inst* i = s->insts[k];
+          if (i->dead || i->op == Op::DbgValue || twin[i->id] || (isPure(i) && !ordered(i)))
+            continue;
+          return i->op == Op::Store && !i->vol ? i : nullptr;
+        }
+        return nullptr;
+      };
+      u32 k0 = s0->insts.n - 1, k1 = s1->insts.n - 1;
+      for (;;) {
+        Inst *x = last(s0, k0), *y = last(s1, k1);
+        if (!x || !y || x->size != y->size || x->imm != y->imm || x->aux != y->aux || x->sign != y->sign ||
+            x->args[1]->ty != y->args[1]->ty || !eq(x->args[0], y->args[0]))
+          break;
+        Inst* a = x->args[0];
+        if (a->bb == s0 && !leaf(a) && !twin[a->id])
+          break;
+        twin[x->id] = twin[y->id] = x;
+        sunk.push(x);
+        sunk.push(y);
+      }
+    }
+    // r: what stays on a side; spec: all of it may run unconditionally
+    u32 r[2] = {};
+    bool spec = (J || (t0->op == Op::Ret && t1->op == Op::Ret));
+    for (u32 k = 0; k < countof(r); k++)
+      for (Inst* i : (k ? s1 : s0)->insts)
+        if (!i->dead && !twin[i->id] && !leaf(i) && i->op != Op::DbgValue) {
+          r[k]++;
+          spec &= i == t0 || i == t1 || ifcSafe(i);
+        }
+    for (Inst* i : pairs)
+      twin[i->id] = nullptr;
+    for (Inst* i : sunk)
+      twin[i->id] = nullptr;
+    // only where a side is left with its jump or both with what if-conversion takes (or for size)
+    if (!(pairs.n || sunk.n) || !(M.size || r[0] == 1 || r[1] == 1 || (spec && std::max(r[0], r[1]) <= IFC_MAX + 1)))
+      continue;
+    for (u32 k = 0; k < pairs.n; k += 2) {
+      Inst *i = pairs[k], *j = pairs[k + 1];
       for (Inst* a : i->args)
         if (a->bb == s0)
           moveToEnd(a, B);
@@ -5039,17 +5129,38 @@ void Opt::hoistCommon() {
         i->tc = TC_ANY;
       i->ptr &= j->ptr;
       replace(j, i);
-      any = true;
-      for (u32 u = 0; u < i->users.n; u++)
-        offer(i->users[u]);
     }
-    if (!any)
-      continue;
+    for (u32 k = 0; k < sunk.n; k += 2) {
+      Inst *x = sunk[k], *y = sunk[k + 1], *v = x->args[1], *w = y->args[1];
+      bool one = sameOperand(v, w);
+      for (u32 a = 0; a < 2; a++)
+        if (x->args[a]->bb == s0 && (!a || one))
+          moveToEnd(x->args[a], B);
+      if (!one) {
+        Inst* p = insertAt(J, 0, Op::Phi, v->ty, x->loc);
+        addArg(p, J->preds[0] == s0 ? v : w);
+        addArg(p, J->preds[0] == s0 ? w : v);
+        setArg(x, 1, p);
+      }
+      u32 at = 0;
+      while (J->insts[at]->op == Op::Phi)
+        at++;
+      x->bb = J;
+      J->insts.insert(at, x);
+      if (x->tc != y->tc)
+        x->tc = TC_ANY;
+      memEpoch++;
+      kill(y);
+    }
     u32 w = 0;
     for (Inst* i : s0->insts)
       if (i->bb == s0)
         s0->insts[w++] = i;
     s0->insts.resize(w);
+  }
+  if (irEpoch == e0 && f->cfgEpoch == c0) {
+    hoistEpoch = e0;
+    hoistCfgEpoch = c0;
   }
 }
 

@@ -1,12 +1,39 @@
 // exit: 42
-// what both sides of a branch compute runs once before it (code hoisting):
-// both's load, product and conversion; after's loads follow a store on
-// their sides (q may be p) and stay there
-// ir-count: 1 = mul
-// ir-count: 1 itof
-// ir-count: 3 load
+// what both sides of a branch compute runs once before it where that leaves
+// a side empty (code hoisting): one's load and product, next's load,
+// conversion and product (a side that only returns them); both's sides keep
+// stores of their own, so its load, product and conversion stay where they
+// are needed, as late as before; after's loads follow a store on their
+// sides (q may be p) and stay there; pick's load moves up as its sides are
+// left with what if-conversion takes (no branch)
+// ir-only: one next both after pick
+// ir-count: 3 = mul
+// ir-count: 3 itof
+// ir-count: 2 fmul
+// ir-count: 10 load
+// ir-count: 3 condbr
 i64 g = 0;
-f64 h = 0.0;
+f64 h = 0.0, scale = 0.5;
+
+struct Range {
+    i64 on;
+    f64 left, width;
+}
+
+fn i64 one(*i64 p, i64 a, i64 b) {
+    i64 r;
+    if (a > b)
+        r = p[0] * a;
+    else
+        r = p[0] * a + b;
+    r
+}
+
+fn f64 next(*Range r, i64 k) {
+    if (r.on != 0)
+        return r.left + scale * k as f64 * r.width;
+    scale * k as f64
+}
 
 fn i64 both(*i64 p, i64 a, i64 b) {
     if a > b {
@@ -28,12 +55,20 @@ fn i64 after(*i64 p, *i64 q, i64 a) {
     p[0] + 2
 }
 
+fn i64 pick(*i64 p, i64 a, i64 b) {
+    if (a > b) p[1] + a else p[1] ^ b
+}
+
 fn isize main() {
     [2]i64 v;
     v[0] = 5;
     v[1] = 0;
+    Range w = { 1, 1.0, 2.0 };
     i64 r = both(&v[0], 4, 3) + g;
     r += both(&v[0], 2, 3) + g + (h as i64);
     r += after(&v[0], &v[0], 7) + after(&v[0], &v[0], -1);
-    (r - 15) as isize
+    r += one(&v[0], 3, 2) + one(&v[0], 2, 3) + next(&w, 4) as i64;
+    w.on = 0;
+    r += next(&w, 6) as i64 + pick(&v[0], 2, 1) + pick(&v[0], 1, 2);
+    (r - 59) as isize
 }

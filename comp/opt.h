@@ -22,6 +22,7 @@ struct OptEpochs {
   u64 narrowEpoch = 0, narrowCfgEpoch = 0, sroaEpoch = 0;
   u64 simpEpoch = 0, simpCfgEpoch = 0;
   u64 cseEpoch = 0, cseCfgEpoch = 0, promoteEpoch = 0, deadSlotsEpoch = 0;
+  u64 hoistEpoch = 0, hoistCfgEpoch = 0;
   u64 domCondEpoch = 0, domCondCfgEpoch = 0;
   u64 domEpoch = 0, domKidsEpoch = ~0ull, loopHeadersEpoch = 0;
   u64 escEpoch = 0, escCfgEpoch = 0;
@@ -265,11 +266,18 @@ struct Opt : OptEpochs {
 
   // --- code hoisting ---
 
-  // An operation both successors of a branch compute, each with the branch's
-  // block as its only predecessor, runs once at that block's end (code
-  // hoisting of very busy expressions: Muchnick, "Advanced Compiler Design
-  // and Implementation", 1997, 13.5). Loads and divisions only from before
-  // any side effect of their blocks; constants and addresses go along.
+  // What both successors of a branch do, each with the branch's block as its
+  // only predecessor, runs once: values, loads and the stores both begin
+  // with at that block's end (anticipated on every path: Morel and Renvoise,
+  // "Global optimization by suppression of partial redundancies", CACM 1979;
+  // Muchnick, "Advanced Compiler Design and Implementation", 1997, 13.5),
+  // the stores to one address both end with in their join, of a phi where
+  // the values differ. Loads and divisions only from before a side effect
+  // that stays; constants and addresses go along. Only where that leaves a
+  // side with nothing but its jump or both with what if-conversion takes,
+  // or for size: otherwise nothing runs less often and the values live
+  // longer, so they stay as late as they are (Knoop, Ruething and Steffen,
+  // "Lazy code motion", PLDI 1992).
   struct HEnt {
     u64 h;
     Inst* i;
@@ -278,8 +286,6 @@ struct Opt : OptEpochs {
   static bool leaf(Inst* i) { return !i->args.n && numberable(i); }
   static bool ordered(Inst* i);
   static bool effect(Inst* i) { return !i->dead && !isPure(i) && i->op != Op::DbgValue; }
-  static bool hoistable(Inst* i, Block* s);
-  static u64 hoistKey(Inst* i);
   static bool sameOperand(Inst* a, Inst* b) { return a == b || (leaf(a) && leaf(b) && valueEqual(a, b)); }
   static bool sameOp(Inst* x, Inst* y);
   static void moveToEnd(Inst* i, Block* B);

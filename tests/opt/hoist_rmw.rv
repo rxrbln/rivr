@@ -1,0 +1,45 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// a load, add and store of one address stay one x86-64 instruction (add.mi):
+// up's, on both sides of the branch, moves up as a whole; keep's stays on
+// each side, which keep stores of their own (hoisting only its load and add
+// would leave two stores of a register)
+// ir-target: x86-64
+// ir-only: up keep
+// asm-count: 3 add.mi
+struct S {
+    i32 n, m;
+}
+
+i32 g = 0, h = 0;
+
+pub fn i32 up(*S p, i32 c) {
+    i32 r;
+    if c > 0 {
+        p.m += 1;
+        r = 3;
+    } else {
+        p.m += 1;
+        r = 5;
+    }
+    r
+}
+
+pub fn keep(*S p, i32 c) {
+    if c > 0 {
+        p.m += 1;
+        g = c;
+    } else {
+        p.m += 1;
+        h = c;
+    }
+}
+
+fn isize main() {
+    S s = { 1, 2 };
+    i32 r = up(&s, 1) + up(&s, 0);
+    keep(&s, 4);
+    keep(&s, -2);
+    (r + s.m + g + h - 16) as isize
+}

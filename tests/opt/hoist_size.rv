@@ -1,0 +1,30 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// for size what both sides of a branch compute runs once before it also
+// where both keep code of their own: one load, product and conversion
+// ir-flags: -Os
+// ir-only: both
+// ir-count: 1 = mul
+// ir-count: 1 itof
+// ir-count: 1 load
+i64 g = 0;
+f64 h = 0.0;
+
+pub fn i64 both(*i64 p, i64 a, i64 b) {
+    if a > b {
+        g = p[0] * a;
+        h = a as f64 + 0.5;
+        return 1;
+    }
+    g = p[0] * a + 3;
+    h = a as f64 * 2.0;
+    2
+}
+
+fn isize main() {
+    i64 v = 5;
+    i64 r = both(&v, 4, 3) + g + (h as i64);
+    r += both(&v, 2, 3) + g + (h as i64);
+    (r - 44) as isize
+}

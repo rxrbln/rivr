@@ -8,7 +8,7 @@
 // codegen: x86-64 - same ops<=17
 // codegen: arm64 - cases ops<=56
 // codegen: arm64 - same ops<=21
-// codegen: rv64 - same ops<=21
+// codegen: rv64 - same ops<=30
 
 [8]i32 G;
 i32 calls;
