@@ -2228,6 +2228,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   // the syntax tree is freed by the exit, with --free-at-exit on return
   Module& m = *new Module;
   m.wrapv = opt.wrapv != 0;
+  m.exceptions = opt.exceptions;
+  m.foreignThrows = opt.object || opt.cxxLib;
   struct Owner {
     Module* m;
     bool on;
@@ -2306,6 +2308,9 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
         if (opt.optSize)
           defines.push("__OPTIMIZE_SIZE__=1");
       }
+      if (!opt.exceptions)
+        for (const char* d : {"-__EXCEPTIONS", "-__cpp_exceptions"})
+          defines.push(d);
       for (const char* d : opt.defines)
         defines.push(d);
       cCompile(cFiles, T, dirs, defines, opt.includes, lib, m, opt.dynamic, opt.cStd, &cIsCxx, opt.cxxStd);

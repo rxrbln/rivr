@@ -26,7 +26,8 @@ bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
 #define C23_KEYWORDS(X) \
   X(bool)               \
   X(true)               \
-  X(false) X(nullptr) X(static_assert) X(constexpr) X(alignof) X(alignas) X(thread_local) X(typeof_unqual)
+  X(false)              \
+  X(nullptr) X(static_assert) X(constexpr) X(alignof) X(alignas) X(thread_local) X(typeof_unqual)
 
 #define CXX_KEYWORDS(X) \
   X(class)              \
@@ -61,7 +62,8 @@ bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
   X(char8_t)            \
   X(char16_t)           \
   X(char32_t)           \
-      X(wchar_t) X(concept) X(requires)
+  X(wchar_t)            \
+  X(concept) X(requires)
 
 enum Kw : u8 {
   K_NONE,
@@ -293,8 +295,8 @@ struct CxxClassTmpl {
   Vec<CxxOutOfLineMember*> outMembers;
   Vec<Pair<Sym, CStruct*>> instances;
   SymMap<CStruct*> instMap;
-  Vec<CxxFuncTmpl*> guides;  // for class template argument deduction: declared, of its constructors
-  bool ctorGuides = false;   // the latter are among them
+  Vec<CxxFuncTmpl*> guides;            // for class template argument deduction: declared, of its constructors
+  bool ctorGuides = false;             // the latter are among them
   SymMap<Pair<u32, u32>> memberTypes;  // the tokens of what its member typedefs name
   void addInst(Sym k, CStruct* d) {
     instances.push(makePair(k, d));
@@ -465,7 +467,7 @@ struct Member_ {
   bool overlaps = false;    // [[no_unique_address]]
   u8 access = 0;
   const Ent* capOf = nullptr;  // of a lambda: the variable it holds
-  u32 defInitTok = 0;  // C++11 in-class default member initializer ('=' or '{'), 0 if none
+  u32 defInitTok = 0;          // C++11 in-class default member initializer ('=' or '{'), 0 if none
   u32 defInitEnd = 0;
 };
 struct CStruct : StructDecl {
@@ -600,10 +602,10 @@ struct Ent {
   bool isTmplParam = false;
   u8 tag = 0;
   const CStruct* privateOf = nullptr;  // of a private static data member: its class
-  enum : u8 { HOOK_WEAK = 4,       // a C function: declared weak in this file
-              HOOK_DEFINED = 8 };  // and defined in it
-  u8 hooks = 0;                    // 1 = constructor, 2 = destructor, and these
-  u8 rank = 0;                     // C, as Expr::cRank
+  enum : u8 { HOOK_WEAK = 4,           // a C function: declared weak in this file
+              HOOK_DEFINED = 8 };      // and defined in it
+  u8 hooks = 0;                        // 1 = constructor, 2 = destructor, and these
+  u8 rank = 0;                         // C, as Expr::cRank
   i64 val = 0;
   Var* var = nullptr;
   Extern* stat = nullptr;  // of a file's static object
@@ -672,7 +674,7 @@ struct Declor {
   bool isConstMethod = false;
   bool isVolatileMethod = false;
   bool isTrailing = false, hasTrailingRet = false;  // '-> T', not '-> auto'
-  Spec* lambda = nullptr;                          // of one, for its attributes
+  Spec* lambda = nullptr;                           // of one, for its attributes
   u8 refQual = 0;
   bool isPure = false;
   bool ownParams = false;  // a parameter list of its own follows the name
@@ -687,7 +689,7 @@ struct Declor {
   Vec<Param_> params;
   Vec<Sym> emptyPacks;
   u32 reqTok = 0;
-  Spec* attrs = nullptr;  // takes the attributes after the name
+  Spec* attrs = nullptr;                // takes the attributes after the name
   Vec<CxxTmplArg>* tmplArgs = nullptr;  // takes those after the name of a specialization
 };
 struct Spec {
@@ -695,7 +697,7 @@ struct Spec {
   bool cnst = false, inl = false, alwaysInline = false, noinline = false, returnsTwice = false, ctor = false, dtor = false, packed = false, overlaps = false, isConst = false, isPure = false,
        tls = false, isTlsClass = false, isConstinit = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
        isRef = false, isRvalRef = false, isAuto = false, isPrefix = false,  // (the decltype before a '::')
-       mayAlias = false, gnuInline = false, transparent = false;
+      mayAlias = false, gnuInline = false, transparent = false;
   u32 align = 0;  // _Alignas / __attribute__((aligned))
   Sym section = 0;
   bool weak = false;
@@ -978,7 +980,7 @@ struct CParser : ConstHooks {
   Vec<Stmt*> tlsInits;  // what tlsInitFn runs once in a thread
   Func* tlsInitFn = nullptr;
   Vec<Pair<Stmt*, const Var*>> instInits;  // those for members of class templates
-  Vec<Stmt*> repeatedInits;  // an inline variable is initialized once, by its first file
+  Vec<Stmt*> repeatedInits;                // an inline variable is initialized once, by its first file
   Vec<Stmt*>& globalInits(Extern* x) { return x && x->elsewhere ? repeatedInits : cxxGlobalInits; }
   struct MemberPtrInfo {
     Type* ty;
@@ -3961,12 +3963,17 @@ struct CParser : ConstHooks {
   void cxxEnableEh() {
     if (m.emitEhFrame || unevalDepth)
       return;
-    m.emitEhFrame = T.exceptions;
+    m.emitEhFrame = T.exceptions && m.exceptions;
     Loc l = loc();
     if (!m.fnCxaBeginCatch)
       m.fnCxaBeginCatch = cxxEhFn("__cxa_begin_catch", types.ptr(types.tvoid), {types.ptr(types.tvoid)}, l, true);
     if (!m.fnUnwindResume)
       m.fnUnwindResume = cxxEhFn("_Unwind_Resume", types.tvoid, {types.ptr(types.tvoid)}, l);
+  }
+  void cxxNeedEh(const Loc& l) {
+    if (!m.exceptions)
+      cError(l, "exceptions are disabled by -fno-exceptions");
+    cxxEnableEh();
   }
   Expr* cxxCallDirectFn(Func* f, Vec<Expr*>& args, const Loc& l) {
     Expr* fnE = mk(EK::Name, f->ty, l);

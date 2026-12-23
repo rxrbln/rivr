@@ -483,19 +483,19 @@ struct Var {
   bool everMoved = false;  // moved out at least once (needs SSA drop flag if it has a dtor)
   bool global = false;     // a module variable, id is its IR global after lowering
   u32 id = 0;
-  Expr* value = nullptr;  // a const scalar global: its literal, used in place of loads
-  Stmt* decl = nullptr;   // a global's declaration, checked on first use
-  u8 state = 0;           // global: 0 unchecked, 1 in progress, 2 done
-  bool pub = false;       // global: exported, visible in every file
-  bool weak = false;      // ELF STB_WEAK linkage (C++ inline/template)
-  bool keep = false;      // weak, but emitted without a use (C++ vtables, explicit instantiations)
-  bool ofTmpl = false;    // C++: a static member of a class template's instance
-  bool hidden = false;    // shared by the objects of one program or library only
-  u32 align = 0;          // at least this alignment (C's _Alignas)
-  bool undef = false;     // global: declared only, a symbol another object defines
-  bool tls = false;       // global: thread-local storage (_Thread_local / __thread)
+  Expr* value = nullptr;   // a const scalar global: its literal, used in place of loads
+  Stmt* decl = nullptr;    // a global's declaration, checked on first use
+  u8 state = 0;            // global: 0 unchecked, 1 in progress, 2 done
+  bool pub = false;        // global: exported, visible in every file
+  bool weak = false;       // ELF STB_WEAK linkage (C++ inline/template)
+  bool keep = false;       // weak, but emitted without a use (C++ vtables, explicit instantiations)
+  bool ofTmpl = false;     // C++: a static member of a class template's instance
+  bool hidden = false;     // shared by the objects of one program or library only
+  u32 align = 0;           // at least this alignment (C's _Alignas)
+  bool undef = false;      // global: declared only, a symbol another object defines
+  bool tls = false;        // global: thread-local storage (_Thread_local / __thread)
   Func* tlsGet = nullptr;  // C++: a function that constructs this thread's one first and returns its address
-  Sym section = 0;        // custom ELF section name, 0 = default; of a C local, its register in asm statements
+  Sym section = 0;         // custom ELF section name, 0 = default; of a C local, its register in asm statements
   Var* nextSame = nullptr;
 };
 
@@ -534,7 +534,7 @@ struct Func {
   bool variadic = false;    // C function defined with '...'
   bool variant = false;     // the declaration of one with '...' for the calls of one signature
   bool isConst = false, isPure = false;
-  bool nothrow = false;  // C++ noexcept: an exception leaving it ends the program
+  bool nothrow = false;       // C++ noexcept: an exception leaving it ends the program
   u8 retRank = 0;             // C: of the result, as Expr::cRank
   bool returnsTwice = false;  // setjmp and the like
   Sym section = 0;            // custom ELF section name, 0 = default
@@ -595,6 +595,8 @@ struct Module {
   Vec<StaticInit> staticInits;
   bool emitEhFrame = false;
   bool wrapv = false;  // -fwrapv
+  bool exceptions = true;
+  bool foreignThrows = false;  // exceptions of code that is not given may pass through
   Func* fnCxaBeginCatch = nullptr;
   Func* fnUnwindResume = nullptr;
 };

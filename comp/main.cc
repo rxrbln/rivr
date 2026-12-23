@@ -53,6 +53,8 @@ static void usage() {
           "                tables, no load PRE, machine LICM, magic division or slot copies\n"
           "  -ffp-contract=off|fast  fused multiply-adds from a * b + c and its\n"
           "                negated forms on targets with them, from -O2 on (default fast)\n"
+          "  -fno-exceptions  C++: no throw and try, no cleanups for exceptions that\n"
+          "                pass through\n"
           "  -f[no-]wrapv  signed overflow in C wraps around (default: undefined)\n"
           "  -f[no-]associative-math  floating-point sums reassociated (vector\n"
           "                partial sums), from -O3 on (default there); -fno- also\n"
@@ -260,6 +262,8 @@ extern "C"
       {"-fno-associative-math", CK_I8, 0, 0, (u16)offsetof(Cli, opt.assoc)},
       {"-fwrapv", CK_I8, 1, 0, (u16)offsetof(Cli, opt.wrapv)},
       {"-fno-wrapv", CK_I8, 0, 0, (u16)offsetof(Cli, opt.wrapv)},
+      {"-fexceptions", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.exceptions)},
+      {"-fno-exceptions", CK_BOOL, 0, 0, (u16)offsetof(Cli, opt.exceptions)},
       {"-fstrict-aliasing", CK_I8, 1, 0, (u16)offsetof(Cli, opt.strictAlias)},
       {"-fno-strict-aliasing", CK_I8, 0, 0, (u16)offsetof(Cli, opt.strictAlias)},
       {"-O0", CK_OPT, 0, 0, 0},
@@ -376,7 +380,7 @@ extern "C"
     else if (a == "-pthread") {
       opt.defines.push("_REENTRANT=1");
       continue;
-    } else if (a == "-fno-asynchronous-unwind-tables" || a == "-fno-signed-zeros" || a == "-fno-trapping-math" || a == "-fno-exceptions" || a == "-fno-rtti" || a == "-fno-threadsafe-statics")
+    } else if (a == "-fno-asynchronous-unwind-tables" || a == "-fno-signed-zeros" || a == "-fno-trapping-math" || a == "-fno-rtti" || a == "-fno-threadsafe-statics")
       continue;
     else if (a == "-l" || (a.size() > 2 && a.substr(0, 2) == "-l")) {
       std::string_view name = a.size() > 2 ? svSub(a, 2) : std::string_view(need("-l"));
@@ -633,6 +637,8 @@ extern "C"
     }
     needed.n = w;
   }
+  for (std::string_view n : needed)
+    opt.cxxLib |= n.find("libstdc++.") != n.npos || n.find("libc++.") != n.npos || n.find("libsupc++.") != n.npos;
   for (const char* n : needed)
     if (std::string_view(n).substr(0, 7) == "libc.so")
       opt.libc = opt.dynamic || jit;

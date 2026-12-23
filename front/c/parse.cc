@@ -6961,13 +6961,14 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
   packs.clear();
   cPreprocess(path, defs, dirs, includes, toks, packs, c23, cxx);
   // exceptions: known before the first constructor (but not for 'throw()')
-  for (; cxx && at < toks.n; at++)
-    if (key() == K_try || (key() == K_throw && !(k(1) == T_LPAREN && k(2) == T_RPAREN))) {
+  bool eh = m.foreignThrows;
+  for (; cxx && !eh && at < toks.n; at++)
+    eh = key() == K_try || (key() == K_throw && !(k(1) == T_LPAREN && k(2) == T_RPAREN));
+  if (cxx) {
+    if (eh && m.exceptions)
       cxxEnableEh();
-      break;
-    }
-  if (cxx)
     cxxFnTries();
+  }
   inlineNames(cStd < 1999);
   at = 0;
   u32 mark = enter();

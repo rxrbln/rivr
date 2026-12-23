@@ -725,6 +725,18 @@ obj_atomic64() {
 	done
 }
 
+# unwind.cc: three objects of rivr's, then only the one the exception passes through
+obj_unwind() {
+	local a=$OUT/unwind k ok=1
+	for k in 0 1 2; do
+		$RIVR -c --target $TARGET $OPT -DPART=$k tests/obj/unwind.cc -o $a-$k.o && c++ -c -DPART=$k tests/obj/unwind.cc -o $a-c$k.o || ok=0
+	done
+	for k in "$a-0.o $a-2.o" "$a-c0.o $a-c2.o"; do
+		[ $ok = 1 ] && c++ -o $a $a-1.o $k && timeout ${RIVR_TIMEOUT:-300} $a || ok=0
+	done
+	if [ $ok = 1 ]; then pass=$((pass+1)); else echo "FAIL $TARGET $OPT obj unwind.cc"; fail=$((fail+1)); fi
+}
+
 # weak.c, weak.cc: weak functions without (1) and with (2) the object that defines
 # them, on the host also in a dynamically linked program of its C compiler;
 # inst.cc (from 2): instances and specializations that only that object defines
@@ -781,6 +793,7 @@ part_obj() {
 		case $RUN in -|batch) ;; *) obj_cabi ;; esac
 	fi
 	case $TARGET in *-windows|avr|bfin|i860|bpf*) ;; *) obj_atomic64; obj_weak weak.c; obj_weak weak.cc; obj_weak inst.cc 2 ;; esac
+	[ -z "$host" ] && command -v c++ > /dev/null && obj_unwind
 	if [ -z "$host" ] && command -v cc > /dev/null; then
 		$RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/libc.o \
 			&& cc -o $OUT/cmain tests/obj/main.c $OUT/libc.o && $OUT/cmain > $OUT/cmain.out

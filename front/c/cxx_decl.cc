@@ -1944,7 +1944,7 @@ Var* CParser::cxxLocalObj(Expr* e) const {
 }
 
 Expr* CParser::cxxThrowExpr(const Loc& l) {
-  cxxEnableEh();
+  cxxNeedEh(l);
   throwing++;
   if (k() == T_SEMI || k() == T_RPAREN || k() == T_COMMA || k() == T_COLON || k() == T_RBRACE) {
     Func* rth = cxxEhFn("__cxa_rethrow", types.tvoid, {}, l);
@@ -2065,7 +2065,7 @@ void CParser::cxxFnTries() {
 
 void CParser::cxxTryStmt(const Loc& l, Vec<Stmt*>& out) {
   at++;  // consume 'try'
-  cxxEnableEh();
+  cxxNeedEh(l);
   u32 outerTry = tryDepth;
   tryDepth = depth + 1;
   Stmt* tryBody = block();
