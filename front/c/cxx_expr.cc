@@ -1747,7 +1747,8 @@ Expr* CParser::primary() {
           ts.push(a->ty);
         Vec<CxxFunc*> fns;
         Vec<CxxFuncTmpl*> tmpls;
-        cxxCollectAdl(opNm, ts, fns, &tmpls, true);
+        cxxCollectFns(opNm, fns, &tmpls);
+        cxxCollectAdl(opNm, ts, fns, &tmpls);
         if (fns.n || tmpls.n) {
           const Vec<CxxTmplArg> none;
           return cxxCallFunc(cxxResolveCall(fns, tmpls, none, false, args, lv, cs, l, S(opNm)), nullptr, args, l);
@@ -2126,39 +2127,9 @@ Expr* CParser::primary() {
               cands.push(f);
           for (CxxFuncTmpl* ft : ftmpls)
             allTmpls.push(ft);
-          // C++ [basic.lookup.argdep]: merge ADL candidates from argument types
-          if (blockUsedNs.n) {
-            auto addScope = [&](CxxScope* sc) {
-              if (!sc)
-                return;
-              Ent* ae = cxxLookupInScope(sc, t.s, false);
-              if (ae && ae->k == Ent::Overload) {
-                if (ae->overloads)
-                  for (CxxFunc* f : *ae->overloads) {
-                    bool dup = false;
-                    for (CxxFunc* ex : cands)
-                      if (ex == f)
-                        dup = true;
-                    if (!dup)
-                      cands.push(f);
-                  }
-                if (ae->ftmpls)
-                  for (CxxFuncTmpl* ft : *ae->ftmpls) {
-                    bool dup = false;
-                    for (CxxFuncTmpl* ex : allTmpls)
-                      if (ex == ft)
-                        dup = true;
-                    if (!dup)
-                      allTmpls.push(ft);
-                  }
-              }
-            };
-            for (u32 bi = blockUsedNs.n; bi-- > 0;)
-              addScope(blockUsedNs[bi].second);
-            for (CxxScope* sc = curNs; sc; sc = sc->parent)
-              addScope(sc);
-            addScope(globalNs);
-          }
+          // of a namespace: also those a using-directive adds
+          if (cands.n ? !cands[0]->owner : !allTmpls[0]->owner)
+            cxxCollectFns(t.s, cands, &allTmpls);
           Vec<Type*> argTys;
           for (Expr* a : args)
             argTys.push(a->ty);
@@ -2989,21 +2960,77 @@ void CParser::cxxCollectFreeOps(Sym opSym, Type* t1, Type* t2, Vec<CxxFunc*>& ou
   ts.push(t1);
   if (t2)
     ts.push(t2);
-  cxxCollectAdl(opSym, ts, out, outTmpls, true);
+  cxxCollectFns(opSym, out, outTmpls);
+  cxxCollectAdl(opSym, ts, out, outTmpls);
 }
 
-// the functions of the namespaces associated with types ([basic.lookup.argdep]),
-// lexical: of the enclosing ones too
-void CParser::cxxCollectAdl(Sym name, const Vec<Type*>& types, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls,
-                            bool lexical) const {
-  Vec<const CStruct*> classes;
+// f(entity, of a friend) of name's in sc and its inline namespaces, all: also those its using-directives name
+template <class F>
+bool CParser::cxxEachNs(CxxScope* sc, Sym name, bool all, u32 gen, F&& f) const {
+  if (sc->visitGen == gen)
+    return false;
+  sc->visitGen = gen;
+  Ent* e = sc->findEnt(name);
+  if (e)
+    f(e, false);
+  bool any = e;
+  for (CxxScope* u : sc->usedNs)
+    if (all || u->isInline)
+      any |= cxxEachNs(u, name, all, gen, f);
+  if (Ent* x = !all && sc->friends ? sc->friends->findEnt(name) : nullptr)
+    f(x, true);
+  return any;
+}
+
+template <class T>
+static bool addOnce(Vec<T>& v, T x) {
+  for (T y : v)
+    if (y == x)
+      return false;
+  v.push(x);
+  return true;
+}
+
+// the functions that unqualified lookup finds in namespaces: all of the innermost that has one
+void CParser::cxxCollectFns(Sym name, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls) const {
+  auto add = [&](const Ent* e, bool) {
+    if (e->k != Ent::Overload)
+      return;
+    if (e->overloads)
+      for (CxxFunc* f : *e->overloads)
+        addOnce(cands, f);
+    if (tmpls && e->ftmpls)
+      for (CxxFuncTmpl* ft : *e->ftmpls)
+        addOnce(*tmpls, ft);
+  };
+  const u32 gen = ++scopeVisitGen;
+  for (const auto& u : blockUsedNs)
+    cxxEachNs(u.second, name, true, gen, add);
+  for (CxxScope* sc = curNs; sc; sc = sc->parent)
+    if (cxxEachNs(sc, name, true, gen, add))
+      return;
+}
+
+// the functions of the namespaces associated with types ([basic.lookup.argdep])
+void CParser::cxxCollectAdl(Sym name, const Vec<Type*>& types, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls) const {
+  Vec<const CStruct*> classes, whole;
   Vec<CxxScope*> scopes;
-  auto add = [](auto& v, auto x) {
-    for (auto y : v)
-      if (y == x)
-        return false;
-    v.push(x);
-    return true;
+  // the namespace around sc, that around an inline one too
+  auto addNs = [&](CxxScope* sc) {
+    while (sc && sc->isClass)
+      sc = sc->parent;
+    while (sc && sc->isInline && sc->parent)
+      sc = sc->parent;
+    if (sc)
+      addOnce(scopes, sc);
+  };
+  auto addClass = [&](auto& self, const CStruct* c) -> void {
+    if (!addOnce(classes, c))
+      return;
+    addNs(c->scope);
+    for (const CStruct::BaseSub& b : c->cxxBases)
+      if (b.base)
+        self(self, b.base);
   };
   auto collect = [&](auto& self, Type* t) -> void {
     if (!t)
@@ -3023,61 +3050,55 @@ void CParser::cxxCollectAdl(Sym name, const Vec<Type*>& types, Vec<CxxFunc*>& ca
         self(self, p);
       return;
     }
-    CxxScope* sc = enumScopeOf(t);
+    const CxxScope* sc = enumScopeOf(t);
     if (t->kind == Type::Struct) {
       const CStruct* c = (const CStruct*)t->sd;
-      if (!add(classes, c))
+      if (!addOnce(whole, c))
         return;
       sc = c->scope;
-      for (const CStruct::BaseSub& b : c->cxxBases)
-        if (b.base)
-          self(self, b.base->ty);
+      addClass(addClass, c);
+      auto arg = [&](const CxxTmplArg& a) {
+        if (a.tmplEnt)
+          addNs(a.tmplEnt->k == Ent::AliasTmpl ? a.tmplEnt->atmpl->scope : a.tmplEnt->ctmpl->scope);
+        else if (a.isType)
+          self(self, a.ty);
+      };
       for (const CxxTmplArg& a : c->tmplArgs)
         if (a.isPack && a.packElems)
           for (const CxxTmplArg& e : *a.packElems)
-            self(self, e.isType ? e.ty : nullptr);
+            arg(e);
         else
-          self(self, a.isType ? a.ty : nullptr);
+          arg(a);
     }
     if (!sc)
       return;
     if (sc->parent && sc->parent->isClass && sc->parent->cls)
-      self(self, sc->parent->cls->ty);
-    for (sc = sc->parent; sc; sc = sc->parent)
-      if (!sc->isClass)
-        add(scopes, sc);
+      addOnce(classes, (const CStruct*)sc->parent->cls);
+    addNs(sc->parent);
   };
   for (Type* t : types)
     collect(collect, t);
-  auto from = [&](const Ent* e, bool friends) {
+  auto add = [&](const Ent* e, bool friends) {
     auto found = [&](const CStruct* f) {
       bool r = !friends || !f;
       for (const CStruct* c : classes)
         r |= c == f || (c->tmpl && f && c->tmpl == f->tmpl);
       return r;
     };
-    if (!e || e->k != Ent::Overload)
+    if (e->k != Ent::Overload)
       return;
     if (e->overloads)
       for (CxxFunc* f : *e->overloads)
         if (f->manyFriends || found(f->friendClass))
-          add(cands, f);
+          addOnce(cands, f);
     if (tmpls && e->ftmpls)
       for (CxxFuncTmpl* ft : *e->ftmpls)
         if (found(ft->friendClass))
-          add(*tmpls, ft);
+          addOnce(*tmpls, ft);
   };
-  if (lexical) {
-    for (CxxScope* sc = curNs; sc; sc = sc->parent)
-      from(cxxLookupInScope(sc, name, false), false);
-    for (u32 i = blockUsedNs.n; i-- > 0;)
-      from(cxxLookupInScope(blockUsedNs[i].second, name, false), false);
-  }
-  for (CxxScope* sc : scopes) {
-    from(cxxLookupInScope(sc, name, false), false);
-    if (sc->friends)
-      from(sc->friends->findEnt(name), true);
-  }
+  const u32 gen = ++scopeVisitGen;
+  for (CxxScope* sc : scopes)
+    cxxEachNs(sc, name, false, gen, add);
 }
 
 // the functions 'operator new' or 'operator delete' for t; true: of its class ([expr.new]/9, [expr.delete]/10)

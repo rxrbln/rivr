@@ -3795,8 +3795,10 @@ struct CParser {
     return s;
   }
   Expr* cxxPartPtr(CStruct* d, const CStruct::BaseSub& b, Var* tv, const Loc& l);
-  void cxxCollectAdl(Sym name, const Vec<Type*>& types, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls,
-                     bool lexical = false) const;
+  void cxxCollectAdl(Sym name, const Vec<Type*>& types, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls) const;
+  void cxxCollectFns(Sym name, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls) const;
+  template <class F>
+  bool cxxEachNs(CxxScope* sc, Sym name, bool all, u32 gen, F&& f) const;
   void cxxInitVptrs(CStruct* d, Var* tv, Vec<Stmt*>& ss, const Loc& l);
   void cxxMarkVirtual(CStruct* d);
   void cxxAssignVslots(CStruct* d);
