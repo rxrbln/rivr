@@ -1615,10 +1615,9 @@ struct IaEmitter : Emitter {
         x.lat = e.lat;
         if (e.kind == 0) {
           x.r(e.res);
-          if (m.op == MOVFPR) {
-            x.r(RES_P + 6);
-            x.r(RES_P + 7);
-          }
+          if (m.op == MOVFPR)
+            for (u32 p = 6; p < 16; p++)  // the scratch predicates
+              x.r(RES_P + p);
           x.w(d);
           if (m.op == MOVFB0)
             cfiOf(x, m);
@@ -2620,6 +2619,9 @@ struct IaEmitter : Emitter {
       return;
     Vec<u32> us, ds;
     bool clob;
+    // calls read outputs by their renamed numbers (renameOpers)
+    u32 sol = 0;
+    findAlloc(sol);
     auto isBr = [&](const MInst& m) {
       return m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == CTOP || m.op == WTOP || m.op == P_RET || m.op == P_TAIL || m.op == P_JR;
     };
@@ -2642,9 +2644,7 @@ struct IaEmitter : Emitter {
           while (ci >= 0 && (in[(u32)ci].flags & MF_DBG))
             ci--;
           if (ci >= 1 && !live.has(src) && (in[(u32)ci].op == CMP || in[(u32)ci].op == FCMP) && !in[(u32)ci].pred && !(in[(u32)ci].aux & CMP_PAR)) {
-            us.clear();
-            ds.clear();
-            instOperands(T, f, in[(u32)ci], us, ds, clob);
+            renameOpers(in[(u32)ci], sol, us, ds, clob);
             bool used = false;
             for (u32 u : us)
               used |= u == src;
@@ -2656,9 +2656,7 @@ struct IaEmitter : Emitter {
               MInst& x = in[(u32)j];
               if (x.flags & MF_DBG)
                 continue;
-              us.clear();
-              ds.clear();
-              instOperands(T, f, x, us, ds, clob);
+              renameOpers(x, sol, us, ds, clob);
               bool defsSrc = false;
               for (u32 w : ds)
                 defsSrc |= w == src;
@@ -2692,9 +2690,7 @@ struct IaEmitter : Emitter {
       if (isBr(cur) && cur.op != P_TAIL && cur.sym < liveIn.n)
         for (u32 w = 0; w < NPHYS / 64; w++)
           live.w[w] |= liveIn[cur.sym].w[w];
-      us.clear();
-      ds.clear();
-      instOperands(T, f, cur, us, ds, clob);
+      renameOpers(cur, sol, us, ds, clob);
       if (!cur.pred)
         for (u32 w : ds)
           if (w < NPHYS)
@@ -2840,8 +2836,10 @@ struct IaEmitter : Emitter {
             }
             in.push(m);
           }
-          if (!--refs[b])
+          if (!--refs[b]) {
             s.clear();
+            f.blocks[b].succs.clear();
+          }
         };
         u32 join;
         in.pop();
