@@ -1,6 +1,7 @@
 // rivr - SSA IR utilities: use lists, cleanup, printing
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+#include "graph.h"
 #include "fold.h"
 #include "scev.h"
 
@@ -2052,245 +2053,39 @@ void reversePostorder(IRFunc* f, Vec<Block*>& rpo) {
     memcpy(rpo.p, cached.p, (size_t)cached.n * sizeof(Block*));
 }
 
-// Georgiadis, Tarjan, Werneck: "Finding Dominators in Practice" (ACM JEA, 2006)
-// Semi-NCA with a packed 16-byte node table and fused RPO DFS when stale.
 // A landing pad is entered out of the middle of the blocks it covers: for the
 // dominators from the function's entry, so no value but the entry's reaches it.
 void ensureDominators(IRFunc* f) {
   u32 nb = f->blocks.n;
-  bool rpoFresh = f->rpoEpoch == f->cfgEpoch && f->rpoBlocks == nb && f->rpo.n;
-  bool domFresh = f->domEpoch == f->cfgEpoch && f->domBlocks == nb && f->domOrder.n == nb && f->domIdom.n == nb &&
-                  f->domIn.n == nb && f->domOut.n == nb;
-  if (domFresh && rpoFresh)
-    return;
-  if (nb <= 1) {
-    f->rpo.resize(nb);
-    f->domOrder.resize(nb);
-    f->domIdom.resize(nb);
-    f->domIn.resize(nb);
-    f->domOut.resize(nb);
-    if (nb) {
-      Block* b0 = f->blocks[0];
-      b0->id = 0;
-      f->rpo[0] = b0;
-      f->domOrder[0] = 0;
-      f->domIdom[0] = 0;
-      f->domIn[0] = 1;
-      f->domOut[0] = 2;
-      f->domTree = b0->succs.n == 0;
-    } else {
-      f->domTree = true;
-    }
-    f->rpoEpoch = f->cfgEpoch;
-    f->rpoBlocks = nb;
-    f->domEpoch = f->cfgEpoch;
-    f->domBlocks = nb;
+  if (f->domEpoch == f->cfgEpoch && f->domBlocks == nb && f->domOrder.n == nb && f->domIdom.n == nb && f->domIn.n == nb &&
+      f->domOut.n == nb) {
+    irRPO(f);
     return;
   }
   Block** bp = f->blocks.p;
   for (u32 k = 0; k < nb; k++)
     bp[k]->id = k;
-  if (!domFresh) {
-    f->domOrder.resize(nb);
-    f->domIdom.resize(nb);
-    memset(f->domOrder.p, -1, (size_t)nb * sizeof(i32));
-    memset(f->domIdom.p, -1, (size_t)nb * sizeof(i32));
-    i32* orderP = f->domOrder.p;
-    i32* idomP = f->domIdom.p;
-    struct SemiNode {
-      u32 semi, anc, label, parent;
+  f->domTree = true;
+  f->rpo.clear();
+  f->domOrder.assign(nb, -1);
+  f->domIdom.clear();
+  if (nb) {
+    auto next = [&](u32 v, u32 k) {
+      Block* b = bp[v];
+      return k < b->succs.n ? b->succs.p[k]->id : k == b->succs.n && b->ehPadIdx ? f->ehPads[b->ehPadIdx - 1]->id
+                                                                                 : GRAPH_END;
     };
-    struct DfsFrame {
-      Block* b;
-      u32 next, dfn;
-    };
-    static Vec<u32> dfnum, vertex, path;
-    static Vec<SemiNode> sn;
-    static Vec<DfsFrame> stack;
-    static Vec<Block*> po;
-    dfnum.resize(nb);
-    memset(dfnum.p, 0, (size_t)nb * sizeof(u32));
-    u32 cap = nb + 1;
-    vertex.resize(cap);
-    sn.resize(cap);
-    stack.reserve(nb);
-    u32 *dfnumP = dfnum.p, *vertexP = vertex.p;
-    SemiNode* snP = sn.p;
-    DfsFrame* stP = stack.p;
-    u32 stN = 0;
-    snP[0] = SemiNode{0, 0, 0, 0};
-    u32 N = 1;
-    dfnumP[0] = 1;
-    vertexP[1] = 0;
-    snP[1] = SemiNode{1, 0, 1, 0};
-    Block** poP = nullptr;
-    u32 poN = 0;
-    if (!rpoFresh) {
-      po.reserve(nb);
-      poP = po.p;
+    graphDominators(nb, 0, next, [&](u32 v) { return bp[v]->isEhPad; }, f->domIdom);
+    f->domTree = domScratch.tree;
+    for (u32 k = domScratch.post.n; k-- > 0;) {
+      f->domOrder[domScratch.post[k]] = (i32)f->rpo.n;
+      f->rpo.push(bp[domScratch.post[k]]);
     }
-    bool hasJoin = false;
-    Block* cur = bp[0];
-    u32 idx = 0, curD = 1;
-    for (;;) {
-      u32 ns = cur->succs.n + (cur->ehPadIdx ? 1 : 0);
-      Block** ss = cur->succs.p;
-      bool pushed = false;
-      while (idx < ns) {
-        Block* s = idx < cur->succs.n ? ss[idx] : f->ehPads[cur->ehPadIdx - 1];
-        idx++;
-        u32 sid = s->id;
-        if (!dfnumP[sid]) {
-          u32 d = ++N;
-          dfnumP[sid] = d;
-          vertexP[d] = sid;
-          snP[d] = SemiNode{d, 0, d, curD};
-          hasJoin |= s->isEhPad;
-          if (s->succs.n || s->ehPadIdx) {
-            stP[stN++] = DfsFrame{cur, idx, curD};
-            cur = s;
-            idx = 0;
-            curD = d;
-            pushed = true;
-            break;
-          }
-          if (poP)
-            poP[poN++] = s;
-        } else {
-          hasJoin = true;
-        }
-      }
-      if (pushed)
-        continue;
-      if (poP)
-        poP[poN++] = cur;
-      if (!stN)
-        break;
-      DfsFrame top = stP[--stN];
-      cur = top.b;
-      idx = top.next;
-      curD = top.dfn;
-    }
-    if (!rpoFresh) {
-      f->rpo.resize(poN);
-      Block** dst = f->rpo.p;
-      for (u32 k = 0; k < poN; k++)
-        dst[k] = poP[poN - 1 - k];
-      f->rpoEpoch = f->cfgEpoch;
-      f->rpoBlocks = nb;
-      rpoFresh = true;
-    }
-    Block** rpoP = f->rpo.p;
-    u32 rpoN = f->rpo.n;
-    for (u32 k = 0; k < rpoN; k++)
-      orderP[rpoP[k]->id] = (i32)k;
-    idomP[0] = 0;
-    f->domTree = !hasJoin;
-    if (N > 1) {
-      if (!hasJoin) {
-        for (u32 w = 2; w <= N; w++)
-          idomP[vertexP[w]] = (i32)vertexP[snP[w].parent];
-      } else {
-        path.reserve(N);
-        u32* pathP = path.p;
-        auto compress = [&](u32 v) {
-          if (!snP[snP[v].anc].anc)
-            return;
-          u32 pn = 0;
-          for (u32 u = v; snP[snP[u].anc].anc; u = snP[u].anc)
-            pathP[pn++] = u;
-          while (pn) {
-            u32 u = pathP[--pn], p = snP[u].anc;
-            if (snP[p].label < snP[u].label)
-              snP[u].label = snP[p].label;
-            snP[u].anc = snP[p].anc;
-          }
-        };
-        for (u32 w = N; w >= 2; w--) {
-          Block* bw = bp[vertexP[w]];
-          u32 np = bw->preds.n;
-          Block** pp = bw->preds.p;
-          u32 sw = bw->isEhPad ? 1 : w;
-          for (u32 pi = 0; pi < np; pi++) {
-            u32 v = dfnumP[pp[pi]->id];
-            if (!v)
-              continue;
-            u32 u;
-            if (v <= w)
-              u = v;
-            else {
-              compress(v);
-              u = snP[v].label;
-            }
-            if (u < sw)
-              sw = u;
-          }
-          snP[w].semi = sw;
-          snP[w].label = sw;
-          snP[w].anc = snP[w].parent;
-        }
-        for (u32 w = 2; w <= N; w++) {
-          u32 d = snP[w].parent, sw = snP[w].semi;
-          while (d > sw)
-            d = snP[d].parent;
-          snP[w].parent = d;
-          idomP[vertexP[w]] = (i32)vertexP[d];
-        }
-      }
-    }
-    f->domIn.resize(nb);
-    f->domOut.resize(nb);
-    memset(f->domIn.p, 0, (size_t)nb * sizeof(u32));
-    memset(f->domOut.p, 0, (size_t)nb * sizeof(u32));
-    static Vec<i32> domHead, domNext, domCur;
-    static Vec<u32> domStk;
-    domHead.resize(nb);
-    domNext.resize(nb);
-    memset(domHead.p, -1, (size_t)nb * sizeof(i32));
-    memset(domNext.p, -1, (size_t)nb * sizeof(i32));
-    for (u32 k = 1; k < nb; k++) {
-      i32 p = idomP[k];
-      if (p >= 0 && (u32)p != k) {
-        domNext[k] = domHead[(u32)p];
-        domHead[(u32)p] = (i32)k;
-      }
-    }
-    domCur.resize(nb);
-    memcpy(domCur.p, domHead.p, (size_t)nb * sizeof(i32));
-    domStk.clear();
-    domStk.reserve(nb);
-    u32* inP = f->domIn.p;
-    u32* outP = f->domOut.p;
-    u32 dt = 1;
-    domStk.push(0);
-    inP[0] = dt++;
-    while (domStk.n) {
-      u32 u = domStk.back();
-      i32 v = domCur[u];
-      if (v >= 0) {
-        domCur[u] = domNext[(u32)v];
-        domStk.push((u32)v);
-        inP[(u32)v] = dt++;
-      } else {
-        outP[u] = dt;
-        domStk.pop();
-      }
-    }
-    trimVec(domHead);
-    trimVec(domNext);
-    trimVec(domCur);
-    trimVec(domStk);
-    trimVec(dfnum);
-    trimVec(vertex);
-    trimVec(path);
-    trimVec(sn);
-    trimVec(stack);
-    trimVec(po);
-    f->domEpoch = f->cfgEpoch;
-    f->domBlocks = nb;
+    domScratch.trim();
   }
-  if (!rpoFresh)
-    irRPO(f);
+  graphIntervals(f->domIdom, 0, f->domIn, f->domOut);
+  f->rpoEpoch = f->domEpoch = f->cfgEpoch;
+  f->rpoBlocks = f->domBlocks = nb;
 }
 
 // Clear ehPadIdx on blocks that cannot throw; drop f->hasEh when none remain.

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <algorithm>
+#include "comp/graph.h"
 #include "codegen/frame.h"
 #include "codegen/target.h"
 
@@ -22,175 +23,29 @@ void blockPreds(const MFunc& f, Vec<Vec<u32>>& preds) {
       preds[s].push(b);
 }
 
-// Georgiadis: "Linear-Time Algorithms for Dominators and Related Problems" (2005), Semi-NCA.
 // A landing pad is entered out of the middle of a block it covers, whose
 // predecessors get the edge: what the block defines does not reach the pad.
 void blockDominators(const MFunc& f, Vec<i32>& idom, Vec<i32>* place) {
   u32 n = f.blocks.n;
-  idom.resize(n);
-  if (!n) {
-    if (place)
-      place->clear();
+  if (place)
+    place->assign(n, -1);
+  idom.clear();
+  if (!n)
     return;
-  }
-  memset(idom.p, -1, (size_t)n * sizeof(i32));
-  idom[0] = 0;
-  struct SemiNode {
-    u32 semi, anc, label, parent;
+  auto next = [&](u32 v, u32 k) {
+    const Vec<u32>& ss = f.blocks[v].succs;
+    if (k >= ss.n * 2)
+      return GRAPH_END;
+    i32 s = (i32)ss[k / 2];
+    if (v && s == f.blocks[v].ehPad)
+      return GRAPH_SKIP;
+    s = k & 1 ? f.blocks[s].ehPad : s;
+    return s < 0 ? GRAPH_SKIP : (u32)s;
   };
-  struct Frame {
-    u32 b, next, dfn;
-  };
-  static Vec<u32> dfnum, vertex, predHead, predSrc, predNext, order, path;
-  static Vec<SemiNode> sn;
-  static Vec<Frame> stack;
-  dfnum.resize(n);
-  memset(dfnum.p, 0, (size_t)n * sizeof(u32));
-  u32 cap = n + 1;
-  vertex.resize(cap);
-  sn.resize(cap);
-  predHead.resize(cap);
-  predSrc.clear();
-  predNext.clear();
-  predSrc.push(0);
-  predNext.push(0);
-  u32* orderP = nullptr;
-  u32 orderN = 0;
-  if (place) {
-    order.reserve(n);
-    orderP = order.p;
-  }
-  u32 *dfnumP = dfnum.p, *vertexP = vertex.p, *predHeadP = predHead.p;
-  SemiNode* snP = sn.p;
-  stack.reserve(n);
-  Frame* stP = stack.p;
-  u32 stN = 0;
-  snP[0] = SemiNode{0, 0, 0, 0};
-  u32 N = 1;
-  dfnumP[0] = 1;
-  vertexP[1] = 0;
-  snP[1] = SemiNode{1, 0, 1, 0};
-  predHeadP[1] = 0;
-  bool hasJoin = false;
-  u32 cur = 0, idx = 0, curD = 1;
-  for (;;) {
-    const Vec<u32>& succs = f.blocks[cur].succs;
-    u32 ns = succs.n * 2;
-    const u32* ss = succs.p;
-    i32 own = cur ? f.blocks[cur].ehPad : -1;
-    bool pushed = false;
-    while (idx < ns) {
-      u32 s = ss[idx / 2];
-      if ((i32)s == own) {
-        idx++;
-        continue;
-      }
-      if (idx++ & 1) {
-        if (f.blocks[s].ehPad < 0)
-          continue;
-        s = (u32)f.blocks[s].ehPad;
-      }
-      u32 sd = dfnumP[s];
-      if (!sd) {
-        sd = ++N;
-        dfnumP[s] = sd;
-        vertexP[sd] = s;
-        snP[sd] = SemiNode{sd, 0, sd, curD};
-        predHeadP[sd] = 0;
-        if (f.blocks[s].succs.n) {
-          stP[stN++] = Frame{cur, idx, curD};
-          cur = s;
-          idx = 0;
-          curD = sd;
-          pushed = true;
-          break;
-        }
-        if (orderP)
-          orderP[orderN++] = s;
-      } else if (s != cur) {
-        hasJoin = true;
-        u32 e = predSrc.n;
-        predSrc.push(curD);
-        predNext.push(predHeadP[sd]);
-        predHeadP[sd] = e;
-      }
-    }
-    if (pushed)
-      continue;
-    if (orderP)
-      orderP[orderN++] = cur;
-    if (!stN)
-      break;
-    Frame top = stP[--stN];
-    cur = top.b;
-    idx = top.next;
-    curD = top.dfn;
-  }
-  if (place) {
-    place->resize(n);
-    memset(place->p, -1, (size_t)n * sizeof(i32));
-    i32* plP = place->p;
-    for (u32 k = 0; k < orderN; k++)
-      plP[orderP[k]] = (i32)(orderN - 1 - k);
-  }
-  i32* idomP = idom.p;
-  if (N > 1) {
-    if (!hasJoin) {
-      for (u32 w = 2; w <= N; w++)
-        idomP[vertexP[w]] = (i32)vertexP[snP[w].parent];
-    } else {
-      path.reserve(N);
-      u32* pathP = path.p;
-      u32 *predSrcP = predSrc.p, *predNextP = predNext.p;
-      auto compress = [&](u32 v) {
-        if (!snP[snP[v].anc].anc)
-          return;
-        u32 pn = 0;
-        for (u32 u = v; snP[snP[u].anc].anc; u = snP[u].anc)
-          pathP[pn++] = u;
-        while (pn) {
-          u32 u = pathP[--pn], p = snP[u].anc;
-          if (snP[p].label < snP[u].label)
-            snP[u].label = snP[p].label;
-          snP[u].anc = snP[p].anc;
-        }
-      };
-      for (u32 w = N; w >= 2; w--) {
-        u32 sw = snP[w].parent;
-        for (u32 e = predHeadP[w]; e; e = predNextP[e]) {
-          u32 v = predSrcP[e];
-          u32 u;
-          if (v <= w)
-            u = v;
-          else {
-            compress(v);
-            u = snP[v].label;
-          }
-          if (u < sw)
-            sw = u;
-        }
-        snP[w].semi = sw;
-        snP[w].label = sw;
-        snP[w].anc = snP[w].parent;
-      }
-      for (u32 w = 2; w <= N; w++) {
-        u32 d = snP[w].parent, sw = snP[w].semi;
-        while (d > sw)
-          d = snP[d].parent;
-        snP[w].parent = d;
-        idomP[vertexP[w]] = (i32)vertexP[d];
-      }
-    }
-  }
-  trimVec(dfnum);
-  trimVec(vertex);
-  trimVec(predHead);
-  trimVec(predSrc);
-  trimVec(predNext);
-  trimVec(order);
-  trimVec(path);
-  trimVec(sn);
-  trimVec(stack);
+  graphDominators(n, 0, next, [](u32) { return false; }, idom);
+  for (u32 k = 0; place && k < domScratch.post.n; k++)
+    (*place)[domScratch.post[k]] = (i32)(domScratch.post.n - 1 - k);
+  domScratch.trim();
 }
 
 bool blockDominates(const Vec<i32>& idom, u32 a, u32 b) {
@@ -203,52 +58,6 @@ bool blockDominates(const Vec<i32>& idom, u32 a, u32 b) {
       return false;
     b = (u32)idom[b];
   }
-}
-
-void blockDomTour(const Vec<i32>& idom, Vec<u32>& domIn, Vec<u32>& domOut) {
-  u32 nb = idom.n;
-  domIn.resize(nb);
-  domOut.resize(nb);
-  if (!nb)
-    return;
-  memset(domIn.p, 0, (size_t)nb * sizeof(u32));
-  memset(domOut.p, 0, (size_t)nb * sizeof(u32));
-  if (idom[0] < 0)
-    return;
-  static Vec<u32> firstChild, nextSib, stack;
-  firstChild.resize(nb);
-  nextSib.resize(nb);
-  firstChild.fill(nb);
-  u32 *fc = firstChild.p, *ns = nextSib.p;
-  const i32* id = idom.p;
-  for (u32 b = 1; b < nb; b++) {
-    i32 p = id[b];
-    if (p >= 0 && (u32)p != b) {
-      ns[b] = fc[(u32)p];
-      fc[(u32)p] = b;
-    }
-  }
-  u32 *inP = domIn.p, *outP = domOut.p;
-  stack.clear();
-  stack.reserve(nb);
-  stack.push(0);
-  u32 timer = 0;
-  inP[0] = ++timer;
-  while (stack.n) {
-    u32 u = stack.back();
-    u32 c = fc[u];
-    if (c != nb) {
-      fc[u] = ns[c];
-      inP[c] = ++timer;
-      stack.push(c);
-    } else {
-      outP[u] = timer;
-      stack.pop();
-    }
-  }
-  trimVec(firstChild);
-  trimVec(nextSib);
-  trimVec(stack);
 }
 
 template <class ForPreds>
@@ -286,7 +95,7 @@ static void collectNaturalLoops(u32 nb, const Vec<i32>& idom, const Vec<u32>& do
 
 void naturalLoops(const Vec<i32>& idom, const Vec<Vec<u32>>& preds, Vec<Vec<u32>>& loops) {
   static Vec<u32> domIn, domOut;
-  blockDomTour(idom, domIn, domOut);
+  graphIntervals(idom, 0, domIn, domOut);
   collectNaturalLoops(preds.n, idom, domIn, domOut, loops, [&](u32 b, auto&& fn) {
     for (u32 p : preds[b])
       fn(p);
@@ -387,7 +196,7 @@ void naturalLoops(const MFunc& f, const Vec<i32>& idom, Vec<Vec<u32>>& loops,
     return;
   static Vec<u32> domInBuf, domOutBuf, predOff, predData, fill;
   if (!domInIn || !domOutIn) {
-    blockDomTour(idom, domInBuf, domOutBuf);
+    graphIntervals(idom, 0, domInBuf, domOutBuf);
     domInIn = &domInBuf;
     domOutIn = &domOutBuf;
   }
@@ -1031,7 +840,7 @@ void savedBlocks(const MFunc& f, const Vec<u8>& need, Vec<u8>& at) {
   Vec<i32> idom;
   Vec<u32> domIn, domOut;
   blockDominators(f, idom);
-  blockDomTour(idom, domIn, domOut);
+  graphIntervals(idom, 0, domIn, domOut);
   u32 s = savePoint(f, idom, need, &domIn, &domOut);
   at.clear();
   for (u32 b = 0; b < f.blocks.n; b++)

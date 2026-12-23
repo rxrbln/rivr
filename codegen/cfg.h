@@ -14,12 +14,9 @@ void blockDominators(const MFunc& f, Vec<i32>& idom, Vec<i32>* place = nullptr);
 
 bool blockDominates(const Vec<i32>& idom, u32 a, u32 b);
 
-// Euler tour of the dominator tree for O(1) dominance queries
-void blockDomTour(const Vec<i32>& idom, Vec<u32>& domIn, Vec<u32>& domOut);
-
 inline bool blockDominates(const Vec<u32>& domIn, const Vec<u32>& domOut, u32 a, u32 b) {
   u32 ia = domIn[a], ib = domIn[b];
-  return ia && ia <= ib && ib <= domOut[a];
+  return ia && ia <= ib && ib < domOut[a];
 }
 
 // fast DFS cycle check: false guarantees no natural loops

@@ -11,6 +11,7 @@
 // chains merge. Chains of several instructions (Target::rematCost) also
 // move out of blocks not run each iteration and keep a callee-saved register.
 // Then equal chains merge across the function (Licm::cse).
+#include "comp/graph.h"
 #include "codegen/cfg.h"
 #include "codegen/target.h"
 
@@ -729,7 +730,7 @@ struct Licm {
       return;
     }
     blockDominators(f, idom, &place);
-    blockDomTour(idom, domIn, domOut);
+    graphIntervals(idom, 0, domIn, domOut);
     Vec<Vec<u32>> loops;
     naturalLoops(f, idom, loops, &domIn, &domOut);
     hasLoops = loops.n != 0;

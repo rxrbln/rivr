@@ -1,6 +1,7 @@
 // rivr - target independent machine code emission driver
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+#include "comp/graph.h"
 #include "codegen/emit.h"
 #include "codegen/cfg.h"
 #include "codegen/target.h"
@@ -227,7 +228,7 @@ void placeBlocks(MFunc& f, Target& T) {
   bool cyclic = hasBackEdge(f);
   if (cyclic) {
     blockDominators(f, idom);
-    blockDomTour(idom, domIn, domOut);
+    graphIntervals(idom, 0, domIn, domOut);
     naturalLoops(f, idom, loops, &domIn, &domOut);
   }
   auto w = [&](u32 b, u32 k) {

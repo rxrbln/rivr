@@ -1,6 +1,7 @@
 // rivr - SSA optimizations: scalar, CFG, CSE, threading, narrowing and layout
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+#include "graph.h"
 #include "opt.h"
 
 namespace {
@@ -7298,163 +7299,24 @@ Block* Opt::through(Block* b) {
 
 void Opt::postDominators() {
   u32 nb = f->blocks.n;
-  ipdom.assign(nb + 1, -1);
   Vec<u32> exits;
   for (Block* b : f->blocks)
     if (order[b->id] >= 0 && !b->succs.n)
       exits.push(b->id);
-  ipdom[nb] = (i32)nb;
-  pdomIn.resize(nb + 1);
-  pdomOut.resize(nb + 1);
-  pdomIn.fill(0);
-  pdomOut.fill(0);
-  if (!exits.n)
-    return;
-  // Semi-NCA on the reverse CFG rooted at the virtual exit node nb
-  struct SemiNode {
-    u32 semi, anc, label, parent;
-  };
-  struct DfsFrame {
-    u32 x, next, dfn;
-  };
-  static Vec<u32> dfnum, vertex, path;
-  static Vec<SemiNode> sn;
-  static Vec<DfsFrame> st;
-  u32 cap = nb + 2;
-  dfnum.resize(nb + 1);
-  memset(dfnum.p, 0, (size_t)(nb + 1) * sizeof(u32));
-  vertex.resize(cap);
-  sn.resize(cap);
-  st.reserve(nb + 1);
-  u32 *dfnumP = dfnum.p, *vertexP = vertex.p;
-  SemiNode* snP = sn.p;
-  DfsFrame* stP = st.p;
-  u32 stN = 0;
-  snP[0] = SemiNode{0, 0, 0, 0};
-  u32 N = 1;
-  dfnumP[nb] = 1;
-  vertexP[1] = nb;
-  snP[1] = SemiNode{1, 0, 1, 0};
-  u32 cur = nb, idx = 0, curD = 1;
   Block** bp = f->blocks.p;
-  i32* orderP = order.p;
-  for (;;) {
-    u32 cnt = cur == nb ? exits.n : bp[cur]->preds.n;
-    bool pushed = false;
-    while (idx < cnt) {
-      u32 y = cur == nb ? exits[idx++] : bp[cur]->preds[idx++]->id;
-      if (!dfnumP[y] && orderP[y] >= 0) {
-        u32 d = ++N;
-        dfnumP[y] = d;
-        vertexP[d] = y;
-        snP[d] = SemiNode{d, 0, d, curD};
-        if (bp[y]->preds.n) {
-          stP[stN++] = DfsFrame{cur, idx, curD};
-          cur = y;
-          idx = 0;
-          curD = d;
-          pushed = true;
-          break;
-        }
-      }
-    }
-    if (pushed)
-      continue;
-    if (!stN)
-      break;
-    DfsFrame top = stP[--stN];
-    cur = top.x;
-    idx = top.next;
-    curD = top.dfn;
-  }
-  if (N > 1) {
-    auto compress = [&](u32 v) {
-      if (!snP[snP[v].anc].anc)
-        return;
-      path.clear();
-      for (u32 u = v; snP[snP[u].anc].anc; u = snP[u].anc)
-        path.push(u);
-      for (u32 k = path.n; k-- > 0;) {
-        u32 u = path[k], p = snP[u].anc;
-        if (snP[p].label < snP[u].label)
-          snP[u].label = snP[p].label;
-        snP[u].anc = snP[p].anc;
-      }
-    };
-    for (u32 w = N; w >= 2; w--) {
-      Block* bw = bp[vertexP[w]];
-      u32 sw = w;
-      if (!bw->succs.n)
-        sw = 1;
-      else {
-        u32 ns = bw->succs.n;
-        Block** ss = bw->succs.p;
-        for (u32 si = 0; si < ns; si++) {
-          u32 v = dfnumP[ss[si]->id];
-          if (!v)
-            continue;
-          u32 u;
-          if (v <= w)
-            u = v;
-          else {
-            compress(v);
-            u = snP[v].label;
-          }
-          if (u < sw)
-            sw = u;
-        }
-      }
-      snP[w].semi = sw;
-      snP[w].label = sw;
-      snP[w].anc = snP[w].parent;
-    }
-    i32* ipdomP = ipdom.p;
-    for (u32 w = 2; w <= N; w++) {
-      u32 d = snP[w].parent, sw = snP[w].semi;
-      while (d > sw)
-        d = snP[d].parent;
-      snP[w].parent = d;
-      ipdomP[vertexP[w]] = (i32)vertexP[d];
-    }
-    static Vec<i32> pFirstKid, pNextSib;
-    static Vec<Pair<u32, i32>> pStk;
-    pFirstKid.assign(nb + 1, -1);
-    pNextSib.assign(nb + 1, -1);
-    for (u32 w = N; w >= 2; w--) {
-      u32 v = vertexP[w];
-      i32 p = ipdomP[v];
-      pNextSib[v] = pFirstKid[p];
-      pFirstKid[p] = (i32)v;
-    }
-    pStk.clear();
-    u32 t = 1;
-    pdomIn[nb] = t++;
-    pStk.push(makePair(nb, pFirstKid[nb]));
-    while (pStk.n) {
-      auto& top = pStk.back();
-      u32 u = top.first;
-      i32 v = top.second;
-      if (v >= 0) {
-        top.second = pNextSib[v];
-        pdomIn[v] = t++;
-        pStk.push(makePair((u32)v, pFirstKid[v]));
-      } else {
-        pdomOut[u] = t;
-        pStk.pop();
-      }
-    }
-    trimScratchVec(pFirstKid);
-    trimScratchVec(pNextSib);
-    trimScratchVec(pStk);
-  }
-  trimScratchVec(dfnum);
-  trimScratchVec(vertex);
-  trimScratchVec(path);
-  trimScratchVec(sn);
-  trimScratchVec(st);
+  auto next = [&](u32 v, u32 k) {
+    if (v == nb)
+      return k < exits.n ? exits[k] : GRAPH_END;
+    if (k >= bp[v]->preds.n)
+      return GRAPH_END;
+    u32 p = bp[v]->preds.p[k]->id;
+    return order[p] >= 0 ? p : GRAPH_SKIP;
+  };
+  graphDominators(nb + 1, nb, next, [](u32) { return false; }, ipdom);
+  domScratch.trim();
+  graphIntervals(ipdom, nb, pdomIn, pdomOut);
 }
 
-// the probability of two-way branch b to its successor succs[0]
 double Opt::branchProb(Block* b) {
   const double LBH = 0.88, PH = 0.60, CH = 0.78, OH = 0.84, LEH = 0.80, RH = 0.72, SH = 0.55, LHH = 0.75, GH = 0.62;
   Inst* t = b->term();
