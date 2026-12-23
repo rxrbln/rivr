@@ -364,13 +364,23 @@ Ent* CParser::cxxLookupTypeAt(u32 n, u32* afterOff, bool* outSplitGt) {
   if (k(i) != T_IDENT || key(i))
     return nullptr;
   Sym s = peek(i).s;
+  // a template parameter or type of the function hides the names around it
+  if (Ent* lt = get(names, s); lt && lt->k == Ent::Typedef && k(i + 1) != T_LT &&
+                               (lt->isTmplParam || (fn && fnBaseDepth && lt->depth >= fnBaseDepth))) {
+    if (Ent* tag = get(tags, s); tag && tag->depth > lt->depth)
+      lt = tag;
+    if (afterOff)
+      *afterOff = i + 1;
+    return lt;
+  }
   if (fn && fnBaseDepth && !inTmplArg && k(i + 1) != T_LT) {
     CStruct* fnCls = curCxxFn ? (curCxxFn->owner ? curCxxFn->owner : curCxxFn->friendClass) : nullptr;
     CxxScope* fnNs = curCxxFn ? curCxxFn->scope : nullptr;
     while (fnNs && fnNs->isClass)
       fnNs = fnNs->parent;
     if (curClass == fnCls && (!fnNs || curNs == fnNs)) {
-      if (Ent* lv = get(names, s); lv && lv->depth >= fnBaseDepth &&
+      const Ent* tag = get(tags, s);
+      if (Ent* lv = get(names, s); lv && lv->depth >= fnBaseDepth && !(tag && tag->depth > lv->depth) &&
                                    (lv->k == Ent::Var_ || lv->k == Ent::Enum || lv->k == Ent::Func_ || lv->k == Ent::Overload))
         return nullptr;
     }
@@ -413,7 +423,8 @@ Ent* CParser::cxxLookupTypeAt(u32 n, u32* afterOff, bool* outSplitGt) {
   }
   if (k(i + 1) != T_LT) {
     for (CxxScope* sc2 = curNs; sc2 && sc2 != globalNs; sc2 = sc2->parent) {
-      if (Ent* ct = cxxLookupInScope(sc2, s, true)) {
+      const Ent* v = sc2->findEnt(s);
+      if (Ent* ct = v && (v->k == Ent::Overload || v->k == Ent::Var_) ? nullptr : cxxLookupInScope(sc2, s, true)) {
         if (afterOff)
           *afterOff = i + 1;
         return ct;
