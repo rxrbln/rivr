@@ -1,0 +1,47 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// ir-only: extend
+// asm-next: entry | ld64
+
+import std;
+import std.vector;
+
+struct Cursor {
+    *Cursor next;
+    *isize ref;
+}
+
+struct Buffer {
+    isize bytes;
+    *Cursor cursors;
+    Vec<isize> values;
+}
+
+// A copy into a register saved on the growth path must stay past the length check.
+pub fn extend(*Buffer b, isize end) {
+    if (end <= b.values.len())
+        return;
+    *isize old = b.values.data();
+    isize size = max(end, b.values.len() * 2);
+    b.values.reserve(size);
+    b.bytes += (size - b.values.len()) * sizeof(isize);
+    while (b.values.len() < size)
+        b.values.push(0);
+    if (b.values.data() != old)
+        for (*Cursor c = b.cursors; c != null; c = c.next)
+            c.ref = b.values.data();
+}
+
+fn isize main() {
+    Buffer b;
+    extend(&b, 4);
+    extend(&b, 3);
+    if (b.values.len() != 4)
+        return 1;
+    extend(&b, 6);
+    if (b.values.len() != 8 || b.bytes != 8 * sizeof(isize))
+        return 2;
+    0
+}

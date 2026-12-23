@@ -2365,6 +2365,10 @@ void Allocator::linearScan() {
             if (r < 0 || tried.has((u32)r))
               continue;
             tried.set((u32)r);
+            // A save priced at entry frequency may still start inside the frame.
+            if (x < sp.outer.n && sp.outer[x] && !ri.calleeSaved.has(cur) && ri.calleeSaved.has(r) &&
+                !blockOf(live[x].start()) && (!byReg[r].n || blockOf(byReg[r][0].s)))
+              continue;
             double w = hintWeight(x, r, inOrd[c]);
             if (w > bestW && regFree(x, c, (u32)r)) {
               bestW = w;

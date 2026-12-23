@@ -223,6 +223,8 @@ After the scan finishes, a post-scan copy-recoloring pass recolors
 intervals to free copy-partner registers (propagating later-allocated
 callee-saved colors back to earlier intervals) when doing so strictly
 increases coalesced copy weight without adding spills or register saves.
+A copy across the frame boundary keeps its caller-saved register at entry
+if recoloring would bring a callee-saved register into the entry block.
 
 With `--verify-ir`, an SSA failure names the last completed optimizer group.
 The checkpoints cover scalar simplification (`opt-scalar`), loop transformations
