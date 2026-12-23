@@ -26,9 +26,8 @@ struct Linearizer {
   Loc loc;
   // the loop goes on while p rel e (down: e rel p), p the counter, or its
   // next value where the test ends the loop (post)
-  enum Rel : u8 { LT,
-                  LE,
-                  NE } rel = LT;
+  static constexpr LoopTest::Rel LT = LoopTest::LT, LE = LoopTest::LE, NE = LoopTest::NE;
+  LoopTest::Rel rel = LT;
   bool down = false, post = false;
   bool endless = false;  // the count is all ones where e is the last value p has
   i64 c = 0;             // p's step
@@ -63,14 +62,17 @@ struct Linearizer {
       ext = u;
       u = u->args[0];
     }
-    if (irMatchConstStep(u, q, v.d)) {
+    AddRec r;
+    if (addRec(q, u, r) && r.konst()) {
+      v.d = r.step->imm;
       // a unit-step counter below a bound that fits needs no extension
       if (ext && (q != cl.iv || v.d != 1 || rel != LT || post || (cl.lt == Op::LtS) != (ext->op == Op::SExt) || !fits(cl.bound, ext)))
         v.ext = ext;
       return v.d != 0;
     }
-    if (ext || u->op != Op::Add || !isExt(u->args[0]) || !irMatchConstStep(u, u->args[0], v.d))
+    if (ext || u->op != Op::Add || u->ty != IT_W || !isExt(u->args[0]) || !isC(u->args[1]))
       return false;
+    v.d = u->args[1]->imm;
     v.ext = v.via = u->args[0];
     for (Inst* w : q->users) {
       bool low = !inLoop(w) && ((w->op == Op::Store && w->args[1] == q && w->args[0] != q && w->size * 8 <= v.ext->imm) ||
@@ -104,46 +106,26 @@ struct Linearizer {
   RIVR_NOINLINE bool swept() {
     return accessed([&](const Affine& a) { return a.scale && a.scale >= -END_GAP && a.scale <= END_GAP; });
   }
-  // the test at the end of block b
+  // the test at the end of block b: of the counter p, or (!=) of an extension only it uses
   RIVR_NOINLINE bool test(Block* b) {
-    Inst *t = b->term(), *x = t && t->op == Op::CondBr ? t->args[0] : nullptr;
+    Inst* t = b->term();
+    Counted c;
     cl.iv = seen = nullptr;
-    if (!x || x->imm || x->args.n != 2 || t->tgt[0] == t->tgt[1] || (post ? t->tgt[0] != H && t->tgt[1] != H : in[t->tgt[1]->id] != 0))
+    if (!t || t->op != Op::CondBr || (post ? t->tgt[0] != H && t->tgt[1] != H : in[t->tgt[1]->id] != 0) ||
+        !loopTest(b, !post || t->tgt[0] == H, c.t) || c.t.cmp->imm || !counted(c.t, H, in, c, true) || c.post != post)
       return false;
-    bool on = !post || t->tgt[0] == H, u = x->op == Op::LtU || x->op == Op::LeU;
-    Inst *l = x->args[0], *r = x->args[1];
-    switch (x->op) {
-    case Op::Eq:
-    case Op::Ne:
-      if ((x->op == Op::Ne) != on)
-        return false;
-      rel = NE;
-      break;
-    case Op::LtS:
-    case Op::LtU: rel = on ? LT : LE; break;
-    case Op::LeS:
-    case Op::LeU: rel = on ? LE : LT; break;
-    default: return false;
-    }
-    // (not a < b: b <= a)
-    if (!on && rel != NE)
-      std::swap(l, r);
-    cl.cmp = x;
-    cl.X = t->tgt[on ? 1 : 0];
-    cl.lt = u || rel == NE ? Op::LtU : Op::LtS;
-    for (Inst* q : H->insts)
-      for (Inst* y : {l, r})
-        if (!q->dead && q->op == Op::Phi && q->ty == IT_W && !cl.iv) {
-          Inst* p = post ? q->args[cl.lk] : q;
-          bool low = rel == NE && isExt(y) && y->args[0] == p && irRealUsers(y, 2) == 1;
-          if (y != p && !low)
-            continue;
-          cl.iv = q;
-          cl.bound = y == l ? r : l;
-          seen = low ? y : nullptr;
-        }
-    down = cl.iv && rel != NE && cl.bound == l;
-    return cl.iv && (post || x->bb == H);
+    Inst* p = post ? c.r.next : c.r.iv;
+    rel = c.t.rel;
+    if (c.x != p && (rel != NE || !isExt(c.x) || c.x->args[0] != p || irRealUsers(c.x, 2) != 1))
+      return false;
+    seen = c.x != p ? c.x : nullptr;
+    cl.cmp = c.t.cmp;
+    cl.X = c.t.X;
+    cl.lt = c.t.lt();
+    cl.iv = c.r.iv;
+    cl.bound = c.n;
+    down = c.down && rel != NE;
+    return post || cl.cmp->bb == H;
   }
   // the last value p has in its direction, and whether e can be that
   i64 extreme() {

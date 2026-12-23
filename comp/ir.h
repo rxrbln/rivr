@@ -1219,25 +1219,23 @@ void irLoopBody(IRFunc* f, Block* header, const Vec<Block*>& latches, Vec<u8>& i
 struct CountedLoop {
   Block *H = nullptr, *P = nullptr, *L = nullptr, *X = nullptr;
   u32 pk = 0, lk = 0;
-  Inst *iv = nullptr, *inc = nullptr, *bound = nullptr, *cmp = nullptr;
-  Inst* init = nullptr;
-  Inst* down = nullptr;
-  i64 step = 0;
+  Inst *iv = nullptr, *bound = nullptr, *cmp = nullptr;
   Op lt = Op::LtS;
-  bool cont = true;
 };
 // splits H's predecessors into latches (dominated by H) and a single preheader P
 bool irMatchLoopHeader(const IRFunc* f, Block* H, Block*& P, u32& pk, Vec<Block*>& latches);
 // matches a single-latch loop header (and single preheader when required)
 bool irMatchSingleLatch(const IRFunc* f, Block* H, CountedLoop& cl, bool singlePreheader = true);
-// matches a latch-tested counter: i += s < n, !(n <= i += s), or countdown 0 < i -= 1
-bool irMatchLatchCounter(CountedLoop& cl, bool allowDown = true);
-// matches a header-tested loop: CondBr(iv < n, body, X) with word Phi iv in H
-bool irMatchHeaderTest(Block* H, CountedLoop& cl, bool allowNarrowCmp = false);
-// locates the unique latch edge cl.L -> cl.H, setting lk, P/pk/init (if 2 preds) and inc
-bool irFindLatchEdge(CountedLoop& cl);
-// matches inc = Add(iv, Const step) at word width
-bool irMatchConstStep(Inst* inc, Inst* iv, i64& step);
+// the index of b's only edge from p, ~0u without one or with several
+inline u32 irEdgeFrom(const Block* b, const Block* p) {
+  u32 at = ~0u, n = 0;
+  for (u32 k = 0; k < b->preds.n; k++)
+    if (b->preds[k] == p) {
+      at = k;
+      n++;
+    }
+  return n == 1 ? at : ~0u;
+}
 // marks i dead and detaches it from its operands' user lists
 void killInst(Inst* i);
 

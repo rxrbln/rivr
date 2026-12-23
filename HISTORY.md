@@ -601,6 +601,21 @@ Working end to end on all targets:
   It saves little so far (CoreMark at `-Os` 5943 to 5898 bytes): most
   values left are pointers and 64-bit counters, and loop counters get no
   width bound yet.
+- Induction variables and loop tests are recognised in one place
+  (`comp/scev.cc`, after Bachmann, Wise and Zima, "Chains of Recurrences",
+  ISSAC 1994): `addRec` gives a header phi as the add recurrence
+  {init, +, step} (its sum, the extension the sum passes through, a
+  constant or register step), `loopTest` a block's branch as the relation
+  the loop goes on under (a < b, a <= b or a != b, whichever target stays
+  and whichever compare tests it), and `counted` the test's side that is
+  a recurrence (up or down, of the phi or of the value it takes on). The
+  passes keep the conditions of their transformations (steps, widths,
+  wrapping, guards) and no longer match the shapes themselves: address
+  induction variables, linear function test replacement, the count
+  register, scalar promotion, memory loops, prefetching, `comp/linear.cc`,
+  runtime unrolling, rerolling and the loop vectorizer. The matchers of
+  `comp/ir.cc` (latch counter, header test, latch edge, constant step) and
+  their copies are gone; the generated code is the same.
 - Address induction variables (`-O1`, after the expansion; strength
   reduction after Allen, Cocke and Kennedy, "Reduction of Operator
   Strength", 1981, with the formulae and costs of LLVM's
@@ -8969,6 +8984,7 @@ fn isize main() {
 | `comp/ir.*` | RISC-like SSA IR, use lists, cleanup, printer, escape analysis and memory disambiguation |
 | `comp/fold.*` | Constant evaluation shared by lowering and the optimizer |
 | `comp/simplify.*` | Algebraic simplification and value numbering keys, shared too |
+| `comp/scev.*` | Induction variables (add recurrences), loop tests and trip counts; affine addresses and alias helpers |
 | `comp/inline.cc` | Inlining, bottom-up over the call graph (`-O1`) |
 | `comp/argpromote.cc` | In-out pointer parameters as values and results (`-O1`) |
 | `comp/opt.*`, `comp/opt_mem.cc`, `comp/opt_loop.cc` | SSA optimizations for `-O1`..`-O3` (scalar/CFG, memory/SROA, loops/IVs) |

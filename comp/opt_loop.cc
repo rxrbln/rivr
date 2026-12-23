@@ -2705,36 +2705,20 @@ RIVR_NOINLINE bool Opt::countable(const Loop& L) {
   return true;
 }
 
-// the step of a basic induction variable: a word phi of H that every
-// latch edge steps by the same addition of a constant
-static Inst* matchIvAdd(const Opt::Loop& L, Inst* iv) {
-  if (iv->dead || iv->op != Op::Phi || iv->ty != IT_W)
-    return nullptr;
-  Inst* x = nullptr;
-  for (u32 k = 0; k < L.H->preds.n; k++) {
-    if (k == L.pk)
-      continue;
-    Inst* a = iv->args[k];
-    if (a->op != Op::Add || a->args[0] != iv || (x && a != x))
-      return nullptr;
-    x = a;
-  }
-  return x;
-}
-
+// the step of a basic induction variable: a header phi's recurrence (addRec) by a constant
 RIVR_NOINLINE Inst* Opt::ivStep(const Loop& L, Inst* iv) {
-  Inst* x = matchIvAdd(L, iv);
-  return x && isC(x->args[1]) ? x : nullptr;
+  AddRec r;
+  return addRec(iv, L.in, r) && r.konst() ? r.add : nullptr;
 }
 
-// or, with reg, by a loop invariant register: an induction variable for
-// the address induction variables only
+// or by a loop invariant register: an induction variable for the address
+// induction variables only
 RIVR_NOINLINE Inst* Opt::ivStepReg(const Loop& L, Inst* iv) {
-  Inst* x = matchIvAdd(L, iv);
-  if (!x)
+  AddRec r;
+  if (!addRec(iv, L.in, r))
     return nullptr;
-  Inst* s = x->args[1];
-  return isC(s) || (s->ty == IT_W && (!L.in[s->bb->id] || invOp(L, s))) ? x : nullptr;
+  Inst* s = r.step;
+  return isC(s) || (s->ty == IT_W && (!L.in[s->bb->id] || invOp(L, s))) ? r.add : nullptr;
 }
 
 // an operation of the loop on invariants or constants only (an invariant
@@ -2805,11 +2789,10 @@ RIVR_NOINLINE Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, 
 // the compare of b's branch on each iteration's path (b dominates the
 // only latch) that stays in the loop on a < b (or a != b) and leaves it otherwise
 RIVR_NOINLINE Inst* Opt::loopTest(const Loop& L, Block* b, bool allowNe) {
-  Inst* t = L.in[b->id] && L.latches.n == 1 && dominates(b, L.latches[0]) ? b->term() : nullptr;
-  if (!t || t->op != Op::CondBr || !L.in[t->tgt[0]->id] || L.in[t->tgt[1]->id])
+  LoopTest t;
+  if (!L.in[b->id] || L.latches.n != 1 || !dominates(b, L.latches[0]) || !::loopTest(b, L.in, t) || !t.cont)
     return nullptr;
-  Inst* c = t->args[0];
-  return c->op == Op::LtS || c->op == Op::LtU || (allowNe && c->op == Op::Ne) ? c : nullptr;
+  return t.rel == LoopTest::LT || (allowNe && t.rel == LoopTest::NE) ? t.cmp : nullptr;
 }
 
 // the exit test compares words: a 32-bit compare of i0 and n extended
@@ -4498,20 +4481,20 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
     return false;
   // the counted exit test as the only exit: checks over T iterations
   Inst *i0 = nullptr, *n = nullptr;
-  bool down = false, counted;
-  CountedLoop cl;
+  bool down = false, counted, sign = true;
   if (G) {
-    i64 d;
-    cl.L = L.latches[0];
-    counted = L.latches.n == 1 && irMatchHeaderTest(H, cl) && (cl.L = L.latches[0]) && irFindLatchEdge(cl) && cl.init &&
-              invariant(L, cl.bound) && irMatchConstStep(cl.inc, cl.iv, d) && d == 1;
+    LoopTest t;
+    Counted c;
+    counted = L.latches.n == 1 && H->preds.n == 2 && headerTest(H, t) && !t.cmp->imm && ::counted(t, H, L.in, c) &&
+              c.x == c.r.iv && !c.down && invariant(L, c.n) && isK(c.r.step, 1);
     for (Block* b : body)
       for (Block* x : b->succs)
         counted &= L.in[x->id] || b == H;
     if (!counted)
       return false;
-    i0 = cl.init;
-    n = cl.bound;
+    i0 = c.r.iv->args[L.pk];
+    n = c.n;
+    sign = t.sign();
   } else
     counted = countedTest(L, i0, n, down);
   Vec<Promo> ps;
@@ -4522,7 +4505,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
     for (Promo& p : ps)
       seen |= sameAddr(p.X, X);
     if (G && s->op == Op::Load && !seen && invariant(L, X)) {
-      readIn(L, s, cl.L, acc, ps, chk);
+      readIn(L, s, L.latches[0], acc, ps, chk);
       continue;
     }
     if (s->op != (vectors ? Op::VStore : Op::Store) || !invariant(L, X) || seen)
@@ -4565,7 +4548,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
       }
       Inst* v = i->op == Op::Store ? i->args[1] : i;
       ok &= i->size == p.sz && v->ty == p.ty && v != X;
-      bool all = i->op == Op::Store && (!G || dominates(i->bb, cl.L));
+      bool all = i->op == Op::Store && (!G || dominates(i->bb, L.latches[0]));
       for (Block* b : body)
         for (Block* x : b->succs)
           all &= G || L.in[x->id] || dominates(i->bb, b);
@@ -4607,7 +4590,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
     // the bounds' copies for constants and addresses of the loop
     auto at = [&](Inst* x) { return L.in[x->bb->id] ? fixedCopy(x, G, j) : x; };
     Inst *hi = at(n), *lo = at(i0);
-    Inst* none = op2(cl.lt == Op::LtS ? Op::LeS : Op::LeU, hi, lo, G, j, t->loc);
+    Inst* none = op2(sign ? Op::LeS : Op::LeU, hi, lo, G, j, t->loc);
     bad = bad ? op2(Op::Or, bad, none, G, j, t->loc) : none;
     t->op = Op::CondBr;
     addArg(t, bad);
@@ -6710,57 +6693,19 @@ bool Opt::recognizeMemLoops() {
       if (loopHasEscape(body, in, nullptr, nullptr))
         continue;
 
-      // Match header compare: iv < bound (ascending), or lo < iv / iv != 0 (descending copy)
-      CountedLoop cl;
-      bool down = false;
-      if (irMatchHeaderTest(H, cl)) {
-        cl.L = B;
-        if (!irFindLatchEdge(cl) || cl.X != X || !cl.cont)
-          continue;
-      } else if (isCopy && memmoveIdx >= 0) {
-        Inst* ht = H->term();
-        bool inv = ht && ht->op == Op::CondBr && ht->tgt[0] == X && ht->tgt[1] == B;
-        Inst* hc = ht && ht->op == Op::CondBr && ((ht->tgt[0] == B && ht->tgt[1] == X) || inv) ? ht->args[0] : nullptr;
-        if (!hc || hc->bb != H || hc->imm != 0)
-          continue;
-        if (!inv && (hc->op == Op::LtS || hc->op == Op::LtU)) {
-          cl.H = H;
-          cl.L = B;
-          cl.X = X;
-          cl.cmp = hc;
-          cl.lt = hc->op;
-          cl.iv = hc->args[1];
-          cl.bound = hc->args[0];
-        } else if (inv && (hc->op == Op::LeS || hc->op == Op::LeU)) {
-          cl.H = H;
-          cl.L = B;
-          cl.X = X;
-          cl.cmp = hc;
-          cl.lt = hc->op == Op::LeS ? Op::LtS : Op::LtU;
-          cl.iv = hc->args[0];
-          cl.bound = hc->args[1];
-        } else if (((!inv && hc->op == Op::Ne) || (inv && hc->op == Op::Eq)) && isK(hc->args[1], 0)) {
-          cl.H = H;
-          cl.L = B;
-          cl.X = X;
-          cl.cmp = hc;
-          cl.lt = Op::LtU;
-          cl.iv = hc->args[0];
-          cl.bound = hc->args[1];
-        } else {
-          continue;
-        }
-        if (cl.iv->dead || cl.iv->bb != H || cl.iv->op != Op::Phi || cl.iv->ty != IT_W || !irFindLatchEdge(cl))
-          continue;
-        down = true;
-      } else {
+      // the header's test: iv < bound (ascending), or lo < iv / iv != 0 (descending copy)
+      LoopTest t;
+      Counted cl;
+      if (!::loopTest(H, in, t) || t.cmp->bb != H || t.cmp->imm || !counted(t, H, in, cl) || cl.x != cl.r.iv || !cl.r.konst())
         continue;
-      }
-      if (!isInv(cl.bound, in))
+      bool ne = t.rel == LoopTest::NE, down = cl.down || ne;
+      if (down ? !isCopy || memmoveIdx < 0 || (ne ? cl.down || !isK(cl.n, 0) : t.rel != LoopTest::LT) : t.rel != LoopTest::LT || !t.cont)
         continue;
-      i64 step = 0;
-      if (!irMatchConstStep(cl.inc, cl.iv, step))
+      Inst *iv = cl.r.iv, *inc = cl.r.add, *init = iv->args[pk], *bound = cl.n;
+      Op lt = t.lt();
+      if (!isInv(bound, in))
         continue;
+      i64 step = cl.r.step->imm;
 
       Inst *dst0 = nullptr, *src0 = nullptr;
       i64 dstOff = 0, srcOff = 0;
@@ -6768,14 +6713,12 @@ bool Opt::recognizeMemLoops() {
       if (!down && step == 1) {
         // Index-driven: addr is base + iv * sz, or companion pointer phi stepping by sz
         auto matchPtr = [&](Inst* addr, i64& off) -> Inst* {
-          if (Inst* b = matchIndexed(addr, cl.iv, sz, in, off))
+          if (Inst* b = matchIndexed(addr, iv, sz, in, off))
             return b;
           off = 0;
-          if (addr->op == Op::Phi && addr->bb == H) {
-            i64 pstep = 0;
-            if (irMatchConstStep(addr->args[lk], addr, pstep) && pstep == (i64)sz)
-              return addr->args[pk];
-          }
+          AddRec r;
+          if (addr->op == Op::Phi && addr->bb == H && addRec(addr, addr->args[lk], r) && isK(r.step, (i64)sz))
+            return addr->args[pk];
           return nullptr;
         };
         bool dIsPhi = st->args[0]->op == Op::Phi && st->args[0]->bb == H;
@@ -6789,31 +6732,31 @@ bool Opt::recognizeMemLoops() {
             continue;
         }
         // Only handle init != 0 when companion phis aren't mixed (or offset base by init * sz)
-        if (!isK(cl.init, 0) && (dIsPhi || sIsPhi))
+        if (!isK(init, 0) && (dIsPhi || sIsPhi))
           continue;
       } else if (down && step == -1 && isCopy) {
-        dst0 = matchIndexed(st->args[0], cl.iv, sz, in, dstOff);
-        src0 = dst0 ? matchIndexed(ld->args[0], cl.iv, sz, in, srcOff) : nullptr;
+        dst0 = matchIndexed(st->args[0], iv, sz, in, dstOff);
+        src0 = dst0 ? matchIndexed(ld->args[0], iv, sz, in, srcOff) : nullptr;
         if (!dst0 || !src0) {
-          dst0 = matchIndexed(st->args[0], cl.inc, sz, in, dstOff);
-          src0 = dst0 ? matchIndexed(ld->args[0], cl.inc, sz, in, srcOff) : nullptr;
+          dst0 = matchIndexed(st->args[0], inc, sz, in, dstOff);
+          src0 = dst0 ? matchIndexed(ld->args[0], inc, sz, in, srcOff) : nullptr;
           if (!dst0 || !src0)
             continue;
           downPre = true;
         }
-      } else if (!down && step == (i64)sz && cl.lt == Op::LtU && st->args[0] == cl.iv && !isCopy && sz == 1) {
+      } else if (!down && step == (i64)sz && lt == Op::LtU && st->args[0] == iv && !isCopy && sz == 1) {
         // Pointer-driven byte fill: for (p = dst; p < end; p++) *p = val
-        dst0 = cl.init;
+        dst0 = init;
         ptrBound = true;
       } else {
         continue;
       }
 
       i64 constBytes = -1;
-      if (!ptrBound && cl.init->op == Op::Const && cl.bound->op == Op::Const) {
-        i64 loV = down ? cl.bound->imm : cl.init->imm;
-        i64 hiV = down ? cl.init->imm : cl.bound->imm;
-        if (cl.lt == Op::LtS ? hiV <= loV : (u64)hiV <= (u64)loV)
+      if (!ptrBound && init->op == Op::Const && bound->op == Op::Const) {
+        i64 loV = down ? bound->imm : init->imm;
+        i64 hiV = down ? init->imm : bound->imm;
+        if (lt == Op::LtS ? hiV <= loV : (u64)hiV <= (u64)loV)
           continue;
         u64 n = (u64)hiV - (u64)loV;
         if (n <= (1ull << 30))
@@ -6869,7 +6812,7 @@ bool Opt::recognizeMemLoops() {
         B->insts.push(bt);
         u32 at = 0;
         Inst* len = nullptr;
-        Inst* bnd = mat(B, at, cl.bound, loc);
+        Inst* bnd = mat(B, at, bound, loc);
         Inst* dstStart = mat(B, at, dst0, loc);
         Inst* srcStart = isCopy ? mat(B, at, src0, loc) : nullptr;
         if (dstOff) {
@@ -6883,14 +6826,14 @@ bool Opt::recognizeMemLoops() {
         if (ptrBound) {
           len = mkInst(B, at++, Op::Sub, IT_W, loc, bnd, dstStart);
         } else if (down) {
-          Inst* hi = mat(B, at, cl.init, loc);
-          Inst* cnt = isK(cl.bound, 0) ? hi : mkInst(B, at++, Op::Sub, IT_W, loc, hi, bnd);
+          Inst* hi = mat(B, at, init, loc);
+          Inst* cnt = isK(bound, 0) ? hi : mkInst(B, at++, Op::Sub, IT_W, loc, hi, bnd);
           len = memScale(*this, B, at, cnt, sz, loc);
           Inst* startIdx = nullptr;
           if (!downPre) {
             Inst* one = memMkConst(*this, B, at++, 1, loc);
-            startIdx = isK(cl.bound, 0) ? one : mkInst(B, at++, Op::Add, IT_W, loc, bnd, one);
-          } else if (!isK(cl.bound, 0)) {
+            startIdx = isK(bound, 0) ? one : mkInst(B, at++, Op::Add, IT_W, loc, bnd, one);
+          } else if (!isK(bound, 0)) {
             startIdx = bnd;
           }
           if (startIdx) {
@@ -6899,7 +6842,7 @@ bool Opt::recognizeMemLoops() {
             srcStart = mkInst(B, at++, Op::Add, IT_W, loc, srcStart, off);
           }
         } else {
-          Inst* ini = isK(cl.init, 0) ? nullptr : mat(B, at, cl.init, loc);
+          Inst* ini = isK(init, 0) ? nullptr : mat(B, at, init, loc);
           Inst* cnt = ini ? mkInst(B, at++, Op::Sub, IT_W, loc, bnd, ini) : bnd;
           len = memScale(*this, B, at, cnt, sz, loc);
           if (ini) {
@@ -6942,20 +6885,20 @@ bool Opt::recognizeMemLoops() {
         moveEdge(f, P, H, G);
         // Build guard in G
         u32 at = 0;
-        Inst* bnd = mat(G, at, cl.bound, loc);
-        Inst* ini = mat(G, at, cl.init, loc);
+        Inst* bnd = mat(G, at, bound, loc);
+        Inst* ini = mat(G, at, init, loc);
         Inst* dstStart = mat(G, at, dst0, loc);
         Inst* srcStart = mat(G, at, src0, loc);
-        if (!isK(cl.init, 0)) {
+        if (!isK(init, 0)) {
           Inst* off = memScale(*this, G, at, ini, sz, loc);
           dstStart = mkInst(G, at++, Op::Add, IT_W, loc, dstStart, off);
           srcStart = mkInst(G, at++, Op::Add, IT_W, loc, srcStart, off);
         }
         dstStart = addrExt(*this, G, at, dstStart, M.ptrSigned, loc);
         srcStart = addrExt(*this, G, at, srcStart, M.ptrSigned, loc);
-        Inst* cnt = isK(cl.init, 0) ? bnd : mkInst(G, at++, Op::Sub, IT_W, loc, bnd, ini);
+        Inst* cnt = isK(init, 0) ? bnd : mkInst(G, at++, Op::Sub, IT_W, loc, bnd, ini);
         Inst* len = memScale(*this, G, at, cnt, sz, loc);
-        Inst* pos = mkInst(G, at++, cl.lt, IT_W, loc, ini, bnd);
+        Inst* pos = mkInst(G, at++, lt, IT_W, loc, ini, bnd);
         Inst* d1 = mkInst(G, at++, Op::Sub, IT_W, loc, dstStart, srcStart);
         Inst* d2 = mkInst(G, at++, Op::Sub, IT_W, loc, srcStart, dstStart);
         d1 = addrExt(*this, G, at, d1, false, loc);

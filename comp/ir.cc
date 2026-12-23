@@ -1040,13 +1040,6 @@ bool mayAliasImpl(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, bool (*priv
   return classesAlias(M, cs, cl);
 }
 
-bool irMatchConstStep(Inst* inc, Inst* iv, i64& step) {
-  if (!inc || inc->op != Op::Add || inc->ty != IT_W || inc->args[0] != iv || inc->args[1]->op != Op::Const)
-    return false;
-  step = inc->args[1]->imm;
-  return true;
-}
-
 Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, const Loc& loc) {
   f->cfgEpoch++;
   Block* d = f->newBlock(b->preds[ks[0]], true, false);
@@ -2243,80 +2236,6 @@ bool irMatchSingleLatch(const IRFunc* f, Block* H, CountedLoop& cl, bool singleP
     return false;
   if (entries > 1)
     cl.P = nullptr;
-  return true;
-}
-
-bool irMatchLatchCounter(CountedLoop& cl, bool allowDown) {
-  Inst* t = cl.L ? cl.L->term() : nullptr;
-  if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || (t->tgt[0] != cl.H && t->tgt[1] != cl.H))
-    return false;
-  cl.cont = t->tgt[0] == cl.H;
-  cl.X = t->tgt[cl.cont ? 1 : 0];
-  cl.cmp = t->args[0];
-  if (cl.cmp->imm || cl.cmp->args.n != 2)
-    return false;
-  if (cl.cont && (cl.cmp->op == Op::LtS || cl.cmp->op == Op::LtU)) {
-    cl.inc = cl.cmp->args[0];
-    cl.bound = cl.cmp->args[1];
-    cl.lt = cl.cmp->op;
-  } else if (!cl.cont && (cl.cmp->op == Op::LeS || cl.cmp->op == Op::LeU)) {
-    cl.inc = cl.cmp->args[1];
-    cl.bound = cl.cmp->args[0];
-    cl.lt = cl.cmp->op == Op::LeS ? Op::LtS : Op::LtU;
-  } else
-    return false;
-  cl.down = nullptr;
-  if (allowDown && cl.inc->op == Op::Const && !cl.inc->imm) {
-    cl.down = cl.bound;
-    cl.bound = cl.inc;
-    cl.inc = cl.down->op == (cl.lt == Op::LtS ? Op::SExt : Op::ZExt) ? cl.down->args[0] : cl.down;
-  }
-  if (cl.bound->ty != IT_W || cl.inc->op != Op::Add || cl.inc->ty != IT_W || cl.inc->args[1]->op != Op::Const)
-    return false;
-  cl.iv = cl.inc->args[0];
-  cl.step = cl.inc->args[1]->imm;
-  if (cl.iv->op != Op::Phi || cl.iv->bb != cl.H || cl.iv->args[cl.lk] != cl.inc)
-    return false;
-  cl.init = cl.P ? cl.iv->args[cl.pk] : nullptr;
-  return true;
-}
-
-bool irMatchHeaderTest(Block* H, CountedLoop& cl, bool allowNarrowCmp) {
-  cl = CountedLoop{};
-  cl.H = H;
-  Inst* t = H->term();
-  if (!t || t->op != Op::CondBr || H->preds.n < 2)
-    return false;
-  cl.cmp = t->args[0];
-  if (cl.cmp->bb != H || (!allowNarrowCmp && cl.cmp->imm != 0) || (cl.cmp->op != Op::LtS && cl.cmp->op != Op::LtU))
-    return false;
-  cl.X = t->tgt[1];
-  cl.lt = cl.cmp->op;
-  cl.iv = cl.cmp->args[0];
-  cl.bound = cl.cmp->args[1];
-  return !cl.iv->dead && cl.iv->bb == H && cl.iv->op == Op::Phi && cl.iv->ty == IT_W;
-}
-
-bool irFindLatchEdge(CountedLoop& cl) {
-  if (!cl.H || !cl.L)
-    return false;
-  u32 latches = 0;
-  for (u32 k = 0; k < cl.H->preds.n; k++)
-    if (cl.H->preds[k] == cl.L) {
-      cl.lk = k;
-      latches++;
-    }
-  if (latches != 1)
-    return false;
-  if (cl.H->preds.n == 2) {
-    cl.pk = 1 - cl.lk;
-    cl.P = cl.H->preds[cl.pk];
-    cl.init = cl.iv ? cl.iv->args[cl.pk] : nullptr;
-  } else {
-    cl.P = nullptr;
-    cl.init = nullptr;
-  }
-  cl.inc = cl.iv ? cl.iv->args[cl.lk] : nullptr;
   return true;
 }
 

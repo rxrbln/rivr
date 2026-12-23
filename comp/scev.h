@@ -79,6 +79,49 @@ bool decomposeUnitIndex(Inst* t, Inst* iv, i32 sign, bool (*isInv)(Inst*, void*)
 // constant byte stride of a pointer phi or inv + scale * iv in loop header H (0 if none)
 i64 loopStride(Inst* x, Block* H, const Vec<u8>& inLoop);
 
+// --- induction variables and loop tests: the recurrences of a loop and what it counts
+// (Bachmann, Wise, Zima, "Chains of Recurrences", ISSAC 1994) ---
+
+// the add recurrence {init, +, step}: the word phi iv of a loop header takes on
+// next, the sum add = iv + step or its extension ext, on the loop's back edges
+struct AddRec {
+  Inst *iv = nullptr, *next = nullptr, *add = nullptr, *ext = nullptr, *step = nullptr;
+  bool konst() const { return step->op == Op::Const; }
+};
+// next as iv + step (iv first), with exts also an extension of the sum
+bool addRec(Inst* iv, Inst* next, AddRec& r, bool exts = false);
+// iv as a recurrence of the loop its block heads (in, by block id): every back edge passes one next
+bool addRec(Inst* iv, const Vec<u8>& in, AddRec& r, bool exts = false);
+
+// the branch of T as a loop's test: the loop goes on while a rel b, in cmp's order
+struct LoopTest {
+  enum Rel : u8 { LT,
+                  LE,
+                  NE };
+  Block *T = nullptr, *X = nullptr;
+  Inst *cmp = nullptr, *a = nullptr, *b = nullptr;
+  Rel rel = LT;
+  bool cont = true;  // where cmp holds
+  bool sign() const { return cmp->op == Op::LtS || cmp->op == Op::LeS; }
+  Op lt() const { return sign() ? Op::LtS : Op::LtU; }
+};
+// with cont the branch's first target stays in the loop, else its second
+bool loopTest(Block* T, bool cont, LoopTest& t);
+// one target of the branch in the loop, the other outside
+bool loopTest(Block* T, const Vec<u8>& in, LoopTest& t);
+// the header H's own test, into its first target while its word phi t.a is below t.b
+bool headerTest(Block* H, LoopTest& t);
+
+// a test on a recurrence of the loop headed by H: it goes on while x rel n (down: n rel x),
+// x (or what x extends) the phi r.iv, or post the value it takes on (r.next or r.add)
+struct Counted {
+  LoopTest t;
+  AddRec r;
+  Inst *x = nullptr, *n = nullptr;
+  bool down = false, post = false;
+};
+bool counted(const LoopTest& t, Block* H, const Vec<u8>& in, Counted& c, bool exts = false);
+
 // alias disambiguation helpers
 bool noSlotRef(Inst* x);
 bool derivedFromArg(Inst* a, u32 depth = 0);

@@ -2561,21 +2561,20 @@ struct Vectorizer : VecBase {
   }
 
   RIVR_NOINLINE bool analyze(Block* h) {
-    CountedLoop cl;
-    if (!irMatchHeaderTest(h, cl, true))
+    LoopTest lt;
+    if (!headerTest(h, lt))
       return false;
-    H = cl.H;
+    H = h;
     Inst* t = H->term();
-    cmp = cl.cmp;
+    cmp = lt.cmp;
     E = t->tgt[0];
-    X = cl.X;
+    X = lt.X;
     if (E == H || X == E || X == H || !region())
       return false;
-    cl.L = L;
-    if (!irFindLatchEdge(cl))
+    u32 pb = irEdgeFrom(H, L);
+    if (pb == ~0u)
       return false;
-    u32 pb = cl.lk;
-    P = cl.P;
+    P = H->preds.n == 2 ? H->preds[1 - pb] : nullptr;
     // record invariant ops of the header and the body's entry (each step runs
     // both) to hoist into P if transformation proceeds; pure ones, which do
     // not trap where the loop runs no step
@@ -2598,16 +2597,16 @@ struct Vectorizer : VecBase {
         continue;
       if (x->op != Op::Phi)
         return false;
-      if (x != cl.iv)
+      if (x != lt.a)
         phis.push(x);
     }
     this->pb = pb;
-    iv = cl.iv;
-    n = cl.bound;
+    iv = lt.a;
+    n = lt.b;
     if (!invariant(n))
       return false;
-    i0 = cl.init;
-    inc = cl.inc;
+    i0 = P ? iv->args[1 - pb] : nullptr;
+    inc = iv->args[pb];
     // a 32-bit counter of a 64-bit target is extended after its increment;
     // the vector loop stays below n, so it never needs that when n fits 32 bits
     step = inc;
@@ -2621,8 +2620,8 @@ struct Vectorizer : VecBase {
       if (fits32)
         step = inc->args[0];
     }
-    i64 stride = 0;
-    if (!inBody(step) || !always(step->bb) || !irMatchConstStep(step, iv, stride) || stride != 1)
+    AddRec r;
+    if (!inBody(step) || !always(step->bb) || !addRec(iv, step, r) || !r.konst() || r.step->imm != 1)
       return false;
     for (Block* b : R) {
       bstart.push(seq.n);
@@ -5841,8 +5840,8 @@ struct EarlyExit : VecBase {
     if (!iv)
       return false;
     inc = iv->args[cl.lk];
-    i64 stride = 0;
-    if (!inLoop(inc) || !irMatchConstStep(inc, iv, stride) || stride != 1)
+    AddRec r;
+    if (!inLoop(inc) || !addRec(iv, inc, r) || !r.konst() || r.step->imm != 1)
       return false;
     role.assign(f->nextId, 0);
     mask.assign(f->nextId, 0);

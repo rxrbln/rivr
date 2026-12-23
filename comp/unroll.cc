@@ -14,6 +14,7 @@
 // A loop of several blocks (no inner loops, one exit at its test) is copied
 // whole; values used after it leave through phis of a dedicated exit (LCSSA).
 #include "fold.h"
+#include "scev.h"
 
 namespace {
 
@@ -65,30 +66,32 @@ struct Unroller {
     Inst* pt = cl.P->term();
     if (!pt || (pt->op != Op::Br && pt->op != Op::CondBr) || pt->tgt[0] == pt->tgt[1])
       return false;
-    // the counter: i += s while i < n, or i -= 1 while 0 < i
-    if (!irMatchLatchCounter(cl, true))
-      return false;
     H = cl.H;
     L = cl.L;
     P = cl.P;
-    X = cl.X;
     pk = cl.pk;
     lk = cl.lk;
-    cont = cl.cont;
-    cmp = cl.cmp;
-    lt = cl.lt;
-    inc = cl.inc;
-    n = cl.bound;
-    iv = cl.iv;
-    step = cl.step;
-    down = cl.down;
+    irLoopBody(f, H, L, in, &body, &f->rpo);
+    // the counter: i += s while i < n, or i -= 1 while 0 < i (or its extension in the test's order)
+    Counted c;
+    if (!loopTest(L, in, c.t) || c.t.rel != LoopTest::LT || c.t.cmp->imm || !counted(c.t, H, in, c) || !c.post || !c.r.konst() ||
+        c.n->ty != IT_W || (c.down ? c.n->op != Op::Const || c.n->imm : c.x != c.r.add))
+      return false;
+    X = c.t.X;
+    cont = c.t.cont;
+    cmp = c.t.cmp;
+    lt = c.t.lt();
+    inc = c.r.add;
+    n = c.n;
+    iv = c.r.iv;
+    step = c.r.step->imm;
+    down = c.down ? c.x : nullptr;
     count = nullptr;
     if (down) {
-      if (down->ty != IT_W || step != -1 || !guarded(cl.init))
+      if ((down != inc && down->op != (c.t.sign() ? Op::SExt : Op::ZExt)) || down->ty != IT_W || step != -1 || !guarded(iv->args[pk]))
         return false;
     } else if (step <= 0 || step > 0xffff || (step & (step - 1)))
       return false;
-    irLoopBody(f, H, L, in, &body, &f->rpo);
     if (inLoop(n))
       return false;
     ops = 0;

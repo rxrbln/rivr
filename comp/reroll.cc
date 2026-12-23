@@ -91,36 +91,32 @@ struct Reroller {
   }
 
   RIVR_NOINLINE bool analyze(Block* h) {
-    CountedLoop cl;
-    if (!irMatchHeaderTest(h, cl, false))
+    LoopTest lt;
+    if (!headerTest(h, lt) || lt.cmp->imm)
       return false;
-    H = cl.H;
+    H = h;
     Inst* t = H->term();
     B = t->tgt[0];
-    X = cl.X;
-    cmp = cl.cmp;
+    X = lt.X;
+    cmp = lt.cmp;
     if (B == H || X == H || B == X || B->preds.n != 1 || B->succs.n != 1 || B->succs[0] != H)
       return false;
-    cl.L = B;
-    if (!irFindLatchEdge(cl))
+    pb = irEdgeFrom(H, B);
+    if (pb == ~0u)
       return false;
-    pb = cl.lk;
-    iv = cl.iv;
-    n = cl.bound;
-    inc = cl.inc;
+    iv = lt.a;
+    n = lt.b;
+    inc = iv->args[pb];
     if (n->bb == H || n->bb == B)
       return false;
-    i64 stride = 0;
-    Inst* step = inc;
-    if (inB(inc) && (inc->op == Op::SExt || inc->op == Op::ZExt)) {
-      wide = inc;
-      step = inc->args[0];
-    }
+    AddRec r;
     // (unsigned order splits the values of a sign extension)
-    if (!inB(inc) || !inB(step) || (wide && wide->op == Op::SExt && cmp->op == Op::LtU) ||
-        !irMatchConstStep(step, iv, stride) || stride < 2 || stride > 1024)
+    if (!inB(inc) || !addRec(iv, inc, r, true) || !inB(r.add) || (r.ext && r.ext->op == Op::SExt && cmp->op == Op::LtU) ||
+        !r.konst() || r.step->imm < 2 || r.step->imm > 1024)
       return false;
-    K = (u32)stride;
+    wide = r.ext;
+    Inst* step = r.add;
+    K = (u32)r.step->imm;
     for (Inst* x : H->insts) {
       if (x->dead || dbg(x) || x == cmp || x == t || x == iv || constLike(x))
         continue;

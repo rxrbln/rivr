@@ -262,6 +262,67 @@ bool decomposeUnitIndex(Inst* t, Inst* iv, i32 sign, bool (*isInv)(Inst*, void*)
   return affineRec(sp, t, sign, out, depth);
 }
 
+static bool isExt(const Inst* x) { return x->op == Op::SExt || x->op == Op::ZExt; }
+
+bool addRec(Inst* iv, Inst* next, AddRec& r, bool exts) {
+  Inst* add = exts && isExt(next) ? next->args[0] : next;
+  if (iv->dead || iv->op != Op::Phi || iv->ty != IT_W || add->op != Op::Add || add->ty != IT_W || add->args[0] != iv)
+    return false;
+  r = AddRec{iv, next, add, add == next ? nullptr : next, add->args[1]};
+  return true;
+}
+
+bool addRec(Inst* iv, const Vec<u8>& in, AddRec& r, bool exts) {
+  Inst* next = nullptr;
+  for (u32 k = 0; k < iv->args.n; k++)
+    if (in[iv->bb->preds[k]->id]) {
+      if (next && next != iv->args[k])
+        return false;
+      next = iv->args[k];
+    }
+  return next && addRec(iv, next, r, exts);
+}
+
+bool loopTest(Block* T, bool cont, LoopTest& t) {
+  Inst *br = T->term(), *c = br && br->op == Op::CondBr ? br->args[0] : nullptr;
+  if (!c || c->args.n != 2 || br->tgt[0] == br->tgt[1])
+    return false;
+  bool lt = c->op == Op::LtS || c->op == Op::LtU, le = c->op == Op::LeS || c->op == Op::LeU;
+  if (!lt && !le && c->op != (cont ? Op::Ne : Op::Eq))
+    return false;
+  // not a < b: b <= a
+  bool swap = !cont && (lt || le);
+  t = LoopTest{T, br->tgt[cont], c, c->args[swap], c->args[!swap], lt == cont ? LoopTest::LT : LoopTest::LE, cont};
+  if (!lt && !le)
+    t.rel = LoopTest::NE;
+  return true;
+}
+
+bool loopTest(Block* T, const Vec<u8>& in, LoopTest& t) {
+  Inst* br = T->term();
+  return br && br->op == Op::CondBr && in[br->tgt[0]->id] != in[br->tgt[1]->id] && loopTest(T, in[br->tgt[0]->id] != 0, t);
+}
+
+bool headerTest(Block* H, LoopTest& t) {
+  return H->preds.n >= 2 && loopTest(H, true, t) && t.rel == LoopTest::LT && t.cmp->bb == H && !t.a->dead && t.a->bb == H &&
+         t.a->op == Op::Phi && t.a->ty == IT_W;
+}
+
+bool counted(const LoopTest& t, Block* H, const Vec<u8>& in, Counted& c, bool exts) {
+  c.t = t;
+  for (u32 k = 0; k < 2; k++) {
+    c.x = k ? t.b : t.a;
+    c.n = k ? t.a : t.b;
+    c.down = k;
+    Inst* x = isExt(c.x) ? c.x->args[0] : c.x;
+    c.post = x->op == Op::Add;
+    Inst* q = c.post ? x->args[0] : x;
+    if (q->op == Op::Phi && q->bb == H && addRec(q, in, c.r, exts) && (!c.post || x == c.r.add))
+      return true;
+  }
+  return false;
+}
+
 i64 loopStride(Inst* x, Block* H, const Vec<u8>& inLoop) {
   i64 scale = 1;
   Inst* t = x;
@@ -276,25 +337,22 @@ i64 loopStride(Inst* x, Block* H, const Vec<u8>& inLoop) {
     Inst* inner;
     if (constScale(t, inner, scale, 32, false, true))
       t = inner;
-    if ((t->op == Op::SExt || t->op == Op::ZExt) && t->imm == 32)
+    if (isExt(t) && t->imm == 32)
       t = t->args[0];
   }
   if (t->op != Op::Phi || t->bb != H)
     return 0;
   i64 step = 0;
-  bool have = false;
-  for (Inst* v : t->args) {
-    if (!inLoop[v->bb->id])
+  for (u32 k = 0; k < t->args.n; k++) {
+    AddRec r;
+    if (!inLoop[t->args[k]->bb->id])
       continue;
-    Inst* s = (v->op == Op::SExt || v->op == Op::ZExt) && v->imm == 32 ? v->args[0] : v;
-    if (s->op != Op::Add || s->args[0] != t || !isConst(s->args[1]) || !s->args[1]->imm ||
-        (have && step != s->args[1]->imm))
+    if (!addRec(t, t->args[k], r, true) || (r.ext && r.ext->imm != 32) || !r.konst() || !r.step->imm || (step && step != r.step->imm))
       return 0;
-    step = s->args[1]->imm;
-    have = true;
+    step = r.step->imm;
   }
   i64 prod = 0;
-  return have && !__builtin_mul_overflow(step, scale, &prod) ? prod : 0;
+  return step && !__builtin_mul_overflow(step, scale, &prod) ? prod : 0;
 }
 
 RIVR_NOINLINE bool noSlotRef(Inst* x) {
