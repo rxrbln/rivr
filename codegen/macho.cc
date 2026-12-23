@@ -72,10 +72,13 @@ enum {
   ARM64_RELOC_BRANCH26 = 2u,
   ARM64_RELOC_PAGE21 = 3u,
   ARM64_RELOC_PAGEOFF12 = 4u,
+  ARM64_RELOC_GOT_LOAD_PAGE21 = 5u,
+  ARM64_RELOC_GOT_LOAD_PAGEOFF12 = 6u,
   ARM64_RELOC_ADDEND = 10u,
   X86_64_RELOC_UNSIGNED = 0u,
   X86_64_RELOC_SIGNED = 1u,
   X86_64_RELOC_BRANCH = 2u,
+  X86_64_RELOC_GOT_LOAD = 3u,
   X86_64_RELOC_SIGNED_1 = 6u,
   X86_64_RELOC_SIGNED_2 = 7u,
   X86_64_RELOC_SIGNED_4 = 8u,
@@ -1012,15 +1015,14 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       u32 rtype;
       if (r.kind == x86::REL_CALL32) {
         rtype = X86_64_RELOC_BRANCH;
+      } else if (r.kind == x86::REL_GOTPCREL) {
+        rtype = X86_64_RELOC_GOT_LOAD;
       } else if (r.kind >= x86::REL_PC32 && r.kind <= x86::REL_PC32_5) {
         u32 tail = r.kind - x86::REL_PC32;
-        if (tail == 1 || tail == 2 || tail == 4) {
-          add += tail;
-          rtype = tail == 1 ? X86_64_RELOC_SIGNED_1 : tail == 2 ? X86_64_RELOC_SIGNED_2
-                                                                : X86_64_RELOC_SIGNED_4;
-        } else {
-          rtype = X86_64_RELOC_SIGNED;
-        }
+        // the addend counts the immediate's bytes also where the type names them
+        rtype = tail == 1 ? X86_64_RELOC_SIGNED_1 : tail == 2 ? X86_64_RELOC_SIGNED_2
+                                                : tail == 4   ? X86_64_RELOC_SIGNED_4
+                                                              : X86_64_RELOC_SIGNED;
       } else {
         fatal("internal: unsupported x86-64 mach-o relocation kind %u", r.kind);
       }
@@ -1035,10 +1037,11 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       textRels.push(mkRel(r.off, s, r.kind == arm::REL_ADRP ? 1 : 0, 2, 1,
                           r.kind == arm::REL_ADRP ? ARM64_RELOC_PAGE21 : ARM64_RELOC_PAGEOFF12));
     } else {
+      bool got = r.kind == arm::REL_ADRP_GOT;
       pushAddend(r.off, r.addend);
-      textRels.push(mkRel(r.off, s, 1, 2, 1, ARM64_RELOC_PAGE21));
+      textRels.push(mkRel(r.off, s, 1, 2, 1, got ? ARM64_RELOC_GOT_LOAD_PAGE21 : ARM64_RELOC_PAGE21));
       pushAddend(r.off + 4, r.addend);
-      textRels.push(mkRel(r.off + 4, s, 0, 2, 1, ARM64_RELOC_PAGEOFF12));
+      textRels.push(mkRel(r.off + 4, s, 0, 2, 1, got ? ARM64_RELOC_GOT_LOAD_PAGEOFF12 : ARM64_RELOC_PAGEOFF12));
     }
   }
   for (const DataReloc& r : o.dataRelocs) {

@@ -466,6 +466,8 @@ struct Sel : ISel {
   void selImm(u32 d, i64 v) override { putU(MOVRI, d, v); }
   void selFConst(u32 d, Inst* i) override { fconst(d, i); }
   bool globalViaGot(u32 index) const {
+    if (T->macho)
+      return T->object && M.globals[index].undef;
     return picObject && !M.globals[index].hidden && (M.globals[index].exported || M.globals[index].undef);
   }
   u32 selSym(Inst* i) override {
@@ -488,7 +490,9 @@ struct Sel : ISel {
     m.sym = (u32)i->imm;
     if (op == P_LA)
       m.imm = globalViaGot(m.sym);
-    else if (op == P_LAF && !here && T->object && !m32 && !T->pe && !T->macho) {
+    else if (op == P_LAF && T->macho)
+      m.imm = machoGot(i);
+    else if (op == P_LAF && !here && T->object && !m32 && !T->pe) {
       // the GOT: null for an absent weak function, one address of an imported
       // one in all modules (a linker takes lea's for its own PLT stub)
       const IRFunc& fn = *M.funcs[m.sym];

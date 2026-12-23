@@ -376,12 +376,14 @@ enum Cond : u8 { EQ = 0,
                  LE = 13 };
 inline u32 ftype(u8 ty) { return ty == IT_F32 ? 0 : ty == IT_F64 ? 1
                                                                  : 3; }
-// REL_ADRP: adrp alone; REL_ADRP_ADD: adrp + add :lo12:; REL_LO12 + log2 of
+// REL_ADRP: adrp alone; REL_ADRP_ADD: adrp + add :lo12:; REL_ADRP_GOT:
+// adrp + ldr of the GOT's word (Mach-O objects); REL_LO12 + log2 of
 // the access size: a load or store with the low 12 bits scaled (the last kind)
 enum RelKind : u16 { REL_CALL26,
                      REL_JUMP26,
                      REL_ADRP,
                      REL_ADRP_ADD,
+                     REL_ADRP_GOT,
                      REL_TLSLE,
                      REL_LO12 };
 

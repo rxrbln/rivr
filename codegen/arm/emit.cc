@@ -2279,9 +2279,9 @@ struct A64Emitter : Emitter {
       break;
     case P_LA:
     case P_LAF:
-      reloc(REL_ADRP_ADD, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
+      reloc(m.imm ? REL_ADRP_GOT : REL_ADRP_ADD, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
       b32(0x90000000 | E(m.r[0]));
-      b32(0x91000000 | E(m.r[0]) << 5 | E(m.r[0]));
+      b32((m.imm ? 0xF9400000 : 0x91000000) | E(m.r[0]) << 5 | E(m.r[0]));
       break;
     case P_TLS:
       if (macos || pic)

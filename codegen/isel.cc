@@ -2599,7 +2599,7 @@ u32 ISel::selSlot(u32 slot) {
 void ISel::selLa(u32 d, Inst* i) {
   u16 op = i->op == Op::Func ? lafOp : M.globals[(u32)i->imm].tls ? tlsOp
                                                                   : laOp;
-  putSym(op, d, (u32)i->imm);
+  putSym(op, d, (u32)i->imm).imm = machoGot(i);
 }
 
 u32 ISel::selSym(Inst* i) {

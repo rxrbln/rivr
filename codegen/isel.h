@@ -302,7 +302,15 @@ struct ISel {
   }
   // an access of g plus d costs no more than one from a register (gp's window)
   virtual bool dataShort(Inst* g, i64 d) { return false; }
+  // the address of another object's or library's symbol: Mach-O's linker
+  // takes it only from the GOT
+  bool machoGot(Inst* i) const {
+    return tgt && tgt->macho && tgt->object &&
+           (i->op == Op::Global ? M.globals[(u32)i->imm].undef : (u32)i->imm != FUNC_HERE && M.funcs[(u32)i->imm]->imported);
+  }
   bool dataFolded(Inst* g, i64 d, u32 size) {
+    if (machoGot(g))
+      return false;
     return !M.globals[(u32)g->imm].tls && dataFold(g, d, size) &&
            (!shared(g) || !dataNear(d, size) || dataShort(g, d));
   }
