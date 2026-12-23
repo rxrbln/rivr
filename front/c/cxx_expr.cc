@@ -1422,14 +1422,6 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
         cError(e->loc, "expected va_list");
       return e;
     };
-    auto vaField = [&](Var* pv, u32 idx) -> Expr* {
-      const Field& fd = tvaTag->sd->fields[idx];
-      Expr* f = mk(EK::Field, fd.ty, l);
-      f->a = nameOf(pv, l);
-      f->sym = fd.name;
-      f->ival = (i64)fd.off;
-      return f;
-    };
     if (bk == K___builtin_va_start) {
       if (!fn || !fn->variadic)
         cError(l, "va_start used in a non-variadic function");
@@ -1456,105 +1448,15 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
       expect(T_RPAREN);
       return retypeVoid(assign(deref(d, l), deref(s, l), l));
     }
-    // __builtin_va_arg(ap, T): System V AMD64 ABI 3.5.7
     Expr* ap = vaPtr(assignment());
     expect(T_COMMA);
     Type* ty = typeName_();
     expect(T_RPAREN);
     needComplete(ty, l);
     noLongDouble(ty, l);
-    if (!tvaTag) {
-      // System V i386 ABI: the arguments in memory one after another, in words
-      Vec<Stmt*> ss;
-      Var* pv = newVar(0, ap->ty, l);
-      ss.push(let(pv, ap, l));
-      Type* pu8 = types.ptr(types.tu8);
-      Var* av = newVar(0, pu8, l);
-      ss.push(let(av, retype(deref(nameOf(pv, l), l), pu8), l));
-      Expr* next = mk(EK::Binary, pu8, l);
-      next->op = T_PLUS;
-      next->a = nameOf(av, l);
-      next->b = num((i64)((ty->size() + 3) & ~3ull), tintptr(), l);
-      ss.push(exprStmt(assign(deref(nameOf(pv, l), l), retype(next, tvalist), l)));
-      return seq(ss, deref(retype(nameOf(av, l), types.ptr(ty)), l));
-    }
-    if (ty->kind == Type::Struct || ty->kind == Type::Array)
-      cError(l, "va_arg of aggregate type is not supported yet");
-    bool isFp = ty->isFloat();
-    Type* pu8 = types.ptr(types.tu8);
-    Vec<Stmt*> ss;
-    Var* pv = newVar(0, types.ptr(tvaTag), l);
-    ss.push(let(pv, ap, l));
-    Var* av = newVar(0, pu8, l);
-    ss.push(let(av, nullptr, l));
-    if (T.cc == CC_AAPCS64) {
-      u32 offField = isFp ? 4 : 3;
-      u32 topField = isFp ? 2 : 1;
-      i64 step = isFp ? 16 : 8;
-      Var* ov = newVar(0, types.ti32, l);
-      ss.push(let(ov, vaField(pv, offField), l));
-      // then: a = p->top + (isize)o; p->offs = o + step;
-      Vec<Stmt*> th;
-      Expr* ptrAdd = mk(EK::Binary, pu8, l);
-      ptrAdd->op = T_PLUS;
-      ptrAdd->a = vaField(pv, topField);
-      ptrAdd->b = cast(nameOf(ov, l), tintptr());
-      th.push(exprStmt(assign(nameOf(av, l), ptrAdd, l)));
-      th.push(exprStmt(assign(vaField(pv, offField), binary(T_PLUS, nameOf(ov, l), num(step, types.ti32, l), l), l)));
-      // else: a = p->__stack; p->__stack = a + 8;
-      Vec<Stmt*> el;
-      el.push(exprStmt(assign(nameOf(av, l), vaField(pv, 0), l)));
-      Expr* ovAdd = mk(EK::Binary, pu8, l);
-      ovAdd->op = T_PLUS;
-      ovAdd->a = nameOf(av, l);
-      ovAdd->b = num(8, tintptr(), l);
-      el.push(exprStmt(assign(vaField(pv, 0), ovAdd, l)));
-      Stmt* ifs = mkS(SK::If, l);
-      ifs->e = binary(T_LT, nameOf(ov, l), num(0, types.ti32, l), l);
-      ifs->then_ = mkS(SK::Block, l);
-      ifs->then_->body = A.slice(th);
-      ifs->else_ = mkS(SK::Block, l);
-      ifs->else_->body = A.slice(el);
-      ss.push(ifs);
-      return seq(ss, deref(retype(nameOf(av, l), types.ptr(ty)), l));
-    }
-    if (ty->plain() == tldouble && ty->bits == 128) {
-      Expr* p = vaField(pv, 2);
-      Type* ut = tuintptr();
-      Expr* aligned = binary(T_AMP, binary(T_PLUS, cast(p, ut), num(15, ut, l), l), num(~15ull, ut, l), l);
-      ss.push(exprStmt(assign(nameOf(av, l), cast(aligned, pu8), l)));
-      ss.push(exprStmt(assign(p, advance(nameOf(av, l), num(16, tintptr(), l), false, l), l)));
-      return seq(ss, deref(retype(nameOf(av, l), types.ptr(ty)), l));
-    }
-    u32 offField = isFp ? 1 : 0;
-    i64 limit = isFp ? 160 : 40;
-    i64 step = isFp ? 16 : 8;
-    Var* ov = newVar(0, types.tu32, l);
-    ss.push(let(ov, vaField(pv, offField), l));
-    // then: a = p->reg_save_area + o; p->offset = o + step;
-    Vec<Stmt*> th;
-    Expr* ptrAdd = mk(EK::Binary, pu8, l);
-    ptrAdd->op = T_PLUS;
-    ptrAdd->a = vaField(pv, 3);
-    ptrAdd->b = cast(nameOf(ov, l), tintptr());
-    th.push(exprStmt(assign(nameOf(av, l), ptrAdd, l)));
-    th.push(exprStmt(assign(vaField(pv, offField), binary(T_PLUS, nameOf(ov, l), num(step, types.tu32, l), l), l)));
-    // else: a = p->overflow_arg_area; p->overflow_arg_area = a + 8;
-    Vec<Stmt*> el;
-    el.push(exprStmt(assign(nameOf(av, l), vaField(pv, 2), l)));
-    Expr* ovAdd = mk(EK::Binary, pu8, l);
-    ovAdd->op = T_PLUS;
-    ovAdd->a = nameOf(av, l);
-    ovAdd->b = num(8, tintptr(), l);
-    el.push(exprStmt(assign(vaField(pv, 2), ovAdd, l)));
-    Stmt* ifs = mkS(SK::If, l);
-    ifs->e = binary(T_LE, nameOf(ov, l), num(limit, types.tu32, l), l);
-    ifs->then_ = mkS(SK::Block, l);
-    ifs->then_->body = A.slice(th);
-    ifs->else_ = mkS(SK::Block, l);
-    ifs->else_->body = A.slice(el);
-    ss.push(ifs);
-    return seq(ss, deref(retype(nameOf(av, l), types.ptr(ty)), l));
+    if (ty->kind == Type::Array)
+      cError(l, "va_arg of an array");
+    return vaArg(ap, ty, l);
   }
   if (key() == K___builtin_offsetof) {
     at++;

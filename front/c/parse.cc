@@ -3360,6 +3360,24 @@ Expr* CParser::bitMember(Expr* e, const Member_& x, bool vol, const Loc& l) {
   return f;
 }
 
+// a union of a struct alone, passed as one
+static Type* asUnion(Type* t) {
+  StructDecl* d = types.A.make<StructDecl>();
+  d->name = t->sd->name;
+  d->isUnion = true;
+  Vec<Field> fs;
+  fs.add().ty = t->plain();
+  d->fields = types.A.slice(fs);
+  d->size = t->size();
+  d->align = t->align();
+  d->natAlign = t->sd->natAlign;
+  d->state = 2;
+  Type* u = types.A.make<Type>();
+  u->kind = Type::Struct;
+  u->sd = d;
+  return d->ty = u;
+}
+
 void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l) {
   if (unevalDepth)
     return;
@@ -3378,16 +3396,28 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l) {
   if (n == "ppc") {
     // without floats cr6 needs no value (System V PowerPC ABI 3-21)
     for (u32 i = np; i < av.n; i++)
-      if (!isScalar(ts[i]) || ts[i]->isFloat())
-        cError(l, "floats and structs as arguments of '...' are not supported on %s yet", T.name);
+      if (ts[i]->isFloat())
+        cError(l, "floats as arguments of '...' are not supported on %s yet", T.name);
     return;
   }
   if (n != "rv64" && n != "arm64")
     cError(l, "calls of functions with '...' are not supported on %s yet", T.name);
   for (u32 i = np; i < av.n; i++) {
-    if (ts[i]->kind == Type::Struct)
-      cError(l, "a struct as an argument of '...' is not supported yet");
-    // RISC-V psABI: variadic floats in the integer registers
+    // RISC-V psABI: variadic floats in the integer registers, also those of structs,
+    // as in unions
+    if (n == "rv64" && ts[i]->kind == Type::Struct && !ts[i]->sd->isUnion) {
+      ts[i] = asUnion(ts[i]);
+      Vec<Stmt*> ss;
+      Expr* o = av[i];
+      if (!isLval(o)) {
+        Var* v = newVar(0, o->ty->plain(), l);
+        v->mem = true;
+        ss.push(let(v, o, l));
+        o = nameOf(v, l);
+      }
+      o = deref(retype(addrOf(o, types.ptr(o->ty)), types.ptr(ts[i])), l);
+      av[i] = ss.n ? seq(ss, o) : o;
+    }
     if (n == "rv64" && ts[i]->isFloat()) {
       Expr* b = mk(EK::Call, types.ti64, av[i]->loc);
       b->builtin = BI_BITCAST;

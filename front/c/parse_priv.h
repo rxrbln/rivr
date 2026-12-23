@@ -2494,6 +2494,7 @@ struct CParser {
   Expr* fpTest(u8 what, Expr* x, const Loc& l);
   Expr* bitCount(u8 what, Expr* a, Expr* other, const Loc& l);
   Expr* powi(Type* t, const Loc& l);
+  Expr* vaArg(Expr* ap, Type* ty, const Loc& l);
   bool bytesLeft(Expr* p, bool part, u64& left);
   Expr* libFn(Sym name, const char* sig, Type* ft, const Loc& l);
   // __int128 (wide.cc): CStruct::wide, 0 for other types

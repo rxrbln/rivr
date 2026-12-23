@@ -3,6 +3,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "parse_priv.h"
+#include "comp/abi.h"
 
 namespace rivr_c {
 
@@ -360,6 +361,143 @@ Expr* CParser::bitCount(u8 what, Expr* a, Expr* other, const Loc& l) {
     n = select(some, n, other, l);
   }
   return ss.n ? seq(ss, n) : n;
+}
+
+// va_arg(ap, ty): the next argument of '...' where abiSignature() places one of its
+// type, from the registers' save area (System V x86-64 ABI 3.5.7, AAPCS64 appendix B)
+// or the stack
+Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
+  Type *pu8 = types.ptr(types.tu8), *ut = tuintptr();
+  Vec<Stmt*> ss;
+  auto let_ = [&](Type* t, Expr* e) {
+    Var* v = newVar(0, t, l);
+    ss.push(let(v, e, l));
+    return nameOf(v, l);
+  };
+  auto k = [&](i64 v, Type* t) { return num((u64)v, t, l); };
+  auto plus = [&](Expr* p, Expr* n) { return mkBin(T_PLUS, p, cast(n, tintptr()), pu8, l); };
+  auto set = [&](Expr* to, Expr* v) { return exprStmt(assign(to, v, l)); };
+  auto block = [&](Vec<Stmt*>& v) {
+    Stmt* b = mkS(SK::Block, l);
+    b->body = A.slice(v);
+    return b;
+  };
+  Expr *p = let_(ap->ty, ap), *at_ = let_(pu8, nullptr);
+  at_->var->mut = true;
+  // the next argument on the stack, whose address is in 'next'
+  auto fromStack = [&](Vec<Stmt*>& out, Expr* next, u64 size, u32 word, u32 align) {
+    Expr* from = cast(next, pu8);
+    if (align > word)
+      from = cast(binary(T_AMP, binary(T_PLUS, cast(from, ut), k(align - 1, ut), l), k(-(i64)align, ut), l), pu8);
+    out.push(set(at_, from));
+    out.push(set(next, cast(plus(at_, k((i64)alignUp(size, word), ut)), next->ty)));
+  };
+  auto result = [&] { return seq(ss, deref(retype(at_, types.ptr(ty)), l)); };
+  if (T.cc == CC_I386) {
+    fromStack(ss, deref(p, l), ty->size(), 4, 4);
+    return result();
+  }
+  auto ap_ = [&](u32 i) { return field(p, tvaTag->sd->fields[i].ty, tvaTag->sd->fields[i].off, l); };
+  const bool arm = T.cc == CC_AAPCS64;
+  // the registers it takes
+  AbiPart part;
+  AbiPiece one{(u8)(ty->isFloat() ? IT_F64 : IT_W), (u8)(ty->isFloat() ? ty->size() : 8), false, 0, 0};
+  u32 align = 8;
+  bool memory = ty->plain() == tldouble && ty->bits > 64;
+  if (memory)
+    align = 16;
+  if (ty->kind != Type::Struct) {
+    part.pieces.push(one);
+  } else {
+    IRModule m;
+    m.cc = T.cc;
+    AbiSig sig;
+    Vec<AbiArg> args;
+    abiAggregate(ty->plain(), T.cc, args.add());
+    abiSignature(m, args, AbiArg(), sig);
+    part = std::move(sig.params[0]);
+    for (const ArgLoc& a : sig.locs)
+      memory |= a.stack;
+    align = arm ? args[0].natAlign : args[0].align;
+  }
+  if (part.indirect) {
+    Expr* x = vaArg(p, types.ptr(ty), l);
+    ss.push(set(at_, cast(x, pu8)));
+    return result();
+  }
+  u32 n[2] = {};  // integer and float registers
+  for (const AbiPiece& x : part.pieces)
+    n[isFloatTy(x.ty)]++;
+  const u32 step[2] = {8, 16}, regs[2] = {arm ? 8u : 6u, 8};
+  u64 size = ty->size();
+  Vec<Stmt*> reg, stack;
+  fromStack(stack, ap_(arm ? 0 : 2), size, 8, align >= 16 ? 16 : 8);
+  if (memory || !part.pieces.n) {
+    for (Stmt* s : stack)
+      ss.push(s);
+    return result();
+  }
+  // the offset of the next register of each kind (AArch64: from the end of the save area, below 0)
+  Expr *off[2] = {}, *fits = nullptr;
+  for (u32 f = 0; f < 2; f++) {
+    if (!n[f])
+      continue;
+    Expr* o = ap_(arm ? 3 + f : f);
+    Type* ot = o->ty->plain();
+    Expr* from = o;
+    if (arm && !f && align >= 16)
+      from = binary(T_AMP, binary(T_PLUS, o, k(15, ot), l), k(-16, ot), l);
+    off[f] = let_(ot, from);
+    Expr *next = binary(T_PLUS, off[f], k(n[f] * step[f], ot), l), *in;
+    if (arm) {
+      in = binary(T_LT, off[f], k(0, ot), l);
+      if (n[f] > 1) {
+        // one that does not fit takes the rest of them
+        Stmt* s = mkS(SK::If, l);
+        s->e = isTrue(in);
+        s->then_ = set(o, next);
+        ss.push(s);
+        in = binary(T_LE, next, k(0, ot), l);
+      } else {
+        reg.push(set(o, next));
+      }
+    } else {
+      in = binary(T_LE, off[f], k((f ? regs[0] * step[0] : 0) + (regs[f] - n[f]) * step[f], ot), l);
+      reg.push(set(o, next));
+    }
+    fits = fits ? binary(T_ANDAND, fits, in, l) : in;
+  }
+  auto saved = [&](u32 f, u32 i) { return plus(ap_(arm ? 1 + f : 3), binary(T_PLUS, off[f], k(i * step[f], off[f]->ty->plain()), l)); };
+  if (!n[0] ? n[1] == 1 : !n[1]) {
+    reg.push(set(at_, saved(!n[0], 0)));
+  } else {
+    // together in memory
+    Var* v = newVar(0, ty->plain(), l);
+    v->mem = true;
+    ss.push(let(v, nullptr, l));
+    Expr* to = cast(addrOf(nameOf(v, l), types.ptr(ty->plain())), pu8);
+    u32 i[2] = {};
+    for (const AbiPiece& x : part.pieces) {
+      bool f = isFloatTy(x.ty);
+      Type* t = x.ty == IT_F32 ? types.tf32 : x.ty == IT_F64 ? types.tf64
+                                                             : types.tu64;
+      if (x.off + t->size() <= size) {
+        reg.push(store(deref(retype(plus(to, k(x.off, ut)), types.ptr(t)), l), deref(retype(saved(f, i[f]), types.ptr(t)), l)));
+      } else {
+        // the last word of an aggregate that ends within it
+        for (u32 b = x.off; b < size; b++)
+          reg.push(store(deref(plus(to, k(b, ut)), l), deref(plus(saved(f, i[f]), k(b - x.off, ut)), l)));
+      }
+      i[f]++;
+    }
+    reg.push(set(at_, to));
+  }
+  Stmt* s = mkS(SK::If, l);
+  s->e = isTrue(fits);
+  s->then_ = block(reg);
+  s->else_ = block(stack);
+  ss.push(s);
+  return result();
 }
 
 // x to the power of the int n by squaring, 1 / it where n is negative

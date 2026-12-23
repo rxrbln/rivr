@@ -11,6 +11,49 @@
 #include "abi.h"
 #include "evalinit.h"
 
+static constexpr u32 MAX_CLASSIFIED = 64;
+// scalar fields of an aggregate at their offsets, overlapping in unions;
+// depth 1 are its own fields, in marks those within arrays (1) and unions (2)
+static void abiLeaves(Type* t, u32 base, AbiArg& a, u32 depth = 0, u8 in = 0) {
+  Vec<AbiLeaf>& out = a.leaves;
+  bool own = depth == 1;
+  switch (t->kind) {
+  case Type::Struct:
+    a.unions |= t->sd->isUnion;
+    for (Field& fl : t->sd->fields) {
+      if (base + fl.off >= MAX_CLASSIFIED && !a.multi)
+        break;
+      abiLeaves(fl.ty, base + (u32)fl.off, a, depth + 1, in | (t->sd->isUnion ? 2 : 0));
+      if (fl.begins != 1)
+        out.back().begins = fl.begins;
+    }
+    break;
+  case Type::Array:
+    for (u64 k = 0; k < t->len && (a.multi || base + k * t->elem->size() < MAX_CLASSIFIED); k++)
+      abiLeaves(t->elem, base + (u32)(k * t->elem->size()), a, depth + 1, in | 1);
+    break;
+  // f16 passes as its bits (no C ABI for _Float16 yet)
+  case Type::Float: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->bits == 16 ? (u8)AK_UINT : (u8)AK_FLOAT, own, in}); break;
+  case Type::Int: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->sign ? (u8)AK_INT : (u8)AK_UINT, own, in}); break;
+  case Type::Bool: out.push(AbiLeaf{base, 1, AK_UINT, own, in}); break;
+  case Type::Ptr:
+  case Type::Fn: out.push(AbiLeaf{base, (u8)types.ptrBytes, AK_PTR, own, in}); break;
+  default: break;
+  }
+}
+// an aggregate as the conventions classify it: up to 64 bytes by its fields,
+// MIPS n64 the first eight doublewords of any
+void abiAggregate(Type* t, u8 cc, AbiArg& a) {
+  a.size = (u32)t->size();
+  a.align = (u32)t->align();
+  a.natAlign = t->sd->natAlign ? t->sd->natAlign : a.align;
+  a.multi = t->sd->multi;
+  a.complex = t->sd->complex;
+  a.nonTrivial = t->sd->nonTrivial;
+  if (a.size <= MAX_CLASSIFIED || a.multi || cc == CC_N64)
+    abiLeaves(t, 0, a);
+}
+
 namespace {
 
 struct Lower {
@@ -1342,59 +1385,20 @@ struct Lower {
   Vec<u8> sigDone;
   Inst* sretPtr = nullptr;  // the hidden result pointer of this function
 
-  static constexpr u32 MAX_CLASSIFIED = 64;
-  // scalar fields of an aggregate at their offsets, overlapping in unions;
-  // depth 1 are its own fields, in marks those within arrays (1) and unions (2)
-  RIVR_NOINLINE void abiLeaves(Type* t, u32 base, AbiArg& a, u32 depth = 0, u8 in = 0) {
-    Vec<AbiLeaf>& out = a.leaves;
-    bool own = depth == 1;
-    switch (t->kind) {
-    case Type::Struct:
-      a.unions |= t->sd->isUnion;
-      for (Field& fl : t->sd->fields) {
-        if (base + fl.off >= MAX_CLASSIFIED && !a.multi)
-          break;
-        abiLeaves(fl.ty, base + (u32)fl.off, a, depth + 1, in | (t->sd->isUnion ? 2 : 0));
-        if (fl.begins != 1)
-          out.back().begins = fl.begins;
-      }
-      break;
-    case Type::Array:
-      for (u64 k = 0; k < t->len && (a.multi || base + k * t->elem->size() < MAX_CLASSIFIED); k++)
-        abiLeaves(t->elem, base + (u32)(k * t->elem->size()), a, depth + 1, in | 1);
-      break;
-    // f16 passes as its bits (no C ABI for _Float16 yet)
-    case Type::Float: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->bits == 16 ? (u8)AK_UINT : (u8)AK_FLOAT, own, in}); break;
-    case Type::Int: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->sign ? (u8)AK_INT : (u8)AK_UINT, own, in}); break;
-    case Type::Bool: out.push(AbiLeaf{base, 1, AK_UINT, own, in}); break;
-    case Type::Ptr:
-    case Type::Fn: out.push(AbiLeaf{base, (u8)types.ptrBytes, AK_PTR, own, in}); break;
-    default: break;
-    }
-  }
-  // the conventions classify aggregates of up to 64 bytes by their fields,
-  // MIPS n64 the first eight doublewords of any
   RIVR_NOINLINE void abiArg(Type* t, AbiArg& a) {
     if (t->kind == Type::Struct && t->sd->transparent && t->sd->fields.n) {
       abiArg(t->sd->fields[0].ty, a);
       return;
     }
-    if (t->kind != Type::Struct) {
-      a.ty = t->kind == Type::Void ? (u8)IT_VOID : t->isFloat() && t->bits == 16 ? (u8)IT_W
-                                                                                 : ity(t);
-      a.ptr = t->kind == Type::Ptr || t->kind == Type::Fn;
-      a.count = t == types.tcount;
-      a.size = t->kind == Type::Void ? 0 : (u32)t->size();
+    if (t->kind == Type::Struct) {
+      abiAggregate(t, M.cc, a);
       return;
     }
-    a.size = (u32)t->size();
-    a.align = (u32)t->align();
-    a.natAlign = t->sd->natAlign ? t->sd->natAlign : a.align;
-    a.multi = t->sd->multi;
-    a.complex = t->sd->complex;
-    a.nonTrivial = t->sd->nonTrivial;
-    if (a.size <= MAX_CLASSIFIED || a.multi || M.cc == CC_N64)
-      abiLeaves(t, 0, a);
+    a.ty = t->kind == Type::Void ? (u8)IT_VOID : t->isFloat() && t->bits == 16 ? (u8)IT_W
+                                                                               : ity(t);
+    a.ptr = t->kind == Type::Ptr || t->kind == Type::Fn;
+    a.count = t == types.tcount;
+    a.size = t->kind == Type::Void ? 0 : (u32)t->size();
   }
   RIVR_NOINLINE AbiSig& sigOf(Func* g) {
     if (sigs.n < mod.funcs.n) {
