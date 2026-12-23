@@ -7181,10 +7181,10 @@ bool Opt::branchEvidence(Block* b, i8* dir, double* q) {
   Inst* c = t->op == Op::CondBr ? t->args[0] : nullptr;
   if (c && (c->op == Op::Eq || c->op == Op::Ne) && c->ptr)
     holds(BH_PTR, c->op == Op::Ne);
-  // calls (the successor's, or of a block it passes control to and dominates)
+  // A call reached unconditionally on one arm may also have other predecessors.
   auto call = [&](Block* x) {
     Block* y = jumpsTo(x);
-    return (calls(x) || (y && dominates(x, y) && calls(y))) && !postdominates(x, b);
+    return (calls(x) && !postdominates(x, b)) || (y && calls(y) && !postdominates(y, b));
   };
   one(BH_CALL, call(s), call(o), false);
   // integers equal to zero or a constant, less than or equal to zero; floats equal
