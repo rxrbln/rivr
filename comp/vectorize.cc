@@ -2317,29 +2317,12 @@ struct Vectorizer : VecBase {
           // If the loop has a known constant trip count that cannot overflow
           // the narrow accumulator lanes, skip strip-mining flushes.
           bool fitsKnown = false;
-          if (i0 && n && cmp && i0->op == Op::Const && n->op == Op::Const) {
-            bool w32 = cmp->imm == 32 || M.wordBits == 32;
-            u64 tr = 0;
-            bool ok = false;
-            if (cmp->op == Op::LtS) {
-              i64 a = w32 ? (i32)i0->imm : i0->imm, b = w32 ? (i32)n->imm : n->imm;
-              if (a <= b) {
-                tr = (u64)b - (u64)a;
-                ok = true;
-              }
-            } else {
-              u64 a = w32 ? (u32)i0->imm : (u64)i0->imm, b = w32 ? (u32)n->imm : (u64)n->imm;
-              if (a <= b) {
-                tr = b - a;
-                ok = true;
-              }
-            }
-            if (ok) {
-              u64 lanes = U.bytes ? (u64)(vbytes() / S) : 1;
-              u64 steps = (tr + lanes - 1) / lanes;
-              if (steps <= at)
-                fitsKnown = true;
-            }
+          u64 tr;
+          if (cmp && trips(tr)) {
+            u64 lanes = U.bytes ? (u64)(vbytes() / S) : 1;
+            u64 steps = (tr + lanes - 1) / lanes;
+            if (steps <= at)
+              fitsKnown = true;
           }
           if (!fitsKnown)
             flushAt = flushAt && flushAt < at ? flushAt : at;
@@ -2558,6 +2541,12 @@ struct Vectorizer : VecBase {
       if (H->preds[k] != L)
         ks.push(k);
     P = splitEdges(M, f, H, ks, nullptr, H->term()->loc);
+  }
+
+  // the loop's iterations where both bounds are constants
+  bool trips(u64& tr) {
+    return i0 && isC(i0) && isC(n) &&
+           constTrips(i0->imm, 1, n->imm, LoopTest::LT, false, cmp->op == Op::LtS, cmp->imm ? (u32)cmp->imm : M.wordBits, false, tr);
   }
 
   RIVR_NOINLINE bool analyze(Block* h) {
@@ -5186,23 +5175,10 @@ struct Vectorizer : VecBase {
     if (!U.bytes) {
       bool knownSc = false;
       u64 remSc = 0;
-      if (!pl && i0->op == Op::Const && n->op == Op::Const) {
-        bool w32 = cmp->imm == 32 || M.wordBits == 32;
-        if (cmp->op == Op::LtS) {
-          i64 a = w32 ? (i32)i0->imm : i0->imm, b = w32 ? (i32)n->imm : n->imm;
-          if (a <= b) {
-            knownSc = true;
-            u64 tr = (u64)b - (u64)a;
-            remSc = tr > tail ? tr - tail : 0;
-          }
-        } else {
-          u64 a = w32 ? (u32)i0->imm : (u64)i0->imm, b = w32 ? (u32)n->imm : (u64)n->imm;
-          if (a <= b) {
-            knownSc = true;
-            u64 tr = b - a;
-            remSc = tr > tail ? tr - tail : 0;
-          }
-        }
+      u64 tr;
+      if (!pl && trips(tr)) {
+        knownSc = true;
+        remSc = tr > tail ? tr - tail : 0;
       }
       // RVV (!U.exact): LMUL is at least 1 (the function's register need picks it), so one
       // straight-line step covers remSc lanes that fit a register of the unit's minimum size
@@ -5225,23 +5201,10 @@ struct Vectorizer : VecBase {
     } else {
       bool knownTrips = false;
       u64 remTrips = 0;
-      if (!pl && i0->op == Op::Const && n->op == Op::Const) {
-        bool w32 = cmp->imm == 32 || M.wordBits == 32;
-        if (cmp->op == Op::LtS) {
-          i64 a = w32 ? (i32)i0->imm : i0->imm, b = w32 ? (i32)n->imm : n->imm;
-          if (a <= b) {
-            knownTrips = true;
-            u64 tr = (u64)b - (u64)a;
-            remTrips = tr > tail ? tr - tail : 0;
-          }
-        } else {
-          u64 a = w32 ? (u32)i0->imm : (u64)i0->imm, b = w32 ? (u32)n->imm : (u64)n->imm;
-          if (a <= b) {
-            knownTrips = true;
-            u64 tr = b - a;
-            remTrips = tr > tail ? tr - tail : 0;
-          }
-        }
+      u64 tr;
+      if (!pl && trips(tr)) {
+        knownTrips = true;
+        remTrips = tr > tail ? tr - tail : 0;
       }
       u32 lanes = vbytes() / S;
       bool peeled = false;

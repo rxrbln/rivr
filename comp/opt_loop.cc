@@ -1311,16 +1311,12 @@ RIVR_NOINLINE bool Opt::splitTrips() {
       off = x->args[1]->imm;
       x = x->args[0];
     }
-    if (x->op != Op::Phi || x->bb != h)
+    if (x->op != Op::Phi || x->bb != h || x->args.n != 2)
       return false;
-    bool init = false, up = false;
-    for (Inst* a : x->args)
-      if (isC(a)) {
-        i0 = a->imm + off;
-        init = !init;
-      } else
-        up = a->op == Op::Add && a->args[0] == x && isC(a->args[1]) && a->args[1]->imm > 0;
-    return init && up && x->args.n == 2;
+    u32 k = isC(x->args[0]);
+    AddRec r;
+    i0 = x->args[1 - k]->imm + off;
+    return isC(x->args[1 - k]) && addRec(x, x->args[k], r) && r.konst() && r.step->imm > 0;
   };
   // a constant, or a phi of such (nested joins, split in turn), at most hi
   auto atMost = [](auto& self, Inst* x, i64 hi, u32 depth) -> bool {
@@ -2744,55 +2740,34 @@ RIVR_NOINLINE Inst* Opt::invCopy(const Loop& L, Inst* s, Block* P, u32& j) {
   return c;
 }
 
-// the exit test of a loop with one latch: the latch's branch, or that of
-// its only predecessor before a latch of only a jump (T), continuing
-// into the loop on a compare of the step x with an invariant n: x < n
-// for a step of +1, n < x for -1 (down); its compare, nullptr if none
-RIVR_NOINLINE Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi) {
-  bool reg = !isC(x->args[1]);
-  if (reg && !multi)
-    return nullptr;
-  i64 step = reg ? 0 : x->args[1]->imm;
-  for (Block* b : L.blocks) {
-    Inst* c = loopTest(L, b, multi && !reg);
-    if (!c || irRealUsers(c, 2) != 1)
-      continue;
-    if (c->op == Op::Ne) {
-      if (!step)
-        continue;
-      Inst* iv = x->args[0];
-      Inst* lhs = (c->args[0] == x || c->args[0] == iv)   ? c->args[0]
-                  : (c->args[1] == x || c->args[1] == iv) ? c->args[1]
-                                                          : nullptr;
-      if (!lhs)
-        continue;
-      down = step < 0;
-      n = c->args[c->args[0] == lhs ? 1 : 0];
-      if (!L.in[n->bb->id]) {
-        T = b;
-        return c;
-      }
-      continue;
-    }
-    down = !reg && c->args[1] == x;
-    n = c->args[!down];
-    bool stepOk = reg ? !down : multi ? (down ? step < 0 : step > 0)
-                                      : step == (down ? -1 : 1);
-    if (c->args[down] == x && !L.in[n->bb->id] && stepOk) {
-      T = b;
-      return c;
-    }
-  }
-  return nullptr;
+// b's branch on each iteration's path (b dominates the only latch) as a test of a
+// recurrence against an invariant: the loop goes on where its compare holds
+RIVR_NOINLINE bool Opt::countedAt(const Loop& L, Block* b, Counted& c) {
+  return L.in[b->id] && L.latches.n == 1 && dominates(b, L.latches[0]) && loopTest(b, L.in, c.t) && c.t.cont &&
+         counted(c.t, L.H, !L.pk, c) && !L.in[c.n->bb->id];
 }
 
-// the compare of b's branch on each iteration's path (b dominates the
-// only latch) that stays in the loop on a < b (or a != b) and leaves it otherwise
-RIVR_NOINLINE Inst* Opt::loopTest(const Loop& L, Block* b, bool allowNe) {
-  LoopTest t;
-  if (!L.in[b->id] || L.latches.n != 1 || !dominates(b, L.latches[0]) || !::loopTest(b, L.in, t) || !t.cont)
-    return nullptr;
-  return t.rel == LoopTest::LT || (allowNe && t.rel == LoopTest::NE) ? t.cmp : nullptr;
+// the exit test of a loop with one latch: such a branch (of T) on the step x: x < n for a
+// step of +1, n < x for -1 (down), with multi for any step of that sign, a register (up)
+// or x != n (of the phi too) for a constant one; its compare, nullptr if none
+RIVR_NOINLINE Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi) {
+  bool reg = !isC(x->args[1]);
+  i64 step = reg ? 0 : x->args[1]->imm;
+  for (Block* b : L.blocks) {
+    Counted c;
+    if (!countedAt(L, b, c) || c.r.add != x || c.t.rel == LoopTest::LE || irRealUsers(c.t.cmp, 2) != 1)
+      continue;
+    bool ne = c.t.rel == LoopTest::NE, dn = ne ? step < 0 : c.down;
+    if (ne ? !multi || !step || (c.x != x && c.x != c.r.iv)
+           : c.x != x || (reg ? !multi || dn : multi ? (dn ? step >= 0 : step <= 0)
+                                                     : step != (dn ? -1 : 1)))
+      continue;
+    down = dn;
+    n = c.n;
+    T = b;
+    return c.t.cmp;
+  }
+  return nullptr;
 }
 
 // the exit test compares words: a 32-bit compare of i0 and n extended
@@ -4287,14 +4262,14 @@ RIVR_NOINLINE bool Opt::affineOf(const Loop* single, const Vec<Level>* ls, u32 m
       const Loop& L = single ? *single : (*ls)[l].L;
       if (x->bb != L.H)
         continue;
-      Inst* nx = L.H->preds.n == 2 ? x->args[!L.pk] : nullptr;
-      if (!nx || nx->op != Op::Add || nx->args[0] != x || !invariant(top, nx->args[1]))
+      AddRec r;
+      if (L.H->preds.n != 2 || !addRec(x, x->args[!L.pk], r) || !invariant(top, r.step))
         return false;
       if (single)
         a = x->args[L.pk];
       else if (!affineOf(nullptr, ls, m, x->args[L.pk], a, s, emit, G, j, depth + 1) || s[l])
         return false;
-      s[l] = inv(nx->args[1]);
+      s[l] = inv(r.step);
       return true;
     }
     return false;
@@ -4485,7 +4460,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
   if (G) {
     LoopTest t;
     Counted c;
-    counted = L.latches.n == 1 && H->preds.n == 2 && headerTest(H, t) && !t.cmp->imm && ::counted(t, H, L.in, c) &&
+    counted = L.latches.n == 1 && H->preds.n == 2 && headerTest(H, t) && !t.cmp->imm && ::counted(t, H, 1 - L.pk, c) &&
               c.x == c.r.iv && !c.down && invariant(L, c.n) && isK(c.r.step, 1);
     for (Block* b : body)
       for (Block* x : b->succs)
@@ -5666,7 +5641,6 @@ bool Opt::countedLoops() {
     if (!loopAt(H, lp) || !countable(lp))
       continue;
     Block* P = lp.P;
-    Vec<u8>& in = lp.in;
     // the test: the branch of a block on each iteration's path (one that
     // dominates the latch) staying while i + 1 < n; other exits of the
     // loop leave the count register behind
@@ -5674,25 +5648,15 @@ bool Opt::countedLoops() {
     for (u32 k = 0; k < H->preds.n; k++)
       (H->preds[k] == P ? pk : lk) = k;
     Block* T = nullptr;
-    Inst *t = nullptr, *c = nullptr, *n = nullptr, *i0 = nullptr;
-    for (Block* b : lp.blocks) {
-      c = loopTest(lp, b);
-      if (!c)
-        continue;
-      t = b->term();
-      Inst* nx = c->args[0];
-      n = c->args[1];
-      if (nx->op != Op::Add || !isK(nx->args[1], 1) || in[n->bb->id])
-        continue;
-      Inst* iv = nx->args[0];
-      if (iv->op == Op::Phi && iv->bb == H && iv->args[lk] == nx) {
+    Counted cc;
+    for (Block* b : lp.blocks)
+      if (countedAt(lp, b, cc) && cc.t.rel == LoopTest::LT && !cc.down && cc.x == cc.r.add && isK(cc.r.step, 1)) {
         T = b;
-        i0 = iv->args[pk];
         break;
       }
-    }
     if (!T || ((M.cloop & CL_LATCH) && T != latchEnd(H->preds[lk])))
       continue;
+    Inst *t = T->term(), *c = cc.t.cmp, *n = cc.n, *i0 = cc.r.iv->args[pk];
     bool w32 = c->imm == 32;
     bool split = false;
     if (M.cloop & CL_SIGNED) {
@@ -5881,67 +5845,6 @@ static bool crcHasCycle(Block* H, const Vec<u8>& in, Vec<u8>& color, Block* b) {
   }
   color[b->id] = 2;
   return false;
-}
-
-RIVR_NOINLINE static u32 crcCountIters(Inst* iv, Inst* t, u32 pk, u32 lk, u32 bk, u32 wordBits) {
-  if (!Opt::isC(iv->args[pk]))
-    return 0;
-  Inst* c = t->args[0];
-  if (c->args.n != 2)
-    return 0;
-  auto evalCond = [&](i64 v, bool& takeBody) {
-    i64 a, b, r = 0;
-    if (c->args[0] == iv && Opt::isC(c->args[1])) {
-      a = v;
-      b = c->args[1]->imm;
-    } else if (c->args[1] == iv && Opt::isC(c->args[0])) {
-      a = c->args[0]->imm;
-      b = v;
-    } else
-      return false;
-    if (!foldBinary(c->op, c->args[0]->ty, a, b, wordBits, r, (u32)c->imm))
-      return false;
-    takeBody = (r != 0) == (bk == 0);
-    return true;
-  };
-  auto evalStep = [&](Inst* x, i64 v, i64& out) {
-    Vec<Inst*> exts;
-    while (x->op == Op::SExt || x->op == Op::ZExt) {
-      exts.push(x);
-      x = x->args[0];
-    }
-    if ((x->op != Op::Add && x->op != Op::Sub) || x->args.n != 2)
-      return false;
-    i64 a, b;
-    if (x->args[0] == iv && Opt::isC(x->args[1])) {
-      a = v;
-      b = x->args[1]->imm;
-    } else if (x->op == Op::Add && x->args[1] == iv && Opt::isC(x->args[0])) {
-      a = x->args[0]->imm;
-      b = v;
-    } else
-      return false;
-    if (!foldBinary(x->op, x->ty, a, b, wordBits, out))
-      return false;
-    for (u32 k = exts.n; k-- > 0;) {
-      Inst* e = exts[k];
-      if (!foldUnary(e->op, e->ty, e->args[0]->ty, out, e->imm, false, wordBits, out))
-        return false;
-    }
-    return true;
-  };
-  i64 v = iv->args[pk]->imm;
-  for (u32 iter = 0; iter < 16; iter++) {
-    bool takeBody = false;
-    if (!evalCond(v, takeBody))
-      return 0;
-    if (!takeBody)
-      return iter == 8 ? 8 : 0;
-    if (!evalStep(iv->args[lk], v, v))
-      return 0;
-  }
-  bool takeBody = false;
-  return evalCond(v, takeBody) && !takeBody ? 16 : 0;
 }
 
 RIVR_NOINLINE static bool crcMatchPoly(Inst* x, u32 iters, bool can16, u32 mw, u32& p, bool& p16) {
@@ -6133,7 +6036,7 @@ RIVR_NOINLINE bool Opt::recognizeCrc32Bit(bool& hasCrc) {
         continue;
       Block *H = lp.H, *B = lp.B, *Exit = lp.Exit;
       Inst* t = lp.term;
-      u32 lk = lp.lk, pk = lp.pk, bk = lp.bk;
+      u32 lk = lp.lk, pk = lp.pk;
       Vec<u8>& in = lp.in;
       Vec<Block*>& body = lp.body;
       Vec<Inst*>& phis = lp.phis;
@@ -6165,14 +6068,30 @@ RIVR_NOINLINE bool Opt::recognizeCrc32Bit(bool& hasCrc) {
         continue;
 
       u32 iters = 0, ivIdx = ~0u;
-      for (u32 k = 0; k < phis.n; k++)
-        if (u32 n = crcCountIters(phis[k], t, pk, lk, bk, M.wordBits)) {
-          iters = n;
-          ivIdx = k;
-          break;
-        }
-      if (!iters)
+      // 8 or 16 iterations by the header's test of a counter between constants, which its extension keeps
+      LoopTest lt;
+      Counted c;
+      u64 n = 0;
+      Inst* i0;
+      if (!::loopTest(H, in, lt) || !counted(lt, H, lk, c, true) || c.x != c.r.iv || !c.r.konst() || !isC(c.n) ||
+          !isC(i0 = c.r.iv->args[pk]))
         continue;
+      u32 bits = lt.cmp->imm ? (u32)lt.cmp->imm : M.wordBits;
+      bool sign = lt.sign();
+      // a narrower counter wraps as its extension does, between values of it in the test's order
+      if (Inst* e = c.r.ext; e && e->imm < bits) {
+        bits = (u32)e->imm;
+        bool es = e->op == Op::SExt;
+        if ((es && !sign && lt.rel != LoopTest::NE) || canonW(extConst(i0->imm, bits, es), M.wordBits) != i0->imm ||
+            canonW(extConst(c.n->imm, bits, es), M.wordBits) != c.n->imm)
+          continue;
+        sign = es;
+      }
+      if (!constTrips(i0->imm, c.r.step->imm, c.n->imm, lt.rel, c.down, sign, bits, false, n) || (n != 8 && n != 16))
+        continue;
+      iters = (u32)n;
+      for (ivIdx = 0; phis[ivIdx] != c.r.iv;)
+        ivIdx++;
 
       Inst *cPhi = nullptr, *dPhi = nullptr;
       if (phis.n == 2) {
@@ -6696,7 +6615,7 @@ bool Opt::recognizeMemLoops() {
       // the header's test: iv < bound (ascending), or lo < iv / iv != 0 (descending copy)
       LoopTest t;
       Counted cl;
-      if (!::loopTest(H, in, t) || t.cmp->bb != H || t.cmp->imm || !counted(t, H, in, cl) || cl.x != cl.r.iv || !cl.r.konst())
+      if (!::loopTest(H, in, t) || t.cmp->bb != H || t.cmp->imm || !counted(t, H, lk, cl) || cl.x != cl.r.iv || !cl.r.konst())
         continue;
       bool ne = t.rel == LoopTest::NE, down = cl.down || ne;
       if (down ? !isCopy || memmoveIdx < 0 || (ne ? cl.down || !isK(cl.n, 0) : t.rel != LoopTest::LT) : t.rel != LoopTest::LT || !t.cont)

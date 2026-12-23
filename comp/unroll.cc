@@ -71,10 +71,9 @@ struct Unroller {
     P = cl.P;
     pk = cl.pk;
     lk = cl.lk;
-    irLoopBody(f, H, L, in, &body, &f->rpo);
     // the counter: i += s while i < n, or i -= 1 while 0 < i (or its extension in the test's order)
     Counted c;
-    if (!loopTest(L, in, c.t) || c.t.rel != LoopTest::LT || c.t.cmp->imm || !counted(c.t, H, in, c) || !c.post || !c.r.konst() ||
+    if (!loopTest(L, L->term()->tgt[0] == H, c.t) || c.t.rel != LoopTest::LT || c.t.cmp->imm || !counted(c.t, H, lk, c) || !c.post || !c.r.konst() ||
         c.n->ty != IT_W || (c.down ? c.n->op != Op::Const || c.n->imm : c.x != c.r.add))
       return false;
     X = c.t.X;
@@ -92,6 +91,7 @@ struct Unroller {
         return false;
     } else if (step <= 0 || step > 0xffff || (step & (step - 1)))
       return false;
+    irLoopBody(f, H, L, in, &body, &f->rpo);
     if (inLoop(n))
       return false;
     ops = 0;
@@ -268,12 +268,11 @@ struct Unroller {
   // exact trip count when both bounds are constants and i0 < n, else 0
   RIVR_NOINLINE u64 constTrips() {
     Inst* i0 = iv->args[pk];
-    i64 ok = 0;
-    if (down || i0->op != Op::Const || n->op != Op::Const || !foldBinary(lt, IT_W, i0->imm, n->imm, M.wordBits, ok) || !ok || !noWrap())
-      return 0;
-    u64 mask = lowMask(M.wordBits);
-    u64 d = ((u64)n->imm - (u64)i0->imm) & mask;
-    return ((d - 1) >> log2u((u64)step)) + 1;
+    u64 t;
+    return !down && i0->op == Op::Const && n->op == Op::Const &&
+                   ::constTrips(i0->imm, step, n->imm, LoopTest::LT, false, lt == Op::LtS, M.wordBits, false, t)
+               ? t
+               : 0;
   }
 
   // i0 < n (0 < i0 for a countdown) holds on entry: a branch on it into H or a dominator of P, the

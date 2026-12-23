@@ -112,7 +112,7 @@ struct Linearizer {
     Counted c;
     cl.iv = seen = nullptr;
     if (!t || t->op != Op::CondBr || (post ? t->tgt[0] != H && t->tgt[1] != H : in[t->tgt[1]->id] != 0) ||
-        !loopTest(b, !post || t->tgt[0] == H, c.t) || c.t.cmp->imm || !counted(c.t, H, in, c, true) || c.post != post)
+        !loopTest(b, !post || t->tgt[0] == H, c.t) || c.t.cmp->imm || !counted(c.t, H, cl.lk, c, true) || c.post != post)
       return false;
     Inst* p = post ? c.r.next : c.r.iv;
     rel = c.t.rel;

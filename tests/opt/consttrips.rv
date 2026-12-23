@@ -1,0 +1,189 @@
+// exit: 0
+// ir-target: x86-64
+// ir-only: crcUp crcDown crcGe crcWrap
+// ir: crc32_ieee
+// ir-not: select
+// ir-not: phi
+// Constant trip counts (comp/scev.cc, constTrips): loops between constants, tested
+// before or after the step, up and down, with <, <= and !=, steps that pass the
+// bound, bounds at the end of their type and counters that wrap, against the
+// same loops between bounds the compiler does not know; the loops of eight
+// steps are CRC-32 table lookups, also where the counter wraps.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+volatile i32 z = 0;
+[64]u32 tab;
+
+fn u32 crc(u32 c, u32 bits) {
+    for (u32 b = 0; b < bits; b += 1)
+        c = (c >> 1) ^ (if ((c & 1) != 0) 0xedb88320 else 0);
+    c
+}
+
+fn u32 up1() {
+    u32 s = 0;
+    for (i32 i = 3; i < 40; i += 1)
+        s += tab[i];
+    s
+}
+
+fn u32 up4() {
+    u32 s = 0;
+    for (i32 i = 0; i < 37; i += 4)
+        s = s * 3 + tab[i];
+    s
+}
+
+fn u32 le() {
+    u32 s = 0;
+    for (i32 i = 0; i <= 15; i += 1)
+        s += tab[i] ^ (i as u32);
+    s
+}
+
+fn u32 ne3() {
+    u32 s = 0;
+    for (i32 i = 0; i != 24; i += 3)
+        s = s * 5 + tab[i];
+    s
+}
+
+fn u32 down() {
+    u32 s = 0;
+    for (i32 i = 20; i > 0; i -= 1)
+        s = s * 7 + tab[i];
+    s
+}
+
+fn u32 negative() {
+    u32 s = 0;
+    for (i32 i = -8; i < 8; i += 1)
+        s += tab[i + 8] * (i as u32);
+    s
+}
+
+fn u32 top() {
+    u32 s = 0;
+    for (u32 i = 0xfffffff0; i < 0xfffffffc; i += 4)
+        s = s * 3 + tab[i & 63];
+    s
+}
+
+fn u32 topSigned() {
+    u32 s = 0;
+    for (i32 i = 2147483640; i < 2147483644; i += 2)
+        s = s * 3 + tab[i & 63];
+    s
+}
+
+fn u32 narrow() {
+    u32 s = 0;
+    for (u8 i = 250; i < 254; i += 2)
+        s = s * 3 + tab[i & 63];
+    s
+}
+
+fn u32 wrapping() {
+    u32 s = 0;
+    for (u8 i = 250; i != 2; i += 1)
+        s = s * 3 + tab[i & 63];
+    s
+}
+
+fn u32 crcUp(u32 c) {
+    for (i32 b = 0; b < 8; b += 1)
+        c = (c >> 1) ^ (if ((c & 1) != 0) 0xedb88320 else 0);
+    c
+}
+
+fn u32 crcDown(u32 c) {
+    for (i32 b = 8; b != 0; b -= 1)
+        c = (c >> 1) ^ (if ((c & 1) != 0) 0xedb88320 else 0);
+    c
+}
+
+fn u32 crcGe(u32 c) {
+    for (i32 b = 7; b >= 0; b -= 1)
+        c = (c >> 1) ^ (if ((c & 1) != 0) 0xedb88320 else 0);
+    c
+}
+
+fn u32 crcWrap(u32 c) {
+    for (u8 b = 250; b != 2; b += 1)
+        c = (c >> 1) ^ (if ((c & 1) != 0) 0xedb88320 else 0);
+    c
+}
+
+fn u32 crcNine(u32 c) {
+    for (u8 b = 0; b <= 8; b += 1)
+        c = (c >> 1) ^ (if ((c & 1) != 0) 0xedb88320 else 0);
+    c
+}
+
+fn isize main() {
+    for (u32 i = 0; i < 64; i += 1)
+        tab[i] = i * 2654435761 + 12345;
+    u32 s = 0;
+    for (i32 i = 3 + z; i < 40 + z; i += 1)
+        s += tab[i];
+    if (up1() != s)
+        return 1;
+    s = 0;
+    for (i32 i = z; i < 37 + z; i += 4)
+        s = s * 3 + tab[i];
+    if (up4() != s)
+        return 2;
+    s = 0;
+    for (i32 i = z; i <= 15 + z; i += 1)
+        s += tab[i] ^ (i as u32);
+    if (le() != s)
+        return 3;
+    s = 0;
+    for (i32 i = z; i != 24 + z; i += 3)
+        s = s * 5 + tab[i];
+    if (ne3() != s)
+        return 4;
+    s = 0;
+    for (i32 i = 20 + z; i > z; i -= 1)
+        s = s * 7 + tab[i];
+    if (down() != s)
+        return 5;
+    s = 0;
+    for (i32 i = z - 8; i < 8 + z; i += 1)
+        s += tab[i + 8] * (i as u32);
+    if (negative() != s)
+        return 6;
+    s = 0;
+    for (u32 i = 0xfffffff0 + (z as u32); i < 0xfffffffc + (z as u32); i += 4)
+        s = s * 3 + tab[i & 63];
+    if (top() != s)
+        return 7;
+    s = 0;
+    for (i32 i = 2147483640 + z; i < 2147483644 + z; i += 2)
+        s = s * 3 + tab[i & 63];
+    if (topSigned() != s)
+        return 8;
+    s = 0;
+    for (u8 i = (250 + z) as u8; i < ((254 + z) as u8); i += 2)
+        s = s * 3 + tab[i & 63];
+    if (narrow() != s)
+        return 9;
+    s = 0;
+    for (u8 i = (250 + z) as u8; i != ((2 + z) as u8); i += 1)
+        s = s * 3 + tab[i & 63];
+    if (wrapping() != s)
+        return 10;
+    u32 c = 0xdeadbeef + (z as u32);
+    if (crcUp(c) != crc(c, 8 + (z as u32)))
+        return 11;
+    if (crcDown(c) != crc(c, 8 + (z as u32)))
+        return 12;
+    if (crcGe(c) != crc(c, 8 + (z as u32)))
+        return 13;
+    if (crcWrap(c) != crc(c, 8 + (z as u32)))
+        return 14;
+    if (crcNine(c) != crc(c, 9 + (z as u32)))
+        return 15;
+    0
+}

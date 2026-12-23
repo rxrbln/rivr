@@ -112,15 +112,19 @@ bool loopTest(Block* T, const Vec<u8>& in, LoopTest& t);
 // the header H's own test, into its first target while its word phi t.a is below t.b
 bool headerTest(Block* H, LoopTest& t);
 
-// a test on a recurrence of the loop headed by H: it goes on while x rel n (down: n rel x),
-// x (or what x extends) the phi r.iv, or post the value it takes on (r.next or r.add)
+// a test on a recurrence of the loop headed by H, lk its only back edge: it goes on while
+// x rel n (down: n rel x), x (or what x extends) the phi r.iv, or post the sum r.add it takes on
 struct Counted {
   LoopTest t;
   AddRec r;
   Inst *x = nullptr, *n = nullptr;
   bool down = false, post = false;
 };
-bool counted(const LoopTest& t, Block* H, const Vec<u8>& in, Counted& c, bool exts = false);
+bool counted(const LoopTest& t, Block* H, u32 lk, Counted& c, bool exts = false);
+// the iterations of a loop that goes on while x rel n (down: n rel x) in a signed or unsigned
+// order of bits, for x from i0 by step, tested before each (post: after it); false where it
+// does not end before x wraps (a step of one to x != n may: the count is modulo 2^bits)
+bool constTrips(i64 i0, i64 step, i64 n, LoopTest::Rel rel, bool down, bool sign, u32 bits, bool post, u64& trips);
 
 // alias disambiguation helpers
 bool noSlotRef(Inst* x);

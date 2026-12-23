@@ -804,7 +804,7 @@ struct Opt : OptEpochs {
   Inst* invCopy(const Loop& L, Inst* s, Block* P, u32& j);
   using Sym = SymTerm;
   Inst* exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi = false);
-  Inst* loopTest(const Loop& L, Block* b, bool allowNe = false);
+  bool countedAt(const Loop& L, Block* b, Counted& c);
   bool wordTest(Inst* c, Inst* i0, Inst* n);
   bool guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to = nullptr, bool ranges = false);
   u32 guardDepth = 0;  // guarded() through phis

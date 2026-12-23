@@ -616,6 +616,18 @@ Working end to end on all targets:
   runtime unrolling, rerolling and the loop vectorizer. The matchers of
   `comp/ir.cc` (latch counter, header test, latch edge, constant step) and
   their copies are gone; the generated code is the same.
+  `constTrips` is the one exact trip count between constants: the
+  iterations of `x rel n` from i0 by a step, in a signed or unsigned
+  order of any width, tested before or after the step, up or down; unknown
+  where the counter would wrap before the test ends the loop, except for
+  steps of one to `x != n`, which count modulo 2^bits (a narrower
+  counter by its extension's width). It replaces the unroller's count
+  (which took `n <= max - (step - 1)` for the last step, now the exact
+  condition), three copies in the vectorizer and the evaluation of up to
+  16 iterations of the CRC recognition (`tests/opt/consttrips.rv`). The
+  analysis is not cached: recognising all recurrences and tests is 0.02%
+  of the instructions of compiling sqlite3.c, less than a cache keyed by
+  the IR epoch would take to keep.
 - Address induction variables (`-O1`, after the expansion; strength
   reduction after Allen, Cocke and Kennedy, "Reduction of Operator
   Strength", 1981, with the formulae and costs of LLVM's

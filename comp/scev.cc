@@ -308,7 +308,7 @@ bool headerTest(Block* H, LoopTest& t) {
          t.a->op == Op::Phi && t.a->ty == IT_W;
 }
 
-bool counted(const LoopTest& t, Block* H, const Vec<u8>& in, Counted& c, bool exts) {
+bool counted(const LoopTest& t, Block* H, u32 lk, Counted& c, bool exts) {
   c.t = t;
   for (u32 k = 0; k < 2; k++) {
     c.x = k ? t.b : t.a;
@@ -317,10 +317,35 @@ bool counted(const LoopTest& t, Block* H, const Vec<u8>& in, Counted& c, bool ex
     Inst* x = isExt(c.x) ? c.x->args[0] : c.x;
     c.post = x->op == Op::Add;
     Inst* q = c.post ? x->args[0] : x;
-    if (q->op == Op::Phi && q->bb == H && addRec(q, in, c.r, exts) && (!c.post || x == c.r.add))
+    if (q->op == Op::Phi && q->bb == H && addRec(q, q->args[lk], c.r, exts) && (!c.post || x == c.r.add))
       return true;
   }
   return false;
+}
+
+bool constTrips(i64 i0, i64 step, i64 n, LoopTest::Rel rel, bool down, bool sign, u32 bits, bool post, u64& trips) {
+  // the order as that of signed values (unsigned ones biased), downwards as upwards from the other end
+  u32 sh = 64 - bits;
+  u64 bias = sign ? 0 : 1ull << 63;
+  i64 a = (i64)((u64)i0 << sh ^ bias) >> sh, b = (i64)((u64)n << sh ^ bias) >> sh, hi = INT64_MAX >> sh;
+  if (rel == LoopTest::NE ? step < 0 : down) {
+    a = ~a;
+    b = ~b;
+    step = (i64)(0 - (u64)step);
+  }
+  if (step <= 0 || (post && a > hi - step) || (rel == LoopTest::LE && b == hi))
+    return false;
+  a += post ? step : 0;
+  b += rel == LoopTest::LE;
+  trips = post;
+  // no iteration; x != n is reached by steps of one, also around the end (modulo 2^bits)
+  if (b < a && (rel != LoopTest::NE || step != 1))
+    return rel != LoopTest::NE;
+  u64 d = ((u64)b - (u64)a) << sh >> sh, k = d / (u64)step, r = d % (u64)step;
+  // the last step goes beyond n
+  if (r && (rel == LoopTest::NE || (u64)step - r > (u64)hi - (u64)b))
+    return false;
+  return !__builtin_add_overflow(k + (r != 0), (u64)post, &trips);
 }
 
 i64 loopStride(Inst* x, Block* H, const Vec<u8>& inLoop) {
