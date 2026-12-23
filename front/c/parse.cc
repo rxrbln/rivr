@@ -2022,8 +2022,6 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
           if (!d.isRef)
             p = p->kind == Type::Array ? types.ptr(full(p, d.cnst)->elem) : isFnType(p) ? p->elem
                                                                                         : p;
-          if (!d.isRef && p->plain()->kind == Type::Struct && ((CStruct*)p->plain()->sd)->transparent)
-            p = types.ptr(types.tvoid);
           if (p->kind == Type::Void && !(d.isRef && isFnType(p)))
             cError(d.loc, "a parameter of type void");
           leave(patMark);
@@ -2215,6 +2213,17 @@ Expr* CParser::rv(Expr* e) {
       r->st = s;
       r->cRank = e->cRank;
       return r;
+    }
+  }
+  if (cxx && e->k == EK::Block && e->st && e->st->body.n && e->st->body[e->st->body.n - 1]->tail &&
+      e->st->body[e->st->body.n - 1]->e) {
+    Expr* tail = e->st->body[e->st->body.n - 1]->e;
+    Expr* t = rv(tail);
+    if (t != tail) {
+      Vec<Stmt*> ss;
+      for (u32 i = 0; i + 1 < e->st->body.n; i++)
+        ss.push(e->st->body[i]);
+      return seq(ss, t);
     }
   }
   if (e->k == EK::Index && e->a && e->a->k == EK::Str && e->b && e->b->k == EK::Int) {
@@ -2416,6 +2425,8 @@ Expr* CParser::convertRep(Expr* e, Type* t, const char* what) {
     long double dv = fval(e);
     return num(t->sign ? (u64)(i64)dv : (u64)dv, t, e->loc);
   }
+  if ((wideOf(t) && isPtr(f)) || (wideOf(f) && isPtr(t)))
+    cError(e->loc, "%s: %s from %s needs a cast", what, tn(t), tn(f));
   if (wideOf(t))
     return toWide(e, t);
   if (wideOf(f))
@@ -2452,6 +2463,22 @@ Expr* CParser::convertRep(Expr* e, Type* t, const char* what) {
     if (Expr* c = cxxTryConvCtor(e, (CStruct*)t->sd, false, e->loc))
       return c;
   }
+  if (t->kind == Type::Struct && ((CStruct*)t->sd)->transparent && std::string_view(what) == "argument" &&
+      (isPtr(f) || isNullConst(e))) {
+    CStruct* cs = (CStruct*)t->sd;
+    for (u32 k = 0; k < cs->fields.n; k++) {
+      Type* mt = cs->fields[k].ty->plain();
+      if (isNullConst(e) || mt->elem->plain()->kind == Type::Void || f->elem->plain()->kind == Type::Void ||
+          mt->elem->plain() == f->elem->plain()) {
+        Expr* lit = mk(EK::StructLit, t, e->loc);
+        Vec<Expr*> args;
+        args.resize(cs->fields.n);
+        args[k] = cast(e, cs->fields[k].ty);
+        lit->args = A.slice(args);
+        return lit;
+      }
+    }
+  }
   if (t->kind == Type::Struct || f->kind == Type::Struct || f->kind == Type::Void || t->kind == Type::Void)
     cError(e->loc, "%s: expected %s, found %s", what, tn(t), tn(f));
   if ((isPtr(t) && !isPtr(f) && !isNullConst(e)) || (isPtr(f) && !isPtr(t) && t->kind != Type::Bool))
@@ -2482,13 +2509,9 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
       }
     }
   }
-  if ((wideOf(a->ty) || wideOf(b->ty)) && op != T_ANDAND && op != T_OROR)
-    return wideBinary(op, a, b, l);
-  if (complexElemOf(a->ty) || complexElemOf(b->ty))
-    return complexBinary(op, a, b, l);
   if (cxx && (u16)op == C_SPACESHIP) {
-    a = promote(a);
-    b = promote(b);
+    a = wideOf(a->ty) ? rv(a) : promote(a);
+    b = wideOf(b->ty) ? rv(b) : promote(b);
     bool fp = a->ty->isFloat() || b->ty->isFloat();
     CxxScope* stdSc = cxxLookupScopeIn(globalNs, strtab.intern("std"));
     Sym ordSym = strtab.intern(fp ? "partial_ordering" : "strong_ordering");
@@ -2501,6 +2524,8 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
     Vec<Stmt*> ss;
     Var* va = newVar(0, a->ty->unqual(), l);
     Var* vb = newVar(0, b->ty->unqual(), l);
+    va->mem = a->ty->plain()->kind == Type::Struct;
+    vb->mem = b->ty->plain()->kind == Type::Struct;
     ss.push(let(va, a, l));
     ss.push(let(vb, b, l));
     Var* res = newVar(0, ordS->ty, l);
@@ -2531,6 +2556,20 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
     sr->cXval = true;
     return sr;
   }
+  if ((wideOf(a->ty) || wideOf(b->ty)) && op != T_ANDAND && op != T_OROR) {
+    bool ap = isPtr(a->ty) || a->ty->kind == Type::Array;
+    bool bp = isPtr(b->ty) || b->ty->kind == Type::Array;
+    if (!ap && !bp)
+      return wideBinary(op, a, b, l);
+    if (op == T_PLUS || (op == T_MINUS && ap && !bp)) {
+      if (wideOf(a->ty))
+        a = fromWide(a, tintptr());
+      if (wideOf(b->ty))
+        b = fromWide(b, tintptr());
+    }
+  }
+  if (complexElemOf(a->ty) || complexElemOf(b->ty))
+    return complexBinary(op, a, b, l);
   Type* boolRes = cxx ? types.tbool : types.ti32;
   if (op == T_ANDAND || op == T_OROR) {
     a = isTrue(a);

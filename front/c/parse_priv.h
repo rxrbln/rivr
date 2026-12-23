@@ -11,7 +11,7 @@
 
 namespace rivr_c {
 
-#define C_KEYWORDS(X)                                                                                               \
+#define C_KEYWORDS(X)                                                                                                    \
   X(auto) X(break) X(case) X(char) X(const) X(continue) X(default) X(do) X(double) X(else) X(enum) X(extern) \
   X(float) X(for) X(goto) X(if) X(inline) X(int) X(long) X(register) X(restrict) X(return) X(short) X(signed) \
   X(sizeof) X(static) X(struct) X(switch) X(typedef) X(union) X(unsigned) X(void) X(volatile) X(while) \
@@ -20,43 +20,45 @@ namespace rivr_c {
   X(__builtin_va_start) X(__builtin_va_end) X(__builtin_va_arg) X(__builtin_va_copy) X(_Float16) X(__real__) X(__imag__) \
   X(__int128) X(__int128_t) X(__uint128_t)
 
-#define CXX_KEYWORDS(X)                                                    \
-  X(bool)                                                                  \
-  X(true)                                                                  \
-  X(false)                                                                 \
-  X(nullptr)                                                               \
-  X(class)                                                                 \
-  X(public)                                                                \
-  X(private)                                                               \
-  X(protected)                                                             \
-  X(this)                                                                  \
-  X(virtual)                                                               \
-  X(namespace)                                                             \
-  X(using)                                                                 \
-  X(new)                                                                   \
-  X(delete)                                                                \
-  X(operator)                                                              \
-  X(template)                                                              \
-  X(typename)                                                              \
-  X(explicit)                                                              \
-  X(mutable)                                                               \
-  X(friend)                                                                \
-  X(static_cast)                                                           \
-  X(reinterpret_cast)                                                      \
-  X(const_cast)                                                            \
-  X(dynamic_cast)                                                          \
-  X(typeid)                                                                \
-  X(try)                                                                   \
-  X(catch)                                                                 \
-  X(throw)                                                                 \
-  X(static_assert)                                                         \
-  X(constexpr)                                                             \
-  X(consteval)                                                             \
-  X(constinit)                                                             \
-  X(decltype)                                                              \
-  X(__decltype)                                                            \
-  X(noexcept)                                                              \
-  X(alignof) X(alignas) X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
+#define CXX_KEYWORDS(X)                              \
+  X(bool)                                            \
+  X(true)                                            \
+  X(false)                                           \
+  X(nullptr)                                         \
+  X(class)                                           \
+  X(public)                                          \
+  X(private)                                         \
+  X(protected)                                       \
+  X(this)                                            \
+  X(virtual)                                         \
+  X(namespace)                                       \
+  X(using)                                           \
+  X(new)                                             \
+  X(delete)                                          \
+  X(operator)                                        \
+  X(template)                                        \
+  X(typename)                                        \
+  X(explicit)                                        \
+  X(mutable)                                         \
+  X(friend)                                          \
+  X(static_cast)                                     \
+  X(reinterpret_cast)                                \
+  X(const_cast)                                      \
+  X(dynamic_cast)                                    \
+  X(typeid)                                          \
+  X(try)                                             \
+  X(catch)                                           \
+  X(throw)                                           \
+  X(static_assert)                                   \
+  X(constexpr)                                       \
+  X(consteval)                                       \
+  X(constinit)                                       \
+  X(decltype)                                        \
+  X(__decltype)                                      \
+  X(noexcept)                                        \
+  X(alignof)                                         \
+  X(alignas)                                         \
+  X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
       X(wchar_t) X(concept) X(requires)
 
 enum Kw : u8 {
@@ -364,8 +366,8 @@ struct CxxFunc {
   CStruct* owner = nullptr;
   CStruct* friendClass = nullptr;
   bool manyFriends = false;  // of further classes
-  u8 member = MK_NONE;  // MK_NONE, MK_METHOD, MK_STATIC, MK_CTOR, MK_DTOR
-  u8 access = 0;        // 0=public, 1=protected, 2=private
+  u8 member = MK_NONE;       // MK_NONE, MK_METHOD, MK_STATIC, MK_CTOR, MK_DTOR
+  u8 access = 0;             // 0=public, 1=protected, 2=private
   bool isVirtual = false;
   bool isPure = false;
   bool isConstMethod = false;
@@ -391,7 +393,7 @@ struct CxxFunc {
   u8 nothrow = 0;    // cxxNothrow(): 0 not known, 1 no, 2 yes
   u32 noexcTok = 0;  // the condition of its noexcept-specifier
   bool isTmplInst = false;
-  bool isSpec = false;  // an explicit specialization, no instance of the template's body
+  bool isSpec = false;          // an explicit specialization, no instance of the template's body
   CxxFuncTmpl* tmpl = nullptr;  // of an instance
   Vec<CxxTmplArg> tmplArgs;
   Sym tmplArgsMangled = 0;
@@ -538,7 +540,6 @@ struct CStruct : StructDecl {
   bool hasUserCtor = false;
   bool hasVptr = false;
   bool ownsVptr = false;
-  bool transparent = false;  // __attribute__((transparent_union)): a parameter takes any of its pointers
   bool isTmplSpec = false;
   bool instantiating = false;
   Type* complexElem = nullptr;
@@ -577,7 +578,7 @@ struct Ent {
   enum : u8 { HOOK_WEAK = 4,       // a C function: declared weak in this file
               HOOK_DEFINED = 8 };  // and defined in it
   u8 hooks = 0;                    // 1 = constructor, 2 = destructor, and these
-  u8 rank = 0;   // C, as Expr::cRank
+  u8 rank = 0;                     // C, as Expr::cRank
   i64 val = 0;
   Var* var = nullptr;
   Func* fn = nullptr;
@@ -3290,19 +3291,30 @@ struct CParser {
   bool noexcOperand = false;
   bool cxxNothrow(const CxxFunc* f);
   bool cxxNothrowMembers(CStruct* c, CxxFunc* CStruct::* f);
+  template <class T>
+  struct SaveVal : CSaved {
+    T& ref;
+    T old;
+    SaveVal(T& r, T v) : ref(r), old(r) {
+      undo = [](CSaved* s) {
+        auto* p = (SaveVal*)s;
+        p->ref = p->old;
+      };
+      ref = v;
+    }
+    ~SaveVal() {
+      ref = old;
+      cSaved = up;
+    }
+  };
   // whether nothing f generates may throw
   template <class F>
   bool cxxQuiet(F&& f) {
-    u32 saved = throwing;
-    bool was = noexcOperand;
-    noexcOperand = true;
-    unevalDepth++;
+    SaveVal<u32> st(throwing, throwing);
+    SaveVal<bool> sn(noexcOperand, true);
+    SaveVal<u32> su(unevalDepth, unevalDepth + 1);
     f();
-    unevalDepth--;
-    noexcOperand = was;
-    bool quiet = throwing == saved;
-    throwing = saved;
-    return quiet;
+    return throwing == st.old;
   }
   // an implicit conversion sequence ([over.best.ics])
   struct Conv {
@@ -3436,10 +3448,8 @@ struct CParser {
     Vec<bool> lv, cs;
     lv.push(isLval(e));
     cs.push((bool)e->cConst);
-    CStruct* prevConv = inConvCtorFor;
-    inConvCtorFor = to;
+    SaveVal<CStruct*> sc(inConvCtorFor, to);
     CxxFunc* f = cxxResolveCtor(to, args, lv, cs, l, !allowExplicit);
-    inConvCtorFor = prevConv;
     return f && !f->isDeleted ? cxxTempConstruct(to, args, l, false, f) : nullptr;
   }
   Expr* cxxBindRef(Expr* arg, Type* targetTy, bool isConstRef, Vec<Stmt*>& pre, const Loc& l, bool isRvalRef = false,
@@ -3447,16 +3457,22 @@ struct CParser {
   bool extendInit = false;   // an aggregate's reference members extend their temporaries
   bool staticTemps = false;  // extended temporaries have static storage duration
   // whose temporaries the current initializer makes: by default nobody's
-  struct TempsOf {
+  struct TempsOf : CSaved {
     CParser& p;
     bool extend, stat;
     TempsOf(CParser& p_, bool e = false, bool s = false) : p(p_), extend(p_.extendInit), stat(p_.staticTemps) {
+      undo = [](CSaved* sv) {
+        auto* t = (TempsOf*)sv;
+        t->p.extendInit = t->extend;
+        t->p.staticTemps = t->stat;
+      };
       p.extendInit = e;
       p.staticTemps = s;
     }
     ~TempsOf() {
       p.extendInit = extend;
       p.staticTemps = stat;
+      cSaved = up;
     }
   };
   Var* cxxKeepTemp(Expr* val, Vec<Stmt*>& out, const Loc& l);
@@ -4145,24 +4161,7 @@ struct CParser {
                            const Vec<CxxTmplArg>& args, Sym tmplKey);
   bool cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicitArgs, const Vec<Expr*>& args,
                          Vec<CxxTmplArg>& outDeduced, Type* fty = nullptr);
-  void cxxDefineTmplFuncBody(CxxFunc* cf) {
-    if (!cf || cf->defined || (!cf->bodyTok && !cf->initListTok) || (unevalDepth && !cf->autoRet))
-      return;
-    SavedFnState sv(*this, true, true);
-    CStruct* ownerCls = cf->owner ? cf->owner : cf->friendClass;
-    curClass = ownerCls;
-    curNs = cf->scope;
-    u32 mark = cxxEnter(ownerCls ? ownerCls->scope : cf->scope);
-    for (const auto& b : cf->tmplBindings)
-      cxxBindTmplArg(b.first, b.second, cf->loc);
-    at = cf->initListTok ? cf->initListTok : cf->bodyTok;
-    u32 savedUneval = unevalDepth;
-    if (cf->autoRet)
-      unevalDepth = 0;
-    cxxDefineFunc(cf, cf->initListTok != 0);
-    unevalDepth = savedUneval;
-    leave(mark);
-  }
+  void cxxDefineTmplFuncBody(CxxFunc* cf);
   CStruct* cxxCtadDeduce(CxxClassTmpl* ct, const Vec<Expr*>& args, const Loc& l);
   CxxFunc* instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& args, const Loc& l, bool sfinaeSig = false,
                                bool deferBody = false);
@@ -4172,22 +4171,7 @@ struct CParser {
                           const Vec<CxxTmplArg>& explicitArgs, bool hasExplicitArgs,
                           const Vec<Expr*>& args, const Vec<bool>& lv, const Vec<bool>& cs,
                           const Loc& l, const char* name, bool allowFail = false, bool objConst = false,
-                          bool objVol = false, bool objRval = false, bool implicit = false) {
-    Vec<CxxFunc*> allCands;
-    if (!hasExplicitArgs)
-      for (CxxFunc* cf : nonTmpls)
-        allCands.push(cf);
-    for (Expr* a : args)
-      if (isBraces(a))
-        cxxListElems(a);
-    bool sfinae = allowFail || (ftmpls.n + nonTmpls.n > 1) || cSfinaeJmp != nullptr;
-    cxxAddInstances(ftmpls, explicitArgs, args, l, sfinae, implicit, allCands);
-    CxxFunc* best = cxxResolveOverload(allCands, args, lv, cs, l, name, allowFail, objConst, objVol, objRval, implicit);
-    // (a constructor by its call: this may be a candidate's conversion)
-    if (best && best->member != MK_CTOR && best->isTmplInst && !best->defined && best->bodyTok)
-      cxxDefineTmplFuncBody(best);
-    return best;
-  }
+                          bool objVol = false, bool objRval = false, bool implicit = false);
   void cxxSkipDeclOrBody();
   Expr* cxxRequiresExpr(const Loc& l);
   void cxxSkipRequiresClause();
@@ -4201,93 +4185,18 @@ struct CParser {
   static const char* tokToOpName(u16 op);
   void cxxCollectFreeOps(Sym opSym, Type* t1, Type* t2, Vec<CxxFunc*>& out,
                          Vec<CxxFuncTmpl*>* outTmpls = nullptr) const;
-  Expr* cxxTryAssignOp(Expr* a, Expr* b, const Loc& l) {
-    if (!cxx || a->ty->plain()->kind != Type::Struct)
-      return nullptr;
-    Type* ta = a->ty->plain();
-    needComplete(ta, l);
-    CStruct* d = (CStruct*)ta->sd;
-    Sym opSym = strtab.intern("operator=");
-    Vec<CxxFunc*> mcands;
-    Vec<CxxFuncTmpl*> mftmpls;
-    cxxCollectMethods(d, opSym, mcands, &mftmpls);
-    if (!mcands.n && !mftmpls.n)
-      return nullptr;
-    Vec<Expr*> margs;
-    margs.push(b);
-    Vec<bool> lv, cs;
-    lv.push(isLval(b));
-    cs.push((bool)b->cConst);
-    Vec<CxxTmplArg> noExpl;
-    if (CxxFunc* cf = cxxResolveCall(mcands, mftmpls, noExpl, false, margs, lv, cs, l, "operator=", true, a->cConst))
-      return cxxCallFunc(cf, addrOf(a, types.ptr(ta)), margs, l);
-    if (b->ty->plain() == ta && !d->copyAssign && !d->moveAssign && !d->moveCtor)
-      return nullptr;
-    cxxResolveCall(mcands, mftmpls, noExpl, false, margs, lv, cs, l, "operator=", false, a->cConst);
-    return nullptr;
-  }
-  Expr* cxxTrySubscript(Expr* a, Expr* idx, const Loc& l) {
-    if (!cxx || a->ty->plain()->kind != Type::Struct)
-      return nullptr;
-    Type* ta = a->ty->plain();
-    Sym opSym = strtab.intern("operator[]");
-    Vec<CxxFunc*> mcands;
-    Vec<CxxFuncTmpl*> mftmpls;
-    cxxCollectMethods((CStruct*)ta->sd, opSym, mcands, &mftmpls);
-    if (!mcands.n && !mftmpls.n)
-      return nullptr;
-    Vec<Expr*> margs;
-    margs.push(idx);
-    Vec<bool> lv, cs;
-    lv.push(isLval(idx));
-    cs.push((bool)idx->cConst);
-    Vec<CxxTmplArg> noExpl;
-    CxxFunc* cf = cxxResolveCall(mcands, mftmpls, noExpl, false, margs, lv, cs, l, "operator[]", false, a->cConst);
-    Vec<Stmt*> pre;
-    Expr* thisPtr = isLval(a) ? addrOf(a, types.ptr(ta)) : cxxBindRef(a, ta, true, pre, l);
-    Expr* res = cxxCallFunc(cf, thisPtr, margs, l);
-    return pre.n ? seq(pre, res) : res;
-  }
-  Expr* cxxTryCallOp(Expr* a, Vec<Expr*>& args, const Loc& l) {
-    Type* ta = a->ty->plain();
-    needComplete(ta, l);
-    Sym opSym = strtab.intern("operator()");
-    Vec<CxxFunc*> mcands;
-    Vec<CxxFuncTmpl*> mftmpls;
-    cxxCollectMethods((CStruct*)ta->sd, opSym, mcands, &mftmpls);
-    if (!mcands.n && !mftmpls.n)
-      cError(l, "object of type '%s' is not callable", tn(ta));
-    Vec<bool> lv, cs;
+  void argCats(const Vec<Expr*>& args, Vec<bool>& lv, Vec<bool>& cs) {
     for (Expr* x : args) {
       lv.push(isLval(x));
       cs.push((bool)x->cConst);
     }
-    Vec<CxxTmplArg> noExpl;
-    CxxFunc* cf = cxxResolveCall(mcands, mftmpls, noExpl, false, args, lv, cs, l, "operator()", false, a->cConst);
-    if (cf->member == MK_STATIC)
-      return cxxCallFunc(cf, nullptr, args, l, true);
-    Vec<Stmt*> pre;
-    Expr* thisPtr = isLval(a) ? addrOf(a, types.ptr(ta)) : cxxBindRef(a, ta, true, pre, l);
-    Expr* res = cxxCallFunc(cf, thisPtr, args, l);
-    return pre.n ? seq(pre, res) : res;
   }
-  Expr* cxxTryArrowOp(Expr* a, const Loc& l) {
-    if (!cxx || a->ty->plain()->kind != Type::Struct)
-      return nullptr;
-    Type* ta = a->ty->plain();
-    Sym opSym = strtab.intern("operator->");
-    Vec<CxxFunc*> mcands;
-    cxxCollectMethods((CStruct*)ta->sd, opSym, mcands);
-    if (!mcands.n)
-      return nullptr;
-    Vec<Expr*> none;
-    Vec<bool> lv, cs;
-    CxxFunc* cf = cxxResolveOverload(mcands, none, lv, cs, l, "operator->", false, a->cConst);
-    Vec<Stmt*> pre;
-    Expr* thisPtr = isLval(a) ? addrOf(a, types.ptr(ta)) : cxxBindRef(a, ta, true, pre, l);
-    Expr* res = cxxCallFunc(cf, thisPtr, none, l);
-    return pre.n ? seq(pre, res) : res;
-  }
+  Expr* cxxMemberOp(Expr* a, const char* opName, Vec<Expr*>& args, const Loc& l, bool mustExist = false,
+                    bool isAssign = false);
+  Expr* cxxTryAssignOp(Expr* a, Expr* b, const Loc& l);
+  Expr* cxxTrySubscript(Expr* a, Expr* idx, const Loc& l);
+  Expr* cxxTryCallOp(Expr* a, Vec<Expr*>& args, const Loc& l);
+  Expr* cxxTryArrowOp(Expr* a, const Loc& l);
 
   // --- C++ new / delete ---
   bool cxxAllocFns(bool isNew, bool isArray, Type* t, bool global, Vec<CxxFunc*>& fns, Vec<CxxFuncTmpl*>& tmpls);

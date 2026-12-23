@@ -2030,6 +2030,7 @@ void X86::keepFlags(MFunc& f) {
         MInst a = mLd(LEA, RSP, RSP, m.op == ADDI ? m.imm : -m.imm);
         a.line = m.line;
         a.file = m.file;
+        a.site = m.site;
         a.cfi = m.cfi;
         a.creg = m.creg;
         a.coff = m.coff;
@@ -2381,6 +2382,7 @@ void X86::finalize(MFunc& f) {
       p.coff = cfa;
     }
     if (realign) {
+      need[0] = 1;  // ANDI RSP clobbers live EFLAGS; keep realignment at entry
       i64 alLocal = alignUp(local, maxSlotAlign);
       markCfiCfaReg(pushI(pro, P_MV, RBP, RSP), dwarfReg(RBP), cfa);
       push2i(pro, ANDI, RSP, -(i64)maxSlotAlign);

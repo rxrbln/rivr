@@ -214,16 +214,16 @@ struct Expr {
   EK k = EK::Int;
   bool neg = false;  // negated numeric literal
   Tok op = T_EOF;
-  u8 builtin = 0;      // a Builtin
-  bool multiOk : 1;    // Call: may give several results (taken apart)
-  bool ro : 1;         // read-only memory access (vtable lookup)
-  u8 lit : 2;          // Unary, Binary: Sema::isLit once asked, 1 no, 2 yes
-  u8 cRank : 3;        // C integer rank (1: long, 2: long long, 3: plain char, 4: char8/16/32_t, 5: wchar_t)
-  bool cConst : 1;     // C++ const-qualified lvalue
-  bool cXval : 1;      // C++ xvalue (rvalue reference result)
-  bool exact : 1;      // Binary T_SLASH: no remainder (a pointer difference)
-  bool noOvf : 1;      // Binary T_SLASH, T_PERCENT: never INT_MIN / -1; clz, ctz: never of 0; + - *: no overflow (undefined in C)
-  u8 expect : 2;       // a condition expected to be 1 true, 2 false (__builtin_expect)
+  u8 builtin = 0;    // a Builtin
+  bool multiOk : 1;  // Call: may give several results (taken apart)
+  bool ro : 1;       // read-only memory access (vtable lookup)
+  u8 lit : 2;        // Unary, Binary: Sema::isLit once asked, 1 no, 2 yes
+  u8 cRank : 3;      // C integer rank (1: long, 2: long long, 3: plain char, 4: char8/16/32_t, 5: wchar_t)
+  bool cConst : 1;   // C++ const-qualified lvalue
+  bool cXval : 1;    // C++ xvalue (rvalue reference result)
+  bool exact : 1;    // Binary T_SLASH: no remainder (a pointer difference)
+  bool noOvf : 1;    // Binary T_SLASH, T_PERCENT: never INT_MIN / -1; clz, ctz: never of 0; + - *: no overflow (undefined in C)
+  u8 expect : 2;     // a condition expected to be 1 true, 2 false (__builtin_expect)
   Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false), exact(false), noOvf(false), expect(0) {}
   Loc loc;
   Sym sym = 0;  // C extended Float: the x87 sign and exponent word
@@ -398,9 +398,10 @@ struct StructDecl {
   u32 natAlign = 0;  // of the members where the struct's own attribute raised align
   u8 state = 0;      // layout: 0 not yet, 1 in progress, 2 done
   bool isUnion = false;
-  bool multi = false;       // the hidden struct of a function's results
-  bool complex = false;     // C's _Complex
-  bool nonTrivial = false;  // C++ non-trivial copy/move/dtor: returned via sret
+  bool multi = false;        // the hidden struct of a function's results
+  bool complex = false;      // C's _Complex
+  bool transparent = false;  // C's __attribute__((transparent_union))
+  bool nonTrivial = false;   // C++ non-trivial copy/move/dtor: returned via sret
   bool pub = false;
   StructDecl* nextSame = nullptr;  // other declarations of the name
   Generic* gen = nullptr;          // an instance: its generic and arguments
@@ -500,11 +501,11 @@ struct Func {
   bool checked = false;
   bool inlineHint = false;
   bool softInline = false;  // C's inline: a larger budget, not a demand
-  bool noinline = false;  // never inlined (C noinline attribute)
-  bool cConv = false;     // 'fn cdecl'
-  bool cxx = false;       // C++: a block's value may be an object that lives on
-  bool variadic = false;  // C function defined with '...'
-  bool variant = false;   // the declaration of one with '...' for the calls of one signature
+  bool noinline = false;    // never inlined (C noinline attribute)
+  bool cConv = false;       // 'fn cdecl'
+  bool cxx = false;         // C++: a block's value may be an object that lives on
+  bool variadic = false;    // C function defined with '...'
+  bool variant = false;     // the declaration of one with '...' for the calls of one signature
   bool isConst = false, isPure = false;
   u8 retRank = 0;             // C: of the result, as Expr::cRank
   bool returnsTwice = false;  // setjmp and the like

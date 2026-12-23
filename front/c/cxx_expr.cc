@@ -662,6 +662,8 @@ Expr* CParser::binaries(int min) {
 
 // a data member of the class d whose body is being read, only for its type
 Expr* CParser::cxxPendingField(const CStruct* d, Sym s, bool cnst, const Loc& l) {
+  if (!unevalDepth)
+    return nullptr;
   for (u32 i = 0; d->pending && i < d->pending->n; i++)
     if (const Member_& m = (*d->pending)[i]; m.name == s) {
       Expr* e = deref(retype(num(0, tuintptr(), l), types.ptr(m.ty)), l);
@@ -2112,52 +2114,10 @@ Expr* CParser::primary() {
       if (locE->ftmpls)
         for (CxxFuncTmpl* ft : *locE->ftmpls)
           allTmpls.push(ft);
-      auto addAdlScope = [&](CxxScope* sc) {
-        if (!sc)
-          return;
-        Ent* ae = cxxLookupInScope(sc, t.s, false);
-        if (ae && ae->k == Ent::Overload) {
-          if (ae->overloads)
-            for (CxxFunc* f : *ae->overloads) {
-              bool dup = false;
-              for (CxxFunc* ex : cands)
-                if (ex == f)
-                  dup = true;
-              if (!dup)
-                cands.push(f);
-            }
-          if (ae->ftmpls)
-            for (CxxFuncTmpl* ft : *ae->ftmpls) {
-              bool dup = false;
-              for (CxxFuncTmpl* ex : allTmpls)
-                if (ex == ft)
-                  dup = true;
-              if (!dup)
-                allTmpls.push(ft);
-            }
-        }
-      };
-      auto addAdlCls = [&](auto& self, CStruct* cs) -> void {
-        if (!cs)
-          return;
-        if (cs->scope)
-          for (CxxScope* ns = cs->scope->parent; ns; ns = ns->parent)
-            if (!ns->isClass)
-              addAdlScope(ns);
-        for (const auto& b : cs->cxxBases)
-          self(self, b.base);
-      };
-      for (Expr* a : args) {
-        Type* aty = a->ty->unqual();
-        if (aty->kind == Type::Ptr)
-          aty = aty->elem->unqual();
-        if (aty->kind == Type::Struct)
-          addAdlCls(addAdlCls, (CStruct*)aty->sd);
-        else if (CxxScope* esc = enumScopeOf(aty))
-          for (CxxScope* ns = esc->parent; ns; ns = ns->parent)
-            if (!ns->isClass)
-              addAdlScope(ns);
-      }
+      Vec<Type*> argTys;
+      for (Expr* a : args)
+        argTys.push(a->ty);
+      cxxCollectAdl(t.s, argTys, cands, &allTmpls);
       Vec<CxxTmplArg> noExpl;
       CxxFunc* cf = cxxResolveCall(cands, allTmpls, noExpl, false, args, lv, cs, l, S(t.s));
       return cxxCallFunc(cf, nullptr, args, l);
@@ -4706,6 +4666,60 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
   Expr* lit = mk(EK::StructLit, lamTy, l);
   lit->args = A.slice(vals);
   return cxxTempInit(lamTy, lit, pre, l);
+}
+
+Expr* CParser::cxxMemberOp(Expr* a, const char* opName, Vec<Expr*>& args, const Loc& l, bool mustExist, bool isAssign) {
+  if (!cxx || a->ty->plain()->kind != Type::Struct)
+    return nullptr;
+  Type* ta = a->ty->plain();
+  if (mustExist || isAssign)
+    needComplete(ta, l);
+  CStruct* d = (CStruct*)ta->sd;
+  Vec<CxxFunc*> mcands;
+  Vec<CxxFuncTmpl*> mftmpls;
+  cxxCollectMethods(d, strtab.intern(opName), mcands, &mftmpls);
+  if (!mcands.n && !mftmpls.n) {
+    if (mustExist)
+      cError(l, "object of type '%s' is not callable", tn(ta));
+    return nullptr;
+  }
+  Vec<bool> lv, cs;
+  argCats(args, lv, cs);
+  Vec<CxxTmplArg> noExpl;
+  CxxFunc* cf = cxxResolveCall(mcands, mftmpls, noExpl, false, args, lv, cs, l, opName, isAssign, a->cConst);
+  if (!cf) {
+    if (args[0]->ty->plain() == ta && !d->copyAssign && !d->moveAssign && !d->moveCtor)
+      return nullptr;
+    cxxResolveCall(mcands, mftmpls, noExpl, false, args, lv, cs, l, opName, false, a->cConst);
+    return nullptr;
+  }
+  if (cf->member == MK_STATIC)
+    return cxxCallFunc(cf, nullptr, args, l, true);
+  Vec<Stmt*> pre;
+  Expr* thisPtr = isAssign || isLval(a) ? addrOf(a, types.ptr(ta)) : cxxBindRef(a, ta, true, pre, l);
+  Expr* res = cxxCallFunc(cf, thisPtr, args, l);
+  return pre.n ? seq(pre, res) : res;
+}
+
+Expr* CParser::cxxTryAssignOp(Expr* a, Expr* b, const Loc& l) {
+  Vec<Expr*> margs;
+  margs.push(b);
+  return cxxMemberOp(a, "operator=", margs, l, false, true);
+}
+
+Expr* CParser::cxxTrySubscript(Expr* a, Expr* idx, const Loc& l) {
+  Vec<Expr*> margs;
+  margs.push(idx);
+  return cxxMemberOp(a, "operator[]", margs, l);
+}
+
+Expr* CParser::cxxTryCallOp(Expr* a, Vec<Expr*>& args, const Loc& l) {
+  return cxxMemberOp(a, "operator()", args, l, true);
+}
+
+Expr* CParser::cxxTryArrowOp(Expr* a, const Loc& l) {
+  Vec<Expr*> none;
+  return cxxMemberOp(a, "operator->", none, l);
 }
 
 }  // namespace rivr_c

@@ -1705,9 +1705,12 @@ bool CParser::cxxPacksIn(u32 s, u32 e, Packs& p) const {
       dup |= x.first == toks[i].s;
     if (dup)
       continue;
+    u32 len = pe->k == Ent::Pack ? (pe->packElems ? pe->packElems->n : 0) : pe->valPack ? pe->valPack->n
+                                                                                        : 0;
     if (!p.names.n)
-      p.n = pe->k == Ent::Pack ? (pe->packElems ? pe->packElems->n : 0) : pe->valPack ? pe->valPack->n
-                                                                                      : 0;
+      p.n = len;
+    else if (len != p.n)
+      cError(toks[i].loc, "pack expansion contains parameter packs of different lengths");
     p.names.push(makePair(toks[i].s, pe));
   }
   return p.names.n;
@@ -2768,6 +2771,8 @@ Expr* CParser::cxxRequiresExpr(const Loc& l) {
     }
   }
   u32 savedUneval = unevalDepth;
+  CxxScope* savedNs = curNs;
+  CStruct* savedCls = curClass;
   CTry jb;
   CTry* prevJmp = cSfinaeJmp;
   cSfinaeJmp = &jb;
@@ -2833,10 +2838,14 @@ Expr* CParser::cxxRequiresExpr(const Loc& l) {
   cSfinaeJmp = prevJmp;
   unevalDepth = savedUneval - 1;
   parseDepth = savedParseDepth;
+  curNs = savedNs;
+  curClass = savedCls;
   if (!ok) {
     rollbackSfinaeInsts(instMark);
     depth = savedDepth;
     blockUsedNs.resize(savedBlockUsedNs);
+  } else {
+    sfinaeInsts.resize(instMark);
   }
   leave(bodyMark);
   at = endBrace;
@@ -4000,6 +4009,43 @@ void CParser::cxxSkipStmt() {
     else
       at++;
   accept(T_SEMI);
+}
+
+void CParser::cxxDefineTmplFuncBody(CxxFunc* cf) {
+  if (!cf || cf->defined || (!cf->bodyTok && !cf->initListTok) || (unevalDepth && !cf->autoRet))
+    return;
+  SavedFnState sv(*this, true, true);
+  CStruct* ownerCls = cf->owner ? cf->owner : cf->friendClass;
+  curClass = ownerCls;
+  curNs = cf->scope;
+  u32 mark = cxxEnter(ownerCls ? ownerCls->scope : cf->scope);
+  for (const auto& b : cf->tmplBindings)
+    cxxBindTmplArg(b.first, b.second, cf->loc);
+  at = cf->initListTok ? cf->initListTok : cf->bodyTok;
+  SaveVal<u32> su(unevalDepth, cf->autoRet ? 0u : unevalDepth);
+  cxxDefineFunc(cf, cf->initListTok != 0);
+  leave(mark);
+}
+
+CxxFunc* CParser::cxxResolveCall(const Vec<CxxFunc*>& nonTmpls, const Vec<CxxFuncTmpl*>& ftmpls,
+                                 const Vec<CxxTmplArg>& explicitArgs, bool hasExplicitArgs,
+                                 const Vec<Expr*>& args, const Vec<bool>& lv, const Vec<bool>& cs,
+                                 const Loc& l, const char* name, bool allowFail, bool objConst,
+                                 bool objVol, bool objRval, bool implicit) {
+  Vec<CxxFunc*> allCands;
+  if (!hasExplicitArgs)
+    for (CxxFunc* cf : nonTmpls)
+      allCands.push(cf);
+  for (Expr* a : args)
+    if (isBraces(a))
+      cxxListElems(a);
+  bool sfinae = allowFail || (ftmpls.n + nonTmpls.n > 1) || cSfinaeJmp != nullptr;
+  cxxAddInstances(ftmpls, explicitArgs, args, l, sfinae, implicit, allCands);
+  CxxFunc* best = cxxResolveOverload(allCands, args, lv, cs, l, name, allowFail, objConst, objVol, objRval, implicit);
+  // (a constructor by its call: this may be a candidate's conversion)
+  if (best && best->member != MK_CTOR && best->isTmplInst && !best->defined && best->bodyTok)
+    cxxDefineTmplFuncBody(best);
+  return best;
 }
 
 }  // namespace rivr_c

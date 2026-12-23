@@ -3918,17 +3918,16 @@ static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
     any |= x;
   if (!any)
     return;
+  for (const MBlock& B : f.blocks)
+    for (const MInst& m : B.insts)
+      if (m.op == OP_ASM)
+        return;
   if (!frameBlocks(f, T, need, at))
     savedBlocks(f, need, at);
   if (at[0] == FA_SAVE)
     return;
   u32 nb = f.blocks.n;
   auto within = [&](u32 b) { return at[b] != FA_OUT && at[b] != FA_NONE; };
-  for (u32 b = 0; b < nb; b++)
-    if (within(b))
-      for (const MInst& m : f.blocks[b].insts)
-        if (m.op == OP_ASM)
-          return;
   u32 callerN[RC_COUNT] = {}, calleeN[RC_COUNT] = {};
   for (u32 c = 0; c < RC_COUNT; c++) {
     const Vec<u32>& ord = f.order[c].n ? f.order[c] : T.ri.order[c];

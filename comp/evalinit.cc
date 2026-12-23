@@ -197,18 +197,22 @@ struct Eval {
     }
     if (a.n == 1 && n == "strlen") {
       Val c = a[0];
-      for (;; c.v++, steps++) {
-        Obj* o = at(c, 1, false);
-        if (!o)
+      Obj* o = at(c, 1, false);
+      if (!o)
+        return false;
+      u64 lim = o->data.n;
+      for (const Ptr& p : o->ptrs)
+        if (p.off + word > (u64)c.v && p.off < lim)
+          lim = p.off;
+      for (; (u64)c.v < lim; c.v++, steps++) {
+        if (steps > STEPS)
           return false;
-        for (const Ptr& p : o->ptrs)
-          if (p.off <= (u64)c.v && p.off + word > (u64)c.v)
-            return false;
-        if (!o->data[(u32)c.v])
-          break;
+        if (!o->data[(u32)c.v]) {
+          r.push(Val{c.v - a[0].v, 0});
+          return true;
+        }
       }
-      r.push(Val{c.v - a[0].v, 0});
-      return true;
+      return false;
     }
     if (a.n == 1 && sized && (n == "_Znwm" || n == "_Znwj" || n == "_Znam" || n == "_Znaj")) {
       if ((u64)a[0].v / 8 > STEPS)
@@ -222,6 +226,8 @@ struct Eval {
       Obj& o = objs[a[0].obj - 1];
       const bool ok = o.kind == Obj::HEAP && o.live && !a[0].v;
       o.live = false;
+      o.data.reset();
+      o.ptrs.reset();
       return ok;
     }
     return false;
@@ -232,11 +238,11 @@ struct Eval {
       return foldBinary(i->op, i->args[0]->ty, a.v, b.v, M.wordBits, r.v, (u32)i->imm);
     const bool same = a.obj == b.obj;
     if (i->op == Op::Add && !(a.obj && b.obj)) {
-      r = Val{a.v + b.v, a.obj | b.obj};
+      r = Val{canonW(a.v + b.v, M.wordBits), a.obj | b.obj};
       return true;
     }
     if (i->op == Op::Sub && a.obj && (same || !b.obj)) {
-      r = Val{a.v - b.v, same ? 0 : a.obj};
+      r = Val{canonW(a.v - b.v, M.wordBits), same ? 0 : a.obj};
       return true;
     }
     if (!isCmp(i->op) || (i->imm && (u32)i->imm < M.wordBits))
@@ -432,6 +438,9 @@ struct Eval {
         return false;
       out.refs.push(GlobalRef{(u32)p.off, to.kind == Obj::FUNC, to.idx, p.to.v});
     }
+    for (const Obj& ho : objs)
+      if (ho.kind == Obj::HEAP && ho.live)
+        return false;
     msort(out.refs, [](const GlobalRef& a, const GlobalRef& b) { return a.off < b.off; });
     out.sect = constant ? (out.refs.n ? Global::RELRO : Global::RODATA) : zero ? Global::BSS
                                                                                : Global::DATA;

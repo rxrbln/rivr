@@ -44,18 +44,20 @@ struct Linearizer {
     v.next = q->args[cl.lk];
     if (q->ty != IT_W)
       return false;
-    Inst* u = v.next;
+    Inst *u = v.next, *ext = nullptr;
     if (isExt(u)) {
       if (!fits(v.init, u))
         return false;
-      // a counter below a bound that fits needs none
-      if (q != cl.iv || (cl.lt == Op::LtS) != (u->op == Op::SExt) || !fits(cl.bound, u))
-        v.ext = u;
+      ext = u;
       u = u->args[0];
     }
-    if (irMatchConstStep(u, q, v.d))
+    if (irMatchConstStep(u, q, v.d)) {
+      // a unit-step counter below a bound that fits needs no extension
+      if (ext && (q != cl.iv || v.d != 1 || (cl.lt == Op::LtS) != (ext->op == Op::SExt) || !fits(cl.bound, ext)))
+        v.ext = ext;
       return v.d != 0;
-    if (v.ext || isExt(v.next) || u->op != Op::Add || !isExt(u->args[0]) || !irMatchConstStep(u, u->args[0], v.d))
+    }
+    if (ext || u->op != Op::Add || !isExt(u->args[0]) || !irMatchConstStep(u, u->args[0], v.d))
       return false;
     v.ext = v.via = u->args[0];
     for (Inst* w : q->users) {
@@ -138,7 +140,7 @@ struct Linearizer {
         continue;
       // uses beside the step
       Inst *u = v.next, *add = isExt(u) ? u->args[0] : u;
-      bool used = false, header = false;
+      bool used = false, header = add->bb == H || u->bb == H || (v.via && v.via->bb == H);
       for (Inst* y : {q, v.via, add, u})
         for (u32 k = 0; y && k < y->users.n; k++) {
           Inst* w = y->users[k];
@@ -172,6 +174,7 @@ struct Linearizer {
       return x;
     Inst* y = f->emitAt(P, P->insts.n - 1, x->op, x->ty, loc);
     y->imm = x->imm;
+    y->aux = x->aux;
     R.made.push(y);
     return y;
   }
@@ -281,7 +284,7 @@ struct Linearizer {
         Vec<Inst*> body, after;
         for (u32 k = q->users.n; k-- > 0;) {
           Inst* w = q->users[k];
-          if (dbg(w) && (w->bb == H || (!inLoop(w) && !R.Z)))
+          if (dbg(w) && (w->bb == H || (!inLoop(w) && !R.Z) || (v.via && !j)))
             unmark(w, q);
           else if (w != v.via && (w->bb != H || w->op != Op::Phi))
             (inLoop(w) ? body : after).push(w);

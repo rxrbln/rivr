@@ -258,8 +258,13 @@ struct Abi {
         p.pieces.push(piece(floatTy(l.size), l.size, false, l.off));
       else if (l.begins)
         p.pieces.push(piece(IT_W, l.size, l.kind == AK_INT, l.off));
-      else if (AbiPiece& x = p.pieces.back(); l.off >= x.off + x.size)
+      else if (AbiPiece& x = p.pieces.back(); l.off >= x.off + x.size) {
         x.size *= 2;
+        if (x.off + x.size > a.size) {
+          p.pieces.clear();
+          return false;
+        }
+      }
     return true;
   }
 
@@ -368,6 +373,7 @@ struct Abi {
         place(false);
       return;
     case CC_ELFV2: {
+      evenSlot(a);
       u32 s, n = homogeneous(a, 8, s), dw0 = dw;
       if (n) {
         // members beyond f13 go to their place in the save area, less than a doubleword right-justified
@@ -385,7 +391,6 @@ struct Abi {
         return;
       }
       imageWords(a, p);
-      evenSlot(a);
       for (u32 k = 0; k < p.pieces.n; k++) {
         if (dw < 8)
           loc(sig.locs, false, false, dw, 0);

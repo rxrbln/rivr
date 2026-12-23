@@ -1617,11 +1617,13 @@ RIVR_NOINLINE bool Opt::simplifyPhi(Inst* i) {
 RIVR_NOINLINE bool Opt::negCount(Inst* i) {
   Inst* d = i->args[1];
   u32 W = M.wordBits;
+  if (!expanded || i->ty != IT_W || bounds(d).uMask() < W)
+    return false;
   while ((((d->op == Op::ZExt || d->op == Op::SExt) && d->imm >= 8) ||
           (d->op == Op::And && isC(d->args[1]) && !(~d->args[1]->imm & (W - 1)))) &&
          irRealUsers(d, 2) == 1)
     d = d->args[0];
-  if (!expanded || i->ty != IT_W || d->op != Op::Sub || d->ty != IT_W || irRealUsers(d, 2) != 1 || bounds(d).uMask() < W)
+  if (d->op != Op::Sub || d->ty != IT_W || irRealUsers(d, 2) != 1)
     return false;
   auto multiple = [&](Inst* x) { return isC(x) && x->imm && !(x->imm & (W - 1)); };
   Inst *m = d->args[0], *n = d->args[1];

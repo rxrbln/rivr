@@ -1181,7 +1181,8 @@ struct Vectorizer : VecBase {
   // of halves by shifts
   RIVR_NOINLINE bool swapFits(Inst* x, u8 t, u32 w) {
     u32 c = U.caps[t - IT_V8], need = VC_SHL | VC_SHRL | VC_LOGIC;
-    return U.bswap || U.perm || (x->imm == 16 && (c & need) == need && fits(range(x->args[0]), 16, false)) ||
+    return (U.bswap && (x->imm == 8 * w || (c & VC_SHRL))) || U.perm ||
+           (x->imm == 16 && (c & need) == need && fits(range(x->args[0]), 16, false)) ||
            (x->imm == 16 && w == 2 && (c & need) == need);
   }
   // its control: the low imm bits of each w-byte lane reversed, zero above
@@ -1251,7 +1252,7 @@ struct Vectorizer : VecBase {
           return nvec[y->id];
         if (!nvec[y->id])
           nvec[y->id] = make(G, Op::VSplat, t, use(y, G));
-        return nvec[y->id];
+        return nvec[y->id]->ty == t ? nvec[y->id] : make(G, Op::VSplat, t, use(y, G));
       };
       Inst* a = arg(x->args[0]);
       nvec[x->id] = x->op == Op::Bswap ? swap(b, x, a, t, w) : make(b, x->op, t, a, arg(x->args[1]));
@@ -3021,6 +3022,8 @@ struct Vectorizer : VecBase {
       for (Inst* x : {first, last}) {
         Inst* c = k(G, (i64)((u64)w.at.offset * (u64)(i64)w.sign));
         Inst* b = w.at.base ? use(w.at.base, G) : nullptr;
+        if (b && w.sign < 0)
+          b = mkW(G, Op::Neg, b);
         Inst* y = mkW(G, w.at.scale * w.sign < 0 ? Op::Sub : Op::Add, b ? mkW(G, Op::Add, b, c) : c, x);
         Inst* z = mkW(G, w.ext->op, y);
         z->imm = w.ext->imm;
@@ -7090,7 +7093,6 @@ bool Opt::vectorizeLoops() {
       }
     }
     if (enter) {
-      any = true;
       o.foldBranches();
       irCleanup(f, false);
       if (!hasBackEdge(h))

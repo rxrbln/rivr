@@ -829,8 +829,11 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
   Extern* x = f->pub ? ext(f->name) : nullptr;
   if (cf->defined || f->checked || (x && x->defined))
     cError(cf->loc, "redefinition of '%s'", S(cf->name));
-  if (cf->weakAttr)
+  if (cf->weakAttr) {
+    if (!object || T.pe || T.macho)
+      cError(cf->loc, "weak definitions require ELF object output");
     f->replaceable = object;
+  }
   cf->defined = true;
   if (x)
     x->defined = true;
@@ -3978,7 +3981,7 @@ void CParser::cxxUsing(Vec<Stmt*>* out) {
   do {
     const u32 s = at, e = cxxFindTop(T_COMMA, s, cxxFindTop(T_SEMI, s, toks.n));
     Packs packs;
-    if (toks[e - 1].k == T_ELLIPSIS && cxxPacksIn(s, e - 1, packs)) {
+    if (e > s && toks[e - 1].k == T_ELLIPSIS && cxxPacksIn(s, e - 1, packs)) {
       cxxExpand(packs, s, [&] { cxxUsingName(out, l); });
       at = e;
     } else {

@@ -1422,7 +1422,7 @@ void ARM::finalize(MFunc& f) {
       m.imm = save ? -fr.F : fr.F;
       m.aux = save ? 2 : 1;
       markCfiDef(m, save ? fr.F : 0);
-      MInst cfi = seq[k + 1];
+      MInst cfi = pair ? seq[k + 1] : MInst{};
       seq.erase(k);
       if (pair)
         seq.erase(k);

@@ -81,12 +81,14 @@ void blockDominators(const MFunc& f, Vec<i32>& idom, Vec<i32>* place) {
     bool pushed = false;
     while (idx < ns) {
       u32 s = ss[idx / 2];
+      if ((i32)s == own) {
+        idx++;
+        continue;
+      }
       if (idx++ & 1) {
         if (f.blocks[s].ehPad < 0)
           continue;
         s = (u32)f.blocks[s].ehPad;
-      } else if ((i32)s == own) {
-        continue;
       }
       u32 sd = dfnumP[s];
       if (!sd) {
@@ -1009,17 +1011,18 @@ void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& e
   for (u32 b = 0; b < nb; b++) {
     MBlock& e = f.blocks[b];
     if (frameEnters(at[b])) {
+      u32 bline = line, bfile = file;
       if (b)
         for (MInst& m : e.insts)
           if (!(m.flags & MF_DBG) && m.line) {
-            line = m.line;
-            file = m.file;
+            bline = m.line;
+            bfile = m.file;
             break;
           }
       for (u32 k = 0; k < pro.n; k++) {
         MInst m = pro[k];
-        m.line = line;
-        m.file = file;
+        m.line = bline;
+        m.file = bfile;
         e.insts.insert((b ? 0 : 1) + k, m);
       }
     }
@@ -1034,24 +1037,24 @@ void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& e
       }
     }
   }
+  auto isPlainRetBlock = [&](const MBlock& mb) -> u32 {
+    if (!mb.insts.n)
+      return ~0u;
+    if (mb.succs.n > 1 || (mb.succs.n == 1 && (i32)mb.succs[0] != mb.ehPad))
+      return ~0u;
+    u32 last = mb.insts.n;
+    while (last > 0 && (mb.insts[last - 1].flags & MF_DBG))
+      last--;
+    if (!last)
+      return ~0u;
+    const MInst& m = mb.insts[last - 1];
+    if (m.op == retOp && !m.pred && !m.imm && !m.nd)
+      return last - 1;
+    return ~0u;
+  };
   // Share a single epilogue block when multiple plain returns share a non-trivial epilogue
   u32 sharedEpi = ~0u;
   if (jmpOp && epi.n >= 3) {
-    auto isPlainRetBlock = [&](const MBlock& mb) -> u32 {
-      if (!mb.insts.n)
-        return ~0u;
-      if (mb.succs.n > 1 || (mb.succs.n == 1 && (i32)mb.succs[0] != mb.ehPad))
-        return ~0u;
-      u32 last = mb.insts.n;
-      while (last > 0 && (mb.insts[last - 1].flags & MF_DBG))
-        last--;
-      if (!last)
-        return ~0u;
-      const MInst& m = mb.insts[last - 1];
-      if (m.op == retOp && !m.pred && !m.imm && !m.nd)
-        return last - 1;
-      return ~0u;
-    };
     u32 nPlainRets = 0;
     for (u32 b = 0; b < nb; b++)
       if (at[b] != FA_OUT && at[b] != FA_NONE && isPlainRetBlock(f.blocks[b]) != ~0u)
@@ -1078,23 +1081,15 @@ void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& e
     MBlock& mb = f.blocks[b];
     if (at[b] == FA_OUT || at[b] == FA_NONE || frameLeaves(at[b]))
       continue;
-    if (sharedEpi != ~0u && mb.insts.n &&
-        (mb.succs.n == 0 || (mb.succs.n == 1 && (i32)mb.succs[0] == mb.ehPad))) {
-      u32 last = mb.insts.n;
-      while (last > 0 && (mb.insts[last - 1].flags & MF_DBG))
-        last--;
-      if (last > 0) {
-        MInst& m = mb.insts[last - 1];
-        if (m.op == retOp && !m.pred && !m.imm && !m.nd) {
-          u32 rline = m.line, rfile = m.file;
-          m = mP(jmpOp);
-          m.sym = sharedEpi;
-          m.line = rline;
-          m.file = rfile;
-          mb.succs.push(sharedEpi);
-          continue;
-        }
-      }
+    if (u32 ri = sharedEpi != ~0u ? isPlainRetBlock(mb) : ~0u; ri != ~0u) {
+      MInst& m = mb.insts[ri];
+      u32 rline = m.line, rfile = m.file;
+      m = mP(jmpOp);
+      m.sym = sharedEpi;
+      m.line = rline;
+      m.file = rfile;
+      mb.succs.push(sharedEpi);
+      continue;
     }
     for (u32 k = 0; k < mb.insts.n; k++) {
       if ((mb.insts[k].op != retOp && mb.insts[k].op != tailOp) || (mb.insts[k].flags & MF_DBG))

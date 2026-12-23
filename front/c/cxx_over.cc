@@ -303,9 +303,12 @@ CxxFunc* CParser::cxxConvFn(Expr* a, bool lv, bool cs, const CxxParam& p, bool e
     Conv c = cxxConvSeq(v, isLval(v), v->cConst, p, false);
     if (!c.kind || (f->isExplicit && c.rank))
       continue;
-    i32 order = best ? cxxCmpConv(o, obj) : -1;
-    if (!order)
-      order = cxxCmpConv(c, second);
+    i32 order = -1;
+    if (best) {
+      i32 o1 = cxxCmpConv(o, obj), o2 = cxxCmpConv(c, second);
+      order = (o1 < 0 && o2 > 0) || (o1 > 0 && o2 < 0) ? 0 : o1 ? o1
+                                                                : o2;
+    }
     if (!order && best->isTmplInst != f->isTmplInst)
       order = best->isTmplInst ? -1 : 1;
     if (order < 0) {

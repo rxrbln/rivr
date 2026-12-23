@@ -1349,6 +1349,10 @@ struct Lower {
   // the conventions classify aggregates of up to 64 bytes by their fields,
   // MIPS n64 the first eight doublewords of any
   RIVR_NOINLINE void abiArg(Type* t, AbiArg& a) {
+    if (t->kind == Type::Struct && t->sd->transparent && t->sd->fields.n) {
+      abiArg(t->sd->fields[0].ty, a);
+      return;
+    }
     if (t->kind != Type::Struct) {
       a.ty = t->kind == Type::Void ? (u8)IT_VOID : t->isFloat() && t->bits == 16 ? (u8)IT_W
                                                                                  : ity(t);
@@ -1445,7 +1449,7 @@ struct Lower {
     memSync();
     memReadAll();
     Inst* i = emit(Op::Load, x.off ? bin(Op::Add, a, cnst(x.off)) : a);
-    i->size = x.size;
+    i->size = x.ty == IT_W && (!x.size || x.size > M.wordBits / 8) ? (u8)(M.wordBits / 8) : x.size;
     i->sign = x.sign;
     i->ty = x.ty;
     return x.shift ? bin(Op::ShrL, i, cnst(x.shift)) : i;
@@ -1453,7 +1457,8 @@ struct Lower {
   RIVR_NOINLINE void storePiece(Inst* a, Inst* v, const AbiPiece& x) {
     if (x.shift)
       v = bin(Op::Shl, v, cnst(x.shift));
-    store(x.off ? bin(Op::Add, a, cnst(x.off)) : a, v, x.size);
+    u8 sz = x.ty == IT_W && (!x.size || x.size > M.wordBits / 8) ? (u8)(M.wordBits / 8) : x.size;
+    store(x.off ? bin(Op::Add, a, cnst(x.off)) : a, v, sz);
   }
   // a value as another type of the same bits (a float in an integer register)
   RIVR_NOINLINE Inst* bits(Inst* v, u8 ty, u32 size) {

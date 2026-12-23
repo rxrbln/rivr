@@ -705,7 +705,7 @@ struct Inliner {
               !localAfterInline(a, inlines, visit, fixed, depth + 1))
             return false;
       } else if (u->vol || !(u->op == Op::Load || (u->op == Op::Store && u->args[1] != p) ||
-                             ((u->op == Op::MemSet || u->op == Op::MemCopy) && u->args[2]->op == Op::Const)))
+                             (((u->op == Op::MemSet && u->args[1] != p) || u->op == Op::MemCopy) && u->args[2]->op == Op::Const)))
         return false;
       if (!depth && fixed)
         visit(u);
@@ -1734,7 +1734,8 @@ struct Inliner {
           // a local structure used in a loop leaves memory with its last calls
           auto frees = [&]() {
             auto inlines = [&](IRFunc* t) {
-              if (!t->blocks.n || own[t->index] || t->noinline || comp[t->index] == comp[fi] ||
+              if (!t->blocks.n || own[t->index] || t->noinline || t->variadic || t->hasAlloca || t->hasEh ||
+                  t->returnsTwice || comp[t->index] == comp[fi] ||
                   (costs[t->index] > SITE_MAX && (!t->inlineHint || t->weak || t->softInline)))
                 return false;
               preOpt(t);
