@@ -382,6 +382,8 @@ struct SpillStats {
 u32 regalloc(MFunc& f, Target& T, SpillStats* stats = nullptr);
 // moves invariant constants and addresses out of loops (codegen/licm.cc)
 void hoistInvariants(MFunc& f, Target& T);
+// removes what selection left without a reader
+void deadDefs(MFunc& f, Target& T);
 // one copy of the instructions blocks end with alike, after register allocation (codegen/tails.cc)
 void mergeTails(MFunc& f, Target& T);
 struct CpuModel;

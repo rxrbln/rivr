@@ -285,89 +285,6 @@ struct RegallocScratch {
 };
 static thread_local RegallocScratch rsc;
 
-// removes instructions whose defs are all vregs no other instruction reads,
-// like address arithmetic that selection folded into its loads; stores,
-// calls, branches, volatile accesses and anything defining physical registers stay
-bool deadDefs(MFunc& f, Target& T) {
-  u32 nb = f.blocks.n, nv = f.nvregs - VREG0;
-  Vec<u32>& uses = rsc.uses;
-  uses.assign(nv, 0);
-  Vec<u32>& us = rsc.us;
-  Vec<u32>& ds = rsc.ds;
-  bool clob;
-  for (u32 b = 0; b < nb; b++)
-    for (MInst& m : f.blocks[b].insts) {
-      if (m.flags & MF_DBG)
-        continue;
-      InstOpsView ov = instOperandsView(T, f, m, us, ds);
-      for (u32 j = 0; j < ov.un; j++)
-        if (isVreg(ov.up[j]))
-          uses[ov.up[j] - VREG0]++;
-    }
-  bool killed = false;
-  for (bool again = true; again;) {
-    again = false;
-    for (u32 b = f.blocks.n; b-- > 0;) {
-      Vec<MInst>& is = f.blocks[b].insts;
-      u32 k = 0;
-      for (u32 j = 0; j < is.n; j++) {
-        MInst& m = is[j];
-        bool dead = false;
-        if (!(m.flags & (MF_DBG | MF_VOL | MF_SIDE)) && m.nd) {
-          bool maybe = true;
-          if (m.op != OP_ASM) {
-            for (u32 q = 0; q < m.nd; q++) {
-              u32 d = m.r[q];
-              if (!isVreg(d)) {
-                maybe = false;
-                break;
-              }
-              u32 self = 0;
-              u32 nops = (u32)m.nd + m.nu;
-              for (u32 i = 0; i < nops; i++)
-                self += m.r[i] == d;
-              if (uses[d - VREG0] > self) {
-                maybe = false;
-                break;
-              }
-            }
-          }
-          if (maybe && T.symKind(m.op) != SYM_BLOCK) {
-            us.clear();
-            ds.clear();
-            instOperands(T, f, m, us, ds, clob);
-            dead = !clob && ds.n;
-            for (u32 d : ds) {
-              if (!isVreg(d)) {
-                dead = false;
-                break;
-              }
-              u32 self = 0;
-              for (u32 u : us)
-                self += u == d;
-              if (uses[d - VREG0] != self)
-                dead = false;
-            }
-            if (dead) {
-              for (u32 u : us)
-                if (isVreg(u))
-                  uses[u - VREG0]--;
-              again = killed = true;
-            }
-          }
-        }
-        if (!dead) {
-          if (k != j)
-            is[k] = m;
-          k++;
-        }
-      }
-      is.resize(k);
-    }
-  }
-  return killed;
-}
-
 struct LoopExit {
   u32 b, target;
   bool atStart;
@@ -3409,6 +3326,90 @@ void Allocator::rewriteOperands() {
 
 }  // namespace
 
+// removes instructions whose defs are all vregs no other instruction reads,
+// like address arithmetic that selection folded into its loads; stores,
+// calls, branches, volatile accesses and anything defining physical registers stay
+void deadDefs(MFunc& f, Target& T) {
+  u32 nb = f.blocks.n, nv = f.nvregs - VREG0;
+  Vec<u32>& uses = rsc.uses;
+  uses.assign(nv, 0);
+  Vec<u32>& us = rsc.us;
+  Vec<u32>& ds = rsc.ds;
+  bool clob;
+  for (u32 b = 0; b < nb; b++)
+    for (MInst& m : f.blocks[b].insts) {
+      if (m.flags & MF_DBG)
+        continue;
+      InstOpsView ov = instOperandsView(T, f, m, us, ds);
+      for (u32 j = 0; j < ov.un; j++)
+        if (isVreg(ov.up[j]))
+          uses[ov.up[j] - VREG0]++;
+    }
+  bool killed = false;
+  for (bool again = true; again;) {
+    again = false;
+    for (u32 b = f.blocks.n; b-- > 0;) {
+      Vec<MInst>& is = f.blocks[b].insts;
+      u32 k = 0;
+      for (u32 j = 0; j < is.n; j++) {
+        MInst& m = is[j];
+        bool dead = false;
+        if (!(m.flags & (MF_DBG | MF_VOL | MF_SIDE)) && m.nd) {
+          bool maybe = true;
+          if (m.op != OP_ASM) {
+            for (u32 q = 0; q < m.nd; q++) {
+              u32 d = m.r[q];
+              if (!isVreg(d)) {
+                maybe = false;
+                break;
+              }
+              u32 self = 0;
+              u32 nops = (u32)m.nd + m.nu;
+              for (u32 i = 0; i < nops; i++)
+                self += m.r[i] == d;
+              if (uses[d - VREG0] > self) {
+                maybe = false;
+                break;
+              }
+            }
+          }
+          if (maybe && T.symKind(m.op) != SYM_BLOCK) {
+            us.clear();
+            ds.clear();
+            instOperands(T, f, m, us, ds, clob);
+            dead = !clob && ds.n;
+            for (u32 d : ds) {
+              if (!isVreg(d)) {
+                dead = false;
+                break;
+              }
+              u32 self = 0;
+              for (u32 u : us)
+                self += u == d;
+              if (uses[d - VREG0] != self)
+                dead = false;
+            }
+            if (dead) {
+              for (u32 u : us)
+                if (isVreg(u))
+                  uses[u - VREG0]--;
+              again = killed = true;
+            }
+          }
+        }
+        if (!dead) {
+          if (k != j)
+            is[k] = m;
+          k++;
+        }
+      }
+      is.resize(k);
+    }
+  }
+  if (killed)
+    f.codeChanged();
+}
+
 i32 slotOf(const MFunc& f, const MInst& m, u32 first) {
   return !(m.flags & MF_DBG) && (m.flags & MF_FRAME) && m.sym >= first && m.sym < f.slots.n ? (i32)m.sym : -1;
 }
@@ -3978,8 +3979,6 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
   Split& sp = rsc.sp;
   sp.temp.assign(f.nvregs - VREG0, 0);
   sp.rounds = 0;
-  if (deadDefs(f, T))
-    f.codeChanged();
   Allocator A(f, T, sp, asc, fixedReg, fixedNoCallReg, callRanges, nonSplitCallRanges, prevAllocSet);
   if (f.level && !f.returnsTwice)
     coalesceCopies(A);

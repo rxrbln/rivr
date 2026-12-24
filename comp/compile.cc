@@ -1061,6 +1061,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
       }
   if (opt.verifyMir)
     verifyMIR(T, M, mf, false);
+  deadDefs(mf, T);
   if (opt.optLevel >= 2 && opt.optSize < 2)
     hoistInvariants(mf, T);
   if (opt.dumpMir)
