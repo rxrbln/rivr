@@ -2208,9 +2208,11 @@ void Allocator::linearScan() {
       if (f.level && inMemory) {
         Vec<u32> second, out;
         for (u32 x : order)
-          if (assign[x] < 0 && live[x].n && !sp.temp[x] && !sc.remat[x] && sc.weight[x] != HUGE_VAL && withScratch[f.vclass[x]])
+          if (assign[x] < 0 && live[x].n && sp.temp[x] != TEMP_ONE && !sc.remat[x] && sc.weight[x] != HUGE_VAL && withScratch[f.vclass[x]])
             second.push(x);
-        auto inMem = [&](u32 y) { return sc.remat[y] ? sc.useFreq[y] : sc.useFreq[y] + sc.defFreq[y]; };
+        // (a temporary has its value from or stores it to its slot already)
+        auto inMem = [&](u32 y) { return sc.useFreq[y] + (sc.remat[y] ? 0 : sp.temp[y] ? -sc.defFreq[y]
+                                                                                       : sc.defFreq[y]); };
         msort(second, [&](u32 a, u32 b) { return inMem(a) > inMem(b); });
         // the stores and loads around the calls y lives through
         auto aroundCalls = [&](u32 y) {
@@ -2233,7 +2235,7 @@ void Allocator::linearScan() {
           for (u32 j = lowerBoundIdx(0, v.n, [&](u32 m) { return v[m].maxE < pos; }); j < v.n && v[j].s <= end; j++)
             if (v[j].e >= pos && ix.intersect(live[v[j].y]) != NONE) {
               u32 y = v[j].y;
-              if (sc.weight[y] == HUGE_VAL || sp.temp[y])
+              if (sc.weight[y] == HUGE_VAL || sp.temp[y] == TEMP_ONE)
                 return false;
               sum += inMem(y) - (callSplit[y] ? aroundCalls(y) : 0);
               if (ys)
