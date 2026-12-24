@@ -995,7 +995,10 @@ struct PP {
     bool nothing = false;  // ... which was an empty argument
     bool space = false;    // an empty one had white space before it
     auto add = [&](const CTok& t) {
-      if (glue && out.n && !nothing) {
+      if (glue && out.n && !nothing && cxx && out.back().k == T_STR && t.k == T_IDENT) {
+        out.push(t);  // a user-defined literal's suffix is a token of its own
+        out.back().sp = false;
+      } else if (glue && out.n && !nothing) {
         paste(out.back(), t);
       } else {
         out.push(t);
@@ -1945,16 +1948,19 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   for (const char* s : {"__STDC__", "__STDC_HOSTED__", "__STDC_NO_COMPLEX__", "__STDC_NO_THREADS__", "__rivr__"})
     def(s);
   // the level of GNU C whose builtins and extensions programs and headers may take for
-  // granted: GCC 7.5 (before __builtin_tgmath), in C++ clang's 4.2.1; not on Windows
+  // granted: GCC 7.5 (before __builtin_tgmath); not on Windows
+  // a zero as wide as a pointer
+  if (cxx)
+    def("__null", p64 && !l64 ? "0LL" : "0L");
   if (!T.pe) {
-    def("__GNUC__", cxx ? "4" : "7");
-    def("__GNUC_MINOR__", cxx ? "2" : "5");
-    def("__GNUC_PATCHLEVEL__", cxx ? "1" : "0");
+    def("__GNUC__", "7");
+    def("__GNUC_MINOR__", "5");
+    def("__GNUC_PATCHLEVEL__", "0");
     def("__GNUC_STDC_INLINE__");
     def("__USER_LABEL_PREFIX__", T.macho ? "_" : "");
-    def("__VERSION__", cxx ? "\"4.2.1 rivr\"" : "\"7.5.0 rivr\"");
+    def("__VERSION__", "\"7.5.0 rivr\"");
     if (cxx)
-      def("__GNUG__", "4");
+      def("__GNUG__", "7");
   }
   def("__STDC_EMBED_NOT_FOUND__", "0");
   def("__STDC_EMBED_FOUND__", "1");

@@ -351,12 +351,10 @@ Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
       bool some = false, all = true;
       for (Expr** o : {&na, &nb})
         if ((*o)->ty->kind == Type::Struct && !findMemberPtr((*o)->ty)) {
-          Conv cv = cxxBuiltinOperand(*o, false);
-          Expr* v = cv.conv ? cxxTryConvOp(*o, cv.from, false, l) : nullptr;
-          some |= v != nullptr;
-          all &= v != nullptr;
-          if (v)
-            *o = v;
+          Expr* v = cxxScalarOf(*o);
+          some |= v != *o;
+          all &= v != *o;
+          *o = v;
         }
       if (some && all)
         return select(c, na, nb, l);
@@ -919,6 +917,207 @@ void CParser::cxxCheckBase(const CStruct* c, const CStruct* base, const Loc& l) 
     cError(l, "'%s' is an inaccessible base class of '%s'", S(base->name), S(c->name));
 }
 
+// --- __PRETTY_FUNCTION__, whose form programs take type names out of (as GCC's) ---
+
+void CParser::cxxScopeText(StrBuf& b, const CxxScope* sc) const {
+  if (!sc || (!sc->parent && !sc->name))
+    return;
+  cxxScopeText(b, sc->parent);
+  b.put(sc->isAnon ? "{anonymous}" : S(sc->name));
+  if (sc->cls && sc->cls->tmpl) {
+    b.put('<');
+    for (u32 i = 0; i < sc->cls->tmplArgs.n; i++) {
+      if (i)
+        b.put(", ");
+      cxxArgText(b, sc->cls->tmplArgs[i]);
+    }
+    b.put('>');
+  }
+  b.put("::");
+}
+
+void CParser::cxxArgText(StrBuf& b, const CxxTmplArg& a) const {
+  if (a.isPack) {
+    for (u32 i = 0; a.packElems && i < a.packElems->n; i++) {
+      if (i)
+        b.put(", ");
+      cxxArgText(b, (*a.packElems)[i]);
+    }
+    return;
+  }
+  if (a.tmplEnt) {
+    const Ent* e = a.tmplEnt;
+    cxxScopeText(b, e->ctmpl ? e->ctmpl->scope : e->atmpl ? e->atmpl->scope
+                                                          : nullptr);
+    b.put(S(e->ctmpl ? e->ctmpl->name : e->atmpl ? e->atmpl->name
+                                                 : 0));
+    return;
+  }
+  if (a.isType)
+    return cxxTypeText(b, full(a.ty, a.cnst, a.isRef, a.isRvalRef));
+  Type* t = a.valTy ? a.valTy->plain() : types.ti32;
+  auto number = [&](bool sign) {
+    const bool neg = sign && a.val < 0;
+    b.put(neg ? "-" : "").putU64(neg ? 0 - (u64)a.val : (u64)a.val);
+  };
+  if (a.obj) {
+    const Expr* o = a.obj->k == EK::AddrOf ? a.obj->a : a.obj;
+    b.put('&').put(S(o->fn ? o->fn->name : o->var ? o->var->name
+                                                  : 0));
+  } else if (const CxxScope* es = enumScopeOf(a.valTy ? a.valTy : t)) {
+    for (const auto& sl : es->entries.tab)
+      if (sl.key && sl.val->k == Ent::Enum && sl.val->val == a.val) {
+        cxxScopeText(b, enumOf(a.valTy ? a.valTy : t)->scoped ? es : es->parent);
+        b.put(S(sl.key - 1));
+        return;
+      }
+    b.put('(');
+    cxxTypeText(b, a.valTy);
+    b.put(')');
+    number(true);
+  } else if (t->kind == Type::Bool) {
+    b.put(a.val ? "true" : "false");
+  } else {
+    number(!t->isInt() || t->sign);
+  }
+}
+
+// the type t of the declarator in
+void CParser::cxxTypeText(StrBuf& b, Type* t, std::string_view in) const {
+  const bool vol = t->vol || t->id.vol, isFn = t->kind == Type::Void && t->elem;
+  const MemberPtrInfo* mi = findMemberPtr(t);
+  if (mi || (t->kind == Type::Ptr && !isFn) || t->kind == Type::Fn) {
+    StrBuf d;
+    if (mi && !isFnType(mi->elem))
+      d.put(' ');
+    if (mi && mi->cls)
+      cxxScopeText(d, mi->cls->scope);
+    d.put(t->id.ref == 1 ? "&" : t->id.ref ? "&&"
+                                           : "*");
+    if (!t->id.ref && t->id.cnst)
+      d.put(" const");
+    if (!t->id.ref && vol)
+      d.put(" volatile");
+    d.put(in);
+    Type* e = mi ? mi->elem : t->kind == Type::Fn ? fnTypeOf(const_cast<Type*>(t)->unqual())
+                                                  : t->elem;
+    if (isFnType(e) || e->kind == Type::Array) {
+      StrBuf p;
+      p.put('(').put(d.sv()).put(')');
+      return cxxTypeText(b, e, p.sv());
+    }
+    return cxxTypeText(b, e, d.sv());
+  }
+  if (isFn) {
+    StrBuf d;
+    d.put(in.empty() || in[0] == ' ' ? "" : " ").put(in).put('(');
+    for (u32 i = 0; i < t->elem->params.n; i++) {
+      if (i)
+        d.put(", ");
+      if (t->elem->params[i] == tdots)
+        d.put("...");
+      else
+        cxxTypeText(d, t->elem->params[i]);
+    }
+    d.put(')');
+    return cxxTypeText(b, t->elem->elem, d.sv());
+  }
+  if (t->kind == Type::Array) {
+    StrBuf d;
+    if (in.empty() || in[0] != '[')
+      d.put(' ');
+    d.put(in).put('[').putU64(t->len).put(']');
+    return cxxTypeText(b, t->elem, d.sv());
+  }
+  if (t->id.cnst)
+    b.put("const ");
+  if (vol)
+    b.put("volatile ");
+  const char* sg = t->sign ? "" : "unsigned ";
+  if (t->ed) {
+    cxxScopeText(b, enumScopeOf(t) ? enumScopeOf(t)->parent : nullptr);
+    b.put(S(t->ed->name));
+  } else if (wideOf(t)) {
+    b.put(wideOf(t) == 1 ? "__int128" : "__int128 unsigned");
+  } else if (t->kind == Type::Struct) {
+    const u32 from = b.size();
+    if (const CxxScope* sc = ((CStruct*)t->sd)->scope) {
+      cxxScopeText(b, sc);
+      b.pop();
+      b.pop();
+    }
+    if (b.size() == from)
+      b.put(S(t->sd->name));
+  } else if (t->id.rank == 1 || t->id.rank == 2) {
+    b.put(t->id.rank == 2 ? "long long " : "long ").put(sg).put("int");
+  } else if (t->id.rank == 3) {
+    b.put("char");
+  } else if (t->id.rank == 4) {
+    b.put("char").putU64(t->bits).put("_t");
+  } else if (t->id.rank) {
+    b.put(t->id.rank == 5 ? "wchar_t" : "std::nullptr_t");
+  } else if (t->kind == Type::Bool || t->kind == Type::Void) {
+    b.put(t->kind == Type::Bool ? "bool" : "void");
+  } else if (t->isFloat()) {
+    b.put(t->plain() == tldouble ? "long double" : t->bits == 32 ? "float"
+                                               : t->bits == 64   ? "double"
+                                                                 : "_Float16");
+  } else if (t->bits == 8) {
+    b.put(t->sign ? "signed char" : "unsigned char");
+  } else {
+    b.put(t->bits == 16 ? "short " : t->bits == 64 ? "long "
+                                                   : "")
+        .put(sg)
+        .put("int");
+  }
+  b.put(in);
+}
+
+Sym CParser::cxxPretty(const CxxFunc* cf) const {
+  StrBuf b, d;
+  if (cf->isConstexpr)
+    b.put("constexpr ");
+  if (cf->member == MK_STATIC)
+    b.put("static ");
+  d.put(' ');
+  cxxScopeText(d, cf->owner ? cf->owner->scope : cf->scope);
+  d.put(S(cf->name)).put('(');
+  for (u32 i = 0; i < cf->params.n; i++) {
+    const CxxParam& p = cf->params[i];
+    if (i)
+      d.put(", ");
+    cxxTypeText(d, full(p.ty, p.isRef && p.isConst, p.isRef, p.isRvalRef));
+  }
+  d.put(cf->isVariadic ? cf->params.n ? ", ...)" : "...)" : ")");
+  if (cf->member == MK_CTOR || cf->member == MK_DTOR)
+    b.put(d.sv().substr(1));
+  else
+    cxxTypeText(b, full(cf->retTy, cf->retConst, cf->retRef, cf->retRvalRef), d.sv());
+  if (cf->isConstMethod)
+    b.put(" const");
+  u32 n = 0;
+  auto with = [&](const Vec<CxxTmplParam>& ps, const Vec<CxxTmplArg>& as) {
+    for (u32 i = 0; i < ps.n && i < as.n; i++) {
+      b.put(n++ ? "; " : " [with ");
+      if (!ps[i].isType && as[i].valTy) {
+        cxxTypeText(b, as[i].valTy);
+        b.put(' ');
+      }
+      b.put(S(ps[i].name)).put(ps[i].isPack ? " = {" : " = ");
+      cxxArgText(b, as[i]);
+      if (ps[i].isPack)
+        b.put('}');
+    }
+  };
+  if (cf->owner && cf->owner->tmpl)
+    with(cf->owner->tmpl->params, cf->owner->tmplArgs);
+  if (cf->tmpl)
+    with(cf->tmpl->params, cf->tmplArgs);
+  if (n)
+    b.put(']');
+  return b.intern();
+}
+
 // T(args) or T{args}, the name of the type te in the next `after` tokens
 Expr* CParser::cxxConstructExpr(const Ent* te, u32 after, const Loc& l) {
   if (te->access)
@@ -1028,13 +1227,17 @@ Expr* CParser::postfix(Expr* e) {
       if (cxx && k(1) == T_LBRACK && e->ty->plain()->kind == Type::Bool)
         return e;
       at++;
-      Expr* i = expr();
+      Vec<Expr*> list;
+      if (cxx && k() == T_LBRACE)
+        cxxParseArgList(list, nullptr, nullptr, T_RBRACK);
+      Expr* i = list.n ? list[0] : expr();
       expect(T_RBRACK);
       if (cxx && e->ty->plain()->kind == Type::Struct) {
         if (Expr* ov = cxxTrySubscript(e, i, l)) {
           e = ov;
           break;
         }
+        e = cxxScalarOf(e);
       }
       if (isInt(e->ty))
         std::swap(e, i);
@@ -1107,6 +1310,12 @@ Expr* CParser::postfix(Expr* e) {
       bool objConst = arrow ? toConst(e->ty) : e->cConst;
       bool objVol = arrow ? (e->ty->plain()->kind == Type::Ptr && e->ty->plain()->elem->vol) : e->ty->vol;
       e = rv(e);
+      // p->T::~T(), not a virtual call
+      CxxScope* dsc = nullptr;
+      u32 off = 2;
+      const bool direct = cxx && k() == T_IDENT && ((k(1) == C_DCOLON && k(2) == T_TILDE) || (peekScopePrefix(0, dsc, off) && k(off) == T_TILDE));
+      if (direct)
+        at += off;
       if (cxx && k() == T_TILDE) {
         Type* st = arrow ? (e->ty->kind == Type::Ptr ? e->ty->elem->plain() : nullptr) : e->ty->plain();
         if (st && st->kind != Type::Struct) {
@@ -1131,7 +1340,12 @@ Expr* CParser::postfix(Expr* e) {
             e = f;
             continue;
           }
-          needComplete(st, l);
+          // [expr.ref]: the class needs not be complete in its own definition
+          bool within = false;
+          for (const CxxScope* sc = curClass ? curClass->scope : nullptr; sc && cls->state == 1; sc = sc->parent)
+            within |= sc->cls == cls;
+          if (!within)
+            needComplete(st, l);
           // Explicit destructor call: obj.~Cls() or p->~Cls()
           if (accept(T_TILDE)) {
             ident("destructor name");
@@ -1139,7 +1353,7 @@ Expr* CParser::postfix(Expr* e) {
             expect(T_RPAREN);
             Expr* objPtr = arrow ? e : addrOf(e, types.ptr(st));
             Vec<Stmt*> ss;
-            ss.push(cxxDestruct(cls, objPtr, l, false));
+            ss.push(cxxDestruct(cls, objPtr, l, !direct && (arrow || e->k == EK::Deref)));
             Stmt* blk = mkS(SK::Block, l);
             blk->body = A.slice(ss);
             e = mk(EK::Block, types.tvoid, l);
@@ -2029,6 +2243,11 @@ Expr* CParser::primary() {
             parseTemplateArgs(targs, &se->vtmpl->params);
             return use(instantiateVarTmpl(se->vtmpl, targs, l), nm, l);
           }
+          if (se->k == Ent::Overload && se->ftmpls && k() == T_LT) {
+            Vec<CxxTmplArg>* expl = A.make<Vec<CxxTmplArg>>();
+            parseTemplateArgs(*expl, se->ftmpls->n == 1 ? &(*se->ftmpls)[0]->params : nullptr);
+            return cxxFnNames(se, expl, nm, l);
+          }
           return use(se, nm, l);
         }
         cError(l, "'%s' is not a member of '%s'", S(nm), S(qsc->name));
@@ -2070,14 +2289,7 @@ Expr* CParser::primary() {
     // Unqualified type functional cast / temporary construction: T(args) or T{args}
     u32 after = 0;
     if (Ent* te = cxxLookupTypeAt(0, &after)) {
-      bool shadowedByVal = false;
-      if (after == 1 && k() == T_IDENT && !key() && !(curClass && peek().s == curClass->name)) {
-        Ent* ve = cxxLookupName(peek().s);
-        if (ve && ve->k != Ent::Typedef && ve->k != Ent::Tag && ve->k != Ent::ClassTmpl &&
-            ve->k != Ent::AliasTmpl)
-          shadowedByVal = true;
-      }
-      if (!shadowedByVal && (k(after) == T_LPAREN || k(after) == T_LBRACE))
+      if (k(after) == T_LPAREN || k(after) == T_LBRACE)
         return cxxConstructExpr(te, after, l);
     }
   }
@@ -2108,8 +2320,13 @@ Expr* CParser::primary() {
   }
   if (cxx) {
     Ent* locE = get(names, t.s);
-    if (locE && locE->k == Ent::Overload && fn && locE->depth >= fnBaseDepth && k(1) == T_LPAREN) {
-      at += 2;
+    const u32 past = locE && locE->k == Ent::Overload && locE->ftmpls && k(1) == T_LT ? skipAngleBrackets(at + 1) : at + 1;
+    if (locE && locE->k == Ent::Overload && fn && locE->depth >= fnBaseDepth && past < toks.n && toks[past].k == T_LPAREN) {
+      Vec<CxxTmplArg> expl;
+      const bool hasExpl = past != ++at;
+      if (hasExpl)
+        parseTemplateArgs(expl, locE->ftmpls->n == 1 ? &(*locE->ftmpls)[0]->params : nullptr);
+      expect(T_LPAREN);
       Vec<Expr*> args;
       Vec<bool> lv, cs;
       cxxParseArgList(args, &lv, &cs, T_RPAREN);
@@ -2126,8 +2343,7 @@ Expr* CParser::primary() {
       for (Expr* a : args)
         argTys.push(a->ty);
       cxxCollectAdl(t.s, argTys, cands, &allTmpls);
-      Vec<CxxTmplArg> noExpl;
-      CxxFunc* cf = cxxResolveCall(cands, allTmpls, noExpl, false, args, lv, cs, l, S(t.s));
+      CxxFunc* cf = cxxResolveCall(cands, allTmpls, expl, hasExpl, args, lv, cs, l, S(t.s));
       return cxxCallFunc(cf, nullptr, args, l);
     }
     if (locE && locE->k != Ent::Typedef &&
@@ -2266,8 +2482,11 @@ Expr* CParser::primary() {
     return builtinCall(builtinNames[bname[t.s] - 1]);
   if (s == "__func__" || s == "__FUNCTION__" || s == "__PRETTY_FUNCTION__") {
     at++;
-    Expr* e = mk(EK::Str, types.array(tchar, strtab.len(fn ? fn->name : 0) + 1), l);
-    e->sym = fn ? fn->name : strtab.intern("");
+    const Sym name = !fn ? strtab.intern("") : !curCxxFn                ? fn->name
+                                           : s == "__PRETTY_FUNCTION__" ? cxxPretty(curCxxFn)
+                                                                        : curCxxFn->name;
+    Expr* e = mk(EK::Str, types.array(tchar, strtab.len(name) + 1), l);
+    e->sym = name;
     e->cRank = 3;
     return e;
   }
@@ -2855,7 +3074,7 @@ Expr* CParser::cxxEvalDefaultArg(const CxxParam& p, CxxFunc* cf, const Loc& call
   u32 mark = cf ? cxxEnter(cf->owner ? cf->owner->scope : cf->scope) : enter();
   if (cf) {
     fnBaseDepth = depth;  // no names of the caller
-    curClass = cf->owner ? cf->owner : cf->friendClass;
+    curClass = cf->bodyClass();
     if (cf->scope)
       curNs = cf->scope;
     if (cf->tmplBindings.n)
@@ -3344,7 +3563,9 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
   Ent* e = k(nm) != T_IDENT || key(nm) || (k(nm + 1) != T_LPAREN && k(nm + 1) != T_LBRACE) ? nullptr
            : qual                                                                          ? cxxLookupInScope(q, peek(nm).s, false)
                                                                                            : cxxLookupName(peek().s);
-  if (e && e->k == Ent::ClassTmpl) {
+  u32 in = 0;
+  const Ent* self = e && e->k == Ent::ClassTmpl ? cxxLookupTypeAt(0, &in) : nullptr;  // the class whose member this is
+  if (e && e->k == Ent::ClassTmpl && (!self || self->k == Ent::ClassTmpl)) {
     ctadInit = true;
     at += nm + 1;
     elemTy = cxxCtadOf(e->ctmpl, l)->ty;

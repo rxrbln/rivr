@@ -594,6 +594,8 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
   cand->isExplicit = sp.isExplicit;
   cand->isExternC = !owner && (externCDepth > 0 || (cand->scope == globalNs && std::string_view(S(d.name)) == "main"));
   cand->isVariadic = variadic(ft);
+  for (Sym s : d.emptyPacks)
+    cand->emptyPacks.push(s);
   CxxTmplArg ret;
   part(ret, ft->elem);
   cand->retRef = ret.isRef;
@@ -914,6 +916,12 @@ void CParser::cxxInitMember(const Member_& mb, Expr* obj, bool inUnion, const Ve
 }
 
 void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
+  // of glibc's headers: declared, so that only its use is an error
+  bool f128 = noFloat128(cf->retTy->plain());
+  for (const CxxParam& p : cf->params)
+    f128 |= noFloat128(p.ty->plain());
+  if (f128 && cf->fn->weak && !cf->owner)
+    return cxxSkipDeclOrBody();
   Func* f = cxxPartFn(cf);
   Extern* x = f->pub ? ext(f->name) : nullptr;
   if (cf->defined || f->checked || (x && x->defined))
@@ -944,7 +952,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
 
   fn = f;
   curCxxFn = cf;
-  curClass = cf->owner ? cf->owner : cf->friendClass;
+  curClass = cf->bodyClass();
   thisVar = nullptr;
   thisConst = cf->isConstMethod;
   if (cf->scope) {
@@ -1252,10 +1260,12 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
         };
         wrapRet(s->then_);
         wrapRet(s->else_);
-        for (Case& c : s->cases)
-          wrapRet(c.body);
-        for (auto& c : s->catches)
-          wrapRet(c.body);
+        if (s->k == SK::Switch)
+          for (Case& c : s->cases)
+            wrapRet(c.body);
+        else if (s->k == SK::Try)
+          for (CatchClause& c : s->catches)
+            wrapRet(c.body);
       };
       markReturns(markReturns, body);
       Vec<Stmt*> ss;
@@ -2396,7 +2406,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
       bool isInlineFn = false, isDeclFn = false;
       if (key() != K_class && key() != K_struct && key() != K_union && key() != K_template) {
         u32 s = at;
-        bool sawPar = false, op = false, qualified = false;
+        bool sawPar = false, op = false, qualified = false;  // or f<..>, a specialization
         while (s < toks.n && toks[s].k != T_SEMI && toks[s].k != T_LBRACE) {
           const bool isOp = toks[s].k == T_IDENT && toks[s].s < kw.n && kw[toks[s].s] == K_operator;
           if (!sawPar && !op && (isOp || toks[s].k == T_LPAREN)) {
@@ -2405,7 +2415,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
               a += toks[name].k == T_GT;
               a -= toks[name].k == T_LT;
             }
-            qualified = name > at && toks[name - 1].k == C_DCOLON;
+            qualified = (name > at && toks[name - 1].k == C_DCOLON) || (!isOp && (toks[s - 1].k == T_GT || toks[s - 1].k == T_SHR));
           }
           op |= isOp;
           sawPar |= toks[s].k == T_LPAREN;
@@ -2427,6 +2437,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
           cf->manyFriends |= cf->friendClass && cf->friendClass != d;
           if (!cf->friendClass || k() == T_LBRACE)
             cf->friendClass = d;
+          cf->definedInClass |= k() == T_LBRACE || k() == T_ASSIGN;
           if (k() == T_LBRACE) {
             if (cf->fn && cf->fn->pub)
               cf->fn->weak = true;
@@ -2682,6 +2693,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         Spec tsp = sp;
         dc.attrs = &tsp;
         declarator(sp.ty, sp.cnst, dc, sp.isRef, sp.isRvalRef);
+        dc.asType();
         attributes(&tsp);
         dc.ty = typedefType(dc.ty, tsp, dc.loc);
         if (dc.ty->plain() == sp.ty->plain() && dc.ty->plain()->kind == Type::Struct) {
@@ -2953,7 +2965,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
                             : cxxDeclareFunc(dc, eq, by->scope, nullptr, MK_NONE, 0, true);
     if (!by->owner) {
       d->friends.push(cf->name);
-      cf->friendClass = d;
+      cf->friendClass = d, cf->definedInClass = true;
     }
     cf->isDefaulted = true;
     if (cf->owner)
@@ -3041,10 +3053,12 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
 
   // Pass 2: parse deferred inline method/ctor/dtor bodies
   // For nested classes, defer until the outermost enclosing class is complete.
-  // For class template instances, lazily instantiate non-virtual methods on first use (C++ [temp.inst]/2)
+  // For class template instances, lazily instantiate non-virtual methods on first use (C++ [temp.inst]/2),
+  // also of the classes in it
+  const bool ofTmpl = d->tmpl || (!d->localId && cxxOfTmpl(d->scope));
   if (savedCls && savedCls->state != 2) {
     for (CxxFunc* cf : deferredBodies) {
-      if (cf->defined || (d->tmpl && !cf->isVirtual) ||
+      if (cf->defined || (ofTmpl && !cf->isVirtual) ||
           (!cf->isVirtual && !cf->isConstexpr && !cf->autoRet && cf->member == MK_METHOD && cf->fn && cf->fn->weak))
         continue;
       cxxPendingBodies.push(cf);
@@ -3052,7 +3066,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
   } else {
     u32 savedAt = at;
     for (CxxFunc* cf : deferredBodies) {
-      if (cf->defined || (d->tmpl && !cf->isVirtual) ||
+      if (cf->defined || (ofTmpl && !cf->isVirtual) ||
           (!cf->isVirtual && !cf->isConstexpr && !cf->autoRet && cf->member == MK_METHOD && cf->fn && cf->fn->weak))
         continue;
       at = cf->initListTok ? cf->initListTok : cf->bodyTok;
@@ -3090,7 +3104,7 @@ void CParser::cxxFriendName(CStruct* d) {
 
 // are the classes around the member cf complete (its body may use all of them)?
 bool CParser::cxxClassesDone(const CxxFunc* cf) {
-  CStruct* cls = cf->owner ? cf->owner : cf->friendClass;
+  CStruct* cls = cf->bodyClass();
   for (CxxScope* sc = cls ? cls->scope : nullptr; sc; sc = sc->parent)
     if (sc->isClass && sc->cls && sc->cls->state != 2)
       return false;
@@ -3113,7 +3127,7 @@ void CParser::cxxDefinePending(const CStruct* d) {
     for (CxxFunc* cf : batch) {
       if (cf->defined)
         continue;
-      CStruct* cls = cf->owner ? cf->owner : cf->friendClass;
+      CStruct* cls = cf->bodyClass();
       bool own = all;
       for (CxxScope* sc = cls ? cls->scope : nullptr; sc && !own; sc = sc->parent)
         own = sc->cls == d;
@@ -3332,6 +3346,14 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
     Type* at = args[0]->ty->plain();
     if (at == d->ty) {
       out.push(initStore(self(), rv(args[0])));
+      return;
+    }
+    // from the braces of a T that would be copied
+    if (isBraces(args[0]) && !fromBraced && !d->hasUserCtor) {
+      TokPos sv = savePos();
+      this->at = (u32)args[0]->ival;
+      out.push(initStore(self(), rv(cxxBracedExpr(d->ty, args[0]->loc))));
+      restorePos(sv);
       return;
     }
     if (at->kind == Type::Struct && isBaseOf(d, (CStruct*)at->sd)) {
@@ -4340,7 +4362,7 @@ void CParser::cxxUsing(Vec<Stmt*>* out) {
     return;
   }
   // Type alias: using Alias = Type;
-  if (k() == T_IDENT && !key() && (k(1) == T_ASSIGN || (k(1) == T_LBRACK && k(2) == T_LBRACK))) {
+  if (k() == T_IDENT && !key() && (k(1) == T_ASSIGN || key(1) == K___attribute__ || (k(1) == T_LBRACK && k(2) == T_LBRACK))) {
     Sym alias = toks[at++].s;
     attributes();
     expect(T_ASSIGN);

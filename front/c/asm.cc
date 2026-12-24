@@ -805,6 +805,14 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
           globls.push(symbolName(s));
         continue;
       }
+      // debuggers' scripts, which no code needs
+      if (mn == ".pushsection" && na && argStrs[0].find(".debug_gdb_scripts") != std::string_view::npos) {
+        const size_t end = tmpl.find(".popsection", pos);
+        if (end == std::string_view::npos)
+          bad("'.pushsection' without '.popsection'", line);
+        pos = std::min(tmpl.find_first_of(";\n", end), tmpl.size());
+        continue;
+      }
       if (mn == ".text" || mn == ".type" || mn == ".size" || mn == ".align" || mn == ".cfi_startproc" || mn == ".cfi_endproc")
         continue;
     }

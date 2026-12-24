@@ -423,15 +423,16 @@ struct Lower {
   }
   // for constant expressions: what M's globals are, numbered as they are used
   struct Owner {
-    Var* var;
-    Sym str;
+    Var* var = nullptr;
+    Sym str = 0;
+    bool any = false;  // the symbol of "" is 0
   };
   Vec<Owner>* owners = nullptr;
   u32 constFlag = 0;  // the global that says whether a value has to be constant
   AbiSig noSig;       // of a function that is not in the module
   u32 own(Var* v, Sym s) {
     owners->resize(M.globals.n);
-    (*owners)[M.globals.n - 1] = Owner{v, s};
+    (*owners)[M.globals.n - 1] = Owner{v, s, true};
     return M.globals.n - 1;
   }
   ConstHooks* hooks = nullptr;
@@ -4523,13 +4524,13 @@ struct Constants final : ConstEval, ConstSource {
     flag.data.assign(1, 1);
     Global r;
     const bool ok = evalConst(M, ir, id, steps, *this, r);
-    owners[id].var = nullptr;
+    owners[id] = Lower::Owner();
     if (!ok)
       return false;
     out.data = std::move(r.data);
     for (const GlobalRef& x : r.refs) {
-      const Lower::Owner o = x.func ? Lower::Owner{nullptr, 0} : owners[x.index];
-      if (!x.func && !o.var && !o.str)
+      const Lower::Owner o = x.func ? Lower::Owner() : owners[x.index];
+      if (!x.func && !o.any)
         return false;
       out.refs.push(ConstData::Ref{x.off, x.func ? mod.funcs[x.index] : nullptr, o.var, o.str, x.addend});
     }

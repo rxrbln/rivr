@@ -1136,6 +1136,7 @@ part_ir() {
 		[ -e "$t" ] || continue
 		if $RIVR --target $it -O2 -w $t tests/c/rt.rv -o $OUT/direct 2> $OUT/file.cerr &&
 			$RIVR --target $it -O2 -w --emit-ir $t tests/c/rt.rv -o $OUT/file.rvir 2>> $OUT/file.cerr &&
+			$RIVR --target $it -O0 $OUT/file.rvir -o $OUT/file 2>> $OUT/file.cerr &&
 			$RIVR --target $it -O2 $OUT/file.rvir -o $OUT/file 2>> $OUT/file.cerr && cmp $OUT/direct $OUT/file >> $OUT/file.cerr 2>&1; then
 			pass=$((pass+1))
 		else

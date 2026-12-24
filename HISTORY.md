@@ -2099,6 +2099,30 @@ Working end to end on all targets:
   and base classes: a scope's entry keeps the access its class declares it
   with, the type names before a declarator are checked in the scope of what it
   declares, and conversions other than casts need an accessible base class.
+- C++: headers of Boost, Eigen and `{fmt}` (2026-12-24): of 240 headers GCC
+  accepts 200, rivr 183 (35 before). C++ defines `__GNUC__` 7.5 as C does.
+  - Templates: explicit specializations of member templates, of members of
+    specializations and by friends; template template parameters are compared
+    with their arguments; aliases deduce through what they stand for; function
+    templates used in their own signatures are matched again when a pattern
+    was declared since; bodies are instantiated at the end of the file
+    ([temp.point]) unless a constant needs them.
+  - A function type keeps `&` of its result to itself: `F()` matches `G&()`.
+  - Names: members hide type names in functions, injected class names of bases
+    take arguments, inner namespaces hide outer tags, `using N::f` in blocks.
+  - `p->~T()` of a pointer calls the virtual destructor (it called `T`'s own),
+    `p->T::~T()` does not.
+  - `NULL` is `__null`, a zero as wide as a pointer.
+  - Overloaded `&&` and `||` are called (they were the built-in operators); a
+    nested class hides a function of its name around it (`err("x")` called the
+    function), a function hides a class in qualified names (`::sigaction`).
+  - A friend is in the scope of its class only where the class defines it
+    ([class.friend]/7); members of classes in templates are instantiated on
+    use; class packs before a member template's own (`std::tuple_cat`);
+    aggregates copied from braces (`T a({1, 2})`).
+  - Returns in the `switch` or handler of a constructor were found by reading
+    the wrong member of a union (a crash).
+  - IR written after optimization (`--emit-ir -O2`) also compiles at `-O0`.
 - Profiles that cost speed (2026-12-24): bzip2 for i386 executed 4.5% more
   instructions with `-fprofile-use` than without. Causes and changes:
   - A block that never ran has weight 0, which `blockFreqs` read as "no

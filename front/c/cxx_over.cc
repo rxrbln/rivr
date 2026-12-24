@@ -504,7 +504,7 @@ void CParser::cxxAddMatch(CxxFunc* cf, const Vec<Expr*>& args, const Vec<bool>& 
     return;
   // [over.match.viable]/3: before any conversion
   if (cf->reqTok && !cf->tmpl) {
-    CStruct* cls = cf->owner ? cf->owner : cf->friendClass;
+    CStruct* cls = cf->bodyClass();
     u32 mark = cxxEnter(cls ? cls->scope : cf->scope);
     bool ok = cxxEvalRequiresClause(cf->reqTok, cls && cls->scope ? cls->scope : cf->scope, nullptr, nullptr, cf->loc);
     leave(mark);
@@ -1159,7 +1159,9 @@ bool CParser::cxxMatchSpec(CxxSpec& s, const Vec<CxxTmplParam>& primary, CxxScop
   for (u32 i = 0; i < args.n && (dots || i < pats.n); i++)
     given.push(args[i]);
   TmplDeduct d{s.params, bound, deduced, scope};
-  if (!cxxMatchArgs(pats, given, d, false))
+  // patterns read before what they use was deduced are compared then
+  const u32 later = lateMatches;
+  if (!cxxMatchArgs(pats, given, d, false) || (later != lateMatches && !cxxMatchArgs(pats, given, d, false)))
     return false;
   if (given.n < args.n) {
     defaults(given);
@@ -1368,13 +1370,13 @@ CParser::Conv CParser::cxxBuiltinOperand(Expr* x, bool cond) {
     Conv obj;
     cxxConvFns((CStruct*)t->sd, types.tbool, fns, x->loc);
     for (CxxFunc* f : fns) {
-      Type* r = f->retTy->unqual();
+      Type* r = f->retTy->kind == Type::Array ? types.ptr(full(f->retTy->elem, f->retConst)) : f->retTy->unqual();
       Conv o = cxxObjConv(f, t, isLval(x), x->cConst, x->ty->vol);
       if (!isScalar(r) || (f->isExplicit && !(cond && r->kind == Type::Bool)) || !o.kind)
         continue;
       if (c.conv) {
         i32 order = cxxCmpConv(o, obj);
-        if (c.from != r || !order)
+        if ((c.from != r && !(isPtr(c.from) && isPtr(r))) || !order)
           return Conv();
         if (order > 0)
           continue;
@@ -1394,6 +1396,15 @@ CParser::Conv CParser::cxxBuiltinOperand(Expr* x, bool cond) {
   c.to = isScalar(t) ? promoted(t) : t;
   c.rank = c.to == t ? Conv::Exact : Conv::Promotion;
   return c;
+}
+
+// a class as the scalar that its conversion function gives, others as they are
+Expr* CParser::cxxScalarOf(Expr* e) {
+  if (e->ty->kind != Type::Struct || findMemberPtr(e->ty))
+    return e;
+  const Conv c = cxxBuiltinOperand(e, false);
+  Expr* v = c.conv ? cxxTryConvOp(e, c.from, false, e->loc) : nullptr;
+  return v ? v : e;
 }
 
 // the call of the best declared operator, also through == and <=> by the C++20
@@ -1452,6 +1463,16 @@ Expr* CParser::cxxOperator(const char* name, Expr** ops, u32 n, const Loc& l, u1
         Conv obj;
         if (member)
           obj = cxxObjConv(f, x->ty->unqual(), isLval(x), x->cConst, x->ty->vol);
+        // [over.match.funcs]/4: of a base class, unless a using-declaration names it
+        if (const CStruct* c = member ? (CStruct*)x->ty->sd : nullptr; c && obj.to && f->owner != c) {
+          bool own = false;
+          for (Sym u : c->usingNames)
+            own |= u == s;
+          if (!own) {
+            obj.rank = Conv::Conversion;
+            obj.to = full(f->isVolatileMethod ? volatOf(f->owner->ty) : f->owner->ty, f->isConstMethod);
+          }
+        }
         if (member && f->member == MK_STATIC)
           continue;
         u32 had = v.n;
@@ -1536,7 +1557,7 @@ Expr* CParser::cxxOperator(const char* name, Expr** ops, u32 n, const Loc& l, u1
   if (post)
     args.push(num(0, types.ti32, l));
   if (m.cf->tmpl && !m.cf->defined && (m.cf->bodyTok || m.cf->initListTok))
-    cxxDefineTmplFuncBody(m.cf);
+    cxxDefineAtEnd(m.cf);
   u8 rev = m.rev;
   Expr* r = cxxCallFunc(m.cf, self, args, l);
   if (pre.n)

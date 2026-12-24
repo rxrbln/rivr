@@ -20,6 +20,10 @@ typedef struct {
 typedef typeof(nullptr) nullptr_t;
 #define unreachable() __builtin_unreachable()
 #endif
+#ifdef __cplusplus
+#define NULL __null
+#else
 #define NULL ((void*)0)
+#endif
 #define offsetof(type, member) __builtin_offsetof(type, member)
 #endif

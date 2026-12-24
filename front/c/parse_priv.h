@@ -151,6 +151,7 @@ struct CxxTmplParam {
   u32 defEnd = 0;
   const Vec<Sym>* defNames = nullptr;  // the parameters' where the default is of another declaration
   u32 depTypeStart = 0;
+  const Vec<CxxTmplParam>* sub = nullptr;  // of a template template parameter
   Loc loc;
 };
 
@@ -321,6 +322,7 @@ struct CxxFuncTmpl {
   u8 access = 0;
   bool isGenericLambda = false;
   bool isAbbrevTmpl = false;
+  bool isSpec = false;              // defined by an explicit specialization of the class template's member
   CxxClassTmpl* guideOf = nullptr;  // a deduction guide,
   bool ctorGuide = false;           // of a constructor: its first parameters are the class template's
   bool isConvOp = false;
@@ -392,8 +394,12 @@ struct CxxFunc {
   CStruct* owner = nullptr;
   CStruct* friendClass = nullptr;
   bool manyFriends = false;  // of further classes
-  u8 member = MK_NONE;       // MK_NONE, MK_METHOD, MK_STATIC, MK_CTOR, MK_DTOR
-  u8 access = 0;             // 0=public, 1=protected, 2=private
+  bool definedInClass = false;
+  // the class whose scope the body is in, of friends only where it defines them ([class.friend]/7)
+  CStruct* bodyClass() const { return owner ? owner : definedInClass ? friendClass
+                                                                     : nullptr; }
+  u8 member = MK_NONE;  // MK_NONE, MK_METHOD, MK_STATIC, MK_CTOR, MK_DTOR
+  u8 access = 0;        // 0=public, 1=protected, 2=private
   bool isVirtual = false;
   bool isPure = false;
   bool isConstMethod = false;
@@ -419,6 +425,7 @@ struct CxxFunc {
   u8 nothrow = 0;    // cxxNothrow(): 0 not known, 1 no, 2 yes
   u32 noexcTok = 0;  // the condition of its noexcept-specifier
   bool isTmplInst = false;
+  bool atEnd = false;           // in cxxEndBodies
   bool isSpec = false;          // an explicit specialization, no instance of the template's body
   CxxFuncTmpl* tmpl = nullptr;  // of an instance
   Vec<CxxTmplArg> tmplArgs;
@@ -690,7 +697,12 @@ struct Declor {
   bool cnst = false;
   bool isRef = false;
   bool isRvalRef = false;
-  bool toFn = false;   // a reference to a function
+  bool toFn = false;      // a reference to a function
+  bool ofResult = false;  // isRef, isRvalRef and cnst are of a function's result, which its type has
+  void asType() {
+    if (ofResult)
+      isRef = isRvalRef = cnst = false;
+  }
   bool restr = false;  // a restrict pointer
   bool isConstMethod = false;
   bool isVolatileMethod = false;
@@ -1001,7 +1013,7 @@ struct CParser : ConstHooks {
   u32 parseDepth = 0;
   static const u32 MAX_CODE = 2048, CODE_NEST = 16;  // (a level of each)
   u32 codeDepth = 0;                                 // the functions and classes read within others
-  Vec<CxxFunc*> cxxPendingBodies;
+  Vec<CxxFunc*> cxxPendingBodies, cxxEndBodies;
   // the template instances whose definition is read, with their scope's depth
   Vec<Pair<CStruct*, u32>> openInsts;
   bool cxxInstOpen() const {
@@ -1730,9 +1742,12 @@ struct CParser : ConstHooks {
     for (u32 i = blockUsedNs.n; i-- > 0;)
       if (Ent* r = cxxLookupInScope(blockUsedNs[i].second, s, false))
         return r;
-    for (CxxScope* sc = curNs; sc; sc = sc->parent)
+    for (CxxScope* sc = curNs; sc; sc = sc->parent) {
       if (Ent* r = cxxLookupInScope(sc, s, false))
         return r;
+      if (sc != globalNs && sc->findTag(s))
+        return nullptr;  // hides what is outside
+    }
     if (loc && loc->depth <= 1 && !loc->outer)
       loc = cxxSeen(loc);
     return loc ? loc : dep;
@@ -3690,6 +3705,7 @@ struct CParser : ConstHooks {
   Conv cxxListConv(Expr* a, const CxxParam& p, bool user);
   Conv cxxUserConv(Expr* a, bool lv, bool cs, const CxxParam& p);
   Conv cxxObjConv(const CxxFunc* f, Type* t, bool lv, bool cs, bool vol) const;
+  Expr* cxxScalarOf(Expr* e);
   Conv cxxBuiltinOperand(Expr* x, bool cond);
   const Vec<Expr*>& cxxListElems(Expr* a);
   void cxxConvFns(CStruct* c, Type* to, Vec<CxxFunc*>& out, const Loc& l);
@@ -3819,18 +3835,30 @@ struct CParser : ConstHooks {
     if (cf->defined || (unevalDepth && !cf->autoRet))
       return;
     bool body = cf->bodyTok || cf->initListTok;
-    if (cf->isDefaulted && (cf->owner || cf->friendClass))
-      cxxEmitDefaultedFn(cf->owner ? cf->owner : cf->friendClass, cf);
+    if (cf->isDefaulted && cf->bodyClass())
+      cxxEmitDefaultedFn(cf->bodyClass(), cf);
+    else if (body && cf->isTmplInst)
+      cxxDefineAtEnd(cf);
     else if (body && !cf->autoRet && (cxxInstOpen() || !cxxClassesDone(cf)))
       // [temp.point]/8: the body may need classes that are not complete yet
       cxxPendingBodies.push(cf);
     else if (body)
       cxxDefineBody(cf);
   }
+  // [temp.point]/8: the end of the file is a point of instantiation too, where every
+  // class and specialization that the body needs is known
+  void cxxDefineAtEnd(CxxFunc* cf) {
+    if (cf->autoRet)
+      return cxxDefineTmplFuncBody(cf);
+    if (cf->defined || unevalDepth || cf->atEnd)
+      return;
+    cf->atEnd = true;
+    cxxEndBodies.push(cf);
+  }
   void cxxDefineBody(CxxFunc* cf) {
     if (cf->isTmplInst)
       cxxDefineTmplFuncBody(cf);
-    else if (cf->autoRet || cf->owner || cf->friendClass)
+    else if (cf->autoRet || cf->bodyClass())
       cxxInstantiateClassTmplMethod(cf);
   }
   void cxxEnsureFuncDefined(CxxFunc* cf) {
@@ -3878,6 +3906,10 @@ struct CParser : ConstHooks {
   FieldAt cxxFieldAt(CStruct* d, Sym s) const;
   void cxxFriendName(CStruct* d);
   Expr* cxxConstructExpr(const Ent* te, u32 after, const Loc& l);
+  void cxxScopeText(StrBuf& b, const CxxScope* sc) const;
+  void cxxArgText(StrBuf& b, const CxxTmplArg& a) const;
+  void cxxTypeText(StrBuf& b, Type* t, std::string_view in = {}) const;
+  Sym cxxPretty(const CxxFunc* cf) const;
   bool cxxMayUse(const CStruct* in, const CStruct* of, u8 access);
   bool cxxOpenBase(const CStruct* c, const CStruct* base);
   void cxxCheckBase(const CStruct* c, const CStruct* base, const Loc& l);
@@ -4504,9 +4536,11 @@ struct CParser : ConstHooks {
     CxxScope* scope;
     bool order = false;  // of two templates ([temp.deduct.partial])
   };
+  u32 lateMatches = 0;  // patterns taken unread, whose parameters were not deduced yet
   u8 kwAt(u32 i) const { return i < toks.n && toks[i].k == T_IDENT && toks[i].s < kw.n ? kw[toks[i].s] : (u8)K_NONE; }
   u32 skipGroup(u32 i) const;
   u32 skipQualified(u32 i) const;
+  const Vec<Sym>* declValues = nullptr;  // the value parameters of the template whose declaration is read
   bool cxxValueTok(u32 i) const;
   u32 cxxTmplArgEnd(u32 i) const;
   u32 cxxFindTop(u16 tk, u32 i, u32 e) const;
@@ -4520,6 +4554,7 @@ struct CParser : ConstHooks {
   u32 cxxBindDeduced(const TmplDeduct& d);
   bool cxxMatchArgs(const Vec<Pair<u32, u32>>& pats, const Vec<CxxTmplArg>& args, TmplDeduct& d, bool param);
   bool cxxMatchPack(u32 s, u32 e, const Vec<CxxTmplArg>& args, u32 from, TmplDeduct& d, bool param, bool call);
+  static bool cxxTmplFits(const CxxTmplParam& p, const Ent* te);
   bool cxxMatchArg(u32 s, u32 e, const CxxTmplArg& a, TmplDeduct& d, bool param);
   bool cxxMatchType(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, bool param);
   Type* cxxMatchDeclarator(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, bool& param);
@@ -4548,6 +4583,7 @@ struct CParser : ConstHooks {
   Sym mangleVarInst(const CxxVarTmpl* vt, const Vec<CxxTmplArg>& args) const;
   Ent* cxxDefineVarInst(CxxVarTmpl* vt, const Vec<CxxTmplArg>& args, Declor& d, Spec& sp);
   bool cxxVarTemplate(CxxScope* sc, Vec<CxxTmplParam>& params, u32 reqTok, bool inClass, const Loc& l);
+  bool inMemberSpec = false;  // in an explicit specialization of a member template
   bool inOutOfLineReplay = false;
   CStruct* replayClass = nullptr;
   const CxxBinds* replayOuter = nullptr;

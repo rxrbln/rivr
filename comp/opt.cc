@@ -9339,9 +9339,23 @@ void knownZeros(IRModule& m, IRFunc* f) {
 
 void signedSteps(IRModule& m, IRFunc* f) { getOpt(m, f).signedSteps(); }
 
+static bool dropSlotEnds(IRFunc* f) {
+  bool any = false;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && i->op == Op::SlotEnd) {
+        i->dead = true;
+        irEpoch++;
+        any = true;
+      }
+  return any;
+}
+
 void optimize(IRModule& m, IRFunc* f, u32 level) {
-  if (!level)
+  if (!level) {
+    dropSlotEnds(f);  // of IR that was optimized before it was written
     return;
+  }
   Opt& o = getOpt(m, f);
   o.run();
   o.trimScratch();
@@ -9357,15 +9371,7 @@ void optimize(IRModule& m, IRFunc* f, u32 level) {
 bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
   if (f->hasEh || f->returnsTwice) {
     emptied.assign(f->blocks.n, 0);
-    bool any = false;
-    for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
-        if (!i->dead && i->op == Op::SlotEnd) {
-          i->dead = true;
-          irEpoch++;
-          any = true;
-        }
-    return any;
+    return dropSlotEnds(f);
   }
   u32 ns = f->slots.n, nb = f->blocks.n;
   if (!ns)
