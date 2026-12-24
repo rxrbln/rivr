@@ -204,7 +204,7 @@ clean:
 
 .PHONY: all test test-all test-tools test-posix fuzz ulp bench bench-deflate cross clean
 
--include $(OBJ:.o=.d)
+-include $(OBJ:.o=.d) $(BUILD)/lib/comp/compile.d
 
 .PHONY: test-runners
 test test-all: test-runners
