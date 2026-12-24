@@ -271,7 +271,14 @@ obj_cc() {
 }
 # libraries of the C compiler's code and its runner, where not the target's
 obj_libs() { case $1 in bfin) $BFIN_CC -print-libgcc-file-name ;; hppa) ${HPPA_CROSS}gcc -print-libgcc-file-name ;; esac; }
-obj_run() { case $1 in bfin) echo "$BFIN_SIM" ;; *) echo "$RUN" ;; esac; }
+# (clang has no SPARC V7: its code needs a CPU with V8's multiplication)
+obj_run() {
+	case $1/$RUN in
+	bfin/*) echo "$BFIN_SIM" ;;
+	sparc/qemu-*) echo "$RUN -cpu $(qemu_cpu_ext sparc)" ;;
+	*) echo "$RUN" ;;
+	esac
+}
 
 # the C compiler of programs using rivr shared objects and the target's
 # root with its C library and dynamic linker (qemu's -L): the host's cc for
@@ -328,7 +335,7 @@ clang_target() {
 	arm) echo "armv7a-linux-gnueabihf -marm -mfpu=vfpv3-d16" ;;
 	mips|mipsel) echo "$1-linux-gnu -march=mips2 -mno-abicalls -G0" ;;
 	mips64|mips64el) echo "$1-linux-gnuabi64 -march=mips4 -mno-abicalls -G0" ;;
-	sparc) echo sparc-linux-gnu ;;
+	sparc) echo "sparc-linux-gnu -mcpu=v8" ;;
 	sparc64) echo sparc64-linux-gnu ;;
 	esac
 }

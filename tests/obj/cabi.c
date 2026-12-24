@@ -12,7 +12,7 @@
 #endif
 
 // va_start after a result through memory and after structs on the stack, which end the registers
-#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__m68k__) || defined(__powerpc__) || defined(__riscv) || defined(__arm__) || defined(__mips__) || defined(__sparc__)
+#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__m68k__) || defined(__powerpc__) || defined(__riscv) || defined(__arm__) || defined(__mips__) || defined(__sparc__) || defined(__alpha__)
 #define VARIADIC
 struct Big { long a[4]; };
 struct H3 { double a, b, c; };
@@ -31,7 +31,7 @@ F(long vaFew(int n, ...), va_list ap; va_start(ap, n); long r = 0; while (n--) r
 #endif
 
 // structs as arguments of '...'
-#if defined(__x86_64__) || defined(__powerpc64__) || defined(__riscv) || defined(__arm__) || defined(__mips__) || defined(__sparc__)
+#if defined(__x86_64__) || defined(__powerpc64__) || defined(__riscv) || defined(__arm__) || defined(__mips__) || defined(__sparc__) || defined(__alpha__)
 #define VASTRUCT
 struct DL { double d; long l; };
 F(long vaStruct(int n, ...),
