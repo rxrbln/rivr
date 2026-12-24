@@ -102,6 +102,7 @@ const i64 KRNL_ERR_NOMEM = -5;
 pub const i64 KRNL_ERR_NOTIMPL = -6;
 pub const i64 KRNL_ERR_AGAIN = -7;
 pub const i64 KRNL_ERR_EXISTS = -9;
+pub const i64 KRNL_ERR_IO = -10;
 pub const i64 KRNL_ERR_BUSY = -16;
 pub const i64 KRNL_ERR_XDEV = -17;
 pub const i64 KRNL_ERR_NOTEMPTY = -19;
@@ -298,10 +299,12 @@ pub fn i64 krnl_console_fd() {
     fd
 }
 
-// EACCES and EEXIST for the results of KRNL_OP_OPEN
+// EACCES, EIO and EEXIST for the results of KRNL_OP_OPEN
 pub fn i64 krnl_open_error(i64 r) {
     if (r == KRNL_ERR_PERM)
         return -13;
+    if (r == KRNL_ERR_IO)
+        return -5;
     if (r == KRNL_ERR_EXISTS) -17 else r
 }
 
