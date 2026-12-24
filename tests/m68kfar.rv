@@ -1,0 +1,66 @@
+// only: m68k m68k-amigaos
+// modes: cpu
+// what the 68000 has no branches and addresses for: a jump past more than
+// 32 KiB of code, both ways, and a frame above 32 KiB with indexed accesses
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// 64 bytes of nop
+inline fn pad64() {
+    asm volatile(0x4e714e71 as u32, 0x4e714e71 as u32, 0x4e714e71 as u32, 0x4e714e71 as u32,
+        0x4e714e71 as u32, 0x4e714e71 as u32, 0x4e714e71 as u32, 0x4e714e71 as u32,
+        0x4e714e71 as u32, 0x4e714e71 as u32, 0x4e714e71 as u32, 0x4e714e71 as u32,
+        0x4e714e71 as u32, 0x4e714e71 as u32, 0x4e714e71 as u32, 0x4e714e71 as u32 : : : "memory");
+}
+
+inline fn pad256() {
+    pad64();
+    pad64();
+    pad64();
+    pad64();
+}
+
+inline fn pad1k() {
+    pad256();
+    pad256();
+    pad256();
+    pad256();
+}
+
+inline fn pad4k() {
+    pad1k();
+    pad1k();
+    pad1k();
+    pad1k();
+}
+
+inline fn pad16k() {
+    pad4k();
+    pad4k();
+    pad4k();
+    pad4k();
+}
+
+fn i32 far(i32 n, i32 k) {
+    [20000]i32 a;
+    [100]i16 b;
+    a[n] = k;
+    b[n & 63] = n as i16;
+    i32 s = 0;
+    for (i32 i = 0; i < n; i += 1) {
+        if i % 3 == 0 {
+            pad16k();
+            pad16k();
+            pad4k();
+            s ^= a[n] * i;
+        } else {
+            s += a[n] + b[n & 63] as i32;
+            a[i + 40] = s;
+        }
+    }
+    return s + a[n - 5];
+}
+
+fn main() {
+    printf("%d %d\n", far(50, 7), far(5000, -3));
+}

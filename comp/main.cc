@@ -544,6 +544,9 @@ extern "C"
   for (std::string_view n : exts)
     if (!T->enableExt({n}))
       fatal("target '%s' has no extension '%.*s'", target, (int)n.size(), n.data());
+  for (std::string_view o : ops)
+    if (const char* needs = o[0] == '+' ? T->extNeeds(svSub(o, 1)) : nullptr)
+      fatal("--cpu %.*s needs the extension '%s'", (int)o.size(), o.data(), needs);
   for (const char* o : mopts)
     if (!T->machineOption(o))
       fatal("target '%s' has no option '-m%s'", target, o);

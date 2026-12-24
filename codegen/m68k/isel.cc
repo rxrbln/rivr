@@ -3,13 +3,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "m68k.h"
 #include "codegen/isel.h"
+#include "comp/simplify.h"
 
 namespace m68k {
 
 namespace {
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool i, bool p, bool e) : ISel(m, fn, out), ieee(i), pic(p), extended(e) {
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool i, bool p, bool e, u32 x) : ISel(m, fn, out), ieee(i), pic(p), extended(e), m020(x & EXT_020), m040(x & EXT_040), m060(x & EXT_060) {
     rmw = rmwForms;
     nrmw = countof(rmwForms);
     spReg = SP;
@@ -28,6 +29,8 @@ struct Sel : ISel {
   bool ieee;         // -mieee
   bool pic;          // globals PC-relative, never written through such operands
   bool extended;     // f128 values: the FPCR at extended precision
+  bool m020;         // else the 68000
+  bool m040, m060;   // without the instructions these CPUs lack
   u32 crSlot = 0;    // the caller's FPCR
   i32 fixSlot = -1;  // FFIX's slot: the result, the first operand
 
@@ -195,8 +198,8 @@ struct Sel : ISel {
 
   // --- memory operands: (d, An), (d, An, Dn.l * 1/2/4/8), absolute
   // globals with an optional index; any 32-bit displacement (the 68020's
-  // full extension word) ---
-  bool dispOk(i64 d) override { return fits32(d); }
+  // full extension word; the 68000: 16 bits, 8 with an index) ---
+  bool dispOk(i64 d) override { return m020 ? fits32(d) : fits16(d); }
 
   struct Mem {
     Addr r;
@@ -214,10 +217,21 @@ struct Sel : ISel {
       std::swap(r.base, r.index);
     if (r.slot >= 0)
       x.base = SP;
-    else if (r.base->op == ::Op::Global && !(pic && write))
+    else if (r.base->op == ::Op::Global && !(!m020 && r.index) && !(pic && write))
       x.data = true;
     else
       x.base = ar(r.base);
+    // the 68000 adds an index to a register
+    if (r.index && !m020 && (r.slot >= 0 || !fits8(r.disp))) {
+      MInst m = mP(LEA);
+      m.nd = 1;
+      m.r[0] = newV(RC_ADDR);
+      addBase(m, x);
+      x.base = m.r[0];
+      r.slot = -1;
+      r.disp = 0;
+      put(m);
+    }
     if (r.index)
       x.index = dr(r.index);
     return x;
@@ -307,6 +321,8 @@ struct Sel : ISel {
       return;
     }
     m.r[1] = 0;
+    if (i->vol)
+      m.flags |= MF_VOL;
     addBase(m, x);
     if (!imm)
       m.r[m.nd + m.nu++] = rv;
@@ -349,12 +365,12 @@ struct Sel : ISel {
       Addr r = address(u, 4, true);
       return dies(x, u) && (!r.index || (!r.shift && !r.disp && r.slot < 0));
     }
-    case ::Op::Mul:
     case ::Op::And:
     case ::Op::Or: return !isC(x);
-    case ::Op::Sub:
+    case ::Op::Sub: return b == l;
+    case ::Op::Mul: return m020 && !isC(x);
     case ::Op::DivS:
-    case ::Op::DivU: return b == l;
+    case ::Op::DivU: return m020 && b == l;
     default: return false;
     }
   }
@@ -640,6 +656,10 @@ struct Sel : ISel {
   RIVR_NOINLINE void round(u32 d, u8 ty) {
     if (ty == IT_F128)
       return;
+    if (m040) {
+      putI(FMOVER, d, d).aux = rounded(ty);
+      return;
+    }
     MInst& m = put2(FRND, d, SP);
     m.flags = MF_FRAME;
     m.sym = cachedSlot(rndSlot, 8, 4);
@@ -650,11 +670,17 @@ struct Sel : ISel {
   // singles round once as they are)
   // rounded to 53 bits by the FPCR also where it is at extended precision
   RIVR_NOINLINE MInst& prec(MInst& m, u8 ty) {
-    if (extended && ty != IT_F128)
+    if (m040)
+      m.aux |= rounded(ty);
+    else if (extended && ty != IT_F128)
       m.aux |= AUX_F64;
     return m;
   }
-  bool fixed(Inst* i) { return ieee && i->ty == IT_F64 && (i->op == ::Op::FMul || i->op == ::Op::FDiv); }
+  // 68040: an operation rounds once to its format, its exponent range too (the
+  // 68040 manual, 9.7.5)
+  static u32 rounded(u8 ty) { return ty == IT_F32 ? AUX_FS : ty == IT_F64 ? AUX_FD
+                                                                          : 0; }
+  bool fixed(Inst* i) { return ieee && !m040 && i->ty == IT_F64 && (i->op == ::Op::FMul || i->op == ::Op::FDiv); }
   RIVR_NOINLINE u32 two31() {
     u32 c = newV(RC_FP);
     MInst& m = putU(FMOVEI, c, 0x4F000000);
@@ -703,14 +729,16 @@ struct Sel : ISel {
         putMov(v(i), ra);
         prec(put2(ops[(u32)i->op - (u32)::Op::FAdd], v(i), rb), i->ty);
       }
-      round(v(i), i->ty);
+      if (!m040)
+        round(v(i), i->ty);
       break;
     }
     case ::Op::FNeg: putI(FNEG, v(i), reg(a)); break;
     case ::Op::FAbs: putI(FABS, v(i), reg(a)); break;
     case ::Op::FSqrt:
       prec(putI(FSQRT, v(i), reg(a)), i->ty);
-      round(v(i), i->ty);
+      if (!m040)
+        round(v(i), i->ty);
       break;
     case ::Op::FEq:
     case ::Op::FNe:
@@ -733,16 +761,36 @@ struct Sel : ISel {
         put2(FADD, v(i), two31());
         break;
       }
-      putI(FFROMI, v(i), dr(a));
-      if (i->ty == IT_F32)
+      MInst& m = putI(FFROMI, v(i), dr(a));
+      if (i->ty == IT_F32 && m040)
+        m.aux = AUX_FS;
+      else if (i->ty == IT_F32)
         round(v(i), i->ty);
       break;
     }
     // signed words: truncated to an integer, then moved exactly
     case ::Op::FToI: {
       u32 t = newV(RC_FP);
+      bool high = a->ty == IT_F128 && !i->sign;
+      if (m040 && !m060) {
+        u32 ra = reg(a), cr = newV();
+        if (high)
+          putMov(t, ra);
+        MInst m;
+        m.op = high ? FTOIU : FTOIZ;
+        m.nd = high ? 3 : 2;
+        m.nu = 1;
+        m.r[0] = v(i);
+        m.r[1] = cr;
+        m.r[2] = high ? t : ra;
+        m.r[3] = t;
+        put(m);
+        if (high)
+          put2i(EORI, v(i), 0x80000000);
+        break;
+      }
       putI(FINTRZ, t, reg(a));
-      if (a->ty == IT_F128 && !i->sign) {
+      if (high) {
         put2(FSUB, t, two31());
         putI(FTOI, v(i), t);
         put2i(EORI, v(i), 0x80000000);
@@ -752,6 +800,10 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FConv:
+      if (m040 && i->ty != IT_F128) {
+        putI(FMOVER, v(i), reg(a)).aux = rounded(i->ty);
+        break;
+      }
       putMov(v(i), reg(a));
       if (i->ty == IT_F32 || a->ty == IT_F128)
         round(v(i), i->ty);
@@ -816,7 +868,7 @@ struct Sel : ISel {
 
   // bfins of y's low bits, a field of y elsewhere extracted first (bfextu);
   // constants stay andi and ori, as short
-  bool hasInsert() override { return true; }
+  bool hasInsert() override { return m020; }
   bool insertOk(const Insert& r) override { return r.y; }
   // the field of x at lsb into the data register d
   void bfext(u32 d, u32 x, u32 lsb, u32 w, bool sgn) {
@@ -840,6 +892,63 @@ struct Sel : ISel {
       putMov(v(i), d);
   }
 
+  // --- 68000: products and quotients of 16-bit halves ---
+  bool zext16(Inst* x) { return isC(x) ? !((u32)x->imm >> 16) : !(~knownZeroBits(x, 32, true) & 0xffff0000); }
+  bool sext16(Inst* x) {
+    return isC(x)                ? fits16((i32)x->imm)
+           : x->op == ::Op::SExt ? x->imm <= 16
+                                 : (x->op == ::Op::Load && x->sign && x->size <= 2) || !(~knownZeroBits(x, 32, true) & 0xffff8000);
+  }
+  // x's halves exchanged in a new register
+  u32 swapped(u32 x) {
+    u32 t = newV();
+    putMov(t, x);
+    put2i(ROLI, t, 16);
+    return t;
+  }
+  // a b = al bl + (ah bl + al bh) 2^16
+  RIVR_NOINLINE void mulW(Inst* i, Inst* a, Inst* b) {
+    if (zext16(a))
+      std::swap(a, b);
+    bool zb = zext16(b), za = zb && zext16(a), s = !za && sext16(a) && sext16(b);
+    u32 ra = dr(a), rb = dr(b), t = 0;
+    if (!za && !s) {
+      t = swapped(ra);
+      put2(MULUW, t, rb);
+      if (!zb) {
+        u32 u = swapped(rb);
+        put2(MULUW, u, ra);
+        put2(ADD, t, u);
+      }
+      put2i(LSLI, t, 16);
+    }
+    putMov(v(i), ra);
+    put2(s ? MULSW : MULUW, v(i), rb);
+    if (t)
+      put2(ADD, v(i), t);
+  }
+  // the high word: m = al bh + (al bl >> 16) fits a word, m += ah bl leaves a
+  // carry c in X; ah bh + (c:m >> 16)
+  RIVR_NOINLINE void mulHU(Inst* i, Inst* a, Inst* b) {
+    u32 ra = dr(a), rb = dr(b), l = newV(), h = v(i);
+    putMov(l, ra);
+    put2(MULUW, l, rb);
+    put2i(LSRI, l, 16);
+    u32 m = swapped(rb), n = swapped(ra), c = newV(), p = newV();
+    putMov(p, m);
+    put2(MULUW, p, n);
+    put2(MULUW, m, ra);
+    put2(ADD, m, l);
+    put2(MULUW, n, rb);
+    putU(MOVEI, c, 0);
+    put2(ADD, m, n).flags |= MF_VOL;
+    put2(ADDX, c, c);
+    put2(MOVEW, m, c);
+    put2i(ROLI, m, 16);
+    put2(ADD, p, m);
+    putMov(h, p);
+  }
+
   // the outcome of compare c in i's register, as 1 or as a mask
   void setCc(Inst* i, Inst* c, bool mask) {
     u8 cc = cmp(c);
@@ -858,10 +967,11 @@ struct Sel : ISel {
       return;
     }
     // bfextu and bfexts where a shift and a mask or two shifts would extract
+    // (2 clocks of the 68060, its bit fields 6)
     Inst* x;
     u32 lsb, w;
     bool sgn;
-    if (bitField(i, 32, x, lsb, w, sgn) && inReg(x) && lsb + w < 32 && (lsb || (sgn && w != 8 && w != 16))) {
+    if (m020 && !m060 && bitField(i, 32, x, lsb, w, sgn) && inReg(x) && lsb + w < 32 && (lsb || (sgn && w != 8 && w != 16))) {
       u32 d = dataV(i);
       bfext(d, dr(x), lsb, w, sgn);
       if (d != v(i))
@@ -917,7 +1027,9 @@ struct Sel : ISel {
       break;
     case ::Op::SubC: alu(SUBX, OP_COUNT, i, a, b, false, true); break;
     case ::Op::Mul:
-      if (!aluMem(MULSM, i, a, b, true))
+      if (!m020)
+        mulW(i, a, b);
+      else if (!aluMem(MULSM, i, a, b, true))
         alu(MULS, MULSI, i, a, b, true, true);
       break;
     case ::Op::DivS:
@@ -925,12 +1037,25 @@ struct Sel : ISel {
         alu(DIVS, OP_COUNT, i, a, b, false, true);
       break;
     case ::Op::DivU:
-      if (!aluMem(DIVUM, i, a, b, false))
+      if (!m020) {
+        // in the helpers only, whose quotients have 16 bits
+        alu(DIVUW, OP_COUNT, i, a, b, false, true);
+        put2(ZEXTW, v(i), 0).nu = 1;
+      } else if (!aluMem(DIVUM, i, a, b, false))
         alu(DIVU, OP_COUNT, i, a, b, false, true);
       break;
     case ::Op::RemS:
     case ::Op::RemU:
     case ::Op::MulHU: {
+      if (i->op == ::Op::MulHU && (!m020 || m060)) {
+        mulHU(i, a, b);
+        break;
+      }
+      if (!m020) {
+        alu(DIVUW, OP_COUNT, i, a, b, false, true);
+        put2i(LSRI, v(i), 16);
+        break;
+      }
       // two results: the remainder (high product) in r[0], the quotient (low) in r[1]
       u32 rb = dr(b), q = newV();
       copyTo(q, a);
@@ -1044,9 +1169,15 @@ struct Sel : ISel {
       l.sym = _h0;
       MInst ld = mLd(LD32, e, t, 0);
       ld.nu = 2;
+      if (!m020) {
+        u32 s = newV();
+        putMov(s, x);
+        put2i(LSLI, s, 2);
+        x = s;
+      }
       ld.r[2] = x;
       ld.index = 2;
-      ld.shift = 2;
+      ld.shift = m020 ? 2 : 0;
       put(ld);
       MInst& j = putP(JMPX);
       j.nu = 2;
@@ -1097,7 +1228,7 @@ void M68K::isel(IRModule& m, IRFunc& f, MFunc& mf) {
       for (Inst* a : i->args)
         extended |= a->ty == IT_F128;
     }
-  Sel s(m, f, mf, ieee, this->pic, extended);
+  Sel s(m, f, mf, ieee, this->pic && ext & EXT_020, extended, ext);
   s.classify();
   s.run();
 }

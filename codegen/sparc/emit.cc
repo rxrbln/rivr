@@ -4,6 +4,7 @@
 #include "sparc.h"
 #include "codegen/emit.h"
 #include "codegen/frame.h"
+#include "codegen/lockatomic.h"
 
 namespace sparc {
 
@@ -228,44 +229,14 @@ bool SPARC::enableExt(ExtQuery q) {
   "    a * b\n"                       \
   "}\n"                               \
   "fn u64 __muldi3(u64 a, u64 b) { a * b }\n"
-#define SPARC_RMW(name, op)                                     \
-  "fn u32 __atomic_fetch_" name "_4(*u32 p, u32 v, i32 _m) {\n" \
-  "    __rv_sparc_acquire();\n"                                 \
-  "    u32 o = *p;\n"                                           \
-  "    *p = o " op " v;\n"                                      \
-  "    __rv_sparc_release();\n"                                 \
-  "    o\n"                                                     \
-  "}\n"
 // V7 and V8 without compare-and-swap: atomics under a lock of ldstub (the
 // V8 manual, B.7), one for the program; not shared between processes
-#define SPARC_ATOMIC_HELPERS                                                                                                                                    \
-  "u8 __rv_sparc_lock = 0;\n"                                                                                                                                   \
-  "fn u32 __rv_ldstub(*u8 p) {\n"                                                                                                                               \
-  "    u32 r = 0;\n"                                                                                                                                            \
-  "    asm volatile(0xd06a0000 as u32 : \"o0\"(r) : \"o0\"(p) : \"memory\");\n"                                                                                 \
-  "    r\n"                                                                                                                                                     \
-  "}\n"                                                                                                                                                         \
-  "fn __rv_sparc_acquire() {\n"                                                                                                                                 \
-  "    while (__rv_ldstub(&__rv_sparc_lock) != 0) {}\n"                                                                                                         \
-  "}\n"                                                                                                                                                         \
-  "fn __rv_sparc_release() {\n"                                                                                                                                 \
-  "    atomic_fence();\n"                                                                                                                                       \
-  "    __rv_sparc_lock = 0;\n"                                                                                                                                  \
-  "}\n" SPARC_RMW("add", "+") SPARC_RMW("or", "|") SPARC_RMW("and", "&") SPARC_RMW("xor", "^") "fn u32 __atomic_exchange_4(*u32 p, u32 v, i32 _m) {\n"          \
-                                                                                               "    __rv_sparc_acquire();\n"                                    \
-                                                                                               "    u32 o = *p;\n"                                              \
-                                                                                               "    *p = v;\n"                                                  \
-                                                                                               "    __rv_sparc_release();\n"                                    \
-                                                                                               "    o\n"                                                        \
-                                                                                               "}\n"                                                            \
-                                                                                               "fn u32 __sync_val_compare_and_swap_4(*u32 p, u32 e, u32 d) {\n" \
-                                                                                               "    __rv_sparc_acquire();\n"                                    \
-                                                                                               "    u32 o = *p;\n"                                              \
-                                                                                               "    if (o == e)\n"                                              \
-                                                                                               "        *p = d;\n"                                              \
-                                                                                               "    __rv_sparc_release();\n"                                    \
-                                                                                               "    o\n"                                                        \
-                                                                                               "}\n"
+#define SPARC_ATOMIC_HELPERS                                                    \
+  "fn u32 __rv_trylock(*u8 p) {\n"                                              \
+  "    u32 r = 0;\n"                                                            \
+  "    asm volatile(0xd06a0000 as u32 : \"o0\"(r) : \"o0\"(p) : \"memory\");\n" \
+  "    r\n"                                                                     \
+  "}\n" LOCK_ATOMIC_HELPERS
 RuntimeHelpers SPARC::helpers() {
   if (isa9())
     return {};

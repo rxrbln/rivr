@@ -1,5 +1,6 @@
 // flags: -ffp-contract=off -fno-tree-vectorize
 // modes: base obj soft cpu ext
+// not-modes: cpu-+040 cpu-+060
 // Floats wider than their types: i386's x87 keeps values in its 80-bit
 // registers (excess precision, tests/excess.i386.expect) and rounds them
 // where they are stored, converted or cast; other targets and the x87

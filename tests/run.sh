@@ -119,7 +119,9 @@ runner_named() {
 # vabsdub too); without
 # ALL one mainstream model per instruction set (x86-64: the Atom, which
 # peels vector loops for alignment); CPUS names them instead (a remote CPU's:
-# CPUS="e6500/" on a T4240, whose FPU lacks the 970's fsqrt)
+# CPUS="e6500/" on a T4240, whose FPU lacks the 970's fsqrt; m68k's +040 and +060
+# leave out tests of the exponent range: qemu 11.1 rounds fsadd, fdmul, ... to
+# the format's bits only, the 68040 manual's 9.7.4 and 9.7.5 to its range too)
 cpu_models() {
 	[ -n "${CPUS+x}" ] && { echo "$CPUS"; return; }
 	if [ -z "$ALL" ]; then
@@ -127,7 +129,7 @@ cpu_models() {
 		x86-64|x32) echo "atom/" ;;
 		i386) echo "i686/pentium2" ;;
 		ppc) echo "7400/7400" ;;
-		m68k) echo "-fpu/" ;;
+		m68k) echo "-fpu/ -020/m68000 +040/m68040 +060/m68060" ;;
 		ppc64be) echo "970/970" ;;
 		arm64) echo "armv8.2/cortex-a76" ;;
 		arm) echo "armv7/cortex-a9" ;;
@@ -154,7 +156,7 @@ cpu_models() {
 	sparc) echo "ultrasparc/TI-UltraSparc-II,-vis2/qemu-sparc32plus ultrasparc3/Sun-UltraSparc-IIIi/qemu-sparc32plus" ;;
 	sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
 	alpha) echo "ev6/ev6" ;;
-	m68k) echo "-fpu/" ;;
+	m68k) echo "-fpu/ -020/m68000 +040/m68040 +060/m68060" ;;
 	bfin) echo "-wa245-wa371-wa426-wa506/" ;;
 	esac
 }
@@ -492,7 +494,8 @@ run_all() {
 		case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*|*" ${RUN:-native} "*) continue ;; esac
 		[ -n "$MODE" ] && [ -z "$ALL_MODES$ALL" ] && ! sed -n 's,^// modes: *,,p' $t | grep -qw "${MODE%%-*}" && continue
 		# "// not-modes: MODE ..." leaves it out of those, also with ALL_MODES
-		[ -n "$MODE" ] && sed -n 's,^// not-modes: *,,p' $t | grep -qw "${MODE%%-*}" && continue
+		# (MODE as cpu, or as cpu--fpu)
+		case " $(sed -n 's,^// not-modes: *,,p' $t) " in *" ${MODE%%-*} "*|*" ${MODE:--} "*) [ -n "$MODE" ] && continue ;; esac
 		tally run_test $t $n
 	done
 	[ -n "$pending" ] && run_batch

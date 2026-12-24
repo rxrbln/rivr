@@ -1,12 +1,12 @@
 // atomics under contention: processes sharing an anonymous mapping add,
 // exchange and compare-exchange in loops; a spin lock of an exchange guards
-// a plain counter. Locks of the 32-bit targets' 64-bit atomics and SPARC
-// V7's (a lock in each process) are not shared, so 64-bit counters only on
-// 64-bit targets; SH-4's restartable sequences are atomic on its one
-// processor, qemu runs them so in threads only, not in processes; BPF's
-// runner has no processes, Windows no fork
+// a plain counter. Locks of the 32-bit targets' 64-bit atomics, SPARC V7's
+// and the 68000's (a lock in each process) are not shared, so 64-bit
+// counters only on 64-bit targets; SH-4's restartable sequences are atomic
+// on its one processor, qemu runs them so in threads only, not in
+// processes; BPF's runner has no processes, Windows no fork
 // not-on: sparc sh4 avr bfin i860 bpf bpfel bpfeb x86-64-windows i386-windows
-// not-modes: jit
+// not-modes: jit cpu--020
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 

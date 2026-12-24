@@ -185,6 +185,8 @@ struct Target : TargetCost, ObjTarget {
   // enables an optional ISA extension by name ("all" for every one), with
   // the features it brings; false if the target has no such extension
   virtual bool enableExt(ExtQuery q) { return false; }
+  // the extension without which one of --cpu has no effect, if it is not enabled
+  virtual const char* extNeeds(std::string_view name) { return nullptr; }
   bool enableExtTable(ExtQuery q, const ExtEntry* tbl, u32 n, bool allowAll = true);
   void initRegs(u8 cls, const u8* order, u32 nOrder, u32 base, u32 s0, u32 s1, u8 sFree = 0);
   void addRange(u8 cls, u32 lo, u32 hi, bool rev = false, bool alloc = true, i8 saved = 0);

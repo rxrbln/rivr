@@ -6,6 +6,7 @@
 // values, their negations and pseudo-random arguments (any bits, or
 // uniform in [-8, 8])
 // modes: base pic obj ext jit
+// not-modes: cpu-+040 cpu-+060
 import lib.testing;
 
 const isize NSPECIAL = 2 * countof(SP);

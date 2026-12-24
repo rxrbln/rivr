@@ -1,4 +1,4 @@
-// rivr - Motorola 68k target: 68020 with a 68881/68882 FPU, Linux ABI
+// rivr - Motorola 68k target: 68020 with a 68881/68882 FPU or 68000, Linux ABI
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
@@ -72,6 +72,8 @@ const u32 AUX_POST = 1u << 30, AUX_PRE = 1u << 29;
 // aux of FADD to FDIV, FSQRT, FFIX and the memory forms: at double precision in a
 // function at extended precision (M68K::extended)
 const u32 AUX_F64 = 1u << 28;
+// 68040: rounded to single, to double by the instruction itself (fsadd, fdadd)
+const u32 AUX_FS = 1u << 27, AUX_FD = 1u << 26;
 
 inline MInst m2(u16 op, u32 d, u32 s) { return mR(op, d, d, s); }
 inline MInst m2i(u16 op, u32 d, i64 imm) { return ::mI(op, d, d, imm); }
@@ -93,14 +95,26 @@ inline MInst mLd(u16 op, u32 d, u32 base, i64 disp) {
 inline MInst mSt(u16 op, u32 base, u32 val, i64 disp) { return mS(op, base, val, disp); }
 inline MInst mMV(u32 d, u32 s) { return m1(P_MV, d, s); }
 
+// extensions of the 68000, the first two in the baseline
+enum : u32 { EXT_FPU = 1,
+             EXT_020 = 2,
+             EXT_040 = 4,
+             EXT_060 = 8 };
+
 struct M68K : Target {
   M68K();
   // the function has f128 values: at extended precision, but for its calls
   bool extended = false;
+  bool fpuAfter = false;  // "fpu" named before "020"
   u32 spillSize(u8 cls) override { return cls != RC_FP ? 4 : extended ? 12
                                                                       : 8; }
   u32 spillAlign(u8 cls) override { return cls == RC_FP && !extended ? 8 : 4; }
   bool enableExt(ExtQuery q) override;
+  // the 68000 has no coprocessor interface for the FPU
+  const char* extNeeds(std::string_view name) override { return ext & EXT_020 || name == "all" ? nullptr : "020"; }
+  RuntimeHelpers helpers() override;
+  // calls a function in start code: bsr.l, jsr of the 68000
+  void startCall(Obj& o, u32 fn);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   // -mieee: subnormal double products and quotients rounded once
   bool ieee = false;

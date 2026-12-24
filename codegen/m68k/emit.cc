@@ -1,11 +1,12 @@
 // rivr - Motorola 68k frame layout, branch relaxation and binary encoding
-// (68020 with a 68881/68882, after the M68000 Family Programmer's Reference
-// Manual)
+// (68020 with a 68881/68882 or 68000, after the M68000 Family Programmer's
+// Reference Manual)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "m68k.h"
 #include "codegen/emit.h"
 #include "codegen/frame.h"
+#include "codegen/lockatomic.h"
 
 namespace m68k {
 
@@ -33,26 +34,27 @@ M68K::M68K() {
   bigEndian = true;
   is64 = false;
   elfMachine = 4;  // EM_68K
-  // 68020: 32-bit products and quotients, 64-bit products, misaligned
-  // accesses; the 68881 has fsqrt, no fused multiply-add; add and subtract
-  // with the X bit
+  // add and subtract with the X bit, products by those of 16 bits (enableExt:
+  // the 68020's); the 68881 has fsqrt, no fused multiply-add
   // without a vector unit: lanes in integer words
   wordLanes = 6;
-  features = FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_INDEXED | FT_CARRY | FT_CARRY_SIGN | FT_CLZ;
-  // (d8, an, xn.l * 1/2/4/8) and (d16, an)
-  addr.index(15);
+  features = FT_ATOMIC_CALLS | FT_MUL | FT_ROT32 | FT_BSWAP | FT_INDEXED | FT_CARRY | FT_CARRY_SIGN;
+  mulDigits = 4;
+  picObjects = false;
+  // (d8, an, xn.l) and (d16, an)
+  addr.index(1);
   addr.indexDisp = true;
   addr.memOps = true;
   // (an)+ and -(an) by the access size
   addr.post = addr.pre = 0xff;
   elfAbs32 = elfAbsWord = 1;  // R_68K_32
-  elfRelative = 22;           // R_68K_RELATIVE, with pic
   pageSize = 0x2000;          // binutils' maximum page size of m68k
   cc = CC_M68K;
   // GCC leaves narrow results unextended, and as g++ arguments of scoped enums
   abiExt = ABI_EXT_NONE;
-  // the 68881 or 68882 as an extension that --cpu -fpu leaves out (68EC020, 68LC040)
-  baseExts = "fpu";
+  // --cpu -fpu leaves out the 68881 or 68882 (68EC020, 68LC040), -020 both;
+  // +040, +060: code without the instructions those CPUs trap on
+  baseExts = "020,fpu";
   softFloat = true;
   baseAddr = 0x10000000;
   maxAlign = 2;
@@ -241,7 +243,7 @@ void M68K::finalize(MFunc& f) {
   Vec<u8> need;
   if (F)
     computeFrameNeedRegs(f, SP, isaved, &fsaved, need);
-  patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA);
+  patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA | MF_VOL);
   if (!F)
     return;
   // a save of several registers is one instruction with an event per register
@@ -290,8 +292,11 @@ struct Mem {
 };
 
 struct M68kEmitter : Emitter {
-  bool pic;  // globals PC-relative: (bd, PC), (bd, PC, Xn)
-  M68kEmitter(MFunc& fn, Obj& ob, bool p) : Emitter(fn, ob, true), pic(p) {}
+  bool pic;        // globals PC-relative: (bd, PC), (bd, PC, Xn)
+  bool m020;       // else the 68000's addresses and branches
+  bool m060;       // no fscc
+  u32 pushed = 0;  // reachable's register
+  M68kEmitter(MFunc& fn, Obj& ob, bool p, u32 x) : Emitter(fn, ob, true), pic(p), m020(x & EXT_020), m060(x & EXT_060) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BCC || m.op == FBCC; }
@@ -316,7 +321,7 @@ struct M68kEmitter : Emitter {
   // register direct effective addresses
   static u32 eaR(u32 r) { return (isA(r) ? 1u << 3 : 0u) | reg(r); }
 
-  static Mem mem(const MInst& m, u32 at) {
+  Mem mem(const MInst& m, u32 at) {
     Mem x;
     x.disp = m.imm;
     if (m.flags & MF_DATA) {
@@ -328,7 +333,46 @@ struct M68kEmitter : Emitter {
       x.index = (i32)m.r[m.index];
       x.scale = m.shift;
     }
+    reachable(x, m);
     return x;
+  }
+  // an address the 68000 lacks modes for (displacements above 16 bits, 8 with
+  // an index) in a register m does not use, pushed and popped around m
+  RIVR_NOINLINE void reachable(Mem& x, const MInst& m) {
+    if (m020 || (x.index < 0 ? x.data || fits16(x.disp) : !x.data && fits8(x.disp)))
+      return;
+    u32 t = A0;
+    for (u32 k = 0; k < (u32)m.nd + m.nu; k++)
+      if (m.r[k] == t) {
+        t++;
+        k = ~0u;
+      }
+    b16(0x2F08 | reg(t));  // move.l t, -(sp)
+    if (x.data) {
+      b16(0x41F9 | reg(t) << 9);  // lea abs.l, t
+      reloc(REL_ABS32, RS_DATA, x.sym, x.disp);
+      b32(0);
+    } else {
+      b16(0x2040 | reg(t) << 9 | eaR((u32)x.base));  // movea.l base, t; adda.l #disp, t
+      b16(0xD1FC | reg(t) << 9);
+      b32((u32)x.disp + (x.base == (i32)SP ? 4 : 0));
+    }
+    x.data = false;
+    x.base = (i32)t;
+    x.disp = 0;
+    pushed = t;
+  }
+  // a branch, call or address beyond 16 bits: block b of the function
+  RIVR_NOINLINE void abs(u32 op, i64 to) {
+    b16(op);
+    reloc(REL_ABS32, RS_FUNC, f.index, to);
+    b32(0);
+  }
+  // d's low byte sign extended
+  void extb(u32 d) {
+    if (!m020)
+      b16(0x4880 | d);  // ext.w
+    b16(m020 ? 0x49C0 | d : 0x48C0 | d);
   }
   // the mode and register field
   RIVR_NOINLINE u32 ea(const Mem& x) {
@@ -630,17 +674,26 @@ struct M68kEmitter : Emitter {
   }
 
   void encode(const MInst& m, u8 reach, i64 here) override {
+    encodeOp(m, reach, here);
+    if (pushed)
+      b16(0x205F | reg(pushed) << 9);  // movea.l (sp)+, An
+    pushed = 0;
+  }
+  void encodeOp(const MInst& m, u8 reach, i64 here) {
     if (m.aux & AUX_F64 && ((m.op >= FADD && m.op <= FDIV) || m.op == FSQRT || m.op == FFIX || (m.op >= FADDM && m.op <= FDIVM))) {
       MInst x = m;
       x.aux &= ~AUX_F64;
       fpcr(0x80);
-      encode(x, reach, here);
+      encodeOp(x, reach, here);
       fpcr(0);
       return;
     }
     u32 d = m.r[0], a = m.r[1], s = m.r[2];
     if (u8 ef = ops[m.op].fmt) {
       u32 op = ops[m.op].base;
+      // fsadd, fdadd, ...: of the operation $xx $4x and $4x + 4, fssqrt $41
+      if ((ef == 6 || ef == 7 || ef == 11) && m.aux & (AUX_FS | AUX_FD))
+        op = (m.op == FSQRT ? 1 : op) | (m.aux & AUX_FD ? 0x44 : 0x40);
       switch (ef) {
       case 1: b16(op | d); break;
       case 2:
@@ -682,7 +735,13 @@ struct M68kEmitter : Emitter {
         b16(op | (m.op == BFINS ? d : a));
         b16((m.op == BFINS ? s : d) << 12 | ((u32)m.imm & 31) << 6 | ((u32)m.imm >> 8 & 31));
         break;
-      case 15: b16(op | eaR(d)); break;
+      case 15:
+        if (!m020 && isA(d)) {  // cmpa.w #0
+          b16(0xB0FC | reg(d) << 9);
+          b16(0);
+        } else
+          b16(op | eaR(d));
+        break;
       case 16: {
         bool st = (op & 0x2000) != 0;
         Mem x = mem(m, st ? 0 : 1);
@@ -717,6 +776,7 @@ struct M68kEmitter : Emitter {
       b32(k);
       break;
     }
+    case EXTB: extb(d); break;
     case BSWAP16:
       b16(0xE158 | d);
       b16(0x0280 | d);
@@ -762,7 +822,7 @@ struct M68kEmitter : Emitter {
     }
     case SCC:
       b16(0x50C0 | (u32)m.imm << 8 | d);
-      b16(0x49C0 | d);
+      extb(d);
       if (!m.aux)
         b16(0x4480 | d);
       break;  // scc, extb.l, neg.l
@@ -775,6 +835,10 @@ struct M68kEmitter : Emitter {
       else if (reach == 1) {
         b16(0x6000 | cc << 8);
         b16((u32)dd);
+      } else if (!m020) {
+        if (cc != CT)
+          b16(0x6006 | (cc ^ 1) << 8);
+        abs(0x4EF9, dest(m));  // jmp
       } else {
         b16(0x60FF | cc << 8);
         b32((u32)dd);
@@ -794,6 +858,13 @@ struct M68kEmitter : Emitter {
     }
     case MOVEI: movei(d, m.imm); break;
     case LEA: {
+      // the 68000's far ones without an index in d itself
+      if (!m020 && !m.index && !(m.flags & MF_DATA) && !fits16(m.imm)) {
+        if (d != a)
+          b16(0x2040 | reg(d) << 9 | eaR(a));
+        addImm(d, m.imm);
+        break;
+      }
       Mem x = mem(m, 1);
       // a constant step of the register itself
       if (!x.data && x.index < 0 && x.base == (i32)d && fits16(x.disp)) {
@@ -838,7 +909,7 @@ struct M68kEmitter : Emitter {
       b16(sz | d << 9 | ea(x));
       ext(x);
       if (m.op == LD8S)
-        b16(0x49C0 | d);
+        extb(d);
       else if (m.op == LD16S)
         b16(0x48C0 | d);
       break;
@@ -862,7 +933,8 @@ struct M68kEmitter : Emitter {
     case STI32: {
       Mem x = mem(m, 0);
       u32 k = m.op - STI8, v = m.aux;
-      if (!v) {
+      // the 68000's clr reads first
+      if (!v && (m020 || !(m.flags & MF_VOL))) {
         b16(0x4200 | k << 6 | ea(x));
         ext(x);
         break;
@@ -920,6 +992,13 @@ struct M68kEmitter : Emitter {
     case FFIX: ffix(m); break;
     // fscc.b, extb.l, neg.l
     case FSCC:
+      if (m060) {  // moveq #1, fbcc.w over moveq #0
+        b16(0x7001 | d << 9);
+        b16(0xF280 | (u32)m.imm);
+        b16(4);
+        b16(0x7000 | d << 9);
+        break;
+      }
       b16(0xF240 | d);
       b16((u32)m.imm);
       b16(0x49C0 | d);
@@ -927,8 +1006,26 @@ struct M68kEmitter : Emitter {
       break;
     case FFROMI:
       b16(0xF200 | a);
-      b16(0x4000 | reg(d) << 7);
-      break;  // fmove.l Ds, fpd
+      b16(0x4000 | reg(d) << 7 | (m.aux & AUX_FS ? 0x40 : 0));
+      break;  // fmove.l, fsmove.l Ds, fpd
+    case FTOIZ:
+    case FTOIU: {
+      u32 x = m.r[2];
+      b16(0xF200 | a);
+      b16(0xB000);  // fmove.l fpcr, Dt
+      if (m.op == FTOIU) {
+        fpcr(0x20);  // toward minus infinity
+        b16(0xF23C);
+        b16(0x4400 | reg(x) << 7 | 0x28);
+        b32(0x4F000000);  // fsub.s #2^31
+      } else
+        fpcr(0x10);  // toward zero
+      b16(0xF200 | d);
+      b16(0x6000 | reg(x) << 7);
+      b16(0xF200 | a);
+      b16(0x9000);
+      break;
+    }
     case FTOI:
       b16(0xF200 | d);
       b16(0x6000 | reg(a) << 7);
@@ -964,6 +1061,10 @@ struct M68kEmitter : Emitter {
       break;
     // lea (bd32, pc), An: the extension word is the PC
     case LEAB:
+      if (!m020) {
+        abs(0x41F9 | reg(d) << 9, dest(m));
+        break;
+      }
       b16(0x41FB | reg(d) << 9);
       b16(0x0170);
       b32((u32)(dest(m) - (here + 2)));
@@ -977,6 +1078,7 @@ struct M68kEmitter : Emitter {
       Mem x;
       x.base = SP;
       x.disp = m.imm;
+      reachable(x, m);
       b16((m.op == MOVEM_ST ? 0x48C0u : 0x4CC0u) | ea(x));
       b16(m.aux);
       ext(x);
@@ -1084,13 +1186,13 @@ struct M68kEmitter : Emitter {
       b32(0);
       break;
     case P_CALL:
-      b16(0x61FF);  // bsr.l
-      reloc(REL_PC32, RS_FUNC, m.sym);
+      b16(m020 ? 0x61FF : 0x4EB9);  // bsr.l, jsr
+      reloc(m020 ? REL_PC32 : REL_ABS32, RS_FUNC, m.sym);
       b32(0);
       break;
     case P_TAIL:
-      b16(0x60FF);  // bra.l
-      reloc(REL_PC32, RS_FUNC, m.sym);
+      b16(m020 ? 0x60FF : 0x4EF9);  // bra.l, jmp
+      reloc(m020 ? REL_PC32 : REL_ABS32, RS_FUNC, m.sym);
       b32(0);
       break;
     case P_CALLR: b16(0x4E90 | reg(d)); break;  // jsr (An)
@@ -1104,18 +1206,107 @@ struct M68kEmitter : Emitter {
 }  // namespace
 
 bool M68K::enableExt(ExtQuery q) {
-  static const ExtEntry exts[] = {{"fpu", 1, FT_FSQRT | FT_FDIV}};
+  // 68020: 32-bit products and quotients, 64-bit products, bit fields, cas,
+  // misaligned accesses, scaled indexes, 32-bit displacements and branches;
+  // cas of a misaligned word traps on a 68060
+  static const ExtEntry exts[] = {
+      {"020", EXT_020, FT_ATOMIC | FT_ATOMIC_NARROW | FT_DIV | FT_REM | FT_MISALIGNED | FT_CLZ},
+      {"fpu", EXT_FPU, FT_FSQRT | FT_FDIV},
+      {"040", EXT_040, 0},
+      {"060", EXT_040 | EXT_060, 0},
+  };
+  // the FPU comes with a later "020"
+  if (q.name == "fpu" && !(ext & EXT_020))
+    return fpuAfter = true;
   bool hit = enableExtTable(q, exts, countof(exts));
-  if (!q.names && (ext & 1)) {
+  if (ext & EXT_020) {
+    if (fpuAfter) {
+      fpuAfter = false;
+      enableExt({"fpu"});
+    }
+    features &= ~(u64)FT_ATOMIC_CALLS;
+    // muls.l: 20 clocks of the 68040, 43 of the 68020, 2 of the 68060
+    mulDigits = ext & EXT_060 ? 0 : 3;
+    addr.index(15);
+    elfRelative = 22;  // R_68K_RELATIVE, with pic
+    picObjects = true;
+  }
+  if (ext & EXT_FPU) {
     softFloat = false;
     longDouble = RF_M68K;
   }
   return hit;
 }
 
+// 68000: quotients of 32 bits by divu.w, which the divisions of these helpers
+// are (each quotient below 2^16). A divisor above 16 bits and the dividend
+// shifted to it, the divisor rounded up, give a quotient at most 3 too small.
+// Atomics are for one processor, under a lock of bset, one instruction
+RuntimeHelpers M68K::helpers() {
+  if (ext & EXT_020)
+    return {};
+  return {RH_DIV, R"RIVR(
+fn u32 __udivsi3(u32 a, u32 b) {
+    if b < 0x10000 {
+        u32 d = b & 0xffff, h = a >> 16, q = 0;
+        if h != 0 {
+            q = h / d;
+            h -= (q & 0xffff) * d;
+        }
+        return q << 16 | (h << 16 | a & 0xffff) / d;
+    }
+    u32 n = a, d = b;
+    if d > 0xffffff {
+        n >>= 8;
+        d >>= 8;
+    }
+    while d >= 0xffff {
+        n >>= 1;
+        d >>= 1;
+    }
+    u32 q = n / (d + 1), r = a - (q & 0xffff) * b;
+    while r >= b {
+        r -= b;
+        q += 1;
+    }
+    q
+}
+fn u32 __umodsi3(u32 a, u32 b) {
+    if b < 0x10000 {
+        u32 d = b & 0xffff, h = a >> 16;
+        if (h != 0)
+            h = h % d;
+        return (h << 16 | a & 0xffff) % d;
+    }
+    a - (__udivsi3(a, b) & 0xffff) * b
+}
+fn i32 __divsi3(i32 a, i32 b) {
+    u32 q = __udivsi3(if (a < 0) 0 - a as u32 else a as u32, if (b < 0) 0 - b as u32 else b as u32);
+    if ((a ^ b) < 0) (0 - q) as i32 else q as i32
+}
+fn i32 __modsi3(i32 a, i32 b) {
+    u32 r = __umodsi3(if (a < 0) 0 - a as u32 else a as u32, if (b < 0) 0 - b as u32 else b as u32);
+    if (a < 0) (0 - r) as i32 else r as i32
+}
+fn u32 __rv_trylock(*u8 p) {
+    u32 r = 0;
+    asm volatile(0x08d0 as u16, 7 as u16, 0x56c0 as u16 : "d0"(r) : "a0"(p) : "cc", "memory");
+    r & 0xff
+}
+)RIVR" LOCK_ATOMIC_HELPERS};
+}
+
 void M68K::emit(MFunc& f, Obj& o) {
-  M68kEmitter e(f, o, pic);
+  bool m020 = ext & EXT_020;
+  M68kEmitter e(f, o, pic && m020, ext);
   e.run();
+}
+
+void M68K::startCall(Obj& o, u32 fn) {
+  bool rel = ext & EXT_020;
+  putN(o.text, rel ? 0x61FF : 0x4EB9, 2, true);
+  o.relocs.push(Reloc{o.text.n, (u16)(rel ? REL_PC32 : REL_ABS32), RS_FUNC, fn, 0});
+  putN(o.text, 0, 4, true);
 }
 
 // the FPCR at double precision, rounding to nearest; argc (the word at
@@ -1135,10 +1326,7 @@ void M68K::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     w(0x2F2F);
     w(4);  // move.l 4(sp), -(sp): argc
   }
-  w(0x61FF);
-  o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, 0});
-  w(0);
-  w(0);
+  startCall(o, mainIdx);
   if (mainTy == IT_I64)
     w(0x2001);  // move.l d1, d0
   if (mainTy == IT_VOID)

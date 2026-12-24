@@ -23,7 +23,7 @@ OP(SUBX,       "subx",       4,  0x9180)  // d, d, s: addx.l, subx.l of data reg
 OP(NEGX,       "negx",       1,  0x4080)  // d, d: negx.l, 0 - d - X
 OP(NEG,        "neg",        1,  0x4480)
 OP(NOT,        "not",        1,  0x4680)
-OP(EXTB,       "extb",       1,  0x49C0)
+OP(EXTB,       "extb")
 OP(EXTW,       "ext",        1,  0x48C0)
 OP(ZEXTB,      "zextb",      13, 0x00ff)
 OP(ZEXTW,      "zextw",      13, 0xffff)  // d, d: neg.l, not.l, extb.l, ext.l, and.l #$ff / #$ffff
@@ -51,6 +51,11 @@ OP(BFFFO,      "bfffo",      14, 0xEDC0)  // the first set bit's offset, 32 if n
 OP(DIVSL,      "divsl",      12, 0x0841)
 OP(DIVUL,      "divul",      12, 0x0041)  // r, q, q, s: remainder and quotient of q / s
 OP(MULUL,      "mulul",      12, 0x0401)  // h, l, l, s: the 64-bit unsigned product l * s
+// 68000: words of data registers, d, d, s
+OP(MULUW,      "mulu.w",     4,  0xC0C0)
+OP(MULSW,      "muls.w",     4,  0xC1C0)  // the products of the low halves
+OP(DIVUW,      "divu.w",     4,  0x80C0)  // d / s: the remainder and the quotient in the halves
+OP(MOVEW,      "move.w",     4,  0x3000)  // the low half of d
 OP(CMP,        "cmp",        9,  0xB080)
 OP(CMPI,       "cmpi")
 OP(TST,        "tst",        15, 0x4A80)  // a, b / a, imm / a: the flags of a - b
@@ -89,12 +94,15 @@ OP(FABS,       "fabs",       7,  0x18)
 OP(FSQRT,      "fsqrt",      7,  0x04)
 OP(FINTRZ,     "fintrz",     7,  0x03)  // d, s
 OP(FRND,       "frnd")  // d, d, SP: rounded to imm bytes (4, 8) through slot sym
+OP(FMOVER,     "fmove.r",    7,  0x00)  // d, s: a move that rounds to AUX_FS or AUX_FD (68040)
 OP(FFIX,       "ffix")  // d, d, b: -mieee double d = a op b rounded once (slot sym: d, a); aux = product
 OP(FCMP,       "fcmp",       7,  0x38)  // a, b
 OP(FBCC,       "fbcc")
 OP(FSCC,       "fscc")  // FBCC imm = predicate, sym = block / FSCC d, imm
 OP(FFROMI,     "ffromi")
 OP(FTOI,       "ftoi")  // fp d from data s (fmove.l), data d from fp s
+OP(FTOIZ,      "ftoiz")  // d, t, s: truncated without fintrz, the FPCR kept in t
+OP(FTOIU,      "ftoiu")  // d, t, x, x: f128 x - 2^31 rounded down
 OP(TRAP,       "trap",       8,  0x4E40, OF_IMP)  // trap #0; aux = arguments
 OP(ATOMIC_RMW, "atomic.rmw", 0,  0,      OF_IMP)  // fixed A0=ptr, D1=val -> D0=old, clobbers D2; imm=subOp (FENCE_OP: nop only)
 OP(ATOMIC_CAS, "atomic.cas", 0,  0,      OF_IMP)  // fixed A0=ptr, D0=exp, D1=des -> D0=old (68020 cas.l)

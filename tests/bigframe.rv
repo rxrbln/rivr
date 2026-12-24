@@ -1,3 +1,4 @@
+// modes: cpu
 fn i64 touch(*u8 p, isize n) {
     i64 s = 0;
     isize i = 0;
