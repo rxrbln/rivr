@@ -1,0 +1,58 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// integers wider than the type's significand stay as fild loads them on the
+// x87 (no store and load that rounds: one fild, one operation from memory);
+// stores and a cast of the converted value to its type round
+// ir-target: i386
+// ir-only: scaled narrow
+// asm-count: 4 x87.m
+i64 vn;
+f64 stored;
+f32 stored32;
+
+fn i64 r(i64 n) {
+    vn = n;
+    vn
+}
+
+pub fn f64 scaled(i64 x) {
+    x as f64 * 3.0
+}
+
+pub fn f32 narrow(i32 x) {
+    x as f32 * 3.0
+}
+
+pub fn keep(i64 x) {
+    stored = x as f64;
+    stored32 = x as i32 as f32;
+}
+
+pub fn f64 rounded(i64 x) {
+    x as f64 as f64 - 9007199254740992.0
+}
+
+pub fn f32 rounded32(i32 x) {
+    x as f32 as f32 - 16777216.0
+}
+
+pub fn f64 unsigned(u64 x) {
+    x as f64 as f64 - 18446744073709549568.0
+}
+
+fn isize main() {
+    if (scaled(r(-5)) != -15.0 || narrow(r(7) as i32) != 21.0)
+        return 1;
+    keep(r(9007199254740993));
+    if (stored != 9007199254740992.0)
+        return 2;
+    keep(r(16777217));
+    if (stored32 != 16777216.0)
+        return 3;
+    if (rounded(r(9007199254740993)) != 0.0 || rounded32(r(16777217) as i32) != 0.0)
+        return 4;
+    if (unsigned(r(-1025) as u64) != 0.0)
+        return 5;
+    0
+}

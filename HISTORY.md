@@ -4937,10 +4937,14 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   to integers switch to truncation). A value rounds to its type where the
   program observes it: stores of its type (`fst` rounds to the
   destination format; globals, arrays, fields, arguments on the stack,
-  bit casts through memory), conversions with `as` (to `f32`; to `f64`
-  unless the operand holds no more than its type: a load, constant,
-  argument or conversion; to integers `fistp` truncates the extended
-  value) and `as` to the same type (the library's rounding points; Intel
+  bit casts through memory), conversions with `as` between floats (to
+  `f32`; to `f64` unless the operand holds no more than its type: a load,
+  constant, argument, or an integer of at most 53 bits; to integers
+  `fistp` truncates the extended value; integers convert by `fild`
+  without a rounding store since December 2026, so an `i64` as `f64` and
+  an `i32` as `f32` keep all their bits as other results do,
+  `tests/opt/x87int.rv`) and `as` to the same type (the library's
+  rounding points; Intel
   SDM vol. 1, chapter 8: the precision control applies to the arithmetic,
   `fst` rounds to the destination format). Comparisons, `min`, `max`, `sqrt`,
   negation and selects take the extended values, results return in
@@ -5013,8 +5017,8 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   conversion. `i64` to floats: the words to the slot, `fild qword`
   (exact, the 64-bit significand holds every `i64`; from memory where
   both words are loads of one place), the result rounded once by the
-  store to its type (`fstp`, `fld` or the load into SSE), also in the
-  default mode (a conversion's result is of its type). `u64` adds 2^64
+  store to its type under `-mieee` (`fstp`, `fld`) and on the way into
+  an SSE register; by default it keeps its 64 bits. `u64` adds 2^64
   where its top bit is set, an `f32` operand its mask selects (`sar`,
   `and` 0x5F800000, a store beside the words, `fadd dword`): exact at
   64-bit precision. Under `-mieee` a caller may have set 53 bits, where

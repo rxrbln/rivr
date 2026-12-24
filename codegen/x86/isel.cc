@@ -5095,9 +5095,9 @@ struct Sel : ISel {
     case ::Op::Const:
     case ::Op::Arg:
     case ::Op::Load:
-    case ::Op::IToF:
     case ::Op::FConv:
     case ::Op::Bitcast: return true;
+    case ::Op::IToF: return a->args.n == 1 && a->ty != IT_F32;
     default: return false;
     }
   }
@@ -5179,7 +5179,8 @@ struct Sel : ISel {
   // (fild is exact); unsigned ones get 2^64 added where the top bit is set
   // (the f32 constant by that bit's mask, beside them), exact at 64-bit
   // precision, which f32 and f128 results switch to under -mieee (from 53
-  // bits, an f32 sum would round twice); one rounding by the store to the type
+  // bits, an f32 sum would round twice); one rounding by the store to the
+  // type under -mieee, else where the value is stored or converted
   RIVR_NOINLINE void itof64(Inst* i) {
     bool u = !i->sign, p64 = u && ieee && i->ty != IT_F64;
     u32 t = newV(RC_X87);
@@ -5214,12 +5215,12 @@ struct Sel : ISel {
       cwRestore();
     done64(i, t);
   }
-  // i's x87 value t in i's type: rounded by a store
+  // i's x87 value t in i's type
   RIVR_NOINLINE void done64(Inst* i, u32 t) {
     if (sseF(i->ty))
       xfer(v(i), t, i->ty);
     else
-      round(i, t);
+      result(i, t);
   }
   // d = the x87 value of kind k that the folded load l reads
   RIVR_NOINLINE void xldMem(u32 d, Inst* l, u32 k) {
@@ -5569,12 +5570,12 @@ struct Sel : ISel {
       put2(eq ? AND : OR, v(i), y);
       break;
     }
-    // fild is exact, an f32 result rounds through memory
+    // fild is exact, an f32 result has excess bits
     case ::Op::IToF: {
-      u32 t = f32 ? newV(RC_X87) : v(i);
+      u32 t = f32 && ieee ? newV(RC_X87) : v(i);
       ild(t, reg(a), i->sign);
       if (f32)
-        round(i, t);
+        result(i, t);
       break;
     }
     // a cast rounds to its type (also to the same one) where the value may be wider

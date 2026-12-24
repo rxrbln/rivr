@@ -1,6 +1,7 @@
 /* absolute values: no library is linked
    Copyright (C) 2026 René Rebe <rene@exactco.de>
    SPDX-License-Identifier: GPL-2.0-only */
+// flags-i386: -mieee
 #include "rt.h"
 
 static int sad(const unsigned char* a, const unsigned char* b, int n) {
