@@ -1,0 +1,45 @@
+// flags: -w
+// -g changes no code: unused variables leave debug markers on values that
+// fold away, their removal must not make simplify() look at the users again
+import std;
+
+volatile u64 seed = 128;
+
+struct Rec {
+    i16 tag;
+    [8]u32 a, b;
+}
+
+Rec rec;
+const [4]i32 table = [6, 0x7fffffff, 9, 851787];
+u32 word = 0;
+bool off = false;
+
+fn Rec make(u64 x) {
+    Rec r;
+    r
+}
+
+fn i8 loops(i32 p0, f32 p1, i32 p2) {
+    u64 h = 199614;
+    for (isize i = 0; i < (((((126208 as u32) & 0xff) | (((126208 as u32) >> 16) & 0xff00) |
+            ((word & 0xff00) << 8)) as i8) & 7) as isize && i < 3; i += 1)
+        for (isize j = 0; j < (((false && off) as i32) & 7) as isize && j < 6; j += 1)
+            [64]u64 unused;
+    h as i8
+}
+
+fn i32 calls(u64 p0, i64 p1) {
+    u64 h = 141301575193296;
+    isize k = 1;
+    i8 v = loops(256 ^ table[k], -25.0 as f32 + (0x176 & 3) as f32, 256);
+    (h ^ (h >> 38)) as i32
+}
+
+fn isize main() {
+    u64 x = seed;
+    rec = make(x + 1);
+    u64 r = calls(x, 0) as u64;
+    printf("%d\n", r as i32);
+    0
+}

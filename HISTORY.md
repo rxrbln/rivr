@@ -791,7 +791,9 @@ Working end to end on all targets:
   instructions for sqlite3.c, now it runs on 1.69 million: 2.7% fewer
   instructions for the whole compile, with the same code in all but five
   of 1,567 images of the test programs. The selector's own walk over known
-  zero bits is gone, it asks the optimizer's (`knownZeroBits`).
+  zero bits is gone, it asks the optimizer's (`knownZeroBits`). A debug
+  marker that goes marks nothing, or `-g` would change what is looked at
+  (`tests/opt/debugmarks.rv`).
 - The walks over the dominator tree (`cse`, `walkLoads`,
   `dominatingConditions`) share `Opt::domWalk`, without a stack; the passes
   over all loops share `Opt::LoopWalk`, which keeps the dominators current by
