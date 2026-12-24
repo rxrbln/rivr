@@ -2336,7 +2336,9 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
   }
   CStruct* savedCls = curClass;
   curClass = d;
-  u8 curAccess = d->isClass ? 2 : 0;  // 0=public, 1=protected, 2=private
+  u8& curAccess = d->scope->access;  // 0=public, 1=protected, 2=private
+  curAccess = d->isClass ? 2 : 0;
+  SaveVal<Vec<LateAccess>*> sl(lateAccess, nullptr);
   d->pack = packHere();
   expect(T_LBRACE);
 
@@ -2770,7 +2772,6 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         e->cnst = dc.cnst;
         e->var = gv;
         e->loc = dc.loc;
-        e->privateOf = curAccess == 2 ? d : nullptr;
         d->scope->setEnt(dc.name, e);
         u32 initMark = cxxGlobalInits.n, varMark = cxxGlobalInitVars.n;
         if (accept(T_ASSIGN) || k() == T_LBRACE) {
@@ -3065,6 +3066,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
     at = savedAt;
   }
   curClass = savedCls;
+  curAccess = 0;
 }
 
 // to the end of a friend declaration that declares nothing here, for d's list
@@ -4481,6 +4483,8 @@ void CParser::cxxUsingName(Vec<Stmt*>* out, const Loc& l) {
           }
         }
       } else {
+        if (dst->isClass)
+          e = A.make<Ent>(*e);
         dst->setEnt(nm, e);
         if (dst == globalNs) {
           if (names.n <= nm)
@@ -4491,6 +4495,8 @@ void CParser::cxxUsingName(Vec<Stmt*>* out, const Loc& l) {
       }
     }
     if (t) {
+      if (dst->isClass)
+        t = A.make<Ent>(*t);
       dst->setTag(nm, t);
       if (dst == globalNs) {
         if (tags.n <= nm)

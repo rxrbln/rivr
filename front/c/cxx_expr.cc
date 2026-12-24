@@ -873,11 +873,9 @@ Expr* CParser::unaryExpr() {
   return postfix(primary());
 }
 
-// [class.access]: may the member `name` of the class `of`, named as one of `in`, be
-// used here? Friends are known by their names, so more may than should
-void CParser::cxxCheckAccess(const CStruct* in, const CStruct* of, u8 access, Sym name, const Loc& l) {
-  if (!access)
-    return;
+// [class.access]: may a member of the class `of`, named as one of `in`, be used here?
+// Friends are known by their names, so more may than should
+bool CParser::cxxMayUse(const CStruct* in, const CStruct* of, u8 access) {
   auto has = [](const Vec<Sym>& v, Sym s) {
     for (Sym x : v)
       if (x == s)
@@ -897,12 +895,6 @@ void CParser::cxxCheckAccess(const CStruct* in, const CStruct* of, u8 access, Sy
     scan(scan, in);
     return hit;
   };
-  auto published = [&](auto& self, const CStruct* c) -> bool {
-    bool hit = has(c->usingNames, name);
-    for (u32 k = 0; k < c->cxxBases.n && !hit; k++)
-      hit = self(self, c->cxxBases[k].base);
-    return hit;
-  };
   auto allowed = [&](const CStruct* c) {
     const CxxScope* sc = c ? c->scope : nullptr;
     for (; sc; sc = sc->parent)
@@ -910,8 +902,64 @@ void CParser::cxxCheckAccess(const CStruct* in, const CStruct* of, u8 access, Sy
         return true;
     return false;
   };
-  if (allowed(curClass) || (curCxxFn && (allowed(curCxxFn->owner) || allowed(curCxxFn->friendClass) || befriended(curCxxFn->name))) || published(published, in))
+  return !access || allowed(curClass) ||
+         (curCxxFn && (allowed(curCxxFn->owner) || allowed(curCxxFn->friendClass) || befriended(curCxxFn->name)));
+}
+
+// is `base` an accessible base class of c, on any path?
+bool CParser::cxxOpenBase(const CStruct* c, const CStruct* base) {
+  for (const CStruct::BaseSub& b : c->cxxBases)
+    if ((b.base == base || cxxOpenBase(b.base, base)) && cxxMayUse(c, c, b.access))
+      return true;
+  return c == base;
+}
+
+void CParser::cxxCheckBase(const CStruct* c, const CStruct* base, const Loc& l) {
+  if (!cxxOpenBase(c, base))
+    cError(l, "'%s' is an inaccessible base class of '%s'", S(base->name), S(c->name));
+}
+
+// T(args) or T{args}, the name of the type te in the next `after` tokens
+Expr* CParser::cxxConstructExpr(const Ent* te, u32 after, const Loc& l) {
+  if (te->access)
+    cxxCheckAccess(te->memberOf, te->memberOf, te->access, peek(after - 1).s, l);
+  const bool braced = k(after) == T_LBRACE;
+  CStruct* cs = te->ty->plain()->kind == Type::Struct ? (CStruct*)te->ty->plain()->sd : nullptr;
+  if (cs)
+    needComplete(te->ty->plain(), l);
+  at += after;
+  if (braced && (cs ? !cs->hasUserCtor : te->ty->plain()->kind == Type::Array))
+    return cxxTempAggregate(te->ty, l);
+  at++;
+  const u16 end = braced ? T_RBRACE : T_RPAREN;
+  Vec<Expr*> args;
+  cxxParseArgList(args, nullptr, nullptr, end);
+  expect(end);
+  if (cs)
+    return cxxTempConstruct(cs, args, l, braced);
+  return args.n ? prvalue(args[0], te->ty) : zero(te->ty, l);
+}
+
+void CParser::cxxCheckLate(const Vec<LateAccess>& late, CStruct* owner) {
+  SaveVal<CStruct*> sc(curClass, owner ? owner : curClass);
+  for (const LateAccess& a : late)
+    cxxCheckAccess(a.e->memberOf, a.e->memberOf, a.e->access, a.name, a.loc);
+}
+
+void CParser::cxxCheckAccess(const CStruct* in, const CStruct* of, u8 access, Sym name, const Loc& l) {
+  auto published = [&](auto& self, const CStruct* c) -> bool {
+    bool hit = false;
+    for (Sym s : c->usingNames)
+      hit |= s == name;
+    for (u32 k = 0; k < c->cxxBases.n && !hit; k++)
+      hit = self(self, c->cxxBases[k].base);
+    return hit;
+  };
+  const bool open = in == of || cxxOpenBase(in, of);
+  if ((open && cxxMayUse(in, of, access)) || published(published, in))
     return;
+  if (!access || !open)
+    cError(l, "'%s' is a member of '%s', an inaccessible base class of '%s'", S(name), S(of->name), S(in->name));
   cError(l, "'%s' is a %s member of '%s'", S(name), access == 1 ? "protected" : "private", S(of->name));
 }
 
@@ -1915,24 +1963,8 @@ Expr* CParser::primary() {
     if (peekScopePrefix(0, qsc, nextOff)) {
       u32 after = 0;
       if (Ent* te = cxxLookupTypeAt(0, &after)) {
-        if (k(after) == T_LPAREN || k(after) == T_LBRACE) {
-          bool braced = k(after) == T_LBRACE;
-          if (te->ty->plain()->kind == Type::Struct)
-            needComplete(te->ty->plain(), l);
-          if (braced && (te->ty->plain()->kind == Type::Array ||
-                         (te->ty->plain()->kind == Type::Struct && !((CStruct*)te->ty->plain()->sd)->hasUserCtor))) {
-            at += after;
-            return cxxTempAggregate(te->ty, l);
-          }
-          at += after + 1;
-          u16 endTok = braced ? T_RBRACE : T_RPAREN;
-          Vec<Expr*> args;
-          cxxParseArgList(args, nullptr, nullptr, endTok);
-          expect(endTok);
-          if (te->ty->plain()->kind == Type::Struct)
-            return cxxTempConstruct((CStruct*)te->ty->plain()->sd, args, l, braced);
-          return args.n ? prvalue(args[0], te->ty) : zero(te->ty, l);
-        }
+        if (k(after) == T_LPAREN || k(after) == T_LBRACE)
+          return cxxConstructExpr(te, after, l);
       }
       at += nextOff;
       acceptKey(K_template);
@@ -2045,24 +2077,8 @@ Expr* CParser::primary() {
             ve->k != Ent::AliasTmpl)
           shadowedByVal = true;
       }
-      if (!shadowedByVal && (k(after) == T_LPAREN || k(after) == T_LBRACE)) {
-        bool braced = k(after) == T_LBRACE;
-        if (te->ty->plain()->kind == Type::Struct)
-          needComplete(te->ty->plain(), l);
-        if (braced && (te->ty->plain()->kind == Type::Array ||
-                       (te->ty->plain()->kind == Type::Struct && !((CStruct*)te->ty->plain()->sd)->hasUserCtor))) {
-          at += after;
-          return cxxTempAggregate(te->ty, l);
-        }
-        at += after + 1;
-        u16 endTok = braced ? T_RBRACE : T_RPAREN;
-        Vec<Expr*> args;
-        cxxParseArgList(args, nullptr, nullptr, endTok);
-        expect(endTok);
-        if (te->ty->plain()->kind == Type::Struct)
-          return cxxTempConstruct((CStruct*)te->ty->plain()->sd, args, l, braced);
-        return args.n ? prvalue(args[0], te->ty) : zero(te->ty, l);
-      }
+      if (!shadowedByVal && (k(after) == T_LPAREN || k(after) == T_LBRACE))
+        return cxxConstructExpr(te, after, l);
     }
   }
   if (Expr* b = cxxPrimaryBuiltin(l))
@@ -2666,6 +2682,7 @@ Expr* CParser::cxxBindRef(Expr* arg, Type* targetTy, bool isConstRef, Vec<Stmt*>
     }
     if (from->kind == Type::Struct && targetTy->kind == Type::Struct) {
       if (isBaseOf((CStruct*)targetTy->sd, (CStruct*)from->sd)) {
+        cxxCheckBase((CStruct*)from->sd, (CStruct*)targetTy->sd, l);
         if (isRvalRef)
           cError(l, "cannot bind rvalue reference to lvalue");
         if (!isConstRef && arg->cConst)
@@ -2678,6 +2695,7 @@ Expr* CParser::cxxBindRef(Expr* arg, Type* targetTy, bool isConstRef, Vec<Stmt*>
     cError(l, "cannot bind non-const reference to rvalue");
   if (from->kind == Type::Struct && targetTy->kind == Type::Struct && from != targetTy) {
     if (isBaseOf((CStruct*)targetTy->sd, (CStruct*)from->sd)) {
+      cxxCheckBase((CStruct*)from->sd, (CStruct*)targetTy->sd, l);
       Expr* dp = cxxBindRef(arg, from, isConstRef, pre, l, isRvalRef, extendLife);
       return cxxToBase(dp, (CStruct*)targetTy->sd, l);
     }

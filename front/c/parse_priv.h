@@ -351,6 +351,7 @@ struct CxxScope {
   bool isAnon = false;
   bool isInline = false;
   bool internal = false;  // a class that no other file can name
+  u8 access = 0;          // of the members declared now
   u64 localId = 0;        // of a local enumeration
   mutable u32 visitGen = 0;
   CxxScope* parent = nullptr;
@@ -364,8 +365,8 @@ struct CxxScope {
   Ent* findTag(Sym s) const { return tags.find(s); }
   CxxScope* findSubNs(Sym s) const { return subNs.find(s); }
   // pos: the token that declares e in a namespace
-  void setEnt(Sym s, Ent* e, u32 pos = 0) { set(entries, s, e, pos); }
-  void setTag(Sym s, Ent* e, u32 pos = 0) { set(tags, s, e, pos); }
+  inline void setEnt(Sym s, Ent* e, u32 pos = 0);
+  inline void setTag(Sym s, Ent* e, u32 pos = 0);
   static void set(SymMap<Ent*>& m, Sym s, Ent* e, u32 pos);
   void setSubNs(Sym s, CxxScope* ns) { subNs.set(s, ns); }
 };
@@ -609,12 +610,13 @@ struct Ent {
   bool isBinding = false;  // a structured binding: isRef, but of the type itself
   bool isTmplParam = false;
   u8 tag = 0;
-  const CStruct* privateOf = nullptr;  // of a private static data member: its class
-  enum : u8 { HOOK_WEAK = 4,           // a C function: declared weak in this file
-              HOOK_DEFINED = 8 };      // and defined in it
-  u8 hooks = 0;                        // 1 = constructor, 2 = destructor, and these
-  u8 rank = 0;                         // C, as Expr::cRank
-  i64 val = 0;                         // a Tag: ENUM_AHEAD for an enum not yet defined
+  u8 access = 0;  // of a member of memberOf that is no function: 1 protected, 2 private
+  const CStruct* memberOf = nullptr;
+  enum : u8 { HOOK_WEAK = 4,       // a C function: declared weak in this file
+              HOOK_DEFINED = 8 };  // and defined in it
+  u8 hooks = 0;                    // 1 = constructor, 2 = destructor, and these
+  u8 rank = 0;                     // C, as Expr::cRank
+  i64 val = 0;                     // a Tag: ENUM_AHEAD for an enum not yet defined
   Var* var = nullptr;
   Extern* stat = nullptr;  // of a file's static object
   Func* fn = nullptr;
@@ -633,6 +635,16 @@ struct Ent {
   u32 pos = 0;         // the token that first declares it in a namespace, 0: visible everywhere
   Loc loc;
 };
+inline void CxxScope::setEnt(Sym s, Ent* e, u32 pos) {
+  if (isClass && e->k != Ent::Overload && e->k != Ent::Func_)
+    e->access = access, e->memberOf = cls;
+  set(entries, s, e, pos);
+}
+inline void CxxScope::setTag(Sym s, Ent* e, u32 pos) {
+  if (isClass)
+    e->access = access, e->memberOf = cls;
+  set(tags, s, e, pos);
+}
 inline void CxxScope::set(SymMap<Ent*>& m, Sym s, Ent* e, u32 pos) {
   const Ent* old = pos ? m.find(s) : nullptr;
   if (old && old != e)
@@ -3865,7 +3877,19 @@ struct CParser : ConstHooks {
   };
   FieldAt cxxFieldAt(CStruct* d, Sym s) const;
   void cxxFriendName(CStruct* d);
+  Expr* cxxConstructExpr(const Ent* te, u32 after, const Loc& l);
+  bool cxxMayUse(const CStruct* in, const CStruct* of, u8 access);
+  bool cxxOpenBase(const CStruct* c, const CStruct* base);
+  void cxxCheckBase(const CStruct* c, const CStruct* base, const Loc& l);
   void cxxCheckAccess(const CStruct* in, const CStruct* of, u8 access, Sym name, const Loc& l);
+  // the type names before a declarator are checked in the scope of what it declares ([class.access]/6)
+  struct LateAccess {
+    const Ent* e;
+    Sym name;
+    Loc loc;
+  };
+  Vec<LateAccess>* lateAccess = nullptr;
+  void cxxCheckLate(const Vec<LateAccess>& late, CStruct* owner);
   const Member_* cxxFindField(CStruct* d, Sym s, u64& outOff) const {
     FieldAt f = cxxFieldAt(d, s);
     outOff = f.off + f.at.off + (f.at.virt ? cxxVbaseOff(d, f.at.virt) : 0);

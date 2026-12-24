@@ -686,7 +686,7 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
     static constexpr struct {
       std::string_view s;
       u32 bytes;
-    } modes[] = {{"QI", 1}, {"byte", 1}, {"HI", 2}, {"SI", 4}, {"DI", 8}, {"TI", 16}};
+    } modes[] = {{"QI", 1}, {"byte", 1}, {"HI", 2}, {"SI", 4}, {"DI", 8}, {"TI", 16}, {"TC", 32}};
     std::string_view m = S(ident("a mode"));
     if (m.size() > 4 && m.substr(0, 2) == "__" && m.substr(m.size() - 2) == "__")
       m = m.substr(2, m.size() - 4);
@@ -765,7 +765,11 @@ void CParser::transparentUnion(Type* t, const Loc& l) {
 
 // t with the attributes of a typedef
 Type* CParser::typedefType(Type* t, const Spec& sp, const Loc& l) {
-  if (sp.mode) {
+  if (sp.mode == 32) {  // glibc's name of the complex _Float128
+    if (!complexElemOf(t->plain()))
+      cError(l, "the mode 'TC' needs a complex type");
+    t = complexType(tfloat128, l);
+  } else if (sp.mode) {
     if (!t->isInt())
       cError(l, "the attribute 'mode' needs an integer type");
     bool sg = t->plain()->sign;
@@ -1105,6 +1109,13 @@ void CParser::specifiers(Spec& sp) {
             ty = types.tvoid;
             at += after - 1;
             continue;
+          }
+          if (e->access) {
+            const Sym s = peek(after - 1).s;
+            if (lateAccess)
+              lateAccess->push(LateAccess{e, s, loc()});
+            else
+              cxxCheckAccess(e->memberOf, e->memberOf, e->access, s, loc());
           }
           ty = e->ty;
           if (e->k == Ent::Typedef) {
@@ -2536,8 +2547,11 @@ Expr* CParser::converted(Expr* e, Type* want, bool expl) {
     return num(fval(e).trunc(), t, e->loc);
   if (cxx && t->kind == Type::Ptr && f->kind == Type::Ptr && t->elem->plain()->kind == Type::Struct && f->elem->plain()->kind == Type::Struct) {
     CStruct *to = (CStruct*)t->elem->plain()->sd, *from = (CStruct*)f->elem->plain()->sd;
-    if (to != from && isBaseOf(to, from))
+    if (to != from && isBaseOf(to, from)) {
+      if (!expl)
+        cxxCheckBase(from, to, e->loc);
       return cxxToBase(e, to, e->loc, true);
+    }
     if (expl && to != from && isBaseOf(from, to))
       return cxxToDerived(e, to, e->loc, true);
   }
@@ -2556,6 +2570,7 @@ Expr* CParser::converted(Expr* e, Type* want, bool expl) {
       return cast(complexPart(e, fe, false, e->loc), t);
   }
   if (cxx && t->kind == Type::Struct && f->kind == Type::Struct && isBaseOf((CStruct*)t->sd, (CStruct*)f->sd)) {
+    cxxCheckBase((CStruct*)f->sd, (CStruct*)t->sd, e->loc);
     if (isLval(e))
       return deref(cxxToBase(addrOf(e, types.ptr(f)), (CStruct*)t->sd, e->loc), e->loc);
     Vec<Stmt*> pre;
@@ -3741,8 +3756,8 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
 }
 
 Expr* CParser::use(Ent* e, Sym s, const Loc& l) {
-  if (e->privateOf)
-    cxxCheckAccess(e->privateOf, e->privateOf, 2, s, l);
+  if (e->access)
+    cxxCheckAccess(e->memberOf, e->memberOf, e->access, s, l);
   Expr* x = useOf(e, s, l);
   if (cxx)
     cxxNames(x, e);
@@ -5122,7 +5137,11 @@ void CParser::declaration(Vec<Stmt*>* out) {
     at = ctorSave;
   }
   Spec sp = leadAttr;
-  specifiers(sp);
+  Vec<LateAccess> late;
+  {
+    SaveVal<Vec<LateAccess>*> sl(lateAccess, cxx && !out ? &late : nullptr);
+    specifiers(sp);
+  }
   if (inExternCDecl && !out && !sp.store)
     sp.store = K_extern;
   if (accept(T_SEMI))
@@ -5169,6 +5188,8 @@ void CParser::declaration(Vec<Stmt*>* out) {
     d.attrs = &dsp;
     d.oldStyle = first && !out && !cxx && !c23;
     declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
+    if (first && late.n)
+      cxxCheckLate(late, d.qualScope ? d.qualScope->cls : nullptr);
     if (!d.name)
       cError(d.loc, "expected a name, found '%s'", S(peek().s));
     if (d.params.n && !d.params[0].ty) {

@@ -2095,6 +2095,10 @@ Working end to end on all targets:
   of their class are found by the position of their name, constants in template
   arguments and nested requirements are evaluated in unevaluated operands too,
   and `template <class T> void (*f(T))(int)` is a function template.
+- C++: access control (2026-12-24, [class.access]) covers types, enumerators
+  and base classes: a scope's entry keeps the access its class declares it
+  with, the type names before a declarator are checked in the scope of what it
+  declares, and conversions other than casts need an accessible base class.
 - Profiles that cost speed (2026-12-24): bzip2 for i386 executed 4.5% more
   instructions with `-fprofile-use` than without. Causes and changes:
   - A block that never ran has weight 0, which `blockFreqs` read as "no
