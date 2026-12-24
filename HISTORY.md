@@ -778,6 +778,9 @@ Working end to end on all targets:
   the CFG epoch instead of a flag per pass. The tables of the three walks stay
   apart: a hash with undo, lists by alias class and facts by value have only
   the marks in common. Same code, 0.3% less work for `sqlite3.c`.
+- `irCopyRegion` copies a region's blocks with their edges and the phis at its
+  exits for the unroller, loop versions and the copies of a join; each had its
+  own. The inliner's copy between functions stays (its hooks differ).
 - Not done: final values of counted recurrences (Wolfe, PLDI 1992). 23 of the
   6,489 loops of bzip2, Lua, PCRE2, SQLite and zstd only step values, and most
   of those double one until it is large enough; loops without any result are

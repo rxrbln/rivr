@@ -45,6 +45,60 @@ Inst* irCloneInst(IRFunc* f, Inst* i, Block* b, const Vec<Block*>* bm, bool push
     b->insts.push(c);
   return c;
 }
+void irCopyRegion(IRFunc* f, const Vec<Block*>& body, const Vec<Block*>& cb, Vec<Inst*>& map, Block* H, Inst* stop) {
+  Vec<i32> at;
+  at.assign(f->blocks.n, -1);
+  for (u32 q = 0; q < body.n; q++)
+    at[body[q]->id] = (i32)q;
+  auto copyOf = [&](Block* b) { return b->id < at.n && at[b->id] >= 0 ? cb[at[b->id]] : nullptr; };
+  auto mapped = [&](Inst* a) { return a->id < map.n && map[a->id] ? map[a->id] : a; };
+  Vec<Inst*> xs;
+  Vec<u32> end;
+  if (map.n < f->nextId)
+    map.resize(f->nextId);
+  for (u32 q = 0; q < body.n; q++) {
+    for (Inst* x : body[q]->insts)
+      if (!x->dead && x != stop && !(body[q] == H && x->op == Op::Phi && map[x->id])) {
+        Inst* c = irCloneInst(f, x, cb[q], nullptr, true);
+        map.resize(f->nextId);
+        map[x->id] = c;
+        xs.push(x);
+      }
+    end.push(xs.n);
+  }
+  for (u32 q = 0, n = 0; q < body.n; q++) {
+    Block *b = body[q], *d = cb[q];
+    for (; n < end[q]; n++) {
+      Inst* c = map[xs[n]->id];
+      for (Inst* a : xs[n]->args)
+        addArg(c, mapped(a));
+      if (hasTgt(c->op))
+        for (Block*& t : c->tgt)
+          if (t && copyOf(t))
+            t = copyOf(t);
+    }
+    if (b != H)
+      for (Block* p : b->preds)
+        d->preds.push(copyOf(p));
+    if (stop && b == stop->bb)
+      continue;
+    for (u32 e = 0; e < b->succs.n; e++) {
+      Block* s = b->succs[e];
+      bool seen = copyOf(s) != nullptr;
+      d->succs.push(seen ? copyOf(s) : s);
+      for (u32 k = 0; k < e; k++)
+        seen |= b->succs[k] == s;
+      for (u32 k = 0, np = s->preds.n; k < np && !seen; k++) {
+        if (s->preds[k] != b)
+          continue;
+        s->preds.push(d);
+        for (Inst* x : s->insts)
+          if (!x->dead && x->op == Op::Phi)
+            addArg(x, mapped(x->args[k]));
+      }
+    }
+  }
+}
 
 template <class T>
 static inline void trimVec(Vec<T>& v, u32 maxBytes = 65536) {

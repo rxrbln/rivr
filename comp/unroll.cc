@@ -582,10 +582,9 @@ struct Unroller {
     accPhis.resize(hphis.n);
     accFin.resize(hphis.n);
     Vec<Block*> cb;
-    Vec<u32> idx;
-    idx.resize(f->blocks.n);
-    for (u32 q = 0; q < body.n; q++)
-      idx[body[q]->id] = q;
+    u32 latch = 0;
+    while (body[latch] != L)
+      latch++;
     auto mapped = [&](Inst* a) { return inLoop(a) && a->id < map.n && map[a->id] ? map[a->id] : a; };
     Block *H0 = nullptr, *prevL = nullptr, *firstCb = nullptr;
     Inst* u = nullptr;
@@ -647,34 +646,7 @@ struct Unroller {
       }
       if (!exact && !j && !down && !iExit)
         u = make(H0, Op::Phi, IT_W);
-      for (u32 b = 0; b < body.n; b++)
-        for (Inst* x : body[b]->insts) {
-          if (x->dead || (body[b] == H && x->op == Op::Phi) || x == lt0)
-            continue;
-          Inst* c = clone(x, cb[b]);
-          map.resize(f->nextId);
-          map[x->id] = c;
-        }
-      for (u32 b = 0; b < body.n; b++) {
-        Block* o = body[b];
-        for (Inst* x : o->insts) {
-          if (x->dead || (o == H && x->op == Op::Phi) || x == lt0)
-            continue;
-          Inst* c = map[x->id];
-          for (Inst* a : x->args)
-            addArg(c, mapped(a));
-          if (hasTgt(c->op))
-            for (u32 t = 0; t < countof(c->tgt); t++)
-              if (c->tgt[t])
-                c->tgt[t] = cb[idx[c->tgt[t]->id]];
-        }
-        if (o != H)
-          for (Block* p : o->preds)
-            cb[b]->preds.push(cb[idx[p->id]]);
-        if (o != L)
-          for (Block* s : o->succs)
-            cb[b]->succs.push(cb[idx[s->id]]);
-      }
+      irCopyRegion(f, body, cb, map, H, lt0);
       for (u32 q = 0; q < hphis.n; q++)
         if (redOp[q] != Op::Const)
           accFin[q].push(mapped(hphis[q]->args[lk]));
@@ -682,7 +654,7 @@ struct Unroller {
         firstCb = cb[0];
       else if (prevL)
         br(prevL, cb[0]);
-      prevL = cb[idx[L->id]];
+      prevL = cb[latch];
     }
     if (exact) {
       br(L, firstCb);

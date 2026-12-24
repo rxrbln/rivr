@@ -1147,6 +1147,10 @@ Inst* irEmitBr(IRFunc* f, Block* from, Block* to, const Loc& loc);
 Inst* irEmitCondBr(IRFunc* f, Block* from, Inst* cond, Block* t, Block* e, const Loc& loc);
 Block* irBlockAfter(IRFunc* f, Block* after, const Block* like = nullptr);
 Inst* irCloneInst(IRFunc* f, Inst* i, Block* b, const Vec<Block*>* bm = nullptr, bool push = false);
+// the blocks of body copied to cb with the edges among them and those that leave (whose phis take
+// the copies' values), map: the copies by id. Phis of H with an entry in map are not copied, nor
+// stop and its edges; the edges into H's copy are the caller's
+void irCopyRegion(IRFunc* f, const Vec<Block*>& body, const Vec<Block*>& cb, Vec<Inst*>& map, Block* H, Inst* stop = nullptr);
 void releaseBody(IRFunc* f);
 // detaches u from its operands
 void dropArgs(Inst* u);

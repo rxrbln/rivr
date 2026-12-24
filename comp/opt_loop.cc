@@ -1515,8 +1515,6 @@ RIVR_NOINLINE bool Opt::splitTrips() {
         return false;
   }
   Vec<Block*> region;
-  Vec<i32> at;
-  at.assign(f->blocks.n, -1);
   u32 ops = 0;
   for (Block* b : rpo) {
     if (!dominates(J, b))
@@ -1534,7 +1532,6 @@ RIVR_NOINLINE bool Opt::splitTrips() {
         return false;
       ops += i->op != Op::Phi && !isC(i);
     }
-    at[b->id] = (i32)region.n;
     region.push(b);
   }
   if (ops * (J->preds.n - 1) > MAXINSTS)
@@ -1546,46 +1543,10 @@ RIVR_NOINLINE bool Opt::splitTrips() {
     map.resize(f->nextId);
     for (u32 r = 0; r < region.n; r++)
       copy.push(f->newBlock(region[r]));
-    auto mapped = [&](Inst* x) { return x->id < map.n && map[x->id] ? map[x->id] : x; };
-    auto in = [&](Block* b) { return b->id < at.n && at[b->id] >= 0; };
-    for (u32 r = 0; r < region.n; r++)
-      for (Inst* i : region[r]->insts) {
-        if (i->dead)
-          continue;
-        Inst* c = !r && i->op == Op::Phi ? i->args.back() : clone(i, copy[r]);
-        map[i->id] = c;
-      }
-    for (u32 r = 0; r < region.n; r++) {
-      Block *b = region[r], *d = copy[r];
-      for (Inst* i : b->insts) {
-        if (i->dead || (!r && i->op == Op::Phi))
-          continue;
-        Inst* c = map[i->id];
-        for (Inst* a : i->args)
-          addArg(c, mapped(a));
-        if (hasTgt(c->op))
-          for (Block*& x : c->tgt)
-            if (x && in(x))
-              x = copy[(u32)at[x->id]];
-      }
-      if (r)
-        for (Block* p : b->preds)
-          d->preds.push(copy[(u32)at[p->id]]);
-      for (Block* x : b->succs) {
-        if (in(x)) {
-          d->succs.push(copy[(u32)at[x->id]]);
-          continue;
-        }
-        d->succs.push(x);
-        u32 k = 0;
-        while (x->preds[k] != b)
-          k++;
-        x->preds.push(d);
-        for (Inst* i : x->insts)
-          if (!i->dead && i->op == Op::Phi)
-            addArg(i, mapped(i->args[k]));
-      }
-    }
+    for (Inst* i : J->insts)
+      if (!i->dead && i->op == Op::Phi)
+        map[i->id] = i->args.back();
+    irCopyRegion(f, region, copy, map, J);
     moveEdge(f, from, J, copy[0]);
   }
   changed = true;
@@ -3978,75 +3939,40 @@ RIVR_NOINLINE void Opt::cloneLoop(const Vec<Block*>& body, Block* H, u32 pk, Blo
     cb.push(after = blockAfter(after, body[q]));
   for (u32 k = 0; k < f->blocks.n; k++)
     f->blocks[k]->id = k;
-  Vec<i32> idx;
-  idx.assign(f->blocks.n, -1);
+  Vec<u8> skip;
+  skip.resize(f->blocks.n);
   for (u32 q = 0; q < body.n; q++)
-    idx[body[q]->id] = (i32)q;
-  auto copyOf = [&](Block* b) { return idx[b->id] >= 0 ? cb[idx[b->id]] : nullptr; };
+    skip[body[q]->id] = skip[cb[q]->id] = 1;
   Vec<Inst*> map, out;
-  for (u32 q = 0; q < body.n; q++)
-    for (Inst* x : body[q]->insts)
+  for (Block* b : body)
+    for (Inst* x : b->insts)
       if (!x->dead) {
-        Inst* y = clone(x, cb[q]);
-        map.resize(f->nextId);
-        map[x->id] = y;
         bool outside = false;
         for (Inst* u : x->users)
-          outside |= u->op != Op::DbgValue && idx[u->bb->id] < 0;
+          outside |= u->op != Op::DbgValue && !skip[u->bb->id];
         if (outside)
           out.push(x);
         else
           for (u32 q = x->users.n; q-- > 0;)
-            if (x->users[q]->op == Op::DbgValue && idx[x->users[q]->bb->id] < 0)
+            if (x->users[q]->op == Op::DbgValue && !skip[x->users[q]->bb->id])
               dropArgs(x->users[q]);
       }
-  auto mapped = [&](Inst* a) { return a->id < map.n && map[a->id] ? map[a->id] : a; };
-  for (u32 q = 0; q < body.n; q++) {
-    Block *b = body[q], *c = cb[q];
-    for (Inst* x : b->insts)
-      if (!x->dead) {
-        Inst* y = map[x->id];
-        for (Inst* a : x->args)
-          addArg(y, mapped(a));
-        if (hasTgt(y->op))
-          for (u32 t = 0; t < countof(y->tgt); t++)
-            if (y->tgt[t] && copyOf(y->tgt[t]))
-              y->tgt[t] = copyOf(y->tgt[t]);
-      }
-    for (u32 k = 0; k < b->preds.n; k++)
-      c->preds.push(b == H && k == pk ? P2 : copyOf(b->preds[k]));
-    for (u32 e = 0; e < b->succs.n; e++) {
-      Block* s = b->succs[e];
-      c->succs.push(copyOf(s) ? copyOf(s) : s);
-      bool seen = false;
-      for (u32 d = 0; d < e; d++)
-        seen |= b->succs[d] == s;
-      if (copyOf(s) || seen)
-        continue;
-      // an exit: its phis take the copy's values on the copy's edges
-      for (u32 k = 0, n = s->preds.n; k < n; k++) {
-        if (s->preds[k] != b)
-          continue;
-        s->preds.push(c);
-        for (Inst* x : s->insts)
-          if (!x->dead && x->op == Op::Phi)
-            addArg(x, mapped(x->args[k]));
-      }
-    }
-  }
-  P2->term()->tgt[0] = copyOf(H);
-  P2->succs.push(copyOf(H));
+  irCopyRegion(f, body, cb, map, H);
+  auto copyOf = [&](Block* b) {
+    u32 q = 0;
+    while (body[q] != b)
+      q++;
+    return cb[q];
+  };
+  Block* H2 = copyOf(H);
+  for (u32 k = 0; k < H->preds.n; k++)
+    H2->preds.push(k == pk ? P2 : copyOf(H->preds[k]));
+  P2->term()->tgt[0] = H2;
+  P2->succs.push(H2);
   if (out.n) {
     Repair r(*this);
-    Vec<u8> skip;
-    for (u32 i = 0; i < out.n; i++) {
-      Inst* x = out[i];
+    for (Inst* x : out) {
       r.reset(x->ty);
-      if (!i) {
-        skip.resize(f->blocks.n);
-        for (u32 q = 0; q < body.n; q++)
-          skip[body[q]->id] = skip[cb[q]->id] = 1;
-      }
       r.dead = x;
       r.define(x->bb, x);
       r.define(map[x->id]->bb, map[x->id]);
