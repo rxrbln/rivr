@@ -960,7 +960,7 @@ RIVR_NOINLINE bool Opt::memoryAt(KnownMem& km) {
 // A loop whose exit evaluation decides, from the values entering it,
 // within a budget of iterations and instructions, runs those iterations
 // as straight code: each iteration's path through the loop is copied with
-// its branches decided (GCC's loop_niter_by_eval, generalized to paths).
+// its branches decided.
 // The SSA repair joins the copies' values for uses after the loop. A loop
 // whose branches read constant data (an interpreter of it, as printf of
 // its format) is unfolded by its static control as in partial evaluation
@@ -1891,8 +1891,7 @@ void splitCriticalEdges(IRModule& m, IRFunc* f) {
 
 // A header of two nested loops (the inner one's preheader empty) has
 // back edges that pass a phi its own value: those are the inner loop's,
-// the other edges get a header of their own, the outer loop's (LLVM's
-// LoopSimplify, separateNestedLoop). The inner loop's own headers may
+// the other edges get a header of their own, the outer loop's. The inner loop's own headers may
 // pass it on through phis not yet simplified.
 RIVR_NOINLINE bool Opt::passes(Inst* v, Inst* x, u32 depth) {
   if (v == x)
@@ -1945,12 +1944,7 @@ RIVR_NOINLINE bool Opt::separateNested(Block* H) {
 }
 
 bool Opt::rotateLoops() {
-  if (!hasLoops())
-    return false;
-  Vec<Block*> heads, orig;
-  for (Block* b : loopHeaders)
-    heads.push(b);
-  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
+  Vec<Block*> heads = loopHeads(), orig;
   bool fresh = true, any = false, haveOrig = false;
   auto saveOrig = [&]() {
     if (haveOrig)
@@ -2014,8 +2008,7 @@ bool Opt::rotateLoops() {
 
 // --- address induction variables: strength reduction (Allen, Cocke and
 // Kennedy, "Reduction of Operator Strength", 1981) by the target's
-// address modes and costs (LLVM's LoopStrengthReduce, its formulae
-// reduced to the choices below), linear function test replacement and
+// address modes and costs, linear function test replacement and
 // the placement of the steps ---
 RIVR_NOINLINE Inst* Opt::make(Op op, Inst* a, Inst* b, Block* bb, const Loc& loc) {
   return f->newInst(op, IT_W, bb, loc, a, b);
@@ -2153,6 +2146,25 @@ u32 Opt::exactLog2(i64 m) {
   while ((1ll << s) < m)
     s++;
   return s;
+}
+
+// the loop headers in the order of their blocks
+Vec<Block*> Opt::loopHeads() {
+  Vec<Block*> heads;
+  if (hasLoops())
+    for (Block* b : loopHeaders)
+      heads.push(b);
+  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
+  return heads;
+}
+bool Opt::LoopWalk::next(Loop& L) {
+  while (k < heads.n) {
+    O.dominators();
+    Block* H = heads[k++];
+    if (O.order[H->id] >= 0 && O.loopAt(H, L))
+      return true;
+  }
+  return false;
 }
 
 RIVR_NOINLINE bool Opt::loopAt(Block* H, Loop& L) {
@@ -3202,7 +3214,7 @@ RIVR_NOINLINE static bool pickIVPlan(Opt& O, const Opt::Loop& L, Inst* iv, Inst*
                                      Vec<Inst*>& syms, u32& bestMask, bool& bestScaled, bool& bestRw) {
   for (Opt::Group& g : gs)
     O.costs(g, L, c, sr, x->bb, gs, T);
-  // exit values (LLVM IndVarSimplify's rewriteLoopExitValues): the
+  // exit values: the
   // uses of iv and x after the loop, phis of exit edges leaving the
   // loop or others, become (q - b) >> s of a pointer q = b + iv << s
   // of the loop, so iv may die
@@ -3344,7 +3356,7 @@ RIVR_NOINLINE static bool pickIVPlan(Opt& O, const Opt::Loop& L, Inst* iv, Inst*
         regs -= !rw;
       else
         cost++;
-      // then fewer multiplications in the loop (LLVM's NumIVMuls), where
+      // then fewer multiplications in the loop, where
       // a pointer is no spill candidate (more than 8 registers)
       u32 muls = 0;
       for (i64 e : ms)
@@ -3562,14 +3574,8 @@ struct IVWork {
 // The loops change in rounds: one induction variable of each loop of
 // separate nests, then the function is cleaned up once for all of them.
 bool Opt::reduceIVs() {
-  if (!hasLoops())
-    return false;
-  Vec<Block*> heads;
-  for (Block* b : loopHeaders)
-    heads.push(b);
-  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
   Vec<IVWork> work;
-  for (Block* b : heads)
+  for (Block* b : loopHeads())
     work.add().H = b;
   bool any = false;
   Loop L;
@@ -3657,26 +3663,18 @@ bool Opt::reduceIVs() {
 }
 
 // Linear function test replacement (Cocke and Kennedy, "An algorithm
-// for reduction of operator strength", CACM 1977; LLVM's IndVarSimplify
-// linearFunctionTestReplace): a counter i that is only stepped by +-1
+// for reduction of operator strength", CACM 1977): a counter i that is only stepped by +-1
 // and tested against an invariant n (x < n, or n < x down), entered only
 // where i0 < n (n < i0) holds, leaves at x == n; another induction
 // variable q stepped by +-2^k in a block before the test then leaves at
 // q0 +- ((n - i0) << k), and the test becomes y != that for q's step y.
 // Exact for k = 0; for k > 0 an access at q on every iteration keeps
-// its values in one object (fewer than 2^(w-k) steps; as LLVM's inbounds)
+// its values in one object (fewer than 2^(w-k) steps)
 bool Opt::lftr() {
-  if (!hasLoops())
-    return false;
   bool any = false;
-  Vec<Block*> heads;
-  for (Block* b : loopHeaders)
-    heads.push(b);
-  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
   Loop L;
-  for (Block* H : heads) {
-    if (!loopAt(H, L))
-      continue;
+  for (LoopWalk w(*this); w.next(L);) {
+    Block* H = L.H;
     for (Inst* iv : H->insts) {
       if (iv->op != Op::Phi)
         break;
@@ -4569,8 +4567,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
           all &= G || L.in[x->id] || dominates(i->bb, b);
       sure |= all;
     }
-    // affine accesses of every iteration, at most 8 checks (LLVM's
-    // runtime-memory-check-threshold)
+    // affine accesses of every iteration, at most 8 checks
     u32 j = 0;
     Vec<Inst*> st;
     for (u32 k = p.c0; k < chk.n; k++) {
@@ -4715,31 +4712,12 @@ RIVR_NOINLINE Block* Opt::promotedCopy(Block* H, Inst*& enter) {
 }
 
 bool Opt::promoteLoops() {
-  if (!hasLoops())
-    return false;
-  Vec<Block*> heads;
-  for (Block* b : loopHeaders)
-    if (b->preds.n >= 2)
-      heads.push(b);
-  if (!heads.n)
-    return false;
-  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
-  bool any = false, fresh = true, escFresh = false;
+  bool any = false;
   Loop L;
-  for (Block* H : heads) {
-    if (!fresh)
-      dominators();
-    fresh = true;
-    if (order[H->id] < 0 || !loopAt(H, L))
-      continue;
-    if (!escFresh) {
-      slotEscapeAnalysis();
-      escFresh = true;
-    }
-    if (!promoteLoop(L))
-      continue;
-    any = changed = true;
-    fresh = false;
+  for (LoopWalk w(*this); w.next(L);) {
+    slotEscapeAnalysis();
+    if (promoteLoop(L))
+      any = changed = true;
   }
   return any;
 }
@@ -4750,30 +4728,13 @@ bool Opt::promoteLoops() {
 // the loop and on exit edges; sound when every may-write barrier is killed
 // by an exact store in the same block, profitable when flushes < stores.
 bool Opt::sinkLoopStores() {
-  if (f->hasEh || !hasLoops())
+  if (f->hasEh)
     return false;
-  Vec<Block*> heads;
-  for (Block* b : loopHeaders)
-    if (b->preds.n >= 2)
-      heads.push(b);
-  if (!heads.n)
-    return false;
-  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
-  bool any = false, fresh = true, escFresh = false;
+  bool any = false;
   Loop L;
-  for (u32 hi = 0; hi < heads.n; hi++) {
-    Block* H = heads[hi];
-    if (!fresh) {
-      dominators();
-      fresh = true;
-      escFresh = false;
-    }
-    if (order[H->id] < 0 || !loopAt(H, L))
-      continue;
-    if (!escFresh) {
-      slotEscapeAnalysis();
-      escFresh = true;
-    }
+  for (LoopWalk w(*this); w.next(L);) {
+    Block* H = L.H;
+    slotEscapeAnalysis();
     const Vec<Block*>& body = L.blocks;
     bool inner = !hasInnerLoop(*this, L);
     for (Block* b : body)
@@ -4952,8 +4913,7 @@ bool Opt::sinkLoopStores() {
         L.P = splitEdge(H, L.pk);
       promoteIn(body, L.P, X, sz, ty, tc, aux, &isFlush, packed);
       any = changed = true;
-      fresh = false;
-      hi--;
+      w.k--;  // it again
       break;
     }
   }
@@ -5321,30 +5281,14 @@ RIVR_NOINLINE bool Opt::replaceRefs(Loop& L, const u32* budget) {
 }
 
 bool Opt::replaceArrayRefs() {
-  if (!hasLoops())
-    return false;
-  Vec<Block*> heads;
-  for (Block* b : loopHeaders)
-    heads.push(b);
-  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
-  bool any = false, fresh = true, escDone = false;
+  bool any = false;
   Loop L;
   // the carried values per loop: at most a third of the registers of their class
   u32 budget[2] = {std::max(1u, M.addr.intRegs / 3u), std::max(1u, M.addr.fpRegs / 3u)};
-  for (Block* H : heads) {
-    if (!fresh)
-      dominators();
-    fresh = true;
-    if (order[H->id] < 0 || !loopAt(H, L))
-      continue;
-    if (!escDone) {
-      slotEscapeAnalysis();
-      escDone = true;
-    }
-    if (!replaceRefs(L, budget))
-      continue;
-    any = changed = true;
-    fresh = false;
+  for (LoopWalk w(*this); w.next(L);) {
+    slotEscapeAnalysis();
+    if (replaceRefs(L, budget))
+      any = changed = true;
   }
   return any;
 }
@@ -5456,19 +5400,12 @@ RIVR_NOINLINE void Opt::moveAfter(Block* B, Inst* x, Inst* a) {
 }
 
 bool Opt::placeSteps() {
-  if (!hasLoops())
-    return false;
   bool any = false;
   Loop L;
-  Vec<Block*> heads;
-  for (Block* b : loopHeaders)
-    heads.push(b);
-  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
   Vec<Inst*> ps, xs, rs, phis;
   bool preOnly = M.addr.pre && !M.addr.post;
-  for (Block* H : heads) {
-    if (!loopAt(H, L))
-      continue;
+  for (LoopWalk w(*this); w.next(L);) {
+    Block* H = L.H;
     // the phis first: rebased accesses insert into the header's block
     phis.clear();
     for (Inst* p : H->insts) {
@@ -5665,20 +5602,12 @@ bool Opt::below(Inst* x, u32 b, u32 W) {
 }
 
 bool Opt::countedLoops() {
-  if (!hasLoops())
-    return false;
   bool any = false;
   Loop lp;
-  Vec<Block*> heads;
-  for (Block* b : loopHeaders)
-    heads.push(b);
-  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
-  for (Block* H : heads) {
-    if (any)
-      dominators();
-    if (!loopAt(H, lp) || !countable(lp))
+  for (LoopWalk w(*this); w.next(lp);) {
+    if (!countable(lp))
       continue;
-    Block* P = lp.P;
+    Block *H = lp.H, *P = lp.P;
     // the test: the branch of a block on each iteration's path (one that
     // dominates the latch) staying while i + 1 < n; other exits of the
     // loop leave the count register behind
@@ -6452,4 +6381,3 @@ bool Opt::recognizeCrc32() {
     return anyBit;
   return widenCrc32Loops() || anyBit;
 }
-

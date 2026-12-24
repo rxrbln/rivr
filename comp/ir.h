@@ -1158,7 +1158,7 @@ void passMarkers(IRFunc* f, Block* X, Block* S, bool end = false);
 void dropMarkers(IRFunc* f, Inst* x, u32 bits, Vec<u8>& seen);
 // a block of its own, after `after` in f's blocks (null: last), for the edges into b
 // from its predecessors ks (ascending), in the place of the first: b's phis take their
-// values from it, merged by phis there where they differ (LLVM's SplitBlockPredecessors)
+// values from it, merged by phis there where they differ
 Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, const Loc& loc);
 // counts changes of operands and uses (the helpers below), for irCleanup
 extern u64 irEpoch;

@@ -340,7 +340,7 @@ struct Sel : ISel {
     }
     // SSE4.1 rounding control (precision exception suppressed): even 0, down
     // 1, up 2, toward zero 3; halves away from zero truncate x plus
-    // copysign(pred(0.5), x), exact (LLVM's X86 LowerFROUND)
+    // copysign(pred(0.5), x), exact
     case ::Op::FRound: {
       static const u8 rc[] = {3, 1, 2, 3, 0};
       u32 ra = reg(a);
@@ -1716,7 +1716,7 @@ struct Sel : ISel {
     put2i(sub != inv ? SBBI : ADCI, v(d), inv ? -1 : 0);
   }
   // select(c, k, 0) and select(c, 0, k) as the mask -CF (sbb d, d), its
-  // inverse, and k (LLVM's X86 SETCC_CARRY); low bits k has set need no and
+  // inverse, and k; low bits k has set need no and
   RIVR_NOINLINE bool maskSelect(Inst* i) {
     Inst *c = i->args[0], *x = i->args[1], *y = i->args[2];
     bool inv;
@@ -1869,7 +1869,7 @@ struct Sel : ISel {
   }
   // d = clz of the low n bits of x by the 386's bsr, whose destination is
   // undefined for 0 (Intel SDM; AMD's leaves it): (n - 1) - bsr as an xor,
-  // n 32 or 64; 0 takes 2n - 1 by cmov (LLVM's ctlz), without cmov -1 by
+  // n 32 or 64; 0 takes 2n - 1 by cmov, without cmov -1 by
   // an or of -(x == 0) from sbb, n - 1 - -1 = n
   RIVR_NOINLINE void clzBsr(u32 d, u32 x, u32 n) {
     MInst b = mRR(BSR, d, d);

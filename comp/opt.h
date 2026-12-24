@@ -176,7 +176,7 @@ struct Opt : OptEpochs {
   void simplify();
 
   // --- reassociation by rank (Briggs and Cooper, "Effective partial
-  // redundancy elimination", PLDI 1994; LLVM's Reassociate) ---
+  // redundancy elimination", PLDI 1994) ---
   Vec<u64> rank;           // by id: the block's order in RPO, then the depth in it
   Vec<u32> phiNo;          // by id: the phi's number in RPO
   Vec<Vec<u64>> feedBits;  // by 64 phis: feeds(), empty until asked for
@@ -230,8 +230,7 @@ struct Opt : OptEpochs {
 
   // A branch on a compare of x with a constant to O or to B, where B only
   // branches on another such compare of x to O or to F: x reaches O for
-  // the union of both sets (LLVM's FoldBranchToCommonDest, then InstCombine
-  // merging the compares' constant ranges). Sets are wrapped intervals of
+  // the union of both sets. Sets are wrapped intervals of
   // W-bit words, so the union, or its complement, becomes one compare: an
   // interval [lo, lo + len] (x - lo) <=u len, two values d apart for a
   // power of two d ((x - lo) & ~d) == 0 (c >= '0' && c <= '9', c == 'E' || c == 'e').
@@ -289,6 +288,26 @@ struct Opt : OptEpochs {
   Slice<u32> domIn, domOut;    // Euler-tour timestamps on the dominator tree
   void dominators();
   void ensureDomKids();
+  // enter(b) before and leave(b) after the blocks that b dominates (after ensureDomKids())
+  template <class In, class Out>
+  void domWalk(In&& enter, Out&& leave) {
+    for (u32 b = 0;;) {
+      enter(f->blocks[b]);
+      if (firstKid[b] >= 0) {
+        b = (u32)firstKid[b];
+        continue;
+      }
+      for (;;) {
+        leave();
+        if (!b)
+          return;
+        if (nextSib[b] >= 0)
+          break;
+        b = (u32)idom[b];
+      }
+      b = (u32)nextSib[b];
+    }
+  }
   void ensureLoopHeaders();
   bool hasLoops() {
     ensureLoopHeaders();
@@ -305,7 +324,6 @@ struct Opt : OptEpochs {
   Vec<Entry> ents;
   Vec<i32> heads;
   static bool samePhi(Inst* x, Inst* y);
-  void cseBlock(Block* b, u32 mask);
   void cse();
 
   bool dominates(Block* a, Block* b) {
@@ -398,13 +416,12 @@ struct Opt : OptEpochs {
   void swapArg(Inst* u, Inst* v, Inst* r);
   bool edgeValue(Block* T, u32 k, Inst* x, i64& v, bool& exact, u32 depth);
 
-  // Value ranges known on an edge (LLVM's JumpThreading with
-  // LazyValueInfo): the conditions of the branches that lead to it.
+  // Value ranges known on an edge (as Bodik, Gupta and Soffa, "Interprocedural
+  // conditional branch elimination", PLDI 1997, within a function): the conditions of the branches that lead to it.
   struct Known {
     i64 slo, shi;  // signed, of the compare's width
     u64 ulo, uhi;
-    i64 ne[18];
-    u32 nNe = 0;
+    SmallVec<i64, 8> ne;
   };
   struct Fact {
     Inst* c;
@@ -473,8 +490,8 @@ struct Opt : OptEpochs {
   // the edges into them, dispatches on every transition. For each such
   // edge, a path from it to the switch along which the switch is decided
   // gets a copy of its blocks that ends in a jump to the case; the path's
-  // other branches stay as exits of the copy (LLVM's DFAJumpThreading,
-  // after jump threading by path duplication, Mueller and Whalley 1995).
+  // other branches stay as exits of the copy (path duplication, Mueller and
+  // Whalley, "Avoiding conditional branches by code replication", PLDI 1995).
   // The copies may make loops irreducible, so this runs after the loop
   // passes. Budgets: blocks and operations per path, and copies of at most
   // as many operations as the function has (it at most doubles; the gain
@@ -690,7 +707,7 @@ struct Opt : OptEpochs {
 
   // A store is dead when every path from it overwrites its bytes before
   // anything may read them (Muchnick, "Advanced Compiler Design and
-  // Implementation", 1997, 18.10; LLVM's DeadStoreElimination): a backward
+  // Implementation", 1997, 18.10): a backward
   // dataflow to its greatest fixpoint (Kildall) of the bytes of slots and
   // globals written before they are read, ranges per object intersected
   // over the successors. Loads read what they may alias; calls, system
@@ -856,6 +873,15 @@ struct Opt : OptEpochs {
     Vec<u8> in;
   };
   bool loopAt(Block* H, Loop& L);
+  Vec<Block*> loopHeads();
+  // the loops that loopHeads() finds, those a change left; the dominators are current at each
+  struct LoopWalk {
+    Opt& O;
+    Vec<Block*> heads;
+    u32 k = 0;
+    LoopWalk(Opt& O) : O(O), heads(O.loopHeads()) {}
+    bool next(Loop& L);
+  };
   bool invariantOp(const Loop& L, Inst* x, bool uncond);
   Inst* hoistExpr(const Loop& L, Inst* x, Block* P);
   bool liftable(const Loop& L, Inst* x, u32 depth = 0);
@@ -918,7 +944,7 @@ struct Opt : OptEpochs {
   // stores, only at X and in one size and kind of value, lives in a register
   // in the loop: loaded in the preheader, its loads the value reaching them,
   // stored on every exit edge (Lu and Cooper, "Register promotion in C
-  // programs", PLDI 1997; LLVM LICM's promoteLoopAccessesToScalars). Sound
+  // programs", PLDI 1997). Sound
   // as a store of X runs before every exit (its block dominates the exiting
   // blocks; rotated loops run their header once entered): the loop wrote X
   // on every path, the preheader's load reads what that store could. No
@@ -929,8 +955,7 @@ struct Opt : OptEpochs {
   // object, without wrapping), in a loop left only by its counted exit test
   // (T iterations), get run-time checks that X's bytes do not overlap theirs
   // over the T iterations; the loop is copied, the copy promotes X when
-  // none overlap, the original runs otherwise (LLVM's LoopVersioningLICM
-  // with LoopAccessAnalysis's run-time checks).
+  // none overlap, the original runs otherwise.
 
   // v is the same in every iteration of L (constant addresses also in it)
   static bool fixedAddr(Inst* v) { return ::fixedAddr(v); }
@@ -994,8 +1019,7 @@ struct Opt : OptEpochs {
   // what the latest access to its bytes, d iterations before at k + d * m * c,
   // stored or loaded: that value rotates through d header phis, preloaded in
   // the preheader (Callahan, Carr and Kennedy, "Improving register allocation
-  // for subscripted variables", PLDI 1990; Carr and Kennedy, TOPLAS 1994;
-  // GCC's predictive commoning). No calls, volatile or vector stores in the
+  // for subscripted variables", PLDI 1990; Carr and Kennedy, TOPLAS 1994). No calls, volatile or vector stores in the
   // loop; no other store may write the object.
   struct Ref {
     Inst *i, *B;

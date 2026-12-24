@@ -6,7 +6,7 @@
 // cases: ranges of consecutive values with one target, and jump tables
 // for dense runs. The clustering is the dynamic program of Kannan and
 // Proebsting ("Correction to 'Producing Good Code for the Case
-// Statement'", 1994, as in LLVM): the fewest clusters, where a run of
+// Statement'", 1994): the fewest clusters, where a run of
 // clusters is a table when it holds enough cases densely, a range of
 // values counted as the two compares a tree takes for it. The tree tracks
 // the bounds its compares establish, so leaves test only what is unknown.
@@ -463,8 +463,7 @@ struct Lower {
         break;
     }
   }
-  // clusters i..j, v within [lo, hi]: up to CHAIN are tested in turn, as
-  // GCC and LLVM do below four cases: a value outside a few sparse cases
+  // clusters i..j, v within [lo, hi]: up to CHAIN are tested in turn: a value outside a few sparse cases
   // misses every test, which a branch predictor learns, where a split by
   // order follows the data. More are split at the middle one
   RIVR_NOINLINE void tree(Block* b, u32 i, u32 j, i64 lo, i64 hi) {

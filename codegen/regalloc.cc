@@ -1563,7 +1563,7 @@ void Allocator::weigh() {
   Vec<CopyHint>& copies = sc.copies;
   Vec<HeldCopy>& heldCopies = sc.heldCopies;
   // weights per instruction covered, plus 25 so short intervals count by
-  // their uses (LLVM's normalizeSpillWeight; Chaitin's cost / degree)
+  // their uses (as Chaitin's cost / degree)
   Vec<double>& raw = sc.raw;
   raw.resize(nv);
   for (u32 x = 0; x < nv; x++)
@@ -3428,7 +3428,7 @@ void Allocator::rewriteOperands() {
       const MInst orig = m;
       // more spilled uses of a class than scratch registers (fused multiply-
       // adds): another register of the class, saved around the instruction
-      // in an emergency slot (LLVM's RegScavenger)
+      // in an emergency slot
       u32 nb = 0, borrowed[MI_OPS], bsave[MI_OPS];
       u8 bcls[MI_OPS];
       u32 picked[MI_OPS], npk = 0, dpicked[MI_OPS], ndpk = 0;

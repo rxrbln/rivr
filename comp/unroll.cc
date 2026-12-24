@@ -7,8 +7,7 @@
 //   do { body(i); i += s } while (i < n)
 // of a trip count unknown at compile time runs K copies of its body per
 // test while K iterations remain, then the original loop for the rest
-// (Davidson and Jinturkar, CC 1996; LLVM's UnrollRuntimeLoopRemainder, the
-// epilog form), counted by m = tc >> log2 K, tc = ((n - i0 - 1) >> log2 s) + 1:
+// (Davidson and Jinturkar, CC 1996), counted by m = tc >> log2 K, tc = ((n - i0 - 1) >> log2 s) + 1:
 //   if (m) { u = 0; do { body(i); ...; body(i + (K - 1) s); i += K s } while (++u < m) }
 //   if (i < n) do { body(i); i += s } while (i < n)
 // A loop of several blocks (no inner loops, one exit at its test) is copied

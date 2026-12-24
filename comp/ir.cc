@@ -2382,8 +2382,7 @@ void removeOutEdges(IRFunc* f, Block* from) {
   from->succs.clear();
 }
 
-// the integer registers a loop takes (MaxLive, as GCC's ivopts weighs
-// register pressure): the invariants it reads, and the most values of the
+// the integer registers a loop takes (MaxLive): the invariants it reads, and the most values of the
 // loop live at once in one block (a value of another block from the
 // block's start, one used in another block to its end)
 static bool intVal(Inst* i) { return i->ty != IT_VOID && !isFloatTy(i->ty) && !isVecTy(i->ty) && i->op != Op::Const; }

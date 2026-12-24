@@ -10,7 +10,7 @@
 // stores define it, its loads use what reaches them, the SSA repair joins
 // them with phis, slots start zeroed. A variable kept in it is described
 // by markers at the stores instead.
-// Scalar replacement of aggregates (LLVM's SROA): a slot only loaded and
+// Scalar replacement of aggregates (Muchnick, 1997, 12.2): a slot only loaded and
 // stored at its address plus constants, one size per offset and no two
 // accesses overlapping in part, gets a slot of its own per accessed field,
 // which promote() makes a value (a struct only inlined code took the
@@ -563,7 +563,7 @@ bool Opt::loadExtends(Inst* e) {
 // a load whose users read no more than its bytes zero extends, the plain
 // form on every target; extensions it already does are removed first. One
 // whose users read fewer bytes reads only those (the low end of the word:
-// at its start little endian, its end big endian; LLVM's ReduceLoadWidth)
+// at its start little endian, its end big endian)
 void Opt::narrowLoads() {
   for (Block* b : f->blocks)
     for (u32 k = 0; k < b->insts.n; k++) {
@@ -1939,28 +1939,18 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     }
   };
 
-  struct Frame {
-    i32 kid;
-    u32 undo;
-  };
-  Vec<Frame> path;
+  Vec<u32> marks;
   bool had = changed;
   changed = false;
-  auto enter = [&](u32 id) {
-    path.push(Frame{firstKid[id], undo.n});
-    visit(f->blocks[id]);
-  };
-  enter(0);
-  while (path.n) {
-    Frame& t = path.back();
-    if (i32 k = t.kid; k >= 0) {
-      t.kid = nextSib[(u32)k];
-      enter((u32)k);
-    } else {
-      undoTo(t.undo);
-      path.pop();
-    }
-  }
+  domWalk(
+      [&](Block* b) {
+        marks.push(undo.n);
+        visit(b);
+      },
+      [&] {
+        undoTo(marks.back());
+        marks.pop();
+      });
   changed |= had;
   return true;
 }
@@ -1980,7 +1970,7 @@ bool Opt::loads(bool pre) {
 }
 
 // Load PRE (Kennedy et al., "Partial redundancy elimination in SSA form",
-// TOPLAS 21(3), 1999; LLVM GVN's PerformLoadPRE): a load at a join that
+// TOPLAS 21(3), 1999): a load at a join that
 // nothing before it in its block may overwrite takes a phi of what each
 // predecessor provides at its end, a store's value or an equal load;
 // one predecessor that provides none and leads only here loads it there.
@@ -3216,7 +3206,7 @@ RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u3
   return j + (at - at0);
 }
 
-// Floating-point contraction as GCC's -ffp-contract=fast (convert_mult_to_fma):
+// Floating-point contraction as GCC's -ffp-contract=fast:
 // a product whose only use is an add or subtract of its block (also through
 // a negation) becomes one fused multiply-add, negated operands FNegs the
 // backends fold into fmsub, fnmadd and fnmsub; without FT_FMA, FT_MADD
@@ -3252,8 +3242,7 @@ RIVR_NOINLINE Inst* Opt::negate(Inst* x, Block* b, u32& k) {
 
 // a scalar accumulator s = s + x * y (including unrolled chains back to a
 // loop phi) stays unfused where the CPU model's multiply-add is slower than
-// its add: the loop waits on the add, the product runs ahead (GCC's
-// avoid-fma-max-bits)
+// its add: the loop waits on the add, the product runs ahead
 RIVR_NOINLINE bool Opt::carried(Inst* i, Inst* c) {
   if (M.latFMA <= M.latFAdd || isVecTy(i->ty))
     return false;

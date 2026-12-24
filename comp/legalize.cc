@@ -4,8 +4,7 @@
 //
 // Every IT_I64 value becomes a lo/hi pair of halves; on 16-bit targets the
 // halves are IT_I32, which a second pass splits into words along with the
-// program's own IT_I32 values: the recursive integer expansion of LLVM's type
-// legalizer (DAGTypeLegalizer::ExpandIntegerResult). Products take the
+// program's own IT_I32 values: a recursive expansion. Products take the
 // schoolbook method on halves (Knuth, TAOCP vol. 2, 4.3.1, algorithm M).
 // Operations without a short sequence of half operations (division,
 // conversions to and from floats) call the runtime helpers of the builtin

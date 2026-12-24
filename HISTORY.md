@@ -772,6 +772,16 @@ Working end to end on all targets:
   instructions for the whole compile, with the same code in all but five
   of 1,567 images of the test programs. The selector's own walk over known
   zero bits is gone, it asks the optimizer's (`knownZeroBits`).
+- The walks over the dominator tree (`cse`, `walkLoads`,
+  `dominatingConditions`) share `Opt::domWalk`, without a stack; the passes
+  over all loops share `Opt::LoopWalk`, which keeps the dominators current by
+  the CFG epoch instead of a flag per pass. The tables of the three walks stay
+  apart: a hash with undo, lists by alias class and facts by value have only
+  the marks in common. Same code, 0.3% less work for `sqlite3.c`.
+- Not done: final values of counted recurrences (Wolfe, PLDI 1992). 23 of the
+  6,489 loops of bzip2, Lua, PCRE2, SQLite and zstd only step values, and most
+  of those double one until it is large enough; loops without any result are
+  removed already.
 - Passes that did not pay are gone (December 2026, 2,100 lines, 1% of the
   compiler's text). Each pass was left out in turn (`--no-pass`): executed
   instructions of bzip2, Lua, PCRE2, SQLite and zstd on x86-64 and AArch64,

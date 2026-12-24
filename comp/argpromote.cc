@@ -8,8 +8,8 @@
 // result (copied out) when every call passes a stack slot of its caller
 // that is otherwise only loaded and stored the same way: then no other
 // pointer reaches that memory during the call, and value-result passing
-// (Ada's in out) is equivalent to the reference. The read-only case is
-// LLVM's ArgumentPromotion and GCC's IPA-SRA; writing back needs several
+// (Ada's in out) is equivalent to the reference. The read-only case
+// is argument promotion; writing back needs several
 // results. g must be private and its address never taken, so its calls
 // are all known; its new signature is rivr's own, the results each in a
 // register (else g stays). In g the value goes to a local slot and every

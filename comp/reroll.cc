@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //
 // A loop `while i < n { body(i); body(i + 1); ... body(i + K - 1); i += K }`
-// of K isomorphic copies (LLVM's LoopReroll; the copies' operations matched
+// of K isomorphic copies (their operations matched
 // pairwise as the packs of Larsen and Amarasinghe, "Exploiting superword
 // level parallelism with multimedia instruction sets", PLDI 2000) gets a
 // rolled copy `while i < n' { body(i); i += 1 }` ahead of it, which the loop

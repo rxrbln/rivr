@@ -13,7 +13,7 @@ void markCfiRestore(MInst& m, u32 dwarfReg);
 void pushCfi(Vec<MInst>& out, u16 op, u32 dwarfReg, i64 cfaOffset, bool save);
 
 // Shrink-wrapping (Chow, "Minimizing register usage penalty at procedure
-// calls", PLDI 1988; LLVM's ShrinkWrap): a part of the frame the blocks
+// calls", PLDI 1988): a part of the frame the blocks
 // marked in need use is saved in their nearest common dominator and
 // restored before the returns it dominates, when no path leaves its
 // region and enters it again (every block it reaches is one it dominates)

@@ -11,7 +11,7 @@ RIVR_NOINLINE static void liSeq(Vec<MInst>& out, u32 rd, i64 v, bool zbs, bool z
     pushI(out, ADDI, rd, ZERO, v);
     return;
   }
-  // Zbs: a single bit neither lui nor addi gives (as LLVM's RISCVMatInt)
+  // Zbs: a single bit neither lui nor addi gives
   if (zbs && isPow2((u64)v) && ((u64)v > INT32_MAX || v == 2048)) {
     pushI(out, BSETI, rd, ZERO, log2u((u64)v));
     return;
@@ -51,7 +51,7 @@ void li(Vec<MInst>& out, u32 rd, i64 v, u32 exts, bool w64) {
   }
   u32 from = out.n;
   liSeq(out, rd, v, zbs, zba);
-  // Zbs, as LLVM's RISCVMatInt: a 32-bit value (lui, addiw) with the bits
+  // Zbs: a 32-bit value (lui, addiw) with the bits
   // above bit 30 set by bseti or cleared by bclri, where that is shorter
   for (u32 clr = 0; zbs && clr < 2 && out.n - from > 2; clr++) {
     u64 lo = clr ? (u64)v | 0xffffffff80000000ull : (u64)v & 0x7fffffff, hi = (u64)v ^ lo;

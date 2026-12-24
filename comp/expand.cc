@@ -106,8 +106,8 @@ struct Expander : Rewriter {
   // x << s | x >> (-s mod w) on the low w bits, counts stay below w. A
   // value rotated twice or more in the block on a word of twice its width
   // or more: the doubled value d = x << w | x once, each rotation the low
-  // w bits of d >> s (a rotation is a funnel shift of x with itself: LLVM's
-  // fshr(x, x, s); Hacker's Delight, 2nd ed., "Rotate Shifts")
+  // w bits of d >> s (a rotation is a funnel shift of x with itself;
+  // Hacker's Delight, 2nd ed., "Rotate Shifts")
   struct Doubled {
     Inst *x, *d;
     u32 wb;
@@ -182,8 +182,7 @@ struct Expander : Rewriter {
   }
 
   static bool misaligned(Inst* m) { return (m->op == Op::Load || m->op == Op::Store) && m->aux == 1; }
-  // the known low bits of x: x mod 2^n == v, n returned (the trailing bits
-  // of LLVM's computeKnownBits, as for its getKnownAlignment)
+  // the known low bits of x: x mod 2^n == v, n returned
   RIVR_NOINLINE u32 knownLow(Inst* x, u64& v, u32 depth = 6) {
     auto tz = [](u64 a) { return a ? (u32)__builtin_ctzll(a) : 64u; };
     v = 0;
@@ -2141,8 +2140,7 @@ void expandLoneSwaps(IRModule& m, IRFunc* f) {
 // The constant of x & c, x | c, x ^ c, x + c and x * c, of whose bits only those
 // below b matter (the users' demanded bits; of a mask also x's known zero
 // high bits), becomes the one of the target's lowest immediate cost among
-// those with the same low b bits: zero, one or sign filled above (LLVM's
-// TargetLowering::ShrinkDemandedConstant and targetShrinkDemandedConstant).
+// those with the same low b bits: zero, one or sign filled above.
 void shrinkConstants(IRModule& m, IRFunc* f) {
   u32 W = m.wordBits;
   auto cost = [&](Op op, u64 v) { return m.cost ? m.cost->immCost(op, canonW((i64)v, W)) : 1; };
@@ -2209,8 +2207,7 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
 }
 
 // Add with carry and subtract with borrow (FT_CARRY) from the carry of the
-// legalized wide sums (LLVM's DAGCombiner folds the same compare into
-// ADDCARRY): (a + b) + (s <u y) for s = x + y is AddC(a, b, s), (a - b) -
+// legalized wide sums: (a + b) + (s <u y) for s = x + y is AddC(a, b, s), (a - b) -
 // (x <u y) for s = x - y is SubC(a, b, s); right after s, which moves down
 // to its user when a or b come later. x - k that became x + -k is a
 // subtraction again (the add's carry is no borrow)

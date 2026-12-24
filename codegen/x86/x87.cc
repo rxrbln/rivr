@@ -3,13 +3,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //
 // The register allocator assigns x87 values to the virtual registers
-// FP0-FP6 like any other class; this pass turns them into stack code, the
-// method of LLVM's X86FloatingPoint pass (lib/Target/X86/X86FloatingPoint.
-// cpp): per instruction the operands are brought to the top with fxch or
+// FP0-FP6 like any other class; this pass turns them into stack code: per instruction the operands are brought to the top with fxch or
 // copied with fld st(i), results are pushed, values die where liveness
 // ends them (fstp st(i) removes one below the top). Blocks joined by edges
-// form bundles (the connected components of block entries and exits,
-// LLVM's EdgeBundles) that share one fixed stack order for the registers
+// form bundles (the connected components of block entries and exits)
+// that share one fixed stack order for the registers
 // live into any of their blocks; the first block to leave or enter a
 // bundle fixes it, the others shuffle to it before their terminators
 // (missing registers get a dummy 0, dead ones are popped). Calls and
@@ -170,7 +168,7 @@ struct Stackifier {
     return m;
   }
   // exactly the registers of mask live: dead ones renamed to missing ones
-  // (no code), popped, or missing ones loaded as 0 (LLVM's adjustLiveRegs)
+  // (no code), popped, or missing ones loaded as 0
   RIVR_NOINLINE void adjust(u8 mask) {
     u8 kill = onStack() & ~mask, def = mask & ~onStack();
     while (kill && def) {
@@ -190,7 +188,7 @@ struct Stackifier {
       push(FP0 + __builtin_ctz(def));
     }
   }
-  // the stack in the fixed order (LLVM's shuffleStackTop): from the bottom
+  // the stack in the fixed order: from the bottom
   // up each position gets its register by two exchanges through st(0)
   RIVR_NOINLINE void shuffle(const Vec<u32>& order) {
     for (u32 k = 0; k < order.n; k++) {

@@ -9,8 +9,7 @@
 // allocation) is modulo scheduled with one run of its body as the
 // initiation interval (Rau, "Iterative Modulo Scheduling", MICRO 1994, the
 // core shared with IA-64): the kernel order of the nodes. Each node then
-// gets a stage, run r handling the data of iteration r - stage (as GCC's
-// i860-pipe.cc): a result lands in the register of the operation that
+// gets a stage, run r handling the data of iteration r - stage: a result lands in the register of the operation that
 // pops it, which its users read in the same run after it or in the next
 // one before it, as every value lives at most one run (no modulo variable
 // expansion); the stages solve those equalities and the memory order as

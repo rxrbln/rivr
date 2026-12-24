@@ -112,8 +112,7 @@ inline u32 fpImm8(u64 v, u8 ty) {
 void li(Vec<MInst>& out, u32 rd, i64 v);
 // the N:immr:imms encoding of v as a logical immediate of the 64-bit form
 // (w32: of the 32-bit form, from v's low half), -1 if it has none: a
-// rotated run of ones in an element of 2 to 64 bits, repeated (LLVM's
-// AArch64_AM::processLogicalImmediate)
+// rotated run of ones in an element of 2 to 64 bits, repeated
 inline i32 logImm(u64 v, bool w32) {
   if (w32)
     v = (v & 0xffffffffull) | v << 32;

@@ -177,8 +177,7 @@ struct ISel {
   // fill base/index/disp/flags/sym of m from r; returns true when MF_DATA folded
   bool placeAddr(const Addr& r, MInst& m, u32 bi, u32 size, u32 dataBase = 0, bool allowData = false);
 
-  // --- update forms (pre- and post-indexed accesses; LLVM's DAGCombiner
-  // CombineToPreIndexedLoadStore and CombineToPostIndexedLoadStore): an
+  // --- update forms (pre- and post-indexed accesses): an
   // access at p computes the step u = p + c of its block that is computed
   // anyway: post, the last access at p before u; pre, an access at u as
   // its first use; the step c a constant, or a register s (u = p + s).
@@ -372,9 +371,7 @@ struct ISel {
   // a load, an operation of it and its store to the same address become
   // one read-modify-write instruction (add [m], r); no write that may
   // alias may lie between them in the emitted order. The load folding of
-  // tree pattern selection (Aho, Ganapathi and Tjiang, TOPLAS 11(4), 1989),
-  // as LLVM's SelectionDAGISel::IsLegalToFold and X86DAGToDAGISel::
-  // foldLoadStoreIntoMemOperand decide it. ---
+  // tree pattern selection (Aho, Ganapathi and Tjiang, TOPLAS 11(4), 1989). ---
   virtual bool hasMemOps() { return false; }
   // whether RMW instructions set the zero flag for an immediately following branch
   virtual bool rmwFlags() { return false; }
@@ -451,7 +448,7 @@ struct ISel {
   // operand k of FMA i, without a negation it takes (flipped in neg)
   Inst* fmaArg(Inst* i, u32 k, u32& neg);
 
-  // Sibling calls (-O1; GCC's sibcall, LLVM's tail calls): a direct call
+  // Sibling calls (-O1): a direct call
   // whose result the function returns right after it jumps to its callee
   // after the epilogue, where the callee takes its arguments in registers
   // and a stack argument area (o32's home of a0-a3) no larger than the

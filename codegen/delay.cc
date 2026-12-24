@@ -6,8 +6,7 @@
 
 // Delayed-branch scheduling after register allocation and branch layout
 // (Gross and Hennessy, "Optimizing delayed branches", MICRO 1982;
-// McFarling and Hennessy, "Reducing the cost of branches", ISCA 1986; GCC's
-// reorg.cc). A transfer's slot takes (1) an instruction from before it that
+// McFarling and Hennessy, "Reducing the cost of branches", ISCA 1986). A transfer's slot takes (1) an instruction from before it that
 // neither it nor the instructions in between depend on, (2) a copy of its
 // target's first instruction, the transfer going past it (a conditional
 // branch in its form that annuls the slot when not taken, or where the copy

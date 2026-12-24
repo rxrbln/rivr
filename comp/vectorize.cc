@@ -7,7 +7,7 @@
 // A body of several blocks without cycles is predicated (Allen, Kennedy,
 // Porterfield and Warren, "Conversion of control dependence to data
 // dependence", POPL 1983; block predicates as in Park and Schlansker, "On
-// predicated execution", HP Labs 1991; LLVM's VPlan predication today): each
+// predicated execution", HP Labs 1991): each
 // block runs for all lanes, under the lane mask of the paths reaching it, its
 // phis become selects by the masks of their edges.
 // - with partial vectors (RVV, SVE), strip-mined, the last step takes fewer
@@ -519,8 +519,7 @@ struct Vectorizer : VecBase {
   Vec<u8> ctlBytes;
   Vec<Inst*> ctlInst;
   Vec<u8> remat;  // by id: an invariant splat at each use, not before the loop
-  // the copies of a step interleave by this factor (LLVM's interleave
-  // count, by the registers): accumulators each, inductions as cur + j * step
+  // the copies of a step interleave by this factor (by the registers): accumulators each, inductions as cur + j * step
   u32 inter = 1;
   u64 cost = 0;       // the operations of a vector step
   u32 rolled = 1;     // the copies of a step of a loop re-rolled (comp/reroll.cc)
@@ -2508,8 +2507,7 @@ struct Vectorizer : VecBase {
     return true;
   }
 
-  // a sum of nonnegative bounded terms in lanes of bits (LLVM's
-  // narrowest-type VF with the accumulator split off): exact for the vector
+  // a sum of nonnegative bounded terms in lanes of bits: exact for the vector
   // steps until a lane could wrap, at least the four copies' step
   RIVR_NOINLINE u32 narrowSteps(u32 id, u32 bits, u32 group = 1) {
     if (reds[id].op->op != Op::Add)
@@ -2990,8 +2988,8 @@ struct Vectorizer : VecBase {
     return uns || (v->op != Op::UMin && lo == -hi - 1 && hi == (i64)lowMask(bits - 1)) ? w->args[0] : nullptr;
   }
 
-  // the cost model, as LLVM LoopVectorize's (VectorCost(VF) / VF against
-  // the scalar cost; the runtime checks against a known small trip count):
+  // the cost model (a step's cost per lane against the scalar cost, the
+  // run-time checks against a known small trip count):
   // operations cost one, widening accesses one per halving of the lanes,
   // compares and selects their mask operations; setup: the guards of both
   // fixed width loops, six per overlap check, the splats
@@ -5907,8 +5905,7 @@ struct Vectorizer : VecBase {
     for (u32 j = 0; j < (ra ? nld : unsafe.n); j++)
       any = any ? mkW(GC, Op::Or, any, unsafe[j]) : unsafe[j];
     if (pl) {
-      // peeling for alignment (Bik, Girkar, Grey and Tian, IJPP 2002; GCC,
-      // LLVM): H enters the vector loops at an aligned mem[peel], never after a failed check
+      // peeling for alignment (Bik, Girkar, Grey and Tian, IJPP 2002): H enters the vector loops at an aligned mem[peel], never after a failed check
       Inst* want = any ? mkW(GC, Op::Mul, any, k(GC, U.align)) : k(GC, 0);
       // not congruent but free of overlap (alt): the unaligned vector loops
       Inst *ov = nullptr, *na = nullptr;
@@ -6471,7 +6468,7 @@ struct EarlyExit : VecBase {
   // fixed units: an array the scalar loop surely loads at the next index
   // (before any lane condition) is read by aligned vectors, which stay in
   // one page, without page checks; a page-checked vector ahead of them
-  // continues at an aligned index (GCC peels for alignment)
+  // continues at an aligned index
   RIVR_NOINLINE i32 alignedMem() const {
     i32 al = -1;
     if (!ff)

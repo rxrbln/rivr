@@ -4258,8 +4258,7 @@ RIVR_NOINLINE bool Opt::joinTests(Inst* i) {
 }
 
 // A chain of branches on compares of x with constants, each to O or to
-// the next, the last one to F: x reaches O for the union of the sets
-// (LLVM's FoldBranchToCommonDest and switch lowering by clusters). The
+// the next, the last one to F: x reaches O for the union of the sets. The
 // set or its complement, whichever needs fewer, is tested one interval
 // per branch (c >= '0' && c <= '9' one, st == 3 || st == 0 || st == 1
 // two); the prefix of the chain that saves the most branches.
@@ -4777,21 +4776,30 @@ RIVR_NOINLINE bool Opt::samePhi(Inst* x, Inst* y) {
 
 // vector values stay in their block: they have no spill slots, and the
 // vectorizer counts their registers per block
-void Opt::cseBlock(Block* root, u32 mask) {
-  struct CseFrame {
-    i32 nextKid;
-    u32 mark;
-  };
-  static Vec<CseFrame> stk;
-  stk.clear();
-  auto unwind = [&](u32 mark) {
-    while (ents.n > mark) {
-      heads[ents.back().h & mask] = ents.back().next;
-      ents.pop();
-    }
-  };
+void Opt::cse() {
+  if (cseEpoch == irEpoch && cseCfgEpoch == f->cfgEpoch)
+    return;
+  u64 e0 = irEpoch, c0 = f->cfgEpoch;
+  bool keepW = wEpoch == irEpoch;
+  if (f->blocks.n > 1)
+    ensureDomKids();
+  else {
+    firstKid.resize(1);
+    firstKid[0] = -1;
+  }
+  u32 n = 64;
+  while (n < f->nextId)
+    n *= 2;
+  if (heads.n < n) {
+    heads.resize(n);
+    heads.fill(-1);
+  }
+  ents.clear();
+  ents.reserve(f->nextId);
+  u32 mask = n - 1;
+  Vec<u32> marks;
   auto visit = [&](Block* b) {
-    u32 mark = ents.n;
+    marks.push(ents.n);
     u32 callGen = 0;
     bool leaf = firstKid[b->id] < 0;
     Inst** ip = b->insts.p;
@@ -4845,50 +4853,12 @@ void Opt::cseBlock(Block* root, u32 mask) {
         heads[h & mask] = (i32)ents.n - 1;
       }
     }
-    if (leaf)
-      unwind(mark);
-    else
-      stk.push(CseFrame{firstKid[b->id], mark});
   };
-  visit(root);
-  while (stk.n) {
-    i32 k = stk.back().nextKid;
-    if (k >= 0) {
-      stk.back().nextKid = nextSib[k];
-      visit(f->blocks[(u32)k]);
-    } else {
-      u32 mark = stk.back().mark;
-      stk.pop();
-      unwind(mark);
-    }
-  }
-  if (stk.cap > 1024)
-    stk.reset();
-  else
-    stk.clear();
-}
-
-void Opt::cse() {
-  if (cseEpoch == irEpoch && cseCfgEpoch == f->cfgEpoch)
-    return;
-  u64 e0 = irEpoch, c0 = f->cfgEpoch;
-  bool keepW = wEpoch == irEpoch;
-  if (f->blocks.n > 1)
-    ensureDomKids();
-  else {
-    firstKid.resize(1);
-    firstKid[0] = -1;
-  }
-  u32 n = 64;
-  while (n < f->nextId)
-    n *= 2;
-  if (heads.n < n) {
-    heads.resize(n);
-    heads.fill(-1);
-  }
-  ents.clear();
-  ents.reserve(f->nextId);
-  cseBlock(f->blocks[0], n - 1);
+  domWalk(visit, [&] {
+    for (; ents.n > marks.back(); ents.pop())
+      heads[ents.back().h & mask] = ents.back().next;
+    marks.pop();
+  });
   if (keepW)
     wEpoch = irEpoch;
   if (irEpoch == e0 && f->cfgEpoch == c0) {
@@ -5684,7 +5654,7 @@ RIVR_NOINLINE bool Opt::decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a
   u32 w = imm == 32 ? 32 : M.wordBits;
   u64 mask = lowMask(w);
   auto sx = [&](i64 v) { return w >= 64 ? v : (i64)((u64)v << (64 - w)) >> (64 - w); };
-  Known K{w >= 64 ? INT64_MIN : -(1ll << (w - 1)), w >= 64 ? INT64_MAX : (1ll << (w - 1)) - 1, 0, mask, {}, 0};
+  Known K{w >= 64 ? INT64_MIN : -(1ll << (w - 1)), w >= 64 ? INT64_MAX : (1ll << (w - 1)) - 1, 0, mask, {}};
   for (u32 fi = 0; fi < nf; fi++) {
     const Fact& F = fp[fi];
     Inst* y;
@@ -5720,8 +5690,8 @@ RIVR_NOINLINE bool Opt::decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a
         K.shi = std::min(K.shi, s);
         K.ulo = std::max(K.ulo, u);
         K.uhi = std::min(K.uhi, u);
-      } else if (K.nNe < countof(K.ne))
-        K.ne[K.nNe++] = s;
+      } else
+        K.ne.push(s);
       break;
     case Op::LtS:  // x < s, or x >= s
       if (v)
@@ -5758,10 +5728,9 @@ RIVR_NOINLINE bool Opt::decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a
       return (--hi, 1);
     return 0;
   };
-  for (bool prog = K.nNe != 0; prog;) {
+  for (bool prog = K.ne.n != 0; prog;) {
     prog = false;
-    for (u32 q = 0; q < K.nNe; q++) {
-      i64 e = K.ne[q];
+    for (i64 e : K.ne) {
       int a = trim(K.ulo, K.uhi, (u64)e & mask), b = trim(K.slo, K.shi, e);
       if (a < 0 || b < 0)
         return false;
@@ -5786,8 +5755,8 @@ RIVR_NOINLINE bool Opt::decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a
     i64 s = sx(c);
     u64 u = (u64)c & mask;
     bool never = s < K.slo || s > K.shi || u < K.ulo || u > K.uhi;
-    for (u32 q = 0; q < K.nNe; q++)
-      never |= K.ne[q] == s;
+    for (i64 e : K.ne)
+      never |= e == s;
     if (never) {
       out = o == Op::Ne;
       return true;
@@ -5827,23 +5796,19 @@ void Opt::dominatingConditions() {
   if (wEpoch != irEpoch)
     wEpoch = 0;
   wKeep = true;
-  struct Frame {
-    i32 nextKid;
-    u32 stackMark;
-    u32 eqMark;
+  struct Mark {
+    u32 facts, eqs;
   };
   struct EqFact {
     u32 id;
     i32 prev;
     i64 v;
   };
-  static Vec<Frame> dfs;
-  static Vec<u32> depthStart;
+  static Vec<Mark> marks;  // by depth
   static Vec<EqFact> eqs;
   static Vec<i32> eqSlot;
   static Vec<u32> factCnt;
-  dfs.clear();
-  depthStart.clear();
+  marks.clear();
   eqs.clear();
   Vec<Fact>& fs = scrFacts;
   fs.clear();
@@ -5927,10 +5892,8 @@ void Opt::dominatingConditions() {
   };
   auto hasFact = [&](Inst* x) { return x->id < maxId && factCntP[x->id] != 0; };
   auto enter = [&](Block* b) {
-    u32 d = dfs.n;
-    u32 mark = fs.n;
-    u32 eqMark = eqs.n;
-    depthStart.push(mark);
+    u32 d = marks.n;
+    marks.push(Mark{fs.n, eqs.n});
     if (d > 0 && b->preds.n) {
       Block* p = nullptr;
       bool uniq = true;
@@ -5980,7 +5943,7 @@ void Opt::dominatingConditions() {
           pushEq(b, q->args[0], q->args[hit]->imm);
       }
     }
-    u32 lo = d > 16 ? depthStart[d - 15] : 0;
+    u32 lo = d > 16 ? marks[d - 15].facts : 0;
     const Fact* fp = fs.p + lo;
     u32 nf = fs.n - lo;
     u32 j = 0;
@@ -6170,23 +6133,13 @@ void Opt::dominatingConditions() {
         continue;
       setK(i, 0, v);
     }
-    dfs.push(Frame{firstKid[b->id], mark, eqMark});
   };
-  enter(rpo[0]);
-  while (dfs.n) {
-    i32 kid = dfs.back().nextKid;
-    if (kid >= 0) {
-      dfs.back().nextKid = nextSib[(u32)kid];
-      enter(f->blocks[(u32)kid]);
-    } else {
-      popFacts(dfs.back().stackMark);
-      popEqs(dfs.back().eqMark);
-      depthStart.pop();
-      dfs.pop();
-    }
-  }
-  trimScratchVec(dfs);
-  trimScratchVec(depthStart);
+  domWalk(enter, [&] {
+    popFacts(marks.back().facts);
+    popEqs(marks.back().eqs);
+    marks.pop();
+  });
+  trimScratchVec(marks);
   trimScratchVec(eqs);
   trimScratchVec(swFrom);
   trimScratchVec(swHits);
@@ -7172,7 +7125,7 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
       continue;
     if ((i->op == Op::SExt || i->op == Op::ZExt) && demP[i->id] <= i->imm)
       replace(i, i->args[0]);
-    // a mask that keeps every bit the users read (LLVM's SimplifyDemandedBits)
+    // a mask that keeps every bit the users read
     else if (i->op == Op::And && demP[i->id] < W)
       for (u32 k = 0; k < 2; k++) {
         Inst* m = i->args[1 - k];
@@ -7944,7 +7897,7 @@ void Opt::loopDepth(Vec<u32>& depth) {
 
 // A compare only branches and selects use, some in other blocks, is
 // computed again right before each block's tests, so the backends branch and select on
-// the compare itself (LLVM's CodeGenPrepare, sinkCmpExpression); a loop's
+// the compare itself; a loop's
 // test of a value from outside it stays a test of a register. A branch on
 // a constant compared with a value tests the value: c < x as !(x <= c).
 void Opt::sinkCompares() {
@@ -8108,7 +8061,7 @@ void Opt::sinkCompares() {
   }
 }
 
-// every natural loop gets a preheader (LLVM's LoopSimplify): one block
+// every natural loop gets a preheader: one block
 // that enters it from outside, for the code moved out of it after selection
 void Opt::preheaders() {
   if (f->blocks.n <= 1 && (!f->blocks.n || !f->blocks[0]->preds.n))
@@ -8342,8 +8295,8 @@ void Opt::layout() {
   };
   join();
   // a loop's run in a chain, from a header that tests for the exit to a
-  // latch branching back to it, is rotated, the header last (LLVM's
-  // rotateLoop): the latch falls into the header, the exit may fall out
+  // latch branching back to it, is rotated, the header last
+  // (Pettis and Hansen, PLDI 1990, order the chains): the latch falls into the header, the exit may fall out
   // of it; the block before enters by a jump
   bool rotated = false;
   Vec<i32> prev;
@@ -9016,7 +8969,7 @@ void Opt::run() {
     follow(CLEAN);
     verify("opt-slp");
   }
-  // as GCC, from -O2 on (its widening_mul pass)
+  // from -O2 on, as GCC's default
   if (M.contract && M.level >= 2 && PASS(contract))
     follow(CLEAN);
   if (splitCritical())
@@ -9200,7 +9153,8 @@ void optimize(IRModule& m, IRFunc* f, u32 level) {
   o.trimScratch();
 }
 
-// Stack slot coloring (LLVM's StackColoring): a slot is live from each use
+// Stack slot coloring (Chaitin, "Register allocation & spilling via graph
+// coloring", 1982, applied to slots): a slot is live from each use
 // of its address (through address arithmetic: a load, store, call, any
 // effect) forward to its SlotEnd markers, a dataflow over the CFG; a slot
 // whose address only loads and stores use also only up to its last use.

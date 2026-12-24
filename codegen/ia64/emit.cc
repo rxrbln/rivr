@@ -2405,9 +2405,8 @@ struct IaEmitter : Emitter {
 
   // the instructions of one cycle (pre: per one the mask of those it must
   // follow) in the order that occupies the fewest slots, tried on a saved
-  // bundler state; the scheduler's order on ties (GCC's IA-64 bundling
-  // minimizes nops by dynamic programming over the template states,
-  // Makarov, GCC Summit 2003; here per cycle, exhaustively)
+  // bundler state; the scheduler's order on ties (Makarov, GCC Summit 2003, minimizes nops by dynamic
+  // programming over the template states; here per cycle, exhaustively)
   // the bundler's state, for trial placements
   struct Snap {
     u32 on, tn, n, mask;
@@ -3913,8 +3912,7 @@ struct IaEmitter : Emitter {
     // the iterations from which the pipeline pays: an iteration alone takes
     // L = max(critical path, resource bound) cycles, the pipeline II each
     // plus the setup (ar.ec, pr.rot, clrrrb, the check: 4) and the stages'
-    // drain (S - 1) II; fewer run the original loop (GCC's modulo scheduler
-    // versions on the count likewise), not at -O1 and -Os (a copy)
+    // drain (S - 1) II; fewer run the original loop, not at -O1 and -Os (a copy)
     u32 L = (u32)flat > resMII ? (u32)flat : resMII, iiUse = ver ? iiVer : iiAll, sUse = ver ? sOut : sAll;
     u32 minIter = 0;
     if (!isWhile && (ver || all) && L > iiUse)

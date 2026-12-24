@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //
 // Constants and addresses selection materializes at each use move out of
-// loops (LLVM's MachineLICM; Click, PLDI 1995): per natural loop, innermost
+// loops (Click, PLDI 1995): per natural loop, innermost
 // first, what Target::invariant accepts with invariant operands moves from
 // the blocks each iteration runs to the preheader, a vreg with all its
 // definitions (chains like lui, addiw, slli) in one block when no value of
@@ -309,7 +309,7 @@ struct Licm {
     // in the loop; one instruction beside calls saves less than the
     // callee-saved register it would take. The pressure counts the vregs the
     // loop reads or writes: those live through it unused spill around it
-    // cheaply (LLVM MachineLICM's InitRegPressure)
+    // cheaply
     u32 most[RC_COUNT] = {}, room[RC_COUNT] = {};
     inLoop.assign(W, 0);
     for (u32 r : touched)
