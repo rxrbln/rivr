@@ -2781,6 +2781,24 @@ Working end to end on all targets:
   any change. Last, edges from a branch into a block with phis get
   blocks of their own, so the phi copies only run on that edge (loop
   exits).
+  A filter that rotates only where a later pass wants the test at the latch
+  (block placement rotates code without copies) was measured in four forms
+  in December 2026 and not taken; `.text` and instructions executed of the
+  C programs against no filter:
+
+  | rotates only | text x86-64 | text i386 | worst on x86-64 | worst on i386 | `sqlite3.c` compiles |
+  |---|---|---|---|---|---|
+  | counters of constant steps | -1.2 to -3.3% | -0.7 to -3.1% | SQLite +0.66% | bzip2 +3.7% | -3.5% |
+  | A: counters of any step, the test behind one | -1.2 to -3.1% | -0.9 to -2.7% | zstd -3 +0.5% | SQLite +0.48% | -3.4% |
+  | A and tests of data in nested loops | -0.6 to -1.9% | 0 to -0.9% | SQLite +0.09% | bzip2 +1.1% | -1.7% |
+  | all but loops that end in a test already | -0.2 to -1.7% | -0.2 to -1.8% | zstd -3 +1.5% | SQLite +0.92% | -1.5% |
+
+  The first misses recurrences (bzip2's `gs = min(gs + 49, nMTF - 1) + 1`);
+  A and the last leave the registers to short searches inside a loop, whose
+  own values go to the stack (`tests/opt/around_floor.rv`, 9 stores for 1);
+  the third makes dispatch loops worse (`web_dispatch.rv` three memory
+  accesses more on a path, `dfa.rv` +2.2%). Expected trip counts could
+  decide it, but `branchProbs` runs after the rotation.
 - Scalar promotion with loop versioning (`-O2`, after loop rotation; Lu
   and Cooper, "Register promotion in C programs", PLDI 1997; LLVM LICM's
   promoteLoopAccessesToScalars and LoopVersioningLICM): a location at a
