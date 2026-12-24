@@ -1074,10 +1074,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
           buf.push(0);
         dOffOv[g] = buf.n;
         u64 sz = o.dataSize[g];
-        u32 at = buf.n;
-        buf.resize(at + (u32)sz);
-        if (sz)
-          memcpy(&buf[at], &src[(u32)o.dataOff[g]], (size_t)sz);
+        appendBytes(buf, src.p + o.dataOff[g], (u32)sz);
       }
       e.secs[secIdx[k]].data = buf.n ? &buf : nullptr;
       e.secs[secIdx[k]].size = buf.n;

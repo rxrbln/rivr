@@ -1928,6 +1928,14 @@ struct Lower {
     retPieces(tmp, fn->ret, fn->ret);
   }
 
+  // Vec's limit
+  static void zeroImage(Global& g, const Loc& l) {
+    if (g.size > 0x80000000u) {
+      errorAt(l, "the initialized object is larger than 2 GB");
+      exitOnErrors();
+    }
+    g.data.assign((u32)g.size, 0);
+  }
   // the elements of es bytes that x gives (isBytes)
   RIVR_NOINLINE void encodeBytes(Expr* x, u32 gi, u64 at, u64 es) {
     const char* from = S(x->sym) + x->ival;
@@ -2044,7 +2052,7 @@ struct Lower {
           g.sect = !v->mut ? (s->e && hasAddr(s->e) ? Global::RELRO : Global::RODATA) : s->e ? Global::DATA
                                                                                              : Global::BSS;
         if (g.sect != Global::BSS && g.sect != Global::TBSS)
-          g.data.assign((u32)sz, 0);
+          zeroImage(g, v->loc);
       }
       if (M.globals[id].sect != Global::BSS && M.globals[id].sect != Global::TBSS && s->e)
         encode(s->e, v->ty, id, 0);

@@ -285,6 +285,14 @@ void vecFill8(VecRaw* v, u64 val) {
 }
 
 void vecAssign1(VecRaw* v, u32 m, u8 val) {
+  // a large zeroed image takes no memory before its pages are written
+  if (m > v->cap && !val && m <= 0x80000000u) {
+    vecResetRaw(v);
+    if (!(v->p = calloc(m, 1)))
+      fatal("out of memory");
+    v->n = v->cap = m;
+    return;
+  }
   if (m > v->cap)
     vecGrowRaw(v, m, 1);
   v->n = m;
@@ -370,11 +378,29 @@ void put16(Vec<u8>& b, u64 v) { putN(b, v, 2, false); }
 void put32(Vec<u8>& b, u64 v) { putN(b, v, 4, false); }
 void put64(Vec<u8>& b, u64 v) { putN(b, v, 8, false); }
 
+static bool allZero(const u8* p, u32 n) {
+  u8 any = 0;
+  for (u32 k = 0; k < n; k++)
+    any |= p[k];
+  return !any;
+}
+
 void appendBytes(Vec<u8>& dst, const void* src, u32 n) {
   if (!n)
     return;
   dst.reserve(dst.n + n);
-  memcpy(dst.p + dst.n, src, n);
+  // zero pages of sparse images stay untouched where fresh memory is zero
+  const u32 PAGE = 4096, SPARSE = 1u << 20;
+  u8* to = dst.p + dst.n;
+  const u8* from = (const u8*)src;
+  if (n < SPARSE)
+    memcpy(to, from, n);
+  else
+    for (u32 k = 0, len; k < n; k += len) {
+      len = n - k < PAGE ? n - k : PAGE;
+      if (!allZero(from + k, len) || !allZero(to + k, len))
+        memcpy(to + k, from + k, len);
+    }
   dst.n += n;
 }
 

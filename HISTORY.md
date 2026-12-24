@@ -8143,7 +8143,12 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   lowering writes at once, for a local array through an image in read-only
   data. Elsewhere, and in C++, the token becomes numbers and commas. 8 MB
   into an array and 1 MB into another of `short` take 0.02 s and 65 MB (GCC
-  16.1: 0.61 s and 139 MB); 2 MB in C++ 0.42 s and 676 MB.
+  16.1: 0.61 s and 139 MB); 1 MB in C++ 0.42 s and 676 MB.
+- Sparse initializers: the zero pages of an image stay untouched from its
+  allocation (`calloc`) through the section into the output (`appendBytes`):
+  `int a[] = {[100000000] = 1};` takes 9 MB instead of 1.2 GB, 0.28 s instead
+  of 0.49 s (writing the 400 MB). An initialized object over 2 GB is an
+  error (it was cut to 32 bits).
 
 ## Building and testing
 
