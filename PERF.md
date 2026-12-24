@@ -1262,9 +1262,25 @@ gcc `-m32 -march=i486 -O2` next to it), cycles against before and against gcc:
 bzip2 0.0% / +5.4%, Lua -0.1% / +3.6%, PCRE2 -1.3% / -0.9%, SQLite -0.7% /
 +11.6%, zstd `-d` -0.3% / -2.0%, zstd `-3` +2.8% / +13.4%.
 
-PCRE2 takes 19146M cycles from gcc 16.1 (`-m32 -march=i486 -O2`) as well, four
-times those of x86-64; why was not examined. Another build by the same gcc and
-options took 10045M (2026-12-24), rivr's 18925M: the gap is rivr's to close.
+The numbers above are of static programs, whose glibc copies with its generic
+i386 `memcpy` (`rep movsl`, then `rep movsb`); the shared library picks an SSE
+version for the CPU. PCRE2 copies its match frame 116M times, 32 or 40 bytes
+each, 120 cycles a copy: 13.8G of its 18.9G cycles, from gcc's code as
+well unless it tunes for the i486 (`-march=i486` without `-mtune=generic`), which
+puts `rep movsl` inline. Against gcc `-m32 -march=i486 -mtune=generic -O2`
+(2026-12-24, one run each on the P-core; Lua's shared program needs a newer glibc
+than that machine's, a Ryzen 9 9950X3D ran it three times):
+
+| i386, cycles | gcc, static | rivr | | gcc, shared | rivr | | instructions, shared |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bzip2 `-9` | 854M | 896M | +4.8% | 851M | 894M | +5.0% | +3.4% |
+| Lua 5.5.1 | 4065M | 4269M | +5.0% | 3625M (Ryzen) | 4012M | +10.7% | +5.7% |
+| PCRE2 10.50 | 19141M | 18937M | -1.1% | 4725M | 4835M | +2.3% | -4.4% |
+| SQLite 3.54.1 | 5121M | 5740M | +12.1% | 3144M | 3755M | +19.4% | +16.2% |
+| zstd 1.6.0 `-d` | 194M | 190M | -2.0% | 185M | 177M | -4.6% | -7.1% |
+
+With a plain loop of words in place of `memcpy` PCRE2 takes 4505M cycles, 7%
+less than with the shared library's.
 
 The x86-64 host (AMD Ryzen 9 9950X3D, CPU 14 pinned) runs i386 code
 natively: `tests/bench/kernels.sh` with `RIVR="build/rivr --target i386"`
