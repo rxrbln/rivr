@@ -9,7 +9,8 @@
 #   COMPILE FAIL  a compile that fails, also by --verify-ir (VERIFY=0: without)
 #   RUN FAIL      a run that fails
 #   DIFF          output that differs from the reference's
-#   EMULATOR      the same, where the host's own CPU runs the program right
+#   EMULATOR      the same, where the host's own CPU runs the program right, or
+#                 qemu does with one instruction per translated block
 #   G DIFF        code that -g changes (GCHECK=0: not compared)
 #   DWARF         debug information llvm-dwarfdump --verify refuses (DWARF=1)
 #   BUILD DIFF    an image that a second build of the compiler, RIVR2, writes
@@ -154,6 +155,11 @@ for cfg in $CFGS; do
 		# right on the host's own CPU: the emulator's result, not the compiler's
 		if [ -z "$jit" ] && host_runs $t && timeout ${RUN_TIMEOUT:-120} $n.bin > $n.host 2> /dev/null && cmp -s $ref.out $n.host; then
 			echo "seed $seed: EMULATOR $cfg: $(runner $t "$o") differs, the host does not"
+			st=emu; continue
+		fi
+		# right without qemu's optimization across instructions (TCG): its result as well
+		if [ -z "$jit" ] && QEMU_ONE_INSN_PER_TB=1 run $d/p.rv $n.bin > $n.host 2> /dev/null && cmp -s $ref.out $n.host; then
+			echo "seed $seed: EMULATOR $cfg: $(runner $t "$o") differs, one instruction at a time it does not"
 			st=emu; continue
 		fi
 		# with an argument the programs print each function's result
