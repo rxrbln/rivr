@@ -4620,7 +4620,21 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   fixed stack order for the registers live into any of their blocks:
   the first block entering or leaving one fixes it, the others shuffle
   to it before their branches (two `fxch` per position, from the bottom),
-  popping dead registers and loading `fldz` for missing ones. Calls see an
+  popping dead registers and loading `fldz` for missing ones. A register
+  is on a bundle's stack only where it pays (`Stackifier::place`): with
+  every register live into any of its blocks, one value live on one edge
+  of a block that also jumps to a switch case made `sqlite3VdbeExec` load
+  a dummy 0 on each of 41.3 M steps and pop it in every opcode. Per
+  register a minimum cut (Greig, Porteous and Seheult, "Exact maximum a
+  posteriori estimation for binary images", 1989) over Wu and Larus'
+  frequencies labels each block entry and exit: one without the value
+  pays its block's frequency, a block that does not name the register
+  lets it ride through, a critical edge whose ends differ gets its own
+  block for twice its frequency, the ends of jump-table edges agree.
+  Frequencies, minimum cut and edge split are shared with the emms
+  placement. SQLite i386 12555.7 to 12281.0 M instructions (-2.2%), Lua
+  12381.5 to 12341.5 M (-0.3%); executed `fldz` and `fstp %st(0)` 266 M
+  and 44 M to 0. Calls see an
   empty stack, results and returns use `st(0)`. Spills are 80-bit
   (`fstp tbyte`), as intermediates may lie outside the double range.
   Debug information marks values in x87 registers unavailable (their

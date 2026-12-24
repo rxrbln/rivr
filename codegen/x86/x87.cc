@@ -7,11 +7,13 @@
 // copied with fld st(i), results are pushed, values die where liveness
 // ends them (fstp st(i) removes one below the top). Blocks joined by edges
 // form bundles (the connected components of block entries and exits)
-// that share one fixed stack order for the registers
-// live into any of their blocks; the first block to leave or enter a
-// bundle fixes it, the others shuffle to it before their terminators
-// (missing registers get a dummy 0, dead ones are popped). Calls and
-// returns see an empty stack, float results in st(0) and st(1) only.
+// that share one stack order for the registers live into any of their
+// blocks; the blocks that leave or enter a bundle fix it, the others
+// shuffle to it before their terminators. A register is on the stack only
+// at those entries and exits of its bundle where that costs least
+// (Stackifier::place): elsewhere a dead one is popped, a missing one loaded
+// as a dummy 0. Calls and returns see an empty stack, float results in
+// st(0) and st(1) only.
 #include "x86.h"
 #include "codegen/frame.h"
 
@@ -31,17 +33,197 @@ bool mmxInst(const MInst& m) {
   return false;
 }
 bool emms(const MInst& m) { return m.op == EMMS || m.op == FEMMS; }
+bool jump(const MInst& m) { return !(m.flags & MF_DBG) && (m.op == JCC || m.op == P_J || m.op == JMPR || m.op == JMPT); }
+
+RIVR_NOINLINE u32 find(Vec<u32>& parent, u32 x) {
+  while (parent[x] != x)
+    x = parent[x] = parent[parent[x]];
+  return x;
+}
+
+// the edges from p to s through a new block of a jump, with at's position
+RIVR_NOINLINE u32 splitEdge(MFunc& f, u32 p, u32 s, const MInst& at) {
+  u32 n = f.blocks.n;
+  MBlock N = f.blocks[p].covered();
+  MInst j = mP(P_J);
+  j.sym = s;
+  j.line = at.line;
+  j.file = at.file;
+  j.site = at.site;
+  N.insts.push(j);
+  N.succs.push(s);
+  MBlock& P = f.blocks[p];
+  if (P.weight.n == P.succs.n) {
+    double w = 0;
+    for (u32 k = 0; k < P.succs.n; k++)
+      w += P.succs[k] == s ? P.weight[k] : 0;
+    N.weight.push(w);
+  }
+  for (u32& x : P.succs)
+    if (x == s)
+      x = n;
+  for (MInst& m : P.insts)
+    if (!(m.flags & MF_DBG) && (m.op == JCC || m.op == P_J) && m.sym == s)
+      m.sym = n;
+  f.blocks.push(std::move(N));
+  f.cfgChanged();
+  return n;
+}
+
+// block and edge frequencies by Wu and Larus' propagation (MICRO 1994,
+// Algorithm 1) of the edges' probabilities, their shares of the weights
+// (else even): loops innermost first, a header's frequency its entries'
+// over 1 - its cyclic probability, so loops keep the flow (its exits
+// carry what entered it); the entry 1
+struct EdgeFreqs {
+  Vec<double> freq;
+  Vec<Vec<double>> efreq, back;
+  static constexpr double CYCLIC = 1 - 1.0 / 4096;  // an endless loop's cyclic probability
+  RIVR_NOINLINE void run(const MFunc& f) {
+    u32 nb = f.blocks.n;
+    const Vec<i32>& place = blockDominators(f).place;
+    const Preds& preds = blockPreds(f);
+    const Vec<Vec<u32>>& loops = naturalLoops(f);
+    freq.assign(nb, 0);
+    efreq.resize(nb);
+    back.resize(nb);
+    for (u32 b = 0; b < nb; b++) {
+      efreq[b].assign(f.blocks[b].succs.n, 0);
+      back[b].assign(f.blocks[b].succs.n, 0);
+    }
+    auto prob = [&](u32 b, u32 k) {
+      const MBlock& B = f.blocks[b];
+      double t = 0;
+      for (double w : B.weight)
+        t += w;
+      return B.weight.n == B.succs.n && t > 0 ? B.weight[k] / t : 1.0 / B.succs.n;
+    };
+    Vec<u32> mark, region;
+    mark.assign(nb, ~0u);
+    auto propagate = [&](u32 h, u32 id) {
+      msort(region, [&](u32 x, u32 y) { return place[x] < place[y]; });
+      for (u32 b : region) {
+        double v = 1, cyc = 0;
+        if (b != h) {
+          v = 0;
+          for (u32 j = 0; j < preds[b].n; j++) {
+            u32 p = preds[b][j];
+            if (mark[p] != id || (j && preds[b][j - 1] == p))
+              continue;
+            for (u32 k = 0; k < f.blocks[p].succs.n; k++)
+              if (f.blocks[p].succs[k] == b) {
+                if (place[p] >= place[b])
+                  cyc += back[p][k];
+                else
+                  v += efreq[p][k];
+              }
+          }
+          v /= 1 - (cyc < CYCLIC ? cyc : CYCLIC);
+        }
+        freq[b] = v;
+        for (u32 k = 0; k < f.blocks[b].succs.n; k++) {
+          efreq[b][k] = v * prob(b, k);
+          if (f.blocks[b].succs[k] == h)
+            back[b][k] = efreq[b][k];
+        }
+      }
+    };
+    Vec<u32> order;
+    for (u32 l = 0; l < loops.n; l++)
+      order.push(l);
+    msort(order, [&](u32 x, u32 y) { return loops[x].n < loops[y].n; });
+    for (u32 l : order) {
+      region.clear();
+      for (u32 b : loops[l]) {
+        mark[b] = l;
+        region.push(b);
+      }
+      propagate(loops[l][0], l);
+    }
+    region.clear();
+    for (u32 b = 0; b < nb; b++)
+      if (place[b] >= 0) {
+        mark[b] = loops.n;
+        region.push(b);
+      }
+    propagate(0, loops.n);
+  }
+};
+
+// the minimum cut by Edmonds and Karp's shortest augmenting paths; arcs
+// left with less than TIE of their capacity count as saturated, so
+// rounding moves no cut away from the source
+struct MinCut {
+  struct Arc {
+    u32 to;
+    double cap, full;
+  };
+  Vec<Arc> arcs;
+  Vec<Vec<u32>> adj;
+  Vec<i32> via;                               // after run: not negative on the source's side
+  static constexpr double TIE = 1e-6;         // relative cost differences of rounding
+  static constexpr double SIZE = 1.0 / 4096;  // an instruction's cost, per run of the function
+
+  // an arc of capacity c from a to z, back of that capacity from z to a
+  void arc(u32 a, u32 z, double c, double back = 0) {
+    adj[a].push(arcs.n);
+    arcs.push(Arc{z, c, c});
+    adj[z].push(arcs.n);
+    arcs.push(Arc{a, back, back > c ? back : c});
+  }
+  RIVR_NOINLINE void run(u32 S, u32 Z) {
+    via.resize(adj.n);
+    Vec<u32> q;
+    for (;;) {
+      via.fill(-1);
+      q.clear();
+      q.push(S);
+      via[S] = (i32)arcs.n;
+      for (u32 h = 0; h < q.n && via[Z] < 0; h++)
+        for (u32 a : adj[q[h]]) {
+          u32 z = arcs[a].to;
+          if (via[z] < 0 && arcs[a].cap > 0) {
+            via[z] = (i32)a;
+            q.push(z);
+          }
+        }
+      if (via[Z] < 0)
+        break;
+      double d = arcs[(u32)via[Z]].cap;
+      for (u32 z = Z; z != S; z = arcs[(u32)via[z] ^ 1].to)
+        d = arcs[(u32)via[z]].cap < d ? arcs[(u32)via[z]].cap : d;
+      for (u32 z = Z; z != S; z = arcs[(u32)via[z] ^ 1].to) {
+        arcs[(u32)via[z]].cap -= d;
+        arcs[(u32)via[z] ^ 1].cap += d;
+      }
+    }
+    // what the source still reaches
+    via.fill(-1);
+    q.clear();
+    q.push(S);
+    via[S] = 0;
+    for (u32 h = 0; h < q.n; h++)
+      for (u32 a : adj[q[h]]) {
+        u32 z = arcs[a].to;
+        if (via[z] < 0 && arcs[a].cap > TIE * arcs[a].full) {
+          via[z] = 0;
+          q.push(z);
+        }
+      }
+  }
+};
 
 struct Stackifier {
   X86& T;
   MFunc& f;
   u32 nb;
   Vec<u8> liveIn, liveOut;
-  Vec<u32> parent;  // union-find over block entries 2b and exits 2b + 1
+  Vec<u8> used;     // the registers a block names, all where it wants the stack empty
+  Vec<u8> want;     // the registers on the stack at block entries 2b and exits 2b + 1
+  Vec<u32> parent;  // union-find over them
   struct Bundle {
     static constexpr bool relocatable = true;
     u8 mask = 0;
-    bool fixed = false;
     Vec<u32> order;
   };  // order bottom first
   Vec<Bundle> bundles;
@@ -52,12 +234,9 @@ struct Stackifier {
 
   Stackifier(X86& t, MFunc& fn) : T(t), f(fn), nb(fn.blocks.n) {}
 
-  RIVR_NOINLINE u32 find(u32 x) {
-    while (parent[x] != x)
-      x = parent[x] = parent[parent[x]];
-    return x;
-  }
-  RIVR_NOINLINE void fpOperands(const MInst& m, u8& u, u8& d) {
+  u32 find(u32 x) { return x86::find(parent, x); }
+  // false: the x87 stack is empty at m (a call, inline assembly, MMX code)
+  RIVR_NOINLINE bool fpOperands(const MInst& m, u8& u, u8& d) {
     uses.clear();
     defs.clear();
     bool clob;
@@ -69,6 +248,7 @@ struct Stackifier {
     for (u32 r : defs)
       if (isX87(r))
         d |= bit(r);
+    return !clob && m.op != OP_ASM && !mmxInst(m) && !emms(m);
   }
 
   RIVR_NOINLINE void liveness() {
@@ -79,18 +259,21 @@ struct Stackifier {
     Vec<u8> gen, kill;
     gen.resize(nb);
     kill.resize(nb);
+    used.resize(nb);
     for (u32 b = 0; b < nb; b++) {
-      u8 g = 0, k = 0;
+      u8 g = 0, k = 0, all = 0;
       for (MInst& m : f.blocks[b].insts) {
         if (m.flags & MF_DBG)
           continue;
         u8 u, d;
-        fpOperands(m, u, d);
+        if (!fpOperands(m, u, d))
+          all = ~0;
         g |= u & ~k;
         k |= d;
       }
       gen[b] = g;
       kill[b] = k;
+      used[b] = g | k | all;
     }
     for (bool changed = true; changed;) {
       changed = false;
@@ -115,6 +298,130 @@ struct Stackifier {
     bundles.resize(2 * nb);
     for (u32 b = 0; b < nb; b++)
       bundles[find(2 * b)].mask |= liveIn[b];
+    want.resize(2 * nb);
+    for (u32 k = 0; k < 2 * nb; k++)
+      want[k] = bundles[find(k)].mask;
+  }
+
+  // A register live into some blocks of its bundle only is on the stack
+  // where that costs least: an entry or exit without its value pays the
+  // block's frequency to pop it or to load a dummy, both of a block that
+  // does not name it only where they differ (it rides through), an edge
+  // whose ends differ twice its own for a block of its own, and the ends of
+  // an edge that cannot be split agree. The cheapest such labelling is a
+  // minimum cut between the entries and exits with the value and "off the
+  // stack" (Greig, Porteous and Seheult, J. R. Stat. Soc. B 51(2), 1989).
+  RIVR_NOINLINE void place() {
+    u8 mixed = 0;
+    for (u32 b = 0; b < nb; b++)
+      mixed |= want[2 * b] & ~liveIn[b];
+    if (!mixed)
+      return;
+    EdgeFreqs F;
+    F.run(f);
+    const Preds& preds = blockPreds(f);
+    Vec<u32> npred, mark, group;
+    npred.assign(nb, 0);
+    mark.assign(nb, ~0u);
+    for (u32 s = 0; s < nb; s++)
+      for (u32 p : preds[s])
+        if (mark[p] != s) {
+          mark[p] = s;
+          npred[s]++;
+        }
+    // an edge splits between a block of several direct jumps and one of
+    // several predecessors; the others join their ends
+    group.resize(2 * nb);
+    for (u32 k = 0; k < 2 * nb; k++)
+      group[k] = k;
+    mark.fill(~0u);
+    for (u32 b = 0; b < nb; b++) {
+      const MBlock& B = f.blocks[b];
+      bool direct = true, several = false;
+      for (const MInst& m : B.insts)
+        if (jump(m)) {
+          if (m.op == JCC || m.op == P_J)
+            mark[m.sym] = b;
+          else
+            direct = false;
+        }
+      for (u32 s : B.succs) {
+        direct &= mark[s] == b;
+        several |= s != B.succs[0];
+      }
+      for (u32 s : B.succs)
+        if (!direct || !several || npred[s] < 2)
+          group[x86::find(group, 2 * b + 1)] = x86::find(group, 2 * s);
+    }
+    u32 S = 2 * nb, Z = S + 1;
+    Vec<double> pay;
+    Vec<u8> has;
+    for (; mixed; mixed &= mixed - 1) {
+      u8 r = mixed & -mixed;
+      auto rides = [&](u32 b) { return (want[2 * b] & want[2 * b + 1] & ~used[b] & r) != 0; };
+      pay.assign(2 * nb, 0);
+      has.assign(2 * nb, 0);
+      for (u32 k = 0; k < 2 * nb; k++) {
+        if (!(want[k] & r))
+          continue;
+        u32 g = x86::find(group, k);
+        if ((k & 1 ? liveOut : liveIn)[k / 2] & r)
+          has[g] = 1;
+        else if (!rides(k / 2))
+          pay[g] += F.freq[k / 2] + MinCut::SIZE;
+      }
+      MinCut mc;
+      mc.adj.resize(Z + 1);
+      auto node = [&](u32 k) {
+        u32 g = x86::find(group, k);
+        return has[g] ? S : g;
+      };
+      for (u32 g = 0; g < 2 * nb; g++)
+        if (!has[g] && pay[g] > 0)
+          mc.arc(g, Z, pay[g]);
+      auto arc = [&](u32 a, u32 z, double c) {
+        if (a != z)
+          mc.arc(a, z, c + MinCut::SIZE, c + MinCut::SIZE);
+      };
+      for (u32 b = 0; b < nb; b++) {
+        const MBlock& B = f.blocks[b];
+        if (rides(b))
+          arc(node(2 * b), node(2 * b + 1), F.freq[b]);
+        for (u32 k = 0; k < B.succs.n; k++)
+          if (want[2 * b + 1] & r)
+            arc(node(2 * b + 1), node(2 * B.succs[k]), 2 * F.efreq[b][k]);
+      }
+      mc.run(S, Z);
+      for (u32 k = 0; k < 2 * nb; k++)
+        if ((want[k] & r) && mc.via[node(k)] < 0)
+          want[k] &= ~r;
+      for (u32 b = 0; b < nb; b++)
+        if (rides(b)) {
+          liveIn[b] |= r;
+          liveOut[b] |= r;
+        }
+    }
+    for (u32 b = 0, n0 = nb; b < n0; b++)
+      for (u32 k = 0; k < f.blocks[b].succs.n; k++) {
+        u32 s = f.blocks[b].succs[k];
+        if (s >= n0 || want[2 * b + 1] == want[2 * s])
+          continue;
+        const MBlock& B = f.blocks[b];
+        u32 j = 0;
+        while (!jump(B.insts[j]) || B.insts[j].sym != s)
+          j++;
+        splitEdge(f, b, s, B.insts[j]);
+        u8 in = want[2 * b + 1], to = want[2 * s];
+        liveIn.push(in & to);
+        liveOut.push(in & to);
+        want.push(in);
+        want.push(to);
+        for (u32 e = 0; e < 2; e++) {
+          parent.push(find(2 * s));
+          bundles.push(Bundle());
+        }
+        nb++;
+      }
   }
 
   // --- stack operations, emitted before the instruction being translated ---
@@ -201,20 +508,31 @@ struct Stackifier {
     }
   }
 
+  // the bundle's order of the registers at entry or exit k; those of seq
+  // it lacks enter it above their neighbour below
+  RIVR_NOINLINE Vec<u32> agreed(u32 k, const Vec<u32>& seq) {
+    Vec<u32>& order = bundles[find(k)].order;
+    u32 at = 0;
+    for (u32 r : seq) {
+      u32 i = 0;
+      while (i < order.n && order[i] != r)
+        i++;
+      if (i == order.n)
+        order.insert(i = at, r);
+      at = i + 1;
+    }
+    Vec<u32> o;
+    for (u32 r : order)
+      if (want[k] & bit(r))
+        o.push(r);
+    return o;
+  }
+
   RIVR_NOINLINE void finishBlock(u32 b) {
     if (!f.blocks[b].succs.n)
       return;
-    Bundle& B = bundles[find(2 * b + 1)];
-    adjust(B.mask);
-    if (!B.mask)
-      return;
-    if (B.fixed) {
-      shuffle(B.order);
-      return;
-    }
-    B.fixed = true;
-    for (u32 r : stk)
-      B.order.push(r);
+    adjust(want[2 * b + 1]);
+    shuffle(agreed(2 * b + 1, stk));
   }
 
   // the memory operand of x87 load or store m as an XMEM instruction
@@ -451,15 +769,10 @@ struct Stackifier {
   RIVR_NOINLINE void block(u32 b, Vec<u8>& done) {
     done[b] = 1;
     MBlock& mb = f.blocks[b];
-    Bundle& B = bundles[find(2 * b)];
     stk.clear();
-    if (B.mask && !B.fixed) {
-      B.fixed = true;
-      for (u8 m = B.mask; m; m &= m - 1)
-        B.order.push(FP0 + __builtin_ctz(m));
-    }
-    for (u32 r : B.order)
-      stk.push(r);
+    for (u8 m = want[2 * b]; m; m &= m - 1)
+      stk.push(FP0 + __builtin_ctz(m));
+    stk = agreed(2 * b, stk);
     Vec<MInst> res;
     out = &res;
     at = mb.insts.n ? mb.insts[0] : MInst();
@@ -526,6 +839,7 @@ struct Stackifier {
 
   RIVR_NOINLINE void run() {
     liveness();
+    place();
     Vec<u8> done;
     done.assign(nb, 0);
     // depth first, so a block's bundle is mostly fixed by a predecessor
@@ -613,7 +927,6 @@ struct EmmsPlacer {
         return E_NEED;
     return E_NONE;
   }
-  static bool jump(const MInst& m) { return !(m.flags & MF_DBG) && (m.op == JCC || m.op == P_J || m.op == JMPR || m.op == JMPT); }
   // the events of block b in order, the exit's need at its first jump
   template <class F>
   void events(u32 b, F step) {
@@ -674,99 +987,17 @@ struct EmmsPlacer {
     verify();
   }
 
-  // block and edge frequencies by Wu and Larus' propagation (MICRO 1994,
-  // Algorithm 1) of the edges' probabilities, their shares of the weights
-  // (else even): loops innermost first, a header's frequency its entries'
-  // over 1 - its cyclic probability, so loops keep the flow (its exits
-  // carry what entered it); the entry 1
-  Vec<double> freq;
-  Vec<Vec<double>> efreq, back;
-  RIVR_NOINLINE void frequencies() {
-    const Vec<i32>& place = blockDominators(f).place;
-    const Preds& preds = blockPreds(f);
-    const Vec<Vec<u32>>& loops = naturalLoops(f);
-    freq.assign(nb, 0);
-    efreq.resize(nb);
-    back.resize(nb);
-    for (u32 b = 0; b < nb; b++) {
-      efreq[b].assign(f.blocks[b].succs.n, 0);
-      back[b].assign(f.blocks[b].succs.n, 0);
-    }
-    auto prob = [&](u32 b, u32 k) {
-      const MBlock& B = f.blocks[b];
-      double t = 0;
-      for (double w : B.weight)
-        t += w;
-      return B.weight.n == B.succs.n && t > 0 ? B.weight[k] / t : 1.0 / B.succs.n;
-    };
-    Vec<u32> mark, region;
-    mark.assign(nb, ~0u);
-    auto propagate = [&](u32 h, u32 id) {
-      msort(region, [&](u32 x, u32 y) { return place[x] < place[y]; });
-      for (u32 b : region) {
-        double v = 1, cyc = 0;
-        if (b != h) {
-          v = 0;
-          for (u32 j = 0; j < preds[b].n; j++) {
-            u32 p = preds[b][j];
-            if (mark[p] != id || (j && preds[b][j - 1] == p))
-              continue;
-            for (u32 k = 0; k < f.blocks[p].succs.n; k++)
-              if (f.blocks[p].succs[k] == b) {
-                if (place[p] >= place[b])
-                  cyc += back[p][k];
-                else
-                  v += efreq[p][k];
-              }
-          }
-          v /= 1 - (cyc < CYCLIC ? cyc : CYCLIC);
-        }
-        freq[b] = v;
-        for (u32 k = 0; k < f.blocks[b].succs.n; k++) {
-          efreq[b][k] = v * prob(b, k);
-          if (f.blocks[b].succs[k] == h)
-            back[b][k] = efreq[b][k];
-        }
-      }
-    };
-    Vec<u32> order;
-    for (u32 l = 0; l < loops.n; l++)
-      order.push(l);
-    msort(order, [&](u32 x, u32 y) { return loops[x].n < loops[y].n; });
-    for (u32 l : order) {
-      region.clear();
-      for (u32 b : loops[l]) {
-        mark[b] = l;
-        region.push(b);
-      }
-      propagate(loops[l][0], l);
-    }
-    region.clear();
-    for (u32 b = 0; b < nb; b++)
-      if (place[b] >= 0) {
-        mark[b] = loops.n;
-        region.push(b);
-      }
-    propagate(0, loops.n);
-  }
-  static constexpr double CYCLIC = 1 - 1.0 / 4096;  // an endless loop's cyclic probability
-  static constexpr double TIE = 1e-6;               // relative cost differences of rounding
-  static constexpr double SIZE = 1.0 / 4096;        // an instruction's cost, per run of the function
-
-  // the minimum cut by Edmonds and Karp's shortest augmenting paths over
-  // block entries 2b, exits 2b + 1, a source (MMX code) and a sink (needs);
-  // arcs left with less than TIE of their capacity count as saturated, so
-  // rounding moves no cut away from the source
-  struct Arc {
-    u32 to;
-    double cap, full;
-  };
+  // the minimum cut over block entries 2b, exits 2b + 1, a source (MMX
+  // code) and a sink (needs)
   struct Place {
     u32 b, k;
     bool split;  // the edge from block b to block k
   };
   RIVR_NOINLINE void cut(const Vec<u8>& head, const Vec<i32>& gen) {
-    frequencies();
+    EdgeFreqs F;
+    F.run(f);
+    const Vec<double>& freq = F.freq;
+    const Vec<Vec<double>>& efreq = F.efreq;
     // a loop's blocks and inner edges cost at least its entry edges
     Vec<double> least;
     least.assign(nb, 0);
@@ -811,15 +1042,13 @@ struct EmmsPlacer {
           npred[s]++;
         }
     u32 S = 2 * nb, Z = S + 1;
-    Vec<Arc> arcs;
+    MinCut mc;
+    Vec<MinCut::Arc>& arcs = mc.arcs;
+    Vec<Vec<u32>>& adj = mc.adj;
     Vec<Place> places;
-    Vec<Vec<u32>> adj;
     adj.resize(Z + 1);
     auto arc = [&](u32 a, u32 z, double c, Place p) {
-      adj[a].push(arcs.n);
-      arcs.push(Arc{z, c + SIZE, c + SIZE});
-      adj[z].push(arcs.n);
-      arcs.push(Arc{a, 0, c + SIZE});
+      mc.arc(a, z, c + MinCut::SIZE);
       places.push(p);
     };
     auto cost = [&](u32 b) { return freq[b] > least[b] ? freq[b] : least[b]; };
@@ -863,45 +1092,10 @@ struct EmmsPlacer {
           arc(2 * b + 1, 2 * s, 2 * w, Place{b, s, true});
       }
     }
-    Vec<i32> via;
-    via.resize(Z + 1);
-    Vec<u32> q;
-    for (;;) {
-      via.fill(-1);
-      q.clear();
-      q.push(S);
-      via[S] = (i32)arcs.n;
-      for (u32 h = 0; h < q.n && via[Z] < 0; h++)
-        for (u32 a : adj[q[h]]) {
-          u32 z = arcs[a].to;
-          if (via[z] < 0 && arcs[a].cap > 0) {
-            via[z] = (i32)a;
-            q.push(z);
-          }
-        }
-      if (via[Z] < 0)
-        break;
-      double d = arcs[(u32)via[Z]].cap;
-      for (u32 z = Z; z != S; z = arcs[(u32)via[z] ^ 1].to)
-        d = arcs[(u32)via[z]].cap < d ? arcs[(u32)via[z]].cap : d;
-      for (u32 z = Z; z != S; z = arcs[(u32)via[z] ^ 1].to) {
-        arcs[(u32)via[z]].cap -= d;
-        arcs[(u32)via[z] ^ 1].cap += d;
-      }
-    }
+    mc.run(S, Z);
     // the cut: arcs from what the source still reaches to what reaches the sink
-    via.fill(-1);
-    q.clear();
-    q.push(S);
-    via[S] = 0;
-    for (u32 h = 0; h < q.n; h++)
-      for (u32 a : adj[q[h]]) {
-        u32 z = arcs[a].to;
-        if (via[z] < 0 && arcs[a].cap > TIE * arcs[a].full) {
-          via[z] = 0;
-          q.push(z);
-        }
-      }
+    const Vec<i32>& via = mc.via;
+    Vec<u32> q;
     Vec<u8> sink;
     sink.assign(Z + 1, 0);
     sink[Z] = 1;
@@ -940,29 +1134,9 @@ struct EmmsPlacer {
   }
   // the edge from p to s through a new block of emms and a jump
   RIVR_NOINLINE void split(u32 p, u32 s) {
-    u32 n = f.blocks.n;
-    MBlock N = f.blocks[p].covered();
-    N.insts.push(emmsAt(f.blocks[p], tail[p]));
-    MInst j = N.insts[0];
-    j.op = P_J;
-    j.sym = s;
-    N.insts.push(j);
-    N.succs.push(s);
-    MBlock& P = f.blocks[p];
-    if (P.weight.n == P.succs.n) {
-      double w = 0;
-      for (u32 k = 0; k < P.succs.n; k++)
-        w += P.succs[k] == s ? P.weight[k] : 0;
-      N.weight.push(w);
-    }
-    for (u32& x : P.succs)
-      if (x == s)
-        x = n;
-    for (MInst& m : P.insts)
-      if (!(m.flags & MF_DBG) && (m.op == JCC || m.op == P_J) && m.sym == s)
-        m.sym = n;
-    f.blocks.push(std::move(N));
-    f.cfgChanged();
+    MInst e = emmsAt(f.blocks[p], tail[p]);
+    u32 n = splitEdge(f, p, s, e);
+    f.blocks[n].insts.insert(0, e);
   }
   RIVR_NOINLINE void apply() {
     // by block, from its end, each point once

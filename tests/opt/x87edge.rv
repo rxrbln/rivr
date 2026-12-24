@@ -1,0 +1,115 @@
+// The x87 stack at block boundaries (Stackifier::place, codegen/x86/x87.cc):
+// a register is on the stack only at the block entries and exits where that
+// costs least. run(): the divisor is live into the division only, so it is
+// popped on the edge that skips it (6 x87 instructions), not loaded as a
+// dummy 0 at the end of every other case and popped where they join (16);
+// both() and scan(): values dead on the side with a call and on the edge
+// that leaves a loop
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: i386
+// ir-only: run
+// asm-count: 6 x87
+// modes: base obj
+[8]f64 mr;
+[8]i64 mi;
+
+// kept out of line by their recursion
+fn f64 half(f64 x, isize d) {
+    if (d > 0)
+        return half(x, d - 1) * 0.5;
+    x
+}
+
+fn i64 tick(i64 v, isize d) {
+    if (d > 0)
+        return tick(v + 3, d - 1) ^ 5;
+    v
+}
+
+pub fn i64 run(*u8 code, isize n) {
+    i64 acc = 0;
+    for (isize pc = 0; pc < n; pc += 3) {
+        const isize a = code[pc + 1] as isize, b = code[pc + 2] as isize;
+        switch code[pc] {
+        case 0:
+            mi[b] += mi[a];
+        case 1:
+            const f64 r = mr[b];
+            if (r != 0.0)
+                mr[a] /= r;
+        case 2:
+            mr[a] = 0.0;
+            mi[a] = 0;
+        case 3:
+            mi[a] += mi[b];
+        case 4:
+            mi[a] -= mi[b];
+        case 5:
+            mi[a] ^= mi[b];
+        case 6:
+            mi[a] = mi[b] << 1;
+        case 7:
+            mi[b] ^= mi[a] + b as i64;
+        case 8:
+            mi[a] = b as i64;
+        default:
+            mi[0] += 1;
+        }
+        mi[a] ^= acc * 5 + pc as i64;
+        mi[b] += acc >> 3 ^ mi[a ^ 1];
+        mi[b ^ 2] -= mi[a] * 3 + mi[a ^ 4];
+        acc = tick(acc, b) + mi[b];
+    }
+    acc
+}
+
+pub fn f64 both(*f64 a, isize n) {
+    f64 s = 0.0;
+    for (isize i = 0; i < n; i += 1) {
+        const f64 x = a[i] * 0.5;
+        if x < 0.0 {
+            s += half(a[i], 2);
+            continue;
+        }
+        if (x > 4.0)
+            break;
+        s += x * x;
+    }
+    s
+}
+
+pub fn isize scan(*f64 a, isize n, f64 lim) {
+    isize k = 0;
+    f64 t = lim * 2.0;
+    while k < n {
+        if (a[k] > t)
+            return k;
+        if (a[k] < 0.0)
+            t = t - a[k];
+        k += 1;
+    }
+    -1
+}
+
+fn main() {
+    [3 * 64]u8 code;
+    u32 s = 1;
+    for (isize i = 0; i < 64; i += 1) {
+        s = s * 1103515245 + 12345;
+        code[3 * i] = ((s >> 16) % 10) as u8;
+        code[3 * i + 1] = (s >> 8 & 7) as u8;
+        code[3 * i + 2] = (s >> 4 & 7) as u8;
+    }
+    for (isize i = 0; i < 8; i += 1) {
+        mr[i] = (i & 3) as f64 * 0.5;
+        mi[i] = i as i64 * 7;
+    }
+    i64 t = 0;
+    for (isize k = 0; k < 5; k += 1)
+        t += run(&code[0], 3 * 64);
+    printf("%d %d %d\n", t, (mr[1] * 1024.0) as i64, mi[5]);
+    [8]f64 a = [1.0, -8.0, 3.0, 0.5, -2.0, 7.0, 9.0, 1.0];
+    printf("%d %d\n", (both(&a[0], 8) * 64.0) as i64, (both(&a[0], 5) * 64.0) as i64);
+    printf("%d %d %d\n", scan(&a[0], 8, 2.0), scan(&a[0], 8, 100.0), scan(&a[0], 5, 0.25));
+}

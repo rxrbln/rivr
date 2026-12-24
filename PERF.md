@@ -1297,6 +1297,9 @@ x86-64 SQLite then takes 0.8% fewer instructions, the others the same):
 | zstd 1.6.0 `-d` | 98.9 | 91.9 | -7.1% | 91.9 | -7.1% |
 | zstd 1.6.0 `-3` | 219.9 | 266.6 | +21.2% | 266.4 | +21.1% |
 
+With x87 registers on a bundle's stack only where it pays (same gcc and
+machine): SQLite 12281.0 (+7.2%), Lua 12341.5 (+6.1%), the others the same.
+
 The x86-64 host (AMD Ryzen 9 9950X3D, CPU 14 pinned) runs i386 code
 natively: `tests/bench/kernels.sh` with `RIVR="build/rivr --target i386"`
 against gcc 16.1 `-m32`, first the baselines (rivr's x87 code, gcc
