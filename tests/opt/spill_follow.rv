@@ -1,0 +1,31 @@
+// A spilled value read in a block and in the one that only it enters is
+// loaded once: the second block reads through the first one's temporary.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: i386
+// ir-only: pick
+// asm-next: .Lb4: | ld32u	edx <- ecx, 4
+import std;
+
+pub fn u32 pick(*u32 a, *u32 b, *u32 c, *u32 d, *u32 e, *u32 g, *u32 k, u32 n) {
+    u32 s = 0;
+    for (u32 i = 0; i < n; i += 1)
+        s += a[i] ^ b[i] ^ c[i] ^ d[i] ^ e[i] ^ g[i];
+    if (k[0] == 0)
+        return s;
+    s += k[1];
+    if (k[2] == 0)
+        return s + 1;
+    s + k[3]
+}
+
+fn main() {
+    [12]u32 t;
+    for (isize i = 0; i < countof(t); i += 1)
+        t[i] = (i * 7 + 3) as u32;
+    u32 r = pick(&t[0], &t[1], &t[2], &t[3], &t[1], &t[2], &t[4], 4);
+    t[6] = 0;
+    u32 q = pick(&t[0], &t[1], &t[2], &t[3], &t[1], &t[2], &t[4], 4);
+    t[4] = 0;
+    printf("%u %u %u\n", r, q, pick(&t[0], &t[1], &t[2], &t[3], &t[1], &t[2], &t[4], 0));
+}

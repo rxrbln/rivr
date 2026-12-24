@@ -14,8 +14,10 @@
 // so it costs a quarter of its weight to spill. Targets with few registers
 // allocate a class's scratch registers too: its spilled vregs are rewritten
 // into short-lived temporaries and the scan runs again (spill everywhere,
-// iterated: Chaitin 1982, Poletto and Sarkar 1999), the scratch registers
-// reserved only if a temporary cannot get a register. They also restrict
+// iterated: Chaitin 1982, Poletto and Sarkar 1999). A temporary that later
+// instructions read again competes as a value and goes back to memory for
+// one per instruction; the scratch registers are reserved only if one of
+// those cannot get a register. They also restrict
 // vregs to a subset of their class (byte registers of i386). Classes may
 // share registers (x86 xmm, AArch64 v: floats and vectors); the spill hooks
 // get the vreg's class, slots its size (vectors: the unit's width).
@@ -259,10 +261,15 @@ struct Ranges {
 
 namespace {
 
+// a temporary of one instruction, which must get a register; one that later
+// instructions read again, which may lose it and is then rewritten into the former
+enum : u8 { TEMP_ONE = 1,
+            TEMP_REUSED = 2 };
+
 // state of the iterated spill everywhere rewriting
 struct Split {
   Vec<i32> home;    // by vreg: its stack slot once rewritten into temporaries
-  Vec<u8> temp;     // by vreg: a temporary of spill code
+  Vec<u8> temp;     // by vreg: a temporary of spill code (TEMP_ONE, TEMP_REUSED)
   Vec<u8> isHome;   // by slot: a home slot, accessed by placeholder spill code
   Vec<i32> within;  // by vreg: the header of the loop a loop temporary holds it in, -1 none
   Vec<u8> outer;    // by vreg: lives outside a region of shrinkWrapSplit, its clone within
@@ -620,7 +627,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
         return true;
     return false;
   };
-  Vec<Pair<u32, u32>> tm, promoted;  // vreg, its temporary in this instruction; promoted temps (temp, home)
+  Vec<Pair<u32, u32>> tm, promoted;  // vreg, its temporary in this instruction; temps that may spill again (temp, home)
   Vec<MInst> post;
   Vec<u32> lastT, lastP, lastG, us, ds;
   lastT.resize(nv);
@@ -633,12 +640,25 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
       gen = 1;
     }
   };
+  Vec<u32> npred;
+  npred.assign(nb, 0);
+  for (const MBlock& mb : f.blocks)
+    for (u32 s : mb.succs)
+      npred[s]++;
+  u32 pos = 0;
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
     Vec<MInst> o;
     o.reserve(mb.insts.n);
-    clearLast();
-    u32 pos = 0;
+    // the recent temporaries stay those of a block that only the block before it enters
+    bool follows = false;
+    if (b && npred[b] == 1 && !mb.isEhPad)
+      for (u32 s : f.blocks[b - 1].succs)
+        follows |= s == b;
+    if (!follows) {
+      clearLast();
+      pos = 0;
+    }
     for (MInst m : mb.insts) {
       u32 cd, cs;
       if (m.flags & MF_DBG) {
@@ -704,6 +724,12 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
               defSame |= m.r[j] == r;
             if (!defSame) {
               lastP[x] = pos;
+              u32 lt = lastT[x] - VREG0;
+              if (sp.temp[lt] == TEMP_ONE) {
+                sp.temp[lt] = TEMP_REUSED;
+                if (!remat[x])
+                  promoted.push(makePair(lt, (u32)sp.home[x]));
+              }
               tm.push(makePair(r, lastT[x]));
               fresh = false;
               return lastT[x];
@@ -712,7 +738,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
           u32 t = cloneVreg(f, x);
           while (sp.temp.n <= t - VREG0)
             sp.temp.push((u8)0);
-          sp.temp[t - VREG0] = 1;
+          sp.temp[t - VREG0] = TEMP_ONE;
           tm.push(makePair(r, t));
           fresh = true;
           return t;
@@ -1534,7 +1560,7 @@ void Allocator::weigh() {
     const Ranges& ix = live[x];
     if (!ix.n)
       continue;
-    if (sp.temp[x] || pinned[x]) {
+    if (sp.temp[x] == TEMP_ONE || pinned[x]) {
       weight[x] = HUGE_VAL;
       continue;
     }
@@ -2260,10 +2286,10 @@ void Allocator::linearScan() {
       windowUsed |= f.window.has((u32)pick);
       pushActive(x, (u32)pick);
     }
-    // a temporary without a register: the class reserves its scratch registers
+    // a temporary of one instruction without a register: the class reserves its scratch registers
     again = false;
     for (u32 x : order)
-      if (assign[x] < 0 && sp.temp[x] && withScratch[f.vclass[x]]) {
+      if (assign[x] < 0 && sp.temp[x] == TEMP_ONE && withScratch[f.vclass[x]]) {
         withScratch[f.vclass[x]] = 0;
         sp.noTemps[f.vclass[x]] = 1;
         again = true;

@@ -1300,6 +1300,19 @@ x86-64 SQLite then takes 0.8% fewer instructions, the others the same):
 With x87 registers on a bundle's stack only where it pays (same gcc and
 machine): SQLite 12281.0 (+7.2%), Lua 12341.5 (+6.1%), the others the same.
 
+With spill temporaries that are read again competing as values (the
+allocator no longer reserves the scratch registers in any function of the
+programs):
+
+| i386, instructions | gcc | rivr | |
+|---|---:|---:|---:|
+| bzip2 `-9` | 1254.9 | 1232.4 | -1.8% |
+| Lua 5.5.1 | 11635.6 | 11204.0 | -3.7% |
+| PCRE2 10.50 | 17032.8 | 15871.2 | -6.8% |
+| SQLite 3.54.1 | 11454.9 | 12258.6 | +7.0% |
+| zstd 1.6.0 `-d` | 98.9 | 89.8 | -9.2% |
+| zstd 1.6.0 `-3` | 219.9 | 262.9 | +19.6% |
+
 The x86-64 host (AMD Ryzen 9 9950X3D, CPU 14 pinned) runs i386 code
 natively: `tests/bench/kernels.sh` with `RIVR="build/rivr --target i386"`
 against gcc 16.1 `-m32`, first the baselines (rivr's x87 code, gcc

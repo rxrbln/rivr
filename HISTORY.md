@@ -191,7 +191,29 @@ Working end to end on all targets:
   two registers (i386 adler32: no stack reload in the inner loop; the
   kernel suites 9% less i386 code, 21-23% fewer stack accesses in
   loops); only a temporary without a register makes the scan reserve
-  them. A spilled value that a loop reads but does not define is loaded
+  them. Temporaries that later instructions read again (the reuse
+  window) had the infinite weight of a temporary of one instruction:
+  five of them live at once in one cold block of `sqlite3VdbeExec`
+  (frequency 0.025) evicted three values of the interpreter's state for
+  the whole function, and in `luaV_execute` a byte register temporary
+  found all four byte registers held by them, so the whole function fell
+  back to the reserved scratch registers (8 of the 4,257 functions of
+  the five C programs on i386; 155 values in memory there). They weigh
+  by their uses now, and one that loses its register is rewritten into
+  temporaries of one instruction, which alone must get a register
+  (`TEMP_ONE`, `TEMP_REUSED`; no function of the programs reserves the
+  scratch registers any more). The recent temporaries also stay those
+  of a block that only the block before it enters. i386, million
+  instructions: Lua 12341.5 to 11201.9 (gcc 11635.6), bzip2 1288.3 to
+  1232.4 (1254.9), PCRE2 16303.5 to 15871.2, zstd `-d` 91.9 to 89.8,
+  zstd `-3` 266.4 to 262.9, SQLite 12281.0 to 12260.8; x86-64 SQLite
+  8663.5 to 8653.6, Lua 8656.2 to 8645.9, the others equal or lower
+  (`tests/opt/spill_temps.rv`, `spill_follow.rv`). Measured and not
+  taken: reuse windows of 4, 16 and 64 instructions (within 0.2%), reuse
+  over every edge into a block with one predecessor (25 lines for 0.1%),
+  a second chance over holders of infinite weight or an unused
+  callee-saved register (within 0.1%).
+  A spilled value that a loop reads but does not define is loaded
   once before the loop (at its preheader's jump) into a temporary of its
   own, for the outermost such loop around its reads where a register
   holds values of less spill cost there than the reloads saved, the

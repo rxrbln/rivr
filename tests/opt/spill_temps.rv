@@ -1,0 +1,50 @@
+// Five values of a rare block are read twice there, their temporaries all live
+// at once: they go back to memory, not the three values of the hot loop.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: i386
+// ir-only: run
+// asm-not: add.mr	esp
+// asm-next: add.m	 | addi
+import std;
+
+pub fn u32 run(*u32 p, isize n, *u32 t, *u32 u) {
+    u32 a = 1, b = 2, c = 3, d = 4, e = 5;
+    u32 s = 0, x = 0, y = 0;
+    for (isize i = 0; i < n; i += 1) {
+        s += p[i];
+        x ^= s;
+        y += x >> 3;
+        if (x & 63) == 0 {
+            t[0] = a;
+            t[2] = b;
+            t[4] = c;
+            t[6] = d;
+            t[8] = e;
+            u[1] = a;
+            u[3] = b;
+            u[5] = c;
+            u[7] = d;
+            u[9] = e;
+            a += y;
+            b ^= a;
+            c += b;
+            d ^= c;
+            e += d;
+        }
+    }
+    s + x + y + a + b + c + d + e
+}
+
+fn main() {
+    [16]u32 t, u;
+    [600]u32 d;
+    for (isize i = 0; i < countof(t); i += 1) {
+        t[i] = 0;
+        u[i] = 0;
+    }
+    for (isize i = 0; i < countof(d); i += 1)
+        d[i] = (i * 7 + 3) as u32;
+    u32 r = run(&d[0], countof(d), &t[0], &u[0]);
+    printf("%u %u %u %u\n", r, t[8], u[1], run(&d[7], 0, &t[0], &u[0]));
+}
