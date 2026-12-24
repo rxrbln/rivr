@@ -7,15 +7,17 @@
 // (rare, one loads32). A select counts as a branch (pick, two loads64), a
 // loop that runs no iteration takes neither copy's effects.
 // after a search loop of several exits, left as often as it is entered, a loop
-// runs once (after, one loads8)
+// runs once (after, one loads8); a cycle that only a retry closes, no branch of
+// its own returning or leaving, is no loop nest (again, one loadu32 beside the four of after)
 // ir-flags: --unroll 0
-// ir-only: small large nest rare pick after
+// ir-only: small large nest rare pick after again
 // ir-count: 2 loadu8
 // ir-count: 1 loads16
 // ir-count: 2 loadu16
 // ir-count: 1 loads32
 // ir-count: 2 loads64
 // ir-count: 1 loads8
+// ir-count: 5 loadu32
 pub fn i64 small(*u8 a, *i64 out, isize n, i64 flag) {
     i64 s = 0;
     for (isize i = 0; i < n; i += 1) {
@@ -129,6 +131,39 @@ pub fn i64 after(*i8 a, *i64 out, *u32 p, *u32 q, isize n, i64 flag) {
     s
 }
 
+pub fn i64 again(*f32 a, *i64 out, **i64 slot, isize n, i64 flag) {
+    i64 s = 0;
+    while true {
+        for (isize i = 0; i < n; i += 1) {
+            i64 v = a[i] as i64;
+            s = (s ^ v) * 31 + (v >> 2);
+            s = (s <<< 7) + (v * v) ^ (s >> 9);
+            s = (s - v * 5) ^ (s <<< 11) + 17;
+            s = (s ^ (v + 3) * 7) + (s >> 13);
+            s = (s <<< 3) - (v ^ s >> 5) * 9;
+            s = (s + v * 11) ^ (s <<< 17) - 23;
+            s = (s ^ v * 13) * 29 + (v >> 3);
+            s = (s <<< 5) + (v * v) ^ (s >> 11);
+            s = (s - v * 3) ^ (s <<< 19) + 41;
+            s = (s ^ (v + 5) * 9) + (s >> 7);
+            if (v & 1) != 0 {
+                if flag != 0 {
+                    s -= v;
+                    out[i] = s;
+                } else {
+                    s += v;
+                }
+            }
+        }
+        if slot[0] == null {
+            slot[0] = &out[0];
+            continue;
+        }
+        break;
+    }
+    s
+}
+
 volatile i64 on = 1;
 volatile i64 off = 0;
 
@@ -138,6 +173,7 @@ fn main() {
     [5]i16 a16 = [-3, 2000, 7, 0, -9100];
     [5]u16 u16s = [3, 60000, 7, 0, 9100];
     [5]i32 a32 = [-3, 2000000, 7, 0, -91];
+    [5]f32 f32s = [3.0, -2000.0, 7.0, 0.0, 9101.0];
     [5]i64 a64 = [5, -6, 7, 1 << 40, 9], b64 = [1, 2, 3, 4, 5];
     [5]i64 out;
     [5]u32 p32 = [2, 3, 4, 9, 6], q32 = [9, 8, 7, 6, 5];
@@ -158,5 +194,9 @@ fn main() {
         printf("after %d", after(&s8[0], &out[0], &p32[0], &q32[0], n, off));
         printf(" %d", after(&s8[0], &out[0], &p32[0], &q32[0], n, on));
         printf(" %d\n", out[4]);
+        *i64 slot = null;
+        printf("again %d", again(&f32s[0], &out[0], &slot, n, off));
+        slot = null;
+        printf(" %d %d\n", again(&f32s[0], &out[0], &slot, n, on), (slot == &out[0]) as i64);
     }
 }

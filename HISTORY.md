@@ -1673,7 +1673,19 @@ Working end to end on all targets:
   of 11.6 million times, alone cost 11 million taken branches, and Lua ran
   5% more cycles on a Snapdragon X1E, `zstd -d` 12%. A floor by an
   iteration's likeliest exit (Frechet's bound of a union) instead of 88%
-  left the taken branches as they were. Two limits had been set on the inflated
+  left the taken branches as they were. That bound is the floor only of a
+  cycle that no branch of its own tests (neither the header's branch nor
+  one that returns to the header leaves it): it returns at most as often
+  as its likeliest exit lets it, an interpreter's loop with its rare
+  exits still 88%. `sqlite3VdbeExec`'s `OP_Column` from
+  `op_column_restart` to its gotos runs once per operation, was
+  estimated at 8.33 iterations, and the allocator stored three state
+  registers around it on each execution: SQLite on i386 11841.1 to
+  11829.7 million instructions, PCRE2 on x86-64 13529.7 to 13516.1, the
+  others within 0.07%. No floor for such cycles: bzip2 +2.9% on i386,
+  PCRE2 +3.2% on x86-64; the bound for every loop: x86-64 PCRE2 -1.8%,
+  SQLite -0.4%, zstd `-3` +2.0% (`tests/opt/unswitchfreq.rv`).
+  Two limits had been set on the inflated
   frequencies: `COPY_GAIN` (2, now 4) and the runs of a jump whose target
   is copied (one per entry of the function, now 1/64: an operation of an
   interpreter runs that often). x86's `xor r, r` for a zero reads no

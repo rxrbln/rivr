@@ -8322,9 +8322,11 @@ void Opt::frequencies(Vec<double>& freq, bool stats) {
   Vec<double> leaves;
   leaves.assign(loopParent.n, 1);
   freq.assign(nb, 0);
+  // b's frequency to its successors; returned: what of it leaves the loop of head
   auto flow = [&](Block* b, Block* head) {
     if (b != head && cyc[b->id] > 0)
       freq[b->id] /= 1 - cyc[b->id];
+    double out = 0;
     for (u32 k = 0; k < b->succs.n; k++) {
       Block* s = b->succs[k];
       double w = freq[b->id] * edgeProb(b, k);
@@ -8334,7 +8336,10 @@ void Opt::frequencies(Vec<double>& freq, bool stats) {
         freq[s->id] += w;
       else if (s == head)
         cyc[s->id] += w;
+      if (head && !inLoop(loopOfHead[head->id], s))
+        out += w;
     }
+    return out;
   };
   const double most = 1 - 1.0 / (1 << 12);
   for (u32 l : loops) {
@@ -8346,14 +8351,24 @@ void Opt::frequencies(Vec<double>& freq, bool stats) {
     }
     msort(byOrder, [&](u32 x, u32 y) { return order[x] < order[y]; });
     freq[head->id] = 1;
-    for (u32 k : byOrder)
-      flow(f->blocks[k], head);
+    // tested: the header's branch or one that returns to it leaves the loop; away: its likeliest exit
+    bool tested = false;
+    double away = 0;
+    for (u32 k : byOrder) {
+      Block* b = f->blocks[k];
+      double out = flow(b, head);
+      tested |= out > 0 && b->succs.n == 2 && (b == head || through(b->succs[0]) == head || through(b->succs[1]) == head);
+      away = std::max(away, out);
+    }
+    // a cycle no such branch tests returns at most as often as its likeliest exit lets it
+    // (Frechet's bound of a union)
+    double least = tested ? LBH : std::min(LBH, 1 - away);
     // a body's many exit branches compound to few iterations (an interpreter's loop: 1.2):
     // without a profile a loop returns at least as often as the loop branch heuristic says;
     // what follows it runs less then, its branches keep their probabilities
-    if (!f->pgoEntry && cyc[head->id] < LBH) {
-      leaves[l] = (1 - LBH) / (1 - cyc[head->id]);
-      cyc[head->id] = LBH;
+    if (!f->pgoEntry && cyc[head->id] < least) {
+      leaves[l] = (1 - least) / (1 - cyc[head->id]);
+      cyc[head->id] = least;
     }
     if (cyc[head->id] > most)
       cyc[head->id] = most;
