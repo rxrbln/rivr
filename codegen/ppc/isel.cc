@@ -2364,23 +2364,6 @@ struct Sel : ISel {
       break;
     }
     case ::Op::StackSave: putMov(v(i), R1); break;
-    case ::Op::VaStart: {
-      // the arguments of '...' on the stack follow the last named one there
-      i64 end = 8;
-      for (u32 k = 0; k < f.nparams; k++)
-        for (u32 j = f.abi.locFirst[k]; j < (k + 1 < f.nparams ? f.abi.locFirst[k + 1] : f.abi.locs.n); j++)
-          if (const ArgLoc& l = f.abi.locs[j]; l.stack)
-            end = std::max(end, (i64)l.off + (f.paramTy[k] == IT_F64 ? 8 : 4));
-      u32 g = newV(), fr = newV(), at = newV(), ap = reg(a);
-      li(cb->insts, g, f.abi.ngr);
-      li(cb->insts, fr, f.abi.nfr);
-      putS(STB, ap, g, 0);
-      putS(STB, ap, fr, 1);
-      putI(ADDI, at, R1, end).flags = MF_INARG;
-      putS(STW, ap, at, 4);
-      putS(STW, ap, reg(b), 8);
-      break;
-    }
     case ::Op::StackRestore: {
       u32 bc = newV();
       putI(w32 ? LWZ : LD, bc, R1, 0);
@@ -2767,19 +2750,7 @@ struct Sel : ISel {
     }
   }
 
-  void entry() override {
-    stdEntry(P_ENTRY);
-    if (f.vaSaveSlot == ~0u)
-      return;
-    // r3 to r10 and f1 to f8 for va_arg
-    MInst& e = mf.blocks[0].insts[mf.blocks[0].insts.n - 1];
-    for (u32 k = 0; k < 8; k++)
-      e.aux |= argBit(R3 + k) | argBit(F1 + k);
-    for (u32 k = 0; k < 8; k++)
-      atSlot(putS(STW, R1, R3 + k, 0), 4 * k, f.vaSaveSlot);
-    for (u32 k = 0; k < 8; k++)
-      atSlot(putS(STFD, R1, F1 + k, 0), 32 + 8 * k, f.vaSaveSlot);
-  }
+  void entry() override { stdEntry(P_ENTRY); }
 };
 
 }  // namespace

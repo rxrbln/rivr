@@ -4,6 +4,7 @@
 #pragma once
 #include "c.h"
 #include "codegen/target.h"
+#include "comp/abi.h"
 #include "comp/fold.h"
 #include "comp/ir.h"
 #include "front/consteval.h"
@@ -29,7 +30,9 @@ bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
   X(false)              \
   X(nullptr)            \
   X(static_assert)      \
-  X(constexpr) X(alignof) X(alignas) X(thread_local) X(typeof_unqual)
+  X(constexpr)          \
+  X(alignof)            \
+  X(alignas) X(thread_local) X(typeof_unqual)
 
 #define CXX_KEYWORDS(X) \
   X(class)              \
@@ -570,7 +573,6 @@ struct CStruct : StructDecl {
   bool isExplSpec = false;
   bool instantiating = false;
   Type* complexElem = nullptr;
-  u8 wide = 0;  // 1 __int128, 2 unsigned __int128
   Sym tmplArgsMangled = 0;
   CxxClassTmpl* tmpl = nullptr;
   Vec<CxxTmplArg> tmplArgs;
@@ -771,6 +773,7 @@ struct CParser : ConstHooks {
   const Vec<CxxTmplArg>* abbrevAutoArgs = nullptr;
   u32 abbrevAutoIdx = 0;
   Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tdep, *tdeclauto, *tldouble, *tfloat128, *tvalist, *tvaTag = nullptr;
+  const VaDesc* vaD = nullptr;  // null: no definitions of functions with '...'
   // C++: with their identities; C: the representations
   Type *tllong, *tullong, *tnullptr, *tsize, *tdiff, *tchar8, *tchar16, *tchar32, *twchar;
   // the name of several functions, of type void: its context has to choose ([over.over])
@@ -1082,43 +1085,32 @@ struct CParser : ConstHooks {
     }
     twchar = T.pe ? types.tu16 : cUnsignedWchar(T) ? types.tu32
                                                    : types.ti32;
-    if (T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64 || T.cc == CC_PPC32) {
+    vaD = vaDesc(T.cc, T.macho);
+    if (vaD && vaD->tag) {
       CStruct* vs = A.make<CStruct>();
-      vs->name = strtab.intern(T.cc == CC_AAPCS64 ? "__va_list" : "__va_list_tag");
-      vs->size = T.cc == CC_PPC32 ? 12 : 8 + (T.cc == CC_AAPCS64 ? 3 : 2) * types.ptrBytes;
+      vs->name = strtab.intern(vaD->tag);
       vs->align = types.ptrBytes;
       vs->state = 2;
       Vec<Field> fs;
-      auto addF = [&](const char* nm, Type* fty, u64 off) {
+      for (const VaField& v : vaD->fields) {
+        if (!v.name)
+          break;
         Field f;
-        f.name = strtab.intern(nm);
-        f.ty = fty;
-        f.off = off;
+        f.name = strtab.intern(v.name);
+        f.ty = !v.size ? types.ptr(types.tu8) : v.size == 1 ? types.tu8
+                                            : v.sign        ? types.ti32
+                                                            : types.tu32;
+        f.off = alignUp(vs->size, f.ty->align());
+        vs->size = f.off + f.ty->size();
         fs.push(f);
         Member_ mb;
         mb.name = f.name;
-        mb.ty = fty;
-        mb.off = off;
+        mb.ty = f.ty;
+        mb.off = f.off;
         mb.field = (i32)fs.n - 1;
         vs->members.push(mb);
-      };
-      if (T.cc == CC_SYSV_X64) {
-        addF("gp_offset", types.tu32, 0);
-        addF("fp_offset", types.tu32, 4);
-        addF("overflow_arg_area", types.ptr(types.tu8), 8);
-        addF("reg_save_area", types.ptr(types.tu8), 8 + types.ptrBytes);
-      } else if (T.cc == CC_PPC32) {
-        addF("gpr", types.tu8, 0);
-        addF("fpr", types.tu8, 1);
-        addF("overflow_arg_area", types.ptr(types.tu8), 4);
-        addF("reg_save_area", types.ptr(types.tu8), 8);
-      } else {
-        addF("__stack", types.ptr(types.tu8), 0);
-        addF("__gr_top", types.ptr(types.tu8), 8);
-        addF("__vr_top", types.ptr(types.tu8), 16);
-        addF("__gr_offs", types.ti32, 24);
-        addF("__vr_offs", types.ti32, 28);
       }
+      vs->size = alignUp(vs->size, vs->align);
       vs->fields = A.slice(fs);
       tvaTag = types.A.make<Type>();
       tvaTag->kind = Type::Struct;
@@ -1132,9 +1124,9 @@ struct CParser : ConstHooks {
         sc->cls = vs;
         sc->parent = stdSc;
       }
-      tvalist = T.cc == CC_AAPCS64 ? tvaTag : types.array(tvaTag, 1);
+      tvalist = T.cc == CC_AAPCS64 || T.cc == CC_ALPHA ? tvaTag : types.array(tvaTag, 1);
     } else {
-      tvalist = types.ptr(T.cc == CC_I386 || T.cc == CC_MS_X64 ? tchar : types.tvoid);
+      tvalist = types.ptr(vaD && vaD->chars ? tchar : types.tvoid);
     }
     // rivr's exported functions and globals are visible to C
     for (Func* f : m.funcs)
@@ -4568,8 +4560,6 @@ struct CParser : ConstHooks {
       p.ctadLams.resize(n);
     }
   };
-  // functions with '...' can be defined (the others lack Op::VaStart)
-  bool vaDefs() const { return T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64 || T.cc == CC_I386 || T.cc == CC_MS_X64 || T.cc == CC_PPC32 || T.cc == CC_M68K; }
   Expr* cxxLambda(const Loc& l);
   Expr* cxxLambdaExpr(const Loc& l);
   // True if tokens at current position inside '(' look like 'T x = expr'

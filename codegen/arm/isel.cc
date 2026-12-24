@@ -1362,6 +1362,7 @@ struct Sel : ISel {
 
   u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
   u32 abiArgReg(const ArgLoc& l) override { return argReg(l); }
+  u16 abiStackOp(const ArgLoc& l, u8 ty, bool load) override { return ty == IT_F128 ? (u16)STRQ : ISel::abiStackOp(l, ty, load); }
   // a word in a half of a float register
   void half(u32 d, u32 r, bool high) {
     if (high)
@@ -2627,28 +2628,6 @@ struct Sel : ISel {
     case ::Op::StackRestore: putI(ADDI, SP, reg(a), 0).flags |= MF_SIDE; break;
     case ::Op::AtomicRmw:
     case ::Op::AtomicCmpXchg: stdAtomic(i, {ATOMIC_RMW, ATOMIC_CAS, X0, X0 + 1, X0 + 1, X0 + 2, X0}); break;
-    case ::Op::VaStart: {
-      u32 ap = reg(i->args[0]), save = reg(i->args[1]);
-      u32 ov = newV();
-      MInst& stk = putI(ADDI, ov, SP, f.abi.argStack);
-      stk.flags = MF_INARG;
-      putS(STRX, ap, ov, 0);
-      if (tgt->macho)
-        break;
-      u32 gt = newV();
-      putI(ADDI, gt, save, 64);
-      putS(STRX, ap, gt, 8);
-      u32 vt = newV();
-      putI(ADDI, vt, save, 192);
-      putS(STRX, ap, vt, 16);
-      u32 go = newV();
-      li(cb->insts, go, -(i64)((8 - f.abi.ngr) * 8));
-      putS(STRW, ap, go, 24);
-      u32 vo = newV();
-      li(cb->insts, vo, -(i64)((8 - f.abi.nfr) * 16));
-      putS(STRW, ap, vo, 28);
-      break;
-    }
     case ::Op::Arg:
       if (const ArgLoc& l = paramLoc(i); l.fp && !l.stack && i->ty == IT_W)
         half(v(i), abiArgReg(l), l.high);
@@ -3079,31 +3058,7 @@ struct Sel : ISel {
     }
   }
 
-  void entry() override {
-    u32 aux = 0;
-    for (ArgLoc& l : f.abi.locs)
-      if (!l.stack)
-        aux |= abiArgBit(l);
-    if (f.variadic && !tgt->macho && f.vaSaveSlot != ~0u) {
-      for (u32 k = 0; k < 8; k++) {
-        aux |= argBit(X0 + k);
-        aux |= argBit(V0 + k);
-      }
-    }
-    putP(P_ENTRY).aux = aux;
-    if (f.variadic && !tgt->macho && f.vaSaveSlot != ~0u) {
-      for (u32 k = 0; k < 8; k++) {
-        MInst& m = putS(STRX, SP, X0 + k, (i64)k * 8);
-        m.flags = MF_FRAME;
-        m.sym = f.vaSaveSlot;
-      }
-      for (u32 k = 0; k < 8; k++) {
-        MInst& m = putS(STRQ, SP, V0 + k, 64 + (i64)k * 16);
-        m.flags = MF_FRAME;
-        m.sym = f.vaSaveSlot;
-      }
-    }
-  }
+  void entry() override { stdEntry(P_ENTRY); }
 };
 
 }  // namespace

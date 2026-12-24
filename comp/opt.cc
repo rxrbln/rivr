@@ -660,7 +660,7 @@ static bool leafBounds(const IRModule& M, Inst* x, Opt::ValBounds& out) {
                            : Opt::ValBounds{(u8)W, (u8)W};
     return true;
   }
-  if (M.ptrBits < W && (op == Op::Slot || op == Op::Global || op == Op::Func)) {
+  if (M.ptrBits < W && (op == Op::Slot || op == Op::Global || op == Op::Func || isVaArea(op))) {
     out = pointerBounds(M);
     return true;
   }
@@ -9387,7 +9387,6 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
   head.assign(f->nextId, 0);
   Vec<Pair<u32, u32>> link;
   link.add();
-  bool keepVaSave = false;
   for (u32 k = 0; k < addrs.n; k++) {
     u32 s = (u32)addrs[k]->imm, mark = s + 1;
     stamp[addrs[k]->id] = mark;
@@ -9407,12 +9406,6 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
     }
     if ((k + 1 < addrs.n && addrs[k + 1]->imm == (i64)s) || !occs.n)
       continue;
-    if (s == f->vaSaveSlot) {
-      // The prologue writes this slot before any IR use.
-      keepVaSave = true;
-      occs.clear();
-      continue;
-    }
     cand[s] = (i32)slot.n;
     slot.push(s);
     esc.push((u8)0);
@@ -9562,10 +9555,8 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
   if (slot.n >= 2)
     color();
   // slots nothing uses need no memory; those without a size align the frame
-  if (!keepVaSave)
-    f->vaSaveSlot = ~0u;
   for (u32 s = 0; s < ns; s++)
-    if (s != f->vaSaveSlot && cand[s] < 0 && f->slots[s].size)
+    if (cand[s] < 0 && f->slots[s].size)
       f->slots[s] = Slot{0, 1};
   for (DbgVar& v : f->dbgVars)
     if (v.slot >= 0)

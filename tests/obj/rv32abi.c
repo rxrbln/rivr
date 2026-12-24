@@ -58,9 +58,7 @@ F(struct D retSD(double a), struct D r = {a}; return r;)
 F(struct B7 retB7(int k), struct B7 r = {{(char)k, 2, 3, 4, 5, 6, 7}}; return r;)
 F(struct I3 retI3(int k), struct I3 r = {k, k + 1, k + 2}; return r;)
 
-// '...': pairs of 8-byte alignment from an even register, read by the C compiler's va_arg
-#if defined(CALLER) ? defined(__rivr__) : !defined(__rivr__)
-#define VARIADIC
+// '...': pairs of 8-byte alignment from an even register
 F(void va1(int n, ...), va_list ap; va_start(ap, n); i64 a = va_arg(ap, i64); int b = va_arg(ap, int);
   double c = va_arg(ap, double); int d = va_arg(ap, int); i64 e = va_arg(ap, i64); int f = va_arg(ap, int);
   va_end(ap); P(n) P(a) P(b) P(c) P(d) P(e) P(f))
@@ -68,7 +66,6 @@ F(struct I3 va2(int n, double x, ...), va_list ap; va_start(ap, x); double a = v
   int b = va_arg(ap, int); struct D c = va_arg(ap, struct D); struct II d = va_arg(ap, struct II);
   struct DD e = va_arg(ap, struct DD); struct A8 f = va_arg(ap, struct A8); struct FI g = va_arg(ap, struct FI);
   va_end(ap); P(n) P(x) P(a) P(b) P(c) P(d) P(e) P(f.a) P(g) struct I3 r = {n, b, 3}; return r;)
-#endif
 
 #ifdef CALLER
 static int bad(const u32* want, u32 n) {
@@ -135,14 +132,12 @@ int check(void) {
   if (b7.c[0] != 1 || b7.c[4] != 5 || b7.c[6] != 7) return 14;
   i3 = retI3(k);
   if (i3.a != 1 || i3.c != 3) return 15;
-#ifdef VARIADIC
   va1(k, l, 2, a, 3, l, 4);
   if (WANT(1, L1, 2, D1, 3, L1, 4)) return 16;
   dd.a = a, dd.b = b, sd.d = a;
   i3 = va2(k, b, a, 6, sd, ii, dd, a8, fi);
   if (WANT(1, D2, D1, 6, D1, 7, 1, D1, D2, 9, F1, 1)) return 17;
   if (i3.a != 1 || i3.b != 6 || i3.c != 3) return 18;
-#endif
   return 0;
 }
 #endif

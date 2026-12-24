@@ -1547,8 +1547,8 @@ void Target::layoutFrame(MFunc& f, const FrameSpec& spec, FrameResult& res) {
     placeSaved();
     slots();
   }
-  bool leaf = spec.leafZero && !f.hasCalls && !f.slots.n && !res.saved.n;
-  i64 F = leaf ? 0 : alignUp(off, spec.frameAlign);
+  bool leaf = spec.leafZero && !f.hasCalls && !f.slots.n && !res.saved.n && !f.argHome;
+  i64 F = leaf ? 0 : alignUp(off, spec.frameAlign) + f.argHome;
   checkFrameSize(f, F, spec.maxFrame);
   f.frameSize = F;
   res.F = F;

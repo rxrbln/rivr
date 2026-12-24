@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fenv.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdckdint.h>
@@ -35,6 +36,16 @@ static int copies(void) {
 }
 
 extern char** environ;
+// a list given to the C library, twice
+static int format(char* buf, size_t n, const char* f, ...) {
+  va_list ap, aq;
+  va_start(ap, f);
+  va_copy(aq, ap);
+  int len = vsnprintf(NULL, 0, f, ap), r = vsnprintf(buf, n, f, aq);
+  va_end(aq);
+  va_end(ap);
+  return len == r ? r : -1;
+}
 static int compares;
 
 #undef __attribute__
@@ -201,6 +212,10 @@ int main(int argc, char** argv) {
            (strcmp("abc", "abd") < 0) + (strcmp("abd", "abc") > 0) * 2 + (strcmp("abc", "abc") == 0) * 4);
   }
   printf("copies %d\n", copies());
+  char shown[160];
+  int chars = format(shown, sizeof shown, "%d %s %g %lld %c %Lg %f %d %g %u %g %g %g %g %g %g|", -1, "two", 3.5, 4000000000000ll, '5', 6.25L, 7.0, 8, 9.5,
+                   10u, 11.0, 12.5, 13.0, 14.0, 15.0, 16.0);
+  printf("%d %s\n", chars, shown);
   fesetround(FE_UPWARD);
   printf("up %ld %ld\n", lrint(ctor_sum + 0.25), lrintf(-1.75f));
   fesetround(FE_TONEAREST);

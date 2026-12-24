@@ -928,7 +928,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
     x->defined = true;
   Type* ft = f->ty;
   if (cf->isVariadic) {
-    if (!vaDefs())
+    if (!vaD)
       cError(cf->loc, "definitions of functions with '...' are not supported yet");
     f->variadic = true;
     f->ty = ft = fixedPart(ft);

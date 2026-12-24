@@ -229,7 +229,8 @@ static constexpr char opNames[] =
     "fp\0"
     "atomic_rmw\0"
     "atomic_cmpxchg\0"
-    "vastart\0"
+    "vastack\0"
+    "vasaved\0"
     "alloca\0"
     "stacksave\0"
     "stackrestore\0"
@@ -310,7 +311,7 @@ static bool hasAddress(Inst* x, bool any = false) {
   auto leaf = [any](Inst* v) -> int {
     if (v->op == Op::Slot || v->op == Op::Global)
       return 1;
-    if ((v->op == Op::Load && v->size >= 4) || v->op == Op::Arg || v->op == Op::CallRes || isCall(v->op))
+    if ((v->op == Op::Load && v->size >= 4) || v->op == Op::Arg || isVaArea(v->op) || v->op == Op::CallRes || isCall(v->op))
       return any;
     return v->op == Op::Const || v->op == Op::Load || v->op == Op::Func ? 0 : -1;
   };
@@ -2033,6 +2034,8 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
           if (i->aux)
             fprintf(out, ".madd");
           break;
+        case Op::VaStack:
+        case Op::VaSaved:
         case Op::Arg:
           fprintf(out, " %lld", (long long)i->imm);
           if (i->aux)

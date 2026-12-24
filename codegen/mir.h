@@ -265,6 +265,7 @@ struct MFunc {
   Vec<u8> vsub;    // by vreg: its RegInfo::sub restriction, 0 none (absent: none)
   Vec<MSlot> slots;
   u32 outArgs = 0;
+  u32 argHome = 0;                // bytes at the frame's end, below the stack arguments, for the registers of '...'
   bool hasCalls = false;          // calls, or other writes of the return address register (32-bit
                                   // PowerPC pic, i860): it is saved, the function no leaf
   bool hasAlloca = false;         // dynamic stack allocation (Op::Alloca): forces a frame pointer

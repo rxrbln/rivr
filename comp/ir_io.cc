@@ -9,7 +9,7 @@
 namespace {
 
 constexpr u8 RVIR_MAGIC[4] = {'R', 'V', 'I', 'R'};
-constexpr u32 RVIR_VERSION = 13;
+constexpr u32 RVIR_VERSION = 14;
 
 enum InstFlag : u8 {
   IF_SIGN = 1u << 0,
@@ -272,6 +272,8 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::Fp:
   case Op::EhPtr:
   case Op::EhSel:
+  case Op::VaStack:
+  case Op::VaSaved:
   case Op::StackSave: lo = hi = 0; return;
   case Op::Neg:
   case Op::Not:
@@ -367,7 +369,6 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::VNarrow:
   case Op::VPack:
   case Op::UAvg:
-  case Op::VaStart:
   case Op::UAbd: lo = hi = 2; return;
   case Op::AtomicRmw:
     lo = 0;
@@ -467,11 +468,6 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
   for (u32 k = 0; k < nsl; k++) {
     f->slots[k].size = c.u32v(f->slots[k].size);
     f->slots[k].align = c.u32v(f->slots[k].align);
-  }
-  i64 vas = c.svar(f->vaSaveSlot == ~0u ? -1 : (i64)f->vaSaveSlot);
-  if (!c.write) {
-    c.chk(vas >= -1 && (vas < 0 || (u64)vas < f->slots.n));
-    f->vaSaveSlot = vas < 0 ? ~0u : (u32)vas;
   }
   if (hasDbg) {
     u32 nv = c.cnt(f->dbgVars.n, 9);

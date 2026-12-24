@@ -885,15 +885,6 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    // va_list: the address behind the named arguments
-    case ::Op::VaStart: {
-      u32 next = newV(RC_ADDR);
-      MInst m = mLd(LEA, next, SP, 4 + (i64)f.abi.argStack);
-      m.flags = MF_INARG;
-      put(m);
-      put(mSt(ST32, ar(a), next, 0));
-      break;
-    }
     case ::Op::CallRes: putMov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
     case ::Op::Sp: putMov(v(i), SP); break;
     case ::Op::Add: add(i); break;

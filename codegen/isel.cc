@@ -364,7 +364,34 @@ void ISel::stdEntry(u16 opEntry) {
   for (ArgLoc& l : f.abi.locs)
     if (!l.stack)
       aux |= abiArgBit(l);
+  vaRegs([&](const ArgLoc& l, u8) { aux |= abiArgBit(l); });
   putP(opEntry).aux = aux;
+  vaSave();
+}
+
+// the register arguments of '...' for va_arg
+void ISel::vaSave() {
+  vaRegs([&](ArgLoc l, u8 ty) {
+    abiStoreArg(l, abiArgReg(l), ty, vaSlot < 0);
+    if (vaSlot >= 0) {
+      MInst& m = cb->insts.back();
+      m.flags = MF_FRAME;
+      m.sym = (u32)vaSlot;
+    }
+  });
+}
+
+void ISel::selVaArea(Inst* i) {
+  if (!hasRealUser(i))
+    return;
+  const bool own = cls(i) == addrCls;
+  u32 t = own ? (u32)v(i) : newV(addrCls);
+  if (i->op == Op::VaSaved)
+    putFrame(slotOp, t, spReg, (u32)vaSlot, i->imm);
+  else
+    putI(slotOp, t, inargReg ? inargReg : spReg, inargOff + i->imm).flags = MF_INARG;
+  if (!own)
+    selMov(v(i), t, IT_W);
 }
 
 void ISel::stdCall(Inst* i, u16 opCall, u16 opCallR) {
@@ -1541,8 +1568,7 @@ bool ISel::keeps(Inst* w, Inst* l) {
   case Op::Syscall:
   case Op::Asm:
   case Op::AtomicRmw:
-  case Op::AtomicCmpXchg:
-  case Op::VaStart: {
+  case Op::AtomicCmpXchg: {
     Inst* o = addrObject(l->args[0]);
     return readOnlyObject(M, o) || (o && o->op == Op::Slot && privateObj(o));
   }
@@ -1596,7 +1622,6 @@ RIVR_NOINLINE bool ISel::unchanged(Inst* l, u32 e) {
     case Op::Asm:
     case Op::AtomicRmw:
     case Op::AtomicCmpXchg:
-    case Op::VaStart:
       getObj();
       if (!calm)
         return false;
@@ -2350,6 +2375,21 @@ void ISel::run() {
   mf.blocks.resize(nb);
   for (Slot& s : f.slots)
     mf.slots.push(MSlot{s.size, s.align, 0});
+  if (f.variadic)
+    for (Block* b : f.blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && isVaArea(i->op))
+          va = vaDesc(M.cc, M.macho);
+  if (va) {
+    frameEscapes = true;
+    if (va->slot)
+      cachedSlot(vaSlot, va->slot, 16);
+    else
+      vaRegs([&](const ArgLoc& l, u8) {
+        if (l.off < 0 && mf.argHome < (u32)-l.off)
+          mf.argHome = (u32)alignUp(-l.off, 16);
+      });
+  }
   bool doFma = M.level && (M.features & (FT_FMA | FT_FMAF | FT_MADD));
   bool doNot = M.level && notForms();
   bool doBit = M.level && hasBit();
@@ -2515,6 +2555,10 @@ void ISel::run() {
       }
       if (i->op == Op::Asm) {
         selectAsm(i);
+        continue;
+      }
+      if (isVaArea(i->op)) {
+        selVaArea(i);
         continue;
       }
       if (i->op == Op::CallRes && i->args[0]->op == Op::Asm)
@@ -2758,7 +2802,7 @@ u16 ISel::abiStackOp(const ArgLoc&, u8 ty, bool load) {
 }
 
 void ISel::abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool inarg) {
-  MInst& s = putS(abiStackOp(l, ty, false), spReg, val, (inarg ? inargOff : 0) + l.off);
+  MInst& s = putS(abiStackOp(l, ty, false), inarg && inargReg ? inargReg : spReg, val, (inarg ? inargOff : 0) + l.off);
   if (inarg)
     s.flags = MF_INARG;
 }

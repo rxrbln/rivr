@@ -369,8 +369,7 @@ Expr* CParser::bitCount(u8 what, Expr* a, Expr* other, const Loc& l) {
 }
 
 // va_arg(ap, ty): the next argument of '...' where abiSignature() places one of its
-// type, from the registers' save area (System V x86-64 ABI 3.5.7, AAPCS64 appendix B,
-// System V PowerPC ABI 6-6) or the stack
+// type, from the registers' save area or the stack (VaDesc)
 Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
   Type *pu8 = types.ptr(types.tu8), *ut = tuintptr();
   Vec<Stmt*> ss;
@@ -398,29 +397,64 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     out.push(set(next, cast(plus(at_, k((i64)alignUp(size, word), ut)), next->ty)));
   };
   auto result = [&] { return seq(ss, deref(retype(at_, types.ptr(ty)), l)); };
+  if (T.cc == CC_ALPHA && complexElemOf(ty))
+    cError(l, "va_arg of a _Complex type is not supported on %s yet", T.name);
+  AbiPart part;
+  Vec<ArgLoc> locs;
+  u32 natAlign = ty->plain() == tldouble && T.longDouble == RF_IBM ? 8 : (u32)ty->align();
+  if (ty->kind == Type::Struct) {
+    IRModule m;
+    m.cc = T.cc;
+    m.wordBits = T.wordBits();
+    m.bigEndian = T.bigEndian;
+    AbiSig sig;
+    Vec<AbiArg> args;
+    AbiArg& a = args.add();
+    abiAggregate(ty->plain(), T.cc, a);
+    a.dots = vaD->words;
+    natAlign = T.cc == CC_AAPCS64 ? a.natAlign : a.align;
+    abiSignature(m, args, AbiArg(), sig, true);
+    part = std::move(sig.params[0]);
+    locs = std::move(sig.locs);
+  }
+  if (part.indirect || ((T.cc == CC_SPARC32 || T.cc == CC_ALPHA) && ty->plain() == tldouble && ty->bits > 64)) {
+    ss.push(set(at_, cast(vaArg(p, types.ptr(ty), l), pu8)));
+    return result();
+  }
   if (!tvaTag) {
-    // System V i386 and m68k ABIs: in words, on m68k structures below one at its end;
-    // Microsoft x64: a word each, others than of 1, 2, 4 or 8 bytes by a pointer
-    const u32 word = T.wordBits() / 8;
-    bool ref = T.cc == CC_MS_X64 && (ty->size() > 8 || (ty->size() & (ty->size() - 1)));
-    fromStack(ss, deref(p, l), ref ? word : ty->size(), word, word);
-    if (ref)
-      ss.push(set(at_, deref(retype(at_, types.ptr(pu8)), l)));
-    if (T.cc == CC_M68K && ty->size() < word)
-      ss.push(set(at_, plus(at_, k(word - (i64)ty->size(), ut))));
+    // an array of words, on big endian narrower scalars at the end of theirs
+    const u32 word = T.wordBits() / 8, size = (u32)ty->size(), np = part.pieces.n;
+    const bool halves = np > 1 && part.pieces[1].off < word,  // ELFv2: those of a _Complex float
+        words = T.cc == CC_SPARC32 && size > word;            // not aligned to their pair
+    fromStack(ss, deref(p, l), halves ? np * word : size, word, std::min(natAlign, (u32)vaD->align));
+    if (T.bigEndian && size < word && (!np || part.pieces[0].shift))
+      ss.push(set(at_, plus(at_, k(word - size, ut))));
+    if (halves || words) {
+      Var* v = newVar(0, ty->plain(), l);
+      v->mem = true;
+      ss.push(let(v, nullptr, l));
+      Expr* to = cast(addrOf(nameOf(v, l), types.ptr(ty->plain())), pu8);
+      Type* t = types.ptr(types.tu32);
+      for (u32 j = 0; j < (halves ? np : size / word); j++)
+        ss.push(store(deref(retype(plus(to, k(4 * j, ut)), t), l),
+                      deref(retype(plus(at_, k(j * word + (T.bigEndian ? word - 4 : 0), ut)), t), l)));
+      ss.push(set(at_, to));
+    }
     return result();
   }
   auto ap_ = [&](u32 i) { return field(p, tvaTag->sd->fields[i].ty, tvaTag->sd->fields[i].off, l); };
+  if (T.cc == CC_ALPHA) {
+    // a float below 48 bytes in the area under the integers'
+    Expr *off = ap_(1), *o = let_(ut, cast(off, ut));
+    if (ty->isFloat())
+      o = binary(T_MINUS, o, binary(T_STAR, cast(binary(T_LT, o, k(48, ut), l), ut), k(48, ut), l), l);
+    ss.push(set(at_, plus(cast(ap_(0), pu8), o)));
+    ss.push(set(off, cast(binary(T_PLUS, off, k((i64)alignUp(ty->size(), 8), types.ti32), l), types.ti32)));
+    return result();
+  }
   if (T.cc == CC_PPC32) {
     // words in r3 to r10, a pair in an odd one and the next, then doubles in f1 to f8;
     // structures by a pointer
-    AbiArg a;
-    if (ty->kind == Type::Struct)
-      abiAggregate(ty->plain(), T.cc, a);
-    if (ty->kind == Type::Struct && !a.complex) {
-      ss.push(set(at_, cast(vaArg(p, types.ptr(ty), l), pu8)));
-      return result();
-    }
     const bool f = ty->isFloat();
     const u32 size = (u32)alignUp(ty->size(), 4), step = f ? 8 : 4, n = size / step;
     Expr *used = ap_(f), *next = cast(used, ut);
@@ -442,8 +476,6 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
   }
   const bool arm = T.cc == CC_AAPCS64;
   // the registers it takes
-  AbiPart part;
-  Vec<ArgLoc> locs;
   AbiPiece one{(u8)(ty->isFloat() ? IT_F64 : IT_W), (u8)(ty->isFloat() ? ty->size() : 8), false, 0, 0};
   u32 align = 8;
   bool memory = ty->plain() == tldouble && ty->bits > 64;
@@ -453,22 +485,9 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
   if (ty->kind != Type::Struct) {
     part.pieces.push(one);
   } else {
-    IRModule m;
-    m.cc = T.cc;
-    AbiSig sig;
-    Vec<AbiArg> args;
-    abiAggregate(ty->plain(), T.cc, args.add());
-    abiSignature(m, args, AbiArg(), sig);
-    part = std::move(sig.params[0]);
-    for (const ArgLoc& a : sig.locs)
+    for (const ArgLoc& a : locs)
       memory |= a.stack;
-    locs = std::move(sig.locs);
-    align = arm ? args[0].natAlign : args[0].align;
-  }
-  if (part.indirect) {
-    Expr* x = vaArg(p, types.ptr(ty), l);
-    ss.push(set(at_, cast(x, pu8)));
-    return result();
+    align = natAlign;
   }
   u32 n[2] = {};  // integer and float registers
   // the upper half of a long double is in the register of the lower
@@ -499,7 +518,7 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     off[f] = let_(ot, from);
     Expr *next = binary(T_PLUS, off[f], k(n[f] * step[f], ot), l), *in;
     if (arm) {
-      in = binary(T_LT, off[f], k(0, ot), l);
+      in = binary(T_LT, o, k(0, ot), l);
       if (n[f] > 1) {
         // one that does not fit takes the rest of them
         Stmt* s = mkS(SK::If, l);

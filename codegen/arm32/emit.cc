@@ -788,7 +788,7 @@ void ARM32::finalize(MFunc& f) {
   for (u32 r = D8; r <= D15; r++)
     if (f.usedRegs.has(r))
       dregs.push(r);
-  bool frame = f.hasCalls || f.slots.n || mask || dregs.n || lrUsed;
+  bool frame = f.hasCalls || f.slots.n || mask || dregs.n || lrUsed || f.argHome;
   i64 P = 0, V = 8 * (i64)dregs.n, L = 0;
   if (frame) {
     mask |= 1u << LR;
@@ -803,7 +803,8 @@ void ARM32::finalize(MFunc& f) {
         L = 0;
       }
   }
-  i64 F = P + V + L;
+  const i64 H = f.argHome;
+  i64 F = P + V + L + H;
   checkFrameSize(f, F);
   f.frameSize = F;
   Vec<u8> need;
@@ -827,13 +828,15 @@ void ARM32::finalize(MFunc& f) {
       else
         runs.push(makePair(dregs[k], 1u));
     Vec<MInst> pro, epi;
+    if (H)
+      markCfiDef(pushI(pro, SUBI, SP, SP, H), H);
     MInst& pu = pushP(pro, PUSH);
     pu.imm = mask;
-    markCfiDef(pu, P);
+    markCfiDef(pu, H + P);
     for (u32 r = 0, k = 0; r < 16; r++)
       if (mask >> r & 1)
-        pushCfi(pro, P_CFI, dwarfReg(r), 4 * (i64)k++ - P, true);
-    i64 at = P;
+        pushCfi(pro, P_CFI, dwarfReg(r), 4 * (i64)k++ - P - H, true);
+    i64 at = H + P;
     for (auto& run : runs) {
       MInst& v = pushP(pro, VPUSH);
       v.imm = (run.first - D0) | run.second << 8;
@@ -845,8 +848,8 @@ void ARM32::finalize(MFunc& f) {
     if (L)
       markCfiDef(pushI(pro, SUBI, SP, SP, L), F);
     if (L)
-      markCfiDef(pushI(epi, ADDI, SP, SP, L), P + V);
-    at = P + V;
+      markCfiDef(pushI(epi, ADDI, SP, SP, L), F - L);
+    at = F - L;
     for (u32 k = runs.n; k-- > 0;) {
       MInst& v = pushP(epi, VPOP);
       v.imm = (runs[k].first - D0) | runs[k].second << 8;
@@ -857,10 +860,12 @@ void ARM32::finalize(MFunc& f) {
     }
     MInst& po = pushP(epi, POP);
     po.imm = mask;
-    markCfiDef(po, 0);
+    markCfiDef(po, H);
     for (u32 r = 0; r < 16; r++)
       if (mask >> r & 1)
         pushCfi(epi, P_CFI, dwarfReg(r), 0, false);
+    if (H)
+      markCfiDef(pushI(epi, ADDI, SP, SP, H), 0);
     insertFrame(f, *this, pro, epi, P_RET, P_TAIL, need);
     // pop {..., lr}; bx lr is pop {..., pc}
     for (MBlock& b : f.blocks)

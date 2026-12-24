@@ -109,12 +109,31 @@ constexpr CCDesc ccDesc[] = {
 };
 static_assert(countof(ccDesc) == CC_ILP32 + 1, "ccDesc size");
 
+// System V x86-64 ABI 3.5.7, AAPCS64 appendix B, System V PowerPC ABI 6-6
+constexpr VaDesc vaX64 = {{{6, 8, 0, IT_W}, {8, 16, 48, IT_F64}}, 176, 0, false, false, "__va_list_tag", {{"gp_offset", 4, false, VA_INTS, 8, 0}, {"fp_offset", 4, false, VA_FLOATS, 16, 48}, {"overflow_arg_area", 0, false, VA_STACK, 0, 0}, {"reg_save_area", 0, false, VA_SAVED, 0, 0}}};
+constexpr VaDesc vaArm64 = {{{8, 8, 0, IT_W}, {8, 16, 64, IT_F128}}, 192, 0, false, false, "__va_list", {{"__stack", 0, false, VA_STACK, 0, 0}, {"__gr_top", 0, false, VA_SAVED, 0, 64}, {"__vr_top", 0, false, VA_SAVED, 0, 192}, {"__gr_offs", 4, true, VA_INTS, 8, -64}, {"__vr_offs", 4, true, VA_FLOATS, 16, -128}}};
+constexpr VaDesc vaPpc32 = {{{8, 4, 0, IT_W}, {8, 8, 32, IT_F64}}, 96, 0, false, false, "__va_list_tag", {{"gpr", 1, false, VA_INTS, 1, 0}, {"fpr", 1, false, VA_FLOATS, 1, 0}, {"overflow_arg_area", 0, false, VA_STACK, 0, 0}, {"reg_save_area", 0, false, VA_SAVED, 0, 0}}};
+// the Alpha calling standard: floats of the registers below the integers, which the stack's follow
+constexpr VaDesc vaAlpha = {{{6, 8, -48, IT_W}, {6, 8, -96, IT_F64}}, 0, 0, true, false, "__va_list_tag", {{"__base", 0, false, VA_STACK, 0, -48}, {"__offset", 4, true, VA_INTS, 8, 0}}};
+// all on the stack: System V i386 and m68k, Apple's arm64
+constexpr VaDesc vaStack32 = {{}, 0, 4, false, true, nullptr, {}}, vaM68k = {{}, 0, 4, false, false, nullptr, {}};
+constexpr VaDesc vaDarwin = {{}, 0, 16, false, true, nullptr, {}};
+// the caller's home area: Microsoft x64, ELFv2 2.2.3
+constexpr VaDesc vaWin64 = {{{4, 8, 0, IT_W}}, 0, 8, false, true, nullptr, {}}, vaElfV2 = {{{8, 8, 32, IT_W}}, 0, 16, true, true, nullptr, {}};
+// MIPS o32 and SPARC V8 (words), SPARC V9
+constexpr VaDesc vaO32 = {{{4, 4, 0, IT_W}}, 0, 8, true, false, nullptr, {}}, vaSparc = {{{6, 4, 68, IT_W}}, 0, 4, false, false, nullptr, {}}, vaSparc64 = {{{6, 8, 128, IT_W}}, 0, 16, true, false, nullptr, {}};
+// the callee's, below the stack arguments: the RISC-V psABI's a0-a7, AAPCS32's r0-r3, MIPS n64's
+constexpr VaDesc vaRv64 = {{{8, 8, -64, IT_W}}, 0, 16, true, false, nullptr, {}}, vaRv32 = {{{8, 4, -32, IT_W}}, 0, 8, true, false, nullptr, {}}, vaArm32 = {{{4, 4, -16, IT_W}}, 0, 8, false, false, nullptr, {}}, vaN64 = {{{8, 8, -64, IT_W}}, 0, 16, true, false, nullptr, {}};
+
 struct Abi {
   const IRModule& M;
   AbiSig& sig;
   u32 g = 0, fr = 0, st = 0;  // next integer and float register, stack bytes
   u32 dw = 0;                 // ELFv2 parameter save area doubleword, MIPS argument word or slot
   bool anyStack = false;
+  bool variadic = false;
+  // AAPCS32 6.4.1: a function with '...' has the base standard, floats as integers
+  bool base32() const { return variadic && M.cc == CC_AAPCS32; }
   bool gpr = false;   // o32: a non-float argument came first
   bool full = false;  // AVR: the rest goes on the stack
   u32 csize = 0;      // the C size of the scalar being placed, 0 unknown
@@ -255,7 +274,7 @@ struct Abi {
   // bit-field is one); never with a pointer or union
   RIVR_NOINLINE bool riscvFlat(const AbiArg& a, AbiPart& p, u32 gfree, u32 ffree) {
     u32 n = 0, nf = 0, xlen = M.wordBits / 8;
-    if (a.unions)
+    if (a.unions || a.dots)
       return false;
     for (const AbiLeaf& l : a.leaves) {
       if (l.kind == AK_PTR || l.size > (l.kind == AK_FLOAT ? flen() : xlen))
@@ -333,10 +352,13 @@ struct Abi {
     evenSlot(a);
     if (M.cc == CC_PPC32 && fr >= 7)
       fr = 8;
-    floatPieces(2, 8, p);
+    if (a.dots)
+      imageWords(a, p);
+    else
+      floatPieces(2, 8, p);
     for (u32 k = 0; k < 2; k++)
       if (M.cc == CC_N64)
-        slot(dw++, 8, true, -64, 8);
+        slot(dw++, 8, !a.dots, -64, 8);
       else
         ppc32(IT_F64);
     return true;
@@ -347,7 +369,8 @@ struct Abi {
     if (!a.complex || a.size != 8 || a.leaves[0].kind != AK_FLOAT)
       return false;
     for (u32 k = 0; k < 2; k++) {
-      scalar(IT_F32, p);
+      scalar(a.dots ? IT_W : IT_F32, p);
+      p.pieces.back().size = 4;
       p.pieces.back().off = 4 * k;
     }
     return true;
@@ -364,7 +387,7 @@ struct Abi {
       scalar(a.ty, p);
       return;
     }
-    if ((a.extended || (M.cc == CC_ALPHA && !a.unions && (a.leaves.n == 1 || a.complex) && a.leaves[0].size == 16)) && extended(a, p))
+    if ((a.extended || (M.cc == CC_ALPHA && (!a.unions || a.dots) && (a.leaves.n == 1 || a.complex) && a.leaves[0].size == 16)) && extended(a, p))
       return;
     switch (M.cc) {
     // 1, 2, 4 or 8 bytes in an integer register, others as a pointer to a copy
@@ -457,7 +480,7 @@ struct Abi {
         return;
       }
       imageWords(a, p);
-      if (a.even)
+      if (a.dots && a.align >= 16)
         g += g & 1;
       if (g >= 8 && a.align >= 16)
         st = (u32)alignUp(st, 16);
@@ -467,7 +490,7 @@ struct Abi {
     case CC_ELFV2: {
       if (complexFloat(a, p))
         return;
-      u32 s, n = homogeneous(a, 8, s);
+      u32 s, n = a.dots ? 0 : homogeneous(a, 8, s);
       if (!a.complex && !n)
         evenSlot(a);
       if (n) {
@@ -519,7 +542,7 @@ struct Abi {
       return;
     }
     case CC_AAPCS32: {
-      u32 s, n = homogeneous(a, 4, s);
+      u32 s, n = base32() ? 0 : homogeneous(a, 4, s);
       if (n) {
         floatPieces(n, s, p);
         i32 r = vfpAlloc(n, s);
@@ -543,6 +566,11 @@ struct Abi {
     }
     case CC_ALPHA: {
       u32 s;
+      // GCC: a structure of one float in '...' by reference
+      if (a.dots && a.size == 4 && homogeneous(a, 1, s)) {
+        indirect(p);
+        return;
+      }
       // _Complex as two scalars, structures as their words
       if (a.complex && homogeneous(a, 2, s) && s <= 8) {
         floatPieces(2, s, p);
@@ -587,7 +615,7 @@ struct Abi {
     case CC_N64: {
       // doubles filling a doubleword in the float register of their slot
       evenSlot(a);
-      const bool split = a.complex && a.size <= 16 && dw >= 7;  // GCC: its memory's words
+      const bool split = a.dots || (a.complex && a.size <= 16 && dw >= 7);  // GCC: its memory's words
       if (!split && complexFloat(a, p))
         return;
       for (u32 k = 0; k < words(a.size); k++) {
@@ -605,7 +633,12 @@ struct Abi {
         return;
       }
       evenSlot(a);
-      sparc64Agg(a, p, dw, 16, true);
+      if (a.dots) {
+        imageWords(a, p);
+        for (u32 k = 0; k < p.pieces.n; k++)
+          slot(dw + k, 6, false, 128, 8);
+      } else
+        sparc64Agg(a, p, dw, 16, true);
       dw += words(a.size);
       return;
     case CC_M68K:
@@ -729,6 +762,8 @@ struct Abi {
       st += 4;
     }
   }
+  u8 asInt(u8 t) const { return !base32() || !isFloatTy(t) ? t : t == IT_F64 ? (u8)IT_I64
+                                                                             : (u8)IT_W; }
   RIVR_NOINLINE void aapcs32(u8 t) {
     if (!isFloatTy(t)) {
       aapcsCore(t == IT_I64 ? 2 : 1, t == IT_I64);
@@ -1017,8 +1052,9 @@ struct Abi {
       dw++;
       return;
     case CC_AAPCS32:
+      x.ty = asInt(ty);
       p.pieces.push(x);
-      aapcs32(ty);
+      aapcs32(x.ty);
       return;
     case CC_ALPHA:
       p.pieces.push(x);
@@ -1207,7 +1243,7 @@ struct Abi {
     // AAPCS32: up to four floats in s0-s3 or d0-d3, composites of a word in r0
     case CC_AAPCS32: {
       u32 s;
-      if (u32 n = homogeneous(a, 4, s)) {
+      if (u32 n = base32() ? 0 : homogeneous(a, 4, s)) {
         floatPieces(n, s, p);
         return true;
       }
@@ -1385,9 +1421,9 @@ struct Abi {
         }
       }
     } else if (ret.ty != IT_VOID) {
-      sig.ret.pieces.push(piece(ret.ty, ret.ty == IT_F16 ? 2 : ret.ty == IT_F32 ? 4
-                                                           : ret.ty == IT_F128  ? 16
-                                                                                : 8,
+      sig.ret.pieces.push(piece(asInt(ret.ty), ret.ty == IT_F16 ? 2 : ret.ty == IT_F32 ? 4
+                                                                  : ret.ty == IT_F128  ? 16
+                                                                                       : 8,
                                 false, 0));
     }
     for (const AbiArg& a : params) {
@@ -1401,10 +1437,17 @@ struct Abi {
         k += pieceWords(x.ty);
       }
     }
-    sig.ngr = (u8)g;
-    sig.nfr = (u8)fr;
+    // (the argument words are counted in dw where there is an area for each)
     const CCDesc& cc = ccDesc[M.cc];
-    u32 raw = cc.sk == SK_ELFV2      ? (anyStack ? 8 * dw : 0)
+    const bool slots = cc.sk == SK_ELFV2 || cc.sk == SK_DW_ABOVE || cc.sk == SK_DW_HOME;
+    sig.ngr = (u8)std::min(slots ? dw : g, 255u);
+    sig.nfr = M.cc == CC_ALPHA ? sig.ngr : (u8)fr;
+    const VaDesc* va = vaDesc(M.cc, false);
+    const bool array = va && !va->slot && (cc.sk != SK_ST || g < va->regs[0].n);
+    sig.vaOff = array ? va->regs[0].off + va->regs[0].step * (i32)(slots ? dw : g) : (i32)st + (M.cc == CC_PPC32 ? 8 : 0);
+    // ELFv2 2.2.3: the callee of '...' has the parameter save area
+    u32 raw = cc.sk == SK_ELFV2      ? (variadic ? 8 * std::max(dw, 8u) : anyStack ? 8 * dw
+                                                                                   : 0)
               : cc.sk == SK_DW_ABOVE ? (dw > cc.nreg ? cc.word * (dw - cc.nreg) : 0)
               : cc.sk == SK_G_ABOVE  ? (g > cc.nreg ? cc.word * (g - cc.nreg) : 0)
               : cc.sk == SK_DW_HOME  ? cc.word * (dw > cc.nreg ? dw : cc.nreg)
@@ -1463,8 +1506,32 @@ struct Abi {
 
 }  // namespace
 
-void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig) {
+const VaDesc* vaDesc(u8 cc, bool macho) {
+  switch (cc) {
+  case CC_SYSV_X64: return &vaX64;
+  case CC_AAPCS64: return macho ? &vaDarwin : &vaArm64;
+  case CC_PPC32: return &vaPpc32;
+  case CC_I386: return &vaStack32;
+  case CC_M68K: return &vaM68k;
+  case CC_MS_X64: return &vaWin64;
+  case CC_ELFV2: return &vaElfV2;
+  case CC_LP64D: return &vaRv64;
+  case CC_AAPCS32: return &vaArm32;
+  case CC_ALPHA: return &vaAlpha;
+  case CC_O32: return &vaO32;
+  case CC_N64: return &vaN64;
+  case CC_SPARC32: return &vaSparc;
+  case CC_SPARC64: return &vaSparc64;
+  case CC_ILP32D:
+  case CC_ILP32F:
+  case CC_ILP32: return &vaRv32;
+  default: return nullptr;
+  }
+}
+
+void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig, bool variadic) {
   Abi a(M, sig);
+  a.variadic = variadic;
   a.run(params, ret);
 }
 

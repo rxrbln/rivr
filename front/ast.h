@@ -83,7 +83,7 @@ struct Types {
   Type *tf16, *tf32, *tf64;
   Type *tisize, *tusize;
   Type* tcount;      // the vector registers a C call of '...' uses (x86-64: in al)
-  Type* tquadarg;    // a long double among them, at an even integer register (RISC-V)
+  Type* tquadarg;    // a long double among them in the integer registers (AbiArg::dots)
   u32 ptrBytes = 8;  // target pointer size
   u32 maxAlign = 0;  // the largest scalar alignment, 0: their size
   void init(u32 ptrBytes, u32 maxAlign);
@@ -437,8 +437,9 @@ struct StructDecl {
   bool isUnion = false;
   bool multi = false;        // the hidden struct of a function's results
   bool complex = false;      // C's _Complex
+  u8 wide = 0;               // 1 __int128, 2 unsigned __int128
   bool transparent = false;  // C's __attribute__((transparent_union))
-  bool variadic = false;     // an argument of '...': aligned to two registers, it starts at an even one (RISC-V)
+  bool variadic = false;     // an argument of '...' (AbiArg::dots)
   bool nonTrivial = false;   // C++ non-trivial copy/move/dtor: returned via sret
   bool pub = false;
   StructDecl* nextSame = nullptr;  // other declarations of the name

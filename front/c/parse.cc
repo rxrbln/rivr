@@ -3472,6 +3472,8 @@ static Type* asUnion(Type* t) {
   StructDecl* d = types.A.make<StructDecl>();
   d->name = t->sd->name;
   d->isUnion = d->variadic = true;
+  d->complex = t->sd->complex;
+  d->wide = t->sd->wide;
   Vec<Field> fs;
   fs.add().ty = t->plain();
   d->fields = types.A.slice(fs);
@@ -3513,7 +3515,6 @@ static u32 intArgRegs(const Target& T, const Vec<Type*>& ts, Type* ret) {
 void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const Loc& l) {
   if (unevalDepth)
     return;
-  std::string_view n = T.name;
   if (T.cc == CC_SYSV_X64) {
     // al bounds the vector registers used (System V x86-64 ABI 3.5.7)
     u32 fp = 0;
@@ -3523,15 +3524,14 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
     ts.push(types.tcount);
     return;
   }
-  if (T.cc == CC_I386 || T.cc == CC_MS_X64 || T.cc == CC_PPC32 || T.cc == CC_M68K)
-    return;
-  const bool rv32 = n == "rv32", riscv = rv32 || n == "rv64";
-  if (!riscv && n != "arm64" && !unevalDepth)
+  if (!vaD || T.macho)
     cError(l, "calls of functions with '...' are not supported on %s yet", T.name);
+  if (!vaD->words)
+    return;
   for (u32 i = np; i < av.n; i++) {
-    // RISC-V psABI: variadic floats in the integer registers, also those of structs,
-    // as in unions
-    if (riscv && ts[i]->kind == Type::Struct && (!ts[i]->sd->isUnion || ts[i]->align() >= 16)) {
+    if (T.cc == CC_ALPHA && complexElemOf(ts[i]))
+      cError(av[i]->loc, "a _Complex argument of '...' is not supported on %s yet", T.name);
+    if (ts[i]->kind == Type::Struct) {
       ts[i] = asUnion(ts[i]);
       Vec<Stmt*> ss;
       Expr* o = av[i];
@@ -3544,9 +3544,11 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
       o = deref(retype(addrOf(o, types.ptr(o->ty)), types.ptr(ts[i])), l);
       av[i] = ss.n ? seq(ss, o) : o;
     }
-    if (n == "rv64" && ts[i]->isFloat() && ts[i]->bits > 64)
+    if (vaD->tag)
+      continue;
+    if (T.wordBits() == 64 && ts[i]->isFloat() && ts[i]->bits > 64)
       ts[i] = types.tquadarg;
-    else if (riscv && ts[i]->isFloat()) {
+    else if (ts[i]->isFloat()) {
       Expr* b = mk(EK::Call, types.ti64, av[i]->loc);
       b->builtin = BI_BITCAST;
       Vec<Expr*> one;
@@ -3556,7 +3558,7 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
       ts[i] = types.ti64;
     }
   }
-  if (!rv32)
+  if (T.wordBits() == 64)
     return;
   // one aligned to two words is in an even register and the next: another argument fills an odd one
   Vec<Expr*> av0 = std::move(av);
@@ -4569,7 +4571,7 @@ void CParser::define(Declor& d, const Spec& sp) {
   checkReturnAbi(ft->elem, d.loc);
   noFloat16(ft, d.loc);
   if (variadic(ft)) {
-    if (!vaDefs())
+    if (!vaD)
       cError(d.loc, "definitions of functions with '...' are not supported yet");
     f->variadic = true;
     ft = fixedPart(ft);

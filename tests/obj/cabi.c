@@ -12,7 +12,7 @@
 #endif
 
 // va_start after a result through memory and after structs on the stack, which end the registers
-#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__m68k__) || defined(__powerpc__) && !defined(__powerpc64__)
+#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__m68k__) || defined(__powerpc__) || defined(__riscv) || defined(__arm__) || defined(__mips__) || defined(__sparc__)
 #define VARIADIC
 struct Big { long a[4]; };
 struct H3 { double a, b, c; };
@@ -26,10 +26,12 @@ F(double vaHfa(struct H3 x, struct H3 y, struct H3 z, ...),
 F(long vaCore(long a, long b, long c, long d, long e, long f, long g, struct L2 s, ...),
   va_list ap; va_start(ap, s); long r = a + g * 10 + s.b * 100 + va_arg(ap, long) * 1000;
   r += (long)va_arg(ap, double) * 10000; va_end(ap); return r;)
+// all registers are saved, in ELFv2's case to the caller's frame
+F(long vaFew(int n, ...), va_list ap; va_start(ap, n); long r = 0; while (n--) r += va_arg(ap, int); va_end(ap); return r;)
 #endif
 
-// structs as arguments of '...', read by the C compiler's va_arg
-#if defined(__x86_64__) && (defined(CALLER) ? defined(__rivr__) : !defined(__rivr__))
+// structs as arguments of '...'
+#if defined(__x86_64__) || defined(__powerpc64__) || defined(__riscv) || defined(__arm__) || defined(__mips__) || defined(__sparc__)
 #define VASTRUCT
 struct DL { double d; long l; };
 F(long vaStruct(int n, ...),
@@ -177,7 +179,7 @@ union LongInt { long double x; int i; };
 #endif
 F(int quadOdd(int a, struct OneLong s, int b, LONGINT t, int c, long double* out),
   out[0] = s.x; out[1] = t.x; return a + b * 10 + c * 100;)
-#if defined(__aarch64__) || (defined(__riscv) && (defined(CALLER) ? defined(__rivr__) : !defined(__rivr__)))
+#if defined(__aarch64__) || defined(__riscv)
 #define VAQUAD
 F(int vaQuad(int n, ...),
   va_list ap; va_start(ap, n); struct OneLong s = va_arg(ap, struct OneLong); int r = n + va_arg(ap, int) * 10;
@@ -223,6 +225,10 @@ int check(void) {
   if (vaHfa(h, h, h, 4.0, 5) != 54321) return 2;
   struct L2 l; l.a = 0; l.b = 3 * k;
   if (vaCore(1, 0, 0, 0, 0, 0, 2 * k, l, 4l, 5.0) != 54321) return 3;
+  volatile long own[8] = {k, k, k, k, k, k, k, k};
+  if (vaFew(1, 2 * k) != 2) return 3;
+  for (int j = 0; j < 8; j++)
+    if (own[j] != 1) return 3;
 #endif
 #ifdef VASTRUCT
   struct DL dl; dl.d = 2 * k; dl.l = 3;

@@ -80,6 +80,7 @@ struct Sel : ISel {
     foldsData = !t.pic && t.addrModel() == AM_LOW;
     zeroReg = G0;
     spReg = SP;
+    inargReg = FP;
     slotOp = ADD;
     vec = vecForms;
     nvec = countof(vecForms);
@@ -455,6 +456,8 @@ struct Sel : ISel {
   // aux bits 0-5 %o0-%o5 (%i0-%i5), 6-21 the doubles %d0-%d30
   static u32 locBit(const ArgLoc& l) { return l.fp ? 1u << (ARG_GPRS + l.reg / 2) : 1u << l.reg; }
   // a stack argument word: V8 words; V9 doublewords, singles and doubles
+  u16 abiStackOp(const ArgLoc& l, u8 ty, bool load) override { return stackOp(l, ty, load); }
+  u32 abiArgReg(const ArgLoc& l) override { return l.fp ? fpReg(l) : I0 + l.reg; }
   u16 stackOp(const ArgLoc& l, u8 ty, bool load) {
     if (isFloatTy(ty))
       return ty == IT_F32 ? (load ? LDF : STF) : (load ? LDDF : STDF);

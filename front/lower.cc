@@ -55,7 +55,7 @@ static void abiLeaves(Type* t, u8 cc, u32 base, AbiArg& a, u32 depth = 0, u8 in 
 // MIPS n64 the first eight doublewords of any
 void abiAggregate(Type* t, u8 cc, AbiArg& a) {
   a.size = (u32)t->size();
-  a.align = (u32)t->align();
+  a.align = cc == CC_ELFV2 && t->sd->wide ? 8 : (u32)t->align();  // no aggregate there
   a.natAlign = t->sd->natAlign ? t->sd->natAlign : a.align;
   a.multi = t->sd->multi;
   a.complex = t->sd->complex;
@@ -316,10 +316,12 @@ struct Lower {
     br(out.at[k]);
   }
   void emitRet(const Vec<Inst*>& vs) {
+    const Vec<AbiPiece>& ps = sigOf(fn).ret.pieces;
+    Inst* one = vs.n == 1 && ps.n && isFloatTy(vs[0]->ty) && !isFloatTy(ps[0].ty) ? bits(vs[0], ps[0].ty, ps[0].size) : nullptr;
     Inst* r = emit(Op::Ret);
     r->ty = IT_VOID;
     for (Inst* v : vs)
-      addArg(r, v);
+      addArg(r, one ? one : v);
   }
   RIVR_NOINLINE bool sharesOut(const Vec<Inst*>& vs, Var* kept) {
     if (tempDtors.n || !defers.n || inEhCleanup || (out.copied += defers.n) <= COPIED_DEFERS)
@@ -851,17 +853,7 @@ struct Lower {
       return vnEmit(Op::Global, nullptr, nullptr, IT_W, M.ehFrame);
     }
     if (e->builtin == BI_VASTART) {
-      Inst* ap = rval(e->args[0]);
-      Inst* save = ap;
-      if (M.cc != CC_I386 && M.cc != CC_MS_X64 && M.cc != CC_M68K) {
-        if (f->vaSaveSlot == ~0u)
-          f->vaSaveSlot = addSlot(M.cc == CC_PPC32 ? 96u : M.cc == CC_AAPCS64 ? 192u : 176u, 16);
-        save = slotAt(f->vaSaveSlot);
-      }
-      Inst* s = emit(Op::VaStart, ap, save);
-      s->ty = IT_VOID;
-      memSync();
-      mem.clear();
+      vaStart(rval(e->args[0]));
       return nullptr;
     }
     if (e->builtin == BI_STACK_POINTER || e->builtin == BI_PROGRAM_COUNTER)
@@ -1680,13 +1672,13 @@ struct Lower {
       a.size = 16;
       a.align = a.natAlign = M.longDouble == RF_IBM ? 8 : 16;
       a.extended = true;
-      a.even = t == types.tquadarg;
+      a.dots = t == types.tquadarg;
       abiLeaves(t, M.cc, 0, a, 1);
       return;
     }
     if (t->kind == Type::Struct) {
       abiAggregate(t, M.cc, a);
-      a.even = t->sd->variadic && a.align >= 16;
+      a.dots = t->sd->variadic;
       return;
     }
     a.ty = t->kind == Type::Void ? (u8)IT_VOID : t->isFloat() && t->bits == 16 ? (u8)IT_W
@@ -1708,7 +1700,7 @@ struct Lower {
       return s;
     sigDone[g->index] = 1;
     bool mainVoid = g->ret->kind == Type::Void && std::string_view(S(g->name)) == "main";
-    signature(g->ty, mainVoid, s);
+    signature(g->ty, mainVoid, s, g->variadic || g->ty->variadic);
     if (g->regparm && !g->variadic && !g->variant) {
       bool mem = s.sret;
       for (Type* p : g->ty->params)
@@ -1722,7 +1714,7 @@ struct Lower {
       s.pop = 0;
     return s;
   }
-  RIVR_NOINLINE void signature(Type* ft, bool retWord, AbiSig& s) {
+  RIVR_NOINLINE void signature(Type* ft, bool retWord, AbiSig& s, bool variadic) {
     Vec<AbiArg> ps;
     for (Type* p : ft->params)
       abiArg(p, ps.add());
@@ -1731,7 +1723,7 @@ struct Lower {
       r.ty = IT_W;
     else
       abiArg(ft->elem, r);
-    abiSignature(M, ps, r, s);
+    abiSignature(M, ps, r, s, variadic);
     // conventions whose words hold anything above a narrow integer (psABI
     // x86-64, AAPCS64): both sides extend from 32 bits, which C compilers' callees read
     if (M.cc != CC_SYSV_X64 && M.cc != CC_MS_X64 && M.cc != CC_AAPCS64)
@@ -1773,7 +1765,7 @@ struct Lower {
     if (!ft->sigIndex) {
       AbiSig& s = *M.A.make<AbiSig>();
       typeSigs.push(&s);
-      signature(ft, false, s);
+      signature(ft, false, s, ft->variadic);
       if ((ft->cConv || ft->variadic) && M.cc == CC_I386 && M.pe)
         s.pop = 0;
       CallSig& cs = M.sigs.add();
@@ -1783,6 +1775,26 @@ struct Lower {
       sigTypes.push(ft);
     }
     return ft->sigIndex - 1;
+  }
+  // the va_list at ap for the arguments behind the named ones
+  RIVR_NOINLINE void vaStart(Inst* ap) {
+    const VaDesc& d = *vaDesc(M.cc, M.macho);
+    const AbiSig& s = sigOf(fn);
+    auto area = [&](Op op, i64 off) { return vnEmit(op, nullptr, nullptr, IT_W, off); };
+    AbiPiece x{IT_W, (u8)(M.ptrBits / 8), false, 0, 0};
+    if (!d.tag)
+      return storePiece(ap, area(Op::VaStack, s.vaOff), x);
+    for (const VaField& v : d.fields) {
+      if (!v.name)
+        break;
+      x.size = v.size ? v.size : (u8)(M.ptrBits / 8);
+      x.off = (u32)alignUp(x.off, x.size);
+      Inst* val = v.from == VA_STACK   ? area(Op::VaStack, v.add ? v.add : s.vaOff)
+                  : v.from == VA_SAVED ? area(Op::VaSaved, v.add)
+                                       : cnst(v.add + v.mul * (v.from == VA_INTS ? s.ngr : s.nfr));
+      storePiece(ap, val, x);
+      x.off += x.size;
+    }
   }
   // a piece of the aggregate at a, and back
   RIVR_NOINLINE Inst* loadPiece(Inst* a, const AbiPiece& x) {
@@ -2705,6 +2717,11 @@ struct Lower {
     mem.clear();
     if (!aggregate(ret)) {
       c->ty = half(ret) ? (u8)IT_W : ity(ret);
+      if (isFloatTy(c->ty) && !isFloatTy(s.ret.pieces[0].ty)) {
+        const u8 ty = c->ty;
+        c->ty = s.ret.pieces[0].ty;
+        return bits(c, ty, s.ret.pieces[0].size);
+      }
       // rivr callees return narrow results normalized (except RV64 u32 and
       // above retBits); external/indirect callees (e.g. libc) and another
       // compiler's copy of a weak one may leave upper bits undefined

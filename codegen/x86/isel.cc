@@ -1385,8 +1385,9 @@ struct Sel : ISel {
     return !T->pic && !x87;
   }
   u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
+  u32 abiArgReg(const ArgLoc& l) override { return argReg(l); }
   void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool tail) override {
-    MInst& s = putSt(m32 ? ST32 : ST64, RSP, val, (tail ? (m32 ? 4 : 8) : 0) + l.off);
+    MInst& s = putSt(m32 ? ST32 : ST64, RSP, val, (tail ? inargOff : 0) + l.off);
     if (fp(val)) {
       s.op = STF;
       s.aux = fprec(ty);
@@ -4280,52 +4281,6 @@ struct Sel : ISel {
       putMov(v(i), RAX);
       break;
     }
-    case ::Op::VaStart: {
-      u32 ap = reg(a), save = reg(b);
-      if (m32 || T->pe) {
-        i64 off = 4 + f.abi.argStack;
-        if (!m32) {
-          u32 nReg = 0;
-          for (const ArgLoc& l : f.abi.locs)
-            if (!l.stack)
-              nReg = std::max(nReg, (u32)l.reg + 1);
-          off = 8 + (nReg < 4 ? (i64)nReg * 8 : (i64)f.abi.argStack);
-        }
-        u32 ov = newV();
-        MInst& lea = putP(LEA);
-        lea.nd = 1;
-        lea.nu = 1;
-        lea.r[0] = ov;
-        lea.r[1] = RSP;
-        lea.imm = off;
-        lea.flags = MF_INARG;
-        putSt(m32 ? ST32 : ST64, ap, ov, 0);
-        break;
-      }
-      u32 t = newV();
-      MInst& m1 = putP(MOVRI);
-      m1.nd = 1;
-      m1.r[0] = t;
-      m1.imm = (i64)(f.abi.ngr * 8);
-      putSt(ST32, ap, t, 0);
-      u32 t2 = newV();
-      MInst& m2 = putP(MOVRI);
-      m2.nd = 1;
-      m2.r[0] = t2;
-      m2.imm = (i64)(48 + f.abi.nfr * 16);
-      putSt(ST32, ap, t2, 4);
-      u32 ov = newV();
-      MInst& lea = putP(LEA);
-      lea.nd = 1;
-      lea.nu = 1;
-      lea.r[0] = ov;
-      lea.r[1] = RSP;
-      lea.imm = 8 + f.abi.argStack;
-      lea.flags = MF_INARG;
-      putSt(M.ptrBits == 32 ? ST32 : ST64, ap, ov, 8);
-      putSt(M.ptrBits == 32 ? ST32 : ST64, ap, save, 8 + M.ptrBits / 8);
-      break;
-    }
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
@@ -4334,7 +4289,7 @@ struct Sel : ISel {
       }
       // above the return address
       // (a pointer's upper half is only defined in registers)
-      MInst& m = putLd(m32 || (M.ptrBits < 64 && i->size * 8u == M.ptrBits) ? LD32U : LD64, v(i), RSP, (m32 ? 4 : 8) + l.off);
+      MInst& m = putLd(m32 || (M.ptrBits < 64 && i->size * 8u == M.ptrBits) ? LD32U : LD64, v(i), RSP, inargOff + l.off);
       if (isFloatTy(i->ty)) {
         m.op = LDF;
         m.aux = fprec(i->ty);
@@ -5005,40 +4960,7 @@ struct Sel : ISel {
   }
 
   void entry() override {
-    MInst e = mP(P_ENTRY);
-    for (ArgLoc& l : f.abi.locs)
-      if (!l.stack)
-        e.aux |= argBit(argReg(l));
-    if (f.variadic && !m32 && M.pe) {
-      for (u32 r : winRegs)
-        e.aux |= argBit(r);
-    } else if (f.variadic && !m32 && !M.pe && f.vaSaveSlot != ~0u) {
-      static const u32 gpr[6] = {RDI, RSI, RDX, RCX, R8, R9};
-      for (u32 r : gpr)
-        e.aux |= argBit(r);
-      for (u32 k = 0; k < 8; k++)
-        e.aux |= argBit(XMM0 + k);
-    }
-    put(e);
-    if (f.variadic && !m32 && M.pe) {
-      for (u32 k = 0; k < countof(winRegs); k++) {
-        MInst& m = putSt(ST64, RSP, winRegs[k], 8 + (i64)k * 8);
-        m.flags = MF_INARG;
-      }
-    } else if (f.variadic && !m32 && !M.pe && f.vaSaveSlot != ~0u) {
-      static const u32 gpr[6] = {RDI, RSI, RDX, RCX, R8, R9};
-      for (u32 k = 0; k < 6; k++) {
-        MInst& m = putSt(ST64, RSP, gpr[k], (i64)k * 8);
-        m.flags = MF_FRAME;
-        m.sym = f.vaSaveSlot;
-      }
-      for (u32 k = 0; k < 8; k++) {
-        MInst& m = putSt(STF, RSP, XMM0 + k, 48 + (i64)k * 16);
-        m.aux = fprec(IT_F64);
-        m.flags = MF_FRAME;
-        m.sym = f.vaSaveSlot;
-      }
-    }
+    stdEntry(P_ENTRY);
     // the PC base, placed by placeUses (unused, deadDefs removes it)
     if (m32 && T->pic) {
       MInst& p = putP(PCBASE);
@@ -5751,6 +5673,7 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
       mf.order[RC_FP].push(XMM0 + (r + 6) % 14);
   }
   s.m32 = m32;
+  s.inargOff = s.m32 ? 4 : 8;
   s.picObject = object && pic && !m32 && !pe && !macho;
   s.scal = vec && !(ext & (EXT_MMX | EXT_3DNOW)) ? 0 : ext;
   s.T = this;

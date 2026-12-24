@@ -226,7 +226,8 @@ enum class Op : u8 {
   Fp,             // as Sp, the frame pointer of a target that bases CFAs on it (IRModule::framePtr: RISC-V s0)
   AtomicRmw,      // args[0]=ptr, args[1]=val; size=1|2|4|8 (narrower than the word: the bits above undefined), imm=subOp (0x00 add, 0x40 or, 0x50 and, 0xa0 xor, 0xe0 xchg, 0x10 load, 0xf0 fence, its Fence from bit 8 on)
   AtomicCmpXchg,  // args[0]=ptr, args[1]=expected, args[2]=desired; size=1|2|4|8, the result as AtomicRmw's
-  VaStart,        // args[0]=va_list ptr, args[1]=vaSave slot ptr
+  VaStack,        // where va_arg reads: the stack arguments + imm (VaDesc)
+  VaSaved,        // the area of the saved register arguments + imm
   Alloca,         // args[0]=byte count (IT_W), returns 16-byte-aligned stack pointer (IT_W)
   StackSave,      // returns current stack pointer (IT_W)
   StackRestore,   // args[0]=saved stack pointer (IT_W), restores SP
@@ -595,7 +596,6 @@ struct IRFunc {
   bool cold = false;              // cold/outlined/rarely-executed function (placed at end of .text)
   u64 pgoEntry = 0;               // PGO: profiled entry execution count (0 if unprofiled or never entered)
   Vec<u64> pgoCounts;             // PGO: per-block execution counts indexed by Block::id (empty if unprofiled)
-  u32 vaSaveSlot = ~0u;           // stack slot holding the saved register arguments of a variadic function
   Vec<InlineSite> sites;          // Loc::site - 1
   Vec<Block*> ehPads;             // landing-pad blocks referenced by Block::ehPadIdx (1-based)
   Vec<i32> ehTypes;               // global indices of _ZTI... typeinfo symbols (1-based in ehActions)
@@ -1063,7 +1063,7 @@ struct IRModule {
   bool softFloat = false;           // floats passed and returned as integers
   i32 tlsStart = -1;                // __rv_tls_start(initial stack pointer), which _start calls (Target::tls)
   u32 trap = 0, trapBytes = 0;      // ObjTarget::trap
-  bool pe = false;                  // Target::pe
+  bool pe = false, macho = false;   // Target::pe, macho
   bool interpose = false;           // a PIC object: its exported functions may be replaced at load time
   bool dynamic = false;             // ELF, dynamically linked: addresses of imported functions are words the loader fills
   Vec<Sym> imports;                 // pe: the functions system calls name, "dll!function"
@@ -1091,12 +1091,13 @@ inline bool isFloatOp(Op o) {
 }
 inline bool isFCmp(Op o) { return o >= Op::FEq && o <= Op::FLe; }
 // writes to memory besides Store and VStore (the atomics also read)
-inline bool isMemWrite(Op o) { return o == Op::MemCopy || o == Op::MemSet || o == Op::AtomicRmw || o == Op::AtomicCmpXchg || o == Op::VaStart; }
+inline bool isMemWrite(Op o) { return o == Op::MemCopy || o == Op::MemSet || o == Op::AtomicRmw || o == Op::AtomicCmpXchg; }
 // effects on memory: calls, system calls, inline assembly and the writes above
 inline bool isMemEffect(Op o) { return isCall(o) || o == Op::Syscall || o == Op::Asm || isMemWrite(o); }
 inline i64 fenceImm(Fence k) { return FENCE_OP | (i64)k << 8; }
 inline bool isFence(const Inst* i) { return i->op == Op::AtomicRmw && (i->imm & 0xff) == FENCE_OP; }
 inline Fence fenceKind(const Inst* i) { return (Fence)(i->imm >> 8); }
+inline bool isVaArea(Op o) { return o == Op::VaStack || o == Op::VaSaved; }
 inline bool isStackOp(Op o) { return o == Op::Alloca || o == Op::StackSave || o == Op::StackRestore; }
 inline bool isMemBarrier(Op o) { return isMemEffect(o) || isStackOp(o); }
 inline bool wantMemOp(const IRModule& m, Op o, i64 constLen) {
@@ -1121,7 +1122,7 @@ inline bool isPure(Op o) {
            b(Op::Switch) | b(Op::JumpTable) | b(Op::CountSet) | b(Op::CountBr) |
            b(Op::VLen) | b(Op::VStore) | b(Op::VLoaded) | b(Op::Prefetch) |
            b(Op::BuildError) | b(Op::SlotEnd) | b(Op::Bsp) | b(Op::Fp) | b(Op::Pc) | b(Op::MemCopy) |
-           b(Op::MemSet) | b(Op::Asm) | b(Op::AtomicRmw) | b(Op::AtomicCmpXchg) | b(Op::VaStart) |
+           b(Op::MemSet) | b(Op::Asm) | b(Op::AtomicRmw) | b(Op::AtomicCmpXchg) |
            b(Op::Alloca) | b(Op::StackSave) | b(Op::StackRestore) | b(Op::EhPtr) | b(Op::EhSel);
   };
   static constexpr u64 IMPURE[3] = {m(0), m(1), m(2)};
@@ -1179,12 +1180,12 @@ inline bool isMemOrAddrOp(Op o) {
   auto bitHi = [](Op x) constexpr -> u64 { return (u32)x >= 64 && (u32)x < 128 ? 1ull << ((u32)x - 64) : 0; };
   constexpr u64 lo = bit(Op::Load) | bit(Op::Store) | bit(Op::VLoad) | bit(Op::VStore) |
                      bit(Op::Call) | bit(Op::CallInd) | bit(Op::Syscall) | bit(Op::MemCopy) |
-                     bit(Op::MemSet) | bit(Op::Asm) | bit(Op::AtomicRmw) | bit(Op::AtomicCmpXchg) | bit(Op::VaStart) |
+                     bit(Op::MemSet) | bit(Op::Asm) | bit(Op::AtomicRmw) | bit(Op::AtomicCmpXchg) | bit(Op::VaStack) | bit(Op::VaSaved) |
                      bit(Op::Alloca) | bit(Op::StackSave) | bit(Op::StackRestore) | bit(Op::Ret) | bit(Op::Slot) | bit(Op::Global) |
                      bit(Op::Add) | bit(Op::Sub) | bit(Op::Phi) | bit(Op::Select);
   constexpr u64 hi = bitHi(Op::Load) | bitHi(Op::Store) | bitHi(Op::VLoad) | bitHi(Op::VStore) |
                      bitHi(Op::Call) | bitHi(Op::CallInd) | bitHi(Op::Syscall) | bitHi(Op::MemCopy) |
-                     bitHi(Op::MemSet) | bitHi(Op::Asm) | bitHi(Op::AtomicRmw) | bitHi(Op::AtomicCmpXchg) | bitHi(Op::VaStart) |
+                     bitHi(Op::MemSet) | bitHi(Op::Asm) | bitHi(Op::AtomicRmw) | bitHi(Op::AtomicCmpXchg) | bitHi(Op::VaStack) | bitHi(Op::VaSaved) |
                      bitHi(Op::Alloca) | bitHi(Op::StackSave) | bitHi(Op::StackRestore) | bitHi(Op::Ret) | bitHi(Op::Slot) | bitHi(Op::Global) |
                      bitHi(Op::Add) | bitHi(Op::Sub) | bitHi(Op::Phi) | bitHi(Op::Select);
   u32 k = (u32)o;

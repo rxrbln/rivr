@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 #include "codegen/target.h"
+#include "comp/abi.h"
 
 // a target's loads and stores by size: 1, 2, 4, 8 bytes (loads zero and sign
 // extending), floats of 2, 4, 8
@@ -509,6 +510,7 @@ struct ISel {
   void floatArith(Inst* i, const u16 (&ops)[4], i64 imm);
   // standard ABI hooks for stdEntry/stdCall/stdTailCall/stdRet/stdArg (opt-in per backend)
   u16 stLdW = 0, stStW = 0, stLdF32 = 0, stStF32 = 0, stLdF64 = 0, stStF64 = 0;
+  u32 inargReg = 0;  // 0: spReg
   i64 inargOff = 0;
   virtual u32 abiArgBit(const ArgLoc&) { return 0; }
   virtual u32 abiReg(Inst* i) { return reg(i); }
@@ -529,6 +531,23 @@ struct ISel {
   virtual u32 abiArgOrder(const ArgLoc&) { return 0; }
   u32 abiMoveArgs(Inst* i, u32 first, const Vec<u32>& av, const Vec<ArgLoc>& al, bool tail);
   void stdEntry(u16 opEntry);
+  // a definition with '...' that reads its arguments (isVaArea), its save area in the frame
+  const VaDesc* va = nullptr;
+  i32 vaSlot = -1;
+  // f(location, type) for the registers va_start saves, those behind the parameters'
+  template <class F>
+  void vaRegs(F g) {
+    for (u32 c = 0; va && c < countof(va->regs); c++)
+      for (u32 k = c ? f.abi.nfr : f.abi.ngr; k < va->regs[c].n; k++) {
+        ArgLoc l;
+        l.fp = c;
+        l.reg = (u16)k;
+        l.off = va->regs[c].off + (i32)k * va->regs[c].step;
+        g(l, va->regs[c].ty);
+      }
+  }
+  void vaSave();
+  void selVaArea(Inst* i);
   void stdCall(Inst* i, u16 opCall, u16 opCallR);
   void stdTailCall(Inst* i, u16 opTail);
   void stdRet(Inst* i, u16 opRet);

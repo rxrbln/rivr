@@ -1463,7 +1463,7 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
     u8 bk = key();
     at++;
     expect(T_LPAREN);
-    if (!vaDefs())
+    if (!vaD)
       cError(l, "stdarg builtins are not supported on this target yet");
     auto vaPtr = [&](Expr* e) -> Expr* {
       if (!tvaTag) {
@@ -1472,7 +1472,7 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
         taken(e);
         return addrOf(e, types.ptr(tvalist));
       }
-      if (T.cc == CC_AAPCS64 && e->ty->plain() == tvaTag) {
+      if (tvalist == tvaTag && e->ty->plain() == tvaTag) {
         taken(e);
         Expr* a = mk(EK::AddrOf, types.ptr(tvaTag), e->loc);
         a->a = e;

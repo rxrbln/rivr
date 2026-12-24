@@ -1420,7 +1420,7 @@ struct Inliner {
             continue;
           if (i->op == Op::Phi || i->op == Op::Slot || i->op == Op::SlotEnd || i->op == Op::Asm ||
               i->op == Op::BuildError || i->op == Op::CallRes || i->op == Op::Sp || i->op == Op::Pc ||
-              i->op == Op::Bsp || i->op == Op::Fp || isStackOp(i->op) || i->op == Op::VaStart ||
+              i->op == Op::Bsp || i->op == Op::Fp || isStackOp(i->op) || isVaArea(i->op) ||
               (i->op == Op::Call && std::string_view(S(M.funcs[(u32)i->imm]->name)) == "__rv_throw")) {
             ok = false;
             break;

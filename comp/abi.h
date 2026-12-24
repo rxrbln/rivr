@@ -33,7 +33,7 @@ struct AbiArg {
   bool multi = false;       // several results: each in its own register, like arguments
   bool complex = false;     // C's _Complex
   bool extended = false;    // no aggregate, but a long double in halves
-  bool even = false;        // from an even integer register on (RISC-V, in '...')
+  bool dots = false;        // an argument of '...' that VaDesc::words passes in the integer slots
   bool nonTrivial = false;  // C++ non-trivial return: always via sret
   bool ptr = false;         // a pointer scalar
   bool count = false;       // the vector registers used by a call of '...' (x86-64: in al)
@@ -74,11 +74,47 @@ struct AbiSig {
   u32 argStack = 0, pop = 0;
   u32 stackAlign = 0;   // the largest of an aggregate there (x86-64)
   u8 ngr = 0, nfr = 0;  // integer and float argument registers used up
+  i32 vaOff = 0;        // of the first argument of '...' from the stack arguments
   Vec<u8> argBits;      // CallSig's
   u8 retBits = 0;
 };
 
-void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig);
+void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig, bool variadic = false);
+
+// How a function defined with '...' reads its arguments. regs: where va_start
+// saves argument register k of the integers and the floats that no named
+// parameter took, at off + k * step in an area of the frame of slot bytes; slot 0:
+// in front of the stack arguments, in the caller's frame or, below them, the
+// callee's, with which they are one array of words that a plain pointer walks.
+struct VaRegs {
+  u8 n, step;
+  i16 off;
+  u8 ty;  // as which they are stored
+};
+// a member of a va_list that is a structure: size bytes (0: a pointer),
+// at va_start add + mul * the registers used, or an address + add
+enum VaFrom : u8 { VA_INTS,
+                   VA_FLOATS,
+                   VA_STACK,
+                   VA_SAVED };
+struct VaField {
+  const char* name;
+  u8 size;
+  bool sign;
+  VaFrom from;
+  i16 mul, add;
+};
+struct VaDesc {
+  VaRegs regs[2];
+  u8 slot;
+  u8 align;    // a pointer's arguments start at most this aligned
+  bool words;  // floats of '...' (a pointer's only) and structures of them as integers
+  bool chars;  // a pointer to char, not void
+  const char* tag;
+  VaField fields[5];
+};
+// null: the target defines no such functions
+const VaDesc* vaDesc(u8 cc, bool macho);
 // up to n words of integers in eax, edx, ecx; whole: a 64-bit one that does not fit ends them (GCC's regparm)
 template <class Sig>
 void i386Regs(Sig& sig, u32 n, bool whole) {
