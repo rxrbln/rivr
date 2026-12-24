@@ -1,0 +1,42 @@
+// A loop whose branches leave it after an iteration or two counts 8 by the
+// trip floor: the values that live through it unused are not stored around it
+// for a loop value's register.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: i386
+// ir-only: scan
+// asm-count: 1 st64	esp
+import std;
+
+pub fn u32 scan(*u32 p, *u32 q, isize n, u32 key, u32 lim, u32 lo) {
+    u32 h = 0, a = 1;
+    for (isize i = 0; i < n; i += 1) {
+        u32 x = p[i], j = x & 63;
+        while true {
+            u32 v = q[j as isize];
+            if (v < key)
+                break;
+            if (v > lim)
+                break;
+            if (v + x < lo)
+                break;
+            j = (v ^ x) & 63;
+        }
+        h += j * a;
+        a += x ^ h;
+        p[i] = a;
+    }
+    h ^ a
+}
+
+fn main() {
+    [40]u32 p;
+    [64]u32 q;
+    for (isize i = 0; i < countof(p); i += 1)
+        p[i] = (i * 37 + 5) as u32;
+    for (isize i = 0; i < countof(q); i += 1)
+        q[i] = (i * 29 & 127) as u32;
+    printf("%u\n", scan(&p[0], &q[0], countof(p), 64, 100, 90));
+    printf("%u\n", scan(&p[0], &q[0], countof(p), 200, 300, 9));
+    printf("%u\n", scan(&p[0], &q[0], 0, 1, 2, 3));
+}

@@ -592,7 +592,12 @@ Working end to end on all targets:
   first, for SQLite's 0.46%, and came back (89 lines) with a cost that
   holds: a loop runs as often as it is entered (first corrected here, now
   in the block frequencies themselves, see there); and the stores being
-  certain, the iterations a guess, half of them must pay for it. Against none: i386
+  certain, the iterations a guess, half of them had to pay for it. Now the
+  branch weights say which part of them is certain: where the loop is left
+  more often than entered, only entries over exits of the gain counts,
+  else all of it (SQLite -0.26% on i386, -0.16% on x86-64; `.text` -1888
+  bytes on x86-64, -2228 on i386, -1656 on ppc;
+  `tests/opt/around_floor.rv`). Against none: i386
   Adler-32 -3.7% (4.9% fewer cycles on a Pentium Gold 8505, PERF.md),
   bzip2 -0.62%, SQLite -0.21%, `zstd -3` -0.10%, PCRE2 -0.02%,
   `zstd -d` +0.07%; x86-64 SQLite +0.12%, `zstd -3` +0.16%, PCRE2 -0.03%;
@@ -786,6 +791,15 @@ Working end to end on all targets:
   0.5 million instructions there and cost SQLite 22 million on x86-64 and
   3 to 7% cycles on a Zen 5; the length in the weight limited to the
   positions covered changed nothing.
+  The temporaries of spill code that several instructions read are tried
+  too, by the reads they save: one could lose its register to a value that
+  went to memory later in the scan, and was stored and read back a few
+  instructions on. i386: SQLite -0.12%, Lua -0.13%, `zstd -3` -0.20%,
+  `zstd -d` +0.33%, `.text` -1780 bytes, compile -0.7%
+  (`tests/opt/second_temp.rv`).
+- Dead copies are looked for only in blocks where the copy clean-up
+  redirected a use (`sweepDead`), which is what frees them: compile -0.3
+  to -0.4%, the programs the same. Without it bzip2 on i386 runs 0.6% more.
 - The most frequent jumps first in the copies of block tails
   (`duplicateTails`; as Pettis and Hansen, PLDI 1990, place the heaviest
   edges first): the pass took the blocks in their order, so a short block

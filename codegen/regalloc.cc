@@ -2455,6 +2455,25 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
     }
     return c;
   };
+  // The part of loop l's iterations its branches support: where the loop is left more often
+  // than entered, by the edges' weights, its frequency is a floor and not their flow
+  Vec<double> part;
+  part.assign(L.n, -1);
+  auto support = [&](u32 l) {
+    if (part[l] >= 0)
+      return part[l];
+    double in = 0, out = 0;
+    for (u32 b = 0; b < nb; b++) {
+      const MBlock& B = f.blocks[b];
+      bool inside = L.has(l, b);
+      for (u32 k = 0; k < B.succs.n && B.weight.n == B.succs.n; k++)
+        if (inside && !L.has(l, B.succs[k]))
+          out += B.weight[k];
+        else if (!inside && B.succs[k] == L.body[l][0])
+          in += B.weight[k];
+    }
+    return part[l] = in < out ? in / out : 1.0;
+  };
   auto nested = [&](u32 a, u32 b) { return L.has(a, L.body[b][0]) || L.has(b, L.body[a][0]); };
   for (u32 x : cand) {
     defd.fill(0);
@@ -2507,7 +2526,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
         if (rw)
           for (u32 d : defBlocks[x])
             gain += L.has(l, d) ? freqs.freq[d] : 0;
-        double half = gain / 2;
+        double inside = gain;
         if (liveInH)
           gain -= freqs.freq[(u32)L.pre[l]];
         for (const LoopExit& ex : rwExits)
@@ -2516,11 +2535,11 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
           continue;
         double* c = heldIn(l);
         i32 r = -1;
-        // stores around the loop are certain, its iterations a guess: half of them must pay too
+        // stores around the loop are certain: the iterations its branches support must pay for them
         auto pays = [&](u32 q) {
           for (const AroundLoop& a : idle[l])
             if (overlaps((u32)assign[a.y], q))
-              return c[q] < gain - half;
+              return c[q] < gain - inside * (1 - support(l));
           return c[q] < gain;
         };
         for (u32 q : ord(f.vclass[x]))
