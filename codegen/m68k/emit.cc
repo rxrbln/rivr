@@ -10,139 +10,16 @@
 namespace m68k {
 
 static constexpr char names[] =
-    "add\0"
-    "sub\0"
-    "and\0"
-    "or\0"
-    "eor\0"
-    "muls\0"
-    "divs\0"
-    "divu\0"
-    "addi\0"
-    "subi\0"
-    "andi\0"
-    "ori\0"
-    "eori\0"
-    "mulsi\0"
-    "addix\0"
-    "subix\0"
-    "addx\0"
-    "subx\0"
-    "negx\0"
-    "neg\0"
-    "not\0"
-    "extb\0"
-    "ext\0"
-    "zextb\0"
-    "zextw\0"
-    "bswap16\0"
-    "bswap32\0"
-    "lsl\0"
-    "lsr\0"
-    "asr\0"
-    "rol\0"
-    "ror\0"
-    "lsli\0"
-    "lsri\0"
-    "asri\0"
-    "roli\0"
-    "rori\0"
-    "bfins\0"
-    "bfextu\0"
-    "bfexts\0"
-    "bfffo\0"
-    "divsl\0"
-    "divul\0"
-    "mulul\0"
-    "cmp\0"
-    "cmpi\0"
-    "tst\0"
-    "scc\0"
-    "bcc\0"
-    "movei\0"
-    "lea\0"
-    "ld8u\0"
-    "ld8s\0"
-    "ld16u\0"
-    "ld16s\0"
-    "ld32\0"
-    "st8\0"
-    "st16\0"
-    "st32\0"
-    "sti8\0"
-    "sti16\0"
-    "sti32\0"
-    "flds\0"
-    "fldd\0"
-    "fsts\0"
-    "fstd\0"
-    "fldx\0"
-    "fstx\0"
-    "fsvcr\0"
-    "fldcr\0"
-    "fsetx\0"
-    "fmovei\0"
-    "fadd\0"
-    "fsub\0"
-    "fmul\0"
-    "fdiv\0"
-    "fneg\0"
-    "fabs\0"
-    "fsqrt\0"
-    "fintrz\0"
-    "frnd\0"
-    "ffix\0"
-    "fcmp\0"
-    "fbcc\0"
-    "fscc\0"
-    "ffromi\0"
-    "ftoi\0"
-    "trap\0"
-    "atomic.rmw\0"
-    "atomic.cas\0"
-    "leab\0"
-    "jmpx\0"
-    "movem.st\0"
-    "movem.ld\0"
-    "fmovem.st\0"
-    "fmovem.ld\0"
-    "add.m\0"
-    "sub.m\0"
-    "and.m\0"
-    "or.m\0"
-    "muls.m\0"
-    "divs.m\0"
-    "divu.m\0"
-    "fadd.m\0"
-    "fsub.m\0"
-    "fmul.m\0"
-    "fdiv.m\0"
-    "cmp.m\0"
-    "fcmp.m\0"
-    "tst.m\0"
-    "cmpi.m\0"
-    "add.mr\0"
-    "sub.mr\0"
-    "and.mr\0"
-    "or.mr\0"
-    "eor.mr\0"
-    "add.mi\0"
-    "sub.mi\0"
-    "and.mi\0"
-    "or.mi\0"
-    "eor.mi\0"
-    "mv\0"
-    "fmv\0"
-    "la\0"
-    "laf\0"
-    "bra\0"
-    "bsr\0"
-    "jsr\0"
-    "tail\0"
-    "rts\0"
-    "entry\0"
-    "cfi\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/m68k/ops.def"
+    ;
+
+// fmt: 1=b16(op|d), 2=b16(op|d)+b32(imm), 3=b16(op|reg(s)<<9|d),
+// 4=b16(op|d<<9|s), 5=b16(op|d<<9|eaR(s)), 6=fgen(op,d,s), 7=fgen(op,d,a), 8=b16(op)
+static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {0, __VA_ARGS__},
+#include "codegen/m68k/ops.def"
+};
 
 M68K::M68K() {
   stackAlign = 4;
@@ -189,11 +66,8 @@ M68K::M68K() {
   setScratch(RC_INT, D6, D7, 3);
   setScratch(RC_ADDR, A5, A6, 3);
   setScratch(RC_FP, FP6, FP7, 3);
-  static_assert(OP_COUNT <= 512, "m68kImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits m68kImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
-      TRAP, ATOMIC_CAS, ATOMIC_RMW};
-  impOpBits = m68kImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -772,72 +646,9 @@ struct M68kEmitter : Emitter {
       fpcr(0);
       return;
     }
-    // fmt: 1=b16(op|d), 2=b16(op|d)+b32(imm), 3=b16(op|reg(s)<<9|d),
-    // 4=b16(op|d<<9|s), 5=b16(op|d<<9|eaR(s)), 6=fgen(op,d,s), 7=fgen(op,d,a), 8=b16(op)
-    static constexpr EncTable16<OP_COUNT> encTab = {
-        {AND, 0xC080, 5},
-        {OR, 0x8080, 5},
-        {EOR, 0xB180, 3},
-        {ADDX, 0xD180, 4},
-        {SUBX, 0x9180, 4},
-        {NEGX, 0x4080, 1},
-        {ANDI, 0x0280, 2},
-        {ORI, 0x0080, 2},
-        {EORI, 0x0A80, 2},
-        {NEG, 0x4480, 1},
-        {NOT, 0x4680, 1},
-        {EXTB, 0x49C0, 1},
-        {EXTW, 0x48C0, 1},
-        {LSL, 0xE1A8, 3},
-        {LSR, 0xE0A8, 3},
-        {ASR, 0xE0A0, 3},
-        {ROL, 0xE1B8, 3},
-        {ROR, 0xE0B8, 3},
-        {FADD, 0x22, 6},
-        {FSUB, 0x28, 6},
-        {FMUL, 0x23, 6},
-        {FDIV, 0x20, 6},
-        {FNEG, 0x1A, 7},
-        {FABS, 0x18, 7},
-        {FSQRT, 0x04, 7},
-        {FINTRZ, 0x03, 7},
-        {FCMP, 0x38, 7},
-        {TRAP, 0x4E40, 8},
-        {P_RET, 0x4E75, 8},
-        {ADD, 0xD080, 9},
-        {SUB, 0x9080, 9},
-        {CMP, 0xB080, 9},
-        {ADDM, 0xD080, 10},
-        {SUBM, 0x9080, 10},
-        {ANDM, 0xC080, 10},
-        {ORM, 0x8080, 10},
-        {CMPM, 0xB080, 10},
-        {FADDM, 0x22, 11},
-        {FSUBM, 0x28, 11},
-        {FMULM, 0x23, 11},
-        {FDIVM, 0x20, 11},
-        {FCMPM, 0x38, 11},
-        {MULS, 0x0802, 12},
-        {DIVS, 0x0840, 12},
-        {DIVU, 0x0040, 12},
-        {DIVSL, 0x0841, 12},
-        {DIVUL, 0x0041, 12},
-        {MULUL, 0x0401, 12},
-        {ZEXTB, 0x00ff, 13},
-        {ZEXTW, 0xffff, 13},
-        {BFINS, 0xEFC0, 14},
-        {BFEXTU, 0xE9C0, 14},
-        {BFEXTS, 0xEBC0, 14},
-        {BFFFO, 0xEDC0, 14},
-        {TST, 0x4A80, 15},
-        {FLDS, 0x4400, 16},
-        {FLDD, 0x5400, 16},
-        {FSTS, 0x6400, 16},
-        {FSTD, 0x7400, 16},
-    };
     u32 d = m.r[0], a = m.r[1], s = m.r[2];
-    if (u8 ef = encTab.fmt[m.op]) {
-      u32 op = encTab.base[m.op];
+    if (u8 ef = ops[m.op].fmt) {
+      u32 op = ops[m.op].base;
       switch (ef) {
       case 1: b16(op | d); break;
       case 2:

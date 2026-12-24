@@ -1,0 +1,144 @@
+// rivr - the 68000 opcodes: opcode, name, format, encoding, flags (OpRow)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+OP(ADD,        "add",        9,  0xD080)
+OP(SUB,        "sub",        9,  0x9080)
+OP(AND,        "and",        5,  0xC080)
+OP(OR,         "or",         5,  0x8080)
+OP(EOR,        "eor",        3,  0xB180)
+OP(MULS,       "muls",       12, 0x0802)
+OP(DIVS,       "divs",       12, 0x0840)
+OP(DIVU,       "divu",       12, 0x0040)  // d, d, s
+OP(ADDI,       "addi")
+OP(SUBI,       "subi")
+OP(ANDI,       "andi",       2,  0x0280)
+OP(ORI,        "ori",        2,  0x0080)
+OP(EORI,       "eori",       2,  0x0A80)
+OP(MULSI,      "mulsi")  // d, d, imm
+OP(ADDIX,      "addix")
+OP(SUBIX,      "subix")  // d, d, imm: addi.l, subi.l (addq, subq) into a data register, X the carry
+OP(ADDX,       "addx",       4,  0xD180)
+OP(SUBX,       "subx",       4,  0x9180)  // d, d, s: addx.l, subx.l of data registers
+OP(NEGX,       "negx",       1,  0x4080)  // d, d: negx.l, 0 - d - X
+OP(NEG,        "neg",        1,  0x4480)
+OP(NOT,        "not",        1,  0x4680)
+OP(EXTB,       "extb",       1,  0x49C0)
+OP(EXTW,       "ext",        1,  0x48C0)
+OP(ZEXTB,      "zextb",      13, 0x00ff)
+OP(ZEXTW,      "zextw",      13, 0xffff)  // d, d: neg.l, not.l, extb.l, ext.l, and.l #$ff / #$ffff
+OP(BSWAP16,    "bswap16")
+OP(BSWAP32,    "bswap32")  // d, d: the low 16 bits zero extended, the word
+OP(LSL,        "lsl",        3,  0xE1A8)
+OP(LSR,        "lsr",        3,  0xE0A8)
+OP(ASR,        "asr",        3,  0xE0A0)
+OP(ROL,        "rol",        3,  0xE1B8)
+OP(ROR,        "ror",        3,  0xE0B8)  // d, d, count register (modulo 64)
+OP(LSLI,       "lsli")
+OP(LSRI,       "lsri")
+OP(ASRI,       "asri")
+OP(ROLI,       "roli")
+OP(RORI,       "rori")  // d, d, imm 1..31
+// 68020 bit fields, imm = offset from bit 31 | width << 8
+OP(BFINS,      "bfins",      14, 0xEFC0)  // d, d, s: s's low bits into d's field
+OP(BFEXTU,     "bfextu",     14, 0xE9C0)  // d, s
+OP(BFEXTS,     "bfexts",     14, 0xEBC0)
+OP(BFFFO,      "bfffo",      14, 0xEDC0)  // the first set bit's offset, 32 if none
+OP(DIVSL,      "divsl",      12, 0x0841)
+OP(DIVUL,      "divul",      12, 0x0041)  // r, q, q, s: remainder and quotient of q / s
+OP(MULUL,      "mulul",      12, 0x0401)  // h, l, l, s: the 64-bit unsigned product l * s
+OP(CMP,        "cmp",        9,  0xB080)
+OP(CMPI,       "cmpi")
+OP(TST,        "tst",        15, 0x4A80)  // a, b / a, imm / a: the flags of a - b
+OP(SCC,        "scc")  // d, imm = condition: 1 (aux: -1) where it holds, else 0
+OP(BCC,        "bcc")  // imm = condition, sym = block
+OP(MOVEI,      "movei")  // d, imm
+OP(LEA,        "lea")  // d, memory: address register d
+OP(LD8U,       "ld8u")
+OP(LD8S,       "ld8s")
+OP(LD16U,      "ld16u")
+OP(LD16S,      "ld16s")
+OP(LD32,       "ld32")  // d, memory
+OP(ST8,        "st8")
+OP(ST16,       "st16")
+OP(ST32,       "st32")  // memory, value
+OP(STI8,       "sti8")
+OP(STI16,      "sti16")
+OP(STI32,      "sti32")  // memory; aux = immediate
+// 68881
+OP(FLDS,       "flds",       16, 0x4400)
+OP(FLDD,       "fldd",       16, 0x5400)
+OP(FSTS,       "fsts",       16, 0x6400)
+OP(FSTD,       "fstd",       16, 0x7400)  // like the integer loads and stores
+OP(FLDX,       "fldx")
+OP(FSTX,       "fstx")  // 12 bytes by fmovem.x, which rounds to no precision
+OP(FSVCR,      "fsvcr")
+OP(FLDCR,      "fldcr")  // the FPCR to and from memory
+OP(FSETX,      "fsetx")  // the FPCR at extended precision
+OP(FMOVEI,     "fmovei")  // d, imm = bits; aux = 1 for single
+OP(FADD,       "fadd",       6,  0x22)
+OP(FSUB,       "fsub",       6,  0x28)
+OP(FMUL,       "fmul",       6,  0x23)
+OP(FDIV,       "fdiv",       6,  0x20)  // d, d, s
+OP(FNEG,       "fneg",       7,  0x1A)
+OP(FABS,       "fabs",       7,  0x18)
+OP(FSQRT,      "fsqrt",      7,  0x04)
+OP(FINTRZ,     "fintrz",     7,  0x03)  // d, s
+OP(FRND,       "frnd")  // d, d, SP: rounded to imm bytes (4, 8) through slot sym
+OP(FFIX,       "ffix")  // d, d, b: -mieee double d = a op b rounded once (slot sym: d, a); aux = product
+OP(FCMP,       "fcmp",       7,  0x38)  // a, b
+OP(FBCC,       "fbcc")
+OP(FSCC,       "fscc")  // FBCC imm = predicate, sym = block / FSCC d, imm
+OP(FFROMI,     "ffromi")
+OP(FTOI,       "ftoi")  // fp d from data s (fmove.l), data d from fp s
+OP(TRAP,       "trap",       8,  0x4E40, OF_IMP)  // trap #0; aux = arguments
+OP(ATOMIC_RMW, "atomic.rmw", 0,  0,      OF_IMP)  // fixed A0=ptr, D1=val -> D0=old, clobbers D2; imm=subOp (FENCE_OP: nop only)
+OP(ATOMIC_CAS, "atomic.cas", 0,  0,      OF_IMP)  // fixed A0=ptr, D0=exp, D1=des -> D0=old (68020 cas.l)
+OP(LEAB,       "leab")
+OP(JMPX,       "jmpx")  // d = address of block sym / jmp (a, x)
+OP(MOVEM_ST,   "movem.st")
+OP(MOVEM_LD,   "movem.ld")
+OP(FMOVEM_ST,  "fmovem.st")
+OP(FMOVEM_LD,  "fmovem.ld")  // aux = register mask, imm = sp offset
+// memory operands (ISel::memSource) after the registers as in the loads:
+// long words, floats of msize bytes
+OP(ADDM,       "add.m",      10, 0xD080)
+OP(SUBM,       "sub.m",      10, 0x9080)
+OP(ANDM,       "and.m",      10, 0xC080)
+OP(ORM,        "or.m",       10, 0x8080)
+OP(MULSM,      "muls.m")
+OP(DIVSM,      "divs.m")
+OP(DIVUM,      "divu.m")  // d, d, mem (adda.l, suba.l into An)
+OP(FADDM,      "fadd.m",     11, 0x22)
+OP(FSUBM,      "fsub.m",     11, 0x28)
+OP(FMULM,      "fmul.m",     11, 0x23)
+OP(FDIVM,      "fdiv.m",     11, 0x20)  // d, d, mem
+OP(CMPM,       "cmp.m",      10, 0xB080)
+OP(FCMPM,      "fcmp.m",     11, 0x38)  // a, mem: the flags of a - [m]
+// as the stores (mem, value; MF_DATA: value), msize bytes: tst, cmpi
+// #aux; read-modify-write (ISel::memUpdate) [m] op= Dn / #aux
+OP(TSTM,       "tst.m")
+OP(CMPIM,      "cmpi.m")
+OP(ADDMR,      "add.mr")
+OP(SUBMR,      "sub.mr")
+OP(ANDMR,      "and.mr")
+OP(ORMR,       "or.mr")
+OP(EORMR,      "eor.mr")
+OP(ADDMI,      "add.mi")
+OP(SUBMI,      "sub.mi")
+OP(ANDMI,      "and.mi")
+OP(ORMI,       "or.mi")
+OP(EORMI,      "eor.mi")
+OP(P_MV,       "mv")
+OP(P_FMV,      "fmv")
+OP(P_LA,       "la")
+OP(P_LAF,      "laf")
+OP(P_J,        "bra")
+OP(P_CALL,     "bsr",        0,  0,      OF_IMP)
+OP(P_CALLR,    "jsr",        0,  0,      OF_IMP)
+OP(P_TAIL,     "tail",       0,  0,      OF_IMP)
+OP(P_RET,      "rts",        8,  0x4E75, OF_IMP)
+OP(P_ENTRY,    "entry",      0,  0,      OF_IMP)
+OP(P_CFI,      "cfi")  // no code: call frame information of a frame save or restore
+
+#undef OP
