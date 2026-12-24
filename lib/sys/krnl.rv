@@ -605,6 +605,11 @@ fn i64 krnl_io_error(i64 r) {
     if (r == KRNL_ERR_NOMEDIUM) -ENOMEDIUM else r
 }
 
+// ENOSPC as well: a full volume or the end of a tape
+fn i64 krnl_write_error(i64 r) {
+    if (r == KRNL_ERR_NOMEM) -28 else krnl_io_error(r)
+}
+
 pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
     u64 at = 0;
     if (n > 0 && fd >= 0 && fd < KRNL_FDS)
@@ -680,8 +685,8 @@ pub fn i64 krnl_write(i64 fd, *u8 buf, i64 n) {
     u64 at = 0;
     if (fd < 0 || fd >= KRNL_FDS || fd == g_krnl_cons_fd ||
             krnl_position(fd, KRNL_POSITION_HOLD, &at) != 0)
-        return krnl_io_error(krnl_write_at(fd, buf, n, 0, false));
-    i64 r = krnl_io_error(krnl_write_at(fd, buf, n, at, true));
+        return krnl_write_error(krnl_write_at(fd, buf, n, 0, false));
+    i64 r = krnl_write_error(krnl_write_at(fd, buf, n, at, true));
     if (r > 0)
         at = if (krnl_appends(fd)) krnl_fd_size(fd, at + r as u64) else at + r as u64;
     krnl_position(fd, KRNL_POSITION_SET, &at);
