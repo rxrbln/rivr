@@ -31,364 +31,8 @@ enum Reg : u32 {
 };
 
 enum Op : u16 {
-  ADD,
-  SUB,
-  SLL,
-  SLT,
-  SLTU,
-  XOR,
-  SRL,
-  SRA,
-  OR,
-  AND,
-  MUL,
-  MULH,
-  MULHU,
-  DIV,
-  DIVU,
-  REM,
-  REMU,
-  ADDI,
-  SLTI,
-  SLTIU,
-  XORI,
-  ORI,
-  ANDI,
-  ADDIW,
-  SLLI,
-  SRLI,
-  SRAI,
-  LB,
-  LH,
-  LW,
-  LD,
-  LBU,
-  LHU,
-  LWU,
-  SB,
-  SH,
-  SW,
-  SD,
-  BEQ,
-  BNE,
-  BLT,
-  BGE,
-  BLTU,
-  BGEU,
-  LUI,
-  AUIPC,
-  JAL,
-  JALR,
-  ECALL,
-  PREFETCH,  // Zicbop prefetch.r/.w: base; imm = the ORI immediate (offset | 1 or 3)
-  // F/D (and later Zfh/Q): imm holds the fmt field, conversions add flags
-  FLW,
-  FLD,
-  FSW,
-  FSD,
-  FLH,
-  FSH,  // Zfhmin
-  FADD,
-  FSUB,
-  FMUL,
-  FDIV,
-  FSGNJN,
-  FSQRT,
-  FSGNJX,  // d, a / d, a, a (fabs)
-  FMADD,   // d, a, b, c: d = a * b + c rounded once (R4); imm >> 4: negated product (1), addend (2)
-  FEQ,
-  FLT,
-  FLE,      // int rd
-  FCVT_FF,  // imm = dst fmt | src fmt << 4
-  FCVT_FI,
-  FCVT_IF,  // float from int, int from float; imm = fmt | unsigned << 4 | rounded << 5
-  FMV_FX,
-  FMV_XF,  // bit moves between register files
-  FLI,     // Zfa: d = table entry; imm = fmt | index << 8
-  FROUND,  // Zfa: d, a rounded to an integral value; imm = fmt | static rounding mode << 4
-  ADDW,
-  SUBW,
-  MULW,
-  SLLIW,
-  SRLIW,
-  SRAIW,
-  SLLW,
-  SRLW,
-  SRAW,
-  DIVW,
-  DIVUW,
-  REMW,
-  REMUW,  // RV64 32-bit forms, sign extending
-  // Zbb: rotates (W forms sign extend), and-not, or-not, xnor, byte
-  // reversal and narrow extensions
-  ROL,
-  ROR,
-  RORI,
-  ROLW,
-  RORW,
-  RORIW,
-  ANDN,
-  CZERO_EQZ,
-  CZERO_NEZ,  // Zicond: d = a unless b is zero / nonzero, else 0
-  ORN,
-  XNOR,
-  REV8,
-  SEXTB,
-  SEXTH,
-  ZEXTH,
-  CLZ,
-  CLZW,
-  CTZ,
-  CTZW,
-  CPOP,
-  CPOPW,
-  // Zbc: carry-less multiplication
-  CLMUL,
-  CLMULH,
-  MIN,
-  MINU,
-  MAX,
-  MAXU,
-  // Zba: add.uw (zext.w with zero), rd = (rs1 << n) + rs2, .uw forms
-  ADDUW,
-  SH1ADD,
-  SH2ADD,
-  SH3ADD,
-  SH1ADDUW,
-  SH2ADDUW,
-  SH3ADDUW,
-  SLLIUW,
-  // Zbs: rd = rs1 with bit rs2 & 63 (imm) set, cleared, inverted / rd = that bit
-  BSET,
-  BCLR,
-  BINV,
-  BEXT,
-  BSETI,
-  BCLRI,
-  BINVI,
-  BEXTI,
-  // T-Head XTheadBa, XTheadBb, XTheadCondMov: d = a + (b << imm), rotates,
-  // bit fields (imm = msb << 6 | lsb), byte reversal, leading zeros; XTheadMac
-  // too: d = r[1], replaced by a where b is zero (nonzero) / plus or minus a * b
-  TH_ADDSL,
-  TH_SRRI,
-  TH_SRRIW,
-  TH_EXT,
-  TH_EXTU,
-  TH_REV,
-  TH_REVW,
-  TH_FF1,
-  TH_MVEQZ,
-  TH_MVNEZ,
-  TH_MULA,
-  TH_MULAW,
-  TH_MULS,
-  TH_MULSW,
-  // V: vsetvli rd, rs1, imm = vtype; loads d, base and stores base, value
-  VSETVLI,
-  VLE8,
-  VLE16,
-  VLE32,
-  VLE64,
-  VSE8,
-  VSE16,
-  VSE32,
-  VSE64,
-  // d, vs2, vs1 / rs1 / imm (vi forms): the operation is vs2 op src
-  VADD_VV,
-  VSUB_VV,
-  VAND_VV,
-  VOR_VV,
-  VXOR_VV,
-  VMUL_VV,
-  VMULHU_VV,
-  VSADDU_VV,
-  VMIN_VV,
-  VMAX_VV,
-  VMINU_VV,
-  VMAXU_VV,
-  VADD_VX,
-  VSUB_VX,
-  VRSUB_VX,
-  VAND_VX,
-  VOR_VX,
-  VXOR_VX,
-  VMUL_VX,
-  VSADDU_VX,
-  VMIN_VX,
-  VMAX_VX,
-  VMINU_VX,
-  VMAXU_VX,
-  VSLL_VX,
-  VSRL_VX,
-  VSRA_VX,
-  VADD_VI,
-  VAND_VI,
-  VOR_VI,
-  VXOR_VI,
-  VSADDU_VI,
-  VRSUB_VI,
-  VSLL_VI,
-  VSRL_VI,
-  VSRA_VI,
-  VROR_VI,
-  VFADD_VV,
-  VFSUB_VV,
-  VFMUL_VV,
-  VFDIV_VV,
-  VFMIN_VV,
-  VFMAX_VV,
-  VFSGNJN_VV,
-  VFSGNJX_VV,
-  VFSQRT_V,
-  VREV8_V,  // Zvbb
-  VFADD_VF,
-  VFSUB_VF,
-  VFRSUB_VF,
-  VFMUL_VF,
-  VFDIV_VF,
-  VFRDIV_VF,
-  VFMIN_VF,
-  VFMAX_VF,
-  VFMACC_VV,   // d, d, a, b: d += a * b; imm: negated product (1), addend (2)
-  VFMACC_VF,   // d, d, rs1 (fp), vs2: d += rs1 * vs2; imm: same
-  VFWMACC_VV,  // Zvfh widening f16->f32: d, d, a, b under SEW 16; imm: same
-  VFWMUL_VV,   // Zvfh widening f16->f32: d, vs2, vs1 under SEW 16 (early def)
-  VMACC_VV,    // d, d, vs1, vs2: d += vs1 * vs2
-  VMACC_VX,    // d, d, rs1, vs2: d += rs1 * vs2
-  VNMSAC_VV,   // d, d, vs1, vs2: d -= vs1 * vs2
-  VNMSAC_VX,   // d, d, rs1, vs2: d -= rs1 * vs2
-  VWADDU_VV,   // d, vs2, vs1: widening unsigned add (early def)
-  VWADD_VV,    // d, vs2, vs1: widening signed add (early def)
-  VWSUBU_VV,   // d, vs2, vs1: widening unsigned sub (early def)
-  VWSUB_VV,    // d, vs2, vs1: widening signed sub (early def)
-  VWMULU_VV,   // d, vs2, vs1: widening unsigned mul (early def)
-  VWMULU_VX,   // d, vs2, rs1: widening unsigned mul (early def)
-  VWMUL_VV,    // d, vs2, vs1: widening signed mul (early def)
-  VWMUL_VX,    // d, vs2, rs1: widening signed mul (early def)
-  VWMACCU_VV,  // d, d, vs1, vs2: widening unsigned mac
-  VWMACCU_VX,  // d, d, rs1, vs2: widening unsigned mac
-  VWMACC_VV,   // d, d, vs1, vs2: widening signed mac
-  VWMACC_VX,   // d, d, rs1, vs2: widening signed mac
-  VMV_V_X,
-  VFMV_V_F,  // d, scalar
-  VMV1R_V,   // d, s; imm = registers - 1 (whole group, any vl)
-  // lane masks: compares into the mask register v0 (d), vector masks by
-  // vmv.v.i and vmerge.vim under v0; mask counts and set-before-first
-  VMSEQ_VV,
-  VMSEQ_VX,
-  VMSEQ_VI,
-  VMSNE_VI,
-  VMSNE_VV,
-  VMSNE_VX,
-  VMV_V_I,
-  VMERGE_VIM,  // d, imm / d, d, imm
-  VADD_VIM,    // d, d, imm under v0.t (masked accumulate)
-  VCPOP_M,
-  VFIRST_M,  // d, mask s: index of first set bit, or -1 if none
-  VMSBF_M,   // d, mask s
-  VID_V,     // d: lane j is j
-  VLE8FF,
-  VLE16FF,
-  VLE32FF,
-  VLE64FF,     // fault-only-first loads, like VLE8
-  CSRR_VL,     // d = vl
-  CSRWI_VXRM,  // csrwi vxrm, 0 (rnu)
-  // narrower elements in lanes: vzext/vsext.vf2, vf4, vf8 d, s (early defs:
-  // no overlap with the narrower source), vnsrl.wi d, s, imm
-  VZEXT_VF2,
-  VZEXT_VF4,
-  VZEXT_VF8,
-  VSEXT_VF2,
-  VSEXT_VF4,
-  VSEXT_VF8,
-  VFWCVT_F_F,
-  VFNCVT_F_F,  // Zvfhmin: d, s under the narrower SEW
-  VNSRL_WI,
-  VNSRL_WX,
-  VNCLIPU_WI,
-  VMSLT_VV,  // v0 = lanes vs2 < vs1 (signed)
-  VMSLT_VX,
-  VMSLTU_VV,  // v0 = lanes vs2 < vs1 (unsigned)
-  VMSLTU_VX,
-  VMSLE_VV,
-  VMSLE_VX,
-  VMSLE_VI,
-  VMSLEU_VV,
-  VMSLEU_VX,
-  VMSLEU_VI,
-  VMSGT_VX,
-  VMSGT_VI,
-  VMSGTU_VX,
-  VMSGTU_VI,
-  VMFEQ_VV,
-  VMFEQ_VF,
-  VMFNE_VV,
-  VMFNE_VF,
-  VMFLT_VV,
-  VMFLT_VF,
-  VMFLE_VV,
-  VMFLE_VF,
-  VMFGT_VF,
-  VMFGE_VF,
-  VFCVT_F_X,
-  VFCVT_F_XU,
-  VFCVT_RTZ_X_F,
-  VFCVT_RTZ_XU_F,
-  // reductions: vd[0] = vs1[0] op the active lanes of vs2; element 0 to and
-  // from a general register
-  VREDSUM_VS,
-  VREDAND_VS,
-  VREDOR_VS,
-  VREDXOR_VS,
-  VREDMINU_VS,
-  VREDMIN_VS,
-  VREDMAXU_VS,
-  VREDMAX_VS,
-  VWREDSUMU_VS,  // vd[0] (2 * SEW) = vs1[0] + the zero-extended lanes of vs2
-  VMV_S_X,
-  VMV_X_S,
-  VFREDUSUM_VS,  // unordered float sum
-  VFREDOSUM_VS,  // ordered IEEE-754 float sum
-  VFREDMIN_VS,
-  VFREDMAX_VS,
-  VFMV_S_F,
-  VFMV_F_S,
-  VSLIDE1UP_VX,
-  VFSLIDE1UP_VF,
-  VSLIDEUP_VI,
-  VSLIDEDOWN_VI,
-  // strided: d, base, stride / base, value, stride
-  VLSE8,
-  VLSE16,
-  VLSE32,
-  VLSE64,
-  VSSE8,
-  VSSE16,
-  VSSE32,
-  VSSE64,
-  // whole registers of any vtype (d, base / base, s; imm = registers - 1), d = vlenb
-  VLR_V,
-  VSR_V,
-  CSRR_VLENB,
-  // pseudo instructions
-  P_MV,
-  P_LA,
-  P_TLS,
-  P_J,
-  P_CALL,
-  P_RET,
-  P_ENTRY,
-  P_FMV,
-  P_LAB,
-  P_JR,  // d = address of block sym (auipc, addi) / jr s
-  P_CALLR,
-  P_LAF,   // jalr s / d = address of function sym
-  P_TAIL,  // tail call to function sym (auipc t1, jr t1): a sibling call (aux as P_CALL's)
-  P_VSLD,  // d / s: vector spill slot sym, addressed at run time by finalize (scalableSpills)
-  P_VSST,
-  ATOMIC_RMW,  // fixed A0=ptr, A1=val -> A0=old; aux=size(1|2|4|8), imm=subOp (FENCE_OP=fence)
-  ATOMIC_CAS,  // fixed A0=ptr, A1=exp, A2=des -> A0=old; aux=size(1|2|4|8)
+#define OP(op, ...) op,
+#include "codegen/riscv/ops.def"
   OP_COUNT
 };
 
@@ -405,7 +49,7 @@ inline u8 fpFmt(u8 ty) { return ty == IT_F32 ? FMT_S : ty == IT_F64 ? FMT_D
 // F_VSET vsetvli, F_VL/F_VS vector loads and stores, F_V OP-V arithmetic, F_VU splats
 // F_VM a mask unary (vs1 field fixed in rs2), F_VLS/F_VSS strided loads and stores (stride rs2 last)
 // F_VWR whole register loads and stores (nf from imm)
-enum Fmt : u8 { F_R,
+enum Fmt : u8 { F_R = 1,
                 F_I,
                 F_SH,
                 F_LD,
@@ -416,7 +60,6 @@ enum Fmt : u8 { F_R,
                 F_JALR,
                 F_SYS,
                 F_FP,
-                F_P,
                 F_R1,
                 F_THA,
                 F_THX,
@@ -455,11 +98,6 @@ enum Ext : u32 { EXT_ZBA = 1u << 0,
                  EXT_THFMEMIDX = 1u << 20,
                  EXT_F = 1u << 21,
                  EXT_D = 1u << 22 };
-
-struct OpInfo {
-  u8 fmt, opc, f3, f7, rs2 = 0;
-};  // rs2: fixed for F_R1, F_VM; lumop of F_VL
-extern const OpInfo info[];
 
 inline MInst mB(u16 op, u32 a, u32 b, u32 blk) {
   MInst m;
@@ -517,12 +155,7 @@ struct RISCV : Target {
     k = m.imm;
     return true;
   }
-  bool dispFits(const MInst& m, i64 d) override {
-    if ((m.flags & (MF_FRAME | MF_INARG | MF_DATA)) || m.index || m.aux || !fits12(d))
-      return false;
-    u8 fmt = info[m.op].fmt;
-    return fmt == F_LD || fmt == F_S;
-  }
+  bool dispFits(const MInst& m, i64 d) override;
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   u32 spillSize(u8 cls) override { return cls == RC_VEC ? 0 : (cls == RC_FP ? ext & EXT_D : w64) ? 8
@@ -550,24 +183,7 @@ struct RISCV : Target {
     return false;
   }
   u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? 2 : 1; }
-  // li sequences, addresses, float constants from integer registers
-  bool invariant(const MInst& m) override {
-    switch (m.op) {
-    case LUI:
-    case ADDI:
-    case ADDIW:
-    case ADDUW:
-    case SLLI:
-    case BSETI:
-    case BCLRI:
-    case P_LA:
-    case P_LAF:
-    case FMV_FX:
-    case FLI: return true;
-    case FCVT_FI: return m.r[1] == ZERO;
-    default: return false;
-    }
-  }
+  bool invariant(const MInst& m) override;
   bool enableExt(ExtQuery q) override;
   void floatAbi();
   void archAttribute();

@@ -8,691 +8,22 @@
 namespace riscv {
 
 static constexpr char opNames[] =
-    "add\0"
-    "sub\0"
-    "sll\0"
-    "slt\0"
-    "sltu\0"
-    "xor\0"
-    "srl\0"
-    "sra\0"
-    "or\0"
-    "and\0"
-    "mul\0"
-    "mulh\0"
-    "mulhu\0"
-    "div\0"
-    "divu\0"
-    "rem\0"
-    "remu\0"
-    "addi\0"
-    "slti\0"
-    "sltiu\0"
-    "xori\0"
-    "ori\0"
-    "andi\0"
-    "addiw\0"
-    "slli\0"
-    "srli\0"
-    "srai\0"
-    "lb\0"
-    "lh\0"
-    "lw\0"
-    "ld\0"
-    "lbu\0"
-    "lhu\0"
-    "lwu\0"
-    "sb\0"
-    "sh\0"
-    "sw\0"
-    "sd\0"
-    "beq\0"
-    "bne\0"
-    "blt\0"
-    "bge\0"
-    "bltu\0"
-    "bgeu\0"
-    "lui\0"
-    "auipc\0"
-    "jal\0"
-    "jalr\0"
-    "ecall\0"
-    "prefetch\0"
-    "flw\0"
-    "fld\0"
-    "fsw\0"
-    "fsd\0"
-    "flh\0"
-    "fsh\0"
-    "fadd\0"
-    "fsub\0"
-    "fmul\0"
-    "fdiv\0"
-    "fsgnjn\0"
-    "fsqrt\0"
-    "fsgnjx\0"
-    "fmadd\0"
-    "feq\0"
-    "flt\0"
-    "fle\0"
-    "fcvt.f.f\0"
-    "fcvt.f.i\0"
-    "fcvt.i.f\0"
-    "fmv.f.x\0"
-    "fmv.x.f\0"
-    "fli\0"
-    "fround\0"
-    "addw\0"
-    "subw\0"
-    "mulw\0"
-    "slliw\0"
-    "srliw\0"
-    "sraiw\0"
-    "sllw\0"
-    "srlw\0"
-    "sraw\0"
-    "divw\0"
-    "divuw\0"
-    "remw\0"
-    "remuw\0"
-    "rol\0"
-    "ror\0"
-    "rori\0"
-    "rolw\0"
-    "rorw\0"
-    "roriw\0"
-    "andn\0"
-    "czero.eqz\0"
-    "czero.nez\0"
-    "orn\0"
-    "xnor\0"
-    "rev8\0"
-    "sext.b\0"
-    "sext.h\0"
-    "zext.h\0"
-    "clz\0"
-    "clzw\0"
-    "ctz\0"
-    "ctzw\0"
-    "cpop\0"
-    "cpopw\0"
-    "clmul\0"
-    "clmulh\0"
-    "min\0"
-    "minu\0"
-    "max\0"
-    "maxu\0"
-    "add.uw\0"
-    "sh1add\0"
-    "sh2add\0"
-    "sh3add\0"
-    "sh1add.uw\0"
-    "sh2add.uw\0"
-    "sh3add.uw\0"
-    "slli.uw\0"
-    "bset\0"
-    "bclr\0"
-    "binv\0"
-    "bext\0"
-    "bseti\0"
-    "bclri\0"
-    "binvi\0"
-    "bexti\0"
-    "th.addsl\0"
-    "th.srri\0"
-    "th.srriw\0"
-    "th.ext\0"
-    "th.extu\0"
-    "th.rev\0"
-    "th.revw\0"
-    "th.ff1\0"
-    "th.mveqz\0"
-    "th.mvnez\0"
-    "th.mula\0"
-    "th.mulaw\0"
-    "th.muls\0"
-    "th.mulsw\0"
-    "vsetvli\0"
-    "vle8.v\0"
-    "vle16.v\0"
-    "vle32.v\0"
-    "vle64.v\0"
-    "vse8.v\0"
-    "vse16.v\0"
-    "vse32.v\0"
-    "vse64.v\0"
-    "vadd.vv\0"
-    "vsub.vv\0"
-    "vand.vv\0"
-    "vor.vv\0"
-    "vxor.vv\0"
-    "vmul.vv\0"
-    "vmulhu.vv\0"
-    "vsaddu.vv\0"
-    "vmin.vv\0"
-    "vmax.vv\0"
-    "vminu.vv\0"
-    "vmaxu.vv\0"
-    "vadd.vx\0"
-    "vsub.vx\0"
-    "vrsub.vx\0"
-    "vand.vx\0"
-    "vor.vx\0"
-    "vxor.vx\0"
-    "vmul.vx\0"
-    "vsaddu.vx\0"
-    "vmin.vx\0"
-    "vmax.vx\0"
-    "vminu.vx\0"
-    "vmaxu.vx\0"
-    "vsll.vx\0"
-    "vsrl.vx\0"
-    "vsra.vx\0"
-    "vadd.vi\0"
-    "vand.vi\0"
-    "vor.vi\0"
-    "vxor.vi\0"
-    "vsaddu.vi\0"
-    "vrsub.vi\0"
-    "vsll.vi\0"
-    "vsrl.vi\0"
-    "vsra.vi\0"
-    "vror.vi\0"
-    "vfadd.vv\0"
-    "vfsub.vv\0"
-    "vfmul.vv\0"
-    "vfdiv.vv\0"
-    "vfmin.vv\0"
-    "vfmax.vv\0"
-    "vfsgnjn.vv\0"
-    "vfsgnjx.vv\0"
-    "vfsqrt.v\0"
-    "vrev8.v\0"
-    "vfadd.vf\0"
-    "vfsub.vf\0"
-    "vfrsub.vf\0"
-    "vfmul.vf\0"
-    "vfdiv.vf\0"
-    "vfrdiv.vf\0"
-    "vfmin.vf\0"
-    "vfmax.vf\0"
-    "vfmacc.vv\0"
-    "vfmacc.vf\0"
-    "vfwmacc.vv\0"
-    "vfwmul.vv\0"
-    "vmacc.vv\0"
-    "vmacc.vx\0"
-    "vnmsac.vv\0"
-    "vnmsac.vx\0"
-    "vwaddu.vv\0"
-    "vwadd.vv\0"
-    "vwsubu.vv\0"
-    "vwsub.vv\0"
-    "vwmulu.vv\0"
-    "vwmulu.vx\0"
-    "vwmul.vv\0"
-    "vwmul.vx\0"
-    "vwmaccu.vv\0"
-    "vwmaccu.vx\0"
-    "vwmacc.vv\0"
-    "vwmacc.vx\0"
-    "vmv.v.x\0"
-    "vfmv.v.f\0"
-    "vmv1r.v\0"
-    "vmseq.vv\0"
-    "vmseq.vx\0"
-    "vmseq.vi\0"
-    "vmsne.vi\0"
-    "vmsne.vv\0"
-    "vmsne.vx\0"
-    "vmv.v.i\0"
-    "vmerge.vim\0"
-    "vadd.vi\0"
-    "vcpop.m\0"
-    "vfirst.m\0"
-    "vmsbf.m\0"
-    "vid.v\0"
-    "vle8ff.v\0"
-    "vle16ff.v\0"
-    "vle32ff.v\0"
-    "vle64ff.v\0"
-    "csrr.vl\0"
-    "csrwi.vxrm\0"
-    "vzext.vf2\0"
-    "vzext.vf4\0"
-    "vzext.vf8\0"
-    "vsext.vf2\0"
-    "vsext.vf4\0"
-    "vsext.vf8\0"
-    "vfwcvt.f.f.v\0"
-    "vfncvt.f.f.w\0"
-    "vnsrl.wi\0"
-    "vnsrl.wx\0"
-    "vnclipu.wi\0"
-    "vmslt.vv\0"
-    "vmslt.vx\0"
-    "vmsltu.vv\0"
-    "vmsltu.vx\0"
-    "vmsle.vv\0"
-    "vmsle.vx\0"
-    "vmsle.vi\0"
-    "vmsleu.vv\0"
-    "vmsleu.vx\0"
-    "vmsleu.vi\0"
-    "vmsgt.vx\0"
-    "vmsgt.vi\0"
-    "vmsgtu.vx\0"
-    "vmsgtu.vi\0"
-    "vmfeq.vv\0"
-    "vmfeq.vf\0"
-    "vmfne.vv\0"
-    "vmfne.vf\0"
-    "vmflt.vv\0"
-    "vmflt.vf\0"
-    "vmfle.vv\0"
-    "vmfle.vf\0"
-    "vmfgt.vf\0"
-    "vmfge.vf\0"
-    "vfcvt.f.x.v\0"
-    "vfcvt.f.xu.v\0"
-    "vfcvt.rtz.x.f.v\0"
-    "vfcvt.rtz.xu.f.v\0"
-    "vredsum.vs\0"
-    "vredand.vs\0"
-    "vredor.vs\0"
-    "vredxor.vs\0"
-    "vredminu.vs\0"
-    "vredmin.vs\0"
-    "vredmaxu.vs\0"
-    "vredmax.vs\0"
-    "vwredsumu.vs\0"
-    "vmv.s.x\0"
-    "vmv.x.s\0"
-    "vfredusum.vs\0"
-    "vfredosum.vs\0"
-    "vfredmin.vs\0"
-    "vfredmax.vs\0"
-    "vfmv.s.f\0"
-    "vfmv.f.s\0"
-    "vslide1up.vx\0"
-    "vfslide1up.vf\0"
-    "vslideup.vi\0"
-    "vslidedown.vi\0"
-    "vlse8.v\0"
-    "vlse16.v\0"
-    "vlse32.v\0"
-    "vlse64.v\0"
-    "vsse8.v\0"
-    "vsse16.v\0"
-    "vsse32.v\0"
-    "vsse64.v\0"
-    "vlr.v\0"
-    "vsr.v\0"
-    "csrr\0"
-    "mv\0"
-    "la\0"
-    "tls\0"
-    "j\0"
-    "call\0"
-    "ret\0"
-    "entry\0"
-    "fmv\0"
-    "lab\0"
-    "jr\0"
-    "callr\0"
-    "laf\0"
-    "tail\0"
-    "vsld\0"
-    "vsst\0"
-    "atomic.rmw\0"
-    "atomic.cas\0";
-static_assert(countStrs(opNames) == OP_COUNT, "opNames out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/riscv/ops.def"
+    ;
 
-const OpInfo info[] = {
-    {F_R, 0x33, 0, 0},
-    {F_R, 0x33, 0, 0x20},
-    {F_R, 0x33, 1, 0},
-    {F_R, 0x33, 2, 0},
-    {F_R, 0x33, 3, 0},
-    {F_R, 0x33, 4, 0},
-    {F_R, 0x33, 5, 0},
-    {F_R, 0x33, 5, 0x20},
-    {F_R, 0x33, 6, 0},
-    {F_R, 0x33, 7, 0},
-    {F_R, 0x33, 0, 1},
-    {F_R, 0x33, 1, 1},
-    {F_R, 0x33, 3, 1},
-    {F_R, 0x33, 4, 1},
-    {F_R, 0x33, 5, 1},
-    {F_R, 0x33, 6, 1},
-    {F_R, 0x33, 7, 1},
-    {F_I, 0x13, 0, 0},
-    {F_I, 0x13, 2, 0},
-    {F_I, 0x13, 3, 0},
-    {F_I, 0x13, 4, 0},
-    {F_I, 0x13, 6, 0},
-    {F_I, 0x13, 7, 0},
-    {F_I, 0x1b, 0, 0},
-    {F_SH, 0x13, 1, 0},
-    {F_SH, 0x13, 5, 0},
-    {F_SH, 0x13, 5, 0x10},
-    {F_LD, 0x03, 0, 0},
-    {F_LD, 0x03, 1, 0},
-    {F_LD, 0x03, 2, 0},
-    {F_LD, 0x03, 3, 0},
-    {F_LD, 0x03, 4, 0},
-    {F_LD, 0x03, 5, 0},
-    {F_LD, 0x03, 6, 0},
-    {F_S, 0x23, 0, 0},
-    {F_S, 0x23, 1, 0},
-    {F_S, 0x23, 2, 0},
-    {F_S, 0x23, 3, 0},
-    {F_B, 0x63, 0, 0},
-    {F_B, 0x63, 1, 0},
-    {F_B, 0x63, 4, 0},
-    {F_B, 0x63, 5, 0},
-    {F_B, 0x63, 6, 0},
-    {F_B, 0x63, 7, 0},
-    {F_U, 0x37, 0, 0},
-    {F_U, 0x17, 0, 0},
-    {F_JAL, 0x6f, 0, 0},
-    {F_JALR, 0x67, 0, 0},
-    {F_SYS, 0x73, 0, 0},
-    {F_P, 0x13, 6, 0},
-    {F_LD, 0x07, 2, 0},
-    {F_LD, 0x07, 3, 0},
-    {F_S, 0x27, 2, 0},
-    {F_S, 0x27, 3, 0},
-    {F_LD, 0x07, 1, 0},
-    {F_S, 0x27, 1, 0},
-    // OP-FP: f3 is the rounding mode or function, f7 the funct5 field
-    {F_FP, 0x53, 7, 0x00},
-    {F_FP, 0x53, 7, 0x01},
-    {F_FP, 0x53, 7, 0x02},
-    {F_FP, 0x53, 7, 0x03},
-    {F_FP, 0x53, 1, 0x04},
-    {F_FP, 0x53, 7, 0x0B},
-    {F_FP, 0x53, 2, 0x04},
-    {F_R4, 0x43, 7, 0},
-    {F_FP, 0x53, 2, 0x14},
-    {F_FP, 0x53, 1, 0x14},
-    {F_FP, 0x53, 0, 0x14},
-    {F_FP, 0x53, 7, 0x08},
-    {F_FP, 0x53, 7, 0x1A},
-    {F_FP, 0x53, 1, 0x18},
-    {F_FP, 0x53, 0, 0x1E},
-    {F_FP, 0x53, 0, 0x1C},
-    {F_FP, 0x53, 0, 0x1E},
-    {F_FP, 0x53, 0, 0x08},
-    {F_R, 0x3b, 0, 0},
-    {F_R, 0x3b, 0, 0x20},
-    {F_R, 0x3b, 0, 1},
-    {F_SH, 0x1b, 1, 0},
-    {F_SH, 0x1b, 5, 0},
-    {F_SH, 0x1b, 5, 0x10},
-    {F_R, 0x3b, 1, 0},
-    {F_R, 0x3b, 5, 0},
-    {F_R, 0x3b, 5, 0x20},
-    {F_R, 0x3b, 4, 1},
-    {F_R, 0x3b, 5, 1},
-    {F_R, 0x3b, 6, 1},
-    {F_R, 0x3b, 7, 1},
-    {F_R, 0x33, 1, 0x30},
-    {F_R, 0x33, 5, 0x30},
-    {F_SH, 0x13, 5, 0x18},
-    {F_R, 0x3b, 1, 0x30},
-    {F_R, 0x3b, 5, 0x30},
-    {F_SH, 0x1b, 5, 0x18},
-    {F_R, 0x33, 7, 0x20},
-    {F_R, 0x33, 5, 0x07},
-    {F_R, 0x33, 7, 0x07},
-    {F_R, 0x33, 6, 0x20},
-    {F_R, 0x33, 4, 0x20},
-    {F_R1, 0x13, 5, 0x35, 0x18},
-    {F_R1, 0x13, 1, 0x30, 0x04},
-    {F_R1, 0x13, 1, 0x30, 0x05},
-    {F_R1, 0x3b, 4, 0x04, 0},
-    {F_R1, 0x13, 1, 0x30, 0x00},
-    {F_R1, 0x1b, 1, 0x30, 0x00},
-    {F_R1, 0x13, 1, 0x30, 0x01},
-    {F_R1, 0x1b, 1, 0x30, 0x01},
-    {F_R1, 0x13, 1, 0x30, 0x02},
-    {F_R1, 0x1b, 1, 0x30, 0x02},
-    {F_R, 0x33, 1, 0x05},
-    {F_R, 0x33, 3, 0x05},
-    {F_R, 0x33, 4, 0x05},
-    {F_R, 0x33, 5, 0x05},
-    {F_R, 0x33, 6, 0x05},
-    {F_R, 0x33, 7, 0x05},
-    {F_R, 0x3b, 0, 0x04},
-    {F_R, 0x33, 2, 0x10},
-    {F_R, 0x33, 4, 0x10},
-    {F_R, 0x33, 6, 0x10},
-    {F_R, 0x3b, 2, 0x10},
-    {F_R, 0x3b, 4, 0x10},
-    {F_R, 0x3b, 6, 0x10},
-    {F_SH, 0x1b, 1, 0x02},
-    // Zbs (Bit-Manipulation ISA-extensions 1.0.0): f7 is funct6 in the immediate forms
-    {F_R, 0x33, 1, 0x14},
-    {F_R, 0x33, 1, 0x24},
-    {F_R, 0x33, 1, 0x34},
-    {F_R, 0x33, 5, 0x24},
-    {F_SH, 0x13, 1, 0x0a},
-    {F_SH, 0x13, 1, 0x12},
-    {F_SH, 0x13, 1, 0x1a},
-    {F_SH, 0x13, 5, 0x12},
-    // T-Head's custom-0 (T-Head Extension Specification)
-    {F_THA, 0x0b, 1, 0x00},
-    {F_SH, 0x0b, 1, 0x04},
-    {F_SH, 0x0b, 1, 0x05},
-    {F_THX, 0x0b, 2, 0},
-    {F_THX, 0x0b, 3, 0},
-    {F_R1, 0x0b, 1, 0x41, 0},
-    {F_R1, 0x0b, 1, 0x48, 0},
-    {F_R1, 0x0b, 1, 0x43, 0},
-    {F_THT, 0x0b, 1, 0x20},
-    {F_THT, 0x0b, 1, 0x21},
-    {F_THT, 0x0b, 1, 0x10},
-    {F_THT, 0x0b, 1, 0x12},
-    {F_THT, 0x0b, 1, 0x11},
-    {F_THT, 0x0b, 1, 0x13},
-    // f3: the width of loads and stores, the OP-V category of arithmetic; f7: funct6
-    {F_VSET, 0x57, 7, 0},
-    {F_VL, 0x07, 0, 0},
-    {F_VL, 0x07, 5, 0},
-    {F_VL, 0x07, 6, 0},
-    {F_VL, 0x07, 7, 0},
-    {F_VS, 0x27, 0, 0},
-    {F_VS, 0x27, 5, 0},
-    {F_VS, 0x27, 6, 0},
-    {F_VS, 0x27, 7, 0},
-    {F_V, 0x57, 0, 0x00},
-    {F_V, 0x57, 0, 0x02},
-    {F_V, 0x57, 0, 0x09},
-    {F_V, 0x57, 0, 0x0a},
-    {F_V, 0x57, 0, 0x0b},
-    {F_V, 0x57, 2, 0x25},
-    {F_V, 0x57, 2, 0x24},
-    {F_V, 0x57, 0, 0x20},
-    {F_V, 0x57, 0, 0x05},
-    {F_V, 0x57, 0, 0x07},
-    {F_V, 0x57, 0, 0x04},
-    {F_V, 0x57, 0, 0x06},
-    {F_V, 0x57, 4, 0x00},
-    {F_V, 0x57, 4, 0x02},
-    {F_V, 0x57, 4, 0x03},
-    {F_V, 0x57, 4, 0x09},
-    {F_V, 0x57, 4, 0x0a},
-    {F_V, 0x57, 4, 0x0b},
-    {F_V, 0x57, 6, 0x25},
-    {F_V, 0x57, 4, 0x20},
-    {F_V, 0x57, 4, 0x05},
-    {F_V, 0x57, 4, 0x07},
-    {F_V, 0x57, 4, 0x04},
-    {F_V, 0x57, 4, 0x06},
-    {F_V, 0x57, 4, 0x25},
-    {F_V, 0x57, 4, 0x28},
-    {F_V, 0x57, 4, 0x29},
-    {F_V, 0x57, 3, 0x00},
-    {F_V, 0x57, 3, 0x09},
-    {F_V, 0x57, 3, 0x0a},
-    {F_V, 0x57, 3, 0x0b},
-    {F_V, 0x57, 3, 0x20},
-    {F_V, 0x57, 3, 0x03},
-    {F_V, 0x57, 3, 0x25},
-    {F_V, 0x57, 3, 0x28},
-    {F_V, 0x57, 3, 0x29},
-    {F_V, 0x57, 3, 0x14},
-    {F_V, 0x57, 1, 0x00},
-    {F_V, 0x57, 1, 0x02},
-    {F_V, 0x57, 1, 0x24},
-    {F_V, 0x57, 1, 0x20},
-    {F_V, 0x57, 1, 0x04},
-    {F_V, 0x57, 1, 0x06},
-    {F_V, 0x57, 1, 0x09},
-    {F_V, 0x57, 1, 0x0A},
-    {F_VM, 0x57, 1, 0x13, 0},
-    {F_VM, 0x57, 2, 0x12, 9},
-    {F_V, 0x57, 5, 0x00},
-    {F_V, 0x57, 5, 0x02},
-    {F_V, 0x57, 5, 0x27},
-    {F_V, 0x57, 5, 0x24},
-    {F_V, 0x57, 5, 0x20},
-    {F_V, 0x57, 5, 0x21},
-    {F_V, 0x57, 5, 0x04},
-    {F_V, 0x57, 5, 0x06},
-    {F_V, 0x57, 1, 0x2C},
-    {F_V, 0x57, 5, 0x2C},
-    {F_V, 0x57, 1, 0x3C},
-    {F_V, 0x57, 1, 0x38},
-    {F_V, 0x57, 2, 0x2D},
-    {F_V, 0x57, 6, 0x2D},
-    {F_V, 0x57, 2, 0x2F},
-    {F_V, 0x57, 6, 0x2F},
-    {F_V, 0x57, 2, 0x30},
-    {F_V, 0x57, 2, 0x31},
-    {F_V, 0x57, 2, 0x32},
-    {F_V, 0x57, 2, 0x33},
-    {F_V, 0x57, 2, 0x38},
-    {F_V, 0x57, 6, 0x38},
-    {F_V, 0x57, 2, 0x3B},
-    {F_V, 0x57, 6, 0x3B},
-    {F_V, 0x57, 2, 0x3C},
-    {F_V, 0x57, 6, 0x3C},
-    {F_V, 0x57, 2, 0x3D},
-    {F_V, 0x57, 6, 0x3D},
-    {F_VU, 0x57, 4, 0x17},
-    {F_VU, 0x57, 5, 0x17},
-    {F_V, 0x57, 3, 0x27},
-    {F_V, 0x57, 0, 0x18},
-    {F_V, 0x57, 4, 0x18},
-    {F_V, 0x57, 3, 0x18},
-    {F_V, 0x57, 3, 0x19},
-    {F_V, 0x57, 0, 0x19},
-    {F_V, 0x57, 4, 0x19},
-    {F_V, 0x57, 3, 0x17},
-    {F_V, 0x57, 3, 0x17},
-    {F_V, 0x57, 3, 0x00},
-    {F_VM, 0x57, 2, 0x10, 16},
-    {F_VM, 0x57, 2, 0x10, 17},
-    {F_VM, 0x57, 2, 0x14, 1},
-    {F_VM, 0x57, 2, 0x14, 17},
-    {F_VL, 0x07, 0, 0, 16},
-    {F_VL, 0x07, 5, 0, 16},
-    {F_VL, 0x07, 6, 0, 16},
-    {F_VL, 0x07, 7, 0, 16},
-    {F_I, 0x73, 2, 0},
-    {F_I, 0x73, 5, 0},
-    {F_VM, 0x57, 2, 0x12, 6},
-    {F_VM, 0x57, 2, 0x12, 4},
-    {F_VM, 0x57, 2, 0x12, 2},
-    {F_VM, 0x57, 2, 0x12, 7},
-    {F_VM, 0x57, 2, 0x12, 5},
-    {F_VM, 0x57, 2, 0x12, 3},
-    {F_VM, 0x57, 1, 0x12, 12},
-    {F_VM, 0x57, 1, 0x12, 20},
-    {F_V, 0x57, 3, 0x2C},
-    {F_V, 0x57, 4, 0x2C},
-    {F_V, 0x57, 3, 0x2E},
-    {F_V, 0x57, 0, 0x1B},
-    {F_V, 0x57, 4, 0x1B},
-    {F_V, 0x57, 0, 0x1A},
-    {F_V, 0x57, 4, 0x1A},
-    {F_V, 0x57, 0, 0x1D},
-    {F_V, 0x57, 4, 0x1D},
-    {F_V, 0x57, 3, 0x1D},
-    {F_V, 0x57, 0, 0x1C},
-    {F_V, 0x57, 4, 0x1C},
-    {F_V, 0x57, 3, 0x1C},
-    {F_V, 0x57, 4, 0x1F},
-    {F_V, 0x57, 3, 0x1F},
-    {F_V, 0x57, 4, 0x1E},
-    {F_V, 0x57, 3, 0x1E},
-    {F_V, 0x57, 1, 0x18},
-    {F_V, 0x57, 5, 0x18},
-    {F_V, 0x57, 1, 0x1C},
-    {F_V, 0x57, 5, 0x1C},
-    {F_V, 0x57, 1, 0x1B},
-    {F_V, 0x57, 5, 0x1B},
-    {F_V, 0x57, 1, 0x19},
-    {F_V, 0x57, 5, 0x19},
-    {F_V, 0x57, 5, 0x1D},
-    {F_V, 0x57, 5, 0x1F},
-    {F_VM, 0x57, 1, 0x12, 3},
-    {F_VM, 0x57, 1, 0x12, 2},
-    {F_VM, 0x57, 1, 0x12, 7},
-    {F_VM, 0x57, 1, 0x12, 6},
-    {F_V, 0x57, 2, 0x00},
-    {F_V, 0x57, 2, 0x01},
-    {F_V, 0x57, 2, 0x02},
-    {F_V, 0x57, 2, 0x03},
-    {F_V, 0x57, 2, 0x04},
-    {F_V, 0x57, 2, 0x05},
-    {F_V, 0x57, 2, 0x06},
-    {F_V, 0x57, 2, 0x07},
-    {F_V, 0x57, 0, 0x30},
-    {F_VU, 0x57, 6, 0x10},
-    {F_VM, 0x57, 2, 0x10, 0},
-    {F_V, 0x57, 1, 0x01},
-    {F_V, 0x57, 1, 0x03},
-    {F_V, 0x57, 1, 0x05},
-    {F_V, 0x57, 1, 0x07},
-    {F_VU, 0x57, 5, 0x10},
-    {F_VM, 0x57, 1, 0x10, 0},
-    {F_V, 0x57, 6, 0x0E},
-    {F_V, 0x57, 5, 0x0E},
-    {F_V, 0x57, 3, 0x0E},
-    {F_V, 0x57, 3, 0x0F},
-    {F_VLS, 0x07, 0, 0},
-    {F_VLS, 0x07, 5, 0},
-    {F_VLS, 0x07, 6, 0},
-    {F_VLS, 0x07, 7, 0},
-    {F_VSS, 0x27, 0, 0},
-    {F_VSS, 0x27, 5, 0},
-    {F_VSS, 0x27, 6, 0},
-    {F_VSS, 0x27, 7, 0},
-    {F_VWR, 0x07, 0, 0},
-    {F_VWR, 0x27, 0, 0},
-    {F_I, 0x73, 2, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
-    {F_P, 0, 0, 0},
+// the fixed fields; rs2: fixed for F_R1, F_VM; lumop of F_VL. OP-FP: f3 is the
+// rounding mode or function, f7 the funct5 field
+struct Enc {
+  u8 opc, f3, f7, rs2;
+  constexpr Enc(u8 opc = 0, u8 f3 = 0, u8 f7 = 0, u8 rs2 = 0) : opc(opc), f3(f3), f7(f7), rs2(rs2) {}
 };
-static_assert(countof(info) == OP_COUNT, "a row per operation");
+static constexpr OpRow<Enc> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {__VA_ARGS__},
+#include "codegen/riscv/ops.def"
+};
+// a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
+static const OpRow<Enc>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
 static constexpr char fpNames[] =
     "ft0\0ft1\0ft2\0ft3\0ft4\0ft5\0ft6\0ft7\0"
@@ -1019,11 +350,8 @@ RISCV::RISCV(bool rv64, bool krnl) : w64(rv64), krnl(krnl) {
   addRange(RC_VEC, V0 + 24, V0 + 24, false, false, 1);
   addRange(RC_VEC, V0 + 25, V0 + 31, false, true, 1);
   setScratch(RC_VEC, V0 + 16, V0 + 24, 3);
-  static_assert(OP_COUNT <= 512, "rvImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits rvImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
-      ECALL, ATOMIC_RMW, ATOMIC_CAS, VSETVLI, CSRWI_VXRM};
-  impOpBits = rvImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -1081,184 +409,9 @@ void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
 // reads v0; branches, jumps, calls and ecall are barriers
 void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   const u32 VL = RES0;
-  static constexpr SchedTable<OP_COUNT> tbl = {
-      {LB, scLd(OC_LOAD, 1)},
-      {LBU, scLd(OC_LOAD, 1)},
-      {LH, scLd(OC_LOAD, 2)},
-      {LHU, scLd(OC_LOAD, 2)},
-      {LW, scLd(OC_LOAD, 3)},
-      {LWU, scLd(OC_LOAD, 3)},
-      {LD, scLd(OC_LOAD, 4)},
-      {FLH, scLd(OC_LOAD, 2)},
-      {FLW, scLd(OC_LOAD, 3)},
-      {FLD, scLd(OC_LOAD, 4)},
-      {SB, scSt(OC_STORE, 1)},
-      {SH, scSt(OC_STORE, 2)},
-      {FSH, scSt(OC_STORE, 2)},
-      {SW, scSt(OC_STORE, 3)},
-      {FSW, scSt(OC_STORE, 3)},
-      {SD, scSt(OC_STORE, 4)},
-      {FSD, scSt(OC_STORE, 4)},
-      {SLL, scOp(OC_SHIFT)},
-      {SRL, scOp(OC_SHIFT)},
-      {SRA, scOp(OC_SHIFT)},
-      {SLLI, scOp(OC_SHIFT)},
-      {SRLI, scOp(OC_SHIFT)},
-      {SRAI, scOp(OC_SHIFT)},
-      {SLLIW, scOp(OC_SHIFT)},
-      {SRLIW, scOp(OC_SHIFT)},
-      {SRAIW, scOp(OC_SHIFT)},
-      {SLLW, scOp(OC_SHIFT)},
-      {SRLW, scOp(OC_SHIFT)},
-      {SRAW, scOp(OC_SHIFT)},
-      {SLLIUW, scOp(OC_SHIFT)},
-      {TH_MULA, scOp(OC_MUL)},
-      {TH_MULAW, scOp(OC_MUL)},
-      {TH_MULS, scOp(OC_MUL)},
-      {TH_MULSW, scOp(OC_MUL)},
-      {ADD, scOp(OC_ALU)},
-      {SUB, scOp(OC_ALU)},
-      {SLT, scOp(OC_ALU)},
-      {SLTU, scOp(OC_ALU)},
-      {XOR, scOp(OC_ALU)},
-      {OR, scOp(OC_ALU)},
-      {AND, scOp(OC_ALU)},
-      {ADDI, scOp(OC_ALU)},
-      {SLTI, scOp(OC_ALU)},
-      {SLTIU, scOp(OC_ALU)},
-      {XORI, scOp(OC_ALU)},
-      {ORI, scOp(OC_ALU)},
-      {ANDI, scOp(OC_ALU)},
-      {ADDIW, scOp(OC_ALU)},
-      {ADDW, scOp(OC_ALU)},
-      {SUBW, scOp(OC_ALU)},
-      {LUI, scOp(OC_ALU)},
-      {AUIPC, scOp(OC_ALU)},
-      {P_MV, scOp(OC_ALU)},
-      {P_LA, scOp(OC_ALU)},
-      {P_TLS, scOp(OC_ALU)},
-      {P_LAF, scOp(OC_ALU)},
-      {P_LAB, scOp(OC_ALU)},
-      {MULW, scOp(OC_MUL)},
-      {MUL, scOp(OC_MUL64)},
-      {MULH, scOp(OC_MUL64)},
-      {MULHU, scOp(OC_MUL64)},
-      {CLMUL, scOp(OC_MUL64)},
-      {CLMULH, scOp(OC_MUL64)},
-      {DIVW, scOp(OC_DIV)},
-      {DIVUW, scOp(OC_DIV)},
-      {REMW, scOp(OC_DIV)},
-      {REMUW, scOp(OC_DIV)},
-      {DIV, scOp(OC_DIV64)},
-      {DIVU, scOp(OC_DIV64)},
-      {REM, scOp(OC_DIV64)},
-      {REMU, scOp(OC_DIV64)},
-      {FMUL, scOp(OC_FMUL)},
-      {FMADD, scOp(OC_FMUL)},
-      {FDIV, scOp(OC_FDIV)},
-      {FSQRT, scOp(OC_FDIV)},
-      {VFDIV_VV, scOp(OC_FDIV)},
-      {VFDIV_VF, scOp(OC_FDIV)},
-      {VFRDIV_VF, scOp(OC_FDIV)},
-      {VFSQRT_V, scOp(OC_FDIV)},
-      {VREV8_V, scOp(OC_VALU)},
-      {P_FMV, scOp(OC_FADD)},
-      {VSETVLI, scOp(OC_ALU, 0, 1)},
-      {CSRWI_VXRM, scOp(OC_ALU, 0, 1)},
-      {VLE8FF, scLd(OC_FLOAD, 0, 0, 1)},
-      {VLE16FF, scLd(OC_FLOAD, 0, 0, 1)},
-      {VLE32FF, scLd(OC_FLOAD, 0, 0, 1)},
-      {VLE64FF, scLd(OC_FLOAD, 0, 0, 1)},
-      {VLE8, scLd(OC_FLOAD, 0)},
-      {VLE16, scLd(OC_FLOAD, 0)},
-      {VLE32, scLd(OC_FLOAD, 0)},
-      {VLE64, scLd(OC_FLOAD, 0)},
-      {VLSE8, scLd(OC_FLOAD, 0)},
-      {VLSE16, scLd(OC_FLOAD, 0)},
-      {VLSE32, scLd(OC_FLOAD, 0)},
-      {VLSE64, scLd(OC_FLOAD, 0)},
-      {VSE8, scSt(OC_VALU, 0)},
-      {VSE16, scSt(OC_VALU, 0)},
-      {VSE32, scSt(OC_VALU, 0)},
-      {VSE64, scSt(OC_VALU, 0)},
-      {VSSE8, scSt(OC_VALU, 0)},
-      {VSSE16, scSt(OC_VALU, 0)},
-      {VSSE32, scSt(OC_VALU, 0)},
-      {VSSE64, scSt(OC_VALU, 0)},
-      {P_VSLD, scLd(OC_FLOAD, 0)},
-      {P_VSST, scSt(OC_VALU, 0)},
-      {VMUL_VV, scOp(OC_VMUL)},
-      {VMULHU_VV, scOp(OC_VMUL)},
-      {VMUL_VX, scOp(OC_VMUL)},
-      {VMACC_VV, scOp(OC_VMUL)},
-      {VMACC_VX, scOp(OC_VMUL)},
-      {VNMSAC_VV, scOp(OC_VMUL)},
-      {VNMSAC_VX, scOp(OC_VMUL)},
-      {VWMULU_VV, scOp(OC_VMUL)},
-      {VWMULU_VX, scOp(OC_VMUL)},
-      {VWMUL_VV, scOp(OC_VMUL)},
-      {VWMUL_VX, scOp(OC_VMUL)},
-      {VWMACCU_VV, scOp(OC_VMUL)},
-      {VWMACCU_VX, scOp(OC_VMUL)},
-      {VWMACC_VV, scOp(OC_VMUL)},
-      {VWMACC_VX, scOp(OC_VMUL)},
-      {VREDSUM_VS, scOp(OC_VMUL)},
-      {VREDAND_VS, scOp(OC_VMUL)},
-      {VREDOR_VS, scOp(OC_VMUL)},
-      {VREDXOR_VS, scOp(OC_VMUL)},
-      {VREDMINU_VS, scOp(OC_VMUL)},
-      {VREDMIN_VS, scOp(OC_VMUL)},
-      {VREDMAXU_VS, scOp(OC_VMUL)},
-      {VREDMAX_VS, scOp(OC_VMUL)},
-      {VWREDSUMU_VS, scOp(OC_VMUL)},
-      {VFREDUSUM_VS, scOp(OC_VMUL)},
-      {VFREDOSUM_VS, scOp(OC_VMUL)},
-      {VFREDMIN_VS, scOp(OC_VMUL)},
-      {VFREDMAX_VS, scOp(OC_VMUL)},
-      {VCPOP_M, scOp(OC_VMUL)},
-      {VFIRST_M, scOp(OC_VMUL)},
-      {VMV_X_S, scOp(OC_VMUL)},
-      {VFADD_VV, scOp(OC_VFP)},
-      {VFSUB_VV, scOp(OC_VFP)},
-      {VFMUL_VV, scOp(OC_VFP)},
-      {VFMIN_VV, scOp(OC_VFP)},
-      {VFMAX_VV, scOp(OC_VFP)},
-      {VFSGNJN_VV, scOp(OC_VFP)},
-      {VFSGNJX_VV, scOp(OC_VFP)},
-      {VFADD_VF, scOp(OC_VFP)},
-      {VFSUB_VF, scOp(OC_VFP)},
-      {VFRSUB_VF, scOp(OC_VFP)},
-      {VFMUL_VF, scOp(OC_VFP)},
-      {VFMIN_VF, scOp(OC_VFP)},
-      {VFMAX_VF, scOp(OC_VFP)},
-      {VFMACC_VV, scOp(OC_VFP)},
-      {VFMACC_VF, scOp(OC_VFP)},
-      {VFWMACC_VV, scOp(OC_VFP)},
-      {VFWMUL_VV, scOp(OC_VFP)},
-      {VFMV_V_F, scOp(OC_VFP)},
-      {VFMV_S_F, scOp(OC_VFP)},
-      {VFWCVT_F_F, scOp(OC_VFP)},
-      {VFNCVT_F_F, scOp(OC_VFP)},
-      {VFCVT_F_X, scOp(OC_VFP)},
-      {VFCVT_F_XU, scOp(OC_VFP)},
-      {VFCVT_RTZ_X_F, scOp(OC_VFP)},
-      {VFCVT_RTZ_XU_F, scOp(OC_VFP)},
-      {VMFEQ_VV, scOp(OC_VFP)},
-      {VMFEQ_VF, scOp(OC_VFP)},
-      {VMFNE_VV, scOp(OC_VFP)},
-      {VMFNE_VF, scOp(OC_VFP)},
-      {VMFLT_VV, scOp(OC_VFP)},
-      {VMFLT_VF, scOp(OC_VFP)},
-      {VMFLE_VV, scOp(OC_VFP)},
-      {VMFLE_VF, scOp(OC_VFP)},
-      {VMFGT_VF, scOp(OC_VFP)},
-      {VMFGE_VF, scOp(OC_VFP)},
-      {VFSLIDE1UP_VF, scOp(OC_VFP)},
-      {VFMV_F_S, scOp(OC_VFP)},
-  };
   if (m.op >= VSETVLI && m.op <= VSSE64 && (m.op != VMV1R_V || (ext & EXT_XTHEADVECTOR)))
     s.uses.push(VL);
-  if (applySched(m, s, tbl.e, OP_COUNT)) {
+  if (applySched(m, s, row(m.op).sched)) {
     // a step: the base after the results
     if ((s.load || s.store) && m.aux && !m.index && m.nd + m.nu == 3) {
       s.base = s.store ? 1 : 2;
@@ -1274,14 +427,19 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   } else if (m.op == VMERGE_VIM || m.op == VADD_VIM) {
     s.cls = OC_VALU;
     s.uses.push(V0);
-  } else if (m.op >= ROL && m.op <= RORIW)
-    s.cls = OC_SHIFT;
-  else if (m.op >= ANDN && m.op <= TH_MVNEZ)
-    s.cls = OC_ALU;
-  else if (m.op >= FADD && m.op <= FROUND)
-    s.cls = OC_FADD;
-  else if (m.op >= VADD_VV && m.op <= VSSE64)
-    s.cls = OC_VALU;
+  }
+}
+
+// li sequences, addresses, float constants from integer registers
+bool RISCV::invariant(const MInst& m) {
+  return row(m.op).flags & OF_INV || (m.op == FCVT_FI && m.r[1] == ZERO);
+}
+
+bool RISCV::dispFits(const MInst& m, i64 d) {
+  if ((m.flags & (MF_FRAME | MF_INARG | MF_DATA)) || m.index || m.aux || !fits12(d))
+    return false;
+  u8 fmt = row(m.op).fmt;
+  return fmt == F_LD || fmt == F_S;
 }
 
 MInst RISCV::spillLoad(u32 reg, u32 slot, u8 cls) {
@@ -1563,7 +721,7 @@ u32 RISCV::dwarfReg(u32 r) { return r >= V0 ? r : r >= F0 ? 32 + r - F0
 // --- encoding ---
 
 // register numbers are masked to their 5-bit field, f0..f31 live at 64..95
-static u32 encR(const OpInfo& o, u32 rd, u32 rs1, u32 rs2) {
+static u32 encR(const Enc& o, u32 rd, u32 rs1, u32 rs2) {
   rd &= 31;
   rs1 &= 31;
   rs2 &= 31;
@@ -1895,7 +1053,7 @@ struct RvEmitter : Emitter {
   }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
-  bool isCondBr(const MInst& m) override { return info[m.op].fmt == F_B; }
+  bool isCondBr(const MInst& m) override { return row(m.op).fmt == F_B; }
   void invert(MInst& m) override {
     static const u16 inv[] = {BNE, BEQ, BGE, BLT, BGEU, BLTU};
     m.op = inv[m.op - BEQ];
@@ -1917,7 +1075,7 @@ struct RvEmitter : Emitter {
   void encode(const MInst& m, u8 reach, i64 here) override {
     u32 at = buf->n, nr = rel->n;
     encode32(m, reach, here);
-    if (!c || rel->n != nr || buf->n - at != 4 || info[m.op].fmt == F_B || m.op == P_J)
+    if (!c || rel->n != nr || buf->n - at != 4 || row(m.op).fmt == F_B || m.op == P_J)
       return;
     u32 w = (u32)getN(&(*buf)[at], 4, false), h = compress(w, w64);
     if (!h && zcb)
@@ -1931,7 +1089,7 @@ struct RvEmitter : Emitter {
   // XTheadMemIdx, XTheadFMemIdx: base + (index << shift), the index zero
   // extended from 32 bits (shift bit 3); aux 1 and 2: the step imm after, before
   RIVR_NOINLINE void thMem(const MInst& m, bool store) {
-    const OpInfo& in = info[m.op];
+    const Enc& in = ops[m.op].base;
     bool fl = in.opc == 0x07 || in.opc == 0x27;
     u32 f3 = (fl ? 6 : 4) + store, f7 = (in.f3 & 3u) << 4 | (in.f3 >> 2 & 1u) << 6;
     if (m.index) {
@@ -1952,28 +1110,28 @@ struct RvEmitter : Emitter {
     hiLo(m.imm, hi, lo);
     if (hi < -(1ll << 19) || hi >= (1ll << 19))
       fatal("offset out of range in '%s'", S(f.name));
-    const OpInfo& in = info[m.op];
+    const Enc& in = ops[m.op].base;
     b32(encU(0x37, T2, hi));
-    if (in.fmt == F_I) {
+    if (ops[m.op].fmt == F_I) {
       if (m.op != ADDI)
         fatal("internal: large immediate for '%s'", nthStr(opNames, m.op));
       b32(encI(0x13, 0, T2, T2, lo));
-      b32(encR(info[ADD], m.r[0], m.r[1], T2));
-    } else if (in.fmt == F_LD) {
-      b32(encR(info[ADD], T2, T2, m.r[1]));
+      b32(encR(ops[ADD].base, m.r[0], m.r[1], T2));
+    } else if (ops[m.op].fmt == F_LD) {
+      b32(encR(ops[ADD].base, T2, T2, m.r[1]));
       b32(encI(in.opc, in.f3, m.r[0], T2, lo));
     } else {
-      b32(encR(info[ADD], T2, T2, m.r[0]));
+      b32(encR(ops[ADD].base, T2, T2, m.r[0]));
       b32(encS(in.opc, in.f3, T2, m.r[1], lo));
     }
   }
 
   RIVR_NOINLINE void encode32(const MInst& m, u8 reach, i64 here) {
-    const OpInfo& in = info[m.op];
-    switch (in.fmt) {
+    const Enc& in = row(m.op).base;
+    switch (u8 fmt = row(m.op).fmt; fmt) {
     case F_R: b32(encR(in, m.r[0], m.r[1], m.r[2])); break;
     case F_R1: {
-      OpInfo r = in;
+      Enc r = in;
       if (!w64 && m.op == REV8)
         r.f7 = 0x34;
       if (!w64 && m.op == ZEXTH)
@@ -2059,7 +1217,7 @@ struct RvEmitter : Emitter {
         break;
       }
       if (m.flags & MF_DATA) {
-        u32 t = in.fmt == F_LD && m.r[0] < F0 ? m.r[0] : T2;
+        u32 t = fmt == F_LD && m.r[0] < F0 ? m.r[0] : T2;
         reloc(pairKind(REL_PCREL_LD, here), RS_DATA, m.sym, m.imm);
         b32(encU(0x17, t, 0));
         b32(encI(in.opc, in.f3, m.r[0], t, 0));
@@ -2147,7 +1305,7 @@ struct RvEmitter : Emitter {
           ((u32)in.f7 << 2 | fmt) << 25);
       break;
     }
-    case F_P:
+    default:
       switch (m.op) {
       case P_MV: b32(encI(0x13, 0, m.r[0], m.r[1], 0)); break;
       case P_ENTRY: break;
@@ -2283,7 +1441,7 @@ struct RvEmitter : Emitter {
           fatal("TLS is only supported in non-PIC RISC-V Linux ELF");
         reloc(REL_TPREL, RS_DATA, m.sym);
         b32(encU(0x37, m.r[0], 0));               // lui d, %tprel_hi(sym)
-        b32(encR(info[ADD], m.r[0], m.r[0], 4));  // add d, d, tp, %tprel_add(sym)
+        b32(encR(ops[ADD].base, m.r[0], m.r[0], 4));  // add d, d, tp, %tprel_add(sym)
         b32(encI(0x13, 0, m.r[0], m.r[0], 0));    // addi d, d, %tprel_lo(sym)
         break;
       }
@@ -2441,7 +1599,7 @@ const char* RISCV::regName(u32 r, char* buf) {
 }
 
 u8 RISCV::symKind(u16 op) {
-  return stdSymKind(op, op == P_J || op == P_LAB || info[op].fmt == F_B, P_CALL, P_TAIL, P_LAF, P_LA, op == P_TLS);
+  return stdSymKind(op, op == P_J || op == P_LAB || row(op).fmt == F_B, P_CALL, P_TAIL, P_LAF, P_LA, op == P_TLS);
 }
 
 }  // namespace riscv
