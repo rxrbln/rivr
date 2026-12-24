@@ -124,6 +124,13 @@ exec sh -c "$*"
 EOF
 chmod +x "$d/rsh"
 r="--rsh=$d/rsh --rsync-path=$PROG"
+# a remote run: both sides name files as they get to them
+sorted() {
+	"$@" > "$d/names"
+	st=$?
+	sort "$d/names"
+	return $st
+}
 list() { (cd "$1" && find . -printf '%P %y %m %s %Ts %l\n' | sed 's/ d \([0-9]*\) [0-9]*/ d \1/' | sort); }
 rm -rf "$d/src"
 mkdir -p "$d/src/sub/empty" "$d/src/obj"
@@ -142,7 +149,7 @@ list "$d/src" > "$d/want"
 for opt in "" -z -c -W "-B 700"; do
 	echo "== remote: push and pull $opt"
 	rm -rf "$d/up" "$d/down"
-	$PROG -av $opt $r "$d/src/" "me@host:$d/up"
+	sorted $PROG -av $opt $r "$d/src/" "me@host:$d/up"
 	echo "-- push $?"
 	list "$d/up" | cmp - "$d/want" && cmp "$d/src/big" "$d/up/big"
 	mkdir "$d/down"
@@ -150,7 +157,7 @@ for opt in "" -z -c -W "-B 700"; do
 	mkdir "$d/down/zero" "$d/down/gone"
 	echo x > "$d/down/gone/x"
 	echo x > "$d/down/sub"
-	$PROG -av --delete $opt $r "host:$d/src/" "$d/down" | grep -v '^big$'
+	sorted $PROG -av --delete $opt $r "host:$d/src/" "$d/down" | grep -v '^big$'
 	list "$d/down" | cmp - "$d/want" && cmp "$d/src/big" "$d/down/big" && echo "-- same"
 done
 
@@ -165,12 +172,12 @@ rm -rf "$d/down"
 mkdir -p "$d/down/sub"
 echo x > "$d/down/sub/old.o"
 echo x > "$d/down/sub/old.c"
-$PROG -av --delete --include=keep.o --exclude='*.o' --exclude=/big $r "host:$d/src/" "$d/down"
+sorted $PROG -av --delete --include=keep.o --exclude='*.o' --exclude=/big $r "host:$d/src/" "$d/down"
 echo "-- exit $?"
 (cd "$d/down" && find . | sort)
 
 echo "== remote: dry run"
-$PROG -avn --delete $r "$d/src/sub/" "host:$d/down/obj"
+sorted $PROG -avn --delete $r "$d/src/sub/" "host:$d/down/obj"
 echo "-- exit $? $(ls "$d/down/obj")"
 
 echo "== remote: wildcards, a missing source, wrong usage"

@@ -65,20 +65,20 @@ a b'c
 big
 fifo
 link -> big
-zero
 obj/keep.o
 sub/n.c
 sub/n.o
+zero
 -- push 0
-deleting gone/x
+a b'c
 deleting gone/
+deleting gone/x
 fifo
 link -> big
-a b'c
-zero
 obj/keep.o
 sub/n.c
 sub/n.o
+zero
 -- same
 == remote: push and pull -z
 user me
@@ -86,20 +86,20 @@ a b'c
 big
 fifo
 link -> big
-zero
 obj/keep.o
 sub/n.c
 sub/n.o
+zero
 -- push 0
-deleting gone/x
+a b'c
 deleting gone/
+deleting gone/x
 fifo
 link -> big
-a b'c
-zero
 obj/keep.o
 sub/n.c
 sub/n.o
+zero
 -- same
 == remote: push and pull -c
 user me
@@ -107,20 +107,20 @@ a b'c
 big
 fifo
 link -> big
-zero
 obj/keep.o
 sub/n.c
 sub/n.o
+zero
 -- push 0
-deleting gone/x
+a b'c
 deleting gone/
+deleting gone/x
 fifo
 link -> big
-a b'c
-zero
 obj/keep.o
 sub/n.c
 sub/n.o
+zero
 -- same
 == remote: push and pull -W
 user me
@@ -128,20 +128,20 @@ a b'c
 big
 fifo
 link -> big
-zero
 obj/keep.o
 sub/n.c
 sub/n.o
+zero
 -- push 0
-deleting gone/x
+a b'c
 deleting gone/
+deleting gone/x
 fifo
 link -> big
-a b'c
-zero
 obj/keep.o
 sub/n.c
 sub/n.o
+zero
 -- same
 == remote: push and pull -B 700
 user me
@@ -149,31 +149,31 @@ a b'c
 big
 fifo
 link -> big
-zero
 obj/keep.o
 sub/n.c
 sub/n.o
+zero
 -- push 0
-deleting gone/x
+a b'c
 deleting gone/
+deleting gone/x
 fifo
 link -> big
-a b'c
-zero
 obj/keep.o
 sub/n.c
 sub/n.o
+zero
 -- same
 == remote: only the changes travel
 -- exit 0 few literal bytes
 == remote: filters and --delete
+a b'c
+deleting sub/old.c
 fifo
 link -> big
-deleting sub/old.c
-a b'c
-zero
 obj/keep.o
 sub/n.c
+zero
 -- exit 0
 .
 ./a b'c
