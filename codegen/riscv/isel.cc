@@ -595,12 +595,6 @@ struct Sel : ISel {
     case ::Op::Ne: {
       u32 t;
       bool zero = isC(b) && b->imm == 0;
-      if (zero && op == ::Op::Ne && bitTest(a, true, rd))
-        break;
-      if (zero && op == ::Op::Eq && (t = bitTest(a, false))) {
-        putI(XORI, rd, t, 1);
-        break;
-      }
       if (zero)
         t = reg(a);
       else if (cImm(b)) {
@@ -715,16 +709,6 @@ struct Sel : ISel {
   // Zbb andn, orn, xnor
   bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) { return zbb() && ISel::logicNot(op, d, a, b); }
 
-  // --- Zbs: bit n & (XLEN - 1) of x set, cleared, inverted, extracted, tested;
-  // exact for every n, the IR's word shifts take their counts modulo XLEN ---
-  static Inst* bitOf(Inst* s) { return s->op == ::Op::Shl && isC(s->args[0]) && s->args[0]->imm == 1 ? s->args[1] : nullptr; }
-  // k of a constant 2^k (~2^k for inv), else -1
-  RIVR_NOINLINE i32 oneBit(Inst* c, bool inv) const {
-    if (!isC(c) || isFloatTy(c->ty))
-      return -1;
-    u64 v = (inv ? ~(u64)c->imm : (u64)c->imm) & lowMask(XL);
-    return isPow2(v) ? (i32)log2u(v) : -1;
-  }
   // the register of a count; extensions and masks that keep bits 0..lg-1 are left out
   RIVR_NOINLINE u32 count(Inst* n, u32 bits = 0) {
     Inst* orig = n;
@@ -739,69 +723,23 @@ struct Sel : ISel {
       else
         return reg(inReg(n) ? n : orig);
   }
-  // x | (1 << n), x & ~(1 << n), x ^ (1 << n), and constants of one bit (all
-  // but one for inv) beyond the 12-bit immediates
-  RIVR_NOINLINE bool bitOp(Inst* d, Inst* a, Inst* b, u16 rr, u16 ri, bool inv) {
-    if (!zbs())
-      return false;
-    for (u32 k = 0; k < 2; k++, std::swap(a, b)) {
-      Inst* n = !inv ? bitOf(b) : b->op == ::Op::Not ? bitOf(b->args[0])
-                                                     : nullptr;
-      i32 bit = oneBit(b, inv);
-      if (n) {
-        u32 ra = reg(a), rn = count(n);
-        putR(rr, v(d), ra, rn);
-        return true;
-      }
-      if (bit >= 0 && !fits12(b->imm)) {
-        putI(ri, v(d), reg(a), bit);
-        return true;
-      }
-    }
-    return false;
+  // Zbs, exact for every n: the IR's word shifts take their counts modulo
+  // XLEN too; constant bits (all but one for BCLRI) beyond the 12-bit immediates
+  bool hasBit() override { return zbs(); }
+  bool bitOk(Inst*, const Bit& r) override {
+    return r.kind < Bit::LCLR && (r.n || r.kind == Bit::EXT || r.k >= 11) && (!r.ext || r.ext == 32);
   }
-  // (x >> n) & 1, logical or arithmetic; a constant n below an extension's
-  // width reads the bit of the extended value
-  RIVR_NOINLINE bool bitExt(Inst* d, Inst* a, Inst* b) {
-    if (!zbs())
-      return false;
-    if (isC(a))
-      std::swap(a, b);
-    if (!isC(b) || b->imm != 1 || (a->op != ::Op::ShrL && a->op != ::Op::ShrA))
-      return false;
-    Inst *x = a->args[0], *n = a->args[1];
-    if (!isC(n)) {
-      u32 rx = reg(x), rn = count(n);
-      putR(BEXT, v(d), rx, rn);
-      return true;
-    }
-    i64 k = n->imm & (XL - 1);
-    while ((x->op == ::Op::ZExt || x->op == ::Op::SExt) && k < x->imm)
-      x = x->args[0];
-    putI(BEXTI, v(d), reg(x), k);
-    return true;
-  }
-  // a compare with zero of x & (1 << n) or of x & 2^k, the and's only use:
-  // bit n (k) of x into d (a new vreg for 0), for constants beyond andi's
-  // unless small; 0 if a is no such test
-  RIVR_NOINLINE u32 bitTest(Inst* a, bool small, u32 d = 0) {
-    if (!zbs() || a->op != ::Op::And || realUsers(a) != 1)
-      return 0;
-    for (u32 k = 0; k < 2; k++) {
-      Inst *x = a->args[k], *b = a->args[1 - k], *n = bitOf(b);
-      i32 bit = oneBit(b, false);
-      if (!n && (bit < 0 || (!small && fits12(b->imm))))
-        continue;
-      u32 rx = reg(x), rn = n ? count(n) : 0;
-      if (!d)
-        d = newV();
-      if (n)
-        putR(BEXT, d, rx, rn);
-      else
-        putI(BEXTI, d, rx, bit);
-      return d;
-    }
-    return 0;
+  RIVR_NOINLINE void bitOp(Inst* i, const Bit& r) {
+    static const u16 rr[] = {BSET, BCLR, BINV, BEXT, BEXT}, ri[] = {BSETI, BCLRI, BINVI, BEXTI, BEXTI};
+    u32 rx = reg(r.x), d = r.ext ? newV() : v(i);
+    if (r.n)
+      putR(rr[r.kind], d, rx, reg(r.n));
+    else
+      putI(ri[r.kind], d, rx, r.k);
+    if (r.ext && r.sgn)
+      putI(ADDIW, v(i), d, 0);
+    else if (r.ext)
+      zext32(v(i), d);
   }
 
   // base + imm12, or 32-bit displacement split into hi20 + lo12
@@ -913,11 +851,7 @@ struct Sel : ISel {
       putBr2(BEQ, r, ZERO, tb);
     } else if (folded[c->id]) {
       Inst *a = c->args[0], *b = c->args[1];
-      u32 ra = 0;
-      if ((c->op == ::Op::Eq || c->op == ::Op::Ne) && isC(b) && b->imm == 0)
-        ra = bitTest(a, false);
-      if (!ra)
-        ra = reg(a);
+      u32 ra = reg(a);
       u32 rb = reg(b);
       static const struct {
         u16 op;
@@ -2208,7 +2142,11 @@ struct Sel : ISel {
       break;
     }
     case ::Op::And: {
-      if (bitExt(i, a, b) || bitOp(i, a, b, BCLR, BCLRI, true) || logicNot(ANDN, i, a, b))
+      if (const Bit* r = bitAt(i)) {
+        bitOp(i, *r);
+        break;
+      }
+      if (logicNot(ANDN, i, a, b))
         break;
       // a low mask beyond andi's immediate: zero extension by zext.h / add.uw / shifts
       u32 lo = maskWidthOf(b);
@@ -2245,13 +2183,11 @@ struct Sel : ISel {
     }
     case ::Op::Or:
     case ::Op::Xor: {
-      static const u16 logOps[2][5] = {
-          {BSET, BSETI, ORN, OR, ORI},
-          {BINV, BINVI, XNOR, XOR, XORI},
-      };
-      const u16* ops = logOps[i->op == ::Op::Xor];
-      if (!bitOp(i, a, b, ops[0], ops[1], false) && !logicNot(ops[2], i, a, b))
-        rri(ops[3], ops[4], i, a, b, true);
+      bool x = i->op == ::Op::Xor;
+      if (const Bit* r = bitAt(i))
+        bitOp(i, *r);
+      else if (!logicNot(x ? XNOR : ORN, i, a, b))
+        rri(x ? XOR : OR, x ? XORI : ORI, i, a, b, true);
       break;
     }
     // Zbb and XTheadBb (by constants only), the generic expansion handles the others
@@ -2338,7 +2274,7 @@ struct Sel : ISel {
     case ::Op::ShrA: {
       static const u16 rr[] = {SLL, SRL, SRA}, ri[] = {SLLI, SRLI, SRAI};
       int k = (int)i->op - (int)::Op::Shl;
-      if (zbs() && bitOf(i) && !isC(b)) {
+      if (zbs() && i->op == ::Op::Shl && isC(a) && a->imm == 1 && !isC(b)) {
         u32 rn = count(b);
         putR(BSET, v(i), ZERO, rn);
         break;

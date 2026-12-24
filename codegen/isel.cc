@@ -947,8 +947,8 @@ bool ISel::singleBit(Inst* i, Bit& r) {
   u64 all = lowMask(W);
   Inst* c = realUsers(i) == 1 ? realUser(i) : nullptr;
   bool eq = c && (c->op == Op::Eq || c->op == Op::Ne) && (isK0(c->args[0]) || isK0(c->args[1]));
-  // tested by its compare with 0, or a condition the target tests (F_AND)
-  bool cond = i->op == Op::And && c && (eq || folded[i->id] == F_AND);
+  // tested by its compare with 0, or a branch's or select's condition
+  bool cond = i->op == Op::And && c && (eq || tested(c) == i);
   bool c32 = eq && c->imm == 32;
   for (u32 j = 0; j < 2; j++) {
     Inst *x = i->args[j], *b = i->args[1 - j];
@@ -1026,11 +1026,23 @@ void ISel::singleBits(Block* b) {
     return;
   for (Inst* i : b->insts) {
     Bit r;
-    if (i->dead || (folded[i->id] && folded[i->id] != F_AND) || !singleBit(i, r) || !inReg(r.x) || (r.n && !inReg(r.n)))
+    if (i->dead || (folded[i->id] && folded[i->id] != F_AND) || !singleBit(i, r))
       continue;
     // an and its compare tests (F_AND) is a test of the bit there
-    if ((folded[i->id] == F_AND && r.kind != Bit::EXT && r.kind != Bit::TEST && (r.kind < Bit::LCLR || !r.cond)) || !bitOk(i, r))
+    if (folded[i->id] == F_AND && r.kind != Bit::EXT && r.kind != Bit::TEST && (r.kind < Bit::LCLR || !r.cond))
       continue;
+    auto ok = [&] { return inReg(r.x) && (!r.n || inReg(r.n)) && bitOk(i, r); };
+    if (!ok()) {
+      // else bit 0 of the shift
+      if (r.kind != Bit::EXT || !r.cond)
+        continue;
+      r = Bit();
+      r.kind = Bit::TEST;
+      r.cond = true;
+      r.x = i->args[isC(i->args[0])];
+      if (!ok())
+        continue;
+    }
     bits.push(r);
     bitIdx[i->id] = bits.n;
     for (Inst* a : i->args)
@@ -1851,12 +1863,13 @@ Inst* ISel::sibling(Block* b) {
 }
 
 Inst* ISel::tested(Inst* c) {
-  if ((c->op != Op::Eq && c->op != Op::Ne) || c->args[0]->ty != IT_W)
+  bool cond = c->op == Op::CondBr || (c->op == Op::Select && c->args[1] != c->args[0] && c->args[2] != c->args[0]);
+  if ((!cond && c->op != Op::Eq && c->op != Op::Ne) || c->args[0]->ty != IT_W)
     return nullptr;
-  Inst *a = c->args[0], *z = c->args[1];
-  if (isC(a))
+  Inst *a = c->args[0], *z = cond ? nullptr : c->args[1];
+  if (z && isC(a))
     std::swap(a, z);
-  if (!isC(z) || z->imm || a->op != Op::And || a->bb != c->bb || realUsers(a) != 1 || (a->id < folded.n && folded[a->id] && folded[a->id] != F_AND))
+  if ((z && (!isC(z) || z->imm)) || a->op != Op::And || a->bb != c->bb || realUsers(a) != 1 || (a->id < folded.n && folded[a->id] && folded[a->id] != F_AND))
     return nullptr;
   return a;
 }
@@ -2454,7 +2467,7 @@ void ISel::run() {
     prepare(b);
     for (Inst* i : b->insts)
       if (Inst* a = i->dead ? nullptr : tested(i))
-        if (testsAnd(a))
+        if (testsAnd(a, i))
           folded[a->id] = F_AND;
     Inst* t = b->term();
     if (t && t->op == Op::CondBr && foldable(t->args[0], b))

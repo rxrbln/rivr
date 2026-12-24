@@ -1549,13 +1549,6 @@ struct Sel : ISel {
           unchanged(lo, at[i->id]) && unchanged(hi, at[i->id]))
         folded[lo->id] = folded[hi->id] = F_MEM;
     }
-    // an And only a select or branch of b takes as its condition: test
-    for (Inst* i : b->insts) {
-      Inst* a = i->dead || (i->op != ::Op::Select && i->op != ::Op::CondBr) ? nullptr : i->args[0];
-      if (a && a->op == ::Op::And && a->ty == IT_W && a->bb == b && !folded[a->id] && realUsers(a) == 1 &&
-          (i->op == ::Op::CondBr || (i->args[1] != a && i->args[2] != a)))
-        folded[a->id] = F_AND;
-    }
     // the top bit's number clz(x) ^ (n - 1), x not 0: bsr alone
     for (Inst* i : b->insts) {
       Inst* a = i->dead || i->op != ::Op::Xor || (T->ext & EXT_LZCNT) ? nullptr : i->args[0];
@@ -1624,7 +1617,7 @@ struct Sel : ISel {
     return c->imm ? (c->sign ? CGE : CAE) : (c->sign ? CL : CB);
   }
   // x + c and x - c by adc and sbb, -c by sbb d, d (c as the carry flag)
-  bool testsAnd(Inst*) override { return true; }
+  bool testsAnd(Inst*, Inst*) override { return true; }
   bool hasFoldsUse() override { return true; }
   bool foldsUse(Inst* c, Inst* u) override {
     bool inv;
@@ -1851,7 +1844,7 @@ struct Sel : ISel {
     if (r.kind == Bit::EXT && !r.n)
       return r.cond;
     if (r.n)
-      return !T->slowBitOps && (r.kind != Bit::EXT || r.cond);
+      return !T->slowBitOps;
     return !m32 && r.k >= 31 && (r.kind == Bit::TEST || !low32(i));
   }
   // the lowest set bit operation r into d, of 32 bits for r.ext

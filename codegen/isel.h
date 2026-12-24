@@ -562,7 +562,7 @@ struct ISel {
   virtual void prepare(Block*) {}
   virtual void foldMore(Block*) {}
   // an And the target tests against 0 in its compare (x86 test, AArch64 tst)
-  virtual bool testsAnd(Inst* a) { return false; }
+  virtual bool testsAnd(Inst* a, Inst* u) { return false; }
   // of == or != 0 of an And used only there: the And (F_AND), else null
   Inst* tested(Inst* c);
   // the users but debug markers, counted up to 3: none, one, two or more

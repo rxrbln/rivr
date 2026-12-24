@@ -169,6 +169,7 @@ struct Opt : OptEpochs {
   bool choose(Inst* i);
   bool sameShifted(Inst* i);
   bool negCount(Inst* i);
+  bool bitValue(Inst* i);
   bool composeSwitch(Block* b);
   bool simplifyInst(Inst* i);
   Vec<Inst*> simpWl;

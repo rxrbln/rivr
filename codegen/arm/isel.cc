@@ -1251,12 +1251,16 @@ struct Sel : ISel {
     if (!isC(z) || z->imm || isC(x))
       return false;
     Inst* a = tested(c);
-    if (!a || folded[a->id] != F_AND)
-      return true;
-    Inst* k = isC(a->args[1]) ? a->args[1] : isC(a->args[0]) ? a->args[0]
-                                                             : nullptr;
-    u64 m = k ? (u64)k->imm : 0;
-    return m && !(m & (m - 1)) && (c->imm != 32 || m < 1ull << 32);
+    return !a || folded[a->id] != F_AND;
+  }
+  // tbz and tbnz: a constant bit that only a branch tests, by the and or
+  // its compare with 0
+  bool hasBit() override { return true; }
+  bool bitOk(Inst* i, const Bit& r) override {
+    Inst* u = folded[i->id] == F_AND ? realUser(i) : nullptr;
+    if (u && isCmp(u->op))
+      u = folded[u->id] && realUsers(u) == 1 ? realUser(u) : nullptr;
+    return u && u->op == ::Op::CondBr && u->bb == i->bb && !r.n && (r.kind == Bit::TEST || r.kind == Bit::EXT);
   }
   static bool bitImm(i64 v, bool w) {
     return logImm((u64)v, w) >= 0;
@@ -1392,13 +1396,13 @@ struct Sel : ISel {
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || scalarFCmp(c) || c->op == ::Op::VAll; }
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || scalarFCmp(c); }
   bool scalarFCmp(Inst* c) { return isFCmp(c->op) && !isVecTy(c->args[0]->ty); }
-  bool testsAnd(Inst* a) override {
+  bool testsAnd(Inst* a, Inst* u) override {
     if (isC(a->args[0]) && isC(a->args[1]))
       return false;
     Inst* k = isC(a->args[1]) ? a->args[1] : isC(a->args[0]) ? a->args[0]
                                                              : nullptr;
     // either compare width: the mask's 64-bit and 32-bit encodings
-    return !k || (bitImm(k->imm, false) && bitImm(k->imm, true));
+    return !k || (bitImm(k->imm, false) && (!isCmp(u->op) || bitImm(k->imm, true)));
   }
   // Loads and stores between the fences of their memory order as ldar and stlr,
   // which a later ldar does not pass (Arm ARM B2.3): no barrier either side.
@@ -1434,18 +1438,6 @@ struct Sel : ISel {
   }
   void prepare(Block* b) override {
     orderedAccesses(b);
-    // an And only a select or branch of b takes as its condition: tst / tbnz
-    for (Inst* i : b->insts) {
-      Inst* a = i->dead || (i->op != ::Op::Select && i->op != ::Op::CondBr) ? nullptr : i->args[0];
-      if (a && a->op == ::Op::And && a->ty == IT_W && a->bb == b && !folded[a->id] && realUsers(a) == 1 &&
-          !(isC(a->args[0]) && isC(a->args[1])) &&
-          (i->op == ::Op::CondBr || (i->args[1] != a && i->args[2] != a))) {
-        Inst* k = isC(a->args[1]) ? a->args[1] : isC(a->args[0]) ? a->args[0]
-                                                                 : nullptr;
-        if (!k || bitImm(k->imm, false))
-          folded[a->id] = F_AND;
-      }
-    }
   }
   // x + c as cinc (csinc d, x, x, !cc), -c as csetm (csinv d, xzr, xzr, !cc),
   // x - (a <u b) as cmp + sbc (sbc d, x, xzr)
@@ -1591,8 +1583,18 @@ struct Sel : ISel {
           b.sym = t->tgt[0]->id;
         }
       }
+    } else if (Inst* a = folded[c->id] == F_AND ? c : folded[c->id] ? tested(c)
+                                                                    : nullptr;
+               a && bitAt(a)) {
+      const Bit& r = *bitAt(a);
+      u32 rx = reg(r.x);
+      MInst& b = putP(c->op == ::Op::Eq ? TBZ : TBNZ);
+      b.nu = 1;
+      b.r[0] = rx;
+      b.imm = r.k;
+      b.sym = t->tgt[0]->id;
     } else if (folded[c->id] && zeroTest(c)) {
-      // cbz, cbnz; tbz, tbnz for one bit of a mask or sign test
+      // cbz, cbnz; tbz, tbnz for a sign test
       MInst b = mP(CBZ);
       b.nu = 1;
       b.aux = c->imm == 32;
@@ -1604,40 +1606,16 @@ struct Sel : ISel {
         x = c->args[lt ? 0 : 1];
       } else {
         x = isC(c->args[0]) ? c->args[1] : c->args[0];
-        Inst* a = tested(c);
-        bool ne = c->op == ::Op::Ne;
-        b.op = ne ? CBNZ : CBZ;
-        if (a && folded[a->id] == F_AND) {
-          Inst *y = a->args[0], *k = a->args[1];
-          if (isC(y) && !isC(k))
-            std::swap(y, k);
-          b.op = ne ? TBNZ : TBZ;
-          b.imm = __builtin_ctzll((u64)k->imm);
-          x = y;
-        }
+        b.op = c->op == ::Op::Ne ? CBNZ : CBZ;
       }
       b.r[0] = reg(x);
       b.sym = t->tgt[0]->id;
       put(b);
     } else if (folded[c->id] == F_AND) {
-      Inst *y = c->args[0], *k = c->args[1];
-      if (isC(y) && !isC(k))
-        std::swap(y, k);
-      u64 m = isC(k) ? (u64)k->imm : 0;
-      if (m && !(m & (m - 1))) {
-        u32 _h0 = reg(y);
-        auto _h1 = __builtin_ctzll(m);
-        MInst& b = putP(TBNZ);
-        b.nu = 1;
-        b.r[0] = _h0;
-        b.imm = _h1;
-        b.sym = t->tgt[0]->id;
-      } else {
-        testAnd(c, false);
-        MInst& b = putP(BCC);
-        b.imm = NE;
-        b.sym = t->tgt[0]->id;
-      }
+      testAnd(c, false);
+      MInst& b = putP(BCC);
+      b.imm = NE;
+      b.sym = t->tgt[0]->id;
     } else if (u8 cc; flagsHold(c, cc) || folded[c->id]) {
       auto _h0 = flagsHold(c, cc) ? cc : cmp(c);
       MInst& b = putP(BCC);

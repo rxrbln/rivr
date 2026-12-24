@@ -1815,6 +1815,37 @@ RIVR_NOINLINE bool Opt::negCount(Inst* i) {
   return mutate2(i, i->op, i->args[0], insertAt(i->bb, indexOf(i->bb, i), Op::Neg, IT_W, i->loc, n));
 }
 
+// (x & 1 << n) != 0 -> (x >> n) & 1 where the compare is a value, no
+// condition a branch or select tests, and only it reads 1 << n
+RIVR_NOINLINE bool Opt::bitValue(Inst* i) {
+  Inst* a = i->args[0];
+  if (!expanded || i->op != Op::Ne || a->op != Op::And || a->ty != IT_W || irRealUsers(a, 2) != 1)
+    return false;
+  auto tests = [](auto&& self, Inst* v, u32 depth) -> bool {
+    for (Inst* u : v->users)
+      if (!u->dead && (u->op == Op::CondBr || (u->op == Op::Select && u->args[0] == v) ||
+                       (depth && (u->op == Op::And || u->op == Op::Or || u->op == Op::Xor || u->op == Op::Eq || u->op == Op::Ne) && self(self, u, depth - 1))))
+        return true;
+    return false;
+  };
+  if (tests(tests, i, 2))
+    return false;
+  u32 w = i->imm ? (u32)i->imm : M.wordBits;
+  for (u32 j = 0; j < 2; j++) {
+    Inst *x = a->args[j], *b = a->args[1 - j], *n = nullptr;
+    if (isC(b) && isPow2((u64)b->imm & lowMask(w)))
+      return mutate2K(i, Op::And, opBefore(i, Op::ShrL, x, wordBefore(i, log2u((u64)b->imm & lowMask(w)))), 1);
+    // a bit number below w, or x without bits above the shift's extension
+    u32 zw = b->op == Op::ZExt ? (u32)b->imm : M.wordBits;
+    Inst* s = b->op == Op::ZExt && irRealUsers(b, 2) == 1 ? b->args[0] : b;
+    if (s->op == Op::Shl && s->ty == IT_W && isK(s->args[0], 1) && !isC(s->args[1]) && s->bb == i->bb && irRealUsers(s, 2) == 1)
+      n = s->args[1];
+    if (n && (bounds(n).uMask() < std::min(w, zw) || (w == M.wordBits && !(bounds(x).uMask() & ~lowMask(zw)))))
+      return mutate2K(i, Op::And, opBefore(i, Op::ShrL, x, n), 1);
+  }
+  return false;
+}
+
 // (x & y) ^ (~x & z) -> ((y ^ z) & x) ^ z (also of an or): one operation
 // less where no instruction ands a complement
 RIVR_NOINLINE bool Opt::choose(Inst* i) {
@@ -2572,7 +2603,7 @@ bool Opt::simplifyInst(Inst* i) {
     case Op::Ne:
       if (((i->op == Op::Eq && isK(b, 0)) || (i->op == Op::Ne && isK(b, 1))) && invertCmp())
         return true;
-      if (intScalar && i->ty == IT_W && isK(b, 0) && shiftMaskZero(a, i->imm ? (u32)i->imm : W))
+      if (intScalar && i->ty == IT_W && isK(b, 0) && (bitValue(i) || shiftMaskZero(a, i->imm ? (u32)i->imm : W)))
         return true;
       return cmpSameAddr();
     case Op::UMin:

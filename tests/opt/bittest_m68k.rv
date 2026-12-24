@@ -1,0 +1,66 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// m68k: a bit that a compare with 0, a branch or a condition's mask tests is
+// one btst, by a register too, and x | 1 << n, x & ~(1 << n) and x ^ 1 << n
+// are bset, bclr and bchg; a bit another block tests stays a value
+// ir-target: m68k
+// ir-only: test testv set clear flip mask
+// asm-count: 3 btst
+// asm-count: 1 bset
+// asm-count: 1 bclr
+// asm-count: 1 bchg
+// asm-not: andi
+// asm-not: movei	d1, 1
+u32 hits;
+
+pub fn test(u32 x) {
+    if (x & 0x200 == 0)
+        hits += 3;
+}
+
+pub fn testv(u32 x, u32 n) {
+    if (x >> n & 1 != 0)
+        hits += 10;
+}
+
+pub fn u32 set(u32 x, u32 n) {
+    x | 1 << n
+}
+
+pub fn u32 clear(u32 x, u32 n) {
+    x & ~(1 << n)
+}
+
+pub fn u32 flip(u32 x, u32 n) {
+    x ^ 1 << n
+}
+
+pub fn i32 mask(u32 x) {
+    -((x & 0x40000000 == 0) as i32)
+}
+
+// tested in another block and by two compares
+pub fn u32 outer(u32 x, *u32 p, isize n) {
+    u32 s = 0, b = x & 4, c = x & 64;
+    if (c != 0)
+        s = 1000;
+    for (isize i = 0; i < n; i += 1)
+        if (b != 0 && p[i] != 0)
+            s += p[i];
+    s + if (c == 0) 7 else 9
+}
+
+fn main() {
+    test(0x200);
+    test(0xfffffdff);
+    testv(1, 0);
+    testv(0x7fffffff, 31);
+    testv(0x80000000, 31);
+    printf("%u\n", hits);
+    printf("%x %x %x\n", set(1, 31), set(0, 0), set(0xff, 3));
+    printf("%x %x %x\n", clear(0xffffffff, 31), clear(1, 0), clear(0xf0, 3));
+    printf("%x %x\n", flip(0xffffffff, 31), flip(0, 16));
+    printf("%d %d\n", mask(0x40000000), mask(0xbfffffff));
+    [3]u32 v = [1, 0, 5];
+    printf("%u %u %u\n", outer(4, &v[0], 3), outer(64, &v[0], 3), outer(68, &v[0], 3));
+}

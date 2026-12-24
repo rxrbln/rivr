@@ -47,8 +47,8 @@ pub fn bool is7(isize i) {
     len[i] == 7
 }
 
-pub fn bool bit(isize i) {
-    (len[i] & 4) != 0
+pub fn i32 bit(isize i, i32 a, i32 b) {
+    if (len[i] & 4 != 0) a else b
 }
 
 pub fn step(isize i) {
@@ -78,7 +78,7 @@ fn main() {
     step(3);
     *at(4) = 11;
     printf("%d %d %d\n", ld(39), ld2(&b[0]), far(-0x1000000 + 6));
-    printf("%d %d %d %d\n", is7(3) as i32, is7(4) as i32, bit(3) as i32, bit(1) as i32);
+    printf("%d %d %d %d\n", is7(3) as i32, is7(4) as i32, bit(3, 1, 0), bit(1, 1, 0));
     printf("%d %d\n", q[3], q[4]);
     d[1] = 4.0;
     s[3] = 0.5;

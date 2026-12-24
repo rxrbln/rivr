@@ -24,7 +24,7 @@ struct Sel : ISel {
   }
 
   bool foldsSelect(Inst* c) override { return isCmp(c->op); }
-  bool testsAnd(Inst*) override { return true; }
+  bool testsAnd(Inst*, Inst* u) override { return isCmp(u->op); }
 
   u8 cls(Inst* i) override {
     if (isVecTy(i->ty))

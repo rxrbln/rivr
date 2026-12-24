@@ -335,6 +335,8 @@ struct Sel : ISel {
       return false;
     if (isCmp(u->op))
       return true;
+    if (folded[u->id])
+      return false;
     Inst* x = a == l ? b : a;
     switch (u->op) {
     // in an address register only a sum lea would take from two registers,
@@ -496,12 +498,51 @@ struct Sel : ISel {
     put2(SUBX, hi, rbh).flags |= MF_VOL;
     return c->imm ? (c->sign ? CGE : CCC) : (c->sign ? CLT : CCS);
   }
+  // bits of data registers, a variable one or a tested one (btst)
+  bool hasBit() override { return true; }
+  bool bitOk(Inst* i, const Bit& r) override {
+    return r.kind < Bit::LCLR && !r.ext && (r.kind == Bit::TEST || r.kind == Bit::EXT ? folded[i->id] == F_AND : r.n != nullptr);
+  }
+  bool testsAnd(Inst* a, Inst* u) override {
+    Bit r;
+    return M.level && u->op != ::Op::Select && singleBit(a, r) && (r.kind == Bit::TEST || r.kind == Bit::EXT);
+  }
+  RIVR_NOINLINE void bitOp(Inst* i, const Bit& r) {
+    static const u16 ops[] = {BSET, BCLR, BCHG, BTST, BTST};
+    u32 rn = r.n ? dr(r.n) : 0;
+    MInst m = mP(ops[r.kind]);
+    if (m.op == BTST) {
+      m.r[m.nu++] = dr(r.x);
+    } else {
+      copyTo(v(i), r.x);
+      m.nd = m.nu = 1;
+      m.r[0] = m.r[1] = v(i);
+    }
+    if (r.n)
+      m.r[m.nd + m.nu++] = rn;
+    m.imm = r.k;
+    put(m);
+  }
+  // the flags of the bit that And t tests (F_AND), else t's value
+  RIVR_NOINLINE bool testBit(Inst* t) {
+    if (folded[t->id] != F_AND)
+      return false;
+    if (const Bit* r = bitAt(t)) {
+      bitOp(t, *r);
+      return true;
+    }
+    folded[t->id] = 0;
+    alu(AND, ANDI, t, t->args[0], t->args[1], true, true);
+    return false;
+  }
   // the flags of a - b for compare c; the condition that holds for c
   RIVR_NOINLINE u8 cmp(Inst* c) {
     if (c->op == ::Op::LtC)
       return wideCmp(c);
     Inst *a = c->args[0], *b = c->args[1];
     u8 cc = cond(c->op);
+    if (Inst* t = tested(c); t && testBit(t))
+      return cc;
     if (isC(a) && !isC(b)) {
       std::swap(a, b);
       cc = mirror(cc);
@@ -578,13 +619,15 @@ struct Sel : ISel {
     if (folded[c->id] && isFCmp(c->op)) {
       j.imm = fcmp(c);
       j.op = FBCC;
-    } else if (folded[c->id]) {
+    } else if (folded[c->id] && folded[c->id] != F_AND) {
       j.imm = cmp(c);
+    } else if (testBit(c)) {
+      j.imm = CNE;
     } else {
-      u32 _h0 = reg(c);
+      u32 rc = reg(c);
       MInst& m = putP(TST);
       m.nu = 1;
-      m.r[0] = _h0;
+      m.r[0] = rc;
       j.imm = CNE;
     }
     put(j);
@@ -913,14 +956,23 @@ struct Sel : ISel {
       break;
     }
     case ::Op::And:
-      if (!aluMem(ANDM, i, a, b, true))
+      if (const Bit* r = bitAt(i))
+        bitOp(i, *r);
+      else if (!aluMem(ANDM, i, a, b, true))
         alu(AND, ANDI, i, a, b, true, true);
       break;
     case ::Op::Or:
-      if (!aluMem(ORM, i, a, b, true))
+      if (const Bit* r = bitAt(i))
+        bitOp(i, *r);
+      else if (!aluMem(ORM, i, a, b, true))
         alu(OR, ORI, i, a, b, true, true);
       break;
-    case ::Op::Xor: alu(EOR, EORI, i, a, b, true, true); break;
+    case ::Op::Xor:
+      if (const Bit* r = bitAt(i))
+        bitOp(i, *r);
+      else
+        alu(EOR, EORI, i, a, b, true, true);
+      break;
     case ::Op::Shl:
     case ::Op::ShrL:
     case ::Op::ShrA: shift(i); break;

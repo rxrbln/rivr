@@ -1,0 +1,59 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// (x & 1 << n) != 0 as a value is bit n of x, (x >> n) & 1: one bit field
+// extract for a constant n, no mask for a variable one; as the condition of
+// a branch it stays a test of the bit, also of (x >> n) & 1 (tbz, tbnz)
+// ir-target: arm64
+// ir-only: low high sum31 vary narrow both
+// asm-not: tst
+// asm-not: cset
+// asm: tbnz	x0, 40
+// modes: base jit
+pub fn u32 low(u32 x) {
+    ((x & 16) != 0) as u32
+}
+
+pub fn u32 high(u64 x) {
+    ((x & 0x8000000000000000) != 0) as u32
+}
+
+pub fn u32 sum31(u32 x, u32 y) {
+    y + ((x & 0x80000000) != 0) as u32
+}
+
+pub fn u32 vary(u64 x, u64 n) {
+    ((x & 1 << n) != 0) as u32
+}
+
+pub fn u32 narrow(u32 x, u32 n) {
+    ((x & 1 << n) != 0) as u32
+}
+
+u32 hits;
+
+pub fn both(u64 x) {
+    if (x >> 40 & 1 != 0)
+        hits += 1;
+}
+
+// the bit read by a compare of another block, a select and a branch
+pub fn u32 outer(u32 x, *u32 p, isize n) {
+    u32 s = 0, b = x & 4;
+    for (isize i = 0; i < n; i += 1) {
+        if (b != 0 && p[i] != 0)
+            s += p[i];
+        s += if (x & 8 == 0) 100 else 1;
+    }
+    s
+}
+
+fn main() {
+    printf("%u %u %u %u\n", low(16), low(0xffffffef), high(1 << 63), high((1 << 63) - 1));
+    printf("%u %u\n", sum31(0x80000000, 7), sum31(0x7fffffff, 7));
+    printf("%u %u %u\n", vary(1 << 63, 63), vary(1 << 40, 40), vary(~(1 << 40), 40));
+    printf("%u %u %u\n", narrow(0x80000000, 31), narrow(0x80000000, 30), narrow(1, 0));
+    both(1 << 40);
+    both(~(1 << 40));
+    [3]u32 v = [1, 0, 5];
+    printf("%u %u %u %u\n", hits, outer(4, &v[0], 3), outer(8, &v[0], 3), outer(12, &v[0], 3));
+}

@@ -732,6 +732,19 @@ struct M68kEmitter : Emitter {
     case ASRI:
     case ROLI:
     case RORI: shiftImm(m.op, d, (u32)m.imm & 31); break;
+    case BTST:
+    case BCHG:
+    case BCLR:
+    case BSET: {
+      u32 op = (u32)(m.op - BTST) << 6 | d;
+      if (m.nu > 1) {
+        b16(0x0100 | m.r[m.nd + 1] << 9 | op);
+      } else {
+        b16(0x0800 | op);
+        b16((u32)m.imm);
+      }
+      break;
+    }
     case CMPI: {
       i64 v = (i32)(u32)m.imm;
       if (isA(d) && fits16(v)) {

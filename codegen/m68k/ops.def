@@ -39,6 +39,10 @@ OP(LSRI,       "lsri")
 OP(ASRI,       "asri")
 OP(ROLI,       "roli")
 OP(RORI,       "rori")  // d, d, imm 1..31
+OP(BTST,       "btst")
+OP(BCHG,       "bchg")
+OP(BCLR,       "bclr")
+OP(BSET,       "bset")  // [d,] a, s: bit s (modulo 32) of a, by btst Z where it is 0; without s bit imm
 // 68020 bit fields, imm = offset from bit 31 | width << 8
 OP(BFINS,      "bfins",      14, 0xEFC0)  // d, d, s: s's low bits into d's field
 OP(BFEXTU,     "bfextu",     14, 0xE9C0)  // d, s

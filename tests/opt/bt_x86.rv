@@ -2,18 +2,18 @@
 // x86-64 single bits: bts, btr, btc for a bit number in a register, also of
 // 32-bit values (the caller extends a 32-bit result),
 // bt and jc or setc for tests, constant bits from 31 on whose masks take no
-// imm32; (x >> n) & 1 as a value stays shr and and (as GCC: no shorter)
+// imm32; (x >> n) & 1 as a value is bt and setc too (no count in ecx)
 // ir-target: x86-64
 // asm-count: 2 bts	rax <- rax, rsi
 // asm-count: 2 btr	rax <- rax, rsi
 // asm: btc	rax <- rax, rsi
-// asm-count: 3 bt	rdi, rsi
+// asm-count: 4 bt	rdi, rsi
 // asm: btsi	rax <- rax, 40
 // asm: btri	rax <- rax, 63
 // asm: btci	rax <- rax, 31
-// asm-count: 2 setcc	rax <- rax, 2
+// asm-count: 3 setcc	rax <- rax, 2
 // asm-not: mov32	rax <- rax
-// asm-count: 1 shr	r
+// asm-not: shr	r
 // asm-not: shl	r
 pub fn u64 set(u64 x, u64 n) {
     x | (1 << n)
