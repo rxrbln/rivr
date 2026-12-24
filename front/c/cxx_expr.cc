@@ -2955,7 +2955,9 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
     cxxUseFn(target, l);
   Expr* e = mk(EK::Call, astRet, l);
   if (cf->isVirtual && !nonVirtual && recvPtr) {
-    e->a = cxxVirtualFn(recvPtr, cf->vslot, types.fn(astRet, ts), l);
+    if (cf->isVariadic)
+      varArgs(av, ts, np + 1, astRet, l);
+    e->a = cxxVirtualFn(recvPtr, cf->vslot, types.fn(astRet, ts, cf->isVariadic), l);
   } else if (cf->isVariadic) {
     varArgs(av, ts, np + (cf->owner && cf->member != MK_STATIC ? 1u : 0u), astRet, l);
     Type* callFnTy = types.fn(astRet, ts, true);
