@@ -2140,6 +2140,40 @@ Working end to end on all targets:
     Copies of constants of classes without data are constants.
   - Not detected: reads of uninitialized variables in constant expressions
     (they read as zero), which make a program ill-formed.
+  - Of 274 headers of Boost, Eigen, `{fmt}` and libstdc++, 261 compile with
+    g++ 16.1 and 258 of those with rivr: not Boost's `dll` (`vector_size`),
+    `decimal` (`x86intrin.h`) and `uuid` (16-byte atomics).
+  - Wrong code found on the way:
+    - Operators ignored whether their object is an rvalue or volatile:
+      `static_cast<F&&>(f)(x)` called `operator()(...) const&`, not `&&`
+      ([over.match.funcs]/4).
+    - `x.B::f()` and `x.B::m` read the first base class that has the name,
+      not B; a member of a derived class did not hide functions of its base
+      classes where it is a data member, nor those of its own
+      using-declarations with the same parameters (an inherited constructor
+      was called instead of `D() = default`).
+    - Overloads for `T&` and `volatile T&` were one function, and references
+      of namespace scope lost `volatile`.
+    - A function that gives an instance of a class template by value did not
+      complete it: a crash in lowering.
+  - Members of unrelated bases are ambiguous ([class.member.lookup]/6),
+    whatever they are; virtual bases count once.
+  - Partial specializations are ordered also where an argument cannot be
+    formed for the unique types ([temp.func.order]): it then says nothing
+    where the other's is not deduced (asio's `call_traits`, whose
+    `enable_if` is false for them).
+  - Conversion function templates deduce like functions; those of classes
+    and class templates take part in copy, direct and reference
+    initialization.
+  - Packs: of the enclosing class in patterns, names and out-of-class
+    definitions (with names of their own, also of nested classes),
+    expansions within expansions, before other parameters.
+  - Parameters are in scope for the parameters behind them, their default
+    arguments and the result type of a deduction guide.
+  - Pointers to member functions as template arguments convert, compare and
+    are mangled as g++'s; so are packs of the enclosing class.
+  - `is_assignable` and assignments know the implicit copy assignment
+    beside a class's other `operator=`.
 - Profiles that cost speed (2026-12-24): bzip2 for i386 executed 4.5% more
   instructions with `-fprofile-use` than without. Causes and changes:
   - A block that never ran has weight 0, which `blockFreqs` read as "no

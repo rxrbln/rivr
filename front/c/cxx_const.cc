@@ -327,7 +327,7 @@ void CParser::define(Func* f) {
       return cxxDefineBody(cxxPendingBodies[i]);
   for (u32 i = 0; manifest && i < cxxEndBodies.n; i++)
     if (cxxEndBodies[i]->fn == f)
-      return cxxDefineTmplFuncBody(cxxEndBodies[i]);
+      return cxxDefineBody(cxxEndBodies[i]);
 }
 
 // the literal of an object's bytes, null if it has none; those not zero that it

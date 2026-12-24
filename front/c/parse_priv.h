@@ -166,8 +166,9 @@ struct CxxTmplArg {
   bool isRvalRef = false;
   i64 val = 0;
   Type* valTy = nullptr;
-  Expr* obj = nullptr;  // the object or function whose address it is
-  bool refTo = false;   // for a parameter that is a reference
+  Expr* obj = nullptr;          // the object or function whose address it is
+  bool refTo = false;           // for a parameter that is a reference
+  const CxxFunc* cf = nullptr;  // the function that obj names
   Vec<CxxTmplArg>* packElems = nullptr;
 };
 
@@ -190,6 +191,7 @@ struct CxxSpec {
   u32 specArgsEnd = 0;    // after them
   u32 reqTok = 0;         // its requires-clause
   Sym fullSpecKey = 0;
+  bool keyOpen = false;  // ... is made
   Loc loc;
 };
 
@@ -564,6 +566,7 @@ struct CStruct : StructDecl {
   const Vec<Member_>* pending = nullptr;  // the data members so far, while the class is read
   u64 localId = 0;
   Vec<Pair<Sym, Ent*>>* env = nullptr;  // of a local class: the names of the functions around it
+  Vec<CxxScope*> envNs;                 // and the namespaces used there
   CStruct* lamOuterClass = nullptr;
   u64 lamThisOff = 0;
   bool lamHasThis = false;
@@ -586,6 +589,7 @@ struct CStruct : StructDecl {
   Sym tmplArgsMangled = 0;
   CxxClassTmpl* tmpl = nullptr;
   Vec<CxxTmplArg> tmplArgs;
+  bool isInst() const { return tmplArgs.n || tmplArgsMangled; }
   CxxBinds tmplBindings;
   Ent* selfEnt = nullptr;
   u32 deferredBodyTok = 0;
@@ -635,6 +639,7 @@ struct Ent {
   CxxVarTmpl* vtmpl = nullptr;
   Vec<CxxTmplArg>* packElems = nullptr;
   Vec<Ent*>* valPack = nullptr;
+  Ent* ofPack = nullptr;          // the pack that this is an element of
   const Member_* bits = nullptr;  // the bit-field of the struct at var that it names
   u32 depth = 0;
   u32 fnBaseDepth = 0;
@@ -782,7 +787,7 @@ struct CParser : ConstHooks {
   mutable u32 scopeVisitGen = 0;
   bool pendingGt = false;
   bool inTmplArg = false;
-  Vec<Pair<u32, CxxScope*>> blockUsedNs;  // (depth, ns) for block-scope 'using namespace'
+  Vec<Pair<u32, CxxScope*>> blockUsedNs;  // (depth, ns) for block-scope 'using namespace'; null hides those before
   Vec<Pair<CxxClassTmpl*, CStruct*>> sfinaeInsts;
   void rollbackSfinaeInsts(u32 mark) {
     while (sfinaeInsts.n > mark) {
@@ -1344,6 +1349,17 @@ struct CParser : ConstHooks {
     for (Sym s : emptyPacks)
       cxxBindPack(s, nullptr, {});
   }
+  // f's parameters are named as in its definition
+  template <class P>
+  static void cxxTakeNames(CxxFunc* f, const Vec<P>& ps, const Vec<Sym>& emptyPacks) {
+    for (u32 i = 0; i < ps.n && i < f->params.n; i++)
+      if (ps[i].name) {
+        f->params[i].name = ps[i].name;
+        f->params[i].packName = ps[i].packName;
+      }
+    for (Sym s : emptyPacks)
+      f->emptyPacks.push(s);
+  }
   // [expr.prim.this]/2: 'this' behind the parameters of a member function of curClass
   void cxxDeclThis(bool isConst, bool isVolatile);
   void cxxKeepEnv(CStruct* d);
@@ -1407,6 +1423,7 @@ struct CParser : ConstHooks {
   }
   Expr* cxxToPart(Expr* ptr, const BasePart& p, Type* to, const Loc& l, bool nullSafe);
   Expr* cxxToBase(Expr* ptr, CStruct* base, const Loc& l, bool nullSafe = false);
+  Expr* cxxPartOf(Expr* p, CStruct* cls, bool cnst, bool vol, const Loc& l);
   Expr* cxxToDerived(Expr* ptr, CStruct* derived, const Loc& l, bool nullSafe = false);
   Expr* cxxVbasePtr(Expr* ptr, CStruct* virt, u64 off, const Loc& l);
   static void cxxCollectVbases(CStruct* d);
@@ -1423,6 +1440,10 @@ struct CParser : ConstHooks {
     return best;
   }
   void cxxComplete(CStruct* cs, const Loc& l);
+  bool cxxDerives(Type* d, Type* b) {
+    return d->plain()->kind == Type::Struct && b->plain()->kind == Type::Struct &&
+           isBaseOf((CStruct*)b->plain()->sd, (CStruct*)d->plain()->sd);
+  }
   bool isBaseOf(const CStruct* base, CStruct* derived) {
     u64 off = 0;
     if (base != derived)
@@ -1739,7 +1760,7 @@ struct CParser : ConstHooks {
       if (loc && (loc->outer || loc->depth) && csc->cls && (csc->cls->localId || csc->cls->isLambda))
         return loc;
     }
-    for (u32 i = blockUsedNs.n; i-- > 0;)
+    for (u32 i = blockUsedNs.n; i-- > 0 && blockUsedNs[i].second;)
       if (Ent* r = cxxLookupInScope(blockUsedNs[i].second, s, false))
         return r;
     for (CxxScope* sc = curNs; sc; sc = sc->parent) {
@@ -1765,7 +1786,7 @@ struct CParser : ConstHooks {
           return m;
         dep = dep ? dep : m;
       }
-    for (u32 i = blockUsedNs.n; i-- > 0;)
+    for (u32 i = blockUsedNs.n; i-- > 0 && blockUsedNs[i].second;)
       if (Ent* r = cxxLookupInScope(blockUsedNs[i].second, s, true))
         return r;
     for (CxxScope* sc = curNs; sc; sc = sc->parent)
@@ -3578,6 +3599,7 @@ struct CParser : ConstHooks {
   void mangleFnType(StrBuf& b, Type* f, MangleSubs* subs) const;
   void mangleType(StrBuf& b, Type* t, MangleSubs* subs = nullptr) const;
   Sym mangleFunc(const CxxFunc* cf, char variant = '1') const;
+  void mangleFuncTo(StrBuf& b, const CxxFunc* cf, char variant, MangleSubs& subs) const;
   Sym mangleGlobal(Sym name, CxxScope* sc, Type* t) const;
   static bool cxxSameSig(const CxxFunc* a, const CxxFunc* b) {
     if (a->params.n != b->params.n || a->isVariadic != b->isVariadic || a->isConstMethod != b->isConstMethod ||
@@ -3590,7 +3612,7 @@ struct CParser : ConstHooks {
         return false;
     for (u32 i = 0; i < a->params.n; i++) {
       const CxxParam &pa = a->params[i], &pb = b->params[i];
-      if (pa.ty->unqual() != pb.ty->unqual() || pa.isRef != pb.isRef || pa.isRvalRef != pb.isRvalRef)
+      if ((pa.isRef ? pa.ty != pb.ty : pa.ty->unqual() != pb.ty->unqual()) || pa.isRef != pb.isRef || pa.isRvalRef != pb.isRvalRef)
         return false;
       if (pa.isRef && pa.isConst != pb.isConst)
         return false;
@@ -3682,6 +3704,8 @@ struct CParser : ConstHooks {
   // a function template's own signature is parsed: what depends on its parameters is named, not computed
   bool depSig = false;
   SymMap<Type*> depTys;
+  Type* tunformed = nullptr;        // cxxSpecArgsEach's
+  SymMap<const CxxFunc*> namedFns;  // by the names of what expressions name
   Vec<Sym> depVals;
   static constexpr u64 depLen = 1ull << 62;  // + the number in depVals, of an array
   bool cxxDependent(const Type* t) const;
@@ -3710,6 +3734,7 @@ struct CParser : ConstHooks {
   Expr* cxxScalarOf(Expr* e);
   Conv cxxBuiltinOperand(Expr* x, bool cond);
   const Vec<Expr*>& cxxListElems(Expr* a);
+  CxxFunc* cxxListCtor(CStruct* d, const Vec<Expr*>& els, const Loc& l);
   void cxxConvFns(CStruct* c, Type* to, Vec<CxxFunc*>& out, const Loc& l);
   CxxFunc* cxxConvFn(Expr* a, bool lv, bool cs, const CxxParam& p, bool expl, Conv& second);
   CxxFunc* cxxResolveCtor(CStruct* c, const Vec<Expr*>& args, const Vec<bool>& lv, const Vec<bool>& cs, const Loc& l,
@@ -3732,6 +3757,7 @@ struct CParser : ConstHooks {
   i32 cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args);
   struct TmplDeduct;
   void cxxFillDefaults(const Vec<CxxTmplParam>& primary, CxxScope* scope, Vec<CxxTmplArg>& as);
+  bool cxxSpecArgsEach(const CxxSpec& s, const Vec<CxxTmplParam>& primary, CxxScope* scope, Vec<CxxTmplArg>& out);
   bool cxxMatchSpecArgs(const CxxSpec& s, const Vec<CxxTmplParam>& primary, const Vec<CxxTmplArg>& args, TmplDeduct& d);
   i32 cxxOrderSpecs(const CxxSpec& a, const CxxSpec& b, const Vec<CxxTmplParam>& primary, CxxScope* scope);
   bool cxxMatchSpec(CxxSpec& s, const Vec<CxxTmplParam>& primary, CxxScope* scope, const Vec<CxxTmplArg>& args, Sym key,
@@ -3741,16 +3767,22 @@ struct CParser : ConstHooks {
   S* cxxPickSpec(const Vec<S*>& specs, const Vec<CxxTmplParam>& primary, CxxScope* scope, const Vec<CxxTmplArg>& args,
                  Sym key, CxxBinds& binds, const Loc& l) {
     S *best = nullptr, *tie = nullptr;
+    u32 bestOut = 0;
     // a match may instantiate what declares further ones
     for (u32 i = 0; i < specs.n; i++) {
       S* s = specs[i];
       CxxBinds bs;
+      const u32 before = leftOut;
       if (!cxxMatchSpec(*s, primary, scope, args, key, bs))
         continue;
+      const u32 out = leftOut - before;
       i32 o = !best || !s->params.n ? -1 : !best->params.n ? 1
                                                            : cxxOrderSpecs(*s, *best, primary, scope);
+      if (!o)
+        o = out < bestOut ? -1 : out > bestOut;
       if (o < 0) {
         best = s;
+        bestOut = out;
         binds = std::move(bs);
         if (tie && s->params.n && cxxOrderSpecs(*s, *tie, primary, scope) < 0)
           tie = nullptr;
@@ -3769,7 +3801,9 @@ struct CParser : ConstHooks {
   Expr* cxxOperator(const char* name, Expr** ops, u32 n, const Loc& l, u16 op, bool post = false);
   CxxFunc* tryInstConvOp(CxxFuncTmpl* ft, Type* to, const Loc& l);
   void cxxSpecial(CxxFunc* f);
-  Expr* cxxTryConvOp(Expr* e, Type* to, bool allowExplicit, const Loc& l);
+  Expr* cxxDirect(Expr* e, Type* t);
+  Expr* cxxScalarArgs(u16 end, Type* t, const Loc& l);
+  Expr* cxxTryConvOp(Expr* e, Type* to, bool allowExplicit, const Loc& l, const CxxParam* ref = nullptr);
   CStruct* inConvCtorFor = nullptr;
   Expr* cxxTryConvCtor(Expr* e, CStruct* to, bool allowExplicit, const Loc& l) {
     if (inConvCtorFor == to || e->ty->plain() == to->ty)
@@ -3861,6 +3895,8 @@ struct CParser : ConstHooks {
     cxxEndBodies.push(cf);
   }
   void cxxDefineBody(CxxFunc* cf) {
+    if (cf->defined)
+      return;
     if (cf->isTmplInst)
       cxxDefineTmplFuncBody(cf);
     else if (cf->autoRet || cf->bodyClass())
@@ -4122,6 +4158,7 @@ struct CParser : ConstHooks {
   }
   Expr* cxxPartPtr(CStruct* d, const CStruct::BaseSub& b, Var* tv, const Loc& l);
   void cxxCollectAdl(Sym name, const Vec<Type*>& types, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls) const;
+  Ent* cxxFnsIn(CxxScope* sc, Ent* e) const;
   void cxxCollectFns(Sym name, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls) const;
   template <class F>
   bool cxxEachNs(CxxScope* sc, Sym name, bool all, u32 gen, F&& f) const;
@@ -4314,6 +4351,7 @@ struct CParser : ConstHooks {
   Sym cxxVarSym(const char* pfx, const Var* v);
   void cxxDynInit(Var* v, Expr* init, const Vec<Stmt*>& pre, Vec<Stmt*>& out);
   void cxxDeferDestroy(Var* v, const Loc& l, Vec<Stmt*>& out);
+  bool cxxDeclarator(u32 i) const;
   bool declAt(u32 i);
   u32 cxxCastType(u32 i);
   bool cxxTempAt(u32 i);
@@ -4406,6 +4444,7 @@ struct CParser : ConstHooks {
   SymMap<CxxTmplParam*> invented;  // by name
   bool cxxInventParam(u32 i, Vec<CxxTmplParam>& params);
   void parseTemplateParams(Vec<CxxTmplParam>& params);
+  bool cxxTmplNameArg(CxxTmplArg& a);
   void parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* expectedParams = nullptr);
   void cxxBindTmplArg(Sym name, const CxxTmplArg& arg, const Loc& l);
   void takeDefaults(Vec<CxxTmplParam>& to, const Vec<CxxTmplParam>& from);
@@ -4539,8 +4578,11 @@ struct CParser : ConstHooks {
     Vec<bool>& bound;
     Vec<CxxTmplArg>& args;
     CxxScope* scope;
-    bool order = false;  // of two templates ([temp.deduct.partial])
+    enum : u8 { Not,
+                Args,
+                Params } order = Not;  // of two templates, by their arguments or parameters ([temp.deduct.partial])
   };
+  u32 leftOut = 0;      // default arguments of what matched a template template parameter
   u32 lateMatches = 0;  // patterns taken unread, whose parameters were not deduced yet
   u8 kwAt(u32 i) const { return i < toks.n && toks[i].k == T_IDENT && toks[i].s < kw.n ? kw[toks[i].s] : (u8)K_NONE; }
   u32 skipGroup(u32 i) const;
@@ -4598,6 +4640,7 @@ struct CParser : ConstHooks {
   CStruct* instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, const Loc& l, bool fwdOnly = false);
   CxxFunc* cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, CxxFuncTmpl* ft,
                            const Vec<CxxTmplArg>& args, Sym tmplKey);
+  bool cxxFillDefaultArgs(CxxFuncTmpl* ft, Vec<bool>& bound, Vec<CxxTmplArg>& outDeduced);
   bool cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicitArgs, const Vec<Expr*>& args,
                          Vec<CxxTmplArg>& outDeduced, Type* fty = nullptr);
   void cxxDefineTmplFuncBody(CxxFunc* cf);
@@ -4624,6 +4667,8 @@ struct CParser : ConstHooks {
   void cxxSkipDeclOrBody();
   Expr* cxxRequiresExpr(const Loc& l);
   void cxxSkipRequiresClause();
+  u32 cxxSkipOperand(u32 i) const;
+  bool cxxFriendDecl() const;
   void cxxParseTemplateDecl(bool inClass, u8 access);
   void cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, CxxScope* sc, bool inClass, const Loc& l);
   void cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access, const Loc& l, bool inst = false);
@@ -4675,7 +4720,7 @@ struct CParser : ConstHooks {
   Expr* cxxCastExpr(u8 kind, const Loc& l);
   Expr* cxxCastTo(u8 kind, Expr* e, Type* t, const Loc& l);
   Expr* cxxRefCast(u8 kind, Expr* e, Type* t, bool isConst, bool isRvalRef, const Loc& l);
-  void cxxNamespace();
+  void cxxNamespace(bool local);
   void cxxUsing(Vec<Stmt*>* out);
   void cxxUsingName(Vec<Stmt*>* out, const Loc& l);
   void cxxExternC() {

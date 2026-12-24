@@ -244,6 +244,23 @@ void CParser::parseTemplateParams(Vec<CxxTmplParam>& params) {
   }
 }
 
+// the name of a template as an argument
+bool CParser::cxxTmplNameArg(CxxTmplArg& a) {
+  CxxScope* qsc = nullptr;
+  u32 off = 0;
+  const bool qual = peekScopePrefix(0, qsc, off);
+  off = qual ? off : 0;
+  off += qual && key(off) == K_template;
+  if (k(off) != T_IDENT || key(off) || k(off + 1) == T_LT)
+    return false;
+  Ent* te = qual ? cxxLookupInScope(qsc, peek(off).s, false) : cxxLookupName(peek(off).s);
+  if (!te || (te->k != Ent::AliasTmpl && te->k != Ent::ClassTmpl))
+    return false;
+  at += off + 1;
+  a.tmplEnt = te;
+  return a.isType = true;
+}
+
 void CParser::parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* expectedParams) {
   expect(T_LT);
   if (atTemplateGt()) {
@@ -251,12 +268,20 @@ void CParser::parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* 
     return;
   }
   auto paramIsType = [&](u32 i) -> bool {
+    // [temp.arg]/2: a type-id, but not T{...} or T(value)
+    auto typeId = [&] {
+      u32 n = 0;
+      bool split = false;  // the '>' of T<...> closes these arguments, too
+      if (!isType() || !cxxLookupTypeAt(0, &n, &split) || split)
+        return isType();
+      return k(n) != T_LBRACE && (k(n) != T_LPAREN || k(n + 1) != T_IDENT || isType(n + 1) || !cxxValueTok(at + n + 1));
+    };
     if (!expectedParams || !expectedParams->n)
-      return isType();
+      return typeId();
     for (u32 j = 0; j < expectedParams->n && j <= i; j++)
       if ((*expectedParams)[j].isPack)
         return (*expectedParams)[j].isType;
-    return i < expectedParams->n ? (*expectedParams)[i].isType : isType();
+    return i < expectedParams->n ? (*expectedParams)[i].isType : typeId();
   };
   do {
     const u32 s = at, end = cxxTmplArgEnd(at);
@@ -284,21 +309,9 @@ void CParser::parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* 
       const u32 idx = args.n;
       a.isType = true;
       // the name of a template, for a parameter that is one or that is not known
-      if (expectedParams && idx < expectedParams->n ? (*expectedParams)[idx].isTmplTmpl : !expectedParams && !cxxLookupTypeAt(0)) {
-        CxxScope* qsc = nullptr;
-        u32 off = 0;
-        const bool qual = peekScopePrefix(0, qsc, off);
-        off = qual ? off : 0;
-        off += qual && key(off) == K_template;
-        if (k(off) == T_IDENT && !key(off) && k(off + 1) != T_LT) {
-          Ent* te = qual ? cxxLookupInScope(qsc, peek(off).s, false) : cxxLookupName(peek(off).s);
-          if (te && (te->k == Ent::AliasTmpl || te->k == Ent::ClassTmpl)) {
-            at += off + 1;
-            a.tmplEnt = te;
-            args.push(a);
-            return;
-          }
-        }
+      if ((expectedParams && idx < expectedParams->n ? (*expectedParams)[idx].isTmplTmpl : !expectedParams && !cxxLookupTypeAt(0)) && cxxTmplNameArg(a)) {
+        args.push(a);
+        return;
       }
       if (!paramIsType(idx)) {
         a.isType = false;
@@ -381,9 +394,11 @@ CxxTmplArg CParser::cxxEvalTmplDefault(const CxxTmplParam& p, const Vec<CxxTmplP
   pendingGt = false;
   CxxTmplArg a;
   if (p.isType) {
-    a.isType = true;
-    inTmplArg = false;
-    part(a, typeId());
+    if (!p.isTmplTmpl || !cxxTmplNameArg(a)) {
+      a.isType = true;
+      inTmplArg = false;
+      part(a, typeId());
+    }
   } else if (!depSig || !cxxDepArg(p.defEnd, a)) {
     bool isRef = false;
     u32 i = 0;
@@ -590,6 +605,21 @@ bool CParser::cxxMatchPack(u32 s, u32 e, const Vec<CxxTmplArg>& args, u32 from, 
         lists.push(l);
         break;
       }
+  // packs of the class around the template are known
+  Packs outer;
+  u32 mark = cxxEnter(d.scope);
+  const bool known = cxxPacksIn(s, e, outer);
+  leave(mark);
+  if (known && args.n - from != outer.n)
+    return false;
+  for (u32 i = from; !packs.n && i < args.n; i++) {
+    mark = cxxEnterElem(outer, i - from, toks[s].loc);
+    const bool ok = call ? cxxMatchPattern(s, e, args[i], d.params, d.bound, d.args, d.scope, true)
+                         : cxxMatchArg(s, e, args[i], d, param);
+    leave(mark);
+    if (!ok)
+      return false;
+  }
   for (u32 i = from; i < args.n && packs.n; i++) {
     Vec<bool> bound;
     Vec<CxxTmplArg> got;
@@ -621,7 +651,7 @@ bool CParser::cxxMatchPack(u32 s, u32 e, const Vec<CxxTmplArg>& args, u32 from, 
     d.bound[packs[j]] = true;
     d.args[packs[j]] = lists[j];
   }
-  return packs.n;
+  return packs.n || known;
 }
 
 // [temp.arg.template]: may the template te be the argument of p?
@@ -791,7 +821,7 @@ Type* CParser::cxxMatchDeclarator(u32 s, u32 e, Type* t, TmplDeduct& d, bool rel
       if (t->id.ref != (o.k == T_AMP ? 1 : 2))
         return nullptr;
       t = t->elem;
-      param = d.order;  // its cv does not count
+      param = d.order == TmplDeduct::Params;  // its cv does not count
       continue;
     }
     if (!param && ((o.cnst != cnst && (cnst || !relax)) || (o.vol != vol && (vol || !relax))))
@@ -1016,7 +1046,7 @@ bool CParser::cxxMatchBase(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, boo
           bound.push(d.bound[k]);
           args.push(d.args[k]);
         }
-        TmplDeduct one{d.params, bound, args, d.scope, d.order};
+        TmplDeduct one{d.params, bound, args, d.scope, d.order ? TmplDeduct::Args : TmplDeduct::Not};
         if (tt >= 0) {
           CxxTmplArg a;
           a.isType = true;
@@ -1040,6 +1070,7 @@ bool CParser::cxxMatchBase(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, boo
         }
         if (!ok || !cxxMatchArgs(pats, given, one, false))
           continue;
+        leftOut += tt >= 0 ? cs->tmplArgs.n - std::min(given.n, cs->tmplArgs.n) : 0;
         for (u32 k = 0; k < d.bound.n; k++) {
           d.bound[k] = bound[k];
           d.args[k] = args[k];
@@ -1225,6 +1256,22 @@ Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
   expect(T_RPAREN);
   if (!targs.n)
     cError(l, "%.*s needs a type", (int)tr.size(), tr.data());
+  // GNU C++'s names: of a default constructor, a copy and an assignment of an lvalue
+  if (tr == "__has_nothrow_constructor" || tr == "__has_nothrow_copy" || tr == "__has_nothrow_assign") {
+    if (targs[0].isRef)
+      return num(tr == "__has_nothrow_copy", types.tbool, l);
+    while (targs[0].ty->kind == Type::Array)
+      part(targs[0], targs[0].ty->elem);
+    const bool assign = tr == "__has_nothrow_assign";
+    if (tr != "__has_nothrow_constructor") {
+      CxxTmplArg from = targs[0];
+      from.cnst = from.isRef = true;
+      from.isRvalRef = false;
+      targs.push(from);
+    }
+    targs[0].isRef |= assign;
+    tr = assign ? "__is_nothrow_assignable" : "__is_nothrow_constructible";
+  }
   const CxxTmplArg &a0 = targs[0], *a1 = targs.n > 1 ? &targs[1] : nullptr;
   const bool isRef = a0.isRef, isRef2 = a1 && a1->isRef;
   Type *ty = a0.ty, *ty2 = a1 ? a1->ty : nullptr, *p = ty->unqual();
@@ -1266,12 +1313,14 @@ Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
     res = !isRef && cs && cs->isFinal;
   else if (tr == "__has_virtual_destructor")
     res = !isRef && cs && cs->dtorFn && cs->dtorFn->isVirtual;
-  else if (tr == "__is_trivially_copyable" || tr == "__has_trivial_copy")
+  else if (tr == "__has_trivial_copy")
+    res = isRef || cxxTrivial(ty, TrivCopy);
+  else if (tr == "__is_trivially_copyable")
     res = !isRef && cxxTrivial(ty, TrivDtor | TrivCopy | TrivAssign);
   else if (tr == "__is_trivially_destructible" || tr == "__has_trivial_destructor")
     res = isRef || cxxTrivial(ty, TrivDtor);
   else if (tr == "__has_trivial_constructor")
-    res = !isRef && cxxTrivial(ty, TrivCtor | TrivDtor);
+    res = !isRef && cxxTrivial(ty, TrivCtor);
   else if (tr == "__has_trivial_assign")
     res = !isRef && !a0.cnst && cxxTrivial(ty, TrivAssign);
   else if (tr == "__is_trivial" || tr == "__is_pod" || tr == "__is_literal_type")
@@ -1311,7 +1360,9 @@ Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
         Vec<CxxTmplArg> noExpl;
         CxxFunc* cf = cxxResolveCall(mcands, mftmpls, noExpl, false, args, lv, csv, l, "operator=", true, a0.cnst);
         res = cf && cf->usable();
-      } else {
+      }
+      // the implicit one, which is trivial
+      if (!res && !cs->copyAssign && !cs->moveAssign) {
         CxxParam cp;
         cp.ty = to.ty;
         cp.isRef = cp.isConst = true;
@@ -1591,12 +1642,12 @@ bool CParser::cxxPacksIn(u32 s, u32 e, Packs& p) const {
       end = skipGroup(i);
     else if (tk == T_LT && i > s && toks[i - 1].k == T_IDENT)
       end = skipAngleBrackets(i);
-    if (end && end <= e) {
+    if (end && (end <= e || (end == e + 1 && toks[e].k == T_SHR))) {
       // what has a '...' of its own is not expanded again
       Vec<Pair<u32, u32>> parts;
-      cxxSplitList(i + 1, end - 1, parts);
+      cxxSplitList(i + 1, std::min(end - 1, e), parts);
       for (const auto& x : parts)
-        if (x.first < x.second && toks[x.second - 1].k != T_ELLIPSIS && !(tk == T_LPAREN && cxxFold(i)))
+        if (x.first < x.second && !cxxPackEnd(x.first, x.second) && !(tk == T_LPAREN && cxxFold(i)))
           cxxPacksIn(x.first, x.second, p);
       i = end - 1;
       continue;
@@ -1604,6 +1655,8 @@ bool CParser::cxxPacksIn(u32 s, u32 e, Packs& p) const {
     if (tk != T_IDENT || kwAt(i))
       continue;
     Ent* pe = cxxLookupName(toks[i].s);
+    if (pe && pe->ofPack)
+      pe = pe->ofPack;
     if (!pe || (pe->k != Ent::Pack && pe->k != Ent::ValPack))
       continue;
     bool dup = false;
@@ -1629,10 +1682,15 @@ u32 CParser::cxxEnterElem(const Packs& p, u32 i, const Loc& l) {
     if (x.second->k == Ent::Pack) {
       if (i < (x.second->packElems ? x.second->packElems->n : 0))
         cxxBindTmplArg(x.first, (*x.second->packElems)[i], l);
+      else
+        continue;
     } else if (i < x.second->valPack->n) {
       undo.push(Undo{x.first, false, names[x.first]});
       names[x.first] = (*x.second->valPack)[i];
+    } else {
+      continue;
     }
+    names[x.first]->ofPack = x.second;
   }
   return mark;
 }
@@ -1776,6 +1834,17 @@ void CParser::cxxValueArg(CxxTmplArg& a, Type* want, bool isRef) {
   if (want && e->ty->plain()->kind == Type::Struct && !isRef)
     if (Expr* c = cxxTryConvOp(e, want, false, e->loc))
       e = c;
+  if (const MemberPtrInfo* to = findMemberPtr(want ? want : e->ty); to && isFnType(to->elem)) {
+    if (const CxxFunc* f = e->k == EK::StructLit && e->fn ? namedFns.find(e->fn->name) : nullptr) {
+      a.cf = f;
+      a.obj = mk(EK::Name, f->fn->ty, e->loc);
+      a.obj->fn = f->fn;
+    } else if (const Expr* p = e->k == EK::StructLit ? pmfPart(e, 0, e->loc) : e; p->k != EK::Null && (p->k != EK::Int || p->ival)) {
+      cError(e->loc, "a template argument that is no pointer to a member function");
+    }
+    a.valTy = to->ty;
+    return;
+  }
   Expr* o = isRef || isFnName(e) ? e : fold(e);
   while (o->k == EK::Cast && (o->ty->kind == Type::Ptr || o->ty->kind == Type::Fn || findMemberPtr(o->ty)))
     o = o->a;
@@ -1784,6 +1853,7 @@ void CParser::cxxValueArg(CxxTmplArg& a, Type* want, bool isRef) {
     o = o->a;
   if (o->k == EK::Name && (o->fn || (o->var && o->var->global && (addr || isRef || e->ty->kind == Type::Array)))) {
     a.obj = o;
+    a.cf = o->fn ? namedFns.find(o->fn->name) : nullptr;
     a.refTo = isRef;
     a.valTy = want ? want : e->ty->unqual();
     return;
@@ -1995,6 +2065,11 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
   outDeduced.clear();
   bound.resize(ft->params.n);
   outDeduced.resize(ft->params.n);
+  // [temp.arg.explicit]: a type for a type, a value for a value
+  auto fits = [&](const CxxTmplParam& p, const CxxTmplArg& a) { return a.isPack || p.isTmplTmpl || (p.isType == a.isType && !a.tmplEnt); };
+  for (u32 i = 0; i < explicitArgs.n; i++)
+    if (!fits(ft->params[packIdx >= 0 && i > (u32)packIdx ? (u32)packIdx : i], explicitArgs[i]))
+      return false;
   for (u32 i = 0; i < explicitArgs.n && i < ft->params.n; i++) {
     if (ft->params[i].isPack) {
       bound[i] = true;
@@ -2016,9 +2091,17 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
   for (const Pair<u32, u32>& p : pats) {
     const u32 end = cxxPackEnd(p.first, p.second);
     u32 n = 1;
-    const bool ofClass = end && cxxClassPack(ft, p, n);
-    for (u32 i = 0; i < (ofClass ? n : 1); i++)
-      known.push(makePair(p.first, ofClass ? end : p.second));
+    bool fixed = end && cxxClassPack(ft, p, n);
+    // [temp.deduct.call]/1: one that is not the last has the elements given
+    if (end && !fixed && p.second != pats.back().second) {
+      fixed = true;
+      n = 0;
+      for (u32 t = p.first; !n && t < end; t++)
+        if (i32 i = toks[t].k == T_IDENT ? cxxFindTmplParam(toks[t].s, ft->params) : -1; i >= 0 && outDeduced[(u32)i].packElems)
+          n = outDeduced[(u32)i].packElems->n;
+    }
+    for (u32 i = 0; i < (fixed ? n : 1); i++)
+      known.push(makePair(p.first, fixed ? end : p.second));
   }
   pats = std::move(known);
   u32 dots = pats.n ? cxxPackEnd(pats.back().first, pats.back().second) : 0;
@@ -2178,7 +2261,11 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
     if (!ok)
       return false;
   }
-  // Fill default template arguments for any remaining unbound parameters
+  return cxxFillDefaultArgs(ft, bound, outDeduced);
+}
+
+// the default arguments of the parameters left; false: without one, or not valid
+bool CParser::cxxFillDefaultArgs(CxxFuncTmpl* ft, Vec<bool>& bound, Vec<CxxTmplArg>& outDeduced) {
   for (u32 k = 0; k < ft->params.n; k++) {
     if (!bound[k]) {
       if (ft->params[k].isPack) {
@@ -2342,7 +2429,10 @@ CxxFunc* CParser::cxxGuideFunc(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& args, con
     f->retTy = d ? d->ty : nullptr;
     if (!d) {
       at = ft->declTok;
+      const u32 mark = enter();
+      cxxBindParams(dc.params, dc.emptyPacks);
       f->retTy = typeName_();
+      leave(mark);
     }
     if (f->retTy->plain()->kind == Type::Struct)
       cf = f;
@@ -3292,6 +3382,31 @@ void CParser::cxxBindVarTmpl(CxxVarTmpl* vt, bool inClass) {
   }
 }
 
+// behind token i of a declaration's type, with its template arguments or the operand of decltype
+u32 CParser::cxxSkipOperand(u32 i) const {
+  const u8 kk = kwAt(i);
+  if (toks[i].k != T_IDENT || i + 1 >= toks.n)
+    return i + 1;
+  if (toks[i + 1].k == T_LPAREN && (kk == K_decltype || kk == K___decltype || kk == K___typeof__ || kk == K_alignas || kk == K___attribute__))
+    return skipGroup(i + 1);
+  const u32 e = toks[i + 1].k == T_LT && !kk ? skipAngleBrackets(i + 1) : toks.n;
+  return e < toks.n ? e : i + 1;
+}
+
+// a declaration with 'friend' among its first specifiers and attributes
+bool CParser::cxxFriendDecl() const {
+  for (u32 i = at; i < toks.n;) {
+    const u8 kk = kwAt(i);
+    if (kk == K_constexpr || kk == K_consteval || kk == K_inline)
+      i++;
+    else if ((toks[i].k == T_LBRACK && toks[i + 1].k == T_LBRACK) || (kk == K___attribute__ && toks[i + 1].k == T_LPAREN))
+      i = skipGroup(i + (kk != K_NONE));
+    else
+      return kk == K_friend;
+  }
+  return false;
+}
+
 void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
   Loc l = loc();
   at++;  // consume 'template'
@@ -3315,7 +3430,8 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
 
   // 0. Friend class/function template inside class body
   CStruct* friendCls = nullptr;
-  if (inClass && acceptKey(K_friend)) {
+  if (inClass && cxxFriendDecl()) {
+    acceptKey(K_friend);
     if (key() == K_class || key() == K_struct || key() == K_union) {
       cxxFriendName(curClass);
       accept(T_SEMI);
@@ -3412,7 +3528,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
           }
         }
       }
-      scan++;
+      scan = cxxSkipOperand(scan);
     }
     cxxSkipDeclOrBody();
     if (outCt)
@@ -3466,7 +3582,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
           }
         }
       }
-      scan++;
+      scan = cxxSkipOperand(scan);
     }
   }
 
@@ -3711,35 +3827,20 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
                 continue;
               for (u32 bi = 0; bi < ex->params.n && bi < icf->tmplBindings.n; bi++)
                 icf->tmplBindings[bi].first = ex->params[bi].name;
-              // Copy parameter names from the out-of-line definition
-              u32 pi = 0, pStart = ex->paramStartTok, pp = 0, pa = 0;
-              for (u32 ti = ex->paramStartTok; ti <= ex->paramEndTok && pi < icf->params.n; ti++) {
-                bool atEnd = (ti == ex->paramEndTok) || (pp == 0 && pa == 0 && toks[ti].k == T_COMMA);
-                if (atEnd) {
-                  Sym pnm = 0;
-                  for (u32 j = pStart; j < ti; j++) {
-                    if (toks[j].k == T_ASSIGN)
-                      break;
-                    if (toks[j].k == T_IDENT && !(toks[j].s < kw.n && kw[toks[j].s]))
-                      pnm = toks[j].s;
-                  }
-                  if (pnm)
-                    icf->params[pi].name = pnm;
-                  pi++;
-                  pStart = ti + 1;
-                } else {
-                  u16 tk = toks[ti].k;
-                  if (tk == T_LPAREN)
-                    pp++;
-                  else if (tk == T_RPAREN && pp)
-                    pp--;
-                  else if (tk == T_LT)
-                    pa++;
-                  else if (tk == T_GT && pa)
-                    pa--;
-                }
-              }
               icf->outer = ex->outer;
+              Declor d;
+              const u32 mark = cxxEnter(ex->owner ? ex->owner->scope : ex->scope, ex->outer);
+              for (const auto& b : icf->tmplBindings)
+                cxxBindTmplArg(b.first, b.second, ex->loc);
+              if (sfinae([&] {
+                    Spec sp;
+                    curNs = ex->scope;
+                    curClass = ex->owner;
+                    at = ex->declTok;
+                    cxxTmplDeclor(ex, sp, d, ex->loc);
+                  }))
+                cxxTakeNames(icf, d.params, d.emptyPacks);
+              leave(mark);
               icf->bodyTok = bpos;
               if (cpos)
                 icf->initListTok = cpos;

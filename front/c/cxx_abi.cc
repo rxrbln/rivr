@@ -362,6 +362,13 @@ Expr* CParser::cxxToBase(Expr* ptr, CStruct* base, const Loc& l, bool nullSafe) 
   return cxxToPart(ptr, p, to, l, nullSafe);
 }
 
+// p to the part of its object that a qualified name's class is
+Expr* CParser::cxxPartOf(Expr* p, CStruct* cls, bool cnst, bool vol, const Loc& l) {
+  if (p->ty->plain()->elem->plain() != cls->ty)
+    p = cxxToBase(p, cls, l);
+  return retype(p, types.ptr(full(vol ? types.volat(cls->ty) : cls->ty, cnst)));
+}
+
 // the inverse, for a pointer to a base class part of a derived object (static_cast)
 Expr* CParser::cxxToDerived(Expr* ptr, CStruct* derived, const Loc& l, bool nullSafe) {
   CStruct* b = (CStruct*)ptr->ty->plain()->elem->plain()->sd;
@@ -1173,10 +1180,19 @@ i64 CParser::cxxCastHint(const CStruct* from, const CStruct* to) {
 
 // --- members ---
 
+static bool firstVisit(Vec<const CStruct*>& seen, const CStruct* b) {
+  for (const CStruct* x : seen)
+    if (x == b)
+      return false;
+  seen.push(b);
+  return true;
+}
+
 // the data member s of d, [class.member.lookup]: a derived class's hides those
 // of its base classes, on any path to a virtual one
 CParser::FieldAt CParser::cxxFieldAt(CStruct* d, Sym s) const {
-  Vec<FieldAt> hits;
+  Vec<FieldAt> hits, fns;
+  Vec<const CStruct*> seen;  // virtual bases
   auto own = [&](auto& self, const CStruct* c, u64& off, const CStruct*& in) -> const Member_* {
     for (const Member_& m : c->members) {
       Type* t = m.ty->plain();
@@ -1205,26 +1221,37 @@ CParser::FieldAt CParser::cxxFieldAt(CStruct* d, Sym s) const {
       hits.push(f);
       return;
     }
-    if (Ent* e = c->scope ? c->scope->findEnt(s) : nullptr; e && e->k == Ent::Overload)
+    if (Ent* e = c->scope ? c->scope->findEnt(s) : nullptr; e && e->k == Ent::Overload) {
+      f.cls = c;
+      f.at = BasePart{virt, off};
+      fns.push(f);
       return;
+    }
     for (const CStruct::BaseSub& b : c->cxxBases)
-      if (!b.dep || c != unqualIn)
+      if ((!b.dep || c != unqualIn) && (!b.isVirtual || firstVisit(seen, b.base)))
         self(self, b.base, b.isVirtual ? b.base : virt, b.isVirtual ? 0 : off + b.off);
   };
   walk(walk, d, nullptr, 0);
   FieldAt r;
+  auto hidden = [&](const FieldAt& h) {
+    for (const Vec<FieldAt>* by : {&hits, &fns})
+      for (const FieldAt& o : *by)
+        for (const CStruct::VBase& v : o.cls->vbases)
+          if (v.base == h.at.virt)
+            return true;
+    return false;
+  };
   for (const FieldAt& h : hits) {
-    bool hidden = false;
-    for (const FieldAt& o : hits)
-      for (const CStruct::VBase& v : o.cls->vbases)
-        hidden |= v.base == h.at.virt;
-    if (hidden)
+    if (hidden(h))
       continue;
     if (r.m)
       r.many = true;
     else
       r = h;
   }
+  // [class.member.lookup]/6: also functions of an unrelated base class
+  for (u32 i = 0; r.m && i < fns.n; i++)
+    r.many |= !hidden(fns[i]);
   return r;
 }
 
@@ -1234,14 +1261,12 @@ void CParser::cxxCollectMethods(CStruct* d, Sym s, Vec<CxxFunc*>& out, Vec<CxxFu
     Ent* e;
   };
   Vec<Hit> hits;
+  // a data member hides the functions of the base classes
+  if (const FieldAt f = cxxFieldAt(d, s); f.many)
+    cError(d->loc, "the member '%s' of '%s' is ambiguous", S(s), S(d->name));
+  else if (f.m)
+    return;
   Vec<const CStruct*> seen;  // virtual bases
-  auto once = [&](const CStruct* b) {
-    for (const CStruct* x : seen)
-      if (x == b)
-        return false;
-    seen.push(b);
-    return true;
-  };
   auto walk = [&](auto& self, CStruct* c, CStruct* virt) -> void {
     if (c->deferredBodyTok && !c->instantiating)
       needComplete(c->ty, c->loc);
@@ -1256,10 +1281,11 @@ void CParser::cxxCollectMethods(CStruct* d, Sym s, Vec<CxxFunc*>& out, Vec<CxxFu
       return;  // derived name hides base overloads
     }
     for (u32 i = 0; i < c->cxxBases.n; i++)
-      if ((!c->cxxBases[i].dep || c != unqualIn) && (!c->cxxBases[i].isVirtual || once(c->cxxBases[i].base)))
+      if ((!c->cxxBases[i].dep || c != unqualIn) && (!c->cxxBases[i].isVirtual || firstVisit(seen, c->cxxBases[i].base)))
         self(self, c->cxxBases[i].base, c->cxxBases[i].isVirtual ? c->cxxBases[i].base : virt);
   };
   walk(walk, d, nullptr);
+  const CStruct* from = nullptr;
   for (const Hit& h : hits) {
     bool hidden = false;
     for (const Hit& o : hits)
@@ -1267,6 +1293,10 @@ void CParser::cxxCollectMethods(CStruct* d, Sym s, Vec<CxxFunc*>& out, Vec<CxxFu
         hidden |= v.base == h.virt;
     if (hidden)
       continue;
+    // [class.member.lookup]/6: declared by unrelated base classes
+    if (from)
+      cError(d->loc, "the member '%s' of '%s' is ambiguous", S(s), S(d->name));
+    from = h.cls;
     if (h.e->overloads)
       for (CxxFunc* cf : *h.e->overloads)
         out.push(cf);
@@ -1342,10 +1372,12 @@ static Expr* memberFn(CParser& p, Type* t, Expr* fn, Expr* adj, const Loc& l) {
 
 Expr* CParser::cxxMemberFnPtr(const CxxFunc* cf, const Loc& l) {
   Type *t = memberPtrType(cf->owner, fnTypeOf(fnTy(cf))), *pu8 = types.ptr(types.tu8);
-  if (!cf->isVirtual)
-    return memberFn(*this, t, fnAddr(cf->fn, pu8, l), num(0, tintptr(), l), l);
   bool adj = pmfMarksAdj();
-  return memberFn(*this, t, num((u64)cf->vslot * types.ptrBytes + !adj, pu8, l), num(adj, tintptr(), l), l);
+  Expr* p = cf->isVirtual ? num((u64)cf->vslot * types.ptrBytes + !adj, pu8, l) : fnAddr(cf->fn, pu8, l);
+  Expr* e = memberFn(*this, t, p, num(cf->isVirtual && adj, tintptr(), l), l);
+  e->fn = cf->fn;
+  namedFns.set(cf->fn->name, cf);
+  return e;
 }
 
 // conversions from and to pointers to members, null if e is none and t neither
@@ -1382,6 +1414,7 @@ Expr* CParser::cxxMemberPtrCast(Expr* e, Type* t, bool isCast) {
   if (fn) {
     Expr* adj = pmfPart(e, 1, l);
     r = memberFn(*this, t, pmfPart(e, 0, l), delta ? binary(T_PLUS, adj, num((u64)delta << pmfMarksAdj(), tintptr(), l), l) : adj, l);
+    r->fn = e->k == EK::StructLit ? e->fn : nullptr;
   } else {
     r = retype(e, t);
     if (delta)

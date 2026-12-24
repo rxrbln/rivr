@@ -152,6 +152,40 @@ const Vec<Expr*>& CParser::cxxListElems(Expr* a) {
   return *v;
 }
 
+// [over.match.list]/1: d's constructor that takes els as one std::initializer_list
+CxxFunc* CParser::cxxListCtor(CStruct* d, const Vec<Expr*>& els, const Loc& l) {
+  auto takesList = [](const CxxFunc* f) {
+    return f->params.n && initListElem(f->params[0].ty) && (f->params.n == 1 || f->params[1].defStart);
+  };
+  Vec<CxxFunc*> cands, insts;
+  Vec<CxxFuncTmpl*> tmpls;
+  for (CxxFunc* f : d->ctors)
+    if (takesList(f))
+      cands.push(f);
+  for (CxxFuncTmpl* t : d->ctorTmpls)
+    for (u32 i = t->paramStartTok, e = cxxFindTop(T_COMMA, i, t->paramEndTok); i < e; i++)
+      if (toks[i].k == T_IDENT && std::string_view(S(toks[i].s)) == "initializer_list") {
+        tmpls.push(t);
+        break;
+      }
+  if (!cands.n && !tmpls.n)
+    return nullptr;
+  Expr* list = mk(EK::Block, types.tvoid, l);
+  Vec<Expr*>* v = A.make<Vec<Expr*>>();
+  for (Expr* e : els)
+    v->push(e);
+  listElems.push(makePair(list, v));
+  Vec<Expr*> args;
+  args.push(list);
+  cxxAddInstances(tmpls, {}, args, l, true, false, insts);
+  for (CxxFunc* f : insts)
+    if (takesList(f))
+      cands.push(f);
+  Vec<bool> no;
+  no.resize(1);
+  return cxxResolveOverload(cands, args, no, no, l, S(d->name), true);
+}
+
 // [over.ics.list]
 CParser::Conv CParser::cxxListConv(Expr* a, const CxxParam& p, bool user) {
   Conv r;
@@ -252,10 +286,8 @@ CParser::Conv CParser::cxxListConv(Expr* a, const CxxParam& p, bool user) {
     cs.push((bool)x->cConst);
   }
   Vec<CxxTmplArg> none;
-  for (CxxFunc* f : c->ctors)
-    if (f->params.n && initListElem(f->params[0].ty) && (f->params.n == 1 || f->params[1].defStart) && els.n &&
-        cxxListConv(a, f->params[0], true).kind)
-      r.conv = f;
+  if (els.n)
+    r.conv = cxxListCtor(c, els, a->loc);
   if (!r.conv)
     r.conv = cxxResolveCall(c->ctors, c->ctorTmpls, none, false, els, lv, cs, a->loc, S(c->name), true);
   if (r.conv || (!els.n && !c->hasUserCtor))
@@ -271,9 +303,8 @@ void CParser::cxxConvFns(CStruct* c, Type* to, Vec<CxxFunc*>& out, const Loc& l)
   for (CxxFunc* f : c->convOps)
     out.push(f);
   for (u32 i = 0; i < c->convOpTmpls.n; i++)
-    if (CxxFuncTmpl* ft = c->convOpTmpls[i]; ft->params.n && ft->params[0].isType)
-      if (CxxFunc* f = tryInstConvOp(ft, to->unqual(), l))
-        out.push(f);
+    if (CxxFunc* f = tryInstConvOp(c->convOpTmpls[i], to->unqual(), l))
+      out.push(f);
   for (const CStruct::BaseSub& bs : c->cxxBases) {
     Vec<CxxFunc*> in;
     cxxConvFns(bs.base, to, in, l);
@@ -576,6 +607,7 @@ Expr* CParser::cxxFnName(CxxFunc* f, const Loc& l) {
   Expr* x = mk(EK::Name, fnTy(f), l);
   x->fn = f->fn;
   x->sym = f->name;
+  namedFns.set(f->fn->name, f);
   addFunc(f->fn);
   if (f->fn->pub) {
     Extern* g = ext(f->fn->name);
@@ -1036,7 +1068,7 @@ i32 CParser::cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args) {
     Vec<CxxTmplArg> deduced;
     bound.resize(ts[o]->params.n);
     deduced.resize(ts[o]->params.n);
-    TmplDeduct d{ts[o]->params, bound, deduced, ts[o]->scope, true};
+    TmplDeduct d{ts[o]->params, bound, deduced, ts[o]->scope, TmplDeduct::Params};
     Vec<CxxTmplArg> rest;
     for (u32 k = 0; ok[i] && k < args; k++) {
       bool pack = k >= fixed[i], intoPack = k >= fixed[o];
@@ -1110,19 +1142,51 @@ bool CParser::cxxMatchSpecArgs(const CxxSpec& s, const Vec<CxxTmplParam>& primar
                                TmplDeduct& d) {
   Vec<Pair<u32, u32>> pats;
   cxxSplitAngleArgs(s.specArgsStart, pats);
-  Vec<CxxTmplArg> given;
+  Vec<CxxTmplArg> given, all;
   const bool dots = pats.n && cxxPackEnd(pats.back().first, pats.back().second);
-  for (u32 i = 0; i < args.n && (dots || i < pats.n); i++)
-    given.push(args[i]);
+  const u32 n = pats.n;
+  for (u32 i = 0; i < args.n && (dots || i < n); i++) {
+    all.push(args[i]);
+    if (!args[i].isType || !args[i].ty || args[i].ty != tunformed) {
+      given.push(args[i]);
+      continue;
+    }
+    // says nothing where the pattern is not deduced
+    const Pair<u32, u32> p = pats[given.n];
+    if (dots || cxxDeduces(p.first, p.second, s.params, nullptr, d.scope))
+      return false;
+    pats.erase(given.n);
+  }
   // patterns read before what they use was deduced are compared then
   const u32 later = lateMatches;
   if (!cxxMatchArgs(pats, given, d, false) || (later != lateMatches && !cxxMatchArgs(pats, given, d, false)))
     return false;
-  if (given.n < args.n)
-    cxxFillDefaults(primary, d.scope, given);
-  for (u32 i = pats.n; !dots && i < args.n; i++)
-    if (i >= given.n || !cxxTmplArgEq(given[i], args[i]))
+  if (all.n < args.n)
+    cxxFillDefaults(primary, d.scope, all);
+  for (u32 i = n; !dots && i < args.n; i++)
+    if (i >= all.n || !cxxTmplArgEq(all[i], args[i]))
       return false;
+  return true;
+}
+
+// the arguments of s one by one, tunformed for a type that cannot be formed with unique arguments
+bool CParser::cxxSpecArgsEach(const CxxSpec& s, const Vec<CxxTmplParam>& primary, CxxScope* scope, Vec<CxxTmplArg>& out) {
+  Vec<Pair<u32, u32>> pats;
+  cxxSplitAngleArgs(s.specArgsStart, pats);
+  out.clear();
+  for (u32 i = 0; i < pats.n; i++) {
+    const CxxTmplParam& p = primary[std::min(i, primary.n - 1)];
+    if (p.isTmplTmpl || cxxPackEnd(pats[i].first, pats[i].second))
+      return false;
+    CxxTmplArg a;
+    if (!p.isType && !tryEvalNonTypePattern(pats[i].first, scope, a))
+      return false;
+    if (p.isType && !sfinaeTypeName(pats[i].first, scope, &a.ty, &a.isRef, &a.cnst, &a.isRvalRef)) {
+      a = CxxTmplArg();
+      a.ty = tunformed = cxxDepType(strtab.intern("?"), CStruct::UniqText);
+    }
+    out.push(a);
+  }
   return true;
 }
 
@@ -1139,12 +1203,14 @@ i32 CParser::cxxOrderSpecs(const CxxSpec& a, const CxxSpec& b, const Vec<CxxTmpl
       pendingGt = inTmplArg = false;
       parseTemplateArgs(args, &primary);
     });
+    if (!ok[i])
+      ok[i] = cxxSpecArgsEach(from, primary, scope, args);
     leave(mark);
     ok[i] = ok[i] && sfinae([&] { cxxFillDefaults(primary, scope, args); });
     Vec<bool> bound;
     bound.resize(to.params.n);
     deduced.resize(to.params.n);
-    TmplDeduct d{to.params, bound, deduced, scope, true};
+    TmplDeduct d{to.params, bound, deduced, scope, TmplDeduct::Args};
     ok[i] = ok[i] && cxxMatchSpecArgs(to, primary, args, d);
   }
   if (ok[0] != ok[1])
@@ -1155,7 +1221,10 @@ i32 CParser::cxxOrderSpecs(const CxxSpec& a, const CxxSpec& b, const Vec<CxxTmpl
 bool CParser::cxxMatchSpec(CxxSpec& s, const Vec<CxxTmplParam>& primary, CxxScope* scope, const Vec<CxxTmplArg>& args,
                            Sym key, CxxBinds& binds) {
   if (!s.params.n) {
+    if (s.keyOpen)  // for a class in its arguments, which it cannot be
+      return false;
     if (!s.fullSpecKey) {
+      SaveVal<bool> open(s.keyOpen, true);
       TokPos saved = savePos();
       CxxScope* savedNs = curNs;
       curNs = scope;

@@ -786,6 +786,8 @@ Expr* CParser::unaryExpr() {
         }
         // (of overloaded ones the context has to choose)
         Ent* fe = cxxLookupInScope(qsc, fnm, false);
+        if (Vec<CxxFunc*> fns; fe && fe->k == Ent::Overload)
+          cxxCollectMethods(qsc->cls, fnm, fns);
         if (fe && fe->overloads && fe->overloads->n == 1 && !fe->ftmpls && (*fe->overloads)[0]->member == MK_METHOD) {
           Expr* e = castExpr();
           return isFnName(e) ? cxxMemberFnPtr((*fe->overloads)[0], l) : e;
@@ -1364,11 +1366,18 @@ Expr* CParser::postfix(Expr* e) {
           bool nonVirt = !arrow && e->k != EK::Deref;
           CxxScope* qsc = nullptr;
           u32 nextOff = 0;
-          if (peekScopePrefix(0, qsc, nextOff) && qsc->isClass && qsc->cls) {
-            at += nextOff;
-            targetCls = qsc->cls;
-            nonVirt = true;
+          {
+            // [basic.lookup.classref]/4: a qualifier that the object's class has
+            const bool own = k() == T_IDENT && (k(1) == C_DCOLON || k(1) == T_LT) && cxxLookupInScope(cls->scope, peek().s, false);
+            SaveVal<CStruct*> in(curClass, own ? cls : curClass);
+            if (peekScopePrefix(0, qsc, nextOff) && qsc->isClass && qsc->cls) {
+              at += nextOff;
+              targetCls = qsc->cls;
+              nonVirt = true;
+            }
           }
+          // [class.member.lookup]: the member is one of that class's part of the object
+          auto part = [&](Expr* p) { return targetCls == cls || !isBaseOf(targetCls, cls) ? p : cxxPartOf(p, targetCls, objConst, objVol, l); };
           acceptKey(K_template);
           Sym s = key() == K_operator ? parseOperatorName() : (k() == T_IDENT ? toks[at++].s : 0);
           if (!s)
@@ -1407,13 +1416,19 @@ Expr* CParser::postfix(Expr* e) {
               } else {
                 Vec<Stmt*> pre;
                 Expr* objPtr = arrow ? e : (isLval(e) ? addrOf(e, types.ptr(st)) : cxxBindRef(e, st, true, pre, l));
-                Expr* res = cxxCallFunc(cf, objPtr, args, l, nonVirt);
+                Expr* res = cxxCallFunc(cf, part(objPtr), args, l, nonVirt);
                 e = pre.n ? seq(pre, res) : res;
               }
               break;
             }
           }
-          e = member(e, s, l);
+          if (targetCls != cls && !arrow && !isLval(e)) {
+            Vec<Stmt*> pre;
+            Expr* p = part(cxxBindRef(e, st, true, pre, l));
+            e = member(pre.n ? seq(pre, p) : p, s, l);
+          } else {
+            e = targetCls == cls ? member(e, s, l) : member(part(arrow ? e : addrOf(e, types.ptr(st))), s, l);
+          }
           break;
         }
       }
@@ -2202,7 +2217,7 @@ Expr* CParser::primary() {
             return cxxCallFunc(cf, nullptr, args, l, true);
           if (!thisVar || !curClass || !isBaseOf(qsc->cls, curClass))
             cError(l, "cannot call non-static member '%s' without object", S(nm));
-          return cxxCallFunc(cf, nameOf(thisVar, l), args, l, true);
+          return cxxCallFunc(cf, cxxPartOf(nameOf(thisVar, l), qsc->cls, thisConst, false, l), args, l, true);
         }
         if (thisVar && curClass && isBaseOf(qsc->cls, curClass)) {
           if (std::string_view(S(nm)) == "operator=" && k() == T_LPAREN) {
@@ -2230,13 +2245,15 @@ Expr* CParser::primary() {
         if (thisVar && curClass && isBaseOf(qsc->cls, curClass)) {
           u64 off = 0;
           if (cxxFindField(qsc->cls, nm, off))
-            return member(retype(nameOf(thisVar, l), types.ptr(qsc->cls->ty)), nm, l);
+            return member(cxxPartOf(nameOf(thisVar, l), qsc->cls, thisConst, false, l), nm, l);
         }
         if (unevalDepth) {
           u64 off = 0;
           if (cxxFindField(qsc->cls, nm, off))
             return member(mk(EK::Null, types.ptr(qsc->cls->ty), l), nm, l);
         }
+        if (Expr* f = cxxPendingField(qsc->cls, nm, thisConst, l))
+          return f;
         if (Ent* se = cxxLookupInScope(qsc, nm, false)) {
           if (se->k == Ent::VarTmpl && k() == T_LT) {
             Vec<CxxTmplArg> targs;
@@ -2257,6 +2274,7 @@ Expr* CParser::primary() {
         e = get(names, nm);
       if (!e)
         cError(l, "'%s' is not declared in scope", S(nm));
+      e = cxxFnsIn(qsc, e);
       if (e->k == Ent::VarTmpl && k() == T_LT) {
         Vec<CxxTmplArg> targs;
         parseTemplateArgs(targs, &e->vtmpl->params);
@@ -2830,22 +2848,34 @@ Expr* CParser::primary() {
   cError(l, "'%s' is not declared", S(t.s));
 }
 
+// [temp.deduct.conv]: the conversion function template for the type to
 CxxFunc* CParser::tryInstConvOp(CxxFuncTmpl* ft, Type* to, const Loc& l) {
+  u32 s = ft->declTok, e = ft->paramStartTok - 1;
+  while (s < e && kwAt(s++) != K_operator)
+    ;
+  while (e > s && (toks[e - 1].k == T_AMP || toks[e - 1].k == T_ANDAND))
+    e--;
+  while (s < e && cxxFindTop(T_STAR, s, e) == e && (kwAt(s) == K_const || kwAt(s) == K_volatile))
+    s++;
+  Vec<bool> bound;
   Vec<CxxTmplArg> targs;
-  CxxTmplArg ta;
-  ta.isType = true;
-  ta.ty = to;
-  targs.push(ta);
+  bound.resize(ft->params.n);
+  targs.resize(ft->params.n);
   CxxFunc* volatile inst = nullptr;
+  SaveVal<CStruct*> in(curClass, ft->owner);
+  const u32 mark = cxxEnter(ft->owner->scope, ft->outer);
   sfinae([&] {
-    for (u32 i = 1; i < ft->params.n; i++) {
-      if (!ft->params[i].defStart)
-        return;
-      targs.push(cxxEvalTmplDefault(ft->params[i], ft->params, targs, ft->scope));
-    }
-    if (targs.n == ft->params.n)
-      inst = instantiateFuncTmpl(ft, targs, l);
+    CxxTmplArg a;
+    a.isType = true;
+    part(a, to);
+    TmplDeduct d{ft->params, bound, targs, ft->scope};
+    if (!cxxMatchArg(s, e, a, d, false))
+      return;
+    if (!cxxFillDefaultArgs(ft, bound, targs))
+      return;
+    inst = instantiateFuncTmpl(ft, targs, l, false, true);
   });
+  leave(mark);
   return inst;
 }
 
@@ -2909,6 +2939,14 @@ Expr* CParser::cxxBindRef(Expr* arg, Type* targetTy, bool isConstRef, Vec<Stmt*>
         return cxxToBase(addrOf(arg, types.ptr(from)), (CStruct*)targetTy->sd, l);
       }
     }
+  }
+  if (!isRvalRef && from->kind == Type::Struct && from != targetTy && !cxxDerives(from, targetTy)) {
+    CxxParam p;
+    p.ty = targetTy;
+    p.isRef = true;
+    p.isConst = isConstRef;
+    if (Expr* r = cxxTryConvOp(arg, targetTy, false, l, &p))
+      return cxxBindRef(r, targetTy, isConstRef, pre, l);
   }
   if (!isConstRef && !isRvalRef)
     cError(l, "cannot bind non-const reference to rvalue");
@@ -3058,7 +3096,7 @@ Expr* CParser::cxxStaticRef(Declor& d, Type*& t, Expr* ie, bool isAuto, Vec<Stmt
   if (isAuto) {
     d.isRvalRef &= !isLval(ie);
     d.cnst |= ie->cConst;
-    t = ie->ty->plain();
+    t = types.unconst(ie->ty);
   }
   return cxxBindRef(ie, t, d.cnst, pre, d.loc, d.isRvalRef, true);
 }
@@ -3080,6 +3118,7 @@ Expr* CParser::cxxEvalDefaultArg(const CxxParam& p, CxxFunc* cf, const Loc& call
     if (cf->tmplBindings.n)
       for (const auto& b : cf->tmplBindings)
         cxxBindTmplArg(b.first, b.second, cf->loc);
+    cxxBindParams(cf->params, cf->emptyPacks);
   }
   at = p.defStart;
   Expr* e = k() == T_LBRACE ? cxxBracedExpr(p.ty, loc()) : assignment();
@@ -3112,6 +3151,13 @@ Expr* CParser::cxxArgCopy(Expr* a, CStruct* pcs, Vec<Stmt*>& pre, const Loc& l) 
 
 // a as the argument of p: a reference, an object of its own by address, or a value
 Expr* CParser::cxxPassArg(Expr* a, const CxxParam& p, Vec<Stmt*>& pre, const Loc& l) {
+  if (isBraces(a)) {
+    TokPos sv = savePos();
+    at = (u32)a->ival;
+    a = cxxBracedExpr(p.ty, a->loc);
+    restorePos(sv);
+  }
+  a = cxxChosen(a, p.ty);
   if (p.isRef)
     return cxxBindRef(a, p.ty, p.isConst, pre, l, p.isRvalRef);
   if (!cxxIsNonTrivialByVal(p.ty))
@@ -3183,13 +3229,6 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
     Expr* a = i < rawArgs.n ? rawArgs[i] : cxxEvalDefaultArg(cf->params[i], cf, l);
     if (i < np) {
       const CxxParam& p = cf->params[i];
-      if (isBraces(a)) {
-        TokPos sv = savePos();
-        at = (u32)a->ival;
-        a = cxxBracedExpr(p.ty, a->loc);
-        restorePos(sv);
-      }
-      a = cxxChosen(a, p.ty);
       a = cxxPassArg(a, p, pre, l);
       ts.push(argTy(p));
     } else if (cxxIsNonTrivialByVal(a->ty)) {
@@ -3331,21 +3370,50 @@ static bool addOnce(Vec<T>& v, T x) {
   return true;
 }
 
+static void addFns(const Ent* e, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls) {
+  if (!e || e->k != Ent::Overload)
+    return;
+  if (e->overloads)
+    for (CxxFunc* f : *e->overloads)
+      addOnce(cands, f);
+  if (tmpls && e->ftmpls)
+    for (CxxFuncTmpl* ft : *e->ftmpls)
+      addOnce(*tmpls, ft);
+}
+
+// [namespace.qual]/2: the functions of the namespace sc and its inline ones, without any
+// those of all that its using-directives name. e: the first ones
+Ent* CParser::cxxFnsIn(CxxScope* sc, Ent* e) const {
+  if (!sc->usedNs.n || sc->isClass || e->k != Ent::Overload)
+    return e;
+  const Sym name = e->overloads && e->overloads->n ? (*e->overloads)[0]->name : (*e->ftmpls)[0]->name;
+  Vec<CxxFunc*> fns;
+  Vec<CxxFuncTmpl*> tmpls;
+  Vec<CxxScope*> seen;
+  auto collect = [&](auto& self, CxxScope* ns) -> void {
+    if (!addOnce(seen, ns) || cxxEachNs(ns, name, false, ++scopeVisitGen, [&](Ent* x, bool friends) {
+          if (!friends)
+            addFns(cxxSeen(x), fns, &tmpls);
+        }))
+      return;
+    for (CxxScope* u : ns->usedNs)
+      self(self, u);
+  };
+  collect(collect, sc);
+  if (fns.n + tmpls.n <= (e->overloads ? e->overloads->n : 0) + (e->ftmpls ? e->ftmpls->n : 0))
+    return e;
+  Ent* r = A.make<Ent>(*e);
+  r->overloads = fns.n ? A.make<Vec<CxxFunc*>>(std::move(fns)) : nullptr;
+  r->ftmpls = tmpls.n ? A.make<Vec<CxxFuncTmpl*>>(std::move(tmpls)) : nullptr;
+  return r;
+}
+
 // the functions that unqualified lookup finds in namespaces: all of the innermost that has one
 void CParser::cxxCollectFns(Sym name, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls) const {
-  auto add = [&](const Ent* e, bool) {
-    if (e->k != Ent::Overload)
-      return;
-    if (e->overloads)
-      for (CxxFunc* f : *e->overloads)
-        addOnce(cands, f);
-    if (tmpls && e->ftmpls)
-      for (CxxFuncTmpl* ft : *e->ftmpls)
-        addOnce(*tmpls, ft);
-  };
+  auto add = [&](const Ent* e, bool) { addFns(e, cands, tmpls); };
   const u32 gen = ++scopeVisitGen;
-  for (const auto& u : blockUsedNs)
-    cxxEachNs(u.second, name, true, gen, add);
+  for (u32 i = blockUsedNs.n; i-- > 0 && blockUsedNs[i].second;)
+    cxxEachNs(blockUsedNs[i].second, name, true, gen, add);
   for (CxxScope* sc = curNs; sc; sc = sc->parent)
     if (cxxEachNs(sc, name, true, gen, add))
       return;
@@ -3770,7 +3838,7 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
     if (going)
       init.push(store(nameOf(going, l), num(0, tuintptr(), l)));
   } else if (hasParens) {
-    Expr* iv = initArgs.n ? convert(initArgs[0], elemTy, "new initializer") : zero(elemTy, l);
+    Expr* iv = initArgs.n ? cxxDirect(initArgs[0], elemTy) : zero(elemTy, l);
     init.push(store(deref(nameOf(ptrV, l), l), iv));
   }
   ifAllocated(alloc && cxxNothrow(alloc), ptrV, init);
@@ -4702,11 +4770,15 @@ Expr* CParser::cxxMemberOp(Expr* a, const char* opName, Vec<Expr*>& args, const 
   Vec<bool> lv, cs;
   argCats(args, lv, cs);
   Vec<CxxTmplArg> noExpl;
-  CxxFunc* cf = cxxResolveCall(mcands, mftmpls, noExpl, false, args, lv, cs, l, opName, isAssign, a->cConst);
+  CxxFunc* cf = cxxResolveCall(mcands, mftmpls, noExpl, false, args, lv, cs, l, opName, isAssign, a->cConst, a->ty->vol, !isLval(a));
   if (!cf) {
-    if (args[0]->ty->plain() == ta && !d->copyAssign && !d->moveAssign && !d->moveCtor)
+    // the implicit one, which is trivial
+    CxxParam p;
+    p.ty = ta;
+    p.isRef = p.isConst = true;
+    if (isAssign && !d->copyAssign && !d->moveAssign && !d->moveCtor && cxxConvSeq(args[0], lv[0], cs[0], p).kind)
       return nullptr;
-    cxxResolveCall(mcands, mftmpls, noExpl, false, args, lv, cs, l, opName, false, a->cConst);
+    cxxResolveCall(mcands, mftmpls, noExpl, false, args, lv, cs, l, opName, false, a->cConst, a->ty->vol, !isLval(a));
     return nullptr;
   }
   if (cf->member == MK_STATIC)
@@ -4766,7 +4838,7 @@ Type* CParser::cxxSurrogate(Expr* a, const Vec<Expr*>& args, const Loc& l) {
   Vec<CxxFunc*> ops;
   Vec<CxxFuncTmpl*> tmpls;
   cxxCollectMethods((CStruct*)a->ty->plain()->sd, strtab.intern("operator()"), ops, &tmpls);
-  if ((ops.n || tmpls.n) && cxxResolveCall(ops, tmpls, {}, false, args, lv, cs, l, "operator()", true, a->cConst))
+  if ((ops.n || tmpls.n) && cxxResolveCall(ops, tmpls, {}, false, args, lv, cs, l, "operator()", true, a->cConst, a->ty->vol, !isLval(a)))
     return nullptr;
   const CxxFunc* f = cxxResolveOverload(cands, args, lv, cs, l, tn(a->ty), ops.n || tmpls.n);
   return f ? f->retTy : nullptr;

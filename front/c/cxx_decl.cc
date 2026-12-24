@@ -179,20 +179,18 @@ void CParser::mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs, bool i
     }
     if (sc->isClass && sc->cls && mangleIsStdAllocator(sc->cls)) {
       b.put("Sa");
-      if (sc->cls->tmplArgs.n) {
+      if (sc->cls->isInst()) {
         mangleTmplArgsTo(b, sc->cls, subs);
         subs->add(ks);
       }
       return;
     }
-    if (sc->isClass && sc->cls && sc->cls->tmplArgs.n) {
+    if (sc->isClass && sc->cls && sc->cls->isInst()) {
       mangleTmplName(b, sc->parent, sc->name, subs, sc->cls->tmpl ? sc->cls->tmpl->uniq : 0);
       mangleTmplArgsTo(b, sc->cls, subs);
     } else {
       mangleScopeChain(b, sc->parent, subs, false);
       mangleNamePart(b, S(sc->name));
-      if (sc->isClass && sc->cls && sc->cls->tmplArgsMangled)
-        b.put(S(sc->cls->tmplArgsMangled));
     }
     if (sc->isClass && sc->cls && sc->cls->localId)
       b.put("_L").putU64(sc->cls->localId);
@@ -201,21 +199,19 @@ void CParser::mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs, bool i
   }
   if (sc->isClass && sc->cls && mangleIsStdAllocator(sc->cls)) {
     b.put("Sa");
-    if (sc->cls->tmplArgs.n)
+    if (sc->cls->isInst())
       mangleTmplArgsTo(b, sc->cls, subs);
     return;
   }
-  if (subs && sc->isClass && sc->cls && sc->cls->tmplArgs.n) {
+  if (subs && sc->isClass && sc->cls && sc->cls->isInst()) {
     mangleTmplName(b, sc->parent, sc->name, subs, sc->cls->tmpl ? sc->cls->tmpl->uniq : 0);
     mangleTmplArgsTo(b, sc->cls, subs);
     return;
   }
   mangleScopeChain(b, sc->parent, subs, false);
   mangleNamePart(b, S(sc->name));
-  if (sc->isClass && sc->cls && sc->cls->tmplArgs.n)
+  if (sc->isClass && sc->cls && sc->cls->isInst())
     mangleTmplArgsTo(b, sc->cls, subs);
-  else if (sc->isClass && sc->cls && sc->cls->tmplArgsMangled)
-    b.put(S(sc->cls->tmplArgsMangled));
   if (sc->isClass && sc->cls && sc->cls->localId)
     b.put("_L").putU64(sc->cls->localId);
   else if (sc->localId)
@@ -399,14 +395,14 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
       b.put('E');
     } else if (alloc) {
       b.put("Sa");
-    } else if (cs->tmplArgs.n || cs->tmplArgsMangled) {
+    } else if (cs->isInst()) {
       mangleTmplName(b, in, cs->name, subs, cs->tmpl ? cs->tmpl->uniq : 0);
     } else {
       if (isStd)
         b.put("St");
       mangleNamePart(b, S(cs->name));
     }
-    if (!cs->localId && !nested && (cs->tmplArgs.n || cs->tmplArgsMangled))
+    if (!cs->localId && !nested && cs->isInst())
       mangleTmplArgsTo(b, cs, subs);
     if (ks) {
       subs->add(ks);
@@ -475,13 +471,16 @@ Sym CParser::mangleGlobal(Sym name, CxxScope* sc, Type* t) const {
 
 // variant of a constructor or destructor: 1 complete object, 2 base class part
 Sym CParser::mangleFunc(const CxxFunc* cf, char variant) const {
-  std::string_view nm = S(cf->name);
-  if (cf->isExternC)
-    return cf->name;
-  if (!cf->owner && (!cf->scope || cf->scope == globalNs) && nm == "main")
+  if (cf->isExternC || (!cf->owner && (!cf->scope || cf->scope == globalNs) && std::string_view(S(cf->name)) == "main"))
     return cf->name;
   StrBuf b;
   MangleSubs subs;
+  mangleFuncTo(b, cf, variant, subs);
+  return b.intern();
+}
+
+void CParser::mangleFuncTo(StrBuf& b, const CxxFunc* cf, char variant, MangleSubs& subs) const {
+  std::string_view nm = S(cf->name);
   b.put("_Z");
   bool directStd = !cf->owner && cf->scope && mangleIsDirectStd(cf->scope);
   bool nested = !directStd && (cf->owner || (cf->scope && cf->scope != globalNs));
@@ -551,7 +550,6 @@ Sym CParser::mangleFunc(const CxxFunc* cf, char variant) const {
     if (cf->isVariadic)
       b.put('z');
   }
-  return b.intern();
 }
 
 // [special]: the member function f as one of its class
@@ -693,19 +691,25 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
     }
   }
   if (list) {
-    for (CxxFunc* ex : *list) {
+    for (u32 at = 0; at < list->n; at++) {
+      CxxFunc* ex = (*list)[at];
       if (cxxSameSig(ex, cand)) {
+        // [namespace.udecl]/14: hides a base class's that a using-declaration names
+        if (owner && ex->owner != owner) {
+          if (member != MK_CTOR)
+            list->erase(at--);
+          continue;
+        }
         // Merge default arguments & parameter names
         for (u32 i = 0; i < ex->params.n; i++) {
           if (!ex->params[i].defStart && cand->params[i].defStart) {
             ex->params[i].defStart = cand->params[i].defStart;
             ex->params[i].defEnd = cand->params[i].defEnd;
           }
-          if (cand->params[i].name)
-            ex->params[i].name = cand->params[i].name;
           if (!ex->params[i].isRef)
             ex->params[i].isConst = cand->params[i].isConst;
         }
+        cxxTakeNames(ex, cand->params, cand->emptyPacks);
         defaults(ex);
         if (owner)
           cxxSpecial(ex);
@@ -794,20 +798,29 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
   return cand;
 }
 
-Expr* CParser::cxxTryConvOp(Expr* e, Type* to, bool allowExplicit, const Loc& l) {
+// [dcl.init]/16.7: a scalar's direct initialization, by explicit conversion functions too
+Expr* CParser::cxxDirect(Expr* e, Type* t) {
+  Expr* c = e->ty->plain()->kind == Type::Struct && t->plain()->kind != Type::Struct ? cxxTryConvOp(e, t, true, e->loc) : nullptr;
+  return convert(c ? c : e, t, "initializer");
+}
+
+// ref: [dcl.init.ref]/5.1.2, only a function whose lvalue the reference binds to
+Expr* CParser::cxxTryConvOp(Expr* e, Type* to, bool allowExplicit, const Loc& l, const CxxParam* ref) {
   to = to->unqual();
   CStruct* from = (CStruct*)e->ty->plain()->sd;
   needComplete(from->ty, l);
   CxxParam p;
   p.ty = to;
   Conv second;
-  CxxFunc* best = cxxConvFn(e, isLval(e), e->cConst, p, allowExplicit, second);
-  if (!best)
+  CxxFunc* best = cxxConvFn(e, isLval(e), e->cConst, ref ? *ref : p, allowExplicit, second);
+  if (!best || (ref && !(best->retRef && !best->retRvalRef && (best->retTy->unqual() == to || cxxDerives(best->retTy, to)))))
     return nullptr;
   Vec<Stmt*> pre;
   Expr* thisPtr = isLval(e) ? addrOf(e, types.ptr(from->ty)) : cxxBindRef(e, from->ty, true, pre, l);
   Vec<Expr*> none;
   Expr* res = cxxCallFunc(best, thisPtr, none, l);
+  if (ref)
+    return pre.n ? seq(pre, res) : res;
   if (res->k == EK::Int && !from->fields.n)
     return cast(res, to);
   if (res->ty->unqual() != to)
@@ -905,7 +918,7 @@ void CParser::cxxInitMember(const Member_& mb, Expr* obj, bool inUnion, const Ve
       }
       cxxInitAs(fld, lit, found->loc, out);
     } else {
-      Expr* iv = found->args.n ? convert(found->args[0], mb.ty, "member initializer") : zero(mb.ty, found->loc);
+      Expr* iv = found->args.n ? cxxDirect(found->args[0], mb.ty) : zero(mb.ty, found->loc);
       out.push(store(fld, iv));
     }
   } else if (mb.defInitTok) {
@@ -963,6 +976,8 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
       curNs = ns;
   }
 
+  if (f->ret->kind == Type::Struct)  // [dcl.fct.def.general]/2
+    needComplete(f->ret->plain(), cf->loc);
   u32 mark = enter();
   fnBaseDepth = depth;
   Vec<Param> ps;
@@ -2390,16 +2405,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
       at += 2;
       continue;
     }
-    bool hasFriend = key() == K_friend;
-    if (!hasFriend && (key() == K_constexpr || key() == K_consteval || key() == K_inline)) {
-      u32 fs = at;
-      while (fs < toks.n && toks[fs].k == T_IDENT && toks[fs].s < kw.n &&
-             (kw[toks[fs].s] == K_constexpr || kw[toks[fs].s] == K_consteval || kw[toks[fs].s] == K_inline))
-        fs++;
-      if (fs < toks.n && toks[fs].k == T_IDENT && toks[fs].s < kw.n && kw[toks[fs].s] == K_friend)
-        hasFriend = true;
-    }
-    if (hasFriend) {
+    if (cxxFriendDecl()) {
       if (key() == K_friend)
         at++;
       // Check if this is a friend function declaration/definition (not class/struct/union/template)
@@ -2801,11 +2807,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
             e->ty = dc.ty;
           Expr* iv = pre.n || cxxOmits(raw) ? nullptr : tryConstant(raw);
           if (iv) {
-            if (!rt && (dc.cnst || sp.isConstexpr) && iv->k == EK::Int) {
+            if (!rt && dc.cnst && iv->k == EK::Int)
               gv->value = iv;
-              e->k = Ent::Enum;
-              e->val = (i64)iv->ival;
-            }
             if (x) {
               x->init = iv;
               x->defined = true;
@@ -3057,9 +3060,15 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
   // For class template instances, lazily instantiate non-virtual methods on first use (C++ [temp.inst]/2),
   // also of the classes in it
   const bool ofTmpl = d->tmpl || (!d->localId && cxxOfTmpl(d->scope));
+  // [temp.point]/8: the virtual ones may use a class that has this one as a base
+  for (CxxFunc* cf : deferredBodies)
+    if (ofTmpl && cf->isVirtual && !cf->autoRet && !cf->defined && !cf->atEnd) {
+      cf->atEnd = true;
+      cxxEndBodies.push(cf);
+    }
   if (savedCls && savedCls->state != 2) {
     for (CxxFunc* cf : deferredBodies) {
-      if (cf->defined || (ofTmpl && !cf->isVirtual) ||
+      if (cf->defined || cf->atEnd || (ofTmpl && !cf->isVirtual) ||
           (!cf->isVirtual && !cf->isConstexpr && !cf->autoRet && cf->member == MK_METHOD && cf->fn && cf->fn->weak))
         continue;
       cxxPendingBodies.push(cf);
@@ -3067,7 +3076,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
   } else {
     u32 savedAt = at;
     for (CxxFunc* cf : deferredBodies) {
-      if (cf->defined || (ofTmpl && !cf->isVirtual) ||
+      if (cf->defined || cf->atEnd || (ofTmpl && !cf->isVirtual) ||
           (!cf->isVirtual && !cf->isConstexpr && !cf->autoRet && cf->member == MK_METHOD && cf->fn && cf->fn->weak))
         continue;
       at = cf->initListTok ? cf->initListTok : cf->bodyTok;
@@ -3278,31 +3287,17 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
       lit->args = A.slice(parts);
       out.push(store(deref(objPtr, l), lit));
     } else if (args.n)
-      out.push(store(deref(objPtr, l), convert(args[0], d->ty, "initializer")));
+      out.push(store(deref(objPtr, l), cxxDirect(args[0], d->ty)));
     return;
   }
   if (args.n == 1 && cxxInitFrom(d, objPtr, args[0], l, out, isBaseSubobj, vtt))
     return;
   if (fromBraced && d->ctors.n && (args.n || !d->defCtor)) {
-    // Check for a constructor taking std::initializer_list<E>
-    for (CxxFunc* ctor : d->ctors) {
-      if (ctor->params.n >= 1 && (ctor->params.n == 1 || ctor->params[1].defStart)) {
-        Type* pt = ctor->params[0].ty->plain();
-        if (pt->kind == Type::Struct && isInitList((CStruct*)pt->sd)) {
-          CStruct* il = (CStruct*)pt->sd;
-          CxxParam ep;
-          ep.ty = il->tmplArgs[0].ty->unqual();
-          bool allConv = true;
-          for (Expr* a : args)
-            allConv &= cxxConvSeq(a, isLval(a), a->cConst, ep).kind != Conv::None;
-          if (!allConv)
-            continue;
-          Vec<Expr*> cargs;
-          cargs.push(cxxListExpr(il, args, l));
-          out.push(exprStmt(cxxCallFunc(cxxInheritCtor(d, ctor), objPtr, cargs, l, true, vtt)));
-          return;
-        }
-      }
+    if (CxxFunc* lc = cxxListCtor(d, args, l)) {
+      Vec<Expr*> cargs;
+      cargs.push(cxxListExpr((CStruct*)lc->params[0].ty->plain()->sd, args, l));
+      out.push(exprStmt(cxxCallFunc(cxxInheritCtor(d, lc), objPtr, cargs, l, true, vtt)));
+      return;
     }
   }
   if (!args.n) {
@@ -3326,6 +3321,10 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
     Vec<CxxTmplArg> noExpl;
     if (!ctor)
       ctor = cxxResolveCall(d->ctors, d->ctorTmpls, noExpl, false, args, lv, cs, l, S(d->name), true);
+    // a trivial copy is better than all but a T& of an lvalue that is not const
+    if (ctor && args.n == 1 && !d->copyCtor && !d->moveCtor && args[0]->ty->plain() == d->ty &&
+        !(lv[0] && !cs[0] && ctor->params.n && ctor->params[0].isRef && ctor->params[0].ty->unqual() == d->ty))
+      ctor = nullptr;
     if (ctor) {
       // the result of a conversion function is the object
       if (args.n == 1 && (ctor == d->copyCtor || ctor == d->moveCtor) && args[0]->ty->plain() != d->ty &&
@@ -3483,7 +3482,7 @@ void CParser::cxxElement(Expr* p, Type* t, bool base, const Vec<Expr*>& args, u3
     lit->args = A.slice(cs);
     cxxInitAs(p, lit, l, out);
   } else {
-    out.push(store(p, braces ? cxxBracedExpr(t, l) : convert(a, t, "initializer")));
+    out.push(store(p, braces ? cxxBracedExpr(t, l) : cxxDirect(a, t)));
   }
   if (braces)
     restorePos(sv);
@@ -3920,10 +3919,26 @@ bool CParser::cxxArgsAt(u32 i) {
   for (;; i++) {
     if (k(i) == T_RPAREN || k(i) == T_ELLIPSIS || (k(i) == T_LBRACK && k(i + 1) == T_LBRACK) || key(i) == K___attribute__)
       return false;
+    // an expansion is what its first element is, without one what its packs are
+    const u32 s = at + i, e = cxxFindTop(T_COMMA, s, toks.n), dots = cxxPackEnd(s, e);
+    if (Packs packs; dots && cxxPacksIn(s, dots, packs)) {
+      const u32 mark = cxxEnterElem(packs, 0, toks[s].loc);
+      bool type = !packs.n || (isType(i) && !cxxTempAt(i));
+      for (u32 p = 0; !packs.n && p < packs.names.n; p++)
+        type &= packs.names[p].second->k == Ent::Pack;
+      leave(mark);
+      i = e - at;
+      if (!type || k(i) != T_COMMA)
+        return !type;
+      continue;
+    }
     if (!isType(i) || cxxTempAt(i))
       return true;
+    const u32 n0 = cxxCastType(i);
+    if (n0 && k(n0) != T_LPAREN)
+      return false;
     // T(x) and more than a declarator
-    if (u32 n = cxxCastType(i); n && k(n) == T_LPAREN) {
+    if (u32 n = n0) {
       u32 d = 0;
       do
         d += k(n) == T_LPAREN ? 1 : k(n) == T_RPAREN ? ~0u
@@ -4300,6 +4315,8 @@ void CParser::mangleTmplArgOne(StrBuf& b, const CxxTmplArg& a, MangleSubs* subs)
     if (n.substr(0, 2) != "_Z") {
       b.put("_Z");
       mangleNamePart(b, n);
+    } else if (a.cf && subs) {
+      mangleFuncTo(b, a.cf, '1', *subs);
     } else {
       b.put(n);
     }
@@ -4490,8 +4507,7 @@ void CParser::cxxUsingName(Vec<Stmt*>* out, const Loc& l) {
           for (CxxFunc* cf : *e->overloads) {
             bool dup = false;
             for (CxxFunc* ex : *ov->overloads)
-              if (ex == cf)
-                dup = true;
+              dup |= ex == cf || (curClass && ex->owner == curClass && cxxSameSig(ex, cf));
             if (!dup)
               ov->overloads->push(cf);
           }
