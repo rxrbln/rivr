@@ -217,10 +217,10 @@ struct Stackifier {
   X86& T;
   MFunc& f;
   u32 nb;
-  Vec<u8> liveIn, liveOut;
-  Vec<u8> used;     // the registers a block names, all where it wants the stack empty
-  Vec<u8> want;     // the registers on the stack at block entries 2b and exits 2b + 1
-  Vec<u32> parent;  // union-find over them
+  Vec<u64> liveIn, liveOut;  // bit() of each register
+  Vec<u8> used;              // the registers a block names, all where it wants the stack empty
+  Vec<u8> want;              // the registers on the stack at block entries 2b and exits 2b + 1
+  Vec<u32> parent;           // union-find over them
   struct Bundle {
     static constexpr bool relocatable = true;
     u8 mask = 0;
@@ -252,11 +252,7 @@ struct Stackifier {
   }
 
   RIVR_NOINLINE void liveness() {
-    liveIn.resize(nb);
-    liveOut.resize(nb);
-    liveIn.fill(0);
-    liveOut.fill(0);
-    Vec<u8> gen, kill;
+    Vec<u64> gen, kill;
     gen.resize(nb);
     kill.resize(nb);
     used.resize(nb);
@@ -275,20 +271,7 @@ struct Stackifier {
       kill[b] = k;
       used[b] = g | k | all;
     }
-    for (bool changed = true; changed;) {
-      changed = false;
-      for (u32 b = nb; b-- > 0;) {
-        u8 o = 0;
-        for (u32 s : f.blocks[b].succs)
-          o |= liveIn[s];
-        u8 i = gen[b] | (o & ~kill[b]);
-        if (o != liveOut[b] || i != liveIn[b]) {
-          liveOut[b] = o;
-          liveIn[b] = i;
-          changed = true;
-        }
-      }
-    }
+    solveLiveness(f, 1, gen, kill, liveIn, &liveOut);
     parent.resize(2 * nb);
     for (u32 k = 0; k < 2 * nb; k++)
       parent[k] = k;

@@ -155,64 +155,14 @@ struct SDep {
 struct Pipeliner {
   MFunc& f;
   I860& T;
-  u32 nv = 0, W = 0;
-  Vec<u64> liveIn;
-  Vec<Vec<u32>> preds;
+  u32 nv = 0;
+  // of the function before the first loop changes
+  const LiveSets& lv;
+  const Preds& preds;
 
-  Pipeliner(MFunc& fn, I860& t) : f(fn), T(t) {}
+  Pipeliner(MFunc& fn, I860& t) : f(fn), T(t), lv(fn.an.live), preds(fn.an.preds) {}
 
-  bool live(u32 b, u32 r) const {
-    u32 x = r - VREG0;
-    return liveIn[b * W + x / 64] >> (x % 64) & 1;
-  }
-
-  // the virtual registers live into each block
-  RIVR_NOINLINE void liveness() {
-    u32 nb = f.blocks.n;
-    nv = f.nvregs - VREG0;
-    W = (nv + 63) / 64;
-    Vec<u64> use, def;
-    use.resize(nb * W);
-    def.resize(nb * W);
-    use.fill(0);
-    def.fill(0);
-    liveIn.assign(nb * W, 0);
-    Vec<u32> us, ds;
-    for (u32 b = 0; b < nb; b++)
-      for (const MInst& m : f.blocks[b].insts) {
-        if (m.flags & MF_DBG)
-          continue;
-        bool clob;
-        us.clear();
-        ds.clear();
-        T.operands(m, us, ds, clob);
-        for (u32 r : us)
-          if (isVreg(r) && !(def[b * W + (r - VREG0) / 64] >> ((r - VREG0) % 64) & 1))
-            use[b * W + (r - VREG0) / 64] |= 1ull << ((r - VREG0) % 64);
-        for (u32 r : ds)
-          if (isVreg(r))
-            def[b * W + (r - VREG0) / 64] |= 1ull << ((r - VREG0) % 64);
-      }
-    for (bool ch = true; ch;) {
-      ch = false;
-      for (u32 b = nb; b-- > 0;)
-        for (u32 w = 0; w < W; w++) {
-          u64 out = 0;
-          for (u32 s : f.blocks[b].succs)
-            out |= liveIn[s * W + w];
-          u64 v = use[b * W + w] | (out & ~def[b * W + w]);
-          if (v != liveIn[b * W + w]) {
-            liveIn[b * W + w] = v;
-            ch = true;
-          }
-        }
-    }
-    preds.clear();
-    preds.resize(nb);
-    for (u32 b = 0; b < nb; b++)
-      for (u32 s : f.blocks[b].succs)
-        preds[s].push(b);
-  }
+  bool live(u32 b, u32 r) const { return lv.liveIn(b, r - VREG0); }
 
   // --- the loop being pipelined ---
   u32 h = 0, l = 0, x = 0, p = 0, n = 0, S = 0, cnt = 0;
@@ -1301,7 +1251,10 @@ struct Pipeliner {
         any |= m.op == BLA;
     if (!any)
       return;
-    liveness();
+    f.cfgChanged();
+    vregLiveness(f, T);
+    blockPreds(f);
+    nv = f.nvregs - VREG0;
     defsOf.resize(nv);
     rootStep.resize(nv);
     rootDef.assign(nv, -1);
