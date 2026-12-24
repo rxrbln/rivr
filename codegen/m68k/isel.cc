@@ -203,10 +203,8 @@ struct Sel : ISel {
     u32 base = 0, index = 0;
     bool data = false;
   };
-  // alone: no register operand comes before the memory operand, so an
-  // indexed global takes its address in a base register (index 0 is none)
   // write: a destination, which PC-relative modes cannot be (pic)
-  Mem memOf(Inst* a, u32 size, bool alone = false, bool write = false, bool self = false) {
+  Mem memOf(Inst* a, u32 size, bool write = false, bool self = false) {
     Mem x;
     x.r = address(a, size, self);
     Addr& r = x.r;
@@ -216,7 +214,7 @@ struct Sel : ISel {
       std::swap(r.base, r.index);
     if (r.slot >= 0)
       x.base = SP;
-    else if (r.base->op == ::Op::Global && !(alone && r.index) && !(pic && write))
+    else if (r.base->op == ::Op::Global && !(pic && write))
       x.data = true;
     else
       x.base = ar(r.base);
@@ -243,8 +241,7 @@ struct Sel : ISel {
       return;
     u32 k = m.nd + m.nu++;
     m.r[k] = x.index;
-    m.index = (u8)k;
-    m.shift = (u8)x.r.shift;
+    m.setIndex(k, x.r.shift);
   }
 
   // (an)+ and -(an): a step in an address register, no immediate stores
@@ -288,10 +285,9 @@ struct Sel : ISel {
       return;
     }
     MInst m;
-    Mem x = memOf(i->args[0], i->size, !isFloatTy(val->ty) && isC(val), true);
+    Mem x = memOf(i->args[0], i->size, true);
     u32 rv = 0;
-    // an index of a global would be the first operand (r[0], index 0 is none)
-    bool imm = !isFloatTy(val->ty) && isC(val) && !(x.data && x.index);
+    bool imm = !isFloatTy(val->ty) && isC(val);
     if (isFloatTy(val->ty)) {
       m.op = val->ty == IT_F128 ? FSTX : i->size == 4 ? FSTS
                                                       : FSTD;
@@ -362,7 +358,7 @@ struct Sel : ISel {
   }
   // m's memory operand is load l's, after its registers
   RIVR_NOINLINE void memAt(MInst& m, Inst* l) {
-    Mem x = memOf(l->args[0], l->size, !m.nd && !m.nu);
+    Mem x = memOf(l->args[0], l->size);
     addBase(m, x);
     addIndex(m, x);
   }
@@ -387,7 +383,7 @@ struct Sel : ISel {
     bool imm = isC(x);
     MInst m = rmwInst(s, u, imm);
     u32 rx = imm ? 0 : dr(x);
-    Mem mm = memOf(s->args[0], s->size, imm, true);
+    Mem mm = memOf(s->args[0], s->size, true);
     addBase(m, mm);
     if (!imm)
       m.r[m.nd + m.nu++] = rx;
@@ -429,7 +425,7 @@ struct Sel : ISel {
       alu(ADD, ADDI, i, i->args[0], i->args[1], true, false);
       return;
     }
-    Mem x = memOf(i, 4, false, false, true);
+    Mem x = memOf(i, 4, false, true);
     if (!x.index && !x.r.disp && x.r.slot < 0 && !x.data) {
       // a plain sum: the base's copy plus the other operand
       Inst *a = i->args[0], *b = i->args[1];

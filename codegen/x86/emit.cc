@@ -413,7 +413,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     s.bytes = bytes;
     if (s.base >= 0)
       s.addr |= 1 << s.base;
-    if (m.index)
+    if (m.indexed())
       s.addr |= 1 << m.index;
   };
   static const u8 xkBytes[] = {4, 8, 2, 4, 8, 10, 0, 0};
@@ -2042,6 +2042,8 @@ struct X64Emitter : Emitter {
     static const u8 ppTab[] = {0, 0x66, 0xF3, 0xF2};
     u32 ppc = (pmo >> 8) & 3, map = (pmo >> 10) & 3;
     u8 opc = (u8)pmo;
+    if (mem && data)
+      rmr = dataReg != NONE ? dataReg : 0;
     // with AVX, legacy SSE forms as VEX.128 (vvvv: the two-address destination)
     if (vexAll && !(aux & (X_VEX | X_EVEX | X_MMX)))
       aux |= X_VEX | X_V128;
@@ -2126,10 +2128,11 @@ struct X64Emitter : Emitter {
   // EVEX scales an 8-bit displacement by the vector size (disp8 * N), or
   // by evexN for narrower memory operands
   u32 dispN = 1, evexN = 64;
-  // MF_DATA: the global dataSym plus disp, RIP relative (i386: absolute);
+  // MF_DATA: the global dataSym plus disp, RIP relative, absolute on i386 and
+  // with an index (an unscaled one, dataReg, encoded as the base);
   // tail immediate bytes follow the displacement
   bool data = false;
-  u32 dataSym = 0, tail = 0;
+  u32 dataSym = 0, dataReg = NONE, tail = 0;
   // i386 position-independent code: MF_PCREL operands and addresses are
   // [base + S - anchor], the anchor the return address of the function's
   // PC base call; offsets from the function start, the instruction's here
@@ -2154,24 +2157,21 @@ struct X64Emitter : Emitter {
       b32(0);
       return;
     }
-    if (data && m32 && xreg != NONE) {
-      if ((xreg & 15) == 4)
-        fatal("internal: rsp as index");
-      b8((reg & 7) << 3 | 4);
-      b8(xshift << 6 | (xreg & 7) << 3 | 5);
-      reloc(REL_ABS32, RS_DATA, dataSym, disp);
-      b32(0);
-      return;
-    }
-    if (data && m32) {
-      b8((reg & 7) << 3 | 5);
-      reloc(REL_ABS32, RS_DATA, dataSym, disp);
-      b32(0);
-      return;
-    }
     if (data) {
-      b8((reg & 7) << 3 | 5);
-      reloc((u16)(REL_PC32 + tail), RS_DATA, dataSym, disp - 4 - (i64)tail);
+      if (xreg != NONE) {
+        b8((reg & 7) << 3 | 4);
+        b8(xshift << 6 | (xreg & 7) << 3 | 5);
+      } else if (dataReg != NONE) {
+        b8(2 << 6 | (reg & 7) << 3 | (dataReg & 7));
+        if ((dataReg & 7) == 4)
+          b8(0x24);
+      } else {
+        b8((reg & 7) << 3 | 5);
+      }
+      if (m32 || xreg != NONE || dataReg != NONE)
+        reloc(REL_ABS32, RS_DATA, dataSym, disp);
+      else
+        reloc((u16)(REL_PC32 + tail), RS_DATA, dataSym, disp - 4 - (i64)tail);
       b32(0);
       return;
     }
@@ -2216,6 +2216,8 @@ struct X64Emitter : Emitter {
   RIVR_NOINLINE void rm(u32 pre, bool w, u32 op, u32 reg, u32 base, i64 disp, bool byteRegs = false) {
     if (pre)
       b8(pre);
+    if (data)
+      base = dataReg != NONE ? dataReg : 0;
     rex(w, reg, base, byteRegs ? 1u : 0u, xreg != NONE ? xreg : 0);
     emitOp(op);
     modmem(reg, base, disp);
@@ -2489,9 +2491,12 @@ struct X64Emitter : Emitter {
 
   void encode(const MInst& m, u8 reach, i64 here) override {
     u32 r0 = m.r[0], r1 = m.r[1], r2 = m.r[2];
-    xreg = m.index ? m.r[m.index] : NONE;
-    xshift = m.shift;
     data = m.flags & MF_DATA;
+    xreg = m.indexed() ? m.r[m.index] : NONE;
+    xshift = m.shift;
+    dataReg = NONE;
+    if (data && !xshift)
+      std::swap(xreg, dataReg);
     pcrel = m.flags & MF_PCREL;
     pcKind = RS_DATA;
     instHere = here;

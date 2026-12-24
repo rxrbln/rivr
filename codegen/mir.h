@@ -140,12 +140,20 @@ struct MInst {
   u16 creg = 0;  // DWARF register of a save or restore
   u8 nd = 0, nu = 0;
   // indexed memory operand: r[index] << shift adds to the base r[base];
-  // index 0 means none, the index is the last use
+  // index 0 means none, the index is the last use; without a base register
+  // (MF_DATA) base 1 says that r[index] is one, also operand 0
   u8 base = 0, index = 0, shift = 0;
   u8 cfi = 0;    // CfiFlag events at this instruction
   u8 pred = 0;   // qualifying predicate (IA-64 if-conversion), 0 none
   u8 ds = 0;     // DsFill of a transfer
   u8 msize = 0;  // bytes of the memory operand of an arithmetic instruction where its form leaves them open
+  bool indexed() const { return index || ((flags & MF_DATA) && base); }
+  void setIndex(u32 x, u32 s) {
+    index = (u8)x;
+    shift = (u8)s;
+    if (flags & MF_DATA)
+      base = 1;
+  }
 };
 static_assert(sizeof(MInst) <= 64, "MInst size");
 

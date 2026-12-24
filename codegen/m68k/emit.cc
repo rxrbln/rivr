@@ -324,7 +324,7 @@ struct M68kEmitter : Emitter {
       x.sym = m.sym;
     } else
       x.base = (i32)m.r[at];
-    if (m.index) {
+    if (m.indexed()) {
       x.index = (i32)m.r[m.index];
       x.scale = m.shift;
     }

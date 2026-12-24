@@ -1,0 +1,86 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// global arrays indexed as absolute addresses sym(,%i,s) in code at a fixed
+// address of 31 bits: loads, stores of registers and immediates, compares,
+// tests, updates and address sums, also without another register operand;
+// not with an offset beyond the small code model's, at a high image base,
+// position independent or in memory (JIT)
+// ir-target: x86-64
+// ir-flags: -fno-pie
+// ir-only: ld ld2 fill clear is7 bit step at mad far
+// asm: ld32u	rax <- rdi << 2, w
+// asm: add.m	rax <- rax, rdi << 2, -4, w
+// asm: st32	rsi, rdi << 2, w
+// asm: sti64	rdi << 3, q
+// asm: cmp.mi	rdi, len
+// asm: test.mi	rdi, len
+// asm: add.mi	rdi << 3, q
+// asm: lea	rax <- rdi << 3, q
+// asm: ld32u	rax <- rsi, rdi << 2, 67108864
+// asm-count: 1 la
+// modes: base pic obj jit
+[40]i32 w;
+[300]u8 len;
+[9]i64 q;
+[9]f64 d;
+[9]f32 s;
+
+pub fn i32 ld(isize i) {
+    w[i]
+}
+
+pub fn i32 ld2(*u8 p) {
+    len[p[0] as isize + 2] as i32 + w[p[1] as isize - 1]
+}
+
+pub fn fill(isize i, i32 v) {
+    w[i] = v;
+    len[i] = v as u8;
+}
+
+pub fn clear(isize i) {
+    q[i] = 0;
+    len[i] = 7;
+}
+
+pub fn bool is7(isize i) {
+    len[i] == 7
+}
+
+pub fn bool bit(isize i) {
+    (len[i] & 4) != 0
+}
+
+pub fn step(isize i) {
+    q[i] += 5;
+}
+
+pub fn *i64 at(isize i) {
+    &q[i]
+}
+
+pub fn f64 mad(isize i, f64 x) {
+    s[i] = x as f32;
+    d[i] = x + 1.0;
+    x * d[i - 1] + s[i + 1] as f64
+}
+
+pub fn i32 far(isize i) {
+    w[i + 0x1000000]
+}
+
+fn main() {
+    [2]u8 b = [5, 9];
+    for (isize i = 0; i < 40; i += 1)
+        fill(i, i as i32 * 3);
+    clear(3);
+    step(3);
+    step(3);
+    *at(4) = 11;
+    printf("%d %d %d\n", ld(39), ld2(&b[0]), far(-0x1000000 + 6));
+    printf("%d %d %d %d\n", is7(3) as i32, is7(4) as i32, bit(3) as i32, bit(1) as i32);
+    printf("%d %d\n", q[3], q[4]);
+    d[1] = 4.0;
+    s[3] = 0.5;
+    printf("%d\n", (mad(2, 3.0) * 2.0) as i64);
+}

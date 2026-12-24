@@ -552,9 +552,10 @@ struct Stackifier {
       if (j < skip || j >= skip + nx)
         x.r[k++] = m.r[j];
     x.nu = (u8)k;
-    if (m.index) {
+    if (m.indexed()) {
       x.index = (u8)(m.index - (skip < m.index ? nx : 0));
-      x.base = (u8)(m.base - (skip < m.base ? nx : 0));
+      if (!(m.flags & MF_DATA))
+        x.base = (u8)(m.base - (skip < m.base ? nx : 0));
     }
     return x;
   }

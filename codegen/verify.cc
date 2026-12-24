@@ -87,8 +87,8 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
           fail("invalid jump table entry");
         continue;
       }
-      if (m.index && (m.index < m.nd || m.index + 1u != n ||
-                      (!(m.flags & MF_DATA) && (m.base < m.nd || m.base >= m.index))))
+      if (m.indexed() && (m.index < m.nd || m.index + 1u != n ||
+                          (!(m.flags & MF_DATA) && (m.base < m.nd || m.base >= m.index))))
         fail("invalid indexed address operands");
       u32 addr = m.flags & (MF_FRAME | MF_INARG | MF_DATA | MF_PCREL);
       if (addr && !isPow2(addr))

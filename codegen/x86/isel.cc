@@ -773,34 +773,27 @@ struct Sel : ISel {
   bool dispOk(i64 d) override { return fits32(d); }
 
   RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) { setAddr(address(a, size), m, baseIdx); }
-  // a scalar access: a global plus a displacement is RIP relative, without
-  // a base register (MF_DATA); i386 absolute, with idx also indexed: the
-  // index follows m's operands, of which one must stay (index 0 is none)
-  RIVR_NOINLINE bool dataAddr(Inst* a, MInst& m, u32 size, bool idx = false) {
-    if (pcb)
-      return false;
-    Addr r = address(a, size);
-    if ((r.index && (!m32 || !idx)) || !r.base || r.base->op != ::Op::Global ||
-        M.globals[(u32)r.base->imm].tls || globalViaGot((u32)r.base->imm))
+  // r as a global plus a displacement in m, without a base register (MF_DATA): RIP
+  // relative, or absolute with r's index the last use (i386, x86-64's addresses of 31 bits)
+  RIVR_NOINLINE bool dataAddr(Addr r, MInst& m) {
+    if (r.index && !r.shift && r.index->op == ::Op::Global)
+      std::swap(r.base, r.index);
+    // the small code model's largest offset from a symbol (AMD64 psABI, 3.5.1)
+    const i64 maxDisp = 1 << 24;
+    if (pcb || !r.base || r.base->op != ::Op::Global || M.globals[(u32)r.base->imm].tls || globalViaGot((u32)r.base->imm) ||
+        (r.index && !m32 && (!T->fixedLow || r.disp >= maxDisp)))
       return false;
     m.flags = MF_DATA;
     m.sym = (u32)r.base->imm;
     m.imm = r.disp;
-    dataIndex = r.index;
-    dataShift = r.shift;
+    if (!r.index)
+      return true;
+    if (M.ptrBits < M.wordBits && m.op != LEA)
+      m.flags |= MF_ADDR;
+    m.r[m.nd + m.nu] = reg(r.index);
+    m.setIndex(m.nd + m.nu, r.shift);
+    m.nu++;
     return true;
-  }
-  Inst* dataIndex = nullptr;
-  u32 dataShift = 0;
-  // the index of the last dataAddr as m's last use
-  RIVR_NOINLINE void addIndex(MInst& m) {
-    if (!dataIndex)
-      return;
-    u32 x = m.nd + m.nu++;
-    m.r[x] = reg(dataIndex);
-    m.index = (u8)x;
-    m.shift = (u8)dataShift;
-    dataIndex = nullptr;
   }
   // whether v's register holds a pointer narrower than it as it was loaded or
   // passed (zero extended), also merged from such ones
@@ -848,8 +841,7 @@ struct Sel : ISel {
     u32 x = m.nd + m.nu++;
     m.r[x] = reg(r.index);
     m.base = (u8)baseIdx;
-    m.index = (u8)x;
-    m.shift = (u8)r.shift;
+    m.setIndex(x, r.shift);
   }
 
   // --- memory operands: integer loads of the operation's width (4 bytes
@@ -1071,18 +1063,20 @@ struct Sel : ISel {
     default: return false;
     }
   }
-  // m's memory operand at load l's address: the base at r[k], which nu
-  // counts; RIP relative globals have none, the operands after it move up
-  RIVR_NOINLINE void memAt(MInst& m, Inst* l, u32 k) {
-    if (dataAddr(l->args[0], m, l->size, m.nd + m.nu >= 2 && m.op != XOPM)) {
-      for (u32 j = k; j + 1 < (u32)m.nd + m.nu; j++)
-        m.r[j] = m.r[j + 1];
-      m.nu--;
-      addIndex(m);
-      return;
-    }
-    addrMode(l->args[0], m, k, l->size);
+  // m's memory operand at address a: the base at r[k], which nu counts;
+  // globals may have none, the operands after it move up
+  RIVR_NOINLINE void memAt(MInst& m, Inst* a, u32 size, u32 k) {
+    Addr r = address(a, size);
+    MInst d = m;
+    d.nu--;
+    for (u32 j = k; j < (u32)d.nd + d.nu; j++)
+      d.r[j] = m.r[j + 1];
+    if (dataAddr(r, d))
+      m = d;
+    else
+      setAddr(r, m, k);
   }
+  RIVR_NOINLINE void memAt(MInst& m, Inst* l, u32 k) { memAt(m, l->args[0], l->size, k); }
   RIVR_NOINLINE MInst& putMemLoad(u16 op, u32 d, Inst* l, u32 aux = 0) {
     MInst m = mLd(op, d, 0, 0);
     m.aux = aux;
@@ -1167,11 +1161,7 @@ struct Sel : ISel {
       m.op = XLD;
       m.aux = xkind(i->ty);
     }
-    if (dataAddr(i->args[0], m, i->size, m.op != XLD)) {
-      m.nu = 0;
-      addIndex(m);
-    } else
-      addrMode(i->args[0], m, 1, i->size);
+    memAt(m, i, 1);
     put(m);
   }
 
@@ -1206,11 +1196,7 @@ struct Sel : ISel {
       m.op = STI32;
       m.aux = (u32)val->imm;
       m.nu = 1;
-      if (dataAddr(i->args[0], m, i->size)) {
-        m.nu = 0;
-        addIndex(m);
-      } else
-        addrMode(i->args[0], m, 0, i->size);
+      memAt(m, i, 0);
       put(m);
       if (val->ty == IT_F64) {
         m.aux = (u32)((u64)val->imm >> 32);
@@ -1225,26 +1211,15 @@ struct Sel : ISel {
       m.op = imms[k];
       m.aux = (u32)val->imm;
       m.nu = 1;
-      if (dataAddr(i->args[0], m, i->size)) {
-        m.nu = 0;
-        addIndex(m);
-      } else
-        addrMode(i->args[0], m, 0, i->size);
+      memAt(m, i, 0);
       put(m);
       return;
     }
     u32 rv = reg(val);
     if (i->size == 1 && !f)
       rv = byteReg(rv);
-    if (dataAddr(i->args[0], m, i->size, m.op != XST)) {
-      m.r[0] = rv;
-      m.nu = 1;
-      addIndex(m);
-      put(m);
-      return;
-    }
     m.r[1] = rv;
-    addrMode(i->args[0], m, 0, i->size);
+    memAt(m, i, 0);
     put(m);
   }
 
@@ -3769,7 +3744,7 @@ struct Sel : ISel {
     case ::Op::VPerm: {
       u32 d = i->args.n > 2 ? newV(RC_VEC) : v(i), ra = reg(a);
       MInst m = mP(PSHUFBM);
-      if (ctlMem(b) && dataAddr(b->args[0], m, 16)) {
+      if (ctlMem(b) && dataAddr(address(b->args[0], 16), m)) {
         if (!vex() && !evex()) {
           vcopy(d, ra);
           ra = d;
@@ -4435,8 +4410,13 @@ struct Sel : ISel {
       // three-address sums and scaled indices as lea
       Addr r = address(i, 8, true);
       if (r.index || r.slot >= 0) {
-        MInst m = mLd(LEA, v(i), 0, 0);
-        setAddr(r, m, 1);
+        MInst m = mP(LEA);
+        m.nd = 1;
+        m.r[0] = v(i);
+        if (!dataAddr(r, m)) {
+          m.nu = 1;
+          setAddr(r, m, 1);
+        }
         put(m);
       } else if (cImm(b) || cImm(a)) {
         if (cImm(a))
@@ -4652,15 +4632,8 @@ struct Sel : ISel {
       if ((unit & EXT_MOVBE) && b->op == ::Op::Bswap && !swapLoad(b) && swapStores(b)) {
         MInst m = mSt(MOVBE_ST, 0, 0, 0);
         m.msize = i->size;
-        u32 rv = reg(b->args[0]);
-        if (dataAddr(a, m, i->size, true)) {
-          m.r[0] = rv;
-          m.nu = 1;
-          addIndex(m);
-        } else {
-          m.r[1] = rv;
-          addrMode(a, m, 0, i->size);
-        }
+        m.r[1] = reg(b->args[0]);
+        memAt(m, i, 0);
         put(m);
         break;
       }
@@ -4670,11 +4643,7 @@ struct Sel : ISel {
       MInst m = mSt(PREFETCH, 0, 0, 0);
       m.nu = 1;
       m.aux = unit & EXT_3DNOW ? 8 | (i->imm ? 1 : 0) : 1;
-      if (dataAddr(a, m, 1)) {
-        m.nu = 0;
-        addIndex(m);
-      } else
-        addrMode(a, m, 0, 1);
+      memAt(m, a, 1, 0);
       put(m);
       break;
     }
@@ -4843,11 +4812,7 @@ struct Sel : ISel {
           u32 dst = ext16 ? newV() : v(i);
           MInst m = mLd(MOVBE_LD, dst, 0, 0);
           m.msize = (u8)sz;
-          if (dataAddr(a->args[0], m, sz, true)) {
-            m.nu = 0;
-            addIndex(m);
-          } else
-            addrMode(a->args[0], m, 1, sz);
+          memAt(m, a->args[0], sz, 1);
           put(m);
           if (ext16)
             putRR(MOVZX16R, v(i), dst);
@@ -5311,11 +5276,7 @@ struct Sel : ISel {
   RIVR_NOINLINE void xldMem(u32 d, Inst* l, u32 k) {
     MInst m = mLd(XLD, d, 0, 0);
     m.aux = k;
-    if (dataAddr(l->args[0], m, l->size)) {
-      m.nu = 0;
-      addIndex(m);
-    } else
-      addrMode(l->args[0], m, 1, l->size);
+    memAt(m, l, 1);
     put(m);
   }
   // the other half of a pair's conversion in i's block

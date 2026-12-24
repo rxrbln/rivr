@@ -212,7 +212,7 @@ struct Sched {
                                             : si.base >= 0                   ? MK_BASE
                                                                              : MK_ANY;
         n.sym = n.mem == MK_BASE ? m.r[si.base] : m.sym;
-        if ((si.load || si.store) && m.index)
+        if ((si.load || si.store) && m.indexed())
           n.idx = m.r[m.index];
         addr.clear();
         for (u32 k = 0; k < MI_OPS; k++)

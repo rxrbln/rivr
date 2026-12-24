@@ -1324,7 +1324,7 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
       const char* sep = "\t";
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {
         fprintf(out, "%s%s", sep, T.regName(m.r[j], b));
-        if (m.index && j == m.index && m.shift)
+        if (m.indexed() && j == m.index && m.shift)
           fprintf(out, " << %u", m.shift);
         sep = ", ";
         if (j + 1 == m.nd && m.nu)
@@ -1650,7 +1650,7 @@ bool Target::applySched(const MInst& m, SchedInfo& s, u16 e, bool checkData) {
     if (base >= 0 && base < m.nd + m.nu) {
       s.base = base;
       s.addr = (u8)(1 << base | (m.index ? 1 << m.index : 0));
-    } else if (m.index) {
+    } else if (m.indexed()) {
       s.addr = (u8)(1 << m.index);
     }
   }

@@ -1104,7 +1104,18 @@ Working end to end on all targets:
   constant that fits takes it as an immediate (`movb $7, (mem)`); loads
   and stores of a global plus a constant are RIP relative
   (`mov g(%rip), %r`, generic machine flag `MF_DATA`) instead of an `lea`
-  and an access through it. RISC-V and AArch64 store their zero register.
+  and an access through it. Arrays in globals are indexed by their
+  absolute address, `sym(,%i,s)`, on i386 and m68k and on x86-64 in code
+  linked at a fixed 31-bit address (`Target::fixedLow`: executables below
+  1 GiB, `-fno-pie` objects; `R_X86_64_32S`, psABI 3.5.1), a SIB byte
+  without a base; position independent code, the JIT and high image bases
+  keep the `lea`. The five C programs had 1,765 such `lea`s or moves on
+  x86-64; million instructions there SQLite 8654.5 to 8600.6, zstd `-3`
+  137.0 to 133.8, PCRE2 13516.1 to 13480.2, bzip2 1175.6 to 1171.6, Lua
+  8644.6 to 8646.4; on i386, which had them only beside another register
+  operand, SQLite 11829.7 to 11780.3, zstd `-3` 246.3 to 244.9, PCRE2
+  15877.7 to 15867.3, the others the same (`tests/opt/absindex.rv`).
+  RISC-V and AArch64 store their zero register.
   A value whose users read only its low 32 bits (demanded bits), or that
   fits in them (known bits), is computed in 32-bit forms where each of its
   instructions has one, without REX.W (and without REX for the first eight
