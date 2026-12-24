@@ -8,310 +8,51 @@
 namespace arm {
 
 static constexpr char names[] =
-    "add\0"
-    "sub\0"
-    "and\0"
-    "orr\0"
-    "eor\0"
-    "orn\0"
-    "bic\0"
-    "eon\0"
-    "mul\0"
-    "sdiv\0"
-    "udiv\0"
-    "lslv\0"
-    "lsrv\0"
-    "asrv\0"
-    "rorv\0"
-    "rorvw\0"
-    "umulh\0"
-    "smulh\0"
-    "addi\0"
-    "subi\0"
-    "andi\0"
-    "orri\0"
-    "eori\0"
-    "ubfm\0"
-    "sbfm\0"
-    "bfm\0"
-    "extr\0"
-    "rev\0"
-    "revw\0"
-    "rev16w\0"
-    "rbit\0"
-    "clz\0"
-    "crc32\0"
-    "addlsl\0"
-    "madd\0"
-    "msub\0"
-    "movz\0"
-    "movn\0"
-    "movk\0"
-    "cmp\0"
-    "cmpi\0"
-    "cset\0"
-    "csel\0"
-    "ldrb\0"
-    "ldrh\0"
-    "ldrw\0"
-    "ldrx\0"
-    "ldrsb\0"
-    "ldrsh\0"
-    "ldrsw\0"
-    "strb\0"
-    "strh\0"
-    "strw\0"
-    "strx\0"
-    "ldrs\0"
-    "ldrd\0"
-    "strs\0"
-    "strd\0"
-    "ldrq\0"
-    "strq\0"
-    "ldrhf\0"
-    "strhf\0"
-    "ldpw\0"
-    "ldpx\0"
-    "ldps\0"
-    "ldpd\0"
-    "ldpq\0"
-    "stpw\0"
-    "stpx\0"
-    "stps\0"
-    "stpd\0"
-    "stpq\0"
-    "fadd\0"
-    "fsub\0"
-    "fmul\0"
-    "fdiv\0"
-    "fneg\0"
-    "fsqrt\0"
-    "fabs\0"
-    "frint\0"
-    "fcsel\0"
-    "fmadd\0"
-    "fcmp\0"
-    "fcvt\0"
-    "scvtf\0"
-    "ucvtf\0"
-    "fcvtzs\0"
-    "fcvtzu\0"
-    "fmov.fx\0"
-    "fmov.xf\0"
-    "b.cc\0"
-    "cbnz\0"
-    "cbz\0"
-    "svc\0"
-    "add.v\0"
-    "sub.v\0"
-    "mul.v\0"
-    "and.v\0"
-    "orr.v\0"
-    "eor.v\0"
-    "fadd.v\0"
-    "fsub.v\0"
-    "fmul.v\0"
-    "fdiv.v\0"
-    "fmaxnm.v\0"
-    "fminnm.v\0"
-    "faddp.v\0"
-    "fcmeq.v\0"
-    "fcmgt.v\0"
-    "fcmge.v\0"
-    "uqadd.v\0"
-    "urhadd.v\0"
-    "uabd.v\0"
-    "abs.v\0"
-    "smin.v\0"
-    "smax.v\0"
-    "umin.v\0"
-    "umax.v\0"
-    "not.v\0"
-    "neg.v\0"
-    "fneg.v\0"
-    "fabs.v\0"
-    "fsqrt.v\0"
-    "frintn.v\0"
-    "frintp.v\0"
-    "frintm.v\0"
-    "frintz.v\0"
-    "frinta.v\0"
-    "fcvtzs.v\0"
-    "scvtf.v\0"
-    "frsqrte.v\0"
-    "frsqrts.v\0"
-    "frecpe.v\0"
-    "frecps.v\0"
-    "shl.v\0"
-    "ushr.v\0"
-    "sshr.v\0"
-    "sri.v\0"
-    "usra.v\0"
-    "dup.v\0"
-    "dup.ve\0"
-    "zip1.v\0"
-    "uzp1.v\0"
-    "uzp2.v\0"
-    "udot.v\0"
-    "uadalp.v\0"
-    "uabal.v\0"
-    "uabal2.v\0"
-    "rev64.v\0"
-    "rev32.v\0"
-    "rev16.v\0"
-    "ext.v\0"
-    "cmeq.v\0"
-    "uminv.v\0"
-    "umaxv.v\0"
-    "shrn.v\0"
-    "mla.v\0"
-    "mull.v\0"
-    "mlal.v\0"
-    "addl.v\0"
-    "addw.v\0"
-    "uqxtn.v\0"
-    "cnt.8b\0"
-    "addv.v\0"
-    "uaddlv.v\0"
-    "addp.d\0"
-    "ins\0"
-    "umov\0"
-    "pmull\0"
-    "bsl.v\0"
-    "whilelt\0"
-    "ptrue\0"
-    "cntp\0"
-    "cnt.v\0"
-    "ld1\0"
-    "st1\0"
-    "ldr.z\0"
-    "str.z\0"
-    "addvl\0"
-    "add.z\0"
-    "sub.z\0"
-    "and.z\0"
-    "orr.z\0"
-    "eor.z\0"
-    "fadd.z\0"
-    "fsub.z\0"
-    "fmul.z\0"
-    "uqadd.z\0"
-    "abs.z\0"
-    "smin.z\0"
-    "smax.z\0"
-    "umin.z\0"
-    "umax.z\0"
-    "not.z\0"
-    "neg.z\0"
-    "fneg.z\0"
-    "fabs.z\0"
-    "fsqrt.z\0"
-    "frintn.z\0"
-    "frintp.z\0"
-    "frintm.z\0"
-    "frintz.z\0"
-    "frinta.z\0"
-    "scvtf.zs\0"
-    "scvtf.zd\0"
-    "ucvtf.zd\0"
-    "fcvtzs.zs\0"
-    "fcvtzs.zd\0"
-    "fcvt.zsd\0"
-    "fcvt.zds\0"
-    "fcvt.zhs\0"
-    "fcvt.zsh\0"
-    "fmin.z\0"
-    "fmax.z\0"
-    "fcmeq.z\0"
-    "fcmgt.z\0"
-    "fcmge.z\0"
-    "uabd.z\0"
-    "urhadd.z\0"
-    "umulh.z\0"
-    "udot.z\0"
-    "sshl.v\0"
-    "ushl.v\0"
-    "lsl.zr\0"
-    "lsr.zr\0"
-    "asr.zr\0"
-    "mul.z\0"
-    "fdiv.z\0"
-    "movprfx\0"
-    "lsl.z\0"
-    "lsr.z\0"
-    "asr.z\0"
-    "dup.z\0"
-    "dup.ze\0"
-    "cmpeq.z\0"
-    "all.z\0"
-    "first.z\0"
-    "loaded.z\0"
-    "rdffr\0"
-    "test.z\0"
-    "firstc.z\0"
-    "setffr\0"
-    "ldff1\0"
-    "sri.z\0"
-    "xar.z\0"
-    "ldr.n\0"
-    "str.n\0"
-    "xtl.v\0"
-    "xtn.v\0"
-    "fcvtl.v\0"
-    "fcvtn.v\0"
-    "cmgt.v\0"
-    "cmhi.v\0"
-    "cmpgt.z\0"
-    "cmphi.z\0"
-    "red.z\0"
-    "faddv.z\0"
-    "fmaxv.z\0"
-    "fminv.z\0"
-    "index.z\0"
-    "ldseg.v\0"
-    "stseg.v\0"
-    "ldsegl.v\0"
-    "stsegl.v\0"
-    "ldseg.z\0"
-    "stseg.z\0"
-    "unpk.z\0"
-    "uzp1.z\0"
-    "fmla.v\0"
-    "fmlal.v\0"
-    "fmla.z\0"
-    "mla.z\0"
-    "tsti\0"
-    "tst\0"
-    "csinc\0"
-    "csinv\0"
-    "csneg\0"
-    "sbc\0"
-    "tbz\0"
-    "tbnz\0"
-    "fmovi\0"
-    "adr\0"
-    "br\0"
-    "prfm\0"
-    "mops.cpy\0"
-    "mops.set\0"
-    "atomic.rmw\0"
-    "ldar\0"
-    "stlr\0"
-    "atomic.cas\0"
-    "blr\0"
-    "laf\0"
-    "mov\0"
-    "la\0"
-    "tls\0"
-    "adrp\0"
-    "b\0"
-    "bl\0"
-    "ret\0"
-    "entry\0"
-    "fmov\0"
-    "tail\0"
-    "cfi\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/arm/ops.def"
+    ;
+
+enum EncFmt : u8 { EF_RD_RN = 1,
+                   EF_RD_RN_SZ,
+                   EF_RD_RN_RM,
+                   EF_RD_RN_RM_SZ,
+                   EF_RD_R2_SZ,
+                   EF_RD_RN_RM_SF,
+                   EF_RD_RN_SF,
+                   EF_CSEL,
+                   EF_RD_SZ,
+                   EF_ALU,
+                   EF_MADD,
+                   EF_MOVW,
+                   EF_VFP2,
+                   EF_VFP1,
+                   EF_VSHR,
+                   EF_RAW,
+                   EF_IMM22,
+                   EF_FMOV,
+                   EF_VXTN,
+                   EF_ZCMP,
+                   EF_ZSH,
+                   EF_PAIR,
+                   EF_BFM,
+                   EF_LOGI,
+                   EF_RN0,
+                   EF_RD_RM1,
+                   EF_R320,
+                   EF_R20,
+                   EF_VLONG,
+                   EF_VADDV,
+                   EF_VDUP,
+                   EF_VINS,
+                   EF_ZUNPK,
+                   EF_FRINT,
+                   EF_CMP };
+static constexpr OpRow<u32> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {__VA_ARGS__},
+#include "codegen/arm/ops.def"
+};
+// a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
+static const OpRow<u32>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
 // load/store: unsigned scaled immediate opcode and access size
 static const struct {
@@ -435,12 +176,8 @@ ARM::ARM(bool macos, bool krnl) {
   addRange(RC_FP, V0 + 16, V0 + 31, false, false, 1);
   // NEON vectors spill through the floats' pair too
   setScratch(RC_VEC, V30, V31, 3);
-  static_assert(OP_COUNT <= 512, "armImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits armImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
-      VLDSEG, ZLDSEG, VLDSEGL, VSTSEG, ZSTSEG, VSTSEGL,
-      MOPSCOPY, MOPSSET, ATOMIC_RMW, ATOMIC_CAS, SVC};
-  impOpBits = armImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -515,230 +252,26 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   // RES0: FLAGS (1), RES0+1: P0 (2), RES0+2: P1 (4), RES0+3: FFR
   const u32 FLAGS = RES0, P0 = RES0 + 1, P1 = RES0 + 2, FFR = RES0 + 3;
-  static constexpr SchedTable<OP_COUNT> tbl = {
-      {LSLV, scOp(OC_ALU)},
-      {LSRV, scOp(OC_ALU)},
-      {ASRV, scOp(OC_ALU)},
-      {RORV, scOp(OC_ALU)},
-      {RORVW, scOp(OC_ALU)},
-      {ORRI, scOp(OC_ALU)},
-      {EORI, scOp(OC_ALU)},
-      {UBFM, scOp(OC_ALU)},
-      {SBFM, scOp(OC_ALU)},
-      {EXTR, scOp(OC_ALU)},
-      {REV, scOp(OC_ALU)},
-      {REVW, scOp(OC_ALU)},
-      {REV16W, scOp(OC_ALU)},
-      {RBIT, scOp(OC_ALU)},
-      {CLZ, scOp(OC_ALU)},
-      {MOVZ, scOp(OC_ALU)},
-      {MOVN, scOp(OC_ALU)},
-      {MOVK, scOp(OC_ALU)},
-      {CNTV, scOp(OC_ALU)},
-      {ADDVL, scOp(OC_ALU)},
-      {ADRB, scOp(OC_ALU)},
-      {P_MV, scOp(OC_ALU)},
-      {P_LA, scOp(OC_ALU)},
-      {P_TLS, scOp(OC_ALU)},
-      {P_ADRP, scOp(OC_ALU)},
-      {P_LAF, scOp(OC_ALU)},
-      {BFM, scOp(OC_SHIFT)},
-      {UMULH, scOp(OC_MUL64)},
-      {SMULH, scOp(OC_MUL64)},
-      {CRC32, scOp(OC_MUL)},
-      {CMP, scOp(OC_ALU, 0, 1)},
-      {CMPI, scOp(OC_ALU, 0, 1)},
-      {TST, scOp(OC_ALU, 0, 1)},
-      {TSTI, scOp(OC_ALU, 0, 1)},
-      {CSET, scOp(OC_ALU, 1, 0)},
-      {CSEL, scOp(OC_ALU, 1, 0)},
-      {CSINC, scOp(OC_ALU, 1, 0)},
-      {CSINV, scOp(OC_ALU, 1, 0)},
-      {CSNEG, scOp(OC_ALU, 1, 0)},
-      {SBC, scOp(OC_ALU, 1, 0)},
-      {BCC, scOp(OC_NONE, 1, 0)},
-      {FADD, scOp(OC_FADD)},
-      {FSUB, scOp(OC_FADD)},
-      {FNEG, scOp(OC_FADD)},
-      {FABS, scOp(OC_FADD)},
-      {FRINT, scOp(OC_FADD)},
-      {FCVT, scOp(OC_FADD)},
-      {SCVTF, scOp(OC_FADD)},
-      {UCVTF, scOp(OC_FADD)},
-      {FCVTZS, scOp(OC_FADD)},
-      {FCVTZU, scOp(OC_FADD)},
-      {FMOV_FX, scOp(OC_FADD)},
-      {FMOV_XF, scOp(OC_FADD)},
-      {FMOVI, scOp(OC_FADD)},
-      {P_FMV, scOp(OC_FADD)},
-      {FCMP, scOp(OC_FADD, 0, 1)},
-      {FCSEL, scOp(OC_FADD, 1, 0)},
-      {FMUL, scOp(OC_FMUL)},
-      {FMADD, scOp(OC_FMUL)},
-      {FDIV, scOp(OC_FDIV)},
-      {FSQRT, scOp(OC_FDIV)},
-      {VFDIV, scOp(OC_FDIV)},
-      {VFSQRT, scOp(OC_FDIV)},
-      {VFRINTN, scOp(OC_FADD)},
-      {VFRINTP, scOp(OC_FADD)},
-      {VFRINTM, scOp(OC_FADD)},
-      {VFRINTZ, scOp(OC_FADD)},
-      {VFRINTA, scOp(OC_FADD)},
-      {VADD, scOp(OC_VALU)},
-      {VUQADD, scOp(OC_VALU)},
-      {VURHADD, scOp(OC_VALU)},
-      {VUABD, scOp(OC_VALU)},
-      {VABS, scOp(OC_VALU)},
-      {VSMIN, scOp(OC_VALU)},
-      {VSMAX, scOp(OC_VALU)},
-      {VUMIN, scOp(OC_VALU)},
-      {VUMAX, scOp(OC_VALU)},
-      {VSUB, scOp(OC_VALU)},
-      {VAND, scOp(OC_VALU)},
-      {VORR, scOp(OC_VALU)},
-      {VEOR, scOp(OC_VALU)},
-      {VNOT, scOp(OC_VALU)},
-      {VBSL, scOp(OC_VALU)},
-      {VNEG, scOp(OC_VALU)},
-      {VSSHL, scOp(OC_VALU)},
-      {VUSHL, scOp(OC_VALU)},
-      {VSHL, scOp(OC_VALU)},
-      {VUSHR, scOp(OC_VALU)},
-      {VSSHR, scOp(OC_VALU)},
-      {VSRI, scOp(OC_VALU)},
-      {VUSRA, scOp(OC_VALU)},
-      {VDUPR, scOp(OC_VALU)},
-      {VDUPE, scOp(OC_VALU)},
-      {VZIP1, scOp(OC_VALU)},
-      {VUZP1, scOp(OC_VALU)},
-      {VUZP2, scOp(OC_VALU)},
-      {VUDOT, scOp(OC_VMUL)},
-      {VUADALP, scOp(OC_VALU)},
-      {VUABAL, scOp(OC_VALU)},
-      {VUABAL2, scOp(OC_VALU)},
-      {VREV64, scOp(OC_VALU)},
-      {VREV32, scOp(OC_VALU)},
-      {VREV16, scOp(OC_VALU)},
-      {VEXT, scOp(OC_VALU)},
-      {VCMEQ, scOp(OC_VALU)},
-      {VCMGT, scOp(OC_VALU)},
-      {VCMHI, scOp(OC_VALU)},
-      {VUMINV, scOp(OC_VALU)},
-      {VUMAXV, scOp(OC_VALU)},
-      {VSHRN, scOp(OC_VALU)},
-      {VXTL, scOp(OC_VALU)},
-      {VXTN, scOp(OC_VALU)},
-      {VUQXTN, scOp(OC_VALU)},
-      {VCNT, scOp(OC_VALU)},
-      {VADDV, scOp(OC_VALU)},
-      {VUADDLV, scOp(OC_VALU)},
-      {VADDP, scOp(OC_VALU)},
-      {VUMOV, scOp(OC_VALU)},
-      {VINS, scOp(OC_VALU)},
-      {VADDL, scOp(OC_VALU)},
-      {VADDW, scOp(OC_VALU)},
-      {ZADD, scOp(OC_VALU)},
-      {ZUQADD, scOp(OC_VALU)},
-      {ZSUB, scOp(OC_VALU)},
-      {ZAND, scOp(OC_VALU)},
-      {ZORR, scOp(OC_VALU)},
-      {ZEOR, scOp(OC_VALU)},
-      {ZLSL, scOp(OC_VALU)},
-      {ZLSR, scOp(OC_VALU)},
-      {ZASR, scOp(OC_VALU)},
-      {ZDUPR, scOp(OC_VALU)},
-      {ZDUPE, scOp(OC_VALU)},
-      {ZINDEX, scOp(OC_VALU)},
-      {ZUNPK, scOp(OC_VALU)},
-      {ZUZP1, scOp(OC_VALU)},
-      {ZSRI, scOp(OC_VALU)},
-      {VMUL, scOp(OC_VMUL)},
-      {VMLA, scOp(OC_VMUL)},
-      {VMULL, scOp(OC_VMUL)},
-      {VPMULL, scOp(OC_VMUL)},
-      {VMLAL, scOp(OC_VMUL)},
-      {VFADD, scOp(OC_VFP)},
-      {VFSUB, scOp(OC_VFP)},
-      {VFMUL, scOp(OC_VFP)},
-      {VFMAX, scOp(OC_VFP)},
-      {VFMIN, scOp(OC_VFP)},
-      {VFADDP, scOp(OC_VFP)},
-      {VFCMEQ, scOp(OC_VFP)},
-      {VFCMGT, scOp(OC_VFP)},
-      {VFCMGE, scOp(OC_VFP)},
-      {VFNEG, scOp(OC_VFP)},
-      {VFABS, scOp(OC_VFP)},
-      {VFMLA, scOp(OC_VFP)},
-      {VFMLAL, scOp(OC_VFP)},
-      {VFCVTZS, scOp(OC_VFP)},
-      {VSCVTF, scOp(OC_VFP)},
-      {VFRSQRTE, scOp(OC_VFP)},
-      {VFRSQRTS, scOp(OC_VFP)},
-      {VFRECPE, scOp(OC_VFP)},
-      {VFRECPS, scOp(OC_VFP)},
-      {VFCVTL, scOp(OC_VFP)},
-      {VFCVTN, scOp(OC_VFP)},
-      {ZFADD, scOp(OC_VFP)},
-      {ZFSUB, scOp(OC_VFP)},
-      {ZFMUL, scOp(OC_VFP)},
-      {ZNOT, scOp(OC_VALU, 2, 0)},
-      {ZNEG, scOp(OC_VALU, 2, 0)},
-      {ZABS, scOp(OC_VALU, 2, 0)},
-      {ZRED, scOp(OC_VALU, 2, 0)},
-      {ZFNEG, scOp(OC_VFP, 2, 0)},
-      {ZFABS, scOp(OC_VFP, 2, 0)},
-      {ZFSQRT, scOp(OC_FDIV, 2, 0)},
-      {ZFRINTN, scOp(OC_VFP, 2, 0)},
-      {ZFRINTP, scOp(OC_VFP, 2, 0)},
-      {ZFRINTM, scOp(OC_VFP, 2, 0)},
-      {ZFRINTZ, scOp(OC_VFP, 2, 0)},
-      {ZFRINTA, scOp(OC_VFP, 2, 0)},
-      {ZSCVTFS, scOp(OC_VFP, 2, 0)},
-      {ZSCVTFD, scOp(OC_VFP, 2, 0)},
-      {ZUCVTFD, scOp(OC_VFP, 2, 0)},
-      {ZFCVTZSS, scOp(OC_VFP, 2, 0)},
-      {ZFCVTZSD, scOp(OC_VFP, 2, 0)},
-      {ZFCVTSD, scOp(OC_VFP, 2, 0)},
-      {ZFCVTDS, scOp(OC_VFP, 2, 0)},
-      {ZFCVTHS, scOp(OC_VFP, 2, 0)},
-      {ZFCVTSH, scOp(OC_VFP, 2, 0)},
-      {ZFCMEQ, scOp(OC_VALU, 2, 5)},
-      {ZFCMGT, scOp(OC_VALU, 2, 5)},
-      {ZFCMGE, scOp(OC_VALU, 2, 5)},
-      {ZUDOT, scOp(OC_VMUL)},
-      {ZFMLA, scOp(OC_VFP, 2, 0)},
-      {ZMLA, scOp(OC_VMUL, 2, 0)},
-      {ZFADDV, scOp(OC_VFP, 2, 0)},
-      {ZFMAXV, scOp(OC_VFP, 2, 0)},
-      {ZFMINV, scOp(OC_VFP, 2, 0)},
-      {CNTP, scOp(OC_ALU, 2, 0)},
-      {PTRUE, scOp(OC_VALU, 0, 2)},
-      {ZCMPEQ, scOp(OC_VALU, 2, 5)},
-      {ZCMPGT, scOp(OC_VALU, 2, 5)},
-      {ZCMPHI, scOp(OC_VALU, 2, 5)},
-      {ZALL, scOp(OC_VALU, 2, 5)},
-      {ZFIRST, scOp(OC_VALU, 2, 5)},
-      {ZTEST, scOp(OC_VALU, 2, 5)},
-      {ZFIRSTC, scOp(OC_VALU, 2, 5)},
-  };
-  if (applySched(m, s, tbl.e, OP_COUNT))
+  if (applySched(m, s, row(m.op).sched)) {
+    if (m.op >= LDRB && m.op <= STRHF && (m.aux & 3)) {
+      // update forms (aux 1, 2) read the base after the value (loads) or define it first (stores)
+      s.bytes = 0;
+      s.addr ^= (u8)(3u << s.base++);
+      if (s.load) {
+        s.defCls.push(OC_NONE);
+        s.defCls.push(OC_ALU);
+      }
+    } else if (m.op >= LDPW && m.op <= LDPQ) {
+      s.base = 2;
+      s.addr = 1 << 2;
+    } else if (m.op == VLDN || m.op == VSTN) {
+      s.bytes = (u8)m.aux;
+    } else if (m.op == ZLDFF1) {
+      s.uses.push(FFR);
+      s.defs.push(FFR);
+    }
     return;
-  // update forms (aux 1, 2) read the base after the value (loads) or define it first (stores)
-  auto mem = [&](u8 cls, bool st, u8 bytes, u32 upd = 0) {
-    s.cls = cls;
-    s.load = !st;
-    s.store = st;
-    i8 b = (i8)((st ? 0 : 1) + (upd ? 1 : 0));
-    s.bytes = upd ? 0 : bytes;
-    if (upd && !st) {
-      s.defCls.push(OC_NONE);
-      s.defCls.push(OC_ALU);
-    }
-    if (b < m.nd + m.nu) {
-      s.base = b;
-      s.addr = (u8)(1 << b | (m.index ? 1 << m.index : 0));
-    }
-  };
+  }
   switch (m.op) {
   case ADD:
   case SUB:
@@ -766,55 +299,6 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case MSUB: s.cls = m.aux ? OC_MUL : OC_MUL64; break;
   case SDIV:
   case UDIV: s.cls = m.aux ? OC_DIV : OC_DIV64; break;
-  case LDRB:
-  case LDRSB: mem(OC_LOAD, false, 1, m.aux & 3); break;
-  case LDRH:
-  case LDRSH: mem(OC_LOAD, false, 2, m.aux & 3); break;
-  case LDRW:
-  case LDRSW: mem(OC_LOAD, false, 4, m.aux & 3); break;
-  case LDRX: mem(OC_LOAD, false, 8, m.aux & 3); break;
-  case LDRHF: mem(OC_FLOAD, false, 2, m.aux & 3); break;
-  case LDRS: mem(OC_FLOAD, false, 4, m.aux & 3); break;
-  case LDRD: mem(OC_FLOAD, false, 8, m.aux & 3); break;
-  case LDRQ: mem(OC_FLOAD, false, 16, m.aux & 3); break;
-  case LDPW:
-  case LDPX:
-  case LDPS:
-  case LDPD:
-  case LDPQ: {
-    static const u8 bytes[] = {8, 16, 8, 16, 32};
-    s.cls = m.op <= LDPX ? OC_LOAD : OC_FLOAD;
-    s.load = true;
-    s.bytes = bytes[m.op - LDPW];
-    s.base = 2;
-    s.addr = 1 << 2;
-    break;
-  }
-  case ZLDR: mem(OC_FLOAD, false, 0); break;
-  case STRB: mem(OC_STORE, true, 1, m.aux & 3); break;
-  case STRH:
-  case STRHF: mem(OC_STORE, true, 2, m.aux & 3); break;
-  case STRW:
-  case STRS: mem(OC_STORE, true, 4, m.aux & 3); break;
-  case STRX:
-  case STRD: mem(OC_STORE, true, 8, m.aux & 3); break;
-  case STRQ: mem(OC_STORE, true, 16, m.aux & 3); break;
-  case STPW:
-  case STPX:
-  case STPS:
-  case STPD:
-  case STPQ: {
-    static const u8 bytes[] = {8, 16, 8, 16, 32};
-    s.cls = OC_STORE;
-    s.store = true;
-    s.bytes = bytes[m.op - STPW];
-    s.base = 0;
-    s.addr = 1;
-    break;
-  }
-  case ZSTR: mem(OC_STORE, true, 0); break;
-  case VLDN: mem(OC_FLOAD, false, (u8)m.aux); break;
-  case VSTN: mem(OC_STORE, true, (u8)m.aux); break;
   // structures: [n] in r[0], the lane forms' post-incremented n after d
   case VLDSEG:
   case VSTSEG:
@@ -828,25 +312,15 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
     s.addr = (u8)(1 << m.nd);
     break;
   }
-  case ZLD1:
-  case ZST1:
+  // structures: [n] in r[0], governed by p1 where aux says so
   case ZLDSEG:
-  case ZSTSEG: {
-    bool st = m.op == ZST1 || m.op == ZSTSEG, seg = m.op == ZLDSEG || m.op == ZSTSEG;
-    mem(st ? OC_STORE : OC_FLOAD, st, 0);
-    // structures: [n] in r[0], governed by p1 where aux says so
-    if (seg) {
-      s.base = 0;
-      s.addr = (u8)(1 | (m.index ? 1 << m.index : 0));
-    }
-    s.uses.push(seg && m.aux >> 2 ? P1 : P0);
-    break;
-  }
-  case ZLDFF1:
-    mem(OC_FLOAD, false, 0);
-    s.uses.push(P0);
-    s.uses.push(FFR);
-    s.defs.push(FFR);
+  case ZSTSEG:
+    s.load = m.op == ZLDSEG;
+    s.store = !s.load;
+    s.cls = s.load ? OC_FLOAD : OC_STORE;
+    s.base = 0;
+    s.addr = (u8)(1 | (m.index ? 1 << m.index : 0));
+    s.uses.push(m.aux >> 2 ? P1 : P0);
     break;
   case PRFM:
     s.cls = OC_LOAD;
@@ -877,6 +351,11 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case ATOMIC_CAS: s.defs.push(FLAGS); break;
   default: break;
   }
+}
+
+// mov and movk chains, addresses, float constants, vector splats and length
+bool ARM::invariant(const MInst& m) {
+  return row(m.op).flags & OF_INV || (m.op == ORRI && !m.nu) || (m.op == LDRD && (m.aux & 4)) || (m.op == ADDI && (m.flags & MF_FRAME));
 }
 
 MInst ARM::spillLoad(u32 reg, u32 slot, u8 cls) {
@@ -1574,281 +1053,10 @@ struct A64Emitter : Emitter {
     }
   }
 
-  enum : u8 {
-    EF_NONE = 0,
-    EF_RD_RN,
-    EF_RD_RN_SZ,
-    EF_RD_RN_RM,
-    EF_RD_RN_RM_SZ,
-    EF_RD_R2_SZ,
-    EF_RD_RN_RM_SF,
-    EF_RD_RN_SF,
-    EF_CSEL,
-    EF_RD_SZ,
-    EF_ALU,
-    EF_MADD,
-    EF_MOVW,
-    EF_VFP2,
-    EF_VFP1,
-    EF_VSHR,
-    EF_RAW,
-    EF_IMM22,
-    EF_FMOV,
-    EF_VXTN,
-    EF_ZCMP,
-    EF_ZSH,
-    EF_PAIR,
-    EF_BFM,
-    EF_LOGI,
-    EF_RN0,
-    EF_RD_RM1,
-    EF_R320,
-    EF_R20,
-    EF_VLONG,
-    EF_VADDV,
-    EF_VDUP,
-    EF_VINS,
-    EF_ZUNPK,
-    EF_FRINT,
-    EF_CMP,
-  };
-
   void encode(const MInst& m, u8 reach, i64 here) override {
-    static constexpr EncTable<OP_COUNT> encTab = {
-        {ADD, 0x8B000000, EF_ALU},
-        {SUB, 0xCB000000, EF_ALU},
-        {AND, 0x8A000000, EF_ALU},
-        {ORR, 0xAA000000, EF_ALU},
-        {EOR, 0xCA000000, EF_ALU},
-        {ORN, 0xAA200000, EF_ALU},
-        {BIC, 0x8A200000, EF_ALU},
-        {EON, 0xCA200000, EF_ALU},
-        {ADDLSL, 0x8B000000, EF_ALU},
-        {MADD, 0x9B000000, EF_MADD},
-        {MSUB, 0x9B008000, EF_MADD},
-        {MOVZ, 0xD2800000, EF_MOVW},
-        {MOVN, 0x92800000, EF_MOVW},
-        {MOVK, 0xF2800000, EF_MOVW},
-        {MUL, 0x9B007C00, EF_RD_RN_RM_SF},
-        {SDIV, 0x9AC00C00, EF_RD_RN_RM_SF},
-        {UDIV, 0x9AC00800, EF_RD_RN_RM_SF},
-        {LSLV, 0x9AC02000, EF_RD_RN_RM_SF},
-        {LSRV, 0x9AC02400, EF_RD_RN_RM_SF},
-        {ASRV, 0x9AC02800, EF_RD_RN_RM_SF},
-        {RORV, 0x9AC02C00, EF_RD_RN_RM_SF},
-        {RORVW, 0x1AC02C00, EF_RD_RN_RM_SF},
-        {SBC, 0xDA000000, EF_RD_RN_RM_SF},
-        {UMULH, 0x9BC07C00, EF_RD_RN_RM},
-        {SMULH, 0x9B407C00, EF_RD_RN_RM},
-        {REV, 0xDAC00C00, EF_RD_RN},
-        {REVW, 0x5AC00800, EF_RD_RN},
-        {REV16W, 0x5AC00400, EF_RD_RN},
-        {RBIT, 0xDAC00000, EF_RD_RN_SF},
-        {CLZ, 0xDAC01000, EF_RD_RN_SF},
-        {VCNT, 0x0E205800, EF_RD_RN},
-        {VUADDLV, 0x6E303800, EF_RD_RN_SZ},
-        {VADDP, 0x5EF1B800, EF_RD_RN},
-        {VPMULL, 0x0EE0E000, EF_RD_RN_RM},
-        {CSEL, 0x9A800000, EF_CSEL},
-        {CSINC, 0x9A800400, EF_CSEL},
-        {CSINV, 0xDA800000, EF_CSEL},
-        {CSNEG, 0xDA800400, EF_CSEL},
-        {VADD, 0x4E208400, EF_RD_RN_RM_SZ},
-        {VSUB, 0x6E208400, EF_RD_RN_RM_SZ},
-        {VMUL, 0x4E209C00, EF_RD_RN_RM_SZ},
-        {VAND, 0x4E201C00, EF_RD_RN_RM},
-        {VORR, 0x4EA01C00, EF_RD_RN_RM},
-        {VEOR, 0x6E201C00, EF_RD_RN_RM},
-        {VUQADD, 0x6E200C00, EF_RD_RN_RM_SZ},
-        {VURHADD, 0x6E201400, EF_RD_RN_RM_SZ},
-        {VUABD, 0x6E207400, EF_RD_RN_RM_SZ},
-        {VABS, 0x4E20B800, EF_RD_RN_SZ},
-        {VSMIN, 0x4E206C00, EF_RD_RN_RM_SZ},
-        {VSMAX, 0x4E206400, EF_RD_RN_RM_SZ},
-        {VUMIN, 0x6E206C00, EF_RD_RN_RM_SZ},
-        {VUMAX, 0x6E206400, EF_RD_RN_RM_SZ},
-        {VNOT, 0x6E205800, EF_RD_RN},
-        {VNEG, 0x6E20B800, EF_RD_RN_SZ},
-        {VFCVTZS, 0x4EA1B800, EF_RD_RN},
-        {VSCVTF, 0x4E21D800, EF_RD_RN},
-        {VFRSQRTE, 0x6EA1D800, EF_RD_RN},
-        {VFRSQRTS, 0x4EA0FC00, EF_RD_RN_RM},
-        {VFRECPE, 0x4EA1D800, EF_RD_RN},
-        {VFRECPS, 0x4E20FC00, EF_RD_RN_RM},
-        {VZIP1, 0x4E003800, EF_RD_RN_RM_SZ},
-        {VUZP1, 0x4E001800, EF_RD_RN_RM_SZ},
-        {VUZP2, 0x4E005800, EF_RD_RN_RM_SZ},
-        {VUDOT, 0x6E809400, EF_R320},
-        // uadalp v.8h, v.16b; uabal(2) v.8h, v.8b (16b): bytes into halfwords
-        {VUADALP, 0x6E206800, EF_R20},
-        {VUABAL, 0x2E205000, EF_R320},
-        {VUABAL2, 0x6E205000, EF_R320},
-        {VREV64, 0x4E200800, EF_RD_RN_SZ},
-        {VREV32, 0x6E200800, EF_RD_RN_SZ},
-        {VREV16, 0x4E201800, EF_RD_RN_SZ},
-        {VCMEQ, 0x6E208C00, EF_RD_RN_RM_SZ},
-        {VCMGT, 0x4E203400, EF_RD_RN_RM_SZ},
-        {VCMHI, 0x6E203400, EF_RD_RN_RM_SZ},
-        {VUMINV, 0x6E31A800, EF_RD_RN},
-        {VUMAXV, 0x6E30A800, EF_RD_RN_SZ},
-        {VFADD, 0x4E20D400, EF_VFP2},
-        {VFSUB, 0x4EA0D400, EF_VFP2},
-        {VFMUL, 0x6E20DC00, EF_VFP2},
-        {VFDIV, 0x6E20FC00, EF_VFP2},
-        // fmaxnm, fminnm: a NaN yields the other operand
-        {VFMAX, 0x4E20C400, EF_VFP2},
-        {VFMIN, 0x4EA0C400, EF_VFP2},
-        {VFADDP, 0x6E20D400, EF_VFP2},
-        {VFCMEQ, 0x4E20E400, EF_VFP2},
-        {VFCMGT, 0x6EA0E400, EF_VFP2},
-        {VFCMGE, 0x6E20E400, EF_VFP2},
-        {VFNEG, 0x6EA0F800, EF_VFP1},
-        {VFABS, 0x4EA0F800, EF_VFP1},
-        {VFSQRT, 0x6EA1F800, EF_VFP1},
-        {VFRINTN, 0x4E218800, EF_VFP1},
-        {VFRINTP, 0x4EA18800, EF_VFP1},
-        {VFRINTM, 0x4E219800, EF_VFP1},
-        {VFRINTZ, 0x4EA19800, EF_VFP1},
-        {VFRINTA, 0x6E218800, EF_VFP1},
-        {VUSHR, 0x6F000400, EF_VSHR},
-        {VSSHR, 0x4F000400, EF_VSHR},
-        {VSRI, 0x6F004400, EF_VSHR},
-        {VUSRA, 0x6F001400, EF_VSHR},
-        {VXTN, 0x0E212800, EF_VXTN},
-        {VUQXTN, 0x2E214800, EF_VXTN},
-        {VFCVTN, 0x0E216800, EF_VXTN},
-        {CNTV, 0x0420E3E0, EF_RD_SZ},
-        {CNTP, 0x25208000, EF_RD_SZ},
-        {PTRUE, 0x2518E3E0, EF_IMM22},
-        {ZRDFFR, 0x2518F000, EF_RAW},
-        {SETFFR, 0x252C9000, EF_RAW},
-        {ZCMPGT, 0x24008011, EF_ZCMP},
-        {ZCMPHI, 0x24000011, EF_ZCMP},
-        {ZCMPEQ, 0x2400A001, EF_ZCMP},
-        {ZLSL, 0x04209C00, EF_ZSH},
-        {ZLSR, 0x04209400, EF_ZSH},
-        {ZASR, 0x04209000, EF_ZSH},
-        {ZSRI, 0x4500F000, EF_ZSH},
-        {ZXAR, 0x04203400, EF_ZSH},
-        {ZINDEX, 0x04214400, EF_RD_RN_SZ},
-        {ZFADDV, 0x65002000, EF_RD_RN_SZ},
-        {ZFMAXV, 0x65062000, EF_RD_RN_SZ},
-        {ZFMINV, 0x65072000, EF_RD_RN_SZ},
-        {ZADD, 0x04200000, EF_RD_RN_RM_SZ},
-        {ZSUB, 0x04200400, EF_RD_RN_RM_SZ},
-        {ZAND, 0x04203000, EF_RD_RN_RM},
-        {ZORR, 0x04603000, EF_RD_RN_RM},
-        {ZEOR, 0x04A03000, EF_RD_RN_RM},
-        {ZFADD, 0x65000000, EF_RD_RN_RM_SZ},
-        {ZFSUB, 0x65000400, EF_RD_RN_RM_SZ},
-        {ZFMUL, 0x65000800, EF_RD_RN_RM_SZ},
-        {ZUQADD, 0x04201400, EF_RD_RN_RM_SZ},
-        {ZABS, 0x0416A000, EF_RD_RN_SZ},
-        {ZSMIN, 0x040A0000, EF_RD_R2_SZ},
-        {ZSMAX, 0x04080000, EF_RD_R2_SZ},
-        {ZUMIN, 0x040B0000, EF_RD_R2_SZ},
-        {ZUMAX, 0x04090000, EF_RD_R2_SZ},
-        {ZNOT, 0x041EA000, EF_RD_RN_SZ},
-        {ZNEG, 0x0417A000, EF_RD_RN_SZ},
-        {ZFNEG, 0x041DA000, EF_RD_RN_SZ},
-        {ZFABS, 0x041CA000, EF_RD_RN_SZ},
-        {ZFSQRT, 0x650DA000, EF_RD_RN_SZ},
-        {ZFRINTN, 0x6500A000, EF_RD_RN_SZ},
-        {ZFRINTP, 0x6501A000, EF_RD_RN_SZ},
-        {ZFRINTM, 0x6502A000, EF_RD_RN_SZ},
-        {ZFRINTZ, 0x6503A000, EF_RD_RN_SZ},
-        {ZFRINTA, 0x6504A000, EF_RD_RN_SZ},
-        {ZSCVTFS, 0x6594A000, EF_RD_RN_SZ},
-        {ZSCVTFD, 0x65D6A000, EF_RD_RN_SZ},
-        {ZUCVTFD, 0x65D7A000, EF_RD_RN_SZ},
-        {ZFCVTZSS, 0x659CA000, EF_RD_RN_SZ},
-        {ZFCVTZSD, 0x65DEA000, EF_RD_RN_SZ},
-        {ZFCVTSD, 0x65CBA000, EF_RD_RN_SZ},
-        {ZFCVTDS, 0x65CAA000, EF_RD_RN_SZ},
-        {ZFCVTHS, 0x6589A000, EF_RD_RN_SZ},
-        {ZFCVTSH, 0x6588A000, EF_RD_RN_SZ},
-        {ZFMIN, 0x65078000, EF_RD_R2_SZ},
-        {ZFMAX, 0x65068000, EF_RD_R2_SZ},
-        {ZFCMEQ, 0x65006001, EF_ZCMP},
-        {ZFCMGT, 0x65004011, EF_ZCMP},
-        {ZFCMGE, 0x65004001, EF_ZCMP},
-        {ZUABD, 0x040D0000, EF_RD_R2_SZ},
-        {ZURHADD, 0x44158000, EF_RD_R2_SZ},
-        {ZUMULH, 0x04130000, EF_RD_R2_SZ},
-        {ZUDOT, 0x44800400, EF_R320},
-        {VSSHL, 0x4E204400, EF_RD_RN_RM_SZ},
-        {VUSHL, 0x6E204400, EF_RD_RN_RM_SZ},
-        {ZLSLR, 0x04138000, EF_RD_R2_SZ},
-        {ZLSRR, 0x04118000, EF_RD_R2_SZ},
-        {ZASRR, 0x04108000, EF_RD_R2_SZ},
-        {ZMUL, 0x04100000, EF_RD_R2_SZ},
-        {ZFDIV, 0x658D8000, EF_RD_R2_SZ},
-        {MOVPRFX, 0x0420BC00, EF_RD_RN},
-        {ZDUPR, 0x05203800, EF_RD_RN_SZ},
-        {FADD, 0x1E202800, EF_RD_RN_RM_SZ},
-        {FSUB, 0x1E203800, EF_RD_RN_RM_SZ},
-        {FMUL, 0x1E200800, EF_RD_RN_RM_SZ},
-        {FDIV, 0x1E201800, EF_RD_RN_RM_SZ},
-        {FNEG, 0x1E214000, EF_RD_RN_SZ},
-        {FSQRT, 0x1E21C000, EF_RD_RN_SZ},
-        {FABS, 0x1E20C000, EF_RD_RN_SZ},
-        {SCVTF, 0x9E220000, EF_RD_RN_SZ},
-        {UCVTF, 0x9E230000, EF_RD_RN_SZ},
-        {FCVTZS, 0x9E380000, EF_RD_RN_SZ},
-        {FCVTZU, 0x9E390000, EF_RD_RN_SZ},
-        {FMOV_FX, 0x1E270000, EF_FMOV},
-        {FMOV_XF, 0x1E260000, EF_FMOV},
-        {P_FMV, 0x1E604000, EF_RD_RN},
-        {P_RET, 0xD65F03C0, EF_RAW},
-        {P_CALLR, 0xD63F0000, EF_RN0},
-        {BRR, 0xD61F0000, EF_RN0},
-        {P_MV, 0xAA0003E0, EF_RD_RM1},
-        {ANDI, 0x92000000, EF_LOGI},
-        {ORRI, 0xB2000000, EF_LOGI},
-        {EORI, 0xD2000000, EF_LOGI},
-        {TSTI, 0xF200001F, EF_LOGI},
-        {UBFM, 0xD3400000, EF_BFM},
-        {SBFM, 0x93400000, EF_BFM},
-        {BFM, 0xB3400000, EF_BFM},
-        {LDPW, 0x29400000, EF_PAIR},
-        {LDPX, 0xA9400000, EF_PAIR},
-        {LDPS, 0x2D400000, EF_PAIR},
-        {LDPD, 0x6D400000, EF_PAIR},
-        {LDPQ, 0xAD400000, EF_PAIR},
-        {STPW, 0x29000000, EF_PAIR},
-        {STPX, 0xA9000000, EF_PAIR},
-        {STPS, 0x2D000000, EF_PAIR},
-        {STPD, 0x6D000000, EF_PAIR},
-        {STPQ, 0xAD000000, EF_PAIR},
-        {VSHL, 0x4F005400, EF_VSHR},
-        {VBSL, 0x6E601C00, EF_R320},
-        {VMLA, 0x4E209400, EF_R320},
-        {ZMLA, 0x04004000, EF_R320},
-        {VMULL, 0x0E20C000, EF_VLONG},
-        {VMLAL, 0x0E208000, EF_VLONG},
-        {VADDL, 0x0E200000, EF_VLONG},
-        {VADDW, 0x0E201000, EF_VLONG},
-        {VADDV, 0x0E31B800, EF_VADDV},
-        {VFCVTL, 0x0E217800, EF_VADDV},
-        {VDUPR, 0x4E000C00, EF_VDUP},
-        {VDUPE, 0x4E000400, EF_VDUP},
-        {VUMOV, 0x0E003C00, EF_VDUP},
-        {VINS, 0x4E181C00, EF_VINS},
-        {ZUNPK, 0x05323800, EF_ZUNPK},
-        {ZUZP1, 0x05206800, EF_ZUNPK},
-        {ZRED, 0x04012000, EF_ZUNPK},
-        {FRINT, 0x1E204000, EF_FRINT},
-        {FCVT, 0x1E224000, EF_FRINT},
-        {CSET, 0x9A9F07E0, EF_CSEL},
-        {FCSEL, 0x1E200C00, EF_CSEL},
-        {CMP, 0xEB00001F, EF_CMP},
-        {TST, 0xEA00001F, EF_CMP},
-        {FCMP, 0x1E202000, EF_CMP},
-        {VEXT, 0x6E000000, EF_RD_RN_RM},
-    };
-    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
-      u32 w = encTab.base[m.op];
-      switch (encTab.fmt[m.op]) {
+    if (m.op < OP_COUNT && ops[m.op].fmt) {
+      u32 w = ops[m.op].base;
+      switch (ops[m.op].fmt) {
       case EF_RD_RN: w |= E(m.r[1]) << 5 | E(m.r[0]); break;
       case EF_RD_RN_SZ: w |= (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0]); break;
       case EF_RD_RN_RM:
