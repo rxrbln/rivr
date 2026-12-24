@@ -2248,16 +2248,9 @@ bool Opt::simplifyInst(Inst* i) {
         changed = true;
         return true;
       }
-      // (x - y) + y -> x, x + (-y) -> x - y
       if (i->ty == IT_W) {
-        if (a->op == Op::Sub && a->ty == IT_W && a->args[1] == b) {
-          replace(i, a->args[0]);
+        if (foldLinear(i))
           return true;
-        }
-        if (b->op == Op::Sub && b->ty == IT_W && b->args[1] == a) {
-          replace(i, b->args[0]);
-          return true;
-        }
         // disjoint fields
         if (a->op == Op::And && b->op == Op::And && isC(a->args[1]) && isC(b->args[1]) && !(a->args[1]->imm & b->args[1]->imm))
           return mutate2(i, Op::Or, a, b);
@@ -2276,59 +2269,14 @@ bool Opt::simplifyInst(Inst* i) {
             return mutate2(i, Op::ShrA, opBefore(i, Op::Shl, x, n), n);
           }
         }
-        // Fold multi-term shift-add chains of one base (e.g. FNV-1a: h + (h<<1) + (h<<4) + ...) into Mul.
-        if (M.features & FT_MUL) {
-          Inst* base = nullptr;
-          u64 coeff = 0;
-          u32 terms = 0;
-          bool ok = true, hasMul = false;
-          auto collect = [&](auto&& self, Inst* x, u64 scale, u32 d) -> void {
-            if (!ok || d > 8) {
-              ok = false;
-              return;
-            }
-            if (x->op == Op::Add && x->ty == IT_W) {
-              self(self, x->args[0], scale, d + 1);
-              self(self, x->args[1], scale, d + 1);
-              return;
-            }
-            if (x->op == Op::Sub && x->ty == IT_W) {
-              self(self, x->args[0], scale, d + 1);
-              self(self, x->args[1], 0 - scale, d + 1);
-              return;
-            }
-            if (x->op == Op::Shl && x->ty == IT_W && isC(x->args[1])) {
-              u64 sh = (u64)x->args[1]->imm;
-              if (sh < W) {
-                self(self, x->args[0], scale << sh, d + 1);
-                return;
-              }
-            }
-            if (x->op == Op::Mul && x->ty == IT_W && isC(x->args[1])) {
-              hasMul = true;
-              self(self, x->args[0], scale * (u64)x->args[1]->imm, d + 1);
-              return;
-            }
-            if (!base)
-              base = x;
-            else if (base != x) {
-              ok = false;
-              return;
-            }
-            coeff += scale;
-            terms++;
-          };
-          collect(collect, i, 1, 0);
-          u64 c = coeff & wmask;
-          if (ok && base && (terms >= 4 || (hasMul && terms >= 2)) && c && (c & (c - 1)) != 0)
-            return mutate2K(i, Op::Mul, base, canonW((i64)c, W));
-        }
       }
       break;
     case Op::Sub:
       if (!intScalar)
         break;
       if (i->ty == IT_W) {
+        if (foldLinear(i))
+          return true;
         // a - (x + c) -> (a - x) + -c when a - x is already computed before i in the block
         if (b->op == Op::Add && b->ty == IT_W && isC(b->args[1])) {
           Inst* sx = b->args[0];
@@ -2355,17 +2303,6 @@ bool Opt::simplifyInst(Inst* i) {
           Inst* n = entryConst(f, i, b->imm - 1, IT_W);  // may move i
           n = insertAt(i->bb, indexOf(i->bb, i), Op::Xor, IT_W, i->loc, b, n);
           return mutate2K(i, Op::Add, n, canonW((i64)((u64)a->imm - (u64)b->imm + 1), W));
-        }
-        // (x + y) - y -> x, (y + x) - y -> x
-        if (a->op == Op::Add && a->ty == IT_W) {
-          if (a->args[1] == b) {
-            replace(i, a->args[0]);
-            return true;
-          }
-          if (a->args[0] == b) {
-            replace(i, a->args[1]);
-            return true;
-          }
         }
         // x - ((x >> k) << k) -> x & ((1 << k) - 1)
         if (b->op == Op::Shl && b->ty == IT_W && isC(b->args[1])) {
@@ -2681,6 +2618,78 @@ bool Opt::simplifyInst(Inst* i) {
   if (i->op == Op::Phi)
     return simplifyPhi(i);
   return false;
+}
+
+// A sum's leaves with their multiples, equal ones combined (Briggs and
+// Cooper, "Effective partial redundancy elimination", PLDI 1994): of one
+// value at most, x * k + c, where that takes fewer operations than the sum
+RIVR_NOINLINE bool Opt::foldLinear(Inst* i) {
+  static constexpr u32 maxNodes = 32;
+  u32 W = M.wordBits, nodes = 0, leaves = 0, own = 0;
+  struct Term {
+    Inst* x;
+    u64 k;
+  };
+  SmallVec<Term, 4> terms;
+  u64 c = 0;
+  // own: the operations only this sum uses
+  auto walk = [&](auto&& self, Inst* x, u64 k, bool mine) -> bool {
+    if (++nodes > maxNodes)
+      return false;
+    if (isC(x)) {
+      c += k * (u64)x->imm;
+      return true;
+    }
+    mine = mine && (x == i || irRealUsers(x, 2) == 1);
+    bool one = (x->op == Op::Shl || x->op == Op::Mul) && isC(x->args[1]);
+    if (x->ty == IT_W && (x->op == Op::Add || x->op == Op::Sub || (one && (x->op == Op::Mul || (u64)x->args[1]->imm < W)))) {
+      own += mine;
+      if (one)
+        return self(self, x->args[0], x->op == Op::Mul ? k * (u64)x->args[1]->imm : k << x->args[1]->imm, mine);
+      return self(self, x->args[0], k, mine) && self(self, x->args[1], x->op == Op::Sub ? 0 - k : k, mine);
+    }
+    leaves++;
+    for (Term& t : terms)
+      if (t.x == x) {
+        t.k += k;
+        return true;
+      }
+    terms.push({x, k});
+    return true;
+  };
+  if (!walk(walk, i, 1, true))
+    return false;
+  Term r{nullptr, 0};
+  for (const Term& t : terms)
+    if (t.k & wmask()) {
+      if (r.x)
+        return false;
+      r = {t.x, t.k & wmask()};
+    }
+  if (leaves < 2 && own < 3)
+    return false;
+  c = (u64)canonW((i64)(c & wmask()), W);
+  if (!r.x) {
+    toConst(i, (i64)c, IT_W);
+    return true;
+  }
+  bool shift = isPow2(r.k);
+  u32 cost = (r.k != 1 ? shift ? 1 : 3 : 0) + (c != 0);
+  if (cost >= own || (!shift && !(M.features & FT_MUL)))
+    return false;
+  if (!cost) {
+    replace(i, r.x);
+    return true;
+  }
+  Inst* x = r.x;
+  if (r.k != 1) {
+    Op op = shift ? Op::Shl : Op::Mul;
+    i64 k = shift ? (i64)log2u(r.k) : canonW((i64)r.k, W);
+    if (!c)
+      return mutate2K(i, op, x, k);
+    x = opBefore(i, op, x, wordBefore(i, (u64)k));
+  }
+  return mutate2K(i, Op::Add, x, (i64)c);
 }
 
 static inline bool simplifiableOp(Op op) {

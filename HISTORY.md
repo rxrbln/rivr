@@ -731,6 +731,13 @@ Working end to end on all targets:
   forwarding or the scalar fixpoint) is one value instead of a sequence
   written out at 25 places. The same code at every level (`-O1`, `-O2`,
   `-O3`, `-Os`) on x86-64 and `ppc`.
+- `Opt::foldLinear` takes a sum apart into its leaves and their multiples and
+  combines equal ones (Briggs and Cooper, PLDI 1994, as reassociation): a sum
+  that is one value's multiple and a constant is rebuilt where that takes
+  fewer operations (`x - (x - y)`, `(x + 5) * 4 - 20`, FNV-1a's shifts and
+  adds as one product). It replaces the rules for two terms and the one for
+  a single value's shifts. bzip2 and zstd `.text` -0.1% and -0.03%, zstd `-3`
+  executes 0.3% less (`tests/opt/linear.rv`).
 - `Opt::simplify` looks at what changed: the functions that change an
   instruction's operands or users mark it (`Inst::touched`), as do changed
   known widths, and a call runs the rules over the marked instructions,

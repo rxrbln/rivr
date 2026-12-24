@@ -1,0 +1,14 @@
+// exit: 113
+// sums of multiples that are one value's multiple and a constant: equal
+// terms cancel (a, c, d, g), constants meet (b, k), a multiplier found (e)
+// ir-count: 0 sub
+// ir-count: 1 mul
+// ir-count: 2 shl
+pub fn i64 a(i64 x, i64 y) return x - (x - y);
+pub fn i64 b(i64 x) return (x + 5) * 4 - 20;
+pub fn i64 c(i64 x, i64 y) return (x + y) - y;
+pub fn i64 d(i64 x, i64 y) return (x - y) + y;
+pub fn i64 e(i64 h) return h + (h << 1) + (h << 4) + (h << 5) + (h << 7) + (h << 8) + (h << 40);
+pub fn i64 g(i64 x, i64 y) return (x * 2 + y + 3) - (y + x) - (x + 3);
+pub fn i64 k(i64 x) return (x + 4) * 8 + 2;
+fn isize main() return (a(3, 4) + b(1) + c(5, 6) + d(7, 8) + g(1, 2) + k(1) + (e(1) & 63)) as isize;

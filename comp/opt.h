@@ -161,6 +161,7 @@ struct Opt : OptEpochs {
   RIVR_NOINLINE bool mutate2(Inst* i, Op op, Inst* a, Inst* b);
   RIVR_NOINLINE bool mutate2K(Inst* i, Op op, Inst* a, i64 k, u8 ty = IT_W);
   RIVR_NOINLINE bool toUnary(Inst* i, Op op, Inst* a);
+  bool foldLinear(Inst* i);
   RIVR_NOINLINE bool simplifySelect(Inst* i);
   RIVR_NOINLINE bool simplifyPhi(Inst* i);
   RIVR_NOINLINE bool chosenExtended(Inst* i);
