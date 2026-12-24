@@ -113,26 +113,21 @@ Expr* CParser::unary(Tok op, Expr* e, const Loc& l) {
   if (Type* ce = complexElemOf(e->ty)) {
     if (op == T_BANG)
       return cast(mkBin(T_EQ, isTrue(e), num(0, types.tbool, l), types.tbool, l), cxx ? types.tbool : types.ti32);
-    Vec<Stmt*> ss;
-    Var* tv = newVar(0, e->ty->unqual(), l);
-    tv->mem = true;
-    ss.push(let(tv, rv(e), l));
-    Expr* re = field(nameOf(tv, l), ce, 0, l);
-    Expr* im = field(nameOf(tv, l), ce, ce->size(), l);
-    if (op == T_MINUS) {
-      re = unary(T_MINUS, re, l);
-      im = unary(T_MINUS, im, l);
-    } else if (op == T_TILDE) {
-      im = unary(T_MINUS, im, l);
-    } else {
+    if (op != T_MINUS && op != T_TILDE)
       cError(l, "invalid operand %s", tn(e->ty));
+    Vec<Stmt*> ss;
+    Expr *re, *im;
+    if (!complexConst(e, ce, re, im)) {
+      Var* tv = newVar(0, e->ty->unqual(), l);
+      tv->mem = true;
+      ss.push(let(tv, rv(e), l));
+      re = field(nameOf(tv, l), ce, 0, l);
+      im = field(nameOf(tv, l), ce, ce->size(), l);
     }
-    Var* rv_ = newVar(0, e->ty->unqual(), l);
-    rv_->mem = true;
-    ss.push(let(rv_, nullptr, l));
-    ss.push(store(field(nameOf(rv_, l), ce, 0, l), re));
-    ss.push(store(field(nameOf(rv_, l), ce, ce->size(), l), im));
-    return seq(ss, nameOf(rv_, l));
+    if (op == T_MINUS)
+      re = unary(T_MINUS, re, l);
+    im = unary(T_MINUS, im, l);
+    return complexOf(e->ty->plain(), re, im, ss, l);
   }
   e = op == T_BANG ? isTrue(e) : promote(e);
   if (op != T_BANG && (!e->ty->isNum() || e->ty->ed || (op == T_TILDE && e->ty->isFloat())))
@@ -856,7 +851,7 @@ Expr* CParser::unaryExpr() {
     at++;
     Expr* e = unaryExpr();
     if (Type* ce = complexElemOf(e->ty))
-      return field(e, ce, isImag ? ce->size() : 0, l);
+      return complexPart(e, ce, isImag, l);
     if (!isImag)
       return e;
     Expr* zero_ = zero(e->ty->plain(), l);

@@ -2212,6 +2212,8 @@ struct CParser : ConstHooks {
       return e;
     if (wideOf(e->ty))
       return fromWide(e, types.tbool);
+    if (complexElemOf(e->ty))
+      return isTrue(complexBinary(T_NE, e, num(0, types.ti32, e->loc), e->loc));
     if (cxx && findMemberPtr(e->ty))
       return unary(T_BANG, cxxMemberPtrEq(e, zero(e->ty, e->loc), e->loc), e->loc);
     if (cxx && e->ty->ed)
@@ -2602,12 +2604,39 @@ struct CParser : ConstHooks {
     return t->kind == Type::Struct && t->sd ? ((CStruct*)t->sd)->complexElem : nullptr;
   }
   Type* complexType(Type* elem, const Loc& l);
+  // the parts of a constant e as te, those of a real one with 0
+  bool complexConst(Expr* e, Type* te, Expr*& re, Expr*& im) {
+    bool lit = e->k == EK::StructLit && complexElemOf(e->ty);
+    re = lit ? e->args[0] : e;
+    im = lit ? e->args[1] : zero(te, e->loc);
+    auto cnst = [](Expr* x) { return x->k == EK::Int || x->k == EK::Float; };
+    if (!cnst(re) || !cnst(im))
+      return false;
+    re = cast(re, te);
+    im = cast(im, te);
+    return cnst(re) && cnst(im);
+  }
+  Expr* complexPart(Expr* e, Type* ce, bool im, const Loc& l) {
+    return e->k == EK::StructLit && !hasEffects(e) ? e->args[im] : field(e, ce, im ? ce->size() : 0, l);
+  }
+  // after ss, whose variables re and im may use
+  Expr* complexOf(Type* ct, Expr* re, Expr* im, Vec<Stmt*>& ss, const Loc& l) {
+    Type* te = complexElemOf(ct);
+    Vec<Expr*> parts;
+    parts.push(cast(re, te));
+    parts.push(cast(im, te));
+    Expr* lit = mk(EK::StructLit, ct, l);
+    lit->args = A.slice(parts);
+    return ss.n ? seq(ss, lit) : lit;
+  }
   Expr* makeComplex(Expr* e, Type* ct, Type* te, const Loc& l) {
     e = rv(e);
     if (e->ty->plain() == ct)
       return e;
     Vec<Stmt*> ss;
-    Expr *re = nullptr, *im = nullptr;
+    Expr *re, *im;
+    if (complexConst(e, te, re, im))
+      return complexOf(ct, re, im, ss, l);
     if (Type* fe = complexElemOf(e->ty)) {
       Var* tv = newVar(0, e->ty->unqual(), l);
       tv->mem = true;
@@ -2616,14 +2645,9 @@ struct CParser : ConstHooks {
       im = cast(field(nameOf(tv, l), fe, fe->size(), l), te);
     } else {
       re = cast(e, te);
-      im = te->isFloat() ? fnum(Real(), te, l) : num(0, te, l);
+      im = zero(te, l);
     }
-    Var* rv_ = newVar(0, ct, l);
-    rv_->mem = true;
-    ss.push(let(rv_, nullptr, l));
-    ss.push(store(field(nameOf(rv_, l), te, 0, l), re));
-    ss.push(store(field(nameOf(rv_, l), te, te->size(), l), im));
-    return seq(ss, nameOf(rv_, l));
+    return complexOf(ct, re, im, ss, l);
   }
   Expr* complexBinary(Tok op, Expr* a, Expr* b, const Loc& l);
   // builtins.cc

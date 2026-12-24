@@ -8119,6 +8119,16 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   (`-Wcompare-distinct-pointer-types`, also `int*` with `unsigned*`).
   `return;` in a function with a result warns (`-Wreturn-mismatch`) and
   returns zero.
+- Imaginary constants (`1.0i`, `2.0fj`, `3li`, GNU C; `front/c/parse.cc`
+  `number`): a complex value with a real part of 0, in C++ where no literal
+  operator of the name is visible. Constant complex values are struct
+  literals (`complexConst`, `complexOf`), so arithmetic on them folds and
+  they initialize static objects. An operation of a real and a complex
+  operand works on the parts there are (C11 G.5.1): `inf * 1.0i` has no
+  NaN, and a product has two multiplications instead of four. Fixed with
+  it: an element of `_Complex` arrays and members took two real
+  initializers as its parts, a call converted to `_Bool` ran twice, and a
+  floating literal operator was ambiguous beside an integer one.
 
 ## Building and testing
 

@@ -2440,9 +2440,9 @@ Expr* CParser::converted(Expr* e, Type* want, bool expl) {
     return makeComplex(e, t, te, e->loc);
   if (Type* fe = complexElemOf(f)) {
     if (t->kind == Type::Bool)
-      return mkBin(T_OROR, isTrue(field(e, fe, 0, e->loc)), isTrue(field(e, fe, fe->size(), e->loc)), types.tbool, e->loc);
+      return isTrue(e);
     if (t->isNum())
-      return cast(field(e, fe, 0, e->loc), t);
+      return cast(complexPart(e, fe, false, e->loc), t);
   }
   if (cxx && t->kind == Type::Struct && f->kind == Type::Struct && isBaseOf((CStruct*)t->sd, (CStruct*)f->sd)) {
     if (isLval(e))
@@ -2653,7 +2653,7 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
         b = fromWide(b, tintptr());
     }
   }
-  if (complexElemOf(a->ty) || complexElemOf(b->ty))
+  if ((complexElemOf(a->ty) || complexElemOf(b->ty)) && op != T_ANDAND && op != T_OROR)
     return complexBinary(op, a, b, l);
   Type* boolRes = cxx ? types.tbool : types.ti32;
   if (op == T_ANDAND || op == T_OROR) {
@@ -3003,43 +3003,55 @@ Expr* CParser::complexBinary(Tok op, Expr* a, Expr* b, const Loc& l) {
                                             : common(a->ty->plain(), be);
   Type* ct = complexType(ce, l);
   Vec<Stmt*> ss;
-  Var* va = newVar(0, ct, l);
-  va->mem = true;
-  ss.push(let(va, makeComplex(a, ct, ce, l), l));
-  Var* vb = newVar(0, ct, l);
-  vb->mem = true;
-  ss.push(let(vb, makeComplex(b, ct, ce, l), l));
-  Expr* ar = field(nameOf(va, l), ce, 0, l);
-  Expr* ai = field(nameOf(va, l), ce, ce->size(), l);
-  Expr* br = field(nameOf(vb, l), ce, 0, l);
-  Expr* bi = field(nameOf(vb, l), ce, ce->size(), l);
+  // a real operand has no imaginary part (Annex G.5.1), which would give NaNs
+  auto parts = [&](Expr* e, Type* own, Expr*& re, Expr*& im) {
+    if (!complexConst(e, ce, re, im)) {
+      Var* v = newVar(0, own ? ct : ce, l);
+      v->mem = own != nullptr;
+      ss.push(let(v, own ? makeComplex(e, ct, ce, l) : cast(rv(e), ce), l));
+      re = own ? field(nameOf(v, l), ce, 0, l) : nameOf(v, l);
+      im = own ? field(nameOf(v, l), ce, ce->size(), l) : nullptr;
+    }
+    if (!own)
+      im = nullptr;
+  };
+  Expr *ar, *ai, *br, *bi, *rr = nullptr, *ri = nullptr;
+  parts(a, ae, ar, ai);
+  parts(b, be, br, bi);
   if (op == T_EQ || op == T_NE) {
-    Expr* cr = binary(op, ar, br, l);
-    Expr* ci = binary(op, ai, bi, l);
-    Expr* res = mkBin(op == T_EQ ? T_ANDAND : T_OROR, isTrue(cr), isTrue(ci), types.tbool, l);
-    return seq(ss, cast(res, cxx ? types.tbool : types.ti32));
+    Expr* cr = isTrue(binary(op, ar, br, l));
+    Expr* ci = isTrue(binary(op, ai ? ai : zero(ce, l), bi ? bi : zero(ce, l), l));
+    Expr* res = binary(op == T_EQ ? T_ANDAND : T_OROR, cr, ci, l);
+    return ss.n ? seq(ss, res) : res;
   }
-  Expr *rr = nullptr, *ri = nullptr;
   if (op == T_PLUS || op == T_MINUS) {
     rr = binary(op, ar, br, l);
-    ri = binary(op, ai, bi, l);
-  } else if (op == T_STAR) {
+    ri = ai && bi ? binary(op, ai, bi, l) : ai          ? ai
+                                        : op == T_MINUS ? unary(T_MINUS, bi, l)
+                                                        : bi;
+  } else if (op == T_STAR && ai && bi) {
     rr = binary(T_MINUS, binary(T_STAR, ar, br, l), binary(T_STAR, ai, bi, l), l);
     ri = binary(T_PLUS, binary(T_STAR, ar, bi, l), binary(T_STAR, ai, br, l), l);
+  } else if (op == T_STAR) {
+    rr = binary(T_STAR, ar, br, l);
+    ri = ai ? binary(T_STAR, ai, br, l) : binary(T_STAR, ar, bi, l);
+  } else if (op == T_SLASH && !bi) {
+    rr = binary(T_SLASH, ar, br, l);
+    ri = binary(T_SLASH, ai, br, l);
   } else if (op == T_SLASH) {
-    Var* d = newVar(0, ce, l);
-    ss.push(let(d, binary(T_PLUS, binary(T_STAR, br, br, l), binary(T_STAR, bi, bi, l), l), l));
-    rr = binary(T_SLASH, binary(T_PLUS, binary(T_STAR, ar, br, l), binary(T_STAR, ai, bi, l), l), nameOf(d, l), l);
-    ri = binary(T_SLASH, binary(T_MINUS, binary(T_STAR, ai, br, l), binary(T_STAR, ar, bi, l), l), nameOf(d, l), l);
+    ai = ai ? ai : zero(ce, l);
+    Expr* d = binary(T_PLUS, binary(T_STAR, br, br, l), binary(T_STAR, bi, bi, l), l);
+    if (d->k != EK::Int && d->k != EK::Float) {
+      Var* dv = newVar(0, ce, l);
+      ss.push(let(dv, d, l));
+      d = nameOf(dv, l);
+    }
+    rr = binary(T_SLASH, binary(T_PLUS, binary(T_STAR, ar, br, l), binary(T_STAR, ai, bi, l), l), d, l);
+    ri = binary(T_SLASH, binary(T_MINUS, binary(T_STAR, ai, br, l), binary(T_STAR, ar, bi, l), l), d, l);
   } else {
     cError(l, "invalid complex operator");
   }
-  Var* rv_ = newVar(0, ct, l);
-  rv_->mem = true;
-  ss.push(let(rv_, nullptr, l));
-  ss.push(store(field(nameOf(rv_, l), ce, 0, l), rr));
-  ss.push(store(field(nameOf(rv_, l), ce, ce->size(), l), ri));
-  return seq(ss, nameOf(rv_, l));
+  return complexOf(ct, rr, ri, ss, l);
 }
 
 Expr* CParser::atomRmw(Tok op, Expr* p, Type* t, Expr* x, bool post, const Loc& at_) {
@@ -3714,6 +3726,18 @@ Expr* CParser::number(const CTok& t) {
   const char* p = S(t.s);
   bool hex = s.size() > 1 && p[0] == '0' && (p[1] | 32) == 'x', bin = s.size() > 1 && p[0] == '0' && (p[1] | 32) == 'b';
   bool flt = false;
+  // GNU C: an imaginary constant, its i or j among the other suffixes; C++'s operator "" takes it first
+  if (size_t i = s.find_first_of("iIjJ"); i != s.npos && s.find_first_not_of("uUlLfFqQ", i + 1) == s.npos &&
+                                          s.find_last_of("0123456789abcdefABCDEF.uUlLqQ", i) == i - 1) {
+    Ent* op = cxx ? cxxLookupName(strtab.internf("operator\"\"%s", p + i)) : nullptr;
+    if (!op || op->k != Ent::Overload) {
+      CTok real = t;
+      real.s = strtab.internf("%.*s%s", (int)i, p, p + i + 1);
+      Expr* im = number(real);
+      Vec<Stmt*> none;
+      return complexOf(complexType(im->ty, t.loc), zero(im->ty, t.loc), im, none, t.loc);
+    }
+  }
   for (char c : s)
     flt |= c == '.' || (hex ? (c | 32) == 'p' : (c | 32) == 'e');
   char* e;
@@ -3735,7 +3759,7 @@ Expr* CParser::number(const CTok& t) {
         Sym udlSym = strtab.internf("operator\"\"%.*s", (int)sfx.size(), sfx.data());
         if (Ent* ue = cxxLookupName(udlSym); ue && ue->k == Ent::Overload) {
           Vec<Expr*> args;
-          Expr* a = fnum(Real::of(v), types.tf64, t.loc);
+          Expr* a = fnum(Real::parse(p), tldouble, t.loc);  // [lex.ext]/4
           args.push(a);
           Vec<bool> lv, cs;
           lv.push(false);
@@ -3745,7 +3769,8 @@ Expr* CParser::number(const CTok& t) {
           Vec<CxxFuncTmpl*> ftmpls;
           if (ue->overloads)
             for (CxxFunc* f : *ue->overloads)
-              cands.push(f);
+              if (f->params.n == 1 && f->params[0].ty->plain()->isFloat())
+                cands.push(f);
           if (ue->ftmpls)
             for (CxxFuncTmpl* ft : *ue->ftmpls)
               ftmpls.push(ft);
@@ -4052,8 +4077,31 @@ void CParser::initOf(Type* t, Init* i) {
   if (strInit(t, i))
     return;
   bool parts = (t->kind == Type::Array || t->kind == Type::Struct) && !findMemberPtr(t) && !wideOf(t);
+  auto value = [&] {
+    if (initValue.e && initValue.from == at) {
+      at = initValue.end;
+      Expr* e = initValue.e;
+      initValue = {};
+      return e;
+    }
+    return assignment();
+  };
   if (accept(T_LBRACE)) {
     i->all();
+    if (complexElemOf(t) && k() != T_RBRACE && k() != T_LBRACE && k() != T_DOT) {
+      // a complex value, else its parts
+      const u32 from = at;
+      Expr* e = value();
+      if (complexElemOf(e->ty)) {
+        i->e = convert(e, t, "initializer");
+        accept(T_COMMA);
+        expect(T_RBRACE);
+        return;
+      }
+      if (!cxx)
+        initValue = {from, at, e};
+      at = from;
+    }
     if (parts) {
       if (cxx && t->kind == Type::Struct) {
         needComplete(t, loc());
@@ -4116,16 +4164,7 @@ void CParser::initOf(Type* t, Init* i) {
     expect(T_RBRACE);
     return;
   }
-  auto value = [&] {
-    if (initValue.e && initValue.from == at) {
-      at = initValue.end;
-      Expr* e = initValue.e;
-      initValue = {};
-      return e;
-    }
-    return assignment();
-  };
-  if (!parts) {
+  if (!parts || complexElemOf(t)) {
     i->all();
     i->e = convert(value(), t, "initializer");
     return;
