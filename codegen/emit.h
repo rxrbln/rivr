@@ -164,38 +164,6 @@ struct CmpFold {
   virtual int tryFold(MBlock& mb, const Vec<u8>& kill, u32 j, u32 k, bool defsFlags) = 0;
 };
 
-struct EncPair {
-  u16 op;
-  u32 base;
-  u8 fmt;
-};
-template <u32 N>
-struct EncTable {
-  u32 base[N] = {};
-  u8 fmt[N] = {};
-  constexpr EncTable(std::initializer_list<EncPair> init) {
-    for (EncPair p : init) {
-      base[p.op] = p.base;
-      fmt[p.op] = p.fmt;
-    }
-  }
-};
-struct EncPair16 {
-  u16 op;
-  u16 base;
-  u8 fmt;
-};
-template <u32 N>
-struct EncTable16 {
-  u16 base[N] = {};
-  u8 fmt[N] = {};
-  constexpr EncTable16(std::initializer_list<EncPair16> init) {
-    for (EncPair16 p : init) {
-      base[p.op] = p.base;
-      fmt[p.op] = p.fmt;
-    }
-  }
-};
 void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf);
 
 // branch islands for calls of short reach (codegen/emit.cc)

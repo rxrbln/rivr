@@ -36,10 +36,6 @@ struct OpRow {
 
 struct ImpOpBits {
   u64 w[8] = {};
-  constexpr ImpOpBits(std::initializer_list<u16> ops) {
-    for (u16 op : ops)
-      w[op >> 6] |= 1ull << (op & 63);
-  }
   template <class T, u32 N>
   constexpr ImpOpBits(const OpRow<T> (&ops)[N]) {
     static_assert(N <= 512, "impOpBits covers opcodes 0..511");
@@ -97,17 +93,6 @@ constexpr u16 scLd(u8 cls, u8 szCode, u8 um = 0, u8 dm = 0) {
 constexpr u16 scSt(u8 cls, u8 szCode, u8 um = 0, u8 dm = 0) {
   return (u16)(cls | SC_STORE | ((u16)szCode << 7) | ((u16)um << 10) | ((u16)dm << 13));
 }
-struct SchedPair {
-  u16 op, val;
-};
-template <u32 N>
-struct SchedTable {
-  u16 e[N] = {};
-  constexpr SchedTable(std::initializer_list<SchedPair> init) {
-    for (SchedPair p : init)
-      e[p.op] = p.val;
-  }
-};
 
 struct Target : TargetCost, ObjTarget {
   bool slowSextLoad = false;    // CpuModel::slowSextLoad
@@ -216,9 +201,6 @@ struct Target : TargetCost, ObjTarget {
   // the scheduler's view of m (SchedInfo, cleared); the default: a barrier
   virtual void schedInfo(const MInst& m, SchedInfo& s) {}
   static bool applySched(const MInst& m, SchedInfo& s, u16 e, bool checkData = false);
-  static bool applySched(const MInst& m, SchedInfo& s, const u16* tbl, u32 n, bool checkData = false) {
-    return m.op < n && applySched(m, s, tbl[m.op], checkData);
-  }
   // the implicit resource (RES0 + k in schedInfo) of the condition flags a
   // compare sets for several users (ISel::flagsHold), 0: none or not shared
   virtual u32 flagsRes() { return 0; }
