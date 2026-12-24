@@ -1263,7 +1263,8 @@ bzip2 0.0% / +5.4%, Lua -0.1% / +3.6%, PCRE2 -1.3% / -0.9%, SQLite -0.7% /
 +11.6%, zstd `-d` -0.3% / -2.0%, zstd `-3` +2.8% / +13.4%.
 
 PCRE2 takes 19146M cycles from gcc 16.1 (`-m32 -march=i486 -O2`) as well, four
-times those of x86-64; why was not examined.
+times those of x86-64; why was not examined. Another build by the same gcc and
+options took 10045M (2026-12-24), rivr's 18925M: the gap is rivr's to close.
 
 The x86-64 host (AMD Ryzen 9 9950X3D, CPU 14 pinned) runs i386 code
 natively: `tests/bench/kernels.sh` with `RIVR="build/rivr --target i386"`
@@ -2779,13 +2780,39 @@ next to 47534da55's; HISTORY.md, block frequencies):
 | zstd 1.6.0 `-d` | -4.7% | -5.4% | +0.7% | -1.5% | -0.1% | -3.1% |
 | zstd 1.6.0 `-3` | -4.3% | -9.5% | -4.8% | +9.1% | -2.0% | +2.4% |
 
-SQLite's 4 points on the P-core were not examined: it runs 0.1% more
-instructions there, as many taken branches and no more mispredicted ones
-(counted on a Ryzen 9 9950X3D). zstd `-3` runs 60M cycles, its runs differ by
+SQLite's 4 points on the P-core were jump targets that lost their padding
+(next table). zstd `-3` runs 60M cycles, its runs differ by
 10%. The kernels: X1E CoreMark 58,035 / 57,560 / 58,041, LINPACK 100 12,561 /
 8,705 / 12,559, SciMark composite 5,757 / 4,804 / 5,764, Richards 29.6 ms;
 Pentium CoreMark 49,183 / 48,139 / 49,440, LINPACK 100 13,227 / 7,203 /
 11,728, SciMark composite 6,293 / 3,797 / 5,386, Richards 26.4 ms.
+
+With jump targets padded from 1/64 runs per entry of the function on (was 1/8;
+2026-12-24, HISTORY.md, `jumpAlign()`), before and after next to gcc in one
+session; one run on the Pentium, the best of three on a Ryzen 9 9950X3D (a
+virtual machine under other load: runs differ by up to 9%, zstd `-d` more). The X1E's
+code is unchanged.
+
+| cycles against gcc | P-core, before | new | E-core, before | new | Ryzen, before | new |
+|---|---:|---:|---:|---:|---:|---:|
+| bzip2 `-9` | -0.8% | -0.1% | +0.8% | +0.8% | -0.4% | +4.1% |
+| Lua 5.5.1 | -3.7% | -3.2% | -13.9% | -12.9% | -8.1% | -8.0% |
+| PCRE2 10.50 | -2.1% | -1.8% | +2.5% | -1.0% | -0.5% | -0.5% |
+| SQLite 3.54.1 | +2.9% | -1.3% | +1.4% | +0.5% | +3.9% | -5.7% |
+| zstd 1.6.0 `-d` | -6.7% | -5.6% | +1.3% | +0.9% | -4.8% | 0.0% |
+| zstd 1.6.0 `-3` | +4.3% | -1.6% | -2.0% | +1.7% | -4.4% | -3.3% |
+
+SQLite in six alternating runs on the Ryzen, mean: +4.8% before, +1.2% new.
+zstd `-d` of twenty copies of the input, before: -6.6% on the P-core, -9.4%
+on the Ryzen (sampled); its single run of 0.1G cycles once read +13.4% there.
+The Pentium's kernels are within the spread of the ones above (CoreMark 49,111
+/ 48,356 / 49,734, LINPACK 100 12,312 / 7,194 / 11,733, SciMark composite
+6,221 / 3,802 / 5,396, Richards 27.0 ms; LINPACK 100 with AVX2 reads 12,043 to
+12,874 from either build). The Ryzen's kernels before the change, x86-64 with
+AVX-512: UTF-8 valid-m 790 MB/s, Adler-32 sums 94,699 MB/s, LINPACK 500 25,041
+/ unrolled 31,165, SciMark composite 8,778, CoreMark 64,187, Richards 20.5 ms,
+Dhrystone 161,235 DMIPS (x32 table at 5649ea784: 813, 93,083, 24,742, 30,362,
+8,647, 62,858, 18.4, 154,950).
 
 The kernels at b73b57ef1 (one run on each machine) are within the spread of
 432ca1a9e's below: on the X1E CoreMark 57,855 / 57,034 / 57,807, LINPACK 100

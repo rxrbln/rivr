@@ -45,11 +45,14 @@ unsigned gcd(unsigned a, unsigned b) {
 }
 MORE
 C
-# the functions' places modulo 64
+# the functions' places modulo the alignment their loops rely on: fetch lines on
+# x86-64, loop heads elsewhere
 places() {
 	"${RIVR:-build/rivr}" -O2 -c --target $1 "-DMORE=$2" "$d/k.cc" -o "$d/k.o"
+	line=32
+	[ $1 = x86-64 ] && line=64
 	nm "$d/k.o" | sed -n 's/^\(.*\) T \(sum\|lower\|count\|gcd\)$/\1 \2/p' | while read -r at name; do
-		echo "$name $((0x$at % 64))"
+		echo "$name $((0x$at % line))"
 	done
 }
 for t in x86-64 arm64 rv64; do

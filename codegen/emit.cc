@@ -826,8 +826,7 @@ void Emitter::run() {
       seen = true;
     }
   }
-  // of the jump targets, those estimated to run at least 1/coldShare as often as the function
-  constexpr double coldShare = 8;
+  // of the jump targets, those estimated to run at least TAIL_RUNS as often as the function
   double entry = 0;
   for (double x : f.blocks[0].weight)
     entry += x;
@@ -839,7 +838,7 @@ void Emitter::run() {
         for (u32 k = 0; k < B.succs.n; k++)
           in[B.succs[k]] += B.weight[k];
     for (u32 b = 1; b < nb; b++)
-      if (apart[b] && in[b] * coldShare < entry)
+      if (apart[b] && in[b] < entry * TAIL_RUNS)
         apart[b] = 0;
   }
   u32 fa = f.size ? codeAlign() : funcAlign() > la ? funcAlign()

@@ -1765,6 +1765,17 @@ Working end to end on all targets:
   unpadded, for `.text` 2.6% (SQLite), 1.8% (PCRE2), 1.6% (zstd), 0.6%
   (Lua) and 0.3% (bzip2) smaller and cycles within the runs' spread on
   both of the Pentium's cores (SQLite P-core +0.7%, E-core -2.1%).
+  Since what follows a loop is estimated by how often the loop is entered (up
+  to eight times less than before), the limit is `TAIL_RUNS`, 1/64, as for
+  copied jump targets: with 1/8 an interpreter's operations lost their
+  padding. SQLite then took 10% more issue slots without micro-ops on the
+  P-core at equal instructions, taken and mispredicted branches. Over eight
+  random spacings of its functions (as in Curtsinger and Berger, "STABILIZER",
+  ASPLOS 2013), in million cycles: 2637 (sd 7) before the estimates changed,
+  2713 (26) after, 2648 (14) with the limit, gcc 2648 (9); `.text` +1.0%
+  (SQLite), +0.7% (zstd), +0.4% (Lua, PCRE2), +0.1% (bzip2). A finer bound of
+  a loop's iterations (exits of exclusive paths add up, successive ones count
+  as the likeliest) took 0.4% off SQLite's instructions, no cycles: dropped.
 - Emission bypasses blocks of only a jump (branches go to its target,
   blocks nobody reaches disappear) before it drops jumps to the following
   block and inverts conditional branches over it.
