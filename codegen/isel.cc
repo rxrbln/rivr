@@ -1710,13 +1710,13 @@ void ISel::memOperands(Block* b) {
       if (e->bb != b)
         continue;
     }
-    if (folded[e->id] == F_COND) {
-      if (realUsers(e) != 1)
-        continue;
-      e = realUser(e);
-      if (e->bb != b)
-        continue;
+    while (e && folded[e->id] == F_COND) {
+      e = realUsers(e) == 1 ? realUser(e) : nullptr;
+      if (e && e->bb != b)
+        e = nullptr;
     }
+    if (!e)
+      continue;
     if (!other && memSource(u, l) && unchanged(l, at[e->id]))
       folded[l->id] = F_MEM;
   }

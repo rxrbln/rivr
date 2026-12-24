@@ -280,7 +280,10 @@ Working end to end on all targets:
   ran no faster for 2% more code. After the allocation `fuseSpills` turns
   `load r, [s]; op r, x; store [s], r` with `r` dead after it into
   `op [s], x` (`Target::foldSpill`). x86 shares a compare with a block's
-  only predecessor, also with swapped operands (`optCompare`). Executed
+  only predecessor, also with swapped operands (`optCompare`, a client of
+  the shared `foldCmpZero` now, which drops compares whose flags an equal
+  one still holds for arm64, arm, ppc and sparc within a block too; one
+  after a side jump does not hold where that jump goes). Executed
   instructions of the C programs against GCC, before and after the
   allocator's part, position independent: Lua +4.8% to +3.0%, PCRE2 +19.9%
   to +10.8%, SQLite +7.8% to +7.1%.
@@ -2380,6 +2383,20 @@ Working end to end on all targets:
   Tests: `tests/codegen/ifconvert.rv` (12 functions on x86-64, arm64,
   ppc, rv64), `tests/pgo` (a branch taken half the time is a select, one
   taken once in 100 a branch), `tests/codegen/select.rv` (`keep`).
+- A two-word `clz` or `ctz` chooses the half that is not 0 and counts
+  once where counting 0 costs more or no instruction counts:
+  `__builtin_ctzll` on i386 41 to 9 instructions, `clzll` 20 to 10; sparc
+  79 to 44, mips 66 to 38, ppc 23 to 12. i386 counts trailing zeros by
+  `bsf` on every CPU (`tests/opt/clz_i386.rv`).
+- x86: a branch by two compares joined by `&` or `|` is two branches
+  instead of two `setcc` and a test: `zstd -3` -3.3% instructions on
+  x86-64, -1.8% on i386, its mispredicted branches the same (0.54 M, gcc
+  0.55 M; `tests/opt/condpair_x86.rv`).
+- i386: `fnstcw` for truncating conversions moves from the entry to the
+  paths that convert, by the least block frequency over the dominator
+  tree, shared with the placement of the PC base (`placeUses`): Lua -0.1%,
+  SQLite -0.06% (`tests/opt/cwplace_i386.rv`). `ftst` for compares with 0.0
+  gained nothing: `==` has to stay quiet for NaN, and Lua has 8 others.
 - Shared condition flags (`ISel::flagsHold`, `flagsSet` in
   `codegen/isel.h`): the users of one compare in a block (its selects,
   `setcc`/`cset` and the branch) compare once while no instruction
@@ -4164,8 +4181,14 @@ Working end to end on all targets:
   extension, nor do results whose users read only the narrow bits. Each
   block's operations are decided before its selection (backends opt in
   by `bitOk`); the shifts, nots and extensions only they read are not
-  computed (`F_BIT`). Without it a target's code is unchanged (RISC-V's
-  Zbs selection, below, matches its forms itself still).
+  computed (`F_BIT`). RISC-V's Zbs, AArch64's `tbz` and `tbnz` and m68k's
+  `btst`, `bset`, `bclr` and `bchg` (68020, before not selected) are
+  chosen by it too. `(x & 1 << n) != 0` as a value, not a branch's or
+  select's condition, becomes `(x >> n) & 1` after the expansion
+  (`Opt::bitValue`): one `ubfx`, `rlwinm` or `bfextu`. `.text` of bzip2,
+  Lua, PCRE2 and SQLite: m68k -0.75%, arm -0.2%, ppc64 -0.1%, arm64, ppc
+  and rv64 about -0.04% (`tests/opt/bitvalue.rv`,
+  `tests/opt/bittest_m68k.rv`).
   - x86-64 and i386: `bts`/`btr`/`btc r, r` and `bt r, r` (the 386's
     register forms, which take the bit number modulo the operand width;
     not the memory forms, whose register bit number addresses beyond the
@@ -4526,7 +4549,8 @@ Working end to end on all targets:
   8 and 16 bits `x` shifted to the top of 32 over a sentinel bit
   (`shl 32 - n`, `or 1 << (31 - n)`: bsr's index is `31 - n` for 0, the
   higher bits of `x` drop out), `bsr`, `xor 31`: no zero extension, no
-  `cmov`. i386's 64-bit counts are the legalized pair. Against the generic
+  `cmov`. i386's 64-bit counts are the legalized pair (one count of the
+  half that is not 0, see there). Against the generic
   binary search (5 or 6 steps of shift, compare, `setcc`, shifts, about
   50 instructions): x86-64 4927 bytes less (`clz.rv`, `mathlib.rv`, the
   math library in `nn16` and `scimark`), i386 5888; every other target's

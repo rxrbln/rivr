@@ -1505,6 +1505,13 @@ struct Sel : ISel {
   }
   void prepare(Block* b) override {
     fmasks.clear();
+    // a branch by two compares joined by and or or: a branch each
+    Inst* t = M.level ? b->term() : nullptr;
+    Inst* c = t && t->op == ::Op::CondBr ? t->args[0] : nullptr;
+    auto alone = [&](Inst* x) { return x->bb == b && !folded[x->id] && realUsers(x) == 1; };
+    if (c && (c->op == ::Op::And || c->op == ::Op::Or) && c->ty == IT_W && alone(c) && isCmp(c->args[0]->op) &&
+        isCmp(c->args[1]->op) && alone(c->args[0]) && alone(c->args[1]))
+      folded[c->id] = folded[c->args[0]->id] = folded[c->args[1]->id] = F_COND;
     if (evex() && vecUsed) {
       if (!ternlogChild.n)
         ternlogChild.assign(f.nextId, nullptr);
@@ -2060,6 +2067,13 @@ struct Sel : ISel {
       }
     } else if (u8 fcc; flagsHold(c, fcc)) {
       cc = fcc;
+    } else if (folded[c->id] == F_COND && (c->op == ::Op::And || c->op == ::Op::Or)) {
+      bool any = c->op == ::Op::Or;
+      u8 first = cmp(c->args[0]);
+      MInst& p = putP(JCC);
+      p.imm = any ? first : first ^ 1;
+      p.sym = t->tgt[any ? 0 : 1]->id;
+      cc = cmp(c->args[1]);
     } else if (folded[c->id]) {
       cc = cmp(c);
     } else {
@@ -4467,6 +4481,8 @@ struct Sel : ISel {
     case ::Op::RemS: divide(i, true, true); break;
     case ::Op::RemU: divide(i, false, true); break;
     case ::Op::And:
+      if (folded[i->id])  // by its branch
+        break;
       if (const Bit* r = bitAt(i))
         bitOp(i, *r);
       else if (!andn(i) && !bzhi(i) && !aluMem(ANDM, i, a, b, true)) {
@@ -4489,6 +4505,8 @@ struct Sel : ISel {
       u32 fk;
       bool f32;
       BitMux bm;
+      if (folded[i->id])
+        break;
       if (matchFunnelShift(i, hi, lo, fk, f32) &&
           (folded[a->id] == F_PART || folded[b->id] == F_PART)) {
         u32 rlo = reg(lo), rhi = reg(hi), d = v(i);
