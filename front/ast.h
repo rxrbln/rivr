@@ -565,7 +565,10 @@ struct Func {
   bool replaceable = false;   // a weak definition in an object: another object's may be used instead
   Sym alias = 0;              // a second symbol in ELF objects (constructors as a base's)
   bool undef = false;         // C++: used at loc, defined nowhere: an error where the program reaches it
-  Func* nextSame = nullptr;   // other functions of the name, in other files
+  // C: asm at file scope defines it: Module::texts' index, the place there
+  i32 text = -1;
+  u32 textOff = 0, textSize = 0;
+  Func* nextSame = nullptr;  // other functions of the name, in other files
   Vec<Var*> vars;
   Type* ty = nullptr;  // its function type
   u8 sigState = 0;     // signature: 0 unchecked, 1 in progress, 2 done
@@ -607,6 +610,7 @@ struct Module {
   Vec<Pair<Stmt*, Sym>> globalSections;
   Vec<Pair<Var*, Var*>> copies;  // globals that are another file's: C++ inline variables
   Vec<Generic*> generics;
+  Vec<Vec<u8>> texts;  // the code of asm at file scope
   // C++: functions that only initialize a global, done at compile time where
   // they are constant; the global is const, and not destroyed either
   struct StaticInit {

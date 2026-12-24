@@ -2154,7 +2154,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
         g.exported = g.weak = false;
   o.importWords = M.dynamic;
   for (IRFunc* f : M.funcs)
-    f->imported = !f->blocks.n;
+    f->imported = !f->blocks.n && f->text < 0;
   if ((opt.shared || opt.dynamic) && !T.pe)
     o.got = indirectExported(M, opt.shared, opt.shared && T.mipsDynamic, false);
   else if (opt.object && !T.gotFuncs)
@@ -2254,10 +2254,25 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     compileBatch(M, T, opt, o, lib, done, live);
   if (opt.optStats)
     printPassStats(stderr);
+  Vec<u32> textAt;
+  for (const Vec<u8>& t : M.texts) {
+    while (o.text.n % SECT_ALIGN)
+      o.text.push(o.padByte);
+    textAt.push(o.text.n);
+    appendBytes(o.text, t);
+  }
   for (u32 k = 0; k < M.funcs.n; k++)
-    if (!o.funcs[k].emitted) {
-      o.funcs[k].name = M.funcs[k]->name;
-      o.funcs[k].weak = M.funcs[k]->weak;
+    if (ObjFunc& of = o.funcs[k]; !of.emitted) {
+      const IRFunc* f = M.funcs[k];
+      of.name = f->name;
+      of.weak = f->weak;
+      if (f->text < 0)
+        continue;
+      of.off = textAt[(u32)f->text] + f->textOff;
+      of.size = f->textSize;
+      of.align = SECT_ALIGN;
+      of.local = !f->exported;
+      of.emitted = true;
     }
   callIslands(T, o, true);
   T.finishText(o);

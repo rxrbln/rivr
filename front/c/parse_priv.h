@@ -32,7 +32,8 @@ bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
   X(static_assert)      \
   X(constexpr)          \
   X(alignof)            \
-  X(alignas) X(thread_local) X(typeof_unqual)
+  X(alignas)            \
+  X(thread_local) X(typeof_unqual)
 
 #define CXX_KEYWORDS(X) \
   X(class)              \
@@ -3381,7 +3382,15 @@ struct CParser : ConstHooks {
     return g;
   }
   void statement(Vec<Stmt*>& out);
-  void cAsmStmt(Loc l, Vec<Stmt*>& out);
+  void cAsmStmt(Loc l, Vec<Stmt*>* out);
+  struct AsmFunc {
+    Sym name;
+    Loc loc;
+    u32 text, off, end;  // in Module::texts
+    bool global;
+  };
+  Vec<AsmFunc> asmFuncs;
+  void bindAsmFuncs();
   // control does not go on after s
   static bool ends(Stmt* s) {
     switch (s->k) {
@@ -4702,6 +4711,7 @@ struct CParser : ConstHooks {
     return false;
   }
   void nextFile(bool isCpp) {
+    bindAsmFuncs();
     for (Extern* x : externs) {
       if (!x || (!x->fn && !x->var))
         continue;
@@ -4743,7 +4753,7 @@ struct CParser : ConstHooks {
     m.funcs.clear();
     for (Func* f : funcs)
       if (Extern* x = splitOf(f->name, f->pub && !f->variant))
-        pick(x->fn, f, f->checked, x->fn && x->fn->checked);
+        pick(x->fn, f, f->checked || f->text >= 0, x->fn && (x->fn->checked || x->fn->text >= 0));
     for (Func* f : funcs) {
       Extern* x = splitOf(f->name, f->pub && !f->variant);
       if (x && x->fn != f)
@@ -4772,6 +4782,7 @@ struct CParser : ConstHooks {
     }
   }
   void finishAll() {
+    bindAsmFuncs();
     for (Extern* x : externs)
       if (x)
         finish(x);

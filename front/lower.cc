@@ -4543,6 +4543,7 @@ ConstEval* newConstEval(Module& m, const Target& T, ConstHooks& hooks) { return 
 
 void lowerModule(Module& m, IRModule& M) {
   M.emitEhFrame = m.emitEhFrame;
+  M.texts = std::move(m.texts);
   Lower L(M, m);
   L.globals(m);
   Sym mainSym = strtab.intern("main");
@@ -4557,6 +4558,9 @@ void lowerModule(Module& m, IRModule& M) {
       stub->loc = fn->loc;
       stub->index = fn->index;
       stub->undef = fn->undef;
+      stub->text = fn->text;
+      stub->textOff = fn->textOff;
+      stub->textSize = fn->textSize;
       stub->exported = fn->pub;
       stub->weak = fn->weak;
       stub->isConst = fn->isConst;

@@ -5,7 +5,8 @@
 
 namespace rivr_c {
 
-void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
+// a statement into out, at file scope (out null) functions named by its labels
+void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
   at++;
   bool vol = false, isGoto = false;
   while (key() == K_volatile || key() == K_inline || key() == K_goto) {
@@ -13,8 +14,8 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
     isGoto |= key() == K_goto;
     at++;
   }
-  if (isGoto)
-    cError(l, "'asm goto' is not supported");
+  if (isGoto && !out)
+    cError(l, "'asm goto' outside a function");
   expect(T_LPAREN);
   std::string_view tmpl = S(string()->sym);
   AsmStmt* a = A.make<AsmStmt>();
@@ -78,7 +79,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
   u32 nOuts = 0;
 
   auto parseOpList = [&](bool isOut) {
-    if (k() == T_COLON || k() == T_RPAREN)
+    if (k() == T_COLON || k() == C_DCOLON || k() == T_RPAREN)
       return;
     do {
       ParsedOp op;
@@ -115,7 +116,14 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
     }
     return accept(T_COLON);
   };
-  if (asmColon()) {
+  // asm goto's labels: their names and whether the template jumps to them
+  struct Target {
+    Sym name;
+    Loc loc;
+    bool used = false;
+  };
+  Vec<Target> targets;
+  if (out && asmColon()) {
     basic = false;
     if (!pendingColon)
       parseOpList(true);
@@ -123,7 +131,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
       if (!pendingColon)
         parseOpList(false);
       if (asmColon()) {
-        if (k() != T_COLON && k() != C_DCOLON && k() != T_RPAREN) {
+        if (!pendingColon && k() != T_COLON && k() != C_DCOLON && k() != T_RPAREN) {
           do {
             Loc cl = loc();
             Sym nm = string()->sym;
@@ -143,11 +151,18 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
             }
           } while (accept(T_COMMA));
         }
+        if (isGoto && asmColon())
+          do {
+            Loc tl = loc();
+            targets.push(Target{ident("a label"), tl});
+          } while (accept(T_COMMA));
       }
     }
   }
   expect(T_RPAREN);
   expect(T_SEMI);
+  if (isGoto && !targets.n)
+    cError(l, "'asm goto' without labels");
 
   // Register pools for general-purpose and XMM allocation
   Vec<u32> gpPool, qPool, xmmPool;
@@ -211,6 +226,8 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
     }
     if (cs.empty())
       cError(op.loc, "empty inline assembly constraint");
+    if (cs[0] == '@')
+      cError(op.loc, "unsupported inline assembly constraint '%.*s'", (int)op.constr.size(), op.constr.data());
     if (!op.isOut && cs[0] >= '0' && cs[0] <= '9') {
       u32 ti = 0;
       while (cs.size() && cs[0] >= '0' && cs[0] <= '9') {
@@ -367,7 +384,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
         ins.push(AsmOp{cs, op.loc, addrOf(op.e, types.ptr(types.tu8)), op.phys});
       } else {
         if (op.isRW)
-          op.e = once(op.e, out);
+          op.e = once(op.e, *out);
         outs.push(AsmOp{cs, op.loc, op.e, op.phys});
         if (op.isRW)
           ins.push(AsmOp{cs, op.loc, rv(op.e), op.phys});
@@ -660,6 +677,63 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
     return r;
   };
 
+  // labels of the template, and the jumps to them, filled in at the end
+  struct Label {
+    std::string_view name;
+    u32 at;
+  };
+  enum Field : u8 { X86_REL32,
+                    A64_IMM26,
+                    A64_IMM19,
+                    A64_IMM14,
+                    RV_J,
+                    RV_B };
+  struct Jump {
+    std::string_view to;
+    u32 at;
+    Field f;
+    u32 seen;  // the labels before it
+    std::string_view line;
+  };
+  Vec<Label> locals;
+  Vec<Jump> fixups;
+  auto isName = [](std::string_view s) {
+    for (char c : s)
+      if (!((c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z') || c == '_' || c == '.' || c == '$'))
+        return false;
+    return s.size() > 0;
+  };
+  // the asm goto label k as a name no template has
+  auto targetName = [&](u32 k) { return std::string_view(S(strtab.internf(" %u", k))); };
+  // the jump just emitted goes to s: a name, 1f, 1b or %l[name], %lN
+  auto jumpTo = [&](std::string_view s, Field f, u32 bytes) {
+    if (!basic && s.substr(0, 2) == "%l") {
+      std::string_view t = s.substr(2);
+      u32 first = ops.n;
+      for (const ParsedOp& p : ops)
+        first += p.isRW;
+      u32 to = targets.n;
+      i64 v;
+      for (u32 j = 0; j < targets.n; j++)
+        if (t.size() > 2 && t[0] == '[' ? t.substr(1, t.size() - 2) == S(targets[j].name) : number(t, v) && v == first + j)
+          to = j;
+      if (to == targets.n)
+        bad("no such label", s);
+      targets[to].used = true;
+      s = targetName(to);
+    } else if (!isName(s))
+      bad("unsupported jump target", s);
+    fixups.push(Jump{s, code.n - bytes, f, locals.n, s[0] == ' ' ? tmpl : s});
+  };
+
+  // at file scope: the names of .globl
+  Vec<Sym> globls;
+  auto symbolName = [&](std::string_view s) -> Sym {
+    if (std::string_view pre = T.symPrefix; pre.size() && s.substr(0, pre.size()) == pre)
+      s.remove_prefix(pre.size());
+    return strtab.intern(s);
+  };
+
   u32 nInsts = 0;
   size_t pos = 0;
   while (pos < tmpl.size()) {
@@ -675,6 +749,8 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
       if (auto c = line.find('#'); c != std::string_view::npos)
         line = line.substr(0, c);
     line = trim(line);
+    for (size_t c; (c = line.find(':')) != std::string_view::npos && isName(line.substr(0, c)); line = trim(line.substr(c + 1)))
+      locals.push(Label{line.substr(0, c), code.n});
     lock = isX86 && line.substr(0, 4) == "lock" && (line.size() == 4 || line[4] == ' ' || line[4] == '\t');
     if (lock)
       line = trim(line.substr(4));
@@ -700,6 +776,38 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
       else if (rest[i] == ')' && depth)
         depth--;
     u32 na = argStrs.n;
+
+    static const struct {
+      const char* mn;
+      u8 n;  // 0: the target's word
+    } datas[] = {{".byte", 1}, {".2byte", 2}, {".short", 2}, {".hword", 2}, {".4byte", 4}, {".long", 4}, {".int", 4}, {".inst", 4}, {".word", 0}, {".8byte", 8}, {".quad", 8}};
+    bool dataLine = false;
+    for (const auto& d : datas)
+      if (mn == d.mn && na) {
+        u32 n = d.n ? d.n : isX86 ? 2
+                                  : 4;
+        for (std::string_view s : argStrs) {
+          i64 v;
+          u8 b[8];
+          if (!number(s, v))
+            bad("a value that is no number", line);
+          setN(b, (u64)v, n, T.bigEndian);
+          for (u32 j = 0; j < n; j++)
+            emitB(b[j]);
+        }
+        dataLine = true;
+      }
+    if (dataLine)
+      continue;
+    if (!out) {
+      if ((mn == ".globl" || mn == ".global") && na) {
+        for (std::string_view s : argStrs)
+          globls.push(symbolName(s));
+        continue;
+      }
+      if (mn == ".text" || mn == ".type" || mn == ".size" || mn == ".align" || mn == ".cfi_startproc" || mn == ".cfi_endproc")
+        continue;
+    }
 
     if (isX86) {
       // instructions without operands: the opcode bytes and the modes that have them
@@ -731,6 +839,14 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
           xEnc(1, 0, 0x0F90 + cc, nullptr, 0, o, false, 0, 0);
           continue;
         }
+      }
+      if (u32 cc = countof(conds); mn[0] == 'j' && na == 1 && !lock && (mn == "jmp" || (cc = cond(mn.substr(1))) < countof(conds))) {
+        if (mn != "jmp")
+          emitB(0x0F);
+        emitB((u8)(mn == "jmp" ? 0xE9 : 0x80 + cc));
+        emitN(0, 4);
+        jumpTo(argStrs[0], X86_REL32, 4);
+        continue;
       }
       // in and out: the port in %dx or an immediate, the value in the accumulator
       if (bool in = mn == "inb" || mn == "inw" || mn == "inl"; (in || mn == "outb" || mn == "outw" || mn == "outl") && na == 2 && !lock) {
@@ -990,6 +1106,42 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
         emit32((mn == "isb" ? 0xD50330DFu : 0xD503305Fu) | (na ? option(argStrs[0], false) : 15) << 8);
         continue;
       }
+      if (mn == "ret" && !na) {
+        emit32(0xD65F03C0);
+        continue;
+      }
+      static const char* const conds[][2] = {{"eq"}, {"ne"}, {"cs", "hs"}, {"cc", "lo"}, {"mi"}, {"pl"}, {"vs"}, {"vc"}, {"hi"}, {"ls"}, {"ge"}, {"lt"}, {"gt"}, {"le"}, {"al"}};
+      if (na == 1 && mn[0] == 'b') {
+        std::string_view c = mn.substr(mn.substr(0, 2) == "b." ? 2 : 1);
+        u32 cc = countof(conds);
+        for (u32 j = 0; j < countof(conds); j++)
+          for (const char* n : conds[j])
+            if (n && c == n)
+              cc = j;
+        if (mn == "b" || cc < countof(conds)) {
+          emit32(mn == "b" ? 0x14000000u : 0x54000000u | cc);
+          jumpTo(argStrs[0], mn == "b" ? A64_IMM26 : A64_IMM19, 4);
+          continue;
+        }
+      }
+      if ((mn == "cbz" || mn == "cbnz") && na == 2) {
+        bool w32;
+        u32 rt = aReg(argStrs[0], w32);
+        emit32((w32 ? 0x34000000u : 0xB4000000u) | (u32)(mn == "cbnz") << 24 | rt);
+        jumpTo(argStrs[1], A64_IMM19, 4);
+        continue;
+      }
+      if ((mn == "tbz" || mn == "tbnz") && na == 3) {
+        bool w32;
+        i64 v;
+        u32 rt = aReg(argStrs[0], w32);
+        std::string_view s = argStrs[1];
+        if (!number(s.substr(s[0] == '#'), v) || v < 0 || v > (w32 ? 31 : 63))
+          bad("invalid bit number", s);
+        emit32(0x36000000u | (u32)(mn == "tbnz") << 24 | (u32)(v >> 5) << 31 | (u32)(v & 31) << 19 | rt);
+        jumpTo(argStrs[2], A64_IMM14, 4);
+        continue;
+      }
       if (mn == "svc" && na == 1) {
         i64 v;
         std::string_view s = argStrs[0];
@@ -1026,6 +1178,32 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
       for (const auto& p : plain)
         if (mn == p.mn && !na)
           emit32(p.enc), done = true;
+      if (done)
+        continue;
+      if (mn == "ret" && !na) {
+        emit32(0x00008067);
+        continue;
+      }
+      if (mn == "j" && na == 1) {
+        emit32(0x6F);
+        jumpTo(argStrs[0], RV_J, 4);
+        continue;
+      }
+      // branches; swap: the operands the other way round, one: against x0
+      static const struct {
+        const char* mn;
+        u8 f3;
+        bool swap = false, one = false;
+      } branches[] = {{"beq", 0}, {"bne", 1}, {"blt", 4}, {"bge", 5}, {"bltu", 6}, {"bgeu", 7}, {"bgt", 4, true}, {"ble", 5, true}, {"bgtu", 6, true}, {"bleu", 7, true}, {"beqz", 0, false, true}, {"bnez", 1, false, true}, {"bltz", 4, false, true}, {"bgez", 5, false, true}, {"bgtz", 4, true, true}, {"blez", 5, true, true}};
+      for (const auto& b : branches)
+        if (mn == b.mn && na == (b.one ? 2u : 3u)) {
+          u32 r1 = rReg(argStrs[0]), r2 = b.one ? 0 : rReg(argStrs[1]);
+          if (b.swap)
+            std::swap(r1, r2);
+          emit32(r2 << 20 | r1 << 15 | (u32)b.f3 << 12 | 0x63);
+          jumpTo(argStrs[na - 1], RV_B, 4);
+          done = true;
+        }
       if (done)
         continue;
       // fence's sets: letters of i, o, r, w in that order
@@ -1083,14 +1261,136 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
     bad("unsupported instruction", line);
   }
 
-  a->vol = vol || !nInsts || outs.n == 0;
+  // the labels jumped to set a number, 0 at the template's end, by which the
+  // statements after the asm go on
+  Var* sel = nullptr;
+  Vec<u32> taken;
+  for (u32 k = 0; k < targets.n; k++)
+    if (targets[k].used)
+      taken.push(k);
+  if (taken.n) {
+    sel = newVar(strtab.intern("__asm_goto"), types.ti32, l);
+    out->push(let(sel, nullptr, l));
+    u32 r = allocReg(gpPool, orSet(clobMask, usedOut), l);
+    outs.push(AsmOp{0, l, nameOf(sel, l), r});
+    for (u32 j = 0; j <= taken.n; j++) {
+      if (j)
+        locals.push(Label{targetName(taken[j - 1]), code.n});
+      if (isX86) {
+        if (r > 7)
+          emitB(0x41);
+        emitB((u8)(0xB8 | (r & 7)));
+        emitN(j, 4);
+      } else
+        emit32(isArm64 ? 0x52800000u | j << 5 | r : j << 20 | r << 7 | 0x13);
+      if (j == taken.n)
+        break;
+      if (isX86)
+        emitB(0xE9), emitN(0, 4);
+      else
+        emit32(isArm64 ? 0x14000000u : 0x6Fu);
+      jumpTo("..end", isX86 ? X86_REL32 : isArm64 ? A64_IMM26
+                                                  : RV_J,
+             4);
+    }
+    locals.push(Label{"..end", code.n});
+  }
+  for (const Jump& j : fixups) {
+    std::string_view s = j.to;
+    bool digits = s.size() > 1 && s.substr(0, s.size() - 1).find_first_not_of("0123456789") == std::string_view::npos && (s.back() == 'f' || s.back() == 'b');
+    u32 to = locals.n;
+    if (digits && s.back() == 'b') {
+      for (u32 k = 0; k < j.seen; k++)
+        if (locals[k].name == s.substr(0, s.size() - 1))
+          to = k;
+    } else
+      for (u32 k = locals.n; k-- > (digits ? j.seen : 0);)
+        if (locals[k].name == (digits ? s.substr(0, s.size() - 1) : s))
+          to = k;
+    if (to == locals.n)
+      bad("a jump to a label that is not in the template", j.line);
+    i64 d = (i64)locals[to].at - j.at;
+    static const u8 bits[] = {32, 28, 21, 16, 21, 13};
+    if (d < -(1ll << (bits[j.f] - 1)) || d >= 1ll << (bits[j.f] - 1) || (j.f != X86_REL32 && d & 3))
+      bad("a jump out of range", j.line);
+    u32 u = (u32)d, v = 0;
+    switch (j.f) {
+    case X86_REL32: v = u - 4; break;
+    case A64_IMM26: v = u >> 2 & 0x3FFFFFF; break;
+    case A64_IMM19: v = (u >> 2 & 0x7FFFF) << 5; break;
+    case A64_IMM14: v = (u >> 2 & 0x3FFF) << 5; break;
+    case RV_J: v = (u >> 20 & 1) << 31 | (u >> 1 & 0x3FF) << 21 | (u >> 11 & 1) << 20 | (u >> 12 & 0xFF) << 12; break;
+    case RV_B: v = (u >> 12 & 1) << 31 | (u >> 5 & 0x3F) << 25 | (u >> 1 & 0xF) << 8 | (u >> 11 & 1) << 7; break;
+    }
+    for (u32 k = 0; k < 4; k++)
+      code[j.at + k].val |= (u8)(v >> 8 * k);
+  }
+  if (!out) {
+    if (!code.n)
+      return;
+    Vec<u8> bytes;
+    for (const AsmCode& c : code)
+      bytes.push((u8)c.val);
+    for (u32 k = 0; k < locals.n; k++) {
+      std::string_view n = locals[k].name;
+      if (n.substr(0, 2) == ".L" || (n[0] >= '0' && n[0] <= '9'))
+        continue;
+      AsmFunc f{symbolName(n), l, m.texts.n, locals[k].at, code.n, false};
+      for (Sym g : globls)
+        f.global |= g == f.name;
+      if (asmFuncs.n && asmFuncs.back().text == f.text)
+        asmFuncs.back().end = f.off;
+      asmFuncs.push(f);
+    }
+    m.texts.push(std::move(bytes));
+    return;
+  }
+
+  a->vol = vol || !nInsts || outs.n == 0 || isGoto;
   a->code = A.slice(code);
   a->outs = A.slice(outs);
   a->ins = A.slice(ins);
   a->clobs = A.slice(clobs);
   Stmt* s = mkS(SK::Asm, l);
   s->asm_ = a;
-  out.push(s);
+  out->push(s);
+  for (u32 j = 0; j < taken.n; j++) {
+    Stmt* go = mkS(SK::If, l);
+    go->e = mk(EK::Binary, types.tbool, l);
+    go->e->op = T_EQ;
+    go->e->a = nameOf(sel, l);
+    go->e->b = num(j + 1, types.ti32, l);
+    const Target& t = targets[taken[j]];
+    go->then_ = jump(labelRef(t.name, t.loc).label, l);
+    gotos.push(GotoAt{go->then_->then_, vmCur, l});
+    out->push(go);
+  }
+}
+
+// the functions of the asm at a file's scope, declared by the file or not
+void CParser::bindAsmFuncs() {
+  for (const AsmFunc& a : asmFuncs) {
+    Extern* x = ext(a.name);
+    if (isDefined(x) || x->var)
+      cError(a.loc, "redefinition of '%s'", S(a.name));
+    if (!x->fn) {
+      x->fn = A.make<Func>();
+      x->fn->name = a.name;
+      Vec<Type*> none;
+      none.push(tnoproto);
+      x->fn->ty = types.fn(types.tvoid, none);
+      x->fn->ret = types.tvoid;
+    }
+    Func* f = x->fn;
+    f->loc = a.loc;
+    f->pub = a.global;
+    f->text = (i32)a.text;
+    f->textOff = a.off;
+    f->textSize = a.end - a.off;
+    x->defined = true;
+    addFunc(f);
+  }
+  asmFuncs.clear();
 }
 
 }  // namespace rivr_c

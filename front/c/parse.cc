@@ -4899,6 +4899,10 @@ void CParser::declaration(Vec<Stmt*>* out) {
     staticAssert();
     return;
   }
+  if (!out && key() == K___asm__) {
+    cAsmStmt(loc(), nullptr);
+    return;
+  }
   if (cxx && !out && key() == K_template) {
     if (k(1) == T_LT)
       cxxParseTemplateDecl(false, 0);
@@ -6543,7 +6547,7 @@ void CParser::statement(Vec<Stmt*>& out) {
     return;
   }
   case K___asm__: {
-    cAsmStmt(l, out);
+    cAsmStmt(l, &out);
     return;
   }
   default: break;

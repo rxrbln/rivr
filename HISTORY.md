@@ -8149,6 +8149,21 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `int a[] = {[100000000] = 1};` takes 9 MB instead of 1.2 GB, 0.28 s instead
   of 0.49 s (writing the 400 MB). An initialized object over 2 GB is an
   error (it was cut to 32 bits).
+- `asm goto` (`front/c/asm.cc`): the IR has no asm that ends a block; the
+  assembler ends the template with one that sets a number in a free register,
+  0 at its end and one per label jumped to, and compares of the number after
+  the asm go to the labels. So all of the IR and every backend stay as they
+  were, for a register, a move and a compare per asm; outputs are valid at
+  the labels too. Templates have local labels (`1:`, `1b`, `name:`) and
+  jumps: x86 `jmp`/`jCC` (always 32-bit displacements), AArch64 `b`,
+  `b.COND`, `cbz`, `cbnz`, `tbz`, `tbnz`, RISC-V `j` and the branches.
+- `asm` at file scope: the bytes are a `Module::texts` entry, its labels (but
+  `.L` and digits) functions without blocks (`IRFunc::text`), which every
+  pass treats as defined elsewhere and `compileModule` places after the
+  others. The assembler takes its instructions, data directives and
+  `.globl`; a reference to a symbol outside the template (`call f`), other
+  sections and `.weak` are errors, as are flag outputs (`=@ccz`, which was
+  taken for `c`).
 
 ## Building and testing
 

@@ -577,11 +577,13 @@ struct IRFunc {
   bool inlineHint = false;
   bool softInline = false;  // the hint only enlarges the budget (C's inline)
   bool noinline = false;
-  bool exported = false;          // pub (and main): a global symbol, a root of objects
-  bool weak = false;              // STB_WEAK linkage
-  bool replaceable = false;       // Func::replaceable: a root, its uses in this object are of an external one
-  Sym alias = 0;                  // Func::alias
-  bool undef = false;             // Func::undef
+  bool exported = false;     // pub (and main): a global symbol, a root of objects
+  bool weak = false;         // STB_WEAK linkage
+  bool replaceable = false;  // Func::replaceable: a root, its uses in this object are of an external one
+  Sym alias = 0;             // Func::alias
+  bool undef = false;        // Func::undef
+  i32 text = -1;             // no blocks, but this code of IRModule::texts, at textOff
+  u32 textOff = 0, textSize = 0;
   bool imported = false;          // no body here: another object's or library's
   bool dropped = false;           // nothing reaches it and the program has no body for it: no new calls
   bool cConv = false;             // 'fn cdecl': the C convention where the default is another
@@ -995,6 +997,7 @@ struct IRModule {
   Vec<IRFunc*> funcs;
   Vec<Global> globals;
   Vec<AsmBlob> asms;
+  Vec<Vec<u8>> texts;  // code as given, of functions with IRFunc::text
   u32 mainIdx = 0;
   bool hasMain = false;
   u8 size = 0;               // 1: -Os, 2: -Oz

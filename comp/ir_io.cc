@@ -9,7 +9,7 @@
 namespace {
 
 constexpr u8 RVIR_MAGIC[4] = {'R', 'V', 'I', 'R'};
-constexpr u32 RVIR_VERSION = 14;
+constexpr u32 RVIR_VERSION = 15;
 
 enum InstFlag : u8 {
   IF_SIGN = 1u << 0,
@@ -424,6 +424,13 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
   f->index = c.u32v(f->index);
   f->nparams = c.u32v(f->nparams);
   f->retTy = c.u8b(f->retTy);
+  if (M.texts.n) {
+    f->text = (i32)c.u32v((u32)(f->text + 1)) - 1;
+    f->textOff = c.u32v(f->textOff);
+    f->textSize = c.u32v(f->textSize);
+    if (!c.write)
+      c.chk(f->text < (i32)M.texts.n && (f->text < 0 || (u64)f->textOff + f->textSize <= M.texts[(u32)f->text].n));
+  }
   u32 ffl = c.u32v((f->retVal ? 1u : 0) | (f->inlineHint ? 2u : 0) | (f->exported ? 4u : 0) |
                    (f->cConv ? 8u : 0) | (f->sret ? 16u : 0) | (f->hasAlloca ? 32u : 0) |
                    (f->variadic ? 64u : 0) | (f->isConst ? 128u : 0) | (f->isPure ? 256u : 0) |
@@ -711,6 +718,12 @@ RIVR_NOINLINE void codecBody(Codec& c, IRModule& M, u32 ptrBytes, bool hasDbg, b
     a.clobCC = (fl & 4) != 0;
     a.readMem = (fl & 8) != 0;
   }
+
+  u32 ntexts = c.cnt(M.texts.n, 1);
+  if (!c.write)
+    M.texts.resize(ntexts);
+  for (u32 k = 0; k < ntexts; k++)
+    c.byteVec(M.texts[k]);
 
   u32 nglob = c.cnt(M.globals.n, 11);
   if (!c.write)
