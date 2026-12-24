@@ -46,6 +46,7 @@ pub const u8 KRNL_OP_FILE_CONTROL = 70;
 pub const u8 KRNL_OP_GROUPS = 73;
 pub const u32 KRNL_GROUPS_SET = 1;
 pub const u8 KRNL_OP_UMASK = 74;
+pub const u8 KRNL_OP_LINK = 75;
 
 // krnl abi::FileControl
 pub const u32 KRNL_FILE_STAT = 0;
