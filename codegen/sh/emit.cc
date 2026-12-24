@@ -1556,7 +1556,6 @@ void SH4::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   put(0xC31F);                               // trapa #0x1f
   o.relocs.push(Reloc{o.text.n, REL_DIR32, RS_FUNC, mainIdx, 0});
   putN(o.text, 0, 4, false);
-  o.startSize = o.text.n - o.startOff;
 }
 
 void SH4::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {

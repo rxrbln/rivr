@@ -1474,7 +1474,6 @@ void ARM32::emit(MFunc& f, Obj& o) {
 }
 
 void ARM32::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
-  o.startOff = o.text.n;
   if (args) {
     putN(o.text, 0xE59D0000, 4, false);  // ldr r0, [sp]: argc
     putN(o.text, 0xE28D1004, 4, false);  // add r1, sp, #4: argv
@@ -1511,14 +1510,12 @@ void ARM32::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
         0xEAFFFFFEu,  // b .
     };
     putWords(o.text, krnlExit);
-    o.startSize = o.text.n - o.startOff;
     return;
   }
   if (mainTy == IT_VOID)
     putN(o.text, 0xE3A00000, 4, false);  // mov r0, #0
   putN(o.text, 0xE3A07001, 4, false);    // mov r7, #1 (exit)
   putN(o.text, 0xEF000000, 4, false);    // svc #0
-  o.startSize = o.text.n - o.startOff;
 }
 
 u64 ARM32::relocValue(const Obj&, const Reloc& r, u64 P, u64 S) {

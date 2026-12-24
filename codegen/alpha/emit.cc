@@ -550,7 +550,6 @@ void Alpha::emit(MFunc& f, Obj& o) {
 
 // main (with argc and argv: the words at sp and above), its result to exit(2)
 void Alpha::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
-  o.startOff = o.text.n;
   if (args) {
     put32(o.text, mem(0x29, A0, SP, 0));        // ldq a0, 0(sp): argc
     put32(o.text, mem(OP_LDA, A0 + 1, SP, 8));  // lda a1, 8(sp): argv
@@ -584,13 +583,11 @@ void Alpha::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put32(o.text, mem(OP_LDA, V0, ZERO, 1));      // v0 = 1 (kRingEnter)
     put32(o.text, 0x00000083);                    // callsys
     put32(o.text, bra(OP_BR, ZERO, -1));          // spin if exit returns
-    o.startSize = o.text.n - o.startOff;
     return;
   }
   put32(o.text, opr(0x11, 0x20, ZERO, mainTy != IT_VOID ? V0 : ZERO, A0));
   put32(o.text, mem(OP_LDA, V0, ZERO, 1));
   put32(o.text, 0x00000083);
-  o.startSize = o.text.n - o.startOff;
 }
 
 u64 Alpha::relocValue(const Obj&, const Reloc& r, u64 P, u64 S) {

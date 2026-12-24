@@ -1458,7 +1458,6 @@ void RISCV::emit(MFunc& f, Obj& o) {
 
 void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   bool mainRet = mainTy != IT_VOID;
-  o.startOff = o.text.n;
   // the shortened accesses, the linker's in objects, are relative to gp
   if (object || o.nearGp) {
     o.relocs.push(Reloc{o.text.n, REL_PCREL_PAIR, RS_LAYOUT, LS_GP, 0});
@@ -1499,7 +1498,6 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
         0x0000006Fu,
     };
     putWords(o.text, krnlExit);
-    o.startSize = o.text.n - o.startOff;
     return;
   }
   if (o.ir->tlsStart >= 0) {
@@ -1519,7 +1517,6 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put32(o.text, encI(0x13, 0, A0, ZERO, 0));
   put32(o.text, encI(0x13, 0, A7, ZERO, 93));  // exit
   put32(o.text, 0x00000073);
-  o.startSize = o.text.n - o.startOff;
 }
 
 void RISCV::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {

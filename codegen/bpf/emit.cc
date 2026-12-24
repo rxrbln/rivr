@@ -520,11 +520,9 @@ void BPF::emitStart(Obj& o, u32 mainIdx, u8, bool) {
     putN(o.text, (u16)off, 2, bigEndian);
     putN(o.text, (u32)imm, 4, bigEndian);
   };
-  o.startOff = o.text.n;
   o.relocs.push(Reloc{o.text.n, REL_CALL, RS_FUNC, mainIdx, 0});
   putInsn(BPF_JMP | 0x80, 0, 1, 0, 0);  // call main
   putInsn(BPF_JMP | 0x90, 0, 0, 0, 0);  // exit
-  o.startSize = o.text.n - o.startOff;
 }
 
 void BPF::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {

@@ -774,7 +774,6 @@ void MIPS::emit(MFunc& f, Obj& o) {
 // o32 i64: v1 on big endian)
 void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, bigEndian); };
-  o.startOff = o.text.n;
   if (krnl) {
     if (args)
       put(itype(55, SP, A0, 0));  // ld a0, 0(sp)
@@ -812,7 +811,6 @@ void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
         0u,
     };
     putWords(o.text, krnlExit, bigEndian);
-    o.startSize = o.text.n - o.startOff;
     return;
   }
   if (args)
@@ -838,7 +836,6 @@ void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   put(mainTy == IT_VOID ? itype(9, 0, A0, 0) : rtype(r, 0, A0, 0, 0x25));
   put(itype(9, 0, V0, w64 ? 5058 : 4001));  // exit
   put(0x0000000c);
-  o.startSize = o.text.n - o.startOff;
 }
 
 // jal reaches its 256 MB region; addresses are absolute

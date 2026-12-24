@@ -1151,7 +1151,6 @@ void BFIN::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   // P0 = 1 (NR_EXIT); EXCPT 0
   e16((u16)(0x6800 | (1 << 3) | (P0 & 7)));
   e16(0x00A0);
-  o.startSize = o.text.n - o.startOff;
 }
 
 void BFIN::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {

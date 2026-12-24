@@ -1556,7 +1556,6 @@ void ARM::emit(MFunc& f, Obj& o) {
 
 void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   bool mainRet = mainTy != IT_VOID;
-  o.startOff = o.text.n;
   if (macho) {
     // dyld enters LC_MAIN with x0 = argc, x1 = argv and 16-byte aligned sp
     o.relocs.push(Reloc{o.text.n, REL_CALL26, RS_FUNC, mainIdx, 0});
@@ -1565,7 +1564,6 @@ void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
       put32(o.text, 0xD2800000);               // movz x0, 0
     put32(o.text, 0xD2800000 | 1 << 5 | X16);  // movz x16, SYS_exit
     put32(o.text, 0xD4001001);                 // svc #0x80
-    o.startSize = o.text.n - o.startOff;
     return;
   }
   if (krnl) {
@@ -1603,7 +1601,6 @@ void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
         0x14000000u,
     };
     putWords(o.text, krnlExit);
-    o.startSize = o.text.n - o.startOff;
     return;
   }
   if (o.ir->tlsStart >= 0) {
@@ -1621,7 +1618,6 @@ void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put32(o.text, 0xD2800000);               // movz x0, 0
   put32(o.text, 0xD2800000 | 93 << 5 | X8);  // movz x8, exit
   put32(o.text, 0xD4000001);
-  o.startSize = o.text.n - o.startOff;
 }
 
 u64 ARM::relocValue(const Obj& o, const Reloc& r, u64 P, u64 S) {

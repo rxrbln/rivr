@@ -1097,7 +1097,6 @@ void M68K::emit(MFunc& f, Obj& o) {
 // i64 in d1)
 void M68K::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto w = [&](u32 v) { putN(o.text, v, 2, true); };
-  o.startOff = o.text.n;
   w(0xF23C);
   w(0x9000);
   w(0);
@@ -1119,7 +1118,6 @@ void M68K::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   w(0x2200);    // move.l d0, d1
   w(0x7001);    // moveq #1, d0: exit
   w(0x4E40);
-  o.startSize = o.text.n - o.startOff;
 }
 
 void M68K::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {

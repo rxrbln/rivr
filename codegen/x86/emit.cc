@@ -3368,7 +3368,6 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     return;
   }
   bool mainRet = mainTy != IT_VOID;
-  o.startOff = o.text.n;
   StartCode c{o};
   if (pe) {
     // the loader calls the entry like a function (rsp % 16 == 8); argc and
@@ -3422,7 +3421,6 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
       c.put({0xB8, 60, 0x00, 0x00, (u8)(ptr32 ? 0x40 : 0), 0x0F, 0x05});  // mov eax, exit; syscall
     }
   }
-  o.startSize = o.text.n - o.startOff;
 }
 
 void X86::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {

@@ -1421,7 +1421,6 @@ void HPPA::emit(MFunc& f, Obj& o) {
 // marker), then exit with its result; the kernel's start_thread passes
 // argc in r25 and argv in r24, main takes them in r26 and r25
 void HPPA::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
-  o.startOff = o.text.n;
   if (krnl) {
     // krnl places [sp-8]=argc, [sp-4]=argv below the 64-byte-aligned upward-growing sp.
     if (args) {
@@ -1463,7 +1462,6 @@ void HPPA::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     putN(o.text, ldo(R0, R20, 1), 4, true);              // r20 = kRingEnter = 1
     putN(o.text, 0x00000008u, 4, true);                  // break 0, 8
     putN(o.text, bl(R0, -8, true), 4, true);             // b,n .
-    o.startSize = o.text.n - o.startOff;
     return;
   }
   putN(o.text, ldo(SP, SP, w64 ? 128 : 64), 4, true);
@@ -1481,7 +1479,6 @@ void HPPA::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   putN(o.text, ldo(R0, R20, 1), 4, true);  // exit
   putN(o.text, ble(R0, 2, 0x100), 4, true);
   putN(o.text, NOP, 4, true);
-  o.startSize = o.text.n - o.startOff;
 }
 
 // the nullified delay slot of the last return is still fetched: it stays in

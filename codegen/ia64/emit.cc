@@ -5347,12 +5347,10 @@ void IA64::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     bundle(o.text, 0x01, addl(17, 0), NOP[U_I], NOP[U_I]);
     bundle(o.text, 0x01, breakM(0x80000), NOP[U_I], NOP[U_I]);
     bundle(o.text, 0x11, NOP[U_M], NOP[U_I], disp21(brCond(), 0));
-    o.startSize = o.text.n - o.startOff;
     return;
   }
   bundle(o.text, 0x01, mainTy != IT_VOID ? adds(32, 0, R8) : addl(32, 0), addl(R15, 1025), NOP[U_I]);
   bundle(o.text, 0x01, breakM(0x100000), NOP[U_I], NOP[U_I]);
-  o.startSize = o.text.n - o.startOff;
 }
 
 // a slot of the bundle at p: bits 5-45, 46-86, 87-127

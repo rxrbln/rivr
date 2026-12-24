@@ -628,7 +628,6 @@ void AVR::emit(MFunc& f, Obj& o) {
 // the data image copied from the code memory (elpm) and the rest zeroed,
 // main called; its exit code (low byte) goes to USART1, then the core sleeps.
 void AVR::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
-  o.startOff = o.text.n;
   auto w = [&](u32 v) { putN(o.text, v, 2, false); };
   auto ldiK = [&](u32 d, u32 k) { w(0xE000 | (k & 0xf0) << 4 | (d - 16) << 4 | (k & 15)); };
   auto ldiL = [&](u32 d, u16 kind, u32 sym) { o.relocs.push(Reloc{o.text.n, kind, RS_LAYOUT, sym, 0}); ldiK(d, 0); };
@@ -680,7 +679,6 @@ void AVR::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   w(0xBF13);  // out SMCR, r17: sleep enabled, idle
   w(0x9588);  // 5: sleep
   w(0xCFFE);  // rjmp 5b
-  o.startSize = o.text.n - o.startOff;
 }
 
 // immediates of ldi-type instructions, call/jmp word addresses, lds/sts

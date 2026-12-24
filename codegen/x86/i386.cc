@@ -244,7 +244,6 @@ u32 X86::vecPoolEntry(IRModule& M, const u8* d, u32 size) {
 // 16-byte aligned at the call), exit(eax) by int 0x80
 void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   bool mainRet = mainTy != IT_VOID;
-  o.startOff = o.text.n;
   StartCode c{o};
   if (pe) {
     // the loader calls the entry with esp only word aligned and the x87
@@ -291,7 +290,6 @@ void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
       c.put({0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80});  // mov eax, exit; int 0x80
     }
   }
-  o.startSize = o.text.n - o.startOff;
 }
 
 // The PC thunk of register r, a function after the module's (i386 psABI;

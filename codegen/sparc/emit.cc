@@ -1227,7 +1227,6 @@ void SPARC::emit(MFunc& f, Obj& o) {
 // follows it, set in the call's delay slot
 void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, true); };
-  o.startOff = o.text.n;
   i64 argc = v9 ? 2047 + 128 : 64, frame = v9 ? 192 : 96;
   if (krnl) {
     if (args)
@@ -1271,7 +1270,6 @@ void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
         NOP,
     };
     putWords(o.text, krnlExit, true);
-    o.startSize = o.text.n - o.startOff;
     return;
   }
   if (args)
@@ -1286,7 +1284,6 @@ void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put(f3i(2, O0, 0x02, G0, 0));
   put(f3i(2, G1, 0x02, G0, 1));
   put(0x91d02000 | (v9 ? 0x6d : 0x10));
-  o.startSize = o.text.n - o.startOff;
 }
 
 u64 SPARC::relocValue(const Obj&, const Reloc& r, u64 P, u64 S) {

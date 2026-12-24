@@ -1102,7 +1102,6 @@ void PPC::emit(MFunc& f, Obj& o) {
 
 void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   bool mainRet = mainTy != IT_VOID;
-  o.startOff = o.text.n;
   if (krnl) {
     auto put = [&](u32 w) { putN(o.text, w, 4, bigEndian); };
     if (args) {
@@ -1154,7 +1153,6 @@ void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
         0x48000000u,
     };
     putWords(o.text, krnlExit, bigEndian);
-    o.startSize = o.text.n - o.startOff;
     return;
   }
   // argc the word at r1, argv above it
@@ -1182,7 +1180,6 @@ void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     putN(o.text, dform(14, R3, 0, 0), 4, bigEndian);
   putN(o.text, dform(14, R0, 0, 1), 4, bigEndian);  // li r0, exit
   putN(o.text, 0x44000002, 4, bigEndian);
-  o.startSize = o.text.n - o.startOff;
 }
 
 u64 PPC::relocValue(const Obj& o, const Reloc& r, u64 P, u64 S) {

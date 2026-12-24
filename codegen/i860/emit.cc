@@ -1091,7 +1091,6 @@ void I860::emit(MFunc& f, Obj& o) {
 // delay slot), exit (93) with its result
 void I860::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, false); };
-  o.startOff = o.text.n;
   if (args)
     put(rri(O_LDL, 0, SP, R16));  // ld.l 0(sp), r16
   o.relocs.push(Reloc{o.text.n, REL_PC26, RS_FUNC, mainIdx, 0});
@@ -1101,7 +1100,6 @@ void I860::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put(rrr(O_SHL, R0, R0, R16));
   put(rri(O_ADDS, 93, R0, R28));
   put(O_TRAP);
-  o.startSize = o.text.n - o.startOff;
 }
 
 // call: a word offset from the next instruction, 26 bits; addresses are

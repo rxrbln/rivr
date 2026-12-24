@@ -1289,8 +1289,11 @@ static void initObj(IRModule& M, Target& T, const CompileOptions& opt, Obj& o) {
     for (IRFunc* f : M.funcs)
       stub |= T.argsFn && S(f->name) == std::string_view(T.argsFn);
   }
-  if (stub)
+  if (stub) {
+    o.startOff = o.text.n;
     T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);
+    o.startSize = o.text.n - o.startOff;
+  }
 }
 
 RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool lib, const Vec<u8>& done,
