@@ -773,7 +773,8 @@ struct Opt : OptEpochs {
   };
   u32 demand(Inst* v);
   void forgetBounds(Inst* x);
-  ByteMap bytesOf(Inst* x, u32 depth);
+  ByteMap bytesOf(Inst* x, u32 depth, u32 want = ~0u);
+  bool storedBytes(Inst* st);
   bool byteTree(Inst* i);
   bool rotation(Inst* i);
   void combineLoads(Block* b);

@@ -3725,7 +3725,20 @@ Working end to end on all targets:
   order is the opposite of the target's, the value goes through a `Bswap`
   op, so `q[0] as u32 << 24 | ... | q[3] as u32` is a load and `bswap` on
   x86-64, `rev` on AArch64 and a plain `lwz` on big-endian PowerPC. The
-  combined accesses may be misaligned and are marked so.
+  combined accesses may be misaligned and are marked so. The leaves may
+  be byte-swapped loads themselves (two big-endian 32-bit halves joined to
+  64 bits: one load and one swap). A sum whose operands share no bit that
+  may be set has no carry (`a + b < a` is 0: the halves joined by `+`),
+  the forms of a swap by masks (`x << 32 | x >> 32`, then by 16, then by
+  8) and by eight masked terms are one `Bswap` also where an inner `|` has
+  other users, and a store of fewer bytes than a word takes them from
+  the word they come from (`storedBytes`; the bytes of a 64-bit value
+  shifted in a loop are funnel shifts of both halves on 32-bit targets).
+  Instructions on i386, before and after (gcc 16.1 `-O2`): a 64-bit swap by
+  masks 24, 5 (5), by terms 23, 5 (5), a big-endian 64-bit value read with
+  `+` 19, 6 (6), written byte by byte in a loop 42, 8 (17), little endian
+  40, 6 (14); on x86-64 the swap by masks 21, 3 (3)
+  (`tests/c/byteidioms.c`).
 - Target features and generic expansion (`comp/expand.cc`): every target
   declares what it has (word multiplication and division, 32- and 64-bit
   rotates, byte reversal in registers or only in loads and stores,

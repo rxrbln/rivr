@@ -1850,9 +1850,10 @@ RIVR_NOINLINE u32 Opt::demand(Inst* v) {
   return n;
 }
 
-// The bytes of x by their origin, through an or tree (its nodes of one use, no
-// deeper than a word has bytes) and operations that move whole bytes.
-RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth) {
+// The bytes of x by their origin, through an or tree (no deeper than a word
+// has bytes) and operations that move whole bytes; of an or of two values the
+// one that alone reaches the wanted bytes (a mask).
+RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth, u32 want) {
   u32 W = M.wordBits, nb = W / 8;
   ByteMap r, p;
   Inst* c = x->args.n > 1 ? x->args[1] : nullptr;
@@ -1861,10 +1862,24 @@ RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth) {
   bool shift = c && isC(c) && k > 0 && k < W && !(k % 8);
   u32 n = (u32)k / 8;
   if (x->op == Op::Or && depth && x->ty == IT_W) {
-    p = bytesOf(x->args[0], depth - 1);
-    ByteMap q = p.v ? bytesOf(c, depth - 1) : ByteMap();
-    if (!p.v || p.v != q.v)
+    p = bytesOf(x->args[0], depth - 1, want);
+    ByteMap q = p.v ? bytesOf(c, depth - 1, want) : ByteMap();
+    if (!p.v || !q.v)
       return ByteMap();
+    if (p.v != q.v) {
+      bool pz = true, qz = true;
+      for (u32 j = 0; j < nb; j++) {
+        pz &= !(want >> j & 1) || p.from[j] == BYTE_ZERO;
+        qz &= !(want >> j & 1) || q.from[j] == BYTE_ZERO;
+      }
+      if (!pz && !qz)
+        return ByteMap();
+      r = qz ? p : q;
+      for (u32 j = 0; j < nb; j++)
+        if (!(want >> j & 1))
+          r.from[j] = BYTE_ANY;
+      return r;
+    }
     r.v = p.v;
     for (u32 j = 0; j < nb; j++)
       r.from[j] = p.from[j] == BYTE_ZERO || p.from[j] == q.from[j] ? q.from[j] : q.from[j] == BYTE_ZERO ? p.from[j]
@@ -1876,8 +1891,12 @@ RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth) {
   u32 rb = rot ? (u32)x->imm / 8 : 0;
   bool moves = (x->op == Op::And && c && isC(c)) || ext || ((x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || rot) && shift);
   Inst* a = moves && x->ty == IT_W ? x->args[0] : nullptr;
-  if (a && a->ty == IT_W && !(a->op == Op::Or && !irSoleUser(a)))
-    p = bytesOf(a, depth);
+  // the operand's bytes that reach the wanted ones (all where that is not followed)
+  u32 all = (u32)lowMask(nb), w = x->op == Op::And || x->op == Op::ZExt ? want : x->op == Op::Shl ? want >> n
+                                                                             : x->op == Op::ShrL  ? want << n
+                                                                                                  : all;
+  if (a && a->ty == IT_W)
+    p = bytesOf(a, depth, w & all);
   if (!p.v) {
     u64 zero = knownZeroBits(x, W);
     r.v = x;
@@ -1905,6 +1924,28 @@ RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth) {
         r.from[j] = x->op == Op::ZExt ? (u8)BYTE_ZERO : (u8)BYTE_ANY;
     }
   return r;
+}
+
+// A store of fewer bytes than a word takes them from where they come from:
+// v >> 8 * s instead of a longer chain of shifts and ors (of two words' bytes)
+RIVR_NOINLINE bool Opt::storedBytes(Inst* st) {
+  u32 W = M.wordBits, nb = W / 8, d = st->size;
+  Inst* x = st->args[1];
+  if (x->ty != IT_W || d >= nb || (x->op != Op::ShrL && x->op != Op::Or))
+    return false;
+  ByteMap t = bytesOf(x, nb - 1, (u32)lowMask(d));
+  u32 s = t.v ? t.from[0] : nb;
+  for (u32 j = 0; j < d && s < nb; j++)
+    s = t.from[j] == s + j ? s : nb;
+  if (s >= nb || t.v == x || (x->op == Op::ShrL && x->args[0] == t.v))
+    return false;
+  Inst* v = t.v;
+  if (s) {
+    Inst* c = entryConst(f, st, s * 8, IT_W);
+    v = insertAt(st->bb, indexOf(st->bb, st), Op::ShrL, IT_W, st->loc, v, c);
+  }
+  setArg(st, 1, v);
+  return true;
 }
 
 // x keeps only the bits its users read: the bounds of it and of what is
@@ -2353,9 +2394,10 @@ bool Opt::simplifyInst(Inst* i) {
       }
       break;
     case Op::And:
-      // An outer mask discards all the bits set by the inner OR.
-      if (i->ty == IT_W && isC(b) && a->op == Op::Or && isC(a->args[1]) && !(a->args[1]->imm & b->imm))
-        return mutate2(i, Op::And, a->args[0], b);
+      // An outer mask discards all the bits one operand of the inner OR can set.
+      for (u32 k = 0; k < 2 && i->ty == IT_W && isC(b) && a->op == Op::Or && a->ty == IT_W; k++)
+        if (!(~knownZeroBits(a->args[k], W) & (u64)b->imm & wmask))
+          return mutate2(i, Op::And, a->args[1 - k], b);
       // ((x & m1) | k) & m2 -> (x & (m1 & m2)) | (k & m2)
       if (i->ty == IT_W && isC(b) && a->op == Op::Or && isC(a->args[1]) && irRealUsers(a, 2) == 1 &&
           a->args[0]->op == Op::And && isC(a->args[0]->args[1])) {
@@ -2516,6 +2558,14 @@ bool Opt::simplifyInst(Inst* i) {
           return mutate2(i, Op::Eq, a, isK(b, 0) ? b : entryConst(f, i, 0, b->ty));
         if ((i->op == Op::LtU && isK(a, 0)) || (i->op == Op::LeU && isK(a, 1)))
           return mutate2(i, Op::Ne, b, isK(a, 0) ? a : entryConst(f, i, 0, a->ty));
+        // the carry of a sum whose operands share no bit
+        if (i->op == Op::LtU && a->op == Op::Add && a->ty == IT_W && (a->args[0] == b || a->args[1] == b)) {
+          u64 x = ~knownZeroBits(a->args[0], W);
+          if (!(x & ~knownZeroBits(a->args[1], W) & (i->imm ? lowMask((u32)i->imm) : wmask))) {
+            toConst(i, 0, IT_W);
+            return true;
+          }
+        }
       }
       return cmpSameAddr();
     case Op::Eq:
@@ -2741,6 +2791,8 @@ void Opt::simplify() {
     }
   };
   auto runInst = [&](Inst* i) {
+    if (!i->dead && i->op == Op::Store && !expanded && storedBytes(i))
+      changed = true;
     if (i->dead || !simplifiableOp(i->op))
       return;
     u32 id0 = f->nextId;

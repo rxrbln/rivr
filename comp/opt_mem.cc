@@ -2875,9 +2875,9 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
 
 // an or/add-tree of shifted 1/2/4-byte loads from consecutive addresses is one
 // wide load, byte swapped when byte order is not the target's (multi-byte
-// elements require native order); it may be misaligned (aux 1), which expansion
-// handles. Disjoint bitfields (verified by elemOrder) have zero carries so Add
-// and Or are equivalent.
+// elements in native order, or each swapped in the other order); it may be
+// misaligned (aux 1), which expansion handles. Disjoint bitfields (verified
+// by elemOrder) have zero carries so Add and Or are equivalent.
 RIVR_NOINLINE void Opt::combineLoads(Block* b) {
   Vec<Inst*>&leaves = scrInsts, &stack = scrInsts2;
   for (u32 j = b->insts.n; j--;) {
@@ -2901,7 +2901,7 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
       continue;
     Inst *ld[WIDE_BYTES], *base = nullptr;
     i64 off[WIDE_BYTES], o0 = INT64_MAX;
-    u32 sh[WIDE_BYTES], es = 0;
+    u32 sh[WIDE_BYTES], es = 0, swapped = 0;
     bool ok = true;
     for (u32 k = 0; k < n && ok; k++) {
       // zero extensions keep a shifted element that fits their width
@@ -2918,6 +2918,10 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
       for (; x->op == Op::ZExt; x = x->args[0])
         if (x->imm < zw)
           zw = (u32)x->imm;
+      if (x->op == Op::Bswap && x->args[0]->op == Op::Load && x->imm == 8 * x->args[0]->size) {
+        swapped++;
+        x = x->args[0];
+      }
       ok = x->op == Op::Load && !x->vol && (x->size == 1 || x->size == 2 || x->size == 4) &&
            (!es || x->size == es) && !x->sign && x->ty == IT_W && x->bb == b && sh[k] + 8u * x->size <= zw;
       if (!ok)
@@ -2930,7 +2934,7 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
       if (off[k] < o0)
         o0 = off[k];
     }
-    if (!ok || n * es > WIDE_BYTES || n * es * 8 > M.wordBits)
+    if (!ok || n * es > WIDE_BYTES || n * es * 8 > M.wordBits || (swapped && swapped != n))
       continue;
     u32 first = 0;
     bool of = false;
@@ -2940,7 +2944,7 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
       continue;
     u32 order = elemOrder(off, sh, n, es);
     // (without misaligned accesses the expansion loads bytes, more than these)
-    if (!order || (es > 1 && ((order == 2) != M.bigEndian || !(M.features & FT_MISALIGNED))))
+    if (!order || (es > 1 && (((order == 2) != M.bigEndian) != (swapped != 0) || !(M.features & FT_MISALIGNED))))
       continue;
     // no store or call from the first load on
     bool clob = false;
@@ -2965,9 +2969,9 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
     l->aux = 1;
     addArg(l, ld[first]->args[0]);
     Inst* v = l;
-    if (es == 1 && (order == 2) != M.bigEndian) {
+    if (swapped || (es == 1 && (order == 2) != M.bigEndian)) {
       v = insertAt(b, at++, Op::Bswap, IT_W, r->loc);
-      v->imm = 8 * n;
+      v->imm = 8 * n * es;
       addArg(v, l);
     }
     replace(r, v);
