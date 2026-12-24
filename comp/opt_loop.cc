@@ -4375,7 +4375,7 @@ RIVR_NOINLINE void Opt::readIn(const Loop& L, Inst* s, Block* latch, const Vec<I
   Vec<Inst*> st;
   for (Inst* i : acc) {
     Inst *a = i->args[0], *lo;
-    if (sameAddr(a, X)) {
+    if (sameBaseOff(a, X)) {
       ok &= i->op == Op::Load && i->size == s->size && i->ty == s->ty && i->sign == s->sign && i->tc == s->tc && i->aux == s->aux;
     } else if (i->op == Op::Store && mayAlias(a, i->size, X, s->size, nullptr, i->tc, s->tc)) {
       ok &= dominates(i->bb, latch) && affineOf(&L, nullptr, 1, a, lo, st, false, nullptr, j);
@@ -4442,7 +4442,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
     Inst* X = s->args[0];
     bool seen = false, sure = false;
     for (Promo& p : ps)
-      seen |= sameAddr(p.X, X);
+      seen |= sameBaseOff(p.X, X);
     if (G && s->op == Op::Load && !seen && inv(X)) {
       readIn(L, s, L.latches[0], acc, ps, chk);
       continue;
@@ -4458,7 +4458,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
         continue;
       bool ok = true, reads = false;
       for (Inst* i : acc) {
-        if (!sameAddr(i->args[0], X)) {
+        if (!sameBaseOff(i->args[0], X)) {
           ok &= !mayAlias(X, 0, i->args[0], 0);
           continue;
         }
@@ -4472,7 +4472,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
       continue;
     }
     for (Inst* i : acc)
-      if (sameAddr(i->args[0], X)) {
+      if (sameBaseOff(i->args[0], X)) {
         if (i->tc != p.tc)
           p.tc = TC_ANY;
         p.aux |= (u8)i->aux;
@@ -4480,7 +4480,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
     bool ok = isFloatTy(p.ty) ? floatBits(p.ty) == p.sz * 8 : p.ty == IT_W && p.sz * 8 <= M.wordBits;
     for (Inst* i : acc) {
       Inst* a = i->args[0];
-      if (!sameAddr(a, X)) {
+      if (!sameBaseOff(a, X)) {
         if (mayAlias(X, p.sz, a, i->size, i->bb, p.tc, i->op == Op::Store ? (u8)TC_ANY : i->tc))
           chk.push(i);
         continue;
@@ -4552,7 +4552,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
       if (p.load) {
         Inst* x = hoistExpr(L, p.load, L.P);
         for (Inst* i : acc)
-          if (i != x && !i->dead && sameAddr(i->args[0], x->args[0]))
+          if (i != x && !i->dead && sameBaseOff(i->args[0], x->args[0]))
             replace(i, x);
       }
     return true;
