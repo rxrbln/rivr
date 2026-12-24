@@ -523,6 +523,12 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
       mem(w32 ? OC_MUL : OC_MUL64, true, false, 2, w32 ? 4 : 8);
       s.defs.push(FLAGS);
       break;
+    case ADCM:
+    case SBBM:
+      mem(OC_ALU, true, false, 2, w32 ? 4 : 8);
+      s.uses.push(FLAGS);
+      s.defs.push(FLAGS);
+      break;
     case FADDM:
     case FSUBM:
     case FMINM:
@@ -563,6 +569,14 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     case ORMI:
     case XORMI:
       mem(OC_ALU, true, true, 0, m.msize);
+      s.defs.push(FLAGS);
+      break;
+    case ADCMR:
+    case SBBMR:
+    case ADCMI:
+    case SBBMI:
+      mem(OC_ALU, true, true, 0, m.msize);
+      s.uses.push(FLAGS);
       s.defs.push(FLAGS);
       break;
     // i386: x87 operations on virtual registers (the stackifier comes later)
@@ -665,7 +679,10 @@ static bool vecCommutOp(u16 op) {
 // the memory operand forms of the ALU, compare and scalar SSE operations;
 // read-modify-write where the def fills the whole slot (no 32-bit form on x86-64)
 bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
-  if (m.flags || m.index)
+  // an operation kept for its flags (a carry chain) sets them from memory too
+  bool chain = m.op == ADC || m.op == SBB || m.op == ADCI || m.op == SBBI;
+  u32 vol = chain || (m.op >= ADD && m.op <= IMUL) || (m.op >= ADDI && m.op <= XORI) ? m.flags & MF_VOL : 0;
+  if ((m.flags & ~vol) || m.index)
     return false;
   if (m.op == VFMADD) {
     if (m.nu != 3 || (m.aux & (X_MASK | X_MEM)))
@@ -705,7 +722,7 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   bool full = m32 || !m.aux;
   u8 msize = full && !m32 ? 8 : 4;
   MInst x;
-  x.flags = MF_FRAME;
+  x.flags = MF_FRAME | vol;
   x.sym = slot;
   switch (m.op) {
   case ADD:
@@ -714,10 +731,13 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   case OR:
   case XOR:
   case IMUL:
+  case ADC:
+  case SBB:
     if (m.nu != 2 || m.r[0] != m.r[1] || m.aux > 1)
       return false;
     if (j == 2) {
-      x.op = (u16)(ADDM + (m.op - ADD));
+      x.op = m.op == ADC ? (u16)ADCM : m.op == SBB ? (u16)SBBM
+                                                   : (u16)(ADDM + (m.op - ADD));
       x.nd = 1;
       x.nu = 2;
       x.r[0] = x.r[1] = m.r[0];
@@ -725,7 +745,8 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
       x.aux = m.aux;
     } else if (m.op != IMUL && full) {
       static const u16 rmw[] = {ADDMR, SUBMR, ANDMR, ORMR, XORMR};
-      x.op = rmw[m.op - ADD];
+      x.op = m.op == ADC ? (u16)ADCMR : m.op == SBB ? (u16)SBBMR
+                                                    : rmw[m.op - ADD];
       x.nu = 2;
       x.r[0] = RSP;
       x.r[1] = m.r[2];
@@ -738,9 +759,12 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   case ANDI:
   case ORI:
   case XORI:
+  case ADCI:
+  case SBBI:
     if (m.nu != 1 || !full || m.aux > 1 || !fits32(m.imm))
       return false;
-    x.op = (u16)(ADDMI + (m.op - ADDI));
+    x.op = m.op == ADCI ? (u16)ADCMI : m.op == SBBI ? (u16)SBBMI
+                                                    : (u16)(ADDMI + (m.op - ADDI));
     x.nu = 1;
     x.r[0] = RSP;
     x.aux = (u32)m.imm;
@@ -2601,8 +2625,12 @@ struct X64Emitter : Emitter {
     case SUBMR:
     case ANDMR:
     case ORMR:
-    case XORMR: {
-      u8 o = m.op == CMPMR ? 0x39 : (u8)rmwRow(rmwForms, countof(rmwForms), m.op).enc;
+    case XORMR:
+    case ADCMR:
+    case SBBMR: {
+      u8 o = m.op == CMPMR ? 0x39 : m.op == ADCMR ? 0x11
+                                : m.op == SBBMR   ? 0x19
+                                                  : (u8)rmwRow(rmwForms, countof(rmwForms), m.op).enc;
       rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, (u8)(m.msize == 1 ? o - 1 : o), mv, mb, m.imm, m.msize == 1);
       break;
     }
@@ -2625,8 +2653,13 @@ struct X64Emitter : Emitter {
     case SUBMI:
     case ANDMI:
     case ORMI:
-    case XORMI: {
-      u32 e = m.op == CMPMI ? 7 : rmwRow(rmwForms, countof(rmwForms), m.op).encImm, sz = m.msize;
+    case XORMI:
+    case ADCMI:
+    case SBBMI: {
+      u32 e = m.op == CMPMI ? 7 : m.op == ADCMI ? 2
+                              : m.op == SBBMI   ? 3
+                                                : rmwRow(rmwForms, countof(rmwForms), m.op).encImm,
+          sz = m.msize;
       i64 v = sz == 1 ? (i8)m.aux : sz == 2 ? (i16)m.aux
                                             : (i32)m.aux;
       tail = sz == 1 || fits8(v) ? 1 : sz == 2 ? 2

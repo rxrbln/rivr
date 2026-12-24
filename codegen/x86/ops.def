@@ -285,6 +285,8 @@ OP(ANDM,          "and.m",          0,                    5 << 4 | 4 | 2,  0x23)
 OP(ORM,           "or.m",           0,                    5 << 4 | 4 | 2,  0x0B)
 OP(XORM,          "xor.m",          0,                    5 << 4 | 4 | 2,  0x33)
 OP(IMULM,         "imul.m",         0,                    5 << 4 | 4 | 2,  0x0FAF)  // d, d, mem
+OP(ADCM,          "adc.m",          0,                    5 << 4 | 4 | 2,  0x13)
+OP(SBBM,          "sbb.m",          0,                    5 << 4 | 4 | 2,  0x1B)  // d, d, mem with the carry flag
 OP(FADDM,         "fadd.m",         0,                    8 << 4 | 1,      0x58)
 OP(FSUBM,         "fsub.m",         0,                    8 << 4 | 1,      0x5C)
 OP(FMULM,         "fmul.m",         0,                    8 << 4 | 1,      0x59)
@@ -314,6 +316,10 @@ OP(SUBMI,         "sub.mi")
 OP(ANDMI,         "and.mi")
 OP(ORMI,          "or.mi")
 OP(XORMI,         "xor.mi")
+OP(ADCMR,         "adc.mr")
+OP(SBBMR,         "sbb.mr")
+OP(ADCMI,         "adc.mi")
+OP(SBBMI,         "sbb.mi")
 OP(ADCI,          "adci",           scOp(OC_ALU, 1, 1),   7 << 4 | 2)
 OP(SBBI,          "sbbi",           scOp(OC_ALU, 1, 1),   7 << 4 | 3)  // d, d, imm plus or minus the carry flag
 OP(SBBR,          "sbbr",           scOp(OC_ALU, 1, 1),   1 << 4 | 4,      0x1B)  // d = -CF (sbb d, d), aux = 1 for 32 bits

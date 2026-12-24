@@ -220,7 +220,9 @@ Working end to end on all targets:
   `cmpi.l`, `tst.l`, 68881 `fadd.d` and friends, `fcmp.d`), and a spilled
   two-address def of the same value becomes read-modify-write on the slot
   (`add [m], r`, `and [m], imm`; m68k for data registers, x86-64 only for
-  full-width forms, whose 32-bit ones would leave the slot's upper half),
+  full-width forms, whose 32-bit ones would leave the slot's upper half;
+  x86 also the high word of a carry chain, `adc`/`sbb` from and on the
+  slot: a spilled 64-bit counter of i386 is `add $1, [s]; adc $0, [s+4]`),
   in the spill everywhere rewriting and in the final one: one instruction
   and one temporary register less per folded use. Spill slot coalescing
   (Chaitin's coalescing applied to slots) runs after the allocation on
