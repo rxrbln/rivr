@@ -2230,7 +2230,11 @@ Working end to end on all targets:
   constant, or the predecessor's own branch condition, also through
   compares with constants) gets a copy for that predecessor, which folds to
   a jump; an SSA repair (Braun et al.) adds the phis where the copy's
-  values meet the original's. A block whose predecessors all took copies
+  values meet the original's. The edge's value is looked for through
+  extensions too: the constant results of an inlined `int` function in C,
+  extended for the caller's test, were compared as a phi of constants (67
+  times in SQLite; `tests/c/threadint.c`). A switch leaves out the cases that
+  need a bit its value is known not to have (`tests/opt/switchbits.rv`). A block whose predecessors all took copies
   is unreachable: it and what only it reached lose their edges out before
   the repair, so that one and later repairs of the sweep never walk into
   them (`tests/threaddead.rv`). Loop headers are left to the vectorizer.

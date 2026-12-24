@@ -502,10 +502,11 @@ struct Lower {
     cls.clear();
     made.clear();
     phiVals.clear();
+    u64 zero = knownZeroBits(v, M.wordBits);
     for (u32 x = 1; x < t->args.n; x++) {
       if (t->args[x]->op != Op::Const)
         fatal("internal: switch case operand is not Const");
-      if (b->succs[x] != def)
+      if (b->succs[x] != def && !((u64)t->args[x]->imm & zero))
         ranges.push(Cluster{t->args[x]->imm, t->args[x]->imm, b->succs[x], 0, 0});
     }
     u32 cases = ranges.n;

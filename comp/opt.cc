@@ -5582,10 +5582,12 @@ bool Opt::edgeValue(Block* T, u32 k, Inst* x, i64& v, bool& exact, u32 depth) {
     }
     return false;
   }
-  if (!binary(x->op) || x->op == Op::RotL || x->op == Op::RotR || isFloatTy(x->args[0]->ty))
-    return false;
   i64 a, b;
   bool ea, eb;
+  if ((x->op == Op::SExt || x->op == Op::ZExt) && x->ty == IT_W)
+    return edgeValue(T, k, x->args[0], a, ea, depth + 1) && ea && foldUnary(x->op, IT_W, IT_W, a, x->imm, false, M.wordBits, v);
+  if (!binary(x->op) || x->op == Op::RotL || x->op == Op::RotR || isFloatTy(x->args[0]->ty))
+    return false;
   if (!edgeValue(T, k, x->args[0], a, ea, depth + 1) || !edgeValue(T, k, x->args[1], b, eb, depth + 1) || !ea || !eb)
     return false;
   return foldBinary(x->op, x->args[0]->ty, a, b, M.wordBits, v, (u32)x->imm);
@@ -9549,6 +9551,10 @@ RIVR_NOINLINE void Opt::dropSelfStores() {
 void Opt::finish(u32 level) {
   expanded = true;
   follow(TIDY);
+  if (PASS(foldBranches)) {
+    mergeBlocks();
+    follow(TIDY);
+  }
   if (level >= 2) {
     preheaders();
     if (PASS(hoistInvariants))

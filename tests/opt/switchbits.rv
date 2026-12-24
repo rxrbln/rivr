@@ -1,0 +1,25 @@
+// exit: 27
+// a switch value's known zero bits leave out the cases that need them
+// ir-not: const 40
+pub fn i64 low(i64 x) {
+    switch x & 7 {
+    case 3:
+        return 5;
+    case 40:
+        return 9;
+    default:
+        return 1;
+    }
+}
+
+// a case past the mask only: no branch is left
+pub fn i64 none(i64 x) {
+    switch x & 6 {
+    case 9:
+        return 7;
+    default:
+        return 2;
+    }
+}
+
+fn isize main() return (low(11) * 5 + low(40) + none(9) - 1) as isize;
