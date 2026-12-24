@@ -93,10 +93,10 @@ fn u32 fe_is_zero_mask(*Fe a) {
 fn bool fe_is_zero(*Fe a) return fe_is_zero_mask(a) != 0;
 
 fn bool limbs_ge(*u32 a, *u32 b) {
-    for (isize i = 7; i >= 0; i -= 1)
-        if (a[i] != b[i])
-            return a[i] > b[i];
-    true
+    u64 borrow = 0;
+    for (isize i = 0; i < 8; i += 1)
+        borrow = (a[i] as u64 - b[i] as u64 - borrow) >> 63;
+    borrow == 0
 }
 
 fn u64 sub_p_once(*Fe r) {
@@ -104,7 +104,7 @@ fn u64 sub_p_once(*Fe r) {
     for (isize i = 0; i < 8; i += 1) {
         u64 av = r.v[i] as u64, bv = P256_P[i] as u64 + borrow;
         r.v[i] = (av - bv) as u32;
-        borrow = if (av < bv) 1 else 0;
+        borrow = (av - bv) >> 63;
     }
     borrow
 }
@@ -149,7 +149,7 @@ fn fe_sub(*Fe r, *Fe a, *Fe b) {
     for (isize i = 0; i < 8; i += 1) {
         u64 av = a.v[i] as u64, bv = b.v[i] as u64 + borrow;
         r.v[i] = (av - bv) as u32;
-        borrow = if (av < bv) 1 else 0;
+        borrow = (av - bv) >> 63;
     }
     for (isize k = 0; k < 2; k += 1) {
         Fe tmp = *r;
@@ -345,7 +345,7 @@ fn p256_double(*P256Point out, *P256Point p) {
     fe_add(&t2, &t2, &t2);  // 8 * gamma^2
     fe_sub(&y3, &y3, &t2);
 
-    u32 is_inf = (0 - (if (p.inf) 1 as u32 else 0)) | fe_is_zero_mask(&p.y);
+    u32 is_inf = (0 - p.inf as u32) | fe_is_zero_mask(&p.y);
     out.x = x3;
     out.y = y3;
     out.z = z3;
@@ -393,8 +393,8 @@ fn p256_add(*P256Point out, *P256Point p, *P256Point q) {
 
     u32 h_zero = fe_is_zero_mask(&h);
     u32 r_zero = fe_is_zero_mask(&r);
-    u32 p_inf = 0 - (if (p.inf) 1 as u32 else 0);
-    u32 q_inf = 0 - (if (q.inf) 1 as u32 else 0);
+    u32 p_inf = 0 - p.inf as u32;
+    u32 q_inf = 0 - q.inf as u32;
 
     p256_point_cmov(&res, &inf_pt, h_zero & ~r_zero);
     p256_point_cmov(&res, &dbl, h_zero & r_zero);
@@ -407,7 +407,7 @@ fn p256_point_cmov(*P256Point dst, *P256Point src, u32 mask) {
     fe_cmov(&dst.x, &src.x, mask);
     fe_cmov(&dst.y, &src.y, mask);
     fe_cmov(&dst.z, &src.z, mask);
-    u32 di = if (dst.inf) 1 else 0, si = if (src.inf) 1 else 0;
+    u32 di = dst.inf as u32, si = src.inf as u32;
     dst.inf = (di ^ ((di ^ si) & mask)) != 0;
 }
 
@@ -529,7 +529,7 @@ fn u64 sub_n_once(*Fe r) {
     for (isize i = 0; i < 8; i += 1) {
         u64 av = r.v[i] as u64, bv = P256_N[i] as u64 + borrow;
         r.v[i] = (av - bv) as u32;
-        borrow = if (av < bv) 1 else 0;
+        borrow = (av - bv) >> 63;
     }
     borrow
 }

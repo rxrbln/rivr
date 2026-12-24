@@ -8036,6 +8036,10 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
     after: x86-64 14.1 / 6.3 (GHASH alone 2.8 / 1.9), i386 28.2 / 12.1
     (3.3 / 4.0), `ppc` under qemu 64.0 / 28.1 (7.3 / 8.3). A new key costs
     0.78 us instead of 0.22, with AES instructions 0.37 instead of 0.06.
+  - P-256: the ladder, field and scalar arithmetic had no secret branches
+    or indices at `-O2`; `limbs_ge` (range checks of private keys and
+    nonces) returned at the first difference, and borrows were
+    `if` expressions, branches at `-O0`. Both are arithmetic now.
   - Limit: both GHASH and P-256 rely on multiplications that take the same
     time for every operand; CPUs whose multiplier ends early (PowerPC 603)
     still show the operands' magnitude.
