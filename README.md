@@ -327,7 +327,7 @@ arguments. Child processes inherit the kernel environment.
 
 On krnl with foreground terminal control, interactive `sh` directs Ctrl-C
 to the external command it is waiting for. Older kernels still run the
-command and wait for it without changing the terminal’s foreground PID.
+command and wait for it without changing the terminal's foreground PID.
 
 On krnl, `statx` uses permission bits supplied by the filesystem through
 `kStatMode`, so shell PATH searches respect NFS execute bits. On kernels

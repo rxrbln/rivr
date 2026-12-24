@@ -11,6 +11,8 @@ pub const isize SPAWN_ARG_COUNT = 0, SPAWN_ARG_BYTES = 0;
 
 pub fn i64 fork() return -38;
 
+pub fn i64 wait_foreground(i64 pid, *i32 status, i64 tty_fd = 0) return waitpid(pid, status, 0);
+
 pub fn i64 waitpid(i64 pid, *i32 status, i64 opts) return syscall(NR_WAIT4, pid, status, opts, 0);
 
 // no process takes another program: this one ends as path's does

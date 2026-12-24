@@ -400,7 +400,7 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses, const IRModule* m) {
   };
   // Follow each forwarded argument in the same worklist, including recursive calls.
   auto forwarded = [&](Inst* u, Inst* v) {
-    if (!m)
+    if (!m || uses || x->op != Op::Arg)
       return false;
     const IRFunc* g = m->funcs[(u32)u->imm];
     if (g->exported || g->nparams != u->args.n)

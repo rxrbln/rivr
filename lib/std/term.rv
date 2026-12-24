@@ -29,6 +29,7 @@ pub const i32 KEY_CTRL_B = 2;
 pub const i32 KEY_CTRL_C = 3;
 pub const i32 KEY_CTRL_D = 4;
 pub const i32 KEY_CTRL_F = 6;
+pub const i32 KEY_CTRL_G = 7;
 pub const i32 KEY_BS = 8;
 pub const i32 KEY_CTRL_R = 18;
 pub const i32 KEY_CTRL_U = 21;
