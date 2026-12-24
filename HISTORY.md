@@ -835,6 +835,21 @@ Working end to end on all targets:
   with the coalescing): SQLite -0.26% (taken branches -2.2%), bzip2
   +0.2%, the others within 0.1%; its `luaV_execute` had its copies
   already.
+- Compares of word pairs on targets without a carry flag (mips o32, rv32)
+  take five instructions, not six: `a < b` is `!(b.hi < a.hi) && (a.hi <
+  b.hi || a.lo < b.lo)`, of bits one unsigned compare (`formWideCompares`).
+  The 116 files of the C benchmark programs: rv32 792,758 -> 791,746
+  instructions, mipsel 819,030 -> 818,460 (`tests/opt/pair_compare.rv`).
+- rv64 loads a 32-bit value whose users take only its low half with `lw`,
+  which has a compressed form, not `lwu`: about 7,000 of 12,000 `lwu` in
+  the C benchmark programs, text 2,325,892 -> 2,319,096 bytes
+  (`tests/opt/low_load.rv`).
+- IA-64's `liveness()` uses the shared fixpoint (`solveLiveness`). Its
+  scheduler stays its own: about 165 of 5,445 lines could go, and without
+  motion across side exits, which the shared one lacks, text grows by 4.7%
+  and CoreMark executes 7.0% more. arm64 `adrp` of neighbouring symbols
+  from one anchor could save 0.33% of the instructions at best (no call
+  between): not built.
 - Functions with several returns share one epilogue of three or more
   instructions on alpha, arm64, mips, ppc and riscv too, as on x86
   (`insertFrame`). Lua on rv64 had 1,006 epilogues with 4,318 register

@@ -2783,11 +2783,10 @@ struct IaEmitter : Emitter {
   RegSet retLive;
   RIVR_NOINLINE void liveness(bool rets = false) {
     u32 nb = f.blocks.n;
-    Vec<RegSet> use, def;
-    use.resize(nb);
-    def.resize(nb);
-    liveIn.clear();
-    liveIn.resize(nb);
+    const u32 W = NPHYS / 64;
+    Vec<u64> gen, kill, in;
+    gen.assign(nb * W, 0);
+    kill.assign(nb * W, 0);
     retLive = RegSet();
     Vec<u32> us, ds;
     bool clob;
@@ -2804,6 +2803,7 @@ struct IaEmitter : Emitter {
         sol = (u32)(m.imm >> 8 & 255);
     auto mapOut = [&](Vec<u32>& v, u32 from) { for (u32 k = from; k < v.n; k++) if (v[k] >= OUT0 && v[k] < F0) v[k] = 32 + sol + (v[k] - OUT0); };
     for (u32 b = 0; b < nb; b++) {
+      RegSet use, def;
       under.fill(0);
       for (MInst& m : f.blocks[b].insts) {
         if (m.flags & MF_DBG)
@@ -2826,39 +2826,31 @@ struct IaEmitter : Emitter {
               retLive.set(us[k]);
         }
         for (u32 u : us)
-          if (u < NPHYS && !def[b].has(u) && !(m.pred && under[u] == m.pred))
-            use[b].set(u);
+          if (u < NPHYS && !def.has(u) && !(m.pred && under[u] == m.pred))
+            use.set(u);
         // a predicated write keeps the old value where it does not happen
         for (u32 d : ds)
           if (d < NPHYS) {
             if (!m.pred)
-              def[b].set(d);
+              def.set(d);
             under[d] = m.pred;
           }
         if (clob)
           for (u32 r = 0; r < NPHYS; r++)
             if (T.ri.callerSaved.has(r))
-              def[b].set(r);
+              def.set(r);
         if (clob || writesPred(m))
           under.fill(0);
       }
+      memcpy(gen.p + b * W, use.w, sizeof(use.w));
+      memcpy(kill.p + b * W, def.w, sizeof(def.w));
     }
-    for (bool changed = true; changed;) {
-      changed = false;
-      for (u32 b = nb; b-- > 0;) {
-        RegSet out;
-        for (u32 s : f.blocks[b].succs)
-          for (u32 w = 0; w < NPHYS / 64; w++)
-            out.w[w] |= liveIn[s].w[w];
-        for (u32 w = 0; w < NPHYS / 64; w++) {
-          u64 v = use[b].w[w] | (out.w[w] & ~def[b].w[w]);
-          if (v != liveIn[b].w[w]) {
-            liveIn[b].w[w] = v;
-            changed = true;
-          }
-        }
-      }
-    }
+    // the passes between two calls change the flow graph
+    f.cfgChanged();
+    solveLiveness(f, W, gen, kill, in);
+    liveIn.resize(nb);
+    for (u32 b = 0; b < nb; b++)
+      memcpy(liveIn[b].w, in.p + b * W, sizeof(liveIn[b].w));
   }
   RIVR_NOINLINE void pipelineLoops() {
     bool any = false;
