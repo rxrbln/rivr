@@ -333,15 +333,10 @@ bool SPARC::invariant(const MInst& m) {
   return row(m.op).flags & OF_INV || (m.op == ADD && (m.flags & MF_FRAME)) || ((m.op == LDF || m.op == LDDF) && m.aux == 1);
 }
 
-MInst SPARC::spillLoad(u32 reg, u32 slot, u8 cls) {
-  return mFrameLd(cls == RC_FP ? LDDF : isa9() ? LDX
-                                               : LDUW,
-                  reg, SP, slot);
-}
-MInst SPARC::spillStore(u32 reg, u32 slot, u8 cls) {
-  return mFrameSt(cls == RC_FP ? STDF : isa9() ? STX
-                                               : STW,
-                  SP, reg, slot);
+SpillForm SPARC::spillForm(u32, u8 cls) {
+  if (cls == RC_FP)
+    return {LDDF, STDF, SP};
+  return isa9() ? SpillForm{LDX, STX, SP} : SpillForm{LDUW, STW, SP};
 }
 
 bool SPARC::isCopy(const MInst& m, u32& d, u32& s) {

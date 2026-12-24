@@ -96,8 +96,7 @@ struct BFIN : Target {
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   bool addImm(const MInst& m, u32& r, i64& k) override;
   bool dispFits(const MInst& m, i64 d) override;
-  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
-  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
+  SpillForm spillForm(u32 reg, u8 cls) override;
   bool reloadCopy(u32 d, u32 s, MInst& m) override;
   u32 spillSize(u8 cls) override { return 4; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;

@@ -338,15 +338,10 @@ bool ARM32::invariant(const MInst& m) {
   return remat(m) || row(m.op).flags & OF_INV || (m.op == ADDI && (m.flags & MF_FRAME));
 }
 
-MInst ARM32::spillLoad(u32 reg, u32 slot, u8 cls) {
-  return mFrameLd(cls == RC_INT ? LDR : isSOdd(reg) ? VLDRS
-                                                    : VLDRD,
-                  reg, SP, slot);
-}
-MInst ARM32::spillStore(u32 reg, u32 slot, u8 cls) {
-  return mFrameSt(cls == RC_INT ? STR : isSOdd(reg) ? VSTRS
-                                                    : VSTRD,
-                  SP, reg, slot);
+SpillForm ARM32::spillForm(u32 reg, u8 cls) {
+  if (cls == RC_INT)
+    return {LDR, STR, SP};
+  return isSOdd(reg) ? SpillForm{VLDRS, VSTRS, SP} : SpillForm{VLDRD, VSTRD, SP};
 }
 bool ARM32::isCopy(const MInst& m, u32& d, u32& s) { return !m.pred && isCopyOp(m, d, s, P_MV, P_FMV); }
 

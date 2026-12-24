@@ -605,43 +605,14 @@ bool X86::invariant(const MInst& m) {
          (m.op == MOVDQU_LD && (m.flags & MF_DATA) && !(m.aux & X_MASK));
 }
 
-MInst X86::spillLoad(u32 reg, u32 slot, u8 cls) {
-  MInst m = mLd(LD64, reg, RSP, 0);
-  if (cls == RC_FP) {
-    m.op = LDF;
-    m.aux = !m32 || (ext & EXT_SSE2);
-  }
-  if (cls == RC_X87) {
-    m.op = XLD;
-    m.aux = XK_F80;
-  }
-  if (cls == RC_VEC) {
-    m.op = MOVDQU_LD;
-    m.aux = vecAux();
-  }
+SpillForm X86::spillForm(u32 reg, u8 cls) {
+  switch (cls) {
+  case RC_FP: return {LDF, STF, RSP, !m32 || (ext & EXT_SSE2)};
+  case RC_X87: return {XLD, XST, RSP, XK_F80};
   // i386: an MMX move clobbers the x87 registers too
-  m.flags = MF_FRAME | (m32 && cls == RC_VEC && (m.aux & X_MMX) ? (u32)MF_TGT : 0u);
-  m.sym = slot;
-  return m;
-}
-
-MInst X86::spillStore(u32 reg, u32 slot, u8 cls) {
-  MInst m = mSt(ST64, RSP, reg, 0);
-  if (cls == RC_FP) {
-    m.op = STF;
-    m.aux = !m32 || (ext & EXT_SSE2);
+  case RC_VEC: return {MOVDQU_LD, MOVDQU_ST, RSP, vecAux(), 0, (u16)(m32 && (vecAux() & X_MMX) ? (u32)MF_TGT : 0u)};
+  default: return {LD64, ST64, RSP};
   }
-  if (cls == RC_X87) {
-    m.op = XST;
-    m.aux = XK_F80;
-  }
-  if (cls == RC_VEC) {
-    m.op = MOVDQU_ST;
-    m.aux = vecAux();
-  }
-  m.flags = MF_FRAME | (m32 && cls == RC_VEC && (m.aux & X_MMX) ? (u32)MF_TGT : 0u);
-  m.sym = slot;
-  return m;
 }
 
 u32 X86::vecAux() const {

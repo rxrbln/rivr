@@ -150,29 +150,8 @@ bool BFIN::dispFits(const MInst& m, i64 d) {
   return (m.op >= LD8U && m.op <= ST32) && !m.aux && fits16(d);
 }
 
-MInst BFIN::spillLoad(u32 reg, u32 slot, u8) {
-  MInst m;
-  m.op = LD32;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = reg;
-  m.r[1] = SP;
-  m.sym = slot;
-  m.flags = MF_FRAME;
-  return m;
-}
+SpillForm BFIN::spillForm(u32, u8) { return {LD32, ST32, SP}; }
 
-MInst BFIN::spillStore(u32 reg, u32 slot, u8) {
-  MInst m;
-  m.op = ST32;
-  m.nd = 0;
-  m.nu = 2;
-  m.r[0] = SP;
-  m.r[1] = reg;
-  m.sym = slot;
-  m.flags = MF_FRAME;
-  return m;
-}
 
 bool BFIN::reloadCopy(u32 d, u32 s, MInst& m) {
   setI(m, P_MV, d, s, 0);

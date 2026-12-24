@@ -408,17 +408,12 @@ bool PPC::invariant(const MInst& m) {
   return row(m.op).flags & OF_INV || (m.op == ADDI && (m.flags & MF_FRAME)) || ((m.op == LFS || m.op == LFD) && m.aux == 1);
 }
 
-MInst PPC::spillLoad(u32 reg, u32 slot, u8 cls) {
-  return mFrameLd(cls == RC_VEC ? (ext & EXT_ISA3 ? LXV : LVX) : cls == RC_FP ? LFD
-                                                             : w32            ? LWZ
-                                                                              : LD,
-                  reg, R1, slot);
-}
-MInst PPC::spillStore(u32 reg, u32 slot, u8 cls) {
-  return mFrameSt(cls == RC_VEC ? (ext & EXT_ISA3 ? STXV : STVX) : cls == RC_FP ? STFD
-                                                               : w32            ? STW
-                                                                                : STD,
-                  R1, reg, slot);
+SpillForm PPC::spillForm(u32, u8 cls) {
+  if (cls == RC_VEC)
+    return ext & EXT_ISA3 ? SpillForm{LXV, STXV, R1} : SpillForm{LVX, STVX, R1};
+  if (cls == RC_FP)
+    return {LFD, STFD, R1};
+  return w32 ? SpillForm{LWZ, STW, R1} : SpillForm{LD, STD, R1};
 }
 
 // indexed forms take no shift

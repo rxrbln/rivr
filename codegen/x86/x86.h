@@ -234,8 +234,7 @@ struct X86 : Target {
   u32 flagsRes() override { return RES0; }
   bool addImm(const MInst& m, u32& r, i64& k) override;
   bool dispFits(const MInst& m, i64 d) override;
-  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
-  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
+  SpillForm spillForm(u32 reg, u8 cls) override;
   bool reloadCopy(u32 d, u32 s, MInst& m) override;
   bool fullCopy(const MInst& m) override;
   bool foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) override;

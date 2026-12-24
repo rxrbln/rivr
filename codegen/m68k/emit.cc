@@ -94,23 +94,12 @@ void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   }
 }
 
-MInst M68K::spillLoad(u32 reg, u32 slot, u8 cls) {
-  MInst m = mLd(cls != RC_FP ? LD32 : extended ? FLDX
-                                               : FLDD,
-                reg, SP, 0);
-  m.flags = MF_FRAME;
-  m.sym = slot;
-  return m;
+SpillForm M68K::spillForm(u32, u8 cls) {
+  if (cls != RC_FP)
+    return {LD32, ST32, SP};
+  return extended ? SpillForm{FLDX, FSTX, SP} : SpillForm{FLDD, FSTD, SP};
 }
 
-MInst M68K::spillStore(u32 reg, u32 slot, u8 cls) {
-  MInst m = mSt(cls != RC_FP ? ST32 : extended ? FSTX
-                                               : FSTD,
-                SP, reg, 0);
-  m.flags = MF_FRAME;
-  m.sym = slot;
-  return m;
-}
 
 // the <ea> source forms of the ALU, compare and 68881 operations; read-modify-
 // write (Dn,<ea> and the immediate forms) for data registers, whose flags they set alike

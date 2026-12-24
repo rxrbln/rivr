@@ -217,16 +217,7 @@ void IA64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   }
 }
 
-MInst IA64::spillLoad(u32 reg, u32 slot, u8 cls) {
-  MInst m = mFrameLd(cls == RC_FP ? LDFF : LD8, reg, SP, slot);
-  m.aux = 2;
-  return m;
-}
-MInst IA64::spillStore(u32 reg, u32 slot, u8 cls) {
-  MInst m = mFrameSt(cls == RC_FP ? STFSP : ST8, SP, reg, slot);
-  m.aux = 2;
-  return m;
-}
+SpillForm IA64::spillForm(u32, u8 cls) { return cls == RC_FP ? SpillForm{LDFF, STFSP, SP, 2} : SpillForm{LD8, ST8, SP, 2}; }
 bool IA64::isCopy(const MInst& m, u32& d, u32& s) { return isCopyOp(m, d, s, P_MV, P_FMV); }
 
 // The register frame: inputs, locals (with ar.pfs and b0 saved by

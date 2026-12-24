@@ -83,8 +83,7 @@ struct SH4 : Target {
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
   u32 flagsRes() override { return RES0; }
-  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
-  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
+  SpillForm spillForm(u32 reg, u8 cls) override;
   u32 spillSize(u8 cls) override { return cls == RC_VEC ? 16 : cls == RC_FP ? 8
                                                                             : 4; }
   bool vecSpills() override { return true; }

@@ -1616,6 +1616,24 @@ void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf) {
   }
 }
 
+static MInst spillInst(const SpillForm& s, u32 reg, u32 slot, bool load) {
+  MInst m = load ? mI(s.ld, reg, s.base, s.imm) : mS(s.st, s.base, reg, s.imm);
+  m.base = load;
+  if (s.base == SpillForm::NOBASE) {
+    m.r[0] = reg;
+    m.r[1] = 0;
+    m.nd = load;
+    m.nu = !load;
+    m.base = 0;
+  }
+  m.aux = s.aux;
+  m.flags = (u16)(MF_FRAME | s.flags);
+  m.sym = slot;
+  return m;
+}
+MInst Target::spillLoad(u32 reg, u32 slot, u8 cls) { return spillInst(spillForm(reg, cls), reg, slot, true); }
+MInst Target::spillStore(u32 reg, u32 slot, u8 cls) { return spillInst(spillForm(reg, cls), reg, slot, false); }
+
 bool Target::applySched(const MInst& m, SchedInfo& s, u16 e, bool checkData) {
   if (!e)
     return false;

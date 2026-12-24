@@ -171,8 +171,7 @@ bool Alpha::invariant(const MInst& m) {
   return row(m.op).flags & OF_INV || ((m.op == LDQ || m.op == LDS || m.op == LDT) && m.aux == 1);
 }
 
-MInst Alpha::spillLoad(u32 reg, u32 slot, u8 cls) { return mFrameLd(cls == RC_FP ? LDT : LDQ, reg, SP, slot); }
-MInst Alpha::spillStore(u32 reg, u32 slot, u8 cls) { return mFrameSt(cls == RC_FP ? STT : STQ, SP, reg, slot); }
+SpillForm Alpha::spillForm(u32, u8 cls) { return cls == RC_FP ? SpillForm{LDT, STT, SP} : SpillForm{LDQ, STQ, SP}; }
 bool Alpha::isCopy(const MInst& m, u32& d, u32& s) { return isCopyOp(m, d, s, P_MV, P_FMV); }
 
 static bool isStore(u16 op) { return op >= STB && op <= STT; }

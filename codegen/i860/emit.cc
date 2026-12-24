@@ -203,15 +203,10 @@ bool I860::invariant(const MInst& m) {
   return remat(m) || row(m.op).flags & OF_INV || (m.op == ADDI && (m.flags & MF_FRAME));
 }
 
-MInst I860::spillLoad(u32 reg, u32 slot, u8 cls) {
-  return mFrameLd(cls == RC_INT ? LDL : isFOdd(reg) ? FLDL
-                                                    : FLDD,
-                  reg, SP, slot);
-}
-MInst I860::spillStore(u32 reg, u32 slot, u8 cls) {
-  return mFrameSt(cls == RC_INT ? STL : isFOdd(reg) ? FSTL
-                                                    : FSTD,
-                  SP, reg, slot);
+SpillForm I860::spillForm(u32 reg, u8 cls) {
+  if (cls == RC_INT)
+    return {LDL, STL, SP};
+  return isFOdd(reg) ? SpillForm{FLDL, FSTL, SP} : SpillForm{FLDD, FSTD, SP};
 }
 bool I860::isCopy(const MInst& m, u32& d, u32& s) { return isCopyOp(m, d, s, P_MV, P_FMV); }
 

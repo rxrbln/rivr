@@ -432,41 +432,14 @@ bool RISCV::dispFits(const MInst& m, i64 d) {
   return fmt == F_LD || fmt == F_S;
 }
 
-MInst RISCV::spillLoad(u32 reg, u32 slot, u8 cls) {
-  if (cls == RC_VEC) {
-    MInst m;
-    m.op = P_VSLD;
-    m.nd = 1;
-    m.r[0] = reg;
-    m.flags = MF_FRAME;
-    m.sym = slot;
-    return m;
-  }
-  MInst m = mI(cls == RC_FP ? (ext & EXT_D ? FLD : FLW) : w64 ? LD
-                                                              : LW,
-               reg, SP, 0);
-  m.flags = MF_FRAME;
-  m.sym = slot;
-  return m;
+SpillForm RISCV::spillForm(u32, u8 cls) {
+  if (cls == RC_VEC)
+    return {P_VSLD, P_VSST, SpillForm::NOBASE};
+  if (cls == RC_FP)
+    return ext & EXT_D ? SpillForm{FLD, FSD, SP} : SpillForm{FLW, FSW, SP};
+  return w64 ? SpillForm{LD, SD, SP} : SpillForm{LW, SW, SP};
 }
 
-MInst RISCV::spillStore(u32 reg, u32 slot, u8 cls) {
-  if (cls == RC_VEC) {
-    MInst m;
-    m.op = P_VSST;
-    m.nu = 1;
-    m.r[0] = reg;
-    m.flags = MF_FRAME;
-    m.sym = slot;
-    return m;
-  }
-  MInst m = mS(cls == RC_FP ? (ext & EXT_D ? FSD : FSW) : w64 ? SD
-                                                              : SW,
-               SP, reg, 0);
-  m.flags = MF_FRAME;
-  m.sym = slot;
-  return m;
-}
 
 bool RISCV::reloadCopy(u32 d, u32 s, MInst& m) {
   if (ri.cls[d] != ri.cls[s] || ri.cls[d] == RC_VEC)

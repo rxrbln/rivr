@@ -358,17 +358,12 @@ bool ARM::invariant(const MInst& m) {
   return row(m.op).flags & OF_INV || (m.op == ORRI && !m.nu) || (m.op == LDRD && (m.aux & 4)) || (m.op == ADDI && (m.flags & MF_FRAME));
 }
 
-MInst ARM::spillLoad(u32 reg, u32 slot, u8 cls) {
-  return mFrameLd(cls == RC_VEC ? (ext & EXT_SVE ? ZLDR : LDRQ) : cls == RC_FP ? LDRD
-                                                                               : LDRX,
-                  reg, SP, slot);
+SpillForm ARM::spillForm(u32, u8 cls) {
+  if (cls == RC_VEC)
+    return ext & EXT_SVE ? SpillForm{ZLDR, ZSTR, SP} : SpillForm{LDRQ, STRQ, SP};
+  return cls == RC_FP ? SpillForm{LDRD, STRD, SP} : SpillForm{LDRX, STRX, SP};
 }
 
-MInst ARM::spillStore(u32 reg, u32 slot, u8 cls) {
-  return mFrameSt(cls == RC_VEC ? (ext & EXT_SVE ? ZSTR : STRQ) : cls == RC_FP ? STRD
-                                                                               : STRX,
-                  SP, reg, slot);
-}
 
 bool ARM::reloadCopy(u32 d, u32 s, MInst& m) {
   if (m.op == LDRX) {

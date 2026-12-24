@@ -75,19 +75,8 @@ void AVR::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   stdOperands(m, co, uses, defs, clobber);
 }
 
-MInst AVR::spillLoad(u32 reg, u32 slot, u8 cls) {
-  MInst m = mLd(LD16, reg, Y, 0);
-  m.flags = MF_FRAME;
-  m.sym = slot;
-  return m;
-}
+SpillForm AVR::spillForm(u32, u8) { return {LD16, ST16, Y}; }
 
-MInst AVR::spillStore(u32 reg, u32 slot, u8 cls) {
-  MInst m = mSt(ST16, Y, reg, 0);
-  m.flags = MF_FRAME;
-  m.sym = slot;
-  return m;
-}
 
 bool AVR::isCopy(const MInst& m, u32& d, u32& s) { return isCopyOp(m, d, s, P_MV); }
 

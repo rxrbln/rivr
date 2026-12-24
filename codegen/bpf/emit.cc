@@ -72,12 +72,7 @@ void BPF::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   }
 }
 
-MInst BPF::spillLoad(u32 reg, u32 slot, u8) {
-  MInst m = mFrameLd(LDXDW, reg, R10, slot);
-  m.base = 1;
-  return m;
-}
-MInst BPF::spillStore(u32 reg, u32 slot, u8) { return mFrameSt(STXDW, R10, reg, slot); }
+SpillForm BPF::spillForm(u32, u8) { return {LDXDW, STXDW, R10}; }
 bool BPF::isCopy(const MInst& m, u32& d, u32& s) { return isCopyOp(m, d, s, P_MV); }
 
 // eBPF frames live at negative offsets below the VM's read-only frame pointer r10,

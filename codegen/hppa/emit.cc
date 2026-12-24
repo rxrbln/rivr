@@ -422,15 +422,10 @@ bool HPPA::invariant(const MInst& m) {
   return row(m.op).flags & OF_INV || (m.op == P_LAF && !(m.flags & MF_HERE)) || (m.op == LDO && (m.flags & MF_FRAME));
 }
 
-MInst HPPA::spillLoad(u32 reg, u32 slot, u8 cls) {
-  return mFrameLd(cls == RC_FP ? FLDD : w64 ? LDD
-                                            : LDW,
-                  reg, SP, slot);
-}
-MInst HPPA::spillStore(u32 reg, u32 slot, u8 cls) {
-  return mFrameSt(cls == RC_FP ? FSTD : w64 ? STD
-                                            : STW,
-                  SP, reg, slot);
+SpillForm HPPA::spillForm(u32, u8 cls) {
+  if (cls == RC_FP)
+    return {FLDD, FSTD, SP};
+  return w64 ? SpillForm{LDD, STD, SP} : SpillForm{LDW, STW, SP};
 }
 bool HPPA::isCopy(const MInst& m, u32& d, u32& s) { return isCopyOp(m, d, s, P_MV, P_FMV); }
 

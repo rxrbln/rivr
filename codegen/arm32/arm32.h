@@ -94,8 +94,7 @@ struct ARM32 : Target {
   u32 flagsRes() override { return RES0; }
   bool addImm(const MInst& m, u32& r, i64& k) override;
   bool dispFits(const MInst& m, i64 d) override;
-  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
-  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
+  SpillForm spillForm(u32 reg, u8 cls) override;
   u32 spillSize(u8 cls) override {
     return cls == RC_INT ? 4 : cls == RC_VEC ? 16
                                              : 8;

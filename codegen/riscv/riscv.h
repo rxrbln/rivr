@@ -156,8 +156,7 @@ struct RISCV : Target {
     return true;
   }
   bool dispFits(const MInst& m, i64 d) override;
-  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
-  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
+  SpillForm spillForm(u32 reg, u8 cls) override;
   u32 spillSize(u8 cls) override { return cls == RC_VEC ? 0 : (cls == RC_FP ? ext & EXT_D : w64) ? 8
                                                                                                  : 4; }
   // their addresses take mul (finalize)

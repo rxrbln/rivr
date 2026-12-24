@@ -140,8 +140,7 @@ struct SPARC : Target {
       return false;
     return (m.op >= LDUB && m.op <= STDF) || m.op == PREFETCH;
   }
-  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
-  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
+  SpillForm spillForm(u32 reg, u8 cls) override;
   bool reloadCopy(u32 d, u32 s, MInst& m) override {
     if (ri.cls[d] != ri.cls[s])
       return false;

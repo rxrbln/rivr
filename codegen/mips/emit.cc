@@ -198,15 +198,10 @@ bool MIPS::invariant(const MInst& m) {
   return row(m.op).flags & OF_INV || (m.op == LDC1 && m.aux == 1);
 }
 
-MInst MIPS::spillLoad(u32 reg, u32 slot, u8 cls) {
-  return mFrameLd(cls == RC_FP ? LDC1 : w64 ? LD
-                                            : LW,
-                  reg, SP, slot);
-}
-MInst MIPS::spillStore(u32 reg, u32 slot, u8 cls) {
-  return mFrameSt(cls == RC_FP ? SDC1 : w64 ? SD
-                                            : SW,
-                  SP, reg, slot);
+SpillForm MIPS::spillForm(u32, u8 cls) {
+  if (cls == RC_FP)
+    return {LDC1, SDC1, SP};
+  return w64 ? SpillForm{LD, SD, SP} : SpillForm{LW, SW, SP};
 }
 bool MIPS::isCopy(const MInst& m, u32& d, u32& s) { return isCopyOp(m, d, s, P_MV, P_FMV); }
 

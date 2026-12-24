@@ -258,21 +258,12 @@ void SH4::schedInfo(const MInst& m, SchedInfo& s) {
 
 // FP spill slots hold a pair in memory order: a single (in fr2k, the
 // high word) at offset 4; quads their lanes in order
-MInst SH4::spillLoad(u32 reg, u32 slot, u8 cls) {
-  MInst m = mFrameLd(isFV(reg) ? VLD : isFO(reg)  ? FLDS
-                                   : cls == RC_FP ? FLDD
-                                                  : LDL,
-                     reg, SP, slot);
-  m.imm = isFO(reg) ? 4 : 0;
-  return m;
-}
-MInst SH4::spillStore(u32 reg, u32 slot, u8 cls) {
-  MInst m = mFrameSt(isFV(reg) ? VST : isFO(reg)  ? FSTS
-                                   : cls == RC_FP ? FSTD
-                                                  : STL,
-                     SP, reg, slot);
-  m.imm = isFO(reg) ? 4 : 0;
-  return m;
+SpillForm SH4::spillForm(u32 reg, u8 cls) {
+  if (isFO(reg))
+    return {FLDS, FSTS, SP, 0, 4};
+  if (isFV(reg))
+    return {VLD, VST, SP};
+  return cls == RC_FP ? SpillForm{FLDD, FSTD, SP} : SpillForm{LDL, STL, SP};
 }
 bool SH4::isCopy(const MInst& m, u32& d, u32& s) { return m.r[1] != R0 && isCopyOp(m, d, s, P_MV, P_FMV, VMV); }
 

@@ -94,6 +94,16 @@ constexpr u16 scSt(u8 cls, u8 szCode, u8 um = 0, u8 dm = 0) {
   return (u16)(cls | SC_STORE | ((u16)szCode << 7) | ((u16)um << 10) | ((u16)dm << 13));
 }
 
+// the load and store of a spill slot and what both carry
+struct SpillForm {
+  static constexpr u32 NOBASE = ~0u;  // the slot alone is the address
+  u16 ld, st;
+  u32 base;
+  u32 aux = 0;
+  i64 imm = 0;
+  u16 flags = 0;  // beside MF_FRAME
+};
+
 struct Target : TargetCost, ObjTarget {
   bool slowSextLoad = false;    // CpuModel::slowSextLoad
   bool slowRecord = false;      // CpuModel::slowRecord
@@ -222,8 +232,9 @@ struct Target : TargetCost, ObjTarget {
   virtual bool branchDef(const MInst& m) { return false; }
   // reg holding a value of class cls (x86's xmm and AArch64's v registers
   // hold scalar floats and vectors)
-  virtual MInst spillLoad(u32 reg, u32 slot, u8 cls) = 0;
-  virtual MInst spillStore(u32 reg, u32 slot, u8 cls) = 0;
+  virtual SpillForm spillForm(u32 reg, u8 cls) = 0;
+  MInst spillLoad(u32 reg, u32 slot, u8 cls);
+  MInst spillStore(u32 reg, u32 slot, u8 cls);
   // a register copy d = s cheaper than a reload, for a slot s still holds
   virtual bool reloadCopy(u32 d, u32 s, MInst& m) { return false; }
   // true when copy m transfers the whole register (safe to propagate its spill slot)
