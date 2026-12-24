@@ -703,6 +703,11 @@ struct Declor {
   Spec* attrs = nullptr;                // takes the attributes after the name
   Vec<CxxTmplArg>* tmplArgs = nullptr;  // takes those after the name of a specialization
 };
+struct ThreeWay {
+  static constexpr bool relocatable = true;
+  Declor d;
+  CxxFunc* cf;
+};
 struct Spec {
   Type* ty = nullptr;
   bool cnst = false, inl = false, alwaysInline = false, noinline = false, returnsTwice = false, ctor = false, dtor = false, packed = false, overlaps = false, isConst = false, isPure = false,
@@ -1685,6 +1690,7 @@ struct CParser : ConstHooks {
     }
   }
   u32 skipAngleBrackets(u32 i) const;
+  void skipTmplParam(const Vec<CxxTmplParam>& params, bool type);
   CxxScope* cxxLookupScope(Sym s) const;
   // [temp.dep.type]: whether c has the member s, not only a base that depends on template
   // parameters, in which an unqualified name is not looked up
@@ -3943,7 +3949,13 @@ struct CParser : ConstHooks {
   }
   // while (i < n) { body; i = i + 1; }
   Stmt* countUp(Var* i, Expr* n, Vec<Stmt*>& body, const Loc& l);
-  void cxxEmitEqual(Type* t, Expr* a, Expr* b, Vec<Stmt*>& ss, const Loc& l);
+  static Tok cxxCompareOf(Sym name);
+  CStruct* cxxOrdering(const char* name, const Loc& l);
+  Expr* cxxThreeWay(Expr* a, Expr* b, const Loc& l);
+  template <class F>
+  void cxxCompared(CStruct* d, Expr* lhs, Expr* rhs, const Loc& l, F each);
+  void cxxEmitCompare(CStruct* d, CxxFunc* cf, Tok op, Expr* lhs, Expr* rhs, Vec<Stmt*>& ss);
+  void cxxEmitCompared(Type* t, Type* order, Expr* a, Expr* b, Vec<Stmt*>& ss, const Loc& l);
   void cxxEmitCopyOrMoveOne(Type* t, Expr* dst, Expr* src, bool isMove, bool isAssign, Vec<Stmt*>& ss, const Loc& l,
                             Expr* vtt = nullptr);
   void cxxEmitCopyOrMoveMembers(CStruct* d, Var* tv, Var* other, bool isMove, bool isAssign, Vec<Stmt*>& ss, const Loc& l);
@@ -4471,7 +4483,7 @@ struct CParser : ConstHooks {
   u8 kwAt(u32 i) const { return i < toks.n && toks[i].k == T_IDENT && toks[i].s < kw.n ? kw[toks[i].s] : (u8)K_NONE; }
   u32 skipGroup(u32 i) const;
   u32 skipQualified(u32 i) const;
-  bool cxxValueAt(u32 i) const;
+  bool cxxValueTok(u32 i) const;
   u32 cxxTmplArgEnd(u32 i) const;
   u32 cxxFindTop(u16 tk, u32 i, u32 e) const;
   void cxxSplitList(u32 s, u32 e, Vec<Pair<u32, u32>>& out) const;

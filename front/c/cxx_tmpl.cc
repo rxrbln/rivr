@@ -81,6 +81,33 @@ bool CParser::cxxInventParam(u32 i, Vec<CxxTmplParam>& params) {
     params.push(*p);
   return p;
 }
+// to the end of a parameter's type (or '=' there) or default argument; a '>>' that ends the
+// arguments in it too is half taken
+void CParser::skipTmplParam(const Vec<CxxTmplParam>& params, bool type) {
+  for (u32 ang = 0; at < toks.n; at++) {
+    const u16 tk = k();
+    if (tk == T_LPAREN || tk == T_LBRACK || tk == T_LBRACE) {
+      at = skipGroup(at) - 1;
+    } else if (tk == T_LT) {
+      // less than after a value
+      const i32 p = toks[at - 1].k == T_IDENT ? cxxFindTmplParam(toks[at - 1].s, params) : -1;
+      ang += toks[at - 1].k == T_IDENT && (p >= 0 ? params[(u32)p].isTmplTmpl : !cxxValueTok(at - 1));
+    } else if (tk == T_GT || tk == T_SHR) {
+      const u32 n = 1 + (tk == T_SHR);
+      if (!ang)
+        return;
+      if (ang < n) {
+        pendingGt = true;
+        at++;
+        return;
+      }
+      ang -= n;
+    } else if (!ang && (tk == T_COMMA || (type && tk == T_ASSIGN))) {
+      return;
+    }
+  }
+}
+
 void CParser::parseTemplateParams(Vec<CxxTmplParam>& params) {
   expect(T_LT);
   if (atTemplateGt()) {
@@ -109,35 +136,7 @@ void CParser::parseTemplateParams(Vec<CxxTmplParam>& params) {
       at++;
       p.isType = false;
       p.valTy = types.tbool;
-      u32 ang = 0, par = 0;
-      while (at < toks.n) {
-        u16 tk = k();
-        if (tk == T_LPAREN || tk == T_LBRACK)
-          par++;
-        else if ((tk == T_RPAREN || tk == T_RBRACK) && par > 0)
-          par--;
-        else if (par == 0) {
-          if (tk == T_LT)
-            ang++;
-          else if (tk == T_GT) {
-            if (ang == 0)
-              break;
-            ang--;
-          } else if (tk == T_SHR) {
-            if (ang == 0)
-              break;
-            if (ang == 1) {
-              pendingGt = true;
-              at++;
-              break;
-            }
-            ang -= 2;
-          } else if ((tk == T_COMMA || tk == T_ASSIGN) && ang == 0) {
-            break;
-          }
-        }
-        at++;
-      }
+      skipTmplParam(params, true);
     } else if (acceptKey(K_typename) || acceptKey(K_class)) {
       p.isType = true;
       if (accept(T_ELLIPSIS))
@@ -198,35 +197,7 @@ void CParser::parseTemplateParams(Vec<CxxTmplParam>& params) {
           // Dependent template-id non-type parameter: e.g. __enable_if_t<..., bool> = true
           p.depTypeStart = at;
           p.valTy = types.tbool;
-          u32 ang = 0, par = 0;
-          while (at < toks.n) {
-            u16 tk = k();
-            if (tk == T_LPAREN || tk == T_LBRACK)
-              par++;
-            else if ((tk == T_RPAREN || tk == T_RBRACK) && par > 0)
-              par--;
-            else if (par == 0) {
-              if (tk == T_LT)
-                ang++;
-              else if (tk == T_GT) {
-                if (ang == 0)
-                  break;
-                ang--;
-              } else if (tk == T_SHR) {
-                if (ang == 0)
-                  break;
-                if (ang == 1) {
-                  pendingGt = true;
-                  at++;
-                  break;
-                }
-                ang -= 2;
-              } else if ((tk == T_COMMA || tk == T_ASSIGN) && ang == 0) {
-                break;
-              }
-            }
-            at++;
-          }
+          skipTmplParam(params, true);
         } else {
           p.typeTok = at;
         }
@@ -254,43 +225,12 @@ void CParser::parseTemplateParams(Vec<CxxTmplParam>& params) {
       if (!pendingGt && !p.name && k() == T_IDENT && !key())
         p.name = toks[at++].s;
     }
-    bool closedByShr = false;
     if (accept(T_ASSIGN)) {
       p.defStart = at;
-      u32 ang = 0, par = 0;
-      while (at < toks.n) {
-        u16 tk = k();
-        if (tk == T_LPAREN || tk == T_LBRACK)
-          par++;
-        else if ((tk == T_RPAREN || tk == T_RBRACK) && par > 0)
-          par--;
-        else if (par == 0) {
-          if (tk == T_LT)
-            ang++;
-          else if (tk == T_GT) {
-            if (ang == 0)
-              break;
-            ang--;
-          } else if (tk == T_SHR) {
-            if (ang == 0)
-              break;
-            if (ang == 1) {
-              at++;
-              closedByShr = true;
-              break;
-            }
-            ang -= 2;
-          } else if (tk == T_COMMA && ang == 0) {
-            break;
-          }
-        }
-        at++;
-      }
+      skipTmplParam(params, false);
       p.defEnd = at;
     }
     params.push(p);
-    if (closedByShr)
-      break;
     if (!pendingGt && accept(T_COMMA))
       continue;
     consumeTemplateGt();
@@ -483,7 +423,7 @@ u32 CParser::skipQualified(u32 i) const {
 }
 
 // does token i name a variable or a constant? then no '<' of arguments follows
-bool CParser::cxxValueAt(u32 i) const {
+bool CParser::cxxValueTok(u32 i) const {
   if (i && (toks[i - 1].k == C_DCOLON || toks[i - 1].k == T_DOT || toks[i - 1].k == C_ARROW))
     return false;
   SaveVal<u32> look(lookAt, i);
@@ -498,7 +438,7 @@ u32 CParser::cxxTmplArgEnd(u32 i) const {
     if (x == T_LPAREN || x == T_LBRACK || x == T_LBRACE) {
       i = skipGroup(i) - 1;
     } else if (x == T_LT) {
-      ang += toks[i - 1].k == T_IDENT && !cxxValueAt(i - 1);
+      ang += toks[i - 1].k == T_IDENT && !cxxValueTok(i - 1);
     } else if (x == T_GT || x == T_SHR) {
       const u32 n = 1 + (x == T_SHR);
       if (ang < n)
@@ -522,7 +462,7 @@ u32 CParser::cxxFindTop(u16 tk, u32 i, u32 e) const {
       i = skipGroup(i) - 1;
     else if (x == T_RPAREN || x == T_RBRACK || x == T_RBRACE)
       return i;
-    else if (x == T_LT && i && toks[i - 1].k == T_IDENT && !cxxValueAt(i - 1))
+    else if (x == T_LT && i && toks[i - 1].k == T_IDENT && !cxxValueTok(i - 1))
       ang++;
     else if (x == T_GT || x == T_SHR)
       ang -= x == T_SHR && ang > 1 ? 2 : ang ? 1
@@ -1792,6 +1732,7 @@ Type* CParser::cxxValueType(const Vec<CxxTmplParam>& ps, u32 i, const Vec<CxxTmp
 void CParser::cxxValueArg(CxxTmplArg& a, Type* want, bool isRef) {
   const bool saved = inTmplArg;
   inTmplArg = true;
+  SaveVal<u32> su(unevalDepth, 0u);  // a constant is evaluated
   Expr* e = assignment();
   inTmplArg = saved;
   a.isType = false;
@@ -2733,6 +2674,7 @@ Expr* CParser::cxxRequiresExpr(const Loc& l) {
       if (acceptKey(K_typename)) {
         typeName_();
       } else if (acceptKey(K_requires)) {
+        SaveVal<u32> su(unevalDepth, 0u);
         if (!constInt("nested requirement"))
           cError(l, "nested requirement not satisfied");
       } else if (k() == T_LBRACE) {
@@ -3495,7 +3437,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
   // Locate function name and parameter list '( ... )'
   u32 scan = at;
   Sym fnName = 0;
-  u32 paramStart = 0, paramEnd = 0;
+  u32 paramStart = 0, paramEnd = 0, nameTok = 0;
   while (scan < toks.n && toks[scan].k != T_LBRACE && toks[scan].k != T_SEMI) {
     if (toks[scan].k == T_IDENT && toks[scan].s < kw.n &&
         (kw[toks[scan].s] == K_explicit || kw[toks[scan].s] == K_decltype || kw[toks[scan].s] == K___decltype ||
@@ -3513,6 +3455,12 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
     if (toks[scan].k == T_LT &&
         !(scan > declTok && toks[scan - 1].k == T_IDENT && toks[scan - 1].s < kw.n && kw[toks[scan - 1].s] == K_operator)) {
       scan = skipAngleBrackets(scan);
+      continue;
+    }
+    // the name is inside: void (*f(T))(int)
+    if (toks[scan].k == T_LPAREN && scan + 1 < toks.n &&
+        (toks[scan + 1].k == T_STAR || toks[scan + 1].k == T_AMP || toks[scan + 1].k == T_ANDAND)) {
+      scan++;
       continue;
     }
     if (toks[scan].k == T_LPAREN) {
@@ -3533,6 +3481,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
       u32 opScan = declTok;
       while (opScan < nEnd && !(toks[opScan].k == T_IDENT && toks[opScan].s < kw.n && kw[toks[opScan].s] == K_operator))
         opScan++;
+      nameTok = std::min(opScan, nEnd - 1);
       if (opScan < nEnd) {
         u32 afterOp = opScan + 1;
         bool symOp = afterOp < toks.n &&
@@ -3584,7 +3533,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
   CStruct* ftOwner = inClass ? curClass : nullptr;
   if (!inClass && paramStart > declTok + 1) {
     // Check for out-of-line member function template: ret Cls::member(...)
-    u32 qpos = paramStart - 2;
+    u32 qpos = nameTok;
     if (qpos > declTok && toks[qpos - 1].k == C_DCOLON) {
       u32 qstart = qpos - 1;
       while (qstart > declTok && toks[qstart].k == C_DCOLON) {

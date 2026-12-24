@@ -1597,6 +1597,7 @@ bool CParser::cxxNoDefault(CStruct* d) {
 
 void CParser::cxxEmitDefaultedFn(CStruct* d, CxxFunc* cf) {
   SaveVal<CStruct*> cls(curClass, d);
+  SaveVal<u32> su(unevalDepth, 0u);
   cf->defined = true;
   if (m.emitEhFrame)
     cxxPartFn(cf)->nothrow = cf->fn->nothrow = cxxNothrow(cf);
@@ -1655,18 +1656,12 @@ void CParser::cxxEmitDefaultedFn(CStruct* d, CxxFunc* cf) {
   f->params = A.slice(fps);
   if (f != cf->fn)
     cxxWholeFn(cf);
-  if (cf->name == strtab.intern("operator==") && ((cf->owner && other) || (!cf->owner && p0 && p1))) {
-    Var* lhsV = cf->owner ? tv : p0;
-    Var* rhsV = cf->owner ? other : p1;
-    Expr* lhsPtr = lhsV->ty->kind == Type::Ptr ? nameOf(lhsV, cf->loc) : addrOf(nameOf(lhsV, cf->loc), types.ptr(d->ty));
-    Expr* rhsPtr = rhsV->ty->kind == Type::Ptr ? nameOf(rhsV, cf->loc) : addrOf(nameOf(rhsV, cf->loc), types.ptr(d->ty));
-    for (const CStruct::BaseSub& bs : d->cxxBases)
-      cxxEmitEqual(bs.base->ty, deref(cxxToBase(lhsPtr, bs.base, cf->loc), cf->loc), deref(cxxToBase(rhsPtr, bs.base, cf->loc), cf->loc), ss, cf->loc);
-    for (const Member_& mb : d->members)
-      if (mb.name && !isSynthMember(mb.name) && !mb.isRef)
-        cxxEmitEqual(mb.ty->plain(), memberField(lhsPtr, mb, cf->loc), memberField(rhsPtr, mb, cf->loc), ss, cf->loc);
-    ss.push(mkS(SK::Return, cf->loc));
-    ss.back()->e = num(1, types.tbool, cf->loc);
+  Var *lhsV = cf->owner ? tv : p0, *rhsV = cf->owner ? other : p1;
+  Tok cmp = cxxCompareOf(cf->name);
+  if (cmp && lhsV && rhsV) {
+    auto part = [&](Var* v) { return v->ty->kind == Type::Ptr ? nameOf(v, cf->loc) : addrOf(nameOf(v, cf->loc), types.ptr(d->ty)); };
+    Expr* lhs = part(lhsV);
+    cxxEmitCompare(d, cf, cmp, lhs, part(rhsV), ss);
   } else if (cf->member == MK_DTOR) {
     cxxInitVptrs(d, tv, ss, cf->loc);
     if (!d->isUnion)
@@ -1709,21 +1704,128 @@ Stmt* CParser::countUp(Var* i, Expr* n, Vec<Stmt*>& body, const Loc& l) {
   return wh;
 }
 
-// if (!(a == b)) return false; of each element of an array
-void CParser::cxxEmitEqual(Type* t, Expr* a, Expr* b, Vec<Stmt*>& ss, const Loc& l) {
+// == != < <= > >= <=> by the name of its operator function, else 0
+Tok CParser::cxxCompareOf(Sym name) {
+  static const Tok ops[] = {T_EQ, T_NE, T_LT, T_LE, T_GT, T_GE, (Tok)C_SPACESHIP};
+  for (Tok t : ops)
+    if (name == strtab.intern(tokToOpName(t)))
+      return t;
+  return (Tok)0;
+}
+
+// the class of std that a built-in <=> gives
+CStruct* CParser::cxxOrdering(const char* name, const Loc& l) {
+  CxxScope* stdSc = cxxLookupScopeIn(globalNs, strtab.intern("std"));
+  Sym s = strtab.intern(name);
+  Ent* e = stdSc ? cxxLookupInScope(stdSc, s, true) : nullptr;
+  if (!e && stdSc)
+    e = cxxLookupInScope(stdSc, s, false);
+  if (!e || !e->ty || e->ty->plain()->kind != Type::Struct)
+    cError(l, "'<=>' requires <compare>");
+  return (CStruct*)e->ty->plain()->sd;
+}
+
+// a <=> b, null where a class has none
+Expr* CParser::cxxThreeWay(Expr* a, Expr* b, const Loc& l) {
+  a->cConst = b->cConst = true;
+  if (a->ty->kind != Type::Struct)
+    return binary((Tok)C_SPACESHIP, a, b, l);
+  Expr* ops[] = {a, b};
+  return cxxOperator("operator<=>", ops, countof(ops), l, C_SPACESHIP);
+}
+
+// the bases and members that a defaulted comparison of d compares, elements for arrays
+template <class F>
+void CParser::cxxCompared(CStruct* d, Expr* lhs, Expr* rhs, const Loc& l, F each) {
+  for (const CStruct::BaseSub& bs : d->cxxBases) {
+    Expr* a = deref(cxxToBase(lhs, bs.base, l), l);
+    each(bs.base->ty, a, deref(cxxToBase(rhs, bs.base, l), l));
+  }
+  for (const Member_& mb : d->members)
+    if (mb.name && !isSynthMember(mb.name) && !mb.isRef) {
+      Expr* a = memberField(lhs, mb, l);
+      each(mb.ty->plain(), a, memberField(rhs, mb, l));
+    }
+}
+
+// [class.compare]: the body of the defaulted comparison cf of d
+void CParser::cxxEmitCompare(CStruct* d, CxxFunc* cf, Tok op, Expr* lhs, Expr* rhs, Vec<Stmt*>& ss) {
+  const Loc& l = cf->loc;
+  Stmt* ret = mkS(SK::Return, l);
+  if (op != T_EQ && op != (Tok)C_SPACESHIP) {
+    Expr* a = deref(lhs, l);
+    if (op == T_NE)
+      ret->e = unary(T_BANG, isTrue(binary(T_EQ, a, deref(rhs, l), l)), l);
+    else if (Expr* c = cxxThreeWay(a, deref(rhs, l), l))
+      ret->e = isTrue(binary(op, c, num(0, types.ti32, l), l));
+    else
+      cError(l, "the defaulted '%s' of '%s' is deleted: there is no '<=>'", S(cf->name), S(d->name));
+    ss.push(ret);
+    return;
+  }
+  Type* order = nullptr;
+  if (op != T_EQ) {
+    if (cf->autoRet) {
+      static const char* const names[] = {"partial_ordering", "weak_ordering", "strong_ordering"};
+      u32 least = countof(names) - 1;
+      cxxCompared(d, lhs, rhs, l, [&](Type* t, Expr* a, Expr* b) {
+        for (; t->kind == Type::Array; t = t->elem->plain()) {
+          a = index(a, num(0, tuintptr(), l), l);
+          b = index(b, num(0, tuintptr(), l), l);
+        }
+        Expr* e = cxxThreeWay(a, b, l);
+        if (!e)
+          cError(l, "the defaulted '<=>' of '%s' is deleted: %s has none", S(d->name), tn(t));
+        u32 k = 0;
+        while (k < least && e->ty->plain() != cxxOrdering(names[k], l)->ty)
+          k++;
+        least = k;
+      });
+      cf->retTy = cxxOrdering(names[least], l)->ty;
+      cf->autoRet = false;
+      fn->ret = retTy(cf);
+      fn->ty = types.fn(fn->ret, fn->ty->params);
+    }
+    order = cf->retTy->plain();
+  }
+  cxxCompared(d, lhs, rhs, l, [&](Type* t, Expr* a, Expr* b) { cxxEmitCompared(t, order, a, b, ss, l); });
+  ret->e = order ? converted(cxxThreeWay(num(0, types.ti32, l), num(0, types.ti32, l), l), order, true) : num(1, types.tbool, l);
+  ss.push(ret);
+}
+
+// return where a and b differ, by their <=> if there is an 'order' to return
+void CParser::cxxEmitCompared(Type* t, Type* order, Expr* a, Expr* b, Vec<Stmt*>& ss, const Loc& l) {
   if (t->kind == Type::Array) {
     Var* iv = newVar(strtab.internf("__eq_%u", statics++), tuintptr(), l);
     ss.push(let(iv, num(0, tuintptr(), l), l));
     Vec<Stmt*> body;
-    cxxEmitEqual(t->elem->plain(), index(a, nameOf(iv, l), l), index(b, nameOf(iv, l), l), body, l);
+    a = index(a, nameOf(iv, l), l);
+    cxxEmitCompared(t->elem->plain(), order, a, index(b, nameOf(iv, l), l), body, l);
     ss.push(countUp(iv, num(t->len, tuintptr(), l), body, l));
     return;
   }
   a->cConst = b->cConst = true;
   Stmt* s = mkS(SK::If, l);
-  s->e = unary(T_BANG, isTrue(binary(T_EQ, a, b, l)), l);
   s->then_ = mkS(SK::Return, l);
-  s->then_->e = num(0, types.tbool, l);
+  if (Expr* c = order ? cxxThreeWay(a, b, l) : nullptr) {
+    Var* v = newVar(0, c->ty->unqual(), l);
+    v->mem = true;
+    ss.push(let(v, c, l));
+    s->e = isTrue(binary(T_NE, nameOf(v, l), num(0, types.ti32, l), l));
+    s->then_->e = converted(nameOf(v, l), order, true);
+  } else {
+    s->e = unary(T_BANG, isTrue(binary(T_EQ, a, b, l)), l);
+    // [class.spaceship]/1: by == and <, of a partial order unordered if neither is less
+    if (order) {
+      const bool part = order == cxxOrdering("partial_ordering", l)->ty;
+      Type* ty = part ? types.tf64 : types.ti32;
+      Expr* more = part ? select(isTrue(binary(T_LT, b, a, l)), fnum(Real::of(1, true), ty, l), fnum(Real::special(Real::NaN), ty, l), l) : num((u64)-1, ty, l);
+      Expr* less = isTrue(binary(T_LT, a, b, l));
+      c = select(less, part ? fnum(Real::of((u64)1), ty, l) : num(1, ty, l), more, l);
+      s->then_->e = converted(cxxThreeWay(cast(num(0, types.ti32, l), ty), c, l), order, true);
+    } else
+      s->then_->e = num(0, types.tbool, l);
+  }
   ss.push(s);
 }
 
@@ -2243,6 +2345,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
   d->pending = &dataMembers;
   Vec<CxxFunc*> deferredBodies;
   Vec<CxxFunc*> defaultedFns;
+  Vec<ThreeWay> threeWays;  // the defaulted <=>
   Vec<u32> deferredAsserts;
   while (!accept(T_RBRACE)) {
     if (at >= toks.n)
@@ -2291,16 +2394,23 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
       bool isInlineFn = false, isDeclFn = false;
       if (key() != K_class && key() != K_struct && key() != K_union && key() != K_template) {
         u32 s = at;
-        bool sawPar = false, sawColBeforePar = false;
+        bool sawPar = false, op = false, qualified = false;
         while (s < toks.n && toks[s].k != T_SEMI && toks[s].k != T_LBRACE) {
-          if (toks[s].k == T_LPAREN)
-            sawPar = true;
-          if (toks[s].k == C_DCOLON && !sawPar)
-            sawColBeforePar = true;
+          const bool isOp = toks[s].k == T_IDENT && toks[s].s < kw.n && kw[toks[s].s] == K_operator;
+          if (!sawPar && !op && (isOp || toks[s].k == T_LPAREN)) {
+            u32 name = isOp ? s : s - 1;
+            for (u32 a = 0; name > at && (a || toks[name].k == T_GT); name--) {
+              a += toks[name].k == T_GT;
+              a -= toks[name].k == T_LT;
+            }
+            qualified = name > at && toks[name - 1].k == C_DCOLON;
+          }
+          op |= isOp;
+          sawPar |= toks[s].k == T_LPAREN;
           s++;
         }
         isInlineFn = sawPar && s < toks.n && toks[s].k == T_LBRACE;
-        isDeclFn = sawPar && !sawColBeforePar && s < toks.n && toks[s].k == T_SEMI;
+        isDeclFn = sawPar && !qualified && s < toks.n && toks[s].k == T_SEMI;
       }
       if (isInlineFn || isDeclFn) {
         Spec fsp;
@@ -2331,6 +2441,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
               cf->isDefaulted = true;
               if (cf->fn && cf->fn->pub)
                 cf->fn->weak = true;
+              if (cf->name == strtab.intern("operator<=>"))
+                threeWays.push(ThreeWay{std::move(fdc), cf});
             }
           } else {
             accept(T_SEMI);
@@ -2612,6 +2724,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
           else {
             cf->isDefaulted = true;
             defaultedFns.push(cf);
+            if (cf->name == strtab.intern("operator<=>"))
+              threeWays.push(ThreeWay{std::move(dc), cf});
           }
           break;
         }
@@ -2818,6 +2932,31 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
     cf->fn = f;
     d->dtorFn = cf;
     d->dtor = f;
+  }
+
+  // [class.compare.default]/4: a defaulted <=> declares a defaulted ==
+  bool hasEq = threeWays.n && d->scope->findEnt(strtab.intern("operator=="));
+  for (Sym f : d->friends)
+    hasEq |= f == strtab.intern("operator==");
+  for (u32 i = 0; i < threeWays.n && !hasEq; i++) {
+    Declor& dc = threeWays[i].d;
+    const CxxFunc* by = threeWays[i].cf;
+    Spec eq;
+    eq.isConstexpr = eq.inl = true;
+    eq.isVirtual = by->isVirtual;
+    dc.name = strtab.intern("operator==");
+    dc.ty = types.ptr(types.fn(types.tbool, dc.ty->elem->params));
+    dc.hasTrailingRet = false;
+    dc.cnst = false;
+    CxxFunc* cf = by->owner ? cxxDeclareFunc(dc, eq, d->scope, d, MK_METHOD, by->access)
+                            : cxxDeclareFunc(dc, eq, by->scope, nullptr, MK_NONE, 0, true);
+    if (!by->owner) {
+      d->friends.push(cf->name);
+      cf->friendClass = d;
+    }
+    cf->isDefaulted = true;
+    if (cf->owner)
+      defaultedFns.push(cf);
   }
 
   cxxMarkVirtual(d);

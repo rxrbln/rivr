@@ -2086,6 +2086,15 @@ Working end to end on all targets:
   profile's absolute counts as the weight (not conclusive: measured while
   the block id defect was present). A budget per module is not implemented.
   `tests/opt/inline_freq.rv`.
+- C++: defaulted comparisons (2026-12-24, [class.compare]): `<=>` with a
+  deduced or given ordering (by `==` and `<` where a member has no `<=>`), the
+  `==` it declares, and the relational operators; as members and friends. The
+  built-in `<=>` of a NaN gives the library's `unordered` (it gave a value of its
+  own). `<random>` of libstdc++ compiles: `<` after a value in a template's
+  default argument is less than, member templates `operator()` defined outside
+  of their class are found by the position of their name, constants in template
+  arguments and nested requirements are evaluated in unevaluated operands too,
+  and `template <class T> void (*f(T))(int)` is a function template.
 - Profiles that cost speed (2026-12-24): bzip2 for i386 executed 4.5% more
   instructions with `-fprofile-use` than without. Causes and changes:
   - A block that never ran has weight 0, which `blockFreqs` read as "no

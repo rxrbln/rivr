@@ -2712,14 +2712,7 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
     a = wideOf(a->ty) ? rv(a) : promote(a);
     b = wideOf(b->ty) ? rv(b) : promote(b);
     bool fp = a->ty->isFloat() || b->ty->isFloat();
-    CxxScope* stdSc = cxxLookupScopeIn(globalNs, strtab.intern("std"));
-    Sym ordSym = strtab.intern(fp ? "partial_ordering" : "strong_ordering");
-    Ent* ordE = stdSc ? cxxLookupInScope(stdSc, ordSym, true) : nullptr;
-    if (!ordE && stdSc)
-      ordE = cxxLookupInScope(stdSc, ordSym, false);
-    if (!ordE || !ordE->ty || ordE->ty->plain()->kind != Type::Struct)
-      cError(l, "'<=>' requires <compare>");
-    CStruct* ordS = (CStruct*)ordE->ty->plain()->sd;
+    CStruct* ordS = cxxOrdering(fp ? "partial_ordering" : "strong_ordering", l);
     Vec<Stmt*> ss;
     Var* va = newVar(0, a->ty->unqual(), l);
     Var* vb = newVar(0, b->ty->unqual(), l);
@@ -2729,10 +2722,11 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
     ss.push(let(vb, b, l));
     Var* res = newVar(0, ordS->ty, l);
     res->mem = true;
-    ss.push(let(res, zero(ordS->ty, l), l));
+    Ent* none = fp ? cxxLookupInScope(ordS->scope, strtab.intern("unordered"), false) : nullptr;
+    ss.push(let(res, none ? use(none, strtab.intern("unordered"), l) : zero(ordS->ty, l), l));
     Type* fty = ordS->fields.n ? ordS->fields[0].ty : types.ti8;
     Var* tmpV = newVar(0, fty, l);
-    ss.push(let(tmpV, num(fp ? 2 : 0, fty, l), l));
+    ss.push(let(tmpV, ordS->fields.n ? field(nameOf(res, l), fty, ordS->fields[0].off, l) : num(0, fty, l), l));
     Expr* lt = binary(T_LT, nameOf(va, l), nameOf(vb, l), l);
     Expr* gt = binary(T_GT, nameOf(va, l), nameOf(vb, l), l);
     Stmt* ifGt = mkS(SK::If, l);
