@@ -116,8 +116,8 @@ pub struct KrnlSqe {
     u16 reserved;
     u32 handle;
     u64 offset, addr;
-    u32 len, op_flags;
-    u64 user_data;
+    u32 user_data, op_flags;
+    u64 len;
     [3]u64 aux;
 }
 
@@ -151,7 +151,7 @@ pub struct KrnlStatInfo {
 KrnlRing g_krnl_ring;
 bool g_krnl_ring_init;
 i64 g_krnl_cons_fd = -1;
-u64 g_krnl_seq = 1;
+u32 g_krnl_seq = 1;
 u32 g_krnl_shm_id;
 *u8 g_krnl_shm_buf;
 const i64 KRNL_FDS = 32;
@@ -217,6 +217,10 @@ pub fn i64 krnl_ring_call_flags(u8 opcode, u8 sqe_flags, u32 handle, u64 addr, u
         u32 op_flags, u64 offset = 0, u64 aux0 = 0, u64 aux1 = 0, u64 aux2 = 0) {
     krnl_ring_ensure();
     krnl_push_sqe(opcode, sqe_flags, handle, addr, len, op_flags, offset, aux0, aux1, aux2);
+    krnl_ring_result()
+}
+
+fn i64 krnl_ring_result() {
     for (i64 spins = 0; spins < 100000; spins += 1) {
         syscall(SYS_RING_ENTER, &g_krnl_ring, 0);
         if g_krnl_ring.cq_head != g_krnl_ring.cq_tail {
@@ -762,18 +766,18 @@ pub fn krnl_exit(i64 code) {
 
 pub fn *u8 krnl_map(i64 n, i64 prot) {
     u64 va = 0;
-    i64 r = krnl_ring_call(KRNL_OP_MAP, 0, 0, n as u32, prot as u32, 0, (&va) as usize as u64);
+    i64 r = krnl_mem_call(KRNL_OP_MAP, 0, n as u64, prot as u32, (&va) as usize as u64);
     if (r < 0 || va == 0)
         return null;
     va as usize as *u8
 }
 
 pub fn i64 krnl_unmap(*u8 p, i64 n) {
-    krnl_ring_call(KRNL_OP_UNMAP, 0, p as usize as u64, n as u32, 0)
+    krnl_mem_call(KRNL_OP_UNMAP, p as usize as u64, n as u64, 0)
 }
 
 pub fn i64 krnl_protect(*u8 p, i64 n, i64 prot) {
-    krnl_ring_call(KRNL_OP_PROTECT, 0, p as usize as u64, n as u32, prot as u32)
+    krnl_mem_call(KRNL_OP_PROTECT, p as usize as u64, n as u64, prot as u32)
 }
 
 pub fn i64 krnl_setuid(u32 uid, u32 gid) {
@@ -799,6 +803,18 @@ pub fn i64 krnl_write_proc_env(*u8 buf, i64 len) {
 
 fn krnl_push_sqe(u8 opcode, u8 sqe_flags, u32 handle, u64 addr, u32 len, u32 op_flags,
         u64 offset = 0, u64 aux0 = 0, u64 aux1 = 0, u64 aux2 = 0) {
+    krnl_push(opcode, sqe_flags, handle, addr, len as u64, op_flags, offset, aux0, aux1, aux2);
+}
+
+// The operations on memory have a length of 64 bits.
+fn i64 krnl_mem_call(u8 opcode, u64 addr, u64 len, u32 op_flags, u64 aux0 = 0) {
+    krnl_ring_ensure();
+    krnl_push(opcode, 0, 0, addr, len, op_flags, 0, aux0, 0, 0);
+    krnl_ring_result()
+}
+
+fn krnl_push(u8 opcode, u8 sqe_flags, u32 handle, u64 addr, u64 len, u32 op_flags, u64 offset,
+        u64 aux0, u64 aux1, u64 aux2) {
     u32 slot = g_krnl_ring.sq_tail & g_krnl_ring.mask;
     g_krnl_ring.sq[slot].opcode = opcode;
     g_krnl_ring.sq[slot].flags = sqe_flags;
