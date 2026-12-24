@@ -1,0 +1,48 @@
+// a constant that a predicated move replaces on its condition stays after the
+// compare whose unused result shares its register (32-bit ARM at -O1)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+
+struct Args {
+    [3]u64 pad;
+    u64 count;
+}
+
+struct Key {
+    [3]u64 pad;
+    u64 b;
+}
+
+volatile u64 vs = 11;
+u64 scale = 5;
+u64 sum;
+[80]i64 a;
+Args args;
+Key key;
+
+fn u32 mix(u64 x, Args p, *Key k) {
+    u64 h = 0x8000000000000000;
+    h = (h <<< 42) + ((h >>> p.count) + x);
+    h = (h ^ ((scale * k.b) <<< 63)) * 1099511628211;
+    h ^= k.pad[1];
+    ((h ^ (h >> 40)) & 0xffff) as u32
+}
+
+fn fill(u64 x) {
+    sum += mix(x, args, &key) as u64;
+    for (isize i = 0; i < 64; i += 1)
+        a[i + 7] = a[i] | 27;
+}
+
+fn isize main(isize argc, **u8 argv) {
+    key.b = 7;
+    for (u64 i = 1; i < 64; i += 8) {
+        args.count = i;
+        printf("%x\n", mix(vs, args, &key));
+        fill(i);
+    }
+    printf("%x\n", sum);
+    0
+}

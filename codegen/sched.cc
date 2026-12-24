@@ -251,6 +251,10 @@ struct Sched {
           pushAliases(r, 0);
         for (u32 r : si.defs)
           pushAliases(r, 0);
+        // where its condition fails a predicated instruction keeps the old value
+        if (m.pred)
+          for (u32 r : defs)
+            pushWithAliases(r, false, 0);
         n.nu = regs.n - n.r0;
         u32 d0 = regs.n;
         for (u32 k = 0; k < defs.n; k++) {
