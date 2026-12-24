@@ -424,9 +424,7 @@ Working end to end on all targets:
   The allocator counts a callee-saved register as a value spilled around
   its uses (George and Appel, TOPLAS 1996): opening one costs twice the
   frequency of the cheapest dominator of the value's blocks where that is
-  under the threshold, else the entry's, and the values that live across
-  calls of a rare region are split at its border (`apartBlocks`) so the
-  part outside stays in caller-saved registers. The call frame
+  under the threshold, else the entry's. The call frame
   information carries each block's set of registers saved apart
   (`MBlock::savedIn`, `savedOut`), switched at block starts in layout
   order; `-g` changes no code. On x86 (not Windows), RISC-V, MIPS and
@@ -561,7 +559,10 @@ Working end to end on all targets:
   value that mostly copies between slots, shared before the rewriting (75
   lines): no executed instruction, `.text` of SQLite +0.06% (AArch64
   +0.11%), zstd +0.06%; slot coalescing after the allocation joins such
-  slots too.
+  slots too. The live ranges split at the border of the blocks with calls
+  whose registers are saved apart (90 lines, beside the split at the
+  frame's blocks, which stays: Lua +0.46%, SQLite +0.32% without it): Lua
+  0.02%, else nothing, for 0.7% of the compile.
 - One analysis of the spill code (`codegen/spill.cc`): the partition of
   slots and registers that hold the same value (`Values`, met over the
   predecessors) removes redundant reloads and stores, liveness the dead

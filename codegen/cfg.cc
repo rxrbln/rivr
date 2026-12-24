@@ -892,11 +892,11 @@ struct Regions {
   }
   // need's region as it is or without edges to split, whichever costs less, at
   // most limit; within: of these blocks only. false: neither
-  bool cheapest(Vec<u8>& need, const Vec<u8>* within, double limit, Vec<u8>& act, Vec<u8>& enter, Vec<u8>& leave,
+  bool cheapest(Vec<u8>& need, const Vec<u8>& within, double limit, Vec<u8>& act, Vec<u8>& enter, Vec<u8>& leave,
                 Vec<Edge>& split) {
     auto inside = [&](const Vec<u8>& a) {
-      for (u32 b = 0; within && b < nb; b++)
-        if (a[b] && !(*within)[b])
+      for (u32 b = 0; b < nb; b++)
+        if (a[b] && !within[b])
           return false;
       return true;
     };
@@ -985,29 +985,6 @@ bool frameBlocks(MFunc& f, Target& T, const Vec<u8>& need, Vec<u8>& at) {
   return true;
 }
 
-bool apartBlocks(MFunc& f, Target& T, Vec<u8>& need, Vec<u8>& at) {
-  at.clear();
-  if (need[0] || !T.saveApart || !edgeFrames(f, T))
-    return false;
-  Regions R(f, T);
-  Vec<u8> act, enter, leave;
-  Vec<Edge> split;
-  // against a save at the entry
-  act.assign(R.nb, 1);
-  enter.assign(R.nb, 0);
-  leave.assign(R.nb, 0);
-  enter[0] = 1;
-  if (!R.cheapest(need, nullptr, R.cost(act, enter, leave, split) * APART_PAYS, act, enter, leave, split))
-    return false;
-  for (u32 b = 0; b < R.nb; b++)
-    at.push(R.reach[b] ? Regions::frameAt(act[b], enter[b], leave[b]) : (u8)FA_NONE);
-  for (const Edge& e : split) {
-    R.splitEdge(e);
-    at.push(act[e.from] ? FA_LEAVE : FA_SAVE);
-  }
-  return true;
-}
-
 void savedBlocks(const MFunc& f, const Vec<u8>& need, Vec<u8>& at) {
   const DomTree& D = blockDominators(f);
   u32 s = savePoint(f, need);
@@ -1084,7 +1061,7 @@ void planFrame(MFunc& f, Target& T, const Vec<u8>& need, const RegSet& regs, Sav
     bool any = false;
     for (u32 b = 0; b < nb; b++)
       any |= rneed[b] = refs[b].has(r);
-    if (!any || rneed[0] || !R.cheapest(rneed, &act, whole * APART_PAYS, ra, enter, leave, es))
+    if (!any || rneed[0] || !R.cheapest(rneed, act, whole * APART_PAYS, ra, enter, leave, es))
       continue;
     for (const Edge& e : es)
       if (!R.has(e))

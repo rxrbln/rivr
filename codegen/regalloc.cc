@@ -3948,89 +3948,8 @@ static RIVR_NOINLINE void coalesceCopies(Allocator& A) {
     f.codeChanged();
 }
 
-// The blocks with a call that a value of a class with callee-saved registers
-// lives across: those need such a register (or a slot)
-static void crossedCalls(MFunc& f, Target& T, Vec<u8>& need) {
-  u32 nb = f.blocks.n, nv = f.nvregs - VREG0;
-  bool saved[RC_COUNT] = {};
-  for (u32 c = 0; c < RC_COUNT; c++)
-    for (u32 r : f.order[c].n ? f.order[c] : T.ri.order[c])
-      saved[c] |= T.ri.calleeSaved.has(r);
-  const LiveSets& L = vregLiveness(f, T);
-  Vec<u8> live;
-  Vec<u32> uses, defs;
-  live.resize(nv);
-  need.assign(nb, 0);
-  for (u32 b = 0; b < nb; b++) {
-    u32 n = 0;
-    auto set = [&](u32 r, u8 on) {
-      if (!isVreg(r) || !saved[f.vclass[r - VREG0]] || live[r - VREG0] == on)
-        return;
-      live[r - VREG0] = on;
-      n += on ? 1 : -1;
-    };
-    for (u32 k = L.outOff[b]; k < L.outOff[b + 1]; k++)
-      set(L.out[k] + VREG0, 1);
-    const Vec<MInst>& is = f.blocks[b].insts;
-    for (u32 k = is.n; k-- > 0;) {
-      if (is[k].flags & MF_DBG)
-        continue;
-      bool clob = false;
-      uses.clear();
-      defs.clear();
-      instOperands(T, f, is[k], uses, defs, clob);
-      for (u32 r : defs)
-        set(r, 0);
-      need[b] |= clob && n;
-      for (u32 r : uses)
-        set(r, 1);
-    }
-    for (u32 k = L.inOff[b]; k < L.inOff[b + 1]; k++)
-      live[L.in[k]] = 0;
-  }
-}
-
-static bool splitRegion(MFunc& f, Target& T, const Vec<u8>& at);
-
-// Values that live on both sides of the frame's blocks (frameBlocks) are
-// another vreg within: outside they stay in caller-saved registers; the
-// same for the blocks whose registers are saved apart (apartBlocks).
-static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
-  u32 nv = f.nvregs - VREG0;
-  if (f.blocks.n < 2 || !nv || f.hasAlloca)
-    return;
-  for (const MBlock& B : f.blocks)
-    for (const MInst& m : B.insts)
-      if (m.op == OP_ASM)
-        return;
-  Vec<u8> need, at, frame;
-  auto any = [&]() {
-    for (u8 x : need)
-      if (x)
-        return true;
-    return false;
-  };
-  frameNeed(f, T, T.ri.calleeSaved, need, true);
-  if (!need[0] && any()) {
-    if (!frameBlocks(f, T, need, at))
-      savedBlocks(f, need, at);
-    if (at[0] != FA_SAVE && splitRegion(f, T, at))
-      frame = std::move(at);
-  }
-  if (!T.saveApart)
-    return;
-  crossedCalls(f, T, need);
-  if (!any() || !apartBlocks(f, T, need, at))
-    return;
-  bool same = frame.n == at.n;
-  for (u32 b = 0; b < frame.n && same; b++)
-    same = frame[b] == at[b];
-  if (!same)
-    splitRegion(f, T, at);
-}
-
 // the values that live into or out of the blocks at marks
-static bool splitRegion(MFunc& f, Target& T, const Vec<u8>& at) {
+static void splitRegion(MFunc& f, Target& T, const Vec<u8>& at) {
   u32 nv = f.nvregs - VREG0;
   u32 nb = f.blocks.n;
   auto within = [&](u32 b) { return at[b] != FA_OUT && at[b] != FA_NONE; };
@@ -4083,7 +4002,7 @@ static bool splitRegion(MFunc& f, Target& T, const Vec<u8>& at) {
   }
   for (u32 c = 0; c < RC_COUNT; c++)
     if (liveC[c] && liveC[c] + 2 > callerN[c])
-      return false;
+      return;
   // to = from, as a reload that finds its value in a register
   auto copy = [&](u32 to, u32 from, u8 c, MInst& cp) {
     const Vec<u32>& ord = f.order[c].n ? f.order[c] : T.ri.order[c];
@@ -4146,7 +4065,29 @@ static bool splitRegion(MFunc& f, Target& T, const Vec<u8>& at) {
       insert(j, L.out, L.outOff[b], L.outOff[b + 1], false);
     }
   }
-  return true;
+}
+
+// Values that live on both sides of the frame's blocks (frameBlocks) are
+// another vreg within: outside they stay in caller-saved registers
+static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
+  u32 nv = f.nvregs - VREG0;
+  if (f.blocks.n < 2 || !nv || f.hasAlloca)
+    return;
+  for (const MBlock& B : f.blocks)
+    for (const MInst& m : B.insts)
+      if (m.op == OP_ASM)
+        return;
+  Vec<u8> need, at;
+  frameNeed(f, T, T.ri.calleeSaved, need, true);
+  bool any = false;
+  for (u8 x : need)
+    any |= x;
+  if (need[0] || !any)
+    return;
+  if (!frameBlocks(f, T, need, at))
+    savedBlocks(f, need, at);
+  if (at[0] != FA_SAVE)
+    splitRegion(f, T, at);
 }
 
 u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {

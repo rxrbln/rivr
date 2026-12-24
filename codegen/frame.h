@@ -54,10 +54,6 @@ struct RegSave {
   Vec<MInst> save, restore;
 };
 
-// the same for need's region where registers are saved apart, as planFrame
-// chooses it (need may grow); false: no better than at the entry
-bool apartBlocks(MFunc& f, Target& T, Vec<u8>& need, Vec<u8>& at);
-
 // the frame's blocks (frameBlocks, else savedBlocks) and of regs those to save apart
 void planFrame(MFunc& f, Target& T, const Vec<u8>& need, const RegSet& regs, SavePlan& p);
 
