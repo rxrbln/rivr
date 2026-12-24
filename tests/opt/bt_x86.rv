@@ -7,7 +7,7 @@
 // asm-count: 2 bts	rax <- rax, rsi
 // asm-count: 2 btr	rax <- rax, rsi
 // asm: btc	rax <- rax, rsi
-// asm-count: 2 bt	rdi, rsi
+// asm-count: 3 bt	rdi, rsi
 // asm: btsi	rax <- rax, 40
 // asm: btri	rax <- rax, 63
 // asm: btci	rax <- rax, 31

@@ -504,6 +504,11 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   setScratch(RC_VEC, XMM0 + scr, XMM0 + scr + 1, 3);
   if (!windows && !macos && !krnl)
     setRange(ri.localRegs, XMM0, XMM0 + 15);
+  if (!i386) {
+    for (u32 r : {RAX, RCX, RDX, RSI, RDI, RBX, RBP})
+      ri.shortEnc.set(r);
+    setRange(ri.shortEnc, XMM0, XMM0 + 7);
+  }
   addRange(RC_VEC, MM0, MM0 + 7, false, false, 1);
   setRange(ri.allocatable, MM0, MM0 + 7);
   addRange(RC_VEC, ZMM16, ZMM16 + 15, false, false, 1);

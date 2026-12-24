@@ -115,7 +115,7 @@ struct Target : TargetCost, ObjTarget {
   bool slowBitOps = false;      // CpuModel::slowBitOps
   bool incDec = false;          // CpuModel::incDec
   bool leaAgu = false;          // CpuModel::leaAgu
-  bool spreadFP = false;        // FP registers spread beyond RegInfo::spread (CT_WAW_FP)
+  bool spreadFP = false;        // FP registers spread beyond RegInfo::shortEnc (CT_WAW_FP)
   u16 latFAdd = 0, latFMA = 0;  // default latencies without --cpu (for contraction)
   u8 spreadRegs = 0;            // by RegClass bit: the allocator picks the least recently used register (code scheduled after allocation: in order, dispatch groups)
   // the CPU model whose costs schedule code without --cpu (codegen/cpu.cc;

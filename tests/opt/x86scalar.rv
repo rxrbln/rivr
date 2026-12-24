@@ -4,7 +4,7 @@
 // ir-target: x86-64
 // asm: fzero	xmm0
 // asm: sbbi	rax <- rax, -1
-// asm: subi	rdi <- rdi, 1
+// asm: subi	rdx <- rdx, 1
 // asm: cmov	rax <- rax, rsi, 2
 // asm: cmov	rax <- rax, rdi, 9
 // modes: soft ext

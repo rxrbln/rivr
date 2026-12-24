@@ -163,20 +163,10 @@ bool RISCV::enableExt(ExtQuery q) {
     hit = true;
     ext |= EXT_C;
     elfFlags |= 1;  // EF_RISCV_RVC
-    // most 16-bit forms reach x8..x15 and f8..f15 only: a0..a5, fa0..fa5 first
-    static const u32 corder[] = {15, 14, 13, 12, 11, 10, 28, 29, 30, 31, 17, 16,
-                                 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
-    static const u32 cforder[] = {15, 14, 13, 12, 11, 10, 0, 1, 2, 3, 4, 5, 6, 7, 28, 29, 17, 16,
-                                  8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
-    ri.order[RC_INT].clear();
-    for (u32 r : corder)
-      ri.order[RC_INT].push(r);
-    ri.order[RC_FP].clear();
-    for (u32 r : cforder)
-      ri.order[RC_FP].push(F0 + r);
+    // most 16-bit forms reach x8..x15 and f8..f15 only
     for (u32 r = 8; r < 16; r++) {
-      ri.spread.set(r);
-      ri.spread.set(F0 + r);
+      ri.shortEnc.set(r);
+      ri.shortEnc.set(F0 + r);
     }
   }
   if (!w64)

@@ -5802,7 +5802,7 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     if (!lowFirst)
       high();
     for (u32 r = 0; r < 14; r++)
-      mf.order[RC_VEC].push(XMM0 + (r + 6) % 14);
+      mf.order[RC_VEC].push(XMM0 + (r < 8 ? (r + 6) % 8 : r));  // those without a REX prefix first
     if (lowFirst)
       high();
     for (u32 r = 14; r-- > 0;)

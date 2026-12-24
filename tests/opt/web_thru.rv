@@ -6,7 +6,7 @@
 // ir-target: x86-64
 // ir-only: thru
 // asm: st64	rsp, r9, 8
-// asm: ld64	r9 <- rsp, 8
+// asm: ld64	rdi <- rsp, 8
 // asm-count: 6 rsp
 
 [8]u64 store;

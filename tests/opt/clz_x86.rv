@@ -4,7 +4,7 @@
 // no binary search
 // ir-target: x86-64
 // asm-count: 3 bsr	r
-// asm-count: 2 cmov	rax <- rax, r9, 4
+// asm-count: 2 cmov	rax <- rax, rsi, 4
 // asm: xori	rax <- rax, 63
 // asm: ori	rdi <- rdi, 32768
 // asm-not: lzcnt

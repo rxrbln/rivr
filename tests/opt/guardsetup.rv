@@ -4,7 +4,8 @@
 // ir-target: x86-64
 // ir-flags: --unroll 0
 // The loop guard uses the mask's flags before the invariant shift.
-// asm-not: test	rsi
+// asm-next: andi	rdi <- rdi, 4 | jcc	5, .Lb1
+// asm-next: andi	rdi <- rdi, 15 | jcc	5, .Lb7
 pub fn usize emit(*usize out, usize bits, usize mask, usize tag) {
     usize n = 0, b = bits & mask;
     while b != 0 {

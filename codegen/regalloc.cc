@@ -872,6 +872,7 @@ struct AllocScratch {
     double paid;
   };
   Vec<Rent> rents;
+  Vec<u32> partners[NPHYS];  // by register of RegInfo::shortEnc: where its copy partners start to live, ascending
   Vec<u32> starts[RC_COUNT], ordS[RC_COUNT];
   Vec<u32> hintAt, hints, fill, order, restricted;
   Vec<RegSet> hintRegs;  // the registers of each vreg's copy partners, also ones they lost
@@ -965,6 +966,8 @@ static RIVR_NOINLINE void trimRegallocScratch() {
     }
   for (Vec<i32>& v : asc.spare)
     trimVecRaw(v.raw(), sizeof(i32));
+  for (Vec<u32>& v : asc.partners)
+    trimVecRaw(v.raw(), sizeof(u32));
   callRanges.trim();
   nonSplitCallRanges.trim();
 }
@@ -1921,9 +1924,13 @@ void Allocator::linearScan() {
   for (u32 x = 0; x < nv; x++)
     if (live[x].n)
       liveEnd[x] = live[x].end();
-  u32 lastUse[NPHYS], fixedCur[NPHYS], fixedNoCallCur[NPHYS], callsCur;
+  u32 lastUse[NPHYS], partnerCur[NPHYS], fixedCur[NPHYS], fixedNoCallCur[NPHYS], callsCur;
   u32 inactMinEv[NPHYS], inactMinNextLo[NPHYS];
   double cost[NPHYS], mem[NPHYS];
+  bool brief[RC_COUNT] = {};  // classes with registers in RegInfo::shortEnc; an order all of MFunc's is a choice already
+  for (u32 c = 0; c < RC_COUNT; c++)
+    for (u32 r : ri.order[c])
+      brief[c] |= ri.shortEnc.has(r);
   for (bool again = true; again;) {
     RegSet inOrd[RC_COUNT], used, activeRegs, inactNonEmpty;
     u32 activeAliased = 0;
@@ -1947,10 +1954,15 @@ void Allocator::linearScan() {
       sc.saveSum[r] = 0;
     }
     sc.hintRegs.assign(nv, RegSet());
-    for (u32 x = 0; x < nv; x++)
+    for (u32 r = 0; r < NPHYS; r++)
+      sc.partners[r].clear();
+    for (u32 x : order)
       for (u32 h = hintAt[x]; h < hintAt[x + 1]; h++)
-        if (!isVreg(hints[h]))
+        if (!isVreg(hints[h])) {
           sc.hintRegs[x].set(hints[h]);
+          if (ri.shortEnc.has(hints[h]))
+            sc.partners[hints[h]].push(live[x].start());
+        }
     for (u32 x = 0; x < nv; x++)
       effWeight[x] = sc.weight[x];
     f.slots.resize(slots0);
@@ -1965,6 +1977,7 @@ void Allocator::linearScan() {
       inactMinEv[r] = NONE;
       inactMinNextLo[r] = NONE;
       lastUse[r] = 0;
+      partnerCur[r] = 0;
       fixedCur[r] = 0;
       fixedNoCallCur[r] = 0;
     }
@@ -2198,12 +2211,26 @@ void Allocator::linearScan() {
           spread = isVreg(hints[h]) && assign[hints[h] - VREG0] < 0 && local(live[hints[h] - VREG0]) &&
                    blockOf(live[hints[h] - VREG0].start()) == blockOf(pos);
         bool inLoop = spread && freqs.depth[blockOf(pos)] > 0;
+        // of registers as cheap one that the defining instruction reads last, which it may write over,
+        // then one of shorter encodings that no copy partner to come would like, then the first
+        auto rank = [&](u32 r) {
+          if (lastUse[r] + 1 == pos)
+            return 3u;
+          const Vec<u32>& at = sc.partners[r];
+          u32& k = partnerCur[r];
+          while (k < at.n && at[k] <= pos)
+            k++;
+          return ri.shortEnc.has(r) && (k == at.n || at[k] > end) ? 2u : 1u;
+        };
         for (u32 pass = avoid || hasInact ? 0 : 1; pass < 2 && pick < 0; pass++) {
           i32 lru = -1, lruSave = -1, low = -1;
           u32 at = 0, atSave = 0;
-          bool lruPref = false, fit = false;
+          bool lruPref = false;
+          u32 fit = 0;
           double lowCost = 0;
           for (u32 r : ord(c)) {
+            if (fit && (rank(r) <= fit || ri.calleeSaved.has(r) != ri.calleeSaved.has((u32)pick)))
+              continue;
             if ((pass || ((!avoid || !inSub(r)) && !inact.has(r))) && allowed(x, r) && checkFree(r)) {
               if (pick < 0)
                 pick = (i32)r;
@@ -2221,8 +2248,10 @@ void Allocator::linearScan() {
                   continue;
                 }
                 pick = (i32)r;
-                fit = true;
-                break;
+                fit = rank(r);
+                if (fit == 3 || !brief[c])
+                  break;
+                continue;
               }
               u32 fe = fixedCur[r] ? fixed[r][fixedCur[r] - 1].e : 0;
               if (callsCur && allocCallerSaved.has(r) && calls[callsCur - 1].e > fe)
@@ -2236,8 +2265,8 @@ void Allocator::linearScan() {
               for (u32 k = 0; k < countof(ri.scratch[c]); k++)
                 isScr |= r == ri.scratch[c][k];
               bool save = ri.calleeSaved.has(r) || (f.window.has(r) && !windowUsed) || isScr;
-              // RegInfo::spread first, then the least recently used
-              bool p = ri.spread.has(r) || (c == RC_FP && T.spreadFP);
+              // RegInfo::shortEnc first, then the least recently used
+              bool p = ri.shortEnc.has(r) || (c == RC_FP && T.spreadFP);
               if (((used.has(r) && oc <= 0) || !save) && (lru < 0 || p > lruPref || (p == lruPref && u < at))) {
                 lru = (i32)r;
                 at = u;

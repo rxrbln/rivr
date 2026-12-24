@@ -1,0 +1,41 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// x86-64 prefers the registers that need no REX prefix (RegInfo::shortEnc),
+// but leaves one that an argument of a call wants while the value lives
+// ir-target: x86-64
+// ir-only: mix keep
+// asm: ld32u	rdx <- rdi
+// asm: add	rcx <- rcx, rsi
+// asm: callr	rdx
+// asm-not: r8
+// asm-not: r9
+// exit: 0
+pub fn mix(*i32 p, *i32 q) {
+    i32 a = p[0], b = p[1];
+    q[0] = a * b;
+    q[1] = a - b;
+    q[2] = a ^ b;
+}
+
+pub fn i32 keep(*i32 p, fn i32(i32, i32) f) {
+    i32 a = p[0], b = p[1], c = p[2];
+    f(a + c, a * b) + 1
+}
+
+pub fn (*i32, *i32) mixed = mix;
+pub fn i32(*i32, fn i32(i32, i32)) kept = keep;
+
+fn i32 sub(i32 a, i32 b) {
+    a - b
+}
+
+fn isize main() {
+    [3]i32 v = [7, 3, 5];
+    [3]i32 w;
+    mixed(&v[0], &w[0]);
+    if (w[0] != 21 || w[1] != 4 || w[2] != 4)
+        return 1;
+    if (kept(&v[0], sub) != -8)
+        return 2;
+    0
+}

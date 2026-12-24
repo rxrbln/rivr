@@ -302,7 +302,7 @@ struct RegInfo {
   u32 scratch[RC_COUNT][2] = {};  // reserved for spill code
   u8 scratchFree[RC_COUNT] = {};  // bit k: scratch[c][k] allocated in a class that needs no spill code
   RegSet sub[2];                  // subsets a vreg may be restricted to (MFunc::vsub; i386: byte registers)
-  RegSet spread;                  // what the least recently used choice (Target::spreadRegs) takes first
+  RegSet shortEnc;                // instructions on these are shorter: taken first among registers as cheap
   RegSet needsDisp;               // bases that require an explicit displacement even for offset zero
   RegSet vecClobbered;            // callee saved only in part (AArch64 v8-v15: d8-d15), no vector lives across calls in them
   u8 cls[NPHYS] = {};             // class of each physical register
