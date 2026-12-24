@@ -10,185 +10,9 @@ namespace arm32 {
 static constexpr u32 AUX_S = 1u << 27;
 
 static constexpr char names[] =
-    "and\0"
-    "eor\0"
-    "sub\0"
-    "rsb\0"
-    "add\0"
-    "orr\0"
-    "bic\0"
-    "and\0"
-    "eor\0"
-    "sub\0"
-    "rsb\0"
-    "add\0"
-    "orr\0"
-    "bic\0"
-    "mvn\0"
-    "lsl\0"
-    "lsr\0"
-    "asr\0"
-    "ror\0"
-    "lsl\0"
-    "lsr\0"
-    "asr\0"
-    "ror\0"
-    "cmp\0"
-    "cmp\0"
-    "cmn\0"
-    "mul\0"
-    "mulhu\0"
-    "umull\0"
-    "sdiv\0"
-    "udiv\0"
-    "mla\0"
-    "mls\0"
-    "sxtb\0"
-    "sxth\0"
-    "uxtb\0"
-    "uxth\0"
-    "rev\0"
-    "ubfx\0"
-    "sbfx\0"
-    "bfi\0"
-    "bfc\0"
-    "ldr\0"
-    "ldrb\0"
-    "ldrh\0"
-    "ldrsb\0"
-    "ldrsh\0"
-    "str\0"
-    "strb\0"
-    "strh\0"
-    "vldr.32\0"
-    "vldr.64\0"
-    "vstr.32\0"
-    "vstr.64\0"
-    "vadd\0"
-    "vsub\0"
-    "vmul\0"
-    "vdiv\0"
-    "vfma\0"
-    "vmla\0"
-    "vmls\0"
-    "vnmls\0"
-    "vneg\0"
-    "vabs\0"
-    "vsqrt\0"
-    "vrint\0"
-    "vcmp\0"
-    "vcvt.f64.f32\0"
-    "vcvt.f32.f64\0"
-    "vcvtb.f32.f16\0"
-    "vcvtb.f16.f32\0"
-    "vcvt.f.i\0"
-    "vcvt.i.f\0"
-    "vmov.sr\0"
-    "vmov.rs\0"
-    "vmov.drr\0"
-    "vmov.imm\0"
-    "vadd.i\0"
-    "vrhadd.u\0"
-    "vabd.u\0"
-    "vsub.i\0"
-    "vmul.i\0"
-    "vand\0"
-    "vorr\0"
-    "veor\0"
-    "vceq.i\0"
-    "vcgt.s\0"
-    "vcgt.u\0"
-    "vqadd.u\0"
-    "vadd.f32\0"
-    "vsub.f32\0"
-    "vmul.f32\0"
-    "vceq.f32\0"
-    "vcgt.f32\0"
-    "vcge.f32\0"
-    "vmin.f32\0"
-    "vmax.f32\0"
-    "vrev.8\0"
-    "vrev64\0"
-    "vext.8\0"
-    "vmla.i\0"
-    "vmls.i\0"
-    "vmull\0"
-    "vmlal\0"
-    "vmlsl\0"
-    "vabal\0"
-    "vpadal.u\0"
-    "vaddl\0"
-    "vaddw\0"
-    "vsubl\0"
-    "vsubw\0"
-    "vmla.f32\0"
-    "vmls.f32\0"
-    "vmvn\0"
-    "vneg.s\0"
-    "vshl.s\0"
-    "vshl.u\0"
-    "vabs.s\0"
-    "vneg.f32\0"
-    "vabs.f32\0"
-    "vcvt.f32.s32\0"
-    "vcvt.s32.f32\0"
-    "vmin.s\0"
-    "vmax.s\0"
-    "vmin.u\0"
-    "vmax.u\0"
-    "vceq.i0\0"
-    "vclt.s0\0"
-    "vshl.i\0"
-    "vshr.u\0"
-    "vshr.s\0"
-    "vsri\0"
-    "vsra.u\0"
-    "vdup\0"
-    "vdup.32\0"
-    "vld1.8\0"
-    "vst1.8\0"
-    "vmovl\0"
-    "vmovn\0"
-    "vqmovun\0"
-    "vorr.d\0"
-    "vshrn.i16\0"
-    "vmov.rrd\0"
-    "clz\0"
-    "rbit\0"
-    "sel\0"
-    "fsel\0"
-    "setcc\0"
-    "b.cc\0"
-    "svc\0"
-    "atomic.rmw\0"
-    "atomic.cas\0"
-    "push\0"
-    "pop\0"
-    "vpush\0"
-    "vpop\0"
-    "adds\0"
-    "subs\0"
-    "adc\0"
-    "sbc\0"
-    "adds\0"
-    "subs\0"
-    "adc\0"
-    "sbc\0"
-    "mov\0"
-    "vmov\0"
-    "li\0"
-    "la\0"
-    "laf\0"
-    "lab\0"
-    "bx\0"
-    "blx\0"
-    "b\0"
-    "bl\0"
-    "tail\0"
-    "ret\0"
-    "entry\0"
-    "cfi\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/arm32/ops.def"
+    ;
 
 enum : u32 { DP_AND = 0,
              DP_EOR = 1,
@@ -203,6 +27,40 @@ enum : u32 { DP_AND = 0,
              DP_MOV = 13,
              DP_BIC = 14,
              DP_MVN = 15 };
+enum EncFmt : u8 { EF_MUL = 1,
+                   EF_UN,
+                   EF_VDP,
+                   EF_VDP1,
+                   EF_NQ,
+                   EF_NQ_SZ,
+                   EF_NQ1,
+                   EF_NQ1_SZ,
+                   EF_NWIDE,
+                   EF_DPR,
+                   EF_DPI,
+                   EF_SHI,
+                   EF_SHR,
+                   EF_MLA,
+                   EF_BFX,
+                   EF_MEMW,
+                   EF_MEMH,
+                   EF_SS,
+                   EF_NQ_N,
+                   EF_CARRYR,
+                   EF_CARRYI,
+                   EF_NSH,
+                   EF_CMPI,
+                   EF_VCVT,
+                   EF_RAW,
+                   EF_STK,
+                   EF_VSTK,
+                   EF_BX };
+static constexpr OpRow<u32> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {__VA_ARGS__},
+#include "codegen/arm32/ops.def"
+};
+// a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
+static const OpRow<u32>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
 ARM32::ARM32(bool krnl) : krnl(krnl) {
   stackAlign = 8;     // AAPCS at public interfaces
@@ -272,15 +130,8 @@ ARM32::ARM32(bool krnl) : krnl(krnl) {
     ri.tailCall = P_TAIL;
     ri.entry = P_ENTRY;
   }
-  static_assert(OP_COUNT <= 512, "arm32ImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits arm32ImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
-      SVC, ATOMIC_RMW, ATOMIC_CAS,
-      // VFP ops may reference odd single registers (isSOdd) aliasing a D register
-      VLDRS, VLDRD, VSTRS, VSTRD, VADD, VSUB, VMUL, VDIV, VFMA, VMLA, VMLS, VNMLS,
-      VNEG, VABS, VSQRT, VRINT, VCMP, VCVTDS, VCVTSD, VCVTSH, VCVTHS, VCVTFI, VCVTIF,
-      VMOVSR, VMOVRS, VMOVDRR, VMOVI, NDUPS, FSEL, P_FMV};
-  impOpBits = arm32ImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 // ldrexd and strexd between barriers (ARM DDI 0406C, A3.4); a lone ldrexd is
@@ -430,159 +281,23 @@ bool ARM32::dispFits(const MInst& m, i64 d) {
 // conditional moves and branches read them); umull's scratch low word
 void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   const u32 FLAGS = RES0;
-  static constexpr SchedTable<OP_COUNT> tbl = {
-      {CMPI, scOp(OC_ALU, 0, 1)},
-      {CMNI, scOp(OC_ALU, 0, 1)},
-      {ADDSI, scOp(OC_ALU, 0, 1)},
-      {SUBSI, scOp(OC_ALU, 0, 1)},
-      {ADCI, scOp(OC_ALU, 1, 0)},
-      {SBCI, scOp(OC_ALU, 1, 0)},
-      {ANDI, scOp(OC_ALU)},
-      {EORI, scOp(OC_ALU)},
-      {SUBI, scOp(OC_ALU)},
-      {RSBI, scOp(OC_ALU)},
-      {ADDI, scOp(OC_ALU)},
-      {ORRI, scOp(OC_ALU)},
-      {BICI, scOp(OC_ALU)},
-      {LSLI, scOp(OC_ALU)},
-      {LSRI, scOp(OC_ALU)},
-      {ASRI, scOp(OC_ALU)},
-      {RORI, scOp(OC_ALU)},
-      {LSLR, scOp(OC_ALU)},
-      {LSRR, scOp(OC_ALU)},
-      {ASRR, scOp(OC_ALU)},
-      {RORR, scOp(OC_ALU)},
-      {REV, scOp(OC_ALU)},
-      {UBFX, scOp(OC_ALU)},
-      {SBFX, scOp(OC_ALU)},
-      {BFI, scOp(OC_ALU)},
-      {BFC, scOp(OC_ALU)},
-      {CLZ, scOp(OC_ALU)},
-      {RBIT, scOp(OC_ALU)},
-      {P_LI, scOp(OC_ALU)},
-      {P_LA, scOp(OC_ALU)},
-      {P_LAF, scOp(OC_ALU)},
-      {P_LAB, scOp(OC_ALU)},
-      {SXTB, scOp(OC_SHIFT)},
-      {SXTH, scOp(OC_SHIFT)},
-      {UXTB, scOp(OC_SHIFT)},
-      {UXTH, scOp(OC_SHIFT)},
-      {MUL, scOp(OC_MUL)},
-      {MLA, scOp(OC_MUL)},
-      {MLS, scOp(OC_MUL)},
-      {UMULL, scOp(OC_MUL64)},
-      {SDIV, scOp(OC_DIV)},
-      {UDIV, scOp(OC_DIV)},
-      {SEL, scOp(OC_ALU, 1, 0)},
-      {SETCC, scOp(OC_ALU, 1, 0)},
-      {FSEL, scOp(OC_FADD, 1, 0)},
-      {BCC, scOp(OC_NONE, 1, 0)},
-      {VADD, scOp(OC_FADD)},
-      {VSUB, scOp(OC_FADD)},
-      {VNEG, scOp(OC_FADD)},
-      {VABS, scOp(OC_FADD)},
-      {VCVTDS, scOp(OC_FADD)},
-      {VCVTSD, scOp(OC_FADD)},
-      {VCVTSH, scOp(OC_FADD)},
-      {VCVTHS, scOp(OC_FADD)},
-      {VCVTFI, scOp(OC_FADD)},
-      {VCVTIF, scOp(OC_FADD)},
-      {VMOVSR, scOp(OC_FADD)},
-      {VMOVRS, scOp(OC_FADD)},
-      {VMOVDRR, scOp(OC_FADD)},
-      {VMOVRRD, scOp(OC_FADD)},
-      {VMOVI, scOp(OC_FADD)},
-      {P_FMV, scOp(OC_FADD)},
-      {VCMP, scOp(OC_FADD, 0, 1)},
-      {VMUL, scOp(OC_FMUL)},
-      {VFMA, scOp(OC_FMA)},
-      {VMLA, scOp(OC_FMA)},
-      {VMLS, scOp(OC_FMA)},
-      {VNMLS, scOp(OC_FMA)},
-      {VDIV, scOp(OC_FDIV)},
-      {VSQRT, scOp(OC_FDIV)},
-      {VRINT, scOp(OC_FADD)},
-      {NADD, scOp(OC_VALU)},
-      {NRHADDU, scOp(OC_VALU)},
-      {NABDU, scOp(OC_VALU)},
-      {NSUB, scOp(OC_VALU)},
-      {NADDL, scOp(OC_VALU)},
-      {NADDW, scOp(OC_VALU)},
-      {NSUBL, scOp(OC_VALU)},
-      {NSUBW, scOp(OC_VALU)},
-      {NAND, scOp(OC_VALU)},
-      {NORR, scOp(OC_VALU)},
-      {NEOR, scOp(OC_VALU)},
-      {NCEQ, scOp(OC_VALU)},
-      {NCGT, scOp(OC_VALU)},
-      {NCGTU, scOp(OC_VALU)},
-      {NQADDU, scOp(OC_VALU)},
-      {NMVN, scOp(OC_VALU)},
-      {NNEG, scOp(OC_VALU)},
-      {NSHLS, scOp(OC_VALU)},
-      {NSHLU, scOp(OC_VALU)},
-      {NABS, scOp(OC_VALU)},
-      {NMIN, scOp(OC_VALU)},
-      {NMAX, scOp(OC_VALU)},
-      {NMINU, scOp(OC_VALU)},
-      {NMAXU, scOp(OC_VALU)},
-      {NCEQZ, scOp(OC_VALU)},
-      {NCLTZ, scOp(OC_VALU)},
-      {NSHL, scOp(OC_VALU)},
-      {NSHRU, scOp(OC_VALU)},
-      {NSHRS, scOp(OC_VALU)},
-      {NSRI, scOp(OC_VALU)},
-      {NSRAU, scOp(OC_VALU)},
-      {NDUP, scOp(OC_VALU)},
-      {NDUPS, scOp(OC_VALU)},
-      {NMOVL, scOp(OC_VALU)},
-      {NMOVN, scOp(OC_VALU)},
-      {NQMOVUN, scOp(OC_VALU)},
-      {NFOLD, scOp(OC_VALU)},
-      {NSHRN, scOp(OC_VALU)},
-      {NMUL, scOp(OC_VMUL)},
-      {NMLA, scOp(OC_VMUL)},
-      {NMLS, scOp(OC_VMUL)},
-      {NMULL, scOp(OC_VMUL)},
-      {NMLAL, scOp(OC_VMUL)},
-      {NMLSL, scOp(OC_VMUL)},
-      {NABAL, scOp(OC_VALU)},
-      {NPADAL, scOp(OC_VALU)},
-      {NFADD, scOp(OC_VFP)},
-      {NFSUB, scOp(OC_VFP)},
-      {NFMUL, scOp(OC_VFP)},
-      {NFMLA, scOp(OC_VFP)},
-      {NFMLS, scOp(OC_VFP)},
-      {NFNEG, scOp(OC_VFP)},
-      {NFABS, scOp(OC_VFP)},
-      {NFCEQ, scOp(OC_VFP)},
-      {NFCGT, scOp(OC_VFP)},
-      {NFCGE, scOp(OC_VFP)},
-      {NFMIN, scOp(OC_VFP)},
-      {NFMAX, scOp(OC_VFP)},
-      {NREVB, scOp(OC_VALU)},
-      {NREV, scOp(OC_VALU)},
-      {NEXT8, scOp(OC_VALU)},
-      {NCVTFS, scOp(OC_VFP)},
-      {NCVTSF, scOp(OC_VFP)},
-  };
-  if (!applySched(m, s, tbl.e, OP_COUNT)) {
-    auto mem = [&](u8 cls, bool st, u8 bytes) {
-      bool upd = m.aux & (AUX_POST | AUX_PRE);
-      s.cls = cls;
-      s.load = !st;
-      s.store = st;
-      // an update form's displacement is its step: the bytes are unknown
-      s.base = (i8)((st ? 0 : 1) + upd);
-      s.bytes = upd ? 0 : bytes;
-      s.addr = (u8)(1 << s.base | (m.index ? 1 << m.index : 0));
-      // the written back base is an add's result (loads define the value first)
-      if (upd) {
-        if (!st)
+  if (applySched(m, s, row(m.op).sched)) {
+    if (s.load || s.store) {
+      if (m.op == VLDRD || m.op == VSTRD)
+        s.bytes = isQ(m.r[s.store]) ? 16 : 8;
+      else if ((m.op == NLD1 || m.op == NST1) && ((m.aux & 31) == 4 || (m.aux & 31) == 8))
+        s.bytes = (u8)(m.aux & 31);
+      // an update form's displacement is its step: the bytes are unknown; the
+      // written back base is an add's result (loads define the value first)
+      if (m.aux & (AUX_POST | AUX_PRE)) {
+        s.bytes = 0;
+        s.addr ^= (u8)(3u << s.base++);
+        if (s.load)
           s.defCls.push(OC_NONE);
         s.defCls.push(OC_ALU);
       }
-    };
+    }
+  } else {
     bool shifted = m.imm >> 2 & 31;
     switch (m.op) {
     case ANDR:
@@ -609,20 +324,6 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
       s.defs.push(m.r[0] == R12 ? LR : R12);
       break;
     case P_MV: s.cls = isQ(m.r[0]) ? OC_VALU : OC_ALU; break;
-    case LDRB:
-    case LDRSB: mem(OC_LOAD, false, 1); break;
-    case LDRH:
-    case LDRSH: mem(OC_LOAD, false, 2); break;
-    case LDR: mem(OC_LOAD, false, 4); break;
-    case STRB: mem(OC_STORE, true, 1); break;
-    case STRH: mem(OC_STORE, true, 2); break;
-    case STR:
-    case VSTRS: mem(OC_STORE, true, 4); break;
-    case VSTRD: mem(OC_STORE, true, isQ(m.r[1]) ? 16 : 8); break;
-    case VLDRS: mem(OC_FLOAD, false, 4); break;
-    case VLDRD: mem(OC_FLOAD, false, isQ(m.r[0]) ? 16 : 8); break;
-    case NLD1: mem(OC_FLOAD, false, (m.aux & 31) == 4 || (m.aux & 31) == 8 ? (u8)(m.aux & 31) : 16); break;
-    case NST1: mem(OC_STORE, true, (m.aux & 31) == 4 || (m.aux & 31) == 8 ? (u8)(m.aux & 31) : 16); break;
     default: break;
     }
   }
@@ -630,6 +331,11 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
     s.uses.push(FLAGS);
   if ((m.aux & AUX_S) || m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != FENCE_OP))
     s.defs.push(FLAGS);
+}
+
+// constants, addresses, float constants from integer registers
+bool ARM32::invariant(const MInst& m) {
+  return remat(m) || row(m.op).flags & OF_INV || (m.op == ADDI && (m.flags & MF_FRAME));
 }
 
 MInst ARM32::spillLoad(u32 reg, u32 slot, u8 cls) {
@@ -1459,169 +1165,6 @@ struct A32Emitter : Emitter {
     if ((m.aux & (AUX_POST | AUX_PRE)) &&
         (m.op == STR || m.op == STRB || m.op == STRH || m.op == VSTRS || m.op == VSTRD || m.op == NST1))
       a = m.r[2];
-    enum : u8 { EF_MUL = 1,
-                EF_UN,
-                EF_VDP,
-                EF_VDP1,
-                EF_NQ,
-                EF_NQ_SZ,
-                EF_NQ1,
-                EF_NQ1_SZ,
-                EF_NWIDE,
-                EF_DPR,
-                EF_DPI,
-                EF_SHI,
-                EF_SHR,
-                EF_MLA,
-                EF_BFX,
-                EF_MEMW,
-                EF_MEMH,
-                EF_SS,
-                EF_NQ_N,
-                EF_CARRYR,
-                EF_CARRYI,
-                EF_NSH,
-                EF_CMPI,
-                EF_VCVT,
-                EF_RAW,
-                EF_STK,
-                EF_VSTK,
-                EF_BX };
-    static constexpr EncTable<OP_COUNT> encTab = {
-        {MUL, 0x00000090, EF_MUL},
-        {SDIV, 0x0710F010, EF_MUL},
-        {UDIV, 0x0730F010, EF_MUL},
-        {SXTB, 0x06AF0070, EF_UN},
-        {SXTH, 0x06BF0070, EF_UN},
-        {UXTB, 0x06EF0070, EF_UN},
-        {UXTH, 0x06FF0070, EF_UN},
-        {REV, 0x06BF0F30, EF_UN},
-        {CLZ, 0x016F0F10, EF_UN},
-        {RBIT, 0x06FF0F30, EF_UN},
-        {VADD, 0x0E300A00, EF_VDP},
-        {VSUB, 0x0E300A40, EF_VDP},
-        {VMUL, 0x0E200A00, EF_VDP},
-        {VDIV, 0x0E800A00, EF_VDP},
-        {VFMA, 0x0EA00A00, EF_VDP},
-        {VMLA, 0x0E000A00, EF_VDP},
-        {VMLS, 0x0E000A40, EF_VDP},
-        {VNMLS, 0x0E100A00, EF_VDP},
-        {VNEG, 0x0EB10A40, EF_VDP1},
-        {VABS, 0x0EB00AC0, EF_VDP1},
-        {VSQRT, 0x0EB10AC0, EF_VDP1},
-        {NADD, 0xF2000800, EF_NQ_SZ},
-        {NRHADDU, 0xF3000100, EF_NQ_SZ},
-        {NABDU, 0xF3000700, EF_NQ_SZ},
-        {NSUB, 0xF3000800, EF_NQ_SZ},
-        {NMUL, 0xF2000910, EF_NQ_SZ},
-        {NCEQ, 0xF3000810, EF_NQ_SZ},
-        {NCGT, 0xF2000300, EF_NQ_SZ},
-        {NCGTU, 0xF3000300, EF_NQ_SZ},
-        {NQADDU, 0xF3000010, EF_NQ_SZ},
-        {NAND, 0xF2000110, EF_NQ},
-        {NORR, 0xF2200110, EF_NQ},
-        {NEOR, 0xF3000110, EF_NQ},
-        {NFADD, 0xF2000D00, EF_NQ},
-        {NFSUB, 0xF2200D00, EF_NQ},
-        {NFMUL, 0xF3000D10, EF_NQ},
-        {NMLA, 0xF2000900, EF_NQ_SZ},
-        {NMLS, 0xF3000900, EF_NQ_SZ},
-        {NFMLA, 0xF2000D10, EF_NQ},
-        {NFMLS, 0xF2200D10, EF_NQ},
-        {NMVN, 0xF3B00580, EF_NQ1},
-        {NNEG, 0xF3B10380, EF_NQ1_SZ},
-        {NABS, 0xF3B10300, EF_NQ1_SZ},
-        {NFNEG, 0xF3B90780, EF_NQ1},
-        {NFABS, 0xF3B90700, EF_NQ1},
-        {NFCEQ, 0xF2000E00, EF_NQ},
-        {NFCGT, 0xF3200E00, EF_NQ},
-        {NFCGE, 0xF3000E00, EF_NQ},
-        {NFMIN, 0xF2200F00, EF_NQ},
-        {NFMAX, 0xF2000F00, EF_NQ},
-        {NREV, 0xF3B00000, EF_NQ1_SZ},
-        {NEXT8, 0xF2B00800, EF_NQ},
-        {NCVTFS, 0xF3BB0600, EF_NQ1},
-        {NCVTSF, 0xF3BB0700, EF_NQ1},
-        {NMIN, 0xF2000610, EF_NQ_SZ},
-        {NMAX, 0xF2000600, EF_NQ_SZ},
-        {NMINU, 0xF3000610, EF_NQ_SZ},
-        {NMAXU, 0xF3000600, EF_NQ_SZ},
-        {NSHLS, 0xF2000400, EF_NQ_SZ},
-        {NSHLU, 0xF3000400, EF_NQ_SZ},
-        {NCEQZ, 0xF3B10100, EF_NQ1_SZ},
-        {NCLTZ, 0xF3B10200, EF_NQ1_SZ},
-        {NMULL, 0xF2800C00, EF_NWIDE},
-        {NMLAL, 0xF2800800, EF_NWIDE},
-        {NMLSL, 0xF2800A00, EF_NWIDE},
-        {NABAL, 0xF2800500, EF_NWIDE},
-        {NPADAL, 0xF3B00680, EF_NQ1_SZ},
-        {NADDL, 0xF2800000, EF_NWIDE},
-        {NADDW, 0xF2800100, EF_NWIDE},
-        {NSUBL, 0xF2800200, EF_NWIDE},
-        {NSUBW, 0xF2800300, EF_NWIDE},
-        {ANDR, DP_AND, EF_DPR},
-        {EORR, DP_EOR, EF_DPR},
-        {SUBR, DP_SUB, EF_DPR},
-        {RSBR, DP_RSB, EF_DPR},
-        {ADDR, DP_ADD, EF_DPR},
-        {ORRR, DP_ORR, EF_DPR},
-        {BICR, DP_BIC, EF_DPR},
-        {ANDI, DP_AND, EF_DPI},
-        {EORI, DP_EOR, EF_DPI},
-        {RSBI, DP_RSB, EF_DPI},
-        {ORRI, DP_ORR, EF_DPI},
-        {BICI, DP_BIC, EF_DPI},
-        {LSLI, 0, EF_SHI},
-        {LSRI, 1, EF_SHI},
-        {ASRI, 2, EF_SHI},
-        {RORI, 3, EF_SHI},
-        {LSLR, 0, EF_SHR},
-        {LSRR, 1, EF_SHR},
-        {ASRR, 2, EF_SHR},
-        {RORR, 3, EF_SHR},
-        {MLA, 0x00200090, EF_MLA},
-        {MLS, 0x00600090, EF_MLA},
-        {UBFX, 0x07E00050, EF_BFX},
-        {SBFX, 0x07A00050, EF_BFX},
-        {LDR, 1u << 20, EF_MEMW},
-        {LDRB, 1u << 22 | 1u << 20, EF_MEMW},
-        {STR, 0, EF_MEMW},
-        {STRB, 1u << 22, EF_MEMW},
-        {LDRH, 1u << 20 | 1u << 5, EF_MEMH},
-        {LDRSB, 1u << 20 | 2u << 5, EF_MEMH},
-        {LDRSH, 1u << 20 | 3u << 5, EF_MEMH},
-        {STRH, 1u << 5, EF_MEMH},
-        {VCVTSH, 0x0EB20A40, EF_SS},
-        {VCVTHS, 0x0EB30A40, EF_SS},
-        {NMOVN, 0xF3B20200, EF_NQ_N},
-        {NQMOVUN, 0xF3B20240, EF_NQ_N},
-        {ADDSR, DP_ADD | 16, EF_CARRYR},
-        {SUBSR, DP_SUB | 16, EF_CARRYR},
-        {ADCR, DP_ADC, EF_CARRYR},
-        {SBCR, DP_SBC, EF_CARRYR},
-        {ADDSI, DP_ADD | 16, EF_CARRYI},
-        {SUBSI, DP_SUB | 16, EF_CARRYI},
-        {ADCI, DP_ADC, EF_CARRYI},
-        {SBCI, DP_SBC, EF_CARRYI},
-        {NSHL, 0xF2800510, EF_NSH},
-        {NSHRU, 0xF3800010, EF_NSH},
-        {NSHRS, 0xF2800010, EF_NSH},
-        {NSRI, 0xF3800410, EF_NSH},
-        {NSRAU, 0xF3800110, EF_NSH},
-        {CMPI, DP_CMP, EF_CMPI},
-        {CMNI, DP_CMN, EF_CMPI},
-        {VCVTDS, 0x0EB70AC0, EF_VCVT},
-        {VCVTSD, 0x0EB70BC0, EF_VCVT},
-        {VCVTFI, 0x0EB80A40, EF_VCVT},
-        {VCVTIF, 0x0EBC0AC0, EF_VCVT},
-        {SVC, 0x0F000000, EF_RAW},
-        {PUSH, 0x092D0000, EF_STK},
-        {POP, 0x08BD0000, EF_STK},
-        {VPUSH, 0x0D2D0B00, EF_VSTK},
-        {VPOP, 0x0CBD0B00, EF_VSTK},
-        {P_JR, 0x012FFF10, EF_BX},
-        {P_CALLR, 0x012FFF30, EF_BX},
-    };
     // vrintz, of ARMv8 as vrintm, vrintp, vrinta and vrintn, which have no
     // condition (ARM DDI 0487, F6.1: VRINTZ, VRINTA and the others)
     if (m.op == VRINT) {
@@ -1633,9 +1176,9 @@ struct A32Emitter : Emitter {
         vdp(dir[mode], m.imm & 1, d, D0, a, 15);
       return;
     }
-    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
-      u32 base = encTab.base[m.op];
-      switch (encTab.fmt[m.op]) {
+    if (m.op < OP_COUNT && ops[m.op].fmt) {
+      u32 base = ops[m.op].base;
+      switch (ops[m.op].fmt) {
       case EF_MUL: w(cc, base | d << 16 | b << 8 | a); break;
       case EF_UN: w(cc, base | d << 12 | a); break;
       case EF_VDP: vdp(base, m.imm, d, a, b, cc); break;

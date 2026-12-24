@@ -1,0 +1,191 @@
+// rivr - the ARM (A32) opcodes: opcode, name, scheduling, format, encoding, flags (OpRow)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// OF_IMP of VFP operations: odd singles (isSOdd), aliasing a D register
+
+// d, a, b (b shifted by imm)
+OP(ANDR,       "and",           0,                   EF_DPR,    DP_AND)
+OP(EORR,       "eor",           0,                   EF_DPR,    DP_EOR)
+OP(SUBR,       "sub",           0,                   EF_DPR,    DP_SUB)
+OP(RSBR,       "rsb",           0,                   EF_DPR,    DP_RSB)
+OP(ADDR,       "add",           0,                   EF_DPR,    DP_ADD)
+OP(ORRR,       "orr",           0,                   EF_DPR,    DP_ORR)
+OP(BICR,       "bic",           0,                   EF_DPR,    DP_BIC)
+// d, a, imm (an encodable immediate; ADDI/SUBI of SP take any)
+OP(ANDI,       "and",           scOp(OC_ALU),        EF_DPI,    DP_AND)
+OP(EORI,       "eor",           scOp(OC_ALU),        EF_DPI,    DP_EOR)
+OP(SUBI,       "sub",           scOp(OC_ALU))
+OP(RSBI,       "rsb",           scOp(OC_ALU),        EF_DPI,    DP_RSB)
+OP(ADDI,       "add",           scOp(OC_ALU))
+OP(ORRI,       "orr",           scOp(OC_ALU),        EF_DPI,    DP_ORR)
+OP(BICI,       "bic",           scOp(OC_ALU),        EF_DPI,    DP_BIC)
+OP(MVNR,       "mvn")  // d, a (shifted by imm)
+OP(LSLI,       "lsl",           scOp(OC_ALU),        EF_SHI)
+OP(LSRI,       "lsr",           scOp(OC_ALU),        EF_SHI,    1)
+OP(ASRI,       "asr",           scOp(OC_ALU),        EF_SHI,    2)
+OP(RORI,       "ror",           scOp(OC_ALU),        EF_SHI,    3)  // d, a, imm
+OP(LSLR,       "lsl",           scOp(OC_ALU),        EF_SHR)
+OP(LSRR,       "lsr",           scOp(OC_ALU),        EF_SHR,    1)
+OP(ASRR,       "asr",           scOp(OC_ALU),        EF_SHR,    2)
+OP(RORR,       "ror",           scOp(OC_ALU),        EF_SHR,    3)  // d, a, count
+OP(CMPR,       "cmp")
+OP(CMPI,       "cmp",           scOp(OC_ALU, 0, 1),  EF_CMPI,   DP_CMP)
+OP(CMNI,       "cmn",           scOp(OC_ALU, 0, 1),  EF_CMPI,   DP_CMN)  // a, b (shifted by imm) / a, imm
+OP(MUL,        "mul",           scOp(OC_MUL),        EF_MUL,    0x00000090)
+OP(MULHU,      "mulhu")
+OP(UMULL,      "umull",         scOp(OC_MUL64))  // lo, hi, a, b
+OP(SDIV,       "sdiv",          scOp(OC_DIV),        EF_MUL,    0x0710F010)
+OP(UDIV,       "udiv",          scOp(OC_DIV),        EF_MUL,    0x0730F010)  // d, a, b (mulhu: umull into a scratch low word)
+OP(MLA,        "mla",           scOp(OC_MUL),        EF_MLA,    0x00200090)  // d, a, b, c: d = c + a * b
+OP(MLS,        "mls",           scOp(OC_MUL),        EF_MLA,    0x00600090)  // d, a, b, c: d = c - a * b
+OP(SXTB,       "sxtb",          scOp(OC_SHIFT),      EF_UN,     0x06AF0070)
+OP(SXTH,       "sxth",          scOp(OC_SHIFT),      EF_UN,     0x06BF0070)
+OP(UXTB,       "uxtb",          scOp(OC_SHIFT),      EF_UN,     0x06EF0070)
+OP(UXTH,       "uxth",          scOp(OC_SHIFT),      EF_UN,     0x06FF0070)
+OP(REV,        "rev",           scOp(OC_ALU),        EF_UN,     0x06BF0F30)  // d, a
+OP(UBFX,       "ubfx",          scOp(OC_ALU),        EF_BFX,    0x07E00050)
+OP(SBFX,       "sbfx",          scOp(OC_ALU),        EF_BFX,    0x07A00050)  // d, a, imm = width | lsb << 8
+OP(BFI,        "bfi",           scOp(OC_ALU))  // d, d, a, imm = width | lsb << 8: a's low bits into d's field
+OP(BFC,        "bfc",           scOp(OC_ALU))  // d, d, imm: d's field cleared
+// loads: d, base [, index << shift]; stores: base, value [, index]; imm displacement
+OP(LDR,        "ldr",           scLd(OC_LOAD, 3),    EF_MEMW,   1u << 20)
+OP(LDRB,       "ldrb",          scLd(OC_LOAD, 1),    EF_MEMW,   1u << 22 | 1u << 20)
+OP(LDRH,       "ldrh",          scLd(OC_LOAD, 2),    EF_MEMH,   1u << 20 | 1u << 5)
+OP(LDRSB,      "ldrsb",         scLd(OC_LOAD, 1),    EF_MEMH,   1u << 20 | 2u << 5)
+OP(LDRSH,      "ldrsh",         scLd(OC_LOAD, 2),    EF_MEMH,   1u << 20 | 3u << 5)
+OP(STR,        "str",           scSt(OC_STORE, 3),   EF_MEMW)
+OP(STRB,       "strb",          scSt(OC_STORE, 1),   EF_MEMW,   1u << 22)
+OP(STRH,       "strh",          scSt(OC_STORE, 2),   EF_MEMH,   1u << 5)
+OP(VLDRS,      "vldr.32",       scLd(OC_FLOAD, 3),   0,         0,          OF_IMP)
+OP(VLDRD,      "vldr.64",       scLd(OC_FLOAD, 4),   0,         0,          OF_IMP)
+OP(VSTRS,      "vstr.32",       scSt(OC_STORE, 3),   0,         0,          OF_IMP)
+OP(VSTRD,      "vstr.64",       scSt(OC_STORE, 4),   0,         0,          OF_IMP)
+// VFP, imm 1 for double precision
+OP(VADD,       "vadd",          scOp(OC_FADD),       EF_VDP,    0x0E300A00, OF_IMP)
+OP(VSUB,       "vsub",          scOp(OC_FADD),       EF_VDP,    0x0E300A40, OF_IMP)
+OP(VMUL,       "vmul",          scOp(OC_FMUL),       EF_VDP,    0x0E200A00, OF_IMP)
+OP(VDIV,       "vdiv",          scOp(OC_FDIV),       EF_VDP,    0x0E800A00, OF_IMP)
+OP(VFMA,       "vfma",          scOp(OC_FMA),        EF_VDP,    0x0EA00A00, OF_IMP)  // d, a, b (vfma: d, a, b, c, d = c + a * b)
+OP(VMLA,       "vmla",          scOp(OC_FMA),        EF_VDP,    0x0E000A00, OF_IMP)
+OP(VMLS,       "vmls",          scOp(OC_FMA),        EF_VDP,    0x0E000A40, OF_IMP)
+OP(VNMLS,      "vnmls",         scOp(OC_FMA),        EF_VDP,    0x0E100A00, OF_IMP)  // d, a, b, d: d + a * b, d - a * b, a * b - d, the product rounded (VFPv3)
+OP(VNEG,       "vneg",          scOp(OC_FADD),       EF_VDP1,   0x0EB10A40, OF_IMP)
+OP(VABS,       "vabs",          scOp(OC_FADD),       EF_VDP1,   0x0EB00AC0, OF_IMP)
+OP(VSQRT,      "vsqrt",         scOp(OC_FDIV),       EF_VDP1,   0x0EB10AC0, OF_IMP)  // d, a
+OP(VRINT,      "vrint",         scOp(OC_FADD),       0,         0,          OF_IMP)  // d, a; imm = double | FRoundMode << 1 (FP-ARMv8)
+OP(VCMP,       "vcmp",          scOp(OC_FADD, 0, 1), 0,         0,          OF_IMP)  // a, b, then vmrs into the flags
+OP(VCVTDS,     "vcvt.f64.f32",  scOp(OC_FADD),       EF_VCVT,   0x0EB70AC0, OF_IMP)
+OP(VCVTSD,     "vcvt.f32.f64",  scOp(OC_FADD),       EF_VCVT,   0x0EB70BC0, OF_IMP)  // d, a: single to double, double to single
+OP(VCVTSH,     "vcvtb.f32.f16", scOp(OC_FADD),       EF_SS,     0x0EB20A40, OF_IMP)
+OP(VCVTHS,     "vcvtb.f16.f32", scOp(OC_FADD),       EF_SS,     0x0EB30A40, OF_IMP)  // VFPv4, half in the low 16 bits of a single
+OP(VCVTFI,     "vcvt.f.i",      scOp(OC_FADD),       EF_VCVT,   0x0EB80A40, OF_IMP)
+OP(VCVTIF,     "vcvt.i.f",      scOp(OC_FADD),       EF_VCVT,   0x0EBC0AC0, OF_IMP)  // d, a: to float, to integer (in a single); imm |= 2 unsigned
+OP(VMOVSR,     "vmov.sr",       scOp(OC_FADD),       0,         0,          OF_IMP | OF_INV)
+OP(VMOVRS,     "vmov.rs",       scOp(OC_FADD),       0,         0,          OF_IMP)  // d, a: single from core register, core register from single
+OP(VMOVDRR,    "vmov.drr",      scOp(OC_FADD),       0,         0,          OF_IMP | OF_INV)  // d, lo, hi
+OP(VMOVI,      "vmov.imm",      scOp(OC_FADD),       0,         0,          OF_IMP | OF_INV)  // d, imm = the 8-bit immediate
+// NEON on q registers; imm = lane size (0 8, 1 16, 2 32 bits)
+OP(NADD,       "vadd.i",        scOp(OC_VALU),       EF_NQ_SZ,  0xF2000800)
+OP(NRHADDU,    "vrhadd.u",      scOp(OC_VALU),       EF_NQ_SZ,  0xF3000100)
+OP(NABDU,      "vabd.u",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000700)
+OP(NSUB,       "vsub.i",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000800)
+OP(NMUL,       "vmul.i",        scOp(OC_VMUL),       EF_NQ_SZ,  0xF2000910)
+OP(NAND,       "vand",          scOp(OC_VALU),       EF_NQ,     0xF2000110)
+OP(NORR,       "vorr",          scOp(OC_VALU),       EF_NQ,     0xF2200110)
+OP(NEOR,       "veor",          scOp(OC_VALU),       EF_NQ,     0xF3000110)
+OP(NCEQ,       "vceq.i",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000810)
+OP(NCGT,       "vcgt.s",        scOp(OC_VALU),       EF_NQ_SZ,  0xF2000300)
+OP(NCGTU,      "vcgt.u",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000300)  // d, a, b: signed, unsigned a > b
+OP(NQADDU,     "vqadd.u",       scOp(OC_VALU),       EF_NQ_SZ,  0xF3000010)  // d, a, b: vqadd.u
+OP(NFADD,      "vadd.f32",      scOp(OC_VFP),        EF_NQ,     0xF2000D00)
+OP(NFSUB,      "vsub.f32",      scOp(OC_VFP),        EF_NQ,     0xF2200D00)
+OP(NFMUL,      "vmul.f32",      scOp(OC_VFP),        EF_NQ,     0xF3000D10)
+OP(NFCEQ,      "vceq.f32",      scOp(OC_VFP),        EF_NQ,     0xF2000E00)
+OP(NFCGT,      "vcgt.f32",      scOp(OC_VFP),        EF_NQ,     0xF3200E00)
+OP(NFCGE,      "vcge.f32",      scOp(OC_VFP),        EF_NQ,     0xF3000E00)
+OP(NFMIN,      "vmin.f32",      scOp(OC_VFP),        EF_NQ,     0xF2200F00)
+OP(NFMAX,      "vmax.f32",      scOp(OC_VFP),        EF_NQ,     0xF2000F00)  // d, a, b: f32 lanes
+OP(NREVB,      "vrev.8",        scOp(OC_VALU))  // d, a: the bytes of lanes of 1 << imm bytes reversed (vrev16.8 .. vrev64.8)
+OP(NREV,       "vrev64",        scOp(OC_VALU),       EF_NQ1_SZ, 0xF3B00000)  // d, a: vrev64 of lanes of 1 << imm bytes
+OP(NEXT8,      "vext.8",        scOp(OC_VALU),       EF_NQ,     0xF2B00800)  // d, a, b: a's high d register, b's low one
+OP(NMLA,       "vmla.i",        scOp(OC_VMUL),       EF_NQ_SZ,  0xF2000900)
+OP(NMLS,       "vmls.i",        scOp(OC_VMUL),       EF_NQ_SZ,  0xF3000900)
+OP(NMULL,      "vmull",         scOp(OC_VMUL),       EF_NWIDE,  0xF2800C00)
+OP(NMLAL,      "vmlal",         scOp(OC_VMUL),       EF_NWIDE,  0xF2800800)
+OP(NMLSL,      "vmlsl",         scOp(OC_VMUL),       EF_NWIDE,  0xF2800A00)  // d, a, b [, d]: widening mul/mla/mls of low d halves; imm = size | unsigned << 2
+OP(NABAL,      "vabal",         scOp(OC_VALU),       EF_NWIDE,  0xF2800500)  // d, a, b, d: d + |a - b| widened, of the low (imm bit 3: high) d halves
+OP(NPADAL,     "vpadal.u",      scOp(OC_VALU),       EF_NQ1_SZ, 0xF3B00680)  // d, a, d: d + the sums of a's pairs of lanes, widened (imm = size; unsigned)
+OP(NADDL,      "vaddl",         scOp(OC_VALU),       EF_NWIDE,  0xF2800000)
+OP(NADDW,      "vaddw",         scOp(OC_VALU),       EF_NWIDE,  0xF2800100)
+OP(NSUBL,      "vsubl",         scOp(OC_VALU),       EF_NWIDE,  0xF2800200)
+OP(NSUBW,      "vsubw",         scOp(OC_VALU),       EF_NWIDE,  0xF2800300)  // d, a, b: widening add/sub (L: d+d, W: q+d); imm = size | unsigned << 2
+OP(NFMLA,      "vmla.f32",      scOp(OC_VFP),        EF_NQ,     0xF2000D10)
+OP(NFMLS,      "vmls.f32",      scOp(OC_VFP),        EF_NQ,     0xF2200D10)  // d, a, b, d: d + a * b, d - a * b (f32: the product rounded)
+OP(NMVN,       "vmvn",          scOp(OC_VALU),       EF_NQ1,    0xF3B00580)
+OP(NNEG,       "vneg.s",        scOp(OC_VALU),       EF_NQ1_SZ, 0xF3B10380, OF_INV)
+OP(NSHLS,      "vshl.s",        scOp(OC_VALU),       EF_NQ_SZ,  0xF2000400)
+OP(NSHLU,      "vshl.u",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000400)  // d, counts, a: lanes shifted by signed counts, right by negative ones
+OP(NABS,       "vabs.s",        scOp(OC_VALU),       EF_NQ1_SZ, 0xF3B10300)
+OP(NFNEG,      "vneg.f32",      scOp(OC_VFP),        EF_NQ1,    0xF3B90780)
+OP(NFABS,      "vabs.f32",      scOp(OC_VFP),        EF_NQ1,    0xF3B90700)
+OP(NCVTFS,     "vcvt.f32.s32",  scOp(OC_VFP),        EF_NQ1,    0xF3BB0600)
+OP(NCVTSF,     "vcvt.s32.f32",  scOp(OC_VFP),        EF_NQ1,    0xF3BB0700)  // d, a: vcvt.f32.s32, vcvt.s32.f32
+OP(NMIN,       "vmin.s",        scOp(OC_VALU),       EF_NQ_SZ,  0xF2000610)
+OP(NMAX,       "vmax.s",        scOp(OC_VALU),       EF_NQ_SZ,  0xF2000600)
+OP(NMINU,      "vmin.u",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000610)
+OP(NMAXU,      "vmax.u",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000600)  // d, a, b: signed/unsigned lane min/max
+OP(NCEQZ,      "vceq.i0",       scOp(OC_VALU),       EF_NQ1_SZ, 0xF3B10100)  // d, a: lane masks of a's zero lanes
+OP(NCLTZ,      "vclt.s0",       scOp(OC_VALU),       EF_NQ1_SZ, 0xF3B10200)  // d, a: lane masks of a's negative lanes (vclt #0)
+OP(NSHL,       "vshl.i",        scOp(OC_VALU),       EF_NSH,    0xF2800510)
+OP(NSHRU,      "vshr.u",        scOp(OC_VALU),       EF_NSH,    0xF3800010)
+OP(NSHRS,      "vshr.s",        scOp(OC_VALU),       EF_NSH,    0xF2800010)  // d, a; imm = count, aux = lane bits
+OP(NSRI,       "vsri",          scOp(OC_VALU),       EF_NSH,    0xF3800410)  // d, d, a: shift right (as NSHRU) and insert
+OP(NSRAU,      "vsra.u",        scOp(OC_VALU),       EF_NSH,    0xF3800110)  // d, d, a: shift right and accumulate
+OP(NDUP,       "vdup",          scOp(OC_VALU),       0,         0,          OF_INV)  // d, core register a
+OP(NDUPS,      "vdup.32",       scOp(OC_VALU),       0,         0,          OF_IMP | OF_INV)  // d, the single in a's low half
+OP(NLD1,       "vld1.8",        scLd(OC_FLOAD, 5))
+OP(NST1,       "vst1.8",        scSt(OC_STORE, 5))  // d, address / address, val: vld1.8 and vst1.8 of the two d registers, of aux 8
+// bytes one d register, of 4 its first word (vld1.32/vst1.32 lane 0)
+OP(NMOVL,      "vmovl",         scOp(OC_VALU))  // d, a: vmovl of a's low d register, imm = log2 source lane bytes, aux 1 signed
+OP(NMOVN,      "vmovn",         scOp(OC_VALU),       EF_NQ_N,   0xF3B20200)  // d, a: d's low d register = vmovn of a, imm = log2 narrowed lane bytes
+OP(NQMOVUN,    "vqmovun",       scOp(OC_VALU),       EF_NQ_N,   0xF3B20240)  // d, a: d's low d register = vqmovun.s of a, imm = log2 narrowed lane bytes
+OP(NFOLD,      "vorr.d",        scOp(OC_VALU))  // d, a: d's low d register = a's halves or'ed
+OP(NSHRN,      "vshrn.i16",     scOp(OC_VALU))  // d, a: d's low d register (aux 128: high) = a's lanes shifted right by imm, narrowed (aux: their bits, 64 rounding)
+OP(VMOVRRD,    "vmov.rrd",      scOp(OC_FADD))  // lo, hi, a: the core registers of q a's low d register
+OP(CLZ,        "clz",           scOp(OC_ALU),        EF_UN,     0x016F0F10)
+OP(RBIT,       "rbit",          scOp(OC_ALU),        EF_UN,     0x06FF0F30)  // d, a
+OP(SEL,        "sel",           scOp(OC_ALU, 1, 0))
+OP(FSEL,       "fsel",          scOp(OC_FADD, 1, 0), 0,         0,          OF_IMP)  // d, x, y, imm = condition (| double << 4): d = cond ? x : y
+OP(SETCC,      "setcc",         scOp(OC_ALU, 1, 0))  // d, imm = condition
+OP(BCC,        "b.cc",          scOp(OC_NONE, 1, 0))  // imm = condition, sym = block
+OP(SVC,        "svc",           0,                   EF_RAW,    0x0F000000, OF_IMP)  // aux = argument count
+OP(ATOMIC_RMW, "atomic.rmw",    0,                   0,         0,          OF_IMP)  // fixed R0=ptr, R1=val -> R0=old, clobbers R2, R3, R12, flags; imm=subOp (FENCE_OP: barrier only)
+OP(ATOMIC_CAS, "atomic.cas",    0,                   0,         0,          OF_IMP)  // fixed R0=ptr, R1=exp, R2=des -> R0=old, clobbers R3, R12, flags
+OP(PUSH,       "push",          0,                   EF_STK,    0x092D0000)
+OP(POP,        "pop",           0,                   EF_STK,    0x08BD0000)  // imm = register mask
+OP(VPUSH,      "vpush",         0,                   EF_VSTK,   0x0D2D0B00)
+OP(VPOP,       "vpop",          0,                   EF_VSTK,   0x0CBD0B00)  // imm = first d register | count << 8
+OP(ADDSR,      "adds",          0,                   EF_CARRYR, DP_ADD | 16)
+OP(SUBSR,      "subs",          0,                   EF_CARRYR, DP_SUB | 16)
+OP(ADCR,       "adc",           0,                   EF_CARRYR, DP_ADC)
+OP(SBCR,       "sbc",           0,                   EF_CARRYR, DP_SBC)  // d, a, b (shifted by imm): adds and subs set the carry, adc and sbc read it
+OP(ADDSI,      "adds",          scOp(OC_ALU, 0, 1),  EF_CARRYI, DP_ADD | 16)
+OP(SUBSI,      "subs",          scOp(OC_ALU, 0, 1),  EF_CARRYI, DP_SUB | 16)
+OP(ADCI,       "adc",           scOp(OC_ALU, 1, 0),  EF_CARRYI, DP_ADC)
+OP(SBCI,       "sbc",           scOp(OC_ALU, 1, 0),  EF_CARRYI, DP_SBC)  // d, a, imm (encodable)
+OP(P_MV,       "mov")
+OP(P_FMV,      "vmov",          scOp(OC_FADD),       0,         0,          OF_IMP)  // d, a; P_FMV imm 1 for a single
+OP(P_LI,       "li",            scOp(OC_ALU))  // d, imm: any 32-bit constant
+OP(P_LA,       "la",            scOp(OC_ALU))
+OP(P_LAF,      "laf",           scOp(OC_ALU))
+OP(P_LAB,      "lab",           scOp(OC_ALU))  // d = address of data, function, block sym (PC-relative)
+OP(P_JR,       "bx",            0,                   EF_BX,     0x012FFF10)
+OP(P_CALLR,    "blx",           0,                   EF_BX,     0x012FFF30, OF_IMP)  // a: bx, blx
+OP(P_J,        "b")
+OP(P_CALL,     "bl",            0,                   0,         0,          OF_IMP)
+OP(P_TAIL,     "tail",          0,                   0,         0,          OF_IMP)
+OP(P_RET,      "ret",           0,                   0,         0,          OF_IMP)
+OP(P_ENTRY,    "entry",         0,                   0,         0,          OF_IMP)  // P_RET imm 1: the epilogue's pop returned
+OP(P_CFI,      "cfi")  // no code, call frame information only
+
+#undef OP
