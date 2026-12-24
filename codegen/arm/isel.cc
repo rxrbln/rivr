@@ -1020,8 +1020,6 @@ struct Sel : ISel {
   RIVR_NOINLINE Inst* fusedCmpShift(Inst* c) {
     if (!isCmp(c->op) || c->args[0]->ty != IT_W)
       return nullptr;
-    if (c->id < folded.n && folded[c->id] == F_PART)
-      return nullptr;
     if (Inst* t = tested(c); t && t->id < folded.n && folded[t->id] == F_AND)
       return nullptr;
     if ((isC(c->args[0]) && addImm(c->args[0]->imm)) || (isC(c->args[1]) && addImm(c->args[1]->imm)))
@@ -1236,80 +1234,6 @@ struct Sel : ISel {
     putS(CMP, reg(a), reg(b)).aux = w;
     return cond(c->op, swap);
   }
-  // --- a condition of several compares: cmp, then ccmp / fccmp under the
-  // condition so far, with the flags that fail the next compare's condition
-  // (an And) or pass it (an Or) otherwise (Arm ARM, CCMP, CCMN and FCCMP).
-  // The compares, of the block with one user, and the And / Or nodes are
-  // F_PART. ---
-  static const u32 condBudget = 64;  // nodes visited
-  static const u8 NOCC = 0xff;       // no condition yet: cmp
-  // c computes so, as the first part (ctx 0) or where only an And's (1) or
-  // an Or's (2) parts follow; done: the tree is marked
-  RIVR_NOINLINE bool condOk(Inst* c, Block* b, u32 ctx, bool done, u32& left) {
-    if (!left || c->bb != b || realUsers(c) != 1 || folded[c->id] != (done ? F_PART : 0))
-      return false;
-    left--;
-    if (isCmp(c->op) || scalarFCmp(c))
-      return (isFCmp(c->op) || c->args[0]->ty == IT_W) && !tested(c);
-    if ((c->op != ::Op::And && c->op != ::Op::Or) || c->ty != IT_W || c->args[0] == c->args[1])
-      return false;
-    u32 sub = c->op == ::Op::And ? 1 : 2;
-    Inst *l = c->args[0], *r = c->args[1];
-    if (ctx)
-      return ctx == sub && condOk(l, b, sub, done, left) && condOk(r, b, sub, done, left);
-    return (condOk(l, b, 0, done, left) && condOk(r, b, sub, done, left)) ||
-           (condOk(r, b, 0, done, left) && condOk(l, b, sub, done, left));
-  }
-  void condMark(Inst* c) {
-    folded[c->id] = F_PART;
-    if (c->op == ::Op::And || c->op == ::Op::Or)
-      for (Inst* a : c->args)
-        condMark(a);
-  }
-  // the flags of compare c where pc holds, else those that pass its
-  // condition or fail it; the condition
-  RIVR_NOINLINE u8 ccmp(Inst* c, u8 pc, bool pass) {
-    static const u8 holds[] = {4, 0, 2, 0, 8, 0, 1, 0, 2, 0, 0, 8, 0, 4};  // NZCV by condition, EQ to LE
-    Inst *a = c->args[0], *b = c->args[1];
-    MInst m = mP(CCMP);
-    m.nu = 2;
-    bool swap = !isFCmp(c->op) && isC(a) && !isC(b);
-    if (swap)
-      std::swap(a, b);
-    u8 cc = cond(c->op, swap);
-    i64 k = 0;
-    if (isFCmp(c->op)) {
-      m.op = FCCMP;
-      k = (i64)ftype(a->ty) << 8;
-      m.r[0] = reg(a);
-      m.r[1] = reg(b);
-    } else {
-      m.aux = c->imm == 32;
-      m.r[0] = reg(a);
-      if (isC(b) && b->imm >= -31 && b->imm <= 31) {
-        m.op = CCMPI;
-        m.nu = 1;
-        k = b->imm < 0 ? -b->imm << 8 | 1 << 13 : b->imm << 8;
-      } else {
-        m.r[1] = reg(b);
-      }
-    }
-    m.imm = pc | (pass ? holds[cc] : holds[cc ^ 1]) << 4 | k;
-    put(m);
-    return cc;
-  }
-  // the flags of the tree at c and its condition; under pc as ccmp's
-  RIVR_NOINLINE u8 condTree(Inst* c, u8 pc = NOCC, bool pass = false) {
-    if (c->op != ::Op::And && c->op != ::Op::Or)
-      return pc == NOCC ? cmp(c) : ccmp(c, pc, pass);
-    bool isOr = c->op == ::Op::Or;
-    Inst *l = c->args[0], *r = c->args[1];
-    u32 left = condBudget;
-    if (pc == NOCC && !(condOk(l, c->bb, 0, true, left) && condOk(r, c->bb, isOr ? 2 : 1, true, left)))
-      std::swap(l, r);
-    u8 cc = condTree(l, pc, pass);
-    return condTree(r, isOr ? cc ^ 1 : cc, isOr);
-  }
   // == or != 0 of a value (cbz, cbnz), one bit of a mask tested, or sign bit
   // of a < 0 / >= 0 compare (tbz, tbnz)
   RIVR_NOINLINE bool zeroTest(Inst* c) {
@@ -1521,14 +1445,6 @@ struct Sel : ISel {
   }
   void prepare(Block* b) override {
     orderedAccesses(b);
-    // an And / Or of compares only a branch or select of b takes: cmp, ccmp
-    for (Inst* i : b->insts) {
-      Inst* a = i->dead || (i->op != ::Op::Select && i->op != ::Op::CondBr) ? nullptr : i->args[0];
-      u32 left = condBudget;
-      if (a && (a->op == ::Op::And || a->op == ::Op::Or) && (i->op == ::Op::CondBr || (i->args[1] != a && i->args[2] != a)) &&
-          condOk(a, b, 0, false, left))
-        condMark(a);
-    }
     // an And only a select or branch of b takes as its condition: tst / tbnz
     for (Inst* i : b->insts) {
       Inst* a = i->dead || (i->op != ::Op::Select && i->op != ::Op::CondBr) ? nullptr : i->args[0];
@@ -1714,11 +1630,6 @@ struct Sel : ISel {
       b.r[0] = reg(x);
       b.sym = t->tgt[0]->id;
       put(b);
-    } else if (folded[c->id] == F_PART) {
-      auto _h0 = condTree(c);
-      MInst& b = putP(BCC);
-      b.imm = _h0;
-      b.sym = t->tgt[0]->id;
     } else if (folded[c->id] == F_AND) {
       Inst *y = c->args[0], *k = c->args[1];
       if (isC(y) && !isC(k))
@@ -3071,9 +2982,7 @@ struct Sel : ISel {
         u32 rx = reg(b), ry = reg(i->args[2]);
         u8 cc = NE;
         if (!flagsHold(a, cc)) {
-          if (folded[a->id] == F_PART) {
-            cc = condTree(a);
-          } else if (folded[a->id] == F_AND) {
+          if (folded[a->id] == F_AND) {
             testAnd(a, false);
           } else if (folded[a->id]) {
             cc = cmp(a);
@@ -3125,9 +3034,7 @@ struct Sel : ISel {
       u8 cc = NE;
       // the flags of an earlier select's or cset's compare of a serve again
       if (!flagsHold(a, cc)) {
-        if (folded[a->id] == F_PART) {
-          cc = condTree(a);
-        } else if (folded[a->id] == F_AND) {
+        if (folded[a->id] == F_AND) {
           testAnd(a, false);
         } else if (folded[a->id]) {
           cc = cmp(a);

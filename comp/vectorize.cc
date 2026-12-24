@@ -7527,7 +7527,6 @@ bool Opt::vectorizeLoops() {
   Opt& o = *this;
   if (!(m.features & FT_VEC) || !m.vec.regs)
     return false;
-  u32 slots = f->slots.n;
   bool anyMultiPred = false;
   for (Block* b : f->blocks)
     anyMultiPred |= b->preds.n >= 2;
@@ -7601,13 +7600,6 @@ bool Opt::vectorizeLoops() {
     if (!vectorizeRolled(m, f, r))
       unreroll(f, r);
   }
-  SumIds ids;
-  for (Block* b : f->blocks)
-    for (Inst* i : b->insts)
-      ids.insts += !i->dead && i->op != Op::DbgValue;
-  for (u32 bi = 0; bi < f->blocks.n; bi++)
-    if (!f->blocks[bi]->rem)
-      any |= rollSums(m, f, f->blocks[bi], slots, ids, vectorizeRolled);
   if (!any && !heads.n)
     return false;
   // search loops on units with integer lane compares

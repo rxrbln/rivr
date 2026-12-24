@@ -4456,225 +4456,6 @@ void Opt::mergeConditions() {
   trimScratchVec(tn);
 }
 
-// a compare the target computes under a condition (FT_CCMP): of words or
-// scalar floats, in b for its one user; zero: also the tests of zero and
-// of the sign, which a branch does by itself (cbz, tbz)
-bool Opt::joinLeaf(Inst* c, Block* b, bool zero) {
-  if (c->bb != b || irRealUsers(c, 2) != 1)
-    return false;
-  if (isFCmp(c->op))
-    return !isVecTy(c->args[0]->ty);
-  if (!isCmp(c->op) || c->args[0]->ty != IT_W)
-    return false;
-  bool own = ((c->op == Op::Eq || c->op == Op::Ne) && (isK(c->args[0], 0) || isK(c->args[1], 0))) ||
-             (c->op == Op::LtS && isK(c->args[1], 0)) || (c->op == Op::LeS && isK(c->args[0], 0));
-  return zero || !own;
-}
-
-static constexpr u32 joinMax = 4;
-
-// the debug markers of a value that goes or is inverted
-static void noDbg(Inst* x) {
-  for (u32 q = x->users.n; q-- > 0;)
-    if (x->users[q]->op == Op::DbgValue)
-      dropArgs(x->users[q]);
-}
-
-// the leaves of a condition joinConditions made in b (an And or Or of one
-// before and a leaf), 0: another value
-u32 Opt::joinChain(Inst* c, Block* b, bool zero) {
-  if (joinLeaf(c, b, zero))
-    return 1;
-  if ((c->op != Op::And && c->op != Op::Or) || c->ty != IT_W || c->bb != b || irRealUsers(c, 2) != 1 || !joinLeaf(c->args[1], b, zero))
-    return 0;
-  u32 n = joinChain(c->args[0], b, zero);
-  return n ? n + 1 : 0;
-}
-
-// Where the target computes a compare under the condition of the one
-// before (FT_CCMP: Arm's conditional compares), two conditions become one,
-// an And or Or of the compares (LLVM's FoldBranchToCommonDest and its
-// AArch64 conjunctions): select(c1, select(c2, p, y), y) is
-// select(c1 & c2, p, y), select(c1, x, select(c2, x, q)) is
-// select(c1 | c2, x, q); two branches to a common block O, the second one
-// alone in its block B with its compare, are one to T where both hold or
-// to O where either does (the second compare then runs without need). A
-// compare is inverted where the arms or targets come the other way round.
-// Chains grow leaf by leaf up to joinMax.
-bool Opt::joinConditions() {
-  if (!(M.features & FT_CCMP))
-    return false;
-  bool any = false;
-  for (Block* b : f->blocks)
-    for (u32 j = 0; j < b->insts.n; j++) {
-      Inst* s = b->insts[j];
-      while (!s->dead && s->op == Op::Select) {
-        Inst* c1 = s->args[0];
-        u32 n1 = c1 == s->args[1] || c1 == s->args[2] ? 0 : joinChain(c1, b, true);
-        bool joined = false;
-        for (u32 k = 1; n1 && n1 < joinMax && k <= 2; k++) {
-          Inst *in = s->args[k], *o = s->args[3 - k];
-          if (in->op != Op::Select || in->dead || in->bb != b || in->ty != s->ty || irRealUsers(in, 2) != 1 || in->args[1] == in->args[2] ||
-              (in->args[1] != o && in->args[2] != o) || in->args[0] == in->args[1] || in->args[0] == in->args[2] ||
-              !joinLeaf(in->args[0], b, true))
-            continue;
-          // the inner select in the true arm (k == 1): both hold for its
-          // other value; in the false arm (k == 2): either holds for the shared one
-          bool isAnd = k == 1;
-          Inst* c2 = in->args[0];
-          if (in->args[isAnd ? 2 : 1] != o) {
-            if (!invert(c2))
-              continue;
-            noDbg(c2);
-          }
-          Inst* p = in->args[1] == o ? in->args[2] : in->args[1];
-          Inst* c = insertAt(b, j++, isAnd ? Op::And : Op::Or, IT_W, s->loc, c1, c2);
-          setArg(s, 0, c);
-          setArg(s, isAnd ? 1 : 2, p);
-          noDbg(in);
-          kill(in);
-          any = joined = true;
-          break;
-        }
-        if (!joined)
-          break;
-      }
-    }
-  return joinBranches(true) || any;
-}
-
-// Two branches to a common block O, the second alone in its block B with
-// its compare: one branch, on a conditional compare (ccmp) or on both
-// conditions as one mask or zero test.
-bool Opt::joinBranches(bool ccmp) {
-  if (f->blocks.n <= 2)
-    return false;
-  bool any = false;
-  Vec<Inst*> vo, vt;
-  for (u32 ai = 0; ai < f->blocks.n; ai++) {
-    Block* A = f->blocks[ai];
-    Inst* ta = A->term();
-    if ((A != f->blocks[0] && !A->preds.n) || !ta || ta->op != Op::CondBr || ta->tgt[0] == ta->tgt[1])
-      continue;
-    Inst* c1 = ta->args[0];
-    u32 n1 = ccmp ? joinChain(c1, A, false) : isCmp(c1->op);
-    if (!n1 || n1 >= joinMax)
-      continue;
-    for (u32 bi = 0; bi < 2; bi++) {
-      Block *B = ta->tgt[bi], *O = ta->tgt[1 - bi];
-      Inst* tb = B->term();
-      if (B == A || O == A || B == f->blocks[0] || B->preds.n != 1 || !tb || tb->op != Op::CondBr || tb->tgt[0] == tb->tgt[1])
-        continue;
-      // B's way to O, or through an empty block of its own to where O leads
-      auto leads = [](Block* x) -> Block* {
-        Inst* t = x->term();
-        bool empty = x->preds.n == 1 && t && t->op == Op::Br;
-        for (Inst* i : x->insts)
-          empty &= i->dead || i == t || i->op == Op::DbgValue;
-        return empty ? t->tgt[0] : nullptr;
-      };
-      Block* J = leads(O);
-      u32 oi = 2;
-      for (u32 k = 0; k < 2 && oi == 2; k++)
-        if (tb->tgt[k] == O || (J && J != B && tb->tgt[k] != A && leads(tb->tgt[k]) == J))
-          oi = k;
-      if (oi == 2)
-        continue;
-      Block* T = tb->tgt[1 - oi];
-      Block* Ob = tb->tgt[oi];
-      J = Ob == O ? O : J;
-      Inst* c2 = tb->args[0];
-      bool h1 = bi == 0, h2 = oi == 1;
-      MaskTest m1, m2;
-      bool only = T != A && T != B && (ccmp ? joinLeaf(c2, B, false) : irRealUsers(c2, 2) == 1 && maskTest(c1, !h1, m1) && maskTest(c2, !h2, m2) && joinMasks(m1, m2));
-      Inst* mask = only && !ccmp && c2->args[0]->op == Op::And && irRealUsers(c2->args[0], 2) == 1 ? c2->args[0] : nullptr;
-      for (Inst* i : B->insts)
-        only &= i->dead || i == tb || i == c2 || i == mask || isC(i) || i->op == Op::DbgValue;
-      if (!only)
-        continue;
-      // the phis there take the same value either way
-      u32 ka = 0, kb = 0, kt = 0;
-      while (J->preds[ka] != (Ob == O ? A : O))
-        ka++;
-      while (J->preds[kb] != (Ob == O ? B : Ob))
-        kb++;
-      while (T->preds[kt] != B)
-        kt++;
-      bool same = true;
-      for (Inst* i : J->insts)
-        if (!i->dead && i->op == Op::Phi)
-          same &= i->args[ka] == i->args[kb];
-      if (!same)
-        continue;
-      // on to T where c1 is h1 and c2 is h2: both alike after an inversion
-      if (ccmp && h1 != h2) {
-        if (invert(c2)) {
-          h2 = !h2;
-          noDbg(c2);
-        } else if (n1 == 1 && invert(c1)) {
-          h1 = !h1;
-          noDbg(c1);
-        } else {
-          continue;
-        }
-      }
-      vo.clear();
-      vt.clear();
-      for (Inst* i : O->insts)
-        if (!i->dead && i->op == Op::Phi)
-          vo.push(i->args[ka]);
-      for (Inst* i : T->insts)
-        if (!i->dead && i->op == Op::Phi)
-          vt.push(i->args[kt]);
-      // per mille of tgt[0] plus one, 0 unknown
-      u32 pa = ta->aux, pb = tb->aux, pT = 0;
-      if (pa && pb)
-        pT = (bi == 0 ? pa - 1 : 1001 - pa) * (oi == 1 ? pb - 1 : 1001 - pb) / 1000;
-      // B's constants and compare move to A; B is left without a way in
-      u32 at = A->insts.n - 1;
-      for (u32 j = 0; j < B->insts.n;) {
-        Inst* i = B->insts[j];
-        if (!i->dead && i->op == Op::DbgValue)
-          dropArgs(i);
-        if (i->dead || i == tb) {
-          j++;
-          continue;
-        }
-        B->insts.erase(j);
-        A->insts.insert(at++, i);
-        i->bb = A;
-      }
-      kill(tb);
-      Inst* c = ccmp ? opBefore(ta, h1 ? Op::And : Op::Or, c1, c2) : emitMasks(ta, m1, m2, false);
-      h1 |= !ccmp;
-      removeEdge(f, B, Ob);
-      removeEdge(f, B, T);
-      removeEdge(f, A, B);
-      removeEdge(f, A, O);
-      removeUser(c1, ta);
-      ta->args.clear();
-      addArg(ta, c);
-      ta->tgt[0] = h1 ? T : O;
-      ta->tgt[1] = h1 ? O : T;
-      ta->aux = pa && pb ? (h1 ? pT : 1000 - pT) + 1 : 0;
-      for (u32 k = 0; k < 2; k++) {
-        Block* to = ta->tgt[k];
-        Vec<Inst*>& vals = to == T ? vt : vo;
-        A->succs.push(to);
-        to->preds.push(A);
-        u32 j = 0;
-        for (Inst* i : to->insts)
-          if (!i->dead && i->op == Op::Phi)
-            addArg(i, vals[j++]);
-      }
-      changed = any = true;
-      ai--;
-      break;
-    }
-  }
-  return any;
-}
-
 // a block ending in a jump to its only successor, which has no other
 // predecessor, takes over that successor's instructions
 void Opt::mergeBlocks() {
@@ -8964,7 +8745,6 @@ RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
     changed = false;
     PASS(sroa);
     PASS(promote);
-    PASS(deadSlots);
     if (changed)
       irCleanup(f);
     for (u32 round = 0; round < 8; round++) {
@@ -9009,11 +8789,9 @@ RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
     PASS(cse);
     PASS(hoistCommon);
     if (!late) {
-      PASS(promoteAllocas);
       PASS(inlineMemCalls);
       PASS(sroa);
       PASS(promote);
-      PASS(deadSlots);
     }
     // a second round found nothing in the kernels and five C programs, for 1.6% of the compile
     if (mem && !round)
@@ -9023,7 +8801,6 @@ RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
     u64 c4 = c = f->cfgEpoch;
     PASS(boundedIncrements);
     PASS(mergeConditions);
-    changed |= PASS(joinBranches, false);
     if (cleanCfg())
       PASS(mergeBlocks);
     c = f->cfgEpoch;
@@ -9048,162 +8825,6 @@ RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
     irCleanup(f, true);
 }
 
-// Factors common constant left-shifts and groups unshifted terms in integer Add
-// trees within a block: (a<<k)+(b<<k) -> (a+b)<<k, building balanced trees so
-// vectorization and widening-add selection fuse pairs and cut critical-path depth.
-bool Opt::factorAddShifts() {
-  bool any = false;
-  struct Term {
-    Inst *base, *orig;
-    u32 sh;
-  };
-  Vec<Term> terms;
-  Vec<Inst*> work, created, consts, groups, items;
-  Vec<u32> shifts;
-  for (Block* b : f->blocks) {
-    for (u32 idx = 0; idx < b->insts.n; idx++) {
-      Inst* root = b->insts[idx];
-      if (root->dead || root->op != Op::Add || isVecTy(root->ty) || isFloatTy(root->ty))
-        continue;
-      auto isChildAdd = [&](Inst* x) { return x->op == Op::Add && x->ty == root->ty && x->bb == b && irSoleUser(x) != nullptr; };
-      if (!isChildAdd(root->args[0]) && !isChildAdd(root->args[1]))
-        continue;
-      // Only process the top of an Add tree in this block
-      bool isRoot = true;
-      for (Inst* u : root->users)
-        if (!u->dead && u->op == Op::Add && u->ty == root->ty && u->bb == b) {
-          isRoot = false;
-          break;
-        }
-      if (!isRoot)
-        continue;
-      terms.clear();
-      work.clear();
-      work.push(root);
-      while (work.n && terms.n < 32) {
-        Inst* x = work.back();
-        work.pop();
-        if (x->op == Op::Add && x->ty == root->ty && x->bb == b && (x == root || irSoleUser(x))) {
-          work.push(x->args[1]);
-          work.push(x->args[0]);
-          continue;
-        }
-        if (x->op == Op::Shl && x->ty == root->ty && x->bb == b && irSoleUser(x) && isC(x->args[1]) &&
-            x->args[1]->imm > 0 && x->args[1]->imm < (i64)M.wordBits)
-          terms.push(Term{x->args[0], x, (u32)x->args[1]->imm});
-        else
-          terms.push(Term{x, x, 0});
-      }
-      if (work.n || terms.n < 3)
-        continue;
-      // Check if any shift > 0 has >= 2 terms or unshifted terms are split by shifted ones
-      bool worth = false;
-      u32 nZero = 0;
-      bool sawShift = false, zeroAfterShift = false;
-      for (u32 i = 0; i < terms.n; i++) {
-        if (terms[i].sh == 0) {
-          nZero++;
-          if (sawShift)
-            zeroAfterShift = true;
-        } else {
-          sawShift = true;
-          for (u32 j = i + 1; j < terms.n; j++)
-            if (terms[j].sh == terms[i].sh) {
-              worth = true;
-              break;
-            }
-        }
-      }
-      if (!worth && !(nZero >= 2 && zeroAfterShift))
-        continue;
-
-      created.clear();
-      auto mkAdd = [&](Inst* x, Inst* y) -> Inst* {
-        Inst* a = f->newInst(Op::Add, root->ty, b, root->loc, x, y);
-        created.push(a);
-        return a;
-      };
-      auto sumBalanced = [&](Vec<Inst*>& v) -> Inst* {
-        u32 n = v.n;
-        while (n > 1) {
-          u32 o = 0;
-          for (u32 k = 0; k + 1 < n; k += 2)
-            v[o++] = mkAdd(v[k], v[k + 1]);
-          if (n & 1)
-            v[o++] = v[n - 1];
-          n = o;
-        }
-        return v[0];
-      };
-
-      // Collect distinct shift amounts in ascending order (0 first)
-      shifts.clear();
-      for (const Term& t : terms) {
-        bool seen = false;
-        for (u32 s : shifts)
-          if (s == t.sh) {
-            seen = true;
-            break;
-          }
-        if (!seen)
-          shifts.push(t.sh);
-      }
-      for (u32 i = 0; i < shifts.n; i++)
-        for (u32 j = i + 1; j < shifts.n; j++)
-          if (shifts[j] < shifts[i])
-            std::swap(shifts[i], shifts[j]);
-
-      // Keep constant terms at the root so (sum + (1 << (s-1))) >> s still fuses to rshrn
-      consts.clear();
-      groups.clear();
-      for (u32 sh : shifts) {
-        items.clear();
-        Inst* singleOrig = nullptr;
-        for (const Term& t : terms)
-          if (t.sh == sh) {
-            if (sh == 0 && isC(t.base))
-              consts.push(t.base);
-            else {
-              items.push(t.base);
-              singleOrig = t.orig;
-            }
-          }
-        if (!items.n)
-          continue;
-        if (sh == 0) {
-          groups.push(sumBalanced(items));
-        } else if (items.n == 1) {
-          groups.push(singleOrig);
-        } else {
-          Inst* s = sumBalanced(items);
-          Inst* c = f->newConst(sh, IT_W, b, root->loc);
-          created.push(c);
-          Inst* sl = f->newInst(Op::Shl, root->ty, b, root->loc, s, c);
-          created.push(sl);
-          groups.push(sl);
-        }
-      }
-      if (!groups.n)
-        continue;
-      Inst* res = sumBalanced(groups);
-      for (Inst* c : consts)
-        res = mkAdd(res, c);
-      // Insert created instructions right before root
-      u32 oldN = b->insts.n;
-      b->insts.resize(oldN + created.n);
-      for (u32 k = oldN; k > idx; k--)
-        b->insts[k + created.n - 1] = b->insts[k - 1];
-      for (u32 k = 0; k < created.n; k++)
-        b->insts[idx + k] = created[k];
-      idx += created.n;
-      replace(root, res);
-      kill(root);
-      any = true;
-    }
-  }
-  return any;
-}
-
 // -Os and -O1 leave out what copies code for speed: vector loops (with their
 // scalar remainders), unrolling that grows, rotation, DFA path copies
 // After a pass that changed the function: its dead code goes, and what else
@@ -9218,13 +8839,6 @@ RIVR_NOINLINE void Opt::follow(After a) {
     tidy();
   else if (a != CLEAN)
     fixpoint(a != FIX, a != FIX_PURE);
-}
-
-RIVR_NOINLINE void Opt::joinTests() {
-  for (Block* b : f->blocks)
-    for (u32 k = 0; k < b->insts.n; k++)
-      if (Inst* i = b->insts[k]; !i->dead && (i->op == Op::Select || i->op == Op::And || i->op == Op::Or))
-        joinTests(i);
 }
 
 RIVR_NOINLINE void Opt::combineAccesses(bool consts) {
@@ -9252,28 +8866,15 @@ void Opt::run() {
     // Split invariant branches while the vectorizer still sees counted loop headers.
     if (vec && PASS(unswitchLoops, unswitchBudget, true))
       follow(FIX);
-    if (PASS(factorAddShifts))
-      follow(CLEAN);
     if (PASS(combineAccesses, false))
       follow(CLEAN);
     if (PASS(hoistInvariants, true))
       follow(TIDY);
   }
-  if ((M.level >= 2 || ((M.features & FT_REP_MEM) && M.size)) && PASS(recognizeMemLoops))
-    follow(FIX);
-  if (vec) {
-    if (PASS(promoteLoops, true)) {
-      follow(FIX);
-      verify("opt-versioned");
-    }
+  if (vec)
     setZeroAbove();
-  }
   bool dirty = full && PASS(vectorize);
   postVec = true;
-  if (full && PASS(joinTests)) {
-    follow(CLEAN);
-    dirty = true;
-  }
   if (full && (M.features & FT_FSELECT) && PASS(ifConvert)) {
     follow(CLEAN);
     dirty = true;
@@ -9372,7 +8973,6 @@ void Opt::run() {
     irCleanup(f);
     if (!f->hasEh && M.level >= 2) {
       changed = false;
-      PASS(deadSlots);
       PASS(simplify);
       if (changed)
         irCleanup(f);
@@ -9496,55 +9096,6 @@ static Opt& getOpt(IRModule& m, IRFunc* f) {
   return o;
 }
 
-// a slot's value stored back to the slot it was merged with
-RIVR_NOINLINE void Opt::dropSelfStores() {
-  for (Block* b : f->blocks) {
-    for (u32 j = 0; j < b->insts.n; j++) {
-      Inst* st = b->insts[j];
-      if (st->dead || st->vol || (st->op != Op::Store && st->op != Op::VStore))
-        continue;
-      u32 stSz = irAccessBytes(st);
-      if (!stSz)
-        continue;
-      Inst* ld = st->args[1];
-      if (ld->dead || ld->vol || ld->bb != b)
-        continue;
-      if (st->op == Op::Store
-              ? (ld->op != Op::Load || ld->size != st->size)
-              : (ld->op != Op::VLoad || ld->size != st->size || ld->ty != st->args[1]->ty ||
-                 ld->imm != st->imm || ld->aux != st->aux || !sameAddr(ld->args[1], st->args[2])))
-        continue;
-      i64 o1 = 0, o2 = 0;
-      Inst *b1 = addrBase(st->args[0], o1), *b2 = addrBase(ld->args[0], o2);
-      if (b1->op != Op::Slot || b2->op != Op::Slot || b1->imm != b2->imm || o1 != o2)
-        continue;
-      u32 s1 = (u32)b1->imm;
-      bool safe = true;
-      for (u32 k = j; k-- > 0;) {
-        Inst* m = b->insts[k];
-        if (m == ld)
-          break;
-        if (m->dead)
-          continue;
-        if (m->op == Op::Store || m->op == Op::VStore) {
-          i64 mo = 0;
-          Inst* mb = addrBase(m->args[0], mo);
-          u32 msz = irAccessBytes(m);
-          if (mb->op != Op::Slot || !msz || ((u32)mb->imm == s1 && constOffsetsOverlap(M, mo, msz, o1, stSz))) {
-            safe = false;
-            break;
-          }
-        } else if (isMemBarrier(m->op)) {
-          safe = false;
-          break;
-        }
-      }
-      if (safe)
-        kill(st);
-    }
-  }
-}
-
 // after the generic expansion (-O1): its shifts, masks and constants
 // simplified, shared and narrowed like the optimizer's own code; the
 // address induction variables by the target's address modes
@@ -9572,8 +9123,6 @@ void Opt::finish(u32 level) {
       follow(CLEAN);
     if (PASS(placeSteps))
       follow(CLEAN);
-    if (!M.size && PASS(remainderPointers))
-      follow(CLEAN);
     preheaders();
     if (PASS(hoistInvariants))
       follow(CLEAN);
@@ -9585,16 +9134,11 @@ void Opt::finish(u32 level) {
   }
   // the edge blocks kept for slot ends are bypassed where they are empty now
   Vec<u8> emptied;
-  bool slotsMerged = false;
-  if (colorSlots(f, emptied, &slotsMerged)) {
+  if (colorSlots(f, emptied)) {
     forward(&emptied);
     follow(CLEAN);
   }
-  if (slotsMerged && PASS(dropSelfStores))
-    follow(CLEAN);
   if (PASS(collapsePhiBlocks))
-    follow(CLEAN);
-  if (level >= 2 && PASS(joinConditions))
     follow(CLEAN);
   if (!f->cleanCyclic)
     irCleanup(f, true);
@@ -9629,7 +9173,7 @@ void optimize(IRModule& m, IRFunc* f, u32 level) {
 // whose address only loads and stores use also only up to its last use.
 // Slots live at one point interfere (Chaitin et al., "Register allocation
 // via coloring", 1981), colored greedily, the largest slot first.
-bool colorSlots(IRFunc* f, Vec<u8>& emptied, bool* merged) {
+bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
   if (f->hasEh || f->returnsTwice) {
     emptied.assign(f->blocks.n, 0);
     bool any = false;
@@ -9830,8 +9374,6 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied, bool* merged) {
       if (rep[k] == slot[c])
         continue;
       to[slot[c]] = rep[k];
-      if (merged)
-        *merged = true;
       r.align = r.align > s.align ? r.align : s.align;
       s = Slot{0, 1};
     }

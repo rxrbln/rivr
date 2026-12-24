@@ -725,7 +725,6 @@ enum Feature : u64 {
   FT_REP_MEM = 1ull << 41,  // x86 rep movs* / rep stos* / repne scasb
   FT_ERMS = 1ull << 42,     // x86 Enhanced REP MOVSB/STOSB
   FT_FSRM = 1ull << 43,     // x86 Fast Short REP MOVSB/STOSB
-  FT_CCMP = 1ull << 44,     // compares under the condition of the one before (And, Or of compares)
   FT_ANDN = 1ull << 45,     // and with a complement (And of a Not)
   // AtomicRmw and AtomicCmpXchg of words in the backend; without it or FT_CAS
   // calls of helpers (__atomic_fetch_add_4, __sync_val_compare_and_swap_4, ...)
@@ -1371,19 +1370,6 @@ struct Linear {
 };
 bool linearize(IRModule& m, IRFunc* f, Block* h, Linear& out);
 void unlinearize(IRFunc* f, Linear& r);
-struct SumIds {     // by id, for all blocks of a function
-  Vec<u32> seg;     // the writes in its block before it, on from the last block's
-  Vec<Inst*> load;  // the first load of its block among its operands' operations
-  Vec<u32> varies;  // of a first term's values: mark the same in all terms, mark + 1 not
-  u32 segs = 0, mark = 0;
-  u32 insts = 0;  // of the function
-  u64 work = 0;   // insts for each sum tried
-};
-// sums of the same terms of consecutive elements written out in b, each as a
-// loop for vectorize, taken back where that returns false (not of loads from slots from
-// number slots on);
-// whether b changed
-bool rollSums(IRModule& m, IRFunc* f, Block* b, u32 slots, SumIds& ids, bool (*vectorize)(IRModule&, IRFunc*, const Rerolled&));
 // replaces operations the target lacks with generic sequences or helper calls
 void expand(IRModule& m, IRFunc* f);
 // a multiplier of N + 1 bits: top is bit N
@@ -1426,7 +1412,7 @@ void knownZeros(IRModule& m, IRFunc* f);
 void formCarries(IRModule& m, IRFunc* f);
 // slots of disjoint lifetimes share memory, SlotEnd markers go (end of -O1);
 // emptied marks the blocks that lost some (by id), true if any
-bool colorSlots(IRFunc* f, Vec<u8>& emptied, bool* merged = nullptr);
+bool colorSlots(IRFunc* f, Vec<u8>& emptied);
 // a Bswap the target performs within a load or within its stores
 bool swapLoad(Inst* bswap);
 bool swapStores(Inst* bswap);

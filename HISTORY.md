@@ -731,6 +731,31 @@ Working end to end on all targets:
   forwarding or the scalar fixpoint) is one value instead of a sequence
   written out at 25 places. The same code at every level (`-O1`, `-O2`,
   `-O3`, `-Os`) on x86-64 and `ppc`.
+- Passes that did not pay are gone (December 2026, 2,100 lines, 1% of the
+  compiler's text). Each pass was left out in turn (`--no-pass`): executed
+  instructions of bzip2, Lua, PCRE2, SQLite and zstd on x86-64 and AArch64,
+  of the kernels on x86-64 (also `--cpu x86-64-v3`) and under qemu on eight
+  targets, `.text` at `-O1`, `-O2`, `-Os` and `-O3`, and one timed run of the
+  kernels on the Pentium Gold 8505 and the X1E. Without all of these
+  together the programs execute within 0.3% of the instructions:
+  loops to `memcpy` and `memset` (`recognizeMemLoops`, also `rep movs` at
+  `-Os`), loads at fixed addresses moved before a loop for the vectorizer
+  (`versionLoads`; three places in SQLite), sums written out in a row rolled
+  up again (`rollSums`, for ffmpeg's 16x16 SAD), the remainder loop on the
+  unrolled loop's pointers (`remainderPointers`; rv64's vector kernel +1.3%
+  without), common left shifts factored out of sums (`factorAddShifts`; the
+  image kernel executes 1.3% more on six targets without, 1.3% and 4.3% less
+  on x86-64 and i386, the X1E's rates are the same), two branches joined
+  (`joinBranches`, `joinConditions`) with AArch64's conditional compares,
+  which nothing else made (`.text` up to +0.1% without), and
+  `promoteAllocas`, `deadSlots`, `dropSelfStores` and a second sweep of
+  `joinTests`, which changed nothing.
+  Kept, though they hardly change instruction counts: reassociation by rank
+  (SHA-256 on the X1E 404 MB/s, 351 without), scalar replacement of array
+  references (SciMark's SOR runs at half the speed without), code hoisting
+  (`-Os` `.text` -0.17%; what it does for the G5's conversions through
+  memory is not measured), and `countedLoops` and `placeSteps` (PowerPC
+  executes 2.6% and 5.5% more without).
 - x86-64 and i386 place stack slots by their references per byte
   (`placeSlots` with `SLOTS_BY_USE`, the greedy order of the knapsack
   problem: the slots with the most accesses for their size nearest the
@@ -7356,8 +7381,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   file: none), `--win-icon FILE.ico` the file's icon.
   Verified on Windows 10 and, by `tests/run.sh`, under Wine 10 (all but
   `stdsys`: Wine opens Linux's `/dev/zero`).
-- Codegen & optimizer improvements: `Opt::factorAddShifts()` (common left-shift
-  factoring and balanced add trees), ARM64 `VXTL` shift fusion (`ushll`/`sshll #k`),
+- Codegen & optimizer improvements: ARM64 `VXTL` shift fusion (`ushll`/`sshll #k`),
   ARM64 `FEAT_FHM` (`--cpu +fhm`: `fmlal`/`fmlal2`/`fmlsl`/`fmlsl2`), zero-cost
   `RODATA` constant loads in `instCost()`, global `Load PRE`, multi-predecessor /
   return / conditional store-overwrite `ifConvert()`, 1-hop physical register

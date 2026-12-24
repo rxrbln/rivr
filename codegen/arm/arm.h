@@ -74,12 +74,6 @@ enum Op : u16 {
   CMPI,
   CSET,  // rd, imm = condition
   CSEL,  // rd, rn, rm, imm = condition: rd = cond ? rn : rm
-  // the flags of the compare where the condition holds, else nzcv: imm =
-  // condition | nzcv << 4; CCMPI's | imm5 << 8, | 1 << 13: of -imm5 (ccmn);
-  // FCCMP's | type << 8; aux 1: the w registers
-  CCMP,   // rn, rm
-  CCMPI,  // rn
-  FCCMP,  // rn, rm
   // loads: rt, base, imm; stores: base, rt, imm
   LDRB,
   LDRH,

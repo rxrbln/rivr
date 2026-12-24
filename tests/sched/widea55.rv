@@ -4,7 +4,7 @@
 // sched: arm64 cortex-a55
 // plain: ldrq fadd.v strq
 // order: ldrq fadd.v strq
-// cycles: 59 -> 58
+// cycles: 62 -> 60
 
 pub fn k(*f32 a, *f32 b, *f32 c) {
     for (isize i = 0; i < 16; i += 1)

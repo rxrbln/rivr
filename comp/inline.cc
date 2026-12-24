@@ -1710,7 +1710,6 @@ struct Inliner {
       opt.inlineMemCalls();
       opt.sroa();
       opt.promote();
-      opt.deadSlots();
       opt.simplify();
       u64 c0 = g->cfgEpoch;
       opt.foldBranches();

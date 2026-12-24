@@ -20,16 +20,15 @@
 // clang-format off
 #define OPT_PASSES(X)                                                                               \
   X(simplify) X(dominatingConditions) X(foldBranches) X(mergeBlocks) X(forward) X(cse)              \
-  X(hoistCommon) X(promoteAllocas) X(inlineMemCalls) X(sroa) X(promote) X(deadSlots)                \
-  X(forwardLoads) X(thread) X(boundedIncrements) X(mergeConditions) X(joinBranches) X(ifConvert)    \
-  X(narrow) X(narrowLoads) X(collapsePhiCycles) X(unswitchLoops) X(factorAddShifts)                 \
-  X(combineAccesses) X(hoistInvariants) X(recognizeMemLoops) X(promoteLoops) X(vectorize)           \
-  X(joinTests) X(recognizeCrc32) X(splitTrips) X(unrollLoops) X(rotateLoops) X(hoistOuterVRed)      \
+  X(hoistCommon) X(inlineMemCalls) X(sroa) X(promote)                \
+  X(forwardLoads) X(thread) X(boundedIncrements) X(mergeConditions) X(ifConvert)    \
+  X(narrow) X(narrowLoads) X(collapsePhiCycles) X(unswitchLoops)                 \
+  X(combineAccesses) X(hoistInvariants) X(promoteLoops) X(vectorize)           \
+  X(recognizeCrc32) X(splitTrips) X(unrollLoops) X(rotateLoops) X(hoistOuterVRed)      \
   X(unrollRuntime) X(strengthReduce) X(reassociateByRank) X(dfaThread) X(loadPRE) X(sinkLoopStores) \
   X(replaceArrayRefs) X(composeSwitches) X(deadStores) X(narrowCompares) X(narrowDivisions)         \
   X(prefetchLoops) X(slpVectorize) X(contract) X(reduceIVs) X(countedLoops) X(lftr) X(balanceSums)  \
-  X(placeSteps) X(remainderPointers) X(placeLate) X(dropSelfStores) X(collapsePhiBlocks)            \
-  X(joinConditions)
+  X(placeSteps) X(placeLate) X(collapsePhiBlocks)            \
 // clang-format on
 enum Pass : u8 {
 #define X(n) PS_##n,
@@ -61,7 +60,7 @@ struct OptEpochs {
   u64 wEpoch = 0, zeroEpoch = 0;
   u64 narrowEpoch = 0, narrowCfgEpoch = 0, sroaEpoch = 0;
   u64 simpEpoch = 0, simpCfgEpoch = 0;
-  u64 cseEpoch = 0, cseCfgEpoch = 0, promoteEpoch = 0, deadSlotsEpoch = 0;
+  u64 cseEpoch = 0, cseCfgEpoch = 0, promoteEpoch = 0;
   u64 hoistEpoch = 0, hoistCfgEpoch = 0;
   u64 domCondEpoch = 0, domCondCfgEpoch = 0;
   u64 domEpoch = 0, domKidsEpoch = ~0ull, loopHeadersEpoch = 0;
@@ -275,10 +274,6 @@ struct Opt : OptEpochs {
   Inst* emitMasks(Inst* at, const MaskTest& a, const MaskTest& b, bool neg);
   bool joinTests(Inst* i);
   void mergeConditions();
-  static bool joinLeaf(Inst* c, Block* b, bool zero);
-  static u32 joinChain(Inst* c, Block* b, bool zero);
-  bool joinConditions();
-  bool joinBranches(bool ccmp);
   void mergeBlocks();
   void forward(const Vec<u8>* only = nullptr);
   bool collapsePhiBlocks();
@@ -508,14 +503,11 @@ struct Opt : OptEpochs {
   void dfaClone(Block* P, DfaPath& d);
   Vec<u8> dfaMade;  // by block id: the copies this pass made
   bool dfaThread();
-  void promoteAllocas();
   void inlineMemCalls();
   void sroa();
   void promote();
-  void deadSlots();
   static bool loadExtends(Inst* e);
   void narrowLoads();
-  bool factorAddShifts();
   Inst* clone(Inst* i, Block* b);
   Block* blockAfter(Block* after, const Block* like = nullptr) { return irBlockAfter(f, after, like); }
   Block* funnel(Block* H, const Vec<Block*>& ps);
@@ -589,13 +581,10 @@ struct Opt : OptEpochs {
   bool recognizeCrc32Bit(bool& hasCrc);
   bool widenCrc32Loops();
   bool recognizeCrc32();
-  i32 memmoveFn = -2;
-  bool recognizeMemLoops();
   bool rotate(Block* H);
   Block* splitEdge(Block* S, u32 k);
   Block* edgeBlock(Block* S, u32 k, u32 j);
   bool splitCritical();
-  bool remainderPointers();
   static bool passes(Inst* v, Inst* x, u32 depth = 0);
   bool separateNested(Block* H);
   bool rotateLoops();
@@ -992,8 +981,7 @@ struct Opt : OptEpochs {
   void readIn(const Loop& L, Inst* s, Block* latch, const Vec<Inst*>& acc, Vec<Promo>& ps, Vec<Inst*>& chk);
   bool promoteLoop(Loop& L, Block* G = nullptr, Block* other = nullptr);
   Block* promotedCopy(Block* H, Inst*& enter);
-  bool versionLoads(Loop& L);
-  bool promoteLoops(bool loads = false);
+  bool promoteLoops();
   bool sinkLoopStores();
 
   // --- scalar replacement of array references across iterations ---
@@ -1052,10 +1040,8 @@ struct Opt : OptEpochs {
   bool clean(bool cyclic = false);
   void follow(After a);
   void forwardLoads() { loads(); }
-  void joinTests();
   void composeSwitches();
   void combineAccesses(bool consts);
-  void dropSelfStores();
   void finish(u32 level);
   void tidy();
   void collapsePhiCycles();

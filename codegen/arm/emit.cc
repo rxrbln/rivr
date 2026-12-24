@@ -51,9 +51,6 @@ static constexpr char names[] =
     "cmpi\0"
     "cset\0"
     "csel\0"
-    "ccmp\0"
-    "ccmpi\0"
-    "fccmp\0"
     "ldrb\0"
     "ldrh\0"
     "ldrw\0"
@@ -367,7 +364,7 @@ ARM::ARM(bool macos, bool krnl) {
   fences = FENCES_ALL;
   features = FT_PREFETCH_OP | FT_FRINT | FT_UITOF | FT_UFTOI | FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FROUND |
              FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_F16CVT | FT_BITREV | FT_CLZ | FT_CTZ | FT_POPCNT | FT_COUNT32 | FT_ABS | FT_MULHS | FT_FSELECT |
-             FT_CCMP | FT_ANDN | FT_FIELD;
+             FT_ANDN | FT_FIELD;
   // [xn, xm{, lsl #log2(size)}], ldur from -256, ldr up to 4095 (scaled)
   addr.index(1, true);
   addr.dispLo = -256;
@@ -555,9 +552,6 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
       {TSTI, scOp(OC_ALU, 0, 1)},
       {CSET, scOp(OC_ALU, 1, 0)},
       {CSEL, scOp(OC_ALU, 1, 0)},
-      {CCMP, scOp(OC_ALU, 1, 1)},
-      {CCMPI, scOp(OC_ALU, 1, 1)},
-      {FCCMP, scOp(OC_FADD, 1, 1)},
       {CSINC, scOp(OC_ALU, 1, 0)},
       {CSINV, scOp(OC_ALU, 1, 0)},
       {CSNEG, scOp(OC_ALU, 1, 0)},
@@ -2003,17 +1997,6 @@ struct A64Emitter : Emitter {
       b32(base | sh | imm << 10 | E(m.r[0]) << 5);
       break;
     }
-    case CCMP:
-      b32((m.aux ? 0x7A400000 : 0xFA400000) | E(m.r[1]) << 16 | (u32)(m.imm & 15) << 12 | E(m.r[0]) << 5 | (u32)(m.imm >> 4 & 15));
-      break;
-    case CCMPI:
-      b32((m.imm >> 13 & 1 ? 0x3A400800 : 0x7A400800) | (m.aux ? 0u : 1u << 31) | (u32)(m.imm >> 8 & 31) << 16 |
-          (u32)(m.imm & 15) << 12 | E(m.r[0]) << 5 | (u32)(m.imm >> 4 & 15));
-      break;
-    case FCCMP:
-      b32(0x1E200400 | (u32)(m.imm >> 8 & 3) << 22 | E(m.r[1]) << 16 | (u32)(m.imm & 15) << 12 | E(m.r[0]) << 5 |
-          (u32)(m.imm >> 4 & 15));
-      break;
     case LDRB:
     case LDRH:
     case LDRW:
