@@ -269,9 +269,10 @@ pub fn i64 fsync(i64 fd) {
     i64 r = krnl_fsync(fd);
     if (r != KRNL_ERR_NOTIMPL)
         return if (r >= 0) 0 else if (r == KRNL_ERR_BADFD) -9 else -5;
-    sync(); // a file system with a volume-wide sync only
+    sync();  // a file system with a volume-wide sync only
     0
 }
+
 pub fn i64 mknod(*u8 path, u32 mode, u64 dev) return -38;
 
 // Both services report used/total pairs of unsigned 32-bit counters.

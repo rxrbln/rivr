@@ -167,7 +167,7 @@ pub fn sync() {
         *u8 kind = &text[word[2]];
         isize kind_len = word[3] - word[2] - 1;
         if (!word_eq(kind, kind_len, "ext2") && !word_eq(kind, kind_len, "btrfs") &&
-            !word_eq(kind, kind_len, "vfat") && !word_eq(kind, kind_len, "exfat"))
+                !word_eq(kind, kind_len, "vfat") && !word_eq(kind, kind_len, "exfat"))
             continue;
         isize dir_len = word[2] - word[1] - 1;
         if (dir_len == 1)
