@@ -5021,7 +5021,7 @@ struct Sel : ISel {
         m.sym = f.vaSaveSlot;
       }
     }
-    // the PC base, placed by placePcBase (unused, deadDefs removes it)
+    // the PC base, placed by placeUses (unused, deadDefs removes it)
     if (m32 && T->pic) {
       MInst& p = putP(PCBASE);
       p.nd = 1;
@@ -5646,58 +5646,50 @@ struct Sel : ISel {
   }
 };
 
-// i386 position-independent code: the PC base moves from the entry to the
-// nearest common dominator of its uses, and from there up the dominator
-// tree to the latest block of the least loop depth (Click 1995, "Global
-// Code Motion / Global Value Numbering")
-RIVR_NOINLINE static void placePcBase(IRFunc& f, MFunc& mf, u32 pcb) {
-  u32 nb = f.blocks.n;
-  Vec<u32> id;
-  for (Block* b : f.blocks)
-    id.push(b->id);
-  Vec<Block*> rpo;
-  Vec<i32> order, idom, pos;
-  dominatorTree(&f, rpo, order, idom);
-  pos.assign(mf.blocks.n, -1);
-  for (u32 k = 0; k < nb; k++) {
-    pos[id[k]] = (i32)k;
-    f.blocks[k]->id = id[k];
-  }
-  i32 lca = -1;
-  for (u32 b = 0; b < mf.blocks.n; b++) {
-    bool use = false;
-    for (MInst& m : mf.blocks[b].insts)
-      for (u32 j = m.nd; j < (u32)m.nd + m.nu && !(m.flags & MF_DBG); j++)
-        use |= m.r[j] == pcb;
-    if (!use)
-      continue;
-    i32 x = pos[b];
-    if (x < 0 || order[x] < 0)
+// The entry's instruction op moves to the blocks of the least total frequency
+// that dominate its uses, the latest of equal ones: bottom up over the
+// dominator tree a block or the best places below it; one place unless many
+template <class F>
+static void placeUses(MFunc& mf, u16 op, bool many, F uses) {
+  const DomTree& D = blockDominators(mf);
+  const Vec<double>& freq = blockFreqs(mf).freq;
+  u32 nb = mf.blocks.n;
+  Vec<double> cost;  // of the uses below and in the block, -1: none
+  Vec<u32> below;    // children with uses
+  Vec<u8> here;
+  cost.assign(nb, -1);
+  below.assign(nb, 0);
+  here.assign(nb, 0);
+  for (u32 b = 0; b < nb; b++) {
+    for (const MInst& m : mf.blocks[b].insts)
+      here[b] |= !(m.flags & MF_DBG) && uses(m);
+    if (here[b] && b && !D.has(b))
       return;  // unreachable code: the entry's
-    for (i32 y = lca < 0 ? x : lca; x != y;) {
-      while (order[x] > order[y])
-        x = idom[x];
-      while (order[y] > order[x])
-        y = idom[y];
-    }
-    lca = x;
   }
-  if (lca <= 0)
+  for (u32 k = D.rpo.n; k-- > 0;) {
+    u32 b = D.rpo[k];
+    here[b] |= below[b] && ((!many && below[b] > 1) || cost[b] > freq[b]);
+    if (here[b])
+      cost[b] = freq[b];
+    if (!b || cost[b] < 0)
+      continue;
+    u32 p = (u32)D.idom[b];
+    cost[p] = (below[p]++ ? cost[p] : 0) + cost[b];
+  }
+  Vec<MInst>& entry = mf.blocks[0].insts;
+  u32 at = 0;
+  while (at < entry.n && entry[at].op != op)
+    at++;
+  if (here[0] || cost[0] < 0 || at == entry.n)
     return;
-  const Vec<u32>& depth = blockFreqs(mf).depth;
-  i32 best = lca;
-  for (i32 x = lca; x; x = idom[x])
-    if (depth[id[idom[x]]] < depth[id[best]])
-      best = idom[x];
-  Vec<MInst>& entry = mf.blocks[id[0]].insts;
-  for (u32 k = 0; k < entry.n; k++)
-    if (entry[k].op == PCBASE) {
-      MInst p = entry[k];
-      entry.erase(k);
-      Vec<MInst>& to = mf.blocks[id[best]].insts;
-      to.insert(best ? 0 : k, p);
-      return;
-    }
+  MInst p = entry[at];
+  entry.erase(at);
+  for (u32 b : D.rpo) {
+    bool above = b && here[(u32)D.idom[b]];
+    if (here[b] && !above)
+      mf.blocks[b].insts.insert(0, p);
+    here[b] |= above;
+  }
 }
 
 }  // namespace
@@ -5791,7 +5783,14 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     reserveRegs(mf, RC_INT, RBP);
   s.run();
   if (s.pcb)
-    placePcBase(f, mf, s.pcb);
+    placeUses(mf, PCBASE, false, [&](const MInst& m) {
+      bool use = false;
+      for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+        use |= m.r[j] == s.pcb;
+      return use;
+    });
+  if (s.cw && !s.pc)
+    placeUses(mf, XSTCW, true, [&](const MInst& m) { return m.op == XLDCW && !(m.flags & MF_DATA) && m.sym == s.cwSlot; });
   // i386: the instructions on mm registers (x87.cc keeps the x87 empty there)
   if (m32 && mm && vec)
     for (MBlock& b : mf.blocks)

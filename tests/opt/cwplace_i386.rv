@@ -1,0 +1,37 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// the x87's control word is saved on the paths that truncate only, once ahead
+// of a loop that does
+// ir-target: i386
+// ir-only: paths loop
+// asm-count: 3 fnstcw
+// modes: base jit pic
+pub fn i32 paths(i32 a, f64 x, f32 y) {
+    if (a > 5)
+        return x as i32 * 3;
+    if (a < 0)
+        return y as i32 + 1;
+    a
+}
+
+pub fn i32 loop(*f64 p, i32 n) {
+    i32 s = 0;
+    for (i32 i = 0; i < n; i += 1)
+        if (p[i] > 0.5)
+            s += p[i] as i32;
+    s
+}
+
+// before and in the loop
+pub fn i32 mixed(*f64 p, i32 n) {
+    i32 s = p[0] as i32;
+    for (i32 i = 0; i < n; i += 1)
+        s ^= (p[i] * 2.0) as i32;
+    s
+}
+
+fn main() {
+    printf("%d %d %d\n", paths(6, 2.9, 7.5), paths(-1, 2.9, -7.5), paths(3, 1.0, 1.0));
+    [4]f64 v = [1.9, -3.7, 0.75, 100.99];
+    printf("%d %d\n", loop(&v[0], 4), mixed(&v[0], 4));
+}
