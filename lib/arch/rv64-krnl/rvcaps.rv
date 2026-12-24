@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 pub fn u64 rv_crypto_caps() {
-    const usize page = 0x103ffff000;
+    const usize page = 0x2ffffff000;
     if (*(page as *u32) != 0x4b564453)
         return 0;
     u32 caps = *((page + 64) as *u32);

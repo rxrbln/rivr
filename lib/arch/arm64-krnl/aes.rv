@@ -6,7 +6,7 @@ import arch.armaes;
 
 // The read-only vDSO page holds the common CPU features after the clock.
 fn u32 krnl_caps() {
-    const usize page = 0x103ffff000;
+    const usize page = 0x4ffffff000;
     if (*(page as *u32) == 0x4b564453) *((page + 64) as *u32) else 0
 }
 
