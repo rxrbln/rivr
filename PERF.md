@@ -2695,6 +2695,9 @@ Pentium Gold 8505: gcc 16.1.0 `-march=nocona`, position-dependent code
 BMI2 (`-DDYNAMIC_BMI2=0`). Snapdragon X1E: gcc 16.1.0, ARMv8.0 of both, rivr
 built on the machine. The cycles of one binary move by up to 3% between runs
 (zstd `-3` by 10%, PCRE2 by 5%). Instructions and `.text` are the Pentium's.
+Static x86-64 glibc still picks its `mem*` and `str*` by CPU (AVX2 on the
+Pentium, AVX-512 on the Ryzen), i386's does not for `memcpy`: see i386 for
+static against shared. Numbers compare only with the same libc, linked the same way.
 
 | cycles against gcc | P-core, before | new | E-core, before | new | X1E, before | new | instructions, before | new | `.text`, new |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|

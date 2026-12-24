@@ -65,6 +65,14 @@ settled: follow them, do not re-ask. README.md describes the current state.
   `--cpu NAME+EXT`; report both levels with the numbers. A distro
   gcc often defaults higher than rivr's baseline (T2's RISC-V gcc:
   RV64GC + V + Zba/Zbb/Zbs; i386: pentium-m), which makes comparisons false.
+- The C library is part of a comparison: both sides link the same libc the same
+  way (static or shared), on the same machine, and the numbers say which.
+  `mem*` and `str*` differ by libc, version, linking and CPU: i386's static
+  glibc has a `rep movsl` `memcpy`, the shared one picks SSE versions at run
+  time (PCRE2: 18.9G against 4.8G cycles). On i386 link shared (or give both
+  numbers); elsewhere check the symbols in a profile first. Before a gap is
+  the code generator's, count the cycles in libc, and compare the calls: the
+  C compiler may expand a copy inline that rivr calls (by `-mtune` too).
 - Operations are first class in the IR and the language, even where a
   target lacks them: rotates are `<<<` and `>>>`, byte reversal is one
   `Bswap` op. Targets declare features; one generic expansion pass
