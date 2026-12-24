@@ -1251,11 +1251,35 @@ void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& e
   };
   // Share a single epilogue block when multiple plain returns share a non-trivial epilogue
   u32 sharedEpi = ~0u;
+  // the shared return reads what the returns it stands for read: their operands and aux (the result
+  // registers on mips), or the delay slot filler takes them for dead; a return that differs stays apart
+  MInst sharedRet = mP(retOp);
+  auto sharesRet = [&](const MInst& m) {
+    if (m.aux != sharedRet.aux || m.nu != sharedRet.nu)
+      return false;
+    for (u32 j = 0; j < m.nu; j++)
+      if (m.r[j] != sharedRet.r[j])
+        return false;
+    return true;
+  };
   if (jmpOp && epi.n >= 3) {
     u32 nPlainRets = 0;
-    for (u32 b = 0; b < nb; b++)
-      if (at[b] != FA_OUT && at[b] != FA_NONE && isPlainRetBlock(f.blocks[b]) != ~0u)
+    for (u32 b = 0; b < nb; b++) {
+      if (at[b] == FA_OUT || at[b] == FA_NONE)
+        continue;
+      u32 ri = isPlainRetBlock(f.blocks[b]);
+      if (ri == ~0u)
+        continue;
+      const MInst& m = f.blocks[b].insts[ri];
+      if (!nPlainRets) {
+        sharedRet.aux = m.aux;
+        sharedRet.nu = m.nu;
+        for (u32 j = 0; j < m.nu; j++)
+          sharedRet.r[j] = m.r[j];
+      }
+      if (sharesRet(m))
         nPlainRets++;
+    }
     if (nPlainRets >= 2) {
       sharedEpi = f.blocks.n;
       MBlock& eb = f.blocks.add();
@@ -1267,7 +1291,7 @@ void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& e
           m.cfi |= CFI_REMEMBER;
         eb.insts.push(m);
       }
-      MInst rm = mP(retOp);
+      MInst rm = sharedRet;
       rm.line = line;
       rm.file = file;
       rm.cfi |= CFI_RESTATE;
@@ -1278,7 +1302,7 @@ void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& e
     MBlock& mb = f.blocks[b];
     if (at[b] == FA_OUT || at[b] == FA_NONE || frameLeaves(at[b]))
       continue;
-    if (u32 ri = sharedEpi != ~0u ? isPlainRetBlock(mb) : ~0u; ri != ~0u) {
+    if (u32 ri = sharedEpi != ~0u ? isPlainRetBlock(mb) : ~0u; ri != ~0u && sharesRet(mb.insts[ri])) {
       MInst& m = mb.insts[ri];
       u32 rline = m.line, rfile = m.file;
       m = mP(jmpOp);

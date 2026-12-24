@@ -1,0 +1,81 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// flags: -Os
+// a result in two registers (i64 on 32-bit targets) lives into the epilogue
+// that several returns share: the delay slot of a branch to it must not
+// take the instruction that sets one half on the other path
+
+[32]bool g_tty;
+i64 g_cons = -1;
+u64 g_pos;
+i64 g_calls;
+
+fn i64 position(i64 fd, u32 op, *u64 at) {
+    g_calls += 1;
+    if (op == 1)
+        *at = g_pos;
+    else
+        g_pos = *at;
+    for (i64 i = 0; i < fd; i += 1)
+        g_calls += i & 1;
+    0
+}
+
+fn i64 read_at(i64 fd, *u8 buf, i64 n, u64 at) {
+    g_calls += 1;
+    if (n <= 0)
+        return 0;
+    if (fd == 7)
+        return -10;
+    if (fd == 8)
+        return -21;
+    i64 done = 0;
+    while done < n && done < 11 {
+        buf[done] = (at + done as u64) as u8;
+        done += 1;
+    }
+    done
+}
+
+fn i64 io_error(i64 r) {
+    if (r == -10)
+        return -5;
+    if (r == -21) -123 else r
+}
+
+fn i64 read(i64 fd, *u8 buf, i64 n) {
+    u64 at = 0;
+    if (n > 0 && fd >= 0 && fd < 32 && fd == 31)
+        g_tty[fd] = position(fd, 1, &at) == 1;
+    if (n <= 0 || fd < 0 || fd >= 32 || g_tty[fd] || fd == g_cons || position(fd, 1, &at) != 0)
+        return io_error(read_at(fd, buf, n, 0));
+    i64 r = io_error(read_at(fd, buf, n, at));
+    if (r > 0)
+        at += r as u64;
+    position(fd, 2, &at);
+    r
+}
+
+fn isize main() {
+    [64]u8 buf;
+    g_cons = 3;
+    if (read(3, &buf[0], 64) != 11)
+        return 1;
+    if (read(0, &buf[0], 64) != 11 || g_pos != 11)
+        return 2;
+    if (read(0, &buf[0], 5) != 5 || g_pos != 16)
+        return 3;
+    g_cons = 7;
+    if (read(7, &buf[0], 64) != -5)
+        return 4;
+    g_cons = 8;
+    if (read(8, &buf[0], 64) != -123)
+        return 5;
+    g_cons = -1;
+    if (read(8, &buf[0], 64) != -123 || read(7, &buf[0], 64) != -5)
+        return 6;
+    if (read(40, &buf[0], 64) != 11)
+        return 7;
+    0
+}
