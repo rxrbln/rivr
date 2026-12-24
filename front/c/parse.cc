@@ -4145,6 +4145,8 @@ void CParser::initOf(Type* t, Init* i) {
     return;
   bool parts = (t->kind == Type::Array || t->kind == Type::Struct) && !findMemberPtr(t) && !wideOf(t);
   auto value = [&] {
+    if (k() == C_EMBED)
+      return embedByte();
     if (initValue.e && initValue.from == at) {
       at = initValue.end;
       Expr* e = initValue.e;
@@ -4155,7 +4157,7 @@ void CParser::initOf(Type* t, Init* i) {
   };
   if (accept(T_LBRACE)) {
     i->all();
-    if (complexElemOf(t) && k() != T_RBRACE && k() != T_LBRACE && k() != T_DOT) {
+    if (complexElemOf(t) && k() != T_RBRACE && k() != T_LBRACE && k() != T_DOT && k() != C_EMBED) {
       // a complex value, else its parts
       const u32 from = at;
       Expr* e = value();
@@ -4225,7 +4227,7 @@ void CParser::initOf(Type* t, Init* i) {
       i->e = zero(t, loc());
     } else {
       initOf(t, i);
-      for (bool first = true; accept(T_COMMA) && k() != T_RBRACE; first = false)
+      for (bool first = true; (embedOff || accept(T_COMMA)) && k() != T_RBRACE; first = false)
         excessInit(first);
     }
     expect(T_RBRACE);
@@ -4237,7 +4239,7 @@ void CParser::initOf(Type* t, Init* i) {
     return;
   }
   // without braces the values are its parts', the others keep what they have (6.7.9p19)
-  if (t->kind == Type::Struct) {
+  if (t->kind == Type::Struct && k() != C_EMBED) {
     // a value of the struct, else of its first member
     u32 from = at;
     Expr* e = value();
@@ -4283,12 +4285,22 @@ void CParser::initList(Type* t, Init* i, u32 n, bool braces) {
   for (bool first = !n;; first = false) {
     if (k() == T_RBRACE)
       return;
-    if (!first) {
+    if (embedOff) {
+      if (!braces && n >= max)
+        return;
+    } else if (!first) {
       if (k() != T_COMMA || (!braces && (n >= max || k(1) == T_DOT || k(1) == T_LBRACK || k(1) == T_RBRACE)))
         return;
       at++;
       if (k() == T_RBRACE)
         return;
+    }
+    if (k() == C_EMBED && n < max && t->kind == Type::Array && t->elem->plain()->kind == Type::Int) {
+      const u32 some = std::min(strtab.len(peek().s) - embedOff, max - n);
+      addBytes(i, Init::Bytes{t->elem->unqual(), loc(), peek().s, n, embedOff, some});
+      pastEmbed(some);
+      n += some;
+      continue;
     }
     if (braces && (k() == T_DOT || (k() == T_LBRACK && (!cxx || t->kind == Type::Array)))) {
       n = designator(t, i) + 1;
@@ -4376,6 +4388,9 @@ u32 CParser::designator(Type* t, Init* i) {
 
 // the parts of i given after its value, into the object lv
 void CParser::overrides(Expr* lv, Type* t, Init* i, const Loc& l) {
+  if (i->bytes)
+    for (const Init::Bytes& b : *i->bytes)
+      splitBytes(i, b, false);
   i->order();
   for (const Init::Part& p : i->sub) {
     u32 n = p.at;
@@ -4419,14 +4434,40 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
     return v;
   }
   if (t->kind == Type::Array) {
-    if (!t->len && i->sub.n && !flexInit)
+    if (!t->len && i->len && !flexInit)
       cError(l, "only a static object initializes its flexible array member");
     Expr* e = mk(EK::ArrayLit, t, l);
     Vec<Expr*> es;
     Vec<Sym> places;
     i->order();
-    const bool sparse = !cxx && i->len / 2 > i->sub.n;
+    const bool sparse = i->bytes || (!cxx && i->len / 2 > i->sub.n);
+    Vec<Init::Bytes> runs;
+    if (i->bytes)
+      for (const Init::Bytes& b : *i->bytes)
+        runs.push(b);
+    u32 r = 0;
+    // the bytes up to element 'to', without its own
+    auto bytesTo = [&](u32 to) {
+      while (r < runs.n && runs[r].at <= to) {
+        Init::Bytes& b = runs[r];
+        const u32 some = std::min(b.n, to - b.at), past = std::min(b.n, some + 1);
+        if (some) {
+          Expr* x = mk(EK::Str, types.array(types.tu8, some), b.loc);
+          x->sym = b.s;
+          x->ival = b.off;
+          es.push(x);
+          places.push(b.at);
+        }
+        b.at += past;
+        b.off += past;
+        b.n -= past;
+        if (b.n)
+          break;
+        r++;
+      }
+    };
     for (const Init::Part& s : i->sub) {
+      bytesTo(s.at);
       while (!sparse && es.n < s.at)
         es.push(zero(t->elem, l));
       Expr* x = literal(t->elem, s.i, l);
@@ -4434,6 +4475,7 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
       if (sparse)
         places.push(s.at);
     }
+    bytesTo(UINT32_MAX);
     e->names = A.slice(places);
     while (es.n && es.n < t->len && hasMemberPtr(t->elem))
       es.push(zero(t->elem, l));
@@ -4562,7 +4604,7 @@ Expr* CParser::initializer(Type*& t, const Loc& l, Vec<Stmt*>* pre) {
     cError(loc(), "an array's initializer needs braces");
   initOf(t, i);
   if (t->kind == Type::Array && !t->len) {
-    if (!i->sub.n)
+    if (!i->len)
       cError(l, "an array without elements");
     t = types.array(t->elem, i->len);
   }

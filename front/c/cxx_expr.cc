@@ -1549,6 +1549,13 @@ Expr* CParser::primary() {
   Loc l = loc();
   const CTok& t = peek();
   switch (t.k) {
+  case C_EMBED: {
+    // operands of commas: the last one
+    Expr* e = num((u8)S(t.s)[strtab.len(t.s) - 1], types.ti32, l);
+    embedOff = 0;
+    at++;
+    return e;
+  }
   case T_LPAREN: {
     at++;
     if (k() == T_LBRACE) {

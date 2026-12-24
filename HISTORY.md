@@ -8136,6 +8136,14 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   function keeps a type without a prototype, so calls pass what their
   arguments promote to. A parameter without a declaration is an error
   (implicit `int` is C90's).
+- `#embed` (C23 6.10.4, `front/c/pp.cc` `embed`): between the braces and
+  commas of a C initializer the bytes are one token (`C_EMBED`). A list of
+  integers takes as many as it has elements for (`Init::bytes`), a literal
+  holds them as one part (a `Str` of an array type, `front/ast.h`), which
+  lowering writes at once, for a local array through an image in read-only
+  data. Elsewhere, and in C++, the token becomes numbers and commas. 8 MB
+  into an array and 1 MB into another of `short` take 0.02 s and 65 MB (GCC
+  16.1: 0.61 s and 139 MB); 2 MB in C++ 0.42 s and 676 MB.
 
 ## Building and testing
 

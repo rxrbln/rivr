@@ -135,7 +135,8 @@ struct Stmt;
 
 // Field: a.sym, through a pointer too; ival is the field offset after sema
 // ArrayLit: [args], an array of the type its context gives; from C names their
-// places where most elements are zero
+// places where most elements are zero, and an arg Str of an array type is that
+// many elements, the bytes of its sym from ival on (#embed)
 // StructLit: {args} of the struct type its context gives, names their
 // designators (none positional); after sema a value per field, null zero
 // SizeOf: sizeof(te) or alignof(te) (op), an Int literal after sema

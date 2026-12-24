@@ -2436,6 +2436,8 @@ struct CParser : ConstHooks {
     return sfinae([&] { iv = constant(raw); }) ? iv : nullptr;
   }
   Expr* constant(Expr* e) {
+    if (e->k == EK::Str && e->ty->kind == Type::Array)  // of an #embed
+      return e;
     if (cxx && e->k == EK::Name && e->var && e->var->value)
       return constant(e->var->value);
     if (e->k == EK::ArrayLit || e->k == EK::StructLit) {
@@ -3005,6 +3007,15 @@ struct CParser : ConstHooks {
     };
     Vec<Part> sub;
     SymMap<Init*>* far = nullptr;
+    // runs of an integer array's elements given as the bytes [off, off + n) of s, in order;
+    // the parts given for some of them come after
+    struct Bytes {
+      Type* elem;
+      Loc loc;
+      Sym s;
+      u32 at, off, n;
+    };
+    Vec<Bytes>* bytes = nullptr;
     u32 len = 0;  // the last one's index + 1
     Expr* e = nullptr;
     i32 which = -1;      // a union's member
@@ -3019,6 +3030,7 @@ struct CParser : ConstHooks {
     void none() {
       sub.clear();
       far = nullptr;
+      bytes = nullptr;
       len = 0;
     }
     Init* find(u32 n) const {
@@ -3053,6 +3065,39 @@ struct CParser : ConstHooks {
       far = nullptr;
     }
   };
+  u32 embedOff = 0;  // the bytes read of the C_EMBED token here
+  void pastEmbed(u32 n) {
+    embedOff += n;
+    if (embedOff == strtab.len(peek().s)) {
+      embedOff = 0;
+      at++;
+    }
+  }
+  Expr* embedByte() {
+    Expr* e = num((u8)S(peek().s)[embedOff], types.ti32, loc());
+    pastEmbed(1);
+    return e;
+  }
+  // the elements of b as parts
+  void splitBytes(Init* i, const Init::Bytes& b, bool override) {
+    for (u32 k = 0; k < b.n; k++) {
+      if (!override && i->find(b.at + k))
+        continue;
+      Init* x = subInit(i, b.at + k);
+      x->all();
+      x->e = num((u8)S(b.s)[b.off + k], b.elem, b.loc);
+    }
+  }
+  void addBytes(Init* i, const Init::Bytes& b) {
+    if (b.at < i->len) {
+      splitBytes(i, b, true);
+      return;
+    }
+    if (!i->bytes)
+      i->bytes = A.make<Vec<Init::Bytes>>();
+    i->bytes->push(b);
+    i->len = b.at + b.n;
+  }
   // the value read at token 'from' to see whether it is the whole struct's
   struct {
     u32 from, end;
@@ -3113,6 +3158,9 @@ struct CParser : ConstHooks {
     }
     if (src->which >= 0)
       setUnion(dst, (u32)src->which);
+    if (src->bytes)
+      for (const Init::Bytes& b : *src->bytes)
+        addBytes(dst, b);
     for (const Init::Part& s : src->sub)
       mergeInit(subInit(dst, s.at), s.i);
   }

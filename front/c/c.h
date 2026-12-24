@@ -30,6 +30,7 @@ enum CTokKind : u16 {
   C_DCOLON,
   C_SPACESHIP,
   C_OTHER,  // a character that is no token
+  C_EMBED,  // the bytes s of #embed as a list of numbers, between the braces and commas of C's initializers
 };
 
 struct CTok {

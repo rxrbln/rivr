@@ -1928,12 +1928,25 @@ struct Lower {
     retPieces(tmp, fn->ret, fn->ret);
   }
 
+  // the elements of es bytes that x gives (isBytes)
+  RIVR_NOINLINE void encodeBytes(Expr* x, u32 gi, u64 at, u64 es) {
+    const char* from = S(x->sym) + x->ival;
+    u8* to = &M.globals[gi].data[(u32)at + (M.bigEndian ? (u32)es - 1 : 0)];
+    for (u64 k = 0; k < x->ty->len; k++)
+      to[k * es] = (u8)from[k];
+  }
   // the bytes of a constant initializer at g.data[at], in target byte
   // order; addresses are references, linked later
   RIVR_NOINLINE void encode(Expr* e, Type* t, u32 gi, u64 at) {
     if (e->k == EK::ArrayLit) {
-      for (u32 k = 0; k < e->args.n; k++)
-        encode(e->args[k], t->elem, gi, at + litPlace(e, k) * t->elem->size());
+      for (u32 k = 0; k < e->args.n; k++) {
+        Expr* x = e->args[k];
+        u64 es = t->elem->size(), to = at + litPlace(e, k) * es;
+        if (isBytes(x))
+          encodeBytes(x, gi, to, es);
+        else
+          encode(x, t->elem, gi, to);
+      }
       return;
     }
     if (e->k == EK::StructLit) {
@@ -1970,13 +1983,20 @@ struct Lower {
   }
   // the element that value k of an ArrayLit is for
   static u64 litPlace(Expr* e, u32 k) { return e->names.n ? e->names[k] : k; }
+  static bool isBytes(Expr* x) { return x->k == EK::Str && x->ty->kind == Type::Array; }
+  static u64 litEnd(Expr* e) {
+    if (!e->args.n)
+      return 0;
+    Expr* x = e->args[e->args.n - 1];
+    return litPlace(e, e->args.n - 1) + (isBytes(x) ? x->ty->len : 1);
+  }
   // the end of the elements given for a flexible array member, or 0
   static u64 flexEnd(Expr* e) {
     if (e->k != EK::StructLit || !e->args.n || !e->args[e->args.n - 1])
       return 0;
     const Field& f = e->ty->plain()->sd->fields[e->args.n - 1];
     Expr* x = e->args[e->args.n - 1];
-    u64 n = x->k == EK::ArrayLit && !f.ty->len ? (x->args.n ? litPlace(x, x->args.n - 1) + 1 : 0) * f.ty->elem->size() : flexEnd(x);
+    u64 n = x->k == EK::ArrayLit && !f.ty->len ? litEnd(x) * f.ty->elem->size() : flexEnd(x);
     return n ? f.off + n : 0;
   }
   RIVR_NOINLINE static bool hasAddr(Expr* e) {
@@ -2051,6 +2071,19 @@ struct Lower {
         zeroRange(a, 0, p->size(), al, vol);
         for (u32 k = 0; k < e->args.n; k++) {
           u64 off = litPlace(e, k) * es;
+          if (isBytes(e->args[k])) {
+            Type* run = types.array(p->elem->unqual(), e->args[k]->ty->len);
+            u32 gi = M.globals.n;
+            Global& g = M.globals.add();
+            g.name = strtab.internf(".Lbytes%u", gi);
+            g.align = run->align();
+            g.size = run->size();
+            g.data.assign((u32)g.size, 0);
+            encodeBytes(e->args[k], gi, 0, es);
+            Inst* from = vnEmit(Op::Global, nullptr, nullptr, IT_W, gi);
+            copyMem(at(off), from, run, run, dstUnion);
+            continue;
+          }
           storeLit(at(off), e->args[k], p->elem, subAlign(al, off), dstUnion);
         }
         return;

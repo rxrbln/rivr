@@ -480,6 +480,8 @@ struct PP {
   u32 counter = 0, depth = 0, macroDepth = 0;
   Sym punctSym[C_OTHER + 1] = {};
   Sym sDefined, sVaArgs, sVaOpt, sHasInclude, sHasNext;
+  Sym sEmbed, sHasEmbed;
+  u32 inArgs = 0;  // of macro calls
   Sym sHasBuiltin, sHasAttr, sHasCAttr, sHasCppAttr, sHasFeature, sHasExt, sIsIdent;
   Sym sIf, sIfdef, sIfndef, sElif, sElifdef, sElifndef, sElse, sEndif;
   Sym sInclude, sIncludeNext, sImport, sDefine, sUndef, sPragma, sOnce, sError, sWarning, sLine, sIdent;
@@ -496,6 +498,8 @@ struct PP {
     sVaOpt = strtab.intern("__VA_OPT__");
     sHasInclude = strtab.intern("__has_include");
     sHasNext = strtab.intern("__has_include_next");
+    sEmbed = strtab.intern("embed");
+    sHasEmbed = strtab.intern("__has_embed");
     sHasBuiltin = strtab.intern("__has_builtin");
     sHasAttr = strtab.intern("__has_attribute");
     sHasCAttr = strtab.intern("__has_c_attribute");
@@ -756,6 +760,134 @@ struct PP {
     return k < v.n;
   }
 
+  // --- #embed (C23 6.10.4) ---
+  struct Embed {
+    Sym bytes = 0;
+    u32 n = 0;
+    Vec<CTok> prefix, suffix, ifEmpty;
+  };
+  // what the header name and parameters v give, as __has_embed says it: 0 nothing
+  // (with ask also for unknown parameters, else an error), 1 bytes, 2 none
+  char embedOf(Vec<CTok>& v, const Loc& l, bool ask, Embed& e) {
+    StrBuf name;
+    bool quote = false;
+    if (!headerName(v, name, quote))
+      cError(l, "#embed needs \"FILE\" or <FILE>");
+    u32 k = 0;
+    while (!quote && v[k].k != T_GT)
+      k++;
+    u64 limit = ~0ull;
+    for (k++; k < v.n;) {
+      const CTok& p = v[k];
+      StrBuf nm;
+      for (; k < v.n && (v[k].k == T_IDENT || v[k].k == C_DCOLON || v[k].k == T_COLON); k++)
+        nm.put(S(v[k].s));
+      std::string_view n = nm.sv();
+      if (n.size() > 4 && n.substr(0, 2) == "__" && n.substr(n.size() - 2) == "__")
+        n = n.substr(2, n.size() - 4);
+      Vec<CTok> arg;
+      const bool args = k < v.n && v[k].k == T_LPAREN;
+      for (u32 nest = 0; args && k < v.n;) {
+        nest += v[k].k == T_LPAREN;
+        nest -= v[k].k == T_RPAREN;
+        if (!nest)
+          break;
+        arg.push(v[k++]);
+      }
+      if (args && k++ >= v.n)
+        cError(p.loc, "unbalanced '('");
+      Vec<CTok>* to = n == "prefix" ? &e.prefix : n == "suffix" ? &e.suffix
+                                              : n == "if_empty" ? &e.ifEmpty
+                                                                : nullptr;
+      if (!args || (!to && n != "limit")) {
+        if (ask)
+          return 0;
+        cError(p.loc, "unknown #embed parameter '%s'", nm.size() ? nm.c_str() : S(p.s));
+      }
+      if (to) {
+        to->clear();
+        for (u32 j = 1; j < arg.n; j++)
+          to->push(arg[j]);
+        continue;
+      }
+      arg.push(mkTok(p, T_RPAREN, ")"));
+      Vec<CTok> x;
+      expandAll(arg, x);
+      Cond c{x, 0, p.loc, 0, unsignedChar, c23, cxx};
+      Val r = c.tern(true);
+      if (c.at < x.n || (!r.uns && (i64)r.v < 0))
+        cError(p.loc, "limit needs a constant that is not negative");
+      limit = r.v;
+    }
+    const char* path = find(name.sv(), quote, curFile()->path, false);
+    FILE* in = path ? fopen(path, "rb") : nullptr;
+    if (!in && ask)
+      return 0;
+    if (!in)
+      cError(l, "'%s' not found", name.c_str());
+    // it may be a device without an end
+    StrBuf bytes;
+    char part[64 * 1024];
+    for (u64 want = ask && limit ? 1 : limit; want;) {
+      size_t n = fread(part, 1, want < sizeof part ? (size_t)want : sizeof part, in);
+      if (!n)
+        break;
+      if (n > INT32_MAX - (size_t)bytes.size())
+        cError(l, "'%s' is too large", path);
+      bytes.put(std::string_view(part, n));
+      want -= n;
+    }
+    const bool failed = ferror(in);
+    fclose(in);
+    if (failed)
+      cError(l, "cannot read '%s'", path);
+    e.n = bytes.size();
+    e.bytes = e.n && !ask ? strtab.intern(bytes.sv()) : 0;
+    return e.n ? 1 : 2;
+  }
+  void embed(Vec<CTok>& v, const CTok& at) {
+    Embed e;
+    Vec<CTok> out;
+    if (embedOf(v, at.loc, false, e) == 1) {
+      out = std::move(e.prefix);
+      CTok t = at;
+      t.k = C_EMBED;
+      t.s = e.bytes;
+      if (inArgs)
+        embedTokens(t, out);
+      else
+        out.push(t);
+      for (const CTok& x : e.suffix)
+        out.push(x);
+    } else {
+      out = std::move(e.ifEmpty);
+    }
+    for (CTok& x : out)
+      x.nl = false;
+    if (out.n)
+      push(out);
+  }
+  void embedTokens(const CTok& t, Vec<CTok>& out) {
+    const char* p = S(t.s);
+    for (u32 k = 0, n = strtab.len(t.s); k < n; k++) {
+      if (k)
+        out.push(mkTok(t, T_COMMA, ","));
+      out.push(mkTok(t, C_NUM, S(strtab.internf("%u", (u8)p[k]))));
+    }
+  }
+  // does an element of an initializer list start behind out (as the one token C_EMBED)?
+  static bool atElement(const Vec<CTok>& out) {
+    if (!out.n || (out[out.n - 1].k != T_LBRACE && out[out.n - 1].k != T_COMMA))
+      return false;
+    u32 nest = 0;
+    for (u32 k = out.n; k-- > 0;)
+      if (u16 t = out[k].k; t == T_RBRACE || t == T_RPAREN || t == T_RBRACK)
+        nest++;
+      else if ((t == T_LBRACE || t == T_LPAREN || t == T_LBRACK) && !nest--)
+        return t == T_LBRACE && k && out[k - 1].k != T_IDENT;
+    return false;
+  }
+
   // --- macro expansion ---
   CTok mkTok(const CTok& at, u16 k, std::string_view s) {
     CTok t = at;
@@ -823,6 +955,7 @@ struct PP {
   // the arguments of a call; false for ones without the variable ones (GNU)
   bool args(Macro* m, const CTok& name, Vec<Vec<CTok>>& out) {
     out.add();
+    inArgs++;
     u32 nest = 0;
     for (;;) {
       CTok t = fetch();
@@ -838,6 +971,7 @@ struct PP {
       nest -= t.k == T_RPAREN;
       out.back().push(t);
     }
+    inArgs--;
     if (!m->params.n && out.n == 1 && !out[0].n)
       out.clear();
     bool all = !m->dots || (out.n == m->params.n && (out.n > 1 || out[0].n));
@@ -1167,7 +1301,7 @@ struct PP {
     }
   };
   bool isFeatureOp(Sym s) const {
-    return s == sHasInclude || s == sHasNext || s == sHasBuiltin || s == sHasAttr || s == sHasCppAttr || (s == sHasCAttr && !cxx) ||
+    return s == sHasInclude || s == sHasNext || s == sHasEmbed || s == sHasBuiltin || s == sHasAttr || s == sHasCppAttr || (s == sHasCAttr && !cxx) ||
            s == sHasFeature || s == sHasExt || s == sIsIdent;
   }
 
@@ -1226,7 +1360,7 @@ struct PP {
             if (k >= in.n || in[k].k != T_RPAREN)
               cError(at.loc, "expected ')' after 'defined('");
           }
-        } else if (at.s == sHasInclude || at.s == sHasNext) {
+        } else if (at.s == sHasInclude || at.s == sHasNext || at.s == sHasEmbed) {
           Vec<CTok> h;
           for (u32 nest = 0; k < in.n && (in[k].k != T_RPAREN || nest); k++) {
             nest += in[k].k == T_LPAREN;
@@ -1235,7 +1369,13 @@ struct PP {
           }
           StrBuf name;
           bool quote = false;
-          yes = headerName(h, name, quote) && find(name.sv(), quote, curFile()->path, at.s == sHasNext);
+          if (at.s == sHasEmbed) {
+            Embed e;
+            const char has = embedOf(h, at.loc, true, e);
+            yes = has;
+            since = has == 2 ? "2" : "1";
+          } else
+            yes = headerName(h, name, quote) && find(name.sv(), quote, curFile()->path, at.s == sHasNext);
         } else {
           Sym arg = 0;
           for (u32 nest = 0; k < in.n && (in[k].k != T_RPAREN || nest); k++) {
@@ -1578,6 +1718,11 @@ struct PP {
       if (g == ONCE_GUARD || (g && macro(g)))
         return;
       include(path, d.loc);
+    } else if (isSym(d, sEmbed)) {
+      spoilGuard(f);
+      Vec<CTok> w;
+      restOfLine(w);
+      embed(w, d);
     } else if (isSym(d, sDefine)) {
       spoilGuard(f);
       restOfLine(v);
@@ -1743,6 +1888,15 @@ void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>
   }
   out.reserve(4096);
   for (t = pp.next(); t.k != T_EOF; t = pp.next()) {
+    if (t.k == C_EMBED && (cxx || !PP::atElement(out))) {
+      pp.embedTokens(t, out);
+      continue;
+    }
+    if (out.n && out.back().k == C_EMBED && t.k != T_COMMA && t.k != T_RBRACE) {
+      CTok e = out.back();
+      out.pop();
+      pp.embedTokens(e, out);
+    }
     if (PP::isSym(t, pp.sPragmaOp)) {
       pp.pragmaOp(t.loc);
       continue;
@@ -1800,6 +1954,9 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     if (cxx)
       def("__GNUG__", "4");
   }
+  def("__STDC_EMBED_NOT_FOUND__", "0");
+  def("__STDC_EMBED_FOUND__", "1");
+  def("__STDC_EMBED_EMPTY__", "2");
   if (!atomics)
     def("__STDC_NO_ATOMICS__");
   // the memory orders of the __atomic builtins
