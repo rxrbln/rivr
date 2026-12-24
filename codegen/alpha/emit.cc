@@ -14,261 +14,18 @@
 namespace alpha {
 
 static constexpr char opNames[] =
-    "lda\0"
-    "ldah\0"
-    "ldbu\0"
-    "ldwu\0"
-    "ldl\0"
-    "ldq\0"
-    "ldq_u\0"
-    "lds\0"
-    "ldt\0"
-    "stb\0"
-    "stw\0"
-    "stl\0"
-    "stq\0"
-    "sts\0"
-    "stt\0"
-    "addl\0"
-    "s4addl\0"
-    "s8addl\0"
-    "subl\0"
-    "s4subl\0"
-    "s8subl\0"
-    "addq\0"
-    "s4addq\0"
-    "s8addq\0"
-    "subq\0"
-    "s4subq\0"
-    "s8subq\0"
-    "cmpeq\0"
-    "cmplt\0"
-    "cmple\0"
-    "cmpult\0"
-    "cmpule\0"
-    "cmpbge\0"
-    "and\0"
-    "bic\0"
-    "bis\0"
-    "ornot\0"
-    "xor\0"
-    "eqv\0"
-    "sll\0"
-    "srl\0"
-    "sra\0"
-    "zapnot\0"
-    "extql\0"
-    "extqh\0"
-    "mull\0"
-    "mulq\0"
-    "umulh\0"
-    "sextb\0"
-    "sextw\0"
-    "ftoit\0"
-    "ftois\0"
-    "ctlz\0"
-    "cttz\0"
-    "ctpop\0"
-    "minsb8\0"
-    "minsw4\0"
-    "minub8\0"
-    "minuw4\0"
-    "maxub8\0"
-    "maxuw4\0"
-    "maxsb8\0"
-    "maxsw4\0"
-    "perr\0"
-    "cmoveq\0"
-    "cmovne\0"
-    "cmovlt\0"
-    "cmovge\0"
-    "cmovle\0"
-    "cmovgt\0"
-    "cmovlbs\0"
-    "cmovlbc\0"
-    "adds/su\0"
-    "subs/su\0"
-    "muls/su\0"
-    "divs/su\0"
-    "addt/su\0"
-    "subt/su\0"
-    "mult/su\0"
-    "divt/su\0"
-    "cmpteq/su\0"
-    "cmptlt/su\0"
-    "cmptle/su\0"
-    "cvttq/svc\0"
-    "cvtqs\0"
-    "cvtqt\0"
-    "cvtts/su\0"
-    "cvtst/s\0"
-    "sqrts/su\0"
-    "sqrtt/su\0"
-    "cpys\0"
-    "cpysn\0"
-    "itofs\0"
-    "itoft\0"
-    "beq\0"
-    "bne\0"
-    "blt\0"
-    "bge\0"
-    "ble\0"
-    "bgt\0"
-    "blbc\0"
-    "blbs\0"
-    "fbeq\0"
-    "fbne\0"
-    "trapb\0"
-    "mov\0"
-    "fmov\0"
-    "entry\0"
-    "ret\0"
-    "br\0"
-    "bsr\0"
-    "jsr\0"
-    "br\0"
-    "jmp\0"
-    "la\0"
-    "laf\0"
-    "lit\0"
-    "gp\0"
-    "lab\0"
-    "callsys\0"
-    "atomic.rmw\0"
-    "atomic.cas\0"
-    "fset\0"
-    "keep\0"
-    "prefetch\0";
-static_assert(countStrs(opNames) == OP_COUNT, "opNames out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/alpha/ops.def"
+    ;
 
-const OpInfo info[OP_COUNT] = {
-    {F_MEM, 0x08, 0},
-    {F_MEM, 0x09, 0},
-    {F_MEM, 0x0A, 0},
-    {F_MEM, 0x0C, 0},
-    {F_MEM, 0x28, 0},
-    {F_MEM, 0x29, 0},
-    {F_MEM, 0x0B, 0},
-    {F_MEM, 0x22, 0},
-    {F_MEM, 0x23, 0},
-    {F_MEM, 0x0E, 0},
-    {F_MEM, 0x0D, 0},
-    {F_MEM, 0x2C, 0},
-    {F_MEM, 0x2D, 0},
-    {F_MEM, 0x26, 0},
-    {F_MEM, 0x27, 0},
-    {F_OPR, 0x10, 0x00},
-    {F_OPR, 0x10, 0x02},
-    {F_OPR, 0x10, 0x12},
-    {F_OPR, 0x10, 0x09},
-    {F_OPR, 0x10, 0x0B},
-    {F_OPR, 0x10, 0x1B},
-    {F_OPR, 0x10, 0x20},
-    {F_OPR, 0x10, 0x22},
-    {F_OPR, 0x10, 0x32},
-    {F_OPR, 0x10, 0x29},
-    {F_OPR, 0x10, 0x2B},
-    {F_OPR, 0x10, 0x3B},
-    {F_OPR, 0x10, 0x2D},
-    {F_OPR, 0x10, 0x4D},
-    {F_OPR, 0x10, 0x6D},
-    {F_OPR, 0x10, 0x1D},
-    {F_OPR, 0x10, 0x3D},
-    {F_OPR, 0x10, 0x0F},
-    {F_OPR, 0x11, 0x00},
-    {F_OPR, 0x11, 0x08},
-    {F_OPR, 0x11, 0x20},
-    {F_OPR, 0x11, 0x28},
-    {F_OPR, 0x11, 0x40},
-    {F_OPR, 0x11, 0x48},
-    {F_OPR, 0x12, 0x39},
-    {F_OPR, 0x12, 0x34},
-    {F_OPR, 0x12, 0x3C},
-    {F_OPR, 0x12, 0x31},
-    {F_OPR, 0x12, 0x36},
-    {F_OPR, 0x12, 0x7A},
-    {F_OPR, 0x13, 0x00},
-    {F_OPR, 0x13, 0x20},
-    {F_OPR, 0x13, 0x30},
-    {F_OPR, 0x1C, 0x00},
-    {F_OPR, 0x1C, 0x01},
-    {F_OPR, 0x1C, 0x70},
-    {F_OPR, 0x1C, 0x78},
-    {F_OPR, 0x1C, 0x32},
-    {F_OPR, 0x1C, 0x33},
-    {F_OPR, 0x1C, 0x30},
-    {F_OPR, 0x1C, 0x38},
-    {F_OPR, 0x1C, 0x39},
-    {F_OPR, 0x1C, 0x3A},
-    {F_OPR, 0x1C, 0x3B},
-    {F_OPR, 0x1C, 0x3C},
-    {F_OPR, 0x1C, 0x3D},
-    {F_OPR, 0x1C, 0x3E},
-    {F_OPR, 0x1C, 0x3F},
-    {F_OPR, 0x1C, 0x31},
-    {F_CMOV, 0x11, 0x24},
-    {F_CMOV, 0x11, 0x26},
-    {F_CMOV, 0x11, 0x44},
-    {F_CMOV, 0x11, 0x46},
-    {F_CMOV, 0x11, 0x64},
-    {F_CMOV, 0x11, 0x66},
-    {F_CMOV, 0x11, 0x14},
-    {F_CMOV, 0x11, 0x16},
-    // function codes with the trap qualifiers: /SU 0x500, /S 0x400, /SVC (chopped) 0x500 | 0x02F
-    {F_FOP, 0x16, 0x580},
-    {F_FOP, 0x16, 0x581},
-    {F_FOP, 0x16, 0x582},
-    {F_FOP, 0x16, 0x583},
-    {F_FOP, 0x16, 0x5A0},
-    {F_FOP, 0x16, 0x5A1},
-    {F_FOP, 0x16, 0x5A2},
-    {F_FOP, 0x16, 0x5A3},
-    {F_FOP, 0x16, 0x5A5},
-    {F_FOP, 0x16, 0x5A6},
-    {F_FOP, 0x16, 0x5A7},
-    {F_FOP, 0x16, 0x52F},
-    {F_FOP, 0x16, 0x0BC},
-    {F_FOP, 0x16, 0x0BE},
-    {F_FOP, 0x16, 0x5AC},
-    {F_FOP, 0x16, 0x6AC},
-    {F_FOP, 0x14, 0x58B},
-    {F_FOP, 0x14, 0x5AB},
-    {F_FOP, 0x17, 0x020},
-    {F_FOP, 0x17, 0x021},
-    {F_FOP, 0x14, 0x004},
-    {F_FOP, 0x14, 0x024},
-    {F_BR, 0x39, 0},
-    {F_BR, 0x3D, 0},
-    {F_BR, 0x3A, 0},
-    {F_BR, 0x3E, 0},
-    {F_BR, 0x3B, 0},
-    {F_BR, 0x3F, 0},
-    {F_BR, 0x38, 0},
-    {F_BR, 0x3C, 0},
-    {F_BR, 0x31, 0},
-    {F_BR, 0x35, 0},
-    {F_MISC, 0x18, 0x0000},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
-    {F_P, 0, 0},
+// an opcode and its function code
+static constexpr u32 code(u32 opc, u32 fn = 0) { return opc << 16 | fn; }
+static constexpr OpRow<u32> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {__VA_ARGS__},
+#include "codegen/alpha/ops.def"
 };
+// a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
+static const OpRow<u32>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
 static constexpr char intNames[] =
     "v0\0t0\0t1\0t2\0t3\0t4\0t5\0t6\0"
@@ -367,11 +124,8 @@ Alpha::Alpha(bool krnl) : krnl(krnl) {
   ri.directCall = P_CALL;
   ri.tailCall = P_TAIL;
   ri.entry = P_ENTRY;
-  static_assert(OP_COUNT <= 512, "alphaImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits alphaImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
-      P_SYS, ATOMIC_CAS, ATOMIC_RMW};
-  impOpBits = alphaImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -404,63 +158,17 @@ void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
 // compares, cmov and loads either integer pipe; pseudo operations with
 // branches and calls are barriers
 void Alpha::schedInfo(const MInst& m, SchedInfo& s) {
-  static constexpr SchedTable<OP_COUNT> tbl = {
-      {LDBU, scLd(OC_LOAD, 1)},
-      {LDWU, scLd(OC_LOAD, 2)},
-      {LDL, scLd(OC_LOAD, 3)},
-      {LDQ, scLd(OC_LOAD, 4)},
-      {LDQ_U, scLd(OC_LOAD, 0)},
-      {LDS, scLd(OC_FLOAD, 3)},
-      {LDT, scLd(OC_FLOAD, 4)},
-      {STB, scSt(OC_STORE, 1)},
-      {STW, scSt(OC_STORE, 2)},
-      {STL, scSt(OC_STORE, 3)},
-      {STS, scSt(OC_STORE, 3)},
-      {STQ, scSt(OC_STORE, 4)},
-      {STT, scSt(OC_STORE, 4)},
-      {SLL, scOp(OC_SHIFT)},
-      {SRL, scOp(OC_SHIFT)},
-      {SRA, scOp(OC_SHIFT)},
-      {ZAPNOT, scOp(OC_SHIFT)},
-      {EXTQL, scOp(OC_SHIFT)},
-      {EXTQH, scOp(OC_SHIFT)},
-      {SEXTB, scOp(OC_SHIFT)},
-      {SEXTW, scOp(OC_SHIFT)},
-      {MULL, scOp(OC_MUL)},
-      {MULQ, scOp(OC_MUL64)},
-      {UMULH, scOp(OC_MUL64)},
-      {MULS, scOp(OC_FMUL)},
-      {MULT, scOp(OC_FMUL)},
-      {DIVS, scOp(OC_FDIV)},
-      {DIVT, scOp(OC_FDIV)},
-      {SQRTS, scOp(OC_FDIV)},
-      {SQRTT, scOp(OC_FDIV)},
-      {MINSB8, scOp(OC_VALU)},
-      {MINSW4, scOp(OC_VALU)},
-      {MINUB8, scOp(OC_VALU)},
-      {MINUW4, scOp(OC_VALU)},
-      {MAXUB8, scOp(OC_VALU)},
-      {MAXUW4, scOp(OC_VALU)},
-      {MAXSB8, scOp(OC_VALU)},
-      {MAXSW4, scOp(OC_VALU)},
-      {PERR, scOp(OC_VALU)},
-      {P_MV, scOp(OC_ALU)},
-      {P_LA, scOp(OC_ALU)},
-      {P_LAF, scOp(OC_ALU)},
-      {P_LIT, scLd(OC_LOAD, 4)},
-      {P_FMV, scOp(OC_FADD)},
-      {LDA, scOp(OC_ALU)},
-      {LDAH, scOp(OC_ALU)},
-  };
-  if (applySched(m, s, tbl.e, OP_COUNT))
+  if (applySched(m, s, row(m.op).sched))
     return;
   if (m.op == PREFETCH) {
     s.cls = OC_LOAD;
     s.addr = 1;
-  } else if (m.op >= ADDL && m.op <= CMOVLBC)
-    s.cls = OC_ALU;
-  else if (m.op >= ADDS && m.op <= ITOFT)
-    s.cls = OC_FADD;
+  }
+}
+
+// li sequences, addresses, constants (aux 1: a load from the pool)
+bool Alpha::invariant(const MInst& m) {
+  return row(m.op).flags & OF_INV || ((m.op == LDQ || m.op == LDS || m.op == LDT) && m.aux == 1);
 }
 
 MInst Alpha::spillLoad(u32 reg, u32 slot, u8 cls) { return mFrameLd(cls == RC_FP ? LDT : LDQ, reg, SP, slot); }
@@ -474,7 +182,7 @@ static bool isLoad(u16 op) { return op >= LDBU && op <= LDT; }
 static bool usesAt(const MInst& m) {
   if (m.op == PREFETCH)
     return (m.flags & MF_DATA) || !fits16(m.imm);
-  if (m.op == OP_ASM || info[m.op].fmt != F_MEM || m.op == LDA || m.op == LDAH)
+  if (row(m.op).fmt != F_MEM || m.op == LDA || m.op == LDAH)
     return false;
   if (!(m.flags & MF_DATA) && fits16(m.imm))
     return false;
@@ -483,7 +191,7 @@ static bool usesAt(const MInst& m) {
 // instructions that transfer control or contain a branch, and inline
 // assembly, whose contents the shadows cannot see
 static bool control(u16 op) {
-  return op == OP_ASM || info[op].fmt == F_BR || op == P_J || op == P_CALL || op == P_CALLR || op == P_TAIL || op == P_RET || op == P_JR ||
+  return op == OP_ASM || row(op).fmt == F_BR || op == P_J || op == P_CALL || op == P_CALLR || op == P_TAIL || op == P_RET || op == P_JR ||
          op == P_SYS || op == ATOMIC_RMW || op == ATOMIC_CAS || op == P_FSET || op == P_GP || op == P_LAB;
 }
 
@@ -635,7 +343,7 @@ struct AlphaEmitter : Emitter {
   u32 funcAlign() override { return 16; }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
-  bool isCondBr(const MInst& m) override { return m.op < OP_COUNT && info[m.op].fmt == F_BR; }
+  bool isCondBr(const MInst& m) override { return row(m.op).fmt == F_BR; }
   void invert(MInst& m) override { m.op = (u16)(BEQ + ((m.op - BEQ) ^ 1)); }
   // 0: the direct branch (+-4 MB); 1: through $at (the inverted branch over it)
   u8 relax(const MInst& m, i64 d) override { return reach21((d - 4) >> 2) ? 0 : 1; }
@@ -661,7 +369,8 @@ struct AlphaEmitter : Emitter {
   }
 
   void encode(const MInst& m, u8 reach, i64 here) override {
-    const OpInfo& in = info[m.op];
+    const OpRow<u32>& in = row(m.op);
+    u32 opc = in.base >> 16, fn = in.base & 0xffff;
     switch (in.fmt) {
     case F_MEM: {
       bool s = isStore(m.op);
@@ -671,48 +380,48 @@ struct AlphaEmitter : Emitter {
       if (m.flags & MF_DATA) {
         reloc(REL_GPREL_PAIR, RS_DATA, m.sym, m.imm);
         b32(mem(OP_LDAH, t, rb, 0));
-        b32(mem(in.opc, ra, t, 0));
+        b32(mem(opc, ra, t, 0));
         break;
       }
       if (fits16(m.imm)) {
-        b32(mem(in.opc, ra, rb, m.imm));
+        b32(mem(opc, ra, rb, m.imm));
         break;
       }
       i64 hi, lo;
       if (m.op == LDAH || !hiLo(m.imm, hi, lo))
         fatal("internal: displacement %lld out of range", (long long)m.imm);
       b32(mem(OP_LDAH, t, rb, hi));
-      b32(mem(in.opc, ra, t, lo));
+      b32(mem(opc, ra, t, lo));
       break;
     }
     case F_OPR:
       if (m.nu == 1)
-        b32(opl(in.opc, in.fn, m.r[1], m.imm, m.r[0]));
+        b32(opl(opc, fn, m.r[1], m.imm, m.r[0]));
       else
-        b32(opr(in.opc, in.fn, m.r[1], m.r[2], m.r[0]));
+        b32(opr(opc, fn, m.r[1], m.r[2], m.r[0]));
       break;
     case F_CMOV:
       if (m.r[0] != m.r[m.nu])
         fatal("internal: conditional move operands differ");
       if (m.nu == 2)
-        b32(opl(in.opc, in.fn, m.r[1], m.imm, m.r[0]));
+        b32(opl(opc, fn, m.r[1], m.imm, m.r[0]));
       else
-        b32(opr(in.opc, in.fn, m.r[1], m.r[2], m.r[0]));
+        b32(opr(opc, fn, m.r[1], m.r[2], m.r[0]));
       break;
     // without -mieee no /S, /U or /V qualifiers (cvttq/svc becomes cvttq/c)
-    case F_FOP: b32(opr(in.opc, ieee || !traps(m.op) ? in.fn : in.fn & ~0x500u, m.r[1], m.r[2], m.r[0])); break;
+    case F_FOP: b32(opr(opc, ieee || !traps(m.op) ? fn : fn & ~0x500u, m.r[1], m.r[2], m.r[0])); break;
     case F_BR: {
       i64 d = dest(m) - here;
       if (reach == 0) {
-        b32(bra(in.opc, m.r[0], (d - 4) >> 2));
+        b32(bra(opc, m.r[0], (d - 4) >> 2));
         break;
       }
-      b32(bra(info[BEQ + ((m.op - BEQ) ^ 1)].opc, m.r[0], 4));
+      b32(bra(ops[BEQ + ((m.op - BEQ) ^ 1)].base >> 16, m.r[0], 4));
       longJump(d - 4);
       break;
     }
-    case F_MISC: b32(in.opc << 26 | ZERO << 21 | ZERO << 16 | in.fn); break;
-    case F_P:
+    case F_MISC: b32(opc << 26 | ZERO << 21 | ZERO << 16 | fn); break;
+    default:
       switch (m.op) {
       case P_MV: b32(opr(0x11, 0x20, ZERO, m.r[1], m.r[0])); break;
       case P_FMV: b32(opr(0x17, 0x020, m.r[1], m.r[1], m.r[0])); break;
@@ -912,7 +621,7 @@ const char* Alpha::regName(u32 r, char* buf) {
 u8 Alpha::symKind(u16 op) {
   if (op == P_LIT)
     return SYM_FUNC;
-  return stdSymKind(op, op == P_J || op == P_LAB || (op < OP_COUNT && info[op].fmt == F_BR), P_CALL, P_TAIL, P_LAF, P_LA);
+  return stdSymKind(op, op == P_J || op == P_LAB || row(op).fmt == F_BR, P_CALL, P_TAIL, P_LAF, P_LA);
 }
 
 // BRADDR for bsr; LITERAL for an address in the GOT; GPDISP from the ldah to its lda 4 bytes on; the gp

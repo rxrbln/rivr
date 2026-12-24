@@ -28,10 +28,10 @@ enum OpFlag : u8 { OF_IMP = 1,    // implicit operands (Target::operands)
                    OF_INV = 2 };  // builds a constant or an address (Target::invariant)
 template <class T>
 struct OpRow {
-  u16 sched;      // scOp, scLd, scSt; 0: schedInfo's own cases
   T base;         // the encoding fmt completes
+  u16 sched;      // scOp, scLd, scSt; 0: schedInfo's own cases
   u8 fmt, flags;  // the emitter's format, 0: its own case; OpFlag and the backend's
-  constexpr OpRow(u16 sched = 0, u8 fmt = 0, T base = 0, u8 flags = 0) : sched(sched), base(base), fmt(fmt), flags(flags) {}
+  constexpr OpRow(u16 sched = 0, u8 fmt = 0, T base = 0, u8 flags = 0) : base(base), sched(sched), fmt(fmt), flags(flags) {}
 };
 
 struct ImpOpBits {

@@ -30,7 +30,7 @@ static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
 #include "codegen/mips/ops.def"
 };
 // a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
-static const OpRow<u16>& row(const MInst& m) { return ops[std::min<u32>(m.op, OP_COUNT)]; }
+static const OpRow<u16>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
 MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   stackAlign = n64 ? 16 : 8;
@@ -185,7 +185,7 @@ void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
 // FCC0 as the scheduler's implicit resource (HI and LO are operands); hazard
 // nops come later
 void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
-  if (applySched(m, s, row(m).sched))
+  if (applySched(m, s, row(m.op).sched))
     return;
   if (m.op == MULT || m.op == MULTU)
     s.cls = w64 && !m.aux ? OC_MUL64 : OC_MUL;
@@ -195,7 +195,7 @@ void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
 
 // li sequences, addresses, float constants (aux 1: a load from the pool)
 bool MIPS::invariant(const MInst& m) {
-  return row(m).flags & OF_INV || (m.op == LDC1 && m.aux == 1);
+  return row(m.op).flags & OF_INV || (m.op == LDC1 && m.aux == 1);
 }
 
 MInst MIPS::spillLoad(u32 reg, u32 slot, u8 cls) {
@@ -365,8 +365,8 @@ struct MipsEmitter : Emitter {
       d.defs.push(FCC);
     d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL || m.op == ATOMIC_RMW || m.op == ATOMIC_CAS;
     d.call = clob;
-    d.load = row(m).sched & SC_LOAD;
-    d.store = row(m).sched & SC_STORE;
+    d.load = row(m.op).sched & SC_LOAD;
+    d.store = row(m.op).sched & SC_STORE;
     d.slot = !d.barrier && m.op != P_NOP && !(m.flags & MF_DATA);
     // FPU arithmetic may trap; non-indexed, non-volatile loads from the frame cannot
     d.spec = d.slot && !d.store && !(m.flags & MF_VOL) && !(m.op >= FADD && m.op <= TRUNC) &&
@@ -403,7 +403,7 @@ struct MipsEmitter : Emitter {
   bool dsAdjMem(MInst& m, u32 r, i64 d) override {
     if ((m.flags & MF_DATA) || m.index)
       return false;
-    u8 fmt = row(m).fmt;
+    u8 fmt = row(m.op).fmt;
     bool ld = fmt == EF_LD || fmt == EF_FLD, st = fmt == EF_ST || fmt == EF_FST;
     if (!ld && !st)
       return false;
@@ -509,9 +509,9 @@ struct MipsEmitter : Emitter {
     u32 d = gpr(m.r[0]), a = gpr(m.r[1]), b = gpr(m.r[2]);
     u32 fmt = m.imm & 1 ? FMT_S : FMT_D;
     i64 im = m.imm;
-    if (row(m).fmt) {
-      u32 v = row(m).base;
-      switch (row(m).fmt) {
+    if (const OpRow<u16>& in = row(m.op); in.fmt) {
+      u32 v = in.base;
+      switch (in.fmt) {
       case EF_R: b32(rtype(a, b, d, 0, v)); break;
       case EF_RSH: b32(rtype(b, a, d, (v >> 9) & 1, (v & 0xff) | (w64 && (v & 0x100) ? 0x10u : 0u))); break;
       case EF_I: b32(itype(v, a, d, im)); break;
