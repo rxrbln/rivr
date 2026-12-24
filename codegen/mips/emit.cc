@@ -9,113 +9,28 @@
 namespace mips {
 
 static constexpr char names[] =
-    "addu\0"
-    "subu\0"
-    "and\0"
-    "or\0"
-    "xor\0"
-    "nor\0"
-    "slt\0"
-    "sltu\0"
-    "sllv\0"
-    "srlv\0"
-    "srav\0"
-    "addiu\0"
-    "slti\0"
-    "sltiu\0"
-    "andi\0"
-    "ori\0"
-    "xori\0"
-    "sll\0"
-    "srl\0"
-    "sra\0"
-    "sll32\0"
-    "lui\0"
-    "mult\0"
-    "multu\0"
-    "div\0"
-    "divu\0"
-    "mfhi\0"
-    "mflo\0"
-    "lb\0"
-    "lbu\0"
-    "lh\0"
-    "lhu\0"
-    "lw\0"
-    "lwu\0"
-    "ld\0"
-    "sb\0"
-    "sh\0"
-    "sw\0"
-    "sd\0"
-    "lwc1\0"
-    "ldc1\0"
-    "swc1\0"
-    "sdc1\0"
-    "lwxc1\0"
-    "ldxc1\0"
-    "swxc1\0"
-    "sdxc1\0"
-    "beq\0"
-    "bne\0"
-    "blez\0"
-    "bgtz\0"
-    "bltz\0"
-    "bgez\0"
-    "bc1t\0"
-    "bc1f\0"
-    "add.fmt\0"
-    "sub.fmt\0"
-    "mul.fmt\0"
-    "div.fmt\0"
-    "madd.fmt\0"
-    "msub.fmt\0"
-    "nmadd.fmt\0"
-    "nmsub.fmt\0"
-    "neg.fmt\0"
-    "abs.fmt\0"
-    "sqrt.fmt\0"
-    "c.cond.fmt\0"
-    "fset\0"
-    "cvt\0"
-    "trunc\0"
-    "mtc1\0"
-    "mfc1\0"
-    "dmtc1\0"
-    "dmfc1\0"
-    "movn\0"
-    "movz\0"
-    "syscall\0"
-    "atomic.rmw\0"
-    "atomic.cas\0"
-    "pref\0"
-    "mul\0"
-    "clz\0"
-    "rotr\0"
-    "rotrv\0"
-    "rotr32\0"
-    "rotrv32\0"
-    "seb\0"
-    "seh\0"
-    "wsbh\0"
-    "dsbh\0"
-    "dshd\0"
-    "dext\0"
-    "dins\0"
-    "move\0"
-    "mov.d\0"
-    "la\0"
-    "laf\0"
-    "lab\0"
-    "b\0"
-    "jr\0"
-    "jal\0"
-    "jalr\0"
-    "tail\0"
-    "ret\0"
-    "entry\0"
-    "nop\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/mips/ops.def"
+    ;
+
+enum EncFmt : u8 { EF_R = 1,
+                   EF_RSH,
+                   EF_I,
+                   EF_LD,
+                   EF_ST,
+                   EF_FLD,
+                   EF_FST,
+                   EF_F2,
+                   EF_F1,
+                   EF_SPEC3,
+                   EF_MTC,
+                   EF_MFC };
+static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {__VA_ARGS__},
+#include "codegen/mips/ops.def"
+};
+// a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
+static const OpRow<u16>& row(const MInst& m) { return ops[std::min<u32>(m.op, OP_COUNT)]; }
 
 MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   stackAlign = n64 ? 16 : 8;
@@ -199,11 +114,8 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
     ri.tailCall = P_TAIL;
     ri.entry = P_ENTRY;
   }
-  static_assert(OP_COUNT <= 512, "mipsImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits mipsImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
-      MUL, SYSCALL, ATOMIC_RMW, ATOMIC_CAS};
-  impOpBits = mipsImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 // MIPS32r1/r2 and MIPS64r1/r2: r1 adds 3-register mul, clz, conditional moves
@@ -273,97 +185,17 @@ void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
 // FCC0 as the scheduler's implicit resource (HI and LO are operands); hazard
 // nops come later
 void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
-  static constexpr SchedTable<OP_COUNT> tbl = {
-      {ADDU, scOp(OC_ALU)},
-      {SUBU, scOp(OC_ALU)},
-      {AND, scOp(OC_ALU)},
-      {OR, scOp(OC_ALU)},
-      {XOR, scOp(OC_ALU)},
-      {NOR, scOp(OC_ALU)},
-      {SLT, scOp(OC_ALU)},
-      {SLTU, scOp(OC_ALU)},
-      {ADDIU, scOp(OC_ALU)},
-      {SLTI, scOp(OC_ALU)},
-      {SLTIU, scOp(OC_ALU)},
-      {ANDI, scOp(OC_ALU)},
-      {ORI, scOp(OC_ALU)},
-      {XORI, scOp(OC_ALU)},
-      {LUI, scOp(OC_ALU)},
-      {MOVN, scOp(OC_ALU)},
-      {MOVZ, scOp(OC_ALU)},
-      {SEB, scOp(OC_ALU)},
-      {SEH, scOp(OC_ALU)},
-      {WSBH, scOp(OC_ALU)},
-      {DSBH, scOp(OC_ALU)},
-      {DSHD, scOp(OC_ALU)},
-      {DEXT, scOp(OC_ALU)},
-      {DINS, scOp(OC_ALU)},
-      {CLZ, scOp(OC_ALU)},
-      {MFHI, scOp(OC_ALU)},
-      {MFLO, scOp(OC_ALU)},
-      {MTC1, scOp(OC_ALU)},
-      {MFC1, scOp(OC_ALU)},
-      {DMTC1, scOp(OC_ALU)},
-      {DMFC1, scOp(OC_ALU)},
-      {P_MV, scOp(OC_ALU)},
-      {P_LA, scOp(OC_ALU)},
-      {P_LAF, scOp(OC_ALU)},
-      {SLLV, scOp(OC_SHIFT)},
-      {SRLV, scOp(OC_SHIFT)},
-      {SRAV, scOp(OC_SHIFT)},
-      {SLL, scOp(OC_SHIFT)},
-      {SRL, scOp(OC_SHIFT)},
-      {SRA, scOp(OC_SHIFT)},
-      {SLL32, scOp(OC_SHIFT)},
-      {ROTR, scOp(OC_SHIFT)},
-      {ROTRV, scOp(OC_SHIFT)},
-      {ROTR32, scOp(OC_SHIFT)},
-      {ROTRV32, scOp(OC_SHIFT)},
-      {MUL, scOp(OC_MUL)},
-      {LB, scLd(OC_LOAD, 1)},
-      {LBU, scLd(OC_LOAD, 1)},
-      {LH, scLd(OC_LOAD, 2)},
-      {LHU, scLd(OC_LOAD, 2)},
-      {LW, scLd(OC_LOAD, 3)},
-      {LWU, scLd(OC_LOAD, 3)},
-      {LD, scLd(OC_LOAD, 4)},
-      {SB, scSt(OC_STORE, 1)},
-      {SH, scSt(OC_STORE, 2)},
-      {SW, scSt(OC_STORE, 3)},
-      {SWC1, scSt(OC_STORE, 3)},
-      {SWXC1, scSt(OC_STORE, 3)},
-      {SD, scSt(OC_STORE, 4)},
-      {SDC1, scSt(OC_STORE, 4)},
-      {SDXC1, scSt(OC_STORE, 4)},
-      {LWC1, scLd(OC_FLOAD, 3)},
-      {LWXC1, scLd(OC_FLOAD, 3)},
-      {LDC1, scLd(OC_FLOAD, 4)},
-      {LDXC1, scLd(OC_FLOAD, 4)},
-      {FADD, scOp(OC_FADD)},
-      {FSUB, scOp(OC_FADD)},
-      {FNEG, scOp(OC_FADD)},
-      {FABS, scOp(OC_FADD)},
-      {CVT, scOp(OC_FADD)},
-      {TRUNC, scOp(OC_FADD)},
-      {P_FMV, scOp(OC_FADD)},
-      {FMUL, scOp(OC_FMUL)},
-      {FMADD, scOp(OC_FMUL)},
-      {FMSUB, scOp(OC_FMUL)},
-      {FNMADD, scOp(OC_FMUL)},
-      {FNMSUB, scOp(OC_FMUL)},
-      {FDIV, scOp(OC_FDIV)},
-      {FSQRT, scOp(OC_FDIV)},
-      {FCMP, scOp(OC_FADD, 0, 1)},
-      {FSET, scOp(OC_FADD, 0, 1)},
-      {BC1T, scOp(OC_NONE, 1, 0)},
-      {BC1F, scOp(OC_NONE, 1, 0)},
-  };
-  if (applySched(m, s, tbl.e, OP_COUNT))
+  if (applySched(m, s, row(m).sched))
     return;
   if (m.op == MULT || m.op == MULTU)
     s.cls = w64 && !m.aux ? OC_MUL64 : OC_MUL;
   else if (m.op == DIV || m.op == DIVU)
     s.cls = w64 && !m.aux ? OC_DIV64 : OC_DIV;
+}
+
+// li sequences, addresses, float constants (aux 1: a load from the pool)
+bool MIPS::invariant(const MInst& m) {
+  return row(m).flags & OF_INV || (m.op == LDC1 && m.aux == 1);
 }
 
 MInst MIPS::spillLoad(u32 reg, u32 slot, u8 cls) {
@@ -533,8 +365,8 @@ struct MipsEmitter : Emitter {
       d.defs.push(FCC);
     d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL || m.op == ATOMIC_RMW || m.op == ATOMIC_CAS;
     d.call = clob;
-    d.load = (m.op >= LB && m.op <= LD) || m.op == LWC1 || m.op == LDC1 || m.op == LWXC1 || m.op == LDXC1;
-    d.store = (m.op >= SB && m.op <= SD) || m.op == SWC1 || m.op == SDC1 || m.op == SWXC1 || m.op == SDXC1;
+    d.load = row(m).sched & SC_LOAD;
+    d.store = row(m).sched & SC_STORE;
     d.slot = !d.barrier && m.op != P_NOP && !(m.flags & MF_DATA);
     // FPU arithmetic may trap; non-indexed, non-volatile loads from the frame cannot
     d.spec = d.slot && !d.store && !(m.flags & MF_VOL) && !(m.op >= FADD && m.op <= TRUNC) &&
@@ -571,8 +403,8 @@ struct MipsEmitter : Emitter {
   bool dsAdjMem(MInst& m, u32 r, i64 d) override {
     if ((m.flags & MF_DATA) || m.index)
       return false;
-    bool ld = (m.op >= LB && m.op <= LD) || m.op == LWC1 || m.op == LDC1;
-    bool st = (m.op >= SB && m.op <= SD) || m.op == SWC1 || m.op == SDC1;
+    u8 fmt = row(m).fmt;
+    bool ld = fmt == EF_LD || fmt == EF_FLD, st = fmt == EF_ST || fmt == EF_FST;
     if (!ld && !st)
       return false;
     u32 base = st ? m.r[0] : m.r[1];
@@ -677,72 +509,9 @@ struct MipsEmitter : Emitter {
     u32 d = gpr(m.r[0]), a = gpr(m.r[1]), b = gpr(m.r[2]);
     u32 fmt = m.imm & 1 ? FMT_S : FMT_D;
     i64 im = m.imm;
-    enum : u8 { EF_R = 1,
-                EF_RSH,
-                EF_I,
-                EF_LD,
-                EF_ST,
-                EF_FLD,
-                EF_FST,
-                EF_F2,
-                EF_F1,
-                EF_SPEC3,
-                EF_MTC,
-                EF_MFC };
-    static constexpr EncTable16<OP_COUNT> encTab = {
-        {AND, 0x24, EF_R},
-        {OR, 0x25, EF_R},
-        {XOR, 0x26, EF_R},
-        {NOR, 0x27, EF_R},
-        {SLT, 0x2a, EF_R},
-        {SLTU, 0x2b, EF_R},
-        {MOVN, 0x0b, EF_R},
-        {MOVZ, 0x0a, EF_R},
-        {SLLV, 0x04 | 0x100, EF_RSH},
-        {SRLV, 0x06 | 0x100, EF_RSH},
-        {SRAV, 0x07 | 0x100, EF_RSH},
-        {ROTRV, 0x06 | 0x100 | 0x200, EF_RSH},
-        {ROTRV32, 0x06 | 0x200, EF_RSH},
-        {SLTI, 10, EF_I},
-        {SLTIU, 11, EF_I},
-        {ANDI, 12, EF_I},
-        {ORI, 13, EF_I},
-        {XORI, 14, EF_I},
-        {LB, 32, EF_LD},
-        {LBU, 36, EF_LD},
-        {LH, 33, EF_LD},
-        {LHU, 37, EF_LD},
-        {LW, 35, EF_LD},
-        {LWU, 39, EF_LD},
-        {LD, 55, EF_LD},
-        {SB, 40, EF_ST},
-        {SH, 41, EF_ST},
-        {SW, 43, EF_ST},
-        {SD, 63, EF_ST},
-        {LWC1, 49, EF_FLD},
-        {LDC1, 53, EF_FLD},
-        {SWC1, 57, EF_FST},
-        {SDC1, 61, EF_FST},
-        {FADD, 0, EF_F2},
-        {FSUB, 1, EF_F2},
-        {FMUL, 2, EF_F2},
-        {FDIV, 3, EF_F2},
-        {FNEG, 7, EF_F1},
-        {FABS, 5, EF_F1},
-        {FSQRT, 4, EF_F1},
-        {SEB, 0x10u << 6 | 0x20, EF_SPEC3},
-        {SEH, 0x18u << 6 | 0x20, EF_SPEC3},
-        {WSBH, 0x02u << 6 | 0x20, EF_SPEC3},
-        {DSBH, 0x02u << 6 | 0x24, EF_SPEC3},
-        {DSHD, 0x05u << 6 | 0x24, EF_SPEC3},
-        {MTC1, 4, EF_MTC},
-        {DMTC1, 5, EF_MTC},
-        {MFC1, 0, EF_MFC},
-        {DMFC1, 1, EF_MFC},
-    };
-    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
-      u32 v = encTab.base[m.op];
-      switch (encTab.fmt[m.op]) {
+    if (row(m).fmt) {
+      u32 v = row(m).base;
+      switch (row(m).fmt) {
       case EF_R: b32(rtype(a, b, d, 0, v)); break;
       case EF_RSH: b32(rtype(b, a, d, (v >> 9) & 1, (v & 0xff) | (w64 && (v & 0x100) ? 0x10u : 0u))); break;
       case EF_I: b32(itype(v, a, d, im)); break;

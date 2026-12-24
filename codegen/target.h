@@ -21,11 +21,30 @@ inline bool fits22(i64 v) { return v >= -(1 << 21) && v < (1 << 21); }
 inline bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 inline bool fitsU16(i64 v) { return v >= 0 && v <= 0xffff; }
 
+// A backend's opcodes are one list, its ops.def: a line OP(opcode, "name",
+// sched, fmt, base, flags), what is left out at the end 0, that its header
+// expands to the enum and its emitter to the names and the table of OpRow
+enum OpFlag : u8 { OF_IMP = 1,    // implicit operands (Target::operands)
+                   OF_INV = 2 };  // builds a constant or an address (Target::invariant)
+template <class T>
+struct OpRow {
+  u16 sched;      // scOp, scLd, scSt; 0: schedInfo's own cases
+  T base;         // the encoding fmt completes
+  u8 fmt, flags;  // the emitter's format, 0: its own case; OpFlag and the backend's
+  constexpr OpRow(u16 sched = 0, u8 fmt = 0, T base = 0, u8 flags = 0) : sched(sched), base(base), fmt(fmt), flags(flags) {}
+};
+
 struct ImpOpBits {
   u64 w[8] = {};
   constexpr ImpOpBits(std::initializer_list<u16> ops) {
     for (u16 op : ops)
       w[op >> 6] |= 1ull << (op & 63);
+  }
+  template <class T, u32 N>
+  constexpr ImpOpBits(const OpRow<T> (&ops)[N]) {
+    static_assert(N <= 512, "impOpBits covers opcodes 0..511");
+    for (u32 op = 0; op < N; op++)
+      w[op >> 6] |= (u64)(ops[op].flags & OF_IMP) << (op & 63);
   }
 };
 
@@ -69,12 +88,14 @@ struct StdFrameOps;
 // Compact 16-bit scheduler classification entry:
 // bits 0..4: OpClass, bit 5: load, bit 6: store, bits 7..9: size code (0=0, 1..7=2^(c-1)),
 // bits 10..12: use RES0+0..2 mask, bits 13..15: def RES0+0..2 mask.
+enum : u16 { SC_LOAD = 1 << 5,
+             SC_STORE = 1 << 6 };
 constexpr u16 scOp(u8 cls, u8 um = 0, u8 dm = 0) { return (u16)(cls | ((u16)um << 10) | ((u16)dm << 13)); }
 constexpr u16 scLd(u8 cls, u8 szCode, u8 um = 0, u8 dm = 0) {
-  return (u16)(cls | (1u << 5) | ((u16)szCode << 7) | ((u16)um << 10) | ((u16)dm << 13));
+  return (u16)(cls | SC_LOAD | ((u16)szCode << 7) | ((u16)um << 10) | ((u16)dm << 13));
 }
 constexpr u16 scSt(u8 cls, u8 szCode, u8 um = 0, u8 dm = 0) {
-  return (u16)(cls | (1u << 6) | ((u16)szCode << 7) | ((u16)um << 10) | ((u16)dm << 13));
+  return (u16)(cls | SC_STORE | ((u16)szCode << 7) | ((u16)um << 10) | ((u16)dm << 13));
 }
 struct SchedPair {
   u16 op, val;
@@ -194,7 +215,10 @@ struct Target : TargetCost, ObjTarget {
   static bool stdOperands(const MInst& m, const CallOps& c, Vec<u32>& uses, Vec<u32>& defs, bool& clobber, bool pushExplicit = true);
   // the scheduler's view of m (SchedInfo, cleared); the default: a barrier
   virtual void schedInfo(const MInst& m, SchedInfo& s) {}
-  static bool applySched(const MInst& m, SchedInfo& s, const u16* tbl, u32 n, bool checkData = false);
+  static bool applySched(const MInst& m, SchedInfo& s, u16 e, bool checkData = false);
+  static bool applySched(const MInst& m, SchedInfo& s, const u16* tbl, u32 n, bool checkData = false) {
+    return m.op < n && applySched(m, s, tbl[m.op], checkData);
+  }
   // the implicit resource (RES0 + k in schedInfo) of the condition flags a
   // compare sets for several users (ISel::flagsHold), 0: none or not shared
   virtual u32 flagsRes() { return 0; }

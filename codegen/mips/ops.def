@@ -1,0 +1,152 @@
+// rivr - the MIPS opcodes: opcode, name, scheduling, format, encoding, flags (OpRow)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// r[0] is the destination, r[1], r[2] the sources; on n64 the word
+// operations are the doubleword ones (addu is daddu, sll dsll, ...)
+
+// d, a, b
+OP(ADDU,       "addu",       scOp(OC_ALU))
+OP(SUBU,       "subu",       scOp(OC_ALU))
+OP(AND,        "and",        scOp(OC_ALU),      EF_R,     0x24)
+OP(OR,         "or",         scOp(OC_ALU),      EF_R,     0x25)
+OP(XOR,        "xor",        scOp(OC_ALU),      EF_R,     0x26)
+OP(NOR,        "nor",        scOp(OC_ALU),      EF_R,     0x27)
+OP(SLT,        "slt",        scOp(OC_ALU),      EF_R,     0x2a)
+OP(SLTU,       "sltu",       scOp(OC_ALU),      EF_R,     0x2b)
+OP(SLLV,       "sllv",       scOp(OC_SHIFT),    EF_RSH,   0x04 | 0x100)
+OP(SRLV,       "srlv",       scOp(OC_SHIFT),    EF_RSH,   0x06 | 0x100)
+OP(SRAV,       "srav",       scOp(OC_SHIFT),    EF_RSH,   0x07 | 0x100)
+// d, a, imm
+OP(ADDIU,      "addiu",      scOp(OC_ALU),      0,        0,  OF_INV)
+OP(SLTI,       "slti",       scOp(OC_ALU),      EF_I,     10)
+OP(SLTIU,      "sltiu",      scOp(OC_ALU),      EF_I,     11)
+OP(ANDI,       "andi",       scOp(OC_ALU),      EF_I,     12)
+OP(ORI,        "ori",        scOp(OC_ALU),      EF_I,     13, OF_INV)
+OP(XORI,       "xori",       scOp(OC_ALU),      EF_I,     14)
+// d, a, imm (0 .. word bits - 1)
+OP(SLL,        "sll",        scOp(OC_SHIFT),    0,        0,  OF_INV)
+OP(SRL,        "srl",        scOp(OC_SHIFT))
+OP(SRA,        "sra",        scOp(OC_SHIFT))
+// d, a, imm: n64 32-bit sll, sign extending
+OP(SLL32,      "sll32",      scOp(OC_SHIFT))
+// d, imm
+OP(LUI,        "lui",        scOp(OC_ALU),      0,        0,  OF_INV)
+// HI, LO, a, b (n64: dmult, ...)
+OP(MULT,       "mult")
+OP(MULTU,      "multu")
+OP(DIV,        "div")
+OP(DIVU,       "divu")
+// d, HI or LO
+OP(MFHI,       "mfhi",       scOp(OC_ALU))
+OP(MFLO,       "mflo",       scOp(OC_ALU))
+// d, base, imm
+OP(LB,         "lb",         scLd(OC_LOAD, 1),  EF_LD,    32)
+OP(LBU,        "lbu",        scLd(OC_LOAD, 1),  EF_LD,    36)
+OP(LH,         "lh",         scLd(OC_LOAD, 2),  EF_LD,    33)
+OP(LHU,        "lhu",        scLd(OC_LOAD, 2),  EF_LD,    37)
+OP(LW,         "lw",         scLd(OC_LOAD, 3),  EF_LD,    35)
+OP(LWU,        "lwu",        scLd(OC_LOAD, 3),  EF_LD,    39)
+OP(LD,         "ld",         scLd(OC_LOAD, 4),  EF_LD,    55)
+// base, val, imm
+OP(SB,         "sb",         scSt(OC_STORE, 1), EF_ST,    40)
+OP(SH,         "sh",         scSt(OC_STORE, 2), EF_ST,    41)
+OP(SW,         "sw",         scSt(OC_STORE, 3), EF_ST,    43)
+OP(SD,         "sd",         scSt(OC_STORE, 4), EF_ST,    63)
+// FPR loads and stores, like the integer ones
+OP(LWC1,       "lwc1",       scLd(OC_FLOAD, 3), EF_FLD,   49)
+OP(LDC1,       "ldc1",       scLd(OC_FLOAD, 4), EF_FLD,   53)
+OP(SWC1,       "swc1",       scSt(OC_STORE, 3), EF_FST,   57)
+OP(SDC1,       "sdc1",       scSt(OC_STORE, 4), EF_FST,   61)
+// d, base, index (MIPS IV)
+OP(LWXC1,      "lwxc1",      scLd(OC_FLOAD, 3))
+OP(LDXC1,      "ldxc1",      scLd(OC_FLOAD, 4))
+// base, val, index
+OP(SWXC1,      "swxc1",      scSt(OC_STORE, 3))
+OP(SDXC1,      "sdxc1",      scSt(OC_STORE, 4))
+// a, b, sym = block
+OP(BEQ,        "beq")
+OP(BNE,        "bne")
+// a, sym
+OP(BLEZ,       "blez")
+OP(BGTZ,       "bgtz")
+OP(BLTZ,       "bltz")
+OP(BGEZ,       "bgez")
+// sym: on FCC0
+OP(BC1T,       "bc1t",       scOp(OC_NONE, 1, 0))
+OP(BC1F,       "bc1f",       scOp(OC_NONE, 1, 0))
+// d, a, b; imm = 1 for single
+OP(FADD,       "add.fmt",    scOp(OC_FADD),     EF_F2)
+OP(FSUB,       "sub.fmt",    scOp(OC_FADD),     EF_F2,    1)
+OP(FMUL,       "mul.fmt",    scOp(OC_FMUL),     EF_F2,    2)
+OP(FDIV,       "div.fmt",    scOp(OC_FDIV),     EF_F2,    3)
+// d, a, b, c: a * b + c, a * b - c and their negations (MIPS IV); imm = single
+OP(FMADD,      "madd.fmt",   scOp(OC_FMUL))
+OP(FMSUB,      "msub.fmt",   scOp(OC_FMUL))
+OP(FNMADD,     "nmadd.fmt",  scOp(OC_FMUL))
+OP(FNMSUB,     "nmsub.fmt",  scOp(OC_FMUL))
+// d, a; imm = single
+OP(FNEG,       "neg.fmt",    scOp(OC_FADD),     EF_F1,    7)
+OP(FABS,       "abs.fmt",    scOp(OC_FADD),     EF_F1,    5)
+OP(FSQRT,      "sqrt.fmt",   scOp(OC_FDIV),     EF_F1,    4)
+// a, b; imm = c.cond code | single << 4
+OP(FCMP,       "c.cond.fmt", scOp(OC_FADD, 0, 1))
+// d, a, b: 0 or 1 by c.cond (imm as FCMP, invert << 5)
+OP(FSET,       "fset",       scOp(OC_FADD, 0, 1))
+// d, a; imm = to fmt | from fmt << 8 (FMT_*)
+OP(CVT,        "cvt",        scOp(OC_FADD),     0,        0,  OF_INV)
+// d (FPR), a; imm = from fmt | to 64-bit << 8
+OP(TRUNC,      "trunc",      scOp(OC_FADD))
+// d, a: moves between register files
+OP(MTC1,       "mtc1",       scOp(OC_ALU),      EF_MTC,   4,  OF_INV)
+OP(MFC1,       "mfc1",       scOp(OC_ALU),      EF_MFC)
+OP(DMTC1,      "dmtc1",      scOp(OC_ALU),      EF_MTC,   5,  OF_INV)
+OP(DMFC1,      "dmfc1",      scOp(OC_ALU),      EF_MFC,   1)
+// d, a, c, d: d = a if c != 0 (== 0), MIPS IV
+OP(MOVN,       "movn",       scOp(OC_ALU),      EF_R,     0x0b)
+OP(MOVZ,       "movz",       scOp(OC_ALU),      EF_R,     0x0a)
+// aux = arguments; -errno on errors
+OP(SYSCALL,    "syscall",    0,                 0,        0,  OF_IMP)
+// fixed A0=ptr, A1=val -> V0=old, clobbers V1; aux=size (4|8), imm=subOp (FENCE_OP: sync only)
+OP(ATOMIC_RMW, "atomic.rmw", 0,                 0,        0,  OF_IMP)
+// fixed A0=ptr, A1=exp (sign extended), A2=des -> V0=old, clobbers V1; aux=size
+OP(ATOMIC_CAS, "atomic.cas", 0,                 0,        0,  OF_IMP)
+// base, imm; aux = hint (MIPS IV: 0 load, 1 store)
+OP(PREF,       "pref")
+// MIPS32r2 / MIPS64r2 (--cpu +r2)
+// d, a, b: 32-bit GPR product (clobbers HI/LO)
+OP(MUL,        "mul",        scOp(OC_MUL),      0,        0,  OF_IMP)
+// d, a; aux = 1 for 32-bit clz on n64
+OP(CLZ,        "clz",        scOp(OC_ALU))
+// d, a, imm / b; the 32 forms are n64's word rotates
+OP(ROTR,       "rotr",       scOp(OC_SHIFT))
+OP(ROTRV,      "rotrv",      scOp(OC_SHIFT),    EF_RSH,   0x06 | 0x100 | 0x200)
+OP(ROTR32,     "rotr32",     scOp(OC_SHIFT))
+OP(ROTRV32,    "rotrv32",    scOp(OC_SHIFT),    EF_RSH,   0x06 | 0x200)
+// d, a
+OP(SEB,        "seb",        scOp(OC_ALU),      EF_SPEC3, 0x10u << 6 | 0x20)
+OP(SEH,        "seh",        scOp(OC_ALU),      EF_SPEC3, 0x18u << 6 | 0x20)
+OP(WSBH,       "wsbh",       scOp(OC_ALU),      EF_SPEC3, 0x02u << 6 | 0x20)
+OP(DSBH,       "dsbh",       scOp(OC_ALU),      EF_SPEC3, 0x02u << 6 | 0x24)
+OP(DSHD,       "dshd",       scOp(OC_ALU),      EF_SPEC3, 0x05u << 6 | 0x24)
+// d, a, imm = pos | size << 8 (n64; ext on o32)
+OP(DEXT,       "dext",       scOp(OC_ALU))
+// d, a, d, imm = pos | size << 8 (n64; ins on o32)
+OP(DINS,       "dins",       scOp(OC_ALU))
+// pseudo instructions
+OP(P_MV,       "move",       scOp(OC_ALU))
+OP(P_FMV,      "mov.d",      scOp(OC_FADD))
+OP(P_LA,       "la",         scOp(OC_ALU),      0,        0,  OF_INV)
+OP(P_LAF,      "laf",        scOp(OC_ALU),      0,        0,  OF_INV)
+OP(P_LAB,      "lab")
+OP(P_J,        "b")
+OP(P_JR,       "jr")
+OP(P_CALL,     "jal",        0,                 0,        0,  OF_IMP)
+OP(P_CALLR,    "jalr",       0,                 0,        0,  OF_IMP)
+// j to function sym: a sibling call (aux as P_CALL's)
+OP(P_TAIL,     "tail",       0,                 0,        0,  OF_IMP)
+OP(P_RET,      "ret",        0,                 0,        0,  OF_IMP)
+OP(P_ENTRY,    "entry",      0,                 0,        0,  OF_IMP)
+// a hazard's nop (or only CFI, imm 1: no code)
+OP(P_NOP,      "nop")
+
+#undef OP

@@ -1625,10 +1625,7 @@ void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf) {
   }
 }
 
-bool Target::applySched(const MInst& m, SchedInfo& s, const u16* tbl, u32 n, bool checkData) {
-  if (m.op >= n)
-    return false;
-  u16 e = tbl[m.op];
+bool Target::applySched(const MInst& m, SchedInfo& s, u16 e, bool checkData) {
   if (!e)
     return false;
   s.cls = (u8)(e & 31);

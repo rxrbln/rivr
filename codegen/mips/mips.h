@@ -25,116 +25,9 @@ enum Reg : u32 {
   F12 = 76,  // FPRs as their own class
 };
 
-// r[0] is the destination, r[1], r[2] the sources; on n64 the word
-// operations are the doubleword ones (addu is daddu, sll dsll, ...)
 enum Op : u16 {
-  ADDU,
-  SUBU,
-  AND,
-  OR,
-  XOR,
-  NOR,
-  SLT,
-  SLTU,
-  SLLV,
-  SRLV,
-  SRAV,  // d, a, b
-  ADDIU,
-  SLTI,
-  SLTIU,
-  ANDI,
-  ORI,
-  XORI,  // d, a, imm
-  SLL,
-  SRL,
-  SRA,    // d, a, imm (0 .. word bits - 1)
-  SLL32,  // d, a, imm: n64 32-bit sll, sign extending
-  LUI,    // d, imm
-  MULT,
-  MULTU,
-  DIV,
-  DIVU,  // HI, LO, a, b (n64: dmult, ...)
-  MFHI,
-  MFLO,  // d, HI or LO
-  LB,
-  LBU,
-  LH,
-  LHU,
-  LW,
-  LWU,
-  LD,  // d, base, imm
-  SB,
-  SH,
-  SW,
-  SD,  // base, val, imm
-  LWC1,
-  LDC1,
-  SWC1,
-  SDC1,  // FPR loads and stores, like the integer ones
-  LWXC1,
-  LDXC1,  // d, base, index (MIPS IV)
-  SWXC1,
-  SDXC1,  // base, val, index
-  BEQ,
-  BNE,  // a, b, sym = block
-  BLEZ,
-  BGTZ,
-  BLTZ,
-  BGEZ,  // a, sym
-  BC1T,
-  BC1F,  // sym: on FCC0
-  FADD,
-  FSUB,
-  FMUL,
-  FDIV,  // d, a, b; imm = 1 for single
-  FMADD,
-  FMSUB,
-  FNMADD,
-  FNMSUB,  // d, a, b, c: a * b + c, a * b - c and their negations (MIPS IV); imm = single
-  FNEG,
-  FABS,
-  FSQRT,  // d, a; imm = single
-  FCMP,   // a, b; imm = c.cond code | single << 4
-  FSET,   // d, a, b: 0 or 1 by c.cond (imm as FCMP, invert << 5)
-  CVT,    // d, a; imm = to fmt | from fmt << 8 (FMT_*)
-  TRUNC,  // d (FPR), a; imm = from fmt | to 64-bit << 8
-  MTC1,
-  MFC1,
-  DMTC1,
-  DMFC1,  // d, a: moves between register files
-  MOVN,
-  MOVZ,        // d, a, c, d: d = a if c != 0 (== 0), MIPS IV
-  SYSCALL,     // aux = arguments; -errno on errors
-  ATOMIC_RMW,  // fixed A0=ptr, A1=val -> V0=old, clobbers V1; aux=size (4|8), imm=subOp (FENCE_OP: sync only)
-  ATOMIC_CAS,  // fixed A0=ptr, A1=exp (sign extended), A2=des -> V0=old, clobbers V1; aux=size
-  PREF,        // base, imm; aux = hint (MIPS IV: 0 load, 1 store)
-  // MIPS32r2 / MIPS64r2 (--cpu +r2)
-  MUL,  // d, a, b: 32-bit GPR product (clobbers HI/LO)
-  CLZ,  // d, a; aux = 1 for 32-bit clz on n64
-  ROTR,
-  ROTRV,
-  ROTR32,
-  ROTRV32,  // d, a, imm / b; the 32 forms are n64's word rotates
-  SEB,
-  SEH,
-  WSBH,
-  DSBH,
-  DSHD,  // d, a
-  DEXT,  // d, a, imm = pos | size << 8 (n64; ext on o32)
-  DINS,  // d, a, d, imm = pos | size << 8 (n64; ins on o32)
-  P_MV,
-  P_FMV,
-  P_LA,
-  P_LAF,
-  P_LAB,
-  P_J,
-  P_JR,
-  P_CALL,
-  P_CALLR,
-  P_TAIL,  // j to function sym: a sibling call (aux as P_CALL's)
-  P_RET,
-  P_ENTRY,
-  P_NOP,  // a hazard's nop (or only CFI, imm 1: no code)
+#define OP(op, ...) op,
+#include "codegen/mips/ops.def"
   OP_COUNT
 };
 
@@ -181,22 +74,7 @@ struct MIPS : Target {
   bool remat(const MInst& m) override {
     return m.nd == 1 && ((m.nu == 1 && m.r[1] == ZERO && (m.op == ADDIU || m.op == ORI)) || (m.op == LUI && m.nu == 0));
   }
-  // li sequences, addresses, float constants (aux 1: a load from the pool)
-  bool invariant(const MInst& m) override {
-    switch (m.op) {
-    case ADDIU:
-    case ORI:
-    case LUI:
-    case SLL:
-    case P_LA:
-    case P_LAF:
-    case MTC1:
-    case DMTC1:
-    case CVT: return true;
-    case LDC1: return m.aux == 1;
-    default: return false;
-    }
-  }
+  bool invariant(const MInst& m) override;
   // P_LA, P_LAF: lui, addiu (n64 lui, then daddiu and dsll by 16 twice and
   // daddiu); pic lui, addiu, addu from the function's address
   u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? (m.nu ? 3 : w64 ? 6

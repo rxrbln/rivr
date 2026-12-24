@@ -9736,6 +9736,7 @@ fn isize main() {
 | `codegen/isel.*`, `codegen/emit.*` | Shared instruction selection (address modes, memory operands) and emission drivers, printer |
 | `codegen/modsched.h` | Iterative modulo scheduling core of the software pipeliners (IA-64, i860) |
 | `codegen/delay.cc` | Delay slot filling for targets with delayed transfers (MIPS, SPARC, i860): from before, the target and the fall-through, with liveness and hazards |
+| `codegen/ARCH/ops.def` | The opcodes of a backend, one line each: name, scheduling class, encoding format and word, flags. The preprocessor expands the list to the enum, the printed names and the table of `OpRow` (`codegen/target.h`) that the scheduler's entry, the regular encodings and the classifiers read; opcodes with cases of their own leave their columns out. So far: mips |
 | `codegen/riscv/` | RISC-V instruction selection, frame layout, encoding |
 | `codegen/arm/` | ARM (AArch64) instruction selection, frame layout, encoding |
 | `codegen/x86/` | x86 (x86-64) instruction selection, frame layout, encoding |
