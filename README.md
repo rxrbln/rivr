@@ -726,6 +726,7 @@ See [HISTORY.md](HISTORY.md) for detailed per-target benchmarks across x86-64, i
     multiplication and SHA-2 sigma instructions when the kernel advertises vector crypto.
   - krnl x86-64 and arm64 read the common AES, polynomial multiply and SHA features from
     the read-only vDSO page. AES key expansion uses the portable implementation.
+  - The portable AES (bitsliced) and GHASH are constant-time: no secret table index or branch.
 - `lib/` — standard library (`std.*`), per-target Linux syscall layers (`sys/`) and C headers (`c/`)
 - `tests/` — compiler/runtime/IR/scheduler/error test suites, benchmark harnesses (`tests/bench/`), and 131 Unix tool ports (`tests/tools/`)
 

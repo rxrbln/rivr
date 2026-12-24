@@ -276,16 +276,17 @@ fn ctr_inc(*u8 iv) {
 }
 
 fn aes_ctr_crypt(*CipherState cs, *u8 buf, isize len) {
-    [AES_BLOCK_SIZE]u8 ks;
+    [8 * AES_BLOCK_SIZE]u8 ks;
     defer wipe_bytes(&ks[0], sizeof(ks));
-    isize off = 0;
-    while off < len {
-        cs.aes.encrypt_block(&cs.iv[0], &ks[0]);
-        ctr_inc(&cs.iv[0]);
-        isize take = min(len - off, AES_BLOCK_SIZE);
+    for (isize off = 0; off < len; off += sizeof(ks)) {
+        isize take = min(len - off, sizeof(ks)), n = (take + AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE;
+        for (isize i = 0; i < n; i += 1) {
+            mem_copy(&ks[i * AES_BLOCK_SIZE], &cs.iv[0], AES_BLOCK_SIZE);
+            ctr_inc(&cs.iv[0]);
+        }
+        cs.aes.encrypt_blocks(&ks[0], &ks[0], n);
         for (isize i = 0; i < take; i += 1)
             buf[off + i] ^= ks[i];
-        off += take;
     }
 }
 

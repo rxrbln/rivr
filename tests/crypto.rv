@@ -61,6 +61,18 @@ fn main() {
     aes.encrypt_block(&buf[1], &buf[1]);
     printf("aes_inplace=%d\n", ct_eq(&buf[1], &aes_ct[0], 16) as i64);
 
+    // Several blocks at once: ECB-AES128 (NIST SP 800-38A F.1.1), one of them twice
+    [80]u8 ecb = [
+        0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17,
+        0x2a, 0xae, 0x2d, 0x8a, 0x57, 0x1e, 0x03, 0xac, 0x9c, 0x9e, 0xb7, 0x6f, 0xac, 0x45, 0xaf,
+        0x8e, 0x51, 0x30, 0xc8, 0x1c, 0x46, 0xa3, 0x5c, 0xe4, 0x11, 0xe5, 0xfb, 0xc1, 0x19, 0x1a,
+        0x0a, 0x52, 0xef, 0xf6, 0x9f, 0x24, 0x45, 0xdf, 0x4f, 0x9b, 0x17, 0xad, 0x2b, 0x41, 0x7b,
+        0xe6, 0x6c, 0x37, 0x10, 0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e,
+        0x11, 0x73, 0x93, 0x17, 0x2a,
+    ];
+    aes.encrypt_blocks(&ecb[0], &ecb[0], sizeof(ecb) / AES_BLOCK_SIZE);
+    print_hex(&ecb[0], sizeof(ecb));
+
     // 5. AES-128-GCM (NIST SP 800-38D Test Case 4)
     [16]u8 gcm_key = [
         0xfe, 0xff, 0xe9, 0x92, 0x86, 0x65, 0x73, 0x1c, 0x6d, 0x6a, 0x8f, 0x94, 0x67, 0x30, 0x83,
@@ -95,6 +107,21 @@ fn main() {
         &gcm_ct[0], sizeof(gcm_ct), &gcm_tag[0], &gcm_dec[0]);
     printf("gcm_open=%d gcm_pt=%d bad_ct=%d bad_tag=%d\n", ok_open as i64, ok_pt as i64,
         bad_ct as i64, bad_tag as i64);
+
+    // Keys, lengths and texts that follow from each other: instructions and
+    // portable code give the same digest
+    [200]u8 chain;
+    mem_set(&chain[0], 0, sizeof(chain));
+    st.init();
+    for (isize i = 0; i < 40; i += 1) {
+        isize len = i * 5;
+        aes128_gcm_seal(&chain[i], &chain[i + 16], &chain[i + 32], i, &chain[0], len, &chain[0],
+            &gcm_tag[0]);
+        mem_copy(&chain[i + 7], &gcm_tag[0], sizeof(gcm_tag));
+        st.update(&chain[0], sizeof(chain));
+    }
+    st.finish(&dig[0]);
+    print_hex(&dig[0], sizeof(dig));
 
     // 6. NIST P-256 ECDH (RFC 5903 section 8.1)
     [P256_SIZE]u8 da = [

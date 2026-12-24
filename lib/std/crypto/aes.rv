@@ -1,5 +1,5 @@
 // rivr - std.crypto.aes: AES-128 (FIPS 197) and AES-128-GCM (NIST SP 800-38D);
-// Portable rounds with runtime dispatch to target-specific AES instructions.
+// constant-time portable code with runtime dispatch to target-specific AES instructions.
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -21,116 +21,213 @@ fn zero_bytes(*u8 dst, isize n) {
         dst[i] = 0;
 }
 
-const [256]u8 AES_SBOX = [
-    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
-    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
-    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
-    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
-    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
-    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
-    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
-    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
-    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
-    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
-    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
-    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
-    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
-    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
-    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
-    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
-];
+const isize AES_ROUNDS = 10;
+const [AES_ROUNDS]u8 AES_RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
 
-const [10]u8 AES_RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+// Bitsliced state (Käsper and Schwabe, CHES 2009): plane p holds bit p of every byte of
+// AES_BATCH blocks; its four lanes are the rows, columns within a lane, blocks within a column.
+const isize AES_BATCH = sizeof(usize) / 2;
+const usize LANE = sizeof(usize) * 2;
+const usize LANES = ~0 / ((1 << LANE) - 1);
 
-fn u8 xtime(u8 x) return (x << 1) ^ (if ((x & 0x80) != 0) 0x1b else 0);
+inline fn usize byte_pos(isize row, isize col, isize block) {
+    row as usize * LANE + (col & 3) as usize * AES_BATCH as usize + block as usize
+}
+
+inline fn swap_bits(*usize a, *usize b, usize mask, usize n) {
+    usize t = (*a >> n ^ *b) & mask;
+    *b ^= t;
+    *a ^= t << n;
+}
+
+// words of whole bytes to bit planes and back
+fn transpose(*usize q) {
+    for (isize i = 0; i < 8; i += 2)
+        swap_bits(&q[i], &q[i + 1], ~0 / 3, 1);
+    for (isize i = 0; i < 4; i += 1)
+        swap_bits(&q[i + (i & 2)], &q[i + (i & 2) + 2], ~0 / 5, 2);
+    for (isize i = 0; i < 4; i += 1)
+        swap_bits(&q[i], &q[i + 4], ~0 / 17, 4);
+}
+
+// n blocks with row r rotated right by skip * r columns
+fn load_planes(*usize q, *u8 src, isize n, isize skip) {
+    for (isize i = 0; i < 8; i += 1)
+        q[i] = 0;
+    for (isize b = 0; b < n; b += 1) {
+        for (isize i = 0; i < AES_BLOCK_SIZE; i += 1) {
+            isize row = i & 3;
+            usize pos = byte_pos(row, (i >> 2) + skip * row, b);
+            q[pos as isize & 7] |= src[b * AES_BLOCK_SIZE + i] as usize << (pos & ~7);
+        }
+    }
+    transpose(q);
+}
+
+fn store_planes(*usize q, *u8 dst, isize n, isize skip) {
+    transpose(q);
+    for (isize b = 0; b < n; b += 1) {
+        for (isize i = 0; i < AES_BLOCK_SIZE; i += 1) {
+            isize row = i & 3;
+            usize pos = byte_pos(row, (i >> 2) + skip * row, b);
+            dst[b * AES_BLOCK_SIZE + i] = (q[pos as isize & 7] >> (pos & ~7)) as u8;
+        }
+    }
+}
+
+// The S-box circuit of Boyar and Peralta (SEC 2012) without its four final inversions:
+// the result is S(x) ^ 0x63, the round keys carry the constant.
+fn sub_planes(*usize q) {
+    usize x0 = q[7], x1 = q[6], x2 = q[5], x3 = q[4], x4 = q[3], x5 = q[2], x6 = q[1], x7 = q[0];
+    usize y14 = x3 ^ x5, y13 = x0 ^ x6, y9 = x0 ^ x3, y8 = x0 ^ x5, t0 = x1 ^ x2;
+    usize y1 = t0 ^ x7, y4 = y1 ^ x3, y12 = y13 ^ y14, y2 = y1 ^ x0, y5 = y1 ^ x6;
+    usize y3 = y5 ^ y8, t1 = x4 ^ y12, y15 = t1 ^ x5, y20 = t1 ^ x1, y6 = y15 ^ x7;
+    usize y10 = y15 ^ t0, y11 = y20 ^ y9, y7 = x7 ^ y11, y17 = y10 ^ y11, y19 = y10 ^ y8;
+    usize y16 = t0 ^ y11, y21 = y13 ^ y16, y18 = x0 ^ y16;
+
+    // inversion in GF(2^8) over GF(2^4)
+    usize t2 = y12 & y15, t4 = y3 & y6 ^ t2, t6 = y4 & x7 ^ t2, t7 = y13 & y16;
+    usize t9 = y5 & y1 ^ t7, t11 = y2 & y7 ^ t7, t12 = y9 & y11, t14 = y14 & y17 ^ t12;
+    usize t16 = y8 & y10 ^ t12, t21 = t4 ^ t14 ^ y20, t22 = t6 ^ t16 ^ y19;
+    usize t23 = t9 ^ t14 ^ y21, t24 = t11 ^ t16 ^ y18, t25 = t21 ^ t22, t26 = t21 & t23;
+    usize t27 = t24 ^ t26, t29 = t25 & t27 ^ t22, t33 = (t22 ^ t26) & (t23 ^ t24) ^ t24;
+    usize t36 = t24 & (t27 ^ t33), t37 = t36 ^ t23 ^ t33, t40 = t25 ^ t29 & (t27 ^ t36);
+    usize t41 = t40 ^ t37, t42 = t29 ^ t33, t43 = t29 ^ t40, t44 = t33 ^ t37, t45 = t42 ^ t41;
+
+    usize z0 = t44 & y15, z1 = t37 & y6, z2 = t33 & x7, z3 = t43 & y16, z4 = t40 & y1;
+    usize z5 = t29 & y7, z6 = t42 & y11, z7 = t45 & y17, z8 = t41 & y10, z9 = t44 & y12;
+    usize z10 = t37 & y3, z11 = t33 & y4, z12 = t43 & y13, z13 = t40 & y5, z14 = t29 & y2;
+    usize z15 = t42 & y9, z16 = t45 & y14, z17 = t41 & y8;
+
+    usize t46 = z15 ^ z16, t48 = z5 ^ z13, t53 = z0 ^ z3, t54 = z6 ^ z7;
+    usize t57 = z2 ^ z12 ^ t53, t58 = z4 ^ t46, t59 = z3 ^ t54, t62 = z7 ^ z8 ^ t58;
+    usize t63 = z9 ^ z10 ^ t58, t64 = z4 ^ t59, t65 = z14 ^ t57 ^ t62, t66 = z1 ^ t63;
+    usize s3 = t53 ^ t66;
+    q[7] = t59 ^ t63;
+    q[6] = t64 ^ s3;
+    q[5] = z16 ^ z17 ^ t64 ^ t65;
+    q[4] = s3;
+    q[3] = z2 ^ z5 ^ t66;
+    q[2] = z10 ^ z11 ^ t65;
+    q[1] = z12 ^ t48 ^ t62;
+    q[0] = t48 ^ t46 ^ t57;
+}
 
 fn u32 sub_word(u32 w) {
-    AES_SBOX[w >> 24] as u32 << 24 | AES_SBOX[(w >> 16) & 0xff] as u32 << 16 |
-        AES_SBOX[(w >> 8) & 0xff] as u32 << 8 | AES_SBOX[w & 0xff] as u32
+    [8]usize q;
+    for (isize i = 0; i < 8; i += 1)
+        q[i] = if (i < 4) (w >> i as u32 * 8) as usize & 0xff else 0;
+    transpose(&q[0]);
+    sub_planes(&q[0]);
+    transpose(&q[0]);
+    w = q[0] as u32 | q[1] as u32 << 8 | q[2] as u32 << 16 | q[3] as u32 << 24;
+    wipe_bytes(&q[0] as *u8, sizeof(q));
+    w ^ 0x63636363
+}
+
+// Every lane rotated right by n columns.
+inline fn usize turn(usize x, usize n) {
+    usize s = n * AES_BATCH as usize, low = LANES * ((1 << LANE - s) - 1);
+    if (n == 0) x else x >> s & low | x << LANE - s & ~low
+}
+
+// MixColumns on a state whose last skip ShiftRows are left out (Adomnicai and Peyrin,
+// "Fixslicing AES-like Ciphers", 2021): the next row is also skip columns further.
+inline fn mix_planes(*usize q, *usize key, usize skip) {
+    usize carry = 0;
+    [8]usize a, t;
+    for (isize i = 0; i < 8; i += 1) {
+        a[i] = turn(q[i] >>> LANE, skip);
+        t[i] = q[i] ^ a[i];
+    }
+    for (isize i = 0; i < 8; i += 1) {
+        usize fold = if (0x1b >> i & 1 != 0) t[7] else 0;
+        q[i] = carry ^ fold ^ a[i] ^ turn(t[i] >>> LANE * 2, skip * 2 & 3) ^ key[i];
+        carry = t[i];
+    }
 }
 
 pub struct Aes128 {
-    [44]u32 rk;
+    // bit planes, or for the hardware the plain round keys from the start on
+    [AES_ROUNDS + 1][8]usize rk;
     bool hardware;
 
     ~Aes128() {
-        wipe_bytes(&rk[0] as *u8, sizeof(rk));
+        wipe_bytes(&rk[0][0] as *u8, sizeof(rk));
     }
 
     fn init(*u8 key) {
-        for (isize i = 0; i < 4; i += 1)
-            rk[i] = load_be32(&key[i * 4]);
-        for (isize i = 4; i < countof(rk); i += 1) {
-            u32 t = rk[i - 1];
-            if ((i & 3) == 0)
-                t = sub_word(t <<< 8) ^ (AES_RCON[i / 4 - 1] as u32 << 24);
-            rk[i] = rk[i - 4] ^ t;
-        }
+        [AES_BLOCK_SIZE]u8 k;
+        copy_bytes(&k[0], key, AES_BLOCK_SIZE);
         hardware = aes_available();
-        if hardware {
-            // The vector rounds consume key bytes in AES order.
-            for (isize i = 0; i < countof(rk); i += 1)
-                rk[i] = to_be32(rk[i]);
+        for (isize r = 0; r <= AES_ROUNDS; r += 1) {
+            if r > 0 {
+                u32 t = sub_word(load_le32(&k[12]) >>> 8) ^ AES_RCON[r - 1] as u32;
+                for (isize i = 0; i < AES_BLOCK_SIZE; i += 4) {
+                    t ^= load_le32(&k[i]);
+                    store_le32(&k[i], t);
+                }
+            }
+            if hardware {
+                copy_bytes(&(&rk[0][0] as *u8)[r * AES_BLOCK_SIZE], &k[0], AES_BLOCK_SIZE);
+                continue;
+            }
+            load_planes(&rk[r][0], &k[0], 1, r);
+            for (isize i = 0; i < 8; i += 1) {
+                usize x = rk[r][i];
+                rk[r][i] = (x << AES_BATCH as usize) - x;  // the same key for each block
+                if (r > 0 && 0x63 >> i & 1 != 0)
+                    rk[r][i] ^= ~0;
+            }
+        }
+        wipe_bytes(&k[0], sizeof(k));
+    }
+
+    // up to AES_BATCH blocks
+    fn encrypt_planes(*u8 src, *u8 dst, isize n) {
+        [8]usize q;
+        load_planes(&q[0], src, n, 0);
+        for (isize i = 0; i < 8; i += 1)
+            q[i] ^= rk[0][i];
+        for (isize r = 1; r < AES_ROUNDS; r += 1) {
+            sub_planes(&q[0]);
+            switch r & 3 {
+            case 0:
+                mix_planes(&q[0], &rk[r][0], 0);
+            case 1:
+                mix_planes(&q[0], &rk[r][0], 1);
+            case 2:
+                mix_planes(&q[0], &rk[r][0], 2);
+            default:
+                mix_planes(&q[0], &rk[r][0], 3);
+            }
+        }
+        sub_planes(&q[0]);
+        for (isize i = 0; i < 8; i += 1)
+            q[i] ^= rk[AES_ROUNDS][i];
+        store_planes(&q[0], dst, n, AES_ROUNDS);
+        wipe_bytes(&q[0] as *u8, sizeof(q));
+    }
+
+    // n independent blocks (ECB), also in place: the counter modes' key stream
+    fn encrypt_blocks(*u8 src, *u8 dst, isize n) {
+        *u8 keys = &rk[0][0] as *u8;
+        isize done = 0;
+        while done < n {
+            isize step = if (hardware) 1 else min(n - done, AES_BATCH);
+            *u8 s = &src[done * AES_BLOCK_SIZE], d = &dst[done * AES_BLOCK_SIZE];
+            if (!hardware)
+                encrypt_planes(s, d, step);
+            else if (n - done >= 2 && aes_encrypt_pair_hw(keys, s, d))
+                step = 2;
+            else
+                aes_encrypt_hw(keys, s, d);
+            done += step;
         }
     }
 
     fn encrypt_block(*u8 src, *u8 dst) {
-        if hardware {
-            aes_encrypt_hw(&rk[0] as *u8, src, dst);
-            return;
-        }
-        [AES_BLOCK_SIZE]u8 s;
-        copy_bytes(&s[0], src, AES_BLOCK_SIZE);
-        for (isize c = 0; c < 4; c += 1) {
-            u32 k = rk[c];
-            s[c * 4] ^= (k >> 24) as u8;
-            s[c * 4 + 1] ^= (k >> 16) as u8;
-            s[c * 4 + 2] ^= (k >> 8) as u8;
-            s[c * 4 + 3] ^= k as u8;
-        }
-        for (isize r = 1; r <= 10; r += 1) {
-            for (isize i = 0; i < AES_BLOCK_SIZE; i += 1)
-                s[i] = AES_SBOX[s[i]];
-            // ShiftRows
-            u8 t = s[1];
-            s[1] = s[5];
-            s[5] = s[9];
-            s[9] = s[13];
-            s[13] = t;
-            t = s[2];
-            s[2] = s[10];
-            s[10] = t;
-            t = s[6];
-            s[6] = s[14];
-            s[14] = t;
-            t = s[15];
-            s[15] = s[11];
-            s[11] = s[7];
-            s[7] = s[3];
-            s[3] = t;
-            // MixColumns (rounds 1..9)
-            if r < 10 {
-                for (isize c = 0; c < 4; c += 1) {
-                    isize j = c * 4;
-                    u8 a0 = s[j], a1 = s[j + 1], a2 = s[j + 2], a3 = s[j + 3];
-                    u8 xr = a0 ^ a1 ^ a2 ^ a3;
-                    s[j] ^= xr ^ xtime(a0 ^ a1);
-                    s[j + 1] ^= xr ^ xtime(a1 ^ a2);
-                    s[j + 2] ^= xr ^ xtime(a2 ^ a3);
-                    s[j + 3] ^= xr ^ xtime(a3 ^ a0);
-                }
-            }
-            // AddRoundKey
-            for (isize c = 0; c < 4; c += 1) {
-                u32 k = rk[r * 4 + c];
-                s[c * 4] ^= (k >> 24) as u8;
-                s[c * 4 + 1] ^= (k >> 16) as u8;
-                s[c * 4 + 2] ^= (k >> 8) as u8;
-                s[c * 4 + 3] ^= k as u8;
-            }
-        }
-        copy_bytes(dst, &s[0], AES_BLOCK_SIZE);
-        wipe_bytes(&s[0], sizeof(s));
+        encrypt_blocks(src, dst, 1);
     }
 }
 
@@ -139,12 +236,6 @@ pub fn aes128_encrypt_block(*u8 key, *u8 src, *u8 dst) {
     aes.init(key);
     aes.encrypt_block(src, dst);
 }
-
-// GF(2^128) 4-bit shift reduction table (Shoup / McGrew & Viega 2004, section 4.1)
-const [16]u16 GHASH_R = [
-    0x0000, 0x1c20, 0x3840, 0x2460, 0x7080, 0x6ca0, 0x48c0, 0x54e0,
-    0xe100, 0xfd20, 0xd940, 0xc560, 0x9180, 0x8da0, 0xa9c0, 0xb5e0,
-];
 
 const u64 GCM_MAX_DATA = 0xfffffffe0;        // (2^32 - 2) * 16 bytes (SP 800-38D 5.2.1.1)
 const u64 GCM_MAX_AAD = 0x1fffffffffffffff;  // (2^64 - 1) / 8 bytes
@@ -155,44 +246,49 @@ fn bool gcm_lens_ok(isize aad_len, isize data_len) {
 }
 
 fn gcm_gctr(*Aes128 aes, *u8 icb, *u8 src, *u8 dst, isize len) {
-    [32]u8 cb, ks;
-    copy_bytes(&cb[0], icb, AES_BLOCK_SIZE);
-    isize off = 0;
-    if aes.hardware && len >= 32 {
-        copy_bytes(&cb[16], icb, 12);
-        while len - off >= 32 {
-            u32 ctr = load_be32(&cb[12]);
-            store_be32(&cb[28], ctr + 1);
-            if (!aes_encrypt_pair_hw(&aes.rk[0] as *u8, &cb[0], &ks[0]))
-                break;
-            for (isize i = 0; i < 32; i += 1)
-                dst[off + i] = src[off + i] ^ ks[i];
-            store_be32(&cb[12], ctr + 2);
-            off += 32;
+    [8 * AES_BLOCK_SIZE]u8 ks;
+    u32 ctr = load_be32(&icb[GCM_IV_SIZE]);
+    for (isize off = 0; off < len; off += sizeof(ks)) {
+        isize take = min(len - off, sizeof(ks)), n = (take + AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE;
+        for (isize i = 0; i < n; i += 1) {
+            copy_bytes(&ks[i * AES_BLOCK_SIZE], icb, GCM_IV_SIZE);
+            store_be32(&ks[i * AES_BLOCK_SIZE + GCM_IV_SIZE], ctr);
+            ctr += 1;
         }
-    }
-    while off < len {
-        aes.encrypt_block(&cb[0], &ks[0]);
-        isize left = len - off, take = if (left < AES_BLOCK_SIZE) left else AES_BLOCK_SIZE;
+        aes.encrypt_blocks(&ks[0], &ks[0], n);
         for (isize i = 0; i < take; i += 1)
             dst[off + i] = src[off + i] ^ ks[i];
-        u32 ctr = load_be32(&cb[12]) + 1;
-        store_be32(&cb[12], ctr);
-        off += take;
     }
-    wipe_bytes(&cb[0], sizeof(cb));
     wipe_bytes(&ks[0], sizeof(ks));
+}
+
+// Carry-less 32 x 32 bit product by integer multiplication with holes: with one bit in four
+// at most eight ones add up in a column and stay below the next one.
+inline fn u64 clmul32(u32 x, u32 y) {
+    const u32 M = ~0 / 15;
+    const u64 W = ~0 / 15;
+    u64 x0 = (x & M) as u64, x1 = (x & M << 1) as u64;
+    u64 x2 = (x & M << 2) as u64, x3 = (x & M << 3) as u64;
+    u64 y0 = (y & M) as u64, y1 = (y & M << 1) as u64;
+    u64 y2 = (y & M << 2) as u64, y3 = (y & M << 3) as u64;
+    (x0 * y0 ^ x1 * y3 ^ x2 * y2 ^ x3 * y1) & W | (x0 * y1 ^ x1 * y0 ^ x2 * y3 ^ x3 * y2) & W << 1 |
+        (x0 * y2 ^ x1 * y1 ^ x2 * y0 ^ x3 * y3) & W << 2 |
+        (x0 * y3 ^ x1 * y2 ^ x2 * y1 ^ x3 * y0) & W << 3
+}
+
+// 64 x 64 bits by Karatsuba's three products, the low half first
+fn u64, u64 clmul64(u64 x, u64 y) {
+    u32 xl = x as u32, xh = (x >> 32) as u32, yl = y as u32, yh = (y >> 32) as u32;
+    u64 lo = clmul32(xl, yl), hi = clmul32(xh, yh), mid = clmul32(xl ^ xh, yl ^ yh) ^ lo ^ hi;
+    return lo ^ mid << 32, hi ^ mid >> 32;
 }
 
 pub struct Aes128Gcm {
     Aes128 aes;
     [AES_BLOCK_SIZE]u8 h;
-    [16]u64 h_hi, h_lo;
 
     ~Aes128Gcm() {
         wipe_bytes(&h[0], sizeof(h));
-        wipe_bytes(&h_hi[0] as *u8, sizeof(h_hi));
-        wipe_bytes(&h_lo[0] as *u8, sizeof(h_lo));
     }
 
     fn init(*u8 key) {
@@ -200,46 +296,28 @@ pub struct Aes128Gcm {
         [AES_BLOCK_SIZE]u8 zero;
         zero_bytes(&zero[0], AES_BLOCK_SIZE);
         aes.encrypt_block(&zero[0], &h[0]);
-
-        // 4-bit Shoup table: h[8] = H, h[4] = H*x, h[2] = H*x^2, h[1] = H*x^3
-        h_hi[0] = 0;
-        h_lo[0] = 0;
-        h_hi[8] = load_be64(&h[0]);
-        h_lo[8] = load_be64(&h[8]);
-        for (isize i = 4; i >= 1; i >>= 1) {
-            u64 hi = h_hi[i * 2], lo = h_lo[i * 2], lsb = lo & 1;
-            h_lo[i] = lo >> 1 | hi << 63;
-            h_hi[i] = hi >> 1 ^ ((0 - lsb) & (0xe1 as u64 << 56));
-        }
-        for (isize i = 2; i < countof(h_hi); i <<= 1) {
-            for (isize j = 1; j < i; j += 1) {
-                h_hi[i + j] = h_hi[i] ^ h_hi[j];
-                h_lo[i + j] = h_lo[i] ^ h_lo[j];
-            }
-        }
     }
 
-    // multiplication in GF(2^128) for GHASH (NIST SP 800-38D section 6.3), 4 bits per step
-    fn ghash_mul(*u8 x, *u8 out) {
-        u64 zh = 0, zl = 0;
-        for (isize i = 15; i >= 0; i -= 1) {
-            u8 b = x[i];
-            isize lo = (b & 0xf) as isize, hi = (b >> 4) as isize;
-
-            u64 rem = zl & 0xf;
-            zl = zl >> 4 | zh << 60;
-            zh = zh >> 4 ^ (GHASH_R[rem as isize] as u64 << 48);
-            zh ^= h_hi[lo];
-            zl ^= h_lo[lo];
-
-            rem = zl & 0xf;
-            zl = zl >> 4 | zh << 60;
-            zh = zh >> 4 ^ (GHASH_R[rem as isize] as u64 << 48);
-            zh ^= h_hi[hi];
-            zl ^= h_lo[hi];
-        }
-        store_be64(out, zh);
-        store_be64(&out[8], zl);
+    // y = y * H in GF(2^128) (NIST SP 800-38D section 6.3), its bits in reversed order:
+    // the 255-bit product moves up by one, then its low half folds into the high one.
+    fn ghash_mul(*u8 y) {
+        u64 yh = load_be64(y), yl = load_be64(&y[8]), hh = load_be64(&h[0]), hl = load_be64(&h[8]);
+        u64 z0, z1 = clmul64(yl, hl);
+        u64 z2, z3 = clmul64(yh, hh);
+        u64 m0, m1 = clmul64(yl ^ yh, hl ^ hh);
+        m0 ^= z0 ^ z2;
+        m1 ^= z1 ^ z3;
+        z1 ^= m0;
+        z2 ^= m1;
+        z3 = z3 << 1 | z2 >> 63;
+        z2 = z2 << 1 | z1 >> 63;
+        z1 = z1 << 1 | z0 >> 63;
+        z0 <<= 1;
+        z1 ^= z0 << 63 ^ z0 << 62 ^ z0 << 57;
+        z2 ^= z0 ^ z0 >> 1 ^ z0 >> 2 ^ z0 >> 7 ^ z1 << 63 ^ z1 << 62 ^ z1 << 57;
+        z3 ^= z1 ^ z1 >> 1 ^ z1 >> 2 ^ z1 >> 7;
+        store_be64(y, z3);
+        store_be64(&y[8], z2);
     }
 
     fn ghash_update(*u8 y, *u8 data, isize len) {
@@ -249,7 +327,7 @@ pub struct Aes128Gcm {
             for (isize i = 0; i < take; i += 1)
                 y[i] ^= data[off + i];
             if (!ghash_hw(y, &h[0]))
-                ghash_mul(y, y);
+                ghash_mul(y);
             off += take;
         }
     }

@@ -8020,6 +8020,25 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   multi-user `FNeg` FMA folding (`arm64` `lu_factor` 4x `fmls`), folded
   `LtS/LeS(Sub(a,b), 0)` for non-overflowing narrow ints (CoreMark mergesort),
   and emitted `VZERO` for x86-64 `fconst(0.0)`.
+- Constant-time portable AES-128-GCM (`lib/std/crypto/aes.rv`, 2026-12-24):
+  the path of CPUs without AES instructions read an S-box and 4-bit GHASH
+  tables at secret indices, which the data cache shows to others.
+  - AES is bitsliced (Käsper and Schwabe, CHES 2009) in eight `usize`
+    planes: four blocks at once on 64-bit targets, two on 32-bit ones,
+    with the S-box circuit of Boyar and Peralta (SEC 2012, 113 gates and
+    four inversions, which the round keys carry), also for the key
+    schedule. ShiftRows is left out and MixColumns adapted per round
+    (Adomnicai and Peyrin, "Fixslicing AES-like Ciphers", 2021). Counter
+    modes encrypt several blocks per call (`Aes128.encrypt_blocks`).
+  - GHASH multiplies integers with holes (every fourth bit, so that no
+    carry reaches the next one), 32 x 32 bits at a time, Karatsuba above.
+  - Seal of 16 KB, `-O2`, the portable path forced, ns per byte before and
+    after: x86-64 14.1 / 6.3 (GHASH alone 2.8 / 1.9), i386 28.2 / 12.1
+    (3.3 / 4.0), `ppc` under qemu 64.0 / 28.1 (7.3 / 8.3). A new key costs
+    0.78 us instead of 0.22, with AES instructions 0.37 instead of 0.06.
+  - Limit: both GHASH and P-256 rely on multiplications that take the same
+    time for every operand; CPUs whose multiplier ends early (PowerPC 603)
+    still show the operands' magnitude.
 - Hardware benchmark logs (final state):
   - **Qualcomm Oryon (Snapdragon X Elite, `arm64`, `PIN=0`, `rivr -O2` vs `gcc 16.1.0`)**:
     SHA-256 391.0 MB/s (1.92x, up from 348.0), Dhrystone 116,889 DMIPS (2.00x),
