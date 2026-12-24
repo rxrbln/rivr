@@ -3860,6 +3860,14 @@ Working end to end on all targets:
   0.2% smaller), `luaV_execute` 3782 million against GCC 16's 3835; bzip2
   and zstd unchanged, as the benchmark kernels on AArch64 and PowerPC
   (`tests/opt/stepahead.rv`).
+  Tried and dropped: reads of a loop's phi p after its step `u = p + c`
+  taken from u (`d - c`, after the loop `u - c`), so p ends at the step and
+  the back edge has no copy (`p--; while (p[-1] || .. || p[-4]) p--`: one
+  copy per iteration on x86-64 and RISC-V, two on AArch64, none then). It
+  fires in 60 loops of SQLite, but no benchmark kernel, and Lua, SQLite,
+  bzip2, zstd and PCRE2 execute as many instructions as before (static
+  machine instructions x86-64 -162 of 428,234, AArch64 -85 of 326,709) for
+  130 lines and 3.2 KB of compiler text.
 - Global addresses (AArch64, RISC-V 64; `ISel::dataStretch`, the
   backends state `dataFold` and `dataNear`): an access at a global plus a
   constant takes the low part of the address as its offset (`MF_DATA`):
