@@ -1328,6 +1328,25 @@ together; `.text` in bytes of the shared programs, gcc and rivr):
 With `shrd`/`shld` for 64-bit shifts whose inverse count is hoisted or
 shared: zstd `-3` 246.3 (+12.0%), zstd's `.text` 903813.
 
+The final state of this work (9aca45d71, 2026-12-24: the above and a cycle
+without an exit test no longer counted as a loop of 8.33 rounds; SQLite
+11829.4, +3.3%) on the Pentium Gold 8505's P-core, one run each, against
+gcc 16.1.0 `-m32 -march=i486 -mtune=generic -O2` and the numbers of the
+table further above (Lua's shared programs on the Ryzen 9 9950X3D under
+other load, as before):
+
+| i386, cycles | gcc, static | rivr | | before | gcc, shared | rivr | | before | instructions, shared |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| bzip2 `-9` | 847M | 890M | +5.1% | +4.8% | 848M | 901M | +6.2% | +5.0% | -1.8% |
+| Lua 5.5.1 | 4050M | 4027M | -0.6% | +5.0% | 3465M (Ryzen) | 3711M | +7.1% | +10.7% | -7.1% |
+| PCRE2 10.50 | 19676M | 19410M | -1.3% | -1.1% | 4833M | 4976M | +3.0% | +2.3% | -6.9% |
+| SQLite 3.54.1 | 5110M | 5305M | +3.8% | +12.1% | 3140M | 3316M | +5.6% | +19.4% | +3.3% |
+| zstd 1.6.0 `-d` | 25.1M | 23.7M | -5.6% | -2.0% | 24.1M | 22.7M | -5.8% | -4.6% | -9.5% |
+| zstd 1.6.0 `-3` | 93.4M | 97.1M | +4.0% | +13.4% | 90.0M | 98.0M | +8.9% | | +12.0% |
+
+bzip2 and PCRE2 run fewer instructions than gcc's code and more cycles: what
+is left there is not a count of instructions (not analysed).
+
 The x86-64 host (AMD Ryzen 9 9950X3D, CPU 14 pinned) runs i386 code
 natively: `tests/bench/kernels.sh` with `RIVR="build/rivr --target i386"`
 against gcc 16.1 `-m32`, first the baselines (rivr's x87 code, gcc
@@ -2878,6 +2897,22 @@ AVX-512: UTF-8 valid-m 790 MB/s, Adler-32 sums 94,699 MB/s, LINPACK 500 25,041
 / unrolled 31,165, SciMark composite 8,778, CoreMark 64,187, Richards 20.5 ms,
 Dhrystone 161,235 DMIPS (x32 table at 5649ea784: 813, 93,083, 24,742, 30,362,
 8,647, 62,858, 18.4, 154,950).
+
+With the i386 work of 2026-12-24 (9aca45d71: spill temporaries that are read
+again compete as values, one division call for quotient and remainder, the
+loop estimate of cycles without an exit test, GNU C 7.5 claimed; one run on
+each machine next to gcc, before: the tables above):
+
+| cycles against gcc | P-core, before | new | E-core, before | new | X1E, before | new | instructions x86-64 | X1E |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| bzip2 `-9` | -0.1% | +1.3% | +0.8% | +0.4% | +3.1% | +3.2% | -5.3% | -1.4% |
+| Lua 5.5.1 | -3.2% | -4.4% | -12.9% | -13.8% | -5.9% | -4.8% | -6.3% | -1.6% |
+| PCRE2 10.50 | -1.8% | -1.0% | -1.0% | -3.3% | -6.3% | -5.9% | -5.5% | -7.0% |
+| SQLite 3.54.1 | -1.3% | +1.5% | +0.5% | +1.1% | -1.2% | -0.4% | -0.9% | -4.2% |
+| zstd 1.6.0 `-d` | -5.6% | -9.9% | +0.9% | -1.1% | -3.1% | -7.0% | -4.4% | +2.7% |
+| zstd 1.6.0 `-3` | -1.6% | -2.1% | +1.7% | +2.4% | +2.4% | -1.7% | -5.4% | -1.0% |
+
+All within the spread of single runs (3%, zstd up to 10%).
 
 The kernels at b73b57ef1 (one run on each machine) are within the spread of
 432ca1a9e's below: on the X1E CoreMark 57,855 / 57,034 / 57,807, LINPACK 100
