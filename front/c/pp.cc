@@ -1788,14 +1788,15 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   bool atomics = hasAtomics(T.features);
   for (const char* s : {"__STDC__", "__STDC_HOSTED__", "__STDC_NO_COMPLEX__", "__STDC_NO_THREADS__", "__rivr__"})
     def(s);
-  // the level of GNU C that headers and programs take for granted (as clang's), not on Windows
+  // the level of GNU C whose builtins and extensions programs and headers may take for
+  // granted: GCC 7.5 (before __builtin_tgmath), in C++ clang's 4.2.1; not on Windows
   if (!T.pe) {
-    def("__GNUC__", "4");
-    def("__GNUC_MINOR__", "2");
-    def("__GNUC_PATCHLEVEL__", "1");
+    def("__GNUC__", cxx ? "4" : "7");
+    def("__GNUC_MINOR__", cxx ? "2" : "5");
+    def("__GNUC_PATCHLEVEL__", cxx ? "1" : "0");
     def("__GNUC_STDC_INLINE__");
     def("__USER_LABEL_PREFIX__", T.macho ? "_" : "");
-    def("__VERSION__", "\"4.2.1 rivr\"");
+    def("__VERSION__", cxx ? "\"4.2.1 rivr\"" : "\"7.5.0 rivr\"");
     if (cxx)
       def("__GNUG__", "4");
   }

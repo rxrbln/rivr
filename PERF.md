@@ -1282,6 +1282,21 @@ than that machine's, a Ryzen 9 9950X3D ran it three times):
 With a plain loop of words in place of `memcpy` PCRE2 takes 4505M cycles, 7%
 less than with the shared library's.
 
+Executed instructions of the shared programs (millions, `perf stat`, user
+mode, on a Ryzen 9 9950X3D; 2026-12-24) against the same gcc, before and after
+quotient and remainder of 64-bit operands come from one division call, carry
+chains work on spill slots, the byte order idioms and GNU C 7.5 claimed (on
+x86-64 SQLite then takes 0.8% fewer instructions, the others the same):
+
+| i386, instructions | gcc | before | | after | |
+|---|---:|---:|---:|---:|---:|
+| bzip2 `-9` | 1254.9 | 1298.5 | +3.5% | 1288.3 | +2.7% |
+| Lua 5.5.1 | 11635.6 | 12641.3 | +8.6% | 12381.5 | +6.4% |
+| PCRE2 10.50 | 17032.8 | 16303.4 | -4.3% | 16303.5 | -4.3% |
+| SQLite 3.54.1 | 11454.9 | 13308.9 | +16.2% | 12555.7 | +9.6% |
+| zstd 1.6.0 `-d` | 98.9 | 91.9 | -7.1% | 91.9 | -7.1% |
+| zstd 1.6.0 `-3` | 219.9 | 266.6 | +21.2% | 266.4 | +21.1% |
+
 The x86-64 host (AMD Ryzen 9 9950X3D, CPU 14 pinned) runs i386 code
 natively: `tests/bench/kernels.sh` with `RIVR="build/rivr --target i386"`
 against gcc 16.1 `-m32`, first the baselines (rivr's x87 code, gcc

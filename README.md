@@ -523,11 +523,18 @@ end (`front/c/wide.cc`), passed as the ABIs pass such a structure (checked
 against GCC on x86-64 and AArch64); division and conversions from and to
 floating point are not supported yet, so `__SIZEOF_INT128__` is not defined.
 
-Outside Windows both languages define `__GNUC__` 4.2.1, as clang does (and
+Outside Windows C defines `__GNUC__` 7.5.0, the last level before glibc's
+`<tgmath.h>` wants `__builtin_tgmath`, C++ 4.2.1 as clang does (and both
 `__OPTIMIZE__`, `__OPTIMIZE_SIZE__` or `__NO_INLINE__` by the level): the
-level headers and programs expect for `always_inline`, computed `goto` and
-statement expressions. Not supported of what they may then use: the
-`vector_size` attribute and the intrinsic headers. zstd 1.6.0 on a Snapdragon
+level at which headers and programs use `always_inline`, computed `goto`,
+statement expressions, the overflow and byte swap builtins instead of their
+portable fallbacks. `_Float128` and `__float128` (also `f128` and `q`
+literals) are IEEE binary128: `long double` where that is the target's;
+elsewhere (x86's x87 format, a 64-bit `long double`) a type that
+declarations, pointers and `sizeof` may name, as glibc's headers do, and
+values may not ("_Float128 is not supported yet"). Not supported of what
+headers and programs may then use: the `vector_size` attribute and the
+intrinsic headers. zstd 1.6.0 on a Snapdragon
 X Elite (`-O2` of both, ARMv8.0) with its forced inlining: `-3` 0.87 to 0.78 s
 (GCC 16.1: 0.76), `-12` 1.76 to 1.49 s (1.53), decompression 0.53 to 0.50 s
 (0.40); its code grows from 541 to 943 KB (GCC: 717).

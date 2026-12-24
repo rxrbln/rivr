@@ -564,6 +564,8 @@ bool CParser::isType(u32 n) {
   case K_typeof_unqual:
   case K___builtin_va_list:
   case K__Float16:
+  case K__Float128:
+  case K___float128:
   case K_bool:
   case K_class:
   case K_virtual:
@@ -934,6 +936,8 @@ void CParser::specifiers(Spec& sp) {
         sp.rank = 3;
       continue;
     case K__Float16: ty = types.tf16; continue;
+    case K__Float128:
+    case K___float128: ty = tfloat128; continue;
     case K_char8_t: ty = tchar8; continue;
     case K_char16_t: ty = tchar16; continue;
     case K_char32_t: ty = tchar32; continue;
@@ -3685,6 +3689,10 @@ Expr* CParser::number(const CTok& t) {
     }
     if (sfx == "f" || sfx == "F")
       return fnum(Real::of(strtof(p, &e)), types.tf32, t.loc);
+    if (sfx == "f128" || sfx == "F128" || sfx == "q" || sfx == "Q") {
+      noLongDouble(tfloat128, t.loc);
+      return fnum(Real::parse(p), tfloat128, t.loc);
+    }
     if (sfx.size()) {
       if (cxx) {
         Sym udlSym = strtab.internf("operator\"\"%.*s", (int)sfx.size(), sfx.data());

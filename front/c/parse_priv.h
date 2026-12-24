@@ -13,13 +13,13 @@
 namespace rivr_c {
 bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
 
-#define C_KEYWORDS(X)                                                                                                    \
+#define C_KEYWORDS(X)                                                                                                                               \
   X(auto) X(break) X(case) X(char) X(const) X(continue) X(default) X(do) X(double) X(else) X(enum) X(extern) \
   X(float) X(for) X(goto) X(if) X(inline) X(int) X(long) X(register) X(restrict) X(return) X(short) X(signed) \
   X(sizeof) X(static) X(struct) X(switch) X(typedef) X(union) X(unsigned) X(void) X(volatile) X(while) \
   X(_Alignas) X(_Alignof) X(_Bool) X(_Noreturn) X(_Static_assert) X(_Thread_local) X(_Atomic) X(_Complex) \
   X(_Generic) X(__attribute__) X(__asm__) X(__extension__) X(__typeof__) X(__builtin_offsetof) X(__builtin_va_list) \
-  X(__builtin_va_start) X(__builtin_va_end) X(__builtin_va_arg) X(__builtin_va_copy) X(_Float16) X(__real__) X(__imag__) \
+  X(__builtin_va_start) X(__builtin_va_end) X(__builtin_va_arg) X(__builtin_va_copy) X(_Float16) X(_Float128) X(__float128) X(__real__) X(__imag__) \
   X(__int128) X(__int128_t) X(__uint128_t) X(__auto_type) X(__label__)
 
 // C23's and C++'s
@@ -28,7 +28,8 @@ bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
   X(true)               \
   X(false)              \
   X(nullptr)            \
-  X(static_assert) X(constexpr) X(alignof) X(alignas) X(thread_local) X(typeof_unqual)
+  X(static_assert)      \
+  X(constexpr) X(alignof) X(alignas) X(thread_local) X(typeof_unqual)
 
 #define CXX_KEYWORDS(X) \
   X(class)              \
@@ -769,7 +770,7 @@ struct CParser : ConstHooks {
   const CxxClassTmpl* guideClass = nullptr;  // deduced from one of its constructors, which name its member typedefs
   const Vec<CxxTmplArg>* abbrevAutoArgs = nullptr;
   u32 abbrevAutoIdx = 0;
-  Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tdep, *tdeclauto, *tldouble, *tvalist, *tvaTag = nullptr;
+  Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tdep, *tdeclauto, *tldouble, *tfloat128, *tvalist, *tvaTag = nullptr;
   // C++: with their identities; C: the representations
   Type *tllong, *tullong, *tnullptr, *tsize, *tdiff, *tchar8, *tchar16, *tchar32, *twchar;
   // the name of several functions, of type void: its context has to choose ([over.over])
@@ -1071,6 +1072,14 @@ struct CParser : ConstHooks {
     LongDouble ld = cLongDouble(T);
     tldouble->bits = ld.bits;
     tldouble->al = ld.align;
+    // binary128: long double where that is its format, else only declared (headers)
+    tfloat128 = tldouble;
+    if (T.longDouble != RF_QUAD || ld.bits != 128) {
+      tfloat128 = types.A.make<Type>();
+      tfloat128->kind = Type::Float;
+      tfloat128->bits = 128;
+      tfloat128->al = 16;
+    }
     twchar = T.pe ? types.tu16 : cUnsignedWchar(T) ? types.tu32
                                                    : types.ti32;
     if (T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64 || T.cc == CC_PPC32) {
@@ -1871,7 +1880,10 @@ struct CParser : ConstHooks {
     if (!unevalDepth && from == tldouble && to->isFloat() && to->bits == 16)
       cError(l, "conversion from long double to _Float16 is not supported yet");
   }
+  bool noFloat128(Type* t) const { return t == tfloat128 && t != tldouble; }
   void noLongDouble(Type* t, const Loc& l) {
+    if (!unevalDepth && noFloat128(t->plain()))
+      cError(l, "_Float128 is not supported yet");
     if (!unevalDepth && !cxx && t->plain() == tldouble && !longDouble())
       cError(l, "long double is not supported yet");
   }
@@ -1889,6 +1901,8 @@ struct CParser : ConstHooks {
       return;
     if ((t->plain() == tldouble || complexElemOf(t) == tldouble) && !longDouble())
       cError(l, "long double is not supported yet");
+    if (noFloat128(t->plain()) || (complexElemOf(t) && noFloat128(complexElemOf(t))))
+      cError(l, "_Float128 is not supported yet");
   }
 
   bool isType(u32 n = 0);
