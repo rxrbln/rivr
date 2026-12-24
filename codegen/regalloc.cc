@@ -471,9 +471,9 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
     MBlock& mb = f.blocks[b];
     Vec<MInst> o;
     o.reserve(mb.insts.n);
-    // the recent temporaries stay those of a block that only the block before it enters
+    // the recent temporaries stay those of a block that only the end of the block before it enters
     bool follows = false;
-    if (b && npred[b] == 1 && !mb.isEhPad)
+    if (b && npred[b] == 1 && !mb.isEhPad && sideJump(T, f.blocks[b - 1].insts) == f.blocks[b - 1].insts.n)
       for (u32 s : f.blocks[b - 1].succs)
         follows |= s == b;
     if (!follows) {
