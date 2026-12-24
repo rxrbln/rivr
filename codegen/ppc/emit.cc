@@ -8,308 +8,41 @@
 namespace ppc {
 
 static constexpr char names[] =
-    "add\0"
-    "subf\0"
-    "mulld\0"
-    "divd\0"
-    "divdu\0"
-    "modsd\0"
-    "modud\0"
-    "brh\0"
-    "brw\0"
-    "brd\0"
-    "and\0"
-    "or\0"
-    "xor\0"
-    "nor\0"
-    "andc\0"
-    "orc\0"
-    "eqv\0"
-    "nand\0"
-    "sld\0"
-    "srd\0"
-    "srad\0"
-    "neg\0"
-    "extsb\0"
-    "extsh\0"
-    "extsw\0"
-    "addi\0"
-    "addis\0"
-    "andi.\0"
-    "ori\0"
-    "oris\0"
-    "li\0"
-    "lis\0"
-    "sldi\0"
-    "srdi\0"
-    "sradi\0"
-    "clrldi\0"
-    "cmpd\0"
-    "cmpld\0"
-    "cmpdi\0"
-    "cmpldi\0"
-    "setcr\0"
-    "isel\0"
-    "setbc\0"
-    "lbz\0"
-    "lhz\0"
-    "lha\0"
-    "lwz\0"
-    "lwa\0"
-    "ld\0"
-    "stb\0"
-    "sth\0"
-    "stw\0"
-    "std\0"
-    "bc\0"
-    "sc\0"
-    "mflr\0"
-    "mtlr\0"
-    "stdu\0"
-    "lfs\0"
-    "lfd\0"
-    "stfs\0"
-    "stfd\0"
-    "fadd\0"
-    "fsub\0"
-    "fmul\0"
-    "fdiv\0"
-    "fneg\0"
-    "frsp\0"
-    "fsqrt\0"
-    "fabs\0"
-    "fri\0"
-    "fmadd\0"
-    "fcmpu\0"
-    "fcfid\0"
-    "fctidz\0"
-    "fctid\0"
-    "mtvsrd\0"
-    "mfvsrd\0"
-    "mullw\0"
-    "mulli\0"
-    "divw\0"
-    "divwu\0"
-    "modsw\0"
-    "moduw\0"
-    "mulhwu\0"
-    "mulhw\0"
-    "slw\0"
-    "srw\0"
-    "sraw\0"
-    "mulhdu\0"
-    "mulhd\0"
-    "slwi\0"
-    "srwi\0"
-    "srawi\0"
-    "clrlwi\0"
-    "rlwinm\0"
-    "clrrdi\0"
-    "cmpw\0"
-    "cmplw\0"
-    "cmpwi\0"
-    "cmplwi\0"
-    "xoris\0"
-    "fctiwz\0"
-    "fctiw\0"
-    "stwu\0"
-    "rotlw\0"
-    "rotld\0"
-    "rotlwi\0"
-    "rotldi\0"
-    "rlwimi\0"
-    "rldimi\0"
-    "lhbrx\0"
-    "lwbrx\0"
-    "ldbrx\0"
-    "sthbrx\0"
-    "stwbrx\0"
-    "stdbrx\0"
-    "vaddubm\0"
-    "vadduhm\0"
-    "vadduwm\0"
-    "vaddudm\0"
-    "vsububm\0"
-    "vsubuhm\0"
-    "vsubuwm\0"
-    "vsubudm\0"
-    "vand\0"
-    "vor\0"
-    "vxor\0"
-    "vnor\0"
-    "vmuluwm\0"
-    "vmuleuw\0"
-    "vmulouw\0"
-    "vmrgew\0"
-    "vslb\0"
-    "vslh\0"
-    "vslw\0"
-    "vsld\0"
-    "vsrb\0"
-    "vsrh\0"
-    "vsrw\0"
-    "vsrd\0"
-    "vsrab\0"
-    "vsrah\0"
-    "vsraw\0"
-    "vsrad\0"
-    "vrlb\0"
-    "vrlh\0"
-    "vrlw\0"
-    "vrld\0"
-    "vmrghb\0"
-    "vmrghh\0"
-    "vmrghw\0"
-    "vmrglb\0"
-    "vmrglh\0"
-    "vmrglw\0"
-    "vpkuhum\0"
-    "vpkuwum\0"
-    "vpkudum\0"
-    "vmulouh\0"
-    "vmuleuh\0"
-    "vmulosh\0"
-    "vaddubs\0"
-    "vadduhs\0"
-    "vadduws\0"
-    "vavgub\0"
-    "vavguh\0"
-    "vabsdub\0"
-    "vabsduh\0"
-    "vabsduw\0"
-    "vminsb\0"
-    "vminsh\0"
-    "vminsw\0"
-    "vminsd\0"
-    "vmaxsb\0"
-    "vmaxsh\0"
-    "vmaxsw\0"
-    "vmaxsd\0"
-    "vminub\0"
-    "vminuh\0"
-    "vminuw\0"
-    "vminud\0"
-    "vmaxub\0"
-    "vmaxuh\0"
-    "vmaxuw\0"
-    "vmaxud\0"
-    "vcmpequb\0"
-    "vcmpequh\0"
-    "vcmpequw\0"
-    "vcmpequd\0"
-    "vcmpgtsb\0"
-    "vcmpgtsh\0"
-    "vcmpgtsw\0"
-    "vcmpgtsd\0"
-    "vcmpgtub\0"
-    "vcmpgtuh\0"
-    "vcmpgtuw\0"
-    "vcmpgtud\0"
-    "vbpermq\0"
-    "vsum4ubs\0"
-    "vsumsws\0"
-    "vupkhsb\0"
-    "vupkhsh\0"
-    "vupkhsw\0"
-    "vupklsb\0"
-    "vupklsh\0"
-    "vupklsw\0"
-    "vspltisb\0"
-    "vspltish\0"
-    "vspltisw\0"
-    "vspltb\0"
-    "vsplth\0"
-    "vspltw\0"
-    "lxvw4x\0"
-    "lxvd2x\0"
-    "lxv\0"
-    "stxvw4x\0"
-    "stxvd2x\0"
-    "stxv\0"
-    "xvaddsp\0"
-    "xvsubsp\0"
-    "xvmulsp\0"
-    "xvdivsp\0"
-    "xvadddp\0"
-    "xvsubdp\0"
-    "xvmuldp\0"
-    "xvdivdp\0"
-    "xvnegsp\0"
-    "xvnegdp\0"
-    "xvabssp\0"
-    "xvabsdp\0"
-    "xvsqrtsp\0"
-    "xvsqrtdp\0"
-    "xvr.pi\0"
-    "xscvdpspn\0"
-    "xscvspdpn\0"
-    "xvmadda\0"
-    "xxspltw\0"
-    "xxspltib\0"
-    "xxpermdi\0"
-    "xxsldwi\0"
-    "xxmrghw\0"
-    "xxmrglw\0"
-    "xvcvspdp\0"
-    "xvcvdpsp\0"
-    "mtvsrwz\0"
-    "lvx\0"
-    "stvx\0"
-    "stvewx\0"
-    "vaddfp\0"
-    "vsubfp\0"
-    "vminfp\0"
-    "vmaxfp\0"
-    "vrfi\0"
-    "vcmpeqfp\0"
-    "vcmpgtfp\0"
-    "vcmpgefp\0"
-    "vcfsx\0"
-    "vctsxs\0"
-    "vrefp\0"
-    "vrsqrtefp\0"
-    "vnmsubfp\0"
-    "vmaddfp\0"
-    "vmladduhm\0"
-    "vmsumubm\0"
-    "vmsumuhm\0"
-    "vmsumshm\0"
-    "vperm\0"
-    "vsel\0"
-    "lvsl\0"
-    "lvsr\0"
-    "cntlzw\0"
-    "cntlzd\0"
-    "cnttzw\0"
-    "cnttzd\0"
-    "popcntw\0"
-    "popcntd\0"
-    "subfc\0"
-    "subfe\0"
-    "adde\0"
-    "addic\0"
-    "subfic\0"
-    "addze\0"
-    "addc\0"
-    "addme\0"
-    "xori\0"
-    "dcbt\0"
-    "atomic.rmw\0"
-    "atomic.cas\0"
-    "mr\0"
-    "la\0"
-    "b\0"
-    "bl\0"
-    "blr\0"
-    "entry\0"
-    "fmr\0"
-    "lab\0"
-    "jr\0"
-    "callr\0"
-    "laf\0"
-    "mtctr\0"
-    "tail\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/ppc/ops.def"
+    ;
+
+enum EncFmt : u8 { EF_X = 1,
+                   EF_MEM,
+                   EF_D,
+                   EF_DSWAP,
+                   EF_DI,
+                   EF_DCMP,
+                   EF_XCMP,
+                   EF_FP1,
+                   EF_FP2,
+                   EF_RLD,
+                   EF_RLW,
+                   EF_ROTR,
+                   EF_MVVSR,
+                   EF_VX,
+                   EF_VC,
+                   EF_VA,
+                   EF_VX1,
+                   EF_VXI,
+                   EF_VXI1,
+                   EF_XX2,
+                   EF_XX3,
+                   EF_SPR,
+                   EF_BRX };
+static constexpr u32 px(u32 xo, u32 fl) { return xo | fl << 10; }
+static constexpr u32 pm(u32 xop, u32 dop, u32 ds, u32 lo, u32 fl) { return xop | dop << 10 | ds << 16 | lo << 17 | fl << 19; }
+static constexpr OpRow<u32> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {__VA_ARGS__},
+#include "codegen/ppc/ops.def"
+};
+// a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
+static const OpRow<u32>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
 PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   stackOps = true;
@@ -383,11 +116,8 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
     ri.entry = P_ENTRY;
   }
   ri.tailCall = P_TAIL;
-  static_assert(OP_COUNT <= 512, "ppcImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits ppcImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
-      ISEL, SC, ATOMIC_RMW, ATOMIC_CAS};
-  impOpBits = ppcImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -536,214 +266,11 @@ static bool ppcRecordable(u16 op) {
 void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   // RES0: CR0 (1), RES0+1: CTR (2), RES0+2: CA (4)
   const u32 CR0 = RES0, CTR = RES0 + 1;
-  static constexpr SchedTable<OP_COUNT> tbl = {
-      {ADD, scOp(OC_ALU)},
-      {SUBF, scOp(OC_ALU)},
-      {AND, scOp(OC_ALU)},
-      {OR, scOp(OC_ALU)},
-      {XOR, scOp(OC_ALU)},
-      {NOR, scOp(OC_ALU)},
-      {ANDC, scOp(OC_ALU)},
-      {ORC, scOp(OC_ALU)},
-      {EQV, scOp(OC_ALU)},
-      {NAND, scOp(OC_ALU)},
-      {NEG, scOp(OC_ALU)},
-      {EXTSB, scOp(OC_ALU)},
-      {EXTSH, scOp(OC_ALU)},
-      {EXTSW, scOp(OC_ALU)},
-      {ADDI, scOp(OC_ALU)},
-      {ADDIS, scOp(OC_ALU)},
-      {ORI, scOp(OC_ALU)},
-      {ORIS, scOp(OC_ALU)},
-      {XORI, scOp(OC_ALU)},
-      {XORIS, scOp(OC_ALU)},
-      {LI, scOp(OC_ALU)},
-      {LIS, scOp(OC_ALU)},
-      {CLRLDI, scOp(OC_ALU)},
-      {CLRLWI, scOp(OC_ALU)},
-      {RLWINM, scOp(OC_ALU)},
-      {CLRRDI, scOp(OC_ALU)},
-      {CNTLZW, scOp(OC_ALU)},
-      {CNTLZD, scOp(OC_ALU)},
-      {CNTTZW, scOp(OC_ALU)},
-      {CNTTZD, scOp(OC_ALU)},
-      {POPCNTW, scOp(OC_ALU)},
-      {POPCNTD, scOp(OC_ALU)},
-      {P_MV, scOp(OC_ALU)},
-      {P_LA, scOp(OC_ALU)},
-      {P_LAF, scOp(OC_ALU)},
-      {ANDI, scOp(OC_ALU, 0, 1)},
-      {CMPD, scOp(OC_ALU, 0, 1)},
-      {CMPLD, scOp(OC_ALU, 0, 1)},
-      {CMPDI, scOp(OC_ALU, 0, 1)},
-      {CMPLDI, scOp(OC_ALU, 0, 1)},
-      {CMPW, scOp(OC_ALU, 0, 1)},
-      {CMPLW, scOp(OC_ALU, 0, 1)},
-      {CMPWI, scOp(OC_ALU, 0, 1)},
-      {CMPLWI, scOp(OC_ALU, 0, 1)},
-      {SETCR, scOp(OC_ALU, 1, 1)},
-      {ISEL, scOp(OC_ALU, 1, 0)},
-      {SETBC, scOp(OC_ALU, 1, 0)},
-      {BRH, scOp(OC_ALU)},
-      {BRW, scOp(OC_ALU)},
-      {BRD, scOp(OC_ALU)},
-      {MTCTR, scOp(OC_ALU, 0, 2)},
-      {SC, scOp(OC_NONE, 0, 1)},
-      {SUBFC, scOp(OC_ALU, 0, 4)},
-      {ADDIC, scOp(OC_ALU, 0, 4)},
-      {SUBFIC, scOp(OC_ALU, 0, 4)},
-      {ADDC, scOp(OC_ALU, 0, 4)},
-      {SUBFE, scOp(OC_ALU, 4, 4)},
-      {ADDE, scOp(OC_ALU, 4, 4)},
-      {ADDZE, scOp(OC_ALU, 4, 4)},
-      {ADDME, scOp(OC_ALU, 4, 4)},
-      {SRAD, scOp(OC_SHIFT, 0, 4)},
-      {SRADI, scOp(OC_SHIFT, 0, 4)},
-      {SRAW, scOp(OC_SHIFT, 0, 4)},
-      {SRAWI, scOp(OC_SHIFT, 0, 4)},
-      {SLD, scOp(OC_SHIFT)},
-      {SRD, scOp(OC_SHIFT)},
-      {SLDI, scOp(OC_SHIFT)},
-      {SRDI, scOp(OC_SHIFT)},
-      {SLW, scOp(OC_SHIFT)},
-      {SRW, scOp(OC_SHIFT)},
-      {SLWI, scOp(OC_SHIFT)},
-      {SRWI, scOp(OC_SHIFT)},
-      {ROTLW, scOp(OC_SHIFT)},
-      {ROTLD, scOp(OC_SHIFT)},
-      {ROTLWI, scOp(OC_SHIFT)},
-      {ROTLDI, scOp(OC_SHIFT)},
-      {RLWIMI, scOp(OC_SHIFT)},
-      {RLDIMI, scOp(OC_SHIFT)},
-      {MULLI, scOp(OC_MULI)},
-      {MULLW, scOp(OC_MUL)},
-      {MULHWU, scOp(OC_MUL)},
-      {MULHW, scOp(OC_MUL)},
-      {MULLD, scOp(OC_MUL64)},
-      {MULHDU, scOp(OC_MUL64)},
-      {MULHD, scOp(OC_MUL64)},
-      {DIVW, scOp(OC_DIV)},
-      {DIVWU, scOp(OC_DIV)},
-      {MODSW, scOp(OC_DIV)},
-      {MODUW, scOp(OC_DIV)},
-      {DIVD, scOp(OC_DIV64)},
-      {DIVDU, scOp(OC_DIV64)},
-      {MODSD, scOp(OC_DIV64)},
-      {MODUD, scOp(OC_DIV64)},
-      {LBZ, scLd(OC_LOAD, 1)},
-      {LHZ, scLd(OC_LOAD, 2)},
-      {LHA, scLd(OC_LOAD, 2)},
-      {LHBRX, scLd(OC_LOAD, 2)},
-      {LWZ, scLd(OC_LOAD, 3)},
-      {LWA, scLd(OC_LOAD, 3)},
-      {LWBRX, scLd(OC_LOAD, 3)},
-      {LD, scLd(OC_LOAD, 4)},
-      {LDBRX, scLd(OC_LOAD, 4)},
-      {STB, scSt(OC_STORE, 1)},
-      {STH, scSt(OC_STORE, 2)},
-      {STHBRX, scSt(OC_STORE, 2)},
-      {STW, scSt(OC_STORE, 3)},
-      {STWBRX, scSt(OC_STORE, 3)},
-      {STFS, scSt(OC_STORE, 3)},
-      {STD, scSt(OC_STORE, 4)},
-      {STDBRX, scSt(OC_STORE, 4)},
-      {STFD, scSt(OC_STORE, 4)},
-      {LFS, scLd(OC_FLOAD, 3)},
-      {LFD, scLd(OC_FLOAD, 4)},
-      {LXVW4X, scLd(OC_FLOAD, 5)},
-      {LXVD2X, scLd(OC_FLOAD, 5)},
-      {LXV, scLd(OC_FLOAD, 5)},
-      {LVX, scLd(OC_FLOAD, 0)},
-      {STXVW4X, scSt(OC_STORE, 5)},
-      {STXVD2X, scSt(OC_STORE, 5)},
-      {STXV, scSt(OC_STORE, 5)},
-      {STVX, scSt(OC_STORE, 0)},
-      {STVEWX, scSt(OC_STORE, 0)},
-      {FADD, scOp(OC_FADD)},
-      {FSUB, scOp(OC_FADD)},
-      {FNEG, scOp(OC_FADD)},
-      {FABS, scOp(OC_FADD)},
-      {FRSP, scOp(OC_FADD)},
-      {FCFID, scOp(OC_FADD)},
-      {FCTIDZ, scOp(OC_FADD)},
-      {FCTID, scOp(OC_FADD)},
-      {FCTIWZ, scOp(OC_FADD)},
-      {FCTIW, scOp(OC_FADD)},
-      {FRI, scOp(OC_FADD)},
-      {P_FMV, scOp(OC_FADD)},
-      {FCMPU, scOp(OC_FADD, 0, 1)},
-      {FMUL, scOp(OC_FMUL)},
-      {FMADD, scOp(OC_FMUL)},
-      {FDIV, scOp(OC_FDIV)},
-      {FSQRT, scOp(OC_FDIV)},
-      {XVDIVSP, scOp(OC_FDIV)},
-      {XVDIVDP, scOp(OC_FDIV)},
-      {XVSQRTSP, scOp(OC_FDIV)},
-      {XVSQRTDP, scOp(OC_FDIV)},
-      {XVRPI, scOp(OC_VFP)},
-      {MTVSRD, scOp(OC_VALU)},
-      {MFVSRD, scOp(OC_VALU)},
-      {MTVSRWZ, scOp(OC_VALU)},
-      {XVNEGSP, scOp(OC_VALU)},
-      {XVNEGDP, scOp(OC_VALU)},
-      {XVABSSP, scOp(OC_VALU)},
-      {XVABSDP, scOp(OC_VALU)},
-      {XSCVDPSPN, scOp(OC_VALU)},
-      {XSCVSPDPN, scOp(OC_VALU)},
-      {XXSPLTW, scOp(OC_VALU)},
-      {XXSPLTIB, scOp(OC_VALU)},
-      {XXPERMDI, scOp(OC_VALU)},
-      {XXSLDWI, scOp(OC_VALU)},
-      {XXMRGHW, scOp(OC_VALU)},
-      {XXMRGLW, scOp(OC_VALU)},
-      {XVCVSPDP, scOp(OC_VFP)},
-      {XVCVDPSP, scOp(OC_VFP)},
-      {VSPLTISB, scOp(OC_VALU)},
-      {VSPLTISH, scOp(OC_VALU)},
-      {VSPLTISW, scOp(OC_VALU)},
-      {VSPLTB, scOp(OC_VALU)},
-      {VSPLTH, scOp(OC_VALU)},
-      {VSPLTW, scOp(OC_VALU)},
-      {VPERM, scOp(OC_VALU)},
-      {VSEL, scOp(OC_VALU)},
-      {LVSL, scOp(OC_VALU)},
-      {LVSR, scOp(OC_VALU)},
-      {VMULUWM, scOp(OC_VMUL)},
-      {VMULEUW, scOp(OC_VMUL)},
-      {VMULOUW, scOp(OC_VMUL)},
-      {VMRGEW, scOp(OC_VALU)},
-      {VMULOUH, scOp(OC_VMUL)},
-      {VMULEUH, scOp(OC_VMUL)},
-      {VMULOSH, scOp(OC_VMUL)},
-      {VMSUMUBM, scOp(OC_VMUL)},
-      {VMSUMUHM, scOp(OC_VMUL)},
-      {VMSUMSHM, scOp(OC_VMUL)},
-      {VMLADDUHM, scOp(OC_VMUL)},
-      {XVADDSP, scOp(OC_VFP)},
-      {XVSUBSP, scOp(OC_VFP)},
-      {XVMULSP, scOp(OC_VFP)},
-      {XVADDDP, scOp(OC_VFP)},
-      {XVSUBDP, scOp(OC_VFP)},
-      {XVMULDP, scOp(OC_VFP)},
-      {VADDFP, scOp(OC_VFP)},
-      {VSUBFP, scOp(OC_VFP)},
-      {VMINFP, scOp(OC_VALU)},
-      {VMAXFP, scOp(OC_VALU)},
-      {VRFI, scOp(OC_VFP)},
-      {VCMPEQFP, scOp(OC_VALU)},
-      {VCMPGTFP, scOp(OC_VALU)},
-      {VCMPGEFP, scOp(OC_VALU)},
-      {VCFSX, scOp(OC_VFP)},
-      {VCTSXS, scOp(OC_VFP)},
-      {VREFP, scOp(OC_VFP)},
-      {VRSQRTEFP, scOp(OC_VFP)},
-      {VNMSUBFP, scOp(OC_VFP)},
-      {VMADDFP, scOp(OC_VFP)},
-      {XVMADDA, scOp(OC_VFP)},
-  };
-  if (applySched(m, s, tbl.e, OP_COUNT)) {
+  if (applySched(m, s, row(m.op).sched)) {
     if ((s.load || s.store) && (m.aux & AUX_UREG))
       s.bytes = 0;
+    if (m.op >= VCMPEQUB && m.op <= VCMPGTUD && m.aux)
+      s.defs.push(CR0);
   } else if (m.op == BC) {
     if (m.imm & 0x40) {
       s.uses.push(CTR);
@@ -753,11 +280,6 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   } else if (m.op == DCBT) {
     s.cls = OC_LOAD;
     s.addr = (u8)(1 | (m.index ? 1 << m.index : 0));
-  } else {
-    if (m.op >= VADDUBM && m.op <= VUPKLSW)
-      s.cls = OC_VALU;
-    if (m.op >= VCMPEQUB && m.op <= VCMPGTUD && m.aux)
-      s.defs.push(CR0);
   }
   if ((m.aux & 1) && ppcRecordable(m.op))
     s.defs.push(CR0);
@@ -878,6 +400,12 @@ void PPC::afterAlloc(MFunc& f) {
     }
   } cf(*this, w32 ? CMPWI : CMPDI);
   foldCmpZero(*this, f, CR0, cf);
+}
+
+// li sequences, addresses, float constants (aux 1: a load from the pool),
+// vector splats of immediates
+bool PPC::invariant(const MInst& m) {
+  return row(m.op).flags & OF_INV || (m.op == ADDI && (m.flags & MF_FRAME)) || ((m.op == LFS || m.op == LFD) && m.aux == 1);
 }
 
 MInst PPC::spillLoad(u32 reg, u32 slot, u8 cls) {
@@ -1193,304 +721,15 @@ struct PpcEmitter : Emitter {
     if ((m.aux & AUX_UPD) && (m.op == STB || m.op == STH || m.op == STW || m.op == STD || m.op == STFS || m.op == STFD))
       a = m.r[2];
     u32 rc = m.aux & 1u;
-    enum : u8 { EF_X = 1,
-                EF_MEM,
-                EF_D,
-                EF_DSWAP,
-                EF_DI,
-                EF_DCMP,
-                EF_XCMP,
-                EF_FP1,
-                EF_FP2,
-                EF_RLD,
-                EF_RLW,
-                EF_ROTR,
-                EF_MVVSR,
-                EF_VX,
-                EF_VC,
-                EF_VA,
-                EF_VX1,
-                EF_VXI,
-                EF_VXI1,
-                EF_XX2,
-                EF_XX3,
-                EF_SPR,
-                EF_BRX };
-    auto px = [](u32 xo, u32 fl) constexpr -> u32 { return xo | fl << 10; };
-    auto pm = [](u32 xop, u32 dop, u32 ds, u32 lo, u32 fl) constexpr -> u32 {
-      return xop | dop << 10 | ds << 16 | lo << 17 | fl << 19;
-    };
-    static constexpr EncTable<OP_COUNT> encTab = {
-        {ADD, px(266, 1), EF_X},
-        {SUBF, px(40, 1), EF_X},
-        {MULLD, px(233, 1), EF_X},
-        {DIVD, px(489, 0), EF_X},
-        {DIVDU, px(457, 0), EF_X},
-        {MODSD, px(777, 0), EF_X},
-        {MODUD, px(265, 0), EF_X},
-        {BRH, px(219, 6), EF_X},
-        {BRW, px(155, 6), EF_X},
-        {BRD, px(187, 6), EF_X},
-        {AND, px(28, 3), EF_X},
-        {OR, px(444, 3), EF_X},
-        {XOR, px(316, 3), EF_X},
-        {NOR, px(124, 3), EF_X},
-        {ANDC, px(60, 3), EF_X},
-        {ORC, px(412, 3), EF_X},
-        {EQV, px(284, 3), EF_X},
-        {NAND, px(476, 3), EF_X},
-        {SLD, px(27, 3), EF_X},
-        {SRD, px(539, 3), EF_X},
-        {SRAD, px(794, 3), EF_X},
-        {NEG, px(104, 5), EF_X},
-        {CNTLZW, px(26, 7), EF_X},
-        {CNTLZD, px(58, 7), EF_X},
-        {CNTTZW, px(538, 7), EF_X},
-        {CNTTZD, px(570, 7), EF_X},
-        {POPCNTW, px(378, 6), EF_X},
-        {POPCNTD, px(506, 6), EF_X},
-        {SUBFC, px(8, 1), EF_X},
-        {SUBFE, px(136, 1), EF_X},
-        {ADDE, px(138, 1), EF_X},
-        {ADDZE, px(202, 5), EF_X},
-        {ADDC, px(10, 1), EF_X},
-        {ADDME, px(234, 5), EF_X},
-        {EXTSB, px(954, 7), EF_X},
-        {EXTSH, px(922, 7), EF_X},
-        {EXTSW, px(986, 7), EF_X},
-        {MULLW, px(235, 1), EF_X},
-        {DIVW, px(491, 0), EF_X},
-        {DIVWU, px(459, 0), EF_X},
-        {MODSW, px(779, 0), EF_X},
-        {MODUW, px(267, 0), EF_X},
-        {MULHWU, px(11, 1), EF_X},
-        {MULHW, px(75, 1), EF_X},
-        {MULHDU, px(9, 1), EF_X},
-        {MULHD, px(73, 1), EF_X},
-        {SLW, px(24, 3), EF_X},
-        {SRW, px(536, 3), EF_X},
-        {SRAW, px(792, 3), EF_X},
-        {SRAWI, px(824, 11), EF_X},
-        {P_MV, px(444, 19), EF_X},
-        {LBZ, pm(87, 34, 0, 0, 0), EF_MEM},
-        {LHZ, pm(279, 40, 0, 0, 0), EF_MEM},
-        {LHA, pm(343, 42, 0, 0, 0), EF_MEM},
-        {LWZ, pm(23, 32, 0, 0, 0), EF_MEM},
-        {LWA, pm(341, 58, 1, 2, 0), EF_MEM},
-        {LD, pm(21, 58, 1, 0, 0), EF_MEM},
-        {STB, pm(215, 38, 0, 0, 1), EF_MEM},
-        {STH, pm(407, 44, 0, 0, 1), EF_MEM},
-        {STW, pm(151, 36, 0, 0, 1), EF_MEM},
-        {STD, pm(149, 62, 1, 0, 1), EF_MEM},
-        {STDU, pm(181, 62, 1, 1, 1), EF_MEM},
-        {LFS, pm(535, 48, 0, 0, 2), EF_MEM},
-        {LFD, pm(599, 50, 0, 0, 2), EF_MEM},
-        {STFS, pm(663, 52, 0, 0, 3), EF_MEM},
-        {STFD, pm(727, 54, 0, 0, 3), EF_MEM},
-        {STWU, pm(183, 37, 0, 0, 1), EF_MEM},
-        {SUBFIC, 8, EF_D},
-        {ADDIS, 15, EF_D},
-        {MULLI, 7, EF_D},
-        {XORI, 26, EF_DSWAP},
-        {XORIS, 27, EF_DSWAP},
-        {ANDI, 28, EF_DSWAP},
-        {ORI, 24, EF_DSWAP},
-        {ORIS, 25, EF_DSWAP},
-        {LI, 14, EF_DI},
-        {LIS, 15, EF_DI},
-        {CMPDI, 11 | 64, EF_DCMP},
-        {CMPLDI, 10 | 64, EF_DCMP},
-        {CMPWI, 11, EF_DCMP},
-        {CMPLWI, 10, EF_DCMP},
-        {CMPD, 0 | 1024, EF_XCMP},
-        {CMPLD, 32 | 1024, EF_XCMP},
-        {CMPW, 0, EF_XCMP},
-        {CMPLW, 32, EF_XCMP},
-        {FNEG, 40, EF_FP1},
-        {FABS, 264, EF_FP1},
-        {FRSP, 12, EF_FP1},
-        {FCTIWZ, 15, EF_FP1},
-        {FCTIW, 14, EF_FP1},
-        {P_FMV, 72, EF_FP1},
-        {FSQRT, 22 | 1 << 10, EF_FP1},
-        {FCFID, 846 | 3 << 10, EF_FP1},
-        {FCTIDZ, 815 | 2 << 10, EF_FP1},
-        {FCTID, 814, EF_FP1},
-        {FRI, 392 | 4 << 10, EF_FP1},
-        {FADD, 21, EF_FP2},
-        {FSUB, 20, EF_FP2},
-        {FDIV, 18, EF_FP2},
-        {FMUL, 25 | 1 << 10, EF_FP2},
-        {FCMPU, 0 | 2 << 10, EF_FP2},
-        {SLDI, 0, EF_RLD},
-        {SRDI, 1, EF_RLD},
-        {CLRLDI, 2, EF_RLD},
-        {CLRRDI, 3, EF_RLD},
-        {ROTLDI, 4, EF_RLD},
-        {RLDIMI, 5, EF_RLD},
-        {SLWI, 0, EF_RLW},
-        {SRWI, 1, EF_RLW},
-        {CLRLWI, 2, EF_RLW},
-        {RLWINM, 3, EF_RLW},
-        {ROTLWI, 4, EF_RLW},
-        {ROTLW, 23u << 26 | 31u << 1, EF_ROTR},
-        {ROTLD, 30u << 26 | 8u << 1, EF_ROTR},
-        {MTVSRD, 179, EF_MVVSR},
-        {MTVSRWZ, 243, EF_MVVSR},
-        {MFVSRD, 51 | 1024, EF_MVVSR},
-        {VADDUBM, 0, EF_VX},
-        {VADDUHM, 64, EF_VX},
-        {VADDUWM, 128, EF_VX},
-        {VADDUDM, 192, EF_VX},
-        {VSUBUBM, 1024, EF_VX},
-        {VSUBUHM, 1088, EF_VX},
-        {VSUBUWM, 1152, EF_VX},
-        {VSUBUDM, 1216, EF_VX},
-        {VAND, 1028, EF_VX},
-        {VOR, 1156, EF_VX},
-        {VXOR, 1220, EF_VX},
-        {VNOR, 1284, EF_VX},
-        {VMULUWM, 137, EF_VX},
-        {VMULEUW, 648, EF_VX},
-        {VMULOUW, 136, EF_VX},
-        {VMRGEW, 1932, EF_VX},
-        {VSLB, 260, EF_VX},
-        {VSLH, 324, EF_VX},
-        {VSLW, 388, EF_VX},
-        {VSLD, 1476, EF_VX},
-        {VSRB, 516, EF_VX},
-        {VSRH, 580, EF_VX},
-        {VSRW, 644, EF_VX},
-        {VSRD, 1732, EF_VX},
-        {VSRAB, 772, EF_VX},
-        {VSRAH, 836, EF_VX},
-        {VSRAW, 900, EF_VX},
-        {VSRAD, 964, EF_VX},
-        {VRLB, 4, EF_VX},
-        {VRLH, 68, EF_VX},
-        {VRLW, 132, EF_VX},
-        {VRLD, 196, EF_VX},
-        {VMRGHB, 12, EF_VX},
-        {VMRGHH, 76, EF_VX},
-        {VMRGHW, 140, EF_VX},
-        {VMRGLB, 268, EF_VX},
-        {VMRGLH, 332, EF_VX},
-        {VMRGLW, 396, EF_VX},
-        {VPKUHUM, 14, EF_VX},
-        {VPKUWUM, 78, EF_VX},
-        {VPKUDUM, 1102, EF_VX},
-        {VMULOUH, 72, EF_VX},
-        {VMULEUH, 584, EF_VX},
-        {VMULOSH, 328, EF_VX},
-        {VADDUBS, 512, EF_VX},
-        {VADDUHS, 576, EF_VX},
-        {VADDUWS, 640, EF_VX},
-        {VAVGUB, 1026, EF_VX},
-        {VAVGUH, 1090, EF_VX},
-        {VABSDUB, 1027, EF_VX},
-        {VABSDUH, 1091, EF_VX},
-        {VABSDUW, 1155, EF_VX},
-        {VMINSB, 770, EF_VX},
-        {VMINSH, 834, EF_VX},
-        {VMINSW, 898, EF_VX},
-        {VMINSD, 962, EF_VX},
-        {VMAXSB, 258, EF_VX},
-        {VMAXSH, 322, EF_VX},
-        {VMAXSW, 386, EF_VX},
-        {VMAXSD, 450, EF_VX},
-        {VMINUB, 514, EF_VX},
-        {VMINUH, 578, EF_VX},
-        {VMINUW, 642, EF_VX},
-        {VMINUD, 706, EF_VX},
-        {VMAXUB, 2, EF_VX},
-        {VMAXUH, 66, EF_VX},
-        {VMAXUW, 130, EF_VX},
-        {VMAXUD, 194, EF_VX},
-        {VBPERMQ, 1356, EF_VX},
-        {VSUM4UBS, 1544, EF_VX},
-        {VSUMSWS, 1928, EF_VX},
-        {VADDFP, 10, EF_VX},
-        {VSUBFP, 74, EF_VX},
-        {VMINFP, 1098, EF_VX},
-        {VMAXFP, 1034, EF_VX},
-        {VRFI, 1, EF_VX1},
-        {VCMPEQFP, 198, EF_VC},
-        {VCMPGTFP, 710, EF_VC},
-        {VCMPGEFP, 454, EF_VC},
-        {VCFSX, 842, EF_VXI1},
-        {VCTSXS, 970, EF_VXI1},
-        {VREFP, 266, EF_VX1},
-        {VRSQRTEFP, 330, EF_VX1},
-        {VCMPEQUB, 6, EF_VC},
-        {VCMPEQUH, 70, EF_VC},
-        {VCMPEQUW, 134, EF_VC},
-        {VCMPEQUD, 199, EF_VC},
-        {VCMPGTSB, 774, EF_VC},
-        {VCMPGTSH, 838, EF_VC},
-        {VCMPGTSW, 902, EF_VC},
-        {VCMPGTSD, 967, EF_VC},
-        {VCMPGTUB, 518, EF_VC},
-        {VCMPGTUH, 582, EF_VC},
-        {VCMPGTUW, 646, EF_VC},
-        {VCMPGTUD, 711, EF_VC},
-        {VMLADDUHM, 34, EF_VA},
-        {VMSUMUBM, 36, EF_VA},
-        {VMSUMUHM, 38, EF_VA},
-        {VMSUMSHM, 40, EF_VA},
-        {VSEL, 42, EF_VA},
-        {VPERM, 43, EF_VA},
-        {VUPKHSB, 526, EF_VX1},
-        {VUPKHSH, 590, EF_VX1},
-        {VUPKHSW, 1614, EF_VX1},
-        {VUPKLSB, 654, EF_VX1},
-        {VUPKLSH, 718, EF_VX1},
-        {VUPKLSW, 1742, EF_VX1},
-        {VSPLTISB, 780, EF_VXI},
-        {VSPLTISH, 844, EF_VXI},
-        {VSPLTISW, 908, EF_VXI},
-        {VSPLTB, 524, EF_VXI1},
-        {VSPLTH, 588, EF_VXI1},
-        {VSPLTW, 652, EF_VXI1},
-        {XXMRGHW, 18, EF_XX3},
-        {XXMRGLW, 50, EF_XX3},
-        {XVCVSPDP, 457, EF_XX2},
-        {XVCVDPSP, 393, EF_XX2},
-        {XVADDSP, 64, EF_XX3},
-        {XVSUBSP, 72, EF_XX3},
-        {XVMULSP, 80, EF_XX3},
-        {XVDIVSP, 88, EF_XX3},
-        {XVADDDP, 96, EF_XX3},
-        {XVSUBDP, 104, EF_XX3},
-        {XVMULDP, 112, EF_XX3},
-        {XVDIVDP, 120, EF_XX3},
-        {XVNEGSP, 441, EF_XX2},
-        {XVNEGDP, 505, EF_XX2},
-        {XVABSSP, 409, EF_XX2},
-        {XVABSDP, 473, EF_XX2},
-        {XVSQRTSP, 139, EF_XX2},
-        {XVSQRTDP, 203, EF_XX2},
-        {XVRPI, 1, EF_XX2},
-        {XSCVDPSPN, 267, EF_XX2},
-        {XSCVSPDPN, 331, EF_XX2},
-        {MFLR, 0x7C0802A6, EF_SPR},
-        {MTCTR, 0x7C0903A6, EF_SPR},
-        {MTLR, 0x7C0803A6, EF_SPR},
-        {LHBRX, 790, EF_BRX},
-        {LWBRX, 534, EF_BRX},
-        {LDBRX, 532, EF_BRX},
-        {STHBRX, 918 | 1024, EF_BRX},
-        {STWBRX, 662 | 1024, EF_BRX},
-        {STDBRX, 660 | 1024, EF_BRX},
-    };
-    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
-      u32 v = encTab.base[m.op], w = 0;
+    if (m.op < OP_COUNT && ops[m.op].fmt) {
+      u32 v = ops[m.op].base, w = 0;
       // the rounding mode's extended opcode: toward zero, down, up, away, to even
       // (xvrspi*, xvrdpi* 64 on; vrfi*: none away; Power ISA 3.1C, VSX and Vector Round)
       if (m.op == XVRPI || m.op == VRFI) {
         static const u16 xvr[] = {153, 185, 169, 137, 171}, vrfi[] = {586, 714, 650, 0, 522};
         v = m.op == VRFI ? vrfi[m.imm & 7] : xvr[m.imm & 7] + (m.imm >> 3) * 64;
       }
-      switch (encTab.fmt[m.op]) {
+      switch (ops[m.op].fmt) {
       case EF_MEM: {
         u32 fl = v >> 19, r = fl & 1 ? a : d;
         mem((v >> 10) & 63, (v >> 16) & 1, (v >> 17) & 3, v & 1023, fl & 2 ? r & 31 : r, fl & 1 ? d : a, m.imm);

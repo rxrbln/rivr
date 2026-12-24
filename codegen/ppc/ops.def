@@ -1,0 +1,317 @@
+// rivr - the PowerPC opcodes: opcode, name, scheduling, format, encoding, flags (OpRow)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+OP(ADD,        "add",        scOp(OC_ALU),         EF_X,     px(266, 1))
+OP(SUBF,       "subf",       scOp(OC_ALU),         EF_X,     px(40, 1))
+OP(MULLD,      "mulld",      scOp(OC_MUL64),       EF_X,     px(233, 1))
+OP(DIVD,       "divd",       scOp(OC_DIV64),       EF_X,     px(489, 0))
+OP(DIVDU,      "divdu",      scOp(OC_DIV64),       EF_X,     px(457, 0))
+OP(MODSD,      "modsd",      scOp(OC_DIV64),       EF_X,     px(777, 0))
+OP(MODUD,      "modud",      scOp(OC_DIV64),       EF_X,     px(265, 0))  // d, a, b (subf: d = b - a; mod*: ISA 3.0)
+OP(BRH,        "brh",        scOp(OC_ALU),         EF_X,     px(219, 6))
+OP(BRW,        "brw",        scOp(OC_ALU),         EF_X,     px(155, 6))
+OP(BRD,        "brd",        scOp(OC_ALU),         EF_X,     px(187, 6))  // d, a: the bytes of each halfword / word / the doubleword reversed (ISA 3.1)
+OP(AND,        "and",        scOp(OC_ALU),         EF_X,     px(28, 3))
+OP(OR,         "or",         scOp(OC_ALU),         EF_X,     px(444, 3))
+OP(XOR,        "xor",        scOp(OC_ALU),         EF_X,     px(316, 3))
+OP(NOR,        "nor",        scOp(OC_ALU),         EF_X,     px(124, 3))
+OP(ANDC,       "andc",       scOp(OC_ALU),         EF_X,     px(60, 3))
+OP(ORC,        "orc",        scOp(OC_ALU),         EF_X,     px(412, 3))
+OP(EQV,        "eqv",        scOp(OC_ALU),         EF_X,     px(284, 3))
+OP(NAND,       "nand",       scOp(OC_ALU),         EF_X,     px(476, 3))  // d, a, b (andc, orc: a op ~b)
+OP(SLD,        "sld",        scOp(OC_SHIFT),       EF_X,     px(27, 3))
+OP(SRD,        "srd",        scOp(OC_SHIFT),       EF_X,     px(539, 3))
+OP(SRAD,       "srad",       scOp(OC_SHIFT, 0, 4), EF_X,     px(794, 3))  // d, a, b
+OP(NEG,        "neg",        scOp(OC_ALU),         EF_X,     px(104, 5))
+OP(EXTSB,      "extsb",      scOp(OC_ALU),         EF_X,     px(954, 7))
+OP(EXTSH,      "extsh",      scOp(OC_ALU),         EF_X,     px(922, 7))
+OP(EXTSW,      "extsw",      scOp(OC_ALU),         EF_X,     px(986, 7))  // d, a
+OP(ADDI,       "addi",       scOp(OC_ALU))
+OP(ADDIS,      "addis",      scOp(OC_ALU),         EF_D,     15)
+OP(ANDI,       "andi.",      scOp(OC_ALU, 0, 1),   EF_DSWAP, 28)  // d, a, imm
+OP(ORI,        "ori",        scOp(OC_ALU),         EF_DSWAP, 24,  OF_INV)
+OP(ORIS,       "oris",       scOp(OC_ALU),         EF_DSWAP, 25,  OF_INV)  // d, d, uimm
+OP(LI,         "li",         scOp(OC_ALU),         EF_DI,    14,  OF_INV)
+OP(LIS,        "lis",        scOp(OC_ALU),         EF_DI,    15,  OF_INV)  // d, imm
+OP(SLDI,       "sldi",       scOp(OC_SHIFT),       EF_RLD,   0,   OF_INV)
+OP(SRDI,       "srdi",       scOp(OC_SHIFT),       EF_RLD,   1)
+OP(SRADI,      "sradi",      scOp(OC_SHIFT, 0, 4))
+OP(CLRLDI,     "clrldi",     scOp(OC_ALU),         EF_RLD,   2,   OF_INV)  // d, a, imm
+OP(CMPD,       "cmpd",       scOp(OC_ALU, 0, 1),   EF_XCMP,  0 | 1024)
+OP(CMPLD,      "cmpld",      scOp(OC_ALU, 0, 1),   EF_XCMP,  32 | 1024)
+OP(CMPDI,      "cmpdi",      scOp(OC_ALU, 0, 1),   EF_DCMP,  11 | 64)
+OP(CMPLDI,     "cmpldi",     scOp(OC_ALU, 0, 1),   EF_DCMP,  10 | 64)  // a, b / a, imm (cr0)
+OP(SETCR,      "setcr",      scOp(OC_ALU, 1, 1))  // d, imm = cr0 bit | invert << 4 | (lt or eq) << 5
+OP(ISEL,       "isel",       scOp(OC_ALU, 1, 0),   0,        0,   OF_IMP)  // d, a, b, imm = cr0 bit: d = bit ? a : b (POWER7)
+OP(SETBC,      "setbc",      scOp(OC_ALU, 1, 0))  // d, imm = cr0 bit | invert << 4: d = the bit or its complement (ISA 3.1 setbc, setbcr)
+OP(LBZ,        "lbz",        scLd(OC_LOAD, 1),     EF_MEM,   pm(87, 34, 0, 0, 0))
+OP(LHZ,        "lhz",        scLd(OC_LOAD, 2),     EF_MEM,   pm(279, 40, 0, 0, 0))
+OP(LHA,        "lha",        scLd(OC_LOAD, 2),     EF_MEM,   pm(343, 42, 0, 0, 0))
+OP(LWZ,        "lwz",        scLd(OC_LOAD, 3),     EF_MEM,   pm(23, 32, 0, 0, 0))
+OP(LWA,        "lwa",        scLd(OC_LOAD, 3),     EF_MEM,   pm(341, 58, 1, 2, 0))
+OP(LD,         "ld",         scLd(OC_LOAD, 4),     EF_MEM,   pm(21, 58, 1, 0, 0))  // d, base, imm
+OP(STB,        "stb",        scSt(OC_STORE, 1),    EF_MEM,   pm(215, 38, 0, 0, 1))
+OP(STH,        "sth",        scSt(OC_STORE, 2),    EF_MEM,   pm(407, 44, 0, 0, 1))
+OP(STW,        "stw",        scSt(OC_STORE, 3),    EF_MEM,   pm(151, 36, 0, 0, 1))
+OP(STD,        "std",        scSt(OC_STORE, 4),    EF_MEM,   pm(149, 62, 1, 0, 1))  // base, val, imm
+OP(BC,         "bc")  // imm = cr0 bit | if-true << 4, sym = block; 0x40: bdnz (if-true) / bdz on ctr
+OP(SC,         "sc",         scOp(OC_NONE, 0, 1),  0,        0,   OF_IMP)
+OP(MFLR,       "mflr",       0,                    EF_SPR,   0x7C0802A6)
+OP(MTLR,       "mtlr",       0,                    EF_SPR,   0x7C0803A6)
+OP(STDU,       "stdu",       0,                    EF_MEM,   pm(181, 62, 1, 1, 1))  // prologue/epilogue helpers
+OP(LFS,        "lfs",        scLd(OC_FLOAD, 3),    EF_MEM,   pm(535, 48, 0, 0, 2))
+OP(LFD,        "lfd",        scLd(OC_FLOAD, 4),    EF_MEM,   pm(599, 50, 0, 0, 2))
+OP(STFS,       "stfs",       scSt(OC_STORE, 3),    EF_MEM,   pm(663, 52, 0, 0, 3))
+OP(STFD,       "stfd",       scSt(OC_STORE, 4),    EF_MEM,   pm(727, 54, 0, 0, 3))  // like the integer loads and stores
+OP(FADD,       "fadd",       scOp(OC_FADD),        EF_FP2,   21)
+OP(FSUB,       "fsub",       scOp(OC_FADD),        EF_FP2,   20)
+OP(FMUL,       "fmul",       scOp(OC_FMUL),        EF_FP2,   25 | 1 << 10)
+OP(FDIV,       "fdiv",       scOp(OC_FDIV),        EF_FP2,   18)  // d, a, b; imm = 1 for single precision
+OP(FNEG,       "fneg",       scOp(OC_FADD),        EF_FP1,   40,  OF_INV)
+OP(FRSP,       "frsp",       scOp(OC_FADD),        EF_FP1,   12)  // d, a
+OP(FSQRT,      "fsqrt",      scOp(OC_FDIV),        EF_FP1,   22 | 1 << 10)
+OP(FABS,       "fabs",       scOp(OC_FADD),        EF_FP1,   264)  // d, a; FSQRT imm = 1 for single (POWER)
+OP(FRI,        "fri",        scOp(OC_FADD),        EF_FP1,   392 | 4 << 10)  // d, a: frin, friz, frip, frim by imm 0 to 3
+OP(FMADD,      "fmadd",      scOp(OC_FMUL))  // d, a, b, c: d = a * b + c rounded once; imm = single, aux 1: a * b - c (fmsub)
+OP(FCMPU,      "fcmpu",      scOp(OC_FADD, 0, 1),  EF_FP2,   0 | 2 << 10)  // a, b into cr0
+OP(FCFID,      "fcfid",      scOp(OC_FADD),        EF_FP1,   846 | 3 << 10)
+OP(FCTIDZ,     "fctidz",     scOp(OC_FADD),        EF_FP1,   815 | 2 << 10)  // d, a in FPRs; imm = single | unsigned << 1
+OP(FCTID,      "fctid",      scOp(OC_FADD),        EF_FP1,   814)  // rounded in the current mode
+OP(MTVSRD,     "mtvsrd",     scOp(OC_VALU),        EF_MVVSR, 179, OF_INV)
+OP(MFVSRD,     "mfvsrd",     scOp(OC_VALU),        EF_MVVSR, 51 | 1024)  // bit moves between register files (POWER8)
+// 32-bit words (classic 32-bit PowerPC)
+OP(MULLW,      "mullw",      scOp(OC_MUL),         EF_X,     px(235, 1))
+OP(MULLI,      "mulli",      scOp(OC_MULI),        EF_D,     7)  // d, a, imm: the low product with a 16-bit immediate (also 64-bit)
+OP(DIVW,       "divw",       scOp(OC_DIV),         EF_X,     px(491, 0))
+OP(DIVWU,      "divwu",      scOp(OC_DIV),         EF_X,     px(459, 0))
+OP(MODSW,      "modsw",      scOp(OC_DIV),         EF_X,     px(779, 0))
+OP(MODUW,      "moduw",      scOp(OC_DIV),         EF_X,     px(267, 0))
+OP(MULHWU,     "mulhwu",     scOp(OC_MUL),         EF_X,     px(11, 1))
+OP(MULHW,      "mulhw",      scOp(OC_MUL),         EF_X,     px(75, 1))
+OP(SLW,        "slw",        scOp(OC_SHIFT),       EF_X,     px(24, 3))
+OP(SRW,        "srw",        scOp(OC_SHIFT),       EF_X,     px(536, 3))
+OP(SRAW,       "sraw",       scOp(OC_SHIFT, 0, 4), EF_X,     px(792, 3))  // d, a, b
+OP(MULHDU,     "mulhdu",     scOp(OC_MUL64),       EF_X,     px(9, 1))  // d, a, b
+OP(MULHD,      "mulhd",      scOp(OC_MUL64),       EF_X,     px(73, 1))  // d, a, b
+OP(SLWI,       "slwi",       scOp(OC_SHIFT),       EF_RLW)
+OP(SRWI,       "srwi",       scOp(OC_SHIFT),       EF_RLW,   1)
+OP(SRAWI,      "srawi",      scOp(OC_SHIFT, 0, 4), EF_X,     px(824, 11))
+OP(CLRLWI,     "clrlwi",     scOp(OC_ALU),         EF_RLW,   2)  // d, a, imm
+OP(RLWINM,     "rlwinm",     scOp(OC_ALU),         EF_RLW,   3)  // d, a, imm = mb | me << 8: a & the mask of bits mb to me (rotate 0)
+OP(CLRRDI,     "clrrdi",     scOp(OC_ALU),         EF_RLD,   3)  // d, a, imm: a with its low imm bits cleared (rldicr)
+OP(CMPW,       "cmpw",       scOp(OC_ALU, 0, 1),   EF_XCMP)
+OP(CMPLW,      "cmplw",      scOp(OC_ALU, 0, 1),   EF_XCMP,  32)
+OP(CMPWI,      "cmpwi",      scOp(OC_ALU, 0, 1),   EF_DCMP,  11)
+OP(CMPLWI,     "cmplwi",     scOp(OC_ALU, 0, 1),   EF_DCMP,  10)  // a, b / a, imm
+OP(XORIS,      "xoris",      scOp(OC_ALU),         EF_DSWAP, 27)  // d, a, uimm
+OP(FCTIWZ,     "fctiwz",     scOp(OC_FADD),        EF_FP1,   15)  // d, a in FPRs
+OP(FCTIW,      "fctiw",      scOp(OC_FADD),        EF_FP1,   14)
+OP(STWU,       "stwu",       0,                    EF_MEM,   pm(183, 37, 0, 0, 1))  // frame allocation
+OP(ROTLW,      "rotlw",      scOp(OC_SHIFT),       EF_ROTR,  23u << 26 | 31u << 1)
+OP(ROTLD,      "rotld",      scOp(OC_SHIFT),       EF_ROTR,  30u << 26 | 8u << 1)  // d, a, b (rlwnm, rldcl), rotlw zero extends
+OP(ROTLWI,     "rotlwi",     scOp(OC_SHIFT),       EF_RLW,   4)
+OP(ROTLDI,     "rotldi",     scOp(OC_SHIFT),       EF_RLD,   4)  // d, a, imm (rlwinm, rldicl)
+// d, d, s, imm = sh | mb << 8 | me << 16 (rlwimi), sh | mb << 8 (rldimi):
+// s rotated left by sh into d under the mask
+OP(RLWIMI,     "rlwimi",     scOp(OC_SHIFT))
+OP(RLDIMI,     "rldimi",     scOp(OC_SHIFT),       EF_RLD,   5)
+OP(LHBRX,      "lhbrx",      scLd(OC_LOAD, 2),     EF_BRX,   790)
+OP(LWBRX,      "lwbrx",      scLd(OC_LOAD, 3),     EF_BRX,   534)
+OP(LDBRX,      "ldbrx",      scLd(OC_LOAD, 4),     EF_BRX,   532)  // d, address: byte-reversed loads
+OP(STHBRX,     "sthbrx",     scSt(OC_STORE, 2),    EF_BRX,   918 | 1024)
+OP(STWBRX,     "stwbrx",     scSt(OC_STORE, 3),    EF_BRX,   662 | 1024)
+OP(STDBRX,     "stdbrx",     scSt(OC_STORE, 4),    EF_BRX,   660 | 1024)  // address, val: byte-reversed stores
+// VMX, VX-form d, a, b (vector table order)
+OP(VADDUBM,    "vaddubm",    scOp(OC_VALU),        EF_VX)
+OP(VADDUHM,    "vadduhm",    scOp(OC_VALU),        EF_VX,    64)
+OP(VADDUWM,    "vadduwm",    scOp(OC_VALU),        EF_VX,    128)
+OP(VADDUDM,    "vaddudm",    scOp(OC_VALU),        EF_VX,    192)
+OP(VSUBUBM,    "vsububm",    scOp(OC_VALU),        EF_VX,    1024)
+OP(VSUBUHM,    "vsubuhm",    scOp(OC_VALU),        EF_VX,    1088)
+OP(VSUBUWM,    "vsubuwm",    scOp(OC_VALU),        EF_VX,    1152)
+OP(VSUBUDM,    "vsubudm",    scOp(OC_VALU),        EF_VX,    1216)
+OP(VAND,       "vand",       scOp(OC_VALU),        EF_VX,    1028)
+OP(VOR,        "vor",        scOp(OC_VALU),        EF_VX,    1156)
+OP(VXOR,       "vxor",       scOp(OC_VALU),        EF_VX,    1220)
+OP(VNOR,       "vnor",       scOp(OC_VALU),        EF_VX,    1284)
+OP(VMULUWM,    "vmuluwm",    scOp(OC_VMUL),        EF_VX,    137)
+OP(VMULEUW,    "vmuleuw",    scOp(OC_VMUL),        EF_VX,    648)
+OP(VMULOUW,    "vmulouw",    scOp(OC_VMUL),        EF_VX,    136)
+OP(VMRGEW,     "vmrgew",     scOp(OC_VALU),        EF_VX,    1932)
+OP(VSLB,       "vslb",       scOp(OC_VALU),        EF_VX,    260)
+OP(VSLH,       "vslh",       scOp(OC_VALU),        EF_VX,    324)
+OP(VSLW,       "vslw",       scOp(OC_VALU),        EF_VX,    388)
+OP(VSLD,       "vsld",       scOp(OC_VALU),        EF_VX,    1476)
+OP(VSRB,       "vsrb",       scOp(OC_VALU),        EF_VX,    516)
+OP(VSRH,       "vsrh",       scOp(OC_VALU),        EF_VX,    580)
+OP(VSRW,       "vsrw",       scOp(OC_VALU),        EF_VX,    644)
+OP(VSRD,       "vsrd",       scOp(OC_VALU),        EF_VX,    1732)
+OP(VSRAB,      "vsrab",      scOp(OC_VALU),        EF_VX,    772)
+OP(VSRAH,      "vsrah",      scOp(OC_VALU),        EF_VX,    836)
+OP(VSRAW,      "vsraw",      scOp(OC_VALU),        EF_VX,    900)
+OP(VSRAD,      "vsrad",      scOp(OC_VALU),        EF_VX,    964)
+OP(VRLB,       "vrlb",       scOp(OC_VALU),        EF_VX,    4)
+OP(VRLH,       "vrlh",       scOp(OC_VALU),        EF_VX,    68)
+OP(VRLW,       "vrlw",       scOp(OC_VALU),        EF_VX,    132)
+OP(VRLD,       "vrld",       scOp(OC_VALU),        EF_VX,    196)
+OP(VMRGHB,     "vmrghb",     scOp(OC_VALU),        EF_VX,    12)
+OP(VMRGHH,     "vmrghh",     scOp(OC_VALU),        EF_VX,    76)
+OP(VMRGHW,     "vmrghw",     scOp(OC_VALU),        EF_VX,    140)
+OP(VMRGLB,     "vmrglb",     scOp(OC_VALU),        EF_VX,    268)
+OP(VMRGLH,     "vmrglh",     scOp(OC_VALU),        EF_VX,    332)
+OP(VMRGLW,     "vmrglw",     scOp(OC_VALU),        EF_VX,    396)
+OP(VPKUHUM,    "vpkuhum",    scOp(OC_VALU),        EF_VX,    14)
+OP(VPKUWUM,    "vpkuwum",    scOp(OC_VALU),        EF_VX,    78)
+OP(VPKUDUM,    "vpkudum",    scOp(OC_VALU),        EF_VX,    1102)
+OP(VMULOUH,    "vmulouh",    scOp(OC_VMUL),        EF_VX,    72)
+OP(VMULEUH,    "vmuleuh",    scOp(OC_VMUL),        EF_VX,    584)
+OP(VMULOSH,    "vmulosh",    scOp(OC_VMUL),        EF_VX,    328)
+OP(VADDUBS,    "vaddubs",    scOp(OC_VALU),        EF_VX,    512)
+OP(VADDUHS,    "vadduhs",    scOp(OC_VALU),        EF_VX,    576)
+OP(VADDUWS,    "vadduws",    scOp(OC_VALU),        EF_VX,    640)
+OP(VAVGUB,     "vavgub",     scOp(OC_VALU),        EF_VX,    1026)
+OP(VAVGUH,     "vavguh",     scOp(OC_VALU),        EF_VX,    1090)
+OP(VABSDUB,    "vabsdub",    scOp(OC_VALU),        EF_VX,    1027)
+OP(VABSDUH,    "vabsduh",    scOp(OC_VALU),        EF_VX,    1091)
+OP(VABSDUW,    "vabsduw",    scOp(OC_VALU),        EF_VX,    1155)
+OP(VMINSB,     "vminsb",     scOp(OC_VALU),        EF_VX,    770)
+OP(VMINSH,     "vminsh",     scOp(OC_VALU),        EF_VX,    834)
+OP(VMINSW,     "vminsw",     scOp(OC_VALU),        EF_VX,    898)
+OP(VMINSD,     "vminsd",     scOp(OC_VALU),        EF_VX,    962)
+OP(VMAXSB,     "vmaxsb",     scOp(OC_VALU),        EF_VX,    258)
+OP(VMAXSH,     "vmaxsh",     scOp(OC_VALU),        EF_VX,    322)
+OP(VMAXSW,     "vmaxsw",     scOp(OC_VALU),        EF_VX,    386)
+OP(VMAXSD,     "vmaxsd",     scOp(OC_VALU),        EF_VX,    450)
+OP(VMINUB,     "vminub",     scOp(OC_VALU),        EF_VX,    514)
+OP(VMINUH,     "vminuh",     scOp(OC_VALU),        EF_VX,    578)
+OP(VMINUW,     "vminuw",     scOp(OC_VALU),        EF_VX,    642)
+OP(VMINUD,     "vminud",     scOp(OC_VALU),        EF_VX,    706)
+OP(VMAXUB,     "vmaxub",     scOp(OC_VALU),        EF_VX,    2)
+OP(VMAXUH,     "vmaxuh",     scOp(OC_VALU),        EF_VX,    66)
+OP(VMAXUW,     "vmaxuw",     scOp(OC_VALU),        EF_VX,    130)
+OP(VMAXUD,     "vmaxud",     scOp(OC_VALU),        EF_VX,    194)
+// lane compares, aux 1 the record form (CR6: bit 0 all lanes true, bit 2 none)
+OP(VCMPEQUB,   "vcmpequb",   scOp(OC_VALU),        EF_VC,    6)
+OP(VCMPEQUH,   "vcmpequh",   scOp(OC_VALU),        EF_VC,    70)
+OP(VCMPEQUW,   "vcmpequw",   scOp(OC_VALU),        EF_VC,    134)
+OP(VCMPEQUD,   "vcmpequd",   scOp(OC_VALU),        EF_VC,    199)
+OP(VCMPGTSB,   "vcmpgtsb",   scOp(OC_VALU),        EF_VC,    774)
+OP(VCMPGTSH,   "vcmpgtsh",   scOp(OC_VALU),        EF_VC,    838)
+OP(VCMPGTSW,   "vcmpgtsw",   scOp(OC_VALU),        EF_VC,    902)
+OP(VCMPGTSD,   "vcmpgtsd",   scOp(OC_VALU),        EF_VC,    967)
+OP(VCMPGTUB,   "vcmpgtub",   scOp(OC_VALU),        EF_VC,    518)
+OP(VCMPGTUH,   "vcmpgtuh",   scOp(OC_VALU),        EF_VC,    582)
+OP(VCMPGTUW,   "vcmpgtuw",   scOp(OC_VALU),        EF_VC,    646)
+OP(VCMPGTUD,   "vcmpgtud",   scOp(OC_VALU),        EF_VC,    711)
+OP(VBPERMQ,    "vbpermq",    scOp(OC_VALU),        EF_VX,    1356)
+OP(VSUM4UBS,   "vsum4ubs",   scOp(OC_VALU),        EF_VX,    1544)
+OP(VSUMSWS,    "vsumsws",    scOp(OC_VALU),        EF_VX,    1928)
+OP(VUPKHSB,    "vupkhsb",    scOp(OC_VALU),        EF_VX1,   526)
+OP(VUPKHSH,    "vupkhsh",    scOp(OC_VALU),        EF_VX1,   590)
+OP(VUPKHSW,    "vupkhsw",    scOp(OC_VALU),        EF_VX1,   1614)
+OP(VUPKLSB,    "vupklsb",    scOp(OC_VALU),        EF_VX1,   654)
+OP(VUPKLSH,    "vupklsh",    scOp(OC_VALU),        EF_VX1,   718)
+OP(VUPKLSW,    "vupklsw",    scOp(OC_VALU),        EF_VX1,   1742)  // d, b
+OP(VSPLTISB,   "vspltisb",   scOp(OC_VALU),        EF_VXI,   780, OF_INV)
+OP(VSPLTISH,   "vspltish",   scOp(OC_VALU),        EF_VXI,   844, OF_INV)
+OP(VSPLTISW,   "vspltisw",   scOp(OC_VALU),        EF_VXI,   908, OF_INV)  // d, imm
+OP(VSPLTB,     "vspltb",     scOp(OC_VALU),        EF_VXI1,  524, OF_INV)
+OP(VSPLTH,     "vsplth",     scOp(OC_VALU),        EF_VXI1,  588, OF_INV)
+OP(VSPLTW,     "vspltw",     scOp(OC_VALU),        EF_VXI1,  652, OF_INV)  // d, b, imm = element
+// VSX, on vector class registers (VSRs 32-63) or FPRs (VSRs 0-31)
+OP(LXVW4X,     "lxvw4x",     scLd(OC_FLOAD, 5))
+OP(LXVD2X,     "lxvd2x",     scLd(OC_FLOAD, 5))
+OP(LXV,        "lxv",        scLd(OC_FLOAD, 5))  // d, base [, index] (LXV: ISA 3.0 DQ-form / X-form lxvx)
+OP(STXVW4X,    "stxvw4x",    scSt(OC_STORE, 5))
+OP(STXVD2X,    "stxvd2x",    scSt(OC_STORE, 5))
+OP(STXV,       "stxv",       scSt(OC_STORE, 5))  // base, val [, index] (STXV: ISA 3.0 DQ-form / X-form stxvx)
+OP(XVADDSP,    "xvaddsp",    scOp(OC_VFP),         EF_XX3,   64)
+OP(XVSUBSP,    "xvsubsp",    scOp(OC_VFP),         EF_XX3,   72)
+OP(XVMULSP,    "xvmulsp",    scOp(OC_VFP),         EF_XX3,   80)
+OP(XVDIVSP,    "xvdivsp",    scOp(OC_FDIV),        EF_XX3,   88)
+OP(XVADDDP,    "xvadddp",    scOp(OC_VFP),         EF_XX3,   96)
+OP(XVSUBDP,    "xvsubdp",    scOp(OC_VFP),         EF_XX3,   104)
+OP(XVMULDP,    "xvmuldp",    scOp(OC_VFP),         EF_XX3,   112)
+OP(XVDIVDP,    "xvdivdp",    scOp(OC_FDIV),        EF_XX3,   120)  // d, a, b
+OP(XVNEGSP,    "xvnegsp",    scOp(OC_VALU),        EF_XX2,   441, OF_INV)
+OP(XVNEGDP,    "xvnegdp",    scOp(OC_VALU),        EF_XX2,   505, OF_INV)
+OP(XVABSSP,    "xvabssp",    scOp(OC_VALU),        EF_XX2,   409)
+OP(XVABSDP,    "xvabsdp",    scOp(OC_VALU),        EF_XX2,   473)
+OP(XVSQRTSP,   "xvsqrtsp",   scOp(OC_FDIV),        EF_XX2,   139)
+OP(XVSQRTDP,   "xvsqrtdp",   scOp(OC_FDIV),        EF_XX2,   203)
+OP(XVRPI,      "xvr.pi",     scOp(OC_VFP),         EF_XX2,   1)  // d, a: lanes rounded; imm = FRoundMode | 8 for f64
+OP(XSCVDPSPN,  "xscvdpspn",  scOp(OC_VALU),        EF_XX2,   267, OF_INV)
+OP(XSCVSPDPN,  "xscvspdpn",  scOp(OC_VALU),        EF_XX2,   331)  // d, b
+OP(XVMADDA,    "xvmadda",    scOp(OC_VFP))  // d, d, a, b: d = a * b + d; imm: doubles, aux 1: a * b - d (xvmsuba)
+OP(XXSPLTW,    "xxspltw",    scOp(OC_VALU),        0,        0,   OF_INV)
+OP(XXSPLTIB,   "xxspltib",   scOp(OC_VALU),        0,        0,   OF_INV)
+OP(XXPERMDI,   "xxpermdi",   scOp(OC_VALU),        0,        0,   OF_INV)  // d, b, imm / d, imm8 (ISA 3.0) / d, a, b, imm = dm
+OP(XXSLDWI,    "xxsldwi",    scOp(OC_VALU))  // d, a, b, imm = shw: words imm .. imm + 3 of a:b
+OP(XXMRGHW,    "xxmrghw",    scOp(OC_VALU),        EF_XX3,   18)  // d, a, b: words a0 b0 a1 b1
+OP(XXMRGLW,    "xxmrglw",    scOp(OC_VALU),        EF_XX3,   50)  // d, a, b: words a2 b2 a3 b3
+OP(XVCVSPDP,   "xvcvspdp",   scOp(OC_VFP),         EF_XX2,   457)  // d, b: word 0 of each doubleword as f64
+OP(XVCVDPSP,   "xvcvdpsp",   scOp(OC_VFP),         EF_XX2,   393)  // d, b: each doubleword as f32 in both its words
+OP(MTVSRWZ,    "mtvsrwz",    scOp(OC_VALU),        EF_MVVSR, 243, OF_INV)  // vector d from general a, the word in element 1
+OP(LVX,        "lvx",        scLd(OC_FLOAD, 0))
+OP(STVX,       "stvx",       scSt(OC_STORE, 0))  // AltiVec, 16-byte aligned: like LXVW4X / STXVW4X
+OP(STVEWX,     "stvewx",     scSt(OC_STORE, 0))  // base, val [, index]: the word element of the address
+OP(VADDFP,     "vaddfp",     scOp(OC_VFP),         EF_VX,    10)
+OP(VSUBFP,     "vsubfp",     scOp(OC_VFP),         EF_VX,    74)  // d, a, b (AltiVec f32)
+OP(VMINFP,     "vminfp",     scOp(OC_VALU),        EF_VX,    1098)
+OP(VMAXFP,     "vmaxfp",     scOp(OC_VALU),        EF_VX,    1034)
+OP(VRFI,       "vrfi",       scOp(OC_VFP),         EF_VX1,   1)  // d, a: f32 lanes rounded; imm = FRoundMode (no FR_ROUND)
+OP(VCMPEQFP,   "vcmpeqfp",   scOp(OC_VALU),        EF_VC,    198)
+OP(VCMPGTFP,   "vcmpgtfp",   scOp(OC_VALU),        EF_VC,    710)
+OP(VCMPGEFP,   "vcmpgefp",   scOp(OC_VALU),        EF_VC,    454)  // d, a, b: f32 lane masks
+OP(VCFSX,      "vcfsx",      scOp(OC_VFP),         EF_VXI1,  842)
+OP(VCTSXS,     "vctsxs",     scOp(OC_VFP),         EF_VXI1,  970)  // d, b: words to f32 and back (truncated, saturated), imm the scale
+OP(VREFP,      "vrefp",      scOp(OC_VFP),         EF_VX1,   266)
+OP(VRSQRTEFP,  "vrsqrtefp",  scOp(OC_VFP),         EF_VX1,   330)  // d, b: estimates of 1 / b and 1 / sqrt(b)
+OP(VNMSUBFP,   "vnmsubfp",   scOp(OC_VFP))  // d, a, c, b: -(a * c - b), as VMADDFP
+OP(VMADDFP,    "vmaddfp",    scOp(OC_VFP))  // d, a, c, b: a * c + b
+OP(VMLADDUHM,  "vmladduhm",  scOp(OC_VMUL),        EF_VA,    34)  // d, a, b, c: a * b + c in 16-bit lanes
+OP(VMSUMUBM,   "vmsumubm",   scOp(OC_VMUL),        EF_VA,    36)  // d, a, b, c: the words of c plus their bytes' products of a and b
+OP(VMSUMUHM,   "vmsumuhm",   scOp(OC_VMUL),        EF_VA,    38)  // d, a, b, c: the words of c plus their halves' products of a and b
+OP(VMSUMSHM,   "vmsumshm",   scOp(OC_VMUL),        EF_VA,    40)  // signed
+OP(VPERM,      "vperm",      scOp(OC_VALU),        EF_VA,    43)  // d, a, b, c: the bytes of a:b that c's bytes select
+OP(VSEL,       "vsel",       scOp(OC_VALU),        EF_VA,    42)  // d, a, b, c: b where c is set, else a
+OP(LVSL,       "lvsl",       scOp(OC_VALU))
+OP(LVSR,       "lvsr",       scOp(OC_VALU))  // d, b: the permute controls of address b
+// 0/1 values without mfcr: leading zeros d, a; the carry (CA) forms
+// subfc d = b - a, subfe d = ~a + b + CA and adde d = a + b + CA (d, a, b),
+// addic d = a + imm, addze d = a + CA, addc d = a + b setting CA,
+// addme d = a - 1 + CA; xori d, a, uimm
+OP(CNTLZW,     "cntlzw",     scOp(OC_ALU),         EF_X,     px(26, 7))
+OP(CNTLZD,     "cntlzd",     scOp(OC_ALU),         EF_X,     px(58, 7))
+OP(CNTTZW,     "cnttzw",     scOp(OC_ALU),         EF_X,     px(538, 7))
+OP(CNTTZD,     "cnttzd",     scOp(OC_ALU),         EF_X,     px(570, 7))
+OP(POPCNTW,    "popcntw",    scOp(OC_ALU),         EF_X,     px(378, 6))
+OP(POPCNTD,    "popcntd",    scOp(OC_ALU),         EF_X,     px(506, 6))
+OP(SUBFC,      "subfc",      scOp(OC_ALU, 0, 4),   EF_X,     px(8, 1))
+OP(SUBFE,      "subfe",      scOp(OC_ALU, 4, 4),   EF_X,     px(136, 1))
+OP(ADDE,       "adde",       scOp(OC_ALU, 4, 4),   EF_X,     px(138, 1))
+OP(ADDIC,      "addic",      scOp(OC_ALU, 0, 4))
+OP(SUBFIC,     "subfic",     scOp(OC_ALU, 0, 4),   EF_D,     8)
+OP(ADDZE,      "addze",      scOp(OC_ALU, 4, 4),   EF_X,     px(202, 5))
+OP(ADDC,       "addc",       scOp(OC_ALU, 0, 4),   EF_X,     px(10, 1))
+OP(ADDME,      "addme",      scOp(OC_ALU, 4, 4),   EF_X,     px(234, 5))
+OP(XORI,       "xori",       scOp(OC_ALU),         EF_DSWAP, 26)
+OP(DCBT,       "dcbt")  // base [, index]: dcbt (aux 1: dcbtst) at base + index, or base alone
+OP(ATOMIC_RMW, "atomic.rmw", 0,                    0,        0,   OF_IMP)  // fixed R3=ptr, R4=val -> R3=old, clobbers R5,R6; aux=size(4|8), imm=subOp (FENCE_OP=sync)
+OP(ATOMIC_CAS, "atomic.cas", 0,                    0,        0,   OF_IMP)  // fixed R3=ptr, R4=exp, R5=des -> R3=old, clobbers R6; aux=size(4|8)
+OP(P_MV,       "mr",         scOp(OC_ALU),         EF_X,     px(444, 19))
+OP(P_LA,       "la",         scOp(OC_ALU),         0,        0,   OF_INV)
+OP(P_J,        "b")
+OP(P_CALL,     "bl",         0,                    0,        0,   OF_IMP)
+OP(P_RET,      "blr",        0,                    0,        0,   OF_IMP)
+OP(P_ENTRY,    "entry",      0,                    0,        0,   OF_IMP)  // imm 1: the ELFv2 global entry sets up r2 from r12
+OP(P_FMV,      "fmr",        scOp(OC_FADD),        EF_FP1,   72)
+OP(P_LAB,      "lab")
+OP(P_JR,       "jr")  // d = address of block sym (32-bit: bcl, uses LR) / mtctr s, bctr
+OP(P_CALLR,    "callr",      0,                    0,        0,   OF_IMP)
+OP(P_LAF,      "laf",        scOp(OC_ALU),         0,        0,   OF_INV)  // call s (ELFv2: in r12, r2 kept) / d = address of function sym
+OP(MTCTR,      "mtctr",      scOp(OC_ALU, 0, 2),   EF_SPR,   0x7C0903A6)  // ctr = a, the count of a counted loop
+OP(P_TAIL,     "tail",       0,                    0,        0,   OF_IMP)  // b to function sym: a sibling call (aux as P_CALL's)
+
+#undef OP
