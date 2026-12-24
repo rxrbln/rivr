@@ -10,11 +10,10 @@
 // vectorizer takes. The operations run in the same order as before: copy j
 // of a step is element i + j of the rolled loop, memory accesses must stand
 // in copy order, and a reduction r = r op x0 op x1 ... op x(K-1) chained
-// through the copies keeps its order (no reassociation). K separate sums, one
-// per copy, become a ring: each element's step adds to the first and moves it
-// behind the others. n' = i0 + K * ceil((n - i0) / K) runs the whole steps of
-// the original (n - d for a test `i + d < n`); a guard selects the original
-// where it runs no step or its counter would wrap.
+// through the copies keeps its order (no reassociation). n' = i0 + K *
+// ceil((n - i0) / K) runs the whole steps of the original (n - d for a test
+// `i + d < n`); a guard selects the original where it runs no step or its
+// counter would wrap.
 #include "fold.h"
 #include "scev.h"
 #include <algorithm>
@@ -32,7 +31,6 @@ struct Reroller {
   Vec<u32> roots;    // by id: j of iv + j, also extended as the counter is, else 0
   Vec<Inst*> reds;   // the reduction phis
   Vec<Inst*> chain;  // by reduction k: its K operations, chain[k * K + j]
-  Vec<Inst*> ring;   // the phis of sums of one copy each, by copy
   Vec<i32> cp;       // by id: the copy of a body value, -1 shared (invariant)
   Vec<u32> pos;      // by id: its index in its copy
   Vec<Inst*> flat;   // copy j's values in order: flat[j * len + t]
@@ -62,12 +60,6 @@ struct Reroller {
       }
     return r;
   }
-  // r = r op x, one operation in the body
-  RIVR_NOINLINE bool single(Inst* r) {
-    Inst* c = r->args[pb];
-    return inB(c) && c->args.n == 2 && (c->args[0] == r) != (c->args[1] == r) && onlyUser(r, B) == c && onlyUser(c, nullptr) == r;
-  }
-
   // the chain r op x0 op x1 ... of reduction phi r ending in its latch value,
   // through operand p of each operation
   RIVR_NOINLINE bool reduction(Inst* r) {
@@ -112,8 +104,6 @@ struct Reroller {
     i32 k = redOf(a);
     if (k >= 0)
       return b == chain[(u32)k * K + j - 1];
-    if (ring.n && a == ring[0])
-      return b == ring[j];
     if (inB(a) && cp[a->id] == 0)
       return inB(b) && cp[b->id] == (i32)j && pos[b->id] == pos[a->id];
     if (constLike(a) && b->op == a->op)
@@ -169,14 +159,9 @@ struct Reroller {
         continue;
       if (x->op != Op::Phi)
         return false;
-      if (!reduction(x)) {
-        if (!single(x))
-          return false;
-        ring.push(x);
-      }
+      if (!reduction(x))
+        return false;
     }
-    if (ring.n && ring.n != K)
-      return false;
     cp.assign(f->nextId, -2);
     pos.resize(f->nextId);
     for (u32 k = 0; k < reds.n; k++)
@@ -244,15 +229,6 @@ struct Reroller {
     len = cnt[0];
     if (!len)
       return false;
-    Vec<Inst*> sums = std::move(ring);
-    ring.clear();
-    ring.assign(sums.n, nullptr);
-    for (Inst* x : sums) {
-      i32 c = cp[x->args[pb]->id];
-      if (c < 0 || ring[(u32)c])
-        return false;
-      ring[(u32)c] = x;
-    }
     flat.resize(K * len);
     for (Inst* x : order)
       if (cp[x->id] >= 0)
@@ -379,15 +355,9 @@ struct Reroller {
     Vec<Inst*> outs, nred;
     for (Inst* x : reds)
       outs.push(x);
-    for (Inst* x : ring)
-      outs.push(x);
-    // each phi of the ring takes the values of all
-    u32 low = 0;
-    for (Inst* x : ring)
-      low = std::max(low, x->lowBits ? (u32)x->lowBits : M.wordBits);
     for (Inst* x : outs) {
       Inst* p = make(RH, Op::Phi, x->ty);
-      p->lowBits = nred.n < reds.n ? x->lowBits : (u8)(low < M.wordBits ? low : 0);
+      p->lowBits = x->lowBits;
       addArg(p, x->args[gk]);
       map[x->id] = p;
       nred.push(p);
@@ -416,8 +386,6 @@ struct Reroller {
     addArg(niv, ninc);
     for (u32 j = 0; j < reds.n; j++)
       addArg(nred[j], map[chain[j * K]->id]);
-    for (u32 j = 0; j < ring.n; j++)
-      addArg(nred[reds.n + j], j + 1 < K ? nred[reds.n + j + 1] : map[ring[0]->args[pb]->id]);
     jump(RB, nullptr, RH, nullptr);
     // both loops leave through Z; the counter and the reductions merge there
     Vec<u32> xk;

@@ -3016,6 +3016,11 @@ Working end to end on all targets:
     host: 100-u 2479 to 7533 MFLOPS, scalar 7650). Scalable units also
     count the `VLen` of each step and, for reductions not kept in lanes,
     three per vector (`VRed`, the move to a word, the add).
+  - A vector's sum in a counted outer loop (`Opt::hoistOuterVRed`): where
+    the lanes cannot overflow over its trips, they add up through the outer
+    loop and one `VRed` follows it. Only the image kernel's `motion`
+    (16x16 SAD) has one; it executes 32% fewer instructions on x86-64, 28%
+    on AArch64, 33% on POWER8.
   - Loops unrolled by hand (`comp/reroll.cc`, LLVM's LoopReroll; the
     copies matched operation by operation as the isomorphic packs of
     Larsen and Amarasinghe, "Exploiting superword level parallelism with
@@ -3042,7 +3047,12 @@ Working end to end on all targets:
     `daxpy_ur`, `dscal_ur` and `ddot_ur` vectorize (x86-64, AArch64,
     RVV; SciMark's `array2d_copy` by 4 too); bodies whose copies differ,
     run out of order (the loads of both before the stores) or read each
-    other stay scalar (`tests/opt/reroll.rv`).
+    other stay scalar (`tests/opt/reroll.rv`). K sums, one per copy
+    (`x += a[i]; y += a[i + 1]`), took the elements in turn as a ring of
+    accumulators until December 2026 and are scalar again: no kernel and
+    none of sqlite, Lua, zstd, bzip2 and pcre2 had such a loop on x86-64
+    or AArch64 at `-O2` and `-O3`, and it cost 126 lines (an `int` sum of 4 copies
+    on SSE2 executes twice the instructions without it).
   - The counter as a lane value (`c[i] = i * 3 + a[i]`, Adler-32's
     `w += (m - k) * p[i + k]`): lane j of the vector of elements
     `i..` holds `i + j`, modulo the lane width like every lane value.
@@ -3165,7 +3175,10 @@ Working end to end on all targets:
     (VecUnit::unpack): in the loop of four vectors per step a stream reads
     a whole vector of them per `lanes / elements` steps, and each step
     takes its part by `VUnpack` (`vmrghb`/`vmrglb` with zero, `vupkhsb`/
-    `vupklsb` signed; as gcc's `-O3` code for these loops); the loop of one vector per step
+    `vupklsb` signed; as gcc's `-O3` code for these loops; a byte swap and
+    masks of the narrow elements run before that: sqlite's gathering of
+    cell pointers in `balance_nonroot` 13 instructions per 8 cells on
+    AArch64, 27 with the swaps in 64-bit lanes); the loop of one vector per step
     reads them misaligned (two `lvx` and a `vperm` each). The AltiVec budget
     is 28 of the 30 vector registers v2..v31 (v20..v31 callee saved, `stvx`
     and `lvx` in the prologue and epilogue); vector registers spill to
@@ -6010,7 +6023,9 @@ without a test toolchain here, the JIT on an SH-4 host):
   sequential sum in the last bits like any reassociation; qemu computes it
   as the sequential IEEE sum, so tests compare exact values (small
   integers), not bits. Allocatable quads are fv0, fv4 and fv12 (sharing
-  storage with dr0-dr6, dr12 and dr14: `RegInfo::alias`); fv8 holds the
+  storage with dr0-dr6, dr12 and dr14: `RegInfo::alias`); at `-O3` 1024
+  products take 32% fewer instructions than scalar `fmac`, a plain sum 36%
+  fewer (no program or kernel measured has an `f32` sum). fv8 holds the
   FPU's scratch pairs and is the quads' scratch, they spill to 16-byte
   slots. Not used yet: `fmov.d` pair moves with FPSCR.SZ 1 (a mode of its
   own), `ftrv`; `fsrra`/`fsca` are SH-4A instructions. qemu 11.0.2 takes

@@ -1,8 +1,5 @@
 // loops unrolled by hand with a sum per copy, `i + K - 1 < n` tests and int
-// counters: re-rolled and vectorized, against the same steps one by one
-// codegen: x86-64 - fzero mulps|vmulps
-// codegen: x86-64 - ints2 paddd|vpaddd
-// codegen: x86-64 - offset paddd|vpaddd
+// counters, against the same steps one by one
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "rt.h"
@@ -60,7 +57,7 @@ __attribute__((noinline)) int three(const int *a, int n) {
   return x + 3 * y + 5 * z;
 }
 
-// the sums use each other's elements: no ring
+// the sums use each other's elements
 __attribute__((noinline)) int crossed(const int *a, int n) {
   int x = 1, y = 2;
   for (int i = 0; i + 1 < n; i += 2) {
