@@ -598,37 +598,7 @@ struct HppaEmitter : Emitter {
       return 0;
     return xfer(m) ? FILL_BEFORE : 0;
   }
-  // calls by address (ldil, ble) in a function whose code may pass half a
-  // bl's reach: the branch islands between functions reach no further into it.
-  // The bound: every instruction in its longest form, before the delay slots
-  bool longCalls = false;
-  void decideLongCalls() {
-    if (w64 || !T.callReach)
-      return;
-    Vec<u8> tmp;
-    Vec<Reloc> rl;
-    Vec<u8>* b0 = buf;
-    Vec<Reloc>* r0 = rel;
-    buf = &tmp;
-    rel = &rl;
-    boff.assign(f.blocks.n + 1, 1u << 30);
-    u64 n = 0;
-    for (const MBlock& b : f.blocks)
-      for (const MInst& m : b.insts) {
-        tmp.clear();
-        if (m.op == OP_TABLE)
-          n += 4;
-        else if (m.op == OP_ASM)
-          n += (*f.asms)[m.sym].bytes.n;
-        else if (!(m.flags & MF_DBG))
-          encode(m, 2, 0);
-        n += tmp.n;
-      }
-    buf = b0;
-    rel = r0;
-    boff.clear();
-    longCalls = n > T.callReach / 2;
-  }
+  bool longCalls = false;  // calls by address (ldil, ble)
   // r1 = the function sym: absolute, or with pic from the PC (as a call stub)
   RIVR_NOINLINE void funcAddr(u32 sym) {
     if (pic) {
@@ -1411,7 +1381,7 @@ void HPPA::emit(MFunc& f, Obj& o) {
   if (!w64)
     fuseAddBranch(f);
   HppaEmitter e(*this, f, o, w64, !w64 && pic, pa20);
-  e.decideLongCalls();
+  e.longCalls = !w64 && callReach && e.maxBytes() > callReach / 2;
   if (e.longCalls)
     callIslands(*this, o, false, true);
   e.run();

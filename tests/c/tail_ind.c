@@ -1,5 +1,6 @@
 // calls through pointers in tail position: many arguments, results of
-// every kind, saved registers, a long chain
+// every kind, saved registers, a long chain (BPF has no indirect jump)
+// not-on: bpf bpfel bpfeb
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "rt.h"

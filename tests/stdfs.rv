@@ -1,5 +1,5 @@
 // flags: lib/std/fs.rv
-// not-on: avr i860
+// not-on: avr i860 bpf bpfel bpfeb
 // narrow: compile only (statx pointers)
 // std.fs and std.io as every hosted system has them (tests/stdfsproc.rv:
 // links, permissions and processes): mkdir, stat, ftruncate, rename, chdir,

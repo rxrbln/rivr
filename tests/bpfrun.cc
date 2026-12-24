@@ -138,6 +138,15 @@ struct VM {
       int rc = close((int)r1);
       return rc < 0 ? -errno : 0;
     }
+    case 59: {  // NR_PIPE2
+      int fd[2];
+      u8* p = map(r1, sizeof(fd));
+      if (pipe2(fd, (int)r2) < 0)
+        return -errno;
+      wr32(p, (u32)fd[0], be);
+      wr32(p + sizeof(fd[0]), (u32)fd[1], be);
+      return 0;
+    }
     case 63: {  // NR_READ
       u8 tmp = 0;
       ssize_t n = read((int)r1, r3 ? map(r2, r3) : &tmp, (size_t)r3);
@@ -156,7 +165,11 @@ struct VM {
     case 172:  // NR_GETPID
       return 1;
     case 215:  // NR_MUNMAP
-      return 0;
+      return r1 & 4095 ? -EINVAL : 0;
+    case 226:  // NR_MPROTECT, on the heap's pages of the host
+      if (r1 & 4095)
+        return -EINVAL;
+      return mprotect(map(r1, r2), (size_t)r2, (int)r3) < 0 ? -errno : 0;
     case 222: {  // NR_MMAP (r1=addr, r2=len, r3=prot, r4=flags, r5=fd)
       if (r2 > HEAP_SIZE - heapBrk)
         return -12;  // ENOMEM

@@ -726,6 +726,32 @@ static u32 fetchCycles(u32 a, u32 n, u32 w, u32 b) {
   return c;
 }
 
+u64 Emitter::maxBytes() {
+  Vec<u8> tmp;
+  Vec<Reloc> rl;
+  Vec<u8>* b0 = buf;
+  Vec<Reloc>* r0 = rel;
+  buf = &tmp;
+  rel = &rl;
+  boff.assign(f.blocks.n + 1, 1u << 30);
+  u64 n = 0;
+  for (const MBlock& b : f.blocks)
+    for (const MInst& m : b.insts) {
+      tmp.clear();
+      if (m.op == OP_TABLE)
+        n += 4;
+      else if (m.op == OP_ASM)
+        n += (*f.asms)[m.sym].bytes.n;
+      else if (!(m.flags & MF_DBG))
+        encode(m, 2, 0);
+      n += tmp.n;
+    }
+  buf = b0;
+  rel = r0;
+  boff.clear();
+  return n;
+}
+
 void Emitter::run() {
   fallthrough();
   beforeDelaySlots();

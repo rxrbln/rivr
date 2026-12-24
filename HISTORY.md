@@ -869,8 +869,18 @@ Working end to end on all targets:
   compare it, so on bpf, which keeps a store's constant and an atomic's
   operation there, blocks that stored different constants were merged
   (`c-retstruct`, `dhrystone`, `x509` and `regex` gave wrong results from
-  `-O1` on). The seven bpf tests that still fail need threads, a file
-  system, sockets, system calls, a deeper call stack or 32-bit jumps.
+  `-O1` on).
+- Tail calls on bpf without ISA v4 reach 32767 instructions (`ja`'s 16-bit
+  offset); farther ones failed to compile (`stdlib_sec`), and so did every
+  tail call in an object. They go through the branch islands of PA-RISC 1.1
+  now (a stub calls the function and exits); a function longer than half the
+  reach and objects call and exit instead of jumping, which takes one of the
+  kernel's 8 call frames more. The bound of a function's size is generic
+  (`Emitter::maxBytes`). The runner (`tests/bpfrun.cc`) got `pipe2` and
+  `mprotect`. The suite has no failures left: programs that need processes,
+  the file system or sockets, and guaranteed indirect tail calls (BPF has no
+  indirect jump), are declared `not-on` (`atomicmp`, `stdfs`, `stdfsproc`,
+  `stdnet`, `c/tail_ind`).
 - A dispatch of its own per handler (`Tails::keepFor`, `codegen/tails.cc`;
   Ertl and Gregg, "Optimizing indirect branch prediction accuracy in
   virtual machine interpreters", PLDI 2003, replicated dispatch):

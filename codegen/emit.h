@@ -131,6 +131,9 @@ struct Emitter {
   void reloc(u16 kind, u8 skind, u32 sym, i64 addend = 0);
   i64 dest(const MInst& m) { return boff[m.sym] + (m.ds & DS_SKIP ? slotBytes() : 0); }
 
+  // a bound of the function's size: every instruction in its longest form, before
+  // the delay slots. Branch islands reach no further than half T.callReach into it
+  u64 maxBytes();
   void fallthrough();
   void delaySlots();
   void run();

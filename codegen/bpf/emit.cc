@@ -37,6 +37,7 @@ BPF::BPF(bool be) {
   features = FT_UITOF | FT_UFTOI | FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_DIV32 | FT_CMP32 | FT_BSWAP | FT_MISALIGNED;
   addr.dispLo = -32768;
   addr.dispHi = 32767;
+  callReach = INT16_MAX * 8;  // a tail call's ja
   // r0..r5 caller-saved, r6..r9 callee-saved (VM saves/restores across calls),
   // r8 and r9 serve as spill scratch when spilling (sFree = 3: allocatable otherwise).
   static constexpr u8 order[] = {R0, R1, R2, R3, R4, R5, R6, R7, R8, R9};
@@ -195,6 +196,7 @@ enum : u8 {
 
 struct BpfEmitter : Emitter {
   bool be, v4;
+  bool callTails = false;  // tail calls as a call and an exit, without ISA v4 out of ja's reach
   BpfEmitter(MFunc& fn, Obj& o, bool big, bool isV4)
       : Emitter(fn, o, big), be(big), v4(isV4) {}
 
@@ -475,6 +477,10 @@ struct BpfEmitter : Emitter {
       if (v4) {
         reloc(REL_CALL, RS_FUNC, m.sym, 0);
         insn(BPF_JMP32 | 0x00, 0, 0, 0, 0);
+      } else if (callTails) {
+        reloc(REL_CALL, RS_FUNC, m.sym, 0);
+        insn(BPF_JMP | 0x80, 0, 1, 0, 0);
+        insn(BPF_JMP | 0x90, 0, 0, 0, 0);
       } else {
         reloc(REL_JA, RS_FUNC, m.sym, 0);
         insn(BPF_JMP | 0x00, 0, 0, 0, 0);
@@ -510,20 +516,27 @@ struct BpfEmitter : Emitter {
 
 void BPF::emit(MFunc& f, Obj& o) {
   BpfEmitter e(f, o, bigEndian, (ext & EXT_V4) != 0);
+  const bool far = !e.v4 && !object && e.maxBytes() > callReach / 2;
+  e.callTails = object || far;
+  if (far)
+    callIslands(*this, o, false, true);
   e.run();
 }
 
-void BPF::emitStart(Obj& o, u32 mainIdx, u8, bool) {
-  auto putInsn = [&](u8 opc, u32 dst, u32 src, i16 off, i32 imm) {
+// call f; exit
+void BPF::emitCallStub(Obj& o, u32 f) {
+  auto putInsn = [&](u8 opc, u32 src) {
     o.text.push(opc);
-    o.text.push((u8)(bigEndian ? ((dst & 15) << 4) | (src & 15) : ((src & 15) << 4) | (dst & 15)));
-    putN(o.text, (u16)off, 2, bigEndian);
-    putN(o.text, (u32)imm, 4, bigEndian);
+    o.text.push((u8)(bigEndian ? src : src << 4));
+    putN(o.text, 0, 2, bigEndian);
+    putN(o.text, 0, 4, bigEndian);
   };
-  o.relocs.push(Reloc{o.text.n, REL_CALL, RS_FUNC, mainIdx, 0});
-  putInsn(BPF_JMP | 0x80, 0, 1, 0, 0);  // call main
-  putInsn(BPF_JMP | 0x90, 0, 0, 0, 0);  // exit
+  o.relocs.push(Reloc{o.text.n, REL_CALL, RS_FUNC, f, 0});
+  putInsn(BPF_JMP | 0x80, 1);
+  putInsn(BPF_JMP | 0x90, 0);
 }
+
+void BPF::emitStart(Obj& o, u32 mainIdx, u8, bool) { emitCallStub(o, mainIdx); }
 
 void BPF::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   switch (r.kind) {
@@ -541,7 +554,7 @@ void BPF::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   case REL_JA: {
     i64 d = (i64)(S - (P + 8)) / 8;
     if (!fits16(d))
-      fatal("bpf: tail call offset out of 16-bit range (try --cpu +v4)");
+      fatal("internal: bpf: tail call out of reach");
     setN(&o.text[r.off + 2], (u16)d, 2, bigEndian);
     break;
   }
@@ -553,7 +566,6 @@ void BPF::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   switch (r.kind) {
   case REL_ABS64: out.push(ElfReloc{r.off, 1 /* R_BPF_64_64 */, 0, false}); break;
   case REL_CALL: out.push(ElfReloc{r.off, 10 /* R_BPF_64_32 */, 0, false}); break;
-  case REL_JA: fatal("bpf: baseline tail call in relocatable object requires --cpu +v4");
   default: fatal("internal: bpf elf reloc %u", r.kind);
   }
 }
