@@ -29,6 +29,7 @@ enum Flags : unsigned short {
 };
 static_assert(sizeof(Color) == 1, "Color size");
 static_assert(sizeof(Flags) == 2, "Flags size");
+static_assert(std::is_void_v<const void> && !std::is_void_v<void*>, "is_void");
 
 // 3. Type aliases & alias templates
 using I32 = int;
