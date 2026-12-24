@@ -2927,7 +2927,10 @@ Working end to end on all targets:
   blocks that each leave the loop on a condition, with loads of
   `base + i * S`, lane operations, equality compares and bounds `i < n`
   (`while a[i] != 0 && a[i] == b[i] { i += 1 }`), gets a vector loop ahead
-  of it. It continues while every lane of every condition continues
+  of it (its counter's phi ahead of the limits its block computes: the
+  phi came after them, IR that only the loop rotation's rebuilding of the
+  block repaired; `tests/opt/earlyphi.rv` compiles with `--verify-ir
+  --no-pass rotateLoops`). It continues while every lane of every condition continues
   (lane masks, `VAll`); at a lane that stops, the original loop runs from
   that lane's index (`VFirst`) and leaves; where a vector is not safe it
   runs one iteration and returns. The original loop runs the first
@@ -3597,7 +3600,10 @@ Working end to end on all targets:
     `vpkuwum`, `vpkudum`) a vector with itself, which repeats the n bytes
     over the whole vector, and store them by `mfvsrd` and `std`/`stw`/`sth`
     (POWER8) or by `stvewx` at the address aligned to n (AltiVec, the word
-    elements of its offset). `VAll` is the record form of the fused
+    elements of its offset; a group of fields stored in less than a lane,
+    two bytes of each word, is marked aligned by its peel like other
+    stores: it ended in "AltiVec truncating store not aligned to its
+    bytes", `tests/opt/grouptrunc.rv`). `VAll` is the record form of the fused
     compare (all lanes true in cr6) or of `vcmpequ*.` against zero (no
     lane zero), branched on by `bc` on cr6; POWER8's `VFirst` gathers the
     zero lanes' bits by `vbpermq` with the bit numbers 8 j of the bytes in
@@ -3655,7 +3661,11 @@ Working end to end on all targets:
     compressed displacements, native `vprold`/`vprolq`, 64-bit
     multiplication and arithmetic shifts. After the full vectors, the
     remainder is one partial vector under `k1 = bzhi(-1, min(rem, lanes))`,
-    zero-masked loads and merge-masked stores, instead of the scalar loop.
+    zero-masked loads and merge-masked stores, instead of the scalar loop
+    (where the remainder is known to be below the lanes it is the count
+    itself, also for a reverse loop's address: that register was never
+    written, "'lea' reads v1091, never defined" in bzip2's
+    `BZ2_decompress`; `tests/opt/revtail.rv`).
     Search loops take full vectors: lane masks are `vpcmpeq*` into `k2`
     and `vpmovm2*`; `VAll` is `vpmovb2m` and `kortestq` (`vptestmb` for a
     negated mask), `VFirst` `kmovq`, `not` and `bsf`.

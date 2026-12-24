@@ -1,0 +1,33 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// ir-target: x86-64
+// ir-flags: -O2 --cpu +avx512
+// asm: kmovq
+// bytes moved up by one from the top down: the masked tail of a reverse
+// loop takes its address from the lane count (AVX-512: the count of a
+// short tail is the remainder)
+
+const isize N = 300;
+
+[N + 2]u8 y;
+
+fn shift(*u8 p, isize n) {
+    for (isize j = n; j > 0; j -= 1)
+        p[j] = p[j - 1];
+}
+
+fn isize main() {
+    for (isize n = 0; n < N; n += 7) {
+        for (isize i = 0; i < N + 2; i += 1)
+            y[i] = (i * 31 + n) as u8;
+        shift(&y[0], n);
+        for (isize i = 0; i < N + 2; i += 1) {
+            isize from = if (i > 0 && i <= n) i - 1 else i;
+            if (y[i] != (from * 31 + n) as u8)
+                return n + 1;
+        }
+    }
+    return 0;
+}

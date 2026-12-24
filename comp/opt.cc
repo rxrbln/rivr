@@ -7190,8 +7190,11 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
         }
       }
   }
-  if (hasExt)
+  // splitPhis asks for dominating guards (extendedFrom)
+  if (hasExt) {
+    dominators();
     splitPhis(dem);
+  }
   trimScratchVec(cands);
   if (irEpoch == e0 && f->cfgEpoch == c0) {
     narrowEpoch = irEpoch;

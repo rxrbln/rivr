@@ -1,0 +1,38 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// ir-target: ppc
+// ir-flags: -O2 --cpu 7400
+// asm: stvewx
+// two byte fields of each word lane stored to bytes: a group store narrower
+// than its lanes, at every alignment (AltiVec stores those aligned to their bytes)
+
+const isize N = 61;
+
+[N]i32 t;
+[2 * N + 24]u8 o;
+
+fn pack(*u8 o, *i32 t, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        o[2 * i] = (t[i] & 0xff) as u8;
+        o[2 * i + 1] = ((t[i] >> 8) & 0xff) as u8;
+    }
+}
+
+fn isize main() {
+    for (isize i = 0; i < N; i += 1)
+        t[i] = (i * 40503 + 12345) as i32;
+    for (isize at = 0; at < 17; at += 1) {
+        for (isize i = 0; i < 2 * N + 24; i += 1)
+            o[i] = 0xa5;
+        pack(&o[at], &t[0], N - at);
+        for (isize i = 0; i < 2 * N + 24; i += 1) {
+            isize j = i - at;
+            u8 want = if (j < 0 || j >= 2 * (N - at)) 0xa5 else (t[j / 2] >> (8 * (j & 1))) as u8;
+            if (o[i] != want)
+                return at + 1;
+        }
+    }
+    return 0;
+}

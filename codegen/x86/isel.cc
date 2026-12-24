@@ -4052,6 +4052,9 @@ struct Sel : ISel {
         c.r[1] = vl;
         MInst& cm = put2(CMOVCC, vl, rem);
         cm.imm = CL;
+      } else {
+        // fewer lanes than the vector has: the count is the remainder
+        putMv(v(i), rem);
       }
       putU(MOVRI, ones, -1);
       MInst& bz = putRR(BZHI, m, ones);

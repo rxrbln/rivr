@@ -4636,6 +4636,8 @@ struct Vectorizer : VecBase {
     }
     Inst* st = make(b, Op::VStore, IT_VOID, a, v, vl);
     st->size = (u8)(g.st * g.sz);
+    // units that need alignment: the peel and its checks align a group's start
+    st->aux = U.align >= vbytes() && !U.alignOpt ? 2 : 0;
     st->tc = gtc;
   }
 
@@ -6653,8 +6655,9 @@ struct EarlyExit : VecBase {
       cur = checkGuard(cur, ge, ei);
       lims.push(mkW(cur, Op::Sub, nv, k(cur, stepA)));
     }
+    // the phi ahead of the limits computed in the last guard's block
     Block* VA = cur;
-    Inst* vi = mkW(VA, Op::Phi);
+    Inst* vi = f->emitAt(VA, 0, Op::Phi, IT_W, loc);
     addArg(vi, ei);
     // an attempt runs the unaligned loop's checks, not the aligned loop
     u32 a0 = made.n;
