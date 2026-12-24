@@ -2683,6 +2683,23 @@ register operands of add and sub (34c5c28c4, 2026-12-24, one run next to
 Lua's cycles are within the machine's spread (a second pair: 2267M and
 2280M).
 
+With the code size work (95dcaaf59, 2026-12-24: slots, addresses, registers
+and table density for shorter code, clones and unswitched loops only where
+their frequency pays for the copy), one run next to 34c5c28c4:
+
+| cycles against gcc | P-core, 34c5c28c4 | 95dcaaf59 | E-core, 34c5c28c4 | 95dcaaf59 | X1E, 34c5c28c4 | 95dcaaf59 | `.text` x86-64, 34c5c28c4 | 95dcaaf59 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| bzip2 `-9` | +1.5% | +0.1% | +0.5% | -0.3% | +3.9% | +2.9% | +2.0% | +1.5% |
+| Lua 5.5.1 | -3.0% | -4.5% | -3.6% | -5.1% | +0.9% | -1.7% | +3.3% | +2.6% |
+| PCRE2 10.50 | +0.2% | -0.3% | -6.0% | +0.4% | -5.0% | -5.0% | +13.0% | +8.5% |
+| SQLite 3.54.1 | +0.6% | +1.4% | -1.1% | +0.5% | +0.4% | -0.4% | +7.6% | +3.6% |
+| zstd 1.6.0 `-d` | -5.8% | -5.0% | -0.1% | +0.6% | -1.9% | -1.2% | +17.4% | +12.7% |
+| zstd 1.6.0 `-3` | -8.3% | -5.7% | +1.3% | +1.1% | -1.1% | -1.3% | +17.4% | +12.7% |
+
+Within the spread of the runs (34c5c28c4's x86-64 code is 432ca1a9e's, whose
+PCRE2 read 4559M cycles on the E-core in the run above and 4319M in this
+one); SQLite executes 0.19% more instructions, nearly all of them padding.
+
 Lua on the E-core is the one loss: c0e68381f's binary ran 2581M cycles (2570M
 to 2607M in three runs), the frame commit's 2785M with the same instructions
 (8814M), branches (1607M) and branch misses (7.5M), the final one 2865M (gcc
