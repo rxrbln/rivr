@@ -686,6 +686,7 @@ struct Declor {
   u8 refQual = 0;
   bool isPure = false;
   bool ownParams = false;  // a parameter list of its own follows the name
+  bool oldStyle = false;   // which may be one of names, their types behind it (C17 6.9.1)
   u32 lenTok = 0;          // of a parameter's array, in C
   Sym instLink = 0;        // the symbol of an instance of a variable template
   Ent* instEnt = nullptr;  // out: it
@@ -3243,6 +3244,9 @@ struct CParser : ConstHooks {
         return false;
     return true;
   }
+  void paramVar(Param_& p, const Declor& d);
+  void oldStyleParams(Declor& d);
+  Type* oldStyleType(const Declor& d, Type* ft, Type* proto);
   void define(Declor& d, const Spec& sp);
 
   // true if a declaration was read; the statements of local ones in out

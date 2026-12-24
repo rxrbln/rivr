@@ -8129,6 +8129,13 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   it: an element of `_Complex` arrays and members took two real
   initializers as its parts, a call converted to `_Bool` ran twice, and a
   floating literal operator was ambiguous beside an integer one.
+- Old-style function definitions (`int f(a, b) int a; char* b; {...}`, C17
+  6.9.1; not in C23 or C++): a parameter is passed as the default argument
+  promotions leave it, or as a prototype before the definition declares it
+  (`oldStyleType`), and converted to its declared type at the entry. The
+  function keeps a type without a prototype, so calls pass what their
+  arguments promote to. A parameter without a declaration is an error
+  (implicit `int` is C90's).
 
 ## Building and testing
 

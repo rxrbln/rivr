@@ -2176,6 +2176,13 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
         ts.push(tnoproto);
     } else if (key() == K_void && k(1) == T_RPAREN) {
       at++;
+    } else if (const u32 past = decl && decl->oldStyle && !isType() ? skipGroup(at - 1) - at : 0;
+               past && (k(1) == T_COMMA || k(1) == T_RPAREN) && (k(past) == T_LBRACE || k(past) == T_RPAREN || isType(past))) {
+      do {
+        const Loc pl = loc();
+        ps.push(Param_{ident("a parameter"), nullptr, pl});
+      } while (accept(T_COMMA));
+      ts.push(tnoproto);
     } else {
       const u32 close = skipGroup(at - 1) - 1;
       paramDepth += !cxx;
@@ -2243,20 +2250,8 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
                              ? sp.rank
                              : (u8)0,
                          d.isRef, d.isRvalRef, d.cnst, defStart, defEnd, pName});
-          if (!cxx) {
-            Param_& q = ps.back();
-            q.isConst &= d.ty->kind != Type::Array;  // of an array the elements are
-            // the arrays' lengths after it may use it
-            q.var = A.make<Var>();
-            q.var->name = d.name;
-            q.var->ty = p;
-            q.var->loc = d.loc;
-            q.var->mut = q.var->param = true;
-            q.lenTok = d.lenTok;
-            q.var->restr = d.restr;
-            if (d.name)
-              bindParam(q);
-          }
+          if (!cxx)
+            paramVar(ps.back(), d);
           ts.push(d.isRef ? full(p, d.cnst, true, d.isRvalRef) : cxx ? p->unqual()
                                                                      : fixedType(p->unqual()));
         }
@@ -2297,6 +2292,78 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
     return fnTypeOf(fnPtr);
   }
   return t;
+}
+
+// the variable of the parameter p in C, which the lengths of arrays after it may use
+void CParser::paramVar(Param_& p, const Declor& d) {
+  p.isConst &= d.ty->kind != Type::Array;  // of an array the elements are
+  p.var = A.make<Var>();
+  p.var->name = d.name;
+  p.var->ty = p.ty;
+  p.var->loc = d.loc;
+  p.var->mut = p.var->param = true;
+  p.lenTok = d.lenTok;
+  p.var->restr = d.restr;
+  if (d.name)
+    bindParam(p);
+}
+
+// 6.9.1p6: the declarations of the parameters that d names, before its body
+void CParser::oldStyleParams(Declor& d) {
+  u32 mark = enter();
+  paramDepth++;
+  while (k() != T_LBRACE) {
+    Spec sp;
+    specifiers(sp);
+    if (sp.tls || (sp.store && sp.store != K_register))
+      cError(loc(), "a parameter has no storage class but 'register'");
+    do {
+      Declor pd;
+      paramDeclarator(sp.ty, sp.cnst, pd);
+      attributes();
+      Param_* p = nullptr;
+      for (Param_& x : d.params)
+        if (x.name == pd.name)
+          p = &x;
+      if (!p)
+        cError(pd.loc, "'%s' is no parameter", pd.name ? S(pd.name) : "");
+      if (p->ty)
+        cError(pd.loc, "redefinition of '%s'", S(pd.name));
+      p->ty = pd.ty->kind == Type::Array ? types.ptr(full(pd.ty, pd.cnst)->elem) : isFnType(pd.ty) ? pd.ty->elem
+                                                                                                   : pd.ty;
+      if (p->ty->kind == Type::Void)
+        cError(pd.loc, "a parameter of type void");
+      p->isConst = pd.cnst;
+      p->rank = p->ty == sp.ty ? sp.rank : 0;
+      paramVar(*p, pd);
+    } while (accept(T_COMMA));
+    expect(T_SEMI);
+  }
+  paramDepth--;
+  leave(mark);
+  for (const Param_& p : d.params)
+    if (!p.ty)
+      cError(p.loc, "the parameter '%s' has no type", S(p.name));
+}
+
+// the type by which the parameters of d are passed: with the default argument
+// promotions, else as a prototype before declares them (6.7.6.3p15)
+Type* CParser::oldStyleType(const Declor& d, Type* ft, Type* proto) {
+  Vec<Type*> ts;
+  for (const Param_& p : d.params) {
+    Type* t = p.ty->unqual();
+    ts.push(t->plain() == types.tf32 ? types.tf64 : isInt(t) ? promoted(t)
+                                                             : t);
+  }
+  if (!noproto(proto)) {
+    bool same = !variadic(proto) && proto->params.n == ts.n && compatible(proto->elem, ft->elem);
+    for (u32 i = 0; same && i < ts.n; i++)
+      same = compatible(proto->params[i], ts[i]) || compatible(proto->params[i], d.params[i].ty);
+    if (!same)
+      cError(d.loc, "'%s' is declared with another type", S(d.name));
+    return types.fn(ft->elem, proto->params);
+  }
+  return types.fn(ft->elem, ts);
 }
 
 void CParser::paramDeclarator(Type* t, bool cnst, Declor& d, bool initRef, bool initRvalRef) {
@@ -4651,8 +4718,8 @@ void CParser::define(Declor& d, const Spec& sp) {
     ft = fixedPart(ft);
   }
   if (noproto(ft)) {
-    Vec<Type*> none;
-    ft = types.fn(ft->elem, none);
+    ft = oldStyleType(d, ft, d.params.n ? self->ty->elem : ft);
+    noFloat16(ft, d.loc);
   }
   // calls read before went through the type without a prototype
   f->ty = ft;
@@ -4674,20 +4741,28 @@ void CParser::define(Declor& d, const Spec& sp) {
   u32 mark = enter();
   fnBaseDepth = depth;
   Vec<Param> ps;
-  Vec<Stmt*> ss;
+  Vec<Stmt*> ss, lens;
+  const bool oldStyle = noproto(d.ty->elem);
   for (Param_& p : d.params) {
     needComplete(p.ty, p.loc);
     noLongDouble(p.ty, p.loc);
     if (p.lenTok) {
       std::swap(at, p.lenTok);
       if (Expr* e = rv(assignment()); hasEffects(e))
-        ss.push(effect(e));
+        lens.push(effect(e));
       std::swap(at, p.lenTok);
     }
     Var* v = p.var;
     v->id = fn->vars.n;
     v->mem = p.ty->kind == Type::Struct || p.ty->vol;
     fn->vars.push(v);
+    if (Type* passed = oldStyle ? ft->params[ps.n] : p.ty; !isPtr(passed) && passed->plain() != p.ty->plain()) {
+      v->param = false;
+      Var* w = newVar(0, passed, p.loc);
+      w->param = true;
+      ss.push(let(v, cast(nameOf(w, p.loc), p.ty), p.loc));
+      v = w;
+    }
     Param q;
     q.name = p.name;
     q.loc = p.loc;
@@ -4697,6 +4772,8 @@ void CParser::define(Declor& d, const Spec& sp) {
       bindParam(p);
   }
   f->params = A.slice(ps);
+  for (Stmt* s : lens)
+    ss.push(s);
   for (Param_& p : d.params)
     materializeVla(p.ty, ss, p.loc);
   Stmt* body = block(false);
@@ -4978,9 +5055,15 @@ void CParser::declaration(Vec<Stmt*>* out) {
     Declor d;
     Spec dsp = sp;
     d.attrs = &dsp;
+    d.oldStyle = first && !out && !cxx && !c23;
     declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
     if (!d.name)
       cError(d.loc, "expected a name, found '%s'", S(peek().s));
+    if (d.params.n && !d.params[0].ty) {
+      if (!isFnType(d.ty) || sp.store == K_typedef)
+        cError(d.params[0].loc, "expected a type, found '%s'", S(d.params[0].name));
+      oldStyleParams(d);
+    }
     if (sp.store == K_typedef) {
       Spec tsp = dsp;
       attributes(&tsp);
@@ -7156,9 +7239,9 @@ void CParser::inlineNames(bool gnu89) {
   if (!any)
     return;
   for (at = 0; at < toks.n;) {
-    bool stat = false, ext = false, inl = false, gnu = gnu89, init = false, def = false;
+    bool stat = false, ext = false, inl = false, gnu = gnu89, init = false, def = false, old = false;
     Vec<Sym> fns;
-    while (at < toks.n && !def && k() != T_SEMI) {
+    while (at < toks.n && !def && (old || k() != T_SEMI)) {
       u8 w = key();
       stat |= w == K_static;
       ext |= w == K_extern;
@@ -7178,12 +7261,14 @@ void CParser::inlineNames(bool gnu89) {
           skipBraces();
       } else if (k() == T_LPAREN) {
         skipParens();
+        // declarations of parameters, a definition behind them
+        old |= fns.n && !init && k() == T_IDENT && key() != K___attribute__ && key() != K___asm__;
       } else if (k() == T_LBRACE) {
         def = !init;
         skipBraces();
       } else {
         init = k() == T_ASSIGN || (init && k() != T_COMMA);
-        if (k() == T_IDENT && !w && k(1) == T_LPAREN && !init)
+        if (k() == T_IDENT && !w && k(1) == T_LPAREN && !init && !old)
           fns.push(peek().s);
         at++;
       }
