@@ -188,8 +188,13 @@ RIVR_NOINLINE static bool splatFolded(Inst* s) {
 
 namespace {
 
+static const MemOps memOpTable = {{{LBU, LHU, LWU, LD}, {LB, LH, LW, LD}}, {SB, SH, SW, SD}, {FLH, FLW, FLD}, {FSH, FSW, FSD}};
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e, RISCV* t) : ISel(m, fn, out), exts(e), T(t), w64(t->w64), XL(t->w64 ? 64 : 32) {
+    memOps = memOpTable;
+    if (!w64)
+      memOps.ld[0][2] = LW;
     vec = vecForms;
     nvec = rvv() ? countof(vecForms) : 0;
     foldsData = true;
@@ -871,31 +876,9 @@ struct Sel : ISel {
     m.imm = lo;
   }
 
-  RIVR_NOINLINE void load(Inst* i) {
-    static const u16 ops[][4] = {{LBU, LHU, LWU, LD}, {LB, LH, LW, LD}};
-    u32 k = log2u(i->size);
-    bool sgn = i->sign || i->size * 8u == XL;
-    u16 op = isFloatTy(i->ty) ? (u16)(i->size == 2 ? FLH : i->size == 4 ? FLW
-                                                                        : FLD)
-                              : ops[sgn][k];
-    MInst m = mI(op, v(i), 0, 0);
-    if (!updateForm(m, i, false))
-      addrMode(i->args[0], m, 1, i->size, isFloatTy(i->ty));
-    put(m);
-  }
-
-  RIVR_NOINLINE void store(Inst* i) {
-    static const u16 ops[] = {SB, SH, SW, SD};
-    u32 k = log2u(i->size);
-    bool f = isFloatTy(i->args[1]->ty);
-    MInst m = mS(f ? (u16)(i->size == 2 ? FSH : i->size == 4 ? FSW
-                                                             : FSD)
-                   : ops[k],
-                 0, 0, 0);
-    m.r[1] = reg(i->args[1]);
-    if (!updateForm(m, i, true))
-      addrMode(i->args[0], m, 0, i->size, f);
-    put(m);
+  void access(MInst& m, Inst* i, u32 bi, bool fl) override {
+    if (!updateForm(m, i, !bi))
+      addrMode(i->args[0], m, bi, i->size, fl);
   }
 
   u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
@@ -2424,8 +2407,8 @@ struct Sel : ISel {
       break;
     case ::Op::SExt: ext(i, a, true); break;
     case ::Op::ZExt: ext(i, a, false); break;
-    case ::Op::Load: load(i); break;
-    case ::Op::Store: store(i); break;
+    case ::Op::Load: stdLoad(i); break;
+    case ::Op::Store: stdStore(i); break;
     case ::Op::Prefetch: {
       // the offset field holds multiples of 32 only
       Addr r = address(a, 1);

@@ -9914,7 +9914,7 @@ fn isize main() {
 | `codegen/debugloc.cc` | Variable locations across machine blocks, after register allocation |
 | `codegen/cfg.*` | Machine CFG predecessors, dominators, natural loops, loop depth and backward liveness |
 | `codegen/frame.h` | Prologue and epilogue insertion with CFI annotations and shrink-wrapping |
-| `codegen/isel.*`, `codegen/emit.*` | Shared instruction selection (address modes, memory operands) and emission drivers, printer |
+| `codegen/isel.*`, `codegen/emit.*` | Shared instruction selection (address modes, memory operands, plain loads and stores from a table of opcodes by type and size, `MemOps`) and emission drivers, printer |
 | `codegen/modsched.h` | Iterative modulo scheduling core of the software pipeliners (IA-64, i860) |
 | `codegen/delay.cc` | Delay slot filling for targets with delayed transfers (MIPS, SPARC, i860): from before, the target and the fall-through, with liveness and hazards |
 | `codegen/ARCH/ops.def` | The opcodes of a backend, one line each: name, scheduling class, encoding format and word, flags. The preprocessor expands the list to the enum, the printed names and the table of `OpRow` (`codegen/target.h`) that the scheduler's entry, the regular encodings and the classifiers read; opcodes with cases of their own leave their columns out. |

@@ -2804,6 +2804,26 @@ void ISel::floatArith(Inst* i, const u16 (&ops)[4], i64 imm) {
   putRI(ops[(u32)i->op - (u32)Op::FAdd], v(i), a, b, imm);
 }
 
+u16 MemOps::load(const Inst* i) const {
+  u32 k = log2u(i->size);
+  return isFloatTy(i->ty) ? fld[k - 1] : ld[i->sign][k];
+}
+u16 MemOps::store(const Inst* i) const {
+  u32 k = log2u(i->size);
+  return isFloatTy(i->args[1]->ty) ? fst[k - 1] : st[k];
+}
+void ISel::stdLoad(Inst* i) {
+  MInst m = mI(memOps.load(i), v(i), 0, 0);
+  access(m, i, 1, isFloatTy(i->ty));
+  put(m);
+}
+void ISel::stdStore(Inst* i) {
+  MInst m = mS(memOps.store(i), 0, 0, 0);
+  m.r[1] = reg(i->args[1]);
+  access(m, i, 0, isFloatTy(i->args[1]->ty));
+  put(m);
+}
+
 void ISel::stdAtomic(Inst* i, const AtomicRegs& r) {
   bool isRmw = i->op == ::Op::AtomicRmw;
   if (isFence(i)) {

@@ -50,8 +50,11 @@ static const VecForm vecForms[] = {
 
 namespace {
 
+static const MemOps memOpTable = {{{LDBU, LDWU, LDL, LDQ}, {LDBU, LDWU, LDL, LDQ}}, {STB, STW, STL, STQ}, {0, LDS, LDT}, {0, STS, STT}};
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e, bool i) : ISel(m, fn, out), exts(e), ieee(i) {
+    memOps = memOpTable;
     vec = vecForms;
     nvec = countof(vecForms);
     foldsData = true;
@@ -382,14 +385,10 @@ struct Sel : ISel {
   RIVR_NOINLINE void load(Inst* i) {
     bool f = isFloatTy(i->ty);
     u32 sz = i->size;
-    u16 op = f ? (sz == 4 ? LDS : LDT) : sz == 1 ? LDBU
-                                     : sz == 2   ? LDWU
-                                     : sz == 4   ? LDL
-                                                 : LDQ;
     bool low = i->lowBits && i->lowBits <= 8 * sz;
     bool sx = !f && i->sign && sz < 4 && !low, zx = !f && !i->sign && sz == 4 && !low;
     u32 d = sx || zx ? newV() : v(i);
-    MInst m = mI(op, d, 0, 0);
+    MInst m = mI(memOps.load(i), d, 0, 0);
     addrMode(i->args[0], m, 1, sz);
     put(m);
     if (sx)
@@ -398,15 +397,7 @@ struct Sel : ISel {
       putI(ZAPNOT, v(i), d, 15);
   }
 
-  RIVR_NOINLINE void store(Inst* i) {
-    static const u16 ops[] = {STB, STW, STL, STQ};
-    u32 k = log2u(i->size);
-    bool f = isFloatTy(i->args[1]->ty);
-    MInst m = mS(f ? (u16)(i->size == 4 ? STS : STT) : ops[k], 0, 0, 0);
-    m.r[1] = reg(i->args[1]);
-    addrMode(i->args[0], m, 0, i->size);
-    put(m);
-  }
+  void access(MInst& m, Inst* i, u32 bi, bool) override { addrMode(i->args[0], m, bi, i->size); }
 
   // calls: bsr, or jsr through $27 (the procedure value of the Alpha
   // calling standard)
@@ -829,7 +820,7 @@ struct Sel : ISel {
     case ::Op::SExt: ext(i, a, true); break;
     case ::Op::ZExt: ext(i, a, false); break;
     case ::Op::Load: load(i); break;
-    case ::Op::Store: store(i); break;
+    case ::Op::Store: stdStore(i); break;
     case ::Op::Prefetch: {
       MInst m = mS(PREFETCH, 0, 0, 0);
       m.nu = 1;

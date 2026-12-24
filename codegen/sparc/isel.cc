@@ -63,6 +63,8 @@ enum : u32 { PC_LE = 0x020,
 
 namespace {
 
+static const MemOps memOpTable = {{{LDUB, LDUH, LDUW, LDX}, {LDSB, LDSH, LDSW, LDX}}, {STB, STH, STW, STX}, {0, LDF, LDDF}, {0, STF, STDF}};
+
 struct Sel : ISel {
   SPARC& T;
   bool v9, isa9;
@@ -71,6 +73,9 @@ struct Sel : ISel {
   bool bmaskOk = false;
   void prepare(Block*) override { bmaskOk = false; }
   Sel(IRModule& m, IRFunc& fn, MFunc& out, SPARC& t) : ISel(m, fn, out), T(t), v9(t.v9), isa9(t.isa9()), bias(t.v9 ? BIAS64 : 0) {
+    memOps = memOpTable;
+    if (!v9)
+      memOps.ld[1][2] = LDUW;
     tgt = &t;
     foldsData = !t.pic && t.addrModel() == AM_LOW;
     zeroReg = G0;
@@ -406,17 +411,7 @@ struct Sel : ISel {
   }
 
   RIVR_NOINLINE void load(Inst* i, u32 dst = 0, bool rev = false) {
-    u16 op;
-    if (isFloatTy(i->ty))
-      op = i->size == 4 ? LDF : LDDF;
-    else if (i->size == 1)
-      op = i->sign ? LDSB : LDUB;
-    else if (i->size == 2)
-      op = !rev && i->sign ? LDSH : LDUH;
-    else if (i->size == 4)
-      op = v9 && !rev && i->sign ? LDSW : LDUW;
-    else
-      op = LDX;
+    u16 op = rev ? memOps.ld[0][log2u(i->size)] : memOps.load(i);
     MInst m = mI(op, dst ? dst : v(i), 0, 0);
     if (rev) {
       m.aux = 0x88;
@@ -428,11 +423,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void store(Inst* i, bool rev = false) {
     Inst* val = rev ? i->args[1]->args[0] : i->args[1];
-    bool f = !rev && isFloatTy(val->ty);
-    u16 op = f ? (i->size == 4 ? STF : STDF) : i->size == 1 ? STB
-                                           : i->size == 2   ? STH
-                                           : i->size == 4   ? STW
-                                                            : STX;
+    u16 op = rev ? memOps.st[log2u(i->size)] : memOps.store(i);
     MInst m = mS(op, 0, 0, 0);
     m.r[1] = reg(val);
     if (rev) {

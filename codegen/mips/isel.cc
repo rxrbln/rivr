@@ -43,12 +43,17 @@ RIVR_NOINLINE void li(Vec<MInst>& out, u32 rd, i64 v, bool w64) {
 
 namespace {
 
+static const MemOps memOpTable = {{{LBU, LHU, LWU, LD}, {LB, LH, LW, LD}}, {SB, SH, SW, SD}, {0, LWC1, LDC1}, {0, SWC1, SDC1}};
+
 struct Sel : ISel {
   bool w64, be, r1, r2;
   bool pic;
   u32 base = 0;  // pic: the function's address, t9 at its entry
   Sel(IRModule& m, IRFunc& fn, MFunc& out, bool n64, bool bigEndian, bool rev1, bool rev2, bool p)
       : ISel(m, fn, out), w64(n64), be(bigEndian), r1(rev1), r2(rev2), pic(p) {
+    memOps = memOpTable;
+    if (!w64)
+      memOps.ld[0][2] = LW;
     foldsData = !w64 && !pic;
     zeroReg = ZERO;
     spReg = SP;
@@ -448,25 +453,7 @@ struct Sel : ISel {
     if (r.index)
       m.op = (u16)(m.op - LWC1 + LWXC1);
   }
-  RIVR_NOINLINE void load(Inst* i) {
-    static const u16 ops[][4] = {{LBU, LHU, LWU, LD}, {LB, LH, LW, LD}};
-    u32 k = log2u(i->size);
-    u16 op = isFloatTy(i->ty) ? (u16)(i->size == 4 ? LWC1 : LDC1) : ops[i->sign][k];
-    if (!w64 && op == LWU)
-      op = LW;
-    MInst m = mI(op, v(i), 0, 0);
-    addrMode(i->args[0], m, 1, i->size, isFloatTy(i->ty));
-    put(m);
-  }
-  RIVR_NOINLINE void store(Inst* i) {
-    static const u16 ops[] = {SB, SH, SW, SD};
-    u32 k = log2u(i->size);
-    bool f = isFloatTy(i->args[1]->ty);
-    MInst m = mS(f ? (u16)(i->size == 4 ? SWC1 : SDC1) : ops[k], 0, 0, 0);
-    m.r[1] = reg(i->args[1]);
-    addrMode(i->args[0], m, 0, i->size, f);
-    put(m);
-  }
+  void access(MInst& m, Inst* i, u32 bi, bool fl) override { addrMode(i->args[0], m, bi, i->size, fl); }
 
   // argument registers a0-a7 and f12-f19 (o32: f12, f14), results v0, v1
   // (more of rivr's own in a0..) and f0, f2, ...; P_ENTRY and P_CALL aux
@@ -795,8 +782,8 @@ struct Sel : ISel {
       u32 _h3 = reg(a);
       zext(v(i), _h3, (u32)i->imm);
     } break;
-    case ::Op::Load: load(i); break;
-    case ::Op::Store: store(i); break;
+    case ::Op::Load: stdLoad(i); break;
+    case ::Op::Store: stdStore(i); break;
     case ::Op::Prefetch: {
       MInst m = mP(PREF);
       m.nu = 1;

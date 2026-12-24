@@ -97,6 +97,8 @@ constexpr u32 NVEC = countof(vecForms), NVSXF = rowOf(VADDUBM), NVMXF = NVEC - r
 
 namespace {
 
+static const MemOps memOpTable = {{{LBZ, LHZ, LWZ, LD}, {LBZ, LHA, LWA, LD}}, {STB, STH, STW, STD}, {0, LFS, LFD}, {0, STFS, STFD}};
+
 struct Sel : ISel {
   bool w32, be, pic;
   u32 ext;
@@ -104,6 +106,9 @@ struct Sel : ISel {
   bool sx, sr;  // Target::slowSextLoad, slowRecord
   Sel(IRModule& m, IRFunc& fn, MFunc& out, PPC& t, bool p)
       : ISel(m, fn, out), w32(t.w32), be(t.bigEndian), pic(p), ext(t.ext), T(t), sx(t.slowSextLoad), sr(t.slowRecord) {
+    memOps = memOpTable;
+    if (w32)
+      memOps.ld[1][2] = LWZ;
     tgt = &t;
     spReg = R1;
     slotOp = ADDI;
@@ -709,35 +714,24 @@ struct Sel : ISel {
   }
 
   RIVR_NOINLINE void load(Inst* i) {
-    static const u16 ops[][4] = {{LBZ, LHZ, LWZ, LD}, {LBZ, LHA, LWA, LD}};
-    u32 k = log2u(i->size);
-    u16 op = isFloatTy(i->ty) ? (u16)(i->size == 4 ? LFS : LFD) : ops[i->sign][k];
-    if (w32 && op == LWA)
-      op = LWZ;
+    u16 op = memOps.load(i);
     // microcoded lwa and lha (Cell): the zero-extending load, then extsw or extsh
-    u16 ext = !isFloatTy(i->ty) && i->sign ? (k == 0 ? (rawByteLoad(i) || signTestLoad(i) ? 0 : EXTSB) : sx && op == LWA ? EXTSW
-                                                                                                     : sx && op == LHA   ? EXTSH
-                                                                                                                         : 0)
+    u16 ext = !isFloatTy(i->ty) && i->sign ? (i->size == 1 ? (rawByteLoad(i) || signTestLoad(i) ? 0 : EXTSB) : sx && op == LWA ? EXTSW
+                                                                                                           : sx && op == LHA   ? EXTSH
+                                                                                                                               : 0)
                                            : 0;
     if (ext == EXTSW || ext == EXTSH)
       op = op == LWA ? LWZ : LHZ;
     MInst m = mI(op, v(i), 0, 0);
-    if (!updateForm(m, i, false))
-      addrMode(i->args[0], m, 1, i->size);
+    access(m, i, 1, isFloatTy(i->ty));
     put(m);
     if (ext)
       putI(ext, v(i), v(i), 0);
   }
 
-  RIVR_NOINLINE void store(Inst* i) {
-    static const u16 ops[] = {STB, STH, STW, STD};
-    u32 k = log2u(i->size);
-    bool f = isFloatTy(i->args[1]->ty);
-    MInst m = mS(f ? (u16)(i->size == 4 ? STFS : STFD) : ops[k], 0, 0, 0);
-    m.r[1] = reg(i->args[1]);
-    if (!updateForm(m, i, true))
-      addrMode(i->args[0], m, 0, i->size);
-    put(m);
+  void access(MInst& m, Inst* i, u32 bi, bool) override {
+    if (!updateForm(m, i, !bi))
+      addrMode(i->args[0], m, bi, i->size);
   }
 
   // P_ENTRY and P_CALL aux bits 0-7 r3-r10, 8-20 f1-f13; arguments and
@@ -2628,7 +2622,7 @@ struct Sel : ISel {
                                                 : 2;
         putVMemSt((u16)(STHBRX + k), a, reg(b->args[0]));
       } else {
-        store(i);
+        stdStore(i);
       }
       break;
     // X-form only: base + index, base + its displacement in a register

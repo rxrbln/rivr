@@ -21,9 +21,12 @@ static const VecForm vecForms[] = {
 
 namespace {
 
+static const MemOps memOpTable = {{{LDBU, LDSU, LDL}, {LDB, LDS, LDL}}, {STB, STS, STL}, {0, FLDL, FLDD}, {0, FSTL, FSTD}};
+
 struct Sel : ISel {
   bool pic;  // globals through their address, never orh and the access
   Sel(IRModule& m, IRFunc& fn, MFunc& out, bool p) : ISel(m, fn, out), pic(p) {
+    memOps = memOpTable;
     vec = vecForms;
     nvec = countof(vecForms);
     foldsData = !pic;
@@ -214,29 +217,11 @@ struct Sel : ISel {
     m.aux |= AUX_UPD | (up.s ? AUX_UREG : 0);
     return true;
   }
-  RIVR_NOINLINE void load(Inst* i) {
-    u16 op = i->size == 1 ? (i->sign ? LDB : LDBU) : i->size == 2 ? (i->sign ? LDS : LDSU)
-                                                                  : LDL;
-    if (isFloatTy(i->ty))
-      op = i->size == 4 ? FLDL : FLDD;
-    MInst m = mI(op, v(i), 0, 0);
-    if (!updateForm(m, i, false))
-      addrMode(i->args[0], m, 1, i->size);
-    put(m);
-  }
-  RIVR_NOINLINE void store(Inst* i) {
-    Inst* x = i->args[1];
-    bool f = isFloatTy(x->ty);
-    u16 op = i->size == 1 ? STB : i->size == 2 ? STS
-                                               : STL;
-    if (f)
-      op = i->size == 4 ? FSTL : FSTD;
-    MInst m = mS(op, 0, reg(x), 0);
-    intStore = !f;
-    if (!updateForm(m, i, true))
-      addrMode(i->args[0], m, 0, i->size);
+  void access(MInst& m, Inst* i, u32 bi, bool fl) override {
+    intStore = !bi && !fl;
+    if (!updateForm(m, i, !bi))
+      addrMode(i->args[0], m, bi, i->size);
     intStore = false;
-    put(m);
   }
 
   // --- calls: aux bits 0-11 r16-r27, 12-19 the words f8-f15 ---
@@ -565,8 +550,8 @@ struct Sel : ISel {
       putI(i->op == ::Op::SExt ? SHRAI : SHRI, v(i), t, 32 - w);
       break;
     }
-    case ::Op::Load: load(i); break;
-    case ::Op::Store: store(i); break;
+    case ::Op::Load: stdLoad(i); break;
+    case ::Op::Store: stdStore(i); break;
     case ::Op::Call:
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;

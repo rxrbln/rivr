@@ -8,8 +8,11 @@ namespace sh4 {
 
 namespace {
 
+static const MemOps memOpTable = {{{LDUB, LDUW, LDL}, {LDB, LDW, LDL}}, {STB, STW, STL}, {0, FLDS, FLDD}, {0, FSTS, FSTD}};
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, SH4& t) : ISel(m, fn, out) {
+    memOps = memOpTable;
     tgt = &t;
     spReg = SP;
     laOp = P_LA;
@@ -212,30 +215,9 @@ struct Sel : ISel {
     m.aux = AUX_UPD;
     return true;
   }
-  RIVR_NOINLINE void load(Inst* i) {
-    MInst m = mI(LDL, v(i), 0, 0);
-    if (isFloatTy(i->ty))
-      m.op = i->size == 4 ? FLDS : FLDD;
-    else if (i->size == 1)
-      m.op = i->sign ? LDB : LDUB;
-    else if (i->size == 2)
-      m.op = i->sign ? LDW : LDUW;
-    if (!updateForm(m, i, false))
-      addrMode(i->args[0], m, 1, i->size);
-    put(m);
-  }
-  RIVR_NOINLINE void store(Inst* i) {
-    Inst* x = i->args[1];
-    MInst m = mS(STL, 0, reg(x), 0);
-    if (isFloatTy(x->ty))
-      m.op = i->size == 4 ? FSTS : FSTD;
-    else if (i->size == 1)
-      m.op = STB;
-    else if (i->size == 2)
-      m.op = STW;
-    if (!updateForm(m, i, true))
-      addrMode(i->args[0], m, 0, i->size);
-    put(m);
+  void access(MInst& m, Inst* i, u32 bi, bool) override {
+    if (!updateForm(m, i, !bi))
+      addrMode(i->args[0], m, bi, i->size);
   }
 
   // --- calls: ArgLoc.reg is the register number (r2, r4-r7, fr0-fr11) ---
@@ -550,8 +532,8 @@ struct Sel : ISel {
       }
       break;
     }
-    case ::Op::Load: load(i); break;
-    case ::Op::Store: store(i); break;
+    case ::Op::Load: stdLoad(i); break;
+    case ::Op::Store: stdStore(i); break;
     case ::Op::VLoad: {
       MInst m = mI(VLD, v(i), 0, 0);
       if (!updateForm(m, i, false))

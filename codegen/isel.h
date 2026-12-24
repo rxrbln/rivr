@@ -4,6 +4,14 @@
 #pragma once
 #include "codegen/target.h"
 
+// a target's loads and stores by size: 1, 2, 4, 8 bytes (loads zero and sign
+// extending), floats of 2, 4, 8
+struct MemOps {
+  u16 ld[2][4] = {}, st[4] = {}, fld[3] = {}, fst[3] = {};
+  u16 load(const Inst* i) const;
+  u16 store(const Inst* i) const;
+};
+
 // C++ leaves the order of a call's arguments open, and the code must not
 // depend on it: v and reg return a value's register unassigned (LazyReg);
 // it is assigned, and reg's constant or address materialized, where it
@@ -534,6 +542,12 @@ struct ISel {
     u32 ptr = 0, val = 0, exp = 0, des = 0, ret = 0;
   };
   void stdAtomic(Inst* i, const AtomicRegs& r);
+  // plain loads and stores by memOps; access fills in the address operand
+  // m.r[bi] (1 of loads, 0 of stores, fl: a float) or an update form
+  MemOps memOps;
+  virtual void access(MInst& m, Inst* i, u32 bi, bool fl) {}
+  void stdLoad(Inst* i);
+  void stdStore(Inst* i);
   // a compare-exchange's expected value as the target's comparison reads it
   virtual u32 casExpected(Inst* i) { return reg(i->args[1]); }
   // a condition its branch computes itself (compares; targets add theirs)

@@ -117,9 +117,12 @@ static const VecForm sveForms[] = {
 
 namespace {
 
+static const MemOps memOpTable = {{{LDRB, LDRH, LDRW, LDRX}, {LDRSB, LDRSH, LDRSW, LDRX}}, {STRB, STRH, STRW, STRX}, {LDRHF, LDRS, LDRD}, {STRHF, STRS, STRD}};
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 ext, bool abs)
       : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2), fhm(ext & EXT_FHM), absTables(abs) {
+    memOps = memOpTable;
     vec = sve ? sveForms : neonForms;
     nvec = sve ? countof(sveForms) : countof(neonForms);
     foldsData = true;
@@ -1330,41 +1333,27 @@ struct Sel : ISel {
     return true;
   }
 
+  void access(MInst& m, Inst* i, u32 bi, bool) override {
+    if (!updateForm(m, i, !bi))
+      addrMode(i->args[0], m, bi, i->size);
+  }
   RIVR_NOINLINE void load(Inst* i) {
-    static const u16 ops[][4] = {{LDRB, LDRH, LDRW, LDRX}, {LDRSB, LDRSH, LDRSW, LDRX}};
-    u32 k = log2u(i->size);
-    u16 op = isFloatTy(i->ty) ? (u16)(i->size == 2 ? LDRHF : i->size == 4 ? LDRS
-                                                                          : LDRD)
-                              : ops[i->sign][k];
-    if (isOrdered(i)) {
-      putI(LDAR, v(i), reg(i->args[0]), k);
-      if (i->sign && i->size < 8)
-        putI(SBFM, v(i), v(i), (8 * i->size - 1) << 8);
+    if (!isOrdered(i)) {
+      stdLoad(i);
       return;
     }
-    MInst m = mI(op, v(i), 0, 0);
-    if (!updateForm(m, i, false))
-      addrMode(i->args[0], m, 1, i->size);
-    put(m);
+    putI(LDAR, v(i), reg(i->args[0]), log2u(i->size));
+    if (i->sign && i->size < 8)
+      putI(SBFM, v(i), v(i), (8 * i->size - 1) << 8);
   }
 
   RIVR_NOINLINE void store(Inst* i) {
-    static const u16 ops[] = {STRB, STRH, STRW, STRX};
-    u32 k = log2u(i->size);
-    if (isOrdered(i)) {
-      u32 val = reg(i->args[1]);
-      putS(STLR, reg(i->args[0]), val, k);
+    if (!isOrdered(i)) {
+      stdStore(i);
       return;
     }
-    bool f = isFloatTy(i->args[1]->ty);
-    MInst m = mS(f ? (u16)(i->size == 2 ? STRHF : i->size == 4 ? STRS
-                                                               : STRD)
-                   : ops[k],
-                 0, 0, 0);
-    m.r[1] = reg(i->args[1]);
-    if (!updateForm(m, i, true))
-      addrMode(i->args[0], m, 0, i->size);
-    put(m);
+    u32 val = reg(i->args[1]);
+    putS(STLR, reg(i->args[0]), val, log2u(i->size));
   }
 
   u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }

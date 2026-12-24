@@ -35,9 +35,12 @@ static const VecForm vecForms[] = {
 
 namespace {
 
+static const MemOps memOpTable = {{{LD1, LD2, LD4, LD8}, {LD1, LD2, LD4, LD8}}, {ST1, ST2, ST4, ST8}, {0, LDFS, LDFD}, {0, STFS, STFD}};
+
 struct Sel : ISel {
   bool saveGp, krnl;
   Sel(IRModule& m, IRFunc& fn, MFunc& out, bool gp, bool k) : ISel(m, fn, out), saveGp(gp), krnl(k) {
+    memOps = memOpTable;
     vec = vecForms;
     nvec = countof(vecForms);
     zeroReg = R0;
@@ -213,37 +216,19 @@ struct Sel : ISel {
     }
     return any;
   }
-  RIVR_NOINLINE void load(Inst* i) {
-    static const u16 ops[] = {LD1, LD2, LD4, LD8};
-    u32 k = log2u(i->size);
-    bool f = isFloatTy(i->ty);
-    MInst m = mI(f ? (u16)(i->size == 4 ? LDFS : LDFD) : ops[k], v(i), 0, 0);
+  void access(MInst& m, Inst* i, u32 bi, bool) override {
     Update up = update(i);
     if (up.u)
-      postForm(m, up, false);
+      postForm(m, up, !bi);
     else
-      addrMode(i->args[0], m, 1, i->size);
+      addrMode(i->args[0], m, bi, i->size);
     if ((M.strictAlias && i->tc) || i->tc == TC_RO)
       m.aux |= (u32)i->tc << 8;
-    put(m);
-    if (!f && i->sign && k < 3 && !skipLoadSext(i))
-      putI(EXTR, v(i), v(i), (i64)(8 * i->size) << 8);
   }
-
-  RIVR_NOINLINE void store(Inst* i) {
-    static const u16 ops[] = {ST1, ST2, ST4, ST8};
-    u32 k = log2u(i->size);
-    bool f = isFloatTy(i->args[1]->ty);
-    MInst m = mS(f ? (u16)(i->size == 4 ? STFS : STFD) : ops[k], 0, 0, 0);
-    m.r[1] = reg(i->args[1]);
-    Update up = update(i);
-    if (up.u)
-      postForm(m, up, true);
-    else
-      addrMode(i->args[0], m, 0, i->size);
-    if ((M.strictAlias && i->tc) || i->tc == TC_RO)
-      m.aux |= (u32)i->tc << 8;
-    put(m);
+  RIVR_NOINLINE void load(Inst* i) {
+    stdLoad(i);
+    if (!isFloatTy(i->ty) && i->sign && i->size < 8 && !skipLoadSext(i))
+      putI(EXTR, v(i), v(i), (i64)(8 * i->size) << 8);
   }
 
   // argument slots: out0-7 at calls, in0-7 at entry; r8 holds the result
@@ -1445,7 +1430,7 @@ struct Sel : ISel {
     case ::Op::SExt: putI(EXTR, v(i), reg(a), i->imm << 8); break;
     case ::Op::ZExt: putI(EXTRU, v(i), reg(a), i->imm << 8); break;
     case ::Op::Load: load(i); break;
-    case ::Op::Store: store(i); break;
+    case ::Op::Store: stdStore(i); break;
     case ::Op::Prefetch: {
       u32 _h0 = reg(a);
       MInst& m = putP(LFETCH);

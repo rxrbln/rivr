@@ -25,9 +25,12 @@ static const u32 retInt[] = {RET0, RET1, 26, 25, 24, 23, R22, R21};
 
 namespace {
 
+static const MemOps memOpTable = {{{LDB, LDH, LDW, LDD}, {LDB, LDH, LDW, LDD}}, {STB, STH, STW, STD}, {0, FLDW, FLDD}, {0, FSTW, FSTD}};
+
 struct Sel : ISel {
   i32 casSlot = -1;  // exp and des of hppa64's doubleword compare-and-swap
   Sel(IRModule& m, IRFunc& fn, MFunc& out, HPPA& tgt) : ISel(m, fn, out), T(tgt), w64(tgt.w64), ext(tgt.ext), W(tgt.w64 ? 64 : 32) {
+    memOps = memOpTable;
     vec = vecForms;
     nvec = countof(vecForms);
     foldsData = true;
@@ -181,38 +184,21 @@ struct Sel : ISel {
     m.imm = up.c;
     m.aux = 1;
   }
-  RIVR_NOINLINE void load(Inst* i) {
-    bool f = isFloatTy(i->ty);
-    u16 op = f ? (u16)(i->size == 4 ? FLDW : FLDD) : (u16)(LDB + log2u(i->size));
-    MInst m = mI(op, v(i), 0, 0);
-    fpMem = f;
+  void access(MInst& m, Inst* i, u32 bi, bool fl) override {
+    intStore = !bi && !fl;
+    fpMem = fl;
     memSize = i->size;
     Update up = update(i);
     if (up.u)
-      postForm(m, up, false);
+      postForm(m, up, !bi);
     else
-      addrMode(i->args[0], m, 1, i->size);
-    fpMem = false;
-    put(m);
-    if (!f && i->sign && i->size * 8u < W)
-      putI(EXTRS, v(i), v(i), (W - 1) | (8 * i->size) << 8);
+      addrMode(i->args[0], m, bi, i->size);
+    intStore = fpMem = false;
   }
-
-  RIVR_NOINLINE void store(Inst* i) {
-    bool f = isFloatTy(i->args[1]->ty);
-    MInst m = mS(f ? (u16)(i->size == 4 ? FSTW : FSTD) : (u16)(STB + log2u(i->size)), 0, 0, 0);
-    m.r[1] = reg(i->args[1]);
-    intStore = !f;
-    fpMem = f;
-    memSize = i->size;
-    Update up = update(i);
-    if (up.u)
-      postForm(m, up, true);
-    else
-      addrMode(i->args[0], m, 0, i->size);
-    intStore = false;
-    fpMem = false;
-    put(m);
+  RIVR_NOINLINE void load(Inst* i) {
+    stdLoad(i);
+    if (!isFloatTy(i->ty) && i->sign && i->size * 8u < W)
+      putI(EXTRS, v(i), v(i), (W - 1) | (8 * i->size) << 8);
   }
 
   // argument slots 0-3 (hppa64 0-7) in r26 down (then the result address in
@@ -910,7 +896,7 @@ struct Sel : ISel {
       break;
     case ::Op::Select: select(i); break;
     case ::Op::Load: load(i); break;
-    case ::Op::Store: store(i); break;
+    case ::Op::Store: stdStore(i); break;
     // indexed forms scaled by the size of ldw or ldd
     case ::Op::Prefetch: {
       MInst m = mS(PREFETCH, 0, 0, 0);
