@@ -159,7 +159,7 @@ struct CmpFold {
   u32 r0 = 0, r1 = 0;    // the registers compared, tryFold may follow a copy of r0
   // the blocks the flags are live into: compares hold for the only successor
   // too; null: the flags live in one block
-  const Vec<u8>* liveIn = nullptr;
+  const Vec<u64>* liveIn = nullptr;
   bool setsAlways = false;  // the ALU operations write the flags anyway
   // u reads (1) and writes (2) the flags, -1: as its schedInfo says
   virtual int flagsRW(const MInst& u) { return -1; }

@@ -2660,8 +2660,8 @@ RIVR_NOINLINE void elimRedundantVsetvli(MFunc& mf, bool preAlloc) {
     u8 kind = 0;  // 0 unvisited, 1 VLMAX(vt), 2 unknown, 3 constAVL(vt, avl), 4 vtypeOnly(vt), 5 vsetvli zero, avl, vt changes nothing
     u32 vt = 0;
     i64 avl = 0;
+    bool operator==(const VlState& o) const { return kind == o.kind && vt == o.vt && avl == o.avl; }
   };
-  auto same = [](VlState a, VlState b) { return a.kind == b.kind && a.vt == b.vt && a.avl == b.avl; };
   auto meet = [](VlState a, VlState b) -> VlState {
     if (!a.kind)
       return b;
@@ -2673,10 +2673,6 @@ RIVR_NOINLINE void elimRedundantVsetvli(MFunc& mf, bool preAlloc) {
       return a;
     return {4, a.vt, 0};
   };
-  Vec<VlState> in, out;
-  in.resize(nb);
-  out.resize(nb);
-  in[0] = {2, 0, 0};
   auto step = [&](const MInst& m, VlState& st, u32& vlReg, VlState& vlSt) -> bool {
     if (m.flags & MF_DBG)
       return false;
@@ -2735,27 +2731,15 @@ RIVR_NOINLINE void elimRedundantVsetvli(MFunc& mf, bool preAlloc) {
     }
     return false;
   };
-  for (bool ch = true; ch;) {
-    ch = false;
-    for (u32 bi = 0; bi < nb; bi++) {
-      if (!in[bi].kind)
-        continue;
-      VlState st = in[bi], vlSt;
-      u32 vlReg = 0;
-      for (const MInst& m : mf.blocks[bi].insts)
-        step(m, st, vlReg, vlSt);
-      if (!same(st, out[bi])) {
-        out[bi] = st;
-        for (u32 su : mf.blocks[bi].succs) {
-          VlState m = meet(in[su], st);
-          if (!same(m, in[su])) {
-            in[su] = m;
-            ch = true;
-          }
-        }
-      }
-    }
-  }
+  auto end = [&](u32 b, VlState st) {
+    VlState vlSt;
+    u32 vlReg = 0;
+    for (const MInst& m : mf.blocks[b].insts)
+      step(m, st, vlReg, vlSt);
+    return st;
+  };
+  Vec<VlState> in;
+  solveForward(mf, VlState{2, 0, 0}, in, end, meet);
   for (u32 bi = 0; bi < nb; bi++) {
     if (!in[bi].kind)
       continue;

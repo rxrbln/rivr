@@ -386,3 +386,25 @@ struct CallOps {
   u8 nret = 0;                  // bits in m.aux for ret when retRegs is set
   const u8* retRegs = nullptr;  // optional separate table for ret and call defs
 };
+
+// what holds at the start of each block, forward: the meet of what holds at its
+// predecessors' ends, end(b, state at b's start); S{}: not reached, the
+// meet's neutral element
+template <class S, class End, class Meet>
+void solveForward(const MFunc& f, S entry, Vec<S>& in, End end, Meet meet) {
+  in.assign(f.blocks.n, S{});
+  in[0] = entry;
+  for (bool again = true; again;) {
+    again = false;
+    for (u32 b = 0; b < f.blocks.n; b++) {
+      if (in[b] == S{})
+        continue;
+      S st = end(b, in[b]);
+      for (u32 s : f.blocks[b].succs) {
+        S m = meet(in[s], st);
+        again |= !(m == in[s]);
+        in[s] = m;
+      }
+    }
+  }
+}

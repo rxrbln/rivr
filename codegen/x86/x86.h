@@ -272,11 +272,11 @@ struct X86 : Target {
   bool enableExt64(ExtQuery q);
   bool prefetch = false;  // --cpu +prefetch
   void afterAlloc(MFunc& f) override;
-  void flagsLive(const MFunc& f, Vec<u8>& in);
+  void flagsLive(const MFunc& f, Vec<u64>& in);
   void keepFlags(MFunc& f);
   void finalize(MFunc& f) override;
   u8 flagsRW(const MInst& m);
-  void optCompare(MFunc& f, const Vec<u8>& in);
+  void optCompare(MFunc& f, const Vec<u64>& in);
   bool fromAlu(const MBlock& b, u32 k, u32 r);
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;

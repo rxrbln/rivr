@@ -536,54 +536,33 @@ void ARM::afterAlloc(MFunc& f) {
   } cf;
   foldCmpZero(*this, f, FLAGS, cf);
   if (ext & EXT_SVE) {
-    // Forward dataflow on p0 (known ptrue lane size 0..3) and self-movprfx elision
-    static const int TOP = -2, UNK = -1;
-    Vec<int> pin;
-    pin.resize(f.blocks.n);
-    for (int& x : pin)
-      x = TOP;
-    if (f.blocks.n)
-      pin[0] = UNK;
-    auto stepP0 = [](const MInst& m, int st) -> int {
+    // ptrues of the lane size p0 holds already, and movprfx to itself
+    const u32 UNK = 1, SIZE = 2;  // 0: not reached
+    auto step = [&](const MInst& m, u32 st) {
       if (m.op == PTRUE)
-        return (int)m.imm;
-      if ((m.op == WHILELT && !m.aux) || m.op == ZRDFFR || m.op == P_CALL || m.op == P_CALLR || m.op == SVC ||
-          m.op == OP_ASM)
-        return UNK;
+        return SIZE + (u32)m.imm;
+      bool sets = (m.op == WHILELT && !m.aux) || m.op == ZRDFFR || m.op == P_CALL || m.op == P_CALLR || m.op == SVC ||
+                  m.op == OP_ASM;
+      return sets ? UNK : st;
+    };
+    auto end = [&](u32 b, u32 st) {
+      for (const MInst& m : f.blocks[b].insts)
+        st = step(m, st);
       return st;
     };
-    bool chg = true;
-    while (chg) {
-      chg = false;
-      for (u32 bi = 0; bi < f.blocks.n; bi++) {
-        int st = pin[bi];
-        if (st == TOP)
+    Vec<u32> in;
+    solveForward(f, UNK, in, end, [&](u32 a, u32 b) { return !a || a == b ? b : UNK; });
+    for (u32 b = 0; b < f.blocks.n; b++) {
+      Vec<MInst>& is = f.blocks[b].insts;
+      u32 st = in[b], w = 0;
+      for (const MInst& m : is) {
+        u32 now = step(m, st);
+        if ((m.op == MOVPRFX && m.r[0] == m.r[1]) || (m.op == PTRUE && now == st))
           continue;
-        for (const MInst& m : f.blocks[bi].insts)
-          st = stepP0(m, st);
-        for (u32 s : f.blocks[bi].succs) {
-          int cur = pin[s], nxt = cur == TOP ? st : (cur == st ? cur : UNK);
-          if (nxt != cur) {
-            pin[s] = nxt;
-            chg = true;
-          }
-        }
+        st = now;
+        is[w++] = m;
       }
-    }
-    for (u32 bi = 0; bi < f.blocks.n; bi++) {
-      MBlock& mb = f.blocks[bi];
-      int st = pin[bi] == TOP ? UNK : pin[bi];
-      u32 w = 0;
-      for (u32 j = 0; j < mb.insts.n; j++) {
-        const MInst& m = mb.insts[j];
-        if (m.op == MOVPRFX && m.r[0] == m.r[1])
-          continue;
-        if (m.op == PTRUE && st == (int)m.imm)
-          continue;
-        st = stepP0(m, st);
-        mb.insts[w++] = m;
-      }
-      mb.insts.n = w;
+      is.n = w;
     }
   }
 }

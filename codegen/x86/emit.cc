@@ -1154,10 +1154,10 @@ RIVR_NOINLINE u8 X86::flagsRW(const MInst& m) {
 
 // test r, r goes where an earlier ALU instruction in the block set ZF and SF
 // for r at the same width and no user needs the OF or CF arithmetic may set
-void X86::optCompare(MFunc& f, const Vec<u8>& in) {
+void X86::optCompare(MFunc& f, const Vec<u64>& in) {
   struct Fold : CmpFold {
     X86& T;
-    Fold(X86& t, const Vec<u8>& in) : T(t) {
+    Fold(X86& t, const Vec<u64>& in) : T(t) {
       liveIn = &in;
       setsAlways = true;
     }
@@ -1237,28 +1237,18 @@ bool X86::fromAlu(const MBlock& b, u32 k, u32 r) {
 }
 
 // the blocks the flags are live into: that read them before any write
-void X86::flagsLive(const MFunc& f, Vec<u8>& in) {
-  u32 nb = f.blocks.n;
-  Vec<u8> first;
-  first.resize(nb);
-  in.assign(nb, 0);
-  for (u32 b = 0; b < nb; b++)
+void X86::flagsLive(const MFunc& f, Vec<u64>& in) {
+  Vec<u64> read, write;
+  read.assign(f.blocks.n, 0);
+  write.assign(f.blocks.n, 0);
+  for (u32 b = 0; b < f.blocks.n; b++)
     for (const MInst& m : f.blocks[b].insts)
       if (u8 a = flagsRW(m)) {
-        first[b] = (a & 1) ? 1 : 2;
+        read[b] = a & 1;
+        write[b] = 1;
         break;
       }
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (u32 b = nb; b-- > 0;) {
-      u8 l = first[b] == 1;
-      if (!first[b])
-        for (u32 s : f.blocks[b].succs)
-          l |= in[s];
-      changed |= l != in[b];
-      in[b] = l;
-    }
-  }
+  solveLiveness(f, 1, read, write, in);
 }
 
 // lea d, [d + imm] and [d + x] are add (sub; inc and dec where the model
@@ -1267,7 +1257,8 @@ void X86::flagsLive(const MFunc& f, Vec<u8>& in) {
 // an ALU operation or a load in the block feeds it
 void X86::afterAlloc(MFunc& f) {
   u32 nb = f.blocks.n;
-  Vec<u8> in, live;
+  Vec<u64> in;
+  Vec<u8> live;
   auto liveOut = [&](u32 b) {
     u8 l = 0;
     for (u32 s : f.blocks[b].succs)
@@ -1423,7 +1414,7 @@ void X86::afterAlloc(MFunc& f) {
 void X86::keepFlags(MFunc& f) {
   if (!f.frameAt.n)
     return;
-  Vec<u8> in;
+  Vec<u64> in;
   flagsLive(f, in);
   for (MBlock& B : f.blocks) {
     u8 l = 0;

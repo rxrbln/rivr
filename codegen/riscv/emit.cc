@@ -526,44 +526,22 @@ void RISCV::afterAlloc(MFunc& f) {
   // backward cross-block: drop vsetvli zero, zero, vtype when vtype is dead
   // (XTheadVector: every later one sets vl as well)
   u32 nb = f.blocks.n;
-  Vec<u8> use, kill, in, out;
-  use.resize(nb);
-  kill.resize(nb);
-  in.resize(nb);
-  out.resize(nb);
-  use.fill(0);
-  kill.fill(0);
-  in.fill(0);
-  out.fill(0);
-  for (u32 bi = 0; bi < nb; bi++) {
-    for (MInst& m : f.blocks[bi].insts) {
+  Vec<u64> use, kill, in, out;
+  use.assign(nb, 0);
+  kill.assign(nb, 0);
+  for (u32 b = 0; b < nb; b++)
+    for (const MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG)
         continue;
-      if (readsVtype(m.op)) {
-        if (!kill[bi])
-          use[bi] = 1;
-      } else if (killsVtype(m.op)) {
-        kill[bi] = 1;
-      }
+      if (readsVtype(m.op))
+        use[b] |= !kill[b];
+      else
+        kill[b] |= killsVtype(m.op);
     }
-  }
-  for (bool ch = true; ch;) {
-    ch = false;
-    for (u32 bi = nb; bi-- > 0;) {
-      u8 o = 0;
-      for (u32 s : f.blocks[bi].succs)
-        o |= in[s];
-      u8 i = use[bi] | (o & (u8)!kill[bi]);
-      if (o != out[bi] || i != in[bi]) {
-        out[bi] = o;
-        in[bi] = i;
-        ch = true;
-      }
-    }
-  }
+  solveLiveness(f, 1, use, kill, in, &out);
   for (u32 bi = 0; bi < nb; bi++) {
     Vec<MInst>& is = f.blocks[bi].insts;
-    u8 live = out[bi];
+    bool live = out[bi];
     Vec<u8> drop;
     drop.assign(is.n, 0);
     for (u32 j = is.n; j-- > 0;) {
