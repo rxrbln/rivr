@@ -1,0 +1,111 @@
+// rivr - the SuperH opcodes: opcode, name, scheduling, format, encoding, flags (OpRow)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// OF_IMP of float and vector operations: odd singles (isFO), quads (isFV)
+
+OP(ADD,        "add",        scOp(OC_ALU),         EF_COMM, 0x300C)
+OP(SUB,        "sub",        scOp(OC_ALU))
+OP(AND,        "and",        scOp(OC_ALU),         EF_COMM, 0x2009)
+OP(OR,         "or",         scOp(OC_ALU),         EF_COMM, 0x200B)
+OP(XOR,        "xor",        scOp(OC_ALU),         EF_COMM, 0x200A)  // d, d, s
+OP(ADDI,       "add",        scOp(OC_ALU),         0,       0,                  OF_IMP)  // d, d, imm (any; add #imm8 or a literal through r0)
+OP(ANDI,       "and",        scOp(OC_ALU),         EF_IMMI, 0xC900,             OF_IMP)
+OP(ORI,        "or",         scOp(OC_ALU),         EF_IMMI, 0xCB00,             OF_IMP)
+OP(XORI,       "xor",        scOp(OC_ALU),         EF_IMMI, 0xCA00,             OF_IMP)  // d, a, imm 0..255 through r0
+OP(NEG,        "neg",        scOp(OC_ALU),         EF_UN,   0x600B)
+OP(NOT,        "not",        scOp(OC_ALU),         EF_UN,   0x6007)
+OP(EXTSB,      "exts.b",     scOp(OC_ALU),         EF_UN,   0x600E)
+OP(EXTSW,      "exts.w",     scOp(OC_ALU),         EF_UN,   0x600F)
+OP(EXTUB,      "extu.b",     scOp(OC_ALU),         EF_UN,   0x600C)
+OP(EXTUW,      "extu.w",     scOp(OC_ALU),         EF_UN,   0x600D)  // d, a
+OP(SWAPB,      "swap.b",     scOp(OC_ALU),         EF_UN,   0x6008)
+OP(SWAPW,      "swap.w",     scOp(OC_ALU),         EF_UN,   0x6009)  // d, a: the low bytes, the halves exchanged
+OP(MUL,        "mul.l",      scOp(OC_MUL))
+OP(MULHU,      "dmulu.l",    scOp(OC_MUL))  // d, a, b: mul.l and sts macl, dmulu.l and sts mach
+OP(SHLI,       "shll",       scOp(OC_SHIFT, 0, 1), 0,       0,                  OF_IMP)
+OP(SHRLI,      "shlr",       scOp(OC_SHIFT, 0, 1), 0,       0,                  OF_IMP)
+OP(SHRAI,      "shar",       scOp(OC_SHIFT, 0, 1), 0,       0,                  OF_IMP)  // d, d, imm 1..31
+OP(SHL,        "shld",       scOp(OC_SHIFT),       0,       0,                  OF_IMP)
+OP(SHRL,       "shld.r",     scOp(OC_SHIFT),       0,       0,                  OF_IMP)
+OP(SHRA,       "shad.r",     scOp(OC_SHIFT),       0,       0,                  OF_IMP)  // d, d, count; imm 1: the count is below 32
+OP(CMPEQ,      "cmp/eq",     scOp(OC_ALU, 0, 1),   EF_CMP,  0x3000)
+OP(CMPHS,      "cmp/hs",     scOp(OC_ALU, 0, 1),   EF_CMP,  0x3002)
+OP(CMPGE,      "cmp/ge",     scOp(OC_ALU, 0, 1),   EF_CMP,  0x3003)
+OP(CMPHI,      "cmp/hi",     scOp(OC_ALU, 0, 1),   EF_CMP,  0x3006)
+OP(CMPGT,      "cmp/gt",     scOp(OC_ALU, 0, 1),   EF_CMP,  0x3007)
+OP(TST,        "tst",        scOp(OC_ALU, 0, 1),   EF_CMP,  0x2008)  // a, b; TST: T = (a & b) == 0
+OP(CMPPZ,      "cmp/pz",     scOp(OC_ALU, 0, 1),   EF_CMPZ, 0x4011)
+OP(CMPPL,      "cmp/pl",     scOp(OC_ALU, 0, 1),   EF_CMPZ, 0x4015)  // a: T = a >= 0, a > 0
+OP(CMPEQI,     "cmp/eq",     scOp(OC_ALU, 0, 1),   0,       0,                  OF_IMP)  // a, imm (-128..127) through r0
+OP(MOVT,       "movt")  // d: T, imm 1 for !T
+OP(CLRT,       "clrt",       scOp(OC_ALU, 0, 1),   EF_RAW,  0x0008)  // T = 0
+OP(ADDC,       "addc",       scOp(OC_ALU, 1, 1))
+OP(SUBC,       "subc",       scOp(OC_ALU, 1, 1),   0,       0,                  OF_IMP)  // d, d, s: d + s + T, d - s - T; T the carry, the borrow
+OP(SEL,        "sel",        scOp(OC_ALU, 1, 0))
+OP(FSEL,       "fsel",       scOp(OC_FADD, 1, 0),  0,       0,                  OF_IMP)  // d, x, y: d = T == (imm & 1) ? x : y; FSEL imm & 2 double
+OP(BCC,        "bt",         scOp(OC_NONE, 1, 0))  // imm = 1 bt, 0 bf; sym = block
+OP(LDB,        "mov.b",      0,                    0,       0,                  OF_IMP)
+OP(LDW,        "mov.w",      0,                    0,       0,                  OF_IMP)
+OP(LDL,        "mov.l",      0,                    0,       0,                  OF_IMP)
+OP(LDUB,       "movu.b",     0,                    0,       0,                  OF_IMP)
+OP(LDUW,       "movu.w",     0,                    0,       0,                  OF_IMP)  // d, base [, index]
+OP(STB,        "mov.b",      0,                    0,       0,                  OF_IMP)
+OP(STW,        "mov.w",      0,                    0,       0,                  OF_IMP)
+OP(STL,        "mov.l",      0,                    0,       0,                  OF_IMP)  // base, value [, index]
+OP(FLDS,       "fmov.s",     0,                    0,       0,                  OF_IMP)
+OP(FLDD,       "fmov.d",     0,                    0,       0,                  OF_IMP)
+OP(FSTS,       "fmov.s",     0,                    0,       0,                  OF_IMP)
+OP(FSTD,       "fmov.d",     0,                    0,       0,                  OF_IMP)  // like the integer ones; doubles low word first
+OP(FADD,       "fadd",       scOp(OC_FADD),        0,       0,                  OF_IMP)
+OP(FSUB,       "fsub",       scOp(OC_FADD),        0,       0,                  OF_IMP)
+OP(FMUL,       "fmul",       scOp(OC_FMUL),        0,       0,                  OF_IMP)
+OP(FDIV,       "fdiv",       scOp(OC_FDIV),        0,       0,                  OF_IMP)  // d, d, s; imm 1 for double
+OP(FMAC,       "fmac",       scOp(OC_FMUL),        0,       0,                  OF_IMP)  // d, d, fr0, s: d += fr0 * s, singles
+OP(FADDV,      "faddv",      scOp(OC_FADD),        0,       0,                  OF_IMP)  // d, d, q: d += lane 3 of quad q (fipr's result), singles
+OP(FNEG,       "fneg",       scOp(OC_FADD),        EF_FP1,  0xF04D,             OF_IMP)
+OP(FABS,       "fabs",       scOp(OC_FADD),        EF_FP1,  0xF05D,             OF_IMP)
+OP(FSQRT,      "fsqrt",      scOp(OC_FDIV),        EF_FP1,  0xF06D,             OF_IMP)  // d, d; imm 1 for double (neg and abs of a single either way)
+OP(FCMPEQ,     "fcmp/eq",    scOp(OC_FADD, 0, 1),  EF_FCMP, 0xF004,             OF_IMP)
+OP(FCMPGT,     "fcmp/gt",    scOp(OC_FADD, 0, 1),  EF_FCMP, 0xF005,             OF_IMP)  // a, b: T = a == b, a > b; imm 1 for double
+OP(FCMPLE,     "fcmp/le",    scOp(OC_FADD, 0, 1),  0,       0,                  OF_IMP)  // a, b: T = a <= b (ordered); imm 1 for double
+OP(FLOAT,      "float",      scOp(OC_FADD),        EF_I2F,  0xF02D,             OF_IMP)  // d (double), a: signed word
+OP(FTRC,       "ftrc",       scOp(OC_FADD),        EF_F2I,  0xF03D,             OF_IMP)  // d, a (double): toward zero
+OP(FCNVSD,     "fcnvsd",     scOp(OC_FADD),        EF_FCNV, 0x1D | (0xAD << 8), OF_IMP)
+OP(FCNVDS,     "fcnvds",     scOp(OC_FADD),        EF_FCNV, 0xBD | (0x0D << 8), OF_IMP)  // d, a: single to double, double to single
+OP(FMOVSR,     "fmov.sr",    scOp(OC_FADD),        EF_I2F,  0xF00D,             OF_IMP)
+OP(FMOVRS,     "fmov.rs",    scOp(OC_FADD),        EF_F2I,  0xF01D,             OF_IMP)  // d, a: single from word bits, word from single bits
+OP(VLD,        "vld",        0,                    0,       0,                  OF_IMP)  // quad d, base [, index]: four fmov.s, imm displacement, AUX_UPD @base+
+OP(VST,        "vst",        0,                    0,       0,                  OF_IMP)  // base, quad [, index]
+OP(VSPLAT,     "vsplat",     scOp(OC_FADD),        0,       0,                  OF_IMP)  // quad d, single a
+OP(VMV,        "vmv",        scOp(OC_FADD),        0,       0,                  OF_IMP)  // quad d, a
+OP(VEXT,       "vext",       scOp(OC_FADD),        0,       0,                  OF_IMP)  // single d, quad a: its lane 3
+OP(FIPR,       "fipr",       scOp(OC_FMUL),        0,       0,                  OF_IMP)  // quad d, d, a: lane 3 of d = the inner product of a and d
+OP(TRAPA,      "trapa",      0,                    EF_RAW,  0xC31F,             OF_IMP)  // aux = argument count
+OP(ATOMIC_RMW, "atomic.rmw", 0,                    0,       0,                  OF_IMP)  // fixed r4=ptr, r5=val -> r2=old, clobbers r0, r1, r3; imm=subOp (FENCE_OP: fence, no code)
+OP(ATOMIC_CAS, "atomic.cas", 0,                    0,       0,                  OF_IMP)  // fixed r4=ptr, r5=exp, r6=des -> r2=old, clobbers r0, r1, T
+OP(PUSH,       "push",       0,                    EF_D4,   0x2F06)
+OP(POP,        "pop",        0,                    EF_CMPZ, 0x60F6)  // mov.l r, @-r15 / @r15+, r: r[0]
+OP(FPUSH,      "fpush")
+OP(FPOP,       "fpop")  // fmov.s fr, @-r15 / @r15+: imm = FR number
+OP(PUSHPR,     "sts.l pr",   0,                    EF_RAW,  0x4F22)
+OP(POPPR,      "lds.l pr",   0,                    EF_RAW,  0x4F26)  // sts.l pr, @-r15 / lds.l @r15+, pr
+OP(SPADJ,      "spadj")  // r15 += imm (r3 for a literal)
+OP(P_FPSCR,    "fpscr",      0,                    0,       0,                  OF_IMP)  // FPSCR.PR: imm 0 single, 1 double precision
+OP(P_POOL,     "pool")  // literal pool sym; imm 1: jumped over
+OP(P_ALIGN,    "align")  // to 4 bytes (jump tables)
+OP(P_MV,       "mov",        scOp(OC_ALU))
+OP(P_FMV,      "fmov",       scOp(OC_FADD),        0,       0,                  OF_IMP)  // d, a; P_FMV imm 1 for a single
+OP(P_LI,       "li",         scOp(OC_ALU))  // d, imm: any 32-bit constant
+OP(P_FLI,      "fli",        scOp(OC_FADD),        0,       0,                  OF_IMP)  // d, imm = bits; aux 1 single
+OP(P_LA,       "la",         scOp(OC_ALU),         0,       0,                  OF_IMP)
+OP(P_LAF,      "laf",        scOp(OC_ALU),         0,       0,                  OF_IMP)
+OP(P_LAB,      "lab",        scOp(OC_ALU),         0,       0,                  OF_IMP)  // d = address of data, function, block sym
+OP(P_JR,       "jmp")
+OP(P_CALLR,    "jsr",        0,                    0,       0,                  OF_IMP)  // a: jmp, jsr
+OP(P_J,        "bra")
+OP(P_CALL,     "call",       0,                    0,       0,                  OF_IMP)
+OP(P_TAIL,     "tail",       0,                    0,       0,                  OF_IMP)
+OP(P_RET,      "rts",        0,                    0,       0,                  OF_IMP)
+OP(P_ENTRY,    "entry",      0,                    0,       0,                  OF_IMP)
+
+#undef OP

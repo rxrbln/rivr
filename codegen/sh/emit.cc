@@ -9,111 +9,28 @@
 namespace sh4 {
 
 static constexpr char names[] =
-    "add\0"
-    "sub\0"
-    "and\0"
-    "or\0"
-    "xor\0"
-    "add\0"
-    "and\0"
-    "or\0"
-    "xor\0"
-    "neg\0"
-    "not\0"
-    "exts.b\0"
-    "exts.w\0"
-    "extu.b\0"
-    "extu.w\0"
-    "swap.b\0"
-    "swap.w\0"
-    "mul.l\0"
-    "dmulu.l\0"
-    "shll\0"
-    "shlr\0"
-    "shar\0"
-    "shld\0"
-    "shld.r\0"
-    "shad.r\0"
-    "cmp/eq\0"
-    "cmp/hs\0"
-    "cmp/ge\0"
-    "cmp/hi\0"
-    "cmp/gt\0"
-    "tst\0"
-    "cmp/pz\0"
-    "cmp/pl\0"
-    "cmp/eq\0"
-    "movt\0"
-    "clrt\0"
-    "addc\0"
-    "subc\0"
-    "sel\0"
-    "fsel\0"
-    "bt\0"
-    "mov.b\0"
-    "mov.w\0"
-    "mov.l\0"
-    "movu.b\0"
-    "movu.w\0"
-    "mov.b\0"
-    "mov.w\0"
-    "mov.l\0"
-    "fmov.s\0"
-    "fmov.d\0"
-    "fmov.s\0"
-    "fmov.d\0"
-    "fadd\0"
-    "fsub\0"
-    "fmul\0"
-    "fdiv\0"
-    "fmac\0"
-    "faddv\0"
-    "fneg\0"
-    "fabs\0"
-    "fsqrt\0"
-    "fcmp/eq\0"
-    "fcmp/gt\0"
-    "fcmp/le\0"
-    "float\0"
-    "ftrc\0"
-    "fcnvsd\0"
-    "fcnvds\0"
-    "fmov.sr\0"
-    "fmov.rs\0"
-    "vld\0"
-    "vst\0"
-    "vsplat\0"
-    "vmv\0"
-    "vext\0"
-    "fipr\0"
-    "trapa\0"
-    "atomic.rmw\0"
-    "atomic.cas\0"
-    "push\0"
-    "pop\0"
-    "fpush\0"
-    "fpop\0"
-    "sts.l pr\0"
-    "lds.l pr\0"
-    "spadj\0"
-    "fpscr\0"
-    "pool\0"
-    "align\0"
-    "mov\0"
-    "fmov\0"
-    "li\0"
-    "fli\0"
-    "la\0"
-    "laf\0"
-    "lab\0"
-    "jmp\0"
-    "jsr\0"
-    "bra\0"
-    "call\0"
-    "tail\0"
-    "rts\0"
-    "entry\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/sh/ops.def"
+    ;
+
+enum EncFmt : u8 { EF_COMM = 1,
+                   EF_IMMI,
+                   EF_UN,
+                   EF_CMP,
+                   EF_CMPZ,
+                   EF_FP1,
+                   EF_FCMP,
+                   EF_RAW,
+                   EF_D4,
+                   EF_I2F,
+                   EF_F2I,
+                   EF_FCNV };
+static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {__VA_ARGS__},
+#include "codegen/sh/ops.def"
+};
+// a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
+static const OpRow<u16>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
 SH4::SH4() {
   stackAlign = 4;
@@ -180,18 +97,8 @@ SH4::SH4() {
     ri.alias[D0 + k].push(FO0 + k);
     ri.alias[FO0 + k].push(D0 + k);
   }
-  static_assert(OP_COUNT <= 512, "sh4ImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits sh4ImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
-      ATOMIC_RMW, ATOMIC_CAS, TRAPA, P_LA, P_LAF, P_LAB,
-      ANDI, ORI, XORI, SHL, SHRL, SHRA, CMPEQI, SUBC, P_FLI, P_FPSCR,
-      ADDI, SHLI, SHRLI, SHRAI,
-      LDB, LDW, LDL, LDUB, LDUW, STB, STW, STL, FLDS, FSTS, FLDD, FSTD, VLD, VST,
-      // FP/vector ops may reference odd singles (isFO) or quads (isFV)
-      FSEL, FADD, FSUB, FMUL, FDIV, FMAC, FADDV, FNEG, FABS, FSQRT,
-      FCMPEQ, FCMPGT, FCMPLE, FLOAT, FTRC, FCNVSD, FCNVDS,
-      FMOVSR, FMOVRS, VSPLAT, VMV, VEXT, FIPR, P_FMV};
-  impOpBits = sh4ImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 // an access without a displacement for r0: indexed, at @Rn or mov.l's
@@ -309,78 +216,7 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 
 void SH4::schedInfo(const MInst& m, SchedInfo& s) {
   const u32 T = RES0;
-  static constexpr SchedTable<OP_COUNT> tbl = {
-      {ADD, scOp(OC_ALU)},
-      {SUB, scOp(OC_ALU)},
-      {AND, scOp(OC_ALU)},
-      {OR, scOp(OC_ALU)},
-      {XOR, scOp(OC_ALU)},
-      {ADDI, scOp(OC_ALU)},
-      {ANDI, scOp(OC_ALU)},
-      {ORI, scOp(OC_ALU)},
-      {XORI, scOp(OC_ALU)},
-      {NEG, scOp(OC_ALU)},
-      {NOT, scOp(OC_ALU)},
-      {EXTSB, scOp(OC_ALU)},
-      {EXTSW, scOp(OC_ALU)},
-      {EXTUB, scOp(OC_ALU)},
-      {EXTUW, scOp(OC_ALU)},
-      {SWAPB, scOp(OC_ALU)},
-      {SWAPW, scOp(OC_ALU)},
-      {P_MV, scOp(OC_ALU)},
-      {P_LI, scOp(OC_ALU)},
-      {P_LA, scOp(OC_ALU)},
-      {P_LAF, scOp(OC_ALU)},
-      {P_LAB, scOp(OC_ALU)},
-      {MUL, scOp(OC_MUL)},
-      {MULHU, scOp(OC_MUL)},
-      {SHL, scOp(OC_SHIFT)},
-      {SHRL, scOp(OC_SHIFT)},
-      {SHRA, scOp(OC_SHIFT)},
-      {SHLI, scOp(OC_SHIFT, 0, 1)},
-      {SHRLI, scOp(OC_SHIFT, 0, 1)},
-      {SHRAI, scOp(OC_SHIFT, 0, 1)},
-      {CMPEQ, scOp(OC_ALU, 0, 1)},
-      {CMPHS, scOp(OC_ALU, 0, 1)},
-      {CMPGE, scOp(OC_ALU, 0, 1)},
-      {CMPHI, scOp(OC_ALU, 0, 1)},
-      {CMPGT, scOp(OC_ALU, 0, 1)},
-      {TST, scOp(OC_ALU, 0, 1)},
-      {CMPPZ, scOp(OC_ALU, 0, 1)},
-      {CMPPL, scOp(OC_ALU, 0, 1)},
-      {CMPEQI, scOp(OC_ALU, 0, 1)},
-      {CLRT, scOp(OC_ALU, 0, 1)},
-      {ADDC, scOp(OC_ALU, 1, 1)},
-      {SUBC, scOp(OC_ALU, 1, 1)},
-      {SEL, scOp(OC_ALU, 1, 0)},
-      {FSEL, scOp(OC_FADD, 1, 0)},
-      {BCC, scOp(OC_NONE, 1, 0)},
-      {FADD, scOp(OC_FADD)},
-      {FSUB, scOp(OC_FADD)},
-      {FNEG, scOp(OC_FADD)},
-      {FABS, scOp(OC_FADD)},
-      {FLOAT, scOp(OC_FADD)},
-      {FTRC, scOp(OC_FADD)},
-      {FCNVSD, scOp(OC_FADD)},
-      {FCNVDS, scOp(OC_FADD)},
-      {FMOVSR, scOp(OC_FADD)},
-      {FMOVRS, scOp(OC_FADD)},
-      {P_FMV, scOp(OC_FADD)},
-      {P_FLI, scOp(OC_FADD)},
-      {VSPLAT, scOp(OC_FADD)},
-      {VMV, scOp(OC_FADD)},
-      {VEXT, scOp(OC_FADD)},
-      {FADDV, scOp(OC_FADD)},
-      {FCMPEQ, scOp(OC_FADD, 0, 1)},
-      {FCMPGT, scOp(OC_FADD, 0, 1)},
-      {FCMPLE, scOp(OC_FADD, 0, 1)},
-      {FMUL, scOp(OC_FMUL)},
-      {FMAC, scOp(OC_FMUL)},
-      {FIPR, scOp(OC_FMUL)},
-      {FDIV, scOp(OC_FDIV)},
-      {FSQRT, scOp(OC_FDIV)},
-  };
-  if (applySched(m, s, tbl.e, OP_COUNT))
+  if (applySched(m, s, row(m.op).sched))
     return;
   switch (m.op) {
   case ATOMIC_CAS: s.defs.push(T); break;
@@ -1077,63 +913,9 @@ struct ShEmitter : Emitter {
     }
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     bool dbl = m.imm & 1;
-    enum : u8 { EF_COMM = 1,
-                EF_IMMI,
-                EF_UN,
-                EF_CMP,
-                EF_CMPZ,
-                EF_FP1,
-                EF_FCMP,
-                EF_RAW,
-                EF_D4,
-                EF_I2F,
-                EF_F2I,
-                EF_FCNV };
-    static constexpr EncTable16<OP_COUNT> encTab = {
-        {ADD, 0x300C, EF_COMM},
-        {AND, 0x2009, EF_COMM},
-        {OR, 0x200B, EF_COMM},
-        {XOR, 0x200A, EF_COMM},
-        {ANDI, 0xC900, EF_IMMI},
-        {ORI, 0xCB00, EF_IMMI},
-        {XORI, 0xCA00, EF_IMMI},
-        {NEG, 0x600B, EF_UN},
-        {NOT, 0x6007, EF_UN},
-        {EXTSB, 0x600E, EF_UN},
-        {EXTSW, 0x600F, EF_UN},
-        {EXTUB, 0x600C, EF_UN},
-        {EXTUW, 0x600D, EF_UN},
-        {SWAPB, 0x6008, EF_UN},
-        {SWAPW, 0x6009, EF_UN},
-        {CMPEQ, 0x3000, EF_CMP},
-        {CMPHS, 0x3002, EF_CMP},
-        {CMPGE, 0x3003, EF_CMP},
-        {CMPHI, 0x3006, EF_CMP},
-        {CMPGT, 0x3007, EF_CMP},
-        {TST, 0x2008, EF_CMP},
-        {CMPPZ, 0x4011, EF_CMPZ},
-        {CMPPL, 0x4015, EF_CMPZ},
-        {POP, 0x60F6, EF_CMPZ},
-        {PUSH, 0x2F06, EF_D4},
-        {CLRT, 0x0008, EF_RAW},
-        {TRAPA, 0xC31F, EF_RAW},
-        {PUSHPR, 0x4F22, EF_RAW},
-        {POPPR, 0x4F26, EF_RAW},
-        {FNEG, 0xF04D, EF_FP1},
-        {FABS, 0xF05D, EF_FP1},
-        {FSQRT, 0xF06D, EF_FP1},
-        {FCMPEQ, 0xF004, EF_FCMP},
-        {FCMPGT, 0xF005, EF_FCMP},
-        {FLOAT, 0xF02D, EF_I2F},
-        {FMOVSR, 0xF00D, EF_I2F},
-        {FTRC, 0xF03D, EF_F2I},
-        {FMOVRS, 0xF01D, EF_F2I},
-        {FCNVSD, 0x1D | (0xAD << 8), EF_FCNV},
-        {FCNVDS, 0xBD | (0x0D << 8), EF_FCNV},
-    };
-    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
-      u32 v = encTab.base[m.op];
-      switch (encTab.fmt[m.op]) {
+    if (m.op < OP_COUNT && ops[m.op].fmt) {
+      u32 v = ops[m.op].base;
+      switch (ops[m.op].fmt) {
       case EF_COMM:
         if (d == b)
           std::swap(a, b);
