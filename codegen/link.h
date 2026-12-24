@@ -97,6 +97,8 @@ void buildElf(Vec<u8>& img, Obj& o, ObjTarget& T, const Layout& L, bool debug);
 // (lib/std/unwind.rv; it takes either class, so 32-bit targets have this one
 // too); values: where the image holds the addresses (an object's relocations)
 void buildSyms(Vec<u8>& out, const Obj& o, const ObjTarget& T, const Layout& L, Vec<u32>* values = nullptr);
+// an AmigaOS load file
+bool writeHunk(const char* path, Obj& o, ObjTarget& T);
 bool writeElfExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug);
 // the start of a DOS executable (ObjTarget::dos): the loader of the ELF image after it
 void dosStub(Vec<u8>& out);

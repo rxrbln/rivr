@@ -1,0 +1,266 @@
+// rivr - examples/amigaos13_window: a small program with a window for AmigaOS
+// 1.3 (and all later ones): an entry with its button and the painted entries so
+// far, with the functions and gadgets intuition.library had before gadtools.library.
+// amigaos_window.rv is the one for 2.04 and later.
+// Usage: amigaos13_window [-t]   (-t adds two entries itself, prints their count
+// and ends)
+// Build: rivr --target m68k-amigaos --os-version 1.3 --cpu -020 -O2 examples/amigaos13_window.rv -o window
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.string;
+import std.vector;
+
+// what a function of a library gets, at its address
+struct Regs {
+    u32 d0, d1, d2, d3, d4, d5, d6, d7, a0, a1, a2, a3, a4, a5, a6, at;
+}
+
+// intuition/intuition.h
+struct NewWindow {
+    i16 left, top, width, height;
+    u8 detail, block;
+    u32 events, flags;
+    *Gadget gadgets;
+    u32 mark;
+    *u8 title;
+    u32 screen, bitmap;
+    i16 min_width, min_height, max_width, max_height;
+    u16 kind;
+}
+
+// up to what is used
+struct Window {
+    [50]u8 head;
+    u32 rast;
+    u8 left, top, right, bottom;
+    [28]u8 more;
+    u32 port;
+}
+
+struct Border {
+    i16 left, top;
+    u8 pen, back, mode, count;
+    *i16 points;
+    *Border next;
+}
+
+struct Text {
+    u8 pen, back, mode;
+    i16 left, top;
+    u32 font;
+    *u8 text;
+    *Text next;
+}
+
+struct StringInfo {
+    *u8 text, undo;
+    i16 at, size, first, undo_at, length, shown, left, top;
+    u32 layer;
+    i32 number;
+    u32 keys;
+}
+
+struct Gadget {
+    *Gadget next;
+    i16 left, top, width, height;
+    u16 flags, activation, kind;
+    *Border render, select;
+    *Text label;
+    i32 exclude;
+    *StringInfo info;
+    u16 id;
+    u32 user;
+}
+
+struct Message {
+    [20]u8 head;
+    u32 kind;
+    u16 code, qualifier;
+    *Gadget gadget;
+}
+
+const u32 REFRESH = 4, GADGET_UP = 0x40, CLOSE = 0x200, ACTIVE = 0x40000;
+const u16 VERIFY = 1, BUTTON = 1, STRING = 4;
+const isize WIDTH = 340, ROWS = 8;
+
+u32 intuition, graphics;
+*Window window;
+isize row, base;  // the height of a line of text, the top of the window's inside
+[200]u8 entry, undo;
+StringInfo info;
+Gadget edit, button;
+*Vec<*u8> entries;
+
+fn u32 call(u32 lib, u32 offset, *Regs r) {
+    u32 v;
+    r.a6 = lib;
+    r.at = lib - offset;
+    // movem.l d2-d7/a2-a6, -(sp); pea 1f(pc); move.l 60(a0), -(sp);
+    // movem.l (a0), d0-d7/a0-a6; rts; 1: movem.l (sp)+, d2-d7/a2-a6
+    asm volatile(0x48e7 as u16, 0x3f3e as u16, 0x487a as u16, 12 as u16, 0x2f28 as u16, 60 as u16,
+        0x4cd0 as u16, 0x7fff as u16, 0x4e75 as u16, 0x4cdf as u16,
+        0x7cfc as u16 : "d0"(v) : "a0"(r) : "d1", "a1", "cc", "memory");
+    v
+}
+
+fn u32 at<T>(*T p) return p as usize as u32;
+
+fn u32 exec(u32 offset, *Regs r) return call(*(4 as usize as *volatile u32), offset, r);
+
+// OpenLibrary of exec.library
+fn u32 library(*u8 name) {
+    Regs r = { .d0 = 33, .a1 = at(name) };
+    exec(552, &r)
+}
+
+// a function of a window
+fn u32 windowed(u32 offset, u32 d0 = 0) {
+    Regs r = { .a0 = at(window), .d0 = d0 };
+    call(intuition, offset, &r)
+}
+
+// ActivateGadget
+fn activate() {
+    Regs r = { .a0 = at(&edit), .a1 = at(window) };
+    call(intuition, 462, &r);
+}
+
+fn text(*u8 s, isize y) {
+    Regs pen = { .a1 = window.rast, .d0 = 1 }, to = { .a1 = window.rast, .d0 = 20, .d1 = y as u32 };
+    Regs out = { .a1 = window.rast, .a0 = at(s), .d0 = strlen(s) as u32 };
+    call(graphics, 342, &pen);  // SetAPen
+    call(graphics, 240, &to);   // Move
+    // what fits the window
+    while true {
+        Regs size = out;
+        if (out.d0 == 0 || call(graphics, 54, &size) as u16 as isize <= WIDTH - 40)  // TextLength
+            break;
+        out.d0 -= 1;
+    }
+    call(graphics, 60, &out);  // Text
+}
+
+fn paint() {
+    [32]u8 b;
+    isize n = entries.len(), y = base + 3 * row + 8;
+    Regs pen = { .a1 = window.rast };
+    call(graphics, 342, &pen);
+    Regs all = { .a1 = window.rast, .d0 = 20, .d1 = (y - row) as u32, .d2 = (WIDTH - 20) as u32,
+        .d3 = (y + ROWS * row + 4) as u32 };
+    call(graphics, 306, &all);  // RectFill
+    snprintf(&b[0], sizeof(b) as isize, "%d entries", n);
+    text(&b[0], y);
+    // the last ones that fit
+    isize first = if (n > ROWS) n - ROWS else 0;
+    for (isize i = first; i < n; i += 1)
+        text(*entries.at(i), y + 4 + (i - first + 1) * row);
+}
+
+fn set_text(*u8 s) {
+    isize n = strlen(s) as isize;
+    for (isize i = 0; i <= n; i += 1)
+        entry[i] = s[i];
+    info.at = n as i16;
+    info.first = 0;
+    Regs r = { .a0 = at(&edit), .a1 = at(window), .d0 = 1 };
+    call(intuition, 432, &r);  // RefreshGList
+}
+
+fn add() {
+    if entry[0] != 0 {
+        entries.push(str_dup(&entry[0]));
+        set_text("");
+        paint();
+    }
+}
+
+// until the window is closed
+fn run() {
+    while true {
+        Regs r = { .a0 = window.port };
+        Regs w = r;
+        u32 m = exec(372, &r);  // GetMsg
+        if m == 0 {
+            exec(384, &w);  // WaitPort
+            continue;
+        }
+        Message got = *(m as usize as *Message);
+        Regs reply = { .a1 = m };
+        exec(378, &reply);  // ReplyMsg
+        if (got.kind == CLOSE)
+            return;
+        if got.kind == REFRESH {
+            windowed(354);  // BeginRefresh
+            paint();
+            windowed(366, 1);  // EndRefresh
+        } else if got.kind == ACTIVE {
+            activate();
+        } else if got.kind == GADGET_UP {
+            add();
+            activate();
+        }
+    }
+}
+
+// the points of a line around w by h points
+fn frame(*i16 p, isize w, isize h) {
+    for (isize i = 0; i < 5; i += 1) {
+        p[2 * i] = (if (i == 1 || i == 2) w else -4) as i16;
+        p[2 * i + 1] = (if (i == 2 || i == 3) h else -3) as i16;
+    }
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Vec<*u8> added;
+    entries = &added;
+    intuition = library("intuition.library");
+    graphics = library("graphics.library");
+    if (intuition == 0 || graphics == 0)
+        return 1;
+    // the height of GfxBase's DefaultFont
+    row = *((*((graphics + 154) as usize as *u32) + 20) as usize as *u16) as isize + 2;
+    // on the Workbench's screen; drag, depth and close gadgets, active
+    NewWindow n = { .left = 60, .top = 30, .width = WIDTH as i16,
+        .height = ((ROWS + 5) * row + 20) as i16, .detail = 255, .block = 255,
+        .events = REFRESH | GADGET_UP | CLOSE | ACTIVE, .flags = 0x100e,
+        .title = "A window in rivr", .kind = 1 };
+    Regs open = { .a0 = at(&n) };
+    window = call(intuition, 204, &open) as usize as *Window;
+    if window == null {
+        printf("no window\n");
+        return 1;
+    }
+    base = window.top as isize + row;
+
+    [2][10]i16 points;
+    frame(&points[0][0], 230, row);
+    frame(&points[1][0], 60, row);
+    [2]Border borders = [{ .pen = 1, .count = 5, .points = &points[0][0] },
+        { .pen = 1, .count = 5, .points = &points[1][0] }];
+    Text label = { .pen = 1, .left = 16, .text = "Add" };
+    info = { .text = &entry[0], .undo = &undo[0], .size = sizeof(entry) as i16 };
+    edit = { .next = &button, .left = 24, .top = (base + 8) as i16, .width = 226,
+        .height = row as i16, .activation = VERIFY, .kind = STRING, .render = &borders[0],
+        .info = &info };
+    button = { .left = 264, .top = edit.top, .width = 56, .height = row as i16,
+        .activation = VERIFY, .kind = BUTTON, .render = &borders[1], .label = &label };
+    Regs list = { .a0 = at(window), .a1 = at(&edit), .d1 = 2 };
+    call(intuition, 438, &list);  // AddGList
+    Regs show = { .a0 = at(&edit), .a1 = at(window), .d0 = 2 };
+    call(intuition, 432, &show);  // RefreshGList
+    paint();
+    if argc > 1 && strcmp(argv[1], "-t") == 0 {
+        set_text("first");
+        add();
+        set_text("second");
+        add();
+        printf("entries=%d\n", entries.len());
+    } else {
+        run();
+    }
+    windowed(72);  // CloseWindow
+    0
+}

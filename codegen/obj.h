@@ -289,6 +289,7 @@ struct ObjTarget {
   bool macho = false;      // Mach-O output and Darwin ABI/syscalls (macOS)
   bool pe = false;         // PE output, system calls are calls of imported DLL functions (Windows)
   bool libCalls = false;   // system calls by name call functions of shared libraries (macOS; pe: always)
+  bool hunk = false;       // an AmigaOS load file, moved by its loader (m68k-amigaos)
   bool dos = false;        // a DOS loader before the ELF image, main's result to int 21h (i386-dos)
   // the oldest system the program runs on (major << 8 | minor) and the oldest that --os-version takes; 0: no versions
   u16 osVersion = 0, minOsVersion = 0;

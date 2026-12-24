@@ -22,7 +22,7 @@ static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
 #include "codegen/m68k/ops.def"
 };
 
-M68K::M68K() {
+M68K::M68K(bool amiga) {
   stackAlign = 4;
   trap = 0x4afc;  // illegal
   trapBytes = 2;
@@ -57,6 +57,15 @@ M68K::M68K() {
   baseExts = "020,fpu";
   softFloat = true;
   baseAddr = 0x10000000;
+  if (amiga) {
+    name = "m68k-amigaos";
+    osVersion = 0x0204, minOsVersion = 0x0103;
+    hunk = true;
+    syscallFn = "__rv_syscall";
+    argsFn = "__rv_args";
+    pageSize = 16;
+    baseAddr = 0;
+  }
   maxAlign = 2;
   // d6, d7, a5, a6, fp6 and fp7 are the spill scratch registers (callee saved)
   addRange(RC_INT, D0, D0 + 1, false, true, 1);
@@ -1313,6 +1322,10 @@ void M68K::startCall(Obj& o, u32 fn) {
 // sp) and argv pushed for main; exit with its result (the low word of an
 // i64 in d1)
 void M68K::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
+  if (hunk) {
+    startAmiga(o, mainIdx, mainTy, args);
+    return;
+  }
   auto w = [&](u32 v) { putN(o.text, v, 2, true); };
   if (!softFloat) {
     w(0xF23C);
@@ -1334,6 +1347,65 @@ void M68K::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   w(0x2200);    // move.l d0, d1
   w(0x7001);    // moveq #1, d0: exit
   w(0x4E40);
+}
+
+// AmigaOS: a0 and d0 the command line and its length, d2-d7 and a2-a6 the
+// caller's. The runtime (argsFn) sets up the stack that argc, argv and the
+// environment are on, and called with main's result it ends the program
+void M68K::startAmiga(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
+  auto w = [&](std::initializer_list<u32> l) {
+    for (u32 v : l)
+      putN(o.text, v, 2, true);
+  };
+  auto sym = [&](u16 kind, u8 skind, u32 s) {
+    o.relocs.push(Reloc{o.text.n, kind, skind, s, 0});
+    w({0, 0});
+  };
+  o.startOff = o.text.n;
+  // a 68000 ends with the code 20 (ExecBase's AttnFlags at 296): movea.l 4.w,
+  // a1; btst #1, 297(a1); bne.s 1f; moveq #20, d0; rts; 1:
+  if (ext & EXT_020)
+    w({0x2278, 4, 0x0829, 1, 297, 0x6604, 0x7014, 0x4E75});
+  w({0x48E7, 0x3F3E, 0x43F9});  // movem.l d2-d7/a2-a6, -(sp); lea bss, a1
+  sym(REL_ABS32, RS_LAYOUT, LS_BSS);
+  w({0x45F9});  // lea end, a2
+  sym(REL_ABS32, RS_LAYOUT, LS_END);
+  w({0x6002, 0x4299, 0xB3CA, 0x65FA});  // bra.s 2f; 1: clr.l (a1)+; 2: cmpa.l a2, a1; bcs.s 1b
+  u32 fn = startFn(o, !args);
+  if (fn == ~0u) {
+    // without the library
+    if (!softFloat)
+      w({0xF23C, 0x9000, 0, 0x80});  // fmove.l #$80, fpcr
+    startCall(o, mainIdx);
+    if (!softFloat)
+      w({0xF23C, 0x9000, 0, 0});  // fmove.l #0, fpcr
+    if (mainTy == IT_I64)
+      w({0x2001});  // move.l d1, d0
+    if (mainTy == IT_VOID)
+      w({0x7000});                // moveq #0, d0
+    w({0x4CDF, 0x7CFC, 0x4E75});  // movem.l (sp)+, d2-d7/a2-a6; rts
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
+  // the FPU the program needs, as in ExecBase's AttnFlags (AFF_68881 of a
+  // 68040 only with the library that emulates what it lacks)
+  w({0x224F, 0x4878, softFloat ? 0u : ext & EXT_040 ? 0x40u
+                                                    : 0x10u});  // movea.l sp, a1; pea needs.w
+  w({0x2F09, 0x2F00, 0x2F08});                                  // move.l a1, -(sp); move.l d0, -(sp); move.l a0, -(sp)
+  startCall(o, fn);
+  w({0x2E48});  // movea.l a0, sp
+  if (!softFloat)
+    w({0xF23C, 0x9000, 0, 0x80});  // fmove.l #$80, fpcr
+  if (args)
+    w({0x486F, 4, 0x2F2F, 4});  // pea 4(sp); move.l 4(sp), -(sp)
+  startCall(o, mainIdx);
+  if (mainTy == IT_I64)
+    w({0x2001});  // move.l d1, d0
+  if (mainTy == IT_VOID)
+    w({0x7000});                        // moveq #0, d0
+  w({0x42A7, 0x42A7, 0x2F00, 0x42A7});  // clr.l -(sp); clr.l -(sp); move.l d0, -(sp); clr.l -(sp)
+  startCall(o, fn);
+  o.startSize = o.text.n - o.startOff;
 }
 
 void M68K::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
@@ -1369,3 +1441,4 @@ u8 M68K::symKind(u16 op) {
 }  // namespace m68k
 
 Target* targetM68K() { return new m68k::M68K(); }
+Target* targetM68KAmigaOS() { return new m68k::M68K(true); }

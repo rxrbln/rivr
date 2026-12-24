@@ -1,4 +1,5 @@
 // modes: soft ext jit cpu
+// xfail: uae-fpu
 // IEEE 754 binary16: each operation rounded once to f16 (to nearest even)
 volatile f64 vd;
 volatile f32 vs;

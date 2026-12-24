@@ -2,6 +2,7 @@
 // reach of the global pointer (RV64)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+// not-on: m68k-amigaos
 #include "tests/c/rt.h"
 
 int big[1025] = {1};  // too large for the window, the next ones not at 16 bytes

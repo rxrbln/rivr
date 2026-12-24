@@ -1,0 +1,243 @@
+// rivr - examples/amigaos_window: a small program with a window for AmigaOS
+// 2.04 and later: an entry with its button and the painted entries so far, with
+// the functions of intuition.library, gadtools.library and graphics.library.
+// Usage: amigaos_window [-t]   (-t adds two entries itself, prints their count
+// and ends)
+// Build: rivr --target m68k-amigaos -O2 examples/amigaos_window.rv -o window
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.string;
+import std.vector;
+
+// what a function of a library gets, at its address
+struct Regs {
+    u32 d0, d1, d2, d3, d4, d5, d6, d7, a0, a1, a2, a3, a4, a5, a6, at;
+}
+
+// intuition/screens.h, up to the font
+struct Screen {
+    [35]u8 head;
+    u8 top, left, right, bottom;
+    *Font font;
+}
+
+// graphics/text.h: struct TextAttr
+struct Font {
+    *u8 name;
+    u16 height;
+    u8 style, flags;
+}
+
+// intuition/intuition.h, up to what is used
+struct Window {
+    [50]u8 head;
+    u32 rast;
+    u8 left, top, right, bottom;
+    [28]u8 more;
+    u32 port;
+}
+
+struct Gadget {
+    [34]u8 head;
+    **u8 text;  // of a string gadget: struct StringInfo, its first member the buffer
+    u16 id;
+}
+
+struct Message {
+    [20]u8 head;
+    u32 kind;
+    u16 code, qualifier;
+    *Gadget gadget;
+}
+
+// libraries/gadtools.h
+struct NewGadget {
+    i16 left, top, width, height;
+    *u8 text;
+    *Font font;
+    u16 id;
+    u32 flags, visual, user;
+}
+
+struct Tag {
+    u32 tag, value;
+}
+
+const u32 WA = 0x80000063, GT = 0x80080000;
+const u32 REFRESH = 4, GADGET_UP = 0x40, CLOSE = 0x200;
+const u32 BUTTON = 1, STRING = 12, TEXT_IN = 0x10;
+const isize WIDTH = 340, ROWS = 8;
+const u16 EDIT = 1, ADD = 2;
+
+u32 intuition, gadtools, graphics;
+*Window window;
+*Gadget edit;
+isize row, base;  // the height of a line of text, the top of the window's inside
+*Vec<*u8> entries;
+
+fn u32 call(u32 lib, u32 offset, *Regs r) {
+    u32 v;
+    r.a6 = lib;
+    r.at = lib - offset;
+    // movem.l d2-d7/a2-a6, -(sp); pea 1f(pc); move.l 60(a0), -(sp);
+    // movem.l (a0), d0-d7/a0-a6; rts; 1: movem.l (sp)+, d2-d7/a2-a6
+    asm volatile(0x48e7 as u16, 0x3f3e as u16, 0x487a as u16, 12 as u16, 0x2f28 as u16, 60 as u16,
+        0x4cd0 as u16, 0x7fff as u16, 0x4e75 as u16, 0x4cdf as u16,
+        0x7cfc as u16 : "d0"(v) : "a0"(r) : "d1", "a1", "cc", "memory");
+    v
+}
+
+// a function with its arguments in a0, a1, ...
+fn u32 with(u32 lib, u32 offset, u32 a0, u32 a1 = 0, u32 a2 = 0, u32 a3 = 0) {
+    Regs r = { .a0 = a0, .a1 = a1, .a2 = a2, .a3 = a3 };
+    call(lib, offset, &r)
+}
+
+fn u32 at<T>(*T p) return p as usize as u32;
+
+// OpenLibrary of exec.library, whose base is at the address 4
+fn u32 library(*u8 name) {
+    Regs r = { .d0 = 37, .a1 = at(name) };
+    call(*(4 as usize as *volatile u32), 552, &r)
+}
+
+fn text(*u8 s, isize y) {
+    Regs pen = { .a1 = window.rast, .d0 = 1 }, to = { .a1 = window.rast, .d0 = 20, .d1 = y as u32 };
+    Regs out = { .a1 = window.rast, .a0 = at(s), .d0 = strlen(s) as u32 };
+    call(graphics, 342, &pen);  // SetAPen
+    call(graphics, 240, &to);   // Move
+    // what fits the window
+    while true {
+        Regs size = out;
+        if (out.d0 == 0 || call(graphics, 54, &size) as u16 as isize <= WIDTH - 40)  // TextLength
+            break;
+        out.d0 -= 1;
+    }
+    call(graphics, 60, &out);  // Text
+}
+
+fn paint() {
+    [32]u8 b;
+    isize n = entries.len(), y = base + 3 * row + 8;
+    Regs pen = { .a1 = window.rast };
+    call(graphics, 342, &pen);
+    Regs all = { .a1 = window.rast, .d0 = 20, .d1 = (y - row) as u32, .d2 = (WIDTH - 1) as u32,
+        .d3 = (y + ROWS * row + 4) as u32 };
+    call(graphics, 306, &all);  // RectFill
+    snprintf(&b[0], sizeof(b) as isize, "%d entries", n);
+    text(&b[0], y);
+    // the last ones that fit
+    isize first = if (n > ROWS) n - ROWS else 0;
+    for (isize i = first; i < n; i += 1)
+        text(*entries.at(i), y + 4 + (i - first + 1) * row);
+}
+
+fn set_text(*u8 s) {
+    [2]Tag tags = [{ GT + 45, at(s) }, {}];                     // GTST_String
+    with(gadtools, 42, at(edit), at(window), 0, at(&tags[0]));  // GT_SetGadgetAttrsA
+}
+
+fn add() {
+    *u8 s = *edit.text;
+    if s[0] != 0 {
+        entries.push(str_dup(s));
+        set_text("");
+        paint();
+    }
+    with(intuition, 462, at(edit), at(window));  // ActivateGadget
+}
+
+fn *Gadget gadget(u32 kind, *Gadget last, *NewGadget g, u32 tag, u32 value) {
+    [2]Tag tags = [{ tag, value }, {}];
+    Regs r = { .d0 = kind, .a0 = at(last), .a1 = at(g), .a2 = at(&tags[0]) };
+    call(gadtools, 30, &r) as usize as *Gadget  // CreateGadgetA
+}
+
+// until the window is closed
+fn run() {
+    while true {
+        u32 m = with(gadtools, 72, window.port);  // GT_GetIMsg
+        if m == 0 {
+            with(*(4 as usize as *volatile u32), 384, window.port);  // WaitPort
+            continue;
+        }
+        Message got = *(m as usize as *Message);
+        with(gadtools, 78, 0, m);  // GT_ReplyIMsg
+        if (got.kind == CLOSE)
+            return;
+        if got.kind == REFRESH {
+            Regs end = { .a0 = at(window), .d0 = 1 };
+            with(gadtools, 90, at(window));  // GT_BeginRefresh
+            paint();
+            call(gadtools, 96, &end);  // GT_EndRefresh
+        } else if got.kind == GADGET_UP {
+            // the button, or Return (not Tab) in the entry
+            if (got.gadget.id == ADD || got.code == 0)
+                add();
+        }
+    }
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Vec<*u8> added;
+    entries = &added;
+    intuition = library("intuition.library");
+    gadtools = library("gadtools.library");
+    graphics = library("graphics.library");
+    if intuition == 0 || gadtools == 0 || graphics == 0 {
+        printf("AmigaOS 2.04 or later is needed\n");
+        return 1;
+    }
+    *Screen screen = with(intuition, 510, 0) as usize as *Screen;  // LockPubScreen
+    if screen == null {
+        printf("no public screen\n");
+        return 1;
+    }
+    u32 visual = with(gadtools, 126, at(screen));  // GetVisualInfoA
+    row = screen.font.height as isize + 2;
+    base = screen.top as isize + row;
+
+    *Gadget list = null;
+    NewGadget e = { .left = 20, .top = (base + 8) as i16, .width = 230, .height = (row + 6) as i16,
+        .font = screen.font, .id = EDIT, .visual = visual };
+    NewGadget b = e;
+    b.left = 260;
+    b.width = 70;
+    b.text = "Add";
+    b.id = ADD;
+    b.flags = TEXT_IN;
+    *Gadget last = with(gadtools, 114, at(&list)) as usize as *Gadget;  // CreateContext
+    edit = gadget(STRING, last, &e, GT + 46, 200);                      // GTST_MaxChars
+    last = gadget(BUTTON, edit, &b, 0, 0);
+    // left, top, inner size, events, gadgets, title, screen; drag, depth and close gadgets, active
+    [13]Tag tags = [{ WA + 1, 60 }, { WA + 2, 30 }, { WA + 19, WIDTH as u32 },
+        { WA + 20, ((ROWS + 4) * row + 8) as u32 }, { WA + 7, REFRESH | GADGET_UP | CLOSE },
+        { WA + 9, at(list) }, { WA + 11, at("A window in rivr") }, { WA + 22, at(screen) },
+        { WA + 31, 1 }, { WA + 32, 1 }, { WA + 33, 1 }, { WA + 38, 1 }, {}];
+    if (last != null)
+        window = with(intuition, 606, 0, at(&tags[0])) as usize as *Window;  // OpenWindowTagList
+    with(intuition, 516, 0, at(screen));                                     // UnlockPubScreen
+    if window == null {
+        printf("no window\n");
+        return 1;
+    }
+    with(gadtools, 84, at(window));  // GT_RefreshWindow
+    paint();
+    with(intuition, 462, at(edit), at(window));  // ActivateGadget
+    if argc > 1 && strcmp(argv[1], "-t") == 0 {
+        set_text("first");
+        add();
+        set_text("second");
+        add();
+        printf("entries=%d\n", entries.len());
+    } else {
+        run();
+    }
+    with(intuition, 72, at(window));  // CloseWindow
+    with(gadtools, 36, at(list));     // FreeGadgets
+    with(gadtools, 132, visual);      // FreeVisualInfo
+    0
+}

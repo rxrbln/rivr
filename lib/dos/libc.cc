@@ -1,6 +1,6 @@
 // rivr - the C library functions the compiler calls, over the runtime's
 // system calls (__rv_syscall): for a rivr compiled by rivr on a system
-// without a C library of its own (i386-dos), or not by it (i386-windows from 95 on, ppc-macos)
+// without a C library of its own (i386-dos), or not by it (i386-windows from 95 on, ppc-macos, m68k-amigaos)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <errno.h>
@@ -20,7 +20,12 @@ typedef uint64_t u64;
 typedef intptr_t word;
 
 extern "C" word __rv_syscall(word nr, word a, word b, word c, word d, word e, word f);
+#ifdef __AMIGA__
+extern "C" word* __rv_args(const char* line, word n, word sp, word needs);
+#define __rv_args() __rv_args(nullptr, 0, 0, 1)
+#else
 extern "C" word* __rv_args();
+#endif
 
 #ifdef _WIN32
 // lib/sys/windows.rv's

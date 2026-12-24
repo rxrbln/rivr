@@ -1551,8 +1551,10 @@ static const auto& targetRegistry() {
 #endif
 #ifdef RIVR_BACKEND_M68K
       {"m68k", "m68k", targetM68K},
+      {"m68k-amigaos", "m68k", targetM68KAmigaOS},
 #else
       {"m68k", "m68k", nullptr},
+      {"m68k-amigaos", "m68k", nullptr},
 #endif
 #ifdef RIVR_BACKEND_HPPA
       {"hppa", "hppa", targetHPPA},

@@ -380,7 +380,7 @@ static void reachRoots(IRModule& M, bool object, bool helpers, Vec<u8>& live, Ve
   liveGlob.assign(M.globals.n, 0);
   // the runtime function the start code calls (Target::argsFn)
   IRFunc* argsFn = nullptr;
-  if (M.argsFn && M.hasMain && (M.libCalls && !M.pe ? M.imports.n : M.funcs[M.mainIdx]->nparams))
+  if (M.argsFn && M.hasMain && (M.hunk || (M.libCalls && !M.pe ? M.imports.n : M.funcs[M.mainIdx]->nparams)))
     for (IRFunc* f : M.funcs)
       if (S(f->name) == std::string_view(M.argsFn))
         argsFn = f;
@@ -864,6 +864,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.argsFn = T.argsFn;
   M.pe = T.pe;
   M.macho = T.macho;
+  M.hunk = T.hunk;
   M.softFloat = T.softFloat;
   M.libCalls = T.pe || (T.libCalls && !opt.object);
   M.trap = T.trap;
@@ -2633,8 +2634,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       if (s->var && s->var->mut && s->loc.line && std::string_view(srcFiles[s->loc.file].name) == "<builtin>")
         s->var->pub = s->var->weak = true;
     configureIRModule(M, T, opt, features, own);
-    // DOS, Mach-O: one thread
-    if (T.dos || (T.macho && T.syscallFn))
+    // DOS, AmigaOS, Mach-O: one thread
+    if (T.dos || T.hunk || (T.macho && T.syscallFn))
       for (Stmt* s : m.globals)
         if (s->var)
           s->var->tls = false;

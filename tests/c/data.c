@@ -75,6 +75,12 @@ int tentative;
 
 static int range_calls;
 static int next_val(void) { return 10 + ++range_calls; }
+// AmigaOS loads programs at multiples of 8
+#ifdef __AMIGA__
+#define ALIGN_MASK 7
+#else
+#define ALIGN_MASK 63
+#endif
 _Alignas(64) char align64_bss[64];
 _Alignas(64) int align64_data[4] = {1, 2, 3, 4};
 _Alignas(64) const char align64_ro[64] = "ok";
@@ -107,6 +113,6 @@ int main(void) {
   int ra[4] = {[0 ... 3] = next_val()};
   int rb[4] = {[0 ... 3] = next_val(), [0] = 99};
   I(range_calls); I(ra[0]); I(ra[3]); I(rb[0]); I(rb[3]);
-  I(((uintptr_t)align64_bss & 63) == 0); I(((uintptr_t)align64_data & 63) == 0); I(((uintptr_t)align64_ro & 63) == 0); NL;
+  I(((uintptr_t)align64_bss & ALIGN_MASK) == 0); I(((uintptr_t)align64_data & ALIGN_MASK) == 0); I(((uintptr_t)align64_ro & ALIGN_MASK) == 0); NL;
   return 0;
 }

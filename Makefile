@@ -84,6 +84,13 @@ $(BUILD)/rivr-ppc-macos: $(BUILD)/rivr $(MACPPC_SRC) $(wildcard lib/dos/* lib/do
 	$(BUILD)/rivr --target ppc-macos -O2 -w -std=c++17 -I . -I comp -I lib/dos -DRIVR_NO_DLOPEN \
 		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_PPC '-DRIVR_HOST_TARGET="ppc-macos"' -o $@ $(MACPPC_SRC)
 
+# and for AmigaOS, without an FPU
+AMIGA_SRC := $(filter comp/% front/% codegen/m68k/%,$(SRC)) $(sort $(wildcard codegen/*.cc)) \
+             lib/dos/libc.cc lib/dos/m68k.rv lib/math.rv lib/sys/m68k-amigaos.rv
+$(BUILD)/rivr-m68k-amigaos: $(BUILD)/rivr $(AMIGA_SRC) $(wildcard lib/dos/* lib/dos/*/*)
+	$(BUILD)/rivr --target m68k-amigaos --cpu -fpu -O2 -w -std=c++17 -I . -I comp -I lib/dos -DRIVR_NO_DLOPEN \
+		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_M68K '-DRIVR_HOST_TARGET="m68k-amigaos"' -o $@ $(AMIGA_SRC)
+
 $(BUILD)/%.o: %.cc $(BUILD)/.compile
 	@mkdir -p $(dir $@)
 	$(CXX) $(RIVR_CXXFLAGS) -MMD -MP -c -o $@ $<

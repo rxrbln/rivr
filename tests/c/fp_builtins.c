@@ -1,5 +1,6 @@
 // the classes, comparisons and rounding of floating-point values, as <math.h>'s
 // macros use them
+// xfail: uae-fpu
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 // flags: -ffp-contract=off

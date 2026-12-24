@@ -6,9 +6,9 @@
 typedef __UINTPTR_TYPE__ up;
 #define NI __attribute__((noinline))
 
-static int H = 3, K = 4;
+static int H __attribute__((aligned(4))) = 3, K __attribute__((aligned(4))) = 4;
 static struct {
-  long off;
+  long off __attribute__((aligned(4)));
   int v;
 } R;
 static struct {

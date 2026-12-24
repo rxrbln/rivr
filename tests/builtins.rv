@@ -9,6 +9,7 @@
 // not-modes: cpu-+040 cpu-+060
 // flags: -ffp-contract=off
 // flags-i386: -mieee
+// xfail: uae-fpu
 import lib.testing;
 
 fn u64 b64(f64 x) {

@@ -3,6 +3,7 @@
 // ir-target: x86-64
 // ir: fsqrt
 // modes: ext
+// xfail: uae-fpu
 fn vfabs_f32(*f32 dst, *f32 src, isize n) {
     for (isize i = 0; i < n; i += 1)
         dst[i] = abs(src[i]);

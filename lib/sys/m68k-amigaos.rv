@@ -1,0 +1,1188 @@
+// rivr - AmigaOS 2.04 and later (1.3 by --os-version) on m68k: the library's system calls as
+// functions over exec.library and dos.library (Amiga ROM Kernel Reference
+// Manuals, the function tables and includes of the NDK), paths, numbers and
+// structures as Linux has them: /Work/dir/file is Work:dir/file
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import generic;
+
+const isize PATH_MAX = 512;
+const isize PAGE = 4096;
+const i64 EPOCH = 2922;  // the days from 1970 to 1978, where the system's dates begin
+const *u8 SELF = "/proc/self/exe";
+// before the dos.library of 2.0, whose functions are written out here
+const bool OLD = OS_VERSION < 0x0204;
+
+const isize ENOENT = 2;
+const isize EIO = 5;
+const isize EBADF = 9;
+const isize ENOMEM = 12;
+const isize EACCES = 13;
+const isize EBUSY = 16;
+const isize EEXIST = 17;
+const isize EXDEV = 18;
+const isize ENOTDIR = 20;
+const isize EISDIR = 21;
+const isize EINVAL = 22;
+const isize ENOTTY = 25;
+const isize ENOSPC = 28;
+const isize EROFS = 30;
+const isize ERANGE = 34;
+const isize ENAMETOOLONG = 36;
+const isize ENOSYS = 38;
+const isize ENOTEMPTY = 39;
+
+// the functions of exec.library and dos.library by their offsets
+const usize ALLOC_MEM = 198, FREE_MEM = 210, AVAIL_MEM = 216, WAIT_PORT = 384, GET_MSG = 372,
+    REPLY_MSG = 378, PUT_MSG = 366, SET_SIGNAL = 306, FORBID = 132, CLOSE_LIBRARY = 414,
+    OPEN_LIBRARY = 552;
+const usize OPEN = 30, CLOSE = 36, READ = 42, WRITE = 48, INPUT = 54, OUTPUT = 60, SEEK = 66,
+    DELETE_FILE = 72, RENAME = 78, LOCK = 84, UNLOCK = 90, DUP_LOCK = 96, PARENT_DIR = 210,
+    EXAMINE = 102, EX_NEXT = 108, CREATE_DIR = 120, CURRENT_DIR = 126, IO_ERR = 132,
+    SET_PROTECTION = 186, DO_PKT = 240, DATE_STAMP = 192, DELAY = 198, IS_INTERACTIVE = 216,
+    EXAMINE_FH = 390, NAME_FROM_LOCK = 402, SET_FILE_SIZE = 456, GET_PROGRAM_NAME = 576,
+    GET_PROGRAM_DIR = 600;
+
+const u32 OLD_FILE = 1005, NEW_FILE = 1006, READ_WRITE = 1004, SHARED = 0xfffffffe;
+
+// what a function of a library gets, at its address
+struct Regs {
+    u32 d0, d1, d2, d3, d4, d5, d6, d7, a0, a1, a2, a3, a4, a5, a6, at;
+}
+
+// of struct Process (dos/dosextens.h), from its task's stack bounds on; it ended with window before 2.0
+struct Process {
+    [58]u8 node;
+    u32 lower, upper;
+    [26]u8 task;
+    [34]u8 port;
+    [46]u8 dos;
+    u32 cli, ret, wait, window, home, flags, exit, data, arguments;
+    *LocalVar vars;
+    [12]u8 shell;
+    u32 errors;
+}
+
+struct LocalVar {
+    *LocalVar next;
+    u32 prev;
+    u8 kind, pri;
+    *u8 name;
+    u16 flags;
+    *u8 value;
+    u32 size;
+}
+
+// struct FileInfoBlock (dos/dos.h)
+struct Info {
+    u32 key;
+    i32 kind;
+    [108]u8 name;
+    u32 protection;
+    i32 entry;
+    u32 size, blocks, days, minutes, ticks;
+    [116]u8 rest;
+}
+
+// memory for the program, below its first page
+struct Block {
+    *Block next, prev;
+    u32 base, size;
+}
+
+// a message to a file system (struct StandardPacket)
+struct Packet {
+    [10]u8 node;
+    *u32 link;
+    u32 reply;
+    u16 size;
+    *Packet message;
+    u32 port, kind;
+    [2]u32 results;
+    [7]u32 args;
+}
+
+// an open file, or a directory being read; info: what it was when opened (OLD)
+struct File {
+    u32 handle, lock;
+    *Info info;
+    isize refs, flags;
+    bool keep, ended;
+}
+
+struct Timespec {
+    isize sec, nsec;
+}
+
+struct Start {
+    *u32 dos;
+    *Process process;
+    u32 lower, upper, window, message;
+    // the start code's stack, the first directory (once changed)
+    usize sp;
+    *isize args;
+    u32 dir;
+    bool moved;
+}
+
+Start start;
+LocalVar none;
+*Block blocks;
+**File files;
+isize room;
+[PATH_MAX]u8 name, other;
+
+fn u32 call(*Regs r) {
+    u32 v;
+    // movem.l d2-d7/a2-a6, -(sp); pea 1f(pc); move.l 60(a0), -(sp);
+    // movem.l (a0), d0-d7/a0-a6; rts; 1: movem.l (sp)+, d2-d7/a2-a6
+    asm volatile(0x48e7 as u16, 0x3f3e as u16, 0x487a as u16, 12 as u16, 0x2f28 as u16, 60 as u16,
+        0x4cd0 as u16, 0x7fff as u16, 0x4e75 as u16, 0x4cdf as u16,
+        0x7cfc as u16 : "d0"(v) : "a0"(r) : "d1", "a1", "cc", "memory");
+    v
+}
+
+fn u32 sysbase() return *(4 as usize as *volatile u32);
+
+// ExecBase's AttnFlags: the CPU and the FPU
+fn u16 attn() return *((sysbase() + 296) as usize as *u16);
+
+// a function of exec.library
+fn u32 exec(usize f, u32 d0, u32 d1, u32 a0, u32 a1) {
+    u32 base = sysbase();
+    Regs r = { .d0 = d0, .d1 = d1, .a0 = a0, .a1 = a1, .a6 = base, .at = base - f as u32 };
+    call(&r)
+}
+
+fn u32 dos(usize f, u32 a, u32 b, u32 c) {
+    u32 base = start.dos as usize as u32;
+    Regs r = { .d1 = a, .d2 = b, .d3 = c, .a6 = base, .at = base - f as u32 };
+    call(&r)
+}
+
+fn isize error(u32 code) {
+    switch code {
+    case 103:
+        return -ENOMEM;
+    case 202:
+        return -EBUSY;
+    case 203:
+        return -EEXIST;
+    case 204, 205, 218:
+        return -ENOENT;
+    case 209:
+        return -ENOSYS;
+    case 210, 219:
+        return -EINVAL;
+    case 212:
+        return -EISDIR;
+    case 214:
+        return -EROFS;
+    case 215:
+        return -EXDEV;
+    case 216:
+        return -ENOTEMPTY;
+    case 221:
+        return -ENOSPC;
+    case 222, 223, 224:
+        return -EACCES;
+    }
+    -EIO
+}
+
+fn isize errno() return error(dos(IO_ERR, 0, 0, 0));
+
+fn isize result(u32 ok) return if (ok != 0) 0 else errno();
+
+fn u32 word(*u8 p) return p as usize as u32;
+
+fn bool same(*u8 a, *u8 b) {
+    isize i = 0;
+    while (a[i] != 0 && a[i] == b[i])
+        i += 1;
+    a[i] == b[i]
+}
+
+fn isize length(*u8 s) {
+    isize n = 0;
+    while (s[n] != 0)
+        n += 1;
+    n
+}
+
+// n bytes of zeroed memory at a page's start, or -ENOMEM
+fn isize map(isize n) {
+    u32 size = ((n + PAGE - 1) & -PAGE) as u32 + PAGE as u32 + sizeof(Block) as u32;
+    if (n <= 0 || size < n as u32)
+        return -EINVAL;
+    // MEMF_CLEAR
+    u32 base = exec(ALLOC_MEM, size, 0x10000, 0, 0);
+    if (base == 0)
+        return -ENOMEM;
+    isize p = (base as isize + sizeof(Block) as isize + PAGE - 1) & -PAGE;
+    *Block b = (p - sizeof(Block) as isize) as usize as *Block;
+    *b = { .next = blocks, .prev = null, .base = base, .size = size };
+    if (blocks != null)
+        blocks.prev = b;
+    blocks = b;
+    p
+}
+
+fn isize unmap(isize p) {
+    if ((p & (PAGE - 1)) != 0)
+        return -EINVAL;
+    *Block b = (p - sizeof(Block) as isize) as usize as *Block;
+    if (b.next != null)
+        b.next.prev = b.prev;
+    if (b.prev != null)
+        b.prev.next = b.next;
+    else
+        blocks = b.next;
+    exec(FREE_MEM, b.size, 0, 0, b.base);
+    0
+}
+
+fn bool failed(isize e) return e < 0 && e > -PAGE;
+
+// the dos structures are at multiples of 4
+fn *Info aligned(*u8 p) return ((p as usize + 3) & ~(3 as usize)) as *Info;
+
+// the path of the lock (NameFromLock): the names from it up to the volume's, written from the end
+fn bool named(u32 l, *u8 out) {
+    if (!OLD)
+        return dos(NAME_FROM_LOCK, l, word(out), PATH_MAX as u32) != 0;
+    [264]u8 b;
+    *Info i = aligned(&b[0]);
+    isize at = PATH_MAX - 1;
+    out[at] = 0;
+    if l != 0 {
+        l = dos(DUP_LOCK, l, 0, 0);
+    } else {
+        // the root of the boot volume
+        u32 now = dos(CURRENT_DIR, 0, 0, 0);
+        l = dos(LOCK, word(":"), SHARED, 0);
+        dos(CURRENT_DIR, now, 0, 0);
+    }
+    bool ok = l != 0;
+    while ok && l != 0 {
+        ok = dos(EXAMINE, l, i as usize as u32, 0) != 0;
+        u32 up = dos(PARENT_DIR, l, 0, 0);
+        ok = ok && (up != 0 || dos(IO_ERR, 0, 0, 0) == 0);
+        dos(UNLOCK, l, 0, 0);
+        l = up;
+        isize k = length(&i.name[0]);
+        ok = ok && k < at;
+        if ok {
+            if up == 0 || out[at] != 0 {
+                at -= 1;
+                out[at] = if (up == 0) ':' else '/';
+            }
+            at -= k;
+            for (isize j = 0; j < k; j += 1)
+                out[at + j] = i.name[j];
+        }
+    }
+    dos(UNLOCK, l, 0, 0);
+    for (isize j = 0; ok && j < PATH_MAX - at; j += 1)
+        out[j] = out[at + j];
+    ok
+}
+
+// the program's name as the shell got it
+fn bool command(*u8 out) {
+    if (!OLD)
+        return dos(GET_PROGRAM_NAME, word(out), PATH_MAX as u32, 0) != 0;
+    out[0] = 0;
+    if (start.process.cli == 0)
+        return false;
+    // cli_CommandName, its length first
+    *u8 s = (*((start.process.cli * 4 + 16) as usize as *u32) * 4) as usize as *u8;
+    isize n = s[0] as isize;
+    for (isize i = 0; i < n; i += 1)
+        out[i] = s[i + 1];
+    out[n] = 0;
+    n != 0
+}
+
+// a lock of the program's directory: where the shell found the command, the
+// first directory, those of its path or C:
+fn u32 home(*u8 command) {
+    if (!OLD)
+        return dos(GET_PROGRAM_DIR, 0, 0, 0);
+    [264]u8 b;
+    *Info i = aligned(&b[0]);
+    u32 c = dos(LOCK, word("C:"), SHARED, 0), now = dos(CURRENT_DIR, c, 0, 0);
+    u32 d = if (start.moved) start.dir else now, l = 0;
+    // cli_CommandDir: pairs of the next one and a lock
+    u32 next = *((start.process.cli * 4 + 8) as usize as *u32);
+    while true {
+        dos(CURRENT_DIR, d, 0, 0);
+        l = dos(LOCK, word(command), SHARED, 0);
+        if (l != 0 && dos(EXAMINE, l, i as usize as u32, 0) != 0 && i.kind < 0)
+            break;
+        dos(UNLOCK, l, 0, 0);
+        l = 0;
+        if (d == c)
+            break;
+        *u32 p = (next * 4) as usize as *u32;
+        d = if (next != 0) p[1] else c;
+        next = if (next != 0) p[0] else 0;
+    }
+    dos(CURRENT_DIR, now, 0, 0);
+    dos(UNLOCK, c, 0, 0);
+    if (l == 0)
+        return 0;
+    d = dos(PARENT_DIR, l, 0, 0);
+    dos(UNLOCK, l, 0, 0);
+    d
+}
+
+// the program's own path as the system has it
+fn bool program(*u8 out) {
+    [PATH_MAX]u8 b;
+    if (!command(&b[0]))
+        return false;
+    u32 l = home(&b[0]);
+    bool ok = l != 0 && named(l, out);
+    if (OLD)
+        dos(UNLOCK, l, 0, 0);
+    if (!ok)
+        return false;
+    // the name after the last / or :
+    isize n = length(out), at = length(&b[0]);
+    while (at > 0 && b[at - 1] != '/' && b[at - 1] != ':')
+        at -= 1;
+    *u8 p = &b[at];
+    isize k = length(p);
+    if (n + k + 2 > PATH_MAX)
+        return false;
+    if n > 0 && out[n - 1] != ':' {
+        out[n] = '/';
+        n += 1;
+    }
+    for (isize i = 0; i <= k; i += 1)
+        out[n + i] = p[i];
+    true
+}
+
+// a path as AmigaDOS has it: a volume or assign first, no "." and "..", a
+// slash of its own for each parent
+fn isize path(isize a, *u8 d) {
+    *u8 s = a as usize as *u8, dev = null;
+    if (same(s, "/dev/null"))
+        dev = "NIL:";
+    else if (same(s, "/dev/tty") || same(s, "/dev/console"))
+        dev = "*";
+    if dev != null {
+        for (isize k = 0; k <= length(dev); k += 1)
+            d[k] = dev[k];
+        return 0;
+    }
+    if (same(s, SELF))
+        return if (program(d)) 0 else -ENOENT;
+    if (s[0] == 0)
+        return -ENOENT;
+    isize i = 0, n = 0, k = 0;
+    while (s[i] == '/')
+        i += 1;
+    // the first part names a volume
+    while (s[i + k] != 0 && s[i + k] != '/' && s[i + k] != ':')
+        k += 1;
+    if i > 0 || s[i + k] == ':' {
+        if (k == 0)
+            return -ENOENT;
+        if (k + 2 > PATH_MAX)
+            return -ENAMETOOLONG;
+        for (isize j = 0; j < k; j += 1)
+            d[j] = s[i + j];
+        n = k;
+        // /tmp
+        if n == 3 && d[0] == 't' && d[1] == 'm' && d[2] == 'p' {
+            d[0] = 'T';
+            n = 1;
+        }
+        d[n] = ':';
+        n += 1;
+        i += k + (if (s[i + k] == 0) 0 else 1);
+    }
+    isize first = n, names = 0;
+    while true {
+        while (s[i] == '/')
+            i += 1;
+        if (s[i] == 0)
+            break;
+        k = 0;
+        while (s[i + k] != 0 && s[i + k] != '/')
+            k += 1;
+        if (n + k + 2 > PATH_MAX)
+            return -ENAMETOOLONG;
+        if k == 2 && s[i] == '.' && s[i + 1] == '.' {
+            if names > 0 {
+                while (n > first && d[n - 1] != '/')
+                    n -= 1;
+                names -= 1;
+                if (names > 0)
+                    n -= 1;
+            } else {
+                d[n] = '/';
+                n += 1;
+                first = n;
+            }
+        } else if k != 1 || s[i] != '.' {
+            if names > 0 {
+                d[n] = '/';
+                n += 1;
+            }
+            for (isize j = 0; j < k; j += 1)
+                d[n + j] = s[i + j];
+            n += k;
+            names += 1;
+        }
+        i += k;
+    }
+    d[n] = 0;
+    0
+}
+
+fn *File file(isize fd) return if (fd >= 0 && fd < room) files[fd] else null;
+
+// the lowest free descriptor from at on
+fn isize place(isize at, *File f) {
+    isize fd = at;
+    while (fd < room && files[fd] != null)
+        fd += 1;
+    if fd >= room {
+        isize n = if (fd < 16) 32 else fd * 2, m = map(n * 4);
+        if (failed(m))
+            return m;
+        **File t = m as usize as **File;
+        for (isize i = 0; i < room; i += 1)
+            t[i] = files[i];
+        if (room != 0)
+            unmap(files as usize as isize);
+        files = t;
+        room = n;
+    }
+    files[fd] = f;
+    fd
+}
+
+// a descriptor of the handle or the lock, closed where there is none left
+fn isize add(u32 handle, u32 lock, isize flags, bool keep) {
+    // MEMF_CLEAR
+    *File f = exec(ALLOC_MEM, sizeof(File) as u32, 0x10000, 0, 0) as usize as *File;
+    isize fd = -ENOMEM;
+    if f != null {
+        f.handle = handle;
+        f.lock = lock;
+        f.refs = 1;
+        f.flags = flags;
+        f.keep = keep;
+        fd = place(0, f);
+        if (fd >= 0)
+            return fd;
+        exec(FREE_MEM, sizeof(File) as u32, 0, 0, f as usize as u32);
+    }
+    if (handle != 0 && !keep)
+        dos(CLOSE, handle, 0, 0);
+    dos(UNLOCK, lock, 0, 0);
+    fd
+}
+
+// Control-C ends the program as elsewhere
+fn interrupted() {
+    if ((exec(SET_SIGNAL, 0, 0x1000, 0, 0) & 0x1000) != 0)
+        exit(130);
+}
+
+// the attributes of an open file, its size now
+fn isize opened(*File f, *Info i) {
+    if (!OLD)
+        return result(dos(EXAMINE_FH, f.handle, i as usize as u32, 0));
+    if (f.info != null)
+        *i = *f.info;
+    else
+        *i = { .kind = -3 };
+    isize at = dos(SEEK, f.handle, 0, 1) as isize;
+    if (at < 0)
+        return errno();
+    i.size = dos(SEEK, f.handle, at as u32, 0xffffffff);
+    0
+}
+
+// the attributes of what name names, 0 in kind: no such file
+fn isize examine(*u8 p, *Info i) {
+    u32 l = dos(LOCK, word(p), SHARED, 0);
+    if (l == 0)
+        return errno();
+    isize e = result(dos(EXAMINE, l, i as usize as u32, 0));
+    dos(UNLOCK, l, 0, 0);
+    e
+}
+
+fn isize open(isize p, isize flags) {
+    isize e = path(p, &name[0]);
+    if (e < 0)
+        return e;
+    [264]u8 b;
+    *Info i = aligned(&b[0]);
+    bool create = (flags & O_CREAT as isize) != 0, there = false;
+    if !same(&name[0], "*") && !same(&name[0], "NIL:") {
+        e = examine(&name[0], i);
+        there = e == 0;
+        // one that a writer has to itself is there too
+        if (e == -EBUSY)
+            return e;
+        if there && i.kind > 0 {
+            if ((flags & 3) != 0 || create)
+                return -EISDIR;
+            u32 l = dos(LOCK, word(&name[0]), SHARED, 0);
+            return if (l != 0) add(0, l, 0, false) else errno();
+        }
+        if (!there && !create)
+            return e;
+        if (there && create && (flags & O_EXCL as isize) != 0)
+            return -EEXIST;
+        // denied by the protection bits, 1 for no
+        if (there && (((flags & 3) != 1 && (i.protection & 8) != 0) ||
+                ((flags & 3) != 0 && (i.protection & 4) != 0)))
+            return -EACCES;
+    }
+    // from the beginning
+    bool empty = there && (flags & O_TRUNC as isize) != 0;
+    u32 h = dos(OPEN, word(&name[0]), if (OLD && empty) NEW_FILE else if (there ||
+        !create) OLD_FILE else READ_WRITE, 0);
+    // RAM: of 1.3 creates files only so
+    if (OLD && h == 0 && create && !there)
+        h = dos(OPEN, word(&name[0]), NEW_FILE, 0);
+    if (h == 0)
+        return errno();
+    if (!OLD && empty)
+        dos(SET_FILE_SIZE, h, 0, 0xffffffff);
+    isize fd = add(h, 0, flags, false);
+    if OLD && fd >= 0 && (there || create) {
+        // a new file's name is only there to its writer
+        if !there && examine(&name[0], i) != 0 {
+            *i = { .kind = -3 };
+            dos(DATE_STAMP, word(&i.days as *u8), 0, 0);
+        }
+        *Info k = exec(ALLOC_MEM, sizeof(Info) as u32, 0, 0, 0) as usize as *Info;
+        if (k != null)
+            *k = *i;
+        files[fd].info = k;
+    }
+    fd
+}
+
+fn isize close(isize fd) {
+    *File f = file(fd);
+    if (f == null)
+        return -EBADF;
+    files[fd] = null;
+    f.refs -= 1;
+    if (f.refs != 0)
+        return 0;
+    isize e = 0;
+    // a directory's handle is the memory of its search
+    if f.lock != 0 && f.handle != 0 {
+        exec(FREE_MEM, sizeof(Info) as u32, 0, 0, f.handle);
+    } else if f.handle != 0 && !f.keep {
+        // without a result before 2.0
+        u32 ok = dos(CLOSE, f.handle, 0, 0);
+        e = if (OLD) 0 else result(ok);
+    }
+    dos(UNLOCK, f.lock, 0, 0);
+    if (OLD && f.info != null)
+        exec(FREE_MEM, sizeof(Info) as u32, 0, 0, f.info as usize as u32);
+    exec(FREE_MEM, sizeof(File) as u32, 0, 0, f as usize as u32);
+    e
+}
+
+fn isize dup(isize fd, isize to, isize from) {
+    *File f = file(fd);
+    if (f == null)
+        return -EBADF;
+    if (to == fd)
+        return to;
+    if (to >= 0)
+        close(to);
+    f.refs += 1;
+    isize r = place(if (to >= 0) to else from, f);
+    if (r < 0)
+        f.refs -= 1;
+    r
+}
+
+// the new position, none past the end: a file grows by its writes
+fn isize seek(isize fd, isize at, isize how) {
+    *File f = file(fd);
+    if (f == null)
+        return -EBADF;
+    if (f.handle == 0 || dos(IS_INTERACTIVE, f.handle, 0, 0) != 0)
+        return -29;
+    // OFFSET_BEGINNING, OFFSET_CURRENT, OFFSET_END
+    isize old = dos(SEEK, f.handle, at as u32, (how - 1) as u32) as isize;
+    if (old < 0)
+        return errno();
+    dos(SEEK, f.handle, 0, 0) as isize
+}
+
+fn isize write(isize fd, *u8 p, isize n) {
+    *File f = file(fd);
+    if (f == null || f.lock != 0 || (f.flags & 3) == O_RDONLY as isize)
+        return -EBADF;
+    interrupted();
+    // started from the Workbench, without a console
+    if (f.handle == 0)
+        return n;
+    if ((f.flags & O_APPEND as isize) != 0)
+        dos(SEEK, f.handle, 0, 1);
+    isize e = dos(WRITE, f.handle, word(p), n as u32) as isize;
+    if (e < 0) errno() else e
+}
+
+fn isize read(isize fd, *u8 p, isize n) {
+    *File f = file(fd);
+    if (f == null || (f.flags & 3) == O_WRONLY as isize)
+        return -EBADF;
+    if (f.lock != 0)
+        return -EISDIR;
+    if (f.handle == 0)
+        return 0;
+    isize e = dos(READ, f.handle, word(p), n as u32) as isize;
+    interrupted();
+    if (e < 0) errno() else e
+}
+
+// n bytes of a file, a private copy
+fn isize map_file(isize fd, isize n, isize from) {
+    isize m = map(n);
+    if (failed(m))
+        return m;
+    isize at = seek(fd, 0, 1), e = seek(fd, from, 0);
+    if (e >= 0)
+        e = read(fd, m as usize as *u8, n);
+    seek(fd, at, 0);
+    if e < 0 {
+        unmap(m);
+        return e;
+    }
+    m
+}
+
+// Linux's getdents64: the entries that fit in n bytes at out
+fn isize entries(*File f, *u8 out, isize n) {
+    // the search's state is the block's, kept with the directory
+    if f.handle == 0 {
+        u32 b = exec(ALLOC_MEM, sizeof(Info) as u32, 0x10000, 0, 0);
+        if (b == 0)
+            return -ENOMEM;
+        f.handle = b;
+        if (dos(EXAMINE, f.lock, b, 0) == 0)
+            return errno();
+    }
+    *Info i = f.handle as usize as *Info;
+    isize o = 0;
+    while !f.ended && n - o >= 136 {
+        if dos(EX_NEXT, f.lock, f.handle, 0) == 0 {
+            f.ended = true;
+            break;
+        }
+        // ino, off, reclen, type, name
+        *u8 e = &out[o];
+        isize k = length(&i.name[0]);
+        for (isize j = 0; j < 19; j += 1)
+            e[j] = 0;
+        for (isize j = 0; j <= k; j += 1)
+            e[19 + j] = i.name[j];
+        k = (k + 27) & -8;
+        *(&e[4] as *u32) = i.key | 1;
+        *(&e[16] as *u16) = k as u16;
+        e[18] = if (i.kind > 0) 4 else 8;
+        o += k;
+    }
+    o
+}
+
+fn fill(*Info i, *u8 sx) {
+    // read, write and execute, denied by set bits
+    u32 mode = (if ((i.protection & 8) == 0) 0o444 else 0) |
+        (if ((i.protection & 4) == 0) 0o200 else 0) | (if ((i.protection & 2) == 0) 0o111 else 0);
+    *(&sx[28] as *u16) = (if (i.kind > 0) 0x4000 | 0o755 else 0x8000 | mode) as u16;
+    *(&sx[32] as *u64) = i.key as u64;
+    if i.kind < 0 {
+        *(&sx[40] as *u64) = i.size as u64;
+        *(&sx[48] as *u64) = (i.size as u64 + 511) >> 9;
+    }
+    i64 s = (i.days as i64 + EPOCH) * 86400 + (i.minutes * 60 + i.ticks / 50) as i64;
+    for (isize k = 64; k < 128; k += 16) {
+        if k != 80 {
+            *(&sx[k] as *i64) = s;
+            *(&sx[k + 8] as *u32) = i.ticks % 50 * 20000000;
+        }
+    }
+}
+
+fn isize stat(isize fd, isize p, *u8 sx) {
+    [264]u8 b;
+    *Info i = aligned(&b[0]);
+    bool device = false;
+    isize e;
+    if *(p as usize as *u8) == 0 {
+        *File f = file(fd);
+        if (f == null)
+            return -EBADF;
+        device = f.lock == 0 && (f.handle == 0 || dos(IS_INTERACTIVE, f.handle, 0, 0) != 0);
+        e = if (device) 0 else if (f.lock != 0) result(dos(EXAMINE, f.lock, i as usize as u32,
+            0)) else opened(f, i);
+    } else {
+        e = path(p, &name[0]);
+        device = same(&name[0], "*") || same(&name[0], "NIL:");
+        if (e == 0 && !device)
+            e = examine(&name[0], i);
+    }
+    if (e < 0)
+        return e;
+    for (isize k = 0; k < 256; k += 1)
+        sx[k] = 0;
+    *(sx as *u32) = 0x7ff;
+    *(&sx[4] as *u32) = 4096;
+    *(&sx[16] as *u32) = 1;
+    if (device)
+        *(&sx[28] as *u16) = (0x2000 | 0o666) as u16;
+    else
+        fill(i, sx);
+    0
+}
+
+// the days since 1978, the minutes since midnight and the ticks of 1/50 s
+fn isize clock(*Timespec ts) {
+    [16]u8 b;
+    *u32 d = aligned(&b[0]) as *u32;
+    dos(DATE_STAMP, d as usize as u32, 0, 0);
+    ts.sec = ((d[0] as i64 + EPOCH) * 86400 + (d[1] * 60 + d[2] / 50) as i64) as isize;
+    ts.nsec = (d[2] % 50 * 20000000) as isize;
+    0
+}
+
+fn isize sleep(*Timespec ts) {
+    i64 ticks = ts.sec as i64 * 50 + ((ts.nsec + 19999999) / 20000000) as i64;
+    while ticks > 0 {
+        // a tenth of a second at a time, for Control-C
+        i64 t = if (ticks > 5) 5 else ticks;
+        dos(DELAY, t as u32, 0, 0);
+        interrupted();
+        ticks -= t;
+    }
+    0
+}
+
+// Work:dir as /Work/dir
+fn isize unix(*u8 s, *u8 out, isize n) {
+    isize k = length(s);
+    if (k + 2 > n)
+        return -ERANGE;
+    out[0] = '/';
+    for (isize i = 0; i <= k; i += 1)
+        out[i + 1] = if (s[i] == ':') '/' else s[i];
+    // a volume's root
+    if (out[k] == '/')
+        k -= 1;
+    out[k + 1] = 0;
+    k + 2
+}
+
+// readlink of the program's own file
+fn isize link(*u8 p, *u8 out, isize n) {
+    [PATH_MAX + 1]u8 b;
+    if (!same(p, SELF) || !program(&name[0]))
+        return -EINVAL;
+    isize k = unix(&name[0], &b[0], PATH_MAX + 1) - 1;
+    if (k > n)
+        k = n;
+    for (isize i = 0; i < k; i += 1)
+        out[i] = b[i];
+    k
+}
+
+fn isize getcwd(*u8 out, isize n) {
+    // the lock is only read by exchanging it
+    u32 l = dos(CURRENT_DIR, 0, 0, 0);
+    dos(CURRENT_DIR, l, 0, 0);
+    if (named(l, &name[0])) unix(&name[0], out, n) else errno()
+}
+
+fn isize chdir(isize p) {
+    [264]u8 b;
+    *Info i = aligned(&b[0]);
+    isize e = path(p, &name[0]);
+    if (e < 0)
+        return e;
+    u32 l = dos(LOCK, word(&name[0]), SHARED, 0);
+    if (l == 0)
+        return errno();
+    if dos(EXAMINE, l, i as usize as u32, 0) == 0 || i.kind < 0 {
+        dos(UNLOCK, l, 0, 0);
+        return -ENOTDIR;
+    }
+    u32 old = dos(CURRENT_DIR, l, 0, 0);
+    if (start.moved)
+        dos(UNLOCK, old, 0, 0);
+    else
+        start.dir = old;
+    start.moved = true;
+    0
+}
+
+fn isize mkdir(isize p) {
+    isize e = path(p, &name[0]);
+    if (e < 0)
+        return e;
+    u32 l = dos(CREATE_DIR, word(&name[0]), 0, 0);
+    if (l == 0)
+        return errno();
+    dos(UNLOCK, l, 0, 0);
+    0
+}
+
+fn isize remove(isize p, bool dir) {
+    [264]u8 b;
+    *Info i = aligned(&b[0]);
+    isize e = path(p, &name[0]);
+    if (e == 0)
+        e = examine(&name[0], i);
+    if (e < 0)
+        return e;
+    if (dir != (i.kind > 0))
+        return if (dir) -ENOTDIR else -EISDIR;
+    result(dos(DELETE_FILE, word(&name[0]), 0, 0))
+}
+
+// a new name in place of a file that has it, as elsewhere
+fn isize rename(isize a, isize b) {
+    isize e = path(a, &name[0]);
+    if (e == 0)
+        e = path(b, &other[0]);
+    if (e < 0)
+        return e;
+    e = result(dos(RENAME, word(&name[0]), word(&other[0]), 0));
+    if (e != -EEXIST)
+        return e;
+    // a file only in place of a file, a directory of an empty one
+    [264]u8 s;
+    *Info i = aligned(&s[0]);
+    i32 kind = if (examine(&name[0], i) == 0) i.kind else 0;
+    if (kind == 0 || examine(&other[0], i) != 0)
+        return e;
+    if ((kind > 0) != (i.kind > 0))
+        return if (kind > 0) -ENOTDIR else -EISDIR;
+    if (dos(DELETE_FILE, word(&other[0]), 0, 0) != 0)
+        e = result(dos(RENAME, word(&name[0]), word(&other[0]), 0));
+    e
+}
+
+fn isize chmod(isize p, isize mode) {
+    [264]u8 b;
+    *Info i = aligned(&b[0]);
+    isize e = path(p, &name[0]);
+    if (e == 0)
+        e = examine(&name[0], i);
+    if (e < 0)
+        return e;
+    u32 deny = (if ((mode & 0o400) == 0) 8 else 0) | (if ((mode & 0o200) == 0) 4 else 0) |
+        (if ((mode & 0o100) == 0) 2 else 0);
+    result(dos(SET_PROTECTION, word(&name[0]), (i.protection & ~14) | deny, 0))
+}
+
+// a packet about a file to its file system of 1.3, the first result if it is good, else the error
+fn isize packet(u32 handle, u32 kind, isize good, u32 b, u32 c) {
+    [84]u8 room;
+    *Packet p = aligned(&room[0]) as *Packet;
+    // struct FileHandle's fh_Type, the port of the file system, and fh_Arg1
+    *u32 h = (handle * 4) as usize as *u32;
+    u32 reply = &start.process.port[0] as usize as u32;
+    if (h[2] == 0)
+        return -EINVAL;
+    *p = { .link = &p.message as *u32, .reply = reply, .size = sizeof(Packet) as u16, .message = p,
+        .port = reply, .kind = kind };
+    p.args[0] = h[9];
+    p.args[1] = b;
+    p.args[2] = c;
+    exec(PUT_MSG, 0, 0, h[2], p as usize as u32);
+    exec(WAIT_PORT, 0, 0, reply, 0);
+    exec(GET_MSG, 0, 0, reply, 0);
+    if (p.results[0] as isize == good) 0 else error(p.results[1])
+}
+
+fn isize truncate(isize fd, isize n) {
+    *File f = file(fd);
+    if (f == null || f.lock != 0)
+        return -EBADF;
+    if (f.handle == 0)
+        return -EINVAL;
+    isize at = seek(fd, 0, 1), e;
+    if OLD {
+        // ACTION_SET_FILE_SIZE, which not every file system knew: 0 is its answer too
+        e = packet(f.handle, 1022, n, n as u32, 0xffffffff);
+        if (e == 0 && seek(fd, 0, 2) != n)
+            e = -ENOSYS;
+    } else {
+        e = if (dos(SET_FILE_SIZE, f.handle, n as u32, 0xffffffff) == 0xffffffff) errno() else 0;
+    }
+    seek(fd, if (at < n || e != 0) at else n, 0);
+    e
+}
+
+// TCGETS: whether fd is a console
+fn isize control(isize fd, isize what, *u8 arg) {
+    *File f = file(fd);
+    if (f == null)
+        return -EBADF;
+    if (what != 0x5401 || f.lock != 0 || f.handle == 0 || dos(IS_INTERACTIVE, f.handle, 0, 0) == 0)
+        return -ENOTTY;
+    for (isize i = 0; i < 36; i += 1)
+        arg[i] = 0;
+    0
+}
+
+// everything the system does not take back itself, on the first stack
+fn finish() {
+    // before AmigaOS 2.04 (or 1.3)
+    if (start.dos == null)
+        return;
+    // the shell's next program finds the FPU as this one did: fmove.l #0, fpcr
+    if ((attn() & 0x50) != 0)
+        asm volatile(0xf23c as u16, 0x9000 as u16, 0 as u16, 0 as u16 : : : "memory");
+    for (isize i = 0; i < room; i += 1)
+        close(i);
+    if (start.moved)
+        dos(UNLOCK, dos(CURRENT_DIR, start.dir, 0, 0), 0, 0);
+    start.process.window = start.window;
+    start.process.lower = start.lower;
+    start.process.upper = start.upper;
+    while (blocks != null)
+        unmap((blocks as usize + sizeof(Block)) as isize);
+    exec(CLOSE_LIBRARY, 0, 0, 0, start.dos as usize as u32);
+    if start.message != 0 {
+        // the Workbench unloads the program after this, not before it has ended
+        exec(FORBID, 0, 0, 0, 0);
+        exec(REPLY_MSG, 0, 0, 0, start.message);
+    }
+}
+
+fn isize exit(isize code) {
+    // movea.l a0, sp; move.l d0, -(sp); jsr (a1); move.l (sp)+, d0;
+    // movem.l (sp)+, d2-d7/a2-a6; rts
+    asm volatile(0x2e48 as u16, 0x2f00 as u16, 0x4e91 as u16, 0x201f as u16, 0x4cdf as u16,
+        0x7cfc as u16, 0x4e75 as u16 : : "d0"(code & 255), "a0"(start.sp),
+        "a1"(finish as usize) : "memory");
+    0
+}
+
+// the file system writes what it holds back (ACTION_FLUSH)
+fn isize sync(isize fd) {
+    *File f = file(fd);
+    if (f == null)
+        return -EBADF;
+    if (f.lock != 0 || f.handle == 0)
+        return 0;
+    // struct FileHandle's fh_Type, the port of the file system
+    u32 port = *((f.handle * 4 + 8) as usize as *u32);
+    if (port == 0)
+        return 0;
+    if (OLD) packet(f.handle, 27, -1, 0, 0) else result(dos(DO_PKT, port, 27, 0))
+}
+
+// the library's system calls. Inlined (not at -O0), a call's number selects its function
+pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
+    if (nr == NR_WRITE as isize)
+        return write(a, b as usize as *u8, c);
+    if (nr == NR_READ as isize)
+        return read(a, b as usize as *u8, c);
+    if (nr == NR_EXIT as isize)
+        return exit(a);
+    if (nr == NR_OPENAT as isize)
+        return open(b, c);
+    if (nr == NR_CLOSE as isize)
+        return close(a);
+    if (nr == NR_LSEEK as isize)
+        return seek(a, b, c);
+    if nr == NR_MMAP as isize {
+        if ((d & MAP_ANONYMOUS as isize) != 0)
+            return map(b);
+        return if ((d & MAP_PRIVATE as isize) != 0) map_file(e, b, f * PAGE) else -ENOSYS;
+    }
+    if (nr == NR_MUNMAP as isize)
+        return unmap(a);
+    if (nr == NR_CLOCK_GETTIME as isize)
+        return clock(b as usize as *Timespec);
+    if (nr == NR_NANOSLEEP as isize)
+        return sleep(a as usize as *Timespec);
+    if (nr == NR_STATX as isize)
+        return stat(a, b, e as usize as *u8);
+    if nr == NR_GETDENTS64 as isize {
+        *File s = file(a);
+        return if (s != null && s.lock != 0) entries(s, b as usize as *u8, c) else -ENOTDIR;
+    }
+    if (nr == NR_UNLINKAT as isize)
+        return remove(b, c != 0);
+    if (nr == NR_MKDIRAT as isize)
+        return mkdir(b);
+    if (nr == NR_RENAMEAT2 as isize)
+        return rename(b, d);
+    if (nr == NR_READLINKAT as isize)
+        return link(b as usize as *u8, c as usize as *u8, d);
+    if (nr == NR_CHDIR as isize)
+        return chdir(a);
+    if (nr == NR_GETCWD as isize)
+        return getcwd(a as usize as *u8, b);
+    if (nr == NR_FTRUNCATE as isize)
+        return truncate(a, b);
+    if (nr == NR_FSYNC as isize)
+        return sync(a);
+    if (nr == NR_FCHMODAT as isize)
+        return chmod(b, c);
+    if (nr == NR_DUP3 as isize)
+        return if (b < 0) -EBADF else dup(a, b, 0);
+    // F_DUPFD
+    if (nr == NR_FCNTL as isize)
+        return if (b == 0) dup(a, -1, c) else -ENOSYS;
+    if (nr == NR_IOCTL as isize)
+        return control(a, b, c as usize as *u8);
+    if (nr == NR_GETPID as isize)
+        return start.process as usize as isize >> 2;
+    // the process ends as a shell reports a signal's death
+    if (nr == NR_KILL as isize)
+        return if (b == 0) 0 else exit(128 + b);
+    -ENOSYS
+}
+
+// Before main, on the shell's stack: opens dos.library, takes the program's
+// stack; the address of argc, argv's words after it, the environment's after
+// their end as on a Linux process' stack. The command line of n bytes at s:
+// blanks separate outside of quotes, * escapes in them. After main, sp zero:
+// ends the program with the result n, or with needs gives argc's address again.
+// needs: the FPU as in AttnFlags
+pub fn *isize __rv_args(*u8 s, isize n, usize sp, u32 needs) {
+    if sp == 0 {
+        if (needs != 0)
+            return start.args;
+        exit(n);
+    }
+    start.sp = sp;
+    start.dos = exec(OPEN_LIBRARY, if (OLD) 34 else 37, 0, 0, word("dos.library")) as usize as *u32;
+    // SysBase->ThisTask
+    *Process p = *((sysbase() + 276) as usize as **Process);
+    start.process = p;
+    if (start.dos == null)
+        exit(20);
+    start.lower = p.lower;
+    start.upper = p.upper;
+    // no requesters for volumes that are not there
+    start.window = p.window;
+    p.window = 0xffffffff;
+    if p.cli == 0 {
+        u32 port = &p.port[0] as usize as u32;
+        exec(WAIT_PORT, 0, 0, port, 0);
+        start.message = exec(GET_MSG, 0, 0, port, 0);
+        n = 0;
+    }
+    u32 out = dos(OUTPUT, 0, 0, 0);
+    add(dos(INPUT, 0, 0, 0), 0, O_RDWR as isize, true);
+    add(out, 0, O_RDWR as isize, true);
+    add(if (!OLD && p.errors != 0) p.errors else out, 0, O_RDWR as isize, true);
+
+    if (attn() as u32 & needs) != needs {
+        *u8 m = "this program needs an FPU\n";
+        if ((needs & 0x40) != 0)
+            m = "this program needs the FPU of a 68040 or 68060\n";
+        write(2, m, length(m));
+        exit(20);
+    }
+
+    [PATH_MAX]u8 self;
+    self[0] = 0;
+    command(&self[0]);
+    // the shell's variables are the environment
+    *LocalVar locals = if (OLD) &none else p.vars;
+    isize vars = 0, bytes = length(&self[0]) + 1 + n + 1;
+    for (*LocalVar v = locals; v.next != null; v = v.next) {
+        if v.kind == 0 {
+            vars += 1;
+            bytes += length(v.name) + v.size as isize + 2;
+        }
+    }
+    // a quarter of the largest free block (MEMF_LARGEST), 64 KiB to 1 MiB
+    isize stack = (exec(AVAIL_MEM, 0, 0x20000, 0, 0) >> 2) as isize & -PAGE;
+    stack = if (stack < 0x10000) 0x10000 else if (stack > 0x100000) 0x100000 else stack;
+    // at most one argument in two characters
+    isize words = vars + n / 2 + 5, size = stack + words * 4 + bytes, m = map(size);
+    if (failed(m))
+        exit(20);
+    p.lower = m as u32;
+    p.upper = (m + size) as u32;
+    *isize block = ((m + stack) & -16) as usize as *isize;
+    *u8 t = &block[words] as *u8;
+    isize argc = 1, o = 0, i = 0;
+    block[1] = t as usize as isize;
+    while self[o] != 0 {
+        t[o] = self[o];
+        o += 1;
+    }
+    t[o] = 0;
+    o += 1;
+    while true {
+        while (i < n && (s[i] == ' ' || s[i] == '\t'))
+            i += 1;
+        if (i >= n || s[i] == '\n' || s[i] == 0)
+            break;
+        block[1 + argc] = &t[o] as usize as isize;
+        argc += 1;
+        bool quoted = false;
+        while i < n && s[i] != '\n' && (quoted || (s[i] != ' ' && s[i] != '\t')) {
+            u8 c = s[i];
+            i += 1;
+            if c == '"' {
+                quoted = !quoted;
+                continue;
+            }
+            if quoted && c == '*' && i < n {
+                c = s[i];
+                i += 1;
+                if (c == 'n' || c == 'N')
+                    c = '\n';
+                else if (c == 'e' || c == 'E')
+                    c = 27;
+            }
+            t[o] = c;
+            o += 1;
+        }
+        t[o] = 0;
+        o += 1;
+    }
+    block[0] = argc;
+    block[1 + argc] = 0;
+    isize k = 2 + argc;
+    for (*LocalVar v = locals; v.next != null; v = v.next) {
+        if v.kind == 0 {
+            block[k] = &t[o] as usize as isize;
+            k += 1;
+            for (isize j = 0; v.name[j] != 0; j += 1) {
+                t[o] = v.name[j];
+                o += 1;
+            }
+            t[o] = '=';
+            o += 1;
+            for (u32 j = 0; j < v.size && v.value[j] != 0; j += 1) {
+                t[o] = v.value[j];
+                o += 1;
+            }
+            t[o] = 0;
+            o += 1;
+        }
+    }
+    block[k] = 0;
+    start.args = block;
+    block
+}

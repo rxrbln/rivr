@@ -9,10 +9,12 @@
 Target::Target() = default;
 Target::~Target() = default;
 
-u32 Target::startFn(const Obj& o) const {
+u32 Target::startFn(const Obj& o, bool optional) const {
   u32 fn = 0;
   while (fn < o.ir->funcs.n && S(o.ir->funcs[fn]->name) != std::string_view(argsFn))
     fn++;
+  if (fn == o.ir->funcs.n && optional)
+    return ~0u;
   if (fn == o.ir->funcs.n)
     fatal("the start code needs the runtime function '%s' on this target", argsFn);
   return fn;

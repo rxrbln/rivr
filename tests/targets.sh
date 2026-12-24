@@ -42,6 +42,10 @@ target_runner() {
 	# in a Mac OS X 10.4 (tests/ppc-macos/batch.sh), else compile only
 	ppc-macos)
 		if [ -f "$TIGER_IMAGE" ]; then echo batch; else echo -; fi; return ;;
+	# in an AmigaOS (tests/m68k-amigaos/batch.sh), else compile only
+	m68k-amigaos)
+		if [ -f "$AMIGA_ROM" ]; then echo batch; else echo -; fi; return ;;
+	m68k-amigaos@*) echo -; return ;;
 	esac
 	case $1 in
 	# Windows programs run under Wine, on Windows (MSYS2, Cygwin) by themselves

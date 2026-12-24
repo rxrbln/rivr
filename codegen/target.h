@@ -157,7 +157,8 @@ struct Target : TargetCost, ObjTarget {
   // freestanding targets: system calls are calls of this runtime function
   const char* syscallFn = nullptr;
   // the runtime function the start code calls: pe: for main's arguments, the
-  // address of argc with argv's words after it; ppc-macos: to set up shared libraries
+  // address of argc with argv's words after it; ppc-macos: to set up shared libraries;
+  // m68k-amigaos: before main, for its stack, and after it to end the program
   const char* argsFn = nullptr;
   // the program's own setup of thread-local storage (preludeTls): the statement that sets
   // the thread pointer tp (null: none), mmap's number, the bytes from tp to the image (-1: tp ends it)
@@ -280,7 +281,7 @@ struct Target : TargetCost, ObjTarget {
   // _start: main called (args: with argc and argv from the initial process
   // stack or registers, in its first two argument registers), exit with its result
   virtual void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) = 0;
-  u32 startFn(const Obj& o) const;  // the function argsFn names
+  u32 startFn(const Obj& o, bool optional = false) const;  // the function argsFn names, ~0u: none
   // after all functions: code their calls need (i386's PC thunks), as
   // functions beyond the module's
   virtual void finishText(Obj& o) {}
@@ -375,6 +376,7 @@ Target* targetSPARCKrnl();
 Target* targetSPARC64();
 Target* targetSPARC64Krnl();
 Target* targetM68K();
+Target* targetM68KAmigaOS();
 Target* targetHPPA();
 Target* targetHPPAKrnl();
 Target* targetSH4();

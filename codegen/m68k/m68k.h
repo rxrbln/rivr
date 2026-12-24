@@ -102,7 +102,7 @@ enum : u32 { EXT_FPU = 1,
              EXT_060 = 8 };
 
 struct M68K : Target {
-  M68K();
+  M68K(bool amiga = false);
   // the function has f128 values: at extended precision, but for its calls
   bool extended = false;
   bool fpuAfter = false;  // "fpu" named before "020"
@@ -137,6 +137,7 @@ struct M68K : Target {
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
+  void startAmiga(Obj& o, u32 mainIdx, u8 mainTy, bool args);
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
   void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
   const char* opName(u16 op) override;

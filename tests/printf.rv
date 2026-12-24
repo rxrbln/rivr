@@ -6,6 +6,7 @@
 // snprintf's truncation and length; the output is C's (glibc) where they
 // agree, see tests/printf.expect
 // modes: base pic obj jit
+// xfail: uae-fpu
 volatile i64 opaque;
 
 fn *u8 pick(*u8 a, *u8 b) {

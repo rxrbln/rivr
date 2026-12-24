@@ -178,7 +178,7 @@ static void flushCode(u8* p, u64 n) {
   for (u64 k = 0; k < n; k += 32)
     __asm__ volatile("fc.i %0" ::"r"(p + k) : "memory");
   __asm__ volatile(";;\n\tsync.i\n\t;;\n\tsrlz.i\n\t;;" ::: "memory");
-#elif defined(__APPLE__) && !defined(__x86_64__)
+#elif (defined(__APPLE__) && !defined(__x86_64__)) || defined(__AMIGA__)
   sys_icache_invalidate(p, n);
 #else
   __builtin___clear_cache((char*)p, (char*)p + n);

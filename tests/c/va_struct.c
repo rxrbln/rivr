@@ -1,7 +1,7 @@
 // va_arg of structs and unions, in registers, in memory and split over both kinds
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: x86-64 x32 arm64 i386 ppc m68k rv64 rv32 ppc64 ppc64be arm mips mipsel mips64 mips64el sparc sparc64 alpha ppc-macos
+// only: x86-64 x32 arm64 i386 ppc m68k rv64 rv32 ppc64 ppc64be arm mips mipsel mips64 mips64el sparc sparc64 alpha ppc-macos m68k-amigaos
 #include "rt.h"
 #include <stdarg.h>
 

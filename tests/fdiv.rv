@@ -6,6 +6,7 @@
 // word division
 // modes: soft ext
 // not-modes: cpu-+040 cpu-+060
+// xfail: uae-fpu
 import lib.testing;
 
 fn u64 b64(f64 x) {

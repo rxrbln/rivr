@@ -1,0 +1,32 @@
+// rivr - what the C library of a hosted compiler has in machine code on
+// m68k: setjmp.h's functions, the instruction cache's and a program's start
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// (the compiler runs without an FPU: its registers are not kept)
+pub fn i32 _setjmp(*u32 r) {
+    // movem.l d2-d7/a2-a7, (a0); move.l (sp), 48(a0)
+    asm volatile(0x48d0 as u16, 0xfcfc as u16, 0x2157 as u16, 48 as u16 : : "a0"(r) : "memory");
+    0
+}
+
+pub fn longjmp(*u32 r, i32 v) {
+    // movem.l (a0), d2-d7/a2-a7; move.l 48(a0), (sp); rts
+    asm volatile(0x4cd0 as u16, 0xfcfc as u16, 0x2ea8 as u16, 48 as u16, 0x4e75 as u16 : : "a0"(r),
+        "d0"(if (v == 0) 1 else v) : "memory");
+}
+
+pub fn sys_icache_invalidate(*u8 p, usize n) {
+    // exec.library's CacheClearE, CACRF_ClearI | CACRF_ClearD: move.l a6, -(sp);
+    // movea.l 4.w, a6; jsr -642(a6); movea.l (sp)+, a6
+    asm volatile(0x2f0e as u16, 0x2c78 as u16, 4 as u16, 0x4eae as u16, 0xfd7e as u16,
+        0x2c5f as u16 : : "a0"(p), "d0"(n), "d1"(0x808 as u32) : "a1", "cc", "memory");
+}
+
+// a program's start code as the shell calls it: the command line of n bytes
+pub fn i32 __rv_start(usize entry, *u8 line, usize n) {
+    i32 r;
+    // jsr (a1)
+    asm volatile(0x4e91 as u16 : "d0"(r) : "a1"(entry), "a0"(line), "d0"(n) : "d1", "cc", "memory");
+    r
+}

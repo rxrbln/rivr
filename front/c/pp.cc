@@ -2100,6 +2100,9 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
       def("__arm64__"), def("__arm64");
     if (isTarget("ppc-macos"))
       def("__ppc__"), def("__POWERPC__");
+  } else if (T.hunk) {
+    for (const char* s : {"__amigaos__", "__amiga__", "__AMIGA__", "__m68k__"})
+      def(s);
   } else {
     for (const char* s : {"__linux__", "__linux", "__unix__", "__unix", "__ELF__", "__gnu_linux__"})
       def(s);

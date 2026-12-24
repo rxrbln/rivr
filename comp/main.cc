@@ -84,7 +84,8 @@ static void usage() {
           "  --target T    select a target (default: this host, else rv64)\n"
           "  --os-version V  the oldest system version the program runs on, where a\n"
           "                target has several: i386-windows from 4.0 (95, 98, Me) and\n"
-          "                5.1 (XP), default 6.0 (Vista)\n"
+          "                5.1 (XP), default 6.0 (Vista); m68k-amigaos from 1.3,\n"
+          "                default 2.04\n"
           "  --list-targets  print each target, backend and build status\n"
           "  --list-cpus   print CPU models for this target and the extensions they imply\n"
           "  --list-features  print available --cpu extensions and active --no-feature names\n"
@@ -650,8 +651,8 @@ extern "C"
       fatal("--call-reach %llu exceeds target limit %u", (unsigned long long)callReach, T->callReach);
     T->callReach = (u32)callReach;
   }
-  if (T->dos && (haveBase || needed.n || interp))
-    fatal("target '%s': programs are static, at one address: no --image-base, -l or --dynamic-linker", target);
+  if ((T->dos || T->hunk) && (haveBase || needed.n || interp))
+    fatal("target '%s': programs are static: no --image-base, -l or --dynamic-linker", target);
   if (!haveBase)
     base = T->baseAddr;
   if (base % T->pageSize)
@@ -659,7 +660,7 @@ extern "C"
   T->loadAddr = jit ? ~0ull : base;
   T->jit = jit;
   const u64 LOW = 1u << 30;  // code from below here is in reach of 31-bit addresses
-  T->fixedLow = !T->pic && !T->pe && !T->macho && !jit && !shared && (object ? cli.noPic : base < LOW);
+  T->fixedLow = !T->pic && !T->pe && !T->macho && !T->hunk && !jit && !shared && (object ? cli.noPic : base < LOW);
 
   // destroyed only with --free-at-exit: the exit frees them faster than
   // their destructors (as clang's -disable-free)
@@ -676,7 +677,7 @@ extern "C"
     }
     return r;
   };
-  opt.startStub = !jit && !shared;
+  opt.startStub = (!jit || T->hunk) && !shared;
   opt.object = object;
   opt.shared = shared;
   opt.dynamic = (dynElf && !shared) || (jit && needed.n && !T->pe);
@@ -718,6 +719,21 @@ extern "C"
     // the program writes with system calls, ours must be out first
     fflush(stdout);
     fflush(stderr);
+#ifdef __AMIGA__
+    // as the shell starts it: a command line, * escapes in quotes
+    StrBuf line;
+    for (int i = progArgs; i < argc; i++) {
+      line.put(" \"");
+      for (const char* p = argv[i]; *p; p++) {
+        if (*p == '"' || *p == '*' || *p == '\n')
+          line.put('*');
+        line.put(*p == '\n' ? 'n' : *p);
+      }
+      line.put('"');
+    }
+    line.put('\n');
+    return done(__rv_start((uintptr_t)img.base + o.startOff, line.c_str(), line.size()));
+#endif
     // argv[0] main's source file, then the arguments after --, null last;
     // behind it the environment, as the kernel places it
     const IRFunc* mf = M.funcs[M.mainIdx];
@@ -756,13 +772,14 @@ extern "C"
   } else if (out || !(opt.dumpIr || opt.dumpMir || opt.dumpAsm)) {
     if (!out)
       out = "a.out";
-    bool ok = T->macho ? writeMachoExec(out, o, *T, base, opt.debug)
-              : T->pe  ? writePeExec(out, o, *T, base, opt.debug, haveBase)
-              : dynElf ? writeElfDynamic(out, o, *T,
-                                         ElfDynOpts{pie, false, pie ? 0 : base, nullptr, interp,
+    bool ok = T->macho  ? writeMachoExec(out, o, *T, base, opt.debug)
+              : T->pe   ? writePeExec(out, o, *T, base, opt.debug, haveBase)
+              : T->hunk ? writeHunk(out, o, *T)
+              : dynElf  ? writeElfDynamic(out, o, *T,
+                                          ElfDynOpts{pie, false, pie ? 0 : base, nullptr, interp,
                                                     needed.n ? &needed : nullptr},
-                                         opt.debug)
-                       : writeElfExec(out, o, *T, base, opt.debug);
+                                          opt.debug)
+                        : writeElfExec(out, o, *T, base, opt.debug);
     if (!ok)
       fatal("cannot write '%s'", out);
   }

@@ -167,8 +167,16 @@ cpu_models() {
 # variants of the vector test name them by their last field
 # options the tests' semantics need: Alpha's IEEE infinities, NaN and
 # subnormals (its default, as GCC's, traps on them), m68k's subnormal
-# double products and quotients rounded once
-target_flags() { case $1 in alpha|m68k) echo -mieee ;; esac; }
+# double products and quotients rounded once; AmigaOS without an FPU
+# (AMIGA_FPU=68882: with one; AMIGA_CPU=68000, 68040, 68060: code for these)
+target_flags() {
+	case $1 in alpha|m68k) echo -mieee ;; m68k-amigaos)
+		case ${AMIGA_CPU:-68020}/${AMIGA_FPU:-0} in 68000/*) echo --cpu -020 ;; 680[46]0/*) echo -mieee --cpu +0${AMIGA_CPU#680} ;; */0) echo -mieee --cpu -fpu ;; *) echo -mieee ;; esac ;; esac
+}
+# m68k-amigaos with FS-UAE's FPU, which makes NaNs of infinities
+uae_fpu() {
+	case $TARGET-${AMIGA_CPU:-68020}/${AMIGA_FPU:-0} in m68k-amigaos-68000/*|*-68020/0) return 1 ;; m68k-amigaos-*) return 0 ;; *) return 1 ;; esac
+}
 # targets whose position-independent code (--pic, implied by -shared) differs
 has_pic() {
 	case $1 in i386|ppc|sparc|sparc64|m68k|sh4|hppa|i860|ia64|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
@@ -248,7 +256,7 @@ obj_ld() {
 	avr|bpf|bpfel|bpfeb) ;;
 	x32) echo "ld -m elf32_x86_64" ;;
 	*-win*) [ -n "$WIN_LIBS" ] && echo winld ;;
-	i386-dos|ppc-macos) ;;
+	i386-dos|ppc-macos|m68k-amigaos) ;;
 	*) echo ld.lld ;;
 	esac
 }
@@ -261,6 +269,8 @@ winld() {
 	shift
 	lld-link /nologo /subsystem:console /debug:dwarf /libpath:$WIN_LIBS/$a /out:$o "$@"
 }
+# executables of a format llvm-objcopy reads
+objcopies() { case $1 in i386-dos|ppc-macos|m68k-amigaos) return 1 ;; *) return 0 ;; esac; }
 obj_cc() {
 	case $1 in
 	ia64) echo "$IA64_CROSS/ia64-t2-linux-gnu-gcc" ;;
@@ -271,7 +281,7 @@ obj_cc() {
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-gcc" ;;
 	hppa64) echo "${HPPA64_CROSS}gcc" ;;
 	bfin) command -v ${BFIN_SIM%% *} > /dev/null && echo "$BFIN_CC" ;;
-	*-win*|i386-dos|ppc-macos) ;;
+	*-win*|i386-dos|ppc-macos|m68k-amigaos) ;;
 	*) echo "clang --target=$(clang_target $1)" ;;
 	esac
 }
@@ -362,8 +372,8 @@ run_test() {
 	exe=$OUT/$n out=$OUT/$n
 	[ "$MODE" = obj ] && out=$exe.o
 	# "// flags-TARGET: options" only for that target (i386's -mieee), also
-	# on another system (i386-windows,, i386-dos: flags-i386)
-	arch=${TARGET%-win*} arch=${arch%-dos} arch=${arch%-macos}
+	# on another system (i386-windows, i386-dos: flags-i386)
+	arch=${TARGET%-win*} arch=${arch%-dos} arch=${arch%-macos} arch=${arch%-amigaos}
 	flags="$(sed -n 's,^// flags: *,,p' $t) $(sed -n "s,^// flags-$arch: *,,p" $t) $(target_flags $TARGET) -I ."
 	[ $arch = $TARGET ] || flags="$(sed -n "s,^// flags-$TARGET: *,,p" $t) $flags"
 	srcs="lib/sys/$TARGET.rv lib/std.rv $t"
@@ -394,8 +404,11 @@ run_test() {
 		if [ -s $OUT/$n.cerr ]; then
 			echo "FAIL $what $n (unexpected diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; return 1
 		fi
-		# -g never changes the code
-		if { [ -z "$MODE" ] || [ "${MODE#cpu-}" != "$MODE" ]; } && [ $TARGET != i386-dos ] && [ $TARGET != ppc-macos ] && command -v llvm-objcopy > /dev/null; then
+		# -g never changes the code; where that can not be compared, it links
+		if [ -z "$MODE" ] && ! objcopies $TARGET && ! $RIVR --target $TARGET $OPT -g $flags $srcs -o $OUT/$n.g 2> $OUT/$n.cerr; then
+			echo "FAIL $what $n (-g)"; sed 's/^/  /' $OUT/$n.cerr; return 1
+		fi
+		if { [ -z "$MODE" ] || [ "${MODE#cpu-}" != "$MODE" ]; } && objcopies $TARGET && command -v llvm-objcopy > /dev/null; then
 			$RIVR --target $TARGET $OPT -g $flags $srcs -o $OUT/$n.g 2> /dev/null &&
 				llvm-objcopy -O binary -j .text $out $OUT/$n.text && llvm-objcopy -O binary -j .text $OUT/$n.g $OUT/$n.g.text
 			if ! cmp -s $OUT/$n.text $OUT/$n.g.text; then echo "FAIL $what $n (-g changes the code)"; return 1; fi
@@ -431,8 +444,8 @@ run_test() {
 
 # the exit code and output of program n of test t
 check_test() {
-	t=$1 n=$2 code=$3 what="$TARGET $OPT${MODE:+ $MODE}"
-	arch=${TARGET%-win*} arch=${arch%-dos} arch=${arch%-macos}
+	t=$1 n=$2 code=$3 what="$LANE $OPT${MODE:+ $MODE}"
+	arch=${TARGET%-win*} arch=${arch%-dos} arch=${arch%-macos} arch=${arch%-amigaos}
 	want=$(sed -n 's,^// exit: *\([0-9]*\).*,\1,p' $t)
 	[ -z "$want" ] && want=0
 	if [ "$code" != "$want" ]; then
@@ -443,6 +456,7 @@ check_test() {
 	# of it (i386's x87 excess precision, not with SSE2 floats in ext)
 	names="$arch $TARGET"
 	[ $LANE = $TARGET ] || names="$names $LANE"
+	case $TARGET in m68k-amigaos) uae_fpu || names="$arch $arch-cpu--fpu $TARGET" ;; esac
 	for a in $names; do
 		[ -f ${t%.*}.$a.expect ] && exp=${t%.*}.$a.expect
 		[ -n "$MODE" ] && [ -f ${t%.*}.$a-$MODE.expect ] && exp=${t%.*}.$a-$MODE.expect
@@ -461,9 +475,10 @@ check_test() {
 	return 0
 }
 
-# "// xfail: TARGET -ON" names a target and level where test t is known to fail
+# "// xfail: TARGET -ON" names a target and level where test t is known to
+# fail, "// xfail: uae-fpu" the FPU of FS-UAE
 xfail() {
-	case " $(sed -n 's,^// xfail: *,,p' $1 | tr '\n' ' ') " in *" $LANE $OPT "*) return 0 ;; *) return 1 ;; esac
+	case " $(sed -n 's,^// xfail: *,,p' $1 | tr '\n' ' ') " in *" $LANE $OPT "*) return 0 ;; *" uae-fpu "*) uae_fpu ;; *) return 1 ;; esac
 }
 
 # counts "$@", run_test or check_test of the test $2. Where it is known to
@@ -556,7 +571,7 @@ part_plain() {
 	esac
 
 	# a program without throw has no frame table and no unwinder
-	if [ -f $OUT/hello ] && command -v llvm-readelf > /dev/null; then
+	if [ -f $OUT/hello ] && objcopies $TARGET && command -v llvm-readelf > /dev/null; then
 		if ! llvm-readelf -s $OUT/hello | grep -q "__rv_eh_frame\|__rv_throw"; then pass=$((pass+1)); else
 			echo "FAIL $LANE $OPT hello (a frame table without throw)"; fail=$((fail+1))
 		fi
@@ -603,12 +618,12 @@ part_plain() {
 
 	# debug info: valid DWARF everywhere, the same code as without -g,
 	# a source level backtrace with variables natively
-	if [ -x $OUT/debug ] && command -v llvm-dwarfdump > /dev/null; then
+	if [ -x $OUT/debug ] && [ $TARGET != m68k-amigaos ] && [ $TARGET != i386-dos ] && command -v llvm-dwarfdump > /dev/null; then
 		if llvm-dwarfdump --verify $OUT/debug > $OUT/debug.verify 2>&1; then pass=$((pass+1)); else
 			echo "FAIL $LANE $OPT debug (dwarf)"; tail -5 $OUT/debug.verify | sed 's/^/  /'; fail=$((fail+1))
 		fi
 	fi
-	if [ -x $OUT/debug ] && [ $TARGET != i386-dos ] && [ $TARGET != ppc-macos ] && command -v llvm-objcopy > /dev/null; then
+	if [ -x $OUT/debug ] && objcopies $TARGET && command -v llvm-objcopy > /dev/null; then
 		$RIVR --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/debug.rv -o $OUT/nodebug
 		llvm-objcopy -O binary -j .text $OUT/debug $OUT/debug.text
 		llvm-objcopy -O binary -j .text $OUT/nodebug $OUT/nodebug.text
@@ -645,7 +660,7 @@ part_plain() {
 
 # (avr's code starts at the reset vector)
 part_base() {
-	case $TARGET in avr|i386-dos) return ;; esac
+	case $TARGET in avr|i386-dos|m68k-amigaos) return ;; esac
 	pass=0 fail=0
 	MODE=base
 	run_all
