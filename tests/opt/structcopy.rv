@@ -1,0 +1,54 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// a loop that copies structures of 16-byte vectors on a unit of wider ones:
+// each by itself (SLP), no fields permuted into lanes and back; a loop that
+// exchanges fields keeps its permutes
+// ir-target: x86-64
+// ir-flags: --cpu +avx2
+// ir-only: copy
+// ir-not: vperm
+// ir: :v64 = vload
+
+struct Rec {
+    u64 a, b;
+}
+
+pub fn copy(*Rec d, *Rec s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = s[i];
+}
+
+pub fn turn(*Rec d, *Rec s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        d[i].a = s[i].b;
+        d[i].b = s[i].a;
+    }
+}
+
+const isize N = 23;
+
+fn isize main() {
+    [N]Rec s, d;
+    for (isize n = 0; n <= N; n += 1) {
+        for (isize i = 0; i < N; i += 1) {
+            s[i].a = (2 * i) as u64;
+            s[i].b = (2 * i + 1) as u64;
+            d[i].a = 1000;
+        }
+        copy(&d[0], &s[0], n);
+        for (isize i = 0; i < N; i += 1)
+            if (d[i].a != (if (i < n) (2 * i) as u64 else 1000))
+                return 1;
+        turn(&d[0], &s[0], n);
+        for (isize i = 0; i < n; i += 1)
+            if (d[i].a != s[i].b || d[i].b != s[i].a)
+                return 2;
+        // overlapping: each structure after the one before
+        copy(&s[1], &s[0], N - 1);
+        for (isize i = 0; i < N; i += 1)
+            if (s[i].a != 0 || s[i].b != 1)
+                return 3;
+    }
+    return 0;
+}

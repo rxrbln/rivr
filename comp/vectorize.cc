@@ -39,6 +39,8 @@ namespace {
 
 constexpr u32 DOT_BYTES = 4;   // byte products per word in a four-way dot product
 constexpr u32 ELEM_SIZES = 4;  // element sizes of 1, 2, 4 and 8 bytes, by log2
+constexpr u32 SLP_BYTES = 16;  // the vectors of straight code (SLP)
+constexpr u32 SLP_LANE = 4;    // their narrowest lanes
 
 // a misaligned element: vector accesses need the elements' alignment, but where
 // the target has misaligned accesses
@@ -3063,7 +3065,7 @@ struct Vectorizer : VecBase {
     auto pos = [&](u32 j) { return mem[j].disp - groups[grp[j]].start; };
     for (u32 j = 0; j < mem.n; j++) {
       const Mem& s = mem[j];
-      if (!U.bytes || grp[j] == ~0u || s.st * s.sz % U.bytes)
+      if (!U.bytes || grp[j] == ~0u || s.sz < SLP_LANE || s.st * s.sz % SLP_BYTES)
         return false;
       if (s.op->op != Op::Store)
         continue;
@@ -3072,7 +3074,7 @@ struct Vectorizer : VecBase {
       if (l == ~0u || grp[l] == ~0u || mem[l].st != s.st || mem[l].sz != s.sz || pos(l) != pos(j))
         return false;
       for (u32 k = j; k < mem.n; k++)
-        if (grp[k] == grp[l] && pos(k) / U.bytes == pos(j) / U.bytes)
+        if (grp[k] == grp[l] && pos(k) / SLP_BYTES == pos(j) / SLP_BYTES)
           return false;
     }
     return mem.n && !reds.n;
@@ -7637,8 +7639,8 @@ struct SLP {
 
   using Addr = ScaledAddr;
 
-  static constexpr u32 BYTES = 16;  // of the vectors
-  Arena mem;                        // the block's groups of curW values
+  static constexpr u32 BYTES = SLP_BYTES;
+  Arena mem;  // the block's groups of curW values
   RIVR_NOINLINE Inst** group() { return (Inst**)mem.alloc(curW * sizeof(Inst*), alignof(Inst*)); }
   RIVR_NOINLINE Inst** operands(Inst* const* vs, u32 a) {
     Inst** g = group();
