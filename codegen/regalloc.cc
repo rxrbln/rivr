@@ -267,7 +267,6 @@ struct Split {
   Vec<i32> within;  // by vreg: the header of the loop a loop temporary holds it in, -1 none
   Vec<u8> outer;    // by vreg: lives outside a region of shrinkWrapSplit, its clone within
 
-  Vec<Pair<u32, double>> retry;  // vreg, minimum spill weight after freeing a register in its loop header
   u32 rounds = 0;
   u8 noTemps[RC_COUNT] = {};
 };
@@ -900,7 +899,6 @@ static RIVR_NOINLINE void trimRegallocScratch() {
       TRIM_VEC(rsc.sp.isHome),
       TRIM_VEC(rsc.sp.outer),
       TRIM_VEC(rsc.sp.within),
-      TRIM_VEC(rsc.sp.retry),
   };
   const TrimVec aVecs[] = {
       TRIM_VEC(asc.first),
@@ -972,11 +970,6 @@ static RIVR_NOINLINE void trimRegallocScratch() {
   nonSplitCallRanges.trim();
 }
 
-struct AddrCand {
-  u32 x, b;
-  MInst m;
-};
-
 struct Allocator {
   MFunc& f;
   Target& T;
@@ -998,7 +991,6 @@ struct Allocator {
   bool restart = false;  // spillTo: the target reserved registers, allocate again
   bool apart = false;    // callee-saved registers are saved where they are needed
   u8 withScratch[RC_COUNT] = {};
-  Vec<AddrCand> addresses;
   static constexpr double bias = 25;
   // an estimated frequency counts this much against one of the entry block
   static constexpr double UNSURE = 2;
@@ -1360,7 +1352,6 @@ void Allocator::walk() {
   heldCopies.clear();
   Vec<u32>& lastDef = sc.lastDef;  // by vreg: its next definition in the block walked, if after the position
   lastDef.assign(nv, 0);
-  addresses.clear();
   Vec<u32>& ndefs = sc.ndefs;
   Vec<i32>& rdefIdx = sc.rdefIdx;
   Vec<MInst>& rematDefs = sc.rematDefs;  // constant loads defining rematerializable vregs
@@ -1457,9 +1448,6 @@ void Allocator::walk() {
             rdefIdx[x] = (i32)rematDefs.n;
             rematDefs.push(m);
           }
-          if (m.index && m.nd == 1 && m.nu == 2 && m.r[0] == d && !m.flags && !m.pred && !ov.clobber && ov.dn == 1 && ov.un == m.nu &&
-              f.level >= 2 && !f.size && ndefs[x] == 1 && f.vclass[x] == RC_INT && isVreg(m.r[1]) && isVreg(m.r[2]) && T.invariant(m))
-            addresses.push(AddrCand{x, b, m});
           if (openEnd[x] != NONE) {
             live[x].push(Range{pv, openEnd[x]});
             wLen[x] += freq * (double)(openEnd[x] - pv + 1);
@@ -1619,9 +1607,6 @@ void Allocator::weigh() {
     if (p[ix.end()] == p[ix.start()])
       weight[x] = HUGE_VAL;
   }
-  for (auto [x, w] : sp.retry)
-    if (weight[x] < w)
-      weight[x] = w;
   msort(heldCopies, [](const HeldCopy& a, const HeldCopy& b) { return a.x < b.x; });
 
   // copy partners by vreg (CSR) with their block frequencies
@@ -2631,21 +2616,6 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   if (L.body.n)
     touched.assign(L.body.n * W, 0);
   Vec<u32> us, ds, cand, chain, accBlocks;
-  Vec<Vec<u32>> rebuild;  // by loop: addresses cheaper at their uses
-  Vec<u8> input;
-  if (addresses.n && L.body.n) {
-    input.assign(nv, 0);
-    rebuild.resize(L.body.n);
-    u32 n = 0;
-    for (const AddrCand& ac : addresses) {
-      u32 x = ac.x;
-      if (sc.ndefs[x] != 1 || assign[x] < 0 || sc.useFreq[x] >= sc.defFreq[x] || sp.temp[x])
-        continue;
-      input[ac.m.r[1] - VREG0] = input[ac.m.r[2] - VREG0] = 1;
-      addresses[n++] = ac;
-    }
-    addresses.resize(n);
-  }
   u32 pos = 1;
   for (u32 b = 0; b < nb && L.body.n; b++)
     for (const MInst& m : f.blocks[b].insts) {
@@ -2656,10 +2626,10 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
         u32 d = ov.dp[j];
         if (isVreg(d)) {
           u32 x = d - VREG0;
-          if (split[x] || (input.n && input[x]))
+          if (split[x]) {
             defAt[x].push(pos);
-          if (split[x])
             defBlocks[x].push(b);
+          }
           for (i32 l = L.inner[b]; l >= 0; l = L.parent[(u32)l])
             touched[(u32)l * W + x / 64] |= 1ull << (x % 64);
         }
@@ -2675,29 +2645,6 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
             touched[(u32)l * W + x / 64] |= 1ull << (x % 64);
         }
       }
-    }
-  // Rebuild a cheap address at its less frequent uses if neither input
-  // is spilled or redefined while the address is live (Briggs et al. 1992).
-  if (input.n)
-    for (u32 idx = 0; idx < addresses.n; idx++) {
-      const AddrCand& ac = addresses[idx];
-      u32 x = ac.x, b = ac.b;
-      const MInst& m = ac.m;
-      i32 l = L.inner[b];
-      if (input[x] || l < 0 || L.body[l][0] != b)
-        continue;
-      bool safe = true;
-      for (u32 j = 1; j <= m.nu; j++) {
-        u32 y = m.r[j] - VREG0;
-        if (assign[y] < 0)
-          safe = false;
-        else
-          for (u32 p : defAt[y])
-            if (live[x].covers(p))
-              safe = false;
-      }
-      if (safe)
-        rebuild[l].push(idx);
     }
   while (sp.within.n < nv)
     sp.within.push(-1);
@@ -2812,25 +2759,6 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
     for (u32 b : accBlocks) {
       if (freedLocal)
         break;
-      // Trade a header address for an invariant read every iteration.
-      // Price one avoided reload over the header for the remaining scans.
-      i32 l0 = L.inner[b];
-      if (rebuild.n && l0 >= 0 && rebuild[l0].n && L.body[l0][0] == b && !defd[l0] && !at[x].n && !remat[x] && f.vclass[x] == RC_INT) {
-        while (rebuild[l0].n && ltDone[addresses[rebuild[l0].back()].x].n)
-          rebuild[l0].pop();
-        double reload = freqs.freq[b] / (first[b + 1] - first[b] + bias);
-        if (rebuild[l0].n && reload > weight[x]) {
-          const AddrCand& ac = addresses[rebuild[l0].back()];
-          rebuild[l0].pop();
-          u32 y = ac.x;
-          rdefIdx[y] = (i32)rematDefs.n;
-          rematDefs.push(ac.m);
-          remat[y] = split[y] = 1;
-          split[x] = 0;
-          sp.retry.push(makePair(x, reload));
-          break;
-        }
-      }
       bool covered = false, inside = w < 0;
       for (const LoopTempSpec& s : at[x])
         covered |= L.has(s.l, b);
@@ -4297,7 +4225,6 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
   rsc.sp.outer.clear();
   Split& sp = rsc.sp;
   sp.temp.assign(f.nvregs - VREG0, 0);
-  sp.retry.clear();
   sp.rounds = 0;
   if (deadDefs(f, T))
     f.codeChanged();

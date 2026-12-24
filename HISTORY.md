@@ -553,6 +553,13 @@ Working end to end on all targets:
   -4.1%, Dhrystone -0.3%, the others within 0.2%; x86-64 programs:
   SQLite -0.4%, zstd -3 -0.3%, bzip2 +0.2%, Lua, PCRE2 and zstd -d
   within 0.1% (`tests/opt/frame_regions.rv`).
+- Parts of the register allocator that did not pay went, each left out in
+  turn: executed instructions of SQLite, Lua, bzip2, zstd and PCRE2 on
+  x86-64 (qemu, less padding `nop`s), of the eleven benchmark tests on
+  x86-64, i386, `ppc`, AArch64 and RV64, and `.text`. An indexed address
+  rebuilt at its less frequent uses, to keep a loop invariant in the
+  register (75 lines): no executed instruction anywhere, code changed in
+  one i386 test program and a few bytes of SQLite.
 - One analysis of the spill code (`codegen/spill.cc`): the partition of
   slots and registers that hold the same value (`Values`, met over the
   predecessors) removes redundant reloads and stores, liveness the dead
