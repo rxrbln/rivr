@@ -1242,6 +1242,24 @@ gcc), ycbcr 13 to **22** (+69.2%, 1.16x gcc), blend 28 to **38** (+35.7%,
 
 ### i386
 
+The C programs as i386 programs (i486 baseline, x87, static, `-fno-pie`) on a
+Pentium Gold 8505's P-core, before and after values are stored around loops
+again (2026-12-24, one run each; Adler-32: both forms of `lib/adler32.rv` over
+1 MiB, 200 times; a run's cycles move by up to 3%, zstd `-3` by 10%):
+
+| i386, Pentium Gold 8505 | cycles, before | after | | instructions |
+|---|---:|---:|---:|---:|
+| Adler-32 | 559.1M | 531.6M | -4.9% | -6.2% |
+| bzip2 `-9` | 899.3M | 888.3M | -1.2% | -0.6% |
+| Lua 5.5.1 | 4255.2M | 4248.5M | -0.2% | 0.0% |
+| PCRE2 10.50 | 19169M | 19222M | +0.3% | 0.0% |
+| SQLite 3.54.1 | 5771.7M | 5754.8M | -0.3% | -0.2% |
+| zstd 1.6.0 `-d` | 190.9M | 189.9M | -0.5% | +0.1% |
+| zstd 1.6.0 `-3` | 104.0M | 100.7M | -3.2% | -0.1% |
+
+PCRE2 takes 19146M cycles from gcc 16.1 (`-m32 -march=i486 -O2`) as well, four
+times those of x86-64; why was not examined.
+
 The x86-64 host (AMD Ryzen 9 9950X3D, CPU 14 pinned) runs i386 code
 natively: `tests/bench/kernels.sh` with `RIVR="build/rivr --target i386"`
 against gcc 16.1 `-m32`, first the baselines (rivr's x87 code, gcc

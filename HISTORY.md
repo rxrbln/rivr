@@ -564,10 +564,17 @@ Working end to end on all targets:
   without a register yet (40 lines): SQLite 0.03%, but `zstd -d` 0.38%
   fewer without it, else nothing; the recoloring after the scan, which
   stays, finds most of those. Values that live through a loop unused
-  stored around it for the sake of a spilled one inside (135 lines):
-  without it SQLite runs 0.46% fewer instructions, PCRE2 0.10% more,
-  `.text` 0.11 to 0.56% less but for Lua; i386 Adler-32 4.0% more, the
-  eleven tests there 0.3%, elsewhere at most 0.03%. The loop temporaries
+  stored around it for the sake of a spilled one inside (135 lines) went
+  first, for SQLite's 0.46%, and came back (89 lines) with a cost that
+  holds: a loop is left as often as entered, but the estimate gives each
+  the iterations of the loop branch heuristic whatever its exits, so a
+  loop's runs are the greater of both; and the stores being certain, the
+  iterations a guess, half of them must pay for it. Against none: i386
+  Adler-32 -3.7% (4.9% fewer cycles on a Pentium Gold 8505, PERF.md),
+  bzip2 -0.62%, SQLite -0.21%, `zstd -3` -0.10%, PCRE2 -0.02%,
+  `zstd -d` +0.07%; x86-64 SQLite +0.12%, `zstd -3` +0.16%, PCRE2 -0.03%;
+  CoreMark AArch64 -0.31%, RISC-V 64 +0.19%; the compile no slower
+  (`tests/opt/aroundloop.rv`). The loop temporaries
   themselves stay (without any: bzip2 +1.8%, bunzip2 +0.8%, CoreMark +1.2
   to 2.7%, i386 Adler-32 +7.9%), as do the spills fused into x86 memory
   operands (i386 Dhrystone +3.5% without) and the second chance (i386

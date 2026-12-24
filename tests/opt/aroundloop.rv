@@ -1,0 +1,33 @@
+// A value of one hot loop that lives through the next one unused is stored
+// around that one, its register free for a value the loop needs (Callahan and
+// Koblenz, PLDI 1991): the second loop reads no stack slot.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: i386
+// ir-only: sums
+// asm: st64	esp, ebx, 8
+// asm: ld8u	edi <- ebp, ebx
+import std;
+
+pub fn u32 sums(*u8 p, isize n, isize m) {
+    u32 a = 1, h = 0;
+    for (isize i = 0; i < n; i += 1) {
+        a += p[i] as u32;
+        h += a;
+    }
+    h ^= a << 16;
+    u32 s = 0, w = 0;
+    for (isize k = 0; k < m; k += 1) {
+        u32 c = p[k] as u32;
+        s += c;
+        w += (m - k) as u32 * c;
+    }
+    h ^ (s << 16 | w & 0xffff)
+}
+
+fn main() {
+    [600]u8 d;
+    for (isize i = 0; i < countof(d); i += 1)
+        d[i] = (i * 7 + 3) as u8;
+    printf("%d %d\n", sums(&d[0], 600, 500), sums(&d[5], 0, 9));
+}
