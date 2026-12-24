@@ -800,6 +800,17 @@ Working end to end on all targets:
   instructions on. i386: SQLite -0.12%, Lua -0.13%, `zstd -3` -0.20%,
   `zstd -d` +0.33%, `.text` -1780 bytes, compile -0.7%
   (`tests/opt/second_temp.rv`).
+- Tried and dropped: splitting a spilled value over the blocks where a
+  register is free, by a minimum cut over its blocks with loads and stores
+  on the edges, in the rounds there are and in place of the loop
+  temporaries (350 lines). Compile +23% on x86-64 and i386, +17% on ppc;
+  PCRE2 +0.9% and +1.5% instructions, `zstd -d` +0.7% and +1.3%, against
+  SQLite -0.6% on i386 (+0.55% on x86-64) and `zstd -3` -1.1% on x86-64.
+  What the rounds after the first cost bounds what splitting in the scan
+  itself (Wimmer and Moessenboeck, VEE 2005) could save: 5.7% of the
+  compile on x86-64, 10.4% on i386, 6.5% on ppc. Reusing the temporaries
+  of spill code only in the first rewrite: compile -1.3% on i386, but
+  `zstd -d` runs 1.3% and SQLite 0.16% more instructions there.
 - Dead copies are looked for only in blocks where the copy clean-up
   redirected a use (`sweepDead`), which is what frees them: compile -0.3
   to -0.4%, the programs the same. Without it bzip2 on i386 runs 0.6% more.
@@ -3133,6 +3144,13 @@ Working end to end on all targets:
   registers: each compares again into them (AVX-512 `k2` and `kortest`,
   SVE `cmpne`/`cmpeq` into `p1` and `b.none`, RVV `vmsne`/`vmseq` into
   `v0` and `vcpop.m`).
+  Searches are a pass of their own (`vectorizeSearches`), after the loops
+  that constant data decides are unfolded (`unrollLoops(DRIVEN)`):
+  `printf("%25d\n", true)` had lost its build error, because the loop over
+  the width's digits had become vectors before the constant format was
+  evaluated. None in cold functions or where a constant bound ends within
+  a vector (`.text` of SQLite, PCRE2 and zstd -0.2%;
+  `tests/opt/searchgate.rv`).
   Searches for a terminator without a bound (`strlen`, `strcmp`) keep their
   vectors at `-O2`: only at `-O3` they would save 2.0% of SQLite's `.text`
   and 0.07% of its instructions, but `strlen` of 1000 bytes takes 57

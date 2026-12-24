@@ -1,0 +1,27 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// a search whose constant bound ends within a vector stays scalar, one of a
+// vector more does not
+// ir-target: x86-64
+// ir-only: few
+// ir-not: vall
+
+pub fn isize few(*u8 p) {
+    isize i = 0;
+    while (i < 16 && p[i] != '=')
+        i += 1;
+    i
+}
+
+pub fn isize more(*u8 p) {
+    isize i = 0;
+    while (i < 32 && p[i] != '=')
+        i += 1;
+    i
+}
+
+fn isize main() {
+    *u8 s = "0123456789abcdefghijklmnop=wxyz01234";
+    few(s) + more(s)
+}

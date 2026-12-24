@@ -6259,7 +6259,7 @@ struct EarlyExit : VecBase {
             hasCond = true;
         }
       }
-    if (!hasCond)
+    if (!hasCond || !pays())
       return false;
     // units that load only aligned vectors: every array congruent to the
     // aligned one, misaligned indexes run scalar steps up to it
@@ -6313,6 +6313,12 @@ struct EarlyExit : VecBase {
         }
     }
     return peak + nsplat + 3 <= U.regs && !recentlyStored();
+  }
+
+  // the vector loops' size: not for cold code, nor where a constant bound ends within a vector
+  bool pays() const {
+    Inst* n = bound ? bound->args[1] : nullptr;
+    return !f->cold && (!n || n->op != Op::Const || (u64)n->imm * S > (U.bytes ? U.bytes : 16u));
   }
 
   // the slot or global an address points into, else its base
