@@ -17,131 +17,49 @@
 namespace ia64 {
 
 static constexpr char names[] =
-    "add\0"
-    "sub\0"
-    "and\0"
-    "or\0"
-    "xor\0"
-    "andcm\0"
-    "adds\0"
-    "subi\0"
-    "andi\0"
-    "ori\0"
-    "xori\0"
-    "shladd\0"
-    "movi\0"
-    "cmp\0"
-    "shl\0"
-    "shr\0"
-    "shr.u\0"
-    "dep.z\0"
-    "extr\0"
-    "extr.u\0"
-    "shrp\0"
-    "mux1.rev\0"
-    "popcnt\0"
-    "czx.r\0"
-    "unpack.l\0"
-    "unpack.h\0"
-    "fmin\0"
-    "fmax\0"
-    "padd\0"
-    "padd.uuu\0"
-    "psub\0"
-    "pcmp.eq\0"
-    "pmpyshr2\0"
-    "pmpyshr2.u\0"
-    "pmpy2.r\0"
-    "dep\0"
-    "mix2.r\0"
-    "pack2.uss\0"
-    "psad1\0"
-    "mux2\0"
-    "pshl\0"
-    "pshr\0"
-    "pshr.u\0"
-    "psplat\0"
-    "ldf8\0"
-    "stf8\0"
-    "fpma\0"
-    "fpms\0"
-    "fpneg\0"
-    "fpack\0"
-    "setp\0"
-    "sel\0"
-    "addp\0"
-    "ld1\0"
-    "ld2\0"
-    "ld4\0"
-    "ld8\0"
-    "ldfs\0"
-    "ldfd\0"
-    "ldf.fill\0"
-    "lfetch\0"
-    "st1\0"
-    "st2\0"
-    "st4\0"
-    "st8\0"
-    "stfs\0"
-    "stfd\0"
-    "stf.spill\0"
-    "fma\0"
-    "fms\0"
-    "fnma\0"
-    "fmerge.s\0"
-    "fmerge.ns\0"
-    "fcmp\0"
-    "fcvt.fx.trunc\0"
-    "fcvt.fxu.trunc\0"
-    "fcvt.xf\0"
-    "xma.l\0"
-    "xma.hu\0"
-    "setf.sig\0"
-    "setf.d\0"
-    "setf.s\0"
-    "getf.sig\0"
-    "getf.d\0"
-    "getf.s\0"
-    "br.cond\0"
-    "fdiv.d\0"
-    "fdiv.s\0"
-    "fsqrt.d\0"
-    "fsqrt.s\0"
-    "idiv\0"
-    "idiv.u\0"
-    "irem\0"
-    "irem.u\0"
-    "alloc\0"
-    "mov.fb0\0"
-    "mov.tb0\0"
-    "mov.tpfs\0"
-    "mov.flc\0"
-    "mov.tlc\0"
-    "br.cloop\0"
-    "mov.fpr\0"
-    "mov.tpr\0"
-    "mov.tec\0"
-    "mov.prrot\0"
-    "clrrrb\0"
-    "br.ctop\0"
-    "br.wtop\0"
-    "bsp\0"
-    "syscall\0"
-    "mf\0"
-    "cmpxchg\0"
-    "mov\0"
-    "fmov\0"
-    "la\0"
-    "laf\0"
-    "lab\0"
-    "br\0"
-    "jr\0"
-    "call\0"
-    "callr\0"
-    "tail\0"
-    "ret\0"
-    "entry\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/ia64/ops.def"
+    ;
+
+// software pipelining's units and latencies, and what the passes over machine
+// code may do with an op (a row's sched)
+enum SwpUnit : u8 { SU_LOAD,
+                    SU_STORE,
+                    SU_M,
+                    SU_I,  // I0 or I1
+                    SU_F,
+                    SU_A,
+                    SU_I0,
+                    SWP_CLASSES };
+enum OpIs : u8 { T_PURE = 1,      // computes a register from registers only
+                 T_PIPE = 2,      // in software pipelined loops,
+                 T_PIPEPRED = 4,  // also predicated
+                 T_NOPRED = 8,    // may not be predicated
+                 T_WPRED = 16 };  // writes predicate registers
+struct OpTraits {
+  u8 unit, lat, is;
+};
+static constexpr u8 T_CALC = T_PURE | T_PIPE, T_ANY = T_CALC | T_PIPEPRED;
+static constexpr u16 swp(u8 unit, u8 lat, u8 is = 0) { return (u16)(unit | lat << 4 | is << 8); }
+
+enum EncFmt : u8 { EF_ARRR = 1,
+                   EF_AIMM8,
+                   EF_ISHIFT,
+                   EF_I3MM,
+                   EF_F3,
+                   EF_F2,
+                   EF_XMA,
+                   EF_SETF,
+                   EF_GETF };
+// I3MM: bits 36..27 in the low 10 bits, bit 10: i0
+static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {__VA_ARGS__},
+#include "codegen/ia64/ops.def"
+};
+static OpTraits traits(const MInst& m) {
+  u16 t = m.op < OP_COUNT ? ops[m.op].sched : swp(SU_A, 1, T_NOPRED);
+  return {(u8)(t & 15), (u8)(t >> 4 & 15), (u8)(t >> 8)};
+}
 
 IA64::IA64(bool krnl) : krnl(krnl) {
   trap = 0;  // a bundle of break 0
@@ -218,12 +136,8 @@ IA64::IA64(bool krnl) : krnl(krnl) {
   // psad1: a sum of the 8 bytes' absolute differences (not run on hardware yet)
   vec.accw = 8;
   vec.sad = true;
-  static_assert(OP_COUNT <= 512, "ia64ImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits ia64ImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
-      SYSCALL, IDIVS, IDIVU, IREMS, IREMU,
-      FDIVD, FDIVS, FSQRTD, FSQRTS};
-  impOpBits = ia64ImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 // division and square root: the operation itself, Intel's sequences
@@ -829,84 +743,6 @@ struct Bundle {
   u32 rawOff = 0;
 };
 
-// software pipelining's units and latencies, and what the passes over machine
-// code may do with an op, by runs of ops (ia64.h's order)
-enum SwpUnit : u8 { SU_LOAD,
-                    SU_STORE,
-                    SU_M,
-                    SU_I,  // I0 or I1
-                    SU_F,
-                    SU_A,
-                    SU_I0,
-                    SWP_CLASSES };
-enum OpIs : u8 { T_PURE = 1,      // computes a register from registers only
-                 T_PIPE = 2,      // in software pipelined loops,
-                 T_PIPEPRED = 4,  // also predicated
-                 T_NOPRED = 8,    // may not be predicated
-                 T_WPRED = 16 };  // writes predicate registers
-struct OpTraits {
-  u8 unit = SU_A, lat = 1, is = 0;
-};
-struct OpRun {
-  u16 first, last;
-  OpTraits t;
-};
-struct TraitTable {
-  OpTraits of[OP_COUNT + 1];  // the last: OP_ASM, OP_TABLE
-  constexpr TraitTable(std::initializer_list<OpRun> runs) {
-    of[OP_COUNT].is = T_NOPRED;
-    for (const OpRun& r : runs)
-      for (u32 op = r.first; op <= r.last; op++)
-        of[op] = r.t;
-  }
-};
-static constexpr u8 T_CALC = T_PURE | T_PIPE, T_ANY = T_CALC | T_PIPEPRED;
-static constexpr TraitTable opTraits = {
-    {ADD, MOVI, {SU_A, 1, T_ANY}},
-    {CMP, CMP, {SU_A, 1, T_NOPRED | T_WPRED}},
-    {SHL, SHRU, {SU_I0, 4, T_CALC}},
-    {DEPZ, SHRP, {SU_I0, 1, T_CALC}},
-    {MUX1REV, POPCNT, {SU_I0, 4, T_CALC}},
-    {CZXR, CZXR, {SU_I, 1, T_CALC}},
-    {UNPACKL, UNPACKH, {SU_I, 4, T_CALC}},
-    {FMIN, FMAX, {SU_F, 4, T_ANY}},
-    {PADD, PCMPEQ, {SU_A, 4, T_CALC}},
-    {PMPY2, PMPY2R, {SU_I0, 4, T_CALC}},
-    {DEP, DEP, {SU_I0, 1, T_CALC}},
-    {MIX2R, PSAD1, {SU_I, 4, T_CALC}},
-    {MUX2, PSPLAT, {SU_I0, 4, T_CALC}},
-    {LDF8, LDF8, {SU_LOAD, 6, T_PIPE}},
-    {STF8, STF8, {SU_STORE, 1, T_PIPE}},
-    {FPMA, FPACK, {SU_F, 4, T_CALC}},
-    {SETP, ADDP, {SU_A, 1, T_NOPRED}},
-    {LD1, LD8, {SU_LOAD, 1, T_PIPE}},
-    {LDFS, LDFD, {SU_LOAD, 6, T_PIPE}},
-    {LDFF, LDFF, {SU_LOAD, 6, 0}},
-    {LFETCH, LFETCH, {SU_LOAD, 1, T_PIPE}},
-    {ST1, STFD, {SU_STORE, 1, T_PIPE}},
-    {STFSP, STFSP, {SU_STORE, 1, 0}},
-    {FMA, FMERGENS, {SU_F, 4, T_ANY}},
-    {FCMP, FCMP, {SU_F, 2, T_PIPE | T_NOPRED | T_WPRED}},
-    {FCVTFX, FCVTXF, {SU_F, 4, T_CALC}},
-    {XMAL, XMAHU, {SU_F, 4, T_PIPE}},
-    {SETFSIG, SETFS, {SU_M, 6, T_PIPE}},
-    {GETFSIG, GETFS, {SU_M, 5, T_PIPE}},
-    {BRC, BRC, {SU_A, 1, T_NOPRED}},
-    {FDIVD, IREMU, {SU_A, 1, T_NOPRED | T_WPRED}},
-    {ALLOC, MOVFB0, {SU_A, 1, T_NOPRED}},
-    {MOVFLC, MOVFLC, {SU_A, 1, T_NOPRED}},
-    {CLOOP, CLOOP, {SU_A, 1, T_NOPRED}},
-    {MOVTPR, MOVTPR, {SU_A, 1, T_WPRED}},
-    {MOVPRROT, CLRRRB, {SU_A, 1, T_WPRED}},
-    {CTOP, WTOP, {SU_A, 1, T_NOPRED | T_WPRED}},
-    {BSP, ATOMIC_CAS, {SU_A, 1, T_NOPRED}},
-    {P_MV, P_MV, {SU_A, 1, T_ANY}},
-    {P_FMV, P_FMV, {SU_F, 4, T_ANY}},
-    {P_LA, P_LAF, {SU_I, 1, T_PIPE}},
-    {P_LAB, P_ENTRY, {SU_A, 1, T_NOPRED}},
-};
-static const OpTraits& traits(const MInst& m) { return opTraits.of[std::min<u32>(m.op, OP_COUNT)]; }
-
 struct IaEmitter : Emitter {
   IA64& T;
   bool gpRel22 = false;
@@ -1250,57 +1086,9 @@ struct IaEmitter : Emitter {
   RIVR_NOINLINE void expand(const MInst& m) {
     cur = &m;
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
-    enum : u8 { EF_ARRR = 1,
-                EF_AIMM8,
-                EF_ISHIFT,
-                EF_I3MM,
-                EF_F3,
-                EF_F2,
-                EF_XMA,
-                EF_SETF,
-                EF_GETF };
-    static constexpr EncTable16<OP_COUNT> encTab = {
-        {ADD, 0 << 4 | 0, EF_ARRR},
-        {SUB, 1 << 4 | 1, EF_ARRR},
-        {AND, 3 << 4 | 0, EF_ARRR},
-        {OR, 3 << 4 | 2, EF_ARRR},
-        {XOR, 3 << 4 | 3, EF_ARRR},
-        {ANDCM, 3 << 4 | 1, EF_ARRR},
-        {SUBI, 9 << 4 | 1, EF_AIMM8},
-        {ANDI, 0xb << 4 | 0, EF_AIMM8},
-        {ORI, 0xb << 4 | 2, EF_AIMM8},
-        {XORI, 0xb << 4 | 3, EF_AIMM8},
-        {SHL, 0 << 4 | 1, EF_ISHIFT},
-        {SHR, 2 << 4 | 0 | 0x100, EF_ISHIFT},
-        {SHRU, 0 << 4 | 0 | 0x100, EF_ISHIFT},
-        // I3MM: bits 36..27 packed in low 10 bits, flag in bit 10 (1 => i0+mm, 0 => mm)
-        {PMPY2, (u16)((1u << 6 | 3u << 1) | 0x400), EF_I3MM},
-        {PMPYU16, (u16)((1u << 6 | 3u << 3 | 1u << 1) | 0x400), EF_I3MM},
-        {PMPY2R, (u16)((5u << 6 | 0x1au) | 0x400), EF_I3MM},
-        {MIX2R, (u16)(2u << 7 | 1u << 6 | 2u << 3), EF_I3MM},
-        {PACK2USS, (u16)(2u << 7 | 1u << 6), EF_I3MM},
-        // psad1 (Itanium SDM vol. 3, 4.3.1.2): x2a 2, x2b 3, x2c 2
-        {PSAD1, (u16)(2u << 7 | 2u << 3 | 3u << 1), EF_I3MM},
-        {FPACK, 0x28, EF_F3},
-        {FMIN, 0x14, EF_F3},
-        {FMAX, 0x15, EF_F3},
-        {FMERGES, 0x10, EF_F3},
-        {FMERGENS, 0x11, EF_F3},
-        {FCVTFX, 0x1a, EF_F2},
-        {FCVTFXU, 0x1b, EF_F2},
-        {FCVTXF, 0x1c, EF_F2},
-        {XMAL, 0, EF_XMA},
-        {XMAHU, 2, EF_XMA},
-        {SETFSIG, 0x1c, EF_SETF},
-        {SETFD, 0x1f, EF_SETF},
-        {SETFS, 0x1e, EF_SETF},
-        {GETFSIG, 0x1c, EF_GETF},
-        {GETFD, 0x1f, EF_GETF},
-        {GETFS, 0x1e, EF_GETF},
-    };
-    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
-      u32 v = encTab.base[m.op];
-      switch (encTab.fmt[m.op]) {
+    if (m.op < OP_COUNT && ops[m.op].fmt) {
+      u32 v = ops[m.op].base;
+      switch (ops[m.op].fmt) {
       case EF_ARRR: addRW(U_A, aRRR(v >> 4, v & 15, d, a, b), d, a, b); break;
       case EF_AIMM8: addRW(U_A, aImm8(v >> 4, v & 15, d, m.imm, a), d, a); break;
       case EF_ISHIFT: addRW(U_I, iShift((v >> 4) & 3, v & 3, d, v & 0x100 ? b : a, v & 0x100 ? a : b), d, a, b, 3); break;

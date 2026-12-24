@@ -1,0 +1,134 @@
+// rivr - the IA-64 opcodes: opcode, name, software pipelining, format, encoding, flags (OpRow)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+OP(ADD,        "add",            swp(SU_A, 1, T_ANY),              EF_ARRR,   0 << 4 | 0)
+OP(SUB,        "sub",            swp(SU_A, 1, T_ANY),              EF_ARRR,   1 << 4 | 1)
+OP(AND,        "and",            swp(SU_A, 1, T_ANY),              EF_ARRR,   3 << 4 | 0)
+OP(OR,         "or",             swp(SU_A, 1, T_ANY),              EF_ARRR,   3 << 4 | 2)
+OP(XOR,        "xor",            swp(SU_A, 1, T_ANY),              EF_ARRR,   3 << 4 | 3)
+OP(ANDCM,      "andcm",          swp(SU_A, 1, T_ANY),              EF_ARRR,   3 << 4 | 1)  // d, a, b (andcm: a & ~b)
+OP(ADDS,       "adds",           swp(SU_A, 1, T_ANY))  // d, a, imm (any: large ones by movl)
+OP(SUBI,       "subi",           swp(SU_A, 1, T_ANY),              EF_AIMM8,  9 << 4 | 1)
+OP(ANDI,       "andi",           swp(SU_A, 1, T_ANY),              EF_AIMM8,  0xb << 4 | 0)
+OP(ORI,        "ori",            swp(SU_A, 1, T_ANY),              EF_AIMM8,  0xb << 4 | 2)
+OP(XORI,       "xori",           swp(SU_A, 1, T_ANY),              EF_AIMM8,  0xb << 4 | 3)  // d, b, imm8: imm op b
+OP(SHLADD,     "shladd",         swp(SU_A, 1, T_ANY))  // d, a, b, imm: (a << imm) + b
+OP(MOVI,       "movi",           swp(SU_A, 1, T_ANY))  // d, imm
+OP(CMP,        "cmp",            swp(SU_A, 1, T_NOPRED | T_WPRED))  // a, b or imm: p6 = cond, p7 = !cond; aux CmpKind
+OP(SHL,        "shl",            swp(SU_I0, 4, T_CALC),            EF_ISHIFT, 0 << 4 | 1)
+OP(SHR,        "shr",            swp(SU_I0, 4, T_CALC),            EF_ISHIFT, 2 << 4 | 0 | 0x100)
+OP(SHRU,       "shr.u",          swp(SU_I0, 4, T_CALC),            EF_ISHIFT, 0 << 4 | 0 | 0x100)  // d, a, b: variable counts
+OP(DEPZ,       "dep.z",          swp(SU_I0, 1, T_CALC))
+OP(EXTR,       "extr",           swp(SU_I0, 1, T_CALC))
+OP(EXTRU,      "extr.u",         swp(SU_I0, 1, T_CALC))  // d, a, imm = pos | len << 8: dep.z, extr, extr.u
+OP(SHRP,       "shrp",           swp(SU_I0, 1, T_CALC))  // d, a, b, imm: (a:b) >> imm
+OP(MUX1REV,    "mux1.rev",       swp(SU_I0, 4, T_CALC))  // d, a: byte reversal
+OP(POPCNT,     "popcnt",         swp(SU_I0, 4, T_CALC))  // d, a: population count (I9)
+OP(CZXR,       "czx.r",          swp(SU_I, 1, T_CALC))  // d, a, imm: index of the lowest zero lane (czx{1,2}.r, k = 0, 1), the lanes if none
+OP(UNPACKL,    "unpack.l",       swp(SU_I, 4, T_CALC))  // d, a, b, imm: unpack{1,2,4}.l (k = 0, 1, 2)
+OP(UNPACKH,    "unpack.h",       swp(SU_I, 4, T_CALC))  // d, a, b, imm: unpack{1,2,4}.h (k = 0, 1, 2)
+OP(FMIN,       "fmin",           swp(SU_F, 4, T_ANY),              EF_F3,     0x14)
+OP(FMAX,       "fmax",           swp(SU_F, 4, T_ANY),              EF_F3,     0x15)  // d, a, b: a < b ? a : b, a > b ? a : b
+// vectors of 8 bytes: integer lanes in general registers (imm: lane
+// bytes log2), f32 pairs in float registers
+OP(PADD,       "padd",           swp(SU_A, 4, T_CALC))
+OP(PADDUS,     "padd.uuu",       swp(SU_A, 4, T_CALC))  // d, a, b: unsigned saturating add (padd{1,2}.uuu)
+OP(PSUB,       "psub",           swp(SU_A, 4, T_CALC))  // d, a, b
+OP(PCMPEQ,     "pcmp.eq",        swp(SU_A, 4, T_CALC))  // d, a, b: lanes all ones where equal, else zero (pcmp{1,2,4}.eq)
+OP(PMPY2,      "pmpyshr2",       swp(SU_I0, 4, T_CALC),            EF_I3MM,   1u << 6 | 3u << 1 | 0x400)  // d, a, b: 16-bit lanes' low products
+OP(PMPYU16,    "pmpyshr2.u",     swp(SU_I0, 4, T_CALC),            EF_I3MM,   1u << 6 | 3u << 3 | 1u << 1 | 0x400)  // d, a, b: their high halves, unsigned
+OP(PMPY2R,     "pmpy2.r",        swp(SU_I0, 4, T_CALC),            EF_I3MM,   5u << 6 | 0x1au | 0x400)  // d, a, b: signed 16-bit lanes' 32-bit products (pmpy2.r)
+OP(DEP,        "dep",            swp(SU_I0, 1, T_CALC))  // d, a, b, imm = pos | len << 8: a's low bits into b
+OP(MIX2R,      "mix2.r",         swp(SU_I, 4, T_CALC),             EF_I3MM,   2u << 7 | 1u << 6 | 2u << 3)  // d, a, b: even 16-bit lanes of a above those of b
+OP(PACK2USS,   "pack2.uss",      swp(SU_I, 4, T_CALC),             EF_I3MM,   2u << 7 | 1u << 6)  // d, a, b: saturate 16-bit lanes to unsigned 8-bit (pack2.uss)
+OP(PSAD1,      "psad1",          swp(SU_I, 4, T_CALC),             EF_I3MM,   2u << 7 | 2u << 3 | 3u << 1)  // d, a, b: the 8 bytes' absolute differences summed (psad1)
+OP(MUX2,       "mux2",           swp(SU_I0, 4, T_CALC))  // d, a, imm: 16-bit lanes permuted (mux2)
+OP(PSHLI,      "pshl",           swp(SU_I0, 4, T_CALC))
+OP(PSHRI,      "pshr",           swp(SU_I0, 4, T_CALC))
+OP(PSHRUI,     "pshr.u",         swp(SU_I0, 4, T_CALC))  // d, a, imm = count | lane log2 << 8 (16, 32-bit)
+OP(PSPLAT,     "psplat",         swp(SU_I0, 4, T_CALC))  // d, a: the low lane in every lane
+OP(LDF8,       "ldf8",           swp(SU_LOAD, 6, T_PIPE))
+OP(STF8,       "stf8",           swp(SU_STORE, 1, T_PIPE))  // f32 pairs: d, address / address, val
+OP(FPMA,       "fpma",           swp(SU_F, 4, T_CALC))
+OP(FPMS,       "fpms",           swp(SU_F, 4, T_CALC))  // d, a, b, c: a * b + c, a * b - c
+OP(FPNEG,      "fpneg",          swp(SU_F, 4, T_CALC))
+OP(FPACK,      "fpack",          swp(SU_F, 4, T_CALC),             EF_F3,     0x28)  // d, a / d, a, b
+OP(SETP,       "setp",           swp(SU_A, 1, T_NOPRED))  // d = p6 ? 1 : 0
+OP(SEL,        "sel",            swp(SU_A, 1, T_NOPRED))  // d, x, y: p6 ? x : y
+OP(ADDP,       "addp",           swp(SU_A, 1, T_NOPRED))  // d, a, imm: p6 ? a + imm : a
+OP(LD1,        "ld1",            swp(SU_LOAD, 1, T_PIPE))
+OP(LD2,        "ld2",            swp(SU_LOAD, 1, T_PIPE))
+OP(LD4,        "ld4",            swp(SU_LOAD, 1, T_PIPE))
+OP(LD8,        "ld8",            swp(SU_LOAD, 1, T_PIPE))
+OP(LDFS,       "ldfs",           swp(SU_LOAD, 6, T_PIPE))
+OP(LDFD,       "ldfd",           swp(SU_LOAD, 6, T_PIPE))
+OP(LDFF,       "ldf.fill",       swp(SU_LOAD, 6))  // d, address (+ imm in frames); ldf.fill
+OP(LFETCH,     "lfetch",         swp(SU_LOAD, 1, T_PIPE))  // address; imm 1: lfetch.excl
+OP(ST1,        "st1",            swp(SU_STORE, 1, T_PIPE))
+OP(ST2,        "st2",            swp(SU_STORE, 1, T_PIPE))
+OP(ST4,        "st4",            swp(SU_STORE, 1, T_PIPE))
+OP(ST8,        "st8",            swp(SU_STORE, 1, T_PIPE))
+OP(STFS,       "stfs",           swp(SU_STORE, 1, T_PIPE))
+OP(STFD,       "stfd",           swp(SU_STORE, 1, T_PIPE))
+OP(STFSP,      "stf.spill",      swp(SU_STORE, 1))  // address, val (+ imm); stf.spill
+OP(FMA,        "fma",            swp(SU_F, 4, T_ANY))
+OP(FMS,        "fms",            swp(SU_F, 4, T_ANY))
+OP(FNMA,       "fnma",           swp(SU_F, 4, T_ANY))  // d, a, b, c: a * b + c, a * b - c, c - a * b; imm FpPc
+OP(FMERGES,    "fmerge.s",       swp(SU_F, 4, T_ANY),              EF_F3,     0x10)
+OP(FMERGENS,   "fmerge.ns",      swp(SU_F, 4, T_ANY),              EF_F3,     0x11)  // d, a, b: sign of a (negated), the rest of b
+OP(FCMP,       "fcmp",           swp(SU_F, 2, T_PIPE | T_NOPRED | T_WPRED))  // a, b: p6 = cond, p7 = !cond; aux 0 eq, 1 lt, 2 le
+OP(FCVTFX,     "fcvt.fx.trunc",  swp(SU_F, 4, T_CALC),             EF_F2,     0x1a)
+OP(FCVTFXU,    "fcvt.fxu.trunc", swp(SU_F, 4, T_CALC),             EF_F2,     0x1b)
+OP(FCVTXF,     "fcvt.xf",        swp(SU_F, 4, T_CALC),             EF_F2,     0x1c)  // d, a: trunc to signed, unsigned; signed to float
+OP(XMAL,       "xma.l",          swp(SU_F, 4, T_PIPE),             EF_XMA)
+OP(XMAHU,      "xma.hu",         swp(SU_F, 4, T_PIPE),             EF_XMA,    2)  // d, a, b: low and high unsigned product
+OP(SETFSIG,    "setf.sig",       swp(SU_M, 6, T_PIPE),             EF_SETF,   0x1c)
+OP(SETFD,      "setf.d",         swp(SU_M, 6, T_PIPE),             EF_SETF,   0x1f)
+OP(SETFS,      "setf.s",         swp(SU_M, 6, T_PIPE),             EF_SETF,   0x1e)  // float d from general a
+OP(GETFSIG,    "getf.sig",       swp(SU_M, 5, T_PIPE),             EF_GETF,   0x1c)
+OP(GETFD,      "getf.d",         swp(SU_M, 5, T_PIPE),             EF_GETF,   0x1f)
+OP(GETFS,      "getf.s",         swp(SU_M, 5, T_PIPE),             EF_GETF,   0x1e)  // general d from float a
+OP(BRC,        "br.cond",        swp(SU_A, 1, T_NOPRED))  // (p imm) branch to block sym
+OP(FDIVD,      "fdiv.d",         swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)
+OP(FDIVS,      "fdiv.s",         swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)
+OP(FSQRTD,     "fsqrt.d",        swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)
+OP(FSQRTS,     "fsqrt.s",        swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)  // f8 = f8 / f9, sqrt(f8): Intel's sequences
+OP(IDIVS,      "idiv",           swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)
+OP(IDIVU,      "idiv.u",         swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)
+OP(IREMS,      "irem",           swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)
+OP(IREMU,      "irem.u",         swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)  // d, a, b: word division by f8-f14
+OP(ALLOC,      "alloc",          swp(SU_A, 1, T_NOPRED))  // d = ar.pfs; imm = sof | sol << 8
+OP(MOVFB0,     "mov.fb0",        swp(SU_A, 1, T_NOPRED))
+OP(MOVTB0,     "mov.tb0",        swp(SU_A, 1))
+OP(MOVTPFS,    "mov.tpfs",       swp(SU_A, 1))  // d = b0 / b0 = a / ar.pfs = a
+OP(MOVFLC,     "mov.flc",        swp(SU_A, 1, T_NOPRED))
+OP(MOVTLC,     "mov.tlc",        swp(SU_A, 1))
+OP(CLOOP,      "br.cloop",       swp(SU_A, 1, T_NOPRED))  // d = ar.lc / ar.lc = a / br.cloop to block sym
+// software pipelining: d = pr / pr = a (p16-p63), ar.ec = imm,
+// pr.rot = imm, clrrrb, br.ctop to block sym
+OP(MOVFPR,     "mov.fpr",        swp(SU_A, 1))
+OP(MOVTPR,     "mov.tpr",        swp(SU_A, 1, T_WPRED))
+OP(MOVTEC,     "mov.tec",        swp(SU_A, 1))
+OP(MOVPRROT,   "mov.prrot",      swp(SU_A, 1, T_WPRED))
+OP(CLRRRB,     "clrrrb",         swp(SU_A, 1, T_WPRED))
+OP(CTOP,       "br.ctop",        swp(SU_A, 1, T_NOPRED | T_WPRED))
+OP(WTOP,       "br.wtop",        swp(SU_A, 1, T_NOPRED | T_WPRED))
+OP(BSP,        "bsp",            swp(SU_A, 1, T_NOPRED))  // d = ar.bsp after flushrs
+OP(SYSCALL,    "syscall",        swp(SU_A, 1, T_NOPRED),           0,         0, OF_IMP)  // r15, out0..: break, -errno in r8
+OP(MF,         "mf",             swp(SU_A, 1, T_NOPRED))  // memory fence
+OP(ATOMIC_CAS, "cmpxchg",        swp(SU_A, 1, T_NOPRED))  // d, ptr, exp, des: mf, mov ar.ccv = exp, cmpxchg{4,8}.acq; aux = size (exp zero extended)
+OP(P_MV,       "mov",            swp(SU_A, 1, T_ANY))
+OP(P_FMV,      "fmov",           swp(SU_F, 4, T_ANY))
+OP(P_LA,       "la",             swp(SU_I, 1, T_PIPE))
+OP(P_LAF,      "laf",            swp(SU_I, 1, T_PIPE))
+OP(P_LAB,      "lab",            swp(SU_A, 1, T_NOPRED))
+OP(P_J,        "br",             swp(SU_A, 1, T_NOPRED))
+OP(P_JR,       "jr",             swp(SU_A, 1, T_NOPRED))
+OP(P_CALL,     "call",           swp(SU_A, 1, T_NOPRED),           0,         0, OF_IMP)
+OP(P_CALLR,    "callr",          swp(SU_A, 1, T_NOPRED),           0,         0, OF_IMP)
+OP(P_TAIL,     "tail",           swp(SU_A, 1, T_NOPRED),           0,         0, OF_IMP)
+OP(P_RET,      "ret",            swp(SU_A, 1, T_NOPRED),           0,         0, OF_IMP)
+OP(P_ENTRY,    "entry",          swp(SU_A, 1, T_NOPRED),           0,         0, OF_IMP)
+
+#undef OP
