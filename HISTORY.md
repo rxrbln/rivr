@@ -781,6 +781,10 @@ Working end to end on all targets:
 - `irCopyRegion` copies a region's blocks with their edges and the phis at its
   exits for the unroller, loop versions and the copies of a join; each had its
   own. The inliner's copy between functions stays (its hooks differ).
+- The compiler's merge sort has its own instances for elements of 4 and 8
+  bytes, and a vector that outgrows its first 24 to 32 bytes grows fourfold
+  once: compiling `sqlite3.c` takes 1.8% fewer instructions and 172 instead
+  of 170 MiB, 7.0% fewer than before this review (12,447 to 11,573 million).
 - Not done: final values of counted recurrences (Wolfe, PLDI 1992). 23 of the
   6,489 loops of bzip2, Lua, PCRE2, SQLite and zstd only step values, and most
   of those double one until it is large enough; loops without any result are
@@ -809,7 +813,13 @@ Working end to end on all targets:
   references (SciMark's SOR runs at half the speed without), code hoisting
   (`-Os` `.text` -0.17%; what it does for the G5's conversions through
   memory is not measured), and `countedLoops` and `placeSteps` (PowerPC
-  executes 2.6% and 5.5% more without).
+  executes 2.6% and 5.5% more without). `splitTrips` and `hoistOuterVRed`
+  change nothing in the five programs but pay in the kernels they are for:
+  without them UTF-8 `valid-m` falls from 631 to 575 MB/s and the image
+  kernel's `motion` from 1639 to 1050 on the Pentium Gold 8505 (vector
+  rows). `composeSwitches` (4 switches) is Lua's dispatch, 9% more
+  instructions without, and `dfaThread` (15) saves PCRE2 0.9% and CoreMark
+  7% to 24%.
 - x86-64 and i386 place stack slots by their references per byte
   (`placeSlots` with `SLOTS_BY_USE`, the greedy order of the knapsack
   problem: the slots with the most accesses for their size nearest the

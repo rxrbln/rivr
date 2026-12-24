@@ -46,11 +46,11 @@ void fatal(const char* fmt, ...) {
 VecMem vecGrow(void* p, u32 cap, u32 c, size_t sz) {
   if (c > 0x80000000u)
     fatal("out of memory");
-  // the first allocation fills a 24 to 32 byte chunk, or is the request
+  // the first allocation fills a 24 to 32 byte chunk, or is the request; most that outgrow it do so again
   u32 initCap = sz >= 16 ? 2 : sz >= 8 ? 3
                            : sz >= 4   ? 6
                                        : 8;
-  u64 nc = cap ? (u64)cap * 2 : (u64)(c > initCap ? c : initCap);
+  u64 nc = cap ? (u64)cap * (cap <= initCap ? 4 : 2) : (u64)(c > initCap ? c : initCap);
   while (nc < c)
     nc *= 2;
   if (nc > 0x80000000u)
@@ -402,7 +402,11 @@ void padTo(Vec<u8>& b, u64 n) {
     putPad(b, (u32)(n - b.n));
 }
 
-static void msortRecBytes(u8* a, u8* tmp, u32 n, u32 es, bool (*less)(const void*, const void*, void*), void* ctx) {
+// ES: the elements' size, 0 where es gives it
+template <u32 ES>
+static void msortRec(u8* a, u8* tmp, u32 n, u32 es, bool (*less)(const void*, const void*, void*), void* ctx) {
+  if (ES)
+    es = ES;
   if (n <= 16) {
     for (u32 i = 1; i < n; i++) {
       u8* ai = a + (size_t)i * es;
@@ -419,8 +423,8 @@ static void msortRecBytes(u8* a, u8* tmp, u32 n, u32 es, bool (*less)(const void
     return;
   }
   u32 h = n / 2;
-  msortRecBytes(a, tmp, h, es, less, ctx);
-  msortRecBytes(a + (size_t)h * es, tmp, n - h, es, less, ctx);
+  msortRec<ES>(a, tmp, h, es, less, ctx);
+  msortRec<ES>(a + (size_t)h * es, tmp, n - h, es, less, ctx);
   if (!less(a + (size_t)h * es, a + (size_t)(h - 1) * es, ctx))
     return;
   u32 i = 0, j = h, k = 0;
@@ -443,7 +447,8 @@ void msortBytes(void* a, u32 n, u32 elemSize, bool (*less)(const void*, const vo
   u8* tmp = need <= sizeof(sbuf) ? sbuf : (u8*)malloc(need);
   if (!tmp)
     fatal("out of memory");
-  msortRecBytes((u8*)a, tmp, n, elemSize, less, ctx);
+  (elemSize == 4 ? msortRec<4> : elemSize == 8 ? msortRec<8>
+                                               : msortRec<0>)((u8*)a, tmp, n, elemSize, less, ctx);
   if (tmp != sbuf)
     free(tmp);
 }
