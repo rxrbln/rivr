@@ -47,6 +47,30 @@ void checkDefined(const Obj& o, const ObjTarget& T) {
     check(r.skind, r.sym);
 }
 
+void ObjTarget::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+  u64 v = relocValue(o, r, P, S);
+  for (u32 k = 0; k < nRelocs; k++) {
+    const RelocRow& f = relocs[k];
+    if (f.kind != (u8)r.kind || !f.mask)
+      continue;
+    u64 round = f.round * 0x100010001ull & ((1ull << f.shift) - 1);
+    u8* p = &o.text[r.off + f.at];
+    u32 x = (u32)((v + round) >> f.shift) << __builtin_ctz(f.mask);
+    setN(p, ((u32)getN(p, 4, bigEndian) & ~f.mask) | (x & f.mask), 4, bigEndian);
+  }
+}
+
+void ObjTarget::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
+  for (u32 k = 0; k < nRelocs; k++) {
+    const RelocRow& f = relocs[k];
+    bool relax = f.flags & RR_RELAX;
+    if (f.kind != (u8)r.kind || !f.elf || (relax && !(r.kind >> 8)))
+      continue;
+    i64 h = (f.flags & RR_HALF) && bigEndian ? 2 : 0;
+    out.push(ElfReloc{r.off + f.at + (u32)h, f.elf, f.addend ? f.addend + h : 0, (f.flags & RR_LABEL) != 0, relax});
+  }
+}
+
 void link(Obj& o, ObjTarget& T, const Layout& L) {
   // a 32-bit target's addresses wrap: a displacement may point below its
   // symbol (an induction variable's bias) and is still an address

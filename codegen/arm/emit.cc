@@ -85,7 +85,30 @@ static bool isStore(u16 op) {
   return (op >= STRB && op <= STRX) || op == STRS || op == STRD || op == STRQ || (op >= STPW && op <= STPQ) || op == STRHF;
 }
 
+// R_AARCH64_CALL26, JUMP26, TLSLE_ADD_TPREL_HI12 and LO12_NC, ABS32,
+// ADR_PREL_PG_HI21, ADD_ABS_LO12_NC, LDST8, 16, 32, 64 and 128_ABS_LO12_NC
+static const RelocRow relocRows[] = {
+    {REL_CALL26, 0, 283, 0x3ffffff, 2},
+    {REL_JUMP26, 0, 282, 0x3ffffff, 2},
+    {REL_TLSLE, 0, 549, 0xfff << 10, 12},
+    {REL_TLSLE, 4, 551, 0xfff << 10},
+    {REL_ABS32, 0, 258, ~0u},
+    {REL_ADRP, 0, 275, 3u << 29, 12},
+    {REL_ADRP, 0, 0, 0x7ffff << 5, 14},
+    {REL_ADRP_GOT, 0, 275, 3u << 29, 12},
+    {REL_ADRP_GOT, 0, 0, 0x7ffff << 5, 14},
+    {REL_ADRP_ADD, 0, 275, 3u << 29, 12},
+    {REL_ADRP_ADD, 0, 0, 0x7ffff << 5, 14},
+    {REL_ADRP_ADD, 4, 277, 0xfff << 10},
+    {REL_LO12, 0, 278, 0xfff << 10},
+    {REL_LO12 + 1, 0, 284, 0x7ff << 10, 1},
+    {REL_LO12 + 2, 0, 285, 0x3ff << 10, 2},
+    {REL_LO12 + 3, 0, 286, 0x1ff << 10, 3},
+    {REL_LO12 + 4, 0, 299, 0xff << 10, 4},
+};
+
 ARM::ARM(bool macos, bool krnl) {
+  setRelocs(relocRows);
   this->krnl = krnl;
   frameEdges = true;
   trap = 0xd4200020;  // brk #1
@@ -363,7 +386,6 @@ SpillForm ARM::spillForm(u32, u8 cls) {
     return ext & EXT_SVE ? SpillForm{ZLDR, ZSTR, SP} : SpillForm{LDRQ, STRQ, SP};
   return cls == RC_FP ? SpillForm{LDRD, STRD, SP} : SpillForm{LDRX, STRX, SP};
 }
-
 
 bool ARM::reloadCopy(u32 d, u32 s, MInst& m) {
   if (m.op == LDRX) {
@@ -1602,45 +1624,33 @@ void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startSize = o.text.n - o.startOff;
 }
 
-void ARM::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
-  u32 a;
+u64 ARM::relocValue(const Obj& o, const Reloc& r, u64 P, u64 S) {
+  u64 d = S - P;
   if (r.kind == REL_ABS32) {
     if (S >> 32)
       fatal("relocation out of range");
-    setN(&o.text[r.off], S, 4, bigEndian);
-    return;
+    return S;
   }
-  a = (u32)getN(&o.text[r.off], 4, bigEndian);
   if (r.kind == REL_CALL26 || r.kind == REL_JUMP26) {
-    i64 d = (i64)(S - P);
-    if (!reach26(d))
+    if (!reach26((i64)d))
       fatal("call relocation out of range");
-    a |= (u32)((d >> 2) & 0x3ffffff);
-  } else if (r.kind == REL_TLSLE) {
-    u64 d = alignUp(16, o.tlsAlign ? o.tlsAlign : 1) + (S - o.tdataVA);
+    return d;
+  }
+  if (r.kind == REL_TLSLE) {
+    d = alignUp(16, o.tlsAlign ? o.tlsAlign : 1) + (S - o.tdataVA);
     if (d >= (1ull << 24))
       fatal("TLS relocation out of range");
-    a |= (u32)((d >> 12) & 0xfff) << 10;
-    u32 b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
-    b |= (u32)(d & 0xfff) << 10;
-    setN(&o.text[r.off + 4], b, 4, bigEndian);
-  } else if (r.kind >= REL_LO12) {
-    u32 s = r.kind - REL_LO12;
-    if (S & ((1u << s) - 1))
-      fatal("internal: misaligned :lo12: access");
-    a |= (u32)((S & 0xfff) >> s) << 10;
-  } else {
-    i64 page = (i64)(S >> 12) - (i64)(P >> 12);
-    if (page < -(1 << 20) || page >= (1 << 20))
-      fatal("adrp relocation out of range");
-    a |= ((u32)page & 3) << 29 | (u32)((page >> 2) & 0x7ffff) << 5;
-    if (r.kind == REL_ADRP_ADD) {
-      u32 b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
-      b |= (u32)(S & 0xfff) << 10;
-      setN(&o.text[r.off + 4], b, 4, bigEndian);
-    }
+    return d;
   }
-  setN(&o.text[r.off], a, 4, bigEndian);
+  if (r.kind >= REL_LO12) {
+    if (S & ((1u << (r.kind - REL_LO12)) - 1))
+      fatal("internal: misaligned :lo12: access");
+    return S;
+  }
+  d = S - (P & ~0xfffull);  // the pages between, and S in its page
+  if ((i64)d >> 12 < -(1 << 20) || (i64)d >> 12 >= (1 << 20))
+    fatal("adrp relocation out of range");
+  return d;
 }
 
 const char* ARM::opName(u16 op) { return nthStr(names, op); }
@@ -1670,27 +1680,3 @@ Target* targetARM64() { return new arm::ARM(false, false); }
 Target* targetARM64MacOS() { return new arm::ARM(true, false); }
 Target* targetARM64Krnl() { return new arm::ARM(false, true); }
 
-void arm::ARM::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  // R_AARCH64_CALL26, JUMP26
-  if (r.kind == REL_CALL26 || r.kind == REL_JUMP26) {
-    out.push(ElfReloc{r.off, r.kind == REL_CALL26 ? 283u : 282u, 0, false});
-    return;
-  }
-  if (r.kind == REL_TLSLE) {
-    out.push(ElfReloc{r.off, 549, 0, false});      // R_AARCH64_TLSLE_ADD_TPREL_HI12
-    out.push(ElfReloc{r.off + 4, 551, 0, false});  // R_AARCH64_TLSLE_ADD_TPREL_LO12_NC
-    return;
-  }
-  if (r.kind == REL_ABS32) {
-    out.push(ElfReloc{r.off, 258, 0, false});  // R_AARCH64_ABS32
-    return;
-  }
-  static const u32 lo[] = {278, 284, 285, 286, 299};  // R_AARCH64_LDST8, 16, 32, 64, 128_ABS_LO12_NC
-  if (r.kind >= REL_LO12) {
-    out.push(ElfReloc{r.off, lo[r.kind - REL_LO12], 0, false});
-    return;
-  }
-  out.push(ElfReloc{r.off, 275, 0, false});  // R_AARCH64_ADR_PREL_PG_HI21
-  if (r.kind == REL_ADRP_ADD)
-    out.push(ElfReloc{r.off + 4, 277, 0, false});  // R_AARCH64_ADD_ABS_LO12_NC
-}

@@ -32,7 +32,29 @@ static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
 // a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
 static const OpRow<u16>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
+// R_MIPS_26, PCHI16, PCLO16, HI16, LO16; n64: HIGHEST, HIGHER, HI16, LO16
+static const RelocRow relocRows32[] = {
+    {REL_26, 0, 4, 0x3ffffff, 2},
+    {REL_PCHL, 0, 64, 0xffff, 16, 0x8000},
+    {REL_PCHL, 4, 65, 0xffff, 0, 0, 4},
+    {REL_ABS, 0, 5, 0xffff, 16, 0x8000},
+    {REL_ABS, 4, 6, 0xffff},
+};
+static const RelocRow relocRows64[] = {
+    {REL_26, 0, 4, 0x3ffffff, 2},
+    {REL_PCHL, 0, 64, 0xffff, 16, 0x8000},
+    {REL_PCHL, 4, 65, 0xffff, 0, 0, 4},
+    {REL_ABS, 0, 29, 0xffff, 48, 0x8000},
+    {REL_ABS, 4, 28, 0xffff, 32, 0x8000},
+    {REL_ABS, 12, 5, 0xffff, 16, 0x8000},
+    {REL_ABS, 20, 6, 0xffff},
+};
+
 MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
+  if (n64)
+    setRelocs(relocRows64);
+  else
+    setRelocs(relocRows32);
   stackAlign = n64 ? 16 : 8;
   frameEdges = saveApart = true;
   trap = 0x0000000d;  // break
@@ -820,62 +842,19 @@ void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
 }
 
 // jal reaches its 256 MB region; addresses are absolute
-void MIPS::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
-  u32 w = (u32)getN(&o.text[r.off], 4, bigEndian);
-  // REL_PCHL: S - P (the addend makes it relative to the function or the bal)
+u64 MIPS::relocValue(const Obj&, const Reloc& r, u64 P, u64 S) {
+  // S - P: the addend makes it relative to the function or the bal
   if (r.kind == REL_PCHL) {
     i64 v = (i64)(S - P);
     if (v < INT32_MIN || v > INT32_MAX - 0x8000)
       fatal("data out of the PC-relative range of 2 GB");
-    for (u32 at = 0; at < 8; at += 4) {
-      u32 x = (u32)getN(&o.text[r.off + at], 4, bigEndian);
-      setN(&o.text[r.off + at], (x & 0xffff0000) | (u32)((at ? v : (v + 0x8000) >> 16) & 0xffff), 4, bigEndian);
-    }
-    return;
+    return (u64)v;
   }
-  if (r.kind == REL_26) {
-    if ((S >> 28) != ((P + 4) >> 28) || (S & 3))
-      fatal("call relocation out of the 256 MB region");
-    setN(&o.text[r.off], (w & 0xfc000000) | (u32)(S >> 2 & 0x3ffffff), 4, bigEndian);
-    return;
-  }
-  auto field = [&](u32 at, u64 v) {
-    u32 x = (u32)getN(&o.text[r.off + at], 4, bigEndian);
-    setN(&o.text[r.off + at], (x & 0xffff0000) | (u32)(v & 0xffff), 4, bigEndian);
-  };
-  if (!is64) {
-    if (S > 0xffffffffull)
-      fatal("data relocation out of range");
-    field(0, (S + 0x8000) >> 16);
-    field(4, S);
-    return;
-  }
-  field(0, (S + 0x800080008000ull) >> 48);
-  field(4, (S + 0x80008000ull) >> 32);
-  field(12, (S + 0x8000) >> 16);
-  field(20, S);
-}
-
-// R_MIPS_26; R_MIPS_PCHI16 and PCLO16; R_MIPS_HI16 and LO16, on n64 HIGHEST and HIGHER before them
-void MIPS::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_26) {
-    out.push(ElfReloc{r.off, 4, 0, false});
-    return;
-  }
-  if (r.kind == REL_PCHL) {
-    out.push(ElfReloc{r.off, 64, 0, false});
-    out.push(ElfReloc{r.off + 4, 65, 4, false});
-    return;
-  }
-  if (!is64) {
-    out.push(ElfReloc{r.off, 5, 0, false});
-    out.push(ElfReloc{r.off + 4, 6, 0, false});
-    return;
-  }
-  out.push(ElfReloc{r.off, 29, 0, false});
-  out.push(ElfReloc{r.off + 4, 28, 0, false});
-  out.push(ElfReloc{r.off + 12, 5, 0, false});
-  out.push(ElfReloc{r.off + 20, 6, 0, false});
+  if (r.kind == REL_26 && ((S >> 28) != ((P + 4) >> 28) || (S & 3)))
+    fatal("call relocation out of the 256 MB region");
+  if (r.kind == REL_ABS && !is64 && S > 0xffffffffull)
+    fatal("data relocation out of range");
+  return S;
 }
 
 // ELF64 MIPS r_info: the symbol, then ssym, type3, type2 and type bytes

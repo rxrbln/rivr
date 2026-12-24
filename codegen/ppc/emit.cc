@@ -44,7 +44,22 @@ static constexpr OpRow<u32> ops[OP_COUNT + 1] = {
 // a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
 static const OpRow<u32>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
+// R_PPC_REL24, ADDR16_HA, LO, R_PPC64_REL16_HA, LO (of the field, the pair is of
+// the mflr 4 and 8 bytes before), TOC16_HA, LO, LO_DS
+static const RelocRow relocRows[] = {
+    {REL_REL24, 0, 10, 0x3fffffc, 2},
+    {REL_ADDR_HA_LO, 0, 6, 0xffff, 16, 0x8000, 0, RR_HALF},
+    {REL_ADDR_HA_LO, 4, 4, 0xffff, 0, 0, 0, RR_HALF},
+    {REL_PCREL_HA_LO, 0, 252, 0xffff, 16, 0x8000, 4, RR_HALF},
+    {REL_PCREL_HA_LO, 4, 250, 0xffff, 0, 0, 8, RR_HALF},
+    {REL_TOC_HA_LO, 0, 50, 0xffff, 16, 0x8000, 0, RR_HALF},
+    {REL_TOC_HA_LO, 4, 48, 0xffff, 0, 0, 0, RR_HALF},
+    {REL_TOC_HA_DS, 0, 50, 0xffff, 16, 0x8000, 0, RR_HALF},
+    {REL_TOC_HA_DS, 4, 64, 0xfffc, 2, 0, 0, RR_HALF},
+};
+
 PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
+  setRelocs(relocRows);
   stackOps = true;
   frameEdges = true;
   froundModes = 0x0f;  // frin rounds halves away from zero, none to even
@@ -1170,9 +1185,7 @@ void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startSize = o.text.n - o.startOff;
 }
 
-void PPC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
-  u32 a;
-  a = (u32)getN(&o.text[r.off], 4, bigEndian);
+u64 PPC::relocValue(const Obj& o, const Reloc& r, u64 P, u64 S) {
   if (r.kind == REL_REL24) {
     // calls enter at the local entry point (ELFv2 st_other)
     if (r.skind == RS_FUNC)
@@ -1180,26 +1193,18 @@ void PPC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     i64 d = (i64)(S - P);
     if (d < -(1 << 25) || d >= (1 << 25))
       fatal("call relocation out of range");
-    a |= (u32)d & 0x3fffffc;
-  } else {
-    // absolute 32-bit addresses wrap, PC-relative ones are from the mflr,
-    // TOC-relative ones from the TOC pointer, the start of the text (LS_GP)
-    u64 v = S;
-    if (r.kind != REL_ADDR_HA_LO) {
-      i64 d = (i64)(S - (r.kind == REL_PCREL_HA_LO ? P - 4 : P - r.off));
-      if (d < INT32_MIN || d > INT32_MAX - 0x8000)
-        fatal("data relocation out of range");
-      if (r.kind == REL_TOC_HA_DS && (d & 3))
-        fatal("internal: TOC-relative DS-form offset not a multiple of 4");
-      v = (u64)d;
-    }
-    u32 b;
-    b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
-    a |= (u32)((v + 0x8000) >> 16) & 0xffff;
-    b |= (u32)v & (r.kind == REL_TOC_HA_DS ? 0xfffc : 0xffff);
-    setN(&o.text[r.off + 4], b, 4, bigEndian);
+    return (u64)d;
   }
-  setN(&o.text[r.off], a, 4, bigEndian);
+  // absolute 32-bit addresses wrap, PC-relative ones are from the mflr,
+  // TOC-relative ones from the TOC pointer, the start of the text (LS_GP)
+  if (r.kind == REL_ADDR_HA_LO)
+    return S;
+  i64 d = (i64)(S - (r.kind == REL_PCREL_HA_LO ? P - 4 : P - r.off));
+  if (d < INT32_MIN || d > INT32_MAX - 0x8000)
+    fatal("data relocation out of range");
+  if (r.kind == REL_TOC_HA_DS && (d & 3))
+    fatal("internal: TOC-relative DS-form offset not a multiple of 4");
+  return (u64)d;
 }
 
 const char* PPC::opName(u16 op) { return nthStr(names, op); }
@@ -1227,25 +1232,3 @@ Target* targetPPC64LEKrnl() { return new ppc::PPC(false, false, true); }
 Target* targetPPC32() { return new ppc::PPC(true, true, false); }
 Target* targetPPC32Krnl() { return new ppc::PPC(true, true, true); }
 
-// the 16-bit fields are the second halfword on big endian; the PC-relative
-// pair is relative to the mflr, 4 and 8 bytes before addis and addi, and
-// REL16 is relative to the field
-void ppc::PPC::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  u32 h = bigEndian ? 2 : 0;
-  if (r.kind == REL_REL24) {
-    out.push(ElfReloc{r.off, 10, 0, false});
-    return;
-  }
-  if (r.kind == REL_PCREL_HA_LO) {
-    out.push(ElfReloc{r.off + h, 252, 4 + (i64)h, false});      // R_PPC64_REL16_HA
-    out.push(ElfReloc{r.off + 4 + h, 250, 8 + (i64)h, false});  // R_PPC64_REL16_LO
-    return;
-  }
-  if (r.kind == REL_TOC_HA_LO || r.kind == REL_TOC_HA_DS) {
-    out.push(ElfReloc{r.off + h, 50, 0, false});                                       // R_PPC64_TOC16_HA
-    out.push(ElfReloc{r.off + 4 + h, r.kind == REL_TOC_HA_DS ? 64u : 48u, 0, false});  // R_PPC64_TOC16_LO_DS, _LO
-    return;
-  }
-  out.push(ElfReloc{r.off + h, 6, 0, false});      // R_PPC_ADDR16_HA
-  out.push(ElfReloc{r.off + 4 + h, 4, 0, false});  // R_PPC_ADDR16_LO
-}

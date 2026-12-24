@@ -78,6 +78,21 @@ struct ElfReloc {
   bool named = false;  // use the named symbol even for data defined in this object
 };
 
+// A field that relocations of a kind fill, for both linkers: its ELF type and the
+// bits of the word that the own linker sets to (relocValue + round) >> shift
+enum RelocRowFlag : u8 { RR_HALF = 1,     // ELF counts the 16-bit field's bytes, not the word's
+                         RR_LABEL = 2,    // ElfReloc::atLabel
+                         RR_RELAX = 4 };  // ElfReloc::relax, for kinds with a bit over the low 8
+struct RelocRow {
+  u8 kind, at;   // Reloc::kind, bytes after Reloc::off
+  u16 elf;       // 0: no ELF relocation of its own
+  u32 mask = 0;  // 0: ELF only
+  u8 shift = 0;
+  u16 round = 0;  // the carry of the signed 16-bit parts below shift
+  i8 addend = 0;  // ElfReloc::addend
+  u8 flags = 0;
+};
+
 // a PC-relative branch or jump within a function, from and to text offsets
 struct ElfBranch {
   u32 off, to, type;
@@ -290,7 +305,17 @@ struct ObjTarget {
   u64 codeMem = 0, dataMem = 0;  // the device's bytes for each, 0: no limit
 
   virtual ~ObjTarget() {}
-  virtual void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) = 0;
+  // the backend's fields of relocations; a target without overrides both
+  const RelocRow* relocs = nullptr;
+  u32 nRelocs = 0;
+  template <u32 N>
+  void setRelocs(const RelocRow (&rows)[N]) {
+    relocs = rows;
+    nRelocs = N;
+  }
+  // what the fields of r at P with the target S are cut from, range checked
+  virtual u64 relocValue(const Obj& o, const Reloc& r, u64 P, u64 S) { return S; }
+  virtual void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S);
   // A direct call reaches callReach bytes either way (0: any distance).
   // nearCall: r is such a call; emitCallStub: code at the text's end that
   // jumps to function f over any distance, without touching the call's
@@ -299,7 +324,7 @@ struct ObjTarget {
   virtual bool nearCall(const Reloc& r) const { return false; }
   virtual void emitCallStub(Obj& o, u32 f) {}
   // ELF relocations of r in a relocatable object, see ElfReloc
-  virtual void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) = 0;
+  virtual void elfRelocs(const Reloc& r, Vec<ElfReloc>& out);
   // the linker shortens accesses of data and moves the code after them
   // (RISC-V): marked by elfRelocs, with relocations for the branches over
   // them; globals of at most smallData bytes go to .sdata and .sbss

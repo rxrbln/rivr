@@ -82,8 +82,7 @@ struct I860 : Target {
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
-  void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
-  void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
+  u64 relocValue(const Obj& o, const Reloc& r, u64 P, u64 S) override;
   const char* opName(u16 op) override;
   const char* regName(u32 r, char* buf) override;
   u8 symKind(u16 op) override;

@@ -259,7 +259,38 @@ void RISCV::floatAbi() {
                                             : 0u);  // EF_RISCV_FLOAT_ABI
 }
 
+// R_RISCV_JAL, CALL, TPREL_HI20, TPREL_ADD, TPREL_LO12_I, PCREL_HI20,
+// PCREL_LO12_I, PCREL_LO12_S, RELAX
+static const RelocRow relocRows[] = {
+    {REL_JAL, 0, 17, 0x80000000, 20},
+    {REL_JAL, 0, 0, 0x7fe00000, 1},
+    {REL_JAL, 0, 0, 0x00100000, 11},
+    {REL_JAL, 0, 0, 0x000ff000, 12},
+    {REL_CALL_PAIR, 0, 19, 0xfffff000, 12, 0x800},
+    {REL_CALL_PAIR, 4, 0, 0xfff00000},
+    {REL_TPREL, 0, 29, 0xfffff000, 12, 0x800},
+    {REL_TPREL, 4, 32},
+    {REL_TPREL, 8, 30, 0xfff00000},
+    {REL_GP_I, 0, 0, 0xfff00000},
+    {REL_GP_S, 0, 0, 0xf80},
+    {REL_GP_S, 0, 0, 0xfe000000, 5},
+    {REL_PCREL_PAIR, 0, 23, 0xfffff000, 12, 0x800},
+    {REL_PCREL_PAIR, 0, 51, 0, 0, 0, 0, RR_RELAX},
+    {REL_PCREL_PAIR, 4, 24, 0xfff00000, 0, 0, 0, RR_LABEL},
+    {REL_PCREL_PAIR, 4, 51, 0, 0, 0, 0, RR_RELAX},
+    {REL_PCREL_LD, 0, 23, 0xfffff000, 12, 0x800},
+    {REL_PCREL_LD, 0, 51, 0, 0, 0, 0, RR_RELAX},
+    {REL_PCREL_LD, 4, 24, 0xfff00000, 0, 0, 0, RR_LABEL},
+    {REL_PCREL_LD, 4, 51, 0, 0, 0, 0, RR_RELAX},
+    {REL_PCREL_ST, 0, 23, 0xfffff000, 12, 0x800},
+    {REL_PCREL_ST, 0, 51, 0, 0, 0, 0, RR_RELAX},
+    {REL_PCREL_ST, 4, 25, 0xf80, 0, 0, 0, RR_LABEL},
+    {REL_PCREL_ST, 4, 0, 0xfe000000, 5},
+    {REL_PCREL_ST, 4, 51, 0, 0, 0, 0, RR_RELAX},
+};
+
 RISCV::RISCV(bool rv64, bool krnl) : w64(rv64), krnl(krnl) {
+  setRelocs(relocRows);
   stackOps = true;
   frameEdges = saveApart = true;
   trap = 0x00100073;  // ebreak
@@ -439,7 +470,6 @@ SpillForm RISCV::spillForm(u32, u8 cls) {
     return ext & EXT_D ? SpillForm{FLD, FSD, SP} : SpillForm{FLW, FSW, SP};
   return w64 ? SpillForm{LD, SD, SP} : SpillForm{LW, SW, SP};
 }
-
 
 bool RISCV::reloadCopy(u32 d, u32 s, MInst& m) {
   if (ri.cls[d] != ri.cls[s] || ri.cls[d] == RC_VEC)
@@ -1493,57 +1523,29 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
 }
 
 void RISCV::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+  if (r.kind == REL_CJAL)
+    setN(&o.text[r.off], cj(1, (i64)relocValue(o, r, P, S)), 2, bigEndian);
+  else
+    Target::applyReloc(o, r, P, S);
+}
+u64 RISCV::relocValue(const Obj& o, const Reloc& r, u64 P, u64 S) {
   // RV32 addresses wrap around
   i64 d = w64 ? (i64)(S - P) : (i32)(u32)(S - P);
-  if (r.kind == REL_CJAL) {
-    if (!fitsCJ(d))
-      fatal("relocation out of range");
-    setN(&o.text[r.off], cj(1, d), 2, bigEndian);
-    return;
+  bool ok;
+  if (r.kind == REL_CJAL)
+    ok = fitsCJ(d);
+  else if (r.kind == REL_JAL)
+    ok = fitsJ(d);
+  else if (r.kind == REL_GP_I || r.kind == REL_GP_S)
+    ok = fits12(d = (i64)(S - o.gpVA));
+  else {
+    if (r.kind == REL_TPREL)
+      d = (i64)(S - o.tdataVA);
+    ok = (!w64 && r.kind != REL_TPREL) || (d >= INT32_MIN && d <= INT32_MAX - 0x800);
   }
-  if (r.kind == REL_JAL) {
-    if (!fitsJ(d))
-      fatal("relocation out of range");
-    u32 w = (u32)getN(&o.text[r.off], 4, bigEndian);
-    setN(&o.text[r.off], encJ((w >> 7) & 31, d), 4, bigEndian);
-    return;
-  }
-  if (r.kind == REL_GP_I || r.kind == REL_GP_S) {
-    d = (i64)(S - o.gpVA);
-    if (!fits12(d))
-      fatal("relocation out of range");
-    u32 w = (u32)getN(&o.text[r.off], 4, bigEndian), lo = (u32)d & 0xfff;
-    setN(&o.text[r.off], w | (r.kind == REL_GP_I ? lo << 20 : (lo & 0x1f) << 7 | (lo & 0xfe0) << 20), 4, bigEndian);
-    return;
-  }
-  if (r.kind == REL_TPREL) {
-    i64 td = (i64)(S - o.tdataVA);
-    if (td < INT32_MIN || td > INT32_MAX - 0x800)
-      fatal("TLS relocation out of range");
-    i64 hi, lo;
-    hiLo(td, hi, lo);
-    u32 a = (u32)getN(&o.text[r.off], 4, bigEndian);
-    u32 c = (u32)getN(&o.text[r.off + 8], 4, bigEndian);
-    a = (a & 0xfff) | ((u32)hi & 0xfffff) << 12;
-    c = (c & 0xfffff) | ((u32)lo & 0xfff) << 20;
-    setN(&o.text[r.off], a, 4, bigEndian);
-    setN(&o.text[r.off + 8], c, 4, bigEndian);
-    return;
-  }
-  if (w64 && (d < INT32_MIN || d > INT32_MAX - 0x800))
-    fatal("relocation out of range");
-  i64 hi, lo;
-  hiLo(d, hi, lo);
-  u32 a, b;
-  a = (u32)getN(&o.text[r.off], 4, bigEndian);
-  b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
-  a = (a & 0xfff) | ((u32)hi & 0xfffff) << 12;
-  if (r.kind == REL_PCREL_ST)
-    b = (b & 0x01fff07f) | ((u32)lo & 0x1f) << 7 | ((u32)lo & 0xfe0) << 20;
-  else
-    b = (b & 0xfffff) | ((u32)lo & 0xfff) << 20;
-  setN(&o.text[r.off], a, 4, bigEndian);
-  setN(&o.text[r.off + 4], b, 4, bigEndian);
+  if (!ok)
+    fatal(r.kind == REL_TPREL ? "TLS relocation out of range" : "relocation out of range");
+  return (u64)d;
 }
 
 const char* RISCV::opName(u16 op) { return nthStr(opNames, op); }
@@ -1573,31 +1575,10 @@ Target* targetRV32() { return new riscv::RISCV(false); }
 
 // auipc+jalr calls are one R_RISCV_CALL_PLT; data pairs refer to the auipc
 void riscv::RISCV::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_JAL) {
-    out.push(ElfReloc{r.off, 17, 0, false});  // R_RISCV_JAL
-    return;
-  }
-  if (r.kind == REL_CALL_PAIR) {
-    out.push(ElfReloc{r.off, 19, 0, false});
-    return;
-  }  // R_RISCV_CALL
-  if (r.kind == REL_ALIGN) {
+  if (r.kind == riscv::REL_ALIGN)
     out.push(ElfReloc{r.off, 43, r.addend, false, true});  // R_RISCV_ALIGN
-    return;
-  }
-  if (r.kind == REL_TPREL) {
-    out.push(ElfReloc{r.off, 29, 0, false});      // R_RISCV_TPREL_HI20
-    out.push(ElfReloc{r.off + 4, 32, 0, false});  // R_RISCV_TPREL_ADD
-    out.push(ElfReloc{r.off + 8, 30, 0, false});  // R_RISCV_TPREL_LO12_I
-    return;
-  }
-  bool sh = r.kind & REL_RELAX, st = (r.kind & ~REL_RELAX) == REL_PCREL_ST;
-  out.push(ElfReloc{r.off, 23, 0, false});  // R_RISCV_PCREL_HI20
-  if (sh)
-    out.push(ElfReloc{r.off, 51, 0, false, true});         // R_RISCV_RELAX
-  out.push(ElfReloc{r.off + 4, st ? 25u : 24u, 0, true});  // R_RISCV_PCREL_LO12_S, _I
-  if (sh)
-    out.push(ElfReloc{r.off + 4, 51, 0, false, true});
+  else
+    Target::elfRelocs(r, out);
 }
 
 void riscv::RISCV::elfBranches(const Obj& o, u32 start, u32 end, Vec<ElfBranch>& out) {

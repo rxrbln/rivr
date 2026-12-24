@@ -85,8 +85,7 @@ struct MIPS : Target {
   void hazards(MFunc& f);
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
-  void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
-  void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
+  u64 relocValue(const Obj& o, const Reloc& r, u64 P, u64 S) override;
   u64 elfRelInfo(u32 sym, u32 type) override;
   const char* opName(u16 op) override;
   const char* regName(u32 r, char* buf) override;

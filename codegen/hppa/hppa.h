@@ -115,7 +115,6 @@ struct HPPA : Target {
   bool nearCall(const Reloc& r) const override { return r.kind == REL_PCREL17; }
   void emitCallStub(Obj& o, u32 f) override;
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
-  void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
   const char* opName(u16 op) override;
   const char* regName(u32 r, char* buf) override;
   u8 symKind(u16 op) override;

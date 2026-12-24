@@ -210,7 +210,19 @@ static u32 fwmem(bool store, u32 b, i64 d, u32 r, bool right) {
   return (store ? 0x7c000000u : 0x5c000000u) | b << 21 | fr(r) << 16 | ((u32)d & 0x1fff) >> 2 << 3 | (u32)right << 1 | (d < 0 ? 1u : 0u);
 }
 
+// R_PARISC_PCREL17F, PCREL22F, PCREL21L and PCREL14R (S + A - P - 8 of their own
+// P: relative to the mfia by the addends), DIR21L, DIR14R; bits: applyReloc
+static const RelocRow relocRows[] = {
+    {REL_PCREL17, 0, 12},
+    {REL_PCREL22, 0, 74},
+    {REL_PCREL_LR, 0, 10, 0, 0, 0, 12},
+    {REL_PCREL_LR, 4, 14, 0, 0, 0, 16},
+    {REL_ABS_LR, 0, 2},
+    {REL_ABS_LR, 4, 6},
+};
+
 HPPA::HPPA(bool wide, bool k) : w64(wide), krnl(k) {
+  setRelocs(relocRows);
   trap = 0;  // break 0,0
   trapBytes = 4;
   name = w64 ? "hppa64" : (krnl ? "hppa-krnl" : "hppa");
@@ -1521,28 +1533,6 @@ void HPPA::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 b = (u32)getN(&o.text[r.off + 4], 4, true);
   setN(&o.text[r.off], a | a21(lsel(v)), 4, true);
   setN(&o.text[r.off + 4], b | im14(rsel(v)), 4, true);
-}
-
-// R_PARISC_PCREL17F and PCREL22F (the linker subtracts the 8),
-// R_PARISC_DIR21L and DIR14R, PCREL21L and PCREL14R (S + A - P - 8 of
-// their own P: the addends make both relative to the mfia, as GCC's
-// $PIC_pcrel$0 + 12 and + 16)
-void HPPA::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_PCREL17) {
-    out.push(ElfReloc{r.off, 12, 0, false});
-    return;
-  }
-  if (r.kind == REL_PCREL22) {
-    out.push(ElfReloc{r.off, 74, 0, false});
-    return;
-  }
-  if (r.kind == REL_PCREL_LR) {
-    out.push(ElfReloc{r.off, 10, 12, false});
-    out.push(ElfReloc{r.off + 4, 14, 16, false});
-    return;
-  }
-  out.push(ElfReloc{r.off, 2, 0, false});
-  out.push(ElfReloc{r.off + 4, 6, 0, false});
 }
 
 const char* HPPA::opName(u16 op) { return nthStr(names, op); }

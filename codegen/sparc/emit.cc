@@ -36,7 +36,25 @@ const u32 GSR = NPHYS - 2;  // VIS's graphics status register, the same way
 
 const u32 YREG = NPHYS - 3;  // %y, the same way
 
+// R_SPARC_WDISP30, PC22 and PC10 relative to the rd %pc, HI22 and LO10; H44,
+// M44, L44 and HH22, LM22, HM10, LO10 of the absolute forms
+static const RelocRow relocRows[] = {
+    {REL_WDISP30, 0, 7, 0x3fffffff, 2},
+    {REL_PC22_PC10, 0, 17, 0x3fffff, 10, 0, 4},
+    {REL_PC22_PC10, 4, 16, 0x3ff, 0, 0, 8},
+    {REL_HI22_LO10, 0, 9, 0x3fffff, 10},
+    {REL_HI22_LO10, 4, 12, 0x3ff},
+    {REL_H44, 0, 50, 0x3fffff, 22},
+    {REL_H44, 4, 51, 0x3ff, 12},
+    {REL_H44, 12, 52, 0xfff},
+    {REL_HH, 0, 34, 0x3fffff, 42},
+    {REL_HH, 4, 36, 0x3fffff, 10},
+    {REL_HH, 8, 35, 0x3ff, 32},
+    {REL_HH, 20, 12, 0x3ff},
+};
+
 SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64 || krnl), krnl(krnl) {
+  setRelocs(relocRows);
   stackAlign = w64 ? 16 : 8;
   trap = 0x91d02005;  // ta 5
   trapBytes = 4;
@@ -1271,70 +1289,18 @@ void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startSize = o.text.n - o.startOff;
 }
 
-void SPARC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
-  u32 a = (u32)getN(&o.text[r.off], 4, true);
-  if (r.kind == REL_WDISP30) {
-    i64 d = (i64)(S - P);
-    if (v9 && (d < INT32_MIN || d > INT32_MAX))
-      fatal("call relocation out of range");
-    setN(&o.text[r.off], a | ((u32)(d >> 2) & 0x3fffffff), 4, true);
-    return;
+u64 SPARC::relocValue(const Obj&, const Reloc& r, u64 P, u64 S) {
+  if (r.kind == REL_WDISP30 || r.kind == REL_PC22_PC10) {
+    bool call = r.kind == REL_WDISP30;
+    // data from the rd %pc before the sethi
+    i64 d = (i64)(S - (call ? P : P - 4));
+    if ((v9 || !call) && d != (i32)d)
+      fatal(call ? "call relocation out of range" : "data relocation out of range");
+    return (u64)d;
   }
-  if (r.kind == REL_H44 || r.kind == REL_HH) {
-    // the fields: imm22 at 0, simm13 at 4 and 12 (medmid); imm22 at 0 and 4,
-    // simm13 at 8 and 20 (medany)
-    bool hh = r.kind == REL_HH;
-    if (!hh && S >> 44)
-      fatal("data relocation out of range");
-    u32 at[] = {0, 4, hh ? 8u : 12u, hh ? 20u : 0u};
-    u32 v[] = {(u32)(hh ? S >> 42 : S >> 22) & 0x3fffff, (u32)(hh ? S >> 10 & 0x3fffff : S >> 12 & 0x3ff),
-               (u32)(hh ? S >> 32 & 0x3ff : S & 0xfff), (u32)S & 0x3ff};
-    for (u32 k = 0; k < countof(at) - !hh; k++)
-      setN(&o.text[r.off + at[k]], (u32)getN(&o.text[r.off + at[k]], 4, true) | v[k], 4, true);
-    return;
-  }
-  u64 v = S;
-  if (r.kind == REL_HI22_LO10 && v9 && S >> 32)
+  if ((r.kind == REL_H44 && S >> 44) || (r.kind == REL_HI22_LO10 && v9 && S >> 32))
     fatal("data relocation out of range");
-  if (r.kind == REL_PC22_PC10) {
-    // from the rd %pc before the sethi
-    i64 d = (i64)(S - (P - 4));
-    if (d < INT32_MIN || d > INT32_MAX)
-      fatal("data relocation out of range");
-    v = (u64)d;
-  }
-  u32 b = (u32)getN(&o.text[r.off + 4], 4, true);
-  setN(&o.text[r.off], a | (u32)((v >> 10) & 0x3fffff), 4, true);
-  setN(&o.text[r.off + 4], b | (u32)(v & 0x3ff), 4, true);
-}
-
-// R_SPARC_WDISP30, HI22 and LO10, PC22 and PC10 relative to the rd %pc;
-// H44, M44, L44 and HH22, LM22, HM10, LO10 of the absolute forms
-void SPARC::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_WDISP30) {
-    out.push(ElfReloc{r.off, 7, 0, false});
-    return;
-  }
-  if (r.kind == REL_PC22_PC10) {
-    out.push(ElfReloc{r.off, 17, 4, false});
-    out.push(ElfReloc{r.off + 4, 16, 8, false});
-    return;
-  }
-  if (r.kind == REL_H44) {
-    out.push(ElfReloc{r.off, 50, 0, false});
-    out.push(ElfReloc{r.off + 4, 51, 0, false});
-    out.push(ElfReloc{r.off + 12, 52, 0, false});
-    return;
-  }
-  if (r.kind == REL_HH) {
-    out.push(ElfReloc{r.off, 34, 0, false});
-    out.push(ElfReloc{r.off + 4, 36, 0, false});
-    out.push(ElfReloc{r.off + 8, 35, 0, false});
-    out.push(ElfReloc{r.off + 20, 12, 0, false});
-    return;
-  }
-  out.push(ElfReloc{r.off, 9, 0, false});
-  out.push(ElfReloc{r.off + 4, 12, 0, false});
+  return S;
 }
 
 const char* SPARC::opName(u16 op) { return nthStr(names, op); }

@@ -9878,7 +9878,7 @@ fn isize main() {
 | `front/format.cc` | Source formatter (`rivr --format`), the layout of STYLE.md |
 | `codegen/target.h` | Machine IR, object model, target interface |
 | `codegen/regalloc.cc` | Target-independent linear scan register allocator |
-| `codegen/link.*` | Layout and relocation at any address, shared by executables and JIT |
+| `codegen/link.*` | Layout and relocation at any address, shared by executables and JIT. A backend lists the fields its relocations fill (`RelocRow`, `codegen/obj.h`): the ELF type for `-c` and the bits of the word for the own linker, from one value (`relocValue`). x86, IA-64 and the targets of scattered or byte-wise fields place them themselves |
 | `codegen/elf.cc` | ELF32/ELF64 writer: executables, JIT symbol files, relocatable objects, shared objects |
 | `codegen/jit.*` | Host detection, executable mapping, gdb JIT interface, calling `main` |
 | `tests/obj/` | rivr library called from C: freestanding on every target, with libc natively |

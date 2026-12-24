@@ -191,6 +191,7 @@ struct RISCV : Target {
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
+  u64 relocValue(const Obj& o, const Reloc& r, u64 P, u64 S) override;
   void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
   void elfBranches(const Obj& o, u32 start, u32 end, Vec<ElfBranch>& out) override;
   const char* opName(u16 op) override;

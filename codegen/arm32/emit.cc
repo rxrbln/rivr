@@ -62,7 +62,25 @@ static constexpr OpRow<u32> ops[OP_COUNT + 1] = {
 // a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
 static const OpRow<u32>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
+// R_ARM_CALL, JUMP24 from the pc 8 ahead, REL32, ABS32, MOVW_ABS_NC, MOVT_ABS,
+// MOVW_PREL_NC and MOVT_PREL of the add's pc, 16 past the movw
+static const RelocRow relocRows[] = {
+    {REL_CALL, 0, 28, 0xffffff, 2, 0, -8},
+    {REL_JUMP, 0, 29, 0xffffff, 2, 0, -8},
+    {REL_WORD, 0, 3, ~0u, 0, 0, -12},
+    {REL_WORD_ABS, 0, 2, ~0u},
+    {REL_MOVWT_ABS, 0, 43, 0xf0000, 12},
+    {REL_MOVWT_ABS, 0, 0, 0xfff},
+    {REL_MOVWT_ABS, 4, 44, 0xf0000, 28},
+    {REL_MOVWT_ABS, 4, 0, 0xfff, 16},
+    {REL_MOVWT, 0, 45, 0xf0000, 12, 0, -16},
+    {REL_MOVWT, 0, 0, 0xfff},
+    {REL_MOVWT, 4, 46, 0xf0000, 28, 0, -12},
+    {REL_MOVWT, 4, 0, 0xfff, 16},
+};
+
 ARM32::ARM32(bool krnl) : krnl(krnl) {
+  setRelocs(relocRows);
   stackAlign = 8;     // AAPCS at public interfaces
   trap = 0xe7f000f0;  // udf #0
   trapBytes = 4;
@@ -1503,45 +1521,16 @@ void ARM32::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startSize = o.text.n - o.startOff;
 }
 
-void ARM32::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
-  u32 a = (u32)getN(&o.text[r.off], 4, false);
+u64 ARM32::relocValue(const Obj&, const Reloc& r, u64 P, u64 S) {
   if (r.kind == REL_CALL || r.kind == REL_JUMP) {
     i64 d = (i64)(S - P) - 8;
     if (d < -(1 << 25) || d >= (1 << 25))
       fatal("call relocation out of range");
-    setN(&o.text[r.off], (a & 0xff000000) | ((u32)(d >> 2) & 0xffffff), 4, false);
-    return;
+    return (u64)d;
   }
-  // The add reads the pc 12 bytes past the literal.
-  if (r.kind == REL_WORD || r.kind == REL_WORD_ABS) {
-    setN(&o.text[r.off], r.kind == REL_WORD ? S - (P + 12) : S, 4, false);
-    return;
-  }
-  // movw and movt of S (absolute) or S - (P + 16), the add's pc (PIC)
-  u32 v = (u32)(r.kind == REL_MOVWT_ABS ? S : S - (P + 16)), b = (u32)getN(&o.text[r.off + 4], 4, false);
-  setN(&o.text[r.off], (a & 0xfff0f000) | (v >> 12 & 15) << 16 | (v & 0xfff), 4, false);
-  setN(&o.text[r.off + 4], (b & 0xfff0f000) | (v >> 28) << 16 | (v >> 16 & 0xfff), 4, false);
-}
-
-// R_ARM_CALL from the pc 8 ahead, R_ARM_MOVW_PREL_NC and R_ARM_MOVT_PREL
-// of the add's pc, 16 past the movw
-void ARM32::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_CALL || r.kind == REL_JUMP) {
-    out.push(ElfReloc{r.off, r.kind == REL_CALL ? 28u : 29u, -8, false});
-    return;
-  }
-  if (r.kind == REL_WORD || r.kind == REL_WORD_ABS) {
-    // R_ARM_REL32 or R_ARM_ABS32
-    out.push(ElfReloc{r.off, r.kind == REL_WORD ? 3u : 2u, r.kind == REL_WORD ? -12 : 0, false});
-    return;
-  }
-  if (r.kind == REL_MOVWT_ABS) {
-    out.push(ElfReloc{r.off, 43, 0, false});
-    out.push(ElfReloc{r.off + 4, 44, 0, false});
-    return;
-  }
-  out.push(ElfReloc{r.off, 45, -16, false});
-  out.push(ElfReloc{r.off + 4, 46, -12, false});
+  // The add reads the pc 12 bytes past the literal, 16 past the movw
+  return r.kind == REL_WORD ? S - (P + 12) : r.kind == REL_MOVWT ? S - (P + 16)
+                                                                 : S;
 }
 
 // REL addends in the instruction fields (AAELF 4.6.1.1): bl's word offset,

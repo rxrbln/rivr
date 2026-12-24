@@ -87,7 +87,27 @@ static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
 // a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
 static const OpRow<u16>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
+// R_860_PC26 (the linker subtracts the 4), HIGH, HIGHADJ, LOW0 to LOW3, SPLIT0,
+// SPLIT1, the port's HAPC and LOPC of S + A - P, here from the adds
+static const RelocRow relocRows[] = {
+    {REL_PC26, 0, 0x30, 0x3ffffff, 2},
+    {REL_ABS, 0, 0xc0, 0xffff, 16},
+    {REL_ABS, 4, 0x40, 0xffff},
+    {REL_HA, 0, 0x80, 0xffff, 16, 0x8000},
+    {REL_LO0, 0, 0x40, 0xffff},
+    {REL_LO1, 0, 0x44, 0xfffe, 1},
+    {REL_LO2, 0, 0x48, 0xfffc, 2},
+    {REL_LO3, 0, 0x4c, 0xfff8, 3},
+    {REL_SPLIT0, 0, 0x42, 0x7ff},
+    {REL_SPLIT0, 0, 0, 0x1f0000, 11},
+    {REL_SPLIT1, 0, 0x46, 0x7fe, 1},
+    {REL_SPLIT1, 0, 0, 0x1f0000, 11},
+    {REL_PC_HL, 0, 0xb0, 0xffff, 16, 0x8000, -4},
+    {REL_PC_HL, 4, 0x70, 0xffff},
+};
+
 I860::I860() {
+  setRelocs(relocRows);
   stackAlign = 8;
   name = "i860";
   is64 = false;
@@ -1087,61 +1107,19 @@ void I860::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
 // call: a word offset from the next instruction, 26 bits; addresses are
 // absolute, orh and or of their halves, or orh of the high half adjusted
 // for the sign of the low one and the low half in an access's field
-void I860::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
-  u32 w = (u32)getN(&o.text[r.off], 4, false);
-  if (r.kind == REL_PC26) {
-    i64 d = (i64)(S - (P + 4));
-    if (d < -(1ll << 27) || d >= (1ll << 27) || (d & 3))
-      fatal("call relocation out of range");
-    setN(&o.text[r.off], (w & 0xfc000000) | ((u32)(d >> 2) & 0x3ffffff), 4, false);
-    return;
-  }
-  if (r.kind == REL_PC_HL) {
-    u32 v = (u32)(S - (P + 4)), w2 = (u32)getN(&o.text[r.off + 4], 4, false);
-    setN(&o.text[r.off], (w & 0xffff0000) | ((v + 0x8000) >> 16 & 0xffff), 4, false);
-    setN(&o.text[r.off + 4], (w2 & 0xffff0000) | (v & 0xffff), 4, false);
-    return;
-  }
+u64 I860::relocValue(const Obj&, const Reloc& r, u64 P, u64 S) {
+  i64 d = (i64)(S - (P + 4));
+  if (r.kind == REL_PC26 && (d < -(1ll << 27) || d >= (1ll << 27) || (d & 3)))
+    fatal("call relocation out of range");
+  if (r.kind == REL_PC26 || r.kind == REL_PC_HL)
+    return (u64)d;
   if (S > 0xffffffffull)
     fatal("data relocation out of range");
-  if (r.kind == REL_HA) {
-    setN(&o.text[r.off], (w & 0xffff0000) | ((u32)(S + 0x8000) >> 16 & 0xffff), 4, false);
-    return;
-  }
-  if (r.kind != REL_ABS) {
-    bool split = r.kind >= REL_SPLIT0;
-    u32 k = split ? r.kind - REL_SPLIT0 : r.kind - REL_LO0, v = (u32)S & 0xffff, keep = (1u << k) - 1;
-    if (v & keep)
-      fatal("internal: misaligned data relocation");
-    u32 mask = 0xffff & ~keep;
-    if (split) {
-      v = (v & 0xf800) << 5 | (v & 0x7ff);
-      mask = (mask & 0xf800) << 5 | (mask & 0x7ff);
-    }
-    setN(&o.text[r.off], (w & ~mask) | (v & mask), 4, false);
-    return;
-  }
-  u32 w2 = (u32)getN(&o.text[r.off + 4], 4, false);
-  setN(&o.text[r.off], (w & 0xffff0000) | (u32)(S >> 16), 4, false);
-  setN(&o.text[r.off + 4], (w2 & 0xffff0000) | (u32)(S & 0xffff), 4, false);
-}
-
-// R_860_PC26 (the linker subtracts the 4), R_860_HIGH and R_860_LOW0;
-// R_860_HIGHADJ, R_860_LOW0 to LOW3, R_860_SPLIT0 and SPLIT1; the port's
-// R_860_HAPC and LOPC of S + A - P, here from the adds
-void I860::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_PC_HL) {
-    out.push(ElfReloc{r.off, 0xb0, -4, false});
-    out.push(ElfReloc{r.off + 4, 0x70, 0, false});
-    return;
-  }
-  static const u32 types[] = {0x30, 0, 0x80, 0x40, 0x44, 0x48, 0x4c, 0x42, 0x46};
-  if (r.kind != REL_ABS) {
-    out.push(ElfReloc{r.off, types[r.kind], 0, false});
-    return;
-  }
-  out.push(ElfReloc{r.off, 0xc0, 0, false});
-  out.push(ElfReloc{r.off + 4, 0x40, 0, false});
+  u32 k = r.kind >= REL_SPLIT0 ? r.kind - REL_SPLIT0 : r.kind >= REL_LO0 ? r.kind - REL_LO0
+                                                                         : 0;
+  if (S & ((1u << k) - 1))
+    fatal("internal: misaligned data relocation");
+  return S;
 }
 
 const char* I860::opName(u16 op) { return nthStr(names, op); }

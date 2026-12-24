@@ -72,7 +72,19 @@ bool Alpha::machineOption(std::string_view name) {
   return true;
 }
 
+// R_ALPHA_BRADDR of bsr; LITERAL, an address in the GOT; GPDISP from the ldah to
+// its lda 4 bytes on; GPRELHIGH, GPRELLOW of ldah and lda (or the access)
+static const RelocRow relocRows[] = {
+    {REL_BRADDR, 0, 7, 0x1fffff, 2},
+    {REL_LITERAL, 0, 4},
+    {REL_GPDISP, 0, 6, 0xffff, 16, 0x8000, 4},
+    {REL_GPDISP, 4, 0, 0xffff},
+    {REL_GPREL_PAIR, 0, 17, 0xffff, 16, 0x8000},
+    {REL_GPREL_PAIR, 4, 18, 0xffff},
+};
+
 Alpha::Alpha(bool krnl) : krnl(krnl) {
+  setRelocs(relocRows);
   trap = 0x00000081;  // call_pal bugchk
   trapBytes = 4;
   name = krnl ? "alpha-krnl" : "alpha";
@@ -581,27 +593,19 @@ void Alpha::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startSize = o.text.n - o.startOff;
 }
 
-static void patch16(Obj& o, u32 off, i64 v) {
-  u32 w = (u32)getN(&o.text[off], 4, false);
-  setN(&o.text[off], (w & 0xffff0000) | ((u32)v & 0xffff), 4, false);
-}
-
-void Alpha::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+u64 Alpha::relocValue(const Obj&, const Reloc& r, u64 P, u64 S) {
   if (r.kind == REL_BRADDR) {
-    i64 d = (i64)(S - (P + 4)) >> 2;
-    if (!reach21(d))
+    i64 d = (i64)(S - (P + 4));
+    if (!reach21(d >> 2))
       fatal("call relocation out of range");
-    u32 w = (u32)getN(&o.text[r.off], 4, false);
-    setN(&o.text[r.off], (w & ~0x1fffffu) | ((u32)d & 0x1fffff), 4, false);
-    return;
+    return (u64)d;
   }
   // gp is the start of the text
   u64 gp = P - r.off;
   i64 v = r.kind == REL_GPDISP ? (i64)(gp - P) : (i64)(S - gp), hi, lo;
   if (!hiLo(v, hi, lo))
     fatal("data relocation out of range");
-  patch16(o, r.off, hi);
-  patch16(o, r.off + 4, lo);
+  return (u64)v;
 }
 
 const char* Alpha::opName(u16 op) { return nthStr(opNames, op); }
@@ -621,25 +625,6 @@ u8 Alpha::symKind(u16 op) {
   if (op == P_LIT)
     return SYM_FUNC;
   return stdSymKind(op, op == P_J || op == P_LAB || row(op).fmt == F_BR, P_CALL, P_TAIL, P_LAF, P_LA);
-}
-
-// BRADDR for bsr; LITERAL for an address in the GOT; GPDISP from the ldah to its lda 4 bytes on; the gp
-// relative pair of ldah and lda (or the access)
-void Alpha::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_BRADDR) {
-    out.push(ElfReloc{r.off, 7, 0, false});
-    return;
-  }
-  if (r.kind == REL_LITERAL) {
-    out.push(ElfReloc{r.off, 4, 0, false});
-    return;
-  }
-  if (r.kind == REL_GPDISP) {
-    out.push(ElfReloc{r.off, 6, 4, false});
-    return;
-  }
-  out.push(ElfReloc{r.off, 17, 0, false});
-  out.push(ElfReloc{r.off + 4, 18, 0, false});
 }
 
 }  // namespace alpha
