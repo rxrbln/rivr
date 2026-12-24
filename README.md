@@ -546,8 +546,10 @@ default of a GCC not configured for PIE: x86-64 `switch` jumps through a table
 of absolute addresses in one instruction instead of four (rivr's own
 executables at such an address always do; Lua -1.7%, PCRE2 -2.6% cycles).
 Compare with such a GCC using this option.
-Against GCC at equal levels SQLite takes 4.6% more cycles on a Pentium Gold
-8505's P-core, 5.0% on its E-core and 0.3% on a Snapdragon X1E (`PERF.md`).
+Against GCC at equal levels SQLite takes 1.5% fewer cycles on a Pentium Gold
+8505's P-core, 1.3% fewer on its E-core and the same on a Snapdragon X1E;
+bzip2, Lua, PCRE2 and Zstandard are between 12% fewer and 3.2% more
+(`PERF.md`).
 
 Common invocations:
 

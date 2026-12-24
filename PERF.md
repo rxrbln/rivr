@@ -2914,6 +2914,33 @@ each machine next to gcc, before: the tables above):
 
 All within the spread of single runs (3%, zstd up to 10%).
 
+With the items of the third design review (459e5f7db: byte swaps before
+widening on SSE2, shared epilogues, compares of two conditions as two
+branches, one invariant hoist, searches as a pass of their own; one run on
+each machine next to gcc, before: 9aca45d71's columns above):
+
+| cycles against gcc | P-core, before | new | E-core, before | new | X1E, before | new | instructions x86-64 | X1E |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| bzip2 `-9` | +1.3% | +1.8% | +0.4% | -1.4% | +3.2% | +2.4% | -5.8% | -1.6% |
+| Lua 5.5.1 | -4.4% | -3.7% | -13.8% | -12.0% | -4.8% | -5.7% | -6.3% | -1.4% |
+| PCRE2 10.50 | -1.0% | -0.4% | -3.3% | -1.1% | -5.9% | -4.6% | -6.4% | -7.0% |
+| SQLite 3.54.1 | +1.5% | -1.5% | +1.1% | -1.3% | -0.4% | +0.1% | -2.6% | -4.2% |
+| zstd 1.6.0 `-d` | -9.9% | -5.8% | -1.1% | +0.7% | -7.0% | -3.8% | -4.5% | +2.6% |
+| zstd 1.6.0 `-3` | -2.1% | -1.8% | +2.4% | +1.0% | -1.7% | +3.2% | -10.7% | -0.1% |
+
+All but SQLite's 3% on the P-core are within the spread of single runs.
+SQLite runs 1.7% fewer instructions than before on x86-64. On i386 (gcc
+`-march=i486 -mtune=generic`, shared glibc) the instructions against gcc are
+SQLite +2.4%, Lua -7.3%, bzip2 -1.8%, PCRE2 -6.8%, zstd `-d` -9.2%, `-3`
++9.4%.
+
+The kernels (`make bench`, one run on each machine) against b73b57ef1's
+below: X1E CoreMark 57,737 / 58,573 (scalar, vec), LINPACK 100 8,691 /
+12,571, SciMark composite 4,796 / 5,766, Richards 29.9 to 28.5 ms; Pentium
+(AVX2, scalar, vec) CoreMark 47,485 / 48,512 / 49,802, LINPACK 100 13,211 /
+7,189 / 11,673, SciMark composite 6,298 / 3,819 / 5,380, Richards 26.9 to
+24.2 to 25.1 ms.
+
 The kernels at b73b57ef1 (one run on each machine) are within the spread of
 432ca1a9e's below: on the X1E CoreMark 57,855 / 57,034 / 57,807, LINPACK 100
 12,548 / 8,701 / 12,558, SciMark composite 5,761 / 4,798 / 5,759, Richards
