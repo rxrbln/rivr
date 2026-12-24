@@ -7562,36 +7562,46 @@ bool Opt::vectorizeLoops() {
     if (!vectorizeRolled(m, f, r))
       unreroll(f, r);
   }
-  if (!any && !heads.n)
-    return false;
-  // search loops on units with integer lane compares
+  if (any)
+    lowerVectors();
+  return any;
+}
+
+void Opt::lowerVectors() {
+  factorVecLinear(M, f);
+  irCleanup(f);
+  lowerWordVectors(M, f);
+}
+
+// search loops on units with integer lane compares, once the loops that
+// constant data decides (printf's format) are unfolded
+bool Opt::vectorizeSearches() {
   bool cmp = false;
   for (u32 k = 0; k <= IT_V64 - IT_V8; k++)
-    cmp |= (m.vec.caps[k] & VC_CMP) != 0;
-  if (cmp) {
-    ensureDominators(f);
-    if (f->cfgEpoch != epoch) {
-      heads.clear();
-      for (Block* b : f->blocks)
-        if (hasBackEdge(b))
-          heads.push(b);
-    }
-    bool earlyAny = false;
-    for (Block* h : heads) {
-      if (earlyAny && !stillHead(h))
+    cmp |= (M.vec.caps[k] & VC_CMP) != 0;
+  if (!(M.features & FT_VEC) || !M.vec.regs || !cmp || !hasLoops())
+    return false;
+  auto head = [&](Block* h) { return h->preds.n >= 2 && irLoopHeader(f, h); };
+  ensureDominators(f);
+  Vec<Block*> heads;
+  for (Block* b : f->blocks)
+    if (head(b))
+      heads.push(b);
+  bool any = false;
+  for (Block* h : heads) {
+    if (any) {
+      ensureDominators(f);
+      if (h->id >= f->blocks.n || f->blocks[h->id] != h || !head(h))
         continue;
-      EarlyExit e(o, m, f);
-      if (e.analyze(h)) {
-        e.transform();
-        any = earlyAny = true;
-      }
+    }
+    EarlyExit e(*this, M, f);
+    if (e.analyze(h)) {
+      e.transform();
+      any = true;
     }
   }
-  if (any) {
-    factorVecLinear(m, f);
-    irCleanup(f);
-    lowerWordVectors(m, f);
-  }
+  if (any)
+    lowerVectors();
   return any;
 }
 

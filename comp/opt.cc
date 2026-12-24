@@ -9048,6 +9048,11 @@ void Opt::run() {
   if (vec)
     setZeroAbove();
   bool dirty = full && PASS(vectorize);
+  if (vec) {
+    for (u32 round = 0; round < 4 && PASS(unrollLoops, DRIVEN); round++)
+      follow(FIX);
+    dirty |= PASS(vectorizeSearches);
+  }
   postVec = true;
   if (full && (M.features & FT_FSELECT) && PASS(ifConvert)) {
     follow(CLEAN);
@@ -9082,7 +9087,7 @@ void Opt::run() {
     if (PASS(unswitchLoops, unswitchBudget, false)) {
       follow(FIX_PURE);
       // loops without the branches may be short enough
-      if (PASS(unrollLoops, true))
+      if (PASS(unrollLoops, SHORT))
         follow(FIX_PURE);
     }
     if (PASS(hoistInvariants))

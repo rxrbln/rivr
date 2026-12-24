@@ -972,7 +972,7 @@ RIVR_NOINLINE bool Opt::memoryAt(KnownMem& km) {
 // (few iterations and instructions then).
 static GenMark unrollMark;
 
-RIVR_NOINLINE bool Opt::unroll(Block* H) {
+RIVR_NOINLINE bool Opt::unroll(Block* H, bool onlyDriven) {
   const u32 MAXIT = 128, MAXINSTS = M.level >= 3 ? 1200 : 600;
   const u32 SIDEIT = 8, SIDEINSTS = M.level >= 3 ? 128 : 64;
   bool driven = false, side = false;
@@ -1188,7 +1188,7 @@ RIVR_NOINLINE bool Opt::unroll(Block* H) {
       b = next;
     }
   }
-  if (!exitTo || (side && (starts.n > SIDEIT || residual > SIDEINSTS)))
+  if (!exitTo || (onlyDriven && !driven) || (side && (starts.n > SIDEIT || residual > SIDEINSTS)))
     return false;
   // -Os, -Oz, -O1: only where the copies are no larger than the loop (its
   // branches included), what evaluates to constants folds away
@@ -1551,7 +1551,7 @@ RIVR_NOINLINE bool Opt::splitTrips() {
   return true;
 }
 
-bool Opt::unrollLoops(bool onlyShort) {
+bool Opt::unrollLoops(Unroll which) {
   if (!hasLoops())
     return false;
   bool any = false;
@@ -1580,7 +1580,7 @@ bool Opt::unrollLoops(bool onlyShort) {
         }
       if (!back)
         continue;
-      if ((!onlyShort && unroll(h)) || peelShort(h)) {
+      if ((which != SHORT && unroll(h, which == DRIVEN)) || (which != DRIVEN && peelShort(h))) {
         roundAny = true;
         any = true;
       }

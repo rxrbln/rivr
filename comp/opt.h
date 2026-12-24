@@ -23,7 +23,7 @@
   X(hoistCommon) X(inlineMemCalls) X(sroa) X(promote)                \
   X(forwardLoads) X(thread) X(boundedIncrements) X(mergeConditions) X(ifConvert)    \
   X(narrow) X(narrowLoads) X(collapsePhiCycles) X(unswitchLoops)                 \
-  X(combineAccesses) X(hoistInvariants) X(promoteLoops) X(vectorize)           \
+  X(combineAccesses) X(hoistInvariants) X(promoteLoops) X(vectorize) X(vectorizeSearches)           \
   X(recognizeCrc32) X(splitTrips) X(unrollLoops) X(rotateLoops) X(hoistOuterVRed)      \
   X(unrollRuntime) X(strengthReduce) X(reassociateByRank) X(dfaThread) X(loadPRE) X(sinkLoopStores) \
   X(replaceArrayRefs) X(composeSwitches) X(deadStores) X(narrowCompares) X(narrowDivisions) X(pairDivisions)        \
@@ -600,10 +600,14 @@ struct Opt : OptEpochs {
          OBJ_MARK } objAt = OBJ_ANALYSIS;
   Vec<u8> objMark;
   bool memoryAt(KnownMem& km);
-  bool unroll(Block* H);
+  bool unroll(Block* H, bool onlyDriven);
   bool splitTrips();
   bool peelShort(Block* H);
-  bool unrollLoops(bool onlyShort = false);
+  // SHORT: only by peelShort, DRIVEN: only those whose branches read constant data
+  enum Unroll : u8 { ALL,
+                     SHORT,
+                     DRIVEN };
+  bool unrollLoops(Unroll which = ALL);
   bool recognizeCrc32Bit(bool& hasCrc);
   bool widenCrc32Loops();
   bool recognizeCrc32();
@@ -980,6 +984,8 @@ struct Opt : OptEpochs {
   // element-wise loops to scalable vector loops (-O1, FT_VEC)
   bool vectorize();
   bool vectorizeLoops();
+  void lowerVectors();
+  bool vectorizeSearches();
   bool hoistOuterVRed();
 
   struct Promo {

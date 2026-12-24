@@ -6,6 +6,7 @@
 // error: printf: a string takes %s or %p
 // error: printf: a pointer takes %p
 // error: printf: no conversion takes this argument's type
+// error: printf: no conversion takes this argument's type
 // error: printf: more conversions than arguments
 // error: printf: more arguments than conversions
 // error: printf: no length modifiers (h, l, ll, z), the arguments' types give their sizes
@@ -20,6 +21,7 @@ fn main() {
     i64 v;
     printf("%s\n", &v);
     printf("%d\n", true);
+    printf("%25d\n", true);
     printf("%d %d\n", 1);
     printf("%d\n", 1, 2);
     printf("%ld\n", 1);
