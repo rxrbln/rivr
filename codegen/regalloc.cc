@@ -285,86 +285,6 @@ struct RegallocScratch {
 };
 static thread_local RegallocScratch rsc;
 
-struct LoopExit {
-  u32 b, target;
-  bool atStart;
-};
-
-// an edge out of a loop to block to and the place of code on it, none on a critical one
-struct ExitEdge {
-  LoopExit at;
-  u32 to;
-  bool critical;
-};
-
-// the natural loops of f, their nesting and dedicated preheaders
-struct Loops {
-  const Vec<Vec<u32>>& body;  // the header first
-  const Preds& preds;
-  Vec<u64> in;      // body bits, W words per loop
-  Vec<i32> inner;   // by block: its innermost loop, -1 none
-  Vec<i32> parent;  // by loop: the loop around it, -1 none
-  Vec<i32> pre;     // by loop: its preheader, -1 none
-  Vec<Vec<ExitEdge>> exits;
-  u32 W = 0;
-  bool has(u32 l, u32 b) const { return in[l * W + b / 64] >> (b % 64) & 1; }
-  RIVR_NOINLINE Loops(MFunc& f, Target& T) : body(naturalLoops(f)), preds(blockPreds(f)) {
-    u32 nb = f.blocks.n;
-    W = (nb + 63) / 64;
-    in.assign(body.n * W, 0);
-    for (u32 l = 0; l < body.n; l++)
-      for (u32 b : body[l])
-        in[l * W + b / 64] |= 1ull << (b % 64);
-    inner.assign(nb, -1);
-    for (u32 l = 0; l < body.n; l++)
-      for (u32 b : body[l])
-        if (inner[b] < 0 || body[(u32)inner[b]].n > body[l].n)
-          inner[b] = (i32)l;
-    parent.resize(body.n);
-    pre.resize(body.n);
-    for (u32 l = 0; l < body.n; l++) {
-      u32 h = body[l][0];
-      parent[l] = -1;
-      for (u32 o = 0; o < body.n; o++)
-        if (o != l && has(o, h) && body[o].n > body[l].n && (parent[l] < 0 || body[o].n < body[(u32)parent[l]].n))
-          parent[l] = (i32)o;
-      // the only predecessor outside, ending in a jump to the header
-      i32 P = -1;
-      for (u32 q : preds[h])
-        if (!has(l, q))
-          P = P == -1 || P == (i32)q ? (i32)q : -2;
-      pre[l] = -1;
-      if (P >= 0 && f.blocks[(u32)P].succs.n == 1 && jumpAt(f, T, (u32)P, h) >= 0)
-        pre[l] = P;
-    }
-    exits.resize(body.n);
-    Vec<u32> entered;  // by block: the last loop whose exits all come together there, + 1
-    entered.assign(nb, 0);
-    for (u32 l = 0; l < body.n; l++)
-      for (u32 u : body[l])
-        for (u32 v : f.blocks[u].succs) {
-          if (has(l, v) || entered[v] == l + 1)
-            continue;
-          bool allIn = v != 0;
-          for (u32 p : preds[v])
-            allIn &= has(l, p);
-          if (allIn) {
-            entered[v] = l + 1;
-            exits[l].push(ExitEdge{{v, 0, true}, v, false});
-          } else
-            exits[l].push(ExitEdge{{u, v, false}, v, f.blocks[u].succs.n != 1 || jumpAt(f, T, u, v) < 0});
-        }
-  }
-  // the index of block p's jump to h, -1 if it ends otherwise
-  RIVR_NOINLINE static i32 jumpAt(MFunc& f, Target& T, u32 p, u32 h) {
-    Vec<MInst>& pi = f.blocks[p].insts;
-    i32 j = (i32)pi.n - 1;
-    while (j >= 0 && (pi[(u32)j].flags & MF_DBG))
-      j--;
-    return j >= 0 && pi[(u32)j].op != OP_TABLE && pi[(u32)j].op != OP_ASM && T.symKind(pi[(u32)j].op) == SYM_BLOCK && pi[(u32)j].sym == h ? j : -1;
-  }
-};
-
 // a spill load or store of vreg (or register) v of class c and slot s,
 // built on a placeholder register of the class; the final rewrite builds it again
 RIVR_NOINLINE void buildAccess(MInst& m, MFunc& f, Target& T, bool load, u32 v, u32 s, const MInst& at, u8 c) {
@@ -423,7 +343,7 @@ struct LoopTempSpec {
 };
 
 // Exit placement points for vreg x leaving loop l; false if any live-out exit is a critical edge.
-RIVR_NOINLINE bool findLoopExits(const Loops& L, const LiveSets& lv, u32 l, u32 x, Vec<LoopExit>& exits) {
+RIVR_NOINLINE bool findLoopExits(const LoopNest& L, const LiveSets& lv, u32 l, u32 x, Vec<LoopExit>& exits) {
   exits.clear();
   for (const ExitEdge& e : L.exits[l])
     if (lv.liveIn(e.to, x)) {
@@ -462,7 +382,7 @@ static RIVR_NOINLINE void insertAtExit(MFunc& f, Target& T, const LoopExit& ex, 
   if (ex.atStart)
     eb.insts.insert(0, access(f, T, load, v, s, firstRealRef(f, eb), c));
   else {
-    u32 jt = (u32)Loops::jumpAt(f, T, ex.b, ex.target);
+    u32 jt = (u32)jumpAt(f, T, ex.b, ex.target);
     eb.insts.insert(jt, access(f, T, load, v, s, eb.insts[jt], c));
   }
 }
@@ -473,7 +393,7 @@ static RIVR_NOINLINE void insertAtExit(MFunc& f, Target& T, const LoopExit& ex, 
 // around: values stored around loops, their registers free there
 void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const Vec<u8>& remat,
                      const Vec<i32>& rdefIdx, const Vec<MInst>& rematDefs,
-                     const Vec<i32>& slot, const Loops& L, const Vec<Vec<LoopTempSpec>>& at,
+                     const Vec<i32>& slot, const LoopNest& L, const Vec<Vec<LoopTempSpec>>& at,
                      const Vec<AroundLoop>& around) {
   const RegInfo& ri = T.ri;
   u32 nv = f.nvregs - VREG0;
@@ -717,7 +637,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
       sp.within[p.t - VREG0] = (i32)h;
       if (p.loadInPre) {
         Vec<MInst>& pi = f.blocks[P].insts;
-        u32 jt = (u32)Loops::jumpAt(f, T, P, h);
+        u32 jt = (u32)jumpAt(f, T, P, h);
         pi.insert(jt, load(p.t, VREG0 + x, pi[jt]));
       }
     }
@@ -2424,7 +2344,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   // Split spilled vregs at loop boundaries into loop temporaries, read-only and
   // read-write when exits are clean, and store values a loop does not name around
   // it where a temporary earns more there (Callahan and Koblenz, PLDI 1991)
-  Loops L(f, T);
+  const LoopNest& L = loopNest(f, T);
   Vec<Vec<LoopTempSpec>> at;
   Vec<Vec<u32>> defAt, useAt, defBlocks;
   at.resize(nv);
@@ -2433,7 +2353,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   defBlocks.resize(nv);
   Vec<u32> us, ds, cand, chain, accBlocks;
   u32 pos = 1;
-  for (u32 b = 0; b < nb && L.body.n; b++)
+  for (u32 b = 0; b < nb && L.n; b++)
     for (const MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG)
         continue;
@@ -2466,17 +2386,17 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
       cand.push(x);
   msort(cand, [&](u32 a, u32 b) { return weight[a] > weight[b]; });
   Vec<Vec<AroundLoop>> idle;  // by loop the values that cost less stored around it
-  idle.resize(L.body.n);
+  idle.resize(L.n);
   Vec<AroundLoop> around;
   Vec<u64> named;
   // per loop and register the weight of the values it holds in the loop or
   // at its preheader's jump (fixed uses and claimed ones: HUGE_VAL)
   Vec<double> held;
   Vec<u8> known, defd, callIn;
-  held.resize(L.body.n * NPHYS);
-  known.assign(L.body.n, 0);
-  defd.resize(L.body.n);
-  callIn.resize(L.body.n);
+  held.resize(L.n * NPHYS);
+  known.assign(L.n, 0);
+  defd.resize(L.n);
+  callIn.resize(L.n);
   auto add = [&](double* c, u32 r, double w) {
     c[r] += w;
     for (u32 a : ri.alias[r])
@@ -2609,7 +2529,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
         for (AroundLoop& a : idle[l])
           if (overlaps((u32)assign[a.y], (u32)r))
             around.push(std::move(a));
-        for (u32 o = 0; o < L.body.n; o++)
+        for (u32 o = 0; o < L.n; o++)
           if (L.pre[o] >= 0 && nested(l, o))
             add(heldIn(o), (u32)r, HUGE_VAL);
         LoopTempSpec& spec = at[x].add();

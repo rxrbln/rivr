@@ -38,7 +38,6 @@ struct LicmScratch {
   };
   Vec<u32> us, ds, touched;
   Vec<VReg> v;
-  Vec<u8> in;
   Vec<u64> live, inLoop;
   Vec<Vec<u32>> added;
   Vec<Pair<u32, u32>> cand;
@@ -57,7 +56,6 @@ struct LicmScratch {
         TRIM_VEC(ds),
         TRIM_VEC(touched),
         TRIM_VEC(v),
-        TRIM_VEC(in),
         TRIM_VEC(live),
         TRIM_VEC(inLoop),
         TRIM_VEC(cand),
@@ -97,7 +95,6 @@ struct Licm {
   bool clob = false, calls = false, markers = false;
   RegSet defd;
   Vec<VReg>& v;
-  Vec<u8>& in;
   Vec<u64>& live;
   Vec<u64>& inLoop;
   const LiveSets* lv = nullptr;  // before hoisting
@@ -105,7 +102,7 @@ struct Licm {
   Vec<Pair<u32, u32>>& cand;
 
   Licm(MFunc& fn, Target& t, LicmScratch& s)
-      : f(fn), T(t), sc(s), nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64), us(s.us), ds(s.ds), touched(s.touched), v(s.v), in(s.in),
+      : f(fn), T(t), sc(s), nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64), us(s.us), ds(s.ds), touched(s.touched), v(s.v),
         live(s.live), inLoop(s.inLoop), added(s.added), cand(s.cand) {}
 
   RIVR_NOINLINE void ops(const MInst& m) {
@@ -212,27 +209,19 @@ struct Licm {
     }
   }
 
-  // loop body (its blocks marked in in, the header first) to the preheader:
-  // the only predecessor outside, ending in a jump to the header
-  RIVR_NOINLINE void hoist(const Vec<u32>& loop) {
+  // loop l's body to its preheader, before the jump to the header
+  RIVR_NOINLINE void hoist(const LoopNest& L, u32 l) {
+    if (L.pre[l] < 0)
+      return;
     const Preds& preds = blockPreds(f);
     const DomTree& D = blockDominators(f);
     Vec<u32>& body = sc.body;
     body.clear();
-    for (u32 b : loop)
+    for (u32 b : L.body[l])
       body.push(b);
-    u32 h = body[0];
-    i32 P = -1, jt;
-    for (u32 p : preds[h])
-      if (!in[p])
-        P = P == -1 || P == (i32)p ? (i32)p : -2;
-    if (P < 0 || f.blocks[P].succs.n != 1)
-      return;
+    u32 h = body[0], P = (u32)L.pre[l];
+    i32 jt = jumpAt(f, T, P, h);
     Vec<MInst>& pi = f.blocks[P].insts;
-    for (jt = (i32)pi.n - 1; jt >= 0 && (pi[jt].flags & MF_DBG);)
-      jt--;
-    if (jt < 0 || pi[jt].op == OP_TABLE || pi[jt].op == OP_ASM || T.symKind(pi[jt].op) != SYM_BLOCK || pi[jt].sym != h)
-      return;
     msort(body, [&](u32 a, u32 b) { return D.place[a] < D.place[b]; });
     // the loop's definitions and reads, none between those of a chain;
     // candidates in the blocks each iteration runs (dominating the latches)
@@ -243,7 +232,7 @@ struct Licm {
     for (u32 b : body) {
       bool every = true;
       for (u32 p : preds[h])
-        every &= !in[p] || D.dominates(b, p);
+        every &= !L.has(l, p) || D.dominates(b, p);
       Vec<MInst>& is = f.blocks[b].insts;
       for (u32 k = 0; k < is.n; k++) {
         if (is[k].flags & MF_DBG)
@@ -373,8 +362,8 @@ struct Licm {
         moved.push(is[k]);
         for (u32 d : ds)
           if (v[d - VREG0].reads > v[d - VREG0].mreads)
-            for (u32 l : body)
-              addLive(l, d - VREG0);
+            for (u32 q : body)
+              addLive(q, d - VREG0);
       }
       is.resize(w);
     }
@@ -399,7 +388,7 @@ struct Licm {
     }
     // their readers: here, in the loop and where they are live (markers anywhere)
     for (u32 b = 0; b < f.blocks.n && merged; b++) {
-      bool read = markers || in[b] || b == (u32)P;
+      bool read = markers || L.has(l, b) || b == P;
       for (u32 k = 0; k < gone.n && !read; k++)
         read = liveIn(b, gone[k]);
       if (read)
@@ -689,7 +678,6 @@ struct Licm {
     const Vec<Vec<u32>>& loops = naturalLoops(f);
     if (!loops.n)
       return;
-    in.assign(nb, 0);
     v.assign(nv, VReg{});
     for (u32 x = 0; x < nv; x++)
       v[x].canon = x + VREG0;
@@ -713,13 +701,9 @@ struct Licm {
     for (u32 k = 0; k < loops.n; k++)
       order.push(k);
     msort(order, [&](u32 a, u32 b) { return loops[a].n < loops[b].n; });
-    for (u32 k : order) {
-      for (u32 b : loops[k])
-        in[b] = 1;
-      hoist(loops[k]);
-      for (u32 b : loops[k])
-        in[b] = 0;
-    }
+    const LoopNest& L = loopNest(f, T);
+    for (u32 k : order)
+      hoist(L, k);
   }
 };
 

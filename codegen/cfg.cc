@@ -34,6 +34,7 @@ static bool same(const Vec<Vec<u32>>& a, const Vec<Vec<u32>>& b) {
     eq = same(a[k], b[k]);
   return eq;
 }
+static bool same(const LoopNest& a, const LoopNest& b) { return same(a.in, b.in) && same(a.inner, b.inner) && same(a.pre, b.pre); }
 
 // the analysis kept in f.an, computed where it is not valid
 template <class T, class F>
@@ -197,6 +198,64 @@ const Vec<Vec<u32>>& naturalLoops(const MFunc& f) {
           if (mark[p] != h && D.has(p))
             work.push(p);
       }
+    }
+  });
+}
+
+i32 jumpAt(const MFunc& f, Target& T, u32 p, u32 h) {
+  const Vec<MInst>& pi = f.blocks[p].insts;
+  u32 j = pi.n;
+  while (j && (pi[j - 1].flags & MF_DBG))
+    j--;
+  return j && pi[j - 1].op != OP_TABLE && pi[j - 1].op != OP_ASM && T.symKind(pi[j - 1].op) == SYM_BLOCK && pi[j - 1].sym == h ? (i32)j - 1 : -1;
+}
+
+const LoopNest& loopNest(const MFunc& f, Target& T) {
+  return analysis(f, Analyses::NEST, f.an.nest, [&](LoopNest& L) {
+    const Vec<Vec<u32>>& body = naturalLoops(f);
+    const Preds& preds = blockPreds(f);
+    u32 nb = f.blocks.n;
+    L.body = body.p;
+    L.n = body.n;
+    L.W = (nb + 63) / 64;
+    L.in.assign(body.n * L.W, 0);
+    L.inner.assign(nb, -1);
+    for (u32 l = 0; l < body.n; l++)
+      for (u32 b : body[l]) {
+        L.in[l * L.W + b / 64] |= 1ull << (b % 64);
+        if (L.inner[b] < 0 || body[(u32)L.inner[b]].n > body[l].n)
+          L.inner[b] = (i32)l;
+      }
+    L.parent.assign(body.n, -1);
+    L.pre.assign(body.n, -1);
+    L.exits.clear();
+    L.exits.resize(body.n);
+    Vec<u32> entered;  // by block: the last loop whose exits all come together there, + 1
+    entered.assign(nb, 0);
+    for (u32 l = 0; l < body.n; l++) {
+      u32 h = body[l][0];
+      for (u32 o = 0; o < body.n; o++)
+        if (o != l && L.has(o, h) && body[o].n > body[l].n && (L.parent[l] < 0 || body[o].n < body[(u32)L.parent[l]].n))
+          L.parent[l] = (i32)o;
+      i32 P = -1;
+      for (u32 q : preds[h])
+        if (!L.has(l, q))
+          P = P == -1 || P == (i32)q ? (i32)q : -2;
+      if (P >= 0 && f.blocks[(u32)P].succs.n == 1 && jumpAt(f, T, (u32)P, h) >= 0)
+        L.pre[l] = P;
+      for (u32 u : body[l])
+        for (u32 v : f.blocks[u].succs) {
+          if (L.has(l, v) || entered[v] == l + 1)
+            continue;
+          bool allIn = v != 0;
+          for (u32 p : preds[v])
+            allIn &= L.has(l, p);
+          if (allIn) {
+            entered[v] = l + 1;
+            L.exits[l].push(ExitEdge{{v, 0, true}, v, false});
+          } else
+            L.exits[l].push(ExitEdge{{u, v, false}, v, f.blocks[u].succs.n != 1 || jumpAt(f, T, u, v) < 0});
+        }
     }
   });
 }

@@ -671,6 +671,19 @@ Working end to end on all targets:
   was solved 8,142 times for sqlite3.c, now 4,610, dominators from twelve
   places. Compiling sqlite3.c (x86-64 `-O2`): 12,651 to 12,156 million
   instructions (-3.9%), the code the same.
+  The loops' nesting, preheaders and exits joined it (`loopNest`): machine
+  LICM and the allocator had each their own, and the allocator built its
+  own again in every round. The i860's loop pipeliner and the x87
+  stackifier had private liveness fixpoints and use the shared one.
+  Definitions that nothing reads (`deadDefs`, address arithmetic folded
+  into its uses) go before machine LICM instead of after it, where they
+  invalidated the liveness it had solved. And spill code has a flag
+  (`MF_SPILL`, set by `Target::spillLoad` and `spillStore`): whether an
+  instruction is one was found by building the spill instruction of every
+  register class and comparing all fields, at 19 sites. Together 126
+  lines less, compiling the five C programs takes 1.1% fewer
+  instructions on x86-64, 1.9% on i386 and 0.6% on ppc; the code is the
+  same but for 40 bytes less on x86-64 and 436 on ppc.
 - Copies coalesced before the scan (`coalesceCopies`, from `-O1`; Chaitin
   et al., "Register allocation via coloring", Computer Languages 1981):
   vregs that a copy relates and whose live ranges (with their holes) do

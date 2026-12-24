@@ -52,6 +52,30 @@ struct LiveSets {
   void rename(const Vec<u32>& to);
 };
 
+struct LoopExit {
+  u32 b, target;
+  bool atStart;
+};
+
+// an edge out of a loop to block to and the place of code on it, none on a critical one
+struct ExitEdge {
+  LoopExit at;
+  u32 to;
+  bool critical;
+};
+
+// the natural loops' nesting, dedicated preheaders and exits
+struct LoopNest {
+  const Vec<u32>* body = nullptr;  // naturalLoops: by loop its blocks, the header first
+  u32 n = 0, W = 0;
+  Vec<u64> in;      // body bits, W words per loop
+  Vec<i32> inner;   // by block: its innermost loop, -1 none
+  Vec<i32> parent;  // by loop: the loop around it, -1 none
+  Vec<i32> pre;     // by loop: its preheader, the only block outside before the header and jumping to it, -1 none
+  Vec<Vec<ExitEdge>> exits;
+  bool has(u32 l, u32 b) const { return in[l * W + b / 64] >> (b % 64) & 1; }
+};
+
 // The analyses of a function, each computed where first asked for and kept
 // until its blocks (MFunc::cfgChanged) or, liveness, its instructions change
 // (MFunc::codeChanged). MFunc::verify computes a kept one again and compares.
@@ -60,13 +84,15 @@ struct Analyses {
                    DOMS = 2,
                    LOOPS = 4,
                    FREQS = 8,
-                   LIVE = 16 };
+                   LIVE = 16,
+                   NEST = 32 };
   u8 valid = 0;
   Preds preds;
   DomTree doms;
   Vec<Vec<u32>> loops;
   Freqs freqs;
   LiveSets live;
+  LoopNest nest;
 };
 
 const Preds& blockPreds(const MFunc& f);
@@ -77,6 +103,11 @@ const LiveSets& vregLiveness(const MFunc& f, Target& T);
 // natural loops: per header the blocks reaching a back edge to it (from a
 // block it dominates; Muchnick 1997, 7.4), the header first
 const Vec<Vec<u32>>& naturalLoops(const MFunc& f);
+
+const LoopNest& loopNest(const MFunc& f, Target& T);
+
+// the index of block p's jump to h, -1 if it ends otherwise
+i32 jumpAt(const MFunc& f, Target& T, u32 p, u32 h);
 
 // backward bitset liveness fixpoint over per-block gen/kill (W 64-bit words per block)
 void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& kill, Vec<u64>& liveIn, Vec<u64>* liveOut = nullptr);
