@@ -249,9 +249,7 @@ Working end to end on all targets:
   for the reload forwarding (a latch inheriting its single
   predecessor's registers) measured no gain there or in the suites.
   Loop splits weigh their loads and stores by the static block frequencies
-  instead of the loop depth. A relay (a value that mostly copies between
-  slots) stays in its slot unless its other uses weigh at least twice its
-  copies. A value that crosses exactly one call, which runs less often than
+  instead of the loop depth. A value that crosses exactly one call, which runs less often than
   the prologue's save and restore cost, is stored around that call rather
   than opening a callee-saved register (Lueh and Gross, "Call-cost directed
   register allocation", PLDI 1997); around any number of rare calls SQLite
@@ -559,7 +557,11 @@ Working end to end on all targets:
   x86-64, i386, `ppc`, AArch64 and RV64, and `.text`. An indexed address
   rebuilt at its less frequent uses, to keep a loop invariant in the
   register (75 lines): no executed instruction anywhere, code changed in
-  one i386 test program and a few bytes of SQLite.
+  one i386 test program and a few bytes of SQLite. The slot of a relay, a
+  value that mostly copies between slots, shared before the rewriting (75
+  lines): no executed instruction, `.text` of SQLite +0.06% (AArch64
+  +0.11%), zstd +0.06%; slot coalescing after the allocation joins such
+  slots too.
 - One analysis of the spill code (`codegen/spill.cc`): the partition of
   slots and registers that hold the same value (`Values`, met over the
   predecessors) removes redundant reloads and stores, liveness the dead
