@@ -53,7 +53,7 @@ expect_ir() {
 		! grep -qF -- "$w" $2 || { echo "  present: $w"; return 1; }
 	done || return 1
 	sed -n "s,^// $k-next: *,,p" $1 | while IFS= read -r w; do
-		awk -v a="${w%% | *}" -v b="${w##* | }" 'p && index($0, b) { f = 1 } { p = index($0, a) } END { exit !f }' $2 ||
+		awk -v a="${w%%" | "*}" -v b="${w##*" | "}" 'p && index($0, b) { f = 1 } { p = index($0, a) } END { exit !f }' $2 ||
 			{ echo "  not in sequence: $w"; return 1; }
 	done || return 1
 	sed -n "s,^// $k-count: *,,p" $1 | while read -r c w; do

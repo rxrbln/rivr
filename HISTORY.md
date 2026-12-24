@@ -3518,6 +3518,19 @@ Working end to end on all targets:
     minimum of x and -x, -29% instructions) go this way. Unsigned compares
     stay with the vectorizer: their form follows from the operands' ranges,
     which the expansion does not know.
+  - Loops that only copy structures of 16-byte vectors stay with the
+    straight-line vectorizer on AVX2 and AVX-512 too: the test for them
+    (`copiesVectors`) compared with the unit's width, not that
+    vectorizer's 16 bytes, and zstd's wildcopy became permuted groups of
+    fields (42 instructions per 64 bytes against 8). zstd's `.text`
+    -12.5% at `+avx2` and -7.0% at `+avx512`, `zstd -d` -1.6% and -2.0%
+    instructions, the other programs the same (`tests/opt/structcopy.rv`).
+    Straight-line vectors of the unit's width, prototyped: `.text` -0.1%
+    at best, instructions within 0.02%, not taken. Its groups of loop phis
+    (`SLP::runLoopPhis`) fire in none of the five C programs but carry
+    ChaCha's state in four vectors: x86-64 instructions -28% at `+ssse3`,
+    -43% at `+avx2`, -56% at `+avx512`, the library's portable block on
+    POWER8 -42% (`tests/opt/phislp.rv`).
   - The straight-line vectorizer's groups are as wide as its vectors hold
     lanes (16 bytes over the element size), a configuration is a scalar and
     a lane type. Tried and left out: groups of 8 and 16 bit elements, which

@@ -6,7 +6,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // ir-target: x86-64
 // ir-only: nest
-// asm-next: call	grow | lea	r15 <- rax, r15, 1
+// asm-next: call	grow | lea	r14 <- rax, r14, 1
 // asm: add.mr	rsp, rsi, 16
 
 [8]u64 store;
