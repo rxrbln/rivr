@@ -9254,8 +9254,6 @@ void Opt::finish(u32 level) {
   }
   if (level >= 2) {
     preheaders();
-    if (PASS(hoistInvariants))
-      follow(CLEAN);
     if (PASS(reduceIVs))
       follow(TIDY);
     if (M.features & FT_CLOOP) {

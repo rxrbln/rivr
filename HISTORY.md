@@ -878,6 +878,11 @@ Working end to end on all targets:
   `boundedIncrements`, `mergeConditions` and `narrowLoads`. `sqlite3.c`
   compiles with 1.85% fewer instructions to the same text; PCRE2 on x86-64
   runs 0.7% fewer.
+- `finish()` hoisted invariants before and after the passes of the
+  induction variables; the first call is gone. `sqlite3.c` compiles with
+  0.5% fewer instructions; `.text` and instructions of the C programs stay
+  within 0.3%, coremark runs 0.9 to 1.4% fewer instructions on arm64, ppc
+  and rv64, adler32 0.8% more on rv64 and 2.2% on ppc.
 - `dominates()` ends with an error under `--verify-ir` where the dominator
   tree is not that of the current flow graph. It found stale queries after
   unrolled loops and split edges (`unrollLoops`, `peelShort`, preheaders,
@@ -3097,6 +3102,11 @@ Working end to end on all targets:
   registers: each compares again into them (AVX-512 `k2` and `kortest`,
   SVE `cmpne`/`cmpeq` into `p1` and `b.none`, RVV `vmsne`/`vmseq` into
   `v0` and `vcpop.m`).
+  Searches for a terminator without a bound (`strlen`, `strcmp`) keep their
+  vectors at `-O2`: only at `-O3` they would save 2.0% of SQLite's `.text`
+  and 0.07% of its instructions, but `strlen` of 1000 bytes takes 57
+  cycles with them and 1115 without (100 bytes 29 : 102, 16 bytes 29 : 18,
+  a byte stored just before included; Ryzen, SSE2).
   `tests/vsearch.rv` places strings right before a page without access.
   On 1000-byte strings `strlen` and `strcmp` run 7.3 times (SSE2),
   13.4 times (AVX2) and 17.3 times (AVX-512) faster than the scalar loops; on a Cortex-A720
