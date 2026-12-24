@@ -1,0 +1,76 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// flags: -O0
+// modes: jit
+// p = p ^ p of a spilled p, read right after it
+import std;
+
+[16]u32 a;
+
+fn u32 f(u32 p0, u32 q, bool w) {
+    u32 p = p0;
+    u32 b0 = a[0], b1 = a[1], b2 = a[2], b3 = a[3];
+    u32 b4 = a[4], b5 = a[5], b6 = a[6], b7 = a[7];
+    u32 b8 = a[8], b9 = a[9], b10 = a[10], b11 = a[11];
+    u32 b12 = a[12], b13 = a[13], b14 = a[14], b15 = a[15];
+    p ^= (if (w || countof(a) == 16) p else p & 0x79750b);
+    u32 u = p ^ 21;
+    b0 += b1 ^ b15;
+    b1 += b2 ^ b0;
+    b2 += b3 ^ b1;
+    b3 += b4 ^ b2;
+    b4 += b5 ^ b3;
+    b5 += b6 ^ b4;
+    b6 += b7 ^ b5;
+    b7 += b8 ^ b6;
+    b8 += b9 ^ b7;
+    b9 += b10 ^ b8;
+    b10 += b11 ^ b9;
+    b11 += b12 ^ b10;
+    b12 += b13 ^ b11;
+    b13 += b14 ^ b12;
+    b14 += b15 ^ b13;
+    b15 += b0 ^ b14;
+    b0 += b1 ^ b15;
+    b1 += b2 ^ b0;
+    b2 += b3 ^ b1;
+    b3 += b4 ^ b2;
+    b4 += b5 ^ b3;
+    b5 += b6 ^ b4;
+    b6 += b7 ^ b5;
+    b7 += b8 ^ b6;
+    b8 += b9 ^ b7;
+    b9 += b10 ^ b8;
+    b10 += b11 ^ b9;
+    b11 += b12 ^ b10;
+    b12 += b13 ^ b11;
+    b13 += b14 ^ b12;
+    b14 += b15 ^ b13;
+    b15 += b0 ^ b14;
+    printf("%u\n", b0);
+    u = u * 31 + p;
+    u = u * 31 + b0;
+    u = u * 31 + b1;
+    u = u * 31 + b2;
+    u = u * 31 + b3;
+    u = u * 31 + b4;
+    u = u * 31 + b5;
+    u = u * 31 + b6;
+    u = u * 31 + b7;
+    u = u * 31 + b8;
+    u = u * 31 + b9;
+    u = u * 31 + b10;
+    u = u * 31 + b11;
+    u = u * 31 + b12;
+    u = u * 31 + b13;
+    u = u * 31 + b14;
+    u = u * 31 + b15;
+    u + q
+}
+
+fn isize main() {
+    for (isize i = 0; i < countof(a); i += 1)
+        a[i] = i as u32 * 77;
+    printf("%u\n", f(539, 77, false));
+    0
+}

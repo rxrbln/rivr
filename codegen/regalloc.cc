@@ -314,8 +314,11 @@ RIVR_NOINLINE void emitAccess(Vec<MInst>& out, MFunc& f, Target& T, bool load, u
 template <class Slot, class InArg>
 void foldUse(const MFunc& f, Target& T, MInst& m, Slot slot, InArg inArg) {
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) {
-    u32 r = m.r[j];
-    i32 s = slot(r);
+    u32 r = m.r[j], n = 0;
+    // x = x op x in its slot would leave the temporary of the other use stale
+    for (u32 q = m.nd; q < (u32)m.nd + m.nu; q++)
+      n += m.r[q] == r;
+    i32 s = n > 1 && m.nd && m.r[0] == r ? -1 : slot(r);
     if (s >= 0 && T.foldSpill(f, m, j, (u32)s))
       return;
     i64 off = inArg(r);
