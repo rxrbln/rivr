@@ -1976,7 +1976,7 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
     tag(DT_PLTREL, rel ? DT_REL : DT_RELA);
     tag(DT_JMPREL, base + jmpRelOff);
   } else if (T.dynGp) {
-    tag(DT_PLTGOT, L.textVA);
+    tag(DT_PLTGOT, layoutAddr(o, L, LS_GP));
   }
   for (bool fini : {false, true}) {
     i32 g = fini ? o.finiArray : o.initArray;

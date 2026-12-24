@@ -96,7 +96,7 @@ IA64::IA64(bool krnl) : krnl(krnl) {
   funcDesc = true;
   elfFptrWord = 0x47;  // R_IA64_FPTR64LSB
   // shared objects: R_IA64_REL64LSB; the loader's descriptors take gp from
-  // DT_PLTGOT, the start of the text as in the code (LS_GP)
+  // DT_PLTGOT, LS_GP as in the code
   elfRelative = 0x6f;
   dynGp = true;
   gpSym = "__gp";
@@ -738,11 +738,13 @@ struct IaEmitter : Emitter {
   IA64& T;
   bool gpRel22 = false;
   IaEmitter(MFunc& fn, Obj& ob, IA64& t) : Emitter(fn, ob), T(t) {
-    u64 bytes = T.object ? 0 : ob.text.n;
+    // an image's gp is the start of its data: the text, whose size is not known yet, is not between
+    ob.nearGp = !T.object;
+    u64 bytes = 0;
     if (ob.ir)
       for (const Global& g : ob.ir->globals)
         if (!T.object || g.sect != Global::RODATA)
-          bytes += g.size;
+          bytes += std::max(g.size, (u64)g.data.n) + g.align;  // of literals only the data is set
     gpRel22 = (!T.object || !T.pic) && bytes < (1ull << 20);
   }
   RIVR_NOINLINE bool useGpRel22(u32 sym) const {
@@ -1493,7 +1495,7 @@ struct IaEmitter : Emitter {
       if (d != a)
         fmov(d, a);
       break;
-    // gp-relative addl when the image fits in +-2 MiB; else movl (pic: S - gp + gp)
+    // gp-relative addl when the globals fit in +-2 MiB; else movl (pic: S - gp + gp)
     case P_LA:
       if (useGpRel22(m.sym) && !(m.flags & MF_HERE)) {
         Ins& a = add(U_A, addl(d, 0, GP));
@@ -5318,7 +5320,7 @@ void IA64::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     bundle(o.text, 0x01, allocOp(R2, 2, 0), adds(33, 16, SP), adds(SP, -16, SP));
   else
     bundle(o.text, 0x01, allocOp(R2, 1, 0), adds(SP, -16, SP), NOP[U_I]);
-  // gp for gp-relative globals and pic: movl gp = __gp (or start of text)
+  // gp for gp-relative globals and pic: movl gp = __gp (in images the start of the data)
   {
     u64 x, l;
     movl(x, l, GP, 0);
@@ -5383,14 +5385,14 @@ void IA64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   if ((r.kind & 15) == REL_IMM64 || (r.kind & 15) == REL_GPREL64) {
     u64 x, l;
     u32 d = (u32)(getSlot(p, 2) >> 6) & 127;
-    movl(x, l, d, (r.kind & 15) == REL_GPREL64 ? S - (P - r.off) : S);
+    movl(x, l, d, (r.kind & 15) == REL_GPREL64 ? S - o.gpVA : S);
     setSlot(p, 1, l);
     setSlot(p, 2, x | (getSlot(p, 2) & 63));
     return;
   }
   if ((r.kind & 15) == REL_GPREL22) {
     u32 k = r.kind >> 4;
-    i64 diff = (i64)(S - (P - r.off));
+    i64 diff = (i64)(S - o.gpVA);
     if (!fits22(diff))
       fatal("gprel22 relocation out of range");
     u64 s = getSlot(p, k);
