@@ -15,96 +15,91 @@ static inline void trimVec(Vec<T>& v, u32 maxBytes = 16384) {
     v.reset();
 }
 
-void blockPreds(const MFunc& f, Vec<Vec<u32>>& preds) {
-  preds.clear();
-  preds.resize(f.blocks.n);
-  for (u32 b = 0; b < f.blocks.n; b++)
-    for (u32 s : f.blocks[b].succs)
-      preds[s].push(b);
+template <class T>
+static bool same(const Vec<T>& a, const Vec<T>& b) {
+  bool eq = a.n == b.n;
+  for (u32 k = 0; k < a.n && eq; k++)
+    eq = a[k] == b[k];
+  return eq;
+}
+static bool same(const Preds& a, const Preds& b) { return same(a.off, b.off) && same(a.data, b.data); }
+static bool same(const DomTree& a, const DomTree& b) { return same(a.idom, b.idom) && same(a.rpo, b.rpo); }
+static bool same(const Freqs& a, const Freqs& b) { return same(a.depth, b.depth) && same(a.freq, b.freq); }
+static bool same(const LiveSets& a, const LiveSets& b) {
+  return same(a.inOff, b.inOff) && same(a.in, b.in) && same(a.outOff, b.outOff) && same(a.out, b.out);
+}
+static bool same(const Vec<Vec<u32>>& a, const Vec<Vec<u32>>& b) {
+  bool eq = a.n == b.n;
+  for (u32 k = 0; k < a.n && eq; k++)
+    eq = same(a[k], b[k]);
+  return eq;
+}
+
+// the analysis kept in f.an, computed where it is not valid
+template <class T, class F>
+static const T& analysis(const MFunc& f, Analyses::Part part, T& kept, F&& compute) {
+  if (!(f.an.valid & part)) {
+    compute(kept);
+    f.an.valid |= part;
+  } else if (f.verify) {
+    T now;
+    compute(now);
+    if (!same(now, kept))
+      fatal("verify-mir: stale analysis %u of function %s", part, S(f.name));
+  }
+  return kept;
+}
+
+const Preds& blockPreds(const MFunc& f) {
+  return analysis(f, Analyses::PREDS, f.an.preds, [&](Preds& P) {
+    u32 nb = f.blocks.n;
+    // off[s + 1]: where the next predecessor of block s goes, in the end s's end
+    P.off.assign(nb + 2, 0);
+    for (const MBlock& b : f.blocks)
+      for (u32 s : b.succs)
+        P.off[s + 2]++;
+    for (u32 b = 0; b < nb; b++)
+      P.off[b + 2] += P.off[b + 1];
+    P.data.resize(P.off[nb + 1]);
+    P.off.resize(nb + 1);
+    for (u32 b = 0; b < nb; b++)
+      for (u32 s : f.blocks[b].succs)
+        P.data[P.off[s + 1]++] = b;
+  });
 }
 
 // A landing pad is entered out of the middle of a block it covers, whose
 // predecessors get the edge: what the block defines does not reach the pad.
-void blockDominators(const MFunc& f, Vec<i32>& idom, Vec<i32>* place) {
-  u32 n = f.blocks.n;
-  if (place)
-    place->assign(n, -1);
-  idom.clear();
-  if (!n)
-    return;
-  auto next = [&](u32 v, u32 k) {
-    const Vec<u32>& ss = f.blocks[v].succs;
-    if (k >= ss.n * 2)
-      return GRAPH_END;
-    i32 s = (i32)ss[k / 2];
-    if (v && s == f.blocks[v].ehPad)
-      return GRAPH_SKIP;
-    s = k & 1 ? f.blocks[s].ehPad : s;
-    return s < 0 ? GRAPH_SKIP : (u32)s;
-  };
-  graphDominators(n, 0, next, [](u32) { return false; }, idom);
-  for (u32 k = 0; place && k < domScratch.post.n; k++)
-    (*place)[domScratch.post[k]] = (i32)(domScratch.post.n - 1 - k);
-  domScratch.trim();
-}
-
-bool blockDominates(const Vec<i32>& idom, u32 a, u32 b) {
-  if (idom[b] < 0)
-    return false;
-  for (;;) {
-    if (a == b)
-      return true;
-    if (!b)
-      return false;
-    b = (u32)idom[b];
-  }
-}
-
-template <class ForPreds>
-static void collectNaturalLoops(u32 nb, const Vec<i32>& idom, const Vec<u32>& domIn, const Vec<u32>& domOut,
-                                Vec<Vec<u32>>& loops, ForPreds&& forPreds) {
-  static Vec<u32> mark, work;
-  mark.assign(nb, nb);
-  work.clear();
-  for (u32 h = 0; h < nb; h++) {
-    forPreds(h, [&](u32 p) {
-      if (blockDominates(domIn, domOut, h, p))
-        work.push(p);
-    });
-    if (!work.n)
-      continue;
-    Vec<u32>& body = loops.add();
-    body.push(h);
-    mark[h] = h;
-    while (work.n) {
-      u32 b = work.back();
-      work.pop();
-      if (mark[b] == h)
-        continue;
-      mark[b] = h;
-      body.push(b);
-      forPreds(b, [&](u32 p) {
-        if (mark[p] != h && idom[p] >= 0)
-          work.push(p);
-      });
+const DomTree& blockDominators(const MFunc& f) {
+  return analysis(f, Analyses::DOMS, f.an.doms, [&](DomTree& D) {
+    u32 n = f.blocks.n;
+    D.place.assign(n, -1);
+    D.rpo.clear();
+    D.idom.clear();
+    if (!n)
+      return;
+    auto next = [&](u32 v, u32 k) {
+      const Vec<u32>& ss = f.blocks[v].succs;
+      if (k >= ss.n * 2)
+        return GRAPH_END;
+      i32 s = (i32)ss[k / 2];
+      if (v && s == f.blocks[v].ehPad)
+        return GRAPH_SKIP;
+      s = k & 1 ? f.blocks[s].ehPad : s;
+      return s < 0 ? GRAPH_SKIP : (u32)s;
+    };
+    graphDominators(n, 0, next, [](u32) { return false; }, D.idom);
+    for (u32 k = domScratch.post.n; k-- > 0;) {
+      D.place[domScratch.post[k]] = (i32)D.rpo.n;
+      D.rpo.push(domScratch.post[k]);
     }
-  }
-  trimVec(mark);
-  trimVec(work);
-}
-
-void naturalLoops(const Vec<i32>& idom, const Vec<Vec<u32>>& preds, Vec<Vec<u32>>& loops) {
-  static Vec<u32> domIn, domOut;
-  graphIntervals(idom, 0, domIn, domOut);
-  collectNaturalLoops(preds.n, idom, domIn, domOut, loops, [&](u32 b, auto&& fn) {
-    for (u32 p : preds[b])
-      fn(p);
+    domScratch.trim();
+    graphIntervals(D.idom, 0, D.in, D.out);
   });
-  trimVec(domIn);
-  trimVec(domOut);
 }
 
-bool hasBackEdge(const MFunc& f) {
+// fast DFS cycle check: false guarantees no natural loops
+static bool hasBackEdge(const MFunc& f) {
   u32 nb = f.blocks.n;
   if (!nb)
     return false;
@@ -172,58 +167,41 @@ void SchedInfo::reset() {
   defCls.clear();
 }
 
-static RIVR_NOINLINE void buildPredCSR(const MFunc& f, Vec<u32>& predOff, Vec<u32>& predData, Vec<u32>& fill) {
-  u32 nb = f.blocks.n;
-  predOff.assign(nb + 1, 0);
-  for (u32 b = 0; b < nb; b++)
-    for (u32 s : f.blocks[b].succs)
-      predOff[s + 1]++;
-  for (u32 b = 0; b < nb; b++)
-    predOff[b + 1] += predOff[b];
-  predData.resize(predOff[nb]);
-  fill.resize(nb);
-  if (nb)
-    memcpy(fill.p, predOff.p, (size_t)nb * sizeof(u32));
-  for (u32 b = 0; b < nb; b++)
-    for (u32 s : f.blocks[b].succs)
-      predData[fill[s]++] = b;
+const Vec<Vec<u32>>& naturalLoops(const MFunc& f) {
+  return analysis(f, Analyses::LOOPS, f.an.loops, [&](Vec<Vec<u32>>& loops) {
+    loops.clear();
+    if (!hasBackEdge(f))
+      return;
+    const Preds& preds = blockPreds(f);
+    const DomTree& D = blockDominators(f);
+    u32 nb = f.blocks.n;
+    Vec<u32> mark, work;
+    mark.assign(nb, nb);
+    for (u32 h = 0; h < nb; h++) {
+      for (u32 p : preds[h])
+        if (D.dominates(h, p))
+          work.push(p);
+      if (!work.n)
+        continue;
+      Vec<u32>& body = loops.add();
+      body.push(h);
+      mark[h] = h;
+      while (work.n) {
+        u32 b = work.back();
+        work.pop();
+        if (mark[b] == h)
+          continue;
+        mark[b] = h;
+        body.push(b);
+        for (u32 p : preds[b])
+          if (mark[p] != h && D.has(p))
+            work.push(p);
+      }
+    }
+  });
 }
 
-void naturalLoops(const MFunc& f, const Vec<i32>& idom, Vec<Vec<u32>>& loops,
-                  const Vec<u32>* domInIn, const Vec<u32>* domOutIn) {
-  u32 nb = f.blocks.n;
-  if (!nb)
-    return;
-  static Vec<u32> domInBuf, domOutBuf, predOff, predData, fill;
-  if (!domInIn || !domOutIn) {
-    graphIntervals(idom, 0, domInBuf, domOutBuf);
-    domInIn = &domInBuf;
-    domOutIn = &domOutBuf;
-  }
-  const Vec<u32>&domIn = *domInIn, &domOut = *domOutIn;
-  bool any = false;
-  for (u32 p = 0; p < nb && !any; p++)
-    if (idom[p] >= 0)
-      for (u32 h : f.blocks[p].succs)
-        if (blockDominates(domIn, domOut, h, p)) {
-          any = true;
-          break;
-        }
-  if (any) {
-    buildPredCSR(f, predOff, predData, fill);
-    collectNaturalLoops(nb, idom, domIn, domOut, loops, [&](u32 b, auto&& fn) {
-      for (u32 k = predOff[b]; k < predOff[b + 1]; k++)
-        fn(predData[k]);
-    });
-    trimVec(predOff);
-    trimVec(predData);
-    trimVec(fill);
-  }
-  trimVec(domInBuf);
-  trimVec(domOutBuf);
-}
-
-void loopDepth(const MFunc& f, Vec<u32>& depth) {
+static void loopDepth(const MFunc& f, Vec<u32>& depth) {
   u32 nb = f.blocks.n;
   depth.assign(nb, 0);
   if (!nb)
@@ -266,8 +244,8 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
     trimVec(tail);
     return;
   }
-  static Vec<u32> predOff, predData, fill, mark, work;
-  buildPredCSR(f, predOff, predData, fill);
+  static Vec<u32> mark, work;
+  const Preds& preds = blockPreds(f);
   // the loop of header h: blocks reaching a tail backwards without passing h
   mark.assign(nb, NONE);
   for (u32 h = 0; h < nb; h++) {
@@ -285,11 +263,9 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
         continue;
       mark[b] = h;
       depth[b]++;
-      for (u32 k = predOff[b]; k < predOff[b + 1]; k++) {
-        u32 p = predData[k];
+      for (u32 p : preds[b])
         if (mark[p] != h)
           work.push(p);
-      }
     }
   }
   trimVec(state);
@@ -297,11 +273,38 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
   trimVec(head);
   trimVec(next);
   trimVec(tail);
-  trimVec(predOff);
-  trimVec(predData);
-  trimVec(fill);
   trimVec(mark);
   trimVec(work);
+}
+
+const Freqs& blockFreqs(const MFunc& f) {
+  return analysis(f, Analyses::FREQS, f.an.freqs, [&](Freqs& F) {
+    loopDepth(f, F.depth);
+    auto pow8 = [](u32 d) {
+      double q = 1;
+      for (u32 k = 0; k < d && k < 8; k++)
+        q *= 8;
+      return q;
+    };
+    u32 nb = f.blocks.n;
+    F.freq.assign(nb, 0);
+    for (u32 b = 0; b < nb; b++) {
+      const MBlock& mb = f.blocks[b];
+      if (mb.weight.n == mb.succs.n)
+        for (double w : mb.weight)
+          F.freq[b] += w;
+    }
+    for (u32 b = 0; b < nb; b++) {
+      const MBlock& mb = f.blocks[b];
+      if (mb.weight.n == mb.succs.n)
+        for (u32 k = 0; k < mb.succs.n; k++)
+          if (!f.blocks[mb.succs[k]].weight.n)
+            F.freq[mb.succs[k]] += mb.weight[k];
+    }
+    for (u32 b = 0; b < nb; b++)
+      if (F.freq[b] <= 0)
+        F.freq[b] = pow8(F.depth[b]);
+  });
 }
 
 void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& kill, Vec<u64>& liveIn, Vec<u64>* liveOut) {
@@ -313,8 +316,7 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
   }
   if (!W || !nb)
     return;
-  static Vec<u32> predOff, predData, fill;
-  buildPredCSR(f, predOff, predData, fill);
+  const Preds& preds = blockPreds(f);
   u32 dw = (nb + 63) / 64;
   static Vec<u64> dirty;
   dirty.assign(dw, ~0ull);
@@ -416,17 +418,13 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
         }
       }
       if (changed)
-        for (u32 e = predOff[b], ee = predOff[b + 1]; e < ee; e++) {
-          u32 p = predData[e];
+        for (u32 p : preds[b]) {
           dirty[p >> 6] |= 1ull << (p & 63);
           if (p >= b)
             any = true;
         }
     }
   }
-  trimVec(predOff);
-  trimVec(predData);
-  trimVec(fill);
   trimVec(dirty);
 }
 
@@ -434,6 +432,33 @@ bool LiveSets::liveIn(u32 b, u32 x) const {
   const u32 *lo = in.p + inOff[b], *hi = in.p + inOff[b + 1];
   const u32* it = std::lower_bound(lo, hi, x);
   return it != hi && *it == x;
+}
+
+void LiveSets::rename(const Vec<u32>& to) {
+  Vec<u32> seen;
+  seen.assign(to.n, 0);
+  u32 stamp = 0;
+  for (Vec<u32>* v : {&in, &out}) {
+    Vec<u32>& off = v == &in ? inOff : outOff;
+    u32 w = 0;
+    for (u32 b = 0, k = 0; b + 1 < off.n; b++) {
+      u32 from = w;
+      bool sorted = true;
+      stamp++;
+      for (; k < off[b + 1]; k++) {
+        u32 x = to[(*v)[k]];
+        if (seen[x] == stamp)
+          continue;
+        seen[x] = stamp;
+        sorted &= w == from || (*v)[w - 1] < x;
+        (*v)[w++] = x;
+      }
+      if (!sorted)
+        std::sort(v->p + from, v->p + w);
+      off[b + 1] = w;
+    }
+    v->resize(w);
+  }
 }
 
 // (block, vreg) pairs generated vreg by vreg into per-block lists, ascending
@@ -473,7 +498,7 @@ static void transpose(u32 nb, Vec<u32>& listOff, Vec<u32>& list, Vec<u32>& off, 
 // one vreg at a time (Appel, "Modern Compiler Implementation", 10.1;
 // Brandner et al. 2011): backward from the blocks that read it before any
 // write to it, through predecessors until blocks that write it
-void vregLiveness(MFunc& f, Target& T, LiveSets& L) {
+static void solveVregs(const MFunc& f, Target& T, LiveSets& L) {
   u32 nb = f.blocks.n, nv = f.nvregs - VREG0;
   // upward exposed uses and definitions as (vreg, block), counted by vreg
   static Vec<u32> genAt, defAt, genOff, genBlk, defOff, defBlk;
@@ -484,7 +509,7 @@ void vregLiveness(MFunc& f, Target& T, LiveSets& L) {
   defPairs.clear();
   Vec<u32> uses, defs;
   for (u32 b = 0; b < nb; b++)
-    for (MInst& m : f.blocks[b].insts) {
+    for (const MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG)
         continue;
       InstOpsView ops = instOperandsView(T, f, m, uses, defs);
@@ -505,8 +530,8 @@ void vregLiveness(MFunc& f, Target& T, LiveSets& L) {
     }
   pairsToCSR(nv, genPairs, genOff, genBlk);
   pairsToCSR(nv, defPairs, defOff, defBlk);
-  static Vec<u32> predOff, predData, fill, inMark, outMark, defMark, work;
-  buildPredCSR(f, predOff, predData, fill);
+  static Vec<u32> inMark, outMark, defMark, work;
+  const Preds& preds = blockPreds(f);
   inMark.assign(nb, 0);
   outMark.assign(nb, 0);
   defMark.assign(nb, 0);
@@ -527,8 +552,7 @@ void vregLiveness(MFunc& f, Target& T, LiveSets& L) {
       u32 b = work.back();
       work.pop();
       ins.push(b);
-      for (u32 e = predOff[b]; e < predOff[b + 1]; e++) {
-        u32 p = predData[e];
+      for (u32 p : preds[b]) {
         if (outMark[p] != stamp) {
           outMark[p] = stamp;
           outs.push(p);
@@ -542,28 +566,25 @@ void vregLiveness(MFunc& f, Target& T, LiveSets& L) {
   }
   transpose(nb, insOff, ins, L.inOff, L.in);
   transpose(nb, outsOff, outs, L.outOff, L.out);
-  for (Vec<u32>* v : {&genAt, &defAt, &genOff, &genBlk, &defOff, &defBlk, &predOff, &predData, &fill, &inMark, &outMark,
-                      &defMark, &work})
+  for (Vec<u32>* v : {&genAt, &defAt, &genOff, &genBlk, &defOff, &defBlk, &inMark, &outMark, &defMark, &work})
     trimVec(*v);
   trimVec(genPairs);
   trimVec(defPairs);
 }
 
-u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need, const Vec<u32>* domIn, const Vec<u32>* domOut) {
+const LiveSets& vregLiveness(const MFunc& f, Target& T) {
+  return analysis(f, Analyses::LIVE, f.an.live, [&](LiveSets& L) { solveVregs(f, T, L); });
+}
+
+u32 savePoint(const MFunc& f, const Vec<u8>& need) {
+  const DomTree& D = blockDominators(f);
+  const Vec<i32>& idom = D.idom;
   u32 n = f.blocks.n;
   i32 s = -1;
   for (u32 b = 0; b < n; b++) {
     if (!need[b] || idom[b] < 0)
       continue;
-    if (s < 0) {
-      s = (i32)b;
-      continue;
-    }
-    // the nearest common dominator of s and b
-    u32 x = (u32)s;
-    while (domIn ? !blockDominates(*domIn, *domOut, x, b) : !blockDominates(idom, x, b))
-      x = (u32)idom[x];
-    s = (i32)x;
+    s = s < 0 ? (i32)b : (i32)D.common((u32)s, b);
   }
   // up the dominators to one whose region is closed: everything it
   // reaches it dominates, and it reaches not itself (no loop)
@@ -708,13 +729,12 @@ struct Regions {
   MFunc& f;
   Target& T;
   u32 nb;
-  i32 jb = -1;  // a block that ends in a jump, to copy
-  Vec<Vec<u32>> preds;
+  i32 jb = -1;         // a block that ends in a jump, to copy
+  const Preds& preds;  // before splitEdge
   Vec<u8> reach, up, down, fed;
   Vec<u32> work, in, out;
 
-  Regions(MFunc& f, Target& T) : f(f), T(T), nb(f.blocks.n) {
-    blockPreds(f, preds);
+  Regions(MFunc& f, Target& T) : f(f), T(T), nb(f.blocks.n), preds(blockPreds(f)) {
     flood(reach, nullptr, true);
     reach[0] = 1;
     for (u32 b = 0; b < nb && jb < 0; b++)
@@ -729,14 +749,21 @@ struct Regions {
     while (work.n) {
       u32 b = work.back();
       work.pop();
-      for (u32 s : fwd ? f.blocks[b].succs : preds[b])
+      auto visit = [&](u32 s) {
         if (!seen[s]) {
           seen[s] = 1;
           work.push(s);
         }
+      };
+      if (fwd)
+        for (u32 s : f.blocks[b].succs)
+          visit(s);
+      else
+        for (u32 p : preds[b])
+          visit(p);
     }
   }
-  bool any(const Vec<u8>& act, const Vec<u32>& bs) const {
+  bool any(const Vec<u8>& act, const Preds::List& bs) const {
     for (u32 b : bs)
       if (act[b])
         return true;
@@ -837,13 +864,7 @@ struct Regions {
     }
     return false;
   }
-  Vec<double> bfreq;
   Vec<Edge> have;  // the edges that get a block anyway
-  void freqs() {
-    Vec<u32> depth;
-    loopDepth(f, depth);
-    blockFreqs(f, depth, bfreq);
-  }
   bool has(const Edge& e) const {
     for (const Edge& s : have)
       if (s.from == e.from && s.to == e.to)
@@ -854,6 +875,7 @@ struct Regions {
   // (a return restores); an edge to split runs a jump as well, as JUMP of them
   double cost(const Vec<u8>& act, const Vec<u8>& enter, const Vec<u8>& leave, const Vec<Edge>& split) const {
     const double JUMP = 2;
+    const Vec<double>& bfreq = blockFreqs(f).freq;
     double c = 0;
     for (u32 b = 0; b < nb; b++)
       if (act[b] && reach[b])
@@ -924,6 +946,7 @@ struct Regions {
       }
     N.succs.push(e.to);
     N.insts.push(j);
+    f.cfgChanged();
     return n;
   }
   static u8 frameAt(bool act, bool enter, bool leave) {
@@ -974,7 +997,6 @@ bool apartBlocks(MFunc& f, Target& T, Vec<u8>& need, Vec<u8>& at) {
   enter.assign(R.nb, 0);
   leave.assign(R.nb, 0);
   enter[0] = 1;
-  R.freqs();
   if (!R.cheapest(need, nullptr, R.cost(act, enter, leave, split) * APART_PAYS, act, enter, leave, split))
     return false;
   for (u32 b = 0; b < R.nb; b++)
@@ -987,44 +1009,13 @@ bool apartBlocks(MFunc& f, Target& T, Vec<u8>& need, Vec<u8>& at) {
 }
 
 void savedBlocks(const MFunc& f, const Vec<u8>& need, Vec<u8>& at) {
-  Vec<i32> idom;
-  Vec<u32> domIn, domOut;
-  blockDominators(f, idom);
-  graphIntervals(idom, 0, domIn, domOut);
-  u32 s = savePoint(f, idom, need, &domIn, &domOut);
+  const DomTree& D = blockDominators(f);
+  u32 s = savePoint(f, need);
   at.clear();
   for (u32 b = 0; b < f.blocks.n; b++)
-    at.push(idom[b] < 0 ? FA_NONE : b == s                            ? FA_SAVE
-                                : blockDominates(domIn, domOut, s, b) ? FA_IN
-                                                                      : FA_OUT);
-}
-
-void blockFreqs(const MFunc& f, const Vec<u32>& depth, Vec<double>& bfreq) {
-  u32 nb = f.blocks.n;
-  auto pow8 = [](u32 d) {
-    double q = 1;
-    for (u32 k = 0; k < d && k < 8; k++)
-      q *= 8;
-    return q;
-  };
-  bfreq.resize(nb);
-  bfreq.fill(0);
-  for (u32 b = 0; b < nb; b++) {
-    const MBlock& mb = f.blocks[b];
-    if (mb.weight.n == mb.succs.n)
-      for (double w : mb.weight)
-        bfreq[b] += w;
-  }
-  for (u32 b = 0; b < nb; b++) {
-    const MBlock& mb = f.blocks[b];
-    if (mb.weight.n == mb.succs.n)
-      for (u32 k = 0; k < mb.succs.n; k++)
-        if (!f.blocks[mb.succs[k]].weight.n)
-          bfreq[mb.succs[k]] += mb.weight[k];
-  }
-  for (u32 b = 0; b < nb; b++)
-    if (bfreq[b] <= 0)
-      bfreq[b] = pow8(depth[b]);
+    at.push(!D.has(b) ? FA_NONE : b == s          ? FA_SAVE
+                              : D.dominates(s, b) ? FA_IN
+                                                  : FA_OUT);
 }
 
 void planFrame(MFunc& f, Target& T, const Vec<u8>& need, const RegSet& regs, SavePlan& p) {
@@ -1083,7 +1074,6 @@ void planFrame(MFunc& f, Target& T, const Vec<u8>& need, const RegSet& regs, Sav
       fen[b] = frameEnters(p.at[b]);
       flv[b] = frameLeaves(p.at[b]);
     }
-    R.freqs();
     for (const Edge& e : fsplit)
       R.have.push(e);
     whole = R.cost(act, fen, flv, fsplit);
@@ -1253,6 +1243,7 @@ void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& e
       m.line = rline;
       m.file = rfile;
       mb.succs.push(sharedEpi);
+      f.cfgChanged();
       // the block's registers are restored before the jump: it leaves them
       seq.clear();
       if (apart) {

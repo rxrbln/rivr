@@ -289,8 +289,7 @@ struct Flow {
         entryMark(p);
     msort(marks, [](const Mark& a, const Mark& b) { return a.var != b.var ? a.var < b.var : a.at < b.at; });
     u32 nb = f.blocks.n;
-    Vec<Vec<u32>> preds;
-    blockPreds(f, preds);
+    const Preds& preds = blockPreds(f);
     Vec<u8> reached;
     reached.resize(nb);
     Vec<u32> work;

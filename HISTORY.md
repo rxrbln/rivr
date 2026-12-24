@@ -553,6 +553,22 @@ Working end to end on all targets:
   -4.1%, Dhrystone -0.3%, the others within 0.2%; x86-64 programs:
   SQLite -0.4%, zstd -3 -0.3%, bzip2 +0.2%, Lua, PCRE2 and zstd -d
   within 0.1% (`tests/opt/frame_regions.rv`).
+- One cache for the machine code's analyses (`Analyses` in `codegen/cfg.h`,
+  a member of `MFunc`): predecessors, the dominator tree with its reverse
+  postorder and intervals, natural loops, block frequencies and the vregs'
+  liveness are computed where first asked for and kept until the blocks
+  (`cfgChanged`) or, liveness, the instructions change (`codeChanged`);
+  `--verify-mir` computes a kept one again at each use and compares. The
+  allocator's walk over the code (`Allocator::walk`) is apart from the
+  weights (`weigh`), so the first round takes the live ranges of
+  `coalesceCopies` where that merged nothing, and coalescing renames the
+  liveness it used (`LiveSets::rename`; computed again where a copy that
+  went had no reader, which alone changes where its source lives). The live
+  ranges of a merged function are walked again: the positions, and the
+  order in which a web's frequencies add up, are others. Before, liveness
+  was solved 8,142 times for sqlite3.c, now 4,610, dominators from twelve
+  places. Compiling sqlite3.c (x86-64 `-O2`): 12,651 to 12,156 million
+  instructions (-3.9%), the code the same.
 - Copies coalesced before the scan (`coalesceCopies`, from `-O1`; Chaitin
   et al., "Register allocation via coloring", Computer Languages 1981):
   vregs that a copy relates and whose live ranges (with their holes) do

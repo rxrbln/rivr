@@ -567,6 +567,7 @@ struct Tails {
     related(cand);
     if (!round(cand))
       return;
+    f.cfgChanged();
     // the first time also the jumps there were before
     changed.clear();
     for (u32 b = 0; b < f.blocks.n; b++)

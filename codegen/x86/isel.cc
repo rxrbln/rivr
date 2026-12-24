@@ -5752,8 +5752,7 @@ RIVR_NOINLINE static void placePcBase(IRFunc& f, MFunc& mf, u32 pcb) {
   }
   if (lca <= 0)
     return;
-  Vec<u32> depth;
-  loopDepth(mf, depth);
+  const Vec<u32>& depth = blockFreqs(mf).depth;
   i32 best = lca;
   for (i32 x = lca; x; x = idom[x])
     if (depth[id[idom[x]]] < depth[id[best]])

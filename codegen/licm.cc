@@ -11,7 +11,6 @@
 // chains merge. Chains of several instructions (Target::rematCost) also
 // move out of blocks not run each iteration and keep a callee-saved register.
 // Then equal chains merge across the function (Licm::cse).
-#include "comp/graph.h"
 #include "codegen/cfg.h"
 #include "codegen/target.h"
 
@@ -37,18 +36,14 @@ struct LicmScratch {
     u32 vreg, off, nwords;
     i32 next;
   };
-  Vec<i32> idom, place;
-  Vec<u32> domIn, domOut;
-  Vec<Vec<u32>> preds;
   Vec<u32> us, ds, touched;
   Vec<VReg> v;
   Vec<u8> in;
   Vec<u64> live, inLoop;
-  LiveSets lv;  // vregs live into each block, and those hoisting added
   Vec<Vec<u32>> added;
   Vec<Pair<u32, u32>> cand;
-  Vec<u32> order;
-  Vec<u32> nd, blk, first, last, cost, depth;
+  Vec<u32> order, body;
+  Vec<u32> nd, blk, first, last, cost;
   Vec<u8> bad, rd, drop, preUse;
   Vec<i32> firstKid, nextSib, heads;
   Vec<Ent> ents;
@@ -56,32 +51,23 @@ struct LicmScratch {
   Vec<Scope> stack;
 
   RIVR_NOINLINE void trimScratch() {
-    trimNestedVecRaw(preds.raw(), sizeof(u32), 64, 4096);
     trimNestedVecRaw(added.raw(), sizeof(u32), 64, 4096);
     const TrimVec vecs[] = {
-        TRIM_VEC(idom),
-        TRIM_VEC(place),
-        TRIM_VEC(domIn),
-        TRIM_VEC(domOut),
         TRIM_VEC(us),
         TRIM_VEC(ds),
         TRIM_VEC(touched),
         TRIM_VEC(v),
         TRIM_VEC(in),
-        TRIM_VEC(lv.inOff),
-        TRIM_VEC(lv.in),
-        TRIM_VEC(lv.outOff),
-        TRIM_VEC(lv.out),
         TRIM_VEC(live),
         TRIM_VEC(inLoop),
         TRIM_VEC(cand),
         TRIM_VEC(order),
+        TRIM_VEC(body),
         TRIM_VEC(nd),
         TRIM_VEC(blk),
         TRIM_VEC(first),
         TRIM_VEC(last),
         TRIM_VEC(cost),
-        TRIM_VEC(depth),
         TRIM_VEC(bad),
         TRIM_VEC(rd),
         TRIM_VEC(drop),
@@ -105,40 +91,30 @@ struct Licm {
   Target& T;
   LicmScratch& sc;
   u32 nb, nv, W;
-  Vec<i32>& idom;
-  Vec<i32>& place;
-  Vec<u32>& domIn;
-  Vec<u32>& domOut;
-  Vec<Vec<u32>>& preds;
   Vec<u32>& us;
   Vec<u32>& ds;
   Vec<u32>& touched;
-  bool clob = false, calls = false, hoisted = false, hasLoops = false, markers = false;
+  bool clob = false, calls = false, markers = false;
   RegSet defd;
   Vec<VReg>& v;
   Vec<u8>& in;
   Vec<u64>& live;
   Vec<u64>& inLoop;
-  LiveSets& lv;
-  Vec<Vec<u32>>& added;
+  const LiveSets* lv = nullptr;  // before hoisting
+  Vec<Vec<u32>>& added;          // by block: the vregs hoisting made live into it
   Vec<Pair<u32, u32>>& cand;
 
   Licm(MFunc& fn, Target& t, LicmScratch& s)
-      : f(fn), T(t), sc(s), nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64), idom(s.idom), place(s.place),
-        domIn(s.domIn), domOut(s.domOut), preds(s.preds), us(s.us), ds(s.ds), touched(s.touched), v(s.v), in(s.in),
-        live(s.live), inLoop(s.inLoop), lv(s.lv), added(s.added), cand(s.cand) {
-    idom.clear();
-    lv.inOff.clear();
-  }
+      : f(fn), T(t), sc(s), nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64), us(s.us), ds(s.ds), touched(s.touched), v(s.v), in(s.in),
+        live(s.live), inLoop(s.inLoop), added(s.added), cand(s.cand) {}
 
   RIVR_NOINLINE void ops(const MInst& m) {
     us.clear();
     ds.clear();
     instOperands(T, f, m, us, ds, clob);
   }
-  // the vregs live into each block: computed, plus those hoisting made live
   RIVR_NOINLINE void liveness() {
-    vregLiveness(f, T, lv);
+    lv = &vregLiveness(f, T);
     added.resize(nb);
     for (u32 b = 0; b < nb; b++) {
       added[b].clear();
@@ -147,7 +123,7 @@ struct Licm {
     }
   }
   bool liveIn(u32 b, u32 x) {
-    if (lv.liveIn(b, x))
+    if (lv->liveIn(b, x))
       return true;
     for (u32 y : added[b])
       if (y == x)
@@ -195,9 +171,9 @@ struct Licm {
       }
     };
     for (u32 s : f.blocks[b].succs) {
-      for (u32 k = lv.inOff[s]; k < lv.inOff[s + 1]; k++)
-        if (v[lv.in[k]].canon == lv.in[k] + VREG0)
-          set(lv.in[k], true);
+      for (u32 k = lv->inOff[s]; k < lv->inOff[s + 1]; k++)
+        if (v[lv->in[k]].canon == lv->in[k] + VREG0)
+          set(lv->in[k], true);
       for (u32 x : added[s])
         if (v[x].canon == x + VREG0)
           set(x, true);
@@ -249,7 +225,13 @@ struct Licm {
 
   // loop body (its blocks marked in in, the header first) to the preheader:
   // the only predecessor outside, ending in a jump to the header
-  RIVR_NOINLINE void hoist(Vec<u32>& body) {
+  RIVR_NOINLINE void hoist(const Vec<u32>& loop) {
+    const Preds& preds = blockPreds(f);
+    const DomTree& D = blockDominators(f);
+    Vec<u32>& body = sc.body;
+    body.clear();
+    for (u32 b : loop)
+      body.push(b);
     u32 h = body[0];
     i32 P = -1, jt;
     for (u32 p : preds[h])
@@ -262,7 +244,7 @@ struct Licm {
       jt--;
     if (jt < 0 || pi[jt].op == OP_TABLE || pi[jt].op == OP_ASM || T.symKind(pi[jt].op) != SYM_BLOCK || pi[jt].sym != h)
       return;
-    msort(body, [&](u32 a, u32 b) { return place[a] < place[b]; });
+    msort(body, [&](u32 a, u32 b) { return D.place[a] < D.place[b]; });
     // the loop's definitions and reads, none between those of a chain;
     // candidates in the blocks each iteration runs (dominating the latches)
     defd = RegSet();
@@ -272,7 +254,7 @@ struct Licm {
     for (u32 b : body) {
       bool every = true;
       for (u32 p : preds[h])
-        every &= !in[p] || blockDominates(domIn, domOut, b, p);
+        every &= !in[p] || D.dominates(b, p);
       Vec<MInst>& is = f.blocks[b].insts;
       for (u32 k = 0; k < is.n; k++) {
         if (is[k].flags & MF_DBG)
@@ -410,7 +392,7 @@ struct Licm {
     resetTouched();
     if (!moved.n)
       return;
-    hoisted = true;
+    f.codeChanged();
     // the vregs merged into others live as those
     Vec<u32> gone;
     number(moved, gone);
@@ -551,7 +533,6 @@ struct Licm {
     }
     if (single)
       preUse.assign(nv, 0);
-    bool needLive = !single && (!lv.inOff.n || hoisted);
     for (u32 b = 0; b < nb; b++) {
       Vec<MInst>& is = f.blocks[b].insts;
       for (u32 k = 0; k < is.n; k++) {
@@ -589,24 +570,19 @@ struct Licm {
       nc += nd[x] && !bad[x];
     if (nc < 2)
       return;
-    if (!single) {
-      if (!idom.n)
-        blockDominators(f, idom, &place);
-      if (needLive)
-        liveness();
-    }
+    if (!single)
+      liveness();
     auto liveAt = [&](u32 b, u32 x) -> u64 { return single ? preUse[x] : liveIn(b, x); };
     // one value wherever read: defined once, or a chain, before its reads
     auto once = [&](u32 x) { return nd[x] && (nd[x] == 1 || !bad[x]) && !liveAt(blk[x], x) && !liveAt(0, x); };
-    Vec<u32>& depth = sc.depth;
-    bool useDepth = !single && (hasLoops || (nb == 1 && f.blocks[0].succs.n));
-    if (useDepth)
-      loopDepth(f, depth);
+    bool useDepth = !single && naturalLoops(f).n;
+    const Vec<u32>& depth = blockFreqs(f).depth;
     Vec<i32>& firstKid = sc.firstKid;
     Vec<i32>& nextSib = sc.nextSib;
     if (!single) {
       firstKid.assign(nb, -1);
       nextSib.assign(nb, -1);
+      const Vec<i32>& idom = blockDominators(f).idom;
       for (u32 b = nb; b-- > 1;)
         if (idom[b] >= 0) {
           u32 p = (u32)idom[b];
@@ -704,6 +680,7 @@ struct Licm {
     }
     if (!any)
       return;
+    f.codeChanged();
     for (MBlock& mb : f.blocks) {
       u32 w = 0;
       for (u32 k = 0; k < mb.insts.n; k++) {
@@ -720,18 +697,9 @@ struct Licm {
   }
 
   RIVR_NOINLINE void run() {
-    if (!hasBackEdge(f)) {
-      hasLoops = false;
-      return;
-    }
-    blockDominators(f, idom, &place);
-    graphIntervals(idom, 0, domIn, domOut);
-    Vec<Vec<u32>> loops;
-    naturalLoops(f, idom, loops, &domIn, &domOut);
-    hasLoops = loops.n != 0;
+    const Vec<Vec<u32>>& loops = naturalLoops(f);
     if (!loops.n)
       return;
-    blockPreds(f, preds);
     in.assign(nb, 0);
     v.assign(nv, VReg{});
     for (u32 x = 0; x < nv; x++)

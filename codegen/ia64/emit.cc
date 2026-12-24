@@ -474,9 +474,9 @@ void IA64::finalize(MFunc& f) {
   // alloc at the entry (values in stacked registers live across all
   // paths); the parts saved where their blocks need them (savePoint), each
   // restored before the returns its save dominates
-  Vec<i32> idom;
-  blockDominators(f, idom);
-  u32 sC = calls ? savePoint(f, idom, needC) : 0, sL = lc ? savePoint(f, idom, needL) : 0, sF = F ? savePoint(f, idom, needF) : 0;
+  f.cfgChanged();
+  const DomTree& D = blockDominators(f);
+  u32 sC = calls ? savePoint(f, needC) : 0, sL = lc ? savePoint(f, needL) : 0, sF = F ? savePoint(f, needF) : 0;
   Vec<MInst> proA, proC, proL, proF;
   if (alloc) {
     MInst& a = pushP(proA, ALLOC);
@@ -532,12 +532,12 @@ void IA64::finalize(MFunc& f) {
       if (mb.insts[k].op != P_RET && mb.insts[k].op != P_TAIL)
         continue;
       Vec<MInst> epi;
-      if (F && blockDominates(idom, sF, b)) {
+      if (F && D.dominates(sF, b)) {
         for (auto& s : saved)
           pushI(epi, LDFF, s.first, SP, s.second);
         pushI(epi, ADDS, SP, SP, F);
       }
-      if (lc && blockDominates(idom, sL, b)) {
+      if (lc && D.dominates(sL, b)) {
         MInst& m = pushP(epi, MOVTLC);
         m.nu = 1;
         m.r[0] = lcs;
@@ -545,7 +545,7 @@ void IA64::finalize(MFunc& f) {
         p.nu = 1;
         p.r[0] = prs;
       }
-      if (calls && blockDominates(idom, sC, b)) {
+      if (calls && D.dominates(sC, b)) {
         MInst& m = pushP(epi, MOVTPFS);
         m.nu = 1;
         m.r[0] = pfs;

@@ -2184,12 +2184,9 @@ void X86::finalize(MFunc& f) {
       };
       runDataflow();
       // hoist vzeroupper out of clean call loops onto dirty incoming preheaders
-      if (hasBackEdge(f)) {
-        Vec<Vec<u32>> preds, loops;
-        Vec<i32> idom;
-        blockPreds(f, preds);
-        blockDominators(f, idom);
-        naturalLoops(idom, preds, loops);
+      const Vec<Vec<u32>>& loops = naturalLoops(f);
+      if (loops.n) {
+        const Preds& preds = blockPreds(f);
         Vec<u8> inLoop;
         Vec<u16> seenMask;
         inLoop.resize(nb);

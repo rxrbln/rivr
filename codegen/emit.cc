@@ -164,6 +164,7 @@ void Emitter::fallthrough() {
           ni.clear();
           f.blocks[b].succs = std::move(f.blocks[nx].succs);
           f.blocks[b].weight = std::move(f.blocks[nx].weight);
+          f.cfgChanged();
           f.blocks[b].savedOut = f.blocks[nx].savedOut;
           b--;
         }
@@ -223,15 +224,7 @@ void placeBlocks(MFunc& f, Target& T) {
     known |= b.weight.n > 0;
   if (!known || nb < 3)
     return;
-  Vec<i32> idom;
-  Vec<u32> domIn, domOut;
-  Vec<Vec<u32>> loops;
-  bool cyclic = hasBackEdge(f);
-  if (cyclic) {
-    blockDominators(f, idom);
-    graphIntervals(idom, 0, domIn, domOut);
-    naturalLoops(f, idom, loops, &domIn, &domOut);
-  }
+  const Vec<Vec<u32>>& loops = naturalLoops(f);
   auto w = [&](u32 b, u32 k) {
     const MBlock& B = f.blocks[b];
     return B.weight.n == B.succs.n ? B.weight[k] : 0.0;
@@ -268,7 +261,7 @@ void placeBlocks(MFunc& f, Target& T) {
   for (u32 b = 0; b < nb; b++)
     for (u32 k = 0; k < to[b].n && !skip[b]; k++) {
       u32 s = to[b][k];
-      if (s != b && s && !table[s] && !skip[s] && (!cyclic || !blockDominates(domIn, domOut, s, b)))
+      if (s != b && s && !table[s] && !skip[s] && (!loops.n || !blockDominators(f).dominates(s, b)))
         es.push(Edge{w(b, k) * (to[b].n == 1 ? 2 : 1), b, s, es.n});
     }
   msort(es, [](const Edge& x, const Edge& y) { return x.w > y.w || (x.w == y.w && x.seq < y.seq); });
@@ -478,6 +471,7 @@ void placeBlocks(MFunc& f, Target& T) {
   for (u32 k = 0; k < nb; k++)
     blocks[k] = std::move(f.blocks[order[k]]);
   f.blocks = std::move(blocks);
+  f.cfgChanged();
   for (MBlock& b : f.blocks) {
     for (u32& x : b.succs)
       x = pos[x];
@@ -713,6 +707,7 @@ void duplicateTails(MFunc& f, Target& T) {
       P.insts[(u32)lastAt[p]].sym = c;
     }
   f.blocks = std::move(blocks);
+  f.cfgChanged();
   if (f.frameAt.n)
     f.frameAt = std::move(at);
 }
@@ -754,12 +749,8 @@ void Emitter::run() {
   Vec<u32> last, back;
   last.assign(nb, 0);
   back.resize(nb);
-  if ((la || ll || fw) && hasBackEdge(f)) {
-    Vec<i32> idom;
-    Vec<Vec<u32>> loops;
-    blockDominators(f, idom);
-    naturalLoops(f, idom, loops);
-    for (Vec<u32>& body : loops) {
+  if (la || ll || fw) {
+    for (const Vec<u32>& body : naturalLoops(f)) {
       u32 top = nb;
       for (u32 b : body)
         for (MInst& m : f.blocks[b].insts)

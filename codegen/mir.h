@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 #include "obj.h"
+#include "cfg.h"
 
 // registers < VREG0 are physical, above are virtual
 const u32 NPHYS = 256;
@@ -280,6 +281,10 @@ struct MFunc {
   // one empty), their CFI_SAVE events (off: the register's place in the sets)
   Vec<RegSet> savedSets;
   Vec<CfiEvent> savedCfi;
+  mutable Analyses an;
+  bool verify = false;  // --verify-mir: a kept analysis is computed again and compared
+  void cfgChanged() { an.valid = 0; }
+  void codeChanged() { an.valid &= ~Analyses::LIVE; }
   u32 newVreg(u8 cls);
   void restrict(u32 r, u8 k) {
     while (vsub.n <= r - VREG0)

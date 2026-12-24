@@ -169,9 +169,8 @@ struct Spills {
   const Vec<double>& freq;
   Values v;
   u32 nb, ns;
-  Vec<Vec<u32>> preds;
-  Vec<u32> order;  // reverse postorder
-  Vec<i32> idom;
+  const Preds& preds;
+  const DomTree& dom;
   Vec<u32> region;
   Vec<u8> inRegion;
   Vec<u8> open, vis;  // left out of its middle; out known
@@ -180,17 +179,7 @@ struct Spills {
   u32 W = 0;
   Vec<u8> hoisted, above;  // slots whose stores moved, over several blocks
 
-  Spills(MFunc& f, Target& T, u32 first, const Vec<double>& freq) : f(f), T(T), first(first), freq(freq), v(f, T, first), nb(f.blocks.n), ns(v.ns) {
-    blockPreds(f, preds);
-    Vec<i32> place;
-    blockDominators(f, idom, &place);
-    u32 reached = 0;
-    for (u32 b = 0; b < nb; b++)
-      reached += place[b] >= 0;
-    order.resize(reached);
-    for (u32 b = 0; b < nb; b++)
-      if (place[b] >= 0)
-        order[(u32)place[b]] = b;
+  Spills(MFunc& f, Target& T, u32 first) : f(f), T(T), first(first), freq(blockFreqs(f).freq), v(f, T, first), nb(f.blocks.n), ns(v.ns), preds(blockPreds(f)), dom(blockDominators(f)) {
     open.resize(nb);
     inRegion.resize(nb);
     for (u32 b = 0; b < nb; b++)
@@ -225,7 +214,7 @@ struct Spills {
     vis.assign(nb, 0);
     for (bool changed = true; changed;) {
       changed = false;
-      for (u32 b : order) {
+      for (u32 b : dom.rpo) {
         if (open[b])
           v.reset();
         else {
@@ -374,7 +363,7 @@ struct Spills {
     bool moved = false, ok = true;
     for (u32 k = 0; k < STEPS && h && ok && !moved; k++) {
       // the blocks from the dominator down to h
-      u32 q = region.n, up = (u32)idom[h];
+      u32 q = region.n, up = (u32)dom.idom[h];
       if (!inRegion[up]) {
         region.push(up);
         inRegion[up] = 1;
@@ -433,8 +422,8 @@ struct Spills {
     bool changed = false;
     Vec<i32> from;  // by register: the block's first load of it, untouched before
     Vec<u8> loaded, stored;
-    for (u32 q = order.n; q-- > 0;) {
-      u32 b = order[q];
+    for (u32 q = dom.rpo.n; q-- > 0;) {
+      u32 b = dom.rpo[q];
       if (!b || !preds[b].n || f.blocks[b].isEhPad)
         continue;
       RegSet used, def;
@@ -649,7 +638,7 @@ struct Spills {
     const u32 LIMIT = 4u << 20;  // classes of all blocks kept
     if (nb > 1 && (size_t)nb * v.n <= LIMIT) {
       solve();
-      if (f.level && freq.n == nb && motion())
+      if (f.level && motion())
         solve();
     }
     rewrite();
@@ -669,10 +658,10 @@ struct Spills {
 };
 }  // namespace
 
-void moveSpills(MFunc& f, Target& T, u32 first, const Vec<double>& freq) {
+void moveSpills(MFunc& f, Target& T, u32 first) {
   // a second return finds the registers of the first
   if (first < f.slots.n && !f.returnsTwice)
-    Spills(f, T, first, freq).run();
+    Spills(f, T, first).run();
 }
 
 void fuseSpills(MFunc& f, Target& T, u32 first) {
@@ -700,5 +689,5 @@ void fuseSpills(MFunc& f, Target& T, u32 first) {
     }
   }
   if (found.n && !f.returnsTwice)
-    Spills(f, T, first, Vec<double>()).fuse(found);
+    Spills(f, T, first).fuse(found);
 }

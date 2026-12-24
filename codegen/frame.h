@@ -2,7 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-#include "codegen/cfg.h"
+#include "codegen/mir.h"
 
 // CFI annotations of frame instructions, see CfiFlag
 void markCfiDef(MInst& m, i64 cfaOffset);
@@ -19,8 +19,7 @@ void pushCfi(Vec<MInst>& out, u16 op, u32 dwarfReg, i64 cfaOffset, bool save);
 // region and enters it again (every block it reaches is one it dominates)
 // and it lies in no loop, else in the first of its dominators that holds
 // this, at worst the entry.
-u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need, const Vec<u32>* domIn = nullptr,
-              const Vec<u32>* domOut = nullptr);
+u32 savePoint(const MFunc& f, const Vec<u8>& need);
 
 // Or in several places: the frame is there in the blocks of need, in those
 // between them (so no path, and no loop, saves twice) and where all ways lead
@@ -61,9 +60,6 @@ bool apartBlocks(MFunc& f, Target& T, Vec<u8>& need, Vec<u8>& at);
 
 // the frame's blocks (frameBlocks, else savedBlocks) and of regs those to save apart
 void planFrame(MFunc& f, Target& T, const Vec<u8>& need, const RegSet& regs, SavePlan& p);
-
-// each block's estimated frequency: of its edges' weights, 8^depth without
-void blockFreqs(const MFunc& f, const Vec<u32>& depth, Vec<double>& bfreq);
 
 // the same for one save point
 void savedBlocks(const MFunc& f, const Vec<u8>& need, Vec<u8>& at);

@@ -496,7 +496,9 @@ The test scripts need a POSIX shell.
 `--verify-mir` checks register operands, stack slots, symbol references,
 debug locations and control flow after instruction selection and again
 after allocation and target fixups. Failures identify the target, stage,
-function, block and instruction. Use `--dump-mir` to inspect the input
+function, block and instruction. An analysis kept with the function
+(`Analyses`, `codegen/cfg.h`) is computed again at each use and compared.
+Use `--dump-mir` to inspect the input
 to register allocation.
 
 ELF objects support `__attribute__((weak))` on C and C++ functions: an absent

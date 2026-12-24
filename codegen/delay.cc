@@ -283,11 +283,7 @@ struct Filler {
   }
 
   RIVR_NOINLINE void loops() {
-    Vec<i32> idom;
-    Vec<Vec<u32>> preds, body;
-    blockDominators(f, idom);
-    blockPreds(f, preds);
-    naturalLoops(idom, preds, body);
+    const Vec<Vec<u32>>& body = naturalLoops(f);
     // outer loops first: an inner loop's blocks then take it, its header
     // having the loop around it
     Vec<u32> order;

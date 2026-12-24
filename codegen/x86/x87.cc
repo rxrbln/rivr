@@ -681,14 +681,12 @@ struct EmmsPlacer {
   // (else even): loops innermost first, a header's frequency its entries'
   // over 1 - its cyclic probability, so loops keep the flow (its exits
   // carry what entered it); the entry 1
-  Vec<i32> idom, place;
-  Vec<Vec<u32>> preds, loops;
   Vec<double> freq;
   Vec<Vec<double>> efreq, back;
   RIVR_NOINLINE void frequencies() {
-    blockDominators(f, idom, &place);
-    blockPreds(f, preds);
-    naturalLoops(idom, preds, loops);
+    const Vec<i32>& place = blockDominators(f).place;
+    const Preds& preds = blockPreds(f);
+    const Vec<Vec<u32>>& loops = naturalLoops(f);
     freq.assign(nb, 0);
     efreq.resize(nb);
     back.resize(nb);
@@ -782,6 +780,8 @@ struct EmmsPlacer {
     mark.assign(nb, ~0u);
     Vec<u8> in;
     in.assign(nb, 0);
+    const Preds& preds = blockPreds(f);
+    const Vec<Vec<u32>>& loops = naturalLoops(f);
     for (u32 l = 0; l < loops.n; l++) {
       const Vec<u32>& L = loops[l];
       for (u32 b : L)
@@ -964,6 +964,7 @@ struct EmmsPlacer {
       if (!(m.flags & MF_DBG) && (m.op == JCC || m.op == P_J) && m.sym == s)
         m.sym = n;
     f.blocks.push(std::move(N));
+    f.cfgChanged();
   }
   RIVR_NOINLINE void apply() {
     // by block, from its end, each point once

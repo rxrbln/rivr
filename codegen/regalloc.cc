@@ -364,23 +364,16 @@ bool deadDefs(MFunc& f, Target& T) {
 
 // the natural loops of f, their nesting and dedicated preheaders
 struct Loops {
-  Vec<Vec<u32>> body;   // the header first
-  Vec<Vec<u32>> preds;  // block predecessors
-  Vec<u64> in;          // body bits, W words per loop
-  Vec<i32> inner;       // by block: its innermost loop, -1 none
-  Vec<i32> parent;      // by loop: the loop around it, -1 none
-  Vec<i32> pre;         // by loop: its preheader, -1 none
+  const Vec<Vec<u32>>& body;  // the header first
+  const Preds& preds;
+  Vec<u64> in;      // body bits, W words per loop
+  Vec<i32> inner;   // by block: its innermost loop, -1 none
+  Vec<i32> parent;  // by loop: the loop around it, -1 none
+  Vec<i32> pre;     // by loop: its preheader, -1 none
   u32 W = 0;
   bool has(u32 l, u32 b) const { return in[l * W + b / 64] >> (b % 64) & 1; }
-  RIVR_NOINLINE Loops(MFunc& f, Target& T) {
+  RIVR_NOINLINE Loops(MFunc& f, Target& T) : body(naturalLoops(f)), preds(blockPreds(f)) {
     u32 nb = f.blocks.n;
-    Vec<i32> idom;
-    if (hasBackEdge(f)) {
-      blockDominators(f, idom);
-      naturalLoops(f, idom, body);
-    }
-    if (body.n)
-      blockPreds(f, preds);
     W = (nb + 63) / 64;
     in.assign(body.n * W, 0);
     for (u32 l = 0; l < body.n; l++)
@@ -840,6 +833,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
 struct CopyHint {
   u32 x, p;
   double w;
+  bool dead;  // nothing reads what the copy writes
 };
 // from position s to e physical register r holds a copy of vreg x, which lives on
 struct HeldCopy {
@@ -850,13 +844,13 @@ struct CallSite {
   double freq;
 };
 struct AllocScratch {
-  Vec<u32> first, uses, defs, depth, ndefs, openEnd, opened;
-  LiveSets lv;
-  Vec<double> bfreq, weight, useFreq, defFreq, useEntry, defEntry, raw, hintW, effWeight;
-  // registers saved apart (planFrame): the dominator tree, its depths, the least frequency
-  // among each block's dominators; by vreg and register the nearest dominator of their blocks
-  Vec<i32> idom, vdom;
-  Vec<u32> ddepth, spot, din, dsize;
+  Vec<u32> first, uses, defs, ndefs, openEnd, opened;
+  Vec<double> wLen, peakFreq;
+  Vec<double> weight, useFreq, defFreq, useEntry, defEntry, raw, hintW, effWeight;
+  // registers saved apart (planFrame): each block's least frequent dominator (the nearest
+  // to the entry); by vreg the nearest dominator of its blocks
+  Vec<u32> spot;
+  Vec<i32> vdom;
   Vec<u32> saveAt[NPHYS];  // by register: where its saves go, none of them below another
   double saveSum[NPHYS];   // their frequencies
   // one save point for all registers: the heads of the frame's regions and their frequencies,
@@ -911,23 +905,15 @@ static RIVR_NOINLINE void trimRegallocScratch() {
       TRIM_VEC(asc.first),
       TRIM_VEC(asc.uses),
       TRIM_VEC(asc.defs),
-      TRIM_VEC(asc.depth),
       TRIM_VEC(asc.ndefs),
       TRIM_VEC(asc.openEnd),
       TRIM_VEC(asc.opened),
       TRIM_VEC(asc.lastDef),
       TRIM_VEC(asc.heldCopies),
-      TRIM_VEC(asc.lv.inOff),
-      TRIM_VEC(asc.lv.in),
-      TRIM_VEC(asc.lv.outOff),
-      TRIM_VEC(asc.lv.out),
-      TRIM_VEC(asc.bfreq),
-      TRIM_VEC(asc.idom),
       TRIM_VEC(asc.vdom),
-      TRIM_VEC(asc.ddepth),
       TRIM_VEC(asc.spot),
-      TRIM_VEC(asc.din),
-      TRIM_VEC(asc.dsize),
+      TRIM_VEC(asc.wLen),
+      TRIM_VEC(asc.peakFreq),
       TRIM_VEC(asc.weight),
       TRIM_VEC(asc.useFreq),
       TRIM_VEC(asc.defFreq),
@@ -1000,7 +986,12 @@ struct Allocator {
   Ranges& nonSplitCalls;
   RegSet& prevAlloc;
   RegSet allocCallerSaved, callClobSet;
-  u32 nb, nv, W, slots0;
+  // of the function as walked
+  u32 nb = 0, nv = 0, slots0 = 0;
+  const DomTree& dom;
+  const Freqs& freqs;
+  const LiveSets& lv;
+  bool walked = false;   // walk's results are the function's
   bool restart = false;  // spillTo: the target reserved registers, allocate again
   bool apart = false;    // callee-saved registers are saved where they are needed
   u8 withScratch[RC_COUNT] = {};
@@ -1013,7 +1004,7 @@ struct Allocator {
   Allocator(MFunc& fn, Target& t, Split& s, AllocScratch& scr, Ranges (&fx)[NPHYS], Ranges (&fxNC)[NPHYS],
             Ranges& cl, Ranges& nscl, RegSet& pa)
       : f(fn), T(t), ri(t.ri), sp(s), sc(scr), fixed(fx), fixedNoCall(fxNC), calls(cl), nonSplitCalls(nscl),
-        prevAlloc(pa), nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64), slots0(fn.slots.n) {}
+        prevAlloc(pa), dom(fn.an.doms), freqs(fn.an.freqs), lv(fn.an.live) {}
 
   bool overlaps(u32 a, u32 b) const { return ri.overlaps(a, b); }
   bool vecCall(u8 c, u32 r) const { return c == RC_VEC && calls.n && ri.vecClobbered.has(r); }
@@ -1095,14 +1086,6 @@ struct Allocator {
     return true;
   }
   bool local(const Ranges& r) const { return blockOf(r.start()) == blockOf(r.end()); }
-  u32 ncd(u32 a, u32 b) const {
-    while (a != b) {
-      if (sc.ddepth[a] < sc.ddepth[b])
-        std::swap(a, b);
-      a = (u32)sc.idom[a];
-    }
-    return a;
-  }
   // the nearest dominator of the blocks x lives in
   RIVR_NOINLINE i32 domOf(u32 x) const {
     i32& d = sc.vdom[x];
@@ -1112,13 +1095,12 @@ struct Allocator {
     const Ranges& ix = sc.live[x];
     for (u32 k = 0; k < ix.n && d; k++)
       for (u32 b = blockOf(ix[k].s), e = blockOf(ix[k].e); b <= e && d; b++)
-        if (!b || sc.idom[b] >= 0)
-          d = d < 0 ? (i32)b : (i32)ncd((u32)d, b);
+        if (dom.has(b))
+          d = d < 0 ? (i32)b : (i32)dom.common((u32)d, b);
     return d;
   }
-  bool dominates(u32 a, u32 b) const { return sc.din[b] - sc.din[a] < sc.dsize[a]; }
   // the saves of a register in blocks of this frequency together: with the frame beyond APART_PAYS
-  double saveCost(double sum) const { return sum <= APART_PAYS * sc.bfreq[0] ? sum : sc.bfreq[0]; }
+  double saveCost(double sum) const { return sum <= APART_PAYS * freqs.freq[0] ? sum : freqs.freq[0]; }
   // The saves and restores r runs more with x in it: a callee-saved register is a value
   // spilled around its uses (George and Appel, TOPLAS 1996), around each region of them at
   // the cheapest dominator (the regions of planFrame)
@@ -1129,12 +1111,12 @@ struct Allocator {
     if (d < 0)
       return 0;
     u32 s = sc.spot[(u32)d];
-    double sum = sc.bfreq[s];
+    double sum = freqs.freq[s];
     for (u32 p : sc.saveAt[r]) {
-      if (dominates(p, (u32)d))
+      if (dom.dominates(p, (u32)d))
         return 0;
-      if (!dominates(s, p))
-        sum += sc.bfreq[p];
+      if (!dom.dominates(s, p))
+        sum += freqs.freq[p];
     }
     double c = 2 * (saveCost(sum) - saveCost(sc.saveSum[r]));
     return c > 0 ? c : 0;
@@ -1146,14 +1128,14 @@ struct Allocator {
     if (d < 0)
       return sc.frameSum;
     u32 s = sc.spot[(u32)d];
-    double sum = sc.bfreq[s];
+    double sum = freqs.freq[s];
     for (u32 p : sc.frameAt) {
-      if (dominates(p, (u32)d))
+      if (dom.dominates(p, (u32)d))
         return sc.frameSum;
-      if (!dominates(s, p))
-        sum += sc.bfreq[p];
+      if (!dom.dominates(s, p))
+        sum += freqs.freq[p];
     }
-    return sum < sc.bfreq[0] ? sum : sc.bfreq[0];
+    return sum < freqs.freq[0] ? sum : freqs.freq[0];
   }
   // what the target's instructions for one more register run there, and those of the
   // registers saved already more often with x's blocks in the frame
@@ -1169,25 +1151,25 @@ struct Allocator {
     for (u32 k = 0; k < RC_COUNT && at > sc.frameSum; k++)
       for (u32 j = 0; j < n[k]; j++)
         c += T.saveInsns((u8)k, j, f.hasCalls) * (at - sc.frameSum);
-    return used.has(r) ? c : c + T.saveInsns(ri.cls[r], n[ri.cls[r]], f.hasCalls) * (domOf(x) < 0 ? sc.bfreq[0] : at);
+    return used.has(r) ? c : c + T.saveInsns(ri.cls[r], n[ri.cls[r]], f.hasCalls) * (domOf(x) < 0 ? freqs.freq[0] : at);
   }
   // block d needs the frame: a region of its own, the entry where the regions run more
   void frameAdd(Vec<u32>& at, double& sum, u32 d) const {
     u32 s = sc.spot[d], n = 0;
-    double all = sc.bfreq[s];
+    double all = freqs.freq[s];
     for (u32 p : at) {
-      if (dominates(p, d))
+      if (dom.dominates(p, d))
         return;
-      if (!dominates(s, p)) {
+      if (!dom.dominates(s, p)) {
         at[n++] = p;
-        all += sc.bfreq[p];
+        all += freqs.freq[p];
       }
     }
     at.resize(n);
-    if (all >= sc.bfreq[0]) {
+    if (all >= freqs.freq[0]) {
       at.clear();
       s = 0;
-      all = sc.bfreq[0];
+      all = freqs.freq[0];
     }
     at.push(s);
     sum = all;
@@ -1209,20 +1191,20 @@ struct Allocator {
       return;
     u32 d = (u32)domOf(x), s = sc.spot[d], n = 0;
     Vec<u32>& at = sc.saveAt[r];
-    double sum = sc.bfreq[s];
+    double sum = freqs.freq[s];
     for (u32 p : at) {
-      if (dominates(p, d))
+      if (dom.dominates(p, d))
         return;
-      if (!dominates(s, p)) {
+      if (!dom.dominates(s, p)) {
         at[n++] = p;
-        sum += sc.bfreq[p];
+        sum += freqs.freq[p];
       }
     }
     at.resize(n);
-    if (sum > APART_PAYS * sc.bfreq[0]) {
+    if (sum > APART_PAYS * freqs.freq[0]) {
       at.clear();
       s = 0;
-      sum = sc.bfreq[0];
+      sum = freqs.freq[0];
     }
     at.push(s);
     sc.saveSum[r] = sum;
@@ -1302,7 +1284,8 @@ struct Allocator {
     return changed;
   }
 
-  [[gnu::noinline]] void buildLiveRanges();
+  [[gnu::noinline]] void walk();
+  [[gnu::noinline]] void weigh();
   [[gnu::noinline]] i32 pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid,
                                              const RegSet (&inOrd)[RC_COUNT], u32* fixedCur, u32* fixedNoCallCur,
                                              u32& callsCur, const u32* inactMinNextLo, double* cost, double* mem, double save,
@@ -1314,7 +1297,12 @@ struct Allocator {
   [[gnu::noinline]] void rewriteOperands();
 };
 
-void Allocator::buildLiveRanges() {
+// The live ranges, copies, calls and the frequencies of each vreg's reads and
+// writes, by a backward walk of each block
+void Allocator::walk() {
+  walked = true;
+  nb = f.blocks.n;
+  nv = f.nvregs - VREG0;
   Vec<u32>& first = sc.first;
   first.resize(nb + 1);
   // positions count instructions, not debug markers: -g must not change
@@ -1330,47 +1318,16 @@ void Allocator::buildLiveRanges() {
   for (u32 b = 0; b < nb && !sc.dbg; b++)
     sc.dbg = first[b + 1] - first[b] != f.blocks[b].insts.n;
 
-  vregLiveness(f, T, sc.lv);
+  vregLiveness(f, T);
   Vec<u32>& uses = sc.uses;
   Vec<u32>& defs = sc.defs;
-
-  Vec<u32>& depth = sc.depth;
-  loopDepth(f, depth);
-  // block execution frequencies from static branch weights (Opt::layout),
-  // falling back to 8^depth when edge weights are absent
-  Vec<double>& bfreq = sc.bfreq;
-  blockFreqs(f, depth, bfreq);
+  const Vec<double>& bfreq = blockFreqs(f).freq;
   apart = T.saveApart && edgeFrames(f, T);
-  {
-    Vec<i32> place;
-    Vec<u32> rpo;
-    blockDominators(f, sc.idom, &place);
-    rpo.resize(nb);
-    u32 n = 0;
-    for (u32 b = 0; b < nb; b++)
-      if (place[b] >= 0)
-        rpo[(u32)place[b]] = b, n++;
-    // each block's depth in the dominator tree, its least frequent dominator (the nearest
-    // to the entry), and the tree's preorder numbers with the subtrees' sizes
-    Vec<u32> next;
-    sc.ddepth.assign(nb, 0);
-    sc.spot.assign(nb, 0);
-    sc.din.assign(nb, 0);
-    sc.dsize.assign(nb, 1);
-    next.assign(nb, 1);
-    for (u32 k = 1; k < n; k++) {
-      u32 b = rpo[k], d = (u32)sc.idom[b];
-      sc.ddepth[b] = sc.ddepth[d] + 1;
-      sc.spot[b] = bfreq[b] < bfreq[sc.spot[d]] ? b : sc.spot[d];
-    }
-    for (u32 k = n; k-- > 1;)
-      sc.dsize[(u32)sc.idom[rpo[k]]] += sc.dsize[rpo[k]];
-    for (u32 k = 1; k < n; k++) {
-      u32 b = rpo[k], d = (u32)sc.idom[b];
-      sc.din[b] = next[d];
-      next[d] += sc.dsize[b];
-      next[b] = sc.din[b] + 1;
-    }
+  blockDominators(f);
+  sc.spot.assign(nb, 0);
+  for (u32 b : dom.rpo) {
+    u32 d = sc.spot[(u32)dom.idom[b]];
+    sc.spot[b] = bfreq[b] < bfreq[d] ? b : d;
   }
 
   sc.frameAt0.clear();
@@ -1386,7 +1343,7 @@ void Allocator::buildLiveRanges() {
   Vec<double>& weight = sc.weight;
   Vec<double>& useFreq = sc.useFreq;
   Vec<double>& defFreq = sc.defFreq;
-  Vec<double> wLen, peakFreq;
+  Vec<double>&wLen = sc.wLen, &peakFreq = sc.peakFreq;
   weight.assign(nv, 0);
   useFreq.assign(nv, 0);
   defFreq.assign(nv, 0);
@@ -1400,6 +1357,7 @@ void Allocator::buildLiveRanges() {
   heldCopies.clear();
   Vec<u32>& lastDef = sc.lastDef;  // by vreg: its next definition in the block walked, if after the position
   lastDef.assign(nv, 0);
+  addresses.clear();
   Vec<u32>& ndefs = sc.ndefs;
   Vec<i32>& rdefIdx = sc.rdefIdx;
   Vec<MInst>& rematDefs = sc.rematDefs;  // constant loads defining rematerializable vregs
@@ -1411,8 +1369,8 @@ void Allocator::buildLiveRanges() {
   sc.zeroBase.assign(nv, 0);
   sc.intoPad.assign(nv, 0);
   for (u32 b = 0; b < nb; b++)
-    for (u32 k = sc.lv.inOff[b]; f.blocks[b].isEhPad && k < sc.lv.inOff[b + 1]; k++)
-      sc.intoPad[sc.lv.in[k]] = 1;
+    for (u32 k = lv.inOff[b]; f.blocks[b].isEhPad && k < lv.inOff[b + 1]; k++)
+      sc.intoPad[lv.in[k]] = 1;
   Vec<CallSite>& callSites = sc.callSites;
   callSites.clear();
   RegSet allocSet = ri.allocatable;
@@ -1449,8 +1407,8 @@ void Allocator::buildLiveRanges() {
     u32 bs = 2 * first[b], be = first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : bs;
     double freq = bfreq[b];
     opened.clear();
-    for (u32 k = sc.lv.outOff[b]; k < sc.lv.outOff[b + 1]; k++) {
-      u32 x = sc.lv.out[k];
+    for (u32 k = lv.outOff[b]; k < lv.outOff[b + 1]; k++) {
+      u32 x = lv.out[k];
       openEnd[x] = be;
       opened.push(x);
     }
@@ -1468,17 +1426,18 @@ void Allocator::buildLiveRanges() {
       InstOpsView ov = instOperandsView(T, f, m, uses, defs);
       bool splitCall = ov.clobber && !m.pred && !m.nd;
       // as frameNeed's
-      if (!apart && (!b || sc.idom[b] >= 0) && (ov.clobber || mb.isEhPad || (m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m)))
+      if (!apart && dom.has(b) && (ov.clobber || mb.isEhPad || (m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m)))
         frameAdd(sc.frameAt0, sc.frameSum0, b);
       if (splitCall)
         callSites.push(CallSite{idx, pu, pd, bfreq[b]});
       u32 pv = T.earlyDef(m) ? pu : pd;
       u32 cd, cs;
       if (T.isCopy(m, cd, cs) && cd != cs) {
+        bool dead = isVreg(cd) && openEnd[cd - VREG0] == NONE;
         if (isVreg(cd))
-          copies.push(CopyHint{cd - VREG0, cs, bfreq[b]});
+          copies.push(CopyHint{cd - VREG0, cs, bfreq[b], dead});
         if (isVreg(cs))
-          copies.push(CopyHint{cs - VREG0, cd, bfreq[b]});
+          copies.push(CopyHint{cs - VREG0, cd, bfreq[b], dead});
       }
       for (u32 j = 0; j < ov.dn; j++) {
         u32 d = ov.dp[j];
@@ -1576,6 +1535,14 @@ void Allocator::buildLiveRanges() {
   }
   for (u32 x = 0; x < nv; x++)
     live[x].finish();
+  for (u32 w = 0; w < countof(allocSet.w); w++)
+    for (u64 m = allocSet.w[w]; m; m &= m - 1) {
+      u32 r = w * 64 + (u32)__builtin_ctzll(m);
+      fixed[r].finish();
+      fixedNoCall[r].finish();
+    }
+  calls.finish();
+  nonSplitCalls.finish();
   Vec<u8>& remat = sc.remat;
   remat.resize(nv);
   for (u32 x = 0; x < nv; x++) {
@@ -1583,6 +1550,15 @@ void Allocator::buildLiveRanges() {
     if (remat[x])
       weight[x] *= (rematDefs[(u32)rdefIdx[x]].flags & MF_INARG) ? 0.85 : 0.25;
   }
+}
+
+// The spill weights and the copy partners, of what walk found
+void Allocator::weigh() {
+  Vec<Ranges>& live = sc.live;
+  Vec<double>&weight = sc.weight, &wLen = sc.wLen, &peakFreq = sc.peakFreq;
+  Vec<u8>& pinned = sc.pinned;
+  Vec<CopyHint>& copies = sc.copies;
+  Vec<HeldCopy>& heldCopies = sc.heldCopies;
   // weights per instruction covered, plus 25 so short intervals count by
   // their uses (LLVM's normalizeSpillWeight; Chaitin's cost / degree)
   Vec<double>& raw = sc.raw;
@@ -1643,14 +1619,6 @@ void Allocator::buildLiveRanges() {
   for (auto [x, w] : sp.retry)
     if (weight[x] < w)
       weight[x] = w;
-  for (u32 w = 0; w < countof(allocSet.w); w++)
-    for (u64 m = allocSet.w[w]; m; m &= m - 1) {
-      u32 r = w * 64 + (u32)__builtin_ctzll(m);
-      fixed[r].finish();
-      fixedNoCall[r].finish();
-    }
-  calls.finish();
-  nonSplitCalls.finish();
   msort(heldCopies, [](const HeldCopy& a, const HeldCopy& b) { return a.x < b.x; });
 
   // copy partners by vreg (CSR) with their block frequencies
@@ -2229,7 +2197,7 @@ void Allocator::linearScan() {
         for (u32 h = hintAt[x]; h < hintAt[x + 1] && spread; h++)
           spread = isVreg(hints[h]) && assign[hints[h] - VREG0] < 0 && local(live[hints[h] - VREG0]) &&
                    blockOf(live[hints[h] - VREG0].start()) == blockOf(pos);
-        bool inLoop = spread && sc.depth[blockOf(pos)] > 0;
+        bool inLoop = spread && freqs.depth[blockOf(pos)] > 0;
         for (u32 pass = avoid || hasInact ? 0 : 1; pass < 2 && pick < 0; pass++) {
           i32 lru = -1, lruSave = -1, low = -1;
           u32 at = 0, atSave = 0;
@@ -2629,7 +2597,8 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   defAt.resize(nv);
   useAt.resize(nv);
   defBlocks.resize(nv);
-  Vec<u64> touched;
+  const u32 W = (nv + 63) / 64;
+  Vec<u64> touched;  // by loop the vregs its instructions name, W words each
   if (L.body.n)
     touched.assign(L.body.n * W, 0);
   Vec<u32> us, ds, cand, chain, accBlocks;
@@ -2754,12 +2723,12 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
         continue;
       double yw = weight[y] == HUGE_VAL ? HUGE_VAL : raw[y];
       if (allowSplit && L.pre[l] >= 0 && !sp.temp[y] && !remat[y] && !sc.pinned[y] &&
-          (f.vclass[y] != RC_VEC || T.vecSpills()) && sc.lv.liveIn(h, y) &&
+          (f.vclass[y] != RC_VEC || T.vecSpills()) && lv.liveIn(h, y) &&
           !(touched[l * W + y / 64] >> (y % 64) & 1) &&
-          findLoopExits(f, T, L, sc.lv, l, y, ltExits) && ltExits.n) {
-        double scost = sc.bfreq[(u32)L.pre[l]];
+          findLoopExits(f, T, L, lv, l, y, ltExits) && ltExits.n) {
+        double scost = freqs.freq[(u32)L.pre[l]];
         for (const LoopExit& ex : ltExits)
-          scost += sc.bfreq[ex.b];
+          scost += freqs.freq[ex.b];
         if (scost < yw) {
           add(c, (u32)assign[y], scost);
           LiveThruSpec& lc = ltList[l].add();
@@ -2820,7 +2789,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
       if (rebuild.n && l0 >= 0 && rebuild[l0].n && L.body[l0][0] == b && !defd[l0] && !at[x].n && !remat[x] && f.vclass[x] == RC_INT) {
         while (rebuild[l0].n && ltDone[addresses[rebuild[l0].back()].x].n)
           rebuild[l0].pop();
-        double reload = sc.bfreq[b] / (first[b + 1] - first[b] + bias);
+        double reload = freqs.freq[b] / (first[b + 1] - first[b] + bias);
         if (rebuild[l0].n && reload > weight[x]) {
           const AddrCand& ac = addresses[rebuild[l0].back()];
           rebuild[l0].pop();
@@ -2853,9 +2822,9 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
         if (clash)
           continue;
         bool rw = defd[l] != 0;
-        bool liveInH = !rw || sc.lv.liveIn(L.body[l][0], x);
+        bool liveInH = !rw || lv.liveIn(L.body[l][0], x);
         rwExits.clear();
-        if (rw && !findLoopExits(f, T, L, sc.lv, l, x, rwExits))
+        if (rw && !findLoopExits(f, T, L, lv, l, x, rwExits))
           continue;
         bool hasOutside = !rw || liveInH || rwExits.n > 0;
         if (!hasOutside) {
@@ -2872,15 +2841,15 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
         }
         double gain = 0;
         for (u32 u : useAt[x])
-          gain += L.has(l, u) ? sc.bfreq[u] : 0;
+          gain += L.has(l, u) ? freqs.freq[u] : 0;
         if (rw)
           for (u32 d : defBlocks[x])
-            gain += L.has(l, d) ? sc.bfreq[d] : 0;
+            gain += L.has(l, d) ? freqs.freq[d] : 0;
         if (hasOutside) {
           if (liveInH)
-            gain -= sc.bfreq[(u32)L.pre[l]];
+            gain -= freqs.freq[(u32)L.pre[l]];
           for (const LoopExit& ex : rwExits)
-            gain -= sc.bfreq[ex.b];
+            gain -= freqs.freq[ex.b];
         }
         if (gain <= 0)
           continue;
@@ -2946,7 +2915,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
     if (split[x] || remat[x] || sp.temp[x] || sp.home[x] >= 0 || !live[x].n || sc.pinned[x])
       relay[x] = 0;
   for (u32 b = 0; b < f.blocks.n; b++) {
-    double bf = sc.bfreq[b];
+    double bf = freqs.freq[b];
     for (const MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG)
         continue;
@@ -3064,8 +3033,7 @@ RIVR_NOINLINE void Allocator::computeSplitDbg(Vec<i32>& varMap, Vec<MInst>& dbgP
             varMap[m.sym] = (i32)nsv++;
             break;
           }
-  Vec<Vec<u32>> preds;
-  blockPreds(f, preds);
+  const Preds& preds = blockPreds(f);
   dbgIn.resize(nb);
   Vec<Vec<i32>> dbgOut;
   dbgOut.resize(nb);
@@ -3639,10 +3607,17 @@ void Allocator::rewriteOperands() {
 }
 
 // one linear scan; false after rewriting spilled vregs, to run again
-[[gnu::noinline]] bool allocate(MFunc& f, Target& T, Split& sp) {
-  AllocScratch& sc = asc;
-  Allocator A(f, T, sp, sc, fixedReg, fixedNoCallReg, callRanges, nonSplitCallRanges, prevAllocSet);
-  A.buildLiveRanges();
+[[gnu::noinline]] bool allocate(Allocator& A) {
+  MFunc& f = A.f;
+  AllocScratch& sc = A.sc;
+  // blocks and vregs only get more
+  if (!A.walked || A.nb != f.blocks.n || A.nv != f.nvregs - VREG0)
+    A.walk();
+  A.walked = A.restart = false;
+  A.slots0 = f.slots.n;
+  for (u8& c : A.withScratch)
+    c = 0;
+  A.weigh();
   A.linearScan();
   if (A.restart) {
     f.slots.resize(A.slots0);
@@ -3656,9 +3631,11 @@ void Allocator::rewriteOperands() {
       rewrite = (split[x] = 1);
   if (rewrite) {
     A.rewriteLoopSpills(split);
+    f.codeChanged();
     return false;
   }
   A.rewriteOperands();
+  f.codeChanged();
   return true;
 }
 
@@ -3778,8 +3755,7 @@ static RIVR_NOINLINE void coalesceSlots(MFunc& f, Target& T, u32 first) {
   }
   if (!cp.n && ns <= 16)
     return;
-  Vec<u32> depth;
-  loopDepth(f, depth);
+  const Vec<u32>& depth = blockFreqs(f).depth;
   // the block's slots read before a store (gen) and stored (kill)
   Vec<u64> gen, kill, lin, lout;
   size_t liveWords = (size_t)nb * W;
@@ -4199,7 +4175,7 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
     u32 copyOff = 0, copyLen = 0;
     bool saved = false;
   };
-  Vec<Vec<u32>> preds;
+  const Preds& preds = blockPreds(f);
   Vec<u32> order;
   Vec<u8> needExit;
   Vec<ExitSpan> exitAt;
@@ -4207,7 +4183,6 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
   u32 nb = f.blocks.n;
   order.reserve(nb);
   if (nb > 1) {
-    blockPreds(f, preds);
     needExit.assign(nb, 0);
     for (u32 b = 1; b < nb; b++)
       if (preds[b].n == 1 && preds[b][0] != b)
@@ -4260,7 +4235,7 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
     MBlock& mb = f.blocks[bi];
     if (hasSpills)
       h.reset();
-    u32 pred = bi > 0 && preds.n && preds[bi].n == 1 && preds[bi][0] != bi && !mb.isEhPad ? preds[bi][0] : NONE;
+    u32 pred = bi > 0 && preds[bi].n == 1 && preds[bi][0] != bi && !mb.isEhPad ? preds[bi][0] : NONE;
     if (pred != NONE && exitAt[pred].saved) {
       const ExitSpan& es = exitAt[pred];
       ct.reset();
@@ -4379,10 +4354,11 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
 // Copy-related vregs whose live ranges do not intersect become one, the most frequent
 // copies first (Chaitin et al., "Register allocation via coloring", 1981): the copies
 // go, and a value's weight and slot are those of all it is copied through
-static RIVR_NOINLINE void coalesceCopies(MFunc& f, Target& T, Split& sp) {
-  AllocScratch& sc = asc;
-  Allocator A(f, T, sp, sc, fixedReg, fixedNoCallReg, callRanges, nonSplitCallRanges, prevAllocSet);
-  A.buildLiveRanges();
+static RIVR_NOINLINE void coalesceCopies(Allocator& A) {
+  MFunc& f = A.f;
+  Target& T = A.T;
+  AllocScratch& sc = A.sc;
+  A.walk();
   u32 nv = A.nv;
   Vec<Ranges>& live = sc.live;
   Vec<u32> order, rep, late;
@@ -4468,6 +4444,7 @@ static RIVR_NOINLINE void coalesceCopies(MFunc& f, Target& T, Split& sp) {
   }
   if (!any)
     return;
+  A.walked = false;
   // A marker names a value: once its vreg takes others, it holds where that value is the
   // last one read or written in the block, or lives into it (names: both ends of a copy)
   Vec<u32> name[2], seen;
@@ -4482,7 +4459,7 @@ static RIVR_NOINLINE void coalesceCopies(MFunc& f, Target& T, Split& sp) {
   for (u32 b = 0; b < f.blocks.n; b++) {
     MBlock& mb = f.blocks[b];
     u32 w = 0;
-    auto holds = [&](u32 x, u32 r) { return seen[r] == b + 1 ? name[0][r] == x || name[1][r] == x : sc.lv.liveIn(b, x); };
+    auto holds = [&](u32 x, u32 r) { return seen[r] == b + 1 ? name[0][r] == x || name[1][r] == x : A.lv.liveIn(b, x); };
     auto set = [&](u32 r, u32 x, u32 y) {
       seen[r] = b + 1;
       name[0][r] = x;
@@ -4515,6 +4492,16 @@ static RIVR_NOINLINE void coalesceCopies(MFunc& f, Target& T, Split& sp) {
     }
     mb.insts.resize(w);
   }
+  // a web lives where one of its vregs does, unless a copy that went was the last to read it
+  for (u32 x = 0; x < nv; x++)
+    find(x);
+  bool exact = true;
+  for (u32 k : order)
+    exact &= !sc.copies[k].dead || rep[sc.copies[k].x] != rep[sc.copies[k].p - VREG0];
+  if (exact)
+    f.an.live.rename(rep);
+  else
+    f.codeChanged();
 }
 
 // The blocks with a call that a value of a class with callee-saved registers
@@ -4525,8 +4512,7 @@ static void crossedCalls(MFunc& f, Target& T, Vec<u8>& need) {
   for (u32 c = 0; c < RC_COUNT; c++)
     for (u32 r : f.order[c].n ? f.order[c] : T.ri.order[c])
       saved[c] |= T.ri.calleeSaved.has(r);
-  static LiveSets L;
-  vregLiveness(f, T, L);
+  const LiveSets& L = vregLiveness(f, T);
   Vec<u8> live;
   Vec<u32> uses, defs;
   live.resize(nv);
@@ -4632,8 +4618,7 @@ static bool splitRegion(MFunc& f, Target& T, const Vec<u8>& at) {
             if (isVreg(r))
               refOut[r - VREG0] = 1;
       }
-  static LiveSets L;
-  vregLiveness(f, T, L);
+  const LiveSets& L = vregLiveness(f, T);
   for (u32 b = 0; b < nb; b++) {
     if (frameEnters(at[b]))
       for (u32 k = L.inOff[b]; k < L.inOff[b + 1]; k++)
@@ -4668,6 +4653,7 @@ static bool splitRegion(MFunc& f, Target& T, const Vec<u8>& at) {
         cp.r[k] = from;
     return true;
   };
+  f.codeChanged();
   Vec<u32> map;
   map.resize(nv);
   for (u32 v : cands) {
@@ -4725,9 +4711,11 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
   sp.temp.assign(f.nvregs - VREG0, 0);
   sp.retry.clear();
   sp.rounds = 0;
-  deadDefs(f, T);
+  if (deadDefs(f, T))
+    f.codeChanged();
+  Allocator A(f, T, sp, asc, fixedReg, fixedNoCallReg, callRanges, nonSplitCallRanges, prevAllocSet);
   if (f.level && !f.returnsTwice)
-    coalesceCopies(f, T, sp);
+    coalesceCopies(A);
   shrinkWrapSplit(f, T);
   sp.home.assign(f.nvregs - VREG0, -1);
   sp.temp.assign(f.nvregs - VREG0, 0);
@@ -4738,7 +4726,7 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
   // slots from here on are spill slots
   u32 first = f.slots.n;
   u32 rounds = 0;
-  while (!allocate(f, T, sp)) {
+  while (!allocate(A)) {
     if (++rounds >= 64) {
       for (u32 c = 0; c < RC_COUNT; c++)
         sp.noTemps[c] = 1;
@@ -4748,7 +4736,7 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
   }
   if (!f.returnsTwice)
     coalesceSlots(f, T, first);
-  moveSpills(f, T, first, asc.bfreq);
+  moveSpills(f, T, first);
   redundantReloads(f, T, first);
   if (stats && first < f.slots.n)
     for (const MBlock& b : f.blocks)

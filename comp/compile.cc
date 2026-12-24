@@ -1031,6 +1031,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   mf.asms = &M.asms;
   mf.size = opt.optSize;
   mf.level = (u8)opt.optLevel;
+  mf.verify = opt.verifyMir;
   // Pc: the backends' address of a function, of this one at the
   // instruction computing it (MF_HERE)
   bool hasPc = false;
@@ -1042,6 +1043,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
         hasPc = true;
       }
   T.isel(M, *f, mf);
+  mf.cfgChanged();
   releaseBody(f);
   if (hasPc)
     for (MBlock& b : mf.blocks)
@@ -1068,6 +1070,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   SpillStats spill;
   u32 slots = regalloc(mf, T, stats ? &spill : nullptr);
   T.afterAlloc(mf);
+  mf.cfgChanged();
   if (opt.optLevel)
     fuseSpills(mf, T, slots);
   if (opt.optLevel)
@@ -1081,6 +1084,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   if (M.debug)
     markSpillWrites(mf, T);
   T.finalize(mf);
+  mf.cfgChanged();
   mf.cfaFromSP = (T.stackUp ? -mf.frameSize : mf.frameSize) + T.cfaEntry;
   if (opt.optLevel)
     placeBlocks(mf, T);
