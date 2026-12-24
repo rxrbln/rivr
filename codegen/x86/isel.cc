@@ -1799,6 +1799,16 @@ struct Sel : ISel {
     }
     return false;
   }
+  // -(x == 0)
+  RIVR_NOINLINE u32 zeroMask(u32 x) {
+    u32 k = newV();
+    MInst& c = putP(CMPI);
+    c.nu = 1;
+    c.r[0] = x;
+    c.imm = 1;
+    putRR(SBBR, k, k).nu = 0;
+    return k;
+  }
   // d = clz of the low n bits of x by the 386's bsr, whose destination is
   // undefined for 0 (Intel SDM; AMD's leaves it): (n - 1) - bsr as an xor,
   // n 32 or 64; 0 takes 2n - 1 by cmov, without cmov -1 by
@@ -1814,13 +1824,7 @@ struct Sel : ISel {
       MInst& c = put2(CMOVCC, d, k);
       c.imm = CE;
     } else {
-      u32 k = newV();
-      MInst& c = putP(CMPI);
-      c.nu = 1;
-      c.r[0] = x;
-      c.imm = 1;
-      MInst& s = putRR(SBBR, k, k);
-      s.nu = 0;
+      u32 k = zeroMask(x);
       b.r[1] = x;
       put(b);
       put2(OR, d, k);
@@ -4763,11 +4767,17 @@ struct Sel : ISel {
         putRR(TZCNT, v(i), x).aux = n == 32;
       } else if (i->sign) {
         putRR(BSF, v(i), x).aux = n == 32;
-      } else {
+      } else if (!m32 || (unit & EXT_CMOV)) {
         u32 k = newV();
         putU(MOVRI, k, n);
         putRR(BSF, v(i), x).aux = n == 32;
         put2(CMOVCC, v(i), k).imm = CE;
+      } else {  // 0: -1 by an or of -(x == 0), and n + 1 of it added
+        u32 k = zeroMask(x);
+        putRR(BSF, v(i), x);
+        put2(OR, v(i), k);
+        put2i(ANDI, k, n + 1);
+        put2(ADD, v(i), k);
       }
       return;
     }

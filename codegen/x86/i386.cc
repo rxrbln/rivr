@@ -22,7 +22,7 @@ void X86::init32() {
   wordLanes = 5;
   fences = FENCES_TSO;
   features = FT_UITOF | FT_UFTOI | FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY | FT_CARRY_SIGN |
-             FT_CLZ | FT_CLZNZ | FT_FCVT64 | FT_UADDSAT | FT_MULHS | FT_REP_MEM;
+             FT_CLZ | FT_CLZNZ | FT_CTZ | FT_FCVT64 | FT_UADDSAT | FT_MULHS | FT_REP_MEM;
   cc = CC_I386;
   elfAbs32 = elfAbsWord = 1;  // R_386_32
   elfRel = true;              // the psABI's REL relocations, GNU ld needs them

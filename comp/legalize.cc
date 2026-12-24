@@ -540,7 +540,7 @@ struct Legalizer : Rewriter {
     Inst* a = i->args.n ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     const char* sfx = mode();
-    if (Inst * r; WT == IT_F128 && quad(i, r))
+    if (Inst* r; WT == IT_F128 && quad(i, r))
       return r;
     switch (i->op) {
     case Op::Const: {
@@ -643,7 +643,7 @@ struct Legalizer : Rewriter {
       }
       rotate(i);
       return nullptr;
-    // the high half's, plus the low half's when the high half is 0
+    // Clz: the high half's, plus the low half's when the high half is 0
     case Op::Clz:
     case Op::Ctz:
     case Op::Popcnt:
@@ -658,6 +658,20 @@ struct Legalizer : Rewriter {
         setPair(i, lo, kh(0));
         return nullptr;
       }
+      bool clz = i->op == Op::Clz;
+      // where counting 0 costs more: one count, of the first half that is not 0
+      if ((clz || i->op == Op::Ctz) && (!(M.features & (clz ? FT_CLZ : FT_CTZ)) || (M.features & FT_CLZNZ))) {
+        Inst *near = clz ? x.hi : x.lo, *far = clz ? x.lo : x.hi;
+        Inst* z = w(Op::Eq, near, kh(0));
+        Inst* m = toH(w(Op::Neg, z), true);
+        Inst* half = h(i->op, h(Op::Or, near, h(Op::And, far, m)));
+        half->imm = H;
+        half->sign = i->sign;
+        Inst* over = h(Op::And, m, kh(H));
+        Inst* zero = kh(0);
+        setPair(i, h(Op::Add, half, over), zero);
+        return nullptr;
+      }
       Inst *lo = h(i->op, x.lo), *hi = h(i->op, x.hi);
       lo->imm = hi->imm = H;
       if (i->op == Op::Bswap || i->op == Op::BitRev)
@@ -666,7 +680,6 @@ struct Legalizer : Rewriter {
         Inst* _h6 = kh(0);
         setPair(i, h(Op::Add, lo, hi), _h6);
       } else {
-        bool clz = i->op == Op::Clz;
         Inst* z = w(Op::Eq, clz ? x.hi : x.lo, kh(0));
         Inst* _h7 = kh(0);
         setPair(i, h(Op::Add, clz ? hi : lo, h(Op::And, toH(w(Op::Neg, z), true), clz ? lo : hi)), _h7);

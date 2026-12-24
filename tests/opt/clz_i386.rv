@@ -1,9 +1,11 @@
 // exit: 42
 // clz on the i486 baseline by bsr: 0 of 32 bits by an or of -(x == 0)
 // from sbb (no cmov), 8 and 16 bits shifted to the top over a sentinel bit,
-// 64 bits as the legalized halves; no binary search
+// 64 bits as one count, of the high half or, where that is 0, the low one;
+// ctz the same by bsf; no binary search
 // ir-target: i386
-// asm-count: 5 bsr	e
+// asm-count: 4 bsr	e
+// asm-count: 4 bsf	e
 // asm: addi	eax <- eax, 31
 // asm: ori	ecx <- ecx, 32768
 // asm: ori	ecx <- ecx, 8388608
@@ -26,6 +28,22 @@ pub fn u8 clz8(u8 x) {
     clz(x)
 }
 
+pub fn u32 ctz32(u32 x) {
+    ctz(x)
+}
+
+pub fn u64 ctz64(u64 x) {
+    ctz(x)
+}
+
+pub fn u16 ctz16(u16 x) {
+    ctz(x)
+}
+
+pub fn u64 ctznz(u64 x) {
+    if (x == 0) 99 else ctz(x)
+}
+
 fn u64 id(u64 x) return x;
 
 fn isize main() {
@@ -36,6 +54,14 @@ fn isize main() {
     if (clz64(x) == 21 && clz64(0) == 64 && clz64(x >> 40) == 61)
         r += 2;
     if (clz16(0) == 16 && clz16(0x00f0) == 8 && clz8(0) == 8 && clz8(1) == 7)
-        r += 39;
+        r += 3;
+    if (ctz32(x as u32) == 32 && ctz32(1) == 0 && ctz32(0x8000_0000) == 31 && ctz16(0) == 16 &&
+            ctz16(0x8000) == 15)
+        r += 12;
+    if (ctz64(x) == 42 && ctz64(0) == 64 && ctz64(x >> 40) == 2 && ctz64(x | 0x8000_0000) == 31 &&
+            ctz64(1 << 63) == 63)
+        r += 24;
+    if (ctznz(x) != 42 || ctznz(0) != 99 || ctznz(1) != 0 || ctznz(x << 21) != 63)
+        r += 100;
     r
 }

@@ -739,7 +739,7 @@ enum Feature : u64 {
   FT_ATOMIC_NARROW = 1ull << 48,  // AtomicRmw and AtomicCmpXchg of 1 and 2 bytes in the backend (else a word's loop)
   FT_ATOMIC_CALLS = 1ull << 49,   // word atomics by the target's own runtime helpers (helpers())
   FT_COUNT32 = 1ull << 50,        // Clz, Ctz and Popcnt of the low 32 bits of 64-bit words (imm 32)
-  FT_CLZNZ = 1ull << 51,          // Clz costs more where its operand may be zero (x86 bsr, Blackfin signbits)
+  FT_CLZNZ = 1ull << 51,          // Clz and Ctz cost more where the operand may be zero (x86 bsr, Blackfin signbits)
   FT_ZBYTES = 1ull << 52,         // ZBytes (Alpha cmpbge)
   FT_UITOF = 1ull << 53,          // IToF of an unsigned word (else expanded)
   FT_UFTOI = 1ull << 54,          // FToI to an unsigned word (else expanded)

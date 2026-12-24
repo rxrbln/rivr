@@ -2438,7 +2438,7 @@ bool Opt::simplifyInst(Inst* i) {
         return mutate2K(i, Op::Or, x, a->args[1]->imm & b->imm);
       }
       // (-x) & 2^k -> x << k (or x when k == 0) for 1-bit x
-      if (i->ty == IT_W && isC(b) && a->op == Op::Neg && a->ty == IT_W && bounds(a->args[0]).isBool()) {
+      if (i->ty == IT_W && isC(b) && a->op == Op::Neg && a->ty == IT_W && irRealUsers(a, 2) == 1 && bounds(a->args[0]).isBool()) {
         u64 u = (u64)b->imm & wmask;
         if (u && isPow2(u)) {
           if (u == 1) {

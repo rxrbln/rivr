@@ -888,12 +888,6 @@ bool X86::enableExt(ExtQuery q) {
   };
   bool sc = enableExtTable(q, scExts, countof(scExts) - (m32 ? 1 : 0));
   auto syncFeatures = [&] {
-    if (m32) {
-      if (ext & EXT_BMI)
-        features |= FT_CTZ;
-      else
-        features &= ~FT_CTZ;
-    }
     if (ext & (EXT_POPCNT | EXT_SSE42))
       features |= FT_POPCNT;
     else
