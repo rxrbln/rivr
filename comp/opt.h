@@ -64,6 +64,7 @@ struct OptEpochs {
   } idle[PS_COUNT];
   u64 wEpoch = 0, zeroEpoch = 0;
   u64 simpEpoch = 0, simpCfgEpoch = 0;
+  u64 domHolds = 0;  // the flow graph's epoch up to which the dominator tree holds for its blocks
   u64 domEpoch = 0, domKidsEpoch = ~0ull, loopHeadersEpoch = 0;
   u64 escEpoch = 0, escCfgEpoch = 0;
   u32 writersAt = 0;  // memoryAt's index: IRFunc::writerGen + 1 when built
@@ -73,7 +74,6 @@ struct OptEpochs {
   bool changed = false;
   bool postVec = false;
   bool expanded = false;
-  bool stale = false;  // unrollLoops: the CFG changed since its analyses
   bool wKeep = false;  // inside simplify(): value-preserving rules keep widths sound
   bool simpActive = false;
   u8 simpPhase = 0;      // of the last simplify(), 0: none
@@ -288,6 +288,7 @@ struct Opt : OptEpochs {
   Vec<i32> firstKid, nextSib;  // dominator tree children as intrusive sibling lists
   Slice<u32> domIn, domOut;    // Euler-tour timestamps on the dominator tree
   void dominators();
+  void verifyDom(Block* a, Block* b);
   void ensureDomKids();
   // enter(b) before and leave(b) after the blocks that b dominates (after ensureDomKids())
   template <class In, class Out>
@@ -327,7 +328,11 @@ struct Opt : OptEpochs {
   static bool samePhi(Inst* x, Inst* y);
   void cse();
 
+  // by the last dominators(), of the blocks that tree has: under --verify-ir
+  // an error where the flow graph changed since but for edges split
   bool dominates(Block* a, Block* b) {
+    if (M.verifyIr)
+      verifyDom(a, b);
     return a == b || (domIn[a->id] <= domIn[b->id] && domIn[b->id] < domOut[a->id]);
   }
 

@@ -1,4 +1,5 @@
 // ir-target: x86-64
+// ir-flags: --verify-ir
 // a printf of several conversions: the chains of compares in its parser are
 // joined only after its loops are peeled for the literal format, so the whole
 // parsing folds away: no load of the format's bytes

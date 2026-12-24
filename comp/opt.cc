@@ -4780,7 +4780,13 @@ RIVR_NOINLINE void Opt::dominators() {
     loopHeaders.clear();
     loopHeadersEpoch = f->cfgEpoch;
   }
-  domEpoch = f->cfgEpoch;
+  domEpoch = domHolds = f->cfgEpoch;
+}
+
+RIVR_NOINLINE void Opt::verifyDom(Block* a, Block* b) {
+  for (Block* x : {a, b})
+    if (domHolds != f->cfgEpoch || x->id >= order.n || (order[x->id] >= 0 && rpo[(u32)order[x->id]] != x))
+      fatal("verify-ir in '%s' B%u: dominators of an older flow graph", S(f->name), x->id);
 }
 
 RIVR_NOINLINE void Opt::ensureDomKids() {

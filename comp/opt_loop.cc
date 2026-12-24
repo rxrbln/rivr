@@ -518,7 +518,6 @@ static bool sameBaseOff(Inst* a, Inst* b) {
 
 // the predecessors ps of H jump to a new block after the last of them
 RIVR_NOINLINE Block* Opt::funnel(Block* H, const Vec<Block*>& ps) {
-  stale = true;
   Vec<u32> ks;
   for (u32 k = 0; k < H->preds.n; k++)
     for (Block* p : ps)
@@ -526,7 +525,10 @@ RIVR_NOINLINE Block* Opt::funnel(Block* H, const Vec<Block*>& ps) {
         ks.push(k);
         break;
       }
-  return splitEdges(M, f, H, ks, H->preds[ks.back()], H->term()->loc);
+  bool holds = domHolds == f->cfgEpoch;
+  Block* E = splitEdges(M, f, H, ks, H->preds[ks.back()], H->term()->loc);
+  domHolds = holds ? f->cfgEpoch : 0;
+  return E;
 }
 
 // x's value, from env for loop values (inMark[block id] == inGen) and from its
@@ -1098,7 +1100,6 @@ RIVR_NOINLINE bool Opt::unroll(Block* H) {
     if (latches.n > 1)
       funnel(H, latches);
     dominators();
-    stale = false;
     splitPreds(H, latches, outside);
     if (latches.n != 1 || outside.n != 1)
       return false;
@@ -1361,10 +1362,7 @@ RIVR_NOINLINE bool Opt::peelShort(Block* H) {
   const u32 MAXTRIPS = 4, MAXOPS = M.level >= 3 ? 160 : 64;
   if (lean() || !M.unroll)
     return false;
-  if (stale) {
-    dominators();
-    stale = false;
-  }
+  dominators();
   Loop L;
   if (!loopAt(H, L) || !L.P || L.latches.n != 1)
     return false;
@@ -1452,7 +1450,7 @@ RIVR_NOINLINE bool Opt::peelShort(Block* H) {
   // the loop left takes its last test
   setArg(t, 0, constBefore(t, leave, IT_W));
   f->cfgEpoch++;
-  stale = changed = true;
+  changed = true;
   return true;
 }
 
@@ -1567,23 +1565,12 @@ bool Opt::unrollLoops(bool onlyShort) {
     if (!heads.n)
       break;
     msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
-    bool roundAny = false, domReady = true;
-    stale = false;
+    bool roundAny = false;
     for (Block* h : heads) {
       if (!h->reachable || h->preds.n < 2)
         continue;
-      if (domReady && !stale)
-        for (Block* p : h->preds)
-          if (p->id >= order.n) {
-            stale = true;
-            break;
-          }
-      if (!domReady || stale) {
-        dominators();
-        domReady = true;
-        stale = false;
-      }
-      if (h->id >= order.n || order[h->id] < 0)
+      dominators();
+      if (order[h->id] < 0)
         continue;
       bool back = false;
       for (Block* p : h->preds)
@@ -1750,11 +1737,14 @@ RIVR_NOINLINE Block* Opt::splitEdge(Block* S, u32 k) {
 }
 
 // that block, not in f->blocks yet; the edge is the predecessor's j-th
+// (the paths between the other blocks stay, and so their dominators)
 Block* Opt::edgeBlock(Block* S, u32 k, u32 j) {
   Block* p = S->preds[k];
   Inst* pt = p->term();
+  bool holds = domHolds == f->cfgEpoch;
   Block* E = f->newBlock(p, true, false);
   f->cfgEpoch++;
+  domHolds = holds ? f->cfgEpoch : 0;
   f->emitEnd(E, Op::Br, IT_VOID, pt->loc)->tgt[0] = S;
   for (u32 q = 0; q < countof(pt->tgt); q++)
     if (pt->tgt[q] == S) {

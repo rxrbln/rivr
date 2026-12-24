@@ -870,6 +870,23 @@ Working end to end on all targets:
   the CFG epoch instead of a flag per pass. The tables of the three walks stay
   apart: a hash with undo, lists by alias class and facts by value have only
   the marks in common. Same code, 0.3% less work for `sqlite3.c`.
+- The pass driver keeps for every pass without arguments the epochs of the
+  IR and the flow graph and the phase of its last run without a change, and
+  skips it while they stand; five passes had such tests of their own.
+  `tidy()` repeats only after narrowing changed something, and the
+  fixpoint's second round leaves out `inlineMemCalls`,
+  `boundedIncrements`, `mergeConditions` and `narrowLoads`. `sqlite3.c`
+  compiles with 1.85% fewer instructions to the same text; PCRE2 on x86-64
+  runs 0.7% fewer.
+- `dominates()` ends with an error under `--verify-ir` where the dominator
+  tree is not that of the current flow graph. It found stale queries after
+  unrolled loops and split edges (`unrollLoops`, `peelShort`, preheaders,
+  `loadPRE`): split edges now keep the tree valid for the other blocks, and
+  `unrollLoops` asks for a current one per loop.
+- Loop promotion found the accesses of a location by the address's
+  instruction in one place and by base and offset in another: with
+  `--no-pass cse` a counter was both promoted and hoisted, and the compiler
+  recursed without end. Both go by base and offset (`tests/c/same_base.c`).
 - `irCopyRegion` copies a region's blocks with their edges and the phis at its
   exits for the unroller, loop versions and the copies of a join; each had its
   own. The inliner's copy between functions stays (its hooks differ).
