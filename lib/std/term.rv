@@ -30,6 +30,7 @@ pub const i32 KEY_CTRL_C = 3;
 pub const i32 KEY_CTRL_D = 4;
 pub const i32 KEY_CTRL_F = 6;
 pub const i32 KEY_BS = 8;
+pub const i32 KEY_CTRL_R = 18;
 pub const i32 KEY_CTRL_U = 21;
 pub const i32 KEY_ESC = 27;
 pub const i32 KEY_DEL_BS = 127;
@@ -43,6 +44,7 @@ pub const i32 KEY_END = 261;
 pub const i32 KEY_PGUP = 262;
 pub const i32 KEY_PGDN = 263;
 pub const i32 KEY_DEL = 264;
+pub const i32 KEY_BACKTAB = 265;
 
 pub struct Termios {
     u32 c_iflag, c_oflag, c_cflag, c_lflag;
@@ -58,10 +60,12 @@ pub struct Winsize {
 }
 
 // decode CSI ('[') or SS3 ('O') escape sequence bytes (k4 is '~' for CSI N~);
-// returns KEY_UP..KEY_DEL, or 0 if unrecognized
+// returns KEY_UP..KEY_BACKTAB, or 0 if unrecognized
 pub fn i32 decode_esc(i32 k2, i32 k3, i32 k4) {
     if (k2 != '[' && k2 != 'O')
         return 0;
+    if (k2 == '[' && k3 == 'Z')
+        return KEY_BACKTAB;
     if (k3 == 'A')
         return KEY_UP;
     if (k3 == 'B')

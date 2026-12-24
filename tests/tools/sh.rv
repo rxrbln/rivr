@@ -6078,11 +6078,16 @@ struct Completion {
         index = 0;
     }
 
-    fn tab(*Shell sh, *u8 ps1, *String line, *isize cur) {
+    fn tab(*Shell sh, *u8 ps1, *String line, *isize cur, bool reverse) {
         if matches.len() == 0 {
             collect_completions(sh, line, *cur, &matches, &start);
             if (matches.len() == 0)
                 return;
+            index = if (reverse) matches.len() - 1 else 0;
+        } else if reverse {
+            index = if (index == 0) matches.len() - 1 else index - 1;
+        } else {
+            index = (index + 1) % matches.len();
         }
         *u8 name = *matches.at(index);
         isize n = strlen(name) as isize;
@@ -6102,8 +6107,6 @@ struct Completion {
         // Reuse the original prefix until another key or a unique directory.
         if (matches.len() == 1)
             reset();
-        else
-            index = (index + 1) % matches.len();
     }
 }
 
@@ -6125,6 +6128,53 @@ fn hist_push(*Vec<*u8> hist, *u8 s) {
         hist.pop();
     }
     hist.push(dup_bytes(s, n));
+}
+
+// Preview matches separately so Ctrl-G can restore the original line and cursor.
+fn i32 reverse_search(*Tty tty, *Vec<*u8> hist, *String line, *isize cur, *isize hpos,
+                       *String draft) {
+    String query;
+    isize before = hist.len();
+    while true {
+        isize pos = before;
+        String preview;
+        while pos > 0 {
+            pos -= 1;
+            Str entry(*hist.at(pos));
+            if entry.find(query.view(), 0) >= 0 {
+                preview.append(*hist.at(pos));
+                break;
+            }
+        }
+        String prompt;
+        prompt.append(if (preview.len() == 0) "(failed reverse-i-search)`" else "(reverse-i-search)`");
+        prompt.append(query.c(), query.len());
+        prompt.append("': ");
+        redraw_line(prompt.c(), &preview, preview.len());
+
+        i32 k = tty.read_key();
+        if k == KEY_CTRL_R {
+            before = pos;
+        } else if k == KEY_BS || k == KEY_DEL_BS {
+            if (query.len() > 0)
+                query.erase(query.len() - 1, 1);
+            before = hist.len();
+        } else if k >= 32 && k < 127 {
+            query.push(k as u8);
+            before = hist.len();
+        } else {
+            if (k == 7 || k == KEY_ESC || (preview.len() == 0 && (k == '\r' || k == '\n')))
+                return 0;
+            if preview.len() > 0 && k != KEY_CTRL_C && k != KEY_EOF {
+                if (*hpos == hist.len())
+                    draft.assign(line.view());
+                *hpos = pos;
+                line.assign(preview.view());
+                *cur = line.len();
+            }
+            return k;
+        }
+    }
 }
 
 fn bool read_interactive_line(*Shell sh, *Vec<*u8> hist, *String out) {
@@ -6161,12 +6211,16 @@ fn bool read_interactive_line(*Shell sh, *Vec<*u8> hist, *String out) {
 
     while true {
         i32 k = tty.read_key();
-        if k == '\t' {
-            completion.tab(sh, ps1, &line, &cur);
+        if k == '\t' || k == KEY_BACKTAB {
+            completion.tab(sh, ps1, &line, &cur, k == KEY_BACKTAB);
             continue;
         }
         if (completion.matches.len() > 0)
             completion.reset();
+        if k == KEY_CTRL_R {
+            k = reverse_search(&tty, hist, &line, &cur, &hpos, &draft);
+            redraw_line(ps1, &line, cur);
+        }
         if k == KEY_EOF {
             if (line.len() == 0)
                 return false;

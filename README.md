@@ -36,6 +36,9 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 - **Standard library & tools (`lib/`, `tests/tools/`)**: freestanding Linux syscall runtime, memory/collections, `fmt`/`printf`, `regex` (lazy DFAs with a Pike VM for groups; POSIX, Perl and UTF-8 syntax), `deflate`, `crypto`/`tls` (with X.509 certificate, RSA/ECDSA signature, hostname/SAN, and CA chain verification), `net`/`http2`, `uring`, IEEE `math`, and 131 Unix utilities (`sh`, `awk`, `sed`, `grep`, `vi`, `tmux`, `rurl`, `ssh`, `sshd`, `tar`, `gzip`, `make`, `fdisk`, …).
   On a terminal, `ls` fits columns to the window width. Use `-1` for one
   entry per line, the default for pipes and redirected output.
+  In interactive `sh`, Ctrl-R searches this session's history. Type a substring,
+  press Ctrl-R again for an older match, or Ctrl-G to restore the draft.
+  Tab and Shift-Tab cycle through completions in opposite directions.
   The SSH-2 server signs the exchange hash with an ephemeral ECDSA P-256
   host key. OpenSSH and rivr clients can run commands or start a shell
   with or without a PTY. On Linux, `sshd` runs `/bin/sh` with the client's
