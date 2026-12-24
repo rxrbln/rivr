@@ -583,6 +583,7 @@ struct Shell {
     Vec<*u8> args;  // positional parameters $1..$N
     Vec<LocalFrame> locals;
     Vec<i64> bg_pids;
+    Vec<i64> saved_fds;
     Vec<Job> jobs;
     i64 next_job_id;
     [MAX_TRAPS]*u8 traps;
@@ -606,6 +607,13 @@ struct Shell {
         arg0 = dup_cstr("sh");
         last_optind = 1;
         next_job_id = 1;
+        tty_fd = -1;
+    }
+
+    fn close_saved_fds() {
+        for (isize i = 0; i < saved_fds.len(); i += 1)
+            close(*saved_fds.at(i));
+        saved_fds.clear();
         tty_fd = -1;
     }
 
@@ -2644,6 +2652,7 @@ fn *u8 capture_cmdsub(*Shell sh, *u8 cmd) {
         dup2(pfd[1] as i64, stdout);
         close(pfd[1] as i64);
         sh.interactive = false;
+        sh.close_saved_fds();
         sh.clear_traps();
         eval_string(sh, cmd);
         exit(run_exit_trap(sh));
@@ -3550,6 +3559,8 @@ fn bool save_fd(*Shell sh, *Vec<SavedFd> saved, i64 fd) {
         fprintf(stderr, "sh: cannot save descriptor %d: %s\n", fd, strerror(dup));
         return false;
     }
+    if (dup >= 0)
+        sh.saved_fds.push(dup);
     if (sh.tty_fd == fd)
         sh.tty_fd = dup;
     SavedFd sf = { .orig_fd = fd, .saved_fd = dup };
@@ -3565,6 +3576,13 @@ fn restore_fds(*Shell sh, *Vec<SavedFd> saved) {
             close(sf.saved_fd);
             if (sh.tty_fd == sf.saved_fd)
                 sh.tty_fd = sf.orig_fd;
+            for (isize j = sh.saved_fds.len() - 1; j >= 0; j -= 1) {
+                if *sh.saved_fds.at(j) == sf.saved_fd {
+                    sh.saved_fds.data()[j] = *sh.saved_fds.at(sh.saved_fds.len() - 1);
+                    sh.saved_fds.pop();
+                    break;
+                }
+            }
         } else {
             close(sf.orig_fd);
         }
@@ -5349,7 +5367,8 @@ fn bool sh_interrupted(*Shell sh) {
     sh.exiting || sh.returning || sh.break_n > 0 || sh.cont_n > 0
 }
 
-fn i64 exec_external(*Shell sh, **u8 argv, *Vec<*u8> env_k, *Vec<*u8> env_v) {
+fn i64 exec_external(*Shell sh, **u8 argv, *Vec<*u8> env_k, *Vec<*u8> env_v,
+        bool tail_exec = false) {
     *u8 path = find_in_path(sh, argv[0]);
     if path == null {
         if strchr_pos(argv[0], '/') >= 0 {
@@ -5363,6 +5382,12 @@ fn i64 exec_external(*Shell sh, **u8 argv, *Vec<*u8> env_k, *Vec<*u8> env_v) {
         return 127;
     }
     **u8 ep = sh.build_envp(env_k, env_v);
+    if tail_exec {
+        sh.close_saved_fds();
+        i64 r = execve(path, argv, ep);
+        fprintf(stderr, "sh: %s: cannot execute\n", argv[0]);
+        exit(if (r == -ENOENT) 127 else 126);
+    }
     i64 pid = fork();
     if pid < 0 {
         free(path);
@@ -5370,6 +5395,7 @@ fn i64 exec_external(*Shell sh, **u8 argv, *Vec<*u8> env_k, *Vec<*u8> env_v) {
         return 1;
     }
     if pid == 0 {
+        sh.close_saved_fds();
         i64 r = execve(path, argv, ep);
         fprintf(stderr, "sh: %s: cannot execute\n", argv[0]);
         exit(if (r == -ENOENT) 127 else 126);
@@ -5432,7 +5458,7 @@ fn i64 exec_func(*Shell sh, *Node body, isize argc, **u8 argv) {
     st
 }
 
-fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit) {
+fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit, bool tail_exec = false) {
     Vec<*u8> assign_k, assign_v;
     Vec<*u8> words;
     isize wi = 0;
@@ -5602,7 +5628,7 @@ fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit) {
         if (has_env)
             sh.pop_local_frame();
     } else {
-        st = exec_external(sh, argv, &assign_k, &assign_v);
+        st = exec_external(sh, argv, &assign_k, &assign_v, tail_exec && sh.traps[0] == null);
     }
 
     restore_fds(sh, &saved);
@@ -5615,10 +5641,10 @@ fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit) {
     st
 }
 
-fn i64 exec_pipeline(*Shell sh, *Node n, bool no_errexit) {
+fn i64 exec_pipeline(*Shell sh, *Node n, bool no_errexit, bool tail_exec = false) {
     // single stage with optional negation
     if n.left.next == null {
-        i64 st = exec_node(sh, n.left, no_errexit || n.negate);
+        i64 st = exec_node(sh, n.left, no_errexit || n.negate, tail_exec && !n.negate);
         if n.negate {
             st = if (st == 0) 1 else 0;
             sh.last_status = st;
@@ -5650,8 +5676,9 @@ fn i64 exec_pipeline(*Shell sh, *Node n, bool no_errexit) {
                 close(pfd[0] as i64);
             }
             sh.interactive = false;
+            sh.close_saved_fds();
             sh.clear_traps();
-            exec_node(sh, s, no_errexit || n.negate);
+            exec_node(sh, s, no_errexit || n.negate, true);
             exit(run_exit_trap(sh));
         }
         if (prev_read >= 0)
@@ -5684,36 +5711,37 @@ fn i64 exec_pipeline(*Shell sh, *Node n, bool no_errexit) {
     last_st
 }
 
-fn i64 exec_node(*Shell sh, *Node n, bool no_errexit) {
+fn i64 exec_node(*Shell sh, *Node n, bool no_errexit, bool tail_exec = false) {
     if (n == null || sh_interrupted(sh))
         return sh.last_status;
 
     switch n.kind {
     case NodeKind.Simple:
-        return exec_simple(sh, n, no_errexit);
+        return exec_simple(sh, n, no_errexit, tail_exec);
     case NodeKind.Pipeline:
-        return exec_pipeline(sh, n, no_errexit);
+        return exec_pipeline(sh, n, no_errexit, tail_exec);
     case NodeKind.Seq:
         exec_node(sh, n.left, no_errexit);
         if (sh_interrupted(sh))
             return sh.last_status;
-        return exec_node(sh, n.right, no_errexit);
+        return exec_node(sh, n.right, no_errexit, tail_exec);
     case NodeKind.And:
         i64 st = exec_node(sh, n.left, true);
         if (st == 0 && !sh_interrupted(sh))
-            return exec_node(sh, n.right, no_errexit);
+            return exec_node(sh, n.right, no_errexit, tail_exec);
         return st;
     case NodeKind.Or:
         i64 st = exec_node(sh, n.left, true);
         if (st != 0 && !sh_interrupted(sh))
-            return exec_node(sh, n.right, no_errexit);
+            return exec_node(sh, n.right, no_errexit, tail_exec);
         return st;
     case NodeKind.Bg:
         i64 pid = fork();
         if pid == 0 {
             sh.interactive = false;
+            sh.close_saved_fds();
             sh.clear_traps();
-            exec_node(sh, n.left, false);
+            exec_node(sh, n.left, false, true);
             exit(run_exit_trap(sh));
         }
         if pid > 0 {
@@ -5735,10 +5763,11 @@ fn i64 exec_node(*Shell sh, *Node n, bool no_errexit) {
         }
         if pid == 0 {
             sh.interactive = false;
+            sh.close_saved_fds();
             sh.clear_traps();
             if (n.redirs != null && !apply_redirs(sh, n.redirs, null))
                 exit(1);
-            exec_node(sh, n.left, no_errexit);
+            exec_node(sh, n.left, no_errexit, true);
             exit(run_exit_trap(sh));
         }
         i32 status = 0;
@@ -6170,8 +6199,7 @@ fn i32 reverse_search(*Tty tty, *Vec<*u8> hist, *String line, *isize cur, *isize
 
         i32 k = tty.read_key();
         if k == KEY_CTRL_R {
-            if (found)
-                before = pos;
+            before = if (found) pos else hist.len();
         } else if k == KEY_BS || k == KEY_DEL_BS {
             if (query.len() > 0)
                 query.erase(query.len() - 1, 1);
