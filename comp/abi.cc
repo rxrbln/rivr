@@ -364,14 +364,16 @@ struct Abi {
     return true;
   }
 
-  // the parts of a _Complex float as two arguments
-  RIVR_NOINLINE bool complexFloat(const AbiArg& a, AbiPart& p) {
-    if (!a.complex || a.size != 8 || a.leaves[0].kind != AK_FLOAT)
+  // the parts of a _Complex as two arguments
+  RIVR_NOINLINE bool complexParts(const AbiArg& a, AbiPart& p) {
+    const AbiLeaf& l = a.leaves[0];
+    if (a.leaves.n != 2 || l.size > 8 || (M.cc == CC_N64 && (l.kind != AK_FLOAT || l.size != 4)))
       return false;
     for (u32 k = 0; k < 2; k++) {
-      scalar(a.dots ? IT_W : IT_F32, p);
-      p.pieces.back().size = 4;
-      p.pieces.back().off = 4 * k;
+      scalar(a.dots || l.kind != AK_FLOAT ? (u8)IT_W : floatTy(l.size), p);
+      p.pieces.back().size = l.size;
+      p.pieces.back().sign = l.kind == AK_INT || (M.cc == CC_ALPHA && l.size == 4);  // (its registers hold 32 bits sign-extended)
+      p.pieces.back().off = l.size * k;
     }
     return true;
   }
@@ -488,7 +490,7 @@ struct Abi {
         place(false);
       return;
     case CC_ELFV2: {
-      if (complexFloat(a, p))
+      if (a.complex && complexParts(a, p))
         return;
       u32 s, n = a.dots ? 0 : homogeneous(a, 8, s);
       if (!a.complex && !n)
@@ -572,12 +574,8 @@ struct Abi {
         return;
       }
       // _Complex as two scalars, structures as their words
-      if (a.complex && homogeneous(a, 2, s) && s <= 8) {
-        floatPieces(2, s, p);
-        for (u32 k = 0; k < 2; k++)
-          slot(dw++, 6, true, -48, 8);
+      if (a.complex && complexParts(a, p))
         return;
-      }
       imageWords(a, p);
       for (u32 k = 0; k < p.pieces.n; k++)
         slot(dw++, 6, false, -48, 8);
@@ -615,8 +613,8 @@ struct Abi {
     case CC_N64: {
       // doubles filling a doubleword in the float register of their slot
       evenSlot(a);
-      const bool split = a.dots || (a.complex && a.size <= 16 && dw >= 7);  // GCC: its memory's words
-      if (!split && complexFloat(a, p))
+      const bool split = a.dots || (a.complex && a.size == 8 && dw >= 7);  // GCC: a _Complex float's memory
+      if (!split && a.complex && complexParts(a, p))
         return;
       for (u32 k = 0; k < words(a.size); k++) {
         bool d = false;
@@ -1227,6 +1225,11 @@ struct Abi {
       }
       if (a.size > (M.cc == CC_IA64 ? 32u : 16u))
         return false;
+      if (M.cc == CC_ELFV2 && a.complex) {  // the parts in r3 and r4
+        for (const AbiLeaf& l : a.leaves)
+          p.pieces.push(piece(IT_W, l.size, l.kind == AK_INT, l.off));
+        return true;
+      }
       imageWords(a, p);
       return true;
     }
@@ -1286,13 +1289,18 @@ struct Abi {
         return false;
       imageWords(a, p, 4);
       return true;
-    // _Complex in $f0 and $f1, MIPS $f0 and $f2
+    // _Complex in $f0 and $f1, MIPS $f0 and $f2; of integers its memory's
+    // words in $0, MIPS $2 to $5 (not of char and short: GCC and clang differ)
     case CC_O32:
     case CC_ALPHA: {
-      u32 s;
-      if (!a.complex || !homogeneous(a, 2, s) || s > 8)
+      if (!a.complex || a.leaves[0].size > 8)
         return false;
-      floatPieces(2, s, p);
+      if (a.leaves[0].kind == AK_FLOAT)
+        floatPieces(2, a.leaves[0].size, p);
+      else if (M.cc == CC_O32 ? a.size < 8 : a.size > 8)
+        return false;
+      else
+        imageWords(a, p, M.wordBits / 8);
       return true;
     }
     // %o0-%o3 and %f0-%f7

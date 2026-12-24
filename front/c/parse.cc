@@ -3529,8 +3529,25 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
   if (!vaD->words)
     return;
   for (u32 i = np; i < av.n; i++) {
-    if (T.cc == CC_ALPHA && complexElemOf(ts[i]))
-      cError(av[i]->loc, "a _Complex argument of '...' is not supported on %s yet", T.name);
+    if (Type* ce = T.cc == CC_ALPHA ? complexElemOf(ts[i]) : nullptr; ce && ce->bits <= 64) {
+      // GCC: two arguments, floats by reference
+      Var* v = newVar(0, ts[i]->plain(), l);
+      v->mem = true;
+      Vec<Stmt*> ss;
+      ss.push(let(v, av[i], l));
+      for (u32 j = 0; j < 2; j++) {
+        Expr* x = field(nameOf(v, l), ce, j * ce->size(), l);
+        x = ce->isFloat() && ce->bits == 32 ? addrOf(x, types.ptr(ce)) : promote(x);
+        av[i + j] = j ? x : seq(ss, x);
+        ts[i + j] = x->ty;
+        if (!j) {
+          av.insert(i + 1, nullptr);
+          ts.insert(i + 1, nullptr);
+        }
+      }
+      i++;
+      continue;
+    }
     if (ts[i]->kind == Type::Struct) {
       ts[i] = asUnion(ts[i]);
       Vec<Stmt*> ss;

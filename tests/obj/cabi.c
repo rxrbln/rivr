@@ -132,6 +132,19 @@ F(double complexArg(_Complex float z, _Complex double w, int k),
   return __real__ z + __imag__ z * 10 + __real__ w * 100 + __imag__ w * 1000 + k * 10000;)
 F(double complexMany(int k, _Complex double a, _Complex float b, _Complex float c, int d, _Complex double e),
   return k + __imag__ a * 10 + __real__ b * 100 + __imag__ c * 1000 + d * 10000 + __imag__ e * 100000;)
+// MIPS n64: the real part in the last float register, the other on the stack
+F(double complexLast(int a, int b, int c, int d, int e, int f, int g, _Complex double z, int h),
+  return a + g * 10 + __real__ z * 100 + __imag__ z * 1000 + h * 10000;)
+#endif
+// GNU C's _Complex integers: two arguments, except on MIPS their memory's words
+#if defined(__powerpc64__) || defined(__alpha__) || (defined(__mips__) && !defined(__LP64__))
+#define COMPLEXINT
+F(_Complex int complexI(int a), _Complex int z; __real__ z = a; __imag__ z = -a; return z;)
+F(int complexInts(int k, _Complex int a, _Complex unsigned char b, _Complex short c, _Complex long long d, _Complex int e, int f),
+  return k + __imag__ a * 10 + __real__ b * 100 + __imag__ b * 1000 + __real__ c * 10000 + (int)__imag__ d * 100000 + __imag__ e * 1000000 + f * 10000000;)
+F(double vaComplex(int n, ...), va_list ap; va_start(ap, n); _Complex float a = va_arg(ap, _Complex float);
+  _Complex short b = va_arg(ap, _Complex short); int c = va_arg(ap, int); _Complex double d = va_arg(ap, _Complex double);
+  va_end(ap); return n + __real__ a * 10 + __imag__ a * 100 + __imag__ b * 1000 + c * 10000 + __real__ d * 100000 + __imag__ d * 1000000;)
 #endif
 
 // pointers beside integers in one register, in structs of three words, on the stack, returned
@@ -320,6 +333,16 @@ int check(void) {
   if (__real__ z != 1 || __imag__ z != 2 || __real__ w != 3 || __imag__ w != 4) return 17;
   if (complexArg(z, w, 5) != 54321) return 18;
   if (complexMany(1 * k, w, complexF(3 * k, 7), z, 6, w) != 462341) return 29;
+  if (complexLast(1, 0, 0, 0, 0, 0, 2 * k, w, 5) != 54321) return 43;
+#endif
+#ifdef COMPLEXINT
+  _Complex int ci = complexI(-2 * k);
+  if (__real__ ci != -2 || __imag__ ci != 2) return 44;
+  _Complex unsigned char cb; __real__ cb = (unsigned char)(3 * k); __imag__ cb = 4;
+  _Complex short cs; __real__ cs = 5; __imag__ cs = (short)(-3 * k);
+  _Complex long long cl; __real__ cl = 0; __imag__ cl = 6 * k;
+  if (complexInts(1, ci, cb, cs, cl, ci, 7) != 72654321) return 45;
+  if (vaComplex(1, z, cs, 5 * k, w) != 4347211) return 46;
 #endif
 #if defined(COMPLEX) && __LDBL_MANT_DIG__ > 64 && __riscv_xlen != 32
   static const long double val[] = { 0.1L, -0.2L, 0.3L, 0.4L, 0.7L, 1.1L };

@@ -9689,6 +9689,20 @@ fn isize main() {
   backend); SH-4 passes words in `r4-r7` and floats in `fr4-fr11` while an
   argument fits whole (see the SH-4 backend). Results of up to eight pieces come back as the call's value
   and `CallRes` pieces.
+- **`_Complex` in the C ABI** (checked 2026-12-24 in both directions against
+  clang 23, on Alpha against GCC 16.2; `tests/obj/cabi.c`): float and
+  double parts agree on ELFv2, MIPS and Alpha, but on n64 a `_Complex
+  double` from the eighth slot on had its real part in `a7` instead of
+  `f19`. GNU C's integer `_Complex` is two arguments on ELFv2 and Alpha
+  (was: its memory's words), its results come in `r3` and `r4`, on Alpha
+  up to 8 bytes in `$0`, on o32 (`int`, `long long`) in `v0` to `a1` (was:
+  through memory). In `...` Alpha passes the parts as two arguments,
+  floats by reference. Open, as GCC and clang differ and no MIPS GCC was
+  at hand: on n64 `_Complex float` from the eighth slot on (one doubleword
+  as GCC, clang two slots) and integer results (the memory's words, clang
+  `v0` and `v1`), on o32 results of `_Complex char` and `short` (through
+  memory). On Alpha a structure of one `_Complex float` in `...` goes by
+  value, GCC passes a reference.
 - **Enums:** `enum Color { Red, Green = 5, Blue }` gives the values 0, 5
   and 6 (explicit values are constant expressions); `enum u8 Mode { ... }`
   picks the base type, `i32` like C without.

@@ -397,8 +397,20 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     out.push(set(next, cast(plus(at_, k((i64)alignUp(size, word), ut)), next->ty)));
   };
   auto result = [&] { return seq(ss, deref(retype(at_, types.ptr(ty)), l)); };
-  if (T.cc == CC_ALPHA && complexElemOf(ty))
-    cError(l, "va_arg of a _Complex type is not supported on %s yet", T.name);
+  if (Type* ce = T.cc == CC_ALPHA ? complexElemOf(ty) : nullptr; ce && ce->bits <= 64) {
+    // two arguments, floats by reference (varArgs)
+    Var* v = newVar(0, ty->plain(), l);
+    v->mem = true;
+    ss.push(let(v, nullptr, l));
+    const bool ref = ce->isFloat() && ce->bits == 32;
+    for (u32 j = 0; j < 2; j++) {
+      Expr* x = vaArg(p, ref ? types.ptr(ce) : ce->isInt() && ce->bits < 32 ? types.ti32
+                                                                            : ce,
+                      l);
+      ss.push(store(field(nameOf(v, l), ce, j * ce->size(), l), cast(ref ? deref(x, l) : x, ce)));
+    }
+    return seq(ss, nameOf(v, l));
+  }
   AbiPart part;
   Vec<ArgLoc> locs;
   u32 natAlign = ty->plain() == tldouble && T.longDouble == RF_IBM ? 8 : (u32)ty->align();
@@ -424,7 +436,7 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
   if (!tvaTag) {
     // an array of words, on big endian narrower scalars at the end of theirs
     const u32 word = T.wordBits() / 8, size = (u32)ty->size(), np = part.pieces.n;
-    const bool halves = np > 1 && part.pieces[1].off < word,  // ELFv2: those of a _Complex float
+    const bool halves = np > 1 && part.pieces[1].off < word,  // ELFv2: the parts of a _Complex
         words = T.cc == CC_SPARC32 && size > word;            // not aligned to their pair
     fromStack(ss, deref(p, l), halves ? np * word : size, word, std::min(natAlign, (u32)vaD->align));
     if (T.bigEndian && size < word && (!np || part.pieces[0].shift))
@@ -434,10 +446,12 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
       v->mem = true;
       ss.push(let(v, nullptr, l));
       Expr* to = cast(addrOf(nameOf(v, l), types.ptr(ty->plain())), pu8);
-      Type* t = types.ptr(types.tu32);
+      const u32 step = halves ? part.pieces[1].off : word;
+      Type* t = types.ptr(step == 1 ? types.tu8 : step == 2 ? types.tu16
+                                                            : types.tu32);
       for (u32 j = 0; j < (halves ? np : size / word); j++)
-        ss.push(store(deref(retype(plus(to, k(4 * j, ut)), t), l),
-                      deref(retype(plus(at_, k(j * word + (T.bigEndian ? word - 4 : 0), ut)), t), l)));
+        ss.push(store(deref(retype(plus(to, k(step * j, ut)), t), l),
+                      deref(retype(plus(at_, k(j * word + (T.bigEndian ? word - step : 0), ut)), t), l)));
       ss.push(set(at_, to));
     }
     return result();
