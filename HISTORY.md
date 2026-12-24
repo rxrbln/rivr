@@ -563,7 +563,15 @@ Working end to end on all targets:
   less. The register of a copy partner's partner, one hop through one
   without a register yet (40 lines): SQLite 0.03%, but `zstd -d` 0.38%
   fewer without it, else nothing; the recoloring after the scan, which
-  stays, finds most of those.
+  stays, finds most of those. Values that live through a loop unused
+  stored around it for the sake of a spilled one inside (135 lines):
+  without it SQLite runs 0.46% fewer instructions, PCRE2 0.10% more,
+  `.text` 0.11 to 0.56% less but for Lua; i386 Adler-32 4.0% more, the
+  eleven tests there 0.3%, elsewhere at most 0.03%. The loop temporaries
+  themselves stay (without any: bzip2 +1.8%, bunzip2 +0.8%, CoreMark +1.2
+  to 2.7%, i386 Adler-32 +7.9%), as do the spills fused into x86 memory
+  operands (i386 Dhrystone +3.5% without) and the second chance (i386
+  SHA-256 +1.8%, a 32-bit multiplication loop +2.7%).
 - One analysis of the spill code (`codegen/spill.cc`): the partition of
   slots and registers that hold the same value (`Values`, met over the
   predecessors) removes redundant reloads and stores, liveness the dead
