@@ -598,14 +598,21 @@ fn krnl_ask_tty(i64 fd) {
         g_krnl_tty[fd] = true;
 }
 
+// EIO and ENOMEDIUM for a failed transfer
+fn i64 krnl_io_error(i64 r) {
+    if (r == KRNL_ERR_IO)
+        return -5;
+    if (r == KRNL_ERR_NOMEDIUM) -ENOMEDIUM else r
+}
+
 pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
     u64 at = 0;
     if (n > 0 && fd >= 0 && fd < KRNL_FDS)
         krnl_ask_tty(fd);
     if (n <= 0 || fd < 0 || fd >= KRNL_FDS || g_krnl_tty[fd] || fd == g_krnl_cons_fd ||
             krnl_position(fd, KRNL_POSITION_HOLD, &at) != 0)
-        return krnl_read_at(fd, buf, n, 0);
-    i64 r = krnl_read_at(fd, buf, n, at);
+        return krnl_io_error(krnl_read_at(fd, buf, n, 0));
+    i64 r = krnl_io_error(krnl_read_at(fd, buf, n, at));
     if (r > 0)
         at += r as u64;
     krnl_position(fd, KRNL_POSITION_SET, &at);
@@ -673,8 +680,8 @@ pub fn i64 krnl_write(i64 fd, *u8 buf, i64 n) {
     u64 at = 0;
     if (fd < 0 || fd >= KRNL_FDS || fd == g_krnl_cons_fd ||
             krnl_position(fd, KRNL_POSITION_HOLD, &at) != 0)
-        return krnl_write_at(fd, buf, n, 0, false);
-    i64 r = krnl_write_at(fd, buf, n, at, true);
+        return krnl_io_error(krnl_write_at(fd, buf, n, 0, false));
+    i64 r = krnl_io_error(krnl_write_at(fd, buf, n, at, true));
     if (r > 0)
         at = if (krnl_appends(fd)) krnl_fd_size(fd, at + r as u64) else at + r as u64;
     krnl_position(fd, KRNL_POSITION_SET, &at);
