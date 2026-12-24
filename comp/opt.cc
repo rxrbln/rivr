@@ -2784,7 +2784,10 @@ RIVR_NOINLINE bool Opt::foldLinear(Inst* i) {
     return true;
   }
   bool shift = isPow2(r.k);
-  u32 cost = (r.k != 1 ? shift ? 1 : 3 : 0) + (c != 0);
+  // a product the expansion makes of shifts and adds costs them, by its
+  // constant's signed digits (Expand::mulK)
+  u32 steps = std::max(2 * (u32)__builtin_popcountll(r.k * 3 ^ r.k) - 2 + !(r.k & 1), 1u);
+  u32 product = M.mulDigits > 1 ? std::min(steps, 2u * M.mulDigits) : 3, cost = (r.k != 1 ? shift ? 1 : product : 0) + (c != 0);
   if (cost >= own || (!shift && !(M.features & FT_MUL)))
     return false;
   if (!cost) {

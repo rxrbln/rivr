@@ -1,0 +1,30 @@
+// modes: cpu
+// sums of multiples of one value: folded to a product, a shift or a negation
+// where that costs less than the sum, by the CPU model's products
+// exit: 0
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+volatile u64 seed = 0x123456789abcdef;
+volatile u64 k1 = 1, k2 = 2, k3 = 3, k6 = 6, k8 = 8, k25 = 25;
+isize bad = 0;
+
+fn check(u64 a, u64 b) {
+    if (a != b)
+        bad += 1;
+}
+
+fn isize main() {
+    u64 x = seed;
+    u32 y = x as u32;
+    check(x - x - x, 0 - x * k1);
+    check(x - x - x - x, 0 - x * k2);
+    check(x - x * 4, 0 - x * k3);
+    check(x + x + x + x + x + x, x * k6);
+    check((x << 1) - (x << 3) - x - x, 0 - x * k8);
+    check((x << 62) + (x << 62), x << (k1 + 62));
+    check((x << 1) - x - x - x + 5, 5 - x * k1);
+    check((x << 5) - (x << 3) + x, x * k25);
+    check((y - y - y) as u64, (0 - y * k1 as u32) as u64);
+    check((y + y + y + y + y + y) as u64, (y * k6 as u32) as u64);
+    return bad;
+}
