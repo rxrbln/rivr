@@ -1,0 +1,109 @@
+// rivr - the i860 opcodes: opcode, name, scheduling, format, encoding, flags (OpRow)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// OF_IMP of float and vector operations: odd singles (isFOdd), aliasing an even pair
+
+OP(ADDU,    "addu",     scOp(OC_ALU),       1, O_ADDU >> 26)
+OP(SUBU,    "subu",     scOp(OC_ALU),       2, O_SUBU >> 26)
+OP(AND,     "and",      scOp(OC_ALU),       1, O_AND >> 26)
+OP(OR,      "or",       scOp(OC_ALU),       1, O_OR >> 26)
+OP(XOR,     "xor",      scOp(OC_ALU),       1, O_XOR >> 26)
+OP(ANDNOT,  "andnot",   scOp(OC_ALU),       1, O_ANDNOT >> 26)
+OP(SHL,     "shl",      scOp(OC_SHIFT),     1, O_SHL >> 26)
+OP(SHR,     "shr",      scOp(OC_SHIFT),     1, O_SHR >> 26)
+OP(SHRA,    "shra",     scOp(OC_SHIFT),     1, O_SHRA >> 26)  // d, a, b (ANDNOT: ~b & a)
+OP(ADDI,    "addu",     scOp(OC_ALU))
+OP(ANDI,    "and",      scOp(OC_ALU))
+OP(ORI,     "or",       scOp(OC_ALU))
+OP(XORI,    "xor",      scOp(OC_ALU))  // d, a, imm: any 32-bit constant
+OP(SUBFI,   "subu",     scOp(OC_ALU))  // d, a, imm: d = imm - a
+OP(SHLI,    "shl",      scOp(OC_SHIFT),     3, O_SHL >> 26)
+OP(SHRI,    "shr",      scOp(OC_SHIFT),     3, O_SHR >> 26)
+OP(SHRAI,   "shra",     scOp(OC_SHIFT),     3, O_SHRA >> 26)
+OP(ROTRI,   "rotr",     scOp(OC_SHIFT))  // d, a, imm (1..31)
+OP(ROTR,    "rotr",     scOp(OC_SHIFT))  // d, a, b: rotate right by b (mod 32)
+OP(LI,      "li",       scOp(OC_ALU))  // d, imm
+// loads d, base, imm (any displacement), or d, base, index (MInst
+// index); MF_DATA: base is P_HA's of global sym + imm, the field its low
+// half; LDLX d, base, index
+OP(LDB,     "ld.b",     scLd(OC_LOAD, 1))
+OP(LDS,     "ld.s",     scLd(OC_LOAD, 2))
+OP(LDL,     "ld.l",     scLd(OC_LOAD, 3))
+OP(LDBU,    "ld.bu",    scLd(OC_LOAD, 1))
+OP(LDSU,    "ld.su",    scLd(OC_LOAD, 2))
+OP(FLDL,    "fld.l",    scLd(OC_FLOAD, 3),  0, 0,       OF_IMP)
+OP(FLDD,    "fld.d",    scLd(OC_FLOAD, 4),  0, 0,       OF_IMP)
+OP(FLDQ,    "fld.q",    scLd(OC_FLOAD, 5),  0, 0,       OF_IMP)
+OP(LDLX,    "ld.l",     scLd(OC_LOAD, 3))
+OP(STB,     "st.b",     scSt(OC_STORE, 1))
+OP(STS,     "st.s",     scSt(OC_STORE, 2))
+OP(STL,     "st.l",     scSt(OC_STORE, 3))
+OP(FSTL,    "fst.l",    scSt(OC_FSTORE, 3), 0, 0,       OF_IMP)
+OP(FSTD,    "fst.d",    scSt(OC_FSTORE, 4), 0, 0,       OF_IMP)
+OP(FSTQ,    "fst.q",    scSt(OC_FSTORE, 5), 0, 0,       OF_IMP)  // base, value, imm (FP: or index)
+OP(MUL,     "fmlow.dd", scOp(OC_MUL),       4, F_MLOW,  OF_IMP)  // d (FP pair), a, b: fmlow.dd of the low words
+OP(IXFR,    "ixfr",     scOp(OC_ALU),       0, 0,       OF_IMP | OF_INV)
+OP(FXFR,    "fxfr",     scOp(OC_ALU),       0, 0,       OF_IMP)  // d, a: a word between the register files
+OP(IXFRH,   "ixfr.h",   scOp(OC_ALU),       0, 0,       OF_IMP | OF_INV)  // d, a, d: the high word of pair d
+OP(FXFRH,   "fxfr.h",   scOp(OC_ALU),       0, 0,       OF_IMP)  // d, a: the high word of pair a
+OP(FADD,    "fadd",     scOp(OC_FADD),      0, 0,       OF_IMP)
+OP(FSUB,    "fsub",     scOp(OC_FADD),      0, 0,       OF_IMP)
+OP(FMUL,    "fmul",     scOp(OC_FMUL),      0, 0,       OF_IMP)  // d, a, b; imm 1 single
+// pipelined (pipe.cc): d gets the result of the operation the unit took
+// its depth earlier, a and b go in (imm 1 single)
+OP(PFADD,   "pfadd",    0,                  0, 0,       OF_IMP)
+OP(PFSUB,   "pfsub",    0,                  0, 0,       OF_IMP)
+OP(PFMUL,   "pfmul",    0,                  0, 0,       OF_IMP)
+OP(PFAM,    "pfam",     0,                  0, 0,       OF_IMP)
+OP(PFSM,    "pfsm",     0,                  0, 0,       OF_IMP)
+OP(P_KR,    "loadkr",   0,                  0, 0,       OF_IMP)
+OP(FNEG,    "fneg",     scOp(OC_ALU),       0, 0,       OF_IMP)
+OP(FABS,    "fabs",     scOp(OC_ALU),       0, 0,       OF_IMP)  // d, a; imm 1 single (the sign bit through r31)
+OP(FCVTSD,  "fmov.sd",  scOp(OC_FADD),      5, F_MOVSD, OF_IMP)
+OP(FCVTDS,  "fmov.ds",  scOp(OC_FADD),      5, F_MOVDS, OF_IMP)  // d, a: single to double, double to single
+// vectors of two lanes in a pair, each half on its own: words by the
+// graphics unit (fiadd.ss, fisub.ss), singles by the adder and
+// multiplier; imm 1 the high half (then d also a use, as its low stays)
+OP(VADD32,  "vadd32",   scOp(OC_VALU),      0, 0,       OF_IMP)
+OP(VSUB32,  "vsub32",   scOp(OC_VALU),      0, 0,       OF_IMP)
+OP(VFADD,   "vfadd",    scOp(OC_VFP),       0, 0,       OF_IMP)
+OP(VFSUB,   "vfsub",    scOp(OC_VFP),       0, 0,       OF_IMP)
+OP(VFMUL,   "vfmul",    scOp(OC_VFP),       0, 0,       OF_IMP)  // d, a, b
+OP(VSPLATF, "vsplatf",  scOp(OC_VALU),      0, 0,       OF_IMP)  // d, a: a single into the half
+OP(VFNEG,   "vfneg",    scOp(OC_ALU),       0, 0,       OF_IMP)  // d, a: both lanes negated
+OP(FZCHKS,  "fzchks",   scOp(OC_VALU),      4, F_ZCHKS, OF_IMP)  // d, a, b: 4x16-bit unsigned min (graphics unit)
+OP(FZCHKL,  "fzchkl",   scOp(OC_VALU),      4, F_ZCHKL, OF_IMP)  // d, a, b: 2x32-bit unsigned min (graphics unit)
+OP(FISUB64, "fisub.dd", scOp(OC_VALU),      4, F_ISUBD, OF_IMP)  // d, a, b: 64-bit integer sub (fisub.dd)
+OP(FTRUNC,  "ftrunc",   scOp(OC_FADD),      0, 0,       OF_IMP)  // d (pair), a; imm 1 single: the integer in d's low word
+// compare and branch to sym: a, b (or imm with nu 1), imm2 = aux:
+// CmpKind | branch when CC set << 4 | single << 5
+OP(CMPBR,   "cmpbr",    0,                  0, 0,       OF_IMP)
+// counted loops: d = count, a = step (-1), d again; bla adds the step
+// and branches on LCC, which it sets from the count before: BLA to block
+// sym, BLAP sets LCC first, going on after its slot
+OP(BLA,     "bla")
+OP(BLAP,    "bla.prime")
+OP(SETCC,   "setcc",    scOp(OC_ALU),       0, 0,       OF_IMP)  // d, a, b / imm: 1 when the compare's CC is as aux says
+OP(SYSCALL, "trap",     0,                  0, 0,       OF_IMP)  // aux = arguments
+OP(P_MV,    "mov",      scOp(OC_ALU))
+OP(P_FMV,   "fmov",     scOp(OC_VALU),      0, 0,       OF_IMP)  // d, a; P_FMV imm 1 single
+OP(P_LA,    "la",       scOp(OC_ALU))
+OP(P_LAF,   "laf",      scOp(OC_ALU))
+OP(P_LAB,   "lab",      scOp(OC_ALU))  // d = address of data, function, block sym
+OP(P_HA,    "ha",       scOp(OC_ALU))  // d = the high half of global sym + imm, adjusted for the low one
+OP(P_J,     "br")
+OP(P_JR,    "bri")
+OP(P_CALL,  "call",     0,                  0, 0,       OF_IMP)
+OP(P_CALLR, "calli",    0,                  0, 0,       OF_IMP)
+OP(P_TAIL,  "tail",     0,                  0, 0,       OF_IMP)
+OP(P_RET,   "ret",      0,                  0, 0,       OF_IMP)
+OP(P_ENTRY, "entry",    0,                  0, 0,       OF_IMP)
+OP(P_CFI,   "cfi")  // no code, call frame information only
+// dual-instruction mode (emit.cc): a core nop, fnop, the entry d.fnop
+// and nop; an FP half with AUX_D carries the D bit, a BLA with it goes to
+// its loop's first pair
+OP(P_NOP,   "nop")
+OP(P_FNOP,  "fnop")
+OP(P_DIN,   "dual.in")
+
+#undef OP

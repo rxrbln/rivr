@@ -8,93 +8,84 @@
 namespace i860 {
 
 static constexpr char names[] =
-    "addu\0"
-    "subu\0"
-    "and\0"
-    "or\0"
-    "xor\0"
-    "andnot\0"
-    "shl\0"
-    "shr\0"
-    "shra\0"
-    "addu\0"
-    "and\0"
-    "or\0"
-    "xor\0"
-    "subu\0"
-    "shl\0"
-    "shr\0"
-    "shra\0"
-    "rotr\0"
-    "rotr\0"
-    "li\0"
-    "ld.b\0"
-    "ld.s\0"
-    "ld.l\0"
-    "ld.bu\0"
-    "ld.su\0"
-    "fld.l\0"
-    "fld.d\0"
-    "fld.q\0"
-    "ld.l\0"
-    "st.b\0"
-    "st.s\0"
-    "st.l\0"
-    "fst.l\0"
-    "fst.d\0"
-    "fst.q\0"
-    "fmlow.dd\0"
-    "ixfr\0"
-    "fxfr\0"
-    "ixfr.h\0"
-    "fxfr.h\0"
-    "fadd\0"
-    "fsub\0"
-    "fmul\0"
-    "pfadd\0"
-    "pfsub\0"
-    "pfmul\0"
-    "pfam\0"
-    "pfsm\0"
-    "loadkr\0"
-    "fneg\0"
-    "fabs\0"
-    "fmov.sd\0"
-    "fmov.ds\0"
-    "vadd32\0"
-    "vsub32\0"
-    "vfadd\0"
-    "vfsub\0"
-    "vfmul\0"
-    "vsplatf\0"
-    "vfneg\0"
-    "fzchks\0"
-    "fzchkl\0"
-    "fisub.dd\0"
-    "ftrunc\0"
-    "cmpbr\0"
-    "bla\0"
-    "bla.prime\0"
-    "setcc\0"
-    "trap\0"
-    "mov\0"
-    "fmov\0"
-    "la\0"
-    "laf\0"
-    "lab\0"
-    "ha\0"
-    "br\0"
-    "bri\0"
-    "call\0"
-    "calli\0"
-    "tail\0"
-    "ret\0"
-    "entry\0"
-    "cfi\0"
-    "nop\0"
-    "fnop\0"
-    "dual.in\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/i860/ops.def"
+    ;
+
+enum : u32 {
+  O_LDB = 0x00000000,
+  O_LDS = 0x10000000,
+  O_LDL = 0x10000001,
+  O_IXFR = 0x08000000,
+  O_FLDL = 0x20000002,
+  O_FLDD = 0x20000000,
+  O_FLDQ = 0x20000004,
+  O_FSTL = 0x28000002,
+  O_FSTD = 0x28000000,
+  O_FSTQ = 0x28000004,
+  O_STB = 0x0c000000,
+  O_STS = 0x1c000000,
+  O_STL = 0x1c000001,
+  O_ADDU = 0x80000000,
+  O_ADDS = 0x90000000,
+  O_SUBU = 0x88000000,
+  O_SUBS = 0x98000000,
+  O_SHL = 0xa0000000,
+  O_SHR = 0xa8000000,
+  O_SHRD = 0xb0000000,
+  O_SHRA = 0xb8000000,
+  O_AND = 0xc0000000,
+  O_ANDH = 0xc8000000,
+  O_ANDNOT = 0xd0000000,
+  O_ANDNOTH = 0xd8000000,
+  O_OR = 0xe0000000,
+  O_ORH = 0xe8000000,
+  O_XOR = 0xf0000000,
+  O_XORH = 0xf8000000,
+  O_BTNE = 0x50000000,
+  O_BTE = 0x58000000,
+  O_BR = 0x68000000,
+  O_CALL = 0x6c000000,
+  O_BC = 0x70000000,
+  O_BCT = 0x74000000,
+  O_BNC = 0x78000000,
+  O_BNCT = 0x7c000000,
+  O_BRI = 0x40000000,
+  O_CALLI = 0x4c000002,
+  O_TRAP = 0x44000000,
+  O_NOP = 0xa0000000,
+  O_BLA = 0xb4000000,
+  O_FNOP = 0xb0000000,
+  D_BIT = 0x200,
+};
+// FP operation bits: .ss, .dd forms
+enum : u32 {
+  F_ADD = 0x30,
+  F_SUB = 0x31,
+  F_MUL = 0x20,
+  F_DD = 0x180,
+  F_PIPE = 0x400,
+  F_MLOW = 0x1a1,
+  F_TRUNCSD = 0xba,
+  F_MOVSD = 0xb3,
+  F_MOVDS = 0x133,
+  F_IADD = 0x49,
+  F_ISUBD = F_DD | 0x4d,
+  F_ZCHKL = F_DD | 0x57,
+  F_ZCHKS = F_DD | 0x5f,
+  F_XFR = 0x40,
+  F_PFGT = 0x434,
+  F_PFEQ = 0x435,
+};
+
+// fmt: 1=rrr(op<<26, b, a, d), 2=rrr(op<<26, a, b, d), 3=rri(op<<26, im, a, d),
+// 4=fop(v, m.r[1], m.r[2], m.r[0]), 5=fop(v, m.r[1], F0, m.r[0])
+static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {__VA_ARGS__},
+#include "codegen/i860/ops.def"
+};
+// a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
+static const OpRow<u16>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
 I860::I860() {
   stackAlign = 8;
@@ -152,16 +143,8 @@ I860::I860() {
     ri.alias[F0 + k].push(F0 + k - 1);
     ri.alias[F0 + k - 1].push(F0 + k);
   }
-  static_assert(OP_COUNT <= 512, "i860ImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits i860ImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
-      FLDQ, FSTQ, SYSCALL,
-      // FP/vector ops may reference odd singles (isFOdd) aliasing an even pair
-      FLDL, FLDD, FSTL, FSTD, MUL, IXFR, FXFR, IXFRH, FXFRH,
-      FADD, FSUB, FMUL, PFADD, PFSUB, PFMUL, PFAM, PFSM, P_KR,
-      FNEG, FABS, FCVTSD, FCVTDS, VADD32, VSUB32, VFADD, VFSUB, VFMUL,
-      VSPLATF, VFNEG, FZCHKS, FZCHKL, FISUB64, FTRUNC, CMPBR, SETCC, P_FMV};
-  impOpBits = i860ImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 // division and square root: correctly rounded from multiplications and
@@ -201,97 +184,23 @@ void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
 }
 
 void I860::schedInfo(const MInst& m, SchedInfo& s) {
-  static constexpr SchedTable<OP_COUNT> tbl = {
-      {SHL, scOp(OC_SHIFT)},
-      {SHR, scOp(OC_SHIFT)},
-      {SHRA, scOp(OC_SHIFT)},
-      {SHLI, scOp(OC_SHIFT)},
-      {SHRI, scOp(OC_SHIFT)},
-      {SHRAI, scOp(OC_SHIFT)},
-      {ROTRI, scOp(OC_SHIFT)},
-      {ROTR, scOp(OC_SHIFT)},
-      {MUL, scOp(OC_MUL)},
-      {FADD, scOp(OC_FADD)},
-      {FSUB, scOp(OC_FADD)},
-      {FCVTSD, scOp(OC_FADD)},
-      {FCVTDS, scOp(OC_FADD)},
-      {FTRUNC, scOp(OC_FADD)},
-      {FMUL, scOp(OC_FMUL)},
-      {VADD32, scOp(OC_VALU)},
-      {VSUB32, scOp(OC_VALU)},
-      {VSPLATF, scOp(OC_VALU)},
-      {FZCHKS, scOp(OC_VALU)},
-      {FZCHKL, scOp(OC_VALU)},
-      {FISUB64, scOp(OC_VALU)},
-      {P_FMV, scOp(OC_VALU)},
-      {VFADD, scOp(OC_VFP)},
-      {VFSUB, scOp(OC_VFP)},
-      {VFMUL, scOp(OC_VFP)},
-      {ADDU, scOp(OC_ALU)},
-      {SUBU, scOp(OC_ALU)},
-      {AND, scOp(OC_ALU)},
-      {OR, scOp(OC_ALU)},
-      {XOR, scOp(OC_ALU)},
-      {ANDNOT, scOp(OC_ALU)},
-      {ADDI, scOp(OC_ALU)},
-      {ANDI, scOp(OC_ALU)},
-      {ORI, scOp(OC_ALU)},
-      {XORI, scOp(OC_ALU)},
-      {SUBFI, scOp(OC_ALU)},
-      {LI, scOp(OC_ALU)},
-      {IXFR, scOp(OC_ALU)},
-      {FXFR, scOp(OC_ALU)},
-      {IXFRH, scOp(OC_ALU)},
-      {FXFRH, scOp(OC_ALU)},
-      {FNEG, scOp(OC_ALU)},
-      {FABS, scOp(OC_ALU)},
-      {VFNEG, scOp(OC_ALU)},
-      {SETCC, scOp(OC_ALU)},
-      {P_MV, scOp(OC_ALU)},
-      {P_LA, scOp(OC_ALU)},
-      {P_LAF, scOp(OC_ALU)},
-      {P_LAB, scOp(OC_ALU)},
-      {P_HA, scOp(OC_ALU)},
-  };
-  if (applySched(m, s, tbl.e, OP_COUNT))
-    return;
-  auto mem = [&](u8 cls, bool st, u8 bytes) {
-    s.cls = cls;
-    s.load = !st;
-    s.store = st;
-    s.bytes = (m.aux & AUX_UREG) ? 0 : bytes;
+  if (applySched(m, s, row(m.op).sched) && (s.load || s.store)) {
+    if (m.aux & AUX_UREG)
+      s.bytes = 0;
     if (m.aux & AUX_UPD) {
-      s.base = st ? 1 : 2;
-      s.addr = (u8)(1u << s.base | (m.aux & AUX_UREG ? 1u << 3 : 0));
-      if (!st)
+      s.addr = (u8)(1u << ++s.base | (m.aux & AUX_UREG ? 1u << 3 : 0));
+      if (s.load)
         s.defCls.push(OC_NONE);
       s.defCls.push(OC_ALU);
-    } else {
-      s.base = st ? 0 : 1;
-      s.addr = (u8)(1u << s.base | (m.index ? 1u << m.index : 0));
     }
-  };
-  switch (m.op) {
-  case LDB:
-  case LDBU: mem(OC_LOAD, false, 1); break;
-  case LDS:
-  case LDSU: mem(OC_LOAD, false, 2); break;
-  case LDL: mem(OC_LOAD, false, 4); break;
-  case LDLX:
-    mem(OC_LOAD, false, 4);
-    s.addr |= 1u << 2;
-    break;
-  case FLDL: mem(OC_FLOAD, false, 4); break;
-  case FLDD: mem(OC_FLOAD, false, 8); break;
-  case FLDQ: mem(OC_FLOAD, false, 16); break;
-  case STB: mem(OC_STORE, true, 1); break;
-  case STS: mem(OC_STORE, true, 2); break;
-  case STL: mem(OC_STORE, true, 4); break;
-  case FSTL: mem(OC_FSTORE, true, 4); break;
-  case FSTD: mem(OC_FSTORE, true, 8); break;
-  case FSTQ: mem(OC_FSTORE, true, 16); break;
-  default: break;
+    if (m.op == LDLX)
+      s.addr |= 1u << 2;
   }
+}
+
+// constants, addresses, float constants from integer registers
+bool I860::invariant(const MInst& m) {
+  return remat(m) || row(m.op).flags & OF_INV || (m.op == ADDI && (m.flags & MF_FRAME));
 }
 
 MInst I860::spillLoad(u32 reg, u32 slot, u8 cls) {
@@ -381,72 +290,6 @@ static u32 fr(u32 r) { return (r - F0) & 31; }
 static u32 rrr(u32 op, u32 s1, u32 s2, u32 d) { return op | s2 << 21 | d << 16 | s1 << 11; }
 static u32 rri(u32 op, i64 imm, u32 s2, u32 d) { return op | 0x04000000 | s2 << 21 | d << 16 | ((u32)imm & 0xffff); }
 static u32 fop(u32 op, u32 s1, u32 s2, u32 d) { return 0x48000000 | fr(s2) << 21 | fr(d) << 16 | fr(s1) << 11 | op; }
-enum : u32 {
-  O_LDB = 0x00000000,
-  O_LDS = 0x10000000,
-  O_LDL = 0x10000001,
-  O_IXFR = 0x08000000,
-  O_FLDL = 0x20000002,
-  O_FLDD = 0x20000000,
-  O_FLDQ = 0x20000004,
-  O_FSTL = 0x28000002,
-  O_FSTD = 0x28000000,
-  O_FSTQ = 0x28000004,
-  O_STB = 0x0c000000,
-  O_STS = 0x1c000000,
-  O_STL = 0x1c000001,
-  O_ADDU = 0x80000000,
-  O_ADDS = 0x90000000,
-  O_SUBU = 0x88000000,
-  O_SUBS = 0x98000000,
-  O_SHL = 0xa0000000,
-  O_SHR = 0xa8000000,
-  O_SHRD = 0xb0000000,
-  O_SHRA = 0xb8000000,
-  O_AND = 0xc0000000,
-  O_ANDH = 0xc8000000,
-  O_ANDNOT = 0xd0000000,
-  O_ANDNOTH = 0xd8000000,
-  O_OR = 0xe0000000,
-  O_ORH = 0xe8000000,
-  O_XOR = 0xf0000000,
-  O_XORH = 0xf8000000,
-  O_BTNE = 0x50000000,
-  O_BTE = 0x58000000,
-  O_BR = 0x68000000,
-  O_CALL = 0x6c000000,
-  O_BC = 0x70000000,
-  O_BCT = 0x74000000,
-  O_BNC = 0x78000000,
-  O_BNCT = 0x7c000000,
-  O_BRI = 0x40000000,
-  O_CALLI = 0x4c000002,
-  O_TRAP = 0x44000000,
-  O_NOP = 0xa0000000,
-  O_BLA = 0xb4000000,
-  O_FNOP = 0xb0000000,
-  D_BIT = 0x200,
-};
-// FP operation bits: .ss, .dd forms
-enum : u32 {
-  F_ADD = 0x30,
-  F_SUB = 0x31,
-  F_MUL = 0x20,
-  F_DD = 0x180,
-  F_PIPE = 0x400,
-  F_MLOW = 0x1a1,
-  F_TRUNCSD = 0xba,
-  F_MOVSD = 0xb3,
-  F_MOVDS = 0x133,
-  F_IADD = 0x49,
-  F_ISUBD = F_DD | 0x4d,
-  F_ZCHKL = F_DD | 0x57,
-  F_ZCHKS = F_DD | 0x5f,
-  F_XFR = 0x40,
-  F_PFGT = 0x434,
-  F_PFEQ = 0x435,
-};
-
 namespace {
 struct I860Emitter : Emitter {
   I860& T;
@@ -986,33 +829,11 @@ struct I860Emitter : Emitter {
   }
 
   void encodeOp(const MInst& m, u8 reach, i64 here) {
-    // fmt: 1=rrr(op<<26, b, a, d), 2=rrr(op<<26, a, b, d), 3=rri(op<<26, im, a, d),
-    // 4=fop(v, m.r[1], m.r[2], m.r[0]), 5=fop(v, m.r[1], F0, m.r[0])
-    static constexpr EncTable16<OP_COUNT> encTab = {
-        {ADDU, (u16)(O_ADDU >> 26), 1},
-        {SUBU, (u16)(O_SUBU >> 26), 2},
-        {AND, (u16)(O_AND >> 26), 1},
-        {OR, (u16)(O_OR >> 26), 1},
-        {XOR, (u16)(O_XOR >> 26), 1},
-        {ANDNOT, (u16)(O_ANDNOT >> 26), 1},
-        {SHL, (u16)(O_SHL >> 26), 1},
-        {SHR, (u16)(O_SHR >> 26), 1},
-        {SHRA, (u16)(O_SHRA >> 26), 1},
-        {SHLI, (u16)(O_SHL >> 26), 3},
-        {SHRI, (u16)(O_SHR >> 26), 3},
-        {SHRAI, (u16)(O_SHRA >> 26), 3},
-        {MUL, F_MLOW, 4},
-        {FZCHKS, F_ZCHKS, 4},
-        {FZCHKL, F_ZCHKL, 4},
-        {FISUB64, F_ISUBD, 4},
-        {FCVTSD, F_MOVSD, 5},
-        {FCVTDS, F_MOVDS, 5},
-    };
     u32 d = gr(m.r[0]), a = gr(m.r[1]), b = gr(m.r[2]);
     i64 im = m.imm;
     bool single = m.imm & 1;
-    if (u8 ef = encTab.fmt[m.op]) {
-      u32 v = encTab.base[m.op];
+    if (u8 ef = ops[m.op].fmt) {
+      u32 v = ops[m.op].base;
       switch (ef) {
       case 1: b32(rrr(v << 26, b, a, d)); break;
       case 2: b32(rrr(v << 26, a, b, d)); break;

@@ -43,108 +43,8 @@ enum CmpKind : u8 { CK_XOR,
 
 // r[0] is the destination, r[1], r[2] the sources
 enum Op : u16 {
-  ADDU,
-  SUBU,
-  AND,
-  OR,
-  XOR,
-  ANDNOT,
-  SHL,
-  SHR,
-  SHRA,  // d, a, b (ANDNOT: ~b & a)
-  ADDI,
-  ANDI,
-  ORI,
-  XORI,   // d, a, imm: any 32-bit constant
-  SUBFI,  // d, a, imm: d = imm - a
-  SHLI,
-  SHRI,
-  SHRAI,
-  ROTRI,  // d, a, imm (1..31)
-  ROTR,   // d, a, b: rotate right by b (mod 32)
-  LI,     // d, imm
-  // loads d, base, imm (any displacement), or d, base, index (MInst
-  // index); MF_DATA: base is P_HA's of global sym + imm, the field its low
-  // half; LDLX d, base, index
-  LDB,
-  LDS,
-  LDL,
-  LDBU,
-  LDSU,
-  FLDL,
-  FLDD,
-  FLDQ,
-  LDLX,
-  STB,
-  STS,
-  STL,
-  FSTL,
-  FSTD,
-  FSTQ,  // base, value, imm (FP: or index)
-  MUL,   // d (FP pair), a, b: fmlow.dd of the low words
-  IXFR,
-  FXFR,   // d, a: a word between the register files
-  IXFRH,  // d, a, d: the high word of pair d
-  FXFRH,  // d, a: the high word of pair a
-  FADD,
-  FSUB,
-  FMUL,  // d, a, b; imm 1 single
-  // pipelined (pipe.cc): d gets the result of the operation the unit took
-  // its depth earlier, a and b go in (imm 1 single)
-  PFADD,
-  PFSUB,
-  PFMUL,
-  PFAM,
-  PFSM,
-  P_KR,
-  FNEG,
-  FABS,  // d, a; imm 1 single (the sign bit through r31)
-  FCVTSD,
-  FCVTDS,  // d, a: single to double, double to single
-  // vectors of two lanes in a pair, each half on its own: words by the
-  // graphics unit (fiadd.ss, fisub.ss), singles by the adder and
-  // multiplier; imm 1 the high half (then d also a use, as its low stays)
-  VADD32,
-  VSUB32,
-  VFADD,
-  VFSUB,
-  VFMUL,    // d, a, b
-  VSPLATF,  // d, a: a single into the half
-  VFNEG,    // d, a: both lanes negated
-  FZCHKS,   // d, a, b: 4x16-bit unsigned min (graphics unit)
-  FZCHKL,   // d, a, b: 2x32-bit unsigned min (graphics unit)
-  FISUB64,  // d, a, b: 64-bit integer sub (fisub.dd)
-  FTRUNC,   // d (pair), a; imm 1 single: the integer in d's low word
-  // compare and branch to sym: a, b (or imm with nu 1), imm2 = aux:
-  // CmpKind | branch when CC set << 4 | single << 5
-  CMPBR,
-  // counted loops: d = count, a = step (-1), d again; bla adds the step
-  // and branches on LCC, which it sets from the count before: BLA to block
-  // sym, BLAP sets LCC first, going on after its slot
-  BLA,
-  BLAP,
-  SETCC,    // d, a, b / imm: 1 when the compare's CC is as aux says
-  SYSCALL,  // aux = arguments
-  P_MV,
-  P_FMV,  // d, a; P_FMV imm 1 single
-  P_LA,
-  P_LAF,
-  P_LAB,  // d = address of data, function, block sym
-  P_HA,   // d = the high half of global sym + imm, adjusted for the low one
-  P_J,
-  P_JR,
-  P_CALL,
-  P_CALLR,
-  P_TAIL,
-  P_RET,
-  P_ENTRY,
-  P_CFI,  // no code, call frame information only
-  // dual-instruction mode (emit.cc): a core nop, fnop, the entry d.fnop
-  // and nop; an FP half with AUX_D carries the D bit, a BLA with it goes to
-  // its loop's first pair
-  P_NOP,
-  P_FNOP,
-  P_DIN,
+#define OP(op, ...) op,
+#include "codegen/i860/ops.def"
   OP_COUNT
 };
 
@@ -179,10 +79,7 @@ struct I860 : Target {
   bool writesRA(const MInst& m) override { return pic && (m.op == P_LA || m.op == P_LAF || m.op == P_LAB); }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override { return mR(ADDU, d, base, index); }
   bool remat(const MInst& m) override { return (m.op == LI || m.op == P_LA || m.op == P_LAF || m.op == P_HA) && m.nd == 1 && !m.nu; }
-  // constants, addresses, float constants from integer registers
-  bool invariant(const MInst& m) override {
-    return remat(m) || m.op == IXFR || m.op == IXFRH || (m.op == ADDI && (m.flags & MF_FRAME));
-  }
+  bool invariant(const MInst& m) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
