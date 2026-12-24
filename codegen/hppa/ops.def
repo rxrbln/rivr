@@ -1,0 +1,106 @@
+// rivr - the PA-RISC opcodes: opcode, name, scheduling, format, encoding, flags (OpRow)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+OP(ADD,        "add",       scOp(OC_ALU),      EF_ARITH, X_ADDL | 0x200)
+OP(SUB,        "sub",       scOp(OC_ALU),      EF_ARITH, X_SUB)
+OP(AND,        "and",       scOp(OC_ALU),      EF_ARITH, X_AND)
+OP(OR,         "or",        scOp(OC_ALU),      EF_ARITH, X_OR)
+OP(XOR,        "xor",       scOp(OC_ALU),      EF_ARITH, X_XOR)
+OP(ANDCM,      "andcm",     scOp(OC_ALU),      EF_ARITH, X_ANDCM)  // d, a, b: d = a op b, andcm a & ~b
+OP(SH1ADD,     "sh1add",    scOp(OC_ALU),      EF_ARITH, X_SH1ADDL)
+OP(SH2ADD,     "sh2add",    scOp(OC_ALU),      EF_ARITH, X_SH1ADDL + 1)
+OP(SH3ADD,     "sh3add",    scOp(OC_ALU),      EF_ARITH, X_SH1ADDL + 2)  // d, a, b: d = (a << n) + b
+OP(LDO,        "ldo",       scOp(OC_ALU))  // d, a, imm: d = a + imm (any 32-bit imm)
+OP(LI,         "ldi",       scOp(OC_ALU),      0,        0, OF_INV)  // d, imm
+OP(SUBI,       "subi",      scOp(OC_ALU),      EF_IM11,  0x94)  // d, a, imm: d = imm - a (11 bits)
+OP(ADDI,       "addi",      0,                 EF_IM11,  0xb4)  // d, a, imm: d = a + imm (11 bits), setting the carry
+OP(ADDC,       "addc",      0,                 EF_ARITH, X_ADDC)
+OP(SUBB,       "subb",      0,                 EF_ARITH, X_SUBB)  // d, a, b: add,c a + b + C and sub,b a + ~b + C (32-bit)
+OP(SHLI,       "shli",      scOp(OC_SHIFT),    EF_SHI)
+OP(SHRLI,      "shrli",     scOp(OC_SHIFT),    EF_SHI,   1)
+OP(SHRAI,      "shrai",     scOp(OC_SHIFT),    EF_SHI,   2)  // d, a, imm: zdep, extru, extrs (hppa64: of doublewords)
+OP(EXTRU,      "extru",     scOp(OC_SHIFT),    EF_EXTR)
+OP(EXTRS,      "extrs",     scOp(OC_SHIFT),    EF_EXTR,  1)  // d, a, imm = pos | len << 8: the field ending at big-endian bit pos
+OP(DEPI0,      "depi0",     scOp(OC_SHIFT))
+OP(DEPI1,      "depi1",     scOp(OC_SHIFT))  // d, a, imm = pos | len << 8: a with the field cleared or set
+OP(DEP,        "dep",       scOp(OC_SHIFT))  // d, d, a, imm = pos | len << 8: a's low len bits into d's field
+OP(DEPI,       "depi",      scOp(OC_SHIFT))  // d, d, imm = pos | len << 8 | i5 << 16: the 5-bit immediate's
+OP(ROTRI,      "rotri",     scOp(OC_SHIFT))  // d, a, imm = count | 64 << 8 for doublewords: shd a, a, imm
+OP(SHLV,       "shlv",      scOp(OC_SHIFT))
+OP(SHRLV,      "shrlv",     scOp(OC_SHIFT))
+OP(SHRAV,      "shrav",     scOp(OC_SHIFT))
+OP(ROTRV,      "rotrv",     scOp(OC_SHIFT))
+OP(ROTLV,      "rotlv",     scOp(OC_SHIFT))  // d, a, b: by the shift amount register, r1 temporary; aux 1 doublewords
+OP(BSWAP16,    "bswap16",   scOp(OC_SHIFT))
+OP(BSWAP32,    "bswap32",   scOp(OC_SHIFT))
+OP(BSWAP64,    "bswap64",   scOp(OC_SHIFT))  // d, a
+// halfword lanes (MAX-1, MAX-2): d, a, b: hadd and hsub, modular; d, a,
+// imm: hshl, hshr (imm the count | 16 signed), permh (imm the digits
+// c0 << 6 | c1 << 4 | c2 << 2 | c3); d, a: a's right halfword in every lane
+OP(HADD,       "hadd",      scOp(OC_ALU),      EF_ARITH, 0x0f)
+OP(HSUB,       "hsub",      scOp(OC_ALU),      EF_ARITH, 0x07)
+OP(HSHL,       "hshl",      scOp(OC_SHIFT),    EF_HSH)
+OP(HSHR,       "hshr",      scOp(OC_SHIFT),    EF_HSH,   1)
+OP(PERMH,      "permh",     scOp(OC_SHIFT),    EF_HSH,   2)
+OP(HSPLAT,     "hsplat",    scOp(OC_SHIFT))
+// compares: aux = Cond | C_DW for doublewords (hppa64), else of words
+OP(SETC,       "setc",      scOp(OC_ALU),      EF_SETC)  // d, a, b: d = a cond b
+OP(SETCI,      "setci",     scOp(OC_ALU),      EF_SETC,  1)  // d, a, imm: d = a cond imm (11 bits)
+OP(SEL,        "sel",       scOp(OC_ALU))  // d, a[, b][, x][, y]: d = cond ? x : y (aux: Cond | C_DW | SelFlag, imm: packed 16-bit imms)
+OP(ABS,        "abs",       scOp(OC_ALU))  // d, a: d = |a| (or,>= a, r0, d; sub r0, d, d)
+OP(CMPB,       "cmpb")  // a, b; sym = block: branch if a cond b
+OP(CMPIB,      "cmpib")  // a, imm; sym = block: branch if a cond imm (5 bits)
+OP(ADDIB,      "addib")  // a (both), imm; aux = c | f << 3 (add conditions), sym = block
+OP(LDB,        "ldb",       scLd(OC_LOAD, 1),  EF_LD)
+OP(LDH,        "ldh",       scLd(OC_LOAD, 2),  EF_LD,    1)
+OP(LDW,        "ldw",       scLd(OC_LOAD, 3),  EF_LD,    2)
+OP(LDD,        "ldd",       scLd(OC_LOAD, 4),  EF_LD,    3)  // d, base, imm (zero extending)
+OP(STB,        "stb",       scSt(OC_STORE, 1), EF_ST)
+OP(STH,        "sth",       scSt(OC_STORE, 2), EF_ST,    1)
+OP(STW,        "stw",       scSt(OC_STORE, 3), EF_ST,    2)
+OP(STD,        "std",       scSt(OC_STORE, 4), EF_ST,    3)  // base, val, imm
+// aux 1 (also float ones): post-modify (,ma), r[1] (loads) or r[0] (stores) the
+// base, defined and used, plus imm (5 bits) after the access
+OP(FLDW,       "fldw",      scLd(OC_FLOAD, 3))
+OP(FLDD,       "fldd",      scLd(OC_FLOAD, 4))
+OP(FSTW,       "fstw",      scSt(OC_FSTORE, 3))
+OP(FSTD,       "fstd",      scSt(OC_FSTORE, 4))  // like the integer loads and stores
+OP(FADD,       "fadd",      scOp(OC_FADD),     EF_FOP3)
+OP(FSUB,       "fsub",      scOp(OC_FADD),     EF_FOP3,  1)
+OP(FMPY,       "fmpy",      scOp(OC_FMUL),     EF_FOP3,  2)
+OP(FDIV,       "fdiv",      scOp(OC_FDIV),     EF_FOP3,  3)  // d, a, b; imm = 1 for double precision
+OP(FABS,       "fabs",      scOp(OC_FADD),     EF_FOP0,  3)
+OP(FSQRT,      "fsqrt",     scOp(OC_FDIV),     EF_FOP0,  4)
+OP(FNEG,       "fneg",      scOp(OC_FADD),     EF_FOP0,  6)  // d, a; imm = 1 for double precision (fneg: PA 2.0)
+// d, a, b, c: d = a * b + c and -(a * b) + c rounded once; imm as FADD (PA 2.0)
+OP(FMPYFADD,   "fmpyfadd",  scOp(OC_FMUL),     EF_FMADD)
+OP(FMPYNFADD,  "fmpynfadd", scOp(OC_FMUL),     EF_FMADD, 1)
+OP(FCNV,       "fcnv",      scOp(OC_FADD))  // d, a; imm = sub | sf << 4 | df << 6 (formats 0 word/sgl, 1 dword/dbl)
+OP(XMPYU,      "xmpyu",     scOp(OC_FMUL))  // d, a, b; imm: bit 0 a's right half, bit 1 b's: the 64-bit product
+OP(DIVS,       "divs",      0,                 0,        0, OF_IMP)
+OP(DIVU,       "divu",      0,                 0,        0, OF_IMP)
+OP(REMS,       "rems",      0,                 0,        0, OF_IMP)
+OP(REMU,       "remu",      0,                 0,        0, OF_IMP)  // r28 = r26 op r25 by divide steps, r29 clobbered
+OP(FSET,       "fset",      scOp(OC_FADD))  // d, a, b; aux = float condition: d = a cond b
+OP(FBR,        "fbr")  // a, b; aux = float condition, sym = block
+OP(PREFETCH,   "prefetch")  // base [, index], imm: ldw (aux 1: ldd) into r0, PA 2.0
+// Linux light-weight syscalls (LWS) at 0xb0 of the gateway page: r26=ptr,
+// r25=exp, r24=des -> r28=old; aux 8 (hppa64): r25, r24 point to exp, des
+OP(ATOMIC_CAS, "lws.cas",   0,                 0,        0, OF_IMP)
+OP(SYNC,       "sync")  // memory fence
+OP(P_MV,       "copy",      scOp(OC_ALU),      EF_ARITH, X_OR | 0x100)
+OP(P_FMV,      "fcpy",      scOp(OC_FADD),     EF_FOP0,  2 | 0x100)
+OP(P_LA,       "la",        scOp(OC_ALU),      0,        0, OF_INV)
+OP(P_LAF,      "laf")
+OP(P_LAB,      "lab")  // copies; d = address of data, function, block sym
+OP(P_J,        "b")
+OP(P_JR,       "bv")
+OP(P_CALL,     "bl",        0,                 0,        0, OF_IMP)
+OP(P_CALLR,    "blr",       0,                 0,        0, OF_IMP)
+OP(P_TAIL,     "tail",      0,                 0,        0, OF_IMP)
+OP(P_RET,      "ret",       0,                 0,        0, OF_IMP)
+OP(P_ENTRY,    "entry",     0,                 0,        0, OF_IMP)
+OP(P_SC,       "syscall",   0,                 0,        0, OF_IMP)
+
+#undef OP

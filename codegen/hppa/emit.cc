@@ -13,98 +13,40 @@
 namespace hppa {
 
 static constexpr char names[] =
-    "add\0"
-    "sub\0"
-    "and\0"
-    "or\0"
-    "xor\0"
-    "andcm\0"
-    "sh1add\0"
-    "sh2add\0"
-    "sh3add\0"
-    "ldo\0"
-    "ldi\0"
-    "subi\0"
-    "addi\0"
-    "addc\0"
-    "subb\0"
-    "shli\0"
-    "shrli\0"
-    "shrai\0"
-    "extru\0"
-    "extrs\0"
-    "depi0\0"
-    "depi1\0"
-    "dep\0"
-    "depi\0"
-    "rotri\0"
-    "shlv\0"
-    "shrlv\0"
-    "shrav\0"
-    "rotrv\0"
-    "rotlv\0"
-    "bswap16\0"
-    "bswap32\0"
-    "bswap64\0"
-    "hadd\0"
-    "hsub\0"
-    "hshl\0"
-    "hshr\0"
-    "permh\0"
-    "hsplat\0"
-    "setc\0"
-    "setci\0"
-    "sel\0"
-    "abs\0"
-    "cmpb\0"
-    "cmpib\0"
-    "addib\0"
-    "ldb\0"
-    "ldh\0"
-    "ldw\0"
-    "ldd\0"
-    "stb\0"
-    "sth\0"
-    "stw\0"
-    "std\0"
-    "fldw\0"
-    "fldd\0"
-    "fstw\0"
-    "fstd\0"
-    "fadd\0"
-    "fsub\0"
-    "fmpy\0"
-    "fdiv\0"
-    "fabs\0"
-    "fsqrt\0"
-    "fneg\0"
-    "fmpyfadd\0"
-    "fmpynfadd\0"
-    "fcnv\0"
-    "xmpyu\0"
-    "divs\0"
-    "divu\0"
-    "rems\0"
-    "remu\0"
-    "fset\0"
-    "fbr\0"
-    "prefetch\0"
-    "lws.cas\0"
-    "sync\0"
-    "copy\0"
-    "fcpy\0"
-    "la\0"
-    "laf\0"
-    "lab\0"
-    "b\0"
-    "bv\0"
-    "bl\0"
-    "blr\0"
-    "tail\0"
-    "ret\0"
-    "entry\0"
-    "syscall\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/hppa/ops.def"
+    ;
+
+// the extension field of arithmetic and logical instructions
+enum Ext6 : u32 { X_ANDCM = 0x00,
+                  X_AND = 0x08,
+                  X_OR = 0x09,
+                  X_XOR = 0x0a,
+                  X_SUB = 0x10,
+                  X_DS = 0x11,
+                  X_SUBB = 0x14,
+                  X_ADD = 0x18,
+                  X_ADDC = 0x1c,
+                  X_CMPCLR = 0x22,
+                  X_ADDL = 0x28,
+                  X_SH1ADDL = 0x29 };
+enum EncFmt : u8 { EF_ARITH = 1,
+                   EF_FOP0,
+                   EF_FOP3,
+                   EF_IM11,
+                   EF_SHI,
+                   EF_EXTR,
+                   EF_SETC,
+                   EF_LD,
+                   EF_ST,
+                   EF_HSH,
+                   EF_FMADD };
+static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {__VA_ARGS__},
+#include "codegen/hppa/ops.def"
+};
+// a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
+static const OpRow<u16>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
 static bool reach12(i64 d) { return d >= -8192 && d <= 8188; }  // conditional branches, in bytes
 static bool reach17(i64 d) { return d >= -262144 && d <= 262140; }
@@ -136,18 +78,6 @@ static u32 w12(i64 disp) {
 }
 
 // arithmetic and logical: t = r1 op r2, with a condition cf (d: of doublewords)
-enum Ext6 : u32 { X_ANDCM = 0x00,
-                  X_AND = 0x08,
-                  X_OR = 0x09,
-                  X_XOR = 0x0a,
-                  X_SUB = 0x10,
-                  X_DS = 0x11,
-                  X_SUBB = 0x14,
-                  X_ADD = 0x18,
-                  X_ADDC = 0x1c,
-                  X_CMPCLR = 0x22,
-                  X_ADDL = 0x28,
-                  X_SH1ADDL = 0x29 };
 static u32 arith(u32 ext, u32 r1, u32 r2, u32 t, u32 cf = 0) { return 0x08000000u | r2 << 21 | r1 << 16 | cf << 12 | ext << 6 | t; }
 static u32 cf(u32 c) { return (1 + (c & 15) / 2) << 1 | (c & 1); }
 static u32 dbit(u32 c, u32 at) { return c & C_DW ? 1u << at : 0; }
@@ -377,11 +307,8 @@ HPPA::HPPA(bool wide, bool k) : w64(wide), krnl(k) {
   static const u8 forder[] = {8, 9, 10, 11, 22, 23, 24, 25, 26, 27, 28, 29, 4, 5, 6, 7,
                               12, 13, 14, 15, 16, 17, 18, 19, 20, 21};
   initRegs(RC_FP, forder, countof(forder), F0, FR30, FR31, 3);
-  static_assert(OP_COUNT <= 512, "hppaImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits hppaImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
-      ATOMIC_CAS, P_SC, DIVS, DIVU, REMS, REMU};
-  impOpBits = hppaImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 // PA-RISC 2.0 Architecture (Kane, 1996): fmpyfadd and MAX-2 are in the base
@@ -455,90 +382,17 @@ void HPPA::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
 void HPPA::schedInfo(const MInst& m, SchedInfo& s) {
   if (m.flags & MF_VOL)
     return;
-  static constexpr SchedTable<OP_COUNT> tbl = {
-      {ADD, scOp(OC_ALU)},
-      {SUB, scOp(OC_ALU)},
-      {AND, scOp(OC_ALU)},
-      {OR, scOp(OC_ALU)},
-      {XOR, scOp(OC_ALU)},
-      {ANDCM, scOp(OC_ALU)},
-      {SH1ADD, scOp(OC_ALU)},
-      {SH2ADD, scOp(OC_ALU)},
-      {SH3ADD, scOp(OC_ALU)},
-      {LDO, scOp(OC_ALU)},
-      {LI, scOp(OC_ALU)},
-      {SUBI, scOp(OC_ALU)},
-      {HADD, scOp(OC_ALU)},
-      {HSUB, scOp(OC_ALU)},
-      {SETC, scOp(OC_ALU)},
-      {SETCI, scOp(OC_ALU)},
-      {SEL, scOp(OC_ALU)},
-      {ABS, scOp(OC_ALU)},
-      {P_MV, scOp(OC_ALU)},
-      {P_LA, scOp(OC_ALU)},
-      {SHLI, scOp(OC_SHIFT)},
-      {SHRLI, scOp(OC_SHIFT)},
-      {SHRAI, scOp(OC_SHIFT)},
-      {EXTRU, scOp(OC_SHIFT)},
-      {EXTRS, scOp(OC_SHIFT)},
-      {DEPI0, scOp(OC_SHIFT)},
-      {DEPI1, scOp(OC_SHIFT)},
-      {DEP, scOp(OC_SHIFT)},
-      {DEPI, scOp(OC_SHIFT)},
-      {ROTRI, scOp(OC_SHIFT)},
-      {SHLV, scOp(OC_SHIFT)},
-      {SHRLV, scOp(OC_SHIFT)},
-      {SHRAV, scOp(OC_SHIFT)},
-      {ROTRV, scOp(OC_SHIFT)},
-      {ROTLV, scOp(OC_SHIFT)},
-      {BSWAP16, scOp(OC_SHIFT)},
-      {BSWAP32, scOp(OC_SHIFT)},
-      {BSWAP64, scOp(OC_SHIFT)},
-      {HSHL, scOp(OC_SHIFT)},
-      {HSHR, scOp(OC_SHIFT)},
-      {PERMH, scOp(OC_SHIFT)},
-      {HSPLAT, scOp(OC_SHIFT)},
-      {FADD, scOp(OC_FADD)},
-      {FSUB, scOp(OC_FADD)},
-      {FABS, scOp(OC_FADD)},
-      {FNEG, scOp(OC_FADD)},
-      {FCNV, scOp(OC_FADD)},
-      {FSET, scOp(OC_FADD)},
-      {P_FMV, scOp(OC_FADD)},
-      {FMPY, scOp(OC_FMUL)},
-      {FMPYFADD, scOp(OC_FMUL)},
-      {FMPYNFADD, scOp(OC_FMUL)},
-      {XMPYU, scOp(OC_FMUL)},
-      {FDIV, scOp(OC_FDIV)},
-      {FSQRT, scOp(OC_FDIV)},
-  };
-  if (applySched(m, s, tbl.e, OP_COUNT))
+  if (applySched(m, s, row(m.op).sched, true)) {
+    // aux: the stepped base, a result before it
+    if ((s.load || s.store) && m.aux) {
+      if (s.base >= 0)
+        s.addr ^= (u8)(3u << s.base++);
+      if (m.aux == 1)
+        s.bytes = 0;
+    }
     return;
-  auto mem = [&](u8 cls, bool st, u8 bytes) {
-    s.cls = cls;
-    s.load = !st;
-    s.store = st;
-    s.base = m.flags & MF_DATA ? -1 : m.aux ? (st ? 1 : 2)
-                                            : (st ? 0 : 1);
-    s.bytes = m.aux == 1 ? 0 : bytes;
-    if (s.base >= 0)
-      s.addr = (u8)(1u << s.base);
-    if (m.index)
-      s.addr |= (u8)(1u << m.index);
-  };
+  }
   switch (m.op) {
-  case LDB: mem(OC_LOAD, false, 1); break;
-  case LDH: mem(OC_LOAD, false, 2); break;
-  case LDW: mem(OC_LOAD, false, 4); break;
-  case LDD: mem(OC_LOAD, false, 8); break;
-  case STB: mem(OC_STORE, true, 1); break;
-  case STH: mem(OC_STORE, true, 2); break;
-  case STW: mem(OC_STORE, true, 4); break;
-  case STD: mem(OC_STORE, true, 8); break;
-  case FLDW: mem(OC_FLOAD, false, 4); break;
-  case FLDD: mem(OC_FLOAD, false, 8); break;
-  case FSTW: mem(OC_FSTORE, true, 4); break;
-  case FSTD: mem(OC_FSTORE, true, 8); break;
   case PREFETCH:
     s.cls = OC_LOAD;
     s.addr = (u8)(1u | (m.index ? 1u << m.index : 0u));
@@ -562,6 +416,10 @@ RuntimeHelpers HPPA::helpers() {
                             "fn i32 __modsi3(i32 a, i32 b) { a % b }\n"
                             "fn f64 __rv_sqrt(f64 a) { sqrt(a) }\n"
                             "fn f32 __rv_sqrtf(f32 a) { sqrt(a) }\n"};
+}
+
+bool HPPA::invariant(const MInst& m) {
+  return row(m.op).flags & OF_INV || (m.op == P_LAF && !(m.flags & MF_HERE)) || (m.op == LDO && (m.flags & MF_FRAME));
 }
 
 MInst HPPA::spillLoad(u32 reg, u32 slot, u8 cls) {
@@ -1140,69 +998,12 @@ struct HppaEmitter : Emitter {
   }
 
   void encode(const MInst& m, u8 reach, i64 here) override {
-    enum : u8 { EF_ARITH = 1,
-                EF_FOP0,
-                EF_FOP3,
-                EF_IM11,
-                EF_SHI,
-                EF_EXTR,
-                EF_SETC,
-                EF_LD,
-                EF_ST,
-                EF_HSH,
-                EF_FMADD };
-    static constexpr EncTable16<OP_COUNT> encTab = {
-        {ADD, X_ADDL | 0x200, EF_ARITH},
-        {SUB, X_SUB, EF_ARITH},
-        {AND, X_AND, EF_ARITH},
-        {OR, X_OR, EF_ARITH},
-        {XOR, X_XOR, EF_ARITH},
-        {ANDCM, X_ANDCM, EF_ARITH},
-        {SH1ADD, X_SH1ADDL, EF_ARITH},
-        {SH2ADD, X_SH1ADDL + 1, EF_ARITH},
-        {SH3ADD, X_SH1ADDL + 2, EF_ARITH},
-        {ADDC, X_ADDC, EF_ARITH},
-        {SUBB, X_SUBB, EF_ARITH},
-        {HADD, 0x0f, EF_ARITH},
-        {HSUB, 0x07, EF_ARITH},
-        {P_MV, X_OR | 0x100, EF_ARITH},
-        {FABS, 3, EF_FOP0},
-        {FSQRT, 4, EF_FOP0},
-        {FNEG, 6, EF_FOP0},
-        {P_FMV, 2 | 0x100, EF_FOP0},
-        {FADD, 0, EF_FOP3},
-        {FSUB, 1, EF_FOP3},
-        {FMPY, 2, EF_FOP3},
-        {FDIV, 3, EF_FOP3},
-        {SUBI, 0x94, EF_IM11},
-        {ADDI, 0xb4, EF_IM11},
-        {SHLI, 0, EF_SHI},
-        {SHRLI, 1, EF_SHI},
-        {SHRAI, 2, EF_SHI},
-        {EXTRU, 0, EF_EXTR},
-        {EXTRS, 1, EF_EXTR},
-        {SETC, 0, EF_SETC},
-        {SETCI, 1, EF_SETC},
-        {LDB, 0, EF_LD},
-        {LDH, 1, EF_LD},
-        {LDW, 2, EF_LD},
-        {LDD, 3, EF_LD},
-        {STB, 0, EF_ST},
-        {STH, 1, EF_ST},
-        {STW, 2, EF_ST},
-        {STD, 3, EF_ST},
-        {HSHL, 0, EF_HSH},
-        {HSHR, 1, EF_HSH},
-        {PERMH, 2, EF_HSH},
-        {FMPYFADD, 0, EF_FMADD},
-        {FMPYNFADD, 1, EF_FMADD},
-    };
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     data = m.flags & MF_DATA ? &m : nullptr;
     u32 pos = (u32)m.imm & 63, len = (u32)m.imm >> 8 & 127;
     bool sgl = w64 && !m.imm;  // a single in a right half (float operations)
-    if (u8 ef = encTab.fmt[m.op]) {
-      u32 v = encTab.base[m.op];
+    if (u8 ef = row(m.op).fmt) {
+      u32 v = row(m.op).base;
       switch (ef) {
       case EF_ARITH: b32(arith((v & 0x200) && (m.flags & MF_VOL) ? X_ADD : v & 0xff, a, v & 0x100 ? R0 : b, d)); break;
       case EF_FOP0:

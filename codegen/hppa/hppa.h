@@ -34,106 +34,8 @@ enum Reg : u32 {
 // doublewords, field positions count big-endian bits 0-63, singles live in
 // the right halves of the float registers (the 64-bit runtime's)
 enum Op : u16 {
-  ADD,
-  SUB,
-  AND,
-  OR,
-  XOR,
-  ANDCM,  // d, a, b: d = a op b, andcm a & ~b
-  SH1ADD,
-  SH2ADD,
-  SH3ADD,  // d, a, b: d = (a << n) + b
-  LDO,     // d, a, imm: d = a + imm (any 32-bit imm)
-  LI,      // d, imm
-  SUBI,    // d, a, imm: d = imm - a (11 bits)
-  ADDI,    // d, a, imm: d = a + imm (11 bits), setting the carry
-  ADDC,
-  SUBB,  // d, a, b: add,c a + b + C and sub,b a + ~b + C (32-bit)
-  SHLI,
-  SHRLI,
-  SHRAI,  // d, a, imm: zdep, extru, extrs (hppa64: of doublewords)
-  EXTRU,
-  EXTRS,  // d, a, imm = pos | len << 8: the field ending at big-endian bit pos
-  DEPI0,
-  DEPI1,  // d, a, imm = pos | len << 8: a with the field cleared or set
-  DEP,    // d, d, a, imm = pos | len << 8: a's low len bits into d's field
-  DEPI,   // d, d, imm = pos | len << 8 | i5 << 16: the 5-bit immediate's
-  ROTRI,  // d, a, imm = count | 64 << 8 for doublewords: shd a, a, imm
-  SHLV,
-  SHRLV,
-  SHRAV,
-  ROTRV,
-  ROTLV,  // d, a, b: by the shift amount register, r1 temporary; aux 1 doublewords
-  BSWAP16,
-  BSWAP32,
-  BSWAP64,  // d, a
-  // halfword lanes (MAX-1, MAX-2): d, a, b: hadd and hsub, modular; d, a,
-  // imm: hshl, hshr (imm the count | 16 signed), permh (imm the digits
-  // c0 << 6 | c1 << 4 | c2 << 2 | c3); d, a: a's right halfword in every lane
-  HADD,
-  HSUB,
-  HSHL,
-  HSHR,
-  PERMH,
-  HSPLAT,
-  // compares: aux = Cond | C_DW for doublewords (hppa64), else of words
-  SETC,   // d, a, b: d = a cond b
-  SETCI,  // d, a, imm: d = a cond imm (11 bits)
-  SEL,    // d, a[, b][, x][, y]: d = cond ? x : y (aux: Cond | C_DW | SelFlag, imm: packed 16-bit imms)
-  ABS,    // d, a: d = |a| (or,>= a, r0, d; sub r0, d, d)
-  CMPB,   // a, b; sym = block: branch if a cond b
-  CMPIB,  // a, imm; sym = block: branch if a cond imm (5 bits)
-  ADDIB,  // a (both), imm; aux = c | f << 3 (add conditions), sym = block
-  LDB,
-  LDH,
-  LDW,
-  LDD,  // d, base, imm (zero extending)
-  STB,
-  STH,
-  STW,
-  STD,  // base, val, imm
-        // aux 1 (also float ones): post-modify (,ma), r[1] (loads) or r[0] (stores) the
-        // base, defined and used, plus imm (5 bits) after the access
-  FLDW,
-  FLDD,
-  FSTW,
-  FSTD,  // like the integer loads and stores
-  FADD,
-  FSUB,
-  FMPY,
-  FDIV,  // d, a, b; imm = 1 for double precision
-  FABS,
-  FSQRT,
-  FNEG,  // d, a; imm = 1 for double precision (fneg: PA 2.0)
-  // d, a, b, c: d = a * b + c and -(a * b) + c rounded once; imm as FADD (PA 2.0)
-  FMPYFADD,
-  FMPYNFADD,
-  FCNV,   // d, a; imm = sub | sf << 4 | df << 6 (formats 0 word/sgl, 1 dword/dbl)
-  XMPYU,  // d, a, b; imm: bit 0 a's right half, bit 1 b's: the 64-bit product
-  DIVS,
-  DIVU,
-  REMS,
-  REMU,      // r28 = r26 op r25 by divide steps, r29 clobbered
-  FSET,      // d, a, b; aux = float condition: d = a cond b
-  FBR,       // a, b; aux = float condition, sym = block
-  PREFETCH,  // base [, index], imm: ldw (aux 1: ldd) into r0, PA 2.0
-  // Linux light-weight syscalls (LWS) at 0xb0 of the gateway page: r26=ptr,
-  // r25=exp, r24=des -> r28=old; aux 8 (hppa64): r25, r24 point to exp, des
-  ATOMIC_CAS,
-  SYNC,  // memory fence
-  P_MV,
-  P_FMV,
-  P_LA,
-  P_LAF,
-  P_LAB,  // copies; d = address of data, function, block sym
-  P_J,
-  P_JR,
-  P_CALL,
-  P_CALLR,
-  P_TAIL,
-  P_RET,
-  P_ENTRY,
-  P_SC,
+#define OP(op, ...) op,
+#include "codegen/hppa/ops.def"
   OP_COUNT
 };
 
@@ -204,9 +106,7 @@ struct HPPA : Target {
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool remat(const MInst& m) override { return m.op == LI && m.nd == 1 && m.nu == 0; }
-  bool invariant(const MInst& m) override {
-    return m.op == LI || m.op == P_LA || (m.op == P_LAF && !(m.flags & MF_HERE)) || (m.op == LDO && (m.flags & MF_FRAME));
-  }
+  bool invariant(const MInst& m) override;
   // ldil, ldo; mfia or the PC base, addil, ldo
   u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? (w64 || pic ? 3 : 2) : 1; }
   void finalize(MFunc& f) override;
