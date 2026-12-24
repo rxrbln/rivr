@@ -566,10 +566,9 @@ Working end to end on all targets:
   stays, finds most of those. Values that live through a loop unused
   stored around it for the sake of a spilled one inside (135 lines) went
   first, for SQLite's 0.46%, and came back (89 lines) with a cost that
-  holds: a loop is left as often as entered, but the estimate gives each
-  the iterations of the loop branch heuristic whatever its exits, so a
-  loop's runs are the greater of both; and the stores being certain, the
-  iterations a guess, half of them must pay for it. Against none: i386
+  holds: a loop runs as often as it is entered (first corrected here, now
+  in the block frequencies themselves, see there); and the stores being
+  certain, the iterations a guess, half of them must pay for it. Against none: i386
   Adler-32 -3.7% (4.9% fewer cycles on a Pentium Gold 8505, PERF.md),
   bzip2 -0.62%, SQLite -0.21%, `zstd -3` -0.10%, PCRE2 -0.02%,
   `zstd -d` +0.07%; x86-64 SQLite +0.12%, `zstd -3` +0.16%, PCRE2 -0.03%;
@@ -1622,7 +1621,32 @@ Working end to end on all targets:
   on a Snapdragon X1E through the spill weights and the block order, and
   with the floor is 1.9% faster there than with the former estimates
   (Lua 2.7%); on x86-64 PCRE2 then runs 4.6% fewer instructions (as many
-  as GCC's), Lua 1.6% fewer, SQLite 1.4% more. The figures that follow
+  as GCC's), Lua 1.6% fewer, SQLite 1.4% more. The floor alone let a loop
+  be left up to eight times as often as it was entered, all that follows
+  it as much too hot; the flow out of a loop is scaled now to what enters
+  it (`leaves`), in one step. The branches keep their probabilities: with
+  the exits' own scaled down (their rest to the edges that stay, or back
+  to the header) most programs ran fewer instructions as well, but
+  a branch whose evidence says that it leaves was laid out for staying:
+  Lua's `OP_CALL`, which goes on in the loop around the interpreter's 11.4
+  of 11.6 million times, alone cost 11 million taken branches, and Lua ran
+  5% more cycles on a Snapdragon X1E, `zstd -d` 12%. A floor by an
+  iteration's likeliest exit (Frechet's bound of a union) instead of 88%
+  left the taken branches as they were. Two limits had been set on the inflated
+  frequencies: `COPY_GAIN` (2, now 4) and the runs of a jump whose target
+  is copied (one per entry of the function, now 1/64: an operation of an
+  interpreter runs that often). x86's `xor r, r` for a zero reads no
+  register any more: it kept `r` live before it, so SQLite's step counter
+  was not incremented in its stack slot (`fuseSpills`), 1% of its
+  instructions once the counter was spilled. Executed instructions against before:
+  Dhrystone -1.5% to -2.5% and Richards -0.2% to -0.3% (seven targets, but
+  Richards on `arm`), i386
+  LINPACK -7.5% and UTF-8 -4.9%, CoreMark -0.45% to +0.49%, vector -0.5%
+  to +0.6%; x86-64 bzip2 -0.6%, PCRE2 +0.6%, `zstd -3` +0.4%, SQLite
+  +0.1%, Lua 0.0%; i386 PCRE2 -1.0%, `zstd -d` -0.4%, Lua -0.2%, bzip2
+  +0.6%, `zstd -3` +1.1%; `.text` of the C programs +0.3% to -2.0%; the
+  compile of sqlite3.c -3.0%. Cycles in PERF.md
+  (`tests/opt/unswitchfreq.rv`, `after`). The figures that follow
   are from before the floor. Taken branches against before: Lua
   -10%, PCRE2 -8%, SQLite -7%, bzip2 -3%; instructions SQLite -1.6%, PCRE2
   -0.8%, Lua +1.2%. Cycles on a Pentium Gold 8505 (P-core / E-core): Lua
@@ -1674,7 +1698,8 @@ Working end to end on all targets:
   1992): a block whose only transfer is a jump to a block of at most 4
   instructions (a compare and branch, a return sequence) that does not
   follow it gets a copy of that block right after it, where the jump runs
-  at least as often as the function is entered (by the estimates) and
+  at least 1/64 times per entry of the function (by the estimates; at
+  first once, see the block frequencies above) and
   the Calder and Grunwald costs fall with the copy's branches seen from
   its new place; the copy takes the jump's share of the block's edge
   weights, an original nothing reaches any more is dropped. On machine
@@ -1851,7 +1876,8 @@ Working end to end on all targets:
   `tests/opt/inline_freq.rv`.
 - Copies that pay (`copyPays`, `comp/ir.h`): a transformation that copies
   code for speed takes the copy where it saves one executed operation per
-  run of its function for every two operations it adds (`COPY_GAIN`), by
+  run of its function for every four operations it adds (`COPY_GAIN`; two
+  until the frequencies after loops were corrected), by
   the estimated block frequencies. Their order is not reliable, a margin
   is: code in a loop nest counts hundreds of runs, straight-line code one.
   The first user is the specialization of functions for a call's constant

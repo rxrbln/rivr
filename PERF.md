@@ -1257,6 +1257,11 @@ again (2026-12-24, one run each; Adler-32: both forms of `lib/adler32.rv` over
 | zstd 1.6.0 `-d` | 190.9M | 189.9M | -0.5% | +0.1% |
 | zstd 1.6.0 `-3` | 104.0M | 100.7M | -3.2% | -0.1% |
 
+With the flow out of loops scaled to what enters them (2026-12-24, one run,
+gcc `-m32 -march=i486 -O2` next to it), cycles against before and against gcc:
+bzip2 0.0% / +5.4%, Lua -0.1% / +3.6%, PCRE2 -1.3% / -0.9%, SQLite -0.7% /
++11.6%, zstd `-d` -0.3% / -2.0%, zstd `-3` +2.8% / +13.4%.
+
 PCRE2 takes 19146M cycles from gcc 16.1 (`-m32 -march=i486 -O2`) as well, four
 times those of x86-64; why was not examined.
 
@@ -2761,6 +2766,26 @@ as before; Pentium: LINPACK 100 13,229 / 7,193 / 11,742, SciMark composite
 6,374 / 3,913 / 5,147 (the vec build 4.2% below b73b57ef1's, not examined),
 Richards 26.2 ms, CoreMark 49,465 / 44,219 / 50,504 (+5.6%, -5.5%, +6.8%:
 the list loops' placement, see below, not examined again).
+
+With the flow out of loops scaled to what enters them (2026-12-24, one run
+next to 47534da55's; HISTORY.md, block frequencies):
+
+| cycles against gcc | P-core, 47534da55 | new | E-core, 47534da55 | new | X1E, 47534da55 | new |
+|---|---:|---:|---:|---:|---:|---:|
+| bzip2 `-9` | +0.1% | -0.8% | +0.2% | -0.6% | +2.1% | +3.1% |
+| Lua 5.5.1 | -3.3% | -4.1% | -14.2% | -13.4% | -2.8% | -5.9% |
+| PCRE2 10.50 | +1.1% | -2.0% | -8.0% | -4.3% | -4.6% | -6.3% |
+| SQLite 3.54.1 | -1.2% | +2.8% | +0.3% | +1.1% | -0.9% | -1.2% |
+| zstd 1.6.0 `-d` | -4.7% | -5.4% | +0.7% | -1.5% | -0.1% | -3.1% |
+| zstd 1.6.0 `-3` | -4.3% | -9.5% | -4.8% | +9.1% | -2.0% | +2.4% |
+
+SQLite's 4 points on the P-core were not examined: it runs 0.1% more
+instructions there, as many taken branches and no more mispredicted ones
+(counted on a Ryzen 9 9950X3D). zstd `-3` runs 60M cycles, its runs differ by
+10%. The kernels: X1E CoreMark 58,035 / 57,560 / 58,041, LINPACK 100 12,561 /
+8,705 / 12,559, SciMark composite 5,757 / 4,804 / 5,764, Richards 29.6 ms;
+Pentium CoreMark 49,183 / 48,139 / 49,440, LINPACK 100 13,227 / 7,203 /
+11,728, SciMark composite 6,293 / 3,797 / 5,386, Richards 26.4 ms.
 
 The kernels at b73b57ef1 (one run on each machine) are within the spread of
 432ca1a9e's below: on the X1E CoreMark 57,855 / 57,034 / 57,807, LINPACK 100

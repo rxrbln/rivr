@@ -2563,18 +2563,6 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
       c[a] += w;
   };
   Vec<LoopExit> rwExits, idleExits;
-  // runs of loop l in the units of its body's frequencies: it is left as often as
-  // entered, but the estimate gives every loop the iterations of the loop branch heuristic
-  auto runs = [&](u32 l) {
-    double enter = freqs.freq[(u32)L.pre[l]], leave = 0;
-    for (u32 b : L.body[l]) {
-      const MBlock& B = f.blocks[b];
-      for (u32 k = 0; k < B.succs.n; k++)
-        if (!L.has(l, B.succs[k]))
-          leave += B.weight.n == B.succs.n ? B.weight[k] : freqs.freq[b] / B.succs.n;
-    }
-    return enter > leave ? enter : leave;
-  };
   auto heldIn = [&](u32 l) {
     double* c = &held[l * NPHYS];
     if (known[l])
@@ -2595,7 +2583,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
     for (u32 r = 0; r < NPHYS; r++)
       if ((fixed[r].n && fixed[r].intersect(span) != NONE) || (callIn[l] && allocCallerSaved.has(r)))
         add(c, r, HUGE_VAL);
-    double twice = L.pre[l] >= 0 ? 2 * runs(l) : HUGE_VAL;
+    double twice = L.pre[l] >= 0 ? 2 * freqs.freq[(u32)L.pre[l]] : HUGE_VAL;
     named.assign((nv + 63) / 64, 0);
     for (u32 b : L.body[l])
       for (const MInst& m : f.blocks[b].insts) {

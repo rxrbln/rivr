@@ -1480,8 +1480,7 @@ void X86::afterAlloc(MFunc& f) {
       MInst& m = mb.insts[k];
       if (!l && !(m.flags & (MF_DBG | MF_DATA | MF_PCREL)) && !m.sym && m.op == MOVRI && m.imm == 0) {
         m.op = XOR;
-        m.r[1] = m.r[2] = m.r[0];
-        m.nu = 2;
+        m.r[1] = m.r[2] = m.r[0];  // encoded, but not read: nu stays 0
         m.aux = 1;
         l = 0;
         continue;

@@ -9,7 +9,7 @@
 // outside a loop (once) is merged as before.
 // ir-target: arm64
 // ir-only: run once
-// asm-count: 9 br	x
+// asm-count: 10 br	x
 i64 hooks;
 i64 trap;
 [32]u32 code;

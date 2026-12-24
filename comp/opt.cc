@@ -8170,16 +8170,22 @@ void Opt::frequencies(Vec<double>& freq, bool stats) {
   for (u32 l = 0; l < loopParent.n; l++)
     loops.push(l);
   msort(loops, [&](u32 x, u32 y) { return loopBlocks[x].n < loopBlocks[y].n || (loopBlocks[x].n == loopBlocks[y].n && x < y); });
+  // by loop, the share of its estimated exits that leave it as often as it is entered
+  Vec<double> leaves;
+  leaves.assign(loopParent.n, 1);
   freq.assign(nb, 0);
   auto flow = [&](Block* b, Block* head) {
     if (b != head && cyc[b->id] > 0)
       freq[b->id] /= 1 - cyc[b->id];
     for (u32 k = 0; k < b->succs.n; k++) {
       Block* s = b->succs[k];
+      double w = freq[b->id] * edgeProb(b, k);
+      for (i32 l = innermost[b->id]; l >= 0 && !inLoop(l, s); l = loopParent[(u32)l])
+        w *= leaves[(u32)l];
       if (order[s->id] > order[b->id])
-        freq[s->id] += freq[b->id] * edgeProb(b, k);
+        freq[s->id] += w;
       else if (s == head)
-        cyc[s->id] += freq[b->id] * edgeProb(b, k);
+        cyc[s->id] += w;
     }
   };
   const double most = 1 - 1.0 / (1 << 12);
@@ -8195,9 +8201,12 @@ void Opt::frequencies(Vec<double>& freq, bool stats) {
     for (u32 k : byOrder)
       flow(f->blocks[k], head);
     // a body's many exit branches compound to few iterations (an interpreter's loop: 1.2):
-    // without a profile a loop returns at least as often as the loop branch heuristic says
-    if (!f->pgoEntry && cyc[head->id] < LBH)
+    // without a profile a loop returns at least as often as the loop branch heuristic says;
+    // what follows it runs less then, its branches keep their probabilities
+    if (!f->pgoEntry && cyc[head->id] < LBH) {
+      leaves[l] = (1 - LBH) / (1 - cyc[head->id]);
       cyc[head->id] = LBH;
+    }
     if (cyc[head->id] > most)
       cyc[head->id] = most;
   }

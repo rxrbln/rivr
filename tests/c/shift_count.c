@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //
 // A shift count used in a loop lives in the register the shifts take it from.
-// codegen: x86-64 - scaled ops<=52
+// codegen: x86-64 - scaled ops<=54
 #include "rt.h"
 
 #define FN __attribute__((noinline))

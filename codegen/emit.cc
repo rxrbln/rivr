@@ -504,8 +504,9 @@ static double branchCost(const MBlock& B, const Vec<u32>& to, u32 nx, double sca
 // Tail duplication after the placement (Mueller and Whalley, "Avoiding
 // unconditional jumps by code replication", PLDI 1992): a block's only
 // transfer, a jump to a block of at most TAIL_DUP instructions that does not
-// follow it and runs at least as often as the function is entered (any
-// jump to a lone return, no longer than the jump), becomes
+// follow it and runs at least TAIL_RUNS times per entry of the function (an
+// interpreter's operation runs that often; any jump to a lone return, no
+// longer than the jump), becomes
 // a copy of that block placed after it where the costs of placeBlocks fall;
 // the copy takes the jump's share of the block's weights. Blocks nothing
 // reaches any more are dropped. A jump through a table is copied up to
@@ -513,6 +514,7 @@ static double branchCost(const MBlock& B, const Vec<u32>& to, u32 nx, double sca
 // history in a branch predictor (Ertl and Gregg, "The Structure and
 // Performance of Efficient Interpreters", JILP 2003).
 const u32 TAIL_DUP = 4, TABLE_DUP = 8;
+const double TAIL_RUNS = 1.0 / 64;
 void duplicateTails(MFunc& f, Target& T) {
   u32 nb = f.blocks.n;
   if (nb < 2)
@@ -574,7 +576,6 @@ void duplicateTails(MFunc& f, Target& T) {
     if (len[b] && !skip[b])
       x = b;
   }
-  // jumps estimated to run less often than the function is entered stay
   double entry = 0;
   for (double x : f.blocks[0].weight)
     entry += x;
@@ -600,7 +601,7 @@ void duplicateTails(MFunc& f, Target& T) {
     u32 s = to[p][0];
     double w = P.weight[0];
     if (s == nxt[p] || !ok[s] || copyOf[s] >= 0 || in[s] <= 0 ||
-        (w < entry * (1 - 1e-6) && (len[s] > 1 || f.blocks[s].succs.n)))
+        (w < entry * TAIL_RUNS && (len[s] > 1 || f.blocks[s].succs.n)))
       continue;
     MBlock& S = f.blocks[s];
     double share = w < in[s] ? w / in[s] : 1;
