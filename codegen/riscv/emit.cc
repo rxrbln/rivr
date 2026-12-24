@@ -681,7 +681,7 @@ void RISCV::finalize(MFunc& f) {
   }
   u16 st = w64 ? SD : SW, ld = w64 ? LD : LW;
   bool d = ext & EXT_D;
-  emitStandardFrame(f, fr, StdFrameOps{ADDI, st, ld, (u16)(d ? FSD : FSW), (u16)(d ? FLD : FLW), st, ld, P_RET, P_TAIL, SP, RA, true}, &pro, &epi);
+  emitStandardFrame(f, fr, StdFrameOps{ADDI, st, ld, (u16)(d ? FSD : FSW), (u16)(d ? FLD : FLW), st, ld, P_RET, P_TAIL, SP, RA, true, P_J}, &pro, &epi);
 }
 
 // x0..x31 are 0..31, f0..f31 are 32..63

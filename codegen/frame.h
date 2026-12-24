@@ -131,4 +131,5 @@ struct StdFrameOps {
   u16 retOp = 0, tailOp = 0;
   u32 sp = 0, ra = 0;
   bool useDwarfReg = true;
+  u16 jmpOp = 0;
 };

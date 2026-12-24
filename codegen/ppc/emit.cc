@@ -600,7 +600,7 @@ void PPC::finalize(MFunc& f) {
     mt.r[0] = R0;
     markCfiRestore(mt, LR_DWARF);
   }
-  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, fr.need);
+  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, fr.need, P_J);
 }
 
 // a callee saved register at r1 + off of a frame of F bytes stored or

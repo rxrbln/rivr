@@ -835,6 +835,20 @@ Working end to end on all targets:
   with the coalescing): SQLite -0.26% (taken branches -2.2%), bzip2
   +0.2%, the others within 0.1%; its `luaV_execute` had its copies
   already.
+- Functions with several returns share one epilogue of three or more
+  instructions on alpha, arm64, mips, ppc and riscv too, as on x86
+  (`insertFrame`). Lua on rv64 had 1,006 epilogues with 4,318 register
+  restores, clang 636 with 3,058. Instructions of the 116 files of the C
+  benchmark programs: rv64 -1.9%, rv32 -1.8%, arm64 -1.2%, ppc64 -2.9%, ppc
+  -3.0%, mips -1.6%; executed ones equal or fewer (CoreMark rv64 -3.0%,
+  ppc64 -2.3%) but for +0.14% in a Lua program on alpha
+  (`tests/c/shared_epilogue.c`).
+- ppc64 no longer extends arguments, call results and values with known
+  sign bits again for the wide difference of a 32-bit compare, and
+  constants of 16 bits go into `addi` and `subfic`; `leafBounds` bounds a
+  call's result by its type, as an argument. The 116 files: 740,808 ->
+  739,639 instructions (`tests/opt/extended_diff.rv`,
+  `tests/c/compare_diff.c`).
 - Instructions are equal only with their second immediate (`MInst::coff`
   without call frame events): cross-jumping and the machine LICM did not
   compare it, so on bpf, which keeps a store's constant and an atomic's

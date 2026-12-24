@@ -1608,5 +1608,5 @@ void Target::emitStandardFrame(MFunc& f, const FrameResult& res, const StdFrameO
   if (res.raOff >= 0)
     markCfiRestore(pushI(epi, ops.ldRa, ops.ra, ops.sp, res.raOff), dw(ops.ra));
   markCfiDef(pushI(epi, ops.addi, ops.sp, ops.sp, F), 0);
-  insertFrame(f, *this, pro, epi, ops.retOp, ops.tailOp, plan, apart);
+  insertFrame(f, *this, pro, epi, ops.retOp, ops.tailOp, plan, apart, ops.jmpOp);
 }

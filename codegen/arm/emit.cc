@@ -924,7 +924,7 @@ void ARM::finalize(MFunc& f) {
     fold(pro, true);
     fold(epi, false);
   }
-  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, fr.need);
+  insertFrame(f, *this, pro, epi, P_RET, P_TAIL, fr.need, P_J);
 }
 
 // x0..x30 and sp are 0..31, v0..v31 are 64..95

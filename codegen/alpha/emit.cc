@@ -330,7 +330,7 @@ void Alpha::finalize(MFunc& f) {
   spec.order = FO_RA_SAVED_SLOTS;
   FrameResult fr;
   layoutFrame(f, spec, fr);
-  emitStandardFrame(f, fr, StdFrameOps{LDA, STQ, LDQ, STT, LDT, STQ, LDQ, P_RET, P_TAIL, SP, RA, false});
+  emitStandardFrame(f, fr, StdFrameOps{LDA, STQ, LDQ, STT, LDT, STQ, LDQ, P_RET, P_TAIL, SP, RA, false, P_J});
   if (ieee)
     trapShadows(f);
 }

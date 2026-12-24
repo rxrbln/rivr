@@ -244,9 +244,9 @@ void MIPS::finalize(MFunc& f) {
   FrameResult fr;
   layoutFrame(f, spec, fr);
   if (w64)
-    emitStandardFrame(f, fr, StdFrameOps{ADDIU, SD, LD, SDC1, LDC1, SD, LD, P_RET, P_TAIL, SP, RA, true});
+    emitStandardFrame(f, fr, StdFrameOps{ADDIU, SD, LD, SDC1, LDC1, SD, LD, P_RET, P_TAIL, SP, RA, true, P_J});
   else
-    emitStandardFrame(f, fr, StdFrameOps{ADDIU, SW, LW, SDC1, LDC1, SW, LW, P_RET, P_TAIL, SP, RA, true});
+    emitStandardFrame(f, fr, StdFrameOps{ADDIU, SW, LW, SDC1, LDC1, SW, LW, P_RET, P_TAIL, SP, RA, true, P_J});
 }
 
 // an o32 double register is a pair: the even one holds the low word (the
