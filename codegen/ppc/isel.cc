@@ -758,34 +758,33 @@ struct Sel : ISel {
   // first, CallRes takes the high word from r3
   u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
   u32 abiArgReg(const ArgLoc& l) override { return argReg(l); }
-  // floats in registers as arguments of '...': cr6's bit 6 tells the callee
-  // to save them (System V PowerPC ABI 3-21)
-  bool varFloats(Inst* i) {
+  // System V PowerPC ABI 3-21: cr6's bit 6 is set iff floats are passed in registers
+  i64 varCr6(Inst* i) {
     if (!w32 || !callSig(i).variadic)
-      return false;
+      return 0;
     for (const ArgLoc& l : callSig(i).locs)
       if (l.fp && !l.stack)
-        return true;
-    return false;
+        return 1;
+    return -1;
   }
-  bool setCr6 = false;
+  i64 cr6Mode = 0;
   void abiCallInd(MInst& c, u32 tgt) override {
     ISel::abiCallInd(c, tgt);
-    c.imm = setCr6;
+    c.imm = cr6Mode;
   }
   void abiCallDir(MInst& c, u32 sym) override {
     c.sym = sym;
-    c.imm = setCr6;
+    c.imm = cr6Mode;
   }
   void call(Inst* i) {
-    setCr6 = varFloats(i);
+    cr6Mode = varCr6(i);
     stdCall(i, P_CALL, P_CALLR);
-    setCr6 = false;
+    cr6Mode = 0;
   }
 
   // ELFv2: not to a function another module may provide (a call stub
   // saves r2 for the TOC restore after the call)
-  bool tailOk(Inst* i) override { return w32 ? !varFloats(i) : !(T.object || T.pic) || (i->op == ::Op::Call && !M.funcs[(u32)i->imm]->exported); }
+  bool tailOk(Inst* i) override { return w32 ? !callSig(i).variadic : !(T.object || T.pic) || (i->op == ::Op::Call && !M.funcs[(u32)i->imm]->exported); }
   u32 tailReg() override { return R12; }
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }

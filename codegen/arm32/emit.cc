@@ -530,6 +530,7 @@ void ARM32::afterAlloc(MFunc& f) {
     }
     return false;
   };
+  bool anyChanged = false;
   for (bool changed = true; changed;) {
     changed = false;
     for (u32 a = 0; a < f.blocks.n; a++) {
@@ -589,10 +590,11 @@ void ARM32::afterAlloc(MFunc& f) {
       f.blocks[a].succs.clear();
       f.blocks[a].succs.push(join);
       f.blocks[a].weight.clear();
-      changed = true;
+      changed = anyChanged = true;
     }
   }
-  f.cfgChanged();
+  if (anyChanged)
+    f.cfgChanged();
 
   // 2. fold ALU/VFP op + sel into predicated op when the temp result is dead
   u32 nb = f.blocks.n;
