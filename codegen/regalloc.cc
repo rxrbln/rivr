@@ -2509,19 +2509,6 @@ void Allocator::linearScan() {
           effWeight[x] = sc.weight[x] * (pickSplit ? 1 - callCost / inMem(x) : 1);
         }
       }
-      // a value stored around its calls takes a callee-saved register that others opened
-      // after it, where that saves it nowhere else
-      for (u32 x : order) {
-        if (!apart || assign[x] < 0 || !callSplit[x])
-          continue;
-        u8 c = f.vclass[x];
-        for (u32 r : ord(c))
-          if (ri.calleeSaved.has(r) && used.has(r) && openCost(x, r) <= 0 && regFree(x, c, r)) {
-            moveTo(x, r);
-            callSplit[x] = 0;
-            break;
-          }
-      }
       for (u32 pass = 0; pass < 3; pass++) {
         bool changed = false;
         for (u32 k = order.n; k--;) {

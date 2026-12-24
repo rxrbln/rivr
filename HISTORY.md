@@ -557,7 +557,10 @@ Working end to end on all targets:
   frame's blocks, which stays: Lua +0.46%, SQLite +0.32% without it): Lua
   0.02%, else nothing, for 0.7% of the compile. The account of what values
   cost that did not open a callee-saved register (ski rental, 20 lines):
-  `zstd -d` 0.02% more with it, else nothing.
+  `zstd -d` 0.02% more with it, else nothing. The move of a value stored
+  around its calls into a callee-saved register opened later (13 lines):
+  Lua and SQLite 0.03% and 0.02% more with it, `.text` 0.16% and 0.07%
+  less.
 - One analysis of the spill code (`codegen/spill.cc`): the partition of
   slots and registers that hold the same value (`Values`, met over the
   predecessors) removes redundant reloads and stores, liveness the dead
