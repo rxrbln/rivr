@@ -110,6 +110,7 @@ pub const i64 SIG_MAX = 31;  // the highest signal number
 pub const i64 EAGAIN = 35;
 pub const i64 ENOSYS = 78;
 pub const i64 ENOTEMPTY = 66;
+pub const i64 ENOMEDIUM = -1; // Darwin has none
 pub const i64 EADDRINUSE = 48;
 pub const i64 SA_RESTART = 0x2;
 pub const i64 SIGSET_SIZE = 4;

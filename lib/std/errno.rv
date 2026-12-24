@@ -40,7 +40,7 @@ pub const i64 EDOM = 33;
 pub const i64 ERANGE = 34;
 
 // the text of errno e (or of -e, as the system calls return it): the
-// numbers 1 to 34 the targets share, ENOTEMPTY and EAGAIN (11, 35 on Alpha and Darwin,
+// numbers 1 to 34 the targets share, ENOTEMPTY, ENOMEDIUM and EAGAIN (11, 35 on Alpha and Darwin,
 // where 11 is EDEADLK); others are "Unknown error"
 pub fn *u8 strerror(i64 e) {
     switch abs(e) {
@@ -114,6 +114,8 @@ pub fn *u8 strerror(i64 e) {
         return "Numerical result out of range";
     case ENOTEMPTY:
         return "Directory not empty";
+    case ENOMEDIUM:
+        return "No medium found";
     default:
         return "Unknown error";
     }
