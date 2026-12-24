@@ -35,138 +35,8 @@ constexpr u32 WRY_DELAY = 3;
 // r[0] is the destination, r[1], r[2] the sources; ALU forms with nu 1
 // take imm (simm13) as their second operand
 enum Op : u16 {
-  ADD,
-  SUB,
-  AND,
-  OR,
-  XOR,
-  ANDN,
-  ORN,
-  XNOR,  // d, a, b|imm
-  SLL,
-  SRL,
-  SRA,
-  SLLX,
-  SRLX,
-  SRAX,  // d, a, b|imm (V9: SRL, SRA of the low word, extended)
-  UMUL,
-  SMUL,
-  MULX,
-  UDIVX,
-  SDIVX,   // d, a, b|imm
-  UDIV,    // d, a, b: V8, %y = 0
-  SDIV,    // d, a, b, s: V8, %y = s (the dividend's sign)
-  MULHU,   // d, a, b: V8 umul, rd %y
-  MULSCC,  // d, a, b: V7 multiply step by %y and icc (N ^ V)
-  WRY,     // a: wr a, %g0, %y
-  RDY,     // d: rd %y
-  MOVI,    // d, imm (simm13)
-  SETHI,   // d, imm: bits 31:10 of d
-  CMP,     // a, b|imm: subcc into icc and xcc
-  ADDCC,
-  SUBCC,  // d, a, b|imm: setting icc's carry for ADDX, SUBX
-  ADDX,
-  SUBX,    // d, a, b|imm: with the carry of icc
-  SETCC,   // d, imm = condition (see cc below)
-  MOVCC,   // d, x, y, imm = condition (MOV_IMM: d, y, aux = simm11) (V9)
-  MOVR,    // d, rs1, y [, x], imm = rcond | MOV_IMM (aux = simm10) (V9)
-  FMOVCC,  // d, x, y, imm = condition | single << 8 (V9)
-  LDUB,
-  LDSB,
-  LDUH,
-  LDSH,
-  LDUW,
-  LDSW,
-  LDX,  // d, base [, index], imm
-  STB,
-  STH,
-  STW,
-  STX,  // base, val [, index], imm
-  LDF,
-  LDDF,
-  STF,
-  STDF,  // like the integer loads and stores
-  BICC,  // imm = condition, sym = block
-  BPR,   // rs1, imm = rcond, sym = block (V9)
-  FADD,
-  FSUB,
-  FMUL,
-  FDIV,
-  FMADD,  // d, a, b, c: d = +-a * b +- c; imm: single | (neg << 1) (FMAF)
-  FNEG,
-  FABS,
-  FSQRT,  // d, a; imm 1 single
-  FCMP,   // a, b into fcc0; imm 1 single
-  FITO,
-  FXTO,  // d, a: the word (V9 doubleword) in an FPR; imm 1 single result
-  FTOI,
-  FTOX,  // d, a: truncated into an FPR; imm 1 single operand
-  FSTOD,
-  FDTOS,       // d, a
-  TA,          // Linux system call, aux arguments
-  ATOMIC_RMW,  // fixed O0=ptr, O1=val -> O2=old, clobbers O3 and the flags; aux=size (4|8), imm=subOp (FENCE_OP: barrier only, also V7 and V8)
-  ATOMIC_CAS,  // fixed O0=ptr, O1=exp, O2=des -> O2=old; aux=size (V9 instructions)
-  FLUSHW,      // the register windows to the stack (V8: Linux trap 3)
-  SAVE,        // imm = -frame size
-  PREFETCH,    // base [, index], imm; aux = fcn (V9: 0 several reads, 2 several writes)
-  P_MV,
-  P_FMV,  // copies; P_FMV imm: 1 single, 2 odd source, 4 odd destination
-  P_LA,
-  P_LAF,  // d [, temp]: address of global / function sym
-  P_LAB,  // d [, temp]: address of the jump table block sym
-  P_J,
-  P_JR,  // jump to block sym / to register r[0]
-  P_CALL,
-  P_CALLR,  // call function sym / register r[0]; imm: V8 result size (unimp)
-  P_TAIL,   // sibling tail call to function sym; imm: RET_LEAF
-  P_RET,
-  P_ENTRY,  // imm: 1 leaf (no window), 2 V8 aggregate result (return + 12)
-  // VIS 1 (V9): d, a, b of doubles; FNOT1 d, a; FZERO d; FPCMP d (an
-  // integer), a, b with imm the opf; ALIGNADDR a sets GSR.align (alignaddr
-  // a, %g0, %g0); FALIGNDATA d, a, b by it; FMOVRZ d, x, y, k: k ? x : y (V9 fmovr)
-  FPADD16,
-  FPADD32,
-  FPSUB16,
-  FPSUB32,
-  FAND,
-  FOR,
-  FXOR,
-  FANDNOT2,
-  FORNOT2,
-  FXNOR,
-  FNOT1,
-  FZERO,
-  FPCMP,
-  ALIGNADDR,
-  FALIGNDATA,
-  FMOVRZ,
-  WRGSR,    // wr %g0, imm, %gsr (GSR.scale_factor for fpack16)
-  FEXPAND,  // d (double), a (single; imm: 1 odd half)
-  FPACK16,  // d (single; imm: 1 odd half, merges into d), a (double)
-  FPMERGE,  // d (double), a (single), b (single): interleave bytes of a and b
-  PDIST,    // d, d, a, b: d plus the 8 bytes' absolute differences of a and b
-  // VIS 3 (UltraSPARC T4): lane shifts d, a by the counts in b's lanes;
-  // MOVXTOD, MOVWTOS d (an FPR), x; MOVDTOX, MOVSTOUW d, f; LZCNT d, a;
-  // UMULXHI d, a, b
-  FSLL16,
-  FSRL16,
-  FSRA16,
-  FSLL32,
-  FSRL32,
-  FSRA32,
-  MOVXTOD,
-  MOVWTOS,
-  MOVDTOX,
-  MOVSTOUW,
-  LZCNT,
-  UMULXHI,
-  // VIS 2: BMASK a sets GSR.mask (bmask a, %g0, %g0); BSHUFFLE d, a, b by it
-  BMASK,
-  BSHUFFLE,
-  // CBcond (SPARC T4, Oracle SPARC Architecture 2011): a, b|aux (simm5),
-  // imm = condition (CC_X: cxb, 64-bit), sym = block; no delay slot
-  CBCOND,
-  POPC,  // V9: popc rs2, rd (population count of 64-bit rs2)
+#define OP(op, ...) op,
+#include "codegen/sparc/ops.def"
   OP_COUNT
 };
 
@@ -280,23 +150,7 @@ struct SPARC : Target {
   }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override { return (m.op == MOVI || m.op == SETHI || m.op == FZERO) && m.nd == 1 && m.nu == 0; }
-  // li sequences, addresses, float constants (aux 1: a load from the pool)
-  bool invariant(const MInst& m) override {
-    switch (m.op) {
-    case MOVI:
-    case SETHI:
-    case OR:
-    case XOR:
-    case SLLX:
-    case P_LA:
-    case P_LAF:
-    case FZERO: return true;
-    case ADD: return m.flags & MF_FRAME;
-    case LDF:
-    case LDDF: return m.aux == 1;
-    default: return false;
-    }
-  }
+  bool invariant(const MInst& m) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;

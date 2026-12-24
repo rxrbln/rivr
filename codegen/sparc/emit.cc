@@ -8,130 +8,25 @@
 namespace sparc {
 
 static constexpr char names[] =
-    "add\0"
-    "sub\0"
-    "and\0"
-    "or\0"
-    "xor\0"
-    "andn\0"
-    "orn\0"
-    "xnor\0"
-    "sll\0"
-    "srl\0"
-    "sra\0"
-    "sllx\0"
-    "srlx\0"
-    "srax\0"
-    "umul\0"
-    "smul\0"
-    "mulx\0"
-    "udivx\0"
-    "sdivx\0"
-    "udiv\0"
-    "sdiv\0"
-    "mulhu\0"
-    "mulscc\0"
-    "wr\0"
-    "rd\0"
-    "mov\0"
-    "sethi\0"
-    "cmp\0"
-    "addcc\0"
-    "subcc\0"
-    "addx\0"
-    "subx\0"
-    "setcc\0"
-    "movcc\0"
-    "movr\0"
-    "fmovcc\0"
-    "ldub\0"
-    "ldsb\0"
-    "lduh\0"
-    "ldsh\0"
-    "lduw\0"
-    "ldsw\0"
-    "ldx\0"
-    "stb\0"
-    "sth\0"
-    "stw\0"
-    "stx\0"
-    "ldf\0"
-    "lddf\0"
-    "stf\0"
-    "stdf\0"
-    "bcc\0"
-    "bpr\0"
-    "fadd\0"
-    "fsub\0"
-    "fmul\0"
-    "fdiv\0"
-    "fmadd\0"
-    "fneg\0"
-    "fabs\0"
-    "fsqrt\0"
-    "fcmp\0"
-    "fito\0"
-    "fxto\0"
-    "ftoi\0"
-    "ftox\0"
-    "fstod\0"
-    "fdtos\0"
-    "ta\0"
-    "atomic.rmw\0"
-    "atomic.cas\0"
-    "flushw\0"
-    "save\0"
-    "prefetch\0"
-    "mov\0"
-    "fmov\0"
-    "la\0"
-    "laf\0"
-    "lab\0"
-    "ba\0"
-    "jmp\0"
-    "call\0"
-    "callr\0"
-    "tail\0"
-    "ret\0"
-    "entry\0"
-    "fpadd16\0"
-    "fpadd32\0"
-    "fpsub16\0"
-    "fpsub32\0"
-    "fand\0"
-    "for\0"
-    "fxor\0"
-    "fandnot2\0"
-    "fornot2\0"
-    "fxnor\0"
-    "fnot1\0"
-    "fzero\0"
-    "fpcmp\0"
-    "alignaddr\0"
-    "faligndata\0"
-    "fmovrz\0"
-    "wrgsr\0"
-    "fexpand\0"
-    "fpack16\0"
-    "fpmerge\0"
-    "pdist\0"
-    "fsll16\0"
-    "fsrl16\0"
-    "fsra16\0"
-    "fsll32\0"
-    "fsrl32\0"
-    "fsra32\0"
-    "movxtod\0"
-    "movwtos\0"
-    "movdtox\0"
-    "movstouw\0"
-    "lzcnt\0"
-    "umulxhi\0"
-    "bmask\0"
-    "bshuffle\0"
-    "cbcond\0"
-    "popc\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/sparc/ops.def"
+    ;
+
+enum EncFmt : u8 { EF_ALU = 1,
+                   EF_LD,
+                   EF_ST,
+                   EF_FOP2,
+                   EF_FOP1,
+                   EF_FUNARY,
+                   EF_VIS3,
+                   EF_VIS1,
+                   EF_VIS_G0 };
+static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {__VA_ARGS__},
+#include "codegen/sparc/ops.def"
+};
+// a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
+static const OpRow<u16>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
 const u32 NOP = 0x01000000;
 // a V8 call with an aggregate result (unimp after its slot)
@@ -208,11 +103,8 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64 || krnl), krnl(krnl) {
     setRange(ri.sub[1], F0, F0 + 15);
   }
   setScratch(RC_FP, F14, F15, 3);
-  static_assert(OP_COUNT <= 512, "sparcImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits sparcImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
-      P_FMV, FPACK16, TA, ATOMIC_RMW, ATOMIC_CAS, FLUSHW};
-  impOpBits = sparcImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 // VIS 1 (UltraSPARC I): 8-byte vectors in the doubles, 16 and 32-bit adds
@@ -422,85 +314,7 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
 // reads or writes %pc or %y issues alone, a barrier (V8 pic addresses: a call)
 void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
   // RES0: CCR (1), RES0+1: GSRR (2), RES0+2: Y (4)
-  static constexpr SchedTable<OP_COUNT> tbl = {
-      {ADD, scOp(OC_ALU)},
-      {SUB, scOp(OC_ALU)},
-      {AND, scOp(OC_ALU)},
-      {OR, scOp(OC_ALU)},
-      {XOR, scOp(OC_ALU)},
-      {ANDN, scOp(OC_ALU)},
-      {ORN, scOp(OC_ALU)},
-      {XNOR, scOp(OC_ALU)},
-      {MOVI, scOp(OC_ALU)},
-      {SETHI, scOp(OC_ALU)},
-      {P_MV, scOp(OC_ALU)},
-      {MOVR, scOp(OC_ALU)},
-      {LZCNT, scOp(OC_ALU)},
-      {POPC, scOp(OC_ALU)},
-      {SLL, scOp(OC_SHIFT)},
-      {SRL, scOp(OC_SHIFT)},
-      {SRA, scOp(OC_SHIFT)},
-      {SLLX, scOp(OC_SHIFT)},
-      {SRLX, scOp(OC_SHIFT)},
-      {SRAX, scOp(OC_SHIFT)},
-      {UMUL, scOp(OC_MUL, 0, 4)},
-      {SMUL, scOp(OC_MUL, 0, 4)},
-      {MULSCC, scOp(OC_ALU, 5, 5)},
-      {WRY, scOp(OC_ALU, 0, 4)},
-      {RDY, scOp(OC_ALU, 4, 0)},
-      {MULX, scOp(OC_MUL64)},
-      {UMULXHI, scOp(OC_MUL64)},
-      {UDIVX, scOp(OC_DIV64)},
-      {SDIVX, scOp(OC_DIV64)},
-      {CMP, scOp(OC_ALU, 0, 1)},
-      {ADDCC, scOp(OC_ALU, 0, 1)},
-      {SUBCC, scOp(OC_ALU, 0, 1)},
-      {FCMP, scOp(OC_FADD, 0, 1)},
-      {ADDX, scOp(OC_ALU, 1, 0)},
-      {SUBX, scOp(OC_ALU, 1, 0)},
-      {SETCC, scOp(OC_ALU, 1, 0)},
-      {MOVCC, scOp(OC_ALU, 1, 0)},
-      {FMOVCC, scOp(OC_FADD, 1, 0)},
-      {LDUB, scLd(OC_LOADEXT, 1)},
-      {LDSB, scLd(OC_LOADEXT, 1)},
-      {LDUH, scLd(OC_LOADEXT, 2)},
-      {LDSH, scLd(OC_LOADEXT, 2)},
-      {LDSW, scLd(OC_LOADEXT, 3)},
-      {LDUW, scLd(OC_LOAD, 3)},
-      {LDX, scLd(OC_LOAD, 4)},
-      {LDF, scLd(OC_FLOAD, 3)},
-      {LDDF, scLd(OC_FLOAD, 4)},
-      {STB, scSt(OC_STORE, 1)},
-      {STH, scSt(OC_STORE, 2)},
-      {STW, scSt(OC_STORE, 3)},
-      {STF, scSt(OC_STORE, 3)},
-      {STX, scSt(OC_STORE, 4)},
-      {STDF, scSt(OC_STORE, 4)},
-      {FADD, scOp(OC_FADD)},
-      {FSUB, scOp(OC_FADD)},
-      {FNEG, scOp(OC_FADD)},
-      {FABS, scOp(OC_FADD)},
-      {FITO, scOp(OC_FADD)},
-      {FXTO, scOp(OC_FADD)},
-      {FTOI, scOp(OC_FADD)},
-      {FTOX, scOp(OC_FADD)},
-      {FSTOD, scOp(OC_FADD)},
-      {FDTOS, scOp(OC_FADD)},
-      {P_FMV, scOp(OC_FADD)},
-      {FMOVRZ, scOp(OC_FADD)},
-      {FMUL, scOp(OC_FMUL)},
-      {FMADD, scOp(OC_FMUL)},
-      {FDIV, scOp(OC_FDIV)},
-      {FSQRT, scOp(OC_FDIV)},
-      {ALIGNADDR, scOp(OC_ALU, 0, 2)},
-      {BMASK, scOp(OC_ALU, 0, 2)},
-      {WRGSR, scOp(OC_ALU, 0, 2)},
-      {FALIGNDATA, scOp(OC_VALU, 2, 0)},
-      {BSHUFFLE, scOp(OC_VALU, 2, 0)},
-      {FPACK16, scOp(OC_VALU, 2, 0)},
-      {BICC, scOp(OC_NONE, 1, 0)},
-  };
-  if (applySched(m, s, tbl.e, OP_COUNT)) {
+  if (applySched(m, s, row(m.op).sched)) {
     if (m.op <= XNOR && (m.aux & 1))
       s.defs.push(RES0);
     return;
@@ -511,9 +325,12 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
   } else if (m.op == PREFETCH) {
     s.cls = OC_LOAD;
     s.addr = (u8)(1 | (m.index ? 1 << m.index : 0));
-  } else if (m.op >= FPADD16 && m.op <= MOVSTOUW) {
-    s.cls = OC_VALU;
   }
+}
+
+// li sequences, addresses, float constants (aux 1: a load from the pool)
+bool SPARC::invariant(const MInst& m) {
+  return row(m.op).flags & OF_INV || (m.op == ADD && (m.flags & MF_FRAME)) || ((m.op == LDF || m.op == LDDF) && m.aux == 1);
 }
 
 MInst SPARC::spillLoad(u32 reg, u32 slot, u8 cls) {
@@ -1007,100 +824,9 @@ struct SparcEmitter : Emitter {
 
   void encode(const MInst& m, u8 reach, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
-    enum : u8 { EF_ALU = 1,
-                EF_LD,
-                EF_ST,
-                EF_FOP2,
-                EF_FOP1,
-                EF_FUNARY,
-                EF_VIS3,
-                EF_VIS1,
-                EF_VIS_G0 };
-    static constexpr EncTable16<OP_COUNT> encTab = {
-        {ADD, 0x00, EF_ALU},
-        {SUB, 0x04, EF_ALU},
-        {AND, 0x01, EF_ALU},
-        {OR, 0x02, EF_ALU},
-        {XOR, 0x03, EF_ALU},
-        {ANDN, 0x05, EF_ALU},
-        {ORN, 0x06, EF_ALU},
-        {XNOR, 0x07, EF_ALU},
-        {SLL, 0x25, EF_ALU},
-        {SRL, 0x26, EF_ALU},
-        {SRA, 0x27, EF_ALU},
-        {SLLX, 0x25 | 1u << 12, EF_ALU},
-        {SRLX, 0x26 | 1u << 12, EF_ALU},
-        {SRAX, 0x27 | 1u << 12, EF_ALU},
-        {UMUL, 0x0a, EF_ALU},
-        {SMUL, 0x0b, EF_ALU},
-        {MULX, 0x09, EF_ALU},
-        {UDIVX, 0x0d, EF_ALU},
-        {SDIVX, 0x2d, EF_ALU},
-        {ADDCC, 0x10, EF_ALU},
-        {SUBCC, 0x14, EF_ALU},
-        {ADDX, 0x08, EF_ALU},
-        {SUBX, 0x0c, EF_ALU},
-        {LDUB, 0x01, EF_LD},
-        {LDSB, 0x09, EF_LD},
-        {LDUH, 0x02, EF_LD},
-        {LDSH, 0x0a, EF_LD},
-        {LDUW, 0x00, EF_LD},
-        {LDSW, 0x08, EF_LD},
-        {LDX, 0x0b, EF_LD},
-        {LDF, 0x20 | 0x100, EF_LD},
-        {LDDF, 0x23 | 0x100, EF_LD},
-        {PREFETCH, 0x2d | 0x200, EF_LD},
-        {STB, 0x05, EF_ST},
-        {STH, 0x06, EF_ST},
-        {STW, 0x04, EF_ST},
-        {STX, 0x0e, EF_ST},
-        {STF, 0x24 | 0x100, EF_ST},
-        {STDF, 0x27 | 0x100, EF_ST},
-        {FADD, 0x41, EF_FOP2},
-        {FSUB, 0x45, EF_FOP2},
-        {FMUL, 0x49, EF_FOP2},
-        {FDIV, 0x4d, EF_FOP2},
-        {FSQRT, 0x29 | 0x2a << 8, EF_FOP1},
-        {FITO, 0xc4 | 0xc8 << 8, EF_FOP1},
-        {FXTO, 0x84 | 0x88 << 8, EF_FOP1},
-        {FTOI, 0xd1 | 0xd2 << 8, EF_FOP1},
-        {FTOX, 0x81 | 0x82 << 8, EF_FOP1},
-        {FSTOD, 0xc9 | 0xc9 << 8, EF_FOP1},
-        {FDTOS, 0xc6 | 0xc6 << 8, EF_FOP1},
-        {FNEG, 0x05, EF_FUNARY},
-        {FABS, 0x09, EF_FUNARY},
-        {FPADD16, 0x050, EF_VIS3},
-        {FPADD32, 0x052, EF_VIS3},
-        {FPSUB16, 0x054, EF_VIS3},
-        {FPSUB32, 0x056, EF_VIS3},
-        {FAND, 0x070, EF_VIS3},
-        {FOR, 0x07c, EF_VIS3},
-        {FXOR, 0x06c, EF_VIS3},
-        {FANDNOT2, 0x064, EF_VIS3},
-        {FORNOT2, 0x076, EF_VIS3},
-        {FXNOR, 0x072, EF_VIS3},
-        {FALIGNDATA, 0x048, EF_VIS3},
-        {FPMERGE, 0x04b, EF_VIS3},
-        {BSHUFFLE, 0x04c, EF_VIS3},
-        {FSLL16, 0x021, EF_VIS3},
-        {FSRL16, 0x023, EF_VIS3},
-        {FSRA16, 0x02b, EF_VIS3},
-        {FSLL32, 0x025, EF_VIS3},
-        {FSRL32, 0x027, EF_VIS3},
-        {FSRA32, 0x02f, EF_VIS3},
-        {FNOT1, 0x06a | 0x200, EF_VIS3},
-        {UMULXHI, 0x016 | 0x400, EF_VIS3},
-        {MOVXTOD, 0x118 | 0x200, EF_VIS1},
-        {MOVWTOS, 0x119 | 0x200, EF_VIS1},
-        {MOVDTOX, 0x110 | 0x400, EF_VIS1},
-        {MOVSTOUW, 0x111 | 0x400, EF_VIS1},
-        {LZCNT, 0x017, EF_VIS1},
-        {ALIGNADDR, 0x018, EF_VIS_G0},
-        {BMASK, 0x019, EF_VIS_G0},
-    };
-    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
-      u32 v = encTab.base[m.op];
-      switch (encTab.fmt[m.op]) {
+    if (m.op < OP_COUNT && ops[m.op].fmt) {
+      u32 v = ops[m.op].base;
+      switch (ops[m.op].fmt) {
       case EF_ALU: alu((v & 0xff) | (m.op <= XNOR && (m.aux & 1) ? 0x10u : 0u), m, v & ~0xffu); break;
       case EF_LD:
         if (v & 0x200)

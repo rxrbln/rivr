@@ -1,0 +1,138 @@
+// rivr - the SPARC opcodes: opcode, name, scheduling, format, encoding, flags (OpRow)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+OP(ADD,        "add",        scOp(OC_ALU),        EF_ALU,    0x00)
+OP(SUB,        "sub",        scOp(OC_ALU),        EF_ALU,    0x04)
+OP(AND,        "and",        scOp(OC_ALU),        EF_ALU,    0x01)
+OP(OR,         "or",         scOp(OC_ALU),        EF_ALU,    0x02,            OF_INV)
+OP(XOR,        "xor",        scOp(OC_ALU),        EF_ALU,    0x03,            OF_INV)
+OP(ANDN,       "andn",       scOp(OC_ALU),        EF_ALU,    0x05)
+OP(ORN,        "orn",        scOp(OC_ALU),        EF_ALU,    0x06)
+OP(XNOR,       "xnor",       scOp(OC_ALU),        EF_ALU,    0x07)  // d, a, b|imm
+OP(SLL,        "sll",        scOp(OC_SHIFT),      EF_ALU,    0x25)
+OP(SRL,        "srl",        scOp(OC_SHIFT),      EF_ALU,    0x26)
+OP(SRA,        "sra",        scOp(OC_SHIFT),      EF_ALU,    0x27)
+OP(SLLX,       "sllx",       scOp(OC_SHIFT),      EF_ALU,    0x25 | 1u << 12, OF_INV)
+OP(SRLX,       "srlx",       scOp(OC_SHIFT),      EF_ALU,    0x26 | 1u << 12)
+OP(SRAX,       "srax",       scOp(OC_SHIFT),      EF_ALU,    0x27 | 1u << 12)  // d, a, b|imm (V9: SRL, SRA of the low word, extended)
+OP(UMUL,       "umul",       scOp(OC_MUL, 0, 4),  EF_ALU,    0x0a)
+OP(SMUL,       "smul",       scOp(OC_MUL, 0, 4),  EF_ALU,    0x0b)
+OP(MULX,       "mulx",       scOp(OC_MUL64),      EF_ALU,    0x09)
+OP(UDIVX,      "udivx",      scOp(OC_DIV64),      EF_ALU,    0x0d)
+OP(SDIVX,      "sdivx",      scOp(OC_DIV64),      EF_ALU,    0x2d)  // d, a, b|imm
+OP(UDIV,       "udiv")  // d, a, b: V8, %y = 0
+OP(SDIV,       "sdiv")  // d, a, b, s: V8, %y = s (the dividend's sign)
+OP(MULHU,      "mulhu")  // d, a, b: V8 umul, rd %y
+OP(MULSCC,     "mulscc",     scOp(OC_ALU, 5, 5))  // d, a, b: V7 multiply step by %y and icc (N ^ V)
+OP(WRY,        "wr",         scOp(OC_ALU, 0, 4))  // a: wr a, %g0, %y
+OP(RDY,        "rd",         scOp(OC_ALU, 4, 0))  // d: rd %y
+OP(MOVI,       "mov",        scOp(OC_ALU),        0,         0,               OF_INV)  // d, imm (simm13)
+OP(SETHI,      "sethi",      scOp(OC_ALU),        0,         0,               OF_INV)  // d, imm: bits 31:10 of d
+OP(CMP,        "cmp",        scOp(OC_ALU, 0, 1))  // a, b|imm: subcc into icc and xcc
+OP(ADDCC,      "addcc",      scOp(OC_ALU, 0, 1),  EF_ALU,    0x10)
+OP(SUBCC,      "subcc",      scOp(OC_ALU, 0, 1),  EF_ALU,    0x14)  // d, a, b|imm: setting icc's carry for ADDX, SUBX
+OP(ADDX,       "addx",       scOp(OC_ALU, 1, 0),  EF_ALU,    0x08)
+OP(SUBX,       "subx",       scOp(OC_ALU, 1, 0),  EF_ALU,    0x0c)  // d, a, b|imm: with the carry of icc
+OP(SETCC,      "setcc",      scOp(OC_ALU, 1, 0))  // d, imm = condition (see cc below)
+OP(MOVCC,      "movcc",      scOp(OC_ALU, 1, 0))  // d, x, y, imm = condition (MOV_IMM: d, y, aux = simm11) (V9)
+OP(MOVR,       "movr",       scOp(OC_ALU))  // d, rs1, y [, x], imm = rcond | MOV_IMM (aux = simm10) (V9)
+OP(FMOVCC,     "fmovcc",     scOp(OC_FADD, 1, 0))  // d, x, y, imm = condition | single << 8 (V9)
+OP(LDUB,       "ldub",       scLd(OC_LOADEXT, 1), EF_LD,     0x01)
+OP(LDSB,       "ldsb",       scLd(OC_LOADEXT, 1), EF_LD,     0x09)
+OP(LDUH,       "lduh",       scLd(OC_LOADEXT, 2), EF_LD,     0x02)
+OP(LDSH,       "ldsh",       scLd(OC_LOADEXT, 2), EF_LD,     0x0a)
+OP(LDUW,       "lduw",       scLd(OC_LOAD, 3),    EF_LD,     0x00)
+OP(LDSW,       "ldsw",       scLd(OC_LOADEXT, 3), EF_LD,     0x08)
+OP(LDX,        "ldx",        scLd(OC_LOAD, 4),    EF_LD,     0x0b)  // d, base [, index], imm
+OP(STB,        "stb",        scSt(OC_STORE, 1),   EF_ST,     0x05)
+OP(STH,        "sth",        scSt(OC_STORE, 2),   EF_ST,     0x06)
+OP(STW,        "stw",        scSt(OC_STORE, 3),   EF_ST,     0x04)
+OP(STX,        "stx",        scSt(OC_STORE, 4),   EF_ST,     0x0e)  // base, val [, index], imm
+OP(LDF,        "ldf",        scLd(OC_FLOAD, 3),   EF_LD,     0x20 | 0x100)
+OP(LDDF,       "lddf",       scLd(OC_FLOAD, 4),   EF_LD,     0x23 | 0x100)
+OP(STF,        "stf",        scSt(OC_STORE, 3),   EF_ST,     0x24 | 0x100)
+OP(STDF,       "stdf",       scSt(OC_STORE, 4),   EF_ST,     0x27 | 0x100)  // like the integer loads and stores
+OP(BICC,       "bcc",        scOp(OC_NONE, 1, 0))  // imm = condition, sym = block
+OP(BPR,        "bpr")  // rs1, imm = rcond, sym = block (V9)
+OP(FADD,       "fadd",       scOp(OC_FADD),       EF_FOP2,   0x41)
+OP(FSUB,       "fsub",       scOp(OC_FADD),       EF_FOP2,   0x45)
+OP(FMUL,       "fmul",       scOp(OC_FMUL),       EF_FOP2,   0x49)
+OP(FDIV,       "fdiv",       scOp(OC_FDIV),       EF_FOP2,   0x4d)
+OP(FMADD,      "fmadd",      scOp(OC_FMUL))  // d, a, b, c: d = +-a * b +- c; imm: single | (neg << 1) (FMAF)
+OP(FNEG,       "fneg",       scOp(OC_FADD),       EF_FUNARY, 0x05)
+OP(FABS,       "fabs",       scOp(OC_FADD),       EF_FUNARY, 0x09)
+OP(FSQRT,      "fsqrt",      scOp(OC_FDIV),       EF_FOP1,   0x29 | 0x2a << 8)  // d, a; imm 1 single
+OP(FCMP,       "fcmp",       scOp(OC_FADD, 0, 1))  // a, b into fcc0; imm 1 single
+OP(FITO,       "fito",       scOp(OC_FADD),       EF_FOP1,   0xc4 | 0xc8 << 8)
+OP(FXTO,       "fxto",       scOp(OC_FADD),       EF_FOP1,   0x84 | 0x88 << 8)  // d, a: the word (V9 doubleword) in an FPR; imm 1 single result
+OP(FTOI,       "ftoi",       scOp(OC_FADD),       EF_FOP1,   0xd1 | 0xd2 << 8)
+OP(FTOX,       "ftox",       scOp(OC_FADD),       EF_FOP1,   0x81 | 0x82 << 8)  // d, a: truncated into an FPR; imm 1 single operand
+OP(FSTOD,      "fstod",      scOp(OC_FADD),       EF_FOP1,   0xc9 | 0xc9 << 8)
+OP(FDTOS,      "fdtos",      scOp(OC_FADD),       EF_FOP1,   0xc6 | 0xc6 << 8)  // d, a
+OP(TA,         "ta",         0,                   0,         0,               OF_IMP)  // Linux system call, aux arguments
+OP(ATOMIC_RMW, "atomic.rmw", 0,                   0,         0,               OF_IMP)  // fixed O0=ptr, O1=val -> O2=old, clobbers O3 and the flags; aux=size (4|8), imm=subOp (FENCE_OP: barrier only, also V7 and V8)
+OP(ATOMIC_CAS, "atomic.cas", 0,                   0,         0,               OF_IMP)  // fixed O0=ptr, O1=exp, O2=des -> O2=old; aux=size (V9 instructions)
+OP(FLUSHW,     "flushw",     0,                   0,         0,               OF_IMP)  // the register windows to the stack (V8: Linux trap 3)
+OP(SAVE,       "save")  // imm = -frame size
+OP(PREFETCH,   "prefetch",   0,                   EF_LD,     0x2d | 0x200)  // base [, index], imm; aux = fcn (V9: 0 several reads, 2 several writes)
+OP(P_MV,       "mov",        scOp(OC_ALU))
+OP(P_FMV,      "fmov",       scOp(OC_FADD),       0,         0,               OF_IMP)  // copies; P_FMV imm: 1 single, 2 odd source, 4 odd destination
+OP(P_LA,       "la",         0,                   0,         0,               OF_INV)
+OP(P_LAF,      "laf",        0,                   0,         0,               OF_INV)  // d [, temp]: address of global / function sym
+OP(P_LAB,      "lab")  // d [, temp]: address of the jump table block sym
+OP(P_J,        "ba")
+OP(P_JR,       "jmp")  // jump to block sym / to register r[0]
+OP(P_CALL,     "call",       0,                   0,         0,               OF_IMP)
+OP(P_CALLR,    "callr",      0,                   0,         0,               OF_IMP)  // call function sym / register r[0]; imm: V8 result size (unimp)
+OP(P_TAIL,     "tail",       0,                   0,         0,               OF_IMP)  // sibling tail call to function sym; imm: RET_LEAF
+OP(P_RET,      "ret",        0,                   0,         0,               OF_IMP)
+OP(P_ENTRY,    "entry",      0,                   0,         0,               OF_IMP)  // imm: 1 leaf (no window), 2 V8 aggregate result (return + 12)
+// VIS 1 (V9): d, a, b of doubles; FNOT1 d, a; FZERO d; FPCMP d (an
+// integer), a, b with imm the opf; ALIGNADDR a sets GSR.align (alignaddr
+// a, %g0, %g0); FALIGNDATA d, a, b by it; FMOVRZ d, x, y, k: k ? x : y (V9 fmovr)
+OP(FPADD16,    "fpadd16",    scOp(OC_VALU),       EF_VIS3,   0x050)
+OP(FPADD32,    "fpadd32",    scOp(OC_VALU),       EF_VIS3,   0x052)
+OP(FPSUB16,    "fpsub16",    scOp(OC_VALU),       EF_VIS3,   0x054)
+OP(FPSUB32,    "fpsub32",    scOp(OC_VALU),       EF_VIS3,   0x056)
+OP(FAND,       "fand",       scOp(OC_VALU),       EF_VIS3,   0x070)
+OP(FOR,        "for",        scOp(OC_VALU),       EF_VIS3,   0x07c)
+OP(FXOR,       "fxor",       scOp(OC_VALU),       EF_VIS3,   0x06c)
+OP(FANDNOT2,   "fandnot2",   scOp(OC_VALU),       EF_VIS3,   0x064)
+OP(FORNOT2,    "fornot2",    scOp(OC_VALU),       EF_VIS3,   0x076)
+OP(FXNOR,      "fxnor",      scOp(OC_VALU),       EF_VIS3,   0x072)
+OP(FNOT1,      "fnot1",      scOp(OC_VALU),       EF_VIS3,   0x06a | 0x200)
+OP(FZERO,      "fzero",      scOp(OC_VALU),       0,         0,               OF_INV)
+OP(FPCMP,      "fpcmp",      scOp(OC_VALU))
+OP(ALIGNADDR,  "alignaddr",  scOp(OC_ALU, 0, 2),  EF_VIS_G0, 0x018)
+OP(FALIGNDATA, "faligndata", scOp(OC_VALU, 2, 0), EF_VIS3,   0x048)
+OP(FMOVRZ,     "fmovrz",     scOp(OC_FADD))
+OP(WRGSR,      "wrgsr",      scOp(OC_ALU, 0, 2))  // wr %g0, imm, %gsr (GSR.scale_factor for fpack16)
+OP(FEXPAND,    "fexpand",    scOp(OC_VALU))  // d (double), a (single; imm: 1 odd half)
+OP(FPACK16,    "fpack16",    scOp(OC_VALU, 2, 0), 0,         0,               OF_IMP)  // d (single; imm: 1 odd half, merges into d), a (double)
+OP(FPMERGE,    "fpmerge",    scOp(OC_VALU),       EF_VIS3,   0x04b)  // d (double), a (single), b (single): interleave bytes of a and b
+OP(PDIST,      "pdist",      scOp(OC_VALU))  // d, d, a, b: d plus the 8 bytes' absolute differences of a and b
+// VIS 3 (UltraSPARC T4): lane shifts d, a by the counts in b's lanes;
+// MOVXTOD, MOVWTOS d (an FPR), x; MOVDTOX, MOVSTOUW d, f; LZCNT d, a;
+// UMULXHI d, a, b
+OP(FSLL16,     "fsll16",     scOp(OC_VALU),       EF_VIS3,   0x021)
+OP(FSRL16,     "fsrl16",     scOp(OC_VALU),       EF_VIS3,   0x023)
+OP(FSRA16,     "fsra16",     scOp(OC_VALU),       EF_VIS3,   0x02b)
+OP(FSLL32,     "fsll32",     scOp(OC_VALU),       EF_VIS3,   0x025)
+OP(FSRL32,     "fsrl32",     scOp(OC_VALU),       EF_VIS3,   0x027)
+OP(FSRA32,     "fsra32",     scOp(OC_VALU),       EF_VIS3,   0x02f)
+OP(MOVXTOD,    "movxtod",    scOp(OC_VALU),       EF_VIS1,   0x118 | 0x200)
+OP(MOVWTOS,    "movwtos",    scOp(OC_VALU),       EF_VIS1,   0x119 | 0x200)
+OP(MOVDTOX,    "movdtox",    scOp(OC_VALU),       EF_VIS1,   0x110 | 0x400)
+OP(MOVSTOUW,   "movstouw",   scOp(OC_VALU),       EF_VIS1,   0x111 | 0x400)
+OP(LZCNT,      "lzcnt",      scOp(OC_ALU),        EF_VIS1,   0x017)
+OP(UMULXHI,    "umulxhi",    scOp(OC_MUL64),      EF_VIS3,   0x016 | 0x400)
+// VIS 2: BMASK a sets GSR.mask (bmask a, %g0, %g0); BSHUFFLE d, a, b by it
+OP(BMASK,      "bmask",      scOp(OC_ALU, 0, 2),  EF_VIS_G0, 0x019)
+OP(BSHUFFLE,   "bshuffle",   scOp(OC_VALU, 2, 0), EF_VIS3,   0x04c)
+// CBcond (SPARC T4, Oracle SPARC Architecture 2011): a, b|aux (simm5),
+// imm = condition (CC_X: cxb, 64-bit), sym = block; no delay slot
+OP(CBCOND,     "cbcond")
+OP(POPC,       "popc",       scOp(OC_ALU))  // V9: popc rs2, rd (population count of 64-bit rs2)
+
+#undef OP
