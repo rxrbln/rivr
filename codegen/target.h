@@ -361,6 +361,7 @@ Target* targetAlpha();
 Target* targetAlphaKrnl();
 Target* targetMIPS(bool bigEndian, bool n64);
 Target* targetMIPS64Krnl();
+Target* targetMIPSKrnl(bool bigEndian);
 Target* targetSPARC();
 Target* targetSPARCKrnl();
 Target* targetSPARC64();

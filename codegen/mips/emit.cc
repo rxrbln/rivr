@@ -59,8 +59,8 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   frameEdges = saveApart = true;
   trap = 0x0000000d;  // break
   trapBytes = 4;
-  name = krnl ? "mips64-krnl" : n64 ? (be ? "mips64" : "mips64el")
-                                    : (be ? "mips" : "mipsel");
+  name = n64 ? (krnl ? "mips64-krnl" : be ? "mips64" : "mips64el")
+             : be ? (krnl ? "mips-krnl" : "mips") : (krnl ? "mipsel-krnl" : "mipsel");
   bigEndian = be;
   is64 = n64;
   dwarfSP = SP;
@@ -101,7 +101,7 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   // constant products: what CpuModel::mulDigits gives for the R4000 and R10000
   mulDigits = 4;
   pageSize = krnl ? 4096 : 0x10000;
-  baseAddr = krnl ? 0x1000000000ull : 0x400000;
+  baseAddr = !krnl ? 0x400000 : n64 ? 0x1000000000ull : 0x10000000;
   // temporaries ($8-$11 are a4-a7 on n64), results, arguments, then s0-s7, s8
   addRange(RC_INT, n64 ? 12 : 8, 15, false, true, 1);
   addRange(RC_INT, V0, V1, true, true, 1);
@@ -775,23 +775,26 @@ void MIPS::emit(MFunc& f, Obj& o) {
 void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, bigEndian); };
   if (krnl) {
+    // add, load and store of a pointer: daddiu/ld/sd on n64, addiu/lw/sw on o32
+    const u32 addp = w64 ? 25 : 9, ldp = w64 ? 55 : 35, stp = w64 ? 63 : 43, ptr = w64 ? 8 : 4;
     if (args)
-      put(itype(55, SP, A0, 0));  // ld a0, 0(sp)
-    put(itype(25, SP, SP, -16));  // daddiu sp, sp, -16
+      put(itype(ldp, SP, A0, 0));   // a0 = argc, the word at sp
+    put(itype(addp, SP, SP, -16));  // also the o32 home area
     o.relocs.push(Reloc{o.text.n, REL_26, RS_FUNC, mainIdx, 0});
-    put(3u << 26);                               // jal main
-    put(args ? itype(25, SP, A0 + 1, 24) : 0u);  // delay slot: daddiu a1, sp, 24 (old sp+8) or nop
-    // Save exit code in s0 ($16)
-    put(mainTy == IT_VOID ? itype(9, 0, 16, 0) : rtype(V0, 0, 16, 0, 0x25));
+    put(3u << 26);                                       // jal main
+    put(args ? itype(addp, SP, A0 + 1, 16 + ptr) : 0u);  // delay slot: a1 = argv above argc, or nop
+    // Save exit code in s0 ($16): the low word of an o32 i64 is v1 on big endian
+    u32 res = !w64 && mainTy == IT_I64 && bigEndian ? V1 : V0;
+    put(mainTy == IT_VOID ? itype(9, 0, 16, 0) : rtype(res, 0, 16, 0, 0x25));
     // Align sp to 64 bytes, allocate & zero 1344-byte abi::IoRing on sp, submit kExit
-    static constexpr u32 krnlExit[] = {
-        itype(25, 0, 12, -64),
+    const u32 krnlExit[] = {
+        itype(addp, 0, 12, -64),
         rtype(SP, 12, SP, 0, 0x24),
-        itype(25, SP, SP, -1344),
+        itype(addp, SP, SP, -1344),
         rtype(SP, 0, 12, 0, 0x25),
-        itype(25, SP, 13, 1344),
-        itype(63, 12, 0, 0),
-        itype(25, 12, 12, 8),
+        itype(addp, SP, 13, 1344),
+        itype(stp, 12, 0, 0),
+        itype(addp, 12, 12, ptr),
         itype(5, 12, 13, -3),
         0u,
         itype(9, 0, 12, 1),
@@ -884,3 +887,4 @@ u8 MIPS::symKind(u16 op) {
 
 Target* targetMIPS(bool bigEndian, bool n64) { return new mips::MIPS(bigEndian, n64, false); }
 Target* targetMIPS64Krnl() { return new mips::MIPS(true, true, true); }
+Target* targetMIPSKrnl(bool bigEndian) { return new mips::MIPS(bigEndian, false, true); }

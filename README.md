@@ -296,7 +296,7 @@ objects link with `ld -m elf32_x86_64`.
 | `rv32` | RISC-V 32 (RV32GC, ILP32D); `--cpu -EXT` removes M, A, F (with D), D or C (ILP32F and ILP32 with soft floats, down to RV32I); optional Zba/Zbb/Zbc/Zbs, Zcb, Zicond, Zfa, Zfh, V (no 64-bit integer lanes), Zvbb, Zvfh | ELF32, `.o` with architecture attributes, `.so` |
 | `ppc64` / `ppc64be` / `ppc64-krnl` | PowerPC 64 LE/BE (POWER4 baseline); optional AltiVec, POWER8 VSX, POWER10 ISA 3.0/3.1 (`isa31`) | ELF64 (ELFv2), `.o`, `.so`, JIT |
 | `ppc` / `ppc-krnl` | 32-bit PowerPC BE (G3/G4 FPU); optional AltiVec | ELF32, `.o`, `.so`, JIT |
-| `mips` / `mipsel` | MIPS II o32 BE/LE + FPU; optional MIPS32 / MIPS32r2 | ELF32, `.o`, `.so`, JIT |
+| `mips` / `mipsel` / `mips-krnl` / `mipsel-krnl` | MIPS II o32 BE/LE + FPU; optional MIPS32 / MIPS32r2 | ELF32, `.o`, `.so`, JIT |
 | `mips64` / `mips64el` / `mips64-krnl` | MIPS IV n64 BE/LE (R5000) + FPU; optional MIPS64r2 | ELF64, `.o`, `.so`, JIT |
 | `sparc` / `sparc64` / `sparc64-krnl` | SPARC V7/V8/V8+ (32-bit) & V9 + VIS 1/2/3, FMAF, CBcond (64-bit) | ELF32/64, `.o`, `.so` |
 | `alpha` | DEC Alpha EV56 (BWX); optional EV6 FIX/CIX/MVI | ELF64, `.o`, `.so` |

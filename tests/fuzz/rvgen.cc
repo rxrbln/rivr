@@ -131,7 +131,7 @@ static const AsmArch asmArchs[] = {
      "r3 r4 r5 r6 r7 r8 r9 r10 r14 r15 r16 r17 r18 r19 r20 r21 r22 r23 r24 r25 r26 r27 r28 r29 r30 r31"},
     {"ppc64 ppc64be ppc64-krnl", "0x60000000 as u32", 64,
      "r3 r4 r5 r6 r7 r8 r9 r10 r14 r15 r16 r17 r18 r19 r20 r21 r22 r23 r24 r25 r26 r27 r28 r29 r30 r31"},
-    {"mips mipsel", "0 as u32", 32, "$2 $3 $4 $5 $6 $7 $8 $9 $10 $11 $12 $13 $14 $15 $16 $17 $18 $19 $20 $21 $22 $23 $30"},
+    {"mips mipsel mips-krnl mipsel-krnl", "0 as u32", 32, "$2 $3 $4 $5 $6 $7 $8 $9 $10 $11 $12 $13 $14 $15 $16 $17 $18 $19 $20 $21 $22 $23 $30"},
     {"mips64 mips64el", "0 as u32", 64, "$2 $3 $4 $5 $6 $7 $8 $9 $10 $11 $12 $13 $14 $15 $16 $17 $18 $19 $20 $21 $22 $23 $30"},
     {"sparc", "0x01000000 as u32", 32, "g2 g3 o0 o1 o2 o3 o4 o5 l0 l1 l2 l3 l4 l5 l6 l7 i0 i1 i2 i3 i4 i5"},
     {"sparc64", "0x01000000 as u32", 64, "g2 g3 o0 o1 o2 o3 o4 o5 l0 l1 l2 l3 l4 l5 l6 l7 i0 i1 i2 i3 i4 i5"},

@@ -1383,6 +1383,8 @@ static Target* mkMIPS() { return targetMIPS(true, false); }
 static Target* mkMIPSEL() { return targetMIPS(false, false); }
 static Target* mkMIPS64() { return targetMIPS(true, true); }
 static Target* mkMIPS64EL() { return targetMIPS(false, true); }
+static Target* mkMIPSKrnl() { return targetMIPSKrnl(true); }
+static Target* mkMIPSELKrnl() { return targetMIPSKrnl(false); }
 #endif
 
 static const auto& targetRegistry() {
@@ -1470,12 +1472,16 @@ static const auto& targetRegistry() {
       {"mips64", "mips", mkMIPS64},
       {"mips64el", "mips", mkMIPS64EL},
       {"mips64-krnl", "mips", targetMIPS64Krnl},
+      {"mips-krnl", "mips", mkMIPSKrnl},
+      {"mipsel-krnl", "mips", mkMIPSELKrnl},
 #else
       {"mips", "mips", nullptr},
       {"mipsel", "mips", nullptr},
       {"mips64", "mips", nullptr},
       {"mips64el", "mips", nullptr},
       {"mips64-krnl", "mips", nullptr},
+      {"mips-krnl", "mips", nullptr},
+      {"mipsel-krnl", "mips", nullptr},
 #endif
 #ifdef RIVR_BACKEND_SPARC
       {"sparc", "sparc", targetSPARC},
