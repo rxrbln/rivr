@@ -1,0 +1,84 @@
+// flags: lib/std/fs.rv
+// not-on: avr i860 bpf bpfel bpfeb
+// narrow: compile only (statx pointers)
+// files that must not be lost: a new name that is the old one, a directory's
+// on a file, a file in place of another, names that only look alike;
+// descriptors: a directory's is no file's, O_APPEND ends with its file
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn i64 create(*u8 name, *u8 text) {
+    i64 fd = open(name, O_RDWR | O_CREAT | O_TRUNC, 0x1a4);  // 0644
+    if (fd >= 0)
+        write(fd, text, strlen(text));
+    fd
+}
+
+fn show(*u8 what, *u8 name) {
+    [32]u8 b;
+    i64 fd = open(name, O_RDONLY, 0), n = if (fd < 0) 0 else read(fd, &b[0], 31);
+    b[if (n > 0) n as isize else 0] = 0;
+    printf("%s: %s\n", what, &b[0]);
+    if (fd >= 0)
+        close(fd);
+}
+
+fn main() {
+    [64]u8 dir;
+    snprintf(&dir[0], sizeof(dir) as isize, "tmp/names-%d", syscall(NR_GETPID));
+    mkdir(&dir[0], 0x1ed);
+    chdir(&dir[0]);
+
+    close(create("one.txt", "one"));
+    printf("same %d %d\n", rename("one.txt", "one.txt"), rename("one.txt", "./one.txt"));
+    show("one", "one.txt");
+
+    mkdir("sub", 0x1ed);
+    printf("directory %d\n", (rename("sub", "one.txt") < 0) as i64);
+    show("one", "one.txt");
+
+    i64 r = open("one.txt", O_RDONLY, 0);
+    printf("read only %d dup %d\n", (write(r, "x", 1) < 0) as i64, (dup2(r, -1) < 0) as i64);
+    close(r);
+    show("one", "one.txt");
+
+    close(create("two.txt", "two"));
+    printf("replace %d\n", rename("two.txt", "one.txt"));
+    show("one", "one.txt");
+    Stat st;
+    printf("gone %d\n", stat("two.txt", &st));
+
+    // a Greek capital gamma: like a G in some code pages
+    close(create("G.txt", "plain"));
+    i64 fd = create("\xce\x93.txt", "gamma");
+    if (fd >= 0)
+        close(fd);
+    show("G", "G.txt");
+
+    [4]u8 b;
+    i64 d = open(".", O_RDONLY, 0);
+    printf("open %d read %d write %d\n", (d >= 0) as i64, (read(d, &b[0], 4) < 0) as i64,
+        (write(d, "x", 1) < 0) as i64);
+    close(d);
+
+    // the descriptor of a file opened to append is the next file's
+    i64 a = open("one.txt", O_WRONLY | O_APPEND, 0);
+    write(a, "!", 1);
+    close(a);
+    show("append", "one.txt");
+    fd = create("three.txt", "0123456789");
+    printf("fsync %d %d\n", fsync(fd), (fsync(-1) < 0) as i64);
+    printf("again %d\n", (fd == a) as i64);
+    lseek(fd, 0, SEEK_SET);
+    write(fd, "XX", 2);
+    close(fd);
+    show("three", "three.txt");
+
+    unlink("one.txt");
+    unlink("G.txt");
+    unlink("\xce\x93.txt");
+    unlink("three.txt");
+    printf("rm %d", rmdir("sub"));
+    chdir("../..");
+    printf(" %d\n", rmdir(&dir[0]));
+}

@@ -1,0 +1,16 @@
+same 0 0
+one: one
+directory 1
+one: one
+read only 1 dup 1
+one: one
+replace 0
+one: two
+gone -2
+G: plain
+open 1 read 1 write 1
+append: two!
+fsync 0 1
+again 1
+three: XX23456789
+rm 0 0

@@ -1005,14 +1005,16 @@ fn isize path_op(isize nr, isize a, isize b, isize c) {
         &w[0]) else syscall("kernel32.dll!DeleteFileW", &w[0]))
 }
 
-// over an existing file (MOVEFILE_REPLACE_EXISTING)
+// a file over an existing one (MOVEFILE_REPLACE_EXISTING), which a directory would replace too
 fn isize rename_op(isize a, isize b, isize c, isize d) {
     [PATH_UNITS]u16 from, to;
     if (a != AT_FDCWD as isize || c != AT_FDCWD as isize)
         return -(ENOSYS as isize);
     if (!wide(b, &from[0]) || !wide(d, &to[0]))
         return -ENAMETOOLONG;
-    done(syscall("kernel32.dll!MoveFileExW", &from[0], &to[0], 1))
+    u32 attr = syscall("kernel32.dll!GetFileAttributesW", &from[0]) as u32;
+    done(syscall("kernel32.dll!MoveFileExW", &from[0], &to[0],
+        if (attr != 0xffffffff && (attr & 0x10) != 0) 0 else 1))
 }
 
 // the length with its end, as Linux
