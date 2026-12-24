@@ -2807,9 +2807,8 @@ void Opt::simplify() {
     if (any)
       notify(i, id0);
   };
-  u8 phase = 1 + expanded + 2 * postVec;
-  bool all = simpPhase != phase;
-  simpPhase = phase;
+  bool all = simpPhase != phase();
+  simpPhase = phase();
   Vec<u8>& near = scrByte;
   near.clear();
   near.resize(f->nextId);
@@ -4828,9 +4827,6 @@ RIVR_NOINLINE bool Opt::samePhi(Inst* x, Inst* y) {
 // vector values stay in their block: they have no spill slots, and the
 // vectorizer counts their registers per block
 void Opt::cse() {
-  if (cseEpoch == irEpoch && cseCfgEpoch == f->cfgEpoch)
-    return;
-  u64 e0 = irEpoch, c0 = f->cfgEpoch;
   bool keepW = wEpoch == irEpoch;
   if (f->blocks.n > 1)
     ensureDomKids();
@@ -4912,10 +4908,6 @@ void Opt::cse() {
   });
   if (keepW)
     wEpoch = irEpoch;
-  if (irEpoch == e0 && f->cfgEpoch == c0) {
-    cseEpoch = e0;
-    cseCfgEpoch = c0;
-  }
 }
 
 bool Opt::ordered(Inst* i) {
@@ -4949,9 +4941,8 @@ void Opt::moveToEnd(Inst* i, Block* B) {
 }
 
 void Opt::hoistCommon() {
-  if (f->blocks.n <= 1 || (hoistEpoch == irEpoch && hoistCfgEpoch == f->cfgEpoch))
+  if (f->blocks.n <= 1)
     return;
-  u64 e0 = irEpoch, c0 = f->cfgEpoch;
   Vec<u8>& late = scrByte;
   Vec<HEnt>& ents = scrHEnts;
   Vec<i32>& heads = scrI32;
@@ -5166,10 +5157,6 @@ void Opt::hoistCommon() {
       if (i->bb == s0)
         s0->insts[w++] = i;
     s0->insts.resize(w);
-  }
-  if (irEpoch == e0 && f->cfgEpoch == c0) {
-    hoistEpoch = e0;
-    hoistCfgEpoch = c0;
   }
 }
 
@@ -5842,9 +5829,6 @@ RIVR_NOINLINE bool Opt::decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a
 void Opt::dominatingConditions() {
   if (f->blocks.n <= 1)
     return;
-  if (domCondEpoch == irEpoch && domCondCfgEpoch == f->cfgEpoch)
-    return;
-  u64 e0 = irEpoch, c0 = f->cfgEpoch;
   ensureDomKids();
   if (!rpo.n)
     return;
@@ -6205,10 +6189,6 @@ void Opt::dominatingConditions() {
   if (factCnt.cap > 65536)
     factCnt.reset();
   wKeep = false;
-  if (irEpoch == e0 && f->cfgEpoch == c0) {
-    domCondEpoch = e0;
-    domCondCfgEpoch = c0;
-  }
 }
 
 void Opt::thread() {
@@ -6957,13 +6937,7 @@ void Opt::setZeroAbove() {
   zeroEpoch = irEpoch;
 }
 
-RIVR_NOINLINE void Opt::narrow(bool setZero) {
-  if (narrowEpoch == irEpoch && narrowCfgEpoch == f->cfgEpoch) {
-    if (setZero)
-      setZeroAbove();
-    return;
-  }
-  u64 e0 = irEpoch, c0 = f->cfgEpoch;
+RIVR_NOINLINE void Opt::narrow() {
   u32 W = M.wordBits;
   Vec<u8>& dem = scrDem;
   dem.resize(f->nextId);
@@ -7174,8 +7148,6 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
         i->noOvf = false;
     }
   trimScratchVec(narrowList);
-  if (setZero)
-    setZeroAbove();
   for (Inst* i : cands) {
     if (i->dead)
       continue;
@@ -7197,10 +7169,6 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
     splitPhis(dem);
   }
   trimScratchVec(cands);
-  if (irEpoch == e0 && f->cfgEpoch == c0) {
-    narrowEpoch = irEpoch;
-    narrowCfgEpoch = f->cfgEpoch;
-  }
 }
 
 // A loop header's phi of b-bit extended values, some of them extensions,
@@ -8712,16 +8680,15 @@ RIVR_NOINLINE void Opt::tidy() {
       irCleanup(f, false);
     return;
   }
+  // what narrowing leaves is simplified again
   for (u32 round = 0; round < 4; round++) {
     changed = false;
     PASS(collapsePhiCycles);
     PASS(simplify);
     PASS(cse);
-    bool any = clean();
-    PASS(narrow, false);
-    any |= clean();
-    changed = any;
-    if (!any)
+    clean();
+    PASS(narrow);
+    if (!clean())
       break;
   }
 }
@@ -8933,7 +8900,8 @@ RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
   }
   bool didAny = false;
   for (u32 round = 0; round < 2; round++) {
-    bool any = false;
+    // passes that found next to nothing in a second round, for 2% of the compile, run in the first
+    bool any = false, first = !round;
     u64 c = f->cfgEpoch;
     // the flow graph is cleaned up where the passes since the last time changed it
     auto cleanCfg = [&]() {
@@ -8955,18 +8923,20 @@ RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
     PASS(cse);
     PASS(hoistCommon);
     if (!late) {
-      PASS(inlineMemCalls);
+      if (first)
+        PASS(inlineMemCalls);
       PASS(sroa);
       PASS(promote);
     }
-    // a second round found nothing in the kernels and five C programs, for 1.6% of the compile
-    if (mem && !round)
+    if (mem && first)
       PASS(forwardLoads);
     PASS(thread);
     any |= clean();
     u64 c4 = c = f->cfgEpoch;
-    PASS(boundedIncrements);
-    PASS(mergeConditions);
+    if (first) {
+      PASS(boundedIncrements);
+      PASS(mergeConditions);
+    }
     if (cleanCfg())
       PASS(mergeBlocks);
     c = f->cfgEpoch;
@@ -8978,8 +8948,9 @@ RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
     } else if (f->cfgEpoch != c4)
       any |= clean();
     if (mem) {
-      PASS(narrow, false);
-      PASS(narrowLoads);
+      PASS(narrow);
+      if (first)
+        PASS(narrowLoads);
       any |= clean();
     }
     didAny |= any;
@@ -9095,6 +9066,7 @@ void Opt::run() {
     // branches decided by ranges known on edges, once range compares and
     // the DFA paths have their shape
     threadBudget = -1;
+    idle[PS_thread] = {};
     if (PASS(thread))
       follow(FIX_PURE);
   }

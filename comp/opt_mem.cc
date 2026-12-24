@@ -20,9 +20,6 @@
 void Opt::sroa() {
   if (f->hasEh)
     return;
-  if (sroaEpoch == irEpoch)
-    return;
-  u64 e0 = irEpoch;
   struct Acc {
     Inst* u;
     i64 off;
@@ -379,20 +376,13 @@ void Opt::sroa() {
     if (!rerun)
       break;
   }
-  if (irEpoch == e0)
-    sroaEpoch = e0;
   trimNestedVec(acc, 64, 1024);
 }
 
 void Opt::promote() {
-  if (f->hasEh || promoteEpoch == irEpoch)
-    return;
-  u64 e0 = irEpoch;
   u32 ns = f->slots.n;
-  if (!ns) {
-    promoteEpoch = e0;
+  if (f->hasEh || !ns)
     return;
-  }
   Vec<u8>& bad = scrByte;
   Vec<u8>& kind = scrByte2;
   Vec<u8>& sizes = scrDem;
@@ -445,7 +435,6 @@ void Opt::promote() {
       break;
     }
   if (!any) {
-    promoteEpoch = e0;
     trimNestedVec(acc, 64, 1024);
     return;
   }
@@ -545,8 +534,6 @@ void Opt::promote() {
       memmove(entry->insts.p + ins + zeros.n, entry->insts.p + ins, (oldN - ins) * sizeof(Inst*));
     memcpy(entry->insts.p + ins, zeros.p, zeros.n * sizeof(Inst*));
   }
-  if (!promoted && irEpoch == e0)
-    promoteEpoch = e0;
   trimNestedVec(acc, 64, 1024);
 }
 

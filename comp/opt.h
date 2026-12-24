@@ -43,7 +43,7 @@ struct PassStat {
 };
 extern PassStat passStat[PS_COUNT];
 // whether the member function changed the function
-#define PASS(fn, ...) step(PS_##fn, [&] { return fn(__VA_ARGS__); })
+#define PASS(fn, ...) step(PS_##fn, [&] { return fn(__VA_ARGS__); }, sizeof(#__VA_ARGS__) == 1)
 
 // What follows a pass that changed the function
 enum After : u8 {
@@ -57,12 +57,13 @@ enum After : u8 {
 
 // Per-function epoch and scalar state reset by Opt::resetEpochs() in getOpt().
 struct OptEpochs {
+  // the function's state where a pass without arguments last found nothing
+  struct Idle {
+    u64 ir = 0, cfg = 0;
+    u8 phase = 0;
+  } idle[PS_COUNT];
   u64 wEpoch = 0, zeroEpoch = 0;
-  u64 narrowEpoch = 0, narrowCfgEpoch = 0, sroaEpoch = 0;
   u64 simpEpoch = 0, simpCfgEpoch = 0;
-  u64 cseEpoch = 0, cseCfgEpoch = 0, promoteEpoch = 0;
-  u64 hoistEpoch = 0, hoistCfgEpoch = 0;
-  u64 domCondEpoch = 0, domCondCfgEpoch = 0;
   u64 domEpoch = 0, domKidsEpoch = ~0ull, loopHeadersEpoch = 0;
   u64 escEpoch = 0, escCfgEpoch = 0;
   u32 writersAt = 0;  // memoryAt's index: IRFunc::writerGen + 1 when built
@@ -610,7 +611,7 @@ struct Opt : OptEpochs {
   u32 needs(Inst* u, u32 k, u32 du);
   // signed widths cached in stab (signWidths)
   void setZeroAbove();
-  void narrow(bool setZero = true);
+  void narrow();
   void splitPhis(const Vec<u8>& dem);
   bool signedCompares();
   bool narrowCompares();
@@ -1046,11 +1047,15 @@ struct Opt : OptEpochs {
   bool prefetchLoops();
   static bool below(Inst* x, u32 b, u32 W);
   bool countedLoops();
-  // runs a pass: its result, or for a void one whether it set `changed`
+  // the rules differ before and after the vectorizer and the expansion
+  u8 phase() const { return 1 + expanded + 2 * postVec; }
+  // runs a pass: its result, or for a void one whether it set `changed`;
+  // a plain one not again on a function in which it found nothing
   template <class F>
-  bool step(Pass p, F fn) {
+  bool step(Pass p, F fn, bool plain = false) {
     PassStat& st = passStat[p];
-    if (st.off)
+    Idle &q = idle[p], at = {irEpoch, f->cfgEpoch, phase()};
+    if (st.off || (plain && q.ir == at.ir && q.cfg == at.cfg && q.phase == at.phase))
       return false;
     bool did;
     if constexpr (std::is_void_v<decltype(fn())>) {
@@ -1061,6 +1066,8 @@ struct Opt : OptEpochs {
       changed |= had;
     } else
       did = fn();
+    if (plain && !did && irEpoch == at.ir && f->cfgEpoch == at.cfg)
+      q = at;
     st.calls++;
     st.hits += did;
     return did;
