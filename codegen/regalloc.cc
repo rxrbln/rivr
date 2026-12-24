@@ -394,10 +394,12 @@ static RIVR_NOINLINE void insertAtExit(MFunc& f, Target& T, const LoopExit& ex, 
 // before it, each def writes one stored to the vreg's home slot after it
 // at: by vreg the loops whose accesses take a loop temporary
 // around: values stored around loops, their registers free there
+// a result that live has no use of is not stored: its instruction may be there
+// for the flags, which a store changes on some targets
 void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const Vec<u8>& remat,
                      const Vec<i32>& rdefIdx, const Vec<MInst>& rematDefs,
                      const Vec<i32>& slot, const LoopNest& L, const Vec<Vec<LoopTempSpec>>& at,
-                     const Vec<AroundLoop>& around) {
+                     const Vec<AroundLoop>& around, const Vec<Ranges>& live, const Vec<u32>& first) {
   const RegInfo& ri = T.ri;
   u32 nv = f.nvregs - VREG0;
   for (u32 x = 0; x < nv; x++)
@@ -478,6 +480,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
       clearLast();
       pos = 0;
     }
+    u32 next = 2 * first[b];  // the position after the instruction
     for (MInst m : mb.insts) {
       u32 cd, cs;
       if (m.flags & MF_DBG) {
@@ -488,6 +491,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
         o.push(m);
         continue;
       }
+      next += 2;
       for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
         if (u32 t = held(m.r[j], b, false))
           m.r[j] = t;
@@ -591,7 +595,8 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
         for (u32 j = 0; j < m.nd; j++)
           if (in(m.r[j])) {
             u32 r = m.r[j], t = tempOf(r, fresh, true);
-            emitAccess(post, f, T, false, t, (u32)sp.home[r - VREG0], m, f.vregClass(t));
+            if (next == 2 * first[b + 1] || live[r - VREG0].covers(next))
+              emitAccess(post, f, T, false, t, (u32)sp.home[r - VREG0], m, f.vregClass(t));
             if (!sp.temp[r - VREG0]) {
               lastT[r - VREG0] = t;
               lastP[r - VREG0] = pos;
@@ -2588,7 +2593,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
       slot[x] = sp.home[x];
     else if (split[x] && !remat[x])
       slot[x] = (i32)allocSpillSlot(f, T, f.vclass[x]);
-  spillEverywhere(f, T, sp, split, remat, rdefIdx, rematDefs, slot, L, at, around);
+  spillEverywhere(f, T, sp, split, remat, rdefIdx, rematDefs, slot, L, at, around, live, first);
 }
 
 // interns a debug marker's location in dbgPool, O(1) through an open-addressed
