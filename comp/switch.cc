@@ -116,24 +116,22 @@ struct Lower {
     };
     Vec<u32> best, end, same, order, rank;
     Vec<u64> rest;  // compares for ranges i..m-1: one for a value, else two
-    Vec<__int128> key;
     Vec<Last> tree;
     best.resize(m + 1);
     end.resize(m + 1);
     same.resize(m + 1);
     rest.resize(m + 1);
-    key.reserve(m);
     rank.resize(m);
     tree.resize(2 * m);
     for (u32 i = m; i-- > 0;) {
       rest[i] = rest[i + 1] + std::min<u64>((u64)ranges[i].hi - (u64)ranges[i].lo, 1) + 1;
       same[i] = i + 1 < m && ranges[i + 1].to == ranges[i].to ? same[i + 1] : i;
     }
-    for (u32 j = 0; j < m; j++) {
-      key.push((__int128)(rest[0] - rest[j + 1]) * 100 - (__int128)ranges[j].hi * density());
+    // computed on use: Vec<__int128> exceeds malloc alignment with a 64-bit max_align_t
+    auto key = [&](u32 j) { return (__int128)(rest[0] - rest[j + 1]) * 100 - (__int128)ranges[j].hi * density(); };
+    for (u32 j = 0; j < m; j++)
       order.push(j);
-    }
-    msort(order, [&](u32 a, u32 b) { return key[a] < key[b]; });
+    msort(order, [&](u32 a, u32 b) { return key(a) < key(b); });
     for (u32 k = 0; k < m; k++)
       rank[order[k]] = k;
     auto set = [&](u32 j, Last l) {
@@ -157,7 +155,7 @@ struct Lower {
       u32 lo = 0, hi = m;
       while (lo < hi) {
         u32 mid = (lo + hi) / 2;
-        if (key[order[mid]] < from)
+        if (key(order[mid]) < from)
           lo = mid + 1;
         else
           hi = mid;
