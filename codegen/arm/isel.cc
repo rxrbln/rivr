@@ -2858,7 +2858,7 @@ struct Sel : ISel {
     }
     // the W forms clear the upper 32 bits; rev16 swaps both halfwords: mask to 16 bits unless the upper one is zero
     case ::Op::Bswap:
-      if (i->imm == 16 && (knownZeroBits(a, 64) >> 16 & 0xffff) == 0xffff) {
+      if (i->imm == 16 && (knownZeroBits(a, 64, true) >> 16 & 0xffff) == 0xffff) {
         putI(REV16W, v(i), reg(a), 0);
       } else if (i->imm == 16) {
         u32 t = newV();

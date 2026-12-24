@@ -211,6 +211,7 @@ bool Opt::unary(Op o) {
 
 // !(a < b) is b <= a for integers, !(a == b) is a != b for floats
 RIVR_NOINLINE bool Opt::invert(Inst* c) {
+  c->touched = true;
   switch (c->op) {
   case Op::Eq: c->op = Op::Ne; return true;
   case Op::Ne: c->op = Op::Eq; return true;
@@ -2704,7 +2705,9 @@ void Opt::simpPush(Inst* x) {
   }
 }
 
-// the known widths stay true while the rules keep every value
+// Runs the rules over what changed since the last call (Inst::touched), its
+// users and theirs, all where a phase begins whose rules differ, then over
+// what the rules change. Known widths stay true while they keep every value
 void Opt::simplify() {
   if (simpEpoch == irEpoch && simpCfgEpoch == f->cfgEpoch)
     return;
@@ -2743,9 +2746,27 @@ void Opt::simplify() {
     if (any)
       notify(i, id0);
   };
+  u8 phase = 1 + expanded + 2 * postVec;
+  bool all = simpPhase != phase;
+  simpPhase = phase;
+  Vec<u8>& near = scrByte;
+  near.clear();
+  near.resize(f->nextId);
   for (Block* b : f->blocks)
-    for (u32 k = 0; k < b->insts.n; k++)
-      runInst(b->insts[k]);
+    for (u32 k = 0; k < b->insts.n; k++) {
+      Inst* i = b->insts[k];
+      u8 n = i->touched ? 4 : 1;
+      for (Inst* a : i->args)
+        if (a->id < near.n)
+          n = std::max(n, near[a->id]);
+      n--;
+      if (i->id < near.n)
+        near[i->id] = n;
+      if (n || all) {
+        i->touched = false;
+        runInst(i);
+      }
+    }
   while (simpWl.n) {
     Inst* i = simpWl.back();
     simpWl.pop();
@@ -6910,8 +6931,10 @@ void Opt::setZeroAbove() {
       if (i->dead || i->ty != IT_W)
         continue;
       ValBounds v = bounds(i);
-      i->zeroAbove = v.u < W ? v.u : 0;
-      i->signBits = v.s < W ? v.s : 0;
+      u8 u = v.u < W ? v.u : 0, s = v.s < W ? v.s : 0;
+      i->touched |= u != i->zeroAbove || s != i->signBits;
+      i->zeroAbove = u;
+      i->signBits = s;
     }
   zeroEpoch = irEpoch;
 }
@@ -7127,6 +7150,7 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
   // (an address of narrowed terms is no pointer's extension any more)
   for (Inst* i : narrowList)
     if (!i->dead && demP[i->id] < W) {
+      i->touched |= i->lowBits != demP[i->id];
       i->lowBits = demP[i->id];
       if (i->ptr)
         i->noOvf = false;
@@ -7423,7 +7447,7 @@ bool Opt::narrowCompares() {
       else if (z && i->op == Op::LeS)
         i->op = Op::LeU;
       i->imm = 32;
-      any = true;
+      i->touched = any = true;
     }
   if (any)
     irEpoch++;
@@ -7460,7 +7484,7 @@ bool Opt::narrowDivisions() {
         continue;
       }
       i->imm = 32;
-      any = true;
+      i->touched = any = true;
     }
   if (any)
     irEpoch++;

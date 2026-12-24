@@ -14,40 +14,38 @@ static u32 trailingOnes(u64 m) { return ~m ? (u32)__builtin_ctzll(~m) : 64; }
 // tree of that depth: a phi of many operands would make it exponential)
 const u32 ZERO_DEPTH = 6, ZERO_NODES = 1u << ZERO_DEPTH;
 
-static u64 zeroBits(Inst* i, u32 wordBits, u32 depth, u32& left) {
-  if (!i || depth >= ZERO_DEPTH || !left)
-    return 0;
-  left--;
+static u64 zeroBits(Inst* i, u32 wordBits, u32 depth, u32& left, bool widths);
+static u64 zeroBitsOf(Inst* i, u32 wordBits, u32 depth, u32& left, bool widths) {
   u64 wmask = lowMask(wordBits);
   switch (i->op) {
   case Op::Const:
     return ~(u64)i->imm & wmask;
   case Op::And: {
-    u64 z = zeroBits(i->args[0], wordBits, depth + 1, left);
-    return (z | zeroBits(i->args[1], wordBits, depth + 1, left)) & wmask;
+    u64 z = zeroBits(i->args[0], wordBits, depth + 1, left, widths);
+    return (z | zeroBits(i->args[1], wordBits, depth + 1, left, widths)) & wmask;
   }
   case Op::Or:
   case Op::Xor: {
-    u64 z = zeroBits(i->args[0], wordBits, depth + 1, left);
-    return z & zeroBits(i->args[1], wordBits, depth + 1, left);
+    u64 z = zeroBits(i->args[0], wordBits, depth + 1, left, widths);
+    return z & zeroBits(i->args[1], wordBits, depth + 1, left, widths);
   }
   case Op::Shl:
     if (isC(i->args[1]) && (u64)i->args[1]->imm < wordBits) {
       u32 c = (u32)i->args[1]->imm;
       u64 lo = c ? (1ull << c) - 1 : 0;
-      return ((zeroBits(i->args[0], wordBits, depth + 1, left) << c) | lo) & wmask;
+      return ((zeroBits(i->args[0], wordBits, depth + 1, left, widths) << c) | lo) & wmask;
     }
     return 0;
   case Op::ShrL:
     if (isC(i->args[1]) && (u64)i->args[1]->imm < wordBits) {
       u32 c = (u32)i->args[1]->imm;
       u64 hi = c ? (~0ull << (wordBits - c)) & wmask : 0;
-      return ((zeroBits(i->args[0], wordBits, depth + 1, left) >> c) | hi) & wmask;
+      return ((zeroBits(i->args[0], wordBits, depth + 1, left, widths) >> c) | hi) & wmask;
     }
     return 0;
   case Op::ZExt: {
     u64 hi = (u64)i->imm < wordBits ? (~0ull << (u32)i->imm) & wmask : 0;
-    return (zeroBits(i->args[0], wordBits, depth + 1, left) | hi) & wmask;
+    return (zeroBits(i->args[0], wordBits, depth + 1, left, widths) | hi) & wmask;
   }
   case Op::Load:
     return i->ty == IT_W && !i->sign && i->size && i->size * 8u < wordBits ? (~0ull << (i->size * 8u)) & wmask : 0;
@@ -59,8 +57,8 @@ static u64 zeroBits(Inst* i, u32 wordBits, u32 depth, u32& left) {
   case Op::LeU:
     return ~1ull & wmask;
   case Op::Mul: {
-    u32 z = trailingOnes(zeroBits(i->args[0], wordBits, depth + 1, left));
-    z += trailingOnes(zeroBits(i->args[1], wordBits, depth + 1, left));
+    u32 z = trailingOnes(zeroBits(i->args[0], wordBits, depth + 1, left, widths));
+    z += trailingOnes(zeroBits(i->args[1], wordBits, depth + 1, left, widths));
     return z >= wordBits ? wmask : z ? (1ull << z) - 1
                                      : 0;
   }
@@ -81,27 +79,27 @@ static u64 zeroBits(Inst* i, u32 wordBits, u32 depth, u32& left) {
       if ((k & (k - 1)) == 0)
         return (k - 1) & wmask;
     }
-    u64 za = zeroBits(a, wordBits, depth + 1, left);
-    u32 z = trailingOnes(za & zeroBits(b, wordBits, depth + 1, left));
+    u64 za = zeroBits(a, wordBits, depth + 1, left, widths);
+    u32 z = trailingOnes(za & zeroBits(b, wordBits, depth + 1, left, widths));
     return z >= wordBits ? wmask : z ? (1ull << z) - 1
                                      : 0;
   }
   case Op::Add: {
-    u64 za = zeroBits(i->args[0], wordBits, depth + 1, left);
-    u32 z = trailingOnes(za & zeroBits(i->args[1], wordBits, depth + 1, left));
+    u64 za = zeroBits(i->args[0], wordBits, depth + 1, left, widths);
+    u32 z = trailingOnes(za & zeroBits(i->args[1], wordBits, depth + 1, left, widths));
     return z >= wordBits ? wmask : z ? (1ull << z) - 1
                                      : 0;
   }
   case Op::Select: {
-    u64 z = zeroBits(i->args[1], wordBits, depth + 1, left);
-    return z & zeroBits(i->args[2], wordBits, depth + 1, left);
+    u64 z = zeroBits(i->args[1], wordBits, depth + 1, left, widths);
+    return z & zeroBits(i->args[2], wordBits, depth + 1, left, widths);
   }
   case Op::Phi: {
     if (!i->args.n)
       return 0;
     u64 z = wmask;
     for (Inst* a : i->args)
-      if (!(z &= zeroBits(a, wordBits, depth + 1, left)))
+      if (!(z &= zeroBits(a, wordBits, depth + 1, left, widths)))
         break;
     return z;
   }
@@ -109,9 +107,19 @@ static u64 zeroBits(Inst* i, u32 wordBits, u32 depth, u32& left) {
   }
 }
 
-RIVR_NOINLINE u64 knownZeroBits(Inst* i, u32 wordBits, u32 depth) {
+static u64 zeroBits(Inst* i, u32 wordBits, u32 depth, u32& left, bool widths) {
+  if (!i)
+    return 0;
+  u64 z = widths && i->zeroAbove ? ~lowMask(i->zeroAbove) & lowMask(wordBits) : 0;
+  if (depth >= ZERO_DEPTH || !left)
+    return z;
+  left--;
+  return z | zeroBitsOf(i, wordBits, depth, left, widths);
+}
+
+RIVR_NOINLINE u64 knownZeroBits(Inst* i, u32 wordBits, bool widths) {
   u32 left = ZERO_NODES;
-  return zeroBits(i, wordBits, depth, left);
+  return zeroBits(i, wordBits, 0, left, widths);
 }
 
 bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 imm) {

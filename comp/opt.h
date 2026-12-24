@@ -28,7 +28,7 @@
   X(unrollRuntime) X(strengthReduce) X(reassociateByRank) X(dfaThread) X(loadPRE) X(sinkLoopStores) \
   X(replaceArrayRefs) X(composeSwitches) X(deadStores) X(narrowCompares) X(narrowDivisions)         \
   X(prefetchLoops) X(slpVectorize) X(contract) X(reduceIVs) X(countedLoops) X(lftr) X(balanceSums)  \
-  X(placeSteps) X(placeLate) X(collapsePhiBlocks)            \
+  X(placeSteps) X(placeLate) X(collapsePhiBlocks)
 // clang-format on
 enum Pass : u8 {
 #define X(n) PS_##n,
@@ -75,6 +75,7 @@ struct OptEpochs {
   bool stale = false;  // unrollLoops: the CFG changed since its analyses
   bool wKeep = false;  // inside simplify(): value-preserving rules keep widths sound
   bool simpActive = false;
+  u8 simpPhase = 0;      // of the last simplify(), 0: none
   i32 threadBudget = 0;  // copied operations for decisions by known ranges, -1: not yet counted
   Block* evalP = nullptr;
   const Vec<Block*>* evalLoop = nullptr;

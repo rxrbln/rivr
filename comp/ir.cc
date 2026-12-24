@@ -578,7 +578,8 @@ u64 dbgEpoch = 1;
 // a debug marker's operands are no part of the code: analyses cached by
 // irEpoch stay valid when they change (-g must not change the code); only
 // irCleanup, which removes dead markers, goes by dbgEpoch too
-static void bump(const Inst* i) {
+static void bump(Inst* i) {
+  i->touched = true;
   if (i->op == Op::DbgValue)
     dbgEpoch++;
   else
@@ -714,6 +715,10 @@ RIVR_NOINLINE void removeUser(Inst* v, Inst* user) {
   bump(user);
   if (isMemOrAddrOp(user->op) || isMemOrAddrOp(v->op))
     memEpoch++;
+  // rules of a value with few users
+  if (irRealUsers(v, 5) <= 4)
+    for (Inst* u : v->users)
+      u->touched = true;
   if (v->users.n == 1) {
     if (v->users.p[0] == user)
       v->users.n = 0;
@@ -761,6 +766,7 @@ void replaceAllUses(Inst* old, Inst* nw) {
   bool mem = isMemOrAddrOp(old->op) || isMemOrAddrOp(nw->op);
   for (Inst* u : old->users) {
     mem |= isMemOrAddrOp(u->op);
+    u->touched = true;
     for (Inst*& a : u->args)
       if (a == old) {
         a = nw;
@@ -779,6 +785,7 @@ void irRewriteUsers(Inst* from, Inst* to, const Vec<Inst*>& users) {
   bool mem = isMemOrAddrOp(from->op) || isMemOrAddrOp(to->op);
   for (Inst* u : users) {
     mem |= isMemOrAddrOp(u->op);
+    u->touched = true;
     for (Inst*& a : u->args)
       if (a == from) {
         a = to;

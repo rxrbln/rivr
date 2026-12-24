@@ -731,6 +731,15 @@ Working end to end on all targets:
   forwarding or the scalar fixpoint) is one value instead of a sequence
   written out at 25 places. The same code at every level (`-O1`, `-O2`,
   `-O3`, `-Os`) on x86-64 and `ppc`.
+- `Opt::simplify` looks at what changed: the functions that change an
+  instruction's operands or users mark it (`Inst::touched`), as do changed
+  known widths, and a call runs the rules over the marked instructions,
+  their users and the users of those, then as before over what the rules
+  change; over all where the phase changes. It scanned 3.13 million
+  instructions for sqlite3.c, now it runs on 1.69 million: 2.7% fewer
+  instructions for the whole compile, with the same code in all but five
+  of 1,567 images of the test programs. The selector's own walk over known
+  zero bits is gone, it asks the optimizer's (`knownZeroBits`).
 - Passes that did not pay are gone (December 2026, 2,100 lines, 1% of the
   compiler's text). Each pass was left out in turn (`--no-pass`): executed
   instructions of bzip2, Lua, PCRE2, SQLite and zstd on x86-64 and AArch64,

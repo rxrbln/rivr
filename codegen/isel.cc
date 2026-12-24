@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/isel.h"
+#include "comp/simplify.h"
 #include "comp/abi.h"
 
 ISel::ISel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) { folded.resize(fn.nextId); }
@@ -761,35 +762,6 @@ bool ISel::sameAt(Inst* a, Inst* u, u64 m) {
   return a == u || ext(a, u) || ext(u, a);
 }
 
-static u64 knownZeroBits(Inst* v, u32 W, u32 depth = 0) {
-  u64 all = lowMask(W);
-  u64 z = v->zeroAbove && v->zeroAbove < W ? (~lowMask(v->zeroAbove) & all) : 0;
-  if (depth >= 6 || v->ty != IT_W)
-    return z;
-  switch (v->op) {
-  case Op::Const: return ~(u64)v->imm & all;
-  case Op::ZExt: return z | (~lowMask((u32)v->imm) & all);
-  case Op::And:
-    return z | knownZeroBits(v->args[0], W, depth + 1) | knownZeroBits(v->args[1], W, depth + 1);
-  case Op::Or:
-  case Op::Xor:
-    return z | (knownZeroBits(v->args[0], W, depth + 1) & knownZeroBits(v->args[1], W, depth + 1));
-  case Op::Shl:
-    if (ISel::isC(v->args[1]) && (u64)v->args[1]->imm < W) {
-      u32 s = (u32)v->args[1]->imm;
-      return z | lowMask(s) | ((knownZeroBits(v->args[0], W, depth + 1) << s) & all);
-    }
-    return z;
-  case Op::ShrL:
-    if (ISel::isC(v->args[1]) && (u64)v->args[1]->imm < W) {
-      u32 s = (u32)v->args[1]->imm;
-      return z | (~lowMask(W - s) & all) | (knownZeroBits(v->args[0], W, depth + 1) >> s);
-    }
-    return z;
-  default: return z;
-  }
-}
-
 bool ISel::bitInsert(Inst* i, Insert& r) {
   if (i->ty != IT_W || (i->op != Op::Or && i->op != Op::Xor && i->op != Op::Add))
     return false;
@@ -837,7 +809,7 @@ bool ISel::bitInsert(Inst* i, Insert& r) {
     }
     if (!x || !inReg(x) || !inReg(b) || (!konst && !src.n))
       continue;
-    u64 xz = knownZeroBits(x, W);
+    u64 xz = knownZeroBits(x, W, true);
     // above the bits its users read, x's register holds anything (a 32-bit form)
     if (x->lowBits)
       xz &= lowMask(x->lowBits);

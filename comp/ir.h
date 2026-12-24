@@ -321,10 +321,11 @@ struct Inst {
   bool ptr = false;  // Eq, Ne: of pointers; Add: inbounds pointer offset, with noOvf the pointer extended from ptrBits; DivS, DivU: exact (a pointer difference); VLoad, VStore: alias-guarded loop (distinct bases disjoint across copies)
   u8 tc = TC_ANY;    // Load, Store: TypeClass of the source access; Arg: 1 a pointer, 2 one declared restrict
   u32 id = 0;
-  u8 lowBits = 0;      // -O1: users read only this many low bits, 0 if unknown
-  u8 zeroAbove = 0;    // -O1: the bits from this one up are zero, 0 if unknown
-  u8 signBits = 0;     // -O1: the value is the sign extension of this many low bits, 0 if unknown
-  bool noOvf = false;  // DivS, RemS: not of the least 32-bit value by -1; SExt: its operand is its own extension (lowering); VStore: saturates; only for evalConst, of imm bits: Add, Sub, Mul signed, shifts by less
+  u8 lowBits = 0;    // -O1: users read only this many low bits, 0 if unknown
+  u8 zeroAbove = 0;  // -O1: the bits from this one up are zero, 0 if unknown
+  u8 signBits = 0;   // -O1: the value is the sign extension of this many low bits, 0 if unknown
+  bool touched : 1;  // changed since Opt::simplify() looked at it
+  bool noOvf : 1;    // DivS, RemS: not of the least 32-bit value by -1; SExt: its operand is its own extension (lowering); VStore: saturates; only for evalConst, of imm bits: Add, Sub, Mul signed, shifts by less
   Block* bb = nullptr;
   SmallVec<Inst*, 2> args;
   union {
@@ -335,6 +336,7 @@ struct Inst {
   SmallVec<Inst*, 1> users;
   u32 aux = 0;  // after legalization: Arg word k + 1 (low first), Call 1 = result in words
   Loc loc;      // source statement, for debug line tables
+  Inst() : touched(true), noOvf(false) {}
 };
 static_assert(offsetof(Inst, args) + sizeof(Inst::args) <= 64, "Inst hot fields exceed 1 cache line");
 static_assert(sizeof(Inst) <= 112, "Inst size");

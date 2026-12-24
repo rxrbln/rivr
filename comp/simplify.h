@@ -5,7 +5,8 @@
 #pragma once
 #include "fold.h"
 
-u64 knownZeroBits(Inst* i, u32 wordBits, u32 depth = 0);
+// the bits of i known to be zero; widths: also by the zeroAbove of its operands
+u64 knownZeroBits(Inst* i, u32 wordBits, bool widths = false);
 
 // a binary operation that needs no instruction: an existing value or a constant
 struct Simplified {
