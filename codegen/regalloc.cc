@@ -368,6 +368,18 @@ bool deadDefs(MFunc& f, Target& T) {
   return killed;
 }
 
+struct LoopExit {
+  u32 b, target;
+  bool atStart;
+};
+
+// an edge out of a loop to block to and the place of code on it, none on a critical one
+struct ExitEdge {
+  LoopExit at;
+  u32 to;
+  bool critical;
+};
+
 // the natural loops of f, their nesting and dedicated preheaders
 struct Loops {
   const Vec<Vec<u32>>& body;  // the header first
@@ -376,6 +388,7 @@ struct Loops {
   Vec<i32> inner;   // by block: its innermost loop, -1 none
   Vec<i32> parent;  // by loop: the loop around it, -1 none
   Vec<i32> pre;     // by loop: its preheader, -1 none
+  Vec<Vec<ExitEdge>> exits;
   u32 W = 0;
   bool has(u32 l, u32 b) const { return in[l * W + b / 64] >> (b % 64) & 1; }
   RIVR_NOINLINE Loops(MFunc& f, Target& T) : body(naturalLoops(f)), preds(blockPreds(f)) {
@@ -407,6 +420,23 @@ struct Loops {
       if (P >= 0 && f.blocks[(u32)P].succs.n == 1 && jumpAt(f, T, (u32)P, h) >= 0)
         pre[l] = P;
     }
+    exits.resize(body.n);
+    Vec<u32> entered;  // by block: the last loop whose exits all come together there, + 1
+    entered.assign(nb, 0);
+    for (u32 l = 0; l < body.n; l++)
+      for (u32 u : body[l])
+        for (u32 v : f.blocks[u].succs) {
+          if (has(l, v) || entered[v] == l + 1)
+            continue;
+          bool allIn = v != 0;
+          for (u32 p : preds[v])
+            allIn &= has(l, p);
+          if (allIn) {
+            entered[v] = l + 1;
+            exits[l].push(ExitEdge{{v, 0, true}, v, false});
+          } else
+            exits[l].push(ExitEdge{{u, v, false}, v, f.blocks[u].succs.n != 1 || jumpAt(f, T, u, v) < 0});
+        }
   }
   // the index of block p's jump to h, -1 if it ends otherwise
   RIVR_NOINLINE static i32 jumpAt(MFunc& f, Target& T, u32 p, u32 h) {
@@ -483,11 +513,6 @@ void foldUse(const MFunc& f, Target& T, MInst& m, Slot slot, InArg inArg) {
   }
 }
 
-struct LoopExit {
-  u32 b, target;
-  bool atStart;
-};
-
 // a value stored around a loop that does not name it
 struct AroundLoop {
   static constexpr bool relocatable = true;
@@ -503,33 +528,13 @@ struct LoopTempSpec {
 };
 
 // Exit placement points for vreg x leaving loop l; false if any live-out exit is a critical edge.
-RIVR_NOINLINE bool findLoopExits(MFunc& f, Target& T, const Loops& L, const LiveSets& lv, u32 l, u32 x, Vec<LoopExit>& exits) {
+RIVR_NOINLINE bool findLoopExits(const Loops& L, const LiveSets& lv, u32 l, u32 x, Vec<LoopExit>& exits) {
   exits.clear();
-  for (u32 u : L.body[l])
-    for (u32 v : f.blocks[u].succs) {
-      if (L.has(l, v))
-        continue;
-      if (!lv.liveIn(v, x))
-        continue;
-      bool allIn = v != 0 && L.preds[v].n > 0;
-      for (u32 p : L.preds[v])
-        if (!L.has(l, p)) {
-          allIn = false;
-          break;
-        }
-      if (allIn) {
-        bool seen = false;
-        for (const LoopExit& e : exits)
-          if (e.atStart && e.b == v) {
-            seen = true;
-            break;
-          }
-        if (!seen)
-          exits.push(LoopExit{v, 0, true});
-      } else if (f.blocks[u].succs.n == 1 && Loops::jumpAt(f, T, u, v) >= 0)
-        exits.push(LoopExit{u, v, false});
-      else
+  for (const ExitEdge& e : L.exits[l])
+    if (lv.liveIn(e.to, x)) {
+      if (e.critical)
         return false;
+      exits.push(e.at);
     }
   return true;
 }
@@ -2628,7 +2633,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
       double w = weight[y] == HUGE_VAL ? HUGE_VAL : raw[y];
       if (allowSplit && twice < w && !sp.temp[y] && !remat[y] && !sc.pinned[y] &&
           (f.vclass[y] != RC_VEC || T.vecSpills()) && !(named[y / 64] >> (y % 64) & 1) &&
-          lv.liveIn(L.body[l][0], y) && findLoopExits(f, T, L, lv, l, y, idleExits)) {
+          lv.liveIn(L.body[l][0], y) && findLoopExits(L, lv, l, y, idleExits)) {
         w = twice;
         AroundLoop& a = idle[l].add();
         a.y = y;
@@ -2675,7 +2680,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
         bool rw = defd[l] != 0;
         bool liveInH = !rw || lv.liveIn(L.body[l][0], x);
         rwExits.clear();
-        if (rw && !findLoopExits(f, T, L, lv, l, x, rwExits))
+        if (rw && !findLoopExits(L, lv, l, x, rwExits))
           continue;
         // a value of the loop alone: a temporary would be the same value
         bool outside = !rw || liveInH || rwExits.n;

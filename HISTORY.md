@@ -621,7 +621,15 @@ Working end to end on all targets:
   predecessor (SQLite 0.11%, i386 SHA-256 0.6%), uses that read the source
   (bunzip2 0.45%), the copy that repeats another (Lua 0.5%). 400 lines and
   10 KB of compiler less, compiling `sqlite3.c` takes 3.1% fewer
-  instructions.
+  instructions. Each block is decoded once into the events that change
+  the partition (`Values::decode`, `Event`), not each instruction in each
+  round of the fixpoint, and a block runs again only after a
+  predecessor's end changed; and the places of code on a loop's exit
+  edges are found once with the loop (`Loops::exits`) instead of for
+  every value stored around it or kept in a temporary there. Compiling
+  the five C programs: x86-64 39.42 to 38.43 G instructions (-2.5%), i386
+  50.64 to 47.83 (-5.5%), ppc 43.25 to 42.58 (-1.6%), the objects
+  byte-identical.
 - Registers by encoding length (`RegInfo::shortEnc`): on x86-64 `rax` to
   `rdi`, `rbx`, `rbp` and `xmm0` to `xmm7` need no REX prefix, on RISC-V
   with C most 16-bit forms reach x8 to x15 and f8 to f15 only. Of the free

@@ -14,6 +14,20 @@ struct Rmw {
   u32 b, load, op, store;
 };
 
+// What an instruction does to the partition Values, on its cells
+enum EventKind : u8 { EV_RESET,
+                      EV_LOAD,   // register a from slot b
+                      EV_STORE,  // slot a from register b
+                      EV_LEAVE,  // slot a gets another value
+                      EV_COPY,   // register a from register b
+                      EV_COPY8,  // the same of 8 bytes at most
+                      EV_KILL,   // register a gets another value
+                      EV_CLOBBER };
+struct Event {
+  u32 at, a, b;  // at: the instruction's place in its block
+  EventKind kind;
+};
+
 // Which spill slots and registers hold the same value: a partition, met over
 // the predecessors (Kildall, "A Unified Approach to Global Program
 // Optimization", POPL 1973). A class has slots of one size and the registers
@@ -23,8 +37,10 @@ struct Values {
   const MFunc& f;
   Target& T;
   u32 first, ns, n;
-  u32 ix[NPHYS];  // the registers spill code moves, the others: the last
-  Vec<u32> rep;   // the slots' classes, then the registers'
+  u32 ix[NPHYS];     // the registers' cells; of those spill code does not move the last, always in none
+  Vec<u32> regs;     // the registers spill code moves
+  Vec<u32> clobber;  // the cells a call writes
+  Vec<u32> rep;      // the slots' classes, then the registers'
   Vec<u32> head, next, was, uses, defs;
 
   Values(const MFunc& f, Target& T, u32 first) : f(f), T(T), first(first), ns(f.slots.n - first), n(ns) {
@@ -40,25 +56,30 @@ struct Values {
             moved.set(cd);
         }
     for (u32 r = 0; r < NPHYS; r++)
-      if (moved.has(r))
+      if (moved.has(r)) {
         ix[r] = n++;
+        regs.push(r);
+      }
     for (u32 r = 0; r < NPHYS; r++)
       if (!moved.has(r))
         ix[r] = n;
     rep.resize(++n);
     head.resize(ns);
     next.resize(ns);
+    for (u32 r : regs) {
+      auto lost = [&](u32 q) { return !f.callPreserved.has(q) && (!T.ri.calleeSaved.has(q) || T.ri.vecClobbered.has(q)); };
+      bool c = lost(r);
+      for (u32 a : T.ri.alias[r])
+        c |= lost(a);
+      if (c)
+        clobber.push(ix[r]);
+    }
   }
   void reset() {
     for (u32 e = 0; e < n; e++)
       rep[e] = e < ns ? e : NONE;
   }
   bool same(u32 r, u32 s) const { return rep[ix[r]] == rep[s]; }
-  void forget(u32 r) {
-    rep[ix[r]] = NONE;
-    for (u32 a : T.ri.alias[r])
-      rep[ix[a]] = NONE;
-  }
   // slot s gets another value
   void leave(u32 s) {
     u32 to = NONE;
@@ -71,20 +92,16 @@ struct Values {
         }
     rep[s] = s;
   }
-  void load(u32 r, u32 s) {
-    forget(r);
-    rep[ix[r]] = rep[s];
-  }
   void store(u32 s, u32 r) {
-    if (same(r, s))
+    if (rep[r] == rep[s])
       return;
     leave(s);
-    u32 c = rep[ix[r]];
+    u32 c = rep[r];
     if (c != NONE && (f.slots[first + c].size != f.slots[first + s].size ||
                       f.slots[first + c].scalable != f.slots[first + s].scalable))
       c = NONE;
     if (c == NONE)
-      rep[ix[r]] = s;
+      rep[r] = s;
     else if (c < s)
       rep[s] = c;
     else
@@ -92,48 +109,69 @@ struct Values {
         if (rep[e] == c)
           rep[e] = s;
   }
-  // over instruction m
-  void step(const MInst& m) {
+  // the events of instruction m at place at, a spill load or store the first
+  void decode(const MInst& m, u32 at, Vec<Event>& ev) {
     if (m.flags & MF_DBG)
       return;
+    auto kill = [&](u32 r, u32 but) {
+      if (ix[r] != n - 1 && ix[r] != but)
+        ev.push(Event{at, ix[r], 0, EV_KILL});
+      for (u32 a : T.ri.alias[r])
+        if (ix[a] != n - 1 && ix[a] != but)
+          ev.push(Event{at, ix[a], 0, EV_KILL});
+    };
     if (m.op == OP_ASM) {
-      reset();
+      ev.push(Event{at, 0, 0, EV_RESET});
       return;
     }
     i32 s = slotOf(f, m, first);
     if (s >= 0) {
       s -= (i32)first;
       if (isSpillLoad(T, m)) {
-        load(m.r[0], (u32)s);
+        ev.push(Event{at, ix[m.r[0]], (u32)s, EV_LOAD});
+        kill(m.r[0], ix[m.r[0]]);
         return;
       }
       i32 r = spillStoreReg(T, m);
       if (r >= 0) {
-        store((u32)s, (u32)r);
+        ev.push(Event{at, (u32)s, ix[r], EV_STORE});
         return;
       }
       SchedInfo si;
       T.schedInfo(m, si);
       if (!si.load || si.store)
-        leave((u32)s);
+        ev.push(Event{at, (u32)s, 0, EV_LEAVE});
     }
     u32 cd, cs, to = NONE;
-    bool copy = !m.pred && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS && ix[cd] != n - 1 && T.ri.cls[cd] == T.ri.cls[cs] &&
-                !T.ri.overlaps(cd, cs);
-    if (copy && rep[ix[cs]] != NONE &&
-        ((!m.aux && !m.imm && (T.ri.cls[cd] == RC_INT || (T.ri.cls[cd] == RC_FP && f.slots[first + rep[ix[cs]]].size <= 8))) ||
-         (T.ri.cls[cd] != RC_INT && T.fullCopy(m))))
-      to = rep[ix[cs]];
+    if (!m.pred && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS && ix[cd] != n - 1 && T.ri.cls[cd] == T.ri.cls[cs] &&
+        !T.ri.overlaps(cd, cs)) {
+      u8 c = T.ri.cls[cd];
+      bool plain = !m.aux && !m.imm, all = c == RC_INT ? plain : T.fullCopy(m);
+      if (all || (plain && c == RC_FP)) {
+        to = ix[cd];
+        ev.push(Event{at, to, ix[cs], all ? EV_COPY : EV_COPY8});
+      }
+    }
     InstOpsView ov = instOperandsView(T, f, m, uses, defs);
     if (ov.clobber)
-      for (u32 r = 0; r < NPHYS; r++)
-        if (rep[ix[r]] != NONE && !f.callPreserved.has(r) && (!T.ri.calleeSaved.has(r) || T.ri.vecClobbered.has(r)))
-          forget(r);
+      ev.push(Event{at, 0, 0, EV_CLOBBER});
     for (u32 j = 0; j < ov.dn; j++)
       if (ov.dp[j] < NPHYS && !(ov.clobber && f.callPreserved.has(ov.dp[j])))
-        forget(ov.dp[j]);
-    if (to != NONE)
-      rep[ix[cd]] = to;
+        kill(ov.dp[j], to);
+  }
+  void step(const Event& e) {
+    switch (e.kind) {
+    case EV_RESET: reset(); break;
+    case EV_STORE: store(e.a, e.b); break;
+    case EV_LEAVE: leave(e.a); break;
+    case EV_LOAD:
+    case EV_COPY: rep[e.a] = rep[e.b]; break;
+    case EV_COPY8: rep[e.a] = rep[e.b] != NONE && f.slots[first + rep[e.b]].size <= 8 ? rep[e.b] : NONE; break;
+    case EV_KILL: rep[e.a] = NONE; break;
+    case EV_CLOBBER:
+      for (u32 c : clobber)
+        rep[c] = NONE;
+    }
   }
   // what holds here and in b
   void meet(const u32* b) {
@@ -172,6 +210,8 @@ struct Spills {
   const DomTree& dom;
   Vec<u8> open, vis;  // left out of its middle; out known
   Vec<u32> out;       // the classes at each block's end
+  Vec<Event> events;  // of each block from evAt on
+  Vec<u32> evAt;
   Vec<u64> gen, kill, lin, lout;
   u32 W = 0;
 
@@ -179,6 +219,15 @@ struct Spills {
     open.resize(nb);
     for (u32 b = 0; b < nb; b++)
       open[b] = f.blocks[b].ehPad >= 0 || sideJump(T, f.blocks[b].insts) != f.blocks[b].insts.n;
+  }
+
+  void decode() {
+    for (const MBlock& b : f.blocks) {
+      evAt.push(events.n);
+      for (u32 k = 0; k < b.insts.n; k++)
+        v.decode(b.insts[k], k, events);
+    }
+    evAt.push(events.n);
   }
 
   u32* outOf(u32 b) { return out.p + (size_t)b * v.n; }
@@ -207,15 +256,20 @@ struct Spills {
   RIVR_NOINLINE void solve() {
     out.resize(nb * v.n);
     vis.assign(nb, 0);
+    Vec<u8> todo;  // a predecessor's end changed
+    todo.assign(nb, 1);
     for (bool changed = true; changed;) {
       changed = false;
       for (u32 b : dom.rpo) {
+        if (!todo[b])
+          continue;
+        todo[b] = 0;
         if (open[b])
           v.reset();
         else {
           enter(b, true);
-          for (const MInst& m : f.blocks[b].insts)
-            v.step(m);
+          for (u32 k = evAt[b]; k < evAt[b + 1]; k++)
+            v.step(events[k]);
         }
         bool eq = vis[b];
         for (u32 e = 0; e < v.n && eq; e++)
@@ -224,6 +278,8 @@ struct Spills {
           memcpy(outOf(b), v.rep.p, v.n * sizeof(u32));
           vis[b] = 1;
           changed = true;
+          for (u32 t : f.blocks[b].succs)
+            todo[t] = 1;
         }
       }
     }
@@ -303,20 +359,23 @@ struct Spills {
     for (u32 b = 0; b < nb; b++) {
       enter(b, false);
       Vec<MInst>& is = f.blocks[b].insts;
-      u32 w = 0;
+      u32 w = 0, e = evAt[b];
       for (u32 k = 0; k < is.n; k++) {
-        MInst m = is[k];
-        i32 s = slotOf(f, m, first);
-        bool load = s >= 0 && isSpillLoad(T, m);
-        i32 r = load ? (i32)m.r[0] : s >= 0 ? spillStoreReg(T, m)
-                                            : -1;
-        if (r >= 0 && v.same((u32)r, (u32)s - first))
-          continue;
-        MInst c = m;
-        for (u32 x = 0; x < NPHYS && load; x++)
-          if (v.same(x, (u32)s - first) && T.reloadCopy(m.r[0], x, c))
-            break;
-        v.step(m);
+        MInst c = is[k];
+        if (e < evAt[b + 1] && events[e].at == k) {
+          const Event& x = events[e];
+          bool load = x.kind == EV_LOAD;
+          if ((load || x.kind == EV_STORE) && v.rep[x.a] == v.rep[x.b]) {
+            while (e < evAt[b + 1] && events[e].at == k)
+              e++;
+            continue;
+          }
+          for (u32 j = 0; j < v.regs.n && load; j++)
+            if (v.same(v.regs[j], x.b) && T.reloadCopy(is[k].r[0], v.regs[j], c))
+              break;
+          for (; e < evAt[b + 1] && events[e].at == k; e++)
+            v.step(events[e]);
+        }
         is[w++] = c;
       }
       is.n = w;
@@ -429,6 +488,7 @@ struct Spills {
 
   void run() {
     const u32 LIMIT = 4u << 20;  // classes of all blocks kept
+    decode();
     if (nb > 1 && (size_t)nb * v.n <= LIMIT)
       solve();
     rewrite();
@@ -464,20 +524,24 @@ void coalesceSlots(MFunc& f, Target& T, u32 first) {
   Vec<Pair<u32, u32>> cp;
   Vec<u32> cpBlock;
   Values v(f, T, first);
+  Vec<Event> ev;
   for (u32 b = 0; b < nb; b++) {
     at.push(src.n);
     v.reset();
     for (const MInst& m : f.blocks[b].insts) {
-      i32 s = slotOf(f, m, first), r = s >= 0 ? spillStoreReg(T, m) : -1, c = -1;
-      if (r >= 0 && v.rep[v.ix[r]] != NONE) {
-        c = (i32)(first + v.rep[v.ix[r]]);
+      i32 s = slotOf(f, m, first), c = -1;
+      ev.clear();
+      v.decode(m, 0, ev);
+      if (ev.n && ev[0].kind == EV_STORE && v.rep[ev[0].b] != NONE) {
+        c = (i32)(first + v.rep[ev[0].b]);
         if (c != s && f.slots[(u32)c].size == f.slots[(u32)s].size &&
             f.slots[(u32)c].align == f.slots[(u32)s].align && f.slots[(u32)c].scalable == f.slots[(u32)s].scalable) {
           cp.push(makePair((u32)s - first, (u32)c - first));
           cpBlock.push(b);
         }
       }
-      v.step(m);
+      for (const Event& e : ev)
+        v.step(e);
       src.push(c >= 0 ? c - (i32)first : -1);
     }
   }
