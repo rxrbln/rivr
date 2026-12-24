@@ -2700,11 +2700,34 @@ Within the spread of the runs (34c5c28c4's x86-64 code is 432ca1a9e's, whose
 PCRE2 read 4559M cycles on the E-core in the run above and 4319M in this
 one); SQLite executes 0.19% more instructions, nearly all of them padding.
 
-Lua on the E-core is the one loss: c0e68381f's binary ran 2581M cycles (2570M
-to 2607M in three runs), the frame commit's 2785M with the same instructions
-(8814M), branches (1607M) and branch misses (7.5M), the final one 2865M (gcc
-2905M; 541250f39's about 2790M). Only the registers and the placement of
-`luaV_execute` differ: not located.
+With an own copy of the table jump for each block that dispatches (b73b57ef1,
+2026-12-24, with post-indexed loads that take the step ahead of them), one
+run next to 95dcaaf59; the binaries of bzip2, SQLite and zstd are the same
+on the Pentium:
+
+| cycles against gcc | P-core, 95dcaaf59 | b73b57ef1 | E-core, 95dcaaf59 | b73b57ef1 | X1E, 95dcaaf59 | b73b57ef1 |
+|---|---:|---:|---:|---:|---:|---:|
+| bzip2 `-9` | -0.3% | -0.9% | +1.4% | +1.1% | +3.5% | +2.8% |
+| Lua 5.5.1 | -3.5% | -3.8% | -3.2% | -12.8% | -1.6% | -5.0% |
+| PCRE2 10.50 | -0.1% | -0.2% | -0.2% | -9.1% | -3.8% | -2.6% |
+| SQLite 3.54.1 | +1.3% | +1.2% | +0.1% | -0.2% | +1.4% | +1.4% |
+| zstd 1.6.0 `-d` | -4.1% | -4.6% | +0.6% | -0.3% | -1.9% | -2.3% |
+| zstd 1.6.0 `-3` | -5.7% | -6.8% | -1.2% | -4.4% | -5.2% | -0.8% |
+
+`luaV_execute` has 80 table jumps instead of 7 (arm64: 9), 30 of them run;
+Lua's `.text` is 0.3% (arm64 0.4%) larger, its taken branches on x86-64 fall
+by 11.8%, its instructions on the X1E by 1.6%. Lua ran 2581M cycles on the
+E-core at c0e68381f, 2865M after the register allocation commits with the
+same instructions, branches and branch misses, 2817M at 95dcaaf59 and 2539M
+now. PCRE2 moves between two values on that core (4.2G to 4.3G and 4.5G to
+4.6G) also with one binary.
+
+The kernels at b73b57ef1 (one run on each machine) are within the spread of
+432ca1a9e's below: on the X1E CoreMark 57,855 / 57,034 / 57,807, LINPACK 100
+12,548 / 8,701 / 12,558, SciMark composite 5,761 / 4,798 / 5,759, Richards
+29.9 ms; on the Pentium LINPACK 100 13,248 / 7,220 / 11,722, SciMark
+composite 6,266 / 3,885 / 5,371, Richards 26.9 ms, CoreMark 46,844 / 46,784 /
+47,270 (its placement, see below).
 
 The kernels (`make bench`, one run of 432ca1a9e on each machine) against
 c0e68381f's: within the spread of the runs on the X1E (CoreMark 58,297 /

@@ -1793,9 +1793,7 @@ Working end to end on all targets:
   absorbed the extension cost bzip2 1.9% and zstd -3 0.8% (index modes and
   `ubfx` lost to it). Executed instructions (qemu, static, `-O2`): Lua
   8135.8 to 8095.4 million (-0.5%), zstd -3 -0.13%, bzip2 -0.06%, zstd -d
-  unchanged; the benchmark kernels unchanged (`tests/opt/a64addext.rv`;
-  counted on a build whose post-indexed loads also took the step ahead of
-  them, which is not part of this version).
+  unchanged; the benchmark kernels unchanged (`tests/opt/a64addext.rv`).
 - Narrow induction increments: an extension from b bits of `p + 1`, `p`
   a b-bit value, is dropped where `p < n` for a b-bit `n`: a branch on it
   dominates the increment, or every value entering the phi `p` is below
