@@ -865,12 +865,6 @@ struct AllocScratch {
   Vec<MInst> rematDefs;
   Vec<u8> pinned, remat, callSplit, zeroBase, intoPad;
   Vec<CallSite> callSites;
-  // registers not opened: the end of the values that would be in each, what they cost elsewhere
-  struct Rent {
-    u32 end;
-    double paid;
-  };
-  Vec<Rent> rents;
   Vec<u32> partners[NPHYS];  // by register of RegInfo::shortEnc: where its copy partners start to live, ascending
   Vec<u32> starts[RC_COUNT], ordS[RC_COUNT];
   Vec<u32> hintAt, hints, fill, order, restricted;
@@ -1728,14 +1722,6 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
   double alt = save;
   i32 ev = -1;
   bool xMem = false;
-  u32 rent = 0;
-  if (save > 0) {
-    while (rent < sc.rents.n && sc.rents[rent].end >= pos)
-      rent++;
-    if (rent == sc.rents.n)
-      sc.rents.push(AllocScratch::Rent{0, 0});
-    alt -= sc.rents[rent].paid;
-  }
   // (in the first scan: the later ones place the spill code of its choices)
   if (save > 0 && !sp.rounds) {
     if (weight[x] != HUGE_VAL && inMem(x) < alt) {
@@ -1819,17 +1805,8 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
       }
     }
   }
-  if (save > 0) {
-    // as long as not opening the register has cost less than opening it (ski rental: Karlin,
-    // Manasse, Rudolph and Sleator, "Competitive snoopy caching", Algorithmica 1988)
-    if (pick < 0 && ev < 0 && !xMem) {
-      sc.rents.erase(rent);
-      return -1;
-    }
-    sc.rents[rent].paid += alt;
-    if (end > sc.rents[rent].end)
-      sc.rents[rent].end = end;
-  }
+  if (save > 0 && pick < 0 && ev < 0 && !xMem)
+    return -1;
   if (pick < 0 && ev >= 0) {
     *evict = true;
     return ev;
@@ -1951,7 +1928,6 @@ void Allocator::linearScan() {
     for (u32 x = 0; x < nv; x++)
       effWeight[x] = sc.weight[x];
     f.slots.resize(slots0);
-    sc.rents.clear();
     active.clear();
     u32 inactHintCnt[RC_COUNT][NPHYS] = {};
     RegSet inactHintSet[RC_COUNT];

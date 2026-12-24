@@ -205,17 +205,15 @@ caller-saved integer registers that all callees leave intact. The compiler
 tracks writes in previously compiled private functions. Indirect calls,
 inline assembly and unknown callees retain the full ABI clobber set.
 Under register pressure, linear scan compares saving a value around calls with
-spilling or evicting other live values, reuses stack slots for saves around
-separate calls, and at `-O2`+ can rematerialize indexed addresses at less
-frequent uses to keep loop invariants in registers.
+spilling or evicting other live values and reuses stack slots for saves around
+separate calls.
 When a caller-saved register is otherwise free, linear scan also compares
 the geometric means of total and per-instruction costs before evicting
 a long-lived value to avoid a save around a call.
 Opening a callee-saved register competes with its alternatives by their
 loads and stores (the value in memory, a register of cheaper values, a
 store around one rare call), frequencies outside the entry block counted
-twice as estimates; a value stored around a call moves into a callee-saved
-register opened after it. What a register's saves cost comes from the target
+twice as estimates. What a register's saves cost comes from the target
 (`Target::saveInsns`: AArch64 saves pairs) and from where they run: each
 register's regions where registers are saved apart, else the frame's regions
 (PowerPC, i386: a short path outside them takes no saved register).
