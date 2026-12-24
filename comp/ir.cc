@@ -769,8 +769,8 @@ RIVR_NOINLINE void removeUser(Inst* v, Inst* user) {
   bump(user);
   if (isMemOrAddrOp(user->op) || isMemOrAddrOp(v->op))
     memEpoch++;
-  // rules of a value with few users
-  if (irRealUsers(v, 5) <= 4)
+  // rules of a value with few users (a debug marker is none)
+  if (user->op != Op::DbgValue && irRealUsers(v, 5) <= 4)
     for (Inst* u : v->users)
       u->touched = true;
   if (v->users.n == 1) {
