@@ -2458,7 +2458,10 @@ Working end to end on all targets:
   accumulator is extended where it leaves the loop (the values its latches
   pass it count as well: a rotated loop is left there; a phi on a cycle of
   phis, as of nested loops, is extended when the values entering the
-  cycle are);
+  cycle are; only where the loop has an extension of its own to drop:
+  elsewhere simplification folded the exit's extension away and the next
+  tidy round added it again, all four rounds in 32 calls for the C
+  programs, none reaches a third now);
   known bits (an upper bound on a value's significant bits, depth-limited
   like LLVM's `computeKnownBits`: masks that keep every possible bit,
   extensions of values that fit, `x == 1` of a 0 or 1 disappear; where a

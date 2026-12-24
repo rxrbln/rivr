@@ -7328,6 +7328,25 @@ void Opt::splitPhis(const Vec<u8>& dem) {
             }
     if (!low || !high || inside)
       continue;
+    // the loop's own extensions; without one the exit's gains nothing (and
+    // simplify() folds it away again)
+    Op extOp = sign ? Op::SExt : Op::ZExt;
+    auto unwrap = [&](Inst* x, bool look, auto& self) -> bool {
+      if (x->dead)
+        return false;
+      bool any = x->op == extOp && (u32)x->imm == b;
+      if (any && !look)
+        replace(x, x->args[0]);
+      else if (x->op == Op::Select)
+        for (u32 k = 1; k <= 2; k++)
+          any |= irRealUsers(x->args[k], 2) == 1 && self(x->args[k], look, self);
+      return any;
+    };
+    bool own = false;
+    for (Inst* w : web)
+      own |= unwrap(w, true, unwrap);
+    if (!own)
+      continue;
     // a new block invalidates the dominators: the rest waits a round
     bool split = false;
     for (Inst* w : web) {
@@ -7357,21 +7376,9 @@ void Opt::splitPhis(const Vec<u8>& dem) {
       if (split)
         return;
     }
-    // every user of web now needs at most b bits: unwrap the loop's own
-    // extensions before simplify() can fold away the new exit extension
-    Op extOp = sign ? Op::SExt : Op::ZExt;
-    auto unwrap = [&](Inst* x, auto& self) -> void {
-      if (x->dead)
-        return;
-      if (x->op == extOp && (u32)x->imm == b)
-        replace(x, x->args[0]);
-      else if (x->op == Op::Select)
-        for (u32 k = 1; k <= 2; k++)
-          if (irRealUsers(x->args[k], 2) == 1)
-            self(x->args[k], self);
-    };
+    // every user of web now needs at most b bits
     for (Inst* w : web)
-      unwrap(w, unwrap);
+      unwrap(w, false, unwrap);
     if (++curStamp == 0) {
       memset(memoStamp.p, 0, memoStamp.n * sizeof(u32));
       curStamp = 1;
