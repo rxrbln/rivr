@@ -2343,7 +2343,12 @@ struct Sel : ISel {
       break;
     case ::Op::SExt: ext(i, a, true); break;
     case ::Op::ZExt: ext(i, a, false); break;
-    case ::Op::Load: stdLoad(i); break;
+    case ::Op::Load:
+      // lw has a compressed form, lwu none
+      if (w64 && i->ty == IT_W && i->size == 4 && i->lowBits && i->lowBits <= 32)
+        i->sign = true;
+      stdLoad(i);
+      break;
     case ::Op::Store: stdStore(i); break;
     case ::Op::Prefetch: {
       // the offset field holds multiples of 32 only

@@ -1,0 +1,31 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// loads of words whose upper half no user needs are lw, which has a
+// compressed form, not lwu
+// ir-target: rv64
+// ir-only: add field
+// asm-not: lwu
+pub fn add(*u32 p, *u32 q) {
+    *q = *p + 1;
+}
+
+pub fn u32 field(*u32 p) {
+    *p & 0x7f0
+}
+
+pub fn u64 wide(*u32 p) {
+    *p as u64
+}
+
+fn isize main() {
+    [2]u32 a = [0xfffffff5, 0];
+    add(&a[0], &a[1]);
+    if (a[1] != 0xfffffff6)
+        return 1;
+    if (field(&a[1]) != 0x7f0)
+        return 2;
+    if (wide(&a[1]) != 0xfffffff6)
+        return 3;
+    0
+}
