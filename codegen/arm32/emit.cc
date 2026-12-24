@@ -592,6 +592,7 @@ void ARM32::afterAlloc(MFunc& f) {
       changed = true;
     }
   }
+  f.cfgChanged();
 
   // 2. fold ALU/VFP op + sel into predicated op when the temp result is dead
   u32 nb = f.blocks.n;
