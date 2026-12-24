@@ -9,85 +9,18 @@
 namespace bfin {
 
 static constexpr char names[] =
-    "add\0"
-    "sub\0"
-    "and\0"
-    "or\0"
-    "xor\0"
-    "padd\0"
-    "padd1\0"
-    "padd2\0"
-    "addi\0"
-    "mul\0"
-    "mul16\0"
-    "mulhu\0"
-    "mac\0"
-    "shl\0"
-    "shrl\0"
-    "shra\0"
-    "shli\0"
-    "shrli\0"
-    "shrai\0"
-    "psub\0"
-    "neg\0"
-    "not\0"
-    "sextb\0"
-    "zextb\0"
-    "sextw\0"
-    "zextw\0"
-    "signbits\0"
-    "li\0"
-    "la\0"
-    "laf\0"
-    "lab\0"
-    "lea\0"
-    "cmp\0"
-    "cmpi\0"
-    "cc2d\0"
-    "ccnot\0"
-    "ccmv\0"
-    "brcc\0"
-    "jmpx\0"
-    "call\0"
-    "callr\0"
-    "excpt\0"
-    "lc0.set\0"
-    "lc0.br\0"
-    "ld8u\0"
-    "ld8s\0"
-    "ld16u\0"
-    "ld16s\0"
-    "ld32\0"
-    "st8\0"
-    "st16\0"
-    "st32\0"
-    "push\0"
-    "pop\0"
-    "pushm\0"
-    "popm\0"
-    "link\0"
-    "unlink\0"
-    "spadd\0"
-    "vadd16\0"
-    "vsub16\0"
-    "vmin16\0"
-    "vmax16\0"
-    "abs\0"
-    "vshl16\0"
-    "vshrl16\0"
-    "vshra16\0"
-    "vpackll\0"
-    "saa\0"
-    "sax\0"
-    "sadrow\0"
-    "mv\0"
-    "j\0"
-    "tail\0"
-    "rts\0"
-    "entry\0"
-    "cfi\0"
-    "nop\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/bfin/ops.def"
+    ;
+
+enum EncFmt : u8 { EF_ALU3 = 1,
+                   EF_ALU2,
+                   EF_UN,
+                   EF_R0 };
+static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {0, __VA_ARGS__},
+#include "codegen/bfin/ops.def"
+};
 
 // SP += imm in one or two imm7 additions
 static bool spShort(i64 v) { return fits7(v) || (fits7(v / 2) && fits7(v - v / 2)); }
@@ -156,11 +89,8 @@ BFIN::BFIN() {
   // P5 stays reserved: the encoder builds offsets out of reach in it
   setScratch(RC_INT, R6, R7, 3);
   setScratch(RC_ADDR, P4, P5, 1);
-  static_assert(OP_COUNT <= 512, "bfinImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits bfinImpOps = {
-      P_ENTRY, CALL, CALLR, P_TAIL, P_RET,
-      SADROW, SAA, EXCPT};
-  impOpBits = bfinImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 bool BFIN::enableExt(ExtQuery q) {
@@ -866,37 +796,9 @@ struct BfinEmit : Emitter {
   }
 
   void encode(const MInst& m, u8 reach, i64 here) override {
-    enum : u8 { EF_ALU3 = 1,
-                EF_ALU2,
-                EF_UN,
-                EF_R0 };
-    static constexpr EncTable16<OP_COUNT> encTab = {
-        {ADD, 0x5000, EF_ALU3},
-        {SUB, 0x5200, EF_ALU3},
-        {AND, 0x5400, EF_ALU3},
-        {OR, 0x5600, EF_ALU3},
-        {XOR, 0x5800, EF_ALU3},
-        {PADD, 0x5A00, EF_ALU3},
-        {PADD1, 0x5C00, EF_ALU3},
-        {PADD2, 0x5E00, EF_ALU3},
-        {SHRA, 0x4000, EF_ALU2},
-        {SHRL, 0x4040, EF_ALU2},
-        {SHL, 0x4080, EF_ALU2},
-        {MUL, 0x40C0, EF_ALU2},
-        {PSUB, 0x4400, EF_ALU2},
-        {SEXTW, 0x4280, EF_UN},
-        {ZEXTW, 0x42C0, EF_UN},
-        {SEXTB, 0x4300, EF_UN},
-        {ZEXTB, 0x4340, EF_UN},
-        {NEG, 0x4380, EF_UN},
-        {NOT, 0x43C0, EF_UN},
-        {CC2D, 0x0200, EF_R0},
-        {JMPX, 0x0050, EF_R0},
-        {CALLR, 0x0060, EF_R0},
-    };
-    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
-      u32 v = encTab.base[m.op];
-      switch (encTab.fmt[m.op]) {
+    if (m.op < OP_COUNT && ops[m.op].fmt) {
+      u32 v = ops[m.op].base;
+      switch (ops[m.op].fmt) {
       case EF_ALU3: e16((u16)(v | ((m.r[0] & 7) << 6) | ((m.r[2] & 7) << 3) | (m.r[1] & 7))); break;
       case EF_ALU2: e16((u16)(v | ((m.r[2] & 7) << 3) | (m.r[0] & 7))); break;
       case EF_UN: e16((u16)(v | ((m.r[1] & 7) << 3) | (m.r[0] & 7))); break;

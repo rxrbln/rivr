@@ -1,0 +1,113 @@
+// rivr - the Blackfin opcodes: opcode, name, format, encoding, flags (OpRow)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// 3-address ALU (Rdst = Rsrc0 op Rsrc1)
+OP(ADD,      "add",    EF_ALU3, 0x5000)
+OP(SUB,      "sub",    EF_ALU3, 0x5200)
+OP(AND,      "and",    EF_ALU3, 0x5400)
+OP(OR,       "or",     EF_ALU3, 0x5600)
+OP(XOR,      "xor",    EF_ALU3, 0x5800)
+// Pointer 3-address ALU (Pdst = Psrc0 + (Psrc1 << s))
+OP(PADD,     "padd",   EF_ALU3, 0x5A00)
+OP(PADD1,    "padd1",  EF_ALU3, 0x5C00)
+OP(PADD2,    "padd2",  EF_ALU3, 0x5E00)
+// 2-address ALU (r[0] = def, r[1] = tied use, r[2] = src)
+OP(ADDI,     "addi")  // dst += imm (R or P)
+OP(MUL,      "mul",    EF_ALU2, 0x40C0)  // Rdst *= Rsrc
+// Rdst = half of r[1] * half of r[2], the 32-bit product in one cycle (*= takes
+// three, EE-197): imm bit 0 the high half of r[1], bit 1 of r[2]; aux 1 signed
+OP(MUL16,    "mul16")
+// Rdst = the high word of the unsigned product r[1] * r[2]: six
+// instructions that sum the halves' products in an accumulator
+OP(MULHU,    "mulhu")
+// both accumulators take the product of the low halves of two registers:
+// imm 0 as their value, 1 added, 2 subtracted; aux bit 0 signed, bit 1 the
+// high half of the second. With a destination it gets the sum, saturated
+// to 32 bits
+OP(MAC,      "mac")
+OP(SHL,      "shl",    EF_ALU2, 0x4080)
+OP(SHRL,     "shrl",   EF_ALU2, 0x4040)
+OP(SHRA,     "shra",   EF_ALU2, 0x4000)
+OP(SHLI,     "shli")  // shifts by imm; r[1] another register than r[0]: Rdst = Rsrc << imm (prepare)
+OP(SHRLI,    "shrli")
+OP(SHRAI,    "shrai")
+OP(PSUB,     "psub",   EF_ALU2, 0x4400)  // Pdst -= Psrc
+// Unary (Rdst = op Rsrc)
+OP(NEG,      "neg",    EF_UN,   0x4380)
+OP(NOT,      "not",    EF_UN,   0x43C0)
+OP(SEXTB,    "sextb",  EF_UN,   0x4300)
+OP(ZEXTB,    "zextb",  EF_UN,   0x4340)
+OP(SEXTW,    "sextw",  EF_UN,   0x4280)
+OP(ZEXTW,    "zextw",  EF_UN,   0x42C0)
+OP(SIGNBITS, "signbits")  // Rdst.L = the sign bits of Rsrc less one, the high half kept
+// Immediate and address materialization
+OP(LI,       "li")  // d = imm
+OP(LA,       "la")  // d = global sym + imm
+OP(LAF,      "laf")  // d = func sym
+OP(LAB,      "lab")  // d = block sym (within function)
+OP(LEA,      "lea")  // d = frame slot sym + imm (MF_FRAME / MF_INARG)
+// Conditions and conditional move
+OP(CMP,      "cmp")  // CC = r[0] op r[1] (imm = CcOp)
+OP(CMPI,     "cmpi")  // CC = r[0] op imm3 (aux = CcOp, imm = imm3)
+OP(CC2D,     "cc2d",   EF_R0,   0x0200)  // Rdst = CC
+OP(CCNOT,    "ccnot")  // CC = !CC
+OP(CCMV,     "ccmv")  // r[0] = def, r[1] = tied use (false val), r[2] = true val; imm = 1 (IF CC) or 0 (IF !CC)
+// Branches and calls
+OP(BRCC,     "brcc")  // IF CC / IF !CC JUMP sym; imm = 1 (IF CC) or 0 (IF !CC), aux = 1 + its permille probability or 0
+OP(JMPX,     "jmpx",   EF_R0,   0x0050)  // JUMP (Preg)
+OP(CALL,     "call",   0,       0,      OF_IMP)  // CALL sym; aux = arg reg mask
+OP(CALLR,    "callr",  EF_R0,   0x0060, OF_IMP)  // CALL (Preg); aux = arg reg mask
+OP(EXCPT,    "excpt",  0,       0,      OF_IMP)  // EXCPT 0 (syscall); aux = arg count
+// Hardware loop (FT_CLOOP)
+OP(LC0_SET,  "lc0.set")  // count = Psrc; LSETUP (...) LC0 = Psrc when aux = 1 (sym = loop end block, imm = first)
+OP(LC0_BR,   "lc0.br")  // count down, branch to sym while > 0 (0 bytes when aux = 1)
+// Memory loads (r[0] = dst, r[1] = base Preg; imm = byte offset). aux 1:
+// [Preg++], the base stepped by the access size, defined and read by the
+// access as ISel::updateRegs lays it out (stores: the value in r[2])
+OP(LD8U,     "ld8u")
+OP(LD8S,     "ld8s")
+OP(LD16U,    "ld16u")
+OP(LD16S,    "ld16s")
+OP(LD32,     "ld32")
+// Memory stores (r[0] = base Preg, r[1] = val; imm = byte offset)
+OP(ST8,      "st8")
+OP(ST16,     "st16")
+OP(ST32,     "st32")
+// Prologue / epilogue
+OP(PUSH,     "push")
+OP(POP,      "pop")
+OP(PUSHM,    "pushm")  // aux = (D<<7)|(P<<6)|(dr<<3)|pr
+OP(POPM,     "popm")
+OP(LINK,     "link")  // imm = frame bytes (multiple of 4)
+OP(UNLINK,   "unlink")
+OP(SPADD,    "spadd")  // SP += imm
+// 2x16-bit DSP SIMD (Rdst = op(Rsrc0, Rsrc1))
+OP(VADD16,   "vadd16")
+OP(VSUB16,   "vsub16")
+OP(VMIN16,   "vmin16")
+OP(VMAX16,   "vmax16")
+OP(ABS,      "abs")  // Dreg = ABS Dreg, saturating (IR Abs aux 1)
+// both halves by imm (1 to 15): to the left, right with zeros, right with the sign
+OP(VSHL16,   "vshl16")
+OP(VSHRL16,  "vshrl16")
+OP(VSHRA16,  "vshra16")
+OP(VPACKLL,  "vpackll")
+// SAA (R1:0, R3:2) of aligned words in R0 and R2, aux 1: A1 = A0 = 0 and
+// I0 = I1 = 0 first
+OP(SAA,      "saa",    0,       0,      OF_IMP)
+// R0 = A1.L + A1.H, R2 = A0.L + A0.H (each sum of halves below 2^15)
+OP(SAX,      "sax")
+// imm SAAs over streams after A1 = A0 = 0 (aux bit k: stream k, else zeros):
+// r[] each stream's address and that of its last byte; R0-R3 defined
+OP(SADROW,   "sadrow", 0,       0,      OF_IMP)
+// Pseudos
+OP(P_MV,     "mv")
+OP(P_J,      "j")
+OP(P_TAIL,   "tail",   0,       0,      OF_IMP)
+OP(P_RET,    "rts",    0,       0,      OF_IMP)
+OP(P_ENTRY,  "entry",  0,       0,      OF_IMP)
+OP(P_CFI,    "cfi")
+OP(P_NOP,    "nop")
+
+#undef OP
