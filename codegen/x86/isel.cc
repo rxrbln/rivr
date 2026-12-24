@@ -562,8 +562,8 @@ struct Sel : ISel {
     return x->zeroAbove && x->zeroAbove < cw;
   }
   RIVR_NOINLINE u8 cmp(Inst* c, bool cmov = false) {
-    if (c->op == ::Op::Or)
-      return pairCmp(c);
+    if (c->op == ::Op::LtC)
+      return wideCmp(c);
     // (x & y) == 0 as test x, y, x & y as a condition (prepare) != 0; a
     // single bit as bt or test
     bool self = c->op == ::Op::And;
@@ -1041,6 +1041,8 @@ struct Sel : ISel {
              (u->sign ? l->size == W || (l->size == 4 && l->sign) : evex() && l->size == 8);
     if (isCmp(u->op))
       return l->size == W || u->imm == 32;
+    if (u->op == ::Op::LtC)
+      return l->size == W && (a == l) != (b == l) && u->args[2] != l && u->args[3] != l;
     if (l->size == 4 && W == 8 && !low32(u))
       return false;
     Inst* x = a == l ? b : a;
@@ -1491,20 +1493,13 @@ struct Sel : ISel {
       stdSyscall(i, SYSCALL, P_MV, RAX, RAX, sysRegs, countof(sysRegs), R10);
   }
 
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || sseCmp(c) || x87Cmp(c) || pairOf(c, pr); }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::LtC || c->op == ::Op::VAll || sseCmp(c) || x87Cmp(c); }
   bool foldsSelect(Inst* c) override {
     for (Inst* u : c->users)
       if (u->op == ::Op::Select && u->ty == IT_F128)
         return false;
-    return isCmp(c->op) || sseCmp(c) || (m32 && (unit & EXT_CMOV) && x87Cmp(c)) || pairOf(c, pr);
+    return isCmp(c->op) || c->op == ::Op::LtC || sseCmp(c) || (m32 && (unit & EXT_CMOV) && x87Cmp(c));
   }
-  // i386: a two-word compare as legalization builds it, hi < || (hi == &&
-  // lo < or <=), as the flags of a - b by cmp of the low and sbb of the high
-  // words (GCC's and LLVM's i386 forms), its parts F_PART
-  struct Pair {
-    Inst *ah, *bh, *al, *bl;
-    bool sign, le;
-  } pr;
   // i = condition cc of the flags, setcc zero extended
   RIVR_NOINLINE void setFlag(Inst* i, u8 cc) {
     auto _h0 = m32 ? byteReg(newV(), true) : v(i);
@@ -1533,27 +1528,6 @@ struct Sel : ISel {
     if (m32)
       putMv(d, dst);
   }
-  static bool part(Inst* x, Inst* u) { return x->bb == u->bb && realUsers(x) == 1 && !x->imm; }
-  RIVR_NOINLINE bool pairOf(Inst* c, Pair& p) {
-    if (!m32 || c->op != ::Op::Or || c->ty != IT_W)
-      return false;
-    for (u32 k = 0; k < 2; k++) {
-      Inst *l = c->args[k], *x = c->args[1 - k];
-      if ((l->op != ::Op::LtS && l->op != ::Op::LtU) || x->op != ::Op::And || !part(l, c) || !part(x, c))
-        continue;
-      for (u32 j = 0; j < 2; j++) {
-        Inst *e = x->args[j], *lo = x->args[1 - j];
-        if (e->op != ::Op::Eq || (lo->op != ::Op::LtU && lo->op != ::Op::LeU) || !part(e, x) || !part(lo, x))
-          continue;
-        Inst *ah = l->args[0], *bh = l->args[1];
-        if (!((e->args[0] == ah && e->args[1] == bh) || (e->args[0] == bh && e->args[1] == ah)))
-          continue;
-        p = Pair{ah, bh, lo->args[0], lo->args[1], l->op == ::Op::LtS, lo->op == ::Op::LeU};
-        return true;
-      }
-    }
-    return false;
-  }
   void prepare(Block* b) override {
     fmasks.clear();
     if (evex() && vecUsed) {
@@ -1578,14 +1552,6 @@ struct Sel : ISel {
         }
       }
     }
-    Pair p;
-    for (Inst* i : b->insts)
-      if (!i->dead && pairOf(i, p))
-        for (Inst* x : i->args) {
-          folded[x->id] = F_PART;
-          if (x->op == ::Op::And)
-            folded[x->args[0]->id] = folded[x->args[1]->id] = F_PART;
-        }
     // a load only the halves of a pair convert (FT_FCVT64): fld from memory
     for (u32 k = 0; k < b->insts.n && M.level && m32; k++)
       at[b->insts[k]->id] = k;
@@ -1667,22 +1633,16 @@ struct Sel : ISel {
     }
     return nullptr;
   }
-  // a <= b as b >= a: the flags of b - a
-  RIVR_NOINLINE u8 pairCmp(Inst* c) {
-    Pair p;
-    pairOf(c, p);
-    Inst *xl = p.al, *yl = p.bl, *xh = p.ah, *yh = p.bh;
-    if (p.le) {
-      std::swap(xl, yl);
-      std::swap(xh, yh);
-    }
+  // LtC: the flags of a - b by cmp of the low and sbb of the high words
+  RIVR_NOINLINE u8 wideCmp(Inst* c) {
+    Inst *yl = c->args[1], *xh = c->args[2], *yh = c->args[3];
     u32 t = newV(), rx = reg(xh), ry = cImm(yh) ? 0 : reg(yh);
-    cmpOps(xl, cImm(yl) ? nullptr : yl, cImm(yl) ? yl->imm : 0, false);
+    cmpOps(c->args[0], cImm(yl) ? nullptr : yl, cImm(yl) ? yl->imm : 0, false);
     putMv(t, rx);
     MInst s = cImm(yh) ? m2i(SBBI, t, yh->imm) : m2(SBB, t, ry);
     s.flags |= MF_VOL;
     put(s);
-    return p.le ? (p.sign ? 13 : CAE) : (p.sign ? CL : CB);
+    return c->imm ? (c->sign ? CGE : CAE) : (c->sign ? CL : CB);
   }
   // x + c and x - c by adc and sbb, -c by sbb d, d (c as the carry flag)
   bool testsAnd(Inst*) override { return true; }
@@ -4501,6 +4461,10 @@ struct Sel : ISel {
       break;
     case ::Op::AddC: carry(ADC, ADCI, i, a, b); break;
     case ::Op::SubC: carry(SBB, SBBI, i, a, b); break;
+    case ::Op::LtC:
+      if (!folded[i->id])
+        setFlag(i, wideCmp(i));
+      break;
     case ::Op::Mul:
       if (Inst* hi = productMate(i)) {
         wideMul(hi, i);
@@ -4564,9 +4528,6 @@ struct Sel : ISel {
         put2(XOR, d, rg);
       } else if (const Bit* r = bitAt(i)) {
         bitOp(i, *r);
-      } else if (pairOf(i, pr)) {
-        if (!folded[i->id])
-          setFlag(i, pairCmp(i));
       } else if (!aluMem(ORM, i, a, b, true))
         alu(OR, ORI, i, a, b, true);
       break;

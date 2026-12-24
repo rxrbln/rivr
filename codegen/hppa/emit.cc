@@ -276,7 +276,7 @@ HPPA::HPPA(bool wide, bool k) : w64(wide), krnl(k) {
     enableExt({"all"});
     features &= ~FT_PREFETCH;  // opt-in (--cpu +prefetch)
   } else {
-    features |= FT_CLOOP | FT_CARRY;
+    features |= FT_CLOOP | FT_CARRY | FT_CARRY_SIGN;
   }
   elfAbs32 = 1;               // R_PARISC_DIR32
   elfAbsWord = w64 ? 80 : 1;  // R_PARISC_DIR64

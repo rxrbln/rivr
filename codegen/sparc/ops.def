@@ -34,6 +34,7 @@ OP(ADDCC,      "addcc",      scOp(OC_ALU, 0, 1),  EF_ALU,    0x10)
 OP(SUBCC,      "subcc",      scOp(OC_ALU, 0, 1),  EF_ALU,    0x14)  // d, a, b|imm: setting icc's carry for ADDX, SUBX
 OP(ADDX,       "addx",       scOp(OC_ALU, 1, 0),  EF_ALU,    0x08)
 OP(SUBX,       "subx",       scOp(OC_ALU, 1, 0),  EF_ALU,    0x0c)  // d, a, b|imm: with the carry of icc
+OP(SUBXCC,     "subxcc",     scOp(OC_ALU, 1, 1),  EF_ALU,    0x1c)  // as subx, setting icc (LtC)
 OP(SETCC,      "setcc",      scOp(OC_ALU, 1, 0))  // d, imm = condition (see cc below)
 OP(MOVCC,      "movcc",      scOp(OC_ALU, 1, 0))  // d, x, y, imm = condition (MOV_IMM: d, y, aux = simm11) (V9)
 OP(MOVR,       "movr",       scOp(OC_ALU))  // d, rs1, y [, x], imm = rcond | MOV_IMM (aux = simm10) (V9)

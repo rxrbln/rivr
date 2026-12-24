@@ -38,7 +38,7 @@ M68K::M68K() {
   // with the X bit
   // without a vector unit: lanes in integer words
   wordLanes = 6;
-  features = FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_INDEXED | FT_CARRY | FT_CLZ;
+  features = FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_INDEXED | FT_CARRY | FT_CARRY_SIGN | FT_CLZ;
   // (d8, an, xn.l * 1/2/4/8) and (d16, an)
   addr.index(15);
   addr.indexDisp = true;

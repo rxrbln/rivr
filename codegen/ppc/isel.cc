@@ -522,6 +522,11 @@ struct Sel : ISel {
         flagsSet(c, (u8)*bit);
       return;
     }
+    cmpOps(ra, b, uns, w);
+    if (bit)
+      flagsSet(c, (u8)*bit);
+  }
+  RIVR_NOINLINE void cmpOps(u32 ra, Inst* b, bool uns, bool w) {
     MInst m;
     m.r[0] = ra;
     if (isC(b) && (uns ? fitsU16(b->imm) : fits16(b->imm))) {
@@ -534,8 +539,30 @@ struct Sel : ISel {
       m.r[1] = reg(b);
     }
     put(m);
-    if (bit)
-      flagsSet(c, (u8)*bit);
+  }
+  // LtC's 0/1 value by the borrow of a - b, subfc of the low and subfe of the
+  // high words (signed: their sign bits flipped): CA - 1 is -(a < b)
+  RIVR_NOINLINE void wideCond(Inst* i) {
+    Inst *bl = i->args[1], *bh = i->args[3];
+    u32 lo = newV(), t = newV(), m = newV(), ral = reg(i->args[0]), x = reg(i->args[2]);
+    u32 y = isC(bh) ? kreg((i32)((u32)bh->imm ^ (i->sign ? 0x80000000u : 0u))) : reg(bh);
+    bool k = isC(bl) && bl->imm && fits16(-bl->imm);
+    u32 rbl = k ? 0u : reg(bl);
+    if (i->sign) {
+      u32 fx = newV();
+      putI(XORIS, fx, x, 0x8000);
+      x = fx;
+      if (!isC(bh)) {
+        u32 fy = newV();
+        putI(XORIS, fy, y, 0x8000);
+        y = fy;
+      }
+    }
+    MInst& s = k ? putI(ADDIC, lo, ral, -bl->imm) : putR(SUBFC, lo, rbl, ral);
+    s.flags |= MF_VOL;
+    putR(SUBFE, t, y, x);
+    putR(SUBFE, m, t, t);
+    putI(i->imm ? ADDI : NEG, v(i), m, i->imm ? 1 : 0);
   }
 
   // r from an andi. (or vector compare when vec) of this block with CR
@@ -1232,7 +1259,7 @@ struct Sel : ISel {
       putR(NOR, v(d), m, m);
   }
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || (isFCmp(c->op) && c->op != ::Op::FLe && isFloatTy(c->args[0]->ty)); }
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || (isFCmp(c->op) && isFloatTy(c->args[0]->ty)); }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || c->op == ::Op::LtC || (isFCmp(c->op) && isFloatTy(c->args[0]->ty)); }
   // fcmpu into cr0: unordered sets only SO (bit 3); a <= b is neither gt nor unordered
   RIVR_NOINLINE void fcmp(Inst* c, u32& bit, bool& tr) {
     bit = c->op == ::Op::FLt ? CR_LT : c->op == ::Op::FLe ? CR_GT
@@ -1281,6 +1308,19 @@ struct Sel : ISel {
           b.imm = bit | (tr ? 0x10 : 0);
         }
       }
+    } else if (folded[c->id] && c->op == ::Op::LtC) {
+      // the high words decide unless they are equal
+      u32 ra = reg(c->args[2]);
+      cmpOps(ra, c->args[3], !c->sign, true);
+      MInst& lt = putP(BC);
+      lt.sym = t->tgt[c->imm ? 1 : 0]->id;
+      lt.imm = CR_LT | 0x10;
+      MInst& gt = putP(BC);
+      gt.sym = t->tgt[c->imm ? 0 : 1]->id;
+      gt.imm = CR_GT | 0x10;
+      ra = reg(c->args[0]);
+      cmpOps(ra, c->args[1], true, true);
+      b.imm = CR_LT | (c->imm ? 0 : 0x10);
     } else if (folded[c->id] || (flagsCond == c && isCmp(c->op))) {
       u32 bit;
       bool tr, uns;
@@ -2577,6 +2617,10 @@ struct Sel : ISel {
     case ::Op::LeU:
       if (!folded[i->id])
         setCond(i);
+      break;
+    case ::Op::LtC:
+      if (!folded[i->id])
+        wideCond(i);
       break;
     // isel on the condition's cr0 bit (operands swapped where it must be
     // clear), or on the value's compare with 0

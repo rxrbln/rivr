@@ -1018,7 +1018,24 @@ Working end to end on all targets:
   stays a compare: forming the carry beside it (a 64-bit compare of the
   sum) cost i386 62 bytes and gained SPARC 8. Debug markers of the sum
   do not count as its users; they move down with it, so `-g` does not
-  change the code. Division and 64-bit int/float
+  change the code. Compares of word pairs are one op formed there too
+  (`formWideCompares`, `LtC(al, bl, ah, bh)`, signed or not, negated by
+  `imm`), selected as the borrow chain: x86 `cmp; sbb`, 32-bit ARM `cmp;
+  sbcs`, m68k `sub.l; subx.l`, SPARC `cmp; subxcc`, SH `cmp/hi; subc`
+  (unsigned only: `FT_CARRY_SIGN` is what the others have), PowerPC and
+  PA-RISC as three compare-and-branch or `subfc`/`subfe` and
+  `sub`/`subb` for values. Legalization's tree `lt(hi) | (eq(hi) &
+  ltu(lo))` was matched back only by x86, and only whole in one block
+  with single users: 536 of 1,068 trees of the five C programs (missed:
+  a zero or constant high half, a low compare folded to a test for
+  zero, a shared `eq`). It forms from every such shape now; unsigned
+  `a < 1` is `(al | ah) == 0` on every target (`while (x > 0)` of a u64:
+  `or; jne`). Executed `setcc` of SQLite on i386 159 M to 26 M;
+  instructions SQLite -3.4%, Lua -2.4%; `if (a > b) f()` of a u64 and a
+  u32 18 to 8 instructions on i386 (gcc 8), 12 to 8 on PowerPC, 6 to 4
+  on ARM (`tests/c/widecmp.c`). Not taken: the high word of the `sbb`
+  from memory (SQLite -0.3 M, Lua -1.6 M instructions); MIPS and RV32
+  keep the tree (6 instructions, 5 at best). Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names), but by a constant power of two
   or its negation: masks and shifts of the halves, signed ones with the

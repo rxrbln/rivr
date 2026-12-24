@@ -109,7 +109,7 @@ ARM32::ARM32(bool krnl) : krnl(krnl) {
   wordLanes = 8;
   fpAligned = true;  // vldr and vstr trap (DDI 0406C A3.2.1)
   features = FT_UITOF | FT_UFTOI | FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE |
-             FT_INDEXED | FT_FDIV | FT_CARRY | FT_CLZ | FT_CTZ | FT_BITREV | FT_ANDN | FT_FIELD;
+             FT_INDEXED | FT_FDIV | FT_CARRY | FT_CARRY_SIGN | FT_CLZ | FT_CTZ | FT_BITREV | FT_ANDN | FT_FIELD;
   // ldr/ldrb any shift of the index, ldrh unscaled; immediates of ldrh, ldrd: 8 bits
   addr.index(0);
   addr.shifts[0] = addr.shifts[2] = 0xff;
@@ -336,6 +336,11 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
     case SBCR:
       s.cls = shifted ? OC_SHIFT : OC_ALU;
       s.uses.push(FLAGS);
+      break;
+    case SBCSR:
+      s.cls = OC_ALU;
+      s.uses.push(FLAGS);
+      s.defs.push(FLAGS);
       break;
     case MULHU:
       s.cls = OC_MUL64;

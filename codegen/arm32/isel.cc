@@ -653,11 +653,33 @@ struct Sel : ISel {
     default: fatal("internal: bad compare");
     }
   }
+  // LtC: the flags of a - b by cmp of the low and sbcs of the high words
+  RIVR_NOINLINE Cond wideCmp(Inst* c) {
+    Inst *bl = c->args[1], *bh = c->args[3];
+    bool il = isC(bl) && armImm((u32)bl->imm) >= 0, ih = isC(bh) && armImm((u32)bh->imm) >= 0;
+    u32 t = newV(), ral = reg(c->args[0]), rah = reg(c->args[2]);
+    u32 rbl = il ? 0 : reg(bl);
+    u32 rbh = ih ? 0 : reg(bh);
+    MInst m = mP(il ? CMPI : CMPR);
+    m.nu = il ? 1 : 2;
+    m.r[0] = ral;
+    m.r[1] = rbl;
+    m.imm = il ? (u32)bl->imm : 0;
+    put(m);
+    MInst s = ih ? mI(SBCSI, t, rah, (u32)bh->imm) : mR(SBCSR, t, rah, rbh);
+    s.flags |= MF_VOL;
+    put(s);
+    Cond res = c->imm ? (c->sign ? GE : HS) : (c->sign ? LT : LO);
+    flagsSet(c, res);
+    return res;
+  }
   // the compare c into the flags, the condition for c to hold
   RIVR_NOINLINE Cond cmp(Inst* c) {
     u8 cc;
     if (flagsHold(c, cc))
       return (Cond)cc;
+    if (c->op == ::Op::LtC)
+      return wideCmp(c);
     Inst *a = c->args[0], *b = c->args[1];
     if (isFCmp(c->op)) {
       u32 _h0 = reg(a);
@@ -704,8 +726,8 @@ struct Sel : ISel {
     m.r[0] = _h0;
     return NE;
   }
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op) || c->op == ::Op::VAll; }
-  bool foldsSelect(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op) || c->op == ::Op::VAll || c->op == ::Op::LtC; }
+  bool foldsSelect(Inst* c) override { return isCmp(c->op) || isFCmp(c->op) || c->op == ::Op::LtC; }
   bool hasFoldsUse() override { return true; }
   bool foldsUse(Inst* c, Inst* u) override {
     if ((!isCmp(c->op) && !isFCmp(c->op)) || c->ty != IT_W || u->ty != IT_W || carryUser(u) || fusedProduct(u))
@@ -1586,6 +1608,7 @@ struct Sel : ISel {
     case ::Op::LeS:
     case ::Op::LtU:
     case ::Op::LeU:
+    case ::Op::LtC:
       if (!folded[i->id]) {
         Cond cc = cmp(i);
         MInst& s = putP(SETCC);

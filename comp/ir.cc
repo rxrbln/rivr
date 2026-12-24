@@ -237,7 +237,8 @@ static constexpr char opNames[] =
     "vaccw\0"
     "vmask\0"
     "ehptr\0"
-    "ehsel\0";
+    "ehsel\0"
+    "ltc\0";
 static_assert(countStrs(opNames) == (u32)Op::COUNT, "opNames out of sync");
 
 const char* opName(Op o) { return nthStr(opNames, (int)o); }
@@ -291,6 +292,7 @@ const char* featureName(u64 bit) {
   case FT_FSRM: return "fsrm";
   case FT_ANDN: return "andn";
   case FT_FIELD: return "field";
+  case FT_CARRY_SIGN: return "carry-sign";
   case FT_COUNT32: return "count32";
   case FT_CLZNZ: return "clznz";
   case FT_ZBYTES: return "zbytes";
@@ -2001,6 +2003,7 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
             fprintf(out, i->imm == 1 ? ".lo" : ".hi");
           fprintf(out, ".%c", i->sign ? 's' : 'u');
           break;
+        case Op::LtC: fprintf(out, ".%c%s", i->sign ? 's' : 'u', i->imm ? ".not" : ""); break;
         case Op::IToF:
         case Op::Ext64: fprintf(out, ".%c", i->sign ? 's' : 'u'); break;
         case Op::VLoad:

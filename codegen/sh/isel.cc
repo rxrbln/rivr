@@ -83,11 +83,23 @@ struct Sel : ISel {
     put2i(op, v(i), imm);
   }
 
+  // LtC of unsigned pairs: T the borrow of a - b, by cmp/hi of the low and
+  // subc of the high words (no flag holds the sign of a difference)
+  RIVR_NOINLINE u32 wideCmp(Inst* c) {
+    u32 t = newV(), ral = reg(c->args[0]), rbl = reg(c->args[1]), rbh = reg(c->args[3]);
+    copyTo(t, c->args[2]);
+    putS(CMPHI, rbl, ral);
+    put2(SUBC, t, rbh).flags |= MF_VOL;
+    flagsSet(c, (u8)!c->imm);
+    return !c->imm;
+  }
   // --- compares set T; the sense is 1 when T holds for c, 0 when !T does ---
   RIVR_NOINLINE u32 cmp(Inst* c) {
     u8 cc;
     if (flagsHold(c, cc))
       return cc;
+    if (c->op == ::Op::LtC)
+      return wideCmp(c);
     Inst *a = c->args[0], *b = c->args[1];
     if (isFCmp(c->op)) {
       u32 dbl = a->ty == IT_F64, ra = reg(a), rb = reg(b);
@@ -186,8 +198,8 @@ struct Sel : ISel {
     putS(TST, r, r);
     return 0;
   }
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
-  bool foldsSelect(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op) || c->op == ::Op::LtC; }
+  bool foldsSelect(Inst* c) override { return foldsBranch(c); }
   RIVR_NOINLINE void setT(Inst* i) {
     u32 sense = cmp(i);
     MInst& s = putP(MOVT);
@@ -499,6 +511,7 @@ struct Sel : ISel {
     case ::Op::LeS:
     case ::Op::LtU:
     case ::Op::LeU:
+    case ::Op::LtC:
       if (!folded[i->id])
         setT(i);
       break;

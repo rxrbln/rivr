@@ -464,7 +464,27 @@ struct Sel : ISel {
 
   // fmpynfadd: a negated product
   u32 fmaNegs(u8 ty) override { return 1; }
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op) || c->op == ::Op::LtC; }
+  // LtC's value by the borrow of a - b, sub of the low and subb of the high
+  // words: 0 + 0 + C is a >= b, signed with a's sign spread and b's sign
+  // bit for the zeros (Hacker's Delight 2-12)
+  RIVR_NOINLINE void wideCond(Inst* i) {
+    u32 x = R0, y = R0, lo = newV(), hi = newV(), ge = newV();
+    u32 ral = reg(i->args[0]), rbl = reg(i->args[1]), rah = reg(i->args[2]), rbh = reg(i->args[3]);
+    if (i->sign) {
+      x = newV();
+      y = newV();
+      putI(EXTRS, x, rah, 1 << 8);
+      putI(EXTRU, y, rbh, 1 << 8);
+    }
+    putR(SUB, lo, ral, rbl).flags |= MF_VOL;
+    putR(SUBB, hi, rah, rbh).flags |= MF_VOL;
+    putR(ADDC, ge, x, y);
+    if (i->imm)
+      putI(P_MV, v(i), ge);
+    else
+      putI(SUBI, v(i), ge, 1);
+  }
   // selects nullify by cmpiclr (11-bit immediate) or cmpclr (register-register
   // when at least one arm is a 14-bit immediate or a compare operand)
   bool selDirect(Inst* c, Inst* u) {
@@ -579,6 +599,11 @@ struct Sel : ISel {
       m.aux = _h2;
       m.imm = c->args[0]->ty == IT_F64;
       m.sym = tb;
+    } else if (folded[c->id] && c->op == ::Op::LtC) {
+      // the high words decide unless they are equal
+      cmpBranch(c->args[2], c->args[3], c->sign ? C_LT : C_LTU, 0, t->tgt[c->imm ? 1 : 0]->id);
+      cmpBranch(c->args[2], c->args[3], c->sign ? C_GT : C_GTU, 0, t->tgt[c->imm ? 0 : 1]->id);
+      cmpBranch(c->args[0], c->args[1], c->imm ? C_GEU : C_LTU, 0, tb);
     } else if (folded[c->id]) {
       cmpBranch(c->args[0], c->args[1], cond(c->op), dw(c), tb);
     } else {
@@ -767,6 +792,10 @@ struct Sel : ISel {
       break;
     case ::Op::AddC: rr(ADDC, i, a, b); break;
     case ::Op::SubC: rr(SUBB, i, a, b); break;
+    case ::Op::LtC:
+      if (!folded[i->id])
+        wideCond(i);
+      break;
     // only in the 32-bit target's helpers: the divide step sequences on r26, r25
     case ::Op::DivS:
     case ::Op::DivU:

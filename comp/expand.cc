@@ -2398,6 +2398,120 @@ void formCarries(IRModule& m, IRFunc* f) {
     irCleanup(f);
 }
 
+// A compare of two word pairs as legalization builds it, hi < || (hi == &&
+// lo < or <=), in the shapes simplification leaves of it
+struct WideCmp {
+  Inst *al, *bl, *ah, *bh, *ne, *low;
+  bool sign, le;
+};
+static bool wordCmp(Inst* c, Op op) { return c->op == op && !c->imm && c->ty == IT_W && c->args[0]->ty == IT_W; }
+static bool isZero(Inst* x) { return x->op == Op::Const && x->ty == IT_W && !x->imm; }
+static bool sameWord(Inst* x, Inst* y) { return x == y || (x->op == Op::Const && y->op == Op::Const && x->ty == y->ty && x->imm == y->imm); }
+// the low words' part: <, <=, and those with 0 that became != 0 and == 0
+static bool lowCmp(Inst* l, WideCmp& w) {
+  bool lt = wordCmp(l, Op::LtU), ne = wordCmp(l, Op::Ne) && isZero(l->args[1]);
+  if (!lt && !ne && !wordCmp(l, Op::LeU) && !(wordCmp(l, Op::Eq) && isZero(l->args[1])))
+    return false;
+  w.al = l->args[ne];
+  w.bl = l->args[!ne];
+  w.le = !lt && !ne;
+  w.low = l;
+  return true;
+}
+// 0 <u x is x != 0 (ne, which absorbs the And's x == 0), x <u 0 never holds
+// (an And alone, x:al < 0:bl), and x <s 0 || (x | al) == 0 is x:al <= 0
+static bool wideCmp(Inst* o, WideCmp& w) {
+  if (o->ty != IT_W || (o->op != Op::Or && o->op != Op::And))
+    return false;
+  w.ne = nullptr;
+  for (u32 k = 0; k < 2; k++) {
+    Inst *h = o->args[k], *x = o->args[1 - k];
+    if (o->op == Op::And) {
+      if (!wordCmp(h, Op::Eq) || !isZero(h->args[1]) || !lowCmp(x, w))
+        continue;
+      w.ah = h->args[0];
+      w.bh = h->args[1];
+      w.sign = false;
+      return true;
+    }
+    bool ne = wordCmp(h, Op::Ne) && isZero(h->args[1]);
+    if (!ne && !wordCmp(h, Op::LtS) && !wordCmp(h, Op::LtU))
+      continue;
+    w.ah = h->args[ne];
+    w.bh = h->args[!ne];
+    w.sign = h->op == Op::LtS;
+    if (ne && lowCmp(x, w))
+      return true;
+    for (u32 j = 0; j < 2 && x->op == Op::And; j++) {
+      Inst* e = x->args[j];
+      if (wordCmp(e, Op::Eq) && ((sameWord(e->args[0], w.ah) && sameWord(e->args[1], w.bh)) || (sameWord(e->args[0], w.bh) && sameWord(e->args[1], w.ah))) &&
+          lowCmp(x->args[1 - j], w)) {
+        w.ne = ne ? h : nullptr;
+        return true;
+      }
+    }
+    Inst* r = wordCmp(x, Op::Eq) && isZero(x->args[1]) && w.sign && isZero(w.bh) ? x->args[0] : nullptr;
+    if (r && r->op == Op::Or && (r->args[0] == w.ah || r->args[1] == w.ah)) {
+      w.al = r->args[r->args[0] == w.ah];
+      w.bl = w.bh;
+      w.le = true;
+      return true;
+    }
+  }
+  return false;
+}
+
+// The compares of word pairs as LtC (FT_CARRY), whatever else uses their
+// parts: a <= b is !(b < a), and a constant low word becomes the
+// subtrahend, a <= k as a < k + 1, k < b as !(b < k + 1). On every target
+// unsigned a < 1 is (al | ah) == 0, and without the chain 0 <u ah absorbs
+void formWideCompares(IRModule& m, IRFunc* f) {
+  u32 W = m.wordBits;
+  bool any = false;
+  WideCmp w;
+  for (Block* bb : f->blocks)
+    for (u32 j = 0; j < bb->insts.n; j++) {
+      Inst* o = bb->insts[j];
+      if (o->dead || !wideCmp(o, w))
+        continue;
+      // an And its Or takes
+      bool part = false;
+      for (Inst* u : o->users)
+        part |= !u->dead && u->op == Op::Or && o->op == Op::And && wideCmp(u, w);
+      if (part || !wideCmp(o, w))
+        continue;
+      Inst* k = w.le ? w.bl : w.al;
+      bool inc = k->op == Op::Const && ((u64)k->imm & lowMask(W)) != lowMask(W), swap = w.le != inc;
+      Inst *xl = swap ? w.bl : w.al, *xh = swap ? w.bh : w.ah, *yh = swap ? w.ah : w.bh, *r;
+      if (inc && !k->imm && !w.sign && isZero(yh)) {
+        Inst* x = f->emitAt(bb, j++, Op::Or, IT_W, o->loc, xl, xh);
+        r = f->emitAt(bb, j++, swap ? Op::Ne : Op::Eq, IT_W, o->loc, x, yh);
+      } else if (!(m.features & FT_CARRY) || (w.sign && !(m.features & FT_CARRY_SIGN))) {
+        if (!w.ne)
+          continue;
+        r = f->emitAt(bb, j++, Op::Or, IT_W, o->loc, w.ne, w.low);
+      } else {
+        if (inc) {
+          k = f->newConst(canonW((i64)((u64)k->imm + 1), W), IT_W, bb, o->loc);
+          bb->insts.insert(j++, k);
+        } else {
+          k = swap ? w.al : w.bl;
+        }
+        r = f->emitAt(bb, j++, Op::LtC, IT_W, o->loc, xl, k);
+        addArg(r, xh);
+        addArg(r, yh);
+        r->sign = w.sign;
+        r->imm = swap;
+      }
+      r->lowBits = o->lowBits;
+      r->zeroAbove = o->zeroAbove;
+      replaceAllUses(o, r);
+      any = true;
+    }
+  if (any)
+    irCleanup(f);
+}
+
 void misalignedFloats(IRModule& M, IRFunc* f) {
   auto wide = [](Inst* i) { return !i->dead && i->aux == 1 && (i->op == Op::Load || i->op == Op::Store); };
   Rewriter r(M, f);

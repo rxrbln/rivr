@@ -238,10 +238,25 @@ struct Sel : ISel {
     }
     put(m);
   }
+  // LtC: the flags of a - b by cmp of the low and subxcc of the high words
+  RIVR_NOINLINE u32 wideCmp(Inst* c) {
+    Inst* bh = c->args[3];
+    bool ih = isC(bh) && fits13(bh->imm);
+    u32 t = newV(), ral = reg(c->args[0]), rah = reg(c->args[2]);
+    u32 rbh = ih ? 0 : reg(bh);
+    cmpOp(ral, c->args[1]);
+    MInst& m = ih ? putI(SUBXCC, t, rah, bh->imm) : putR(SUBXCC, t, rah, rbh);
+    m.flags |= MF_VOL;
+    u32 res = c->imm ? (c->sign ? C_GE : C_CC) : (c->sign ? C_L : C_CS);
+    flagsSet(c, (u8)res);
+    return res;
+  }
   RIVR_NOINLINE u32 compare(Inst* c) {
     u8 cc;
     if (flagsHold(c, cc))
       return cc;
+    if (c->op == ::Op::LtC)
+      return wideCmp(c);
     Inst *a = c->args[0], *b = c->args[1];
     if (isFCmp(c->op)) {
       u32 ra = reg(a), rb = reg(b);
@@ -390,8 +405,8 @@ struct Sel : ISel {
   u32 fmaNegs(u8) override { return 3; }
   bool dataFold(Inst*, i64, u32) override { return foldsData; }
   bool dispOk(i64 d) override { return fits13(d); }
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
-  bool foldsSelect(Inst* c) override { return isa9 && (isCmp(c->op) || isFCmp(c->op)); }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op) || c->op == ::Op::LtC; }
+  bool foldsSelect(Inst* c) override { return isa9 && (isCmp(c->op) || isFCmp(c->op) || c->op == ::Op::LtC); }
 
   RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     placeAddr(address(a, size), m, baseIdx, size, G0, true);
@@ -1305,6 +1320,7 @@ struct Sel : ISel {
     case ::Op::LeS:
     case ::Op::LtU:
     case ::Op::LeU:
+    case ::Op::LtC:
       if (!folded[i->id])
         setcc(i);
       break;

@@ -1313,6 +1313,18 @@ programs):
 | zstd 1.6.0 `-d` | 98.9 | 89.8 | -9.2% |
 | zstd 1.6.0 `-3` | 219.9 | 262.9 | +19.6% |
 
+With compares of word pairs by the borrow chain on top (all of the above
+together; `.text` in bytes of the shared programs, gcc and rivr):
+
+| i386, instructions | gcc | rivr | | `.text` gcc | rivr |
+|---|---:|---:|---:|---:|---:|
+| bzip2 `-9` | 1254.9 | 1232.4 | -1.8% | 64894 | 70272 |
+| Lua 5.5.1 | 11635.6 | 10813.3 | -7.1% | 201735 | 236201 |
+| PCRE2 10.50 | 17032.8 | 15870.9 | -6.8% | 231120 | 261452 |
+| SQLite 3.54.1 | 11454.9 | 11841.3 | +3.4% | 1149193 | 1225393 |
+| zstd 1.6.0 `-d` | 98.9 | 89.6 | -9.4% | 698138 | 911621 |
+| zstd 1.6.0 `-3` | 219.9 | 262.9 | +19.6% | | |
+
 The x86-64 host (AMD Ryzen 9 9950X3D, CPU 14 pinned) runs i386 code
 natively: `tests/bench/kernels.sh` with `RIVR="build/rivr --target i386"`
 against gcc 16.1 `-m32`, first the baselines (rivr's x87 code, gcc

@@ -240,6 +240,10 @@ enum class Op : u8 {
   // C++ Itanium exception handling landing-pad register reads (exception pointer, selector)
   EhPtr,
   EhSel,
+  // the compare of two word pairs (ah:al) < (bh:bl) by the borrow chain of a -
+  // b (args al, bl, ah, bh; sign: signed, FT_CARRY_SIGN; imm 1: its negation
+  // >=; FT_CARRY): formed after the optimizations (comp/expand.cc)
+  LtC,
   COUNT,
 };
 
@@ -694,7 +698,7 @@ enum Feature : u64 {
   FT_F16 = 1ull << 20,        // IEEE binary16 arithmetic (RISC-V Zfh, ARMv8.2 FP16), with FT_F16CVT
   FT_F16CVT = 1ull << 21,     // binary16 in float registers: loads, stores, moves, conversions
   FT_MADD = 1ull << 22,       // multiply-adds that may round the product, for contraction (MIPS IV)
-  FT_CARRY = 1ull << 23,      // add with carry, subtract with borrow (AddC, SubC)
+  FT_CARRY = 1ull << 23,      // add with carry, subtract with borrow (AddC, SubC, LtC)
   // products by multiply steps, one per multiplier bit (SPARC V7 mulscc):
   // without FT_MUL, high products and those by constants stay inline
   FT_MULSTEP = 1ull << 24,
@@ -742,7 +746,8 @@ enum Feature : u64 {
   FT_PREFETCH_OP = 1ull << 55,    // Prefetch written in the source (FT_PREFETCH: also made for loops)
   FT_FRINT = 1ull << 56,          // FRint
   FT_FIELD = 1ull << 57,          // a bit field of a word extracted and extended by one instruction
-  FT_LAST = FT_FIELD,
+  FT_CARRY_SIGN = 1ull << 58,     // with FT_CARRY: LtC of signed pairs too (an overflow flag, or the target's own sequence)
+  FT_LAST = FT_CARRY_SIGN,
 };
 // a fused multiply-add instruction for float type ty
 // atomic operations of words: the target's or its runtime helpers'
@@ -1421,6 +1426,8 @@ void lowerWordVectors(IRModule& m, IRFunc* f);
 void knownZeros(IRModule& m, IRFunc* f);
 // add with carry and subtract with borrow from the carries of wide sums (FT_CARRY)
 void formCarries(IRModule& m, IRFunc* f);
+// the compares of word pairs as borrow chains (LtC, FT_CARRY)
+void formWideCompares(IRModule& m, IRFunc* f);
 // slots of disjoint lifetimes share memory, SlotEnd markers go (end of -O1);
 // emptied marks the blocks that lost some (by id), true if any
 bool colorSlots(IRFunc* f, Vec<u8>& emptied);

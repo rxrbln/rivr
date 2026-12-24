@@ -173,6 +173,8 @@ OP(ADDSI,      "adds",          scOp(OC_ALU, 0, 1),  EF_CARRYI, DP_ADD | 16)
 OP(SUBSI,      "subs",          scOp(OC_ALU, 0, 1),  EF_CARRYI, DP_SUB | 16)
 OP(ADCI,       "adc",           scOp(OC_ALU, 1, 0),  EF_CARRYI, DP_ADC)
 OP(SBCI,       "sbc",           scOp(OC_ALU, 1, 0),  EF_CARRYI, DP_SBC)  // d, a, imm (encodable)
+OP(SBCSR,      "sbcs",          0,                   EF_CARRYR, DP_SBC | 16)
+OP(SBCSI,      "sbcs",          scOp(OC_ALU, 1, 1),  EF_CARRYI, DP_SBC | 16)  // as sbc, setting the flags (LtC)
 OP(P_MV,       "mov")
 OP(P_FMV,      "vmov",          scOp(OC_FADD),       0,         0,          OF_IMP)  // d, a; P_FMV imm 1 for a single
 OP(P_LI,       "li",            scOp(OC_ALU))  // d, imm: any 32-bit constant

@@ -488,8 +488,22 @@ struct Sel : ISel {
     default: return cc;
     }
   }
+  // LtC: the flags of a - b by sub.l of the low and subx.l of the high words
+  // (cmp sets no X)
+  RIVR_NOINLINE u8 wideCmp(Inst* c) {
+    Inst* bl = c->args[1];
+    u32 lo = newV(), hi = newV(), rbl = isC(bl) ? 0u : reg(bl), rbh = dr(c->args[3]);
+    copyTo(lo, c->args[0]);
+    copyTo(hi, c->args[2]);
+    MInst& s = isC(bl) ? put2i(SUBIX, lo, bl->imm) : put2(SUB, lo, rbl);
+    s.flags |= MF_VOL;
+    put2(SUBX, hi, rbh).flags |= MF_VOL;
+    return c->imm ? (c->sign ? CGE : CCC) : (c->sign ? CLT : CCS);
+  }
   // the flags of a - b for compare c; the condition that holds for c
   RIVR_NOINLINE u8 cmp(Inst* c) {
+    if (c->op == ::Op::LtC)
+      return wideCmp(c);
     Inst *a = c->args[0], *b = c->args[1];
     u8 cc = cond(c->op);
     if (isC(a) && !isC(b)) {
@@ -560,7 +574,7 @@ struct Sel : ISel {
   // the mask -(a < b): scc and extb without neg
   bool hasFoldsUse() override { return true; }
   bool foldsUse(Inst* c, Inst* u) override { return u->op == ::Op::Neg && isCmp(c->op); }
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op) || c->op == ::Op::LtC; }
   RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     MInst j = mP(BCC);
@@ -965,6 +979,7 @@ struct Sel : ISel {
     case ::Op::LeS:
     case ::Op::LtU:
     case ::Op::LeU:
+    case ::Op::LtC:
       if (!folded[i->id])
         setCc(i, i, false);
       break;
