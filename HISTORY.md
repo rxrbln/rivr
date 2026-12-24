@@ -7862,6 +7862,11 @@ IA-64 runs under `$QEMU_IA64` (default `objs/qemu-ia64/build/qemu-ia64`, a
 qemu with the floating-point fixes of `tmp/qemu-ia64-fp.patch` and
 `tmp/qemu-ia64-fpneg.patch`), its high image base is
 0x6000000000000000 (region 3; executables load in region 2 by default).
+Two tests fail under it for the emulator's reasons: it raises the fault of
+a speculative load (`ld4.s`, `ldfs.sa` at an unmapped address) that the
+processor defers (`c-invariant_loads`, a loop of no iterations over a null
+pointer), and it fills `struct statfs` with 32-bit type and block size
+(`stdfsproc`), where the kernel's (asm-generic, 64-bit words) has 64.
 Alpha runs under qemu-alpha as the EV56 (`QEMU_CPU=ev56`, the ext mode as
 the EV67); its obj mode needs GNU ld and gcc for Alpha (`$ALPHA_LD`,
 `$ALPHA_CC`, default `alpha-linux-gnu-ld` and `-gcc`) and is skipped
