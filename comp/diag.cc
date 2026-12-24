@@ -31,6 +31,9 @@ const WarnInfo warnInfo[W_COUNT] = {
     {"incompatible-pointer-types", true},
     {"discarded-qualifiers", true},
     {"excess-initializers", true},
+    {"pointer-integer-compare", true},
+    {"compare-distinct-pointer-types", true},
+    {"return-mismatch", true},
 };
 
 struct State {

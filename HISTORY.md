@@ -8110,6 +8110,16 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
     6,864 / 11,330 / 15,842 / 3,189 / 3,184 Mpx/s (1.06–3.09x `-O3`, all 8 ahead),
     NN16 1,523 / 1,521 / 879 / 85 / 81 (1.07–3.39x `-O3`, all 5 ahead).
 
+### The C front end's language features
+
+- Comparisons that other compilers only warn of (C11 6.5.8 and 6.5.9 make
+  them constraint violations; C++ keeps its error): a pointer with an
+  integer, which is converted to the pointer's type
+  (`-Wpointer-integer-compare`), and distinct pointer types
+  (`-Wcompare-distinct-pointer-types`, also `int*` with `unsigned*`).
+  `return;` in a function with a result warns (`-Wreturn-mismatch`) and
+  returns zero.
+
 ## Building and testing
 
 ```

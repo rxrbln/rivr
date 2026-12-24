@@ -28,7 +28,7 @@ _Static_assert(__builtin_offsetof(struct R, p.y) == 4, "");
 int d1 = &tab[7] - &tab[2];
 long d2 = (char*)&g.z - (char*)&g;
 char* mid = &"hello"[2];
-int cmp = &tab[1] < &tab[3], eq = &tab[1] == &tab[1], ne = &tab[0] != &buf[0], nz = &g != 0, nz2 = !&g;
+int cmp = &tab[1] < &tab[3], eq = &tab[1] == &tab[1], ne = (void*)&tab[0] != &buf[0], nz = &g != 0, nz2 = !&g;
 int* sel = &tab[0] ? &tab[3] : 0;
 int* sel2 = 0 ? 0 : &tab[2];
 int log = &g && 1, log2 = "abc" || 0;

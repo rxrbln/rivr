@@ -2579,6 +2579,7 @@ struct CParser : ConstHooks {
   }
   bool compatible(Type* x, Type* y) const;
   void checkPointers(Type* t, Type* f, const char* what, const Loc& l);
+  void comparePointers(Expr*& a, Expr*& b, const Loc& l);
   void modifiable(Expr* l) {
     if (!isLval(l) || l->ty->kind == Type::Array)
       cError(l->loc, "not a modifiable lvalue");

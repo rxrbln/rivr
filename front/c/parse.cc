@@ -2518,6 +2518,22 @@ void CParser::checkPointers(Type* t, Type* f, const char* what, const Loc& l) {
     warnAt(W_DISCARDED_QUALIFIERS, l, "%s: %s from a pointer to %s data", what, tn(t), fe->isConst() && !te->isConst() ? "const" : "volatile");
 }
 
+// 6.5.8, 6.5.9: comparisons other compilers only warn of, one with an integer as a pointer's
+void CParser::comparePointers(Expr*& a, Expr*& b, const Loc& l) {
+  if (isNullConst(a) || isNullConst(b))
+    return;
+  if (isPtr(a->ty) && isPtr(b->ty)) {
+    Type *x = a->ty->kind == Type::Ptr ? a->ty->elem : a->ty, *y = b->ty->kind == Type::Ptr ? b->ty->elem : b->ty;
+    Type *p = x->plain(), *q = y->plain();
+    if (p->kind != Type::Void && q->kind != Type::Void && (!compatible(x, y) || (p->kind == Type::Int && p->sign != q->sign)))
+      warnAt(W_DISTINCT_POINTERS, l, "comparison of the distinct pointer types %s and %s", tn(a->ty), tn(b->ty));
+  } else if (isInt(a->ty) || isInt(b->ty)) {
+    warnAt(W_POINTER_COMPARE, l, "comparison between pointer and integer");
+    Expr*& n = isPtr(a->ty) ? b : a;
+    n = cast(n, isPtr(a->ty) ? a->ty : b->ty);
+  }
+}
+
 Expr* CParser::convertRep(Expr* e, Type* t, const char* what) {
   e = cxxChosen(e, t);
   if (cxx && t->plain()->kind == Type::Struct && e->ty->plain()->kind == Type::Array)
@@ -2657,6 +2673,8 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
   bool rel = op == T_EQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE;
   if (isPtr(a->ty) || isPtr(b->ty)) {
     if (rel) {
+      if (!cxx)
+        comparePointers(a, b, l);
       if (!isPtr(a->ty) || (isPtr(b->ty) && isNullConst(a)))
         a = convert(a, b->ty, "comparison");
       else if (!isPtr(b->ty) || isNullConst(b))
@@ -6350,6 +6368,8 @@ void CParser::statement(Vec<Stmt*>& out) {
         }
       }
     } else if (fn->ret->kind != Type::Void) {
+      if (!cxx)
+        warnAt(W_RETURN_MISMATCH, l, "'return' without a value in a function that returns %s", tn(fn->ret));
       s->e = zero(fn->ret, l);
     }
     if (!local)
