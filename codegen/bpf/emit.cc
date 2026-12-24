@@ -8,105 +8,14 @@
 namespace bpf {
 
 static constexpr char names[] =
-    "add64\0"
-    "add64i\0"
-    "sub64\0"
-    "sub64i\0"
-    "mul64\0"
-    "mul64i\0"
-    "div64\0"
-    "div64i\0"
-    "sdiv64\0"
-    "sdiv64i\0"
-    "mod64\0"
-    "mod64i\0"
-    "smod64\0"
-    "smod64i\0"
-    "or64\0"
-    "or64i\0"
-    "and64\0"
-    "and64i\0"
-    "xor64\0"
-    "xor64i\0"
-    "lsh64\0"
-    "lsh64i\0"
-    "rsh64\0"
-    "rsh64i\0"
-    "arsh64\0"
-    "arsh64i\0"
-    "neg64\0"
-    "mov32\0"
-    "mov32i\0"
-    "add32\0"
-    "add32i\0"
-    "sub32\0"
-    "sub32i\0"
-    "mul32\0"
-    "mul32i\0"
-    "div32\0"
-    "div32i\0"
-    "sdiv32\0"
-    "sdiv32i\0"
-    "mod32\0"
-    "mod32i\0"
-    "smod32\0"
-    "smod32i\0"
-    "or32\0"
-    "or32i\0"
-    "and32\0"
-    "and32i\0"
-    "xor32\0"
-    "xor32i\0"
-    "lsh32\0"
-    "lsh32i\0"
-    "rsh32\0"
-    "rsh32i\0"
-    "arsh32\0"
-    "arsh32i\0"
-    "neg32\0"
-    "movsx\0"
-    "bswap\0"
-    "mov64i\0"
-    "lddw\0"
-    "la\0"
-    "laf\0"
-    "laslot\0"
-    "ldxb\0"
-    "ldxh\0"
-    "ldxw\0"
-    "ldxdw\0"
-    "ldxsb\0"
-    "ldxsh\0"
-    "ldxsw\0"
-    "stxb\0"
-    "stxh\0"
-    "stxw\0"
-    "stxdw\0"
-    "stb\0"
-    "sth\0"
-    "stw\0"
-    "stdw\0"
-    "jcc\0"
-    "jcci\0"
-    "setcc\0"
-    "setcci\0"
-    "select\0"
-    "selectcc\0"
-    "selectcci\0"
-    "call_helper\0"
-    "atomic32\0"
-    "atomic64\0"
-    "atomic_cmpxchg32\0"
-    "atomic_cmpxchg64\0"
-    "mov\0"
-    "ja\0"
-    "call\0"
-    "callx\0"
-    "tail\0"
-    "exit\0"
-    "entry\0"
-    "fence\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/bpf/ops.def"
+    ;
+
+static constexpr OpRow<u8> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {0, 0, 0, __VA_ARGS__},
+#include "codegen/bpf/ops.def"
+};
 
 BPF::BPF(bool be) {
   stackAlign = 8;
@@ -134,11 +43,8 @@ BPF::BPF(bool be) {
   initRegs(RC_INT, order, countof(order), 0, R8, R9, 3);
   setRange(ri.callerSaved, R0, R5);
   setRange(ri.calleeSaved, R6, R9);
-  static_assert(OP_COUNT <= 512, "bpfImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits bpfImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
-      CALL_HELPER, ATOMIC_CMPXCHG32, ATOMIC_CMPXCHG64};
-  impOpBits = bpfImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 bool BPF::enableExt(ExtQuery q) {
