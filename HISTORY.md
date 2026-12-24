@@ -563,17 +563,21 @@ Working end to end on all targets:
   without such a set keep the first fit (`ppc`, i386 and AArch64: the same
   code), and so do x86's vectors, whose order instruction selection
   chooses (`zmm16` up first with AVX-512, which need no `vzeroupper`; else
-  `xmm6`, `xmm7`, `xmm0` to `xmm5`, then `xmm8` up). `.text` of the C programs' objects, x86-64 `-O2 -fno-pie`: SQLite
-  -1.45%, Lua -0.82%, bzip2 -3.01%, zstd -0.80%, PCRE2 -1.24%; executed
-  instructions less padding `nop`s (qemu) -0.03%, -0.13%, -0.07% (bunzip2
-  -1.17%), +0.12% (`zstd -d` -0.02%), +0.02%. Without the check for copy
-  partners SQLite runs 0.24% more. `r8` to `r15` are in 22% of the
-  instructions of a static SQLite instead of 30%. On RISC-V the set
-  replaces a second register order for C: text of Lua, bzip2 and PCRE2 -0.2% (rv64), rv32
-  CoreMark -0.8% instructions, LINPACK +0.08%. Compiling `sqlite3.c`
-  takes 0.6% more instructions. In-order x86-64 models (`--cpu atom`)
-  spread over the short set first, as RISC-V's: text -1.3% (SQLite); not
-  measured on hardware (`tests/opt/shortregs.rv`).
+  `xmm6`, `xmm7`, `xmm0` to `xmm5`, then `xmm8` up). `.text` of the C
+  programs' objects, x86-64 `-O2 -fno-pie`: SQLite -1.45%, Lua -0.82%,
+  bzip2 -2.59%, zstd -0.72%, PCRE2 -1.31%. Executed instructions less
+  padding `nop`s (qemu) are the same in sum, with differences either way
+  from copies that two-address forms need or not: SQLite -0.03%, Lua
+  -0.13%, bzip2 -0.07%, `zstd -d` -0.02%, PCRE2 0, but bunzip2 +0.63% and
+  `zstd -3` +0.20% (another workload +0.49%); one step earlier in the
+  history bunzip2 had 1.17% less. Without the check for copy partners
+  SQLite runs 0.24% more. `r8` to `r15` are in 22% of the instructions of
+  a static SQLite instead of 30%. On RISC-V the set replaces a second
+  register order for C: text of Lua, bzip2 and PCRE2 -0.2% (rv64), rv32
+  CoreMark -0.8% instructions, LINPACK +0.08%. Compiling `sqlite3.c` takes
+  0.6% more instructions. In-order x86-64 models (`--cpu atom`) spread
+  over the short set first, as RISC-V's: text -1.3% (SQLite); not measured
+  on hardware (`tests/opt/shortregs.rv`).
 - One cache for the machine code's analyses (`Analyses` in `codegen/cfg.h`,
   a member of `MFunc`): predecessors, the dominator tree with its reverse
   postorder and intervals, natural loops, block frequencies and the vregs'
