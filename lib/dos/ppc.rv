@@ -1,0 +1,41 @@
+// rivr - what the C library of a hosted compiler has in machine code on
+// PowerPC: setjmp.h's functions and the instruction cache's
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub fn i32 _setjmp(*u32 r) {
+    // stw r1, 0(r3); mflr r0; stw r0, 4(r3); mfcr r0; stw r0, 8(r3); stmw r14, 12(r3);
+    // stfd f14, 88(r3) to f31
+    asm volatile(0x90230000 as u32, 0x7c0802a6 as u32, 0x90030004 as u32, 0x7c000026 as u32,
+        0x90030008 as u32, 0xbdc3000c as u32, 0xd9c30058 as u32, 0xd9e30060 as u32,
+        0xda030068 as u32, 0xda230070 as u32, 0xda430078 as u32, 0xda630080 as u32,
+        0xda830088 as u32, 0xdaa30090 as u32, 0xdac30098 as u32, 0xdae300a0 as u32,
+        0xdb0300a8 as u32, 0xdb2300b0 as u32, 0xdb4300b8 as u32, 0xdb6300c0 as u32,
+        0xdb8300c8 as u32, 0xdba300d0 as u32, 0xdbc300d8 as u32,
+        0xdbe300e0 as u32 : : "r3"(r) : "memory");
+    0
+}
+
+pub fn longjmp(*u32 r, i32 v) {
+    // the reverse; mr r3, r4; blr
+    asm volatile(0xc9c30058 as u32, 0xc9e30060 as u32, 0xca030068 as u32, 0xca230070 as u32,
+        0xca430078 as u32, 0xca630080 as u32, 0xca830088 as u32, 0xcaa30090 as u32,
+        0xcac30098 as u32, 0xcae300a0 as u32, 0xcb0300a8 as u32, 0xcb2300b0 as u32,
+        0xcb4300b8 as u32, 0xcb6300c0 as u32, 0xcb8300c8 as u32, 0xcba300d0 as u32,
+        0xcbc300d8 as u32, 0xcbe300e0 as u32, 0xb9c3000c as u32, 0x80030008 as u32,
+        0x7c0ff120 as u32, 0x80030004 as u32, 0x7c0803a6 as u32, 0x80230000 as u32,
+        0x7c832378 as u32, 0x4e800020 as u32 : : "r3"(r), "r4"(if (v == 0) 1 else v) : "memory");
+}
+
+// cache lines of 32 bytes at least
+pub fn sys_icache_invalidate(*u8 p, usize n) {
+    usize from = p as usize & ~31, to = p as usize + n;
+    // dcbst 0, r3; then sync
+    for (usize a = from; a < to; a += 32)
+        asm volatile(0x7c00186c as u32 : : "r3"(a) : "memory");
+    asm volatile(0x7c0004ac as u32 : : : "memory");
+    // icbi 0, r3; then sync; isync
+    for (usize a = from; a < to; a += 32)
+        asm volatile(0x7c001fac as u32 : : "r3"(a) : "memory");
+    asm volatile(0x7c0004ac as u32, 0x4c00012c as u32 : : : "memory");
+}

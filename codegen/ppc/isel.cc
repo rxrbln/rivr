@@ -936,7 +936,45 @@ struct Sel : ISel {
     }
   }
 
+  // Mac OS X: a call of the imported function by Darwin's convention (Mac OS
+  // X ABI Function Call Guide, 32-bit PowerPC): each argument has its place in
+  // a list from r1 + 24 on, whose first eight words are r3-r10 and always have
+  // their memory; floats go in f1-f13 and leave their words' registers out
+  RIVR_NOINLINE void importCall(Inst* i) {
+    CallSig g;
+    u32 words = 0, floats = 0;
+    for (Inst* a : i->args) {
+      ArgLoc l;
+      l.fp = isFloatTy(a->ty);
+      l.stack = l.fp ? floats >= ARG_FPRS : words >= ARG_GPRS;
+      l.reg = l.fp ? floats++ : words;
+      l.off = 24 + words * 4;
+      words += a->ty == IT_F64 ? 2 : 1;
+      g.locs.push(l);
+    }
+    Vec<u32> av;
+    for (Inst* a : i->args)
+      av.push(abiReg(a));
+    mf.outArgs = std::max(mf.outArgs, 16 + std::max(words, (u32)ARG_GPRS) * 4);
+    for (u32 k = 0; k < av.n; k++)
+      if (g.locs[k].stack)
+        abiStoreArg(g.locs[k], av[k], i->args[k]->ty, false);
+    u32 to = newV();
+    putSym(P_LAI, to, (u32)i->imm);
+    MInst c = mP(P_CALLR);
+    c.aux = abiMoveArgs(i, 0, av, g.locs, false);
+    abiCallInd(c, to);
+    put(c);
+    mf.hasCalls = true;
+    if (hasRealUser(i))
+      putI(P_MV, v(i), R3);
+  }
+
   RIVR_NOINLINE void syscall(Inst* i) {
+    if (T.libCalls) {
+      importCall(i);
+      return;
+    }
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));

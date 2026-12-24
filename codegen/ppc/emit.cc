@@ -58,7 +58,7 @@ static const RelocRow relocRows[] = {
     {REL_TOC_HA_DS, 4, 64, 0xfffc, 2, 0, 0, RR_HALF},
 };
 
-PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
+PPC::PPC(bool be, bool word32, bool krnl, bool macos) : w32(word32), krnl(krnl) {
   setRelocs(relocRows);
   stackOps = true;
   frameEdges = true;
@@ -102,6 +102,16 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   cc = w32 ? CC_PPC32 : CC_ELFV2;
   longDouble = RF_IBM;
   baseAddr = (!w32 && krnl) ? 0x1000000000ULL : 0x10000000ULL;
+  if (macos) {
+    // the kernel's calls are a runtime function's (lib/sys/ppc-macos.rv)
+    name = "ppc-macos";
+    macho = true;
+    symPrefix = "_";
+    syscallFn = "__rv_syscall";
+    libCalls = true;
+    argsFn = "__rv_libraries";
+    pageSize = 4096;
+  }
   // the 64-bit baseline (POWER4 level) scheduled for the 970, 32-bit for the 7400 (README.md, CPU models)
   schedModel = w32 ? "7400" : "970";
   addRange(RC_INT, 3, 10, true, true, 1);
@@ -342,6 +352,7 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     break;
   case P_LA:
   case P_LAF:
+  case P_LAI:
   case P_LAB: s.slots = 2; break;
   case BC:
   case SC:
@@ -1045,6 +1056,11 @@ struct PpcEmitter : Emitter {
       b32(dform(15, d, d, 0));
       b32(dform(14, d, d, 0));
       break;
+    case P_LAI:
+      reloc(REL_ADDR_HA_LO, RS_IMPORT, m.sym);
+      b32(dform(15, d, 0, 0));
+      b32(dform(32, d, d, 0));  // lwz
+      break;
     case P_J: b32(18u << 26 | ((u32)(dest(m) - here) & 0x3fffffc)); break;
     case P_LAB: {
       if (!w32) {
@@ -1163,10 +1179,29 @@ void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     return;
   }
   // argc the word at r1, argv above it
+  const bool lib = macho && o.imports.n;
+  if (lib) {
+    // first the libraries (lib/sys/ppc-macos.rv), from the words of MachoImports and the stack
+    o.relocs.push(Reloc{o.text.n + 12, REL_ADDR_HA_LO, RS_IMPORT, o.imports.n, 0});
+    o.relocs.push(Reloc{o.text.n + 24, REL_REL24, RS_FUNC, startFn(o), 0});
+    const u32 words[] = {
+        xform(R1, 14, R1, 444),  // mr r14, r1
+        rlwinm(R1, R1, 0, 0, 27),
+        dform(37, R1, R1, -16),  // stwu r1, -16(r1)
+        dform(15, R3, 0, 0),
+        dform(14, R3, R3, 0),
+        dform(14, R3 + 1, 14, 0),
+        18u << 26 | 1,
+        dform(14, R1, 14, 0),
+    };
+    putWords(o.text, words, bigEndian);
+  }
   if (args) {
     putN(o.text, dform(w32 ? 32 : 58, R3, R1, 0), 4, bigEndian);     // lwz/ld r3, 0(r1)
     putN(o.text, dform(14, R3 + 1, R1, w32 ? 4 : 8), 4, bigEndian);  // addi r4, r1, 4/8
   }
+  if (macho)
+    putN(o.text, rlwinm(R1, R1, 0, 0, 27), 4, bigEndian);  // clrrwi r1, r1, 4
   // a frame for main to save its LR in
   if (w32)
     putN(o.text, dform(37, R1, R1, -16), 4, bigEndian);  // stwu r1, -16(r1)
@@ -1235,3 +1270,4 @@ Target* targetPPC64Krnl() { return new ppc::PPC(true, false, true); }
 Target* targetPPC64LEKrnl() { return new ppc::PPC(false, false, true); }
 Target* targetPPC32() { return new ppc::PPC(true, true, false); }
 Target* targetPPC32Krnl() { return new ppc::PPC(true, true, true); }
+Target* targetPPC32MacOS() { return new ppc::PPC(true, true, false, true); }

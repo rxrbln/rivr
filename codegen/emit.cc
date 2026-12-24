@@ -1490,6 +1490,7 @@ static const auto& targetRegistry() {
       {"ppc64le-krnl", "ppc", targetPPC64LEKrnl},
       {"ppc", "ppc", targetPPC32},
       {"ppc-krnl", "ppc", targetPPC32Krnl},
+      {"ppc-macos", "ppc", targetPPC32MacOS},
 #else
       {"ppc64", "ppc", nullptr},
       {"ppc64be", "ppc", nullptr},
@@ -1497,6 +1498,7 @@ static const auto& targetRegistry() {
       {"ppc64le-krnl", "ppc", nullptr},
       {"ppc", "ppc", nullptr},
       {"ppc-krnl", "ppc", nullptr},
+      {"ppc-macos", "ppc", nullptr},
 #endif
 #ifdef RIVR_BACKEND_IA64
       {"ia64", "ia64", targetIA64},

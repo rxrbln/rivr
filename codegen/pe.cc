@@ -574,66 +574,6 @@ RIVR_NOINLINE void putSectName(Vec<u8>& img, Vec<u8>& strs, std::string_view nam
   padTo(img, at + NAME_BYTES);
 }
 
-// the functions' symbols as a minimal ELF64 image (gABI: header, symbol
-// and string table, their section headers), which the program's unwinder
-// reads for a backtrace's names as it reads the JIT's (lib/std/unwind.rv;
-// it takes either class, so i386 has this one too); values: where the
-// image holds the addresses (an object's relocations)
-RIVR_NOINLINE void buildSyms(Vec<u8>& out, const Obj& o, const Layout& L, Vec<u32>* values = nullptr) {
-  const u32 HEADER = 64, SECTION = 64, SYMBOL = 24, SHT_SYMTAB = 2, SHT_STRTAB = 3;
-  Vec<u8> sym, str;
-  put8(str, 0);
-  sym.resize(SYMBOL);
-  for (const ObjFunc& f : o.funcs)
-    if (f.emitted) {
-      put32(sym, str.n);
-      putZStr(str, S(f.name));
-      put8(sym, 0x12);  // STB_GLOBAL, STT_FUNC
-      put8(sym, 0);
-      put16(sym, 1);
-      if (values)
-        values->push(HEADER + sym.n);
-      put64(sym, L.textVA + f.off);
-      put64(sym, f.size);
-    }
-  u64 strOff = HEADER + sym.n, shOff = alignUp(strOff + str.n, 8);
-  put32(out, 0x464C457F);
-  put8(out, 2);  // ELFCLASS64, little endian, version 1
-  put8(out, 1);
-  put8(out, 1);
-  padTo(out, 16);
-  put16(out, 2);   // ET_EXEC
-  put16(out, 62);  // EM_X86_64
-  put32(out, 1);
-  put64(out, 0);
-  put64(out, 0);
-  put64(out, shOff);
-  put32(out, 0);
-  put16(out, HEADER);
-  put16(out, 0);
-  put16(out, 0);
-  put16(out, SECTION);
-  put16(out, 3);
-  put16(out, 2);
-  appendBytes(out, sym);
-  appendBytes(out, str);
-  padTo(out, shOff + SECTION);
-  auto section = [&](u32 type, u64 off, u64 size, u32 link, u64 ent) {
-    put32(out, 0);
-    put32(out, type);
-    put64(out, 0);
-    put64(out, 0);
-    put64(out, off);
-    put64(out, size);
-    put32(out, link);
-    put32(out, 0);
-    put64(out, 1);
-    put64(out, ent);
-  };
-  section(SHT_SYMTAB, HEADER, sym.n, 2, SYMBOL);
-  section(SHT_STRTAB, strOff, str.n, 0, 0);
-}
-
 // the export directory at rva of the DLL name: the exported functions' and
 // data's addresses, their names in ascending order (the loader searches
 // them) with each one's index, ordinals from 1
@@ -856,7 +796,7 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   if (w64)
     buildUnwind(xdata, pdata, o, 0, 0, &chains);
   if (o.ehSyms >= 0)
-    buildSyms(esyms, o, L0, &values);
+    buildSyms(esyms, o, T, L0, &values);
   // each DLL's import library once; a program's stack as an executable's
   for (u32 k = 0; k < o.imports.n; k++) {
     std::string_view dll = S(o.imports[k]);
@@ -1247,7 +1187,7 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   // a program with a frame table: its word of the symbols' image
   u64 esymVA = alignUp(L.iatVA + idata.n, page);
   if (o.ehSyms >= 0) {
-    buildSyms(esyms, o, L, &values);
+    buildSyms(esyms, o, T, L, &values);
     setN(&o.relro[(u32)o.ehSyms], esymVA, w, false);
     sites.push((u32)(L.relroVA - base + o.ehSyms));
     for (u32 v : values)

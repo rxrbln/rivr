@@ -1,0 +1,749 @@
+// rivr - Mac OS X 10.4 (Darwin 8) on 32-bit PowerPC: the library's system
+// calls as functions over the kernel's BSD calls (bsd/kern/syscalls.master
+// and bsd/sys of Apple's xnu-792). Numbers and structures as Linux has them
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import generic;
+
+const isize ENOENT = 2;
+const isize EINVAL = 22;
+const isize ENOTTY = 25;
+const isize ERANGE = 34;
+const isize PAGE = 4096;
+const isize PATH_MAX = 1024;
+
+// Darwin's numbers
+const isize D_EXIT = 1, D_FORK = 2, D_READ = 3, D_WRITE = 4, D_OPEN = 5, D_CLOSE = 6, D_WAIT4 = 7,
+    D_LINK = 9, D_UNLINK = 10, D_CHDIR = 12, D_MKNOD = 14, D_CHMOD = 15, D_CHOWN = 16,
+    D_GETPID = 20, D_RECVFROM = 29, D_ACCEPT = 30, D_GETSOCKNAME = 32, D_SYNC = 36, D_KILL = 37,
+    D_PIPE = 42, D_SIGACTION = 46, D_IOCTL = 54, D_SYMLINK = 57, D_READLINK = 58, D_EXECVE = 59,
+    D_UMASK = 60, D_CHROOT = 61, D_MUNMAP = 73, D_MPROTECT = 74, D_DUP2 = 90, D_FCNTL = 92,
+    D_SELECT = 93, D_FSYNC = 95, D_SETPRIORITY = 96, D_SOCKET = 97, D_CONNECT = 98, D_BIND = 104,
+    D_SETSOCKOPT = 105, D_LISTEN = 106, D_GETTIMEOFDAY = 116, D_RENAME = 128, D_SENDTO = 133,
+    D_SHUTDOWN = 134, D_MKDIR = 136, D_RMDIR = 137, D_UTIMES = 138, D_SETSID = 147, D_STATFS = 157,
+    D_SIGRETURN = 184, D_STAT = 188, D_FSTAT = 189, D_LSTAT = 190, D_GETDIRENTRIES = 196,
+    D_MMAP = 197, D_LSEEK = 199, D_TRUNCATE = 200, D_FTRUNCATE = 201, D_SYSCTL = 202, D_POLL = 230;
+
+// a call's number and arguments, after it its two results
+struct Call {
+    isize nr;
+    [8]isize a;
+}
+
+fn trap(*Call c) {
+    // lwz r0, 0(r3); lwz r4..r10, 8..32(r3); stwu r3, -16(r1); lwz r3, 4(r3);
+    // sc; neg r3, r3 (left out where the call succeeds); lwz r5, 0(r1);
+    // addi r1, r1, 16; stw r3, 4(r5); stw r4, 8(r5); mr r3, r5
+    asm volatile(0x80030000 as u32, 0x80830008 as u32, 0x80a3000c as u32, 0x80c30010 as u32,
+        0x80e30014 as u32, 0x81030018 as u32, 0x8123001c as u32, 0x81430020 as u32,
+        0x9461fff0 as u32, 0x80630004 as u32, 0x44000002 as u32, 0x7c6300d0 as u32,
+        0x80a10000 as u32, 0x38210010 as u32, 0x90650004 as u32, 0x90850008 as u32,
+        0x7ca32b78 as u32 : : "r3"(c) : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+        "cc", "memory");
+}
+
+// an error number as Linux has it
+fn isize errno(isize e) {
+    if (e == 11)
+        return 35;
+    if (e == 35)
+        return 11;
+    if (e == 36 || e == 37)
+        return 151 - e;
+    if (e >= 38 && e <= 61)
+        return e + 50;
+    if (e == 64 || e == 65)
+        return e + 48;
+    switch e {
+    case 62:
+        return 40;
+    case 63:
+        return 36;
+    case 66:
+        return 39;
+    case 77:
+        return 37;
+    case 78:
+        return 38;
+    case 69:
+        return 122;
+    case 70:
+        return 116;
+    case 84:
+        return 75;
+    case 89:
+        return 125;
+    case 92:
+        return 84;
+    }
+    e
+}
+
+fn bool failed(isize r) return r < 0 && r > -PAGE;
+
+fn isize done(*Call c) {
+    trap(c);
+    isize r = c.a[0];
+    if (failed(r)) -errno(-r) else r
+}
+
+fn isize call(isize nr, isize a = 0, isize b = 0, isize c = 0, isize d = 0, isize e = 0,
+        isize f = 0) {
+    Call k = { .nr = nr, .a = [a, b, c, d, e, f, 0, 0] };
+    done(&k)
+}
+
+// the signals whose numbers differ, by Linux's
+const [32]u8 SIGNALS = [0, 1, 2, 3, 4, 5, 6, 10, 8, 9, 30, 11, 31, 13, 14, 15, 0, 20, 19, 17, 18,
+    21, 22, 16, 24, 25, 26, 27, 28, 23, 0, 12];
+
+fn isize signal(isize s) return if (s > 0 && s < 32) SIGNALS[s] as isize else s;
+
+fn isize linux_signal(isize s) {
+    for (isize i = 1; i < 32; i += 1)
+        if (SIGNALS[i] as isize == s)
+            return i;
+    s
+}
+
+fn isize open(isize path, isize flags, isize mode) {
+    isize f = flags & 3;
+    if ((flags & O_CREAT as isize) != 0)
+        f |= 0x200;
+    if ((flags & O_EXCL as isize) != 0)
+        f |= 0x800;
+    if ((flags & O_NOCTTY as isize) != 0)
+        f |= 0x20000;
+    if ((flags & O_TRUNC as isize) != 0)
+        f |= 0x400;
+    if ((flags & O_APPEND as isize) != 0)
+        f |= 8;
+    if ((flags & O_NONBLOCK as isize) != 0)
+        f |= 4;
+    if own(path) {
+        [PATH_MAX]u8 self;
+        isize e = program(&self[0], PATH_MAX);
+        return if (e < 0) e else open(&self[0] as usize as isize, flags, mode);
+    }
+    inherit(call(D_OPEN, path, f, mode), flags)
+}
+
+// a new descriptor: FD_CLOEXEC for O_CLOEXEC
+fn isize inherit(isize fd, isize flags) {
+    if (fd >= 0 && (flags & 0x80000) != 0)
+        call(D_FCNTL, fd, 2, 1);
+    fd
+}
+
+// and O_NONBLOCK, which SOCK_NONBLOCK is as well
+fn isize fresh(isize fd, isize flags) {
+    if (fd >= 0 && (flags & O_NONBLOCK as isize) != 0)
+        call(D_FCNTL, fd, 4, 4);
+    inherit(fd, flags)
+}
+
+// whether a path is Linux's name of the program's own file
+fn bool own(isize path) {
+    *u8 p = path as usize as *u8, s = "/proc/self/exe";
+    isize i = 0;
+    while (s[i] != 0 && p[i] == s[i])
+        i += 1;
+    s[i] == 0 && p[i] == 0
+}
+
+fn isize sysctl(i32 a, i32 b, i32 c, *u8 out, isize n) {
+    [3]i32 mib = [a, b, c];
+    isize len = n;
+    isize e = call(D_SYSCTL, &mib[0] as usize as isize, if (c != 0) 3 else 2, out as usize as isize,
+        &len as usize as isize);
+    if (e < 0) e else len
+}
+
+const isize ARG_MAX = 0x40000;
+
+// kern.procargs2 in memory from map(ARG_MAX) and its length: the
+// arguments' count, the program's path, zeros, the arguments, the environment
+fn *u8, isize arguments() {
+    *u8 b = map(ARG_MAX) as usize as *u8;
+    return b, sysctl(1, 49, call(D_GETPID) as i32, b, ARG_MAX);
+}
+
+fn isize program(*u8 out, isize n) {
+    *u8 b, isize e = arguments();
+    isize i = 0;
+    if e > 4 {
+        while i < n - 1 && b[4 + i] != 0 {
+            out[i] = b[4 + i];
+            i += 1;
+        }
+        out[i] = 0;
+    }
+    call(D_MUNMAP, b as usize as isize, ARG_MAX);
+    if (e < 0) e else i
+}
+
+// argc, argv and the environment as a program finds them on its stack
+pub fn *isize __rv_args() {
+    *u8 b, isize n = arguments();
+    // each string takes a byte at least
+    *isize v = map((n + 4) * sizeof(isize) as isize) as usize as *isize;
+    isize argc = if (n > 4) *(b as *isize) else 0, i = 4, k = 1;
+    while (i < n && b[i] != 0)
+        i += 1;
+    while (i < n && b[i] == 0)
+        i += 1;
+    v[0] = argc;
+    while i < n && (k <= argc || b[i] != 0) {
+        v[k] = &b[i] as usize as isize;
+        k += 1;
+        while (b[i] != 0)
+            i += 1;
+        i += 1;
+        if k == argc + 1 {
+            v[k] = 0;
+            k += 1;
+        }
+    }
+    v[k] = 0;
+    v
+}
+
+fn isize readlink(isize path, isize out, isize n) {
+    if (!own(path))
+        return call(D_READLINK, path, out, n);
+    [PATH_MAX]u8 self;
+    isize k = program(&self[0], PATH_MAX);
+    for (isize i = 0; i < k && i < n; i += 1)
+        (out as usize as *u8)[i] = self[i];
+    if (k < n) k else n
+}
+
+// offsets are of 64 bits, in two registers
+fn isize seek(isize fd, isize at, isize how) {
+    Call c = { .nr = D_LSEEK, .a = [fd, at >> 31, at, how, 0, 0, 0, 0] };
+    isize r = done(&c);
+    if (r < 0) r else c.a[1]
+}
+
+fn isize map(isize n) return map_at(0, n, 3, 0x1002, -1, 0);
+
+fn isize map_at(isize a, isize n, isize prot, isize flags, isize fd, isize page) {
+    Call c = { .nr = D_MMAP, .a = [a, n, prot, flags, fd, (page as usize >> 20) as isize,
+        page << 12, 0] };
+    done(&c)
+}
+
+fn isize fork() {
+    Call c = { .nr = D_FORK };
+    isize r = done(&c);
+    if (r >= 0 && c.a[1] != 0) 0 else r
+}
+
+fn isize pipe(*i32 fds, isize flags) {
+    Call c = { .nr = D_PIPE };
+    isize r = done(&c);
+    if (r < 0)
+        return r;
+    fds[0] = fresh(r, flags) as i32;
+    fds[1] = fresh(c.a[1], flags) as i32;
+    0
+}
+
+fn isize wait(isize pid, *i32 status, isize opts, isize usage) {
+    isize r = call(D_WAIT4, pid, status as usize as isize, opts, usage);
+    if r > 0 && status != null {
+        i32 s = *status;
+        if ((s & 0xff) == 0x7f)
+            s = (linux_signal((s >> 8 & 0xff) as isize) << 8 | 0x7f) as i32;
+        else if ((s & 0x7f) != 0)
+            s = (linux_signal((s & 0x7f) as isize) | (s & 0x80) as isize) as i32;
+        *status = s;
+    }
+    r
+}
+
+// what the kernel starts for a signal: the handler, then sigreturn
+fn deliver(fn (i64) handler, isize style, isize sig, isize info, isize context) {
+    handler(linux_signal(sig) as i64);
+    call(D_SIGRETURN, context, style);
+}
+
+// sigaction's flags, Linux's and Darwin's (the handler gets the number only, on the stack in use)
+const [5]usize LINUX_SA = [SA_RESTART as usize, 0x80000000, 1, 0x40000000, 2];
+const [5]usize DARWIN_SA = [2, 4, 8, 0x10, 0x20];
+
+// Linux's handler, flags, restorer, mask; the kernel's handler, trampoline, mask, flags
+fn isize sigaction(isize sig, *usize act, *usize old) {
+    [4]usize n, o;
+    if act != null {
+        n[0] = act[0];
+        n[1] = deliver as usize;
+        n[2] = 0;
+        n[3] = 0;
+        for (isize i = 1; i < 32; i += 1)
+            if ((act[3] >> (i - 1) as usize & 1) != 0 && signal(i) != 0)
+                n[2] |= 1 as usize << (signal(i) - 1) as usize;
+        for (isize i = 0; i < countof(LINUX_SA); i += 1)
+            if ((act[1] & LINUX_SA[i]) != 0)
+                n[3] |= DARWIN_SA[i];
+    }
+    isize r = call(D_SIGACTION, signal(sig), if (act != null) &n[0] as usize as isize else 0,
+        if (old != null) &o[0] as usize as isize else 0);
+    if r >= 0 && old != null {
+        for (isize i = 0; i < 8; i += 1)
+            old[i] = 0;
+        old[0] = o[0];
+        for (isize i = 1; i < 32; i += 1)
+            if (signal(i) != 0 && (o[1] >> (signal(i) - 1) as usize & 1) != 0)
+                old[3] |= 1 as usize << (i - 1) as usize;
+        for (isize i = 0; i < countof(LINUX_SA); i += 1)
+            if ((o[2] & DARWIN_SA[i]) != 0)
+                old[1] |= LINUX_SA[i];
+    }
+    r
+}
+
+// Darwin's struct stat, 32-bit inodes
+struct Stat {
+    u32 dev, ino;
+    u16 mode, nlink;
+    u32 uid, gid, rdev;
+    i32 atime, atime_ns, mtime, mtime_ns, ctime, ctime_ns;
+    i64 size, blocks;
+    u32 blksize, flags, gen;
+    i32 spare;
+    [2]i64 spares;
+}
+
+// the words of a program that calls functions of shared libraries: what
+// libSystem.dylib looks up in it, dyld's two entries, two variables of
+// libSystem.dylib (writeMachoPpc in codegen/macho.cc)
+struct Libraries {
+    isize argc;
+    *isize argv, env;
+    *u8 name;
+    usize bind, lookup;
+    *usize mach_init, thread_init;
+}
+
+// calls f(a, b), which stores in its caller's frame as Darwin's convention has it
+fn foreign(usize f, usize a = 0, usize b = 0) {
+    // mflr r0; stwu r1, -80(r1); stw r0, 60(r1); stmw r29, 64(r1); mr r29, r3;
+    // mr r30, r4; mr r31, r5; mtctr r3; mr r3, r4; mr r4, r5; bctrl;
+    // mr r3, r29; mr r4, r30; mr r5, r31; lmw r29, 64(r1); lwz r0, 60(r1);
+    // addi r1, r1, 80; mtlr r0
+    asm volatile(0x7c0802a6 as u32, 0x9421ffb0 as u32, 0x9001003c as u32, 0xbfa10040 as u32,
+        0x7c7d1b78 as u32, 0x7c9e2378 as u32, 0x7cbf2b78 as u32, 0x7c6903a6 as u32,
+        0x7c832378 as u32, 0x7ca42b78 as u32, 0x4e800421 as u32, 0x7fa3eb78 as u32,
+        0x7fc4f378 as u32, 0x7fe5fb78 as u32, 0xbba10040 as u32, 0x8001003c as u32,
+        0x38210050 as u32, 0x7c0803a6 as u32 : : "r3"(f), "r4"(a), "r5"(b) : "r6", "r7", "r8", "r9",
+        "r10", "r11", "r12", "cc", "memory");
+}
+
+// before main: Mac OS X 10.4 leaves the setup of libSystem.dylib and the
+// libraries' own initial calls to the program
+pub fn __rv_libraries(*Libraries l, *isize stack) {
+    l.argc = stack[0];
+    l.argv = &stack[1];
+    l.env = &stack[l.argc + 2];
+    *u8 p = stack[1] as usize as *u8;
+    l.name = p;
+    for (isize i = 0; p[i] != 0; i += 1)
+        if (p[i] == '/')
+            l.name = &p[i + 1];
+    if (*l.mach_init != 0)
+        foreign(*l.mach_init);
+    if (*l.thread_init != 0)
+        foreign(*l.thread_init);
+    usize f = 0;
+    foreign(l.lookup, "__dyld_make_delayed_module_initializer_calls" as usize, &f as usize);
+    if (f != 0)
+        foreign(f);
+}
+
+struct PollFd {
+    i32 fd;
+    i16 events, revents;
+}
+
+// Linux's struct statx, as far as it is filled
+struct Statx {
+    u32 mask, blksize;
+    u64 attributes;
+    u32 nlink, uid, gid;
+    u16 mode, pad;
+    u64 ino, size, blocks, attributes_mask;
+    i64 atime;
+    u32 atime_ns, pad1;
+    i64 btime;
+    u32 btime_ns, pad2;
+    i64 ctime;
+    u32 ctime_ns, pad3;
+    i64 mtime;
+    u32 mtime_ns, pad4;
+    u32 rdev_major, rdev_minor, dev_major, dev_minor;
+    [14]u64 rest;
+}
+
+fn isize stat(isize fd, isize path, isize flags, *Statx x) {
+    Stat s = {};
+    isize at = &s as usize as isize, e = 0;
+    // AT_EMPTY_PATH
+    if ((flags & 0x1000) != 0 && *(path as usize as *u8) == 0)
+        e = call(D_FSTAT, fd, at);
+    else
+        e = call(if ((flags & AT_SYMLINK_NOFOLLOW as isize) != 0) D_LSTAT else D_STAT, path, at);
+    if (e < 0)
+        return e;
+    *x = { .mask = 0x7ff, .blksize = s.blksize, .nlink = s.nlink as u32, .uid = s.uid, .gid = s.gid,
+        .mode = s.mode, .ino = s.ino as u64, .size = s.size as u64, .blocks = s.blocks as u64,
+        .atime = s.atime as i64, .atime_ns = s.atime_ns as u32, .ctime = s.ctime as i64,
+        .ctime_ns = s.ctime_ns as u32, .mtime = s.mtime as i64, .mtime_ns = s.mtime_ns as u32,
+        .rdev_major = s.rdev >> 24, .rdev_minor = s.rdev & 0xffffff, .dev_major = s.dev >> 24,
+        .dev_minor = s.dev & 0xffffff };
+    0
+}
+
+// struct statfs with 32-bit fields: otype, oflags, bsize, iosize, blocks, ...
+fn isize statfs(isize path, *[7]usize out) {
+    [96]u32 b;
+    isize e = call(D_STATFS, path, &b[0] as usize as isize);
+    if (e < 0)
+        return e;
+    (*out)[0] = (b[11] & 0xffff) as usize;
+    (*out)[1] = b[1] as usize;
+    for (isize i = 2; i < 7; i += 1)
+        (*out)[i] = b[i + 1] as usize;
+    0
+}
+
+// Linux's getdents64 from Darwin's entries (ino, reclen, type, namlen, name),
+// each at least half as large
+fn isize entries(isize fd, *u8 out, isize n) {
+    [4096]u8 b;
+    isize base = 0, o = 0;
+    while o == 0 {
+        isize r = call(D_GETDIRENTRIES, fd, &b[0] as usize as isize,
+            if (n / 2 < 4096) n / 2 else 4096, &base as usize as isize);
+        if (r <= 0)
+            return r;
+        for (isize i = 0; i < r;) {
+            *u8 d = &b[i], e = &out[o];
+            u32 ino = *(d as *u32);
+            isize len = d[7] as isize, size = (len + 27) & -8;
+            i += *(&d[4] as *u16) as isize;
+            if (ino == 0)
+                continue;
+            *(e as *u64) = ino as u64;
+            *(&e[8] as *u64) = 0;
+            *(&e[16] as *u16) = size as u16;
+            e[18] = d[6];
+            for (isize k = 0; k < len; k += 1)
+                e[19 + k] = d[8 + k];
+            e[19 + len] = 0;
+            o += size;
+        }
+    }
+    o
+}
+
+struct Timespec {
+    isize sec, nsec;
+}
+
+fn u64 timebase() {
+    u32 hi = 0, lo = 0;
+    // mftbu r3; mftb r4; mftbu r5; cmpw r3, r5; bne -16
+    asm volatile(0x7c6d42e6 as u32, 0x7c8c42e6 as u32, 0x7cad42e6 as u32, 0x7c032800 as u32,
+        0x4082fff0 as u32 : "r3"(hi), "r4"(lo) : : "r5", "cc");
+    hi as u64 << 32 | lo as u64
+}
+
+u32 frequency;  // of the time base
+
+fn isize clock(isize clk, *Timespec ts) {
+    if clk != 0 {
+        // hw.tbfrequency
+        if frequency == 0 {
+            isize e = sysctl(6, 23, 0, &frequency as *u8, 4);
+            if (e < 0)
+                return e;
+        }
+        u64 t = timebase(), f = frequency as u64;
+        ts.sec = (t / f) as isize;
+        ts.nsec = (t % f * 1000000000 / f) as isize;
+        return 0;
+    }
+    // in registers, not through its pointer
+    [2]isize tv = [0, 0];
+    Call c = { .nr = D_GETTIMEOFDAY, .a = [&tv[0] as usize as isize, 0, 0, 0, 0, 0, 0, 0] };
+    isize r = done(&c);
+    if (r < 0)
+        return r;
+    ts.sec = if (tv[0] != 0) tv[0] else r;
+    ts.nsec = (if (tv[0] != 0) tv[1] else c.a[1]) * 1000;
+    0
+}
+
+fn isize sleep(*Timespec ts) {
+    [2]isize tv = [ts.sec, (ts.nsec + 999) / 1000];
+    if tv[1] >= 1000000 {
+        tv[0] += 1;
+        tv[1] = 0;
+    }
+    call(D_SELECT, 0, 0, 0, 0, &tv[0] as usize as isize)
+}
+
+// Darwin counts events, not descriptors, and calls a pipe at its end readable
+fn isize poll(*PollFd fds, isize n, *Timespec ts) {
+    isize r = call(D_POLL, fds as usize as isize, n,
+        if (ts == null) -1 else ts.sec * 1000 + (ts.nsec + 999999) / 1000000);
+    if (r <= 0)
+        return r;
+    r = 0;
+    for (isize i = 0; i < n; i += 1) {
+        *PollFd f = &fds[i];
+        if (f.fd < 0)
+            f.revents = 0;
+        i32 left = 0;
+        Stat s = {};
+        if ((f.revents & 0x11) == 0x11 && call(D_FSTAT, f.fd as isize, &s as usize as isize) >= 0 &&
+                (s.mode & 0xf000) == 0x1000 && call(D_IOCTL, f.fd as isize, 0x4004667f,
+                &left as usize as isize) >= 0 && left == 0)
+            f.revents &= ~1;
+        r += (f.revents != 0) as isize;
+    }
+    r
+}
+
+// F_GETPATH of the directory
+fn isize getcwd(*u8 out, isize n) {
+    [PATH_MAX]u8 b;
+    isize fd = call(D_OPEN, "." as usize as isize);
+    if (fd < 0)
+        return fd;
+    isize e = call(D_FCNTL, fd, 50, &b[0] as usize as isize), i = 0;
+    call(D_CLOSE, fd);
+    if (e < 0)
+        return e;
+    while b[i] != 0 {
+        if (i == n - 1)
+            return -ERANGE;
+        out[i] = b[i];
+        i += 1;
+    }
+    out[i] = 0;
+    i + 1
+}
+
+// UTIME_NOW as the time, UTIME_OMIT as the file's
+fn isize utimes(isize path, *Timespec ts) {
+    if (ts == null)
+        return call(D_UTIMES, path);
+    Timespec now;
+    clock(0, &now);
+    Stat s = {};
+    if ts[0].nsec == 0x3ffffffe || ts[1].nsec == 0x3ffffffe {
+        isize e = call(D_STAT, path, &s as usize as isize);
+        if (e < 0)
+            return e;
+    }
+    [2]Timespec was = [{ s.atime as isize, s.atime_ns as isize },
+        { s.mtime as isize, s.mtime_ns as isize }];
+    [4]isize tv;
+    for (isize i = 0; i < 2; i += 1) {
+        *Timespec t = if (ts[i].nsec == 0x3fffffff) &now else if (ts[i].nsec ==
+            0x3ffffffe) &was[i] else &ts[i];
+        tv[2 * i] = t.sec;
+        tv[2 * i + 1] = t.nsec / 1000;
+    }
+    call(D_UTIMES, path, &tv[0] as usize as isize)
+}
+
+// Linux's six names of 65 bytes: kern.ostype, hostname, osrelease, version, hw.machine
+fn isize uname(*u8 out) {
+    for (isize i = 0; i < 390; i += 1)
+        out[i] = 0;
+    sysctl(1, 1, 0, out, 64);
+    sysctl(1, 10, 0, &out[65], 64);
+    sysctl(1, 2, 0, &out[130], 64);
+    sysctl(1, 4, 0, &out[195], 64);
+    sysctl(6, 1, 0, &out[260], 64);
+    0
+}
+
+// F_GETFL and F_SETFL: O_APPEND and O_NONBLOCK
+fn isize control(isize fd, isize cmd, isize arg) {
+    if cmd == 3 {
+        isize r = call(D_FCNTL, fd, 3);
+        return if (r < 0) r else (r & 3) | (if ((r & 8) != 0) O_APPEND as isize else 0) |
+            (if ((r & 4) != 0) O_NONBLOCK as isize else 0);
+    }
+    if (cmd == 4)
+        arg = (if ((arg & O_APPEND as isize) != 0) 8 else 0) |
+            (if ((arg & O_NONBLOCK as isize) != 0) 4 else 0);
+    call(D_FCNTL, fd, cmd, arg)
+}
+
+// TCGETS: whether fd is a terminal; TIOCGWINSZ
+fn isize ioctl(isize fd, isize what, isize arg) {
+    if what == 0x5401 {
+        [11]u32 t;
+        isize e = call(D_IOCTL, fd, 0x402c7413, &t[0] as usize as isize);
+        for (isize i = 0; i < 36 && e >= 0; i += 1)
+            (arg as usize as *u8)[i] = 0;
+        return e;
+    }
+    if (what == 0x5413) call(D_IOCTL, fd, 0x40087468, arg) else -ENOTTY
+}
+
+fn isize socket(isize family, isize kind, isize protocol) {
+    isize fd = fresh(call(D_SOCKET, family, kind & 15, protocol), kind);
+    i32 one = 1;
+    // SO_NOSIGPIPE, for MSG_NOSIGNAL
+    if (fd >= 0)
+        call(D_SETSOCKOPT, fd, 0xffff, 0x1022, &one as usize as isize, 4);
+    fd
+}
+
+fn isize option(isize fd, isize level, isize what, isize p, isize n) {
+    if level == SOL_SOCKET as isize {
+        level = 0xffff;
+        if (what == SO_REUSEADDR as isize)
+            what = 4;
+        else if (what == SO_BROADCAST as isize)
+            what = 0x20;
+        else
+            return -EINVAL;
+    }
+    call(D_SETSOCKOPT, fd, level, what, p, n)
+}
+
+// MSG_DONTWAIT; without MSG_NOSIGNAL
+fn isize message(isize flags) return (flags & 0xf) | (if ((flags & 0x40) != 0) 0x80 else 0);
+
+// an address the kernel wrote, without its length in the first byte
+fn isize address(isize r, isize at) {
+    if (r >= 0 && at != 0)
+        *(at as usize as *u8) = 0;
+    r
+}
+
+// the library's system calls. Inlined (not at -O0), a call's number selects its function
+pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
+    if (nr == NR_WRITE as isize)
+        return call(D_WRITE, a, b, c);
+    if (nr == NR_READ as isize)
+        return call(D_READ, a, b, c);
+    if (nr == NR_EXIT as isize)
+        return call(D_EXIT, a);
+    if (nr == NR_OPENAT as isize)
+        return open(b, c, d);
+    if (nr == NR_CLOSE as isize)
+        return call(D_CLOSE, a);
+    if (nr == NR_LSEEK as isize)
+        return seek(a, b, c);
+    if (nr == NR_MMAP as isize)
+        return map_at(a, b, c, (d & 0x1f) | (if ((d & MAP_ANONYMOUS as isize) != 0) 0x1000 else 0),
+            e, f);
+    if (nr == NR_MUNMAP as isize)
+        return call(D_MUNMAP, a, b);
+    if (nr == NR_MPROTECT as isize)
+        return call(D_MPROTECT, a, b, c);
+    if (nr == NR_CLOCK_GETTIME as isize)
+        return clock(a, b as usize as *Timespec);
+    if (nr == NR_NANOSLEEP as isize)
+        return sleep(a as usize as *Timespec);
+    if (nr == NR_PPOLL as isize)
+        return poll(a as usize as *PollFd, b, c as usize as *Timespec);
+    if (nr == NR_STATX as isize)
+        return stat(a, b, c, e as usize as *Statx);
+    if (nr == NR_STATFS as isize)
+        return statfs(a, b as usize as *[7]usize);
+    if (nr == NR_GETDENTS64 as isize)
+        return entries(a, b as usize as *u8, c);
+    if (nr == NR_UNLINKAT as isize)
+        return call(if (c == 0) D_UNLINK else D_RMDIR, b);
+    if (nr == NR_MKDIRAT as isize)
+        return call(D_MKDIR, b, c);
+    if (nr == NR_RENAMEAT2 as isize)
+        return call(D_RENAME, b, d);
+    if (nr == NR_LINKAT as isize)
+        return call(D_LINK, b, d);
+    if (nr == NR_SYMLINKAT as isize)
+        return call(D_SYMLINK, a, c);
+    if (nr == NR_READLINKAT as isize)
+        return readlink(b, c, d);
+    if (nr == NR_FCHMODAT as isize)
+        return call(D_CHMOD, b, c);
+    if (nr == NR_FCHOWNAT as isize)
+        return if ((e & AT_SYMLINK_NOFOLLOW as isize) != 0) -38 else call(D_CHOWN, b, c, d);
+    if (nr == NR_MKNODAT as isize)
+        return call(D_MKNOD, b, c, d);
+    if (nr == NR_UTIMENSAT as isize)
+        return utimes(b, c as usize as *Timespec);
+    if (nr == NR_CHDIR as isize)
+        return call(D_CHDIR, a);
+    if (nr == NR_CHROOT as isize)
+        return call(D_CHROOT, a);
+    if (nr == NR_GETCWD as isize)
+        return getcwd(a as usize as *u8, b);
+    if (nr == NR_TRUNCATE as isize)
+        return call(D_TRUNCATE, a, b >> 31, b);
+    if (nr == NR_FTRUNCATE as isize)
+        return call(D_FTRUNCATE, a, b >> 31, b);
+    if (nr == NR_FSYNC as isize)
+        return call(D_FSYNC, a);
+    if (nr == NR_DUP3 as isize)
+        return if (a == b) -22 else inherit(call(D_DUP2, a, b), c);
+    if (nr == NR_PIPE2 as isize)
+        return pipe(a as usize as *i32, b);
+    if (nr == NR_FCNTL as isize)
+        return control(a, b, c);
+    if (nr == NR_IOCTL as isize)
+        return ioctl(a, b, c);
+    if (nr == NR_CLONE as isize)
+        return fork();
+    if (nr == NR_EXECVE as isize)
+        return call(D_EXECVE, a, b, c);
+    if (nr == NR_WAIT4 as isize)
+        return wait(a, b as usize as *i32, c, d);
+    if (nr == NR_GETPID as isize)
+        return call(D_GETPID);
+    if (nr == 157)
+        return call(D_SETSID);
+    if (nr == NR_KILL as isize)
+        return call(D_KILL, a, signal(b), 1);
+    if (nr == NR_RT_SIGACTION as isize)
+        return sigaction(a, b as usize as *usize, c as usize as *usize);
+    if (nr == NR_UMASK as isize)
+        return call(D_UMASK, a);
+    if (nr == NR_SYNC as isize)
+        return call(D_SYNC);
+    if (nr == NR_SETPRIORITY as isize)
+        return call(D_SETPRIORITY, a, b, c);
+    if (nr == NR_UNAME as isize)
+        return uname(a as usize as *u8);
+    if (nr == NR_SOCKET as isize)
+        return socket(a, b, c);
+    if (nr == NR_BIND as isize)
+        return call(D_BIND, a, b, c);
+    if (nr == NR_CONNECT as isize)
+        return call(D_CONNECT, a, b, c);
+    if (nr == NR_LISTEN as isize)
+        return call(D_LISTEN, a, b);
+    if (nr == NR_ACCEPT4 as isize)
+        return address(fresh(call(D_ACCEPT, a, b, c), d), b);
+    if (nr == NR_SHUTDOWN as isize)
+        return call(D_SHUTDOWN, a, b);
+    if (nr == NR_SENDTO as isize)
+        return call(D_SENDTO, a, b, c, message(d), e, f);
+    if (nr == NR_RECVFROM as isize)
+        return address(call(D_RECVFROM, a, b, c, message(d), e, f), e);
+    if (nr == NR_GETSOCKNAME as isize)
+        return address(call(D_GETSOCKNAME, a, b, c), b);
+    if (nr == NR_SETSOCKOPT as isize)
+        return option(a, b, c, d, e);
+    -38
+}

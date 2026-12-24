@@ -1,0 +1,24 @@
+# Read by /etc/rc before the services of a Mac OS X that runs test programs
+# (tests/ppc-macos/batch.sh): a tar on the second disk, from its first
+# sector, is unpacked and its run.sh started; what it leaves in out/ goes
+# back as a tar at 256 MB. Then a restart, which ends qemu -no-reboot
+# Copyright (C) 2026 René Rebe <rene@exactco.de>
+# SPDX-License-Identifier: GPL-2.0-only
+for D in /dev/rdisk0 /dev/rdisk1 none; do
+	/bin/dd if=$D bs=512 count=1 2> /dev/null | /usr/bin/grep -q ustar && break
+done
+if [ $D != none ]; then
+	/sbin/mount -uw /
+	/sbin/ifconfig lo0 127.0.0.1 up
+	export HOME=/var/root USER=root
+	rm -rf /var/t
+	mkdir -p /var/t/out
+	cd /var/t
+	/usr/bin/tar xf $D
+	sh ./run.sh > out/log 2>&1
+	/usr/bin/tar cf /var/o.tar out
+	/bin/dd if=/var/o.tar of=$D bs=1m seek=256 conv=sync 2> /dev/null
+	sync
+	/sbin/reboot -q
+	sleep 60
+fi

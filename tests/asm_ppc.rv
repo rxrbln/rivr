@@ -1,4 +1,4 @@
-// only: ppc ppc64 ppc64be
+// only: ppc ppc64 ppc64be ppc-macos
 // modes: soft
 
 fn isize asm_add(isize a, isize b) {

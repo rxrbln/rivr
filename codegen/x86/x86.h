@@ -300,7 +300,6 @@ struct X86 : Target {
   bool machineOption(std::string_view name) override;
   void emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args);
   // PE start code: the runtime function of main's arguments, the import of ExitProcess
-  u32 peArgsFn(const Obj& o);
   u32 peExit(Obj& o);
   void finishText(Obj& o) override;
   u32 pcThunk(Obj& o, u32 r);

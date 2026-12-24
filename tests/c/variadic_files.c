@@ -1,4 +1,4 @@
-// only: x86-64 x32 arm64 i386 ppc m68k rv64 rv32 ppc64 ppc64be arm mips mipsel mips64 mips64el sparc sparc64 alpha x86-64-windows i386-windows i386-dos
+// only: x86-64 x32 arm64 i386 ppc m68k rv64 rv32 ppc64 ppc64be arm mips mipsel mips64 mips64el sparc sparc64 alpha x86-64-windows i386-windows i386-dos ppc-macos
 // with: tests/c/variadic_def.c
 /* functions with '...' called in one file and defined in a later one */
 #include "rt.h"

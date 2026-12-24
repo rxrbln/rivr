@@ -156,8 +156,8 @@ struct Target : TargetCost, ObjTarget {
   bool softDouble = false;                  // f64 alone
   // freestanding targets: system calls are calls of this runtime function
   const char* syscallFn = nullptr;
-  // pe: the runtime function the start code calls for main's arguments, the
-  // address of argc with argv's words after it
+  // the runtime function the start code calls: pe: for main's arguments, the
+  // address of argc with argv's words after it; ppc-macos: to set up shared libraries
   const char* argsFn = nullptr;
   // the program's own setup of thread-local storage (preludeTls): the statement that sets
   // the thread pointer tp (null: none), mmap's number, the bytes from tp to the image (-1: tp ends it)
@@ -280,6 +280,7 @@ struct Target : TargetCost, ObjTarget {
   // _start: main called (args: with argc and argv from the initial process
   // stack or registers, in its first two argument registers), exit with its result
   virtual void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) = 0;
+  u32 startFn(const Obj& o) const;  // the function argsFn names
   // after all functions: code their calls need (i386's PC thunks), as
   // functions beyond the module's
   virtual void finishText(Obj& o) {}
@@ -359,6 +360,7 @@ Target* targetPPC64Krnl();
 Target* targetPPC64LEKrnl();
 Target* targetPPC32();
 Target* targetPPC32Krnl();
+Target* targetPPC32MacOS();
 Target* targetIA64();
 Target* targetIA64Krnl();
 Target* targetARM32();

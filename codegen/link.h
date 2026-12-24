@@ -91,6 +91,12 @@ struct ElfDynOpts {
 // a linked ELF image: executable with its _start stub, or a symbol file of
 // JIT code at its run time addresses
 void buildElf(Vec<u8>& img, Obj& o, ObjTarget& T, const Layout& L, bool debug);
+// the functions' symbols as a minimal ELF64 image (gABI: header, symbol
+// and string table, their section headers), which the unwinder of a program
+// in another format reads for a backtrace's names as it reads the JIT's
+// (lib/std/unwind.rv; it takes either class, so 32-bit targets have this one
+// too); values: where the image holds the addresses (an object's relocations)
+void buildSyms(Vec<u8>& out, const Obj& o, const ObjTarget& T, const Layout& L, Vec<u32>* values = nullptr);
 bool writeElfExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug);
 // the start of a DOS executable (ObjTarget::dos): the loader of the ELF image after it
 void dosStub(Vec<u8>& out);

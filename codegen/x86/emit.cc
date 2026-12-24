@@ -3290,15 +3290,6 @@ void X86::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
-u32 X86::peArgsFn(const Obj& o) {
-  u32 fn = 0;
-  while (fn < o.ir->funcs.n && S(o.ir->funcs[fn]->name) != std::string_view(argsFn))
-    fn++;
-  if (fn == o.ir->funcs.n)
-    fatal("main's arguments need the runtime function '%s' on this target", argsFn);
-  return fn;
-}
-
 // what an object's name of a stdcall function needs
 void X86::importArgs(Obj& o, u32 k, i32 bytes) {
   while (o.importArgs.n <= k)
@@ -3330,7 +3321,7 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     c.put({0x48, 0x83, 0xEC, 0x28});  // sub rsp, 40
     o.startCfi.push(CfiEvent{o.text.n, CFI_DEF, 0, 48});
     if (args) {
-      c.call(peArgsFn(o));
+      c.call(startFn(o));
       c.put({0x8B, 0x08});              // mov ecx, [rax]
       c.put({0x48, 0x8D, 0x50, 0x08});  // lea rdx, [rax+8]
     }

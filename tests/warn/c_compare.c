@@ -1,4 +1,5 @@
 // flags: -c
+// not-on: ppc-macos
 // warning: comparison between pointer and integer
 // warning: comparison between pointer and integer
 // warning: comparison between pointer and integer

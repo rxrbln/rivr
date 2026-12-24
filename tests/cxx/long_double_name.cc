@@ -1,7 +1,7 @@
 // long double in names: g where the ABI had one of 64 bits before, else e
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: x86-64 arm64 rv64 mips64 sparc64 ppc ppc64 ppc64be alpha sparc
+// only: x86-64 arm64 rv64 mips64 sparc64 ppc ppc64 ppc64be alpha sparc ppc-macos
 #include "tests/c/rt.h"
 
 int half(long double x) { return (int)(x / 2); }

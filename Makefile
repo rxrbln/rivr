@@ -77,6 +77,13 @@ $(BUILD)/rivr9x.exe $(BUILD)/rivrxp.exe: $(BUILD)/rivr $(WIN_SRC) $(wildcard lib
 		-DRIVR_NO_DLOPEN -Dthread_local= -DRIVR_BACKEND_X86 '-DRIVR_HOST_TARGET="i386-windows"' \
 		'-DRIVR_HOST_OS_VERSION="$(OS_VERSION)"' -o $@ $(WIN_SRC)
 
+# and for Mac OS X on PowerPC
+MACPPC_SRC := $(filter comp/% front/% codegen/ppc/%,$(SRC)) $(sort $(wildcard codegen/*.cc)) \
+              lib/dos/libc.cc lib/dos/ppc.rv lib/math.rv lib/sys/ppc-macos.rv
+$(BUILD)/rivr-ppc-macos: $(BUILD)/rivr $(MACPPC_SRC) $(wildcard lib/dos/* lib/dos/*/*)
+	$(BUILD)/rivr --target ppc-macos -O2 -w -std=c++17 -I . -I comp -I lib/dos -DRIVR_NO_DLOPEN \
+		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_PPC '-DRIVR_HOST_TARGET="ppc-macos"' -o $@ $(MACPPC_SRC)
+
 $(BUILD)/%.o: %.cc $(BUILD)/.compile
 	@mkdir -p $(dir $@)
 	$(CXX) $(RIVR_CXXFLAGS) -MMD -MP -c -o $@ $<

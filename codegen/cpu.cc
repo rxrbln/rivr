@@ -1153,8 +1153,8 @@ static const CpuModel models[] = {
     {"x86-64-v2", "x86-64 x32 x86-64-macos x86-64-krnl x86-64-windows", "sse4.2", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
     {"x86-64-v3", "x86-64 x32 x86-64-macos x86-64-krnl x86-64-windows", "avx2,f16c,bmi,bmi2,lzcnt,movbe,pclmul,erms", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
     {"x86-64-v4", "x86-64 x32 x86-64-macos x86-64-krnl x86-64-windows", "avx512,bmi,bmi2,lzcnt,movbe,pclmul,erms,fsrm", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
-    {"603", "ppc ppc-krnl", "", false, 2, 0, false, g2, 0, 0, 0, false, false, 0},
-    {"7400", "ppc ppc-krnl", "altivec", false, 2, 0, false, g4, 0, 0, 0, false, false, 0},
+    {"603", "ppc ppc-krnl ppc-macos", "", false, 2, 0, false, g2, 0, 0, 0, false, false, 0},
+    {"7400", "ppc ppc-krnl ppc-macos", "altivec", false, 2, 0, false, g4, 0, 0, 0, false, false, 0},
     // POWER4 and 970 fetch aligned 8-word blocks (970FX User's Manual 1.7, 6.1 and
     // 6.2; SG24-7041 2.3.2); out of order from dispatch groups of four and a
     // branch, slots 1 and 2 feeding the second FX, LS and FP queue, a flush

@@ -2699,7 +2699,7 @@ struct Lower {
       // a system call named by a string calls that imported function
       // (IRModule::imports, its index in imm)
       bool imp = e->args[0]->k == EK::Str;
-      if (imp && !M.pe)
+      if (imp && !M.libCalls)
         errorAt(e->loc, "system calls by name need a target that imports them");
       if (imp && !strchr(S(e->args[0]->sym), '!'))
         errorAt(e->loc, "an imported function is named \"dll!function\"");

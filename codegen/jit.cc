@@ -20,7 +20,7 @@
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
 #include <dlfcn.h>
 #endif
-#if defined(__APPLE__) && defined(__aarch64__)
+#if defined(__APPLE__) && !defined(__x86_64__)
 #include <libkern/OSCacheControl.h>
 #endif
 #if !defined(_WIN32) && !defined(RIVR_NO_THREADS)
@@ -178,7 +178,7 @@ static void flushCode(u8* p, u64 n) {
   for (u64 k = 0; k < n; k += 32)
     __asm__ volatile("fc.i %0" ::"r"(p + k) : "memory");
   __asm__ volatile(";;\n\tsync.i\n\t;;\n\tsrlz.i\n\t;;" ::: "memory");
-#elif defined(__APPLE__) && defined(__aarch64__)
+#elif defined(__APPLE__) && !defined(__x86_64__)
   sys_icache_invalidate(p, n);
 #else
   __builtin___clear_cache((char*)p, (char*)p + n);
@@ -496,6 +496,10 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   base = (u8*)p;
   L = layoutAt(o, (u64)(uintptr_t)base, page);
   L.iatVA = (u64)(uintptr_t)base + iatOff;
+#ifndef _WIN32
+  if (o.imports.n)
+    fatal("%s: --jit cannot call functions of shared libraries on this system", S(o.imports[0]));
+#endif
   o.iatSlot.resize(o.imports.n);
   for (u32 k = 0; k < o.imports.n; k++)
     o.iatSlot[k] = (u32)sizeof(void*) * k;

@@ -1,0 +1,78 @@
+// system calls whose flags another system than Linux has otherwise: signal
+// masks and actions, descriptors not inherited, a time left as it is
+// only: ppc ppc-macos
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std.signal;
+import std.fs;
+import std.fs_common;
+
+const usize NODEFER = 0x40000000, RESETHAND = 0x80000000;
+const i64 USR1 = 10, USR2 = 12, CLOEXEC = 0x80000;
+
+isize depth, deepest, calls;
+
+fn second(i64 sig) {
+    calls += 1;
+    if (depth > deepest)
+        deepest = depth;
+}
+
+// raises USR2, which waits until this returns if it is masked
+fn first(i64 sig) {
+    calls += 1;
+    depth += 1;
+    kill(syscall(NR_GETPID), USR2);
+    depth -= 1;
+}
+
+// handler, flags, restorer, mask
+fn act(i64 sig, usize handler, usize flags, usize mask) {
+    [8]usize a = [handler, flags, 0, mask, 0, 0, 0, 0];
+    syscall(NR_RT_SIGACTION, sig, &a[0], 0, 8);
+}
+
+fn isize nested(usize flags, usize mask) {
+    deepest = 0;
+    act(USR2, second as usize, 0, 0);
+    act(USR1, first as usize, flags, mask);
+    kill(syscall(NR_GETPID), USR1);
+    deepest
+}
+
+fn i64 closes(isize fd) return syscall(NR_FCNTL, fd, 1, 0);
+
+fn isize main() {
+    printf("%d %d\n", nested(0, 0), nested(0, 1 << (USR2 - 1) as usize));
+    act(USR1, first as usize, RESETHAND | NODEFER, 1 << (USR2 - 1) as usize);
+    [8]usize o;
+    syscall(NR_RT_SIGACTION, USR1, 0, &o[0], 8);
+    printf("%d %x %d\n", (o[0] == first as usize) as i32, o[1] & NODEFER,
+        (o[3] == 1 << (USR2 - 1) as usize) as i32);
+    kill(syscall(NR_GETPID), USR1);
+    syscall(NR_RT_SIGACTION, USR1, 0, &o[0], 8);
+    printf("%d %d\n", o[0], calls);
+    [2]i32 p, q;
+    syscall(NR_PIPE2, &p[0], 0);
+    syscall(NR_PIPE2, &q[0], CLOEXEC);
+    printf("%d %d %d %d\n", closes(p[0] as isize), closes(p[1] as isize), closes(q[0] as isize),
+        closes(q[1] as isize));
+    syscall(NR_DUP3, p[0], 20, 0);
+    syscall(NR_DUP3, p[0], 21, CLOEXEC);
+    printf("%d %d %d\n", closes(20), closes(21), syscall(NR_DUP3, p[0], p[0], 0));
+    *u8 f = "sysflags.tmp";
+    syscall(NR_CLOSE, syscall(NR_OPENAT, AT_FDCWD, f, O_CREAT | O_WRONLY, 0x180));
+    [4]isize t = [1000, 0, 2000, 0];
+    syscall(NR_UTIMENSAT, AT_FDCWD, f, &t[0], 0);
+    t[0] = 3000;
+    t[2] = 4000;
+    t[3] = UTIME_OMIT as isize;
+    syscall(NR_UTIMENSAT, AT_FDCWD, f, &t[0], 0);
+    Statx s;
+    statx(f, false, &s);
+    printf("%d %d\n", s.atime_sec, s.mtime_sec);
+    syscall(NR_UNLINKAT, AT_FDCWD, f, 0);
+    0
+}

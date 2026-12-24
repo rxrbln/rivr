@@ -2098,6 +2098,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     def("__APPLE_CC__");
     if (isTarget("arm64-macos"))
       def("__arm64__"), def("__arm64");
+    if (isTarget("ppc-macos"))
+      def("__ppc__"), def("__POWERPC__");
   } else {
     for (const char* s : {"__linux__", "__linux", "__unix__", "__unix", "__ELF__", "__gnu_linux__"})
       def(s);
@@ -2321,5 +2323,5 @@ u32 cMaxAlign(const Target& T) {
 // char is unsigned in the ABIs of Arm, PowerPC and RISC-V
 bool cUnsignedChar(const Target& T) {
   std::string_view n = T.name;
-  return n == "arm" || n.substr(0, 5) == "arm64" || n.substr(0, 2) == "rv" || n.substr(0, 3) == "ppc";
+  return n == "arm" || n.substr(0, 5) == "arm64" || n.substr(0, 2) == "rv" || (n.substr(0, 3) == "ppc" && !T.macho);
 }

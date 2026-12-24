@@ -378,9 +378,9 @@ static void markGlobalLive(IRModule& M, u32 gi, Vec<u8>& liveGlob, Vec<u8>& live
 static void reachRoots(IRModule& M, bool object, bool helpers, Vec<u8>& live, Vec<u8>& liveGlob, Vec<u32>& work) {
   live.assign(M.funcs.n, 0);
   liveGlob.assign(M.globals.n, 0);
-  // the runtime function of main's arguments, where main takes them (Target::argsFn)
+  // the runtime function the start code calls (Target::argsFn)
   IRFunc* argsFn = nullptr;
-  if (M.argsFn && M.hasMain && M.funcs[M.mainIdx]->nparams)
+  if (M.argsFn && M.hasMain && (M.libCalls && !M.pe ? M.imports.n : M.funcs[M.mainIdx]->nparams))
     for (IRFunc* f : M.funcs)
       if (S(f->name) == std::string_view(M.argsFn))
         argsFn = f;
@@ -865,6 +865,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.pe = T.pe;
   M.macho = T.macho;
   M.softFloat = T.softFloat;
+  M.libCalls = T.pe || T.libCalls;
   M.trap = T.trap;
   M.trapBytes = T.trapBytes;
   M.interpose = opt.object && T.pic && !T.pe && !T.macho;
@@ -2569,7 +2570,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     loadedPath.reset();
     exitOnErrors();
     // main may be in C, which uses the pub functions
-    sema(m, T.ptrBits() / 8, T.maxAlign, !lib && !cFiles.n, T.syscallFn && !T.argsFn, &T, opt.dumpIr);
+    sema(m, T.ptrBits() / 8, T.maxAlign, !lib && !cFiles.n, T.syscallFn && !T.argsFn && !T.macho, &T, opt.dumpIr);
     exitOnErrors();
     if (cFiles.n) {
       Vec<const char*> dirs;
@@ -2617,8 +2618,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       if (s->var && s->var->mut && s->loc.line && std::string_view(srcFiles[s->loc.file].name) == "<builtin>")
         s->var->pub = s->var->weak = true;
     configureIRModule(M, T, opt, features, own);
-    // DOS: one thread
-    if (T.dos)
+    // DOS, Mach-O: one thread
+    if (T.dos || (T.macho && T.syscallFn))
       for (Stmt* s : m.globals)
         if (s->var)
           s->var->tls = false;

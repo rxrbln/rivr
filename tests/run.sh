@@ -87,7 +87,7 @@ gdb_lines() {
 high_base() {
 	case $1 in ppc|arm|sparc|m68k|hppa|i860|i386|x32|bfin) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; rv32) echo 0x90000000 ;; ia64) echo 0x6000000000000000 ;;
 	hppa64) echo 0x40000000 ;;
-	mips|mipsel|sh4|i386-win*) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
+	mips|mipsel|sh4|i386-win*|ppc-macos) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
 }
 
 # rivr built for the target (make cross) may need more: the host's 32-bit
@@ -131,6 +131,7 @@ cpu_models() {
 		i386) echo "i686/pentium2" ;;
 		ppc) echo "7400/7400" ;;
 		m68k) echo "-fpu/ -020/m68000 +040/m68040 +060/m68060" ;;
+		ppc-macos) echo "7400/" ;;
 		ppc64be) echo "970/970" ;;
 		arm64) echo "armv8.2/cortex-a76" ;;
 		arm) echo "armv7/cortex-a9" ;;
@@ -176,9 +177,9 @@ has_pic() {
 # qemu lacks; niagara4 and +cbcond are only compiled, tests/opt/cbcond.rv;
 # sparc: V8 on the MB86904, V8+ in the cpu mode and the vector variants)
 # ppc: the 7400's (qemu's e500mc, which has isel, lacks AltiVec and popcntw)
-ext_all() { case $1 in ppc) echo altivec,prefetch ;; sparc) echo v8 ;; sparc64) echo vis3,fmaf ;; *) echo all ;; esac; }
+ext_all() { case $1 in ppc|ppc-macos) echo altivec,prefetch ;; sparc) echo v8 ;; sparc64) echo vis3,fmaf ;; *) echo all ;; esac; }
 has_ext() {
-	case $1 in rv64|rv32|arm64|ppc|ppc64|ppc64be|x86-64|x32|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc|sparc64|hppa) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|rv32|arm64|ppc|ppc-macos|ppc64|ppc64be|x86-64|x32|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc|sparc64|hppa) return 0 ;; *) return 1 ;; esac
 }
 # a host that runs the ext mode's programs itself has what "all" enables
 # (x86-64: AVX-512 F, BW and DQ, whose CPUs have the rest; AArch64: SVE2 and MOPS); a host that does
@@ -247,7 +248,7 @@ obj_ld() {
 	avr|bpf|bpfel|bpfeb) ;;
 	x32) echo "ld -m elf32_x86_64" ;;
 	*-win*) [ -n "$WIN_LIBS" ] && echo winld ;;
-	i386-dos) ;;
+	i386-dos|ppc-macos) ;;
 	*) echo ld.lld ;;
 	esac
 }
@@ -270,7 +271,7 @@ obj_cc() {
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-gcc" ;;
 	hppa64) echo "${HPPA64_CROSS}gcc" ;;
 	bfin) command -v ${BFIN_SIM%% *} > /dev/null && echo "$BFIN_CC" ;;
-	*-win*|i386-dos) ;;
+	*-win*|i386-dos|ppc-macos) ;;
 	*) echo "clang --target=$(clang_target $1)" ;;
 	esac
 }
@@ -361,8 +362,8 @@ run_test() {
 	exe=$OUT/$n out=$OUT/$n
 	[ "$MODE" = obj ] && out=$exe.o
 	# "// flags-TARGET: options" only for that target (i386's -mieee), also
-	# on another system (i386-windows, i386-dos: flags-i386)
-	arch=${TARGET%-win*} arch=${arch%-dos}
+	# on another system (i386-windows,, i386-dos: flags-i386)
+	arch=${TARGET%-win*} arch=${arch%-dos} arch=${arch%-macos}
 	flags="$(sed -n 's,^// flags: *,,p' $t) $(sed -n "s,^// flags-$arch: *,,p" $t) $(target_flags $TARGET) -I ."
 	[ $arch = $TARGET ] || flags="$(sed -n "s,^// flags-$TARGET: *,,p" $t) $flags"
 	srcs="lib/sys/$TARGET.rv lib/std.rv $t"
@@ -394,7 +395,7 @@ run_test() {
 			echo "FAIL $what $n (unexpected diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; return 1
 		fi
 		# -g never changes the code
-		if { [ -z "$MODE" ] || [ "${MODE#cpu-}" != "$MODE" ]; } && [ $TARGET != i386-dos ] && command -v llvm-objcopy > /dev/null; then
+		if { [ -z "$MODE" ] || [ "${MODE#cpu-}" != "$MODE" ]; } && [ $TARGET != i386-dos ] && [ $TARGET != ppc-macos ] && command -v llvm-objcopy > /dev/null; then
 			$RIVR --target $TARGET $OPT -g $flags $srcs -o $OUT/$n.g 2> /dev/null &&
 				llvm-objcopy -O binary -j .text $out $OUT/$n.text && llvm-objcopy -O binary -j .text $OUT/$n.g $OUT/$n.g.text
 			if ! cmp -s $OUT/$n.text $OUT/$n.g.text; then echo "FAIL $what $n (-g changes the code)"; return 1; fi
@@ -430,8 +431,8 @@ run_test() {
 
 # the exit code and output of program n of test t
 check_test() {
-	t=$1 n=$2 code=$3 what="$LANE $OPT${MODE:+ $MODE}"
-	arch=${TARGET%-win*} arch=${arch%-dos}
+	t=$1 n=$2 code=$3 what="$TARGET $OPT${MODE:+ $MODE}"
+	arch=${TARGET%-win*} arch=${arch%-dos} arch=${arch%-macos}
 	want=$(sed -n 's,^// exit: *\([0-9]*\).*,\1,p' $t)
 	[ -z "$want" ] && want=0
 	if [ "$code" != "$want" ]; then
@@ -607,7 +608,7 @@ part_plain() {
 			echo "FAIL $LANE $OPT debug (dwarf)"; tail -5 $OUT/debug.verify | sed 's/^/  /'; fail=$((fail+1))
 		fi
 	fi
-	if [ -x $OUT/debug ] && [ $TARGET != i386-dos ] && command -v llvm-objcopy > /dev/null; then
+	if [ -x $OUT/debug ] && [ $TARGET != i386-dos ] && [ $TARGET != ppc-macos ] && command -v llvm-objcopy > /dev/null; then
 		$RIVR --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/debug.rv -o $OUT/nodebug
 		llvm-objcopy -O binary -j .text $OUT/debug $OUT/debug.text
 		llvm-objcopy -O binary -j .text $OUT/nodebug $OUT/nodebug.text

@@ -1,5 +1,5 @@
 // GNU C at the level of __GNUC__ 7.5, as the system's headers and programs use it
-// not-on: x86-64-windows i386-windows
+// not-on: x86-64-windows i386-windows ppc-macos
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <limits.h>

@@ -1,6 +1,6 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: rv64 arm64 alpha mips64 mips64el sparc sparc64 ppc ppc64 ppc64be
+// only: rv64 arm64 alpha mips64 mips64el sparc sparc64 ppc ppc64 ppc64be ppc-macos
 // modes: obj soft
 // long double of 128 bits: IEEE's, exactly, and PowerPC's sum of two doubles within its rounding
 #include <float.h>

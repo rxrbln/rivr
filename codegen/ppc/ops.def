@@ -311,6 +311,7 @@ OP(P_LAB,      "lab")
 OP(P_JR,       "jr")  // d = address of block sym (32-bit: bcl, uses LR) / mtctr s, bctr
 OP(P_CALLR,    "callr",      0,                    0,        0,   OF_IMP)
 OP(P_LAF,      "laf",        scOp(OC_ALU),         0,        0,   OF_INV)  // call s (ELFv2: in r12, r2 kept) / d = address of function sym
+OP(P_LAI,      "lai",        scOp(OC_LOAD))  // d = the address word of the imported function sym (ppc-macos)
 OP(MTCTR,      "mtctr",      scOp(OC_ALU, 0, 2),   EF_SPR,   0x7C0903A6)  // ctr = a, the count of a counted loop
 OP(P_TAIL,     "tail",       0,                    0,        0,   OF_IMP)  // b to function sym: a sibling call (aux as P_CALL's)
 

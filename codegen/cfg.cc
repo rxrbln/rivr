@@ -9,6 +9,15 @@
 Target::Target() = default;
 Target::~Target() = default;
 
+u32 Target::startFn(const Obj& o) const {
+  u32 fn = 0;
+  while (fn < o.ir->funcs.n && S(o.ir->funcs[fn]->name) != std::string_view(argsFn))
+    fn++;
+  if (fn == o.ir->funcs.n)
+    fatal("the start code needs the runtime function '%s' on this target", argsFn);
+  return fn;
+}
+
 template <class T>
 static inline void trimVec(Vec<T>& v, u32 maxBytes = 16384) {
   if ((size_t)v.cap * sizeof(T) > maxBytes)

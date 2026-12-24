@@ -1093,9 +1093,10 @@ struct IRModule {
   Vec<i64> tlsAt;                   // and by global a thread-local variable's offset in the block
   u32 trap = 0, trapBytes = 0;      // ObjTarget::trap
   bool pe = false, macho = false;   // Target::pe, macho
+  bool libCalls = false;            // Target::libCalls
   bool interpose = false;           // a PIC object: its exported functions may be replaced at load time
   bool dynamic = false;             // ELF, dynamically linked: addresses of imported functions are words the loader fills
-  Vec<Sym> imports;                 // pe: the functions system calls name, "dll!function"
+  Vec<Sym> imports;                 // libCalls: the functions system calls name, "dll!function"
   i32 ehFrame = -1;                 // the global of the frame table (eh_frame()), -1 none
   i32 ehTable = -1;                 // the global of the C++ exception tables that the program registers
   u32 ehPersonality = 0;            // the function they name

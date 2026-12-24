@@ -1011,7 +1011,7 @@ void CParser::specifiers(Spec& sp) {
       if (sp.tls)
         cError(loc(), "duplicate '_Thread_local'");
       std::string_view tn_ = T.name;
-      bool hasTls = T.dos || (!T.pe && (T.jit || tn_ == "x86-64" || tn_ == "x32" || tn_ == "arm64" || tn_ == "rv64" || tn_ == "rv32"));
+      bool hasTls = T.dos || (T.macho && T.syscallFn) || (!T.pe && (T.jit || tn_ == "x86-64" || tn_ == "x32" || tn_ == "arm64" || tn_ == "rv64" || tn_ == "rv32"));
       if (!hasTls)
         cError(loc(), "'_Thread_local' is not supported on target '%s'", T.name);
       sp.tls = true;
@@ -3809,7 +3809,7 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
     ts.push(types.tcount);
     return;
   }
-  if (!vaD || T.macho)
+  if (!vaD || (T.macho && !T.syscallFn))
     cError(l, "calls of functions with '...' are not supported on %s yet", T.name);
   if (!vaD->words)
     return;

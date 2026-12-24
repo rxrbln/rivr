@@ -1,6 +1,6 @@
 // rivr - the C library functions the compiler calls, over the runtime's
 // system calls (__rv_syscall): for a rivr compiled by rivr on a system
-// without a C library of its own (i386-dos), or not by it (i386-windows from 95 on)
+// without a C library of its own (i386-dos), or not by it (i386-windows from 95 on, ppc-macos)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <errno.h>
@@ -273,6 +273,7 @@ char* getenv(const char* name) {
   return nullptr;
 }
 
+#ifdef __i386__
 int _setjmp(unsigned* r, ...) {
   va_list ap;
   __asm__ volatile("movl %%ebx, (%0)\n\tmovl %%esi, 4(%0)\n\tmovl %%edi, 8(%0)\n\tmovl %%ebp, 12(%0)" : : "a"(r) : "memory");
@@ -290,6 +291,7 @@ void longjmp(unsigned* r, int v) {
   for (;;) {
   }
 }
+#endif
 
 // --- files ---
 

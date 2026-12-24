@@ -1,4 +1,5 @@
 // flags: -c
+// not-on: ppc-macos
 // warning: argument: *i8 from the incompatible *i32
 // warning: initializer: *i32 from a pointer to const data
 // warning: initializer: **const i32 from the incompatible **i32

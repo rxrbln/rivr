@@ -549,6 +549,54 @@ void buildElf(Vec<u8>& out, Obj& o, ObjTarget& T, const Layout& L, bool debug) {
   e.finish(out, ET_EXEC, o.startSize ? L.textVA + o.startOff : 0, segs);
 }
 
+void buildSyms(Vec<u8>& out, const Obj& o, const ObjTarget& T, const Layout& L, Vec<u32>* values) {
+  const u32 HEADER = 64, SECTION = 64, SYMBOL = 24;
+  Out sym{Vec<u8>(), T.bigEndian, true}, h{Vec<u8>(), T.bigEndian, true};
+  Vec<u8> str;
+  str.push(0);
+  sym.b.resize(SYMBOL);
+  for (const ObjFunc& f : o.funcs)
+    if (f.emitted) {
+      sym.u32_(str.n);
+      putZStr(str, S(f.name));
+      sym.u8_(STB_GLOBAL << 4 | STT_FUNC);
+      sym.u8_(0);
+      sym.u16_(1);
+      if (values)
+        values->push(HEADER + sym.b.n);
+      sym.word(L.textVA + f.off);
+      sym.word(f.size);
+    }
+  u64 strOff = HEADER + sym.b.n, shOff = alignUp(strOff + str.n, 8);
+  for (u8 c : {0x7f, (int)'E', (int)'L', (int)'F', 2, T.bigEndian ? 2 : 1, 1})
+    h.u8_(c);
+  padTo(h.b, 16);
+  h.u16_(ET_EXEC);
+  h.u16_(T.elfMachine);
+  h.u32_(1);
+  for (u64 v : {(u64)0, (u64)0, shOff})
+    h.word(v);
+  h.u32_(0);
+  for (u32 v : {HEADER, 0u, 0u, SECTION, 3u, 2u})
+    h.u16_(v);
+  appendBytes(h.b, sym.b);
+  appendBytes(h.b, str);
+  padTo(h.b, shOff + SECTION);
+  auto section = [&](u32 type, u64 off, u64 size, u32 link, u64 ent) {
+    h.u32_(0);
+    h.u32_(type);
+    for (u64 v : {(u64)0, (u64)0, off, size})
+      h.word(v);
+    h.u32_(link);
+    h.u32_(0);
+    h.word(1);
+    h.word(ent);
+  };
+  section(SHT_SYMTAB, HEADER, sym.b.n, 2, SYMBOL);
+  section(SHT_STRTAB, strOff, str.n, 0, 0);
+  out = std::move(h.b);
+}
+
 // Unlinked code and data at address 0 with RELA relocations (REL ones where
 // the target keeps the addends in the fields, written into the bytes as
 // link() writes values; text fields of 4 bytes). Objects with

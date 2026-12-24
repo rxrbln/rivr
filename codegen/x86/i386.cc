@@ -253,7 +253,7 @@ void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     // the runtime (Target::argsFn), the result to ExitProcess
     c.put({0x83, 0xE4, 0xF0, 0xDB, 0xE3});  // and esp, -16; fninit
     if (args) {
-      c.call(peArgsFn(o));
+      c.call(startFn(o));
       if (dos)
         c.put({0x89, 0xC4});                        // mov esp, eax: the stack below them
       c.put({0x8D, 0x50, 0x04, 0x52, 0x52, 0x52});  // lea edx, [eax+4]; push edx, 3 times

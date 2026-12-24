@@ -166,7 +166,8 @@ struct Obj {
   Vec<DataReloc> dataRelocs;
   Vec<ObjFunc> funcs;
   // PE: the imported functions (IRModule::imports and the start code's),
-  // the offset of each one's word in the import address table
+  // the offset of each one's word in the import address table (ppc-macos:
+  // after them that of the words libSystem.dylib looks up, programWords)
   Vec<Sym> imports;
   Vec<u32> iatSlot;
   // i386: the bytes of arguments each one's calls pass, -1 no call, -2 not all the same
@@ -287,6 +288,7 @@ struct ObjTarget {
   bool object = false;     // the output is a relocatable object (-c)
   bool macho = false;      // Mach-O output and Darwin ABI/syscalls (macOS)
   bool pe = false;         // PE output, system calls are calls of imported DLL functions (Windows)
+  bool libCalls = false;   // system calls by name call functions of shared libraries (ppc-macos; pe: always)
   bool dos = false;        // a DOS loader before the ELF image, main's result to int 21h (i386-dos)
   // the oldest system the program runs on (major << 8 | minor) and the oldest that --os-version takes; 0: no versions
   u16 osVersion = 0, minOsVersion = 0;

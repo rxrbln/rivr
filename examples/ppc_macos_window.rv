@@ -1,0 +1,197 @@
+// rivr - examples/ppc_macos_window: a small program with a window for Mac OS X
+// 10.4 and 10.5 on PowerPC: an entry with its button and the painted entries
+// so far, with the functions of Carbon.framework, which need no Objective-C.
+// Usage: ppc_macos_window [-t]   (-t adds two entries itself, prints their count
+// and ends)
+// Build: rivr --target ppc-macos -O2 examples/ppc_macos_window.rv -o window
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+
+// MacTypes.h, CarbonEvents.h
+struct Rect {
+    i16 top, left, bottom, right;
+}
+
+struct EventType {
+    u32 kind, event;
+}
+
+const u32 WINDOW = 0x77696e64;  // 'wind'
+const u32 DRAW_CONTENT = 2, BOUNDS_CHANGED = 27, CLOSED = 73;
+const u32 COMMAND = 0x636d6473;  // 'cmds'
+const u32 PROCESS = 1;
+const i32 NOT_HANDLED = -9874;
+
+// the button's command
+const u32 ADD = 0x61646420;  // 'add '
+
+usize window, edit, button, entries;
+
+fn usize string(*u8 s) return syscall("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation!CFStringCreateWithCString",
+    0, s, 0x08000100) as usize;
+
+fn release(usize s) {
+    syscall("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation!CFRelease", s);
+}
+
+fn isize count() return syscall("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation!CFArrayGetCount",
+    entries) as isize;
+
+// the window's width and height
+fn isize, isize size() {
+    Rect r = {};
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!GetWindowPortBounds", window, &r);
+    return r.right as isize - r.left as isize, r.bottom as isize - r.top as isize;
+}
+
+fn Rect content() {
+    isize x, isize y = size();
+    return { .bottom = y as i16, .right = x as i16 };
+}
+
+fn repaint() {
+    Rect all = content();
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!InvalWindowRect", window, &all);
+}
+
+fn set_text(*u8 s) {
+    usize text = string(s);
+    // kControlEditTextCFStringTag
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!SetControlData", edit, 0,
+        0x63667374, sizeof(usize), &text);
+    release(text);
+}
+
+fn add() {
+    usize text = 0;
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!GetControlData", edit, 0,
+        0x63667374, sizeof(usize), &text, 0);
+    if (text == 0)
+        return;
+    isize n = syscall("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation!CFStringGetLength",
+        text) as isize;
+    if (n > 0)
+        syscall("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation!CFArrayAppendValue",
+            entries, text);
+    release(text);
+    set_text("");
+    repaint();
+}
+
+// a line of text in the system's font
+fn line(usize text, isize y, isize right) {
+    Rect r = { .top = y as i16, .left = 20, .bottom = (y + 18) as i16, .right = right as i16 };
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!DrawThemeTextBox", text, 0, 1, 0,
+        &r, 0, 0);
+}
+
+fn paint() {
+    [32]u8 b;
+    isize x, isize y = size();
+    isize n = count(), room = (y - 90) / 20;
+    snprintf(&b[0], sizeof(b) as isize, "%d entries", n);
+    usize text = string(&b[0]);
+    line(text, 56, x - 20);
+    release(text);
+    // the last ones that fit
+    isize first = if (n > room) n - room else 0;
+    for (isize i = first; i < n; i += 1)
+        line(syscall("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation!CFArrayGetValueAtIndex",
+            entries, i) as usize, 80 + (i - first) * 20, x - 20);
+}
+
+fn place(usize control, isize left, isize width) {
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!MoveControl", control, left, 20);
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!SizeControl", control, width, 20);
+}
+
+fn i32 handle(usize next, usize event, usize data) {
+    u32 kind = syscall("/System/Library/Frameworks/Carbon.framework/Carbon!GetEventClass",
+        event) as u32;
+    u32 what = syscall("/System/Library/Frameworks/Carbon.framework/Carbon!GetEventKind",
+        event) as u32;
+    if kind == COMMAND {
+        // an HICommand, its second word the command
+        [4]u32 c = [0, 0, 0, 0];
+        syscall("/System/Library/Frameworks/Carbon.framework/Carbon!GetEventParameter", event,
+            0x2d2d2d2d, 0x68636d64, 0, sizeof(c), 0, &c[0]);
+        if (c[1] != ADD)
+            return NOT_HANDLED;
+        add();
+        return 0;
+    }
+    if what == DRAW_CONTENT {
+        Rect all = content();
+        syscall("/System/Library/Frameworks/Carbon.framework/Carbon!EraseRect", &all);
+    }
+    // the window's own handler: it draws the controls
+    i32 r = syscall("/System/Library/Frameworks/Carbon.framework/Carbon!CallNextEventHandler", next,
+        event) as i32;
+    if what == DRAW_CONTENT {
+        paint();
+    } else if what == BOUNDS_CHANGED {
+        isize x, _ = size();
+        place(edit, 20, x - 130);
+        place(button, x - 94, 74);
+        repaint();
+    } else if what == CLOSED {
+        syscall("/System/Library/Frameworks/Carbon.framework/Carbon!QuitApplicationEventLoop");
+    }
+    r
+}
+
+fn isize main(isize argc, **u8 argv) {
+    // a program without a bundle: kProcessTransformToForegroundApplication of this process
+    [2]u32 self = [0, 2];
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!TransformProcessType", &self[0], 1);
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!SetFrontProcess", &self[0]);
+
+    // kDocumentWindowClass with the standard document's attributes and handler
+    Rect r = { .top = 100, .left = 100, .bottom = 360, .right = 460 };
+    i32 failed = syscall("/System/Library/Frameworks/Carbon.framework/Carbon!CreateNewWindow", 6,
+        0x0200001f, &r, &window) as i32;
+    if failed != 0 {
+        printf("no window: is this a graphical session?\n");
+        return 1;
+    }
+    usize title = string("A window in rivr"), name = string("Add");
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!SetWindowTitleWithCFString", window,
+        title);
+    // kThemeBrushDialogBackgroundActive
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!SetThemeWindowBackground", window,
+        1, 0);
+    Rect e = { .top = 20, .left = 20, .bottom = 40, .right = 250 };
+    Rect b = { .top = 20, .left = 266, .bottom = 40, .right = 340 };
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!CreateEditUnicodeTextControl",
+        window, &e, 0, 0, 0, &edit);
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!CreatePushButtonControl", window,
+        &b, name, &button);
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!SetControlCommandID", button, ADD);
+    // the Enter key presses it
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!SetWindowDefaultButton", window,
+        button);
+    entries = syscall("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation!CFArrayCreateMutable",
+        0, 0, syscall("/usr/lib/libSystem.B.dylib!dlsym", -2, "kCFTypeArrayCallBacks")) as usize;
+
+    [4]EventType events = [{ WINDOW, DRAW_CONTENT }, { WINDOW, BOUNDS_CHANGED }, { WINDOW, CLOSED },
+        { COMMAND, PROCESS }];
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!InstallEventHandler",
+        syscall("/System/Library/Frameworks/Carbon.framework/Carbon!GetWindowEventTarget", window),
+        handle as usize, countof(events), &events[0], 0, 0);
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!ShowWindow", window);
+    // kControlEditTextPart
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!SetKeyboardFocus", window, edit, 5);
+    if argc > 1 && strcmp(argv[1], "-t") == 0 {
+        set_text("first");
+        add();
+        set_text("second");
+        add();
+        printf("entries=%d\n", count());
+        return 0;
+    }
+    syscall("/System/Library/Frameworks/Carbon.framework/Carbon!RunApplicationEventLoop");
+    0
+}

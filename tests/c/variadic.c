@@ -1,4 +1,4 @@
-// only: x86-64 x32 arm64 i386 ppc m68k rv64 rv32 ppc64 ppc64be arm mips mipsel mips64 mips64el sparc sparc64 alpha x86-64-windows i386-windows i386-dos
+// only: x86-64 x32 arm64 i386 ppc m68k rv64 rv32 ppc64 ppc64be arm mips mipsel mips64 mips64el sparc sparc64 alpha x86-64-windows i386-windows i386-dos ppc-macos
 // modes: obj jit
 /* variadic C definitions (stdarg.h), const-ptr array param, braced concat string, long double alignment */
 #include <float.h>
