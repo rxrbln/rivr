@@ -1980,6 +1980,8 @@ struct CParser : ConstHooks {
   void members(CStruct* d, bool structPacked);
 
   Sym parseOperatorName();
+  Sym cxxConvName(Type* t);
+  Type* cxxConvType(Declor& d, bool& cnst);
   void cxxConvDeclor(Declor& d);
 
   Type* typeName_(u8* rankOut = nullptr, bool* isRefOut = nullptr, bool* isConstOut = nullptr,
@@ -3728,6 +3730,9 @@ struct CParser : ConstHooks {
   bool cxxUniqueParam(const CxxFuncTmpl* f, const Vec<Pair<u32, u32>>& ps, u32 k, CxxTmplArg& out, u32 elem = 0);
   bool cxxSameParams(const CxxFuncTmpl* f, const CxxFuncTmpl* g);
   i32 cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args);
+  struct TmplDeduct;
+  void cxxFillDefaults(const Vec<CxxTmplParam>& primary, CxxScope* scope, Vec<CxxTmplArg>& as);
+  bool cxxMatchSpecArgs(const CxxSpec& s, const Vec<CxxTmplParam>& primary, const Vec<CxxTmplArg>& args, TmplDeduct& d);
   i32 cxxOrderSpecs(const CxxSpec& a, const CxxSpec& b, const Vec<CxxTmplParam>& primary, CxxScope* scope);
   bool cxxMatchSpec(CxxSpec& s, const Vec<CxxTmplParam>& primary, CxxScope* scope, const Vec<CxxTmplArg>& args, Sym key,
                     CxxBinds& binds);

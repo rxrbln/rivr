@@ -11,6 +11,7 @@
 #include "abi.h"
 #include "evalinit.h"
 #include "consteval.h"
+#include "real.h"
 #include "codegen/target.h"
 
 static constexpr u32 MAX_CLASSIFIED = 64;
@@ -1980,14 +1981,11 @@ struct Lower {
     if (e->k == EK::Float && e->sym)
       memcpy(&high, S(e->sym), sizeof high);
     const bool extended = e->k == EK::Float && t->plain()->bits > 64;
-    // the first double at the lower address
-    if (extended && M.longDouble == RF_IBM && M.bigEndian)
-      std::swap(v, high);
-    u32 n = (u32)t->size(), hi = extended && M.longDouble == RF_M68K ? 10 : 8;  // the 68881's 16 zero bits below the exponent
+    const u32 n = (u32)t->size();
     for (u32 j = 0; j < n; j++) {
-      u32 b = M.bigEndian ? n - 1 - j : j;
-      out[at + j] = b < 8 ? (u8)(v >> (8 * b)) : b < hi ? 0
-                                                        : (u8)(high >> (8 * (b - hi)));
+      const u32 b = extended ? realByte(M.longDouble, n, j, M.bigEndian) : M.bigEndian ? n - 1 - j
+                                                                                       : j;
+      out[at + j] = (u8)((b < 8 ? v : high) >> (8 * (b % 8)));
     }
   }
   // the element that value k of an ArrayLit is for
@@ -4463,6 +4461,7 @@ struct Constants final : ConstEval, ConstSource {
     M.ptrBits = T.ptrBits();
     M.ptrSigned = T.ptrSigned;
     M.bigEndian = T.bigEndian;
+    M.longDouble = T.longDouble;
     M.cc = T.cc;
     M.abiExt = T.abiExt;
     M.regStack = T.regStack;

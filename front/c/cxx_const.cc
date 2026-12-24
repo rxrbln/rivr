@@ -385,15 +385,20 @@ Expr* CParser::cxxLiteral(const ConstData& d, Type* t, u64 at, const Loc& l, u32
       e->ival = (u64)r.addend;
       return e;
     }
-  if (size > 8)
+  const bool extended = t->isFloat() && t->bits > 64;
+  if (size > 8 && !extended)
     return nullptr;
-  u64 v = 0;
-  for (u32 k = 0; k < size; k++)
-    v |= (u64)d.data[(u32)(at + (T.bigEndian ? size - 1 - k : k))] << (8 * k);
+  u64 v = 0, high = 0;
+  for (u32 k = 0; k < size; k++) {
+    const u32 b = extended ? realByte(T.longDouble, (u32)size, k, T.bigEndian) : T.bigEndian ? (u32)size - 1 - k
+                                                                                             : k;
+    (b < 8 ? v : high) |= (u64)d.data[(u32)at + k] << (8 * (b % 8));
+  }
   if (!t->isFloat())
     return num(t->isInt() ? wrap(v, t) : v, t, l);
   Expr* e = mk(EK::Float, t, l);
   e->ival = v;
+  e->sym = high ? strtab.intern((const char*)&high, sizeof high) : 0;
   return e;
 }
 
@@ -440,21 +445,10 @@ bool CParser::cxxEvalInt(Expr* e, i64& v) {
   return true;
 }
 
-// has t a part of more than 64 bits, which the evaluation cannot represent?
-static bool hasExtended(Type* t) {
-  t = t->plain();
-  if (t->kind == Type::Array)
-    return hasExtended(t->elem);
-  for (u32 k = 0; t->kind == Type::Struct && k < t->sd->fields.n; k++)
-    if (hasExtended(t->sd->fields[k].ty))
-      return true;
-  return t->isFloat() && t->bits > 64;
-}
-
 // the constexpr variable v, which the statements since 'from' initialize, gets
 // its literal; whether the object can be that from the start on
 bool CParser::cxxConstVar(Var* v, const Vec<Stmt*>& ss, u32 from) {
-  if (v->value || v->tls || from == ss.n || cxxHasMutable(v->ty->plain()))
+  if (v->value || v->tls || cxxHasMutable(v->ty->plain()))
     return v->value;
   SaveVal<bool> strict(manifest, true);
   if (v->global) {
@@ -465,7 +459,7 @@ bool CParser::cxxConstVar(Var* v, const Vec<Stmt*>& ss, u32 from) {
       own.push(ss[k]);
     v->value = cxxEvalTo(own, nameOf(v, v->loc));
   }
-  if (!v->value && !hasExtended(v->ty))
+  if (!v->value)
     cError(v->loc, "the initializer of the constexpr variable '%s' has to be constant", S(v->name));
   if (!v->value || !cxxTrivial(v->ty->plain(), TrivDtor))
     return false;

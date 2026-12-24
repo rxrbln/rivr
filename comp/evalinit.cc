@@ -10,6 +10,7 @@
 // unrelated addresses) ends the attempt, and the initializer runs at startup.
 #include "evalinit.h"
 #include "fold.h"
+#include "real.h"
 
 namespace {
 
@@ -25,6 +26,7 @@ bool isFree(std::string_view n) { return n.substr(0, 6) == "_ZdlPv" || n.substr(
 struct Val {
   i64 v = 0;
   u32 obj = 0;
+  u64 high = 0;  // of a long double (Real::decode)
 };
 struct Ptr {
   u64 off;
@@ -146,7 +148,67 @@ struct Eval {
       return true;
     });
   }
+  // f(byte at an offset, its place in a long double's 128 bits)
+  template <class F>
+  bool longDouble(const Val& a, bool write, F f) {
+    const u32 n = M.longDouble == RF_X87 ? 10 : M.longDouble == RF_M68K ? 12
+                                                                        : 16;
+    Obj* o = at(a, n, write);
+    if (!o || (write ? !dropPtrs(*o, (u64)a.v, n) : !eachPtr(*o, (u64)a.v, n, [](u32) { return false; })))
+      return false;
+    for (u32 j = 0; j < n; j++)
+      f(o->data[(u32)a.v + j], realByte(M.longDouble, n, j, M.bigEndian));
+    return true;
+  }
+  RealFmt format(u8 ty) const { return ty == IT_F128 ? (RealFmt)M.longDouble : ty == IT_F64 ? RF_64
+                                                                           : ty == IT_F32   ? RF_32
+                                                                                            : RF_16; }
+  // an operation on or to a long double
+  bool extended(const Inst* i, const Vec<Val>& val, Val& r) {
+    const u8 from = i->args[0]->ty;
+    const u32 bits = i->op != Op::FToI ? intBits(from, M.wordBits) : i->imm ? 2 * M.wordBits
+                                                                            : intBits(i->ty, M.wordBits);
+    Real x[2], y;
+    for (u32 j = 0; j < i->args.n; j++) {
+      if (j == countof(x) || val[i->args[j]->id].obj)
+        return false;
+      const Val& a = val[i->args[j]->id];
+      const u64 u = (u64)extConst(a.v, bits, i->sign);
+      x[j] = isFloatTy(i->args[j]->ty) ? Real::decode(format(from), (u64)a.v, a.high) : i->sign && a.v < 0 ? Real::of(0 - u, true)
+                                                                                                           : Real::of(u);
+    }
+    switch (i->op) {
+    case Op::FAdd: y = x[0] + x[1]; break;
+    case Op::FSub: y = x[0] - x[1]; break;
+    case Op::FMul: y = x[0] * x[1]; break;
+    case Op::FDiv: y = x[0] / x[1]; break;
+    case Op::FNeg: y = -x[0]; break;
+    case Op::FAbs:
+      y = x[0];
+      y.neg = false;
+      break;
+    case Op::FConv:
+    case Op::IToF: y = x[0]; break;
+    case Op::FEq: r.v = x[0].cmp(x[1]) == 0; return true;
+    case Op::FNe: r.v = x[0].cmp(x[1]) != 0; return true;
+    case Op::FLt: r.v = x[0].cmp(x[1]) == -1; return true;
+    case Op::FLe: r.v = x[0].cmp(x[1]) <= 0; return true;
+    case Op::FToI: {
+      const Real top = Real::of((u64)1 << (bits - 1)), end = i->sign ? top : top + top;
+      if (x[0].cmp(end) != -1 || (i->sign ? x[0].cmp(-top) == -1 : x[0].neg && x[0].kind != Real::Zero && x[0].e > 0))
+        return false;
+      const i64 t = (i64)x[0].trunc();
+      r.v = i->imm ? canonW(t >> (i->imm == 2 ? M.wordBits : 0), M.wordBits) : canonW(t, bits);
+      return true;
+    }
+    default: return false;
+    }
+    r.v = (i64)y.encode(format(i->ty), r.high);
+    return true;
+  }
   bool load(const Inst* i, const Val& a, Val& r) {
+    if (i->ty == IT_F128)
+      return !i->vol && longDouble(a, false, [&](u8 x, u32 b) { (b < 8 ? (u64&)r.v : r.high) |= (u64)x << (8 * (b % 8)); });
     const u32 n = i->size;
     Obj* o = at(a, n, false);
     if (!o || i->vol || n > 8 || !n)
@@ -166,6 +228,8 @@ struct Eval {
     return true;
   }
   bool store(const Inst* i, const Val& a, const Val& x) {
+    if (i->args[1]->ty == IT_F128)
+      return !i->vol && longDouble(a, true, [&](u8& d, u32 b) { d = (u8)((b < 8 ? (u64)x.v : x.high) >> (8 * (b % 8))); });
     const u32 n = i->size;
     Obj* o = at(a, n, true);
     if (!o || i->vol || n > 8 || !n || !dropPtrs(*o, (u64)a.v, n) || (x.obj && n != word))
@@ -374,7 +438,7 @@ struct Eval {
         switch (i->op) {
         case Op::Phi: r = phis[k++]; break;
         case Op::Const:
-          if (isVecTy(i->ty) || i->ty == IT_F128)
+          if (isVecTy(i->ty) || (i->ty == IT_F128 && i->imm))
             return false;
           r.v = i->imm;
           break;
@@ -460,9 +524,12 @@ struct Eval {
           break;
         default:
           // (a count's sign: it is never of 0)
-          if (!isPure(i->op) || i->vol || isVecTy(i->ty) || i->ty == IT_F128 || (!isPure(i) && !arg(0).v) || overflows(i, val))
+          if (!isPure(i->op) || i->vol || isVecTy(i->ty) || (!isPure(i) && !arg(0).v) || overflows(i, val))
             return false;
-          if (i->args.n == 2) {
+          if (i->ty == IT_F128 || (i->args.n && i->args[0]->ty == IT_F128)) {
+            if (!i->args.n || !extended(i, val, r))
+              return false;
+          } else if (i->args.n == 2) {
             if (!binary(i, arg(0), arg(1), r))
               return false;
           } else if ((i->op == Op::ZExt || i->op == Op::SExt) && arg(0).obj && i->imm == M.ptrBits) {

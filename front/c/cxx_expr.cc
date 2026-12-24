@@ -4632,7 +4632,7 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
 
       // Conversion operator: operator fnPtrTy() const { return &inv; }
       Declor cdc;
-      cdc.name = strtab.internf("operator %s", typeName(fnPtrTy));
+      cdc.name = cxxConvName(fnPtrTy);
       cdc.loc = l;
       cdc.isOp = true;
       cdc.isConstMethod = true;

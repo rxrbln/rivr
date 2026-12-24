@@ -44,3 +44,13 @@ struct Real {
   // the integer part, modulo 2^64
   u64 trunc() const;
 };
+
+// where byte j of the n that store a constant is in its 128 bits (Real::decode)
+inline u32 realByte(u8 f, u32 n, u32 j, bool bigEndian) {
+  const u32 b = bigEndian ? n - 1 - j : j;
+  if (f == RF_IBM && bigEndian)
+    return b ^ 8;  // the first double at the lower address
+  if (f == RF_M68K && b > 7)
+    return b < 10 ? 15 : b - 2;  // 16 zero bits below the exponent
+  return b;
+}

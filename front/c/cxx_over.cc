@@ -1100,6 +1100,32 @@ i32 CParser::cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args) {
 }
 
 // the same for the partial specializations with the arguments at the '<' as and bs
+void CParser::cxxFillDefaults(const Vec<CxxTmplParam>& primary, CxxScope* scope, Vec<CxxTmplArg>& as) {
+  while (as.n < primary.n && primary[as.n].defStart)
+    as.push(cxxEvalTmplDefault(primary[as.n], primary, as, scope));
+}
+
+// the arguments of a specialization against args, those it leaves out are the default ones
+bool CParser::cxxMatchSpecArgs(const CxxSpec& s, const Vec<CxxTmplParam>& primary, const Vec<CxxTmplArg>& args,
+                               TmplDeduct& d) {
+  Vec<Pair<u32, u32>> pats;
+  cxxSplitAngleArgs(s.specArgsStart, pats);
+  Vec<CxxTmplArg> given;
+  const bool dots = pats.n && cxxPackEnd(pats.back().first, pats.back().second);
+  for (u32 i = 0; i < args.n && (dots || i < pats.n); i++)
+    given.push(args[i]);
+  // patterns read before what they use was deduced are compared then
+  const u32 later = lateMatches;
+  if (!cxxMatchArgs(pats, given, d, false) || (later != lateMatches && !cxxMatchArgs(pats, given, d, false)))
+    return false;
+  if (given.n < args.n)
+    cxxFillDefaults(primary, d.scope, given);
+  for (u32 i = pats.n; !dots && i < args.n; i++)
+    if (i >= given.n || !cxxTmplArgEq(given[i], args[i]))
+      return false;
+  return true;
+}
+
 i32 CParser::cxxOrderSpecs(const CxxSpec& a, const CxxSpec& b, const Vec<CxxTmplParam>& primary, CxxScope* scope) {
   const CxxSpec* ss[2] = {&a, &b};
   bool ok[2];
@@ -1114,13 +1140,12 @@ i32 CParser::cxxOrderSpecs(const CxxSpec& a, const CxxSpec& b, const Vec<CxxTmpl
       parseTemplateArgs(args, &primary);
     });
     leave(mark);
+    ok[i] = ok[i] && sfinae([&] { cxxFillDefaults(primary, scope, args); });
     Vec<bool> bound;
     bound.resize(to.params.n);
     deduced.resize(to.params.n);
     TmplDeduct d{to.params, bound, deduced, scope, true};
-    Vec<Pair<u32, u32>> pats;
-    cxxSplitAngleArgs(to.specArgsStart, pats);
-    ok[i] = ok[i] && cxxMatchArgs(pats, args, d, false);
+    ok[i] = ok[i] && cxxMatchSpecArgs(to, primary, args, d);
   }
   if (ok[0] != ok[1])
     return ok[0] ? -1 : 1;
@@ -1129,10 +1154,6 @@ i32 CParser::cxxOrderSpecs(const CxxSpec& a, const CxxSpec& b, const Vec<CxxTmpl
 
 bool CParser::cxxMatchSpec(CxxSpec& s, const Vec<CxxTmplParam>& primary, CxxScope* scope, const Vec<CxxTmplArg>& args,
                            Sym key, CxxBinds& binds) {
-  auto defaults = [&](Vec<CxxTmplArg>& as) {
-    while (as.n < primary.n && primary[as.n].defStart)
-      as.push(cxxEvalTmplDefault(primary[as.n], primary, as, scope));
-  };
   if (!s.params.n) {
     if (!s.fullSpecKey) {
       TokPos saved = savePos();
@@ -1144,31 +1165,18 @@ bool CParser::cxxMatchSpec(CxxSpec& s, const Vec<CxxTmplParam>& primary, CxxScop
       parseTemplateArgs(as, &primary);
       curNs = savedNs;
       restorePos(saved);
-      defaults(as);
+      cxxFillDefaults(primary, scope, as);
       s.fullSpecKey = mangleTmplArgs(as);
     }
     return s.fullSpecKey == key;
   }
-  Vec<Pair<u32, u32>> pats;
-  cxxSplitAngleArgs(s.specArgsStart, pats);
   Vec<bool> bound;
-  Vec<CxxTmplArg> deduced, given;
+  Vec<CxxTmplArg> deduced;
   bound.resize(s.params.n);
   deduced.resize(s.params.n);
-  bool dots = pats.n && cxxPackEnd(pats.back().first, pats.back().second);
-  for (u32 i = 0; i < args.n && (dots || i < pats.n); i++)
-    given.push(args[i]);
   TmplDeduct d{s.params, bound, deduced, scope};
-  // patterns read before what they use was deduced are compared then
-  const u32 later = lateMatches;
-  if (!cxxMatchArgs(pats, given, d, false) || (later != lateMatches && !cxxMatchArgs(pats, given, d, false)))
+  if (!cxxMatchSpecArgs(s, primary, args, d))
     return false;
-  if (given.n < args.n) {
-    defaults(given);
-    for (u32 i = pats.n; i < args.n; i++)
-      if (i >= given.n || !cxxTmplArgEq(given[i], args[i]))
-        return false;
-  }
   for (u32 i = 0; i < s.params.n; i++) {
     if (!bound[i] && !s.params[i].isPack)
       return false;

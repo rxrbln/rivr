@@ -1517,8 +1517,13 @@ Type* CParser::structType() {
                                                         : curNs->findTag(tag))
                       : get(tags, tag))
                : nullptr;
-  if (!e && cxx && tag && !def && k() != T_SEMI)
+  // [basic.scope.pdecl]/7: only named, it is declared in the enclosing namespace
+  const bool named = cxx && tag && !def && k() != T_SEMI;
+  if (!e && named) {
     e = cxxLookupTag(tag);
+    if (!e && !fn)  // (after the template that is read)
+      e = curNs->findTag(tag);
+  }
   // a definition, or 'struct S;', declares the tag in this scope
   if ((!cxx || fn) && e && e->depth != depth && (def || k() == T_SEMI))
     e = nullptr;
@@ -1533,6 +1538,7 @@ Type* CParser::structType() {
     if (cxx && def)
       ((CStruct*)t->sd)->isClass = what == K_class;
   } else {
+    SaveVal<CStruct*> in(curClass, named && !fn ? nullptr : curClass);
     CStruct* d = A.make<CStruct>();
     d->name = tag ? tag : strtab.intern("anonymous");
     d->loc = l;
@@ -1813,12 +1819,22 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
   endRun(d->members.n, !cxx || d->layoutPod ? finalSize : d->dSize);
 }
 
-// the declaration of a conversion function behind 'operator' ([class.conv.fct])
-void CParser::cxxConvDeclor(Declor& d) {
+// the one of the conversion function to t: classes and enums of the same name differ
+Sym CParser::cxxConvName(Type* t) {
+  StrBuf b;
+  mangleType(b, t);
+  const Sym m = b.intern();
+  return std::string_view(S(m)).find_first_of("0123456789") == std::string_view::npos
+             ? strtab.internf("operator %s", typeName(t))
+             : strtab.internf("operator %s [%s]", typeName(t), S(m));
+}
+
+// the type behind 'operator' and the name of the conversion function to it ([class.conv.fct])
+Type* CParser::cxxConvType(Declor& d, bool& cnst) {
   Spec sp;
   specifiers(sp);
   Type* t = sp.ty;
-  bool cnst = sp.cnst;
+  cnst = sp.cnst;
   d.isRef = sp.isRef;
   d.isRvalRef = sp.isRvalRef;
   while (!d.isRef && accept(T_STAR)) {
@@ -1835,7 +1851,13 @@ void CParser::cxxConvDeclor(Declor& d) {
     d.isRef = true;
     at++;
   }
-  d.name = strtab.internf("operator %s", typeName(t->unqual()));
+  d.name = cxxConvName(t->unqual());
+  return t;
+}
+
+void CParser::cxxConvDeclor(Declor& d) {
+  bool cnst;
+  Type* t = cxxConvType(d, cnst);
   d.isOp = true;
   d.cnst = cnst;
   d.ty = suffix(t, &d.params, cnst, false, d.isRef, &d, d.isRvalRef);
@@ -1857,6 +1879,12 @@ Sym CParser::parseOperatorName() {
       return strtab.intern("operator delete[]");
     }
     return strtab.intern("operator delete");
+  }
+  if (isType()) {
+    Declor d;
+    bool cnst;
+    cxxConvType(d, cnst);
+    return d.name;
   }
   u16 tk = k();
   at++;

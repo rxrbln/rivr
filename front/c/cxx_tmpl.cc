@@ -603,7 +603,7 @@ bool CParser::cxxMatchPack(u32 s, u32 e, const Vec<CxxTmplArg>& args, u32 from, 
         given = bound[p] = true;
         got[p] = (*x)[i - from];
       }
-    TmplDeduct one{d.params, bound, got, d.scope};
+    TmplDeduct one{d.params, bound, got, d.scope, d.order};
     if (!given && !(call ? cxxMatchPattern(s, e, args[i], d.params, bound, got, d.scope, true)
                          : cxxMatchArg(s, e, args[i], one, param)))
       return false;
@@ -1016,7 +1016,7 @@ bool CParser::cxxMatchBase(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, boo
           bound.push(d.bound[k]);
           args.push(d.args[k]);
         }
-        TmplDeduct one{d.params, bound, args, d.scope};
+        TmplDeduct one{d.params, bound, args, d.scope, d.order};
         if (tt >= 0) {
           CxxTmplArg a;
           a.isType = true;
@@ -2906,7 +2906,11 @@ void CParser::cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, C
     at++;
   }
   CxxClassTmpl* ct = cxxLookupClassTmpl(sc, name);
-  if (!ct) {
+  // not one of a base class or a used namespace ([basic.scope.hiding])
+  const CxxScope* in = ct ? ct->scope : nullptr;
+  while (in && in != sc && in->isInline)
+    in = in->parent;
+  if (!ct || in != sc) {
     ct = A.make<CxxClassTmpl>();
     ct->name = name;
     ct->scope = sc;

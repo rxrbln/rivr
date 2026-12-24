@@ -2760,6 +2760,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
       if (sp.store == K_static) {
         // Static data member
         attributes(&msp);
+        dc.cnst |= sp.isConstexpr && !dc.isRef;
         Sym link = mangleGlobal(dc.name, d->scope, dc.ty);
         Type* rt = dc.isRef ? dc.ty->plain() : nullptr;
         if (rt)
@@ -4053,7 +4054,9 @@ Func* CParser::cxxTakeInits(u32 from, u32 vars, const Loc& l) {
 }
 
 void CParser::cxxConstGlobal(Var* v, Extern* x, u32 from, u32 vars) {
-  if (from == cxxGlobalInits.n || !cxxConstVar(v, cxxGlobalInits, from))
+  // (static data is the initializer already, an object without data has none)
+  if ((from == cxxGlobalInits.n && (v->ty->plain()->kind != Type::Struct || !((CStruct*)v->ty->plain()->sd)->isEmptyClass)) ||
+      !cxxConstVar(v, cxxGlobalInits, from))
     return;
   if (x) {
     x->init = v->value;

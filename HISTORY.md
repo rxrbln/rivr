@@ -2123,6 +2123,23 @@ Working end to end on all targets:
   - Returns in the `switch` or handler of a constructor were found by reading
     the wrong member of a union (a crash).
   - IR written after optimization (`--emit-ir -O2`) also compiles at `-O0`.
+- C++, next open items (2026-12-24):
+  - `long double` in constant expressions: the evaluator (`comp/evalinit.cc`)
+    calculates with `Real` in the target's format, whatever it is.
+  - Wrong code: a member template named as one of a base class, and a template
+    named as one of a used namespace, redefined that one.
+  - Partial specializations: the default arguments of the primary template
+    take part in the order, packs inside of a template's arguments are less
+    specialized than parameters (`X<L<Ts...>>`, `X<L<T>>`).
+  - Conversion functions are called by name (`s.operator T()`); those to
+    classes of the same name in two namespaces are different functions.
+  - `struct P` first named in a member's declaration belongs to the enclosing
+    namespace ([basic.scope.pdecl]/7).
+  - `static constexpr` members are const: read-only data, and readable in
+    constant expressions as arrays, also in the class that declares them.
+    Copies of constants of classes without data are constants.
+  - Not detected: reads of uninitialized variables in constant expressions
+    (they read as zero), which make a program ill-formed.
 - Profiles that cost speed (2026-12-24): bzip2 for i386 executed 4.5% more
   instructions with `-fprofile-use` than without. Causes and changes:
   - A block that never ran has weight 0, which `blockFreqs` read as "no
