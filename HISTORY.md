@@ -560,7 +560,10 @@ Working end to end on all targets:
   `zstd -d` 0.02% more with it, else nothing. The move of a value stored
   around its calls into a callee-saved register opened later (13 lines):
   Lua and SQLite 0.03% and 0.02% more with it, `.text` 0.16% and 0.07%
-  less.
+  less. The register of a copy partner's partner, one hop through one
+  without a register yet (40 lines): SQLite 0.03%, but `zstd -d` 0.38%
+  fewer without it, else nothing; the recoloring after the scan, which
+  stays, finds most of those.
 - One analysis of the spill code (`codegen/spill.cc`): the partition of
   slots and registers that hold the same value (`Values`, met over the
   predecessors) removes redundant reloads and stores, liveness the dead

@@ -868,7 +868,6 @@ struct AllocScratch {
   Vec<u32> partners[NPHYS];  // by register of RegInfo::shortEnc: where its copy partners start to live, ascending
   Vec<u32> starts[RC_COUNT], ordS[RC_COUNT];
   Vec<u32> hintAt, hints, fill, order, restricted;
-  Vec<RegSet> hintRegs;  // the registers of each vreg's copy partners, also ones they lost
   struct Inact {
     u32 y, end, nextLo;
     u8 cls;
@@ -930,7 +929,6 @@ static RIVR_NOINLINE void trimRegallocScratch() {
       TRIM_VEC(asc.callSites),
       TRIM_VEC(asc.hintAt),
       TRIM_VEC(asc.hints),
-      TRIM_VEC(asc.hintRegs),
       TRIM_VEC(asc.fill),
       TRIM_VEC(asc.order),
       TRIM_VEC(asc.restricted),
@@ -1021,32 +1019,6 @@ struct Allocator {
       if (sc.hints[g] != VREG0 + x && hintReg(sc.hints[g], ordSet) == r)
         w += sc.hintW[g];
     return w;
-  }
-  void setReg(u32 x, u32 r) {
-    sc.assign[x] = (i32)r;
-    for (u32 h = sc.hintAt[x]; h < sc.hintAt[x + 1]; h++)
-      if (isVreg(sc.hints[h]))
-        sc.hintRegs[sc.hints[h] - VREG0].set(r);
-  }
-  // one hop through an unallocated copy partner q (e.g. phi copy chain): the
-  // first register r of q's partners with ok(q, r), -1: none
-  template <class F>
-  i32 hopReg(u32 x, const RegSet& ordSet, F ok) const {
-    for (u32 h = sc.hintAt[x]; h < sc.hintAt[x + 1]; h++) {
-      if (!isVreg(sc.hints[h]) || sc.assign[sc.hints[h] - VREG0] >= 0)
-        continue;
-      u32 q = sc.hints[h] - VREG0;
-      bool any = false;
-      for (u32 w = 0; w < countof(ordSet.w) && !any; w++)
-        for (u64 m = sc.hintRegs[q].w[w] & ordSet.w[w]; m && !any; m &= m - 1)
-          any = ok(q, w * 64 + (u32)__builtin_ctzll(m));
-      for (u32 g = sc.hintAt[q]; g < sc.hintAt[q + 1] && any; g++) {
-        i32 r = hintReg(sc.hints[g], ordSet);
-        if (r >= 0 && ok(q, (u32)r))
-          return r;
-      }
-    }
-    return -1;
   }
   // whether vreg x meets the fixed uses of r only where r holds its own copy:
   // x can live there
@@ -1782,10 +1754,6 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
           if (r >= 0 && freeNoCall.has((u32)r))
             csPick = r;
         }
-        if (csPick < 0)
-          csPick = hopReg(x, inOrd[c], [&](u32 q, u32 r) {
-            return freeNoCall.has(r) && allowed(q, r) && (!fixedNoCall[r].n || live[q].intersect(fixedNoCall[r]) == NONE);
-          });
         for (u32 pass = avoid ? 0 : 1; pass < 2 && csPick < 0; pass++)
           for (u32 r : ord(c))
             if (freeNoCall.has(r) && (pass || !inSub(r))) {
@@ -1915,16 +1883,12 @@ void Allocator::linearScan() {
       sc.saveAt[r].clear();
       sc.saveSum[r] = 0;
     }
-    sc.hintRegs.assign(nv, RegSet());
     for (u32 r = 0; r < NPHYS; r++)
       sc.partners[r].clear();
     for (u32 x : order)
       for (u32 h = hintAt[x]; h < hintAt[x + 1]; h++)
-        if (!isVreg(hints[h])) {
-          sc.hintRegs[x].set(hints[h]);
-          if (ri.shortEnc.has(hints[h]))
-            sc.partners[hints[h]].push(live[x].start());
-        }
+        if (!isVreg(hints[h]) && ri.shortEnc.has(hints[h]))
+          sc.partners[hints[h]].push(live[x].start());
     for (u32 x = 0; x < nv; x++)
       effWeight[x] = sc.weight[x];
     f.slots.resize(slots0);
@@ -2134,11 +2098,6 @@ void Allocator::linearScan() {
           }
         }
       }
-      if (pick < 0)
-        pick = hopReg(x, inOrd[c], [&](u32 q, u32 r) {
-          return allowed(x, r) && checkFree(r) && allowed(q, r) && (!fixed[r].n || live[q].intersect(fixed[r]) == NONE) &&
-                 (!calls.n || !allocCallerSaved.has(r) || live[q].intersect(calls) == NONE) && (callHit || !keptOut(x, r));
-        });
       bool avoid = false;
       if (pick < 0) {
         // an unrestricted vreg overlapping restricted ones leaves them as many
@@ -2315,7 +2274,7 @@ void Allocator::linearScan() {
           continue;
         evictFrom();
       }
-      setReg(x, (u32)pick);
+      assign[x] = pick;
       used.set((u32)pick);
       saveFor(x, (u32)pick);
       windowUsed |= f.window.has((u32)pick);
@@ -2504,7 +2463,6 @@ void Allocator::linearScan() {
             spillTo(y);
           }
           moveTo(x, (u32)pick);
-          setReg(x, (u32)pick);
           callSplit[x] = pickSplit;
           effWeight[x] = sc.weight[x] * (pickSplit ? 1 - callCost / inMem(x) : 1);
         }
