@@ -1145,14 +1145,15 @@ struct Sel : ISel {
   // x + c, x - c and -c of an unsigned compare take the carry of its subfc
   // (PowerPC Compiler Writer's Guide D.5): addze adds CA, subfe gives CA - 1
   bool carryForm(Inst* c) { return (c->op == ::Op::LtU || c->op == ::Op::LeU) && (w32 || c->imm != 32); }
-  // a low word's extension: none where the value is one already
+  // a low word's extension: none where the value is one already, whatever
+  // form it is computed in where its users are narrow (lowBits)
   using ISel::ext32;
   RIVR_NOINLINE u32 ext32(Inst* x, bool uns) {
     u32 r = reg(x);
-    if (x->zeroAbove && x->zeroAbove <= (uns ? 32 : 31))
-      return r;
-    if (!uns && ((isC(x) && x->imm == (i32)x->imm) || (x->op == ::Op::SExt && x->imm <= 32) ||
-                 (x->op == ::Op::Load && x->sign && x->size <= 4)))
+    bool own = (x->op == ::Op::Load || x->op == ::Op::Arg || isCall(x)) && x->size && x->size <= 4;
+    if (uns ? (x->zeroAbove && x->zeroAbove <= 32) || (own && !x->sign)
+            : (x->signBits && x->signBits <= 32 && !x->lowBits) || (own && (x->sign || x->size < 4)) || (isC(x) && x->imm == (i32)x->imm) ||
+                  (x->op == ::Op::SExt && x->imm <= 32))
       return r;
     u32 e = newV();
     putI(uns ? CLRLDI : EXTSW, e, r, uns ? 32 : 0);
@@ -1162,8 +1163,16 @@ struct Sel : ISel {
   RIVR_NOINLINE u32 wideDiff(Inst* c) {
     bool uns = c->op == ::Op::LtU || c->op == ::Op::LeU, lt = c->op == ::Op::LtS || c->op == ::Op::LtU;
     Inst *a = c->args[lt ? 0 : 1], *b = c->args[lt ? 1 : 0];
-    u32 x = ext32(a, uns), y = ext32(b, uns), t = newV();
-    putR(SUBF, t, y, x);
+    u32 t = newV();
+    auto low = [&](Inst* x) { return uns ? (i64)(u32)x->imm : (i64)(i32)x->imm; };
+    if (isC(a) && fits16(low(a)))
+      putI(SUBFIC, t, ext32(b, uns), low(a));
+    else if (isC(b) && fits16(-low(b)))
+      putI(ADDI, t, ext32(a, uns), -low(b));
+    else {
+      u32 x = ext32(a, uns), y = ext32(b, uns);
+      putR(SUBF, t, y, x);
+    }
     return t;
   }
   // -(a < b) of low words: the wide difference's sign mask (sradi), taken by

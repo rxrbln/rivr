@@ -654,7 +654,7 @@ static bool leafBounds(const IRModule& M, Inst* x, Opt::ValBounds& out) {
     out = Opt::ValBounds{1, 2};
     return true;
   }
-  if (op == Op::Load || op == Op::Arg) {
+  if (op == Op::Load || op == Op::Arg || op == Op::Call || op == Op::CallInd) {
     u32 bits = x->size * 8u;
     out = bits && bits < W ? Opt::ValBounds{(u8)(x->sign ? W : bits), (u8)(bits + !x->sign)}
                            : Opt::ValBounds{(u8)W, (u8)W};
@@ -665,7 +665,7 @@ static bool leafBounds(const IRModule& M, Inst* x, Opt::ValBounds& out) {
     return true;
   }
   if (op == Op::Slot || op == Op::Global || op == Op::Func ||
-      op == Op::Call || op == Op::CallInd || op == Op::Syscall) {
+      op == Op::Syscall) {
     out = Opt::ValBounds{(u8)W, (u8)W};
     return true;
   }

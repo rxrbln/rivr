@@ -2726,6 +2726,11 @@ struct Lower {
       // above retBits); external/indirect callees (e.g. libc) and another
       // compiler's copy of a weak one may leave upper bits undefined
       bool own = e->fn && e->fn->body && !e->fn->weak && !(M.interpose && e->fn->pub);
+      // extended as an argument
+      if (c->ty == IT_W && ret->bits <= 32 && ret->isInt() && (own ? !s.retBits : M.abiExt != ABI_EXT_NONE)) {
+        c->sign = ret->sign || rvU32(ret);
+        c->size = (u8)(ret->bits / 8);
+      }
       if (s.retBits && own)
         return ext(ret->sign && ret->isInt() ? Op::SExt : Op::ZExt, c, s.retBits);
       bool extRet = !own && (ret->isInt() || ret->kind == Type::Bool) && ret->bits < M.wordBits;

@@ -1,0 +1,41 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// arguments and results the ABI extends take no second extension for the wide
+// difference of a compare
+// ir-target: ppc64
+// ir-only: above smaller below
+// asm-not: extsw
+// asm-not: clrldi
+i64 vn;
+
+fn i64 r(i64 n) {
+    vn = n;
+    vn
+}
+
+pub fn i32 twice(i64 x) {
+    (x * 2) as i32
+}
+
+pub fn i32 above(fn i32(i64) f) {
+    if (f(1) > 1) 1 else 0
+}
+
+pub fn i32 smaller(i32 a, i32 b) {
+    if (a < b) 1 else 0
+}
+
+pub fn i32 below(u32 a, u32 b) {
+    if (a < b) 1 else 0
+}
+
+fn isize main() {
+    if (above(twice) != 1)
+        return 1;
+    if (smaller(r(-5) as i32, r(3) as i32) != 1 || smaller(r(3) as i32, r(-5) as i32) != 0)
+        return 2;
+    if (below(r(-5) as u32, r(3) as u32) != 0 || below(r(3) as u32, r(-5) as u32) != 1)
+        return 3;
+    0
+}
