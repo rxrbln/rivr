@@ -73,124 +73,62 @@ static bool hasInnerLoop(Opt& O, const Opt::Loop& L) {
 }  // namespace
 
 RIVR_NOINLINE bool Opt::extendedFrom(Inst* x, u32 b, bool sign, u32 depth) {
-  switch (x->op) {
-  case Op::SExt: return sign && x->imm <= b;
-  case Op::ZExt:
-  case Op::UAddSat: return sign ? x->imm < b : x->imm <= b;
-  case Op::Load:
-  case Op::Arg:
-    return x->size && x->size * 8u <= b && (x->sign == sign || (!x->sign && sign && x->size * 8u < b));
-  case Op::Const:
-    if (isFloatTy(x->ty))
-      return false;
-    return sign ? b >= 64 || (x->imm >= -(1ll << (b - 1)) && x->imm < (1ll << (b - 1)))
-                : x->imm >= 0 && (b >= 63 || x->imm < (1ll << b));
-  case Op::Phi: {
-    for (const ExtStep& e : extPath)
-      if (e.x == x && e.b == b && e.sign == sign)
-        return true;
-    if (!depth)
-      return false;
-    extPath.push(ExtStep{x, b, sign});
-    bool ok = true;
-    for (Inst* a : x->args)
-      if (a != x && !extendedFrom(a, b, sign, depth - 1)) {
-        ok = false;
-        break;
-      }
-    extPath.pop();
-    return ok;
-  }
-  case Op::Select: return depth && extendedFrom(x->args[1], b, sign, depth - 1) && extendedFrom(x->args[2], b, sign, depth - 1);
-  case Op::SMin:
-  case Op::SMax:
-  case Op::UMin:
-  case Op::UMax: return depth && extendedFrom(x->args[0], b, sign, depth - 1) && extendedFrom(x->args[1], b, sign, depth - 1);
-  case Op::And:
-    if (depth && !sign && (extendedFrom(x->args[0], b, sign, depth - 1) || extendedFrom(x->args[1], b, sign, depth - 1)))
-      return true;
-    [[fallthrough]];
-  case Op::Or:
-  case Op::Xor: return depth && extendedFrom(x->args[0], b, sign, depth - 1) && extendedFrom(x->args[1], b, sign, depth - 1);
-  case Op::Add:
-  case Op::Sub: return depth && fitsIncrement(x, b, sign, depth - 1);
-  default: return false;
-  }
-}
-
-RIVR_NOINLINE bool Opt::below(Inst* c, bool truth, Inst* v, u32 b, bool sign, bool dec, u32 depth) {
-  u32 nd = depth ? std::min(depth - 1, 2u) : 0;
-  if (dec) {
-    i64 minV = sign ? -(1ll << (b - 1)) : 0;
-    if (truth) {
-      bool okS = c->op == Op::LtS && (!c->imm || (sign ? (u32)c->imm >= b : (u32)c->imm > b));
-      bool okU = c->op == Op::LtU && !sign && (!c->imm || (u32)c->imm >= b);
-      if ((okS || okU) && c->args[1] == v && extendedFrom(c->args[0], b, sign, nd))
-        return true;
-      if (sign && c->op == Op::LeS && (!c->imm || (u32)c->imm >= b) && c->args[1] == v &&
-          isC(c->args[0]) && c->args[0]->imm > minV && c->args[0]->imm < (1ll << (b - 1)))
-        return true;
-      if (!sign && c->op == Op::LeU && (!c->imm || (u32)c->imm >= b) && c->args[1] == v &&
-          isC(c->args[0]) && c->args[0]->imm > 0)
-        return true;
-    } else {
-      bool okS = c->op == Op::LeS && (!c->imm || (sign ? (u32)c->imm >= b : (u32)c->imm > b));
-      bool okU = c->op == Op::LeU && !sign && (!c->imm || (u32)c->imm >= b);
-      if ((okS || okU) && c->args[0] == v && extendedFrom(c->args[1], b, sign, nd))
-        return true;
-      if (sign && c->op == Op::LtS && (!c->imm || (u32)c->imm >= b) && c->args[0] == v &&
-          isC(c->args[1]) && c->args[1]->imm > minV && c->args[1]->imm < (1ll << (b - 1)))
-        return true;
-      if (!sign && c->op == Op::LtU && (!c->imm || (u32)c->imm >= b) && c->args[0] == v &&
-          isC(c->args[1]) && c->args[1]->imm > 0)
-        return true;
-    }
-    if ((truth ? c->op == Op::Ne : c->op == Op::Eq) && isK(c->args[1], minV)) {
-      Inst* x = c->args[0];
-      if (x == v || ((u32)c->imm == b && v->op == (sign ? Op::SExt : Op::ZExt) && (u32)v->imm == b && x == v->args[0]))
-        return true;
-    }
+  if (bounds(x).fits(b, sign))
+    return true;
+  if (!depth || x->ty != IT_W)
     return false;
-  }
-  if (truth) {
-    bool ok = c->op == Op::LtS ? (!c->imm || sign || (u32)c->imm > b) : (c->op == Op::LtU && !sign);
-    if (ok && c->args[0] == v && extendedFrom(c->args[1], b, sign, nd))
+  if (x->op != Op::Phi)
+    return fitsIncrement(x, b, sign, depth - 1);
+  for (const ExtStep& e : extPath)
+    if (e.x == x && e.b == b && e.sign == sign)
       return true;
-  }
-  // An already extended counter can only overflow on increment at its maximum.
-  if ((truth ? c->op == Op::Ne : c->op == Op::Eq) && isK(c->args[1], (i64)lowMask(b - sign))) {
-    Inst* x = c->args[0];
-    if (x == v || ((u32)c->imm == b && v->op == (sign ? Op::SExt : Op::ZExt) && (u32)v->imm == b && x == v->args[0]))
-      return true;
-  }
-  if (!sign && isK(v, 0) && c->args.n == 2 && (truth ? c->op == Op::Ne : c->op == Op::Eq)) {
-    Inst* n = isK(c->args[1], 0) ? c->args[0] : isK(c->args[0], 0) ? c->args[1]
-                                                                   : nullptr;
-    if (n && ((u32)c->imm == b || extendedFrom(n, b, false, nd)))
-      return true;
-  }
-  return false;
+  extPath.push(ExtStep{x, b, sign});
+  bool ok = true;
+  for (u32 k = 0; k < x->args.n && ok; k++)
+    ok = x->args[k] == x || extendedFrom(x->args[k], b, sign, depth - 1);
+  extPath.pop();
+  return ok;
 }
 
-// a branch on p < n (or p > lo when dec) with a b-bit bound dominates B:
+// the b-bit value whose step (+1, or -1: dec) leaves the b bits
+static i64 stepEnd(u32 b, bool sign, bool dec) {
+  return !dec ? (i64)lowMask(b - sign) : sign ? -(1ll << (b - 1))
+                                              : 0;
+}
+
+// c's outcome keeps the b-bit v from stepEnd: v < n (v > n) for a b-bit n, or v is not that value
+RIVR_NOINLINE bool Opt::below(Inst* c, bool truth, Inst* v, u32 b, bool sign, bool dec, u32 depth) {
+  i64 end = stepEnd(b, sign, dec);
+  if (c->op == Op::Eq || c->op == Op::Ne) {
+    Inst* x = c->args[0];
+    return truth == (c->op == Op::Ne) && isK(c->args[1], end) &&
+           (x == v || ((u32)c->imm == b && v->op == (sign ? Op::SExt : Op::ZExt) && (u32)v->imm == b && x == v->args[0]));
+  }
+  if (!isCmp(c->op))
+    return false;
+  bool csign = c->op == Op::LtS || c->op == Op::LeS, strict = (c->op == Op::LtS || c->op == Op::LtU) == truth;
+  // (v and n compare as b-bit values: unsigned ones also as signed ones of more bits)
+  if (c->imm && (u32)c->imm < b + (csign && !sign))
+    return false;
+  Inst *lo = c->args[!truth], *hi = c->args[truth], *n = dec ? lo : hi;
+  return (csign || !sign) && (dec ? hi : lo) == v && (strict || (isC(n) && n->imm != end)) &&
+         extendedFrom(n, b, sign, depth ? std::min(depth - 1, 2u) : 0);
+}
+
+// a branch by which p is below a b-bit bound (above it: dec) dominates B:
 // among the compares of p, or of what p extends
-RIVR_NOINLINE bool Opt::guardedBelowBlk(Block* B, Inst* p, u32 b, bool sign, bool dec, u32 depth) {
+RIVR_NOINLINE bool Opt::guardedBelow(Block* B, Inst* p, u32 b, bool sign, bool dec, u32 depth) {
   bool ext = (p->op == Op::SExt || p->op == Op::ZExt) && p->imm == b;
   for (Inst* v : {p, ext ? p->args[0] : nullptr})
     for (u32 k = 0; v && k < v->users.n; k++) {
       Inst* c = v->users[k];
-      if (c->op != Op::LtS && c->op != Op::LtU && c->op != Op::LeS && c->op != Op::LeU && c->op != Op::Eq && c->op != Op::Ne)
-        continue;
-      for (Inst* t : c->users)
-        for (u32 q = 0; q < 2 && t->op == Op::CondBr && t->tgt[0] != t->tgt[1]; q++)
-          if (t->tgt[q]->preds.n == 1 && dominates(t->tgt[q], B) && below(c, !q, p, b, sign, dec, depth))
-            return true;
+      if (isCmp(c->op))
+        for (Inst* t : c->users)
+          for (u32 q = 0; q < 2 && t->op == Op::CondBr && t->tgt[0] != t->tgt[1]; q++)
+            if (t->tgt[q]->preds.n == 1 && dominates(t->tgt[q], B) && below(c, !q, p, b, sign, dec, depth))
+              return true;
     }
   return false;
-}
-
-RIVR_NOINLINE bool Opt::guardedBelow(Inst* x, Inst* p, u32 b, bool sign, bool dec, u32 depth) {
-  return guardedBelowBlk(x->bb, p, b, sign, dec, depth);
 }
 
 // The branch controlling the edge, through single-predecessor blocks.
@@ -212,6 +150,8 @@ RIVR_NOINLINE static Inst* edgeTest(Block* blk, u32 k, bool& truth) {
 }
 
 RIVR_NOINLINE bool Opt::edgeBelow(Block* blk, u32 k, Inst* v, u32 b, bool sign, bool dec, u32 depth) {
+  if (isC(v))
+    return v->imm != stepEnd(b, sign, dec);
   bool truth;
   Inst* c = edgeTest(blk, k, truth);
   return c && below(c, truth, v, b, sign, dec, depth);
@@ -257,33 +197,38 @@ RIVR_NOINLINE u32 Opt::inductionWidth(Inst* p) {
   return W;
 }
 
-// x = p + 1 for a b-bit p is a b-bit value where p < n for a b-bit n: a
-// branch on it dominates x, or every value entering the phi p is below
-// such an n (x itself, or its extension, by induction). Then p is below
-// the largest b-bit value, which x is at most.
-RIVR_NOINLINE bool Opt::fitsIncrement(Inst* x, u32 b, bool sign, u32 depth) {
-  bool inc = x->op == Op::Add && x->ty == IT_W && isK(x->args[1], 1);
-  bool dec = !inc && x->ty == IT_W &&
-             ((x->op == Op::Add && isK(x->args[1], -1)) || (x->op == Op::Sub && isK(x->args[1], 1)));
-  if (!inc && !dec)
+// x = p + 1 or p - 1 (dec) of a b-bit p: p's bits, or those of all values entering the phi p but x
+// itself and its extension (by induction)
+RIVR_NOINLINE bool Opt::stepOf(Inst* x, u32 b, bool sign, bool& dec, u32 depth) {
+  if ((x->op != Op::Add && x->op != Op::Sub) || x->ty != IT_W || !isC(x->args[1]))
+    return false;
+  i64 c = x->op == Op::Add ? x->args[1]->imm : -x->args[1]->imm;
+  dec = c < 0;
+  if (c != 1 && c != -1)
     return false;
   Inst* p = x->args[0];
+  if (p->op != Op::Phi)
+    return extendedFrom(p, b, sign, depth);
   auto own = [&](Inst* v) { return v == x || (v->op == (sign ? Op::SExt : Op::ZExt) && v->args[0] == x && v->imm == b); };
-  if (p->op == Op::Phi) {
-    for (Inst* a : p->args)
-      if (a != p && !own(a) && !extendedFrom(a, b, sign, depth))
-        return false;
-  } else if (!extendedFrom(p, b, sign, depth)) {
-    return false;
-  }
-  if (guardedBelow(x, p, b, sign, dec, depth))
-    return true;
-  if (p->op != Op::Phi || p->args.n != p->bb->preds.n)
-    return false;
-  for (u32 k = 0; k < p->args.n; k++)
-    if (!edgeBelow(p->bb, k, p->args[k], b, sign, dec, depth))
+  for (Inst* a : p->args)
+    if (a != p && !own(a) && !extendedFrom(a, b, sign, depth))
       return false;
   return true;
+}
+
+// Such a step is a b-bit value where p < n (p > n) for a b-bit n: a branch on it dominates x, or
+// every value entering the phi p is below such an n.
+RIVR_NOINLINE bool Opt::fitsIncrement(Inst* x, u32 b, bool sign, u32 depth) {
+  bool dec;
+  if (!stepOf(x, b, sign, dec, depth))
+    return false;
+  Inst* p = x->args[0];
+  if (guardedBelow(x->bb, p, b, sign, dec, depth))
+    return true;
+  bool ok = p->op == Op::Phi && p->args.n == p->bb->preds.n;
+  for (u32 k = 0; ok && k < p->args.n; k++)
+    ok = edgeBelow(p->bb, k, p->args[k], b, sign, dec, depth);
+  return ok;
 }
 
 // The steps of C's signed induction variables do not overflow: their
@@ -317,8 +262,8 @@ void Opt::signedSteps() {
     irCleanup(f, false);
 }
 
-// An extension from b bits of an increment that fits b bits is the
-// increment itself (induction counters of narrow types).
+// An extension from b bits of a step that fits b bits is the step itself (induction counters of
+// narrow types), also where only its uses are guarded (p - 1 computed before p != 0 is tested).
 void Opt::boundedIncrements() {
   dominators();
   for (Block* bb : f->blocks)
@@ -326,47 +271,21 @@ void Opt::boundedIncrements() {
       if (i->dead || (i->op != Op::SExt && i->op != Op::ZExt) || i->imm >= M.wordBits)
         continue;
       u32 b = (u32)i->imm;
-      bool sign = i->op == Op::SExt;
+      bool sign = i->op == Op::SExt, dec;
       Inst* x = i->args[0];
       if (!fitsIncrement(x, b, sign, 4)) {
-        // Also unwrap when x = p +/- 1 is guarded at every real use of i
-        // (e.g. countdown loop computing p - 1 before testing p != 0).
-        bool inc = x->op == Op::Add && x->ty == IT_W && isK(x->args[1], 1);
-        bool dec = !inc && x->ty == IT_W &&
-                   ((x->op == Op::Add && isK(x->args[1], -1)) || (x->op == Op::Sub && isK(x->args[1], 1)));
-        if (!inc && !dec)
-          continue;
-        Inst* p = x->args[0];
-        auto own = [&](Inst* v) { return v == x || v == i; };
-        bool pOk = true;
-        if (p->op == Op::Phi) {
-          for (Inst* a : p->args)
-            if (a != p && !own(a) && !extendedFrom(a, b, sign, 4)) {
-              pOk = false;
-              break;
-            }
-        } else if (!extendedFrom(p, b, sign, 4)) {
-          pOk = false;
-        }
-        if (!pOk)
-          continue;
-        bool hasUse = false, allGuarded = true;
-        for (Inst* u : i->users) {
+        bool ok = hasRealUser(i) && stepOf(x, b, sign, dec, 4);
+        for (u32 n = 0; ok && n < i->users.n; n++) {
+          Inst *u = i->users[n], *p = x->args[0];
           if (u->dead || u->op == Op::DbgValue)
             continue;
-          hasUse = true;
-          if (u->op == Op::Phi) {
-            for (u32 k = 0; k < u->args.n && allGuarded; k++)
-              if (u->args[k] == i)
-                allGuarded = edgeBelow(u->bb, k, p, b, sign, dec, 4) ||
-                             guardedBelowBlk(u->bb->preds[k], p, b, sign, dec, 4);
-          } else {
-            allGuarded = guardedBelow(u, p, b, sign, dec, 4);
-          }
-          if (!allGuarded)
-            break;
+          if (u->op != Op::Phi)
+            ok = guardedBelow(u->bb, p, b, sign, dec, 4);
+          for (u32 k = 0; u->op == Op::Phi && ok && k < u->args.n; k++)
+            ok = u->args[k] != i || edgeBelow(u->bb, k, p, b, sign, dec, 4) ||
+                 guardedBelow(u->bb->preds[k], p, b, sign, dec, 4);
         }
-        if (!hasUse || !allGuarded)
+        if (!ok)
           continue;
       }
       replace(i, x);

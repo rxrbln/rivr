@@ -454,10 +454,9 @@ struct Opt : OptEpochs {
 
   // --- increments that cannot wrap ---
 
-  // x is a b-bit value extended to the word as SExt (sign) or ZExt would:
-  // by its operation, as a phi or select of such values, or as an increment
-  // that fits (depth bounds the walk; the dominators must be current); a
-  // phi already on the walk's path is assumed so (a cycle adds no values)
+  // x is a b-bit value extended to the word as SExt (sign) or ZExt would: by its bounds, or as an
+  // increment that fits or a phi of such ones (depth bounds the walk; the dominators must be
+  // current); a phi already on the walk's path is assumed so (a cycle adds no values)
   struct ExtStep {
     Inst* x;
     u32 b;
@@ -466,9 +465,9 @@ struct Opt : OptEpochs {
   Vec<ExtStep> extPath;
   bool extendedFrom(Inst* x, u32 b, bool sign, u32 depth = 4);
   bool below(Inst* c, bool truth, Inst* v, u32 b, bool sign, bool dec, u32 depth);
-  bool guardedBelowBlk(Block* B, Inst* p, u32 b, bool sign, bool dec, u32 depth);
-  bool guardedBelow(Inst* x, Inst* p, u32 b, bool sign, bool dec, u32 depth);
+  bool guardedBelow(Block* B, Inst* p, u32 b, bool sign, bool dec, u32 depth);
   bool edgeBelow(Block* blk, u32 k, Inst* v, u32 b, bool sign, bool dec, u32 depth);
+  bool stepOf(Inst* x, u32 b, bool sign, bool& dec, u32 depth);
   bool fitsIncrement(Inst* x, u32 b, bool sign, u32 depth);
   void signedSteps();
   void boundedIncrements();

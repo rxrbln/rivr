@@ -7452,7 +7452,7 @@ bool Opt::narrowCompares() {
       if (a->op == Op::And && (bit(a->args[0]) || bit(a->args[1])))
         continue;
       auto fits = [&](bool sign) {
-        return (extendedFrom(a, 32, sign) || bounds(a).fits(32, sign)) && (extendedFrom(b, 32, sign) || bounds(b).fits(32, sign));
+        return extendedFrom(a, 32, sign) && extendedFrom(b, 32, sign);
       };
       bool s = fits(true), z = !s && fits(false);
       // range check (x + c) <u k or <=u k (or swapped) where x is 32-bit
