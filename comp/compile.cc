@@ -875,6 +875,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.regStack = T.regStack;
   M.framePtr = T.framePtr;
   M.stackAlign = T.stackAlign;
+  M.maxAlign = T.maxAlign;
   M.slotAlign = T.realign ? 1u << 30 : std::max(T.stackAlign, 8u);
   M.features = T.fpu ? features : features & ~(u64)FT_FRINT;
   // IA-64 lowers div/rem/fdiv/fsqrt inline in ISel; in IR-only/JIT mode (without source preludes) keep them inline

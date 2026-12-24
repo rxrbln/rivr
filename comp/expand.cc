@@ -251,7 +251,7 @@ struct Expander : Rewriter {
     u64 v;
     u32 n = knownLow(m->args[0], v);
     bool w = (m->op == Op::Load ? m->ty : m->args[1]->ty) == IT_W;
-    return w && !m->vol && m->size > 1 && (v & (m->size - 1u) & lowMask(n));
+    return w && !m->vol && m->size > 1 && (v & (M.accessAlign(m->size) - 1u) & lowMask(n));
   }
   // of a size no access has (the three bytes of a struct's image; but an f128 in 12)
   static bool oddSize(Inst* m) { return (m->size & (m->size - 1)) && (m->op == Op::Load ? m->ty : m->args[1]->ty) != IT_F128; }
@@ -736,7 +736,7 @@ struct Expander : Rewriter {
   }
 
   RIVR_NOINLINE bool wordAligned(Inst* a) const {
-    u32 wb = W / 8;
+    u32 wb = M.accessAlign(W / 8);
     if (a->op == Op::Slot)
       return f->slots[(u32)a->imm].align >= wb;
     return a->op == Op::Add && a->args[0]->op == Op::Slot && f->slots[(u32)a->args[0]->imm].align >= wb &&

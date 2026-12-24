@@ -1039,6 +1039,10 @@ struct IRModule {
   // the alignment frames keep, and that slots may claim (larger where the
   // backend realigns frames without alloca): above it alignSlots' rounding
   u32 stackAlign = 16, slotAlign = 16;
+  // the alignment that suffices for accesses of n bytes: at most the C ABI's
+  // largest (Target::maxAlign), 0: n
+  u32 maxAlign = 0;
+  u32 accessAlign(u32 n) const { return maxAlign && maxAlign < n ? maxAlign : n; }
   bool bigEndian = false;
   u16 fences = FENCES_FULL;  // by Fence: those that need an instruction, the others only order the code
   u32 orderAsm = ~0u;        // the empty asms entry that stands for them

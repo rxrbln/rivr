@@ -2176,9 +2176,9 @@ struct Lower {
       }
       bool any = !vol && (M.features & FT_MISALIGNED);
       u32 s = wb;
-      while (s > 1 && ((!any && (s > al || lo % s)) || lo + s > hi))
+      while (s > 1 && ((!any && (M.accessAlign(s) > al || lo % M.accessAlign(s))) || lo + s > hi))
         s /= 2;
-      bool mis = s > al || lo % s;
+      bool mis = M.accessAlign(s) > al || lo % M.accessAlign(s);
       if ((any || s == wb || s == al) && hi - lo > 64) {
         u64 n = (hi - lo) / s * s;
         zeroMem(p, (u32)n, vol, s, mis);
@@ -2877,7 +2877,7 @@ struct Lower {
       return;
     }
     u32 al = t->align() < from->align() ? t->align() : from->align();
-    u32 chunk = al < M.wordBits / 8 && (dv || sv || !(M.features & FT_MISALIGNED)) ? al : M.wordBits / 8;
+    u32 chunk = al < M.accessAlign(M.wordBits / 8) && (dv || sv || !(M.features & FT_MISALIGNED)) ? al : M.wordBits / 8;
     auto chunkType = [&](u32 n) {
       Type* ct = n == 1 ? types.tu8 : n == 2 ? types.tu16
                                   : n == 4   ? types.tu32

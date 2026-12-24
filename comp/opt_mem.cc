@@ -3858,7 +3858,7 @@ RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u3
       for (u32 q = 0; ok && q < n; q++)
         ok = bytes[k + q] >= 0;
       if (ok && !mis)
-        ok = balign >= n && (lo + k) % n == 0;
+        ok = balign >= M.accessAlign(n) && (lo + k) % M.accessAlign(n) == 0;
       if (ok)
         break;
     }
