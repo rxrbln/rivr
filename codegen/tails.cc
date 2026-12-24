@@ -69,6 +69,8 @@ struct Tails {
     if (!c)
       c = cmp(a.imm, b.imm);
     if (!c)
+      c = cmp(a.coff, b.coff);
+    if (!c)
       c = cmp(a.aux, b.aux);
     if (!c)
       c = cmp(a.flags, b.flags);
@@ -223,7 +225,7 @@ struct Tails {
       u32 i = cutAt(A, n), j = cutAt(B, n);
       for (; i < A.insts.n && j < B.insts.n; i++, j++) {
         const MInst &a = A.insts[i], &b = B.insts[j];
-        if (real(a) != real(b) || (!real(a) && (order(a, b) || a.coff != b.coff || a.r[0] != b.r[0] || a.r[1] != b.r[1])))
+        if (real(a) != real(b) || (!real(a) && (order(a, b) || a.r[0] != b.r[0] || a.r[1] != b.r[1])))
           return false;
       }
       return i == A.insts.n && j == B.insts.n;

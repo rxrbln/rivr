@@ -134,7 +134,7 @@ struct Licm {
   MInst& at(u32 c) { return f.blocks[cand[c].first].insts[cand[c].second]; }
   // one-instruction chains of the same operation, operands and class
   RIVR_NOINLINE bool sameOne(const MInst& a, const MInst& b) {
-    bool eq = a.op == b.op && a.nd == 1 && b.nd == 1 && a.nu == b.nu && a.imm == b.imm && a.sym == b.sym && a.aux == b.aux &&
+    bool eq = a.op == b.op && a.nd == 1 && b.nd == 1 && a.nu == b.nu && a.imm == b.imm && a.coff == b.coff && a.sym == b.sym && a.aux == b.aux &&
               a.flags == b.flags && a.base == b.base && a.index == b.index && a.shift == b.shift && a.msize == b.msize &&
               f.vclass[a.r[0] - VREG0] == f.vclass[b.r[0] - VREG0];
     for (u32 j = 0; eq && j < a.nu; j++)

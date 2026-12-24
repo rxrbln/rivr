@@ -835,6 +835,13 @@ Working end to end on all targets:
   with the coalescing): SQLite -0.26% (taken branches -2.2%), bzip2
   +0.2%, the others within 0.1%; its `luaV_execute` had its copies
   already.
+- Instructions are equal only with their second immediate (`MInst::coff`
+  without call frame events): cross-jumping and the machine LICM did not
+  compare it, so on bpf, which keeps a store's constant and an atomic's
+  operation there, blocks that stored different constants were merged
+  (`c-retstruct`, `dhrystone`, `x509` and `regex` gave wrong results from
+  `-O1` on). The seven bpf tests that still fail need threads, a file
+  system, sockets, system calls, a deeper call stack or 32-bit jumps.
 - A dispatch of its own per handler (`Tails::keepFor`, `codegen/tails.cc`;
   Ertl and Gregg, "Optimizing indirect branch prediction accuracy in
   virtual machine interpreters", PLDI 2003, replicated dispatch):

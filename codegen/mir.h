@@ -35,17 +35,17 @@ enum RegClass : u8 { RC_INT,
                      RC_COUNT };
 
 enum MFlag : u16 {
-  MF_FRAME = 1u << 0,  // imm is relative to stack slot 'sym'
-  MF_INARG = 1u << 1,  // imm is relative to the incoming stack argument area
-  MF_DBG = 1u << 2,    // OP_DBG variable location marker, not an instruction
-  MF_DATA = 1u << 3,   // the memory operand is global 'sym' plus imm, without a base register
-  MF_VOL = 1u << 4,    // a volatile access: kept even when its result is unused
-  MF_TGT = 1u << 5,    // target specific (i386: an MMX instruction, which clobbers the x87 registers)
-  MF_PCREL = 1u << 6,  // global 'sym' plus imm, from the PC base in the base register (i386 position-independent code)
-  MF_HERE = 1u << 7,   // the address of this instruction (Op::Pc): its relocations add its offset in the function
-  MF_SIDE = 1u << 8,   // side effect (update store, counted loop branch): kept even when its defs are unused
-  MF_TERM = 1u << 9,   // of a call whose exceptions end the program
-  MF_ADDR = 1u << 10,  // the memory operand's address wraps at ObjTarget::ptrBits, narrower than its registers
+  MF_FRAME = 1u << 0,   // imm is relative to stack slot 'sym'
+  MF_INARG = 1u << 1,   // imm is relative to the incoming stack argument area
+  MF_DBG = 1u << 2,     // OP_DBG variable location marker, not an instruction
+  MF_DATA = 1u << 3,    // the memory operand is global 'sym' plus imm, without a base register
+  MF_VOL = 1u << 4,     // a volatile access: kept even when its result is unused
+  MF_TGT = 1u << 5,     // target specific (i386: an MMX instruction, which clobbers the x87 registers)
+  MF_PCREL = 1u << 6,   // global 'sym' plus imm, from the PC base in the base register (i386 position-independent code)
+  MF_HERE = 1u << 7,    // the address of this instruction (Op::Pc): its relocations add its offset in the function
+  MF_SIDE = 1u << 8,    // side effect (update store, counted loop branch): kept even when its defs are unused
+  MF_TERM = 1u << 9,    // of a call whose exceptions end the program
+  MF_ADDR = 1u << 10,   // the memory operand's address wraps at ObjTarget::ptrBits, narrower than its registers
   MF_SPILL = 1u << 11,  // built by Target::spillLoad (its def the value) or spillStore (its last use)
 };
 
@@ -133,7 +133,7 @@ struct MInst {
   u32 sym = 0;   // block, function, global or slot index
   u32 aux = 0;   // target specific, e.g. implicit argument register mask
   u32 line = 0;  // source position for the line table
-  i32 coff = 0;  // CFA offset from SP after this, or save offset from the CFA
+  i32 coff = 0;  // CFA offset from SP after this, or save offset from the CFA; without cfi a second immediate
   u16 op = 0;
   u16 flags = 0;
   u16 file = 0;
