@@ -1818,7 +1818,9 @@ Working end to end on all targets:
   code after register allocation rather than on the IR: a copy needs no
   SSA repair (new values and phis where its values meet) and whether a
   jump stays is known only once the placement is done. Blocks with jump
-  table entries, `MF_HERE` addresses or a shrink-wrapped frame's save
+  table entries, instructions that belong to their place
+  (`Target::onePlace`: `MF_HERE` addresses, the PC base of i386's
+  position-independent code) or a shrink-wrapped frame's save
   point are not copied, and the target's hazards (MIPS) where the code
   runs into the copy are checked; `-g` keeps the code (markers are no
   instructions). Richards' scheduler loop gets gcc's layout: the link

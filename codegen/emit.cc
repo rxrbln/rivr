@@ -538,7 +538,7 @@ void duplicateTails(MFunc& f, Target& T) {
       if (real(B.insts[j])) {
         len[b]++;
         lastAt[b] = (i32)j;
-        ok[b] &= B.insts[j].op != OP_TABLE && B.insts[j].op != OP_ASM && !(B.insts[j].flags & MF_HERE);
+        ok[b] &= B.insts[j].op != OP_TABLE && B.insts[j].op != OP_ASM && !T.onePlace(B.insts[j]);
         if (toBlock(B.insts[j])) {
           const MBlock& R = f.blocks[B.insts[j].sym];
           viaTable[b] |= R.insts.n && R.insts[0].op == OP_TABLE;

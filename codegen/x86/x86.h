@@ -251,6 +251,7 @@ struct X86 : Target {
   // vector operations d = a op s whose s may be a memory operand (X_MEM)
   static bool vecFold(u16 op) { return (op >= PADDB && op <= PUNPCKHBW) || (op >= PFADD && op <= PFACC) || (op >= PMINSB && op <= PMAXUD) || op == PMADDWD; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool onePlace(const MInst& m) override { return m.op == PCBASE || (m.flags & MF_HERE); }
   bool remat(const MInst& m) override {
     if (m.nd == 1 && !m.nu &&
         ((m.op == MOVDQU_LD && (m.flags & MF_DATA) && !(m.aux & X_MASK)) || m.op == VZERO || m.op == VONES ||

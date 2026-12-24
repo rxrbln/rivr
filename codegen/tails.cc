@@ -51,12 +51,12 @@ struct Tails {
     return k;
   }
   // the same, -1 also at an instruction that belongs to its place
-  static i32 prev(const MBlock& b, i32 k) {
+  i32 prev(const MBlock& b, i32 k) const {
     k = before(b, k);
     if (k < 0)
       return k;
     const MInst& m = b.insts[(u32)k];
-    return m.op == OP_ASM || m.op == OP_TABLE || m.cfi || m.ds || (m.flags & MF_HERE) ? -1 : k;
+    return m.op == OP_ASM || m.op == OP_TABLE || m.cfi || m.ds || T.onePlace(m) ? -1 : k;
   }
 
   // a total order of instructions, 0: the same but for the source position

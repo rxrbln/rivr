@@ -255,6 +255,8 @@ struct Target : TargetCost, ObjTarget {
   virtual bool scalableSpills() { return false; }
   virtual void reserveScalable(MFunc& f) {}
   virtual bool isCopy(const MInst& m, u32& d, u32& s) = 0;
+  // m belongs to its place in the function: its block is not copied
+  virtual bool onePlace(const MInst& m) { return m.flags & MF_HERE; }
   // m loads a constant into r[0] alone, so it may run again at each use
   virtual bool remat(const MInst& m) { return false; }
   // m builds a constant or an address from its operands alone (no memory
