@@ -3304,7 +3304,11 @@ Working end to end on all targets:
   - Lane operations a unit lacks are expanded in `comp/expand.cc`, as the
     scalar ones: the loop and the straight-line vectorizer emit the
     operation where `vecOp` answers its cost (1 the unit's own, 0 not
-    possible). Rotates by constants go this way (shifts and or).
+    possible). Rotates by constants (shifts and or), minima, maxima and
+    absolute values (a compare and logic; bytes on SSE2 by the unsigned
+    minimum of x and -x, -29% instructions) go this way. Unsigned compares
+    stay with the vectorizer: their form follows from the operands' ranges,
+    which the expansion does not know.
   - Loops that step down (`for (i = n - 1; i >= 0; i--) d[i] = a[i] + 1`):
     where every access does and no lane order counts (the counter as a lane
     value, sums that depend on another, ordered float sums), a vector takes

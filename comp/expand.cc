@@ -154,6 +154,33 @@ struct Expander : Rewriter {
     return mk(Op::Or, i->ty, hi, mk(Op::ShrL, i->ty, i->args[0], down));
   }
 
+  Inst* splat(u8 ty, i64 v) { return mk(Op::VSplat, ty, k(v)); }
+  // the larger of x and -x (unsigned: the smaller), or (x ^ s) - s with the lanes' signs s
+  RIVR_NOINLINE Inst* absLanes(Inst* x, u8 ty) {
+    u32 c = M.vec.caps[ty - IT_V8];
+    if (c & (VC_SMIN | VC_UMIN)) {
+      Inst* n = mk(Op::Neg, ty, x);
+      return mk(c & VC_SMIN ? Op::SMax : Op::UMin, ty, x, n);
+    }
+    Inst* s = c & VC_SHRA ? mk(Op::ShrA, ty, x, k(laneBytes(ty) * 8 - 1)) : mk(Op::LtS, ty, x, splat(ty, 0));
+    return mk(Op::Sub, ty, mk(Op::Xor, ty, x, s), s);
+  }
+  // minima and maxima by a compare, unsigned ones without theirs with the
+  // sign bits flipped: e ^ ((v ^ e) & mask)
+  RIVR_NOINLINE Inst* extremeLanes(Inst* i) {
+    u8 ty = i->ty;
+    Inst *v = i->args[0], *e = i->args[1], *p = v, *q = e;
+    bool uns = i->op == Op::UMin || i->op == Op::UMax, ltu = uns && (M.vec.caps[ty - IT_V8] & VC_LTU);
+    if (uns && !ltu) {
+      Inst* h = splat(ty, (i64)(1ull << (laneBytes(ty) * 8 - 1)));
+      p = mk(Op::Xor, ty, v, h);
+      q = mk(Op::Xor, ty, e, h);
+    }
+    Inst *m = mk(ltu ? Op::LtU : Op::LtS, ty, p, q), *d = mk(Op::Xor, ty, v, e);
+    d = mk(Op::And, ty, d, m);
+    return mk(Op::Xor, ty, i->op == Op::SMin || i->op == Op::UMin ? e : v, d);
+  }
+
   RIVR_NOINLINE Inst* bswap(Inst* x, u32 bytes) {
     Inst* v = nullptr;
     for (u32 j = 0; j < bytes; j++) {
@@ -1428,6 +1455,8 @@ struct Expander : Rewriter {
       return w(Op::ShrL, half ? w(Op::And, a, k(0xffffffff)) : a, _h0);
     }
     case Op::Abs: {
+      if (isVecTy(i->ty))
+        return vecOp(M, i->op, i->ty) > 1 ? absLanes(a, i->ty) : nullptr;
       if (i->ty != IT_W || has(FT_ABS) || (i->aux && M.satAbs))
         return nullptr;
       if (has(FT_SELECT)) {
@@ -1443,6 +1472,8 @@ struct Expander : Rewriter {
     case Op::SMax:
     case Op::UMin:
     case Op::UMax: {
+      if (isVecTy(i->ty))
+        return vecOp(M, i->op, i->ty) > 1 ? extremeLanes(i) : nullptr;
       if (i->ty != IT_W || has(FT_MINMAX))
         return nullptr;
       Op cmpOp = i->op == Op::SMin || i->op == Op::SMax ? Op::LtS : Op::LtU;
@@ -2044,6 +2075,19 @@ u32 vecOp(const IRModule& m, Op op, u8 ty) {
   case Op::RotL:
   case Op::RotR: return has(VC_ROT) ? 1 : has(VC_SHL | VC_SHRL | VC_LOGIC) ? 3
                                                                            : 0;
+  case Op::Abs:
+    if (has(VC_ABS) || !has(VC_ADD))
+      return has(VC_ABS);
+    return c & (VC_SMIN | VC_UMIN) ? 2 : has(VC_LOGIC | VC_SHRA) ? 3
+                                     : has(VC_LOGIC | VC_LT)     ? 4
+                                                                 : 0;
+  case Op::SMin:
+  case Op::SMax: return has(VC_SMIN) ? 1 : has(VC_LT | VC_LOGIC) ? 4
+                                                                 : 0;
+  case Op::UMin:
+  case Op::UMax: return has(VC_UMIN) ? 1 : has(VC_LTU | VC_LOGIC) ? 4
+                                       : has(VC_LT | VC_LOGIC)    ? 7
+                                                                  : 0;
   default: return 0;
   }
 }

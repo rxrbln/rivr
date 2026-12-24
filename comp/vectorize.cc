@@ -1163,7 +1163,17 @@ struct Vectorizer : VecBase {
   bool wordCount(Inst* x) {
     return (x->op >= Op::Shl && x->op <= Op::ShrA && x->args[1]->op == Op::Const) || x->op == Op::RotL || x->op == Op::RotR;
   }
-  // a lane operation the unit has (rotates also as shifts and or) that
+  // the minimum or maximum x of lanes, where the values' order does not depend
+  // on the sign the cheaper one, unsigned among equals (saturating narrowing)
+  RIVR_NOINLINE Op extreme(Inst* x) {
+    bool mn = x->op == Op::SMin || x->op == Op::UMin;
+    Op s = mn ? Op::SMin : Op::SMax, u = mn ? Op::UMin : Op::UMax;
+    if (!fits(range(x->args[0]), 8 * S - 1, false) || !fits(range(x->args[1]), 8 * S - 1, false))
+      return x->op;
+    u32 cs = vecOp(M, s, vty(x)), cu = vecOp(M, u, vty(x));
+    return cu && (!cs || cu <= cs) ? u : s;
+  }
+  // a lane operation the unit has or expand() lowers (vecOp) that
   // computes the scalar code's bits in lanes of S bytes
   RIVR_NOINLINE bool laneOp(Inst* x) {
     u8 lt = vty(x);
@@ -1179,28 +1189,16 @@ struct Vectorizer : VecBase {
         return false;
       if (x->imm == bits)
         return (c & VC_USAT) != 0;
-      return x->imm < bits && (c & VC_ADD) && (c & VC_LT) && (c & VC_LOGIC) &&
-             fits(range(x->args[0]), (u32)x->imm, false) && fits(range(x->args[1]), (u32)x->imm, false);
+      return x->imm < bits && (c & VC_ADD) && ((c & VC_UMIN) || vecOp(M, Op::SMin, lt)) && fits(range(x->args[0]), (u32)x->imm, false) && fits(range(x->args[1]), (u32)x->imm, false);
     case Op::Abs:
-      return !fl && x->ty == IT_W && (absDiffOp(x) || (exact(x->args[0], true) && ((c & VC_ABS) || ((c & VC_SMIN) && (c & VC_ADD)) || ((c & VC_SHRA) && (c & VC_LOGIC) && (c & VC_ADD)) || ((c & VC_LT) && (c & VC_LOGIC) && (c & VC_ADD)))));
+      return !fl && x->ty == IT_W && (absDiffOp(x) || (exact(x->args[0], true) && vecOp(M, x->op, lt)));
     case Op::SMin:
     case Op::SMax:
-      if (fl || x->ty != IT_W || !exact(x->args[0], true) || !exact(x->args[1], true))
-        return false;
-      if (c & VC_SMIN)
-        return true;
-      if ((c & VC_UMIN) && fits(range(x->args[0]), bits - 1, false) && fits(range(x->args[1]), bits - 1, false))
-        return true;
-      return (c & VC_LT) && (c & VC_LOGIC);
     case Op::UMin:
-    case Op::UMax:
-      if (fl || x->ty != IT_W || !exact(x->args[0], false) || !exact(x->args[1], false))
-        return false;
-      if (c & VC_UMIN)
-        return true;
-      if ((c & VC_SMIN) && fits(range(x->args[0]), bits - 1, false) && fits(range(x->args[1]), bits - 1, false))
-        return true;
-      return (c & VC_LT) && (c & VC_LOGIC);
+    case Op::UMax: {
+      bool sg = x->op == Op::SMin || x->op == Op::SMax;
+      return !fl && x->ty == IT_W && exact(x->args[0], sg) && exact(x->args[1], sg) && vecOp(M, extreme(x), lt);
+    }
     case Op::Mul: return !fl && x->ty == IT_W && (c & (mulShift(x) >= 0 ? VC_SHL : VC_MUL));
     case Op::DivS:
     case Op::DivU:
@@ -2162,17 +2160,9 @@ struct Vectorizer : VecBase {
     z->imm = !r.minMax() ? 0 : encodeFloat(r.phi->ty, r.mm == Op::FMax ? -HUGE_VAL : HUGE_VAL);
     return dotOnly() ? z : mkV(G, Op::VSplat, z);
   }
-  // the lanes of v where p < q, else of w
-  RIVR_NOINLINE Inst* pickLess(Block* b, u8 t, Inst* p, Inst* q, Inst* v, Inst* w) {
-    Inst* m = make(b, Op::LtS, t, p, q);
-    return make(b, Op::Xor, t, w, make(b, Op::And, t, make(b, Op::Xor, t, v, w), m));
-  }
-  // min or max(x, acc), signed lanes by a compare where the unit has no such
-  // operation; scalar floats: acc unless x is beyond it (FMin, FMax), by the
-  // bits where the target has no such operation
+  // min or max(x, acc); scalar floats: acc unless x is beyond it (FMin,
+  // FMax), by the bits where the target has no such operation
   RIVR_NOINLINE Inst* minMax(Block* b, Op op, u8 ty, Inst* x, Inst* acc) {
-    if (isVecTy(ty) && (op == Op::SMin || op == Op::SMax) && !(U.caps[ty - IT_V8] & VC_SMIN))
-      return op == Op::SMin ? pickLess(b, ty, x, acc, x, acc) : pickLess(b, ty, acc, x, x, acc);
     if (!isFloatTy(ty) || (M.features & FT_FMINMAX))
       return make(b, op, ty, x, acc);
     bool max = op == Op::FMax;
@@ -2438,7 +2428,7 @@ struct Vectorizer : VecBase {
       // them (fixed width: whole vectors only, the lanes' extreme to start)
       if (r.minMax()) {
         bool sg = r.mm == Op::SMin || r.mm == Op::SMax;
-        if (isVecFloat(lane) || (!U.bytes && !U.redMax) || !(c & (sg ? VC_SMIN : VC_UMIN) || (sg && U.bytes && (c & VC_LT) && (c & VC_LOGIC))) || !exact(r.with, sg))
+        if (isVecFloat(lane) || (!U.bytes && !U.redMax) || !(sg && U.bytes ? vecOp(M, r.mm, lane) : c & (sg ? VC_SMIN : VC_UMIN)) || !exact(r.with, sg))
           return false;
         continue;
       }
@@ -3766,7 +3756,7 @@ struct Vectorizer : VecBase {
       ops |= role[x->id] == 1 && !sad && !(isExt(x) && extIsLane(x));
       if (!sad && ((x->op == Op::ZExt && !extIsLane(x)) || (x->op == Op::UAddSat && x->imm < 8 * S)))
         splatsNeeded++;
-      if (!sad && x->op == Op::Abs && !(caps() & (VC_ABS | VC_SMIN | VC_SHRA)))
+      if (!sad && x->op == Op::Abs && vecOp(M, Op::Abs, vty(x)) > 3)
         zero = true;
       Inst* c = !sad && (x->op == Op::CondBr || x->op == Op::Select) ? x->args[0] : nullptr;
       if (c && !(anyCmp(c->op) && laneValue(c)))
@@ -4028,49 +4018,14 @@ struct Vectorizer : VecBase {
       Inst*& m = splats[x->id];
       if (!m)
         m = make(G, Op::VSplat, t, k(G, (i64)((1ull << x->imm) - 1)));
-      u32 c = U.caps[t - IT_V8];
-      if (c & VC_UMIN)
-        return make(b, Op::UMin, t, s, m);
-      if (c & VC_SMIN)
-        return make(b, Op::SMin, t, m, s);
-      Inst* ov = make(b, Op::LtS, t, m, s);
-      return make(b, Op::Xor, t, s, make(b, Op::And, t, make(b, Op::Xor, t, m, s), ov));
+      return make(b, U.caps[t - IT_V8] & VC_UMIN ? Op::UMin : Op::SMin, t, s, m);
     }
-    if (x->op == Op::Abs) {
-      if (absDiffOp(x) && ((U.abd & S) || !exact(x->args[0], true)))
-        return absDiffInst(b, x);
-      u32 c = U.caps[t - IT_V8], bits = 8 * S;
-      if (c & VC_ABS)
-        return make(b, Op::Abs, t, a);
-      if ((c & VC_SMIN) && (c & VC_ADD))
-        return make(b, Op::SMax, t, a, make(b, Op::Neg, t, a));
-      if ((c & VC_SHRA) && (c & VC_LOGIC) && (c & VC_ADD)) {
-        Inst* s = make(b, Op::ShrA, t, a, k(b, bits - 1));
-        return make(b, Op::Sub, t, make(b, Op::Xor, t, a, s), s);
-      }
-      Inst *m = make(b, Op::LtS, t, a, splatK(zeroSplat, 0)), *na = make(b, Op::Neg, t, a);
-      return make(b, Op::Xor, t, a, make(b, Op::And, t, make(b, Op::Xor, t, na, a), m));
-    }
+    if (x->op == Op::Abs)
+      return absDiffOp(x) && ((U.abd & S) || !exact(x->args[0], true)) ? absDiffInst(b, x) : make(b, Op::Abs, t, a);
     if (f16Max && x->op == Op::FMax)
       return make(b, Op::SMax, t, a, vec(x->args[1]));
-    if (x->op == Op::SMin || x->op == Op::SMax || x->op == Op::UMin || x->op == Op::UMax) {
-      u32 c = U.caps[t - IT_V8], bits = 8 * S;
-      bool sg = x->op == Op::SMin || x->op == Op::SMax, mn = x->op == Op::SMin || x->op == Op::UMin;
-      Inst* vb = vec(x->args[1]);
-      if (sg && (c & VC_UMIN) && fits(range(x->args[0]), bits - 1, false) && fits(range(x->args[1]), bits - 1, false))
-        return make(b, mn ? Op::UMin : Op::UMax, t, a, vb);
-      if (c & (sg ? VC_SMIN : VC_UMIN))
-        return make(b, x->op, t, a, vb);
-      if (!sg && (c & VC_SMIN) && fits(range(x->args[0]), bits - 1, false) && fits(range(x->args[1]), bits - 1, false))
-        return make(b, mn ? Op::SMin : Op::SMax, t, a, vb);
-      Inst *p = a, *q = vb;
-      if (!sg && !(fits(range(x->args[0]), bits - 1, false) && fits(range(x->args[1]), bits - 1, false))) {
-        Inst* h = splatK(signSplat, (i64)(1ull << (bits - 1)));
-        p = make(b, Op::Xor, t, a, h);
-        q = make(b, Op::Xor, t, vb, h);
-      }
-      return pickLess(b, t, p, q, mn ? a : vb, mn ? vb : a);
-    }
+    if (x->op == Op::SMin || x->op == Op::SMax || x->op == Op::UMin || x->op == Op::UMax)
+      return make(b, extreme(x), t, a, vec(x->args[1]));
     Inst* c = x->args.n < 2 ? nullptr : count ? use(x->args[1], b)
                                               : vec(x->args[1]);
     Inst* v = make(b, x->op, t, a, c);
