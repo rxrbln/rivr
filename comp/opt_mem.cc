@@ -1370,7 +1370,6 @@ void Opt::ensureBlkMem() {
     Block* b = f->blocks[k];
     b->id = k;
     u8 fl = 0;
-    u32 sObj = ~0u;
     u64 lMask = 0;
     for (Inst* i : b->insts) {
       if (i->dead)
@@ -1381,35 +1380,20 @@ void Opt::ensureBlkMem() {
       if (op == Op::Load || op == Op::VLoad) {
         fl |= BM_LOAD;
         if (lMask != ~0ull) {
-          Inst* o = addrObj(i->args[0]);
-          u32 key = o ? (u32)o->imm * 2 + (o->op == Op::Global) : ~0u;
+          u32 key = objKey(i->args[0]);
           lMask = key < 64 ? (lMask | (1ull << key)) : ~0ull;
         }
       } else if (op == Op::Store || op == Op::VStore) {
         fl |= BM_STORE;
         if (!i->vol)
           fl |= BM_NONVOL_STORE;
-        if (sObj != ~1u) {
-          Inst* o = addrObj(i->args[0]);
-          if (!o) {
-            sObj = ~1u;
-          } else {
-            u32 key = (u32)o->imm * 2 + (o->op == Op::Global);
-            if (sObj == ~0u)
-              sObj = key;
-            else if (sObj != key)
-              sObj = ~1u;
-          }
-        }
       } else if (isMemBarrier(op) && !isConstCall(M, i)) {
         fl |= BM_CALL;
-      } else if (op == Op::Ret) {
-        fl |= BM_RET;
       } else if (op == Op::SlotEnd) {
         fl |= BM_SLOTEND;
       }
     }
-    blkMem[k] = BlkMemSum{fl, sObj, lMask};
+    blkMem[k] = BlkMemSum{fl, lMask};
     fnFlags |= fl;
   }
   fnMemFlags = fnFlags;
@@ -1480,7 +1464,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
   seen.assign(nb, 0);
   for (u32 k = 0; k < nb; k++) {
     first[k] = ops.n;
-    if (blkMem[k].flags & ~BM_RET)
+    if (blkMem[k].flags)
       memOpsOf(f->blocks[k], ops);
   }
   first[nb] = ops.n;
@@ -2149,17 +2133,18 @@ bool Opt::sameBytes(const Vec<Bytes>& v, const Vec<Bytes>& w) {
   return true;
 }
 
-// the object of access i (null if unknown), exact when at a constant offset
-RIVR_NOINLINE Inst* Opt::accessAt(Inst* i, u32& key, i64& off, bool& exact, u32* bytes) {
-  Inst* o = addrObj(i->args[0]);
-  if (!o)
-    return nullptr;
-  key = (u32)o->imm * 2 + (o->op == Op::Global);
-  u32 sz = irAccessBytes(i);
-  exact = sz > 0 && addrBase(i->args[0], off) == o && off > INT64_MIN / 2 && off < INT64_MAX / 2;
-  if (bytes)
-    *bytes = sz;
-  return o;
+u32 Opt::objKey(Inst* a) {
+  Inst* o = addrObj(a);
+  return o ? (u32)o->imm * 2 + (o->op == Op::Global) : ~0u;
+}
+
+// the key of the object that n bytes at a are in, and the range of its bytes (all if not known)
+RIVR_NOINLINE u32 Opt::accessAt(Inst* a, i64 n, i64& lo, i64& hi) {
+  u32 key = objKey(a);
+  bool exact = key != ~0u && n > 0 && addrBase(a, lo) == addrObj(a) && lo > INT64_MIN / 2 && lo < INT64_MAX / 2;
+  hi = exact ? lo + n : INT64_MAX;
+  lo = exact ? lo : INT64_MIN;
+  return key;
 }
 
 // backward through block b from its exit set v; with apply, stores whose
@@ -2253,32 +2238,19 @@ void Opt::deadStores() {
     }
     for (u32 j = b->insts.n; j-- > 0;) {
       Inst* i = b->insts[j];
+      i64 lo = 0, hi = 0;
       if (i->dead)
         continue;
       if ((i->op == Op::MemCopy || i->op == Op::MemSet) && !i->vol) {
-        bool constLen = isC(i->args[2]) && i->args[2]->imm >= 0 && i->args[2]->imm <= 0x7fffffff;
-        i64 len = constLen ? i->args[2]->imm : 0;
-        if (constLen && len == 0)
+        i64 len = isC(i->args[2]) && i->args[2]->imm >= 0 && i->args[2]->imm <= 0x7fffffff ? i->args[2]->imm : -1;
+        if (!len)
           continue;
-        if (constLen && len > 0) {
-          Inst* dstO = addrObj(i->args[0]);
-          i64 doff = 0;
-          if (dstO && addrBase(i->args[0], doff) == dstO && doff > INT64_MIN / 2 && doff < INT64_MAX / 2) {
-            u32 dkey = (u32)dstO->imm * 2 + (dstO->op == Op::Global);
-            dseOps.push(DseOp{i, dkey, DseOp::Write, doff, doff + len});
-          }
-        }
+        u32 key = accessAt(i->args[0], len, lo, hi);
+        if (lo != INT64_MIN)
+          dseOps.push(DseOp{i, key, DseOp::Write, lo, hi});
         if (i->op == Op::MemCopy) {
-          Inst* srcO = addrObj(i->args[1]);
-          if (!srcO) {
-            dseOps.push(DseOp{i, 0, DseOp::ReadReach, 0, 0});
-          } else {
-            u32 skey = (u32)srcO->imm * 2 + (srcO->op == Op::Global);
-            i64 soff = 0;
-            bool exact = constLen && len > 0 && addrBase(i->args[1], soff) == srcO && soff > INT64_MIN / 2 &&
-                         soff < INT64_MAX / 2;
-            dseOps.push(DseOp{i, skey, DseOp::LoadObj, exact ? soff : INT64_MIN, exact ? soff + len : INT64_MAX});
-          }
+          key = accessAt(i->args[1], len, lo, hi);
+          dseOps.push(DseOp{i, key, key == ~0u ? DseOp::ReadReach : DseOp::LoadObj, lo, hi});
         }
         continue;
       }
@@ -2289,21 +2261,14 @@ void Opt::deadStores() {
       bool st = i->op == Op::Store || i->op == Op::VStore;
       if (!st && i->op != Op::Load && i->op != Op::VLoad)
         continue;
-      u32 key = 0, sz = 0;
-      i64 off = 0;
-      bool exact = false;
-      Inst* o = accessAt(i, key, off, exact, &sz);
+      u32 key = accessAt(i->args[0], irAccessBytes(i), lo, hi);
       if (i->vol) {
-        dseOps.push(DseOp{i, key, o ? DseOp::VolObj : DseOp::ReadReach, 0, 0});
-      } else if (st) {
-        if (!exact)
-          continue;
+        dseOps.push(DseOp{i, key, key == ~0u ? DseOp::ReadReach : DseOp::VolObj, 0, 0});
+      } else if (!st) {
+        dseOps.push(DseOp{i, key, key == ~0u ? DseOp::ReadReach : DseOp::LoadObj, lo, hi});
+      } else if (lo != INT64_MIN) {
         keys.push(key);
-        dseOps.push(DseOp{i, key, DseOp::Store, off, off + (i64)sz});
-      } else if (!o) {
-        dseOps.push(DseOp{i, 0, DseOp::ReadReach, 0, 0});
-      } else {
-        dseOps.push(DseOp{i, key, DseOp::LoadObj, exact ? off : INT64_MIN, exact ? off + (i64)sz : INT64_MAX});
+        dseOps.push(DseOp{i, key, DseOp::Store, lo, hi});
       }
     }
     span[b->id * 2] = start;

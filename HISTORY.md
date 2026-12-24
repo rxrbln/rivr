@@ -2145,6 +2145,12 @@ Working end to end on all targets:
   such an `n` (rotated loops); such an increment counts as a b-bit value
   itself. Counters of `u8` to `u32` and `i8` to `i32` loops need no
   extension.
+  Whether any other value fits b bits is asked of the ranges
+  (`Opt::bounds`) alone; `extendedFrom`, which had rules of its own per
+  operation, adds only such steps and phis of them, with one rule for all
+  compares, up and down (`tests/c/step_ends.c`; 82 lines less, bzip2 -0.2%
+  instructions on x86-64). The rule for every step inside the ranges'
+  solver: bzip2 -0.5%, SQLite -0.35%, but 5.4% more to compile, not taken.
 - 32-bit compares (`-O1`, last; `FT_CMP32`: x86-64 `cmpl`, AArch64 `w`
   registers, 64-bit PowerPC `cmpw`/`cmplw`): a word compare of two values
   extended from 32 bits compares their low 32 bits (signed order of sign
@@ -2990,13 +2996,15 @@ Working end to end on all targets:
   overwrite and the stores of the global `tasklist` the next constructor
   replaces (same speed), the math library's `rv_rempio2` the zeroing of
   its array `tx`; the other kernels are unchanged.
-  Stores through any address go the same way, before that dataflow, by a
-  search forward from each store: dead when every path writes the same
-  address value again (an equal or larger store) before a load that may
-  alias it (by addresses and the type rule below), a call, a volatile
-  access or a return; a path into the block that defines the address ends
-  the search (the value changes there), as do 512 steps. CoreMark's
-  `C[i * N + j] = 0` before the promoted sum goes (`tests/opt/tbaa.rv`).
+  A store through any other address is dead where a later one of its block
+  writes the same address value again (an equal or larger store) before a
+  load that may alias it (by addresses and the type rule below), a call or
+  a volatile access. The search over all paths until December 2026 was
+  worth at most 0.05% of `.text` on x86-64, 0.2% on i386 and 0.03% of
+  CoreMark for 85 lines: its `C[i * N + j] = 0` before the promoted sum
+  stays now, one store per inner loop (`tests/opt/tbaa.rv`). Without the
+  part within a block Lua runs 0.15% more. `objKey()` and `accessAt()`
+  name the object and bytes of an access for all of these.
 - Type-based alias analysis (`-O2`, `-f[no-]strict-aliasing`; Diwan,
   McKinley and Moss, "Type-based alias analysis", PLDI 1998, the
   TypeDecl level): the front end tags each load and store with the class

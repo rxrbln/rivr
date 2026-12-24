@@ -691,13 +691,11 @@ struct Opt : OptEpochs {
     BM_STORE = 1 << 1,
     BM_CALL = 1 << 2,
     BM_VOL = 1 << 3,
-    BM_RET = 1 << 4,
     BM_NONVOL_STORE = 1 << 5,
     BM_SLOTEND = 1 << 6,  // a slot's scope ends: its accesses are no longer available
   };
   struct BlkMemSum {
     u8 flags;
-    u32 storeObj;  // ~0u: none, ~1u: multiple/unknown, else key (imm*2 + isGlobal)
     u64 loadMask;  // bitmask of loaded object keys (< 64); ~0ull if unknown or >= 64
   };
   Vec<BlkMemSum> blkMem;
@@ -759,7 +757,8 @@ struct Opt : OptEpochs {
     Kind kind;
     i64 lo, hi;
   };
-  Inst* accessAt(Inst* i, u32& key, i64& off, bool& exact, u32* bytes = nullptr);
+  u32 objKey(Inst* a);  // of the object address a is in, ~0u if unknown
+  u32 accessAt(Inst* a, i64 n, i64& lo, i64& hi);
   void dseBlock(Block* b, const DseOp* ops, u32 nops, Vec<Bytes>& v, Vec<Bytes>& t, bool apply);
   static bool bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi);
   void deadStoresTo();
