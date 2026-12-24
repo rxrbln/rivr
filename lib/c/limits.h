@@ -32,6 +32,9 @@
 #define LLONG_MAX 9223372036854775807LL
 #define LLONG_MIN (-LLONG_MAX - 1LL)
 #define ULLONG_MAX 18446744073709551615ULL
+#if __STDC_VERSION__ > 201710L
+#define BITINT_MAXWIDTH __BITINT_MAXWIDTH__
+#endif
 /* the system's own limits (PATH_MAX); glibc's include the compiler's unless this is defined */
 #ifndef _GCC_LIMITS_H_
 #define _GCC_LIMITS_H_

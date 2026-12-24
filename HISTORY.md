@@ -8164,6 +8164,14 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `.globl`; a reference to a symbol outside the template (`call f`), other
   sections and `.weak` are errors, as are flag outputs (`=@ccz`, which was
   taken for `c`).
+- `_BitInt(N)` (C23 6.2.5): a type of its own (`Type::Ident::width`) in the
+  integer that holds it, as the x86-64 psABI and AAPCS64 lay it out. A value
+  is kept extended from its N bits: after `+ - * <<`, `-`, `~` and narrowing
+  conversions, and after loads and calls, as both ABIs leave the bits above
+  undefined. No promotion to `int`; constants with `wb`. `BITINT_MAXWIDTH` is
+  64, what C23 requires at least and what an integer of the IR holds: wider
+  ones need `__int128`'s two words (`wide.cc`), which convert to no floating
+  point yet and are aligned to 16, not 8 as the psABI's `_BitInt(65..128)`.
 
 ## Building and testing
 

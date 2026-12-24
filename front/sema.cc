@@ -318,6 +318,10 @@ RIVR_NOINLINE static void typeStr(Type* t, StrBuf& s) {
       s.putU64(t->bits).put("_t");
     return;
   }
+  if (t->id.width) {
+    s.put(t->sign ? "" : "unsigned ").put("_BitInt(").putU64(t->id.width).put(')');
+    return;
+  }
   switch (t->kind) {
   case Type::Void: s.put("void"); break;
   case Type::Error: s.put("<error>"); break;

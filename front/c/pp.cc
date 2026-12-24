@@ -1231,7 +1231,9 @@ struct PP {
           cError(x.loc, "'%s' is no integer constant", s);
         for (; *e; e++) {
           r.uns |= *e == 'u' || *e == 'U';
-          if (*e != 'u' && *e != 'U' && *e != 'l' && *e != 'L')
+          if (!cxx && (std::string_view(e, 2) == "wb" || std::string_view(e, 2) == "WB"))
+            e++;
+          else if (*e != 'u' && *e != 'U' && *e != 'l' && *e != 'L')
             cError(x.loc, "'%s' is no integer constant", s);
         }
         r.uns |= (i64)r.v < 0;
@@ -2214,6 +2216,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__SCHAR_WIDTH__", "8");
   def("__SHRT_WIDTH__", "16");
   def("__INT_WIDTH__", "32");
+  if (!cxx)
+    def("__BITINT_MAXWIDTH__", "64");
   def("__LONG_WIDTH__", l64 ? "64" : "32");
   def("__LONG_LONG_WIDTH__", "64");
   def("__WCHAR_TYPE__", T.pe ? "unsigned short" : cUnsignedWchar(T) ? "unsigned int"

@@ -49,7 +49,9 @@ void CParser::members(CStruct* d, bool structPacked) {
         if (x.ty->atom)
           cError(dc.loc, "'_Atomic' bit-field is not allowed");
         i64 w = constInt("a bit-field's width");
-        if (!isInt(x.ty) || w < 0 || w > (x.ty->kind == Type::Bool ? 1 : (i64)x.ty->bits) || (!w && x.name))
+        if (!isInt(x.ty) || w < 0 || w > (x.ty->kind == Type::Bool ? 1 : x.ty->id.width ? (i64)x.ty->id.width
+                                                                                        : (i64)x.ty->bits) ||
+            (!w && x.name))
           cError(dc.loc, "not a valid bit-field");
         x.isBit = true;
         x.bits = (u32)w;
@@ -132,6 +134,11 @@ Expr* CParser::unary(Tok op, Expr* e, const Loc& l) {
   e = op == T_BANG ? isTrue(e) : promote(e);
   if (op != T_BANG && (!e->ty->isNum() || e->ty->ed || (op == T_TILDE && e->ty->isFloat())))
     cError(l, "invalid operand %s", tn(e->ty));
+  if (Type* bt = e->ty->unqual(); bt->id.width && op != T_BANG)
+    return cast(unary(op, cast(e, bt->bits == 64 ? bt->plain() : bt->sign ? types.ti32
+                                                                          : types.tu32),
+                      l),
+                bt);
   Type* t = op == T_BANG ? types.tbool : e->ty->unqual();
   Type* boolRes = cxx ? types.tbool : types.ti32;
   if (e->k == EK::Float)
@@ -1224,6 +1231,8 @@ Expr* CParser::call(Expr* f) {
         a = promote(a);
         if (a->ty->plain() == types.tf32)
           a = cast(a, types.tf64);
+        if (a->ty->id.width)
+          a = cast(a, promoted(a->ty->plain()));
         if (!isScalar(a->ty) && a->ty->kind != Type::Struct)
           cError(a->loc, "an argument of %s", tn(a->ty));
       }
@@ -1299,6 +1308,8 @@ Expr* CParser::overflowBuiltin(std::string_view n, const Loc& l) {
   Type* rt = rp->ty->plain();
   if (!test)
     rt = rt->kind == Type::Ptr ? rt->elem->plain() : types.tvoid;
+  if ((rp->ty->kind == Type::Ptr ? rp->ty->elem : rp->ty)->id.width)
+    cError(rp->loc, "a _BitInt result of an overflow builtin is not supported");
   if (!rt->isInt())
     cError(rp->loc, test ? "expected an integer" : "expected a pointer to an integer");
 
@@ -1512,6 +1523,8 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
     noLongDouble(ty, l);
     if (ty->kind == Type::Array)
       cError(l, "va_arg of an array");
+    if (ty->id.width)
+      return cast(rv(vaArg(ap, promoted(ty->plain()), l)), ty);
     return vaArg(ap, ty, l);
   }
   if (key() == K___builtin_offsetof) {

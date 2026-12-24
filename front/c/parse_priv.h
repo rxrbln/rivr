@@ -21,7 +21,7 @@ bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
   X(_Alignas) X(_Alignof) X(_Bool) X(_Noreturn) X(_Static_assert) X(_Thread_local) X(_Atomic) X(_Complex) \
   X(_Generic) X(__attribute__) X(__asm__) X(__extension__) X(__typeof__) X(__builtin_offsetof) X(__builtin_va_list) \
   X(__builtin_va_start) X(__builtin_va_end) X(__builtin_va_arg) X(__builtin_va_copy) X(_Float16) X(_Float128) X(__float128) X(__real__) X(__imag__) \
-  X(__int128) X(__int128_t) X(__uint128_t) X(__auto_type) X(__label__)
+  X(__int128) X(__int128_t) X(__uint128_t) X(_BitInt) X(__auto_type) X(__label__)
 
 // C23's and C++'s
 #define C23_KEYWORDS(X) \
@@ -33,7 +33,8 @@ bool cLibBuiltin(Sym s);  // __builtin_ and the name of a C library function
   X(constexpr)          \
   X(alignof)            \
   X(alignas)            \
-  X(thread_local) X(typeof_unqual)
+  X(thread_local)       \
+  X(typeof_unqual)
 
 #define CXX_KEYWORDS(X) \
   X(class)              \
@@ -1994,6 +1995,8 @@ struct CParser : ConstHooks {
   static u64 wrap(u64 v, Type* t) {
     u32 b = t->kind == Type::Bool ? 8 : isPtr(t) ? types.ptrBytes * 8
                                                  : t->bits;
+    if (t->id.width)
+      b = t->id.width;
     return b >= 64 ? v : (u64)extConst((i64)v, b, t->sign);
   }
   Expr* num(u64 v, Type* t, const Loc& l) {
@@ -2254,6 +2257,18 @@ struct CParser : ConstHooks {
   }
   // a value to type t, explicitly or with the checks done
   Expr* cast(Expr* e, Type* t);
+  // C23's _BitInt(N): BITINT_MAXWIDTH, what an integer of the IR holds
+  static constexpr u32 BITINT_MAX = 64;
+  static Type* bitInt(u32 n, bool sign) {
+    Type* t = n <= 8 ? (sign ? types.ti8 : types.tu8) : n <= 16 ? (sign ? types.ti16 : types.tu16)
+                                                    : n <= 32   ? (sign ? types.ti32 : types.tu32)
+                                                                : (sign ? types.ti64 : types.tu64);
+    Type::Ident id;
+    id.width = (u8)n;
+    return types.kin(t, id, nullptr);
+  }
+  Expr* typed(Expr* e, Type* from, Type* t);
+  Expr* extended(Expr* e, u32 n);  // from its low n bits
   Expr* converted(Expr* e, Type* want, bool expl);
   Expr* castRep(Expr* e, Type* t);
   Type* tintptr() { return tdiff; }
@@ -2293,6 +2308,8 @@ struct CParser : ConstHooks {
     }
     if (cxx && e->ty->ed)
       return enumOf(e->ty)->scoped ? e : cast(e, enumOf(e->ty)->promo);
+    if (e->ty->id.width)  // C23 6.3.1.1p2
+      return e;
     if (bits && w <= 32 && e->ty->isInt())
       return cast(e, w == 32 && !e->ty->sign ? types.tu32 : types.ti32);
     if (e->ty->id.rank >= 4 && e->ty->isInt() && e->ty->bits == 32)  // [conv.prom]/2
@@ -2313,7 +2330,9 @@ struct CParser : ConstHooks {
     bool operator==(const GenericType& o) const { return ty == o.ty && rank == o.rank; }
   };
   GenericType genericType(Type* t, u8 rank) const {
-    Type* of = t->plain();
+    Type *of = t->plain(), *given = t;
+    if (t->kind == Type::Ptr && t->elem->id.width)
+      return GenericType{t->unqual(), 0};
     if (t->kind == Type::Ptr) {
       Type* q = types.qual(of->elem->plain(), t->elem->vol, t->elem->atom, false, 0);
       t = types.ptr(t->elem->isConst() ? types.constOf(q) : q);
@@ -2321,6 +2340,8 @@ struct CParser : ConstHooks {
     } else {
       t = of;
     }
+    if (given->id.width)
+      return GenericType{given->unqual(), 0};
     if (of->isInt() && of->bits >= 32)
       rank = intRank(of, rank);
     else if (!of->isInt() || rank != 3)
@@ -2359,9 +2380,15 @@ struct CParser : ConstHooks {
                                               : sign ? types.ti32
                                                      : types.tu32;
     }
-    if (a->bits != b->bits)
-      return a->bits > b->bits ? a : b;
-    return a->sign ? b : a;
+    // of one width the standard type has the higher rank
+    const u32 wa = a->id.width ? a->id.width : a->bits, wb = b->id.width ? b->id.width : b->bits;
+    if (wa != wb)
+      return wa > wb ? a : b;
+    if (a->id.width && !b->id.width)
+      std::swap(a, b);
+    return !a->id.width && b->id.width && a->sign && !b->sign ? a->bits == 64 ? types.tu64 : types.tu32
+           : a->id.width || !b->id.width                      ? (a->sign ? b : a)
+                                                              : a;
   }
 
   // --- constants (6.6) ---
@@ -2688,6 +2715,8 @@ struct CParser : ConstHooks {
   Expr* wideBinary(Tok op, Expr* a, Expr* b, const Loc& l);
   Type* atomicType(Type* t, const Loc& l) {
     Type* p = t->plain();
+    if (t->id.width)
+      cError(l, "'_Atomic' %s is not supported yet", tn(t));
     u64 s = p->isNum() || p->kind == Type::Bool || p->kind == Type::Ptr || p->kind == Type::Fn ? p->size() : 0;
     if (!s || s > 8 || (s & (s - 1)))
       cError(l, "'_Atomic' %s is not supported yet", tn(t));

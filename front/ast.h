@@ -49,8 +49,9 @@ struct Type {
     u8 rank = 0;                     // as Expr::cRank, 6: nullptr_t
     u8 ref = 0;                      // Ptr: 1 a reference, 2 an rvalue reference
     u8 quals = 0;                    // Fn: FQ_*
+    u8 width = 0;                    // Int: N of C's _BitInt(N), in an integer that holds it
     bool operator==(const Ident& o) const {
-      return cnst == o.cnst && vol == o.vol && rank == o.rank && ref == o.ref && quals == o.quals;
+      return cnst == o.cnst && vol == o.vol && rank == o.rank && ref == o.ref && quals == o.quals && width == o.width;
     }
   } id;
   Type *rep = nullptr, *unq = nullptr;  // unq: without cv

@@ -559,6 +559,7 @@ bool CParser::isType(u32 n) {
   case K___int128:
   case K___int128_t:
   case K___uint128_t:
+  case K__BitInt:
   case K___attribute__:
   case K___typeof__:
   case K_typeof_unqual:
@@ -852,6 +853,7 @@ bool CParser::atAttrDeclor(u32 n) {
 
 void CParser::specifiers(Spec& sp) {
   u32 nlong = 0, nshort = 0, nchar = 0, nint = 0, sign = 0, uns = 0, flt = 0, dbl = 0, boolean = 0, vd = 0, wide = 0;
+  i64 width = 0;  // _BitInt's
   bool vol = false, atom = false, cplx = false, outerConst = false, refConst = false, inferred = false;
   Type* ty = nullptr;
   Loc l = loc();
@@ -979,6 +981,20 @@ void CParser::specifiers(Spec& sp) {
     }
     case K__Complex: cplx = true; continue;
     case K___int128: wide++; continue;
+    case K__BitInt: {
+      if (cxx)
+        cError(loc(), "'_BitInt' is no type in C++");
+      if (width)
+        cError(loc(), "not a combination of type specifiers");
+      at++;
+      expect(T_LPAREN);
+      width = constInt("the width of a _BitInt");
+      if (k() != T_RPAREN)
+        expect(T_RPAREN);
+      if (width < 1 || width > BITINT_MAX)
+        cError(l, "the width of a _BitInt is 1 to %u", BITINT_MAX);
+      continue;
+    }
     case K___int128_t:
     case K___uint128_t: ty = wideType(key() == K___int128_t, loc()); continue;
     case K_struct:
@@ -1044,7 +1060,7 @@ void CParser::specifiers(Spec& sp) {
     }
     default: break;
     }
-    if (!ty && !(nlong | nshort | nchar | nint | sign | uns | flt | dbl | boolean | vd | wide)) {
+    if (!ty && !(nlong | nshort | nchar | nint | sign | uns | flt | dbl | boolean | vd | wide) && !width) {
       if (cxx && k() == T_IDENT && std::string_view(S(peek().s)) == "__underlying_type" && k(1) == T_LPAREN) {
         at += 2;
         ty = typeName_()->unqual();
@@ -1119,7 +1135,7 @@ void CParser::specifiers(Spec& sp) {
   }
   if (sp.tls && sp.store && sp.store != K_static && sp.store != K_extern)
     cError(l, "'_Thread_local' can only be combined with 'static' or 'extern'");
-  u32 basic = nlong + nshort + nchar + nint + sign + uns + flt + dbl + boolean + vd + wide;
+  u32 basic = nlong + nshort + nchar + nint + sign + uns + flt + dbl + boolean + vd + wide + (width != 0);
   if (cplx && !ty && !basic)
     dbl = 1, basic = 1;
   // C23 6.7.10: the type of the initializer, as GNU C's __auto_type
@@ -1135,13 +1151,16 @@ void CParser::specifiers(Spec& sp) {
       ok &= basic == 1;
     if (dbl)
       ok &= basic == 1 + nlong && nlong <= 1;
-    if (nchar || wide)
+    if (nchar || wide || width)
       ok &= basic == 1 + sign + uns;
     if (nshort)
       ok &= !nlong;
     if (!ok)
       cError(l, "not a combination of type specifiers");
+    if (width == 1 && !uns)
+      cError(l, "a signed _BitInt has at least 2 bits");
     ty = wide         ? wideType(!uns, l)
+         : width      ? bitInt((u32)width, !uns)
          : vd         ? types.tvoid
          : boolean    ? types.tbool
          : flt        ? types.tf32
@@ -2470,10 +2489,35 @@ Expr* CParser::rv(Expr* e) {
   }
   if (e->ty->plain() == tldouble)
     noLongDouble(e->ty, e->loc);
+  // the ABIs leave the bits above the width undefined
+  if (e->ty->id.width && (isLval(e) || e->k == EK::Call))
+    return as(extended(e, e->ty->id.width), e->ty);
   return e;
 }
 
-Expr* CParser::cast(Expr* e, Type* t) { return as(castRep(e, t), t); }
+Expr* CParser::cast(Expr* e, Type* t) { return typed(castRep(e, t), e->ty, t); }
+
+// e, the value of a from in t's representation, as a t: a _BitInt's bits above its width extend it
+Expr* CParser::typed(Expr* e, Type* from, Type* t) {
+  const u32 n = t->id.width, fn = from->id.width ? from->id.width : from->kind == Type::Bool ? 1
+                                                                : from->isInt()              ? from->bits
+                                                                                             : ~0u;
+  if (!n || (from->sign == t->sign ? fn <= n : !from->sign && fn < n))
+    return as(e, t);
+  if (e->k == EK::Int)
+    return num(e->ival, t->unqual(), e->loc);
+  return as(extended(e, n), t);
+}
+
+Expr* CParser::extended(Expr* e, u32 n) {
+  Type *t = e->ty->plain(), *ut = t->bits == 64 ? types.tu64 : types.tu32;
+  if (n == t->bits)
+    return e;
+  if (!t->sign)
+    return cast(mkBin(T_AMP, cast(e, ut), num((1ull << n) - 1, ut, e->loc), ut, e->loc), t);
+  Expr* x = shift(T_SHL, cast(e, ut), ut->bits - n);
+  return cast(shift(T_SHR, cast(x, ut->bits == 64 ? types.ti64 : types.ti32), ut->bits - n), t);
+}
 
 // what casts (expl) and implicit conversions to want have in common, null for the others
 Expr* CParser::converted(Expr* e, Type* want, bool expl) {
@@ -2548,7 +2592,10 @@ Expr* CParser::castRep(Expr* e, Type* t) {
   return retype(e, t);
 }
 
-Expr* CParser::convert(Expr* e, Type* t, const char* what) { return as(convertRep(e, t, what), t); }
+Expr* CParser::convert(Expr* e, Type* t, const char* what) {
+  Expr* x = convertRep(e, t, what);
+  return t->id.width ? typed(x, rv(e)->ty, t) : as(x, t);
+}
 
 // C11 6.2.7, as far as types are kept apart here; integers of either sign alike
 bool CParser::compatible(Type* x, Type* y) const {
@@ -2556,7 +2603,7 @@ bool CParser::compatible(Type* x, Type* y) const {
   if (p->kind != q->kind)
     return false;
   switch (p->kind) {
-  case Type::Int: return p->bits == q->bits;
+  case Type::Int: return p->bits == q->bits && x->id.width == y->id.width;
   case Type::Ptr:
     return x->elem->isConst() == y->elem->isConst() && x->elem->vol == y->elem->vol && compatible(x->elem, y->elem);
   case Type::Array: return (!x->len || !y->len || x->len == y->len) && compatible(x->elem, y->elem);
@@ -2797,6 +2844,16 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
     cError(l, "invalid operands %s and %s", tn(a->ty), tn(b->ty));
   bool sh = op == T_SHL || op == T_SHR;
   Type* t = sh ? a->ty->unqual() : common(a->ty, b->ty);
+  if (t->id.width) {
+    // in int or the integer that holds it
+    Type* w = t->bits == 64 ? t->plain() : t->sign ? types.ti32
+                                                   : types.tu32;
+    Expr* r = binary(op, cast(cast(a, t), w), cast(sh ? b : cast(b, t), w), l);
+    if (rel)
+      return r;
+    bool inside = op == T_SLASH || op == T_PERCENT || op == T_AMP || op == T_PIPE || op == T_CARET || op == T_SHR;
+    return inside ? as(castRep(r, t), t) : cast(r, t);
+  }
   u8 rank = arithRank(t, a, sh ? a : b);
   if (t->isFloat() || (sh && b->ty->isFloat())) {
     if (sh || op == T_PERCENT || op == T_AMP || op == T_PIPE || op == T_CARET)
@@ -3872,6 +3929,21 @@ Expr* CParser::number(const CTok& t) {
         l = x == "64" ? 2 : 0;
         e += strlen(e);
       }
+    }
+  }
+  // C23: wb, the narrowest _BitInt with the value
+  if (std::string_view x = e; !cxx && x.size() > 1) {
+    bool un = (x[0] | 32) == 'u', back = !un && (x.back() | 32) == 'u';
+    x = x.substr(un, x.size() - un - back);
+    if (x == "wb" || x == "WB") {
+      u32 n = !(un || back);
+      for (u64 r = v; r; r >>= 1)
+        n++;
+      n = n < 2 && !(un || back) ? 2 : n ? n
+                                         : 1;
+      if (n > BITINT_MAX)
+        cError(t.loc, "'%s' is too large", p);
+      return num(v, bitInt(n, !(un || back)), t.loc);
     }
   }
   for (; *e; e++)
@@ -6573,7 +6645,7 @@ void CParser::switchStmt(Vec<Stmt*>& out) {
   if (!e->ty->isInt())
     cError(l, "a switch on %s", tn(e->ty));
   Sw sw;
-  sw.ty = e->ty->plain();
+  sw.ty = e->ty->id.width ? e->ty->unqual() : e->ty->plain();
   sw.vm = vmCur;
   ctl.push(&sw);
   Stmt* body = one();
