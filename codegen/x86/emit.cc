@@ -9,369 +9,38 @@
 namespace x86 {
 
 static constexpr char names[] =
-    "add\0"
-    "sub\0"
-    "and\0"
-    "or\0"
-    "xor\0"
-    "imul\0"
-    "addi\0"
-    "subi\0"
-    "andi\0"
-    "ori\0"
-    "xori\0"
-    "imul3\0"
-    "neg\0"
-    "not\0"
-    "bswap\0"
-    "shl\0"
-    "shr\0"
-    "sar\0"
-    "rol\0"
-    "ror\0"
-    "shli\0"
-    "shri\0"
-    "sari\0"
-    "roli\0"
-    "rori\0"
-    "shrdi\0"
-    "shld\0"
-    "shrd\0"
-    "cmp\0"
-    "cmpi\0"
-    "test\0"
-    "setcc\0"
-    "movzx8\0"
-    "movsx8\0"
-    "movsx16\0"
-    "movsxd\0"
-    "movzx16\0"
-    "mov32\0"
-    "cqo\0"
-    "idiv\0"
-    "div\0"
-    "mul\0"
-    "imulw\0"
-    "movi\0"
-    "ld8u\0"
-    "ld8s\0"
-    "ld16u\0"
-    "ld16s\0"
-    "ld32u\0"
-    "ld32s\0"
-    "ld64\0"
-    "st8\0"
-    "st16\0"
-    "st32\0"
-    "st64\0"
-    "sti8\0"
-    "sti16\0"
-    "sti32\0"
-    "sti64\0"
-    "lea\0"
-    "jcc\0"
-    "fadd\0"
-    "fsub\0"
-    "fmul\0"
-    "fdiv\0"
-    "fand\0"
-    "fandn\0"
-    "for\0"
-    "fxor\0"
-    "fzero\0"
-    "fmin\0"
-    "fmax\0"
-    "fsqrt\0"
-    "rounds\0"
-    "cmps\0"
-    "vfmadd\0"
-    "ucomi\0"
-    "cvtsi2f\0"
-    "vcvtusi2f\0"
-    "cvttf2si\0"
-    "cvtf2si\0"
-    "cvtf2f\0"
-    "movq.fx\0"
-    "movq.xf\0"
-    "ldf\0"
-    "stf\0"
-    "movq.st\0"
-    "syscall\0"
-    "wincall\0"
-    "winprobe\0"
-    "paddb\0"
-    "paddw\0"
-    "paddd\0"
-    "paddq\0"
-    "paddusb\0"
-    "paddusw\0"
-    "pavgb\0"
-    "pavgw\0"
-    "pminub\0"
-    "pmaxub\0"
-    "pminsw\0"
-    "pmaxsw\0"
-    "psubb\0"
-    "psubw\0"
-    "psubd\0"
-    "psubq\0"
-    "pand\0"
-    "por\0"
-    "pxor\0"
-    "pmullw\0"
-    "pmulhuw\0"
-    "pcmpeqd\0"
-    "addps\0"
-    "subps\0"
-    "mulps\0"
-    "divps\0"
-    "minps\0"
-    "maxps\0"
-    "addpd\0"
-    "subpd\0"
-    "mulpd\0"
-    "divpd\0"
-    "minpd\0"
-    "maxpd\0"
-    "punpcklbw\0"
-    "punpcklwd\0"
-    "punpcklqdq\0"
-    "punpckldq\0"
-    "punpckhbw\0"
-    "pfadd\0"
-    "pfsub\0"
-    "pfmul\0"
-    "pfmin\0"
-    "pfmax\0"
-    "pfcmpeq\0"
-    "pfcmpge\0"
-    "pfcmpgt\0"
-    "pfacc\0"
-    "psllw\0"
-    "psrlw\0"
-    "psraw\0"
-    "pslld\0"
-    "psrld\0"
-    "psrad\0"
-    "psllq\0"
-    "psrlq\0"
-    "movdqu\0"
-    "movdqu\0"
-    "movdqa\0"
-    "pshufd\0"
-    "movq.xg\0"
-    "vzero\0"
-    "vones\0"
-    "vpmulld\0"
-    "vpbroadcast\0"
-    "vzeroupper\0"
-    "emms\0"
-    "femms\0"
-    "pi2fd\0"
-    "pf2id\0"
-    "pfrcp\0"
-    "pfrsqrt\0"
-    "pswapd\0"
-    "pfrcpit1\0"
-    "pfrsqit1\0"
-    "pfrcpit2\0"
-    "vprol\0"
-    "pcmpeqb\0"
-    "pcmpeqw\0"
-    "pmovmskb\0"
-    "pandn\0"
-    "vpternlog\0"
-    "blendvps\0"
-    "blendvpd\0"
-    "pblendvb\0"
-    "bsf\0"
-    "bsr\0"
-    "vpbroadcast.g\0"
-    "cmov\0"
-    "bzhi\0"
-    "kmovq\0"
-    "pshufb\0"
-    "pcmpeqq\0"
-    "ptest\0"
-    "pmovx\0"
-    "pmovxr\0"
-    "vpmovt\0"
-    "packssdw\0"
-    "packsswb\0"
-    "packusdw\0"
-    "packuswb\0"
-    "pcmpgtd\0"
-    "shufps\0"
-    "vshuff32x4\0"
-    "vshufi32x4\0"
-    "vperm2i128\0"
-    "vextracti128\0"
-    "vextracti64x4\0"
-    "vbroadcasti128\0"
-    "vinserti128\0"
-    "vextracti128.m\0"
-    "pshufb.m\0"
-    "vcvtph2ps\0"
-    "vcvtps2ph\0"
-    "cvtps2pd\0"
-    "cvtpd2ps\0"
-    "vpinsrw\0"
-    "vpextrw\0"
-    "pextrw\0"
-    "pcmpgtb\0"
-    "pcmpgtw\0"
-    "pcmpgtq\0"
-    "pmuludq\0"
-    "pmaddwd\0"
-    "pmaddubsw\0"
-    "vpdpbusd\0"
-    "vpermt2w\0"
-    "phaddw\0"
-    "vpermq\0"
-    "vpmovwb\0"
-    "vpmovdw\0"
-    "vpmovqd\0"
-    "psadbw\0"
-    "pabsb\0"
-    "pabsw\0"
-    "pabsd\0"
-    "pabsq\0"
-    "cvttps2dq\0"
-    "cvtdq2ps\0"
-    "sqrtps\0"
-    "sqrtpd\0"
-    "rsqrtps\0"
-    "rcpps\0"
-    "roundps\0"
-    "roundpd\0"
-    "pminsb\0"
-    "pminsd\0"
-    "pminuw\0"
-    "pminud\0"
-    "pmaxsb\0"
-    "pmaxsd\0"
-    "pmaxuw\0"
-    "pmaxud\0"
-    "kcmpgt\0"
-    "kcmplt\0"
-    "kcmpugt\0"
-    "kcmpult\0"
-    "kcmpeq\0"
-    "cmpps\0"
-    "cmppd\0"
-    "kcmpf\0"
-    "vpmovm2\0"
-    "vpmovb2m\0"
-    "vptestmb\0"
-    "kortestq\0"
-    "kmovq.g\0"
-    "leab\0"
-    "jmpr\0"
-    "jmpt\0"
-    "add.m\0"
-    "sub.m\0"
-    "and.m\0"
-    "or.m\0"
-    "xor.m\0"
-    "imul.m\0"
-    "fadd.m\0"
-    "fsub.m\0"
-    "fmul.m\0"
-    "fdiv.m\0"
-    "fmin.m\0"
-    "fmax.m\0"
-    "cmovcc.m\0"
-    "cmp.m\0"
-    "ucomi.m\0"
-    "fsqrt.m\0"
-    "cvtsi2f.m\0"
-    "vcvtusi2f.m\0"
-    "cvtf2f.m\0"
-    "cvttf2si.m\0"
-    "cmp.mr\0"
-    "cmp.mi\0"
-    "test.mi\0"
-    "add.mr\0"
-    "sub.mr\0"
-    "and.mr\0"
-    "or.mr\0"
-    "xor.mr\0"
-    "add.mi\0"
-    "sub.mi\0"
-    "and.mi\0"
-    "or.mi\0"
-    "xor.mi\0"
-    "adci\0"
-    "sbbi\0"
-    "sbbr\0"
-    "testi\0"
-    "sbb\0"
-    "adc\0"
-    "bt\0"
-    "bti\0"
-    "bts\0"
-    "btr\0"
-    "btc\0"
-    "btsi\0"
-    "btri\0"
-    "btci\0"
-    "andn\0"
-    "blsr\0"
-    "blsmsk\0"
-    "blsi\0"
-    "shlx\0"
-    "shrx\0"
-    "sarx\0"
-    "rorx\0"
-    "lzcnt\0"
-    "tzcnt\0"
-    "popcnt\0"
-    "pclmulqdq\0"
-    "crc32\0"
-    "inc\0"
-    "dec\0"
-    "prefetch\0"
-    "movbe.ld\0"
-    "movbe.st\0"
-    "rep movsb\0"
-    "rep movsw\0"
-    "rep stosb\0"
-    "rep stosw\0"
-    "atomic.rmw\0"
-    "atomic.cas\0"
-    "mfence\0"
-    "mov\0"
-    "la\0"
-    "tls\0"
-    "jmp\0"
-    "call\0"
-    "ret\0"
-    "entry\0"
-    "fmov\0"
-    "callr\0"
-    "laf\0"
-    "tail\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
-static constexpr char names32[] =
-    "xld\0"
-    "xst\0"
-    "xop\0"
-    "xun\0"
-    "xcmp\0"
-    "xconst\0"
-    "xmov\0"
-    "fldcw\0"
-    "fnstcw\0"
-    "x87\0"
-    "x87.m\0"
-    "fnstsw\0"
-    "ah\0"
-    "xop.m\0"
-    "int80\0"
-    "pcbase\0"
-    "push\0"
-    "pop\0";
-static_assert(countStrs(names32) == OP32_END - OP_COUNT, "names32 out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/x86/ops.def"
+    ;
+
+static constexpr u16 vxB(u8 pp, u8 map, u8 opc) {
+  u32 p = pp == 0x66 ? 1u : pp == 0xF3 ? 2u
+                        : pp == 0xF2   ? 3u
+                                       : 0u;
+  return (u16)(opc | p << 8 | (u32)map << 10);
+}
+// formats: bits 7..4 the form, 3..0 its flags (fl) or opcode extension
+// 1: rr(0, !aux, op, r0, r2) [fl: 1=swap r2/r0, 2=+i8, 4=r0/r0]
+// 2: rr(0, fl&8 ? true : !aux, op, fl&7, r0)
+// 3: rr(0, !aux, op, fl&7, r0); b8(imm)
+// 4: rr(fl&8?0xF3:0, w, op, r0, r1, fl&4)
+// 5: rm(0, w, op, r0, fl&4 ? mb : r1, imm)
+// 6: rm(fl&8?0x66:0, fl&1, op, r1, r0, imm, fl&4)
+// 7: aluImm(fl&7, r0, imm, !aux) [fl&8: fits32 check]
+// 8: sx scalar ops [fl: 0=rr2, 1=rm_mb, 2=logic, 3=un, 4=un_mb, 5=ucomi, 6=ucomim,
+// 7=si2f, 8=si2fm, 9=f2si, 10=f2sim, 11=stf, 12=movqst, 13=fzero, 14=fmv, 15=cmps]
+// 9: vx(m, pp, map, opc, r0, un?0:r1, un?r1:r2, mem, imm) [fl: 1=un, 2=mayMem, 4=i8, 8=forceMem]
+// 10: 3DNow! [fl: 1=r1, 2=mayMem]
+// 11: packed shift imm [fl: ext], by the low quadword of r2 with opcodes D1 to F3
+// 12: fixed 1- or 2-byte opcodes
+// 13: BMI1/BMI2 vexg(pp=op>>8&3, map=op>>10, !aux, op&0xff, ...) [fl: 0=r0/r1/r2, 1=r0/r2/r1, 2=r0/0/r1+i8, 8|e=e/r0/r1]
+// 14: EVEX vpmov narrowing (W0, r1->r0)
+static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {__VA_ARGS__},
+#include "codegen/x86/ops.def"
+};
+// a row past the opcodes (OP_ASM, OP_TABLE, markers): zeros
+static const OpRow<u16>& row(u32 op) { return ops[std::min<u32>(op, OP_COUNT)]; }
 
 static const char regNames[] =
     "rax\0rcx\0rdx\0rbx\0rsp\0rbp\0rsi\0rdi\0"
@@ -514,13 +183,8 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   addRange(RC_VEC, ZMM16, ZMM16 + 15, false, false, 1);
   setRange(ri.allocatable, ZMM16, ZMM16 + 15);
   setRange(ri.sub[1], XMM0, XMM0 + 15);  // VEX operands with AVX-512 (vpmovmskb)
-  static_assert(OP32_END <= 512, "x64ImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits x64ImpOps = {
-      P_ENTRY, P_TAIL, P_CALL, P_CALLR, WINCALL, SYSCALL, INT80,
-      SHL, SHR, SAR, ROL, ROR, SHLD, SHRD, BLENDVPS, BLENDVPD, PBLENDVB,
-      CQO, IDIV, DIV, MULW, IMULW, REPMOVSB, REPMOVSW, REPSTOSB,
-      REPSTOSW, ATOMIC_RMW, ATOMIC_CAS, WINPROBE, XCMP, PUSH, POP, P_RET};
-  impOpBits = x64ImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -741,240 +405,6 @@ bool X86::dispFits(const MInst& m, i64 d) { return !(m.flags & (MF_FRAME | MF_IN
 void X86::schedInfo(const MInst& m, SchedInfo& s) {
   const u32 FLAGS = RES0;
   bool w32 = m32 || m.aux;
-  static constexpr SchedTable<OP_COUNT> tbl = {
-      {ADD, scOp(OC_ALU, 0, 1)},
-      {SUB, scOp(OC_ALU, 0, 1)},
-      {AND, scOp(OC_ALU, 0, 1)},
-      {OR, scOp(OC_ALU, 0, 1)},
-      {XOR, scOp(OC_ALU, 0, 1)},
-      {ADDI, scOp(OC_ALU, 0, 1)},
-      {SUBI, scOp(OC_ALU, 0, 1)},
-      {ANDI, scOp(OC_ALU, 0, 1)},
-      {ORI, scOp(OC_ALU, 0, 1)},
-      {XORI, scOp(OC_ALU, 0, 1)},
-      {NEG, scOp(OC_ALU, 0, 1)},
-      {CMP, scOp(OC_ALU, 0, 1)},
-      {CMPI, scOp(OC_ALU, 0, 1)},
-      {TEST, scOp(OC_ALU, 0, 1)},
-      {TESTI, scOp(OC_ALU, 0, 1)},
-      {BSF, scOp(OC_ALU, 0, 1)},
-      {BSR, scOp(OC_ALU, 0, 1)},
-      {BZHI, scOp(OC_ALU, 0, 1)},
-      {BT, scOp(OC_ALU, 0, 1)},
-      {BTI, scOp(OC_ALU, 0, 1)},
-      {BTS, scOp(OC_ALU, 0, 1)},
-      {BTR, scOp(OC_ALU, 0, 1)},
-      {BTC, scOp(OC_ALU, 0, 1)},
-      {BTSI, scOp(OC_ALU, 0, 1)},
-      {BTRI, scOp(OC_ALU, 0, 1)},
-      {BTCI, scOp(OC_ALU, 0, 1)},
-      {ANDN, scOp(OC_ALU, 0, 1)},
-      {BLSR, scOp(OC_ALU, 0, 1)},
-      {BLSMSK, scOp(OC_ALU, 0, 1)},
-      {BLSI, scOp(OC_ALU, 0, 1)},
-      {LZCNT, scOp(OC_ALU, 0, 1)},
-      {TZCNT, scOp(OC_ALU, 0, 1)},
-      {POPCNT, scOp(OC_ALU, 0, 1)},
-      {INC, scOp(OC_ALU, 0, 1)},
-      {DEC, scOp(OC_ALU, 0, 1)},
-      {SHLX, scOp(OC_SHIFT)},
-      {SHRX, scOp(OC_SHIFT)},
-      {SARX, scOp(OC_SHIFT)},
-      {RORX, scOp(OC_SHIFT)},
-      {SHL, scOp(OC_SHIFT, 0, 1)},
-      {SHR, scOp(OC_SHIFT, 0, 1)},
-      {SAR, scOp(OC_SHIFT, 0, 1)},
-      {ROL, scOp(OC_SHIFT, 0, 1)},
-      {ROR, scOp(OC_SHIFT, 0, 1)},
-      {SHLI, scOp(OC_SHIFT, 0, 1)},
-      {SHRI, scOp(OC_SHIFT, 0, 1)},
-      {SARI, scOp(OC_SHIFT, 0, 1)},
-      {ROLI, scOp(OC_SHIFT, 0, 1)},
-      {RORI, scOp(OC_SHIFT, 0, 1)},
-      {SHRDI, scOp(OC_SHIFT, 0, 1)},
-      {SHLD, scOp(OC_SHIFT, 0, 1)},
-      {SHRD, scOp(OC_SHIFT, 0, 1)},
-      {CRC32, scOp(OC_MUL)},
-      {SETCC, scOp(OC_ALU, 1, 0)},
-      {CMOVCC, scOp(OC_ALU, 1, 0)},
-      {SBB, scOp(OC_ALU, 1, 1)},
-      {ADC, scOp(OC_ALU, 1, 1)},
-      {ADCI, scOp(OC_ALU, 1, 1)},
-      {SBBI, scOp(OC_ALU, 1, 1)},
-      {SBBR, scOp(OC_ALU, 1, 1)},
-      {NOT, scOp(OC_ALU)},
-      {BSWAP, scOp(OC_ALU)},
-      {MOVSX16R, scOp(OC_ALU)},
-      {MOVSXDR, scOp(OC_ALU)},
-      {MOVZX16R, scOp(OC_ALU)},
-      {MOV32R, scOp(OC_ALU)},
-      {CQO, scOp(OC_ALU)},
-      {MOVRI, scOp(OC_ALU)},
-      {P_MV, scOp(OC_ALU)},
-      {LEAB, scOp(OC_ALU)},
-      {P_LA, scOp(OC_ALU)},
-      {P_TLS, scOp(OC_ALU)},
-      {P_LAF, scOp(OC_ALU)},
-      {MOVQ_ST, scSt(OC_STORE, 4)},
-      {FADD, scOp(OC_FADD)},
-      {FSUB, scOp(OC_FADD)},
-      {FMIN, scOp(OC_FADD)},
-      {FMAX, scOp(OC_FADD)},
-      {CVTSI2F, scOp(OC_FADD)},
-      {VCVTUSI2F, scOp(OC_FADD)},
-      {CVTTF2SI, scOp(OC_FADD)},
-      {CVTF2SI, scOp(OC_FADD)},
-      {CVTTPS2DQ, scOp(OC_FADD)},
-      {CVTDQ2PS, scOp(OC_FADD)},
-      {RSQRTPS, scOp(OC_FADD)},
-      {RCPPS, scOp(OC_FADD)},
-      {CVTF2F, scOp(OC_FADD)},
-      {ROUNDS, scOp(OC_FADD)},
-      {CMPS, scOp(OC_FADD)},
-      {FMUL, scOp(OC_FMUL)},
-      {FDIV, scOp(OC_FDIV)},
-      {FSQRT, scOp(OC_FDIV)},
-      {DIVPS, scOp(OC_FDIV)},
-      {DIVPD, scOp(OC_FDIV)},
-      {SQRTPS, scOp(OC_FDIV)},
-      {SQRTPD, scOp(OC_FDIV)},
-      {ROUNDPS, scOp(OC_FADD)},
-      {ROUNDPD, scOp(OC_FADD)},
-      {UCOMI, scOp(OC_FADD, 0, 1)},
-      {ADDPS, scOp(OC_VFP)},
-      {SUBPS, scOp(OC_VFP)},
-      {MULPS, scOp(OC_VFP)},
-      {MINPS, scOp(OC_VFP)},
-      {MAXPS, scOp(OC_VFP)},
-      {ADDPD, scOp(OC_VFP)},
-      {SUBPD, scOp(OC_VFP)},
-      {MULPD, scOp(OC_VFP)},
-      {MINPD, scOp(OC_VFP)},
-      {MAXPD, scOp(OC_VFP)},
-      {CMPPS, scOp(OC_VFP)},
-      {CMPPD, scOp(OC_VFP)},
-      {PFADD, scOp(OC_VFP)},
-      {PFSUB, scOp(OC_VFP)},
-      {PFMUL, scOp(OC_VFP)},
-      {PFMIN, scOp(OC_VFP)},
-      {PFMAX, scOp(OC_VFP)},
-      {PFCMPEQ, scOp(OC_VFP)},
-      {PFCMPGE, scOp(OC_VFP)},
-      {PFCMPGT, scOp(OC_VFP)},
-      {PFACC, scOp(OC_VFP)},
-      {PI2FD, scOp(OC_VFP)},
-      {PF2ID, scOp(OC_VFP)},
-      {PFRCP, scOp(OC_VFP)},
-      {PFRSQRT, scOp(OC_VFP)},
-      {PSWAPD, scOp(OC_VFP)},
-      {PFRCPIT1, scOp(OC_VFP)},
-      {PFRSQIT1, scOp(OC_VFP)},
-      {PFRCPIT2, scOp(OC_VFP)},
-      {PMULLW, scOp(OC_VMUL)},
-      {PMULHUW, scOp(OC_VMUL)},
-      {PMULLD, scOp(OC_VMUL)},
-      {PMULUDQ, scOp(OC_VMUL)},
-      {PMADDWD, scOp(OC_VMUL)},
-      {PMADDUBSW, scOp(OC_VMUL)},
-      {VPDPBUSD, scOp(OC_VMUL)},
-      {VPERMT2W, scOp(OC_VALU)},
-      {PSADBW, scOp(OC_VMUL)},
-      {PCLMULQDQ, scOp(OC_VMUL)},
-      {FAND, scOp(OC_VALU)},
-      {FANDN, scOp(OC_VALU)},
-      {FOR, scOp(OC_VALU)},
-      {FXOR, scOp(OC_VALU)},
-      {FZERO, scOp(OC_VALU)},
-      {MOVQ_FX, scOp(OC_VALU)},
-      {MOVQ_XF, scOp(OC_VALU)},
-      {PEXTRW, scOp(OC_VALU)},
-      {P_FMV, scOp(OC_VALU)},
-      {PADDB, scOp(OC_VALU)},
-      {PADDW, scOp(OC_VALU)},
-      {PADDD, scOp(OC_VALU)},
-      {PADDQ, scOp(OC_VALU)},
-      {PADDUSB, scOp(OC_VALU)},
-      {PADDUSW, scOp(OC_VALU)},
-      {PAVGB, scOp(OC_VALU)},
-      {PAVGW, scOp(OC_VALU)},
-      {PMINUB, scOp(OC_VALU)},
-      {PMAXUB, scOp(OC_VALU)},
-      {PMINSW, scOp(OC_VALU)},
-      {PMAXSW, scOp(OC_VALU)},
-      {PSUBB, scOp(OC_VALU)},
-      {PSUBW, scOp(OC_VALU)},
-      {PSUBD, scOp(OC_VALU)},
-      {PSUBQ, scOp(OC_VALU)},
-      {PAND, scOp(OC_VALU)},
-      {POR, scOp(OC_VALU)},
-      {PXOR, scOp(OC_VALU)},
-      {PCMPEQD, scOp(OC_VALU)},
-      {PUNPCKLBW, scOp(OC_VALU)},
-      {PUNPCKLWD, scOp(OC_VALU)},
-      {PUNPCKLQDQ, scOp(OC_VALU)},
-      {PUNPCKLDQ, scOp(OC_VALU)},
-      {PUNPCKHBW, scOp(OC_VALU)},
-      {PSLLW, scOp(OC_VALU)},
-      {PSRLW, scOp(OC_VALU)},
-      {PSRAW, scOp(OC_VALU)},
-      {PSLLD, scOp(OC_VALU)},
-      {PSRLD, scOp(OC_VALU)},
-      {PSRAD, scOp(OC_VALU)},
-      {PSLLQ, scOp(OC_VALU)},
-      {PSRLQ, scOp(OC_VALU)},
-      {MOVDQA, scOp(OC_VALU)},
-      {PSHUFD, scOp(OC_VALU)},
-      {MOVQ_XG, scOp(OC_VALU)},
-      {VZERO, scOp(OC_VALU)},
-      {VONES, scOp(OC_VALU)},
-      {VPBROADCAST, scOp(OC_VALU)},
-      {VPROLI, scOp(OC_VALU)},
-      {PCMPEQB, scOp(OC_VALU)},
-      {PCMPEQW, scOp(OC_VALU)},
-      {PMOVMSKB, scOp(OC_VALU)},
-      {PANDN, scOp(OC_VALU)},
-      {VPTERNLOG, scOp(OC_VALU)},
-      {VPBROADCASTG, scOp(OC_VALU)},
-      {PSHUFB, scOp(OC_VALU)},
-      {PCMPEQQ, scOp(OC_VALU)},
-      {PACKSSDW, scOp(OC_VALU)},
-      {PACKSSWB, scOp(OC_VALU)},
-      {PACKUSDW, scOp(OC_VALU)},
-      {PACKUSWB, scOp(OC_VALU)},
-      {PCMPGTD, scOp(OC_VALU)},
-      {SHUFPS, scOp(OC_VALU)},
-      {VSHUFF32X4, scOp(OC_VALU)},
-      {VSHUFI32X4, scOp(OC_VALU)},
-      {PHADDW, scOp(OC_VALU)},
-      {VPERMQ, scOp(OC_VALU)},
-      {PMOVXR, scOp(OC_VALU)},
-      {VPMOVWB, scOp(OC_VALU)},
-      {VPMOVDW, scOp(OC_VALU)},
-      {VPMOVQD, scOp(OC_VALU)},
-      {VPERM2I128, scOp(OC_VALU)},
-      {VEXTRACTI128, scOp(OC_VALU)},
-      {VEXTRACTI64X4, scOp(OC_VALU)},
-      {PCMPGTB, scOp(OC_VALU)},
-      {PCMPGTW, scOp(OC_VALU)},
-      {PCMPGTQ, scOp(OC_VALU)},
-      {PABSB, scOp(OC_VALU)},
-      {PABSW, scOp(OC_VALU)},
-      {PABSD, scOp(OC_VALU)},
-      {PABSQ, scOp(OC_VALU)},
-      {PMINSB, scOp(OC_VALU)},
-      {PMINSD, scOp(OC_VALU)},
-      {PMINUW, scOp(OC_VALU)},
-      {PMINUD, scOp(OC_VALU)},
-      {PMAXSB, scOp(OC_VALU)},
-      {PMAXSD, scOp(OC_VALU)},
-      {PMAXUW, scOp(OC_VALU)},
-      {PMAXUD, scOp(OC_VALU)},
-      {PTEST, scOp(OC_VALU, 0, 1)},
-      {VPEXTRW, scSt(OC_STORE, 2)},
-      {VBCASTI128, scLd(OC_FLOAD, 5)},
-      {VEXTRACTM, scSt(OC_STORE, 5)},
-      {JCC, scOp(OC_NONE, 1, 0)},
-  };
   auto mem = [&](u8 cls, bool ld, bool st, i8 base, u8 bytes) {
     s.cls = cls;
     s.load = ld;
@@ -987,7 +417,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
       s.addr |= 1 << m.index;
   };
   static const u8 xkBytes[] = {4, 8, 2, 4, 8, 10, 0, 0};
-  if (applySched(m, s, tbl.e, OP_COUNT, true)) {
+  if (applySched(m, s, row(m.op).sched, true)) {
     if ((m.aux & (X_MASK | X_KMASK)) && s.cls == OC_VALU)
       s.cls = OC_NONE;
     if (m.op == P_TLS && pic && object)
@@ -1166,6 +596,13 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   // a vector operation reading a spill slot
   if (vecFold(m.op) && (m.aux & X_MEM))
     mem(s.cls, true, false, 2, 0);
+}
+
+// immediates, addresses, float constants from integer registers or the
+// pool; x87 arithmetic of registers (a product's operand scaled by 2^-15360)
+bool X86::invariant(const MInst& m) {
+  return row(m.op).flags & OF_INV || (m.op == LEA && ((m.flags & MF_FRAME) || m.index)) || ((m.op == LDF || (m32 && m.op == XLD)) && (m.aux & XK_POOL)) ||
+         (m.op == MOVDQU_LD && (m.flags & MF_DATA) && !(m.aux & X_MASK));
 }
 
 MInst X86::spillLoad(u32 reg, u32 slot, u8 cls) {
@@ -1686,14 +1123,14 @@ RIVR_NOINLINE u8 X86::flagsRW(const MInst& m) {
   if (m.op == XCMP)
     return m.aux ? 2 : 0;
   // the i386 operations too (AHOP tests ah after fnstsw)
-  if (m.op >= OP32_END)
+  if (m.op >= OP_COUNT)
     return 0;
-  static u8 cache[OP32_END];
+  static u8 cache[OP_COUNT];
   static bool init = false;
   if (!init) {
     init = true;
     SchedInfo s;
-    for (u32 op = 0; op < OP32_END; op++) {
+    for (u32 op = 0; op < OP_COUNT; op++) {
       switch (op) {
       case P_CALL:
       case P_CALLR:
@@ -2607,12 +2044,6 @@ struct X64Emitter : Emitter {
   // register numbers in EVEX: zmm16 and up, xmm, general
   static u32 zi(u32 r) { return r >= ZMM16 ? 16 + r - ZMM16 : r >= XMM0 ? r - XMM0
                                                                         : r; }
-  static constexpr u16 vxB(u8 pp, u8 map, u8 opc) {
-    u32 p = pp == 0x66 ? 1u : pp == 0xF3 ? 2u
-                          : pp == 0xF2   ? 3u
-                                         : 0u;
-    return (u16)(opc | p << 8 | (u32)map << 10);
-  }
   RIVR_NOINLINE void vxAm(u32 aux, u16 pmo, u32 reg, u32 vvvv, u32 rmr, bool mem, i64 disp = 0) {
     static const u8 ppTab[] = {0, 0x66, 0xF3, 0xF2};
     u32 ppc = (pmo >> 8) & 3, map = (pmo >> 10) & 3;
@@ -3098,261 +2529,9 @@ struct X64Emitter : Emitter {
     if (m.flags & MF_ADDR)
       b8(0x67);  // 32-bit effective address (SDM volume 1, 3.7.5)
     cur = &m;
-    // fmt high 4 bits: 1=rr2(op,r0/r2), 2=rrext(op,ext,r0), 3=rrext+i8,
-    // 4=rr1(pfx,w,op,r0,r1,byte), 5=rm(0,w,op,r0,r1/mb,imm), 6=st, 7=aluImm,
-    // 8=sx, 9=vx, 10=3DNow!, 11=vshift, 12=fixed 1-2B; low 4 bits: flags/ext
-    static constexpr EncTable16<OP_COUNT> encTab = {
-        // 1: rr(0, !aux, op, r0, r2) [fl: 1=swap r2/r0, 2=+i8, 4=r0/r0]
-        {SUB, 0x2B, 1 << 4},
-        {AND, 0x23, 1 << 4},
-        {XOR, 0x33, 1 << 4},
-        {IMUL, 0x0FAF, 1 << 4},
-        {SBB, 0x1B, 1 << 4},
-        {ADC, 0x13, 1 << 4},
-        {BTS, 0x0FAB, (1 << 4) | 1},
-        {BTR, 0x0FB3, (1 << 4) | 1},
-        {BTC, 0x0FBB, (1 << 4) | 1},
-        {SHRDI, 0x0FAC, (1 << 4) | 3},
-        {SHLD, 0x0FA5, (1 << 4) | 1},
-        {SHRD, 0x0FAD, (1 << 4) | 1},
-        {SBBR, 0x1B, (1 << 4) | 4},
-        // 2: rr(0, fl&8 ? true : !aux, op, fl&7, r0)
-        {NEG, 0xF7, (2 << 4) | 3},
-        {NOT, 0xF7, (2 << 4) | 2},
-        {IDIV, 0xF7, (2 << 4) | 7},
-        {DIV, 0xF7, (2 << 4) | 6},
-        {MULW, 0xF7, (2 << 4) | 8 | 4},
-        {IMULW, 0xF7, (2 << 4) | 8 | 5},
-        {SHL, 0xD3, (2 << 4) | 4},
-        {SHR, 0xD3, (2 << 4) | 5},
-        {SAR, 0xD3, (2 << 4) | 7},
-        {ROL, 0xD3, (2 << 4) | 0},
-        {ROR, 0xD3, (2 << 4) | 1},
-        // 3: rr(0, !aux, op, fl&7, r0); b8(imm)
-        {SHLI, 0xC1, (3 << 4) | 4},
-        {SHRI, 0xC1, (3 << 4) | 5},
-        {SARI, 0xC1, (3 << 4) | 7},
-        {ROLI, 0xC1, (3 << 4) | 0},
-        {RORI, 0xC1, (3 << 4) | 1},
-        {BTI, 0x0FBA, (3 << 4) | 4},
-        {BTSI, 0x0FBA, (3 << 4) | 5},
-        {BTRI, 0x0FBA, (3 << 4) | 6},
-        {BTCI, 0x0FBA, (3 << 4) | 7},
-        // 4: rr(fl&8?0xF3:0, w, op, r0, r1, fl&4)
-        {CMP, 0x3B, (4 << 4) | 2},
-        {MOVZX8R, 0x0FB6, (4 << 4) | 4},
-        {MOVSX8R, 0x0FBE, (4 << 4) | 1},
-        {MOVSX16R, 0x0FBF, (4 << 4) | 1},
-        {MOVSXDR, 0x63, (4 << 4) | 1},
-        {MOVZX16R, 0x0FB7, 4 << 4},
-        {MOV32R, 0x8B, 4 << 4},
-        {BSF, 0x0FBC, (4 << 4) | 2},
-        {BSR, 0x0FBD, (4 << 4) | 2},
-        {P_MV, 0x8B, (4 << 4) | 2},
-        {LZCNT, 0x0FBD, (4 << 4) | 8 | 2},
-        {TZCNT, 0x0FBC, (4 << 4) | 8 | 2},
-        {POPCNT, 0x0FB8, (4 << 4) | 8 | 2},
-        // 5: rm(0, w, op, r0, fl&4 ? mb : r1, imm)
-        {LD8U, 0x0FB6, 5 << 4},
-        {LD8S, 0x0FBE, (5 << 4) | 1},
-        {LD16U, 0x0FB7, 5 << 4},
-        {LD16S, 0x0FBF, (5 << 4) | 1},
-        {LD32U, 0x8B, 5 << 4},
-        {LD32S, 0x63, (5 << 4) | 1},
-        {LD64, 0x8B, (5 << 4) | 1},
-        {LEA, 0x8D, (5 << 4) | 2},
-        {ADDM, 0x03, (5 << 4) | 4 | 2},
-        {SUBM, 0x2B, (5 << 4) | 4 | 2},
-        {ANDM, 0x23, (5 << 4) | 4 | 2},
-        {ORM, 0x0B, (5 << 4) | 4 | 2},
-        {XORM, 0x33, (5 << 4) | 4 | 2},
-        {IMULM, 0x0FAF, (5 << 4) | 4 | 2},
-        {CMPM, 0x3B, (5 << 4) | 4 | 2},
-        // 6: rm(fl&8?0x66:0, fl&1, op, r1, r0, imm, fl&4)
-        {ST8, 0x88, (6 << 4) | 4},
-        {ST16, 0x89, (6 << 4) | 8},
-        {ST32, 0x89, 6 << 4},
-        {ST64, 0x89, (6 << 4) | 1},
-        // 7: aluImm(fl&7, r0, imm, !aux) [fl&8: fits32 check]
-        {SUBI, 0, (7 << 4) | 8 | 5},
-        {ANDI, 0, (7 << 4) | 8 | 4},
-        {ORI, 0, (7 << 4) | 8 | 1},
-        {XORI, 0, (7 << 4) | 8 | 6},
-        {ADCI, 0, (7 << 4) | 2},
-        {SBBI, 0, (7 << 4) | 3},
-        {CMPI, 0, (7 << 4) | 7},
-        // 8: sx scalar ops [fl: 0=rr2, 1=rm_mb, 2=logic, 3=un, 4=un_mb, 5=ucomi, 6=ucomim,
-        // 7=si2f, 8=si2fm, 9=f2si, 10=f2sim, 11=stf, 12=movqst, 13=fzero, 14=fmv, 15=cmps]
-        {FADD, 0x58, 8 << 4},
-        {FSUB, 0x5C, 8 << 4},
-        {FMUL, 0x59, 8 << 4},
-        {FDIV, 0x5E, 8 << 4},
-        {FMIN, 0x5D, 8 << 4},
-        {FMAX, 0x5F, 8 << 4},
-        {FADDM, 0x58, (8 << 4) | 1},
-        {FSUBM, 0x5C, (8 << 4) | 1},
-        {FMULM, 0x59, (8 << 4) | 1},
-        {FDIVM, 0x5E, (8 << 4) | 1},
-        {FMINM, 0x5D, (8 << 4) | 1},
-        {FMAXM, 0x5F, (8 << 4) | 1},
-        {FAND, 0x54, (8 << 4) | 2},
-        {FANDN, 0x55, (8 << 4) | 2},
-        {FOR, 0x56, (8 << 4) | 2},
-        {FXOR, 0x57, (8 << 4) | 2},
-        {FSQRT, 0x51, (8 << 4) | 3},
-        {CVTF2F, 0x5A, (8 << 4) | 3},
-        {FSQRTM, 0x51, (8 << 4) | 4},
-        {CVTF2FM, 0x5A, (8 << 4) | 4},
-        {UCOMI, 0x2E, (8 << 4) | 5},
-        {UCOMIM, 0x2E, (8 << 4) | 6},
-        {CVTSI2F, 0x2A, (8 << 4) | 7},
-        {CVTSI2FM, 0x2A, (8 << 4) | 8},
-        {CVTTF2SI, 0x2C, (8 << 4) | 9},
-        {CVTF2SI, 0x2D, (8 << 4) | 9},
-        {CVTTF2SIM, 0x2C, (8 << 4) | 10},
-        {STF, 0x11, (8 << 4) | 11},
-        {MOVQ_ST, 0xD6, (8 << 4) | 12},
-        {FZERO, 0x57, (8 << 4) | 13},
-        {P_FMV, 0x28, (8 << 4) | 14},
-        {CMPS, 0xC2, (8 << 4) | 15},
-        // 9: vx(m, pp, map, opc, r0, un?0:r1, un?r1:r2, mem, imm) [fl: 1=un, 2=mayMem, 4=i8, 8=forceMem]
-        {PADDB, vxB(0x66, 1, 0xFC), (9 << 4) | 2},
-        {PADDW, vxB(0x66, 1, 0xFD), (9 << 4) | 2},
-        {PADDD, vxB(0x66, 1, 0xFE), (9 << 4) | 2},
-        {PADDQ, vxB(0x66, 1, 0xD4), (9 << 4) | 2},
-        {PADDUSB, vxB(0x66, 1, 0xDC), (9 << 4) | 2},
-        {PADDUSW, vxB(0x66, 1, 0xDD), (9 << 4) | 2},
-        {PAVGB, vxB(0x66, 1, 0xE0), (9 << 4) | 2},
-        {PAVGW, vxB(0x66, 1, 0xE3), (9 << 4) | 2},
-        {PMINUB, vxB(0x66, 1, 0xDA), (9 << 4) | 2},
-        {PMAXUB, vxB(0x66, 1, 0xDE), (9 << 4) | 2},
-        {PMINSW, vxB(0x66, 1, 0xEA), (9 << 4) | 2},
-        {PMAXSW, vxB(0x66, 1, 0xEE), (9 << 4) | 2},
-        {PSUBB, vxB(0x66, 1, 0xF8), (9 << 4) | 2},
-        {PSUBW, vxB(0x66, 1, 0xF9), (9 << 4) | 2},
-        {PSUBD, vxB(0x66, 1, 0xFA), (9 << 4) | 2},
-        {PSUBQ, vxB(0x66, 1, 0xFB), (9 << 4) | 2},
-        {PMULLW, vxB(0x66, 1, 0xD5), (9 << 4) | 2},
-        {PMULHUW, vxB(0x66, 1, 0xE4), (9 << 4) | 2},
-        {PCMPEQD, vxB(0x66, 1, 0x76), (9 << 4) | 2},
-        {ADDPS, vxB(0, 1, 0x58), (9 << 4) | 2},
-        {SUBPS, vxB(0, 1, 0x5C), (9 << 4) | 2},
-        {MULPS, vxB(0, 1, 0x59), (9 << 4) | 2},
-        {DIVPS, vxB(0, 1, 0x5E), (9 << 4) | 2},
-        {MINPS, vxB(0, 1, 0x5D), (9 << 4) | 2},
-        {MAXPS, vxB(0, 1, 0x5F), (9 << 4) | 2},
-        {ADDPD, vxB(0x66, 1, 0x58), (9 << 4) | 2},
-        {SUBPD, vxB(0x66, 1, 0x5C), (9 << 4) | 2},
-        {MULPD, vxB(0x66, 1, 0x59), (9 << 4) | 2},
-        {DIVPD, vxB(0x66, 1, 0x5E), (9 << 4) | 2},
-        {MINPD, vxB(0x66, 1, 0x5D), (9 << 4) | 2},
-        {MAXPD, vxB(0x66, 1, 0x5F), (9 << 4) | 2},
-        {PUNPCKLBW, vxB(0x66, 1, 0x60), (9 << 4) | 2},
-        {PUNPCKLWD, vxB(0x66, 1, 0x61), (9 << 4) | 2},
-        {PUNPCKLQDQ, vxB(0x66, 1, 0x6C), (9 << 4) | 2},
-        {PUNPCKLDQ, vxB(0x66, 1, 0x62), (9 << 4) | 2},
-        {PUNPCKHBW, vxB(0x66, 1, 0x68), (9 << 4) | 2},
-        {PABSB, vxB(0x66, 2, 0x1C), (9 << 4) | 1},
-        {PABSW, vxB(0x66, 2, 0x1D), (9 << 4) | 1},
-        {PABSD, vxB(0x66, 2, 0x1E), (9 << 4) | 1},
-        {PABSQ, vxB(0x66, 2, 0x1F), (9 << 4) | 1},
-        {PMINSB, vxB(0x66, 2, 0x38), (9 << 4) | 2},
-        {PMINSD, vxB(0x66, 2, 0x39), (9 << 4) | 2},
-        {PMINUW, vxB(0x66, 2, 0x3A), (9 << 4) | 2},
-        {PMINUD, vxB(0x66, 2, 0x3B), (9 << 4) | 2},
-        {PMAXSB, vxB(0x66, 2, 0x3C), (9 << 4) | 2},
-        {PMAXSD, vxB(0x66, 2, 0x3D), (9 << 4) | 2},
-        {PMAXUW, vxB(0x66, 2, 0x3E), (9 << 4) | 2},
-        {PMAXUD, vxB(0x66, 2, 0x3F), (9 << 4) | 2},
-        {PSHUFBM, vxB(0x66, 2, 0x00), (9 << 4) | 8},
-        {MOVDQA, vxB(0x66, 1, 0x6F), (9 << 4) | 1},
-        {PSHUFD, vxB(0x66, 1, 0x70), (9 << 4) | 5},
-        {MOVQ_XG, vxB(0x66, 1, 0x6E), (9 << 4) | 1},
-        {PMULLD, vxB(0x66, 2, 0x40), 9 << 4},
-        {PCMPEQB, vxB(0x66, 1, 0x74), 9 << 4},
-        {PCMPEQW, vxB(0x66, 1, 0x75), 9 << 4},
-        {PSHUFB, vxB(0x66, 2, 0x00), 9 << 4},
-        {PCMPEQQ, vxB(0x66, 2, 0x29), 9 << 4},
-        {PTEST, vxB(0x66, 2, 0x17), (9 << 4) | 1},
-        {PACKSSDW, vxB(0x66, 1, 0x6B), 9 << 4},
-        {PACKSSWB, vxB(0x66, 1, 0x63), 9 << 4},
-        {PACKUSWB, vxB(0x66, 1, 0x67), 9 << 4},
-        {PCMPGTD, vxB(0x66, 1, 0x66), 9 << 4},
-        {PCMPGTB, vxB(0x66, 1, 0x64), 9 << 4},
-        {PCMPGTW, vxB(0x66, 1, 0x65), 9 << 4},
-        {PACKUSDW, vxB(0x66, 2, 0x2B), 9 << 4},
-        {PCMPGTQ, vxB(0x66, 2, 0x37), 9 << 4},
-        {PMULUDQ, vxB(0x66, 1, 0xF4), 9 << 4},
-        {PMADDWD, vxB(0x66, 1, 0xF5), (9 << 4) | 2},
-        {PMADDUBSW, vxB(0x66, 2, 0x04), (9 << 4) | 2},
-        {PHADDW, vxB(0x66, 2, 0x01), 9 << 4},
-        {PSADBW, vxB(0x66, 1, 0xF6), 9 << 4},
-        {CVTTPS2DQ, vxB(0xF3, 1, 0x5B), (9 << 4) | 1},
-        {CVTDQ2PS, vxB(0, 1, 0x5B), (9 << 4) | 1},
-        {SQRTPS, vxB(0, 1, 0x51), (9 << 4) | 1},
-        {SQRTPD, vxB(0x66, 1, 0x51), (9 << 4) | 1},
-        {RSQRTPS, vxB(0, 1, 0x52), (9 << 4) | 1},
-        {RCPPS, vxB(0, 1, 0x53), (9 << 4) | 1},
-        {ROUNDPS, vxB(0x66, 3, 0x08), (9 << 4) | 5},
-        {ROUNDPD, vxB(0x66, 3, 0x09), (9 << 4) | 5},
-        {SHUFPS, vxB(0, 1, 0xC6), (9 << 4) | 4},
-        {VSHUFF32X4, vxB(0x66, 3, 0x23), (9 << 4) | 4},
-        {VSHUFI32X4, vxB(0x66, 3, 0x43), (9 << 4) | 4},
-        {PEXTRW, vxB(0x66, 1, 0xC5), (9 << 4) | 5},
-        {CMPPS, vxB(0, 1, 0xC2), (9 << 4) | 4},
-        {CMPPD, vxB(0x66, 1, 0xC2), (9 << 4) | 4},
-        {PCLMULQDQ, vxB(0x66, 3, 0x44), (9 << 4) | 4},
-        // 10: 3DNow! [fl: 1=r1, 2=mayMem]
-        {PFADD, 0x9E, (10 << 4) | 2},
-        {PFSUB, 0x9A, (10 << 4) | 2},
-        {PFMUL, 0xB4, (10 << 4) | 2},
-        {PFMIN, 0x94, (10 << 4) | 2},
-        {PFMAX, 0xA4, (10 << 4) | 2},
-        {PFCMPEQ, 0xB0, (10 << 4) | 2},
-        {PFCMPGE, 0x90, (10 << 4) | 2},
-        {PFCMPGT, 0xA0, (10 << 4) | 2},
-        {PFACC, 0xAE, (10 << 4) | 2},
-        {PI2FD, 0x0D, (10 << 4) | 1},
-        {PF2ID, 0x1D, (10 << 4) | 1},
-        {PFRCP, 0x96, (10 << 4) | 1},
-        {PFRSQRT, 0x97, (10 << 4) | 1},
-        {PSWAPD, 0xBB, (10 << 4) | 1},
-        {PFRCPIT1, 0xA6, 10 << 4},
-        {PFRSQIT1, 0xA7, 10 << 4},
-        {PFRCPIT2, 0xB6, 10 << 4},
-        // 11: packed shift imm [fl: ext], by the low quadword of r2 with opcodes D1 to F3
-        {PSLLW, 0x71, (11 << 4) | 6},
-        {PSRLW, 0x71, (11 << 4) | 2},
-        {PSRAW, 0x71, (11 << 4) | 4},
-        {PSLLD, 0x72, (11 << 4) | 6},
-        {PSRLD, 0x72, (11 << 4) | 2},
-        {PSRAD, 0x72, (11 << 4) | 4},
-        {PSLLQ, 0x73, (11 << 4) | 6},
-        {PSRLQ, 0x73, (11 << 4) | 2},
-        // 12: fixed 1- or 2-byte opcodes
-        {EMMS, 0x0F77, 12 << 4},
-        {FEMMS, 0x0F0E, 12 << 4},
-        {REPMOVSB, 0xF3A4, 12 << 4},
-        {REPSTOSB, 0xF3AA, 12 << 4},
-        {P_RET, 0xC3, 12 << 4},
-        // 13: BMI1/BMI2 vexg(pp=op>>8&3, map=op>>10, !aux, op&0xff, ...) [fl: 0=r0/r1/r2, 1=r0/r2/r1, 2=r0/0/r1+i8, 8|e=e/r0/r1]
-        {ANDN, (2 << 10) | 0xF2, 13 << 4},
-        {BLSR, (2 << 10) | 0xF3, (13 << 4) | 8 | 1},
-        {BLSMSK, (2 << 10) | 0xF3, (13 << 4) | 8 | 2},
-        {BLSI, (2 << 10) | 0xF3, (13 << 4) | 8 | 3},
-        {BZHI, (2 << 10) | 0xF5, (13 << 4) | 1},
-        {SHLX, (2 << 10) | (1 << 8) | 0xF7, (13 << 4) | 1},
-        {SARX, (2 << 10) | (2 << 8) | 0xF7, (13 << 4) | 1},
-        {SHRX, (2 << 10) | (3 << 8) | 0xF7, (13 << 4) | 1},
-        {RORX, (3 << 10) | (3 << 8) | 0xF0, (13 << 4) | 2},
-        // 14: EVEX vpmov narrowing (W0, r1->r0)
-        {VPMOVWB, vxB(0xF3, 2, 0x30), 14 << 4},
-        {VPMOVDW, vxB(0xF3, 2, 0x33), 14 << 4},
-        {VPMOVQD, vxB(0xF3, 2, 0x35), 14 << 4},
-    };
     if (m.op < OP_COUNT) {
-      if (u8 ef = encTab.fmt[m.op]) {
-        u32 op = encTab.base[m.op], fl = ef & 15;
+      if (u8 ef = ops[m.op].fmt) {
+        u32 op = ops[m.op].base, fl = ef & 15;
         bool w = (fl & 2) ? !m.aux : (fl & 1) != 0;
         switch (ef >> 4) {
         case 1:
@@ -4318,7 +3497,7 @@ u16 X86::coffReloc(const Reloc& r, i64& addend) {
   return m32 ? 20 : 4;
 }
 
-const char* X86::opName(u16 op) { return op >= OP_COUNT ? nthStr(names32, op - OP_COUNT) : nthStr(names, op); }
+const char* X86::opName(u16 op) { return nthStr(names, op); }
 
 const char* X86::regName(u32 r, char* buf) {
   if (m32 && r < 8)

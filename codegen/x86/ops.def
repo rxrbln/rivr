@@ -1,0 +1,410 @@
+// rivr - the x86 opcodes: opcode, name, scheduling, format, encoding, flags (OpRow)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// integer operations: aux = 1 for the 32-bit form
+OP(ADD,           "add",            scOp(OC_ALU, 0, 1))
+OP(SUB,           "sub",            scOp(OC_ALU, 0, 1),   1 << 4,          0x2B)
+OP(AND,           "and",            scOp(OC_ALU, 0, 1),   1 << 4,          0x23)
+OP(OR,            "or",             scOp(OC_ALU, 0, 1))
+OP(XOR,           "xor",            scOp(OC_ALU, 0, 1),   1 << 4,          0x33)
+OP(IMUL,          "imul",           0,                    1 << 4,          0x0FAF)  // d, d, b
+OP(ADDI,          "addi",           scOp(OC_ALU, 0, 1))
+OP(SUBI,          "subi",           scOp(OC_ALU, 0, 1),   7 << 4 | 8 | 5)
+OP(ANDI,          "andi",           scOp(OC_ALU, 0, 1),   7 << 4 | 8 | 4)
+OP(ORI,           "ori",            scOp(OC_ALU, 0, 1),   7 << 4 | 8 | 1)
+OP(XORI,          "xori",           scOp(OC_ALU, 0, 1),   7 << 4 | 8 | 6)  // d, d, imm
+OP(IMUL3,         "imul3")  // d, a, imm
+OP(NEG,           "neg",            scOp(OC_ALU, 0, 1),   2 << 4 | 3,      0xF7)
+OP(NOT,           "not",            scOp(OC_ALU),         2 << 4 | 2,      0xF7)
+OP(BSWAP,         "bswap",          scOp(OC_ALU))  // d, d
+OP(SHL,           "shl",            scOp(OC_SHIFT, 0, 1), 2 << 4 | 4,      0xD3,               OF_IMP)
+OP(SHR,           "shr",            scOp(OC_SHIFT, 0, 1), 2 << 4 | 5,      0xD3,               OF_IMP)
+OP(SAR,           "sar",            scOp(OC_SHIFT, 0, 1), 2 << 4 | 7,      0xD3,               OF_IMP)
+OP(ROL,           "rol",            scOp(OC_SHIFT, 0, 1), 2 << 4 | 0,      0xD3,               OF_IMP)
+OP(ROR,           "ror",            scOp(OC_SHIFT, 0, 1), 2 << 4 | 1,      0xD3,               OF_IMP)  // d, d by cl; rotates: aux = 1 for 32 bits
+OP(SHLI,          "shli",           scOp(OC_SHIFT, 0, 1), 3 << 4 | 4,      0xC1)
+OP(SHRI,          "shri",           scOp(OC_SHIFT, 0, 1), 3 << 4 | 5,      0xC1)
+OP(SARI,          "sari",           scOp(OC_SHIFT, 0, 1), 3 << 4 | 7,      0xC1)
+OP(ROLI,          "roli",           scOp(OC_SHIFT, 0, 1), 3 << 4 | 0,      0xC1)
+OP(RORI,          "rori",           scOp(OC_SHIFT, 0, 1), 3 << 4 | 1,      0xC1)  // d, d, imm
+OP(SHRDI,         "shrdi",          scOp(OC_SHIFT, 0, 1), 1 << 4 | 3,      0x0FAC)  // d, d, s, imm: shrd r/m, r, imm8
+OP(SHLD,          "shld",           scOp(OC_SHIFT, 0, 1), 1 << 4 | 1,      0x0FA5,             OF_IMP)  // d, d, s, rcx
+OP(SHRD,          "shrd",           scOp(OC_SHIFT, 0, 1), 1 << 4 | 1,      0x0FAD,             OF_IMP)
+OP(CMP,           "cmp",            scOp(OC_ALU, 0, 1),   4 << 4 | 2,      0x3B)
+OP(CMPI,          "cmpi",           scOp(OC_ALU, 0, 1),   7 << 4 | 7)
+OP(TEST,          "test",           scOp(OC_ALU, 0, 1))  // a, b / a, imm / a
+OP(SETCC,         "setcc",          scOp(OC_ALU, 1, 0))
+OP(MOVZX8R,       "movzx8",         0,                    4 << 4 | 4,      0x0FB6)  // d, imm = cc / d, d
+OP(MOVSX8R,       "movsx8",         0,                    4 << 4 | 1,      0x0FBE)
+OP(MOVSX16R,      "movsx16",        scOp(OC_ALU),         4 << 4 | 1,      0x0FBF)
+OP(MOVSXDR,       "movsxd",         scOp(OC_ALU),         4 << 4 | 1,      0x63)
+OP(MOVZX16R,      "movzx16",        scOp(OC_ALU),         4 << 4,          0x0FB7)
+OP(MOV32R,        "mov32",          scOp(OC_ALU),         4 << 4,          0x8B)
+OP(CQO,           "cqo",            scOp(OC_ALU),         0,               0,                  OF_IMP)
+OP(IDIV,          "idiv",           0,                    2 << 4 | 7,      0xF7,               OF_IMP)
+OP(DIV,           "div",            0,                    2 << 4 | 6,      0xF7,               OF_IMP)
+OP(MULW,          "mul",            0,                    2 << 4 | 8 | 4,  0xF7,               OF_IMP)  // mulw: rdx:rax = rax * s
+OP(IMULW,         "imulw",          0,                    2 << 4 | 8 | 5,  0xF7,               OF_IMP)  // imulw: rdx:rax = rax * s (signed)
+OP(MOVRI,         "movi",           scOp(OC_ALU),         0,               0,                  OF_INV)  // d, imm
+OP(LD8U,          "ld8u",           0,                    5 << 4,          0x0FB6)
+OP(LD8S,          "ld8s",           0,                    5 << 4 | 1,      0x0FBE)
+OP(LD16U,         "ld16u",          0,                    5 << 4,          0x0FB7)
+OP(LD16S,         "ld16s",          0,                    5 << 4 | 1,      0x0FBF)
+OP(LD32U,         "ld32u",          0,                    5 << 4,          0x8B)
+OP(LD32S,         "ld32s",          0,                    5 << 4 | 1,      0x63)
+OP(LD64,          "ld64",           0,                    5 << 4 | 1,      0x8B)  // d, base, disp
+OP(ST8,           "st8",            0,                    6 << 4 | 4,      0x88)
+OP(ST16,          "st16",           0,                    6 << 4 | 8,      0x89)
+OP(ST32,          "st32",           0,                    6 << 4,          0x89)
+OP(ST64,          "st64",           0,                    6 << 4 | 1,      0x89)  // base, val, disp; MF_DATA: val, disp
+OP(STI8,          "sti8")
+OP(STI16,         "sti16")
+OP(STI32,         "sti32")
+OP(STI64,         "sti64")  // base, disp, aux = immediate (sign extended to 64 bits)
+OP(LEA,           "lea",            0,                    5 << 4 | 2,      0x8D)  // d, base, disp
+OP(JCC,           "jcc",            scOp(OC_NONE, 1, 0))  // imm = cc, sym = block
+// scalar SSE, aux = precision (0 single F3, 1 double F2); two-address like ALU ops
+OP(FADD,          "fadd",           scOp(OC_FADD),        8 << 4,          0x58)
+OP(FSUB,          "fsub",           scOp(OC_FADD),        8 << 4,          0x5C)
+OP(FMUL,          "fmul",           scOp(OC_FMUL),        8 << 4,          0x59)
+OP(FDIV,          "fdiv",           scOp(OC_FDIV),        8 << 4,          0x5E)  // d, d, b
+OP(FAND,          "fand",           scOp(OC_VALU),        8 << 4 | 2,      0x54)
+OP(FANDN,         "fandn",          scOp(OC_VALU),        8 << 4 | 2,      0x55)
+OP(FOR,           "for",            scOp(OC_VALU),        8 << 4 | 2,      0x56)
+OP(FXOR,          "fxor",           scOp(OC_VALU),        8 << 4 | 2,      0x57)  // d, d, b (packed bit operations)
+OP(FZERO,         "fzero",          scOp(OC_VALU),        8 << 4 | 13,     0x57,               OF_INV)  // d: xorps/vxorps d, d without reading d (breaks partial-reg false deps)
+OP(FMIN,          "fmin",           scOp(OC_FADD),        8 << 4,          0x5D)
+OP(FMAX,          "fmax",           scOp(OC_FADD),        8 << 4,          0x5F)  // d, d, b: d < b ? d : b, d > b ? d : b (minsd, maxsd)
+OP(FSQRT,         "fsqrt",          scOp(OC_FDIV),        8 << 4 | 3,      0x51)  // d, s
+OP(ROUNDS,        "rounds",         scOp(OC_FADD))  // SSE4.1 roundsd/roundss d, s; imm = the rounding control byte
+OP(CMPS,          "cmps",           scOp(OC_FADD),        8 << 4 | 15,     0xC2)  // scalar cmpss/cmpsd d, [d,] b, imm8; aux = precision (0 single F3, 1 double F2)
+OP(VFMADD,        "vfmadd")  // FMA3 d, d, a, b: d = a * b + d (vfmadd231)
+OP(UCOMI,         "ucomi",          scOp(OC_FADD, 0, 1),  8 << 4 | 5,      0x2E)  // a, b
+OP(CVTSI2F,       "cvtsi2f",        scOp(OC_FADD),        8 << 4 | 7,      0x2A)
+OP(VCVTUSI2F,     "vcvtusi2f",      scOp(OC_FADD))  // AVX-512F: u64 to f32 or f64
+OP(CVTTF2SI,      "cvttf2si",       scOp(OC_FADD),        8 << 4 | 9,      0x2C)  // d, s with a 64-bit integer side
+OP(CVTF2SI,       "cvtf2si",        scOp(OC_FADD),        8 << 4 | 9,      0x2D)  // rounded in the current mode
+OP(CVTF2F,        "cvtf2f",         scOp(OC_FADD),        8 << 4 | 3,      0x5A)  // d, s; imm = source precision
+OP(MOVQ_FX,       "movq.fx",        scOp(OC_VALU),        0,               0,                  OF_INV)
+OP(MOVQ_XF,       "movq.xf",        scOp(OC_VALU))  // bit moves between register files
+OP(LDF,           "ldf")
+OP(STF,           "stf",            0,                    8 << 4 | 11,     0x11)  // movss/movsd load and store
+OP(MOVQ_ST,       "movq.st",        scSt(OC_STORE, 4),    8 << 4 | 12,     0xD6)  // movq m64, xmm (integer-domain 8-byte store)
+OP(SYSCALL,       "syscall",        0,                    0,               0,                  OF_IMP)
+OP(WINCALL,       "wincall",        0,                    0,               0,                  OF_IMP)  // call of the imported function sym (Windows), aux as P_CALL's
+OP(WINPROBE,      "winprobe",       0,                    0,               0,                  OF_IMP)  // Windows stack probe loop for frames > 4 pages; imm = frame bytes
+// SSE2 vectors: two-address d, d, s (sseOps table order)
+OP(PADDB,         "paddb",          scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xFC))
+OP(PADDW,         "paddw",          scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xFD))
+OP(PADDD,         "paddd",          scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xFE))
+OP(PADDQ,         "paddq",          scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xD4))
+OP(PADDUSB,       "paddusb",        scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xDC))
+OP(PADDUSW,       "paddusw",        scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xDD))
+OP(PAVGB,         "pavgb",          scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xE0))
+OP(PAVGW,         "pavgw",          scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xE3))
+OP(PMINUB,        "pminub",         scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xDA))
+OP(PMAXUB,        "pmaxub",         scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xDE))
+OP(PMINSW,        "pminsw",         scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xEA))
+OP(PMAXSW,        "pmaxsw",         scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xEE))
+OP(PSUBB,         "psubb",          scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xF8))
+OP(PSUBW,         "psubw",          scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xF9))
+OP(PSUBD,         "psubd",          scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xFA))
+OP(PSUBQ,         "psubq",          scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0xFB))
+OP(PAND,          "pand",           scOp(OC_VALU))
+OP(POR,           "por",            scOp(OC_VALU))
+OP(PXOR,          "pxor",           scOp(OC_VALU))
+OP(PMULLW,        "pmullw",         scOp(OC_VMUL),        9 << 4 | 2,      vxB(0x66, 1, 0xD5))
+OP(PMULHUW,       "pmulhuw",        scOp(OC_VMUL),        9 << 4 | 2,      vxB(0x66, 1, 0xE4))
+OP(PCMPEQD,       "pcmpeqd",        scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x76))
+OP(ADDPS,         "addps",          scOp(OC_VFP),         9 << 4 | 2,      vxB(0, 1, 0x58))
+OP(SUBPS,         "subps",          scOp(OC_VFP),         9 << 4 | 2,      vxB(0, 1, 0x5C))
+OP(MULPS,         "mulps",          scOp(OC_VFP),         9 << 4 | 2,      vxB(0, 1, 0x59))
+OP(DIVPS,         "divps",          scOp(OC_FDIV),        9 << 4 | 2,      vxB(0, 1, 0x5E))
+OP(MINPS,         "minps",          scOp(OC_VFP),         9 << 4 | 2,      vxB(0, 1, 0x5D))
+OP(MAXPS,         "maxps",          scOp(OC_VFP),         9 << 4 | 2,      vxB(0, 1, 0x5F))
+OP(ADDPD,         "addpd",          scOp(OC_VFP),         9 << 4 | 2,      vxB(0x66, 1, 0x58))
+OP(SUBPD,         "subpd",          scOp(OC_VFP),         9 << 4 | 2,      vxB(0x66, 1, 0x5C))
+OP(MULPD,         "mulpd",          scOp(OC_VFP),         9 << 4 | 2,      vxB(0x66, 1, 0x59))
+OP(DIVPD,         "divpd",          scOp(OC_FDIV),        9 << 4 | 2,      vxB(0x66, 1, 0x5E))
+OP(MINPD,         "minpd",          scOp(OC_VFP),         9 << 4 | 2,      vxB(0x66, 1, 0x5D))
+OP(MAXPD,         "maxpd",          scOp(OC_VFP),         9 << 4 | 2,      vxB(0x66, 1, 0x5F))
+OP(PUNPCKLBW,     "punpcklbw",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x60))
+OP(PUNPCKLWD,     "punpcklwd",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x61))
+OP(PUNPCKLQDQ,    "punpcklqdq",     scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x6C))
+OP(PUNPCKLDQ,     "punpckldq",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x62))
+OP(PUNPCKHBW,     "punpckhbw",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x68))
+OP(PFADD,         "pfadd",          scOp(OC_VFP),         10 << 4 | 2,     0x9E)
+OP(PFSUB,         "pfsub",          scOp(OC_VFP),         10 << 4 | 2,     0x9A)
+OP(PFMUL,         "pfmul",          scOp(OC_VFP),         10 << 4 | 2,     0xB4)
+OP(PFMIN,         "pfmin",          scOp(OC_VFP),         10 << 4 | 2,     0x94)
+OP(PFMAX,         "pfmax",          scOp(OC_VFP),         10 << 4 | 2,     0xA4)
+OP(PFCMPEQ,       "pfcmpeq",        scOp(OC_VFP),         10 << 4 | 2,     0xB0)
+OP(PFCMPGE,       "pfcmpge",        scOp(OC_VFP),         10 << 4 | 2,     0x90)
+OP(PFCMPGT,       "pfcmpgt",        scOp(OC_VFP),         10 << 4 | 2,     0xA0)
+OP(PFACC,         "pfacc",          scOp(OC_VFP),         10 << 4 | 2,     0xAE)  // 3DNow!, d, d, s
+OP(PSLLW,         "psllw",          scOp(OC_VALU),        11 << 4 | 6,     0x71,               OF_INV)
+OP(PSRLW,         "psrlw",          scOp(OC_VALU),        11 << 4 | 2,     0x71,               OF_INV)
+OP(PSRAW,         "psraw",          scOp(OC_VALU),        11 << 4 | 4,     0x71,               OF_INV)
+OP(PSLLD,         "pslld",          scOp(OC_VALU),        11 << 4 | 6,     0x72,               OF_INV)
+OP(PSRLD,         "psrld",          scOp(OC_VALU),        11 << 4 | 2,     0x72,               OF_INV)
+OP(PSRAD,         "psrad",          scOp(OC_VALU),        11 << 4 | 4,     0x72,               OF_INV)
+OP(PSLLQ,         "psllq",          scOp(OC_VALU),        11 << 4 | 6,     0x73,               OF_INV)
+OP(PSRLQ,         "psrlq",          scOp(OC_VALU),        11 << 4 | 2,     0x73,               OF_INV)  // d, d, imm
+OP(MOVDQU_LD,     "movdqu")
+OP(MOVDQU_ST,     "movdqu")  // like the integer loads and stores
+OP(MOVDQA,        "movdqa",         scOp(OC_VALU),        9 << 4 | 1,      vxB(0x66, 1, 0x6F))
+OP(PSHUFD,        "pshufd",         scOp(OC_VALU),        9 << 4 | 5,      vxB(0x66, 1, 0x70), OF_INV)  // d, s / d, s, imm
+OP(MOVQ_XG,       "movq.xg",        scOp(OC_VALU),        9 << 4 | 1,      vxB(0x66, 1, 0x6E), OF_INV)  // xmm d from general s, aux = 1 for 64 bits
+OP(VZERO,         "vzero",          scOp(OC_VALU),        0,               0,                  OF_INV)
+OP(VONES,         "vones",          scOp(OC_VALU),        0,               0,                  OF_INV)  // d: pxor d, d and pcmpeqd d, d without reading d
+OP(PMULLD,        "vpmulld",        scOp(OC_VMUL),        9 << 4,          vxB(0x66, 2, 0x40))
+OP(VPBROADCAST,   "vpbroadcast",    scOp(OC_VALU),        0,               0,                  OF_INV)  // AVX2: d, a, b / d, s; imm = lane bytes, 16 for vbroadcastss, 17 sd
+OP(VZEROUPPER,    "vzeroupper")
+OP(EMMS,          "emms",           0,                    12 << 4,         0x0F77)
+OP(FEMMS,         "femms",          0,                    12 << 4,         0x0F0E)  // after vector code
+OP(PI2FD,         "pi2fd",          scOp(OC_VFP),         10 << 4 | 1,     0x0D)
+OP(PF2ID,         "pf2id",          scOp(OC_VFP),         10 << 4 | 1,     0x1D)
+OP(PFRCP,         "pfrcp",          scOp(OC_VFP),         10 << 4 | 1,     0x96)
+OP(PFRSQRT,       "pfrsqrt",        scOp(OC_VFP),         10 << 4 | 1,     0x97)  // 3DNow!: d, s (the estimates of s's low lane in both)
+OP(PSWAPD,        "pswapd",         scOp(OC_VFP),         10 << 4 | 1,     0xBB)  // 3dnowext: d, s
+OP(PFRCPIT1,      "pfrcpit1",       scOp(OC_VFP),         10 << 4,         0xA6)
+OP(PFRSQIT1,      "pfrsqit1",       scOp(OC_VFP),         10 << 4,         0xA7)
+OP(PFRCPIT2,      "pfrcpit2",       scOp(OC_VFP),         10 << 4,         0xB6)  // 3DNow!: d, d, s
+OP(VPROLI,        "vprol",          scOp(OC_VALU))  // AVX-512 rotate left: d, a, imm
+OP(PCMPEQB,       "pcmpeqb",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 1, 0x74))
+OP(PCMPEQW,       "pcmpeqw",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 1, 0x75))  // like PCMPEQD
+OP(PMOVMSKB,      "pmovmskb",       scOp(OC_VALU))  // general d from the byte sign bits of s
+OP(PANDN,         "pandn",          scOp(OC_VALU))  // d, d, s: ~d & s
+OP(VPTERNLOG,     "vpternlog",      scOp(OC_VALU))  // AVX-512: d, d, b, c; imm = truth table (d=0xF0, b=0xCC, c=0xAA)
+OP(BLENDVPS,      "blendvps",       0,                    0,               0,                  OF_IMP)  // SSE4.1 (d, d, s, <xmm0>) / VEX (d, a, b, m)
+OP(BLENDVPD,      "blendvpd",       0,                    0,               0,                  OF_IMP)
+OP(PBLENDVB,      "pblendvb",       0,                    0,               0,                  OF_IMP)
+OP(BSF,           "bsf",            scOp(OC_ALU, 0, 1),   4 << 4 | 2,      0x0FBC)  // d, s: index of the lowest set bit of 64 (s nonzero)
+OP(BSR,           "bsr",            scOp(OC_ALU, 0, 1),   4 << 4 | 2,      0x0FBD)  // d, s: index of the highest set bit (s nonzero), aux = 1 for 32 bits
+OP(VPBROADCASTG,  "vpbroadcast.g",  scOp(OC_VALU),        0,               0,                  OF_INV)  // AVX-512: d from general s
+OP(CMOVCC,        "cmov",           scOp(OC_ALU, 1, 0))  // d, d, s; imm = condition
+OP(BZHI,          "bzhi",           scOp(OC_ALU, 0, 1),   13 << 4 | 1,     (2 << 10) | 0xF5)  // d, s, n: s with the bits from n up cleared
+OP(KMOVK1,        "kmovq")  // k1 from general s
+OP(PSHUFB,        "pshufb",         scOp(OC_VALU),        9 << 4,          vxB(0x66, 2, 0x00))
+OP(PCMPEQQ,       "pcmpeqq",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 2, 0x29))  // SSSE3, SSE4.1: like PCMPEQD
+OP(PTEST,         "ptest",          scOp(OC_VALU, 0, 1),  9 << 4 | 1,      vxB(0x66, 2, 0x17))  // SSE4.1 a, b: ZF when a & b is zero
+// narrower integers in lanes, msize = the opcode byte: PMOVX d, base, disp
+// (SSE4.1 pmovzx and pmovsx), VPMOVT base, val, disp (AVX-512 truncating
+// vpmov); PACKSSDW, PACKSSWB, PCMPGTD d, d, s; SHUFPS d, d, s, imm;
+// VEXTRACTI128 d, s (the upper 128 bits, AVX2);
+// 128-bit blocks (AVX2, AVX-512 vbroadcasti32x4, vinserti32x4 and
+// vextracti32x4), the block at X_BLK: VBCASTI128 d, base, disp (every
+// block), VINSERTI128 d, a, base, disp, VEXTRACTM base, s, disp;
+// PSHUFBM d, a, mem (a global's control)
+// F16C: VCVTPH2PS d, s / d, base, disp (halves to singles, msize 1),
+// VCVTPS2PH d, s / base, val, disp (msize 1; rounded by MXCSR.RC);
+// VPINSRW d, z, base, disp / VPEXTRW base, s, disp (16-bit lane 0 mem ops)
+OP(PMOVX,         "pmovx")
+OP(PMOVXR,        "pmovxr",         scOp(OC_VALU))  // reg-to-reg vpmovzx*/vpmovsx*, msize = opcode byte
+OP(VPMOVT,        "vpmovt")
+OP(PACKSSDW,      "packssdw",       scOp(OC_VALU),        9 << 4,          vxB(0x66, 1, 0x6B))
+OP(PACKSSWB,      "packsswb",       scOp(OC_VALU),        9 << 4,          vxB(0x66, 1, 0x63))
+OP(PACKUSDW,      "packusdw",       scOp(OC_VALU),        9 << 4,          vxB(0x66, 2, 0x2B))
+OP(PACKUSWB,      "packuswb",       scOp(OC_VALU),        9 << 4,          vxB(0x66, 1, 0x67))
+OP(PCMPGTD,       "pcmpgtd",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 1, 0x66))
+OP(SHUFPS,        "shufps",         scOp(OC_VALU),        9 << 4 | 4,      vxB(0, 1, 0xC6))
+OP(VSHUFF32X4,    "vshuff32x4",     scOp(OC_VALU),        9 << 4 | 4,      vxB(0x66, 3, 0x23))
+OP(VSHUFI32X4,    "vshufi32x4",     scOp(OC_VALU),        9 << 4 | 4,      vxB(0x66, 3, 0x43))
+OP(VPERM2I128,    "vperm2i128",     scOp(OC_VALU))
+OP(VEXTRACTI128,  "vextracti128",   scOp(OC_VALU))
+OP(VEXTRACTI64X4, "vextracti64x4",  scOp(OC_VALU))
+OP(VBCASTI128,    "vbroadcasti128", scLd(OC_FLOAD, 5))
+OP(VINSERTI128,   "vinserti128")
+OP(VEXTRACTM,     "vextracti128.m", scSt(OC_STORE, 5))
+OP(PSHUFBM,       "pshufb.m",       0,                    9 << 4 | 8,      vxB(0x66, 2, 0x00))
+OP(VCVTPH2PS,     "vcvtph2ps")
+OP(VCVTPS2PH,     "vcvtps2ph")
+OP(CVTPS2PD,      "cvtps2pd")  // d from memory: its f32 elements as f64 lanes
+OP(CVTPD2PS,      "cvtpd2ps")  // d, s: the f64 lanes of s as f32 elements in the low half of d
+OP(VPINSRW,       "vpinsrw")
+OP(VPEXTRW,       "vpextrw",        scSt(OC_STORE, 2))
+OP(PEXTRW,        "pextrw",         scOp(OC_VALU),        9 << 4 | 5,      vxB(0x66, 1, 0xC5))  // general d from 16-bit lane imm of s
+OP(PCMPGTB,       "pcmpgtb",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 1, 0x64))
+OP(PCMPGTW,       "pcmpgtw",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 1, 0x65))
+OP(PCMPGTQ,       "pcmpgtq",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 2, 0x37))  // like PCMPGTD (PCMPGTQ: AVX2)
+OP(PMULUDQ,       "pmuludq",        scOp(OC_VMUL),        9 << 4,          vxB(0x66, 1, 0xF4))  // like PCMPGTD: the even dwords' 64-bit unsigned products
+OP(PMADDWD,       "pmaddwd",        scOp(OC_VMUL),        9 << 4 | 2,      vxB(0x66, 1, 0xF5))  // SSE2 66 0F F5: signed i16 pairs multiplied and added to i32 lanes
+OP(PMADDUBSW,     "pmaddubsw",      scOp(OC_VMUL),        9 << 4 | 2,      vxB(0x66, 2, 0x04))  // SSSE3/AVX2/AVX-512BW 66 0F 38 04: u8*i8 pairs summed into i16 lanes
+OP(VPDPBUSD,      "vpdpbusd",       scOp(OC_VMUL))  // AVX-512 VNNI: d, d, a, b accumulates groups of four u8*i8 products in dwords
+OP(VPERMT2W,      "vpermt2w",       scOp(OC_VALU))  // AVX-512BW: d, d, indices, b selects words from d and b
+OP(PHADDW,        "phaddw",         scOp(OC_VALU),        9 << 4,          vxB(0x66, 2, 0x01))  // SSSE3/AVX2 66 0F 38 01: horizontal i16 pair sums
+OP(VPERMQ,        "vpermq",         scOp(OC_VALU))  // AVX2 66 0F 3A W1 00 ib: permute 64-bit lanes across 256-bit vector
+OP(VPMOVWB,       "vpmovwb",        scOp(OC_VALU),        14 << 4,         vxB(0xF3, 2, 0x30))  // AVX-512BW F3 0F 38 30: truncate 32x i16 in zmm to 32x i8 in ymm
+OP(VPMOVDW,       "vpmovdw",        scOp(OC_VALU),        14 << 4,         vxB(0xF3, 2, 0x33))  // AVX-512F F3 0F 38 33: truncate 16x i32 in zmm to 16x i16 in ymm
+OP(VPMOVQD,       "vpmovqd",        scOp(OC_VALU),        14 << 4,         vxB(0xF3, 2, 0x35))  // AVX-512F F3 0F 38 35: truncate 8x i64 in zmm to 8x i32 in ymm
+OP(PSADBW,        "psadbw",         scOp(OC_VMUL),        9 << 4,          vxB(0x66, 1, 0xF6))  // SSE2/AVX2/AVX-512BW 66 0F F6: unsigned byte sum of abs diffs into u64 lanes
+// SSSE3/SSE4.1/AVX2/AVX-512 map 2 (0F 38): abs (unary) and min/max (binary, W1 for 64-bit)
+OP(PABSB,         "pabsb",          scOp(OC_VALU),        9 << 4 | 1,      vxB(0x66, 2, 0x1C))
+OP(PABSW,         "pabsw",          scOp(OC_VALU),        9 << 4 | 1,      vxB(0x66, 2, 0x1D))
+OP(PABSD,         "pabsd",          scOp(OC_VALU),        9 << 4 | 1,      vxB(0x66, 2, 0x1E))
+OP(PABSQ,         "pabsq",          scOp(OC_VALU),        9 << 4 | 1,      vxB(0x66, 2, 0x1F))
+OP(CVTTPS2DQ,     "cvttps2dq",      scOp(OC_FADD),        9 << 4 | 1,      vxB(0xF3, 1, 0x5B))
+OP(CVTDQ2PS,      "cvtdq2ps",       scOp(OC_FADD),        9 << 4 | 1,      vxB(0, 1, 0x5B))
+OP(SQRTPS,        "sqrtps",         scOp(OC_FDIV),        9 << 4 | 1,      vxB(0, 1, 0x51))
+OP(SQRTPD,        "sqrtpd",         scOp(OC_FDIV),        9 << 4 | 1,      vxB(0x66, 1, 0x51))
+OP(RSQRTPS,       "rsqrtps",        scOp(OC_FADD),        9 << 4 | 1,      vxB(0, 1, 0x52))
+OP(RCPPS,         "rcpps",          scOp(OC_FADD),        9 << 4 | 1,      vxB(0, 1, 0x53))
+OP(ROUNDPS,       "roundps",        scOp(OC_FADD),        9 << 4 | 5,      vxB(0x66, 3, 0x08))  // SSE4.1 roundps, roundpd d, s; imm = the rounding control byte
+OP(ROUNDPD,       "roundpd",        scOp(OC_FADD),        9 << 4 | 5,      vxB(0x66, 3, 0x09))
+OP(PMINSB,        "pminsb",         scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 2, 0x38))
+OP(PMINSD,        "pminsd",         scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 2, 0x39))
+OP(PMINUW,        "pminuw",         scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 2, 0x3A))
+OP(PMINUD,        "pminud",         scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 2, 0x3B))
+OP(PMAXSB,        "pmaxsb",         scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 2, 0x3C))
+OP(PMAXSD,        "pmaxsd",         scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 2, 0x3D))
+OP(PMAXUW,        "pmaxuw",         scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 2, 0x3E))
+OP(PMAXUD,        "pmaxud",         scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 2, 0x3F))
+OP(KCMPGT,        "kcmpgt")  // AVX-512 a, b/[mem]: k2 = lanes a > b; imm (or X_LANE if X_MEM) = log2 lane bytes
+OP(KCMPLT,        "kcmplt")  // AVX-512 a, b/[mem]: k2 = lanes a < b (vpcmp* imm8=1)
+OP(KCMPUGT,       "kcmpugt")  // AVX-512 a, b/[mem]: k2 = lanes a >u b (vpcmpu* imm8=6)
+OP(KCMPULT,       "kcmpult")  // AVX-512 a, b/[mem]: k2 = lanes a <u b (vpcmpu* imm8=1)
+// AVX-512 lane masks through k2; imm (or X_LANE if X_MEM) = log2 lane bytes
+OP(KCMPEQ,        "kcmpeq")  // a, b/[mem]: k2 = lanes equal (vpcmpeq*)
+OP(CMPPS,         "cmpps",          scOp(OC_VFP),         9 << 4 | 4,      vxB(0, 1, 0xC2))  // SSE/AVX: d, a, b, imm = cc (0 eq, 1 lt, 2 le)
+OP(CMPPD,         "cmppd",          scOp(OC_VFP),         9 << 4 | 4,      vxB(0x66, 1, 0xC2))
+OP(KCMPF,         "kcmpf")  // AVX-512 a, b: k2 = float lanes cmp (imm = cc, aux = X_W for f64)
+OP(VPMOVM2,       "vpmovm2")  // d = k2 lanes all ones (vpmovm2*)
+OP(VPMOVB2M,      "vpmovb2m")
+OP(VPTESTMB,      "vptestmb")  // a: k2 = byte sign bits / nonzero bytes
+OP(KORTESTQ,      "kortestq")  // k2: ZF when zero, CF when all ones; imm = log2 lane bytes
+OP(KMOVQG,        "kmovq.g")  // general d = k2
+OP(LEAB,          "leab",           scOp(OC_ALU))
+OP(JMPR,          "jmpr")  // d = address of block sym (RIP relative) / jmp to s
+OP(JMPT,          "jmpt")  // jmp to entry s of the table of absolute addresses at block sym
+// memory operands (ISel::memSource), the base and index after the
+// registers as in the loads; aux = 1 for 32 bits, the precision
+OP(ADDM,          "add.m",          0,                    5 << 4 | 4 | 2,  0x03)
+OP(SUBM,          "sub.m",          0,                    5 << 4 | 4 | 2,  0x2B)
+OP(ANDM,          "and.m",          0,                    5 << 4 | 4 | 2,  0x23)
+OP(ORM,           "or.m",           0,                    5 << 4 | 4 | 2,  0x0B)
+OP(XORM,          "xor.m",          0,                    5 << 4 | 4 | 2,  0x33)
+OP(IMULM,         "imul.m",         0,                    5 << 4 | 4 | 2,  0x0FAF)  // d, d, mem
+OP(FADDM,         "fadd.m",         0,                    8 << 4 | 1,      0x58)
+OP(FSUBM,         "fsub.m",         0,                    8 << 4 | 1,      0x5C)
+OP(FMULM,         "fmul.m",         0,                    8 << 4 | 1,      0x59)
+OP(FDIVM,         "fdiv.m",         0,                    8 << 4 | 1,      0x5E)
+OP(FMINM,         "fmin.m",         0,                    8 << 4 | 1,      0x5D)
+OP(FMAXM,         "fmax.m",         0,                    8 << 4 | 1,      0x5F)  // d, d, mem
+OP(CMOVCCM,       "cmovcc.m")  // d, d, mem; aux = (cc << 1) | (w32 ? 1 : 0)
+OP(CMPM,          "cmp.m",          0,                    5 << 4 | 4 | 2,  0x3B)
+OP(UCOMIM,        "ucomi.m",        0,                    8 << 4 | 6,      0x2E)  // a, mem: cmp a, [m] / ucomis a, [m]
+OP(FSQRTM,        "fsqrt.m",        0,                    8 << 4 | 4,      0x51)  // d, mem
+OP(CVTSI2FM,      "cvtsi2f.m",      0,                    8 << 4 | 8,      0x2A)  // d, mem; aux = p | (i32 ? 2 : 0)
+OP(VCVTUSI2FM,    "vcvtusi2f.m")
+OP(CVTF2FM,       "cvtf2f.m",       0,                    8 << 4 | 4,      0x5A)  // d, mem; aux = source precision
+OP(CVTTF2SIM,     "cvttf2si.m",     0,                    8 << 4 | 10,     0x2C)  // d, mem; aux = source precision
+// as the stores (mem, value; MF_DATA: value), msize bytes: cmp [m], b /
+// cmp [m], aux; read-modify-write (ISel::memUpdate) [m] op= b / aux
+OP(CMPMR,         "cmp.mr")
+OP(CMPMI,         "cmp.mi")
+OP(TESTMI,        "test.mi")
+OP(ADDMR,         "add.mr")
+OP(SUBMR,         "sub.mr")
+OP(ANDMR,         "and.mr")
+OP(ORMR,          "or.mr")
+OP(XORMR,         "xor.mr")
+OP(ADDMI,         "add.mi")
+OP(SUBMI,         "sub.mi")
+OP(ANDMI,         "and.mi")
+OP(ORMI,          "or.mi")
+OP(XORMI,         "xor.mi")
+OP(ADCI,          "adci",           scOp(OC_ALU, 1, 1),   7 << 4 | 2)
+OP(SBBI,          "sbbi",           scOp(OC_ALU, 1, 1),   7 << 4 | 3)  // d, d, imm plus or minus the carry flag
+OP(SBBR,          "sbbr",           scOp(OC_ALU, 1, 1),   1 << 4 | 4,      0x1B)  // d = -CF (sbb d, d), aux = 1 for 32 bits
+OP(TESTI,         "testi",          scOp(OC_ALU, 0, 1))  // a, imm: the flags of a & imm
+OP(SBB,           "sbb",            scOp(OC_ALU, 1, 1),   1 << 4,          0x1B)  // d, d, b: d - b - CF
+OP(ADC,           "adc",            scOp(OC_ALU, 1, 1),   1 << 4,          0x13)  // d, d, b: d + b + CF
+// the 386 bit instructions on registers, the bit number modulo the operand
+// width: BT a, n / BTI a, imm (CF = the bit), BTS, BTR, BTC d, d, n and
+// BTSI, BTRI, BTCI d, d, imm (set, clear, invert it); aux = 1 for 32 bits
+OP(BT,            "bt",             scOp(OC_ALU, 0, 1))
+OP(BTI,           "bti",            scOp(OC_ALU, 0, 1),   3 << 4 | 4,      0x0FBA)
+OP(BTS,           "bts",            scOp(OC_ALU, 0, 1),   1 << 4 | 1,      0x0FAB)
+OP(BTR,           "btr",            scOp(OC_ALU, 0, 1),   1 << 4 | 1,      0x0FB3)
+OP(BTC,           "btc",            scOp(OC_ALU, 0, 1),   1 << 4 | 1,      0x0FBB)
+OP(BTSI,          "btsi",           scOp(OC_ALU, 0, 1),   3 << 4 | 5,      0x0FBA)
+OP(BTRI,          "btri",           scOp(OC_ALU, 0, 1),   3 << 4 | 6,      0x0FBA)
+OP(BTCI,          "btci",           scOp(OC_ALU, 0, 1),   3 << 4 | 7,      0x0FBA)
+// BMI1, BMI2 (VEX.LZ: three operands, no two-address copy) and LZCNT; aux
+// = 1 for 32 bits: ANDN d, a, b (~a & b); BLSR, BLSMSK, BLSI d, s (s & (s -
+// 1), s ^ (s - 1), s & -s); SHLX, SHRX, SARX d, s, n; RORX d, s, imm; LZCNT
+// d, s (BZHI above)
+OP(ANDN,          "andn",           scOp(OC_ALU, 0, 1),   13 << 4,         (2 << 10) | 0xF2)
+OP(BLSR,          "blsr",           scOp(OC_ALU, 0, 1),   13 << 4 | 8 | 1, (2 << 10) | 0xF3)
+OP(BLSMSK,        "blsmsk",         scOp(OC_ALU, 0, 1),   13 << 4 | 8 | 2, (2 << 10) | 0xF3)
+OP(BLSI,          "blsi",           scOp(OC_ALU, 0, 1),   13 << 4 | 8 | 3, (2 << 10) | 0xF3)
+OP(SHLX,          "shlx",           scOp(OC_SHIFT),       13 << 4 | 1,     (2 << 10) | (1 << 8) | 0xF7)
+OP(SHRX,          "shrx",           scOp(OC_SHIFT),       13 << 4 | 1,     (2 << 10) | (3 << 8) | 0xF7)
+OP(SARX,          "sarx",           scOp(OC_SHIFT),       13 << 4 | 1,     (2 << 10) | (2 << 8) | 0xF7)
+OP(RORX,          "rorx",           scOp(OC_SHIFT),       13 << 4 | 2,     (3 << 10) | (3 << 8) | 0xF0)
+OP(LZCNT,         "lzcnt",          scOp(OC_ALU, 0, 1),   4 << 4 | 8 | 2,  0x0FBD)
+OP(TZCNT,         "tzcnt",          scOp(OC_ALU, 0, 1),   4 << 4 | 8 | 2,  0x0FBC)  // BMI1: d, s; aux = 1 for 32 bits
+OP(POPCNT,        "popcnt",         scOp(OC_ALU, 0, 1),   4 << 4 | 8 | 2,  0x0FB8)  // SSE4.2/POPCNT: d, s; aux = 1 for 32 bits
+OP(PCLMULQDQ,     "pclmulqdq",      scOp(OC_VMUL),        9 << 4 | 4,      vxB(0x66, 3, 0x44))  // PCLMULQDQ: d, d, s, imm8
+OP(CRC32,         "crc32",          scOp(OC_MUL))  // SSE4.2: d, d, s; aux = byte width (1, 2, 4, 8)
+OP(INC,           "inc",            scOp(OC_ALU, 0, 1))
+OP(DEC,           "dec",            scOp(OC_ALU, 0, 1))  // d, d: d + 1, d - 1 (CF kept), aux = 1 for 32 bits
+// base, disp; MF_DATA: disp: aux the ModRM reg field, 8 + it for 0F 0D
+// (3DNow! prefetch /0, prefetchw /1) instead of 0F 18 (SSE prefetcht0 /1)
+OP(PREFETCH,      "prefetch")
+OP(MOVBE_LD,      "movbe.ld")
+OP(MOVBE_ST,      "movbe.st")  // d, mem / mem, val (msize = 2, 4, 8); MF_DATA: val
+// string operations (DF == 0 by ABI): word form is qword on x86-64, dword on i386
+OP(REPMOVSB,      "rep movsb",      0,                    12 << 4,         0xF3A4,             OF_IMP)
+OP(REPMOVSW,      "rep movsw",      0,                    0,               0,                  OF_IMP)
+OP(REPSTOSB,      "rep stosb",      0,                    12 << 4,         0xF3AA,             OF_IMP)
+OP(REPSTOSW,      "rep stosw",      0,                    0,               0,                  OF_IMP)
+OP(ATOMIC_RMW,    "atomic.rmw",     0,                    0,               0,                  OF_IMP)  // fixed RDI=ptr, RCX=val -> RAX=old, clobbers RDX; aux=size(1|2|4|8), imm=subOp
+OP(ATOMIC_CAS,    "atomic.cas",     0,                    0,               0,                  OF_IMP)  // fixed RDI=ptr, RAX=exp, RCX=des -> RAX=old; aux=size(1|2|4|8)
+OP(MFENCE,        "mfence")  // lock orl $0, (%rsp)
+OP(P_MV,          "mov",            scOp(OC_ALU),         4 << 4 | 2,      0x8B)
+OP(P_LA,          "la",             scOp(OC_ALU),         0,               0,                  OF_INV)
+OP(P_TLS,         "tls",            scOp(OC_ALU))
+OP(P_J,           "jmp")
+OP(P_CALL,        "call",           0,                    0,               0,                  OF_IMP)
+OP(P_RET,         "ret",            0,                    12 << 4,         0xC3,               OF_IMP)
+OP(P_ENTRY,       "entry",          0,                    0,               0,                  OF_IMP)
+OP(P_FMV,         "fmov",           scOp(OC_VALU),        8 << 4 | 14,     0x28)
+OP(P_CALLR,       "callr",          0,                    0,               0,                  OF_IMP)
+OP(P_LAF,         "laf",            scOp(OC_ALU),         0,               0,                  OF_INV)  // call *s / d = address of function sym
+OP(P_TAIL,        "tail",           0,                    0,               0,                  OF_IMP)  // jmp to function sym: a sibling call (aux as P_CALL's)
+// i386 operations. x87 ones on virtual registers until the stackifier
+// (x87.cc): XLD d, mem as the loads and XST mem, s as the stores, aux the
+// memory type (XK_*), XK_POOL a constant; XOP d, a, b (aux XA_*); XOPM d,
+// a, mem: d = a op mem (aux XA_* | XA_REV for mem op a | XK_* << 4, the
+// address after the registers as in ADDM); XUN d, a
+// (aux XU_*); XCONST d (imm 0 fldz, 1 fld1); XCMP a, b: flags of a - b as
+// ucomis sets them (aux 1 fucomi), or the status word in ax (aux 0: fnstsw
+// ax, which writes eax; AHOP tests its condition codes, aux 0 test ah, 1
+// and ah, 2 cmp ah with imm, as GCC does without sahf);
+// XLDCW, XSTCW mem: the control word. The stackifier emits XSTK (aux: the
+// opcode bytes, the second plus st(imm); one byte below 0x100), XMEM (the
+// address as the stores' base; aux: opcode | /digit << 8) and FNSTSW.
+OP(XLD,           "xld")
+OP(XST,           "xst")
+OP(XOP,           "xop",            0,                    0,               0,                  OF_INV)
+OP(XUN,           "xun",            0,                    0,               0,                  OF_INV)
+OP(XCMP,          "xcmp",           0,                    0,               0,                  OF_IMP)
+OP(XCONST,        "xconst",         0,                    0,               0,                  OF_INV)
+OP(P_XMV,         "xmov")
+OP(XLDCW,         "fldcw")
+OP(XSTCW,         "fnstcw")
+OP(XSTK,          "x87")
+OP(XMEM,          "x87.m")
+OP(FNSTSW,        "fnstsw")
+OP(AHOP,          "ah")
+OP(XOPM,          "xop.m")
+OP(INT80,         "int80",          0,                    0,               0,                  OF_IMP)  // aux = argument count
+// position-independent code: d = the PC base, by a call of the thunk
+// __x86.get_pc_thunk.<d>, one per function (isel.cc placePcBase)
+OP(PCBASE,        "pcbase")
+OP(PUSH,          "push",           0,                    0,               0,                  OF_IMP)
+OP(POP,           "pop",            0,                    0,               0,                  OF_IMP)
+
+#undef OP
