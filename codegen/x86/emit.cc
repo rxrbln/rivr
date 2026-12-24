@@ -1158,162 +1158,69 @@ RIVR_NOINLINE u8 X86::flagsRW(const MInst& m) {
   return cache[m.op];
 }
 
-// remove test r, r when an earlier ALU instruction in the block already set
-// ZF/SF for r at the same width and no user needs OF/CF that arithmetic may
-// set, and a compare whose flags hold, from the only predecessor too: C's
-// a < b, else a > b, whose swapped operands swap the conditions
+// test r, r goes where an earlier ALU instruction in the block set ZF and SF
+// for r at the same width and no user needs the OF or CF arithmetic may set
 void X86::optCompare(MFunc& f, const Vec<u8>& in) {
-  Vec<u32> uses, defs;
-  bool clob;
-  u32 nb = f.blocks.n;
-  Vec<i32> pred;  // the only predecessor, -1 none, -2 several
-  pred.assign(nb, -1);
-  for (u32 b = 0; b < nb; b++)
-    for (u32 s : f.blocks[b].succs)
-      pred[s] = pred[s] == -1 || pred[s] == (i32)b ? (i32)b : -2;
-  // the compares holding at the ends of the blocks done
-  Vec<MInst> ends;
-  Vec<i32> endAt;
-  endAt.assign(nb, -1);
-  auto writesOf = [&](const MInst& m, const MInst& c) {
-    uses.clear();
-    defs.clear();
-    operands(m, uses, defs, clob);
-    bool w = clob;
-    for (u32 d : defs)
-      w |= d == c.r[0] || (c.nu == 2 && d == c.r[1]);
-    return w;
-  };
-  for (u32 b = 0; b < nb; b++) {
-    MBlock& mb = f.blocks[b];
-    u8 lo = 0;
-    for (u32 s : mb.succs)
-      lo |= in[s];
-    Vec<u8> drop;
-    drop.assign(mb.insts.n, 0);
-    bool any = false;
-    MInst cmp;  // whose flags hold, none: op 0
-    cmp.op = 0;
-    if (b && !mb.isEhPad && pred[b] >= 0 && endAt[(u32)pred[b]] >= 0)
-      cmp = ends[(u32)endAt[(u32)pred[b]]];
-    // the conditions of the users of the compare at k for swapped operands
-    auto swapUsers = [&](u32 k) {
-      for (u32 pass = 0; pass < 2; pass++) {
-        bool killed = false;
-        for (u32 j = k + 1; j < mb.insts.n && !killed; j++) {
-          MInst& u = mb.insts[j];
-          u8 a = u.flags & MF_DBG ? 0 : flagsRW(u);
-          if (a & 1) {
-            i32 cc = u.op == JCC || u.op == CMOVCC || u.op == CMOVCCM || u.op == SETCC ? swappedCc((u8)u.imm) : -1;
-            if (cc < 0)
-              return false;
-            if (pass)
-              u.imm = cc;
-          }
-          killed = a & 2;
-        }
-        if (!killed && lo)
-          return false;
+  struct Fold : CmpFold {
+    X86& T;
+    Fold(X86& t, const Vec<u8>& in) : T(t) {
+      liveIn = &in;
+      setsAlways = true;
+    }
+    static bool hasCc(const MInst& u) { return u.op == JCC || u.op == CMOVCC || u.op == CMOVCCM || u.op == SETCC; }
+    int flagsRW(const MInst& u) override { return T.flagsRW(u); }
+    bool swapUse(MInst& u, bool set) override {
+      i32 cc = hasCc(u) ? swappedCc((u8)u.imm) : -1;
+      if (set)
+        u.imm = cc;
+      return cc >= 0;
+    }
+    u8 condUse(const MInst& u) override {
+      if (!hasCc(u))
+        return CU_OTHER;
+      switch (u.imm) {
+      case CE:
+      case CNE:
+      case CS:
+      case CNS: return CU_EQNE;
+      case CL:
+      case CGE:
+      case CLE:
+      case CG: return CU_SIGNED;
+      default: return CU_OTHER;
       }
-      return true;
-    };
-    for (u32 k = 0; k < mb.insts.n; k++) {
+    }
+    bool isCmp(const MBlock& mb, u32 k, u32& a, u32& b) override {
       const MInst& m = mb.insts[k];
-      if (m.flags & MF_DBG)
-        continue;
-      bool plain = m.op == CMP || m.op == CMPI || (m.op == TEST && m.nu == 1);
-      if (plain && cmp.op == m.op && cmp.aux == m.aux && cmp.nu == m.nu &&
-          ((cmp.r[0] == m.r[0] && (m.op == CMP ? cmp.r[1] == m.r[1] : cmp.imm == m.imm)) ||
-           (m.op == CMP && cmp.r[0] == m.r[1] && cmp.r[1] == m.r[0] && swapUsers(k)))) {
-        drop[k] = 1;
-        any = true;
-        continue;
-      }
-      if (plain)
-        cmp = m;
-      else if (cmp.op && ((flagsRW(m) & 2) || writesOf(m, cmp)))
-        cmp.op = 0;
-      if (m.op != TEST || m.nu != 1)
-        continue;
-      u32 reg = m.r[0];
-      bool w32 = m32 || m.aux;
-      bool found = false, isLogic = false;
-      for (u32 j = k; j-- > 0;) {
-        const MInst& p = mb.insts[j];
-        if ((p.flags & MF_DBG) || drop[j])
-          continue;
-        bool logic = p.op == AND || p.op == OR || p.op == XOR || p.op == ANDI || p.op == ORI || p.op == XORI ||
-                     p.op == ANDM || p.op == ORM || p.op == XORM || p.op == ANDN || p.op == BLSR || p.op == BLSI;
-        bool shift = (p.op == SHLI || p.op == SHRI || p.op == SARI) && (p.imm & (w32 ? 31 : 63)) != 0;
-        bool arith = p.op == ADD || p.op == SUB || p.op == ADDI || p.op == SUBI || p.op == ADDM || p.op == SUBM ||
-                     p.op == NEG || p.op == INC || p.op == DEC || p.op == ADC || p.op == SBB || p.op == ADCI ||
-                     p.op == SBBI || shift;
-        if ((logic || arith) && p.nd == 1 && p.r[0] == reg && p.aux <= 1 && (m32 || (p.aux != 0) == w32)) {
-          found = true;
-          isLogic = logic;
-          break;
-        }
-        if (flagsRW(p) & 2)
-          break;
-        if (p.op == P_MV && p.r[0] == reg && (m32 || !p.aux || w32)) {
-          reg = p.r[1];
-          continue;
-        }
-        uses.clear();
-        defs.clear();
-        operands(p, uses, defs, clob);
-        bool mod = clob;
-        for (u32 d : defs)
-          mod |= d == reg;
-        if (mod)
-          break;
-      }
-      if (!found)
-        continue;
-      bool ok = true, killed = false;
-      for (u32 j = k + 1; j < mb.insts.n; j++) {
-        const MInst& u = mb.insts[j];
-        if ((u.flags & MF_DBG) || drop[j])
-          continue;
-        u8 a = flagsRW(u);
-        if (a & 1) {
-          if (u.op != JCC && u.op != CMOVCC && u.op != CMOVCCM && u.op != SETCC) {
-            ok = false;
-            break;
-          }
-          u8 cc = (u8)u.imm;
-          bool sfzf = cc == CE || cc == CNE || cc == CS || cc == CNS;
-          bool sgn = sfzf || cc == CL || cc == CGE || cc == CLE || cc == CG;
-          if (!(isLogic ? sgn : sfzf)) {
-            ok = false;
-            break;
-          }
-        }
-        if (a & 2) {
-          killed = true;
-          break;
-        }
-      }
-      if (ok && !killed && lo)
-        ok = false;
-      if (ok) {
-        drop[k] = 1;
-        any = true;
-        cmp.op = 0;
-      }
+      if (m.op != CMP && m.op != CMPI && (m.op != TEST || m.nu != 1))
+        return false;
+      a = m.r[0];
+      if (m.op == CMP)
+        b = m.r[1];
+      return true;
     }
-    if (cmp.op) {
-      endAt[b] = (i32)ends.n;
-      ends.push(cmp);
+    bool isBarrier(u16) override { return false; }
+    int tryFold(MBlock& mb, const Vec<u8>&, u32 j, u32 k, bool defsFlags) override {
+      const MInst &p = mb.insts[j], &m = mb.insts[k];
+      if (m.op != TEST)
+        return -1;
+      bool m32 = T.m32, w32 = m32 || m.aux;
+      bool logic = p.op == AND || p.op == OR || p.op == XOR || p.op == ANDI || p.op == ORI || p.op == XORI ||
+                   p.op == ANDM || p.op == ORM || p.op == XORM || p.op == ANDN || p.op == BLSR || p.op == BLSI;
+      bool shift = (p.op == SHLI || p.op == SHRI || p.op == SARI) && (p.imm & (w32 ? 31 : 63)) != 0;
+      bool arith = p.op == ADD || p.op == SUB || p.op == ADDI || p.op == SUBI || p.op == ADDM || p.op == SUBM ||
+                   p.op == NEG || p.op == INC || p.op == DEC || p.op == ADC || p.op == SBB || p.op == ADCI ||
+                   p.op == SBBI || shift;
+      if ((logic || arith) && p.nd == 1 && p.r[0] == r0 && p.aux <= 1 && (m32 || (p.aux != 0) == w32))
+        return (logic ? allSignedOrEq : allEqNe) ? 1 : -1;
+      if (defsFlags)
+        return -1;
+      if (p.op == P_MV && p.r[0] == r0 && (m32 || !p.aux || w32))
+        r0 = p.r[1];
+      return 0;
     }
-    if (any) {
-      u32 o = 0;
-      for (u32 k = 0; k < mb.insts.n; k++)
-        if (!drop[k])
-          mb.insts[o++] = mb.insts[k];
-      mb.insts.resize(o);
-    }
-  }
+  } cf(*this, in);
+  foldCmpZero(*this, f, RES0, cf);
 }
 
 // whether register r was last written in b before instruction k by an

@@ -145,15 +145,26 @@ inline bool hasSchedRes(const Vec<u32>& v, u32 r) {
   return false;
 }
 
-// Post-RA backward intra-block compare-to-zero folding driver (ARM, PPC,
-// SPARC). Before tryFold the driver scans the compare's flag users up to
-// the next writer: are all of them EQ/NE tests, all signed or equality ones.
+// Post-RA compare folding driver (ARM, PPC, SPARC, x86): a compare whose
+// flags an equal one before it still holds goes, others tryFold may fold into
+// an earlier ALU operation of the block. Before tryFold the driver scans the
+// compare's flag users up to the next writer: are all of them EQ/NE tests,
+// all signed or equality ones.
 enum CmpUse : u8 { CU_OTHER,
                    CU_EQNE,
                    CU_SIGNED };
 struct CmpFold {
   bool allEqNe = false, allSignedOrEq = false;
   bool scanUses = true;  // classify the flags' users (condUse) for allEqNe and allSignedOrEq
+  u32 r0 = 0, r1 = 0;    // the registers compared, tryFold may follow a copy of r0
+  // the blocks the flags are live into: compares hold for the only successor
+  // too; null: the flags live in one block
+  const Vec<u8>* liveIn = nullptr;
+  bool setsAlways = false;  // the ALU operations write the flags anyway
+  // u reads (1) and writes (2) the flags, -1: as its schedInfo says
+  virtual int flagsRW(const MInst& u) { return -1; }
+  // u's condition for a compare of swapped operands (set: changed), false: none
+  virtual bool swapUse(MInst& u, bool set) { return false; }
   // the condition flags user u tests
   virtual u8 condUse(const MInst& u) { return CU_OTHER; }
   // op ends the compare's flags (calls, system calls, returns)

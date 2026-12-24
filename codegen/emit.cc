@@ -1547,64 +1547,117 @@ u32 Target::regByName(std::string_view n) const {
 void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf) {
   Vec<u32> uses, defs;
   SchedInfo si;
-  for (MBlock& mb : f.blocks) {
+  auto flagsRW = [&](const MInst& u) {
+    int rw = cf.flagsRW(u);
+    if (rw >= 0)
+      return (u32)rw;
+    si = SchedInfo{};
+    t.schedInfo(u, si);
+    bool w = u.op == OP_ASM || cf.endsFlags(u.op) || hasSchedRes(si.defs, flagsRes);
+    return (u32)hasSchedRes(si.uses, flagsRes) | (u32)w << 1;
+  };
+  auto writes = [&](const MInst& p, u32 r0, u32 r1) {
+    uses.clear();
+    defs.clear();
+    bool hit = false;
+    t.operands(p, uses, defs, hit);
+    for (u32 d : defs)
+      hit |= d == r0 || d == r1;
+    return hit;
+  };
+  u32 nb = f.blocks.n;
+  Vec<i32> pred, endAt;  // the only predecessor, -1 none, -2 several; its compare in ends
+  Vec<MInst> ends;
+  if (cf.liveIn) {
+    pred.assign(nb, -1);
+    endAt.assign(nb, -1);
+    for (u32 b = 0; b < nb; b++)
+      for (u32 s : f.blocks[b].succs)
+        pred[s] = pred[s] == -1 || pred[s] == (i32)b ? (i32)b : -2;
+  }
+  for (u32 b = 0; b < nb; b++) {
+    MBlock& mb = f.blocks[b];
+    bool liveOut = false, any = false;
+    MInst held;  // the compare whose flags hold
+    bool holds = cf.liveIn && b && !mb.isEhPad && pred[b] >= 0 && endAt[(u32)pred[b]] >= 0;
+    if (holds)
+      held = ends[(u32)endAt[(u32)pred[b]]];
+    for (u32 s : mb.succs)
+      liveOut |= cf.liveIn && (*cf.liveIn)[s];
     Vec<u8> kill;
     kill.assign(mb.insts.n, 0);
-    bool any = false;
+    // the conditions of the users of the compare at k for swapped operands
+    auto swapUsers = [&](u32 k, bool set) {
+      for (u32 j = k + 1; j < mb.insts.n; j++) {
+        MInst& u = mb.insts[j];
+        u32 rw = u.flags & MF_DBG ? 0 : flagsRW(u);
+        if ((rw & 1) && !cf.swapUse(u, set))
+          return false;
+        if (rw & 2)
+          return true;
+      }
+      return !liveOut;
+    };
     for (u32 k = 0; k < mb.insts.n; k++) {
-      if (mb.insts[k].flags & MF_DBG)
+      const MInst& m = mb.insts[k];
+      if (m.flags & MF_DBG)
         continue;
-      u32 r0 = ~0u, r1 = ~0u;
-      if (!cf.isCmp(mb, k, r0, r1))
+      cf.r0 = cf.r1 = ~0u;
+      if (!cf.isCmp(mb, k, cf.r0, cf.r1)) {
+        holds = holds && !cf.isBarrier(m.op) && !(flagsRW(m) & 2) && !writes(m, held.r[0], held.nu == 2 ? held.r[1] : ~0u);
         continue;
+      }
+      if (holds && held.op == m.op && held.aux == m.aux && held.nu == m.nu && held.imm == m.imm && held.sym == m.sym) {
+        bool same = held.r[0] == m.r[0] && (m.nu < 2 || held.r[1] == m.r[1]);
+        if (!same && m.nu == 2 && held.r[0] == m.r[1] && held.r[1] == m.r[0] && swapUsers(k, false))
+          same = swapUsers(k, true);
+        if (same) {
+          kill[k] = 1;
+          any = true;
+          continue;
+        }
+      }
+      held = m;
+      holds = true;
       cf.allEqNe = cf.allSignedOrEq = true;
-      for (u32 j = k + 1; cf.scanUses && j < mb.insts.n; j++) {
+      bool ended = false;
+      for (u32 j = k + 1; cf.scanUses && !ended && j < mb.insts.n; j++) {
         const MInst& u = mb.insts[j];
         if (u.flags & MF_DBG)
           continue;
-        if (u.op == OP_ASM) {
-          cf.allEqNe = cf.allSignedOrEq = false;
-          break;
-        }
-        si = SchedInfo{};
-        t.schedInfo(u, si);
-        if (hasSchedRes(si.uses, flagsRes)) {
+        u32 rw = flagsRW(u);
+        if (rw & 1) {
           u8 c = cf.condUse(u);
           cf.allEqNe &= c == CU_EQNE;
           cf.allSignedOrEq &= c != CU_OTHER;
         }
-        if (hasSchedRes(si.defs, flagsRes) || cf.endsFlags(u.op))
-          break;
+        ended = rw & 2;
       }
+      if (liveOut && !ended)
+        cf.allEqNe = cf.allSignedOrEq = false;
       for (u32 j = k; j-- > 0;) {
         MInst& p = mb.insts[j];
         if (kill[j] || (p.flags & MF_DBG))
           continue;
         if (p.op == OP_ASM || cf.isBarrier(p.op))
           break;
-        si = SchedInfo{};
-        t.schedInfo(p, si);
-        if (hasSchedRes(si.uses, flagsRes))
+        u32 rw = flagsRW(p);
+        if ((rw & 1) && !cf.setsAlways)
           break;
-        int rc = cf.tryFold(mb, kill, j, k, hasSchedRes(si.defs, flagsRes));
+        int rc = cf.tryFold(mb, kill, j, k, rw & 2);
         if (rc > 0) {
           kill[k] = 1;
           any = true;
-          break;
+          holds = false;
         }
-        if (rc < 0)
-          break;
-        uses.clear();
-        defs.clear();
-        bool clob = false;
-        t.operands(p, uses, defs, clob);
-        bool hit = clob;
-        for (u32 d : defs)
-          if (d == r0 || d == r1)
-            hit = true;
-        if (hit)
+        if (rc || writes(p, cf.r0, cf.r1))
           break;
       }
+    }
+    // where a side jump goes, what follows it has not run
+    if (holds && cf.liveIn && sideJump(t, mb.insts) == mb.insts.n) {
+      endAt[b] = (i32)ends.n;
+      ends.push(held);
     }
     if (any) {
       u32 w = 0;
