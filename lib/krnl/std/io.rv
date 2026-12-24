@@ -100,11 +100,27 @@ pub fn i64 poll(*PollFd fds, isize nfds, i64 timeout_ms) {
     if (start < 0)
         return start;
     isize polls = 0;
+    bool refuted = false;
     while true {
-        i64 n = krnl_ring_call(KRNL_OP_POLL, 0, fds as usize as u64, nfds as u32, 0);
+        // The kernel waits for servers that report readiness; after a refuted report only look.
+        u32 wait = 0;
+        if !refuted && timeout_ms < 0 {
+            wait = 0xFFFFFFFF;
+        } else if !refuted && timeout_ms > 0 {
+            i64 now = poll_ms();
+            if (now < 0)
+                return now;
+            i64 left = timeout_ms - (now - start);
+            if (left <= 0)
+                return 0;
+            wait = left as u32;
+        }
+        i64 n = krnl_ring_call(KRNL_OP_POLL, 0, fds as usize as u64, nfds as u32, wait);
         if (n < 0)
             return n;
-        // Service descriptors are always readable to kPoll. Ask the socket
+        if (n == 0 && wait != 0)
+            return 0;
+        // Descriptors of servers without readiness reports are always readable to kPoll. Ask the socket
         // without consuming anything before reporting POLLIN.
         for (isize i = 0; i < nfds; i += 1) {
             i64 fd = fds[i].fd as i64;
@@ -116,6 +132,7 @@ pub fn i64 poll(*PollFd fds, isize nfds, i64 timeout_ms) {
             if (r < 0)
                 return r;
             if r == 0 {
+                refuted = true;
                 fds[i].revents &= ~POLLIN;
                 if (fds[i].revents == 0)
                     n -= 1;
