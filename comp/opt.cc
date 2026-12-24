@@ -7456,6 +7456,96 @@ bool Opt::narrowDivisions() {
   return any;
 }
 
+// A quotient and the remainder of the same two words (legalization's helper
+// calls), one dominating the other: one call of the helper that returns both,
+// the remainder through memory (libgcc's __udivmoddi4, __divmoddi4)
+bool Opt::pairDivisions() {
+  if (M.wordBits != 32 || (M.features & FT_MULDIV64))
+    return false;
+  static const char* const names[] = {"__udivdi3", "__umoddi3", "__divdi3", "__moddi3"};
+  ::Sym syms[countof(names)];
+  for (u32 k = 0; k < countof(names); k++)
+    syms[k] = strtab.intern(names[k]);
+  auto kind = [&](Inst* c) {
+    u32 k = countof(names);
+    if (!c->dead && c->op == Op::Call)
+      for (k = 0; k < countof(names) && M.funcs[(u32)c->imm]->name != syms[k];)
+        k++;
+    return k;
+  };
+  auto second = [&](Inst* c) {
+    for (Inst* u : c->users)
+      if (!u->dead && u->op == Op::CallRes)
+        return u;
+    return (Inst*)nullptr;
+  };
+  u32 slot = ~0u;
+  bool any = false;
+  Vec<Inst*> peers;
+  if (f->blocks.n > 1)
+    ensureDomKids();
+  for (Block* b : f->blocks)
+    for (u32 at = 0; at < b->insts.n; at++) {
+      Inst* i = b->insts[at];
+      u32 k = kind(i);
+      Inst* key = nullptr;
+      for (u32 j = 0; k < countof(names) && j < i->args.n && !key; j++)
+        key = isC(i->args[j]) ? nullptr : i->args[j];
+      if (!key)
+        continue;
+      peers.clear();
+      for (Inst* u : key->users) {
+        bool same = u != i && kind(u) == (k ^ 1) && u->args.n == i->args.n;
+        for (u32 j = 0; same && j < i->args.n; j++)
+          same = u->args[j] == i->args[j];
+        for (u32 j = 0; same && j < peers.n; j++)
+          same = peers[j] != u;
+        if (same && (u->bb == b ? indexOf(b, u) > at : dominates(b, u->bb)))
+          peers.push(u);
+      }
+      if (!peers.n)
+        continue;
+      if (slot == ~0u) {
+        slot = f->slots.n;
+        f->slots.push(Slot{8, 8});
+      }
+      Inst* sl = insertAt(b, at++, Op::Slot, IT_W, i->loc);
+      sl->imm = slot;
+      Inst* hi = second(i);
+      if (!hi) {
+        hi = insertAt(b, at + 1, Op::CallRes, IT_W, i->loc, i);
+        hi->imm = 1;
+      }
+      Inst* four = entryConst(f, i, 4, IT_W);
+      u32 p = indexOf(b, hi);
+      Inst* up = insertAt(b, p + 1, Op::Add, IT_W, i->loc, sl, four);
+      Inst* r0 = insertAt(b, p + 2, Op::Load, IT_W, i->loc, sl);
+      Inst* r1 = insertAt(b, p + 3, Op::Load, IT_W, i->loc, up);
+      r0->size = r1->size = 4;
+      Inst *rlo = M.bigEndian ? r1 : r0, *rhi = M.bigEndian ? r0 : r1;
+      // i returns the quotient: its remainder's users read the slot
+      if (k & 1) {
+        replaceAllUses(i, rlo);
+        replaceAllUses(hi, rhi);
+        setArg(hi, 0, i);
+        i->lowBits = i->zeroAbove = i->signBits = hi->lowBits = hi->zeroAbove = hi->signBits = 0;
+      }
+      for (Inst* u : peers) {
+        Inst* uh = second(u);
+        if (uh)
+          replace(uh, k & 1 ? hi : rhi);
+        replace(u, k & 1 ? i : rlo);
+      }
+      i->imm = helperFunc(M, k < 2 ? "__udivmoddi4" : "__divmoddi4");
+      addArg(i, sl);
+      i->aux = 1;
+      any = true;
+    }
+  if (any)
+    irEpoch++;
+  return any;
+}
+
 bool Opt::calls(Block* b) {
   if (b->called)
     return true;
@@ -8965,6 +9055,8 @@ void Opt::run() {
     PASS(narrow);
     follow(CLEAN);
   }
+  if (PASS(pairDivisions))
+    follow(CLEAN);
   if ((M.features & FT_PREFETCH) && !M.size && M.level >= 3 && PASS(prefetchLoops))
     follow(CLEAN);
   if (f->hasEh && pruneDeadEh(f)) {

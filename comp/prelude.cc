@@ -118,6 +118,19 @@ fn i64 __moddi3(i64 a, i64 b) {
     if (a < 0) r = 0 - r;
     return r as i64;
 }
+
+fn i64 __divmoddi4(i64 a, i64 b, *i64 rem) {
+    u64 ua = a as u64;
+    if (a < 0) ua = 0 - ua;
+    u64 ub = b as u64;
+    if (b < 0) ub = 0 - ub;
+    u64 r = 0;
+    u64 q = __udivmoddi4(ua, ub, &r);
+    if (a < 0) r = 0 - r;
+    *rem = r as i64;
+    if ((a < 0) != (b < 0)) q = 0 - q;
+    return q as i64;
+}
 )RIVR";
 
 // 64-bit atomics of 32-bit targets: the primitives under a lock (one for the

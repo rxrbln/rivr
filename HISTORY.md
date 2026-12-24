@@ -2220,6 +2220,16 @@ Working end to end on all targets:
   them before the one-word fast path: SHA-256, mul32 and vector there,
   whose tests mostly print, run 1.3% to 6.3% more instructions (the
   register allocator's and shrink wrapping's, not the select's).
+  A quotient and the remainder of the same 64-bit operands on 32-bit
+  targets, one dominating the other, are one call of `__udivmoddi4` or
+  `__divmoddi4` (libgcc's names; the remainder through a stack slot):
+  `pairDivisions` works on legalization's helper calls after the
+  optimizer made their operands the same values, the dominating call
+  becomes the one that returns both (it computed both before).
+  SQLite's digit loop (`longvalue % base`, `longvalue / base`) divides
+  once; its operands are the same values only after the optimizer, a
+  pairing inside legalization missed it: 1.4% fewer instructions for
+  SQLite on i386 (`tests/c/divmod64.c`).
   With a branch, `phi(sext(a), sext(b))` keeps an extension on each side
   that a select's narrowing removed (`tests/opt/cmp32.rv`: 2 `sext32`
   for 1; `narrowacc.rv`).

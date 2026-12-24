@@ -26,7 +26,7 @@
   X(combineAccesses) X(hoistInvariants) X(promoteLoops) X(vectorize)           \
   X(recognizeCrc32) X(splitTrips) X(unrollLoops) X(rotateLoops) X(hoistOuterVRed)      \
   X(unrollRuntime) X(strengthReduce) X(reassociateByRank) X(dfaThread) X(loadPRE) X(sinkLoopStores) \
-  X(replaceArrayRefs) X(composeSwitches) X(deadStores) X(narrowCompares) X(narrowDivisions)         \
+  X(replaceArrayRefs) X(composeSwitches) X(deadStores) X(narrowCompares) X(narrowDivisions) X(pairDivisions)        \
   X(prefetchLoops) X(slpVectorize) X(contract) X(reduceIVs) X(countedLoops) X(lftr) X(balanceSums)  \
   X(placeSteps) X(placeLate) X(collapsePhiBlocks)
 // clang-format on
@@ -615,6 +615,7 @@ struct Opt : OptEpochs {
   bool signedCompares();
   bool narrowCompares();
   bool narrowDivisions();
+  bool pairDivisions();
 
   // --- redundant loads ---
 
