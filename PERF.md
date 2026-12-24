@@ -2722,6 +2722,28 @@ same instructions, branches and branch misses, 2817M at 95dcaaf59 and 2539M
 now. PCRE2 moves between two values on that core (4.2G to 4.3G and 4.5G to
 4.6G) also with one binary.
 
+With the passes unified and the ones that do not pay removed (47534da55,
+2026-12-24: `comp/` and `codegen/` 9,050 lines shorter, the compiler's
+`.text` 4,837,975 to 4,754,647 bytes, sqlite3.c compiled with 11.0% fewer
+instructions), one run next to b73b57ef1's:
+
+| cycles against gcc | P-core, b73b57ef1 | 47534da55 | E-core, b73b57ef1 | 47534da55 | X1E, b73b57ef1 | 47534da55 | `.text` x86-64, b73b57ef1 | 47534da55 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| bzip2 `-9` | -0.9% | +0.1% | +1.1% | +0.2% | +2.8% | +2.1% | +1.5% | +1.0% |
+| Lua 5.5.1 | -3.8% | -3.3% | -12.8% | -14.2% | -5.0% | -2.8% | +2.9% | +2.7% |
+| PCRE2 10.50 | -0.2% | +1.1% | -9.1% | -8.0% | -2.6% | -4.6% | +8.5% | +7.7% |
+| SQLite 3.54.1 | +1.2% | -1.2% | -0.2% | +0.3% | +1.4% | -0.9% | +3.6% | +2.5% |
+| zstd 1.6.0 `-d` | -4.6% | -4.7% | -0.3% | +0.7% | -2.3% | -0.1% | +12.7% | +11.8% |
+| zstd 1.6.0 `-3` | -6.8% | -4.3% | -4.4% | -4.8% | -0.8% | -2.0% | +12.7% | +11.8% |
+
+All within the spread of the runs. The kernels of the same build (one run on
+each machine), X1E: CoreMark 57,794 / 57,306 / 57,789, LINPACK 100 12,564 /
+8,676 / 12,563, SciMark composite 5,765 / 4,796 / 5,765, Richards 29.8 ms,
+as before; Pentium: LINPACK 100 13,229 / 7,193 / 11,742, SciMark composite
+6,374 / 3,913 / 5,147 (the vec build 4.2% below b73b57ef1's, not examined),
+Richards 26.2 ms, CoreMark 49,465 / 44,219 / 50,504 (+5.6%, -5.5%, +6.8%:
+the list loops' placement, see below, not examined again).
+
 The kernels at b73b57ef1 (one run on each machine) are within the spread of
 432ca1a9e's below: on the X1E CoreMark 57,855 / 57,034 / 57,807, LINPACK 100
 12,548 / 8,701 / 12,558, SciMark composite 5,761 / 4,798 / 5,759, Richards
