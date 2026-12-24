@@ -26,6 +26,9 @@ pub fn i64 setsid() {
 
 pub fn i64 fork() return syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
 
+// A foreground child already shares the shell's terminal process group on Linux.
+pub fn i64 wait_foreground(i64 pid, *i32 status) return waitpid(pid, status, 0);
+
 pub fn i64 waitpid(i64 pid, *i32 status, i64 opts) return wait4(pid, status, opts, null);
 
 pub fn i64 wait4(i64 pid, *i32 status, i64 opts, *Rusage ru) {

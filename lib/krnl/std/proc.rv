@@ -137,6 +137,24 @@ pub fn i64 wait4(i64 pid, *i32 status, i64 options, *Rusage ru) {
     pid
 }
 
+// Route terminal signals to this child only during the foreground wait.
+fn i64 set_foreground(i64 pid) {
+    const u32 TTY_SET_FOREGROUND = 8;
+    i64 rc = KRNL_ERR_AGAIN;
+    while (rc == KRNL_ERR_AGAIN)
+        rc = krnl_ring_call_flags(KRNL_OP_TTY_CONTROL, KRNL_SQE_WAIT_REPLY,
+            stdin as u32, 0, 0, TTY_SET_FOREGROUND, pid as u64);
+    rc
+}
+
+pub fn i64 wait_foreground(i64 pid, *i32 status) {
+    bool assigned = set_foreground(pid) == 0;
+    i64 rc = waitpid(pid, status, 0);
+    if (assigned)
+        set_foreground(0);
+    rc
+}
+
 pub fn i64 waitpid(i64 pid, *i32 status, i64 options = 0) return wait4(pid, status, options, null);
 
 fn isize pappend(*u8 dst, isize pos, isize cap, *u8 src) {

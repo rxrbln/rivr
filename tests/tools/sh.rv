@@ -4770,7 +4770,7 @@ fn i64 bi_fg(*Shell sh, isize argc, **u8 argv) {
     sh.remove_job_idx(idx);
     i32 status = 0;
     while true {
-        i64 w = waitpid(pid, &status, 0);
+        i64 w = if (sh.interactive) wait_foreground(pid, &status) else waitpid(pid, &status, 0);
         if (w == -EINTR)
             continue;
         if (w < 0)
@@ -5364,7 +5364,7 @@ fn i64 exec_external(*Shell sh, **u8 argv, *Vec<*u8> env_k, *Vec<*u8> env_v) {
     free_envp(ep);
     i32 status = 0;
     while true {
-        i64 w = waitpid(pid, &status, 0);
+        i64 w = if (sh.interactive) wait_foreground(pid, &status) else waitpid(pid, &status, 0);
         if (w == -EINTR)
             continue;
         if (w < 0)
