@@ -343,6 +343,21 @@ Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
         a->cConst = b->cConst = anyC;
       }
     }
+    if (x != y && cxx) {
+      // [expr.cond]/6: classes by their conversions for the built-in operator
+      bool some = false, all = true;
+      for (Expr** o : {&a, &b})
+        if ((*o)->ty->kind == Type::Struct && !findMemberPtr((*o)->ty)) {
+          Conv cv = cxxBuiltinOperand(*o, false);
+          Expr* v = cv.conv ? cxxTryConvOp(*o, cv.from, false, l) : nullptr;
+          some |= v != nullptr;
+          all &= v != nullptr;
+          if (v)
+            *o = v;
+        }
+      if (some && all)
+        return select(c, a, b, l);
+    }
     if (x != y)
       cError(l, "the operands are %s and %s", tn(x), tn(y));
     t = x;
