@@ -32,28 +32,9 @@ bool constScale(const Inst* e, Inst*& inner, i64& fac, u32 maxSh, bool commMul, 
   return true;
 }
 
-RIVR_NOINLINE Inst* peelConst(Inst* x, i64& off) {
-  for (u32 d = 0; d < 8 && x->op == Op::Add; d++)
-    if (isConst(x->args[1])) {
-      i64 n;
-      if (__builtin_add_overflow(off, x->args[1]->imm, &n))
-        break;
-      off = n;
-      x = x->args[0];
-    } else if (isConst(x->args[0])) {
-      i64 n;
-      if (__builtin_add_overflow(off, x->args[0]->imm, &n))
-        break;
-      off = n;
-      x = x->args[1];
-    } else
-      break;
-  return x;
-}
-
 RIVR_NOINLINE ScaledAddr decomposeScaledAddr(Inst* a, bool allowUnscaled) {
   ScaledAddr r;
-  a = peelConst(a, r.off);
+  a = addrBase(a, r.off);
   if (a->op == Op::Add) {
     u32 s = a->args[0]->op == Op::Shl && a->args[1]->op != Op::Shl ? 1 : 0;
     Inst *b = a->args[s], *ix = a->args[1 - s];
@@ -63,8 +44,8 @@ RIVR_NOINLINE ScaledAddr decomposeScaledAddr(Inst* a, bool allowUnscaled) {
     for (u32 d = 0; d < 4 && ok; d++)
       if (ix->op == Op::Shl && isConst(ix->args[1]) && ix->args[1]->imm >= 0 && sh + ix->args[1]->imm <= 8) {
         sh += (u32)ix->args[1]->imm;
-        i64 c = 0;
-        ix = peelConst(ix->args[0], c);
+        i64 c;
+        ix = addrBase(ix->args[0], c);
         if (allowUnscaled && (c < -(1ll << 20) || c > (1ll << 20))) {
           ok = false;
           break;
@@ -78,8 +59,8 @@ RIVR_NOINLINE ScaledAddr decomposeScaledAddr(Inst* a, bool allowUnscaled) {
       } else
         break;
     if (ok && !sh && allowUnscaled) {
-      i64 c = 0;
-      ix = peelConst(ix, c);
+      i64 c;
+      ix = addrBase(ix, c);
       if (c < -(1ll << 20) || c > (1ll << 20) || __builtin_add_overflow(extra, c, &extra))
         ok = false;
     }
@@ -473,7 +454,9 @@ RIVR_NOINLINE u64 pow2Align(Inst* x, u32 depth) {
 
 RIVR_NOINLINE void modAddrInfo(Inst* p, Block* B, Inst*& root, i64& modOff, u64& align, u32 depth) {
   while (depth--) {
-    p = peelConst(p, modOff);
+    i64 off;
+    p = addrBase(p, off);
+    modOff = (i64)((u64)modOff + (u64)off);
     if (p->op == Op::Add) {
       u64 a0 = pow2Align(p->args[0]), a1 = pow2Align(p->args[1]);
       if (a1 >= 16) {

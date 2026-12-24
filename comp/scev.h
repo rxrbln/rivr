@@ -59,8 +59,6 @@ inline bool constOffsetsOverlap(const IRModule& M, i64 offA, u32 szA, i64 offB, 
 
 // peel a constant Mul/Shl scale factor from e into inner * fac
 bool constScale(const Inst* e, Inst*& inner, i64& fac, u32 maxSh, bool commMul, bool maskSh = false);
-// peel constant Add terms from x into off
-Inst* peelConst(Inst* x, i64& off);
 // decompose a into base + (idx << sh) + off
 ScaledAddr decomposeScaledAddr(Inst* a, bool allowUnscaled = false);
 
