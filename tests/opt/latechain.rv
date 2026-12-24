@@ -1,0 +1,18 @@
+// ir-target: x86-64
+// a printf of several conversions: the chains of compares in its parser are
+// joined only after its loops are peeled for the literal format, so the whole
+// parsing folds away: no load of the format's bytes
+// ir-not: loadu8
+fn five(i64 a, i64 b) {
+    printf("%d\n", a);
+    printf("%d %d %d %d %d\n", a, b, a + b, a - b, a ^ b);
+}
+
+fn mixed(i64 a, u64 b, *u8 s) {
+    printf("%d %d %d %u %d %5d %s\n", a, a + 1, a + 2, b, a + 3, a + 4, s);
+}
+
+fn main() {
+    five(1, 2);
+    mixed(3, 4, "text");
+}

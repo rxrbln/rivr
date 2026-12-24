@@ -879,6 +879,16 @@ Working end to end on all targets:
   which nothing else made (`.text` up to +0.1% without), and
   `promoteAllocas`, `deadSlots`, `dropSelfStores` and a second sweep of
   `joinTests`, which changed nothing.
+  Chains of compares with constants are joined after the vectorizer
+  (`mergeConditions` waits for `postVec`, as `joinTests` did): joined
+  ahead of the loop stage, a range test hid the single compares from the
+  peeling of constant driven loops, so the parser of a literal `printf`
+  with several conversions stayed in the code, and from the vectorizer's
+  lanes. Text of the test programs -3.4% on x86-64, -3.0% on ppc, -2.6%
+  on i386 (`ordabs` 6576 to 2736 bytes), 23 of 321 run more than 3% fewer
+  instructions (`winself` -28%, `ordabs` and `structlit` -14%, `bitpack`
+  -10%); the C programs execute the same, SQLite's shell has 0.6% more
+  text by further vector loops (`tests/opt/latechain.rv`).
   Kept, though they hardly change instruction counts: reassociation by rank
   (SHA-256 on the X1E 404 MB/s, 351 without), scalar replacement of array
   references (SciMark's SOR runs at half the speed without), code hoisting

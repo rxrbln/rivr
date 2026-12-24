@@ -4311,9 +4311,10 @@ RIVR_NOINLINE bool Opt::joinTests(Inst* i) {
 // the next, the last one to F: x reaches O for the union of the sets. The
 // set or its complement, whichever needs fewer, is tested one interval
 // per branch (c >= '0' && c <= '9' one, st == 3 || st == 0 || st == 1
-// two); the prefix of the chain that saves the most branches.
+// two); the prefix of the chain that saves the most branches. After the
+// vectorizer: peeling and lanes want the single compares.
 void Opt::mergeConditions() {
-  if (f->blocks.n <= 1)
+  if (f->blocks.n <= 1 || !postVec)
     return;
   u64 m = wmask();
   constexpr u32 DEPTH = 4;
@@ -4419,7 +4420,7 @@ void Opt::mergeConditions() {
         testsOf(sets[n - 1], ts);
         testsOf(neg, tn);
         u32 k = ts.n < tn.n ? ts.n : tn.n;
-        if (k > 2 && postVec && (masked(sets[n - 1]) || masked(neg)))
+        if (k > 2 && (masked(sets[n - 1]) || masked(neg)))
           k = 2;
         if (k < n + 1 && n + 1 - k > saved) {
           saved = n + 1 - k;
@@ -4440,7 +4441,7 @@ void Opt::mergeConditions() {
         if (ts.n == 1 && !ts[0].d && !tn[0].d)
           toO = !(tn[0].iv.len < ts[0].iv.len || (tn[0].iv.len == ts[0].iv.len && tn[0].iv.lo < ts[0].iv.lo));
       }
-      bool mask = postVec && ts.n > 2 && tn.n > 2 && (masked(sets[n - 1]) || masked(neg));
+      bool mask = ts.n > 2 && tn.n > 2 && (masked(sets[n - 1]) || masked(neg));
       if (mask)
         toO = masked(sets[n - 1]);
       Vec<Test>& tests = toO ? ts : tn;
