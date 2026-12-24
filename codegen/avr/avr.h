@@ -25,56 +25,8 @@ inline u32 hi(u32 p) { return 2 * p + 1; }
 // after it move up. Frame accesses take Y as base. Two-address operations
 // have r[0] = def and r[1] = use of the same vreg.
 enum Op : u16 {
-  ADD,
-  SUB,
-  AND,
-  OR,
-  EOR,  // d, d, s
-  ADDI,
-  ANDI,
-  ORI,
-  EORI,  // d, d, imm
-  NEG,
-  COM,
-  SEXT8,
-  ZEXT8,
-  SWAPB,  // d, d
-  LSLI,
-  LSRI,
-  ASRI,  // d, d, imm 1..15
-  LSL,
-  LSR,
-  ASR,    // d, d, count register (modulo 16)
-  MUL,    // d, a, b: the low word of the product
-  MULHU,  // d, d, b: the high word of the unsigned product d * b
-  CMP,
-  CMPI,   // a, b / a, imm: the flags of a - b
-  SETCC,  // d: 1 where condition aux holds, else 0
-  BCC,    // imm = condition, sym = block
-  LI,     // d, imm
-  LA,
-  LAF,     // d = global sym + imm / function sym
-  LASLOT,  // d = Y + imm (a slot's address, MF_FRAME)
-  LD8U,
-  LD8S,
-  LD16,  // d, memory
-  ST8,
-  ST16,  // memory, value
-  STZ8,
-  STZ16,  // memory: zero
-  JTAB,   // t, index: through the table at block sym, t a temporary
-  RDSP,   // d = SP
-  PUSH,
-  POP,  // imm = register
-  ENTER,
-  LEAVE,  // Y = SP - imm and SP = Y / Y += imm, SP = Y
-  P_MV,
-  P_J,
-  P_CALL,
-  P_CALLR,
-  P_TAIL,
-  P_RET,
-  P_ENTRY,
+#define OP(op, ...) op,
+#include "codegen/avr/ops.def"
   OP_COUNT
 };
 

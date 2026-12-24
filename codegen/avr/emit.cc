@@ -8,57 +8,17 @@
 namespace avr {
 
 static constexpr char names[] =
-    "add\0"
-    "sub\0"
-    "and\0"
-    "or\0"
-    "eor\0"
-    "addi\0"
-    "andi\0"
-    "ori\0"
-    "eori\0"
-    "neg\0"
-    "com\0"
-    "sext8\0"
-    "zext8\0"
-    "swapb\0"
-    "lsli\0"
-    "lsri\0"
-    "asri\0"
-    "lsl\0"
-    "lsr\0"
-    "asr\0"
-    "mul\0"
-    "mulhu\0"
-    "cmp\0"
-    "cmpi\0"
-    "setcc\0"
-    "bcc\0"
-    "li\0"
-    "la\0"
-    "laf\0"
-    "laslot\0"
-    "ld8u\0"
-    "ld8s\0"
-    "ld16\0"
-    "st8\0"
-    "st16\0"
-    "stz8\0"
-    "stz16\0"
-    "jtab\0"
-    "rdsp\0"
-    "push\0"
-    "pop\0"
-    "enter\0"
-    "leave\0"
-    "mov\0"
-    "j\0"
-    "call\0"
-    "callr\0"
-    "tail\0"
-    "ret\0"
-    "entry\0";
-static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+#define OP(op, name, ...) name "\0"
+#include "codegen/avr/ops.def"
+    ;
+
+enum EncFmt : u8 { EF_RR2 = 1,
+                   EF_CMP,
+                   EF_BIMM };
+static constexpr OpRow<u32> ops[OP_COUNT + 1] = {
+#define OP(op, name, ...) {0, __VA_ARGS__},
+#include "codegen/avr/ops.def"
+};
 
 // I/O addresses (in/out) and data addresses of the ATmega2560
 enum : u32 { IO_RAMPZ = 0x3b,
@@ -105,10 +65,8 @@ AVR::AVR() {
   ri.calleeSaved.set(1);
   ri.calleeSaved.set(Y);
   setScratch(RC_INT, X, P1, 3);
-  static_assert(OP_COUNT <= 512, "avrImpOps covers opcodes 0..511");
-  static constexpr ImpOpBits avrImpOps = {
-      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET};
-  impOpBits = avrImpOps.w;
+  static constexpr ImpOpBits imp = ops;
+  impOpBits = imp.w;
 }
 
 void AVR::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -371,23 +329,9 @@ struct AVREmitter : Emitter {
 
   void encode(const MInst& m, u8 reach, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
-    enum : u8 { EF_RR2 = 1,
-                EF_CMP,
-                EF_BIMM };
-    static constexpr EncTable<OP_COUNT> encTab = {
-        {ADD, 0x0C00u | 0x1C00u << 16, EF_RR2},
-        {SUB, 0x1800u | 0x0800u << 16, EF_RR2},
-        {AND, 0x2000u | 0x2000u << 16, EF_RR2},
-        {OR, 0x2800u | 0x2800u << 16, EF_RR2},
-        {EOR, 0x2400u | 0x2400u << 16, EF_RR2},
-        {CMP, 0x1400u | 0x0400u << 16, EF_CMP},
-        {ANDI, 0x2000u | 0x7000u << 16, EF_BIMM},
-        {ORI, 0x2800u | 0x6000u << 16, EF_BIMM},
-        {EORI, 0x2400u, EF_BIMM},
-    };
-    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
-      u32 v = encTab.base[m.op];
-      switch (encTab.fmt[m.op]) {
+    if (m.op < OP_COUNT && ops[m.op].fmt) {
+      u32 v = ops[m.op].base;
+      switch (ops[m.op].fmt) {
       case EF_RR2:
         rr(v & 0xffff, lo(d), lo(b));
         rr(v >> 16, hi(d), hi(b));

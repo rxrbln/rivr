@@ -1,0 +1,56 @@
+// rivr - the AVR opcodes: opcode, name, format, encoding, flags (OpRow)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+OP(ADD,     "add",   EF_RR2,  0x0C00u | 0x1C00u << 16)
+OP(SUB,     "sub",   EF_RR2,  0x1800u | 0x0800u << 16)
+OP(AND,     "and",   EF_RR2,  0x2000u | 0x2000u << 16)
+OP(OR,      "or",    EF_RR2,  0x2800u | 0x2800u << 16)
+OP(EOR,     "eor",   EF_RR2,  0x2400u | 0x2400u << 16)  // d, d, s
+OP(ADDI,    "addi")
+OP(ANDI,    "andi",  EF_BIMM, 0x2000u | 0x7000u << 16)
+OP(ORI,     "ori",   EF_BIMM, 0x2800u | 0x6000u << 16)
+OP(EORI,    "eori",  EF_BIMM, 0x2400u)  // d, d, imm
+OP(NEG,     "neg")
+OP(COM,     "com")
+OP(SEXT8,   "sext8")
+OP(ZEXT8,   "zext8")
+OP(SWAPB,   "swapb")  // d, d
+OP(LSLI,    "lsli")
+OP(LSRI,    "lsri")
+OP(ASRI,    "asri")  // d, d, imm 1..15
+OP(LSL,     "lsl")
+OP(LSR,     "lsr")
+OP(ASR,     "asr")  // d, d, count register (modulo 16)
+OP(MUL,     "mul")  // d, a, b: the low word of the product
+OP(MULHU,   "mulhu")  // d, d, b: the high word of the unsigned product d * b
+OP(CMP,     "cmp",   EF_CMP,  0x1400u | 0x0400u << 16)
+OP(CMPI,    "cmpi")  // a, b / a, imm: the flags of a - b
+OP(SETCC,   "setcc")  // d: 1 where condition aux holds, else 0
+OP(BCC,     "bcc")  // imm = condition, sym = block
+OP(LI,      "li")  // d, imm
+OP(LA,      "la")
+OP(LAF,     "laf")  // d = global sym + imm / function sym
+OP(LASLOT,  "laslot")  // d = Y + imm (a slot's address, MF_FRAME)
+OP(LD8U,    "ld8u")
+OP(LD8S,    "ld8s")
+OP(LD16,    "ld16")  // d, memory
+OP(ST8,     "st8")
+OP(ST16,    "st16")  // memory, value
+OP(STZ8,    "stz8")
+OP(STZ16,   "stz16")  // memory: zero
+OP(JTAB,    "jtab")  // t, index: through the table at block sym, t a temporary
+OP(RDSP,    "rdsp")  // d = SP
+OP(PUSH,    "push")
+OP(POP,     "pop")  // imm = register
+OP(ENTER,   "enter")
+OP(LEAVE,   "leave")  // Y = SP - imm and SP = Y / Y += imm, SP = Y
+OP(P_MV,    "mov")
+OP(P_J,     "j")
+OP(P_CALL,  "call",  0,       0, OF_IMP)
+OP(P_CALLR, "callr", 0,       0, OF_IMP)
+OP(P_TAIL,  "tail",  0,       0, OF_IMP)
+OP(P_RET,   "ret",   0,       0, OF_IMP)
+OP(P_ENTRY, "entry", 0,       0, OF_IMP)
+
+#undef OP
