@@ -33,6 +33,7 @@ pub const i64 NR_UNAME = 5061;
 pub const i64 NR_FCNTL = 5070;
 pub const i64 NR_TRUNCATE = 5074;
 pub const i64 NR_FTRUNCATE = 5075;
+pub const i64 NR_FSYNC = 5072;
 pub const i64 NR_GETCWD = 5077;
 pub const i64 NR_CHDIR = 5078;
 pub const i64 NR_UMASK = 5093;

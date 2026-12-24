@@ -21,6 +21,7 @@ pub const i64 NR_PIVOT_ROOT = 41;
 pub const i64 NR_STATFS = 43;
 pub const i64 NR_TRUNCATE = 45;
 pub const i64 NR_FTRUNCATE = 46;
+pub const i64 NR_FSYNC = 82;
 pub const i64 NR_CHDIR = 49;
 pub const i64 NR_CHROOT = 51;
 pub const i64 NR_FCHMODAT = 53;

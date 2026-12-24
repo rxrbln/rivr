@@ -36,6 +36,7 @@ pub const i64 NR_MMAP = 197;
 pub const i64 NR_LSEEK = 199;
 pub const i64 NR_TRUNCATE = 200;
 pub const i64 NR_FTRUNCATE = 201;
+pub const i64 NR_FSYNC = 95;
 pub const i64 NR_OPENAT = 463;
 pub const i64 NR_RENAMEAT2 = 465;
 pub const i64 NR_FCHMODAT = 467;

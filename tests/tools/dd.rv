@@ -7,6 +7,7 @@
 import std;
 import std.string;
 import std.errno;
+import std.fs;
 import std.time;
 
 enum Status { Default, None, Noxfer, Progress }
@@ -67,7 +68,7 @@ fn bool write_out(i64 fd, *u8 p, isize n, *u8 name) {
 fn isize main(isize argc, **u8 argv) {
     *u8 in_path = null, out_path = null;
     u64 ibs = 512, obs = 512, count = 0, skip = 0, seek = 0;
-    bool has_bs = false, has_count = false, notrunc = false, sync_pad = false;
+    bool has_bs = false, has_count = false, notrunc = false, sync_pad = false, fsync_out = false;
     Status status = Status.Default;
 
     for (isize i = 1; i < argc; i += 1) {
@@ -124,6 +125,8 @@ fn isize main(isize argc, **u8 argv) {
                     notrunc = true;
                 case "sync":
                     sync_pad = true;
+                case "fsync", "fdatasync":
+                    fsync_out = true;
                 default:
                     fprintf(stderr, "dd: invalid conversion: '%.*s'\n", item.n, item.p);
                     return 1;
@@ -289,6 +292,19 @@ fn isize main(isize argc, **u8 argv) {
         } else {
             out_part += 1;
             total += olen as u64;
+        }
+    }
+
+    // A block device takes the data into its cache: only the flush tells whether it reached the medium.
+    if ok && !fsync_out && out_path != null {
+        Stat st;
+        fsync_out = stat(out_path, &st) == 0 && st.is_block();
+    }
+    if ok && fsync_out {
+        i64 r = fsync(out_fd);
+        if r < 0 {
+            fprintf(stderr, "dd: fsync failed for '%s': %s\n", out_name, strerror(r));
+            ok = false;
         }
     }
 

@@ -43,3 +43,13 @@ AAAA0123AA
 3+0 records in
 3+0 records out
 12 bytes copied
+== conv=fsync
+-- exit 0
+0123456789ab
+3+0 records in
+3+0 records out
+== conv=fdatasync to a pipe
+0123456789abdd: fsync failed for 'standard output': Invalid argument
+3+0 records in
+3+0 records out
+

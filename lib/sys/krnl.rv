@@ -54,6 +54,7 @@ pub const u32 KRNL_FILE_READLINK = 2;
 pub const u32 KRNL_FILE_SET_TIMES = 3;
 pub const u32 KRNL_FILE_CHMOD = 4;
 pub const u32 KRNL_FILE_CHOWN = 5;
+pub const u32 KRNL_FILE_SYNC = 6;
 pub const u32 KRNL_FILE_SYMLINK = 9;
 
 pub struct KrnlFileAttributes {
@@ -356,6 +357,18 @@ pub fn i64 krnl_ftruncate(i64 fd, i64 len) {
         return -22;
     if (r == -6)
         return -38;
+    r
+}
+
+// File control kSync on an open file
+pub fn i64 krnl_fsync(i64 fd) {
+    if (fd < 0 || fd >= KRNL_FDS)
+        return KRNL_ERR_BADFD;
+    if (!krnl_ensure_shm())
+        return KRNL_ERR_INVAL;
+    i64 r = KRNL_ERR_AGAIN;
+    while (r == KRNL_ERR_AGAIN)
+        r = krnl_ring_call(KRNL_OP_FILE_CONTROL, fd as u32, 0, 0, KRNL_FILE_SYNC, 0, g_krnl_shm_id as u64);
     r
 }
 

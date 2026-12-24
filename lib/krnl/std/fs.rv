@@ -263,6 +263,15 @@ pub fn i64 truncate_file(*u8 path, i64 len) {
 }
 
 pub fn i64 ftruncate(i64 fd, i64 len) return krnl_ftruncate(fd, len);
+
+// stores what the server still holds of the file; an error of an earlier write-back is reported here
+pub fn i64 fsync(i64 fd) {
+    i64 r = krnl_fsync(fd);
+    if (r != KRNL_ERR_NOTIMPL)
+        return if (r >= 0) 0 else if (r == KRNL_ERR_BADFD) -9 else -5;
+    sync(); // a file system with a volume-wide sync only
+    0
+}
 pub fn i64 mknod(*u8 path, u32 mode, u64 dev) return -38;
 
 // Both services report used/total pairs of unsigned 32-bit counters.

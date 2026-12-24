@@ -62,4 +62,14 @@ echo "-- exit $?"
 cat $d/o5; echo
 sed 's/copied, .*$/copied/' $d/err
 
+printf '== conv=fsync\n'
+$PROG if=$d/in of=$d/o6 bs=4 count=3 conv=fsync status=noxfer 2> $d/err
+echo "-- exit $?"
+cat $d/o6; echo
+cat $d/err
+
+printf '== conv=fdatasync to a pipe\n'
+$PROG if=$d/in bs=4 count=3 conv=fdatasync status=noxfer 2> $d/err | cat
+cat $d/err; echo
+
 rm -rf $d

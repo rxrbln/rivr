@@ -79,6 +79,7 @@ pub const i64 NR_RENAMEAT2 = 16;
 pub const i64 NR_CHDIR = 17;
 pub const i64 NR_GETCWD = 18;
 pub const i64 NR_FTRUNCATE = 19;
+pub const i64 NR_FSYNC = 143;
 pub const i64 NR_STATX = 20;
 pub const i64 NR_GETDENTS64 = 21;
 pub const i64 NR_PIPE2 = 22;
@@ -1047,7 +1048,7 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     // no negative descriptors: those are the pseudo handles of the process
     // and the thread
     if (a < 0 && (nr == NR_WRITE as isize || nr == NR_READ as isize || nr == NR_CLOSE as isize ||
-            nr == NR_LSEEK as isize || nr == NR_FTRUNCATE as isize ||
+            nr == NR_LSEEK as isize || nr == NR_FTRUNCATE as isize || nr == NR_FSYNC as isize ||
             nr == NR_GETDENTS64 as isize || nr == NR_DUP3 as isize || nr == NR_FCNTL as isize))
         return -EBADF;
     if (socket(a) && (nr == NR_WRITE as isize || nr == NR_READ as isize ||
@@ -1160,6 +1161,8 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
         i64 end = b as i64;
         return done(syscall("kernel32.dll!SetFileInformationByHandle", handle(a), 6, &end, 8));
     }
+    if (nr == NR_FSYNC as isize)
+        return done(syscall("kernel32.dll!FlushFileBuffers", handle(a)));
     -(ENOSYS as isize)
 }
 
