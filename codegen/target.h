@@ -350,6 +350,7 @@ Target* targetX86_64MacOS();
 Target* targetX86_64Krnl();
 Target* targetX86_64Windows();
 Target* targetI386Windows();
+Target* targetI386Dos();
 Target* targetI386();
 Target* targetI386Krnl();
 Target* targetPPC64();

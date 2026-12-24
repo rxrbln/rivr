@@ -247,17 +247,26 @@ u32 X86::vecPoolEntry(IRModule& M, const u8* d, u32 size) {
 void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   bool mainRet = mainTy != IT_VOID;
   StartCode c{o};
-  if (pe) {
+  if (pe || dos) {
     // the loader calls the entry with esp only word aligned and the x87
     // rounding to 53 bits, here to its 64 as elsewhere; argc and argv from
     // the runtime (Target::argsFn), the result to ExitProcess
     c.put({0x83, 0xE4, 0xF0, 0xDB, 0xE3});  // and esp, -16; fninit
     if (args) {
       c.call(peArgsFn(o));
+      if (dos)
+        c.put({0x89, 0xC4});                        // mov esp, eax: the stack below them
       c.put({0x8D, 0x50, 0x04, 0x52, 0x52, 0x52});  // lea edx, [eax+4]; push edx, 3 times
       c.put({0xFF, 0x30});                          // push dword [eax]
     }
     c.call(mainIdx);
+    if (dos) {
+      if (!mainRet)
+        c.put({0x31, 0xC0});            // xor eax, eax
+      c.put({0xB4, 0x4C, 0xCD, 0x21});  // mov ah, 0x4c; int 0x21
+      o.startSize = o.text.n - o.startOff;
+      return;
+    }
     if (mainRet)
       c.put({0x50});  // push eax
     else
@@ -339,3 +348,4 @@ void X86::finishText(Obj& o) {
 Target* targetI386() { return new x86::X86(true, false, false); }
 Target* targetI386Krnl() { return new x86::X86(true, false, true); }
 Target* targetI386Windows() { return new x86::X86(true, false, false, true); }
+Target* targetI386Dos() { return new x86::X86(true, false, false, false, false, true); }

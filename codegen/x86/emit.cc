@@ -47,7 +47,7 @@ static const char regNames[] =
     "r8\0r9\0r10\0r11\0r12\0r13\0r14\0r15\0";
 static const char regNames32[] = "eax\0ecx\0edx\0ebx\0esp\0ebp\0esi\0edi\0";
 
-X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
+X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   stackOps = true;
   realign = i386 || !windows;  // finalize: slots above 16 bytes through RBP
   prefetchAhead = 256;
@@ -58,11 +58,13 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   trap = 0x0b0f;  // ud2
   trapBytes = 2;
   pe = windows;
-  if (windows) {
+  this->dos = dos;
+  if (windows || dos) {
     syscallFn = "__rv_syscall";
     argsFn = "__rv_args";
-    cc = CC_MS_X64;
   }
+  if (windows)
+    cc = CC_MS_X64;
   raOnStack = true;
   frameEdges = saveApart = !windows;
   ri.tailCall = P_TAIL;
@@ -83,6 +85,10 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
     if (windows) {
       name = "i386-windows";
       baseAddr = 0x400000;
+    }
+    if (dos) {
+      name = "i386-dos";
+      baseAddr = 0x100000;  // the loader's (codegen/dos.cc)
     }
     return;
   }

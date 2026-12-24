@@ -38,6 +38,9 @@ target_runner() {
 	x86-64-windows|i386-windows)
 		case " $NORUN " in *" $1 "*) echo -; return ;; esac
 		case $(uname -s) in MINGW*|MSYS*|CYGWIN*) echo "" ;; *) echo "${WINE:-wine}" ;; esac; return ;;
+	i386-dos)
+		case " $NORUN " in *" $1 "*) echo -; return ;; esac
+		echo tests/dosrun.sh; return ;;
 	bfin) echo "build/bfinrun -t 300"; return ;;
 	bpf|bpfel|bpfeb) echo "build/bpfrun -t 300"; return ;;
 	esac

@@ -1471,6 +1471,7 @@ static const auto& targetRegistry() {
       {"i386", "x86", targetI386},
       {"i386-krnl", "x86", targetI386Krnl},
       {"i386-windows", "x86", targetI386Windows},
+      {"i386-dos", "x86", targetI386Dos},
 #else
       {"x86-64", "x86", nullptr},
       {"x32", "x86", nullptr},
@@ -1480,6 +1481,7 @@ static const auto& targetRegistry() {
       {"i386", "x86", nullptr},
       {"i386-krnl", "x86", nullptr},
       {"i386-windows", "x86", nullptr},
+      {"i386-dos", "x86", nullptr},
 #endif
 #ifdef RIVR_BACKEND_PPC
       {"ppc64", "ppc", targetPPC64},

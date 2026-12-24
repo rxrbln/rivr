@@ -2,7 +2,7 @@
 // std.regex, and std.crypto.x509
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// not-on: avr i860 bfin
+// not-on: avr i860 bfin i386-dos
 
 import std.crypto;
 import std.crypto.chacha;

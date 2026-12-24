@@ -1,0 +1,972 @@
+// rivr - DOS on i386 under a DPMI 0.9 host: the library's system calls as
+// functions over int 21h (Microsoft MS-DOS Programmer's Reference) and
+// int 31h (DPMI Specification 0.9). Long file names where the system has
+// them (int 21h, ax=71xxh), numbers and structures as Linux has them
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import generic;
+
+// what the loader left below the image (codegen/dos.cc)
+struct Info {
+    u32 base;     // of the segments: an address plus this is a linear one
+    *u8 buf;      // the transfer buffer below 1 MiB
+    u32 buf_seg;  // its real mode segment
+    *u8 psp, env;
+}
+
+const usize INFO = 0xfffe0;
+const isize BUF = 0x8000, BUF2 = 0x1000, PATH_MAX = 512;
+const isize PAGE = 4096;
+const isize DIRS = 65536;  // the first directory's descriptor
+const isize STUB = 1024;   // the loader's bytes before the ELF image
+const *u8 SELF = "/proc/self/exe";
+
+const isize ENOENT = 2;
+const isize EIO = 5;
+const isize EBADF = 9;
+const isize ENOMEM = 12;
+const isize EACCES = 13;
+const isize EEXIST = 17;
+const isize EXDEV = 18;
+const isize ENOTDIR = 20;
+const isize EISDIR = 21;
+const isize EINVAL = 22;
+const isize EMFILE = 24;
+const isize ENOTTY = 25;
+const isize ENAMETOOLONG = 36;
+const isize ENOSYS = 38;
+
+// the registers of an int 31h; fail: its carry
+struct Regs {
+    u32 bx, cx, dx, si, di, ax;
+    u8 fail;
+}
+
+// DPMI's real mode call structure
+struct Real {
+    u32 di, si, bp, zero, bx, dx, cx, ax;
+    u16 flags, es, ds, fs, gs, ip, cs, sp, ss;
+}
+
+fn bool dpmi(*Regs r) {
+    // pusha; push eax; ebx, ecx, edx, esi, edi, eax from [eax]; int 0x31;
+    // xchg eax, [esp]; back to [eax], pop [eax+20]; setc [eax+24]; popa
+    asm volatile(0x60, 0x50, 0x8b, 0x18, 0x8b, 0x48, 0x04, 0x8b, 0x50, 0x08, 0x8b, 0x70, 0x0c, 0x8b,
+        0x78, 0x10, 0x8b, 0x40, 0x14, 0xcd, 0x31, 0x87, 0x04, 0x24, 0x89, 0x18, 0x89, 0x48, 0x04,
+        0x89, 0x50, 0x08, 0x89, 0x70, 0x0c, 0x89, 0x78, 0x10, 0x8f, 0x40, 0x14, 0x0f, 0x92, 0x40,
+        0x18, 0x61 : : "eax"(r) : "cc", "memory");
+    r.fail == 0
+}
+
+fn *Info info() return INFO as *Info;
+
+// real mode's interrupt n; false: carry set
+fn bool interrupt(u32 n, *Real r) {
+    // carry set before: a function the system lacks leaves it so
+    r.flags = 1;
+    r.sp = 0;
+    r.ss = 0;
+    Regs d = { .bx = n, .di = r as usize as u32, .ax = 0x300 };
+    dpmi(&d) && (r.flags & 1) == 0
+}
+
+fn isize errno(u32 e) {
+    switch e & 0xffff {
+    case 2, 3, 15, 18:
+        return -ENOENT;
+    case 4:
+        return -EMFILE;
+    case 5, 19, 32:
+        return -EACCES;
+    case 6:
+        return -EBADF;
+    case 8:
+        return -ENOMEM;
+    case 17:
+        return -EXDEV;
+    case 80:
+        return -EEXIST;
+    }
+    -EIO
+}
+
+// int 21h, its data segments the transfer buffer's: ax or -errno
+fn isize dos(*Real r) {
+    r.ds = info().buf_seg as u16;
+    r.es = r.ds;
+    if (!interrupt(0x21, r))
+        return errno(r.ax);
+    (r.ax & 0xffff) as isize
+}
+
+// a function on the path in the buffer: with long names (ax=71xxh), else its old one
+fn isize named(*Real r, u32 lfn, u32 old) {
+    Real s = *r;
+    r.ax = 0x7100 | lfn;
+    r.ds = info().buf_seg as u16;
+    r.es = r.ds;
+    if (interrupt(0x21, r))
+        return (r.ax & 0xffff) as isize;
+    // "no such function"
+    if ((r.ax & 0xffff) != 0x7100)
+        return errno(r.ax);
+    *r = s;
+    r.ax = old;
+    dos(r)
+}
+
+fn copy(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = s[i];
+}
+
+fn bool same(*u8 a, *u8 b) {
+    isize i = 0;
+    while (a[i] != 0 && a[i] == b[i])
+        i += 1;
+    a[i] == b[i]
+}
+
+// the program's path: after the environment's empty string and a count
+fn *u8 program() {
+    *u8 env = info().env;
+    isize at = 0;
+    while env[at] != 0 {
+        while (env[at] != 0)
+            at += 1;
+        at += 1;
+    }
+    // an empty environment has two zeros too
+    &env[if (at == 0) 4 else at + 3]
+}
+
+// a path into the buffer at at, without slashes at its end; the devices by DOS' names
+fn bool path(isize p, isize at) {
+    *u8 s = p as usize as *u8, d = &info().buf[at];
+    if (same(s, "/dev/null"))
+        s = "NUL";
+    else if (same(s, "/dev/tty") || same(s, "/dev/console"))
+        s = "CON";
+    else if (same(s, SELF))
+        s = program();
+    isize n = 0;
+    while s[n] != 0 {
+        if (n == PATH_MAX - 1)
+            return false;
+        d[n] = if (s[n] == '/') '\\' else s[n];
+        n += 1;
+    }
+    while (n > 1 && d[n - 1] == '\\' && d[n - 2] != ':')
+        n -= 1;
+    d[n] = 0;
+    n != 0
+}
+
+fn bool root(*u8 d) return same(d, "\\") || (d[0] != 0 && d[1] == ':' && same(&d[2], "\\"));
+
+// the attributes of the path in the buffer (1 read only, 0x10 a directory)
+fn isize attributes() {
+    if (root(info().buf))
+        return 0x10;
+    Real r = {};
+    isize e = named(&r, 0x43, 0x4300);
+    if (e < 0) e else (r.cx & 0xff) as isize
+}
+
+// a console or another character device
+fn bool device(isize fd) {
+    Real r = { .bx = fd as u32, .ax = 0x4400 };
+    dos(&r) >= 0 && (r.dx & 0x80) != 0
+}
+
+fn isize seek(isize fd, isize at, isize how) {
+    if (fd >= DIRS)
+        return -EBADF;
+    Real r = { .bx = fd as u32, .cx = at as u32 >> 16, .dx = at as u32 & 0xffff,
+        .ax = 0x4200 | how as u32 };
+    isize e = dos(&r);
+    if (e < 0) e else (r.dx << 16 | (r.ax & 0xffff)) as isize
+}
+
+// the descriptors opened to append
+u32 appends;
+
+fn isize write(isize fd, *u8 p, isize n) {
+    if (fd >= DIRS)
+        return -EBADF;
+    *u8 b = info().buf;
+    isize i = 0;
+    if (fd < 32 && (appends >> fd & 1) != 0)
+        seek(fd, 0, 2);
+    // a line's end on the console is CR and LF
+    bool text = device(fd);
+    while i < n {
+        isize k = 0, from = i;
+        while i < n && k < BUF - 1 {
+            if text && p[i] == '\n' {
+                b[k] = '\r';
+                k += 1;
+            }
+            b[k] = p[i];
+            k += 1;
+            i += 1;
+        }
+        Real r = { .bx = fd as u32, .cx = k as u32, .ax = 0x4000 };
+        isize e = dos(&r);
+        if (e < 0)
+            return if (from != 0) from else e;
+        // a full disk writes less
+        if (e < k)
+            return if (from + e != 0) from + e else -28;
+    }
+    n
+}
+
+fn isize read(isize fd, *u8 p, isize n) {
+    if (fd >= DIRS)
+        return -EISDIR;
+    *u8 b = info().buf;
+    bool text = device(fd);
+    isize got = 0;
+    while got < n {
+        isize k = if (n - got < BUF) n - got else BUF;
+        Real r = { .bx = fd as u32, .cx = k as u32, .ax = 0x3f00 };
+        isize e = dos(&r);
+        if (e < 0)
+            return if (got != 0) got else e;
+        for (isize i = 0; i < e; i += 1) {
+            if !text || b[i] != '\r' {
+                p[got] = b[i];
+                got += 1;
+            }
+        }
+        // a console's CR alone is not the end
+        if (e == 0 || (got != 0 && (e < k || text)))
+            break;
+    }
+    got
+}
+
+// Extended memory in blocks of DPMI, of which a host has few: whole pages of
+// them, the free ones as runs in the order of their addresses
+struct Run {
+    *Run next;
+    usize size;
+}
+
+// a block's first page, before the size bytes that are given out
+struct Block {
+    *Block next;
+    u32 si, di;  // DPMI's handle
+    usize size;
+}
+
+*Run runs;
+*Block blocks;
+const usize BLOCK = 0x40000;
+
+// size bytes of a new block as they are, 0: not enough memory
+fn usize block(usize size) {
+    u32 n = (size + PAGE as usize) as u32;
+    Regs r = { .bx = n >> 16, .cx = n & 0xffff, .ax = 0x501 };
+    if (n < size as u32 || !dpmi(&r))
+        return 0;
+    *Block b = ((r.bx << 16 | (r.cx & 0xffff)) - info().base) as usize as *Block;
+    *b = { .next = blocks, .si = r.si, .di = r.di, .size = size };
+    blocks = b;
+    b as usize + PAGE as usize
+}
+
+// size bytes at a are free; false: some were
+fn bool give(usize a, usize size) {
+    *Run before = null, r = runs;
+    while r != null && r as usize < a {
+        before = r;
+        r = r.next;
+    }
+    if ((r != null && a + size > r as usize) || (before != null &&
+            before as usize + before.size > a))
+        return false;
+    *Run n = a as *Run;
+    *n = { .next = r, .size = size };
+    if r != null && a + size == r as usize {
+        n.size += r.size;
+        n.next = r.next;
+    }
+    if before != null && before as usize + before.size == a {
+        before.size += n.size;
+        before.next = n.next;
+    } else if before != null {
+        before.next = n;
+    } else {
+        runs = n;
+    }
+    true
+}
+
+fn isize map(isize bytes) {
+    usize n = (bytes as usize + PAGE as usize - 1) & -PAGE as usize;
+    if (bytes <= 0 || n < bytes as usize)
+        return -EINVAL;
+    **Run at = &runs;
+    while (*at != null && (*at).size < n)
+        at = &(*at).next;
+    if *at == null {
+        usize size = if (n < BLOCK) BLOCK else n, a = block(size);
+        if a == 0 && size != n {
+            size = n;
+            a = block(size);
+        }
+        if (a == 0)
+            return -ENOMEM;
+        give(a, size);
+        at = &runs;
+        while ((*at).size < n)
+            at = &(*at).next;
+    }
+    *Run r = *at;
+    r.size -= n;
+    *usize p = (r as usize + r.size) as *usize;
+    if (r.size == 0)
+        *at = r.next;
+    for (usize i = 0; i < n / sizeof(usize); i += 1)
+        p[i] = 0;
+    p as usize as isize
+}
+
+fn isize unmap(isize a, isize bytes) {
+    usize p = a as usize, n = (bytes as usize + PAGE as usize - 1) & -PAGE as usize;
+    **Block at = &blocks;
+    while (*at != null && p - (*at as usize) >= (*at).size + PAGE as usize)
+        at = &(*at).next;
+    *Block b = *at;
+    if (b == null || bytes <= 0 || (a & (PAGE - 1)) != 0)
+        return -EINVAL;
+    usize first = b as usize + PAGE as usize;
+    if (p < first || n > first + b.size - p || !give(p, n))
+        return -EINVAL;
+    // back to DPMI once all of it is free
+    **Run r = &runs;
+    while (*r as usize < first && (*r).next != null && (*r).next as usize <= first)
+        r = &(*r).next;
+    if *r as usize == first && (*r).size == b.size {
+        *r = (*r).next;
+        *at = b.next;
+        Regs d = { .si = b.si, .di = b.di, .ax = 0x502 };
+        dpmi(&d);
+    }
+    0
+}
+
+// the program's own file, mapped from its ELF image on
+isize self = -1;
+
+// n bytes of a file, a private copy
+fn isize map_file(isize fd, isize n, isize from) {
+    isize m = map(n), at = seek(fd, 0, 1);
+    if (m < 0 && m > -PAGE)
+        return m;
+    isize e = seek(fd, if (fd == self) from + STUB else from, 0);
+    if (e >= 0)
+        e = read(fd, m as usize as *u8, n);
+    seek(fd, at, 0);
+    if e < 0 {
+        unmap(m, n);
+        return e;
+    }
+    m
+}
+
+// a directory being read, its descriptor above DOS' own: the search's name,
+// then DOS' (44 bytes) or the long names' (318) record of the last entry
+struct Search {
+    *Search next;
+    isize fd;
+    bool begun, ended, lfn;
+    u32 handle;
+    [PATH_MAX + 4]u8 name;
+    [44]u8 dta;
+}
+
+*Search searches;
+
+fn *Search search(isize fd) {
+    *Search s = searches;
+    while (s != null && s.fd != fd)
+        s = s.next;
+    s
+}
+
+fn isize open(isize p, isize flags) {
+    *u8 b = info().buf;
+    if (!path(p, 0))
+        return if (*(p as usize as *u8) == 0) -ENOENT else -ENAMETOOLONG;
+    if root(b) || ((flags & 3) == 0 && (flags & O_CREAT as isize) == 0) {
+        isize a = attributes();
+        if a >= 0 && (a & 0x10) != 0 {
+            isize m = map(sizeof(Search) as isize);
+            if (m < 0 && m > -PAGE)
+                return m;
+            *Search s = m as usize as *Search;
+            s.next = searches;
+            s.fd = if (searches == null) DIRS else searches.fd + 1;
+            searches = s;
+            isize n = 0;
+            while b[n] != 0 {
+                s.name[n] = b[n];
+                n += 1;
+            }
+            if (b[n - 1] != '\\')
+                s.name[n] = '\\';
+            else
+                n -= 1;
+            copy(&s.name[n + 1], "*.*", 4);
+            return s.fd;
+        }
+    }
+    bool create = (flags & O_CREAT as isize) != 0, cut = (flags & O_TRUNC as isize) != 0;
+    // open or fail, truncate or open; create or fail
+    u32 how = if (create && (flags & O_EXCL as isize) != 0) 0x10 else (if (create) 0x10 else 0) |
+        (if (cut) 2 else 1);
+    Real r = { .bx = flags as u32 & 3, .si = 0, .di = 0, .dx = how };
+    isize fd = named(&r, 0x6c, 0x6c00);
+    if (fd >= 0)
+        self = if (same(p as usize as *u8, SELF)) fd else if (self == fd) -1 else self;
+    if (fd >= 0 && fd < 32)
+        appends = (appends & ~(1 << fd)) | (if ((flags & O_APPEND as isize) != 0) 1 << fd else 0);
+    fd
+}
+
+fn isize close(isize fd) {
+    if fd >= DIRS {
+        *Search s = search(fd);
+        if (s == null)
+            return -EBADF;
+        **Search at = &searches;
+        while (*at != s)
+            at = &(*at).next;
+        *at = s.next;
+        if s.lfn && s.begun {
+            Real r = { .bx = s.handle, .ax = 0x71a1 };
+            dos(&r);
+        }
+        return unmap(s as usize as isize, sizeof(Search) as isize);
+    }
+    if (fd == self)
+        self = -1;
+    if (fd >= 0 && fd < 32)
+        appends &= ~(1 << fd);
+    Real r = { .bx = fd as u32, .ax = 0x3e00 };
+    isize e = dos(&r);
+    if (e < 0) e else 0
+}
+
+// the next entry's attributes, its name at *name; -1 at the end
+fn isize entry(*Search s, **u8 name) {
+    *u8 b = info().buf, d = &b[BUF2];
+    if (s.ended)
+        return -1;
+    if !s.begun || s.lfn {
+        copy(b, &s.name[0], PATH_MAX + 4);
+        Real r = { .bx = s.handle, .cx = 0x16, .di = BUF2 as u32, .si = 1,
+            .ax = if (s.begun) 0x714f else 0x714e };
+        isize e = dos(&r);
+        if e >= 0 {
+            if (!s.begun)
+                s.handle = e as u32;
+            s.begun = true;
+            s.lfn = true;
+            *name = &d[44];
+            return d[0] as isize;
+        }
+        if (s.lfn || (r.ax & 0xffff) != 0x7100)
+            return -1;
+    }
+    Real t = { .dx = BUF2 as u32, .ax = 0x1a00 };
+    dos(&t);
+    copy(d, &s.dta[0], 44);
+    Real r = { .cx = 0x16, .ax = if (s.begun) 0x4f00 else 0x4e00 };
+    s.begun = true;
+    if (dos(&r) < 0)
+        return -1;
+    copy(&s.dta[0], d, 44);
+    // names of 8.3 in small letters, as other systems have them
+    for (isize i = 30; d[i] != 0; i += 1)
+        if (d[i] >= 'A' && d[i] <= 'Z')
+            d[i] += 32;
+    *name = &d[30];
+    d[21] as isize
+}
+
+// Linux's getdents64: the entries that fit in n bytes at out
+fn isize entries(*Search s, *u8 out, isize n) {
+    isize o = 0;
+    *u8 name = null;
+    while n - o >= 288 {
+        isize a = entry(s, &name);
+        if a < 0 {
+            s.ended = true;
+            break;
+        }
+        // ino, off, reclen, type, name
+        *u8 e = &out[o];
+        isize k = 0;
+        for (isize i = 0; i < 19; i += 1)
+            e[i] = 0;
+        while name[k] != 0 {
+            e[19 + k] = name[k];
+            k += 1;
+        }
+        e[19 + k] = 0;
+        k = (k + 27) & -8;
+        e[0] = 1;
+        *(&e[16] as *u16) = k as u16;
+        e[18] = if ((a & 0x10) != 0) 4 else 8;
+        o += k;
+    }
+    o
+}
+
+// seconds since 1970 of DOS' date (y years after 1980) and time
+fn i64 seconds(i64 y, i64 m, i64 d, i64 secs) {
+    y += 1980;
+    if (m <= 2)
+        y -= 1;
+    // days from civil, March first (years from 1979 on)
+    i64 doy = (153 * (m + (if (m > 2) -3 else 9)) + 2) / 5 + d - 1;
+    (y * 365 + y / 4 - y / 100 + y / 400 + doy - 719468) * 86400 + secs
+}
+
+// in place of an inode number a hash (FNV-1a) of the canonical path of the path in the buffer
+fn u64 identity() {
+    *u8 b = info().buf;
+    Real r = { .cx = 1, .di = BUF2 as u32 };
+    if (named(&r, 0x60, 0x6000) < 0)
+        return 1;
+    u64 h = 0xcbf29ce484222325;
+    for (isize i = BUF2; b[i] != 0; i += 1)
+        h = (h ^ (if (b[i] >= 'a' && b[i] <= 'z') b[i] - 32 else b[i]) as u64) * 0x100000001b3;
+    h | 1
+}
+
+// of the path p, of the descriptor of where p is empty
+fn isize stat(isize of, isize p, bool empty, *u8 sx) {
+    empty = empty && *(p as usize as *u8) == 0;
+    if (!empty && !path(p, 0))
+        return if (*(p as usize as *u8) == 0) -ENOENT else -ENAMETOOLONG;
+    if (empty && of < DIRS && seek(of, 0, 1) < 0)
+        return -EBADF;
+    isize a = if (!empty) attributes() else if (of >= DIRS) 0x10 else 0, fd = of;
+    // devices have no attributes
+    if !empty && (a < 0 || (a & 0x10) == 0) {
+        fd = open(p, 0);
+        if (fd < 0)
+            return if (a < 0) a else fd;
+        if a < 0 && !device(fd) {
+            close(fd);
+            return a;
+        }
+        path(p, 0);
+        a = if (a < 0) 0 else a;
+    }
+    for (isize i = 0; i < 256; i += 1)
+        sx[i] = 0;
+    *(sx as *u32) = 0x7ff;
+    *(&sx[4] as *u32) = 4096;
+    *(&sx[16] as *u32) = 1;
+    *(&sx[32] as *u64) = if (empty) 1 else identity();
+    u32 mode = if ((a & 1) != 0) 0o555 else 0o755;
+    if (a & 0x10) != 0 {
+        *(&sx[28] as *u16) = (0x4000 | mode) as u16;
+        return 0;
+    }
+    if device(fd) {
+        *(&sx[28] as *u16) = (0x2000 | 0o666) as u16;
+    } else {
+        isize at = seek(fd, 0, 1), size = seek(fd, 0, 2);
+        seek(fd, at, 0);
+        *(&sx[28] as *u16) = (0x8000 | mode) as u16;
+        *(&sx[40] as *u64) = size as u32 as u64;
+        *(&sx[48] as *u64) = (size as u32 as u64 + 511) >> 9;
+        Real r = { .bx = fd as u32, .ax = 0x5700 };
+        if dos(&r) >= 0 {
+            u32 d = r.dx, t = r.cx;
+            i64 s = seconds((d >> 9 & 127) as i64, (d >> 5 & 15) as i64, (d & 31) as i64,
+                ((t >> 11 & 31) * 3600 + (t >> 5 & 63) * 60 + (t & 31) * 2) as i64);
+            *(&sx[64] as *i64) = s;
+            *(&sx[96] as *i64) = s;
+            *(&sx[112] as *i64) = s;
+        }
+    }
+    if (!empty)
+        close(fd);
+    0
+}
+
+struct Timespec {
+    isize sec, nsec;
+}
+
+// the BIOS' count of timer ticks (0x1800b0 a day) since midnight
+fn u32 ticks() return *((0x46c - info().base) as usize as *volatile u32);
+
+u32 last_ticks, midnights;
+
+fn isize clock(isize clk, *Timespec ts) {
+    if clk != 0 {
+        // since the first midnight before the program, 65536 / 1193182 s a tick
+        u32 t = ticks();
+        if (t < last_ticks)
+            midnights += 0x1800b0;
+        last_ticks = t;
+        u64 pit = (t + midnights) as u64 << 16;
+        ts.sec = (pit / 1193182) as isize;
+        ts.nsec = (pit % 1193182 * 1000000000 / 1193182) as isize;
+        return 0;
+    }
+    // the local time; the date once more where midnight came between
+    Real d = { .ax = 0x2a00 }, t = { .ax = 0x2c00 };
+    dos(&d);
+    dos(&t);
+    Real e = { .ax = 0x2a00 };
+    dos(&e);
+    if e.dx != d.dx {
+        d = e;
+        t = { .ax = 0x2c00 };
+        dos(&t);
+    }
+    ts.sec = seconds((d.cx & 0xffff) as i64 - 1980, (d.dx >> 8 & 255) as i64, (d.dx & 255) as i64,
+        ((t.cx >> 8 & 255) * 3600 + (t.cx & 255) * 60 + (t.dx >> 8 & 255)) as i64) as isize;
+    ts.nsec = (t.dx & 255) as isize * 10000000;
+    0
+}
+
+fn isize sleep(*Timespec ts) {
+    Timespec from, now;
+    clock(1, &from);
+    while true {
+        clock(1, &now);
+        i64 ns = (now.sec - from.sec) as i64 * 1000000000 + (now.nsec - from.nsec) as i64;
+        if (ns >= ts.sec as i64 * 1000000000 + ts.nsec as i64)
+            return 0;
+        // the rest of the time slice to others (Windows, DOSBox)
+        Real r = { .ax = 0x1680 };
+        interrupt(0x2f, &r);
+    }
+}
+
+// readlink of the program's own file, there are no links
+fn isize link(*u8 p, *u8 out, isize n) {
+    if (!same(p, SELF))
+        return -EINVAL;
+    *u8 s = program();
+    isize i = 0;
+    while i < n && s[i] != 0 {
+        out[i] = if (s[i] == '\\') '/' else s[i];
+        i += 1;
+    }
+    i
+}
+
+fn isize zero(isize e) return if (e < 0) e else 0;
+
+// a function that takes the path only
+fn isize path_call(isize p, u32 lfn, u32 old) {
+    if (!path(p, 0))
+        return -ENOENT;
+    Real r = {};
+    zero(named(&r, lfn, old))
+}
+
+fn isize mkdir(isize p) {
+    isize e = path_call(p, 0x39, 0x3900);
+    if (e == -EACCES && path(p, 0) && attributes() >= 0) -EEXIST else e
+}
+
+fn isize chdir(isize p) {
+    *u8 b = info().buf;
+    if (!path(p, 0))
+        return -ENOENT;
+    Real was = { .ax = 0x1900 }, r = {};
+    dos(&was);
+    if b[1] == ':' {
+        Real d = { .dx = ((b[0] | 32) - 'a') as u32, .ax = 0x0e00 };
+        dos(&d);
+        if (b[2] == 0)
+            return 0;
+    }
+    isize e = named(&r, 0x3b, 0x3b00);
+    if e < 0 {
+        Real d = { .dx = was.ax & 255, .ax = 0x0e00 };
+        dos(&d);
+        return e;
+    }
+    0
+}
+
+fn isize getcwd(*u8 out, isize n) {
+    *u8 b = info().buf;
+    Real d = { .ax = 0x1900 }, r = {};
+    dos(&d);
+    b[0] = 0;
+    isize e = named(&r, 0x47, 0x4700), k = 0;
+    if (e < 0)
+        return e;
+    while (b[k] != 0)
+        k += 1;
+    if (k + 4 > n)
+        return -34;
+    out[0] = ('A' + (d.ax & 31)) as u8;
+    out[1] = ':';
+    out[2] = '/';
+    for (isize i = 0; i <= k; i += 1)
+        out[3 + i] = if (b[i] == '\\') '/' else b[i];
+    k + 4
+}
+
+fn isize moved(isize a, isize b) {
+    if (!path(a, 0) || !path(b, BUF2))
+        return -ENOENT;
+    Real r = { .di = BUF2 as u32 };
+    zero(named(&r, 0x56, 0x5600))
+}
+
+// a new name in place of a file that has it, as elsewhere
+fn isize rename(isize a, isize b) {
+    isize e = moved(a, b);
+    if (e != -EACCES && e != -EEXIST)
+        return e;
+    path(a, 0);
+    isize from = attributes();
+    u64 id = identity();
+    path(b, 0);
+    isize to = attributes();
+    if (from < 0 || to < 0)
+        return e;
+    // the same file
+    if (id != 1 && identity() == id)
+        return 0;
+    if ((to & 0x10) != 0)
+        return if ((from & 0x10) != 0) e else -EISDIR;
+    if ((from & 0x10) != 0)
+        return -ENOTDIR;
+    // the file that has the name keeps another one until the move is done
+    [PATH_MAX + 16]u8 old;
+    *u8 s = b as usize as *u8;
+    isize k = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        old[i] = s[i];
+        if (s[i] == '/' || s[i] == '\\' || s[i] == ':')
+            k = i + 1;
+    }
+    copy(&old[k], "~rename0.$$$", 13);
+    isize t = &old[0] as usize as isize, m = moved(b, t);
+    while m < 0 && old[k + 7] < '9' {
+        old[k + 7] += 1;
+        m = moved(b, t);
+    }
+    if (m < 0)
+        return m;
+    e = moved(a, b);
+    if (e < 0)
+        moved(t, b);
+    else
+        path_call(t, 0x41, 0x4100);
+    e
+}
+
+fn isize truncate(isize fd, isize n) {
+    isize at = seek(fd, 0, 1), e = seek(fd, n, 0);
+    if (at < 0 || e < 0)
+        return if (at < 0) at else e;
+    Real r = { .bx = fd as u32, .ax = 0x4000 };
+    e = dos(&r);
+    seek(fd, at, 0);
+    zero(e)
+}
+
+fn isize dup(isize fd, isize to) {
+    if (fd >= DIRS)
+        return -EBADF;
+    Real r = { .bx = fd as u32, .cx = to as u32, .ax = if (to < 0) 0x4500 else 0x4600 };
+    isize e = dos(&r), n = if (to < 0) e else to;
+    if (e < 0)
+        return e;
+    if (n == self && fd != n)
+        self = -1;
+    if (n < 32)
+        appends = (appends & ~(1 << n)) | (if (fd < 32 && (appends >> fd & 1) != 0) 1 << n else 0);
+    n
+}
+
+// TCGETS: whether fd is the console; TIOCGWINSZ: the BIOS' text screen
+fn isize control(isize fd, isize what, *u8 arg) {
+    Real r = { .bx = fd as u32, .ax = 0x4400 };
+    isize e = dos(&r);
+    if (e < 0)
+        return e;
+    if ((r.dx & 0x80) == 0 || (r.dx & 3) == 0)
+        return -ENOTTY;
+    if what == 0x5401 {
+        for (isize i = 0; i < 36; i += 1)
+            arg[i] = 0;
+        return 0;
+    }
+    if (what != 0x5413)
+        return -ENOTTY;
+    *u8 bios = (0x400 - info().base) as usize as *u8;
+    *u16 ws = arg as *u16;
+    ws[0] = bios[0x84] as u16 + 1;
+    ws[1] = *(&bios[0x4a] as *u16);
+    ws[2] = 0;
+    ws[3] = 0;
+    0
+}
+
+fn isize pid() {
+    Real r = { .ax = 0x6200 };
+    dos(&r);
+    (r.bx & 0xffff) as isize
+}
+
+fn isize exit(isize code) {
+    // mov ah, 0x4c; int 0x21
+    asm volatile(0xb4, 0x4c, 0xcd, 0x21 : : "eax"(code & 255) : "memory");
+    0
+}
+
+// the library's system calls. Inlined (not at -O0), a call's number selects its function
+pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
+    if (nr == NR_WRITE as isize)
+        return write(a, b as usize as *u8, c);
+    if (nr == NR_READ as isize)
+        return read(a, b as usize as *u8, c);
+    if (nr == NR_EXIT as isize)
+        return exit(a);
+    if (nr == NR_OPENAT as isize)
+        return open(b, c);
+    if (nr == NR_CLOSE as isize)
+        return close(a);
+    if (nr == NR_LSEEK as isize)
+        return seek(a, b, c);
+    if nr == NR_MMAP as isize {
+        if ((d & MAP_ANONYMOUS as isize) != 0)
+            return map(b);
+        return if ((d & MAP_PRIVATE as isize) != 0) map_file(e, b, f * PAGE) else -ENOSYS;
+    }
+    if (nr == NR_MUNMAP as isize)
+        return unmap(a, b);
+    if (nr == NR_CLOCK_GETTIME as isize)
+        return clock(a, b as usize as *Timespec);
+    if (nr == NR_NANOSLEEP as isize)
+        return sleep(a as usize as *Timespec);
+    if (nr == NR_STATX as isize)
+        return stat(a, b, (c & 0x1000) != 0, e as usize as *u8);
+    if nr == NR_GETDENTS64 as isize {
+        *Search s = search(a);
+        return if (s != null) entries(s, b as usize as *u8, c) else -ENOTDIR;
+    }
+    if (nr == NR_UNLINKAT as isize)
+        return if (c == 0) path_call(b, 0x41, 0x4100) else path_call(b, 0x3a, 0x3a00);
+    if (nr == NR_MKDIRAT as isize)
+        return mkdir(b);
+    if (nr == NR_RENAMEAT2 as isize)
+        return rename(b, d);
+    if (nr == NR_READLINKAT as isize)
+        return link(b as usize as *u8, c as usize as *u8, d);
+    if (nr == NR_CHDIR as isize)
+        return chdir(a);
+    if (nr == NR_GETCWD as isize)
+        return getcwd(a as usize as *u8, b);
+    if (nr == NR_FTRUNCATE as isize)
+        return truncate(a, b);
+    if nr == NR_FSYNC as isize {
+        Real r = { .bx = a as u32, .ax = 0x6800 };
+        return if (a < 0) -EBADF else if (search(a) != null) 0 else zero(dos(&r));
+    }
+    if (nr == NR_DUP3 as isize)
+        return if (b < 0) -EBADF else dup(a, b);
+    if (nr == NR_FCNTL as isize)
+        return if (b == 0) dup(a, -1) else -ENOSYS;
+    if (nr == NR_IOCTL as isize)
+        return control(a, b, c as usize as *u8);
+    if (nr == NR_GETPID as isize)
+        return pid();
+    // the process ends as a shell reports a signal's death
+    if (nr == NR_KILL as isize)
+        return if (b == 0) 0 else exit(128 + b);
+    -ENOSYS
+}
+
+// a quarter of the largest free block, 512 KiB to 8 MiB
+fn usize stack_size() {
+    [12]u32 free;
+    Regs r = { .di = &free[0] as usize as u32, .ax = 0x500 };
+    usize n = if (dpmi(&r) && free[0] != 0xffffffff) free[0] as usize / 4 & -PAGE as usize else 0;
+    if (n < 0x80000) 0x80000 else if (n > 0x800000) 0x800000 else n
+}
+
+*isize args;
+
+// main's arguments: the address of argc, argv's words after it, the
+// environment's after their end as on a Linux process' stack, which goes on
+// below them. The command line from the PSP, blanks separate outside of quotes
+pub fn *isize __rv_args() {
+    if (args != null)
+        return args;
+    *u8 env = info().env, tail = &info().psp[0x80];
+    isize vars = 0, at = 0, len = tail[0] as isize;
+    while env[at] != 0 {
+        vars += 1;
+        while (env[at] != 0)
+            at += 1;
+        at += 1;
+    }
+    // at most one argument in two characters
+    usize size = ((vars + len + 8) * 4 + len + 1) as usize, stack = stack_size(),
+        m = block(stack + size);
+    if m == 0 {
+        stack = 0x10000;
+        m = block(stack + size);
+    }
+    if (m == 0)
+        exit(1);
+    *isize block = (m + stack) as *isize;
+    *u8 s = &block[vars + len + 8] as *u8;
+    // after the environment's empty string a count and the program's path
+    block[1] = program() as usize as isize;
+    isize argc = 1, o = 0, i = 1;
+    while true {
+        while (i <= len && (tail[i] == ' ' || tail[i] == '\t'))
+            i += 1;
+        if (i > len || tail[i] == '\r')
+            break;
+        block[1 + argc] = &s[o] as usize as isize;
+        argc += 1;
+        bool quoted = false;
+        while i <= len && tail[i] != '\r' && (quoted || (tail[i] != ' ' && tail[i] != '\t')) {
+            if tail[i] == '"' {
+                quoted = !quoted;
+            } else {
+                s[o] = tail[i];
+                o += 1;
+            }
+            i += 1;
+        }
+        s[o] = 0;
+        o += 1;
+    }
+    block[0] = argc;
+    block[1 + argc] = 0;
+    at = 0;
+    for (isize k = 0; k < vars; k += 1) {
+        block[2 + argc + k] = &env[at] as usize as isize;
+        while (env[at] != 0)
+            at += 1;
+        at += 1;
+    }
+    block[2 + argc + vars] = 0;
+    args = block;
+    block
+}

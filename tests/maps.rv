@@ -1,0 +1,41 @@
+// many small mappings, given back in another order: zeros again, none over another
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// not-on: bpf bpfel bpfeb
+
+import std;
+import std.sys;
+
+const isize N = 1000;
+
+[N]*u8 at;
+
+// page k's own value at its ends
+fn bool get(isize k, i64 n) {
+    *u8 p = map(n, PROT_READ | PROT_WRITE);
+    at[k] = p;
+    if (p == null || p[0] != 0 || p[n - 1] != 0)
+        return false;
+    p[0] = k as u8;
+    p[n - 1] = (k >> 8) as u8;
+    true
+}
+
+fn bool kept(isize k, i64 n) return at[k][0] == k as u8 && at[k][n - 1] == (k >> 8) as u8;
+
+fn isize main() {
+    i64 n = if (sizeof(usize) == 4) 4096 else 65536;
+    isize bad = 0;
+    for (isize k = 0; k < N; k += 1)
+        bad += !get(k, n) as isize;
+    printf("%d\n", bad);
+    for (isize k = 0; k < N; k += 3)
+        bad += (unmap(at[k], n) != 0) as isize;
+    for (isize k = 0; k < N; k += 3)
+        bad += !get(k, n) as isize;
+    printf("%d\n", bad);
+    for (isize k = N - 1; k >= 0; k -= 1)
+        bad += (!kept(k, n) || unmap(at[k], n) != 0) as isize;
+    printf("%d\n", bad);
+    0
+}

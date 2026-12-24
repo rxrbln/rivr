@@ -246,6 +246,7 @@ obj_ld() {
 	avr|bpf|bpfel|bpfeb) ;;
 	x32) echo "ld -m elf32_x86_64" ;;
 	x86-64-windows|i386-windows) [ -n "$WIN_LIBS" ] && echo winld ;;
+	i386-dos) ;;
 	*) echo ld.lld ;;
 	esac
 }
@@ -268,7 +269,7 @@ obj_cc() {
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-gcc" ;;
 	hppa64) echo "${HPPA64_CROSS}gcc" ;;
 	bfin) command -v ${BFIN_SIM%% *} > /dev/null && echo "$BFIN_CC" ;;
-	x86-64-windows|i386-windows) ;;
+	x86-64-windows|i386-windows|i386-dos) ;;
 	*) echo "clang --target=$(clang_target $1)" ;;
 	esac
 }
@@ -359,8 +360,8 @@ run_test() {
 	exe=$OUT/$n out=$OUT/$n
 	[ "$MODE" = obj ] && out=$exe.o
 	# "// flags-TARGET: options" only for that target (i386's -mieee), also
-	# on another system (i386-windows: flags-i386)
-	arch=${TARGET%-windows}
+	# on another system (i386-windows, i386-dos: flags-i386)
+	arch=${TARGET%-windows} arch=${arch%-dos}
 	flags="$(sed -n 's,^// flags: *,,p' $t) $(sed -n "s,^// flags-$arch: *,,p" $t) $(target_flags $TARGET) -I ."
 	[ $arch = $TARGET ] || flags="$(sed -n "s,^// flags-$TARGET: *,,p" $t) $flags"
 	srcs="lib/sys/$TARGET.rv lib/std.rv $t"
@@ -391,7 +392,7 @@ run_test() {
 			echo "FAIL $what $n (unexpected diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; return 1
 		fi
 		# -g never changes the code
-		if { [ -z "$MODE" ] || [ "${MODE#cpu-}" != "$MODE" ]; } && command -v llvm-objcopy > /dev/null; then
+		if { [ -z "$MODE" ] || [ "${MODE#cpu-}" != "$MODE" ]; } && [ $TARGET != i386-dos ] && command -v llvm-objcopy > /dev/null; then
 			$RIVR --target $TARGET $OPT -g $flags $srcs -o $OUT/$n.g 2> /dev/null &&
 				llvm-objcopy -O binary -j .text $out $OUT/$n.text && llvm-objcopy -O binary -j .text $OUT/$n.g $OUT/$n.g.text
 			if ! cmp -s $OUT/$n.text $OUT/$n.g.text; then echo "FAIL $what $n (-g changes the code)"; return 1; fi
@@ -411,7 +412,7 @@ run_test() {
 		[ "$RUN" = tests/narrow.sh ] && grep -q "^// narrow: compile only" $t && return 0
 		# a driver's cases need the runner here: compile only on batch and remote runners
 		if [ -n "$drv" ]; then
-			case $RUN in batch|tests/remote.sh|build/avrrun*) return 0 ;; esac
+			case $RUN in batch|tests/remote.sh|tests/dosrun.sh|build/avrrun*) return 0 ;; esac
 			PROG="$RUN $exe" timeout ${RIVR_TIMEOUT:-300} sh $drv $OUT/$n.d > $OUT/$n.out 2> $OUT/$n.err
 			code=$?
 			check_test $t $n $code
@@ -428,6 +429,7 @@ run_test() {
 # the exit code and output of program n of test t
 check_test() {
 	t=$1 n=$2 code=$3 what="$TARGET $OPT${MODE:+ $MODE}"
+	arch=${TARGET%-windows} arch=${arch%-dos}
 	want=$(sed -n 's,^// exit: *\([0-9]*\).*,\1,p' $t)
 	[ -z "$want" ] && want=0
 	if [ "$code" != "$want" ]; then
@@ -436,7 +438,7 @@ check_test() {
 	exp=${t%.*}.expect
 	# a target of its own C layout (m68k) has its own output, also a mode
 	# of it (i386's x87 excess precision, not with SSE2 floats in ext)
-	for a in ${TARGET%-windows} $TARGET; do
+	for a in $arch $TARGET; do
 		[ -f ${t%.*}.$a.expect ] && exp=${t%.*}.$a.expect
 		[ -n "$MODE" ] && [ -f ${t%.*}.$a-$MODE.expect ] && exp=${t%.*}.$a-$MODE.expect
 	done
@@ -600,7 +602,7 @@ part_plain() {
 			echo "FAIL $TARGET $OPT debug (dwarf)"; tail -5 $OUT/debug.verify | sed 's/^/  /'; fail=$((fail+1))
 		fi
 	fi
-	if [ -x $OUT/debug ] && command -v llvm-objcopy > /dev/null; then
+	if [ -x $OUT/debug ] && [ $TARGET != i386-dos ] && command -v llvm-objcopy > /dev/null; then
 		$RIVR --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/debug.rv -o $OUT/nodebug
 		llvm-objcopy -O binary -j .text $OUT/debug $OUT/debug.text
 		llvm-objcopy -O binary -j .text $OUT/nodebug $OUT/nodebug.text
@@ -637,7 +639,7 @@ part_plain() {
 
 # (avr's code starts at the reset vector)
 part_base() {
-	[ $TARGET = avr ] && return
+	case $TARGET in avr|i386-dos) return ;; esac
 	pass=0 fail=0
 	MODE=base
 	run_all

@@ -1,5 +1,5 @@
 // flags: lib/std/net.rv
-// not-on: avr i860 bfin bpf bpfel bpfeb
+// not-on: avr i860 bfin bpf bpfel bpfeb i386-dos
 // narrow: compile only (qemu-hppa returns -errno zero extended to narrow processes)
 // std.net on the loopback: a TCP connection, a port in use, non-blocking
 // reads, the end of a stream, a refused connection, datagrams, poll over

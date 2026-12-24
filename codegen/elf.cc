@@ -2060,6 +2060,12 @@ bool writeElfExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug) 
   link(o, T, L);
   Vec<u8> img;
   buildElf(img, o, T, L, debug);
+  if (T.dos) {
+    Vec<u8> exe;
+    dosStub(exe);
+    appendBytes(exe, img);
+    return writeFile(path, exe, true);
+  }
   return writeFile(path, img, true);
 }
 

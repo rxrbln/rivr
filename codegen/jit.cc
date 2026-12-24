@@ -23,7 +23,8 @@
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <libkern/OSCacheControl.h>
 #endif
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(RIVR_NO_THREADS)
+#define TLS_BLOCKS  // the thread-local variables of JIT code
 #include <pthread.h>
 #endif
 
@@ -226,7 +227,7 @@ static void bindImports(const Obj& o, u8* iat) {
 }
 #endif
 
-#ifndef _WIN32
+#ifdef TLS_BLOCKS
 // the blocks of a program's thread-local variables, each in front of it its
 // links: a thread frees its own when it ends, the image those that are left
 struct TlsBlock {
@@ -299,7 +300,7 @@ static void* resolveHostSym(const Vec<JitSym>* hostSyms, const char* name) {
 }
 
 static void* resolveExt(const Vec<JitSym>* hostSyms, const Vec<void*>& libs, const char* name, bool weak = false) {
-#ifndef _WIN32
+#ifdef TLS_BLOCKS
   if (std::string_view(name) == JIT_TLS_BLOCK)
     return (void*)tlsBlock;
 #endif
@@ -325,7 +326,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   if (hasTlsData(o))
     fatal("TLS is not supported in JIT (%s)", T.name);
 
-#ifndef _WIN32
+#ifdef TLS_BLOCKS
   for (u32 g = 0; g < o.dataName.n; g++)
     if (o.dataSec[g] == Global::DATA && std::string_view(S(o.dataName[g])) == JIT_TLS) {
       u8* p = o.data.p + o.dataOff[g];
@@ -560,7 +561,7 @@ JitImage::~JitImage() {
   if (funcTable)
     RtlDeleteFunctionTable(funcTable);
 #endif
-#ifndef _WIN32
+#ifdef TLS_BLOCKS
   delete tls;
 #endif
   if (dataBase)

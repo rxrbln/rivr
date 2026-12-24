@@ -1,4 +1,4 @@
-// only: i386 i386-windows i386-krnl
+// only: i386 i386-dos i386-windows i386-krnl
 /* va_arg on i386: values of 4 and 8 bytes and structs, from a copy too */
 #include <stdarg.h>
 #include "rt.h"

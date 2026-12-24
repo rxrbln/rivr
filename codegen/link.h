@@ -92,6 +92,8 @@ struct ElfDynOpts {
 // JIT code at its run time addresses
 void buildElf(Vec<u8>& img, Obj& o, ObjTarget& T, const Layout& L, bool debug);
 bool writeElfExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug);
+// the start of a DOS executable (ObjTarget::dos): the loader of the ELF image after it
+void dosStub(Vec<u8>& out);
 // a relocatable object of unlinked code, with RELA relocations
 void buildElfObject(Vec<u8>& img, Obj& o, ObjTarget& T, bool debug);
 bool writeElfObject(const char* path, Obj& o, ObjTarget& T, bool debug);

@@ -59,6 +59,14 @@ librivr: $(BUILD)/librivr.a
 $(BUILD)/rivr: $(OBJ) $(BUILD)/.link
 	$(CXX) $(LDFLAGS) -o $@ $(OBJ)
 
+# rivr for DOS, compiled by itself with the C library of lib/dos: run it as
+# BIN\RIVR.EXE beside LIB, with a DPMI host
+DOS_SRC := $(filter comp/% front/% codegen/x86/%,$(SRC)) $(sort $(wildcard codegen/*.cc)) \
+           lib/dos/libc.cc lib/math.rv lib/sys/i386-dos.rv
+$(BUILD)/rivr.exe: $(BUILD)/rivr $(DOS_SRC) $(wildcard lib/dos/* lib/dos/sys/*)
+	$(BUILD)/rivr --target i386-dos -mieee -O2 -w -std=c++17 -I . -I comp -I lib/dos -DRIVR_NO_DLOPEN \
+		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_X86 '-DRIVR_HOST_TARGET="i386-dos"' -o $@ $(DOS_SRC)
+
 $(BUILD)/%.o: %.cc $(BUILD)/.compile
 	@mkdir -p $(dir $@)
 	$(CXX) $(RIVR_CXXFLAGS) -MMD -MP -c -o $@ $<

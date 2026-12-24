@@ -615,6 +615,8 @@ extern "C"
       fatal("--call-reach %llu exceeds target limit %u", (unsigned long long)callReach, T->callReach);
     T->callReach = (u32)callReach;
   }
+  if (T->dos && (haveBase || needed.n || interp))
+    fatal("target '%s': programs are static, at one address: no --image-base, -l or --dynamic-linker", target);
   if (!haveBase)
     base = T->baseAddr;
   if (base % T->pageSize)
