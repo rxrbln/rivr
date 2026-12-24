@@ -762,7 +762,6 @@ struct Opt : OptEpochs {
   Inst* accessAt(Inst* i, u32& key, i64& off, bool& exact, u32* bytes = nullptr);
   void dseBlock(Block* b, const DseOp* ops, u32 nops, Vec<Bytes>& v, Vec<Bytes>& t, bool apply);
   static bool bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi);
-  bool overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& work);
   void deadStoresTo();
   void deadStores();
   Inst* insertAt(Block* b, u32 at, Op op, u8 ty, const Loc& loc,

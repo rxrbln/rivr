@@ -2196,120 +2196,36 @@ bool Opt::bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi) {
   return false;
 }
 
-// A store whose bytes every path from it writes again by a store to the
-// same address value, of at least its size, before anything may read
-// them (a load that may alias by address and type class, a call, a
-// volatile access, the return) is dead. A path into the address's block
-// ends the search (the value changes there), as does a budget of steps.
-RIVR_NOINLINE bool Opt::overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& work) {
-  Inst* X = s->args[0];
-  Inst* sObj = addrObj(X);
-  u32 sKey = sObj ? (u32)sObj->imm * 2 + (sObj->op == Op::Global) : ~0u;
-  u32 steps = 0;
+// A store is dead where a later one of its block to the same address value, of at least its size,
+// comes before anything that may read it (by address and type class).
+RIVR_NOINLINE void Opt::deadStoresTo() {
   const u32 BUDGET = 512;
-  // 1: overwritten in b from j on, 0: b ends first, -1: may be read
-  auto scan = [&](Block* b, u32 j) -> i32 {
-    if (!j) {
-      const BlkMemSum& sm = blkMem[b->id];
-      bool mayStoreX = (sm.flags & BM_NONVOL_STORE) &&
-                       (sKey == ~0u || sm.storeObj == ~1u || sm.storeObj == sKey);
-      if (!mayStoreX) {
-        if (sm.flags & (BM_CALL | BM_VOL | BM_RET))
-          return -1;
-        if (!(sm.flags & BM_LOAD) || (sKey < 64 && !(sm.loadMask & (1ull << sKey)))) {
-          if (++steps > BUDGET)
-            return -1;
-          return b->succs.n ? 0 : -1;
+  for (Block* b : rpo)
+    for (u32 j = 0; j < b->insts.n && (blkMem[b->id].flags & BM_NONVOL_STORE); j++) {
+      Inst* i = b->insts[j];
+      if (i->dead || i->op != Op::Store || i->vol || isC(i->args[0]))
+        continue;
+      auto covers = [&](Inst* u) {
+        return !u->dead && u != i && u->bb == b && u->op == Op::Store && u->args[0] == i->args[0] && u->size >= i->size;
+      };
+      bool other = false;
+      for (u32 k = 0; k < i->args[0]->users.n && !other; k++)
+        other = covers(i->args[0]->users[k]);
+      for (u32 k = j + 1, steps = 0; other && k < b->insts.n && steps < BUDGET; k++) {
+        Inst* u = b->insts[k];
+        if (u->dead || u->op == Op::DbgValue)
+          continue;
+        steps++;
+        bool load = u->op == Op::Load || u->op == Op::VLoad;
+        if (isMemBarrier(u->op) || u->vol ||
+            (load && mayAlias(i->args[0], i->size, u->args[0], irAccessBytes(u), nullptr, i->tc, u->tc)))
+          break;
+        if (covers(u)) {
+          kill(i);
+          break;
         }
       }
     }
-    for (; j < b->insts.n; j++) {
-      Inst* i = b->insts[j];
-      if (i->dead || i->op == Op::DbgValue)
-        continue;
-      if (++steps > BUDGET || isMemBarrier(i->op) || i->vol || i->op == Op::Ret)
-        return -1;
-      if (i != s && i->op == Op::Store && i->args[0] == X && i->size >= s->size)
-        return 1;
-      if ((i->op == Op::Load || i->op == Op::VLoad) && mayAlias(X, s->size, i->args[0], irAccessBytes(i), nullptr, s->tc, i->tc))
-        return -1;
-    }
-    return b->succs.n ? 0 : -1;
-  };
-  work.clear();
-  i32 r = scan(s->bb, pos + 1);
-  if (r)
-    return r > 0;
-  // forward search: stamp = reachable non-overwriting, stamp+1 = overwriting
-  Vec<Block*>& over = scrBlocks2;
-  over.clear();
-  u32 nVis = 0;
-  work.push(s->bb);
-  while (work.n) {
-    Block* b = work.back();
-    work.pop();
-    for (Block* t : b->succs) {
-      if (mark[t->id] >= stamp)
-        continue;
-      if (t == X->bb)
-        return false;
-      r = scan(t, 0);
-      if (r < 0)
-        return false;
-      if (r > 0) {
-        mark[t->id] = stamp + 1;
-        over.push(t);
-      } else {
-        mark[t->id] = stamp;
-        nVis++;
-        work.push(t);
-      }
-    }
-  }
-  if (!over.n)
-    return false;
-  // every reachable non-overwriting block must be able to reach an overwrite
-  // (rules out pure infinite loops that never overwrite s)
-  while (over.n && nVis) {
-    Block* b = over.back();
-    over.pop();
-    for (Block* p : b->preds)
-      if (mark[p->id] == stamp) {
-        mark[p->id] = stamp + 1;
-        nVis--;
-        over.push(p);
-      }
-  }
-  return nVis == 0;
-}
-
-RIVR_NOINLINE void Opt::deadStoresTo() {
-  Vec<u32>& mark = scrU32;
-  mark.assign(f->blocks.n, 0);
-  Vec<Block*>& work = scrBlocks;
-  work.clear();
-  u32 stamp = 1;
-  for (Block* b : rpo) {
-    if (!(blkMem[b->id].flags & BM_NONVOL_STORE))
-      continue;
-    for (u32 j = 0; j < b->insts.n; j++) {
-      Inst* i = b->insts[j];
-      if (!i->dead && i->op == Op::Store && !i->vol && !isC(i->args[0])) {
-        Inst* X = i->args[0];
-        bool other = false;
-        for (Inst* u : X->users)
-          if (!u->dead && u != i && u->op == Op::Store && u->args[0] == X && u->size >= i->size) {
-            other = true;
-            break;
-          }
-        if (!other)
-          continue;
-        if (overwritten(i, j, mark, stamp, work))
-          kill(i);
-        stamp += 2;
-      }
-    }
-  }
 }
 
 void Opt::deadStores() {
