@@ -1864,16 +1864,15 @@ struct Inliner {
           if (call->dead || !call->bb->reachable)
             continue;
           IRFunc* g = M.funcs[(u32)call->imm];
-          if (own[g->index] || coldFn[g->index] || g->cold || !g->blocks.n || g->noinline)
+          if (own[g->index] || coldFn[g->index] || !g->blocks.n || g->noinline)
             continue;
-          bool isColdSite = call->bb->id < coldBlk.n && coldBlk[call->bb->id] != 0;
+          auto coldBlock = [&](Block* b) { return b->id < coldBlk.n && coldBlk[b->id]; };
+          bool isColdSite = coldBlock(call->bb);
           bool hardHint = always(g);
           // don't pull a multi-page frame from a conditional call into the caller
           if (!hardHint && !entry && slotBytes[g->index] >= 4096)
             continue;
           u32 gc = callCost(g, call, costs[g->index]);
-          if (isColdSite && !hardHint && gc > SIZE_SMALL)
-            continue;
           auto inCycle = [&](Block* b) {
             if (!cyclicValid) {
               cyclic(f, inLoop);
@@ -1889,12 +1888,12 @@ struct Inliner {
           bool once = (program || !g->exported || g->weak) && sites[g->index] == 1 &&
                       (!f->inlineHint || (f->weak && g->weak && gc <= 4 * SMALL)) &&
                       !(M.hasMain && g->index == M.mainIdx);
-          // Keep large conditional loops separate unless the call itself repeats
-          // and the callee can disappear.
+          // Keep large conditional loops separate unless most iterations of a
+          // loop call them and the callee can disappear.
           if (once && !entry && gc > 2 * SMALL && hasLoop(g))
-            once = !M.size && M.level >= 2 && gc <= SITE_MAX && !pinned[g->index] && loopSite();
+            once = !M.size && M.level >= 2 && gc <= SITE_MAX && !pinned[g->index] && runs(call) >= SITE_FREQ / 2;
           bool soft = g->softInline && g->inlineHint && !g->weak;
-          // a local structure used in a loop leaves memory with its last calls
+          // a local structure used in a loop that runs leaves memory with its last calls
           auto frees = [&]() {
             auto inlines = [&](IRFunc* t) {
               if (!t->blocks.n || own[t->index] || t->noinline || t->variadic || t->hasAlloca || t->hasEh ||
@@ -1910,7 +1909,7 @@ struct Inliner {
               if (s->op != Op::Slot)
                 continue;
               bool scalar = true, loop = false;
-              auto visit = [&](Inst* u) { loop = loop || inCycle(u->bb); };
+              auto visit = [&](Inst* u) { loop = loop || (!f->cold && !coldBlock(u->bb) && inCycle(u->bb)); };
               for (Block* b : f->blocks)
                 for (Inst* i : b->insts)
                   if (scalar && !i->dead && i->op == Op::Slot && i->imm == s->imm)
@@ -1920,6 +1919,9 @@ struct Inliner {
             }
             return false;
           };
+          if ((g->cold || (isColdSite && !hardHint && gc > SIZE_SMALL)) &&
+              (M.size || M.level < 2 || gc > SOFT_SMALL || !frees()))
+            continue;
           // about what the call takes itself; a single-block callee passed a
           // stack slot (e.g. a small constructor) lets SROA remove the slot,
           // its zeroing, address and reload
@@ -2000,12 +2002,14 @@ struct Inliner {
                 atEntry.push(copy->bb == f->blocks[0]);
                 continue;
               }
-              // Revisit a leaf when inlining the wrapper exposed a constant argument.
+              // Revisit a leaf when inlining the wrapper exposed a constant
+              // argument or a local structure (frees).
               if (!revisit || !isLeaf[t] || costs[t] <= SIZE_SMALL || costs[t] > SITE_MAX)
                 continue;
               i64 v;
               for (u32 k = 0; k < gi->args.n; k++)
-                if (paramBit(gi->args[k]) && constantArg(copy->args[k], v)) {
+                if ((paramBit(gi->args[k]) && constantArg(copy->args[k], v)) ||
+                    (addrBase(copy->args[k], v)->op == Op::Slot && addrBase(gi->args[k], v)->op != Op::Slot)) {
                   calls.push(copy);
                   atEntry.push(copy->bb == f->blocks[0]);
                   break;

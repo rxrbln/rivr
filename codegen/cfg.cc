@@ -353,16 +353,23 @@ const Freqs& blockFreqs(const MFunc& f) {
         for (double w : mb.weight)
           F.freq[b] += w;
     }
+    Vec<u8> guess;  // blocks without a weight, by their loop depth
+    guess.assign(nb, 0);
     for (u32 b = 0; b < nb; b++) {
       const MBlock& mb = f.blocks[b];
-      if (mb.weight.n == mb.succs.n)
-        for (u32 k = 0; k < mb.succs.n; k++)
-          if (!f.blocks[mb.succs[k]].weight.n)
+      for (u32 k = 0; k < mb.succs.n; k++)
+        if (!f.blocks[mb.succs[k]].weight.n) {
+          if (mb.weight.n == mb.succs.n)
             F.freq[mb.succs[k]] += mb.weight[k];
+          else
+            guess[mb.succs[k]] = 1;
+        }
     }
+    // the others weigh 0: a profile's paths never taken, landing pads
+    const double RARE = 1e-6;
     for (u32 b = 0; b < nb; b++)
       if (F.freq[b] <= 0)
-        F.freq[b] = pow8(F.depth[b]);
+        F.freq[b] = pow8(F.depth[b]) * (!b || guess[b] ? 1 : RARE);
   });
 }
 

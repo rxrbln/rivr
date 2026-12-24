@@ -2973,6 +2973,21 @@ at each of the four placements in a line (the load's latency): the loss
 needs the loops around it, and what in the core makes that placement slow
 is not known.
 
+With a profile (`-fprofile-generate`, the same workload, `-fprofile-use`;
+2026-12-24, `-O2`, static, one run): user-mode Mcycles without / with it on
+the Pentium Gold 8505's P-core and E-core and the Snapdragon X1E. The
+`zstd` runs take a few milliseconds. What had made profiled code slower
+before is in HISTORY.md ("Profiles that cost speed").
+
+| program | x86-64, P-core | x86-64, E-core | i386, P-core | i386, E-core | arm64, X1E |
+|---|---:|---:|---:|---:|---:|
+| SQLite | 2633.6 / 2362.5 (-10.3%) | 3013.4 / 2870.4 (-4.7%) | 5291.6 / 5080.6 (-4.0%) | 4883.6 / 4669.4 (-4.4%) | 2107.1 / 1984.7 (-5.8%) |
+| Lua | 2383.3 / 2266.9 (-4.9%) | 2513.2 / 2461.0 (-2.1%) | 3885.0 / 3798.0 (-2.2%) | 3738.8 / 3686.4 (-1.4%) | 2208.0 / 2063.7 (-6.5%) |
+| bzip2 | 863.2 / 854.6 (-1.0%) | 927.2 / 909.2 (-1.9%) | 913.0 / 888.6 (-2.7%) | 951.9 / 947.4 (-0.5%) | 681.2 / 672.5 (-1.3%) |
+| PCRE2 | 5310.3 / 5087.8 (-4.2%) | 5338.1 / 4744.3 (-11.1%) | 21809.7 / 21319.0 (-2.2%) | 13082.7 / 12774.4 (-2.4%) | 3405.9 / 3484.5 (+2.3%) |
+| `zstd -d` | 14.0 / 14.0 (+0.0%) | 17.1 / 16.8 (-1.8%) | 22.3 / 22.7 (+1.8%) | 27.5 / 27.0 (-1.8%) | 10.2 / 10.0 (-2.0%) |
+| `zstd -3` | 62.1 / 60.9 (-1.9%) | 71.4 / 71.8 (+0.6%) | 89.8 / 93.7 (+4.3%) | 108.0 / 105.8 (-2.0%) | 43.7 / 45.9 (+5.0%) |
+
 ### rivr, gcc, clang and tcc
 
 Where tcc (Fabrice Bellard's Tiny C Compiler, a single-pass compiler

@@ -481,7 +481,7 @@ Working end to end on all targets:
   the value stored around the one call it crosses, each by its loads and
   stores; the cheapest is taken. Loads and stores in the entry block run
   exactly as often as the saves, those elsewhere have estimated
-  frequencies and count twice (`UNSURE`): an argument that only a rare
+  frequencies and count twice (`unsure`; a profile's once): an argument that only a rare
   path reads costs one store at the entry against a save and a restore.
   Memory is chosen in the first scan only, the later ones place the spill
   code of its choices (allowed in every round, the 64-bit division of
@@ -535,7 +535,7 @@ Working end to end on all targets:
   2344 on the P-core, 2811 against 2802 on the E-core) and SQLite lost
   0.6% on the E-core; on the Snapdragon X1E SQLite +0.74% and Lua -0.69%
   instructions against the state before both, cycles no better than
-  without it. Without `UNSURE` CoreMark on `ppc` ran 2.0% more
+  without it. Without that factor CoreMark on `ppc` ran 2.0% more
   instructions (values of `core_bench_state`'s switch in memory). A
   replacement of the scan by one spilling and splitting phase by next-use
   distances (Braun and Hack, CC 2009) was not attempted: these decisions
@@ -2076,6 +2076,34 @@ Working end to end on all targets:
   profile's absolute counts as the weight (not conclusive: measured while
   the block id defect was present). A budget per module is not implemented.
   `tests/opt/inline_freq.rv`.
+- Profiles that cost speed (2026-12-24): bzip2 for i386 executed 4.5% more
+  instructions with `-fprofile-use` than without. Causes and changes:
+  - A block that never ran has weight 0, which `blockFreqs` read as "no
+    weight" and replaced by 8^(loop depth): the values of loops never
+    entered took the registers of those that run. Such a block (also a
+    landing pad) now weighs 1e-6 of that; the depth alone decides only
+    where a predecessor has no weights.
+  - Counted frequencies weigh as much as the entry block's
+    (`MFunc::counted`; estimated ones count twice, `unsure`).
+  - A callee of one call site that loops and costs 80 to 320 was moved
+    into any loop of its caller. `mainQSort3` met that limit only with a
+    profile (315 instead of 326) and took the registers of `mainSort`,
+    its call 0.008% of the time. Such a site must now run in at least
+    half of its loop's iterations (`tests/opt/inline_onceloop.rv`).
+  - A helper in a block never run stayed a call and held its caller's
+    local structure in memory, also in the loop that runs (zstd's
+    `BIT_readBitsFast` and `seqState`: `zstd -d` +40% cycles on the
+    Snapdragon X1E). The rule for local structures of a loop (`frees`)
+    now covers rare sites, callees that never ran and calls that came
+    with an inlined body, and counts only loops that run.
+  Executed instructions with a profile, before and after, i386 / x86-64:
+  bzip2 -7.2% / -0.2%, SQLite -2.2% / -6.3%, Lua -1.6% / -2.1%, PCRE2
+  -1.1% / -1.3%, `zstd -d` -2.2% / -2.1%, `zstd -3` +0.6% / -0.7%; without
+  one all within 0.1% but bzip2 on x86-64 (-1.0%). Cycles: PERF.md.
+  Not kept: no such callee in any loop (`tests/opt/inline_loop.rv`), and
+  `frees` for parts outlined as cold (SQLite's text +1% for no
+  instruction). `tests/pgo/run.sh` checks the loops' registers and the
+  local structure.
 - Copies that pay (`copyPays`, `comp/ir.h`): a transformation that copies
   code for speed takes the copy where it saves one executed operation per
   run of its function for every four operations it adds (`COPY_GAIN`; two

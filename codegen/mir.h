@@ -278,6 +278,7 @@ struct MFunc {
   u8 loopAlign = 0, loopPad = 0;  // the CPU model's loop head alignment, 0: the target's
   u8 fetch = 0, fetchBlock = 0;   // the CPU model's instruction fetch (CpuModel::fetch)
   bool callWord = false;          // the CPU model's CT_CALL_WORD
+  bool counted = false;           // the block frequencies are a profile's
   RegSet usedRegs;
   RegSet callPreserved;      // extra registers preserved by every call in this function
   Vec<u32> order[RC_COUNT];  // allocation order for this function, empty: the target's

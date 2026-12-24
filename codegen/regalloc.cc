@@ -804,8 +804,7 @@ struct Allocator {
   bool apart = false;    // callee-saved registers are saved where they are needed
   u8 withScratch[RC_COUNT] = {};
   static constexpr double bias = 25;
-  // an estimated frequency counts this much against one of the entry block
-  static constexpr double UNSURE = 2;
+  double unsure = 2;  // an estimated frequency counts this much against one of the entry block
   // the nearest dominator of the blocks that need the frame: before the scan, with its values
 
   Allocator(MFunc& fn, Target& t, Split& s, AllocScratch& scr, Ranges (&fx)[NPHYS], Ranges (&fxNC)[NPHYS],
@@ -1104,6 +1103,7 @@ void Allocator::walk() {
   Vec<u32>& defs = sc.defs;
   const Vec<double>& bfreq = blockFreqs(f).freq;
   apart = T.saveApart && edgeFrames(f, T);
+  unsure = f.counted ? 1 : 2;
   blockDominators(f);
   sc.spot.assign(nb, 0);
   for (u32 b : dom.rpo) {
@@ -1433,10 +1433,10 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
   Vec<CallSite>& callSites = sc.callSites;
   const Ranges& ix = live[x];
 
-  // the loads and stores of y in memory; outside the entry block their frequencies are estimates
+  // the loads and stores of y in memory
   auto inMem = [&](u32 y) {
     double e = sc.remat[y] ? sc.useEntry[y] : sc.useEntry[y] + sc.defEntry[y];
-    return UNSURE * (sc.remat[y] ? sc.useFreq[y] : sc.useFreq[y] + sc.defFreq[y]) - (UNSURE - 1) * e;
+    return unsure * (sc.remat[y] ? sc.useFreq[y] : sc.useFreq[y] + sc.defFreq[y]) - (unsure - 1) * e;
   };
   // Charge each register for all overlapping intervals it would evict.
   for (u32 r : ord(c)) {

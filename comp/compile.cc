@@ -1033,6 +1033,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   mf.asms = &M.asms;
   mf.size = opt.optSize;
   mf.level = (u8)opt.optLevel;
+  mf.counted = f->pgoEntry > 0;
   mf.verify = opt.verifyMir;
   // Pc: the backends' address of a function, of this one at the
   // instruction computing it (MF_HERE)

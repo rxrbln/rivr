@@ -68,7 +68,59 @@ pub fn i64 rare(i64 i, i64 x) {
     if (i % 100 == 0) x * 7 + i else x
 }
 
+// the values of the loops never run leave the registers to the loop that runs
+pub fn i64 spare(*i64 p, i64 n, i64 a, i64 b) {
+    i64 c = a * 3, d = b * 5, e = a ^ b, f = a - b, g = a | b, h = a & b, s = 0;
+    for (i64 i = 0; i < n; i += 1) {
+        s = (s ^ p[i & 7]) * a + (s >>> 9) * b + (s & c) + (s | d);
+        if (s == n)
+            for (i64 j = 0; j < e; j += 1)
+                for (i64 k = 0; k < f; k += 1)
+                    for (i64 l = 0; l < g; l += 1)
+                        p[l & 7] = (p[k & 7] * e + f) ^ (p[j & 7] * g + h) ^ (l * h);
+    }
+    return s;
+}
+
+// refill never runs: as a call it would hold the loop's Bits in memory
+struct Bits {
+    u64 word;
+    isize left, taken;
+}
+
+fn refill(*Bits b, u64 x) {
+    b.word = b.word ^ (x << 7) ^ (x >> 9);
+    b.left = b.left + 64;
+    b.taken = b.taken * 3 + (x & 15) as isize;
+}
+
+fn u64 next(*Bits b, u64 x) {
+    b.word = b.word * 6364136223846793005 + x;
+    b.left = b.left - 1;
+    if (b.left == 12345)
+        refill(b, x);
+    b.word >> 33
+}
+
+pub fn u64 total(*u64 p, isize n) {
+    Bits b;
+    b.word = 1;
+    b.left = 64;
+    b.taken = 0;
+    u64 s = 0;
+    for (isize i = 0; i < n; i += 1) {
+        s += next(&b, p[i]);
+        if (b.left == 23456)
+            refill(&b, s);
+    }
+    return s + b.taken as u64;
+}
+
 fn isize main() {
+    [8]i64 tab = [3, 1, 4, 1, 5, 9, 2, 6];
+    picked = picked + spare(&tab[0], 1000, 7, 11) + spare(&tab[0], 500, 5, 3);
+    [4]u64 words = [1, 2, 3, 4];
+    picked = picked + total(&words[0], countof(words)) as i64;
     i64 acc = 0;
     for (i64 i = 0; i < 1000; i += 1) {
         mostly(i);
