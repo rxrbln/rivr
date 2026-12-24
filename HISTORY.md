@@ -553,6 +553,26 @@ Working end to end on all targets:
   -4.1%, Dhrystone -0.3%, the others within 0.2%; x86-64 programs:
   SQLite -0.4%, zstd -3 -0.3%, bzip2 +0.2%, Lua, PCRE2 and zstd -d
   within 0.1% (`tests/opt/frame_regions.rv`).
+- One analysis of the spill code (`codegen/spill.cc`): the partition of
+  slots and registers that hold the same value (`Values`, met over the
+  predecessors) removes redundant reloads and stores, liveness the dead
+  ones, and slot coalescing takes the slots a store copies from the same
+  partition. Three things went. The second tracker of slots within a
+  block, in the pass after it, found nothing the first had left
+  (`redundantReloads`, now `redundantCopies`: register copies only; there
+  the replacing of a copy's source by the source's own changed no executed
+  instruction either). The motion of partially redundant loads and stores
+  into the predecessors and of stores up the dominator tree gave SQLite
+  0.025%, bzip2 0.10%, bunzip2 0.12%, `zstd -3` 0.03% and Lua and PCRE2
+  nothing, for 2.2% of the compile and more text (zstd 0.23%); without it
+  i386 runs Dhrystone in 3.4% and SHA-256 in 0.5% fewer instructions
+  (CoreMark 0.14% more), `ppc` and AArch64 the benchmark tests in the
+  same. And a second round of dead code found nothing. What pays in
+  `redundantCopies` stays: copies known at the end of a block's only
+  predecessor (SQLite 0.11%, i386 SHA-256 0.6%), uses that read the source
+  (bunzip2 0.45%), the copy that repeats another (Lua 0.5%). 400 lines and
+  10 KB of compiler less, compiling `sqlite3.c` takes 3.1% fewer
+  instructions.
 - Registers by encoding length (`RegInfo::shortEnc`): on x86-64 `rax` to
   `rdi`, `rbx`, `rbp` and `xmm0` to `xmm7` need no REX prefix, on RISC-V
   with C most 16-bit forms reach x8 to x15 and f8 to f15 only. Of the free

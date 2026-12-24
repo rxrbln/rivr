@@ -3689,321 +3689,6 @@ i32 spillStoreReg(Target& T, const MInst& m) {
   return -1;
 }
 
-// by register: the spill slot whose value it holds, -1 none; within a block,
-// from spill loads and stores until the register or the slot is written again
-// or a call clobbers (spill slots are not addressed otherwise)
-namespace {
-struct Holds {
-  const MFunc& f;
-  Target& T;
-  i32 slot[NPHYS];
-  Vec<u32>& uses;
-  Vec<u32>& defs;
-  Holds(const MFunc& fn, Target& t) : f(fn), T(t), uses(rsc.us), defs(rsc.ds) {}
-  RIVR_NOINLINE void reset() {
-    for (u32 r = 0; r < NPHYS; r++)
-      slot[r] = -1;
-  }
-  RIVR_NOINLINE void clobberCall() {
-    for (u32 r = 0; r < NPHYS; r++)
-      if (slot[r] >= 0 && !f.callPreserved.has(r) && (!T.ri.calleeSaved.has(r) || T.ri.vecClobbered.has(r)))
-        forget(r);
-  }
-  RIVR_NOINLINE void forget(u32 r) {
-    slot[r] = -1;
-    for (u32 a : T.ri.alias[r])
-      slot[a] = -1;
-  }
-  RIVR_NOINLINE void written(i32 s) {
-    for (u32 r = 0; r < NPHYS; r++)
-      if (slot[r] == s)
-        slot[r] = -1;
-  }
-  // after m, an access of spill slot s (-1 none) that is no exact load or
-  // store: a memory operand the scheduler's view tells read only keeps it
-  RIVR_NOINLINE void after(const MInst& m, i32 s) {
-    if (m.flags & MF_DBG)
-      return;
-    if (s >= 0) {
-      SchedInfo si;
-      T.schedInfo(m, si);
-      if (!si.load || si.store)
-        written(s);
-    }
-    bool clobber = false;
-    uses.clear();
-    defs.clear();
-    instOperands(T, f, m, uses, defs, clobber);
-    if (clobber)
-      clobberCall();
-    for (u32 d : defs)
-      if (d < NPHYS && !(clobber && f.callPreserved.has(d)))
-        forget(d);
-  }
-};
-}  // namespace
-
-// spill slot coalescing: Chaitin's coalescing (Chaitin 1982) on the spill
-// slots, with their liveness from the spill code after the allocation. A
-// slot interferes with those live at its stores but the one whose value the
-// store copies (a register still holding it), and with those live where a
-// memory operand writes it; slots copied into each other share one where
-// they do not interfere, innermost copies first and along each chain of
-// copies from its start (a rotation's values pair up); slots not copied stay
-// apart, so a variable's debug location in one holds past its live range
-static RIVR_NOINLINE void coalesceSlots(MFunc& f, Target& T, u32 first) {
-  u32 ns = f.slots.n - first, W = (ns + 63) / 64, nb = f.blocks.n;
-  if (ns < 2 || (size_t)ns * W > (512u << 10) || (size_t)nb * W > (2u << 20))
-    return;
-  Vec<u32> at;
-  Vec<i32> src;
-  Vec<Pair<u32, u32>> cp;
-  Vec<u32> cpBlock;
-  Holds h(f, T);
-  for (u32 b = 0; b < nb; b++) {
-    at.push(src.n);
-    h.reset();
-    for (const MInst& m : f.blocks[b].insts) {
-      i32 s = slotOf(f, m, first), r = s >= 0 ? spillStoreReg(T, m) : -1, c = -1;
-      if (s >= 0 && isSpillLoad(T, m)) {
-        h.forget(m.r[0]);
-        h.slot[m.r[0]] = s;
-      } else if (r >= 0) {
-        c = h.slot[(u32)r];
-        if (c >= 0 && c != s && f.slots[(u32)c].size == f.slots[(u32)s].size &&
-            f.slots[(u32)c].align == f.slots[(u32)s].align && f.slots[(u32)c].scalable == f.slots[(u32)s].scalable) {
-          cp.push(makePair((u32)s - first, (u32)c - first));
-          cpBlock.push(b);
-        }
-        h.written(s);
-        h.slot[(u32)r] = s;
-      } else
-        h.after(m, s);
-      src.push(c >= 0 ? c - (i32)first : -1);
-    }
-  }
-  if (!cp.n && ns <= 16)
-    return;
-  const Vec<u32>& depth = blockFreqs(f).depth;
-  // the block's slots read before a store (gen) and stored (kill)
-  Vec<u64> gen, kill, lin, lout;
-  size_t liveWords = (size_t)nb * W;
-  for (Vec<u64>* v : {&gen, &kill, &lin, &lout}) {
-    v->resize((u32)liveWords);
-    v->fill(0);
-  }
-  auto set = [](u64* s, u32 x) { s[x / 64] |= 1ull << (x % 64); };
-  auto clr = [](u64* s, u32 x) { s[x / 64] &= ~(1ull << (x % 64)); };
-  // slots with spill stores: the others (written otherwise) keep their own
-  Vec<u8> known;
-  known.assign(ns, 0);
-  // left out of its middle (a side jump, a landing pad) a block's store does
-  // not end what is live there
-  Vec<u8> open;
-  open.resize(nb);
-  for (u32 b = 0; b < nb; b++) {
-    const MBlock& mb = f.blocks[b];
-    open[b] = mb.ehPad >= 0 || sideJump(T, mb.insts) != mb.insts.n;
-    u64 *g = gen.p + (size_t)b * W, *k = kill.p + (size_t)b * W;
-    for (u32 j = mb.insts.n; j-- > 0;) {
-      const MInst& m = f.blocks[b].insts[j];
-      i32 s = slotOf(f, m, first);
-      if (s < 0)
-        continue;
-      u32 x = (u32)s - first;
-      if (spillStoreReg(T, m) >= 0) {
-        if (!open[b]) {
-          clr(g, x);
-          set(k, x);
-        }
-        known[x] = 1;
-      } else
-        set(g, x);
-    }
-  }
-  solveLiveness(f, W, gen, kill, lin, &lout);
-  // interference at each store; rows and members of each group's slots
-  Vec<u64> row, mem, live;
-  size_t matWords = (size_t)ns * W;
-  row.assign((u32)matWords, 0);
-  mem.assign((u32)matWords, 0);
-  live.resize(W);
-  for (u32 b = 0; b < nb; b++) {
-    for (u32 w = 0; w < W; w++)
-      live[w] = lout.p[(size_t)b * W + w];
-    for (u32 j = f.blocks[b].insts.n; j-- > 0;) {
-      const MInst& m = f.blocks[b].insts[j];
-      i32 s = slotOf(f, m, first);
-      if (s < 0)
-        continue;
-      u32 x = (u32)s - first;
-      // a store; a read-modify-write (or what may write) a new value too
-      bool store = spillStoreReg(T, m) >= 0, rmw = false;
-      if (!store && !isSpillLoad(T, m)) {
-        SchedInfo si;
-        T.schedInfo(m, si);
-        rmw = !si.load || si.store;
-      }
-      if (store || rmw) {
-        u64* rx = row.p + (size_t)x * W;
-        i32 skip = rmw ? -1 : src[at[b] + j];
-        for (u32 w = 0; w < W; w++) {
-          u64 m = live[w];
-          if (w == x / 64)
-            m &= ~(1ull << (x % 64));
-          if (skip >= 0 && w == (u32)skip / 64)
-            m &= ~(1ull << ((u32)skip % 64));
-          if (!m)
-            continue;
-          rx[w] |= m;
-          for (u64 t = m; t; t &= t - 1) {
-            u32 y = w * 64 + (u32)__builtin_ctzll(t);
-            set(row.p + (size_t)y * W, x);
-          }
-        }
-      }
-      if (store && !open[b])
-        clr(live.p, x);
-      else if (!store)
-        set(live.p, x);
-    }
-  }
-  // the copies' order: innermost first, then by the distance of their source
-  // from a slot no copy stores (breadth first; cycles from any member)
-  Vec<u32> first2, to, rank, queue, rep;
-  first2.assign(ns + 1, 0);
-  rank.assign(ns, NONE);
-  for (auto& c : cp)
-    first2[c.second + 1]++;
-  for (u32 x = 0; x < ns; x++)
-    first2[x + 1] += first2[x];
-  to.resize(cp.n);
-  {
-    Vec<u32> fill;
-    fill.resize(ns);
-    for (u32 x = 0; x < ns; x++)
-      fill[x] = first2[x];
-    for (auto& c : cp)
-      to[fill[c.second]++] = c.first;
-  }
-  auto walk = [&](u32 root) {
-    if (rank[root] != NONE)
-      return;
-    rank[root] = 0;
-    queue.clear();
-    queue.push(root);
-    for (u32 q = 0; q < queue.n; q++)
-      for (u32 e = first2[queue[q]]; e < first2[queue[q] + 1]; e++)
-        if (rank[to[e]] == NONE) {
-          rank[to[e]] = rank[queue[q]] + 1;
-          queue.push(to[e]);
-        }
-  };
-  {
-    Vec<u8> stored;
-    stored.assign(ns, 0);
-    for (auto& c : cp)
-      stored[c.first] = 1;
-    for (auto& c : cp)
-      if (!stored[c.second])
-        walk(c.second);
-    for (auto& c : cp)
-      walk(c.second);
-  }
-  Vec<u32> order;
-  for (u32 k = 0; k < cp.n; k++)
-    order.push(k);
-  msort(order, [&](u32 a, u32 b) {
-    u32 da = depth[cpBlock[a]], db = depth[cpBlock[b]];
-    return da != db ? da > db : rank[cp[a].second] < rank[cp[b].second];
-  });
-  rep.resize(ns);
-  for (u32 x = 0; x < ns; x++) {
-    rep[x] = x;
-    set(mem.p + (size_t)x * W, x);
-  }
-  auto find = [&](u32 x) {
-    while (rep[x] != x)
-      x = rep[x] = rep[rep[x]];
-    return x;
-  };
-  auto join = [&](u32 a, u32 b) {
-    const MSlot &sa = f.slots[first + a], &sb = f.slots[first + b];
-    if (a == b || !known[a] || !known[b] || sa.size != sb.size || sa.align != sb.align || sa.scalable != sb.scalable)
-      return false;
-    u64 *ra = row.p + (size_t)a * W, *rb = row.p + (size_t)b * W;
-    u64 *ma = mem.p + (size_t)a * W, *mb = mem.p + (size_t)b * W;
-    for (u32 w = 0; w < W; w++)
-      if (ra[w] & mb[w])
-        return false;
-    for (u32 w = 0; w < W; w++) {
-      ra[w] |= rb[w];
-      ma[w] |= mb[w];
-    }
-    rep[b] = a;
-    return true;
-  };
-  for (u32 k : order) {
-    u32 to = find(cp[k].first);
-    join(find(cp[k].second), to);
-  }
-  // For functions with many spill slots, greedily color remaining
-  // non-interfering spill slots of matching size/align to keep the stack frame
-  // compact (disp8 encodings and lower L1i/L1d footprint).
-  if (ns > 16) {
-    Vec<u32> reps;
-    for (u32 x = 0; x < ns; x++) {
-      if (find(x) != x || !known[x])
-        continue;
-      bool merged = false;
-      for (u32 r : reps)
-        if (join(r, x)) {
-          merged = true;
-          break;
-        }
-      if (!merged)
-        reps.push(x);
-    }
-  }
-  // the slot whose value a shared one holds, by the block's accesses: a
-  // marker of another one's has no location
-  struct Holder {
-    u32 slot, block;
-  };
-  Vec<Holder> holds;
-  Vec<u8> shared;
-  holds.assign(ns, Holder{0, NONE});
-  shared.assign(ns, 0);
-  for (u32 x = 0; x < ns; x++)
-    shared[find(x)] |= find(x) != x;
-  for (u32 b = 0; b < nb; b++)
-    for (MInst& m : f.blocks[b].insts) {
-      if (m.flags & MF_DBG) {
-        for (u32 p = 0; p < dbgPieces(m); p++)
-          if (dbgKind(m, p) == DK_SPILL && m.r[p] >= first && m.r[p] < f.slots.n) {
-            u32 x = m.r[p] - first, r = find(x);
-            bool in = lin.p[(size_t)b * W + x / 64] >> (x % 64) & 1;
-            if (shared[r] && (holds[r].block == b ? holds[r].slot != x : !in))
-              setDbgKind(m, p, DK_NONE);
-            else
-              m.r[p] = first + r;
-          }
-      } else if (slotOf(f, m, first) >= 0) {
-        u32 x = m.sym - first, r = find(x);
-        holds[r] = {x, b};
-        m.sym = first + r;
-      }
-    }
-  for (u32 x = 0; x < ns; x++)
-    if (find(x) != x)
-      f.slots[first + x] = MSlot{0, 1, 0};
-}
-
-// a reload of a spill slot into a register that still holds it goes, one
-// that another register holds becomes a copy where the target has one; a
-// store of a register holding the slot's value goes, a spill store the block
-// overwrites before any reload too, and a reload whose register the block
-// writes before reading it; redundant register-to-register copies go too
 struct ExitCopy {
   i64 imm;
   u16 reg, op;
@@ -4084,21 +3769,6 @@ struct CopyTracker {
     for (u32 a : T.ri.alias[r])
       killOne(a);
   }
-  RIVR_NOINLINE void chainCopy(MInst& m, u32 cd, u32& cs) const {
-    if (copy[cs] < 0 || copyOp[cs] != m.op || copyAux[cs] != m.aux || copyImm[cs] != m.imm)
-      return;
-    u32 r1 = (u32)copy[cs];
-    if (r1 == cd || r1 >= NPHYS || T.ri.cls[r1] != T.ri.cls[cs] || !T.ri.allocatable.has(r1) || aliases(cd, r1))
-      return;
-    if (m.nd != 1 || !m.nu || m.r[0] != cd)
-      return;
-    for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++)
-      if (m.r[k] != cs)
-        return;
-    for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++)
-      m.r[k] = r1;
-    cs = r1;
-  }
   RIVR_NOINLINE void propUses(MInst& m, const Vec<u32>& defs, bool clobber) const {
     if (!activeN || clobber || m.op == OP_ASM || m.op == OP_TABLE || (m.flags & MF_DBG))
       return;
@@ -4133,32 +3803,16 @@ static bool isBranchInst(Target& T, const MInst& m) {
   return !(m.flags & MF_DBG) && blockJump(T, m);
 }
 
-static RIVR_NOINLINE void sweepDead(MFunc& f, Target& T, u32 first, const CopyTracker& ct,
-                                    Vec<u8>& over, Vec<u32>& uses, Vec<u32>& defs, Vec<MInst>& v, bool spills) {
-  if (spills)
-    over.fill(0);
+static RIVR_NOINLINE void sweepDead(MFunc& f, Target& T, const CopyTracker& ct, Vec<u32>& uses, Vec<u32>& defs, Vec<MInst>& v) {
   RegSet dead;
   u32 keep = v.n;
   for (u32 k = v.n; k-- > 0;) {
     const MInst& m = v[k];
-    if (isBranchInst(T, m)) {
-      if (spills)
-        over.fill(0);
+    if (isBranchInst(T, m))
       dead = RegSet{};
-    }
     bool drop = false;
-    if (spills) {
-      i32 s = slotOf(f, m, first);
-      if (s >= 0 && spillStoreReg(T, m) >= 0) {
-        drop = over[(u32)s];
-        over[(u32)s] = 1;
-      } else if (s >= 0)
-        over[(u32)s] = 0;
-      if (s >= 0 && isSpillLoad(T, m) && dead.has(m.r[0]))
-        drop = true;
-    }
     u32 cd, cs;
-    if (!drop && !(m.flags & (MF_DBG | MF_VOL | MF_SIDE)) && !m.pred && !m.cfi && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS &&
+    if (!(m.flags & (MF_DBG | MF_VOL | MF_SIDE)) && !m.pred && !m.cfi && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS &&
         T.ri.allocatable.has(cd) && ct.isFullCopy(cd, m) && dead.has(cd))
       drop = true;
     if (!drop && !(m.flags & MF_DBG)) {
@@ -4190,66 +3844,29 @@ static RIVR_NOINLINE void sweepDead(MFunc& f, Target& T, u32 first, const CopyTr
   }
 }
 
-static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
-  bool hasSpills = f.slots.n > first;
-  if (!hasSpills && !f.level)
+// a copy of a register into one that holds the same value goes, and one whose
+// register the block writes before reading it, its uses reading the source
+static RIVR_NOINLINE void redundantCopies(MFunc& f, Target& T) {
+  if (!f.level)
     return;
-  Holds h(f, T);
-  Vec<u8>& over = rsc.over;
-  if (hasSpills)
-    over.resize(f.slots.n);
   CopyTracker ct(T);
-  Vec<u32>&uses = h.uses, &defs = h.defs;
+  Vec<u32>&uses = rsc.us, &defs = rsc.ds;
   struct ExitSpan {
     u32 copyOff = 0, copyLen = 0;
     bool saved = false;
   };
   const Preds& preds = blockPreds(f);
-  Vec<u32> order;
   Vec<u8> needExit;
   Vec<ExitSpan> exitAt;
   Vec<ExitCopy> exitCopies;
   u32 nb = f.blocks.n;
-  order.reserve(nb);
-  if (nb > 1) {
-    needExit.assign(nb, 0);
-    for (u32 b = 1; b < nb; b++)
-      if (preds[b].n == 1 && preds[b][0] != b)
-        needExit[preds[b][0]] = 1;
-    exitAt.resize(nb);
-    Vec<u8> vis;
-    vis.assign(nb, 0);
-    struct Frame {
-      u32 b, next;
-    };
-    Vec<Frame> stk;
-    stk.push(Frame{0, 0});
-    vis[0] = 1;
-    while (stk.n) {
-      Frame& fr = stk.back();
-      const Vec<u32>& su = f.blocks[fr.b].succs;
-      if (fr.next < su.n) {
-        u32 s = su[fr.next++];
-        if (!vis[s]) {
-          vis[s] = 1;
-          stk.push(Frame{s, 0});
-        }
-      } else {
-        order.push(fr.b);
-        stk.pop();
-      }
-    }
-    for (u32 l = 0, r = order.n; l + 1 < r; l++, r--)
-      std::swap(order[l], order[r - 1]);
-    for (u32 b = 0; b < nb; b++)
-      if (!vis[b])
-        order.push(b);
-  } else {
-    for (u32 b = 0; b < nb; b++)
-      order.push(b);
-  }
+  needExit.assign(nb, 0);
+  exitAt.resize(nb);
+  for (u32 b = 1; b < nb; b++)
+    if (preds[b].n == 1 && preds[b][0] != b)
+      needExit[preds[b][0]] = 1;
   auto saveExit = [&](u32 b) {
-    if (!needExit.n || !needExit[b])
+    if (!needExit[b])
       return;
     ExitSpan& es = exitAt[b];
     es.saved = true;
@@ -4260,10 +3877,8 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
       exitCopies.push(ExitCopy{ct.copyImm[a], a, ct.copyOp[a], ct.copy[a], ct.copyAux[a], ct.copyFull[a]});
     }
   };
-  for (u32 bi : order) {
+  for (u32 bi : blockDominators(f).rpo) {
     MBlock& mb = f.blocks[bi];
-    if (hasSpills)
-      h.reset();
     u32 pred = bi > 0 && preds[bi].n == 1 && preds[bi][0] != bi && !mb.isEhPad ? preds[bi][0] : NONE;
     if (pred != NONE && exitAt[pred].saved) {
       const ExitSpan& es = exitAt[pred];
@@ -4286,70 +3901,22 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
     for (u32 idx = 0; idx < ni; idx++) {
       MInst m = mb.insts[idx];
       if (m.op == OP_ASM) {
-        if (hasSpills)
-          h.reset();
         ct.reset();
         mb.insts[w++] = m;
         continue;
-      }
-      i32 s = hasSpills ? slotOf(f, m, first) : -1;
-      if (hasSpills && s >= 0) {
-        i32 r = spillStoreReg(T, m);
-        if (isSpillLoad(T, m)) {
-          if (h.slot[m.r[0]] == s)
-            continue;
-          // forwarded from another register that holds the slot
-          MInst c = m;
-          for (u32 x = 0; x < NPHYS; x++)
-            if (h.slot[x] == s && T.reloadCopy(m.r[0], x, c))
-              break;
-          h.forget(m.r[0]);
-          h.slot[m.r[0]] = s;
-          ct.killCopy(m.r[0]);
-          u32 cd, cs;
-          if (!c.pred && T.isCopy(c, cd, cs) && cd < NPHYS && cs < NPHYS &&
-              T.ri.cls[cd] == T.ri.cls[cs] && !ct.aliases(cd, cs))
-            ct.setCopy(cd, cs, c);
-          mb.insts[w++] = c;
-          continue;
-        }
-        if (r >= 0) {
-          if (h.slot[(u32)r] == s)
-            continue;
-          h.written(s);
-          h.slot[(u32)r] = s;
-          mb.insts[w++] = m;
-          continue;
-        }
       }
       u32 cd, cs;
       if (!(m.flags & MF_DBG) && !m.pred && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS &&
           T.ri.cls[cd] == T.ri.cls[cs]) {
         if (!m.cfi && !(m.flags & (MF_VOL | MF_SIDE)) && ct.isSameCopy(cd, cs, m))
           continue;
-        ct.chainCopy(m, cd, cs);
-        if (hasSpills) {
-          i32 srcSlot = h.slot[cs];
-          h.after(m, s);
-          if (srcSlot >= 0 &&
-              (T.ri.cls[cd] == RC_INT ? !m.aux && !m.imm
-                                      : (T.fullCopy(m) || (T.ri.cls[cd] == RC_FP && !m.aux && !m.imm && f.slots[(u32)srcSlot].size <= 8))) &&
-              !ct.aliases(cd, cs))
-            h.slot[cd] = srcSlot;
-        }
         ct.killCopy(cd);
         if (!ct.aliases(cd, cs))
           ct.setCopy(cd, cs, m);
         mb.insts[w++] = m;
         continue;
       }
-      if (!(m.flags & MF_DBG) && (hasSpills || ct.activeN)) {
-        if (hasSpills && s >= 0) {
-          SchedInfo si;
-          T.schedInfo(m, si);
-          if (!si.load || si.store)
-            h.written(s);
-        }
+      if (!(m.flags & MF_DBG) && ct.activeN) {
         bool clobber = false;
         uses.clear();
         defs.clear();
@@ -4357,26 +3924,18 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
         // a tail call's target stays in the register the epilogue leaves alone
         if (m.op != T.ri.tailCall)
           ct.propUses(m, defs, clobber);
-        if (clobber) {
-          if (hasSpills)
-            h.clobberCall();
-          if (ct.activeN)
-            ct.clobberCallCopy(f.callPreserved);
-        }
+        if (clobber)
+          ct.clobberCallCopy(f.callPreserved);
         for (u32 d : defs)
-          if (d < NPHYS && !(clobber && f.callPreserved.has(d))) {
-            if (hasSpills)
-              h.forget(d);
-            if (ct.activeN)
-              ct.killCopy(d);
-          }
+          if (d < NPHYS && !(clobber && f.callPreserved.has(d)))
+            ct.killCopy(d);
       }
       mb.insts[w++] = m;
     }
     mb.insts.n = w;
     if (sideJump(T, mb.insts) == mb.insts.n)
       saveExit(bi);
-    sweepDead(f, T, first, ct, over, uses, defs, mb.insts, hasSpills);
+    sweepDead(f, T, ct, uses, defs, mb.insts);
   }
 }
 
@@ -4765,8 +4324,8 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
   }
   if (!f.returnsTwice)
     coalesceSlots(f, T, first);
-  moveSpills(f, T, first);
-  redundantReloads(f, T, first);
+  cleanSpills(f, T, first);
+  redundantCopies(f, T);
   if (stats && first < f.slots.n)
     for (const MBlock& b : f.blocks)
       for (const MInst& m : b.insts) {

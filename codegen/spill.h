@@ -14,10 +14,13 @@ i32 slotOf(const MFunc& f, const MInst& m, u32 first);
 bool isSpillLoad(Target& T, const MInst& m);
 i32 spillStoreReg(Target& T, const MInst& m);
 
-// removes the spill code across blocks that moves a value to where it is:
-// redundant on all paths, partially redundant at joins (moved into the
-// predecessors that need it, by the blocks' frequencies) and dead
-void moveSpills(MFunc& f, Target& T, u32 first);
+// slots copied into each other, and with many of them any that are not live
+// at once, become one
+void coalesceSlots(MFunc& f, Target& T, u32 first);
+
+// removes the spill code, across blocks, that moves a value to where it is
+// on all paths, and what no path reads
+void cleanSpills(MFunc& f, Target& T, u32 first);
 
 // load r, [s]; op r, r, x; store [s], r with r dead after it becomes
 // op [s], x where the target has it (Target::foldSpill)
