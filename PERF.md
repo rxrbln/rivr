@@ -1325,6 +1325,9 @@ together; `.text` in bytes of the shared programs, gcc and rivr):
 | zstd 1.6.0 `-d` | 98.9 | 89.6 | -9.4% | 698138 | 911621 |
 | zstd 1.6.0 `-3` | 219.9 | 262.9 | +19.6% | | |
 
+With `shrd`/`shld` for 64-bit shifts whose inverse count is hoisted or
+shared: zstd `-3` 246.3 (+12.0%), zstd's `.text` 903813.
+
 The x86-64 host (AMD Ryzen 9 9950X3D, CPU 14 pinned) runs i386 code
 natively: `tests/bench/kernels.sh` with `RIVR="build/rivr --target i386"`
 against gcc 16.1 `-m32`, first the baselines (rivr's x87 code, gcc

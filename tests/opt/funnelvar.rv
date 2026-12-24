@@ -1,0 +1,35 @@
+// The halves of a 64-bit shift by a variable count are one shrd or shld on
+// i386, also where the count's inverse is shared or hoisted out of a loop.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: i386
+// ir-only: hsum two left
+// asm-count: 3 shrd
+// asm-count: 1 shld
+import std;
+
+pub fn u32 hsum(*u64 p, isize n, u32 h) {
+    u32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += ((p[i] * 0xcf1bbcdcb7a56463) >> (64 - h)) as u32;
+    s
+}
+
+pub fn u32 two(u64 x, u64 y, u32 n) {
+    (x >> n) as u32 ^ (y >> n) as u32
+}
+
+pub fn u64 left(*u64 p, isize n, u32 k) {
+    u64 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s ^= p[i] << k;
+    s
+}
+
+fn main() {
+    [5]u64 v = [1, 0x8000000000000001, 0x123456789abcdef0, 0xffffffffffffffff, 0x100000000];
+    for (u32 h = 1; h <= 64; h += 21)
+        printf("%u\n", hsum(&v[0], countof(v), h));
+    for (u32 n = 0; n < 64; n += 9)
+        printf("%u %x\n", two(v[2], v[3], n), left(&v[0], countof(v), n));
+}

@@ -1603,14 +1603,18 @@ struct Sel : ISel {
     // the same by a variable count: shld and shrd
     for (Inst* i : b->insts) {
       Inst *d, *s, *n;
-      if (Inst* o = m32 && !i->dead && !folded[i->id] ? funnelVar(i, d, s, n) : nullptr)
-        for (Inst* x : {i->args[0], i->args[1], o->args[0], o->args[1]})
+      if (Inst* o = m32 && !i->dead && !folded[i->id] ? funnelVar(i, d, s, n) : nullptr) {
+        for (Inst* x : {i->args[0], i->args[1], o->args[0]})
           folded[x->id] = F_PART;
+        Inst* inv = o->args[1];
+        if (inv->bb == b && !folded[inv->id] && oneRealUse(inv, o))
+          folded[inv->id] = F_PART;
+      }
     }
   }
   // d << n | (s >> 1) >> (31 - n), the halves of a wide shift (Legalize), or
-  // d >> n | (s << 1) << (31 - n), nothing else reading its parts: the shift
-  // by 31 - n, else null
+  // d >> n | (s << 1) << (31 - n), nothing else reading its shifts: the shift
+  // by 31 - n (a count that may be shared or hoisted), else null
   RIVR_NOINLINE Inst* funnelVar(Inst* i, Inst*& d, Inst*& s, Inst*& n) {
     if (i->op != ::Op::Or || i->ty != IT_W)
       return nullptr;
@@ -1623,11 +1627,11 @@ struct Sel : ISel {
       n = a->args[1];
       if (one->op != o->op || !isC(one->args[1]) || one->args[1]->imm != 1 || inv->op != ::Op::Xor || inv->args[0] != n ||
           !isC(inv->args[1]) || inv->args[1]->imm != 31 || n->op != ::Op::And || !isC(n->args[1]) || n->args[1]->imm != 31 ||
-          !oneRealUse(a, i) || !oneRealUse(o, i) || !oneRealUse(one, o) || !oneRealUse(inv, o))
+          !oneRealUse(a, i) || !oneRealUse(o, i) || !oneRealUse(one, o))
         continue;
       s = one->args[0];
       bool here = true;
-      for (Inst* x : {a, o, one, inv})
+      for (Inst* x : {a, o, one})
         here = here && x->bb == i->bb && (!folded[x->id] || folded[x->id] == F_PART);
       return here ? o : nullptr;
     }

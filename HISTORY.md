@@ -4627,6 +4627,16 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
 - The baseline is the i486: `bswap` for byte swaps, `xadd`/`cmpxchg`
   available; no `cmov`, so selects take the generic expansion.
   `--cpu +cmov` (P6) enables word selects by `cmov`.
+- The halves of a 64-bit shift by a variable count (legalization's `d >>
+  n | (s << 1) << (31 - n)`) are one `shrd` or `shld` by `cl`. The
+  matcher wanted the inverse count `31 - n` in the shift's block and read
+  by it alone: in a loop it is hoisted, and two shifts by one count
+  share it, so the hash of zstd's match finders (`(x * prime) >> (64 -
+  hBits)`) kept `shl 1; shl; or` and a second count in memory. The count
+  is not read by the instruction, so it may be anywhere; unused, its
+  code goes. zstd `-3` on i386 262.9 to 246.3 million instructions
+  (-6.3%), 7.8 KB less code; the other programs the same
+  (`tests/opt/funnelvar.rv`).
 - Registers: `eax`, `ecx`, `edx`, `ebx`, `ebp` are allocated (the
   byte-addressable ones first), `esi` and `edi` are the spill scratch
   registers, saved by the frame when used (callee saved, like `ebx` and
