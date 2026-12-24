@@ -249,8 +249,8 @@ struct Flow {
         if (m.flags & MF_DBG)
           continue;
         if (dbgKind(k.loc.aux, q) == DK_SPILL && r == NOREG) {
-          if ((m.flags & MF_FRAME) && m.sym == k.loc.r[q] && spillStoreReg(T, m) >= 0)
-            r = (u32)spillStoreReg(T, m);
+          if ((m.flags & MF_FRAME) && m.sym == k.loc.r[q] && spillStoreReg(m) >= 0)
+            r = (u32)spillStoreReg(m);
           continue;
         }
         uses.clear();
@@ -429,11 +429,8 @@ struct Flow {
 };
 
 static bool isSpillWrite(Target& T, const MInst& m) {
-  for (u32 c = 0; m.nd == 1 && m.r[0] < NPHYS && c < RC_COUNT; c++) {
-    MInst l = T.spillLoad(m.r[0], m.sym, (u8)c);
-    if (m.op == l.op && m.nd == l.nd && m.nu == l.nu && m.imm == l.imm && m.aux == l.aux)
-      return false;
-  }
+  if (isSpillLoad(m))
+    return false;
   SchedInfo si;
   T.schedInfo(m, si);
   return !si.load || si.store;

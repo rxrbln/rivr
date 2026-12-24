@@ -127,12 +127,12 @@ struct Values {
     i32 s = slotOf(f, m, first);
     if (s >= 0) {
       s -= (i32)first;
-      if (isSpillLoad(T, m)) {
+      if (isSpillLoad(m)) {
         ev.push(Event{at, ix[m.r[0]], (u32)s, EV_LOAD});
         kill(m.r[0], ix[m.r[0]]);
         return;
       }
-      i32 r = spillStoreReg(T, m);
+      i32 r = spillStoreReg(m);
       if (r >= 0) {
         ev.push(Event{at, (u32)s, ix[r], EV_STORE});
         return;
@@ -312,7 +312,7 @@ struct Spills {
     i32 s = slotOf(f, m, first);
     if (s >= 0) {
       u32 x = (u32)s - first;
-      i32 r = spillStoreReg(T, m);
+      i32 r = spillStoreReg(m);
       if (r >= 0) {
         if (!k && !has(g, x))
           return true;
@@ -320,7 +320,7 @@ struct Spills {
         setReg(g, (u32)r);
         return false;
       }
-      if (isSpillLoad(T, m)) {
+      if (isSpillLoad(m)) {
         bool live = has(g, ns + m.r[0]);
         for (u32 a : T.ri.alias[m.r[0]])
           live |= has(g, ns + a);
@@ -394,7 +394,7 @@ struct Spills {
       u32 keep = is.n;
       for (u32 k = is.n; k-- > 0;) {
         if (!(is[k].flags & MF_DBG) && back(is[k], cur.p, nullptr, open[b])) {
-          if (spillStoreReg(T, is[k]) >= 0)
+          if (spillStoreReg(is[k]) >= 0)
             lost[is[k].sym - first] = 1;
           else if (dbg)
             inSlot(is, keep, is[k].r[0], is[k].sym);
@@ -574,7 +574,7 @@ void coalesceSlots(MFunc& f, Target& T, u32 first) {
       if (s < 0)
         continue;
       u32 x = (u32)s - first;
-      if (spillStoreReg(T, m) >= 0) {
+      if (spillStoreReg(m) >= 0) {
         if (!open[b]) {
           clr(g, x);
           set(k, x);
@@ -601,8 +601,8 @@ void coalesceSlots(MFunc& f, Target& T, u32 first) {
         continue;
       u32 x = (u32)s - first;
       // a store; a read-modify-write (or what may write) a new value too
-      bool store = spillStoreReg(T, m) >= 0, rmw = false;
-      if (!store && !isSpillLoad(T, m)) {
+      bool store = spillStoreReg(m) >= 0, rmw = false;
+      if (!store && !isSpillLoad(m)) {
         SchedInfo si;
         T.schedInfo(m, si);
         rmw = !si.load || si.store;
@@ -778,9 +778,9 @@ void fuseSpills(MFunc& f, Target& T, u32 first) {
       if (m.flags & MF_DBG)
         continue;
       i32 s = l != NONE ? slotOf(f, m, first) : -1;
-      if (s >= 0 && slotOf(f, is[l], first) == s && isSpillLoad(T, is[l])) {
+      if (s >= 0 && slotOf(f, is[l], first) == s && isSpillLoad(is[l])) {
         const MInst& a = is[o];
-        i32 r = spillStoreReg(T, m);
+        i32 r = spillStoreReg(m);
         bool ok = r >= 0 && is[l].r[0] == (u32)r && a.nd == 1 && a.nu && a.r[0] == (u32)r && a.r[1] == (u32)r;
         for (u32 j = 2; j <= a.nu && ok; j++)
           ok = a.r[j] < NPHYS && !T.ri.overlaps(a.r[j], (u32)r);

@@ -524,6 +524,7 @@ struct Stackifier {
     x.op = XMEM;
     x.aux = opc | digit << 8;
     x.nd = 0;
+    x.flags &= ~MF_SPILL;
     x.cfi = 0;
     // drop the x87 registers: the load's def, the store's value, the
     // operation's def and operand (before the address)

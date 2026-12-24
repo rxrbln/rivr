@@ -389,28 +389,6 @@ RIVR_NOINLINE void emitAccess(Vec<MInst>& out, MFunc& f, Target& T, bool load, u
   buildAccess(out.add(), f, T, load, v, s, at, c);
 }
 
-RIVR_NOINLINE bool sameInst(const MInst& a, const MInst& b) {
-  if (a.op != b.op || a.nd != b.nd || a.nu != b.nu || a.sym != b.sym || a.imm != b.imm || a.aux != b.aux)
-    return false;
-  for (u32 j = 0; j < MI_OPS; j++)
-    if (a.r[j] != b.r[j])
-      return false;
-  return true;
-}
-
-// m is spill code built by access() on a vreg, not an instruction with a
-// memory operand folded from a slot
-RIVR_NOINLINE bool isAccess(MFunc& f, Target& T, const MInst& m) {
-  u32 v = 0;
-  for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
-    if (isVreg(m.r[j])) {
-      if (v && v != m.r[j])
-        return false;
-      v = m.r[j];
-    }
-  return v && sameInst(m, access(f, T, m.nd != 0, v, m.sym, m, f.vregClass(v)));
-}
-
 // one spilled use of m read from its slot by a memory operand form of the
 // instruction (Appel and George 2001: spilling for CISC machines)
 template <class Slot, class InArg>
@@ -541,13 +519,9 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
         return p.t;
     return 0;
   };
-  auto isHomeStore = [&](const MInst& m) -> bool {
-    if (m.nd || !(m.flags & MF_FRAME) || !isAccess(f, T, m))
-      return false;
-    for (u32 j = 0; j < m.nu; j++)
-      if (in(m.r[j]) && !remat[m.r[j] - VREG0] && (i32)m.sym == sp.home[m.r[j] - VREG0])
-        return true;
-    return false;
+  // spill code m of r at r's own home slot
+  auto atHome = [&](const MInst& m, u32 r) {
+    return in(r) && !remat[r - VREG0] && (i32)m.sym == sp.home[r - VREG0];
   };
   Vec<Pair<u32, u32>> tm, promoted;  // vreg, its temporary in this instruction; temps that may spill again (temp, home)
   Vec<MInst> post;
@@ -599,10 +573,8 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
           m.r[j] = t;
       if (m.nd == 1 && in(m.r[0]) && remat[m.r[0] - VREG0])
         continue;
-      // a loop temporary spilled again: its load from or store to its home goes
-      else if (m.nd == 1 && in(m.r[0]) && (m.flags & MF_FRAME) && (i32)m.sym == sp.home[m.r[0] - VREG0] && isAccess(f, T, m))
-        continue;
-      else if (isHomeStore(m))
+      // a loop temporary spilled again: its loads from and stores to its home go
+      else if ((m.flags & MF_SPILL) && atHome(m, isSpillLoad(m) ? m.r[0] : (u32)spillStoreReg(m)))
         continue;
       else if (T.isCopy(m, cd, cs) && in(cd) && in(cs) && !remat[cs - VREG0] && sp.home[cd - VREG0] == sp.home[cs - VREG0])
         continue;
@@ -2988,12 +2960,9 @@ void Allocator::rewriteOperands() {
         }
       }
       // spill code of a home slot again on the register (or scratch) of its vreg
-      if (m.flags & MF_FRAME && m.sym < sp.isHome.n && sp.isHome[m.sym] && isAccess(f, T, m)) {
-        u32 v = 0;
-        for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
-          if (isVreg(m.r[j]))
-            v = m.r[j];
-        if (!v)
+      if (m.flags & MF_SPILL && m.sym < sp.isHome.n && sp.isHome[m.sym]) {
+        u32 v = isSpillLoad(m) ? m.r[0] : (u32)spillStoreReg(m);
+        if (!isVreg(v))
           out.push(m);
         else if (spilled(v)) {
           u8 c = f.vregClass(v);
@@ -3412,21 +3381,6 @@ void deadDefs(MFunc& f, Target& T) {
 
 i32 slotOf(const MFunc& f, const MInst& m, u32 first) {
   return !(m.flags & MF_DBG) && (m.flags & MF_FRAME) && m.sym >= first && m.sym < f.slots.n ? (i32)m.sym : -1;
-}
-
-bool isSpillLoad(Target& T, const MInst& m) {
-  for (u32 c = 0; m.nd == 1 && m.r[0] < NPHYS && c < RC_COUNT; c++)
-    if (sameInst(m, T.spillLoad(m.r[0], m.sym, (u8)c)))
-      return true;
-  return false;
-}
-
-i32 spillStoreReg(Target& T, const MInst& m) {
-  for (u32 j = 0; !m.nd && j < m.nu; j++)
-    for (u32 c = 0; m.r[j] < NPHYS && c < RC_COUNT; c++)
-      if (sameInst(m, T.spillStore(m.r[j], m.sym, (u8)c)))
-        return (i32)m.r[j];
-  return -1;
 }
 
 struct ExitCopy {
@@ -4009,9 +3963,9 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
       for (const MInst& m : b.insts) {
         if (slotOf(f, m, first) < 0)
           continue;
-        if (spillStoreReg(T, m) >= 0)
+        if (spillStoreReg(m) >= 0)
           stats->stores++;
-        else if (isSpillLoad(T, m))
+        else if (isSpillLoad(m))
           stats->loads++;
         else
           stats->folded++;

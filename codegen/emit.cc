@@ -1627,7 +1627,7 @@ static MInst spillInst(const SpillForm& s, u32 reg, u32 slot, bool load) {
     m.base = 0;
   }
   m.aux = s.aux;
-  m.flags = (u16)(MF_FRAME | s.flags);
+  m.flags = (u16)(MF_FRAME | MF_SPILL | s.flags);
   m.sym = slot;
   return m;
 }

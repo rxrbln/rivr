@@ -9,10 +9,10 @@ struct Target;
 // the spill slot (from first on) m accesses, -1 for none
 i32 slotOf(const MFunc& f, const MInst& m, u32 first);
 
-// m is exactly a spill load of r[0], or a spill store of the register
-// returned (-1: none), of any class (classes may share registers)
-bool isSpillLoad(Target& T, const MInst& m);
-i32 spillStoreReg(Target& T, const MInst& m);
+// m is a spill load of r[0], or a spill store of the register returned (-1: none),
+// not an instruction with a memory operand folded from a slot
+inline bool isSpillLoad(const MInst& m) { return (m.flags & MF_SPILL) && m.nd; }
+inline i32 spillStoreReg(const MInst& m) { return (m.flags & MF_SPILL) && !m.nd ? (i32)m.r[m.nu - 1] : -1; }
 
 // slots copied into each other, and with many of them any that are not live
 // at once, become one

@@ -46,6 +46,7 @@ enum MFlag : u16 {
   MF_SIDE = 1u << 8,   // side effect (update store, counted loop branch): kept even when its defs are unused
   MF_TERM = 1u << 9,   // of a call whose exceptions end the program
   MF_ADDR = 1u << 10,  // the memory operand's address wraps at ObjTarget::ptrBits, narrower than its registers
+  MF_SPILL = 1u << 11,  // built by Target::spillLoad (its def the value) or spillStore (its last use)
 };
 
 // Op::Pc before selection: an Op::Func of this function index (codegen
