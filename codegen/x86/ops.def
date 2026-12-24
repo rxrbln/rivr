@@ -133,6 +133,8 @@ OP(PUNPCKLWD,     "punpcklwd",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0
 OP(PUNPCKLQDQ,    "punpcklqdq",     scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x6C))
 OP(PUNPCKLDQ,     "punpckldq",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x62))
 OP(PUNPCKHBW,     "punpckhbw",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x68))
+OP(PUNPCKHWD,     "punpckhwd",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x69))
+OP(PUNPCKHDQ,     "punpckhdq",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x6A))
 OP(PFADD,         "pfadd",          scOp(OC_VFP),         10 << 4 | 2,     0x9E)
 OP(PFSUB,         "pfsub",          scOp(OC_VFP),         10 << 4 | 2,     0x9A)
 OP(PFMUL,         "pfmul",          scOp(OC_VFP),         10 << 4 | 2,     0xB4)

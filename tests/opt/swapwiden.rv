@@ -1,0 +1,39 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// byte swaps and masks of halfwords added in 64-bit lanes: SSE2 computes
+// them once in halfword lanes and widens by halves then
+// ir-target: x86-64
+// ir-only: cells
+// ir-count: 1 :v16 = shl
+// ir-count: 2 :v32 = vunpack
+// ir-count: 4 :v64 = vunpack
+// asm: punpckhwd
+// asm: punpckhdq
+
+const isize N = 43;
+
+pub fn cells(*u64 d, *u16 p, u16 mask, u64 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a + (bswap(p[i]) & mask) as u64;
+}
+
+[N]u64 out;
+[N]u16 page;
+
+fn isize main() {
+    for (isize i = 0; i < N; i += 1)
+        page[i] = (i * 40503) as u16;
+    isize bad = 0;
+    for (isize n = 0; n <= N; n += 1) {
+        for (isize i = 0; i < N; i += 1)
+            out[i] = 7;
+        cells(&out[0], &page[0], 0x8fff, 0xffffffffffff, n);
+        for (isize i = 0; i < N; i += 1) {
+            u64 x = page[i] as u64;
+            u64 w = 0xffffffffffff + (((x & 255) << 8 | x >> 8) & 0x8fff);
+            bad += (out[i] != (if (i < n) w else 7)) as isize;
+        }
+    }
+    if (bad == 0) 42 else 1
+}

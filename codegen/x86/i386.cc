@@ -123,6 +123,7 @@ bool X86::enableExt32(ExtQuery q) {
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] |= VC_ABS;
     if (ext & EXT_SSE41) {
+      vec.widen = false;
       features |= FT_FROUND;
       vec.caps[0] |= VC_SMIN;
       vec.caps[1] |= VC_UMIN;
@@ -136,7 +137,7 @@ bool X86::enableExt32(ExtQuery q) {
   for (u32& c : vec.caps)
     c = 0;
   vec.partial = false;
-  vec.avg = vec.dotw = false;
+  vec.avg = vec.dotw = vec.widen = false;
   vec.mulhi = 0;
   vec.perm = 0;
   vec.permPart = vec.permMem = false;
@@ -164,7 +165,7 @@ bool X86::enableExt32(ExtQuery q) {
   } else {
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | EXT_SSE | EXT_SSE2;
     features = (features | FT_FMOVE) & ~(u64)FT_MADD;
-    vec.avg = vec.dotw = true;
+    vec.avg = vec.dotw = vec.widen = true;
     vec.mulhi = 2 | 4;
     vec.bytes = 16;
     vec.regs = 8;
@@ -177,6 +178,7 @@ bool X86::enableExt32(ExtQuery q) {
     vec.splatLocal = true;
     if (all) {
       ext |= EXT_SSE3 | EXT_SSSE3 | EXT_SSE41;
+      vec.widen = false;
       vec.perm = 16;
       vec.permPart = true;
       vec.permMem = true;

@@ -109,7 +109,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   vec.avg = vec.shiftBy = true;
   vec.mulhi = 2 | 4;
   vec.accw = 8;
-  vec.sad = vec.dotw = true;
+  vec.sad = vec.dotw = vec.widen = true;
   // the register file: its spill scratch pair is allocated where nothing spills
   vec.regs = 16;
   vec.splatLocal = true;
@@ -1010,7 +1010,7 @@ bool X86::enableExt64(ExtQuery q) {
     features &= ~(FT_FROUND | FT_CRC32C | FT_FSELECT);
     vec.bytes = 8;
     vec.fpBytes = 0;
-    vec.reverse = false;
+    vec.reverse = vec.widen = false;
     vec.regs = 8;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT;
     vec.caps[1] = VC_INT | VC_MUL | VC_USAT;
@@ -1038,6 +1038,7 @@ bool X86::enableExt64(ExtQuery q) {
       vec.caps[k] |= VC_ABS;
     vec.caps[1] |= VC_DOTB;
     if (ext & EXT_SSE41) {
+      vec.widen = false;  // pmovzx loads
       vec.caps[0] |= VC_SMIN;
       vec.caps[1] |= VC_UMIN;
       vec.caps[2] |= VC_SMIN | VC_UMIN;
@@ -1054,6 +1055,7 @@ bool X86::enableExt64(ExtQuery q) {
       ri.localRegs.clr(r);
   vec.bytes = p->bytes;
   vec.fpBytes = 0;
+  vec.widen = false;
   vec.entry = 0;
   vec.regs = p->regs;
   vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FTOI | VC_CVT | VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;

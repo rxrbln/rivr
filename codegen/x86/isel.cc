@@ -3875,6 +3875,12 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VUnpack: {
+      if (!evex()) {
+        static const u16 unp[][2] = {{PUNPCKLBW, PUNPCKHBW}, {PUNPCKLWD, PUNPCKHWD}, {PUNPCKLDQ, PUNPCKHDQ}};
+        u32 src = reg(a);
+        vbin(unp[lgBytes(i->size)][i->imm], v(i), src, vconst(VZERO));
+        break;
+      }
       u32 s = lgBytes(i->size), part = (u32)i->imm, np = 1u << (lane - s), src = reg(a);
       if (np == 2 && part)
         src = vextract(VEXTRACTI64X4, src, 1, X_EVEX);

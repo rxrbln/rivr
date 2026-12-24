@@ -149,7 +149,7 @@ enum class Op : u8 {
   // realign); VRealign(lo, hi, c) is the vector at address a from hi, the
   // aligned one of a + bytes - 1, and lo, that of a (unused if a is aligned),
   // by c = VAlignCtl(a) (or of an address congruent modulo the vector size);
-  // VUnpack(v) imm j (units with unpack): the lanes of ty from part j of v's
+  // VUnpack(v) imm j (units with unpack or widen): the lanes of ty from part j of v's
   // narrower elements of size bytes in memory order, extended by sign;
   // VPerm(a, c[, o]) (units with perm): in each block of perm bytes, byte k
   // in memory order is a's byte c[k] of that block, 0 where c[k] >= 0x80
@@ -909,6 +909,7 @@ struct VecUnit {
   bool ralSad = false;       // realigned only operands of fused VAccW (sad), all loads, no peel; lo the vector at a
   u8 fround[2] = {};         // the FRoundMode bits of FRound in f32 and f64 lanes
   bool unpack = false;       // realigned whole vectors of narrower elements, unpacked (VUnpack)
+  bool widen = false;        // VUnpack of halves, unsigned, for values computed in narrower elements
   bool packSat = false;      // VNarrow aux 1 and 2, VStore noOvf and sign saturate (signed, unsigned)
   u8 xfer = 0;               // instructions' worth of a word from vector lanes (VAll, VFirst, VLoaded)
   u8 widenCost = 1;          // extra vector cost per halving of a widening load / narrowing store

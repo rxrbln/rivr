@@ -249,7 +249,7 @@ struct X86 : Target {
   // the aux bits of a whole vector move of the unit
   u32 vecAux() const;
   // vector operations d = a op s whose s may be a memory operand (X_MEM)
-  static bool vecFold(u16 op) { return (op >= PADDB && op <= PUNPCKHBW) || (op >= PFADD && op <= PFACC) || (op >= PMINSB && op <= PMAXUD) || op == PMADDWD; }
+  static bool vecFold(u16 op) { return (op >= PADDB && op <= PUNPCKHDQ) || (op >= PFADD && op <= PFACC) || (op >= PMINSB && op <= PMAXUD) || op == PMADDWD; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool onePlace(const MInst& m) override { return m.op == PCBASE || (m.flags & MF_HERE); }
   bool remat(const MInst& m) override {

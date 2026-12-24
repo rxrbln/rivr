@@ -3611,6 +3611,13 @@ Working end to end on all targets:
     every x86 model gains up to 10% on the Zen 5 (LINPACK, SSE2) but loses
     up to 94% where rows are not congruent (image blur3x3 SSE2 4781 to
     1358, AVX-512 21729 to 1353, best of 3, `tests/bench/kernels.sh`).
+  - Units that unpack only for this (`VecUnit::widen`: SSE2 and SSSE3) compute
+    byte swaps of zero extended halfwords, and logic with them, in the
+    halfword lanes too and widen by halves (`punpckl`, `punpckh` with zero),
+    each half shared by its two parts: SQLite -0.98% instructions on x86-64,
+    `balance_nonroot`'s loop 12.04 to 6.80 M (GCC 16 7.03 M). From SSE4.1 on
+    `pmovzx` loads extend for free and the wide lanes stay (6.01 against
+    6.52 M). `tests/opt/swapwiden.rv`.
   - Lane operations a unit lacks are expanded in `comp/expand.cc`, as the
     scalar ones: the loop and the straight-line vectorizer emit the
     operation where `vecOp` answers its cost (1 the unit's own, 0 not

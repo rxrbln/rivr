@@ -550,6 +550,7 @@ struct Vectorizer : VecBase {
   bool halfPeelBaseInLoop = false;
   Vec<u8> narrow;       // by id: the element bytes of a value computed before its lanes widen (narrowTrees), 0
   Vec<Inst*> nvec;      // by id: its vector of this step, an invariant's splat of these elements
+  Vec<Inst*> nhalf;     // by id: the half of it that unpacked() is at
   Vec<Inst*> whole;     // by mem index: the unpacked load's whole vector of this step, a packed store's address
   Vec<Inst*> packed;    // by mem index * S + part: a packed store's values
   u32 nld = 0;          // the alignment checks of loads that may realign, from here on
@@ -1343,14 +1344,14 @@ struct Vectorizer : VecBase {
   // of logic with a byte swap over zero extending loads and invariants
   RIVR_NOINLINE void narrowTrees() {
     narrow.assign(f->nextId, 0);
-    if (!U.unpack || !U.bytes || isVecFloat(lane))
+    if ((!U.unpack && !U.widen) || !U.bytes || isVecFloat(lane))
       return;
     for (Inst* x : seq) {
       if (role[x->id] != 1 || x->dead || aff[x->id])
         continue;
       auto width = [&](Inst* y) {
         u32 j = y->op == Op::Load && inLoop(y) && !y->sign ? memIdx(y) : ~0u;
-        return j != ~0u && parts(j) > 1 ? mem[j].sz : y->id < narrow.n ? narrow[y->id]
+        return j != ~0u && wholeLoad(j) ? mem[j].sz : y->id < narrow.n ? narrow[y->id]
                                                                        : 0u;
       };
       u32 w = width(x->args[0]);
@@ -1386,10 +1387,26 @@ struct Vectorizer : VecBase {
       Inst* a = arg(x->args[0]);
       nvec[x->id] = x->op == Op::Bswap ? swap(b, x, a, t, w) : make(b, x->op, t, a, arg(x->args[1]));
     }
-    Inst* u = mkV(b, Op::VUnpack, nvec[x->id]);
-    u->imm = part;
-    u->size = (u8)w;
-    return u;
+    return unpacked(b, x, nvec[x->id], vty(x), w, part, false);
+  }
+  // part of v's elements of w bytes in the lanes of t, x's value; units with
+  // widen go by a half of v, kept for the next part
+  RIVR_NOINLINE Inst* unpacked(Block* b, Inst* x, Inst* v, u8 t, u32 w, u32 part, bool sign) {
+    auto step = [&](Inst* a, u8 to, u32 j) {
+      Inst* u = make(b, Op::VUnpack, to, a);
+      u->imm = j;
+      u->size = (u8)w;
+      u->sign = sign;
+      return u;
+    };
+    if (U.widen && laneBytes(t) == 4 * w) {
+      if (!(part & 1))
+        nhalf[x->id] = step(v, laneType(2 * w), part / 2);
+      v = nhalf[x->id];
+      part &= 1;
+      w *= 2;
+    }
+    return step(v, t, part);
   }
   // the half-width float type whose elements the lanes take converted (VC_HALF)
   u8 halfTy() const {
@@ -4325,8 +4342,15 @@ struct Vectorizer : VecBase {
   }
   // a load of narrower elements that unpacks whole vectors: their parts
   RIVR_NOINLINE u32 parts(u32 j) {
+    bool whole = U.unpack;
+    if (U.widen)
+      for (Inst* u : mem[j].op->users)
+        whole |= u->id < narrow.n && narrow[u->id];
+    return whole && wholeLoad(j) ? S / mem[j].sz : 1;
+  }
+  RIVR_NOINLINE bool wholeLoad(u32 j) {
     const Mem& m = mem[j];
-    return U.unpack && m.op->op == Op::Load && grp[j] == ~0u && m.st == 1 && m.sz < S && !m.rev && !loadAfterStore(j) ? S / m.sz : 1;
+    return m.op->op == Op::Load && grp[j] == ~0u && m.st == 1 && m.sz < S && !m.rev && !loadAfterStore(j);
   }
   // a store of narrower elements that packs parts vectors into a whole one
   // (VNarrow) at the last of them: no load may read its bytes before (bases
@@ -4885,11 +4909,7 @@ struct Vectorizer : VecBase {
               }
               whole[j] = w;
             }
-            Inst* u = make(b, Op::VUnpack, vty(x), whole[j]);
-            u->imm = part;
-            u->size = (u8)m.sz;
-            u->sign = x->sign && pairs[x->id] != PAIR_LOW;
-            vmap[x->id] = u;
+            vmap[x->id] = unpacked(b, x, whole[j], vty(x), m.sz, part, x->sign && pairs[x->id] != PAIR_LOW);
             continue;
           }
           Inst* v = np > 1 ? make(b, Op::VLoad, vty(x), addr(b, m, idx, off), vl)
@@ -5727,6 +5747,7 @@ struct Vectorizer : VecBase {
     divisors.resize(f->nextId);
     masks.resize(f->nextId);
     nvec.resize(f->nextId);
+    nhalf.resize(f->nextId);
     inG.resize(f->nextId);
     bmask.resize(R.n);
     emask.resize(eoff.back());
