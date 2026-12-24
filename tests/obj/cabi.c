@@ -163,14 +163,20 @@ F(struct OneLong quadOne(struct OneLong a, long double b), a.x = b; return a;)
 F(struct TwoLongs quadTwo(struct TwoLongs a, int k), long double t = a.x; a.x = a.y; a.y = t; a.a += k; return a;)
 F(_Complex long double quadComplex(long double a, _Complex long double b), __real__ b = a; return b;)
 // from odd registers and slots on
+#if defined(__sparc__) && defined(__arch64__)
+struct LongInt { long double x; };  // clang passes a union as its float member
+#define LONGINT struct LongInt
+#else
 union LongInt { long double x; int i; };
-F(int quadOdd(int a, struct OneLong s, int b, union LongInt t, int c, long double* out),
+#define LONGINT union LongInt
+#endif
+F(int quadOdd(int a, struct OneLong s, int b, LONGINT t, int c, long double* out),
   out[0] = s.x; out[1] = t.x; return a + b * 10 + c * 100;)
 #if defined(__aarch64__) || (defined(__riscv) && (defined(CALLER) ? defined(__rivr__) : !defined(__rivr__)))
 #define VAQUAD
 F(int vaQuad(int n, ...),
   va_list ap; va_start(ap, n); struct OneLong s = va_arg(ap, struct OneLong); int r = n + va_arg(ap, int) * 10;
-  long double x = va_arg(ap, long double); union LongInt t = va_arg(ap, union LongInt); r += va_arg(ap, int) * 100;
+  long double x = va_arg(ap, long double); LONGINT t = va_arg(ap, LONGINT); r += va_arg(ap, int) * 100;
   struct OneLong* out = va_arg(ap, struct OneLong*); out[0] = s; out[1].x = x; out[2].x = t.x; va_end(ap); return r;)
 #ifdef __aarch64__
 F(int vaQuads(int n, ...),
@@ -312,7 +318,7 @@ int check(void) {
   if (differ(&q1.x, &val[5]) || q2.a != 6 || differ(&q2.x, &val[2]) || differ(&q2.y, &val[4])) return 36;
   if (differ(&qc, &val[3]) || differ((char*)&qc + 16, &val[4])) return 37;
   long double got[3];
-  union LongInt qi;
+  LONGINT qi;
   qi.x = val[3];
   q1.x = val[1];
   if (quadOdd(1, q1, 2 * k, qi, 3, got) != 321 || differ(&got[0], &val[1]) || differ(&got[1], &val[3])) return 38;

@@ -10,14 +10,18 @@ target_arch() {
 	hppa) echo parisc ;; hppa64) echo parisc64 ;; *) echo $1 ;; esac
 }
 
+# objs/ with the emulators, in a worktree also the main checkout's
+OBJS=objs
+[ -d $OBJS ] || OBJS=$(git rev-parse --git-common-dir 2> /dev/null)/../objs
+
 # the qemu user mode emulator of target $1: IA-64's from objs/; VIS 2's
 # bshuffle needs a qemu-sparc64 with T2's bshuffle fix (README), fipr a
 # qemu-sh4 that takes it with FPSCR.PR 0 (from 11.1), else the system's
 qemu_of() {
 	case $1 in
-	ia64) echo "${QEMU_IA64:-objs/qemu-ia64/build/qemu-ia64}" ;;
+	ia64) echo "${QEMU_IA64:-$OBJS/qemu-ia64/build/qemu-ia64}" ;;
 	sparc64 | sh4)
-		if [ $1 = sparc64 ]; then q=${QEMU_SPARC64:-objs/qemu-sparc64/build/qemu-sparc64}; else q=${QEMU_SH4:-objs/qemu-sh4/build/qemu-sh4}; fi
+		if [ $1 = sparc64 ]; then q=${QEMU_SPARC64:-$OBJS/qemu-sparc64/build/qemu-sparc64}; else q=${QEMU_SH4:-$OBJS/qemu-sh4/build/qemu-sh4}; fi
 		[ -x "$q" ] || command -v "$q" > /dev/null || q=qemu-$1
 		echo "$q" ;;
 	hppa) echo qemu-hppa ;;

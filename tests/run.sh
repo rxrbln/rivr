@@ -100,7 +100,7 @@ qemu_cpu_host() {
 runner_named() {
 	case $1 in
 	qemu-sparc32plus)
-		q=${QEMU_SPARC32PLUS:-objs/qemu-sparc32plus/qemu-sparc32plus}
+		q=${QEMU_SPARC32PLUS:-$OBJS/qemu-sparc32plus/qemu-sparc32plus}
 		[ -x "$q" ] || command -v "$q" > /dev/null || q=qemu-sparc32plus
 		echo "$q" ;;
 	*) echo "$1" ;;
