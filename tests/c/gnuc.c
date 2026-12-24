@@ -35,6 +35,6 @@ int main(void) {
   I(GNUC_PREREQ(3, 4)), I(GNUC_PREREQ(7, 5)), I(GNUC_PREREQ(8, 0)), I(sizeof(XSTR(__USER_LABEL_PREFIX__)) - 1), NL;
   I(!0 && ODD(&three)), I(twice(21)), I(w + 1), I(UINT8_MAX), I(CHAR_BIT), NL;
   I(__builtin_mul_overflow((Wide)1 << 40, (Wide)1 << 30, &w)), I(__builtin_add_overflow(0xfffffff0u, 0x20u, &u)), I(u);
-  U(__builtin_bswap32(0x01234567u)), I(sizeof(_Float128)), I(sizeof(struct WithQuad) == 2 * sizeof(void*)), NL;
+  U(__builtin_bswap32(0x01234567u)), I(sizeof(_Float128)), I(sizeof(((struct WithQuad*)0)->p) == sizeof(void*)), NL;
   return 0;
 }
