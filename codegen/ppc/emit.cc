@@ -1228,4 +1228,3 @@ Target* targetPPC64Krnl() { return new ppc::PPC(true, false, true); }
 Target* targetPPC64LEKrnl() { return new ppc::PPC(false, false, true); }
 Target* targetPPC32() { return new ppc::PPC(true, true, false); }
 Target* targetPPC32Krnl() { return new ppc::PPC(true, true, true); }
-

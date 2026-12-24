@@ -1433,9 +1433,9 @@ struct RvEmitter : Emitter {
         if (pic)
           fatal("TLS is only supported in non-PIC RISC-V Linux ELF");
         reloc(REL_TPREL, RS_DATA, m.sym);
-        b32(encU(0x37, m.r[0], 0));               // lui d, %tprel_hi(sym)
+        b32(encU(0x37, m.r[0], 0));                   // lui d, %tprel_hi(sym)
         b32(encR(ops[ADD].base, m.r[0], m.r[0], 4));  // add d, d, tp, %tprel_add(sym)
-        b32(encI(0x13, 0, m.r[0], m.r[0], 0));    // addi d, d, %tprel_lo(sym)
+        b32(encI(0x13, 0, m.r[0], m.r[0], 0));        // addi d, d, %tprel_lo(sym)
         break;
       }
       break;

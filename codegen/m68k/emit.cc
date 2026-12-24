@@ -100,7 +100,6 @@ SpillForm M68K::spillForm(u32, u8 cls) {
   return extended ? SpillForm{FLDX, FSTX, SP} : SpillForm{FLDD, FSTD, SP};
 }
 
-
 // the <ea> source forms of the ALU, compare and 68881 operations; read-modify-
 // write (Dn,<ea> and the immediate forms) for data registers, whose flags they set alike
 bool M68K::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {

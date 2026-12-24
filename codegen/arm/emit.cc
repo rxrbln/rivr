@@ -1675,4 +1675,3 @@ u8 ARM::symKind(u16 op) {
 Target* targetARM64() { return new arm::ARM(false, false); }
 Target* targetARM64MacOS() { return new arm::ARM(true, false); }
 Target* targetARM64Krnl() { return new arm::ARM(false, true); }
-

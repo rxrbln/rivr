@@ -77,7 +77,6 @@ void AVR::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 
 SpillForm AVR::spillForm(u32, u8) { return {LD16, ST16, Y}; }
 
-
 bool AVR::isCopy(const MInst& m, u32& d, u32& s) { return isCopyOp(m, d, s, P_MV); }
 
 // The frame from the return address (3 bytes) down: the callee saved pairs

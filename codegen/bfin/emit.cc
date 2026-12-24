@@ -152,7 +152,6 @@ bool BFIN::dispFits(const MInst& m, i64 d) {
 
 SpillForm BFIN::spillForm(u32, u8) { return {LD32, ST32, SP}; }
 
-
 bool BFIN::reloadCopy(u32 d, u32 s, MInst& m) {
   setI(m, P_MV, d, s, 0);
   return true;
