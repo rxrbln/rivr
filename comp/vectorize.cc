@@ -1225,8 +1225,7 @@ struct Vectorizer : VecBase {
     case Op::Bswap: return !fl && x->ty == IT_W && x->imm <= bits && swapFits(x, lt, S);
     case Op::RotL:
     case Op::RotR:
-      return !fl && x->ty == IT_W && x->imm == bits && x->args[1]->op == Op::Const &&
-             ((c & VC_ROT) || (c & (VC_SHL | VC_SHRL | VC_LOGIC)) == (VC_SHL | VC_SHRL | VC_LOGIC));
+      return !fl && x->ty == IT_W && x->imm == bits && x->args[1]->op == Op::Const && vecOp(M, x->op, lt);
     // extensions at least to the lane width, or of values that fit, are the
     // lanes themselves; narrower ones a mask or two shifts
     case Op::SExt:
@@ -4071,17 +4070,6 @@ struct Vectorizer : VecBase {
         q = make(b, Op::Xor, t, vb, h);
       }
       return pickLess(b, t, p, q, mn ? a : vb, mn ? vb : a);
-    }
-    if ((x->op == Op::RotL || x->op == Op::RotR) && !(caps() & VC_ROT)) {
-      // x << l | x >> (bits - l), the generic rotate
-      u32 bits = 8 * S, l = (u32)x->args[1]->imm & (bits - 1);
-      if (x->op == Op::RotR)
-        l = (bits - l) & (bits - 1);
-      if (!l)
-        return a;
-      Inst* hi = make(b, Op::Shl, t, a, k(b, l));
-      Inst* lo = make(b, Op::ShrL, t, a, k(b, bits - l));
-      return make(b, Op::Or, t, hi, lo);
     }
     Inst* c = x->args.n < 2 ? nullptr : count ? use(x->args[1], b)
                                               : vec(x->args[1]);
@@ -7948,8 +7936,7 @@ struct SLP {
     case Op::ShrA: return curElemBytes == M.wordBits / 8 && (cap & VC_SHRA) != 0;
     case Op::RotL:
     case Op::RotR:
-      return curVecTy == IT_V32 &&
-             ((cap & VC_ROT) || (cap & (VC_SHL | VC_SHRL | VC_LOGIC)) == (VC_SHL | VC_SHRL | VC_LOGIC));
+      return curVecTy == IT_V32 && vecOp(M, o, curVecTy);
     default: return false;
     }
   }
@@ -8069,7 +8056,7 @@ struct SLP {
               a[k] = vs[k]->args[0];
             i32 l = build(a, w, depth - 1, sc, vc);
             sc += (i32)w;
-            vc += isRot && !(M.vec.caps[curVecTy - IT_V8] & VC_ROT) ? 3 : 1;
+            vc += isRot ? (i32)vecOp(M, op, curVecTy) : 1;
             Node n = makeNode(N_OP, vs, w, op, l, -1);
             n.negSrc = sh;
             nodes.push(n);
@@ -8272,29 +8259,6 @@ struct SLP {
     }
     case N_OP: {
       Inst* l = emit(n.left);
-      if ((n.op == Op::RotL || n.op == Op::RotR) && !(M.vec.caps[curVecTy - IT_V8] & VC_ROT)) {
-        u32 bits = curElemBytes * 8u;
-        u32 amt = (u32)n.negSrc->imm & (bits - 1);
-        if (n.op == Op::RotR)
-          amt = (bits - amt) & (bits - 1);
-        if (!amt) {
-          res = l;
-          break;
-        }
-        Inst* k1 = newInst(Op::Const, IT_W, loc);
-        k1->imm = amt;
-        Inst* k2 = newInst(Op::Const, IT_W, loc);
-        k2->imm = bits - amt;
-        Inst* hi = newInst(Op::Shl, curVecTy, loc, l, k1);
-        Inst* lo = newInst(Op::ShrL, curVecTy, loc, l, k2);
-        res = newInst(Op::Or, curVecTy, loc, hi, lo);
-        insertAfter(l, k1);
-        insertAfter(k1, k2);
-        insertAfter(k2, hi);
-        insertAfter(hi, lo);
-        insertAfter(lo, res);
-        break;
-      }
       Inst* r = isShiftOp(n.op) ? n.negSrc : (n.right >= 0 ? emit(n.right) : nullptr);
       res = newInst(n.op, curVecTy, loc, l, r);
       if (n.op == Op::RotL || n.op == Op::RotR)

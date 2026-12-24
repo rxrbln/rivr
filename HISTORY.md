@@ -3301,6 +3301,10 @@ Working end to end on all targets:
     every x86 model gains up to 10% on the Zen 5 (LINPACK, SSE2) but loses
     up to 94% where rows are not congruent (image blur3x3 SSE2 4781 to
     1358, AVX-512 21729 to 1353, best of 3, `tests/bench/kernels.sh`).
+  - Lane operations a unit lacks are expanded in `comp/expand.cc`, as the
+    scalar ones: the loop and the straight-line vectorizer emit the
+    operation where `vecOp` answers its cost (1 the unit's own, 0 not
+    possible). Rotates by constants go this way (shifts and or).
   - Loops that step down (`for (i = n - 1; i >= 0; i--) d[i] = a[i] + 1`):
     where every access does and no lane order counts (the counter as a lane
     value, sums that depend on another, ordered float sums), a vector takes

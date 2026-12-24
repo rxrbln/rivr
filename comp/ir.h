@@ -1395,6 +1395,9 @@ void softFloatSigs(IRModule& m, bool doubles);
 void legalizeQuad(IRModule& m, IRFunc* f);
 // whether the generic expansion may turn i into a call of a runtime helper
 bool expandCalls(const IRModule& m, const Inst* i);
+// the lane operations op on vectors of ty takes: 1 the unit's own, more
+// expanded (expand), 0 impossible
+u32 vecOp(const IRModule& m, Op op, u8 ty);
 // the helper of a float operation without instructions
 const char* floatHelper(const Inst* i);
 void tidyExpanded(IRModule& m, IRFunc* f, u32 level);

@@ -144,6 +144,16 @@ struct Expander : Rewriter {
     return wb < W ? w(Op::And, v, k((i64)lowMask(wb))) : v;
   }
 
+  // lanes of imm bits by a constant
+  RIVR_NOINLINE Inst* rotateLanes(Inst* i) {
+    u32 bits = (u32)i->imm, l = (u32)(i->op == Op::RotL ? i->args[1]->imm : -i->args[1]->imm) & (bits - 1);
+    if (!l)
+      return i->args[0];
+    Inst *up = k(l), *down = k(bits - l);
+    Inst* hi = mk(Op::Shl, i->ty, i->args[0], up);
+    return mk(Op::Or, i->ty, hi, mk(Op::ShrL, i->ty, i->args[0], down));
+  }
+
   RIVR_NOINLINE Inst* bswap(Inst* x, u32 bytes) {
     Inst* v = nullptr;
     for (u32 j = 0; j < bytes; j++) {
@@ -1326,6 +1336,8 @@ struct Expander : Rewriter {
     switch (i->op) {
     case Op::RotL:
     case Op::RotR:
+      if (isVecTy(i->ty))
+        return vecOp(M, i->op, i->ty) > 1 ? rotateLanes(i) : nullptr;
       if (i->ty != IT_W || (i->imm == 32 && has(FT_ROT32)) || (i->imm == 64 && W == 64 && has(FT_ROT64)))
         return nullptr;
       return rotate(i);
@@ -2022,6 +2034,17 @@ bool expandCalls(const IRModule& m, const Inst* i) {
   case Op::RemS:
   case Op::RemU: return i->ty == IT_W && (!(m.features & FT_DIV) || !(m.features & (FT_REM | FT_MUL)));
   default: return false;
+  }
+}
+
+u32 vecOp(const IRModule& m, Op op, u8 ty) {
+  u32 c = m.vec.caps[ty - IT_V8];
+  auto has = [&](u32 need) { return (c & need) == need; };
+  switch (op) {
+  case Op::RotL:
+  case Op::RotR: return has(VC_ROT) ? 1 : has(VC_SHL | VC_SHRL | VC_LOGIC) ? 3
+                                                                           : 0;
+  default: return 0;
   }
 }
 
