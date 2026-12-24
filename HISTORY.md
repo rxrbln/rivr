@@ -3258,6 +3258,17 @@ Working end to end on all targets:
     every x86 model gains up to 10% on the Zen 5 (LINPACK, SSE2) but loses
     up to 94% where rows are not congruent (image blur3x3 SSE2 4781 to
     1358, AVX-512 21729 to 1353, best of 3, `tests/bench/kernels.sh`).
+  - Loops that step down (`for (i = n - 1; i >= 0; i--) d[i] = a[i] + 1`):
+    where every access does and no lane order counts (the counter as a lane
+    value, sums that depend on another, ordered float sums), a vector takes
+    the block `[i - VF + 1, i]` in memory order (loop reversal of the block;
+    Wolf and Lam, IEEE TPDS 1991), partial vectors too, so RVV and SVE take
+    these loops, and elements widen and narrow there. Lanes reverse
+    (`VReverse`, a permute) only in the other loops, on fixed width units.
+    Executed instructions over 1000 elements, SSE2 and AVX2: the loop above
+    -26% and -50%, a sum -20% and -47%, bytes widened to `int` (scalar
+    before) -62% and -85%; the benchmarks of sqlite, Lua, zstd, bzip2 and
+    pcre2 do not change (`tests/opt/vecdown.rv`).
   - When arrays may overlap so that a store reaches another element's
     access, or the unit needs aligned accesses, a check before the loop
     runs the scalar loop instead. Different stack slots and identical

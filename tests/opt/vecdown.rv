@@ -1,0 +1,161 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// flags: --verify-ir -fno-associative-math
+// modes: cpu ext
+// ir-target: x86-64
+// ir-count: 5 vreverse
+// Loops that step down in all their accesses take blocks in memory order;
+// lanes reverse only where directions mix (turn). Each against its steps one
+// by one, for every count up to four vectors of AVX-512 bytes and a rest.
+const isize N = 80;
+
+[N]i32 a, b, w;
+[N]u8 s, t, u;
+[N]f64 x;
+volatile isize one = 1;
+
+fn add(*i32 d, *i32 p, isize n) {
+    for (isize i = n - 1; i >= 0; i -= 1)
+        d[i] = p[i] + 7;
+}
+
+// reads what a later step stores, four elements below
+fn shift(*i32 d, isize n) {
+    for (isize i = n - 1; i >= 4; i -= 1)
+        d[i] = d[i - 4] + 1;
+}
+
+// reads what a step four before stored: no vectors of more lanes
+fn spread(*i32 d, isize n) {
+    for (isize i = n - 5; i >= 0; i -= 1)
+        d[i] = d[i + 4] + 1;
+}
+
+fn turn(*i32 d, *i32 p, isize n) {
+    for (isize i = n - 1, j = 0; i >= 0; i -= 1) {
+        d[j] = p[i] ^ 5;
+        j += 1;
+    }
+}
+
+fn i32 sum(*i32 p, *u8 q, isize n) {
+    i32 r = 3;
+    for (isize i = n - 1; i >= 0; i -= 1)
+        r += p[i] + q[i] as i32;
+    r
+}
+
+// in order: the partial sums round
+fn f64 ordered(*f64 p, isize n) {
+    f64 r = 0.1;
+    for (isize i = n - 1; i >= 0; i -= 1)
+        r += p[i];
+    r
+}
+
+// the last value stored and the counter leave the loop
+fn i32 last(*i32 d, *i32 p, isize n, *isize at) {
+    i32 v = -1;
+    isize i = n - 1;
+    for (; i >= 0; i -= 1) {
+        v = p[i] * 3;
+        d[i] = v;
+    }
+    *at = i;
+    v
+}
+
+fn widen(*i32 d, *u8 p, isize n) {
+    for (isize i = n - 1; i >= 0; i -= 1)
+        d[i] = p[i] as i32 - 100;
+}
+
+fn narrow(*u8 d, *i32 p, isize n) {
+    for (isize i = n - 1; i >= 0; i -= 1)
+        d[i] = (p[i] + 9) as u8;
+}
+
+// lanes under a mask, and the counter as a value
+fn pick(*i32 d, *i32 p, isize n) {
+    for (isize i = n - 1; i >= 0; i -= 1)
+        if (p[i] > 40)
+            d[i] = i as i32;
+}
+
+fn fill() {
+    for (isize i = 0; i < N; i += one) {
+        a[i] = (i * 37 % 101) as i32;
+        b[i] = -5;
+        w[i] = (i * 37 % 101) as i32;
+        s[i] = (i * 91 % 251) as u8;
+        t[i] = 77;
+        u[i] = 77;
+        x[i] = 1.0 / (i + 3) as f64;
+    }
+}
+
+fn isize main() {
+    fn (*i32, *i32, isize) up = add, mixed = turn, some = pick;
+    fn (*i32, isize) down = shift, dep = spread;
+    for (isize n = 0; n <= N; n += 1) {
+        fill();
+        up(&b[0], &a[0], n);
+        for (isize i = 0; i < N; i += one)
+            if (b[i] != if (i < n) a[i] + 7 else -5)
+                return 1;
+        fill();
+        down(&a[0], n);
+        for (isize i = n - 1; i >= 4; i -= one)
+            w[i] = w[i - 4] + 1;
+        for (isize i = 0; i < N; i += one)
+            if (a[i] != w[i])
+                return 2;
+        fill();
+        dep(&a[0], n);
+        for (isize i = n - 5; i >= 0; i -= one)
+            w[i] = w[i + 4] + 1;
+        for (isize i = 0; i < N; i += one)
+            if (a[i] != w[i])
+                return 3;
+        fill();
+        mixed(&b[0], &a[0], n);
+        for (isize i = 0; i < N; i += one)
+            if (b[i] != if (i < n) a[n - 1 - i] ^ 5 else -5)
+                return 4;
+        i32 r = 3;
+        f64 f = 0.1;
+        for (isize i = n - 1; i >= 0; i -= one) {
+            r += a[i] + s[i] as i32;
+            f += x[i];
+        }
+        if (sum(&a[0], &s[0], n) != r)
+            return 5;
+        if (ordered(&x[0], n) != f)
+            return 6;
+        fill();
+        isize at = 9;
+        if (last(&b[0], &a[0], n, &at) != if (n > 0) a[0] * 3 else -1)
+            return 7;
+        if (at != -1)
+            return 8;
+        for (isize i = 0; i < N; i += one)
+            if (b[i] != if (i < n) a[i] * 3 else -5)
+                return 9;
+        fill();
+        widen(&b[0], &s[0], n);
+        narrow(&t[0], &a[0], n);
+        for (isize i = 0; i < N; i += one)
+            if (b[i] != if (i < n) s[i] as i32 - 100 else -5)
+                return 10;
+        for (isize i = 0; i < N; i += one)
+            if (t[i] != if (i < n) (a[i] + 9) as u8 else u[i])
+                return 12;
+        fill();
+        some(&b[0], &a[0], n);
+        for (isize i = 0; i < N; i += one)
+            if (b[i] != if (i < n && a[i] > 40) i as i32 else -5)
+                return 11;
+    }
+    0
+}

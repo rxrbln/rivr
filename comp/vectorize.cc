@@ -407,7 +407,12 @@ struct Vectorizer : VecBase {
     i32 sign;
   };
   Vec<Wrap> wraps;
-  bool reverse = false;
+  bool reverse = false;  // accesses that step down
+  // only such, in no lane order that counts: a vector holds the block of its
+  // steps in memory order, the last step first (loop reversal of the block;
+  // Wolf and Lam, IEEE TPDS 1991)
+  bool blocks = false;
+  bool turned(const Mem& m) const { return m.rev && !blocks; }
   Vec<Inst*> inG;         // by original id
   Vec<Inst*> masks;       // by original id: the lane masks of compares
   Block* curB = nullptr;  // the body being emitted
@@ -478,6 +483,7 @@ struct Vectorizer : VecBase {
   };
   Vec<Ind> inds;
   Inst *curIdx = nullptr, *curVl = nullptr;  // the body's index and lanes
+  Inst* downIdx = nullptr;                   // their sum, for blocks
   // interleaved groups (Nuzman, Rosen and Zaks, "Auto-vectorization of
   // interleaved data for SIMD", PLDI 2006): accesses base + iv * st * sz +
   // start + pos * sz, a structure per lane; seg: the unit's structure loads
@@ -1482,7 +1488,7 @@ struct Vectorizer : VecBase {
         return false;
     }
     if (a.rev) {
-      if (!U.bytes || !(U.reverse || U.perm == U.bytes) || (U.align && !U.alignOpt))
+      if (U.align && !U.alignOpt)
         return false;
       reverse = true;
     }
@@ -1517,7 +1523,7 @@ struct Vectorizer : VecBase {
     if (ivLane && (isVecFloat(lane) || !(caps() & VC_ADD) || (!U.bytes && !(caps() & VC_IOTA))))
       return false;
     for (u32 j = 0; j < mem.n; j++) {
-      if (mem[j].rev && mem[j].sz != S)
+      if (turned(mem[j]) && mem[j].sz != S)
         return false;
       if (mem[j].sz != S && !isVecFloat(lane) && !(caps() & VC_WIDEN) && (grp[j] == ~0u || groups[grp[j]].seg))
         return false;
@@ -2081,7 +2087,7 @@ struct Vectorizer : VecBase {
     ctlInst.clear();
     Vec<u8> c;
     for (u32 j = 0; j < mem.n; j++) {
-      if (mem[j].rev && !U.reverse)
+      if (turned(mem[j]) && !U.reverse)
         ctlIndex(revCtl());
       if (grp[j] == ~0u || !groups[grp[j]].perm)
         continue;
@@ -2957,6 +2963,13 @@ struct Vectorizer : VecBase {
     // outside the loop are depth limited
     for (Inst* x : seq)
       range(x);
+    blocks = reverse && !ivLane && !hasDep();
+    for (const Mem& m : mem)
+      blocks &= m.rev;
+    for (const Red& r : reds)
+      blocks &= M.assoc || !isFloat(r) || r.minMax();
+    if (reverse && !blocks && (!U.bytes || (!U.reverse && U.perm != U.bytes)))
+      return false;
     return interleave() && predicated() && chooseLane();
   }
 
@@ -3222,9 +3235,13 @@ struct Vectorizer : VecBase {
     bodyAddr.push(Mem{a, m.base, disp, m.sz, m.ix, 1, m.rev, m.ineg});
     return a;
   }
-  // The last iteration of a descending vector touches its lowest address.
-  RIVR_NOINLINE Inst* vectorAddr(Block* b, const Mem& m, Inst* idx, i64 off) {
-    return addr(b, m, idx, m.rev ? off + vbytes() / S - 1 : off);
+  // The last iteration of a descending vector of vl lanes touches its lowest address.
+  RIVR_NOINLINE Inst* vectorAddr(Block* b, const Mem& m, Inst* idx, i64 off, Inst* vl) {
+    if (!m.rev || isC(vl))
+      return addr(b, m, idx, m.rev ? off + vl->imm - 1 : off);
+    if (!downIdx)
+      downIdx = mkW(b, Op::Add, idx, vl);
+    return addr(b, m, downIdx, off - 1);
   }
   const Mem* find(Inst* x) {
     for (const Mem& m : mem)
@@ -3277,13 +3294,15 @@ struct Vectorizer : VecBase {
       u64 gap = d < 0 ? -(u64)d : (u64)d;
       if (r.ok && (u64)r.hi - (u64)r.lo < gap / q.sz)
         return true;
-      if (q.rev || p.rev)
+      if (q.rev != p.rev)
         return false;
     }
     i64 d1, d2, diff1, diff2;
     if (__builtin_sub_overflow(q.disp, p.disp, &diff1) || __builtin_sub_overflow(diff1, (i64)p.sz, &d1) ||
         __builtin_sub_overflow(p.disp, q.disp, &diff2) || __builtin_sub_overflow(diff2, (i64)q.sz, &d2))
       return false;
+    if (q.rev)
+      std::swap(d1, d2);  // the distances of the mirrored addresses
     i64 q1 = floorDiv(d1, B), q2 = floorDiv(d2, B);
     if (q1 == INT64_MAX || q2 == INT64_MIN)
       return false;
@@ -4364,7 +4383,7 @@ struct Vectorizer : VecBase {
   // a load of narrower elements that unpacks whole vectors: their parts
   RIVR_NOINLINE u32 parts(u32 j) {
     const Mem& m = mem[j];
-    return U.unpack && m.op->op == Op::Load && grp[j] == ~0u && m.st == 1 && m.sz < S && !loadAfterStore(j) ? S / m.sz : 1;
+    return U.unpack && m.op->op == Op::Load && grp[j] == ~0u && m.st == 1 && m.sz < S && !m.rev && !loadAfterStore(j) ? S / m.sz : 1;
   }
   // a store of narrower elements that packs parts vectors into a whole one
   // (VNarrow) at the last of them: no load may read its bytes before (bases
@@ -4834,6 +4853,7 @@ struct Vectorizer : VecBase {
     curB = b;
     curIdx = idx;
     curVl = vl;
+    downIdx = nullptr;
     if (!U.bytes && !aff[iv->id])
       vmap[iv->id] = nullptr;
     sval.fill(nullptr);
@@ -4928,7 +4948,7 @@ struct Vectorizer : VecBase {
             continue;
           }
           Inst* v = np > 1 ? make(b, Op::VLoad, vty(x), addr(b, m, idx, off), vl)
-                           : vload(b, m, vectorAddr(b, m, idx, off), vl, vty(x), TC_ANY, loadAfterStore(j));
+                           : vload(b, m, vectorAddr(b, m, idx, off, vl), vl, vty(x), TC_ANY, loadAfterStore(j));
           if (v->op == Op::VLoad) {
             v->size = (u8)m.sz;
             v->sign = x->sign && pairs[x->id] != PAIR_LOW;
@@ -4938,7 +4958,7 @@ struct Vectorizer : VecBase {
             if (inVecLoop && curCopies >= 2 && noAliasPair)
               v->ptr = true;
           }
-          vmap[x->id] = m.rev ? reversed(b, v) : v;
+          vmap[x->id] = turned(m) ? reversed(b, v) : v;
         } else if (x->op == Op::Store) {
           u32 j = memIdx(x);
           Inst* v;
@@ -4956,9 +4976,9 @@ struct Vectorizer : VecBase {
           Inst* cl = slast[j] == ~0u && !bm ? clamped(x, clUns) : nullptr;
           if (cl)
             v = vec(cl);
-          if (mem[j].rev)
+          if (turned(mem[j]))
             v = reversed(b, v);
-          Inst *sa = vectorAddr(b, mem[j], idx, off), *svl = vl;
+          Inst *sa = vectorAddr(b, mem[j], idx, off, vl), *svl = vl;
           u32 np = bm ? 1 : packs(j);
           bool pack = np > 1 && curCopies >= np && curCopies % np == 0;
           if (pack) {
@@ -5501,7 +5521,7 @@ struct Vectorizer : VecBase {
   // masked 64-byte ZMM stores stall on short tails; keep masked partial tail
   // for read-only / scalable loops
   bool usePartial() const {
-    return !reverse && U.partial && (!vbytes() || (!reds.n && !(vbytes() >= 64 && hasStores() && S >= 4))) && !anyPerm();
+    return (!reverse || blocks) && U.partial && (!vbytes() || (!reds.n && !(vbytes() >= 64 && hasStores() && S >= 4))) && !anyPerm();
   }
   // single half-width (256-bit YMM) epilogue step for wide AVX-512 store loops
   RIVR_NOINLINE bool useHalf() const {

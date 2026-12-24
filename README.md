@@ -71,7 +71,7 @@ loaded once there. Byte swaps are lane operations, and values
 computed before a widening are computed in the narrow lanes.
 The vectorizer handles unswitched counted loops, private vector accumulators
 across loop branches, adjacent array-row disjointness, descending unit-stride
-accesses (x86-64, AArch64 NEON), integers of up to 32 signed bits to float
+accesses (mixed with ascending ones on fixed width units only), integers of up to 32 signed bits to float
 lanes (SSE2 too), and clamped float-to-integer lane conversions. Sums of
 products of signed halfwords or bytes add pairs of them in words (`pmaddwd`,
 `vmsumshm`).
