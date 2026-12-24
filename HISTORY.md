@@ -3322,6 +3322,10 @@ Working end to end on all targets:
     minimum of x and -x, -29% instructions) go this way. Unsigned compares
     stay with the vectorizer: their form follows from the operands' ranges,
     which the expansion does not know.
+  - The straight-line vectorizer's groups are as wide as its vectors hold
+    lanes (16 bytes over the element size), a configuration is a scalar and
+    a lane type. Tried and left out: groups of 8 and 16 bit elements, which
+    occur nowhere in sqlite, Lua, zstd, bzip2, pcre2 and the C kernels.
   - Loops that step down (`for (i = n - 1; i >= 0; i--) d[i] = a[i] + 1`):
     where every access does and no lane order counts (the counter as a lane
     value, sums that depend on another, ordered float sums), a vector takes
