@@ -162,6 +162,7 @@ const i64 KRNL_HALF_PAGE = KRNL_SHM_SMALL / 2;
 
 [KRNL_FDS]bool g_krnl_udp;
 [KRNL_FDS]bool g_krnl_tty;
+[KRNL_FDS]bool g_krnl_tty_asked;
 [KRNL_FDS]i32 g_krnl_tcp;       // conversation number + 1
 [KRNL_FDS]u8 g_krnl_fd_append;  // 0 not asked, 1 no, 2 yes
 [KRNL_FDS]bool g_krnl_fd_sized;
@@ -374,7 +375,8 @@ pub fn i64 krnl_fsync(i64 fd) {
         return KRNL_ERR_INVAL;
     i64 r = KRNL_ERR_AGAIN;
     while (r == KRNL_ERR_AGAIN)
-        r = krnl_ring_call(KRNL_OP_FILE_CONTROL, fd as u32, 0, 0, KRNL_FILE_SYNC, 0, g_krnl_shm_id as u64);
+        r = krnl_ring_call(KRNL_OP_FILE_CONTROL, fd as u32, 0, 0, KRNL_FILE_SYNC, 0,
+            g_krnl_shm_id as u64);
     r
 }
 
@@ -387,6 +389,7 @@ fn i64 krnl_dup(i64 oldfd, u32 target, u64 lowest = 0) {
     if newfd >= 0 && newfd < KRNL_FDS && oldfd >= 0 && oldfd < KRNL_FDS {
         g_krnl_udp[newfd] = g_krnl_udp[oldfd];
         g_krnl_tty[newfd] = g_krnl_tty[oldfd];
+        g_krnl_tty_asked[newfd] = g_krnl_tty_asked[oldfd];
         g_krnl_tcp[newfd] = g_krnl_tcp[oldfd];
         g_krnl_fd_append[newfd] = g_krnl_fd_append[oldfd];
         g_krnl_fd_sized[newfd] = g_krnl_fd_sized[oldfd];
@@ -421,6 +424,7 @@ pub fn i64 krnl_dup_from(i64 fd, i64 lowest) {
 pub fn i64 krnl_close(i64 fd) {
     if fd >= 0 && fd < KRNL_FDS {
         g_krnl_tty[fd] = false;
+        g_krnl_tty_asked[fd] = false;
         g_krnl_udp[fd] = false;
         g_krnl_tcp[fd] = 0;
         g_krnl_fd_append[fd] = 0;
@@ -581,8 +585,22 @@ pub fn i64 krnl_tty_attributes(i64 fd, u32 command, *u8 data, bool writing) {
     r
 }
 
+// a terminal passed on by the shell: reads of it wait for input
+fn krnl_ask_tty(i64 fd) {
+    if (g_krnl_tty_asked[fd] || g_krnl_fd_sized[fd] || g_krnl_udp[fd])
+        return;
+    g_krnl_tty_asked[fd] = true;
+    i64 r = KRNL_ERR_AGAIN;
+    while (r == KRNL_ERR_AGAIN)
+        r = krnl_ring_call(KRNL_OP_ISATTY, fd as u32, 0, 0, 0);
+    if (r == 1)
+        g_krnl_tty[fd] = true;
+}
+
 pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
     u64 at = 0;
+    if (n > 0 && fd >= 0 && fd < KRNL_FDS)
+        krnl_ask_tty(fd);
     if (n <= 0 || fd < 0 || fd >= KRNL_FDS || g_krnl_tty[fd] || fd == g_krnl_cons_fd ||
             krnl_position(fd, KRNL_POSITION_HOLD, &at) != 0)
         return krnl_read_at(fd, buf, n, 0);
