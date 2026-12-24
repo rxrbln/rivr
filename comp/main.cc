@@ -102,7 +102,8 @@ static void usage() {
           "                stubs (to test them; default: the instruction's, hppa 256 KB)\n"
           "  --sched-stats print the CPU model's cycle estimate of each function's blocks\n"
           "                before and after scheduling\n"
-          "  --opt-stats   print per-function IR, register allocation and code size to stderr\n"
+          "  --opt-stats   print per-function IR, register allocation and code size and\n"
+          "                each pass's calls and those that changed code to stderr\n"
           "  -mNAME        a target's option: alpha ieee (IEEE results for infinities,\n"
           "                NaN and subnormals by software completion, as GCC's -mieee;\n"
           "                without it they trap, as with GCC's default); m68k ieee\n"
@@ -114,6 +115,8 @@ static void usage() {
           "                console; console is the default)\n"
           "  --no-feature LIST  use the generic code instead of these target features\n"
           "                (comma separated, or all) to test the fallbacks\n"
+          "  --no-pass LIST  leave out these optimizer passes, named as by\n"
+          "                --opt-stats (to measure and test them)\n"
           "  --free-at-exit  free the syntax tree, IR and code before exiting (for leak\n"
           "                checkers like valgrind; otherwise the exit frees them)\n"
           "  -Wall         enable all warnings\n"
@@ -439,6 +442,11 @@ extern "C"
           fatal("no generic code replaces the feature '%.*s'", (int)n.size(), n.data());
         opt.noFeatures |= bit;
       }
+    } else if (a == "--no-pass") {
+      std::string_view list = need("--no-pass");
+      while (!list.empty())
+        if (std::string_view n = nextItem(list); !disablePass(n))
+          fatal("unknown pass '%.*s' (--opt-stats lists those that ran)", (int)n.size(), n.data());
     } else if (a == "--cpu") {
       cpuSpecs.push(need("--cpu"));
     } else if (a == "--unroll") {

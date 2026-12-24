@@ -16,6 +16,46 @@
 #endif
 #endif
 
+// The passes that --no-pass turns off and --opt-stats counts
+// clang-format off
+#define OPT_PASSES(X)                                                                               \
+  X(simplify) X(dominatingConditions) X(foldBranches) X(mergeBlocks) X(forward) X(cse)              \
+  X(hoistCommon) X(promoteAllocas) X(inlineMemCalls) X(sroa) X(promote) X(deadSlots)                \
+  X(forwardLoads) X(thread) X(boundedIncrements) X(mergeConditions) X(joinBranches) X(ifConvert)    \
+  X(narrow) X(narrowLoads) X(collapsePhiCycles) X(unswitchLoops) X(factorAddShifts)                 \
+  X(combineAccesses) X(hoistInvariants) X(recognizeMemLoops) X(promoteLoops) X(vectorize)           \
+  X(joinTests) X(recognizeCrc32) X(splitTrips) X(unrollLoops) X(rotateLoops) X(hoistOuterVRed)      \
+  X(unrollRuntime) X(strengthReduce) X(reassociateByRank) X(dfaThread) X(loadPRE) X(sinkLoopStores) \
+  X(replaceArrayRefs) X(composeSwitches) X(deadStores) X(narrowCompares) X(narrowDivisions)         \
+  X(prefetchLoops) X(slpVectorize) X(contract) X(reduceIVs) X(countedLoops) X(lftr) X(balanceSums)  \
+  X(placeSteps) X(remainderPointers) X(placeLate) X(dropSelfStores) X(collapsePhiBlocks)            \
+  X(joinConditions)
+// clang-format on
+enum Pass : u8 {
+#define X(n) PS_##n,
+  OPT_PASSES(X)
+#undef X
+      PS_COUNT
+};
+struct PassStat {
+  const char* name;
+  u32 calls = 0, hits = 0;
+  bool off = false;
+};
+extern PassStat passStat[PS_COUNT];
+// whether the member function changed the function
+#define PASS(fn, ...) step(PS_##fn, [&] { return fn(__VA_ARGS__); })
+
+// What follows a pass that changed the function
+enum After : u8 {
+  CLEAN,     // dead code
+  TIDY,      // and simplification
+  RELOAD,    // and load forwarding before it
+  FIX,       // the fixpoint of the scalar passes
+  FIX_LATE,  // without the slots'
+  FIX_PURE,  // nor memory's: copies of only tests and pure operations
+};
+
 // Per-function epoch and scalar state reset by Opt::resetEpochs() in getOpt().
 struct OptEpochs {
   u64 wEpoch = 0, zeroEpoch = 0;
@@ -990,6 +1030,33 @@ struct Opt : OptEpochs {
   bool prefetchLoops();
   static bool below(Inst* x, u32 b, u32 W);
   bool countedLoops();
+  // runs a pass: its result, or for a void one whether it set `changed`
+  template <class F>
+  bool step(Pass p, F fn) {
+    PassStat& st = passStat[p];
+    if (st.off)
+      return false;
+    bool did;
+    if constexpr (std::is_void_v<decltype(fn())>) {
+      bool had = changed;
+      changed = false;
+      fn();
+      did = changed;
+      changed |= had;
+    } else
+      did = fn();
+    st.calls++;
+    st.hits += did;
+    return did;
+  }
+  bool clean(bool cyclic = false);
+  void follow(After a);
+  void forwardLoads() { loads(); }
+  void joinTests();
+  void composeSwitches();
+  void combineAccesses(bool consts);
+  void dropSelfStores();
+  void finish(u32 level);
   void tidy();
   void collapsePhiCycles();
   void fixpoint(bool late = false, bool mem = true);

@@ -708,6 +708,13 @@ Working end to end on all targets:
   The rule for all whole blocks (not only those at a table jump) left the
   rare paths of the handlers apart as well, every block of a loop being
   more frequent than the entry: Lua's `.text` +1.7% for nothing more.
+- The optimizer's passes run through one step (`Opt::step`, `PASS`,
+  `comp/opt.h`): each has a name in one list, `--opt-stats` counts its runs
+  and those that changed the function, `--no-pass` leaves it out, and what
+  follows a change (`Opt::follow`: dead code, simplification, load
+  forwarding or the scalar fixpoint) is one value instead of a sequence
+  written out at 25 places. The same code at every level (`-O1`, `-O2`,
+  `-O3`, `-Os`) on x86-64 and `ppc`.
 - x86-64 and i386 place stack slots by their references per byte
   (`placeSlots` with `SLOTS_BY_USE`, the greedy order of the knapsack
   problem: the slots with the most accesses for their size nearest the

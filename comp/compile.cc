@@ -2240,6 +2240,8 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     compileFused(M, T, opt, o, lib, done, live);
   else
     compileBatch(M, T, opt, o, lib, done, live);
+  if (opt.optStats)
+    printPassStats(stderr);
   for (u32 k = 0; k < M.funcs.n; k++)
     if (!o.funcs[k].emitted) {
       o.funcs[k].name = M.funcs[k]->name;

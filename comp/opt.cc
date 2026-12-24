@@ -8722,36 +8722,57 @@ RIVR_NOINLINE void Opt::collapsePhiCycles() {
   }
 }
 
+PassStat passStat[PS_COUNT] = {
+#define X(n) {#n},
+    OPT_PASSES(X)
+#undef X
+};
+
+bool disablePass(std::string_view name) {
+  for (PassStat& p : passStat)
+    if (name == p.name)
+      return p.off = true;
+  return false;
+}
+
+void printPassStats(FILE* out) {
+  for (const PassStat& p : passStat)
+    if (p.calls)
+      fprintf(out, "opt-pass %s calls=%u changed=%u\n", p.name, p.calls, p.hits);
+}
+
+// What the passes since the last call changed is cleaned up; the width bounds
+// stay where no value was renumbered.
+RIVR_NOINLINE bool Opt::clean(bool cyclic) {
+  if (!changed)
+    return false;
+  bool keepW = wEpoch == irEpoch;
+  u32 prevNext = f->realIds;
+  irCleanup(f, cyclic);
+  if (keepW && f->realIds == prevNext)
+    wEpoch = irEpoch;
+  changed = false;
+  return true;
+}
+
 RIVR_NOINLINE void Opt::tidy() {
   if (M.level < 2) {
     changed = false;
-    simplify();
+    PASS(simplify);
     if (changed)
       irCleanup(f, false);
     return;
   }
   for (u32 round = 0; round < 4; round++) {
-    bool any = false;
-    auto clean = [&]() {
-      if (changed) {
-        bool keepW = wEpoch == irEpoch;
-        u32 prevNext = f->realIds;
-        irCleanup(f, false);
-        if (keepW && f->realIds == prevNext)
-          wEpoch = irEpoch;
-        any = true;
-        changed = false;
-      }
-    };
     changed = false;
-    collapsePhiCycles();
-    simplify();
-    cse();
-    clean();
-    narrow(false);
-    clean();
+    PASS(collapsePhiCycles);
+    PASS(simplify);
+    PASS(cse);
+    bool any = clean();
+    PASS(narrow, false);
+    any |= clean();
     changed = any;
-    if (!changed)
+    if (!any)
       break;
   }
 }
@@ -8826,6 +8847,11 @@ RIVR_NOINLINE bool matchTableLoad(Opt& O, Inst* L, TableLoad& tl) {
 // A switch on a value loaded from a constant table (also through phis, as an
 // interpreter's 'goto *table[op]') becomes one on the table's index: one
 // jump table instead of two lookups. No index is outside of the table.
+RIVR_NOINLINE void Opt::composeSwitches() {
+  for (Block* b : f->blocks)
+    composeSwitch(b);
+}
+
 RIVR_NOINLINE bool Opt::composeSwitch(Block* b) {
   Inst* t = b->term();
   if (!t || t->op != Op::Switch || t->args[0]->ty != IT_W)
@@ -8934,25 +8960,25 @@ RIVR_NOINLINE bool Opt::composeSwitch(Block* b) {
 RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
   if (M.level < 2) {
     changed = false;
-    sroa();
-    promote();
-    deadSlots();
+    PASS(sroa);
+    PASS(promote);
+    PASS(deadSlots);
     if (changed)
       irCleanup(f);
     for (u32 round = 0; round < 8; round++) {
       changed = false;
-      simplify();
-      foldBranches();
-      mergeBlocks();
-      forward();
+      PASS(simplify);
+      PASS(foldBranches);
+      PASS(mergeBlocks);
+      PASS(forward);
       if (!changed)
         break;
       irCleanup(f);
     }
     changed = false;
-    cse();
+    PASS(cse);
     if (changed) {
-      simplify();
+      PASS(simplify);
       irCleanup(f);
     }
     return;
@@ -8960,69 +8986,60 @@ RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
   bool didAny = false;
   for (u32 round = 0; round < 2; round++) {
     bool any = false;
-    auto clean = [&](bool cyc = false) {
-      if (changed) {
-        bool keepW = wEpoch == irEpoch;
-        u32 prevNext = f->realIds;
-        irCleanup(f, cyc);
-        if (keepW && f->realIds == prevNext)
-          wEpoch = irEpoch;
-        any = true;
-        didAny = true;
-        changed = false;
+    u64 c = f->cfgEpoch;
+    // the flow graph is cleaned up where the passes since the last time changed it
+    auto cleanCfg = [&]() {
+      bool cfg = f->cfgEpoch != c;
+      if (cfg) {
+        any |= clean();
+        c = f->cfgEpoch;
       }
+      return cfg;
     };
-    u64 c1 = f->cfgEpoch;
     changed = false;
-    simplify();
-    dominatingConditions();
-    foldBranches();
-    if (f->cfgEpoch != c1) {
-      clean();
-      c1 = f->cfgEpoch;
-    }
-    mergeBlocks();
-    forward();
-    if (f->cfgEpoch != c1)
-      clean();
-    cse();
-    hoistCommon();
+    PASS(simplify);
+    PASS(dominatingConditions);
+    PASS(foldBranches);
+    cleanCfg();
+    PASS(mergeBlocks);
+    PASS(forward);
+    cleanCfg();
+    PASS(cse);
+    PASS(hoistCommon);
     if (!late) {
-      promoteAllocas();
-      inlineMemCalls();
-      sroa();
-      promote();
-      deadSlots();
+      PASS(promoteAllocas);
+      PASS(inlineMemCalls);
+      PASS(sroa);
+      PASS(promote);
+      PASS(deadSlots);
     }
     // a second round found nothing in the kernels and five C programs, for 1.6% of the compile
     if (mem && !round)
-      loads();
-    thread();
-    clean();
-    u64 c4 = f->cfgEpoch;
-    boundedIncrements();
-    mergeConditions();
-    changed |= joinBranches(false);
-    if (f->cfgEpoch != c4) {
-      clean();
-      mergeBlocks();
-    }
-    u64 c5 = f->cfgEpoch;
-    ifConvert();
-    if (f->cfgEpoch != c5) {
-      clean();
-      mergeBlocks();
-      simplify();
-      clean();
+      PASS(forwardLoads);
+    PASS(thread);
+    any |= clean();
+    u64 c4 = c = f->cfgEpoch;
+    PASS(boundedIncrements);
+    PASS(mergeConditions);
+    changed |= PASS(joinBranches, false);
+    if (cleanCfg())
+      PASS(mergeBlocks);
+    c = f->cfgEpoch;
+    PASS(ifConvert);
+    if (cleanCfg()) {
+      PASS(mergeBlocks);
+      PASS(simplify);
+      any |= clean();
     } else if (f->cfgEpoch != c4)
-      clean();
+      any |= clean();
     if (mem) {
-      narrow(false);
-      narrowLoads();
-      clean();
+      PASS(narrow, false);
+      PASS(narrowLoads);
+      any |= clean();
     }
+    didAny |= any;
     changed = any;
-    if (!changed)
+    if (!any)
       break;
   }
   if (didAny && !f->cleanCyclic)
@@ -9187,6 +9204,36 @@ bool Opt::factorAddShifts() {
 
 // -Os and -O1 leave out what copies code for speed: vector loops (with their
 // scalar remainders), unrolling that grows, rotation, DFA path copies
+// After a pass that changed the function: its dead code goes, and what else
+// its changes call for.
+RIVR_NOINLINE void Opt::follow(After a) {
+  irCleanup(f, false);
+  if (a == RELOAD) {
+    if (PASS(forwardLoads))
+      irCleanup(f, false);
+    tidy();
+  } else if (a == TIDY)
+    tidy();
+  else if (a != CLEAN)
+    fixpoint(a != FIX, a != FIX_PURE);
+}
+
+RIVR_NOINLINE void Opt::joinTests() {
+  for (Block* b : f->blocks)
+    for (u32 k = 0; k < b->insts.n; k++)
+      if (Inst* i = b->insts[k]; !i->dead && (i->op == Op::Select || i->op == Op::And || i->op == Op::Or))
+        joinTests(i);
+}
+
+RIVR_NOINLINE void Opt::combineAccesses(bool consts) {
+  for (Block* b : f->blocks) {
+    combineLoads(b);
+    combineStores(b);
+    if (consts)
+      combineConstStores(b);
+  }
+}
+
 void Opt::run() {
   if (!f->blocks.n)
     return;
@@ -9194,236 +9241,151 @@ void Opt::run() {
     if (M.verifyIr)
       irVerify(M, f, stage);
   };
-  postVec = lean() || !hasLoops();
+  bool full = !lean(), vec = full && (M.features & FT_VEC) && M.vec.regs;
+  postVec = !full || !hasLoops();
   fixpoint();
   verify("opt-scalar");
   i32 unswitchBudget = -1;
-  if (!lean()) {
+  if (full) {
     // Split invariant branches while the vectorizer still sees counted loop headers.
-    if ((M.features & FT_VEC) && M.vec.regs && unswitchLoops(unswitchBudget, true)) {
-      irCleanup(f, false);
-      fixpoint();
-    }
-    if (factorAddShifts())
-      irCleanup(f, false);
-    changed = false;
-    for (Block* b : f->blocks) {
-      combineLoads(b);
-      combineStores(b);
-    }
-    if (changed)
-      irCleanup(f, false);
-    if (hoistInvariants(true)) {
-      irCleanup(f, false);
-      tidy();
-    }
+    if (vec && PASS(unswitchLoops, unswitchBudget, true))
+      follow(FIX);
+    if (PASS(factorAddShifts))
+      follow(CLEAN);
+    if (PASS(combineAccesses, false))
+      follow(CLEAN);
+    if (PASS(hoistInvariants, true))
+      follow(TIDY);
   }
-  if ((M.level >= 2 || ((M.features & FT_REP_MEM) && M.size)) && recognizeMemLoops()) {
-    irCleanup(f, false);
-    fixpoint();
-  }
-  if (!lean() && (M.features & FT_VEC) && M.vec.regs) {
-    if (promoteLoops(true)) {
-      irCleanup(f, false);
-      fixpoint();
+  if ((M.level >= 2 || ((M.features & FT_REP_MEM) && M.size)) && PASS(recognizeMemLoops))
+    follow(FIX);
+  if (vec) {
+    if (PASS(promoteLoops, true)) {
+      follow(FIX);
       verify("opt-versioned");
     }
     setZeroAbove();
   }
-  bool dirty = !lean() && vectorize();
+  bool dirty = full && PASS(vectorize);
   postVec = true;
-  if (!lean()) {
-    changed = false;
-    for (Block* b : f->blocks)
-      for (u32 k = 0; k < b->insts.n; k++)
-        if (Inst* i = b->insts[k]; !i->dead && (i->op == Op::Select || i->op == Op::And || i->op == Op::Or))
-          joinTests(i);
-    if (changed) {
-      irCleanup(f, false);
-      dirty = true;
-    }
-  }
-  if (!lean() && (M.features & FT_FSELECT)) {
-    changed = false;
-    ifConvert();
-    if (changed) {
-      irCleanup(f, false);
-      dirty = true;
-    }
-  }
-  if (((M.features & (FT_CRC32 | FT_CRC32C)) || (!lean() && M.level >= 2)) && recognizeCrc32()) {
-    irCleanup(f, false);
-    fixpoint();
+  if (full && PASS(joinTests)) {
+    follow(CLEAN);
     dirty = true;
   }
-  for (u32 k = 0; k < 4 && !lean() && M.level >= 2 && splitTrips(); k++) {
-    irCleanup(f, false);
-    fixpoint();
+  if (full && (M.features & FT_FSELECT) && PASS(ifConvert)) {
+    follow(CLEAN);
+    dirty = true;
+  }
+  if (((M.features & (FT_CRC32 | FT_CRC32C)) || full) && PASS(recognizeCrc32)) {
+    follow(FIX);
+    dirty = true;
+  }
+  for (u32 k = 0; k < 4 && full && PASS(splitTrips); k++) {
+    follow(FIX);
     dirty = true;
   }
   // unrolled code simplified may decide further loops (-Os: those that
   // shrink, unroll())
   for (u32 round = 0; round < 4; round++) {
-    bool any = unrollLoops();
+    bool any = PASS(unrollLoops);
     if (!any && !dirty)
       break;
     dirty = false;
-    irCleanup(f);
-    fixpoint();
+    follow(FIX);
     if (!any)
       break;
   }
-  if (!lean()) {
-    if (rotateLoops()) {
-      irCleanup(f, false);
-      fixpoint(true, false);
-    }
-    if ((M.features & FT_VEC) && M.vec.regs && hoistOuterVRed()) {
-      irCleanup(f);
-      fixpoint();
-    }
-    if (promoteLoops()) {
-      irCleanup(f);
-      changed = false;
-      loads();
-      if (changed)
-        irCleanup(f, false);
-      tidy();
-    }
-    if (unswitchLoops(unswitchBudget, false)) {
-      irCleanup(f, false);
-      fixpoint(true, false);
+  if (full) {
+    if (PASS(rotateLoops))
+      follow(FIX_PURE);
+    if (vec && PASS(hoistOuterVRed))
+      follow(FIX);
+    if (PASS(promoteLoops))
+      follow(RELOAD);
+    if (PASS(unswitchLoops, unswitchBudget, false)) {
+      follow(FIX_PURE);
       // loops without the branches may be short enough
-      if (unrollLoops(true)) {
-        irCleanup(f, false);
-        fixpoint(true, false);
-      }
+      if (PASS(unrollLoops, true))
+        follow(FIX_PURE);
     }
-    if (hoistInvariants()) {
-      irCleanup(f, false);
-      changed = false;
-      loads();
-      if (changed)
-        irCleanup(f, false);
-      tidy();
-    }
-    if (unrollRuntime(M, f)) {
-      irCleanup(f, false);
-      fixpoint(true);
-    }
+    if (PASS(hoistInvariants))
+      follow(RELOAD);
+    if (step(PS_unrollRuntime, [&] { return unrollRuntime(M, f); }))
+      follow(FIX_LATE);
   }
   if (M.level >= 2) {
     verify("opt-loops");
-    if (strengthReduce()) {
-      irCleanup(f, false);
-      tidy();
-    }
-    if (reassociateByRank()) {
-      irCleanup(f, false);
-      tidy();
-    }
+    if (PASS(strengthReduce))
+      follow(TIDY);
+    if (PASS(reassociateByRank))
+      follow(TIDY);
   }
-  if (!lean() && dfaThread()) {
-    irCleanup(f, false);
-    fixpoint(true);
-  }
-  // branches decided by ranges known on edges, once range compares and
-  // the DFA paths have their shape
-  if (!lean()) {
+  if (full) {
+    if (PASS(dfaThread))
+      follow(FIX_LATE);
+    // branches decided by ranges known on edges, once range compares and
+    // the DFA paths have their shape
     threadBudget = -1;
-    changed = false;
-    thread();
-    if (changed) {
-      irCleanup(f, false);
-      fixpoint(true, false);
-    }
+    if (PASS(thread))
+      follow(FIX_PURE);
   }
   if (M.level >= 2) {
     verify("opt-control");
     changed = false;
-    bool any = loads(true);
-    if (changed)
-      irCleanup(f, false);
-    if (M.size < 2 && any && loadPRE()) {
-      irCleanup(f, false);
+    bool any = false;
+    if (step(PS_forwardLoads, [&] { any = loads(true); return changed; }))
+      follow(CLEAN);
+    if (M.size < 2 && any && PASS(loadPRE)) {
+      follow(CLEAN);
       // A load phi can make a repeated branch decidable on one edge.
-      if (!lean()) {
-        changed = false;
-        thread();
-        if (changed)
-          irCleanup(f, false);
-      }
+      if (full && PASS(thread))
+        follow(CLEAN);
       tidy();
     }
-    if (!lean() && sinkLoopStores()) {
-      irCleanup(f);
-      changed = false;
-      loads();
-      if (changed)
-        irCleanup(f, false);
-      tidy();
-    }
+    if (full && PASS(sinkLoopStores))
+      follow(RELOAD);
   }
-  if (!lean() && replaceArrayRefs()) {
-    irCleanup(f, false);
-    tidy();
-    if (reassociateByRank()) {
-      irCleanup(f, false);
-      tidy();
-    }
+  if (full && PASS(replaceArrayRefs)) {
+    follow(TIDY);
+    if (PASS(reassociateByRank))
+      follow(TIDY);
   }
-  changed = false;
-  if (M.level >= 2)
-    for (Block* b : f->blocks)
-      composeSwitch(b);
-  if (changed) {
+  if (M.level >= 2 && PASS(composeSwitches))
     irCleanup(f);
-    changed = false;
-  }
+  changed = false;
   if (M.level >= 2) {
-    deadStores();
+    PASS(deadStores);
     dseIn.reset();
   }
-  for (Block* b : f->blocks) {
-    combineLoads(b);
-    combineStores(b);
-    combineConstStores(b);
-  }
+  PASS(combineAccesses, true);
   if (changed)
-    irCleanup(f, false);
-  if (M.level >= 2) {
-    bool cmps = narrowCompares(), divs = narrowDivisions();
-    if (cmps | divs) {
-      narrow();
-      irCleanup(f, false);
-    }
+    follow(CLEAN);
+  if (M.level >= 2 && (PASS(narrowCompares) | PASS(narrowDivisions))) {
+    PASS(narrow);
+    follow(CLEAN);
   }
-  if ((M.features & FT_PREFETCH) && !M.size && M.level >= 3 && prefetchLoops())
-    irCleanup(f, false);
+  if ((M.features & FT_PREFETCH) && !M.size && M.level >= 3 && PASS(prefetchLoops))
+    follow(CLEAN);
   if (f->hasEh && pruneDeadEh(f)) {
     irCleanup(f);
     if (!f->hasEh && M.level >= 2) {
       changed = false;
-      deadSlots();
-      simplify();
+      PASS(deadSlots);
+      PASS(simplify);
       if (changed)
         irCleanup(f);
     }
   }
   verify("opt-memory");
-  if (!lean() && slpVectorize(M, f)) {
-    irCleanup(f, false);
+  if (full && step(PS_slpVectorize, [&] { return slpVectorize(M, f); })) {
+    follow(CLEAN);
     verify("opt-slp");
   }
   // as GCC, from -O2 on (its widening_mul pass)
-  if (M.contract && M.level >= 2) {
-    changed = false;
-    contract();
-    if (changed)
-      irCleanup(f, false);
-  }
+  if (M.contract && M.level >= 2 && PASS(contract))
+    follow(CLEAN);
   if (splitCritical())
-    irCleanup(f, false);
+    follow(CLEAN);
   if (!f->cleanCyclic)
     irCleanup(f, true);
   if (M.level >= 2) {
@@ -9532,119 +9494,113 @@ static Opt& getOpt(IRModule& m, IRFunc* f) {
   return o;
 }
 
+// a slot's value stored back to the slot it was merged with
+RIVR_NOINLINE void Opt::dropSelfStores() {
+  for (Block* b : f->blocks) {
+    for (u32 j = 0; j < b->insts.n; j++) {
+      Inst* st = b->insts[j];
+      if (st->dead || st->vol || (st->op != Op::Store && st->op != Op::VStore))
+        continue;
+      u32 stSz = irAccessBytes(st);
+      if (!stSz)
+        continue;
+      Inst* ld = st->args[1];
+      if (ld->dead || ld->vol || ld->bb != b)
+        continue;
+      if (st->op == Op::Store
+              ? (ld->op != Op::Load || ld->size != st->size)
+              : (ld->op != Op::VLoad || ld->size != st->size || ld->ty != st->args[1]->ty ||
+                 ld->imm != st->imm || ld->aux != st->aux || !sameAddr(ld->args[1], st->args[2])))
+        continue;
+      i64 o1 = 0, o2 = 0;
+      Inst *b1 = addrBase(st->args[0], o1), *b2 = addrBase(ld->args[0], o2);
+      if (b1->op != Op::Slot || b2->op != Op::Slot || b1->imm != b2->imm || o1 != o2)
+        continue;
+      u32 s1 = (u32)b1->imm;
+      bool safe = true;
+      for (u32 k = j; k-- > 0;) {
+        Inst* m = b->insts[k];
+        if (m == ld)
+          break;
+        if (m->dead)
+          continue;
+        if (m->op == Op::Store || m->op == Op::VStore) {
+          i64 mo = 0;
+          Inst* mb = addrBase(m->args[0], mo);
+          u32 msz = irAccessBytes(m);
+          if (mb->op != Op::Slot || !msz || ((u32)mb->imm == s1 && constOffsetsOverlap(M, mo, msz, o1, stSz))) {
+            safe = false;
+            break;
+          }
+        } else if (isMemBarrier(m->op)) {
+          safe = false;
+          break;
+        }
+      }
+      if (safe)
+        kill(st);
+    }
+  }
+}
+
 // after the generic expansion (-O1): its shifts, masks and constants
 // simplified, shared and narrowed like the optimizer's own code; the
 // address induction variables by the target's address modes
-void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
-  if (!level)
-    return;
-  Opt& o = getOpt(m, f);
-  o.expanded = true;
-  irCleanup(f, false);
-  o.tidy();
+void Opt::finish(u32 level) {
+  expanded = true;
+  follow(TIDY);
   if (level >= 2) {
-    o.preheaders();
-    if (o.hoistInvariants())
-      irCleanup(f, false);
-    if (o.reduceIVs()) {
-      irCleanup(f, false);
-      o.tidy();
+    preheaders();
+    if (PASS(hoistInvariants))
+      follow(CLEAN);
+    if (PASS(reduceIVs))
+      follow(TIDY);
+    if (M.features & FT_CLOOP) {
+      setZeroAbove();
+      if (PASS(countedLoops))
+        follow(TIDY);
     }
-    if (m.features & FT_CLOOP) {
-      o.setZeroAbove();
-      if (o.countedLoops()) {
-        irCleanup(f, false);
-        o.tidy();
-      }
-    }
-    if (o.lftr()) {
-      irCleanup(f, false);
-      o.tidy();
-    }
-    if (m.balance && !m.size && o.balanceSums())
-      irCleanup(f, false);
-    if (o.placeSteps())
-      irCleanup(f, false);
-    if (!m.size && o.remainderPointers())
-      irCleanup(f, false);
-    o.preheaders();
-    if (o.hoistInvariants())
-      irCleanup(f, false);
-    o.placeLate();
-    if (o.narrowCompares()) {  // of expanded minima
-      o.narrow();
-      irCleanup(f, false);
+    if (PASS(lftr))
+      follow(TIDY);
+    if (M.balance && !M.size && PASS(balanceSums))
+      follow(CLEAN);
+    if (PASS(placeSteps))
+      follow(CLEAN);
+    if (!M.size && PASS(remainderPointers))
+      follow(CLEAN);
+    preheaders();
+    if (PASS(hoistInvariants))
+      follow(CLEAN);
+    PASS(placeLate);
+    if (PASS(narrowCompares)) {  // of expanded minima
+      PASS(narrow);
+      follow(CLEAN);
     }
   }
   // the edge blocks kept for slot ends are bypassed where they are empty now
   Vec<u8> emptied;
   bool slotsMerged = false;
   if (colorSlots(f, emptied, &slotsMerged)) {
-    o.forward(&emptied);
-    irCleanup(f, false);
+    forward(&emptied);
+    follow(CLEAN);
   }
-  if (slotsMerged) {
-    bool killed = false;
-    for (Block* b : f->blocks) {
-      for (u32 j = 0; j < b->insts.n; j++) {
-        Inst* st = b->insts[j];
-        if (st->dead || st->vol || (st->op != Op::Store && st->op != Op::VStore))
-          continue;
-        u32 stSz = irAccessBytes(st);
-        if (!stSz)
-          continue;
-        Inst* ld = st->args[1];
-        if (ld->dead || ld->vol || ld->bb != b)
-          continue;
-        if (st->op == Op::Store
-                ? (ld->op != Op::Load || ld->size != st->size)
-                : (ld->op != Op::VLoad || ld->size != st->size || ld->ty != st->args[1]->ty ||
-                   ld->imm != st->imm || ld->aux != st->aux || !sameAddr(ld->args[1], st->args[2])))
-          continue;
-        i64 o1 = 0, o2 = 0;
-        Inst *b1 = addrBase(st->args[0], o1), *b2 = addrBase(ld->args[0], o2);
-        if (b1->op != Op::Slot || b2->op != Op::Slot || b1->imm != b2->imm || o1 != o2)
-          continue;
-        u32 s1 = (u32)b1->imm;
-        bool safe = true;
-        for (u32 k = j; k-- > 0;) {
-          Inst* m = b->insts[k];
-          if (m == ld)
-            break;
-          if (m->dead)
-            continue;
-          if (m->op == Op::Store || m->op == Op::VStore) {
-            i64 mo = 0;
-            Inst* mb = addrBase(m->args[0], mo);
-            u32 msz = irAccessBytes(m);
-            if (mb->op != Op::Slot || !msz || ((u32)mb->imm == s1 && constOffsetsOverlap(o.M, mo, msz, o1, stSz))) {
-              safe = false;
-              break;
-            }
-          } else if (isMemBarrier(m->op)) {
-            safe = false;
-            break;
-          }
-        }
-        if (safe) {
-          o.kill(st);
-          killed = true;
-        }
-      }
-    }
-    if (killed)
-      irCleanup(f, false);
-  }
-  if (o.collapsePhiBlocks())
-    irCleanup(f, false);
-  if (level >= 2 && o.joinConditions())
-    irCleanup(f, false);
+  if (slotsMerged && PASS(dropSelfStores))
+    follow(CLEAN);
+  if (PASS(collapsePhiBlocks))
+    follow(CLEAN);
+  if (level >= 2 && PASS(joinConditions))
+    follow(CLEAN);
   if (!f->cleanCyclic)
     irCleanup(f, true);
-  o.layout();
-  o.sinkCompares();
-  o.setZeroAbove();
-  o.trimScratch();
+  layout();
+  sinkCompares();
+  setZeroAbove();
+  trimScratch();
+}
+
+void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
+  if (level)
+    getOpt(m, f).finish(level);
 }
 
 void knownZeros(IRModule& m, IRFunc* f) {

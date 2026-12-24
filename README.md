@@ -559,6 +559,9 @@ other spill-slot accesses, including read-modify-write operands once. `ops`
 counts the operations shown by `-S`, including pseudos and excluding debug
 markers and jump table data. `branches` counts direct jumps to blocks. `frame`
 and `bytes` give the stack frame and the emitted function size in bytes.
+The lines `opt-pass NAME calls=N changed=N` at the end count each optimizer
+pass's runs over a function and those that changed it; `--no-pass NAME,NAME`
+leaves passes out, to measure what they are worth.
 Run `make test-opt-stats` to check that reporting preserves the object and dumps.
 
 For in-order Arm cores, select the CPU to schedule independent loads and

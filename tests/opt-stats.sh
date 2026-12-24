@@ -28,12 +28,17 @@ if command -v readelf >/dev/null; then
 	size=$(readelf -s "$d/stats.o" | awk '$4 == "FUNC" && $NF == "k" { print $3 }')
 	grep -q " bytes=$size " "$d/stats"
 fi
-cp "$d/stats" "$d/scalar"
+grep '^opt-stats' "$d/stats" > "$d/scalar"
 check --target arm64 --dump-ir -g tests/sched/half53.rv
-cmp "$d/scalar" "$d/stats"
+grep '^opt-stats' "$d/stats" | cmp "$d/scalar" -
 
 check --target arm64 tests/opt/armisa64.rv
 grep -Eq '^opt-stats average .* branches=[1-9][0-9]* .* vectors=[1-9][0-9]* ' "$d/stats"
 check --target i386 lib/sys/i386.rv lib/std.rv tests/opt/spillfold_i386.rv
 grep -Eq '^opt-stats rounds .* spills=[1-9][0-9]* reloads=[1-9][0-9]* .* folded=[1-9][0-9]* ' "$d/stats"
+# a pass is counted, left out by name, and an unknown name is an error
+grep -Eq '^opt-pass simplify calls=[1-9][0-9]* changed=[1-9][0-9]*$' "$d/stats"
+compile --target arm64 --no-pass simplify,cse --opt-stats tests/sched/half53.rv -o "$d/off.o" 2> "$d/stats" > /dev/null
+! grep -Eq '^opt-pass (simplify|cse) ' "$d/stats"
+! compile --no-pass nosuchpass tests/sched/half53.rv -o "$d/off.o" 2> /dev/null
 echo "opt-stats passed"

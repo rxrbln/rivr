@@ -1307,6 +1307,8 @@ void lowerSwitches(IRModule& m, IRFunc* f);
 // before any other transformation
 void signedSteps(IRModule& m, IRFunc* f);
 void optimize(IRModule& m, IRFunc* f, u32 level);
+bool disablePass(std::string_view name);  // false: no pass of that name
+void printPassStats(FILE* out);
 // inlines calls bottom-up over the call graph (-O1); program: no exported
 // functions besides main, a function called once is inlined at any size
 void inlineCalls(IRModule& m, bool program, bool release = true);
