@@ -980,6 +980,7 @@ struct Opt : OptEpochs {
   bool nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>& ps, const Vec<Inst*>& chk, bool emit, Block* G, u32& j, Inst*& bad);
   void readIn(const Loop& L, Inst* s, Block* latch, const Vec<Inst*>& acc, Vec<Promo>& ps, Vec<Inst*>& chk);
   bool promoteLoop(Loop& L, Block* G = nullptr, Block* other = nullptr);
+  bool promotable(Block* H);
   Block* promotedCopy(Block* H, Inst*& enter);
   bool promoteLoops();
   bool sinkLoopStores();

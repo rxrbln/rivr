@@ -4468,15 +4468,17 @@ RIVR_NOINLINE void Opt::readIn(const Loop& L, Inst* s, Block* latch, const Vec<I
 
 // with G, a loop tested in its header (before rotation): G, the only
 // predecessor of its preheader, enters it where nothing overlaps and an
-// iteration runs, else other
+// iteration runs, else other; without other, only whether it would, with what
+// promotedCopy moves out of the loop as invariant
 RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
   Block* H = L.H;
   const Vec<Block*>& body = L.blocks;
   Vec<Inst*> acc;
-  bool vectors = false;
+  bool vectors = false, dry = G && !other;
   u32 ops = 0;
   if (hasInnerLoop(*this, L))
     return false;
+  auto inv = [&](Inst* x) { return invariant(L, x) || (dry && invOp(L, x)); };
   for (Block* b : body) {
     for (Inst* i : b->insts) {
       if (i->dead || i->op == Op::DbgValue)
@@ -4499,7 +4501,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
     LoopTest t;
     Counted c;
     counted = L.latches.n == 1 && H->preds.n == 2 && headerTest(H, t) && !t.cmp->imm && ::counted(t, H, 1 - L.pk, c) &&
-              c.x == c.r.iv && !c.down && invariant(L, c.n) && isK(c.r.step, 1);
+              c.x == c.r.iv && !c.down && inv(c.n) && isK(c.r.step, 1);
     for (Block* b : body)
       for (Block* x : b->succs)
         counted &= L.in[x->id] || b == H;
@@ -4517,11 +4519,11 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
     bool seen = false, sure = false;
     for (Promo& p : ps)
       seen |= sameAddr(p.X, X);
-    if (G && s->op == Op::Load && !seen && invariant(L, X)) {
+    if (G && s->op == Op::Load && !seen && inv(X)) {
       readIn(L, s, L.latches[0], acc, ps, chk);
       continue;
     }
-    if (s->op != (vectors ? Op::VStore : Op::Store) || !invariant(L, X) || seen)
+    if (s->op != (vectors ? Op::VStore : Op::Store) || !inv(X) || seen)
       continue;
     Promo p{X, s->size, s->args[1]->ty, chk.n, 0, s->tc, (u8)s->aux};
     // A full private slot can carry a vector across either arm of an unswitched loop.
@@ -4597,6 +4599,8 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
     z.down = false;
     if (vectors || !nestCheck(ls, 1, ps, chk, false, nullptr, j, bad))
       return false;
+    if (dry)
+      return true;
     Inst* t = G->term();
     j = G->insts.n - 1;
     nestCheck(ls, 1, ps, chk, true, G, j, bad);
@@ -4663,27 +4667,23 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
   return true;
 }
 
-// The vectorizer's view of a loop that keeps a value in memory: a copy of
-// the counted loop at H with the value in a register, not entered as long
-// as the constant test in enter is not cleared; its header, nullptr if none
+// whether a copy of the loop at H with a value it keeps in memory in a
+// register can become a vector loop, by its test, exits and that value
+RIVR_NOINLINE bool Opt::promotable(Block* H) {
+  Loop L;
+  dominators();
+  if (H->rem || order[H->id] < 0 || !loopAt(H, L) || L.latches.n != 1)
+    return false;
+  slotEscapeAnalysis();
+  return promoteLoop(L, L.P);
+}
+
+// The vectorizer's view of such a loop: the copy, counted, not entered as
+// long as the constant test in enter is not cleared; its header, nullptr if none
 RIVR_NOINLINE Block* Opt::promotedCopy(Block* H, Inst*& enter) {
   Loop L;
   dominators();
-  if (H->rem || order[H->id] < 0 || !loopAt(H, L) || L.latches.n != 1 || hasInnerLoop(*this, L))
-    return nullptr;
-  bool cand = false;
-  u32 ops = 0;
-  for (Block* b : L.blocks)
-    for (Inst* i : b->insts) {
-      if (i->dead || i->op == Op::DbgValue)
-        continue;
-      ops += i->op != Op::Phi && !isC(i);
-      if (i->vol || i->op == Op::VLoad || i->op == Op::VStore || (i->op != Op::Store && isMemBarrier(i->op)))
-        return nullptr;
-      cand |= (i->op == Op::Store || i->op == Op::Load) && (invariant(L, i->args[0]) || invOp(L, i->args[0])) &&
-              dominates(b, L.latches[0]);
-    }
-  if (!cand || ops > 64)
+  if (!loopAt(H, L))
     return nullptr;
   Vec<Block*> cb, body;
   for (Block* b : L.blocks)

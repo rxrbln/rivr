@@ -2439,6 +2439,13 @@ Working end to end on all targets:
   trip count stay apart from the location's (at most 8, LLVM's runtime
   check threshold), and a copy of the loop that promotes runs then, the
   original loop otherwise. Loops of at most 64 operations (`-O3` 128).
+  The vectorizer asks for such a copy of a loop that stays scalar as it is
+  (`promotedCopy`); the same checks run on the original first without
+  changing it (`promotable`), so a copy is made only where a value leaves
+  memory: 166 instead of 690 copies for 11 vector loops in sqlite, Lua,
+  zstd, bzip2 and pcre2 (x86-64 `-O2`), 0.28% fewer instructions to
+  compile sqlite. Checking the strides of its accesses too left 84 copies,
+  but gained only 0.05% there and took 45 lines.
   The checks move before the outermost loop around it over which they
   still hold, with the ranges of the whole nest (each access's lowest
   and highest address over all iterations, as Polly's run-time alias

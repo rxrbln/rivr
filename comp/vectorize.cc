@@ -7557,18 +7557,21 @@ bool Opt::vectorizeLoops() {
     }
     // pointers and further counters as functions of one counter
     Linear ln;
-    if (linearize(m, f, h, ln)) {
+    bool lin = linearize(m, f, h, ln);
+    if (lin) {
       Vectorizer w(m, f);
       if (w.analyze(h) && w.feasible() && w.profitable()) {
         w.transform();
         any = true;
         continue;
       }
-      unlinearize(f, ln);
     }
+    bool copy = o.promotable(h);
+    if (lin)
+      unlinearize(f, ln);
     // a value kept in memory in a register, in a copy of the loop
     Inst* enter = nullptr;
-    if (Block* c = o.promotedCopy(h, enter)) {
+    if (Block* c = copy ? o.promotedCopy(h, enter) : nullptr) {
       Linear lc;
       Vectorizer w(m, f);
       bool ok = w.analyze(c) && w.feasible() && w.profitable();
