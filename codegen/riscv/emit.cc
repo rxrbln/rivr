@@ -1247,7 +1247,6 @@ struct RvEmitter : Emitter {
       break;
     }
     case F_U: b32(encU(in.opc, m.r[0], m.imm)); break;
-    case F_JAL: b32(encJ(m.r[0], m.imm)); break;
     case F_JALR: b32(encI(0x67, 0, m.r[0], m.r[1], m.imm)); break;
     case F_SYS: b32(0x00000073); break;
     // rd, rs1, rs2, rs3 with the dynamic rounding mode; fmsub, fnmsub, fnmadd

@@ -862,16 +862,13 @@ struct PpcEmitter : Emitter {
       break;
     case RLWIMI: b32(20u << 26 | b << 21 | d << 16 | ((u32)m.imm & 31) << 11 | ((u32)m.imm >> 8 & 31) << 6 | ((u32)m.imm >> 16 & 31) << 1 | rc); break;
     // VSX: 6-bit VSR numbers, v registers are VSRs 32-63, FPRs 0-31
-    case LXVW4X:
     case LXVD2X:
-    case STXVW4X:
     case STXVD2X: {
-      static const u16 xo[] = {780, 844, 0, 908, 972};
-      bool st = m.op >= STXVW4X;
+      bool st = m.op == STXVD2X;
       u32 t = vsr(st ? a : d), base = st ? d : a;
       // indexed: RA base, RB index; else RA 0, RB the address
       u32 ra = m.index ? base : 0, rb = m.index ? m.r[m.index] : base;
-      b32(31u << 26 | (t & 31) << 21 | ra << 16 | rb << 11 | (u32)xo[m.op - LXVW4X] << 1 | t >> 5);
+      b32(31u << 26 | (t & 31) << 21 | ra << 16 | rb << 11 | (st ? 972u : 844u) << 1 | t >> 5);
       break;
     }
     // ISA 3.0: DQ-form lxv/stxv (16-byte aligned disp), X-form lxvx/stxvx

@@ -797,7 +797,7 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   case FDIV:
   case FMIN:
   case FMAX: {
-    static const u16 fm[] = {FADDM, FSUBM, FMULM, FDIVM, 0, 0, 0, 0, 0, FMINM, FMAXM};
+    static const u16 fm[] = {FADDM, FSUBM, FMULM, FDIVM, 0, 0, 0, 0, FMINM, FMAXM};
     static_assert(countof(fm) == FMAX - FADD + 1);
     bool vex = ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512);
     if (m.nu != 2 || m.aux > 1)

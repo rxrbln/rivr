@@ -47,8 +47,6 @@ OP(BGE,            "bge",              0,                       F_B,    {0x63, 5
 OP(BLTU,           "bltu",             0,                       F_B,    {0x63, 6})
 OP(BGEU,           "bgeu",             0,                       F_B,    {0x63, 7})
 OP(LUI,            "lui",              scOp(OC_ALU),            F_U,    0x37,            OF_INV)
-OP(AUIPC,          "auipc",            scOp(OC_ALU),            F_U,    0x17)
-OP(JAL,            "jal",              0,                       F_JAL,  0x6f)
 OP(JALR,           "jalr",             0,                       F_JALR, 0x67)
 OP(ECALL,          "ecall",            0,                       F_SYS,  0x73,            OF_IMP)
 OP(PREFETCH,       "prefetch")  // Zicbop prefetch.r/.w: base; imm = the ORI immediate (offset | 1 or 3)

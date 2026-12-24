@@ -77,10 +77,6 @@ OP(ST32,     "st32")
 // Prologue / epilogue
 OP(PUSH,     "push")
 OP(POP,      "pop")
-OP(PUSHM,    "pushm")  // aux = (D<<7)|(P<<6)|(dr<<3)|pr
-OP(POPM,     "popm")
-OP(LINK,     "link")  // imm = frame bytes (multiple of 4)
-OP(UNLINK,   "unlink")
 OP(SPADD,    "spadd")  // SP += imm
 // 2x16-bit DSP SIMD (Rdst = op(Rsrc0, Rsrc1))
 OP(VADD16,   "vadd16")

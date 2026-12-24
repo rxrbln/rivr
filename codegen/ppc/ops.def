@@ -220,10 +220,8 @@ OP(VSPLTB,     "vspltb",     scOp(OC_VALU),        EF_VXI1,  524, OF_INV)
 OP(VSPLTH,     "vsplth",     scOp(OC_VALU),        EF_VXI1,  588, OF_INV)
 OP(VSPLTW,     "vspltw",     scOp(OC_VALU),        EF_VXI1,  652, OF_INV)  // d, b, imm = element
 // VSX, on vector class registers (VSRs 32-63) or FPRs (VSRs 0-31)
-OP(LXVW4X,     "lxvw4x",     scLd(OC_FLOAD, 5))
 OP(LXVD2X,     "lxvd2x",     scLd(OC_FLOAD, 5))
 OP(LXV,        "lxv",        scLd(OC_FLOAD, 5))  // d, base [, index] (LXV: ISA 3.0 DQ-form / X-form lxvx)
-OP(STXVW4X,    "stxvw4x",    scSt(OC_STORE, 5))
 OP(STXVD2X,    "stxvd2x",    scSt(OC_STORE, 5))
 OP(STXV,       "stxv",       scSt(OC_STORE, 5))  // base, val [, index] (STXV: ISA 3.0 DQ-form / X-form stxvx)
 OP(XVADDSP,    "xvaddsp",    scOp(OC_VFP),         EF_XX3,   64)
@@ -254,7 +252,7 @@ OP(XVCVSPDP,   "xvcvspdp",   scOp(OC_VFP),         EF_XX2,   457)  // d, b: word
 OP(XVCVDPSP,   "xvcvdpsp",   scOp(OC_VFP),         EF_XX2,   393)  // d, b: each doubleword as f32 in both its words
 OP(MTVSRWZ,    "mtvsrwz",    scOp(OC_VALU),        EF_MVVSR, 243, OF_INV)  // vector d from general a, the word in element 1
 OP(LVX,        "lvx",        scLd(OC_FLOAD, 0))
-OP(STVX,       "stvx",       scSt(OC_STORE, 0))  // AltiVec, 16-byte aligned: like LXVW4X / STXVW4X
+OP(STVX,       "stvx",       scSt(OC_STORE, 0))  // AltiVec, 16-byte aligned: like LXVD2X / STXVD2X
 OP(STVEWX,     "stvewx",     scSt(OC_STORE, 0))  // base, val [, index]: the word element of the address
 OP(VADDFP,     "vaddfp",     scOp(OC_VFP),         EF_VX,    10)
 OP(VSUBFP,     "vsubfp",     scOp(OC_VFP),         EF_VX,    74)  // d, a, b (AltiVec f32)

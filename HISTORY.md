@@ -920,6 +920,14 @@ Working end to end on all targets:
   instruction in one place and by base and offset in another: with
   `--no-pass cse` a counter was both promoted and hoisted, and the compiler
   recursed without end. Both go by base and offset (`tests/c/same_base.c`).
+- The backends' mode placements share their fixpoints: `solveForward`
+  (`codegen/mir.h`) for the state that holds at a block's start (RISC-V's
+  `vsetvli`, SVE's `ptrue`), `solveLiveness` for RISC-V's vtype and x86's
+  flags. SuperH's FPSCR switches stay private: their fixpoint depends on
+  predecessors and successors at once.
+- Opcodes nobody selects are gone (x86 `fandn`, `vshuff32x4`; RISC-V
+  `auipc`, `jal`; PowerPC `lxvw4x`, `stxvw4x`; Blackfin's push and pop
+  multiple, `link`, `unlink`).
 - `irCopyRegion` copies a region's blocks with their edges and the phis at its
   exits for the unroller, loop versions and the copies of a join; each had its
   own. The inliner's copy between functions stays (its hooks differ).
@@ -9347,6 +9355,16 @@ fn isize main() {
   other cases are only parsed (Go's type switch, C++17's `if constexpr`).
   Without a match and a `default` it is an error. It is no target of
   `break`, which leaves the enclosing loop or `inline for`.
+- **C functions with `...`** can be defined on nine more conventions: rv64,
+  rv32, ppc64 (both byte orders), arm, mips o32 and n64, sparc, sparc64 and
+  alpha. `comp/abi.cc` describes the register save area and the `va_list`
+  of a convention once (`VaDesc`); `va_start` becomes plain stores in
+  `front/lower.cc`, `va_arg` is one lowering in the C front end and the
+  register saves are one loop of the shared selector, in place of four
+  private versions. All 116 files of the C benchmark programs compile for
+  rv64 and ppc64 (32 and 65 failed). Found with it: calls of external
+  variadic functions on ppc64 did not reserve the parameter save area that
+  the callee may write (`tests/c/va_kinds.c`, `tests/obj/cabi.c`).
 - **Formatted output** (`lib/std.rv`, in rivr on the variadic
   generics): `printf(fmt, ...)` to stdout, `fprintf(fd, fmt, ...)` and
   `snprintf(buf, n, fmt, ...)` (the formatted length; `buf` holds what fits

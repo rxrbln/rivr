@@ -161,7 +161,7 @@ struct ISel {
   // (bit s for index << s, 0 for no indexed mode), whether a displacement
   // or a stack slot base goes with an index, and which displacements fit
   virtual u32 indexShifts(u32 size) { return M.addr.shiftsOf(size); }
-  virtual bool indexDisp() { return M.addr.indexDisp; }
+  bool indexDisp() const { return M.addr.indexDisp; }
   virtual bool dispOk(i64 d) { return true; }
 
   // x only feeds addresses: additions, shifts that only do, and memory
@@ -392,7 +392,7 @@ struct ISel {
   const RmwForm* rmw = nullptr;
   u32 nrmw = 0;
   const RmwForm* rmwOf(Op op);
-  virtual bool memUpdate(Inst* s, Inst* u, Inst* l);
+  bool memUpdate(Inst* s, Inst* u, Inst* l);
   // of a store updating memory with u: the load and the other operand
   Inst* rmwLoad(Inst* u) { return folded[u->args[0]->id] == F_RMW ? u->args[0] : u->args[1]; }
   Inst* rmwOperand(Inst* u) { return folded[u->args[0]->id] == F_RMW ? u->args[1] : u->args[0]; }
