@@ -42,6 +42,9 @@ a/link.txt
 a/b/big.bin
 a/link.txt
 a/one.txt
+== -name in UTF-8
+u/Größe
+u/日本.TXT
 == -print0
 a/empty.txt
 a/link.txt

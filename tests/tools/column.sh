@@ -21,4 +21,7 @@ run passwd -t -s :
 run passwd -t -s : -n
 run passwd -t -s : -n -o '|'
 run list @missing
+printf 'Köln ab\n日本 cd\nBonn ef\n' > $d/utf8
+run utf8 -t
+run utf8 -c 30
 rm -rf $d

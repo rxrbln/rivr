@@ -121,3 +121,7 @@ E: Try 'uniq --help' for more information.
 -- exit 1
 E: uniq: invalid option -- 'x'
 E: Try 'uniq --help' for more information.
+== -s 1 -c <utf8
+-- exit 0
+      3 äax
+      1 bbx

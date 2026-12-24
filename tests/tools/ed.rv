@@ -236,7 +236,7 @@ fn isize search_lines(*Ed ed, Str pat, bool forward) {
         use_pat.assign(pat);
         ed.last_pat.assign(pat);
     }
-    Regex re(use_pat.view(), ReMode.Basic);
+    Regex re(use_pat.view(), ReMode.Basic | ReMode.Utf8);
     if (re.error() >= 0)
         return -1;
     isize cur = ed.dot;
@@ -534,7 +534,7 @@ fn bool do_subst(*Ed ed, *Writer w, isize a1, isize a2, Str rest) {
     else
         ed.last_rep.assign(rep.view());
 
-    Regex re(pat.view(), ReMode.Basic);
+    Regex re(pat.view(), ReMode.Basic | ReMode.Utf8);
     if (re.error() >= 0)
         return false;
 
@@ -634,7 +634,7 @@ fn bool do_global(*Ed ed, *Reader in, *Writer w, isize a1, isize a2, Str rest, b
     } else {
         ed.last_pat.assign(pat.view());
     }
-    Regex re(pat.view(), ReMode.Basic);
+    Regex re(pat.view(), ReMode.Basic | ReMode.Utf8);
     if (re.error() >= 0)
         return false;
 

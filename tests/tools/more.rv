@@ -11,6 +11,7 @@ import std.errno;
 import std.fmt;
 import std.string;
 import std.termios;
+import std.utf8;
 import std.vector;
 
 struct Line {
@@ -54,12 +55,13 @@ fn isize visual_rows(*u8 p, isize len, isize cols) {
     if (len <= 0 || cols <= 0)
         return 1;
     isize col = 0;
-    for (isize i = 0; i < len; i += 1) {
-        u8 c = p[i];
+    u32 c = 0;
+    for (isize i = 0; i < len;) {
+        i += utf8_decode(&p[i], len - i, &c);
         if (c == '\t')
             col = (col + 8) & ~7;
         else if (c != '\r')
-            col += 1;
+            col += utf8_width(c);
     }
     if (col == 0) 1 else (col + cols - 1) / cols
 }
@@ -103,8 +105,10 @@ fn bool read_prompt_line(i64 tty, *String out) {
         }
         if ch == KEY_DEL_BS as u8 || ch == KEY_BS as u8 {
             if out.len() > 0 {
-                out.erase(out.len() - 1, 1);
-                put("\x08 \x08");
+                isize k = utf8_last(out.c(), out.len());
+                for (isize j = utf8_columns(&out.c()[out.len() - k], k); j > 0; j -= 1)
+                    put("\x08 \x08");
+                out.set_len(out.len() - k);
             }
             continue;
         }

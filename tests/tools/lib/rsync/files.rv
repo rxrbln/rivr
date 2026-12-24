@@ -69,7 +69,8 @@ fn bool class_has(Str set, u8 c) {
     found != negated
 }
 
-// whether pat matches all of s: * and ? stop at a slash, ** does not
+// whether pat matches all of s: * and ? stop at a slash, ** does not; in
+// bytes, as the rsync on the other side has to come to the same result
 pub fn bool wild_match(Str pat, Str s) {
     isize i = 0, k = 0;
     // where to go on after a mismatch, one byte further into the last * and **

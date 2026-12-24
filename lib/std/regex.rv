@@ -8,6 +8,7 @@
 import std.sys;
 import std.string;
 import std.vector;
+import std.utf8;
 
 // a growable array from alloc, doubling
 struct Buf<T> {
@@ -1117,8 +1118,9 @@ pub struct Regex {
     private ByteSet first;
     private u8 first0, first1;
     private bool plain, block_safe, use_need;
-    private isize skip;    // how ahead passes text (SKIP_)
-    private Buf<u8> nlit;  // the needle: bytes every match has
+    private bool characters;  // ReMode.Utf8
+    private isize skip;       // how ahead passes text (SKIP_)
+    private Buf<u8> nlit;     // the needle: bytes every match has
     private Finder needle;
     private Buf<Named> names;  // the named groups, their names in ntext
     private Buf<u8> ntext;
@@ -1262,6 +1264,7 @@ pub struct Regex {
     }
 
     private fn build(*Str pats, isize n, ReMode m) {
+        characters = (m & ReMode.Utf8) != 0;
         err = -1;
         engine = regex_engine;
         if n == 1 && plain_bytes(pats[0], m, &lit) {
@@ -2281,6 +2284,9 @@ pub struct Regex {
         }
         text = t;
         from = max(0, min(from, t.n));
+        // no match starts inside of a character
+        if (characters && from > 0)
+            from = utf8_after(t.p, t.n, from);
         if room > 0 && !fwd.off && !rev.off {
             isize e, s = from;
             if use_need && !full {

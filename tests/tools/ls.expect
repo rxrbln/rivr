@@ -106,3 +106,6 @@ sub
 -rw-r-Sr-- sgid
 -rwsr-xr-- suid
 drwxrwxrwt tmp
+== columns of UTF-8 names
+Größe   efghij
+abcd    日本

@@ -141,4 +141,14 @@ case_ nums -R 'alpha' @tree
 case_ nums -r -h -c 'alpha' @tree
 to=/dev/full
 case_ nums o
+to=
+# characters of UTF-8, as GNU's in a UTF-8 locale
+export LC_ALL=C.UTF-8
+printf 'Grüße aus Köln\n日本語 text\nabc äöü xyz\ne\314\201tude\n' > $d/utf8
+case_ utf8 -o 'r.'
+case_ utf8 -o '[äöü]'
+case_ utf8 -o '[^a-z ]*'
+case_ utf8 '^.\{8\}$'
+case_ utf8 -n 'ö'
+case_ utf8 -F 'üß'
 rm -rf $d

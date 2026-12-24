@@ -19,4 +19,6 @@ run a -i -t 4
 run b -t 3,8,12
 run a @a @b
 run a @missing
+printf 'Köln\tx\n日本\ty\ne\314\201\tz\n' > $d/utf8
+run utf8
 rm -rf $d

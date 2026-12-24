@@ -29,4 +29,6 @@ run a -t 4
 run a -t 4 --first-only
 run b -t 3,9,13
 run a @missing
+printf 'Köln    x\n日本    y\n' > $d/utf8
+run utf8 -a
 rm -rf $d

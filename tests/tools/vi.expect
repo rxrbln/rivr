@@ -194,3 +194,9 @@ L37 abc
 L38 abc
 L39 abc
 L40 abc
+== characters
+-- exit 0
+XXXXXXXXXXXXX
+naîveß café
+ä<本>語t Ext
+abc ÖÜ xyzé

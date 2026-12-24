@@ -37,3 +37,6 @@ less: cannot open nope: No such file or directory
 == help
 Usage: less [OPTION]... [+LINE] [FILE]...
 -- exit 0
+== columns of UTF-8 text
+äö日äö日äö日äö日äö日äö日äö日äö日äö日äö日äö日äö日äö日äö日äö日äö日äö日äö日äö日äö日
+-- exit 0

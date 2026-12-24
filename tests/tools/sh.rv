@@ -9,6 +9,7 @@ import std.errno;
 import std.io;
 import std.sys;
 import std.fs;
+import std.glob;
 import std.proc;
 import std.signal;
 import std.str;
@@ -18,6 +19,7 @@ import std.vector;
 import std.map;
 import std.term;
 import std.termios;
+import std.utf8;
 
 // --- string and dynamic buffer helpers (POD, safe inside Vec/Map) ---
 
@@ -195,79 +197,8 @@ fn bool is_valid_name(*u8 s, isize n) {
 
 // --- shell glob pattern matching (*, ?, [...]) ---
 
-fn bool glob_match(*u8 pat, isize pn, *u8 str, isize sn) {
-    isize pi = 0, si = 0, star_p = -1, star_s = 0;
-    while si < sn {
-        if pi < pn && pat[pi] == '\\' && pi + 1 < pn {
-            if pat[pi + 1] == str[si] {
-                pi += 2;
-                si += 1;
-                continue;
-            }
-        } else if pi < pn && pat[pi] == '?' {
-            pi += 1;
-            si += 1;
-            continue;
-        } else if pi < pn && pat[pi] == '*' {
-            star_p = pi;
-            star_s = si;
-            pi += 1;
-            continue;
-        } else if pi < pn && pat[pi] == '[' {
-            isize j = pi + 1;
-            bool neg = false;
-            if j < pn && (pat[j] == '!' || pat[j] == '^') {
-                neg = true;
-                j += 1;
-            }
-            bool matched = false, first = true;
-            u8 c = str[si];
-            while j < pn && (pat[j] != ']' || first) {
-                first = false;
-                u8 lo = pat[j];
-                if lo == '\\' && j + 1 < pn {
-                    j += 1;
-                    lo = pat[j];
-                }
-                if j + 2 < pn && pat[j + 1] == '-' && pat[j + 2] != ']' {
-                    u8 hi = pat[j + 2];
-                    j += 3;
-                    if (c >= lo && c <= hi)
-                        matched = true;
-                } else {
-                    if (c == lo)
-                        matched = true;
-                    j += 1;
-                }
-            }
-            if j < pn && pat[j] == ']' {
-                if matched != neg {
-                    pi = j + 1;
-                    si += 1;
-                    continue;
-                }
-            } else if pat[pi] == str[si] {
-                pi += 1;
-                si += 1;
-                continue;
-            }
-        } else if pi < pn && pat[pi] == str[si] {
-            pi += 1;
-            si += 1;
-            continue;
-        }
-        if star_p >= 0 {
-            pi = star_p + 1;
-            star_s += 1;
-            si = star_s;
-            continue;
-        }
-        return false;
-    }
-    while (pi < pn && pat[pi] == '*')
-        pi += 1;
-    pi == pn
-}
+fn bool glob_match(*u8 pat, isize pn, *u8 str, isize sn) return glob_match(Str(pat, pn),
+    Str(str, sn));
 
 // build a glob pattern string from ExpBuf (escaping quoted metacharacters)
 fn bool expbuf_has_glob(*ExpBuf b) {
@@ -2818,20 +2749,20 @@ fn *u8 strip_pattern(*u8 val, *u8 pat, bool is_prefix, bool longest) {
     if is_prefix {
         if longest {
             for (isize i = vn; i >= 0; i -= 1)
-                if (glob_match(pat, pn, val, i))
+                if (!utf8_tail(val[i]) && glob_match(pat, pn, val, i))
                     return dup_bytes(&val[i], vn - i);
         } else {
             for (isize i = 0; i <= vn; i += 1)
-                if (glob_match(pat, pn, val, i))
+                if (!utf8_tail(val[i]) && glob_match(pat, pn, val, i))
                     return dup_bytes(&val[i], vn - i);
         }
     } else if longest {
         for (isize i = 0; i <= vn; i += 1)
-            if (glob_match(pat, pn, &val[i], vn - i))
+            if (!utf8_tail(val[i]) && glob_match(pat, pn, &val[i], vn - i))
                 return dup_bytes(val, i);
     } else {
         for (isize i = vn; i >= 0; i -= 1)
-            if (glob_match(pat, pn, &val[i], vn - i))
+            if (!utf8_tail(val[i]) && glob_match(pat, pn, &val[i], vn - i))
                 return dup_bytes(val, i);
     }
     dup_bytes(val, vn)
@@ -3091,7 +3022,7 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
                     free(inner);
                     return false;
                 }
-                out.append_i64(if (v == null) 0 else strlen(v) as i64, fl);
+                out.append_i64(if (v == null) 0 else utf8_chars(v, strlen(v) as isize) as i64, fl);
                 free(inner);
                 return true;
             }
@@ -3103,7 +3034,7 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
                 free(inner);
                 return false;
             }
-            out.append_i64(strlen(val) as i64, fl);
+            out.append_i64(utf8_chars(val, strlen(val) as isize) as i64, fl);
             free(val);
             free(inner);
             return true;
@@ -5980,7 +5911,7 @@ fn redraw_line(*u8 ps1, *String line, isize cur) {
     if (line.len() > 0)
         out.append(line.c(), line.len());
     out.append(TERM_CLEAR_EOL);
-    isize tail = line.len() - cur;
+    isize tail = utf8_columns(&line.c()[cur], line.len() - cur);
     if tail > 0 {
         [32]u8 esc;
         isize n = snprintf(&esc[0], sizeof(esc) as isize, "\x1b[%dD", tail as i64);
@@ -5988,6 +5919,18 @@ fn redraw_line(*u8 ps1, *String line, isize cur) {
             out.append(&esc[0], n);
     }
     write(stderr, out.c(), out.len() as i64);
+}
+
+// remove n bytes at the cursor
+fn erase_at(*u8 ps1, *String line, isize cur, isize n) {
+    line.erase(cur, n);
+    redraw_line(ps1, line, cur);
+}
+
+// move the cursor over n bytes before it
+fn step(*u8 text, isize n, *u8 seq) {
+    for (isize k = utf8_columns(text, n); k > 0; k -= 1)
+        write(stderr, seq, 3);
 }
 
 fn add_completion(*Vec<*u8> out, *u8 s) {
@@ -6255,10 +6198,12 @@ fn bool read_interactive_line(*Shell sh, *Vec<*u8> hist, *String out) {
     Completion completion;
     isize cur = 0;
     isize hpos = hist.len();
+    i32 held = 0;  // the key that ended an incomplete character
     redraw_line(ps1, &line, cur);
 
     while true {
-        i32 k = tty.read_key();
+        i32 k = if (held != 0) held else tty.read_key();
+        held = 0;
         if k == KEY_CTRL_R {
             if (completion.matches.len() > 0)
                 completion.reset();
@@ -6299,56 +6244,36 @@ fn bool read_interactive_line(*Shell sh, *Vec<*u8> hist, *String out) {
                 write(stderr, "\r\n", 2);
                 return false;
             }
-            if cur < line.len() {
-                String next;
-                if (cur > 0)
-                    next.append(line.c(), cur);
-                if (cur + 1 < line.len())
-                    next.append(&line.c()[cur + 1], line.len() - cur - 1);
-                line.clear();
-                line.append(next.c(), next.len());
-                redraw_line(ps1, &line, cur);
-            }
+            if (cur < line.len())
+                erase_at(ps1, &line, cur, utf8_next(&line.c()[cur], line.len() - cur));
             continue;
         }
         if k == KEY_BS || k == KEY_DEL_BS {
             if cur > 0 {
-                String next;
-                if (cur > 1)
-                    next.append(line.c(), cur - 1);
-                if (cur < line.len())
-                    next.append(&line.c()[cur], line.len() - cur);
-                line.clear();
-                line.append(next.c(), next.len());
-                cur -= 1;
-                redraw_line(ps1, &line, cur);
+                isize n = utf8_last(line.c(), cur);
+                cur -= n;
+                erase_at(ps1, &line, cur, n);
             }
             continue;
         }
         if k == KEY_DEL {
-            if cur < line.len() {
-                String next;
-                if (cur > 0)
-                    next.append(line.c(), cur);
-                if (cur + 1 < line.len())
-                    next.append(&line.c()[cur + 1], line.len() - cur - 1);
-                line.clear();
-                line.append(next.c(), next.len());
-                redraw_line(ps1, &line, cur);
-            }
+            if (cur < line.len())
+                erase_at(ps1, &line, cur, utf8_next(&line.c()[cur], line.len() - cur));
             continue;
         }
         if k == KEY_LEFT || k == KEY_CTRL_B {
             if cur > 0 {
-                cur -= 1;
-                write(stderr, "\x1b[D", 3);
+                isize n = utf8_last(line.c(), cur);
+                cur -= n;
+                step(&line.c()[cur], n, "\x1b[D");
             }
             continue;
         }
         if k == KEY_RIGHT || k == KEY_CTRL_F {
             if cur < line.len() {
-                cur += 1;
-                write(stderr, "\x1b[C", 3);
+                isize n = utf8_next(&line.c()[cur], line.len() - cur);
+                step(&line.c()[cur], n, "\x1b[C");
+                cur += n;
             }
             continue;
         }
@@ -6436,21 +6361,35 @@ fn bool read_interactive_line(*Shell sh, *Vec<*u8> hist, *String out) {
             }
             continue;
         }
-        if k >= 32 && k < 127 {
+        if k >= 32 && k < 256 {
+            // the bytes of a character come together
+            [4]u8 ch;
+            isize n = 1, need = utf8_need(k as u8);
+            ch[0] = k as u8;
+            while n < need {
+                k = tty.read_key();
+                if k < 0x80 || k > 0xbf {
+                    held = k;
+                    break;
+                }
+                ch[n] = k as u8;
+                n += 1;
+            }
+            u32 cp = 0;
+            if (utf8_decode(&ch[0], n, &cp) != n || cp == UTF8_BAD || (cp >= 0x7f && cp < 0xa0))
+                continue;
             if cur == line.len() {
-                line.push(k as u8);
-                cur += 1;
-                u8 b = k as u8;
-                write(stderr, &b, 1);
+                line.append(&ch[0], n);
+                cur += n;
+                write(stderr, &ch[0], n as i64);
             } else {
                 String next;
-                if (cur > 0)
-                    next.append(line.c(), cur);
-                next.push(k as u8);
+                next.append(line.c(), cur);
+                next.append(&ch[0], n);
                 next.append(&line.c()[cur], line.len() - cur);
                 line.clear();
                 line.append(next.c(), next.len());
-                cur += 1;
+                cur += n;
                 redraw_line(ps1, &line, cur);
             }
         }

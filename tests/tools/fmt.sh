@@ -68,4 +68,6 @@ run longword -w 15
 run para -w 40 @spaces -
 run para @missing
 run para -w 0
+printf 'Grüße aus Köln äöü xyz\n日本語 日本語 ab\n' > $d/utf8
+run utf8 -w 11
 rm -rf $d

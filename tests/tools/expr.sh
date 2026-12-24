@@ -37,4 +37,10 @@ run index abcdef xy
 run length "hello world"
 run 1 / 0
 run a + 1
+export LC_ALL=C.UTF-8
+run length Grüße
+run substr Grüße 3 2
+run index Grüße ßü
+run Grüße : "Gr.."
+run Grüße : "Gr\(.\)"
 rm -rf $d

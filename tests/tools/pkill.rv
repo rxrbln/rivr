@@ -127,7 +127,7 @@ fn isize main(isize argc, **u8 argv) {
         return 2;
     }
 
-    ReMode mode = ReMode.Extended;
+    ReMode mode = ReMode.Extended | ReMode.Utf8;
     if (icase)
         mode = mode | ReMode.Icase;
     Str pat(if (pat_s != null) pat_s else "");

@@ -1,0 +1,211 @@
+// rivr - std.utf8: the characters of UTF-8 text and their columns on a terminal
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.uwidth;
+
+// what utf8_decode gives for a byte that is not part of a character
+pub const u32 UTF8_BAD = 0xffffffff;
+
+// the index of the first byte that is not ASCII, n if there is none
+pub fn isize utf8_ascii(*u8 p, isize n) {
+    isize i = 0;
+    while (i < n && p[i] < 0x80)
+        i += 1;
+    i
+}
+
+pub fn bool utf8_tail(u8 b) return (b & 0xc0) == 0x80;
+
+// the length of the sequence that a first byte announces, 1 for others
+pub fn isize utf8_need(u8 b) {
+    if (b < 0xc2 || b > 0xf4) 1 else if (b < 0xe0) 2 else if (b < 0xf0) 3 else 4
+}
+
+// the bytes of the character at p, n > 0; one byte and UTF8_BAD if it is none
+pub fn isize utf8_decode(*u8 p, isize n, *u32 cp) {
+    u8 b = p[0];
+    if b < 0x80 {
+        *cp = b as u32;
+        return 1;
+    }
+    isize need = utf8_need(b);
+    *cp = UTF8_BAD;
+    if (need == 1 || need > n)
+        return 1;
+    u32 c = (b & (0x7f >> need)) as u32;
+    for (isize i = 1; i < need; i += 1) {
+        if (!utf8_tail(p[i]))
+            return 1;
+        c = c << 6 | (p[i] & 0x3f) as u32;
+    }
+    if ((need == 3 && c < 0x800) || (need == 4 && c < 0x10000) || c > 0x10ffff ||
+            (c >= 0xd800 && c <= 0xdfff))
+        return 1;
+    *cp = c;
+    need
+}
+
+// 0 for combining marks and the like, 2 for the wide characters of East Asia
+pub fn isize utf8_width(u32 c) {
+    if (c < 0x300 || c == UTF8_BAD)
+        return 1;
+    isize lo = 0, hi = countof(UTF8_ZERO);
+    while lo < hi {
+        isize mid = (lo + hi) / 2;
+        u32 first = UTF8_ZERO[mid] >> 11;
+        if (c < first)
+            hi = mid;
+        else if (c > first + (UTF8_ZERO[mid] & 0x7ff))
+            lo = mid + 1;
+        else
+            return 0;
+    }
+    lo = 0;
+    hi = countof(UTF8_WIDE) / 2;
+    while lo < hi {
+        isize mid = (lo + hi) / 2;
+        if (c < UTF8_WIDE[mid * 2])
+            hi = mid;
+        else if (c > UTF8_WIDE[mid * 2 + 1])
+            lo = mid + 1;
+        else
+            return 2;
+    }
+    1
+}
+
+pub fn isize utf8_columns(*u8 p, isize n) {
+    isize sum = 0;
+    u32 c = 0;
+    for (isize i = 0; i < n;) {
+        i += utf8_decode(&p[i], n - i, &c);
+        sum += utf8_width(c);
+    }
+    sum
+}
+
+pub fn isize utf8_chars(*u8 p, isize n) {
+    isize i = utf8_ascii(p, n), sum = i;
+    u32 c = 0;
+    for (; i < n; sum += 1)
+        i += utf8_decode(&p[i], n - i, &c);
+    sum
+}
+
+// the bytes of the first count characters
+pub fn isize utf8_skip(*u8 p, isize n, isize count) {
+    isize i = 0;
+    u32 c = 0;
+    for (; i < n && count > 0; count -= 1)
+        i += utf8_decode(&p[i], n - i, &c);
+    i
+}
+
+// at, or the end of the character that at is inside of
+pub fn isize utf8_after(*u8 p, isize n, isize at) {
+    if (at <= 0 || at >= n || !utf8_tail(p[at]))
+        return at;
+    u32 c = 0;
+    for (isize back = 1; back <= min(at, 3); back += 1) {
+        isize k = utf8_decode(&p[at - back], n - at + back, &c);
+        if (k > back)
+            return at - back + k;
+        if (!utf8_tail(p[at - back]))
+            break;
+    }
+    at
+}
+
+// the bytes of the last character, n > 0
+pub fn isize utf8_prev(*u8 p, isize n) {
+    u32 c = 0;
+    for (isize k = 1; k <= min(n, 4) && p[n - 1] >= 0x80; k += 1)
+        if (!utf8_tail(p[n - k]))
+            return if (utf8_decode(&p[n - k], k, &c) == k) k else 1;
+    1
+}
+
+pub fn isize utf8_put(*u8 out, u32 c) {
+    if c < 0x80 {
+        out[0] = c as u8;
+        return 1;
+    }
+    isize n = if (c < 0x800) 2 else if (c < 0x10000) 3 else 4;
+    for (isize i = n - 1; i > 0; i -= 1) {
+        out[i] = 0x80 | (c & 0x3f) as u8;
+        c >>= 6;
+    }
+    out[0] = ((0xf00 >> n) as u8) | c as u8;
+    n
+}
+
+// the columns of text that comes byte by byte
+pub struct Utf8Columns {
+    [4]u8 b;
+    isize n;
+
+    // what c >= 0x80 adds to the column
+    fn isize add(u8 c) {
+        if !utf8_tail(c) || n == 0 || n == utf8_need(b[0]) {
+            b[0] = c;
+            n = 1;
+            return 1;
+        }
+        b[n] = c;
+        n += 1;
+        u32 cp = 0;
+        // the first byte counted as one column
+        if n == utf8_need(b[0]) && utf8_decode(&b[0], n, &cp) == n {
+            n = 0;
+            return utf8_width(cp) - 1;
+        }
+        0
+    }
+}
+
+// the bytes of the first character, with the marks on it
+pub fn isize utf8_next(*u8 p, isize n) {
+    if (n <= 0)
+        return 0;
+    u32 c = 0;
+    isize i = utf8_decode(p, n, &c);
+    while i < n && p[i] >= 0x80 {
+        isize k = utf8_decode(&p[i], n - i, &c);
+        if (utf8_width(c) != 0)
+            break;
+        i += k;
+    }
+    i
+}
+
+// the start of the character that byte at belongs to, with the marks on it
+pub fn isize utf8_start(*u8 p, isize n, isize at) {
+    if (at <= 0 || at >= n)
+        return max(0, min(at, n));
+    isize i = at;
+    while (i > 0 && at - i < 3 && utf8_tail(p[i]))
+        i -= 1;
+    u32 c = 0;
+    if i + utf8_decode(&p[i], n - i, &c) <= at {
+        i = at;
+        c = UTF8_BAD;
+    }
+    if (utf8_width(c) == 0)
+        i -= utf8_last(p, i);
+    i
+}
+
+// the bytes of the last character, with the marks on it
+pub fn isize utf8_last(*u8 p, isize n) {
+    isize at = n;
+    u32 c = 0;
+    while at > 0 {
+        isize k = utf8_prev(p, at);
+        at -= k;
+        utf8_decode(&p[at], k, &c);
+        if (utf8_width(c) != 0)
+            break;
+    }
+    n - at
+}

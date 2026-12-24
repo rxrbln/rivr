@@ -14,6 +14,7 @@ import std.args;
 import std.errno;
 import std.fs;
 import std.proc;
+import std.utf8;
 
 // --- basic and extended regular expressions, matched by backtracking ---
 
@@ -31,6 +32,44 @@ struct Node {
 // the byte values
 const isize BYTES = 256;
 
+// a bracket expression: ASCII characters and bytes that are no UTF-8, and
+// the ranges wides[wide..wide + nwide] of other characters
+struct Set {
+    ByteSet b;
+    isize wide, nwide;
+    bool neg;
+
+    // lo..hi: characters, or a single byte (RAW + it)
+    fn add_points(isize lo, isize hi) {
+        if lo >= RAW {
+            b.add(lo as u8);
+            return;
+        }
+        b.add_range(lo, min(hi, 0x7f));
+        if hi >= 0x80 {
+            wides.push(max(lo, 0x80) as u32);
+            wides.push(hi as u32);
+            nwide += 2;
+        }
+    }
+
+    fn bool has_wide(u32 c) {
+        for (isize i = wide; i < wide + nwide; i += 2)
+            if (c >= *wides.at(i) && c <= *wides.at(i + 1))
+                return !neg;
+        neg
+    }
+}
+
+const isize RAW = 0x200000;
+
+// the character at p as a point of a set, and its bytes
+fn isize, isize point_at(*u8 p, isize n) {
+    u32 c = 0;
+    isize k = utf8_decode(p, n, &c);
+    return if (c == UTF8_BAD) RAW + p[0] as isize else c as isize, k;
+}
+
 // a compiled pattern: its first node, groups, the bytes every match starts
 // with (lits[lit..lit + nlit]); bol: anchored, exact: only those bytes,
 // ambiguous: repetitions, so the longest match takes a search
@@ -41,7 +80,8 @@ struct Re {
 }
 
 *Vec<Node> nodes;
-*Vec<ByteSet> sets;
+*Vec<Set> sets;
+*Vec<u32> wides;
 *Vec<Re> res;
 *Vec<u8> lits;
 isize nloops, maxgroups;
@@ -72,9 +112,9 @@ struct Bre {
     fn bool op(u8 c) return if (ere) at(c) else esc(c);
     fn isize oplen() return if (ere) 1 else 2;
 
-    // a bracket expression's end point at i: a byte, [.c.] or [=c=]; -1
+    // a bracket expression's end point at i: a character, [.c.] or [=c=]; -1
     // after a class [:name:] added to st
-    fn isize point(*ByteSet st) {
+    fn isize point(*Set st) {
         u8 c = s.p[i];
         if c == '[' && i + 1 < s.n && (s.p[i + 1] == ':' || s.p[i + 1] == '.' ||
                 s.p[i + 1] == '=') {
@@ -87,25 +127,27 @@ struct Bre {
             Str name = s.slice(i + 2, e);
             i = e + 2;
             if k != ':' {
-                if (name.n != 1)
+                if (name.n == 0)
                     return fail("Invalid collation character");
-                return name.p[0] as isize;
+                isize one, isize len = point_at(name.p, name.n);
+                return if (len == name.n) one else fail("Invalid collation character");
             }
-            if (!st.add_class(name))
+            if (!st.b.add_class(name))
                 return fail("Invalid character class name");
             return -1;
         }
-        i += 1;
-        if c == '\\' && i < s.n && (s.p[i] == 'n' || s.p[i] == 't') {
-            i += 1;
+        if c == '\\' && i + 1 < s.n && (s.p[i + 1] == 'n' || s.p[i + 1] == 't') {
+            i += 2;
             return if (s.p[i - 1] == 'n') '\n' else '\t';
         }
-        c as isize
+        isize one, isize len = point_at(&s.p[i], s.n - i);
+        i += len;
+        one
     }
 
     // a bracket expression after its [
     fn isize bracket() {
-        ByteSet st;
+        Set st = { .wide = wides.len() };
         bool neg = at('^');
         if (neg)
             i += 1;
@@ -122,7 +164,7 @@ struct Bre {
             if (lo < 0)
                 continue;
             if !at('-') || i + 1 >= s.n || s.p[i + 1] == ']' {
-                st.add(lo as u8);
+                st.add_points(lo, lo);
                 continue;
             }
             i += 1;
@@ -131,11 +173,12 @@ struct Bre {
                 return -1;
             if (hi < lo)
                 return fail("Invalid range end");
-            st.add_range(lo, hi);
+            st.add_points(lo, hi);
         }
         i += 1;
+        st.neg = neg;
         if (neg)
-            st.invert();
+            st.b.invert();
         sets.push(st);
         node(Op.Set, sets.len() - 1)
     }
@@ -212,7 +255,19 @@ struct Bre {
         return o, cl, false;
     }
 
-    // an atom's first and last node; single: one node of one byte
+    // a character's node, or the nodes of its bytes
+    fn isize, isize, bool literal(isize at) {
+        isize k = utf8_skip(&s.p[at], s.n - at, 1), h = node(Op.Char, s.p[at] as isize), t = h;
+        for (isize j = 1; j < k; j += 1) {
+            isize x = node(Op.Char, s.p[at + j] as isize);
+            nodes.at(t).next = x;
+            t = x;
+        }
+        i = at + k;
+        return h, t, k == 1;
+    }
+
+    // an atom's first and last node; single: one node of one character
     fn isize, isize, bool atom() {
         u8 c = s.p[i];
         i += 1;
@@ -263,12 +318,13 @@ struct Bre {
                 d = '\n';
             else if (d == 't')
                 d = '\t';
+            if (d >= 0x80)
+                return literal(i - 1);
             isize k = node(Op.Char, d as isize);
             return k, k, true;
         default:
         }
-        isize k = node(Op.Char, c as isize);
-        return k, k, true;
+        return literal(i - 1);
     }
 
     // a sequence up to the end, (inner) closing paren, or (ere) |: its first and last node
@@ -396,16 +452,28 @@ fn isize, *u8 compile_re(Str p) {
 // the matcher's state: the text, the nodes, group bounds (caps while
 // trying, best of the match found), loop counters and their iterations' starts
 *Node nd;
-*ByteSet st;
+*Set st;
 *u8 tp;
 isize tn, bend, ngroups;
 *Vec<isize> caps, best, cnt, from;
 bool longest;
 
-fn bool one(*Node d, u8 c) {
+// the bytes of the character at pos if d matches it, else 0; a byte that
+// is no UTF-8 is a character of its own
+fn isize one(*Node d, isize pos) {
+    if (pos >= tn)
+        return 0;
+    u8 c = tp[pos];
     if (d.op == Op.Char)
-        return c == d.a as u8;
-    d.op == Op.Any || st[d.a].has(c)
+        return (c == d.a as u8) as isize;
+    if (c < 0x80)
+        return (d.op == Op.Any || st[d.a].b.has(c)) as isize;
+    u32 cp = 0;
+    isize k = utf8_decode(&tp[pos], tn - pos, &cp);
+    if (d.op == Op.Any)
+        return k;
+    bool in = if (cp == UTF8_BAD) st[d.a].b.has(c) else st[d.a].has_wide(cp);
+    if (in) k else 0
 }
 
 // a match of the chain from node k at pos to its end; with longest it
@@ -418,14 +486,11 @@ fn bool walk(isize k, isize pos) {
             if (pos >= tn || tp[pos] != d.a as u8)
                 return false;
             pos += 1;
-        case Op.Any:
-            if (pos >= tn)
+        case Op.Any, Op.Set:
+            isize k1 = one(d, pos);
+            if (k1 == 0)
                 return false;
-            pos += 1;
-        case Op.Set:
-            if (pos >= tn || !st[d.a].has(tp[pos]))
-                return false;
-            pos += 1;
+            pos += k1;
         case Op.Bol:
             if (pos != 0)
                 return false;
@@ -448,21 +513,29 @@ fn bool walk(isize k, isize pos) {
         case Op.Rep:
             // greedy: as many as match, then fewer
             *Node x = &nd[d.a];
-            isize lim = tn - pos;
-            if (d.hi >= 0 && d.hi < lim as i64)
-                lim = d.hi as isize;
-            isize j = 0;
-            if (x.op == Op.Any)
-                j = lim;
-            else
-                while (j < lim && one(x, tp[pos + j]))
-                    j += 1;
-            if (j < d.lo as isize)
-                return false;
-            for (; j > d.lo as isize; j -= 1)
-                if (walk(d.next, pos + j))
+            isize j = pos, least = pos;
+            i64 k = 0;
+            for (; k < d.lo; k += 1) {
+                isize m = one(x, j);
+                if (m == 0)
+                    return false;
+                j += m;
+            }
+            least = j;
+            if (x.op == Op.Any && d.hi < 0)
+                j = tn;
+            for (; d.hi < 0 || k < d.hi; k += 1) {
+                isize m = one(x, j);
+                if (m == 0)
+                    break;
+                j += m;
+            }
+            while j > least {
+                if (walk(d.next, j))
                     return true;
-            pos += j;
+                j -= utf8_prev(tp, j);
+            }
+            pos = least;
         case Op.Loop:
             isize c0 = *cnt.at(d.id), f0 = *from.at(d.id);
             *cnt.at(d.id) = 0;
@@ -523,7 +596,7 @@ fn bool search(*Re r, Str t, isize from, bool lng) {
     longest = lng && r.ambiguous;
     for (isize g = 0; g < 2 * r.groups + 2; g += 1)
         *caps.at(g) = -1;
-    for (isize s = from; s <= t.n; s += 1) {
+    for (isize s = utf8_after(t.p, t.n, from); s <= t.n; s = utf8_after(t.p, t.n, s + 1)) {
         if r.nlit > 0 {
             s = r.fd.find(t, s);
             if (s < 0)
@@ -663,6 +736,8 @@ fn Span span(Str s) {
 // regex, a backslash and a newline a newline; false when unterminated
 fn bool delimited(i32 d, bool regex, *String b) {
     b.clear();
+    if (d >= 0x80)
+        bad("delimiter character is not a single-byte character");
     while true {
         i32 c = inch();
         if (c == -1 || c == '\n')
@@ -911,39 +986,69 @@ fn subst(*Cmd c) {
             bad("invalid reference \\%d on 's' command's RHS", parts.at(j).group);
 }
 
-// y's strings, \\ a backslash and \n a newline, into a map of the bytes
+// y's strings, \\ a backslash and \n a newline, into a map of the bytes and
+// for characters of more bytes entries of both lengths and both characters
 fn translit(*Cmd c) {
-    String a, b;
+    String a, b, map;
     i32 d = inch();
     if (d == -1 || d == '\n' || d == '\\' || !delimited(d, false, &a) || !delimited(d, false, &b))
         bad("unterminated 'y' command");
-    [BYTES]u8 map;
-    for (isize j = 0; j < sizeof(map); j += 1)
-        map[j] = j as u8;
+    for (isize j = 0; j < BYTES; j += 1)
+        map.push(j as u8);
     Str x = a.view(), y = b.view();
     isize i = 0, j = 0;
     while i < x.n && j < y.n {
-        u8 f, t;
-        f, i = unescape(x, i);
-        t, j = unescape(y, j);
-        map[f as isize] = t;
+        Str f = unescape(x, &i), t = unescape(y, &j);
+        if f.n == 1 && t.n == 1 {
+            map.c()[f.p[0] as isize] = t.p[0];
+        } else {
+            map.push(f.n as u8);
+            map.push(t.n as u8);
+            map.append(f);
+            map.append(t);
+        }
     }
     if (i < x.n || j < y.n)
         bad("'y' command strings have different lengths");
     end_cmd();
-    Str m(&map[0], sizeof(map));
-    c.txt = span(m);
+    c.txt = span(map.view());
 }
 
-fn u8, isize unescape(Str s, isize i) {
+fn Str unescape(Str s, *isize at) {
+    isize i = *at;
+    *at = i + 2;
     if s.p[i] == '\\' && i + 1 < s.n {
         u8 e = s.p[i + 1];
         if (e == '\\')
-            return '\\', i + 2;
+            return s.slice(i, i + 1);
         if (e == 'n')
-            return '\n', i + 2;
+            return Str("\n");
     }
-    return s.p[i], i + 1;
+    isize k = utf8_skip(&s.p[i], s.n - i, 1);
+    *at = i + k;
+    s.slice(i, i + k)
+}
+
+// y with characters of more than a byte
+fn transliterate(Str map) {
+    Str t = ps.view();
+    sb.clear();
+    for (isize i = 0; i < t.n;) {
+        isize k = utf8_skip(&t.p[i], t.n - i, 1), m = BYTES;
+        Str ch = t.slice(i, i + k);
+        while m < map.n {
+            isize f = map.p[m] as isize, n = map.p[m + 1] as isize;
+            if map.slice(m + 2, m + 2 + f).eq(ch) {
+                sb.append(map.slice(m + 2 + f, m + 2 + f + n));
+                break;
+            }
+            m += 2 + f + n;
+        }
+        if (m >= map.n)
+            sb.append(if (k == 1) map.slice(ch.p[0] as isize, ch.p[0] as isize + 1) else ch);
+        i += k;
+    }
+    ps.swap(sb);
 }
 
 // a label of the script: its name and command
@@ -1440,10 +1545,14 @@ fn Flow, i64 execute() {
         case 'x':
             ps.swap(hold);
         case 'y':
-            *u8 map = &pool.c()[c.txt.at], p = ps.c();
-            isize n = ps.len();
-            for (isize j = 0; j < n; j += 1)
-                p[j] = map[p[j] as isize];
+            if c.txt.n > BYTES {
+                transliterate(text(c.txt));
+            } else {
+                *u8 map = &pool.c()[c.txt.at], p = ps.c();
+                isize n = ps.len();
+                for (isize j = 0; j < n; j += 1)
+                    p[j] = map[p[j] as isize];
+            }
         default:
         }
     }
@@ -1485,7 +1594,8 @@ fn add_chunk(Str s, isize expr, *u8 file) {
 // destructors are not supported yet)
 struct Store {
     Vec<Node> nodes;
-    Vec<ByteSet> sets;
+    Vec<Set> sets;
+    Vec<u32> wides;
     Vec<Re> res;
     Vec<u8> lits;
     Vec<isize> caps, best, cnt, from;
@@ -1502,6 +1612,7 @@ fn isize main(isize argc, **u8 argv) {
     Store d;
     nodes = &d.nodes;
     sets = &d.sets;
+    wides = &d.wides;
     res = &d.res;
     lits = &d.lits;
     caps = &d.caps;

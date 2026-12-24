@@ -11,6 +11,7 @@ import std.errno;
 import std.fmt;
 import std.string;
 import std.termios;
+import std.utf8;
 import std.vector;
 
 struct Line {
@@ -104,6 +105,20 @@ fn isize search_lines(*Doc d, isize from, Str pat, bool forward, bool icase) {
     -1
 }
 
+// the bytes of p that fit into cols columns
+fn isize fitting(*u8 p, isize n, isize cols) {
+    isize i = 0, col = 0;
+    u32 c = 0;
+    while i < n {
+        isize k = utf8_decode(&p[i], n - i, &c);
+        col += if (c == '\t') 8 - (col & 7) else utf8_width(c);
+        if (col > cols)
+            break;
+        i += k;
+    }
+    i
+}
+
 fn draw_screen(*Doc d, isize top, isize hscroll, isize rows, isize cols, bool line_nums, bool chop,
         Str pat, bool icase, *u8 status_msg) {
     String out;
@@ -127,11 +142,9 @@ fn draw_screen(*Doc d, isize top, isize hscroll, isize rows, isize cols, bool li
                 avail = 1;
         }
         Line ln = d.lines.data()[idx];
-        isize start = if (chop && hscroll > 0) hscroll else 0;
+        isize start = if (chop && hscroll > 0) fitting(&p[ln.off], ln.len, hscroll) else 0;
         if start < ln.len {
-            isize show = ln.len - start;
-            if (show > avail)
-                show = avail;
+            isize show = fitting(&p[ln.off + start], ln.len - start, avail);
             Str s(&p[ln.off + start], show);
             if pat.n > 0 {
                 isize cur = 0;
@@ -195,8 +208,10 @@ fn bool read_search(i64 tty, u8 prefix, *String out) {
         }
         if ch == KEY_DEL_BS as u8 || ch == KEY_BS as u8 {
             if out.len() > 0 {
-                out.erase(out.len() - 1, 1);
-                write(stdout, "\x08 \x08", 3);
+                isize k = utf8_last(out.c(), out.len());
+                for (isize j = utf8_columns(&out.c()[out.len() - k], k); j > 0; j -= 1)
+                    write(stdout, "\x08 \x08", 3);
+                out.set_len(out.len() - k);
             }
             continue;
         }
@@ -218,8 +233,8 @@ fn dump_plain(*Doc d, isize start_line, bool line_nums, bool chop, isize cols) {
         }
         Line ln = d.lines.data()[i];
         isize show = ln.len;
-        if (chop && show > cols)
-            show = cols;
+        if (chop)
+            show = fitting(&p[ln.off], ln.len, cols);
         bw.put(&p[ln.off], show);
         bw.byte('\n');
     }

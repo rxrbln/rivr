@@ -11,6 +11,7 @@ import std.vector;
 import std.bufio;
 import std.args;
 import std.errno;
+import std.utf8;
 
 struct Uniq {
     bool count, repeated, unique, icase;
@@ -27,7 +28,7 @@ fn Str key(Str s, i64 fields, i64 chars) {
             i += 1;
     }
     if (chars > 0)
-        i = min(s.n, i + chars as isize);
+        i += utf8_skip(&s.p[i], s.n - i, min(chars, s.n as i64) as isize);
     s.from(i)
 }
 

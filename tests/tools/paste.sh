@@ -23,4 +23,5 @@ run in -s -d ',;' @b
 run in - -
 run in -d '\n' @a @c
 run in @missing
+run in -d 'ä–' @a @b @c
 rm -rf $d

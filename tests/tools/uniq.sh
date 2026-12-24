@@ -58,4 +58,7 @@ case_ basic - -
 case_ basic @missing
 case_ basic @basic @out2 extra
 case_ basic -x
+# characters of UTF-8 (GNU uniq counts bytes)
+printf 'äax\nöax\n日ax\nbbx\n' > $d/utf8
+case_ utf8 -s 1 -c
 rm -rf $d

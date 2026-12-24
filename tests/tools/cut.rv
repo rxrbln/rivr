@@ -1,7 +1,7 @@
 // driver: tests/tools/cut.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // cut: the selected bytes or fields of each line of the files, as POSIX
-// and GNU cut (C locale: characters are bytes)
+// and GNU cut (characters of UTF-8)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -11,6 +11,7 @@ import std.vector;
 import std.bufio;
 import std.args;
 import std.errno;
+import std.utf8;
 
 // "to the end of the line" as a range's end
 const u64 END = ~0;
@@ -26,8 +27,9 @@ fn bool before(*Range a, *Range b) return a.lo < b.lo;
 struct Cut {
     *Range r;
     isize nr;
-    bool fields, suppress, delim_out;  // delim_out: --output-delimiter given
-    u8 delim, eol;
+    bool fields, chars, suppress, delim_out;  // delim_out: --output-delimiter given
+    u8 eol;
+    Str delim;
     Str od;
 }
 
@@ -138,10 +140,40 @@ fn cut_bytes(*Cut c, Str line, *Writer w) {
     w.byte(c.eol);
 }
 
+// the ranges count characters: their bytes
+fn cut_chars(*Cut c, Str line, *Writer w) {
+    if utf8_ascii(line.p, line.n) == line.n {
+        cut_bytes(c, line, w);
+        return;
+    }
+    isize at = 0;
+    u64 done = 0;
+    bool any = false;
+    for (isize j = 0; j < c.nr && at < line.n; j += 1) {
+        Range r = c.r[j];
+        at += utf8_skip(&line.p[at], line.n - at, (r.lo - 1 - done) as isize);
+        if (at >= line.n)
+            break;
+        isize k = if (r.hi == END) line.n - at else utf8_skip(&line.p[at], line.n - at,
+            (r.hi - r.lo + 1) as isize);
+        if (any && c.delim_out)
+            w.put(c.od);
+        w.put(&line.p[at], k);
+        any = true;
+        at += k;
+        done = r.hi;
+    }
+    w.byte(c.eol);
+}
+
+fn isize find_delim(*Cut c, Str line, isize from) {
+    if (c.delim.n == 1) line.find_byte(c.delim.p[0], from) else line.find(c.delim, from)
+}
+
 // a line without the delimiter whole (or nothing with -s), else its
 // selected fields joined by the output delimiter
 fn cut_fields(*Cut c, Str line, *Writer w) {
-    isize d = line.find_byte(c.delim, 0);
+    isize d = find_delim(c, line, 0);
     if d < 0 {
         if !c.suppress {
             w.put(line);
@@ -167,9 +199,9 @@ fn cut_fields(*Cut c, Str line, *Writer w) {
         }
         if (d < 0)
             break;
-        start = d + 1;
+        start = d + c.delim.n;
         idx += 1;
-        d = line.find_byte(c.delim, start);
+        d = find_delim(c, line, start);
     }
     w.byte(c.eol);
 }
@@ -178,7 +210,7 @@ fn cut_fields(*Cut c, Str line, *Writer w) {
 fn bool cut_fd(*Cut c, i64 fd, *u8 name, *Writer w) {
     Reader r(fd);
     Str line;
-    if c.fields && c.delim == c.eol {
+    if c.fields && c.delim.n == 1 && c.delim.p[0] == c.eol {
         // the delimiter ends lines: the input is one line, its last end no delimiter
         String all;
         r.read_all(&all);
@@ -191,6 +223,8 @@ fn bool cut_fd(*Cut c, i64 fd, *u8 name, *Writer w) {
             line = line.strip_suffix(c.eol);
             if (c.fields)
                 cut_fields(c, line, w);
+            else if (c.chars)
+                cut_chars(c, line, w);
             else
                 cut_bytes(c, line, w);
         }
@@ -207,8 +241,7 @@ bool complemented, ignored, suppress, zero;
 
 const []Opt OPTS = [
     { 'b', "bytes", "LIST", Kind.Str, { .str = &list }, "select only these bytes" },
-    { 'c', "characters", "LIST", Kind.Str, { .str = &list },
-    "select only these characters (bytes)" },
+    { 'c', "characters", "LIST", Kind.Str, { .str = &list }, "select only these characters" },
     { 0, "complement", null, Kind.Flag, { .flag = &complemented },
     "complement the set of selected bytes or fields" },
     { 'd', "delimiter", "DELIM", Kind.Str, { .str = &delim },
@@ -236,11 +269,14 @@ fn isize main(isize argc, **u8 argv) {
 
     if (a.given("bcf") > 1)
         usage_error("only one list may be specified");
-    if (delim != null && delim[0] != 0 && delim[1] != 0)
+    Str del(if (delim == null) "\t" else delim);
+    del.n = max(del.n, 1);
+    if (utf8_skip(del.p, del.n, 1) != del.n)
         usage_error("the delimiter must be a single character");
     if (list == null)
         usage_error("you must specify a list of bytes, characters, or fields");
     c.fields = a.given("f") > 0;
+    c.chars = a.given("c") > 0;
     if (delim != null && !c.fields)
         usage_error("an input delimiter makes sense\n\tonly when operating on fields");
     if (c.suppress && !c.fields)
@@ -256,7 +292,7 @@ fn isize main(isize argc, **u8 argv) {
         c.r = sel.data();
         c.nr = sel.len();
     }
-    c.delim = if (delim == null) '\t' else delim[0];
+    c.delim = del;
     c.eol = if (zero) 0 else '\n';
     c.delim_out = od != null;
     if c.delim_out {
@@ -265,8 +301,7 @@ fn isize main(isize argc, **u8 argv) {
         c.od = s;
         c.od.n = max(c.od.n, 1);
     } else {
-        Str d(&c.delim, 1);
-        c.od = d;
+        c.od = del;
     }
 
     Writer w(1);

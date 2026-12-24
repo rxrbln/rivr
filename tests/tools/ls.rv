@@ -14,6 +14,7 @@ import std.fs;
 import std.time;
 import std.term;
 import std.termios;
+import std.utf8;
 
 struct Opts {
     bool all, almost_all, long_fmt, one_col, dir_only, reverse, sort_size, sort_time, classify;
@@ -171,7 +172,7 @@ fn put_name(*Writer w, *Entry e) {
 }
 
 fn isize entry_width(*Entry e, isize wino) {
-    isize width = strlen(e.name) as isize;
+    isize width = utf8_columns(e.name, strlen(e.name) as isize);
     if (o.inode)
         width += wino + 1;
     if (o.classify && e.has_stat && classify_char(&e.st) != 0)

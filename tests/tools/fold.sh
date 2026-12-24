@@ -24,4 +24,9 @@ run tab -b -w 4
 run nonl -w 3
 run a -w 20 @a @num
 run a @missing
+# columns of UTF-8 text
+printf 'Grüße aus Köln\n日本語 text\nabc äöü xyz\ne\314\201tude\n' > $d/utf8
+run utf8 -w 5
+run utf8 -s -w 8
+run utf8 -b -w 7
 rm -rf $d

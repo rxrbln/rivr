@@ -9566,6 +9566,20 @@ fn isize main() {
     use-after-move checking and SSA drop flags (zero overhead for
     unconditional moves); returning or storing the address of a local variable
     into a global or out-parameter is rejected at compile time.
+- **UTF-8 text** (`std.utf8`, `lib/std/utf8.rv`): characters
+  (`utf8_decode`, `utf8_put`, `utf8_chars`, `utf8_skip`), columns on a
+  terminal (`utf8_width`, `utf8_columns`, `Utf8Columns` for bytes as they
+  come), and characters with their combining marks (`utf8_next`,
+  `utf8_last`, `utf8_start`). The width table `lib/std/uwidth.rv` is
+  generated from Unicode's data (krnl's `scripts/make-utf8-width.py
+  --rivr`). The tools take their input as UTF-8 in every locale: patterns
+  (`ReMode.Utf8`: a search never starts inside of a character), `sed y`,
+  awk's string functions, `expr`, `cut -c` and `-d`, `uniq -s`, `wc -m`,
+  the shell's patterns and `${#v}`, columns of `ls`, `column`, `fold`,
+  `fmt`, `expand`, `wc -L`, and editing in `sh`, `vi`, `less` and `tmux`.
+  Bytes stay bytes where POSIX says so (`cut -b`, `head -c`, the widths
+  of printf), a byte that is no UTF-8 is a character of its own. Character
+  classes and upper and lower case are those of ASCII.
 - **Regular expressions** (`std.regex`, `lib/std/regex.rv`, on
   `std.string`; added by the programs that use it, a first engine for
   drafting): `Regex re(pattern)` compiles a `Str`; `re.error()` is the

@@ -108,4 +108,12 @@ chmod 2644 "$d/sp/sgid"
 chmod 1777 "$d/sp/tmp"
 $PROG -l "$d/sp" | awk 'NF > 2 {print $1, $NF}'
 
+echo "== columns of UTF-8 names"
+mkdir "$d/u"
+: > "$d/u/Größe"
+: > "$d/u/日本"
+: > "$d/u/abcd"
+: > "$d/u/efghij"
+LS_DIR="$d/u" script -qec 'stty cols 18 -onlcr; $PROG "$LS_DIR"' /dev/null </dev/null
+
 rm -rf "$d"

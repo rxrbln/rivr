@@ -118,3 +118,12 @@ E: wc: dir: Is a directory
 -- exit 1
 E: wc: invalid option -- 'x'
 E: Try 'wc --help' for more information.
+== -m <utf8
+-- exit 0
+43
+== -L <utf8
+-- exit 0
+14
+== -lwmcL <utf8
+-- exit 0
+ 4  9 43 56 14

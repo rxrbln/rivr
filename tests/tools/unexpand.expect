@@ -28,3 +28,7 @@
 == @missing <a
 -- exit 1
 E: unexpand: missing: No such file or directory
+== -a <utf8
+-- exit 0
+Köln<TAB>x
+日本<TAB>y

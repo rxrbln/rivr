@@ -56,3 +56,11 @@ got:Bok
 tmux: invalid option '-Z'
 -- exit 1
 tmux: invalid dimension '2'
+== UTF-8: wide characters, marks, what is no UTF-8
+Grüße 日本語
+étude
+�a�(
+x 本
+
+[ä] 0:Köln*
+-- exit 0

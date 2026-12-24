@@ -10,6 +10,7 @@ import std.vector;
 import std.bufio;
 import std.args;
 import std.errno;
+import std.utf8;
 
 struct Opts {
     bool table, no_merge;
@@ -115,7 +116,8 @@ fn emit_table(*Writer w, *String pool, *Vec<Slice> lines, *u8 sep, *u8 osep, isi
         Row row = { first, count };
         rows.push(row);
         for (isize c = 0; c < count; c += 1) {
-            isize flen = fields.at(first + c).len;
+            Slice f = *fields.at(first + c);
+            isize flen = utf8_columns(&base[f.off], f.len);
             while (widths.len() <= c)
                 widths.push(0);
             if (flen > *widths.at(c))
@@ -129,7 +131,7 @@ fn emit_table(*Writer w, *String pool, *Vec<Slice> lines, *u8 sep, *u8 osep, isi
             Slice f = *fields.at(row.first + c);
             w.bytes(&base[f.off], f.len);
             if c + 1 < row.count {
-                write_spaces(w, *widths.at(c) - f.len);
+                write_spaces(w, *widths.at(c) - utf8_columns(&base[f.off], f.len));
                 w.bytes(osep, osep_len);
             }
         }
@@ -144,7 +146,7 @@ fn emit_fill(*Writer w, *String pool, *Vec<Slice> lines, *u8 osep, isize osep_le
     *u8 base = pool.c();
     isize max_len = 0;
     for (isize i = 0; i < n; i += 1) {
-        isize l = lines.at(i).len;
+        isize l = utf8_columns(&base[lines.at(i).off], lines.at(i).len);
         if (l > max_len)
             max_len = l;
     }

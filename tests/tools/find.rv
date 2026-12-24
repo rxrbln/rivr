@@ -10,6 +10,7 @@ import std.vector;
 import std.bufio;
 import std.errno;
 import std.fs;
+import std.glob;
 import std.proc;
 
 enum NodeKind {
@@ -47,81 +48,6 @@ fn Str base_name(*u8 path) {
     while (i > 0 && path[i - 1] != '/')
         i -= 1;
     Str(&path[i], n - i)
-}
-
-fn u8 to_lower(u8 c) return if (c >= 'A' && c <= 'Z') c + ('a' - 'A') else c;
-
-fn bool glob_match(*u8 pat, Str s, bool icase) {
-    isize pi = 0, si = 0, star_p = -1, star_s = 0;
-    while si < s.n {
-        u8 pc = pat[pi];
-        if pc == '*' {
-            star_p = pi;
-            star_s = si;
-            pi += 1;
-            continue;
-        }
-        if pc == '?' {
-            pi += 1;
-            si += 1;
-            continue;
-        }
-        if pc == '[' {
-            isize j = pi + 1;
-            bool neg = false;
-            if pat[j] == '!' || pat[j] == '^' {
-                neg = true;
-                j += 1;
-            }
-            bool matched = false;
-            u8 sc = if (icase) to_lower(s.p[si]) else s.p[si];
-            bool first = true;
-            while pat[j] != 0 && (pat[j] != ']' || first) {
-                first = false;
-                u8 lo = if (icase) to_lower(pat[j]) else pat[j];
-                if pat[j + 1] == '-' && pat[j + 2] != 0 && pat[j + 2] != ']' {
-                    u8 hi = if (icase) to_lower(pat[j + 2]) else pat[j + 2];
-                    if (sc >= lo && sc <= hi)
-                        matched = true;
-                    j += 3;
-                } else {
-                    if (sc == lo)
-                        matched = true;
-                    j += 1;
-                }
-            }
-            if pat[j] == ']' {
-                if (neg)
-                    matched = !matched;
-                if matched {
-                    pi = j + 1;
-                    si += 1;
-                    continue;
-                }
-            }
-        } else {
-            if pc == '\\' && pat[pi + 1] != 0 {
-                pi += 1;
-                pc = pat[pi];
-            }
-            u8 a = if (icase) to_lower(pc) else pc, b = if (icase) to_lower(s.p[si]) else s.p[si];
-            if pc != 0 && a == b {
-                pi += 1;
-                si += 1;
-                continue;
-            }
-        }
-        if star_p >= 0 {
-            pi = star_p + 1;
-            star_s += 1;
-            si = star_s;
-            continue;
-        }
-        return false;
-    }
-    while (pat[pi] == '*')
-        pi += 1;
-    pat[pi] == 0
 }
 
 fn bool resolve_cmd(*u8 cmd, *String out) {
@@ -207,9 +133,9 @@ fn bool eval_node(*Node n, *u8 path, *Stat st) {
     case NodeKind.Not:
         return !eval_node(n.left, path, st);
     case NodeKind.Name:
-        return glob_match(n.pattern, base_name(path), false);
+        return glob_match(Str(n.pattern), base_name(path), false);
     case NodeKind.IName:
-        return glob_match(n.pattern, base_name(path), true);
+        return glob_match(Str(n.pattern), base_name(path), true);
     case NodeKind.Type:
         switch n.file_type {
         case 'f':

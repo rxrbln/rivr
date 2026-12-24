@@ -44,3 +44,37 @@ dog.
 -- exit 1
 
 E: fold: missing: No such file or directory
+== -w 5 <utf8
+-- exit 0
+Grüße
+ aus 
+Köln
+日本
+語 te
+xt
+abc ä
+öü xy
+z
+étude
+
+== -s -w 8 <utf8
+-- exit 0
+Grüße 
+aus Köln
+日本語 
+text
+abc äöü 
+xyz
+étude
+
+== -b -w 7 <utf8
+-- exit 0
+Grüße
+ aus K�
+�ln
+日本�
+�� text
+abc ä�
+�ü xyz
+étude
+

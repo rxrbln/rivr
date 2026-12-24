@@ -54,4 +54,11 @@ echo "== redir file"
 cat $d/redir
 run "exit code" data 'NR == 2 { print $1; exit 7 } END { print "done" }'
 
+# characters of UTF-8, as GNU's in a UTF-8 locale
+export LC_ALL=C.UTF-8
+printf 'Grüße aus Köln\n日本語 text\nabc äöü xyz\ne\314\201tude\n' > $d/utf8
+run "characters" utf8 '{ print length, length($1), substr($0, 3, 4), index($0, "ö"), match($0, /[äöü]/), RSTART, RLENGTH }'
+run "character widths" utf8 '{ printf "%-8s|%6.2s|%c|\n", $1, $1, $1 }'
+run "characters as fields" utf8 'BEGIN { FS = ""; print split("äöü", a, ""), a[2]; printf "%c%c\n", 228, 8364 } { print NF, $3 }'
+run "empty matches" utf8 '{ gsub(/ü*/, "-"); print }'
 rm -rf $d

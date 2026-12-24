@@ -11,6 +11,7 @@ import std.vector;
 import std.bufio;
 import std.regex;
 import std.errno;
+import std.utf8;
 
 // x truncated, NaN as 0 and out of range values as the nearest end (casts differ by target)
 fn i64 to_int(f64 x) {
@@ -696,7 +697,7 @@ struct Env {
                 pos0 = hit + 1;
             }
         } else if fsv.n > 1 {
-            Regex re(fsv, ReMode.Extended);
+            Regex re(fsv, ReMode.Extended | ReMode.Utf8);
             if re.error() >= 0 {
                 Val fv = { .off = base, .len = s.n, .has_str = true, .in_rec = in_r };
                 fields.push(fv);
@@ -717,10 +718,13 @@ struct Env {
                 }
             }
         } else {
-            // empty FS: split into individual bytes
-            for (isize i = 0; i < s.n; i += 1) {
-                Val fv = { .off = base + i, .len = 1, .has_str = true, .in_rec = in_r };
+            // empty FS: each character a field
+            u32 c = 0;
+            for (isize i = 0; i < s.n;) {
+                isize k = utf8_decode(&s.p[i], s.n - i, &c);
+                Val fv = { .off = base + i, .len = k, .has_str = true, .in_rec = in_r };
                 fields.push(fv);
+                i += k;
             }
         }
         nf = fields.len() as i64;
@@ -854,7 +858,7 @@ fn unescape_str(Str s, *String out) {
 }
 
 fn bool regex_match(Str text, Str pat) {
-    Regex re(pat, ReMode.Extended);
+    Regex re(pat, ReMode.Extended | ReMode.Utf8);
     if (re.error() >= 0)
         return false;
     re.search(text, 0)
@@ -881,6 +885,11 @@ fn grow_sink(*Sink g, u8 c) {
     s.cap = s.out.capacity();
     s.buf[s.n] = c;
     s.n += 1;
+}
+
+// width counts characters
+fn put_padded(*StrSink snk, Str s, Flag fl, isize w) {
+    snk.str_n(s.p, s.n, fl, if (w > 0) w + s.n - utf8_chars(s.p, s.n) else 0, -1);
 }
 
 fn format_printf(*Env e, Str fmt, *Vec<Val> args, isize arg_start, *String out) {
@@ -964,13 +973,21 @@ fn format_printf(*Env e, Str fmt, *Vec<Val> args, isize arg_start, *String out) 
         switch conv {
         case 's':
             Str sv = e.get_str(av);
-            snk.str_n(sv.p, sv.n, fl, w, pr);
+            put_padded(&snk, if (pr < 0) sv else sv.slice(0, utf8_skip(sv.p, sv.n, pr)), fl, w);
         case 'c':
-            u8 ch = if (av.is_num) to_int(av.num) as u8 else {
-                Str sv = e.get_str(av);
-                if (sv.n > 0) sv.p[0] else 0
-            };
-            snk.str_n(&ch, 1, fl, w, -1);
+            [4]u8 cb;
+            Str sv(&cb[0], 1);
+            if av.is_num {
+                u32 cp = to_int(av.num) as u32;
+                cb[0] = cp as u8;
+                if (cp <= 0x10ffff)
+                    sv.n = utf8_put(&cb[0], cp);
+            } else {
+                Str all = e.get_str(av);
+                if (all.n > 0)
+                    sv = all.slice(0, utf8_skip(all.p, all.n, 1));
+            }
+            put_padded(&snk, sv, fl, w);
         case 'd', 'i':
             i64 iv = to_int(e.get_num(av));
             snk.int_(iv as u64, conv, fl | Flag.Signed, w, pr);
@@ -990,18 +1007,27 @@ fn format_printf(*Env e, Str fmt, *Vec<Val> args, isize arg_start, *String out) 
 // --- Builtin function calls ---
 
 fn Val do_sub(*Env e, Str pat, Str repl, Str target, bool global, *isize count_out) {
-    Regex re(pat, ReMode.Extended);
+    Regex re(pat, ReMode.Extended | ReMode.Utf8);
     if re.error() >= 0 {
         *count_out = 0;
         return e.v_str(target);
     }
     String res;
-    isize pos0 = 0, cnt = 0;
+    isize pos0 = 0, cnt = 0, prev = -1;
     while pos0 <= target.n {
         if (!re.search(target, pos0))
             break;
         isize ms = re.start(0), me = re.end(0);
         res.append(target.slice(pos0, ms));
+        // an empty match right after the previous match is none
+        if me == ms && ms == prev {
+            if (me < target.n)
+                res.push(target.p[me]);
+            pos0 = me + 1;
+            prev = -1;
+            continue;
+        }
+        prev = me;
         Str matched = target.slice(ms, me);
         // expand & in replacement (and \& as literal &)
         for (isize k = 0; k < repl.n; k += 1) {
@@ -1134,8 +1160,18 @@ fn Val call_builtin(*Env e, Bi b) {
                 e.set_arr(aname, kstr.view(), e.v_str(s.slice(p0, hit)));
                 p0 = hit + 1;
             }
+        } else if fsv.n == 0 {
+            u32 c = 0;
+            for (isize i = 0; i < s.n;) {
+                isize k = utf8_decode(&s.p[i], s.n - i, &c);
+                cnt += 1;
+                String kstr;
+                kstr.append_i64(cnt as i64);
+                e.set_arr(aname, kstr.view(), e.v_str(s.slice(i, i + k)));
+                i += k;
+            }
         } else {
-            Regex re(fsv, ReMode.Extended);
+            Regex re(fsv, ReMode.Extended | ReMode.Utf8);
             isize p0 = 0;
             while p0 <= s.n {
                 cnt += 1;
@@ -1211,11 +1247,12 @@ fn Val call_builtin(*Env e, Bi b) {
             pat_buf.append(e.get_str(eval_expr(e)));
         }
         e.eat(TokKind.RParen);
-        Regex re(pat_buf.view(), ReMode.Extended);
+        Regex re(pat_buf.view(), ReMode.Extended | ReMode.Utf8);
         isize st = 0, len = -1;
         if re.error() < 0 && re.search(s_buf.view(), 0) {
-            st = re.start(0) + 1;
-            len = re.end(0) - re.start(0);
+            isize ms = re.start(0);
+            st = utf8_chars(s_buf.c(), ms) + 1;
+            len = utf8_chars(&s_buf.c()[ms], re.end(0) - ms);
         }
         e.set_var(Str("RSTART"), v_num(st as f64));
         e.set_var(Str("RLENGTH"), v_num(len as f64));
@@ -1235,7 +1272,8 @@ fn Val call_builtin(*Env e, Bi b) {
 
     switch b {
     case Bi.Length:
-        return v_num(e.get_str(if (args.empty()) e.rec else *args.at(0)).n as f64);
+        Str s = e.get_str(if (args.empty()) e.rec else *args.at(0));
+        return v_num(utf8_chars(s.p, s.n) as f64);
     case Bi.Substr:
         if (args.len() < 2)
             return v_empty();
@@ -1246,14 +1284,17 @@ fn Val call_builtin(*Env e, Bi b) {
         isize len = if (args.len() >= 3) to_int(e.get_num(*args.at(2))) as isize else sv.len - st;
         if (len <= 0)
             return v_empty();
-        return { .off = sv.off + st, .len = min(sv.len - st, len), .has_str = true,
-            .in_rec = sv.in_rec };
+        Str s = e.view_str(sv);
+        st = utf8_skip(s.p, s.n, st);
+        return { .off = sv.off + st, .len = utf8_skip(&s.p[st], s.n - st, min(len, s.n)),
+            .has_str = true, .in_rec = sv.in_rec };
     case Bi.Index:
         if (args.len() < 2)
             return v_num(0.0);
         Val vs = e.to_str_val(*args.at(0)), vt = e.to_str_val(*args.at(1));
-        isize hit = e.view_str(vs).find(e.view_str(vt), 0);
-        return v_num(if (hit < 0) 0.0 else (hit + 1) as f64);
+        Str s = e.view_str(vs);
+        isize hit = s.find(e.view_str(vt), 0);
+        return v_num(if (hit < 0) 0.0 else (utf8_chars(s.p, hit) + 1) as f64);
     case Bi.Tolower, Bi.Toupper:
         if (args.empty())
             return v_empty();
@@ -1396,7 +1437,8 @@ fn Val eval_primary(*Env e) {
         if name.eq_c("length") && e.peek_at(1).kind != TokKind.LBrack &&
                 !is_assign_op(e.peek_at(1).kind) {
             e.pos += 1;
-            return v_num(e.get_str(e.rec).n as f64);
+            Str s = e.get_str(e.rec);
+            return v_num(utf8_chars(s.p, s.n) as f64);
         }
         if e.peek_at(1).kind == TokKind.LBrack {
             e.pos += 2;

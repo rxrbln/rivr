@@ -55,7 +55,7 @@ fn isize main(isize argc, **u8 argv) {
     if (a.operands == 0 && !has_uid)
         usage_error("no matching criteria specified");
 
-    ReMode mode = ReMode.Extended;
+    ReMode mode = ReMode.Extended | ReMode.Utf8;
     if (o.icase)
         mode = mode | ReMode.Icase;
     Str pat(if (a.operands == 1) a.operand(0) else "");

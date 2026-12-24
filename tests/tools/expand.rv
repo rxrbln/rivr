@@ -10,6 +10,7 @@ import std.vector;
 import std.bufio;
 import std.args;
 import std.errno;
+import std.utf8;
 
 struct Opts {
     bool initial;
@@ -74,6 +75,7 @@ fn bool expand_fd(*Writer w, i64 fd, *u8 name, *Vec<isize> stops, bool initial) 
     Str blk;
     isize col = 0;
     bool leading = true;
+    Utf8Columns wide;
 
     while r.chunk(&blk) {
         for (isize i = 0; i < blk.n; i += 1) {
@@ -92,7 +94,7 @@ fn bool expand_fd(*Writer w, i64 fd, *u8 name, *Vec<isize> stops, bool initial) 
                     if (col > 0)
                         col -= 1;
                 } else {
-                    col += 1;
+                    col += if (c < 0x80) 1 else wide.add(c);
                     if (c != ' ' && c != '\t')
                         leading = false;
                 }

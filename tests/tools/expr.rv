@@ -7,6 +7,7 @@
 import std;
 import std.string;
 import std.regex;
+import std.utf8;
 
 struct Parser {
     **u8 argv;
@@ -74,7 +75,7 @@ fn do_match(Str text, Str pat, *String out) {
         anchored.push('^');
     anchored.append(pat);
 
-    Regex re(anchored.view(), ReMode.Basic);
+    Regex re(anchored.view(), ReMode.Basic | ReMode.Utf8);
     if re.error() >= 0 {
         fprintf(stderr, "expr: %s\n", re.message());
         exit(2);
@@ -88,7 +89,7 @@ fn do_match(Str text, Str pat, *String out) {
             if (s >= 0 && e >= s)
                 out.append(text.slice(s, e));
         } else {
-            out.append_i64(re.end(0) as i64);
+            out.append_i64(utf8_chars(text.p, re.end(0)) as i64);
         }
     } else if !has_group {
         out.push('0');
@@ -112,7 +113,7 @@ fn eval_primary(*Parser p, *String out) {
     if p.eat("length") {
         String s;
         eval_primary(p, &s);
-        set_i64(out, s.len() as i64);
+        set_i64(out, utf8_chars(s.c(), s.len()) as i64);
         return;
     }
     if p.eat("substr") {
@@ -123,10 +124,8 @@ fn eval_primary(*Parser p, *String out) {
         i64 pos = require_int(sp.view()), len = require_int(sl.view());
         out.clear();
         if pos >= 1 && len > 0 && (pos - 1) < s.len() as i64 {
-            isize st = (pos - 1) as isize;
-            i64 avail = s.len() as i64 - st as i64;
-            isize n = (if (len < avail) len else avail) as isize;
-            out.append(&s.c()[st], n);
+            isize st = utf8_skip(s.c(), s.len(), (pos - 1) as isize), avail = s.len() - st;
+            out.append(&s.c()[st], utf8_skip(&s.c()[st], avail, min(len, avail as i64) as isize));
         }
         return;
     }
@@ -136,11 +135,16 @@ fn eval_primary(*Parser p, *String out) {
         eval_primary(p, &chars);
         Str sv = s.view(), cv = chars.view();
         i64 found = 0;
-        for (isize i = 0; i < sv.n; i += 1) {
-            if cv.find_byte(sv.p[i], 0) >= 0 {
-                found = i as i64 + 1;
+        u32 c = 0;
+        i64 at = 0;
+        for (isize i = 0; i < sv.n;) {
+            isize k = utf8_decode(&sv.p[i], sv.n - i, &c);
+            at += 1;
+            if cv.find(sv.slice(i, i + k), 0) >= 0 {
+                found = at;
                 break;
             }
+            i += k;
         }
         set_i64(out, found);
         return;

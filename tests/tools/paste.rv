@@ -11,6 +11,7 @@ import std.bufio;
 import std.iobuf;
 import std.args;
 import std.errno;
+import std.utf8;
 
 struct Opts {
     *u8 delims;
@@ -26,7 +27,17 @@ const []Opt OPTS = [
     "paste one file at a time instead of in parallel" },
 ];
 
-// delimiter byte, or -1 for \0 (empty delimiter)
+// a byte that is no character stands for itself, as RAW + byte
+const i32 RAW = 0x200000;
+
+fn isize push_delim(*u8 s, *Vec<i32> out) {
+    u32 c = 0;
+    isize k = utf8_decode(s, strlen(s) as isize, &c);
+    out.push(if (c == UTF8_BAD) RAW + s[0] as i32 else c as i32);
+    k
+}
+
+// delimiter characters, or -1 for \0 (empty delimiter)
 fn parse_delims(*u8 s, *Vec<i32> out) {
     isize i = 0;
     while s[i] != 0 {
@@ -42,10 +53,12 @@ fn parse_delims(*u8 s, *Vec<i32> out) {
             case '0':
                 out.push(-1);
             default:
-                out.push(s[i] as i32);
+                i += push_delim(&s[i], out);
+                continue;
             }
         } else {
-            out.push(s[i] as i32);
+            i += push_delim(&s[i], out);
+            continue;
         }
         i += 1;
     }
@@ -55,8 +68,12 @@ fn parse_delims(*u8 s, *Vec<i32> out) {
 
 fn emit_delim(*Writer w, *Vec<i32> delims, isize idx) {
     i32 d = *delims.at(idx % delims.len());
-    if (d >= 0)
-        w.byte(d as u8);
+    if d >= RAW {
+        w.byte((d - RAW) as u8);
+    } else if d >= 0 {
+        [4]u8 b;
+        w.put(&b[0], utf8_put(&b[0], d as u32));
+    }
 }
 
 fn bool paste_serial(*Writer w, *Args a, *Vec<i32> delims) {

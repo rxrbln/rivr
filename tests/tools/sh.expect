@@ -225,3 +225,14 @@ first
 second
 forced
 normal
+== characters of UTF-8
+5 ße Grü ße Gr
+one
+two
+classes
+bracket
+open
+a.txt b.txt ä.txt
+-- exit 0
+== editing a line of UTF-8
+Grüße 日語öab

@@ -10,6 +10,7 @@ import std.vector;
 import std.bufio;
 import std.args;
 import std.errno;
+import std.utf8;
 
 const i64 DEFAULT_WIDTH = 75;
 const isize TAB_WIDTH = 8;
@@ -49,11 +50,10 @@ fn bool is_blank(u8 c) return c == ' ' || c == '\t';
 
 fn isize display_cols(Str s) {
     isize col = 0;
-    for (isize i = 0; i < s.n; i += 1) {
-        if (s.p[i] == '\t')
-            col += TAB_WIDTH - col % TAB_WIDTH;
-        else
-            col += 1;
+    u32 c = 0;
+    for (isize i = 0; i < s.n;) {
+        i += utf8_decode(&s.p[i], s.n - i, &c);
+        col += if (c == '\t') TAB_WIDTH - col % TAB_WIDTH else utf8_width(c);
     }
     col
 }
@@ -67,23 +67,24 @@ fn flush_para(*Writer w, *Para p, isize width, bool uniform) {
     for (isize i = 0; i < p.words.len(); i += 1) {
         *Word wd = p.words.at(i);
         Str s = tv.slice(wd.off, wd.off + wd.len);
+        isize cols = utf8_columns(s.p, s.n);
         if line_words == 0 {
             w.put(s);
-            col += wd.len;
+            col += cols;
             line_words = 1;
         } else {
             isize sp = if (uniform) 1 else max(prev_sp, 1);
-            if col + sp + wd.len <= width {
+            if col + sp + cols <= width {
                 for (isize k = 0; k < sp; k += 1)
                     w.byte(' ');
                 w.put(s);
-                col += sp + wd.len;
+                col += sp + cols;
                 line_words += 1;
             } else {
                 w.byte('\n');
                 w.put(p.cont_indent.view());
                 w.put(s);
-                col = p.cont_cols + wd.len;
+                col = p.cont_cols + cols;
                 line_words = 1;
             }
         }

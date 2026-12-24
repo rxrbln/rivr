@@ -512,6 +512,7 @@ fn isize main(isize argc, **u8 argv) {
         pats.push(p);
     }
     ReMode m = if (ext) ReMode.Extended else if (fixed) ReMode.Literal else ReMode.Basic;
+    m = m | ReMode.Utf8;
     if (icase)
         m = m | ReMode.Icase;
     g.no_pats = pats.len() == 0;

@@ -69,3 +69,29 @@ dave
 -- exit 7
 bob
 done
+== characters
+-- exit 0
+14 5 üße  12 3 3 1
+8 3 語 te 0 0 0 -1
+11 3 c äö 6 5 5 1
+6 6 tude 0 0 0 -1
+== character widths
+-- exit 0
+Grüße   |    Gr|G|
+日本語     |    日本|日|
+abc     |    ab|a|
+étude  |    é|e|
+== characters as fields
+-- exit 0
+3 ö
+ä€
+14 ü
+8 語
+11 c
+6 t
+== empty matches
+-- exit 0
+-G-r-ß-e- -a-u-s- -K-ö-l-n-
+-日-本-語- -t-e-x-t-
+-a-b-c- -ä-ö- -x-y-z-
+-e-́-t-u-d-e-

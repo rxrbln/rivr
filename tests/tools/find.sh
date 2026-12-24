@@ -48,6 +48,12 @@ echo "== -size +1k and -size 0c"
 echo "== boolean -o, -a, !, ( )"
 (cd "$d" && $PROG a \( -name '*.txt' -o -name '*.bin' \) ! -name 'empty*' | sort)
 
+echo "== -name in UTF-8"
+mkdir "$d/u"
+: > "$d/u/Größe"
+: > "$d/u/日本.TXT"
+(cd "$d" && $PROG u -name 'Gr?[ß-ü]e' && $PROG u -iname '??.t[w-y]t')
+
 echo "== -print0"
 (cd "$d" && $PROG a -maxdepth 1 -name '*.txt' -print0 | tr '\0' '\n' | sort)
 

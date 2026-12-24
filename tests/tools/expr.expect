@@ -74,3 +74,18 @@ bcd
 -- exit 2
 == a + 1
 -- exit 2
+== length Grüße
+-- exit 0
+5
+== substr Grüße 3 2
+-- exit 0
+üß
+== index Grüße ßü
+-- exit 0
+3
+== Grüße : Gr..
+-- exit 0
+4
+== Grüße : Gr\(.\)
+-- exit 0
+ü

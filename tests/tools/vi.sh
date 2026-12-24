@@ -189,4 +189,13 @@ run "pgdn pgup home end del" "$d/f20" \
 	"${ESC}[6~${ESC}[FrZ${ESC}[H${ESC}[3~${ESC}[5~${ESC}[3~:wq
 "
 
+# 21. characters of UTF-8: insert, backspace, motions, x, r, f, t, ~, R, p, e
+printf 'Grüße aus Köln\nnaïve café\n日本語 text\nabc äöü xyz\n' > "$d/f21"
+run "characters" "$d/f21" \
+	"llx\$XfüiüÄ${BS}${ESC}j0fïrîeaß${ESC}jlxp0Rä${ESC}j0fäctxÖÜ ${ESC}AéÉ${BS}${ESC}:1s/./X/g
+:3s/[日本]/<&>/g
+/ïv\|é
+~:wq
+"
+
 rm -rf "$d"

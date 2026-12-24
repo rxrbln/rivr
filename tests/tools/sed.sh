@@ -140,3 +140,17 @@ case_ empty -i -E 's/([a-z]+) ([0-9]+)/\2=\1/' ip1 ip2
 cat $d/ip1
 cat $d/ip2
 stat -c %a $d/ip1
+# characters of UTF-8, as GNU's in a UTF-8 locale
+export LC_ALL=C.UTF-8
+printf 'Grüße aus Köln\n日本語 text\nabc äöü xyz\ne\314\201tude\n' > $d/utf8
+case_ utf8 's/./X/g'
+case_ utf8 's/[äöü]/<&>/g'
+case_ utf8 's/[^a-z ]/_/g'
+case_ utf8 's/[à-ý]/R/g'
+case_ utf8 's/^.\{3\}/#/'
+case_ utf8 -E 's/(.)(.)/\2\1/g'
+case_ utf8 -E 's/(ä|ö)+/V/g'
+case_ utf8 -E 's/.{2,3}$/E/'
+case_ utf8 's/ü*/-/3'
+case_ utf8 'y/äöü本/aou!/'
+case_ utf8 'y/abc/äöü/'

@@ -43,4 +43,10 @@ echo "== help"
 $PROG --help | head -n 1
 echo "-- exit $?"
 
+echo "== columns of UTF-8 text"
+i=0
+while [ $i -lt 30 ]; do printf 'äö日'; i=$((i+1)); done > "$d/wide"
+$PROG -S "$d/wide"
+echo "-- exit $?"
+
 rm -rf "$d"

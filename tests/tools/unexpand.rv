@@ -10,6 +10,7 @@ import std.vector;
 import std.bufio;
 import std.args;
 import std.errno;
+import std.utf8;
 
 struct Opts {
     bool all, first_only;
@@ -100,6 +101,7 @@ fn bool unexpand_fd(*Writer w, i64 fd, *u8 name, *Vec<isize> stops, bool convert
     String blanks;
     isize col = 0, bstart = 0;
     bool convert = true;
+    Utf8Columns wide;
 
     while r.chunk(&blk) {
         for (isize i = 0; i < blk.n; i += 1) {
@@ -128,7 +130,7 @@ fn bool unexpand_fd(*Writer w, i64 fd, *u8 name, *Vec<isize> stops, bool convert
                 if (!convert_all)
                     convert = false;
             } else {
-                col += 1;
+                col += if (c < 0x80) 1 else wide.add(c);
                 if (!convert_all)
                     convert = false;
             }

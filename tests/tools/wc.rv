@@ -12,6 +12,7 @@ import std.bufio;
 import std.args;
 import std.errno;
 import std.fs;
+import std.utf8;
 
 struct Opts {
     bool lines, words, chars, bytes, max_line;
@@ -19,7 +20,7 @@ struct Opts {
 
 struct Counts {
     *u8 name;
-    u64 lines, words, bytes, max_line;
+    u64 lines, words, chars, bytes, max_line;
     bool show;
 }
 
@@ -43,7 +44,7 @@ fn show_row(*Writer w, *Opts o, *Counts c, isize width) {
         first = false;
     }
     if o.chars {
-        put_col(w, c.bytes, width, first);
+        put_col(w, c.chars, width, first);
         first = false;
     }
     if o.bytes {
@@ -61,8 +62,11 @@ fn show_row(*Writer w, *Opts o, *Counts c, isize width) {
     w.byte('\n');
 }
 
-fn count_chunk(*Opts o, Str blk, *Counts c, *bool in_word, *u64 col) {
+fn count_chunk(*Opts o, Str blk, *Counts c, *bool in_word, *u64 col, *Utf8Columns wide) {
     c.bytes += blk.n as u64;
+    if (o.chars)
+        for (isize i = 0; i < blk.n; i += 1)
+            c.chars += !utf8_tail(blk.p[i]) as u64;
     if (!o.lines && !o.words && !o.max_line)
         return;
     if !o.words && !o.max_line {
@@ -99,6 +103,8 @@ fn count_chunk(*Opts o, Str blk, *Counts c, *bool in_word, *u64 col) {
         if o.max_line {
             if b >= 32 && b <= 126 {
                 *col += 1;
+            } else if b >= 0x80 {
+                *col += wide.add(b) as u64;
             } else if b == '\t' {
                 *col += 8 - (*col & 7);
             } else if b == '\n' || b == '\r' || b == 12 {
@@ -115,8 +121,9 @@ fn bool count_fd(*Opts o, i64 fd, *u8 name, *Counts c, *bool non_reg) {
     Str blk;
     bool in_word = false;
     u64 col = 0;
+    Utf8Columns wide;
     while (r.chunk(&blk))
-        count_chunk(o, blk, c, &in_word, &col);
+        count_chunk(o, blk, c, &in_word, &col, &wide);
     if (col > c.max_line)
         c.max_line = col;
     if r.err != 0 {
@@ -171,9 +178,10 @@ fn isize main(isize argc, **u8 argv) {
                     if rn >= 0 && rn < 2048 {
                         c.show = true;
                         bool in_word = false;
+                        Utf8Columns wide;
                         u64 col = 0;
                         Str blk(&sbuf[0], rn as isize);
-                        count_chunk(&o, blk, &c, &in_word, &col);
+                        count_chunk(&o, blk, &c, &in_word, &col, &wide);
                         if (col > c.max_line)
                             c.max_line = col;
                         done = true;

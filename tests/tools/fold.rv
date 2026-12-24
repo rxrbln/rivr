@@ -9,6 +9,7 @@ import std.string;
 import std.bufio;
 import std.args;
 import std.errno;
+import std.utf8;
 
 struct Opts {
     bool bytes, spaces;
@@ -23,22 +24,27 @@ const []Opt OPTS = [
     { 'w', "width", "WIDTH", Kind.Int, { .int = &o.width }, "use WIDTH columns instead of 80" },
 ];
 
-fn isize adjust_col(isize col, u8 c, bool bytes) {
+// the column after the character c, of k bytes
+fn isize adjust_col(isize col, u32 c, isize k, bool bytes) {
     if (bytes)
-        return col + 1;
+        return col + k;
     if (c == 8)
         return if (col > 0) col - 1 else 0;
     if (c == '\r')
         return 0;
     if (c == '\t')
         return col + (8 - (col & 7));
-    col + 1
+    col + utf8_width(c)
 }
 
 fn isize recompute_col(Str s, bool bytes) {
     isize col = 0;
-    for (isize i = 0; i < s.n; i += 1)
-        col = adjust_col(col, s.p[i], bytes);
+    u32 c = 0;
+    for (isize i = 0; i < s.n;) {
+        isize k = if (bytes) 1 else utf8_decode(&s.p[i], s.n - i, &c);
+        col = adjust_col(col, c, k, bytes);
+        i += k;
+    }
     col
 }
 
@@ -48,9 +54,13 @@ fn bool fold_fd(*Writer w, i64 fd, *u8 name, isize width, bool bytes, bool space
     String buf;
     isize col = 0;
 
-    while r.chunk(&blk) {
-        for (isize i = 0; i < blk.n; i += 1) {
-            u8 c = blk.p[i];
+    u32 c = 0;
+    while r.line('\n', &blk) {
+        for (isize i = 0; i < blk.n;) {
+            isize at = i, k = if (bytes) 1 else utf8_decode(&blk.p[i], blk.n - i, &c);
+            if (bytes)
+                c = blk.p[i] as u32;
+            i += k;
             if c == '\n' {
                 w.put(buf.view());
                 w.byte('\n');
@@ -59,7 +69,7 @@ fn bool fold_fd(*Writer w, i64 fd, *u8 name, isize width, bool bytes, bool space
                 continue;
             }
 
-            isize next_col = adjust_col(col, c, bytes);
+            isize next_col = adjust_col(col, c, k, bytes);
             if next_col > width && buf.len() > 0 {
                 if spaces {
                     isize sp = -1;
@@ -87,9 +97,9 @@ fn bool fold_fd(*Writer w, i64 fd, *u8 name, isize width, bool bytes, bool space
                     buf.clear();
                     col = 0;
                 }
-                next_col = adjust_col(col, c, bytes);
+                next_col = adjust_col(col, c, k, bytes);
             }
-            buf.push(c);
+            buf.append(&blk.p[at], k);
             col = next_col;
         }
     }

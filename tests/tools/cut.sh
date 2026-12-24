@@ -124,4 +124,13 @@ case_ colon --c
 case_ colon --complement=3 -f1
 to=/dev/full
 case_ colon -d: -f1
+to=
+# characters of UTF-8 (GNU cut counts bytes)
+printf 'Grüße aus Köln\n日本語 text\nabc äöü xyz\ne\314\201tude\n' > $d/utf8
+case_ utf8 -c 2-4
+case_ utf8 -c 1,3-4,8-
+case_ utf8 -c 2-3,5 --output-delimiter=–
+case_ utf8 -b 1-2
+case_ utf8 -d ü -f 2
+case_ utf8 -d 本 -f 2 -s
 rm -rf $d

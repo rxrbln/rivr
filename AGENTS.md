@@ -218,6 +218,9 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - Single inheritance in C++ syntax: `struct D : B`, `D(...) : B(args)`,
   `virtual fn` in the base; a member function of the same name overrides
   (no `override` keyword); `B.f()` in D's member functions calls B's.
+- Text is UTF-8 in every locale, on Linux and krnl: tools neither drop nor
+  split characters, and count characters or columns (`std.utf8`) wherever
+  the standard does not say bytes.
 
 ## Working rules
 

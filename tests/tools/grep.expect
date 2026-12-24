@@ -406,3 +406,31 @@ tree/sub/link.txt:alpha
 == o <nums
 -- exit 2
 E: grep: write error: No space left on device
+== -o r. <utf8
+-- exit 0
+rü
+== -o [äöü] <utf8
+-- exit 0
+ü
+ö
+ä
+ö
+ü
+== -o [^a-z ]* <utf8
+-- exit 0
+G
+üß
+Kö
+日本語
+äöü
+́
+== ^.\{8\}$ <utf8
+-- exit 0
+日本語 text
+== -n ö <utf8
+-- exit 0
+1:Grüße aus Köln
+3:abc äöü xyz
+== -F üß <utf8
+-- exit 0
+Grüße aus Köln

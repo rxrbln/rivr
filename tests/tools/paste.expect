@@ -44,3 +44,9 @@ c
 == @missing <in
 -- exit 1
 E: paste: missing: No such file or directory
+== -d ä– @a @b @c <in
+-- exit 0
+aä1–x
+bä2–y
+cä3–
+ä4–

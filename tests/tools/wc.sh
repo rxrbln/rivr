@@ -56,4 +56,10 @@ case_ long -L
 case_ text @missing @text
 case_ text @dir
 case_ text -x
+# characters of UTF-8, as GNU's in a UTF-8 locale
+export LC_ALL=C.UTF-8
+printf 'Grüße aus Köln\n日本語 text\nabc äöü xyz\ne\314\201tude\n' > $d/utf8
+case_ utf8 -m
+case_ utf8 -L
+case_ utf8 -lwmcL
 rm -rf $d

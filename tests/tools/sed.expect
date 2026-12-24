@@ -513,3 +513,69 @@ five foo
 3=gamma
 4=delta
 755
+== s/./X/g <utf8
+-- exit 0
+XXXXXXXXXXXXXX
+XXXXXXXX
+XXXXXXXXXXX
+XXXXXX
+== s/[äöü]/<&>/g <utf8
+-- exit 0
+Gr<ü>ße aus K<ö>ln
+日本語 text
+abc <ä><ö><ü> xyz
+étude
+== s/[^a-z ]/_/g <utf8
+-- exit 0
+_r__e aus __ln
+___ text
+abc ___ xyz
+e_tude
+== s/[à-ý]/R/g <utf8
+-- exit 0
+GrRße aus KRln
+日本語 text
+abc RRR xyz
+étude
+== s/^.\{3\}/#/ <utf8
+-- exit 0
+#ße aus Köln
+# text
+# äöü xyz
+#ude
+== -E s/(.)(.)/\2\1/g <utf8
+-- exit 0
+rGßü eua söKnl
+本日 語ettx
+ba cöä üyxz
+́euted
+== -E s/(ä|ö)+/V/g <utf8
+-- exit 0
+Grüße aus KVln
+日本語 text
+abc Vü xyz
+étude
+== -E s/.{2,3}$/E/ <utf8
+-- exit 0
+Grüße aus KE
+日本語 tE
+abc äöü E
+étE
+== s/ü*/-/3 <utf8
+-- exit 0
+Gr-ße aus Köln
+日本-語 text
+ab-c äöü xyz
+é-tude
+== y/äöü本/aou!/ <utf8
+-- exit 0
+Gruße aus Koln
+日!語 text
+abc aou xyz
+étude
+== y/abc/äöü/ <utf8
+-- exit 0
+Grüße äus Köln
+日本語 text
+äöü äöü xyz
+étude

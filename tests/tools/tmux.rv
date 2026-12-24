@@ -16,6 +16,7 @@ import std.signal;
 import std.termios;
 import std.session;
 import std.errno;
+import std.utf8;
 
 const *u8 VERSION = "tmux (rivr) 0.1";
 
@@ -37,9 +38,62 @@ enum u8 ParseState {
     Charset = 5,
 }
 
+// ch: a character, MARKED + an index of marked, or 0: the right half of a
+// wide character
 struct Cell {
-    u8 ch, fg, bg;
+    u32 ch;
+    u8 fg, bg;
     Attr attr;
+}
+
+// a character (or another of these) with a combining mark
+struct Marked {
+    u32 base, mark;
+}
+
+const u32 MARKED = 0x80000000;
+*Vec<Marked> marked;
+
+// the cell of ch with the mark on it
+fn u32 with_mark(u32 ch, u32 mark) {
+    isize i = 0;
+    while (i < marked.len() && (marked.at(i).base != ch || marked.at(i).mark != mark))
+        i += 1;
+    if i == marked.len() {
+        Marked m = { ch, mark };
+        marked.push(m);
+    }
+    MARKED + i as u32
+}
+
+fn isize cell_width(u32 ch) {
+    while (ch >= MARKED)
+        ch = marked.at((ch - MARKED) as isize).base;
+    if (ch == 0) 0 else utf8_width(ch)
+}
+
+fn put_cell_char(*String out, u32 ch) {
+    u32 last = ch;
+    if ch >= MARKED {
+        Marked m = *marked.at((ch - MARKED) as isize);
+        put_cell_char(out, m.base);
+        last = m.mark;
+    }
+    [4]u8 b;
+    out.append(&b[0], utf8_put(&b[0], last));
+}
+
+// the cell at c of a row: a space where another cell covers half of a wide one
+fn put_cell(*String out, *Cell row, isize c, isize cols) {
+    u32 ch = row[c].ch;
+    if ch == 0 {
+        if (c == 0 || cell_width(row[c - 1].ch) != 2)
+            out.push(' ');
+    } else if cell_width(ch) == 2 && (c + 1 >= cols || row[c + 1].ch != 0) {
+        out.push(' ');
+    } else {
+        put_cell_char(out, ch);
+    }
 }
 
 struct Pane {
@@ -52,6 +106,8 @@ struct Pane {
     bool csi_priv, csi_has_num, alive;
     [8]isize csi_params;
     isize csi_nparams;
+    [4]u8 utf;
+    isize utf_n;
 }
 
 struct LayoutNode {
@@ -127,15 +183,53 @@ fn pane_newline(*Pane p) {
     }
 }
 
-fn pane_put_char(*Pane p, u8 ch) {
-    if p.cx >= p.cols {
+fn pane_put_char(*Pane p, u32 ch) {
+    isize wide = utf8_width(ch);
+    if wide == 0 {
+        // on the character before the cursor
+        *Cell row = &p.cells[p.cy * p.cols];
+        isize at = p.cx - 1;
+        if (at > 0 && row[at].ch == 0)
+            at -= 1;
+        if (at >= 0 && row[at].ch != 0)
+            row[at].ch = with_mark(row[at].ch, ch);
+        return;
+    }
+    if p.cx > 0 && p.cx + wide > p.cols {
         p.cx = 0;
         pane_newline(p);
     }
     Cell c = { .ch = ch, .fg = p.cur_fg, .bg = p.cur_bg, .attr = p.cur_attr };
-    p.cells[p.cy * p.cols + p.cx] = c;
+    *Cell row = &p.cells[p.cy * p.cols];
+    row[p.cx] = c;
     p.cx += 1;
+    if wide == 2 && p.cx < p.cols {
+        c.ch = 0;
+        row[p.cx] = c;
+        p.cx += 1;
+    }
 }
+
+// a byte of a character beyond ASCII; one that is no UTF-8 shows as U+FFFD
+fn pane_feed_utf8(*Pane p, u8 b) {
+    if p.utf_n > 0 && !utf8_tail(b) {
+        p.utf_n = 0;
+        pane_put_char(p, REPLACEMENT);
+    }
+    p.utf[p.utf_n] = b;
+    p.utf_n += 1;
+    if (p.utf_n < utf8_need(p.utf[0]))
+        return;
+    u32 c = 0;
+    utf8_decode(&p.utf[0], p.utf_n, &c);
+    p.utf_n = 0;
+    if (c == UTF8_BAD)
+        pane_put_char(p, REPLACEMENT);
+    else if (c >= 0xa0)
+        pane_put_char(p, c);
+}
+
+const u32 REPLACEMENT = 0xfffd;
 
 fn isize csi_param(*Pane p, isize idx, isize def) {
     if (idx < p.csi_nparams && p.csi_params[idx] > 0)
@@ -236,6 +330,14 @@ fn pane_csi_dispatch(*Pane p, u8 cmd) {
 
 fn pane_feed_byte(*Pane p, u8 b) {
     if p.state == ParseState.Normal {
+        if b >= 0x80 {
+            pane_feed_utf8(p, b);
+            return;
+        }
+        if p.utf_n > 0 {
+            p.utf_n = 0;
+            pane_put_char(p, REPLACEMENT);
+        }
         if b == 0x1b {
             p.state = ParseState.Esc;
         } else if b == '\r' {
@@ -249,7 +351,7 @@ fn pane_feed_byte(*Pane p, u8 b) {
             isize next = ((p.cx / 8) + 1) * 8;
             p.cx = min(next, p.cols - 1);
         } else if b >= 0x20 && b <= 0x7e {
-            pane_put_char(p, b);
+            pane_put_char(p, b as u32);
         }
         return;
     }
@@ -590,10 +692,26 @@ fn mux_compose(*Mux m) {
             bar.push('*');
     }
     isize row_off = (m.rows - 1) * m.cols;
-    for (isize x = 0; x < m.cols; x += 1) {
-        u8 ch = if (x < bar.len()) bar.at(x) else ' ';
-        Cell c = { .ch = ch, .attr = Attr.Reverse };
-        m.screen[row_off + x] = c;
+    Cell space = { .ch = ' ', .attr = Attr.Reverse };
+    fill_cells(&m.screen[row_off], m.cols, space);
+    isize x = 0;
+    for (isize i = 0; i < bar.len();) {
+        u32 ch = 0;
+        i += utf8_decode(&bar.c()[i], bar.len() - i, &ch);
+        if (ch == UTF8_BAD)
+            ch = REPLACEMENT;
+        isize wide = utf8_width(ch);
+        if wide == 0 {
+            if (x > 0)
+                m.screen[row_off + x - 1].ch = with_mark(m.screen[row_off + x - 1].ch, ch);
+            continue;
+        }
+        if (x + wide > m.cols)
+            break;
+        m.screen[row_off + x].ch = ch;
+        if (wide == 2)
+            m.screen[row_off + x + 1].ch = 0;
+        x += wide;
     }
 }
 
@@ -675,7 +793,7 @@ fn mux_render_tty(*Mux m) {
                 bg = cell.bg;
                 attr = cell.attr;
             }
-            out.push(cell.ch);
+            put_cell(&out, &m.screen[r * m.cols], c, m.cols);
         }
     }
     out.append(TERM_SGR_RESET);
@@ -703,7 +821,7 @@ fn mux_render_plain(*Mux m) {
         while (end > 0 && m.screen[r * m.cols + end - 1].ch == ' ')
             end -= 1;
         for (isize c = 0; c < end; c += 1)
-            out.push(m.screen[r * m.cols + c].ch);
+            put_cell(&out, &m.screen[r * m.cols], c, m.cols);
         out.push('\n');
     }
     write_all(stdout, out.c(), out.len());
@@ -850,6 +968,8 @@ fn print_help() {
 
 fn isize main(isize argc, **u8 argv) {
     **u8 envp = &argv[argc + 1];
+    Vec<Marked> marks;
+    marked = &marks;
     Mux m;
     m.envp = envp;
     m.session.append("0");

@@ -49,4 +49,7 @@ cat "$d/err"
 $PROG -x 2 2> "$d/err"
 echo "-- exit $?"
 cat "$d/err"
+echo "== UTF-8: wide characters, marks, what is no UTF-8"
+$PROG -x 12 -y 6 -s ä -n Köln -- /bin/sh -c 'printf "Grüße 日本語\ne\314\201tude\n\377a\303(\n日本\rx"' < /dev/null
+echo "-- exit $?"
 rm -rf "$d"

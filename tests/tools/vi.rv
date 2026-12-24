@@ -15,6 +15,7 @@ import std.fs;
 import std.termios;
 import std.regex;
 import std.proc;
+import std.utf8;
 
 struct ViOpts {
     bool silent;
@@ -139,7 +140,8 @@ struct Vi {
     Termios orig_term;
     **u8 envp;
     String filename, cmd_buf, status_msg, last_search, last_sub_pat, last_sub_rep;
-    u8 last_find_ch, last_find_kind, unget_ch;
+    String last_find;
+    u8 last_find_kind, unget_ch;
     bool has_unget;
     [26]Mark marks;
     Mark prev_jump;
@@ -220,6 +222,41 @@ struct Vi {
     fn unget(u8 c) {
         unget_ch = c;
         has_unget = true;
+    }
+
+    // the character that starts with key k; false for control keys and
+    // what is no UTF-8
+    fn bool read_char(i32 k, *String out) {
+        out.clear();
+        if (k < 32 || k == 127 || k > 255)
+            return false;
+        out.push(k as u8);
+        isize need = utf8_need(k as u8);
+        while out.len() < need {
+            k = read_key();
+            if k < 0x80 || k > 0xbf {
+                if (k >= 0)
+                    unget(k as u8);
+                return false;
+            }
+            out.push(k as u8);
+        }
+        u32 c = 0;
+        utf8_decode(out.c(), out.len(), &c);
+        c != UTF8_BAD
+    }
+
+    // the byte n characters after or (n < 0) before byte c of the line
+    fn isize moved(isize c, isize n) {
+        if (row >= lines.len())
+            return 0;
+        Str s = line_view(lines.at(row));
+        c = min(c, s.n);
+        for (; n > 0 && c < s.n; n -= 1)
+            c += utf8_next(&s.p[c], s.n - c);
+        for (; n < 0 && c > 0; n += 1)
+            c -= utf8_last(s.p, c);
+        c
     }
 
     fn start_record(u8 k, isize cnt) {
@@ -307,13 +344,9 @@ struct Vi {
             return;
         }
         row = max(0, min(row, n - 1));
-        isize len = lines.at(row).n;
-        if (mode == Mode.Insert || mode == Mode.Replace)
-            col = max(0, min(col, len));
-        else if (len == 0)
-            col = 0;
-        else
-            col = max(0, min(col, len - 1));
+        Str s = line_view(lines.at(row));
+        isize last = if (mode == Mode.Insert || mode == Mode.Replace) s.n else max(0, s.n - 1);
+        col = utf8_start(s.p, s.n, min(col, last));
     }
 
     fn insert_line_at(isize pos, Line ln) {
@@ -404,6 +437,40 @@ fn bool save_file(*Vi v, *u8 path) {
     true
 }
 
+// the text of s in up to room columns: tabs as spaces, ? for control
+// characters; the columns taken
+fn isize put_text(*Writer w, Str s, isize room) {
+    isize col = 0;
+    u32 c = 0;
+    for (isize i = 0; i < s.n;) {
+        isize k = utf8_decode(&s.p[i], s.n - i, &c);
+        isize wide = if (c == '\t') 8 - (col & 7) else utf8_width(c);
+        if (col + wide > room)
+            break;
+        if (c == '\t')
+            for (isize j = 0; j < wide; j += 1)
+                w.byte(' ');
+        else if (c < 32 || (c >= 127 && c < 160) || c == UTF8_BAD)
+            w.byte('?');
+        else
+            w.put(&s.p[i], k);
+        col += wide;
+        i += k;
+    }
+    col
+}
+
+// the column of byte at of s
+fn isize screen_col(Str s, isize at) {
+    isize col = 0;
+    u32 c = 0;
+    for (isize i = 0; i < min(at, s.n);) {
+        i += utf8_decode(&s.p[i], s.n - i, &c);
+        col += if (c == '\t') 8 - (col & 7) else utf8_width(c);
+    }
+    col
+}
+
 fn render_screen(*Vi v) {
     if (!v.is_tty || v.replaying)
         return;
@@ -430,9 +497,7 @@ fn render_screen(*Vi v) {
                 w.put(num.view());
                 w.byte(' ');
             }
-            Str s = line_view(v.lines.at(idx));
-            isize show_n = min(s.n, max_text);
-            w.put(s.p, show_n);
+            put_text(&w, line_view(v.lines.at(idx)), max_text);
         } else {
             w.byte('~');
         }
@@ -446,7 +511,7 @@ fn render_screen(*Vi v) {
         w.byte(prompt);
         w.put(v.cmd_buf.view());
         w.put(TERM_CLEAR_EOL);
-        isize ccol = min(v.cols, v.cmd_buf.len() + 2);
+        isize ccol = min(v.cols, utf8_columns(v.cmd_buf.c(), v.cmd_buf.len()) + 2);
         w.put("\x1b[");
         w.put(v.rows as i64);
         w.byte(';');
@@ -472,11 +537,14 @@ fn render_screen(*Vi v) {
         w.put("  ");
         w.put((v.row + 1) as i64);
         w.byte(',');
-        w.put((v.col + 1) as i64);
+        Str cur;
+        if (v.row < v.lines.len())
+            cur = line_view(v.lines.at(v.row));
+        w.put((utf8_chars(cur.p, min(v.col, cur.n)) + 1) as i64);
         w.put(TERM_SGR_RESET);
         w.put(TERM_CLEAR_EOL);
         isize crow = v.row - v.top_row + 1;
-        isize ccol = min(v.cols, gutter + v.col + 1);
+        isize ccol = min(v.cols, gutter + screen_col(cur, v.col) + 1);
         w.put("\x1b[");
         w.put(crow as i64);
         w.byte(';');
@@ -494,10 +562,11 @@ fn isize first_non_blank(Str s) {
     if (i >= s.n && s.n > 0) s.n - 1 else i
 }
 
+// all bytes of characters beyond ASCII are a word's
 fn i32 word_class(u8 c, bool big) {
     if (c == ' ' || c == '\t')
         return 0;
-    if (big || is_alnum(c) || c == '_')
+    if (big || is_alnum(c) || c == '_' || c >= 0x80)
         return 1;
     2
 }
@@ -573,7 +642,7 @@ fn move_word_bwd(*Vi v, bool big) {
 fn move_word_end(*Vi v, bool big) {
     if (v.lines.len() == 0)
         return;
-    isize r = v.row, c = v.col + 1;
+    isize r = v.row, c = max(v.moved(v.col, 1), v.col + 1);
     while true {
         Str s = line_view(v.lines.at(r));
         while (c < s.n && word_class(s.p[c], big) == 0)
@@ -596,31 +665,31 @@ fn move_word_end(*Vi v, bool big) {
     }
 }
 
-fn isize find_char_on_line(Str s, isize col, u8 kind, u8 ch, isize cnt, bool rep) {
-    if (s.n == 0 || ch == 0)
+fn isize find_char_on_line(Str s, isize col, u8 kind, Str ch, isize cnt, bool rep) {
+    if (col >= s.n || ch.n == 0)
         return -1;
     if kind == 'f' || kind == 't' {
-        isize start = col + 1;
-        if (kind == 't' && rep && start < s.n && s.p[start] == ch)
+        isize start = col + utf8_next(&s.p[col], s.n - col);
+        if (kind == 't' && rep && s.from(start).starts_with(ch))
             start += 1;
         isize left = cnt;
         for (isize i = start; i < s.n; i += 1) {
-            if s.p[i] == ch {
+            if s.from(i).starts_with(ch) {
                 left -= 1;
                 if (left == 0)
-                    return if (kind == 't') i - 1 else i;
+                    return if (kind == 't') i - utf8_last(s.p, i) else i;
             }
         }
     } else if kind == 'F' || kind == 'T' {
-        isize start = col - 1;
-        if (kind == 'T' && rep && start >= 0 && s.p[start] == ch)
+        isize start = col - ch.n;
+        if (kind == 'T' && rep && start >= 0 && s.from(start).starts_with(ch))
             start -= 1;
         isize left = cnt;
         for (isize i = start; i >= 0; i -= 1) {
-            if s.p[i] == ch {
+            if s.from(i).starts_with(ch) {
                 left -= 1;
                 if (left == 0)
-                    return if (kind == 'T') i + 1 else i;
+                    return if (kind == 'T') i + utf8_next(&s.p[i], s.n - i) else i;
             }
         }
     }
@@ -721,14 +790,14 @@ fn bool match_bracket(*Vi v, *isize out_r, *isize out_c) {
 fn bool search_forward(*Vi v, Str pat) {
     if (v.lines.len() == 0 || pat.n == 0)
         return false;
-    Regex re(pat, ReMode.Basic);
+    Regex re(pat, ReMode.Basic | ReMode.Utf8);
     if (re.error() >= 0)
         return false;
     isize n = v.lines.len();
     for (isize step = 0; step <= n; step += 1) {
         isize idx = (v.row + step) % n;
         Str s = line_view(v.lines.at(idx));
-        isize from = if (step == 0) v.col + 1 else 0;
+        isize from = if (step == 0) max(v.moved(v.col, 1), v.col + 1) else 0;
         if from <= s.n && re.search(s, from) {
             v.row = idx;
             v.col = re.start(0);
@@ -742,7 +811,7 @@ fn bool search_forward(*Vi v, Str pat) {
 fn bool search_backward(*Vi v, Str pat) {
     if (v.lines.len() == 0 || pat.n == 0)
         return false;
-    Regex re(pat, ReMode.Basic);
+    Regex re(pat, ReMode.Basic | ReMode.Utf8);
     if (re.error() >= 0)
         return false;
     isize n = v.lines.len();
@@ -843,13 +912,13 @@ fn do_put(*Vi v, bool after) {
         v.ensure_line();
         Str y = line_view(v.yank_lines.at(0));
         isize len = v.lines.at(v.row).n;
-        isize at = if (after && len > 0) min(v.col + 1, len) else v.col;
+        isize at = if (after && len > 0) v.moved(v.col, 1) else v.col;
         line_insert_bytes(v.lines.at(v.row), at, y.p, y.n);
         v.col = if (y.n > 0) at + y.n - 1 else at;
     } else {
         v.ensure_line();
         isize len = v.lines.at(v.row).n;
-        isize at = if (after && len > 0) min(v.col + 1, len) else v.col;
+        isize at = if (after && len > 0) v.moved(v.col, 1) else v.col;
         Str cur = line_view(v.lines.at(v.row));
         Line tail = line_make(cur.from(at));
         line_erase(v.lines.at(v.row), at, cur.n - at);
@@ -970,8 +1039,11 @@ fn apply_char_op(*Vi v, u8 op, isize r1, isize c1, isize r2, isize c2, bool incl
         r2 = tr;
         c2 = tc;
     }
-    if (incl && r2 < v.lines.len() && c2 < v.lines.at(r2).n)
-        c2 += 1;
+    Str l1 = line_view(v.lines.at(r1)), l2 = line_view(v.lines.at(r2));
+    c1 = utf8_start(l1.p, l1.n, c1);
+    c2 = utf8_start(l2.p, l2.n, c2);
+    if (incl)
+        c2 += utf8_next(&l2.p[c2], l2.n - c2);
     if r1 == r2 && c1 >= c2 {
         if op == 'c' {
             v.save_undo();
@@ -1030,10 +1102,10 @@ fn bool resolve_op_motion(*Vi v, u8 op, i32 mk, isize n, isize raw_cnt, *isize e
 
     switch mk {
     case 'h':
-        *ec = max(0, sc - n);
+        *ec = v.moved(sc, -n);
         return true;
     case 'l':
-        *ec = min(v.lines.at(sr).n, sc + n);
+        *ec = v.moved(sc, n);
         return true;
     case 'j':
         *er = min(v.lines.len() - 1, sr + n);
@@ -1117,12 +1189,12 @@ fn bool resolve_op_motion(*Vi v, u8 op, i32 mk, isize n, isize raw_cnt, *isize e
         *linewise = true;
         return true;
     case 'f', 'F', 't', 'T':
-        i32 ch = v.read_key();
-        if (ch < 32 || ch >= 127)
+        String ch;
+        if (!v.read_char(v.read_key(), &ch))
             return false;
         v.last_find_kind = mk as u8;
-        v.last_find_ch = ch as u8;
-        isize nc = find_char_on_line(line_view(v.lines.at(sr)), sc, mk as u8, ch as u8, n, false);
+        v.last_find.assign(ch.view());
+        isize nc = find_char_on_line(line_view(v.lines.at(sr)), sc, mk as u8, ch.view(), n, false);
         if (nc < 0)
             return false;
         *ec = nc;
@@ -1130,7 +1202,8 @@ fn bool resolve_op_motion(*Vi v, u8 op, i32 mk, isize n, isize raw_cnt, *isize e
         return true;
     case ';', ',':
         u8 kind = if (mk == ';') v.last_find_kind else rev_find_kind(v.last_find_kind);
-        isize nc = find_char_on_line(line_view(v.lines.at(sr)), sc, kind, v.last_find_ch, n, true);
+        isize nc = find_char_on_line(line_view(v.lines.at(sr)), sc, kind, v.last_find.view(), n,
+            true);
         if (nc < 0)
             return false;
         *ec = nc;
@@ -1158,10 +1231,11 @@ fn bool resolve_op_motion(*Vi v, u8 op, i32 mk, isize n, isize raw_cnt, *isize e
             if (ck == '\r' || ck == '\n')
                 break;
             if ck == 127 || ck == 8 {
-                if (pat.len() > 0)
-                    pat.erase(pat.len() - 1, 1);
-            } else if ck >= 32 && ck < 127 {
-                pat.push(ck as u8);
+                pat.set_len(pat.len() - utf8_last(pat.c(), pat.len()));
+            } else {
+                String ch;
+                if (v.read_char(ck, &ch))
+                    pat.append(&ch);
             }
         }
         bool bwd = mk == '?';
@@ -1288,7 +1362,7 @@ fn bool ex_subst(*Vi v, isize a1, isize a2, Str rest) {
     }
     v.last_sub_rep.assign(rep.view());
 
-    Regex re(pat.view(), ReMode.Basic);
+    Regex re(pat.view(), ReMode.Basic | ReMode.Utf8);
     if (re.error() >= 0)
         return false;
 
@@ -1608,8 +1682,7 @@ fn exec_ex(*Vi v, Str raw) {
 fn handle_insert(*Vi v, i32 k) {
     if k == 27 {
         v.mode = Mode.Normal;
-        if (v.col > 0)
-            v.col -= 1;
+        v.col = v.moved(v.col, -1);
         v.clamp_cursor();
         v.finish_record();
         return;
@@ -1627,13 +1700,13 @@ fn handle_insert(*Vi v, i32 k) {
     }
     if k == 127 || k == 8 {
         if v.mode == Mode.Replace {
-            if (v.col > 0)
-                v.col -= 1;
+            v.col = v.moved(v.col, -1);
             return;
         }
         if v.col > 0 {
-            line_erase(v.lines.at(v.row), v.col - 1, 1);
-            v.col -= 1;
+            isize at = v.moved(v.col, -1);
+            line_erase(v.lines.at(v.row), at, v.col - at);
+            v.col = at;
             v.dirty = true;
         } else if v.row > 0 {
             Str cur = line_view(v.lines.at(v.row));
@@ -1646,16 +1719,17 @@ fn handle_insert(*Vi v, i32 k) {
         }
         return;
     }
-    if (k >= 32 && k < 127) || k == '\t' {
-        u8 ch = k as u8;
-        *Line ln = v.lines.at(v.row);
-        if (v.mode == Mode.Replace && v.col < ln.n)
-            ln.p[v.col] = ch;
-        else
-            line_insert_bytes(ln, v.col, &ch, 1);
-        v.col += 1;
-        v.dirty = true;
-    }
+    String ch;
+    if (k == '\t')
+        ch.push('\t');
+    else if (!v.read_char(k, &ch))
+        return;
+    *Line ln = v.lines.at(v.row);
+    if (v.mode == Mode.Replace)
+        line_erase(ln, v.col, v.moved(v.col, 1) - v.col);
+    line_insert_bytes(ln, v.col, ch.c(), ch.len());
+    v.col += ch.len();
+    v.dirty = true;
 }
 
 fn handle_cmdline(*Vi v, i32 k) {
@@ -1688,13 +1762,14 @@ fn handle_cmdline(*Vi v, i32 k) {
     }
     if k == 127 || k == 8 {
         if (v.cmd_buf.len() > 0)
-            v.cmd_buf.erase(v.cmd_buf.len() - 1, 1);
+            v.cmd_buf.set_len(v.cmd_buf.len() - utf8_last(v.cmd_buf.c(), v.cmd_buf.len()));
         else
             v.mode = Mode.Normal;
         return;
     }
-    if (k >= 32 && k < 127)
-        v.cmd_buf.push(k as u8);
+    String ch;
+    if (v.read_char(k, &ch))
+        v.cmd_buf.append(&ch);
 }
 
 fn handle_normal(*Vi v, i32 k, *isize count) {
@@ -1723,16 +1798,17 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
                 v.row = min(max(0, v.lines.len() - 1), v.row + n);
                 v.clamp_cursor();
             } else if key == KEY_RIGHT {
-                v.col += n;
+                v.col = v.moved(v.col, n);
                 v.clamp_cursor();
             } else if key == KEY_LEFT {
-                v.col = max(0, v.col - n);
+                v.col = v.moved(v.col, -n);
                 v.clamp_cursor();
             } else if key == KEY_HOME {
                 v.col = 0;
             } else if key == KEY_END {
                 if (v.lines.len() > 0)
                     v.col = max(0, v.lines.at(v.row).n - 1);
+                v.clamp_cursor();
             } else if key == KEY_PGUP {
                 isize step = n * max(1, v.rows - 3);
                 page_scroll(v, -step);
@@ -1751,10 +1827,10 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
 
     switch k {
     case 'h':
-        v.col = max(0, v.col - n);
+        v.col = v.moved(v.col, -n);
         v.clamp_cursor();
     case 'l':
-        v.col += n;
+        v.col = v.moved(v.col, n);
         v.clamp_cursor();
     case 'j':
         v.row = min(max(0, v.lines.len() - 1), v.row + n);
@@ -1767,6 +1843,7 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
     case '$':
         if (v.lines.len() > 0)
             v.col = max(0, v.lines.at(v.row).n - 1);
+        v.clamp_cursor();
     case '^':
         if (v.lines.len() > 0)
             v.col = first_non_blank(line_view(v.lines.at(v.row)));
@@ -1779,12 +1856,13 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
     case 'e', 'E':
         for (isize i = 0; i < n; i += 1)
             move_word_end(v, k == 'E');
+        v.clamp_cursor();
     case 'f', 'F', 't', 'T':
-        i32 ch = v.read_key();
-        if ch >= 32 && ch < 127 && v.lines.len() > 0 {
+        String ch;
+        if v.read_char(v.read_key(), &ch) && v.lines.len() > 0 {
             v.last_find_kind = k as u8;
-            v.last_find_ch = ch as u8;
-            isize nc = find_char_on_line(line_view(v.lines.at(v.row)), v.col, k as u8, ch as u8, n,
+            v.last_find.assign(ch.view());
+            isize nc = find_char_on_line(line_view(v.lines.at(v.row)), v.col, k as u8, ch.view(), n,
                 false);
             if (nc >= 0)
                 v.col = nc;
@@ -1792,8 +1870,8 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
     case ';', ',':
         if v.lines.len() > 0 && v.last_find_kind != 0 {
             u8 kind = if (k == ';') v.last_find_kind else rev_find_kind(v.last_find_kind);
-            isize nc = find_char_on_line(line_view(v.lines.at(v.row)), v.col, kind, v.last_find_ch,
-                n, true);
+            isize nc = find_char_on_line(line_view(v.lines.at(v.row)), v.col, kind,
+                v.last_find.view(), n, true);
             if (nc >= 0)
                 v.col = nc;
         }
@@ -1881,7 +1959,7 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
         v.save_undo();
         v.ensure_line();
         if (v.lines.at(v.row).n > 0)
-            v.col = min(v.col + 1, v.lines.at(v.row).n);
+            v.col = v.moved(v.col, 1);
         v.mode = Mode.Insert;
     case 'A':
         v.start_record('A', raw_cnt);
@@ -1921,7 +1999,7 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
             v.start_record('x', raw_cnt);
             v.save_undo();
             Str s = line_view(v.lines.at(v.row));
-            isize del = min(n, s.n - v.col);
+            isize del = v.moved(v.col, n) - v.col;
             clear_lines(&v.yank_lines);
             v.yank_lines.push(line_make(s.slice(v.col, v.col + del)));
             v.yank_is_line = false;
@@ -1934,8 +2012,8 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
             v.start_record('X', raw_cnt);
             v.save_undo();
             Str s = line_view(v.lines.at(v.row));
-            isize del = min(n, v.col);
-            isize st = v.col - del;
+            isize st = v.moved(v.col, -n);
+            isize del = v.col - st;
             clear_lines(&v.yank_lines);
             v.yank_lines.push(line_make(s.slice(st, v.col)));
             v.yank_is_line = false;
@@ -1970,7 +2048,7 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
     case 's':
         v.start_record('s', raw_cnt);
         if v.lines.len() > 0 {
-            isize ec = min(v.lines.at(v.row).n, v.col + n);
+            isize ec = v.moved(v.col, n);
             apply_char_op(v, 'c', v.row, v.col, v.row, ec, false);
         } else {
             v.save_undo();
@@ -1985,7 +2063,7 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
             v.start_record('~', raw_cnt);
             v.save_undo();
             *Line ln = v.lines.at(v.row);
-            isize end = min(ln.n, v.col + n);
+            isize end = v.moved(v.col, n);
             for (isize i = v.col; i < end; i += 1) {
                 u8 c = ln.p[i];
                 if (c >= 'a' && c <= 'z')
@@ -2005,10 +2083,12 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
         do_put(v, false);
     case 'r':
         v.start_record('r', raw_cnt);
-        i32 ch = v.read_key();
-        if ch >= 32 && ch < 127 && v.lines.len() > 0 && v.col < v.lines.at(v.row).n {
+        String ch;
+        if v.read_char(v.read_key(), &ch) && v.lines.len() > 0 && v.col < v.lines.at(v.row).n {
             v.save_undo();
-            v.lines.at(v.row).p[v.col] = ch as u8;
+            *Line ln = v.lines.at(v.row);
+            line_erase(ln, v.col, v.moved(v.col, 1) - v.col);
+            line_insert_bytes(ln, v.col, ch.c(), ch.len());
             v.dirty = true;
         } else {
             v.cancel_record();

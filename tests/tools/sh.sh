@@ -392,4 +392,25 @@ cat "$d/new"
 $PROG -c 'set -C; echo forced >| "$1"; set +C; echo normal > "$2"' sh "$d/new" "$d/file"
 cat "$d/new" "$d/file"
 
+run "characters of UTF-8" '
+v=Grüße
+echo ${#v} ${v#Gr?} ${v%?e} ${v##*[ä-ü]} ${v%%[ä-ü]*}
+case ä in ?) echo one;; *) echo more;; esac
+case 日本 in [日-語]?) echo two;; *) echo no;; esac
+case x5 in [[:alpha:]][[:digit:]]) echo classes;; *) echo no;; esac
+case "a]" in a[]b]) echo bracket;; *) echo no;; esac
+case "[a" in [a) echo open;; *) echo no;; esac
+: > "$1/glob/ä.txt"
+cd "$1/glob"
+echo ?.txt
+' sh "$d"
+
+echo "== editing a line of UTF-8"
+export PROG
+BS=$(printf '\177')
+LEFT=$(printf '\033[D')
+DEL=$(printf '\033[3~')
+printf 'echo Grüx%sße 日本%s語 ab%s%s%sö%s\nexit\n' "$BS" "$BS" "$LEFT" "$LEFT" "$LEFT" "$DEL" > "$d/keys"
+(sleep 1; cat "$d/keys"; sleep 1) | script -qec 'stty -onlcr; PS1="$ " $PROG' /dev/null | tr -d '\r' | grep '^Gr'
+
 rm -rf $d

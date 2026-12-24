@@ -64,3 +64,9 @@ E: fmt: missing: No such file or directory
 -- exit 1
 E: fmt: invalid width: 0
 E: Try 'fmt --help' for more information.
+== -w 11 <utf8
+-- exit 0
+Grüße aus
+Köln äöü
+xyz 日本語
+日本語 ab
