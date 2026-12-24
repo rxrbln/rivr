@@ -3383,9 +3383,11 @@ struct CopyTracker {
     for (u32 a : T.ri.alias[r])
       killOne(a);
   }
-  RIVR_NOINLINE void propUses(MInst& m, const Vec<u32>& defs, bool clobber) const {
+  // whether a use of m reads another register now
+  RIVR_NOINLINE bool propUses(MInst& m, const Vec<u32>& defs, bool clobber) const {
     if (!activeN || clobber || m.op == OP_ASM || m.op == OP_TABLE || (m.flags & MF_DBG))
-      return;
+      return false;
+    bool any = false;
     bool early = T.earlyDef(m) || (m.flags & MF_SIDE);
     for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++) {
       u32 u = m.r[k];
@@ -3407,9 +3409,12 @@ struct CopyTracker {
           ok = false;
           break;
         }
-      if (ok)
+      if (ok) {
         m.r[k] = src;
+        any = true;
+      }
     }
+    return any;
   }
 };
 
@@ -3511,6 +3516,7 @@ static RIVR_NOINLINE void redundantCopies(MFunc& f, Target& T) {
     } else {
       ct.reset();
     }
+    bool freed = false;  // a copy may have no reader left
     u32 w = 0, ni = mb.insts.n;
     for (u32 idx = 0; idx < ni; idx++) {
       MInst m = mb.insts[idx];
@@ -3537,7 +3543,7 @@ static RIVR_NOINLINE void redundantCopies(MFunc& f, Target& T) {
         instOperands(T, f, m, uses, defs, clobber);
         // a tail call's target stays in the register the epilogue leaves alone
         if (m.op != T.ri.tailCall)
-          ct.propUses(m, defs, clobber);
+          freed |= ct.propUses(m, defs, clobber);
         if (clobber)
           ct.clobberCallCopy(f.callPreserved);
         for (u32 d : defs)
@@ -3549,7 +3555,8 @@ static RIVR_NOINLINE void redundantCopies(MFunc& f, Target& T) {
     mb.insts.n = w;
     if (sideJump(T, mb.insts) == mb.insts.n)
       saveExit(bi);
-    sweepDead(f, T, ct, uses, defs, mb.insts);
+    if (freed)
+      sweepDead(f, T, ct, uses, defs, mb.insts);
   }
 }
 
