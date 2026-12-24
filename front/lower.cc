@@ -16,7 +16,8 @@
 
 static constexpr u32 MAX_CLASSIFIED = 64;
 // scalar fields of an aggregate at their offsets, overlapping in unions;
-// depth 1 are its own fields, in marks those within arrays (1) and unions (2)
+// depth 1 are its own fields, in marks those within arrays (1), unions (2) and a
+// _Complex member (4)
 static void abiLeaves(Type* t, u8 cc, u32 base, AbiArg& a, u32 depth = 0, u8 in = 0) {
   Vec<AbiLeaf>& out = a.leaves;
   bool own = depth == 1;
@@ -26,7 +27,7 @@ static void abiLeaves(Type* t, u8 cc, u32 base, AbiArg& a, u32 depth = 0, u8 in 
     for (Field& fl : t->sd->fields) {
       if (base + fl.off >= MAX_CLASSIFIED && !a.multi)
         break;
-      abiLeaves(fl.ty, cc, base + (u32)fl.off, a, depth + 1, in | (t->sd->isUnion ? 2 : 0));
+      abiLeaves(fl.ty, cc, base + (u32)fl.off, a, depth + 1, in | (t->sd->isUnion ? 2 : 0) | (t->sd->complex && depth ? 4 : 0));
       if (fl.begins != 1)
         out.back().begins = fl.begins;
     }
@@ -62,7 +63,7 @@ void abiAggregate(Type* t, u8 cc, AbiArg& a) {
   a.complex = t->sd->complex;
   a.nonTrivial = t->sd->nonTrivial;
   if (a.size <= MAX_CLASSIFIED || a.multi || cc == CC_N64)
-    abiLeaves(t, cc, 0, a);
+    abiLeaves(t->sd->variadic ? t->sd->fields[0].ty : t, cc, 0, a);
 }
 
 namespace {

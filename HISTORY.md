@@ -2174,6 +2174,9 @@ Working end to end on all targets:
     are mangled as g++'s; so are packs of the enclosing class.
   - `is_assignable` and assignments know the implicit copy assignment
     beside a class's other `operator=`.
+- Alpha (2026-12-25): a structure of one `_Complex float` in `...` passes by
+  reference, as GCC does for one `float`; a union of either by value
+  (compared with GCC 16.2's `cc1` for nine shapes; `tests/obj/cabi.c`).
 - Profiles that cost speed (2026-12-24): bzip2 for i386 executed 4.5% more
   instructions with `-fprofile-use` than without. Causes and changes:
   - A block that never ran has weight 0, which `blockFreqs` read as "no

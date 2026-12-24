@@ -389,7 +389,7 @@ struct Abi {
       scalar(a.ty, p);
       return;
     }
-    if ((a.extended || (M.cc == CC_ALPHA && (!a.unions || a.dots) && (a.leaves.n == 1 || a.complex) && a.leaves[0].size == 16)) && extended(a, p))
+    if ((a.extended || (M.cc == CC_ALPHA && !a.unions && (a.leaves.n == 1 || a.complex) && a.leaves[0].size == 16)) && extended(a, p))
       return;
     switch (M.cc) {
     // 1, 2, 4 or 8 bytes in an integer register, others as a pointer to a copy
@@ -568,8 +568,8 @@ struct Abi {
     }
     case CC_ALPHA: {
       u32 s;
-      // GCC: a structure of one float in '...' by reference
-      if (a.dots && a.size == 4 && homogeneous(a, 1, s)) {
+      // GCC: a structure of one float or _Complex float in '...' by reference
+      if (a.dots && !a.complex && !a.unions && homogeneous(a, 2, s) && s == 4 && a.size == (a.leaves[0].in & 4 ? 8 : 4)) {
         indirect(p);
         return;
       }
@@ -813,7 +813,7 @@ struct Abi {
   // any other data, or past those slots, in the integer slots; slot s0 on
   // (results from 0, none on the stack); integer words first, the float
   // fields stored over them
-  static bool sparcFloat(const AbiLeaf& l) { return l.kind == AK_FLOAT && l.size >= 4 && !l.in && !(l.off % l.size); }
+  static bool sparcFloat(const AbiLeaf& l) { return l.kind == AK_FLOAT && l.size >= 4 && !(l.in & 3) && !(l.off % l.size); }
   RIVR_NOINLINE void sparc64Agg(const AbiArg& a, AbiPart& p, u32 s0, u32 fpSlots, bool arg) {
     u32 n = words(a.size);
     for (u32 k = 0; k < n; k++) {

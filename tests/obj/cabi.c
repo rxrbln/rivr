@@ -39,6 +39,20 @@ F(long vaStruct(int n, ...),
   long r = n + (long)x.d * 10 + x.l * 100 + y.a[3] * 1000 + va_arg(ap, int) * 10000; va_end(ap); return r;)
 #endif
 
+// Alpha: a structure of one float or _Complex float in '...' by reference, unions by value
+// (clang's own SPARC V9 callers and callees disagree)
+#if defined(VASTRUCT) && !defined(__sparc__)
+#define VAFLOATS
+struct Cf { _Complex float z; };
+struct Fl { float f; };
+union Uf { _Complex float z; };
+struct Ff { float a, b; };
+F(int vaFloats(int n, ...),
+  va_list ap; va_start(ap, n); struct Cf a = va_arg(ap, struct Cf); union Uf b = va_arg(ap, union Uf); n += va_arg(ap, int) * 10;
+  struct Fl c = va_arg(ap, struct Fl); struct Ff d = va_arg(ap, struct Ff); struct Cf e = va_arg(ap, struct Cf); va_end(ap);
+  return n + (int)(__imag__ a.z * 100 + __real__ b.z * 1000 + c.f * 10000 + d.b * 100000 + __imag__ e.z * 1000000);)
+#endif
+
 // x86-64: an eightbyte of padding takes no register, unaligned fields are in memory
 struct __attribute__((aligned(16))) Pad { _Bool m; };
 F(int padArg(int x, struct Pad s, int y, int z), return x + s.m * 10 + y * 100 + z * 1000;)
@@ -377,6 +391,12 @@ int check(void) {
   if (regWide((short)k, 2, (3ll * k) << 32, 4) != 4321) return 26;
   if (regEnd(1, 2 * k, 3, 4) != 4321) return 27;
   if (regOne(&k, 2) != 21) return 28;
+#endif
+#ifdef VAFLOATS
+  struct Cf cf; __real__ cf.z = 2; __imag__ cf.z = 3 * (float)k;
+  union Uf uf; __real__ uf.z = 4 * (float)k; __imag__ uf.z = 9;
+  struct Fl fl = { 5 }; struct Ff ff = { 8, 6 };
+  if (vaFloats(1, cf, uf, 2 * k, fl, ff, cf) != 3654321) return 34;
 #endif
   return 0;
 }
