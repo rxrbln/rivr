@@ -1,0 +1,44 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// compares of word pairs without a carry: three compares, an Or and a last
+// compare in place of the equality of the high words and its And
+// ir-target: rv32
+// ir-only: less below
+// asm-not: xor
+// asm-not: and
+// asm-not: seqz
+i64 vn;
+
+fn i64 r(i64 n) {
+    vn = n;
+    vn
+}
+
+pub fn bool less(i64 a, i64 b) {
+    a < b
+}
+
+pub fn bool below(u64 a, u64 b) {
+    a < b
+}
+
+pub fn bool most(i64 a, i64 b) {
+    a <= b
+}
+
+fn isize main() {
+    [6]i64 v = [-0x100000001, -1, 0, 1, 0xffffffff, 0x100000000];
+    for (isize i = 0; i < 6; i += 1) {
+        for (isize j = 0; j < 6; j += 1) {
+            i64 a = r(v[i]), b = r(v[j]);
+            if (less(a, b) != (i < j) || most(a, b) != (i <= j))
+                return 1;
+            // the negative ones are the largest unsigned
+            isize k = if (i < 2) i + 6 else i, l = if (j < 2) j + 6 else j;
+            if (below(a as u64, b as u64) != (k < l))
+                return 2;
+        }
+    }
+    0
+}

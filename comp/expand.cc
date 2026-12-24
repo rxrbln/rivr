@@ -2401,7 +2401,7 @@ void formCarries(IRModule& m, IRFunc* f) {
 // A compare of two word pairs as legalization builds it, hi < || (hi == &&
 // lo < or <=), in the shapes simplification leaves of it
 struct WideCmp {
-  Inst *al, *bl, *ah, *bh, *ne, *low;
+  Inst *al, *bl, *ah, *bh, *ne, *low, *hi;  // hi: the high words' <, null for an And alone
   bool sign, le;
 };
 static bool wordCmp(Inst* c, Op op) { return c->op == op && !c->imm && c->ty == IT_W && c->args[0]->ty == IT_W; }
@@ -2423,7 +2423,7 @@ static bool lowCmp(Inst* l, WideCmp& w) {
 static bool wideCmp(Inst* o, WideCmp& w) {
   if (o->ty != IT_W || (o->op != Op::Or && o->op != Op::And))
     return false;
-  w.ne = nullptr;
+  w.ne = w.hi = nullptr;
   for (u32 k = 0; k < 2; k++) {
     Inst *h = o->args[k], *x = o->args[1 - k];
     if (o->op == Op::And) {
@@ -2447,6 +2447,7 @@ static bool wideCmp(Inst* o, WideCmp& w) {
       if (wordCmp(e, Op::Eq) && ((sameWord(e->args[0], w.ah) && sameWord(e->args[1], w.bh)) || (sameWord(e->args[0], w.bh) && sameWord(e->args[1], w.ah))) &&
           lowCmp(x->args[1 - j], w)) {
         w.ne = ne ? h : nullptr;
+        w.hi = h;
         return true;
       }
     }
@@ -2464,7 +2465,8 @@ static bool wideCmp(Inst* o, WideCmp& w) {
 // The compares of word pairs as LtC (FT_CARRY), whatever else uses their
 // parts: a <= b is !(b < a), and a constant low word becomes the
 // subtrahend, a <= k as a < k + 1, k < b as !(b < k + 1). On every target
-// unsigned a < 1 is (al | ah) == 0, and without the chain 0 <u ah absorbs
+// unsigned a < 1 is (al | ah) == 0, and without the chain 0 <u ah absorbs;
+// other compares then take three compares, an Or and a last compare
 void formWideCompares(IRModule& m, IRFunc* f) {
   u32 W = m.wordBits;
   bool any = false;
@@ -2487,9 +2489,20 @@ void formWideCompares(IRModule& m, IRFunc* f) {
         Inst* x = f->emitAt(bb, j++, Op::Or, IT_W, o->loc, xl, xh);
         r = f->emitAt(bb, j++, swap ? Op::Ne : Op::Eq, IT_W, o->loc, x, yh);
       } else if (!(m.features & FT_CARRY) || (w.sign && !(m.features & FT_CARRY_SIGN))) {
-        if (!w.ne)
+        auto word = [](Inst* x) { return x->op != Op::Const || isZero(x); };
+        if (w.ne) {
+          r = f->emitAt(bb, j++, Op::Or, IT_W, o->loc, w.ne, w.low);
+        } else if (o->op == Op::And) {
+          r = f->emitAt(bb, j++, Op::LtU, IT_W, o->loc, w.ah, w.low);
+        } else if ((m.features & FT_CARRY) || !w.hi || !word(w.ah) || !word(w.bh)) {
           continue;
-        r = f->emitAt(bb, j++, Op::Or, IT_W, o->loc, w.ne, w.low);
+        } else {
+          // a < b is !(bh < ah) && (ah < bh || al < bl), of bits gt <u x; a <= b is !(b < a)
+          Inst* gt = f->emitAt(bb, j++, w.hi->op, IT_W, o->loc, w.bh, w.ah);
+          Inst* low = w.le ? f->emitAt(bb, j++, Op::LtU, IT_W, o->loc, w.bl, w.al) : w.low;
+          Inst* x = f->emitAt(bb, j++, Op::Or, IT_W, o->loc, w.le ? gt : w.hi, low);
+          r = f->emitAt(bb, j++, w.le ? Op::LeU : Op::LtU, IT_W, o->loc, w.le ? x : gt, w.le ? w.hi : x);
+        }
       } else {
         if (inc) {
           k = f->newConst(canonW((i64)((u64)k->imm + 1), W), IT_W, bb, o->loc);
