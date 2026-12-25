@@ -1550,13 +1550,20 @@ void SH4::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put(0x64F2);  // mov.l @r15, r4
     put(0x65F3);  // mov r15, r5
   }
-  put(0xD002);                               // mov.l @(12,pc), r0
-  put(0x400B);                               // jsr @r0
+  if (pic) {
+    put(0xD103);  // mov.l @(16,pc), r1
+    put(0xC703);  // mova @(16,pc), r0
+    put(0x310C);  // add r0, r1
+    put(0x410B);  // jsr @r1
+  } else {
+    put(0xD002);  // mov.l @(12,pc), r0
+    put(0x400B);  // jsr @r0
+  }
   put(args ? 0x7504 : 0x0009);               // add #4, r5 / nop
   put(mainTy == IT_VOID ? 0xE400 : 0x6403);  // mov #0, r4 / mov r0, r4
   put(0xE301);                               // mov #1, r3
   put(0xC31F);                               // trapa #0x1f
-  o.relocs.push(Reloc{o.text.n, REL_DIR32, RS_FUNC, mainIdx, 0});
+  o.relocs.push(Reloc{o.text.n, pic ? REL_REL32 : REL_DIR32, RS_FUNC, mainIdx, 0});
   putN(o.text, 0, 4, false);
 }
 

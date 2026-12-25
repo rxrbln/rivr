@@ -1785,16 +1785,16 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
   };
   u32 nexport = 0;
   if (lib)
-    for (u32 gi = 0; gi < M.globals.n; gi++) {
+    for (u32 gi = 0; gi < M.globals.n; gi++)
       if ((M.globals[gi].exported && (!M.globals[gi].weak || M.globals[gi].keep)) || M.globals[gi].section)
         use(gi);
-      if (M.globals[gi].exported && !M.globals[gi].tls)
-        nexport++;
-    }
   // the MIPS GOT: its reserved words and the words of all exported data after them
-  if (o.got >= 0)
+  if (o.got >= 0) {
+    for (const Global& g : M.globals)
+      nexport += g.exported && !g.tls;
     for (u32 gi = (u32)o.got; gi <= (u32)o.got + nexport; gi++)
       use(gi);
+  }
   for (i32 g : {o.initArray, o.finiArray})
     if (g >= 0)
       use((u32)g);
@@ -2505,7 +2505,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   for (IRFunc* f : M.funcs)
     f->imported = !f->blocks.n && f->text < 0;
   if ((opt.shared || opt.dynamic) && !T.pe)
-    o.got = indirectExported(M, opt.shared, opt.shared && T.mipsDynamic, false);
+    o.got = indirectExported(M, opt.shared, T.pic && T.mipsDynamic, false);
   else if (opt.object && !T.gotFuncs)
     indirectExported(M, false, false, true);
   verifyIR(M, opt, "lower");

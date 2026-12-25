@@ -978,7 +978,16 @@ part_shared() {
 	scc=$(shared_cc $TARGET) root=$(shared_root $TARGET) srun=
 	[ -n "$root" ] && srun="$RUN -L $root"
 	case $RUN in tests/*|-|batch) scc= ;; esac
-	if [ -n "$scc" ] && command -v ${scc%% *} > /dev/null && { [ -z "$root" ] || [ -d "$root" ]; }; then
+	[ -z "$root" ] || [ -d "$root" ] || scc=
+	command -v ${scc%% *} > /dev/null || scc=
+	# a position-independent executable, run by the system's loader where there is one
+	pie="$RIVR --target $TARGET $OPT -pie lib/sys/$TARGET.rv lib/std.rv tests/hello.rv -o $OUT/hello-pie"
+	[ $TARGET != i860 ] || pie="$pie --dynamic-linker /lib/ld.so"  # no path of its own
+	if $pie 2> $OUT/pie.err && $re -W -h -d $OUT/hello-pie 2>&1 | grep -q "DYN (" \
+		&& { [ -z "$scc" ] || { $srun $OUT/hello-pie > $OUT/pie.out 2>> $OUT/pie.err && cmp -s $OUT/pie.out tests/hello.expect; }; }; then pass=$((pass+1)); else
+		echo "FAIL $LANE $OPT -pie"; head -5 $OUT/pie.err | sed 's/^/  /'; fail=$((fail+1))
+	fi
+	if [ -n "$scc" ]; then
 		if [ "$TARGET" = x86-64 ]; then
 			if $RIVR --target "$TARGET" "$OPT" --pic -c tests/shared/interpose.c -o "$OUT/interpose.o" &&
 				$scc -shared -o "$OUT/libinterpose.so" "$OUT/interpose.o" &&

@@ -5329,12 +5329,15 @@ void IA64::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     bundle(o.text, 0x01, allocOp(R2, 2, 0), adds(33, 16, SP), adds(SP, -16, SP));
   else
     bundle(o.text, 0x01, allocOp(R2, 1, 0), adds(SP, -16, SP), NOP[U_I]);
-  // gp for gp-relative globals and pic: movl gp = __gp (in images the start of the data)
+  // gp for gp-relative globals and pic: movl gp = __gp (in images the start of the data);
+  // pic: movl gp = here - __gp; here: mov r15 = ip;; sub gp = r15, gp
   {
     u64 x, l;
     movl(x, l, GP, 0);
-    o.relocs.push(Reloc{o.text.n, REL_IMM64, RS_LAYOUT, LS_GP, 0});
+    o.relocs.push(pic ? Reloc{o.text.n, REL_GPREL64, RS_TEXT, o.text.n + 16, 0} : Reloc{o.text.n, REL_IMM64, RS_LAYOUT, LS_GP, 0});
     bundle(o.text, 0x05, NOP[U_M], l, x);
+    if (pic)
+      bundle(o.text, 0x03, NOP[U_M], opc(0) | fld(0x30, 27, 6) | fld(R15, 6, 7), aRRR(1, 1, GP, R15, GP));
   }
   o.relocs.push(Reloc{o.text.n, REL_PCREL21B | 2 << 4, RS_FUNC, mainIdx, 0});
   bundle(o.text, 0x11, args ? inc9(opc(5) | fld(3, 30, 6) | fld(32, 6, 7) | fld(33, 20, 7), 8, false) : NOP[U_M], NOP[U_I], brCall(0));
