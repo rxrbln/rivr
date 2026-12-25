@@ -781,7 +781,7 @@ struct Sel : ISel {
     // the small code model's largest offset from a symbol (AMD64 psABI, 3.5.1)
     const i64 maxDisp = 1 << 24;
     if (pcb || !r.base || r.base->op != ::Op::Global || M.globals[(u32)r.base->imm].tls || globalViaGot((u32)r.base->imm) ||
-        (r.index && !m32 && (!T->fixedLow || r.disp >= maxDisp)))
+        (!m32 && ((r.index && !T->fixedLow) || r.disp >= maxDisp || r.disp <= -maxDisp)))
       return false;
     m.flags = MF_DATA;
     m.sym = (u32)r.base->imm;

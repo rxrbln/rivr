@@ -3376,7 +3376,7 @@ void X86::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     return;
   }
   if (r.kind == REL_ABS32) {
-    if ((S >> 31) && !m32)
+    if (!fits32((i64)S) && !m32)
       fatal("relocation out of range");
     setN(&o.text[r.off], S, 4, bigEndian);
     return;

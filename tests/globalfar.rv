@@ -1,0 +1,62 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// Addresses far outside of a global: computed as any sum, not folded into a
+// relocation that cannot hold them.
+// flags: -w
+// modes: base pic obj jit
+[64]u8 table;
+[64]i64 wide;
+
+// the range of i makes the index a constant, in code that never runs
+fn u8 above(isize n) {
+    u8 r;
+    isize i = n & 63;
+    while i > 0 {
+        i -= 1;
+        if (i as i32 == 2147483647)
+            r = table[i];
+        else
+            r += table[i];
+    }
+    r
+}
+
+fn u8 below(isize i) {
+    if (i == -2147483600)
+        return table[i];
+    return table[i & 63];
+}
+
+fn i64 indexed(isize i, bool far) {
+    if (far)
+        return wide[i - 200000000];
+    return wide[i];
+}
+
+fn i64 indexedBelow(isize i, bool far) {
+    if (far)
+        return wide[i - 1000000];
+    return wide[i + 1];
+}
+
+fn *u8 high() {
+    isize d = 2147483647;
+    &table[d]
+}
+
+fn *u8 low() {
+    isize d = -2147483647;
+    &table[d]
+}
+
+fn main() {
+    for (isize i = 0; i < 64; i += 1) {
+        table[i] = i as u8;
+        wide[i] = i as i64 * 3;
+    }
+    printf("%d %d\n", above(5), below(9));
+    printf("%d %d\n", indexed(7, false), indexedBelow(7, false));
+    printf("%d %d\n", indexed(200000007, true), indexedBelow(1000009, true));
+    isize up = high() as isize - &table[0] as isize, down = low() as isize - &table[0] as isize;
+    printf("%d %d\n", (up == 2147483647) as i32, (down == -2147483647) as i32);
+}
