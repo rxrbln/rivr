@@ -6,8 +6,51 @@
 #include "codegen/cfg.h"
 #include "codegen/target.h"
 
-Emitter::Emitter(MFunc& fn, Obj& ob, bool bigEndian) : f(fn), o(ob), be(bigEndian) {}
-Emitter::~Emitter() = default;
+namespace {
+struct EmitterScratch {
+  Vec<MInst*> list;
+  Vec<u32> off, size, boff, pad;
+  Vec<u8> reaches;
+  Vec<Pair<u32, u32>> fixed;
+};
+EmitterScratch emitScratch;
+}  // namespace
+
+Emitter::Emitter(MFunc& fn, Obj& ob, bool bigEndian) : f(fn), o(ob), be(bigEndian) {
+  list = std::move(emitScratch.list);
+  off = std::move(emitScratch.off);
+  size = std::move(emitScratch.size);
+  boff = std::move(emitScratch.boff);
+  pad = std::move(emitScratch.pad);
+  reaches = std::move(emitScratch.reaches);
+  fixed = std::move(emitScratch.fixed);
+  list.clear();
+  off.clear();
+  size.clear();
+  boff.clear();
+  pad.clear();
+  reaches.clear();
+  fixed.clear();
+}
+Emitter::~Emitter() {
+  if (f.level || list.cap > 4096) {
+    list.reset();
+    off.reset();
+    size.reset();
+    boff.reset();
+    pad.reset();
+    reaches.reset();
+    fixed.reset();
+    return;
+  }
+  emitScratch.list = std::move(list);
+  emitScratch.off = std::move(off);
+  emitScratch.size = std::move(size);
+  emitScratch.boff = std::move(boff);
+  emitScratch.pad = std::move(pad);
+  emitScratch.reaches = std::move(reaches);
+  emitScratch.fixed = std::move(fixed);
+}
 
 bool Target::enableExtTable(ExtQuery q, const ExtEntry* tbl, u32 n, bool allowAll) {
   bool all = allowAll && q.match("all"), hit = false;
@@ -760,20 +803,21 @@ void Emitter::run() {
   u32 nb = f.blocks.n;
   boff.resize(nb + 1);
   pad.assign(nb, 0);
-  Vec<u8> head;
+  static Vec<u8> head;
   head.assign(nb, 0);
-  // -Os: no padding, functions at the instruction alignment
-  u32 la = f.size ? 0 : f.loopAlign ? f.loopAlign
-                                    : loopAlign(),
-      ll = f.size ? 0 : loopLine(), lops = f.size ? 0 : loopLineOps(),
-      fw = f.size ? 0 : f.fetch, fb = f.fetchBlock;
+  // -Os / -O0: no loop alignment padding, functions at the instruction alignment
+  const bool noLoopPad = f.size || !f.level;
+  u32 la = noLoopPad ? 0 : f.loopAlign ? f.loopAlign
+                                       : loopAlign(),
+      ll = noLoopPad ? 0 : loopLine(), lops = noLoopPad ? 0 : loopLineOps(),
+      fw = noLoopPad ? 0 : f.fetch, fb = f.fetchBlock;
   u32 lp = f.loopAlign ? f.loopPad : loopPad();
   if (ll > o.textAlign)
     o.textAlign = ll;
   // loop heads: the first block with code of a natural loop, where its
   // iterations restart; not a cold block laid out later jumping back. A
   // loop's last block: the latest of its blocks branching back to its head
-  Vec<u32> last, back;
+  static Vec<u32> last, back;
   last.assign(nb, 0);
   back.resize(nb);
   if (la || ll || fw) {
@@ -797,7 +841,7 @@ void Emitter::run() {
   }
   // innermost loops (no other head within) of at most a line that would
   // cross one start at the next (the loop's size from the previous layout)
-  Vec<u8> inner;
+  static Vec<u8> inner;
   inner.assign(nb, 0);
   if (ll || fw)
     for (u32 h = 1; h < nb; h++) {
@@ -810,7 +854,7 @@ void Emitter::run() {
           inner[h] = 0;
     }
   // loops with others within
-  Vec<u8> outer;
+  static Vec<u8> outer;
   outer.assign(nb, 0);
   for (u32 h = nb, next = nb; h-- > 0;)
     if (head[h]) {
@@ -824,9 +868,9 @@ void Emitter::run() {
   // the function (nb), one loop per place; an innermost loop without one pads
   // before its head (970FX User's Manual 6.2: branch targets at fetch block
   // boundaries)
-  Vec<u32> host, carry;
+  static Vec<u32> host, carry;
   u32 ja = f.size || f.level < 2 ? 0 : jumpAlign();
-  Vec<u8> apart;  // no code falls into it
+  static Vec<u8> apart;  // no code falls into it
   apart.assign(nb, 0);
   host.assign(nb, ~0u);
   carry.assign(nb + 1, 0);
@@ -879,7 +923,7 @@ void Emitter::run() {
   // span: an innermost loop's bytes; with a fetch model those fetched per
   // iteration, from the back edge's destination (from bytes past the head)
   // through its delay slot
-  Vec<u32> span, from, icnt, bstart;
+  static Vec<u32> span, from, icnt, bstart;
   span.assign(nb, 0);
   from.assign(nb, 0);
   icnt.assign(nb, 0);
@@ -916,8 +960,10 @@ void Emitter::run() {
   off.resize(list.n);
   size.resize(list.n);
   reaches.resize(list.n);
-  Vec<u8> tmp;
-  Vec<Reloc> dummy;
+  static Vec<u8> tmp;
+  static Vec<Reloc> dummy;
+  tmp.clear();
+  dummy.clear();
   buf = &tmp;
   rel = &dummy;
   // blocks that align: loop heads where they stand, others' hosts

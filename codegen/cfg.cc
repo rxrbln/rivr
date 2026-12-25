@@ -573,7 +573,9 @@ static void solveVregs(const MFunc& f, Target& T, LiveSets& L) {
   defAt.assign(nv, 0);
   genPairs.clear();
   defPairs.clear();
-  Vec<u32> uses, defs;
+  static Vec<u32> uses, defs;
+  uses.clear();
+  defs.clear();
   for (u32 b = 0; b < nb; b++)
     for (const MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG)
@@ -602,7 +604,11 @@ static void solveVregs(const MFunc& f, Target& T, LiveSets& L) {
   outMark.assign(nb, 0);
   defMark.assign(nb, 0);
   // by vreg the blocks it is live into and out of
-  Vec<u32> ins, outs, insOff, outsOff;
+  static Vec<u32> ins, outs, insOff, outsOff;
+  ins.clear();
+  outs.clear();
+  insOff.clear();
+  outsOff.clear();
   for (u32 x = 0; x < nv; x++) {
     insOff.push(ins.n);
     outsOff.push(outs.n);
@@ -632,10 +638,12 @@ static void solveVregs(const MFunc& f, Target& T, LiveSets& L) {
   }
   transpose(nb, insOff, ins, L.inOff, L.in);
   transpose(nb, outsOff, outs, L.outOff, L.out);
-  for (Vec<u32>* v : {&genAt, &defAt, &genOff, &genBlk, &defOff, &defBlk, &inMark, &outMark, &defMark, &work})
-    trimVec(*v);
-  trimVec(genPairs);
-  trimVec(defPairs);
+  if (f.level || nb > 512 || nv > 2048) {
+    for (Vec<u32>* v : {&genAt, &defAt, &genOff, &genBlk, &defOff, &defBlk, &inMark, &outMark, &defMark, &work, &uses, &defs, &ins, &outs, &insOff, &outsOff})
+      trimVec(*v);
+    trimVec(genPairs);
+    trimVec(defPairs);
+  }
 }
 
 const LiveSets& vregLiveness(const MFunc& f, Target& T) {
@@ -1474,7 +1482,9 @@ void Target::computeFrameNeedRegs(MFunc& f, u32 sp, const Vec<u32>& saved, const
 }
 
 void Target::markCalleeSavedDefs(MFunc& f, u32 watchReg, bool* watchSeen) {
-  Vec<u32> uses, defs;
+  static Vec<u32> uses, defs;
+  uses.clear();
+  defs.clear();
   bool clob;
   auto mark = [&](u32 r) {
     if (ri.calleeSaved.has(r))

@@ -1032,7 +1032,53 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
           vectors += isVecTy(i->ty);
         }
   splitCriticalEdges(M, f);
-  MFunc mf;
+  static MFunc mf;
+  static Vec<MBlock> blockPool;
+  for (u32 k = 0; k < mf.blocks.n; k++) {
+    if (blockPool.n < 256) {
+      MBlock b = std::move(mf.blocks[k]);
+      if (b.insts.cap > 4096)
+        b.insts.reset();
+      else
+        b.insts.clear();
+      if (b.succs.cap > 256)
+        b.succs.reset();
+      else
+        b.succs.clear();
+      b.weight.clear();
+      b.rem = b.isEhPad = false;
+      b.ehPad = -1;
+      b.ehAction = b.savedIn = b.savedOut = 0;
+      blockPool.push(std::move(b));
+    }
+  }
+  mf.blocks.clear();
+  for (u32 k = 0; k < f->blocks.n && blockPool.n; k++) {
+    mf.blocks.push(std::move(blockPool.back()));
+    blockPool.pop();
+  }
+  mf.name = 0;
+  mf.line = mf.file = mf.index = mf.nparams = 0;
+  mf.nvregs = VREG0;
+  mf.vclass.clear();
+  mf.vsub.clear();
+  mf.slots.clear();
+  mf.outArgs = mf.argHome = 0;
+  mf.hasCalls = mf.hasAlloca = mf.hasEh = mf.returnsTwice = mf.scalableSlots = false;
+  mf.window = RegSet{};
+  mf.loopAlign = mf.loopPad = mf.fetch = mf.fetchBlock = 0;
+  mf.callWord = false;
+  mf.usedRegs = RegSet{};
+  mf.callPreserved = RegSet{};
+  for (u32 c = 0; c < RC_COUNT; c++)
+    mf.order[c].clear();
+  mf.frameSize = mf.cfaFromSP = 0;
+  mf.frameAt.clear();
+  mf.cfiBody.clear();
+  mf.cfiEntry.clear();
+  mf.savedSets.clear();
+  mf.savedCfi.clear();
+  mf.an.valid = 0;
   mf.asms = &M.asms;
   mf.size = opt.optSize;
   mf.level = (u8)opt.optLevel;
