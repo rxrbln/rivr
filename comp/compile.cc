@@ -273,15 +273,16 @@ RIVR_NOINLINE static void checkDefined(MFunc& mf, Target& T, IRFunc* f) {
     for (MInst& m : b.insts) {
       if (m.flags & MF_DBG)
         continue;
-      uses.clear();
-      defs.clear();
-      instOperands(T, mf, m, uses, defs, clobber);
-      for (u32 r : defs)
+      InstOpsView ov = instOperandsView(T, mf, m, uses, defs);
+      for (u32 j = 0; j < ov.dn; j++) {
+        u32 r = ov.dp[j];
         if (isVreg(r) && r - VREG0 < nv) {
           u32 x = r - VREG0;
           st[x] |= (st[x] & 1 ? 4 : 0) | (!(st[x] & 1) && readIn[x] == bi ? 8 : 0) | 1;
         }
-      for (u32 r : uses)
+      }
+      for (u32 j = 0; j < ov.un; j++) {
+        u32 r = ov.up[j];
         if (isVreg(r) && r - VREG0 < nv) {
           u32 x = r - VREG0;
           if (!(st[x] & 3)) {
@@ -290,6 +291,7 @@ RIVR_NOINLINE static void checkDefined(MFunc& mf, Target& T, IRFunc* f) {
           }
           readIn[x] = bi;
         }
+      }
     }
   }
   for (u32 x = 0; x < nv; x++)
@@ -1117,7 +1119,8 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
     hoistInvariants(mf, T);
   if (opt.dumpMir)
     printMFunc(T, M, mf, stdout);
-  checkDefined(mf, T, f);
+  if (opt.optLevel || opt.verifyMir)
+    checkDefined(mf, T, f);
   if (mf.hasCalls && known.n)
     mf.callPreserved = preservedRegs(T, mf, known, true);
   SpillStats spill;
