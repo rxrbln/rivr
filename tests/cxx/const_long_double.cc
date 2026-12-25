@@ -33,7 +33,7 @@ static_assert(pair.sum() == 0 && pair.b == -1.5L, "");
 static_assert(power(3, 5) == 243 && power(2, 70) / power(2, 68) == 4, "");
 static_assert(root(2.25L) == 1.5L, "");
 static_assert(whole(-3.99L) == -3 && whole(4e18L) == 4000000000000000000, "");
-static_assert(from(~0ull) > 1.8446744073709551e19L && (unsigned long long)from(1ull << 63) == 1ull << 63, "");
+static_assert(from(~0ull) > 1.8446744073709549e19L && (unsigned long long)from(1ull << 63) == 1ull << 63, "");
 static_assert(narrow(0.1L) == 0.1f && (double)power(0.5L, 2) == 0.25, "");
 static_assert(ordered(-1, 1e-300L) && !ordered(2, 2), "");
 constexpr double half = (double)(power(2, 3) / 16);

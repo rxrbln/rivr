@@ -119,7 +119,7 @@ int run() {
   int s = 0;
   for (int i = 0; i < 3; i++)
     s += vr;
-  show(s, cvr, f(cr), g(vr), (int)sizeof(wa), ex[2], (int)lt, (int)dt, ch<3>::size + ch<3>::one + ch<3>().q());
+  show(s, cvr, f(cr), g(vr), (int)(sizeof(wa) / sizeof(wchar_t)), ex[2], (int)lt, (int)dt, ch<3>::size + ch<3>::one + ch<3>().q());
   return 0;
 }
 
