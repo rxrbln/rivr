@@ -796,12 +796,22 @@ fn bool raw_send_entry(*u8 path, *u8 buf, isize depth) {
         raw_send_err(1, "scp: stat failed");
         return false;
     }
+    if !st.is_dir() && !st.is_reg() || st.is_dir() && !o.recursive {
+        raw_send_err(1, "scp: not a regular file");
+        return false;
+    }
+    if o.preserve {
+        String times;
+        times.push('T');
+        times.append_u64(max(st.mtime_sec, 0) as u64);
+        times.append(" 0 ");
+        times.append_u64(max(st.atime_sec, 0) as u64);
+        times.append(" 0\n");
+        if (!raw_send(times.c(), times.len()) || !raw_read_ack())
+            return false;
+    }
     String hdr;
     if st.is_dir() {
-        if !o.recursive {
-            raw_send_err(1, "scp: not a regular file");
-            return false;
-        }
         hdr.push('D');
         append_mode4(&hdr, st.mode);
         hdr.append(" 0 ");
@@ -825,10 +835,6 @@ fn bool raw_send_entry(*u8 path, *u8 buf, isize depth) {
         if (!raw_send("E\n", 2) || !raw_read_ack())
             return false;
         return true;
-    }
-    if !st.is_reg() {
-        raw_send_err(1, "scp: not a regular file");
-        return false;
     }
     i64 fd = open(path);
     if fd < 0 {
