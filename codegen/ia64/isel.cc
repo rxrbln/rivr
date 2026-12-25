@@ -1453,7 +1453,9 @@ struct Sel : ISel {
         putI(EXTRU, z, e, 32 << 8);
         e = z;
       }
-      putR3(ATOMIC_CAS, v(i), reg(i->args[0]), e, reg(i->args[2])).aux = i->size;
+      MInst& m = putR3(ATOMIC_CAS, v(i), reg(i->args[0]), e, reg(i->args[2]));
+      m.aux = i->size;
+      m.flags |= MF_SIDE;
       break;
     }
     case ::Op::Br: {
