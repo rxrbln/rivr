@@ -2,7 +2,8 @@
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // sshd: OpenSSH-compatible SSH-2 server (RFC 4251-4254 / 5656 / 5647)
 // Features: persistent host key, publickey (ECDSA-P256/RSA-SHA2) & /etc/shadow ($6$) auth,
-// privilege drop, concurrent sessions, auth timeout/backoff, PTY/TERM, and mid-session rekeying.
+// privilege drop, concurrent sessions, auth timeout/backoff, PTY/TERM, mid-session rekeying, and
+// the sftp subsystem (tests/tools/sftp-server.rv).
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -29,11 +30,11 @@ import lib.ssh;
 
 struct Opts {
     i64 port;
-    *u8 bind_ip, user, pass, host_key, auth_keys;
+    *u8 bind_ip, user, pass, host_key, auth_keys, sftp;
     bool once, verbose, sys_auth;
 }
 
-Opts o = { .port = 2222, .bind_ip = "0.0.0.0" };
+Opts o = { .port = 2222, .bind_ip = "0.0.0.0", .sftp = "sftp-server" };
 
 const []Opt OPTS = [
     { 'p', "port", "PORT", Kind.Int, { .int = &o.port }, "TCP port to listen on (default 2222)" },
@@ -49,6 +50,8 @@ const []Opt OPTS = [
     "authorized_keys file for publickey auth" },
     { 'A', "login", null, Kind.Flag, { .flag = &o.sys_auth },
     "authenticate against /etc/passwd, /etc/shadow ($6$) and ~/.ssh/authorized_keys" },
+    { 's', "sftp-server", "COMMAND", Kind.Str, { .str = &o.sftp },
+    "command of the sftp subsystem (default sftp-server)" },
     { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "verbose diagnostic messages" },
 ];
 
@@ -56,6 +59,7 @@ const *u8 SERVER_BANNER = "SSH-2.0-rivr_sshd_0.2";
 const *u8 SERVER_HOST_KEY_ALGO = "ecdsa-sha2-nistp256";
 const u32 SSH_EXTENDED_DATA_STDERR = 1;
 const u32 WIN_ADJUST_STEP = 64 * 1024;
+const isize PIPE_STEP = 4096;  // PIPE_BUF: what a pipe ready for writing takes without blocking
 const isize MAX_CONCURRENT = 16;
 const isize MAX_AUTH_TRIES = 6;
 const i64 AUTH_TIMEOUT_NS = 30 * NS_PER_SEC;
@@ -608,7 +612,9 @@ fn Str namelist_first(Str list) {
 }
 
 // Handles both initial KEX (peer_kex_in_rx=false) and client-initiated mid-session rekey (true).
-fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_kex_in_rx = false) {
+// Packets that the client sent before it saw our mid-session KEXINIT are appended to held.
+fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_kex_in_rx = false,
+        *SshBuf held = null) {
     SshBuf ic_buf;
     if peer_kex_in_rx {
         if (conn.rx_pkt.n < 17 || conn.rx_pkt.p[0] != SSH_MSG_KEXINIT)
@@ -639,7 +645,14 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_k
         return false;
 
     if !peer_kex_in_rx {
-        if (!conn.recv_packet() || conn.rx_pkt.p[0] != SSH_MSG_KEXINIT || conn.rx_pkt.n < 17)
+        while true {
+            if (!conn.recv_packet())
+                return false;
+            if (held == null || conn.rx_pkt.p[0] == SSH_MSG_KEXINIT)
+                break;
+            held.put_str(conn.rx_pkt.p, conn.rx_pkt.n);
+        }
+        if (conn.rx_pkt.p[0] != SSH_MSG_KEXINIT || conn.rx_pkt.n < 17)
             return false;
         ic_buf.put_bytes(conn.rx_pkt.p, conn.rx_pkt.n);
     }
@@ -1111,6 +1124,20 @@ fn bool run_session(*SshConn conn, Str client_ver, *HostKey host_key, u32 rchan,
         out_p[0] as i64, err_p[0] as i64, want_reply);
 }
 
+// Counts input that the child took and lets the client send as much again, in larger steps.
+fn bool open_window(*SshConn conn, u32 rchan, *u32 lwin, *isize total, isize taken) {
+    *total += taken;
+    if (*total < WIN_ADJUST_STEP as isize)
+        return true;
+    conn.tx_pkt.clear();
+    conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_WINDOW_ADJUST);
+    conn.tx_pkt.put_u32(rchan);
+    conn.tx_pkt.put_u32(*total as u32);
+    *lwin += *total as u32;
+    *total = 0;
+    conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n)
+}
+
 fn bool relay(*SshConn conn, Str client_ver, *HostKey host_key, u32 rchan, *u32 rwin, u32 rmax,
         i64 pid, i64 child_in, i64 child_out, i64 child_err, bool want_reply, i64 status_fd = -1) {
     bool tty = child_in == child_out, last_cr = false, child_exited = false;
@@ -1119,17 +1146,23 @@ fn bool relay(*SshConn conn, Str client_ver, *HostKey host_key, u32 rchan, *u32 
     u32 lwin = SSH_INIT_WINDOW;
     bool client_closed = want_reply && !send_chan_reply(conn, rchan, true);
     [IO_BUF]u8 buf;
+    // Input waits here until the child takes it, so that its output never waits for its input.
+    // The window opens again for what was taken only, which bounds it.
+    SshBuf input, held;
+    isize in_pos = 0, held_pos = 0, in_taken = 0;
+    bool in_eof = false;
+    isize in_step = if (!tty && set_nonblock(child_in, true)) IO_BUF else PIPE_STEP;
 
     while !client_closed && (child_out >= 0 || child_err >= 0) {
         if conn.kex_bytes >= REKEY_BYTES || conn.kex_pkts >= REKEY_PKTS {
-            if !server_kex(conn, client_ver, host_key, false) {
+            if !server_kex(conn, client_ver, host_key, false, &held) {
                 client_closed = true;
                 break;
             }
         }
 
-        [3]PollFd pfds;
-        isize nfds = 1, idx_out = -1, idx_aux = -1;
+        [4]PollFd pfds;
+        isize nfds = 1, idx_out = -1, idx_aux = -1, idx_in = -1;
         pfds[0].fd = conn.fd as i32;
         pfds[0].events = POLLIN;
         pfds[0].revents = 0;
@@ -1149,8 +1182,16 @@ fn bool relay(*SshConn conn, Str client_ver, *HostKey host_key, u32 rchan, *u32 
             nfds += 1;
         }
 
+        if input.n > 0 {
+            idx_in = nfds;
+            pfds[nfds].fd = child_in as i32;
+            pfds[nfds].events = POLLOUT;
+            pfds[nfds].revents = 0;
+            nfds += 1;
+        }
+
         // After exit the PTY master can stay open. Drain buffered output without waiting for more.
-        i64 pr = poll(&pfds[0], nfds, if (child_exited && idx_out >= 0) 0 else -1);
+        i64 pr = poll(&pfds[0], nfds, if (held.n > 0 || (child_exited && idx_out >= 0)) 0 else -1);
         if pr < 0 {
             if (pr == -EINTR)
                 continue;
@@ -1204,11 +1245,52 @@ fn bool relay(*SshConn conn, Str client_ver, *HostKey host_key, u32 rchan, *u32 
             }
         }
 
-        if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
-            if !conn.recv_packet() {
+        if idx_in >= 0 && pfds[idx_in].revents != 0 {
+            isize want = min(input.n - in_pos, in_step), taken = 0;
+            i64 nw = write(child_in, &input.p[in_pos], want as i64);
+            if nw > 0 {
+                taken = nw as isize;
+                in_pos += taken;
+            } else if nw != -EINTR && nw != -EAGAIN {
+                close(child_in);
+                child_in = -1;
+                taken = input.n - in_pos;
+                in_pos = input.n;
+            }
+            // At least as much was taken as is moved; under load the queue is never empty.
+            if in_pos >= input.n - in_pos {
+                input.n -= in_pos;
+                mem_move(input.p, &input.p[in_pos], input.n);
+                in_pos = 0;
+            }
+            if in_eof && input.n == 0 && child_in >= 0 {
+                close(child_in);
+                child_in = -1;
+            }
+            if !open_window(conn, rchan, &lwin, &in_taken, taken) {
                 client_closed = true;
                 break;
             }
+        }
+
+        bool have = held.n > 0;
+        if have {
+            isize len = load_be32(&held.p[held_pos]) as isize;
+            conn.rx_pkt.clear();
+            conn.rx_pkt.put_bytes(&held.p[held_pos + 4], len);
+            held_pos += 4 + len;
+            if held_pos == held.n {
+                held.clear();
+                held_pos = 0;
+            }
+        } else if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
+            have = conn.recv_packet();
+            if !have {
+                client_closed = true;
+                break;
+            }
+        }
+        if have {
             u8 msg = conn.rx_pkt.p[0];
             SshReader r(&conn.rx_pkt.p[1], conn.rx_pkt.n - 1);
             switch msg {
@@ -1221,28 +1303,20 @@ fn bool relay(*SshConn conn, Str client_ver, *HostKey host_key, u32 rchan, *u32 
                 u32 ch = 0;
                 Str payload;
                 if r.get_u32(&ch) && r.get_s(&payload) && ch == 0 {
-                    if child_in >= 0 && payload.n > 0 {
-                        if !write_all(child_in, payload.p, payload.n) {
-                            if (!tty)
-                                close(child_in);
-                            child_in = -1;
-                        }
+                    if payload.n > lwin as isize {
+                        client_closed = true;
+                        break;
                     }
-                    if (payload.n as u32 >= lwin)
-                        lwin = 0;
-                    else
-                        lwin -= payload.n as u32;
-                    if lwin <= SSH_INIT_WINDOW - WIN_ADJUST_STEP {
-                        u32 add = SSH_INIT_WINDOW - lwin;
-                        conn.tx_pkt.clear();
-                        conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_WINDOW_ADJUST);
-                        conn.tx_pkt.put_u32(rchan);
-                        conn.tx_pkt.put_u32(add);
-                        if !conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n) {
+                    lwin -= payload.n as u32;
+                    if !tty && child_in >= 0 {
+                        input.put_bytes(payload.p, payload.n);
+                    } else {
+                        if (child_in >= 0 && !write_all(child_in, payload.p, payload.n))
+                            child_in = -1;
+                        if !open_window(conn, rchan, &lwin, &in_taken, payload.n) {
                             client_closed = true;
                             break;
                         }
-                        lwin += add;
                     }
                 }
             case SSH_MSG_CHANNEL_WINDOW_ADJUST:
@@ -1271,10 +1345,13 @@ fn bool relay(*SshConn conn, Str client_ver, *HostKey host_key, u32 rchan, *u32 
                     if tty {
                         u8 eof = 4;
                         write_all(child_in, &eof, 1);
+                        child_in = -1;
+                    } else if input.n > 0 {
+                        in_eof = true;
                     } else {
                         close(child_in);
+                        child_in = -1;
                     }
-                    child_in = -1;
                 }
             case SSH_MSG_CHANNEL_CLOSE:
                 u32 ch = 0;
@@ -1383,17 +1460,16 @@ fn bool server_session(*SshConn conn, Str client_ver, *HostKey host_key, *Accoun
                 return false;
             if (recip != 0)
                 return false;
-            if rtype.eq_c("shell") || rtype.eq_c("exec") {
-                String command;
-                *u8 cmd = null;
-                if rtype.eq_c("exec") {
-                    Str text;
-                    if (!r.get_s(&text) || text.find_byte(0, 0) >= 0)
-                        return false;
-                    command.append(text);
-                    cmd = command.c();
-                }
-                return run_session(conn, client_ver, host_key, rchan, &rwin, rmax, cmd, envp, &pty,
+            Str text;
+            bool subsystem = rtype.eq_c("subsystem");
+            if ((subsystem || rtype.eq_c("exec")) && (!r.get_s(&text) || text.find_byte(0, 0) >= 0))
+                return false;
+            bool sftp = subsystem && text.eq_c("sftp");
+            if rtype.eq_c("shell") || rtype.eq_c("exec") || sftp {
+                String command(if (sftp) Str(o.sftp) else text);
+                SessionPty none;  // packets do not go through a terminal
+                return run_session(conn, client_ver, host_key, rchan, &rwin, rmax,
+                    if (rtype.eq_c("shell")) null else command.c(), envp, if (sftp) &none else &pty,
                     acc, want_reply);
             }
             bool ok = rtype.eq_c("env") || (rtype.eq_c("pty-req") && pty.request(&r));
@@ -1411,6 +1487,7 @@ fn bool server_session(*SshConn conn, Str client_ver, *HostKey host_key, *Accoun
 
 fn handle_client(i64 cfd, *HostKey host_key, *u8 allow_user, *u8 allow_pass, *u8 cli_auth_keys,
         bool sys_auth, bool verbose, **u8 envp) {
+    tcp_nodelay(cfd);
     SshConn conn;
     conn.fd = cfd;
     conn.prog = "sshd";

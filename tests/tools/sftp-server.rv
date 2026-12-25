@@ -1,0 +1,649 @@
+// driver: tests/tools/sftp-server.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// sftp-server: SFTP version 3 (draft-ietf-secsh-filexfer-02) on stdin and stdout, started by sshd
+// for the sftp subsystem with the rights of the user
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import lib.ssh;
+import std;
+import std.args;
+import std.errno;
+import std.fs;
+import std.int;
+import std.io;
+import std.string;
+import std.time;
+import std.vector;
+
+const u32 VERSION = 3;
+const isize MAX_MESSAGE = 256 * 1024;  // as OpenSSH's; also bounds the data of a read
+const isize MAX_DATA = MAX_MESSAGE - 1024;
+const isize OUT_STEP = 64 * 1024;  // answers collected before they are written
+
+const u8 INIT = 1, OPEN = 3, CLOSE = 4, READ = 5, WRITE = 6, LSTAT = 7, FSTAT = 8, SETSTAT = 9;
+const u8 FSETSTAT = 10, OPENDIR = 11, READDIR = 12, REMOVE = 13, MKDIR = 14, RMDIR = 15;
+const u8 REALPATH = 16, STAT = 17, RENAME = 18, READLINK = 19, SYMLINK = 20, EXTENDED = 200;
+const u8 STATUS = 101, HANDLE = 102, DATA = 103, NAME = 104, ATTRS = 105;
+
+const u32 FX_OK = 0, FX_EOF = 1, FX_NO_SUCH_FILE = 2, FX_PERMISSION_DENIED = 3, FX_FAILURE = 4;
+const u32 FX_BAD_MESSAGE = 5, FX_OP_UNSUPPORTED = 8;
+
+const u32 FXF_READ = 1, FXF_WRITE = 2, FXF_APPEND = 4, FXF_CREAT = 8, FXF_TRUNC = 16;
+const u32 FXF_EXCL = 32;
+
+const u32 ATTR_SIZE = 1, ATTR_UIDGID = 2, ATTR_PERMISSIONS = 4, ATTR_ACMODTIME = 8;
+const u32 ATTR_EXTENDED = 1 << 31;
+
+const *u8 POSIX_RENAME = "posix-rename@openssh.com";
+
+struct Attrs {
+    u32 flags, uid, gid, mode, atime, mtime;
+    u64 size;
+}
+
+struct Handle {
+    bool used, dir, append;
+    i64 fd, at;       // at: the position of fd, -1 unknown
+    *u8 path, names;  // a directory and its names, each with a 0
+    isize pos, len;   // in names
+}
+
+struct Server {
+    SshBuf out;
+    Vec<Handle> handles;
+    u32 id;
+    bool started;
+
+    // --- answers ---
+
+    // A message starts with its length, which end_message sets.
+    fn isize message(u8 kind) {
+        isize start = out.n;
+        out.put_u32(0);
+        out.put_u8(kind);
+        out.put_u32(id);
+        start
+    }
+
+    fn end_message(isize start) {
+        store_be32(&out.p[start], (out.n - start - 4) as u32);
+    }
+
+    fn status(u32 code, *u8 text) {
+        isize m = message(STATUS);
+        out.put_u32(code);
+        out.put_cstr(text);
+        out.put_cstr("");
+        end_message(m);
+    }
+
+    // the outcome of a system call: 0 or a negative error
+    fn result(i64 r) {
+        switch -r {
+        case 0:
+            status(FX_OK, "Success");
+        case ENOENT:
+            status(FX_NO_SUCH_FILE, strerror(r));
+        case EPERM, EACCES:
+            status(FX_PERMISSION_DENIED, "Permission denied");
+        case ENOSYS, 95:  // EOPNOTSUPP
+            status(FX_OP_UNSUPPORTED, "Operation unsupported");
+        default:
+            status(FX_FAILURE, strerror(r));
+        }
+    }
+
+    fn put_attrs(*Stat st) {
+        out.put_u32(ATTR_SIZE | ATTR_UIDGID | ATTR_PERMISSIONS | ATTR_ACMODTIME);
+        out.put_u64(st.size);
+        out.put_u32(st.uid);
+        out.put_u32(st.gid);
+        out.put_u32(st.mode);
+        out.put_u32(st.atime_sec as u32);
+        out.put_u32(st.mtime_sec as u32);
+    }
+
+    fn attrs(i64 r, *Stat st) {
+        if r < 0 {
+            result(r);
+            return;
+        }
+        isize m = message(ATTRS);
+        put_attrs(st);
+        end_message(m);
+    }
+
+    // one name without attributes
+    fn name(Str s) {
+        isize m = message(NAME);
+        out.put_u32(1);
+        out.put_s(s);
+        out.put_s(s);
+        out.put_u32(0);
+        end_message(m);
+    }
+
+    // --- handles ---
+
+    fn add_handle(*Handle h) {
+        h.used = true;
+        isize i = 0;
+        while (i < handles.len() && handles.at(i).used)
+            i += 1;
+        if (i == handles.len())
+            handles.push(*h);
+        else
+            *handles.at(i) = *h;
+        isize m = message(HANDLE);
+        out.put_u32(sizeof(u32) as u32);
+        out.put_u32(i as u32);
+        end_message(m);
+    }
+
+    // false for a malformed message; an unknown handle gives null and is answered
+    fn bool handle(*SshReader r, **Handle h) {
+        Str s;
+        if (!r.get_s(&s))
+            return false;
+        *h = null;
+        if s.n == sizeof(u32) {
+            u32 i = load_be32(s.p);
+            if (i as u64 < handles.len() as u64 && handles.at(i as isize).used)
+                *h = handles.at(i as isize);
+        }
+        if (*h == null)
+            status(FX_FAILURE, "Invalid handle");
+        true
+    }
+
+    fn i64 close_handle(*Handle h) {
+        h.used = false;
+        free(h.path);
+        free(h.names);
+        if (h.dir) 0 else close(h.fd)
+    }
+
+    // --- requests: false for a malformed one ---
+
+    fn bool open_file(*SshReader r) {
+        String path;
+        u32 pflags;
+        Attrs a;
+        if (!get_path(r, &path) || !r.get_u32(&pflags) || !get_attrs(r, &a))
+            return false;
+        bool rd = (pflags & FXF_READ) != 0, wr = (pflags & FXF_WRITE) != 0;
+        i64 flags = if (rd && wr) O_RDWR else if (wr) O_WRONLY else O_RDONLY;
+        if ((pflags & FXF_APPEND) != 0)
+            flags |= O_APPEND;
+        if ((pflags & FXF_CREAT) != 0)
+            flags |= O_CREAT;
+        if ((pflags & FXF_TRUNC) != 0)
+            flags |= O_TRUNC;
+        if ((pflags & FXF_EXCL) != 0)
+            flags |= O_EXCL;
+        Handle h = { .append = (pflags & FXF_APPEND) != 0 };
+        h.fd = open(path.c(), flags, if ((a.flags & ATTR_PERMISSIONS) !=
+            0) (a.mode & 0o7777) as i64 else 0o666);
+        Stat st;
+        if h.fd < 0 {
+            result(h.fd);
+        } else if fstat(h.fd, &st) == 0 && st.is_dir() {
+            close(h.fd);
+            result(-EISDIR);
+        } else {
+            add_handle(&h);
+        }
+        true
+    }
+
+    // moves to offset; false after answering an error
+    fn bool seek(*Handle h, u64 offset) {
+        if h.dir || offset > (~0 as u64 >> 1) {
+            result(-EINVAL);
+            return false;
+        }
+        if (h.append || h.at == offset as i64)
+            return true;
+        i64 r = lseek(h.fd, offset as i64, SEEK_SET);
+        h.at = if (r < 0) -1 else r;
+        if (r < 0)
+            result(r);
+        r >= 0
+    }
+
+    fn bool read_file(*SshReader r) {
+        *Handle h;
+        u64 offset;
+        u32 len;
+        if (!handle(r, &h) || !r.get_u64(&offset) || !r.get_u32(&len))
+            return false;
+        if (h == null || !seek(h, offset))
+            return true;
+        isize want = min(len as u64, MAX_DATA as u64) as isize;
+        isize m = message(DATA);
+        isize at = out.n + sizeof(u32);
+        out.resize(at + want);
+        i64 n = -EINTR;
+        while (n == -EINTR)
+            n = read(h.fd, &out.p[at], want as i64);
+        if n <= 0 {
+            out.n = m;
+            if n < 0 {
+                h.at = -1;
+                result(n);
+            } else {
+                status(if (want == 0) FX_OK else FX_EOF, "End of file");
+            }
+            return true;
+        }
+        store_be32(&out.p[at - sizeof(u32)], n as u32);
+        out.n = at + n as isize;
+        end_message(m);
+        h.at += n;
+        true
+    }
+
+    fn bool write_file(*SshReader r) {
+        *Handle h;
+        u64 offset;
+        Str data;
+        if (!handle(r, &h) || !r.get_u64(&offset) || !r.get_s(&data))
+            return false;
+        if (h == null || !seek(h, offset))
+            return true;
+        i64 err = 0;
+        if write_all(h.fd, data.p, data.n, &err) {
+            h.at += data.n as i64;
+            result(0);
+        } else {
+            h.at = -1;
+            result(if (err == 0) -EIO else err);
+        }
+        true
+    }
+
+    fn bool file_attrs(*SshReader r, u8 kind) {
+        Stat st;
+        if kind == FSTAT {
+            *Handle h;
+            if (!handle(r, &h))
+                return false;
+            if (h != null)
+                attrs(if (h.dir) stat(h.path, &st) else fstat(h.fd, &st), &st);
+            return true;
+        }
+        String path;
+        if (!get_path(r, &path))
+            return false;
+        attrs(if (kind == LSTAT) lstat(path.c(), &st) else stat(path.c(), &st), &st);
+        true
+    }
+
+    // All that is asked for is tried, the first error is the answer.
+    fn bool set_attrs(*SshReader r, u8 kind) {
+        String text;
+        *u8 path = null;
+        *Handle h = null;
+        if kind == FSETSTAT {
+            if (!handle(r, &h))
+                return false;
+            if (h != null && h.dir)
+                path = h.path;
+        } else {
+            if (!get_path(r, &text))
+                return false;
+            path = text.c();
+        }
+        Attrs a;
+        if (!get_attrs(r, &a))
+            return false;
+        if (path == null && h == null)
+            return true;
+
+        [4]i64 rc;
+        i64 fd = if (path == null) h.fd else -1;
+        if (a.flags & ATTR_SIZE) != 0 {
+            // OpenSSH's scp sets the size it has written, which not all file systems can change
+            Stat st;
+            i64 size = a.size as i64, sr = if (path == null) fstat(fd, &st) else stat(path, &st);
+            if (sr < 0 || st.size != a.size)
+                rc[0] = if (size < 0) -EFBIG else if (path == null) ftruncate(fd,
+                    size) else truncate_file(path, size);
+        }
+        // before the mode: a new owner takes the set-id bits away
+        if ((a.flags & ATTR_UIDGID) != 0)
+            rc[1] = if (path == null) fchown(fd, a.uid, a.gid) else chown(path, a.uid, a.gid);
+        i64 mode = (a.mode & 0o7777) as i64;
+        if ((a.flags & ATTR_PERMISSIONS) != 0)
+            rc[2] = if (path == null) fchmod(fd, mode) else chmod(path, mode);
+        i64 atime = a.atime as i64, mtime = a.mtime as i64;
+        if ((a.flags & ATTR_ACMODTIME) != 0)
+            rc[3] = if (path == null) fset_times(fd, atime, mtime) else set_times(path, atime,
+                mtime);
+        i64 first = 0;
+        for (isize i = 0; i < countof(rc) && first == 0; i += 1)
+            first = min(rc[i], 0);
+        result(first);
+        true
+    }
+
+    fn bool open_dir(*SshReader r) {
+        String path;
+        if (!get_path(r, &path))
+            return false;
+        Stat st;
+        i64 sr = stat(path.c(), &st);
+        if sr < 0 || !st.is_dir() {
+            result(if (sr < 0) sr else -ENOTDIR);
+            return true;
+        }
+        Dir d(path.c());
+        SshBuf names;
+        *u8 s = null;
+        u8 kind;
+        while (d.ok() && d.next(&s, &kind))
+            names.put_bytes(s, strlen(s) as isize + 1);
+        if d.err < 0 {
+            result(d.err);
+            return true;
+        }
+        Handle h = { .dir = true };
+        h.path = str_dup(path.view());
+        h.names = names.p;
+        h.len = names.n;
+        names.p = null;
+        add_handle(&h);
+        true
+    }
+
+    fn bool read_dir(*SshReader r) {
+        *Handle h;
+        if (!handle(r, &h))
+            return false;
+        if (h == null)
+            return true;
+        if !h.dir || h.pos == h.len {
+            if (h.dir)
+                status(FX_EOF, "End of file");
+            else
+                result(-ENOTDIR);
+            return true;
+        }
+        isize m = message(NAME);
+        isize count_at = out.n;
+        u32 count = 0;
+        out.put_u32(0);
+        while h.pos < h.len && out.n - m < OUT_STEP {
+            *u8 s = &h.names[h.pos];
+            h.pos += strlen(s) as isize + 1;
+            String path;
+            path_join(&path, h.path, s);
+            Stat st;
+            i64 sr = lstat(path.c(), &st);
+            if (sr == -ENOENT)
+                continue;  // removed since
+            out.put_cstr(s);
+            if sr < 0 {
+                out.put_cstr(s);
+                out.put_u32(0);
+            } else {
+                put_long_name(&st, s);
+                put_attrs(&st);
+            }
+            count += 1;
+        }
+        store_be32(&out.p[count_at], count);
+        end_message(m);
+        if count == 0 {
+            out.n = m;
+            status(FX_EOF, "End of file");
+        }
+        true
+    }
+
+    // a line of ls -l
+    fn put_long_name(*Stat st, *u8 s) {
+        const []*u8 MONTHS = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        [11]u8 mode;
+        format_mode(st.mode, &mode[0]);
+        CivilDate d = civil_from_epoch(st.mtime_sec);
+        i64 sec = 0, ns = 0;
+        clock_gettime(CLOCK_REALTIME, &sec, &ns);
+        bool recent = st.mtime_sec <= sec && sec - st.mtime_sec < 180 * 86400;
+        [128]u8 line;
+        isize n = snprintf(&line[0], sizeof(line), "%s %4u %-8u %-8u %8u %s %2d ", &mode[0],
+            st.nlink, st.uid, st.gid, st.size, MONTHS[(d.month - 1) as isize], d.day) as isize;
+        if (recent)
+            n += snprintf(&line[n], sizeof(line) - n, "%02d:%02d ", d.hour, d.min) as isize;
+        else
+            n += snprintf(&line[n], sizeof(line) - n, "%5d ", d.year) as isize;
+        isize len = strlen(s) as isize;
+        out.put_u32((n + len) as u32);
+        out.put_bytes(&line[0], n);
+        out.put_bytes(s, len);
+    }
+
+    fn bool real_path(*SshReader r) {
+        String path, full;
+        if (!get_path(r, &path))
+            return false;
+        i64 rc = resolve_path(if (path.len() == 0) "." else path.c(), &full);
+        if (rc < 0)
+            result(rc);
+        else
+            name(full.view());
+        true
+    }
+
+    fn bool read_link(*SshReader r) {
+        String path;
+        if (!get_path(r, &path))
+            return false;
+        SshBuf target;
+        i64 n = 0;
+        target.reserve(256);
+        while true {
+            n = readlink(path.c(), target.p, target.cap as i64);
+            if (n < target.cap as i64)
+                break;
+            target.reserve(target.cap * 2);
+        }
+        if (n < 0)
+            result(n);
+        else
+            name(Str(target.p, n as isize));
+        true
+    }
+
+    fn bool rename_file(*SshReader r, bool replace) {
+        String from, to;
+        if (!get_path(r, &from) || !get_path(r, &to))
+            return false;
+        // Version 3 does not replace files (section 6.5).
+        Stat st;
+        if (!replace && lstat(to.c(), &st) == 0)
+            result(-EEXIST);
+        else
+            result(rename(from.c(), to.c()));
+        true
+    }
+
+    fn bool remove_file(*SshReader r) {
+        String path;
+        if (!get_path(r, &path))
+            return false;
+        Stat st;
+        i64 rc = lstat(path.c(), &st);
+        if (rc == 0)
+            rc = if (st.is_dir()) -EISDIR else unlink(path.c());
+        result(rc);
+        true
+    }
+
+    fn bool request(u8 kind, *SshReader r) {
+        String path;
+        switch kind {
+        case OPEN:
+            open_file(r)
+        case CLOSE:
+            *Handle h;
+            if (!handle(r, &h))
+                return false;
+            if (h != null)
+                result(close_handle(h));
+            true
+        case READ:
+            read_file(r)
+        case WRITE:
+            write_file(r)
+        case LSTAT, STAT, FSTAT:
+            file_attrs(r, kind)
+        case SETSTAT, FSETSTAT:
+            set_attrs(r, kind)
+        case OPENDIR:
+            open_dir(r)
+        case READDIR:
+            read_dir(r)
+        case REMOVE:
+            remove_file(r)
+        case MKDIR:
+            Attrs a;
+            if (!get_path(r, &path) || !get_attrs(r, &a))
+                return false;
+            result(mkdir(path.c(), if ((a.flags & ATTR_PERMISSIONS) !=
+                0) (a.mode & 0o7777) as i64 else 0o777));
+            true
+        case RMDIR:
+            if (!get_path(r, &path))
+                return false;
+            result(rmdir(path.c()));
+            true
+        case REALPATH:
+            real_path(r)
+        case RENAME:
+            rename_file(r, false)
+        case READLINK:
+            read_link(r)
+        case SYMLINK:
+            // OpenSSH sends the target first, unlike the draft; all clients follow it.
+            String link;
+            if (!get_path(r, &path) || !get_path(r, &link))
+                return false;
+            result(symlink(path.c(), link.c()));
+            true
+        case EXTENDED:
+            Str what;
+            if (!r.get_s(&what))
+                return false;
+            if (what.eq_c(POSIX_RENAME))
+                return rename_file(r, true);
+            result(-ENOSYS);
+            true
+        default:
+            result(-ENOSYS);
+            true
+        }
+    }
+
+    // One message without its length; false if the client does not speak the protocol.
+    fn bool message_in(*u8 p, isize n) {
+        SshReader r(p, n);
+        u8 kind;
+        if (!r.get_u8(&kind) || !r.get_u32(&id))
+            return false;
+        if kind == INIT || !started {
+            if (kind != INIT || started)
+                return false;
+            started = true;
+            isize m = out.n;
+            out.put_u32(0);
+            out.put_u8(2);  // SSH_FXP_VERSION
+            out.put_u32(VERSION);
+            out.put_cstr(POSIX_RENAME);
+            out.put_cstr("1");
+            end_message(m);
+            return true;
+        }
+        isize start = out.n;
+        if !request(kind, &r) {
+            out.n = start;
+            status(FX_BAD_MESSAGE, "Bad message");
+        }
+        true
+    }
+
+    fn bool flush() {
+        bool ok = write_all(stdout, out.p, out.n);
+        out.clear();
+        ok
+    }
+}
+
+fn bool get_path(*SshReader r, *String path) {
+    Str s;
+    if (!r.get_s(&s) || s.find_byte(0, 0) >= 0)
+        return false;
+    path.assign(s);
+    true
+}
+
+fn bool get_attrs(*SshReader r, *Attrs a) {
+    if (!r.get_u32(&a.flags))
+        return false;
+    if ((a.flags & ATTR_SIZE) != 0 && !r.get_u64(&a.size))
+        return false;
+    if ((a.flags & ATTR_UIDGID) != 0 && (!r.get_u32(&a.uid) || !r.get_u32(&a.gid)))
+        return false;
+    if ((a.flags & ATTR_PERMISSIONS) != 0 && !r.get_u32(&a.mode))
+        return false;
+    if ((a.flags & ATTR_ACMODTIME) != 0 && (!r.get_u32(&a.atime) || !r.get_u32(&a.mtime)))
+        return false;
+    u32 count = 0;
+    if ((a.flags & ATTR_EXTENDED) != 0 && !r.get_u32(&count))
+        return false;
+    for (; count > 0; count -= 1)
+        if (!r.skip_str() || !r.skip_str())
+            return false;
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("sftp-server", "", "SFTP version 3 server on standard input and output, for sshd.", null,
+        0);
+    a.parse(argc, argv);
+
+    Server s;
+    SshBuf in;
+    isize pos = 0;
+    while true {
+        // whole messages first, then more input
+        while in.n - pos >= sizeof(u32) {
+            u32 len = load_be32(&in.p[pos]);
+            if (len == 0 || len > MAX_MESSAGE as u32)
+                fail("message of %u bytes", len);
+            if ((in.n - pos - sizeof(u32)) as u32 < len)
+                break;
+            pos += sizeof(u32);
+            if (!s.message_in(&in.p[pos], len as isize))
+                fail("protocol error");
+            pos += len as isize;
+            if (s.out.n >= OUT_STEP && !s.flush())
+                return 1;
+        }
+        if (s.out.n > 0 && !s.flush())
+            return 1;
+        in.n -= pos;
+        mem_move(in.p, &in.p[pos], in.n);
+        pos = 0;
+        in.reserve(in.n + OUT_STEP);
+        i64 n = read(stdin, &in.p[in.n], (in.cap - in.n) as i64);
+        if (n == -EINTR)
+            continue;
+        if (n <= 0)
+            return if (n < 0 || in.n > 0) 1 else 0;
+        in.n += n as isize;
+    }
+}

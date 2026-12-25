@@ -113,6 +113,12 @@ pub struct SshBuf {
         n += 4;
     }
 
+    fn put_u64(u64 v) {
+        reserve(n + 8);
+        store_be64(&p[n], v);
+        n += 8;
+    }
+
     fn put_bytes(*u8 s, isize len) {
         if (len <= 0)
             return;
@@ -183,6 +189,14 @@ pub struct SshReader {
             return false;
         *out = load_be32(&p[pos]);
         pos += 4;
+        true
+    }
+
+    fn bool get_u64(*u64 out) {
+        if (n - pos < 8)
+            return false;
+        *out = load_be64(&p[pos]);
+        pos += 8;
         true
     }
 

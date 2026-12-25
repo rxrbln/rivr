@@ -33,7 +33,7 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
   Variadic functions allocate a register save area only when they use `va_start`.
   Stack slot coloring keeps this area separate from local variables.
 - **Code generator (`codegen/`)**: shared instruction selection driver, linear-scan register allocator with splitting/coalescing/spill-slot coloring/rematerialization, spill code cleanup across blocks (`codegen/spill.cc`: a partition of the slots and registers that hold the same value, dead loads and stores removed by liveness), machine LICM/CSE, merging of equal block tails (cross-jumping), shrink-wrapping (frames saved and restored in several places, only on the paths that need them, never within a loop; x86, AArch64, RV64, PowerPC, MIPS, Alpha), callee-saved registers of a rarely run part saved there instead of with the frame (stores into the frame behind the entry's pushes on x86; RISC-V, MIPS, Alpha), x86-64 `push`/`pop` prologues and SysV 128-byte red zone, AArch64 saves that move `sp` themselves, sibling tail calls (through pointers as well on x86, AArch64, RV64 and PowerPC), CPU-model list scheduler, delay-slot filler, ELF/DWARF/unwinder emitter (including relocatable `.eh_frame`/`.gcc_except_table` across x86-64, i386, AArch64, RV64 and PPC64), and JIT (with gdb JIT debug registration). `make librivr` builds a frontend-free static library (`librivr.a`, ~1.6 MB stripped for a single backend) exposing `compileIR()` and a thread-safe, non-fatal `jitCompileIR()` with host-symbol binding (`JitSym`) and `JitImage::lookup()` for embedding native SIMD JIT compilation directly from SSA IR.
-- **Standard library & tools (`lib/`, `tests/tools/`)**: freestanding Linux syscall runtime, memory/collections, `fmt`/`printf`, `regex` (lazy DFAs with a Pike VM for groups; POSIX, Perl and UTF-8 syntax), `deflate`, `crypto`/`tls` (with X.509 certificate, RSA/ECDSA signature, hostname/SAN, and CA chain verification), `net`/`http2`, `uring`, IEEE `math`, and 131 Unix utilities (`sh`, `awk`, `sed`, `grep`, `vi`, `tmux`, `rurl`, `ssh`, `sshd`, `tar`, `gzip`, `make`, `fdisk`, …).
+- **Standard library & tools (`lib/`, `tests/tools/`)**: freestanding Linux syscall runtime, memory/collections, `fmt`/`printf`, `regex` (lazy DFAs with a Pike VM for groups; POSIX, Perl and UTF-8 syntax), `deflate`, `crypto`/`tls` (with X.509 certificate, RSA/ECDSA signature, hostname/SAN, and CA chain verification), `net`/`http2`, `uring`, IEEE `math`, and 133 Unix utilities (`sh`, `awk`, `sed`, `grep`, `vi`, `tmux`, `rurl`, `ssh`, `sshd`, `sftp-server`, `tar`, `gzip`, `make`, `fdisk`, …).
   On a terminal, `ls` fits columns to the window width. Use `-1` for one
   entry per line, the default for pipes and redirected output.
   In interactive `sh`, Ctrl-R searches this session's history. Type a substring,
@@ -48,6 +48,8 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
   slave for `/dev/tty` and piped sessions detach from the server terminal.
   Both systems handle terminal window changes. Each `tmux` pane runs with
   its own controlling terminal. On krnl the default pane shell is `/boot/sh`.
+  `sshd` starts `sftp-server` (SFTP version 3) as the user for `sftp` and for
+  the `scp` of OpenSSH 9 and later; `--sftp-server` names another command.
   `scp --help` lists the server modes for receiving (`-t`) and sending
   (`-f`) files and the directory target flag (`-d`).
   `rsync` speaks protocols 30 and 31 with other rsyncs: over a remote shell
@@ -728,7 +730,7 @@ See [HISTORY.md](HISTORY.md) for detailed per-target benchmarks across x86-64, i
     the read-only vDSO page. AES key expansion uses the portable implementation.
   - The portable AES (bitsliced) and GHASH are constant-time: no secret table index or branch.
 - `lib/` — standard library (`std.*`), per-target Linux syscall layers (`sys/`) and C headers (`c/`)
-- `tests/` — compiler/runtime/IR/scheduler/error test suites, benchmark harnesses (`tests/bench/`), and 131 Unix tool ports (`tests/tools/`)
+- `tests/` — compiler/runtime/IR/scheduler/error test suites, benchmark harnesses (`tests/bench/`), and 133 Unix tool ports (`tests/tools/`)
 
 ## Further Reading
 
