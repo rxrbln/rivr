@@ -1298,7 +1298,7 @@ Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
       res = isBaseOf(cs, (CStruct*)ty2->plain()->sd);
     }
   } else if (tr == "__is_class")
-    res = !isRef && cs && !cs->isUnion;
+    res = !isRef && cs && !cs->isUnion && !cxxPlain(cs);
   else if (tr == "__is_union")
     res = !isRef && cs && cs->isUnion;
   else if (tr == "__is_enum")

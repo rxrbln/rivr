@@ -23,6 +23,7 @@ enum BuiltinKind : u8 {
   BK_ALIGNED,
   BK_COMPLEX,
   BK_TYPE_CLASS,
+  BK_VEC,
   BK_LIB,
 };
 enum : u8 { COUNT_ONES,
@@ -56,6 +57,9 @@ static const CBuiltin builtins[] = {
     {"clzg", BK_COUNT, COUNT_LEAD},
     {"ctzg", BK_COUNT, COUNT_TRAIL},
     {"clrsb", BK_CLRSB, 0, INTS},
+    {"shuffle", BK_VEC, CParser::VEC_SHUFFLE},
+    {"shufflevector", BK_VEC, CParser::VEC_SHUFFLE_LIST},
+    {"convertvector", BK_VEC, CParser::VEC_CONVERT},
     {"abs", BK_ABS, 0},
     {"labs", BK_ABS, 1},
     {"llabs", BK_ABS, 2},
@@ -371,6 +375,8 @@ Expr* CParser::bitCount(u8 what, Expr* a, Expr* other, const Loc& l) {
 // va_arg(ap, ty): the next argument of '...' where abiSignature() places one of its
 // type, from the registers' save area or the stack (VaDesc)
 Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
+  if (hasVec(ty))
+    cError(l, "'va_arg' of %s is not supported yet", tn(ty));
   Type *pu8 = types.ptr(types.tu8), *ut = tuintptr();
   Vec<Stmt*> ss;
   auto let_ = [&](Type* t, Expr* e) {
@@ -754,6 +760,7 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
     return e;
   };
   switch (b->kind) {
+  case BK_VEC: return end(vecBuiltin(b->arg, l));
   case BK_COUNT: {
     Expr *a = rv(assignment()), *other = nullptr;
     if (b->arg != COUNT_ONES && accept(T_COMMA))

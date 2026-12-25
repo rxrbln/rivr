@@ -665,7 +665,7 @@ static const char* const adviceAttrs[] = {
 static const char* const missingAttrs[] = {
     "address_space", "alias", "dllexport", "dllimport", "fastcall", "ifunc", "interrupt", "mode", "ms_abi",
     "ms_struct", "naked", "pcs", "regparm", "scalar_storage_order", "signal", "stdcall", "symver", "target_clones", "thiscall", "thread",
-    "vector_size", "weakref"};
+    "weakref"};
 
 // one attribute, its name read already, with its arguments
 void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
@@ -697,6 +697,14 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
     }
     if (sp && n > sp->align)
       sp->align = n;
+    return;
+  }
+  if (s == "vector_size" && accept(T_LPAREN)) {
+    if (vecAttr.line && (vecAttr.line != al.line || vecAttr.col != al.col))
+      cError(vecAttr, "'vector_size' is not supported here");
+    vecBytes = (u64)constInt("a size");
+    expect(T_RPAREN);
+    vecAttr = al;
     return;
   }
   if (s == "section" && accept(T_LPAREN)) {
@@ -791,6 +799,7 @@ void CParser::transparentUnion(Type* t, const Loc& l) {
 
 // t with the attributes of a typedef
 Type* CParser::typedefType(Type* t, const Spec& sp, const Loc& l) {
+  t = vecOn(t);
   if (sp.mode == 32) {  // glibc's name of the complex _Float128
     if (!complexElemOf(t->plain()))
       cError(l, "the mode 'TC' needs a complex type");
@@ -1217,6 +1226,7 @@ void CParser::specifiers(Spec& sp) {
   }
   if (cplx)
     ty = complexType(ty, l);
+  ty = vecOn(ty);
   if (sp.isRef)
     sp.cnst = refConst;
   else if (outerConst)
@@ -2348,6 +2358,7 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
             d.name = pName ? strtab.internf("%s__%u", S(pName), pi) : 0;
           else
             attributes();
+          p = vecOn(p);
           u32 defStart = 0, defEnd = 0;
           if (cxx && accept(T_ASSIGN)) {
             defStart = at;
@@ -2632,6 +2643,9 @@ Expr* CParser::converted(Expr* e, Type* want, bool expl) {
   if (cxx)
     if (Expr* c = cxxMemberPtrCast(e, t, expl))
       return c;
+  if (vecElemOf(f) || vecElemOf(t))
+    if (Expr* c = vecConvert(e, t, expl))
+      return c;
   checkFloatCast(f, t, e->loc);
   if (e->k == EK::Float && t->isFloat())
     return fnum(fval(e), t, e->loc);
@@ -2804,6 +2818,8 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
       return ov;
     a = ops[0];
     b = ops[1];
+    if (vecElemOf(a->ty) || vecElemOf(b->ty))
+      return vecBinary(op, a, b, l);
     if ((op == T_EQ || op == T_NE) && memberPtrs.n && (findMemberPtr(a->ty) || findMemberPtr(b->ty))) {
       Expr* r = cxxMemberPtrEq(rv(a), rv(b), l);
       return op == T_EQ ? r : unary(T_BANG, r, l);
@@ -2819,6 +2835,8 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
       }
     }
   }
+  if (vecElemOf(a->ty) || vecElemOf(b->ty))
+    return vecBinary(op, a, b, l);
   if (cxx && (u16)op == C_SPACESHIP) {
     a = wideOf(a->ty) ? rv(a) : promote(a);
     b = wideOf(b->ty) ? rv(b) : promote(b);
@@ -3556,7 +3574,7 @@ Expr* CParser::update(Tok op, Expr* l, Expr* r, bool post, const Loc& at_) {
     return atomicUpdate(op, l, r, post, at_);
   Vec<Stmt*> ss;
   // what r changes is changed before l is read (C++17 [expr.ass]p1; unspecified in C)
-  if (hasEffects(r) && isScalar((r = rv(r))->ty->plain())) {
+  if (hasEffects(r) && (isScalar((r = rv(r))->ty->plain()) || (vecElemOf(r->ty) && !vecPure(r)))) {
     u8 rank = r->cRank;
     Var* v = newVar(0, r->ty->unqual(), at_);
     ss.push(let(v, r, at_));
@@ -3627,6 +3645,9 @@ Expr* CParser::compound(Type* t, const Loc& l) {
     addGlobal(g, constant(init));
     return nameOf(g, l);
   }
+  const bool vec = whole && vecElemOf(t) && isStaticConstExpr(init);
+  if (cxx && vec)
+    return init;
   CStruct* d = A.make<CStruct>();
   d->name = strtab.intern("compound");
   Vec<Field> fs;
@@ -3654,6 +3675,9 @@ Expr* CParser::compound(Type* t, const Loc& l) {
   Var* p = newVar(0, types.ptr(w), l);
   ss.push(let(p, addrOf(nameOf(v, l), p->ty), l));
   Expr* o = deref(cast(seq(ss, nameOf(p, l)), types.ptr(t)), l);
+  // what a vector's operations read
+  if (vec)
+    o->args = A.slice(one);
   if (whole && !cxx && isStaticConstExpr(init)) {
     constLit = o;
     constInit = init;
@@ -3773,6 +3797,9 @@ static u32 intArgRegs(const Target& T, const Vec<Type*>& ts, Type* ret) {
 void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const Loc& l) {
   if (unevalDepth)
     return;
+  for (u32 i = np; i < ts.n; i++)
+    if (hasVec(ts[i]))
+      cError(l, "an argument of %s in '...' is not supported yet", tn(ts[i]));
   if (T.cc == CC_SYSV_X64) {
     // al bounds the vector registers used (System V x86-64 ABI 3.5.7)
     u32 fp = 0;
@@ -4428,7 +4455,7 @@ void CParser::initOf(Type* t, Init* i) {
       i->e = e;
       return;
     }
-    if (cxx && ((CStruct*)t->sd)->hasUserCtor) {
+    if ((cxx && ((CStruct*)t->sd)->hasUserCtor) || (vecElemOf(t) && vecElemOf(e->ty))) {
       i->all();
       i->e = convert(e, t, "initializer");
       return;
@@ -4943,6 +4970,8 @@ void CParser::define(Declor& d, const Spec& sp) {
     ft = oldStyleType(d, ft, d.params.n ? self->ty->elem : ft);
     noFloat16(ft, d.loc);
   }
+  if (f->pub)
+    noVecAbi(ft, d.loc);
   // calls read before went through the type without a prototype
   f->ty = ft;
   f->ret = ft->elem;
@@ -5440,6 +5469,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   }
   Spec lsp = sp;
   attributes(&lsp);
+  d.ty = vecOn(d.ty);
   if (lsp.weak)
     cError(d.loc, "weak requires an external function declaration");
   noLongDouble(d.ty, d.loc);
@@ -7651,6 +7681,8 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
     addFunc(initFn);
     addHooks(initFn, 1, gl);
   }
+  if (vecAttr.line)
+    cError(vecAttr, "'vector_size' is not supported here");
   leave(mark);
   for (Extern* x : statObjs)
     finish(x);

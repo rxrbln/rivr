@@ -2141,7 +2141,7 @@ Working end to end on all targets:
   - Not detected: reads of uninitialized variables in constant expressions
     (they read as zero), which make a program ill-formed.
   - Of 274 headers of Boost, Eigen, `{fmt}` and libstdc++, 261 compile with
-    g++ 16.1 and 258 of those with rivr: not Boost's `dll` (`vector_size`),
+    g++ 16.1 and 259 of those with rivr: not Boost's
     `decimal` (`x86intrin.h`) and `uuid` (16-byte atomics).
   - Wrong code found on the way:
     - Operators ignored whether their object is an rvalue or volatile:
@@ -2177,6 +2177,35 @@ Working end to end on all targets:
     are mangled as g++'s; so are packs of the enclosing class.
   - `is_assignable` and assignments know the implicit copy assignment
     beside a class's other `operator=`.
+- GNU C's vectors, `vector_size` (2026-12-25), an overlay of the C and C++
+  front end (`front/c/vec.cc`) without changes to the IR or a backend:
+  - A vector is an aligned structure of an array of lanes. Each operation
+    makes a small tree, and the outermost one a loop that computes a lane of
+    the whole expression at a time, which the loop vectorizer turns into
+    vector code. `a * b + c` on four floats: 31 bytes on x86-64, 173 with a
+    loop for each operation (whose copies also stall store forwarding).
+    Unrolled lanes were never clearly smaller and up to six times larger
+    (eight `short`). Constants are folded.
+  - Which operands are allowed, the result's type and the conversions (a scalar
+    only where its value or type converts without loss) follow GCC: 115
+    statements accepted or rejected alike in C and C++, but for a designator
+    in C++ (`{[1] = 2}`), which rivr rejects, and constant expressions of
+    literals as static initializers in C, which it folds.
+  - A cast between vectors reads the operand's memory as the other type: lanes
+    cast by themselves (`bitcast`) are not vectorized (114 bytes for a sign
+    change through integers, now 29).
+  - Aligned as their size, on 32-bit Arm at most 8 and on AArch64 at most 16
+    bytes, as in GCC and clang.
+  - By value they are passed only within a file (`static` functions). The
+    ABIs pass them in vector registers, rivr's structures go elsewhere, so
+    other definitions and calls are errors, not silently incompatible. (Not
+    detected: the address of such a `static` function given to code of
+    another compiler.)
+  - Open: a result passes through a stack slot (a store and a load of 16
+    bytes, `mad` 31 bytes to GCC's 13), a vector variable in a loop stays in
+    memory, and lanes the vectorizer does not take run one by one.
+  - Boost's `dll` compiles and runs; `<experimental/simd>` needs
+    `x86intrin.h`.
 - Alpha (2026-12-25): a structure of one `_Complex float` in `...` passes by
   reference, as GCC does for one `float`; a union of either by value
   (compared with GCC 16.2's `cc1` for nine shapes; `tests/obj/cabi.c`).

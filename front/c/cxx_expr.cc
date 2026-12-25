@@ -64,6 +64,7 @@ void CParser::members(CStruct* d, bool structPacked) {
       bool flex = x.ty->kind == Type::Array && !x.ty->len, open = flex && toks[at - 2].k == T_LBRACK;
       Spec msp = sp;
       attributes(&msp);
+      x.ty = vecOn(x.ty);
       needComplete(flex && !(open && !d->isUnion && !(k() == T_SEMI && k(1) == T_RBRACE)) ? x.ty->elem : x.ty, dc.loc);
       x.align = msp.align;
       x.packed = msp.packed;
@@ -105,6 +106,8 @@ Expr* CParser::unary(Tok op, Expr* e, const Loc& l) {
   if (cxx)
     if (Expr* ov = cxxOperator(tokToOpName(op), &e, 1, l, op))
       return ov;
+  if (vecElemOf(e->ty))
+    return vecUnary(op, e, l);
   if (op == T_PLUS) {
     if (e->ty->kind == Type::Struct && !complexElemOf(e->ty) && !wideOf(e->ty))
       cError(l, "invalid operand %s", tn(e->ty));
@@ -213,6 +216,8 @@ Type* CParser::composite(Type* x, Type* y) {
 }
 
 Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
+  if (cxx && vecElemOf(c->ty))
+    return vecSelect(c, a, b, l);
   // [expr.cond]/2: the type and category of the operand that is no throw
   if (cxx && isThrow(a) != isThrow(b)) {
     Expr *&t = isThrow(a) ? a : b, *v = isThrow(a) ? b : a;
@@ -483,6 +488,12 @@ static bool changes(const Expr* e) {
   case EK::AddrOf:
   case EK::Cast:
   case EK::Field: return changes(e->a);
+  case EK::ArrayLit:
+  case EK::StructLit:
+    for (const Expr* x : e->args)
+      if (x && changes(x))
+        return true;
+    return false;
   default: return true;
   }
 }
@@ -499,7 +510,7 @@ static bool isPlace(const Expr* e) {
 Expr* CParser::cxxRightFirst(Expr* l, Expr* r, Vec<Stmt*>& ss, bool reads) {
   bool cls = l->ty->kind == Type::Struct;
   if (cxxStd < 2017 || unevalDepth || r->ty->kind == Type::Void || r->k == EK::Int || r->k == EK::Float || r->k == EK::Null || r->k == EK::Str ||
-      isFnName(r) || !(changes(l) || (changes(r) && ((reads && !cls) || !isPlace(l)))))
+      isFnName(r) || !(changes(l) || (changes(r) && !vecPure(r) && ((reads && !cls) || !isPlace(l)))))
     return r;
   if (r->ty->kind != Type::Struct && !(cls && isLval(r))) {
     Var* v = newVar(strtab.internf("__right_%u", statics++), rv(r)->ty->unqual(), r->loc);
@@ -1234,6 +1245,10 @@ Expr* CParser::postfix(Expr* e) {
         cxxParseArgList(list, nullptr, nullptr, T_RBRACK);
       Expr* i = list.n ? list[0] : expr();
       expect(T_RBRACK);
+      if (vecElemOf(e->ty)) {
+        e = vecLane(e, i, l);
+        break;
+      }
       if (cxx && e->ty->plain()->kind == Type::Struct) {
         if (Expr* ov = cxxTrySubscript(e, i, l)) {
           e = ov;
@@ -1465,6 +1480,8 @@ Expr* CParser::call(Expr* f) {
   Type* ft = f->ty->unqual();
   checkReturnAbi(ft->elem, l);
   noFloat16(ft, l);
+  if (!isFnName(f) || f->fn->pub)
+    noVecAbi(ft, l);
   bool dots = variadic(ft), open = noproto(ft), hidden = false;
   u32 np = ft->params.n - (dots || open);
   Vec<Expr*> av;
@@ -3196,6 +3213,8 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
       return seq(ss, r);
     }
   }
+  if (cf->fn && cf->fn->pub)
+    noVecAbi(cf->fn->ty, l);
   Vec<Stmt*> pre;
   Vec<Expr*> av;
   Vec<Type*> ts;

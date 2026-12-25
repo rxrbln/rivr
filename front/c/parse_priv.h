@@ -586,6 +586,7 @@ struct CStruct : StructDecl {
   bool isExplSpec = false;
   bool instantiating = false;
   Type* complexElem = nullptr;
+  Type* vecElem = nullptr;  // of the lanes of a GNU C vector
   Sym tmplArgsMangled = 0;
   CxxClassTmpl* tmpl = nullptr;
   Vec<CxxTmplArg> tmplArgs;
@@ -2749,10 +2750,45 @@ struct CParser : ConstHooks {
   bool bytesLeft(Expr* p, bool part, u64& left);
   Expr* libFn(Sym name, const char* sig, Type* ft, const Loc& l);
   Expr* unchecked(Expr* f, Vec<Expr*>& args, const Loc& l);
+  // GNU C's vectors (vec.cc)
+  struct VecX;
+  enum : u8 { VEC_SHUFFLE,
+              VEC_SHUFFLE_LIST,
+              VEC_CONVERT };
+  Vec<Type*> vecTypes;
+  Vec<VecX*> vecs;  // by Expr::ival of their values, from 1
+  Loc vecAttr;      // of the attribute read last, until a type takes it
+  u64 vecBytes = 0;
+  static Type* vecElemOf(Type* t) {
+    t = t->plain();
+    return t->kind == Type::Struct && t->sd ? ((CStruct*)t->sd)->vecElem : nullptr;
+  }
+  Type* vecType(Type* elem, u64 bytes, const Loc& l);
+  Type* vecOn(Type* t);
+  bool hasVec(Type* t) const;
+  void noVecAbi(Type* ft, const Loc& l);
+  Type* vecTruthType(Type* et) const;
+  Expr* vecLanes(Expr* v, const Loc& l);
+  Expr* vecLane(Expr* v, Expr* i, const Loc& l);
+  VecX* vecNode(u8 k, Type* ty, VecX* a = nullptr, VecX* b = nullptr, VecX* c = nullptr);
+  VecX* vecKnown(const Expr* e) const;
+  bool vecPure(const Expr* e) const;
+  bool vecConst(Expr* e, Vec<Expr*>& lanes);
+  VecX* vecOperand(Expr* e, bool copy = false, bool fuse = true);
+  VecX* vecScalar(Expr* e, Type* et, bool count = false);
+  Expr* vecAt(VecX* x, Expr* i, const Loc& l);
+  static bool vecFixed(const VecX* x);
+  Expr* vecMade(VecX* x, Vec<Stmt*>& ss, Var* v, const Loc& l);
+  Expr* vecValue(VecX* x, const Loc& l);
+  Expr* vecUnary(Tok op, Expr* e, const Loc& l);
+  Expr* vecBinary(Tok op, Expr* a, Expr* b, const Loc& l);
+  Expr* vecSelect(Expr* c, Expr* a, Expr* b, const Loc& l);
+  Expr* vecConvert(Expr* e, Type* t, bool expl);
+  Expr* vecBuiltin(u8 what, const Loc& l);
   // __int128 (wide.cc): CStruct::wide, 0 for other types
   Type* wideTypes[2] = {};
   // is d no class for the language?
-  static bool cxxPlain(const CStruct* d) { return d->isMemberFn || d->wide || d->complexElem; }
+  static bool cxxPlain(const CStruct* d) { return d->isMemberFn || d->wide || d->complexElem || d->vecElem; }
   static u8 wideOf(Type* t) {
     t = t->plain();
     return t->kind == Type::Struct && t->sd ? ((CStruct*)t->sd)->wide : 0;
@@ -4403,6 +4439,8 @@ struct CParser : ConstHooks {
     TempsOf temps(*this);
     Vec<Stmt*> ss;
     Expr* init = initializer(t, l, &ss);
+    if (!ss.n && vecElemOf(t) && isStaticConstExpr(init))
+      return init;
     return cxxTempInit(t, init, ss, l);
   }
   Expr* cxxTempConstruct(CStruct* d, Vec<Expr*>& args, const Loc& l, bool fromBraced = false, CxxFunc* ctor = nullptr) {

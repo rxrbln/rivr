@@ -246,7 +246,7 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
   bool simple = !cv && ((t->isNum() && !t->ed && !mi) || t->kind == Type::Bool || (t->kind == Type::Void && !isFn) ||
                         t->id.rank == 6 || wideOf(t));
   Sym ks = 0;
-  if (subs && !simple && (cv || mi || t->kind != Type::Struct || complexElemOf(t))) {
+  if (subs && !simple && (cv || mi || t->kind != Type::Struct || complexElemOf(t) || vecElemOf(t))) {
     StrBuf key;
     mangleType(key, t, nullptr);
     ks = key.intern();
@@ -356,6 +356,11 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
     CStruct* cs = (CStruct*)t->sd;
     if (cs->wide) {
       b.put(cs->wide == 1 ? 'n' : 'o');
+      return;
+    }
+    if (cs->vecElem) {
+      b.put("Dv").putU64(t->size() / cs->vecElem->size()).put('_');
+      mangleType(b, cs->vecElem, subs);
       return;
     }
     if (cs->complexElem) {
@@ -936,6 +941,8 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
   if (f128 && cf->fn->weak && !cf->owner)
     return cxxSkipDeclOrBody();
   Func* f = cxxPartFn(cf);
+  if (f->pub)
+    noVecAbi(f->ty, cf->loc);
   Extern* x = f->pub ? ext(f->name) : nullptr;
   if (cf->defined || f->checked || (x && x->defined))
     cError(cf->loc, "redefinition of '%s'", S(cf->name));
@@ -2766,6 +2773,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
       if (sp.store == K_static) {
         // Static data member
         attributes(&msp);
+        dc.ty = vecOn(dc.ty);
         dc.cnst |= sp.isConstexpr && !dc.isRef;
         Sym link = mangleGlobal(dc.name, d->scope, dc.ty);
         Type* rt = dc.isRef ? dc.ty->plain() : nullptr;
@@ -2868,6 +2876,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         cxxCheckAbstract(mb.ty, dc.loc);
       }
       attributes(&msp);
+      mb.ty = vecOn(mb.ty);
       mb.align = msp.align;
       mb.packed = msp.packed;
       mb.overlaps = msp.overlaps && !mb.isBit;
