@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/jit.h"
+#include "codegen/link.h"
 #include "codegen/target.h"
 #include "comp/abi.h"
 #include "comp/compile.h"
@@ -341,7 +342,24 @@ static bool testNonFatalError(Target& T) {
   return true;
 }
 
+// ARM's PLT stub loads the pc from the slot: ldr ip, [pc, #4]; ldr pc, [pc, ip]
+static bool testArmPlt() {
+  Target* T = targetByName("arm");
+  const u64 pltVA = 0x10f1c2f0, slotVA = 0x10f1d000;
+  Vec<u8> plt;
+  if (!T || !emitPltStub(plt, *T, pltVA, slotVA) || plt.n != pltStubSize(*T))
+    return fprintf(stderr, "testArmPlt: no stub\n"), false;
+  u32 w[4] = {};
+  for (u32 i = 0; i < 16; i++)
+    w[i / 4] |= (u32)plt[i] << i % 4 * 8;
+  if (w[0] != 0xe59fc004 || w[1] != 0xe79ff00c || pltVA + 12 + w[3] != slotVA)
+    return fprintf(stderr, "testArmPlt: %08x %08x .. %08x\n", w[0], w[1], w[3]), false;
+  return true;
+}
+
 int main() {
+  if (!testArmPlt())
+    return 1;
   const char* host = hostTarget();
   if (!host) {
     printf("jit_api: host target not supported for JIT, skipping\n");

@@ -189,7 +189,7 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
   }
   case EM_ARM: {       // arm (A32) PC-relative: ldr ip, [pc, #4]; ldr pc, [pc, ip]; nop; .word (gotSlotVA - (pltVA + 12))
     w32(0xe59fc004u);  // ldr ip, [pc, #4]  (loads offset at pltVA+12)
-    w32(0xe79fc00cu);  // ldr pc, [pc, ip]  (pc = pltVA+12, loads *(pltVA+12+ip) = *gotSlotVA)
+    w32(0xe79ff00cu);  // ldr pc, [pc, ip]  (pc = pltVA+12, loads *(pltVA+12+ip) = *gotSlotVA)
     w32(0xe1a00000u);  // nop
     w32((u32)((i64)gotSlotVA - (i64)(pltVA + 12)));
     return true;
