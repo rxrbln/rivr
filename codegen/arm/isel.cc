@@ -1892,6 +1892,14 @@ struct Sel : ISel {
     }
     return true;
   }
+  // the register and lane of the element that the splat s takes
+  RIVR_NOINLINE u32 elementOf(Inst* s, i64& lane) {
+    Inst* a = s->args[0];
+    if (!splatted(a))
+      return reg(a);
+    lane = a->imm;
+    return reg(a->args[0]);
+  }
   RIVR_NOINLINE void vmove(VReg d, VReg s) {
     u32 rs = s.get(this);
     putVm(sve ? ZORR : VORR, d, rs, rs, 0);
@@ -1990,7 +1998,9 @@ struct Sel : ISel {
     }
     for (u32 k = 0; k < 2 && i->op == ::Op::FMul; k++)
       if (byElement(i->args[k])) {
-        putVm(VFMULE, v(i), reg(i->args[1 - k]), reg(i->args[k]->args[0]), i->ty == IT_VF64);
+        i64 lane = 0;
+        u32 rn = reg(i->args[1 - k]), rm = elementOf(i->args[k], lane);
+        putVm(VFMULE, v(i), rn, rm, (i->ty == IT_VF64) | lane << 8);
         return;
       }
     if (!sve && i->op == ::Op::FDiv && i->aux == 1 && i->ty == IT_VF32 && a->op == ::Op::VSplat && a->args[0]->op == ::Op::Const &&
@@ -2311,6 +2321,10 @@ struct Sel : ISel {
     case ::Op::VSplat: {
       if (byElement(i))
         break;
+      if (splatted(a)) {
+        putI(VDUPE, v(i), reg(a->args[0]), (2 * a->imm + 1) * a->size);
+        break;
+      }
       u32 dsz = !sve && !fl && vnarrow.n && vnarrow[i->id] ? sz - 1 : sz;
       // SVE dup takes SP for encoding 31
       putI(fl ? (sve ? ZDUPE : VDUPE) : (sve ? ZDUPR : VDUPR), v(i), sve && !fl ? regN(a) : reg(a), fl ? fsz : dsz);
@@ -2338,6 +2352,8 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VExtract: {
+      if (splatted(i))
+        break;
       if (isFloatTy(i->ty)) {
         putI(VDUPS, v(i), reg(a), (2 * i->imm + 1) * i->size);
         break;
@@ -2566,9 +2582,10 @@ struct Sel : ISel {
     case ::Op::FMA: {
       for (u32 k = 0; k < 2; k++)
         if (byElement(i->args[k])) {
-          u32 neg = 0, rn = reg(fmaArg(i, 1 - k, neg)), rm = reg(i->args[k]->args[0]), rc = reg(fmaArg(i, 2, neg));
+          i64 lane = 0;
+          u32 neg = 0, rn = reg(fmaArg(i, 1 - k, neg)), rm = elementOf(i->args[k], lane), rc = reg(fmaArg(i, 2, neg));
           vmove(v(i), rc);
-          putR3(VFMLAE, v(i), v(i), rn, rm).imm = fsz | neg << 4;
+          putR3(VFMLAE, v(i), v(i), rn, rm).imm = fsz | neg << 4 | lane << 8;
           return;
         }
       u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));

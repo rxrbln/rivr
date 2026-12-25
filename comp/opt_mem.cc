@@ -862,6 +862,63 @@ RIVR_NOINLINE static bool laneOf(const IRModule& M, Inst* x, Inst*& e, u32& lane
   return true;
 }
 
+// adjacent f32 loaded only for splats are loaded as one vector, splats of its lanes
+void Opt::splatLanes() {
+  struct Elem {
+    Inst *ld, *base;
+    i64 off;
+  };
+  constexpr u32 S = 4, N = 16 / S;
+  Vec<Elem> es;
+  auto join = [&](Block* b) {
+    msort(es, [](const Elem& x, const Elem& y) { return x.base != y.base ? x.base->id < y.base->id : x.off < y.off; });
+    for (u32 j = 0; j + N <= es.n;) {
+      u32 n = 1, at = indexOf(b, es[j].ld);
+      while (n < N && es[j + n].base == es[j].base && es[j + n].off == es[j].off + (i64)(n * S))
+        at = std::min(at, indexOf(b, es[j + n++].ld));
+      if (n == N) {
+        const Loc loc = es[j].ld->loc;
+        Inst* a = addK(es[j].base, es[j].off, b, at, loc);
+        Inst* v = insertAt(b, at++, Op::VLoad, IT_VF32, loc, a);
+        v->size = S;
+        addArg(v, constBefore(v, N, IT_W));
+        at = indexOf(b, v) + 1;
+        for (u32 k = 0; k < N; k++) {
+          Inst* e = insertAt(b, at++, Op::VExtract, IT_F32, loc, v);
+          e->size = S;
+          e->imm = k;
+          replace(es[j + k].ld, e);
+        }
+        changed = true;
+      }
+      j += n;
+    }
+    es.clear();
+  };
+  for (Block* b : f->blocks) {
+    for (u32 j = 0; j < b->insts.n; j++) {
+      Inst* i = b->insts[j];
+      if (i->dead)
+        continue;
+      if (i->op == Op::Store || i->op == Op::VStore || isMemEffect(i->op)) {
+        join(b);
+        j = indexOf(b, i);
+      }
+      if (i->op != Op::Load || i->ty != IT_F32 || i->size != S || i->vol || i->aux || i->imm)
+        continue;
+      bool only = hasRealUser(i);
+      for (Inst* u : i->users)
+        only &= u->op == Op::DbgValue || (u->op == Op::VSplat && u->ty == IT_VF32);
+      if (only) {
+        Elem e{i, nullptr, 0};
+        e.base = addrBase(i->args[0], e.off);
+        es.push(e);
+      }
+    }
+    join(b);
+  }
+}
+
 // A sum that reads every lane of a vector is one reduction: of words modulo the
 // lanes' width, of floats alone where they may be reassociated or in order (VC_OREDF).
 void Opt::laneSums() {

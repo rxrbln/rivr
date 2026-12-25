@@ -20,7 +20,7 @@
 // clang-format off
 #define OPT_PASSES(X)                                                                               \
   X(simplify) X(dominatingConditions) X(foldBranches) X(mergeBlocks) X(forward) X(cse)              \
-  X(hoistCommon) X(inlineMemCalls) X(sroa) X(promote) X(wholeCopies) X(promoteVectors) X(laneSums) \
+  X(hoistCommon) X(inlineMemCalls) X(sroa) X(promote) X(wholeCopies) X(promoteVectors) X(laneSums) X(splatLanes) \
   X(forwardLoads) X(thread) X(boundedIncrements) X(mergeConditions) X(ifConvert)    \
   X(narrow) X(narrowLoads) X(collapsePhiCycles) X(unswitchLoops)                 \
   X(combineAccesses) X(hoistInvariants) X(promoteLoops) X(vectorize) X(vectorizeSearches)           \
@@ -532,6 +532,7 @@ struct Opt : OptEpochs {
   void sroa();
   void promoteVectors();
   void laneSums();
+  void splatLanes();
   void promote();
   static bool loadExtends(Inst* e);
   void narrowLoads();
@@ -918,6 +919,7 @@ struct Opt : OptEpochs {
   Inst* exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi = false);
   bool countedAt(const Loop& L, Block* b, Counted& c);
   bool wordTest(Inst* c, Inst* i0, Inst* n);
+  bool wordSteps(Inst* c, Inst* i0, Inst* n, i64 step);
   bool guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to = nullptr, bool ranges = false);
   u32 guardDepth = 0;  // guarded() through phis
   bool everyIteration(const Loop& L, Inst* p);

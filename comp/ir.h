@@ -910,6 +910,7 @@ struct VecUnit {
   bool segUsed = false;      // they read only the fields VField takes
   u8 lanes = 0;              // VExtract of the words and floats in the first bytes of a vector
   bool ownLanes = false;     // of its own lanes only
+  bool splatLane = false;    // VSplat of an f32 VExtract is no dearer than of a loaded f32
   bool splatLocal = false;   // VSplat may stand in a vector loop (vl and predicates unchanged)
   bool redMax = false;       // scalable: VRed of FMin and FMax
   bool splatAdd = false;     // a product plus a splat stays two operations: the sum takes the scalar

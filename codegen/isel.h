@@ -586,6 +586,8 @@ struct ISel {
   Inst* tested(Inst* c);
   // the users but debug markers, counted up to 3: none, one, two or more
   static u32 realUsers(Inst* x);
+  // an f32 lane that only splats take, from its vector
+  static bool splatted(const Inst* x);
   // a condition of its block that each of its selects and its branch
   // compute again themselves
   bool foldable(Inst* c, Block* b);

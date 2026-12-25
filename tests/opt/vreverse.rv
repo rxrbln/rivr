@@ -25,7 +25,7 @@ fn butterfly(*f32 a) {
 // Opposite directions over the same range have a loop-carried dependence.
 fn overlap(*f32 a) {
     for (isize i = 0; i < 2 * WIDTH; i += 1)
-        a[i] = a[2 * WIDTH - 1 - i] * 2.0;
+        a[i] = a[2 * WIDTH - 1 - i] * 3.0;
 }
 
 fn read_back(*i32 dst, *i32 src, isize start, isize n) {
@@ -59,7 +59,7 @@ fn isize main() {
             return 1;
     shift(&a[0]);
     for (isize i = 0; i < WIDTH; i += 1)
-        if (a[i] != (2 * WIDTH - 1) as f32 * 2.0 || a[WIDTH + i] != (2 * WIDTH - 1) as f32 * 4.0)
+        if (a[i] != (2 * WIDTH - 1) as f32 * 3.0 || a[WIDTH + i] != (2 * WIDTH - 1) as f32 * 9.0)
             return 2;
 
     const isize SIZE = 79;

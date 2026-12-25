@@ -1962,6 +1962,12 @@ RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth, u32 want) {
 RIVR_NOINLINE bool Opt::storedBytes(Inst* st) {
   u32 W = M.wordBits, nb = W / 8, d = st->size;
   Inst* x = st->args[1];
+  // a float's representation from its own register
+  if (Inst* v = x->op == Op::Bitcast ? x->args[0] : nullptr;
+      v && !st->vol && !st->aux && ((v->ty == IT_F64 && d == 8) || (v->ty == IT_F32 && d == 4))) {
+    setArg(st, 1, v);
+    return true;
+  }
   if (x->ty != IT_W || d >= nb || (x->op != Op::ShrL && x->op != Op::Or))
     return false;
   ByteMap t = bytesOf(x, nb - 1, (u32)lowMask(d));
@@ -2312,6 +2318,9 @@ bool Opt::simplifyInst(Inst* i) {
     case Op::FMul:
       if (a->op == Op::FNeg && b->op == Op::FNeg)
         return mutate2(i, Op::FMul, a->args[0], b->args[0]);
+      // x * 2 -> x + x: exact, no constant, and a sum of it needs no FMA's latency
+      if (Inst* two = b->op == Op::VSplat ? b->args[0] : b; isC(two) && (two->ty == IT_F64 ? two->imm == 1ll << 62 : two->ty == IT_F32 && two->imm == 1 << 30))
+        return mutate2(i, Op::FAdd, a, a);
       break;
     case Op::Add:
       // a pointer's constant offset counts modulo 2^ptrBits
@@ -9218,6 +9227,8 @@ void Opt::run() {
       if (PASS(laneSums))
         follow(TIDY);
     }
+    if (M.vec.splatLane && M.vec.lanes && PASS(splatLanes))
+      follow(TIDY);
   }
   // from -O2 on, as GCC's default
   if (M.contract && M.level >= 2 && PASS(contract))

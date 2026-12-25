@@ -43,7 +43,7 @@ fn i64 both(*i64 p, i64 a, i64 b) {
         return 1;
     }
     g = p[0] * a + 3;
-    h = a as f64 * 2.0;
+    h = a as f64 * 3.0;
     2
 }
 
@@ -71,5 +71,5 @@ fn isize main() {
     r += one(&v[0], 3, 2) + one(&v[0], 2, 3) + next(&w, 4) as i64;
     w.on = 0;
     r += next(&w, 6) as i64 + pick(&v[0], 2, 1) + pick(&v[0], 1, 2);
-    (r - 59) as isize
+    (r - 61) as isize
 }

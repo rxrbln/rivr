@@ -3143,13 +3143,16 @@ struct Vectorizer : VecBase {
         min = 1;
       if (U.align && !U.alignOpt && t < min * (i64)L)
         return false;
-      // a known count below two steps unrolls, the vector step too: no branches, constant addresses
+      // a known count of up to two steps unrolls, the vector step too: no branches, constant addresses
       Range a = initRange(16), b = range(n);
-      if (t < 2 * (i64)L && a.lo == a.hi && b.lo == b.hi) {
+      if (t <= 2 * (i64)L && a.lo == a.hi && b.lo == b.hi) {
         sc -= ctl;
         vc -= ctl;
       }
-      u64 steps = (u64)t / L;
+      // each array's alignment test, and the scalar steps up to an aligned address: half a vector on average
+      bool tests = U.align && !U.alignOpt && !ralAll;
+      setup += tests ? 6 * (u64)mem.n : 0;
+      u64 steps = ((u64)t - (tests ? L / 2 : 0)) / L;
       return setup + steps * vc + ((u64)t - steps * L) * sc < (u64)t * sc;
     }
     // a re-rolled loop against the original's step of K copies

@@ -976,6 +976,7 @@ struct Sel : ISel {
       case ::Op::FMax: return b == l;
       case ::Op::FLt:
       case ::Op::FLe: return a == l;  // ucomis b, a
+      case ::Op::VSplat: return (avx() || avx1() || evex()) && laneBytes(u->ty) == l->size;
       case ::Op::FSqrt: return u->ty == l->ty;
       case ::Op::FConv: return (u->ty == IT_F32 || u->ty == IT_F64) && u->ty != l->ty && sseF(u->ty);
       case ::Op::FToI: return u->sign && !(m32 && u->imm);
@@ -3302,6 +3303,18 @@ struct Sel : ISel {
       putVm2(PUNPCKLDQ, v(i), v(i));
       return;
     }
+    if (splatted(a)) {
+      putI(PSHUFD, v(i), reg(a->args[0]), 0x55 * a->imm);
+      return;
+    }
+    // vbroadcastss, vbroadcastsd and vmovddup for two lanes
+    if (memLoad(a)) {
+      MInst& m = putMemLoad(VSPLATL, v(i), a, evex() ? X_EVEX | (f64 ? X_W : 0u) : (u32)X_VEX);
+      m.aux |= opSize(i);
+      m.msize = !f64 ? 0x18 : m.aux & X_V128 ? 0x12
+                                             : 0x19;
+      return;
+    }
     u32 x = reg(a);
     // vbroadcastsd has no form of 16 bytes
     if ((avx() || evex()) && fl && opSize(i) == X_V128) {
@@ -3957,6 +3970,8 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VExtract: {
+      if (splatted(i))
+        break;
       if (i->size == 2) {
         MInst& m = putI(PEXTRW, v(i), reg(a), i->imm);
         m.aux = x128();

@@ -130,6 +130,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   vec.caps[4] |= VC_FTOI | VC_CVT;
   vec.caps[1] |= VC_EXTRACT;
   vec.lanes = 16;
+  vec.splatLane = true;
   vec.caps[2] |= VC_DOTB;
   vec.caps[3] |= VC_EXTRACT;
   ptr32 = ilp32;
@@ -502,6 +503,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     case VPINSRW: mem(OC_FLOAD, true, false, 2, 2); break;
     case MOVDQU_LD:
     case PMOVX:
+    case VSPLATL:
       if (!(m.aux & X_MASK))
         mem(OC_FLOAD, true, false, 1, 0);
       break;
@@ -1046,6 +1048,7 @@ bool X86::enableExt64(ExtQuery q) {
       vec.caps[2] |= VC_SMIN | VC_UMIN;
     }
     vec.fpBytes = (ext & EXT_AVX) && !(ext & EXT_AVX2) ? 32 : 0;
+    vec.splatLane = !(ext & EXT_AVX);  // vbroadcastss loads
     if (ext & EXT_AVX)
       for (u32 r = XMM0; r < XMM0 + 16; r++)
         ri.localRegs.clr(r);
@@ -1057,6 +1060,7 @@ bool X86::enableExt64(ExtQuery q) {
       ri.localRegs.clr(r);
   vec.bytes = p->bytes;
   vec.lanes = 32;
+  vec.splatLane = false;
   vec.fpBytes = 0;
   vec.widen = false;
   vec.entry = 0;
@@ -2936,6 +2940,11 @@ struct X64Emitter : Emitter {
       break;
     // W0 forms; EVEX scales disp8 by the memory operand, a half, quarter
     // or eighth of the 64 bytes (pmovzx/pmovsx 3x/2x, vpmov F3 3x)
+    case VSPLATL:
+      evexN = m.msize == 0x18 ? 4 : 8;
+      vxAm(m.aux, m.msize == 0x12 ? vxB(0xF2, 1, 0x12) : vxB(0x66, 2, m.msize), r0, 0, r1, true, m.imm);
+      evexN = 64;
+      break;
     case PMOVX:
     case VPMOVT: {
       static const u8 n[] = {32, 16, 8, 32, 16, 32};

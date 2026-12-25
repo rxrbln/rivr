@@ -2941,6 +2941,26 @@ below: X1E CoreMark 57,737 / 58,573 (scalar, vec), LINPACK 100 8,691 /
 7,189 / 11,673, SciMark composite 6,298 / 3,819 / 5,380, Richards 26.9 to
 24.2 to 25.1 ms.
 
+With the factors of products as vectors and `int` counters ending at addresses
+(2026-12-25, HISTORY.md), one run on each machine at equal levels, the P-core of
+the Pentium and the X1E (ms: 20M 4x4 products; 400k sums of `a[i] * 2` over 256
+floats' vectors; 1M times `r[i] = (a[i] + b[i]) ^ a[i]` over 128 vectors of `int`):
+
+| | before | new | gcc |
+|---|---:|---:|---:|
+| matrix product, x86-64 | 78 | 69 | 70 |
+| matrix product, x86-64-v3 | 68 | 56 | 51 |
+| matrix product, X1E | 52 | 42 | 42 |
+| doubled sum, x86-64 | 44 | 35 | 34 |
+| doubled sum, x86-64-v3 | 72 | 34 | 34 |
+| doubled sum, X1E | 64 | 51 | 64 |
+| array of vectors, x86-64 | 59 | 42 | 42 |
+| array of vectors, x86-64-v3 | 65 | 46 | 47 |
+| array of vectors, X1E | 51 | 42 | 42 |
+
+Two single lanes of eight words, over 64 different vectors: 90 against GCC's 80
+on x86-64, 99 against 99 with x86-64-v3, 86 against 86 on the X1E.
+
 With lanes summed by one reduction and read from registers (2026-12-25,
 HISTORY.md), one run on each machine at equal levels, the P-core of the Pentium
 and the X1E (ms: 20M sums of `f(a, b)`, all lanes of `a + b` on four and eight

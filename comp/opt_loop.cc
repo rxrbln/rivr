@@ -2683,6 +2683,12 @@ RIVR_NOINLINE bool Opt::wordTest(Inst* c, Inst* i0, Inst* n) {
   return !c->imm || (c->imm == 32 && extendedFrom(i0, 32, sign) && extendedFrom(n, 32, sign));
 }
 
+// or of steps of one from i0 to n where n extended before the loop does: they meet it
+RIVR_NOINLINE bool Opt::wordSteps(Inst* c, Inst* i0, Inst* n, i64 step) {
+  return wordTest(c, i0, n) || (c->imm == 32 && (step == 1 || step == -1) && (c->op == Op::LtS || c->op == Op::LtU) &&
+                                extendedFrom(i0, 32, c->op == Op::LtS));
+}
+
 // P is entered only where a < b holds (compare c's kind): the branch of
 // its only predecessor on a < b, or the other way on b <= a (with to: P's
 // own branch into to); with ranges (current dominators) also the facts at
@@ -3099,7 +3105,7 @@ RIVR_NOINLINE static bool pickIVPlan(Opt& O, const Opt::Loop& L, Inst* iv, Inst*
   bool exitRw = !sr || posRegStep(sr);
   Inst* i0 = iv->args[L.pk];
   bool counted = cmp && !sr && !down && cmp->op != Op::Ne && O.countable(L);
-  bool exitBound = cmp && cmp->op != Op::Ne && O.wordTest(cmp, i0, n) &&
+  bool exitBound = cmp && cmp->op != Op::Ne && O.wordSteps(cmp, i0, n, c) &&
                    O.guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true);
   bool neSafe = cmp && cmp->op == Op::Ne && !sr && O.wordTest(cmp, i0, n) &&
                 (!down || !cmp->imm || (c == -1 && Opt::isK(n, 0)));
@@ -3574,7 +3580,7 @@ bool Opt::lftr() {
       Inst* i0 = iv->args[L.pk];
       bool neSafe = cmp->op == Op::Ne && !sr && wordTest(cmp, i0, n) &&
                     (!down || !cmp->imm || (x->args[1]->imm == -1 && isK(n, 0)));
-      if (!only || !wordTest(cmp, i0, n) ||
+      if (!only || !wordSteps(cmp, i0, n, sr ? 0 : x->args[1]->imm) ||
           (cmp->op != Op::Ne ? !guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true) : !neSafe))
         continue;
       bool testPre = neSafe && (cmp->args[0] == iv || cmp->args[1] == iv);
@@ -3682,6 +3688,10 @@ bool Opt::lftr() {
       Loc loc = cmp->loc;
       Block* P = L.P;
       u32 j = P->insts.n - 1;
+      if (!wordTest(cmp, i0, n)) {
+        n = op2(cmp->op == Op::LtS ? Op::SExt : Op::ZExt, n, nullptr, P, j, loc);
+        n->imm = 32;
+      }
       Inst* q0 = q->args[L.pk];
       bool up = sr ? true : (y->args[1]->imm > 0) == !down;
       Inst* end;

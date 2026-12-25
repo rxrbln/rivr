@@ -202,6 +202,7 @@ OP(PTEST,         "ptest",          scOp(OC_VALU, 0, 1),  9 << 4 | 1,      vxB(0
 // VCVTPS2PH d, s / base, val, disp (msize 1; rounded by MXCSR.RC);
 // VPINSRW d, z, base, disp / VPEXTRW base, s, disp (16-bit lane 0 mem ops)
 OP(PMOVX,         "pmovx")
+OP(VSPLATL,       "vsplatl")  // d from the f32 or f64 at base + disp in every lane, msize = the opcode byte
 OP(PMOVXR,        "pmovxr",         scOp(OC_VALU))  // reg-to-reg vpmovzx*/vpmovsx*, msize = opcode byte
 OP(VPMOVT,        "vpmovt")
 OP(PACKSSDW,      "packssdw",       scOp(OC_VALU),        9 << 4,          vxB(0x66, 1, 0x6B))

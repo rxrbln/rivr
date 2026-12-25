@@ -1188,7 +1188,7 @@ static const CpuModel models[] = {
     {"ev5", "alpha", "prefetch", false, 4, 0, false, ev5, 0, 0, 0, false, false, 0},
     {"ev6", "alpha", "fix,mvi,prefetch", true, 4, 0, false, ev6, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"generic", "rv64 rv64-krnl rv32", "", false, 2, 1, false, rvio, 8, 6, 0, false, false, 0},
-    {"c906", "rv64 rv64-krnl", "c,zicclsm,zfh,xtheadba,xtheadbb,xtheadcondmov,xtheadmac,xtheadmemidx,xtheadfmemidx,xtheadvector,zve32f,zvfh", false, 1, 0, false, c906, 8, 6, 0, false, false, 64, 0, 0, 0, 0, false, 0, CT_WAW_FP | CT_NO_UNROLL | CT_CALL_WORD},
+    {"c906", "rv64 rv64-krnl", "c,zicclsm,zfh,xtheadba,xtheadbb,xtheadcondmov,xtheadmac,xtheadmemidx,xtheadfmemidx,xtheadvector,zve32f,zvl128b,zvfh", false, 1, 0, false, c906, 8, 6, 0, false, false, 64, 0, 0, 0, 0, false, 0, CT_WAW_FP | CT_NO_UNROLL | CT_CALL_WORD},
     {"p550", "rv64 rv64-krnl", "c,zba,zbb", true, 3, 0, false, p550, 8, 6, 0, false, false, 0, 0, 0, 0, 0, false, 0, CT_SPREAD},
     {"rva22", "rv64 rv64-krnl", "c,zba,zbb,zbs,zicbop,zicclsm,zfhmin", true, 4, 0, false, rvooo, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, 1},
     {"rva23", "rv64 rv64-krnl", "c,zcb,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", true, 4, 0, false, rvooo, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, 1},

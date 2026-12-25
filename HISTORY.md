@@ -2243,9 +2243,27 @@ Working end to end on all targets:
     308, AVX-512 360 to 327, AArch64 340 to 324, SVE 464 to 452, POWER8 604 to
     444, RVV 484 to 420 (`tests/c/veclanesum.c`). SQLite with AVX2 0.26%
     smaller, zstd 0.09%.
-  - Open: AArch64 loads the four factors of a matrix product one by one
-    instead of as a vector; the C906 and AltiVec without VSX read lanes from
-    memory; RVV and POWER8 are not timed.
+  - Four adjacent f32 only splat are one vector and splats of its lanes
+    (`splatLanes`): a matrix product's factors on AArch64 (`fmla` by element),
+    SSE2 and POWER8; with AVX a splat of a loaded float is `vbroadcastss`,
+    `vbroadcastsd` or `vmovddup` from memory.
+  - A loop counted by an `int` up to an `n` whose upper half is unknown ends at
+    the address of `n`, extended once before it (`wordSteps`): on x86 the
+    counter and its `i << 4` for elements of 16 bytes go.
+  - AArch64 indexes Q registers by bytes: the scaled form is one more operation
+    (a loop of three accesses 25% slower on the X1E).
+  - `x * 2` is `x + x`; a float's representation is stored from its own
+    register, so pairs of f64 results vectorize.
+  - The C906 has 128-bit registers (`zvl128b`, the extension of that name) and
+    reads lanes from them: its functions of 16-byte vectors have no loops.
+  - AltiVec without VSX has no moves between vector and integer registers, so
+    lanes stay in memory; the vectorizer counts each array's alignment test and
+    the steps up to an aligned address, and leaves loops of 8 lanes scalar.
+  - Bytes, before and after: a 4x4 product x86-64 110 to 77, AVX2 267 to 203,
+    AArch64 60 to 52, POWER8 120 to 92; lanes 1 and 6 of eight on the 7400 612
+    to 32; seven functions that read lanes on the C906 490 to 320
+    (`tests/c/vecfactor.c`). Lua, bzip2, zstd and SQLite within 0.4%.
+  - Open: RVV, the C906, AltiVec and POWER8 are not timed.
 - GNU C's vectors, `vector_size` (2026-12-25), an overlay of the C and C++
   front end (`front/c/vec.cc`) without changes to the IR or a backend:
   - A vector is an aligned structure of an array of lanes. Each operation

@@ -2,8 +2,8 @@
 // ir-target: x86-64
 // ir-flags: --unroll 0
 // i32 values compared at 32 bits (CoreMark's matrix_sum): the sum's sign
-// extension before its compare goes, the compare of the u32 counter needs
-// no zero extension of the bound; the result's extension goes in clip and
+// extension before its compare goes, the loop over c ends at the address of
+// the bound, extended once before it; the result's extension goes in clip and
 // stays in its copy in main (the count a global so the loop stays), on both
 // sides of the bound's branch, which if-conversion by cost keeps (the compare
 // would be on the sum's cycle); a branch on a constant compared with a value
@@ -11,7 +11,7 @@
 // ir-count: 2 sext32
 // ir-count: 3 lts32
 // ir-count: 1 les32
-// ir-count: 2 ltu32
+// ir-count: 1 ltu32
 // ir-count: 2 ne32
 fn i32 clip(*i32 c, u32 n, i32 lim) {
     i32 t = 0;

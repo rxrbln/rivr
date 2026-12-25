@@ -1949,6 +1949,12 @@ struct Sel : ISel {
       m.nu = 0;
       return;
     }
+    if (splatted(a)) {
+      u32 w = (u32)a->imm ^ (be ? 0 : lanesBE() ? 1
+                                                : 3);
+      putI(XXSPLTW, v(i), reg(a->args[0]), w);
+      return;
+    }
     u32 x = reg(a), tv = newV(RC_VEC);
     if (!vsx()) {
       // AltiVec: through an aligned stack slot, the word or single in
@@ -2158,6 +2164,8 @@ struct Sel : ISel {
     case ::Op::VRed: vred(i, a, vt); break;
     // the doubleword of the lane first, as mfvsrd and scalars have it
     case ::Op::VExtract: {
+      if (splatted(i))
+        break;
       u32 x = reg(a), n = 8 / i->size, dw = (u32)i->imm / n, w = (u32)i->imm % n;
       if (!be) {
         w = n - 1 - w;

@@ -131,6 +131,8 @@ ARM::ARM(bool macos, bool krnl) {
              FT_ANDN | FT_FIELD;
   // [xn, xm{, lsl #log2(size)}], ldur from -256, ldr up to 4095 (scaled)
   addr.index(1, true);
+  // a scaled index of a Q register is one more operation (Neoverse N1 optimization guide, 3.14; the X1E too)
+  addr.shifts[4] = 1;
   addr.dispLo = -256;
   addr.dispHi = 4095;
   // post- and pre-index by 9 bits
@@ -161,6 +163,7 @@ ARM::ARM(bool macos, bool krnl) {
   vec.caps[4] |= VC_CVT | VC_FTOI;
   vec.caps[1] |= VC_EXTRACT;
   vec.lanes = 16;
+  vec.splatLane = true;
   vec.caps[3] |= VC_EXTRACT;
   // fcvtl, fcvtn (ARMv8.0): f16 elements in f32 lanes, f32 in f64 lanes
   vec.caps[5] |= VC_HALF;
@@ -443,6 +446,7 @@ bool ARM::enableExt(ExtQuery q) {
     return true;
   ext |= EXT_SVE | (sve2 ? (u32)EXT_SVE2 : 0u);
   vec.bytes = 0;
+  vec.splatLane = false;
   // urhadd (SVE2), uabd; VAccW into words by udot
   vec.avg = sve2;
   vec.abd = 1 | 2 | 4;
@@ -1148,8 +1152,9 @@ struct A64Emitter : Emitter {
       case EF_VINS: w |= E(m.r[2]) << 5 | E(m.r[0]); break;
       case EF_VDUP: {
         u32 imm5 = m.op == VDUPR   ? 1u << m.imm
-                   : m.op == VDUPE ? (m.imm == 3 ? 2u : m.imm ? 8u
-                                                              : 4u)
+                   : m.op == VDUPE ? (m.imm > 3 ? (u32)m.imm : m.imm == 3 ? 2u
+                                                           : m.imm        ? 8u
+                                                                          : 4u)
                                    : (u32)(m.imm & 31);
         w |= (m.op == VUMOV && m.aux ? 0x40000000u : 0u) | imm5 << 16 | E(m.r[1]) << 5 | E(m.r[0]);
         break;
@@ -1351,12 +1356,12 @@ struct A64Emitter : Emitter {
           E(m.r[0]));
       break;
     }
-    // by element 0 of m (Arm ARM C7.2, FMUL, FMLA and FMLS by element)
+    // by element imm >> 8 of m (Arm ARM C7.2, FMUL, FMLA and FMLS by element)
     case VFMULE:
-      b32(0x4F809000 | (u32)(m.imm & 1) << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
+      b32(0x4F809000 | (u32)(m.imm >> 8 & 1) << 21 | (u32)(m.imm >> 9 & 1) << 11 | (u32)(m.imm & 1) << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     case VFMLAE:
-      b32(0x4F801000 | (u32)(m.imm & 1) << 22 | (u32)(m.imm >> 4 & 1) << 14 | E(m.r[3]) << 16 | E(m.r[2]) << 5 | E(m.r[0]));
+      b32(0x4F801000 | (u32)(m.imm >> 8 & 1) << 21 | (u32)(m.imm >> 9 & 1) << 11 | (u32)(m.imm & 1) << 22 | (u32)(m.imm >> 4 & 1) << 14 | E(m.r[3]) << 16 | E(m.r[2]) << 5 | E(m.r[0]));
       break;
     case VFMLA:
       b32(((m.imm & 15) == 3 ? 0x4E400C00 : 0x4E20CC00 | (u32)(m.imm & 1) << 22) | (u32)(m.imm >> 4 & 1) << 23 | E(m.r[3]) << 16 |

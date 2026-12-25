@@ -55,6 +55,7 @@ bool RISCV::enableExt(ExtQuery q) {
       {"zfh", 0, FT_F16CVT | FT_F16},
       {"zicclsm", 0, FT_MISALIGNED},
       {"zvfhmin", EXT_ZVFHMIN, 0},
+      {"zvl128b", EXT_ZVL128B, 0},
       {"zvfh", EXT_ZVFHMIN | EXT_ZVFH, FT_F16CVT},
   };
   // RV32's baseline (baseExts): each may be left out, D goes with F
@@ -113,12 +114,9 @@ bool RISCV::enableExt(ExtQuery q) {
     ext |= EXT_V;
     features |= FT_VEC;
     vec.bytes = vec.align = 0;
-    vec.minBytes = ext & EXT_ZVE32F ? 4 : 16;  // Zvl32b of Zve32*, V's Zvl128b (RVV 1.0 18.2, 18.3)
     vec.partial = true;
-    if (!(ext & EXT_ZVE32F)) {
-      vec.lanes = 16;
-      vec.ownLanes = true;
-    }
+    vec.lanes = 16;
+    vec.ownLanes = true;
     vec.splatLocal = true;
     // the C906: vfmacc takes as long as vfmul and vfadd.vf
     vec.splatAdd = ext & EXT_XTHEADVECTOR;
@@ -139,6 +137,8 @@ bool RISCV::enableExt(ExtQuery q) {
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT |
                                 VC_OREDF | (ext & EXT_XTHEADVECTOR ? 0u : (u32)(VC_CVT | VC_FTOI));
   }
+  // Zvl32b of Zve32*, V's Zvl128b (RVV 1.0 18.2, 18.3)
+  vec.minBytes = ext & EXT_ZVE32F && !(ext & EXT_ZVL128B) ? 4 : 16;
   if (all || zvbb)
     ext |= EXT_ZVBB;
   // vector rotates and byte swaps

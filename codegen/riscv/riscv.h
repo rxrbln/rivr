@@ -96,7 +96,8 @@ enum Ext : u32 { EXT_ZBA = 1u << 0,
                  EXT_THMEMIDX = 1u << 19,
                  EXT_THFMEMIDX = 1u << 20,
                  EXT_F = 1u << 21,
-                 EXT_D = 1u << 22 };
+                 EXT_D = 1u << 22,
+                 EXT_ZVL128B = 1u << 23 };
 
 inline MInst mB(u16 op, u32 a, u32 b, u32 blk) {
   MInst m;

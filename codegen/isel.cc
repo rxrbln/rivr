@@ -1899,6 +1899,13 @@ Inst* ISel::tested(Inst* c) {
   return a;
 }
 
+bool ISel::splatted(const Inst* x) {
+  bool only = x->op == Op::VExtract && x->ty == IT_F32;
+  for (const Inst* u : x->users)
+    only &= u->op == Op::DbgValue || u->op == Op::VSplat;
+  return only;
+}
+
 u32 ISel::realUsers(Inst* x) {
   u32 n = 0;
   for (u32 k = 0; k < x->users.n && n <= 2; k++)
