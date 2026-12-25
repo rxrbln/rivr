@@ -653,7 +653,10 @@ void BPF::isel(IRModule& m, IRFunc& f, MFunc& mf) {
       mf.blocks[r.blk].weight.clear();
       if (r.hi - r.lo <= 4) {
         MBlock& mb = mf.blocks[r.blk];
+        u32 last = fix.targets[r.hi - 1];
         for (u32 k = r.lo; k + 1 < r.hi; k++) {
+          if (fix.targets[k] == last)
+            continue;
           MInst j;
           j.op = JCCI;
           j.nu = 1;
@@ -662,13 +665,17 @@ void BPF::isel(IRModule& m, IRFunc& f, MFunc& mf) {
           j.aux = CEQ;
           j.sym = fix.targets[k];
           mb.insts.push(j);
-          mb.succs.push(fix.targets[k]);
+          bool dup = false;
+          for (u32 t : mb.succs)
+            dup |= t == j.sym;
+          if (!dup)
+            mb.succs.push(j.sym);
         }
         MInst br;
         br.op = P_J;
-        br.sym = fix.targets[r.hi - 1];
+        br.sym = last;
         mb.insts.push(br);
-        mb.succs.push(fix.targets[r.hi - 1]);
+        mb.succs.push(last);
         continue;
       }
       u32 mid = r.lo + (r.hi - r.lo) / 2;

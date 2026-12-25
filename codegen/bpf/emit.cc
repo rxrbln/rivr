@@ -40,7 +40,7 @@ BPF::BPF(bool be) {
   callReach = INT16_MAX * 8;  // a tail call's ja
   // r0..r5 caller-saved, r6..r9 callee-saved (VM saves/restores across calls),
   // r8 and r9 serve as spill scratch when spilling (sFree = 3: allocatable otherwise).
-  static constexpr u8 order[] = {R0, R1, R2, R3, R4, R5, R6, R7, R8, R9};
+  static constexpr u8 order[] = {R0, R1, R2, R3, R4, R5, R6, R7};
   initRegs(RC_INT, order, countof(order), 0, R8, R9, 3);
   setRange(ri.callerSaved, R0, R5);
   setRange(ri.calleeSaved, R6, R9);
