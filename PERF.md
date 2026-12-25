@@ -2941,6 +2941,21 @@ below: X1E CoreMark 57,737 / 58,573 (scalar, vec), LINPACK 100 8,691 /
 7,189 / 11,673, SciMark composite 6,298 / 3,819 / 5,380, Richards 26.9 to
 24.2 to 25.1 ms.
 
+With copies of vectors made in parts joined (2026-12-25, HISTORY.md), one run
+on each machine at equal levels (ms: 20M products of 4x4 matrices with operands
+that do not depend on the last result, 20M calls of `*r = *r * *a` on eight
+floats), the P-core of the Pentium and the X1E:
+
+| | before | new | gcc |
+|---|---:|---:|---:|
+| 4x4 product, x86-64 | 100 | 78 | 70 |
+| 4x4 product, x86-64-v3 | 83 | 73 | 51 |
+| 4x4 product, X1E | 71 | 63 | 42 |
+| eight floats, x86-64-v3 | 21 | 14 | 14 |
+
+`a * b + c`, the sum and eight floats at the baselines are unchanged. RVV and
+SVE are only measured by code size and run under qemu so far.
+
 With vectors kept out of stack slots (2026-12-25, HISTORY.md), functions of
 GNU C's `vector_size` on four floats, one run on each machine, baseline
 vectors of both compilers (ms: 20M calls of `*r = *a * *b + *c`, 41M vectors
@@ -2952,7 +2967,7 @@ summed in a loop, 20M products of 4x4 matrices):
 | sum | 235 | 37 | 37 | 205 | 39 | 39 |
 | 4x4 product | 281 | 169 | 127 | 192 | 85 | 41 |
 
-The product still builds its vectors of one repeated lane in memory. The code
+The product still read its local copy `v = b[i]` through the stack. The code
 of all kernels is the same as before; bzip2 1.1 (user time against the build
 before: `-9` +0.2% and +0.9%, `-d` -1.1% and +0.8%) is within the spread.
 

@@ -118,7 +118,8 @@ enum class Op : u8 {
   DbgValue,
   // vectors: VLen(rem) is min(rem, lanes) lanes of imm bytes for the vector
   // operations up to the next VLen (RVV vl, SVE predicate), on units with
-  // partial vectors; VLoad(addr, vl) and VStore(addr, v, vl) of vl lanes
+  // partial vectors (aux 1: rem is a constant that every register of the unit
+  // holds); VLoad(addr, vl) and VStore(addr, v, vl) of vl lanes
   // (all of them on fixed width units), elements of size bytes (narrower
   // than the lanes: extended by sign, truncated; VC_WIDEN; VStore sign:
   // lane values fit unsigned [0, 2^(8*size) - 1]; VecUnit::packSat: sign and
@@ -354,6 +355,8 @@ Inst* irSoleUser(const Inst* i);
 u32 irRealUsers(const Inst* i, u32 limit = ~0u);
 void irCopyMeta(Inst* dst, const Inst* src);
 u32 irAccessBytes(const Inst* i);
+// the lanes vector length vl stands for on every unit, or 0
+u32 knownLanes(const Inst* vl);
 // a block's phis come first; ids are below IRFunc::nextId
 
 struct Block {

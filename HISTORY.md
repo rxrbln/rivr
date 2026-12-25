@@ -2193,8 +2193,27 @@ Working end to end on all targets:
     AArch64, a sum over an array 90 to 47 (GCC: 54), eight floats 66 to 28.
     Sixteen such functions take 38% less code on x86-64, 37% on AArch64, 38%
     on POWER8 and 14% with AVX2 (`tests/c/vecslots.c`).
-  - Open: scalable units (RVV, SVE), whose loops over a vector's lanes keep
-    their run-time length, and a 32-byte result copied in halves (AVX2).
+  - Local copies: a load of bytes that an available store copied unchanged
+    reads them where they came from (`F v = b[i]` and its lanes).
+  - Copies in parts (`wholeCopies`): a slot's bytes that are stored or loaded
+    as one vector and copied in words or halves elsewhere are copied as that
+    vector; stores of one value to each lane, or of zeros, become a splat.
+    Then the promotion above applies, also to 32-byte vectors with AVX2.
+  - Scalable units (RVV, SVE): up to two vectors of a length known to fit
+    every register are straight-line code instead of a loop, their `VLen`
+    marked (`aux` 1), so that forwarding and promotion know the lanes. A splat
+    fills whole registers and ends a length on RVV: found with 1024-bit
+    registers, where a store after one wrote past its slot. Such functions
+    take single registers on RVV, no groups of eight.
+  - A slot aligned beyond the frame's alignment keeps it only where its
+    address escapes.
+  - Ten functions on four and eight floats: RVV 1120 to 396 bytes, SVE 2328
+    to 528, SSE2 on i386 1122 to 675, POWER8 640 to 448, AVX2 741 to 639,
+    AArch64 384 to 352, x86-64 390 to 368. Lua, bzip2, zstd and SQLite within
+    0.05%.
+  - Open: a slot of two vectors that a loop updates (eight floats summed on a
+    16-byte unit), a word loop's variable with SSE2 on i386, single lanes read
+    from a computed vector (`v[0] + v[1]`), and AArch64's products by a lane.
 - GNU C's vectors, `vector_size` (2026-12-25), an overlay of the C and C++
   front end (`front/c/vec.cc`) without changes to the IR or a backend:
   - A vector is an aligned structure of an array of lanes. Each operation
@@ -2219,8 +2238,7 @@ Working end to end on all targets:
     other definitions and calls are errors, not silently incompatible. (Not
     detected: the address of such a `static` function given to code of
     another compiler.)
-  - Open: lanes the vectorizer does not take run one by one, and a vector of
-    one repeated lane (`{v[0], v[0], v[0], v[0]}`) is built in memory.
+  - Open: lanes the vectorizer does not take run one by one.
   - Boost's `dll` compiles and runs; `<experimental/simd>` needs
     `x86intrin.h`.
 - Alpha (2026-12-25): a structure of one `_Complex float` in `...` passes by

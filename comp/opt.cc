@@ -9159,19 +9159,23 @@ void Opt::run() {
     }
   }
   verify("opt-memory");
-  if (full && step(PS_slpVectorize, [&] { return slpVectorize(M, f); })) {
-    follow(CLEAN);
-    // the copies it made vectors of may read what vector loops wrote
-    changed = false;
-    PASS(forwardLoads);
-    PASS(promoteVectors);
-    if (changed) {
+  if (full && (M.features & FT_VEC)) {
+    bool joined = step(PS_slpVectorize, [&] { return slpVectorize(M, f); });
+    joined |= PASS(wholeCopies);
+    if (joined) {
       follow(CLEAN);
-      PASS(deadStores);
-      dseIn.reset();
-      follow(CLEAN);
+      // copies as vectors may read what vector loops wrote
+      changed = false;
+      PASS(forwardLoads);
+      PASS(promoteVectors);
+      if (changed) {
+        follow(CLEAN);
+        PASS(deadStores);
+        dseIn.reset();
+        follow(CLEAN);
+      }
+      verify("opt-slp");
     }
-    verify("opt-slp");
   }
   // from -O2 on, as GCC's default
   if (M.contract && M.level >= 2 && PASS(contract))

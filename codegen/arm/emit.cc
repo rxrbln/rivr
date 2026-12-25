@@ -453,6 +453,7 @@ bool ARM::enableExt(ExtQuery q) {
   vec.slp = false;
   vec.earlyUnroll = false;
   vec.partial = true;
+  vec.minBytes = 16;  // the shortest SVE vector
   vec.ff = true;
   vec.exact = true;
   for (u32 k = 0; k < 4; k++)

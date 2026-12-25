@@ -5531,17 +5531,21 @@ struct Vectorizer : VecBase {
         knownSc = true;
         remSc = tr > tail ? tr - tail : 0;
       }
-      // RVV (!U.exact): LMUL is at least 1 (the function's register need picks it), so one
-      // straight-line step covers remSc lanes that fit a register of the unit's minimum size
-      if (knownSc && remSc > 0 && remSc * S <= U.minBytes && !U.exact && S <= 2 && !tail && !inds.n && !streams.n && !dep &&
+      // at most two straight-line steps of the lanes that every register of the unit holds
+      const u64 minLanes = U.minBytes / S;
+      if (knownSc && remSc > 0 && remSc <= 2 * minLanes && !tail && !inds.n && !streams.n && !dep &&
           !scalarRed && !flushAt) {
         curCopies = 0;
         for (Red& r : reds)
           r.acc = r.wide;
-        Inst* vl = mkW(cur, Op::VLen, k(cur, (i64)remSc));
-        vl->imm = S;
-        body(cur, i, 0, vl);
-        i = mkW(cur, Op::Add, i, k(cur, (i64)remSc));
+        for (u64 n; remSc; remSc -= n) {
+          n = std::min(remSc, minLanes);
+          Inst* vl = mkW(cur, Op::VLen, k(cur, (i64)n));
+          vl->imm = S;
+          vl->aux = 1;
+          body(cur, i, 0, vl);
+          i = mkW(cur, Op::Add, i, k(cur, (i64)n));
+        }
       } else {
         if (U.exact && !M.size && M.level >= 2 && !flushAt && !dep && !scalarRed && regNeed + reds.n + 4 <= U.regs)
           loop(cur, i, 2, i);

@@ -20,7 +20,7 @@
 // clang-format off
 #define OPT_PASSES(X)                                                                               \
   X(simplify) X(dominatingConditions) X(foldBranches) X(mergeBlocks) X(forward) X(cse)              \
-  X(hoistCommon) X(inlineMemCalls) X(sroa) X(promote) X(promoteVectors) \
+  X(hoistCommon) X(inlineMemCalls) X(sroa) X(promote) X(wholeCopies) X(promoteVectors) \
   X(forwardLoads) X(thread) X(boundedIncrements) X(mergeConditions) X(ifConvert)    \
   X(narrow) X(narrowLoads) X(collapsePhiCycles) X(unswitchLoops)                 \
   X(combineAccesses) X(hoistInvariants) X(promoteLoops) X(vectorize) X(vectorizeSearches)           \
@@ -671,7 +671,13 @@ struct Opt : OptEpochs {
   bool forwards(Inst* l, Inst* s);
   bool forwardStore(Inst* l, Inst* s);
   bool forwardCopies(Inst* l, Inst* s);
-  static bool wholeVec(Inst* i);
+  static u32 wholeVec(Inst* i);
+  static bool sameVl(Inst* a, Inst* b);
+  static Inst* copySource(Inst* x);
+  Inst* vlAt(Block* b, u32& at, u32 n, u32 size);
+  Inst* newVl(Block* b, u32& at, u32 n, u32 size);
+  bool oneAccess(const Vec<Inst*>& xs, Inst* a, u32 n, u32& lo, u32& hi);
+  bool wholeCopies();
   static bool onlyCopied(Inst* l);
   void toExt(Inst* l, Inst* v);
   struct MemOp {

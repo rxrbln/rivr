@@ -1024,15 +1024,18 @@ void irCopyMeta(Inst* dst, const Inst* src) {
   dst->aux = src->aux;
 }
 
+u32 knownLanes(const Inst* vl) {
+  if (vl->op == Op::VLen)
+    return vl->aux && vl->args[0]->op == Op::Const ? (u32)vl->args[0]->imm : 0;
+  return vl->op == Op::Const && vl->imm > 0 && vl->imm <= 64 ? (u32)vl->imm : 0;
+}
+
 u32 irAccessBytes(const Inst* i) {
   if (i->op == Op::Load || i->op == Op::Store)
     return i->size;
-  if (i->op == Op::VLoad && !i->imm && (i->aux == 0 || i->aux == 2) && i->args.n >= 2 &&
-      i->args[1]->op == Op::Const && i->args[1]->imm > 0 && i->args[1]->imm <= 64)
-    return (u32)i->args[1]->imm * (i->size ? i->size : laneBytes(i->ty));
-  if (i->op == Op::VStore && !i->imm && (i->aux == 0 || i->aux == 2) && i->args.n >= 3 &&
-      i->args[2]->op == Op::Const && i->args[2]->imm > 0 && i->args[2]->imm <= 64)
-    return (u32)i->args[2]->imm * (i->size ? i->size : laneBytes(i->args[1]->ty));
+  bool ld = i->op == Op::VLoad;
+  if ((ld || i->op == Op::VStore) && !i->imm && (i->aux == 0 || i->aux == 2) && i->args.n >= (ld ? 2 : 3))
+    return knownLanes(i->args[ld ? 1 : 2]) * (i->size ? i->size : laneBytes(ld ? i->ty : i->args[1]->ty));
   return 0;
 }
 

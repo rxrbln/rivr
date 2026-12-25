@@ -2129,15 +2129,23 @@ static void alignCalls(IRModule& m, IRFunc* f, u32 align) {
 
 // slots aligned beyond the types' 8 bytes and what the frames keep: grown by
 // the difference, their address rounded up at run time (with alloca the frame
-// is not realigned)
+// is not realigned). Where the address does not escape nothing can tell.
 void alignSlots(IRModule& m, IRFunc* f) {
   u32 keep = m.stackAlign, lim = f->hasAlloca ? std::max(keep, 8u) : m.slotAlign;
   Vec<u32> want;
   want.resize(f->slots.n);
+  Vec<u8> seen;
+  seen.resize(f->slots.n);
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && i->op == Op::Slot && f->slots[(u32)i->imm].align > lim)
+        seen[(u32)i->imm] |= addressEscapes(i) ? 2 : 1;
   bool any = false;
   u32 args = 0;  // the alignment calls want of their stack arguments
   for (u32 k = 0; k < f->slots.n; k++) {
     Slot& s = f->slots[k];
+    if (seen[k] == 1)
+      s.align = lim;
     want[k] = s.align > lim ? s.align : 0;
     if (want[k] && !s.size) {
       args = std::max(args, s.align);

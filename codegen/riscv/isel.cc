@@ -2777,13 +2777,15 @@ void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     // cap LMUL where high register-group width hurts non-renamed RVV pipes:
     // narrow strided loads/stores (m2) and 64-bit float loops (m4)
     u32 cap = l;
-    bool wideSeg = false, hasVLen = false;
+    bool wideSeg = false, hasVLen = false, single = true;
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {
         if (i->dead)
           continue;
-        if (i->op == ::Op::VLen)
+        if (i->op == ::Op::VLen) {
           hasVLen = true;
+          single &= i->aux == 1;
+        }
         if (s.xthead() && i->size == 2 && (s.isF16Load(i) || (i->op == ::Op::VStore && i->args[1]->ty == IT_VF32)))
           s.halves = true;
         if ((i->op == ::Op::VLoad || i->op == ::Op::VStore) && i->imm >= 2) {
@@ -2805,9 +2807,10 @@ void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
         if (i->ty == IT_VF64 && cap > 2)
           cap = 2;
       }
-    if (!hasVLen)
+    // lengths every register holds need no groups
+    if (single)
       cap = 0;
-    else if (s.halves && !cap)
+    if (hasVLen && s.halves && !cap)
       cap = 1;
     if (wideSeg && need <= 15) {
       if (cap > 2)
