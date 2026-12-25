@@ -1780,6 +1780,8 @@ bool CParser::cxxEvalRequiresClause(u32 reqTok, CxxScope* sc, const Vec<CxxTmplP
   volatile bool holds = false;
   return sfinae([&] {
            curNs = sc;
+           if (sc && sc->isClass)
+             curClass = sc->cls;
            if (params && args)
              for (u32 i = 0; i < params->n && i < args->n; i++)
                cxxBindTmplArg((*params)[i].name, (*args)[i], l);

@@ -2156,6 +2156,9 @@ Working end to end on all targets:
       of namespace scope lost `volatile`.
     - A function that gives an instance of a class template by value did not
       complete it: a crash in lowering.
+  - Constraints of a class's friends and members are checked in the class:
+    `requires` on a private type made `filter_view`'s iterators
+    incomparable since access control (btop did not compile).
   - Members of unrelated bases are ambiguous ([class.member.lookup]/6),
     whatever they are; virtual bases count once.
   - Partial specializations are ordered also where an argument cannot be
