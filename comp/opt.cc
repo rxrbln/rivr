@@ -6538,6 +6538,7 @@ RIVR_NOINLINE bool Opt::dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
   if (edges != 1)
     return false;
   d.blocks.push(b);
+  d.open.push(0);
   d.on[b->id] = 1;
   u32 setMark = d.setVals.n;
   u32 added = 0;
@@ -6611,6 +6612,7 @@ RIVR_NOINLINE bool Opt::dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
           return true;
         }
       } else if (t->op == Op::CondBr && t->tgt[0] != t->tgt[1]) {
+        d.open.back() = 1;
         if (dfaSearch(d, b, t->tgt[0], X) || dfaSearch(d, b, t->tgt[1], X))
           return true;
       }
@@ -6624,6 +6626,7 @@ RIVR_NOINLINE bool Opt::dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
   d.setVals.resize(setMark);
   d.on[b->id] = 0;
   d.blocks.pop();
+  d.open.pop();
   return false;
 }
 
@@ -6696,8 +6699,9 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
     // a path from the switch back to its case loops in the copy
     Block* last = d.self ? cl[0] : d.target;
     Inst* j = f->newInst(Op::Br, IT_VOID, c, t->loc);
-    i64 v;
-    bool cond = t->op == Op::CondBr && next && !dfaKnown(d, t->args[0], v);
+    // The values known now include the next lap's phis: not what the
+    // search knew at the branch
+    bool cond = next && d.open[i];
     if (cond) {
       // an undecided branch: the path's side continues in the copy
       j->op = Op::CondBr;
@@ -6782,6 +6786,7 @@ bool Opt::dfaThread() {
   };
   auto clearKnown = [&]() {
     d.blocks.clear();
+    d.open.clear();
     for (Inst* x : d.setVals)
       d.known[x->id] = 0;
     d.setVals.clear();

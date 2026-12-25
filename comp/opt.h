@@ -505,7 +505,8 @@ struct Opt : OptEpochs {
   static const u32 DFA_PATH = 16, DFA_INSTS = 48;
   struct DfaPath {
     Vec<Block*> blocks;
-    Vec<u8> on;  // by block id
+    Vec<u8> open;  // by place in blocks: its branch was undecided there
+    Vec<u8> on;    // by block id
     Vec<i64> val;
     Vec<u8> known;       // by instruction id
     Vec<Inst*> setVals;  // values made known along the path (mark-rolled back)
