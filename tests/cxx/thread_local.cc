@@ -1,5 +1,5 @@
 // only: x86-64 x32 arm64 rv64 rv32
-// modes: base soft
+// modes: base soft jit
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 // rivr C++ test: thread_local objects are constructed at their first use, constants before

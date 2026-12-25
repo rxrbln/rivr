@@ -7,6 +7,9 @@
 #include "comp/compile.h"
 #include <cmath>
 #include <cstdio>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 static float hostScale(float x, float k) { return x * k + 1.5f; }
 
@@ -241,6 +244,71 @@ static bool testHostCallbacks(Target& T) {
   return true;
 }
 
+#ifndef _WIN32
+struct Counter {
+  intptr_t (*count)(intptr_t);
+  intptr_t start, got;
+};
+
+static bool testThreadLocal(Target& T) {
+  IRModule M;
+  M.wordBits = T.wordBits();
+  M.ptrBits = T.ptrBits();
+  M.bigEndian = T.bigEndian;
+  M.cc = T.cc;
+  const u32 W = M.wordBits / 8;
+
+  // thread_local word n = 5; word count(word k) { return n += k; }
+  Global& g = M.globals.add();
+  g.name = strtab.intern("n");
+  g.sect = Global::TDATA;
+  g.tls = true;
+  g.align = 64;
+  g.size = W;
+  putN(g.data, 5, W, M.bigEndian);
+  IRFunc* f = addFunc(M, "count", IT_W, {IT_W}, true);
+  Block* b = f->newBlock(nullptr);
+  Inst* k = f->emitEnd(b, Op::Arg);
+  Inst* p = f->emitEnd(b, Op::Global);
+  Inst* v = f->emitEnd(b, Op::Load, IT_W, IRFunc::zeroLoc, p);
+  Inst* s = f->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, v, k);
+  Inst* st = f->emitEnd(b, Op::Store, IT_VOID, IRFunc::zeroLoc, p, s);
+  v->size = st->size = (u8)W;
+  f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, s);
+
+  CompileOptions opt;
+  opt.optLevel = 2;
+  JitImage img;
+  Obj o;
+  StrBuf err;
+  if (!jitCompileIR(M, T, opt, img, o, &err)) {
+    fprintf(stderr, "testThreadLocal compile failed: %s\n", err.c_str());
+    return false;
+  }
+  Counter c[4];
+  pthread_t t[countof(c)];
+  c[0].count = (intptr_t (*)(intptr_t))img.lookup(o, "count");
+  c[0].count(100);
+  for (u32 i = 0; i < countof(c); i++) {
+    c[i].count = c[0].count;
+    c[i].start = i;
+    pthread_create(&t[i], nullptr, [](void* a) -> void* {
+      Counter* x = (Counter*)a;
+      for (u32 r = 0; r < 1000; r++)
+        x->got = x->count(x->start);
+      return nullptr; }, &c[i]);
+  }
+  for (u32 i = 0; i < countof(c); i++) {
+    pthread_join(t[i], nullptr);
+    if (c[i].got != 5 + 1000 * (intptr_t)i) {
+      fprintf(stderr, "thread %u counted %lld\n", i, (long long)c[i].got);
+      return false;
+    }
+  }
+  return c[0].count(1) == 106;
+}
+#endif
+
 static bool testNonFatalError(Target& T) {
   IRModule M;
   M.wordBits = T.wordBits();
@@ -288,6 +356,10 @@ int main() {
     return 1;
   if (!testHostCallbacks(*T))
     return 1;
+#ifndef _WIN32
+  if (!T->pe && !testThreadLocal(*T))
+    return 1;
+#endif
   if (!testNonFatalError(*T))
     return 1;
   // Verify a subsequent valid compile still works after error recovery.

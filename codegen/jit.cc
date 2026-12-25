@@ -22,6 +22,8 @@
 #endif
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <libkern/OSCacheControl.h>
+#endif
+#ifndef _WIN32
 #include <pthread.h>
 #endif
 
@@ -224,6 +226,68 @@ static void bindImports(const Obj& o, u8* iat) {
 }
 #endif
 
+#ifndef _WIN32
+// the blocks of a program's thread-local variables, each in front of it its
+// links: a thread frees its own when it ends, the image those that are left
+struct TlsBlock {
+  TlsBlock *next, *prev;
+  struct TlsState* owner;
+};
+struct TlsState {
+  pthread_key_t key;
+  pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  TlsBlock* blocks = nullptr;
+  u64 align, head;  // of an allocation, and the block's offset in it
+
+  explicit TlsState(u64 al) : align(std::max<u64>(al, alignof(TlsBlock))), head(alignUp(sizeof(TlsBlock), align)) {
+    if (pthread_key_create(&key, [](void* p) {
+          TlsBlock* b = (TlsBlock*)p - 1;
+          b->owner->drop(b);
+        }))
+      fatal("no key left for the thread-local variables of JIT code");
+  }
+  ~TlsState() {
+    pthread_key_delete(key);
+    while (blocks)
+      drop(blocks);
+  }
+  void drop(TlsBlock* b) {
+    pthread_mutex_lock(&lock);
+    (b->prev ? b->prev->next : blocks) = b->next;
+    if (b->next)
+      b->next->prev = b->prev;
+    pthread_mutex_unlock(&lock);
+    free((u8*)(b + 1) - head);
+  }
+  void* add(const JitTls* t) {
+    void* p;
+    if (posix_memalign(&p, (size_t)align, (size_t)(head + t->size)))
+      fatal("no memory for the thread-local variables of JIT code");
+    u8* v = (u8*)p + head;
+    if (t->filled)
+      memcpy(v, t->init, t->filled);
+    memset(v + t->filled, 0, t->size - t->filled);
+    TlsBlock* b = (TlsBlock*)v - 1;
+    b->prev = nullptr;
+    b->owner = this;
+    pthread_mutex_lock(&lock);
+    b->next = blocks;
+    if (blocks)
+      blocks->prev = b;
+    blocks = b;
+    pthread_mutex_unlock(&lock);
+    if (pthread_setspecific(key, v))
+      fatal("no memory for the thread-local variables of JIT code");
+    return v;
+  }
+};
+static void* tlsBlock(const JitTls* t) {
+  TlsState* s = (TlsState*)t->state;
+  void* p = pthread_getspecific(s->key);
+  return p ? p : s->add(t);
+}
+#endif
+
 static void* resolveHostSym(const Vec<JitSym>* hostSyms, const char* name) {
   if (!hostSyms)
     return nullptr;
@@ -235,6 +299,10 @@ static void* resolveHostSym(const Vec<JitSym>* hostSyms, const char* name) {
 }
 
 static void* resolveExt(const Vec<JitSym>* hostSyms, const Vec<void*>& libs, const char* name, bool weak = false) {
+#ifndef _WIN32
+  if (std::string_view(name) == JIT_TLS_BLOCK)
+    return (void*)tlsBlock;
+#endif
   if (void* p = resolveHostSym(hostSyms, name))
     return p;
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
@@ -256,6 +324,17 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
     fatal("internal: JitImage already loaded");
   if (hasTlsData(o))
     fatal("TLS is not supported in JIT (%s)", T.name);
+
+#ifndef _WIN32
+  for (u32 g = 0; g < o.dataName.n; g++)
+    if (o.dataSec[g] == Global::DATA && std::string_view(S(o.dataName[g])) == JIT_TLS) {
+      u8* p = o.data.p + o.dataOff[g];
+      JitTls t;
+      memcpy(&t, p, sizeof t);
+      t.state = tls = new TlsState(t.align);
+      memcpy(p, &t, sizeof t);
+    }
+#endif
 
   // collect undefined external functions (PLT stubs) and data (resolved via dlsym)
   Vec<u32> extFns;
@@ -481,6 +560,9 @@ JitImage::~JitImage() {
   if (funcTable)
     RtlDeleteFunctionTable(funcTable);
 #endif
+#ifndef _WIN32
+  delete tls;
+#endif
   if (dataBase)
     munmap(dataBase, dataSize);
   if (base)
@@ -551,11 +633,15 @@ bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& i
   while (jitCompileLock.test_and_set(std::memory_order_acquire))
     ;
   struct Unlock {
+    Target& T;
+    bool jit;
     ~Unlock() {
+      T.jit = jit;
       clearFatalTrap();
       jitCompileLock.clear(std::memory_order_release);
     }
-  } guard;
+  } guard{T, T.jit};
+  T.jit = true;
   resetDiagErrors();
   jmp_buf jb;
   setFatalTrap(&jb, err);

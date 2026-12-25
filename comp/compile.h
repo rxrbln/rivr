@@ -53,6 +53,17 @@ struct CompileOptions {
   const char* profileUse = nullptr;  // -fprofile-use[=FILE]: apply PGO profile data
 };
 
+// thread-local variables of a program in the JIT: the words of the module's
+// JIT_TLS global (init and state are addresses), which JIT_TLS_BLOCK takes
+// and returns the calling thread's variables for
+#define JIT_TLS "__rv_tls"
+#define JIT_TLS_BLOCK "__rv_tls_block"
+struct JitTls {
+  const void* init;
+  uintptr_t filled, size, align;  // bytes copied from init, of the block (the rest zero)
+  void* state;                    // the JIT's
+};
+
 // source files to machine code and read-only data in o, which refers to M
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o);
 // IR module directly to machine code and read-only data in o (no front ends)

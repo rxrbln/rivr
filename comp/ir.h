@@ -1073,6 +1073,9 @@ struct IRModule {
   const char* argsFn = nullptr;     // Target::argsFn
   bool softFloat = false;           // floats passed and returned as integers
   i32 tlsStart = -1;                // __rv_tls_start(initial stack pointer), which _start calls (Target::tls)
+  i32 tlsBlock = -1;                // JIT_TLS_BLOCK (Target::jit)
+  u32 tlsDesc = 0;                  // with it: its argument, a global
+  Vec<i64> tlsAt;                   // and by global a thread-local variable's offset in the block
   u32 trap = 0, trapBytes = 0;      // ObjTarget::trap
   bool pe = false, macho = false;   // Target::pe, macho
   bool interpose = false;           // a PIC object: its exported functions may be replaced at load time

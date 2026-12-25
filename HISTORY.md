@@ -2177,6 +2177,23 @@ Working end to end on all targets:
     are mangled as g++'s; so are packs of the enclosing class.
   - `is_assignable` and assignments know the implicit copy assignment
     beside a class's other `operator=`.
+- Thread-local variables in the JIT (2026-12-25): its code cannot place them
+  in the static blocks of the threads of a running process, so those a program
+  uses are parts of one block a thread, allocated at the thread's first access
+  and freed when it ends (`JitImage`, POSIX thread-specific data).
+  - `layoutTls` gives them their offsets, `lowerTls` replaces their addresses
+    after the optimizer, which sees separate objects as in an executable: one
+    call a function for the block, in a block that dominates all uses, outside
+    of loops. No backend has a part in it: i386 and alpha, without
+    thread-local storage in executables, have it in the JIT (`_Thread_local`
+    is accepted there with `--jit`).
+  - A function of one access takes 2.9 ns instead of 0.8 on x86-64 (X1E 2.7
+    and 2.0), a loop over thread-local arrays the same time as compiled ahead.
+  - Tests: `tests/c/tls.c` and `tests/cxx/thread_local.cc` in the JIT,
+    `tests/c/tlsthread.c` (eight threads, 50 rounds), `tests/jit_api.cc`.
+  - Limits: thread-local variables that a shared library defines are an error;
+    gdb does not show the program's; Windows, and hosts whose JIT cannot call
+    C functions yet (HP-PA, IA-64).
 - Vectors that pass through stack slots (2026-12-25), on units of fixed width:
   - A vector is often copied in other lanes than it was computed in (a
     structure's 16 bytes as two words), so its load did not match the store.

@@ -1,5 +1,5 @@
 // only: x86-64 x32 arm64 rv64 rv32
-// modes: base soft obj
+// modes: base soft obj jit
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 /* thread-local variables of a program without a C library: set up by its own _start */

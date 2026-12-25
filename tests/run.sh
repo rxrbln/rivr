@@ -1071,6 +1071,16 @@ part_jit() {
 		else
 			echo "FAIL $TARGET $OPT jit C with -lc -lm"; cat $OUT/jit-libc.err; fail=$((fail+1))
 		fi
+		# the variables of several threads, also with an executable's static ones
+		for v in --jit "-o $OUT/tlsthread"; do
+			if $RIVR --target $TARGET $OPT -lc tests/c/tlsthread.c $v > $OUT/tlsthread.out 2> $OUT/tlsthread.err \
+				&& { [ "$v" = --jit ] || $OUT/tlsthread > $OUT/tlsthread.out; } \
+				&& printf '0 42 abcd 10 1.5\nexit 42 abcd\n' | diff - $OUT/tlsthread.out >> $OUT/tlsthread.err; then
+				pass=$((pass+1))
+			else
+				echo "FAIL $TARGET $OPT threads $v"; cat $OUT/tlsthread.err; fail=$((fail+1))
+			fi
+		done
 		summary "$TARGET $OPT jit"
 	elif [ "$RUN" != tests/remote.sh ] && [ "$RUN" != - ] && [ -x objs/cross/$TARGET/rivr ]; then
 		cpu=$(qemu_cpu_host $TARGET)

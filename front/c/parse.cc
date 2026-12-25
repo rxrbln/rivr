@@ -1011,7 +1011,7 @@ void CParser::specifiers(Spec& sp) {
       if (sp.tls)
         cError(loc(), "duplicate '_Thread_local'");
       std::string_view tn_ = T.name;
-      bool hasTls = !T.pe && !T.macho && (tn_ == "x86-64" || tn_ == "x32" || tn_ == "arm64" || tn_ == "rv64" || tn_ == "rv32");
+      bool hasTls = !T.pe && (T.jit || tn_ == "x86-64" || tn_ == "x32" || tn_ == "arm64" || tn_ == "rv64" || tn_ == "rv32");
       if (!hasTls)
         cError(loc(), "'_Thread_local' is not supported on target '%s'", T.name);
       sp.tls = true;

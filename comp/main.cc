@@ -613,6 +613,7 @@ extern "C"
   if (base % T->pageSize)
     fatal("image base must be aligned to the page size %llu", (unsigned long long)T->pageSize);
   T->loadAddr = jit ? ~0ull : base;
+  T->jit = jit;
   const u64 LOW = 1u << 30;  // code from below here is in reach of 31-bit addresses
   T->fixedLow = !T->pic && !T->pe && !T->macho && !jit && !shared && (object ? cli.noPic : base < LOW);
 

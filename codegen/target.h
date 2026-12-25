@@ -164,6 +164,7 @@ struct Target : TargetCost, ObjTarget {
     u32 mmap = 0;
     i8 head = 0;
   } tls;
+  bool jit = false;  // for JitImage: thread-local variables in blocks of its own on every system
   // --- register file and codegen hooks ---
   const u64* impOpBits = nullptr;  // opcodes 0..511 with implicit operands (non-set: explicit m.r[] only)
   RegInfo ri;

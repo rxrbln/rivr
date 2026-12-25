@@ -383,7 +383,7 @@ static void reachRoots(IRModule& M, bool object, bool helpers, Vec<u8>& live, Ve
       if (S(f->name) == std::string_view(M.argsFn))
         argsFn = f;
   for (IRFunc* f : M.funcs)
-    if ((M.hasMain && f->index == M.mainIdx) || (i32)f->index == M.tlsStart || (object ? f->exported && (!f->weak || f->replaceable) : argsFn && f == argsFn) ||
+    if ((M.hasMain && f->index == M.mainIdx) || (i32)f->index == M.tlsStart || (i32)f->index == M.tlsBlock || (object ? f->exported && (!f->weak || f->replaceable) : argsFn && f == argsFn) ||
         (helpers && f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>")) {
       live[f->index] = 1;
       work.push(f->index);
@@ -1269,7 +1269,95 @@ static void checkPureConstFunc(const IRModule& M, IRFunc* f, const Vec<u32>* scc
   }
 }
 
+// The variables' addresses in the calling thread's block (layoutTls). One call
+// for them, in the nearest block that dominates all uses and is in no loop.
+RIVR_NOINLINE static void lowerTls(IRModule& M, IRFunc* f) {
+  Vec<Inst*> vars;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && i->op == Op::Global && M.globals[(u32)i->imm].tls)
+        vars.push(i);
+  if (!vars.n)
+    return;
+  ensureDominators(f);
+  auto up = [&](Block* b) { return f->blocks[(u32)f->domIdom[b->id]]; };
+  Block* at = nullptr;
+  for (Inst*& i : vars) {
+    bool used = false;
+    for (const Inst* u : i->users)
+      used |= u->op != Op::DbgValue;
+    if (!used || f->domIdom[i->bb->id] < 0) {
+      if (used) {  // in unreachable code
+        i->op = Op::Const;
+        i->imm = 0;
+      } else {
+        killInst(i);
+      }
+      i = nullptr;
+      continue;
+    }
+    if (!at)
+      at = i->bb;
+    while (!irDominates(f, at, i->bb))
+      at = up(at);
+  }
+  irEpoch++;
+  memEpoch++;
+  if (!at)
+    return;
+  Vec<u8> in;
+  for (Block* h = at;; h = up(h)) {
+    if (irLoopHeader(f, h)) {
+      Vec<Block*> latches;
+      for (Block* p : h->preds)
+        if (irDominates(f, h, p))
+          latches.push(p);
+      in.assign(f->blocks.n, 0);
+      irLoopBody(f, h, latches, in);
+      if (in[at->id] && up(h) != h)
+        at = up(h);
+    }
+    if (up(h) == h)
+      break;
+  }
+  u32 k = 0;
+  while (k < at->insts.n) {
+    const Inst* i = at->insts[k];
+    if (i->op != Op::Phi && i->op != Op::Arg && i->op != Op::EhPtr && i->op != Op::EhSel)
+      break;
+    k++;
+  }
+  for (u32 j = k; j < at->insts.n; j++)
+    if (const Inst* i = at->insts[j]; !i->dead && i->op == Op::Global && M.globals[(u32)i->imm].tls) {
+      k = j;
+      break;
+    }
+  Inst* desc = f->emitAt(at, k, Op::Global);
+  desc->imm = M.tlsDesc;
+  Inst* block = f->emitAt(at, k + 1, Op::Call, IT_W, IRFunc::zeroLoc, desc);
+  block->imm = M.tlsBlock;
+  for (Inst* i : vars) {
+    if (!i)
+      continue;
+    i64 off = M.tlsAt[(u32)i->imm];
+    if (!off) {
+      replaceAllUses(i, block);
+      killInst(i);
+      continue;
+    }
+    // the variable's instruction in place: a function may have many
+    Inst* o = f->emitAt(at, k + 2, Op::Const);
+    o->imm = off;
+    i->op = Op::Add;
+    i->imm = 0;
+    addArg(i, block);
+    addArg(i, o);
+  }
+}
+
 static void expandFunc(IRModule& M, IRFunc* f, u32 optLevel) {
+  if (M.tlsBlock >= 0)
+    lowerTls(M, f);
   expand(M, f);
   tidyExpanded(M, f, optLevel);
   expandProducts(M, f);
@@ -1939,6 +2027,74 @@ RIVR_NOINLINE static void registerFrames(IRModule& M, bool shared) {
     hook("__rivr_eh_deregister", "__deregister_frame", ".fini_array.0");
 }
 
+// The JIT's code cannot place its thread-local variables in the static blocks
+// of the threads of this process: those the program uses become parts of one
+// block a thread, whose address a const function returns (lowerTls).
+RIVR_NOINLINE static void layoutTls(IRModule& M, bool lib) {
+  Vec<u8> live, used;
+  reach(M, lib, true, live);
+  used.assign(M.globals.n, 0);
+  for (const IRFunc* f : M.funcs)
+    for (const Block* b : f->blocks)
+      for (const Inst* i : b->insts)
+        if (live[f->index] && !i->dead && i->op == Op::Global)
+          used[(u32)i->imm] = 1;
+  u64 size = 0;
+  u32 W = M.ptrBits / 8, align = 1;
+  bool any = false;
+  Global init;
+  M.tlsAt.assign(M.globals.n, 0);
+  for (u8 sect : {Global::TDATA, Global::TBSS, Global::NONE})
+    for (u32 v = 0; v < used.n; v++) {
+      const Global& g = M.globals[v];
+      if (!g.tls || !used[v] || g.sect != sect)
+        continue;
+      if (g.undef || sect == Global::NONE)
+        fatal("thread-local variable '%s' of a library is not supported in JIT code", S(g.name));
+      any = true;
+      M.tlsAt[v] = (i64)alignUp(size, g.align);
+      size = (u64)M.tlsAt[v] + g.size;
+      align = std::max(align, g.align);
+      if (sect == Global::TBSS)
+        continue;
+      init.data.resize((u32)M.tlsAt[v]);
+      appendBytes(init.data, g.data);
+      init.data.resize((u32)size);
+      for (const GlobalRef& r : g.refs)
+        init.refs.push(GlobalRef{(u32)M.tlsAt[v] + r.off, r.func, r.index, r.addend});
+    }
+  if (!any)
+    return;
+  M.tlsDesc = M.globals.n;
+  Global t;
+  t.name = strtab.intern(JIT_TLS);
+  t.sect = Global::DATA;
+  t.align = W;
+  for (u64 w : {(u64)0, (u64)init.data.n, size, (u64)align, (u64)0})
+    putN(t.data, w, W, M.bigEndian);
+  t.size = t.data.n;
+  if (init.data.n)
+    t.refs.push(GlobalRef{0, false, M.tlsDesc + 1, 0});
+  M.globals.push(std::move(t));
+  init.name = strtab.intern(JIT_TLS "_init");
+  init.sect = Global::RELRO;
+  init.align = align;
+  init.size = init.data.n;
+  if (init.size)
+    M.globals.push(std::move(init));
+  IRFunc* f = M.A.make<IRFunc>();
+  f->name = strtab.intern(JIT_TLS_BLOCK);
+  f->index = M.funcs.n;
+  f->nparams = 1;
+  f->paramTy.push(IT_W);
+  f->retVal = true;
+  f->retTy = IT_W;
+  f->isConst = f->nothrow = true;
+  fillDefaultAbi(M, f);
+  M.funcs.push(f);
+  M.tlsBlock = (i32)f->index;
+}
+
 // a program started by rivr's _start or the JIT calls the hooks before main
 // and, last first, after it or from its own exit(); with -lc main's result goes
 // to libc's exit(), which flushes stdio buffers
@@ -2138,6 +2294,8 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     bool libc = opt.libc && !T.pe && !T.macho;
     wrapMain(M, libc, libc && opt.dynamic && opt.startStub);
   }
+  if (T.jit && !T.pe)
+    layoutTls(M, lib);
   if (T.tls.set && opt.startStub && M.hasMain && !opt.shared && !opt.libc && !opt.dynamic)
     for (const Global& g : M.globals)
       if (g.tls) {
@@ -2276,6 +2434,13 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     }
   callIslands(T, o, true);
   T.finishText(o);
+  // the block has them, the image none of its own
+  if (T.jit && !T.pe)
+    for (Global& g : M.globals)
+      if (g.tls) {
+        g.tls = g.exported = g.keep = false;
+        g.sect = Global::NONE;
+      }
   emitDataSections(M, T, opt, o, lib);
 }
 
