@@ -1,0 +1,30 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// float values that live across a loop between their definitions and uses: ia64's pipelined loops rotate f32 and up
+import std;
+
+[8]f32 a, b;
+volatile f32 one = 1.0;
+
+fn u64 work(isize at) {
+    for (isize i = 0; i < 8; i += 1)
+        a[i] = min(max(max(min(b[i], b[i]), b[i]), a[i]), b[i]);
+    [64]u64 x, y;
+    for (isize i = 0; i < 64; i += 1)
+        x[i] = i as u64 * 0x14aec363bfe8e909 ^ 0x3c00000;
+    for (isize i = 0; i < 64; i += 1)
+        y[i] = x[63 - i];
+    for (isize i = 0; i < 8; i += 1)
+        a[i] = max(b[i], a[i]);
+    y[at]
+}
+
+fn isize main() {
+    for (isize i = 0; i < 8; i += 1)
+        b[i] = i as f32 + one;
+    u64 r = work(5);
+    for (isize i = 0; i < 8; i += 1)
+        printf("%d ", a[i] as i32);
+    printf("%x\n", r);
+    0
+}

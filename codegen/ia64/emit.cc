@@ -3308,6 +3308,9 @@ struct IaEmitter : Emitter {
       for (u32 r = 0; r < NPHYS; r++) {
         st.writtenAny[r] = written[r];
         st.fixedReg[r] = !fpReg(r) || (written[r] && (readFirst[r] || liveIn[X].has(r)));
+        // the rotation moves every name from f32 on: nothing lives there across the loop
+        if (r >= F0 + 32 && r < F0 + 128 && liveIn[X].has(r))
+          return false;
       }
       for (u32 j = 0; j < n; j++) {
         const MInst& m = body[j];
