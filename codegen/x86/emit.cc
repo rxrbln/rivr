@@ -129,6 +129,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   vec.caps[5] |= VC_HALF;
   vec.caps[4] |= VC_FTOI | VC_CVT;
   vec.caps[1] |= VC_EXTRACT;
+  vec.lanes = 16;
   vec.caps[2] |= VC_DOTB;
   vec.caps[3] |= VC_EXTRACT;
   ptr32 = ilp32;
@@ -1010,6 +1011,7 @@ bool X86::enableExt64(ExtQuery q) {
     features &= ~(FT_FROUND | FT_CRC32C | FT_FSELECT);
     vec.bytes = 8;
     vec.fpBytes = 0;
+    vec.lanes = 0;
     vec.reverse = vec.widen = false;
     vec.regs = 8;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT;

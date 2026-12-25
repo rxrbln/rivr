@@ -1534,6 +1534,16 @@ struct Vectorizer : VecBase {
       if (allAccw && !hasStore && tripBound(t) && t >= 16 && t < (i64)U.bytes)
         subBytes = t >= 32 && U.bytes > 32 ? 32u : 16u;
     }
+    // integers of a loop too short for one vector of the unit, of plain accesses:
+    // a part of it (floats are left to SLP)
+    if (vbytes() > 16 && !U.align && !isVecFloat(lane) && !reds.n && !groups.n && !ivLane && !reverse) {
+      bool plain = true;
+      for (const Mem& m : mem)
+        plain &= m.st == 1 && !m.rev && m.sz == S;
+      i64 t;
+      if (plain && tripBound(t) && t >= (i64)std::max(16 / S, 4u) && t < (i64)(vbytes() / S))
+        subBytes = t * S >= 32 ? 32u : 16u;
+    }
     // counter lanes: a vector of i0 + j stepped by adds (fixed width), or VIota
     if (ivLane && (isVecFloat(lane) || !(caps() & VC_ADD) || (!U.bytes && !(caps() & VC_IOTA))))
       return false;

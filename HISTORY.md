@@ -2211,9 +2211,26 @@ Working end to end on all targets:
     to 528, SSE2 on i386 1122 to 675, POWER8 640 to 448, AVX2 741 to 639,
     AArch64 384 to 352, x86-64 390 to 368. Lua, bzip2, zstd and SQLite within
     0.05%.
-  - Open: a slot of two vectors that a loop updates (eight floats summed on a
-    16-byte unit), a word loop's variable with SSE2 on i386, single lanes read
-    from a computed vector (`v[0] + v[1]`), and AArch64's products by a lane.
+  - A slot of several vectors is promoted by its parts, as many as half the
+    vector registers (eight floats summed on 16-byte units). Joining and
+    promotion also run before partial redundancy elimination, which made a
+    summed vector four words around the loop on i386 with SSE2.
+  - Lanes of a computed vector are read from its register (`v[0] + v[1]`,
+    `VExtract` of words and floats, `VecUnit::lanes`) on x86-64 and AArch64:
+    after everything else, so that whole copies are not taken apart.
+  - AArch64 multiplies by a lane (`fmul`, `fmla`, `fmls` by element) where a
+    splat is only a factor.
+  - Integer loops of four or more lanes that do not fill a wide unit's vector
+    run in a part of it: with AVX2 four words were widened to 64-bit lanes.
+  - Misaligned parts join where the unit loads them (the zeros of a 32-byte
+    slot were stored as 4, 8, 8, 8 and 4 bytes).
+  - Ten functions (`tests/c/veclanes.c` has their kind): x86-64 631 to 483
+    bytes, AVX2 791 to 669, AVX-512 1029 to 885 (with constants), i386 with
+    SSE2 1216 to 664, AArch64 548 to 456, SVE 820 to 668, POWER8 732 to 648,
+    RVV 614 to 552.
+  - Open: lanes read on RVV and POWER, and in the upper half of 32-byte
+    vectors, go through memory; AArch64 loads the four factors of a matrix
+    product one by one instead of as a vector.
 - GNU C's vectors, `vector_size` (2026-12-25), an overlay of the C and C++
   front end (`front/c/vec.cc`) without changes to the IR or a backend:
   - A vector is an aligned structure of an array of lanes. Each operation

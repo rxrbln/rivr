@@ -2941,6 +2941,26 @@ below: X1E CoreMark 57,737 / 58,573 (scalar, vec), LINPACK 100 8,691 /
 7,189 / 11,673, SciMark composite 6,298 / 3,819 / 5,380, Richards 26.9 to
 24.2 to 25.1 ms.
 
+With vectors of several registers and lanes kept out of memory (2026-12-25,
+HISTORY.md), one run on each machine at equal levels, the P-core of the Pentium
+and the X1E (ms: 41M sums of the lanes of `a + b` on four words, 20M steps of
+`s += a[i] * 2` on eight floats, 20M products of 4x4 matrices):
+
+| | before | new | gcc |
+|---|---:|---:|---:|
+| lanes of a sum, x86-64 | 36 | 38 | 28 |
+| lanes of a sum, x86-64-v3 | 52 | 41 | 25 |
+| lanes of a sum, X1E | 38 | 34 | 39 |
+| eight floats, x86-64 | 36 | 10 | 36 |
+| eight floats, x86-64-v3 | 47 | 17 | 8 |
+| eight floats, X1E | 59 | 19 | 62 |
+| 4x4 product, x86-64 | 84 | 84 | 70 |
+| 4x4 product, x86-64-v3 | 74 | 74 | 61 |
+| 4x4 product, X1E | 63 | 53 | 42 |
+
+With x86-64-v3 the step is one fused multiply-add into the sum; GCC computes
+`a[i] * 2` as `a[i] + a[i]` and adds that, in half the time.
+
 With copies of vectors made in parts joined (2026-12-25, HISTORY.md), one run
 on each machine at equal levels (ms: 20M products of 4x4 matrices with operands
 that do not depend on the last result, 20M calls of `*r = *r * *a` on eight

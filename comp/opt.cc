@@ -2660,6 +2660,26 @@ bool Opt::simplifyInst(Inst* i) {
       if (a->op == Op::FNeg)
         return mutate1(i, Op::FAbs, a->args[0]);
     }
+    // bits only read as a float are loaded as one, once words are no longer joined
+    if (i->op == Op::Bitcast && a->op == Op::Load && postVec && !a->vol && !a->aux && !a->imm && a->ty == IT_W &&
+        (i->ty == IT_F32 || i->ty == IT_F64) && a->size == floatBits(i->ty) / 8) {
+      bool all = true;
+      for (Inst* u : a->users)
+        all &= u->op == Op::DbgValue || (u->op == Op::Bitcast && u->ty == i->ty);
+      if (all) {
+        a->ty = i->ty;
+        a->sign = false;
+        for (u32 k = a->users.n; k-- > 0;) {
+          Inst* u = a->users[k];
+          if (u->op == Op::DbgValue)
+            dropArgs(u);
+          else if (u != i)
+            replace(u, a);
+        }
+        replace(i, a);
+        return true;
+      }
+    }
     if (i->op == Op::Bitcast && a->op == Op::Bitcast && i->ty == a->args[0]->ty &&
         (isFloatTy(i->ty) ||
          (a->ty == IT_F64 && (i->ty == IT_I64 || M.wordBits == 64)) ||
@@ -9025,6 +9045,7 @@ RIVR_NOINLINE void Opt::combineAccesses(bool consts) {
 }
 
 void Opt::run() {
+  laneReads = false;
   if (!f->blocks.n)
     return;
   auto verify = [&](const char* stage) {
@@ -9116,6 +9137,13 @@ void Opt::run() {
     bool any = false;
     if (step(PS_forwardLoads, [&] { any = loads(true); return changed; }))
       follow(CLEAN);
+    // copies of vectors before a merge makes phis of their words
+    if (full && (M.features & FT_VEC) && PASS(wholeCopies)) {
+      follow(CLEAN);
+      PASS(forwardLoads);
+      PASS(promoteVectors);
+      follow(CLEAN);
+    }
     if (M.size < 2 && any && PASS(loadPRE)) {
       follow(CLEAN);
       // A load phi can make a repeated branch decidable on one edge.
@@ -9162,8 +9190,9 @@ void Opt::run() {
   if (full && (M.features & FT_VEC)) {
     bool joined = step(PS_slpVectorize, [&] { return slpVectorize(M, f); });
     joined |= PASS(wholeCopies);
-    if (joined) {
+    if (joined)
       follow(CLEAN);
+    if (joined || vecSlots()) {
       // copies as vectors may read what vector loops wrote
       changed = false;
       PASS(forwardLoads);
@@ -9175,6 +9204,17 @@ void Opt::run() {
         follow(CLEAN);
       }
       verify("opt-slp");
+    }
+    if (M.vec.lanes && vecSlots()) {
+      laneReads = true;
+      loadsEpoch = ~0ull;
+      idle[PS_forwardLoads] = {};
+      if (PASS(forwardLoads)) {
+        follow(CLEAN);
+        PASS(deadStores);
+        dseIn.reset();
+        follow(CLEAN);
+      }
     }
   }
   // from -O2 on, as GCC's default

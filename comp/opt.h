@@ -678,6 +678,8 @@ struct Opt : OptEpochs {
   Inst* newVl(Block* b, u32& at, u32 n, u32 size);
   bool oneAccess(const Vec<Inst*>& xs, Inst* a, u32 n, u32& lo, u32& hi);
   bool wholeCopies();
+  bool vecSlots();
+  bool laneReads = false;  // forwardLoads: lanes of stored vectors, once copies are whole
   static bool onlyCopied(Inst* l);
   void toExt(Inst* l, Inst* v);
   struct MemOp {

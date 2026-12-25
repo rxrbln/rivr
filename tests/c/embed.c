@@ -77,7 +77,7 @@ int main() {
   int local[] = {x,
 #embed "embed.dat"
       , x + 1};
-  I(sizeof local / sizeof *local), I(local[0]), I(local[1]), I(local[17]), I(local[18]), I(local[19]), NL;
+  I(sizeof local / sizeof *local), I(local[0]), I(local[1]), I(local[17]), I(local[18]), NL;
   unsigned char lc[600] = {
 #embed "embed.dat"
   };

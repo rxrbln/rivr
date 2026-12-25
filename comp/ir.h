@@ -184,7 +184,7 @@ enum class Op : u8 {
   // the high half of c 0 without b
   VDotB,
   VReverse,  // reverse all lanes of a full fixed-width vector
-  VExtract,  // element imm of the vector viewed as size-byte lanes, zero extended
+  VExtract,  // element imm of the vector viewed as size-byte lanes: a word, zero extended, or a float (VecUnit::lanes)
   // VPack(a, b) (units with slp): lane 0 = a, lane 1 = b (2-wide SLP);
   // VSwap(v): swaps the halves of a 16-byte vector
   VPack,
@@ -907,6 +907,7 @@ struct VecUnit {
   u32 caps[VEC_TYPES] = {};  // VecCap bits by type - IT_V8
   u8 seg = 0;                // structure loads and stores of 2 .. seg fields (VLoad imm, VField)
   bool segUsed = false;      // they read only the fields VField takes
+  u8 lanes = 0;              // VExtract of the words and floats in the first bytes of a vector
   bool splatLocal = false;   // VSplat may stand in a vector loop (vl and predicates unchanged)
   bool redMax = false;       // scalable: VRed of FMin and FMax
   bool splatAdd = false;     // a product plus a splat stays two operations: the sum takes the scalar

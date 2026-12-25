@@ -6,7 +6,7 @@
 // vector loop each), two loops in an outer loop, main's zeroed arrays (16);
 // vector loops of up to four iterations are unrolled
 // ir-target: x86-64
-// ir-count: 91 vstore
+// ir-count: 90 vstore
 // ir-count: 10 vall
 // modes: ext
 fn two(*u8 a, *u8 b, isize n) {

@@ -3947,18 +3947,26 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VExtract: {
-      if (i->size == 8) {
-        u32 src = reg(a);
-        if (i->imm) {
-          u32 hi = newV(RC_VEC);
-          putI(PSHUFD, hi, src, 0x4e);
-          src = hi;
-        }
-        putRR(MOVQ_XF, v(i), src);
+      if (i->size == 2) {
+        MInst& m = putI(PEXTRW, v(i), reg(a), i->imm);
+        m.aux = x128();
         break;
       }
-      MInst& m = putI(PEXTRW, v(i), reg(a), i->imm);
-      m.aux = x128();
+      u32 src = reg(a);
+      if (i->imm) {
+        u32 t = newV(RC_VEC);
+        MInst& m = putI(PSHUFD, t, src, i->size == 8 ? 0x4e : 0x55 * i->imm);
+        m.aux = x128();
+        src = t;
+      }
+      if (isFloatTy(i->ty)) {
+        vcopy(v(i), src);
+        break;
+      }
+      MInst& m = putRR(MOVQ_XF, v(i), src);
+      m.imm = i->size == 4;
+      if (evex())
+        m.aux = X_EVEX | X_V128 | (i->size == 8 ? (u32)X_W : 0u);
       break;
     }
     case ::Op::VReverse: {

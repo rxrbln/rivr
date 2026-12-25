@@ -1875,6 +1875,23 @@ struct Sel : ISel {
     return (u->op == ::Op::RotL || u->op == ::Op::RotR) && u->args[0] == x && u->bb == x->bb;
   }
   // a vector register copy: orr of the source with itself
+  // a splat of a float only multiplied with: by the element of its scalar
+  RIVR_NOINLINE bool byElement(Inst* s) const {
+    if (sve || s->op != ::Op::VSplat || (s->ty != IT_VF32 && s->ty != IT_VF64) || s->args[0]->op == ::Op::Const)
+      return false;
+    for (Inst* u : s->users) {
+      if (u->op == ::Op::DbgValue)
+        continue;
+      bool one = (u->args[0] == s) != (u->args[1] == s);
+      if (u->ty != s->ty || !one || (u->op != ::Op::FMul && (u->op != ::Op::FMA || u->args[2] == s || (vfhm.n && vfhm[u->id]))))
+        return false;
+      // of two splats one is a vector
+      Inst* o = u->args[u->args[0] == s];
+      if (o->op == ::Op::VSplat)
+        return false;
+    }
+    return true;
+  }
   RIVR_NOINLINE void vmove(VReg d, VReg s) {
     u32 rs = s.get(this);
     putVm(sve ? ZORR : VORR, d, rs, rs, 0);
@@ -1971,6 +1988,11 @@ struct Sel : ISel {
       bindVec(i, reg(a));
       return;
     }
+    for (u32 k = 0; k < 2 && i->op == ::Op::FMul; k++)
+      if (byElement(i->args[k])) {
+        putVm(VFMULE, v(i), reg(i->args[1 - k]), reg(i->args[k]->args[0]), i->ty == IT_VF64);
+        return;
+      }
     if (!sve && i->op == ::Op::FDiv && i->aux == 1 && i->ty == IT_VF32 && a->op == ::Op::VSplat && a->args[0]->op == ::Op::Const &&
         (u32)a->args[0]->imm == 0x3f800000u) {
       if (b->op == ::Op::FSqrt) {
@@ -2287,6 +2309,8 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VSplat: {
+      if (byElement(i))
+        break;
       u32 dsz = !sve && !fl && vnarrow.n && vnarrow[i->id] ? sz - 1 : sz;
       // SVE dup takes SP for encoding 31
       putI(fl ? (sve ? ZDUPE : VDUPE) : (sve ? ZDUPR : VDUPR), v(i), sve && !fl ? regN(a) : reg(a), fl ? fsz : dsz);
@@ -2314,6 +2338,10 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VExtract: {
+      if (isFloatTy(i->ty)) {
+        putI(VDUPS, v(i), reg(a), (2 * i->imm + 1) * i->size);
+        break;
+      }
       MInst& m = putI(VUMOV, v(i), reg(a), (2 * i->imm + 1) * i->size);
       m.aux = i->size == 8;
       break;
@@ -2536,6 +2564,13 @@ struct Sel : ISel {
     }
     // the addend copied into d (coalesced where it dies): fmla d, n, m (SVE under p0)
     case ::Op::FMA: {
+      for (u32 k = 0; k < 2; k++)
+        if (byElement(i->args[k])) {
+          u32 neg = 0, rn = reg(fmaArg(i, 1 - k, neg)), rm = reg(i->args[k]->args[0]), rc = reg(fmaArg(i, 2, neg));
+          vmove(v(i), rc);
+          putR3(VFMLAE, v(i), v(i), rn, rm).imm = fsz | neg << 4;
+          return;
+        }
       u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
       vmove(v(i), rc);
       bool fmlal = !sve && vfhm.n && vfhm[i->id];

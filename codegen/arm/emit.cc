@@ -160,6 +160,7 @@ ARM::ARM(bool macos, bool krnl) {
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
   vec.caps[4] |= VC_CVT | VC_FTOI;
   vec.caps[1] |= VC_EXTRACT;
+  vec.lanes = 16;
   vec.caps[3] |= VC_EXTRACT;
   // fcvtl, fcvtn (ARMv8.0): f16 elements in f32 lanes, f32 in f64 lanes
   vec.caps[5] |= VC_HALF;
@@ -1350,6 +1351,13 @@ struct A64Emitter : Emitter {
           E(m.r[0]));
       break;
     }
+    // by element 0 of m (Arm ARM C7.2, FMUL, FMLA and FMLS by element)
+    case VFMULE:
+      b32(0x4F809000 | (u32)(m.imm & 1) << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    case VFMLAE:
+      b32(0x4F801000 | (u32)(m.imm & 1) << 22 | (u32)(m.imm >> 4 & 1) << 14 | E(m.r[3]) << 16 | E(m.r[2]) << 5 | E(m.r[0]));
+      break;
     case VFMLA:
       b32(((m.imm & 15) == 3 ? 0x4E400C00 : 0x4E20CC00 | (u32)(m.imm & 1) << 22) | (u32)(m.imm >> 4 & 1) << 23 | E(m.r[3]) << 16 |
           E(m.r[2]) << 5 | E(m.r[0]));
