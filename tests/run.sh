@@ -178,11 +178,12 @@ has_ext() {
 	case $1 in rv64|rv32|arm64|ppc|ppc64|ppc64be|x86-64|x32|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc|sparc64|hppa) return 0 ;; *) return 1 ;; esac
 }
 # a host that runs the ext mode's programs itself has what "all" enables
-# (x86-64: AVX-512 F, BW and DQ, whose CPUs have the rest); a host that does
+# (x86-64: AVX-512 F, BW and DQ, whose CPUs have the rest; AArch64: SVE2 and MOPS); a host that does
 # not tell is taken to
 host_ext() {
 	[ -r /proc/cpuinfo ] || return 0
-	case $1 in x86-64|x32) for x in avx512f avx512bw avx512dq; do grep -qw $x /proc/cpuinfo || return 1; done ;; esac
+	case $1 in x86-64|x32) feats="avx512f avx512bw avx512dq" ;; arm64) feats="sve2 mops" ;; *) feats= ;; esac
+	for x in $feats; do grep -qw $x /proc/cpuinfo || return 1; done
 	return 0
 }
 
@@ -282,10 +283,15 @@ obj_run() {
 
 # the C compiler of programs using rivr shared objects and the target's
 # root with its C library and dynamic linker (qemu's -L): the host's cc for
-# x86-64 and i386 (-m32) on an x86-64 host, T2's cross toolchains with
-# their sysroots in $T2 for the others
+# x86-64 and i386 (-m32) on an x86-64 host and on a machine of the target
+# (on_target), T2's cross toolchains with their sysroots in $T2 for the others
 T2=${T2:-/srv/t2/build}
+on_target() {
+	case $1/$(uname -m) in arm64/aarch64|rv64/riscv64|arm/armv*) return 0 ;; esac
+	return 1
+}
 shared_root() {
+	on_target $1 && return
 	case $1 in
 	arm64) echo $T2/arm64-desktop-26.9-desktop-arm64-linux ;;
 	rv64) echo $T2/riscv64-rva23-desktop-26.9-desktop-riscv64-rva23-linux ;;
@@ -293,6 +299,7 @@ shared_root() {
 	esac
 }
 shared_cc() {
+	on_target $1 && { echo cc; return; }
 	case $1 in
 	x86-64) [ "$(uname -m)" = x86_64 ] && echo cc ;;
 	i386) [ "$(uname -m)" = x86_64 ] && echo "cc -m32" ;;
@@ -388,7 +395,10 @@ run_test() {
 			if ! cmp -s $OUT/$n.text $OUT/$n.g.text; then echo "FAIL $what $n (-g changes the code)"; return 1; fi
 			rm -f $OUT/$n.g $OUT/$n.text $OUT/$n.g.text
 		fi
-		if [ "$MODE" = obj ] && ! $(obj_ld $TARGET) -static -o $exe $exe.o 2> $OUT/$n.lerr; then
+		# C++ without its library: landing pads that nothing enters
+		cxxsyms=
+		case $t/$TARGET in *.cc/x86-64|*.cc/i386) cxxsyms="--defsym=_Unwind_Resume=0 --defsym=__gxx_personality_v0=0" ;; esac
+		if [ "$MODE" = obj ] && ! $(obj_ld $TARGET) -static $cxxsyms -o $exe $exe.o 2> $OUT/$n.lerr; then
 			echo "FAIL $what $n (link)"; sed 's/^/  /' $OUT/$n.lerr | head -5; return 1
 		fi
 		# "// obj-reloc: TARGET TYPE..." are among the object's relocations
@@ -827,7 +837,7 @@ part_obj() {
 		esac
 	fi
 	case $TARGET in *-windows|avr|bfin|i860|bpf*) ;; *) obj_atomic64; obj_weak weak.c; obj_weak weak.cc; obj_weak inst.cc 2 ;; esac
-	[ -z "$host" ] && command -v c++ > /dev/null && obj_unwind
+	case $TARGET in x86-64|i386) [ -z "$host" ] && command -v c++ > /dev/null && obj_unwind ;; esac
 	if [ -z "$host" ] && command -v cc > /dev/null; then
 		$RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/libc.o \
 			&& cc -o $OUT/cmain tests/obj/main.c $OUT/libc.o && $OUT/cmain > $OUT/cmain.out

@@ -6800,6 +6800,7 @@ struct EarlyExit : VecBase {
           Inst* y = make(d, x->op, x->ty);
           y->imm = x->imm;
           irCopyMeta(y, x);
+          y->guess = true;
           y->loc = x->loc;
           for (Inst* a : x->args)
             addArg(y, mapped(a));

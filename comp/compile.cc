@@ -606,7 +606,7 @@ RIVR_NOINLINE static void checkIRWarnings(IRModule& M, IRFunc* f) {
       continue;
     for (u32 ii = 0; ii < b->insts.n; ii++) {
       Inst* i = b->insts[ii];
-      if (i->dead || i->vol)
+      if (i->dead || i->vol || i->guess)
         continue;
       if (i->op == Op::Load || i->op == Op::VLoad)
         checkAddr(i->args[0], irAccessBytes(i), b, ii, i->loc, "read");

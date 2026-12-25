@@ -333,6 +333,7 @@ struct Inst {
   u8 signBits = 0;   // -O1: the value is the sign extension of this many low bits, 0 if unknown
   bool touched : 1;  // changed since Opt::simplify() looked at it
   bool noOvf : 1;    // DivS, RemS: not of the least 32-bit value by -1; SExt: its operand is its own extension (lowering); VStore: saturates; only for evalConst, of imm bits: Add, Sub, Mul signed, shifts by less
+  bool guess : 1;    // Load, Store: a loop pass's copy for a step the source may not reach: no warnings
   Block* bb = nullptr;
   SmallVec<Inst*, 2> args;
   union {
@@ -343,7 +344,7 @@ struct Inst {
   SmallVec<Inst*, 1> users;
   u32 aux = 0;  // after legalization: Arg word k + 1 (low first), Call 1 = result in words
   Loc loc;      // source statement, for debug line tables
-  Inst() : touched(true), noOvf(false) {}
+  Inst() : touched(true), noOvf(false), guess(false) {}
 };
 static_assert(offsetof(Inst, args) + sizeof(Inst::args) <= 64, "Inst hot fields exceed 1 cache line");
 static_assert(sizeof(Inst) <= 112, "Inst size");

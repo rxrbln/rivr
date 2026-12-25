@@ -101,6 +101,7 @@ struct ElfBranch {
 // debug info: a line table row and a call frame event, at text offsets
 struct LineRow {
   u32 off, file, line;
+  bool body = false;  // the first instruction behind the prologue
 };
 // text covered by the code of an inline site (IRFunc::sites, 1-based)
 struct SiteRange {

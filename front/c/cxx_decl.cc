@@ -3920,6 +3920,7 @@ void CParser::cxxInitAs(Expr* dst, Expr* e, const Loc& l, Vec<Stmt*>& to) {
   out.push(store(nameOf(built, l), num(0, tuintptr(), l)));
   to.push(mkS(SK::Block, l));
   to.back()->body = A.slice(out);
+  to.back()->joined = true;
 }
 
 // T x(...): do the parentheses, i tokens ahead their first, hold arguments?

@@ -88,6 +88,7 @@ enum {
   DW_LNS_advance_pc = 2,
   DW_LNS_advance_line = 3,
   DW_LNS_set_file = 4,
+  DW_LNS_set_prologue_end = 10,
   DW_LNE_end_sequence = 1,
   DW_LNE_set_address = 2,
   DW_CFA_advance_loc1 = 0x02,
@@ -801,6 +802,8 @@ void line(DebugSection& s, Obj& o, ObjTarget& T, const Layout& L) {
         ln = r.line;
       }
       advance(r.off);
+      if (r.body)
+        w.u8_(DW_LNS_set_prologue_end);
       w.u8_(DW_LNS_copy);
     }
     advance(sp.end);

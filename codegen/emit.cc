@@ -1131,6 +1131,7 @@ void Emitter::run() {
   rel = &o.relocs;
   ObjFunc& of = o.funcs[f.index];
   u32 lastLine = 0, lastFile = 0;
+  bool began = false;  // the body
   // variable ranges follow the markers
   Vec<i32> open;
   Vec<Pair<u32, u32>> term;  // the ranges of MF_TERM
@@ -1235,12 +1236,16 @@ void Emitter::run() {
       }
       continue;
     }
-    // a row where the source line changes; one address keeps its last row
-    if (m.line && (m.line != lastLine || m.file != lastFile)) {
+    // a row where the source line changes and where the body starts, behind the
+    // entry's first instruction and its saves; one address keeps its last row
+    bool starts = !began && k && size[k] && m.line && !(m.cfi & (CFI_DEF | CFI_SAVE));
+    if (m.line && (m.line != lastLine || m.file != lastFile || starts)) {
+      began |= starts;
+      LineRow r{before, m.file, m.line, starts};
       if (o.lines.n && o.lines.back().off == before)
-        o.lines.back() = LineRow{before, m.file, m.line};
+        o.lines.back() = r;
       else
-        o.lines.push(LineRow{before, m.file, m.line});
+        o.lines.push(r);
       lastLine = m.line;
       lastFile = m.file;
     }

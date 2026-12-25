@@ -1,6 +1,7 @@
 // temporaries that live as long as the range, list, reference or declaration they initialize
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+// modes: obj
 #include "tests/c/rt.h"
 #include <initializer_list>
 #define P(s, n) putstr(s), I(n), putstr(" ")

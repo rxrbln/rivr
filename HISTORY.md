@@ -2194,6 +2194,23 @@ Working end to end on all targets:
   - Limits: thread-local variables that a shared library defines are an error;
     gdb does not show the program's; Windows, and hosts whose JIT cannot call
     C functions yet (HP-PA, IA-64).
+- The known failing tests (2026-12-25), each fixed at its cause:
+  - The line table marks where a function's body starts
+    (`DW_LNS_set_prologue_end`): with a single line for a whole function gdb
+    guessed on AArch64 and stopped where the parameters were gone.
+  - Temporaries of an array's or aggregate's braced initializer ended with
+    each element where exceptions are supported (objects); they live to its
+    end, as without. Open: when an exception leaves such an initializer, an
+    element's temporary goes before the element, not after it.
+  - An 80-bit square root without the feature `fsqrt` called the 64-bit
+    helper; it is the x87's.
+  - `-Warray-bounds` no longer looks at the steps that are copied ahead of a
+    vectorized search loop, which the program may never reach
+    (`Inst::guess`; tests/c/warnpeel.c).
+  - `tests/run.sh`: C++ objects link in the `obj` mode, an AArch64, RISC-V or
+    ARM machine tests itself with its own `cc`, the unwinder's test runs
+    where C++ exceptions are supported, and the `ext` mode only compiles on
+    AArch64 CPUs without SVE2 and MOPS.
 - Vectors that pass through stack slots (2026-12-25), on units of fixed width:
   - A vector is often copied in other lanes than it was computed in (a
     structure's 16 bytes as two words), so its load did not match the store.
