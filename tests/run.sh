@@ -286,7 +286,7 @@ obj_cc() {
 	esac
 }
 # libraries of the C compiler's code and its runner, where not the target's
-obj_libs() { case $1 in bfin) $BFIN_CC -print-libgcc-file-name ;; hppa) ${HPPA_CROSS}gcc -print-libgcc-file-name ;; esac; }
+obj_libs() { case $1 in bfin) $BFIN_CC -print-libgcc-file-name ;; hppa) ${HPPA_CROSS}gcc -print-libgcc-file-name ;; sh4) $SH4_CC -print-libgcc-file-name ;; esac; }
 # (clang has no SPARC V7: its code needs a CPU with V8's multiplication)
 obj_run() {
 	case $1/$RUN in

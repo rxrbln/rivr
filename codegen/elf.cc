@@ -421,15 +421,15 @@ static u32 internUndef(Vec<u32>& byName, ::Sym name, Make&& make) {
   return byName[name];
 }
 
-// one RELA entry: offset, symbol and type, addend; a REL entry instead
-// keeps the addend in the size bytes at off of the section's data
+// one RELA entry: offset, symbol and type, addend; a REL entry instead (and
+// SH's) keeps the addend in the size bytes at off of the section's data
 void rela(Out& r, ObjTarget& T, u64 off, u32 sym, u32 type, i64 addend, Vec<u8>& sec, u32 size) {
   r.word(off);
   r.word(T.elfRelInfo(sym, type));
-  if (T.elfRel)
+  if (T.elfRel || T.relaInField)
     T.relAddend(type, &sec[off], addend, size);
-  else
-    r.word((u64)addend);
+  if (!T.elfRel)
+    r.word(T.relaInField ? 0 : (u64)addend);
 }
 
 // RELA records by offset, those of one offset in their order

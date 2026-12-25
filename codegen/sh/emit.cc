@@ -46,6 +46,7 @@ SH4::SH4() {
   baseAddr = 0x400000;
   elfAbs32 = elfAbsWord = 1;  // R_SH_DIR32
   elfRelative = 165;          // R_SH_RELATIVE, with pic
+  relaInField = true;
   cc = CC_SH4;
   maxAlign = 4;  // gcc's sh4: doubles and long longs are 4-byte aligned
   // no division (div1 steps are the helpers' job), rotates by one bit only,
@@ -1577,7 +1578,7 @@ void SH4::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   setN(&o.text[r.off], S, 4, false);
 }
 
-// R_SH_DIR32, R_SH_REL32, the addend in the RELA entry
+// R_SH_DIR32, R_SH_REL32
 void SH4::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) { out.push(ElfReloc{r.off, r.kind == REL_REL32 ? 2u : 1u, 0, false}); }
 
 const char* SH4::opName(u16 op) { return nthStr(names, op); }
