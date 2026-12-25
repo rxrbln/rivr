@@ -82,6 +82,9 @@ static void usage() {
           "  --verify-mir  check machine IR before and after register allocation\n"
           "  --dump-mir    print machine IR before register allocation\n"
           "  --target T    select a target (default: this host, else rv64)\n"
+          "  --os-version V  the oldest system version the program runs on, where a\n"
+          "                target has several: i386-windows from 4.0 (95, 98, Me) and\n"
+          "                5.1 (XP), default 6.0 (Vista)\n"
           "  --list-targets  print each target, backend and build status\n"
           "  --list-cpus   print CPU models for this target and the extensions they imply\n"
           "  --list-features  print available --cpu extensions and active --no-feature names\n"
@@ -150,6 +153,31 @@ static void stackRoom(bool on) {
 #endif
 }
 
+// --os-version MAJOR.MINOR
+static void setOsVersion(Target& T, const char* s) {
+  std::string_view v = s;
+  size_t dot = v.find('.');
+  u32 n[2] = {};
+  bool ok = dot != std::string_view::npos;
+  for (u32 k = 0; k < countof(n) && ok; k++) {
+    std::string_view part = k ? svSub(v, dot + 1) : svSub(v, 0, dot);
+    ok = !part.empty() && part.size() <= 3;
+    for (char c : part) {
+      ok &= c >= '0' && c <= '9';
+      n[k] = n[k] * 10 + (u32)(c - '0');
+    }
+    ok &= n[k] < 256;
+  }
+  if (!ok)
+    fatal("--os-version takes MAJOR.MINOR, not '%s'", s);
+  if (!T.minOsVersion)
+    fatal("target '%s' has no system versions", T.name);
+  u32 to = n[0] << 8 | n[1];
+  if (to < T.minOsVersion)
+    fatal("target '%s' has no code for system versions before %u.%u", T.name, T.minOsVersion >> 8u, T.minOsVersion & 255u);
+  T.osVersion = (u16)to;
+}
+
 #ifdef RIVR_HOST_TARGET
 extern "C"
 #endif
@@ -165,7 +193,7 @@ extern "C"
     return formatMain(argc - 2, argv + 2);
   struct Cli {
     const char *out = nullptr, *soname = nullptr, *interp = nullptr, *manifest = nullptr, *icon = nullptr,
-               *target = nullptr;
+               *target = nullptr, *osVersion = nullptr;
     bool jit = false, object = false, shared = false, pie = false, pic = false, noPic = false, emitIr = false;
     CompileOptions opt;
   } cli;
@@ -269,6 +297,7 @@ extern "C"
       {"--win-manifest", CK_STR, 0, 0, (u16)offsetof(Cli, manifest)},
       {"--win-icon", CK_STR, 0, 0, (u16)offsetof(Cli, icon)},
       {"--target", CK_STR, 0, 0, (u16)offsetof(Cli, target)},
+      {"--os-version", CK_STR, 0, 0, (u16)offsetof(Cli, osVersion)},
       {"-fassociative-math", CK_I8, 1, 0, (u16)offsetof(Cli, opt.assoc)},
       {"-fno-associative-math", CK_I8, 0, 0, (u16)offsetof(Cli, opt.assoc)},
       {"-fwrapv", CK_I8, 1, 0, (u16)offsetof(Cli, opt.wrapv)},
@@ -483,6 +512,12 @@ extern "C"
   Target* T = targetByName(target);
   if (!T)
     fatal("unknown target '%s'", target);
+  if (cli.osVersion)
+    setOsVersion(*T, cli.osVersion);
+#ifdef RIVR_HOST_OS_VERSION
+  else if (std::string_view(T->name) == host)
+    setOsVersion(*T, RIVR_HOST_OS_VERSION);
+#endif
   if (listing == "--list-cpus") {
     listCpus(T->name);
     delete T;

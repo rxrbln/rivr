@@ -67,6 +67,16 @@ $(BUILD)/rivr.exe: $(BUILD)/rivr $(DOS_SRC) $(wildcard lib/dos/* lib/dos/sys/*)
 	$(BUILD)/rivr --target i386-dos -mieee -O2 -w -std=c++17 -I . -I comp -I lib/dos -DRIVR_NO_DLOPEN \
 		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_X86 '-DRIVR_HOST_TARGET="i386-dos"' -o $@ $(DOS_SRC)
 
+# and for Windows: rivr9x.exe for 95, 98 and Me, rivrxp.exe from XP on; the JIT
+# loads DLLs through lib/dos/dl.rv
+WIN_SRC := $(filter-out lib/sys/%,$(DOS_SRC)) lib/dos/dl.rv lib/sys/i386-windows.rv
+$(BUILD)/rivr9x.exe: OS_VERSION := 4.0
+$(BUILD)/rivrxp.exe: OS_VERSION := 5.1
+$(BUILD)/rivr9x.exe $(BUILD)/rivrxp.exe: $(BUILD)/rivr $(WIN_SRC) $(wildcard lib/dos/* lib/dos/sys/*)
+	$(BUILD)/rivr --target i386-windows --os-version $(OS_VERSION) -mieee -O2 -w -std=c++17 -I . -I comp -I lib/dos \
+		-DRIVR_NO_DLOPEN -Dthread_local= -DRIVR_BACKEND_X86 '-DRIVR_HOST_TARGET="i386-windows"' \
+		'-DRIVR_HOST_OS_VERSION="$(OS_VERSION)"' -o $@ $(WIN_SRC)
+
 $(BUILD)/%.o: %.cc $(BUILD)/.compile
 	@mkdir -p $(dir $@)
 	$(CXX) $(RIVR_CXXFLAGS) -MMD -MP -c -o $@ $<

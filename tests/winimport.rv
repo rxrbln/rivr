@@ -1,4 +1,5 @@
 // only: x86-64-windows i386-windows
+// not-on: i386-windows@4.0
 // functions of DLLs called by a system call that names them: none to eight
 // arguments (x86-64: four in registers, the rest on the stack; i386: all on
 // the stack, popped by the callee or not), negative results, three DLLs, a

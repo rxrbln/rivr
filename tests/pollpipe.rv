@@ -1,0 +1,22 @@
+// flags: lib/std/net.rv
+// not-on: avr i860 bfin i386-dos i386-windows@4.0
+// poll of a pipe whose other end closed: POLLHUP, also after its last bytes
+// (Windows 95, 98 and Me tell it to a read only)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn isize main() {
+    [2]i32 ends;
+    [2]PollFd m;
+    [4]u8 buf;
+    pipe(&ends[0]);
+    write(ends[1] as i64, "x", 1);
+    m[0] = { .fd = ends[0], .events = POLLIN };
+    m[1] = { .fd = -1, .events = POLLIN };
+    printf("piped=%d %d", poll(&m[0], 2, 2000), m[0].revents);
+    read(ends[0] as i64, &buf[0], 1);
+    close(ends[1] as i64);
+    printf(" closed=%d %d", poll(&m[0], 2, 2000), m[0].revents);
+    printf(" read=%d\n", read(ends[0] as i64, &buf[0], 1));
+    0
+}

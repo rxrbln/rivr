@@ -1,4 +1,4 @@
-// only: m68k m68k-amigaos
+// only: m68k
 // modes: cpu
 // what the 68000 has no branches and addresses for: a jump past more than
 // 32 KiB of code, both ways, and a frame above 32 KiB with indexed accesses

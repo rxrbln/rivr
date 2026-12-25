@@ -7,7 +7,7 @@
 // Usage: win_window [-t]   (-t adds two entries itself, prints the counts
 // and ends)
 // Build: rivr --target x86-64-windows -O2 -mwindows examples/win_window.rv -o win_window.exe
-// (or --target i386-windows)
+// (or --target i386-windows, --os-version 5.1 for XP)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -31,7 +31,8 @@ struct Msg {
     i32 x, y;
 }
 
-// LOGFONTW (wingdi.h) and NONCLIENTMETRICSW (WinUser.h)
+// LOGFONTW (wingdi.h) and NONCLIENTMETRICSW (WinUser.h), without the
+// iPaddedBorderWidth Windows XP does not take
 struct LogFont {
     i32 height, width, escapement, orientation, weight;
     [8]u8 flags;
@@ -46,11 +47,11 @@ struct Metrics {
     LogFont small;
     i32 menuWidth, menuHeight;
     LogFont menu, status, message;
-    i32 padded;
 }
 
 const u32 WM_DESTROY = 0x02;
 const u32 WM_SIZE = 0x05;
+const u32 WM_SETFOCUS = 0x07;
 const u32 WM_PAINT = 0x0f;
 const u32 WM_SETFONT = 0x30;
 const u32 WM_COMMAND = 0x111;
@@ -173,6 +174,11 @@ fn isize proc(usize wnd, u32 msg, usize w, isize l) {
         layout(wnd);
         return 0;
     }
+    if msg == WM_SETFOCUS {
+        // the window is active again: the keys go to the entry
+        syscall("user32.dll!SetFocus", edit);
+        return 0;
+    }
     if msg == WM_COMMAND {
         command(wnd, (w & 0xffff) as isize);
         return 0;
@@ -211,6 +217,8 @@ fn isize proc(usize wnd, u32 msg, usize w, isize l) {
 }
 
 fn isize main(isize argc, **u8 argv) {
+    // Windows XP has no controls for a program with rivr's manifest before this
+    syscall("comctl32.dll!InitCommonControls");
     [32]u16 name, title;
     widen("rivr-window", &name[0], countof(name) as isize);
     widen("A window in rivr", &title[0], countof(title) as isize);

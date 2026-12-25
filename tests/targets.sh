@@ -34,8 +34,15 @@ qemu_of() {
 target_runner() {
 	case $1 in
 	avr) echo "build/avrrun -t 300"; return ;;
+	# in a Windows 98 or XP (tests/i386-windows/batch.sh) if there is one
+	i386-windows@4.0)
+		if [ -f "$WIN98_IMAGE" ]; then echo batch; return; fi ;;
+	i386-windows@5.1)
+		if [ -f "$WINXP_IMAGE" ]; then echo batch; return; fi ;;
+	esac
+	case $1 in
 	# Windows programs run under Wine, on Windows (MSYS2, Cygwin) by themselves
-	x86-64-windows|i386-windows)
+	*-win*)
 		case " $NORUN " in *" $1 "*) echo -; return ;; esac
 		case $(uname -s) in MINGW*|MSYS*|CYGWIN*) echo "" ;; *) echo "${WINE:-wine}" ;; esac; return ;;
 	i386-dos)

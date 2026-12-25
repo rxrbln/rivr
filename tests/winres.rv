@@ -2,6 +2,7 @@
 // manifest given in place of rivr's (without its settings)
 // flags: --win-icon tests/winres.ico --win-manifest tests/winres.manifest
 // only: x86-64-windows i386-windows
+// not-on: i386-windows@4.0 i386-windows@5.1
 // not-modes: obj jit (an object's linker gives the resources, the JIT's program is the compiler)
 fn isize main() {
     isize module = syscall("kernel32.dll!GetModuleHandleW", 0) as isize;

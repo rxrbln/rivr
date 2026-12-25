@@ -1,0 +1,144 @@
+// rivr - examples/win9x_window: a small program with a window for Windows 95,
+// 98 and Me (and all later ones): an entry with its button, a list and a
+// painted line, with the ANSI functions, as those systems have hardly any
+// others. win_window.rv is the one for current systems.
+// Usage: win9x_window [-t]   (-t adds two entries itself, prints their count
+// and ends)
+// Build: rivr --target i386-windows --os-version 4.0 -O2 -mwindows examples/win9x_window.rv -o window.exe
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+
+// WNDCLASSA and MSG (WinUser.h)
+struct WndClass {
+    u32 style;
+    usize proc;
+    i32 cls, wnd;
+    usize instance, icon, cursor, brush, menu;
+    *u8 name;
+}
+
+struct Msg {
+    usize wnd;
+    u32 msg;
+    usize w;
+    isize l;
+    u32 time;
+    i32 x, y;
+}
+
+const u32 WM_DESTROY = 0x02;
+const u32 WM_SIZE = 0x05;
+const u32 WM_SETFOCUS = 0x07;
+const u32 WM_PAINT = 0x0f;
+const u32 WM_SETFONT = 0x30;
+const u32 WM_COMMAND = 0x111;
+const u32 LB_ADDSTRING = 0x180;
+const u32 LB_GETCOUNT = 0x18b;
+
+// the button's command: IDOK, which the Enter key sends through IsDialogMessageA
+const usize ADD = 1;
+
+usize edit, button, list;
+
+fn isize send(usize w, u32 msg, usize a, isize b) return syscall("user32.dll!SendMessageA", w, msg,
+    a, b) as isize;
+
+// a control of the window in the system's font (DEFAULT_GUI_FONT), placed by WM_SIZE
+fn usize control(usize wnd, *u8 kind, *u8 text, usize id, u32 style, u32 ex) {
+    usize c = syscall("user32.dll!CreateWindowExA", ex, kind, text, style, 0, 0, 0, 0, wnd, id, 0,
+        0) as usize;
+    send(c, WM_SETFONT, syscall("gdi32.dll!GetStockObject", 17) as usize, 0);
+    c
+}
+
+fn paint(usize wnd) {
+    // a PAINTSTRUCT (at most 72 bytes)
+    [9]u64 p;
+    [32]u8 text;
+    usize dc = syscall("user32.dll!BeginPaint", wnd, &p[0]) as usize;
+    isize n = snprintf(&text[0], sizeof(text) as isize, "%d entries",
+        send(list, LB_GETCOUNT, 0, 0)) as isize;
+    syscall("gdi32.dll!SelectObject", dc, syscall("gdi32.dll!GetStockObject", 17) as usize);
+    // TRANSPARENT
+    syscall("gdi32.dll!SetBkMode", dc, 1);
+    syscall("gdi32.dll!TextOutA", dc, 8, 40, &text[0], n);
+    syscall("user32.dll!EndPaint", wnd, &p[0]);
+}
+
+fn isize proc(usize wnd, u32 msg, usize w, isize l) {
+    if msg == WM_DESTROY {
+        syscall("user32.dll!PostQuitMessage", 0);
+    } else if msg == WM_SIZE {
+        // the client area's width and height
+        isize x = l & 0xffff, y = l >> 16 & 0xffff;
+        syscall("user32.dll!MoveWindow", edit, 8, 8, x - 96, 24, 1);
+        syscall("user32.dll!MoveWindow", button, x - 80, 8, 72, 24, 1);
+        syscall("user32.dll!MoveWindow", list, 8, 60, x - 16, y - 68, 1);
+    } else if msg == WM_SETFOCUS {
+        // the window is active again: the keys go to the entry
+        syscall("user32.dll!SetFocus", edit);
+    } else if msg == WM_COMMAND && (w & 0xffff) == ADD {
+        [256]u8 text;
+        if ((syscall("user32.dll!GetWindowTextA", edit, &text[0], countof(text)) as i32) > 0)
+            send(list, LB_ADDSTRING, 0, (&text[0] as usize) as isize);
+        syscall("user32.dll!SetWindowTextA", edit, "");
+        syscall("user32.dll!SetFocus", edit);
+        // the painted line tells the count
+        syscall("user32.dll!InvalidateRect", wnd, 0, 1);
+    } else if msg == WM_PAINT {
+        paint(wnd);
+    } else {
+        return syscall("user32.dll!DefWindowProcA", wnd, msg, w, l) as isize;
+    }
+    0
+}
+
+fn isize main(isize argc, **u8 argv) {
+    // Windows XP has no controls for a program with rivr's manifest before this
+    syscall("comctl32.dll!InitCommonControls");
+    // IDI_APPLICATION, IDC_ARROW, COLOR_BTNFACE + 1
+    WndClass c = {
+        .proc = (proc as *u8) as usize,
+        .instance = syscall("kernel32.dll!GetModuleHandleA", 0) as usize,
+        .icon = syscall("user32.dll!LoadIconA", 0, 32512) as usize,
+        .cursor = syscall("user32.dll!LoadCursorA", 0, 32512) as usize,
+        .brush = 16,
+        .name = "rivr-window",
+    };
+    if ((syscall("user32.dll!RegisterClassA", &c) as u16) == 0)
+        return 1;
+    // WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, at CW_USEDEFAULT
+    usize w = syscall("user32.dll!CreateWindowExA", 0, c.name, "A window in rivr", 0x02cf0000,
+        0x80000000, 0, 360, 260, 0, 0, c.instance, 0) as usize;
+    if (w == 0)
+        return 1;
+    // WS_CHILD | WS_VISIBLE | WS_TABSTOP with ES_AUTOHSCROLL, BS_DEFPUSHBUTTON,
+    // WS_VSCROLL | LBS_NOINTEGRALHEIGHT; WS_EX_CLIENTEDGE
+    edit = control(w, "EDIT", "", 0, 0x50010080, 0x200);
+    button = control(w, "BUTTON", "Add", ADD, 0x50010001, 0);
+    list = control(w, "LISTBOX", "", 0, 0x50210100, 0x200);
+
+    // SW_SHOWDEFAULT
+    syscall("user32.dll!ShowWindow", w, 10);
+    if argc > 1 && strcmp(argv[1], "-t") == 0 {
+        syscall("user32.dll!SetWindowTextA", edit, "first");
+        send(w, WM_COMMAND, ADD, 0);
+        syscall("user32.dll!SetWindowTextA", edit, "second");
+        send(w, WM_COMMAND, ADD, 0);
+        syscall("user32.dll!UpdateWindow", w);
+        printf("entries=%d\n", send(list, LB_GETCOUNT, 0, 0));
+        syscall("user32.dll!DestroyWindow", w);
+    }
+    Msg m;
+    while (syscall("user32.dll!GetMessageA", &m, 0, 0, 0) as i32) > 0 {
+        // the Tab and Enter keys among the controls
+        if ((syscall("user32.dll!IsDialogMessageA", w, &m) as u32) != 0)
+            continue;
+        syscall("user32.dll!TranslateMessage", &m);
+        syscall("user32.dll!DispatchMessageA", &m);
+    }
+    0
+}

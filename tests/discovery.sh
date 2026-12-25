@@ -65,6 +65,14 @@ done <<END
 $targets
 END
 
+# the system version of the targets that have several
+case "$targets" in *"i386-windows x86 built"*)
+	rivr --target i386-windows --os-version 4.0 -c "$d/mix.rv" -o "$d/p.o" || fail "--os-version 4.0"
+	reject "before 4.0" --target i386-windows --os-version 3.51 "$d/mix.rv"
+	reject "has no system versions" --target i386 --os-version 4.0 "$d/mix.rv"
+	for v in 4 4. .0 4.0.1 x.y 4.256; do reject "MAJOR.MINOR" --target i386-windows --os-version $v "$d/mix.rv"; done ;;
+esac
+
 check() {
 	target=$1 pattern=$2
 	shift 2

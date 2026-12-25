@@ -69,10 +69,7 @@ fn main() {
     poll(&r, 1, 2000);
     printf(" two=%d", poll(&m[0], 3, 2000));
     printf(" %d %d %d", m[0].revents, m[1].revents, m[2].revents);
-    read(ends[0] as i64, &buf[0], 1);
-    close(ends[1] as i64);
-    m[2].fd = -1;
-    printf(" closed=%d %d\n", poll(&m[0], 3, 2000), m[0].revents);
+    printf("\n");
 
     printf("close=%d %d %d %d %d %d\n", close(ends[0] as i64), close(c), close(s), close(l),
         close(u), close(v));

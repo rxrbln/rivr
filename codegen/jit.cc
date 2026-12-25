@@ -656,7 +656,7 @@ bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& i
 i64 jitCallMain(const JitImage& img, const Obj& o, u32 idx, u8 retTy, bool is64, bool args, intptr_t argc, char** argv) {
   void* desc[3];
   void* code = entryOf(img, o, idx, desc);
-#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
+#if defined(_MSC_VER) && defined(_M_IX86)
   // the x87 at 64-bit precision, as the start code of an executable sets it
   _controlfp(_PC_64, _MCW_PC);
 #endif

@@ -1,6 +1,6 @@
 // rivr - the C library functions the compiler calls, over the runtime's
 // system calls (__rv_syscall): for a rivr compiled by rivr on a system
-// without a C library of its own (i386-dos)
+// without a C library of its own (i386-dos), or not by it (i386-windows from 95 on)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <errno.h>
@@ -22,6 +22,25 @@ typedef intptr_t word;
 extern "C" word __rv_syscall(word nr, word a, word b, word c, word d, word e, word f);
 extern "C" word* __rv_args();
 
+#ifdef _WIN32
+// lib/sys/windows.rv's
+enum { SYS_exit = 1,
+       SYS_read,
+       SYS_write,
+       SYS_openat,
+       SYS_close,
+       SYS_lseek,
+       SYS_mmap,
+       SYS_munmap,
+       SYS_mprotect,
+       SYS_getpid,
+       SYS_unlinkat = 14,
+       SYS_renameat2 = 16,
+       SYS_getcwd = 18,
+       SYS_statx = 20,
+       SYS_readlinkat = 29,
+       SYS_ioctl = 106 };
+#else
 // lib/sys/generic.rv's
 enum { SYS_getcwd = 17,
        SYS_ioctl = 29,
@@ -39,6 +58,7 @@ enum { SYS_getcwd = 17,
        SYS_mprotect = 226,
        SYS_renameat2 = 276,
        SYS_statx = 291 };
+#endif
 
 int errno;
 
@@ -322,7 +342,7 @@ char* realpath(const char* path, char* out) {
     return nullptr;
   if (!drive && path[0] != '/' && path[0] != '\\')
     for (; cwd[k]; k++)
-      r[k] = cwd[k];
+      r[k] = cwd[k] == '\\' ? '/' : cwd[k];
   else if (!drive && cwd[1] == ':')
     for (; k < 2; k++)
       r[k] = cwd[k];
@@ -335,9 +355,10 @@ char* realpath(const char* path, char* out) {
       e++;
     size_t len = e - i;
     if (len == 2 && path[i] == '.' && path[i + 1] == '.') {
-      while (k && r[k - 1] != '/')
+      size_t root = k > 1 && r[1] == ':' ? 2 : 0;
+      while (k > root && r[k - 1] != '/')
         k--;
-      k -= k != 0;
+      k -= k > root;
     } else if (len && !(len == 1 && path[i] == '.')) {
       if (k || !drive)
         r[k++] = '/';

@@ -1,5 +1,5 @@
 // flags: --error-limit 0
-// not-on: x86-64-windows i386-windows
+// not-on: x86-64-windows i386-windows x86-64-macos arm64-macos
 // error: system calls by name need a target that imports them
 // error: system calls by name need a target that imports them
 // error: an imported function is named "dll!function"

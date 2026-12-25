@@ -58,6 +58,10 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   trap = 0x0b0f;  // ud2
   trapBytes = 2;
   pe = windows;
+  if (windows) {  // Vista; 95 to XP by --os-version 4.0 to 5.1
+    osVersion = 0x0600;
+    minOsVersion = i386 ? 0x0400 : 0x0600;
+  }
   this->dos = dos;
   if (windows || dos) {
     syscallFn = "__rv_syscall";

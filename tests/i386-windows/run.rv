@@ -1,0 +1,108 @@
+// rivr - the tests' runner on Windows before Vista (batch.sh): starts the
+// programs D:\LIST names one after the other (a line each, its arguments
+// after the name, one blank between them), each NAME.EXE with its output
+// in NAME.out and NAME.err, its exit code in NAME.cod (one that takes longer
+// than the time limit is ended: 137), tells the host on COM1 and shuts down
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.fs;
+import std.proc;
+
+// seconds a program may take, ms between two looks at it; the most words
+const i64 LIMIT = 60, STEP = 20;
+const isize WORDS = 64;
+
+fn i64 create(*u8 path) return open(path, O_WRONLY | O_CREAT | O_TRUNC, 0x1a4);
+
+fn say(i64 port, *u8 what, *u8 name, i64 n) {
+    [512]u8 b;
+    i64 len = snprintf(&b[0], sizeof(b) as isize, "%s %s %d\r\n", what, name, n) as i64;
+    write(port, &b[0], len);
+}
+
+// line's program, whose name is its first word
+fn i64 run(*u8 name, **u8 envp) {
+    [WORDS]*u8 argv;
+    isize argc = 1;
+    for (isize k = 0; name[k] != 0; k += 1) {
+        if name[k] == ' ' && argc < WORDS - 1 {
+            name[k] = 0;
+            argv[argc] = &name[k + 1];
+            argc += 1;
+        }
+    }
+    [300]u8 path;
+    isize room = sizeof(path) as isize;
+    snprintf(&path[0], room, "%s.out", name);
+    i64 out = create(&path[0]);
+    snprintf(&path[0], room, "%s.err", name);
+    i64 err = create(&path[0]), nul = open("/dev/null", O_RDONLY, 0);
+    snprintf(&path[0], room, "%s.EXE", name);
+    [3]i32 fds;
+    fds[0] = nul as i32;
+    fds[1] = out as i32;
+    fds[2] = err as i32;
+    argv[0] = &path[0];
+    argv[argc] = null;
+    i64 pid = syscall(NR_SPAWN, &path[0], &argv[0], envp, &fds[0]), code = pid, took = 0;
+    i32 st = 0;
+    while pid > 0 && waitpid(pid, &st, WNOHANG) == 0 {
+        if took >= LIMIT * 1000 {
+            syscall(NR_KILL, pid, 9);
+            waitpid(pid, &st, 0);
+            break;
+        }
+        nanosleep(0, STEP * 1000000);
+        took += STEP;
+    }
+    if (pid > 0)
+        code = wexitstatus(st);
+    close(out);
+    close(err);
+    close(nul);
+    snprintf(&path[0], room, "%s.cod", name);
+    i64 f = create(&path[0]);
+    [32]u8 b;
+    write(f, &b[0], snprintf(&b[0], sizeof(b) as isize, "%d\n", code) as i64);
+    close(f);
+    code
+}
+
+fn isize main(isize argc, **u8 argv) {
+    // no message boxes: critical errors, faults, missing files
+    syscall("kernel32.dll!SetErrorMode", 0x8003);
+    i64 port = open("COM1", O_WRONLY, 0);
+    // the root of its own drive
+    argv[0][3] = 0;
+    chdir(argv[0]);
+    say(port, "rivr-batch: ready", "", 0);
+    [65536]u8 list;
+    i64 f = open("LIST", O_RDONLY, 0), n = 0, r = 1;
+    while r > 0 && n < countof(list) as i64 - 1 {
+        r = read(f, &list[n], countof(list) as i64 - 1 - n);
+        if (r > 0)
+            n += r;
+    }
+    close(f);
+    for (i64 i = 0, e = 0; i < n; i = e + 1) {
+        e = i;
+        while (e < n && list[e] != '\n')
+            e += 1;
+        list[e] = 0;
+        say(port, "rivr-batch: start", &list[i], 0);
+        say(port, "rivr-batch: end", &list[i], run(&list[i], &argv[argc + 1]));
+    }
+    say(port, "rivr-batch: done", "", 0);
+    // EWX_SHUTDOWN | EWX_FORCE, which NT does not let every process: its program
+    [6]*u8 off;
+    off[0] = "C:\\WINDOWS\\system32\\shutdown.exe";
+    off[1] = "-s";
+    off[2] = "-f";
+    off[3] = "-t";
+    off[4] = "0";
+    off[5] = null;
+    if (syscall(NR_SPAWN, off[0], &off[0], &argv[argc + 1], 0) < 0)
+        syscall("user32.dll!ExitWindowsEx", 5, 0);
+    0
+}

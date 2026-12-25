@@ -1,0 +1,9 @@
+// rivr - the loader's functions for the JIT of a rivr compiled by rivr on
+// Windows (--os-version 4.0, 5.1)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub fn *u8 LoadLibraryA(*u8 name) return syscall("kernel32.dll!LoadLibraryA", name) as usize as *u8;
+
+pub fn *u8 GetProcAddress(*u8 dll, *u8 name) return syscall("kernel32.dll!GetProcAddress", dll,
+    name) as usize as *u8;

@@ -3,7 +3,8 @@
 # level and runs them natively or under qemu user mode emulation; also
 # linked at a high image base, without target features (generic expansion),
 # as objects linked by ld.lld, and in-process with --jit on the host target;
-# the modes of every target run as parallel jobs (JOBS)
+# the modes of every target run as parallel jobs (JOBS); TARGET@VERSION in
+# TARGETS is the target with --os-version VERSION (i386-windows@4.0)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -86,7 +87,7 @@ gdb_lines() {
 high_base() {
 	case $1 in ppc|arm|sparc|m68k|hppa|i860|i386|x32|bfin) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; rv32) echo 0x90000000 ;; ia64) echo 0x6000000000000000 ;;
 	hppa64) echo 0x40000000 ;;
-	mips|mipsel|sh4|i386-windows) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
+	mips|mipsel|sh4|i386-win*) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
 }
 
 # rivr built for the target (make cross) may need more: the host's 32-bit
@@ -245,7 +246,7 @@ obj_ld() {
 	bfin) echo "$BFIN_LD" ;;
 	avr|bpf|bpfel|bpfeb) ;;
 	x32) echo "ld -m elf32_x86_64" ;;
-	x86-64-windows|i386-windows) [ -n "$WIN_LIBS" ] && echo winld ;;
+	*-win*) [ -n "$WIN_LIBS" ] && echo winld ;;
 	i386-dos) ;;
 	*) echo ld.lld ;;
 	esac
@@ -269,7 +270,7 @@ obj_cc() {
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-gcc" ;;
 	hppa64) echo "${HPPA64_CROSS}gcc" ;;
 	bfin) command -v ${BFIN_SIM%% *} > /dev/null && echo "$BFIN_CC" ;;
-	x86-64-windows|i386-windows|i386-dos) ;;
+	*-win*|i386-dos) ;;
 	*) echo "clang --target=$(clang_target $1)" ;;
 	esac
 }
@@ -356,18 +357,19 @@ clang_target() {
 # code (i386), "obj" for an object linked by ld.lld or "jit" for in-process
 run_test() {
 	# every mode builds and runs its own executable
-	t=$1 n=$2${MODE:+-$MODE} what="$TARGET $OPT${MODE:+ $MODE}"
+	t=$1 n=$2${MODE:+-$MODE} what="$LANE $OPT${MODE:+ $MODE}"
 	exe=$OUT/$n out=$OUT/$n
 	[ "$MODE" = obj ] && out=$exe.o
 	# "// flags-TARGET: options" only for that target (i386's -mieee), also
 	# on another system (i386-windows, i386-dos: flags-i386)
-	arch=${TARGET%-windows} arch=${arch%-dos}
+	arch=${TARGET%-win*} arch=${arch%-dos}
 	flags="$(sed -n 's,^// flags: *,,p' $t) $(sed -n "s,^// flags-$arch: *,,p" $t) $(target_flags $TARGET) -I ."
 	[ $arch = $TARGET ] || flags="$(sed -n "s,^// flags-$TARGET: *,,p" $t) $flags"
 	srcs="lib/sys/$TARGET.rv lib/std.rv $t"
 	# C/C++: printing through tests/c/rt.rv, "// with: FILE" names a second source
 	case $t in *.c|*.cc) srcs="$srcs tests/c/rt.rv $(sed -n 's,^// with: *,,p' $t)" ;; esac
-	# "// args: words" are the program's arguments (a batch runner passes none)
+	# "// args: words" are the program's arguments (a batch runner finds them in
+	# NAME.args)
 	args=$(sed -n 's,^// args: *,,p' $t)
 	# "// driver: SCRIPT" runs the program (the words in PROG) on its own
 	# cases and inputs (in DIR, its argument), its output the program's
@@ -419,7 +421,7 @@ run_test() {
 			return
 		fi
 		# a batch runner runs the programs later, check_test compares them
-		if [ "$RUN" = batch ]; then pending="$pending $t:$n"; return 3; fi
+		if [ "$RUN" = batch ]; then echo "$args" > $exe.args; pending="$pending $t:$n"; return 3; fi
 		timeout ${RIVR_TIMEOUT:-300} $RUN $exe $args > $OUT/$n.out 2> $OUT/$n.err
 		code=$?
 	fi
@@ -428,8 +430,8 @@ run_test() {
 
 # the exit code and output of program n of test t
 check_test() {
-	t=$1 n=$2 code=$3 what="$TARGET $OPT${MODE:+ $MODE}"
-	arch=${TARGET%-windows} arch=${arch%-dos}
+	t=$1 n=$2 code=$3 what="$LANE $OPT${MODE:+ $MODE}"
+	arch=${TARGET%-win*} arch=${arch%-dos}
 	want=$(sed -n 's,^// exit: *\([0-9]*\).*,\1,p' $t)
 	[ -z "$want" ] && want=0
 	if [ "$code" != "$want" ]; then
@@ -438,7 +440,9 @@ check_test() {
 	exp=${t%.*}.expect
 	# a target of its own C layout (m68k) has its own output, also a mode
 	# of it (i386's x87 excess precision, not with SSE2 floats in ext)
-	for a in $arch $TARGET; do
+	names="$arch $TARGET"
+	[ $LANE = $TARGET ] || names="$names $LANE"
+	for a in $names; do
 		[ -f ${t%.*}.$a.expect ] && exp=${t%.*}.$a.expect
 		[ -n "$MODE" ] && [ -f ${t%.*}.$a-$MODE.expect ] && exp=${t%.*}.$a-$MODE.expect
 	done
@@ -458,8 +462,7 @@ check_test() {
 
 # "// xfail: TARGET -ON" names a target and level where test t is known to fail
 xfail() {
-	case " $(sed -n 's,^// xfail: *,,p' $1 | tr '\n' ' ') " in *" $TARGET $OPT "*) return 0 ;; esac
-	return 1
+	case " $(sed -n 's,^// xfail: *,,p' $1 | tr '\n' ' ') " in *" $LANE $OPT "*) return 0 ;; *) return 1 ;; esac
 }
 
 # counts "$@", run_test or check_test of the test $2. Where it is known to
@@ -493,7 +496,7 @@ run_all() {
 		only=$(sed -n 's,^// only: *,,p' $t)
 		[ -n "$only" ] && case " $only " in *" $TARGET "*) ;; *) continue ;; esac
 		# "// not-on: TARGET ..." leaves it out there, also a runner (wine)
-		case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*|*" ${RUN:-native} "*) continue ;; esac
+		case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*|*" $LANE "*|*" ${RUN:-native} "*) continue ;; esac
 		[ -n "$MODE" ] && [ -z "$ALL_MODES$ALL" ] && ! sed -n 's,^// modes: *,,p' $t | grep -qw "${MODE%%-*}" && continue
 		# "// not-modes: MODE ..." leaves it out of those, also with ALL_MODES
 		# (MODE as cpu, or as cpu--fpu)
@@ -510,8 +513,8 @@ run_batch() {
 	for p in $pending; do names="$names ${p#*:}"; done
 	I860_LOG=$OUT/i860$MODE tests/$TARGET/batch.sh $OUT $names > $OUT/batch$MODE.log 2>&1
 	rc=$?
-	if [ $rc = 77 ]; then echo "$TARGET $OPT${MODE:+ $MODE}: skipped, $(tail -1 $OUT/batch$MODE.log)"; skipped=1; return; fi
-	[ $rc = 0 ] || { echo "FAIL $TARGET $OPT${MODE:+ $MODE} batch"; tail -5 $OUT/batch$MODE.log | sed 's/^/  /'; }
+	if [ $rc = 77 ]; then echo "$LANE $OPT${MODE:+ $MODE}: skipped, $(tail -1 $OUT/batch$MODE.log)"; skipped=1; return; fi
+	[ $rc = 0 ] || { echo "FAIL $LANE $OPT${MODE:+ $MODE} batch"; tail -5 $OUT/batch$MODE.log | sed 's/^/  /'; }
 	for p in $pending; do
 		code=missing
 		[ -f $OUT/${p#*:}.code ] && code=$(cat $OUT/${p#*:}.code)
@@ -545,7 +548,7 @@ part_plain() {
 					$RUN $p > $p.out && cmp -s tests/ivs.expect $p.out; then
 					pass=$((pass+1))
 				else
-					echo "FAIL $TARGET $OPT ivs ($path --verify-ir)"; fail=$((fail+1))
+					echo "FAIL $LANE $OPT ivs ($path --verify-ir)"; fail=$((fail+1))
 				fi
 			done
 		fi ;;
@@ -554,7 +557,7 @@ part_plain() {
 	# a program without throw has no frame table and no unwinder
 	if [ -f $OUT/hello ] && command -v llvm-readelf > /dev/null; then
 		if ! llvm-readelf -s $OUT/hello | grep -q "__rv_eh_frame\|__rv_throw"; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT hello (a frame table without throw)"; fail=$((fail+1))
+			echo "FAIL $LANE $OPT hello (a frame table without throw)"; fail=$((fail+1))
 		fi
 	fi
 
@@ -567,14 +570,16 @@ part_plain() {
 		only=$(sed -n 's,^// only: *,,p' $t)
 		case " ${only:-$TARGET} " in *" $TARGET "*) ;; *) continue ;; esac
 		flags=$(sed -n 's,^// flags: *,,p' $t)
+		# one with a target of its own has no version
+		case "$LANE $flags" in *@*--target*) continue ;; esac
 		# "// runtime" compiles it with the runtime (lib/std.rv)
 		rt=
 		grep -q "^// runtime$" $t && rt="lib/sys/$TARGET.rv lib/std.rv"
 		if $RIVR --target $TARGET $OPT $flags $rt $t -o $OUT/$n 2> $OUT/$n.cerr; then
-			echo "FAIL $TARGET $OPT $n (compiled, expected error)"; fail=$((fail+1)); continue
+			echo "FAIL $LANE $OPT $n (compiled, expected error)"; fail=$((fail+1)); continue
 		fi
 		if ! expect_diags $t error $OUT/$n.cerr; then
-			echo "FAIL $TARGET $OPT $n (diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
+			echo "FAIL $LANE $OPT $n (diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
 		fi
 		pass=$((pass+1))
 	done
@@ -587,10 +592,10 @@ part_plain() {
 		rt=
 		grep -q "^// runtime$" $t && rt="lib/sys/$TARGET.rv lib/std.rv"
 		if ! $RIVR --target $TARGET $OPT $flags $rt $t -o $OUT/$n 2> $OUT/$n.cerr; then
-			echo "FAIL $TARGET $OPT $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
+			echo "FAIL $LANE $OPT $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
 		fi
 		if ! expect_diags $t warning $OUT/$n.cerr; then
-			echo "FAIL $TARGET $OPT $n (diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
+			echo "FAIL $LANE $OPT $n (diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
 		fi
 		pass=$((pass+1))
 	done
@@ -599,7 +604,7 @@ part_plain() {
 	# a source level backtrace with variables natively
 	if [ -x $OUT/debug ] && command -v llvm-dwarfdump > /dev/null; then
 		if llvm-dwarfdump --verify $OUT/debug > $OUT/debug.verify 2>&1; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT debug (dwarf)"; tail -5 $OUT/debug.verify | sed 's/^/  /'; fail=$((fail+1))
+			echo "FAIL $LANE $OPT debug (dwarf)"; tail -5 $OUT/debug.verify | sed 's/^/  /'; fail=$((fail+1))
 		fi
 	fi
 	if [ -x $OUT/debug ] && [ $TARGET != i386-dos ] && command -v llvm-objcopy > /dev/null; then
@@ -607,7 +612,7 @@ part_plain() {
 		llvm-objcopy -O binary -j .text $OUT/debug $OUT/debug.text
 		llvm-objcopy -O binary -j .text $OUT/nodebug $OUT/nodebug.text
 		if cmp -s $OUT/debug.text $OUT/nodebug.text; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT debug (-g changes the code)"; fail=$((fail+1))
+			echo "FAIL $LANE $OPT debug (-g changes the code)"; fail=$((fail+1))
 		fi
 	fi
 	if [ -x $OUT/debug ] && [ -z "$RUN" ] && command -v gdb > /dev/null; then
@@ -618,7 +623,7 @@ part_plain() {
 			&& grep -q "^y = 9$" $OUT/debug.gdb && grep -q "^type = i64$" $OUT/debug.gdb && grep -q '^\$1 = 2$' $OUT/debug.gdb; then
 			pass=$((pass+1))
 		else
-			echo "FAIL $TARGET $OPT debug (gdb)"; gdb_log $OUT/debug.gdb; fail=$((fail+1))
+			echo "FAIL $LANE $OPT debug (gdb)"; gdb_log $OUT/debug.gdb; fail=$((fail+1))
 		fi
 	fi
 	# tests/gdb: the "// gdb:" commands run natively, each "// want:" regular
@@ -630,11 +635,11 @@ part_plain() {
 			if $RIVR --target $TARGET $OPT -g lib/sys/$TARGET.rv lib/std.rv $t -o $OUT/$n 2> $OUT/$n.cerr \
 				&& timeout ${RIVR_TIMEOUT:-300} gdb -nx -batch -x $OUT/$n.gdb $OUT/$n > $OUT/$n.out 2>&1 \
 				&& gdb_lines $t $OUT/$n.out; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT $n"; sed 's/^/  /' $OUT/$n.cerr; gdb_log $OUT/$n.out; fail=$((fail+1))
+				echo "FAIL $LANE $OPT $n"; sed 's/^/  /' $OUT/$n.cerr; gdb_log $OUT/$n.out; fail=$((fail+1))
 			fi
 		done
 	fi
-	summary "$TARGET $OPT$how"
+	summary "$LANE $OPT$how"
 }
 
 # (avr's code starts at the reset vector)
@@ -643,7 +648,7 @@ part_base() {
 	pass=0 fail=0
 	MODE=base
 	run_all
-	summary "$TARGET $OPT base $(high_base $TARGET)$how"
+	summary "$LANE $OPT base $(high_base $TARGET)$how"
 }
 
 # every target feature replaced by the generic expansion
@@ -651,7 +656,7 @@ part_soft() {
 	pass=0 fail=0
 	MODE=soft
 	run_all
-	summary "$TARGET $OPT soft$how"
+	summary "$LANE $OPT soft$how"
 }
 
 # position-independent code where it is a mode of its own (--pic)
@@ -660,7 +665,7 @@ part_pic() {
 	pass=0 fail=0
 	MODE=pic
 	run_all
-	summary "$TARGET $OPT pic$how"
+	summary "$LANE $OPT pic$how"
 }
 
 # scheduled for the CPU models (-O0 schedules nothing)
@@ -674,7 +679,7 @@ part_cpu() {
 		run_all
 		cpu=$(qemu_cpu $TARGET)
 		if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; else unset QEMU_CPU; fi
-		summary "$TARGET $OPT cpu ${MODE#cpu-}$how"
+		summary "$LANE $OPT cpu ${MODE#cpu-}$how"
 		RUN=$run0
 	done
 }
@@ -721,7 +726,7 @@ part_ext() {
 	elif [ "$TARGET" = x86-64 ] && [ -z "$RUN" ] && host_ext "$TARGET" && grep -qw avx512_vnni /proc/cpuinfo 2>/dev/null; then
 		EXTS=avx512vnni tally run_test tests/opt/x86isavnni.rv x86isavnni-vnni
 	fi
-	summary "$TARGET $OPT ext$exthow"
+	summary "$LANE $OPT ext$exthow"
 }
 
 # FILE.c (cabi) by rivr (r) and the C compiler (c), one as the caller (c-), the
@@ -739,11 +744,11 @@ obj_cabi() {
 				&& $(obj_run $TARGET) $OUT/cabi-$p
 			code=$?
 			if [ $code = 0 ]; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT obj $f.c $p $rcpu $code"; sed 's/^/  /' $OUT/cabi.cerr | head -5; fail=$((fail+1))
+				echo "FAIL $LANE $OPT obj $f.c $p $rcpu $code"; sed 's/^/  /' $OUT/cabi.cerr | head -5; fail=$((fail+1))
 			fi
 		done
 	else
-		echo "FAIL $TARGET $OPT obj $f.c (build) $rcpu"; sed 's/^/  /' $OUT/cabi.cerr | head -5; fail=$((fail+1))
+		echo "FAIL $LANE $OPT obj $f.c (build) $rcpu"; sed 's/^/  /' $OUT/cabi.cerr | head -5; fail=$((fail+1))
 	fi
 }
 
@@ -756,12 +761,12 @@ obj_atomic64() {
 			&& $RIVR -c --target $TARGET $OPT tests/obj/atomic64.c -o $a-rw.o \
 			&& $(obj_ld $TARGET) -r -o $a-r.o $a-rm.o $a-rw.o \
 			&& [ $(llvm-nm $a-r.o | grep -c __rv_atomic_lock) -le 1 ]; then pass=$((pass+1)); else
-		echo "FAIL $TARGET $OPT obj atomic64.c (one lock)"; fail=$((fail+1))
+		echo "FAIL $LANE $OPT obj atomic64.c (one lock)"; fail=$((fail+1))
 	fi
 	[ -n "$ccs" ] && $ccs -O2 -DMAIN -c tests/obj/atomic64.c -o $a-cm.o && $ccs -O2 -c tests/obj/atomic64.c -o $a-cw.o || return
 	for p in rm-rw rm-cw cm-rw; do
 		if $ccs -pthread -o $a $a-${p%-*}.o $a-${p#*-}.o && timeout ${RIVR_TIMEOUT:-300} $a; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT obj atomic64.c $p"; fail=$((fail+1))
+			echo "FAIL $LANE $OPT obj atomic64.c $p"; fail=$((fail+1))
 		fi
 	done
 }
@@ -775,7 +780,7 @@ obj_unwind() {
 	for k in "$a-0.o $a-2.o" "$a-c0.o $a-c2.o"; do
 		[ $ok = 1 ] && c++ -o $a $a-1.o $k && timeout ${RIVR_TIMEOUT:-300} $a || ok=0
 	done
-	if [ $ok = 1 ]; then pass=$((pass+1)); else echo "FAIL $TARGET $OPT obj unwind.cc"; fail=$((fail+1)); fi
+	if [ $ok = 1 ]; then pass=$((pass+1)); else echo "FAIL $LANE $OPT obj unwind.cc"; fail=$((fail+1)); fi
 }
 
 # weak.c, weak.cc: weak functions without (1) and with (2) the object that defines
@@ -792,7 +797,7 @@ obj_weak() {
 		$(obj_ld $TARGET) -static -o $a $a-m.o $p $(obj_libs $TARGET) && timeout ${RIVR_TIMEOUT:-300} $(obj_run $TARGET) $a
 		code=$?
 		[ $code = $n ] && [ -z "$host" ] && [ -n "$(shared_cc $TARGET)" ] && { $(shared_cc $TARGET) -o $a $a-c.o $p && $a; code=$?; }
-		if [ $code = $n ]; then pass=$((pass+1)); else echo "FAIL $TARGET $OPT obj $1 ($code, not $n)"; fail=$((fail+1)); fi
+		if [ $code = $n ]; then pass=$((pass+1)); else echo "FAIL $LANE $OPT obj $1 ($code, not $n)"; fail=$((fail+1)); fi
 	done
 }
 
@@ -806,7 +811,7 @@ part_obj() {
 	run_all
 	# the host's C compiler and gdb are not for Windows objects, x32 has no C library
 	host=$RUN
-	case $TARGET in *-windows|x32) host=- ;; esac
+	case $TARGET in *-win*|x32) host=- ;; esac
 	occ=$(obj_cc $TARGET)
 	if [ -n "$occ" ] && command -v ${occ%% *} > /dev/null; then
 		if $occ -O2 -ffreestanding -fno-pic -fno-stack-protector \
@@ -826,10 +831,10 @@ part_obj() {
 				llvm-readelf -r $OUT/lib.o | grep -q " $r " || code="(no $r)"
 			done
 			if [ "$code" = 0 ]; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT obj C ABI check $code"; fail=$((fail+1))
+				echo "FAIL $LANE $OPT obj C ABI check $code"; fail=$((fail+1))
 			fi
 		else
-			echo "FAIL $TARGET $OPT obj C ABI (build)"; sed 's/^/  /' $OUT/check.cerr | head -5; fail=$((fail+1))
+			echo "FAIL $LANE $OPT obj C ABI (build)"; sed 's/^/  /' $OUT/check.cerr | head -5; fail=$((fail+1))
 		fi
 		case $RUN in -|batch) ;; *)
 			obj_cabi
@@ -847,7 +852,7 @@ part_obj() {
 		$RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/libc.o \
 			&& cc -o $OUT/cmain tests/obj/main.c $OUT/libc.o && $OUT/cmain > $OUT/cmain.out
 		if cmp -s $OUT/cmain.out tests/obj/main.expect; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT obj C with libc"; diff tests/obj/main.expect $OUT/cmain.out | sed 's/^/  /'; fail=$((fail+1))
+			echo "FAIL $LANE $OPT obj C with libc"; diff tests/obj/main.expect $OUT/cmain.out | sed 's/^/  /'; fail=$((fail+1))
 		fi
 		# C with the system's headers, as the system's compiler has it
 		local obj_def=""
@@ -856,27 +861,27 @@ part_obj() {
 			&& cc -o $OUT/libc-c $OUT/libc-c.o -lm && $OUT/libc-c a > $OUT/libc-c.out
 		cc -w $obj_def -o $OUT/libc-cc tests/c/libc.c -lm && $OUT/libc-cc a > $OUT/libc-c.want
 		if cmp -s $OUT/libc-c.out $OUT/libc-c.want; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT C with the system's headers"; diff $OUT/libc-c.want $OUT/libc-c.out | sed 's/^/  /'; fail=$((fail+1))
+			echo "FAIL $LANE $OPT C with the system's headers"; diff $OUT/libc-c.want $OUT/libc-c.out | sed 's/^/  /'; fail=$((fail+1))
 		fi
 		# C from stdin (-x c -)
 		if printf '_Float16 x;\nint f(void) { return 42; }\n' | $RIVR -c --target $TARGET $OPT -x c - -o $OUT/stdin.o; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT C from stdin"; fail=$((fail+1))
+			echo "FAIL $LANE $OPT C from stdin"; fail=$((fail+1))
 		fi
 	fi
 	$RIVR -c -g --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/debug.rv -o $OUT/debug-obj.o \
 		&& $(obj_ld $TARGET) -static -o $OUT/debug-obj $OUT/debug-obj.o
 	if llvm-dwarfdump --verify $OUT/debug-obj > $OUT/debug-obj.verify 2>&1; then pass=$((pass+1)); else
-		echo "FAIL $TARGET $OPT obj debug (dwarf)"; tail -5 $OUT/debug-obj.verify | sed 's/^/  /'; fail=$((fail+1))
+		echo "FAIL $LANE $OPT obj debug (dwarf)"; tail -5 $OUT/debug-obj.verify | sed 's/^/  /'; fail=$((fail+1))
 	fi
 	if [ -z "$host" ] && command -v gdb > /dev/null && command -v ld > /dev/null; then
 		ld -static -o $OUT/debug-bfd $OUT/debug-obj.o
 		timeout ${RIVR_TIMEOUT:-300} gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" $OUT/debug-bfd > $OUT/debug-obj.gdb 2>&1
 		if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug-obj.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/debug-obj.gdb \
 			&& grep -q "^y = 9$" $OUT/debug-obj.gdb; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT obj debug (gdb)"; gdb_log $OUT/debug-obj.gdb; fail=$((fail+1))
+			echo "FAIL $LANE $OPT obj debug (gdb)"; gdb_log $OUT/debug-obj.gdb; fail=$((fail+1))
 		fi
 	fi
-	summary "$TARGET $OPT obj$how"
+	summary "$LANE $OPT obj$how"
 }
 
 # shared objects: C programs linked with a rivr library (as PIE too)
@@ -889,7 +894,7 @@ shared_fnaddr() {
 	local f=tests/shared/fnaddr.c d=$OUT/fnaddr v libs="-lfa -lfb -lc"
 	mkdir -p $d
 	if ! $scc -O2 -fPIC -shared -DLIB $f -o $d/libfa.so || ! $RIVR --target $TARGET $OPT -shared -DLIB2 $f -lfa -o $d/libfb.so; then
-		echo "FAIL $TARGET $OPT shared function addresses (build)"; fail=$((fail+1)); return
+		echo "FAIL $LANE $OPT shared function addresses (build)"; fail=$((fail+1)); return
 	fi
 	for v in exe pie jit obj-no-pie obj-pie; do
 		rm -f $d/main
@@ -899,49 +904,51 @@ shared_fnaddr() {
 		jit) [ -z "$RUN" ] || continue; LD_LIBRARY_PATH=$d $RIVR --jit $OPT $f $libs ;;
 		obj-*) $RIVR --target $TARGET $OPT -c $f -o $d/main.o && $scc -${v#obj-} $d/main.o $d/libfb.so $d/libfa.so -o $d/main ;;
 		esac && { [ $v = jit ] || LD_LIBRARY_PATH=$d $srun $d/main; } && pass=$((pass+1)) && continue
-		echo "FAIL $TARGET $OPT shared function addresses ($v)"; fail=$((fail+1))
+		echo "FAIL $LANE $OPT shared function addresses ($v)"; fail=$((fail+1))
 	done
 }
 
 part_shared() {
 	# Windows: a DLL, which a rivr program loads by its path
-	case $TARGET in *-windows)
+	case $TARGET in *-win*)
 		pass=0 fail=0
+		# (a batch runner has no other files)
+		[ "$RUN" = batch ] && RUN=-
 		if $RIVR --target $TARGET $OPT -shared tests/shared/lib.rv -o $OUT/shared.dll 2> $OUT/shared.cerr \
 			&& $RIVR --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/shared/win.rv -o $OUT/shared-win 2>> $OUT/shared.cerr; then
 			[ "$RUN" = - ] || $RUN $OUT/shared-win $OUT/shared.dll > $OUT/shared-win.out 2> $OUT/shared-win.err
 			if [ "$RUN" = - ] || cmp -s $OUT/shared-win.out tests/shared/win.expect; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT shared DLL"; diff tests/shared/win.expect $OUT/shared-win.out | head -5 | sed 's/^/  /'; fail=$((fail+1))
+				echo "FAIL $LANE $OPT shared DLL"; diff tests/shared/win.expect $OUT/shared-win.out | head -5 | sed 's/^/  /'; fail=$((fail+1))
 			fi
 		else
-			echo "FAIL $TARGET $OPT shared (compile)"; sed 's/^/  /' $OUT/shared.cerr; fail=$((fail+1))
+			echo "FAIL $LANE $OPT shared (compile)"; sed 's/^/  /' $OUT/shared.cerr; fail=$((fail+1))
 		fi
 		if $RIVR --target $TARGET $OPT -shared lib/sys/$TARGET.rv lib/std.rv tests/shared/puts.rv tests/shared/hooks.cc -o $OUT/hooks.dll 2> $OUT/shared-hooks.err \
 			&& $RIVR --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/shared/hooks_win.rv -o $OUT/shared-hooks 2>> $OUT/shared-hooks.err \
-			&& { [ "$RUN" = - ] || $RUN $OUT/shared-hooks $OUT/hooks.dll 2>> $OUT/shared-hooks.err > $OUT/shared-hooks.out && cmp -s $OUT/shared-hooks.out tests/shared/hooks.expect; }; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT shared hooks"; head -5 $OUT/shared-hooks.err | sed 's/^/  /'; fail=$((fail+1))
+			&& { [ "$RUN" = - ] || { $RUN $OUT/shared-hooks $OUT/hooks.dll 2>> $OUT/shared-hooks.err > $OUT/shared-hooks.out && cmp -s $OUT/shared-hooks.out tests/shared/hooks.expect; }; }; then pass=$((pass+1)); else
+			echo "FAIL $LANE $OPT shared hooks"; head -5 $OUT/shared-hooks.err | sed 's/^/  /'; fail=$((fail+1))
 		fi
-		summary "$TARGET $OPT shared"
+		summary "$LANE $OPT shared"
 		return ;;
 	esac
 	if ! $RIVR --target $TARGET $OPT -shared tests/shared/lib.rv -o $OUT/libshared.so 2> $OUT/shared.cerr; then
 		if grep -q "freestanding, its ABI has no dynamic loader\|no position-independent code yet" $OUT/shared.cerr; then
-			echo "$TARGET $OPT shared: not supported"
+			echo "$LANE $OPT shared: not supported"
 		else
-			echo "FAIL $TARGET $OPT shared (compile)"; sed 's/^/  /' $OUT/shared.cerr; total_fail=$((total_fail+1))
+			echo "FAIL $LANE $OPT shared (compile)"; sed 's/^/  /' $OUT/shared.cerr; total_fail=$((total_fail+1))
 		fi
 		return
 	fi
 	pass=0 fail=0 lonly=
 	if [ -s $OUT/shared.cerr ]; then
-		echo "FAIL $TARGET $OPT shared (unexpected diagnostics)"; sed 's/^/  /' $OUT/shared.cerr; fail=$((fail+1))
+		echo "FAIL $LANE $OPT shared (unexpected diagnostics)"; sed 's/^/  /' $OUT/shared.cerr; fail=$((fail+1))
 	fi
 	# readelf of binutils knows every target's relocations (llvm-readelf not all)
 	re=readelf; command -v $re > /dev/null || re=llvm-readelf
 	$re -W -h -l -d -r --dyn-syms $OUT/libshared.so > $OUT/shared.dyn 2>&1
 	if grep -q "DYN (Shared object" $OUT/shared.dyn && ! grep -q "TEXTREL\|[Ww]arning\|[Ee]rror" $OUT/shared.dyn \
 		&& { grep -q "REL[A]*COUNT" $OUT/shared.dyn || shared_nocount $TARGET; } && grep -q "$(shared_relative $TARGET)" $OUT/shared.dyn; then pass=$((pass+1)); else
-		echo "FAIL $TARGET $OPT shared (dynamic section, relocations)"; grep "Type:\|TEXTREL\|COUNT" $OUT/shared.dyn | sed 's/^/  /'; fail=$((fail+1))
+		echo "FAIL $LANE $OPT shared (dynamic section, relocations)"; grep "Type:\|TEXTREL\|COUNT" $OUT/shared.dyn | sed 's/^/  /'; fail=$((fail+1))
 	fi
 	mkdir -p $OUT/g
 	$RIVR --target $TARGET $OPT -g -shared tests/shared/lib.rv -o $OUT/g/libshared.so
@@ -950,7 +957,7 @@ part_shared() {
 	if cmp -s $OUT/shared.text $OUT/shared-g.text && llvm-dwarfdump --verify $OUT/g/libshared.so > $OUT/shared.verify 2>&1; then
 		pass=$((pass+1))
 	else
-		echo "FAIL $TARGET $OPT shared (-g: code or DWARF)"; tail -3 $OUT/shared.verify | sed 's/^/  /'; fail=$((fail+1))
+		echo "FAIL $LANE $OPT shared (-g: code or DWARF)"; tail -3 $OUT/shared.verify | sed 's/^/  /'; fail=$((fail+1))
 	fi
 	scc=$(shared_cc $TARGET) root=$(shared_root $TARGET) srun=
 	[ -n "$root" ] && srun="$RUN -L $root"
@@ -963,7 +970,7 @@ part_shared() {
 				$srun "$OUT/interpose"; then
 				pass=$((pass+1))
 			else
-				echo "FAIL $TARGET $OPT shared (ELF interposition)"
+				echo "FAIL $LANE $OPT shared (ELF interposition)"
 				fail=$((fail+1))
 			fi
 			shared_fnaddr
@@ -975,11 +982,11 @@ part_shared() {
 			dl) $scc -O2 -DDL -o $OUT/shared-$v tests/shared/main.c -ldl ;;
 			esac > $OUT/shared-$v.lerr 2>&1
 			if ! [ -x $OUT/shared-$v ]; then
-				echo "FAIL $TARGET $OPT shared C $v (build)"; head -5 $OUT/shared-$v.lerr | sed 's/^/  /'; fail=$((fail+1)); continue
+				echo "FAIL $LANE $OPT shared C $v (build)"; head -5 $OUT/shared-$v.lerr | sed 's/^/  /'; fail=$((fail+1)); continue
 			fi
 			$srun $OUT/shared-$v $PWD/$OUT/libshared.so > $OUT/shared-$v.out 2> $OUT/shared-$v.err
 			if cmp -s $OUT/shared-$v.out tests/shared/main.expect; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT shared C $v"; diff tests/shared/main.expect $OUT/shared-$v.out | head -5 | sed 's/^/  /'; fail=$((fail+1))
+				echo "FAIL $LANE $OPT shared C $v"; diff tests/shared/main.expect $OUT/shared-$v.out | head -5 | sed 's/^/  /'; fail=$((fail+1))
 			fi
 		done
 		# (i386 has no calls of the C library from shared objects yet)
@@ -987,7 +994,7 @@ part_shared() {
 			&& $scc -O2 -o $OUT/shared-hooks tests/shared/hooks_main.c -ldl 2>> $OUT/shared-hooks.err \
 			&& $srun $OUT/shared-hooks $PWD/$OUT/libhooks.so 2>> $OUT/shared-hooks.err > $OUT/shared-hooks.out \
 			&& cmp -s $OUT/shared-hooks.out tests/shared/hooks.expect; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT shared hooks"; head -5 $OUT/shared-hooks.err | sed 's/^/  /'; fail=$((fail+1))
+			echo "FAIL $LANE $OPT shared hooks"; head -5 $OUT/shared-hooks.err | sed 's/^/  /'; fail=$((fail+1))
 		fi; fi
 		# C++ exceptions: objects linked with the host's libstdc++, -g the same code
 		case $TARGET in x86-64|i386)
@@ -1000,7 +1007,7 @@ part_shared() {
 					&& llvm-objcopy -O binary -j .text $OUT/$n.o $OUT/$n.text && llvm-objcopy -O binary -j .text $OUT/$n.g.o $OUT/$n.g.text \
 					&& cmp $OUT/$n.text $OUT/$n.g.text >> $OUT/$n.err && ${CXX:-g++} ${scc#cc} $OUT/$n.o -o $OUT/$n 2>> $OUT/$n.err \
 					&& $srun $OUT/$n > $OUT/$n.out 2>> $OUT/$n.err && cmp -s $OUT/$n.out ${t%.cc}.expect; then pass=$((pass+1)); else
-					echo "FAIL $TARGET $OPT $n"; head -5 $OUT/$n.err | sed 's/^/  /'; fail=$((fail+1))
+					echo "FAIL $LANE $OPT $n"; head -5 $OUT/$n.err | sed 's/^/  /'; fail=$((fail+1))
 				fi
 			done ;;
 		esac
@@ -1016,7 +1023,7 @@ part_shared() {
 				&& $OUT/unwind-obj > $OUT/unwind-obj.out 2>> $OUT/unwind.err
 			for v in exe jit so obj; do
 				if cmp -s $OUT/unwind-$v.out $t.expect; then pass=$((pass+1)); else
-					echo "FAIL $TARGET $OPT unwind $v"; head -5 $OUT/unwind.err | sed 's/^/  /'; fail=$((fail+1))
+					echo "FAIL $LANE $OPT unwind $v"; head -5 $OUT/unwind.err | sed 's/^/  /'; fail=$((fail+1))
 				fi
 			done
 			# objects of rivr (r) and the host's compiler (h) in one program
@@ -1026,7 +1033,7 @@ part_shared() {
 			for v in r-h h-r r-r; do
 				if ${CXX:-g++} $OUT/abi-${v%-*}.o $OUT/abi_main-${v#*-}.o -o $OUT/abi-$v 2>> $OUT/abi.err && $OUT/abi-$v > $OUT/abi-$v.out \
 					&& cmp -s $OUT/abi-$v.out tests/shared/abi.expect; then pass=$((pass+1)); else
-					echo "FAIL $TARGET $OPT C++ ABI $v"; head -5 $OUT/abi.err | sed 's/^/  /'; fail=$((fail+1))
+					echo "FAIL $LANE $OPT C++ ABI $v"; head -5 $OUT/abi.err | sed 's/^/  /'; fail=$((fail+1))
 				fi
 			done
 		fi
@@ -1037,7 +1044,7 @@ part_shared() {
 			&& $sld -e use -o $OUT/shared-link $OUT/shared-link.o $OUT/libshared.so 2>> $OUT/shared-link.err; then
 			pass=$((pass+1))
 		else
-			echo "FAIL $TARGET $OPT shared (link)"; head -5 $OUT/shared-link.err | sed 's/^/  /'; fail=$((fail+1))
+			echo "FAIL $LANE $OPT shared (link)"; head -5 $OUT/shared-link.err | sed 's/^/  /'; fail=$((fail+1))
 		fi
 	fi
 	if [ -z "$RUN" ] && [ -n "$scc" ] && command -v gdb > /dev/null; then
@@ -1046,10 +1053,10 @@ part_shared() {
 			$OUT/g/shared-main > $OUT/shared.gdb 2>&1
 		if grep -q "#0  bump (v=5) .*lib.rv:34" $OUT/shared.gdb && grep -q "#1 .* main .*main.c" $OUT/shared.gdb \
 			&& grep -q "^\$1 = 37$" $OUT/shared.gdb; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT shared debug (gdb)"; gdb_log $OUT/shared.gdb; fail=$((fail+1))
+			echo "FAIL $LANE $OPT shared debug (gdb)"; gdb_log $OUT/shared.gdb; fail=$((fail+1))
 		fi
 	fi
-	summary "$TARGET $OPT shared$lonly"
+	summary "$LANE $OPT shared$lonly"
 }
 
 # the JIT runs on the host; the JIT of another target: rivr built for it
@@ -1066,7 +1073,7 @@ part_jit() {
 				tests/debug.rv > $OUT/jit-debug.gdb 2>&1
 			if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/jit-debug.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/jit-debug.gdb \
 				&& grep -q "^y = 9$" $OUT/jit-debug.gdb; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT jit debug (gdb)"; gdb_log $OUT/jit-debug.gdb; fail=$((fail+1))
+				echo "FAIL $LANE $OPT jit debug (gdb)"; gdb_log $OUT/jit-debug.gdb; fail=$((fail+1))
 			fi
 		fi
 		if $RIVR --emit-ir --target $TARGET $OPT -o $OUT/ir_jit.rvir lib/sys/$TARGET.rv lib/std.rv tests/fib.rv 2> $OUT/ir_jit.err \
@@ -1074,17 +1081,17 @@ part_jit() {
 			&& diff -u tests/fib.expect $OUT/ir_jit.out >> $OUT/ir_jit.err; then
 			pass=$((pass+1))
 		else
-			echo "FAIL $TARGET $OPT jit emit-ir"; cat $OUT/ir_jit.err; fail=$((fail+1))
+			echo "FAIL $LANE $OPT jit emit-ir"; cat $OUT/ir_jit.err; fail=$((fail+1))
 		fi
 		# (Windows has no C headers of its own)
-		case $TARGET in *-windows) summary "$TARGET $OPT jit"; return ;; esac
+		case $TARGET in *-win*) summary "$LANE $OPT jit"; return ;; esac
 		if $RIVR --jit --target $TARGET $OPT -lc -lm tests/c/libc.c -- a > $OUT/jit-libc.out 2> $OUT/jit-libc.err \
 			&& $RIVR --target $TARGET $OPT -lc -lm tests/c/libc.c -o $OUT/aot-libc 2>> $OUT/jit-libc.err \
 			&& $OUT/aot-libc a > $OUT/aot-libc.out \
 			&& diff -u $OUT/aot-libc.out $OUT/jit-libc.out >> $OUT/jit-libc.err; then
 			pass=$((pass+1))
 		else
-			echo "FAIL $TARGET $OPT jit C with -lc -lm"; cat $OUT/jit-libc.err; fail=$((fail+1))
+			echo "FAIL $LANE $OPT jit C with -lc -lm"; cat $OUT/jit-libc.err; fail=$((fail+1))
 		fi
 		# the variables of several threads, also with an executable's static ones
 		for v in --jit "-o $OUT/tlsthread"; do
@@ -1093,16 +1100,16 @@ part_jit() {
 				&& printf '0 42 abcd 10 1.5\nexit 42 abcd\n' | diff - $OUT/tlsthread.out >> $OUT/tlsthread.err; then
 				pass=$((pass+1))
 			else
-				echo "FAIL $TARGET $OPT threads $v"; cat $OUT/tlsthread.err; fail=$((fail+1))
+				echo "FAIL $LANE $OPT threads $v"; cat $OUT/tlsthread.err; fail=$((fail+1))
 			fi
 		done
-		summary "$TARGET $OPT jit"
+		summary "$LANE $OPT jit"
 	elif [ "$RUN" != tests/remote.sh ] && [ "$RUN" != - ] && [ -x objs/cross/$TARGET/rivr ]; then
 		cpu=$(qemu_cpu_host $TARGET)
 		JITRIVR="timeout ${RIVR_TIMEOUT:-300} ${RUN:+$RUN ${cpu:+-cpu $cpu}} objs/cross/$TARGET/rivr"
 		run_all
 		JITRIVR=
-		summary "$TARGET $OPT jit${RUN:+ (qemu)}"
+		summary "$LANE $OPT jit${RUN:+ (qemu)}"
 	fi
 }
 
@@ -1110,7 +1117,7 @@ part_level() {
 	pass=0 fail=0
 	MODE=
 	run_all
-	summary "$TARGET $OPT$how"
+	summary "$LANE $OPT$how"
 }
 
 # the optimized IR of tests/opt is target independent for 64-bit words (rv64,
@@ -1226,14 +1233,18 @@ part_format() {
 # one job: TARGET/STEP+STEP..., a step OPT:PART; the target "-" for the
 # target-independent parts
 run_job() {
-	TARGET=${1%%/*}
+	LANE=${1%%/*}
+	TARGET=${LANE%@*}
+	RIVR="timeout ${RIVR_TIMEOUT:-300} $RIVR_BIN"
+	unset OS_VERSION
+	[ "$LANE" = "$TARGET" ] || { export OS_VERSION=${LANE#*@}; RIVR="$RIVR --os-version $OS_VERSION"; }
 	steps=$(printf "%s\n" "${1#*/}" | tr + ' ')
 	if [ "$TARGET" != - ]; then
-		RUN=$(target_runner $TARGET)
+		RUN=$(target_runner $LANE)
 		case $RUN in -) how=" (compile only)" ;; tests/narrow.sh) how=" (narrow mode)" ;; *) how= ;; esac
 	fi
 	for s in $steps; do
-		OPT=${s%%:*} OUT=tmp/tests/$TARGET$OPT
+		OPT=${s%%:*} OUT=tmp/tests/$LANE$OPT
 		cpu=$(qemu_cpu $TARGET)
 		if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; else unset QEMU_CPU; fi
 		part_${s#*:}

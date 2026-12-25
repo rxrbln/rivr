@@ -815,6 +815,8 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
     if (T.fpu)
       rt.put(prelude32Float);
   }
+  if (T.osVersion)
+    rt.put("pub const isize OS_VERSION = ").putU64(T.osVersion).put(";\n");
   RuntimeHelpers helpers = T.helpers();
   own = helpers.source != nullptr;
   bool softMul = !(features & FT_MUL) && !(helpers.provides & RH_MUL);

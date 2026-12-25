@@ -1334,8 +1334,9 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   word(base);
   {
     u32 sub = (T.peGui ? 2u : 3u) | ((DLL_NX | (fixed ? 0u : DLL_MOVABLE | (w64 ? DLL_HIGH_VA : 0u))) << 16);
-    // operating system, image and subsystem versions: 6.0 (Windows Vista)
-    u32 ow[] = {(u32)page, FILE_ALIGN, 6, 0, 6, 0, (u32)(end - base), hdr, 0, sub};
+    // operating system, image and subsystem versions
+    u32 ver = T.osVersion >> 8 | (T.osVersion & 255) << 16;
+    u32 ow[] = {(u32)page, FILE_ALIGN, ver, 0, ver, 0, (u32)(end - base), hdr, 0, sub};
     putWords(img, ow);
   }
   // the stack's and the heap's reserved and committed bytes

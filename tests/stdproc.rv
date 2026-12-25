@@ -28,7 +28,8 @@ fn isize child(isize argc, **u8 argv, **u8 envp) {
     // exit
     if (mode == 'x')
         return (argv[3][0] - '0') as isize;
-    // sleep
+    // sleep, running from here on
+    write(1, "!", 1);
     nanosleep(30, 0);
     1
 }
@@ -103,7 +104,12 @@ fn isize main(isize argc, **u8 argv) {
 
     a[2] = "sleep";
     a[3] = null;
-    pid = syscall(NR_SPAWN, argv[0], &a[0], envp, 0);
+    pipe(&p[0]);
+    fds[1] = p[1];
+    pid = syscall(NR_SPAWN, argv[0], &a[0], envp, &fds[0]);
+    close(p[1] as i64);
+    read(p[0] as i64, &buf[0], 1);
+    close(p[0] as i64);
     printf("alive=%d nohang=%d ", syscall(NR_KILL, pid, 0), waitpid(pid, &st, WNOHANG));
     syscall(NR_KILL, pid, 9);
     waitpid(pid, &st, 0);

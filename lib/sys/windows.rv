@@ -1,7 +1,8 @@
 // rivr - Windows: the library's POSIX-like system calls over the functions
 // of kernel32.dll, which a system call imports by naming it (Windows has no
 // stable system call numbers), sockets over ws2_32.dll's; file descriptors
-// are handles, 0 to 2 the standard ones; paths and arguments UTF-8
+// are handles, 0 to 2 the standard ones; paths and arguments UTF-8. Before
+// Windows NT (OS_VERSION 0x0400: 95, 98 and Me) by the functions for ANSI text
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -144,6 +145,7 @@ const isize EBUSY = 16;
 const isize EEXIST = 17;
 const isize EXDEV = 18;
 const isize ENOTDIR = 20;
+const isize EISDIR = 21;
 const isize EINVAL = 22;
 const isize ENOSPC = 28;
 const isize EPIPE = 32;
@@ -157,6 +159,15 @@ const isize EINPROGRESS = 115;
 // functions that take \\?\ paths)
 const isize PATH_UNITS = 32768;
 const isize CP_UTF8 = 65001;
+// only the ANSI functions work (Windows 95, 98 and Me), and paths have at
+// most MAX_PATH bytes
+const bool ANSI = OS_VERSION < 0x0500;
+const isize MAX_PATH = 260;
+// the functions of Windows Vista are there; before it NT's own (ntdll.dll)
+// and select take the place of those
+const bool VISTA = OS_VERSION >= 0x0600;
+// a WIN32_FIND_DATAA (minwinbase.h)
+const isize FIND_BYTES = 320;
 // 100 ns units from 1601 to 1970, and in a second
 const i64 EPOCH = 116444736000000000;
 const i64 TICKS = 10000000;
@@ -216,6 +227,14 @@ fn isize fail() {
     -EIO
 }
 
+// an NTSTATUS as a BOOL result, a failure's as the thread's last error
+fn i64 nt(i64 status) {
+    if (status as i32 >= 0)
+        return 1;
+    syscall("kernel32.dll!SetLastError", syscall("ntdll.dll!RtlNtStatusToDosError", status));
+    0
+}
+
 // a BOOL result as 0 or -errno
 fn isize done(i64 ok) return if (ok as u32 != 0) 0 else fail();
 
@@ -232,12 +251,93 @@ fn bool same(*u8 a, *u8 b) {
     false
 }
 
-// the path in UTF-16 for the W functions, false when it does not fit or is
-// not UTF-8
+// UTF-8 text (RFC 3629) with its end as UTF-16, Windows 95 has no CP_UTF8: the
+// units, 0 when it does not fit or is not UTF-8
+fn isize utf16(*u8 s, *u16 w, isize room) {
+    isize i = 0, n = 0;
+    while true {
+        u32 c = s[i] as u32;
+        i += 1;
+        isize more = if (c < 0x80) 0 else if (c < 0xe0) 1 else if (c < 0xf0) 2 else 3;
+        if more != 0 {
+            if (c < 0xc2 || c > 0xf4)
+                return 0;
+            c &= 0x3f >> more;
+            for (isize k = 0; k < more; k += 1) {
+                if ((s[i] & 0xc0) != 0x80)
+                    return 0;
+                c = c << 6 | (s[i] & 0x3f) as u32;
+                i += 1;
+            }
+            if ((more == 2 && (c < 0x800 || c >> 11 == 0x1b)) ||
+                    (more == 3 && c - 0x10000 >= 0x100000))
+                return 0;
+        }
+        if (n + (if (c > 0xffff) 2 else 1) > room)
+            return 0;
+        if c > 0xffff {
+            w[n] = (0xd7c0 + (c >> 10)) as u16;
+            n += 1;
+            c = 0xdc00 | (c & 0x3ff);
+        }
+        w[n] = c as u16;
+        n += 1;
+        if (c == 0)
+            return n;
+    }
+}
+
+// UTF-8 text with its end as ANSI text by way of UTF-16 at w, room units and
+// bytes each: the bytes, 0 when it does not fit, is not UTF-8 or has a
+// character the code page lacks, also where Windows takes a similar one
+fn isize ansi(*u8 s, *u16 w, *u8 out, isize room) {
+    isize units = utf16(s, w, room), k = 0;
+    if (units == 0)
+        return 0;
+    isize n = (syscall("kernel32.dll!WideCharToMultiByte", 0, 0, w, units, out, room, 0,
+        0) as u32) as isize;
+    for (isize i = 0; i < units && k < n; i += 1) {
+        u16 c = out[k] as u16;
+        isize b = 1;
+        if w[i] >= 0x80 {
+            b = if ((syscall("kernel32.dll!IsDBCSLeadByte", c) as u32) != 0) 2 else 1;
+            syscall("kernel32.dll!MultiByteToWideChar", 0, 0, &out[k], b, &c, 1);
+        }
+        if (c != w[i])
+            return 0;
+        k += b;
+    }
+    n
+}
+
+// n bytes of ANSI text as UTF-8, the same way: the bytes
+fn isize utf8(*u8 s, isize n, *u16 w, *u8 out, isize room) {
+    isize units = (syscall("kernel32.dll!MultiByteToWideChar", 0, 0, s, n, w, n) as u32) as isize,
+        k = 0;
+    for (isize i = 0; i < units; i += 1) {
+        // ANSI code pages have no characters above 0xffff
+        u32 c = w[i] as u32;
+        isize b = if (c < 0x80) 1 else if (c < 0x800) 2 else 3;
+        if (k + b > room)
+            return 0;
+        out[k] = (if (b == 1) c else (0xf00 >> b & 0xff) | c >> 6 * (b - 1)) as u8;
+        for (isize j = 1; j < b; j += 1)
+            out[k + j] = (0x80 | (c >> 6 * (b - 1 - j) & 0x3f)) as u8;
+        k += b;
+    }
+    k
+}
+
+// the path in UTF-16 for the W functions, in ANSI for the A functions, false
+// when it does not fit or is not UTF-8
 fn bool wide(isize path, *u16 out) {
     *u8 p = path as usize as *u8;
     if (same(p, "/dev/null"))
         p = "NUL";
+    if ANSI {
+        [MAX_PATH]u16 w;
+        return ansi(p, &w[0], out as *u8, MAX_PATH) != 0;
+    }
     (syscall("kernel32.dll!MultiByteToWideChar", CP_UTF8, 8, p, -1, out, PATH_UNITS) as u32) != 0
 }
 
@@ -254,6 +354,81 @@ fn isize rw(bool wr, isize fd, isize p, isize n) {
         return if (!wr && e == -EPIPE) 0 else e;
     }
     moved as isize
+}
+
+fn bool isdir(*u16 path) {
+    u32 attr = syscall("kernel32.dll!GetFileAttributesA", path) as u32;
+    attr != 0xffffffff && (attr & 0x10) != 0
+}
+
+// Windows 95, 98 and Me have no handles of directories: a descriptor is the
+// address of the search, tagged in its low two bits as a socket's is
+struct Search {
+    isize find;
+    bool more;
+    [FIND_BYTES]u8 data;
+}
+
+fn bool directory(isize fd) return ANSI && fd > 2 && (fd & 3) == 2;
+
+fn isize opendir(*u16 path) {
+    [MAX_PATH + 4]u8 all;
+    *u8 p = path as *u8;
+    isize n = length(p);
+    for (isize k = 0; k < n; k += 1)
+        all[k] = p[k];
+    if all[n - 1] != '/' && all[n - 1] != '\\' {
+        all[n] = '\\';
+        n += 1;
+    }
+    all[n] = '*';
+    all[n + 1] = 0;
+    isize heap = syscall("kernel32.dll!GetProcessHeap") as isize;
+    *Search s = syscall("kernel32.dll!HeapAlloc", heap, 0, sizeof(Search)) as usize as *Search;
+    if (s == null)
+        return -ENOMEM;
+    s.find = syscall("kernel32.dll!FindFirstFileA", &all[0], &s.data[0]) as isize;
+    s.more = s.find != -1;
+    // ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES: an empty root directory
+    u32 e = if (s.more) 0 else syscall("kernel32.dll!GetLastError") as u32;
+    if e != 0 && e != 2 && e != 18 {
+        isize r = fail();
+        syscall("kernel32.dll!HeapFree", heap, 0, s);
+        return r;
+    }
+    (s as usize as isize) | 2
+}
+
+fn isize closedir(isize fd) {
+    *Search s = (fd & ~3) as usize as *Search;
+    if (s.find != -1)
+        syscall("kernel32.dll!FindClose", s.find);
+    syscall("kernel32.dll!HeapFree", syscall("kernel32.dll!GetProcessHeap"), 0, s);
+    0
+}
+
+// entries (below) of a search; no file numbers on these systems: 1
+fn isize found(isize fd, *u8 out, isize n) {
+    *Search s = (fd & ~3) as usize as *Search;
+    [MAX_PATH]u16 w;
+    isize o = 0;
+    while s.more {
+        *u8 name = &s.data[44];
+        if (n - o - 27 <= 0)
+            break;
+        isize len = utf8(name, length(name), &w[0], &out[o + 19], n - o - 27);
+        isize rec = (19 + len + 8) & -8;
+        if (len <= 0)
+            break;
+        out[o + 19 + len] = 0;
+        *(&out[o] as *u64) = 1;
+        *(&out[o + 8] as *u64) = 0;
+        *(&out[o + 16] as *u16) = rec as u16;
+        out[o + 18] = if ((s.data[0] & 0x10) != 0) 4 else 8;
+        o += rec;
+        s.more = (syscall("kernel32.dll!FindNextFileA", s.find, &s.data[0]) as u32) != 0;
+    }
+    if (s.more && o == 0) -EINVAL else o
 }
 
 fn isize open(isize path, i64 flags) {
@@ -274,6 +449,21 @@ fn isize open(isize path, i64 flags) {
         how = if ((flags & O_EXCL) != 0) 1 else if ((flags & O_TRUNC) != 0) 2 else 4;
     else if ((flags & O_TRUNC) != 0)
         how = 5;
+    if ANSI {
+        // no access to append only: from the end; no handles of directories
+        if ((access & 4) != 0)
+            access = (access & 0x80000000) | 0x40000000;
+        isize h = syscall("kernel32.dll!CreateFileA", &w[0], access, 3, 0, how, 0x80, 0) as isize;
+        if h != -1 {
+            if (acc != O_RDONLY && (flags & O_APPEND) != 0)
+                syscall("kernel32.dll!SetFilePointer", h, 0, 0, 2);
+            return h;
+        }
+        isize r = fail();
+        if (r == -EACCES && acc == O_RDONLY && isdir(&w[0]))
+            return opendir(&w[0]);
+        return r;
+    }
     // shared for reading, writing and deletion as files are elsewhere;
     // FILE_FLAG_BACKUP_SEMANTICS opens directories
     isize h = syscall("kernel32.dll!CreateFileW", &w[0], access, 7, 0, how, 0x02000080, 0) as isize;
@@ -322,9 +512,13 @@ fn isize stat(isize path, isize flags, *u8 sx) {
         return -ENAMETOOLONG;
     // no access but to the attributes (OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
     // for directories, FILE_FLAG_OPEN_REPARSE_POINT for a link itself)
-    bool link = (flags & AT_SYMLINK_NOFOLLOW as isize) != 0;
-    isize h = syscall("kernel32.dll!CreateFileW", &w[0], 0, 7, 0, 3,
-        if (link) 0x02200000 else 0x02000000, 0) as isize;
+    bool link = !ANSI && (flags & AT_SYMLINK_NOFOLLOW as isize) != 0, dir = ANSI && isdir(&w[0]);
+    isize h = 0;
+    if (ANSI && !dir)
+        h = syscall("kernel32.dll!CreateFileA", &w[0], 0, 3, 0, 3, 0x80, 0) as isize;
+    else if (!ANSI)
+        h = syscall("kernel32.dll!CreateFileW", &w[0], 0, 7, 0, 3,
+            if (link) 0x02200000 else 0x02000000, 0) as isize;
     if (h == -1)
         return fail();
     // attributes, creation, access and write time, volume, size, links, index
@@ -332,11 +526,31 @@ fn isize stat(isize path, isize flags, *u8 sx) {
     // FILE_ATTRIBUTE_TAG_INFO (FileAttributeTagInfo): attributes, reparse tag
     [2]u32 tag;
     tag[1] = 0;
-    isize r = done(syscall("kernel32.dll!GetFileInformationByHandle", h, &info[0]));
-    syscall("kernel32.dll!GetFileInformationByHandleEx", h, 9, &tag[0], sizeof(tag));
-    syscall("kernel32.dll!CloseHandle", h);
-    if (r != 0)
-        return r;
+    if dir {
+        // a directory's times are in its entry, which a root has not
+        [FIND_BYTES / 4]u32 data;
+        for (isize k = 0; k < countof(info); k += 1)
+            info[k] = 0;
+        h = syscall("kernel32.dll!FindFirstFileA", &w[0], &data[0]) as isize;
+        for (isize k = 1; k < 7 && h != -1; k += 1)
+            info[k] = data[k];
+        if (h != -1)
+            syscall("kernel32.dll!FindClose", h);
+        info[0] = 0x10;
+        info[10] = 1;
+        info[12] = 1;
+    } else {
+        isize r = done(syscall("kernel32.dll!GetFileInformationByHandle", h, &info[0]));
+        // (FileAttributeTagInformation is 35 to NT)
+        [2]isize io;
+        if (VISTA)
+            syscall("kernel32.dll!GetFileInformationByHandleEx", h, 9, &tag[0], sizeof(tag));
+        else if (!ANSI)
+            syscall("ntdll.dll!NtQueryInformationFile", h, &io[0], &tag[0], sizeof(tag), 35);
+        syscall("kernel32.dll!CloseHandle", h);
+        if (r != 0)
+            return r;
+    }
     for (isize k = 0; k < STATX_BYTES; k += 1)
         sx[k] = 0;
     // S_IFDIR | 0755, S_IFREG | 0644, without the write bits, S_IFLNK | 0777
@@ -368,9 +582,16 @@ fn isize stat(isize path, isize flags, *u8 sx) {
 // has at most three bytes of UTF-8 for two of UTF-16: a record at most
 // twice its size, so half of the room is asked for
 fn isize entries(isize fd, *u8 out, isize n) {
+    if (ANSI)
+        return if (directory(fd)) found(fd, out, n) else -ENOTDIR;
     [DIR_WORDS]u64 raw;
     isize room = if (n / 2 < sizeof(raw) as isize) n / 2 else sizeof(raw) as isize;
-    if (syscall("kernel32.dll!GetFileInformationByHandleEx", fd, 10, &raw[0], room) as u32) == 0 {
+    // (FileIdBothDirectoryInformation is 37 to NT)
+    [2]isize io;
+    i64 ok = if (VISTA) syscall("kernel32.dll!GetFileInformationByHandleEx", fd, 10, &raw[0],
+        room) else nt(syscall("ntdll.dll!NtQueryDirectoryFile", fd, 0, 0, 0, &io[0], &raw[0], room,
+        37, 0, 0, 0));
+    if ok as u32 == 0 {
         // ERROR_NO_MORE_FILES: the end
         if ((syscall("kernel32.dll!GetLastError") as u32) == 18)
             return 0;
@@ -429,7 +650,10 @@ fn bool typed(isize h, bool line) {
     if (rec == null)
         return false;
     bool found = false;
-    syscall("kernel32.dll!PeekConsoleInputW", h, rec, n, &got);
+    if (ANSI)
+        syscall("kernel32.dll!PeekConsoleInputA", h, rec, n, &got);
+    else
+        syscall("kernel32.dll!PeekConsoleInputW", h, rec, n, &got);
     for (u32 k = 0; k < got && !found; k += 1) {
         *u8 r = &rec[k as isize * INPUT_BYTES];
         u16 c = *(&r[14] as *u16);
@@ -442,6 +666,8 @@ fn bool typed(isize h, bool line) {
 // poll's events of a descriptor that is no socket: a file is ready, a pipe
 // to read when it holds bytes or its other end is closed, a console when a
 // line or key waits; Windows cannot tell when a pipe takes no more
+// (and 95, 98 and Me not that a pipe's other end is closed, only a read is
+// told the end)
 fn i16 ready(isize fd, i16 want) {
     isize h = handle(fd);
     u32 kind = syscall("kernel32.dll!GetFileType", h) as u32, n = 0;
@@ -542,9 +768,30 @@ fn isize waits(isize s, isize flags, i16 event) {
     [2]isize one;
     one[0] = s;
     one[1] = event as isize;
-    if ((flags & MSG_DONTWAIT) != 0 && syscall("ws2_32.dll!WSAPoll", &one[0], 1, 0) as u32 == 0)
+    if ((flags & MSG_DONTWAIT) == 0)
+        return 0;
+    if !VISTA {
+        // a set of one socket and no time, as poll below without WSAPoll
+        [2]isize set, tv;
+        set[0] = 1;
+        set[1] = s;
+        tv[0] = 0;
+        tv[1] = 0;
+        bool rd = event == 0x100;
+        i64 r = syscall("ws2_32.dll!select", 0, if (rd) &set[0] else null,
+            if (rd) null else &set[0], 0, &tv[0]);
+        return if (r as u32 == 0) -(EAGAIN as isize) else 0;
+    }
+    if (syscall("ws2_32.dll!WSAPoll", &one[0], 1, 0) as u32 == 0)
         return -(EAGAIN as isize);
     0
+}
+
+fn bool member(*isize set, isize s) {
+    for (isize k = 1; k <= set[0]; k += 1)
+        if (set[k] == s)
+            return true;
+    false
 }
 
 // s is among the sockets select left as failed, and not for urgent data
@@ -692,8 +939,27 @@ fn isize net(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     }
     if (bad != 0 || wait != 0)
         ex[0] = 0;
-    if (r != 0)
+    if !VISTA {
+        // no WSAPoll before Windows Vista: the events are what select left in
+        // its sets, POLLNVAL for what has no socket type (SO_TYPE)
+        if (wait != 0)
+            syscall("kernel32.dll!Sleep", wait);
+        r = 0;
+        for (isize k = 0; k < m; k += 1) {
+            isize sock = *(&q[2 * w * k] as *isize);
+            i32 kind = 0, len = sizeof(kind) as i32;
+            i16 got = 0;
+            if (syscall("ws2_32.dll!getsockopt", sock, SOL_SOCKET, 0x1008, &kind, &len) as u32 != 0)
+                got = 4;
+            else if (bad == 0)
+                got = (if (member(rd, sock)) 0x100 else 0) | (if (member(wr, sock)) 0x10 else 0);
+            *(&q[2 * w * k + w + 2] as *i16) = got;
+            if (got != 0)
+                r += 1;
+        }
+    } else if r != 0 {
         r = syscall("ws2_32.dll!WSAPoll", q, m, wait) as i32 as isize;
+    }
     if (r < 0 && bad == 0)
         bad = wfail();
     m = 0;
@@ -720,6 +986,9 @@ fn isize net(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     syscall("kernel32.dll!HeapFree", heap, 0, rd);
     if (hit == 0) bad else hit
 }
+
+// a process' id as a number above 0: Windows 95, 98 and Me set the top bit
+fn u32 id(u32 pid) return if (ANSI) pid & 0x7fffffff else pid;
 
 // STARTUPINFOEXW and PROCESS_INFORMATION (winbase.h, processthreadsapi.h)
 struct Startup {
@@ -793,6 +1062,22 @@ fn isize name(*u16 s) {
     n
 }
 
+// a UNICODE_STRING (winternl.h): its bytes, their room, the text
+struct Counted {
+    u16 bytes, room;
+    *u16 text;
+}
+
+// the variable a's name is after b's, both in capitals (ordinal)
+fn bool after(*u16 a, *u16 b) {
+    if (VISTA)
+        return (syscall("kernel32.dll!CompareStringOrdinal", a, name(a), b, name(b), 1) as u32) ==
+            3;
+    Counted s = { .bytes = (2 * name(a)) as u16, .text = a };
+    Counted t = { .bytes = (2 * name(b)) as u16, .text = b };
+    (syscall("ntdll.dll!RtlCompareUnicodeString", &s, &t, 1) as i32) > 0
+}
+
 // envp as an environment block: its strings in UTF-16 one after the other
 // and an empty one, sorted by their names as the system wants them
 // ("Changing Environment Variables": without case, in Unicode order). Null
@@ -806,6 +1091,23 @@ fn *u16 environment(isize heap, **u8 envp) {
         }
     }
     units = (units + 1) & -2;
+    if ANSI {
+        *u8 block = syscall("kernel32.dll!HeapAlloc", heap, 0, 3 * units) as usize as *u8;
+        isize o = 0;
+        for (isize k = 0; k < n && block != null; k += 1) {
+            isize got = ansi(envp[k], &block[units] as *u16, &block[o], units - o);
+            if got == 0 {
+                syscall("kernel32.dll!HeapFree", heap, 0, block);
+                return null;
+            }
+            o += got;
+        }
+        if block != null {
+            block[o] = 0;
+            block[o + 1] = 0;
+        }
+        return block as *u16;
+    }
     // the block, the strings as converted, and where each of them begins
     *u16 out = syscall("kernel32.dll!HeapAlloc", heap, 0,
         4 * units + n * sizeof(isize) as isize) as usize as *u16;
@@ -823,8 +1125,7 @@ fn *u16 environment(isize heap, **u8 envp) {
         }
         // insertion sort: the block a process got is sorted
         isize j = k;
-        while j > 0 && (syscall("kernel32.dll!CompareStringOrdinal", &text[at[j - 1]],
-                name(&text[at[j - 1]]), &text[o], name(&text[o]), 1) as u32) == 3 {
+        while j > 0 && after(&text[at[j - 1]], &text[o]) {
             at[j] = at[j - 1];
             j -= 1;
         }
@@ -847,7 +1148,8 @@ fn *u16 environment(isize heap, **u8 envp) {
 // CreateProcessW: path's file (its extension given, no search) with argv as
 // the command line, envp as the environment and, of this process' handles,
 // only fds' three (null: the standard ones) as its standard ones
-// (PROC_THREAD_ATTRIBUTE_HANDLE_LIST). The child's id
+// (PROC_THREAD_ATTRIBUTE_HANDLE_LIST; all inheritable ones before Windows
+// Vista). The child's id
 fn isize spawn(isize path, **u8 argv, **u8 envp, *i32 fds) {
     [PATH_UNITS]u16 file;
     if (!wide(path, &file[0]))
@@ -890,12 +1192,14 @@ fn isize spawn(isize path, **u8 argv, **u8 envp, *i32 fds) {
     if line != null && env != null {
         *u16 wline = &line[bytes] as *u16;
         quoted(argv, line);
-        isize units = (syscall("kernel32.dll!MultiByteToWideChar", CP_UTF8, 8, line, -1, wline,
+        // (these systems' command lines are read as ANSI text in place)
+        isize units = if (ANSI) ansi(line, wline, line,
+            bytes) else (syscall("kernel32.dll!MultiByteToWideChar", CP_UTF8, 8, line, -1, wline,
             bytes) as u32) as isize;
         // CREATE_UNICODE_ENVIRONMENT, with the list EXTENDED_STARTUPINFO_PRESENT
         isize flags = 0x400;
         bool ok = true, listed = false;
-        if n > 0 {
+        if n > 0 && VISTA {
             syscall("kernel32.dll!InitializeProcThreadAttributeList", 0, 1, 0, &size);
             attrs = syscall("kernel32.dll!HeapAlloc", heap, 0, size) as isize;
             listed = attrs != 0 && (syscall("kernel32.dll!InitializeProcThreadAttributeList", attrs,
@@ -909,10 +1213,13 @@ fn isize spawn(isize path, **u8 argv, **u8 envp, *i32 fds) {
         }
         if (units == 0 || units > LINE_UNITS)
             r = if (units == 0) -EINVAL else -E2BIG;
+        else if (ANSI)
+            r = done(syscall("kernel32.dll!CreateProcessA", &file[0], line, 0, 0,
+                if (n > 0) 1 else 0, 0, env, 0, &si, &pi));
         else if (ok)
             r = done(syscall("kernel32.dll!CreateProcessW", &file[0], wline, 0, 0,
                 if (n > 0) 1 else 0, flags, env, 0, &si, &pi));
-        if (listed)
+        if (VISTA && listed)
             syscall("kernel32.dll!DeleteProcThreadAttributeList", attrs);
     }
     for (isize k = 0; k < n; k += 1)
@@ -926,6 +1233,7 @@ fn isize spawn(isize path, **u8 argv, **u8 envp, *i32 fds) {
     if (r < 0)
         return r;
     syscall("kernel32.dll!CloseHandle", pi.thread);
+    pi.pid = id(pi.pid);
     kid[kids] = pi.process;
     kid[room + kids] = pi.pid as isize;
     kids += 1;
@@ -995,14 +1303,59 @@ fn isize path_op(isize nr, isize a, isize b, isize c) {
     [PATH_UNITS]u16 w;
     if (!wide(if (nr == NR_CHDIR as isize) a else b, &w[0]))
         return -ENAMETOOLONG;
+    if (nr != NR_CHDIR as isize && a != AT_FDCWD as isize)
+        return -(ENOSYS as isize);
+    if ANSI {
+        if (nr == NR_CHDIR as isize)
+            return done(syscall("kernel32.dll!SetCurrentDirectoryA", &w[0]));
+        if (nr == NR_MKDIRAT as isize)
+            return done(syscall("kernel32.dll!CreateDirectoryA", &w[0], 0));
+        return done(if ((c & AT_REMOVEDIR as isize) != 0) syscall("kernel32.dll!RemoveDirectoryA",
+            &w[0]) else syscall("kernel32.dll!DeleteFileA", &w[0]));
+    }
     if (nr == NR_CHDIR as isize)
         return done(syscall("kernel32.dll!SetCurrentDirectoryW", &w[0]));
-    if (a != AT_FDCWD as isize)
-        return -(ENOSYS as isize);
     if (nr == NR_MKDIRAT as isize)
         return done(syscall("kernel32.dll!CreateDirectoryW", &w[0], 0));
     done(if ((c & AT_REMOVEDIR as isize) != 0) syscall("kernel32.dll!RemoveDirectoryW",
         &w[0]) else syscall("kernel32.dll!DeleteFileW", &w[0]))
+}
+
+// MoveFileA takes no existing file's name: that file gets another name in its
+// directory until the move is done, and its own back when it fails
+fn isize replace(*u16 from, *u16 to) {
+    [MAX_PATH]u16 dir, old;
+    isize r = done(syscall("kernel32.dll!MoveFileA", from, to));
+    if ((r != -EEXIST && r != -EACCES) || isdir(to) || isdir(from))
+        return r;
+    *u8 d = &dir[0] as *u8, t = to as *u8;
+    isize n = 0;
+    for (isize k = 0; t[k] != 0; k += 1) {
+        d[k] = t[k];
+        if (t[k] == '/' || t[k] == '\\' || t[k] == ':')
+            n = k + 1;
+    }
+    if n == 0 {
+        d[0] = '.';
+        n = 1;
+    }
+    d[n] = 0;
+    // the name of a new file, which makes room for the old one
+    if ((syscall("kernel32.dll!GetTempFileNameA", d, "rv", 0, &old[0]) as u32) == 0)
+        return fail();
+    syscall("kernel32.dll!DeleteFileA", &old[0]);
+    if ((syscall("kernel32.dll!MoveFileA", to, &old[0]) as u32) == 0)
+        return fail();
+    // both the same file: only its name's case may change
+    bool one = syscall("kernel32.dll!GetFileAttributesA", from) as u32 == 0xffffffff;
+    r = done(syscall("kernel32.dll!MoveFileA", if (one) &old[0] else from, to));
+    if (one)
+        return r;
+    if (r != 0)
+        syscall("kernel32.dll!MoveFileA", &old[0], to);
+    else
+        syscall("kernel32.dll!DeleteFileA", &old[0]);
+    r
 }
 
 // a file over an existing one (MOVEFILE_REPLACE_EXISTING), which a directory would replace too
@@ -1012,6 +1365,8 @@ fn isize rename_op(isize a, isize b, isize c, isize d) {
         return -(ENOSYS as isize);
     if (!wide(b, &from[0]) || !wide(d, &to[0]))
         return -ENAMETOOLONG;
+    if (ANSI)
+        return replace(&from[0], &to[0]);
     u32 attr = syscall("kernel32.dll!GetFileAttributesW", &from[0]) as u32;
     done(syscall("kernel32.dll!MoveFileExW", &from[0], &to[0],
         if (attr != 0xffffffff && (attr & 0x10) != 0) 0 else 1))
@@ -1019,6 +1374,14 @@ fn isize rename_op(isize a, isize b, isize c, isize d) {
 
 // the length with its end, as Linux
 fn isize getcwd_op(isize a, isize b) {
+    if ANSI {
+        [MAX_PATH]u8 s;
+        [MAX_PATH]u16 u;
+        if ((syscall("kernel32.dll!GetCurrentDirectoryA", MAX_PATH, &s[0]) as u32) == 0)
+            return fail();
+        isize len = utf8(&s[0], length(&s[0]) + 1, &u[0], a as usize as *u8, b);
+        return if (len == 0) -ERANGE else len;
+    }
     [PATH_UNITS]u16 w;
     if ((syscall("kernel32.dll!GetCurrentDirectoryW", PATH_UNITS, &w[0]) as u32) == 0)
         return fail();
@@ -1031,11 +1394,23 @@ fn isize getcwd_op(isize a, isize b) {
 fn isize program(isize path, *u8 out, isize n) {
     if (!same(path as usize as *u8, "/proc/self/exe") || n <= 0)
         return -EINVAL;
-    [PATH_UNITS]u16 w;
-    isize len = (syscall("kernel32.dll!GetModuleFileNameW", 0, &w[0], PATH_UNITS) as u32) as isize;
-    if (len != 0)
-        len = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, &w[0], len, out, n, 0,
-            0) as u32) as isize;
+    isize len = 0;
+    if ANSI {
+        [MAX_PATH]u8 s;
+        [MAX_PATH]u16 u;
+        len = (syscall("kernel32.dll!GetModuleFileNameA", 0, &s[0], MAX_PATH) as u32) as isize;
+        if len != 0 {
+            len = utf8(&s[0], len, &u[0], out, n);
+            if (len == 0)
+                len = n;
+        }
+    } else {
+        [PATH_UNITS]u16 w;
+        len = (syscall("kernel32.dll!GetModuleFileNameW", 0, &w[0], PATH_UNITS) as u32) as isize;
+        if (len != 0)
+            len = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, &w[0], len, out, n, 0,
+                0) as u32) as isize;
+    }
     if len == 0 {
         if ((syscall("kernel32.dll!GetLastError") as u32) != 122)
             return fail();
@@ -1047,16 +1422,29 @@ fn isize program(isize path, *u8 out, isize n) {
     len
 }
 
+// SetFilePointer, whose result may be the low half of a position or an error
+fn isize seek(isize h, isize to, isize from) {
+    i32 high = (to >> 31) as i32;
+    u32 low = syscall("kernel32.dll!SetFilePointer", h, to, &high, from) as u32;
+    if (low == 0xffffffff && (syscall("kernel32.dll!GetLastError") as u32) != 0)
+        return fail();
+    if (high == 0 && low < 0x80000000) low as isize else -EOVERFLOW
+}
+
 fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
+    bool fd = nr == NR_WRITE as isize || nr == NR_READ as isize || nr == NR_CLOSE as isize ||
+        nr == NR_LSEEK as isize || nr == NR_FTRUNCATE as isize || nr == NR_FSYNC as isize ||
+        nr == NR_GETDENTS64 as isize || nr == NR_DUP3 as isize || nr == NR_FCNTL as isize;
     // no negative descriptors: those are the pseudo handles of the process
     // and the thread
-    if (a < 0 && (nr == NR_WRITE as isize || nr == NR_READ as isize || nr == NR_CLOSE as isize ||
-            nr == NR_LSEEK as isize || nr == NR_FTRUNCATE as isize || nr == NR_FSYNC as isize ||
-            nr == NR_GETDENTS64 as isize || nr == NR_DUP3 as isize || nr == NR_FCNTL as isize))
+    if (a < 0 && fd)
         return -EBADF;
     if (socket(a) && (nr == NR_WRITE as isize || nr == NR_READ as isize ||
             nr == NR_CLOSE as isize || nr == NR_FCNTL as isize))
         return if (sockets != null) sockets(nr, a, b, c, d, e, f) else -EBADF;
+    if (fd && directory(a))
+        return if (nr == NR_CLOSE as isize) closedir(a) else if (nr ==
+            NR_GETDENTS64 as isize) found(a, b as usize as *u8, c) else -EISDIR;
     if (nr == NR_WRITE as isize)
         return rw(true, a, b, c);
     if (nr == NR_READ as isize)
@@ -1068,6 +1456,8 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     if (nr == NR_CLOSE as isize)
         return done(syscall("kernel32.dll!CloseHandle", handle(a)));
     if nr == NR_LSEEK as isize {
+        if (ANSI)
+            return seek(handle(a), b, c);
         // the distance is 64 bits wide: two argument words on a 32-bit target
         i64 at = 0, ok = if (sizeof(isize) == 8) syscall("kernel32.dll!SetFilePointerEx", handle(a),
             b, &at, c) else syscall("kernel32.dll!SetFilePointerEx", handle(a), b, b >> 31, &at, c);
@@ -1093,12 +1483,18 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
         return done(syscall("kernel32.dll!VirtualProtect", a, b, protection(c), &old));
     }
     if (nr == NR_GETPID as isize)
-        return (syscall("kernel32.dll!GetCurrentProcessId") as u32) as isize;
-    // a process ends as a shell reports a signal's death (PROCESS_TERMINATE;
-    // signal 0 only asks: PROCESS_QUERY_LIMITED_INFORMATION)
+        return id(syscall("kernel32.dll!GetCurrentProcessId") as u32) as isize;
+    // a process ends as a shell reports a signal's death, on Windows XP with 0
+    // where it has not begun to run yet (PROCESS_TERMINATE; signal 0 only
+    // asks: PROCESS_QUERY_LIMITED_INFORMATION, before Windows Vista
+    // PROCESS_QUERY_INFORMATION)
     if nr == NR_KILL as isize {
-        if a != 0 && a != (syscall("kernel32.dll!GetCurrentProcessId") as u32) as isize {
-            isize h = syscall("kernel32.dll!OpenProcess", if (b != 0) 1 else 0x1000, 0, a) as isize;
+        if a != 0 && a != id(syscall("kernel32.dll!GetCurrentProcessId") as u32) as isize {
+            i64 want = if (b != 0) 1 else if (VISTA) 0x1000 else 0x400;
+            isize h = syscall("kernel32.dll!OpenProcess", want, 0, a) as isize;
+            // (id took the top bit)
+            if (ANSI && h == 0)
+                h = syscall("kernel32.dll!OpenProcess", want, 0, a ^ (1 as isize << 31)) as isize;
             if (h == 0)
                 return if ((syscall("kernel32.dll!GetLastError") as u32) == 87) -ESRCH else fail();
             isize r = if (b != 0) done(syscall("kernel32.dll!TerminateProcess", h, 128 + b)) else 0;
@@ -1161,8 +1557,21 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
         return if (b == 0) dup(a) else -(ENOSYS as isize);
     // FileEndOfFileInfo
     if nr == NR_FTRUNCATE as isize {
+        // the file ends at its position, which stays where it was
+        if ANSI {
+            isize h = handle(a), at = seek(h, 0, 1), r = if (at < 0) at else seek(h, b, 0);
+            if (r < 0)
+                return r;
+            r = done(syscall("kernel32.dll!SetEndOfFile", h));
+            seek(h, at, 0);
+            return r;
+        }
         i64 end = b as i64;
-        return done(syscall("kernel32.dll!SetFileInformationByHandle", handle(a), 6, &end, 8));
+        if (VISTA)
+            return done(syscall("kernel32.dll!SetFileInformationByHandle", handle(a), 6, &end, 8));
+        // (FileEndOfFileInformation is 20 to NT)
+        [2]isize io;
+        return done(nt(syscall("ntdll.dll!NtSetInformationFile", handle(a), &io[0], &end, 8, 20)));
     }
     if (nr == NR_FSYNC as isize)
         return done(syscall("kernel32.dll!FlushFileBuffers", handle(a)));
@@ -1182,40 +1591,14 @@ pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, i
     calls(nr, a, b, c, d, e, f)
 }
 
-// the command line as main's arguments: the address of argc, argv's words
-// after it, the environment's after their end as on a Linux process' stack.
+// the n bytes of the command line at s and after them m of vars variables as
+// main's arguments: the address of argc, argv's words after it, the
+// environment's after their end as on a Linux process' stack.
 // Split as Microsoft's C runtime documents it ("Parsing C
 // command-line arguments"): blanks separate outside of quotes, 2n
 // backslashes before a quote are n, 2n + 1 n and the quote itself, two
 // quotes in a quoted part one; the program's name ends at its quote or blank
-pub fn *isize __rv_args() {
-    isize w = syscall("kernel32.dll!GetCommandLineW") as isize;
-    isize n = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, w, -1, 0, 0, 0,
-        0) as u32) as isize;
-    // the environment: its strings one after the other, an empty one ends them
-    *u16 env = syscall("kernel32.dll!GetEnvironmentStringsW") as usize as *u16;
-    isize units = 0, vars = 0, m = 0;
-    while env != null && env[units] != 0 {
-        while (env[units] != 0)
-            units += 1;
-        units += 1;
-        vars += 1;
-    }
-    if (units != 0)
-        m = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, env, units, 0, 0, 0,
-            0) as u32) as isize;
-    // the texts, then a word for argc, each argument, each variable and the
-    // two ends: at most one argument in two bytes
-    isize words = n / 2 + vars + 4;
-    *u8 s = syscall("kernel32.dll!VirtualAlloc", 0, n + m + 8 * words + 8, 0x3000,
-        4) as usize as *u8;
-    if (s == null)
-        syscall("kernel32.dll!ExitProcess", 1);
-    syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, w, -1, s, n, 0, 0);
-    if (units != 0)
-        syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, env, units, &s[n], m, 0, 0);
-    if (env != null)
-        syscall("kernel32.dll!FreeEnvironmentStringsW", env);
+fn *isize split(*u8 s, isize n, isize m, isize vars) {
     *isize block = &s[(n + m + 7) & -8] as *isize;
     isize argc = 0, i = 0, o = 0;
     while s[i] != 0 {
@@ -1267,4 +1650,61 @@ pub fn *isize __rv_args() {
     }
     block[2 + argc + vars] = 0;
     block
+}
+
+// __rv_args from ANSI text: at most three bytes of UTF-8 for one of it
+fn *isize arguments() {
+    *u8 line = syscall("kernel32.dll!GetCommandLineA") as usize as *u8;
+    *u8 env = syscall("kernel32.dll!GetEnvironmentStringsA") as usize as *u8;
+    isize n = length(line) + 1, units = 0, vars = 0;
+    while env != null && env[units] != 0 {
+        units += length(&env[units]) + 1;
+        vars += 1;
+    }
+    isize most = if (n > units) n else units, words = 3 * n / 2 + vars + 4;
+    // the texts, split's words, and UTF-16 on the way
+    isize size = (3 * (n + units) + 8 * words + 8 + 7) & -8;
+    *u8 s = syscall("kernel32.dll!VirtualAlloc", 0, size + 2 * most, 0x3000, 4) as usize as *u8;
+    if (s == null)
+        syscall("kernel32.dll!ExitProcess", 1);
+    *u16 w = &s[size] as *u16;
+    n = utf8(line, n, w, s, 3 * n);
+    isize m = if (units != 0) utf8(env, units, w, &s[n], 3 * units) else 0;
+    if (env != null)
+        syscall("kernel32.dll!FreeEnvironmentStringsA", env);
+    split(s, n, m, vars)
+}
+
+// the command line and the environment as main's arguments (split)
+pub fn *isize __rv_args() {
+    if (ANSI)
+        return arguments();
+    isize w = syscall("kernel32.dll!GetCommandLineW") as isize;
+    isize n = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, w, -1, 0, 0, 0,
+        0) as u32) as isize;
+    // the environment: its strings one after the other, an empty one ends them
+    *u16 env = syscall("kernel32.dll!GetEnvironmentStringsW") as usize as *u16;
+    isize units = 0, vars = 0, m = 0;
+    while env != null && env[units] != 0 {
+        while (env[units] != 0)
+            units += 1;
+        units += 1;
+        vars += 1;
+    }
+    if (units != 0)
+        m = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, env, units, 0, 0, 0,
+            0) as u32) as isize;
+    // the texts, then a word for argc, each argument, each variable and the
+    // two ends: at most one argument in two bytes
+    isize words = n / 2 + vars + 4;
+    *u8 s = syscall("kernel32.dll!VirtualAlloc", 0, n + m + 8 * words + 8, 0x3000,
+        4) as usize as *u8;
+    if (s == null)
+        syscall("kernel32.dll!ExitProcess", 1);
+    syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, w, -1, s, n, 0, 0);
+    if (units != 0)
+        syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, env, units, &s[n], m, 0, 0);
+    if (env != null)
+        syscall("kernel32.dll!FreeEnvironmentStringsW", env);
+    split(s, n, m, vars)
 }

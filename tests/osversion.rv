@@ -1,0 +1,9 @@
+// only: i386-windows x86-64-windows
+// --os-version as the constant OS_VERSION
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn isize main() {
+    printf("%d.%d\n", OS_VERSION >> 8, OS_VERSION & 255);
+    0
+}
