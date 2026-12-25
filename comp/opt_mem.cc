@@ -3216,7 +3216,10 @@ RIVR_NOINLINE u32 Opt::elemOrder(const i64* d, const u32* sh, u32 n, u32 es) {
 
 RIVR_NOINLINE Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, const Loc& loc, Inst* a, Inst* c, Inst* d) {
   changed = true;
-  return f->emitAt(b, at, op, ty, loc, a, c, d);
+  Inst* i = f->emitAt(b, at, op, ty, loc, a, c, d);
+  for (u32 k = 0; k < i->args.n; k++)
+    readArg(i, k);
+  return i;
 }
 
 // Lower small constant-size external mem* and str* calls into inline loads,

@@ -3273,7 +3273,7 @@ RIVR_NOINLINE static bool applyIVPlan(Opt& O, const Opt::Loop& L, Block* H, Inst
                                                                   : B->insts.n - 1;
     Inst* next = rs ? O.op2(Op::Add, q, rs, B, at, loc) : O.addK(q, step, B, at, loc);
     for (u32 e = 0; e < H->preds.n; e++)
-      addArg(q, e == L.pk ? start : next);
+      O.addArg(q, e == L.pk ? start : next);
     return q;
   };
   ms.clear();

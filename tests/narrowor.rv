@@ -1,0 +1,83 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// a mask that a following or makes needless goes: all bits of the value under it are read then
+import std;
+
+struct Low {
+    u32 bits;
+}
+
+struct Part {
+    [8]u32 words;
+    i32 count;
+    u64 total;
+    Low low;
+}
+
+struct Whole {
+    Part part;
+    u32 extra;
+}
+
+volatile u64 seed = 10548008;
+Part zero;
+Whole whole;
+i32 state = 0;
+u64 other = 264802047345897469, none;
+u64 sum = 0;
+bool never = false;
+const u64 start = 0x3bdc;
+const bool no = false;
+
+fn u64 hash(*u8 s) {
+    u64 h = 5381;
+    for (isize i = 0; s[i] != 0; i += 1)
+        h = h * 33 + s[i] as u64;
+    h
+}
+
+fn Low makeLow(u64 x) {
+    Low r;
+    r.bits = (x >> 17) as u32;
+    r
+}
+
+fn Part makePart(u64 x) {
+    Part r;
+    r.low = makeLow(x);
+    r
+}
+
+fn Whole makeWhole(u64 x) {
+    Whole r;
+    r.part = makePart(x);
+    r
+}
+
+fn u64 mix(u64 x) {
+    u64 h = 1016;
+    h ^ h >> 17
+}
+
+fn u64 middle(Whole w, *Part p) {
+    u64 h = 0;
+    sum += hash("pd");
+    h = ((w.part.low.bits & 0xff00) >> 8 | (w.part.low.bits & 0x1ff0000) >> 8 |
+        (p.words[3] & 0xff000000) >> 8) as u64 & 49398006 - none;
+    state |= if (!never) -1676461141 as i32 + p.count else 16022477 as u32 as i32;
+    w = makeWhole(bswap(other) + 18446744073709551615);
+    ((h & 0xffff) | 0x10000) << 3
+}
+
+fn run() {
+    u64 x = seed + 0;
+    whole = makeWhole((seed ^ 2) * 6364136223846793005 + 2);
+    sum += mix(if (no) x else start);
+    u64 r = middle(whole, &zero);
+    printf("%x\n", r);
+}
+
+fn isize main() {
+    run();
+    0
+}

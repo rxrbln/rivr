@@ -110,7 +110,8 @@ struct Opt : OptEpochs {
   void replace(Inst* i, Inst* by);
   void toConst(Inst* i, i64 v, u8 ty);
   Inst* constBefore(Inst* at, i64 v, u8 ty);
-  static void setArg(Inst* i, u32 n, Inst* v);
+  void setArg(Inst* i, u32 n, Inst* v);
+  void addArg(Inst* i, Inst* v);
   static bool binary(Op o);
   static bool unary(Op o);
   static bool invert(Inst* c);
@@ -795,6 +796,9 @@ struct Opt : OptEpochs {
     u8 from[WIDE_BYTES];
   };
   u32 demand(Inst* v);
+  void readMore(Inst* v, u32 n);
+  void readArg(Inst* i, u32 k);
+  void forgetDemand();
   void forgetBounds(Inst* x);
   ByteMap bytesOf(Inst* x, u32 depth, u32 want = ~0u);
   bool storedBytes(Inst* st);

@@ -7541,6 +7541,8 @@ bool Opt::vectorize() {
           M.vec.regs = M.vec.halfRegs;
   bool any = vectorizeLoops();
   M.vec.regs = regs;
+  if (any)
+    forgetDemand();
   return any;
 }
 
@@ -7672,8 +7674,10 @@ bool Opt::vectorizeSearches() {
       any = true;
     }
   }
-  if (any)
+  if (any) {
     lowerVectors();
+    forgetDemand();
+  }
   return any;
 }
 

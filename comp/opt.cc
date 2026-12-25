@@ -135,6 +135,7 @@ RIVR_NOINLINE void Opt::replace(Inst* i, Inst* by) {
     for (Inst* u : i->users)
       simpPush(u);
   }
+  readMore(by, demand(i));
   replaceAllUses(i, by);
   kill(i);
 }
@@ -173,6 +174,12 @@ RIVR_NOINLINE void Opt::setArg(Inst* i, u32 n, Inst* v) {
   removeUser(i->args[n], i);
   i->args[n] = v;
   v->users.push(i);
+  readArg(i, n);
+}
+
+RIVR_NOINLINE void Opt::addArg(Inst* i, Inst* v) {
+  ::addArg(i, v);
+  readArg(i, i->args.n - 1);
 }
 
 bool Opt::binary(Op o) {
@@ -1552,6 +1559,7 @@ RIVR_NOINLINE bool Opt::mutate1(Inst* i, Op op, Inst* a) {
   i->ptr = false;
   if (i->args[0] != a)
     setArg(i, 0, a);
+  readArg(i, 0);
   changed = true;
   return true;
 }
@@ -1565,6 +1573,8 @@ RIVR_NOINLINE bool Opt::mutate2(Inst* i, Op op, Inst* a, Inst* b) {
     setArg(i, 0, a);
   if (i->args[1] != b)
     setArg(i, 1, b);
+  readArg(i, 0);
+  readArg(i, 1);
   changed = true;
   return true;
 }
@@ -1584,6 +1594,7 @@ RIVR_NOINLINE bool Opt::toUnary(Inst* i, Op op, Inst* a) {
   }
   if (i->args[0] != a)
     setArg(i, 0, a);
+  readArg(i, 0);
   changed = true;
   return true;
 }
@@ -1879,6 +1890,58 @@ RIVR_NOINLINE u32 Opt::demand(Inst* v) {
       if (u->args[k] == v)
         n = std::max(n, needs(u, k, M.wordBits));
   return n;
+}
+
+// v gets users that read its low n bits: more of its operands' bits are read then as well
+RIVR_NOINLINE void Opt::readMore(Inst* v, u32 n) {
+  if (!v->lowBits || v->lowBits >= n)
+    return;
+  Vec<Pair<Inst*, u32>> todo;
+  todo.push(makePair(v, n));
+  while (todo.n) {
+    Inst* x = todo.back().first;
+    u32 b = todo.back().second;
+    todo.pop();
+    if (!x->lowBits || x->lowBits >= b)
+      continue;
+    x->lowBits = b < M.wordBits ? (u8)b : (u8)0;
+    for (u32 k = 0; k < x->args.n; k++)
+      todo.push(makePair(x->args[k], needs(x, k, b)));
+  }
+}
+
+// i reads its operand k since narrow(): as many bits as i's users where the
+// operation passes them on, else a word (a width in imm or size, or a second
+// operand may come later)
+RIVR_NOINLINE void Opt::readArg(Inst* i, u32 k) {
+  if (!i->args[k]->lowBits || i->op == Op::DbgValue)
+    return;
+  bool passes = false;
+  switch (i->op) {
+  case Op::Add:
+  case Op::Sub:
+  case Op::Mul:
+  case Op::Or:
+  case Op::Xor:
+  case Op::Not:
+  case Op::Neg:
+  case Op::Phi:
+  case Op::Select: passes = true; break;
+  case Op::And:
+  case Op::Shl:
+  case Op::ShrL:
+  case Op::ShrA: passes = i->args.n == 2; break;
+  default: break;
+  }
+  u32 W = M.wordBits;
+  readMore(i->args[k], passes ? needs(i, k, i->lowBits ? i->lowBits : W) : W);
+}
+
+// after a pass that adds users by itself, until the next narrow()
+void Opt::forgetDemand() {
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      i->lowBits = 0;
 }
 
 // The bytes of x by their origin, through an or tree (no deeper than a word
@@ -5318,7 +5381,7 @@ Inst* Opt::Repair::atEntry(Block* b, bool make) {
       if (!isDef(at->id))
         setEnd(at->id, x);
       for (Block* p : at->preds)
-        addArg(x, atEnd(p));
+        o.addArg(x, atEnd(p));
       ph = x;
     }
     v = ph;
