@@ -1,0 +1,61 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// a counted loop entered from two places that both set its count: Blackfin's hardware loop has one entry
+import std;
+
+struct Four {
+    [4]u64 words;
+    u64 last;
+}
+
+volatile u64 seed = 11100359;
+u64 sum;
+Four four;
+u16 limit = 65535, step = 3;
+const u16 low = 14707;
+const f32 wide = 387.0;
+const [8]u32 table = [0x7fffff, 2147483648, 0x2, 1220045508, 696035, 173, 86, 3932216244];
+u32 state = 4294967292;
+f32 zero = 0.0;
+bool on = true;
+[64]i64 b;
+[256]i64 a;
+
+fn init() {
+    u64 x = seed ^ 1;
+    for (isize i = 0; i < 64; i += 1) {
+        x = x * 6364136223846793005;
+        b[i] = (x >> 33) as i64;
+    }
+}
+
+fn hash() {
+    u64 h = sum;
+    for (isize i = 0; i < 64; i += 1)
+        h = h * 31 + a[i] as u64;
+    sum = h;
+}
+
+fn work(Four f) {
+    if (zero * 3.0 >= f.last as f32)
+        state ^= table[6] % (state | 1);
+    else
+        for (isize i = 0; i < 2; i += 1)
+            if (4093 as u16 % (limit | 1) % (~(16067 as u16) | abs(wide as f64) as u32 as u16 | 1) >
+                    ~((on as u16 & ctz(low | 1) as u16) + (limit - (0 - step))))
+                break;
+    for (isize i = 0; i < 32; i += 1)
+        a[i] = a[i] - b[i];
+}
+
+fn run() {
+    init();
+    work(four);
+    hash();
+    printf("%x %x\n", sum, state);
+}
+
+fn isize main() {
+    run();
+    0
+}

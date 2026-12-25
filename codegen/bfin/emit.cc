@@ -667,8 +667,9 @@ struct BfinEmit : Emitter {
       // (with a nop after a branch) in LSETUP's reach whatever the encodings
       if (!ok || brBlk < 0 || estInsts == 0 || (estInsts + 1) * MAX_INST_BYTES > LSETUP_REACH - LSETUP_START)
         continue;
-      // the loop's only latch (a second one, of a duplicated tail, would count
-      // by itself); entered: a branch reaches it past the last instruction
+      // the loop's only latch and only entry (a second one, of a duplicated tail,
+      // would count by itself); entered: a branch reaches the latch past the last
+      // instruction
       bool latchOnly = true;
       for (i32 j = 0; j < brIdx; j++)
         latchOnly &= f.blocks[brBlk].insts[j].op == OP_DBG || f.blocks[brBlk].insts[j].op == P_CFI;
@@ -676,7 +677,7 @@ struct BfinEmit : Emitter {
       bool entered = false, enteredCond = false;
       for (MBlock& ob : f.blocks)
         for (MInst& x : ob.insts) {
-          latches += x.op == LC0_BR && x.sym == top;
+          latches += (x.op == LC0_BR || x.op == P_J || x.op == BRCC) && x.sym == top;
           enteredCond |= latchOnly && x.op == BRCC && x.sym == (u32)brBlk;
           entered |= latchOnly && (x.op == JMPX || (x.op == P_J && x.sym == (u32)brBlk));
         }
