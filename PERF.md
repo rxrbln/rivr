@@ -3043,6 +3043,65 @@ structure loads):
 | nn16 gelu | 1934 | +0.4% | 4.22x | 4.23x |
 | nn16 softmax | 526 | +0.0% | 2.16x | 2.11x |
 
+At b6fca7524 (2026-12-25, one run on each machine; the Ryzen 9 9950X3D a virtual
+machine at load 22 to 28 on 16 CPUs), cycles against gcc 16.1.0; two runs of the
+Ryzen's minutes apart read SQLite -6.0% and +2.6%, Lua -13.6% and -8.4%:
+
+| | P-core | X1E | Ryzen | instructions, x86-64 | X1E |
+|---|---:|---:|---:|---:|---:|
+| bzip2 `-9` | -0.4% | +1.3% | +2.6% | -4.8% | -2.3% |
+| Lua 5.5.1 | -7.3% | -6.6% | -8.4% | -5.1% | -1.9% |
+| PCRE2 10.50 | -0.1% | -5.6% | +0.9% | -4.3% | -7.0% |
+| SQLite 3.54.1 | -5.7% | -0.8% | +2.6% | -6.0% | -4.2% |
+| zstd 1.6.0 `-d` | -11.5% | -1.8% | +1.3% | -7.5% | +2.4% |
+| zstd 1.6.0 `-3` | -3.3% | +3.6% | -5.2% | -11.2% | -1.6% |
+
+`make bench`, against gcc `-O3 -march=native` (SHA-256 and Dhrystone: rivr's
+baseline against gcc `-O2`; most of Dhrystone's loop folds away):
+
+| | Ryzen, AVX-512 | vs gcc | Pentium, AVX2 | vs gcc | X1E, dotprod | vs gcc |
+|---|---:|---:|---:|---:|---:|---:|
+| SHA-256 | 525 | 1.43x | 423 | 1.21x | 404 | 2.09x |
+| Dhrystone | 78273 | 2.65x | 276021 | 6.00x | 226855 | 4.06x |
+| utf8 ascii | 206186 | 1.32x | 147653 | 1.77x | 102230 | 3.37x |
+| utf8 count | 249317 | 13.42x | 114988 | 17.21x | 100939 | 26.59x |
+| utf8 lead | 72504 | 1.02x | 29177 | 1.00x | 57742 | 1.02x |
+| utf8 latin1 | 44689 | 1.04x | 17507 | 1.00x | 37487 | 1.00x |
+| utf8 valid-a | 208779 | 1.34x | 147668 | 1.77x | 102205 | 3.37x |
+| utf8 valid-m | 785 | 1.59x | 587 | 1.66x | 586 | 1.30x |
+| adler32 bytes | 38878 | 7.79x | 20743 | 5.52x | 7981 | 2.71x |
+| adler32 sums | 92705 | 3.13x | 35644 | 5.50x | 13323 | 1.55x |
+| image rgba-y | 25227 | 1.13x | 7166 | 1.53x | 18029 | 1.25x |
+| image planar-y | 30237 | 1.04x | 15666 | 1.26x | 26963 | 1.04x |
+| image ycbcr | 6949 | 1.07x | 2494 | 1.83x | 3342 | 1.01x |
+| image blend | 30523 | 1.71x | 15911 | 3.88x | 15994 | 1.34x |
+| image adds | 45642 | 1.07x | 21477 | 1.23x | 37766 | 1.01x |
+| image thresh | 64146 | 0.96x | 28914 | 1.00x | 58129 | 1.01x |
+| image blur | 21135 | 1.12x | 6986 | 1.46x | 8738 | 1.04x |
+| image sobel | 20274 | 1.18x | 7647 | 1.48x | 7518 | 1.10x |
+| image absdiff | 44742 | 1.04x | 21489 | 1.00x | 38067 | 1.00x |
+| image motion | 2459 | 1.09x | 1499 | 1.00x | 1483 | 1.06x |
+| linpack 100 | 20324 | 1.53x | 13588 | 1.10x | 12833 | 1.34x |
+| linpack 100-u | 23093 | 1.16x | 16265 | 1.07x | 14266 | 0.95x |
+| linpack 500 | 24726 | 1.23x | 7878 | 1.02x | 11138 | 1.14x |
+| linpack 500-u | 29877 | 1.19x | 8727 | 1.01x | 11776 | 0.99x |
+| scimark FFT | 6531 | 1.25x | 4732 | 1.04x | 4600 | 1.20x |
+| scimark SOR | 4436 | 1.00x | 4213 | 1.00x | 3902 | 1.02x |
+| scimark MC | 2863 | 1.57x | 2061 | 2.03x | 2203 | 4.06x |
+| scimark sparse | 7851 | 1.17x | 5135 | 1.08x | 5397 | 1.00x |
+| scimark LU | 22384 | 1.28x | 15832 | 1.18x | 13391 | 1.42x |
+| scimark composite | 8813 | 1.24x | 6394 | 1.14x | 5899 | 1.28x |
+| coremark | 63458 | 1.19x | 49221 | 1.28x | 58188 | 1.17x |
+| richards ms | 19.2 | 1.27x | 24.9 | 1.14x | 28.6 | 1.04x |
+| nn16 matvec | 4451 | 1.00x | 2914 | 0.97x | 2447 | 0.99x |
+| nn16 matmul | 5514 | 1.01x | 2960 | 0.99x | 3601 | 1.02x |
+| nn16 relu | 161463 | 63.27x | 74777 | 49.88x | 55318 | 36.66x |
+| nn16 gelu | 5311 | 48.28x | 2573 | 32.16x | 1934 | 4.24x |
+| nn16 softmax | 485 | 2.13x | 389 | 2.29x | 528 | 2.12x |
+
+With `-fassociative-math` gcc's half precision matvec and matmul reach 18929 and
+33637 on the X1E, its SOR 5345; rivr at `-O2` does not reassociate.
+
 With steps of a cache line, no executed loop padding on AArch64 and the running
 extreme heuristic (2026-12-25, next to d7bb7969c's code and gcc `-O3
 -march=native`, cycles per flop):
