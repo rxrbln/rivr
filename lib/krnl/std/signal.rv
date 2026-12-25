@@ -7,7 +7,9 @@ import std.sigtab;
 
 pub fn i64 kill(i64 pid, i64 sig) {
     // kSignal checks child/UID permissions even for SIGKILL. kKill is supervisor-only.
-    krnl_ring_call(KRNL_OP_SIGNAL, pid as u32, 0, 0, sig as u32)
+    i64 r = krnl_ring_call(KRNL_OP_SIGNAL, pid as u32, 0, 0, sig as u32);
+    // errno numbers (EPERM, ESRCH, EINVAL), not those of the ABI
+    if (r >= 0) 0 else if (r == KRNL_ERR_PERM) -1 else if (r == KRNL_ERR_NOENT) -3 else -22
 }
 
 pub fn i64 signal_ignore(i64 sig) return krnl_ring_call(KRNL_OP_SIGACTION, sig as u32, 1, 0, 0);
