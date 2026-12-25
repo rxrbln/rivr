@@ -1,7 +1,7 @@
 #!/bin/sh
 # rivr - functions in sections of their own leave the others where the
 # emitter placed them for their loops; -g of initializers evaluated at
-# compile time, whose bodies and objects are gone
+# compile time, whose bodies and objects are gone; _start only with a main
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
@@ -82,5 +82,11 @@ for o in -O0 -O2; do
 		fails=1
 	fi
 done
+echo 'int main(int, char**); void start(void) { main(0, 0); }' > "$d/s.c"
+"${RIVR:-build/rivr}" -c "$d/s.c" -o "$d/s.o"
+if [ "$(nm "$d/s.o" | grep -c _start)" != 0 ]; then
+	echo "FAIL sections: _start in an object that only declares main"
+	fails=1
+fi
 [ $fails = 0 ] && echo "sections passed"
 exit $fails

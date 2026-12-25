@@ -4591,7 +4591,7 @@ void lowerModule(Module& m, IRModule& M) {
     } else {
       M.funcs.push(L.lowerFn(fn));
     }
-    if (fn->name == mainSym) {
+    if (fn->name == mainSym && fn->body) {
       M.mainIdx = fn->index;
       M.hasMain = true;
     }
