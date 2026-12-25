@@ -3396,16 +3396,7 @@ void CParser::cxxAggregate(CStruct* d, Expr* o, const Vec<Expr*>& args, u32& i, 
     if (takesInit(mb) && (!d->isUnion || !elems.n))
       elems.push(&mb);
   auto place = [&](const Member_& mb) { return mb.isBase || !mb.name ? field(o, mb.ty, mb.off, l) : memberField(o, mb, l); };
-  Vec<Stmt*> parts;
-  for (const Member_* mb : elems) {
-    Vec<Stmt*> ds;
-    if (m.emitEhFrame && !d->isUnion && mb != elems.back() && !mb->isRef)
-      cxxDestructMember(mb->ty->plain(), place(*mb), ds, l);
-    Stmt* b = mkS(SK::Block, l);
-    b->body = A.slice(ds);
-    parts.push(ds.n ? b : nullptr);
-  }
-  Var* built = cxxUndoParts(parts, SK::If, l, out);
+  Var* built = cxxCountBuilt(elems.n, d->ty, l, out);
   u64 done = 0;
   for (const Member_* mb : elems) {
     Expr* p = place(*mb);
@@ -3418,9 +3409,11 @@ void CParser::cxxAggregate(CStruct* d, Expr* o, const Vec<Expr*>& args, u32& i, 
     } else {
       cxxElement(p, mb->ty->unqual(), mb->isBase, args, i, l, out);
     }
-    if (built)
-      out.push(store(nameOf(built, l), num(++done == elems.n ? 0 : done, tuintptr(), l)));
+    if (mb != elems.back() && !mb->isRef)
+      cxxBuilt(built, done++, p, l, out);
   }
+  if (built)
+    out.push(store(nameOf(built, l), num(0, tuintptr(), l)));
 }
 
 // one element: its own argument, or several where the braces around them are omitted
@@ -3596,6 +3589,8 @@ Var* CParser::cxxListArray(Type* ety, const Vec<Expr*>& args, const Loc& l, Vec<
     addGlobal(arr, nullptr);
   else
     out.push(let(arr, nullptr, l));
+  Vec<Stmt*> init;
+  Var* built = cxxUndo(nameOf(arr, l), l, init);
   for (u32 i = 0; i < args.n; i++) {
     Expr *el = index(nameOf(arr, l), num(i, types.ti64, l), l), *a = args[i];
     bool braces = isBraces(a);
@@ -3611,12 +3606,22 @@ Var* CParser::cxxListArray(Type* ety, const Vec<Expr*>& args, const Loc& l, Vec<
       } else {
         one.push(a);
       }
-      cxxConstruct((CStruct*)ety->sd, addrOf(el, types.ptr(ety)), one, a->loc, out, false, braces);
+      cxxConstruct((CStruct*)ety->sd, addrOf(el, types.ptr(ety)), one, a->loc, init, false, braces);
     } else {
-      out.push(store(el, convert(braces ? cxxBracedExpr(ety, a->loc) : a, ety, "initializer_list element")));
+      init.push(store(el, convert(braces ? cxxBracedExpr(ety, a->loc) : a, ety, "initializer_list element")));
     }
     if (braces)
       restorePos(sv);
+    if (built)
+      init.push(store(nameOf(built, l), num(i + 1 < args.n ? i + 1 : 0, tuintptr(), l)));
+  }
+  if (built) {
+    out.push(mkS(SK::Block, l));
+    out.back()->body = A.slice(init);
+    out.back()->joined = true;
+  } else {
+    for (Stmt* s : init)
+      out.push(s);
   }
   return arr;
 }
@@ -3803,31 +3808,44 @@ Var* CParser::cxxUndoParts(const Vec<Stmt*>& parts, SK k, const Loc& l, Vec<Stmt
   out.push(def);
   return n;
 }
-// the same for the elements or fields of dst; null: not needed
+// the same for the elements of the array dst; null: not needed
 Var* CParser::cxxUndo(Expr* dst, const Loc& l, Vec<Stmt*>& out) {
   Type* t = dst->ty->plain();
-  bool arr = t->kind == Type::Array;
-  if (!m.emitEhFrame || !cxxByCtor(t) || (arr ? t->len : t->sd->fields.n) < 2)
+  if (!m.emitEhFrame || !cxxByCtor(t) || t->len < 2 || !cxxNeedsMemberDtor(t))
     return nullptr;
-  Vec<Stmt*> parts;
-  auto part = [&](Type* pt, Expr* p, Vec<Stmt*>& ss) {
-    cxxDestructMember(pt->plain(), p, ss, l);
-    Stmt* b = mkS(SK::Block, l);
-    b->body = A.slice(ss);
-    parts.push(ss.n && cxxNeedsMemberDtor(pt->plain()) ? b : nullptr);
-  };
-  if (arr) {
-    Var* n = newVar(strtab.internf("__built_%u", statics++), tuintptr(), l);
-    Vec<Stmt*> ss;
-    ss.push(store(nameOf(n, l), mkBin(T_MINUS, nameOf(n, l), num(1, tuintptr(), l), tuintptr(), l)));
-    part(t->elem, index(dst, nameOf(n, l), l), ss);
-    return cxxUndoParts(parts, SK::While, l, out, n);
-  }
-  for (const Field& f : t->sd->fields) {
-    Vec<Stmt*> ss;
-    part(f.ty, field(dst, f.ty, f.off, l), ss);
-  }
-  return cxxUndoParts(parts, SK::If, l, out);
+  Var* n = newVar(strtab.internf("__built_%u", statics++), tuintptr(), l);
+  Vec<Stmt*> ss, parts;
+  ss.push(store(nameOf(n, l), mkBin(T_MINUS, nameOf(n, l), num(1, tuintptr(), l), tuintptr(), l)));
+  cxxDestructMember(t->elem->plain(), index(dst, nameOf(n, l), l), ss, l);
+  parts.push(mkS(SK::Block, l));
+  parts[0]->body = A.slice(ss);
+  return cxxUndoParts(parts, SK::While, l, out, n);
+}
+// how many members of a new object are constructed: each is destroyed on its
+// own (cxxBuilt), before the temporaries of its initializer; null: not needed
+Var* CParser::cxxCountBuilt(u32 members, Type* t, const Loc& l, Vec<Stmt*>& out) {
+  if (!m.emitEhFrame || members < 2 || t->sd->isUnion || !cxxNeedsMemberDtor(t))
+    return nullptr;
+  Var* n = newVar(strtab.internf("__built_%u", statics++), tuintptr(), l);
+  out.push(let(n, num(0, tuintptr(), l), l));
+  return n;
+}
+// member k, p, is constructed: an exception destroys it until n is 0
+void CParser::cxxBuilt(Var* n, u64 k, Expr* p, const Loc& l, Vec<Stmt*>& out) {
+  if (!n)
+    return;
+  out.push(store(nameOf(n, l), num(k + 1, tuintptr(), l)));
+  Type* t = p->ty->plain();
+  if (!cxxNeedsMemberDtor(t))
+    return;
+  Vec<Stmt*> ss;
+  cxxDestructMember(t, p, ss, l);
+  Stmt *def = mkS(SK::Defer, l), *undo = mkS(SK::If, l);
+  undo->e = mkBin(T_GT, nameOf(n, l), num(k, tuintptr(), l), types.tbool, l);
+  undo->then_ = mkS(SK::Block, l);
+  undo->then_->body = A.slice(ss);
+  def->then_ = undo;
+  out.push(def);
 }
 
 // the new object dst from the initializer e: classes by their constructors
@@ -3857,7 +3875,9 @@ void CParser::cxxInitAs(Expr* dst, Expr* e, const Loc& l, Vec<Stmt*>& to) {
       cxxInitAs(d, x, l, out);
     else
       plain(d, zero(d->ty, l));
-    if (built)
+    if (t->kind == Type::Struct)
+      cxxBuilt(built, k, d, l, out);
+    else if (built)
       out.push(store(nameOf(built, l), num(k + 1, tuintptr(), l)));
   };
   if (lit && cxxOmitted(t, e)) {
@@ -3875,7 +3895,7 @@ void CParser::cxxInitAs(Expr* dst, Expr* e, const Loc& l, Vec<Stmt*>& to) {
     }
   } else if (e->k == EK::StructLit && !cxxClassOf(t)->hasUserCtor) {
     StructDecl* cs = t->sd;
-    built = cs->isUnion ? nullptr : cxxUndo(dst, l, out);
+    built = cxxCountBuilt(cs->fields.n, t, l, out);
     // the members with default initializers that use the object in their places
     SaveVal<Var*> obj(thisVar, e->names.n ? newVar(0, types.ptr(t), l) : thisVar);
     SaveVal<CStruct*> cls(curClass, e->names.n ? cxxClassOf(t) : curClass);
@@ -3892,8 +3912,7 @@ void CParser::cxxInitAs(Expr* dst, Expr* e, const Loc& l, Vec<Stmt*>& to) {
         own();
       if (n < e->names.n && curClass->members[e->names[n]].field == (i32)k) {
         own();
-        if (built)
-          out.push(store(nameOf(built, l), num(k + 1, tuintptr(), l)));
+        cxxBuilt(built, k, field(dst, cs->fields[k].ty, cs->fields[k].off, l), l, out);
       } else if (e->args[k] || !cs->isUnion) {
         part(field(dst, cs->fields[k].ty, cs->fields[k].off, l), e->args[k], k);
       }

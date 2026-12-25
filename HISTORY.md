@@ -2194,14 +2194,26 @@ Working end to end on all targets:
   - Limits: thread-local variables that a shared library defines are an error;
     gdb does not show the program's; Windows, and hosts whose JIT cannot call
     C functions yet (HP-PA, IA-64).
+- Initializers in C++ (2026-12-25), the order as clang's:
+  - An exception that leaves a class's initializer destroys each member before
+    the temporaries it was made from (`cxxBuilt`); an array goes as a whole,
+    after all temporaries. Open: temporaries that reference members keep are
+    destroyed after all members then (g++ and clang differ there as well).
+  - The elements of an `initializer_list` were not destroyed when a later one
+    threw: a leak (the code for it: 10 % of btop's btop_menu.cpp, all in the
+    function that constructs its static menus).
+  - Temporaries that an aggregate's reference and list members keep were made
+    before all other members; now in their turn (`cxxInPlace`).
+  - `new T[n]{...}` with a value for every element needs no default
+    constructor.
+  - Tests: `tests/shared/eh/initorder.cc`, `tests/cxx/initorder.cc`.
 - The known failing tests (2026-12-25), each fixed at its cause:
   - The line table marks where a function's body starts
     (`DW_LNS_set_prologue_end`): with a single line for a whole function gdb
     guessed on AArch64 and stopped where the parameters were gone.
   - Temporaries of an array's or aggregate's braced initializer ended with
     each element where exceptions are supported (objects); they live to its
-    end, as without. Open: when an exception leaves such an initializer, an
-    element's temporary goes before the element, not after it.
+    end, as without.
   - An 80-bit square root without the feature `fsqrt` called the 64-bit
     helper; it is the x87's.
   - `-Warray-bounds` no longer looks at the steps that are copied ahead of a

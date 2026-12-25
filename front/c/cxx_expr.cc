@@ -3035,6 +3035,30 @@ Var* CParser::cxxKeepTemp(Expr* val, Vec<Stmt*>& out, const Loc& l) {
   return v;
 }
 
+// e, an initializer's part, after the statements that make what it refers to:
+// they run in its turn, their variables live around the whole initializer
+Expr* CParser::cxxInPlace(const Vec<Stmt*>& made, Expr* e, const Loc& l) {
+  Vec<Stmt*> run;
+  for (Stmt* s : made)
+    if (s->k == SK::Let) {
+      initPre.push(let(s->var, nullptr, l));
+      if (s->e)
+        run.push(s->e->k == EK::ArrayLit || s->e->k == EK::StructLit ? initStore(nameOf(s->var, l), s->e) : store(nameOf(s->var, l), s->e));
+    } else if (s->k == SK::Defer) {
+      Var* is = newVar(strtab.internf("__made_%u", statics++), types.tbool, l);
+      Stmt* on = mkS(SK::If, l);
+      on->e = nameOf(is, l);
+      on->then_ = s->then_;
+      s->then_ = on;
+      initPre.push(let(is, num(0, types.tbool, l), l));
+      initPre.push(s);
+      run.push(store(nameOf(is, l), num(1, types.tbool, l)));
+    } else {
+      run.push(s);
+    }
+  return run.n ? seq(run, e) : e;
+}
+
 // the temporary object that e (ptr: that a pointer e points into) is or is a
 // part of, null for none; what only makes it goes to out
 Expr** CParser::cxxTempIn(Expr*& e, bool ptr, Vec<Stmt*>& out) {
@@ -3805,14 +3829,17 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
         cxxInitAs(deref(retype(nameOf(ptrV, l), types.ptr(listTy)), l), list, l, init);
         init.push(store(nameOf(iv, l), num(given * inner, tuintptr(), l)));
       }
-      Vec<Stmt*> lb;
-      Expr* elem = index(nameOf(ptrV, l), nameOf(iv, l), l);
-      if (value && one->kind == Type::Struct)
-        cxxValueInit((CStruct*)one->sd, addrOf(elem, pone), l, lb);
-      else if (value)
-        lb.push(store(elem, zero(one, l)));
-      cxxConstructMember(one, elem, lb, l);
-      init.push(countUp(iv, nameOf(nv, l), lb, l));
+      // a list for all elements leaves none to construct without a value
+      if (!list || (countExpr && (countExpr->k != EK::Int || countExpr->ival != given))) {
+        Vec<Stmt*> lb;
+        Expr* elem = index(nameOf(ptrV, l), nameOf(iv, l), l);
+        if (value && one->kind == Type::Struct)
+          cxxValueInit((CStruct*)one->sd, addrOf(elem, pone), l, lb);
+        else if (value)
+          lb.push(store(elem, zero(one, l)));
+        cxxConstructMember(one, elem, lb, l);
+        init.push(countUp(iv, nameOf(nv, l), lb, l));
+      }
       if (going)
         init.push(store(nameOf(going, l), num(0, tuintptr(), l)));
     }

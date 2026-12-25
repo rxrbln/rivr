@@ -4383,7 +4383,9 @@ void CParser::initOf(Type* t, Init* i) {
         needComplete(t, loc());
         if (((CStruct*)t->sd)->hasUserCtor || ctorBases((CStruct*)t->sd)) {
           at--;
-          i->e = cxxBracedExpr(t, loc(), extendInit ? &initPre : nullptr);
+          Vec<Stmt*> made;
+          i->e = cxxBracedExpr(t, loc(), extendInit ? &made : nullptr);
+          i->e = cxxInPlace(made, i->e, loc());
           return;
         }
       }
@@ -4532,7 +4534,9 @@ void CParser::initList(Type* t, Init* i, u32 n, bool braces) {
         setUnion(i, n);
       if (cxx && t->kind == Type::Struct && ((CStruct*)t->sd)->members[n].isRef) {
         const Member_& mb = ((CStruct*)t->sd)->members[n];
-        subInit(i, n)->e = cxxBindRef(k() == T_LBRACE ? cxxBracedExpr(mb.ty, loc()) : assignment(), mb.ty, mb.isConst, initPre, loc(), mb.isRvalRef, extendInit);
+        Vec<Stmt*> made;
+        Expr* to = cxxBindRef(k() == T_LBRACE ? cxxBracedExpr(mb.ty, loc()) : assignment(), mb.ty, mb.isConst, made, loc(), mb.isRvalRef, extendInit);
+        subInit(i, n)->e = cxxInPlace(made, to, loc());
       } else {
         initOf(subType(t, n), subInit(i, n));
       }

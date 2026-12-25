@@ -3878,6 +3878,7 @@ struct CParser : ConstHooks {
     }
   };
   Var* cxxKeepTemp(Expr* val, Vec<Stmt*>& out, const Loc& l);
+  Expr* cxxInPlace(const Vec<Stmt*>& made, Expr* e, const Loc& l);
   Expr** cxxTempIn(Expr*& e, bool ptr, Vec<Stmt*>& out);
   Expr* cxxRefInit(Type* t);
   Expr* cxxStaticRef(Declor& d, Type*& t, Expr* ie, bool isAuto, Vec<Stmt*>& pre);
@@ -4369,6 +4370,8 @@ struct CParser : ConstHooks {
   void cxxElement(Expr* p, Type* t, bool base, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out);
   Var* cxxUndoParts(const Vec<Stmt*>& parts, SK k, const Loc& l, Vec<Stmt*>& out, Var* n = nullptr);
   Var* cxxUndo(Expr* dst, const Loc& l, Vec<Stmt*>& out);
+  Var* cxxCountBuilt(u32 members, Type* t, const Loc& l, Vec<Stmt*>& out);
+  void cxxBuilt(Var* n, u64 k, Expr* p, const Loc& l, Vec<Stmt*>& out);
   Var* cxxLocalObj(Expr* e) const;
   u32 tryDepth = 0;  // of the innermost try block
   void cxxConstructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& l);
