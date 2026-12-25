@@ -1640,7 +1640,7 @@ void Allocator::linearScan() {
   for (u32 c = 0; c < RC_COUNT; c++) {
     ordS[c].clear();
     const Vec<u32>& o = f.order[c].n ? f.order[c] : ri.order[c];
-    if (!o.n || !ri.scratchFree[c] || ri.scratch[c][0] == ri.scratch[c][1] || sp.noTemps[c])
+    if (!f.level || !o.n || !ri.scratchFree[c] || ri.scratch[c][0] == ri.scratch[c][1] || sp.noTemps[c])
       continue;
     u32 at = 0;
     while (at < o.n && !ri.calleeSaved.has(o[at]))
@@ -1699,25 +1699,40 @@ void Allocator::linearScan() {
     for (u32 p : sc.frameAt0)
       sc.frameAt.push(p);
     sc.frameSum = sc.frameSum0;
-    for (u32 r = 0; apart && r < NPHYS; r++) {
+    u32 maxR = 0;
+    for (u32 w = 0; w < countof(prevAlloc.w); w++) {
+      u64 m = prevAlloc.w[w];
+      for (u32 c = 0; c < RC_COUNT; c++)
+        m |= inOrd[c].w[w];
+      if (m)
+        maxR = w * 64 + 64 - (u32)__builtin_clzll(m);
+    }
+    for (u32 r = 0; r < maxR; r++)
+      for (u32 a : ri.alias[r])
+        if (a + 1 > maxR)
+          maxR = a + 1;
+    for (u32 r = 0; apart && r < maxR; r++) {
       sc.saveAt[r].clear();
       sc.saveSum[r] = 0;
     }
-    for (u32 r = 0; r < NPHYS; r++)
+    for (u32 r = 0; r < maxR; r++)
       sc.partners[r].clear();
     for (u32 x : order)
       for (u32 h = hintAt[x]; h < hintAt[x + 1]; h++)
-        if (!isVreg(hints[h]) && ri.shortEnc.has(hints[h]))
+        if (!isVreg(hints[h]) && hints[h] < maxR && ri.shortEnc.has(hints[h]))
           sc.partners[hints[h]].push(live[x].start());
     for (u32 x = 0; x < nv; x++)
       effWeight[x] = sc.weight[x];
     f.slots.resize(slots0);
     active.clear();
-    u32 inactHintCnt[RC_COUNT][NPHYS] = {};
+    u32 inactHintCnt[RC_COUNT][NPHYS];
+    for (u32 c = 0; c < RC_COUNT; c++)
+      if (maxR)
+        memset(inactHintCnt[c], 0, (size_t)maxR * sizeof(u32));
     RegSet inactHintSet[RC_COUNT];
     u32 inactHintTotal[RC_COUNT] = {};
     u32 minInactEvent = NONE;
-    for (u32 r = 0; r < NPHYS; r++) {
+    for (u32 r = 0; r < maxR; r++) {
       inactByReg[r].clear();
       inactMinEv[r] = NONE;
       inactMinNextLo[r] = NONE;
@@ -3920,6 +3935,7 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
         else
           stats->folded++;
       }
-  trimRegallocScratch();
+  if (f.level || f.nvregs - VREG0 > 2048)
+    trimRegallocScratch();
   return first;
 }

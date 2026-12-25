@@ -260,8 +260,9 @@ struct Sel : ISel {
   }
   void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putMov(dst, retReg(l)); }
   RIVR_NOINLINE void call(Inst* i) {
-    // the callee's descriptor sets gp in pic/object code; static images share one gp
-    u32 gp = i->op == ::Op::CallInd && saveGp ? newV() : 0;
+    // the callee's descriptor sets gp in pic/object code; external PLT calls in JIT also switch gp
+    bool ext = i->op == ::Op::Call && !M.funcs[(u32)i->imm]->blocks.n;
+    u32 gp = (i->op == ::Op::CallInd && saveGp) || ext ? newV() : 0;
     if (gp)
       putMov(gp, GP);
     stdCall(i, P_CALL, P_CALLR);
@@ -273,10 +274,11 @@ struct Sel : ISel {
   u32 abiRetReg(const ArgLoc& l) override { return retReg(l); }
   u32 abiRetBit(const ArgLoc& l) override { return retBit(l); }
   void abiMoveArg(const ArgLoc& l, u32 val, u8, bool tail) override { putMov(argReg(l, !tail), val); }
-  // direct sibling branch: same gp (static image or local function),
+  // sibling branch (direct or indirect): same gp (static image or local/JIT function),
   // arguments in in0..in7 (r32..), f8..f15, r8
-  bool tailOk(Inst* i) override { return !saveGp || !M.funcs[(u32)i->imm]->exported; }
-  void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
+  u32 tailReg() override { return R15; }
+  bool tailOk(Inst* i) override { return i->op == ::Op::CallInd ? !saveGp : (!saveGp || !M.funcs[(u32)i->imm]->exported); }
+  void tailCall(Inst* i) override { stdTailCall(i, i->op == ::Op::CallInd ? P_TAILR : P_TAIL); }
 
   // the relation cond = not ^ (x rel y), x an imm8 or a register
   RIVR_NOINLINE void cmp(Inst* c) {

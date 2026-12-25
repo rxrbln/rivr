@@ -119,6 +119,8 @@ u32 pltStubSize(const ObjTarget& T) {
   case EM_SPARCV9:
   case EM_ALPHA:
     return 32;
+  case EM_IA_64:
+    return 48;
   default: return 0;
   }
 }
@@ -265,6 +267,25 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     putN(plt, 0x4ed0u, 2, true);
     for (u32 k = 0; k < 4; k++)
       putN(plt, 0x4e71u, 2, true);
+    return true;
+  }
+  case EM_IA_64: {  // ia64: movl r15=gotSlotVA;; ld8 r15=[r15];; ld8 r16=[r15],8; nop.i;; ld8 gp=[r15]; mov b6=r16; br b6;;
+    auto bundle = [&](u8 tmpl, u64 s0, u64 s1, u64 s2) {
+      putN(plt, (u64)tmpl | (s0 << 5) | (s1 << 46), 8, false);
+      putN(plt, (s1 >> 18) | (s2 << 23), 8, false);
+    };
+    const u64 nop = 1ull << 27;
+    const u64 l = (gotSlotVA >> 22) & ((1ull << 41) - 1);
+    const u64 x = (6ull << 37) | (15ull << 6) | ((gotSlotVA & 0x7full) << 13) | (((gotSlotVA >> 7) & 0x1ffull) << 27) |
+                  (((gotSlotVA >> 16) & 0x1full) << 22) | (((gotSlotVA >> 21) & 1ull) << 21) | (((gotSlotVA >> 63) & 1ull) << 36);
+    bundle(0x05, nop, l, x);  // MLX;;  nop.m; movl r15 = gotSlotVA;;
+    const u64 ldDesc = (4ull << 37) | (3ull << 30) | (15ull << 20) | (15ull << 6);                  // ld8 r15 = [r15]
+    const u64 ldIp = (5ull << 37) | (3ull << 30) | (15ull << 20) | (8ull << 13) | (16ull << 6);     // ld8 r16 = [r15], 8
+    bundle(0x0b, ldDesc, ldIp, nop);  // M;MI;;
+    const u64 ldGp = (4ull << 37) | (3ull << 30) | (15ull << 20) | (1ull << 6);                     // ld8 r1 = [r15]
+    const u64 mvB6 = (7ull << 33) | (1ull << 20) | (16ull << 13) | (6ull << 6);                     // mov b6 = r16
+    const u64 brB6 = (0x20ull << 27) | (6ull << 13);                                                // br.cond b6
+    bundle(0x11, ldGp, mvB6, brB6);  // MIB;;
     return true;
   }
   default: return false;

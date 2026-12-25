@@ -357,8 +357,22 @@ static bool testArmPlt() {
   return true;
 }
 
+// IA-64's PLT stub loads the descriptor pointer from the GOT slot, reads {ip, gp}, and jumps to b6
+static bool testIa64Plt() {
+  Target* T = targetByName("ia64");
+  if (!T)
+    return true;
+  const u64 pltVA = 0x4000000000010000ull, slotVA = 0x4000000000021238ull;
+  Vec<u8> plt;
+  if (!emitPltStub(plt, *T, pltVA, slotVA) || plt.n != 48 || plt.n != pltStubSize(*T))
+    return fprintf(stderr, "testIa64Plt: bad stub size %u\n", plt.n), false;
+  if ((plt[0] & 0x1f) != 0x05 || (plt[16] & 0x1f) != 0x0b || (plt[32] & 0x1f) != 0x11)
+    return fprintf(stderr, "testIa64Plt: bad templates %02x %02x %02x\n", plt[0] & 0x1f, plt[16] & 0x1f, plt[32] & 0x1f), false;
+  return true;
+}
+
 int main() {
-  if (!testArmPlt())
+  if (!testArmPlt() || !testIa64Plt())
     return 1;
   const char* host = hostTarget();
   if (!host) {

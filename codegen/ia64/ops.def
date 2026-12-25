@@ -128,6 +128,7 @@ OP(P_JR,       "jr",             swp(SU_A, 1, T_NOPRED))
 OP(P_CALL,     "call",           swp(SU_A, 1, T_NOPRED),           0,         0, OF_IMP)
 OP(P_CALLR,    "callr",          swp(SU_A, 1, T_NOPRED),           0,         0, OF_IMP)
 OP(P_TAIL,     "tail",           swp(SU_A, 1, T_NOPRED),           0,         0, OF_IMP)
+OP(P_TAILR,    "tailr",          swp(SU_A, 1, T_NOPRED),           0,         0, OF_IMP)
 OP(P_RET,      "ret",            swp(SU_A, 1, T_NOPRED),           0,         0, OF_IMP)
 OP(P_ENTRY,    "entry",          swp(SU_A, 1, T_NOPRED),           0,         0, OF_IMP)
 

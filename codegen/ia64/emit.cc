@@ -161,7 +161,7 @@ void IA64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   auto regs = [&](Vec<u32>& out, u32 aux) {
     for (u32 k = 0; k < 8; k++)
       if (aux >> k & 1)
-        out.push((m.op == P_ENTRY || m.op == P_TAIL ? IN0 : OUT0) + k);
+        out.push((m.op == P_ENTRY || m.op == P_TAIL || m.op == P_TAILR ? IN0 : OUT0) + k);
     if (m.op == P_RET) {
       for (u32 k = 0; k < 4; k++)
         if (aux >> (8 + k) & 1)
@@ -175,7 +175,8 @@ void IA64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   switch (m.op) {
   case P_ENTRY: regs(defs, m.aux); break;
   case P_RET:
-  case P_TAIL: regs(uses, m.aux); break;
+  case P_TAIL:
+  case P_TAILR: regs(uses, m.aux); break;
   case P_CALL:
   case P_CALLR:
     regs(uses, m.aux);
@@ -261,7 +262,7 @@ void IA64::finalize(MFunc& f) {
       lc = true;
     for (MInst& m : f.blocks[b].insts) {
       lc |= m.op == MOVTLC;
-      if (m.op == P_ENTRY || m.op == P_TAIL)
+      if (m.op == P_ENTRY || m.op == P_TAIL || m.op == P_TAILR)
         for (u32 k = 0; k < 8; k++)
           if (m.aux >> k & 1) {
             if (m.op == P_ENTRY)
@@ -434,7 +435,7 @@ void IA64::finalize(MFunc& f) {
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
     for (u32 k = 0; k < mb.insts.n; k++) {
-      if (mb.insts[k].op != P_RET && mb.insts[k].op != P_TAIL)
+      if (mb.insts[k].op != P_RET && mb.insts[k].op != P_TAIL && mb.insts[k].op != P_TAILR)
         continue;
       Vec<MInst> epi;
       if (F && D.dominates(sF, b)) {
@@ -1573,6 +1574,19 @@ struct IaEmitter : Emitter {
       reloc(x, REL_PCREL21B, RS_FUNC, m.sym, 0);
       break;
     }
+    case P_TAILR: {
+      Ins& l = add(U_M, ldOp(3, R2, d));
+      l.r(d);
+      l.w(R2);
+      Ins& x = add(U_I, movToB(6, R2));
+      x.i0 = true;
+      x.r(R2);
+      x.w(RES_B + 6);
+      x.lat = 6;
+      Ins& j = add(U_B, brInd(6));
+      j.r(RES_B + 6);
+      break;
+    }
     case P_RET: {
       Ins& x = add(U_B, brRet(0));
       x.r(RES_B);
@@ -2465,7 +2479,7 @@ struct IaEmitter : Emitter {
     u32 sol = 0;
     findAlloc(sol);
     auto isBr = [&](const MInst& m) {
-      return m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == CTOP || m.op == WTOP || m.op == P_RET || m.op == P_TAIL || m.op == P_JR;
+      return m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == CTOP || m.op == WTOP || m.op == P_RET || m.op == P_TAIL || m.op == P_TAILR || m.op == P_JR;
     };
     RegSet out = retLive;
     for (u32 s : f.blocks[b].succs)
@@ -2529,7 +2543,7 @@ struct IaEmitter : Emitter {
         }
       }
       MInst& cur = in[k];
-      if (isBr(cur) && cur.op != P_TAIL && cur.sym < liveIn.n)
+      if (isBr(cur) && cur.op != P_TAIL && cur.op != P_TAILR && cur.sym < liveIn.n)
         for (u32 w = 0; w < NPHYS / 64; w++)
           live.w[w] |= liveIn[cur.sym].w[w];
       renameOpers(cur, sol, us, ds, clob);
@@ -2813,7 +2827,7 @@ struct IaEmitter : Emitter {
         instOperands(T, f, m, us, ds, clob);
         mapOut(us, m.nu);
         mapOut(ds, m.nd);
-        if (rets && (m.op == P_RET || m.op == P_TAIL)) {
+        if (rets && (m.op == P_RET || m.op == P_TAIL || m.op == P_TAILR)) {
           const u32 own = us.n;
           for (u32 r = 1; r < 32; r++) {
             if (!T.ri.callerSaved.has(r))
@@ -2893,7 +2907,7 @@ struct IaEmitter : Emitter {
         MInst& m = in[k];
         if (m.flags & MF_DBG)
           continue;
-        if (m.op == CLOOP || m.op == CTOP || m.op == P_CALL || m.op == P_CALLR || m.op == SYSCALL || m.op == P_RET || m.op == P_TAIL || m.op == P_JR || m.op == OP_TABLE || m.op == OP_ASM)
+        if (m.op == CLOOP || m.op == CTOP || m.op == P_CALL || m.op == P_CALLR || m.op == SYSCALL || m.op == P_RET || m.op == P_TAIL || m.op == P_TAILR || m.op == P_JR || m.op == OP_TABLE || m.op == OP_ASM)
           bad = true;
         else if (m.op == BRC)
           if (brIdx >= 0 || m.sym != h)
@@ -3720,7 +3734,7 @@ struct IaEmitter : Emitter {
           if ((m.op == P_J || m.op == BRC || m.op == CLOOP || m.op == CTOP || m.op == WTOP) && resolveBlock(m.sym) == h)
             m.sym = NP;
         }
-        if (last && last->op != P_J && last->op != P_RET && last->op != P_TAIL && last->op != P_JR && resolveBlock((u32)P + 1) == h) {
+        if (last && last->op != P_J && last->op != P_RET && last->op != P_TAIL && last->op != P_TAILR && last->op != P_JR && resolveBlock((u32)P + 1) == h) {
           MInst& jnp = pushP(pb.insts, P_J);
           jnp.sym = NP;
           jnp.line = pline;
@@ -3829,7 +3843,7 @@ struct IaEmitter : Emitter {
         for (u32 s : f.blocks[b].succs)
           if (resolveBlock(s) == h)
             enters = true;
-      if (last && last->op != P_J && last->op != P_RET && last->op != P_TAIL && last->op != P_JR && resolveBlock(b + 1) == h)
+      if (last && last->op != P_J && last->op != P_RET && last->op != P_TAIL && last->op != P_TAILR && last->op != P_JR && resolveBlock(b + 1) == h)
         enters = true;
       if (enters) {
         if (P >= 0)
@@ -4279,7 +4293,7 @@ struct IaEmitter : Emitter {
         continue;
       if (m.pred)
         return false;
-      return m.op == P_J || m.op == P_RET || m.op == P_TAIL || m.op == P_JR || m.op == CTOP || m.op == WTOP || m.op == CLOOP || m.op == CLRRRB || (m.op == BRC && !m.imm);
+      return m.op == P_J || m.op == P_RET || m.op == P_TAIL || m.op == P_TAILR || m.op == P_JR || m.op == CTOP || m.op == WTOP || m.op == CLOOP || m.op == CLRRRB || (m.op == BRC && !m.imm);
     }
     return false;
   }
@@ -4290,7 +4304,7 @@ struct IaEmitter : Emitter {
       out = retLive;
       return true;
     }
-    if (m.op == P_TAIL) {
+    if (m.op == P_TAIL || m.op == P_TAILR) {
       out = retLive;
       Vec<u32> us, ds;
       bool clob;
@@ -4322,7 +4336,7 @@ struct IaEmitter : Emitter {
         continue;
       if (m.pred)
         return true;
-      return !(m.op == P_J || m.op == P_RET || m.op == P_TAIL || m.op == P_JR || (m.op == BRC && !m.imm));
+      return !(m.op == P_J || m.op == P_RET || m.op == P_TAIL || m.op == P_TAILR || m.op == P_JR || (m.op == BRC && !m.imm));
     }
     return true;
   }
@@ -4802,7 +4816,7 @@ struct IaEmitter : Emitter {
       for (u32 k = 0; k < (u32)ji; k++)
         if (!(bi[k].flags & MF_DBG)) {
           u16 op = bi[k].op;
-          hasBr |= op == BRC || op == P_J || op == CLOOP || op == CTOP || op == P_RET || op == P_TAIL || op == P_JR;
+          hasBr |= op == BRC || op == P_J || op == CLOOP || op == CTOP || op == P_RET || op == P_TAIL || op == P_TAILR || op == P_JR;
         }
       if (hasBr)
         continue;
