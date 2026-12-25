@@ -951,7 +951,7 @@ void Emitter::run() {
       pad[b] = 0;
       if (head[b] && b && la && !f.blocks[b].rem && !(outer[b] && host[b] == ~0u)) {
         u32 p = (la - (base + pos) % la) % la;
-        if (p <= lp)
+        if (p <= (host[b] == ~0u ? std::min(lp, fallPad()) : lp))
           pad[b] = p;
       } else if (ja && apart[b] && !carry[b]) {
         u32 p = (ja - (base + pos) % ja) % ja;

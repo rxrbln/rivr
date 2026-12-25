@@ -86,6 +86,8 @@ struct Emitter {
   // max instructions packed into one loopLine() op-cache window (0: unlimited)
   virtual u32 loopLineOps() { return 0; }
   virtual u32 loopPad() { return 0; }
+  // of it at most this where no place before the loop takes the padding and entering runs it
+  virtual u32 fallPad() { return ~0u; }
   // a block only jumps reach starts at a multiple of this where that takes at
   // most jumpPad() bytes nobody runs, else of its half (0: none)
   virtual u32 jumpAlign() { return 0; }

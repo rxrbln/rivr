@@ -1,0 +1,57 @@
+// exit: 6
+// A loop's running extreme is seldom replaced: the i-th of values in random
+// order is a new one with probability 1 / i, so the branch to its update takes
+// the 5% side (each unrolled copy and the remainder). Values a test before let
+// through say nothing (p500, which "p50" counts too)
+// ir-count: 17 p50
+// ir-count: 2 p500
+volatile isize g = 0;
+
+pub fn isize argmin(*i64 x, isize n) {
+    i64 m = x[0];
+    isize k = 0;
+    for (isize i = 1; i < n; i += 1) {
+        if x[i] < m {
+            m = x[i];
+            k = i;
+            g = i;
+        }
+    }
+    k
+}
+
+pub fn isize argmax(*f64 x, isize n) {
+    f64 m = x[0];
+    isize k = 0;
+    for (isize i = 1; i < n; i += 1) {
+        if x[i] >= m {
+            m = x[i];
+            k = i;
+            g = i;
+        }
+    }
+    k
+}
+
+pub fn isize filtered(*i64 x, *u8 use, isize n) {
+    i64 m = x[0];
+    isize k = 0;
+    for (isize i = 1; i < n; i += 1) {
+        if (use[i] == 0)
+            continue;
+        g = i;
+        if x[i] < m {
+            m = x[i];
+            k = i;
+            g = i;
+        }
+    }
+    k
+}
+
+fn isize main() {
+    [6]i64 a = [5, 3, 9, 1, 7, 1];
+    [6]f64 b = [5.0, 3.0, 9.0, 1.0, 9.0, 1.0];
+    [6]u8 use = [1, 1, 1, 0, 1, 0];
+    argmin(&a[0], 6) + argmax(&b[0], 6) - filtered(&a[0], &use[0], 6)
+}

@@ -3043,6 +3043,28 @@ structure loads):
 | nn16 gelu | 1934 | +0.4% | 4.22x | 4.23x |
 | nn16 softmax | 526 | +0.0% | 2.16x | 2.11x |
 
+With steps of a cache line, no executed loop padding on AArch64 and the running
+extreme heuristic (2026-12-25, next to d7bb7969c's code and gcc `-O3
+-march=native`, cycles per flop):
+
+| | before | new | gcc | speed vs gcc, before | new |
+|---|---:|---:|---:|---:|---:|
+| Pentium P-core, LINPACK 100 | 0.332 | 0.324 | 0.351 | 1.06x | 1.08x |
+| 100-u | 0.274 | 0.268 | 0.287 | 1.05x | 1.07x |
+| 500 | 0.590 | 0.554 | 0.555 | 0.94x | 1.00x |
+| 500-u | 0.550 | 0.498 | 0.499 | 0.91x | 1.00x |
+| X1E, LINPACK 100 | 0.301 | 0.294 | 0.398 | 1.32x | 1.35x |
+| 100-u | 0.270 | 0.264 | 0.251 | 0.93x | 0.95x |
+| 500 | 0.342 | 0.341 | 0.391 | 1.15x | 1.15x |
+| 500-u | 0.323 | 0.322 | 0.319 | 0.99x | 0.99x |
+| SciMark sparse | 0.739 | 0.702 | 0.702 | 0.95x | 1.00x |
+
+Other kernels over 2%, on the Pentium: CoreMark +2.5%, SciMark LU +3.8%; sobel moves by 10%
+between runs there. C programs, cycles against gcc: Pentium bzip2 -0.4%, Lua
+-7.3%, PCRE2 -0.1%, SQLite -5.7%, zstd `-d` -11.5%, `-3` -3.3%; X1E bzip2 +1.3%
+(before: +1.7%), Lua -6.6%, PCRE2 -5.6%, SQLite -0.8% (+1.5%), zstd `-d` -1.8%,
+`-3` +3.6% (-1.3%, with 0.9% fewer instructions: the spread of its short run).
+
 At caa44c030 (2026-12-25, one run on each machine; the Ryzen 9 9950X3D a virtual
 machine at load 25 to 32 on 16 CPUs), cycles against gcc 16.1.0:
 

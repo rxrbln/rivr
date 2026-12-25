@@ -3108,6 +3108,7 @@ struct Vectorizer : VecBase {
   }
   static const u32 PAYBACK = 8, FEW = 64;  // steps
   static constexpr u32 UNROLL_COST = 128;
+  static constexpr u32 CACHE_LINE = 64;
   RIVR_NOINLINE bool profitable() {
     u64 sc = 2, vc = 2, ctl = 2, L = (vbytes() ? vbytes() : 16) / S, K = rolled;
     for (Inst* x : seq) {
@@ -5628,13 +5629,23 @@ struct Vectorizer : VecBase {
         i = e;
         cur = exit;
       };
-      u32 unroll = vbytes() >= 64 && !reds.n ? 2 : 4;
+      u32 unroll = 4;
       // the counter's test and the latencies are little of a long step, not
       // the structures its copies load one by one instead of together
       u32 share = 1;
       for (u32 j = 0; j < mem.n; j++)
         if (grp[j] != ~0u && mem[j].op->op == Op::Load && segParts(j) <= unroll)
           share = std::max(share, segParts(j));
+      // without a reduction to split, a step storing a cache line: longer ones
+      // save little of the counter and lose where the data come from the L2 cache
+      if (vbytes() >= 32 && !reds.n) {
+        u32 least = CACHE_LINE;
+        for (const Mem& m : mem)
+          if (m.op->op == Op::Store)
+            least = std::min(least, m.sz);
+        while (unroll > std::max(2u, share) && unroll / 2 * lanes * least >= CACHE_LINE)
+          unroll /= 2;
+      }
       while (unroll > share && cost * unroll > UNROLL_COST)
         unroll /= 2;
       if (useHalf() && !pl && !knownTrips && !halfPeelBaseInLoop) {
@@ -5669,7 +5680,7 @@ struct Vectorizer : VecBase {
         condbr(cur, mkW(cur, Op::Ne, i, use(n, cur)), cleanup, X);
         cur = cleanup;
       }
-      if (!knownTrips && unroll == 2 && !reds.n && !streams.n && !inds.n && !tail)
+      if (!knownTrips && unroll == 2 && !repeatTail && !reds.n && !streams.n && !inds.n && !tail)
         once(lanes);
       else
         emitStep(1);

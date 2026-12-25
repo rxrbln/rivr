@@ -7721,6 +7721,7 @@ enum : u8 { BH_PTR,
             BH_RET,
             BH_HEAD,
             BH_GUARD,
+            BH_RECORD,
             BH_ZERO,
             BH_CONST,
             BH_STORE,
@@ -7730,8 +7731,8 @@ enum : u8 { BH_PTR,
             BH_CHAIN,
             BH_SKIP,
             BH_N };
-static const char* const bhName[BH_N] = {"ptr", "call", "neg", "feq", "exit", "ret", "head", "guard", "zero", "const", "store", "field", "elem", "flag", "chain", "skip"};
-static const double bhRate[BH_N] = {0.77, 0.78, 0.55, 0.84, 0.80, 0.72, 0.75, 0.62, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50};
+static const char* const bhName[BH_N] = {"ptr", "call", "neg", "feq", "exit", "ret", "head", "guard", "record", "zero", "const", "store", "field", "elem", "flag", "chain", "skip"};
+static const double bhRate[BH_N] = {0.77, 0.78, 0.55, 0.84, 0.80, 0.72, 0.75, 0.62, 0.95, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50};
 static const double LBH = 0.88;
 
 // per heuristic 1 where it predicts b's first successor, -1 the second, 0
@@ -7830,9 +7831,45 @@ bool Opt::branchEvidence(Block* b, i8* dir, double* q) {
     };
     one(BH_GUARD, guard(s), guard(o), true);
   }
+  if (i32 r = c && l >= 0 ? record(b, c, l) : 0)
+    dir[BH_RECORD] = r > 0 ? -1 : 1;
   if (M.branchStats)
     candidates(b, dir);
   return true;
+}
+
+// A loop's running minimum or maximum: 1 where b's first successor replaces it by the value
+// compared with it, -1 the second. The i-th of values in random order does with probability 1 / i
+i32 Opt::record(Block* b, Inst* c, i32 l) {
+  if (c->args.n != 2 || c->op == Op::Eq || c->op == Op::Ne || c->op == Op::FEq || c->op == Op::FNe)
+    return 0;
+  // of all values, not those a test before let through
+  for (Block* p : f->blocks[loopBlocks[(u32)l][0]]->preds)
+    if (inLoop(l, p) && !dominates(b, p))
+      return 0;
+  for (u32 k = 0; k < 2; k++) {
+    Inst *n = c->args[k], *old = c->args[1 - k];
+    if (n->op == Op::Phi || !n->bb || !inLoop(l, n->bb) || old->op != Op::Phi || !inLoop(l, old->bb))
+      continue;
+    for (Inst* u : n->users) {
+      if (u->op != Op::Phi || !inLoop(l, u->bb))
+        continue;
+      // the phi's operands on the ways through each successor
+      bool isNew[2] = {}, isOld[2] = {};
+      for (u32 j = 0; j < u->args.n; j++) {
+        Block* p = u->bb->preds[j];
+        for (u32 s = 0; s < 2; s++)
+          if (p == b ? b->succs[s] == u->bb : b->succs[s] != u->bb && dominates(b->succs[s], p)) {
+            isNew[s] |= u->args[j] == n;
+            isOld[s] |= u->args[j] == old;
+          }
+      }
+      for (u32 s = 0; s < 2; s++)
+        if (isNew[s] && !isOld[s] && isOld[1 - s] && !isNew[1 - s])
+          return s ? -1 : 1;
+    }
+  }
+  return 0;
 }
 
 // --branch-stats: evidence without a rate so far, for tests/bench/branchfit.cc to judge

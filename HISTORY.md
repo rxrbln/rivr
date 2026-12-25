@@ -1732,7 +1732,8 @@ Working end to end on all targets:
   successors that do not postdominate the branch (postdominators by
   Cooper, Harvey and Kennedy's algorithm on the reversed graph);
   successors are seen as the machine code branches, past blocks of only a
-  jump. A successor that throws stays 1/2^20. The IR listing shows each
+  jump. A successor that throws stays 1/2^20. A loop's running extreme is
+  replaced 5% of the time (2026-12-25, below). The IR listing shows each
   branch's permille (`condbr %3, b3, b1 p160`; `tests/opt/branchprob.rv`).
   The rates were checked against profiles (`-fprofile-use --branch-stats`
   prints each profiled branch's weight, taken share and evidence) of bzip2, Lua, PCRE2,
@@ -2194,6 +2195,27 @@ Working end to end on all targets:
   - Limits: thread-local variables that a shared library defines are an error;
     gdb does not show the program's; Windows, and hosts whose JIT cannot call
     C functions yet (HP-PA, IA-64).
+- LINPACK and sparse gaps to gcc (2026-12-25), three causes measured with
+  cycle counters on the Pentium Gold 8505 (AVX2) and the Snapdragon X1E:
+  - Vector steps of 32-byte vectors without a reduction now store one cache
+    line (two full vectors, four half ones) instead of always four vectors:
+    `y += a * x` with four a step took 6% more cycles than with one or two on
+    the P-core where the columns come from the L2 cache (30% on the E-core, in
+    a loop of its own). LINPACK 500 +7%, 500-u +11%. 16-byte vectors keep four
+    (two lost 18% of ReLU and the shared structure loads of `ycbcr` on NEON),
+    loops with an overlapping last vector keep their one-vector loop.
+  - AArch64 aligns a loop's head only where the padding goes to a place no
+    code runs through (`fallPad()`): its `nop`s are instructions, five of them
+    before each row's inner loop of SciMark's sparse product (+5.2% without).
+    `.text` of the C programs shrinks 0.1% to 0.5%.
+  - A new branch heuristic, the running extreme (95%): of values in random
+    order the i-th is a new minimum or maximum with probability 1 / i (Renyi,
+    1962), so a loop's compare that replaces a carried value by the compared
+    one seldom does. LINPACK's pivot search carried the maximum through
+    another register per unrolled copy; now it stays in one and the replacing
+    copies stand behind the loop (tests/opt/record.rv). It applies where every
+    iteration compares: deflate's longest match, whose candidates pass a test
+    before, replaces nearly always. SciMark's profile: 93%.
 - Unrolling and shared structure loads (2026-12-25): the limit on long steps
   (128 operations, 2026-12-23) unrolled `rgb_ycbcr` twice on NEON, where only
   four copies share an `ld3 .16b`; two loaded their structures lane by lane, in
