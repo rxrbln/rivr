@@ -4392,6 +4392,11 @@ struct CParser : ConstHooks {
   void cxxDynInit(Var* v, Expr* init, const Vec<Stmt*>& pre, Vec<Stmt*>& out);
   void cxxDeferDestroy(Var* v, const Loc& l, Vec<Stmt*>& out);
   bool cxxDeclarator(u32 i) const;
+  // the '*' of 'A::B::*' at token i, else i
+  u32 memberStar(u32 i) const {
+    u32 star = toks[i].k == T_IDENT || toks[i].k == C_DCOLON ? skipQualified(i) : i;
+    return star > i && toks[star].k == T_STAR && toks[star - 1].k == C_DCOLON ? star : i;
+  }
   bool declAt(u32 i);
   u32 cxxCastType(u32 i);
   bool cxxTempAt(u32 i);

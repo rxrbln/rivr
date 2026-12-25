@@ -4757,10 +4757,11 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
       v = literal(x.ty, A.make<Init>(), l);
     if (!v || (d->isUnion && i->which != (i32)n))
       continue;
-    if (x.isBase) {
-      if (((CStruct*)x.ty->plain()->sd)->nonTrivial)
+    // a base (without tail padding), or an empty [[no_unique_address]] member: no field
+    if (x.isBase || (x.overlaps && x.field < 0)) {
+      if (x.isBase && ((CStruct*)x.ty->plain()->sd)->nonTrivial)
         cError(l, "the base class '%s' needs braces around its initializer", S(x.ty->plain()->sd->name));
-      if (v->k != EK::StructLit) {
+      if (x.field < 0 ? hasEffects(v) : v->k != EK::StructLit) {
         late.push(makePair(&x, v));
       } else if (x.field >= 0) {
         Expr* p = mk(EK::StructLit, d->fields[(u32)x.field].ty, l);
@@ -4801,7 +4802,7 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
     return e;
   Expr* v = object(e);
   for (auto& b : late)
-    if (!b.first->isBase)
+    if (b.first->bits)
       initPre.push(store(bitMember(v, *b.first, false, l), b.second));
     else if (b.first->field < 0)
       initPre.push(effect(b.second));
@@ -6235,8 +6236,12 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
 // [stmt.ambig]: whether the parentheses at token i, after a type, hold a declarator
 bool CParser::cxxDeclarator(u32 i) const {
   const u32 end = skipGroup(i++);
-  while (toks[i].k == T_STAR || toks[i].k == T_AMP || toks[i].k == T_ANDAND || toks[i].k == T_LPAREN)
-    i++;
+  for (u32 star = i;; i = star + 1) {
+    star = memberStar(i);
+    const u16 t = toks[star].k;
+    if (t != T_STAR && t != T_AMP && t != T_ANDAND && t != T_LPAREN && !(toks[i - 1].k == T_STAR && (kwAt(i) == K_const || kwAt(i) == K_volatile)))
+      break;
+  }
   if (toks[i].k != T_IDENT || kwAt(i))
     return false;
   for (i++; i < end - 1; i = toks[i].k == T_RPAREN ? i + 1 : skipGroup(i))
@@ -6271,7 +6276,7 @@ bool CParser::declAt(u32 i) {
     if (cxxLookupTypeAt(i, &after) &&
         (k(after) == T_LPAREN || k(after) == T_LBRACE ||
          k(after) == T_DOT || k(after) == C_ARROW))
-      isDecl = k(after) == T_LPAREN && cxxDeclarator(at + after) && !cxxLookupTypeAt(after + 1);
+      isDecl = k(after) == T_LPAREN && cxxDeclarator(at + after) && (memberStar(at + after + 1) > at + after + 1 || !cxxLookupTypeAt(after + 1));
   }
   return isDecl;
 }
