@@ -189,6 +189,17 @@ pub fn i64 tcp_listen(u32 ip, u16 port) {
 
 pub fn i64 tcp_accept(i64 lfd) return syscall(NR_ACCEPT4, lfd, 0, 0, 0);
 
+// also tells who connected
+pub fn i64 tcp_accept_from(i64 lfd, *u32 ip, *u16 port) {
+    [16]u8 addr;
+    mem_set(&addr[0], 0, sizeof(addr));
+    i32 alen = sizeof(addr) as i32;
+    i64 fd = syscall(NR_ACCEPT4, lfd, &addr[0], &alen, 0);
+    *port = load_be16(&addr[2]);
+    *ip = load_be32(&addr[4]);
+    fd
+}
+
 pub fn i64 sock_shutdown(i64 fd, i64 how) return syscall(NR_SHUTDOWN, fd, how);
 
 pub fn i64 sock_send(i64 fd, *u8 buf, isize len, i64 flags) return syscall(NR_SENDTO, fd, buf,

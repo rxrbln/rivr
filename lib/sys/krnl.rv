@@ -69,6 +69,7 @@ pub const u8 KRNL_SQE_SHM = 1;
 pub const u8 KRNL_SQE_LINK = 2;
 pub const u8 KRNL_SQE_LAST_FD = 4;
 pub const u8 KRNL_SQE_WAIT_REPLY = 8;
+pub const u8 KRNL_SQE_NONBLOCK = 16;
 pub const u32 KRNL_SPAWN_ELF_BUF = 512;
 pub const u32 KRNL_SPAWN_ARGV = 4096;
 pub const u32 KRNL_SPAWN_TTY = 1 << 14;
@@ -775,6 +776,18 @@ pub fn i64 krnl_write(i64 fd, *u8 buf, i64 n) {
         at = if (krnl_appends(fd)) krnl_fd_size(fd, at + r as u64) else at + r as u64;
     krnl_position(fd, KRNL_POSITION_SET, &at);
     r
+}
+
+// What there is room for now, -EAGAIN if there is none
+pub fn i64 krnl_write_now(i64 fd, *u8 buf, i64 n) {
+    if (n <= 0)
+        return 0;
+    if (!krnl_ensure_shm())
+        return -5;
+    n = min(n, KRNL_HALF_PAGE);
+    krnl_copy(g_krnl_shm_buf, buf, n);
+    krnl_errno(krnl_ring_call_flags(KRNL_OP_WRITE, KRNL_SQE_SHM | KRNL_SQE_WAIT_REPLY |
+        KRNL_SQE_NONBLOCK, fd as u32, 0, n as u32, 0, 0, g_krnl_shm_id as u64, 0))
 }
 
 // All of it, unless the pipe does not block. The kernel copies from buf and waits for room.

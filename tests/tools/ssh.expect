@@ -35,19 +35,56 @@ E: stderr line
 == auth failure
 -- exit 255
 E: ssh: Permission denied (password)
+== local forwarding
+got ""
+got "text longer than the window"
+-- exit 0
+direct-tcpip ::1 9 from 127.0.0.1
+direct-tcpip echo.example 7 from 127.0.0.1
+E: ssh: forwarding refused (2): refused
+== invalid forwarding
+-- exit 1
+E: ssh: invalid forwarding '80'
+E: Try 'ssh --help' for more information.
+== invalid forwarding
+-- exit 1
+E: ssh: invalid forwarding '80:host'
+E: Try 'ssh --help' for more information.
+== invalid forwarding
+-- exit 1
+E: ssh: invalid forwarding '0:host:80'
+E: Try 'ssh --help' for more information.
+== invalid forwarding
+-- exit 1
+E: ssh: invalid forwarding '80:host:65536'
+E: Try 'ssh --help' for more information.
+== invalid forwarding
+-- exit 1
+E: ssh: invalid forwarding '80::80'
+E: Try 'ssh --help' for more information.
+== invalid forwarding
+-- exit 1
+E: ssh: invalid forwarding '[::1:80:host:80'
+E: Try 'ssh --help' for more information.
+== invalid forwarding
+-- exit 1
+E: ssh: invalid forwarding '1:2:3:4:5'
+E: Try 'ssh --help' for more information.
 == help
 -- exit 0
-Usage: ssh [-p PORT] [-l USER] [-q] [-t] [-T] [-v] [user@]host [command...]
+Usage: ssh [-p PORT] [-l USER] [-L FORWARD] [-N] [-q] [-t] [-T] [-v] [user@]host [command...]
 OpenSSH-compatible SSH-2 client.
 
 Mandatory arguments to long options are mandatory for short options too.
-  -p, --port=PORT   port to connect to (default 22)
-  -l, --login=USER  login username
-  -q, --quiet       quiet mode (suppress banner and warning messages)
-  -t                force pseudo-terminal allocation
-  -T                disable pseudo-terminal allocation
-  -v, --verbose     verbose handshake trace
-      --help        display this help and exit
+  -p, --port=PORT               port to connect to (default 22)
+  -l, --login=USER              login username
+  -L [BIND:]PORT:HOST:HOSTPORT  pass connections to the local PORT on to HOST:HOSTPORT from the server
+  -N                            run no command, only forward ports
+  -q, --quiet                   quiet mode (suppress banner and warning messages)
+  -t                            force pseudo-terminal allocation
+  -T                            disable pseudo-terminal allocation
+  -v, --verbose                 verbose handshake trace
+      --help                    display this help and exit
 == missing host
 -- exit 1
 E: ssh: missing destination

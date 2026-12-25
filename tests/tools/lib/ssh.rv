@@ -17,6 +17,7 @@ import std.signal;
 import std.string;
 import std.termios;
 import std.time;
+import std.vector;
 
 pub const isize IO_BUF = 16 * 1024;
 const isize MAX_PACKET = 256 * 1024;
@@ -539,6 +540,7 @@ pub struct SshConn {
     [SHA256_SIZE]u8 session_id;
     bool has_session_id;
     SshBuf rx_pkt, tx_pkt, wire;
+    SshForwards forwards;
 
     SshConn() {
         fd = -1;
@@ -689,46 +691,52 @@ pub struct SshConn {
 
     // receive the next non-transport-control packet
     fn bool recv_packet() {
-        while true {
-            if (!recv_raw_packet())
-                return false;
-            u8 msg = rx_pkt.p[0];
-            switch msg {
-            case SSH_MSG_IGNORE:
-                continue;
-            case SSH_MSG_EXT_INFO:
-                continue;
-            case SSH_MSG_DEBUG:
-                if verbose {
-                    SshReader r(&rx_pkt.p[1], rx_pkt.n - 1);
-                    bool disp = false;
-                    Str text;
-                    if (r.get_bool(&disp) && r.get_s(&text))
-                        fprintf(stderr, "%s: debug: %.*s\n", prog_name(), text.n as i64, text.p);
-                }
-                continue;
-            case SSH_MSG_GLOBAL_REQUEST:
+        i64 got = 0;
+        while (got == 0)
+            got = recv_step();
+        got > 0
+    }
+
+    // receive one packet: 1 for the caller, 0 dealt with here, -1 the connection ended
+    fn i64 recv_step() {
+        if (!recv_raw_packet())
+            return -1;
+        u8 msg = rx_pkt.p[0];
+        switch msg {
+        case SSH_MSG_IGNORE:
+            return 0;
+        case SSH_MSG_EXT_INFO:
+            return 0;
+        case SSH_MSG_DEBUG:
+            if verbose {
                 SshReader r(&rx_pkt.p[1], rx_pkt.n - 1);
-                bool want_reply = false;
-                if r.skip_str() && r.get_bool(&want_reply) && want_reply {
-                    u8 fail_msg = SSH_MSG_REQUEST_FAILURE;
-                    if (!send_packet(&fail_msg, 1))
-                        return false;
-                }
-                continue;
-            case SSH_MSG_DISCONNECT:
-                if verbose {
-                    SshReader r(&rx_pkt.p[1], rx_pkt.n - 1);
-                    u32 code = 0;
-                    Str desc;
-                    if (r.get_u32(&code) && r.get_s(&desc))
-                        fprintf(stderr, "%s: disconnect (%u): %.*s\n", prog_name(), code as u64,
-                            desc.n as i64, desc.p);
-                }
-                return false;
-            default:
-                return true;
+                bool disp = false;
+                Str text;
+                if (r.get_bool(&disp) && r.get_s(&text))
+                    fprintf(stderr, "%s: debug: %.*s\n", prog_name(), text.n as i64, text.p);
             }
+            return 0;
+        case SSH_MSG_GLOBAL_REQUEST:
+            SshReader r(&rx_pkt.p[1], rx_pkt.n - 1);
+            bool want_reply = false;
+            if r.skip_str() && r.get_bool(&want_reply) && want_reply {
+                u8 fail_msg = SSH_MSG_REQUEST_FAILURE;
+                if (!send_packet(&fail_msg, 1))
+                    return -1;
+            }
+            return 0;
+        case SSH_MSG_DISCONNECT:
+            if verbose {
+                SshReader r(&rx_pkt.p[1], rx_pkt.n - 1);
+                u32 code = 0;
+                Str desc;
+                if (r.get_u32(&code) && r.get_s(&desc))
+                    fprintf(stderr, "%s: disconnect (%u): %.*s\n", prog_name(), code as u64,
+                        desc.n as i64, desc.p);
+            }
+            return -1;
+        default:
+            return 1;
         }
     }
 
@@ -1191,6 +1199,8 @@ pub struct SshChannel {
 
     // dispatch the packet currently in conn.rx_pkt; returns 1 on CHANNEL_SUCCESS, -1 on FAILURE, 0 otherwise
     fn i64 dispatch_packet(bool print_stdout, bool print_stderr) {
+        if (conn.forwards.packet(conn))
+            return 0;
         u8 msg = conn.rx_pkt.p[0];
         SshReader r(&conn.rx_pkt.p[1], conn.rx_pkt.n - 1);
         u32 ch = 0;
@@ -1393,39 +1403,37 @@ pub struct SshChannel {
 
         bool stdin_eof = false;
         [IO_BUF]u8 ibuf;
+        Vec<PollFd> pfds;
 
         while !closed {
-            [2]PollFd pfds;
-            pfds[0].fd = conn.fd as i32;
-            pfds[0].events = POLLIN;
-            pfds[0].revents = 0;
-            isize nfds = 1;
-            if !stdin_eof && rwin > 0 {
-                pfds[1].fd = stdin as i32;
-                pfds[1].events = POLLIN;
-                pfds[1].revents = 0;
-                nfds = 2;
-            }
+            bool input = !stdin_eof && rwin > 0;
+            pfds.clear();
+            pfds.push({ conn.fd as i32, POLLIN, 0 });
+            if (input)
+                pfds.push({ stdin as i32, POLLIN, 0 });
+            conn.forwards.poll_add(&pfds);
 
-            i64 pr = poll(&pfds[0], nfds, -1);
+            i64 pr = poll(pfds.data(), pfds.len(), -1);
             if pr < 0 {
                 if (pr == -EINTR)
                     continue;
                 break;
             }
 
-            if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
-                if (!conn.recv_packet())
+            if (!conn.forwards.serve(conn, &pfds))
+                break;
+            if pfds.at(0).revents != 0 {
+                i64 got = conn.recv_step();
+                if (got < 0)
                     break;
-                i64 dr = dispatch_packet(true, true);
-                if dr < 0 {
+                if got > 0 && dispatch_packet(true, true) < 0 {
                     fprintf(stderr, "%s: channel request failed\n", conn.prog_name());
                     exit_status = 1;
                     closed = true;
                 }
             }
 
-            if !closed && nfds == 2 && (pfds[1].revents & (POLLIN | POLLHUP)) != 0 {
+            if !closed && input && rwin > 0 && (pfds.at(1).revents & (POLLIN | POLLHUP)) != 0 {
                 u32 w = min(rwin, rmax);
                 isize lim = min(IO_BUF, min(w, 0x7fffffff as u32) as isize);
                 i64 nr = read(stdin, &ibuf[0], lim as i64);
@@ -1445,5 +1453,389 @@ pub struct SshChannel {
             }
         }
         closed
+    }
+}
+
+// a place where connections are taken for the other side of the SSH connection (-L)
+struct SshListener {
+    i64 fd;
+    Str host;  // the server connects to, in the option
+    u16 port;
+    isize poll_at;
+}
+
+// a connection taken there and its direct-tcpip channel, whose number here is its index + 1
+struct SshForward {
+    bool used, open, eof_in, eof_out, shut, sent_close, got_close;
+    i64 fd;  // -1: gone, only the channel is left
+    u32 rchan, rwin, rmax, consumed;
+    SshBuf out;  // for fd; the window opens again for what was written only, which bounds it
+    isize out_pos, poll_at;
+
+    fn isize waiting() return out.n - out_pos;
+
+    fn drop_fd() {
+        if (fd >= 0)
+            close(fd);
+        fd = -1;
+        out.clear();
+        out_pos = 0;
+    }
+
+    fn bool writes() return fd >= 0 && waiting() > 0;
+
+    fn bool reads() return fd >= 0 && open && !eof_out && !sent_close && !got_close && rwin > 0;
+}
+
+// the parts of "[BIND:]PORT:HOST:HOSTPORT"; colons in brackets do not separate
+fn bool split_forward(Str s, *Vec<Str> parts) {
+    isize at = 0;
+    while true {
+        if at < s.n && s.p[at] == '[' {
+            isize end = s.find_byte(']', at);
+            if (end < 0 || (end + 1 < s.n && s.p[end + 1] != ':'))
+                return false;
+            parts.push(s.slice(at + 1, end));
+            at = end + 1;
+        } else {
+            isize end = s.find_byte(':', at);
+            if (end < 0)
+                end = s.n;
+            parts.push(s.slice(at, end));
+            at = end;
+        }
+        if (at >= s.n)
+            return true;
+        at += 1;
+    }
+}
+
+fn bool forward_port(Str s, *u16 out) {
+    u64 v, bool ok = s.to_uint(0xffff);
+    *out = v as u16;
+    ok && v != 0
+}
+
+pub struct SshForwards {
+    Vec<SshListener> listeners;
+    Vec<*SshForward> channels;  // the unused ones are taken again
+    bool full;                  // no descriptor was left: takes no connection until one ends
+
+    // whether spec has the form "[BIND:]PORT:HOST:HOSTPORT"
+    static fn bool valid(*u8 spec) {
+        u16 port, to_port;
+        Str bind, host;
+        parse(spec, &bind, &port, &host, &to_port)
+    }
+
+    private static fn bool parse(*u8 spec, *Str bind, *u16 port, *Str host, *u16 to_port) {
+        Vec<Str> parts;
+        Str s(spec);
+        if (!split_forward(s, &parts) || parts.len() < 3 || parts.len() > 4)
+            return false;
+        isize i = parts.len() - 3;
+        Str local("localhost");
+        *bind = if (i == 1) *parts.at(0) else local;
+        *host = *parts.at(i + 1);
+        host.n > 0 && forward_port(*parts.at(i), port) && forward_port(*parts.at(i + 2), to_port)
+    }
+
+    // listens as spec says: at this host only without BIND, everywhere if it is empty or "*"
+    fn bool listen(*u8 prog, *u8 spec) {
+        u16 port = 0, to_port = 0;
+        Str bind, host;
+        if (!parse(spec, &bind, &port, &host, &to_port))
+            return false;
+        u32 ip = 0x7f000001;
+        if bind.n == 0 || bind.eq_c("*") {
+            ip = 0;
+        } else if !bind.eq_c("localhost") && !resolve_ipv4(bind, &ip) {
+            fprintf(stderr, "%s: no IPv4 address to listen at: %.*s\n", prog, bind.n as i64,
+                bind.p);
+            return false;
+        }
+        i64 fd = tcp_listen(ip, port);
+        if fd < 0 {
+            fprintf(stderr, "%s: cannot listen on port %d: %s\n", prog, port as i64, strerror(-fd));
+            return false;
+        }
+        set_nonblock(fd, true);
+        SshListener l;
+        l.fd = fd;
+        l.host = host;
+        l.port = to_port;
+        listeners.push(l);
+        true
+    }
+
+    fn bool listening() return listeners.len() > 0;
+
+    fn stop_listening() {
+        for (isize i = 0; i < listeners.len(); i += 1)
+            close(listeners.at(i).fd);
+        listeners.clear();
+    }
+
+    fn isize active() {
+        isize n = 0;
+        for (isize i = 0; i < channels.len(); i += 1)
+            n += (*channels.at(i)).used as isize;
+        n
+    }
+
+    fn poll_add(*Vec<PollFd> pfds) {
+        for (isize i = 0; i < listeners.len(); i += 1) {
+            *SshListener l = listeners.at(i);
+            l.poll_at = -1;
+            if !full {
+                l.poll_at = pfds.len();
+                pfds.push({ l.fd as i32, POLLIN, 0 });
+            }
+        }
+        for (isize i = 0; i < channels.len(); i += 1) {
+            *SshForward c = *channels.at(i);
+            c.poll_at = -1;
+            i16 events = 0;
+            if (c.used && c.writes())
+                events |= POLLOUT;
+            if (c.used && c.reads())
+                events |= POLLIN;
+            if events != 0 {
+                c.poll_at = pfds.len();
+                pfds.push({ c.fd as i32, events, 0 });
+            }
+        }
+    }
+
+    // after poll(): moves what the local sockets have or take; false when the connection ended
+    fn bool serve(*SshConn conn, *Vec<PollFd> pfds) {
+        // Those taken below were not polled.
+        for (isize i = 0; i < channels.len(); i += 1) {
+            *SshForward c = *channels.at(i);
+            if (!c.used || c.poll_at < 0)
+                continue;
+            i16 got = pfds.at(c.poll_at).revents;
+            if (got == 0)
+                continue;
+            if (c.writes() && !flush_out(conn, c))
+                return false;
+            if ((got & (POLLIN | POLLHUP | POLLERR)) != 0 && c.reads() && !send_in(conn, c))
+                return false;
+            if (!settle(conn, c))
+                return false;
+        }
+        for (isize i = 0; i < listeners.len(); i += 1) {
+            *SshListener l = listeners.at(i);
+            if (l.poll_at >= 0 && pfds.at(l.poll_at).revents != 0 && !take(conn, l))
+                return false;
+        }
+        true
+    }
+
+    private fn bool take(*SshConn conn, *SshListener l) {
+        u32 ip = 0;
+        u16 port = 0;
+        i64 fd = tcp_accept_from(l.fd, &ip, &port);
+        if fd < 0 {
+            if fd == -EMFILE || fd == -ENFILE {
+                fprintf(stderr, "%s: cannot take a connection: %s\n", conn.prog_name(),
+                    strerror(-fd));
+                full = active() > 0;
+            }
+            return true;
+        }
+        tcp_nodelay(fd);
+        isize i = 0;
+        while (i < channels.len() && (*channels.at(i)).used)
+            i += 1;
+        if i == channels.len() {
+            *SshForward fresh = alloc(sizeof(SshForward)) as *SshForward;
+            if fresh == null {
+                close(fd);
+                return true;
+            }
+            mem_set(fresh as *u8, 0, sizeof(SshForward));
+            channels.push(fresh);
+        }
+        *SshForward c = *channels.at(i);
+        c.used = true;
+        c.open = c.eof_in = c.eof_out = c.shut = c.sent_close = c.got_close = false;
+        c.fd = fd;
+        c.rchan = c.rwin = c.rmax = c.consumed = 0;
+        c.out.clear();
+        c.out_pos = 0;
+        c.poll_at = -1;
+
+        [16]u8 from;
+        snprintf(&from[0], sizeof(from), "%d.%d.%d.%d", (ip >> 24) as i64, (ip >> 16 & 255) as i64,
+            (ip >> 8 & 255) as i64, (ip & 255) as i64);
+        *SshBuf p = &conn.tx_pkt;
+        p.clear();
+        p.put_u8(SSH_MSG_CHANNEL_OPEN);
+        p.put_cstr("direct-tcpip");
+        p.put_u32((i + 1) as u32);
+        p.put_u32(SSH_INIT_WINDOW);
+        p.put_u32(SSH_MAX_CHAN_PKT);
+        p.put_s(l.host);
+        p.put_u32(l.port as u32);
+        p.put_cstr(&from[0]);
+        p.put_u32(port as u32);
+        conn.send_packet(p.p, p.n)
+    }
+
+    private fn bool send_msg(*SshConn conn, *SshForward c, u8 msg) {
+        conn.tx_pkt.clear();
+        conn.tx_pkt.put_u8(msg);
+        conn.tx_pkt.put_u32(c.rchan);
+        conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n)
+    }
+
+    private fn bool send_in(*SshConn conn, *SshForward c) {
+        [IO_BUF]u8 buf;
+        i64 n = read(c.fd, &buf[0], min(IO_BUF as u32, min(c.rwin, c.rmax)) as i64);
+        if (n == -EINTR || n == -EAGAIN)
+            return true;
+        if n < 0 {
+            c.drop_fd();
+            return true;
+        }
+        if n == 0 {
+            c.eof_out = true;
+            return send_msg(conn, c, SSH_MSG_CHANNEL_EOF);
+        }
+        c.rwin -= n as u32;
+        conn.tx_pkt.clear();
+        conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_DATA);
+        conn.tx_pkt.put_u32(c.rchan);
+        conn.tx_pkt.put_str(&buf[0], n as isize);
+        conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n)
+    }
+
+    private fn bool flush_out(*SshConn conn, *SshForward c) {
+        i64 n = sock_send(c.fd, &c.out.p[c.out_pos], c.waiting(), MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (n == -EINTR || n == -EAGAIN)
+            return true;
+        if n < 0 {
+            c.drop_fd();
+            return true;
+        }
+        c.out_pos += n as isize;
+        if c.out_pos >= c.waiting() {
+            isize left = c.waiting();
+            mem_move(c.out.p, &c.out.p[c.out_pos], left);
+            c.out.n = left;
+            c.out_pos = 0;
+        }
+        c.consumed += n as u32;
+        if (c.consumed < WIN_ADJUST_THRESH || c.eof_in || c.sent_close)
+            return true;
+        conn.tx_pkt.clear();
+        conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_WINDOW_ADJUST);
+        conn.tx_pkt.put_u32(c.rchan);
+        conn.tx_pkt.put_u32(c.consumed);
+        c.consumed = 0;
+        conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n)
+    }
+
+    // passes the ends on: a direction that is done, then the channel, then its number is free
+    private fn bool settle(*SshConn conn, *SshForward c) {
+        if c.eof_in && !c.shut && c.waiting() == 0 && c.fd >= 0 {
+            c.shut = true;
+            sock_shutdown(c.fd, SHUT_WR);
+        }
+        bool done = c.fd < 0 || c.got_close || (c.shut && c.eof_out);
+        if c.open && done && !c.sent_close {
+            c.sent_close = true;
+            if (!send_msg(conn, c, SSH_MSG_CHANNEL_CLOSE))
+                return false;
+        }
+        if c.got_close && c.waiting() == 0 {
+            c.drop_fd();
+            c.used = false;
+            full = false;
+        }
+        true
+    }
+
+    // takes the packet in conn.rx_pkt if it is for a forwarded connection
+    fn bool packet(*SshConn conn) {
+        u8 msg = conn.rx_pkt.p[0];
+        if (msg < SSH_MSG_CHANNEL_OPEN_CONFIRMATION || msg > SSH_MSG_CHANNEL_FAILURE)
+            return false;
+        SshReader r(&conn.rx_pkt.p[1], conn.rx_pkt.n - 1);
+        u32 id = 0;
+        if (!r.get_u32(&id) || id == 0)
+            return false;
+        if (id as i64 > channels.len() as i64 || !(*channels.at((id - 1) as isize)).used)
+            return true;
+        *SshForward c = *channels.at((id - 1) as isize);
+        switch msg {
+        case SSH_MSG_CHANNEL_OPEN_CONFIRMATION:
+            if !c.open && r.get_u32(&c.rchan) && r.get_u32(&c.rwin) && r.get_u32(&c.rmax) {
+                c.open = true;
+                c.rmax = if (c.rmax == 0) SSH_MAX_CHAN_PKT else min(c.rmax, SSH_MAX_CHAN_PKT);
+            }
+        case SSH_MSG_CHANNEL_OPEN_FAILURE:
+            u32 code = 0;
+            Str why("");
+            r.get_u32(&code);
+            r.get_s(&why);
+            fprintf(stderr, "%s: forwarding refused (%u): %.*s\n", conn.prog_name(), code as u64,
+                why.n as i64, why.p);
+            c.drop_fd();
+            c.used = false;
+            full = false;
+            return true;
+        case SSH_MSG_CHANNEL_DATA:
+            *u8 data = null;
+            isize n = 0;
+            if (!r.get_str(&data, &n) || c.fd < 0)
+                return true;
+            if c.waiting() + n > SSH_INIT_WINDOW as isize {
+                fprintf(stderr, "%s: more data than the window allows\n", conn.prog_name());
+                c.drop_fd();
+            } else {
+                c.out.put_bytes(data, n);
+                flush_out(conn, c);
+            }
+        case SSH_MSG_CHANNEL_WINDOW_ADJUST:
+            u32 add = 0;
+            if (r.get_u32(&add))
+                c.rwin += add;
+        case SSH_MSG_CHANNEL_EOF:
+            c.eof_in = true;
+        case SSH_MSG_CHANNEL_CLOSE:
+            c.eof_in = c.got_close = true;
+        case SSH_MSG_CHANNEL_REQUEST:
+            bool reply = false;
+            if (r.skip_str() && r.get_bool(&reply) && reply)
+                send_msg(conn, c, SSH_MSG_CHANNEL_FAILURE);
+        default:
+        }
+        settle(conn, c);
+        true
+    }
+
+    // serves without a session: for good if stay, else until the last connection ends
+    fn bool run(*SshConn conn, bool stay) {
+        Vec<PollFd> pfds;
+        while stay || active() > 0 {
+            pfds.clear();
+            pfds.push({ conn.fd as i32, POLLIN, 0 });
+            poll_add(&pfds);
+            i64 pr = poll(pfds.data(), pfds.len(), -1);
+            if (pr == -EINTR)
+                continue;
+            if (pr < 0 || !serve(conn, &pfds))
+                return false;
+            if pfds.at(0).revents != 0 {
+                i64 got = conn.recv_step();
+                if (got < 0)
+                    return false;
+                if (got > 0)
+                    packet(conn);
+            }
+        }
+        true
     }
 }

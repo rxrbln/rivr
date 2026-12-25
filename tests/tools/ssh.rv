@@ -10,24 +10,15 @@ import std.args;
 import std.proc;
 import std.string;
 import std.termios;
+import std.vector;
 
 struct Opts {
     i64 port;
     *u8 user;
-    bool force_pty, no_pty, quiet, verbose;
+    bool force_pty, no_pty, no_command, quiet, verbose;
 }
 
 Opts o = { .port = 22 };
-
-const []Opt OPTS = [
-    { 'p', "port", "PORT", Kind.Int, { .int = &o.port }, "port to connect to (default 22)" },
-    { 'l', "login", "USER", Kind.Str, { .str = &o.user }, "login username" },
-    { 'q', "quiet", null, Kind.Flag, { .flag = &o.quiet },
-    "quiet mode (suppress banner and warning messages)" },
-    { 't', null, null, Kind.Flag, { .flag = &o.force_pty }, "force pseudo-terminal allocation" },
-    { 'T', null, null, Kind.Flag, { .flag = &o.no_pty }, "disable pseudo-terminal allocation" },
-    { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "verbose handshake trace" },
-];
 
 // find the first positional operand ([user@]host) so remote command flags are preserved
 fn isize find_opt_end(isize argc, **u8 argv) {
@@ -46,7 +37,7 @@ fn isize find_opt_end(isize argc, **u8 argv) {
             continue;
         }
         for (isize k = 1; s[k] != 0; k += 1) {
-            if s[k] == 'p' || s[k] == 'l' {
+            if s[k] == 'p' || s[k] == 'l' || s[k] == 'L' {
                 if (s[k + 1] == 0 && i + 1 < argc)
                     i += 1;
                 break;
@@ -83,15 +74,34 @@ fn isize run_session(*SshConn conn, Str cmd, bool want_pty, *u8 term_name) {
 fn isize main(isize argc, **u8 argv) {
     **u8 envp = &argv[argc + 1];
     isize opt_end = find_opt_end(argc, argv);
+    Vec<*u8> forwards;
+    []Opt opts = [
+        { 'p', "port", "PORT", Kind.Int, { .int = &o.port }, "port to connect to (default 22)" },
+        { 'l', "login", "USER", Kind.Str, { .str = &o.user }, "login username" },
+        { 'L', null, "[BIND:]PORT:HOST:HOSTPORT", Kind.List, { .list = &forwards },
+        "pass connections to the local PORT on to HOST:HOSTPORT from the server" },
+        { 'N', null, null, Kind.Flag, { .flag = &o.no_command },
+        "run no command, only forward ports" },
+        { 'q', "quiet", null, Kind.Flag, { .flag = &o.quiet },
+        "quiet mode (suppress banner and warning messages)" },
+        { 't', null, null, Kind.Flag, { .flag = &o.force_pty },
+        "force pseudo-terminal allocation" },
+        { 'T', null, null, Kind.Flag, { .flag = &o.no_pty }, "disable pseudo-terminal allocation" },
+        { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "verbose handshake trace" },
+    ];
 
-    Args a("ssh", "[-p PORT] [-l USER] [-q] [-t] [-T] [-v] [user@]host [command...]",
-        "OpenSSH-compatible SSH-2 client.", &OPTS[0], countof(OPTS));
+    Args a("ssh",
+        "[-p PORT] [-l USER] [-L FORWARD] [-N] [-q] [-t] [-T] [-v] [user@]host [command...]",
+        "OpenSSH-compatible SSH-2 client.", &opts[0], countof(opts));
     a.parse(opt_end, argv);
 
     if (o.port < 1 || o.port > 65535)
         usage_error("invalid port '%d'", o.port);
     if (opt_end >= argc)
         usage_error("missing destination");
+    for (isize i = 0; i < forwards.len(); i += 1)
+        if (!SshForwards.valid(*forwards.at(i)))
+            usage_error("invalid forwarding '%s'", *forwards.at(i));
 
     Str dest(argv[opt_end]);
     Str host = dest;
@@ -126,7 +136,19 @@ fn isize main(isize argc, **u8 argv) {
     if (!conn.connect(host, o.port as u16, user, getenv(envp, "SSHPASS")))
         return 255;
 
+    for (isize i = 0; i < forwards.len(); i += 1)
+        conn.forwards.listen(conn.prog_name(), *forwards.at(i));
+    if o.no_command {
+        if (forwards.len() > 0 && !conn.forwards.listening())
+            return 255;
+        conn.forwards.run(&conn, true);
+        return 255;  // the connection ended
+    }
+
     bool want_pty = if (o.force_pty) true else if (o.no_pty) false else (cmd.len() == 0 &&
         isatty(stdin));
-    run_session(&conn, cmd.view(), want_pty, getenv(envp, "TERM"))
+    isize status = run_session(&conn, cmd.view(), want_pty, getenv(envp, "TERM"));
+    conn.forwards.stop_listening();
+    conn.forwards.run(&conn, false);
+    status
 }

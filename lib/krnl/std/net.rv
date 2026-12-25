@@ -265,7 +265,9 @@ pub fn i64 tcp_listen(u32 ip, u16 port) {
         return ctl;
     }
     [64]u8 cmd;
-    p = append_cstr(&cmd[0], 0, 64, "announce *!");
+    p = append_cstr(&cmd[0], 0, 64, "announce ");
+    p = if (ip == 0) append_cstr(&cmd[0], p, 64, "*") else append_ipv4(&cmd[0], p, 64, ip);
+    p = append_cstr(&cmd[0], p, 64, "!");
     p = append_u32(&cmd[0], p, 64, port as u32);
     if krnl_write(ctl, &cmd[0], p as i64) < 0 {
         krnl_close(ctl);
@@ -307,6 +309,30 @@ pub fn i64 tcp_accept(i64 lfd) {
     krnl_tcp_open(&data_path[0], parse_conn(&cid[0]))
 }
 
+// also tells who connected
+pub fn i64 tcp_accept_from(i64 lfd, *u32 ip, *u16 port) {
+    *ip = 0;
+    *port = 0;
+    i64 fd = tcp_accept(lfd);
+    if (fd < 0)
+        return fd;
+    [64]u8 path;
+    isize p = append_cstr(&path[0], 0, 64, "/dev/net/tcp/");
+    p = append_u32(&path[0], p, 64, krnl_tcp_conn(fd) as u32);
+    append_cstr(&path[0], p, 64, "/remote");
+    [64]u8 text;
+    i64 n = krnl_readfile(&path[0], &text[0], 64);
+    Str s(&text[0], max(n, 0) as isize);
+    isize at = s.find_byte('!', 0);
+    if at > 0 && parse_ipv4(s.slice(0, at), ip) {
+        Str end = s.from(at + 1);
+        u64 v, bool ok = end.trim().to_uint(0xffff);
+        if (ok)
+            *port = v as u16;
+    }
+    fd
+}
+
 pub fn i64 sock_shutdown(i64 fd, i64 how) {
     i64 conn = krnl_tcp_conn(fd);
     if (conn < 0 || how == SHUT_RD)
@@ -323,7 +349,8 @@ pub fn i64 sock_shutdown(i64 fd, i64 how) {
     if (r < 0) r else 0
 }
 
-pub fn i64 sock_send(i64 fd, *u8 buf, isize len, i64 flags) return krnl_write(fd, buf, len as i64);
+pub fn i64 sock_send(i64 fd, *u8 buf, isize len, i64 flags) return if ((flags & MSG_DONTWAIT) !=
+    0) krnl_write_now(fd, buf, len as i64) else krnl_write(fd, buf, len as i64);
 // /net/udp/datagram uses a six-byte address for bind and getsockname.
 // Data records append a big-endian byte count and one IPv4 payload.
 const isize UDP_MAX = 1472;

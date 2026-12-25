@@ -598,6 +598,61 @@ static void handle_client(int fd, int mode) {
         b_u32(&d1, c_chan);
         b_str(&d1, acc.b, acc.n);
         send_pkt(&c, d1.b, d1.n);
+    } else if (cmdlen == 7 && memcmp(cmd, "forward", 7) == 0) {
+        // One connection is refused and one echoed, until both are done.
+        uint32_t echo = 0;
+        int refused = 0, closed = 0;
+        while ((!refused || !closed) && recv_pkt(&c, &pkt)) {
+            Rd fr = {pkt.b + 1, pkt.n - 1, 0};
+            Buf a = {0};
+            if (pkt.b[0] == 90) {
+                const unsigned char *type, *host, *from;
+                size_t tl, hl, fl;
+                uint32_t id, win, max, port, fport;
+                if (!r_str(&fr, &type, &tl) || !r_u32(&fr, &id) || !r_u32(&fr, &win) || !r_u32(&fr, &max) ||
+                    !r_str(&fr, &host, &hl) || !r_u32(&fr, &port) || !r_str(&fr, &from, &fl) || !r_u32(&fr, &fport)) goto done;
+                printf("%.*s %.*s %u from %.*s%s\n", (int)tl, type, (int)hl, host, port, (int)fl, from, fport ? "" : " port 0");
+                fflush(stdout);
+                if (port != 7) {
+                    refused = 1;
+                    b_u8(&a, 92);
+                    b_u32(&a, id);
+                    b_u32(&a, 2);
+                    b_cstr(&a, "refused");
+                    b_cstr(&a, "");
+                } else {
+                    echo = id;
+                    b_u8(&a, 91);
+                    b_u32(&a, id);
+                    b_u32(&a, 40);
+                    b_u32(&a, 5); // a small window, which each answer opens again
+                    b_u32(&a, 32768);
+                }
+                send_pkt(&c, a.b, a.n);
+                continue;
+            }
+            uint32_t ch;
+            if (!r_u32(&fr, &ch) || ch != 40) continue;
+            if (pkt.b[0] == 94) {
+                const unsigned char *dp;
+                size_t dl;
+                if (!r_str(&fr, &dp, &dl) || dl > 5) goto done;
+                b_u8(&a, 94);
+                b_u32(&a, echo);
+                b_str(&a, dp, dl);
+                send_pkt(&c, a.b, a.n);
+                Buf w = {0};
+                b_u8(&w, 93);
+                b_u32(&w, echo);
+                b_u32(&w, (uint32_t)dl);
+                send_pkt(&c, w.b, w.n);
+            } else if (pkt.b[0] == 96 || pkt.b[0] == 97) {
+                closed = pkt.b[0] == 97;
+                b_u8(&a, closed ? 97 : 96);
+                b_u32(&a, echo);
+                send_pkt(&c, a.b, a.n);
+            }
+        }
     } else {
         Buf d1 = {0};
         b_u8(&d1, 94);
@@ -656,16 +711,19 @@ static int bind_loopback(int *port_out) {
 
 int main(int argc, char **argv) {
     if (argc < 2) return 1;
-    int ctr_port = 0, gcm_port = 0, dead_port = 0;
+    int ctr_port = 0, gcm_port = 0, dead_port = 0, echo_port = 0, refuse_port = 0;
     int ctr_fd = bind_loopback(&ctr_port);
     int gcm_fd = bind_loopback(&gcm_port);
     int dead_fd = bind_loopback(&dead_port);
-    if (ctr_fd < 0 || gcm_fd < 0 || dead_fd < 0) return 1;
+    int echo_fd = bind_loopback(&echo_port), refuse_fd = bind_loopback(&refuse_port);
+    if (ctr_fd < 0 || gcm_fd < 0 || dead_fd < 0 || echo_fd < 0 || refuse_fd < 0) return 1;
     close(dead_fd);
+    close(echo_fd);
+    close(refuse_fd);
 
     FILE *pf = fopen(argv[1], "w");
     if (!pf) return 1;
-    fprintf(pf, "%d %d %d\n", ctr_port, gcm_port, dead_port);
+    fprintf(pf, "%d %d %d %d %d\n", ctr_port, gcm_port, dead_port, echo_port, refuse_port);
     fclose(pf);
 
     struct pollfd pfds[2] = {
@@ -686,8 +744,37 @@ int main(int argc, char **argv) {
 }
 EOF
 
-cc -O2 "$d/sshsrv.c" -lcrypto -o "$d/sshsrv" || exit 1
-"$d/sshsrv" "$d/ports" &
+cat <<'EOF' > "$d/client.c"
+// connects to the port, sends the text and prints what comes back until the other side ends
+#include <arpa/inet.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(atoi(argv[1])), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    int fd = -1;
+    for (int i = 0; i < 200; i++) {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0) break;
+        close(fd);
+        fd = -1;
+        usleep(50000);
+    }
+    if (fd < 0 || argc < 3) return 1;
+    if (write(fd, argv[2], strlen(argv[2])) < 0) return 1;
+    shutdown(fd, SHUT_WR);
+    char b[256];
+    printf("got \"");
+    for (ssize_t n; (n = read(fd, b, sizeof(b))) > 0;) printf("%.*s", (int)n, b);
+    printf("\"\n");
+    return 0;
+}
+EOF
+cc -O2 "$d/sshsrv.c" -lcrypto -o "$d/sshsrv" && cc -O2 "$d/client.c" -o "$d/client" || exit 1
+"$d/sshsrv" "$d/ports" > "$d/srvout" &
 PID=$!
 trap 'kill $PID 2>/dev/null; wait $PID 2>/dev/null; rm -rf "$d"' EXIT
 
@@ -697,7 +784,7 @@ while [ ! -s "$d/ports" ]; do
     sleep 0.05
     i=$((i + 1))
 done
-read CTR_PORT GCM_PORT DEAD_PORT < "$d/ports"
+read CTR_PORT GCM_PORT DEAD_PORT ECHO_PORT REFUSE_PORT < "$d/ports"
 [ -n "$CTR_PORT" ] && [ -n "$GCM_PORT" ] && [ -n "$DEAD_PORT" ] || exit 1
 
 run() {
@@ -727,6 +814,18 @@ SSHPASS=s3cr3t run "banner without -q" -p "$CTR_PORT" banneruser@127.0.0.1 hello
 SSHPASS=s3cr3t run "banner suppressed with -q" -q -p "$CTR_PORT" banneruser@127.0.0.1 hello
 SSHPASS=wrong run "auth failure" -p "$CTR_PORT" alice@127.0.0.1 hello
 
+printf '== local forwarding\n'
+SSHPASS=s3cr3t timeout 60 $PROG -L "$ECHO_PORT:echo.example:7" -L "[127.0.0.1]:$REFUSE_PORT:[::1]:9" -p "$CTR_PORT" \
+    alice@127.0.0.1 forward < /dev/null > "$d/out" 2> "$d/err" &
+FWD=$!
+"$d/client" "$REFUSE_PORT" x
+"$d/client" "$ECHO_PORT" "text longer than the window"
+wait $FWD
+echo "-- exit $?"
+cat "$d/srvout"
+sed "s/^/E: /" "$d/err"
+
+for spec in 80 80:host 0:host:80 80:host:65536 80::80 "[::1:80:host:80" 1:2:3:4:5; do run "invalid forwarding" -L $spec alice@127.0.0.1; done
 run "help" --help
 run "missing host"
 run "invalid port" -p 0 alice@127.0.0.1
