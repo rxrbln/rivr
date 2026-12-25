@@ -1739,8 +1739,10 @@ struct Expander : Rewriter {
       }
       place();
     }
-    sweep();
-    irCleanup(f);
+    if (dead.n) {
+      sweep();
+      irCleanup(f);
+    }
   }
   // A byte swap that stayed for its swapped load or stores (FT_BSWAP_MEM) and
   // that the passes since took apart from them: expanded after all

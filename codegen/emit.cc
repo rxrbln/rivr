@@ -1582,6 +1582,8 @@ u32 Target::regByName(std::string_view n) const {
 }
 
 void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf) {
+  if (!f.level)
+    return;
   Vec<u32> uses, defs;
   SchedInfo si;
   auto flagsRW = [&](const MInst& u) {

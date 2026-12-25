@@ -1364,8 +1364,10 @@ static void expandFunc(IRModule& M, IRFunc* f, u32 optLevel) {
   if (optLevel)
     shrinkConstants(M, f);
   expandLoneSwaps(M, f);
-  formCarries(M, f);
-  formWideCompares(M, f);
+  if (optLevel) {
+    formCarries(M, f);
+    formWideCompares(M, f);
+  }
   if (f->hasEh)
     demoteOverPads(M, f);
 }
@@ -1497,7 +1499,7 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
           markGlobalLive(M, (u32)i->imm, liveGlob, live, heapPush);
         }
       }
-    if (!f->exported && f->nparams && f->blocks.n) {
+    if (opt.optLevel && !f->exported && f->nparams && f->blocks.n) {
       if (f->noCapture.n < f->nparams)
         f->noCapture.resize(f->nparams);
       bool need = false;
@@ -2351,7 +2353,8 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     promoteArgs(M, firstNew);
     verifyIR(M, opt, "inline", opt.dumpIr ? nullptr : &live);
   }
-  escapeAnalysis(M, !lib && !opt.dynamic);
+  if (opt.optLevel)
+    escapeAnalysis(M, !lib && !opt.dynamic);
   // without floating point, functions with float operations that nothing
   // reaches are left out (the runtime's printing), the others are errors
   reach(M, lib, true, live);
