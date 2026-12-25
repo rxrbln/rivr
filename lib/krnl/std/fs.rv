@@ -29,25 +29,7 @@ fn bool has_prefix(*u8 s, *u8 pfx, isize n) {
 }
 
 fn i64 file_error(i64 r) {
-    if (r >= 0)
-        return 0;
-    if (r == KRNL_ERR_PERM)
-        return -1;
-    if (r == KRNL_ERR_NOENT)
-        return -2;
-    if (r == KRNL_ERR_EXISTS)
-        return -17;
-    if (r == KRNL_ERR_NOTIMPL)
-        return -38;
-    if (r == KRNL_ERR_BUSY)
-        return -16;
-    if (r == KRNL_ERR_XDEV)
-        return -18;
-    if (r == KRNL_ERR_NOTDIR)
-        return -20;
-    if (r == KRNL_ERR_NOTEMPTY)
-        return -ENOTEMPTY;
-    if (r == KRNL_ERR_INVAL) -22 else -5
+    if (r >= 0) 0 else krnl_errno(r)
 }
 
 pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {

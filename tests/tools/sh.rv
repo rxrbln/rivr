@@ -3740,6 +3740,17 @@ fn bool write_escaped(*String out, *u8 s, bool stop_on_c) {
     false
 }
 
+// Writes the output of a builtin; a refused write (as of /proc/svc) is its status 1 with the reason
+fn i64 builtin_output(*u8 name, *String out) {
+    if (out.len() == 0)
+        return 0;
+    i64 w = write(stdout, out.c(), out.len() as i64);
+    if (w >= 0)
+        return 0;
+    fprintf(stderr, "sh: %s: write error: %s\n", name, strerror(w));
+    1
+}
+
 fn i64 bi_echo(isize argc, **u8 argv) {
     bool no_nl = false, interp = false;
     isize i = 1;
@@ -3780,9 +3791,7 @@ fn i64 bi_echo(isize argc, **u8 argv) {
     }
     if (!no_nl && !stopped)
         out.push('\n');
-    if (out.len() > 0)
-        write(stdout, out.c(), out.len() as i64);
-    0
+    builtin_output("echo", &out)
 }
 
 fn i64 bi_printf(isize argc, **u8 argv) {
@@ -3822,10 +3831,8 @@ fn i64 bi_printf(isize argc, **u8 argv) {
                     out.push(v);
                     continue;
                 }
-                if write_escaped(&out, &tmp[0], true) {
-                    write(stdout, out.c(), out.len() as i64);
-                    return 0;
-                }
+                if (write_escaped(&out, &tmp[0], true))
+                    return builtin_output("printf", &out);
                 i += 2;
                 continue;
             }
@@ -3934,9 +3941,7 @@ fn i64 bi_printf(isize argc, **u8 argv) {
         if (argi >= argc || argi == start_argi)
             break;
     }
-    if (out.len() > 0)
-        write(stdout, out.c(), out.len() as i64);
-    0
+    builtin_output("printf", &out)
 }
 
 // --- test / [ evaluator ---

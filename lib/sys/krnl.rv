@@ -110,6 +110,36 @@ pub const i64 KRNL_ERR_XDEV = -17;
 pub const i64 KRNL_ERR_NOTEMPTY = -19;
 pub const i64 KRNL_ERR_NOTDIR = -20;
 
+// The errno (negative, as the system calls return it) of an abi::ErrCode; results >= 0 pass.
+// Apply once, to the kernel's result: errno values collide with the codes.
+pub fn i64 krnl_errno(i64 r) {
+    if (r >= 0)
+        return r;
+    switch r {
+    case -1: return -22; // EINVAL
+    case -2: return -2;
+    case -3: return -9; // EBADF
+    case -4: return -1; // EPERM
+    case -5: return -12; // ENOMEM
+    case -6: return -ENOSYS;
+    case -7: return -EAGAIN;
+    case -8: return -104; // ECONNRESET
+    case -9: return -17; // EEXIST
+    case -11: return -7; // E2BIG
+    case -12: return -4; // EINTR
+    case -13: return -EAGAIN;
+    case -14: return -25; // ENOTTY
+    case -15: return -6; // ENXIO
+    case -16: return -16; // EBUSY
+    case -17: return -18; // EXDEV
+    case -19: return -ENOTEMPTY;
+    case -20: return -20; // ENOTDIR
+    case -21: return -ENOMEDIUM;
+    case -110: return -110; // ETIMEDOUT
+    default: return -5; // EIO
+    }
+}
+
 // 64-byte abi::Sqe
 pub struct KrnlSqe {
     u8 opcode, flags;
@@ -306,15 +336,9 @@ pub fn i64 krnl_console_fd() {
     fd
 }
 
-// EACCES, EIO and EEXIST for the results of KRNL_OP_OPEN
+// EACCES for a refused KRNL_OP_OPEN
 pub fn i64 krnl_open_error(i64 r) {
-    if (r == KRNL_ERR_PERM)
-        return -13;
-    if (r == KRNL_ERR_IO)
-        return -5;
-    if (r == KRNL_ERR_NOMEDIUM)
-        return -ENOMEDIUM;
-    if (r == KRNL_ERR_EXISTS) -17 else r
+    if (r == KRNL_ERR_PERM) -13 else krnl_errno(r) // EACCES
 }
 
 pub fn i64 krnl_open(*u8 path, i64 flags, i64 mode = 0o644) {
@@ -602,16 +626,11 @@ fn krnl_ask_tty(i64 fd) {
         g_krnl_tty[fd] = true;
 }
 
-// EIO and ENOMEDIUM for a failed transfer
-fn i64 krnl_io_error(i64 r) {
-    if (r == KRNL_ERR_IO)
-        return -5;
-    if (r == KRNL_ERR_NOMEDIUM) -ENOMEDIUM else r
-}
+fn i64 krnl_io_error(i64 r) return krnl_errno(r);
 
-// ENOSPC as well: a full volume or the end of a tape
+// ENOSPC for a full volume or the end of a tape
 fn i64 krnl_write_error(i64 r) {
-    if (r == KRNL_ERR_NOMEM) -28 else krnl_io_error(r)
+    if (r == KRNL_ERR_NOMEM) -28 else krnl_errno(r) // ENOSPC
 }
 
 pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
@@ -632,7 +651,7 @@ fn i64 krnl_read_at(i64 fd, *u8 buf, i64 n, u64 at) {
     if (n <= 0)
         return 0;
     if (fd < 0 || fd >= KRNL_FDS)
-        return -9;
+        return KRNL_ERR_BADFD;
     if (fd == g_krnl_cons_fd && cons_len > 0)
         return cons_take(buf, n);
     u64 foff = at;
@@ -650,7 +669,7 @@ fn i64 krnl_read_at(i64 fd, *u8 buf, i64 n, u64 at) {
     // A regular-file read can span multiple SHM transfers (e.g. dd bs=8192).
     // Return after one transfer for streams, which may have no more data yet.
     if (!krnl_ensure_shm())
-        return -5;
+        return KRNL_ERR_IO;
     i64 done = 0;
     i64 max_chunk = if (g_krnl_fd_chunk[fd] > 0) g_krnl_fd_chunk[fd] else KRNL_SHM_SMALL;
     while done < n {
@@ -673,7 +692,7 @@ fn i64 krnl_read_at(i64 fd, *u8 buf, i64 n, u64 at) {
         if (r <= 0)
             return if (done > 0) done else r;
         if (r > chunk)
-            return -5;
+            return KRNL_ERR_IO;
         krnl_copy(&buf[done], g_krnl_shm_buf, r);
         done += r;
         foff += r as u64;
@@ -746,12 +765,12 @@ fn i64 krnl_write_at(i64 fd, *u8 buf, i64 n, u64 at, bool is_file) {
             if (r < 0)
                 return if (off > 0) off else r;
             if (r == 0)
-                return if (off > 0) off else -5;
+                return if (off > 0) off else KRNL_ERR_NOMEM; // no room: ENOSPC
             off += r;
         }
         return off;
     }
-    -5
+    KRNL_ERR_IO
 }
 
 // A forked child has no SHM mappings of its own: the next I/O remaps the window.
