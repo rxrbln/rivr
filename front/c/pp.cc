@@ -2,7 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "c.h"
-#include "codegen/target.h"
+#include "codegen/m68k/m68k.h"
 #include "comp/compile.h"
 #include <float.h>
 #include <sys/stat.h>
@@ -2245,8 +2245,18 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     if (isTarget(a.target))
       def(a.macro);
   // glibc's fenv_t and jmp_buf hold the unit's registers with it
-  if (T.cc == CC_M68K && !T.softFloat)
-    def("__HAVE_68881__");
+  if (T.cc == CC_M68K) {
+    if (!T.softFloat)
+      def("__HAVE_68881__");
+    def("__mc68000__"), def("__mc68000");
+    if (T.ext & m68k::EXT_060)
+      def("__mc68060__"), def("__mc68060");
+    else if (T.ext & m68k::EXT_040)
+      def("__mc68040__"), def("__mc68040");
+    else if (T.ext & m68k::EXT_020)
+      def("__mc68020__"), def("__mc68020");
+    def("__REGISTER_PREFIX__", "%");
+  }
   if (T.cc == CC_O32 || isTarget("mips64") || isTarget("mips64el")) {
     def("__mips", p64 ? "4" : "2");
     if (p64)
@@ -2267,8 +2277,17 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
                                                                            : "__riscv_float_abi_soft");
     def("__ILP32__"), def("_ILP32");
   }
-  if (isTarget("ppc64") || isTarget("ppc64be"))
-    def("_CALL_ELF", "2");
+  if (T.cc == CC_PPC32 || T.cc == CC_ELFV2) {
+    def("_ARCH_PPC");
+    if (T.cc == CC_ELFV2) {
+      for (const char* n : {"__PPC__", "__PPC64__", "_ARCH_PPC64", "_ARCH_PPCSQ", "_ARCH_PPCGR", "_ARCH_PWR4"})
+        def(n);
+      def("_CALL_ELF", "2");
+    } else if (!T.macho)
+      def("__PPC"), def("__powerpc"), def("_CALL_SYSV");
+    if (!T.macho)
+      def(T.bigEndian ? "_BIG_ENDIAN" : "_LITTLE_ENDIAN");
+  }
   if (cUnsignedChar(T))
     def("__CHAR_UNSIGNED__");
 }
