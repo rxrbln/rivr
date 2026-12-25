@@ -2675,7 +2675,7 @@ struct Sel : ISel {
       }
       if (!tr)
         std::swap(x, y);
-      u32 rx = isK0(x) ? R0 : reg(x), ry = reg(y);
+      u32 rx = isK0(x) ? R0 : u32(reg(x)), ry = reg(y);
       putRI(ISEL, v(i), rx, ry, bit);
       break;
     }

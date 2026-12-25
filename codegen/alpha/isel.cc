@@ -561,7 +561,7 @@ struct Sel : ISel {
     // VAccW: the accumulator plus PERR of the bytes (and $31: the bytes)
     case ::Op::VAccW: {
       u32 t = newV();
-      putR(PERR, t, reg(i->args[1]), i->args.n > 2 ? reg(i->args[2]) : ZERO);
+      putR(PERR, t, reg(i->args[1]), i->args.n > 2 ? u32(reg(i->args[2])) : ZERO);
       putR(ADDQ, v(i), reg(a), t);
       break;
     }

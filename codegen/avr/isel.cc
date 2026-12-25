@@ -40,7 +40,7 @@ struct Sel : ISel {
       return;
     }
     m.base = (u8)(m.nd + m.nu);
-    m.r[m.nd + m.nu++] = r.slot >= 0 ? Y : reg(r.base);
+    m.r[m.nd + m.nu++] = r.slot >= 0 ? Y : u32(reg(r.base));
   }
   RIVR_NOINLINE void load(Inst* i) {
     MInst m;

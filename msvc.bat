@@ -5,7 +5,7 @@ rem Copyright (C) 2026 Rene Rebe <rene@exactco.de>
 rem SPDX-License-Identifier: GPL-2.0-only
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
-set FLAGS=/nologo /c /MP /O2 /std:c++17 /EHs-c- /GR- /W2 /wd4146 /wd4319 /wd4804 /wd4805 /wd4806 /bigobj /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /I. /Icomp /Icomp\msvc
+set FLAGS=/nologo /c /MP /O2 /std:c++17 /Zc:preprocessor /EHs-c- /GR- /W2 /wd4146 /wd4319 /wd4804 /wd4805 /wd4806 /bigobj /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /I. /Icomp /Icomp\msvc
 rem every backend, as the Makefile's BACKENDS
 for %%b in (ALPHA ARM ARM32 AVR BFIN BPF HPPA I860 IA64 M68K MIPS PPC RISCV SH SPARC X86) do set FLAGS=!FLAGS! /DRIVR_BACKEND_%%b
 rem sources of one name (emit.cc, isel.cc) are in many directories: objects by directory

@@ -732,7 +732,7 @@ struct Sel : ISel {
     return (r.bits == 64 || r.up0) && (r.y || logImm((u64)r.k << r.lsb, false) < 0);
   }
   RIVR_NOINLINE void insert(Inst* i, const Insert& r) {
-    u32 s = r.y ? reg(r.y) : XZR, off = r.off, n = r.bits;
+    u32 s = r.y ? u32(reg(r.y)) : XZR, off = r.off, n = r.bits;
     if (!r.y && r.k) {
       s = newV();
       li(cb->insts, s, r.k);
@@ -1462,7 +1462,7 @@ struct Sel : ISel {
     return (u->op == ::Op::Add && u->args[0] != u->args[1]) || u->op == ::Op::Neg;
   }
   void condOp(Inst* d, Inst* x, Inst* c) {
-    u32 rx = x ? reg(x) : XZR;
+    u32 rx = x ? u32(reg(x)) : XZR;
     u8 cc = cmp(c);
     putRI(x ? CSINC : CSINV, v(d), rx, rx, cc ^ 1);
   }
@@ -3012,29 +3012,29 @@ struct Sel : ISel {
       Inst *finst = nullptr, *src = nullptr, *other = nullptr;
       if (u16 fop = selFolded(i, finst, src, other, inv)) {
         op = fop;
-        rx = isK0(other) ? XZR : reg(other);
-        ry = isK0(src) ? XZR : reg(src);
+        rx = isK0(other) ? XZR : u32(reg(other));
+        ry = isK0(src) ? XZR : u32(reg(src));
       } else if (all(b)) {
         op = CSINV;
-        rx = isK0(y) ? XZR : reg(y);
+        rx = isK0(y) ? XZR : u32(reg(y));
         ry = XZR;
         inv = true;
       } else if (all(y)) {
         op = CSINV;
-        rx = isK0(b) ? XZR : reg(b);
+        rx = isK0(b) ? XZR : u32(reg(b));
         ry = XZR;
       } else if (isC(b) && b->imm == 1) {
         op = CSINC;
-        rx = isK0(y) ? XZR : reg(y);
+        rx = isK0(y) ? XZR : u32(reg(y));
         ry = XZR;
         inv = true;
       } else if (isC(y) && y->imm == 1) {
         op = CSINC;
-        rx = isK0(b) ? XZR : reg(b);
+        rx = isK0(b) ? XZR : u32(reg(b));
         ry = XZR;
       } else {
-        rx = isK0(b) ? XZR : reg(b);
-        ry = isK0(y) ? XZR : reg(y);
+        rx = isK0(b) ? XZR : u32(reg(b));
+        ry = isK0(y) ? XZR : u32(reg(y));
       }
       u8 cc = NE;
       // the flags of an earlier select's or cset's compare of a serve again

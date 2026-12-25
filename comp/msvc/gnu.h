@@ -40,7 +40,11 @@ inline int __builtin_popcountll(unsigned long long v) {
 inline int __builtin_popcount(unsigned v) { return __builtin_popcountll(v); }
 inline void __builtin___clear_cache(char*, char*) {}
 
-// the signed 64-bit forms the sources use: the wrapped result, true on overflow
+// the 64-bit forms the sources use: the wrapped result, true on overflow
+inline bool __builtin_add_overflow(uint64_t a, uint64_t b, uint64_t* r) {
+  *r = a + b;
+  return *r < a;
+}
 inline bool __builtin_add_overflow(int64_t a, int64_t b, int64_t* r) {
   *r = (int64_t)((uint64_t)a + (uint64_t)b);
   return ((a ^ *r) & (b ^ *r)) < 0;

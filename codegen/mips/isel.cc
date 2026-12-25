@@ -366,7 +366,7 @@ struct Sel : ISel {
     return r2 && r.bits == W() && (r.y || !r.k) && (!r.off || (r.off < 32 && r.width <= 32 && r.off + r.width <= W()));
   }
   RIVR_NOINLINE void insert(Inst* i, const Insert& r) {
-    u32 s = r.y ? reg(r.y) : ZERO;
+    u32 s = r.y ? u32(reg(r.y)) : ZERO;
     if (r.off) {
       u32 t = newV();
       putI(DEXT, t, s, r.off | r.width << 8);

@@ -1653,8 +1653,8 @@ struct Sel : ISel {
         for (Inst* u : i->users)
           read |= u->op != ::Op::VLoad && u->op != ::Op::VStore && u->op != ::Op::VLoaded && u->op != ::Op::VRed && u->op != ::Op::VExtract;
         // AVL of at least 2 * VLMAX: rs1 zero, VLMAX (RVV 1.0 6.3)
-        u32 avl = a->op == ::Op::Const && a->imm >= 1 << 17 ? ZERO : reg(a);
-        putI(VSETVLI, read ? v(i) : T1, avl, vtype(lg((u32)i->imm), (i32)lmul));
+        u32 avl = a->op == ::Op::Const && a->imm >= 1 << 17 ? ZERO : u32(reg(a));
+        putI(VSETVLI, read ? u32(v(i)) : T1, avl, vtype(lg((u32)i->imm), (i32)lmul));
         break;
       }
     case ::Op::VField: break;  // by its VLoad
