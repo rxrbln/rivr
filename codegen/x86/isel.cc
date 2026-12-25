@@ -851,37 +851,46 @@ struct Sel : ISel {
   bool low32(Inst* u) {
     return fuse32(u) || (u->ty == IT_W && ((u->lowBits && u->lowBits <= 32) || (u->zeroAbove && u->zeroAbove <= 32)));
   }
-  // Propagate the widest store back through lane-wise arithmetic.
+  // Propagate the widest store, reduction or lane read back through lane-wise arithmetic.
   // Unknown uses, including phis and unvisited blocks, need all lanes.
-  Vec<u8> fpBytes;
-  u32 maxFPBytes = 0;
-  RIVR_NOINLINE void narrowFP(Block* b) {
+  Vec<u8> opBytes;
+  u32 maxOpBytes = 0;
+  RIVR_NOINLINE void narrowOps(Block* b) {
     for (u32 j = b->insts.n; j-- > 0;) {
       Inst* i = b->insts[j];
-      if (i->dead || (i->ty != IT_VF32 && i->ty != IT_VF64) ||
-          (i->op != ::Op::VSplat && i->op != ::Op::FMA && i->op != ::Op::FAdd &&
-           i->op != ::Op::FSub && i->op != ::Op::FMul && i->op != ::Op::FDiv))
+      bool fl = i->ty == IT_VF32 || i->ty == IT_VF64;
+      if (i->dead || !isVecTy(i->ty) || (isVecFloat(i->ty) && !fl) ||
+          (i->op != ::Op::VSplat &&
+           (fl ? i->op != ::Op::FMA && i->op != ::Op::FAdd && i->op != ::Op::FSub && i->op != ::Op::FMul && i->op != ::Op::FDiv
+               : i->op != ::Op::Add && i->op != ::Op::Sub && i->op != ::Op::Mul && i->op != ::Op::And && i->op != ::Op::Or &&
+                     i->op != ::Op::Xor && i->op != ::Op::Shl && i->op != ::Op::ShrL && i->op != ::Op::ShrA)))
         continue;
       u32 bytes = 0;
       for (Inst* u : i->users) {
         if (u->dead || u->op == ::Op::DbgValue)
           continue;
-        u32 n = u->op == ::Op::VStore && u->size == laneBytes(i->ty) && u->args[1] == i ? irAccessBytes(u) : fpBytes[u->id];
+        u32 n = opBytes[u->id];
+        if (u->op == ::Op::VStore && u->size == laneBytes(i->ty) && u->args[1] == i)
+          n = irAccessBytes(u);
+        else if (u->op == ::Op::VRed && isC(u->args[1]))
+          n = (u32)u->args[1]->imm * laneBytes(i->ty);
+        else if (u->op == ::Op::VExtract)
+          n = (u32)(u->imm + 1) * u->size <= 16 ? 16 : 32;
         if (n != 16 && n != 32) {
           bytes = 0;
           break;
         }
         bytes = std::max(bytes, n);
       }
-      fpBytes[i->id] = bytes;
+      opBytes[i->id] = bytes;
       if (i->op != ::Op::VSplat)
-        maxFPBytes = std::max(maxFPBytes, bytes ? bytes : M.vec.width(i->ty));
+        maxOpBytes = std::max(maxOpBytes, bytes ? bytes : M.vec.width(i->ty));
     }
   }
-  u32 fpSize(Inst* i) const {
-    u32 n = fpBytes.n ? fpBytes[i->id] : 0;
-    return n == 16 ? (u32)X_V128 : n == 32 ? (u32)X_V256
-                                           : 0u;
+  u32 opSize(Inst* i) const {
+    u32 n = opBytes.n ? opBytes[i->id] : 0;
+    return n == 16 ? (u32)X_V128 : n == 32 && evex() ? (u32)X_V256
+                                                     : 0u;
   }
   bool hasMemOps() override { return true; }
   bool rmwFlags() override { return M.size; }
@@ -891,7 +900,7 @@ struct Sel : ISel {
       return false;
     Inst *a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
     if (l->op == ::Op::VLoad) {
-      u32 width = fpBytes.n && fpBytes[u->id] ? fpBytes[u->id] : M.vec.width(l->ty);
+      u32 width = opBytes.n && opBytes[u->id] ? opBytes[u->id] : M.vec.width(l->ty);
       if (l->aux == 4 || l->size != laneBytes(l->ty) || !isC(l->args[1]) || l->args.n > 2 ||
           (u64)l->args[1]->imm * laneBytes(l->ty) != width ||
           (!vex() && !evex() && !mmx() && !(l->aux & 2)) ||
@@ -2485,7 +2494,7 @@ struct Sel : ISel {
     MInst& s = putVmRR(MOVQ_XG, c, reg(i->args[1]->args[0]));
     if (vex() || evex())
       s.aux = x128();
-    m.aux |= fpSize(i);
+    m.aux |= opSize(i);
     if (!vex() && !evex()) {
       vcopy(m.r[0], a);
       m.r[1] = m.r[0];
@@ -2495,7 +2504,7 @@ struct Sel : ISel {
     put(vm(m));
   }
   void vecPut(MInst& m, const VecForm& f, Inst* i) override {
-    m.aux |= fpSize(i);
+    m.aux |= opSize(i);
     if (f.shape == VS_BIN && (memLoad(i->args[0]) || memLoad(i->args[1]))) {
       Inst* ld = memLoad(i->args[0]) ? i->args[0] : i->args[1];
       u32 other = ld == i->args[0] ? m.r[2] : m.r[1];
@@ -3160,7 +3169,7 @@ struct Sel : ISel {
       }
       u32 c = newV(RC_VEC);
       MInst& cv = vm(putRR(CVTPD2PS, c, reg(b)));
-      cv.aux = (cv.aux & ~(u32)(X_V128 | X_V256)) | wflag | fpSize(i);
+      cv.aux = (cv.aux & ~(u32)(X_V128 | X_V256)) | wflag | opSize(i);
       if (n == 8)
         putAddrSt(MOVQ_ST, a, c, 8);
       else if (n == 16)
@@ -3261,7 +3270,7 @@ struct Sel : ISel {
     if (countOnly(i))
       return;
     if (a->op == ::Op::Const && splatZero(i)) {
-      vm(putU(VZERO, v(i), 0)).aux |= fpSize(i);
+      vm(putU(VZERO, v(i), 0)).aux |= opSize(i);
       return;
     }
     if (sse2Legacy() && a->op == ::Op::Const) {
@@ -3294,7 +3303,8 @@ struct Sel : ISel {
       return;
     }
     u32 x = reg(a);
-    if (evex() && fl && fpSize(i) == X_V128) {
+    // vbroadcastsd has no form of 16 bytes
+    if ((avx() || evex()) && fl && opSize(i) == X_V128) {
       putI(PSHUFD, v(i), x, f64 ? 0x44 : 0).aux = x128();
       return;
     }
@@ -3309,7 +3319,7 @@ struct Sel : ISel {
         MInst& m = putRR(MOVQ_XG, s, x);
         m.aux = k == 3 ? (u32)X_W : 0u;
       }
-      putVmRRi(VPBROADCAST, v(i), s, fl ? (f64 ? 17 : 16) : 1 << k).aux |= fpSize(i);
+      putVmRRi(VPBROADCAST, v(i), s, fl ? (f64 ? 17 : 16) : 1 << k).aux |= opSize(i);
       return;
     }
     if (fl && !mmx() && m32 && x87(x)) {
@@ -3745,7 +3755,7 @@ struct Sel : ISel {
     // roundps, roundpd: toward zero, down, up and to even (precision exception suppressed)
     if (i->op == ::Op::FRound) {
       static const u8 rc[] = {3, 1, 2, 0, 0};
-      putVmRRi(i->ty == IT_VF64 ? ROUNDPD : ROUNDPS, v(i), reg(a), 8 | rc[i->imm]).aux |= fpSize(i);
+      putVmRRi(i->ty == IT_VF64 ? ROUNDPD : ROUNDPS, v(i), reg(a), 8 | rc[i->imm]).aux |= opSize(i);
       return;
     }
     switch (i->op) {
@@ -3952,10 +3962,18 @@ struct Sel : ISel {
         m.aux = x128();
         break;
       }
-      u32 src = reg(a);
-      if (i->imm) {
+      u32 src = reg(a), n = 16 / i->size, k = (u32)i->imm % n;
+      if (i->imm >= n) {
+        if (upperBlock != cb || upperOf != a) {
+          upperBlock = cb;
+          upperOf = a;
+          upper = vextract(VEXTRACTI128, src, 1, evex() ? X_EVEX | X_V256 : X_VEX);
+        }
+        src = upper;
+      }
+      if (k) {
         u32 t = newV(RC_VEC);
-        MInst& m = putI(PSHUFD, t, src, i->size == 8 ? 0x4e : 0x55 * i->imm);
+        MInst& m = putI(PSHUFD, t, src, i->size == 8 ? 0x4e : 0x55 * k);
         m.aux = x128();
         src = t;
       }
@@ -4004,7 +4022,7 @@ struct Sel : ISel {
       m.aux = x128();
       break;
     }
-    case ::Op::FMA: fma(i, vaux() | (f64 ? (u32)X_W : 0u) | fpSize(i)); break;
+    case ::Op::FMA: fma(i, vaux() | (f64 ? (u32)X_W : 0u) | opSize(i)); break;
     // vl = min(rem, lanes), k1 = bzhi(-1, vl) (aux 1: rem < lanes already)
     case ::Op::VLen: {
       u32 rem = reg(a), vl = rem, ones = newV(), m = newV();
@@ -4112,7 +4130,9 @@ struct Sel : ISel {
     u16 op;
     u32 sym, vreg;
   };
-  MBlock* laBlock = nullptr;
+  MBlock *laBlock = nullptr, *upperBlock = nullptr;
+  Inst* upperOf = nullptr;  // the vector whose upper half is in register upper in upperBlock
+  u32 upper = 0;
   Vec<LaEntry> laCache;
   Vec<u8> muxFold, vredFold;
 
@@ -5660,10 +5680,10 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
       vec |= isVecTy(i->ty);
   Sel s(m, f, mf);
   s.unit = ext;
-  if (vec && s.evex()) {
-    s.fpBytes.assign(f.nextId, 0);
+  if (vec && (s.evex() || s.avx() || s.avx1())) {
+    s.opBytes.assign(f.nextId, 0);
     for (u32 j = f.blocks.n; j-- > 0;)
-      s.narrowFP(f.blocks[j]);
+      s.narrowOps(f.blocks[j]);
   }
   if (vec && (ext & (EXT_MMX | EXT_3DNOW))) {
     for (u32 r = 0; r < 6; r++)
@@ -5672,7 +5692,7 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     for (u32 r = 0; r < 6; r++)
       mf.order[RC_VEC].push(XMM0 + r);
   } else if (vec) {
-    bool lowFirst = s.maxFPBytes == 16;
+    bool lowFirst = s.maxOpBytes == 16;
     auto high = [&]() {
       if (s.evex())
         for (u32 r = 0; r < 16; r++)

@@ -1575,8 +1575,8 @@ struct Sel : ISel {
     if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a))) || fusedNarrowShr(i) || fusedNarrowClip(i, clipDummy) ||
         fusedNarrowRoundAdd(i) || vxForm(i) || vecForm(i))
       return;
-    u8 vt = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
-                                                                                                                : i->ty;
+    u8 vt = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract ? a->ty
+                                                                                                                                           : i->ty;
     auto emitMaskVec = [&](Inst* dst) {
       if (vecNeed < mf.order[RC_VEC].n) {
         Block* bb = dst->bb;
@@ -1602,7 +1602,7 @@ struct Sel : ISel {
             if (x->op == ::Op::VLen && !loadedLen(x->args[0]))
               sawVLen = true;
             else if (!sawVLen && (isVecTy(x->ty) || x->op == ::Op::VStore || x->op == ::Op::VAll ||
-                                  x->op == ::Op::VFirst || x->op == ::Op::VRed || x->op == ::Op::VLen))
+                                  x->op == ::Op::VFirst || x->op == ::Op::VRed || x->op == ::Op::VExtract || x->op == ::Op::VLen))
               ok = false;
             if (x == dst && !sawVLen)
               ok = false;
@@ -1645,7 +1645,7 @@ struct Sel : ISel {
         // physical def so it stays
         bool read = halves;
         for (Inst* u : i->users)
-          read |= u->op != ::Op::VLoad && u->op != ::Op::VStore && u->op != ::Op::VLoaded && u->op != ::Op::VRed;
+          read |= u->op != ::Op::VLoad && u->op != ::Op::VStore && u->op != ::Op::VLoaded && u->op != ::Op::VRed && u->op != ::Op::VExtract;
         // AVL of at least 2 * VLMAX: rs1 zero, VLMAX (RVV 1.0 6.3)
         u32 avl = a->op == ::Op::Const && a->imm >= 1 << 17 ? ZERO : reg(a);
         putI(VSETVLI, read ? v(i) : T1, avl, vtype(lg((u32)i->imm), (i32)lmul));
@@ -1735,6 +1735,30 @@ struct Sel : ISel {
         putI(VMV_S_X, z, id, 0);
       putR(op, r, x, z);
       putI(VMV_X_S, v(i), r, 0);
+      break;
+    }
+    case ::Op::VExtract: {
+      u32 x = reg(a);
+      if (i->imm) {
+        u32 t = newV(RC_VEC);
+        putI(VSLIDEDOWN_VI, t, x, i->imm);
+        x = t;
+      }
+      if (isFloatTy(i->ty)) {
+        putI(VFMV_F_S, v(i), x, 0);
+        break;
+      }
+      u32 bits = 8 * i->size;
+      bool low = bits == XL || (i->lowBits && i->lowBits <= bits);
+      u32 w = low ? v(i) : newV();
+      putI(VMV_X_S, w, x, 0);
+      if (!low && bits == 32) {
+        zext32(v(i), w);
+      } else if (!low) {
+        u32 s = newV();
+        putI(SLLI, s, w, XL - bits);
+        putI(SRLI, v(i), s, XL - bits);
+      }
       break;
     }
     // the mask into v0, then all ones lanes where it is set
@@ -1925,7 +1949,7 @@ struct Sel : ISel {
 
   void inst(Inst* i) override {
     if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VAll ||
-        i->op == ::Op::VFirst || i->op == ::Op::VLoaded || i->op == ::Op::VRed) {
+        i->op == ::Op::VFirst || i->op == ::Op::VLoaded || i->op == ::Op::VRed || i->op == ::Op::VExtract) {
       vinst(i);
       return;
     }
@@ -2599,7 +2623,7 @@ RIVR_NOINLINE static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
         extra = 1;
       } else if (i->op == ::Op::VIota && !(i->args[0]->op == ::Op::Const && i->args[0]->imm == 0)) {
         extra = 1;
-      } else if (i->op == ::Op::VPack || i->op == ::Op::VSwap) {
+      } else if (i->op == ::Op::VPack || i->op == ::Op::VSwap || (i->op == ::Op::VExtract && i->imm)) {
         extra = 1;
       }
       bool overlap = i->op == ::Op::FMA || sel.vmacMul[i->id] || (i->op == ::Op::VLoad && i->imm >= 2) ||

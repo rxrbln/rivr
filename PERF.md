@@ -2941,6 +2941,27 @@ below: X1E CoreMark 57,737 / 58,573 (scalar, vec), LINPACK 100 8,691 /
 7,189 / 11,673, SciMark composite 6,298 / 3,819 / 5,380, Richards 26.9 to
 24.2 to 25.1 ms.
 
+With lanes summed by one reduction and read from registers (2026-12-25,
+HISTORY.md), one run on each machine at equal levels, the P-core of the Pentium
+and the X1E (ms: 20M sums of `f(a, b)`, all lanes of `a + b` on four and eight
+words, of `a ^ b` on two 64-bit words, lanes 1 and 6 of eight words):
+
+| | before | new | gcc |
+|---|---:|---:|---:|
+| four words, x86-64 | 19 | 16 | 14 |
+| four words, x86-64-v3 | 21 | 15 | 13 |
+| four words, X1E | 24 | 22 | 21 |
+| eight words, x86-64 | 33 | 18 | 25 |
+| eight words, x86-64-v3 | 33 | 20 | 19 |
+| eight words, X1E | 22 | 17 | 22 |
+| two 64-bit words, x86-64 | 15 | 13 | 11 |
+| two 64-bit words, x86-64-v3 | 13 | 13 | 11 |
+| lanes 1 and 6, x86-64 | 18 | 18 | 13 |
+| lanes 1 and 6, x86-64-v3 | 20 | 19 | 16 |
+
+Sums of float lanes are unchanged. RVV and POWER8 are only measured by code
+size and run under qemu.
+
 With vectors of several registers and lanes kept out of memory (2026-12-25,
 HISTORY.md), one run on each machine at equal levels, the P-core of the Pentium
 and the X1E (ms: 41M sums of the lanes of `a + b` on four words, 20M steps of

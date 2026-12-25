@@ -2228,9 +2228,24 @@ Working end to end on all targets:
     bytes, AVX2 791 to 669, AVX-512 1029 to 885 (with constants), i386 with
     SSE2 1216 to 664, AArch64 548 to 456, SVE 820 to 668, POWER8 732 to 648,
     RVV 614 to 552.
-  - Open: lanes read on RVV and POWER, and in the upper half of 32-byte
-    vectors, go through memory; AArch64 loads the four factors of a matrix
-    product one by one instead of as a vector.
+  - Lanes are read from registers on RVV (`vslidedown.vi`, `vmv.x.s`), POWER8
+    (`mfvsrd`, `xscvspdpn`) and in the upper half of 32-byte vectors, too. On
+    units with a vector length `VExtract` takes the length and stands where the
+    vector was stored, before another one is set; two lanes loaded as one word
+    are given to its users apart.
+  - A sum of words that reads every lane of a vector is one reduction
+    (`laneSums`, `VRed`), several vectors are added first. Floats only where
+    sums may be reassociated (`-O3`) or in order (RVV `vfredosum.vs`).
+  - x86 with AVX, AVX2 and AVX-512: integer operations take the width their
+    stores, reductions and lane reads need, as float ones did with AVX-512:
+    functions of 16-byte vectors have no `vzeroupper`.
+  - Eleven functions that read lanes: x86-64 369 to 353 bytes, AVX2 364 to
+    308, AVX-512 360 to 327, AArch64 340 to 324, SVE 464 to 452, POWER8 604 to
+    444, RVV 484 to 420 (`tests/c/veclanesum.c`). SQLite with AVX2 0.26%
+    smaller, zstd 0.09%.
+  - Open: AArch64 loads the four factors of a matrix product one by one
+    instead of as a vector; the C906 and AltiVec without VSX read lanes from
+    memory; RVV and POWER8 are not timed.
 - GNU C's vectors, `vector_size` (2026-12-25), an overlay of the C and C++
   front end (`front/c/vec.cc`) without changes to the IR or a backend:
   - A vector is an aligned structure of an array of lanes. Each operation

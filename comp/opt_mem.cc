@@ -558,7 +558,7 @@ Inst* Opt::vlAt(Block* b, u32& at, u32 n, u32 size) {
   }
   auto ends = [](Inst* i) { return i->op == Op::VLen || isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm; };
   auto needs = [](Inst* i) {
-    return i->op == Op::VStore || i->op == Op::VAll || i->op == Op::VFirst || i->op == Op::VRed || i->op == Op::VLoaded ||
+    return i->op == Op::VStore || i->op == Op::VAll || i->op == Op::VFirst || i->op == Op::VRed || i->op == Op::VExtract || i->op == Op::VLoaded ||
            (isVecTy(i->ty) && i->op != Op::VSplat && i->op != Op::Phi);
   };
   // a splat between may have set the length of whole registers
@@ -840,6 +840,172 @@ bool Opt::vecSlots() {
       if (!i->dead && i->op == Op::VStore && addrBase(i->args[0], off)->op == Op::Slot)
         return true;
   return false;
+}
+
+// the lane whose value the low bytes of x are, of the vector that e takes it from
+RIVR_NOINLINE static bool laneOf(const IRModule& M, Inst* x, Inst*& e, u32& lane) {
+  u32 bits = 64, sh = 0;
+  for (; x->op == Op::ZExt || x->op == Op::SExt; x = x->args[0])
+    bits = std::min(bits, (u32)x->imm);
+  if (x->op == Op::ShrL && Opt::isC(x->args[1]) && (u64)x->args[1]->imm < 64) {
+    sh = (u32)x->args[1]->imm;
+    x = x->args[0];
+  }
+  if (x->op != Op::VExtract)
+    return false;
+  u8 vt = x->args[0]->ty;
+  u32 b = laneBytes(vt), n = x->size / b, k = sh / (8 * b);
+  if (bits < 8 * b || sh % (8 * b) || k >= n || isFloatTy(x->ty) != isVecFloat(vt))
+    return false;
+  e = x;
+  lane = (u32)x->imm * n + (M.bigEndian ? n - 1 - k : k);
+  return true;
+}
+
+// A sum that reads every lane of a vector is one reduction: of words modulo the
+// lanes' width, of floats alone where they may be reassociated or in order (VC_OREDF).
+void Opt::laneSums() {
+  struct Leaf {
+    Inst *use, *e;
+    u32 arg, lane, vec;
+  };
+  struct Whole {
+    Inst* e;
+    u64 seen;
+  };
+  Vec<Leaf> leaves;
+  Vec<Inst*> st;
+  Vec<Whole> vs;
+  for (Block* b : f->blocks)
+    for (u32 j = 0; j < b->insts.n; j++) {
+      Inst* r = b->insts[j];
+      bool fl = r->op == Op::FAdd;
+      if (r->dead || (r->op != Op::Add && !fl) || isVecTy(r->ty))
+        continue;
+      bool inner = false;
+      for (Inst* u : r->users)
+        inner |= u->op != Op::DbgValue && innerOf(r, u);
+      if (inner)
+        continue;
+      leaves.clear();
+      vs.clear();
+      u32 bits = fl ? 0 : demand(r), other = 0;
+      st.clear();
+      st.push(r);
+      // in the order of a chain's lanes, last first
+      while (st.n) {
+        Inst* n = st.back();
+        st.pop();
+        for (u32 k = 2; k-- > 0;) {
+          Inst* a = n->args[k];
+          Leaf l{n, nullptr, k, 0, 0};
+          if (innerOf(a, r)) {
+            st.push(a);
+            continue;
+          }
+          if (!laneOf(M, a, l.e, l.lane) || bits > 8 * laneBytes(l.e->args[0]->ty) || l.lane >= 64) {
+            other++;
+            continue;
+          }
+          u32 q = 0;
+          while (q < vs.n && !(vs[q].e->args[0] == l.e->args[0] && (M.vec.bytes || (vs[q].e->args[1] == l.e->args[1] && vs[q].e->bb == l.e->bb))))
+            q++;
+          if (q == vs.n)
+            vs.push(Whole{l.e, 0});
+          if (vs[q].seen >> l.lane & 1) {
+            other++;
+            continue;
+          }
+          vs[q].seen |= 1ull << l.lane;
+          l.vec = q;
+          if (!M.vec.bytes && indexOf(l.e->bb, l.e) > indexOf(l.e->bb, vs[q].e))
+            vs[q].e = l.e;
+          leaves.push(l);
+        }
+      }
+      auto whole = [&](const Whole& w) {
+        u32 n = (u32)__builtin_popcountll(w.seen), bytes = n * laneBytes(w.e->args[0]->ty);
+        if (n < 2 || w.seen != lowMask(n) || !(M.vec.caps[w.e->args[0]->ty - IT_V8] & VC_RED))
+          return 0u;
+        return (M.vec.bytes ? bytes == 16 || bytes == M.vec.bytes || (bytes == 32 && !fl) : knownLanes(w.e->args[1]) == n) ? n : 0u;
+      };
+      auto reduce = [&](Block* at, u32 p, const Whole& w, Inst* v, u32 n) {
+        Inst* vl = M.vec.bytes ? nullptr : w.e->args[1];
+        if (!vl) {
+          vl = insertAt(at, p++, Op::Const, IT_W, r->loc);
+          vl->imm = n;
+        }
+        Inst* s = insertAt(at, p, Op::VRed, r->ty, r->loc, v, vl);
+        s->imm = (i64)r->op;
+        return s;
+      };
+      if (fl) {
+        u32 n = vs.n == 1 && !other ? whole(vs[0]) : 0;
+        if (!n)
+          continue;
+        // (v0 + v1) + v2 ..: each sum takes the next lane
+        bool order = true;
+        for (u32 k = 0; k < leaves.n; k++)
+          order &= leaves[k].lane == n - 1 - k || (n - 1 - k < 2 && leaves[k].lane < 2);
+        for (Inst* s = r; order && (innerOf(s->args[0], r) || innerOf(s->args[1], r)); s = s->args[innerOf(s->args[0], r) ? 0 : 1])
+          order = !(innerOf(s->args[0], r) && innerOf(s->args[1], r));
+        u8 vt = vs[0].e->args[0]->ty;
+        if (!M.assoc && !(order && M.vec.caps[vt - IT_V8] & VC_OREDF))
+          continue;
+        Block* at = M.vec.bytes ? b : vs[0].e->bb;
+        u32 p = M.vec.bytes ? j : indexOf(at, vs[0].e) + 1;
+        Inst* z = nullptr;
+        if (!M.assoc) {
+          z = insertAt(at, p++, Op::Const, r->ty, r->loc);
+          z->imm = encodeFloat(r->ty, decodeFloat(IT_F64, (i64)(1ull << 63)));
+        }
+        Inst* s = reduce(at, p, vs[0], vs[0].e->args[0], n);
+        if (z) {
+          s->aux = 2;
+          addArg(s, z);
+        }
+        replace(r, s);
+        changed = true;
+        continue;
+      }
+      // vectors of one kind are added first; the last use of their lanes takes the
+      // reduction, the others zeros
+      for (u32 q = 0; q < vs.n; q++) {
+        u32 n = whole(vs[q]), last = 0;
+        if (!n)
+          continue;
+        auto same = [&](const Whole& w) {
+          return whole(w) == n && w.e->args[0]->ty == vs[q].e->args[0]->ty && (M.vec.bytes || (w.e->args[1] == vs[q].e->args[1] && w.e->bb == vs[q].e->bb));
+        };
+        Whole to = vs[q];
+        Leaf* use = nullptr;
+        for (Leaf& l : leaves)
+          if (l.vec >= q && same(vs[l.vec])) {
+            u32 at = indexOf(b, l.use);
+            if (!use || at >= last) {
+              use = &l;
+              last = at;
+            }
+            if (!M.vec.bytes && indexOf(to.e->bb, vs[l.vec].e) > indexOf(to.e->bb, to.e))
+              to = vs[l.vec];
+          }
+        Block* at = M.vec.bytes ? b : to.e->bb;
+        u32 p = M.vec.bytes ? last : indexOf(at, to.e) + 1;
+        Inst* v = vs[q].e->args[0];
+        for (u32 k = q + 1; k < vs.n; k++)
+          if (same(vs[k]))
+            v = insertAt(at, p++, Op::Add, v->ty, r->loc, v, vs[k].e->args[0]);
+        Inst* s = reduce(at, p, to, v, n);
+        for (Leaf& l : leaves)
+          if (l.vec >= q && same(vs[l.vec]))
+            setArg(l.use, l.arg, &l == use ? s : insertAt(b, indexOf(b, l.use), Op::Const, IT_W, r->loc));
+        for (u32 k = vs.n; k-- > q + 1;)
+          if (same(vs[k]))
+            vs[k].seen = 0;
+        changed = true;
+      }
+      j = indexOf(b, r);
+    }
 }
 
 // A slot, or each part of one, only loaded and stored as one whole vector
@@ -2350,7 +2516,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     i64 at = 0;
     bool fl = i->ty == IT_F32 || i->ty == IT_F64;
     if (i->op != Op::Load || i->aux || i->imm || (!fl && i->ty != IT_W) || im.size < 2 ||
-        (im.size == 2 && !(M.vec.caps[IT_V16 - IT_V8] & VC_EXTRACT)) || im.size * 8 > (fl ? 64 : M.wordBits) ||
+        (im.size == 2 && !M.vec.ownLanes && !(M.vec.caps[IT_V16 - IT_V8] & VC_EXTRACT)) || im.size * 8 > (fl ? 64 : M.wordBits) ||
         !im.obj || im.obj->op != Op::Slot)
       return false;
     find(im, [&](AvailEnt& e, const MemOp& am) {
@@ -2364,9 +2530,48 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     });
     if (!st)
       return false;
-    Inst* e = insertAt(i->bb, indexOf(i->bb, i), Op::VExtract, i->ty, i->loc, st->args[1]);
-    e->size = (u8)im.size;
-    e->imm = at / im.size;
+    // under a vector length where the vector was stored, else at the load
+    Inst* v = st->args[1];
+    Block* b = M.vec.bytes ? i->bb : st->bb;
+    u32 pos = M.vec.bytes ? indexOf(b, i) : indexOf(b, st) + 1, own = laneBytes(v->ty);
+    auto lane = [&](u32 size, u32 k) {
+      Inst* e = insertAt(b, pos++, Op::VExtract, i->ty, i->loc, v);
+      if (!M.vec.bytes)
+        addArg(e, st->args[2]);
+      e->size = (u8)size;
+      e->imm = k;
+      return e;
+    };
+    if (M.vec.ownLanes && (im.size != own || isVecFloat(v->ty) != fl)) {
+      // two lanes loaded as one word, if its users take them apart
+      if (fl || isVecFloat(v->ty) || im.size != 2 * own || M.bigEndian || im.size * 8 != M.wordBits)
+        return false;
+      auto high = [&](Inst* u, u32 k) { return u->op == Op::ShrL && !k && isC(u->args[1]) && u->args[1]->imm >= 8 * own && u->args[1]->imm < M.wordBits; };
+      for (Inst* u : i->users)
+        for (u32 k = 0; k < u->args.n && u->op != Op::DbgValue; k++)
+          if (u->args[k] == i && !high(u, k) && needs(u, k, demand(u)) > 8 * own)
+            return false;
+      Inst *lo = lane(own, (u32)(at / own)), *hi = lane(own, (u32)(at / own) + 1);
+      for (u32 n = i->users.n; n-- > 0;) {
+        if (n >= i->users.n)
+          continue;
+        Inst* u = i->users[n];
+        if (u->op == Op::DbgValue) {
+          dropArgs(u);
+        } else if (high(u, 0)) {
+          Inst* c = insertAt(u->bb, indexOf(u->bb, u), Op::Const, IT_W, u->loc);
+          c->imm = u->args[1]->imm - 8 * own;
+          setArg(u, 0, hi);
+          setArg(u, 1, c);
+        } else {
+          for (u32 k = 0; k < u->args.n; k++)
+            if (u->args[k] == i)
+              setArg(u, k, lo);
+        }
+      }
+      return changed = true;
+    }
+    Inst* e = lane(im.size, (u32)(at / im.size));
     if (fl || im.size * 8 == M.wordBits)
       replace(i, e);
     else

@@ -2156,6 +2156,32 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VRed: vred(i, a, vt); break;
+    // the doubleword of the lane first, as mfvsrd and scalars have it
+    case ::Op::VExtract: {
+      u32 x = reg(a), n = 8 / i->size, dw = (u32)i->imm / n, w = (u32)i->imm % n;
+      if (!be) {
+        w = n - 1 - w;
+        dw ^= !lanesBE();
+      }
+      bool one = i->ty == IT_F32;
+      if (one ? dw || w : dw) {
+        u32 t = i->ty == IT_F64 ? v(i) : newV(RC_VEC);
+        putRI(one ? XXSLDWI : XXPERMDI, t, x, x, one ? 2 * dw + w : 2);
+        x = t;
+      } else if (i->ty == IT_F64) {
+        putRI(XXPERMDI, v(i), x, x, 0);
+      }
+      if (one) {
+        putI(XSCVSPDPN, v(i), x, 0);
+      } else if (i->ty != IT_F64) {
+        bool low = i->size == 8 || (w && i->lowBits && i->lowBits <= 32);
+        u32 g = low ? v(i) : newV();
+        putI(MFVSRD, g, x, 0);
+        if (!low)
+          putI(w ? CLRLDI : SRDI, v(i), g, 32);
+      }
+      break;
+    }
     case ::Op::VSplat: vsplat(i, a, vt, k); break;
     case ::Op::VPack: {
       bool firstHi = be || (!isa3() && !swapLE);
@@ -2343,7 +2369,7 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed) {
+    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract) {
       vinst(i);
       return;
     }

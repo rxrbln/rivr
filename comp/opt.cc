@@ -9215,6 +9215,8 @@ void Opt::run() {
         dseIn.reset();
         follow(CLEAN);
       }
+      if (PASS(laneSums))
+        follow(TIDY);
     }
   }
   // from -O2 on, as GCC's default

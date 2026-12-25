@@ -1056,6 +1056,7 @@ bool X86::enableExt64(ExtQuery q) {
     for (u32 r = XMM0; r < XMM0 + 16; r++)
       ri.localRegs.clr(r);
   vec.bytes = p->bytes;
+  vec.lanes = 32;
   vec.fpBytes = 0;
   vec.widen = false;
   vec.entry = 0;

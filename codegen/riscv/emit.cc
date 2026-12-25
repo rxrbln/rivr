@@ -115,6 +115,10 @@ bool RISCV::enableExt(ExtQuery q) {
     vec.bytes = vec.align = 0;
     vec.minBytes = ext & EXT_ZVE32F ? 4 : 16;  // Zvl32b of Zve32*, V's Zvl128b (RVV 1.0 18.2, 18.3)
     vec.partial = true;
+    if (!(ext & EXT_ZVE32F)) {
+      vec.lanes = 16;
+      vec.ownLanes = true;
+    }
     vec.splatLocal = true;
     // the C906: vfmacc takes as long as vfmul and vfadd.vf
     vec.splatAdd = ext & EXT_XTHEADVECTOR;

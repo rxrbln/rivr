@@ -310,7 +310,6 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::VAlignCtl:
   case Op::VUnpack:
   case Op::VReverse:
-  case Op::VExtract:
   case Op::VSwap:
   case Op::Prefetch:
   case Op::VField:
@@ -372,6 +371,10 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::UAbd: lo = hi = 2; return;
   case Op::AtomicRmw:
     lo = 0;
+    hi = 2;
+    return;
+  case Op::VExtract:
+    lo = 1;
     hi = 2;
     return;
   case Op::VRed:

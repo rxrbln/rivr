@@ -20,7 +20,7 @@
 // clang-format off
 #define OPT_PASSES(X)                                                                               \
   X(simplify) X(dominatingConditions) X(foldBranches) X(mergeBlocks) X(forward) X(cse)              \
-  X(hoistCommon) X(inlineMemCalls) X(sroa) X(promote) X(wholeCopies) X(promoteVectors) \
+  X(hoistCommon) X(inlineMemCalls) X(sroa) X(promote) X(wholeCopies) X(promoteVectors) X(laneSums) \
   X(forwardLoads) X(thread) X(boundedIncrements) X(mergeConditions) X(ifConvert)    \
   X(narrow) X(narrowLoads) X(collapsePhiCycles) X(unswitchLoops)                 \
   X(combineAccesses) X(hoistInvariants) X(promoteLoops) X(vectorize) X(vectorizeSearches)           \
@@ -531,6 +531,7 @@ struct Opt : OptEpochs {
   void inlineMemCalls();
   void sroa();
   void promoteVectors();
+  void laneSums();
   void promote();
   static bool loadExtends(Inst* e);
   void narrowLoads();
