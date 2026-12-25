@@ -19,6 +19,11 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
   for (u8 s : f.vsub)
     if (s >= countof(T.ri.sub))
       fail("invalid register restriction");
+  for (u32 c = 0; c < RC_COUNT; c++)
+    for (u32 r : f.order[c].n ? f.order[c] : T.ri.order[c])
+      for (u32 s : T.ri.scratch[c])
+        if (T.ri.scratch[c][0] != T.ri.scratch[c][1] && T.ri.overlaps(r, s))
+          fail("a scratch register of the spill code in the allocation order");
   for (const MSlot& s : f.slots)
     if (!isPow2(s.align) && !(s.scalable && !s.align))
       fail("invalid slot alignment");

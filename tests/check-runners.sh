@@ -37,7 +37,7 @@ for n in ok failed-ir empty-ir failed-asm empty-asm; do
 done
 export RIVR=build/rivr
 RIVR_JOB=-/:ir RIVR_RES=tmp/result tests/run.sh > tmp/log
-[ "$(cat tmp/result)" = "2 4" ] && ! grep -q '^FAIL ir ok' tmp/log || { cat tmp/log; exit 1; }
+[ "$(cat tmp/result)" = "4 4" ] && ! grep -q '^FAIL ir ok' tmp/log || { cat tmp/log; exit 1; }
 
 export CFGS=x86-64/--jit INPUTS=1 EMI=10 JOBS=1
 FAIL=none tests/fuzz/run.sh 1 1

@@ -5715,12 +5715,16 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     };
     if (!lowFirst)
       high();
-    for (u32 r = 0; r < 14; r++)
-      mf.order[RC_VEC].push(XMM0 + (r < 8 ? (r + 6) % 8 : r));  // those without a REX prefix first
+    auto low = [&](u8 c, u32 r) {
+      if (r != ri.scratch[c][0] && r != ri.scratch[c][1])
+        mf.order[c].push(r);
+    };
+    for (u32 r = 0; r < 16; r++)
+      low(RC_VEC, XMM0 + (r < 8 ? (r + 6) % 8 : r));  // those without a REX prefix first
     if (lowFirst)
       high();
-    for (u32 r = 14; r-- > 0;)
-      mf.order[RC_FP].push(XMM0 + (r + 6) % 14);
+    for (u32 r = 16; r-- > 0;)
+      low(RC_FP, XMM0 + (r + 6) % 16);
   }
   s.m32 = m32;
   s.inargOff = s.m32 ? 4 : 8;

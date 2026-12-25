@@ -1146,6 +1146,12 @@ part_ir() {
 	else
 		echo "FAIL ir struct_expr (IR or MIR verification failed or changed the object)"; fail=$((fail+1))
 	fi
+	# no value lives in the scratch registers of the spill code
+	for it in bpf x86-64-windows; do
+		if $RIVR --target $it -O2 -c --verify-mir tests/struct_expr.rv -o $OUT/verified.o; then pass=$((pass+1)); else
+			echo "FAIL ir verify-mir $it"; fail=$((fail+1))
+		fi
+	done
 	for t in tests/opt/*.rv; do
 		[ -e "$t" ] || continue
 		n=$(basename $t .rv)
