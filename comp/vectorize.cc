@@ -4385,6 +4385,11 @@ struct Vectorizer : VecBase {
     }
     return S / m.sz;
   }
+  // the copies of a step that share one load of whole vectors of structures
+  RIVR_NOINLINE u32 segParts(u32 j) {
+    const Group& g = groups[grp[j]];
+    return U.unpack && g.seg && g.sz < S && !isVecFloat(lane) && !loadAfterStore(j) ? S / g.sz : 1;
+  }
   // a load that realigns: whole vectors, one per step (unpacked: per parts vectors)
   RIVR_NOINLINE bool realignable(u32 j) {
     if (!U.realign || mem[j].op->op != Op::Load || loadAfterStore(j))
@@ -4590,7 +4595,7 @@ struct Vectorizer : VecBase {
     }
     if (x->op == Op::Load) {
       u32 pos = (u32)((mem[mi].disp - g.start) / g.sz);
-      u32 np = U.unpack && g.seg && g.sz < S && !isVecFloat(lane) && !loadAfterStore(mi) ? S / g.sz : 1;
+      u32 np = segParts(mi);
       if (np > 1 && curCopies >= np && curCopies % np == 0) {
         u32 part = (u32)(off / (vbytes() / S)) % np;
         if (!part) {
@@ -5624,8 +5629,13 @@ struct Vectorizer : VecBase {
         cur = exit;
       };
       u32 unroll = vbytes() >= 64 && !reds.n ? 2 : 4;
-      // the counter's test and the latencies are little of a long step
-      while (unroll > 1 && cost * unroll > UNROLL_COST)
+      // the counter's test and the latencies are little of a long step, not
+      // the structures its copies load one by one instead of together
+      u32 share = 1;
+      for (u32 j = 0; j < mem.n; j++)
+        if (grp[j] != ~0u && mem[j].op->op == Op::Load && segParts(j) <= unroll)
+          share = std::max(share, segParts(j));
+      while (unroll > share && cost * unroll > UNROLL_COST)
         unroll /= 2;
       if (useHalf() && !pl && !knownTrips && !halfPeelBaseInLoop) {
         u32 sm = ~0u;

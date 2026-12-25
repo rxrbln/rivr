@@ -2194,6 +2194,12 @@ Working end to end on all targets:
   - Limits: thread-local variables that a shared library defines are an error;
     gdb does not show the program's; Windows, and hosts whose JIT cannot call
     C functions yet (HP-PA, IA-64).
+- Unrolling and shared structure loads (2026-12-25): the limit on long steps
+  (128 operations, 2026-12-23) unrolled `rgb_ycbcr` twice on NEON, where only
+  four copies share an `ld3 .16b`; two loaded their structures lane by lane, in
+  a chain on the same registers. The limit now keeps the copies that share such
+  a load (`segParts`, tests/opt/longseg.rv): 1004 to 3342 Mpixel/s on the
+  Snapdragon X1E, gcc `-O3 -march=native` 3305.
 - Branches decided late (2026-12-25): the load forwarding behind the loop
   passes can make both sides of a compare equal, but no value numbering
   followed, and `tidy()` left branches on constants alone. Both do now: in

@@ -3000,7 +3000,8 @@ Pentium Gold 8505, P-core, gcc 15.2.0:
 Its AVX2 `ascii`, `valid-a`, `planar-y` and `blend` move by up to a third
 between days with the same code (47534da55's objects, 15,808 and 16,107 for the
 last two on 2026-12-24, read 11,105 and 11,039 next to today's).
-Snapdragon X1E, gcc 16.1.0:
+Snapdragon X1E, gcc 16.1.0 (`ycbcr` since: 3342, 3.73x and 1.01x, HISTORY.md, shared
+structure loads):
 
 | | NEON | since | vs gcc -O2 | vs gcc -O3 native |
 |---|---:|---:|---:|---:|
