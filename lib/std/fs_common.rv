@@ -46,7 +46,7 @@ pub struct Statx {
 pub struct Stat {
     u32 mode, nlink, uid, gid;
     u64 ino, size, blocks;
-    i64 mtime_sec;
+    i64 atime_sec, mtime_sec;
     u32 mtime_nsec;
 
     fn bool is_dir() return (mode & S_IFMT) == S_IFDIR;
@@ -65,8 +65,12 @@ pub struct StatFs {
 fn i64 do_stat(*u8 path, bool nofollow, *Stat st) {
     Statx sx;
     i64 r = statx(path, nofollow, &sx);
-    if (r < 0)
-        return r;
+    if (r == 0)
+        from_statx(st, &sx);
+    r
+}
+
+fn from_statx(*Stat st, *Statx sx) {
     st.mode = sx.mode as u32;
     st.nlink = sx.nlink;
     st.uid = sx.uid;
@@ -74,9 +78,17 @@ fn i64 do_stat(*u8 path, bool nofollow, *Stat st) {
     st.ino = sx.ino;
     st.size = sx.size;
     st.blocks = sx.blocks;
+    st.atime_sec = sx.atime_sec;
     st.mtime_sec = sx.mtime_sec;
     st.mtime_nsec = sx.mtime_nsec;
-    0
+}
+
+pub fn i64 fstat(i64 fd, *Stat st) {
+    Statx sx;
+    i64 r = fstatx(fd, &sx);
+    if (r == 0)
+        from_statx(st, &sx);
+    r
 }
 
 pub fn i64 stat(*u8 path, *Stat st) return do_stat(path, false, st);
@@ -106,6 +118,124 @@ pub fn Str base_name(Str s) {
 pub fn Str base_name(*u8 path) {
     Str s(path);
     base_name(s)
+}
+
+fn pop_component(*String out) {
+    if out.len() > 1 {
+        Str ov = out.view();
+        isize sl = ov.rfind_byte('/'), cut = if (sl == 0) 1 else sl;
+        out.erase(cut, out.len() - cut);
+    }
+}
+
+// path without links, "." and "..", as GNU realpath; its last component may be missing, with exist
+// it must be there, with missing any may be. 0 or a negative error
+pub fn i64 resolve_path(*u8 path, *String out, bool exist = false, bool missing = false,
+        bool no_symlinks = false) {
+    if (path[0] == 0)
+        return -2;
+
+    out.clear();
+    if path[0] == '/' {
+        out.push('/');
+    } else {
+        [4096]u8 cwd;
+        i64 r = getcwd(&cwd[0], sizeof(cwd));
+        if (r < 0)
+            return r;
+        out.append(&cwd[0]);
+    }
+
+    String rem;
+    rem.append(path);
+    isize pos = 0, links = 0;
+    bool missing_seen = false;
+    while pos < rem.len() {
+        while (pos < rem.len() && rem.at(pos) == '/')
+            pos += 1;
+        if (pos >= rem.len())
+            break;
+        isize start = pos;
+        while (pos < rem.len() && rem.at(pos) != '/')
+            pos += 1;
+        isize clen = pos - start;
+
+        if (clen == 1 && rem.at(start) == '.')
+            continue;
+        if clen == 2 && rem.at(start) == '.' && rem.at(start + 1) == '.' {
+            pop_component(out);
+            continue;
+        }
+
+        isize prev_n = out.len();
+        if (out.len() > 1)
+            out.push('/');
+        *u8 rp = rem.c();
+        out.append(&rp[start], clen);
+
+        if (no_symlinks)
+            continue;
+        if (missing_seen)
+            continue;
+
+        Stat st;
+        i64 sr = lstat(out.c(), &st);
+        if sr < 0 {
+            if missing && sr == -2 {
+                missing_seen = true;
+                continue;
+            }
+            if !exist && sr == -2 {
+                isize rest = pos;
+                while (rest < rem.len() && rem.at(rest) == '/')
+                    rest += 1;
+                if (rest == rem.len())
+                    return 0;
+            }
+            return sr;
+        }
+
+        if st.is_link() {
+            links += 1;
+            if (links > 40)
+                return -40;
+            [4096]u8 lbuf;
+            i64 ln = readlink(out.c(), &lbuf[0], sizeof(lbuf) as i64 - 1);
+            if (ln < 0)
+                return ln;
+            lbuf[ln as isize] = 0;
+
+            String next_rem;
+            next_rem.append(&lbuf[0], ln as isize);
+            if pos < rem.len() {
+                next_rem.push('/');
+                next_rem.append(&rp[pos], rem.len() - pos);
+            }
+            rem.swap(&next_rem);
+            pos = 0;
+
+            if lbuf[0] == '/' {
+                out.clear();
+                out.push('/');
+            } else {
+                out.erase(prev_n, out.len() - prev_n);
+            }
+        } else if !st.is_dir() {
+            isize rest = pos;
+            while (rest < rem.len() && rem.at(rest) == '/')
+                rest += 1;
+            if (rest < rem.len() && !missing)
+                return -20;
+        }
+    }
+
+    if no_symlinks && exist {
+        Stat st;
+        i64 sr = lstat(out.c(), &st);
+        if (sr < 0)
+            return sr;
+    }
+    0
 }
 
 // append dir, "/" if needed, and name to out

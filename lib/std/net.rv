@@ -236,6 +236,13 @@ pub fn i64 udp_bind(u32 ip, u16 port) {
     fd
 }
 
+// sends small answers at once instead of waiting for the acknowledgement of the last one (Nagle)
+pub fn i64 tcp_nodelay(i64 fd) {
+    const i64 IPPROTO_TCP = 6, TCP_NODELAY = 1;
+    i32 one = 1;
+    syscall(NR_SETSOCKOPT, fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one) as i64)
+}
+
 pub fn i64 tcp_connect_timeout(u32 ip, u16 port, i64 timeout_ms) {
     if (timeout_ms < 0)
         return tcp_connect(ip, port);

@@ -142,6 +142,9 @@ pub fn i64 tcp_connect(u32 ip, u16 port) {
     dfd
 }
 
+// net-srv sends at once
+pub fn i64 tcp_nodelay(i64 fd) return 0;
+
 pub fn i64 tcp_connect_timeout(u32 ip, u16 port, i64 timeout_ms) {
     tcp_connect(ip, port)
 }

@@ -19,6 +19,11 @@ pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
     syscall(NR_STATX, AT_FDCWD, path, flags, STATX_BASIC_STATS, sx)
 }
 
+const i64 AT_EMPTY_PATH = 0x1000;
+
+pub fn i64 fstatx(i64 fd, *Statx sx) return syscall(NR_STATX, fd, "", AT_EMPTY_PATH,
+    STATX_BASIC_STATS, sx);
+
 pub fn i64 open_noclobber(*u8 path, i64 mode) {
     i64 fd = open(path, O_WRONLY | O_CREAT | O_EXCL, mode);
     if (fd != -EEXIST)
@@ -28,9 +33,8 @@ pub fn i64 open_noclobber(*u8 path, i64 mode) {
     fd = open(path, O_WRONLY);
     if (fd < 0)
         return fd;
-    const i64 AT_EMPTY_PATH = 0x1000;
     Statx sx;
-    i64 rc = syscall(NR_STATX, fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS, &sx);
+    i64 rc = fstatx(fd, &sx);
     if (rc == 0 && (sx.mode as u32 & S_IFMT) != S_IFREG)
         return fd;
     close(fd);
@@ -40,6 +44,12 @@ pub fn i64 open_noclobber(*u8 path, i64 mode) {
 pub fn i64 mkdir(*u8 path, i64 mode) return syscall(NR_MKDIRAT, AT_FDCWD, path, mode);
 
 pub fn i64 chmod(*u8 path, i64 mode) return syscall(NR_FCHMODAT, AT_FDCWD, path, mode, 0);
+
+pub fn i64 fchmod(i64 fd, i64 mode) {
+    String path("/proc/self/fd/");
+    path.append(fd);
+    chmod(path.c(), mode)
+}
 
 pub fn i64 symlink(*u8 target, *u8 linkpath) return syscall(NR_SYMLINKAT, target, AT_FDCWD,
     linkpath);
@@ -63,20 +73,32 @@ pub fn i64 rename(*u8 oldpath, *u8 newpath) return syscall(NR_RENAMEAT2, AT_FDCW
 pub fn i64 chown(*u8 path, u32 uid, u32 gid) return syscall(NR_FCHOWNAT, AT_FDCWD, path, uid as i64,
     gid as i64, 0);
 
+pub fn i64 fchown(i64 fd, u32 uid, u32 gid) return syscall(NR_FCHOWNAT, fd, "", uid as i64,
+    gid as i64, AT_EMPTY_PATH);
+
 pub fn i64 lchown(*u8 path, u32 uid, u32 gid) return syscall(NR_FCHOWNAT, AT_FDCWD, path,
     uid as i64, gid as i64, AT_SYMLINK_NOFOLLOW);
 
 pub fn i64 utimens(*u8 path, i64 sec, i64 nsec, bool nofollow) {
-    // the access and the modification time, one after the other
     i64 flags = if (nofollow) AT_SYMLINK_NOFOLLOW else 0;
-    if WIDE_TIME {
-        [4]i64 ts = [sec, nsec, sec, nsec];
-        return syscall(NR_UTIMENSAT, AT_FDCWD, path, &ts[0], flags);
-    }
-    isize s = sec as isize, ns = nsec as isize;
-    [4]isize ts = [s, ns, s, ns];
-    syscall(NR_UTIMENSAT, AT_FDCWD, path, &ts[0], flags)
+    utimensat(AT_FDCWD, path, sec, sec, nsec, flags)
 }
+
+fn i64 utimensat(i64 fd, *u8 path, i64 atime, i64 mtime, i64 nsec, i64 flags) {
+    if WIDE_TIME {
+        [4]i64 ts = [atime, nsec, mtime, nsec];
+        return syscall(NR_UTIMENSAT, fd, path, &ts[0], flags);
+    }
+    isize a = atime as isize, m = mtime as isize, ns = nsec as isize;
+    [4]isize ts = [a, ns, m, ns];
+    syscall(NR_UTIMENSAT, fd, path, &ts[0], flags)
+}
+
+// the times in seconds since 1970, of a path or an open file
+pub fn i64 set_times(*u8 path, i64 atime, i64 mtime) return utimensat(AT_FDCWD, path, atime, mtime,
+    0, 0);
+
+pub fn i64 fset_times(i64 fd, i64 atime, i64 mtime) return utimensat(fd, null, atime, mtime, 0, 0);
 
 // a 64-bit length in two words where the system calls take only that
 pub fn i64 truncate_file(*u8 path, i64 len) return if (TIME64) syscall(NR_TRUNCATE, path, len,
