@@ -3043,6 +3043,65 @@ structure loads):
 | nn16 gelu | 1934 | +0.4% | 4.22x | 4.23x |
 | nn16 softmax | 526 | +0.0% | 2.16x | 2.11x |
 
+At caa44c030 (2026-12-25, one run on each machine; the Ryzen 9 9950X3D a virtual
+machine at load 25 to 32 on 16 CPUs), cycles against gcc 16.1.0:
+
+| | P-core | E-core | X1E | Ryzen | instructions, x86-64 | X1E |
+|---|---:|---:|---:|---:|---:|---:|
+| bzip2 `-9` | -0.2% | -2.0% | +2.8% | +2.1% | -4.7% | -1.0% |
+| Lua 5.5.1 | -6.4% | -19.3% | -2.2% | -8.5% | -5.1% | -1.4% |
+| PCRE2 10.50 | +0.7% | -2.2% | -5.5% | -3.3% | -4.3% | -7.0% |
+| SQLite 3.54.1 | -5.9% | -6.6% | +1.2% | -4.9% | -6.0% | -4.1% |
+| zstd 1.6.0 `-d` | -6.5% | -4.1% | 0.0% | -10.0% | -7.5% | +2.7% |
+| zstd 1.6.0 `-3` | -5.3% | -6.0% | -1.3% | -4.2% | -11.2% | -0.7% |
+
+The Pentium's and the X1E's kernels are those of a5478e908 but for `ycbcr`
+(Dhrystone, the same binary, read 8.6% less on the X1E). The Ryzen's, rivr with
+AVX-512 (SHA-256 and Dhrystone: the baseline, against gcc `-O2`):
+
+| | rivr | vs gcc -O3 native |
+|---|---:|---:|
+| SHA-256 | 545 | 1.32x |
+| Dhrystone | 144673 | 2.48x |
+| utf8 ascii | 188360 | 1.21x |
+| utf8 count | 173363 | 9.37x |
+| utf8 lead | 69651 | 1.01x |
+| utf8 latin1 | 44079 | 1.01x |
+| utf8 valid-a | 188055 | 1.81x |
+| utf8 valid-m | 783 | 1.59x |
+| adler32 bytes | 38699 | 7.90x |
+| adler32 sums | 85339 | 2.90x |
+| image rgba-y | 23587 | 1.12x |
+| image planar-y | 27001 | 0.98x |
+| image ycbcr | 6890 | 1.07x |
+| image blend | 27149 | 1.54x |
+| image adds | 48503 | 1.28x |
+| image thresh | 64159 | 0.98x |
+| image blur | 21479 | 1.14x |
+| image sobel | 20527 | 1.21x |
+| image absdiff | 50351 | 0.99x |
+| image motion | 2439 | 1.09x |
+| linpack 100 | 19578 | 1.54x |
+| linpack 100-u | 22253 | 1.16x |
+| linpack 500 | 23736 | 1.24x |
+| linpack 500-u | 28026 | 1.19x |
+| scimark FFT | 6539 | 1.29x |
+| scimark SOR | 4445 | 1.00x |
+| scimark MC | 2860 | 1.57x |
+| scimark sparse | 7815 | 1.18x |
+| scimark LU | 19950 | 1.18x |
+| scimark composite | 8322 | 1.20x |
+| coremark CoreMark | 62676 | 1.17x |
+| richards Richards ms | 19.5 | 1.26x |
+| nn16 matvec | 4439 | 1.00x |
+| nn16 matmul | 5641 | 1.04x |
+| nn16 relu | 159007 | 62.87x |
+| nn16 gelu | 5242 | 47.65x |
+| nn16 softmax | 485 | 2.13x |
+
+Its UTF-8 `ascii`, `count` and `valid-a` read 166,000 to 243,000 from one object,
+by core and moment.
+
 With the factors of products as vectors and `int` counters ending at addresses
 (2026-12-25, HISTORY.md), one run on each machine at equal levels, the P-core of
 the Pentium and the X1E (ms: 20M 4x4 products; 400k sums of `a[i] * 2` over 256
