@@ -8751,6 +8751,7 @@ RIVR_NOINLINE void Opt::tidy() {
     changed = false;
     PASS(collapsePhiCycles);
     PASS(simplify);
+    PASS(foldBranches);
     PASS(cse);
     clean();
     PASS(narrow);
@@ -9145,7 +9146,7 @@ void Opt::run() {
     changed = false;
     bool any = false;
     if (step(PS_forwardLoads, [&] { any = loads(true); return changed; }))
-      follow(CLEAN);
+      follow(TIDY);
     // copies of vectors before a merge makes phis of their words
     if (full && (M.features & FT_VEC) && PASS(wholeCopies)) {
       follow(CLEAN);

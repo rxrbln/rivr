@@ -574,7 +574,7 @@ part_plain() {
 		pass=$((pass+1))
 	done
 
-	for t in tests/warn/*.rv tests/warn/*.c; do
+	for t in tests/warn/*.rv tests/warn/*.c tests/warn/*.cc; do
 		[ -e "$t" ] || continue
 		n=warn-$(basename ${t%.*})
 		case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*) continue ;; esac
