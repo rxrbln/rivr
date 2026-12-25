@@ -1,0 +1,49 @@
+== -0 SHORTa
+-- exit 0
+a1 runs
+== -v -w SHORTa
+-- exit 0
+Killed SHORTa(PID) with signal 15
+Killed SHORTa(PID) with signal 15
+a1 ended 143
+a2 ended 143
+b runs
+== SHORTa
+-- exit 1
+SHORTa: no process found
+== -q SHORTa
+-- exit 1
+== -9 SHORTa SHORTb
+-- exit 1
+SHORTa: no process found
+b ended 137
+== -I -s HUP SHORTA
+-- exit 0
+a1 ended 129
+== -r -SIGINT ^SHORT[ab]$ ^SHORT$
+-- exit 1
+^SHORT$: no process found
+== -i SHORTa
+-- exit 1
+Kill SHORTa(PID) ? (y/N) SHORTa: no process found
+a1 runs
+== -i -KILL SHORTa
+-- exit 0
+Signal SHORTa(PID) ? (y/N) a1 ended 137
+== -v -w LONG_a
+-- exit 0
+Killed LONG_a(PID) with signal 15
+a ended 143
+b runs
+== -u USER -w LONG_b
+-- exit 0
+b ended 143
+== -u rivr_no_such_user LONG_b
+-- exit 1
+Cannot find user rivr_no_such_user
+== -s NONE SHORTa
+-- exit 1
+NONE: unknown signal; killall -l lists signals.
+== -l
+-- exit 0
+HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO SYS

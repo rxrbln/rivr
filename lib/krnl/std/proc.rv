@@ -11,7 +11,7 @@ import std.vector;
 pub const isize SPAWN_ARG_COUNT = KRNL_SPAWN_ARG_COUNT;
 pub const isize SPAWN_ARG_BYTES = KRNL_SPAWN_ARG_BYTES;
 
-pub fn i64 getpid() return 0;
+pub fn i64 getpid() return krnl_ring_call(KRNL_OP_GET_ID, 0, 0, 0, 0);
 
 pub fn i64 fork() {
     i64 r = krnl_ring_call(KRNL_OP_FORK, 0, 0, 0, 0);
@@ -387,62 +387,82 @@ pub struct ProcInfo {
     [32]u8 comm;
 }
 
+// the longest name in comm, longer ones are cut
+pub const isize COMM_MAX = 31;
+
 // for sort: ascending process IDs
 pub fn bool proc_pid_less(*ProcInfo a, *ProcInfo b) return a.pid < b.pid;
 
-pub fn bool list_procs(*Vec<ProcInfo> out) {
-    [512]u8 buf;
-    i64 fd = krnl_open("/proc/ps", O_RDONLY);
+// the text of /proc/taskstats by one read, which keeps its records together
+fn bool read_taskstats(*String out) {
+    i64 fd = krnl_open("/proc/taskstats", O_RDONLY);
     if (fd < 0)
         return false;
-    i64 n = krnl_read(fd, &buf[0], 511);
-    krnl_close(fd);
-    if (n <= 0)
-        return false;
-    buf[n as isize] = 0;
+    defer krnl_close(fd);
+    for (i64 cap = 4096;; cap *= 2) {
+        *u8 buf = alloc(cap);
+        if (buf == null)
+            return false;
+        defer free(buf);
+        i64 n = krnl_read_at(fd, buf, cap, 0);
+        if (n <= 0)
+            return false;
+        if n < cap {
+            out.append(buf, n as isize);
+            return true;
+        }
+    }
+    false
+}
 
-    // Parse "#<pid> <name> <state>" tokens from /proc/ps
+fn i64 stats_int(*Str s) {
     isize i = 0;
-    while i < n as isize {
-        while (i < n as isize && (buf[i] == ' ' || buf[i] == '\n'))
-            i += 1;
-        if (i >= n as isize || buf[i] != '#')
-            break;
+    while (i < s.n && s.p[i] == ' ')
         i += 1;
-        i64 pid = 0;
-        while i < n as isize && buf[i] >= '0' && buf[i] <= '9' {
-            pid = pid * 10 + (buf[i] - '0') as i64;
-            i += 1;
+    bool neg = i < s.n && s.p[i] == '-';
+    if (neg)
+        i += 1;
+    i64 v = 0;
+    for (; i < s.n && s.p[i] >= '0' && s.p[i] <= '9'; i += 1)
+        v = v * 10 + (s.p[i] - '0') as i64;
+    *s = s.from(i);
+    if (neg) -v else v
+}
+
+pub fn bool list_procs(*Vec<ProcInfo> out) {
+    String text;
+    if (!read_taskstats(&text))
+        return false;
+    // uptime, idle time, CPUs, KiB per page, ...; then per process: PID, generation, UID, state,
+    // ticks, resident pages, name
+    Str rest = text.view();
+    i64 page_k = 4;
+    for (bool first = true; rest.n > 0; first = false) {
+        isize nl = rest.find_byte('\n', 0);
+        Str line = if (nl < 0) rest else rest.slice(0, nl);
+        rest = if (nl < 0) rest.from(rest.n) else rest.from(nl + 1);
+        if first {
+            for (i32 k = 0; k < 3; k += 1)
+                stats_int(&line);
+            page_k = stats_int(&line);
+            continue;
         }
-        while (i < n as isize && buf[i] == ' ')
-            i += 1;
-        ProcInfo pr;
-        pr.pid = pid;
+        ProcInfo pr = {};
+        pr.pid = stats_int(&line);
+        pr.start_time = (stats_int(&line) << 32) | pr.pid;  // the order of creation, not a time
+        pr.uid = stats_int(&line) as u32;
+        if (line.n < 2)
+            continue;
+        pr.state = line.p[1];
+        line = line.from(2);
+        pr.utime = stats_int(&line);
+        i64 pages = stats_int(&line);
+        pr.rss_k = if (pages > 0) pages * page_k else 0;
         pr.ppid = 1;
-        pr.pgrp = pid;
+        pr.pgrp = pr.pid;
         pr.session = 1;
-        pr.tty_nr = 0;
-        pr.nice = 0;
-        pr.utime = 0;
-        pr.stime = 0;
-        pr.start_time = 0;
-        pr.vsize = 65536;
-        pr.rss_k = 64;
-        pr.uid = 0;
-        isize c = 0;
-        while i < n as isize && buf[i] != ' ' && buf[i] != '\n' {
-            if c < 31 {
-                pr.comm[c] = buf[i];
-                c += 1;
-            }
-            i += 1;
-        }
-        pr.comm[c] = 0;
-        while (i < n as isize && buf[i] == ' ')
-            i += 1;
-        pr.state = if (i < n as isize && buf[i] != ' ' && buf[i] != '\n') buf[i] else 'R';
-        if (i < n as isize)
-            i += 1;
+        for (isize c = 0; c + 1 < line.n && c < COMM_MAX; c += 1)
+            pr.comm[c] = line.p[c + 1];
         out.push(pr);
     }
     true

@@ -1,0 +1,45 @@
+// rivr - std.ids: the numbers of users and groups by their names
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+
+pub fn u32, bool parse_id(Str s) {
+    u64 v, bool ok = s.to_uint(0xffffffff);
+    return v as u32, ok;
+}
+
+// look up name in colon-delimited /etc/passwd or /etc/group (field 2 is id)
+pub fn u32, bool lookup_id(*u8 file, Str name) {
+    i64 fd = open(file);
+    if (fd < 0)
+        return 0, false;
+    defer close(fd);
+    Reader r(fd);
+    Str line;
+    while r.line('\n', &line) {
+        isize c1 = line.find_byte(':', 0);
+        if (c1 < 0)
+            continue;
+        Str field0 = line.slice(0, c1);
+        if (!field0.eq(name))
+            continue;
+        isize c2 = line.find_byte(':', c1 + 1);
+        if (c2 < 0)
+            continue;
+        isize c3 = line.find_byte(':', c2 + 1);
+        if (c3 < 0)
+            c3 = line.n;
+        return parse_id(line.slice(c2 + 1, c3));
+    }
+    return 0, false;
+}
+
+pub fn u32, bool resolve_id(*u8 file, Str s) {
+    u32 id, bool ok = parse_id(s);
+    if (ok)
+        return id, true;
+    lookup_id(file, s)
+}

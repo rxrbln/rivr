@@ -39,6 +39,7 @@ pub const u8 KRNL_OP_SIGACTION = 43;
 pub const u8 KRNL_OP_DUP2 = 49;
 pub const u8 KRNL_OP_FTRUNCATE = 52;
 pub const u8 KRNL_OP_ISATTY = 53;
+pub const u8 KRNL_OP_GET_ID = 56;
 pub const u8 KRNL_OP_FILE_STATUS = 59;
 pub const u8 KRNL_OP_FILE_POSITION = 60;
 pub const u8 KRNL_OP_TTY_CONTROL = 64;
@@ -668,7 +669,7 @@ pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
     r
 }
 
-fn i64 krnl_read_at(i64 fd, *u8 buf, i64 n, u64 at) {
+pub fn i64 krnl_read_at(i64 fd, *u8 buf, i64 n, u64 at) {
     if (n <= 0)
         return 0;
     if (fd < 0 || fd >= KRNL_FDS)

@@ -1,0 +1,202 @@
+// driver: tests/tools/killall.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// killall: signal processes by name, as PSmisc killall, on std.proc and std.regex
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.proc;
+import std.regex;
+import std.signal;
+import std.sys;
+import std.errno;
+import std.args;
+import std.bufio;
+import std.ids;
+
+struct Opts {
+    bool exact, icase, ask, list, quiet, regex, verbose, wait;
+    *u8 sig, user;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'e', "exact", null, Kind.Flag, { .flag = &o.exact }, "require exact match for very long names" },
+    { 'I', "ignore-case", null, Kind.Flag, { .flag = &o.icase }, "case insensitive process name match" },
+    { 'i', "interactive", null, Kind.Flag, { .flag = &o.ask }, "ask for confirmation before killing" },
+    { 'l', "list", null, Kind.Flag, { .flag = &o.list }, "list all known signal names" },
+    { 'q', "quiet", null, Kind.Flag, { .flag = &o.quiet }, "don't print complaints" },
+    { 'r', "regexp", null, Kind.Flag, { .flag = &o.regex }, "interpret NAME as an extended regular expression" },
+    { 's', "signal", "SIGNAL", Kind.Str, { .str = &o.sig }, "send this signal instead of SIGTERM, also as -SIGNAL" },
+    { 'u', "user", "USER", Kind.Str, { .str = &o.user }, "kill only processes running as USER" },
+    { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "report if the signal was successfully sent" },
+    { 'w', "wait", null, Kind.Flag, { .flag = &o.wait }, "wait for processes to die" },
+];
+
+fn bool same_name(Str a, Str b) return if (o.icase) a.cmp_icase(b) == 0 else a.eq(b);
+
+// the file name of the program in the command line, empty without one
+fn Str program_name(*String cmdline) {
+    Str s = cmdline.view();
+    isize end = s.find_byte(' ', 0);
+    if (end >= 0)
+        s = s.slice(0, end);
+    for (isize i = s.n - 1; i >= 0; i -= 1)
+        if (s.p[i] == '/')
+            return s.from(i + 1);
+    s
+}
+
+// the name in full where the command line has it
+fn full_name(*ProcInfo p, *String out) {
+    Str comm(&p.comm[0]);
+    if comm.n == COMM_MAX && read_proc_cmdline(p.pid, out) {
+        Str full = program_name(out);
+        if full.starts_with(comm) {
+            String name(full);
+            out.clear();
+            out.append(name.view());
+            return;
+        }
+    }
+    out.clear();
+    out.append(comm);
+}
+
+fn bool named(*ProcInfo p, Str name) {
+    String full;
+    full_name(p, &full);
+    if (same_name(full.view(), name))
+        return true;
+    // the end of a long name may be unknown
+    !o.exact && full.len() == COMM_MAX && name.n > COMM_MAX &&
+        same_name(full.view(), name.slice(0, COMM_MAX))
+}
+
+fn bool confirmed(*u8 name, i64 pid, i64 sig) {
+    if (sig == SIGTERM)
+        printf("Kill %s(%d) ? (y/N) ", name, pid);
+    else
+        printf("Signal %s(%d) ? (y/N) ", name, pid);
+    u8 first = 0, c = 0;
+    while (read(stdin, &c, 1) == 1 && c != '\n')
+        if (first == 0)
+            first = c;
+    first == 'y' || first == 'Y'
+}
+
+fn bool running(*ProcInfo p) {
+    ProcInfo now;
+    read_proc_info(p.pid, &now) && now.start_time == p.start_time && now.state != 'Z'
+}
+
+fn list_signals() {
+    *u8 sep = "";
+    for (i64 sig = 1; sig <= SIG_MAX; sig += 1) {
+        *u8 name = signal_name(sig);
+        if (name == null)
+            continue;
+        printf("%s%s", sep, name);
+        sep = " ";
+    }
+    printf("\n");
+}
+
+fn isize main(isize argc, **u8 argv) {
+    // -SIGNAL (-9, -TERM, -SIGHUP) is none of getopt's
+    i64 sig = SIGTERM;
+    Vec<*u8> args;
+    bool options = true;
+    for (isize i = 0; i < argc; i += 1) {
+        Str s(argv[i]);
+        if (s.eq_c("--"))
+            options = false;
+        if (i > 0 && options && s.n > 1 && s.p[0] == '-' && parse_signal(s.from(1), &sig))
+            continue;
+        args.push(argv[i]);
+    }
+
+    Args a("killall", "[OPTION]... [-SIGNAL] NAME...", "Send a signal to all processes with one of the names.",
+        &OPTS[0], countof(OPTS));
+    a.parse(args.len(), args.data());
+    if o.list {
+        list_signals();
+        return 0;
+    }
+    if o.sig != null {
+        Str s(o.sig);
+        if !parse_signal(s, &sig) {
+            fprintf(stderr, "%s: unknown signal; killall -l lists signals.\n", o.sig);
+            return 1;
+        }
+    }
+    u32 uid = 0;
+    if o.user != null {
+        Str user(o.user);
+        bool known = false;
+        uid, known = resolve_id("/etc/passwd", user);
+        if !known {
+            fprintf(stderr, "Cannot find user %s\n", o.user);
+            return 1;
+        }
+    }
+    if (a.operands == 0 && o.user == null)
+        usage_error("no process name specified");
+
+    Vec<ProcInfo> procs, sent;
+    if (!list_procs(&procs))
+        fail("cannot open /proc");
+    sort(procs.data(), procs.len(), proc_pid_less);
+
+    ReMode mode = ReMode.Extended | ReMode.Utf8;
+    if (o.icase)
+        mode = mode | ReMode.Icase;
+    i64 self = getpid();
+    bool failed = false;
+    String full;
+    // without a name all processes of the user
+    for (isize i = 0; i < a.operands || (i == 0 && a.operands == 0); i += 1) {
+        Str name(if (a.operands > 0) a.operand(i) else "");
+        Str pat(if (o.regex) name.p else "");
+        Regex re(pat, mode);
+        if (o.regex && re.error() >= 0)
+            fail("invalid pattern '%s': %s", a.operand(i), re.message());
+        bool found = false;
+        for (isize k = 0; k < procs.len(); k += 1) {
+            *ProcInfo p = procs.at(k);
+            // one that has ended waits for its parent only
+            if (p.pid == self || p.state == 'Z' || (o.user != null && p.uid != uid))
+                continue;
+            Str comm(&p.comm[0]);
+            if (a.operands > 0 && !(if (o.regex) re.search(comm, 0) else named(p, name)))
+                continue;
+            full_name(p, &full);
+            if (o.ask && !confirmed(full.c(), p.pid, sig))
+                continue;
+            i64 r = kill(p.pid, sig);
+            if (r == -ESRCH)
+                continue;
+            if r != 0 {
+                fprintf(stderr, "%s(%d): %s\n", full.c(), p.pid, strerror(r));
+                continue;
+            }
+            found = true;
+            sent.push(*p);
+            if (o.verbose)
+                fprintf(stderr, "Killed %s(%d) with signal %d\n", full.c(), p.pid, sig);
+        }
+        if !found {
+            failed = true;
+            if (!o.quiet && a.operands > 0)
+                fprintf(stderr, "%s: no process found\n", a.operand(i));
+        }
+    }
+    if (o.wait)
+        for (isize i = 0; i < sent.len(); i += 1)
+            while (running(sent.at(i)))
+                nanosleep(0, 100_000_000);
+    if (failed) 1 else 0
+}

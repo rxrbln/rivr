@@ -270,6 +270,9 @@ pub struct ProcInfo {
     [32]u8 comm;
 }
 
+// the longest name in comm, longer ones are cut
+pub const isize COMM_MAX = 15;
+
 // for sort: ascending process IDs
 pub fn bool proc_pid_less(*ProcInfo a, *ProcInfo b) return a.pid < b.pid;
 
