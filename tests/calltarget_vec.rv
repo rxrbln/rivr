@@ -1,0 +1,31 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// The code for an indirect call's target goes before unrelated work, not
+// before a store that a vector load of it reads.
+fn i64 op0(i64 a) return a + 1;
+
+fn i64 op1(i64 a) return a * 3;
+
+fn i64 op2(i64 a) return a - 7;
+
+fn i64 op3(i64 a) return a ^ 85;
+
+const [4]fn i64(i64) ops = [op0, op1, op2, op3];
+
+fn i64 pick(*[16]i32 w, i32 a, i64 x) {
+    (*w)[2] = a;
+    i32 s;
+    for (isize i = 0; i < 16; i += 1)
+        s ^= (*w)[i];
+    ops[s & 3](x)
+}
+
+fn main() {
+    [16]i32 w;
+    for (isize i = 0; i < 16; i += 1)
+        w[i] = (i * 4) as i32;
+    // through values: compiled as they are, not inlined
+    fn i64(*[16]i32, i32, i64) f = pick;
+    for (i32 a = 1; a < 5; a += 1)
+        printf("%d\n", f(&w, a, 100));
+}

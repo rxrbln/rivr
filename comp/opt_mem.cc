@@ -1602,8 +1602,8 @@ void Opt::earlyCallTargets() {
         }
         bool stop = in[i->id] == n || i->vol || (effect(i) && i->op != Op::Store);
         for (u32 k = 0; k < slice.n && !stop && i->op == Op::Store; k++)
-          stop = slice[k]->op == Op::Load &&
-                 mayAlias(i->args[0], irAccessBytes(i), slice[k]->args[0], slice[k]->size, b, i->tc, slice[k]->tc);
+          stop = (slice[k]->op == Op::Load || slice[k]->op == Op::VLoad) &&
+                 mayAlias(i->args[0], irAccessBytes(i), slice[k]->args[0], irAccessBytes(slice[k]), b, i->tc, slice[k]->tc);
         if (stop)
           break;
         rest.push(i);
