@@ -3038,7 +3038,7 @@ Var* CParser::cxxKeepTemp(Expr* val, Vec<Stmt*>& out, const Loc& l) {
 // e, an initializer's part, after the statements that make what it refers to:
 // they run in its turn, their variables live around the whole initializer
 Expr* CParser::cxxInPlace(const Vec<Stmt*>& made, Expr* e, const Loc& l) {
-  Vec<Stmt*> run;
+  Vec<Stmt*> run, gone;
   for (Stmt* s : made)
     if (s->k == SK::Let) {
       initPre.push(let(s->var, nullptr, l));
@@ -3049,6 +3049,8 @@ Expr* CParser::cxxInPlace(const Vec<Stmt*>& made, Expr* e, const Loc& l) {
       Stmt* on = mkS(SK::If, l);
       on->e = nameOf(is, l);
       on->then_ = s->then_;
+      gone.push(store(nameOf(is, l), num(0, types.tbool, l)));
+      gone.push(s->then_);
       s->then_ = on;
       initPre.push(let(is, num(0, types.tbool, l), l));
       initPre.push(s);
@@ -3056,7 +3058,21 @@ Expr* CParser::cxxInPlace(const Vec<Stmt*>& made, Expr* e, const Loc& l) {
     } else {
       run.push(s);
     }
-  return run.n ? seq(run, e) : e;
+  if (!run.n)
+    return e;
+  e = seq(run, e);
+  if (gone.n) {
+    // the last made first, each after its flag
+    Vec<Stmt*> undo;
+    for (u32 k = gone.n; k; k -= 2) {
+      undo.push(gone[k - 2]);
+      undo.push(gone[k - 1]);
+    }
+    Stmt* b = mkS(SK::Block, l);
+    b->body = A.slice(undo);
+    keptBy.push(Pair<Expr*, Stmt*>{e, b});
+  }
+  return e;
 }
 
 // the temporary object that e (ptr: that a pointer e points into) is or is a

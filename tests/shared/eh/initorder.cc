@@ -30,6 +30,17 @@ struct N {
   A a;
   D z;
 };
+struct R {
+  D a;
+  const D& r;
+  D&& s;
+  D b;
+};
+struct L {
+  D a;
+  std::initializer_list<D> l;
+  D b;
+};
 struct V {
   V(std::initializer_list<D> l) { printf("V%d ", (int)l.size()); }
   ~V() { printf("~V "); }
@@ -43,10 +54,13 @@ void run(int k) {
   case 4: delete[] new D[3]{D(3).g(), 4, D(5).g()}; break;
   case 5: delete new B{D(3).g(), D(4).g(), D(5).g()}; break;
   case 6: { V v{3, D(4), 5}; } break;
+  case 7: { R r{3, 4, D(2).g(), 5}; } break;
+  case 8: { R r{D(4).g(), D(2).g(), 5, 1}; } break;
+  case 9: { L l{3, {2, 4}, 5}; } break;
   }
 }
 int main() {
-  for (int k = 0; k < 7; k++)
+  for (int k = 0; k < 10; k++)
     for (int b : {0, 4, 104, 5, 105}) {
       bad = b;
       printf("%d.%d: ", k, b);

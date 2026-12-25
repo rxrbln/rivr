@@ -2194,11 +2194,18 @@ Working end to end on all targets:
   - Limits: thread-local variables that a shared library defines are an error;
     gdb does not show the program's; Windows, and hosts whose JIT cannot call
     C functions yet (HP-PA, IA-64).
+- Branches decided late (2026-12-25): the load forwarding behind the loop
+  passes can make both sides of a compare equal, but no value numbering
+  followed, and `tidy()` left branches on constants alone. Both do now: in
+  `<regex>`'s word test the dead cases go (2000 to 1440 bytes on x86-64) and
+  with them a false `-Warray-bounds` (tests/warn/deadcase.cc). Of SQLite, Lua,
+  zstd, bzip2 and the kernels only two functions of SQLite and zstd's lazy
+  matcher change, by at most 128 bytes.
 - Initializers in C++ (2026-12-25), the order as clang's:
   - An exception that leaves a class's initializer destroys each member before
     the temporaries it was made from (`cxxBuilt`); an array goes as a whole,
-    after all temporaries. Open: temporaries that reference members keep are
-    destroyed after all members then (g++ and clang differ there as well).
+    after all temporaries. Temporaries that reference members keep go in their
+    member's turn as well (`keptBy`; clang forgets some of them).
   - The elements of an `initializer_list` were not destroyed when a later one
     threw: a leak (the code for it: 10 % of btop's btop_menu.cpp, all in the
     function that constructs its static menus).

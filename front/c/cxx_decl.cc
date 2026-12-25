@@ -3830,16 +3830,21 @@ Var* CParser::cxxCountBuilt(u32 members, Type* t, const Loc& l, Vec<Stmt*>& out)
   out.push(let(n, num(0, tuintptr(), l), l));
   return n;
 }
-// member k, p, is constructed: an exception destroys it until n is 0
-void CParser::cxxBuilt(Var* n, u64 k, Expr* p, const Loc& l, Vec<Stmt*>& out) {
+// member k, p, is constructed: an exception destroys it until n is 0, and then
+// what its initializer 'from' made for a reference
+void CParser::cxxBuilt(Var* n, u64 k, Expr* p, const Loc& l, Vec<Stmt*>& out, const Expr* from) {
   if (!n)
     return;
   out.push(store(nameOf(n, l), num(k + 1, tuintptr(), l)));
   Type* t = p->ty->plain();
-  if (!cxxNeedsMemberDtor(t))
-    return;
   Vec<Stmt*> ss;
-  cxxDestructMember(t, p, ss, l);
+  if (cxxNeedsMemberDtor(t))
+    cxxDestructMember(t, p, ss, l);
+  for (const auto& kept : keptBy)
+    if (from && kept.first == from)
+      ss.push(kept.second);
+  if (!ss.n)
+    return;
   Stmt *def = mkS(SK::Defer, l), *undo = mkS(SK::If, l);
   undo->e = mkBin(T_GT, nameOf(n, l), num(k, tuintptr(), l), types.tbool, l);
   undo->then_ = mkS(SK::Block, l);
@@ -3876,7 +3881,7 @@ void CParser::cxxInitAs(Expr* dst, Expr* e, const Loc& l, Vec<Stmt*>& to) {
     else
       plain(d, zero(d->ty, l));
     if (t->kind == Type::Struct)
-      cxxBuilt(built, k, d, l, out);
+      cxxBuilt(built, k, d, l, out, x);
     else if (built)
       out.push(store(nameOf(built, l), num(k + 1, tuintptr(), l)));
   };
