@@ -2941,6 +2941,21 @@ below: X1E CoreMark 57,737 / 58,573 (scalar, vec), LINPACK 100 8,691 /
 7,189 / 11,673, SciMark composite 6,298 / 3,819 / 5,380, Richards 26.9 to
 24.2 to 25.1 ms.
 
+With vectors kept out of stack slots (2026-12-25, HISTORY.md), functions of
+GNU C's `vector_size` on four floats, one run on each machine, baseline
+vectors of both compilers (ms: 20M calls of `*r = *a * *b + *c`, 41M vectors
+summed in a loop, 20M products of 4x4 matrices):
+
+| | Pentium (E-core), before | new | gcc | X1E, before | new | gcc |
+|---|---:|---:|---:|---:|---:|---:|
+| `a * b + c` | 118 | 75 | 75 | 110 | 66 | 66 |
+| sum | 235 | 37 | 37 | 205 | 39 | 39 |
+| 4x4 product | 281 | 169 | 127 | 192 | 85 | 41 |
+
+The product still builds its vectors of one repeated lane in memory. The code
+of all kernels is the same as before; bzip2 1.1 (user time against the build
+before: `-9` +0.2% and +0.9%, `-d` -1.1% and +0.8%) is within the spread.
+
 The kernels at b73b57ef1 (one run on each machine) are within the spread of
 432ca1a9e's below: on the X1E CoreMark 57,855 / 57,034 / 57,807, LINPACK 100
 12,548 / 8,701 / 12,558, SciMark composite 5,761 / 4,798 / 5,759, Richards

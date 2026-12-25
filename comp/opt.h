@@ -20,7 +20,7 @@
 // clang-format off
 #define OPT_PASSES(X)                                                                               \
   X(simplify) X(dominatingConditions) X(foldBranches) X(mergeBlocks) X(forward) X(cse)              \
-  X(hoistCommon) X(inlineMemCalls) X(sroa) X(promote)                \
+  X(hoistCommon) X(inlineMemCalls) X(sroa) X(promote) X(promoteVectors) \
   X(forwardLoads) X(thread) X(boundedIncrements) X(mergeConditions) X(ifConvert)    \
   X(narrow) X(narrowLoads) X(collapsePhiCycles) X(unswitchLoops)                 \
   X(combineAccesses) X(hoistInvariants) X(promoteLoops) X(vectorize) X(vectorizeSearches)           \
@@ -530,6 +530,7 @@ struct Opt : OptEpochs {
   bool dfaThread();
   void inlineMemCalls();
   void sroa();
+  void promoteVectors();
   void promote();
   static bool loadExtends(Inst* e);
   void narrowLoads();
@@ -669,6 +670,9 @@ struct Opt : OptEpochs {
   bool covers(Inst* a, Inst* l) { return !M.strictAlias || !a->tc || a->tc == l->tc; }
   bool forwards(Inst* l, Inst* s);
   bool forwardStore(Inst* l, Inst* s);
+  bool forwardCopies(Inst* l, Inst* s);
+  static bool wholeVec(Inst* i);
+  static bool onlyCopied(Inst* l);
   void toExt(Inst* l, Inst* v);
   struct MemOp {
     Inst* i;

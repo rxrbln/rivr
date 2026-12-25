@@ -3,9 +3,10 @@
 // next one's header: independent loops, loops over arrays that may overlap
 // (their own runtime checks), a reduction feeding the next loop, search
 // loops before and after element-wise ones (an aligned and a page-checked
-// vector loop each), two loops in an outer loop, main's zeroed arrays (16)
+// vector loop each), two loops in an outer loop, main's zeroed arrays (16);
+// vector loops of up to four iterations are unrolled
 // ir-target: x86-64
-// ir-count: 79 vstore
+// ir-count: 91 vstore
 // ir-count: 10 vall
 // modes: ext
 fn two(*u8 a, *u8 b, isize n) {

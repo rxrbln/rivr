@@ -9074,8 +9074,6 @@ void Opt::run() {
       break;
     dirty = false;
     follow(FIX);
-    if (!any)
-      break;
   }
   if (full) {
     if (PASS(rotateLoops))
@@ -9163,6 +9161,16 @@ void Opt::run() {
   verify("opt-memory");
   if (full && step(PS_slpVectorize, [&] { return slpVectorize(M, f); })) {
     follow(CLEAN);
+    // the copies it made vectors of may read what vector loops wrote
+    changed = false;
+    PASS(forwardLoads);
+    PASS(promoteVectors);
+    if (changed) {
+      follow(CLEAN);
+      PASS(deadStores);
+      dseIn.reset();
+      follow(CLEAN);
+    }
     verify("opt-slp");
   }
   // from -O2 on, as GCC's default

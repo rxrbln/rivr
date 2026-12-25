@@ -2177,6 +2177,24 @@ Working end to end on all targets:
     are mangled as g++'s; so are packs of the enclosing class.
   - `is_assignable` and assignments know the implicit copy assignment
     beside a class's other `operator=`.
+- Vectors that pass through stack slots (2026-12-25), on units of fixed width:
+  - A vector is often copied in other lanes than it was computed in (a
+    structure's 16 bytes as two words), so its load did not match the store.
+    Where the load is only stored again, that store now writes the computed
+    value as the first one did (`forwardCopies`): no lanes are reinterpreted,
+    so byte order does not matter.
+  - A slot only loaded and stored as one whole vector becomes a value, also
+    around loops (`promoteVectors`); copies and zeros take the lane type of
+    its other accesses.
+  - A vector loop of at most four iterations is unrolled. The rounds of
+    unrolling after vectorization also ended before the simplified bounds of
+    the new loops were looked at again.
+  - `a * b + c` on four floats: 31 to 19 bytes on x86-64 and 40 to 24 on
+    AArch64, a sum over an array 90 to 47 (GCC: 54), eight floats 66 to 28.
+    Sixteen such functions take 38% less code on x86-64, 37% on AArch64, 38%
+    on POWER8 and 14% with AVX2 (`tests/c/vecslots.c`).
+  - Open: scalable units (RVV, SVE), whose loops over a vector's lanes keep
+    their run-time length, and a 32-byte result copied in halves (AVX2).
 - GNU C's vectors, `vector_size` (2026-12-25), an overlay of the C and C++
   front end (`front/c/vec.cc`) without changes to the IR or a backend:
   - A vector is an aligned structure of an array of lanes. Each operation
@@ -2201,9 +2219,8 @@ Working end to end on all targets:
     other definitions and calls are errors, not silently incompatible. (Not
     detected: the address of such a `static` function given to code of
     another compiler.)
-  - Open: a result passes through a stack slot (a store and a load of 16
-    bytes, `mad` 31 bytes to GCC's 13), a vector variable in a loop stays in
-    memory, and lanes the vectorizer does not take run one by one.
+  - Open: lanes the vectorizer does not take run one by one, and a vector of
+    one repeated lane (`{v[0], v[0], v[0], v[0]}`) is built in memory.
   - Boost's `dll` compiles and runs; `<experimental/simd>` needs
     `x86intrin.h`.
 - Alpha (2026-12-25): a structure of one `_Complex float` in `...` passes by

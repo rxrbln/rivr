@@ -3,12 +3,12 @@
 // exit: 0
 // loops whose two sides store to one element: the address is common code
 // and the stores one store of a select, which the vectorizer takes, also
-// where each side keeps an operation of its own (two); what is left of
-// each loop is the one store of the scalar iterations
+// where each side keeps an operation of its own (two); each of the
+// three scalar iterations left of each loop, unrolled, has one store
 // ir-target: x86-64
 // ir-only: thresh two
 // ir: vstore
-// ir-count: 2 store32
+// ir-count: 6 store32
 const isize N = 103;
 
 [N]i32 x;

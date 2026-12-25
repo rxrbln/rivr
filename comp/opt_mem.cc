@@ -537,6 +537,129 @@ void Opt::promote() {
   trimNestedVec(acc, 64, 1024);
 }
 
+// a load of full lanes that only stores of the same lanes use: of any lane type
+bool Opt::onlyCopied(Inst* l) {
+  if (l->op != Op::VLoad || !wholeVec(l) || l->size != laneBytes(l->ty))
+    return false;
+  for (Inst* u : l->users)
+    if (u->op != Op::DbgValue && (u->op != Op::VStore || u->args[1] != l || !wholeVec(u) || u->size != l->size || u->args[2]->imm != l->args[1]->imm))
+      return false;
+  return true;
+}
+
+// A slot only loaded and stored as one whole vector becomes a value. Copies
+// and zeros take the lane type of its other accesses.
+void Opt::promoteVectors() {
+  u32 ns = f->slots.n;
+  if (f->hasEh || !ns || !M.vec.bytes)
+    return;
+  Vec<Vec<Inst*>> acc;
+  Vec<u8> bad, ty;
+  acc.resize(ns);
+  bad.resize(ns);
+  ty.resize(ns);
+  auto zero = [](Inst* v) { return v->op == Op::VSplat && isC(v->args[0]) && !v->args[0]->imm; };
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts) {
+      if (i->dead || (i->op != Op::Slot && i->op != Op::SlotEnd))
+        continue;
+      u32 s = (u32)i->imm;
+      if (i->op == Op::SlotEnd) {
+        acc[s].push(i);
+        continue;
+      }
+      for (Inst* u : i->users) {
+        if (u->op == Op::DbgValue)
+          continue;
+        bool st = u->op == Op::VStore;
+        Inst* v = st ? u->args[1] : u;
+        u32 bytes = f->slots[s].size;
+        if (!wholeVec(u) || u->args[0] != i || v == i || u->size != laneBytes(v->ty) || u->size * u->args.back()->imm != bytes) {
+          bad[s] = 1;
+          break;
+        }
+        acc[s].push(u);
+        if (onlyCopied(v) || (st && zero(v)))
+          continue;
+        bad[s] |= ty[s] && ty[s] != v->ty;
+        ty[s] = v->ty;
+      }
+    }
+  Repair r(*this);
+  for (u32 n = 0; n < ns; n++) {
+    u8 t = ty[n];
+    bool ok = t && !bad[n];
+    // the values of slots before may have become others
+    for (Inst* a : acc[n]) {
+      Inst* v = a->op == Op::VStore ? a->args[1] : a;
+      ok = ok && (a->op == Op::SlotEnd || v->ty == t || onlyCopied(v) || (v != a && zero(v)));
+    }
+    if (!ok)
+      continue;
+    u32 lanes = f->slots[n].size / laneBytes(t);
+    auto retype = [&](Inst* x) {
+      x->size = (u8)laneBytes(t);
+      setArg(x, x->args.n - 1, constBefore(x, lanes, IT_W));
+    };
+    Block* entry = f->blocks[0];
+    u32 at = 0;
+    while (entry->insts[at]->op == Op::Arg)
+      at++;
+    Inst* k = insertAt(entry, at, Op::Const, laneTy(t), f->loc);
+    Inst* none = insertAt(entry, at + 1, Op::VSplat, t, f->loc);
+    addArg(none, k);
+    for (Inst* a : acc[n]) {
+      Inst* v = a->op == Op::VStore ? a->args[1] : a;
+      if (a->op == Op::SlotEnd || v->ty == t)
+        continue;
+      if (v->op == Op::VSplat) {
+        setArg(a, 1, none);
+        continue;
+      }
+      v->ty = t;
+      retype(v);
+      for (Inst* u : v->users)
+        if (u->op == Op::VStore)
+          retype(u);
+    }
+    for (u32 b = 0; b < f->blocks.n; b++)
+      f->blocks[b]->id = b;
+    r.reset(t);
+    r.none = none;
+    Vec<u8> mine;
+    mine.resize(f->nextId);
+    for (Inst* a : acc[n])
+      mine[a->id] = 1;
+    auto own = [&](Inst* i) { return !i->dead && i->id < mine.n && mine[i->id]; };
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (own(i) && i->op != Op::VLoad)
+          r.define(b, i->op == Op::VStore ? i->args[1] : none);
+    for (Block* b : f->blocks) {
+      Inst* cur = nullptr;
+      for (u32 q = 0; q < b->insts.n; q++) {
+        Inst* i = b->insts[q];
+        if (!own(i))
+          continue;
+        if (i->op == Op::VLoad) {
+          Inst* v = cur ? cur : r.atEntry(b);
+          r.subst(i, v);
+          replace(i, v);
+        } else {
+          cur = i->op == Op::VStore ? i->args[1] : none;
+          kill(i);
+        }
+      }
+    }
+    for (DbgVar& v : f->dbgVars)
+      if (v.slot == (i32)n)
+        v.slot = -1;
+    f->slots[n].size = 0;
+    f->slots[n].align = 1;
+    changed = true;
+  }
+}
+
 // an extension of a load that extends from no more bits (zero extension
 // from fewer bits is both)
 bool Opt::loadExtends(Inst* e) {
@@ -1271,6 +1394,36 @@ RIVR_NOINLINE bool Opt::forwards(Inst* l, Inst* s) {
          !__builtin_add_overflow(soff, (i64)s->size, &send) && lend <= send;
 }
 
+// a load or store of a constant number of lanes
+bool Opt::wholeVec(Inst* i) {
+  return (i->op == Op::VLoad || i->op == Op::VStore) && !i->vol && !i->imm && (i->aux == 0 || i->aux == 2) &&
+         i->args.n == (i->op == Op::VLoad ? 2 : 3) && isC(i->args.back());
+}
+
+// A vector load of what store s wrote in lanes of another type: the stores that only
+// copy it write what s wrote, in its form. True if the load has no other use.
+RIVR_NOINLINE bool Opt::forwardCopies(Inst* l, Inst* s) {
+  if (l->op != Op::VLoad || s->op != Op::VStore || !wholeVec(l) || !wholeVec(s) || l->size != laneBytes(l->ty) ||
+      l->size * l->args[1]->imm != s->size * s->args[2]->imm || !sameAddr(s->args[0], l->args[0]) || (s->bb != l->bb && !M.vec.bytes))
+    return false;
+  u32 left = 0;
+  Vec<Inst*> copies;
+  for (Inst* u : l->users)
+    if (u->op == Op::VStore && u->args[1] == l && wholeVec(u) && u->size == l->size && u->args[2]->imm == l->args[1]->imm)
+      copies.push(u);
+    else
+      left += u->op != Op::DbgValue;
+  for (Inst* u : copies) {
+    setArg(u, 1, s->args[1]);
+    setArg(u, 2, s->args[2]);
+    u->size = s->size;
+    u->sign = s->sign;
+    u->noOvf = s->noOvf;
+    changed = true;
+  }
+  return copies.n && !left;
+}
+
 RIVR_NOINLINE bool Opt::forwardStore(Inst* l, Inst* s) {
   Inst* v = s->args[1];
   if (!forwards(l, s))
@@ -1813,6 +1966,8 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       }
       return matchAvailLoad(i, e.inst, &im, &am, st, same, wid);
     });
+    if (!st && !same && !wid && i->op == Op::VLoad)
+      return apply && find(im, [&](AvailEnt& e, const MemOp& am) { return !e.mixed && am.off == im.off && forwardCopies(i, e.inst); });
     if (!st && !same && !wid)
       return joinStores(i, im, baseHead[baseHash(im.base) & mask]);
     if (!apply)

@@ -893,7 +893,7 @@ static GenMark unrollMark;
 
 RIVR_NOINLINE bool Opt::unroll(Block* H, bool onlyDriven) {
   const u32 MAXIT = 128, MAXINSTS = M.level >= 3 ? 1200 : 600;
-  const u32 SIDEIT = 8, SIDEINSTS = M.level >= 3 ? 128 : 64;
+  const u32 SIDEIT = 8, SIDEINSTS = M.level >= 3 ? 128 : 64, VECIT = 4;
   bool driven = false, side = false;
   static Vec<Block*> latches, outside, work, loop, path;
   Vec<u32>& inMark = unrollMark.mark;
@@ -914,11 +914,19 @@ RIVR_NOINLINE bool Opt::unroll(Block* H, bool onlyDriven) {
   splitPreds(H, latches, outside);
   if (!latches.n || !outside.n)
     return false;
-  auto hasDisq = [](Block* b) {
+  // lanes of a fixed number, in few iterations
+  bool vec = false;
+  auto effect = [&](Inst* i) {
+    if (!isVecTy(i->ty) && i->op != Op::VStore)
+      return isMemEffect(i->op) || i->op == Op::VLen;
+    vec = true;
+    return !postVec || !M.vec.bytes || i->vol;
+  };
+  auto hasDisq = [&](Block* b) {
     for (Inst* i : b->insts) {
       if (i->dead || i->op == Op::DbgValue || i->op == Op::Phi)
         continue;
-      if (isMemEffect(i->op) || i->op == Op::VLen || isVecTy(i->ty))
+      if (effect(i))
         return true;
     }
     Inst* t = b->term();
@@ -1067,7 +1075,7 @@ RIVR_NOINLINE bool Opt::unroll(Block* H, bool onlyDriven) {
         }
         if (++insts > (driven ? 16 * MAXINSTS : MAXINSTS))
           return false;
-        if (isMemEffect(i->op) || i->op == Op::VLen || isVecTy(i->ty))
+        if (effect(i))
           return false;
         env[i->id] = evalInst(i, inMark, inGen, env);
         residual += i != b->term() && !isC(i) && env[i->id].k == EV_NONE;
@@ -1107,7 +1115,7 @@ RIVR_NOINLINE bool Opt::unroll(Block* H, bool onlyDriven) {
       b = next;
     }
   }
-  if (!exitTo || (onlyDriven && !driven) || (side && (starts.n > SIDEIT || residual > SIDEINSTS)))
+  if (!exitTo || (onlyDriven && !driven) || ((vec || side) && (starts.n > (vec ? VECIT : SIDEIT) || residual > SIDEINSTS)))
     return false;
   // -Os, -Oz, -O1: only where the copies are no larger than the loop (its
   // branches included), what evaluates to constants folds away

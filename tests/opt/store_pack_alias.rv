@@ -4,7 +4,7 @@
 // alias (including qa == pa).
 // ir-target: x86-64
 // ir-flags: --cpu x86-64-v2
-// ir-count: 8 :v8 = vnarrow
+// ir-count: 10 :v8 = vnarrow
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
