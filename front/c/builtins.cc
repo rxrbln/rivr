@@ -395,7 +395,7 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     return nameOf(v, l);
   };
   auto k = [&](i64 v, Type* t) { return num((u64)v, t, l); };
-  auto plus = [&](Expr* p, Expr* n) { return mkBin(T_PLUS, p, cast(n, tintptr()), pu8, l); };
+  auto plus = [&](Expr* p, Expr* n) { return advance(cast(p, pu8), n, false, l); };
   auto set = [&](Expr* to, Expr* v) { return exprStmt(assign(to, v, l)); };
   auto block = [&](Vec<Stmt*>& v) {
     Stmt* b = mkS(SK::Block, l);
@@ -449,11 +449,21 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     ss.push(set(at_, cast(vaArg(p, types.ptr(ty), l), pu8)));
     return result();
   }
+  if (T.cc == CC_PA32) {
+    // words growing down from *p, narrower values at the end of theirs
+    const u32 size = (u32)ty->size(), all = size > 4 ? 8 : 4;
+    Expr* next = deref(p, l);
+    ss.push(set(next, cast(binary(T_AMP, binary(T_MINUS, cast(next, ut), k(all, ut), l), k(-(i64)all, ut), l), next->ty)));
+    ss.push(set(at_, plus(cast(next, pu8), k(all - size, ut))));
+    return result();
+  }
   if (!tvaTag) {
     // an array of words, on big endian narrower scalars at the end of theirs
-    const u32 word = T.wordBits() / 8, size = (u32)ty->size(), np = part.pieces.n;
+    const u32 word = T.cc == CC_AVR ? 1 : T.wordBits() / 8, size = (u32)ty->size(), np = part.pieces.n;
     const bool halves = np > 1 && part.pieces[1].off < word,  // ELFv2: the parts of a _Complex
         words = T.cc == CC_SPARC32 && size > word;            // not aligned to their pair
+    if (T.cc == CC_PA64 && size > word)
+      natAlign = 16;
     fromStack(ss, deref(p, l), halves ? np * word : size, word, std::min(natAlign, (u32)vaD->align));
     if (T.bigEndian && size < word && (!np || part.pieces[0].shift))
       ss.push(set(at_, plus(at_, k(word - size, ut))));
@@ -499,6 +509,62 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     fromStack(stack, ap_(2), size, 4, f || n == 2 ? 8 : 4);
     Stmt* s = mkS(SK::If, l);
     s->e = isTrue(binary(T_LE, next, k(8 - (i64)n, ut), l));
+    s->then_ = block(reg);
+    s->else_ = block(stack);
+    ss.push(s);
+    return result();
+  }
+  if (T.cc == CC_I860) {
+    // the next words of its kind, a pair from an even one, structures on the stack
+    const bool f = ty->isFloat(), mem = ty->kind == Type::Struct;
+    const u32 size = (u32)alignUp(ty->size(), 4), n = size / 4, align = mem ? std::min(std::max(natAlign, 4u), 16u) : size;
+    Vec<Stmt*> stack;
+    fromStack(stack, ap_(3), size, 4, align);
+    if (mem) {
+      for (Stmt* s : stack)
+        ss.push(s);
+      return result();
+    }
+    Expr *used = ap_(f), *next = cast(used, ut);
+    if (n == 2 && f)
+      next = binary(T_AMP, binary(T_PLUS, next, k(1, ut), l), k(-2, ut), l);
+    next = let_(ut, next);
+    ss.push(set(used, cast(binary(T_PLUS, next, k(n, ut), l), used->ty)));
+    Vec<Stmt*> reg;
+    reg.push(set(at_, plus(ap_(2), binary(T_PLUS, binary(T_STAR, next, k(4, ut), l), k(f ? 0 : 32, ut), l))));
+    Stmt* s = mkS(SK::If, l);
+    s->e = isTrue(binary(T_LE, next, k((f ? 8 : 12) - (i64)n, ut), l));
+    s->then_ = block(reg);
+    s->else_ = block(stack);
+    ss.push(s);
+    return result();
+  }
+  if (T.cc == CC_SH4) {
+    // the next of its kind, doubles from an even register, where all of it is saved, else on the stack
+    const bool f = locs.n ? locs[0].fp : ty->isFloat(), single = f && (part.pieces.n ? part.pieces[0].size : ty->size()) == 4;
+    const u32 size = (u32)alignUp(ty->size(), 4);
+    Expr *used = ap_(f ? 2 : 0), *next = cast(used, ut);
+    if (f && !single)
+      next = binary(T_AMP, binary(T_PLUS, next, k(7, ut), l), k(-8, ut), l);
+    next = let_(ut, next);
+    Vec<Stmt*> reg, stack;
+    reg.push(set(used, cast(binary(T_PLUS, next, k(size, ut), l), used->ty)));
+    if (single && size == 8) {
+      // a _Complex float: sh4Complex's registers, saved as halves of doubles
+      Var* v = newVar(0, ty->plain(), l);
+      v->mem = true;
+      ss.push(let(v, nullptr, l));
+      Expr *to = cast(addrOf(nameOf(v, l), types.ptr(ty->plain())), pu8), *odd = let_(ut, binary(T_AMP, next, k(4, ut), l));
+      Type* pf = types.ptr(types.tf32);
+      reg.push(store(deref(retype(to, pf), l), deref(cast(binary(T_PLUS, next, binary(T_CARET, odd, k(4, ut), l), l), pf), l)));
+      reg.push(store(deref(retype(plus(to, k(4, ut)), pf), l), deref(cast(binary(T_PLUS, next, odd, l), pf), l)));
+      reg.push(set(at_, to));
+    } else {
+      reg.push(set(at_, cast(next, pu8)));
+    }
+    fromStack(stack, ap_(4), size, 4, 4);
+    Stmt* s = mkS(SK::If, l);
+    s->e = isTrue(binary(T_LE, binary(T_PLUS, next, k(size, ut), l), cast(ap_(f ? 3 : 1), ut), l));
     s->then_ = block(reg);
     s->else_ = block(stack);
     ss.push(s);

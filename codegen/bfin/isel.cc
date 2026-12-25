@@ -9,7 +9,11 @@ namespace bfin {
 namespace {
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {
+    spReg = SP;
+    slotOp = LEA;
+    addrCls = RC_ADDR;
+  }
 
   Vec<u8> inP;  // by instruction id: value lives in RC_ADDR (P0-P5)
 
@@ -32,6 +36,7 @@ struct Sel : ISel {
       return false;
     switch (x->op) {
     case ::Op::Slot:
+    case ::Op::VaStack:
     case ::Op::Global:
     case ::Op::Func:
     case ::Op::Add:
@@ -128,6 +133,7 @@ struct Sel : ISel {
   bool foldsSelect(Inst* c) override { return isCmp(c->op); }
 
   void entry() override { stdEntry(P_ENTRY); }
+  void selMov(u32 d, u32 s, u8) override { putI(P_MV, d, s); }
 
   void emitJump(u32 b) {
     putBr(P_J, b);
@@ -1001,7 +1007,8 @@ struct Sel : ISel {
 
   u32 abiArgBit(const ArgLoc& l) override { return 1u << l.reg; }
   u32 abiReg(Inst* x) override { return isC(x) ? toR(x) : v(x); }
-  void abiStoreArg(const ArgLoc& l, u32 val, u8, bool) override { putS(ST32, SP, val, l.off); }
+  void abiStoreArg(const ArgLoc& l, u32 val, u8, bool in) override { putS(ST32, SP, val, l.off).flags = in ? MF_INARG : 0; }
+  u32 abiArgReg(const ArgLoc& l) override { return argRegs[l.reg]; }
   void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { putI(P_MV, argRegs[l.reg], val); }
   void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putI(P_MV, dst, R0 + l.reg); }
   void abiCallInd(MInst& c, u32 tgt) override {

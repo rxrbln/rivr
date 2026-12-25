@@ -87,16 +87,22 @@ void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& re
 // in front of the stack arguments, in the caller's frame or, below them, the
 // callee's, with which they are one array of words that a plain pointer walks.
 struct VaRegs {
-  u8 n, step;
+  u8 n;
+  i8 step;  // negative: the arguments grow down
   i16 off;
-  u8 ty;  // as which they are stored
+  u8 ty;               // as which they are stored
+  u8 first = 0;        // ArgLoc::reg of register 0
+  bool pairs = false;  // SH-4: floats by pairs, whole ones
 };
 // a member of a va_list that is a structure: size bytes (0: a pointer),
-// at va_start add + mul * the registers used, or an address + add
+// at va_start add + mul * the registers used, or an address + add (+ mul *
+// the integer or float registers used)
 enum VaFrom : u8 { VA_INTS,
                    VA_FLOATS,
                    VA_STACK,
-                   VA_SAVED };
+                   VA_SAVED,
+                   VA_SAVED_INTS,
+                   VA_SAVED_FLOATS };
 struct VaField {
   const char* name;
   u8 size;

@@ -290,7 +290,7 @@ void IA64::finalize(MFunc& f) {
   u32 nin = (u32)(maxIn + 1), nloc = (u32)(maxLoc + 1), nout = (u32)(maxOut + 1);
   bool calls = f.hasCalls;
   // a frame of its own unless only the incoming arguments are used
-  bool alloc = calls || lc || nloc || nout || nin > nargs;
+  bool alloc = calls || lc || nloc || nout || nin > nargs || f.argHome;
   u32 pfs = R2, rp = 0, lcs = 0, prs = 0;
   if (calls) {
     pfs = LOC0 + nloc;
@@ -330,7 +330,7 @@ void IA64::finalize(MFunc& f) {
       saved.push(makePair(r, off));
       off += 16;
     }
-  i64 F = alignUp(off, 16);
+  i64 F = alignUp(off, 16) + f.argHome;
   checkFrameSize(f, F);
   f.frameSize = F;
 
@@ -844,7 +844,7 @@ struct IaEmitter : Emitter {
     if (base == SP) {
       x.mk = MK_FRAME;
       x.moff = m.imm;
-      x.mtaken = (m.aux & 2) && m.sym < f.slots.n && f.slots[m.sym].taken;
+      x.mtaken = (m.aux & 32) || ((m.aux & 2) && m.sym < f.slots.n && f.slots[m.sym].taken);
       return;
     }
     x.mk = MK_BASE;
@@ -1294,6 +1294,15 @@ struct IaEmitter : Emitter {
       bool post = m.op != STF8 && (m.aux & 1);
       u32 x6 = m.op == STF8 ? 0x31u : (m.op >= STFS ? x6f[m.op - STFS] : 0x30u + m.op - ST1);
       u32 val = post ? m.r[2] : a;
+      if (m.aux & 32) {
+        // an argument the caller may not have passed: tnat.z p6, p7 = val; (p7) mov val = r0
+        Ins& t = add(U_I, opc(5) | fld(7, 27, 6) | fld(val, 20, 7) | fld(1, 13, 1) | fld(6, 6, 6));
+        t.i0 = true;
+        t.r(val);
+        t.w(RES_P + 6);
+        t.w(RES_P + 7);
+        mov(val, 0, 7);
+      }
       u32 ad = post ? d : address(d, m.imm);
       u64 bits = opc((fp ? 6u : 4u) + post) | fld(x6, 30, 6) | fld(fp ? fr(val) : val, 13, 7) | fld(ad, 20, 7);
       Ins& x = add(U_M, post ? inc9(bits, m.imm, true) : bits);
@@ -3083,7 +3092,7 @@ struct IaEmitter : Emitter {
     if (base == SP) {
       x.kind = MK_FRAME;
       x.off = m.imm;
-      x.taken = (m.aux & 2) && f.slots[m.sym].taken;
+      x.taken = (m.aux & 32) || ((m.aux & 2) && f.slots[m.sym].taken);
       x.base = 0;
       return true;
     }

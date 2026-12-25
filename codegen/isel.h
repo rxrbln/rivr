@@ -510,6 +510,7 @@ struct ISel {
   u16 stLdW = 0, stStW = 0, stLdF32 = 0, stStF32 = 0, stLdF64 = 0, stStF64 = 0;
   u32 inargReg = 0;  // 0: spReg
   i64 inargOff = 0;
+  u32 inargFlag = MF_INARG;  // 0: not from the frame
   virtual u32 abiArgBit(const ArgLoc&) { return 0; }
   virtual u32 abiReg(Inst* i) { return reg(i); }
   virtual u32 abiArgReg(const ArgLoc&) { fatal("internal: no abiArgReg"); }
@@ -528,7 +529,8 @@ struct ISel {
   virtual bool abiSortArgs() { return false; }
   virtual u32 abiArgOrder(const ArgLoc&) { return 0; }
   u32 abiMoveArgs(Inst* i, u32 first, const Vec<u32>& av, const Vec<ArgLoc>& al, bool tail);
-  void stdEntry(u16 opEntry);
+  // inarg: the register (its bit in aux) with the address for inargReg
+  void stdEntry(u16 opEntry, u32 inarg = 0, u32 aux = 0);
   // a definition with '...' that reads its arguments (isVaArea), its save area in the frame
   const VaDesc* va = nullptr;
   i32 vaSlot = -1;
@@ -536,15 +538,17 @@ struct ISel {
   template <class F>
   void vaRegs(F g) {
     for (u32 c = 0; va && c < countof(va->regs); c++)
-      for (u32 k = c ? f.abi.nfr : f.abi.ngr; k < va->regs[c].n; k++) {
+      for (u32 by = 1 + va->regs[c].pairs, k = (c ? f.abi.nfr : f.abi.ngr) / by * by; k < va->regs[c].n; k += by) {
         ArgLoc l;
         l.fp = c;
-        l.reg = (u16)k;
+        l.reg = (u16)(va->regs[c].first + k);
         l.off = va->regs[c].off + (i32)k * va->regs[c].step;
         g(l, va->regs[c].ty);
       }
   }
   void vaSave();
+  // the area's address where the slot is not aligned enough, else 0
+  virtual u32 vaBase() { return 0; }
   void selVaArea(Inst* i);
   void stdCall(Inst* i, u16 opCall, u16 opCallR);
   void stdTailCall(Inst* i, u16 opTail);

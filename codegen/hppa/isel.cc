@@ -223,6 +223,7 @@ struct Sel : ISel {
   i64 callBlock = 0;
   bool callStack = false;
   u32 abiArgBit(const ArgLoc& l) override { return mask(argReg(l)); }
+  u32 abiArgReg(const ArgLoc& l) override { return argReg(l); }
   void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool tail) override {
     callStack = true;
     if (tail)
@@ -252,12 +253,13 @@ struct Sel : ISel {
   void call(Inst* i) {
     const CallSig& g = callSig(i);
     callBlock = w64 ? -48 - (i64)g.argStack : 0;
-    callStack = false;
+    callStack = g.variadic;
     stdCall(i, P_CALL, P_CALLR);
   }
 
   bool tailOk(Inst* i) override {
-    return !w64 || !(T.object || T.pic) || !M.funcs[(u32)i->imm]->exported;
+    // (one with '...' reads its arguments through r29)
+    return !w64 || (!callSig(i).variadic && (!(T.object || T.pic) || !M.funcs[(u32)i->imm]->exported));
   }
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override {
@@ -985,15 +987,15 @@ struct Sel : ISel {
   }
 
   void entry() override {
-    stdEntry(P_ENTRY);
-    bool stack = false;
+    bool stack = va;
     for (ArgLoc& l : f.abi.locs)
       stack |= l.stack;
-    if (w64 && stack) {
-      cb->insts.back().aux |= mask(RET1);
-      ap = newV();
-      putI(P_MV, ap, RET1);
-    }
+    if (!w64 || !stack)
+      return stdEntry(P_ENTRY);
+    ap = inargReg = newV();
+    inargOff = -64;
+    inargFlag = 0;
+    stdEntry(P_ENTRY, RET1, mask(RET1));
   }
 };
 

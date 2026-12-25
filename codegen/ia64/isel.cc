@@ -46,6 +46,7 @@ struct Sel : ISel {
     zeroReg = R0;
     spReg = SP;
     slotOp = ADDS;
+    inargOff = 16;  // the caller's scratch area
   }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
@@ -255,9 +256,14 @@ struct Sel : ISel {
     return load ? LD8 : ST8;
   }
 
-  void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool) override {
-    putS(stackOp(ty, false), SP, val, 16 + l.off);
+  void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool in) override {
+    MInst& m = putS(stackOp(ty, false), SP, val, 16 + l.off);
+    if (in) {
+      m.flags = MF_INARG;
+      m.aux = 32;  // maybe not passed, read through a va_list
+    }
   }
+  u32 abiArgReg(const ArgLoc& l) override { return argReg(l, false); }
   void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putMov(dst, retReg(l)); }
   RIVR_NOINLINE void call(Inst* i) {
     // the callee's descriptor sets gp in pic/object code; external PLT calls in JIT also switch gp

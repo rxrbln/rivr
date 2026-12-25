@@ -1801,7 +1801,7 @@ struct Lower {
       x.size = v.size ? v.size : (u8)(M.ptrBits / 8);
       x.off = (u32)alignUp(x.off, x.size);
       Inst* val = v.from == VA_STACK   ? area(Op::VaStack, v.add ? v.add : s.vaOff)
-                  : v.from == VA_SAVED ? area(Op::VaSaved, v.add)
+                  : v.from >= VA_SAVED ? area(Op::VaSaved, v.add + v.mul * (v.from == VA_SAVED_FLOATS ? s.nfr : s.ngr))
                                        : cnst(v.add + v.mul * (v.from == VA_INTS ? s.ngr : s.nfr));
       storePiece(ap, val, x);
       x.off += x.size;

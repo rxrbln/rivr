@@ -17,6 +17,7 @@ struct Sel : ISel {
     spReg = SP;
     laOp = P_LA;
     lafOp = P_LAF;
+    slotOp = ADDI;
     stLdW = LDL;
     stStW = STL;
     stLdF32 = FLDS;
@@ -50,12 +51,20 @@ struct Sel : ISel {
 
   void selImm(u32 d, i64 v) override { li(d, v); }
   void selFConst(u32 d, Inst* i) override { fconst(d, i); }
-  u32 selSlot(u32 slot) override {
+  u32 frame(u32 slot, i64 off) {
     u32 t = newV();
     putI(P_MV, t, SP, 0);
-    MInst& m = put2i(ADDI, t, 0);
+    MInst& m = put2i(ADDI, t, off);
     m.flags = MF_FRAME;
     m.sym = slot;
+    return t;
+  }
+  u32 selSlot(u32 slot) override { return frame(slot, 0); }
+  // the saved doubles at multiples of 8 bytes, as va_arg of the C library has them
+  u32 vaBase() override {
+    u32 t = frame((u32)vaSlot, 7), mask = newV();
+    li(mask, -8);
+    put2(AND, t, mask);
     return t;
   }
   void selMov(u32 d, u32 s, u8 ty) override { putMov(d, s, ty == IT_F32); }
@@ -615,6 +624,7 @@ struct Sel : ISel {
   // the register parameters copied at once, before any instruction that
   // may take the spill scratch registers
   u32 abiArgBit(const ArgLoc& l) override { return argBit(l); }
+  u32 abiArgReg(const ArgLoc& l) override { return argReg(l, false); }
   void entry() override {
     stdEntry(P_ENTRY);
     argDone.resize(f.nextId);

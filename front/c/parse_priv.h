@@ -1162,7 +1162,7 @@ struct CParser : ConstHooks {
         sc->cls = vs;
         sc->parent = stdSc;
       }
-      tvalist = T.cc == CC_AAPCS64 || T.cc == CC_ALPHA ? tvaTag : types.array(tvaTag, 1);
+      tvalist = T.cc == CC_AAPCS64 || T.cc == CC_ALPHA || T.cc == CC_SH4 ? tvaTag : types.array(tvaTag, 1);
     } else {
       tvalist = types.ptr(vaD && vaD->chars ? tchar : types.tvoid);
     }

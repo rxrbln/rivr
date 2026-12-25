@@ -359,19 +359,25 @@ u32 ISel::vNow(Inst* i) {
   return vr[i->id];
 }
 
-void ISel::stdEntry(u16 opEntry) {
-  u32 aux = 0;
+void ISel::stdEntry(u16 opEntry, u32 inarg, u32 aux) {
   for (ArgLoc& l : f.abi.locs)
     if (!l.stack)
       aux |= abiArgBit(l);
   vaRegs([&](const ArgLoc& l, u8) { aux |= abiArgBit(l); });
   putP(opEntry).aux = aux;
+  if (inarg)
+    selMov(inargReg, inarg, IT_W);
   vaSave();
 }
 
 // the register arguments of '...' for va_arg
 void ISel::vaSave() {
+  const u32 base = vaSlot >= 0 ? vaBase() : 0;
   vaRegs([&](ArgLoc l, u8 ty) {
+    if (base) {
+      putS(abiStackOp(l, ty, false), base, abiArgReg(l), l.off);
+      return;
+    }
     abiStoreArg(l, abiArgReg(l), ty, vaSlot < 0);
     if (vaSlot >= 0) {
       MInst& m = cb->insts.back();
@@ -386,10 +392,12 @@ void ISel::selVaArea(Inst* i) {
     return;
   const bool own = cls(i) == addrCls;
   u32 t = own ? (u32)v(i) : newV(addrCls);
-  if (i->op == Op::VaSaved)
+  if (u32 base = i->op == Op::VaSaved ? vaBase() : 0)
+    putI(slotOp, t, base, i->imm);
+  else if (i->op == Op::VaSaved)
     putFrame(slotOp, t, spReg, (u32)vaSlot, i->imm);
   else
-    putI(slotOp, t, inargReg ? inargReg : spReg, inargOff + i->imm).flags = MF_INARG;
+    putI(slotOp, t, inargReg ? inargReg : spReg, inargOff + i->imm).flags = inargFlag;
   if (!own)
     selMov(v(i), t, IT_W);
 }
