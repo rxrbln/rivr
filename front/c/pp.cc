@@ -2193,6 +2193,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   num("__SIZEOF_FLOAT__", 4);
   num("__SIZEOF_DOUBLE__", 8);
   num("__SIZEOF_LONG_DOUBLE__", cLongDouble(T).bits / 8);
+  if (T.longDouble64 && (isTarget("i386") || isTarget("x86-64") || isTarget("x32")))
+    def("__LONG_DOUBLE_64__");
   if (T.longDouble == RF_IBM)
     def("__LONG_DOUBLE_IBM128__", "1"), def("__LONGDOUBLE128", "1");
   if (T.longDouble == RF_IBM || (T.longDouble == RF_QUAD && (T.cc == CC_ALPHA || T.cc == CC_SPARC32)))
@@ -2277,7 +2279,7 @@ bool cUnsignedWchar(const Target& T) {
 }
 
 LongDouble cLongDouble(const Target& T) {
-  if (T.pe)
+  if (T.pe || T.longDouble64)
     return {64, 0};
   switch (T.cc) {
   case CC_I386: return {96, 4};

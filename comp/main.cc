@@ -104,6 +104,7 @@ static void usage() {
           "                before and after scheduling\n"
           "  --opt-stats   print per-function IR, register allocation and code size and\n"
           "                each pass's calls and those that changed code to stderr\n"
+          "  -mlong-double-64  the long double of C and C++ is a double\n"
           "  -mNAME        a target's option: alpha ieee (IEEE results for infinities,\n"
           "                NaN and subnormals by software completion, as GCC's -mieee;\n"
           "                without it they trap, as with GCC's default); m68k ieee\n"
@@ -548,7 +549,10 @@ extern "C"
     if (const char* needs = o[0] == '+' ? T->extNeeds(svSub(o, 1)) : nullptr)
       fatal("--cpu %.*s needs the extension '%s'", (int)o.size(), o.data(), needs);
   for (const char* o : mopts)
-    if (!T->machineOption(o))
+    if (std::string_view(o) == "long-double-64") {
+      T->longDouble64 = true;
+      T->longDouble = RF_64;
+    } else if (!T->machineOption(o))
       fatal("target '%s' has no option '-m%s'", target, o);
   if (listing == "--list-features") {
     Vec<const char*> names;

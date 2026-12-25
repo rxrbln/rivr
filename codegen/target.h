@@ -149,6 +149,7 @@ struct Target : TargetCost, ObjTarget {
   u32 ext = 0;                              // enabled optional ISA extensions, target specific bits
   bool fpu = true;                          // floating point (without: float operations are an error)
   u8 longDouble = RF_64;                    // RealFmt of IT_F128: registers of 80 bits, or pairs of halves from RF_QUAD on (RF_64: none, an error)
+  bool longDouble64 = false;                // -mlong-double-64: the long double of C is a double
   bool gotFuncs = false;                    // objects take the addresses of imported and weak functions from the GOT
   bool exceptions = false;                  // C++ landing pads and their tables (without: a try is an error)
   bool softFloat = false;                   // lower f32/f64 to integer soft-float helpers before legalize
