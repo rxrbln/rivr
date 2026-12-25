@@ -11,6 +11,11 @@ struct S {
 long fl(void) { return 1; }
 const char* fs(void) { return ""; }
 typedef const char* str;
+// what is not evaluated is constant, temporaries or not
+double _Complex z;
+double d;
+_Static_assert(_Generic((z + d), double _Complex: 1, default: 0) && _Generic(z * 1.0f, double _Complex: 1, default: 0), "type");
+_Static_assert(sizeof(z + d) == sizeof z, "size");
 int main(void) {
   long l = 1;
   long long ll = 2;

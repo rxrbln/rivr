@@ -2110,7 +2110,7 @@ struct CParser : ConstHooks {
     return e;
   }
   Var* newVar(Sym name, Type* t, const Loc& l) {
-    if (!fn && !cxx)
+    if (!fn && !cxx && !unevalDepth)
       cError(l, "not a constant expression");
     Var* v = A.make<Var>();
     v->name = name;
