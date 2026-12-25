@@ -591,7 +591,8 @@ part_plain() {
 		# "// runtime" compiles it with the runtime (lib/std.rv)
 		rt=
 		grep -q "^// runtime$" $t && rt="lib/sys/$TARGET.rv lib/std.rv"
-		if $RIVR --target $TARGET $OPT $flags $rt $t -o $OUT/$n 2> $OUT/$n.cerr; then
+		# "// stack: KIB" compiles it with so much
+		if (ulimit -s $(sed -n 's,^// stack: *,,p' $t | grep . || ulimit -s); $RIVR --target $TARGET $OPT $flags $rt $t -o $OUT/$n) 2> $OUT/$n.cerr; then
 			echo "FAIL $LANE $OPT $n (compiled, expected error)"; fail=$((fail+1)); continue
 		fi
 		if ! expect_diags $t error $OUT/$n.cerr; then

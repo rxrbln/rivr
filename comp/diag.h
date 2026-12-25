@@ -5,6 +5,11 @@
 #include "util.h"
 #include <cstdarg>
 
+// what the walks over the tree recurse into, on the driver's stack: statements,
+// parentheses and prefixes, and the operators of one level (a + b + c, p.n.n)
+const u32 MAX_NEST = 512, MAX_CHAIN = 100000;
+inline u32 maxChain = MAX_CHAIN;  // what the stack has room for (comp/main.cc)
+
 enum Warn : u8 {
   W_UNUSED_VARIABLE,
   W_UNUSED_PARAMETER,

@@ -209,7 +209,7 @@ struct Parser {
   };
 
   void chained(u32& n) {
-    if (++n != MAX_CHAIN)
+    if (++n != maxChain)
       return;
     err(cur().loc, "expression too long");
     i = t.n - 1;

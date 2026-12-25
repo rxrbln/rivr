@@ -1091,6 +1091,13 @@ pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, i
         return if (b == 0) dup(a, -1, c) else -ENOSYS;
     if (nr == NR_IOCTL as isize)
         return control(a, b, c as usize as *u8);
+    // the stack's size (RLIMIT_STACK)
+    if nr == NR_PRLIMIT64 as isize && b == 3 && c == 0 {
+        *u64 limit = d as usize as *u64;
+        limit[0] = (start.process.upper - start.process.lower) as u64;
+        limit[1] = limit[0];
+        return 0;
+    }
     if (nr == NR_GETPID as isize)
         return start.process as usize as isize >> 2;
     // the process ends as a shell reports a signal's death

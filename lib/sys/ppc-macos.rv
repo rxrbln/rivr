@@ -26,8 +26,9 @@ const isize D_EXIT = 1, D_FORK = 2, D_READ = 3, D_WRITE = 4, D_OPEN = 5, D_CLOSE
     D_CONNECT = 98, D_BIND = 104, D_SETSOCKOPT = 105, D_LISTEN = 106, D_GETTIMEOFDAY = 116,
     D_FCHOWN = 123, D_FCHMOD = 124, D_RENAME = 128, D_SENDTO = 133, D_SHUTDOWN = 134, D_MKDIR = 136,
     D_RMDIR = 137, D_UTIMES = 138, D_FUTIMES = 139, D_SETSID = 147, D_STATFS = 157, D_SETGID = 181,
-    D_SIGRETURN = 184, D_STAT = 188, D_FSTAT = 189, D_LSTAT = 190, D_GETDIRENTRIES = 196,
-    D_MMAP = 197, D_LSEEK = 199, D_TRUNCATE = 200, D_FTRUNCATE = 201, D_SYSCTL = 202, D_POLL = 230;
+    D_SIGRETURN = 184, D_STAT = 188, D_FSTAT = 189, D_LSTAT = 190, D_GETRLIMIT = 194,
+    D_GETDIRENTRIES = 196, D_MMAP = 197, D_LSEEK = 199, D_TRUNCATE = 200, D_FTRUNCATE = 201,
+    D_SYSCTL = 202, D_POLL = 230;
 
 // a call's number and arguments, after it its two results
 struct Call {
@@ -733,6 +734,9 @@ pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, i
         return call(D_EXECVE, a, b, c);
     if (nr == NR_WAIT4 as isize)
         return wait(a, b as usize as *i32, c, d);
+    // a limit of the process
+    if (nr == NR_PRLIMIT64 as isize)
+        return if (c == 0) call(D_GETRLIMIT, b, d) else -38;
     if (nr == NR_GETPID as isize)
         return call(D_GETPID);
     if (nr == NR_SETSID as isize)

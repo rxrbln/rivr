@@ -65,6 +65,7 @@ pub const i64 NR_SWAPON = 224;
 pub const i64 NR_SWAPOFF = 225;
 pub const i64 NR_MPROTECT = 226;
 pub const i64 NR_ACCEPT4 = 242;
+pub const i64 NR_PRLIMIT64 = 261;
 pub const i64 NR_RENAMEAT2 = 276;
 pub const i64 NR_STATX = 291;
 pub const i64 NR_IO_URING_SETUP = 425;

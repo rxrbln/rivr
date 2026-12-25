@@ -1090,7 +1090,7 @@ struct CParser : ConstHooks {
   };
 
   void chained(u32& n) {
-    if (++n > MAX_CHAIN)
+    if (++n > maxChain)
       cError(loc(), "expression too long");
   }
 

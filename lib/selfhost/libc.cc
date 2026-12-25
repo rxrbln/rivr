@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -61,6 +62,7 @@ enum { SYS_getcwd = 17,
        SYS_munmap = 215,
        SYS_mmap = 222,
        SYS_mprotect = 226,
+       SYS_prlimit64 = 261,
        SYS_renameat2 = 276,
        SYS_statx = 291 };
 #endif
@@ -328,6 +330,16 @@ void abort() { exit(134); }
 int abs(int x) { return x < 0 ? -x : x; }
 int getpid() { return (int)sys(SYS_getpid); }
 long sysconf(int) { return 4096; }
+int getrlimit(int what, rlimit* r) {
+  u64 v[2] = {8 << 20, 8 << 20};
+#ifndef _WIN32  // there codegen/pe.cc's
+  if (sys(SYS_prlimit64, 0, what, 0, (word)v) < 0)
+    return -1;
+#endif
+  r->rlim_cur = v[0] < RLIM_INFINITY ? (rlim_t)v[0] : RLIM_INFINITY;
+  r->rlim_max = v[1] < RLIM_INFINITY ? (rlim_t)v[1] : RLIM_INFINITY;
+  return 0;
+}
 
 char* getenv(const char* name) {
   static char** env;

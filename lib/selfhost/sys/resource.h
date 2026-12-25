@@ -1,4 +1,4 @@
-// rivr - <sys/resource.h>: the stack's size is fixed when a program is linked
+// rivr - <sys/resource.h>: the stack's size is fixed when a program starts
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
@@ -8,5 +8,5 @@ struct rlimit {
 };
 #define RLIMIT_STACK 3
 #define RLIM_INFINITY (~(rlim_t)0)
-static inline int getrlimit(int, rlimit*) { return -1; }
+extern "C" int getrlimit(int what, rlimit* r);
 static inline int setrlimit(int, const rlimit*) { return -1; }

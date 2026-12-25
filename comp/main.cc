@@ -151,6 +151,9 @@ static void stackRoom(bool on) {
   if (on && r.rlim_cur != RLIM_INFINITY && r.rlim_cur < room)
     r.rlim_cur = r.rlim_max == RLIM_INFINITY || r.rlim_max > room ? room : r.rlim_max;
   setrlimit(RLIMIT_STACK, &r);
+  // a term's frames: measured below 80 words
+  if (on && !getrlimit(RLIMIT_STACK, &r))
+    maxChain = (u32)std::min<u64>(MAX_CHAIN, r.rlim_cur / (80 * sizeof(void*)));
 #endif
 }
 
