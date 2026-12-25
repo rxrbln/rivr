@@ -2941,6 +2941,107 @@ below: X1E CoreMark 57,737 / 58,573 (scalar, vec), LINPACK 100 8,691 /
 7,189 / 11,673, SciMark composite 6,298 / 3,819 / 5,380, Richards 26.9 to
 24.2 to 25.1 ms.
 
+At a5478e908 (2026-12-25, one run on each machine next to gcc 16.1.0, static):
+
+| against gcc | cycles, P-core | E-core | X1E | instructions, x86-64 | X1E |
+|---|---:|---:|---:|---:|---:|
+| bzip2 `-9` | -0.4% | -4.8% | +2.5% | -4.7% | -1.0% |
+| Lua 5.5.1 | -8.2% | -18.0% | -5.4% | -5.1% | -1.5% |
+| PCRE2 10.50 | +1.2% | -2.2% | -2.8% | -4.3% | -7.0% |
+| SQLite 3.54.1 | -5.6% | -5.7% | +0.6% | -6.0% | -4.1% |
+| zstd 1.6.0 `-d` | -6.4% | +1.1% | +2.7% | -7.5% | +2.7% |
+| zstd 1.6.0 `-3` | -2.4% | -7.7% | -1.1% | -11.2% | -0.7% |
+
+The code of 459e5f7db runs the same instructions here (bzip2 1.0% more): the
+columns differ from the table above by the setup, not by rivr. `make bench` in
+MB/s, DMIPS, Mpixel/s, MFLOPS, iter/s and Melem/s, "since" against 459e5f7db;
+Pentium Gold 8505, P-core, gcc 15.2.0:
+
+| | SSE2 | since | vs gcc -O2 | AVX2 | since | vs gcc -O3 native |
+|---|---:|---:|---:|---:|---:|---:|
+| SHA-256 | 423 | +1.8% | 1.21x | | | |
+| Dhrystone | 276367 | +0.4% | 6.01x | | | |
+| utf8 ascii | 89121 | -3.0% | 20.38x | 111828 | -10.0% | 1.68x |
+| utf8 count | 81922 | +1.1% | 11.51x | 95155 | -2.3% | 14.29x |
+| utf8 lead | 30993 | +0.2% | 7.08x | 31150 | -1.7% | 1.00x |
+| utf8 latin1 | 17136 | +0.5% | 2.81x | 17457 | +0.8% | 1.00x |
+| utf8 valid-a | 89081 | -2.9% | 20.38x | 112029 | -9.8% | 1.68x |
+| utf8 valid-m | 618 | +0.0% | 1.63x | 587 | +0.0% | 1.66x |
+| adler32 bytes | 12272 | +0.1% | 3.09x | 20615 | -0.0% | 5.49x |
+| adler32 sums | 19894 | +0.1% | 5.61x | 35641 | +0.0% | 5.50x |
+| image rgba-y | 3981 | +1.2% | 2.75x | 6674 | +1.1% | 1.44x |
+| image planar-y | 8950 | +0.8% | 6.16x | 10925 | +0.1% | 1.02x |
+| image ycbcr | 623 | +0.5% | 1.00x | 2502 | +0.4% | 1.84x |
+| image blend | 9487 | +0.6% | 6.04x | 10825 | -0.2% | 2.64x |
+| image adds | 19461 | +0.7% | 6.01x | 20803 | +1.3% | 1.27x |
+| image thresh | 28008 | -0.8% | 6.42x | 28822 | +0.5% | 1.01x |
+| image blur | 4627 | +0.0% | 4.03x | 6709 | +0.2% | 1.41x |
+| image sobel | 4036 | +0.1% | 5.41x | 7117 | -0.1% | 1.38x |
+| image absdiff | 18538 | +1.4% | 8.49x | 20424 | +1.7% | 1.08x |
+| image motion | 1493 | -0.1% | 1.38x | 1481 | -0.7% | 1.01x |
+| linpack 100 | 11720 | +0.4% | 2.04x | 13205 | -0.0% | 1.06x |
+| linpack 100-u | 11694 | +0.6% | 1.68x | 15944 | +0.0% | 1.05x |
+| linpack 500 | 7182 | -0.4% | 1.29x | 7208 | +1.3% | 0.96x |
+| linpack 500-u | 7554 | -0.5% | 1.28x | 7761 | +1.0% | 0.92x |
+| scimark FFT | 4302 | +1.4% | 1.14x | 4640 | +4.0% | 1.03x |
+| scimark SOR | 3211 | +0.1% | 1.02x | 4210 | +0.1% | 1.00x |
+| scimark MC | 1956 | +0.1% | 1.90x | 2061 | +0.2% | 2.02x |
+| scimark sparse | 5534 | -0.0% | 1.09x | 5133 | +0.1% | 1.07x |
+| scimark LU | 11999 | +0.4% | 2.20x | 15177 | -2.9% | 1.14x |
+| scimark composite | 5400 | +0.4% | 1.46x | 6244 | -0.9% | 1.12x |
+| coremark CoreMark | 49872 | +0.1% | 1.25x | 47450 | -0.1% | 1.24x |
+| richards Richards ms | 24.9 | -2.8% | 1.13x | 24.8 | +0.0% | 1.15x |
+| nn16 matvec | 1082 | +0.1% | 4.11x | 2915 | +0.1% | 0.97x |
+| nn16 matmul | 1045 | -0.1% | 4.00x | 2960 | +0.0% | 1.00x |
+| nn16 relu | 56770 | -0.5% | 132.33x | 76245 | -0.3% | 50.39x |
+| nn16 gelu | 119 | -0.8% | 2.59x | 2573 | +0.1% | 31.77x |
+| nn16 softmax | 47 | +0.0% | 4.27x | 389 | -0.3% | 2.29x |
+
+Its AVX2 `ascii`, `valid-a`, `planar-y` and `blend` move by up to a third
+between days with the same code (47534da55's objects, 15,808 and 16,107 for the
+last two on 2026-12-24, read 11,105 and 11,039 next to today's).
+Snapdragon X1E, gcc 16.1.0:
+
+| | NEON | since | vs gcc -O2 | vs gcc -O3 native |
+|---|---:|---:|---:|---:|
+| SHA-256 | 404 | -0.1% | 1.98x | |
+| Dhrystone | 226976 | -0.1% | 3.91x | |
+| utf8 ascii | 102228 | -0.2% | 26.94x | 3.37x |
+| utf8 count | 100879 | -0.5% | 26.58x | 26.58x |
+| utf8 lead | 57751 | -0.1% | 20.99x | 1.02x |
+| utf8 latin1 | 37255 | -0.6% | 9.82x | 0.99x |
+| utf8 valid-a | 102236 | -0.2% | 26.95x | 3.37x |
+| utf8 valid-m | 587 | +0.0% | 1.19x | 1.29x |
+| adler32 bytes | 7984 | -0.0% | 2.71x | 2.71x |
+| adler32 sums | 13332 | -0.0% | 1.78x | 1.55x |
+| image rgba-y | 14962 | +0.8% | 6.77x | 1.04x |
+| image planar-y | 26999 | +0.5% | 11.44x | 1.05x |
+| image ycbcr | 1004 | +0.0% | 1.12x | 0.30x |
+| image blend | 16002 | -0.0% | 10.98x | 1.34x |
+| image adds | 38014 | -0.0% | 18.28x | 1.01x |
+| image thresh | 58015 | -0.2% | 15.32x | 1.00x |
+| image blur | 8752 | -0.1% | 8.32x | 1.04x |
+| image sobel | 7521 | +0.0% | 10.23x | 1.10x |
+| image absdiff | 38033 | -0.0% | 23.01x | 1.00x |
+| image motion | 1473 | +0.0% | 0.97x | 1.05x |
+| linpack 100 | 12567 | -0.0% | 1.99x | 1.27x |
+| linpack 100-u | 13967 | -0.2% | 1.44x | 0.93x |
+| linpack 500 | 11106 | -0.2% | 1.69x | 1.14x |
+| linpack 500-u | 11728 | +0.3% | 1.39x | 0.99x |
+| scimark FFT | 4558 | +2.0% | 1.13x | 1.11x |
+| scimark SOR | 3866 | -0.3% | 1.01x | 1.00x |
+| scimark MC | 2202 | +0.0% | 3.90x | 4.07x |
+| scimark sparse | 5128 | -0.1% | 0.95x | 0.95x |
+| scimark LU | 13150 | +0.0% | 2.28x | 1.38x |
+| scimark composite | 5781 | +0.3% | 1.47x | 1.23x |
+| coremark CoreMark | 58515 | -0.1% | 1.31x | 1.17x |
+| richards Richards ms | 28.7 | -0.7% | 1.06x | 1.10x |
+| nn16 matvec | 2438 | -0.5% | 0.99x | 0.99x |
+| nn16 matmul | 3592 | +0.3% | 0.99x | 1.02x |
+| nn16 relu | 55317 | -0.0% | 36.95x | 36.56x |
+| nn16 gelu | 1934 | +0.4% | 4.22x | 4.23x |
+| nn16 softmax | 526 | +0.0% | 2.16x | 2.11x |
+
 With the factors of products as vectors and `int` counters ending at addresses
 (2026-12-25, HISTORY.md), one run on each machine at equal levels, the P-core of
 the Pentium and the X1E (ms: 20M 4x4 products; 400k sums of `a[i] * 2` over 256
