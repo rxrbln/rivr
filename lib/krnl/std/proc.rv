@@ -138,7 +138,7 @@ pub fn i64 wait4(i64 pid, *i32 status, i64 options, *Rusage ru) {
 }
 
 // Route terminal signals to this child only during the foreground wait.
-fn i64 set_foreground(i64 tty_fd, i64 pid) {
+pub fn i64 set_foreground(i64 tty_fd, i64 pid) {
     const u32 TTY_SET_FOREGROUND = 8;
     i64 rc = KRNL_ERR_AGAIN;
     while (rc == KRNL_ERR_AGAIN)
