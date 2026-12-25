@@ -116,27 +116,48 @@ pub fn i64 krnl_errno(i64 r) {
     if (r >= 0)
         return r;
     switch r {
-    case -1: return -22; // EINVAL
-    case -2: return -2;
-    case -3: return -9; // EBADF
-    case -4: return -1; // EPERM
-    case -5: return -12; // ENOMEM
-    case -6: return -ENOSYS;
-    case -7: return -EAGAIN;
-    case -8: return -104; // ECONNRESET
-    case -9: return -17; // EEXIST
-    case -11: return -7; // E2BIG
-    case -12: return -4; // EINTR
-    case -13: return -EAGAIN;
-    case -14: return -25; // ENOTTY
-    case -15: return -6; // ENXIO
-    case -16: return -16; // EBUSY
-    case -17: return -18; // EXDEV
-    case -19: return -ENOTEMPTY;
-    case -20: return -20; // ENOTDIR
-    case -21: return -ENOMEDIUM;
-    case -110: return -110; // ETIMEDOUT
-    default: return -5; // EIO
+    case -1:
+        return -22;  // EINVAL
+    case -2:
+        return -2;
+    case -3:
+        return -9;  // EBADF
+    case -4:
+        return -1;  // EPERM
+    case -5:
+        return -12;  // ENOMEM
+    case -6:
+        return -ENOSYS;
+    case -7:
+        return -EAGAIN;
+    case -8:
+        return -104;  // ECONNRESET
+    case -9:
+        return -17;  // EEXIST
+    case -11:
+        return -7;  // E2BIG
+    case -12:
+        return -4;  // EINTR
+    case -13:
+        return -EAGAIN;
+    case -14:
+        return -25;  // ENOTTY
+    case -15:
+        return -6;  // ENXIO
+    case -16:
+        return -16;  // EBUSY
+    case -17:
+        return -18;  // EXDEV
+    case -19:
+        return -ENOTEMPTY;
+    case -20:
+        return -20;  // ENOTDIR
+    case -21:
+        return -ENOMEDIUM;
+    case -110:
+        return -110;  // ETIMEDOUT
+    default:
+        return -5;  // EIO
     }
 }
 
@@ -338,7 +359,7 @@ pub fn i64 krnl_console_fd() {
 
 // EACCES for a refused KRNL_OP_OPEN
 pub fn i64 krnl_open_error(i64 r) {
-    if (r == KRNL_ERR_PERM) -13 else krnl_errno(r) // EACCES
+    if (r == KRNL_ERR_PERM) -13 else krnl_errno(r)  // EACCES
 }
 
 pub fn i64 krnl_open(*u8 path, i64 flags, i64 mode = 0o644) {
@@ -630,7 +651,7 @@ fn i64 krnl_io_error(i64 r) return krnl_errno(r);
 
 // ENOSPC for a full volume or the end of a tape
 fn i64 krnl_write_error(i64 r) {
-    if (r == KRNL_ERR_NOMEM) -28 else krnl_errno(r) // ENOSPC
+    if (r == KRNL_ERR_NOMEM) -28 else krnl_errno(r)  // ENOSPC
 }
 
 pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
@@ -765,7 +786,7 @@ fn i64 krnl_write_at(i64 fd, *u8 buf, i64 n, u64 at, bool is_file) {
             if (r < 0)
                 return if (off > 0) off else r;
             if (r == 0)
-                return if (off > 0) off else KRNL_ERR_NOMEM; // no room: ENOSPC
+                return if (off > 0) off else KRNL_ERR_NOMEM;  // no room: ENOSPC
             off += r;
         }
         return off;
