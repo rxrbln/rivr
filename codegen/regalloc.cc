@@ -3884,7 +3884,8 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
   Allocator A(f, T, sp, asc, fixedReg, fixedNoCallReg, callRanges, nonSplitCallRanges, prevAllocSet);
   if (f.level && !f.returnsTwice)
     coalesceCopies(A);
-  shrinkWrapSplit(f, T);
+  if (f.level)
+    shrinkWrapSplit(f, T);
   sp.home.assign(f.nvregs - VREG0, -1);
   sp.temp.assign(f.nvregs - VREG0, 0);
   sp.isHome.clear();
@@ -3902,9 +3903,10 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
         fatal("regalloc did not converge");
     }
   }
-  if (!f.returnsTwice)
+  if (f.level && !f.returnsTwice)
     coalesceSlots(f, T, first);
-  cleanSpills(f, T, first);
+  if (f.level)
+    cleanSpills(f, T, first);
   redundantCopies(f, T);
   if (stats && first < f.slots.n)
     for (const MBlock& b : f.blocks)

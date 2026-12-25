@@ -482,6 +482,8 @@ bool ARM::isCopy(const MInst& m, u32& d, u32& s) {
 }
 
 void ARM::afterAlloc(MFunc& f) {
+  if (!f.level)
+    return;
   const u32 FLAGS = RES0;
   struct Fold : CmpFold {
     u8 condUse(const MInst& u) override {

@@ -1265,6 +1265,8 @@ void X86::flagsLive(const MFunc& f, Vec<u64>& in) {
 // whose inputs are no addresses (AGI: i486, Pentium); on the Atom only where
 // an ALU operation or a load in the block feeds it
 void X86::afterAlloc(MFunc& f) {
+  if (!f.level)
+    return;
   u32 nb = f.blocks.n;
   Vec<u64> in;
   Vec<u8> live;

@@ -174,7 +174,7 @@ struct Target : TargetCost, ObjTarget {
   };
   const IRModule* poolMod = nullptr;
   Vec<PoolEnt> pool;
-  void resetPool() {
+  virtual void resetPool() {
     pool.clear();
     poolMod = nullptr;
   }
