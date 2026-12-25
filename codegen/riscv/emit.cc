@@ -32,7 +32,7 @@ static constexpr char fpNames[] =
     "fs8\0fs9\0fs10\0fs11\0ft8\0ft9\0ft10\0ft11\0";
 static_assert(countStrs(fpNames) == 32, "fpNames");
 
-static constexpr u64 floatOps = FT_UITOF | FT_UFTOI | FT_FRINT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV;
+static constexpr u64 floatOps = FT_UITOF | FT_UFTOI | FT_FRINT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV | FT_FMINMAX;
 
 static constexpr char abiNames[] =
     "zero\0ra\0sp\0gp\0tp\0t0\0t1\0t2\0"
