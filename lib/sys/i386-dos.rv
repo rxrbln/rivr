@@ -131,6 +131,8 @@ fn bool same(*u8 a, *u8 b) {
 // the program's path: after the environment's empty string and a count
 fn *u8 program() {
     *u8 env = info().env;
+    if (env == null)
+        return "";
     isize at = 0;
     while env[at] != 0 {
         while (env[at] != 0)
@@ -190,14 +192,14 @@ fn isize seek(isize fd, isize at, isize how) {
 }
 
 // the descriptors opened to append
-u32 appends;
+u64 appends;
 
 fn isize write(isize fd, *u8 p, isize n) {
     if (fd >= DIRS)
         return -EBADF;
     *u8 b = info().buf;
     isize i = 0;
-    if (fd < 32 && (appends >> fd & 1) != 0)
+    if (fd >= 0 && fd < 64 && (appends >> fd as u64 & 1) != 0)
         seek(fd, 0, 2);
     // a line's end on the console is CR and LF
     bool text = device(fd);
@@ -217,8 +219,10 @@ fn isize write(isize fd, *u8 p, isize n) {
         if (e < 0)
             return if (from != 0) from else e;
         // a full disk writes less
-        if (e < k)
-            return if (from + e != 0) from + e else -28;
+        if e < k {
+            isize wrote = if (from + e < i) from + e else i;
+            return if (wrote != 0) wrote else -28;
+        }
     }
     n
 }
@@ -433,8 +437,9 @@ fn isize open(isize p, isize flags) {
     isize fd = named(&r, 0x6c, 0x6c00);
     if (fd >= 0)
         self = if (same(p as usize as *u8, SELF)) fd else if (self == fd) -1 else self;
-    if (fd >= 0 && fd < 32)
-        appends = (appends & ~(1 << fd)) | (if ((flags & O_APPEND as isize) != 0) 1 << fd else 0);
+    if (fd >= 0 && fd < 64)
+        appends = (appends & ~(1 as u64 << fd as u64)) |
+            (if ((flags & O_APPEND as isize) != 0) 1 as u64 << fd as u64 else 0);
     fd
 }
 
@@ -455,8 +460,8 @@ fn isize close(isize fd) {
     }
     if (fd == self)
         self = -1;
-    if (fd >= 0 && fd < 32)
-        appends &= ~(1 << fd);
+    if (fd >= 0 && fd < 64)
+        appends &= ~(1 as u64 << fd as u64);
     Real r = { .bx = fd as u32, .ax = 0x3e00 };
     isize e = dos(&r);
     if (e < 0) e else 0
@@ -501,6 +506,8 @@ fn isize entry(*Search s, **u8 name) {
 
 // Linux's getdents64: the entries that fit in n bytes at out
 fn isize entries(*Search s, *u8 out, isize n) {
+    if (n < 288)
+        return -EINVAL;
     isize o = 0;
     *u8 name = null;
     while n - o >= 288 {
@@ -557,14 +564,17 @@ fn isize stat(isize of, isize p, bool empty, *u8 sx) {
         return if (*(p as usize as *u8) == 0) -ENOENT else -ENAMETOOLONG;
     if (empty && of < DIRS && seek(of, 0, 1) < 0)
         return -EBADF;
-    isize a = if (!empty) attributes() else if (of >= DIRS) 0x10 else 0, fd = of;
+    isize a = if (!empty) attributes() else if (of >= DIRS) 0x10 else 0, fd = of, saved_self = self;
     // devices have no attributes
     if !empty && (a < 0 || (a & 0x10) == 0) {
         fd = open(p, 0);
-        if (fd < 0)
+        if fd < 0 {
+            self = saved_self;
             return if (a < 0) a else fd;
+        }
         if a < 0 && !device(fd) {
             close(fd);
+            self = saved_self;
             return a;
         }
         path(p, 0);
@@ -599,8 +609,10 @@ fn isize stat(isize of, isize p, bool empty, *u8 sx) {
             *(&sx[112] as *i64) = s;
         }
     }
-    if (!empty)
+    if !empty {
         close(fd);
+        self = saved_self;
+    }
     0
 }
 
@@ -795,8 +807,10 @@ fn isize dup(isize fd, isize to) {
         return e;
     if (n == self && fd != n)
         self = -1;
-    if (n < 32)
-        appends = (appends & ~(1 << n)) | (if (fd < 32 && (appends >> fd & 1) != 0) 1 << n else 0);
+    if (n >= 0 && n < 64)
+        appends = (appends & ~(1 as u64 << n as u64)) |
+            (if (fd >= 0 && fd < 64 && (appends >> fd as u64 & 1) != 0) 1 as u64 <<
+            n as u64 else 0);
     n
 }
 
@@ -845,7 +859,7 @@ pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, i
     if (nr == NR_EXIT as isize)
         return exit(a);
     if (nr == NR_OPENAT as isize)
-        return open(b, c);
+        return if (a == AT_FDCWD as isize) open(b, c) else -ENOSYS;
     if (nr == NR_CLOSE as isize)
         return close(a);
     if (nr == NR_LSEEK as isize)
@@ -861,20 +875,26 @@ pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, i
         return clock(a, b as usize as *Timespec);
     if (nr == NR_NANOSLEEP as isize)
         return sleep(a as usize as *Timespec);
-    if (nr == NR_STATX as isize)
-        return stat(a, b, (c & 0x1000) != 0, e as usize as *u8);
+    if nr == NR_STATX as isize {
+        bool empty = (c & 0x1000) != 0 && *(b as usize as *u8) == 0;
+        if (!empty && a != AT_FDCWD as isize)
+            return -ENOSYS;
+        return stat(a, b, empty, e as usize as *u8);
+    }
     if nr == NR_GETDENTS64 as isize {
         *Search s = search(a);
         return if (s != null) entries(s, b as usize as *u8, c) else -ENOTDIR;
     }
     if (nr == NR_UNLINKAT as isize)
-        return if (c == 0) path_call(b, 0x41, 0x4100) else path_call(b, 0x3a, 0x3a00);
+        return if (a != AT_FDCWD as isize) -ENOSYS else if (c == 0) path_call(b, 0x41,
+            0x4100) else path_call(b, 0x3a, 0x3a00);
     if (nr == NR_MKDIRAT as isize)
-        return mkdir(b);
+        return if (a == AT_FDCWD as isize) mkdir(b) else -ENOSYS;
     if (nr == NR_RENAMEAT2 as isize)
-        return rename(b, d);
+        return if (a == AT_FDCWD as isize && c == AT_FDCWD as isize) rename(b, d) else -ENOSYS;
     if (nr == NR_READLINKAT as isize)
-        return link(b as usize as *u8, c as usize as *u8, d);
+        return if (a == AT_FDCWD as isize) link(b as usize as *u8, c as usize as *u8,
+            d) else -ENOSYS;
     if (nr == NR_CHDIR as isize)
         return chdir(a);
     if (nr == NR_GETCWD as isize)
@@ -917,7 +937,7 @@ pub fn *isize __rv_args() {
         return args;
     *u8 env = info().env, tail = &info().psp[0x80];
     isize vars = 0, at = 0, len = tail[0] as isize;
-    while env[at] != 0 {
+    while env != null && env[at] != 0 {
         vars += 1;
         while (env[at] != 0)
             at += 1;

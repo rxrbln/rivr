@@ -54,14 +54,21 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         rn = r.substr(0, r.size() - 1);
     }
     char buf[8];
-    if (isPpc && r.size() < 5) {
+    if (isPpc && r == "sp")
+      rn = "r1";
+    else if (isPpc && r.size() >= 1 && r.size() < 5) {
       // 3 and fr1 are r3 and f1, v2 is vr2
       const bool fr = r.substr(0, 2) == "fr";
-      const char* pre = r[0] >= '0' && r[0] <= '9' ? "r" : r[0] == 'v' && r[1] != 'r' ? "vr"
-                                                       : fr                           ? "f"
-                                                                                      : "";
+      const char* pre = r[0] >= '0' && r[0] <= '9' ? "r" : r[0] == 'v' && (r.size() < 2 || r[1] != 'r') ? "vr"
+                                                       : fr                                             ? "f"
+                                                                                                        : "";
       std::string_view num = r.substr(fr ? 2 : pre[0] == 'v');
       rn = std::string_view(buf, (size_t)snprintf(buf, sizeof buf, "%s%.*s", pre, (int)num.size(), num.data()));
+    } else if (isM68k) {
+      if (r == "a7")
+        rn = "sp";
+      else if (r == "fp")
+        rn = "a6";
     }
     u32 p = T.regByName(rn);
     if (p == ~0u)
@@ -241,7 +248,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
   auto letterFits = [&](char ch, i64 v) {
     switch (ch) {
     case 'I': return isPpc ? v == (i16)v : v >= 1 && v <= 8;
-    case 'J': return isPpc ? v == (i64)(v & 0xFFFF0000) : v == (i16)v;
+    case 'J': return isPpc ? (T.wordBits() == 32 ? v == (i32)v && !(v & 0xFFFF) : (u64)v == ((u64)v & 0xFFFF0000ull)) : v == (i16)v;
     case 'K': return isPpc ? v == (u16)v : v != (i8)v;
     case 'L': return isPpc ? v == (i32)v && !(v & 0xFFFF) : v >= -8 && v <= -1;
     case 'M': return isPpc ? v > 31 : v < -256 || v > 255;
@@ -252,11 +259,11 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     }
   };
 
-  // a constant operand; PowerPC, m68k: of 32 bits it is signed, 0xffffffff is -1
+  // a constant operand; 32-bit targets and signed 32-bit operands sign-extend
   auto constantOf = [&](Expr* e, i64& v) {
     if (!evalInt(e, v))
       return false;
-    if ((isPpc || isM68k) && e->ty->plain()->size() == 4)
+    if ((isPpc || isM68k) && e->ty->plain()->size() == 4 && (T.wordBits() == 32 || e->ty->plain()->sign))
       v = (i32)v;
     return true;
   };
@@ -1445,10 +1452,13 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     if (to == locals.n)
       bad("a jump to a label that is not in the template", j.line);
     i64 d = (i64)locals[to].at - j.at;
+    if (j.f == M68K_D8)
+      d -= 1;
     static const u8 bits[ASM_FIELDS] = {32, 28, 21, 16, 21, 13, 26, 16, 16, 8};
-    const u32 align = j.f == X86_REL32 || j.f == M68K_D16 || j.f == M68K_D8 ? 0 : 3;
+    const u32 align = j.f == X86_REL32 ? 0 : j.f == M68K_D16 || j.f == M68K_D8 ? 1
+                                                                               : 3;
     // the byte form of 0 and -1 are the longer forms
-    if (d < -(1ll << (bits[j.f] - 1)) || d >= 1ll << (bits[j.f] - 1) || d & align || (j.f == M68K_D8 && (d == 1 || d == 0)))
+    if (d < -(1ll << (bits[j.f] - 1)) || d >= 1ll << (bits[j.f] - 1) || (d & align) || (j.f == M68K_D8 && (d == 0 || d == -1)))
       bad("a jump out of range", j.line);
     u32 u = (u32)d, v = 0;
     switch (j.f) {
@@ -1461,7 +1471,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     case PPC_LI: v = u & 0x3FFFFFC; break;
     case PPC_BD: v = u & 0xFFFC; break;
     case M68K_D16: v = u & 0xFFFF; break;
-    case M68K_D8: v = (u - 1) & 0xFF; break;
+    case M68K_D8: v = u & 0xFF; break;
     case ASM_FIELDS: break;
     }
     const u32 n = j.f == M68K_D16 ? 2 : j.f == M68K_D8 ? 1

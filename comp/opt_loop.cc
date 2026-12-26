@@ -1889,7 +1889,10 @@ bool Opt::rotateLoops() {
 // address modes and costs, linear function test replacement and
 // the placement of the steps ---
 RIVR_NOINLINE Inst* Opt::make(Op op, Inst* a, Inst* b, Block* bb, const Loc& loc) {
-  return f->newInst(op, IT_W, bb, loc, a, b);
+  Inst* i = f->newInst(op, IT_W, bb, loc, a, b);
+  for (u32 k = 0; k < i->args.n; k++)
+    readArg(i, k);
+  return i;
 }
 
 u32 Opt::indexOf(Block* b, Inst* x) {

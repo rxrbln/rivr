@@ -162,7 +162,7 @@ static void loadImports(Module& m, const CompileOptions& opt, const char* target
   std::string_view tn(targetName ? targetName : "");
   size_t dash = tn.rfind('-');
   std::string_view os = dash == std::string_view::npos ? std::string_view() : svSub(tn, dash + 1);
-  bool osDir = !libDir.empty() && (os == "krnl" || os == "windows" || os == "dos");
+  bool osDir = !libDir.empty() && (os == "krnl" || os == "windows");
   Vec<u8> libModLoaded;  // Sym of import path -> already loaded from lib/
   Vec<Import> ims;
   for (u32 f = 0; f < srcToks.n; f++) {
@@ -187,7 +187,7 @@ static void loadImports(Module& m, const CompileOptions& opt, const char* target
       else
         rel.put(p).put(".rv");
       bool found = false;
-      // a system's own modules first: lib/krnl/, lib/windows/, lib/dos/
+      // a system's own modules first: lib/krnl/, lib/windows/
       if (osDir) {
         path.clear();
         path.put(libDir.sv()).put('/').put(os).put('/').put(rel.sv());

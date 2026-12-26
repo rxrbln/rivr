@@ -17,16 +17,20 @@ pub fn longjmp(*u32 r, i32 v) {
 }
 
 pub fn sys_icache_invalidate(*u8 p, usize n) {
+    u32 ca, cd0, cd1;
     // exec.library's CacheClearE, CACRF_ClearI | CACRF_ClearD: move.l a6, -(sp);
     // movea.l 4.w, a6; jsr -642(a6); movea.l (sp)+, a6
     asm volatile(0x2f0e as u16, 0x2c78 as u16, 4 as u16, 0x4eae as u16, 0xfd7e as u16,
-        0x2c5f as u16 : : "a0"(p), "d0"(n), "d1"(0x808 as u32) : "a1", "cc", "memory");
+        0x2c5f as u16 : "a0"(ca), "d0"(cd0), "d1"(cd1) : "a0"(p), "d0"(n),
+        "d1"(0x808 as u32) : "a1", "cc", "memory");
 }
 
 // a program's start code as the shell calls it: the command line of n bytes
 pub fn i32 __rv_start(usize entry, *u8 line, usize n) {
     i32 r;
+    u32 ca0, ca1;
     // jsr (a1)
-    asm volatile(0x4e91 as u16 : "d0"(r) : "a1"(entry), "a0"(line), "d0"(n) : "d1", "cc", "memory");
+    asm volatile(0x4e91 as u16 : "d0"(r), "a0"(ca0), "a1"(ca1) : "a1"(entry), "a0"(line),
+        "d0"(n) : "d1", "cc", "memory");
     r
 }

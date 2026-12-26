@@ -27,8 +27,6 @@ enum Fmt : u8 {
   CMPSI,   // [cr,] ra, signed immediate
   CMPUI,   // [cr,] ra, unsigned immediate
   T1,      // rt
-  FROM,    // rt from the special register
-  TO,      // rs to the special register
   MFSPR,   // rt, number
   MTSPR,   // number, rs
   MTCRF,   // mask, rs
@@ -71,8 +69,8 @@ enum Fmt : u8 {
   ROTLDI,
 };
 
-enum : u8 { RC = 1,    // has a record form
-            W64 = 2,   // of 64-bit processors
+enum : u8 { RC = 1,     // has a record form
+            W64 = 2,    // of 64-bit processors
             LRW = 4 };  // writes the return address or returns
 
 constexpr u32 X(u32 xo) { return 31u << 26 | xo << 1; }
@@ -556,6 +554,8 @@ struct Ppc {
     } conds[] = {{"lt", 12, 0}, {"gt", 12, 1}, {"eq", 12, 2}, {"so", 12, 3}, {"un", 12, 3}, {"ge", 4, 0}, {"nl", 4, 0}, {"le", 4, 1}, {"ng", 4, 1}, {"ne", 4, 2}, {"ns", 4, 3}, {"nu", 4, 3}, {"dnz", 16, 0}, {"dz", 18, 0}};
     if (mn.back() == '+' || mn.back() == '-')
       mn.remove_suffix(1);
+    if (mn.empty())
+      return false;
     if (mn == "b" && t.args.n == 1) {
       t.emit(18u << 26, 4);
       t.jump(t.args[0], PPC_LI, 4);
@@ -586,15 +586,28 @@ bool asmPpc(AsmText& t) {
   // %I2: an i where the operand is a constant
   char name[16];
   u32 n = 0;
-  for (size_t i = 0; i < t.mn.size() && n < sizeof name; i++)
-    if (AsmRef r; t.mn[i] == '%' && i + 2 < t.mn.size() && t.ref(t.mn.substr(i, 3), r)) {
-      if (r.mod == 'I' && r.k == AsmRef::Imm)
-        name[n++] = 'i';
-      else if (r.mod != 'I' && r.mod != 'U' && r.mod != 'X')
-        t.bad("unsupported operand modifier", t.mn);
-      i += 2;
-    } else
-      name[n++] = t.mn[i];
+  for (size_t i = 0; i < t.mn.size() && n < sizeof name; i++) {
+    if (t.mn[i] == '%' && i + 2 < t.mn.size()) {
+      size_t end = i + 2;
+      if (t.mn[end] == '[') {
+        size_t rb = t.mn.find(']', end + 1);
+        end = rb == std::string_view::npos ? end : rb + 1;
+      } else {
+        while (end < t.mn.size() && t.mn[end] >= '0' && t.mn[end] <= '9')
+          end++;
+      }
+      AsmRef r;
+      if (end > i + 2 && t.ref(t.mn.substr(i, end - i), r)) {
+        if (r.mod == 'I' && r.k == AsmRef::Imm)
+          name[n++] = 'i';
+        else if (r.mod != 'I' && r.mod != 'U' && r.mod != 'X')
+          t.bad("unsupported operand modifier", t.mn);
+        i = end - 1;
+        continue;
+      }
+    }
+    name[n++] = t.mn[i];
+  }
   std::string_view mn(name, n);
   if (mn.empty())
     return false;

@@ -27,11 +27,32 @@ void oddSites(Vec<u8>& img, Vec<u32>& sites, u32 start) {
     return;
   sites.n = n;
   static const u16 code[] = {
-      0x48E7, 0x2030, 0x45F9, 0, 0, 0x43FA, 44,  // movem.l d2/a2-a3, -(sp); lea 0, a2; lea places(pc), a1
-      0x2219, 0x671C, 0x47F2, 0x1800,            // 1: move.l (a1)+, d1; beq.s 4f; lea (a2, d1.l), a3
-      0x7203, 0xE18A, 0x141B, 0x51C9, 0xFFFA,    // moveq #3, d1; 2: lsl.l #8, d2; move.b (a3)+, d2; dbra d1, 2b
-      0xD48A, 0x7203, 0x1702, 0xE08A, 0x51C9,    // add.l a2, d2; moveq #3, d1; 3: move.b d2, -(a3); lsr.l #8, d2
-      0xFFFA, 0x60E0, 0x4CDF, 0x0C04, 0x4EF9,    // dbra d1, 3b; bra.s 1b; 4: movem.l (sp)+, d2/a2-a3; jmp start
+      0x48E7,
+      0x2030,
+      0x45F9,
+      0,
+      0,
+      0x43FA,
+      44,  // movem.l d2/a2-a3, -(sp); lea 0, a2; lea places(pc), a1
+      0x2219,
+      0x671C,
+      0x47F2,
+      0x1800,  // 1: move.l (a1)+, d1; beq.s 4f; lea (a2, d1.l), a3
+      0x7203,
+      0xE18A,
+      0x141B,
+      0x51C9,
+      0xFFFA,  // moveq #3, d1; 2: lsl.l #8, d2; move.b (a3)+, d2; dbra d1, 2b
+      0xD48A,
+      0x7203,
+      0x1702,
+      0xE08A,
+      0x51C9,  // add.l a2, d2; moveq #3, d1; 3: move.b d2, -(a3); lsr.l #8, d2
+      0xFFFA,
+      0x60E0,
+      0x4CDF,
+      0x0C04,
+      0x4EF9,  // dbra d1, 3b; bra.s 1b; 4: movem.l (sp)+, d2/a2-a3; jmp start
   };
   u32 at = img.n;
   setN(&img[2], at, 4, true);
@@ -106,7 +127,9 @@ bool writeHunk(const char* path, Obj& o, ObjTarget& T) {
   }
   L.bssVA = alignUp(L.bssVA, 4);  // the start code clears long words
   link(o, T, L);
-  auto defined = [&](u8 skind, u32 sym) { return skind != RS_DATA || o.dataSec[sym] != Global::NONE; };
+  auto defined = [&](u8 skind, u32 sym) {
+    return skind == RS_FUNC ? o.funcs[sym].emitted : skind != RS_DATA || o.dataSec[sym] != Global::NONE;
+  };
   Vec<ElfReloc> kinds;
   for (const Reloc& r : o.relocs) {
     kinds.clear();
@@ -151,10 +174,13 @@ bool writeHunk(const char* path, Obj& o, ObjTarget& T) {
     oddSites(img, sites, start);
   }
 
+  u64 words = alignUp(std::max<u64>(size, img.n), 4) / 4;
+  if (words >= (1ull << 30))
+    fatal("amigaos hunk too large");
   Vec<u8> out;
   auto put = [&](u32 v) { putN(out, v, 4, true); };
   // no resident libraries, one hunk, the first and the last one 0
-  for (u32 v : {(u32)HUNK_HEADER, 0u, 1u, 0u, 0u, (u32)(alignUp(std::max<u64>(size, img.n), 4) / 4), (u32)HUNK_CODE, img.n / 4})
+  for (u32 v : {(u32)HUNK_HEADER, 0u, 1u, 0u, 0u, (u32)words, (u32)HUNK_CODE, img.n / 4})
     put(v);
   appendBytes(out, img);
   if (sites.n) {

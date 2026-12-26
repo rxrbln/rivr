@@ -175,6 +175,9 @@ RIVR_NOINLINE void Opt::setArg(Inst* i, u32 n, Inst* v) {
   i->args[n] = v;
   v->users.push(i);
   readArg(i, n);
+  if (i->args.n == 2 && ((n == 1 && (i->op == Op::And || i->op == Op::Shl || i->op == Op::ShrL || i->op == Op::ShrA)) ||
+                         (n == 0 && i->op == Op::And)))
+    readArg(i, 1 - n);
 }
 
 RIVR_NOINLINE void Opt::addArg(Inst* i, Inst* v) {
@@ -2849,8 +2852,14 @@ RIVR_NOINLINE bool Opt::foldLinear(Inst* i) {
   bool shift = isPow2(r.k);
   // a product the expansion makes of shifts and adds costs them, by its
   // constant's signed digits (Expand::mulK)
-  u32 steps = std::max(2 * (u32)__builtin_popcountll(r.k * 3 ^ r.k) - 2 + !(r.k & 1), 1u);
-  u32 product = M.mulDigits > 1 ? std::min(steps, 2u * M.mulDigits) : 3, cost = (r.k != 1 ? shift ? 1 : product : 0) + (c != 0);
+  u32 product = 1;
+  if (!shift) {
+    u64 mk = (u64)canonW((i64)r.k, W);
+    u32 d = (u32)__builtin_popcountll((mk * 3) ^ mk);
+    u32 steps = d > 1 ? 2 * d - 2 + !(mk & 1) : 1u;
+    product = M.mulDigits > 1 ? std::min(steps, 2u * M.mulDigits) : 3;
+  }
+  u32 cost = (r.k != 1 ? shift ? 1 : product : 0) + (c != 0);
   if (cost >= own || (!shift && !(M.features & FT_MUL)))
     return false;
   if (!cost) {
@@ -9249,8 +9258,10 @@ void Opt::run() {
     }
     if (PASS(hoistInvariants))
       follow(RELOAD);
-    if (step(PS_unrollRuntime, [&] { return unrollRuntime(M, f); }))
+    if (step(PS_unrollRuntime, [&] { return unrollRuntime(M, f); })) {
+      forgetDemand();
       follow(FIX_LATE);
+    }
   }
   if (M.level >= 2) {
     verify("opt-loops");
@@ -9327,6 +9338,8 @@ void Opt::run() {
   verify("opt-memory");
   if (full && (M.features & FT_VEC)) {
     bool joined = step(PS_slpVectorize, [&] { return slpVectorize(M, f); });
+    if (joined)
+      forgetDemand();
     joined |= PASS(wholeCopies);
     if (joined)
       follow(CLEAN);

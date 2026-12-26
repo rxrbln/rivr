@@ -32,15 +32,15 @@ struct Call {
 }
 
 fn trap(*Call c) {
-    // lwz r0, 0(r3); lwz r4..r10, 8..32(r3); stwu r3, -16(r1); lwz r3, 4(r3);
-    // sc; neg r3, r3 (left out where the call succeeds); lwz r5, 0(r1);
+    // lwz r0, 0(r3); lwz r4..r10, 8..32(r3); stwu r1, -16(r1); stw r3, 8(r1);
+    // lwz r3, 4(r3); sc; neg r3, r3 (skipped on success); lwz r5, 8(r1);
     // addi r1, r1, 16; stw r3, 4(r5); stw r4, 8(r5); mr r3, r5
     asm volatile(0x80030000 as u32, 0x80830008 as u32, 0x80a3000c as u32, 0x80c30010 as u32,
         0x80e30014 as u32, 0x81030018 as u32, 0x8123001c as u32, 0x81430020 as u32,
-        0x9461fff0 as u32, 0x80630004 as u32, 0x44000002 as u32, 0x7c6300d0 as u32,
-        0x80a10000 as u32, 0x38210010 as u32, 0x90650004 as u32, 0x90850008 as u32,
-        0x7ca32b78 as u32 : : "r3"(c) : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
-        "cc", "memory");
+        0x9421fff0 as u32, 0x90610008 as u32, 0x80630004 as u32, 0x44000002 as u32,
+        0x7c6300d0 as u32, 0x80a10008 as u32, 0x38210010 as u32, 0x90650004 as u32,
+        0x90850008 as u32, 0x7ca32b78 as u32 : : "r3"(c) : "r4", "r5", "r6", "r7", "r8", "r9",
+        "r10", "r11", "r12", "cc", "memory");
 }
 
 // an error number as Linux has it
@@ -186,6 +186,8 @@ fn isize program(*u8 out, isize n) {
 // argc, argv and the environment as a program finds them on its stack
 pub fn *isize __rv_args() {
     *u8 b, isize n = arguments();
+    if (n < 0)
+        n = 0;
     // each string takes a byte at least
     *isize v = map((n + 4) * sizeof(isize) as isize) as usize as *isize;
     isize argc = if (n > 4) *(b as *isize) else 0, i = 4, k = 1;
@@ -194,10 +196,14 @@ pub fn *isize __rv_args() {
     while (i < n && b[i] == 0)
         i += 1;
     v[0] = argc;
+    if argc == 0 {
+        v[1] = 0;
+        k = 2;
+    }
     while i < n && (k <= argc || b[i] != 0) {
         v[k] = &b[i] as usize as isize;
         k += 1;
-        while (b[i] != 0)
+        while (i < n && b[i] != 0)
             i += 1;
         i += 1;
         if k == argc + 1 {
@@ -356,10 +362,12 @@ pub fn __rv_libraries(*Libraries l, *isize stack) {
         foreign(*l.mach_init);
     if (*l.thread_init != 0)
         foreign(*l.thread_init);
-    usize f = 0;
-    foreign(l.lookup, "__dyld_make_delayed_module_initializer_calls" as usize, &f as usize);
-    if (f != 0)
-        foreign(f);
+    if l.lookup != 0 {
+        usize f = 0;
+        foreign(l.lookup, "__dyld_make_delayed_module_initializer_calls" as usize, &f as usize);
+        if (f != 0)
+            foreign(f);
+    }
 }
 
 struct PollFd {
@@ -421,6 +429,8 @@ fn isize statfs(isize path, *[7]usize out) {
 // Linux's getdents64 from Darwin's entries (ino, reclen, type, namlen, name),
 // each at least half as large
 fn isize entries(isize fd, *u8 out, isize n) {
+    if (n < 28)
+        return -EINVAL;
     [4096]u8 b;
     isize base = 0, o = 0;
     while o == 0 {

@@ -797,12 +797,21 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     buildUnwind(xdata, pdata, o, 0, 0, &chains);
   if (o.ehSyms >= 0)
     buildSyms(esyms, o, T, L0, &values);
+  Vec<u8> impUsed;
+  impUsed.resize(o.imports.n);
+  for (const Reloc& r : o.relocs)
+    if (r.skind == RS_IMPORT && r.sym < impUsed.n)
+      impUsed[r.sym] = 1;
   // each DLL's import library once; a program's stack as an executable's
   for (u32 k = 0; k < o.imports.n; k++) {
+    if (!impUsed[k])
+      continue;
     std::string_view dll = S(o.imports[k]);
     dll = svSub(dll, 0, dll.find('!'));
     bool seen = false;
     for (u32 j = 0; j < k && !seen; j++) {
+      if (!impUsed[j])
+        continue;
       std::string_view prev = S(o.imports[j]);
       seen = prev.size() > dll.size() && svSub(prev, 0, dll.size()) == dll && prev[dll.size()] == '!';
     }
@@ -820,20 +829,20 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   }
   Vec<i32> popped;
   for (u32 k = 0; k < o.imports.n; k++) {
+    popped.push(!w64 && k < o.importArgs.n ? o.importArgs[k] : -1);
+    if (!impUsed[k] || popped[k] < 0)
+      continue;
     std::string_view f = S(o.imports[k]);
     size_t bang = f.find('!');
     std::string_view fn = bang == std::string_view::npos ? f : svSub(f, bang + 1);
-    popped.push(!w64 && k < o.importArgs.n ? o.importArgs[k] : -1);
-    if (popped[k] >= 0) {
-      putStr(drectve, " /ALTERNATENAME:__imp_");
-      putStr(drectve, pre);
-      putStr(drectve, fn);
-      put8(drectve, '@');
-      putU32Dec(drectve, (u32)popped[k]);
-      putStr(drectve, "=__imp_");
-      putStr(drectve, pre);
-      putStr(drectve, fn);
-    }
+    putStr(drectve, " /ALTERNATENAME:__imp_");
+    putStr(drectve, pre);
+    putStr(drectve, fn);
+    put8(drectve, '@');
+    putU32Dec(drectve, (u32)popped[k]);
+    putStr(drectve, "=__imp_");
+    putStr(drectve, pre);
+    putStr(drectve, fn);
   }
 
   Vec<ObjSect> secs;
@@ -981,11 +990,14 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       if (dataComdatSec[g])
         extDataSym[g] = sidx;
     }
+  impSym.assign(o.imports.n, ~0u);
   for (u32 k = 0; k < o.imports.n; k++) {
+    if (!impUsed[k])
+      continue;
     std::string_view f = S(o.imports[k]);
     size_t bang = f.find('!');
     std::string_view fn = bang == std::string_view::npos ? f : svSub(f, bang + 1);
-    impSym.push(symPre("__imp_", pre, fn, popped[k], 0, 0, 0, SYM_EXTERNAL));
+    impSym[k] = symPre("__imp_", pre, fn, popped[k], 0, 0, 0, SYM_EXTERNAL);
   }
   Vec<u32> undefs;  // by name: 1 + symbol index (for undecorated external symbols)
   auto internUndef = [&](::Sym name, u16 type) {

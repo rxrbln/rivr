@@ -2195,6 +2195,28 @@ Working end to end on all targets:
   - Limits: thread-local variables that a shared library defines are an error;
     gdb does not show the program's; Windows, and hosts whose JIT cannot call
     C functions yet (HP-PA, IA-64).
+- Retro targets, m68k CPUs, PPC/m68k inline asm, and bug fixes (2026-12-26):
+  - Optimizer, regalloc, and backend fixes: DFA copied paths preserve undecided
+    branches (`d.open`), `foldLinear` costs expanded shift/add multiplies,
+    `accessAlign` respects `Target::maxAlign`, `lowBits` demand propagation on
+    new users (including `Opt::make`, `slpVectorize`, `unrollRuntime`, and
+    partner operands in `setArg`), `earlyCallTargets` alias check for
+    `Op::VLoad`, spilled self-op (`x = x op x`) and dead-def store elimination
+    (both `spillEverywhere` and `rewriteOperands`), no stale `lastT` across
+    mid-block branches, IA-64 `ATOMIC_CAS` (`MF_SIDE`) and rotating FP live-out
+    check, Blackfin single-entry `LSETUP`, x86-64 `±2^24` global relocation
+    addends, BPF `R8`/`R9` and x86-64-windows `XMM4`/`XMM5` scratch exclusion
+    (enforced in `--verify-mir`), MSVC build fixes, `-mlong-double-64`, and no
+    `_start` for declaration-only `main`.
+  - m68k CPU extensions (`--cpu -020` for 68000, `+040`, `+060`), shared lock
+    atomics (`codegen/lockatomic.h`), and C inline assembler for PowerPC and
+    680x0 (`front/c/asm_ppc.cc`, `front/c/asm_m68k.cc`).
+  - New retro OS targets and self-hosting C runtime (`lib/selfhost/`):
+    `i386-dos` (DPMI 0.9 MZ+ELF32 stub in `codegen/dos.cc`), `i386-windows`
+    `--os-version 4.0`/`5.1` (Windows 95–XP), `ppc-macos` (Mac OS X 10.4/10.5
+    32-bit Mach-O), macOS shared-library calls by name (`x86-64-macos`,
+    `arm64-macos`, `ppc-macos`), and `m68k-amigaos` (AmigaOS 2.04+ and
+    `--os-version 1.3` Hunk executables in `codegen/hunk.cc`).
 - Scalar float `FMin`/`FMax` modes and multi-arch support (2026-12-26):
   - `Op::FMin` and `Op::FMax` now carry `FMinMaxMode` in `imm` (`FMM_ORD` for
     ordered `a < b ? a : b` / `a > b ? a : b`, `FMM_NUM` for IEEE 754-2008

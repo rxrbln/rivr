@@ -1,0 +1,18 @@
+// rivr - setjmp.h's functions for a hosted compiler on i386 (DOS and Windows)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub fn cdecl i32 _setjmp(*u32 r) {
+    // mov [eax], ebx; mov [eax+4], esi; mov [eax+8], edi; mov [eax+12], ebp;
+    // mov edx, [esp]; mov [eax+16], edx; lea edx, [esp+4]; mov [eax+20], edx
+    asm volatile(0x89, 0x18, 0x89, 0x70, 0x04, 0x89, 0x78, 0x08, 0x89, 0x68, 0x0c, 0x8b, 0x14, 0x24,
+        0x89, 0x50, 0x10, 0x8d, 0x54, 0x24, 0x04, 0x89, 0x50, 0x14 : : "eax"(r) : "edx", "memory");
+    0
+}
+
+pub fn cdecl longjmp(*u32 r, i32 v) {
+    // mov ebx, [edx]; mov esi, [edx+4]; mov edi, [edx+8]; mov ebp, [edx+12];
+    // mov esp, [edx+20]; push [edx+16]; ret
+    asm volatile(0x8b, 0x1a, 0x8b, 0x72, 0x04, 0x8b, 0x7a, 0x08, 0x8b, 0x6a, 0x0c, 0x8b, 0x62, 0x14,
+        0xff, 0x72, 0x10, 0xc3 : : "edx"(r), "eax"(if (v == 0) 1 else v) : "memory");
+}

@@ -233,7 +233,7 @@ struct M68k {
     if (std::string_view n = t.regName(s); n.size()) {
       if (n == "fp")
         return 14;
-      const u32 f = n.size() == 2 && n[0] == 'd' ? 0 : n.size() == 2 && n[0] == 'a'             ? 8
+      const u32 f = n.size() == 2 && n[0] == 'd' ? 0 : n.size() == 2 && n[0] == 'a'          ? 8
                                                    : n.size() == 3 && n.substr(0, 2) == "fp" ? 16
                                                                                              : ~0u;
       if (n == "sp")
@@ -277,7 +277,7 @@ struct M68k {
     Ea e;
     i64 d = outer.size() ? t.constant(outer) : 0;
     u32 index = ~0u, scale = 0;
-    bool wide = true;
+    bool wide = false;
     while (in.size()) {
       const size_t c = std::min(in.find(','), in.size());
       std::string_view p = AsmText::asmTrim(in.substr(0, c));
@@ -296,7 +296,7 @@ struct M68k {
         t.bad("invalid address", t.line);
       index = reg(p.substr(0, q));
       for (std::string_view s = p.substr(q); s.size(); s.remove_prefix(2)) {
-        if (s.size() < 2)
+        if (s.size() < 2 || (s[0] != '.' && s[0] != ':' && s[0] != '*'))
           t.bad("invalid index", p);
         if (s[1] == 'w' || s[1] == 'l')
           wide = s[1] == 'l';
@@ -629,7 +629,7 @@ struct M68k {
       if (!from && !named(b, c.n))
         continue;
       const Ea e = ea(from ? b : a);
-      refuse((from && e.isImm()) || (sized && sz != 'l'));
+      refuse((from && e.isImm()) || (e.isA() && c.v != 0x8400) || (sized && sz != 'l'));
       word(0xF200 | e.bits());
       word(c.v | (from ? 0x2000 : 0));
       return ext(e, 4);
@@ -717,9 +717,8 @@ struct M68k {
       const Ea e = ea(a[store]);
       refuse(!e.mem() || e.mode == (store ? 3u : 4u));
       u32 m = list(a[!store]);
-      if (e.mode == 4 && a[0][0] != '#' && !imm(a[0], v)) {  // the predecrement's mask is reversed
+      if (e.mode == 4 && a[0][0] != '#' && !imm(a[0], v))  // the predecrement's mask is reversed
         m = reversed(m, 16);
-      }
       word(op | (store ? 0 : 0x400) | (sz == 'l' ? 0x40 : 0) | e.bits());
       word(m);
       return ext(e, 0);
@@ -781,7 +780,7 @@ struct M68k {
       i64 v = 1;
       const bool r = a.n == 2 && !imm(a[0], v);
       return word(op | size() << 6 | dreg(a[a.n - 1]) | (r ? dreg(a[0]) << 9 | 0x20 : a.n == 1 ? 1 << 9
-                                                                                              : (imm(a[0], 1, 8) & 7) << 9));
+                                                                                               : (imm(a[0], 1, 8) & 7) << 9));
     }
     case BIT: {
       want(2);

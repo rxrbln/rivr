@@ -745,7 +745,7 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
                                                                              : tldouble;
   // of the FLOATS kinds that take any type without a suffix
   Type* own = b->suffix == FLOATS && id.suffix ? ft : none;
-  if (b->kind == BK_LIB || (b->sig && ft == tldouble && !(b->kind == BK_COPYSIGN && longDouble()))) {
+  if (b->kind == BK_LIB || (b->sig && ft->bits > 64 && !(b->kind == BK_COPYSIGN && longDouble()))) {
     at++;
     return libFn(raw, b->sig, ft, l);
   }

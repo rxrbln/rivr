@@ -2285,8 +2285,10 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   if (T.cc == CC_PPC32 || T.cc == CC_ELFV2) {
     def("_ARCH_PPC");
     if (T.cc == CC_ELFV2) {
-      for (const char* n : {"__PPC__", "__PPC64__", "_ARCH_PPC64", "_ARCH_PPCSQ", "_ARCH_PPCGR", "_ARCH_PWR4"})
+      for (const char* n : {"__PPC__", "__PPC64__", "_ARCH_PPC64", "_ARCH_PPCGR", "_ARCH_PWR4"})
         def(n);
+      if (T.features & FT_FSQRT)
+        def("_ARCH_PPCSQ");
       def("_CALL_ELF", "2");
     } else if (!T.macho)
       def("__PPC"), def("__powerpc"), def("_CALL_SYSV");

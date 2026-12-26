@@ -605,7 +605,7 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
           fatal("internal: unaligned Mach-O data relocation");
         nextDelta = (u32)(diff >> 2);
       }
-      if (fixes[i].target >= (1ull << 36))
+      if (fixes[i].target >= (fixes[i].bind ? (1ull << 24) : (1ull << 36)))
         fatal("mach-o chained fixup target out of range");
       u64 encoded = (u64)fixes[i].bind << 63 | (u64)nextDelta << 51 | fixes[i].target;
       setN(dataBuf.p + fixes[i].segOff, encoded, 8, false);
@@ -950,8 +950,10 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
     put64le(img, textOff + o.startOff);
     put64le(img, 0);
   }
-  for (std::string_view l : imp.libs)
-    putDylibCmd(img, LC_LOAD_DYLIB, l, 0x05470000, 0x00010000);
+  for (std::string_view l : imp.libs) {
+    bool sys = l == "/usr/lib/libSystem.B.dylib";
+    putDylibCmd(img, LC_LOAD_DYLIB, l, sys ? 0x05470000 : 0, sys ? 0x00010000 : 0);
+  }
   {
     u32 w[] = {LC_CODE_SIGNATURE, 16, sigOff, sigSz};
     putWords(img, w);

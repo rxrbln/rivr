@@ -79,14 +79,14 @@ isize row, base;  // the height of a line of text, the top of the window's insid
 *Vec<*u8> entries;
 
 fn u32 call(u32 lib, u32 offset, *Regs r) {
-    u32 v;
+    u32 v, _clob;
     r.a6 = lib;
     r.at = lib - offset;
     // movem.l d2-d7/a2-a6, -(sp); pea 1f(pc); move.l 60(a0), -(sp);
     // movem.l (a0), d0-d7/a0-a6; rts; 1: movem.l (sp)+, d2-d7/a2-a6
     asm volatile(0x48e7 as u16, 0x3f3e as u16, 0x487a as u16, 12 as u16, 0x2f28 as u16, 60 as u16,
-        0x4cd0 as u16, 0x7fff as u16, 0x4e75 as u16, 0x4cdf as u16,
-        0x7cfc as u16 : "d0"(v) : "a0"(r) : "d1", "a1", "cc", "memory");
+        0x4cd0 as u16, 0x7fff as u16, 0x4e75 as u16, 0x4cdf as u16, 0x7cfc as u16 : "d0"(v),
+        "a0"(_clob) : "a0"(r) : "d1", "a1", "cc", "memory");
     v
 }
 

@@ -163,6 +163,7 @@ const isize CP_UTF8 = 65001;
 // most MAX_PATH bytes
 const bool ANSI = OS_VERSION < 0x0500;
 const isize MAX_PATH = 260;
+const bool XP = OS_VERSION >= 0x0501;
 // the functions of Windows Vista are there; before it NT's own (ntdll.dll)
 // and select take the place of those
 const bool VISTA = OS_VERSION >= 0x0600;
@@ -291,23 +292,25 @@ fn isize utf16(*u8 s, *u16 w, isize room) {
 // bytes each: the bytes, 0 when it does not fit, is not UTF-8 or has a
 // character the code page lacks, also where Windows takes a similar one
 fn isize ansi(*u8 s, *u16 w, *u8 out, isize room) {
-    isize units = utf16(s, w, room), k = 0;
+    isize units = utf16(s, w, room), k = 0, i = 0;
     if (units == 0)
         return 0;
     isize n = (syscall("kernel32.dll!WideCharToMultiByte", 0, 0, w, units, out, room, 0,
         0) as u32) as isize;
-    for (isize i = 0; i < units && k < n; i += 1) {
+    for (; i < units && k < n; i += 1) {
         u16 c = out[k] as u16;
         isize b = 1;
         if w[i] >= 0x80 {
             b = if ((syscall("kernel32.dll!IsDBCSLeadByte", c) as u32) != 0) 2 else 1;
+            if (k + b > n)
+                return 0;
             syscall("kernel32.dll!MultiByteToWideChar", 0, 0, &out[k], b, &c, 1);
         }
         if (c != w[i])
             return 0;
         k += b;
     }
-    n
+    if (i == units && k == n) n else 0
 }
 
 // n bytes of ANSI text as UTF-8, the same way: the bytes
@@ -366,10 +369,21 @@ fn bool isdir(*u16 path) {
 struct Search {
     isize find;
     bool more;
+    *Search next;
     [FIND_BYTES]u8 data;
 }
 
-fn bool directory(isize fd) return ANSI && fd > 2 && (fd & 3) == 2;
+*Search searches;
+
+inline fn bool directory(isize fd) {
+    if (!ANSI || fd <= 2 || (fd & 3) != 2)
+        return false;
+    *Search want = (fd & ~3) as usize as *Search;
+    for (*Search s = searches; s != null; s = s.next)
+        if (s == want)
+            return true;
+    false
+}
 
 fn isize opendir(*u16 path) {
     [MAX_PATH + 4]u8 all;
@@ -396,11 +410,19 @@ fn isize opendir(*u16 path) {
         syscall("kernel32.dll!HeapFree", heap, 0, s);
         return r;
     }
+    s.next = searches;
+    searches = s;
     (s as usize as isize) | 2
 }
 
 fn isize closedir(isize fd) {
     *Search s = (fd & ~3) as usize as *Search;
+    **Search at = &searches;
+    while (*at != null && *at != s)
+        at = &(*at).next;
+    if (*at == null)
+        return -EBADF;
+    *at = s.next;
     if (s.find != -1)
         syscall("kernel32.dll!FindClose", s.find);
     syscall("kernel32.dll!HeapFree", syscall("kernel32.dll!GetProcessHeap"), 0, s);
@@ -545,7 +567,7 @@ fn isize stat(isize path, isize flags, *u8 sx) {
         [2]isize io;
         if (VISTA)
             syscall("kernel32.dll!GetFileInformationByHandleEx", h, 9, &tag[0], sizeof(tag));
-        else if (!ANSI)
+        else if (XP)
             syscall("ntdll.dll!NtQueryInformationFile", h, &io[0], &tag[0], sizeof(tag), 35);
         syscall("kernel32.dll!CloseHandle", h);
         if (r != 0)
@@ -942,8 +964,6 @@ fn isize net(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     if !VISTA {
         // no WSAPoll before Windows Vista: the events are what select left in
         // its sets, POLLNVAL for what has no socket type (SO_TYPE)
-        if (wait != 0)
-            syscall("kernel32.dll!Sleep", wait);
         r = 0;
         for (isize k = 0; k < m; k += 1) {
             isize sock = *(&q[2 * w * k] as *isize);
@@ -957,6 +977,8 @@ fn isize net(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
             if (got != 0)
                 r += 1;
         }
+        if (r == 0 && wait > 0)
+            syscall("kernel32.dll!Sleep", wait);
     } else if r != 0 {
         r = syscall("ws2_32.dll!WSAPoll", q, m, wait) as i32 as isize;
     }
@@ -1377,9 +1399,12 @@ fn isize getcwd_op(isize a, isize b) {
     if ANSI {
         [MAX_PATH]u8 s;
         [MAX_PATH]u16 u;
-        if ((syscall("kernel32.dll!GetCurrentDirectoryA", MAX_PATH, &s[0]) as u32) == 0)
+        u32 got = syscall("kernel32.dll!GetCurrentDirectoryA", MAX_PATH, &s[0]) as u32;
+        if (got == 0)
             return fail();
-        isize len = utf8(&s[0], length(&s[0]) + 1, &u[0], a as usize as *u8, b);
+        if (got >= MAX_PATH as u32)
+            return -ENAMETOOLONG;
+        isize len = utf8(&s[0], got as isize + 1, &u[0], a as usize as *u8, b);
         return if (len == 0) -ERANGE else len;
     }
     [PATH_UNITS]u16 w;
@@ -1442,7 +1467,7 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     if (socket(a) && (nr == NR_WRITE as isize || nr == NR_READ as isize ||
             nr == NR_CLOSE as isize || nr == NR_FCNTL as isize))
         return if (sockets != null) sockets(nr, a, b, c, d, e, f) else -EBADF;
-    if (fd && directory(a))
+    if (ANSI && fd && directory(a))
         return if (nr == NR_CLOSE as isize) closedir(a) else if (nr ==
             NR_GETDENTS64 as isize) found(a, b as usize as *u8, c) else -EISDIR;
     if (nr == NR_WRITE as isize)

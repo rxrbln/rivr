@@ -134,12 +134,12 @@ isize room;
 [PATH_MAX]u8 name, other;
 
 fn u32 call(*Regs r) {
-    u32 v;
+    u32 v, _clob;
     // movem.l d2-d7/a2-a6, -(sp); pea 1f(pc); move.l 60(a0), -(sp);
     // movem.l (a0), d0-d7/a0-a6; rts; 1: movem.l (sp)+, d2-d7/a2-a6
     asm volatile(0x48e7 as u16, 0x3f3e as u16, 0x487a as u16, 12 as u16, 0x2f28 as u16, 60 as u16,
-        0x4cd0 as u16, 0x7fff as u16, 0x4e75 as u16, 0x4cdf as u16,
-        0x7cfc as u16 : "d0"(v) : "a0"(r) : "d1", "a1", "cc", "memory");
+        0x4cd0 as u16, 0x7fff as u16, 0x4e75 as u16, 0x4cdf as u16, 0x7cfc as u16 : "d0"(v),
+        "a0"(_clob) : "a0"(r) : "d1", "a1", "cc", "memory");
     v
 }
 
@@ -230,7 +230,7 @@ fn isize map(isize n) {
 }
 
 fn isize unmap(isize p) {
-    if ((p & (PAGE - 1)) != 0)
+    if (p == 0 || (p & (PAGE - 1)) != 0)
         return -EINVAL;
     *Block b = (p - sizeof(Block) as isize) as usize as *Block;
     if (b.next != null)
@@ -297,7 +297,10 @@ fn bool command(*u8 out) {
     if (start.process.cli == 0)
         return false;
     // cli_CommandName, its length first
-    *u8 s = (*((start.process.cli * 4 + 16) as usize as *u32) * 4) as usize as *u8;
+    u32 bp = *((start.process.cli * 4 + 16) as usize as *u32);
+    if (bp == 0)
+        return false;
+    *u8 s = (bp * 4) as usize as *u8;
     isize n = s[0] as isize;
     for (isize i = 0; i < n; i += 1)
         out[i] = s[i + 1];

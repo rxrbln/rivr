@@ -278,32 +278,14 @@ char* getenv(const char* name) {
   return nullptr;
 }
 
-#ifdef __i386__
-int _setjmp(unsigned* r, ...) {
-  va_list ap;
-  __asm__ volatile("movl %%ebx, (%0)\n\tmovl %%esi, 4(%0)\n\tmovl %%edi, 8(%0)\n\tmovl %%ebp, 12(%0)" : : "a"(r) : "memory");
-  // the variadic arguments follow r and the return address
-  va_start(ap, r);
-  r[4] = ((unsigned*)ap)[-2];
-  r[5] = (unsigned)ap - 4;
-  return 0;
-}
-
-void longjmp(unsigned* r, int v) {
-  __asm__ volatile(
-      "movl (%0), %%ebx\n\tmovl 4(%0), %%esi\n\tmovl 8(%0), %%edi\n\tmovl 12(%0), %%ebp\n\t"
-      "movl 20(%0), %%esp\n\tpushl 16(%0)\n\tret" : : "d"(r), "a"(v ? v : 1) : "memory");
-  for (;;) {
-  }
-}
-#endif
-
 // --- files ---
 
 int open(const char* path, int flags, ...) {
   va_list ap;
   va_start(ap, flags);
-  return (int)sys(SYS_openat, -100, (word)path, flags, flags & O_CREAT ? va_arg(ap, int) : 0);
+  int mode = flags & O_CREAT ? va_arg(ap, int) : 0;
+  va_end(ap);
+  return (int)sys(SYS_openat, -100, (word)path, flags, mode);
 }
 int close(int fd) { return (int)sys(SYS_close, fd); }
 ssize_t read(int fd, void* p, size_t n) { return sys(SYS_read, fd, (word)p, (word)n); }
@@ -345,8 +327,12 @@ char* realpath(const char* path, char* out) {
   size_t n = strlen(path), k = 0, cap = n + 1024;
   bool drive = path[0] && path[1] == ':';
   char *cwd = (char*)malloc(cap), *r = out ? out : (char*)malloc(2 * cap);
-  if (!cwd || !r || !getcwd(cwd, cap))
+  if (!cwd || !r || !getcwd(cwd, cap)) {
+    free(cwd);
+    if (!out)
+      free(r);
     return nullptr;
+  }
   if (!drive && path[0] != '/' && path[0] != '\\')
     for (; cwd[k]; k++)
       r[k] = cwd[k] == '\\' ? '/' : cwd[k];
@@ -374,7 +360,7 @@ char* realpath(const char* path, char* out) {
     }
     i = e + 1;
   }
-  if (!k)
+  if (!k || (k == 2 && r[1] == ':'))
     r[k++] = '/';
   r[k] = 0;
   if (r[0] != '/')
@@ -420,7 +406,12 @@ FILE* fdopen(int fd, const char*) {
 
 FILE* fopen(const char* path, const char* mode) {
   int fd = open(path, mode[0] == 'r' ? O_RDONLY : O_WRONLY | O_CREAT | (mode[0] == 'a' ? O_APPEND : O_TRUNC), 0666);
-  return fd < 0 ? nullptr : fdopen(fd, mode);
+  if (fd < 0)
+    return nullptr;
+  FILE* f = fdopen(fd, mode);
+  if (!f)
+    close(fd);
+  return f;
 }
 
 int fflush(FILE* f) {
@@ -445,7 +436,9 @@ int fclose(FILE* f) {
   if (close(f->fd) < 0)
     r = EOF;
   free(f->buf);
-  free(f);
+  f->buf = nullptr;
+  if (f < std_ || f >= std_ + sizeof(std_) / sizeof(std_[0]))
+    free(f);
   return r;
 }
 
@@ -893,6 +886,8 @@ static void formatFloat(Out& o, Conv c, double x, char conv) {
     exponent('p', e, 1);
     text.cap = (size_t)n + 24;
     text.p = buf = (char*)malloc(text.cap);
+    if (!buf)
+      return;
     text.put((char)('0' + (m >> 52)));
     if (n || c.alt)
       text.put('.');
@@ -935,6 +930,10 @@ static void formatFloat(Out& o, Conv c, double x, char conv) {
   int whole = fixed && e > 0 ? e + 1 : 1;
   text.cap = (size_t)whole + (size_t)prec + 24;
   text.p = buf = (char*)malloc(text.cap);
+  if (!buf) {
+    delete d;
+    return;
+  }
   auto digit = [&](int i) { return d ? d->at(i) : '0'; };
   if (fixed) {
     for (int i = e < 0 ? e : 0; i <= e + prec; i++) {
@@ -942,6 +941,8 @@ static void formatFloat(Out& o, Conv c, double x, char conv) {
         text.put('.');
       text.put(digit(i));
     }
+    if (!prec && c.alt)
+      text.put('.');
   } else {
     exponent('e', e, 2);
     for (int i = 0; i <= prec; i++) {
@@ -949,6 +950,8 @@ static void formatFloat(Out& o, Conv c, double x, char conv) {
         text.put('.');
       text.put(digit(i));
     }
+    if (!prec && c.alt)
+      text.put('.');
     text.put(exp, ne);
   }
   c.field(o, sign, 0, buf, text.n);
@@ -1106,17 +1109,23 @@ int vfprintf(FILE* f, const char* fmt, va_list ap) {
 int snprintf(char* p, size_t n, const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
-  return vsnprintf(p, n, fmt, ap);
+  int r = vsnprintf(p, n, fmt, ap);
+  va_end(ap);
+  return r;
 }
 int fprintf(FILE* f, const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
-  return vfprintf(f, fmt, ap);
+  int r = vfprintf(f, fmt, ap);
+  va_end(ap);
+  return r;
 }
 int printf(const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
-  return vfprintf(stdout, fmt, ap);
+  int r = vfprintf(stdout, fmt, ap);
+  va_end(ap);
+  return r;
 }
 
 }  // extern "C"

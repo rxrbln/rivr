@@ -3191,7 +3191,8 @@ void Allocator::rewriteOperands() {
           m.r[j] = p;
           dpicked[ndpk++] = p;
         }
-        posts[np++] = j;
+        if (curIdx + 1 == sc.first[b + 1] || live[x].covers(2 * (curIdx + 1)))
+          posts[np++] = j;
       }
       u32 d, s;
       if (!(T.isCopy(m, d, s) && d == s))

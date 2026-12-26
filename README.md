@@ -294,24 +294,27 @@ objects link with `ld -m elf32_x86_64`.
 |------------|---------------------------|--------|
 | `x86-64` / `x86-64-krnl` | AMD64 + SSE2; optional AVX, AVX2, AVX-512, FMA4, F16C, BMI1/2, LZCNT, MOVBE, ERMS/FSRM (`rep movs*`/`stos*`), MMX, 3DNow! | ELF64, `.o`, `.so`, JIT |
 | `x32` | The x86-64 psABI's ILP32 model: 64-bit registers with 32-bit pointers, `long` and `isize`; extensions as `x86-64` | ELF32 (`EM_X86_64`), `.o`, `.so` |
-| `x86-64-macos` | Intel macOS AMD64 + SSE2; optional AVX, AVX2, AVX-512, FMA4, F16C, BMI1/2, LZCNT, MOVBE, ERMS/FSRM (Darwin/XNU ABI & syscalls, `LC_DYLD_INFO_ONLY` PIE, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, JIT |
+| `x86-64-macos` | Intel macOS AMD64 + SSE2; optional AVX, AVX2, AVX-512, FMA4, F16C, BMI1/2, LZCNT, MOVBE, ERMS/FSRM (Darwin/XNU ABI & syscalls, dylib imports by name, `LC_DYLD_INFO_ONLY` PIE, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, JIT |
 | `x86-64-windows` | Windows AMD64 + SSE2; optional AVX, AVX2, AVX-512, FMA4, F16C, BMI1/2, LZCNT, MOVBE, ERMS/FSRM (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32+ `.exe`, `.dll`, COFF `.obj`, JIT |
 | `i386` / `i386-krnl` | 32-bit x86 (i486 + x87 stackifier); optional cmov, MOVBE, ERMS/FSRM, MMX, 3DNow!, SSE/SSE2/SSE3 | ELF32, `.o`, `.so`, JIT |
-| `i386-windows` | 32-bit Windows x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32 `.exe`, `.dll`, COFF `.obj`, JIT |
+| `i386-dos` | 32-bit x86 under a DPMI 0.9 host (MZ stub + ELF32 flat 4 GiB segments, `int 21h`/`31h` runtime) | MZ+ELF32 `.exe`, JIT |
+| `i386-windows` | 32-bit Windows x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 (`--os-version 4.0` for Windows 95/98/Me, `5.1` for XP; system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32 `.exe`, `.dll`, COFF `.obj`, JIT |
 | `arm64` / `arm64-krnl` | AArch64 + NEON; optional FP16, FHM, MOPS (`cpyfp`/`setp`), SVE, SVE2 | ELF64, `.o`, `.so`, JIT |
-| `arm64-macos` | Apple Silicon AArch64 + NEON; optional FP16, FHM, MOPS (Darwin/XNU ABI & syscalls, ad-hoc SHA-256 signing, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
+| `arm64-macos` | Apple Silicon AArch64 + NEON; optional FP16, FHM, MOPS (Darwin/XNU ABI & syscalls, dylib imports by name, ad-hoc SHA-256 signing, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
 | `arm` | ARMv7-A (A32) + VFPv3-D16 (`gnueabihf`); optional idiv, VFPv4 (FMA and native f16 ↔ f32 conversions), FP-ARMv8 rounding (`fpv8`), NEON | ELF32, `.o`, `.so`, JIT |
 | `rv64` / `rv64-krnl` | RISC-V 64 (RV64GC, narrow logic lanes in doublewords); optional Zba/Zbb/Zbs, Zcb, Zicond, Zfa, Zfh, V, Zvbb, Zvfh | ELF64, `.o`, `.so`, JIT |
 | `rv32` | RISC-V 32 (RV32GC, ILP32D); `--cpu -EXT` removes M, A, F (with D), D or C (ILP32F and ILP32 with soft floats, down to RV32I); optional Zba/Zbb/Zbc/Zbs, Zcb, Zicond, Zfa, Zfh, V (no 64-bit integer lanes), Zvbb, Zvfh | ELF32, `.o` with architecture attributes, `.so` |
 | `ppc64` / `ppc64be` / `ppc64-krnl` | PowerPC 64 LE/BE (POWER4 baseline); optional AltiVec, POWER8 VSX, POWER10 ISA 3.0/3.1 (`isa31`) | ELF64 (ELFv2), `.o`, `.so`, JIT |
 | `ppc` / `ppc-krnl` | 32-bit PowerPC BE (G3/G4 FPU); optional AltiVec | ELF32, `.o`, `.so`, JIT |
+| `ppc-macos` | Mac OS X 10.4 / 10.5 on 32-bit PowerPC (Darwin/XNU syscalls, dylib imports by name, `-g` `__DWARF`) | Mach-O 32, JIT |
 | `mips` / `mipsel` / `mips-krnl` / `mipsel-krnl` | MIPS II o32 BE/LE + FPU; optional MIPS32 / MIPS32r2 | ELF32, `.o`, `.so`, JIT |
 | `mips64` / `mips64el` / `mips64-krnl` | MIPS IV n64 BE/LE (R5000) + FPU; optional MIPS64r2 | ELF64, `.o`, `.so`, JIT |
 | `sparc` / `sparc64` / `sparc64-krnl` | SPARC V7/V8/V8+ (32-bit) & V9 + VIS 1/2/3, FMAF, CBcond (64-bit) | ELF32/64, `.o`, `.so` |
 | `alpha` | DEC Alpha EV56 (BWX); optional EV6 FIX/CIX/MVI | ELF64, `.o`, `.so` |
 | `hppa` / `hppa64` | PA-RISC 1.1 (32-bit, +FMA, MAX-1/2, long-call stubs) & PA 2.0 (64-bit) | ELF32/64, `.o`, `.so` |
 | `ia64` | Itanium 2 (explicit bundles, `br.ctop`/`br.wtop` software pipelining, predicated execution, multimedia SIMD) | ELF64, `.o`, `.so` |
-| `m68k` | Motorola 68020 + 68881/68882 FPU (`--cpu -fpu` for software FP) | ELF32, `.o`, `.so` |
+| `m68k` | Motorola 68020 + 68881/68882 FPU (`--cpu -020` for 68000, `+040`, `+060`, `-fpu` for software FP) | ELF32, `.o`, `.so` |
+| `m68k-amigaos` | AmigaOS 2.04+ on 680x0 (`--os-version 1.3` for AmigaOS 1.3; Exec/DOS runtime, `--cpu -020`/`-fpu`) | Amiga Hunk executable, JIT |
 | `sh4` | SuperH SH-4 + FPU (`fipr` single-quad inner products) | ELF32, `.o`, `.so` |
 | `i860` | Intel i860XR (pipelined FP, dual-instruction mode, 2-lane FP SIMD) | ELF32, `.o` |
 | `bfin` | Analog Devices Blackfin (ADSP-BF5xx, `LSETUP`, 2×16-bit DSP SIMD, soft-float) | ELF32, `.o` |

@@ -2705,7 +2705,7 @@ struct Lower {
       }
       u32 size = e->args[k]->ty->plain()->size();
       if (isFloatTy(a->ty))
-        a = conv(Op::Bitcast, a, size == 4 ? (u8)IT_I32 : (u8)IT_W, false);
+        a = conv(Op::Bitcast, a, IT_W, false);
       a = normBits(a, size * 8, false);
       at = alignUp(at, size);
       if (at % 8)
