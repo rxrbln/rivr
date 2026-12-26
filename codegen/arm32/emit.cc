@@ -202,7 +202,9 @@ bool ARM32::enableExt(ExtQuery q) {
     vec.bytes = 16;
     vec.avg = vec.shiftBy = vec.reverse = vec.bswap = true;
     vec.abd = 1 | 2 | 4;
-    vec.mulhi = 2 | 4;  // vmull, vshrn
+    vec.mulhi = vec.mulhs = 2 | 4;  // vmull, vshrn
+    vec.mulLong = true;
+    vec.mulhrs = VecUnit::SATURATES;
     // byte sums in halfwords (vpadal.u8, vabal.u8)
     vec.accw = 2;
     vec.sad = true;

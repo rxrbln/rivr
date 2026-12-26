@@ -122,6 +122,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   vec.reverse = true;
   vec.avg = vec.shiftBy = true;
   vec.mulhi = 2 | 4;
+  vec.mulhs = 2;
   vec.accw = 8;
   vec.sad = vec.dotw = vec.widen = true;
   // the register file: its spill scratch pair is allocated where nothing spills
@@ -676,7 +677,9 @@ static bool vecCommutOp(u16 op) {
   case POR:
   case PXOR:
   case PMULLW:
+  case PMULHW:
   case PMULHUW:
+  case PMULHRSW:
   case PCMPEQD:
   case ADDPS:
   case MULPS:
@@ -1031,6 +1034,8 @@ bool X86::enableExt64(ExtQuery q) {
   }
   vec.avg = !p->isMmx;
   vec.mulhi = p->isMmx ? 0 : 2 | 4;
+  vec.mulhs = p->bytes == 64 || (p->extAdd & EXT_SSE41) ? 2 | 4 : 2;
+  vec.mulhrs = p->bytes == 64 || (p->extAdd & EXT_SSSE3) ? VecUnit::WRAPS : VecUnit::NO_ROUND;
   vec.accw = p->isMmx ? 0 : 8;
   vec.sad = vec.dotw = !p->isMmx;
   vec.dot4 = !p->isMmx && (ext & EXT_AVX512VNNI) ? VecUnit::U8S8 : VecUnit::NONE;

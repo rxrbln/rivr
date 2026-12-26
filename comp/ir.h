@@ -112,7 +112,8 @@ enum class Op : u8 {
   Ext64,
   Trunc64,  // integer to a wider IR integer type ty (sign), and to a narrower one
   MulHU,    // high half of the unsigned word or lane product
-  MulHS,    // high word of the signed word product
+  MulHS,    // high half of the signed word or lane product
+  MulHRS,   // (a * b + 0x4000) >> 15 of signed 16-bit lanes (VecUnit::mulhrs)
   Select,   // args[0] nonzero ? args[1] : args[2], words
   CallRes,  // result piece imm (1 and up) of the preceding call
   // debug info: the variable imm now has the value of args (its words, low first),
@@ -946,6 +947,11 @@ struct VecUnit {
   bool sad = false;          // VAccW of the absolute differences of two byte vectors
   bool dotw = false;         // VAccW of the products of two vectors of signed halfwords into words
   u8 mulhi = 0;              // MulHU on lanes of these bytes (2 | 4)
+  u8 mulhs = 0;              // MulHS on them
+  bool mulLong = false;      // products of 2-byte lanes in words, shifted into halves again, in four operations
+  enum MulRound : u8 { NO_ROUND,
+                       WRAPS,
+                       SATURATES } mulhrs = NO_ROUND;  // MulHRS, and what it makes of -1 * -1
   enum Dot4 : u8 { NONE,
                    U8S8,
                    U8U8 } dot4 = NONE;  // four products accumulated in a word

@@ -126,6 +126,7 @@ OP(VFADDP,     "faddp.v",    scOp(OC_VFP),        EF_VFP2,        0x6E20D400)  /
 OP(VFCMEQ,     "fcmeq.v",    scOp(OC_VFP),        EF_VFP2,        0x4E20E400)
 OP(VFCMGT,     "fcmgt.v",    scOp(OC_VFP),        EF_VFP2,        0x6EA0E400)
 OP(VFCMGE,     "fcmge.v",    scOp(OC_VFP),        EF_VFP2,        0x6E20E400)  // d, n, m: float lane compares
+OP(VSQRDMULH,  "sqrdmulh.v", scOp(OC_VMUL),       EF_RD_RN_RM_SZ, 0x6E20B400)
 OP(VUQADD,     "uqadd.v",    scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x6E200C00)
 OP(VURHADD,    "urhadd.v",   scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x6E201400)
 OP(VUABD,      "uabd.v",     scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x6E207400)
@@ -205,6 +206,7 @@ OP(ZEOR,       "eor.z",      scOp(OC_VALU),       EF_RD_RN_RM,    0x04A03000)
 OP(ZFADD,      "fadd.z",     scOp(OC_VFP),        EF_RD_RN_RM_SZ, 0x65000000)
 OP(ZFSUB,      "fsub.z",     scOp(OC_VFP),        EF_RD_RN_RM_SZ, 0x65000400)
 OP(ZFMUL,      "fmul.z",     scOp(OC_VFP),        EF_RD_RN_RM_SZ, 0x65000800)  // d, n, m
+OP(ZSQRDMULH,  "sqrdmulh.z", scOp(OC_VMUL),       EF_RD_RN_RM_SZ, 0x04207400)  // SVE2
 OP(ZUQADD,     "uqadd.z",    scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x04201400)
 OP(ZABS,       "abs.z",      scOp(OC_VALU, 2, 0), EF_RD_RN_SZ,    0x0416A000)
 OP(ZSMIN,      "smin.z",     0,                   EF_RD_R2_SZ,    0x040A0000)
@@ -237,6 +239,7 @@ OP(ZFCMGT,     "fcmgt.z",    scOp(OC_VALU, 2, 5), EF_ZCMP,        0x65004011)
 OP(ZFCMGE,     "fcmge.z",    scOp(OC_VALU, 2, 5), EF_ZCMP,        0x65004001)  // d, n, m: float lanes compared as masks (through p1, like ZCMPEQ)
 OP(ZUABD,      "uabd.z",     0,                   EF_RD_R2_SZ,    0x040D0000)
 OP(ZURHADD,    "urhadd.z",   0,                   EF_RD_R2_SZ,    0x44158000)
+OP(ZSMULH,     "smulh.z",    0,                   EF_RD_R2_SZ,    0x04120000)
 OP(ZUMULH,     "umulh.z",    0,                   EF_RD_R2_SZ,    0x04130000)  // d, d, m under p0, after movprfx d, n (urhadd: SVE2; umulh: the high halves)
 OP(ZUDOT,      "udot.z",     scOp(OC_VMUL),       EF_R320,        0x44800400)  // d, d, n, m: four unsigned byte products per word (udot)
 OP(VSSHL,      "sshl.v",     scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x4E204400)

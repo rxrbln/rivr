@@ -136,6 +136,9 @@ OP(VOR,        "vor",        scOp(OC_VALU),        EF_VX,    1156)
 OP(VXOR,       "vxor",       scOp(OC_VALU),        EF_VX,    1220)
 OP(VNOR,       "vnor",       scOp(OC_VALU),        EF_VX,    1284)
 OP(VMULUWM,    "vmuluwm",    scOp(OC_VMUL),        EF_VX,    137)
+OP(VMULESW,    "vmulesw",    scOp(OC_VMUL),        EF_VX,    904)
+OP(VMULOSW,    "vmulosw",    scOp(OC_VMUL),        EF_VX,    392)
+OP(VMULESH,    "vmulesh",    scOp(OC_VMUL),        EF_VX,    840)
 OP(VMULEUW,    "vmuleuw",    scOp(OC_VMUL),        EF_VX,    648)
 OP(VMULOUW,    "vmulouw",    scOp(OC_VMUL),        EF_VX,    136)
 OP(VMRGEW,     "vmrgew",     scOp(OC_VALU),        EF_VX,    1932)
@@ -272,6 +275,7 @@ OP(VREFP,      "vrefp",      scOp(OC_VFP),         EF_VX1,   266)
 OP(VRSQRTEFP,  "vrsqrtefp",  scOp(OC_VFP),         EF_VX1,   330)  // d, b: estimates of 1 / b and 1 / sqrt(b)
 OP(VNMSUBFP,   "vnmsubfp",   scOp(OC_VFP))  // d, a, c, b: -(a * c - b), as VMADDFP
 OP(VMADDFP,    "vmaddfp",    scOp(OC_VFP))  // d, a, c, b: a * c + b
+OP(VMHRADDSHS, "vmhraddshs", scOp(OC_VMUL),        EF_VA,    33)  // d, a, b, c: (a * b + 0x4000) >> 15, plus c, saturated
 OP(VMLADDUHM,  "vmladduhm",  scOp(OC_VMUL),        EF_VA,    34)  // d, a, b, c: a * b + c in 16-bit lanes
 OP(VMSUMUBM,   "vmsumubm",   scOp(OC_VMUL),        EF_VA,    36)  // d, a, b, c: the words of c plus their bytes' products of a and b
 OP(VMSUMUHM,   "vmsumuhm",   scOp(OC_VMUL),        EF_VA,    38)  // d, a, b, c: the words of c plus their halves' products of a and b

@@ -194,7 +194,7 @@ RIVR_NOINLINE void Opt::addArg(Inst* i, Inst* v) {
 
 bool Opt::binary(Op o) {
   return (o >= Op::Add && o <= Op::RotR) || isCmp(o) || (o >= Op::FAdd && o <= Op::FDiv) || isFCmp(o) ||
-         o == Op::UAddSat || (o >= Op::SMin && o <= Op::UMax) || o == Op::MulHU || o == Op::MulHS || o == Op::Clmul || o == Op::ClmulH;
+         o == Op::UAddSat || (o >= Op::SMin && o <= Op::UMax) || o == Op::MulHU || o == Op::MulHS || o == Op::MulHRS || o == Op::Clmul || o == Op::ClmulH;
 }
 
 bool Opt::unary(Op o) {

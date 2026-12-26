@@ -151,7 +151,9 @@ ARM::ARM(bool macos, bool krnl) {
   vec.seg = 4;  // ld2-ld4, st2-st4 into v28-v31
   vec.avg = vec.shiftBy = true;
   vec.abd = 1 | 2 | 4;
-  vec.mulhi = 2 | 4;  // umull, umull2, uzp2 (SVE: umulh)
+  vec.mulhi = vec.mulhs = 2 | 4;  // umull, umull2, uzp2 (SVE: umulh)
+  vec.mulLong = true;             // smull, smull2, shrn, shrn2
+  vec.mulhrs = VecUnit::SATURATES;
   vec.accw = 2;
   vec.sad = true;
   // frintz, frintm, frintp, frinta, frintn
@@ -486,6 +488,7 @@ bool ARM::enableExt(ExtQuery q) {
     return true;
   ext |= EXT_SVE | (sve2 ? (u32)EXT_SVE2 : 0u);
   vec.bytes = 0;
+  vec.mulLong = false;
   vec.splatLane = false;
   // urhadd (SVE2), uabd; VAccW into words by udot
   vec.avg = sve2;
@@ -501,6 +504,7 @@ bool ARM::enableExt(ExtQuery q) {
   vec.minBytes = 16;  // the shortest SVE vector
   vec.ff = true;
   vec.exact = true;
+  vec.mulhrs = ext & EXT_SVE2 ? VecUnit::SATURATES : VecUnit::NO_ROUND;
   for (u32 k = 0; k < 4; k++)
     vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
   // float lanes: square root, minima and maxima, compares as masks, signed

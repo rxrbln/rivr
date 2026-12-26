@@ -1120,6 +1120,84 @@ struct Vectorizer : VecBase {
       return op(Op::Sub, n, v.m ? op(Op::Mul, q, splatK(divisors[x->id], (i64)v.d)) : shift(Op::Shl, q, v.sh));
     return v.neg ? make(b, Op::Neg, t, q) : q;
   }
+  // a shift down of a double-width product whose factors fit the lanes, from
+  // the product's halves; round: with half of the last place added
+  struct LaneMulHigh {
+    Inst *a, *b;
+    bool sign, arith, round;  // arith: bits above the product are its sign
+    u32 sh;
+  };
+  RIVR_NOINLINE bool mulHigh(Inst* x, LaneMulHigh& h) {
+    const u32 bits = 8 * S;
+    if (mixed || isVecFloat(lane) || (x->op != Op::ShrL && x->op != Op::ShrA) || x->ty != IT_W || !isC(x->args[1]) || !((U.mulhi | U.mulhs) & S))
+      return false;
+    h.sh = (u32)x->args[1]->imm;
+    if ((u64)x->args[1]->imm >= 2 * bits || h.sh < 2)
+      return false;
+    Inst* p = x->args[0];
+    u32 w = M.wordBits;
+    h.arith = x->op == Op::ShrA;
+    if (isExt(p) && p->imm < w) {
+      w = (u32)p->imm;
+      h.arith = p->op == Op::SExt;
+      p = p->args[0];
+    }
+    if (w < 2 * bits)
+      return false;
+    h.round = p->op == Op::Add && isC(p->args[1]) && p->args[1]->imm == (i64)1 << (h.sh - 1);
+    if (h.round) {
+      if (!laneValue(p))
+        return false;
+      p = p->args[0];
+    }
+    if (p->op != Op::Mul || !laneValue(p) || (dotDead.n && dotDead[p->id]))
+      return false;
+    h.a = p->args[0];
+    h.b = p->args[1];
+    Range ra = range(h.a), rb = range(h.b);
+    h.sign = !(fits(ra, bits, false) && fits(rb, bits, false));
+    if (!((h.sign ? U.mulhs : U.mulhi) & S) || (h.sign && (!fits(ra, bits, true) || !fits(rb, bits, true))))
+      return false;
+    if (w > 2 * bits)
+      h.arith = h.sign;
+    // the bits below the high half take the low half too
+    if (U.mulLong && S == 2 && (h.sh < bits || (h.round && h.sh == bits)) && !mulRound(h))
+      return false;
+    // the sum stays below the product's width, its high half in the lanes
+    if (h.round && ((!h.sign && w == 2 * bits) || (h.sh > bits && (!h.sign || h.sh == 2 * bits - 1))))
+      return false;
+    const u32 need = h.sh == bits && !h.round ? 0 : (h.sh < bits ? VC_SHL : 0u) | (h.sh > bits && h.arith ? VC_SHRA : VC_SHRL) | (h.round ? (u32)(VC_ADD | VC_SHRL) : 0u) | (h.sh < bits ? (u32)(VC_MUL | VC_LOGIC) : 0u) | (h.sh == bits ? (u32)VC_MUL : 0u);
+    return (caps() & need) == need;
+  }
+  // the unit's rounded product of 15 fraction bits; where it saturates, factors
+  // that are not both -1
+  bool mulRound(const LaneMulHigh& h) {
+    return h.round && h.sign && S == 2 && h.sh == 15 && U.mulhrs &&
+           (U.mulhrs == VecUnit::WRAPS || range(h.a).lo > -0x8000 || range(h.b).lo > -0x8000);
+  }
+  RIVR_NOINLINE Inst* mulHighInst(Block* b, Inst* x, const LaneMulHigh& h) {
+    const u32 bits = 8 * S;
+    const u8 t = vty(x);
+    Inst *p = vec(h.a), *q = vec(h.b);
+    auto op = [&](Op o, Inst* l, Inst* r) { return make(b, o, t, l, r); };
+    auto shift = [&](Op o, Inst* l, u32 s) { return s ? op(o, l, k(b, s)) : l; };
+    if (mulRound(h))
+      return op(Op::MulHRS, p, q);
+    Inst* hi = op(h.sign ? Op::MulHS : Op::MulHU, p, q);
+    auto splat1 = [&](i64 v) { return splatK(splats[x->id], v); };
+    if (h.sh > bits) {
+      if (h.round)
+        hi = op(Op::Add, hi, splat1((i64)1 << (h.sh - bits - 1)));
+      return shift(h.arith ? Op::ShrA : Op::ShrL, hi, h.sh - bits);
+    }
+    if (h.sh == bits && !h.round)
+      return hi;
+    // the bits of the low half below them
+    Inst* lo = op(Op::Mul, p, q);
+    lo = h.round ? shift(Op::ShrL, op(Op::Add, shift(Op::ShrL, lo, h.sh - 1), splat1(1)), 1) : shift(Op::ShrL, lo, h.sh);
+    return op(h.round ? Op::Add : Op::Or, shift(Op::Shl, hi, bits - h.sh), lo);
+  }
+
   // |a - b| of unsigned values that fit the lanes, though the difference does
   // not: Abs of the difference (sign extended), or a select of a - b where
   // b < a (b <= a) and of b - a otherwise, differences zero extended to the lanes
@@ -1162,6 +1240,16 @@ struct Vectorizer : VecBase {
     return make(b, Op::Sub, t, make(b, Op::UMax, t, va, vb), _h0);
   }
 
+  // a shift down by a constant below the lane width whose operand's lanes hold its bits
+  bool plainShift(Inst* x) {
+    const bool sign = x->op == Op::ShrA;
+    return isC(x->args[1]) && (u64)x->args[1]->imm < 8 * S && (U.caps[vty(x) - IT_V8] & (sign ? VC_SHRA : VC_SHRL)) &&
+           (exact(x->args[0], sign) || readBits(x) + (u32)x->args[1]->imm < 8 * S);
+  }
+  // a shift down that takes the halves of its product
+  bool highShift(Inst* x, LaneMulHigh& h) {
+    return (x->op == Op::ShrL || x->op == Op::ShrA) && isC(x->args[1]) && !plainShift(x) && !avgSum(x) && mulHigh(x, h);
+  }
   // a shift by an invariant count that is not constant
   bool shiftBy(Inst* x) { return U.shiftBy && x->op >= Op::Shl && x->op <= Op::ShrA && x->args[1]->op != Op::Const && !laneValue(x->args[1]); }
   // the count of x stays a word
@@ -1223,7 +1311,8 @@ struct Vectorizer : VecBase {
       bool sign = x->op == Op::ShrA;
       if (by)
         return !fl && x->ty == IT_W && (c & (sign ? VC_SHRA : VC_SHRL)) && exact(x->args[0], sign);
-      return !fl && x->ty == IT_W && cnt && (avgSum(x) || ((c & (sign ? VC_SHRA : VC_SHRL)) && (exact(x->args[0], sign) || readBits(x) + (u32)x->args[1]->imm < bits)));
+      LaneMulHigh h;
+      return !fl && x->ty == IT_W && ((cnt && (avgSum(x) || plainShift(x))) || mulHigh(x, h));
     }
     case Op::Bswap: return !fl && x->ty == IT_W && x->imm <= bits && swapFits(x, lt, S);
     case Op::RotL:
@@ -3051,6 +3140,9 @@ struct Vectorizer : VecBase {
       c = U.cmpCost;
     } else if (x->op >= Op::DivS && x->op <= Op::RemU && S == 4 && U.bytes) {
       c = 3;  // products of the even and the odd lanes
+    } else if (LaneMulHigh h; highShift(x, h)) {
+      c = (S == 4 && U.bytes ? 3 : 1) + (mulRound(h) || (h.sh == 8 * S && !h.round) ? 0 : h.sh > 8 * S ? 1 + h.round
+                                                                                                  : 2 + 2 * h.round);
     } else if (x->op == Op::Select || (x->op == Op::Phi && x->bb != H)) {
       c = 2;
     } else if (isExt(x) && !extIsLane(x)) {
@@ -3594,6 +3686,11 @@ struct Vectorizer : VecBase {
       q = s->args[1];
       return true;
     }
+    if (LaneMulHigh h; highShift(x, h)) {
+      p = h.a;
+      q = h.b;
+      return true;
+    }
     return diffOfOperands(x) && absDiff(x, p, q);
   }
   // lane values a * iv + b (a constant, b invariant), of the
@@ -4066,6 +4163,8 @@ struct Vectorizer : VecBase {
       }
     if (LaneDiv v; x->op >= Op::DivS && x->op <= Op::RemU && divLanes(x, v))
       return divInst(b, x, v);
+    if (LaneMulHigh h; highShift(x, h))
+      return mulHighInst(b, x, h);
     Inst* a = vec(x->args[0]);
     if (x->op == Op::Bswap)
       return swap(b, x, a, t, S);

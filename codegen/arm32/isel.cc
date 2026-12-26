@@ -35,6 +35,7 @@ static const VecForm neonForms[] = {
     {::Op::Or, VL_W | VL_F32, VS_BIN, NORR},
     {::Op::Xor, VL_W | VL_F32, VS_BIN, NEOR},
     {::Op::UAddSat, VL_W, VS_BIN, NQADDU},
+    {::Op::MulHRS, VL_16, VS_BIN, NQRDMULH},
     {::Op::Eq, VL_W, VS_BIN, NCEQ},
     {::Op::LtU, VL_W, VS_REV, NCGTU},
     {::Op::Not, VL_W | VL_F32, VS_UN, NMVN},
@@ -1128,11 +1129,11 @@ struct Sel : ISel {
       return;
     // high halves of 16-bit products: vmull.u16 of the low and the high d
     // registers, vshrn.i32 #16 of each into the low and the high d register
-    if (i->op == ::Op::MulHU) {
-      u32 bits = 8 * laneBytes(i->ty), sz = bits / 16;
+    if (i->op == ::Op::MulHU || i->op == ::Op::MulHS) {
+      u32 bits = 8 * laneBytes(i->ty), sz = bits / 16 | (i->op == ::Op::MulHU ? 4 : 0);
       u32 ra = reg(i->args[0]), rb = reg(i->args[1]), lo = newV(RC_VEC), hi = newV(RC_VEC);
-      putR(NMULL, lo, ra, rb).imm = sz | 4;
-      putR(NMULL, hi, ra, rb).imm = sz | 4 | 8;
+      putR(NMULL, lo, ra, rb).imm = sz;
+      putR(NMULL, hi, ra, rb).imm = sz | 8;
       MInst& n = putI(NSHRN, v(i), lo, bits);
       n.aux = (u8)bits;
       u32 _h1 = v(i);

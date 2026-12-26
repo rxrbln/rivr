@@ -183,6 +183,7 @@ static constexpr char opNames[] =
     "trunc64\0"
     "mulhu\0"
     "mulhs\0"
+    "mulhrs\0"
     "select\0"
     "callres\0"
     "dbg\0"

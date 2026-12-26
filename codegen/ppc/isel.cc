@@ -2279,21 +2279,24 @@ struct Sel : ISel {
     // high halves of 16-bit products: the even halfwords' 32-bit products
     // (vmuleuh) keep theirs in place, the odd ones' (vmulouh) shifted down
     // into the low halves (by position, either byte order)
-    case ::Op::MulHU: {
+    case ::Op::MulHRS: putR3(VMHRADDSHS, v(i), reg(a), reg(b), vsplti(2, 0)); break;
+    case ::Op::MulHU:
+    case ::Op::MulHS: {
+      const bool s = i->op == ::Op::MulHS;
       if (k == 2) {
         u32 ra = reg(a), rb = reg(b), e = newV(RC_VEC), o = newV(RC_VEC);
-        putR(VMULEUW, e, ra, rb);
-        putR(VMULOUW, o, ra, rb);
+        putR(s ? VMULESW : VMULEUW, e, ra, rb);
+        putR(s ? VMULOSW : VMULOUW, o, ra, rb);
         putR(VMRGEW, v(i), e, o);
         break;
       }
-      u32 ra = reg(a), rb = reg(b), s = vsplti(2, -16), e = newV(RC_VEC), o = newV(RC_VEC), eh = newV(RC_VEC),
+      u32 ra = reg(a), rb = reg(b), n = vsplti(2, -16), e = newV(RC_VEC), o = newV(RC_VEC), eh = newV(RC_VEC),
           el = newV(RC_VEC), oh = newV(RC_VEC);
-      putR(VMULEUH, e, ra, rb);
-      putR(VMULOUH, o, ra, rb);
-      putR(VSRW, el, e, s);
-      putR(VSLW, eh, el, s);
-      putR(VSRW, oh, o, s);
+      putR(s ? VMULESH : VMULEUH, e, ra, rb);
+      putR(s ? VMULOSH : VMULOUH, o, ra, rb);
+      putR(VSRW, el, e, n);
+      putR(VSLW, eh, el, n);
+      putR(VSRW, oh, o, n);
       putR(VOR, v(i), eh, oh);
       break;
     }

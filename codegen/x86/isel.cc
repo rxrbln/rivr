@@ -66,6 +66,8 @@ static const VecForm vecForms[] = {
     // EVEX.W1 turns vpmulld into vpmullq, vpsrad into vpsraq
     {::Op::Mul, VL_16, VS_BIN, PMULLW},
     {::Op::MulHU, VL_16, VS_BIN, PMULHUW},
+    {::Op::MulHS, VL_16, VS_BIN, PMULHW},
+    {::Op::MulHRS, VL_16, VS_BIN, PMULHRSW},
     {::Op::Mul, VL_32 | VL_64, VS_BIN, PMULLD},
     {::Op::Shl, VL_16, VS_SHIFT, PSLLW},
     {::Op::Shl, VL_32, VS_SHIFT, PSLLD},
@@ -2309,12 +2311,12 @@ struct Sel : ISel {
     mulEvenOdd(i, a, b, 0xe8);
   }
   // the products' low (0xe8) or high (0xed) halves
-  RIVR_NOINLINE void mulEvenOdd(Inst* i, Inst* a, Inst* b, u32 half) {
+  RIVR_NOINLINE void mulEvenOdd(Inst* i, Inst* a, Inst* b, u32 half, u16 mul = PMULUDQ) {
     u32 d = v(i), ra = reg(a), rb = reg(b), e = newV(RC_VEC), o = newV(RC_VEC), el = newV(RC_VEC), ol = newV(RC_VEC);
     u32 oa = odd(a, ra), ob = b == a ? oa : odd(b, rb);
     u32 extra = evex() ? (u32)X_W : 0u;
-    vbin(PMULUDQ, e, ra, rb, extra);
-    vbin(PMULUDQ, o, oa, ob, extra);
+    vbin(mul, e, ra, rb, extra);
+    vbin(mul, o, oa, ob, extra);
     putVmRRi(PSHUFD, el, e, half);
     putVmRRi(PSHUFD, ol, o, half);
     vbin(PUNPCKLDQ, d, el, ol);
@@ -2392,6 +2394,8 @@ struct Sel : ISel {
     case ::Op::Add:
     case ::Op::Mul:
     case ::Op::MulHU:
+    case ::Op::MulHS:
+    case ::Op::MulHRS:
     case ::Op::UAvg:
     case ::Op::And:
     case ::Op::Or:
@@ -3686,8 +3690,8 @@ struct Sel : ISel {
       mul32(i, a, b);
       return;
     }
-    if (i->op == ::Op::MulHU && k == 2) {
-      mulEvenOdd(i, a, b, 0xed);
+    if ((i->op == ::Op::MulHU || i->op == ::Op::MulHS) && k == 2) {
+      mulEvenOdd(i, a, b, 0xed, i->op == ::Op::MulHS ? PMULDQ : PMULUDQ);
       return;
     }
     if (isTernlogFolded(i))

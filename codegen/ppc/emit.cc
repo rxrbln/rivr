@@ -491,8 +491,9 @@ bool PPC::enableExt(ExtQuery q) {
   vec.abd = ext & EXT_ABSDU ? 1 | 2 | 4 : 0;
   vec.accw = 4;
   vec.dotw = true;
-  vec.mulhi = ext & EXT_VSX ? 2 | 4 : 2;  // vmuleuh, vmulouh; vmuleuw, vmulouw
-  vec.perm = 16;                          // vperm
+  vec.mulhi = vec.mulhs = ext & EXT_VSX ? 2 | 4 : 2;  // vmuleuh, vmulouh; vmuleuw, vmulouw
+  vec.mulhrs = VecUnit::SATURATES;
+  vec.perm = 16;  // vperm
   vec.dot4 = VecUnit::U8U8;
   // AltiVec and VSX: v2..v31 (v20..v31 saved by the callees)
   vec.regs = 30;

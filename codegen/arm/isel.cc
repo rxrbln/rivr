@@ -49,6 +49,7 @@ static const VecForm neonForms[] = {
     {::Op::UAvg, VL_8 | VL_16, VS_BIN, VURHADD},
     {::Op::UAbd, VL_8 | VL_16 | VL_32, VS_BIN, VUABD},
     {::Op::UAddSat, VL_INT, VS_BIN, VUQADD},
+    {::Op::MulHRS, VL_16, VS_BIN, VSQRDMULH},
     {::Op::Abs, VL_INT, VS_UN, VABS},
     {::Op::SMin, VL_8 | VL_16 | VL_32, VS_BIN, VSMIN},
     {::Op::SMax, VL_8 | VL_16 | VL_32, VS_BIN, VSMAX},
@@ -82,6 +83,7 @@ static const VecForm neonForms[] = {
 static const VecForm sveForms[] = {
     {::Op::Add, VL_INT, VS_BIN, ZADD},
     {::Op::UAddSat, VL_INT, VS_BIN, ZUQADD},
+    {::Op::MulHRS, VL_16, VS_BIN, ZSQRDMULH},
     {::Op::Abs, VL_INT, VS_UN, ZABS},
     {::Op::Sub, VL_INT, VS_BIN, ZSUB},
     {::Op::And, VL_INT | VL_FLOAT | VL_F16, VS_BIN, ZAND},
@@ -113,6 +115,7 @@ static const VecForm sveForms[] = {
     {::Op::UAbd, VL_8 | VL_16 | VL_32, VS_BIN, ZUABD, 1},
     {::Op::UAvg, VL_8 | VL_16, VS_BIN, ZURHADD, 1},
     {::Op::MulHU, VL_16 | VL_32, VS_BIN, ZUMULH, 1},
+    {::Op::MulHS, VL_16 | VL_32, VS_BIN, ZSMULH, 1},
 };
 
 namespace {
@@ -2103,11 +2106,11 @@ struct Sel : ISel {
       return;
     }
     // NEON high halves of 16-bit products: umull, umull2, the odd halves by uzp2
-    if (!sve && i->op == ::Op::MulHU) {
-      u32 sz = lg(laneBytes(i->ty));
+    if (!sve && (i->op == ::Op::MulHU || i->op == ::Op::MulHS)) {
+      u32 sz = lg(laneBytes(i->ty)), uns = i->op == ::Op::MulHU ? 4 : 0;
       u32 ra = reg(a), rb = reg(b), lo = newV(RC_VEC), hi = newV(RC_VEC);
-      putVm(VMULL, lo, ra, rb, sz | 4);
-      putVm(VMULL, hi, ra, rb, sz | 4 | 8);
+      putVm(VMULL, lo, ra, rb, sz | uns);
+      putVm(VMULL, hi, ra, rb, sz | uns | 8);
       putVm(VUZP2, v(i), lo, hi, sz);
       return;
     }

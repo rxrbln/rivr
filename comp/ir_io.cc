@@ -378,6 +378,7 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::FMax:
   case Op::MulHU:
   case Op::MulHS:
+  case Op::MulHRS:
   case Op::VDot:
   case Op::VIota:
   case Op::VNarrow:

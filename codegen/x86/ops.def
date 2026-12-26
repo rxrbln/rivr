@@ -114,6 +114,7 @@ OP(PAND,          "pand",           scOp(OC_VALU))
 OP(POR,           "por",            scOp(OC_VALU))
 OP(PXOR,          "pxor",           scOp(OC_VALU))
 OP(PMULLW,        "pmullw",         scOp(OC_VMUL),        9 << 4 | 2,      vxB(0x66, 1, 0xD5))
+OP(PMULHW,        "pmulhw",         scOp(OC_VMUL),        9 << 4 | 2,      vxB(0x66, 1, 0xE5))
 OP(PMULHUW,       "pmulhuw",        scOp(OC_VMUL),        9 << 4 | 2,      vxB(0x66, 1, 0xE4))
 OP(PCMPEQD,       "pcmpeqd",        scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x76))
 OP(ADDPS,         "addps",          scOp(OC_VFP),         9 << 4 | 2,      vxB(0, 1, 0x58))
@@ -230,6 +231,8 @@ OP(PCMPGTB,       "pcmpgtb",        scOp(OC_VALU),        9 << 4,          vxB(0
 OP(PCMPGTW,       "pcmpgtw",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 1, 0x65))
 OP(PCMPGTQ,       "pcmpgtq",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 2, 0x37))  // like PCMPGTD (PCMPGTQ: AVX2)
 OP(PMULUDQ,       "pmuludq",        scOp(OC_VMUL),        9 << 4,          vxB(0x66, 1, 0xF4))  // like PCMPGTD: the even dwords' 64-bit unsigned products
+OP(PMULDQ,        "pmuldq",         scOp(OC_VMUL),        9 << 4,          vxB(0x66, 2, 0x28))  // SSE4.1: signed
+OP(PMULHRSW,      "pmulhrsw",       scOp(OC_VMUL),        9 << 4 | 2,      vxB(0x66, 2, 0x0B))  // SSSE3: signed products of 15 fraction bits, rounded
 OP(PMADDWD,       "pmaddwd",        scOp(OC_VMUL),        9 << 4 | 2,      vxB(0x66, 1, 0xF5))  // SSE2 66 0F F5: signed i16 pairs multiplied and added to i32 lanes
 OP(PMADDUBSW,     "pmaddubsw",      scOp(OC_VMUL),        9 << 4 | 2,      vxB(0x66, 2, 0x04))  // SSSE3/AVX2/AVX-512BW 66 0F 38 04: u8*i8 pairs summed into i16 lanes
 OP(VPDPBUSD,      "vpdpbusd",       scOp(OC_VMUL))  // AVX-512 VNNI: d, d, a, b accumulates groups of four u8*i8 products in dwords

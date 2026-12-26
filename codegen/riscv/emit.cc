@@ -127,7 +127,7 @@ bool RISCV::enableExt(ExtQuery q) {
     vec.seg = 8;  // strided vlse and vsse per field
     vec.segUsed = true;
     vec.redMax = true;
-    vec.mulhi = 2 | 4;  // vmulhu.vv
+    vec.mulhi = vec.mulhs = 2 | 4;  // vmulhu.vv, vmulh.vv
     vec.shiftBy = true;
     vec.bswap = false;
     // a word from the lanes (vcpop.m, csrr vl): measured on the SpacemiT

@@ -96,6 +96,7 @@ OP(NEOR,       "veor",          scOp(OC_VALU),       EF_NQ,     0xF3000110)
 OP(NCEQ,       "vceq.i",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000810)
 OP(NCGT,       "vcgt.s",        scOp(OC_VALU),       EF_NQ_SZ,  0xF2000300)
 OP(NCGTU,      "vcgt.u",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000300)  // d, a, b: signed, unsigned a > b
+OP(NQRDMULH,   "vqrdmulh.s",    scOp(OC_VMUL),       EF_NQ_SZ,  0xF3000B00)
 OP(NQADDU,     "vqadd.u",       scOp(OC_VALU),       EF_NQ_SZ,  0xF3000010)  // d, a, b: vqadd.u
 OP(NFADD,      "vadd.f32",      scOp(OC_VFP),        EF_NQ,     0xF2000D00)
 OP(NFSUB,      "vsub.f32",      scOp(OC_VFP),        EF_NQ,     0xF2200D00)
