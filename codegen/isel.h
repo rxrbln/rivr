@@ -237,6 +237,8 @@ struct ISel {
   void insSources(Inst* b, u64 V, Vec<InsSrc>& out);
   // a and u have the same bits at m
   static bool sameAt(Inst* a, Inst* u, u64 m);
+  // zero bits of x's register: above those its users read it holds anything (a 32-bit form, an insertion)
+  u64 regZeroBits(Inst* x);
   bool bitInsert(Inst* i, Insert& r);
   // the insertions of block b, decided before its selection: the operations
   // between them and x or y that only they read are not computed (F_INS)

@@ -862,10 +862,7 @@ bool ISel::bitInsert(Inst* i, Insert& r) {
     }
     if (!x || !inReg(x) || !inReg(b) || (!konst && !src.n))
       continue;
-    u64 xz = knownZeroBits(x, W, true);
-    // above the bits its users read, x's register holds anything (a 32-bit form)
-    if (x->lowBits)
-      xz &= lowMask(x->lowBits);
+    u64 xz = regZeroBits(x);
     for (u32 bits = W; bits >= 32; bits = bits == 64 ? 32 : 0) {
       u64 low = lowMask(bits), up = all & ~low;
       for (u32 c = konst ? 1 : src.n; c-- > 0;) {
@@ -900,6 +897,11 @@ bool ISel::bitInsert(Inst* i, Insert& r) {
     }
   }
   return false;
+}
+
+u64 ISel::regZeroBits(Inst* x) {
+  u64 z = knownZeroBits(x, M.wordBits, true);
+  return x->lowBits ? z & lowMask(x->lowBits) : z;
 }
 
 void ISel::absorb(Inst* n, Inst* i, const Insert& r) {
