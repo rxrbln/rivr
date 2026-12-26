@@ -44,16 +44,21 @@ inline bool sameBase(Inst* a, Inst* b) { return a == b || (a && b && sameAddr(a,
 inline bool modDisjoint(i64 dk, u64 period, u32 szA, u32 szB) {
   if (!szA || !szB || !period || period > (u64)INT64_MAX || period < (u64)szA + szB)
     return false;
-  i64 r = dk % (i64)period;
-  u64 rd = (period & (period - 1)) == 0 ? (u64)dk & (period - 1) : (u64)(r < 0 ? r + (i64)period : r);
+  u64 rd;
+  if ((period & (period - 1)) == 0) {
+    rd = (u64)dk & (period - 1);
+  } else {
+    i64 r = dk % (i64)period;
+    rd = (u64)(r < 0 ? r + (i64)period : r);
+  }
   return rd >= szB && period - rd >= szA;
 }
 
 // whether [offA, offA + szA) and [offB, offB + szB) overlap (0: unknown size),
-// modulo the address space where pointers are narrower than registers
+// modulo the address space where pointers are narrower than 64 bits
 inline bool constOffsetsOverlap(const IRModule& M, i64 offA, u32 szA, i64 offB, u32 szB) {
-  if (M.ptrBits < M.wordBits)
-    return !modDisjoint(offA - offB, 1ull << M.ptrBits, szA, szB);
+  if (M.ptrBits < 64)
+    return !modDisjoint((i64)((u64)offA - (u64)offB), 1ull << M.ptrBits, szA, szB);
   return !szA || !szB || ((__int128)offA < (__int128)offB + szB && (__int128)offB < (__int128)offA + szA);
 }
 

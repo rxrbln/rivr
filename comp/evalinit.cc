@@ -20,7 +20,7 @@ constexpr u32 DEPTH = 512;      // nested calls ([implimits])
 bool isAlloc(std::string_view n) {
   return n == "_Znwm" || n == "_Znwj" || n == "_Znam" || n == "_Znaj" || n == "malloc" || n == "alloc";
 }
-bool isFree(std::string_view n) { return n.substr(0, 6) == "_ZdlPv" || n.substr(0, 6) == "_ZdaPv" || n == "free"; }
+bool isFree(std::string_view n) { return svSub(n, 0, 6) == "_ZdlPv" || svSub(n, 0, 6) == "_ZdaPv" || n == "free"; }
 
 // a word or float's bits; with obj an address: object obj - 1, at offset v
 struct Val {

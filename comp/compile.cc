@@ -1201,18 +1201,29 @@ static void checkPureConstFunc(const IRModule& M, IRFunc* f, const Vec<u32>* scc
     for (u32 k = 0; k < nb; k++)
       f->blocks[k]->id = k;
     bcolor.assign(nb, 0);
-    auto dfsB = [&](auto& self, Block* b) -> bool {
-      bcolor[b->id] = 1;
-      for (Block* s : b->succs) {
+    struct Frame {
+      Block* b;
+      u32 si;
+    };
+    Vec<Frame> stk;
+    bcolor[f->blocks[0]->id] = 1;
+    stk.push(Frame{f->blocks[0], 0});
+    while (stk.n) {
+      Frame& top = stk.back();
+      if (top.si < top.b->succs.n) {
+        Block* s = top.b->succs[top.si++];
         if (bcolor[s->id] == 1)
           return true;
-        if (!bcolor[s->id] && self(self, s))
-          return true;
+        if (!bcolor[s->id]) {
+          bcolor[s->id] = 1;
+          stk.push(Frame{s, 0});
+        }
+      } else {
+        bcolor[top.b->id] = 2;
+        stk.pop();
       }
-      bcolor[b->id] = 2;
-      return false;
-    };
-    return dfsB(dfsB, f->blocks[0]);
+    }
+    return false;
   };
   auto safeInBounds = [&](Inst* ad, u32 sz, bool allowRO) -> bool {
     if (!sz)
@@ -1449,19 +1460,58 @@ static void initObj(IRModule& M, Target& T, const CompileOptions& opt, Obj& o) {
   }
 }
 
+static void computeMainCalled(IRModule& M, const Vec<u8>& done) {
+  if (!M.hasMain)
+    return;
+  M.mainCalled = 0;
+  for (const Global& gl : M.globals)
+    for (const GlobalRef& r : gl.refs)
+      if (r.func && r.index == M.mainIdx) {
+        M.mainCalled = 1;
+        return;
+      }
+  for (IRFunc* g : M.funcs)
+    if (done[g->index])
+      for (Block* b : g->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && (u32)i->imm == M.mainIdx) {
+            M.mainCalled = 1;
+            return;
+          }
+}
+
+static void updateNoCapture(const IRModule& M, IRFunc* f) {
+  if (f->exported || !f->nparams || !f->blocks.n)
+    return;
+  if (f->noCapture.n < f->nparams)
+    f->noCapture.resize(f->nparams);
+  bool need = false;
+  for (u32 j = 0; j < f->nparams; j++)
+    need |= !f->noCapture[j];
+  if (!need)
+    return;
+  SmallVec<u8, 16> prev;
+  for (u32 j = 0; j < f->nparams; j++)
+    prev.push(f->noCapture[j]);
+  for (Block* b : f->blocks)
+    for (Inst* a : b->insts)
+      if (!a->dead && a->op == Op::Arg && (u32)a->imm < f->nparams) {
+        u32 j = (u32)a->imm;
+        if (!prev[j]) {
+          if (a->aux || a->ty != IT_W || addressEscapes(a, nullptr, &M))
+            f->noCapture[j] = 2;
+          else if (!f->noCapture[j])
+            f->noCapture[j] = 1;
+        }
+      }
+  for (u32 j = 0; j < f->nparams; j++)
+    if (!f->noCapture[j])
+      f->noCapture[j] = j < f->paramTy.n && f->paramTy[j] == IT_W ? 1 : 2;
+}
+
 RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool lib, const Vec<u8>& done,
                                        Vec<u8>& live) {
-  if (M.hasMain) {
-    M.mainCalled = 0;
-    for (IRFunc* g : M.funcs)
-      if (done[g->index])
-        for (Block* b : g->blocks)
-          for (Inst* i : b->insts)
-            if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && (u32)i->imm == M.mainIdx) {
-              M.mainCalled = 1;
-              break;
-            }
-  }
+  computeMainCalled(M, done);
   Vec<RegSet> known;
   initObj(M, T, opt, o);
   Vec<u32> fnWork, fnSize, fnRank;
@@ -1557,27 +1607,8 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
           markGlobalLive(M, (u32)i->imm, liveGlob, live, heapPush);
         }
       }
-    if (opt.optLevel && !f->exported && f->nparams && f->blocks.n) {
-      if (f->noCapture.n < f->nparams)
-        f->noCapture.resize(f->nparams);
-      bool need = false;
-      for (u8 v : f->noCapture)
-        need |= !v;
-      if (need) {
-        SmallVec<u8, 16> prev;
-        for (u8 v : f->noCapture)
-          prev.push(v);
-        for (Inst* a : f->blocks[0]->insts)
-          if (!a->dead && a->op == Op::Arg && (u32)a->imm < f->nparams) {
-            u32 j = (u32)a->imm;
-            if (!prev[j])
-              f->noCapture[j] = !f->noCapture[j] && !a->aux && a->ty == IT_W && !addressEscapes(a, nullptr, &M) ? 1 : 2;
-          }
-        for (u8& v : f->noCapture)
-          if (!v)
-            v = 2;
-      }
-    }
+    if (opt.optLevel)
+      updateNoCapture(M, f);
     codegenFunc(M, T, opt, o, f, opt.optStats ? &stats : nullptr, known);
   }
   exitOnErrors();
@@ -1588,9 +1619,15 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
 
 RIVR_NOINLINE static void compileBatch(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool lib, const Vec<u8>& done,
                                        Vec<u8>& live) {
+  computeMainCalled(M, done);
+  Vec<u32> ord;
+  bool useCallOrder = opt.optLevel >= 2 || M.hasPgo;
+  if (useCallOrder)
+    orderFunctions(M, done, ord);
   Vec<IRStats> stats;
   if (opt.optStats)
     stats.resize(M.funcs.n);
+  Vec<u8> bcolor;
   for (IRFunc* f : M.funcs)
     if (done[f->index]) {
       if (opt.optStats)
@@ -1598,6 +1635,17 @@ RIVR_NOINLINE static void compileBatch(IRModule& M, Target& T, const CompileOpti
       optimize(M, f, opt.optLevel);
       if (opt.optStats)
         stats[f->index].after = irSize(f);
+      if (opt.optLevel && !f->exported && f->blocks.n && !f->isConst) {
+        bool pure = true, cst = true;
+        checkPureConstFunc(M, f, nullptr, 0, bcolor, pure, cst);
+        if (pure) {
+          f->isPure = true;
+          if (cst)
+            f->isConst = true;
+        }
+      }
+      if (opt.optLevel)
+        updateNoCapture(M, f);
     }
   verifyIR(M, opt, "opt", &done);
   reach(M, lib, false, M.reach);
@@ -1617,12 +1665,17 @@ RIVR_NOINLINE static void compileBatch(IRModule& M, Target& T, const CompileOpti
   for (IRFunc* f : M.funcs)
     if (!live[f->index])
       releaseBody(f);
-  if (opt.optLevel >= 2 || M.hasPgo) {
-    Vec<u32> ord;
-    orderFunctions(M, live, ord);
+  if (useCallOrder) {
+    Vec<u8> emitted;
+    emitted.assign(M.funcs.n, 0);
     for (u32 fi : ord)
-      if (live[fi] && M.funcs[fi]->blocks.n)
+      if (fi < M.funcs.n && live[fi] && M.funcs[fi]->blocks.n) {
+        emitted[fi] = 1;
         codegenFunc(M, T, opt, o, M.funcs[fi], opt.optStats ? &stats[fi] : nullptr, known);
+      }
+    for (IRFunc* f : M.funcs)
+      if (live[f->index] && !emitted[f->index] && f->blocks.n)
+        codegenFunc(M, T, opt, o, f, opt.optStats ? &stats[f->index] : nullptr, known);
   } else {
     for (IRFunc* f : M.funcs)
       if (live[f->index] && f->blocks.n)
@@ -1899,36 +1952,53 @@ RIVR_NOINLINE static void inferPureConst(IRModule& M, const Vec<u8>& done) {
           M.funcs[fi]->isConst = true;
       }
   };
-  auto tarjan = [&](auto& self, u32 v) -> void {
-    idx[v] = low[v] = nextIdx++;
-    st.push(v);
-    onSt[v] = 1;
-    for (u32 w : adj[v]) {
-      if (!idx[w]) {
-        self(self, w);
-        if (low[w] < low[v])
-          low[v] = low[w];
-      } else if (onSt[w]) {
-        if (idx[w] < low[v])
-          low[v] = idx[w];
-      }
-    }
-    if (low[v] == idx[v]) {
-      comp.clear();
-      for (;;) {
-        u32 w = st.back();
-        st.pop();
-        onSt[w] = 0;
-        comp.push(w);
-        if (w == v)
-          break;
-      }
-      processScc();
-    }
+  struct TFrame {
+    u32 v, ei;
   };
-  for (u32 fi = 0; fi < nf; fi++)
-    if (!idx[fi] && done[fi] && !M.funcs[fi]->exported && M.funcs[fi]->blocks.n)
-      tarjan(tarjan, fi);
+  Vec<TFrame> callSt;
+  for (u32 start = 0; start < nf; start++) {
+    if (idx[start] || !done[start] || M.funcs[start]->exported || !M.funcs[start]->blocks.n)
+      continue;
+    idx[start] = low[start] = nextIdx++;
+    st.push(start);
+    onSt[start] = 1;
+    callSt.push(TFrame{start, 0});
+    while (callSt.n) {
+      TFrame& fr = callSt.back();
+      u32 v = fr.v;
+      if (fr.ei < adj[v].n) {
+        u32 w = adj[v][fr.ei++];
+        if (!idx[w]) {
+          idx[w] = low[w] = nextIdx++;
+          st.push(w);
+          onSt[w] = 1;
+          callSt.push(TFrame{w, 0});
+        } else if (onSt[w]) {
+          if (idx[w] < low[v])
+            low[v] = idx[w];
+        }
+      } else {
+        if (low[v] == idx[v]) {
+          comp.clear();
+          for (;;) {
+            u32 w = st.back();
+            st.pop();
+            onSt[w] = 0;
+            comp.push(w);
+            if (w == v)
+              break;
+          }
+          processScc();
+        }
+        callSt.pop();
+        if (callSt.n) {
+          u32 p = callSt.back().v;
+          if (low[v] < low[p])
+            low[p] = low[v];
+        }
+      }
+    }
+  }
 }
 
 struct Hook {
@@ -1941,7 +2011,7 @@ struct Hook {
 RIVR_NOINLINE static void collectHooks(IRModule& M, Vec<Hook>& init, Vec<Hook>& fini, bool take = false) {
   for (Global& g : M.globals) {
     std::string_view s = g.section ? S(g.section) : std::string_view();
-    std::string_view kind = s.substr(0, 11), num = svSub(s, 12);
+    std::string_view kind = svSub(s, 0, 11), num = svSub(s, 12);
     if ((kind != ".init_array" && kind != ".fini_array") || (s.size() > 11 && (s[11] != '.' || num.empty())))
       continue;
     u64 prio = num.empty() ? ~0ull : 0;
@@ -2217,27 +2287,49 @@ RIVR_NOINLINE static void wrapMain(IRModule& M, bool libc, bool libcExit) {
   }
   IRFunc* orig = M.funcs[M.mainIdx];
   auto libcFn = [&](const char* name, u32 nparams, u8 ret) {
-    for (IRFunc* f : M.funcs)
-      if (std::string_view(S(f->name)) == name && !f->blocks.n)
-        return f;
-    IRFunc* f = M.A.make<IRFunc>();
-    f->name = strtab.intern(name);
-    f->index = M.funcs.n;
-    f->nparams = nparams;
     Vec<AbiArg> ps;
-    for (u32 k = 0; k < nparams; k++) {
-      f->paramTy.push(IT_W);
+    for (u32 k = 0; k < nparams; k++)
       ps.add().ty = IT_W;
-    }
     AbiArg r;
     r.ty = ret;
     AbiSig sig;
     abiSignature(M, ps, r, sig);
-    f->abi.locs = std::move(sig.locs);
-    f->abi.rets = std::move(sig.rets);
-    f->abi.locFirst = std::move(sig.locFirst);
-    f->abi.argStack = sig.argStack;
-    f->abi.pop = sig.pop;
+    CallSig want;
+    want.locs = std::move(sig.locs);
+    want.rets = std::move(sig.rets);
+    want.locFirst = std::move(sig.locFirst);
+    if (ret != IT_VOID)
+      want.retTy.push(ret);
+    want.argStack = sig.argStack;
+    want.pop = sig.pop;
+    for (IRFunc* f : M.funcs) {
+      if (std::string_view(S(f->name)) != name || f->blocks.n || f->sret || f->variadic || f->abi.variadic)
+        continue;
+      if (f->nparams) {
+        if (f->nparams != nparams || f->paramTy.n != nparams)
+          continue;
+        bool ok = true;
+        for (u32 k = 0; ok && k < nparams; k++)
+          ok = f->paramTy[k] == IT_W;
+        if (!ok)
+          continue;
+      }
+      if (f->abi.locFirst.n != nparams || f->abi.locs.n != want.locs.n || f->abi.argStack != want.argStack ||
+          f->abi.pop != want.pop)
+        continue;
+      bool ok = true;
+      for (u32 k = 0; ok && k < want.locs.n; k++)
+        ok = f->abi.locs[k] == want.locs[k];
+      if (ok)
+        return f;
+    }
+    IRFunc* f = M.A.make<IRFunc>();
+    f->name = strtab.intern(name);
+    f->index = M.funcs.n;
+    f->nparams = nparams;
+    for (u32 k = 0; k < nparams; k++)
+      f->paramTy.push(IT_W);
+    f->abi = std::move(want);
     M.funcs.push(f);
     return f;
   };
@@ -2353,6 +2445,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     for (IRFunc* f : M.funcs)
       fillDefaultAbi(M, f);
   }
+  M.wholeProgram = M.hasMain && !opt.object && !opt.shared && !opt.dynamic && !M.interpose && !M.dynamic && !T.jit;
   if (opt.profileGen && opt.profileUse)
     fatal("cannot combine -fprofile-generate and -fprofile-use");
   if (opt.profileGen)
@@ -2609,7 +2702,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
         for (std::string_view s = p; s.size();) {
           size_t n = std::min(s.find(';'), s.size());
           if (n)
-            dirs.push(S(strtab.intern(s.substr(0, n))));
+            dirs.push(S(strtab.intern(svSub(s, 0, n))));
           s.remove_prefix(std::min(n + 1, s.size()));
         }
 #endif

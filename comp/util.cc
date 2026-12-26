@@ -369,6 +369,8 @@ void trimVecs(const TrimVec* vs, u32 n, u32 maxBytes) {
 }
 
 void putN(Vec<u8>& b, u64 v, u32 bytes, bool be) {
+  if ((u64)b.n + bytes > 0x80000000u)
+    fatal("out of memory");
   b.reserve(b.n + bytes);
   setN(b.p + b.n, v, bytes, be);
   b.n += bytes;
@@ -388,6 +390,8 @@ static bool allZero(const u8* p, u32 n) {
 void appendBytes(Vec<u8>& dst, const void* src, u32 n) {
   if (!n)
     return;
+  if ((u64)dst.n + n > 0x80000000u)
+    fatal("out of memory");
   dst.reserve(dst.n + n);
   // zero pages of sparse images stay untouched where fresh memory is zero
   const u32 PAGE = 4096, SPARSE = 1u << 20;
@@ -404,9 +408,15 @@ void appendBytes(Vec<u8>& dst, const void* src, u32 n) {
   dst.n += n;
 }
 
-void putStr(Vec<u8>& b, std::string_view s) { appendBytes(b, s.data(), (u32)s.size()); }
+void putStr(Vec<u8>& b, std::string_view s) {
+  if (s.size() > 0x80000000u)
+    fatal("out of memory");
+  appendBytes(b, s.data(), (u32)s.size());
+}
 
 u32 putZStr(Vec<u8>& b, std::string_view s) {
+  if (s.size() >= 0x80000000u)
+    fatal("out of memory");
   u32 o = b.n;
   appendBytes(b, s.data(), (u32)s.size());
   b.push((u8)0);
@@ -418,12 +428,16 @@ u32 putZStr(Vec<u8>& b, const char* s) { return putZStr(b, std::string_view(s));
 void putPad(Vec<u8>& b, u32 n) {
   if (!n)
     return;
+  if ((u64)b.n + n > 0x80000000u)
+    fatal("out of memory");
   b.reserve(b.n + n);
   memset(b.p + b.n, 0, n);
   b.n += n;
 }
 
 void padTo(Vec<u8>& b, u64 n) {
+  if (n > 0x80000000u)
+    fatal("out of memory");
   if (b.n < n)
     putPad(b, (u32)(n - b.n));
 }
@@ -480,9 +494,12 @@ void msortBytes(void* a, u32 n, u32 elemSize, bool (*less)(const void*, const vo
 }
 
 SlabChunk* slabAllocSlow(SlabChunk* head, size_t hdrSize, size_t elemSize, u32 initCap, u32 maxCap) {
-  u32 cap = head ? head->cap * 2 : initCap;
-  if (cap > maxCap)
-    cap = maxCap;
+  u64 cap64 = head ? (u64)head->cap * 2 : (u64)initCap;
+  if (cap64 > maxCap)
+    cap64 = maxCap;
+  if (cap64 > 0x80000000u || (elemSize && cap64 > (SIZE_MAX - hdrSize) / elemSize))
+    fatal("out of memory");
+  u32 cap = (u32)cap64;
   SlabChunk* c = (SlabChunk*)malloc(hdrSize + (size_t)cap * elemSize);
   if (!c)
     fatal("out of memory");
@@ -575,15 +592,19 @@ Sym StrTab::intern(const char* s, u32 len) {
     if (e.hash == h && std::string_view(e.s, e.len) == std::string_view(s, len))
       return id - 1;
   }
-  char* c = (char*)mem.alloc(len + 1, 1);
+  if (len >= 0x80000000u)
+    fatal("out of memory");
+  char* c = (char*)mem.alloc((size_t)len + 1, 1);
   memcpy(c, s, len);
   c[len] = 0;
   ents.push(Ent{c, len, h});
   u32 id = ents.n - 1;
-  if (ents.n * 2 > table.n) {
-    u32 nt = table.n * 2;
+  if ((u64)ents.n * 2 > table.n) {
+    u64 nt = (u64)table.n * 2;
+    if (nt > 0x80000000u)
+      fatal("out of memory");
     table.clear();
-    table.resize(nt);
+    table.resize((u32)nt);
     for (u32 k = 0; k < ents.n; k++)
       place(k);
   } else {
@@ -623,6 +644,8 @@ const char* nthStr(const char* pool, u32 idx) {
 
 StrBuf& StrBuf::put(std::string_view s) {
   if (!s.empty()) {
+    if (s.size() > 0x80000000u || (u64)buf.n + s.size() + 1 > 0x80000000u)
+      fatal("out of memory");
     u32 nn = buf.n + (u32)s.size();
     if (nn + 1 > buf.cap)
       buf.grow(nn + 1);
@@ -638,6 +661,8 @@ StrBuf& StrBuf::put(const char* s) {
 }
 
 StrBuf& StrBuf::put(char c) {
+  if ((u64)buf.n + 2 > 0x80000000u)
+    fatal("out of memory");
   if (buf.n + 2 > buf.cap)
     buf.grow(buf.n + 2);
   buf.p[buf.n++] = c;
@@ -657,6 +682,8 @@ StrBuf& StrBuf::putU64(u64 v) {
 
 StrBuf& StrBuf::putN(char c, u32 n) {
   if (n) {
+    if ((u64)buf.n + n + 1 > 0x80000000u)
+      fatal("out of memory");
     u32 nn = buf.n + n;
     if (nn + 1 > buf.cap)
       buf.grow(nn + 1);

@@ -6,7 +6,6 @@
 // narrower, called by legalization; the names follow libgcc. Functions not
 // reachable from main are not emitted.
 #include "util.h"
-#include <string>
 
 // words without multiplication and 16-bit ones divide two words bit by bit
 static const char* div64Bits = R"RIVR(

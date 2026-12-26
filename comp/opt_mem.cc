@@ -616,7 +616,7 @@ bool Opt::oneAccess(const Vec<Inst*>& xs, Inst* a, u32 n, u32& lo, u32& hi) {
       own |= x == i;
     if (i->dead || own)
       continue;
-    if (isMemBarrier(i->op) || i->op == Op::SlotEnd || i->vol)
+    if (isMemBarrier(i->op) || i->op == Op::SlotEnd || isVolatileMem(i))
       return false;
     bool st = i->op == Op::Store || i->op == Op::VStore;
     if ((st || (store && (i->op == Op::Load || i->op == Op::VLoad))) &&
@@ -1600,7 +1600,7 @@ void Opt::earlyCallTargets() {
           slice.push(i);
           continue;
         }
-        bool stop = in[i->id] == n || i->vol || (effect(i) && i->op != Op::Store);
+        bool stop = in[i->id] == n || isVolatileMem(i) || (effect(i) && i->op != Op::Store);
         for (u32 k = 0; k < slice.n && !stop && i->op == Op::Store; k++)
           stop = (slice[k]->op == Op::Load || slice[k]->op == Op::VLoad) &&
                  mayAlias(i->args[0], irAccessBytes(i), slice[k]->args[0], irAccessBytes(slice[k]), b, i->tc, slice[k]->tc);
@@ -2103,7 +2103,7 @@ void Opt::ensureBlkMem() {
       if (i->dead)
         continue;
       Op op = i->op;
-      if (i->vol)
+      if (isVolatileMem(i))
         fl |= BM_VOL;
       if (op == Op::Load || op == Op::VLoad) {
         fl |= BM_LOAD;
@@ -2135,7 +2135,7 @@ RIVR_NOINLINE void Opt::memOpsOf(Block* b, Vec<MemOp>& ops) {
     if (i->dead)
       continue;
     Op op = i->op;
-    if (op == Op::Load || op == Op::VLoad || op == Op::Store || op == Op::VStore || op == Op::SlotEnd || i->vol ||
+    if (op == Op::Load || op == Op::VLoad || op == Op::Store || op == Op::VStore || op == Op::SlotEnd || isVolatileMem(i) ||
         (isMemBarrier(op) && !isConstCall(M, i))) {
       MemOp mo{};
       mo.i = i;
@@ -2204,7 +2204,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       if (f->blocks[k]->preds.n > 1)
         for (u32 q = first[k]; q < first[k + 1]; q++) {
           Inst* i = ops[q].i;
-          if (isMemBarrier(i->op) || i->op == Op::SlotEnd || i->vol)
+          if (isMemBarrier(i->op) || i->op == Op::SlotEnd || isVolatileMem(i))
             break;
           if (phiLoad(i))
             for (u32 n = 0; n < f->blocks[k]->preds.n; n++)
@@ -2431,7 +2431,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     }
     // calls write globals by name, but no slot whose address stays here;
     // volatile accesses order those of memory other hands may reach
-    if (isMemBarrier(i->op) || i->vol) {
+    if (isMemBarrier(i->op) || isVolatileMem(i)) {
       bool pureCall = isPureCall(M, i);
       if (!M.vec.bytes && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm))
         for (i32 h : clsHead)
@@ -2440,7 +2440,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
         return;
       removeIf(clsHead[0], clsN, all);
       removeIf(clsHead[1], clsN, reachable);
-      if (!i->vol) {
+      if (isMemBarrier(i->op)) {
         removeIf(clsHead[2], clsN, all);
         return;
       }
@@ -2742,11 +2742,30 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
         if (s->preds[k] == b)
           for (u32 q = preFirst[s->id] + k; q < preFirst[s->id + 1]; q += np) {
             Inst* i = preLoads[q].i;
-            preLoads[q].from = find(ops[preLoads[q].op], [&](AvailEnt& e, const MemOp&) {
+            MemOp key = ops[preLoads[q].op];
+            Inst* kb = key.base;
+            i64 koff = key.off;
+            if (kb->op == Op::Add && kb->ty == IT_W && isC(kb->args[0]) && kb->args[1]->op == Op::Phi && kb->args[1]->bb == s &&
+                !__builtin_add_overflow(koff, kb->args[0]->imm, &koff))
+              kb = kb->args[1];
+            bool phiAd = false;
+            if (kb->op == Op::Phi && kb->bb == s && k < kb->args.n) {
+              i64 eOff = 0;
+              Inst* eb = addrBase(kb->args[k], eOff);
+              if (__builtin_add_overflow(eOff, koff, &eOff))
+                continue;
+              key.base = eb;
+              key.off = eOff;
+              phiAd = true;
+            }
+            preLoads[q].from = find(key, [&](AvailEnt& e, const MemOp& am) {
               Inst* a = e.inst;
-              return covers(a, i) && (a->op == Op::Store ? a->size == i->size && forwards(i, a) && a->args[1]->ty == i->ty
-                                                         : a->op == Op::Load && a->ty == i->ty && a->size == i->size && a->sign == i->sign &&
-                                                               a->aux == i->aux && a->imm == i->imm && sameAddr(a->args[0], i->args[0]));
+              if (!covers(a, i) || am.off != key.off)
+                return false;
+              if (a->op == Op::Store)
+                return a->size == i->size && a->args[1]->ty == i->ty && (phiAd ? sameAddr(am.base, key.base) : forwards(i, a));
+              return a->op == Op::Load && a->ty == i->ty && a->size == i->size && a->sign == i->sign &&
+                     a->aux == i->aux && a->imm == i->imm && (phiAd ? sameAddr(am.base, key.base) : sameAddr(a->args[0], i->args[0]));
             });
           }
     }
@@ -2819,7 +2838,7 @@ bool Opt::loadPRE() {
       Inst* i = b->insts[k];
       if (i->dead)
         continue;
-      if (isMemBarrier(i->op) || i->op == Op::SlotEnd || i->vol ||
+      if ((isMemBarrier(i->op) && !(isConstCall(M, i) && (!f->hasEh || i->vol))) || i->op == Op::SlotEnd || isVolatileMem(i) ||
           i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU)
         break;
       if (i->op == Op::Store || i->op == Op::VStore) {
@@ -2833,17 +2852,22 @@ bool Opt::loadPRE() {
       if (at >= end)
         break;
       // one address on every edge: from a block strictly dominating b (or a constant/global),
-      // or base + constant with base strictly dominating b
+      // base + constant with base strictly dominating b, or a phi of b (+ optional constant)
       Inst *ad = i->args[0], *base = ad, *offC = nullptr;
+      bool phiAd = false;
       bool pureAd = isC(ad) || ad->op == Op::Global;
       if (!pureAd && (ad->bb == b || !dominates(ad->bb, b))) {
-        if (ad->op == Op::Add && ad->ty == IT_W) {
+        if (ad->op == Op::Phi && ad->bb == b) {
+          phiAd = true;
+        } else if (ad->op == Op::Add && ad->ty == IT_W) {
           Inst *x = ad->args[0], *y = ad->args[1];
           if (isC(x) && !isC(y))
             std::swap(x, y);
-          if (isC(y) && (isC(x) || x->op == Op::Global || (x->bb != b && dominates(x->bb, b)))) {
+          if (isC(y) && (isC(x) || x->op == Op::Global || (x->bb != b && dominates(x->bb, b)) ||
+                         (x->op == Op::Phi && x->bb == b))) {
             base = x;
             offC = y;
+            phiAd = base->op == Op::Phi && base->bb == b;
             pureAd = isC(base) || base->op == Op::Global;
           } else {
             continue;
@@ -2869,9 +2893,12 @@ bool Opt::loadPRE() {
         if (v && v->dead)
           v = nullptr;
         if (!v) {
+          Inst* eb = phiAd ? base->args[vals.n] : base;
+          bool epure = phiAd ? (isC(eb) || eb->op == Op::Global) : pureAd;
           bool canSplit = p->succs.n > 1 && header && p->id < domIn.n && !dominates(b, p) &&
                           p->term()->op == Op::CondBr && p->term()->tgt[0] != p->term()->tgt[1];
-          if (miss != ~0u || (p->succs.n != 1 && !canSplit) || !(pureAd || dom(base->bb, p)) || hoisted[cls] >= lim[cls])
+          if (miss != ~0u || p == b || eb->dead || (phiAd && isC(eb)) || (p->succs.n != 1 && !canSplit) ||
+              !(epure || dom(eb->bb, p)) || hoisted[cls] >= lim[cls])
             break;
           miss = vals.n;
         }
@@ -2885,13 +2912,14 @@ bool Opt::loadPRE() {
           p = splitEdge(b, miss);
           split = true;
         }
-        Inst* pad = base;
-        if (base->op == Op::Global && !dom(base->bb, p)) {
-          pad = insertAt(p, p->insts.n - 1, Op::Global, base->ty, i->loc);
-          pad->imm = base->imm;
-        } else if (isC(base) && !dom(base->bb, p)) {
-          pad = insertAt(p, p->insts.n - 1, Op::Const, base->ty, i->loc);
-          pad->imm = base->imm;
+        Inst* eb = phiAd ? base->args[miss] : base;
+        Inst* pad = eb;
+        if (eb->op == Op::Global && !dom(eb->bb, p)) {
+          pad = insertAt(p, p->insts.n - 1, Op::Global, eb->ty, i->loc);
+          pad->imm = eb->imm;
+        } else if (isC(eb) && !dom(eb->bb, p)) {
+          pad = insertAt(p, p->insts.n - 1, Op::Const, eb->ty, i->loc);
+          pad->imm = eb->imm;
         }
         if (offC) {
           Inst* add = insertAt(p, p->insts.n - 1, Op::Add, IT_W, i->loc, pad);
@@ -3044,7 +3072,7 @@ RIVR_NOINLINE void Opt::deadStoresTo() {
           continue;
         steps++;
         bool load = u->op == Op::Load || u->op == Op::VLoad;
-        if (isMemBarrier(u->op) || u->vol ||
+        if (isMemBarrier(u->op) || isVolatileMem(u) ||
             (load && mayAlias(i->args[0], i->size, u->args[0], irAccessBytes(u), nullptr, i->tc, u->tc)))
           break;
         if (covers(u)) {
@@ -3791,7 +3819,7 @@ RIVR_NOINLINE void Opt::combineConstStores(Block* b) {
     i64 o;
     bool cst = s && s->op == Op::Store && !s->vol && isC(s->args[1]) &&
                ((s->args[1]->ty == IT_W && s->size <= wb) ||
-                (isFloatTy(s->args[1]->ty) && s->size == floatBits(s->args[1]->ty) / 8));
+                (isFloatTy(s->args[1]->ty) && s->size <= 8 && s->size == floatBits(s->args[1]->ty) / 8));
     Inst* base = cst ? addrBase(s->args[0], o) : nullptr;
     i64 o0;
     if (cst && run.n && base == addrBase(run[0]->args[0], o0)) {

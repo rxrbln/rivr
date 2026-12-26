@@ -349,10 +349,10 @@ void preludeSoftFloat(StrBuf& o, bool w64) {
   for (auto& type : types)
     for (std::string_view t = ops; !t.empty();) {
       size_t at = std::min(t.find('$'), t.size());
-      o.put(t.substr(0, at));
+      o.put(svSub(t, 0, at));
       t.remove_prefix(at);
       for (u32 k = 0; k < countof(names); k++)
-        if (std::string_view n = names[k]; t.substr(0, n.size()) == n) {
+        if (std::string_view n = names[k]; svSub(t, 0, n.size()) == n) {
           o.put(type[k]);
           t.remove_prefix(n.size());
           break;

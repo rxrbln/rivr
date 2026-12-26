@@ -362,11 +362,11 @@ extern "C"
       return 0;
     } else if (a == "-I")
       opt.importDirs.push(need("-I"));
-    else if (a.size() > 2 && a.substr(0, 2) == "-I")
+    else if (a.size() > 2 && svSub(a, 0, 2) == "-I")
       opt.importDirs.push(argv[i] + 2);
-    else if (a.substr(0, 2) == "-D")
+    else if (svSub(a, 0, 2) == "-D")
       opt.defines.push(a.size() > 2 ? argv[i] + 2 : need("-D"));
-    else if (a.substr(0, 2) == "-U") {
+    else if (svSub(a, 0, 2) == "-U") {
       StrBuf u;
       u.put('-').put(a.size() > 2 ? argv[i] + 2 : need("-U"));
       opt.defines.push(S(u.intern()));
@@ -384,7 +384,7 @@ extern "C"
         fatal("unsupported language '%.*s' for -x", (int)lang.size(), lang.data());
     } else if (a == "-")
       inputs.push("-");
-    else if (a.size() > 5 && a.substr(0, 5) == "-std=") {
+    else if (a.size() > 5 && svSub(a, 0, 5) == "-std=") {
       std::string_view s = svSub(a, 5);
       if (s == "c89" || s == "c90" || s == "iso9899:1990" || s == "gnu89" || s == "gnu90")
         opt.cStd = 1989;
@@ -412,18 +412,18 @@ extern "C"
         fatal("unsupported C/C++ standard '%.*s'", (int)s.size(), s.data());
     } else if (a == "-fprofile-generate")
       opt.profileGen = "rivr.prof";
-    else if (a.size() > 19 && a.substr(0, 19) == "-fprofile-generate=")
+    else if (a.size() > 19 && svSub(a, 0, 19) == "-fprofile-generate=")
       opt.profileGen = argv[i] + 19;
     else if (a == "-fprofile-use")
       opt.profileUse = "rivr.prof";
-    else if (a.size() > 14 && a.substr(0, 14) == "-fprofile-use=")
+    else if (a.size() > 14 && svSub(a, 0, 14) == "-fprofile-use=")
       opt.profileUse = argv[i] + 14;
     else if (a == "-pthread") {
       opt.defines.push("_REENTRANT=1");
       continue;
     } else if (a == "-fno-asynchronous-unwind-tables" || a == "-fno-signed-zeros" || a == "-fno-trapping-math" || a == "-fno-rtti" || a == "-fno-threadsafe-statics")
       continue;
-    else if (a == "-l" || (a.size() > 2 && a.substr(0, 2) == "-l")) {
+    else if (a == "-l" || (a.size() > 2 && svSub(a, 0, 2) == "-l")) {
       std::string_view name = a.size() > 2 ? svSub(a, 2) : std::string_view(need("-l"));
       if (name.empty())
         fatal("option '-l' requires a library name");
@@ -438,7 +438,7 @@ extern "C"
         lib.put("lib").put(name).put(".so");
         needed.push(S(lib.intern()));
       }
-    } else if (a.size() > 4 && a.substr(0, 4) == "-Wl,") {
+    } else if (a.size() > 4 && svSub(a, 0, 4) == "-Wl,") {
       std::string_view rest = svSub(a, 4);
       while (!rest.empty()) {
         std::string_view tok = nextItem(rest);
@@ -448,7 +448,7 @@ extern "C"
           if (rest.empty())
             fatal("option '%.*s' requires an argument", (int)tok.size(), tok.data());
           interp = S(strtab.intern(nextItem(rest)));
-        } else if (tok.size() > 16 && (tok.substr(0, 16) == "-dynamic-linker=" || (tok.size() > 17 && tok.substr(0, 17) == "--dynamic-linker="))) {
+        } else if (tok.size() > 16 && (svSub(tok, 0, 16) == "-dynamic-linker=" || (tok.size() > 17 && svSub(tok, 0, 17) == "--dynamic-linker="))) {
           interp = S(strtab.intern(svSub(tok, tok[1] == '-' ? 17 : 16)));
         } else {
           fatal("unsupported linker option '%.*s' in -Wl", (int)tok.size(), tok.data());
@@ -671,9 +671,7 @@ extern "C"
       delete &M;
       delete &o;
       delete T;
-      for (SrcFile& sf : srcFiles)
-        if (sf.owned)
-          free((void*)sf.text);
+      clearSrcFiles();
     }
     return r;
   };
@@ -701,7 +699,7 @@ extern "C"
   for (std::string_view n : needed)
     opt.cxxLib |= n.find("libstdc++.") != n.npos || n.find("libc++.") != n.npos || n.find("libsupc++.") != n.npos;
   for (const char* n : needed)
-    if (std::string_view(n).substr(0, 7) == "libc.so")
+    if (svSub(n, 0, 7) == "libc.so")
       opt.libc = opt.dynamic || jit;
   StrBuf irPath;
   if (cli.emitIr) {
@@ -777,7 +775,7 @@ extern "C"
               : T->hunk ? writeHunk(out, o, *T)
               : dynElf  ? writeElfDynamic(out, o, *T,
                                           ElfDynOpts{pie, false, pie ? 0 : base, nullptr, interp,
-                                                    needed.n ? &needed : nullptr},
+                                                     needed.n ? &needed : nullptr},
                                           opt.debug)
                         : writeElfExec(out, o, *T, base, opt.debug);
     if (!ok)

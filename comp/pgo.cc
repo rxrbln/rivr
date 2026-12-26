@@ -26,7 +26,7 @@ static bool pgoEligible(const IRFunc* f) {
   if (!f || !f->blocks.n || f->hasEh || f->hasAlloca || f->variadic)
     return false;
   std::string_view n = S(f->name);
-  if (n.size() >= 7 && n.substr(0, 7) == "__rivr_")
+  if (n.size() >= 7 && svSub(n, 0, 7) == "__rivr_")
     return false;
   return true;
 }
@@ -149,7 +149,7 @@ static void staticBlockFreqs(IRFunc* f, Vec<double>& freq) {
       for (u32 wi = 0; wi < work.n; wi++) {
         Block* cur = f->blocks[work[wi]];
         for (Block* p : cur->preds)
-          if (!mark[p->id] && rpoIdx[p->id] >= rpoIdx[h->id]) {
+          if (!mark[p->id] && rpoIdx[p->id] != ~0u && rpoIdx[p->id] >= rpoIdx[h->id]) {
             mark[p->id] = 1;
             work.push(p->id);
           }
@@ -392,13 +392,14 @@ void pgoInstrument(IRModule& M, const char* path) {
   M.funcs.push(dump);
 
   // Register dump in .fini_array so wrapMain / CRT calls it at program exit
+  u32 pb = M.ptrBits / 8;
   Global fini;
   fini.name = strtab.intern("__rivr_pgo_fini");
   fini.section = strtab.intern(".fini_array");
   fini.sect = Global::RELRO;
-  fini.align = wb;
-  fini.size = wb;
-  putPad(fini.data, wb);
+  fini.align = pb;
+  fini.size = pb;
+  putPad(fini.data, pb);
   fini.refs.push(GlobalRef{0, true, dump->index, 0});
   M.globals.push(std::move(fini));
 }
@@ -477,11 +478,19 @@ void pgoApply(IRModule& M, const char* path) {
       addrs.push(AddrEntry{a, h});
     pos += 16;
   }
+  std::sort(pfns.p, pfns.p + pfns.n, [](const ProfFn& a, const ProfFn& b) {
+    return a.hash != b.hash ? a.hash < b.hash : a.nBlocks < b.nBlocks;
+  });
+  std::sort(pinds.p, pinds.p + pinds.n, [](const ProfInd& a, const ProfInd& b) {
+    return a.callerHash != b.callerHash ? a.callerHash < b.callerHash : a.siteIdx < b.siteIdx;
+  });
+  std::sort(addrs.p, addrs.p + addrs.n, [](const AddrEntry& a, const AddrEntry& b) {
+    return a.addr < b.addr;
+  });
   auto addrToHash = [&](u64 a) -> u64 {
-    for (const AddrEntry& e : addrs)
-      if (e.addr == a)
-        return e.hash;
-    return 0;
+    const AddrEntry* it = std::lower_bound(addrs.p, addrs.p + addrs.n, a,
+                                           [](const AddrEntry& e, u64 v) { return e.addr < v; });
+    return it != addrs.p + addrs.n && it->addr == a ? it->hash : 0;
   };
 
   // Map function name hashes to IRFunc indices
@@ -489,13 +498,15 @@ void pgoApply(IRModule& M, const char* path) {
   for (u32 fi = 0; fi < M.funcs.n; fi++)
     if (M.funcs[fi]->blocks.n)
       hashToFn.push(makePair(fnv64(S(M.funcs[fi]->name)), fi));
+  std::sort(hashToFn.p, hashToFn.p + hashToFn.n, [](const Pair<u64, u32>& a, const Pair<u64, u32>& b) {
+    return a.first != b.first ? a.first < b.first : a.second < b.second;
+  });
   auto findByHash = [&](u64 h) -> IRFunc* {
     if (!h)
       return nullptr;
-    for (const auto& kv : hashToFn)
-      if (kv.first == h)
-        return M.funcs[kv.second];
-    return nullptr;
+    const auto* it = std::lower_bound(hashToFn.p, hashToFn.p + hashToFn.n, h,
+                                      [](const Pair<u64, u32>& kv, u64 v) { return kv.first < v; });
+    return it != hashToFn.p + hashToFn.n && it->first == h ? M.funcs[it->second] : nullptr;
   };
 
   u64 totalEntry = 0;
@@ -504,12 +515,11 @@ void pgoApply(IRModule& M, const char* path) {
     if (!pgoEligible(f))
       continue;
     u64 h = fnv64(S(f->name));
-    const ProfFn* pf = nullptr;
-    for (const ProfFn& x : pfns)
-      if (x.hash == h && x.nBlocks == f->blocks.n) {
-        pf = &x;
-        break;
-      }
+    ProfFn key{h, f->blocks.n, 0};
+    const ProfFn* it = std::lower_bound(pfns.p, pfns.p + pfns.n, key, [](const ProfFn& a, const ProfFn& b) {
+      return a.hash != b.hash ? a.hash < b.hash : a.nBlocks < b.nBlocks;
+    });
+    const ProfFn* pf = it != pfns.p + pfns.n && it->hash == h && it->nBlocks == f->blocks.n ? it : nullptr;
     if (!pf)
       continue;
     f->pgoCounts.resize(pf->nBlocks);
@@ -560,13 +570,15 @@ void pgoApply(IRModule& M, const char* path) {
     }
 
     // 2. Hot Switch case peeling: peel top case if it takes >= 40% of >= 100 hits
-    u32 origNb = f->blocks.n;
-    for (u32 bi = 0; bi < origNb; bi++) {
-      Block* b = f->blocks[bi];
+    Vec<Block*> origBlocks;
+    origBlocks.reserve(f->blocks.n);
+    for (Block* b : f->blocks)
+      origBlocks.push(b);
+    for (Block* b : origBlocks) {
       Inst* sw = b->term();
       if (!sw || sw->op != Op::Switch || b->succs.n < 3 || sw->args.n < 2)
         continue;
-      u64 total = bi < f->pgoCounts.n ? f->pgoCounts[bi] : 0;
+      u64 total = b->id < f->pgoCounts.n ? f->pgoCounts[b->id] : 0;
       if (total < 100)
         continue;
       u32 bestK = 0;
@@ -590,6 +602,7 @@ void pgoApply(IRModule& M, const char* path) {
       Block* rest = irBlockAfter(f, b);
       // Move remaining switch cases into rest
       Inst* nsw = f->emitEnd(rest, Op::Switch, IT_VOID, sw->loc, val);
+      nsw->imm = sw->imm;
       for (u32 k = 1; k < sw->args.n; k++)
         if (k != bestK)
           addArg(nsw, sw->args[k]);
@@ -597,17 +610,26 @@ void pgoApply(IRModule& M, const char* path) {
         if (k == bestK)
           continue;
         Block* s = b->succs[k];
-        // Update Phi/pred edge from b -> s to rest -> s (unless s == hotTgt, which keeps b's edge)
-        if (s != hotTgt) {
-          for (u32 p = 0; p < s->preds.n; p++)
-            if (s->preds[p] == b) {
-              s->preds[p] = rest;
-              break;
-            }
+        // Update pred edge from b -> s to rest -> s; when s == hotTgt, keep the
+        // first b entry for b -> hotTgt and replace a duplicate b entry with rest.
+        bool skippedHot = false, replaced = false;
+        for (u32 p = 0; p < s->preds.n; p++) {
+          if (s->preds[p] != b)
+            continue;
+          if (s == hotTgt && !skippedHot) {
+            skippedHot = true;
+            continue;
+          }
+          s->preds[p] = rest;
+          replaced = true;
+          break;
+        }
+        if (replaced)
           rest->succs.push(s);
-        } else {
-          // hotTgt already reached from b; also add edge from rest with matching Phi args
+        else {
           for (Inst* phi : s->insts) {
+            if (phi->dead)
+              continue;
             if (phi->op != Op::Phi)
               break;
             for (u32 p = 0; p < s->preds.n; p++)
@@ -648,17 +670,20 @@ void pgoApply(IRModule& M, const char* path) {
     };
     Vec<DevirtSite> devirts;
     u32 siteIdx = 0;
-    for (u32 bi = 0; bi < origNb; bi++) {
-      Block* b = f->blocks[bi];
+    for (Block* b : origBlocks) {
       for (u32 pi = 0; pi < b->insts.n; pi++) {
         Inst* ci = b->insts[pi];
         if (ci->dead || ci->op != Op::CallInd)
           continue;
         u32 curSite = siteIdx++;
         const ProfInd* hit = nullptr;
-        for (const ProfInd& x : pinds)
-          if (x.callerHash == fh && x.siteIdx == curSite && x.count >= 100 && x.targetAddr) {
-            hit = &x;
+        ProfInd key{fh, curSite, 0, 0};
+        const ProfInd* it = std::lower_bound(pinds.p, pinds.p + pinds.n, key, [](const ProfInd& a, const ProfInd& b) {
+          return a.callerHash != b.callerHash ? a.callerHash < b.callerHash : a.siteIdx < b.siteIdx;
+        });
+        for (; it != pinds.p + pinds.n && it->callerHash == fh && it->siteIdx == curSite; ++it)
+          if (it->count >= 100 && it->targetAddr) {
+            hit = it;
             break;
           }
         if (!hit)

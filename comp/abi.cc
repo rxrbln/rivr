@@ -1556,7 +1556,9 @@ void i386Regparm(IRModule& M) {
         if (!i->dead && i->op == Op::Func && (u32)i->imm < M.funcs.n)
           esc[(u32)i->imm] = 1;
   for (IRFunc* f : M.funcs) {
-    if (f->exported || !f->blocks.n || (M.hasMain && f->index == M.mainIdx) || esc[f->index] || f->sret || f->variadic || (f->abi.pop && !M.pe) || !f->abi.locs.n)
+    if (f->exported || !f->blocks.n || (M.hasMain && f->index == M.mainIdx) ||
+        (M.tlsStart >= 0 && f->index == (u32)M.tlsStart) || f->cConv || esc[f->index] ||
+        f->sret || f->variadic || (f->abi.pop && !M.pe) || !f->abi.locs.n)
       continue;
     i386Regs(f->abi, 3, false);
     f->abi.pop = 0;

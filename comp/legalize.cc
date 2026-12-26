@@ -490,7 +490,8 @@ struct Legalizer : Rewriter {
     case Op::FMin:
     case Op::FMax: {
       if (doubles) {
-        quadCall(i->op == Op::FMin ? "__rv_qmin" : "__rv_qmax", i->args.p, 2, WT, i);
+        Inst* as[3] = {a, i->args[1], kw(i->imm)};
+        quadCall(i->op == Op::FMin ? "__rv_qmin" : "__rv_qmax", as, 3, WT, i);
         return true;
       }
       bool isMin = i->op == Op::FMin;

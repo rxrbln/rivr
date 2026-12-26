@@ -3,13 +3,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "comp/ir_io.h"
 #include "comp/compile.h"
+#include "comp/diag.h"
 #include "codegen/target.h"
 #include <cstdio>
 
 namespace {
 
 constexpr u8 RVIR_MAGIC[4] = {'R', 'V', 'I', 'R'};
-constexpr u32 RVIR_VERSION = 15;
+constexpr u32 RVIR_VERSION = 16;
 
 enum InstFlag : u8 {
   IF_SIGN = 1u << 0,
@@ -111,6 +112,12 @@ struct Codec {
     u64 t = uvar();
     return (i64)((t >> 1) ^ -(i64)(t & 1));
   }
+  RIVR_NOINLINE i32 i32v(i32 v = 0) {
+    i64 t = svar(v);
+    if (!write && (t < INT32_MIN || t > INT32_MAX))
+      bad("i32 overflow");
+    return write ? v : (i32)t;
+  }
   RIVR_NOINLINE std::string_view str(std::string_view s = {}) {
     if (write) {
       u32v((u32)s.size());
@@ -183,7 +190,7 @@ struct Codec {
       a.byte = (fl & 16) != 0;
       a.high = (fl & 32) != 0;
       if (a.stack)
-        a.off = (i32)svar(a.off);
+        a.off = i32v(a.off);
       else {
         u32 r = u32v(a.reg);
         if (!write) {
@@ -225,9 +232,12 @@ struct Header {
   u8 wordBits = 0, ptrBits = 0, cc = 0, abiExt = 0;
   bool bigEndian = false, pe = false, regStack = false, softFloat = false;
   bool ownHelpers = false, hasMain = false, debug = false, lib = false;
+  bool emitEhFrame = false;
   u64 features = 0;
   u32 mainIdx = 0;
   i32 ehFrame = -1;
+  i32 ehTable = -1;
+  u32 ehPersonality = 0;
 };
 
 RIVR_NOINLINE void codecHeader(Codec& c, Header& h) {
@@ -250,9 +260,12 @@ RIVR_NOINLINE void codecHeader(Codec& c, Header& h) {
   h.hasMain = c.flag(h.hasMain);
   h.debug = c.flag(h.debug);
   h.lib = c.flag(h.lib);
+  h.emitEhFrame = c.flag(h.emitEhFrame);
   h.features = c.uvar(h.features);
   h.mainIdx = c.u32v(h.mainIdx);
-  h.ehFrame = (i32)c.svar(h.ehFrame);
+  h.ehFrame = c.i32v(h.ehFrame);
+  h.ehTable = c.i32v(h.ehTable);
+  h.ehPersonality = c.u32v(h.ehPersonality);
 }
 
 RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
@@ -428,18 +441,21 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
   f->nparams = c.u32v(f->nparams);
   f->retTy = c.u8b(f->retTy);
   if (M.texts.n) {
-    f->text = (i32)c.u32v((u32)(f->text + 1)) - 1;
+    u32 t = c.u32v((u32)(f->text + 1));
     f->textOff = c.u32v(f->textOff);
     f->textSize = c.u32v(f->textSize);
-    if (!c.write)
-      c.chk(f->text < (i32)M.texts.n && (f->text < 0 || (u64)f->textOff + f->textSize <= M.texts[(u32)f->text].n));
+    if (!c.write) {
+      c.chk(t < 0x80000001u && t <= M.texts.n);
+      f->text = (i32)t - 1;
+      c.chk(f->text < 0 || (u64)f->textOff + f->textSize <= M.texts[(u32)f->text].n);
+    }
   }
   u32 ffl = c.u32v((f->retVal ? 1u : 0) | (f->inlineHint ? 2u : 0) | (f->exported ? 4u : 0) |
                    (f->cConv ? 8u : 0) | (f->sret ? 16u : 0) | (f->hasAlloca ? 32u : 0) |
                    (f->variadic ? 64u : 0) | (f->isConst ? 128u : 0) | (f->isPure ? 256u : 0) |
                    (f->returnsTwice ? 512u : 0) | (f->weak ? 1024u : 0) | (f->noinline ? 2048u : 0) |
                    (f->undef ? 4096u : 0) | (f->softInline ? 8192u : 0) | (f->replaceable ? 16384u : 0) |
-                   (f->nothrow ? 32768u : 0));
+                   (f->nothrow ? 32768u : 0) | (f->hasEh ? 65536u : 0) | (f->cold ? 131072u : 0));
   if (!c.write) {
     c.chk(f->index == fi && f->retTy <= IT_VF16);
     f->retVal = (ffl & 1) != 0;
@@ -458,8 +474,10 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
     f->undef = (ffl & 4096) != 0;
     f->replaceable = (ffl & 16384) != 0;
     f->nothrow = (ffl & 32768) != 0;
+    f->hasEh = (ffl & 65536) != 0;
+    f->cold = (ffl & 131072) != 0;
   }
-  f->dbgRet = (i32)c.svar(f->dbgRet);
+  f->dbgRet = c.i32v(f->dbgRet);
   if (!c.write && hasDbg)
     c.chk(f->dbgRet >= -1 && (f->dbgRet < 0 || (u32)f->dbgRet < ndbgTypes));
   c.byteVec(f->paramTy, true);
@@ -478,6 +496,8 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
   for (u32 k = 0; k < nsl; k++) {
     f->slots[k].size = c.u32v(f->slots[k].size);
     f->slots[k].align = c.u32v(f->slots[k].align);
+    if (!c.write)
+      c.chk(f->slots[k].align && isPow2(f->slots[k].align) && f->slots[k].align <= (1u << 20));
   }
   if (hasDbg) {
     u32 nv = c.cnt(f->dbgVars.n, 9);
@@ -489,7 +509,7 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
       v.type = c.u32v(v.type);
       c.loc(v.loc);
       v.param = c.flag(v.param);
-      v.slot = (i32)c.svar(v.slot);
+      v.slot = c.i32v(v.slot);
       v.site = c.u32v(v.site);
       if (!c.write)
         c.chk(v.type < ndbgTypes && v.slot >= -1 && (v.slot < 0 || (u32)v.slot < f->slots.n));
@@ -517,8 +537,14 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
     nblks = f->blocks.n;
   nblks = c.cnt(nblks, 4);
   if (!nblks) {
-    if (!c.write && !keepDbg)
-      f->dbgVars.reset();
+    if (!c.write) {
+      f->hasEh = false;
+      if (!keepDbg) {
+        f->dbgVars.reset();
+        f->sites.reset();
+        f->dbgRet = -1;
+      }
+    }
     return;
   }
   u32 totalInsts = 0;
@@ -548,10 +574,58 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
     c.argCounts.reserve(totalInsts);
   }
 
+  if (f->hasEh) {
+    u32 np = c.cnt(f->ehPads.n);
+    if (!c.write) {
+      c.chk(np <= 0xffffu);
+      f->ehPads.resize(np);
+    }
+    for (u32 k = 0; k < np; k++) {
+      u32 idx = c.u32v(c.write ? c.blkIdx[f->ehPads[k]->id] : 0);
+      if (!c.write) {
+        c.chk(idx < nblks);
+        f->ehPads[k] = f->blocks[idx];
+      }
+    }
+    u32 nt = c.cnt(f->ehTypes.n);
+    if (!c.write)
+      f->ehTypes.resize(nt);
+    for (u32 k = 0; k < nt; k++) {
+      i32 gi = c.i32v(f->ehTypes[k]);
+      if (!c.write) {
+        c.chk(gi >= -1 && (gi < 0 || (u32)gi < M.globals.n));
+        f->ehTypes[k] = gi;
+      }
+    }
+    u32 na = c.cnt(f->ehActions.n, 2);
+    if (!c.write) {
+      c.chk(na <= 0xffffu);
+      f->ehActions.resize(na);
+    }
+    for (u32 k = 0; k < na; k++) {
+      i32 filt = c.i32v(f->ehActions[k].first);
+      i32 next = c.i32v(f->ehActions[k].second);
+      if (!c.write) {
+        c.chk(filt >= -1 && filt <= (i32)nt && next >= 0 && next <= (i32)na);
+        f->ehActions[k] = makePair(filt, next);
+      }
+    }
+  }
+
   for (u32 bi = 0; bi < nblks; bi++) {
     Block* b = f->blocks[bi];
     b->rem = c.flag(b->rem);
     b->called = c.flag(b->called);
+    if (f->hasEh) {
+      b->isEhPad = c.flag(b->isEhPad);
+      u32 pi = c.u32v(b->ehPadIdx);
+      u32 ai = c.u32v(b->ehAction);
+      if (!c.write) {
+        c.chk(pi <= f->ehPads.n && ai <= f->ehActions.n);
+        b->ehPadIdx = (u16)pi;
+        b->ehAction = (u16)ai;
+      }
+    }
     c.edges(f, b->preds, nblks);
     c.edges(f, b->succs, nblks);
 
@@ -629,10 +703,13 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
         case Op::DbgValue: bound = hasDbg ? (i64)f->dbgVars.n : -1; break;
         case Op::FMin:
         case Op::FMax: bound = FMM_COUNT; break;
+        case Op::FRound: bound = FR_COUNT; break;
         default: break;
         }
         if (bound >= 0)
           c.chk(i->imm >= 0 && i->imm < bound);
+        if (i->op == Op::Syscall && i->ptr)
+          c.chk(i->imm >= 0 && (u64)i->imm < M.imports.n);
         if (isFence(i))
           c.chk((u64)i->imm >> 8 < FENCE_KINDS);
         if (i->op == Op::Load || i->op == Op::Store)
@@ -656,6 +733,8 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
           c.chk(na == b->succs.n);
         else if (i->op == Op::Syscall)
           c.chk(na || M.imports.n);
+        else if (i->op == Op::Asm)
+          c.chk(na == M.asms[(u32)i->imm].inRegs.n);
         c.argCounts.push(na);
         for (u32 j = 0; j < na; j++)
           c.argIds.push(c.u32v());
@@ -683,6 +762,8 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
     }
     if (!keepDbg) {
       f->dbgVars.reset();
+      f->sites.reset();
+      f->dbgRet = -1;
       for (Block* b : f->blocks) {
         u32 n = 0;
         for (Inst* i : b->insts)
@@ -722,6 +803,15 @@ RIVR_NOINLINE void codecBody(Codec& c, IRModule& M, u32 ptrBytes, bool hasDbg, b
     a.clobMem = (fl & 2) != 0;
     a.clobCC = (fl & 4) != 0;
     a.readMem = (fl & 8) != 0;
+    if (!c.write) {
+      c.chk(a.outRegs.n == a.outTys.n);
+      for (u32 r : a.outRegs)
+        c.chk(r < NPHYS);
+      for (u32 r : a.inRegs)
+        c.chk(r < NPHYS);
+      for (u32 r : a.clobRegs)
+        c.chk(r < NPHYS);
+    }
   }
 
   u32 ntexts = c.cnt(M.texts.n, 1);
@@ -760,11 +850,13 @@ RIVR_NOINLINE void codecBody(Codec& c, IRModule& M, u32 ptrBytes, bool hasDbg, b
         c.chk((u64)r.off + ptrBytes <= g.data.n);
     }
     if (!c.write)
-      c.chk(g.sect <= Global::NONE && g.align && !(g.align & (g.align - 1)) &&
+      c.chk(g.sect <= Global::NONE && (!g.align || (isPow2(g.align) && g.align <= (1u << 28))) &&
+            (!g.size || g.size >= g.data.n) && g.size <= (1ull << 48) &&
             (g.sect == Global::NONE || g.tls == (g.sect == Global::TDATA || g.sect == Global::TBSS)));
   }
   if (!c.write)
-    c.chk(M.ehFrame >= -1 && (M.ehFrame < 0 || (u32)M.ehFrame < M.globals.n));
+    c.chk(M.ehFrame >= -1 && (M.ehFrame < 0 || (u32)M.ehFrame < M.globals.n) &&
+          M.ehTable >= -1 && (M.ehTable < 0 || (u32)M.ehTable < M.globals.n));
 
   u32 ndbgTypes = 0;
   if (hasDbg) {
@@ -822,6 +914,7 @@ RIVR_NOINLINE void codecBody(Codec& c, IRModule& M, u32 ptrBytes, bool hasDbg, b
   u32 nfuncs = c.cnt(M.funcs.n, 16);
   if (!c.write) {
     c.chk(!M.hasMain || M.mainIdx < nfuncs);
+    c.chk(M.ehTable < 0 ? M.ehPersonality == 0 : M.ehPersonality < nfuncs);
     for (const Global& g : M.globals)
       for (const GlobalRef& r : g.refs)
         c.chk(r.func ? r.index < nfuncs : r.index < M.globals.n);
@@ -829,15 +922,25 @@ RIVR_NOINLINE void codecBody(Codec& c, IRModule& M, u32 ptrBytes, bool hasDbg, b
   }
   for (u32 fi = 0; fi < nfuncs; fi++)
     codecFunc(c, M, fi, nfuncs, ndbgTypes, hasDbg, keepDbg, keep);
-  if (!c.write)
+  if (!c.write) {
     for (IRFunc* f : M.funcs)
       for (Block* b : f->blocks)
         for (Inst* i : b->insts)
           if (i->op == Op::Call) {
             IRFunc* g = M.funcs[(u32)i->imm];
-            if (g->blocks.n)
-              c.chk(g->variadic ? i->args.n >= g->nparams : i->args.n == g->nparams);
+            u32 exp = g->abi.locFirst.n ? g->abi.locFirst.n : g->nparams;
+            bool var = g->variadic || g->abi.variadic;
+            c.chk(var ? i->args.n >= exp : i->args.n == exp);
+            if (!var && g->abi.locs.n)
+              c.chk(i->args.n <= g->abi.locs.n);
+          } else if (i->op == Op::CallInd) {
+            const CallSig& s = M.sigs[(u32)i->imm];
+            u32 nargs = i->args.n - 1;
+            c.chk(s.variadic ? nargs >= s.locFirst.n : nargs == s.locFirst.n);
+            if (!s.variadic && s.locs.n)
+              c.chk(nargs <= s.locs.n);
           }
+  }
 }
 
 }  // namespace
@@ -859,7 +962,8 @@ bool writeIR(const char* path, const IRModule& M, bool lib, const Vec<u8>* keep)
   c.buf.clear();
 
   Header h{(u8)M.wordBits, (u8)M.ptrBits, M.cc, M.abiExt, M.bigEndian, M.pe, M.regStack, M.softFloat,
-           M.ownHelpers, M.hasMain, M.debug, lib, M.features, M.mainIdx, M.ehFrame};
+           M.ownHelpers, M.hasMain, M.debug, lib, M.emitEhFrame, M.features, M.mainIdx, M.ehFrame,
+           M.ehTable, M.ehPersonality};
   codecHeader(c, h);
   c.u32v(c.syms.n);
   for (Sym s : c.syms)
@@ -890,8 +994,11 @@ void readIR(const char* path, IRModule& M, const Target& T, bool lib, u64 featur
   own = h.ownHelpers;
   M.hasMain = h.hasMain;
   hasDbg = h.debug;
+  M.emitEhFrame = h.emitEhFrame;
   M.mainIdx = h.mainIdx;
   M.ehFrame = h.ehFrame;
+  M.ehTable = h.ehTable;
+  M.ehPersonality = h.ehPersonality;
 
   if (h.wordBits != T.wordBits() || h.ptrBits != T.ptrBits() || h.bigEndian != T.bigEndian || h.cc != T.cc ||
       h.abiExt != T.abiExt || h.pe != T.pe || h.regStack != T.regStack || h.softFloat != T.softFloat)
@@ -911,8 +1018,9 @@ void readIR(const char* path, IRModule& M, const Target& T, bool lib, u64 featur
   for (u32 k = 0; k < nsyms; k++)
     c.syms[k] = strtab.intern(c.str());
 
-  srcFiles.clear();
+  clearSrcFiles();
   u32 nfiles = c.cnt(0);
+  c.chk(nfiles <= 0xfffe);
   for (u32 k = 0; k < nfiles; k++) {
     Sym nm = strtab.intern(c.str());
     srcFiles.push(SrcFile{S(nm), "", 0, false, false});

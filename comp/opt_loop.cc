@@ -553,19 +553,26 @@ RIVR_NOINLINE Opt::EVal Opt::evalInst(Inst* i, const Vec<u32>& inMark, u32 inGen
 }
 
 bool Opt::isMainEntry() {
-  if (!M.hasMain || f->index != M.mainIdx)
+  if (!M.wholeProgram || f->index != M.mainIdx)
     return false;
-  if (M.mainCalled >= 0)
-    return !M.mainCalled;
   if (mainCalled < 0) {
-    mainCalled = 0;
-    for (IRFunc* g : M.funcs)
-      for (Block* b : g->blocks)
-        for (Inst* i : b->insts)
-          if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && (u32)i->imm == M.mainIdx) {
-            mainCalled = 1;
-            return false;
-          }
+    mainCalled = M.mainCalled >= 0 ? M.mainCalled : 0;
+    if (!mainCalled)
+      for (const Global& g : M.globals) {
+        std::string_view s = g.section ? S(g.section) : std::string_view();
+        if (s.size() >= 11 && svSub(s, 0, 11) == ".init_array" && (s.size() == 11 || s[11] == '.')) {
+          mainCalled = 1;
+          return false;
+        }
+      }
+    if (!mainCalled && M.mainCalled < 0)
+      for (IRFunc* g : M.funcs)
+        for (Block* b : g->blocks)
+          for (Inst* i : b->insts)
+            if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && (u32)i->imm == M.mainIdx) {
+              mainCalled = 1;
+              return false;
+            }
   }
   return !mainCalled;
 }
@@ -739,13 +746,15 @@ RIVR_NOINLINE bool Opt::memoryAt(KnownMem& km) {
   bool mainEntry = !km.slot && isMainEntry();
   if (mainEntry) {
     const Global& gl = M.globals[km.obj];
-    for (u32 k = 0; k < (u32)size; k++)
-      init[k] = (gl.sect == Global::BSS || gl.sect == Global::TBSS) ? 0 : k < gl.data.n ? gl.data[k]
-                                                                                        : 0;
-    // addresses are known after linking
-    for (const GlobalRef& r : gl.refs)
-      for (u32 k = 0; k < M.ptrBits / 8; k++)
-        init[r.off + k] = -1;
+    if (!gl.undef && !gl.weak) {
+      for (u32 k = 0; k < (u32)size; k++)
+        init[k] = (gl.sect == Global::BSS || gl.sect == Global::TBSS) ? 0 : k < gl.data.n ? gl.data[k]
+                                                                                          : 0;
+      // addresses are known after linking
+      for (const GlobalRef& r : gl.refs)
+        for (u32 k = 0; k < M.ptrBits / 8 && r.off + k < (u32)size; k++)
+          init[r.off + k] = -1;
+    }
   }
   // a dataflow over the blocks that reach the preheader; a block without
   // writes whose predecessors agree shares their state (an index into pool)
@@ -1904,7 +1913,9 @@ u32 Opt::indexOf(Block* b, Inst* x) {
 
 // only addresses of accesses (fp: of floats) and prefetches, or of
 // constant offsets from it
-RIVR_NOINLINE bool Opt::addressOnly(Inst* a, bool fp, bool vec) {
+RIVR_NOINLINE bool Opt::addressOnly(Inst* a, bool fp, bool vec, u32 depth) {
+  if (depth >= 64)
+    return false;
   for (Inst* u : a->users) {
     if (u->op == Op::DbgValue || u->op == Op::Prefetch)
       continue;
@@ -1918,7 +1929,7 @@ RIVR_NOINLINE bool Opt::addressOnly(Inst* a, bool fp, bool vec) {
       if (!other)
         continue;
     }
-    if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u, fp, vec))
+    if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u, fp, vec, depth + 1))
       continue;
     return false;
   }
@@ -2199,15 +2210,15 @@ RIVR_NOINLINE bool Opt::liftable(const Loop& L, Inst* x, u32 depth) {
 }
 
 // whether i may change what the load x of object obj (if known) reads
-bool Opt::overwrites(Inst* i, Inst* x, Inst* obj) {
+bool Opt::overwrites(Inst* i, Inst* x, Inst* obj, bool tbaa) {
   if (i->dead)
     return false;
   if (i->op == Op::SlotEnd)
     return obj && obj->op == Op::Slot && i->imm == obj->imm;
-  if (isMemBarrier(i->op) || i->vol)
+  if (isMemBarrier(i->op) || isVolatileMem(i))
     return !readOnlyObject(M, obj) && !(obj && obj->op == Op::Slot && slotPrivateAt((u32)obj->imm, i->bb));
   return (i->op == Op::Store || i->op == Op::VStore) &&
-         mayAlias(i->args[0], irAccessBytes(i), x->args[0], x->size, i->bb, i->tc, x->tc);
+         mayAlias(i->args[0], irAccessBytes(i), x->args[0], x->size, i->bb, tbaa ? i->tc : (u8)TC_ANY, tbaa ? x->tc : (u8)TC_ANY);
 }
 
 bool Opt::hoistInvariants(bool pureOnly) {
@@ -2376,8 +2387,10 @@ bool Opt::hoistInvariants(bool pureOnly) {
     Inst* base = addrBase(ad, off);
     if (base->op == Op::Slot)
       return off >= 0 && (u64)off + sz <= f->slots[(u32)base->imm].size;
-    if (base->op == Op::Global)
-      return off >= 0 && (u64)off + sz <= M.globals[(u32)base->imm].size;
+    if (base->op == Op::Global) {
+      const Global& gl = M.globals[(u32)base->imm];
+      return !gl.weak && !gl.undef && off >= 0 && (u64)off + sz <= gl.size;
+    }
     return false;
   };
   auto mayTrap = [&](Inst* i) -> bool {
@@ -2833,7 +2846,9 @@ RIVR_NOINLINE bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, 
 
 // a memory access at p (plus constants, shifts or an invariant) in a block that
 // runs on every iteration (dominating the latches): p stays in one object
-RIVR_NOINLINE bool Opt::everyIteration(const Loop& L, Inst* p) {
+RIVR_NOINLINE bool Opt::everyIteration(const Loop& L, Inst* p, u32 depth) {
+  if (depth >= 64)
+    return false;
   for (Inst* u : p->users) {
     bool mem = (u->op == Op::Load || u->op == Op::Store || u->op == Op::VLoad || u->op == Op::VStore) && u->args[0] == p;
     if (mem) {
@@ -2845,7 +2860,7 @@ RIVR_NOINLINE bool Opt::everyIteration(const Loop& L, Inst* p) {
     } else if (L.in[u->bb->id] &&
                ((u->op == Op::Add && (isC(u->args[1]) || !L.in[u->args[u->args[0] == p]->bb->id])) ||
                 (u->op == Op::Shl && u->args[0] == p && isC(u->args[1]) && u->args[1]->imm > 0 && u->args[1]->imm < M.wordBits)) &&
-               everyIteration(L, u)) {
+               everyIteration(L, u, depth + 1)) {
       return true;
     }
   }
@@ -2861,12 +2876,14 @@ bool Opt::sameSym(const Vec<Sym>& a, const Vec<Sym>& b) {
   return true;
 }
 
-RIVR_NOINLINE void Opt::accessesAt(Inst* a, i64 d, bool plain, Vec<Acc>& out) {
+RIVR_NOINLINE void Opt::accessesAt(Inst* a, i64 d, bool plain, Vec<Acc>& out, u32 depth) {
+  if (depth >= 64)
+    return;
   for (Inst* u : a->users)
     if (u->op == Op::Load || u->op == Op::Store || u->op == Op::VLoad || u->op == Op::VStore || u->op == Op::Prefetch)
       out.push(Acc{u, d, plain});
-    else if (u->op == Op::Add)
-      accessesAt(u, d + u->args[1]->imm, false, out);
+    else if (u->op == Op::Add && isC(u->args[1]))
+      accessesAt(u, canonW((i64)((u64)d + (u64)u->args[1]->imm), M.wordBits), false, out, depth + 1);
 }
 
 // the cost model of one group, for iv stepped by c (or by a register:
@@ -4618,7 +4635,8 @@ bool Opt::sinkLoopStores() {
         bool writable = false;
         if (base->op == Op::Global) {
           const Global& gl = M.globals[(u32)base->imm];
-          writable = (gl.sect == Global::DATA || gl.sect == Global::BSS || gl.sect == Global::TDATA || gl.sect == Global::TBSS) &&
+          writable = !gl.weak && !gl.undef &&
+                     (gl.sect == Global::DATA || gl.sect == Global::BSS || gl.sect == Global::TDATA || gl.sect == Global::TBSS) &&
                      off >= 0 && (u64)off + s->size <= gl.size;
         } else if (base->op == Op::Slot) {
           writable = off >= 0 && (u64)off + s->size <= f->slots[(u32)base->imm].size;

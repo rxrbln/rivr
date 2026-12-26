@@ -46,6 +46,7 @@ Inst* irCloneInst(IRFunc* f, Inst* i, Block* b, const Vec<Block*>* bm, bool push
   return c;
 }
 void irCopyRegion(IRFunc* f, const Vec<Block*>& body, const Vec<Block*>& cb, Vec<Inst*>& map, Block* H, Inst* stop) {
+  f->cfgEpoch++;
   Vec<i32> at;
   at.assign(f->blocks.n, -1);
   for (u32 q = 0; q < body.n; q++)
@@ -60,7 +61,6 @@ void irCopyRegion(IRFunc* f, const Vec<Block*>& body, const Vec<Block*>& cb, Vec
     for (Inst* x : body[q]->insts)
       if (!x->dead && x != stop && !(body[q] == H && x->op == Op::Phi && map[x->id])) {
         Inst* c = irCloneInst(f, x, cb[q], nullptr, true);
-        map.resize(f->nextId);
         map[x->id] = c;
         xs.push(x);
       }
@@ -1184,7 +1184,7 @@ Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* a
   Block* d = f->newBlock(b->preds[ks[0]], true, false);
   d->id = f->blocks.n;
   u32 at = f->blocks.n;
-  while (after && f->blocks[at - 1] != after)
+  while (after && at > 0 && f->blocks[at - 1] != after)
     at--;
   f->blocks.insert(at, d);
   auto make = [&](Op op, u8 ty, Loc l) { return f->emitEnd(d, op, ty, l); };
@@ -2102,8 +2102,6 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
         case Op::CallInd: fputs(i->vol ? " nothrow" : "", out); break;
         case Op::Asm:
           fprintf(out, " #%lld%s", (long long)i->imm, i->vol ? " volatile" : "");
-          for (Inst* a : i->args)
-            fprintf(out, " %%%u", a->id);
           break;
         default: break;
         }

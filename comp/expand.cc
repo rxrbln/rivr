@@ -196,11 +196,12 @@ struct Expander : Rewriter {
   // a wide access as bytes, in target order or reversed
   bool firstHigh(bool reversed) const { return M.bigEndian != reversed; }
   // sign: the top byte extends its sign
-  RIVR_NOINLINE Inst* loadBytes(Inst* addr, u32 bytes, bool reversed, bool sign = false) {
+  RIVR_NOINLINE Inst* loadBytes(Inst* addr, u32 bytes, bool reversed, bool sign = false, bool vol = false) {
     Inst* v = nullptr;
     for (u32 j = 0; j < bytes; j++) {
       Inst* b = raw(Op::Load, at(addr, j), nullptr);
       b->size = 1;
+      b->vol = vol;
       u32 sh = 8 * (firstHigh(reversed) ? bytes - 1 - j : j);
       b->sign = sign && sh == 8 * (bytes - 1);
       b = w(Op::Shl, b, k(sh));
@@ -208,13 +209,14 @@ struct Expander : Rewriter {
     }
     return v;
   }
-  RIVR_NOINLINE void storeBytes(Inst* addr, Inst* val, u32 bytes, bool reversed) {
+  RIVR_NOINLINE void storeBytes(Inst* addr, Inst* val, u32 bytes, bool reversed, bool vol = false) {
     for (u32 j = 0; j < bytes; j++) {
       u32 sh = 8 * (firstHigh(reversed) ? bytes - 1 - j : j);
       Inst* _h0 = w(Op::ShrL, val, k(sh));
       Inst* s = raw(Op::Store, at(addr, j), _h0);
       s->ty = IT_VOID;
       s->size = 1;
+      s->vol = vol;
     }
   }
 
@@ -1097,6 +1099,12 @@ struct Expander : Rewriter {
     return w(Op::And, w(Op::ShrL, old, sh), _h1);
   }
 
+  bool vecMem16() const {
+    return has(FT_VEC) && M.vec.regs > 0 && M.vec.width(IT_V32) == 16 &&
+           M.vec.caps[IT_V32 - IT_V8] != 0 && !M.bigEndian && has(FT_MISALIGNED) &&
+           (!M.vec.align || M.vec.alignOpt);
+  }
+
   RIVR_NOINLINE void expandMemSet(Inst* i) {
     Inst *dst = i->args[0], *val = i->args[1], *len = i->args[2];
     if (len->op == Op::Const && len->imm == 0)
@@ -1112,7 +1120,7 @@ struct Expander : Rewriter {
       }
       return;
     }
-    if (has(FT_VEC) && M.vec.width(IT_V32) == 16 && !M.bigEndian && has(FT_MISALIGNED)) {
+    if (vecMem16()) {
       Inst* b8 = w(Op::And, val, k(0xff));
       Inst* w32 = w(Op::Mul, b8, k(0x01010101));
       Inst* vval = raw(Op::VSplat, w32, nullptr);
@@ -1168,7 +1176,7 @@ struct Expander : Rewriter {
       }
       return;
     }
-    if (has(FT_VEC) && M.vec.width(IT_V32) == 16 && !M.bigEndian && has(FT_MISALIGNED)) {
+    if (vecMem16()) {
       Inst* vl = k(4);  // a fixed unit: its lanes
       Inst* nvec = w(Op::ShrL, len, k(4));
       Inst* tail = w(Op::And, len, k(15));
@@ -1471,7 +1479,7 @@ struct Expander : Rewriter {
     }
     case Op::Bswap:
       if (misaligned(a) && !has(FT_MISALIGNED) && a->size * 8u == i->imm && irSoleUser(a) == i && canSinkLoad(a, i))
-        return loadBytes(a->args[0], a->size, true);
+        return loadBytes(a->args[0], a->size, true, false, a->vol);
       if (!has(FT_MISALIGNED) && swappedStores(i))
         return nullptr;
       if (has(FT_BSWAP) || (has(FT_BSWAP_MEM) && (swapLoad(i) || swapStores(i))))
@@ -1577,10 +1585,10 @@ struct Expander : Rewriter {
     }
     case Op::Load:
       if (oddSize(i))
-        return loadBytes(a, i->size, false, i->sign);
+        return loadBytes(a, i->size, false, i->sign, i->vol);
       if (!misaligned(i) || has(FT_MISALIGNED) || swappedLoad(i, next))
         return nullptr;
-      return loadBytes(a, i->size, false, i->sign);
+      return loadBytes(a, i->size, false, i->sign, i->vol);
     case Op::Mul: {
       if (i->ty != IT_W)
         return nullptr;
@@ -1812,7 +1820,7 @@ struct Expander : Rewriter {
         if (i->op == Op::Store && ((misaligned(i) && !has(FT_MISALIGNED)) || oddSize(i))) {
           Inst* v = i->args[1];
           bool rev = v->op == Op::Bswap && v->imm == i->size * 8u && (has(FT_BSWAP) || swappedStores(v) || !swapLoad(v));
-          storeBytes(i->args[0], rev ? v->args[0] : v, i->size, rev);
+          storeBytes(i->args[0], rev ? v->args[0] : v, i->size, rev, i->vol);
           dead.push(i);
           continue;
         }
@@ -2342,10 +2350,21 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
         if (cost(i->op, k) < cost(i->op, best))
           best = k;
       // all bits that matter kept, or none changed
-      if ((andOp && (best | ~care) == ~0ull) || (!andOp && i->op != Op::Mul && !(best & care))) {
+      if ((andOp && (best | ~care) == ~0ull) ||
+          (!andOp && i->op != Op::Mul && !(best & care)) ||
+          (i->op == Op::Mul && (best & care) == 1)) {
         if (i->lowBits && f->dbgVars.n)
           dropMarkers(f, i, i->lowBits, seen);
         replaceAllUses(i, x);
+        any = true;
+        continue;
+      }
+      if (i->op == Op::Mul && !(best & care)) {
+        if (i->lowBits && f->dbgVars.n)
+          dropMarkers(f, i, i->lowBits, seen);
+        Inst* z = f->newConst(0, IT_W, bb, i->loc);
+        bb->insts.insert(j++, z);
+        replaceAllUses(i, z);
         any = true;
         continue;
       }
@@ -2497,7 +2516,10 @@ void formCarries(IRModule& m, IRFunc* f) {
       more += n;
       syncPos(dirtyP < Q ? dirtyP : Q, exact);
       any = true;
-      j = P;
+      if (up && P < j)
+        j = P;
+      else if (!up && dirtyP < j)
+        j = instPos[c->id];
     }
   }
   if (any)

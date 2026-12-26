@@ -1017,20 +1017,21 @@ struct IRModule {
   Vec<Vec<u8>> texts;  // code as given, of functions with IRFunc::text
   u32 mainIdx = 0;
   bool hasMain = false;
-  u8 size = 0;               // 1: -Os, 2: -Oz
-  u8 level = 0;              // -O level
-  bool verifyIr = false;     // --verify-ir: check SSA between optimizer groups
-  bool branchStats = false;  // --branch-stats: profiled branches against the static heuristics
-  bool contract = true;      // -ffp-contract=fast: a * b + c into fused multiply-adds (-O2)
-  bool assoc = true;         // -fassociative-math: float sums reassociated (-O2)
-  bool minMax = true;        // float minima and maxima in lanes, a zero result's sign any (but -fno-associative-math)
-  bool fast = false;         // -ffast-math: approximate division and square root (VC_FAPPROX)
-  bool wrapv = false;        // -fwrapv: signed overflow is defined in C
-  bool mathErrno = true;     // C's sqrt sets errno for negative arguments
-  bool softDouble = false;   // Target::softDouble (f64 lowered in software)
-  bool strictAlias = false;  // -fstrict-aliasing: TypeClass disambiguates (-O2)
-  bool restricts = false;    // parameters declared restrict (Inst::tc)
-  u32 wordBits = 64;         // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
+  bool wholeProgram = false;  // standalone AOT executable: all callers and vtables are visible
+  u8 size = 0;                // 1: -Os, 2: -Oz
+  u8 level = 0;               // -O level
+  bool verifyIr = false;      // --verify-ir: check SSA between optimizer groups
+  bool branchStats = false;   // --branch-stats: profiled branches against the static heuristics
+  bool contract = true;       // -ffp-contract=fast: a * b + c into fused multiply-adds (-O2)
+  bool assoc = true;          // -fassociative-math: float sums reassociated (-O2)
+  bool minMax = true;         // float minima and maxima in lanes, a zero result's sign any (but -fno-associative-math)
+  bool fast = false;          // -ffast-math: approximate division and square root (VC_FAPPROX)
+  bool wrapv = false;         // -fwrapv: signed overflow is defined in C
+  bool mathErrno = true;      // C's sqrt sets errno for negative arguments
+  bool softDouble = false;    // Target::softDouble (f64 lowered in software)
+  bool strictAlias = false;   // -fstrict-aliasing: TypeClass disambiguates (-O2)
+  bool restricts = false;     // parameters declared restrict (Inst::tc)
+  u32 wordBits = 64;          // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
   // the width of addresses (ObjTarget::ptrBits): narrower than the word, a
   // pointer's value is its extension (zero, sign with ptrSigned), and the
   // address operand of an access counts modulo 2^ptrBits
@@ -1223,21 +1224,22 @@ extern u64 irEpoch;
 // counts changes to memory ops, calls, or address expressions, for Opt::loads()
 extern u64 memEpoch;
 inline bool isMemOrAddrOp(Op o) {
-  auto bit = [](Op x) constexpr -> u64 { return (u32)x < 64 ? 1ull << (u32)x : 0; };
-  auto bitHi = [](Op x) constexpr -> u64 { return (u32)x >= 64 && (u32)x < 128 ? 1ull << ((u32)x - 64) : 0; };
-  constexpr u64 lo = bit(Op::Load) | bit(Op::Store) | bit(Op::VLoad) | bit(Op::VStore) |
-                     bit(Op::Call) | bit(Op::CallInd) | bit(Op::Syscall) | bit(Op::MemCopy) |
-                     bit(Op::MemSet) | bit(Op::Asm) | bit(Op::AtomicRmw) | bit(Op::AtomicCmpXchg) | bit(Op::VaStack) | bit(Op::VaSaved) |
-                     bit(Op::Alloca) | bit(Op::StackSave) | bit(Op::StackRestore) | bit(Op::Ret) | bit(Op::Slot) | bit(Op::Global) |
-                     bit(Op::Add) | bit(Op::Sub) | bit(Op::Phi) | bit(Op::Select);
-  constexpr u64 hi = bitHi(Op::Load) | bitHi(Op::Store) | bitHi(Op::VLoad) | bitHi(Op::VStore) |
-                     bitHi(Op::Call) | bitHi(Op::CallInd) | bitHi(Op::Syscall) | bitHi(Op::MemCopy) |
-                     bitHi(Op::MemSet) | bitHi(Op::Asm) | bitHi(Op::AtomicRmw) | bitHi(Op::AtomicCmpXchg) | bitHi(Op::VaStack) | bitHi(Op::VaSaved) |
-                     bitHi(Op::Alloca) | bitHi(Op::StackSave) | bitHi(Op::StackRestore) | bitHi(Op::Ret) | bitHi(Op::Slot) | bitHi(Op::Global) |
-                     bitHi(Op::Add) | bitHi(Op::Sub) | bitHi(Op::Phi) | bitHi(Op::Select);
+  static_assert((u32)Op::COUNT <= 192, "Op::COUNT exceeds 192-bit mask");
+  constexpr auto m = [](u32 hi) constexpr -> u64 {
+    auto b = [&](Op x) -> u64 {
+      u32 v = (u32)x;
+      return (v >> 6) == hi ? (1ull << (v & 63)) : 0ull;
+    };
+    return b(Op::Load) | b(Op::Store) | b(Op::VLoad) | b(Op::VStore) |
+           b(Op::Call) | b(Op::CallInd) | b(Op::Syscall) | b(Op::MemCopy) |
+           b(Op::MemSet) | b(Op::Asm) | b(Op::AtomicRmw) | b(Op::AtomicCmpXchg) |
+           b(Op::VaStack) | b(Op::VaSaved) | b(Op::Alloca) | b(Op::StackSave) |
+           b(Op::StackRestore) | b(Op::Ret) | b(Op::Slot) | b(Op::Global) |
+           b(Op::Add) | b(Op::Sub) | b(Op::Phi) | b(Op::Select);
+  };
+  static constexpr u64 MASK[3] = {m(0), m(1), m(2)};
   u32 k = (u32)o;
-  return k < 64 ? ((lo >> k) & 1) != 0 : k < 128 ? ((hi >> (k - 64)) & 1) != 0
-                                                 : false;
+  return (MASK[k >> 6] & (1ull << (k & 63))) != 0;
 }
 u32 markReachable(IRFunc* f);
 void irCleanup(IRFunc* f, bool cyclicDce = true);

@@ -65,10 +65,15 @@ struct Promoter {
 
   // the scalar a parameter of g points to, if g only loads and stores it
   // (loads only: if its stores must reach memory at once)
-  bool param(IRFunc* g, Inst* arg, Acc& a, bool loads) {
-    for (Inst* u : arg->users)
-      if (u->op != Op::DbgValue && (!access(u, arg, a) || (loads && u->op == Op::Store)))
+  bool param(IRFunc* g, Inst* arg, Acc& a, bool loads, bool& written) {
+    written = false;
+    for (Inst* u : arg->users) {
+      if (u->op == Op::DbgValue)
+        continue;
+      if (!access(u, arg, a) || (loads && u->op == Op::Store))
         return false;
+      written |= u->op == Op::Store;
+    }
     return a.ty != IT_VOID;
   }
   // an exception may leave g for a handler that reads what g stored
@@ -224,15 +229,24 @@ struct Promoter {
   }
 
   bool promote(IRFunc* g, const Vec<Site>& cs) {
+    if (g->abi.pop && !(M.cc == CC_I386 && M.pe))
+      return false;
     // the parameters and their accesses, the returns
     Vec<Inst*> args, rets;
+    Vec<u8> argDup;
     args.assign(g->nparams, nullptr);
+    argDup.assign(g->nparams, 0);
     for (Block* b : g->blocks)
       for (Inst* i : b->insts) {
         if (i->dead)
           continue;
-        if (i->op == Op::Arg)
-          args[(u32)i->imm] = i;
+        if (i->op == Op::Arg) {
+          u32 k = (u32)i->imm;
+          if (args[k] || i->aux)
+            argDup[k] = 1;
+          else
+            args[k] = i;
+        }
         if (i->op == Op::Ret && i->imm != RET_NEVER)
           rets.push(i);
       }
@@ -244,10 +258,12 @@ struct Promoter {
         return false;
     Vec<u32> ks;
     Vec<Acc> accs;
+    Vec<u8> written;
     bool loads = caught(g, cs);
     for (u32 k = 0; k < g->nparams; k++) {
       Acc a;
-      if (!args[k] || args[k]->bb != g->blocks[0] || g->paramTy[k] != IT_W || !param(g, args[k], a, loads))
+      bool wr = false;
+      if (argDup[k] || !args[k] || args[k]->bb != g->blocks[0] || g->paramTy[k] != IT_W || !param(g, args[k], a, loads, wr))
         continue;
       bool ok = true;
       for (const Site& c : cs)
@@ -255,11 +271,12 @@ struct Promoter {
       if (ok) {
         ks.push(k);
         accs.push(a);
+        written.push(wr ? 1 : 0);
       }
     }
     if (!ks.n)
       return false;
-    // the new signature: the parameters' pieces, the old and new results
+    // the new signature: the parameters' pieces, the old and written results
     // (several each in its register, or none of it)
     Vec<AbiArg> ps;
     for (u32 k = 0; k < g->nparams; k++)
@@ -269,12 +286,13 @@ struct Promoter {
     Vec<u8> rts;
     for (Inst* x : rets[0]->args)
       rts.push(x->ty);
-    for (const Acc& a : accs)
-      rts.push(a.ty);
+    for (u32 j = 0; j < ks.n; j++)
+      if (written[j])
+        rts.push(accs[j].ty);
     AbiArg r;
     if (rts.n == 1)
       r.ty = rts[0];
-    else {
+    else if (rts.n > 1) {
       r.multi = true;
       for (u8 t : rts) {
         u8 size = isFloatTy(t)  ? (t == IT_F32 ? 4 : t == IT_F128 ? 16
@@ -287,6 +305,8 @@ struct Promoter {
     }
     AbiSig sig;
     abiSignature(M, ps, r, sig);
+    if (g->cConv && M.cc == CC_I386 && M.pe)
+      sig.pop = 0;
     if (sig.sret || sig.ret.pieces.n != rts.n)
       return false;
     for (u32 j = 0; j < rts.n; j++)
@@ -296,7 +316,7 @@ struct Promoter {
       if (sig.params[k].pieces.n != 1 || sig.params[k].pieces[0].ty != ps[k].ty)
         return false;
     // the function: each value into a local slot its accesses use, every
-    // return also giving the slots' values
+    // return also giving the written slots' values
     Block* entry = g->blocks[0];
     Vec<Inst*> slots;
     for (u32 j = 0; j < ks.n; j++) {
@@ -321,6 +341,8 @@ struct Promoter {
       g->paramTy[ks[j]] = accs[j].ty;
       if (ks[j] < g->noCapture.n)
         g->noCapture[ks[j]] = 0;
+      if (ks[j] < g->abi.argBits.n)
+        g->abi.argBits[ks[j]] = 0;
       Inst* st = make(g, entry, Op::Store, IT_VOID, a->loc);
       st->size = accs[j].size;
       addArg(st, s);
@@ -340,6 +362,8 @@ struct Promoter {
       while (b->insts[ri] != ret)
         ri++;
       for (u32 j = 0; j < ks.n; j++) {
+        if (!written[j])
+          continue;
         Inst* l = make(g, b, Op::Load, accs[j].ty, ret->loc);
         l->size = accs[j].size;
         addArg(l, slots[j]);
@@ -347,8 +371,8 @@ struct Promoter {
         addArg(ret, l);
       }
     }
-    g->retVal = true;
-    g->retTy = rts[0];
+    g->retVal = rts.n > 0;
+    g->retTy = rts.n ? rts[0] : (u8)IT_VOID;
     g->abi.locs.clear();
     g->abi.rets.clear();
     g->abi.locFirst.clear();
@@ -362,8 +386,9 @@ struct Promoter {
     for (u8 t : rts)
       g->abi.retTy.push(t);
     g->abi.argStack = sig.argStack;
-    // the calls: the value loaded before, the results stored after (the
-    // result pieces right after the call)
+    g->abi.pop = sig.pop;
+    // the calls: the value loaded before, the written results stored after
+    // (the result pieces right after the call)
     for (const Site& site : cs) {
       Inst* c = site.c;
       IRFunc* f = site.f;
@@ -386,19 +411,27 @@ struct Promoter {
         setArg(c, ks[j], l);
       }
       Vec<Inst*> vs;
+      u32 wi = 0;
       for (u32 j = 0; j < ks.n; j++) {
-        if (!old && !j) {
-          c->ty = accs[0].ty;
-          vs.push(c);
+        if (!written[j]) {
+          vs.push(nullptr);
           continue;
         }
-        Inst* v = make(f, b, Op::CallRes, accs[j].ty, c->loc);
-        v->imm = old + j;
-        addArg(v, c);
-        b->insts.insert(after++, v);
-        vs.push(v);
+        if (!old && !wi) {
+          c->ty = accs[j].ty;
+          vs.push(c);
+        } else {
+          Inst* v = make(f, b, Op::CallRes, accs[j].ty, c->loc);
+          v->imm = old + wi;
+          addArg(v, c);
+          b->insts.insert(after++, v);
+          vs.push(v);
+        }
+        wi++;
       }
       for (u32 j = 0; j < ks.n; j++) {
+        if (!written[j])
+          continue;
         Inst* st = make(f, b, Op::Store, IT_VOID, c->loc);
         st->size = accs[j].size;
         addArg(st, addrs[j]);

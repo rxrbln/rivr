@@ -781,8 +781,9 @@ struct Opt : OptEpochs {
   void deadStores();
   Inst* insertAt(Block* b, u32 at, Op op, u8 ty, const Loc& loc,
                  Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr);
+  static bool isVolatileMem(const Inst* i) { return i->vol && !isCall(i->op); }
   static bool clobbers(Inst* i) {
-    return i->op == Op::Store || i->op == Op::VStore || isMemBarrier(i->op) || i->vol;
+    return i->op == Op::Store || i->op == Op::VStore || isMemBarrier(i->op) || isVolatileMem(i);
   }
   static constexpr u32 WIDE_BYTES = 8;  // of the widest word a combined access fills
   // element offsets d[k] (multiple of es) cover 0..n-1 once each, shifts are
@@ -800,7 +801,7 @@ struct Opt : OptEpochs {
   void readArg(Inst* i, u32 k);
   void forgetDemand();
   void forgetBounds(Inst* x);
-  ByteMap bytesOf(Inst* x, u32 depth, u32 want = ~0u);
+  ByteMap bytesOf(Inst* x, u32 depth, u32 want = ~0u, u32 steps = 64);
   bool storedBytes(Inst* st);
   bool byteTree(Inst* i);
   bool rotation(Inst* i);
@@ -865,7 +866,7 @@ struct Opt : OptEpochs {
   // the blocks walked per block for the loads
   static constexpr double PLACE_GAIN = 1 - 1.0 / 1024;
   static constexpr u32 PLACE_USERS = 16, PLACE_WALK = 32;
-  bool overwrites(Inst* i, Inst* x, Inst* obj);
+  bool overwrites(Inst* i, Inst* x, Inst* obj, bool tbaa = true);
   void placeLate();
   Vec<u32> loopMark;
   void loopForest();
@@ -884,7 +885,7 @@ struct Opt : OptEpochs {
   Inst* make(Op op, Inst* a, Inst* b, Block* bb, const Loc& loc);
   static void putAt(Block* b, u32 j, Inst* x) { b->insts.insert(j, x); }
   static u32 indexOf(Block* b, Inst* x);
-  static bool addressOnly(Inst* a, bool fp = false, bool vec = false);
+  static bool addressOnly(Inst* a, bool fp = false, bool vec = false, u32 depth = 0);
   Inst* addK(Inst* x, i64 k, Block* b, u32& j, const Loc& loc);
   Inst* op2(Op op, Inst* x, Inst* y, Block* b, u32& j, const Loc& loc);
   void sumLeaves(Inst* x, Vec<Inst*>& out, u32& depth, u32 d = 1);
@@ -928,7 +929,7 @@ struct Opt : OptEpochs {
   bool wordSteps(Inst* c, Inst* i0, Inst* n, i64 step);
   bool guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to = nullptr, bool ranges = false);
   u32 guardDepth = 0;  // guarded() through phis
-  bool everyIteration(const Loop& L, Inst* p);
+  bool everyIteration(const Loop& L, Inst* p, u32 depth = 0);
 
   // the addresses b + term of iv in a loop, by base and shift: their
   // accesses, the offsets, the costs per iteration in the index form
@@ -958,7 +959,7 @@ struct Opt : OptEpochs {
     Block* at;          // the block of a pointer's step
   };
   static bool sameSym(const Vec<Sym>& a, const Vec<Sym>& b);
-  void accessesAt(Inst* a, i64 d, bool plain, Vec<Acc>& out);
+  void accessesAt(Inst* a, i64 d, bool plain, Vec<Acc>& out, u32 depth = 0);
   void costs(Group& g, const Loop& L, i64 c, bool reg, Block* X, const Vec<Group>& gs, Block* T);
   bool dies(Inst* v, Inst* iv, Inst* cmp, const Vec<u8>& gone, u32 depth = 0, const Loop* L = nullptr, const Loop* X = nullptr,
             Inst* xs = nullptr);

@@ -329,12 +329,38 @@ fn isize __rv_qcmp(f64 ah, f64 al, f64 bh, f64 bl) {
     if (al < bl) 0 else if (al > bl) 2 else 1
 }
 fn f64, f64 __rv_qabs(f64 h, f64 l) return abs(h), if (h < 0.0) -l else l;
-fn f64, f64 __rv_qmin(f64 ah, f64 al, f64 bh, f64 bl) {
-    if __rv_qcmp(ah, al, bh, bl) == 0 { return ah, al; }
+fn f64, f64 __rv_qmin(f64 ah, f64 al, f64 bh, f64 bl, isize mode) {
+    isize c = __rv_qcmp(ah, al, bh, bl);
+    if mode == 0 {
+        if c == 0 { return ah, al; }
+        return bh, bl;
+    }
+    if c == 0 { return ah, al; }
+    if c == 2 { return bh, bl; }
+    if c == 3 {
+        bool an = ah != ah;
+        if (mode == 2) == an { return ah, al; }
+        return bh, bl;
+    }
+    u64 ab = bitcast(ah);
+    if ab >> 63 != 0 { return ah, al; }
     return bh, bl;
 }
-fn f64, f64 __rv_qmax(f64 ah, f64 al, f64 bh, f64 bl) {
-    if __rv_qcmp(ah, al, bh, bl) == 2 { return ah, al; }
+fn f64, f64 __rv_qmax(f64 ah, f64 al, f64 bh, f64 bl, isize mode) {
+    isize c = __rv_qcmp(ah, al, bh, bl);
+    if mode == 0 {
+        if c == 2 { return ah, al; }
+        return bh, bl;
+    }
+    if c == 2 { return ah, al; }
+    if c == 0 { return bh, bl; }
+    if c == 3 {
+        bool an = ah != ah;
+        if (mode == 2) == an { return ah, al; }
+        return bh, bl;
+    }
+    u64 ab = bitcast(ah);
+    if ab >> 63 == 0 { return ah, al; }
     return bh, bl;
 }
 // the high double made odd where the low one is not 0: rounded once

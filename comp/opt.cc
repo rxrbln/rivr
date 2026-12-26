@@ -151,6 +151,13 @@ RIVR_NOINLINE void Opt::toConst(Inst* i, i64 v, u8 ty) {
   i->op = Op::Const;
   i->ty = ty;
   i->imm = ty == IT_W ? canonW(v, M.wordBits) : v;
+  i->size = 0;
+  i->sign = false;
+  i->ptr = false;
+  i->tc = TC_ANY;
+  i->aux = 0;
+  i->noOvf = false;
+  i->lowBits = 0;
   i->zeroAbove = i->signBits = 0;
   changed = true;
 }
@@ -340,26 +347,32 @@ RIVR_NOINLINE bool Opt::foldLoad(Inst* i) {
 // slot load) whose slot offset and signature match only one function across
 // all instantiated vtables in M becomes a direct Call.
 RIVR_NOINLINE bool Opt::devirtCall(Inst* i) {
-  if (!M.hasMain || i->args.n < 2 || (u32)i->imm >= M.sigs.n)
+  if (!M.wholeProgram || i->args.n < 2 || (u32)i->imm >= M.sigs.n)
     return false;
   Inst* ld = i->args[0];
   if (ld->op != Op::Load || ld->vol || ld->tc != TC_RO || ld->ty != IT_W || ld->size * 8u != M.ptrBits)
     return false;
   i64 off = 0;
-  addrBase(ld->args[0], off);
+  Inst* base = addrBase(ld->args[0], off);
+  if (base->op != Op::Load || base->vol || base->ty != IT_W || base->size * 8u != M.ptrBits)
+    return false;
   if (off < 0 || (u64)off % (M.ptrBits / 8) != 0)
     return false;
   const CallSig& sig = M.sigs[(u32)i->imm];
   u32 cand = ~0u;
   for (u32 gi = 0; gi < M.globals.n; gi++) {
+    const Global& gl = M.globals[gi];
+    std::string_view nm = S(gl.name);
+    if (nm.size() >= 4 && svSub(nm, 0, 4) == "_ZTV")
+      return false;
     if (gi < M.escapes.n && !M.escapes[gi])
       continue;
-    const Global& gl = M.globals[gi];
     if (gl.sect != Global::RELRO && gl.sect != Global::RODATA)
       continue;
-    std::string_view nm = S(gl.name);
-    if (nm.size() <= 7 || nm.substr(nm.size() - 7) != ".vtable")
+    if (nm.size() <= 7 || svSub(nm, nm.size() - 7) != ".vtable")
       continue;
+    if (gl.undef)
+      return false;
     for (const GlobalRef& r : gl.refs) {
       if (!r.func || r.addend || (i64)r.off != off)
         continue;
@@ -371,7 +384,7 @@ RIVR_NOINLINE bool Opt::devirtCall(Inst* i) {
         return false;
     }
   }
-  if (cand == ~0u)
+  if (cand == ~0u || (M.funcs[cand]->imported && M.funcs[cand]->weak))
     return false;
   i->op = Op::Call;
   i->imm = cand;
@@ -1950,7 +1963,7 @@ void Opt::forgetDemand() {
 // The bytes of x by their origin, through an or tree (no deeper than a word
 // has bytes) and operations that move whole bytes; of an or of two values the
 // one that alone reaches the wanted bytes (a mask).
-RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth, u32 want) {
+RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth, u32 want, u32 steps) {
   u32 W = M.wordBits, nb = W / 8;
   ByteMap r, p;
   Inst* c = x->args.n > 1 ? x->args[1] : nullptr;
@@ -1958,9 +1971,9 @@ RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth, u32 want) {
   auto from = [&](u32 j, u32 at) { r.from[j] = at < nb ? p.from[at] : (u8)BYTE_ZERO; };
   bool shift = c && isC(c) && k > 0 && k < W && !(k % 8);
   u32 n = (u32)k / 8;
-  if (x->op == Op::Or && depth && x->ty == IT_W) {
-    p = bytesOf(x->args[0], depth - 1, want);
-    ByteMap q = p.v ? bytesOf(c, depth - 1, want) : ByteMap();
+  if (x->op == Op::Or && depth && steps && x->ty == IT_W) {
+    p = bytesOf(x->args[0], depth - 1, want, steps - 1);
+    ByteMap q = p.v ? bytesOf(c, depth - 1, want, steps - 1) : ByteMap();
     if (!p.v || !q.v)
       return ByteMap();
     if (p.v != q.v) {
@@ -1992,8 +2005,8 @@ RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth, u32 want) {
   u32 all = (u32)lowMask(nb), w = x->op == Op::And || x->op == Op::ZExt ? want : x->op == Op::Shl ? want >> n
                                                                              : x->op == Op::ShrL  ? want << n
                                                                                                   : all;
-  if (a && a->ty == IT_W)
-    p = bytesOf(a, depth, w & all);
+  if (a && a->ty == IT_W && steps)
+    p = bytesOf(a, depth, w & all, steps - 1);
   if (!p.v) {
     u64 zero = knownZeroBits(x, W);
     r.v = x;
@@ -2487,15 +2500,19 @@ bool Opt::simplifyInst(Inst* i) {
       }
       // x * -k -> -(x * k) beside another x * k, in the bits i's users read
       if (i->ty == IT_W && isC(b) && !isC(a)) {
-        u32 s = 64 - std::min(std::max(demand(i), 1u), W);
+        u32 d = std::min(std::max(demand(i), 1u), W);
+        u32 s = 64 - d;
         i64 k = (i64)((0 - (u64)b->imm) << s) >> s;
         constexpr u32 MAX = 32;
         u32 seen = 0;
         for (u32 j = 0; k > 1 && j < a->users.n && seen < MAX; j++) {
           Inst* u = a->users[j];
           seen += u->op != Op::DbgValue;
-          if (u != i && u->op == Op::Mul && u->args[0] == a && isK(u->args[1], k))
+          if (u != i && u->op == Op::Mul && u->args[0] == a && isK(u->args[1], k)) {
+            if (d < W)
+              forgetBounds(i);
             return toUnary(i, Op::Neg, opBefore(i, Op::Mul, a, entryConst(f, i, k, IT_W)));
+          }
         }
       }
       break;
@@ -3197,7 +3214,7 @@ bool Opt::reassociateByRank() {
   for (Block* b : f->blocks)
     for (u32 k = 0; k < b->insts.n; k++) {
       Inst* r = b->insts[k];
-      bool fa = M.assoc && r->op == Op::FAdd && (r->ty == IT_F32 || r->ty == IT_F64);
+      bool fa = M.assoc && (r->op == Op::FAdd || r->op == Op::FMul) && (r->ty == IT_F32 || r->ty == IT_F64);
       if (r->dead || ((!associative(r->op) || r->ty != IT_W) && !fa) || r->args.n != 2)
         continue;
       Inst* u = nullptr;
@@ -3326,8 +3343,8 @@ bool Opt::reassociateByRank() {
       bool factored = factor(r->op, ls, b, j, r->loc);
       key.resize(f->nextId);
       for (Inst* x : ls)
-        key[x->id] = isC(x) ? ~0ull : isFed(x) ? (1ull << 62) | rankOf(x)
-                                               : rankOf(x);
+        key[x->id] = isC(x) && !fa ? ~0ull : isFed(x) ? (1ull << 62) | rankOf(x)
+                                                      : rankOf(x);
       sorted.clear();
       for (Inst* x : ls)
         sorted.push(x);
@@ -5289,6 +5306,7 @@ void Opt::hoistCommon() {
       if (i->tc != j->tc)
         i->tc = TC_ANY;
       i->ptr &= j->ptr;
+      i->noOvf &= j->noOvf;
       replace(j, i);
     }
     for (u32 k = 0; k < sunk.n; k += 2) {
@@ -8086,7 +8104,7 @@ void Opt::placeLate() {
   auto unwritten = [&](Inst* x, u32 j, Block* b, Block* t) {
     Inst* obj = addrObj(x->args[0]);
     for (u32 k = j + 1; k < b->insts.n; k++)
-      if (overwrites(b->insts[k], x, obj))
+      if (overwrites(b->insts[k], x, obj, false))
         return false;
     work.clear();
     gen++;
@@ -8105,7 +8123,7 @@ void Opt::placeLate() {
       walk--;
       if (blkMem[y->id].flags & (BM_STORE | BM_CALL | BM_VOL | BM_SLOTEND))
         for (Inst* i : y->insts)
-          if (overwrites(i, x, obj))
+          if (overwrites(i, x, obj, false))
             return false;
       from(y);
     }
@@ -9264,6 +9282,8 @@ void Opt::run() {
     }
   }
   if (M.level >= 2) {
+    if (!full && PASS(hoistInvariants))
+      follow(RELOAD);
     verify("opt-loops");
     if (PASS(strengthReduce))
       follow(TIDY);

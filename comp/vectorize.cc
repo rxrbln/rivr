@@ -1286,9 +1286,9 @@ struct Vectorizer : VecBase {
     // refined estimates only with -ffast-math, exact square root with VC_FSQRT
     case Op::FDiv: return ft && ((c & VC_FDIV) || (M.fast && (c & VC_FAPPROX)));
     case Op::FSqrt: return ft && ((c & VC_FSQRT) || (M.fast && (c & VC_FAPPROX)));
-    case Op::FMin: return ft && (c & VC_FMIN);
+    case Op::FMin: return ft && (c & VC_FMIN) && M.minMax;
     case Op::FRound: return ft && (lane == IT_VF32 || lane == IT_VF64) && (U.fround[lane == IT_VF64] >> x->imm & 1);
-    case Op::FMax: return f16Max ? (x->ty == IT_F16 && (c & VC_SMIN)) : (ft && (c & VC_FMIN));
+    case Op::FMax: return f16Max ? (x->ty == IT_F16 && (c & VC_SMIN) && M.minMax) : (ft && (c & VC_FMIN) && M.minMax);
     // Signed conversions between lanes of equal width.
     case Op::IToF: {
       Inst* a = x->args[0];
@@ -4140,7 +4140,7 @@ struct Vectorizer : VecBase {
       if (tv == c->args[1] && fv == c->args[0])
         return mkV(b, Op::SMax, tv, fv);
     }
-    if (c->op == Op::FLt && (caps() & VC_FMIN)) {
+    if (c->op == Op::FLt && (caps() & VC_FMIN) && M.minMax) {
       Inst *tv = vec(t), *fv = ev ? ev : vec(e);
       if (neg)
         std::swap(tv, fv);
@@ -6975,15 +6975,20 @@ struct EarlyExit : VecBase {
 }  // namespace
 
 static bool isU8AbsDiff(Inst* v) {
-  auto isU8Vec = [](Inst* x) -> bool {
-    if (x->op == Op::ZExt && x->args.n == 1 && x->args[0]->ty == IT_V8)
+  auto isU8Vec = [](Inst* x, bool& sg) -> bool {
+    if (x->op == Op::ZExt && x->args.n == 1 && x->args[0]->ty == IT_V8) {
+      sg = false;
       return true;
-    if (x->op == Op::VLoad && x->size == 1)
+    }
+    if (x->op == Op::VLoad && x->size == 1) {
+      sg = x->sign;
       return true;
+    }
     return false;
   };
   auto isU8Sub = [&](Inst* d) -> bool {
-    return d->op == Op::Sub && d->args.n == 2 && isU8Vec(d->args[0]) && isU8Vec(d->args[1]);
+    bool s0 = false, s1 = false;
+    return d->op == Op::Sub && d->args.n == 2 && isU8Vec(d->args[0], s0) && isU8Vec(d->args[1], s1) && s0 == s1;
   };
   if (v->op == Op::Abs && v->args.n == 1)
     return isU8Sub(v->args[0]);
@@ -7013,8 +7018,12 @@ bool Opt::hoistOuterVRed() {
     auto isBack = [&](Block* t) -> bool {
       if (t == B)
         return true;
-      if (t->preds.n == 1 && t->preds[0] == B && t->insts.n == 1 && t->term()->op == Op::Br && t->term()->tgt[0] == B)
+      if (t->preds.n == 1 && t->preds[0] == B && t->term() && t->term()->op == Op::Br && t->term()->tgt[0] == B) {
+        for (Inst* x : t->insts)
+          if (!x->dead && x->op != Op::DbgValue && x != t->term())
+            return false;
         return true;
+      }
       return false;
     };
     Block* latch = term->tgt[0];
@@ -7107,14 +7116,35 @@ bool Opt::hoistOuterVRed() {
       u8 vt = v->ty;
       if (!isVecTy(vt) || isVecFloat(vt) || v->bb != B)
         continue;
-      // Prove lane sums cannot overflow across K iterations.
+      // Prove lane sums (and modular VRed aux 0 across all lanes) cannot overflow across K iterations.
+      bool isZeroAccW = v->op == Op::VAccW && v->args.n >= 2 && v->args[0]->op == Op::VSplat &&
+                        v->args[0]->args[0]->op == Op::Const && v->args[0]->args[0]->imm == 0 &&
+                        v->args[1]->ty == IT_V8;
+      u32 laneBits = laneBytes(vt) * 8u;
+      u64 maxPerLane = isZeroAccW ? 255ull * laneBytes(vt) : isU8AbsDiff(v) ? 255ull
+                                                                            : 0ull;
+      u64 lim = lowMask(laneBits);
       bool safe = false;
       if (vt == IT_V64)
         safe = true;
-      else if (vt == IT_V32)
-        safe = K <= 65536 && (v->op == Op::VAccW || isU8AbsDiff(v));
-      else if (vt == IT_V16)
-        safe = (v->op == Op::VAccW && K <= 128) || (isU8AbsDiff(v) && K <= 257);
+      else if (maxPerLane)
+        safe = K <= lim / maxPerLane;
+      if (safe && h->aux == 0) {
+        u32 effBits = extBits ? extBits : M.wordBits;
+        if (effBits > laneBits) {
+          u64 maxLanes = 0;
+          if (vl->op == Op::Const && vl->imm > 0) {
+            maxLanes = (u64)vl->imm;
+            if (M.vec.bytes && maxLanes > M.vec.bytes / laneBytes(vt))
+              maxLanes = M.vec.bytes / laneBytes(vt);
+          } else if (M.vec.bytes) {
+            maxLanes = M.vec.bytes / laneBytes(vt);
+          } else if (vl->op == Op::VLen && vl->args.n == 1 && vl->args[0]->op == Op::Const && vl->args[0]->imm > 0) {
+            maxLanes = (u64)vl->args[0]->imm;
+          }
+          safe = maxPerLane && maxLanes && K <= lim / maxPerLane && maxLanes <= lim / (K * maxPerLane);
+        }
+      }
       if (!safe)
         continue;
       bool hoistVl = false;
@@ -7126,8 +7156,7 @@ bool Opt::hoistOuterVRed() {
       } else if (!M.vec.bytes && (nVLen || hasCall)) {
         continue;
       }
-      bool foldAccW = v->op == Op::VAccW && v->args.n >= 3 && v->args[0]->op == Op::VSplat &&
-                      v->args[0]->args[0]->op == Op::Const && v->args[0]->args[0]->imm == 0;
+      bool foldAccW = isZeroAccW && irRealUsers(v, 2) == 1;
       if (!foldAccW && !(M.vec.caps[vt - IT_V8] & VC_ADD))
         continue;
 
@@ -7260,6 +7289,27 @@ RIVR_NOINLINE void factorVecLinear(IRModule& M, IRFunc* f) {
     roots.clear();
     changed.clear();
     terms.clear();
+    auto instPos = [&](Inst* x) -> u32 {
+      if (x->bb != b) {
+        u32 p = 0;
+        while (p < b->insts.n && b->insts[p]->op == Op::Phi)
+          p++;
+        return p;
+      }
+      for (u32 k = 0; k < b->insts.n; k++)
+        if (b->insts[k] == x)
+          return k + 1;
+      return b->insts.n;
+    };
+    auto isVlBarrier = [](Inst* x) {
+      return !x->dead && (x->op == Op::VLen || isCall(x->op) || x->op == Op::Syscall || x->op == Op::Asm);
+    };
+    auto vlBarrierBetween = [&](u32 lo, u32 hi) {
+      for (u32 k = lo; k < hi; k++)
+        if (isVlBarrier(b->insts[k]))
+          return true;
+      return false;
+    };
     for (Inst* r : b->insts) {
       if (r->dead || (r->op != Op::Add && r->op != Op::Sub) || !isVecInt(r->ty) ||
           !(M.vec.caps[r->ty - IT_V8] & VC_ADD))
@@ -7268,8 +7318,10 @@ RIVR_NOINLINE void factorVecLinear(IRModule& M, IRFunc* f) {
       Inst* su = irSoleUser(r);
       if (su && su->bb == b && su->ty == r->ty &&
           (su->op == Op::Add || su->op == Op::Sub || su->op == Op::Neg ||
-           (su->op == Op::Shl && su->args[0] == r && su->args[1]->op == Op::Const)))
+           (su->op == Op::Shl && su->args[0] == r && su->args[1]->op == Op::Const)) &&
+          (M.vec.bytes || !vlBarrierBetween(instPos(r), instPos(su) - 1)))
         continue;
+      u32 rPos = M.vec.bytes ? 0 : instPos(r) - 1;
       u32 start = terms.n;
       u32 ri = roots.n;
       workV.clear();
@@ -7286,7 +7338,8 @@ RIVR_NOINLINE void factorVecLinear(IRModule& M, IRFunc* f) {
         workV.pop();
         workS.pop();
         workSh.pop();
-        if (x->bb == b && x->ty == r->ty && (x == r || irSoleUser(x) != nullptr)) {
+        if (x->bb == b && x->ty == r->ty && (x == r || irSoleUser(x) != nullptr) &&
+            (M.vec.bytes || x == r || !vlBarrierBetween(instPos(x), rPos))) {
           if (x->op == Op::Add || x->op == Op::Sub) {
             workV.push(x->args[1]);
             workS.push(x->op == Op::Sub ? -sg : sg);
@@ -7354,29 +7407,18 @@ RIVR_NOINLINE void factorVecLinear(IRModule& M, IRFunc* f) {
     }
     if (!roots.n)
       continue;
-    auto instPos = [&](Inst* x) -> u32 {
-      if (x->bb != b) {
-        u32 p = 0;
-        while (p < b->insts.n && b->insts[p]->op == Op::Phi)
-          p++;
-        return p;
-      }
-      for (u32 k = 0; k < b->insts.n; k++)
-        if (b->insts[k] == x)
-          return k + 1;
-      return b->insts.n;
-    };
     // Phase 2: extract shared signed pairs among unshifted terms across roots.
     for (u32 iter = 0; iter < 64 && roots.n >= 2; iter++) {
       Inst *bestU = nullptr, *bestV = nullptr;
       bool bestSame = false;
       u8 bestTy = IT_VOID;
-      u32 bestCnt = 1;
+      u32 bestCnt = 1, bestRi = 0;
       for (u32 i = 0; i < terms.n; i++) {
         if (terms[i].sh != 0 || !terms[i].sign)
           continue;
         u32 ri = terms[i].root;
         u8 ty = roots[ri]->ty;
+        u32 pRi = M.vec.bytes ? 0 : instPos(roots[ri]) - 1;
         for (u32 j = i + 1; j < terms.n && terms[j].root == ri; j++) {
           if (terms[j].sh != 0 || !terms[j].sign || terms[i].v == terms[j].v)
             continue;
@@ -7388,6 +7430,8 @@ RIVR_NOINLINE void factorVecLinear(IRModule& M, IRFunc* f) {
           for (u32 rj = ri + 1; rj < roots.n; rj++) {
             if (roots[rj]->ty != ty)
               continue;
+            if (!M.vec.bytes && vlBarrierBetween(pRi, instPos(roots[rj]) - 1))
+              break;
             i32 su = 0, sv = 0;
             for (u32 k = 0; k < terms.n; k++) {
               if (terms[k].root != rj || terms[k].sh != 0 || !terms[k].sign)
@@ -7406,6 +7450,7 @@ RIVR_NOINLINE void factorVecLinear(IRModule& M, IRFunc* f) {
             bestV = v;
             bestSame = same;
             bestTy = ty;
+            bestRi = ri;
           }
         }
       }
@@ -7413,11 +7458,26 @@ RIVR_NOINLINE void factorVecLinear(IRModule& M, IRFunc* f) {
         break;
       u32 pu = instPos(bestU), pv = instPos(bestV);
       u32 insAt = pu > pv ? pu : pv;
+      u32 pBest = M.vec.bytes ? 0 : instPos(roots[bestRi]) - 1;
+      if (!M.vec.bytes) {
+        for (u32 k = pBest; k-- > insAt;)
+          if (isVlBarrier(b->insts[k])) {
+            insAt = k + 1;
+            break;
+          }
+      }
       Inst* pair = f->newInst(bestSame ? Op::Add : Op::Sub, bestTy, b, bestU->loc, bestU, bestV);
       b->insts.insert(insAt, pair);
+      if (!M.vec.bytes)
+        pBest = instPos(roots[bestRi]) - 1;
       for (u32 ri = 0; ri < roots.n; ri++) {
         if (roots[ri]->ty != bestTy)
           continue;
+        if (!M.vec.bytes) {
+          u32 pR = instPos(roots[ri]) - 1;
+          if (vlBarrierBetween(pBest < pR ? pBest : pR, pBest < pR ? pR : pBest))
+            continue;
+        }
         u32 iu = ~0u, iv = ~0u;
         for (u32 k = 0; k < terms.n; k++) {
           if (terms[k].root != ri || terms[k].sh != 0 || !terms[k].sign)
@@ -7888,14 +7948,15 @@ struct SLP {
     return true;
   }
 
-  RIVR_NOINLINE Inst* findBundle(Inst* const* vs) const {
+  RIVR_NOINLINE Inst* findBundle(Inst* const* vs, u32 maxPos = ~0u) const {
     for (const Bundle& p : bundleMap)
-      if (p.vecTy == curVecTy && p.vec->id < seg.n && seg[p.vec->id] == curSeg && sameBundle(p.v, vs))
+      if (p.vecTy == curVecTy && p.vec->id < seg.n && seg[p.vec->id] == curSeg &&
+          (maxPos == ~0u || (p.vec->id < pos.n && pos[p.vec->id] < maxPos)) && sameBundle(p.v, vs))
         return p.vec;
     return nullptr;
   }
 
-  RIVR_NOINLINE bool findPermBundle(Inst* const* vs, u8* perm, Inst*& vec, i32& nodeIdx) const {
+  RIVR_NOINLINE bool findPermBundle(Inst* const* vs, u8* perm, Inst*& vec, i32& nodeIdx, u32 maxPos) const {
     if (curW < 4 || M.vec.perm < BYTES)
       return false;
     auto match = [&](Inst* const* src) {
@@ -7910,7 +7971,8 @@ struct SLP {
       return true;
     };
     for (const Bundle& p : bundleMap)
-      if (p.vecTy == curVecTy && p.vec->id < seg.n && seg[p.vec->id] == curSeg && match(p.v)) {
+      if (p.vecTy == curVecTy && p.vec->id < seg.n && seg[p.vec->id] == curSeg &&
+          (maxPos == ~0u || (p.vec->id < pos.n && pos[p.vec->id] < maxPos)) && match(p.v)) {
         vec = p.vec;
         nodeIdx = -1;
         return true;
@@ -7971,7 +8033,7 @@ struct SLP {
       case Op::FAbs: return (cap & VC_FLOAT) != 0;
       case Op::FSqrt: return (cap & VC_FSQRT) != 0;
       case Op::FMin:
-      case Op::FMax: return (cap & VC_FMIN) != 0;
+      case Op::FMax: return M.minMax && (cap & VC_FMIN) != 0;
       default: return false;
       }
     }
@@ -8000,9 +8062,11 @@ struct SLP {
     return o == Op::Shl || o == Op::ShrL || o == Op::ShrA || o == Op::RotL || o == Op::RotR;
   }
   static bool isCommutOp(Op o) {
-    return o == Op::FAdd || o == Op::FMul || o == Op::FMin || o == Op::FMax ||
+    return o == Op::FAdd || o == Op::FMul ||
            o == Op::Add || o == Op::Mul || o == Op::And || o == Op::Or || o == Op::Xor;
   }
+
+  static constexpr u32 MAX_NODES = 256;
 
   RIVR_NOINLINE static Node makeNode(NKind k, Inst* const* vs, Op op = Op::Const, i32 l = -1, i32 r = -1) {
     Node n{};
@@ -8014,8 +8078,10 @@ struct SLP {
     return n;
   }
 
-  RIVR_NOINLINE i32 build(Inst* const* vs, u32 depth, i32& sc, i32& vc) {
-    if (Inst* r = findBundle(vs)) {
+  RIVR_NOINLINE i32 build(Inst* const* vs, u32 depth, i32& sc, i32& vc, u32 maxPos) {
+    if (nodes.n >= MAX_NODES)
+      return -1;
+    if (Inst* r = findBundle(vs, maxPos)) {
       Node n = makeNode(N_REUSE, vs);
       n.reused = r;
       nodes.push(n);
@@ -8023,7 +8089,7 @@ struct SLP {
     }
     if (curW == 2) {
       Inst** sw = pair(vs[1], vs[0]);
-      if (Inst* r = findBundle(sw)) {
+      if (Inst* r = findBundle(sw, maxPos)) {
         Node n = makeNode(N_REUSE_SWAP, vs);
         n.reused = r;
         vc += 1;
@@ -8045,7 +8111,7 @@ struct SLP {
     u8* perm = (u8*)mem.alloc(curW, 1);
     Inst* pVec = nullptr;
     i32 pNode = -1;
-    if (findPermBundle(vs, perm, pVec, pNode)) {
+    if (findPermBundle(vs, perm, pVec, pNode, maxPos)) {
       Node n = makeNode(N_PERM, vs, Op::Const, pNode, -1);
       n.reused = pVec;
       n.perm = perm;
@@ -8064,7 +8130,9 @@ struct SLP {
     if (curW == 2) {
       Inst** sw = pair(vs[1], vs[0]);
       if (canGroupLoads(sw)) {
-        i32 ld = build(sw, depth, sc, vc);
+        i32 ld = build(sw, depth, sc, vc, maxPos);
+        if (ld < 0 || nodes.n >= MAX_NODES)
+          return -1;
         Node n = makeNode(N_LOAD_SWAP, vs);
         n.left = ld;
         vc += 1;
@@ -8079,10 +8147,12 @@ struct SLP {
       Op op = vs[0]->op;
       bool sameOp = pairableOp(op);
       for (u32 k = 1; k < curW && sameOp; k++)
-        sameOp &= vs[k]->op == op;
+        sameOp &= vs[k]->op == op && ((op != Op::FMin && op != Op::FMax) || vs[k]->imm == vs[0]->imm);
       if (sameOp) {
         if (isUnaryOp(op)) {
-          i32 l = build(operands(vs, 0), depth - 1, sc, vc);
+          i32 l = build(operands(vs, 0), depth - 1, sc, vc, maxPos);
+          if (l < 0 || nodes.n >= MAX_NODES)
+            return -1;
           sc += (i32)curW;
           vc += 1;
           nodes.push(makeNode(N_OP, vs, op, l, -1));
@@ -8097,7 +8167,9 @@ struct SLP {
             ok &= isC(sk) && sk->imm == sh->imm && (!isRot || vs[k]->imm == (i64)(curElemBytes * 8));
           }
           if (ok) {
-            i32 l = build(operands(vs, 0), depth - 1, sc, vc);
+            i32 l = build(operands(vs, 0), depth - 1, sc, vc, maxPos);
+            if (l < 0 || nodes.n >= MAX_NODES)
+              return -1;
             sc += (i32)curW;
             vc += isRot ? (i32)vecOp(M, op, curVecTy) : 1;
             Node n = makeNode(N_OP, vs, op, l, -1);
@@ -8140,8 +8212,12 @@ struct SLP {
                   std::swap(a[k], b[k]);
             }
           }
-          i32 l = build(a, depth - 1, sc, vc);
-          i32 r = build(b, depth - 1, sc, vc);
+          i32 l = build(a, depth - 1, sc, vc, maxPos);
+          if (l < 0)
+            return -1;
+          i32 r = build(b, depth - 1, sc, vc, maxPos);
+          if (r < 0 || nodes.n >= MAX_NODES)
+            return -1;
           sc += (i32)curW;
           vc += 1;
           nodes.push(makeNode(N_OP, vs, op, l, r));
@@ -8172,8 +8248,12 @@ struct SLP {
                   z1 = b1->args[1 - j];
                 }
             if (c) {
-              i32 l = build(pair(a0, a1), depth - 1, sc, vc);
-              i32 r = build(pair(z0, z1), depth - 1, sc, vc);
+              i32 l = build(pair(a0, a1), depth - 1, sc, vc, maxPos);
+              if (l < 0)
+                return -1;
+              i32 r = build(pair(z0, z1), depth - 1, sc, vc, maxPos);
+              if (r < 0 || nodes.n >= MAX_NODES)
+                return -1;
               sc += 4;
               vc += 2 + (c->bb == B ? 2 : 0);
               Node n = makeNode(N_ADDSUB, vs, Op::FAdd, l, r);
@@ -8186,6 +8266,8 @@ struct SLP {
         }
       }
     }
+    if (nodes.n >= MAX_NODES)
+      return -1;
     bool hoisted = curLoopHdr != nullptr;
     for (u32 k = 0; k < curW && hoisted; k++)
       hoisted &= vs[k]->op == Op::Const || (vs[k]->bb->id < curLoopIn.n && !curLoopIn[vs[k]->bb->id]);
@@ -8298,6 +8380,8 @@ struct SLP {
       res = newInst(n.op, curVecTy, loc, l, r);
       if (n.op == Op::RotL || n.op == Op::RotR)
         res->imm = curElemBytes * 8u;
+      else if (n.op == Op::FMin || n.op == Op::FMax)
+        res->imm = n.v[0]->imm;
       insertAfter(latest(l, r), res);
       break;
     }
@@ -8326,7 +8410,7 @@ struct SLP {
       seg.resize(f->nextId);
     seg[res->id] = curSeg;
     nodes[(u32)idx].emitted = res;
-    if (!findBundle(n.v))
+    if (n.k != N_REUSE)
       bundleMap.push(Bundle{n.v, curVecTy, res});
     return res;
   }
@@ -8625,7 +8709,9 @@ struct SLP {
         Inst** vals = operands(grp, 1);
         nodes.clear();
         i32 sc = (i32)w, vc = 1;  // w scalar stores -> 1 vector store
-        i32 root = build(vals, 12, sc, vc);
+        i32 root = build(vals, 12, sc, vc, to);
+        if (root < 0)
+          continue;
         Inst* last = grp[0];
         u32 lp = indexOf(last);
         u8 tc = grp[0]->tc;
@@ -8713,8 +8799,13 @@ struct SLP {
       return false;
     u32 backIdx = 1 - preIdx;
     Block *pre = b->preds[preIdx], *back = b->preds[backIdx];
-    if (back != b && !(back->preds.n == 1 && back->preds[0] == b && back->insts.n == 1 && back->term()->op == Op::Br))
-      return false;
+    if (back != b) {
+      if (back->preds.n != 1 || back->preds[0] != b || !back->term() || back->term()->op != Op::Br)
+        return false;
+      for (Inst* x : back->insts)
+        if (!x->dead && x->op != Op::DbgValue && x != back->term())
+          return false;
+    }
 
     Vec<Inst*> phis;
     for (Inst* p : b->insts) {
@@ -8854,6 +8945,7 @@ struct SLP {
     nodes.clear();
     i32 sc = 0, vc = 0;
     Vec<i32> roots;
+    bool aborted = false;
     for (const Grp& g : grps) {
       sc += (i32)w;
       vc += 1;
@@ -8861,9 +8953,14 @@ struct SLP {
         sc += (i32)w;
         vc += 1;
       }
-      roots.push(build(g.next, 24, sc, vc));
+      i32 root = build(g.next, 24, sc, vc, B->insts.n);
+      if (root < 0) {
+        aborted = true;
+        break;
+      }
+      roots.push(root);
     }
-    bool keep = vc < sc;
+    bool keep = !aborted && vc < sc;
     for (const Node& n : nodes)
       if (n.k == N_PACK)
         for (u32 k = 0; k < curW; k++)

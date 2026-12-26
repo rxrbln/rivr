@@ -36,6 +36,8 @@ struct Lower {
   Block *def = nullptr, *miss = nullptr;  // the default; where a cluster's test goes when it fails
   Loc loc;
   Vec<Cluster> ranges, cls;
+  Vec<u64> clsW;
+  bool usePgo = false;
   u32 padding = 0;  // extra copies of the final default entry
   Vec<Block*> made;
   // phi values of the switch block's targets, given again on new edges: a
@@ -481,6 +483,25 @@ struct Lower {
       }
     }
     u32 mid = (i + j + 1) / 2;
+    if (clsW.n) {
+      u64 total = 0;
+      for (u32 c = i; c <= j; c++)
+        total += clsW[c];
+      if (total) {
+        u64 left = 0, bestDiff = ~0ull;
+        u32 bestMid = mid;
+        for (u32 c = i + 1; c <= j; c++) {
+          left += clsW[c - 1];
+          u64 right = total - left;
+          u64 diff = left > right ? left - right : right - left;
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestMid = c;
+          }
+        }
+        mid = bestMid;
+      }
+    }
     i64 pivot = cls[mid].lo;
     Block *l = block(), *r = block();
     condbr(b, cmp(b, Op::LtS, v, k(b, pivot)), l, r);
@@ -540,6 +561,22 @@ struct Lower {
       br(b, def);
     else {
       cluster();
+      clsW.clear();
+      if (usePgo) {
+        clsW.reserve(cls.n);
+        for (const Cluster& c : cls) {
+          u64 w = 0;
+          if (c.to) {
+            if (c.to->id < f->pgoCounts.n)
+              w = f->pgoCounts[c.to->id];
+          } else {
+            for (u32 r = c.first; r <= c.last; r++)
+              if (ranges[r].to->id < f->pgoCounts.n)
+                w += f->pgoCounts[ranges[r].to->id];
+          }
+          clsW.push(w);
+        }
+      }
       // the tree starts from what is known of the value
       u64 top = known ? known - 1 : ~knownZeroBits(v, M.wordBits) & lowMask(v->zeroAbove ? v->zeroAbove : M.wordBits);
       if (v->ty == IT_W && top <= (u64)hi) {
@@ -588,6 +625,7 @@ void lowerSwitches(IRModule& m, IRFunc* f) {
   }
   if (!any)
     return;
+  l.usePgo = m.hasPgo && f->pgoCounts.n == f->blocks.n;
   l.phiAt.assign(f->blocks.n, 0);
   Vec<Block*> blocks;
   for (Block* b : f->blocks) {

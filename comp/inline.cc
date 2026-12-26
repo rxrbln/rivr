@@ -830,10 +830,13 @@ struct Inliner {
           if (i->op == Op::Arg && bound) {
             c = make(nf, nb, bound->op, i->ty, i->loc);
             c->imm = bound->value;
-          } else if (i->op == Op::CallInd && bound && bound->op == Op::Func) {
+          } else if (i->op == Op::CallInd && bound && bound->op == Op::Func &&
+                     (u32)bound->value < M.funcs.n && (u32)i->imm < M.sigs.n &&
+                     sameCallSig(M.funcs[(u32)bound->value]->abi, M.sigs[(u32)i->imm])) {
             c = make(nf, nb, Op::Call, i->ty, i->loc);
             c->size = i->size;
             c->sign = i->sign;
+            c->vol = i->vol;
             c->aux = i->aux;
             c->imm = bound->value;
           } else {

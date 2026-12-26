@@ -360,8 +360,9 @@ struct Vec {
       memcpy(&b, &v, 8);
       vecAssign8(raw(), m, b);
     } else {
+      T tmp = v;
       resize(m);
-      fill(v);
+      fill(tmp);
     }
   }
   void insert(u32 i, const T& v) {
@@ -492,9 +493,10 @@ struct SmallVec {
   VecRaw* raw() { return (VecRaw*)this; }
   void fill(const T& v) { fillN(raw(), p, n, v); }
   void assign(u32 m, const T& v) {
+    T tmp = v;
     reserve(m);
     n = m;
-    fill(v);
+    fill(tmp);
   }
   void insert(u32 i, const T& v) { smallVecInsertRaw(raw(), (const void*)inl, i, &v, sizeof(T)); }
   void erase(u32 i) { vecEraseRaw(raw(), i, sizeof(T)); }
@@ -615,7 +617,11 @@ struct StrTab {
   Vec<u32> table;  // open addressing, id + 1
   Arena mem;
   Sym intern(const char* s, u32 len);
-  Sym intern(std::string_view s) { return intern(s.data(), (u32)s.size()); }
+  Sym intern(std::string_view s) {
+    if (s.size() >= 0x80000000u)
+      fatal("out of memory");
+    return intern(s.data(), (u32)s.size());
+  }
   Sym internf(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
   const char* str(Sym s) const { return s < ents.n ? ents[s].s : ""; }
   u32 len(Sym s) const { return s < ents.n ? ents[s].len : 0; }
@@ -645,7 +651,11 @@ struct StrBuf {
   }
   bool empty() const { return buf.n == 0; }
   u32 size() const { return buf.n; }
-  void reserve(u32 c) { buf.reserve(c + 1); }
+  void reserve(u32 c) {
+    if (c >= 0x80000000u)
+      fatal("out of memory");
+    buf.reserve(c + 1);
+  }
   void pop() {
     if (buf.n)
       buf.p[--buf.n] = 0;

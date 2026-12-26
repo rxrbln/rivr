@@ -199,6 +199,13 @@ void resetDiagErrors() {
   st.errors = 0;
   st.warnings = 0;
 }
+void clearSrcFiles() {
+  for (SrcFile& f : srcFiles)
+    if (f.owned)
+      free((void*)f.text);
+  srcFiles.clear();
+  st.lines.clear();
+}
 
 void exitOnErrors() {
   if (!st.errors)
