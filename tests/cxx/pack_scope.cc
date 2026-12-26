@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // [temp.variadic], [basic.scope.param]: packs of the enclosing class, nested expansions,
 // parameters named in later ones, and out-of-class definitions with names of their own
+// not-on: bpf bpfel bpfeb
 #include "tests/c/rt.h"
 
 namespace lib {

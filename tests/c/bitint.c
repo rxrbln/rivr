@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 // flags: -std=gnu23
+// not-on: bpf bpfel bpfeb
 #include <limits.h>
 #include <stdarg.h>
 #include "rt.h"
