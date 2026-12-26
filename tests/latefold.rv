@@ -1,0 +1,46 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 7
+// flags: -Os --verify-ir
+// a branch folded late, before compares are narrowed by the guards that dominate them
+
+struct In {
+    i64 a, b;
+}
+
+struct Out {
+    u64 m;
+    In in;
+}
+
+Out g;
+u64 zero;
+bool no = false;
+
+fn u64 f(*In p) {
+    u64 h = 0xdc262206d97d;
+    Out s = g, t = s;
+    for (isize i = 0; i < ((if (no) 14 as u64 else h) & 7) as isize; i += 1)
+        s.m *= if (t.m >= 6 || (i & 31) as f64 * 3.0 != i as f64) 7 else zero >> 20 >>
+            ((-((t.m >> 56 | (t.m & 0xff000000000000) >> 40 | (t.m >> 24 & 0xff0000) |
+            (t.m & 0xff00000000) >> 8 | (t.m << 8 & 0xff00000000) | (t.m & 0xff0000) << 24 |
+            (t.m & 0xff00) << 40 | t.m << 56) as i64)) >> 2 & 63) as u64;
+    h
+}
+
+fn f64 k(Out o) {
+    u64 h = 5;
+    for (isize i = 0; i < 16; i += 1)
+        h ^= f(&o.in);
+    (h & 511) as f64
+}
+
+fn drv() {
+    Out o;
+    k(o);
+}
+
+fn isize main() {
+    drv();
+    7
+}

@@ -118,6 +118,8 @@ RIVR_NOINLINE bool Opt::below(Inst* c, bool truth, Inst* v, u32 b, bool sign, bo
 // a branch by which p is below a b-bit bound (above it: dec) dominates B:
 // among the compares of p, or of what p extends
 RIVR_NOINLINE bool Opt::guardedBelow(Block* B, Inst* p, u32 b, bool sign, bool dec, u32 depth) {
+  if (domHolds != f->cfgEpoch)
+    dominators();
   bool ext = (p->op == Op::SExt || p->op == Op::ZExt) && p->imm == b;
   for (Inst* v : {p, ext ? p->args[0] : nullptr})
     for (u32 k = 0; v && k < v->users.n; k++) {
