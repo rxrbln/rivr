@@ -52,6 +52,8 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
   persistent session. Ctrl-b d detaches, `tmux ls` lists your sessions and
   `tmux attach -t work` resumes on another terminal. Use `new -d` to start
   detached and `kill-session -t work` to end the session and its jobs.
+  Ctrl-b [ opens the active pane's 2,000-line scrollback. Use arrows or
+  Page Up and Page Down to browse, g/G to jump to either end and q to resume.
   `sshd` starts `sftp-server` (SFTP version 3) as the user for `sftp` and for
   the `scp` of OpenSSH 9 and later; `--sftp-server` names another command.
   `scp --help` lists the server modes for receiving (`-t`) and sending

@@ -96,7 +96,18 @@ fn put_cell(*String out, *Cell row, isize c, isize cols) {
     }
 }
 
+const isize HISTORY_LIMIT = 2000;
+
+struct HistoryLine {
+    *Cell cells;
+    isize cols;
+}
+
 struct Pane {
+    Vec<HistoryLine> history;
+    isize oldest, offset;
+    bool keep_history, browsing;
+    u8 key_state;
     i64 pid, master_fd;
     isize x, y, rows, cols, cx, cy, sx, sy;
     *Cell cells;
@@ -149,6 +160,30 @@ fn fill_cells(*Cell cells, isize n, Cell v) {
         cells[i] = v;
 }
 
+// Reuse the oldest row once full. Keep the original width across resizes.
+fn remember_line(*Pane p, *Cell cells) {
+    if (!p.keep_history)
+        return;
+    bool full = p.history.len() == HISTORY_LIMIT;
+    if !full {
+        HistoryLine empty = { .cells = null, .cols = 0 };
+        p.history.push(empty);
+    }
+    *HistoryLine line = p.history.at(if (full) p.oldest else p.history.len() - 1);
+    if line.cols != p.cols {
+        free(line.cells as *u8);
+        line.cells = alloc(p.cols as i64 * sizeof(Cell) as i64) as *Cell;
+        if (line.cells == null)
+            throw "tmux: out of memory";
+        line.cols = p.cols;
+    }
+    mem_copy(line.cells as *u8, cells as *u8, p.cols * sizeof(Cell) as isize);
+    if (full)
+        p.oldest = (p.oldest + 1) % HISTORY_LIMIT;
+    if (p.browsing)
+        p.offset = min(p.offset + 1, p.history.len());
+}
+
 fn pane_alloc_grid(*Pane p, isize rows, isize cols) {
     isize r = max(1, rows), c = max(1, cols);
     *Cell nc = alloc((r * c) as i64 * sizeof(Cell) as i64) as *Cell;
@@ -156,10 +191,15 @@ fn pane_alloc_grid(*Pane p, isize rows, isize cols) {
         throw "tmux: out of memory";
     fill_cells(nc, r * c, blank_cell());
     if p.cells != null {
-        isize cr = min(p.rows, r), cc = min(p.cols, c);
+        isize shift = max(0, p.cy + 1 - r);
+        for (isize y = 0; y < shift; y += 1)
+            remember_line(p, &p.cells[y * p.cols]);
+        p.cy -= shift;
+        p.sy = max(0, p.sy - shift);
+        isize cr = min(p.rows - shift, r), cc = min(p.cols, c);
         for (isize y = 0; y < cr; y += 1)
             for (isize x = 0; x < cc; x += 1)
-                nc[y * c + x] = p.cells[y * p.cols + x];
+                nc[y * c + x] = p.cells[(y + shift) * p.cols + x];
         free(p.cells as *u8);
     }
     p.cells = nc;
@@ -172,6 +212,7 @@ fn pane_alloc_grid(*Pane p, isize rows, isize cols) {
 }
 
 fn pane_scroll_up(*Pane p) {
+    remember_line(p, p.cells);
     if (p.rows > 1)
         mem_move(p.cells as *u8, &p.cells[p.cols] as *u8,
             (p.rows - 1) * p.cols * sizeof(Cell) as isize);
@@ -463,6 +504,9 @@ fn pane_close(*Pane p, bool send_hup) {
         free(p.cells as *u8);
         p.cells = null;
     }
+    for (isize i = 0; i < p.history.len(); i += 1)
+        free(p.history.at(i).cells as *u8);
+    free(p.history.data() as *u8);
     free(p as *u8);
 }
 
@@ -500,6 +544,7 @@ fn *Pane pane_spawn(*Mux m, isize rows, isize cols) {
     p.pid = pid;
     p.master_fd = mfd;
     p.alive = true;
+    p.keep_history = m.tty_mode;
     pane_alloc_grid(p, r, c);
     p
 }
@@ -682,6 +727,14 @@ fn mux_compose(*Mux m) {
 
     // bottom status bar: [session] 0:name* 1:name ...
     String bar;
+    *Pane active = w.panes[w.active_pane];
+    if active.browsing {
+        bar.append("[scroll ");
+        bar.append(active.offset as i64);
+        bar.push('/');
+        bar.append(active.history.len() as i64);
+        bar.append("] ");
+    }
     bar.push('[');
     bar.append(&m.session);
     bar.push(']');
@@ -727,9 +780,19 @@ fn node_draw(*Mux m, *LayoutNode node) {
         isize max_c = min(p.cols, m.cols - p.x);
         for (isize r = 0; r < max_r; r += 1) {
             isize dy = (p.y + r) * m.cols + p.x;
-            isize sy = r * p.cols;
-            for (isize c = 0; c < max_c; c += 1)
-                m.screen[dy + c] = p.cells[sy + c];
+            isize row = r - p.offset;
+            *Cell src;
+            isize width = max_c;
+            if row < 0 {
+                isize n = p.history.len();
+                *HistoryLine line = p.history.at((p.oldest + n + row) % n);
+                src = line.cells;
+                width = min(width, line.cols);
+            } else {
+                src = &p.cells[row * p.cols];
+            }
+            for (isize c = 0; c < width; c += 1)
+                m.screen[dy + c] = src[c];
         }
         return;
     }
@@ -803,8 +866,8 @@ fn mux_render_tty(*Mux m) {
     if !m.wins.empty() {
         *Window w = *m.wins.at(m.active_win);
         *Pane ap = w.panes[w.active_pane];
-        isize cy = min(ap.y + ap.cy, m.rows - 2) + 1;
-        isize cx = min(ap.x + ap.cx, m.cols - 1) + 1;
+        isize cy = min(ap.y + (if (ap.browsing) 0 else ap.cy), m.rows - 2) + 1;
+        isize cx = min(ap.x + (if (ap.browsing) 0 else ap.cx), m.cols - 1) + 1;
         out.append("\x1b[");
         out.append(cy as i64);
         out.push(';');
@@ -890,6 +953,59 @@ fn mux_split(*Mux m, bool vert) {
     m.dirty = true;
 }
 
+// Decode navigation sequences incrementally, including across client reads.
+fn history_key(*Pane p, u8 ch) {
+    u8 state = p.key_state;
+    p.key_state = 0;
+    if ch == 0x1b {
+        p.key_state = 1;
+        return;
+    }
+    if state == 1 && (ch == '[' || ch == 'O') {
+        p.key_state = 2;
+        return;
+    }
+    if ch == 'q' || ch == '\r' || ch == '\n' || ch == 0x03 {
+        p.offset = 0;
+        p.browsing = false;
+        return;
+    }
+    if state == 2 {
+        if ch == '5' || ch == '6' {
+            p.key_state = ch;
+            return;
+        }
+        if (ch == 'A')
+            ch = 'k';
+        else if (ch == 'B')
+            ch = 'j';
+        else if (ch == 'H')
+            ch = 'g';
+        else if (ch == 'F')
+            ch = 'G';
+        else
+            return;
+    } else if state == '5' || state == '6' {
+        if (ch != '~')
+            return;
+        ch = if (state == '5') 'b' else 'f';
+    }
+    isize page = max(1, p.rows - 1);
+    if (ch == 'k')
+        p.offset += 1;
+    else if (ch == 'j')
+        p.offset -= 1;
+    else if (ch == 'b')
+        p.offset += page;
+    else if (ch == 'f' || ch == ' ' || ch == 0x06)
+        p.offset -= page;
+    else if (ch == 'g')
+        p.offset = p.history.len();
+    else if (ch == 'G')
+        p.offset = 0;
+    p.offset = max(0, min(p.offset, p.history.len()));
+}
+
 fn mux_handle_key(*Mux m, u8 ch) {
     if (m.wins.empty())
         return;
@@ -898,8 +1014,13 @@ fn mux_handle_key(*Mux m, u8 ch) {
 
     if m.prefix {
         m.prefix = false;
-        if ch == PREFIX_KEY {
-            pane_write(ap, &ch, 1);
+        if ch == '[' {
+            ap.browsing = true;
+            ap.key_state = 0;
+            m.dirty = true;
+        } else if ch == PREFIX_KEY {
+            if (!ap.browsing)
+                pane_write(ap, &ch, 1);
         } else if ch == 'c' {
             mux_new_window(m, m.def_win_name.view());
         } else if ch == 'n' {
@@ -936,10 +1057,16 @@ fn mux_handle_key(*Mux m, u8 ch) {
     }
 
     if ch == PREFIX_KEY {
+        ap.key_state = 0;
         m.prefix = true;
         return;
     }
-    pane_write(ap, &ch, 1);
+    if ap.browsing {
+        history_key(ap, ch);
+        m.dirty = true;
+    } else {
+        pane_write(ap, &ch, 1);
+    }
 }
 
 fn mux_check_resize(*Mux m) {
@@ -1069,6 +1196,8 @@ fn bool update_client(*Mux m) {
     if id != m.connection {
         m.connection = id;
         m.prefix = false;
+        *Window active = *m.wins.at(m.active_win);
+        active.panes[active.active_pane].key_state = 0;
         m.dirty = true;
         m.frame.clear();
         m.sent = 0;
@@ -1094,6 +1223,7 @@ fn print_help() {
         printf("Sessions: new [-d] [-s name] | ls | attach [-t name] | kill-session [-t name]\n");
     }
     printf("Usage: tmux [-V] [-h] [new|new-session] [-s session] [-n window] [-x cols] [-y rows] [cmd...]\n");
+    printf("Scrollback: Ctrl-b [  arrows or j/k  PgUp/PgDn  g/G oldest/newest  q return\n");
     printf("Prefix: Ctrl-b  c new  n/p/0-9 window  \"/%% split  o pane  x/& close  d detach\n");
 }
 

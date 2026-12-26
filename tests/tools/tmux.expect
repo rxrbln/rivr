@@ -2,6 +2,7 @@
 tmux (rivr) 0.1
 -- exit 0
 Usage: tmux [-V] [-h] [new|new-session] [-s session] [-n window] [-x cols] [-y rows] [cmd...]
+Scrollback: Ctrl-b [  arrows or j/k  PgUp/PgDn  g/G oldest/newest  q return
 Prefix: Ctrl-b  c new  n/p/0-9 window  "/% split  o pane  x/& close  d detach
 -- exit 0
 == single pane command and scroll
