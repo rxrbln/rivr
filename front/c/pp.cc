@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "c.h"
 #include "codegen/m68k/m68k.h"
+#include "codegen/x86/x86.h"
 #include "comp/compile.h"
 #include <float.h>
 #include <sys/stat.h>
@@ -2378,6 +2379,34 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     else if (T.ext & m68k::EXT_020)
       def("__mc68020__"), def("__mc68020");
     def("__REGISTER_PREFIX__", "%");
+  }
+  // the instructions that lib/c's headers of intrinsic functions have
+  if ((T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64 || T.cc == CC_I386) && T.vec.casts) {
+    using namespace x86;
+    const bool avx512 = T.ext & EXT_AVX512, avx2 = avx512 || (T.ext & EXT_AVX2), avx = avx2 || (T.ext & EXT_AVX);
+    const bool sse42 = avx || (T.ext & EXT_SSE42), sse41 = sse42 || (T.ext & EXT_SSE41), ssse3 = sse41 || (T.ext & EXT_SSSE3);
+    const struct {
+      const char* name;
+      bool on;
+    } units[] = {{"__SSE__", true},
+                 {"__SSE2__", true},
+                 {"__SSE3__", ssse3 || (T.ext & EXT_SSE3)},
+                 {"__SSSE3__", ssse3},
+                 {"__SSE4_1__", sse41},
+                 {"__SSE4_2__", sse42},
+                 {"__AVX__", avx},
+                 {"__AVX2__", avx2},
+                 {"__FMA__", avx && (T.features & FT_FMA) && !(T.ext & EXT_FMA4)},
+                 {"__F16C__", avx && (T.features & FT_F16CVT)},
+                 {"__BMI__", (T.ext & EXT_BMI) != 0},
+                 {"__BMI2__", (T.ext & EXT_BMI2) != 0},
+                 {"__LZCNT__", (T.ext & EXT_LZCNT) != 0},
+                 {"__POPCNT__", sse42 || (T.ext & EXT_POPCNT)},
+                 {"__PCLMUL__", (T.ext & EXT_PCLMUL) != 0},
+                 {"__MOVBE__", (T.ext & EXT_MOVBE) != 0}};
+    for (auto& u : units)
+      if (u.on)
+        def(u.name);
   }
   if (T.cc == CC_O32 || isTarget("mips64") || isTarget("mips64el")) {
     def("__mips", p64 ? "4" : "2");

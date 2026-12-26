@@ -736,6 +736,7 @@ part_ext() {
 		for vt in vector vec16 sum32 vsearch leadin utf8 realign vecspill opt/neon opt/vfloat opt/vapprox opt/vperm opt/emms opt/avx1vec; do
 			tally run_test tests/$vt.rv ${vt#opt/}-$k
 		done
+		case $TARGET in x86-64|x32|i386) tally run_test tests/c/intrin.c intrin-$k ;; esac
 		[ -n "$cpu" ] && unset QEMU_CPU
 		RUN=$run0 EXTS=$exts0
 	done

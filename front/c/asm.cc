@@ -998,7 +998,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       static const struct {
         const char* mn;
         u32 opc, ext;
-      } prefetches[] = {{"prefetchnta", 0x0F18, 0}, {"prefetcht0", 0x0F18, 1}, {"prefetcht1", 0x0F18, 2}, {"prefetcht2", 0x0F18, 3}, {"prefetch", 0x0F0D, 0}, {"prefetchw", 0x0F0D, 1}};
+      } prefetches[] = {{"prefetchnta", 0x0F18, 0}, {"prefetcht0", 0x0F18, 1}, {"prefetcht1", 0x0F18, 2}, {"prefetcht2", 0x0F18, 3}, {"prefetch", 0x0F0D, 0}, {"prefetchw", 0x0F0D, 1}, {"ldmxcsr", 0x0FAE, 2}, {"stmxcsr", 0x0FAE, 3}, {"clflush", 0x0FAE, 7}};
       for (const auto& p : prefetches)
         if (mn == p.mn && na == 1 && !lock) {
           XOp o = xOp(argStrs[0]);
