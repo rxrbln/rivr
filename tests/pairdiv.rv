@@ -1,0 +1,21 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// flags: -O2 --verify-ir
+// a remainder used before its second word, and the quotient of the same operands
+import std;
+
+fn u64 step(u64 h, i64 v) {
+    u64 x = ((v < 1) as u64 | h % (h | 1)) ^ ~(2 as u64) << (h & 63);
+    x * 31 + (h / (h | 1)) * v as u64
+}
+
+fn isize main() {
+    u64 h = 0x4dd84049c234a073;
+    i64 v = 5;
+    for (isize i = 0; i < 20; i += 1) {
+        h = step(h, v) + 12345;
+        v = v * 7 - h as i64;
+    }
+    printf("%x\n", h);
+    0
+}

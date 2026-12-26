@@ -7728,6 +7728,11 @@ bool Opt::pairDivisions() {
       if (!hi) {
         hi = insertAt(b, at + 1, Op::CallRes, IT_W, i->loc, i);
         hi->imm = 1;
+      } else if (at + 1 >= b->insts.n || b->insts[at + 1] != hi) {
+        // users of i between the two would read the slot before its loads
+        hi->bb->insts.erase(indexOf(hi->bb, hi));
+        b->insts.insert(at + 1, hi);
+        hi->bb = b;
       }
       Inst* four = entryConst(f, i, 4, IT_W);
       u32 p = indexOf(b, hi);
