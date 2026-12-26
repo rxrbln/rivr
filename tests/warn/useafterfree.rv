@@ -1,0 +1,63 @@
+// not-on: avr
+// warning: use of pointer after 'free'
+// warning: double free of pointer
+// runtime
+[4]u8 gbuf;
+volatile isize gfree = 0;
+
+fn free(*u8 p) {
+    if (p == null)
+        return;
+    switch gfree & 7 {
+    case 0:
+        gfree += (p as isize) + 1;
+    case 1:
+        gfree += (p as isize) + 2;
+    case 2:
+        gfree += (p as isize) + 3;
+    case 3:
+        gfree += (p as isize) + 4;
+    case 4:
+        gfree += (p as isize) + 5;
+    case 5:
+        gfree += (p as isize) + 6;
+    case 6:
+        gfree += (p as isize) + 7;
+    default:
+        gfree += (p as isize) + 8;
+    }
+    isize k = (gfree >> 3) & 7;
+    switch k {
+    case 0:
+        gfree ^= (p as isize) + 9;
+    case 1:
+        gfree ^= (p as isize) + 10;
+    case 2:
+        gfree ^= (p as isize) + 11;
+    case 3:
+        gfree ^= (p as isize) + 12;
+    case 4:
+        gfree ^= (p as isize) + 13;
+    case 5:
+        gfree ^= (p as isize) + 14;
+    case 6:
+        gfree ^= (p as isize) + 15;
+    default:
+        gfree ^= (p as isize) + 16;
+    }
+    if gfree > 100 {
+        free(p);
+        free(&gbuf[0]);
+    }
+}
+
+fn u8 use_after_free(*u8 p) {
+    free(p);
+    u8 v = *p;
+    free(p);
+    v
+}
+
+fn isize main(isize argc, **u8 argv) {
+    use_after_free(argv as *u8) as isize
+}
