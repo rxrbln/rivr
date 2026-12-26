@@ -3871,7 +3871,7 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
     }
     if (vaD->tag)
       continue;
-    if (T.wordBits() == 64 && ts[i]->isFloat() && ts[i]->bits > 64)
+    if (ts[i]->isFloat() && ts[i]->bits > 64)
       ts[i] = types.tquadarg;
     else if (ts[i]->isFloat()) {
       Expr* b = mk(EK::Call, types.ti64, av[i]->loc);

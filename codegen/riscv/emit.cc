@@ -309,11 +309,11 @@ RISCV::RISCV(bool rv64, bool krnl) : w64(rv64), krnl(krnl) {
   framePtr = true;   // s0 below vector spills (finalize)
   abiExt = w64 ? ABI_EXT_SEXT32 : ABI_EXT_TYPE;
   cc = CC_LP64D;
+  longDouble = RF_QUAD;
   fences = FENCES_ALL;
   // RV64G (C: baseExts); divw, divuw, remw, remuw; Zbb adds rotates and byte reversal
   if (w64) {
     ext = EXT_F | EXT_D;
-    longDouble = RF_QUAD;
     features = floatOps | FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_MULHS | FT_DIV32;
     fminmaxModes = 1u << FMM_NUM;
   }

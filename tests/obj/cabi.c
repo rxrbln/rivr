@@ -187,8 +187,7 @@ F(char* wrapped(char* p, unsigned n), return p + n;)
 #endif
 
 // long doubles of 128 bits, only moved: their arithmetic takes the C compiler's library
-// (rv32: not supported yet)
-#if defined(COMPLEX) && __LDBL_MANT_DIG__ > 64 && __riscv_xlen != 32
+#if defined(COMPLEX) && __LDBL_MANT_DIG__ > 64
 struct OneLong { long double x; };
 struct TwoLongs { int a; long double x, y; };
 F(long double quadArg(int k, long double a, double d, struct OneLong s, struct TwoLongs t, long double b, _Complex long double c, int l, long double e),
@@ -358,7 +357,7 @@ int check(void) {
   if (complexInts(1, ci, cb, cs, cl, ci, 7) != 72654321) return 45;
   if (vaComplex(1, z, cs, 5 * k, w) != 4347211) return 46;
 #endif
-#if defined(COMPLEX) && __LDBL_MANT_DIG__ > 64 && __riscv_xlen != 32
+#if defined(COMPLEX) && __LDBL_MANT_DIG__ > 64
   static const long double val[] = { 0.1L, -0.2L, 0.3L, 0.4L, 0.7L, 1.1L };
   struct OneLong q1 = { val[1] };
   struct TwoLongs q2 = { 5, val[4], val[2] };

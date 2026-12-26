@@ -2568,6 +2568,12 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
       alignSlots(M, f);
   if (!T.fpu || T.longDouble == RF_64 || !hasAtomics(M.features) || !T.exceptions)
     unsupportedOps(M, T, live, done);
+  if (T.longDouble >= RF_QUAD) {
+    for (IRFunc* f : M.funcs)
+      if (done[f->index])
+        legalizeQuad(M, f);
+    verifyIR(M, opt, "quad", &done);
+  }
   if (T.softFloat || T.softDouble) {
     for (IRFunc* f : M.funcs)
       if (done[f->index]) {
@@ -2576,12 +2582,6 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
       }
     softFloatSigs(M, T.softDouble);
     verifyIR(M, opt, "softfp", &done);
-  }
-  if (T.longDouble >= RF_QUAD) {
-    for (IRFunc* f : M.funcs)
-      if (done[f->index])
-        legalizeQuad(M, f);
-    verifyIR(M, opt, "quad", &done);
   }
   if (T.fpAligned || !(M.features & FT_MISALIGNED))
     for (IRFunc* f : M.funcs)
