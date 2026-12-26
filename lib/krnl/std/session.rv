@@ -316,3 +316,27 @@ pub fn i64 start_piped(i64 sock, *u8 cmd, **u8 envp, *i32 in_p, *i32 out_p, *i32
     }
     spawn_shell(cmd, in_p[0] as i64, out_p[1] as i64, err_p[1] as i64, KRNL_SPAWN_DETACH)
 }
+
+// A named master is independent of the terminal that started it.
+pub const bool SESSION_RELAY = true;
+
+pub fn i64 session_fork() {
+    const u32 FORK_SESSION = 1;
+    i64 pid = krnl_ring_call(KRNL_OP_FORK, 0, 0, 0, FORK_SESSION);
+    if (pid == 0)
+        krnl_after_fork();
+    pid
+}
+
+pub fn session_background() {
+    krnl_tty_control(stdin, DETACH_CONTROLLING, null, 0, false);
+    i64 fd = open("/dev/null", O_RDWR);
+    if fd >= 0 {
+        dup2(fd, stdin);
+        dup2(fd, stdout);
+        dup2(fd, stderr);
+        close(fd);
+    }
+}
+
+pub fn i64 session_write_now(i64 fd, *u8 buf, i64 n) return krnl_write_now(fd, buf, n);

@@ -48,6 +48,10 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
   slave for `/dev/tty` and piped sessions detach from the server terminal.
   Both systems handle terminal window changes. Each `tmux` pane runs with
   its own controlling terminal. On krnl the default pane shell is `/boot/sh`.
+  With krnl named PTYs and kForkSession, `tmux new -s work` starts a
+  persistent session. Ctrl-b d detaches, `tmux ls` lists your sessions and
+  `tmux attach -t work` resumes on another terminal. Use `new -d` to start
+  detached and `kill-session -t work` to end the session and its jobs.
   `sshd` starts `sftp-server` (SFTP version 3) as the user for `sftp` and for
   the `scp` of OpenSSH 9 and later; `--sftp-server` names another command.
   `scp --help` lists the server modes for receiving (`-t`) and sending

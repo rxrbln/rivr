@@ -103,7 +103,7 @@ struct Pane {
     u8 cur_fg, cur_bg;
     Attr cur_attr;
     ParseState state;
-    bool csi_priv, csi_has_num, alive;
+    bool csi_priv, csi_has_num, alive, last_cr;
     [8]isize csi_params;
     isize csi_nparams;
     [4]u8 utf;
@@ -129,7 +129,10 @@ struct Mux {
     Vec<*Window> wins;
     isize active_win, rows, cols;
     bool fixed_size, tty_mode, prefix, running, dirty, snapshot_done;
-    String session, def_win_name;
+    String session, def_win_name, frame;
+    i64 relay, control;
+    u32 connection;
+    isize sent;
     **u8 envp, cmd_argv;
     isize cmd_argc;
     *Cell screen;
@@ -433,7 +436,7 @@ fn pane_write(*Pane p, *u8 data, isize n) {
         return;
     isize off = 0;
     while off < n {
-        i64 r = write(p.master_fd, &data[off], (n - off) as i64);
+        i64 r = session_write_now(p.master_fd, &data[off], (n - off) as i64);
         if (r > 0)
             off += r as isize;
         else if (r != -EINTR)
@@ -809,7 +812,10 @@ fn mux_render_tty(*Mux m) {
         out.push('H');
     }
     out.append(TERM_CURSOR_SHOW);
-    write_all(stdout, out.c(), out.len());
+    if (m.relay >= 0)
+        m.frame.swap(&out);
+    else
+        write_all(stdout, out.c(), out.len());
     m.dirty = false;
 }
 
@@ -920,7 +926,11 @@ fn mux_handle_key(*Mux m, u8 ch) {
         } else if ch == '&' {
             mux_close_window(m, m.active_win, true);
         } else if ch == 'd' {
-            m.running = false;
+            if m.relay >= 0 {
+                write_all(m.control, "detach", 6);
+                m.connection = 1;
+            } else
+                m.running = false;
         }
         return;
     }
@@ -936,7 +946,7 @@ fn mux_check_resize(*Mux m) {
     if (m.fixed_size || !m.tty_mode)
         return;
     isize nr, nc;
-    nr, nc = term_size(stdout, m.rows, m.cols);
+    nr, nc = term_size(if (m.relay >= 0) m.relay else stdout, m.rows, m.cols);
     nr = max(2, nr);
     nc = max(4, nc);
     if nr != m.rows || nc != m.cols {
@@ -956,12 +966,133 @@ fn bool parse_dim(*u8 s, *isize out) {
         if (s[i] < '0' || s[i] > '9')
             return false;
         v = v * 10 + (s[i] - '0') as isize;
+        if (v > 65535)
+            return false;
     }
     *out = v;
     true
 }
 
+fn i64 endpoint(*u8 kind, *u8 name) {
+    String path;
+    path.append("/dev/pts/");
+    path.append(kind);
+    path.push('/');
+    path.append(name);
+    open(path.c(), O_RDWR)
+}
+
+// Zero means shutdown, one means detached, larger values identify a connection.
+fn u32 connection(i64 fd) {
+    u32 id;
+    if (read(fd, &id as *u8, sizeof(id) as i64) == sizeof(id) as i64) id else 0
+}
+
+fn isize list_sessions() {
+    Dir dir("/dev/pts/sessions");
+    *u8 name;
+    u8 dtype;
+    while dir.next(&name, &dtype) {
+        i64 ctl = endpoint("ctrl", name);
+        if ctl >= 0 {
+            u32 id = connection(ctl);
+            if (id != 0)
+                printf("%s: %s\n", name, if (id == 1) "detached" else "attached");
+            close(ctl);
+        }
+    }
+    if (dir.ok() && dir.err == 0) 0 else 1
+}
+
+fn isize attach(*u8 name) {
+    i64 fd = endpoint("join", name);
+    if fd < 0 {
+        fprintf(stderr, "tmux: session unavailable or already attached: %s\n", name);
+        return 1;
+    }
+    defer close(fd);
+    Tty tty;
+    if !tty.enter_raw() {
+        fprintf(stderr, "tmux: attach requires a terminal\n");
+        return 1;
+    }
+    write_all(stdout, TERM_ALT_ON, strlen(TERM_ALT_ON) as isize);
+    isize rows = 0, cols = 0;
+    [4096]u8 buf;
+    [2]PollFd fds;
+    fds[0].fd = stdin as i32;
+    fds[1].fd = fd as i32;
+    for (isize i = 0; i < countof(fds); i += 1)
+        fds[i].events = POLLIN;
+    bool active = true;
+    while active {
+        isize nr, nc;
+        nr, nc = term_size(stdout, DEF_ROWS, DEF_COLS);
+        if nr != rows || nc != cols {
+            session_size(fd, nr, nc);
+            rows = nr;
+            cols = nc;
+        }
+        i64 n = poll(&fds[0], countof(fds), 100);
+        if (n < 0 && n != -EINTR)
+            break;
+        if (n <= 0)
+            continue;
+        for (isize i = 0; i < countof(fds); i += 1) {
+            i16 rev = fds[i].revents;
+            if (rev & (POLLHUP | POLLERR | POLLNVAL)) != 0 {
+                active = false;
+                break;
+            }
+            if (rev & POLLIN) != 0 {
+                i64 r = read(fds[i].fd as i64, &buf[0], sizeof(buf) as i64);
+                if (r == -EINTR || r == -EAGAIN)
+                    continue;
+                if (r <= 0 || !write_all(if (i == 0) fd else stdout, &buf[0], r as isize)) {
+                    active = false;
+                    break;
+                }
+            }
+        }
+    }
+    write_all(stdout, TERM_SGR_RESET, strlen(TERM_SGR_RESET) as isize);
+    write_all(stdout, TERM_CURSOR_SHOW, strlen(TERM_CURSOR_SHOW) as isize);
+    write_all(stdout, TERM_ALT_OFF, strlen(TERM_ALT_OFF) as isize);
+    0
+}
+
+// A slow client can hold up one frame, never the draining of pane PTYs.
+fn bool update_client(*Mux m) {
+    u32 id = connection(m.control);
+    if (id == 0)
+        return false;
+    if id != m.connection {
+        m.connection = id;
+        m.prefix = false;
+        m.dirty = true;
+        m.frame.clear();
+        m.sent = 0;
+    }
+    if (id == 1)
+        return true;
+    mux_check_resize(m);
+    if (m.dirty && m.frame.len() == 0)
+        mux_render_tty(m);
+    while m.sent < m.frame.len() {
+        i64 n = session_write_now(m.relay, &m.frame.c()[m.sent], (m.frame.len() - m.sent) as i64);
+        if (n <= 0)
+            return true;
+        m.sent += n as isize;
+    }
+    m.sent = 0;
+    m.frame.clear();
+    true
+}
+
 fn print_help() {
+    if SESSION_RELAY {
+        printf("Sessions: new [-d] [-s name] | ls | attach [-t name] | kill-session [-t name]\n");
+    }
     printf("Usage: tmux [-V] [-h] [new|new-session] [-s session] [-n window] [-x cols] [-y rows] [cmd...]\n");
     printf("Prefix: Ctrl-b  c new  n/p/0-9 window  \"/%% split  o pane  x/& close  d detach\n");
 }
@@ -972,6 +1103,8 @@ fn isize main(isize argc, **u8 argv) {
     marked = &marks;
     Mux m;
     m.envp = envp;
+    m.relay = -1;
+    bool detached = false, resume = false, stop = false;
     m.session.append("0");
     m.rows = DEF_ROWS;
     m.cols = DEF_COLS;
@@ -988,6 +1121,22 @@ fn isize main(isize argc, **u8 argv) {
             i += 1;
             continue;
         }
+        if SESSION_RELAY {
+            if (i == 1 && (arg.eq_c("ls") || arg.eq_c("list-sessions")))
+                return list_sessions();
+            if i == 1 && (arg.eq_c("attach") || arg.eq_c("attach-session") || arg.eq_c("a") ||
+                    arg.eq_c("kill-session")) {
+                stop = arg.eq_c("kill-session");
+                resume = !stop;
+                i += 1;
+                continue;
+            }
+            if arg.eq_c("-d") {
+                detached = true;
+                i += 1;
+                continue;
+            }
+        }
         if arg.eq_c("-V") {
             printf("%s\n", VERSION);
             return 0;
@@ -996,7 +1145,7 @@ fn isize main(isize argc, **u8 argv) {
             print_help();
             return 0;
         }
-        if arg.eq_c("-s") {
+        if arg.eq_c("-s") || ((resume || stop) && arg.eq_c("-t")) {
             i += 1;
             if i >= argc {
                 fprintf(stderr, "tmux: option requires an argument -- 's'\n");
@@ -1046,6 +1195,37 @@ fn isize main(isize argc, **u8 argv) {
         break;
     }
 
+    if SESSION_RELAY && (resume || stop || detached || (isatty(stdin) && isatty(stdout))) {
+        Str name = m.session.view();
+        if (name.n == 0 || name.n > 63 || name.eq_c(".") || name.eq_c(".."))
+            return 1;
+        for (isize j = 0; j < name.n; j += 1)
+            if (name.p[j] <= ' ' || name.p[j] == 0x7f || name.p[j] == '/')
+                return 1;
+        if ((resume || stop) && (i < argc || detached))
+            return 1;
+        if (resume)
+            return attach(m.session.c());
+        if stop {
+            i64 ctl = endpoint("ctrl", m.session.c());
+            if ctl < 0 {
+                fprintf(stderr, "tmux: no such session: %s\n", m.session.c());
+                return 1;
+            }
+            defer close(ctl);
+            if (!write_all(ctl, "hangup", 6))
+                return 1;
+            // Wait for the master to close so a following new can reuse the name.
+            for (isize tries = 0; tries < 200; tries += 1) {
+                u32 state;
+                if (read(ctl, &state as *u8, sizeof(state) as i64) == 0)
+                    return 0;
+                nanosleep(0, 10000000);
+            }
+            fprintf(stderr, "tmux: timed out stopping %s\n", m.session.c());
+            return 1;
+        }
+    }
     if i < argc {
         m.cmd_argv = &argv[i];
         m.cmd_argc = argc - i;
@@ -1065,25 +1245,61 @@ fn isize main(isize argc, **u8 argv) {
     signal_ignore(SIGPIPE);
 
     Tty tty;
-    m.tty_mode = isatty(stdin) && isatty(stdout);
-    if m.tty_mode {
-        if !m.fixed_size {
-            isize nr, nc;
-            nr, nc = term_size(stdout, DEF_ROWS, DEF_COLS);
-            m.rows = max(2, nr);
-            m.cols = max(4, nc);
+    m.tty_mode = detached || (isatty(stdin) && isatty(stdout));
+    if m.tty_mode && !m.fixed_size && !detached {
+        isize nr, nc;
+        nr, nc = term_size(stdout, DEF_ROWS, DEF_COLS);
+        m.rows = max(2, nr);
+        m.cols = max(4, nc);
+    }
+    i64 ready = -1;
+    if SESSION_RELAY && m.tty_mode {
+        m.relay = endpoint("host", m.session.c());
+        if m.relay < 0 {
+            fprintf(stderr, "tmux: cannot create session (duplicate name?): %s\n", m.session.c());
+            return 1;
         }
+        m.control = endpoint("ctrl", m.session.c());
+        [2]i32 ends;
+        if (m.control < 0 || pipe(&ends[0]) < 0)
+            return 1;
+        i64 pid = session_fork();
+        if (pid < 0)
+            return 1;
+        if pid > 0 {
+            close(m.relay);
+            close(m.control);
+            close(ends[1] as i64);
+            u8 ok;
+            i64 n = read(ends[0] as i64, &ok, 1);
+            close(ends[0] as i64);
+            if n != 1 {
+                fprintf(stderr, "tmux: session startup failed\n");
+                return 1;
+            }
+            if (detached)
+                return 0;
+            return attach(m.session.c());
+        }
+        close(ends[0] as i64);
+        ready = ends[1] as i64;
+        session_background();
+    } else if m.tty_mode {
         tty.enter_raw();
         write_all(stdout, TERM_ALT_ON, strlen(TERM_ALT_ON) as isize);
     }
 
     if mux_new_window(&m, m.def_win_name.view()) == null {
-        if (m.tty_mode)
+        if (m.tty_mode && m.relay < 0)
             write_all(stdout, TERM_ALT_OFF, strlen(TERM_ALT_OFF) as isize);
         fprintf(stderr, "tmux: failed to open pty\n");
         return 1;
     }
-
+    if ready >= 0 {
+        write(ready, "1", 1);
+        close(ready);
+    }
+    i64 input = if (m.relay >= 0) m.relay else stdin;
     m.running = true;
     bool stdin_eof = false;
     Vec<PollFd> pfds;
@@ -1091,15 +1307,20 @@ fn isize main(isize argc, **u8 argv) {
     [4096]u8 buf;
 
     while m.running && !m.wins.empty() {
-        mux_check_resize(&m);
-        if (m.tty_mode && m.dirty)
-            mux_render_tty(&m);
+        if m.relay >= 0 {
+            if (!update_client(&m))
+                break;
+        } else {
+            mux_check_resize(&m);
+            if (m.tty_mode && m.dirty)
+                mux_render_tty(&m);
+        }
 
         pfds.clear();
         map_w.clear();
         map_p.clear();
         if !stdin_eof {
-            PollFd pfd = { .fd = stdin as i32, .events = POLLIN };
+            PollFd pfd = { .fd = input as i32, .events = POLLIN };
             pfds.push(pfd);
         }
         for (isize wi = 0; wi < m.wins.len(); wi += 1) {
@@ -1127,11 +1348,16 @@ fn isize main(isize argc, **u8 argv) {
             i16 rev = pfds.at(0).revents;
             pstart = 1;
             if (rev & POLLIN) != 0 {
-                i64 r = read(stdin, &buf[0], sizeof(buf) as i64);
-                if (r > 0)
-                    for (isize k = 0; k < r as isize && m.running; k += 1)
+                i64 r = read(input, &buf[0], sizeof(buf) as i64);
+                if r > 0 {
+                    if (m.relay >= 0 && !update_client(&m))
+                        break;
+                    for (isize k = 0; k < r as isize && m.running; k += 1) {
+                        if (m.relay >= 0 && m.connection == 1)
+                            break;
                         mux_handle_key(&m, buf[k]);
-                else if (r == 0 || (r < 0 && r != -EINTR && r != -EAGAIN))
+                    }
+                } else if (r == 0 || (r < 0 && r != -EINTR && r != -EAGAIN))
                     stdin_eof = true;
             } else if (rev & (POLLHUP | POLLERR | POLLNVAL)) != 0 {
                 stdin_eof = true;
@@ -1160,8 +1386,9 @@ fn isize main(isize argc, **u8 argv) {
                 p.pid = -1;
             if (rev == 0 && !closed)
                 continue;
-            while true {
-                i64 r = read(p.master_fd, &buf[0], sizeof(buf) as i64);
+            // Bound each drain so a continuously writing pane cannot starve input.
+            for (isize batch = 0; batch < 32 || closed; batch += 1) {
+                i64 r = terminal_read(p.master_fd, &buf[0], countof(buf), &p.last_cr);
                 if r > 0 {
                     pane_feed(p, &buf[0], r as isize);
                     if (wi == m.active_win)
@@ -1201,7 +1428,10 @@ fn isize main(isize argc, **u8 argv) {
         mux_close_window(&m, m.wins.len() - 1, true);
     free(m.screen as *u8);
 
-    if m.tty_mode {
+    if m.relay >= 0 {
+        close(m.control);
+        close(m.relay);
+    } else if m.tty_mode {
         write_all(stdout, TERM_SGR_RESET, strlen(TERM_SGR_RESET) as isize);
         write_all(stdout, TERM_CURSOR_SHOW, strlen(TERM_CURSOR_SHOW) as isize);
         write_all(stdout, TERM_ALT_OFF, strlen(TERM_ALT_OFF) as isize);

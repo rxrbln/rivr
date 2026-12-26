@@ -172,3 +172,10 @@ pub fn i64 start_piped(i64 sock, *u8 cmd, **u8 envp, *i32 in_p, *i32 out_p, *i32
 
     pid
 }
+
+pub const bool SESSION_RELAY = false;
+pub fn i64 session_fork() return fork();
+pub fn session_background() {
+    setsid();
+}
+pub fn i64 session_write_now(i64 fd, *u8 buf, i64 n) return write(fd, buf, n);
