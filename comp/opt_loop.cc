@@ -3454,7 +3454,8 @@ RIVR_NOINLINE static void rewriteIVExits(Opt& O, const Opt::Loop& L, Inst* iv, I
       bool seen = false;
       for (Inst* o : outs)
         seen |= o == u;
-      if (!u->dead && !L.in[u->bb->id] && !seen)
+      // (no code for debug markers: they lose the value with the counter)
+      if (!u->dead && u->op != Op::DbgValue && !L.in[u->bb->id] && !seen)
         outs.push(u);
     }
     for (Inst* u : outs)
