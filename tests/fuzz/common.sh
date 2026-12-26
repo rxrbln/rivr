@@ -46,7 +46,9 @@ build_tool() {
 
 # tests/'s simulator of a target among the configurations $1
 build_sims() {
-	case " $1" in *" bfin/"*)
-		[ build/bfinrun -nt tests/bfinrun.cc ] || ${CXX:-g++} -O2 -std=c++17 -Wall -o build/bfinrun tests/bfinrun.cc || exit 1 ;;
-	esac
+	for s in bfin i860; do
+		case " $1" in *" $s/"*)
+			[ build/${s}run -nt tests/${s}run.cc ] || ${CXX:-g++} -O2 -std=c++17 -Wall -o build/${s}run tests/${s}run.cc || exit 1 ;;
+		esac
+	done
 }
