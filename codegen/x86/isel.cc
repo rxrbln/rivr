@@ -2477,6 +2477,15 @@ struct Sel : ISel {
     return true;
   }
   void vecShiftBy(MInst& m, Inst* i) override {
+    if (i->args[1]->op != ::Op::VSplat) {
+      const u32 k = log2u(laneBytes(i->ty)), o = (u32)i->op - (u32)::Op::Shl;
+      m.op = (u16)((k == 1 ? VPSLLVW : VPSLLVD) + o);
+      m.nu = 2;
+      m.r[2] = reg(i->args[1]);
+      m.aux |= opSize(i) | (k == 3 || k == 1 ? (u32)X_W : 0u);
+      put(vm(m));
+      return;
+    }
     u32 c = newV(RC_VEC), a = m.r[1];
     MInst& s = putVmRR(MOVQ_XG, c, reg(i->args[1]->args[0]));
     if (vex() || evex())

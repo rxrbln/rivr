@@ -1098,6 +1098,8 @@ bool X86::enableExt64(ExtQuery q) {
   vec.widen = false;
   vec.entry = 0;
   vec.regs = p->regs;
+  vec.shiftVar[0] = p->bytes == 64 ? 2 | 4 | 8 : 4 | 8;
+  vec.shiftVar[1] = p->bytes == 64 ? 2 | 4 | 8 : 4;
   vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FTOI | VC_CVT | VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
   vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED | VC_HALF;
   if (p->bytes == 64) {

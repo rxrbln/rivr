@@ -201,6 +201,7 @@ bool ARM32::enableExt(ExtQuery q) {
   if ((ext & EXT_NEON) && !hadNeon) {
     vec.bytes = 16;
     vec.avg = vec.shiftBy = vec.reverse = vec.bswap = true;
+    vec.shiftVar[0] = vec.shiftVar[1] = 1 | 2 | 4;
     vec.abd = 1 | 2 | 4;
     vec.mulhi = vec.mulhs = 2 | 4;  // vmull, vshrn
     vec.mulLong = true;

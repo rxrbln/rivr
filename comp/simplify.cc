@@ -381,6 +381,7 @@ static bool sameArg(Inst* a, Inst* b) {
 }
 bool valueEqual(Inst* x, Inst* y) {
   if (x->op != y->op || x->ty != y->ty || x->imm != y->imm || x->size != y->size || x->sign != y->sign ||
+      (x->noOvf != y->noOvf && x->op >= Op::Shl && x->op <= Op::ShrA) ||
       valuePtr(x) != valuePtr(y) || valueEffAux(x) != valueEffAux(y) || x->args.n != y->args.n)
     return false;
   if (!x->args.n)

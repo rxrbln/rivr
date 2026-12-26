@@ -1252,6 +1252,12 @@ struct Vectorizer : VecBase {
   }
   // a shift by an invariant count that is not constant
   bool shiftBy(Inst* x) { return U.shiftBy && x->op >= Op::Shl && x->op <= Op::ShrA && x->args[1]->op != Op::Const && !laneValue(x->args[1]); }
+  // the count of shift x is below the lane width
+  bool countFits(Inst* x) { return (x->noOvf && 8 * S >= 32) || fits(range(x->args[1]), log2u(8 * S), false); }
+  // a shift of each lane by its own count
+  bool shiftVar(Inst* x) {
+    return x->op >= Op::Shl && x->op <= Op::ShrA && (U.shiftVar[x->op == Op::ShrA] & S) && laneValue(x->args[1]) && countFits(x);
+  }
   // the count of x stays a word
   bool wordCount(Inst* x) {
     return (x->op >= Op::Shl && x->op <= Op::ShrA && x->args[1]->op == Op::Const) || x->op == Op::RotL || x->op == Op::RotR;
@@ -1272,7 +1278,7 @@ struct Vectorizer : VecBase {
     u8 lt = vty(x);
     bool fl = isVecFloat(lt), ft = fl && x->ty == laneTy(lane);
     u32 bits = 8 * S, c = U.caps[lt - IT_V8], fc = caps();
-    bool cnt = x->args.n > 1 && x->args[1]->op == Op::Const && (u64)x->args[1]->imm < bits, by = shiftBy(x) && operand(x->args[1]);
+    bool cnt = x->args.n > 1 && x->args[1]->op == Op::Const && (u64)x->args[1]->imm < bits, by = (shiftBy(x) && operand(x->args[1])) || shiftVar(x);
     switch (x->op) {
     case Op::Add:
     case Op::Sub:
@@ -3583,7 +3589,7 @@ struct Vectorizer : VecBase {
     // the counts of shifts, unless known below the lane width
     Vec<u8> tested;
     for (Inst* x : seq) {
-      if (role[x->id] != 1 || !shiftBy(x) || fits(range(x->args[1]), log2u(8 * S), false))
+      if (role[x->id] != 1 || !shiftBy(x) || countFits(x))
         continue;
       Inst* c = x->args[1];
       if (!tested.n)

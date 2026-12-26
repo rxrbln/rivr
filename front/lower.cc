@@ -2691,6 +2691,10 @@ struct Lower {
         bool op = x->op == Op::Add || x->op == Op::Sub || x->op == Op::Mul || x->op == Op::Shl;
         r->noOvf = op && ((x->args[0] == a && (x->args[1] == b || isC(x->args[1]))) || (x->args[0] == b && (x->args[1] == a || isC(x->args[1]))));
       }
+      // the shift made here; a value from before is either's
+      if (e->op == T_SHL || e->op == T_SHR)
+        if (Inst* d = r->op == Op::SExt || r->op == Op::ZExt ? r->args[0] : r; (d->op == Op::Shl || d->op == Op::ShrL || d->op == Op::ShrA) && d->args[0] == a && d->args[1] == b)
+          d->noOvf = e->noOvf && t->size() <= 4 && (d->noOvf || d->id >= id);
       // only this division: a simplification may give another value
       if (e->exact && (r->op == Op::DivS || r->op == Op::DivU) && r->args[0] == a && r->args[1] == b)
         r->ptr = true;

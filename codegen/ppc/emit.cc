@@ -488,6 +488,7 @@ bool PPC::enableExt(ExtQuery q) {
   vec = VecUnit();
   vec.bytes = 16;
   vec.avg = vec.shiftBy = true;
+  vec.shiftVar[0] = vec.shiftVar[1] = ext & EXT_VSX ? 1 | 2 | 4 | 8 : 1 | 2 | 4;
   vec.abd = ext & EXT_ABSDU ? 1 | 2 | 4 : 0;
   vec.accw = 4;
   vec.dotw = true;

@@ -335,7 +335,7 @@ struct Inst {
   u8 zeroAbove = 0;  // -O1: the bits from this one up are zero, 0 if unknown
   u8 signBits = 0;   // -O1: the value is the sign extension of this many low bits, 0 if unknown
   bool touched : 1;  // changed since Opt::simplify() looked at it
-  bool noOvf : 1;    // DivS, RemS: not of the least 32-bit value by -1; SExt: its operand is its own extension (lowering); VStore: saturates; only for evalConst, of imm bits: Add, Sub, Mul signed, shifts by less
+  bool noOvf : 1;    // DivS, RemS: not of the least 32-bit value by -1; SExt: its operand is its own extension (lowering); VStore: saturates; only for evalConst, of imm bits: Add, Sub, Mul signed, shifts by less; Shl, ShrL, ShrA: the count is below 32
   bool guess : 1;    // Load, Store: a loop pass's copy for a step the source may not reach: no warnings
   Block* bb = nullptr;
   SmallVec<Inst*, 2> args;
@@ -942,6 +942,7 @@ struct VecUnit {
   bool reverse = false;      // VReverse of full fixed-width vectors
   bool avg = false;          // UAvg on 8- and 16-bit lanes
   bool shiftBy = false;      // shifts also by the splat of a count below the lane width
+  u8 shiftVar[2] = {};       // shifts by the counts of lanes of these bytes (1 | 2 | 4 | 8): Shl and ShrL, ShrA
   u8 abd = 0;                // UAbd on lanes of these bytes (1 | 2 | 4)
   u8 accw = 0;               // VAccW: byte lanes summed into lanes of these bytes (0 none)
   bool sad = false;          // VAccW of the absolute differences of two byte vectors

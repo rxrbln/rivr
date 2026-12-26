@@ -1000,6 +1000,13 @@ struct Sel : ISel {
     }
     return false;
   }
+  // (by a splat: vxForms)
+  void vecShiftBy(MInst& m, Inst* i) override {
+    m.op = (u16)(VSLL_VV + ((u32)i->op - (u32)::Op::Shl));
+    m.nu = 2;
+    m.r[2] = reg(i->args[1]);
+    put(m);
+  }
   // counts beyond the 5-bit immediates from a register (vsll.vx)
   void vecPut(MInst& m, const VecForm& f, Inst* i) override {
     if (f.shape == VS_SHIFT && m.imm >= 32) {

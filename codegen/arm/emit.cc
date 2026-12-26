@@ -150,6 +150,7 @@ ARM::ARM(bool macos, bool krnl) {
   vec.regs = 32;
   vec.seg = 4;  // ld2-ld4, st2-st4 into v28-v31
   vec.avg = vec.shiftBy = true;
+  vec.shiftVar[0] = vec.shiftVar[1] = 1 | 2 | 4 | 8;  // ushl, sshl
   vec.abd = 1 | 2 | 4;
   vec.mulhi = vec.mulhs = 2 | 4;  // umull, umull2, uzp2 (SVE: umulh)
   vec.mulLong = true;             // smull, smull2, shrn, shrn2
