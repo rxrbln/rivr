@@ -405,10 +405,10 @@ struct Licm {
   RIVR_NOINLINE void key(const MInst& m, u64* k) {
     u32 x = m.r[0] - VREG0;
     k[0] = m.op | (u64)m.nd << 16 | (u64)m.nu << 24 | (u64)m.base << 32 | (u64)m.index << 40 |
-           (u64)m.shift << 48;
+           (u64)m.shift << 48 | (u64)m.msize << 56;
     k[1] = (u64)m.imm;
     k[2] = m.sym | (u64)m.aux << 32;
-    k[3] = m.msize | (u64)f.vclass[x] << 8 | (u64)(x < f.vsub.n ? f.vsub[x] : 0) << 16 | (u64)m.flags << 24;
+    k[3] = (u64)f.vclass[x] | (u64)(x < f.vsub.n ? f.vsub[x] : 0) << 8 | (u64)m.flags << 16 | (u64)(u32)m.coff << 32;
     for (u32 j = 0; j < MI_OPS - 1; j++)
       k[KEY_FIELDS + j] = j >= m.nu ? 0 : m.r[m.nd + j] == m.r[0] ? ~0ull
                                                                   : rep(m.r[m.nd + j]);

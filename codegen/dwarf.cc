@@ -814,8 +814,9 @@ void line(DebugSection& s, Obj& o, ObjTarget& T, const Layout& L) {
   w.lengthEnd(len);
 }
 
-void pad(W& w, u32 start) {
-  while ((w.b.n - start) % w.asz)
+void pad(W& w, u32 start, u32 align = 0) {
+  u32 al = align ? align : w.asz;
+  while ((w.b.n - start) % al)
     w.u8_(0);  // DW_CFA_nop
 }
 
@@ -855,10 +856,37 @@ static i64 chooseDataAlign(const Obj& o, const ObjTarget& T, u32 asz) {
   return -(i64)asz;
 }
 
-static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f, i64 dAlign) {
+static u32 chooseCodeAlign(const Obj& o, const ObjTarget& T) {
+  switch (T.elfMachine) {
+  case EM_AARCH64:
+  case EM_PPC:
+  case EM_PPC64:
+  case EM_SPARC:
+  case EM_SPARC32PLUS:
+  case EM_SPARCV9:
+  case EM_MIPS:
+  case EM_ALPHA:
+  case EM_PARISC:
+  case EM_ARM: break;
+  default: return 1;
+  }
+  for (u32 fi = 0; fi < o.funcs.n; fi++) {
+    if (!o.funcs[fi].emitted)
+      continue;
+    u64 at = o.funcs[fi].off;
+    for (const CfiEvent& e : o.funcs[fi].cfi) {
+      if ((e.off - at) & 3)
+        return 1;
+      at = e.off;
+    }
+  }
+  return 4;
+}
+
+static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f, u32 cAlign, i64 dAlign) {
   u64 at = f.off;
   for (const CfiEvent& e : f.cfi) {
-    advance(w, e.off - at);
+    advance(w, (e.off - at) / cAlign);
     at = e.off;
     switch (e.kind) {
     case CFI_DEF:
@@ -923,13 +951,14 @@ static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f, i64 dAlign
 }
 
 RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<Pair<u32, u32>>* eh) {
+  u32 cAlign = chooseCodeAlign(o, T);
   i64 dAlign = chooseDataAlign(o, T, T.wordBits() / 8);
   u32 cie = w.lengthStart();
   w.u32_(eh ? 0 : 0xffffffff);  // CIE id
   bool v1 = eh && T.dwarfRA < 256;
   w.u8_(v1 ? 1 : 3);  // version: .eh_frame's where the column fits its byte
   w.u8_(0);           // no augmentation
-  w.uleb(1);          // code alignment, offsets are in bytes
+  w.uleb(cAlign);     // code alignment factor
   w.sleb(dAlign);     // data alignment
   if (v1)
     w.u8_(T.dwarfRA);
@@ -965,7 +994,7 @@ RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<Pair<u32, u32>>* eh) {
       w.text(f.off);
     }
     w.addr(f.size);
-    emitCfiEvents(w, T, f, dAlign);
+    emitCfiEvents(w, T, f, cAlign, dAlign);
     pad(w, fde);
     w.lengthEnd(fde);
   }
@@ -1000,7 +1029,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     if (!f.emitted || !f.ehSites.n)
       continue;
     anyLsda = true;
-    while (exceptTab.n & 3)
+    while (exceptTab.n & (ptr - 1))
       xw.u8_(0);
     lsdaOff[fi] = (i32)exceptTab.n;
     // Build action table with fixed-point iteration for SLEB128 relative displacements
@@ -1070,18 +1099,28 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     clw.uleb(csBuf.n);
     u32 bodyBeforeTtype = 1 + csLenBuf.n + csBuf.n + actBuf.n;
     if (hasTypes) {
-      // Compute ULEB128 size of ttypeBaseOff (including alignment padding to 4 bytes)
-      u32 ulebBytes = 1, padBytes = 0, ttOff = 0;
-      for (u32 it = 0; it < 3; it++) {
+      // Compute ULEB128 size of ttypeBaseOff (including alignment padding to ptr bytes)
+      auto ulebLen = [](u32 v) {
+        u32 n = 1;
+        while (v >= 0x80) {
+          v >>= 7;
+          n++;
+        }
+        return n;
+      };
+      u32 padBytes = 0, ttOff = 0;
+      for (u32 ulebBytes = 1;; ulebBytes++) {
         u32 ttypeStart = exceptTab.n + ulebBytes + bodyBeforeTtype;
-        padBytes = (4 - (ttypeStart & 3)) & 3;
+        padBytes = (ptr - (ttypeStart & (ptr - 1))) & (ptr - 1);
         ttOff = bodyBeforeTtype + padBytes + f.ehTypes.n * ptr;
-        Vec<u8> tmp;
-        W tw{tmp, T.bigEndian, 4};
-        tw.uleb(ttOff);
-        if (tmp.n == ulebBytes)
+        u32 need = ulebLen(ttOff);
+        if (need == ulebBytes)
           break;
-        ulebBytes = tmp.n;
+        if (need < ulebBytes) {
+          padBytes += ptr;
+          ttOff += ptr;
+          break;
+        }
       }
       xw.uleb(ttOff);
       xw.u8_(0x01);  // call-site encoding: uleb128
@@ -1106,6 +1145,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     if (lsdaSpan)
       (*lsdaSpan)[fi] = makePair((u32)lsdaOff[fi], exceptTab.n - (u32)lsdaOff[fi]);
   }
+  u32 cAlign = chooseCodeAlign(o, T);
   i64 dAlign = chooseDataAlign(o, T, T.wordBits() / 8);
   auto emitCie = [&](bool withPers) -> u32 {
     u32 cie = ew.lengthStart();
@@ -1123,7 +1163,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
       ew.u8_('R');
       ew.u8_(0);
     }
-    ew.uleb(1);       // code alignment factor
+    ew.uleb(cAlign);  // code alignment factor
     ew.sleb(dAlign);  // data alignment factor
     if (v3)
       ew.uleb(T.dwarfRA);
@@ -1154,7 +1194,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
         ew.uleb(raFact);
       }
     }
-    pad(ew, cie);
+    pad(ew, cie, ptr);
     ew.lengthEnd(cie);
     return cie;
   };
@@ -1178,8 +1218,8 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     } else {
       ew.uleb(0);
     }
-    emitCfiEvents(ew, T, f, dAlign);
-    pad(ew, fde);
+    emitCfiEvents(ew, T, f, cAlign, dAlign);
+    pad(ew, fde, ptr);
     ew.lengthEnd(fde);
   }
 }

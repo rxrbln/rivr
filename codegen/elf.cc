@@ -836,9 +836,15 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       dSecName[g] = sn.intern();
     }
   }
+  bool anyEhSites = false;
+  for (const ObjFunc& of : o.funcs)
+    if (of.emitted && of.ehSites.n) {
+      anyEhSites = true;
+      break;
+    }
   // loop heads align within it (Emitter::loopAlign)
   // linker relaxation: not with code lengths in tables (DWARF, frames) or split sections
-  bool relax = T.linkRelax && !debug && o.ehSyms < 0;
+  bool relax = T.linkRelax && !debug && o.ehSyms < 0 && !o.emitEhFrame && !anyEhSites;
   for (u32 i = 0; i < o.funcs.n; i++)
     relax &= !o.funcs[i].emitted || !fSecName[i];
   u32 secIdx[Global::NONE] = {};  // by Global::Sect
@@ -1189,14 +1195,16 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   };
   // Helper to map an unfiltered o.text offset to its output section index and delta.
   struct FSpan {
-    u32 off, end, fi;
+    u32 off, end, outOff;
     i32 cIdx;
   };
   Vec<FSpan> fSpans;
   if (filterText) {
+    if (o.startSize)
+      fSpans.push(FSpan{o.startOff, o.startOff + o.startSize, 0, -1});
     for (u32 fi = 0; fi < o.funcs.n; fi++)
       if (o.funcs[fi].emitted)
-        fSpans.push(FSpan{o.funcs[fi].off, o.funcs[fi].off + o.funcs[fi].size, fi, fCustomIdx[fi]});
+        fSpans.push(FSpan{o.funcs[fi].off, o.funcs[fi].off + o.funcs[fi].size, fOffOv[fi], fCustomIdx[fi]});
     std::sort(fSpans.p, fSpans.p + fSpans.n, [](const FSpan& a, const FSpan& b) { return a.off < b.off; });
   }
   auto routeCode = [&](u32 off, i32& cIdx, i64& cDelta) {
@@ -1209,7 +1217,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
                    fSpans.p);
     if (lo < fSpans.n && off >= fSpans[lo].off && off < fSpans[lo].end) {
       cIdx = fSpans[lo].cIdx;
-      cDelta = (i64)fOffOv[fSpans[lo].fi] - (i64)fSpans[lo].off;
+      cDelta = (i64)fSpans[lo].outOff - (i64)fSpans[lo].off;
     }
   };
 
@@ -1265,12 +1273,6 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       litMap.push(makePair(cIdx >= 0 ? cCodeIdx[(u32)cIdx] : textIdx, (u32)((i64)off + cDelta)));
     }
   }
-  bool anyEhSites = false;
-  for (const ObjFunc& of : o.funcs)
-    if (of.emitted && of.ehSites.n) {
-      anyEhSites = true;
-      break;
-    }
   Vec<EhReloc> ehRelocs, exceptRelocs;
   bool needPers = false;
   Vec<u32> refGlobals;
@@ -1418,7 +1420,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     for (ElfReloc& x : perReloc[i]) {
       if (x.relax) {
         if (relax)
-          rela(dstR, T, x.off, 0, x.type, x.addend, dstBytes, 4);
+          rela(dstR, T, (u64)((i64)x.off + cDelta), 0, x.type, x.addend, dstBytes, 4);
         continue;
       }
       if (x.atLabel) {
@@ -1522,7 +1524,15 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       undefined(RS_DATA, gi);
     Out rr{Vec<u8>(), e.be, e.is64};
     if (needPers) {
-      u32 pSym = e.globalIndex(e.global("__gxx_personality_v0", STB_GLOBAL, STT_NOTYPE, 0, 0, 0));
+      ::Sym persName = strtab.intern("__gxx_personality_v0");
+      u32 pSym = 0;
+      for (u32 i = 0; i < o.funcs.n && !pSym; i++)
+        if (o.funcs[i].emitted && !o.funcs[i].local && o.funcs[i].name == persName)
+          pSym = funcSym[i];
+      if (!pSym)
+        pSym = internUndef(undefs, persName, [&]() {
+          return e.globalIndex(e.global("__gxx_personality_v0", STB_GLOBAL, STT_NOTYPE, 0, 0, 0));
+        });
       rela(rr, T, 0, pSym, T.elfAbsWord, 0, e.owned[OWN_EH_REF], ehWord);
     }
     for (u32 i = 0; i < refGlobals.n; i++) {

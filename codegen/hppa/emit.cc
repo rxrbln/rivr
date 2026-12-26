@@ -631,7 +631,7 @@ struct HppaEmitter : Emitter {
   }
   void dsInfo(const MInst& m, DsInfo& d) override {
     bool clob;
-    T.operands(m, d.uses, d.defs, clob);
+    instOperands(T, f, m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
     // Word shifts form 31 - count with subi, left rotates negate with sub.
     if (m.op == ADDI || m.op == ADDC || m.op == SUB || m.op == SUBI || m.op == SUBB || (m.op == ADD && (m.flags & MF_VOL)) ||
@@ -640,7 +640,7 @@ struct HppaEmitter : Emitter {
       d.defs.push(CARRY);
     if (m.op == ADDC || m.op == SUBB)
       d.uses.push(CARRY);
-    d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == ATOMIC_CAS || m.op == SYNC || (m.flags & (MF_VOL | MF_HERE));
+    d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == ATOMIC_CAS || m.op == SYNC || m.op == OP_ASM || (m.flags & (MF_VOL | MF_HERE));
     d.call = clob;
     d.load = (m.op >= LDB && m.op <= LDD) || m.op == FLDW || m.op == FLDD;
     d.store = (m.op >= STB && m.op <= STD) || m.op == FSTW || m.op == FSTD;
@@ -1394,10 +1394,10 @@ void HPPA::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   if (krnl) {
     // krnl places [sp-8]=argc, [sp-4]=argv below the 64-byte-aligned upward-growing sp.
     if (args) {
-      putN(o.text, memop(0x12, SP, 26, -8), 4, true);    // ldw -8(sp), r26 (argc)
-      putN(o.text, memop(0x12, SP, 25, -4), 4, true);    // ldw -4(sp), r25 (argv)
+      putN(o.text, memop(0x12, SP, 26, -8), 4, true);  // ldw -8(sp), r26 (argc)
+      putN(o.text, memop(0x12, SP, 25, -4), 4, true);  // ldw -4(sp), r25 (argv)
     }
-    putN(o.text, ldo(SP, SP, 64), 4, true);              // allocate main's 64-byte frame
+    putN(o.text, ldo(SP, SP, 64), 4, true);  // allocate main's 64-byte frame
     o.relocs.push(Reloc{o.text.n, REL_PCREL17, RS_FUNC, mainIdx, 0});
     putN(o.text, bl(RP, 0, false), 4, true);
     putN(o.text, NOP, 4, true);
@@ -1409,10 +1409,10 @@ void HPPA::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     else
       putN(o.text, ldo(R0, R19, 0), 4, true);
     // Allocate 64-byte-aligned 1344-byte abi::IoRing at sp (already 64-byte aligned).
-    putN(o.text, copy(SP, 26), 4, true);                 // r26 = &ring
-    putN(o.text, ldo(SP, SP, 1408), 4, true);            // advance sp past ring + frame
-    putN(o.text, copy(26, R21), 4, true);                // r21 = cursor
-    putN(o.text, ldo(26, R22, 1344), 4, true);           // r22 = end
+    putN(o.text, copy(SP, 26), 4, true);        // r26 = &ring
+    putN(o.text, ldo(SP, SP, 1408), 4, true);   // advance sp past ring + frame
+    putN(o.text, copy(26, R21), 4, true);       // r21 = cursor
+    putN(o.text, ldo(26, R22, 1344), 4, true);  // r22 = end
     // Zero loop: stw r0, 0(r21); ldo 4(r21), r21; comb,<< r21, r22, -16; nop
     putN(o.text, memop(0x1a, R21, R0, 0), 4, true);
     putN(o.text, ldo(R21, R21, 4), 4, true);
@@ -1426,12 +1426,12 @@ void HPPA::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     putN(o.text, ldo(R0, R21, 15), 4, true);
     putN(o.text, memop(0x1a, 26, R21, 20), 4, true);
     putN(o.text, ldo(R0, R21, 5), 4, true);
-    putN(o.text, memop(0x18, 26, R21, 64), 4, true);     // stb r21, 64(r26)
-    putN(o.text, memop(0x1a, 26, R19, 92), 4, true);     // stw r19, 92(r26)
-    putN(o.text, ldo(R0, 25, 0), 4, true);               // r25 = flags = 0
-    putN(o.text, ldo(R0, R20, 1), 4, true);              // r20 = kRingEnter = 1
-    putN(o.text, 0x00000008u, 4, true);                  // break 0, 8
-    putN(o.text, bl(R0, -8, true), 4, true);             // b,n .
+    putN(o.text, memop(0x18, 26, R21, 64), 4, true);  // stb r21, 64(r26)
+    putN(o.text, memop(0x1a, 26, R19, 92), 4, true);  // stw r19, 92(r26)
+    putN(o.text, ldo(R0, 25, 0), 4, true);            // r25 = flags = 0
+    putN(o.text, ldo(R0, R20, 1), 4, true);           // r20 = kRingEnter = 1
+    putN(o.text, 0x00000008u, 4, true);               // break 0, 8
+    putN(o.text, bl(R0, -8, true), 4, true);          // b,n .
     return;
   }
   putN(o.text, ldo(SP, SP, w64 ? 128 : 64), 4, true);

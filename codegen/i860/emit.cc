@@ -108,7 +108,7 @@ static const RelocRow relocRows[] = {
 
 I860::I860() {
   setRelocs(relocRows);
-  stackAlign = 8;
+  stackAlign = 16;
   name = "i860";
   is64 = false;
   elfMachine = 7;  // EM_860
@@ -343,9 +343,9 @@ struct I860Emitter : Emitter {
   }
   void dsInfo(const MInst& m, DsInfo& d) override {
     bool clob;
-    T.operands(m, d.uses, d.defs, clob);
+    instOperands(T, f, m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
-    d.barrier = clob || xfer(m) || m.op == CMPBR || m.op == P_ENTRY || m.op == SYSCALL;
+    d.barrier = clob || xfer(m) || m.op == CMPBR || m.op == P_ENTRY || m.op == SYSCALL || m.op == OP_ASM;
     d.call = clob;
     d.load = m.op >= LDB && m.op <= LDLX;
     d.store = m.op >= STB && m.op <= FSTQ;
@@ -666,7 +666,7 @@ struct I860Emitter : Emitter {
     bool clob;
     a.uses.clear();
     a.defs.clear();
-    T.operands(m, a.uses, a.defs, clob);
+    instOperands(T, f, m, a.uses, a.defs, clob);
     a.store = m.op >= STB && m.op <= FSTQ;
     a.mem = a.store || (m.op >= LDB && m.op <= LDLX);
   }

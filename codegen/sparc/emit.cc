@@ -408,7 +408,7 @@ void SPARC::finalize(MFunc& f) {
         continue;
       uses.clear();
       defs.clear();
-      operands(m, uses, defs, clob);
+      instOperands(*this, f, m, uses, defs, clob);
       for (u32 r : uses)
         used.set(r);
       for (u32 r : defs)
@@ -554,7 +554,7 @@ struct SparcEmitter : Emitter {
   i64 stackBias() override { return v9 ? BIAS64 : 0; }
   void dsInfo(const MInst& m, DsInfo& d) override {
     bool clob;
-    T.operands(m, d.uses, d.defs, clob);
+    instOperands(T, f, m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
     if (m.op == CMP || m.op == ADDCC || m.op == SUBCC || m.op == SUBXCC || (m.op <= XNOR && (m.aux & 1)) || m.op == FCMP || m.op == TA ||
         m.op == CBCOND || m.op == MULSCC || (m.op == ATOMIC_RMW && m.imm != FENCE_OP))
@@ -571,7 +571,7 @@ struct SparcEmitter : Emitter {
       d.defs.push(GSR);
     if (m.op == FALIGNDATA || m.op == BSHUFFLE || m.op == FPACK16)
       d.uses.push(GSR);
-    d.barrier = clob || xfer(m) || m.op == SAVE || m.op == P_ENTRY || m.op == WRGSR || m.op == ATOMIC_RMW || m.op == ATOMIC_CAS;
+    d.barrier = clob || xfer(m) || m.op == SAVE || m.op == P_ENTRY || m.op == WRGSR || m.op == ATOMIC_RMW || m.op == ATOMIC_CAS || m.op == OP_ASM;
     d.call = clob;
     d.load = (m.op >= LDUB && m.op <= LDX) || m.op == LDF || m.op == LDDF;
     d.store = (m.op >= STB && m.op <= STX) || m.op == STF || m.op == STDF;

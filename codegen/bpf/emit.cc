@@ -91,8 +91,6 @@ void BPF::finalize(MFunc& f) {
     off += s.size;
   }
   f.frameSize = alignUp(off, maxAl);
-  if ((ext & EXT_KERNEL) && f.frameSize > 512)
-    fatal("bpf(+kernel): stack frame of '%s' exceeds 512-byte verifier limit (%lld)", S(f.name), (long long)f.frameSize);
   // Reserve 8 bytes at [r10 - 8] as a temporary save slot if any frame access
   // (including negative peeled displacements) exceeds signed 16-bit range.
   auto needsLarge = [&]() -> bool {
@@ -111,6 +109,8 @@ void BPF::finalize(MFunc& f) {
     if (!fits32(-f.frameSize))
       fatal("bpf: stack frame of '%s' exceeds 2 GiB (%lld)", S(f.name), (long long)f.frameSize);
   }
+  if ((ext & EXT_KERNEL) && f.frameSize > 512)
+    fatal("bpf(+kernel): stack frame of '%s' exceeds 512-byte verifier limit (%lld)", S(f.name), (long long)f.frameSize);
   for (MSlot& s : f.slots)
     if (s.size)
       s.offset -= f.frameSize;
@@ -474,13 +474,13 @@ struct BpfEmitter : Emitter {
       insn(BPF_JMP | 0x80, 0, 1, 0, 0);
       break;
     case P_TAIL:
-      if (v4) {
-        reloc(REL_CALL, RS_FUNC, m.sym, 0);
-        insn(BPF_JMP32 | 0x00, 0, 0, 0, 0);
-      } else if (callTails) {
+      if (callTails) {
         reloc(REL_CALL, RS_FUNC, m.sym, 0);
         insn(BPF_JMP | 0x80, 0, 1, 0, 0);
         insn(BPF_JMP | 0x90, 0, 0, 0, 0);
+      } else if (v4) {
+        reloc(REL_CALL, RS_FUNC, m.sym, 0);
+        insn(BPF_JMP32 | 0x00, 0, 0, 0, 0);
       } else {
         reloc(REL_JA, RS_FUNC, m.sym, 0);
         insn(BPF_JMP | 0x00, 0, 0, 0, 0);
@@ -517,7 +517,7 @@ struct BpfEmitter : Emitter {
 void BPF::emit(MFunc& f, Obj& o) {
   BpfEmitter e(f, o, bigEndian, (ext & EXT_V4) != 0);
   const bool far = !e.v4 && !object && e.maxBytes() > callReach / 2;
-  e.callTails = object || far;
+  e.callTails = object || far || (ext & EXT_KERNEL);
   if (far)
     callIslands(*this, o, false, true);
   e.run();

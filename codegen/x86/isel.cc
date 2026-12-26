@@ -1464,7 +1464,7 @@ struct Sel : ISel {
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::LtC || c->op == ::Op::VAll || sseCmp(c) || x87Cmp(c); }
   bool foldsSelect(Inst* c) override {
     for (Inst* u : c->users)
-      if (u->op == ::Op::Select && u->ty == IT_F128)
+      if (u->op == ::Op::Select && isFloatTy(u->ty) && !sseF(u->ty))
         return false;
     return isCmp(c->op) || c->op == ::Op::LtC || sseCmp(c) || (m32 && (unit & EXT_CMOV) && x87Cmp(c));
   }
@@ -4874,7 +4874,7 @@ struct Sel : ISel {
   }
 
   RIVR_NOINLINE void selectOp(Inst* i, Inst* a, Inst* b) {
-    if (i->ty == IT_F128) {
+    if (isFloatTy(i->ty) && !sseF(i->ty)) {
       u32 x = reg(b), y = reg(i->args[2]), c = reg(a);
       putS(TEST, c, c, 0);
       xchoose(v(i), x, y, CNE);
@@ -4916,14 +4916,23 @@ struct Sel : ISel {
           } else if (folded[a->id] && isFCmp(a->op)) {
             u8 cc = fcmp(a);
             bool eq = a->op == ::Op::FEq, two = eq || a->op == ::Op::FNe;
-            c = newV(RC_INT);
-            u32 o = newV(RC_INT);
-            putU(MOVRI, c, eq ? -1 : 0);
-            putU(MOVRI, o, eq ? 0 : -1);
-            for (u8 k : {two ? (u8)CNE : cc, two ? (u8)CP : (u8)0xff}) {
-              if (k == 0xff)
-                break;
-              put2(CMOVCC, c, o).imm = k;
+            if (!m32 || (unit & EXT_CMOV)) {
+              c = newV(RC_INT);
+              u32 o = newV(RC_INT);
+              putU(MOVRI, c, eq ? -1 : 0);
+              putU(MOVRI, o, eq ? 0 : -1);
+              for (u8 k : {two ? (u8)CNE : cc, two ? (u8)CP : (u8)0xff}) {
+                if (k == 0xff)
+                  break;
+                put2(CMOVCC, c, o).imm = k;
+              }
+            } else {
+              c = flag(cc);
+              if (two) {
+                u32 p2 = flag(eq ? CNP : CP);
+                put2(eq ? AND : OR, c, p2);
+              }
+              putRR(NEG, c, c);
             }
           } else {
             c = flag(condFlags(a));
@@ -4931,6 +4940,8 @@ struct Sel : ISel {
           }
           mask = newV(RC_FP);
           putRR(MOVQ_FX, mask, c);
+          if (m32)
+            putI(PSHUFD, mask, mask, 0);
           fmasks.push(FMask{a, mask, mp});
         }
       }
@@ -5346,13 +5357,21 @@ struct Sel : ISel {
                                                                          : XK_F64; }
 
   RIVR_NOINLINE void xchoose(u32 d, u32 x, u32 y, u8 cc) {
-    u32 slot = tmpSlot(32), a = newV(), b = newV();
+    u32 slot = tmpSlot(32), a = newV();
     mf.slots[slot].temp = false;  // address escapes through LEA to XLD
     putSlotSt(XST, x, slot, 0, XK_F80);
     putSlotSt(XST, y, slot, 16, XK_F80);
-    putSlotLd(LEA, a, slot, 16);
-    putSlotLd(LEA, b, slot, 0);
-    put2(CMOVCC, a, b).imm = cc;
+    if (!m32 || (unit & EXT_CMOV)) {
+      u32 b = newV();
+      putSlotLd(LEA, a, slot, 16);
+      putSlotLd(LEA, b, slot, 0);
+      put2(CMOVCC, a, b).imm = cc;
+    } else {
+      u32 idx = flag(cc ^ 1);
+      put2i(SHLI, idx, 4);
+      putSlotLd(LEA, a, slot, 0);
+      put2(ADD, a, idx);
+    }
     putLd(XLD, d, a, 0).aux = XK_F80;
   }
 
@@ -5552,6 +5571,18 @@ struct Sel : ISel {
         t = n;
       }
       result(i, t);
+      break;
+    }
+    case ::Op::FMin:
+    case ::Op::FMax: {
+      u32 rx = reg(a), ry = reg(b);
+      xcmp(i->op == ::Op::FMin ? b : a, i->op == ::Op::FMin ? a : b);
+      u8 cc = CA;
+      if (!(unit & EXT_CMOV)) {
+        ahop(0, 0x41);
+        cc = CE;
+      }
+      xchoose(v(i), rx, ry, cc);
       break;
     }
     case ::Op::FNeg:
@@ -5768,8 +5799,8 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     });
   if (s.cw && !s.pc)
     placeUses(mf, XSTCW, true, [&](const MInst& m) { return m.op == XLDCW && !(m.flags & MF_DATA) && m.sym == s.cwSlot; });
-  // i386: the instructions on mm registers (x87.cc keeps the x87 empty there)
-  if (m32 && mm && vec)
+  // the instructions on mm registers (x87.cc keeps the x87 empty there)
+  if ((m32 || longDouble == RF_X87) && mm && vec)
     for (MBlock& b : mf.blocks)
       for (MInst& x : b.insts) {
         if (x.flags & MF_DBG)

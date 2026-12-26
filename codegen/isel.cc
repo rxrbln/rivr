@@ -440,9 +440,7 @@ void ISel::importSig(Inst* i, CallSig& g) {
 
 void ISel::stdTailCall(Inst* i, u16 opTail) {
   const CallSig& g = callSig(i);
-  u32 first = i->op == Op::CallInd ? 1 : 0;
-  if (first)
-    abiReg(i->args[0]);
+  u32 first = i->op == Op::CallInd ? 1 : 0, tgt = first ? abiReg(i->args[0]) : 0;
   Vec<u32> av;
   for (u32 k = first; k < i->args.n; k++)
     av.push(abiReg(i->args[k]));
@@ -453,7 +451,7 @@ void ISel::stdTailCall(Inst* i, u16 opTail) {
   MInst c = mP(opTail);
   c.aux = abiMoveArgs(i, first, av, al, true);
   if (first) {
-    copyTo(tailReg(), i->args[0]);
+    selMov(tailReg(), tgt, IT_W);
     c.nu = 1;
     c.r[0] = tailReg();
   } else
@@ -1895,7 +1893,8 @@ Inst* ISel::sibling(Block* b) {
     if (!b->insts[k]->dead && b->insts[k]->op == Op::CallRes && b->insts[k]->args[0] != c)
       return nullptr;
   const CallSig& g = callSig(c);
-  bool res = (!vals.n && c->ty == IT_VOID) ||
+  bool calleeSret = c->op == Op::Call && M.funcs[(u32)c->imm]->sret;
+  bool res = (!vals.n && !f.abi.rets.n && !calleeSret && (c->ty == IT_VOID || !f.sret)) ||
              (vals.n && vals.n == g.rets.n && g.rets.n == f.abi.rets.n && vals[0] == c);
   for (u32 k = 0; res && k < vals.n; k++) {
     res &= sameLoc(g.rets[k], f.abi.rets[k]);

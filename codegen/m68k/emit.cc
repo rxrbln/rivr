@@ -1054,8 +1054,14 @@ struct M68kEmitter : Emitter {
         if (m.op == ATOMIC_CAS) {
           b16(cas);  // cas d0, d1, (a0)
           b16(0x0040);
+          if (m.aux < 4) {
+            b16(0x0280);  // andi.l #0xff/#0xffff, d0
+            b32(m.aux == 1 ? 0xff : 0xffff);
+          }
           break;
         }
+        if (m.aux < 4)
+          b16(0x4280);  // clr.l d0
         b16(m.aux == 1 ? 0x1010 : m.aux == 2 ? 0x3010
                                              : 0x2010);  // move (a0), d0
         b16(0x2400);                                     // move.l d0, d2

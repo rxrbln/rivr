@@ -108,8 +108,8 @@ ARM32::ARM32(bool krnl) : krnl(krnl) {
   // without a vector unit: lanes in integer words
   wordLanes = 8;
   fpAligned = true;  // vldr and vstr trap (DDI 0406C A3.2.1)
-  features = FT_UITOF | FT_UFTOI | FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE |
-             FT_INDEXED | FT_FDIV | FT_CARRY | FT_CARRY_SIGN | FT_CLZ | FT_CTZ | FT_BITREV | FT_ANDN | FT_FIELD;
+  features = FT_UITOF | FT_UFTOI | FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_SELECT | FT_FSELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE |
+             FT_INDEXED | FT_FDIV | FT_CARRY | FT_CARRY_SIGN | FT_CLZ | FT_CTZ | FT_BITREV | FT_ANDN | FT_FIELD | FT_ABS;
   // ldr/ldrb any shift of the index, ldrh unscaled; immediates of ldrh, ldrd: 8 bits
   addr.index(0);
   addr.shifts[0] = addr.shifts[2] = 0xff;
@@ -184,7 +184,7 @@ const char* ARM32::atomic64() {
 bool ARM32::enableExt(ExtQuery q) {
   if (q.match("v6")) {
     ext |= EXT_V6;
-    features &= ~(FT_CTZ | FT_BITREV | FT_ATOMIC_NARROW);  // ldrexb, ldrexh: ARMv6K
+    features &= ~(FT_CTZ | FT_BITREV | FT_ATOMIC_NARROW | FT_FIELD);  // ldrexb, ldrexh: ARMv6K; ubfx, bfi: ARMv6T2
     return true;
   }
   bool hadNeon = ext & EXT_NEON;
@@ -516,7 +516,7 @@ void ARM32::afterAlloc(MFunc& f) {
         continue;
       us.clear();
       ds.clear();
-      operands(in1[k], us, ds, clob);
+      instOperands(*this, f, in1[k], us, ds, clob);
       for (u32 r : ds)
         if (r < NPHYS)
           d1.set(r);
@@ -528,7 +528,7 @@ void ARM32::afterAlloc(MFunc& f) {
         continue;
       us.clear();
       ds.clear();
-      operands(in2[k], us, ds, clob);
+      instOperands(*this, f, in2[k], us, ds, clob);
       for (u32 r : us)
         if (r < NPHYS && d1.has(r))
           return true;
@@ -615,7 +615,7 @@ void ARM32::afterAlloc(MFunc& f) {
         continue;
       us.clear();
       ds.clear();
-      operands(m, us, ds, clob);
+      instOperands(*this, f, m, us, ds, clob);
       for (u32 r : us)
         if (r < NPHYS && !(kill[b * W + (r >> 6)] >> (r & 63) & 1))
           gen[b * W + (r >> 6)] |= 1ull << (r & 63);
@@ -652,7 +652,7 @@ void ARM32::afterAlloc(MFunc& f) {
                 continue;
               us.clear();
               ds.clear();
-              operands(x, us, ds, clob);
+              instOperands(*this, f, x, us, ds, clob);
               bool defsSrc = false;
               for (u32 r : ds)
                 defsSrc |= r == src;
@@ -688,7 +688,7 @@ void ARM32::afterAlloc(MFunc& f) {
       MInst& cur = in[k];
       us.clear();
       ds.clear();
-      operands(cur, us, ds, clob);
+      instOperands(*this, f, cur, us, ds, clob);
       if (!cur.pred)
         for (u32 r : ds)
           if (r < NPHYS)
@@ -1473,7 +1473,7 @@ void ARM32::emit(MFunc& f, Obj& o) {
         continue;
       uses.clear();
       defs.clear();
-      operands(m, uses, defs, clob);
+      instOperands(*this, f, m, uses, defs, clob);
       u32 u = bits(uses);
       if (m.op >= LDR && m.op <= VSTRD)
         m.aux = (m.aux & (AUX_POST | AUX_PRE | AUX_UREG)) | live | u;

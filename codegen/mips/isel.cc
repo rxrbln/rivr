@@ -217,7 +217,7 @@ struct Sel : ISel {
       putI(P_MV, d, a);
       return;
     }
-    if (r2 && n <= 32 && (w64 || n > 16)) {
+    if (r2) {
       putI(DEXT, d, a, n << 8);
       return;
     }
@@ -363,7 +363,7 @@ struct Sel : ISel {
   bool foldsSelect(Inst* c) override { return (w64 || r1) && isCmp(c->op); }
   bool hasInsert() override { return true; }
   bool insertOk(const Insert& r) override {
-    return r2 && r.bits == W() && (r.y || !r.k) && (!r.off || (r.off < 32 && r.width <= 32 && r.off + r.width <= W()));
+    return r2 && r.bits == W() && (r.y || !r.k) && (!r.off || r.off + r.width <= W());
   }
   RIVR_NOINLINE void insert(Inst* i, const Insert& r) {
     u32 s = r.y ? u32(reg(r.y)) : ZERO;
@@ -637,7 +637,7 @@ struct Sel : ISel {
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 lsb, bw;
     bool sgn;
-    if (r2 && bitField(i, W(), x, lsb, bw, sgn) && !sgn && lsb < 32 && bw <= 32 && lsb + bw <= W()) {
+    if (r2 && bitField(i, W(), x, lsb, bw, sgn) && !sgn && lsb + bw <= W()) {
       putI(DEXT, v(i), reg(x), lsb | bw << 8);
       return;
     }

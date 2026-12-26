@@ -86,6 +86,7 @@ enum {
   X86_64_RELOC_SIGNED = 1u,
   X86_64_RELOC_BRANCH = 2u,
   X86_64_RELOC_GOT_LOAD = 3u,
+  X86_64_RELOC_GOT = 4u,
   X86_64_RELOC_SIGNED_1 = 6u,
   X86_64_RELOC_SIGNED_2 = 7u,
   X86_64_RELOC_SIGNED_4 = 8u,
@@ -440,9 +441,13 @@ void buildRebaseOps(Vec<u8>& out, const Obj& o, const Layout& L, u32 dataSegIdx)
     return;
   Vec<u64> offs;
   for (const DataReloc& r : o.dataRelocs) {
+    if (r.skind == RS_DATA && o.dataSec[r.sym] == Global::NONE)
+      continue;
     u64 secVA = r.sect == Global::RELRO ? L.relroVA : L.dataVA;
     offs.push(secVA - L.relroVA + r.off);
   }
+  if (!offs.n)
+    return;
   msort(offs, [](u64 a, u64 b) { return a < b; });
   out.push((u8)0x11);  // REBASE_OPCODE_SET_TYPE_IMM | REBASE_TYPE_POINTER
   for (u64 off : offs) {
@@ -580,6 +585,8 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
   };
   Vec<Fix> fixes;
   for (const DataReloc& r : o.dataRelocs) {
+    if (r.skind == RS_DATA && o.dataSec[r.sym] == Global::NONE)
+      continue;
     u64 secVA = r.sect == Global::RELRO ? L.relroVA : L.dataVA;
     u64 S = symAddr(o, L, r.skind, r.sym) + r.addend;
     fixes.push(Fix{secVA - L.relroVA + r.off, S - base, false});
@@ -1243,15 +1250,11 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   // Build symbol table: locals, extdefs, then undefs (so LC_DYSYMTAB ranges are exact)
   Vec<u8> strtab;
   Vec<NList> locals, extdefs, undefs;
-  Vec<u32> funcSym, dataSym;  // temporary: (kind << 30) | idx (0 local, 1 extdef, 2 undef); ~0u unset
+  Vec<u32> funcSym, dataSym, impSym;  // temporary: (kind << 30) | idx (0 local, 1 extdef, 2 undef); ~0u unset
   buildMachoNLists(o, T, L, textSect, roSect, dataSect, bssSect, true, strtab, locals, extdefs, &funcSym, &dataSym);
+  impSym.assign(o.imports.n, ~0u);
   Vec<u32> undefByName;  // Sym -> 1 + index in undefs
-  auto ensureUndef = [&](u8 skind, u32 sym) {
-    bool fn = skind == RS_FUNC;
-    if (fn ? o.funcs[sym].emitted || funcSym[sym] != ~0u
-           : skind != RS_DATA || o.dataSec[sym] != Global::NONE || dataSym[sym] != ~0u)
-      return;
-    ::Sym name = fn ? o.funcs[sym].name : o.dataName[sym];
+  auto internUndefSym = [&](::Sym name) -> u32 {
     if (undefByName.n <= name)
       undefByName.resize(name + 1);
     if (!undefByName[name]) {
@@ -1259,7 +1262,25 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       undefByName[name] = undefs.n + 1;
       undefs.push(NList{nm, (u8)(N_UNDF | N_EXT), 0, 0, 0});
     }
-    (fn ? funcSym : dataSym)[sym] = 0x80000000u | (undefByName[name] - 1);
+    return 0x80000000u | (undefByName[name] - 1);
+  };
+  auto ensureUndef = [&](u8 skind, u32 sym) {
+    if (skind == RS_IMPORT) {
+      if (sym >= o.imports.n || impSym[sym] != ~0u)
+        return;
+      std::string_view n = S(o.imports[sym]);
+      size_t bang = n.find('!');
+      StrBuf fn;
+      fn.put(bang == std::string_view::npos ? n : svSub(n, bang + 1));
+      impSym[sym] = internUndefSym(fn.intern());
+      return;
+    }
+    bool fn = skind == RS_FUNC;
+    if (fn ? o.funcs[sym].emitted || funcSym[sym] != ~0u
+           : skind != RS_DATA || o.dataSec[sym] != Global::NONE || dataSym[sym] != ~0u)
+      return;
+    ::Sym name = fn ? o.funcs[sym].name : o.dataName[sym];
+    (fn ? funcSym : dataSym)[sym] = internUndefSym(name);
   };
   for (const Reloc& r : o.relocs)
     ensureUndef(r.skind, r.sym);
@@ -1269,7 +1290,10 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     strtab.push((u8)0);
 
   auto symIdx = [&](u8 skind, u32 sym) -> u32 {
-    u32 raw = skind == RS_FUNC ? funcSym[sym] : dataSym[sym];
+    if (skind != RS_FUNC && skind != RS_DATA && skind != RS_IMPORT)
+      fatal("internal: unsupported Mach-O relocation symbol kind %u", skind);
+    u32 raw = skind == RS_FUNC ? funcSym[sym] : skind == RS_IMPORT ? impSym[sym]
+                                                                   : dataSym[sym];
     u32 kind = raw >> 30, idx = raw & 0x3fffffffu;
     return kind == 2 ? locals.n + extdefs.n + idx : kind == 1 ? locals.n + idx
                                                               : idx;
@@ -1296,7 +1320,9 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     if (x64) {
       i64 add = r.addend + 4;
       u32 rtype;
-      if (r.kind == x86::REL_CALL32) {
+      if (r.skind == RS_IMPORT && r.kind == x86::REL_PC32) {
+        rtype = X86_64_RELOC_GOT;
+      } else if (r.kind == x86::REL_CALL32) {
         rtype = X86_64_RELOC_BRANCH;
       } else if (r.kind == x86::REL_GOTPCREL) {
         rtype = X86_64_RELOC_GOT_LOAD;
@@ -1316,9 +1342,11 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     } else if (r.kind == arm::REL_CALL26 || r.kind == arm::REL_JUMP26) {
       textRels.push(mkRel(r.off, s, 1, 2, 1, ARM64_RELOC_BRANCH26));
     } else if (r.kind == arm::REL_ADRP || r.kind >= arm::REL_LO12) {
+      bool got = r.skind == RS_IMPORT;
       pushAddend(r.off, r.addend);
       textRels.push(mkRel(r.off, s, r.kind == arm::REL_ADRP ? 1 : 0, 2, 1,
-                          r.kind == arm::REL_ADRP ? ARM64_RELOC_PAGE21 : ARM64_RELOC_PAGEOFF12));
+                          r.kind == arm::REL_ADRP ? (got ? ARM64_RELOC_GOT_LOAD_PAGE21 : ARM64_RELOC_PAGE21)
+                                                  : (got ? ARM64_RELOC_GOT_LOAD_PAGEOFF12 : ARM64_RELOC_PAGEOFF12)));
     } else {
       bool got = r.kind == arm::REL_ADRP_GOT;
       pushAddend(r.off, r.addend);

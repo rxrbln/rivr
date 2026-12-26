@@ -880,7 +880,7 @@ struct EmmsPlacer {
     needIn.fill(0);
     needOut.fill(0);
     tail.resize(nb);
-    if (!T.m32)
+    if (!T.m32 && T.longDouble != RF_X87)
       return;
     Stackifier s(T, f);
     s.liveness();
@@ -898,12 +898,12 @@ struct EmmsPlacer {
       return E_EMMS;
     if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == P_RET || m.op == WINCALL || m.op == OP_ASM)
       return E_NEED;
-    if (!T.m32)
+    if (!T.m32 && T.longDouble != RF_X87)
       return E_NONE;
     uses.clear();
     defs.clear();
     bool clob;
-    T.operands(m, uses, defs, clob);
+    instOperands(T, f, m, uses, defs, clob);
     for (u32 r : uses)
       if (isX87(r))
         return E_NEED;

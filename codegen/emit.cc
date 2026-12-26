@@ -803,7 +803,7 @@ void Emitter::run() {
   u32 nb = f.blocks.n;
   boff.resize(nb + 1);
   pad.assign(nb, 0);
-  static Vec<u8> head;
+  static thread_local Vec<u8> head;
   head.assign(nb, 0);
   // -Os / -O0: no loop alignment padding, functions at the instruction alignment
   const bool noLoopPad = f.size || !f.level;
@@ -817,7 +817,7 @@ void Emitter::run() {
   // loop heads: the first block with code of a natural loop, where its
   // iterations restart; not a cold block laid out later jumping back. A
   // loop's last block: the latest of its blocks branching back to its head
-  static Vec<u32> last, back;
+  static thread_local Vec<u32> last, back;
   last.assign(nb, 0);
   back.resize(nb);
   if (la || ll || fw) {
@@ -841,7 +841,7 @@ void Emitter::run() {
   }
   // innermost loops (no other head within) of at most a line that would
   // cross one start at the next (the loop's size from the previous layout)
-  static Vec<u8> inner;
+  static thread_local Vec<u8> inner;
   inner.assign(nb, 0);
   if (ll || fw)
     for (u32 h = 1; h < nb; h++) {
@@ -854,7 +854,7 @@ void Emitter::run() {
           inner[h] = 0;
     }
   // loops with others within
-  static Vec<u8> outer;
+  static thread_local Vec<u8> outer;
   outer.assign(nb, 0);
   for (u32 h = nb, next = nb; h-- > 0;)
     if (head[h]) {
@@ -868,9 +868,9 @@ void Emitter::run() {
   // the function (nb), one loop per place; an innermost loop without one pads
   // before its head (970FX User's Manual 6.2: branch targets at fetch block
   // boundaries)
-  static Vec<u32> host, carry;
+  static thread_local Vec<u32> host, carry;
   u32 ja = f.size || f.level < 2 ? 0 : jumpAlign();
-  static Vec<u8> apart;  // no code falls into it
+  static thread_local Vec<u8> apart;  // no code falls into it
   apart.assign(nb, 0);
   host.assign(nb, ~0u);
   carry.assign(nb + 1, 0);
@@ -923,7 +923,7 @@ void Emitter::run() {
   // span: an innermost loop's bytes; with a fetch model those fetched per
   // iteration, from the back edge's destination (from bytes past the head)
   // through its delay slot
-  static Vec<u32> span, from, icnt, bstart;
+  static thread_local Vec<u32> span, from, icnt, bstart;
   span.assign(nb, 0);
   from.assign(nb, 0);
   icnt.assign(nb, 0);
@@ -960,8 +960,8 @@ void Emitter::run() {
   off.resize(list.n);
   size.resize(list.n);
   reaches.resize(list.n);
-  static Vec<u8> tmp;
-  static Vec<Reloc> dummy;
+  static thread_local Vec<u8> tmp;
+  static thread_local Vec<Reloc> dummy;
   tmp.clear();
   dummy.clear();
   buf = &tmp;

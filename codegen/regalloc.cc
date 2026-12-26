@@ -2561,7 +2561,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
         // stores around the loop are certain: the iterations its branches support must pay for them
         auto pays = [&](u32 q) {
           for (const AroundLoop& a : idle[l])
-            if (overlaps((u32)assign[a.y], q))
+            if (a.y != NONE && overlaps((u32)assign[a.y], q))
               return c[q] < gain - inside * (1 - support(l));
           return c[q] < gain;
         };
@@ -2571,8 +2571,10 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
         if (r < 0)
           continue;
         for (AroundLoop& a : idle[l])
-          if (overlaps((u32)assign[a.y], (u32)r))
+          if (a.y != NONE && overlaps((u32)assign[a.y], (u32)r)) {
             around.push(std::move(a));
+            a.y = NONE;
+          }
         for (u32 o = 0; o < L.n; o++)
           if (L.pre[o] >= 0 && nested(l, o))
             add(heldIn(o), (u32)r, HUGE_VAL);

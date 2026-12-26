@@ -318,10 +318,10 @@ struct Tails {
   // the cut needs it): its block and length, false: nothing to gain
   bool merge(Vec<u32>& run, u32& n, u32& to) {
     auto whole = [&](u32 b) { return b && !f.blocks[b].isEhPad && realCount(f.blocks[b]) == n; };
-    bool any = false;
+    bool allWhole = true;
     for (u32 b : run)
-      any |= whole(b);
-    if (!any)
+      allWhole &= whole(b);
+    if (!allWhole)
       n = validCut(f.blocks[run[0]], n);
     if (!n)
       return false;

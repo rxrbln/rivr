@@ -124,7 +124,7 @@ bool X86::enableExt32(ExtQuery q) {
       vec.caps[k] |= VC_ABS;
     if (ext & EXT_SSE41) {
       vec.widen = false;
-      features |= FT_FROUND;
+      features |= FT_FROUND | FT_FSELECT;
       vec.caps[0] |= VC_SMIN;
       vec.caps[1] |= VC_UMIN;
       vec.caps[2] |= VC_SMIN | VC_UMIN;
@@ -144,7 +144,7 @@ bool X86::enableExt32(ExtQuery q) {
   vec.cvtBits = 0;
   vec.packSat = sse2 || all;
   vec.splatLocal = false;
-  features &= ~FT_FROUND;
+  features &= ~(FT_FROUND | FT_FSELECT);
   if (mm) {
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | (q.name == "mmx" ? EXT_MMX : EXT_3DNOW);
     if (q.name == "3dnowext")
@@ -164,7 +164,9 @@ bool X86::enableExt32(ExtQuery q) {
     vec.caps[4] = VC_FLOAT | VC_FSQRT | VC_RED;
   } else {
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | EXT_SSE | EXT_SSE2;
-    features = (features | FT_FMOVE) & ~(u64)FT_MADD;
+    features = (features | FT_FMOVE | FT_FMINMAX) & ~(u64)FT_MADD;
+    fminmaxModes = 1u << FMM_ORD;
+    excessFloat = false;
     vec.avg = vec.dotw = vec.widen = true;
     vec.mulhi = 2 | 4;
     vec.bytes = 16;
@@ -184,11 +186,15 @@ bool X86::enableExt32(ExtQuery q) {
       vec.permMem = true;
       for (u32 k = 0; k < 3; k++)
         vec.caps[k] |= VC_ABS;
-      features |= FT_FROUND;
+      features |= FT_FROUND | FT_FSELECT;
       vec.caps[0] |= VC_SMIN;
       vec.caps[1] |= VC_UMIN;
       vec.caps[2] |= VC_SMIN | VC_UMIN;
     }
+  }
+  if (!(ext & EXT_SSE2)) {
+    features &= ~FT_FMINMAX;
+    excessFloat = !ieee;
   }
   features |= FT_VEC;
   return true;
@@ -204,7 +210,7 @@ bool X86::machineOption(std::string_view name) {
   if (!m32 || (name != "ieee" && name != "no-ieee"))
     return false;
   ieee = name == "ieee";
-  excessFloat = !ieee;
+  excessFloat = !ieee && !(ext & EXT_SSE2);
   features &= ~FT_MADD;
   if (ieee && !(ext & EXT_SSE))
     features |= FT_MADD;

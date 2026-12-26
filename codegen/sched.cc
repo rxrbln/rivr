@@ -456,6 +456,8 @@ struct Sched {
         for (u32 u = useHead[r]; u != NONE; u = evs[u].next)
           edge(evs[u].node, j, 0);
         if (flag[k]) {
+          if (lastLive[r] != NONE)
+            edge(lastLive[r], j, 0);
           evs.push(Ev{j, deadHead[r]});
           deadHead[r] = evs.n - 1;
           continue;

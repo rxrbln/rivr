@@ -835,7 +835,9 @@ struct Sel : ISel {
     case ::Op::FMin:
     case ::Op::FMax: {
       u32 ra = reg(a), rb = reg(i->args[1]);
-      putR(i->op == ::Op::FMin ? XSMINJDP : XSMAXJDP, v(i), ra, rb);
+      u16 op = i->imm == FMM_IEEE ? (i->op == ::Op::FMin ? XSMINJDP : XSMAXJDP)
+                                  : (i->op == ::Op::FMin ? XSMINDP : XSMAXDP);
+      putR(op, v(i), ra, rb);
       break;
     }
     // friz, frim, frip, frin (halves away from zero); no mode to even

@@ -404,7 +404,7 @@ struct Sel : ISel {
   u32 abiRetReg(const ArgLoc& l) override { return R0 + l.reg; }
   u32 abiRetBit(const ArgLoc& l) override { return bit(R0 + l.reg); }
   void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
-  bool tailOk(Inst*) override { return true; }
+  bool tailOk(Inst*) override { return !(exts & EXT_KERNEL); }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   RIVR_NOINLINE void selectSyscall(Inst* i) {

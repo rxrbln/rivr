@@ -35,8 +35,8 @@ enum : u32 {
 // file header characteristics: not movable, executable, a DLL; PE32+:
 // addresses above 2 GiB, PE32: a 32-bit machine
 const u32 FILE_FIXED = 0x0001, FILE_EXEC = 0x0002, FILE_DLL = 0x2000, FILE_LARGE = 0x0020, FILE_32BIT = 0x0100;
-// DLL characteristics: any 64-bit address, movable, no execution of data pages
-const u32 DLL_HIGH_VA = 0x20, DLL_MOVABLE = 0x40, DLL_NX = 0x100;
+// DLL characteristics: any 64-bit address, movable, no execution of data pages, no SEH
+const u32 DLL_HIGH_VA = 0x20, DLL_MOVABLE = 0x40, DLL_NX = 0x100, DLL_NO_SEH = 0x400;
 // the optional header of PE32, PE32+'s wider fields; the headers before it
 const u32 OPT_HEADER = 224, OPT_WIDE = 16, DOS_PE_FILE = 64 + 4 + 20;
 const u32 FILE_ALIGN = 512, SECT_HEADER = 40, NAME_BYTES = 8, DIRS = 16;
@@ -736,17 +736,17 @@ RIVR_NOINLINE void addPeSect(Vec<Sect>& secs, const char* name, u64 va, u64 vsiz
 }
 
 RIVR_NOINLINE void addPeCoreSections(Vec<Sect>& secs, const Obj& o, const Layout& L, const Vec<u8>& ro,
-                                     const Vec<u8>& idata, const Vec<u8>& esyms, u64 esymVA, const Vec<u8>& xdata,
-                                     u64 xdataVA, const Vec<u8>& pdata, u64 pdataVA, const Vec<u8>& edata, u64 edataVA,
-                                     const Vec<u8>& rsrc, u64 rsrcVA, const Vec<u8>& moves, u64 movesVA,
-                                     Vec<DebugSection>& dbg, u64 page, u64& end) {
+                                     const Vec<u8>& idata, u32 idataFlags, const Vec<u8>& esyms, u64 esymVA,
+                                     const Vec<u8>& xdata, u64 xdataVA, const Vec<u8>& pdata, u64 pdataVA,
+                                     const Vec<u8>& edata, u64 edataVA, const Vec<u8>& rsrc, u64 rsrcVA,
+                                     const Vec<u8>& moves, u64 movesVA, Vec<DebugSection>& dbg, u64 page, u64& end) {
   addPeSect(secs, ".text", L.textVA, o.text.n, &o.text, SCN_CODE | SCN_EXEC | SCN_READ);
   if (ro.n)
     addPeSect(secs, ".rdata", L.roVA, ro.n, &ro, SCN_DATA | SCN_READ);
   if (o.data.n || o.bss)
     addPeSect(secs, ".data", L.dataVA, L.bssVA - L.dataVA + o.bss, &o.data, SCN_DATA | SCN_READ | SCN_WRITE);
   if (idata.n)
-    addPeSect(secs, ".idata", L.iatVA, idata.n, &idata, SCN_DATA | SCN_READ | SCN_WRITE);
+    addPeSect(secs, ".idata", L.iatVA, idata.n, &idata, idataFlags);
   if (esyms.n)
     addPeSect(secs, ".elfsym", esymVA, esyms.n, &esyms, SCN_DATA | SCN_READ);
   if (pdata.n) {
@@ -917,7 +917,7 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     }
     u32 si = section(sname, raw, o.dataSize[g], sflags, al);
     dataComdatSec[g] = si;
-    if (gs != Global::BSS && o.dataSize[g])
+    if (o.dataSize[g])
       weakDataSpans.push(WeakSpan{o.dataOff[g], o.dataOff[g] + o.dataSize[g], g, si, gs});
   }
   if (weakDataSpans.n)
@@ -1078,9 +1078,43 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     setN(&(*dstBuf)[(u32)dstOff], (u64)a, w, false);
     reloc(dstSec, dstOff, fn ? funcSym[r.sym] : dataSym(r.sym), w64 ? REL_ADDR64 : REL_DIR32);
   }
+  auto routeWeakFn = [&](u64 off, u32& outSec, u64& outOff) -> bool {
+    if (!weakFnSpans.n)
+      return false;
+    u32 lo = (u32)(std::lower_bound(weakFnSpans.p, weakFnSpans.p + weakFnSpans.n, off,
+                                    [](const WeakSpan& ws, u64 v) { return ws.end <= v; }) -
+                   weakFnSpans.p);
+    if (lo < weakFnSpans.n && off >= weakFnSpans[lo].off && off < weakFnSpans[lo].end) {
+      outSec = weakFnSpans[lo].sect;
+      outOff = off - weakFnSpans[lo].off;
+      return true;
+    }
+    return false;
+  };
+  auto routeWeakData = [&](u8 kind, u64 off, u32& outSec, u64& outOff) -> bool {
+    if (!weakDataSpans.n)
+      return false;
+    u32 lo = (u32)(std::lower_bound(weakDataSpans.p, weakDataSpans.p + weakDataSpans.n, off,
+                                    [&](const WeakSpan& ws, u64 v) {
+                                      return ws.kind < kind || (ws.kind == kind && ws.end <= v);
+                                    }) -
+                   weakDataSpans.p);
+    if (lo < weakDataSpans.n && weakDataSpans[lo].kind == kind && off >= weakDataSpans[lo].off &&
+        off < weakDataSpans[lo].end) {
+      outSec = weakDataSpans[lo].sect;
+      outOff = off - weakDataSpans[lo].off;
+      return true;
+    }
+    return false;
+  };
   // a backtrace's names: the image's addresses, the frame table's word of it
-  for (u32 v : values)
-    reloc(esec, v, secs[text - 1].sym, w64 ? REL_ADDR64 : REL_DIR32);
+  for (u32 v : values) {
+    u32 tSec = text;
+    u64 off = getN(&esyms[v], w, false), remOff = off;
+    if (routeWeakFn(off, tSec, remOff))
+      setN(&esyms[v], remOff, w, false);
+    reloc(esec, v, secs[tSec - 1].sym, w64 ? REL_ADDR64 : REL_DIR32);
+  }
   if (esec)
     reloc(sec[Global::RELRO], (u64)o.ehSyms, secs[esec - 1].sym, w64 ? REL_ADDR64 : REL_DIR32);
   // a table entry: where its code begins and ends, its unwind info
@@ -1088,15 +1122,14 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     u32 csym = secs[text - 1].sym;
     if (weakFnSpans.n) {
       Vec<u8>& buf = s == psec ? pdata : xdata;
-      u32 beg = (u32)buf[at] | ((u32)buf[at + 1] << 8) | ((u32)buf[at + 2] << 16) | ((u32)buf[at + 3] << 24);
-      u32 lo = (u32)(std::lower_bound(weakFnSpans.p, weakFnSpans.p + weakFnSpans.n, (u64)beg,
-                                      [](const WeakSpan& ws, u64 v) { return ws.end <= v; }) -
-                     weakFnSpans.p);
-      if (lo < weakFnSpans.n && beg >= weakFnSpans[lo].off && beg < weakFnSpans[lo].end) {
-        u32 end = (u32)buf[at + 4] | ((u32)buf[at + 5] << 8) | ((u32)buf[at + 6] << 16) | ((u32)buf[at + 7] << 24);
-        setN(&buf[at], beg - weakFnSpans[lo].off, 4, false);
-        setN(&buf[at + 4], end - weakFnSpans[lo].off, 4, false);
-        csym = secs[weakFnSpans[lo].sect - 1].sym;
+      u32 beg = (u32)getN(&buf[at], 4, false);
+      u32 tSec = 0;
+      u64 remBeg = 0;
+      if (routeWeakFn(beg, tSec, remBeg)) {
+        u32 end = (u32)getN(&buf[at + 4], 4, false);
+        setN(&buf[at], remBeg, 4, false);
+        setN(&buf[at + 4], end - (beg - remBeg), 4, false);
+        csym = secs[tSec - 1].sym;
       }
     }
     reloc(s, at, csym, REL_ADDR32NB);
@@ -1113,13 +1146,16 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       bool addr = f.target >= DS_COUNT;
       if (addr && f.size != w)
         fatal("internal: a %u-byte address in %s", f.size, dbg[k].name);
-      setN(&dbg[k].data[f.off], (u64)f.addend, f.size, false);
-      reloc(dsec[k], f.off, secs[(f.target == DS_TEXT ? text : addr ? sec[f.target - DS_RODATA]
-                                                                    : dsec[f.target]) -
-                                 1]
-                                .sym,
-            !addr ? REL_SECREL : w64 ? REL_ADDR64
-                                     : REL_DIR32);
+      u32 tSec = f.target == DS_TEXT ? text : addr ? sec[f.target - DS_RODATA]
+                                                   : dsec[f.target];
+      u64 add = (u64)f.addend;
+      if (f.target == DS_TEXT)
+        routeWeakFn(add, tSec, add);
+      else if (addr)
+        routeWeakData((u8)(f.target - DS_RODATA), add, tSec, add);
+      setN(&dbg[k].data[f.off], add, f.size, false);
+      reloc(dsec[k], f.off, secs[tSec - 1].sym, !addr ? REL_SECREL : w64 ? REL_ADDR64
+                                                                         : REL_DIR32);
     }
 
   for (const ObjSect& s : secs)
@@ -1235,7 +1271,8 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   mergeRodata(o, ro, L.relroVA - L.roVA);
   Vec<Sect> secs;
   u64 end = 0;
-  addPeCoreSections(secs, o, L, ro, idata, esyms, esymVA, xdata, xdataVA, pdata, pdataVA, edata, edataVA, rsrc, rsrcVA,
+  u32 idataFlags = SCN_DATA | SCN_READ | (T.osVersion < 0x0500 ? (u32)SCN_WRITE : 0u);
+  addPeCoreSections(secs, o, L, ro, idata, idataFlags, esyms, esymVA, xdata, xdataVA, pdata, pdataVA, edata, edataVA, rsrc, rsrcVA,
                     moves, movesVA, dbg, page, end);
   if ((end - base) >> 32 || (!w64 && end >> 32))
     fatal("image of %llu bytes at 0x%llx: a PE image has 32-bit offsets, PE32 32-bit addresses", (unsigned long long)(end - base),
@@ -1285,7 +1322,8 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
     put32(img, secs.n > 1 ? secs[1].va - base : 0);
   word(base);
   {
-    u32 sub = (T.peGui ? 2u : 3u) | ((DLL_NX | (fixed ? 0u : DLL_MOVABLE | (w64 ? DLL_HIGH_VA : 0u))) << 16);
+    u32 sub = (T.peGui ? 2u : 3u) |
+              ((DLL_NX | (w64 ? 0u : DLL_NO_SEH) | (fixed ? 0u : DLL_MOVABLE | (w64 ? DLL_HIGH_VA : 0u))) << 16);
     // operating system, image and subsystem versions
     u32 ver = T.osVersion >> 8 | (T.osVersion & 255) << 16;
     u32 ow[] = {(u32)page, FILE_ALIGN, ver, 0, ver, 0, (u32)(end - base), hdr, 0, sub};

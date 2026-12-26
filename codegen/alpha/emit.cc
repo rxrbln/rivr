@@ -233,7 +233,7 @@ void Alpha::trapShadows(MFunc& f) {
       bool clob = false;
       uses.clear();
       defs.clear();
-      operands(m, uses, defs, clob);
+      instOperands(*this, f, m, uses, defs, clob);
       if (usesAt(m))
         defs.push(AT);
       if (open) {
@@ -297,7 +297,7 @@ void Alpha::finalize(MFunc& f) {
       bool clob;
       uses.clear();
       defs.clear();
-      operands(b.insts[j], uses, defs, clob);
+      instOperands(*this, f, b.insts[j], uses, defs, clob);
       for (u32 u : uses)
         if (u == r)
           return true;
@@ -512,6 +512,11 @@ struct AlphaEmitter : Emitter {
         if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
           break;
         bool q = m.aux == 8;
+        u32 cmp = A0 + 1;
+        if (m.op == ATOMIC_CAS && !q) {
+          b32(opr(0x10, 0x00, A0 + 1, ZERO, AT));  // addl a1, zero, at
+          cmp = AT;
+        }
         b32(mem(q ? 0x2B : 0x2A, V0, A0, 0));  // ldq_l/ldl_l v0, 0(a0)
         if (m.op == ATOMIC_RMW) {
           u32 opc = m.imm == 0x00 ? 0x10u : 0x11u;
@@ -522,13 +527,15 @@ struct AlphaEmitter : Emitter {
           b32(mem(q ? 0x2F : 0x2E, T0, A0, 0));                      // stq_c/stl_c t0, 0(a0)
           b32(bra(0x39, T0, -4));                                    // beq t0, the ldx_l
         } else {
-          b32(opr(0x10, 0x2D, V0, A0 + 1, T0));    // cmpeq v0, a1, t0
+          b32(opr(0x10, 0x2D, V0, cmp, T0));       // cmpeq v0, cmp, t0
           b32(bra(0x39, T0, 3));                   // beq t0, past the loop
           b32(opr(0x11, 0x20, ZERO, A0 + 2, T0));  // bis zero, a2, t0
           b32(mem(q ? 0x2F : 0x2E, T0, A0, 0));    // stq_c/stl_c t0, 0(a0)
           b32(bra(0x39, T0, -6));                  // beq t0, the ldx_l
         }
         b32(0x63FF4000);  // mb
+        if (!q)
+          b32(opl(0x12, 0x31, V0, 0x0f, V0));  // zapnot v0, 0x0f, v0
         break;
       }
       case P_FSET:

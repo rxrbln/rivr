@@ -274,6 +274,31 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   }
 }
 
+bool ARM::addImm(const MInst& m, u32& r, i64& k) {
+  if ((m.op != ADDI && m.op != SUBI) || m.r[0] != m.r[1] || m.r[0] == SP || m.r[0] == XZR || (m.aux & 3) || m.flags)
+    return false;
+  if (m.op == SUBI && m.imm == INT64_MIN)
+    return false;
+  r = m.r[0];
+  k = m.op == SUBI ? -m.imm : m.imm;
+  return true;
+}
+
+bool ARM::dispFits(const MInst& m, i64 d) {
+  if (m.flags || m.index || (m.aux & 3))
+    return false;
+  if (m.op >= LDRB && m.op <= STRHF) {
+    i64 sz = lsOps[m.op - LDRB].size;
+    return (d >= -256 && d <= 255) || (d >= 0 && !(d & (sz - 1)) && d <= 4095 * sz);
+  }
+  if (m.op >= LDPW && m.op <= STPQ) {
+    static const i64 psz[] = {4, 8, 4, 8, 16};
+    i64 sz = psz[m.op >= STPW ? m.op - STPW : m.op - LDPW];
+    return !(d & (sz - 1)) && d >= -64 * sz && d <= 63 * sz;
+  }
+  return false;
+}
+
 // NZCV, the governing predicate p0, the scratch predicate p1 and the FFR
 // as the scheduler's implicit resources; W forms (aux 1) of multiplies and
 // divides are the word classes; branches, calls and svc are barriers

@@ -82,6 +82,7 @@ struct MIPS : Target {
   void finalize(MFunc& f) override;
   void savedCfi(Vec<MInst>& out, u32 r, u32 dw, i64 off, bool save) override;
   u32 hazard(const MInst* a, const MInst* b) override;
+  u32 hazardIn(const MFunc* f, const MInst* a, const MInst* b);
   void hazards(MFunc& f);
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;

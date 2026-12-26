@@ -509,7 +509,7 @@ void SH4::fpscrModes(MFunc& f) {
       if (!(mb.insts[k].flags & MF_DBG)) {
         uses.clear();
         defs.clear();
-        operands(mb.insts[k], uses, defs, clob);
+        instOperands(*this, f, mb.insts[k], uses, defs, clob);
         for (u32 r : defs)
           if (r == R0)
             l = false;
@@ -981,6 +981,8 @@ struct ShEmitter : Emitter {
         h(0x2460 | ms);  // mov r6, @r4
       }
       h(0x6F13);  // mov r1, r15
+      if (m.op == ATOMIC_RMW && sz < 4)
+        h(0x622C | ms);  // extu.b, extu.w r2, r2
       break;
     }
     case SUB:
@@ -1341,7 +1343,7 @@ struct ShEmitter : Emitter {
   u8 delaySlot(const MInst& m) override { return transfer(m) ? FILL_BEFORE : 0; }
   void dsInfo(const MInst& m, DsInfo& d) override {
     bool clob = false;
-    T.operands(m, d.uses, d.defs, clob);
+    instOperands(T, f, m, d.uses, d.defs, clob);
     SchedInfo s;
     T.schedInfo(m, s);
     for (u32 r : s.uses)
@@ -1361,7 +1363,7 @@ struct ShEmitter : Emitter {
     d.load = s.load || pop || atomic;
     d.store = s.store || push || atomic;
     // fmov and the float loads depend on the mode lds sets in fpscr
-    d.barrier = clob || transfer(m) || atomic || m.op == TRAPA || m.op == P_FPSCR || m.op == P_ENTRY;
+    d.barrier = clob || transfer(m) || atomic || m.op == TRAPA || m.op == P_FPSCR || m.op == P_ENTRY || m.op == OP_ASM;
     d.call = clob;
     d.slot = slotable(m);
     d.spec = d.slot && !d.load && !d.store;

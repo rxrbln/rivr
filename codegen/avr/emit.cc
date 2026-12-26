@@ -93,7 +93,7 @@ void AVR::finalize(MFunc& f) {
       inArgs |= (m.flags & MF_INARG) != 0;
       uses.clear();
       defs.clear();
-      operands(m, uses, defs, clob);
+      instOperands(*this, f, m, uses, defs, clob);
       for (u32 r : defs)
         if (ri.calleeSaved.has(r))
           f.usedRegs.set(r);

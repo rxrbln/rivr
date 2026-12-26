@@ -148,6 +148,8 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     return true;
   }
   case EM_AARCH64: {  // arm64: adrp x16; ldr x17, [x16, lo]; add x16, x16, lo; br x17
+    if (gotSlotVA & 7)
+      fatal("internal: unaligned AArch64 PLT GOT slot");
     i64 pg = (i64)(gotSlotVA >> 12) - (i64)(pltVA >> 12);
     if (pg < -(1 << 20) || pg >= (1 << 20))
       fatal("PLT relocation out of range");
@@ -244,8 +246,8 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     w32(0x03000000u | (u32)((gotSlotVA >> 42) & 0x3fffff));
     w32(0x82106000u | (u32)((gotSlotVA >> 32) & 0x3ff));
     w32(0x83287020u);  // sllx %g1, 32, %g1
-    w32(0x0b000000u | (u32)((gotSlotVA >> 10) & 0x3fffff));
-    w32(0x82104005u);  // or %g1, %g5, %g1
+    w32(0x09000000u | (u32)((gotSlotVA >> 10) & 0x3fffff));
+    w32(0x82104004u);  // or %g1, %g4, %g1
     w32(0xc2586000u | (u32)(gotSlotVA & 0x3ff));
     w32(0x81c04000u);
     w32(0x01000000u);
@@ -278,14 +280,14 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     const u64 l = (gotSlotVA >> 22) & ((1ull << 41) - 1);
     const u64 x = (6ull << 37) | (15ull << 6) | ((gotSlotVA & 0x7full) << 13) | (((gotSlotVA >> 7) & 0x1ffull) << 27) |
                   (((gotSlotVA >> 16) & 0x1full) << 22) | (((gotSlotVA >> 21) & 1ull) << 21) | (((gotSlotVA >> 63) & 1ull) << 36);
-    bundle(0x05, nop, l, x);  // MLX;;  nop.m; movl r15 = gotSlotVA;;
-    const u64 ldDesc = (4ull << 37) | (3ull << 30) | (15ull << 20) | (15ull << 6);                  // ld8 r15 = [r15]
-    const u64 ldIp = (5ull << 37) | (3ull << 30) | (15ull << 20) | (8ull << 13) | (16ull << 6);     // ld8 r16 = [r15], 8
-    bundle(0x0b, ldDesc, ldIp, nop);  // M;MI;;
-    const u64 ldGp = (4ull << 37) | (3ull << 30) | (15ull << 20) | (1ull << 6);                     // ld8 r1 = [r15]
-    const u64 mvB6 = (7ull << 33) | (1ull << 20) | (16ull << 13) | (6ull << 6);                     // mov b6 = r16
-    const u64 brB6 = (0x20ull << 27) | (6ull << 13);                                                // br.cond b6
-    bundle(0x11, ldGp, mvB6, brB6);  // MIB;;
+    bundle(0x05, nop, l, x);                                                                     // MLX;;  nop.m; movl r15 = gotSlotVA;;
+    const u64 ldDesc = (4ull << 37) | (3ull << 30) | (15ull << 20) | (15ull << 6);               // ld8 r15 = [r15]
+    const u64 ldIp = (5ull << 37) | (3ull << 30) | (15ull << 20) | (8ull << 13) | (16ull << 6);  // ld8 r16 = [r15], 8
+    bundle(0x0b, ldDesc, ldIp, nop);                                                             // M;MI;;
+    const u64 ldGp = (4ull << 37) | (3ull << 30) | (15ull << 20) | (1ull << 6);                  // ld8 r1 = [r15]
+    const u64 mvB6 = (7ull << 33) | (1ull << 20) | (16ull << 13) | (6ull << 6);                  // mov b6 = r16
+    const u64 brB6 = (0x20ull << 27) | (6ull << 13);                                             // br.cond b6
+    bundle(0x11, ldGp, mvB6, brB6);                                                              // MIB;;
     return true;
   }
   default: return false;

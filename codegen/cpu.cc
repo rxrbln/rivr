@@ -1160,16 +1160,16 @@ static const CpuModel models[] = {
     // branch, slots 1 and 2 feeding the second FX, LS and FP queue, a flush
     // (about 20 cycles) where a load reads an older store's bytes in its group
     // or fewer than four instructions after it (970FX User's Manual 6.1, 6.2)
-    {"power4", "ppc64 ppc64be ppc64le-krnl", "fsqrt", true, 5, 0, false, p4, 0, 0, 0, false, false, 0, 32, 32, 0, 0, false, 0, false, 5, 6, 4, 20},
+    {"power4", "ppc64 ppc64be ppc64-krnl ppc64le-krnl", "fsqrt", true, 5, 0, false, p4, 0, 0, 0, false, false, 0, 32, 32, 0, 0, false, 0, false, 5, 6, 4, 20},
     {"970", "ppc64be ppc64-krnl", "fsqrt,altivec", true, 5, 0, false, p4, 0, 0, 0, false, false, 0, 32, 32, 0, 0, false, 0, false, 5, 6, 4, 20},
-    {"power6", "ppc64 ppc64be ppc64le-krnl", "fsqrt,altivec,fprnd", false, 5, 0, false, p6s, 0, 0, 0, false, false, 0},
+    {"power6", "ppc64 ppc64be ppc64-krnl ppc64le-krnl", "fsqrt,altivec,fprnd", false, 5, 0, false, p6s, 0, 0, 0, false, false, 0},
     {"e5500", "ppc64be", "isel,popcntd,ldbrx", false, 2, 0, false, e55, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"e6500", "ppc64be", "isel,popcntd,ldbrx,altivec,prefetch,absdu", false, 2, 0, false, e65, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"e5500", "ppc ppc-krnl", "isel,popcntd", false, 2, 0, false, e55, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"e6500", "ppc ppc-krnl", "isel,popcntd,altivec,prefetch,absdu", false, 2, 0, false, e65, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"cell", "ppc64be", "fsqrt,altivec", false, 2, 3, false, cell, 8, 4, 0, true, true, 0},
-    {"power8", "ppc64 ppc64be ppc64le-krnl", "fsqrt,isel,fpcvt,popcntd,ldbrx,vsx,fprnd", true, 8, 0, true, p8, 0, 0, 0, false, false, 0},
-    {"power10", "ppc64 ppc64be ppc64le-krnl", "fsqrt,isel,fpcvt,popcntd,ldbrx,vsx,fprnd,isa3,isa31", true, 8, 0, false, p10, 0, 0, 0, false, false, 0},
+    {"power8", "ppc64 ppc64be ppc64-krnl ppc64le-krnl", "fsqrt,isel,fpcvt,popcntd,ldbrx,vsx,fprnd", true, 8, 0, true, p8, 0, 0, 0, false, false, 0},
+    {"power10", "ppc64 ppc64be ppc64-krnl ppc64le-krnl", "fsqrt,isel,fpcvt,popcntd,ldbrx,vsx,fprnd,isa3,isa31", true, 8, 0, false, p10, 0, 0, 0, false, false, 0},
     {"r4000", "mips mipsel mips-krnl mipsel-krnl", "", false, 1, 0, false, r4k, 0, 0, 0, false, false, 0},
     {"r5000", "mips mipsel mips-krnl mipsel-krnl mips64 mips64el mips64-krnl", "", false, 2, 0, false, r5k, 0, 0, 0, false, false, 0},
     {"mips32", "mips mipsel mips-krnl mipsel-krnl", "r1,pref", false, 1, 0, false, m32, 0, 0, 0, false, false, 0},
@@ -1184,9 +1184,9 @@ static const CpuModel models[] = {
     // I takes the III's costs (no table of its own)
     {"ultrasparc", "sparc sparc-krnl sparc64 sparc64-krnl", "vis", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
     {"ultrasparc3", "sparc sparc-krnl sparc64 sparc64-krnl", "vis2,prefetch", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
-    {"niagara4", "sparc sparc-krnl sparc64", "vis3,fmaf,cbcond,prefetch", true, 2, 0, false, n4, 0, 0, 0, false, false, 0, 16, 32},
-    {"ev5", "alpha", "prefetch", false, 4, 0, false, ev5, 0, 0, 0, false, false, 0},
-    {"ev6", "alpha", "fix,mvi,prefetch", true, 4, 0, false, ev6, 0, 0, 0, false, false, 0, 0, 0, 64},
+    {"niagara4", "sparc sparc-krnl sparc64 sparc64-krnl", "vis3,fmaf,cbcond,prefetch", true, 2, 0, false, n4, 0, 0, 0, false, false, 0, 16, 32},
+    {"ev5", "alpha alpha-krnl", "prefetch", false, 4, 0, false, ev5, 0, 0, 0, false, false, 0},
+    {"ev6", "alpha alpha-krnl", "fix,mvi,prefetch", true, 4, 0, false, ev6, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"generic", "rv64 rv64-krnl rv32", "", false, 2, 1, false, rvio, 8, 6, 0, false, false, 0},
     {"c906", "rv64 rv64-krnl", "c,zicclsm,zfh,xtheadba,xtheadbb,xtheadcondmov,xtheadmac,xtheadmemidx,xtheadfmemidx,xtheadvector,zve32f,zvl128b,zvfh", false, 1, 0, false, c906, 8, 6, 0, false, false, 64, 0, 0, 0, 0, false, 0, CT_WAW_FP | CT_NO_UNROLL | CT_CALL_WORD},
     {"p550", "rv64 rv64-krnl", "c,zba,zbb", true, 3, 0, false, p550, 8, 6, 0, false, false, 0, 0, 0, 0, 0, false, 0, CT_SPREAD},
@@ -1196,7 +1196,7 @@ static const CpuModel models[] = {
     {"cortex-a55", "arm64 arm64-krnl", "fp16,crc", false, 2, 0, false, a55, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, false, false, 8, 16},
     {"armv8.2", "arm64 arm64-macos arm64-krnl", "fp16,crc", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 16, 32, 0, 0, false, 2},
     {"armv9", "arm64 arm64-macos arm64-krnl", "fp16,crc,sve2", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 16, 32, 0, 0, false, 2},
-    {"pa8000", "hppa hppa64", "fma,max2,prefetch", true, 4, 0, false, pa8k, 0, 0, 0, false, false, 0, 0, 0, 64},
+    {"pa8000", "hppa hppa-krnl hppa64", "fma,max2,prefetch", true, 4, 0, false, pa8k, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"i860", "i860", "", false, 1, 0, false, i860c, 0, 0, 0, false, false, 0},
 };
 

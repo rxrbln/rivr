@@ -278,7 +278,7 @@ struct X86 : Target {
   void finalize(MFunc& f) override;
   u8 flagsRW(const MInst& m);
   void optCompare(MFunc& f, const Vec<u64>& in);
-  bool fromAlu(const MBlock& b, u32 k, u32 r);
+  bool fromAlu(const MFunc& f, const MBlock& b, u32 k, u32 r);
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;

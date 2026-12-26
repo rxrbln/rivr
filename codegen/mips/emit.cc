@@ -274,7 +274,8 @@ static bool hiloW(const MInst& m) { return m.op >= MULT && m.op <= DIVU; }
 static bool bc1(const MInst& m) { return m.op == BC1T || m.op == BC1F; }
 const u32 HAZARD_WINDOW = 2;
 const u32 FCC = NPHYS - 1;  // FCC0 as a register of the delay slot filler
-u32 MIPS::hazard(const MInst* a, const MInst* b) {
+u32 MIPS::hazard(const MInst* a, const MInst* b) { return hazardIn(nullptr, a, b); }
+u32 MIPS::hazardIn(const MFunc* f, const MInst* a, const MInst* b) {
   if ((!a || a->op == MFHI || a->op == MFLO) && (!b || hiloW(*b)))
     return 2;
   if (w64 || (ext & EXT_R1))
@@ -285,9 +286,14 @@ u32 MIPS::hazard(const MInst* a, const MInst* b) {
     return a->op == FCMP && bc1(*b) ? 1 : 0;
   if (bc1(*b))
     return !a ? 1 : 0;
+  if (!f && b->op == OP_ASM)
+    return 1;
   Vec<u32> uses, defs;
   bool clob;
-  operands(*b, uses, defs, clob);
+  if (f)
+    instOperands(*this, *f, *b, uses, defs, clob);
+  else
+    operands(*b, uses, defs, clob);
   for (u32 r : uses)
     if (!a || r == a->r[0])
       return 1;
@@ -315,7 +321,7 @@ void MIPS::hazards(MFunc& f) {
       }
       u32 need = 0;
       for (u32 j = 0; j < win.n; j++) {
-        u32 h = hazard(&win[win.n - 1 - j], &m);
+        u32 h = hazardIn(&f, &win[win.n - 1 - j], &m);
         if (h > j + need)
           need = h - j;
       }
@@ -379,11 +385,11 @@ struct MipsEmitter : Emitter {
   }
   void dsInfo(const MInst& m, DsInfo& d) override {
     bool clob;
-    T.operands(m, d.uses, d.defs, clob);
+    instOperands(T, f, m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
     if (m.op == FCMP || m.op == FSET || m.op == FMINMAX)
       d.defs.push(FCC);
-    d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL || m.op == ATOMIC_RMW || m.op == ATOMIC_CAS;
+    d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL || m.op == ATOMIC_RMW || m.op == ATOMIC_CAS || m.op == OP_ASM;
     d.call = clob;
     d.load = row(m.op).sched & SC_LOAD;
     d.store = row(m.op).sched & SC_STORE;
@@ -428,12 +434,12 @@ struct MipsEmitter : Emitter {
     if (!ld && !st)
       return false;
     u32 base = st ? m.r[0] : m.r[1];
-    if (base != r || (st && m.r[1] == r) || !fits16(m.imm + d))
+    if (base != r || (st && m.r[1] == r) || !fits16(m.imm + d) || (r == SP && m.imm + d < 0))
       return false;
     m.imm += d;
     return true;
   }
-  u32 hazard(const MInst* a, const MInst* b) override { return T.hazard(a, b); }
+  u32 hazard(const MInst* a, const MInst* b) override { return T.hazardIn(&f, a, b); }
   u32 hazardWindow() override { return HAZARD_WINDOW; }
   void beforeDelaySlots() override { T.hazards(f); }
 
@@ -680,14 +686,23 @@ struct MipsEmitter : Emitter {
         b32(4u << 26 | V1 << 21 | 0xfffc);                                            // beq v1, zero, the ll
         nop();
       } else {
-        b32(ll | V0 << 16);                             // ll v0, 0(a0)
-        b32(5u << 26 | V0 << 21 | (A0 + 1) << 16 | 4);  // bne v0, a1, past the loop
-        b32(rtype(A0 + 2, ZERO, V1, 0, 0x25));          // or v1, a2, zero
-        b32(sc | V1 << 16);                             // sc v1, 0(a0)
-        b32(4u << 26 | V1 << 21 | 0xfffb);              // beq v1, zero, the ll
+        u32 cmp = A0 + 1;
+        if (w64 && !dw) {
+          b32(rtype(0, A0 + 1, AT, 0, 0));  // sll $at, a1, 0
+          cmp = AT;
+        }
+        b32(ll | V0 << 16);                        // ll v0, 0(a0)
+        b32(5u << 26 | V0 << 21 | cmp << 16 | 4);  // bne v0, cmp, past the loop
+        b32(rtype(A0 + 2, ZERO, V1, 0, 0x25));     // or v1, a2, zero
+        b32(sc | V1 << 16);                        // sc v1, 0(a0)
+        b32(4u << 26 | V1 << 21 | 0xfffb);         // beq v1, zero, the ll
         nop();
       }
       b32(0x0000000f);  // sync
+      if (w64 && !dw) {
+        b32(rtype(0, V0, V0, 0, 0x3c));  // dsll32 v0, v0, 0
+        b32(rtype(0, V0, V0, 0, 0x3e));  // dsrl32 v0, v0, 0
+      }
       break;
     }
     case MUL: b32(28u << 26 | a << 21 | b << 16 | d << 11 | 2); break;
@@ -701,10 +716,17 @@ struct MipsEmitter : Emitter {
       break;
     }
     case ROTR32: b32(rtype(1, a, d, (u32)im, 0x02)); break;
-    // ext / dext rt, rs, pos, size: msbd = size - 1
+    // ext / dext / dextm / dextu rt, rs, pos, size
     case DEXT: {
       u32 pos = (u32)im & 0xff, size = (u32)(im >> 8) & 0xff;
-      b32(31u << 26 | a << 21 | d << 16 | (size - 1) << 11 | pos << 6 | (w64 ? 3 : 0));
+      if (!w64)
+        b32(31u << 26 | a << 21 | d << 16 | (size - 1) << 11 | pos << 6 | 0);
+      else if (pos >= 32)
+        b32(31u << 26 | a << 21 | d << 16 | (size - 1) << 11 | (pos - 32) << 6 | 2);
+      else if (size > 32)
+        b32(31u << 26 | a << 21 | d << 16 | (size - 33) << 11 | pos << 6 | 1);
+      else
+        b32(31u << 26 | a << 21 | d << 16 | (size - 1) << 11 | pos << 6 | 3);
       break;
     }
     // ins / dins / dinsm / dinsu rt, rs, pos, size: msb = pos + size - 1

@@ -111,13 +111,12 @@ void enableHostExts(Target& T, bool allowWide) {
   }
   // Note: avoid enabling VEX (AVX/FMA) for in-process 128-bit JIT unless allowWide is set,
   // because mixing legacy SSE host code with VEX without vzeroupper incurs SSE-AVX transition penalties.
-  if (hasAvx2) {
+  if (hasAvx2)
     T.enableExt({"avx2"});
-  } else if (hasSse42) {
+  else if (hasSse42)
     T.enableExt({"sse4.2"});
-  } else if (hasSse41) {
+  else if (hasSse41)
     T.enableExt({"sse4.1"});
-  }
 #elif defined(__riscv) && __riscv_xlen == 32
   // RV32's baseline extensions (baseExts) are options: those of the host
   (void)allowWide;
@@ -185,6 +184,15 @@ static void flushCode(u8* p, u64 n) {
 #endif
 }
 
+static std::atomic_flag jitDebugLock = ATOMIC_FLAG_INIT;
+struct DebugLock {
+  DebugLock() {
+    while (jitDebugLock.test_and_set(std::memory_order_acquire))
+      ;
+  }
+  ~DebugLock() { jitDebugLock.clear(std::memory_order_release); }
+};
+
 static void gdbNotify(jit_code_entry* e, u32 action) {
   __jit_debug_descriptor.relevant_entry = e;
   __jit_debug_descriptor.action_flag = action;
@@ -249,8 +257,20 @@ struct TlsState {
   }
   ~TlsState() {
     pthread_key_delete(key);
-    while (blocks)
-      drop(blocks);
+    for (;;) {
+      pthread_mutex_lock(&lock);
+      TlsBlock* b = blocks;
+      if (b) {
+        blocks = b->next;
+        if (blocks)
+          blocks->prev = nullptr;
+      }
+      pthread_mutex_unlock(&lock);
+      if (!b)
+        break;
+      free((u8*)(b + 1) - head);
+    }
+    pthread_mutex_destroy(&lock);
   }
   void drop(TlsBlock* b) {
     pthread_mutex_lock(&lock);
@@ -439,11 +459,26 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
     fatal("cannot map %llu bytes for JIT code", (unsigned long long)size);
   base = (u8*)p;
   u64 extGotOff = roSize + rwSize;
-  dataSize = alignUp(extGotOff + (u64)gotEnt * extFns.n, page);
+  u64 extGotSize = alignUp((u64)gotEnt * extFns.n, page);
+  dataSize = extGotOff + extGotSize;
   if (dataSize) {
+    auto near = [&](void* dp) {
+      i64 lo = (i64)((u64)(uintptr_t)dp - (u64)(uintptr_t)(base + size));
+      i64 hi = (i64)((u64)(uintptr_t)dp + dataSize - (u64)(uintptr_t)base);
+      return lo >= -(1ll << 32) && hi < (1ll << 32);
+    };
     void* dp = mmap(base + size, dataSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (dp == MAP_FAILED)
-      fatal("cannot map %llu bytes for JIT data", (unsigned long long)dataSize);
+    if (dp != MAP_FAILED && !near(dp)) {
+      munmap(dp, dataSize);
+      dp = (u64)(uintptr_t)base > dataSize
+               ? mmap(base - dataSize, dataSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+               : MAP_FAILED;
+    }
+    if (dp == MAP_FAILED || !near(dp)) {
+      if (dp != MAP_FAILED)
+        munmap(dp, dataSize);
+      fatal("cannot map %llu bytes for JIT data near code", (unsigned long long)dataSize);
+    }
     dataBase = (u8*)dp;
   }
   u64 relroAl = sectAlign(o, Global::RELRO);
@@ -473,7 +508,8 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
     memcpy(dataBase + (L.relroVA - L.roVA), o.relro.p, o.relro.n);
   if (o.data.n)
     memcpy(dataBase + (L.dataVA - L.roVA), o.data.p, o.data.n);
-  if (roSize && mprotect(dataBase, roSize, PROT_READ))
+  if ((roSize && mprotect(dataBase, roSize, PROT_READ)) ||
+      (extGotSize && mprotect(dataBase + extGotOff, extGotSize, PROT_READ)))
     fatal("cannot protect JIT rodata");
 #else
   // writable and zeroed data stay read-write, the mapping is zeroed
@@ -481,13 +517,14 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   // unwind infos and function table follow those
   Vec<u8> xdata, pdata;
   u64 iatOff = textSize + roSize + rwSize;
-  u64 extGotOff = iatOff + sizeof(void*) * o.imports.n;
-  u64 xdataOff = extGotOff + (u64)gotEnt * extFns.n, pdataOff = xdataOff;
+  u64 extGotOff = alignUp(iatOff + sizeof(void*) * o.imports.n, gotEnt);
+  u64 xdataOff = alignUp(extGotOff + (u64)gotEnt * extFns.n, 4), pdataOff = xdataOff;
   if (T.pe && T.is64) {
     buildUnwind(xdata, pdata, o, 0, (u32)xdataOff);
     pdataOff = alignUp(xdataOff + xdata.n, 4);
   }
-  size = pdataOff + pdata.n;
+  u64 auxSize = alignUp(pdataOff + pdata.n - iatOff, page);
+  size = iatOff + auxSize;
   if (!size)
     size = page;
   void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -535,11 +572,13 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   if (o.text.n)
     flushCode(base, o.text.n);
   if ((textSize && mprotect(base, textSize, PROT_READ | PROT_EXEC)) ||
-      (roSize && mprotect(base + textSize, roSize, PROT_READ)))
+      (roSize && mprotect(base + textSize, roSize, PROT_READ)) ||
+      (auxSize && mprotect(base + iatOff, auxSize, PROT_READ)))
     fatal("cannot protect JIT code");
 #endif
   if (!debug)
     return;
+  DebugLock lock;
   jit_code_entry* e = new jit_code_entry{__jit_debug_descriptor.first_entry, nullptr,
                                          (const char*)symfile.p, symfile.n};
   if (e->next_entry)
@@ -551,6 +590,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
 
 JitImage::~JitImage() {
   if (entry) {
+    DebugLock lock;
     jit_code_entry* e = (jit_code_entry*)entry;
     if (e->prev_entry)
       e->prev_entry->next_entry = e->next_entry;

@@ -1580,6 +1580,15 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Neg: putI(RSBI, v(i), reg(a), 0); break;
+    case ::Op::Abs: {
+      u32 ra = reg(a), t = newV();
+      MInst& c = putP(CMPI);
+      c.nu = 1;
+      c.r[0] = ra;
+      putI(RSBI, t, ra, 0);
+      putRI(SEL, v(i), t, ra, MI);
+      break;
+    }
     case ::Op::Not: putI(MVNR, v(i), reg(a), 0); break;
     // Ctz of 32 bits (narrower ones expand.cc's), BitRev of n bits
     case ::Op::BitRev:
@@ -1621,7 +1630,10 @@ struct Sel : ISel {
     case ::Op::Select: {
       u32 rx = reg(b), ry = reg(i->args[2]);
       Cond cc = test(a);
-      putRI(SEL, v(i), rx, ry, cc);
+      if (isFloatTy(i->ty))
+        putRI(FSEL, v(i), rx, ry, cc | (i->ty == IT_F64 ? 16 : 0));
+      else
+        putRI(SEL, v(i), rx, ry, cc);
       break;
     }
     case ::Op::SExt:

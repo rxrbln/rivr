@@ -1429,12 +1429,20 @@ struct RvEmitter : Emitter {
 
 void RISCV::emit(MFunc& f, Obj& o) {
   u64 est = o.text.n;
-  if (o.ir)
+  if (o.ir) {
+    for (const Vec<u8>& t : o.ir->texts)
+      est += t.n;
     for (IRFunc* fn : o.ir->funcs)
       for (Block* b : fn->blocks)
         for (Inst* i : b->insts)
-          if (!i->dead && i->op != ::Op::DbgValue)
+          if (!i->dead && i->op != ::Op::DbgValue) {
             est += 16;
+            if (i->op == ::Op::Asm && (u32)i->imm < o.ir->asms.n)
+              est += o.ir->asms[(u32)i->imm].bytes.n;
+            else if (i->op == ::Op::JumpTable)
+              est += ((u64)b->succs.n + (i->imm > 0 ? (u64)i->imm : 0)) * 4;
+          }
+  }
   RvEmitter e(f, o, *this, est < (1u << 19));
   e.run();
 }

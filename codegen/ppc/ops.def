@@ -240,6 +240,8 @@ OP(XVSQRTSP,   "xvsqrtsp",   scOp(OC_FDIV),        EF_XX2,   139)
 OP(XVSQRTDP,   "xvsqrtdp",   scOp(OC_FDIV),        EF_XX2,   203)
 OP(XSMAXJDP,   "xsmaxjdp",   scOp(OC_FADD),        EF_XX3,   144)
 OP(XSMINJDP,   "xsminjdp",   scOp(OC_FADD),        EF_XX3,   152)
+OP(XSMAXDP,    "xsmaxdp",    scOp(OC_FADD),        EF_XX3,   160)
+OP(XSMINDP,    "xsmindp",    scOp(OC_FADD),        EF_XX3,   168)
 OP(XVRPI,      "xvr.pi",     scOp(OC_VFP),         EF_XX2,   1)  // d, a: lanes rounded; imm = FRoundMode | 8 for f64
 OP(XSCVDPSPN,  "xscvdpspn",  scOp(OC_VALU),        EF_XX2,   267, OF_INV)
 OP(XSCVSPDPN,  "xscvspdpn",  scOp(OC_VALU),        EF_XX2,   331)  // d, b

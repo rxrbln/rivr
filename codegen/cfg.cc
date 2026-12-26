@@ -115,8 +115,8 @@ static bool hasBackEdge(const MFunc& f) {
   u32 nb = f.blocks.n;
   if (!nb)
     return false;
-  static Vec<u8> state;
-  static Vec<Pair<u32, u32>> st;
+  static thread_local Vec<u8> state;
+  static thread_local Vec<Pair<u32, u32>> st;
   state.resize(nb);
   memset(state.p, 0, nb);
   st.clear();
@@ -278,9 +278,9 @@ static void loopDepth(const MFunc& f, Vec<u32>& depth) {
     return;
   // iterative DFS; an edge to a block on the stack enters a loop header
   const u32 NONE = UINT32_MAX;
-  static Vec<u8> state;  // 0 new, 1 on stack, 2 done
-  static Vec<Pair<u32, u32>> st;
-  static Vec<u32> head, next, tail;
+  static thread_local Vec<u8> state;  // 0 new, 1 on stack, 2 done
+  static thread_local Vec<Pair<u32, u32>> st;
+  static thread_local Vec<u32> head, next, tail;
   state.assign(nb, 0);
   head.assign(nb, NONE);
   next.clear();
@@ -314,7 +314,7 @@ static void loopDepth(const MFunc& f, Vec<u32>& depth) {
     trimVec(tail);
     return;
   }
-  static Vec<u32> mark, work;
+  static thread_local Vec<u32> mark, work;
   const Preds& preds = blockPreds(f);
   // the loop of header h: blocks reaching a tail backwards without passing h
   mark.assign(nb, NONE);
@@ -395,7 +395,7 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
     return;
   const Preds& preds = blockPreds(f);
   u32 dw = (nb + 63) / 64;
-  static Vec<u64> dirty;
+  static thread_local Vec<u64> dirty;
   dirty.assign(dw, ~0ull);
   if (nb & 63)
     dirty[dw - 1] = (1ull << (nb & 63)) - 1;
@@ -546,7 +546,7 @@ static void pairsToCSR(u32 nb, const Vec<u64>& pairs, Vec<u32>& off, Vec<u32>& d
   for (u32 b = 0; b < nb; b++)
     off[b + 1] += off[b];
   data.resize(off[nb]);
-  static Vec<u32> fill;
+  static thread_local Vec<u32> fill;
   fill.resize(nb);
   if (nb)
     memcpy(fill.p, off.p, (size_t)nb * sizeof(u32));
@@ -578,13 +578,13 @@ static void transpose(u32 nb, Vec<u32>& listOff, Vec<u32>& list, Vec<u32>& off, 
 static void solveVregs(const MFunc& f, Target& T, LiveSets& L) {
   u32 nb = f.blocks.n, nv = f.nvregs - VREG0;
   // upward exposed uses and definitions as (vreg, block), counted by vreg
-  static Vec<u32> genAt, defAt, genOff, genBlk, defOff, defBlk;
-  static Vec<u64> genPairs, defPairs;
+  static thread_local Vec<u32> genAt, defAt, genOff, genBlk, defOff, defBlk;
+  static thread_local Vec<u64> genPairs, defPairs;
   genAt.assign(nv, 0);
   defAt.assign(nv, 0);
   genPairs.clear();
   defPairs.clear();
-  static Vec<u32> uses, defs;
+  static thread_local Vec<u32> uses, defs;
   uses.clear();
   defs.clear();
   for (u32 b = 0; b < nb; b++)
@@ -609,13 +609,13 @@ static void solveVregs(const MFunc& f, Target& T, LiveSets& L) {
     }
   pairsToCSR(nv, genPairs, genOff, genBlk);
   pairsToCSR(nv, defPairs, defOff, defBlk);
-  static Vec<u32> inMark, outMark, defMark, work;
+  static thread_local Vec<u32> inMark, outMark, defMark, work;
   const Preds& preds = blockPreds(f);
   inMark.assign(nb, 0);
   outMark.assign(nb, 0);
   defMark.assign(nb, 0);
   // by vreg the blocks it is live into and out of
-  static Vec<u32> ins, outs, insOff, outsOff;
+  static thread_local Vec<u32> ins, outs, insOff, outsOff;
   ins.clear();
   outs.clear();
   insOff.clear();
@@ -733,7 +733,7 @@ void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need, bool stop
     if (stopOnEntry)
       return;
   }
-  static Vec<u32> uses, defs;
+  static thread_local Vec<u32> uses, defs;
   auto has = [&](u32 r) { return T.ri.hasAny(regs, r); };
   for (u32 b = 0; b < f.blocks.n; b++) {
     for (const MInst& m : f.blocks[b].insts) {
@@ -1329,6 +1329,8 @@ void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& e
       m.line = rline;
       m.file = rfile;
       mb.succs.push(sharedEpi);
+      if (mb.weight.n)
+        mb.weight.push(1.0);
       f.cfgChanged();
       // the block's registers are restored before the jump: it leaves them
       seq.clear();
@@ -1493,7 +1495,7 @@ void Target::computeFrameNeedRegs(MFunc& f, u32 sp, const Vec<u32>& saved, const
 }
 
 void Target::markCalleeSavedDefs(MFunc& f, u32 watchReg, bool* watchSeen) {
-  static Vec<u32> uses, defs;
+  static thread_local Vec<u32> uses, defs;
   uses.clear();
   defs.clear();
   bool clob;

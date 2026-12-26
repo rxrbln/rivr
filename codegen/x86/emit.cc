@@ -338,6 +338,8 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       up[un++] = RSP;
       dp[dn++] = RAX;
       dp[dn++] = RSP;
+    } else if (!m32) {
+      dp[dn++] = RAX;
     }
     break;
   // fnstsw ax
@@ -369,7 +371,7 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     break;
   default: break;
   }
-  if (m32) {
+  if (m32 || longDouble == RF_X87) {
     // MMX instructions take the x87 registers: no x87 value lives across them
     if ((m.flags & MF_TGT) || m.op == EMMS || m.op == FEMMS)
       for (u32 r = 0; r < NFP; r++)
@@ -636,8 +638,8 @@ SpillForm X86::spillForm(u32 reg, u8 cls) {
   switch (cls) {
   case RC_FP: return {LDF, STF, RSP, !m32 || (ext & EXT_SSE2)};
   case RC_X87: return {XLD, XST, RSP, XK_F80};
-  // i386: an MMX move clobbers the x87 registers too
-  case RC_VEC: return {MOVDQU_LD, MOVDQU_ST, RSP, vecAux(), 0, (u16)(m32 && (vecAux() & X_MMX) ? (u32)MF_TGT : 0u)};
+  // MMX moves clobber the x87 registers too
+  case RC_VEC: return {MOVDQU_LD, MOVDQU_ST, RSP, vecAux(), 0, (u16)((m32 || longDouble == RF_X87) && (vecAux() & X_MMX) ? (u32)MF_TGT : 0u)};
   default: return {LD64, ST64, RSP};
   }
 }
@@ -870,7 +872,7 @@ bool X86::reloadCopy(u32 d, u32 s, MInst& m) {
       return false;
     setI(m, MOVDQA, d, s, 0);
     m.aux = aux;
-    if (m32 && mm)
+    if ((m32 || longDouble == RF_X87) && mm)
       m.flags = MF_TGT;
     return true;
   }
@@ -1021,6 +1023,8 @@ bool X86::enableExt64(ExtQuery q) {
   if (p->isMmx) {
     ext = (ext & (EXT_SCALAR | EXT_PCLMUL)) | p->extAdd;
     features &= ~(FT_FROUND | FT_CRC32C | FT_FSELECT);
+    if (longDouble == RF_X87)
+      impOpBits = nullptr;
     vec.bytes = 8;
     vec.fpBytes = 0;
     vec.lanes = 0;
@@ -1238,7 +1242,7 @@ void X86::optCompare(MFunc& f, const Vec<u64>& in) {
 
 // whether register r was last written in b before instruction k by an
 // operation other than lea (an ALU operation or a load)
-bool X86::fromAlu(const MBlock& b, u32 k, u32 r) {
+bool X86::fromAlu(const MFunc& f, const MBlock& b, u32 k, u32 r) {
   Vec<u32> uses, defs;
   bool clob;
   for (u32 j = k; j-- > 0;) {
@@ -1247,7 +1251,7 @@ bool X86::fromAlu(const MBlock& b, u32 k, u32 r) {
       continue;
     uses.clear();
     defs.clear();
-    operands(p, uses, defs, clob);
+    instOperands(*this, f, p, uses, defs, clob);
     for (u32 x : defs)
       if (x == r)
         return p.op != LEA;
@@ -1307,7 +1311,7 @@ void X86::afterAlloc(MFunc& f) {
         continue;
       u32 d = m.r[0], base = m.r[1], x = m.index ? m.r[m.index] : 0;
       bool imm = !m.index && base == d && m.imm, reg = m.index && !m.shift && !m.imm && (base == d || x == d);
-      if ((!imm && !reg) || (leaAgu && !fromAlu(mb, k, base) && !(m.index && fromAlu(mb, k, x))))
+      if ((!imm && !reg) || (leaAgu && !fromAlu(f, mb, k, base) && !(m.index && fromAlu(f, mb, k, x))))
         continue;
       i64 c = m.imm;
       m.nu = 1;
@@ -1665,7 +1669,7 @@ void X86::finalize(MFunc& f) {
           continue;
         uses.clear();
         defs.clear();
-        operands(m, uses, defs, clob);
+        instOperands(*this, f, m, uses, defs, clob);
         for (u32 r : uses)
           if (r < 8 || !m32)
             f.usedRegs.set(r);
@@ -1790,9 +1794,12 @@ void X86::finalize(MFunc& f) {
   RegSet cand;
   if (realign)
     need[0] = 1;  // ANDI RSP clobbers live EFLAGS; keep realignment at entry
-  else
+  else {
+    if (pe && F > 4 * (i64)pageSize)
+      need[0] = 1;  // WINPROBE clobbers live EFLAGS (and RAX on Win64); keep at entry
     for (auto& s : saved)
       cand.set(s.first);
+  }
   planFrame(f, *this, need, cand, plan);
   Vec<RegSave> apart;
   u32 np = 0;
@@ -2242,7 +2249,8 @@ struct X64Emitter : Emitter {
       b8((u32)m.imm);
       b8(0x90 + r0);
       return true;
-    case ADD: {
+    case ADD:
+    case OR: {
       if (m.aux != 2 || (r0 < 4 && m.r[2] < 4))
         return false;
       u32 r2 = m.r[2];
@@ -2253,7 +2261,7 @@ struct X64Emitter : Emitter {
         rr(0, false, 0x87, t0, r0);
       if (r2 >= 4 && r2 != r0)
         rr(0, false, 0x87, t2, r2);
-      rr(0, false, 0x02, t0, t2);
+      rr(0, false, m.op == OR ? 0x0A : 0x02, t0, t2);
       if (r2 >= 4 && r2 != r0)
         rr(0, false, 0x87, t2, r2);
       if (r0 >= 4)
