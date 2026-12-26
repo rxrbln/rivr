@@ -37,6 +37,13 @@ __attribute__((noinline)) int sum(int* p, int i) {
   return r;
 }
 
+// an index without a size is a long one
+__attribute__((noinline)) int indexed(int* p, int i) {
+  int r;
+  asm("move.l (%1,%2),%0" : "=d"(r) : "a"((__UINTPTR_TYPE__)p - i), "d"(i), "m"(*p));
+  return r;
+}
+
 // of the 68040 and 68060, only compiled
 void supervisor(void* p, float x, float y, float* z) {
   asm volatile(".chip 68040\n cpushl %%bc,(%0)\n pflush (%0)\n move16 (%0)+,(%%a1)+\n movec %%urp,%%d0\n .chip 68k" : "+a"(p) : : "a1", "d0", "memory");
@@ -102,7 +109,7 @@ int main(void) {
   I(locked(&lock));
   I(lock);
   NL;
-  I(sum(v, 2));
+  I(sum(v, 2)), I(indexed(&(int){77}, 0x12340));
   I(sign(5));
   I(sign(-5));
   I(sign(0));

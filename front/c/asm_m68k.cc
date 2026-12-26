@@ -277,7 +277,7 @@ struct M68k {
     Ea e;
     i64 d = outer.size() ? t.constant(outer) : 0;
     u32 index = ~0u, scale = 0;
-    bool wide = false;
+    bool wide = true;  // without a size, as the GNU assembler
     while (in.size()) {
       const size_t c = std::min(in.find(','), in.size());
       std::string_view p = AsmText::asmTrim(in.substr(0, c));
