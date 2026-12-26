@@ -1070,7 +1070,7 @@ fn isize net(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
             if (got != 0)
                 r += 1;
         }
-        if (r == 0 && wait > 0)
+        if (r == 0 && wait != 0)
             syscall("kernel32.dll!Sleep", wait);
     } else if r != 0 {
         r = syscall("ws2_32.dll!WSAPoll", q, m, wait) as i32 as isize;
