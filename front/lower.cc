@@ -1671,8 +1671,8 @@ struct Lower {
   Vec<u8> sigDone;
   Inst* sretPtr = nullptr;  // the hidden result pointer of this function
 
-  // a long double in halves passes as an aggregate of 16 bytes
-  bool halves(Type* t) const { return t->kind == Type::Float && t->bits > 64 && M.longDouble >= RF_QUAD; }
+  // a long double in halves, and IA-64's by its slots, passes as an aggregate of 16 bytes
+  bool halves(Type* t) const { return t->kind == Type::Float && t->bits > 64 && (M.longDouble >= RF_QUAD || M.cc == CC_IA64); }
   bool aggregate(Type* t) const { return t->kind == Type::Struct || halves(t); }
   RIVR_NOINLINE void abiArg(Type* t, AbiArg& a) {
     if (t->kind == Type::Struct && t->sd->transparent && t->sd->fields.n) {

@@ -1,13 +1,13 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: x86-64 x32 i386 m68k
+// only: x86-64 x32 i386 m68k ia64
 // modes: soft obj jit
 // not-modes: cpu
 #include <float.h>
 #include <stdarg.h>
 #include "rt.h"
 
-#ifdef __x86_64__
+#if defined(__x86_64__) || defined(__ia64__)
 enum { SIZE = 16, ALIGN = 16 };
 #elif defined(__i386__)
 enum { SIZE = 12, ALIGN = 4 };

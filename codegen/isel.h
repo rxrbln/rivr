@@ -6,9 +6,9 @@
 #include "comp/abi.h"
 
 // a target's loads and stores by size: 1, 2, 4, 8 bytes (loads zero and sign
-// extending), floats of 2, 4, 8
+// extending), floats of 2, 4, 8, 16
 struct MemOps {
-  u16 ld[2][4] = {}, st[4] = {}, fld[3] = {}, fst[3] = {};
+  u16 ld[2][4] = {}, st[4] = {}, fld[4] = {}, fst[4] = {};
   u16 load(const Inst* i) const;
   u16 store(const Inst* i) const;
 };

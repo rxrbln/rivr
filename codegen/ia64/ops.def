@@ -63,6 +63,7 @@ OP(LD4,        "ld4",            swp(SU_LOAD, 1, T_PIPE))
 OP(LD8,        "ld8",            swp(SU_LOAD, 1, T_PIPE))
 OP(LDFS,       "ldfs",           swp(SU_LOAD, 6, T_PIPE))
 OP(LDFD,       "ldfd",           swp(SU_LOAD, 6, T_PIPE))
+OP(LDFE,       "ldfe",           swp(SU_LOAD, 6, T_PIPE))
 OP(LDFF,       "ldf.fill",       swp(SU_LOAD, 6))  // d, address (+ imm in frames); ldf.fill
 OP(LFETCH,     "lfetch",         swp(SU_LOAD, 1, T_PIPE))  // address; imm 1: lfetch.excl
 OP(ST1,        "st1",            swp(SU_STORE, 1, T_PIPE))
@@ -71,6 +72,7 @@ OP(ST4,        "st4",            swp(SU_STORE, 1, T_PIPE))
 OP(ST8,        "st8",            swp(SU_STORE, 1, T_PIPE))
 OP(STFS,       "stfs",           swp(SU_STORE, 1, T_PIPE))
 OP(STFD,       "stfd",           swp(SU_STORE, 1, T_PIPE))
+OP(STFE,       "stfe",           swp(SU_STORE, 1, T_PIPE))
 OP(STFSP,      "stf.spill",      swp(SU_STORE, 1))  // address, val (+ imm); stf.spill
 OP(FMA,        "fma",            swp(SU_F, 4, T_ANY))
 OP(FMS,        "fms",            swp(SU_F, 4, T_ANY))
@@ -92,7 +94,9 @@ OP(GETFS,      "getf.s",         swp(SU_M, 5, T_PIPE),             EF_GETF,   0x
 OP(BRC,        "br.cond",        swp(SU_A, 1, T_NOPRED))  // (p imm) branch to block sym
 OP(FDIVD,      "fdiv.d",         swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)
 OP(FDIVS,      "fdiv.s",         swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)
+OP(FDIVE,      "fdiv.e",         swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)
 OP(FSQRTD,     "fsqrt.d",        swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)
+OP(FSQRTE,     "fsqrt.e",        swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)
 OP(FSQRTS,     "fsqrt.s",        swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)  // f8 = f8 / f9, sqrt(f8): Intel's sequences
 OP(IDIVS,      "idiv",           swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)
 OP(IDIVU,      "idiv.u",         swp(SU_A, 1, T_NOPRED | T_WPRED), 0,         0, OF_IMP)

@@ -75,6 +75,7 @@ IA64::IA64(bool krnl) : krnl(krnl) {
   pageSize = krnl ? 4096 : 0x10000;
   baseAddr = krnl ? 0x1000000000ull : 0x4000000000000000ull;
   cc = CC_IA64;
+  longDouble = RF_X87;
   abiExt = ABI_EXT_NONE;
   // multiplication in the float unit, division and square root by helpers;
   // misaligned accesses trap (the kernel emulates them)
@@ -201,19 +202,23 @@ void IA64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
       defs.push(r);
     break;
   case FDIVD:
+  case FDIVE:
   case FDIVS:
   case FSQRTD:
-  case FSQRTS:
+  case FSQRTE:
+  case FSQRTS: {
+    bool div = m.op == FDIVD || m.op == FDIVE || m.op == FDIVS;
     uses.push(F8);
-    if (m.op == FDIVD || m.op == FDIVS)
+    if (div)
       uses.push(F9);
     defs.push(F8);
     defs.push(F10);
-    if (m.op == FDIVD || m.op == FSQRTD)
+    if (m.op != FDIVS && m.op != FSQRTS)
       defs.push(F11);
-    if (m.op == FSQRTD || m.op == FSQRTS)
+    if (!div)
       defs.push(F9);
     break;
+  }
   default: break;
   }
 }
@@ -854,7 +859,7 @@ struct IaEmitter : Emitter {
   }
   // bytes of the loads LD1-LDFF and the stores ST1-STFSP
   RIVR_NOINLINE static u32 accessSize(u16 op) {
-    static const u8 sz[] = {1, 2, 4, 8, 4, 8, 16};
+    static const u8 sz[] = {1, 2, 4, 8, 4, 8, 16, 16};
     u32 k = op >= ST1 ? op - ST1 : op - LD1;
     if (op < LD1 || k >= countof(sz))
       fatal("internal: IA-64 access size of op %u", op);
@@ -916,9 +921,9 @@ struct IaEmitter : Emitter {
 
   // Intel's sequences, as gcc emits them for throughput (frcpa and
   // frsqrta give the IEEE result themselves for special operands, p6 clear)
-  RIVR_NOINLINE void fdiv(bool dbl) {
+  RIVR_NOINLINE void fdiv(u8 pc) {
     const u32 P = 6, s1 = 1, A = F7, Y = F6;
-    if (dbl) {
+    if (pc != PC_S) {
       fmov(A, F8);
       Ins& r = add(U_F, frcpa(F8, P, F8, F9));
       r.r(F8);
@@ -931,6 +936,22 @@ struct IaEmitter : Emitter {
       fm(0, PC_EXT, s1, F11, F10, F10, F0, P);
       fm(0, PC_EXT, s1, Y, Y, F10, Y, P);
       fm(0, PC_EXT, s1, Y, Y, F11, Y, P);
+      if (pc == PC_EXT) {
+        // q + r y is the rounded quotient where y is the rounded 1 / b and q within an ulp (Markstein, Computation of
+        // elementary functions on the IBM RISC System/6000 processor, 1990); for the b of all bits set, whose y is
+        // a tie, q is taken a quarter to half an ulp higher
+        fm(2, PC_EXT, s1, F10, F9, Y, F1, P);
+        fm(0, PC_EXT, s1, Y, Y, F10, Y, P);
+        fconst(F11, 0x1p-65);
+        fm(0, PC_EXT, s1, F8, A, F11, F0, P);
+        fm(0, PC_EXT, s1, F10, A, Y, F0, P);
+        fm(2, PC_EXT, s1, F11, F9, F10, A, P);
+        fm(0, PC_EXT, s1, F11, F11, F1, F8, P);
+        fm(0, PC_EXT, s1, F10, F11, Y, F10, P);
+        fm(2, PC_EXT, s1, A, F9, F10, A, P);
+        fm(0, PC_EXT, 0, F8, A, Y, F10, P);
+        return;
+      }
       fm(0, PC_D, s1, F10, A, Y, F0, P);    // q = a y
       fm(2, PC_EXT, s1, A, F9, F10, A, P);  // r = a - b q
       fm(0, PC_D, 0, F8, A, Y, F10, P);     // q + r y
@@ -1019,9 +1040,9 @@ struct IaEmitter : Emitter {
     x.w(d);
     x.lat = 6;
   }
-  RIVR_NOINLINE void fsqrt(bool dbl) {
+  RIVR_NOINLINE void fsqrt(u8 pc) {
     const u32 P = 6, s1 = 1;
-    if (dbl) {
+    if (pc != PC_S) {
       fmov(F9, F8);
       fconst(F10, 0.5);
       Ins& r = add(U_F, frsqrta(F8, P, F8));
@@ -1033,6 +1054,24 @@ struct IaEmitter : Emitter {
       fm(2, PC_EXT, s1, F11, F6, F7, F10, P);  // r = 1/2 - g h
       fm(0, PC_EXT, s1, F6, F6, F11, F6, P);
       fm(0, PC_EXT, s1, F7, F7, F11, F7, P);
+      if (pc == PC_EXT) {
+        for (u32 k = 0; k < 2; k++) {
+          fm(2, PC_EXT, s1, F11, F6, F7, F10, P);
+          fm(0, PC_EXT, s1, F6, F6, F11, F6, P);
+          fm(0, PC_EXT, s1, F7, F7, F11, F7, P);
+        }
+        fm(2, PC_EXT, s1, F11, F6, F6, F9, P);  // d = a - g g
+        fm(0, PC_EXT, s1, F6, F11, F7, F6, P);
+        fm(2, PC_EXT, s1, F9, F6, F6, F9, P);
+        // h rounded from 1 / 2 - (g + d h) h, the root's error below 2^-64 ulp then
+        fm(0, PC_EXT, s1, F11, F9, F7, F0, P);
+        fm(2, PC_EXT, s1, F10, F6, F7, F10, P);
+        fm(2, PC_EXT, s1, F10, F11, F7, F10, P);
+        fm(0, PC_EXT, s1, F11, F7, F1, F7, P);
+        fm(0, PC_EXT, s1, F7, F10, F11, F7, P);
+        fm(0, PC_EXT, 0, F8, F9, F7, F6, P);
+        return;
+      }
       fm(2, PC_EXT, s1, F10, F6, F7, F10, P);
       fm(0, PC_EXT, s1, F6, F6, F10, F6, P);
       fm(0, PC_EXT, s1, F7, F7, F10, F7, P);
@@ -1263,8 +1302,9 @@ struct IaEmitter : Emitter {
     case LD8:
     case LDFS:
     case LDFD:
+    case LDFE:
     case LDFF: {
-      static const u8 x6f[] = {2, 3, 0x1b};
+      static const u8 x6f[] = {2, 3, 0, 0x1b};
       bool fp = m.op >= LDFS || m.op == LDF8;
       bool post = m.op != LDF8 && (m.aux & 1);
       u32 x6 = m.op == LDF8 ? 1u : (m.op >= LDFS ? x6f[m.op - LDFS] : m.op - LD1);
@@ -1288,8 +1328,9 @@ struct IaEmitter : Emitter {
     case ST8:
     case STFS:
     case STFD:
+    case STFE:
     case STFSP: {
-      static const u8 x6f[] = {0x32, 0x33, 0x3b};
+      static const u8 x6f[] = {0x32, 0x33, 0x30, 0x3b};
       bool fp = m.op >= STFS || m.op == STF8;
       bool post = m.op != STF8 && (m.aux & 1);
       u32 x6 = m.op == STF8 ? 0x31u : (m.op >= STFS ? x6f[m.op - STFS] : 0x30u + m.op - ST1);
@@ -1348,7 +1389,11 @@ struct IaEmitter : Emitter {
       break;
     }
     case FDIVD:
-    case FDIVS: fdiv(m.op == FDIVD); break;
+    case FDIVE:
+    case FDIVS:
+      fdiv(m.op == FDIVS ? PC_S : m.op == FDIVD ? PC_D
+                                                : PC_EXT);
+      break;
     case IDIVS:
     case IDIVU:
     case IREMS:
@@ -1356,7 +1401,11 @@ struct IaEmitter : Emitter {
       idiv(m.op == IDIVS || m.op == IREMS, m.op >= IREMS, d, a, b);
       break;
     case FSQRTD:
-    case FSQRTS: fsqrt(m.op == FSQRTD); break;
+    case FSQRTE:
+    case FSQRTS:
+      fsqrt(m.op == FSQRTS ? PC_S : m.op == FSQRTD ? PC_D
+                                                   : PC_EXT);
+      break;
     case ALLOC: {
       Ins& x = add(U_M, allocOp(d, (u32)m.imm & 255, (u32)(m.imm >> 8) & 255));
       x.w(d);
@@ -5007,8 +5056,10 @@ struct IaEmitter : Emitter {
         case P_CALLR:
         case SYSCALL:
         case FDIVD:
+        case FDIVE:
         case FDIVS:
         case FSQRTD:
+        case FSQRTE:
         case FSQRTS:
         case IDIVS:
         case IDIVU:

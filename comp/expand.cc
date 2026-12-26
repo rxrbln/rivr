@@ -1616,7 +1616,7 @@ struct Expander : Rewriter {
     case Op::FSqrt:
     case Op::FMA:
     case Op::FDiv: {
-      if (isVecTy(i->ty) || (i->op == Op::FSqrt && i->ty == IT_F128) || (i->op == Op::FMA ? hasFMA(M.features, i->ty) : has(i->op == Op::FSqrt ? FT_FSQRT : FT_FDIV)) ||
+      if (isVecTy(i->ty) || (i->op != Op::FMA && i->ty == IT_F128) || (i->op == Op::FMA ? hasFMA(M.features, i->ty) : has(i->op == Op::FSqrt ? FT_FSQRT : FT_FDIV)) ||
           (i->op == Op::FMA && i->aux && has(FT_MADD)))
         return nullptr;
       const char* h = floatHelper(i);

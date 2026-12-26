@@ -2441,6 +2441,8 @@ LongDouble cLongDouble(const Target& T) {
   case CC_O32:
   case CC_PA32:
   case CC_SH4:
+  case CC_BFIN:
+  case CC_I860:
   case CC_BPF:
   case CC_AVR32: return {64, 0};
   case CC_AAPCS64: return {(u8)(T.macho ? 64 : 128), 0};
@@ -2449,7 +2451,8 @@ LongDouble cLongDouble(const Target& T) {
 }
 
 u32 cMaxAlign(const Target& T) {
-  return T.cc == CC_AAPCS32 || T.cc == CC_O32 || T.cc == CC_SPARC32 || T.cc == CC_PA32 || T.cc == CC_SH4 ? 8 : 16;
+  return T.cc == CC_BFIN ? 4 : T.cc == CC_AAPCS32 || T.cc == CC_O32 || T.cc == CC_SPARC32 || T.cc == CC_PA32 || T.cc == CC_SH4 ? 8
+                                                                                                                               : 16;
 }
 
 // char is unsigned in the ABIs of Arm, PowerPC and RISC-V

@@ -1,7 +1,7 @@
 // long double stays its own type, also where it has double's size
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: x86-64 i386 arm mips sh4 hppa ppc m68k x86-64-windows
+// only: x86-64 i386 arm mips sh4 hppa hppa64 ia64 bfin i860 ppc m68k x86-64-windows
 #include "rt.h"
 
 #define IS(x) _Static_assert(_Generic((x), long double: 1, default: 0), #x)

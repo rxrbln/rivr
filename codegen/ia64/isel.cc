@@ -35,7 +35,7 @@ static const VecForm vecForms[] = {
 
 namespace {
 
-static const MemOps memOpTable = {{{LD1, LD2, LD4, LD8}, {LD1, LD2, LD4, LD8}}, {ST1, ST2, ST4, ST8}, {0, LDFS, LDFD}, {0, STFS, STFD}};
+static const MemOps memOpTable = {{{LD1, LD2, LD4, LD8}, {LD1, LD2, LD4, LD8}}, {ST1, ST2, ST4, ST8}, {0, LDFS, LDFD, LDFE}, {0, STFS, STFD, STFE}};
 
 struct Sel : ISel {
   bool saveGp, krnl;
@@ -55,7 +55,8 @@ struct Sel : ISel {
     return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs);
   }
   void li(u32 d, i64 v) { putU(MOVI, d, v); }
-  static u8 pc(u8 ty) { return ty == IT_F32 ? PC_S : PC_D; }
+  static u8 pc(u8 ty) { return ty == IT_F32 ? PC_S : ty == IT_F64 ? PC_D
+                                                                  : PC_EXT; }
   RIVR_NOINLINE void fma(u16 op, u32 d, u32 a, u32 b, u32 c, u8 p) {
     putR3(op, d, a, b, c).imm = p;
   }
@@ -691,8 +692,14 @@ struct Sel : ISel {
       }
       break;
     }
-    case ::Op::FDiv: fseq(i, i->ty == IT_F32 ? FDIVS : FDIVD); break;
-    case ::Op::FSqrt: fseq(i, i->ty == IT_F32 ? FSQRTS : FSQRTD); break;
+    case ::Op::FDiv:
+      fseq(i, i->ty == IT_F32 ? FDIVS : i->ty == IT_F64 ? FDIVD
+                                                        : FDIVE);
+      break;
+    case ::Op::FSqrt:
+      fseq(i, i->ty == IT_F32 ? FSQRTS : i->ty == IT_F64 ? FSQRTD
+                                                         : FSQRTE);
+      break;
     case ::Op::FNeg: {
       u32 ra = reg(a);
       putR(FMERGENS, v(i), ra, ra);
@@ -746,7 +753,7 @@ struct Sel : ISel {
     // (getf.d of those gives no double)
     case ::Op::FConv: {
       u32 _h0 = reg(a);
-      fma(FMA, v(i), _h0, F1, F0, i->ty == IT_F32 ? PC_S : PC_D);
+      fma(FMA, v(i), _h0, F1, F0, p);
     } break;
     default: fatal("internal: bad float operation");
     }

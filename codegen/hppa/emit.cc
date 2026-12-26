@@ -273,6 +273,7 @@ HPPA::HPPA(bool wide, bool k) : w64(wide), krnl(k) {
   // 32-bit word pairs carry in the PSW's C/B bits (add,c and sub,b)
   if (w64) {
     features |= FT_ROT64 | FT_CMP32 | FT_UFTOI;
+    longDouble = RF_QUAD;
     enableExt({"all"});
     features &= ~FT_PREFETCH;  // opt-in (--cpu +prefetch)
   } else {
