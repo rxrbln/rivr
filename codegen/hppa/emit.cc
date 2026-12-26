@@ -236,7 +236,8 @@ HPPA::HPPA(bool wide, bool k) : w64(wide), krnl(k) {
   dwarfRA = RP;
   cc = w64 ? CC_PA64 : CC_PA32;
   // bl's 17-bit word displacement, less the pc's 8 and a stub's own way
-  callReach = w64 ? 0 : 262144 - 64;
+  // (hppa64: b,l reaches 8 MB but writes rp, tail calls are bl)
+  callReach = 262144 - 64;
   // GCC callees extend narrow arguments themselves (extrd, extru), callers leave
   // the upper bits (32-bit: g++ those of scoped enums); results come extended
   abiExt = ABI_EXT_NONE;
@@ -595,14 +596,18 @@ struct HppaEmitter : Emitter {
   bool isCondBr(const MInst& m) override { return m.op == CMPB || m.op == CMPIB || m.op == ADDIB || m.op == FBR; }
   bool xfer(const MInst& m) { return isJump(m) || isCondBr(m) || (m.op >= P_JR && m.op <= P_RET) || m.op == P_SC; }
   u8 delaySlot(const MInst& m) override {
-    if (m.op == FBR || m.op == P_CALLR || (m.op == P_CALL && longCalls))
+    if (m.op == FBR || m.op == P_CALLR || (m.op == P_CALL && longCalls && !w64))
       return 0;
     return xfer(m) ? FILL_BEFORE : 0;
   }
-  bool longCalls = false;  // calls by address (ldil, ble)
+  bool longCalls = false;  // calls by address (ldil, ble), hppa64's only the tail calls
   // r1 = the function sym: absolute, or with pic from the PC (as a call stub)
   RIVR_NOINLINE void funcAddr(u32 sym) {
-    if (pic) {
+    if (w64) {
+      b32(mfia(R1));
+      reloc(REL_PCREL_LR, RS_FUNC, sym);
+      b32(addil(R1, 0));
+    } else if (pic) {
       pcBase(R1);
       reloc(REL_PCREL_LR, RS_FUNC, sym, -4);
       b32(addil(R1, 0));
@@ -1256,7 +1261,7 @@ struct HppaEmitter : Emitter {
       break;
     case P_JR: b32(bv(R0, d, !(m.ds & DS_SLOT))); break;
     case P_CALL:
-      if (longCalls) {
+      if (longCalls && !w64) {
         funcAddr(m.sym);
         b32(ble(R1, 4, 0));
         b32(copy(R31, RP));
@@ -1382,7 +1387,7 @@ void HPPA::emit(MFunc& f, Obj& o) {
   if (!w64)
     fuseAddBranch(f);
   HppaEmitter e(*this, f, o, w64, !w64 && pic, pa20);
-  e.longCalls = !w64 && callReach && e.maxBytes() > callReach / 2;
+  e.longCalls = callReach && e.maxBytes() > callReach / 2;
   if (e.longCalls)
     callIslands(*this, o, false, true);
   e.run();
@@ -1460,8 +1465,16 @@ void HPPA::finishText(Obj& o) {
 
 // ldil L'f, r1; ldo R'f(r1), r1; bv,n r0(r1): r1 as the linker's long branch
 // stubs, rp is the call's; position independent from the PC (bl .+8, the
-// privilege bits cleared, addil L', ldo R')
+// privilege bits cleared, addil L', ldo R'), hppa64's always (mfia)
 void HPPA::emitCallStub(Obj& o, u32 f) {
+  if (w64) {
+    putN(o.text, mfia(R1), 4, true);
+    o.relocs.push(Reloc{o.text.n, REL_PCREL_LR, RS_FUNC, f, 0});
+    putN(o.text, addil(R1, 0), 4, true);
+    putN(o.text, ldo(R1, R1, 0), 4, true);
+    putN(o.text, bv(R0, R1, true), 4, true);
+    return;
+  }
   if (pic) {
     putN(o.text, bl(R1, 0, false), 4, true);
     putN(o.text, depi(true, 0, R1, 31, 2), 4, true);
