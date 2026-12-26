@@ -2195,6 +2195,32 @@ Working end to end on all targets:
   - Limits: thread-local variables that a shared library defines are an error;
     gdb does not show the program's; Windows, and hosts whose JIT cannot call
     C functions yet (HP-PA, IA-64).
+- Scalar float `FMin`/`FMax` modes and multi-arch support (2026-12-26):
+  - `Op::FMin` and `Op::FMax` now carry `FMinMaxMode` in `imm` (`FMM_ORD` for
+    ordered `a < b ? a : b` / `a > b ? a : b`, `FMM_NUM` for IEEE 754-2008
+    `minNum`/`maxNum`, `FMM_IEEE` for IEEE 754-2019 `minimum`/`maximum`), with
+    per-target capability masks (`Target::fminmaxModes`, parallel to
+    `froundModes`).
+  - Unsupported scalar modes expand generically in `comp/expand.cc` (plus
+    `comp/softfp.cc`, `comp/half.cc`, and `comp/legalize.cc`); folding,
+    verification, IR I/O, vectorizer epilogues, and if-conversion handle all
+    three modes, including safe-constant `FMM_NUM` lowering (e.g., `clamp` to
+    `[0.0, 1.0]` lowering to native `fmin`/`fmax` on RISC-V).
+  - C99/C23 `__builtin_fmin`/`fmax`/`fminimum`/`fmaximum` (and `f` suffixes)
+    and libm calls lower to `FMM_NUM` and `FMM_IEEE`.
+  - Native scalar lowering added/extended on RISC-V (`fmin`/`fmax` for
+    `FMM_NUM`, Zfa `fminm`/`fmaxm` for `FMM_IEEE`), AArch64 (`fminnm`/`fmaxnm`
+    and `fmin`/`fmax` beside `fcmp`+`fcsel`), SPARC V9/V8+ (`fcmp`+`fmovcc`),
+    Alpha (`cmptlt`+`fcmovne`), MIPS IV/r1+ (`c.olt`+`movf`/`movt`), and
+    PowerPC VSX ISA 3.0 (`xsminjdp`/`xsmaxjdp` for `FMM_IEEE`; Type-C
+    `xsmincdp`/`xsmaxcdp` treats `+0.0 > -0.0` so does not match `FMM_ORD`).
+  - Measured impact (+5.1 KB / +0.10% compiler `.text`): on a scalar
+    `ord`+`clamp` kernel, QEMU dynamic instructions drop 21.9% on `rv64`
+    (-25.8% `-ffast-math`), 18.1% on `mips64`, and 31.2% on `ppc64 --cpu
+    power10 -ffast-math`; on x86-64 `-O2 -ffast-math`, `fmin`/`fmax` loops
+    now vectorize (~15.5× faster than prior PLT calls).
+  - Tests: `tests/c/fminmax.c` (runtime, constant folding, 10-target codegen
+    checks) and `testFMinMaxModes` in `tests/jit_api.cc`.
 - LINPACK and sparse gaps to gcc (2026-12-25), three causes measured with
   cycle counters on the Pentium Gold 8505 (AVX2) and the Snapdragon X1E:
   - Vector steps of 32-byte vectors without a reduction now store one cache

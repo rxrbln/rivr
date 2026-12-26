@@ -96,6 +96,17 @@ settled: follow them, do not re-ask. README.md describes the current state.
   and m68k) restores exact per-operation
   rounding to f32/f64, and tests that
   compare bits pass it.
+- Scalar floating-point `FMin` and `FMax` carry `FMinMaxMode` in `imm`:
+  `FMM_ORD` (0, ordered `a < b ? a : b` / `a > b ? a : b`, returning the
+  second operand on NaN or `±0.0` equality; native on x86, AArch64, SPARC
+  V9/V8+, Alpha, MIPS IV/r1+, IA-64), `FMM_NUM` (1, IEEE 754-2008
+  `minNum`/`maxNum`, preferring non-NaN with `-0.0 < +0.0`; native on
+  AArch64 and RISC-V F/D/Zfh), and `FMM_IEEE` (2, IEEE 754-2019
+  `minimum`/`maximum`, propagating NaN with `-0.0 < +0.0`; native on
+  AArch64, RISC-V Zfa, and PowerPC VSX ISA 3.0 `xsminjdp`/`xsmaxjdp`).
+  Targets advertise supported modes in `Target::fminmaxModes`; unsupported
+  modes expand generically in `comp/expand.cc` (and `comp/softfp.cc`,
+  `comp/half.cc`, `comp/legalize.cc`).
 - A byte swap is a swap instruction. Byte-reversed loads and stores are
   only an optional fusion that a backend detects (PowerPC `lwbrx`), never
   dedicated swapped load/store IR ops.
