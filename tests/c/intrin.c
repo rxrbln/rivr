@@ -203,9 +203,24 @@ static float punned(void) {
   return f[1];
 }
 
+// 32 bytes on one way, 16 with nothing above them on the other
+__attribute__((noinline)) __m256 merged(const float* p, __m256 x, __m256 y, int narrow) {
+  __m256 v = narrow ? _mm256_castps128_ps256(_mm_loadu_ps(p)) : x;
+  return _mm256_add_ps(v, y);
+}
+__attribute__((noinline)) __m256 splats(const float* p, float x, float y, int narrow) {
+  __m256 v = narrow ? _mm256_castps128_ps256(_mm_loadu_ps(p)) : _mm256_mul_ps(_mm256_set1_ps(x), _mm256_set1_ps(y));
+  return _mm256_add_ps(v, _mm256_set1_ps(y));
+}
+
 static void avx2(void) {
   if (punned() != 5)
     puti(__LINE__), fails++;
+  T(yf, merged(a.f, a.yf, b.yf, 0), f, 8, a.f[i] + b.f[i]);
+  T(yf, splats(a.f, 3, 2, 0), f, 8, 8);
+  T(y, _mm256_or_si256(_mm256_castsi128_si256(a.x), _mm256_set1_epi32(-1)), w, 8, -1);
+  T(y, _mm256_add_epi32(_mm256_zextsi128_si256(a.x), _mm256_set1_epi32(1)), uw, 8, i < 4 ? a.uw[i] + 1 : 1);
+  T(y, _mm256_andnot_si256(_mm256_zextsi128_si256(a.x), b.y), w, 8, i < 4 ? ~a.w[i] & b.w[i] : b.w[i]);
   T(y, _mm256_add_epi16(a.y, b.y), h, 16, a.h[i] + b.h[i]);
   T(y, _mm256_cmpeq_epi64(a.y, _mm256_blend_epi32(a.y, b.y, 0x30)), q, 4, i == 2 && a.q[2] != b.q[2] ? 0 : -1);
   T(y, _mm256_shuffle_epi8(a.y, b.y), b, 32, b.b[i] & 128 ? 0 : a.b[(i & 16) + (b.b[i] & 15)]);

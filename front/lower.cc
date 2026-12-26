@@ -23,6 +23,13 @@ static void abiLeaves(Type* t, u8 cc, u32 base, AbiArg& a, u32 depth = 0, u8 in 
   bool own = depth == 1;
   switch (t->kind) {
   case Type::Struct:
+    if (t->sd->lanes && ((cc == CC_SYSV_X64 && t->size() >= 8) || cc == CC_AAPCS64 || cc == CC_MS_X64 || cc == CC_I386)) {
+      // AMD64: as GCC and clang, a vector of one double in memory; AAPCS64: short vectors of 8 and 16 bytes
+      const Type* e = t->sd->fields[0].ty->elem;
+      const bool no = cc == CC_AAPCS64 ? t->size() != 8 && t->size() != 16 : cc == CC_SYSV_X64 && t->size() == 8 && e->isFloat() && e->bits == 64;
+      out.push(AbiLeaf{base, (u8)std::min(t->size(), (u64)128), no ? (u8)AK_MEMORY : (u8)AK_VEC, !depth, in});
+      break;
+    }
     a.unions |= t->sd->isUnion;
     for (Field& fl : t->sd->fields) {
       if (base + fl.off >= MAX_CLASSIFIED && !a.multi)
@@ -53,6 +60,16 @@ static void abiLeaves(Type* t, u8 cc, u32 base, AbiArg& a, u32 depth = 0, u8 in 
   default: break;
   }
 }
+static bool wideVectors(const Type* t) {
+  while (t->kind == Type::Array)
+    t = t->elem;
+  if (t->kind != Type::Struct)
+    return false;
+  bool any = t->sd->lanes && t->size() >= 16;
+  for (const Field& f : t->sd->fields)
+    any = any || wideVectors(f.ty);
+  return any;
+}
 // an aggregate as the conventions classify it: up to 64 bytes by its fields,
 // MIPS n64 the first eight doublewords of any
 void abiAggregate(Type* t, u8 cc, AbiArg& a) {
@@ -62,6 +79,7 @@ void abiAggregate(Type* t, u8 cc, AbiArg& a) {
   a.multi = t->sd->multi;
   a.complex = t->sd->complex;
   a.nonTrivial = t->sd->nonTrivial;
+  a.vectors = cc == CC_I386 && a.align >= 16 && wideVectors(t);
   if (a.size <= MAX_CLASSIFIED || a.multi || cc == CC_N64)
     abiLeaves(t->sd->variadic ? t->sd->fields[0].ty : t, cc, 0, a);
 }
@@ -843,13 +861,17 @@ struct Lower {
     // a unit of wide floats and narrower integers holds the bytes as floats
     if (!isVecFloat(ty) && bytes > M.vec.bytes)
       ty = IT_VF64;
+    return vecAccess(a, ty, bytes, v);
+  }
+  RIVR_NOINLINE Inst* vecAccess(Inst* a, u8 ty, u32 bytes, Inst* v = nullptr) {
+    Inst* n = cnst(bytes / laneBytes(ty));
     Inst* i = v ? emit(Op::VStore, a, v) : emit(Op::VLoad, a);
     if (v)
       v->ty = ty;
     i->ty = v ? (u8)IT_VOID : ty;
     i->size = (u8)laneBytes(ty);
     i->tc = TC_ANY;
-    addArg(i, cnst(bytes / i->size));
+    addArg(i, n);
     return i;
   }
   // an instruction of the target on vectors in memory
@@ -1854,6 +1876,8 @@ struct Lower {
   RIVR_NOINLINE Inst* loadPiece(Inst* a, const AbiPiece& x) {
     memSync();
     memReadAll();
+    if (isVecTy(x.ty))
+      return vecAccess(x.off ? bin(Op::Add, a, cnst(x.off)) : a, x.ty, x.size);
     Inst* i = emit(Op::Load, x.off ? bin(Op::Add, a, cnst(x.off)) : a);
     i->size = x.ty == IT_W && (!x.size || x.size > M.wordBits / 8) ? (u8)(M.wordBits / 8) : x.size;
     i->sign = x.sign;
@@ -1861,6 +1885,12 @@ struct Lower {
     return x.shift ? bin(Op::ShrL, i, cnst(x.shift)) : i;
   }
   RIVR_NOINLINE void storePiece(Inst* a, Inst* v, const AbiPiece& x) {
+    if (isVecTy(x.ty)) {
+      memSync();
+      vecAccess(x.off ? bin(Op::Add, a, cnst(x.off)) : a, x.ty, x.size, v);
+      mem.clear();
+      return;
+    }
     if (x.shift)
       v = bin(Op::Shl, v, cnst(x.shift));
     u8 sz = x.ty == IT_W && (!x.size || x.size > M.wordBits / 8) ? (u8)(M.wordBits / 8) : x.size;
@@ -4678,6 +4708,7 @@ struct Constants final : ConstEval, ConstSource {
     M.wrapv = m.wrapv;
     L.owners = &owners;
     L.hooks = &h;
+    M.vec.casts = false;  // (it evaluates no vector values)
     M.globals.add();
     L.constFlag = L.own(nullptr, 0);
   }

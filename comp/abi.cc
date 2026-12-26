@@ -187,7 +187,8 @@ struct Abi {
   // aggregate without padding, at most max members (union members overlap,
   // the largest counts, as in clang's isHomogeneousAggregate)
   RIVR_NOINLINE static u32 homogeneous(const AbiArg& a, u32 max, u32& s) {
-    if (!a.leaves.n || a.leaves[0].kind != AK_FLOAT)
+    const u8 kind = a.leaves.n ? a.leaves[0].kind : (u8)AK_INT;
+    if (kind != AK_FLOAT && kind != AK_VEC)
       return 0;
     s = a.leaves[0].size;
     u32 n = a.size / s;
@@ -195,7 +196,7 @@ struct Abi {
       return 0;
     u64 covered = 0;
     for (const AbiLeaf& l : a.leaves) {
-      if (l.kind != AK_FLOAT || l.size != s || l.off % s)
+      if (l.kind != kind || l.size != s || l.off % s)
         return 0;
       covered |= 1ull << (l.off / s);
     }
@@ -205,7 +206,15 @@ struct Abi {
     for (u32 k = 0; k < n; k++)
       p.pieces.push(piece(floatTy(s), (u8)s, false, k * s));
   }
-  // AAPCS64: n long doubles in halves, each in one register
+  // AAPCS64: n vectors of 16 bytes in registers of the unit
+  RIVR_NOINLINE bool vecPieces(const AbiArg& a, u32 n, u32 s, AbiPart& p) {
+    if (s != 16 || a.leaves[0].kind != AK_VEC || !M.vec.casts)
+      return false;
+    for (u32 k = 0; k < n; k++)
+      p.pieces.push(piece(IT_VF64, 16, false, 16 * k));
+    return true;
+  }
+  // AAPCS64: n long doubles (or vectors without the unit) in halves, each in one register
   RIVR_NOINLINE void quadPieces(u32 n, AbiPart& p, Vec<ArgLoc>& out, u32& r) {
     for (u32 k = 0; k < 2 * n; k++) {
       p.pieces.push(piece(IT_W, 8, false, 8 * k));
@@ -245,6 +254,8 @@ struct Abi {
       if (l.kind == AK_FLOAT) {
         extended |= l.size == 16;
         sse |= l.size != 16;
+      } else if (l.kind == AK_VEC) {
+        sse = true;
       } else {
         for (u32 b = l.off / 8; b < (l.off + l.size + 7) / 8 && b < 2; b++)
           integers[b] = true;
@@ -253,14 +264,41 @@ struct Abi {
     return extended && !(integers[0] && integers[1]);
   }
 
+  // System V AMD64 ABI 3.2.3: the bytes of an aggregate of the classes SSE, SSEUP..., one
+  // vector and at most floats over its first eightbyte, which the unit's registers hold; else 0
+  RIVR_NOINLINE u32 x64Vector(const AbiArg& a) const {
+    bool whole = false;
+    for (const AbiLeaf& l : a.leaves) {
+      if (l.kind == AK_VEC ? l.off && l.off + l.size > 8 : l.kind != AK_FLOAT || l.off + l.size > 8)
+        return 0;
+      whole |= l.kind == AK_VEC && l.size == a.size;
+    }
+    return whole && a.size > 8 && M.vec.casts && a.size <= M.vec.maxBytes() ? a.size : 0;
+  }
+  static bool bareVector(const AbiArg& a) { return a.leaves.n == 1 && a.leaves[0].kind == AK_VEC && a.leaves[0].field; }
+  RIVR_NOINLINE void vecStack(u32 n, AbiPart& p) {
+    p.pieces.push(piece(IT_VF64, (u8)n, false, 0));
+    stackSlot(n, true);
+    sig.locs.back().vec = (u8)n;
+  }
   // x86-64 eightbyte classes: SSE when only floats are in it, a float when
   // nothing follows one at its start
   RIVR_NOINLINE void x64Classes(const AbiArg& a, AbiPart& p, u32& ni, u32& nf) {
     ni = nf = 0;
+    if (u32 n = x64Vector(a)) {
+      p.pieces.push(piece(IT_VF64, (u8)n, false, 0));
+      nf = 1;
+      return;
+    }
     for (u32 e = 0; e < words(a.size); e++) {
       bool any = false, intg = false;
       u32 bytes = 0, first = ~0u;
       for (const AbiLeaf& l : a.leaves) {
+        if (l.kind == AK_VEC && l.off < 8 * e + 8 && l.off + l.size > 8 * e) {
+          any = true;
+          bytes = 8;
+          continue;
+        }
         if (l.off < 8 * e || l.off >= 8 * e + 8)
           continue;
         any = true;
@@ -346,7 +384,7 @@ struct Abi {
   // System V AMD64 ABI 3.2.3: an aggregate with unaligned fields is MEMORY
   static bool x64Unaligned(const AbiArg& a) {
     for (const AbiLeaf& l : a.leaves)
-      if (l.off % l.size)
+      if (l.off % l.size || l.kind == AK_MEMORY)
         return true;
     return false;
   }
@@ -418,26 +456,46 @@ struct Abi {
     case CC_SYSV_X64: {
       u32 ni = 0, nf = 0;
       bool x87;
-      bool memory = a.size > 16 || x64Unaligned(a) || x64Extended(a, x87);
+      bool memory = !x64Vector(a) && (a.size > 16 || x64Unaligned(a) || x64Extended(a, x87));
       if (!memory)
         x64Classes(a, p, ni, nf);
       if (memory || g + ni > 6 || fr + nf > 8) {
         p.pieces.clear();
-        imageWords(a, p);
         if (a.align > 8)
           st = (u32)alignUp(st, a.align);
         sig.stackAlign = std::max(sig.stackAlign, a.align);
+        if (u32 n = x64Vector(a)) {
+          vecStack(n, p);
+          return;
+        }
+        imageWords(a, p);
         for (u32 k = 0; k < p.pieces.n; k++)
           stackSlot(8, false);
         return;
       }
-      for (AbiPiece& x : p.pieces)
-        place(isFloatTy(x.ty));
+      for (AbiPiece& x : p.pieces) {
+        place(isFloatTy(x.ty) || isVecTy(x.ty));
+        sig.locs.back().vec = isVecTy(x.ty) ? x.size : 0;
+      }
       return;
     }
     case CC_AAPCS64: {
       u32 s;
       if (u32 n = homogeneous(a, 4, s)) {
+        if (vecPieces(a, n, s, p)) {
+          if (fr + n > 8) {
+            fr = 8;
+            st = (u32)alignUp(st, 16);
+          }
+          for (u32 k = 0; k < n; k++) {
+            if (fr < 8)
+              place(true);
+            else
+              stackSlot(16, true);
+            sig.locs.back().vec = 16;
+          }
+          return;
+        }
         if (fr + n <= 8 && s == 16) {
           quadPieces(n, p, sig.locs, fr);
           return;
@@ -714,17 +772,36 @@ struct Abi {
       avrImage(a.size, p);
       avr(a.size);
       return;
-    case CC_I386:
-      // Microsoft: by reference where an attribute aligns it above its fields; a name counts its size
-      if (M.pe && !variadic && raised(a)) {
+    // System V i386 (GCC): three vectors in xmm0-xmm2, others and those in aggregates aligned.
+    // Microsoft: others, those in aggregates and what an attribute aligns above its fields by
+    // reference; a name counts their sizes
+    case CC_I386: {
+      const u32 n = bareVector(a) ? x64Vector(a) : 0;
+      if (n && !variadic && fr < 3) {
+        p.pieces.push(piece(IT_VF64, (u8)n, false, 0));
+        loc(sig.locs, false, true, fr++, 0);
+        sig.locs.back().vec = (u8)n;
+        elsewhere += n;
+        return;
+      }
+      if (M.pe && !variadic && (a.vectors || raised(a))) {
         indirect(p);
         elsewhere += (u32)alignUp(a.size, 4) - 4;
+        return;
+      }
+      if (a.vectors && !M.pe) {
+        st = (u32)alignUp(st, a.align);
+        sig.stackAlign = std::max(sig.stackAlign, a.align);
+      }
+      if (n) {
+        vecStack(n, p);
         return;
       }
       imageWords(a, p, 4);
       for (u32 k = 0; k < p.pieces.n; k++)
         stackSlot(4, false);
       return;
+    }
     case CC_BFIN:
       imageWords(a, p, 4, true);
       for (u32 k = 0; k < p.pieces.n; k++)
@@ -1270,6 +1347,11 @@ struct Abi {
           p.pieces.push(piece(IT_F128, 16, false, 16 * k));
         return true;
       }
+      u32 ni, nf;
+      if (x64Vector(a)) {
+        x64Classes(a, p, ni, nf);
+        return true;
+      }
       if (a.size > 16 || x64Unaligned(a))
         return false;
       bool x87;
@@ -1278,7 +1360,6 @@ struct Abi {
           p.pieces.push(piece(IT_F128, 16, false, 0));
         return x87;
       }
-      u32 ni, nf;
       x64Classes(a, p, ni, nf);
       return true;
     }
@@ -1286,7 +1367,11 @@ struct Abi {
     // elsewhere only _Complex
     case CC_MS_X64:
     case CC_I386:
-      if ((M.cc == CC_I386 && !M.pe && !a.complex) || !a.size || a.size > 8 || (a.size & (a.size - 1)))
+      if (u32 n = bareVector(a) ? x64Vector(a) : 0) {
+        p.pieces.push(piece(IT_VF64, (u8)n, false, 0));
+        return true;
+      }
+      if ((M.cc == CC_I386 && !M.pe && !a.complex && !bareVector(a)) || !a.size || a.size > 8 || (a.size & (a.size - 1)))
         return false;
       imageWords(a, p, M.wordBits / 8, true);
       return true;
@@ -1295,6 +1380,8 @@ struct Abi {
     case CC_IA64: {
       u32 s;
       if (u32 n = homogeneous(a, M.cc == CC_AAPCS64 ? 4 : 8, s)) {
+        if (M.cc == CC_AAPCS64 && vecPieces(a, n, s, p))
+          return true;
         if (u32 r = 0; M.cc == CC_AAPCS64 && s == 16)
           quadPieces(n, p, sig.rets, r);
         else
@@ -1578,7 +1665,7 @@ struct Abi {
         ri += 2;
         continue;
       }
-      bool fp = isFloatTy(x.ty) && !soft;
+      bool fp = (isFloatTy(x.ty) || isVecTy(x.ty)) && !soft;
       if (fp && M.cc == CC_AAPCS32) {
         vfpLoc(sig.rets, (u32)vfpAlloc(1, x.size), x.size);
         continue;
@@ -1590,6 +1677,7 @@ struct Abi {
         r *= 2;
       loc(sig.rets, false, fp, r, 0);
       sig.rets.back().ptr = ret.ptr;
+      sig.rets.back().vec = isVecTy(x.ty) ? x.size : 0;
       sig.rets.back().high = M.cc == CC_N64 && !ret.extended && ret.leaves.n == 1 && fp && r;
     }
   }
@@ -1647,7 +1735,10 @@ void i386Regparm(IRModule& M) {
         if (!i->dead && i->op == Op::Func && (u32)i->imm < M.funcs.n)
           esc[(u32)i->imm] = 1;
   for (IRFunc* f : M.funcs) {
-    if (f->exported || !f->blocks.n || (M.hasMain && f->index == M.mainIdx) ||
+    bool vec = false;
+    for (const ArgLoc& l : f->abi.locs)
+      vec |= l.vec != 0;
+    if (vec || f->exported || !f->blocks.n || (M.hasMain && f->index == M.mainIdx) ||
         (M.tlsStart >= 0 && f->index == (u32)M.tlsStart) || f->cConv || esc[f->index] ||
         f->sret || f->variadic || (f->abi.pop && !M.pe) || !f->abi.locs.n)
       continue;

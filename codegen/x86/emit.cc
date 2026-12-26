@@ -225,6 +225,9 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       for (u32 k = 0; k < countof(retRegs32); k++)
         if (m.aux >> k & 1)
           dp[dn++] = retRegs32[k];
+      for (u32 k = 0; k < 3; k++)
+        if (m.aux >> (8 + k) & 1)
+          dp[dn++] = XMM0 + k;
     } else {
       for (u32 k = 0; k < 16; k++)
         if (m.aux >> k & 1)
@@ -239,6 +242,9 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       for (u32 k = 0; k < countof(retRegs32); k++)
         if (m.aux >> k & 1)
           up[un++] = retRegs32[k];
+      for (u32 k = 0; k < 3; k++)
+        if (m.aux >> (8 + k) & 1)
+          up[un++] = XMM0 + k;
       // Windows: ebx holds esp over a call through a pointer or of an imported function
       if (pe && (m.op == P_CALLR || m.op == WINCALL))
         up[un++] = RBX;
@@ -246,6 +252,8 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
         break;
       for (u32 r : retRegs32)
         dp[dn++] = r;
+      for (u32 k = 0; k < 3; k++)
+        dp[dn++] = XMM0 + k;
       if (m.aux & RET_X87)
         dp[dn++] = FP0;
     } else {
@@ -365,6 +373,9 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       for (u32 k = 0; k < countof(retRegs32); k++)
         if (m.aux >> k & 1)
           up[un++] = retRegs32[k];
+      for (u32 k = 0; k < 3; k++)
+        if (m.aux >> (8 + k) & 1)
+          up[un++] = XMM0 + k;
       if (m.aux & RET_X87)
         up[un++] = FP0;
     } else {
@@ -1531,7 +1542,7 @@ void X86::finalize(MFunc& f) {
         if (m.flags & MF_DBG)
           return;
         if (m.op == VZEROUPPER || m.op == P_CALL || m.op == P_CALLR || m.op == WINCALL) {
-          d = 0;
+          d = f.wideVec && m.op != VZEROUPPER;
           return;
         }
         if (m.op == OP_ASM || wideDef(m))
@@ -1544,6 +1555,7 @@ void X86::finalize(MFunc& f) {
       auto runDataflow = [&]() {
         dirtyIn.fill(0);
         dirtyOut.fill(0);
+        dirtyIn[0] = f.wideVec;
         for (bool changed = true; changed;) {
           changed = false;
           for (u32 b = 0; b < nb; b++) {
@@ -1564,7 +1576,7 @@ void X86::finalize(MFunc& f) {
       runDataflow();
       // hoist vzeroupper out of clean call loops onto dirty incoming preheaders
       const Vec<Vec<u32>>& loops = naturalLoops(f);
-      if (loops.n) {
+      if (loops.n && !f.wideVec) {
         const Preds& preds = blockPreds(f);
         Vec<u8> inLoop;
         Vec<u16> seenMask;

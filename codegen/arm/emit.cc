@@ -161,7 +161,7 @@ ARM::ARM(bool macos, bool krnl) {
   vec.fround[0] = vec.fround[1] = 0x1f;
   vec.splatLocal = true;
   vec.unpack = vec.bswap = true;
-  vec.slp = true;
+  vec.slp = vec.casts = true;
   vec.earlyUnroll = true;
   for (u32 k = 0; k < 4; k++)
     vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_RED | (k ? (u32)VC_WIDEN : 0u);
@@ -499,7 +499,7 @@ bool ARM::enableExt(ExtQuery q) {
   vec.dot4 = VecUnit::NONE;
   vec.reverse = false;
   vec.unpack = vec.bswap = false;
-  vec.slp = false;
+  vec.slp = vec.casts = false;
   vec.earlyUnroll = false;
   vec.partial = true;
   vec.minBytes = 16;  // the shortest SVE vector

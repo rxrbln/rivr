@@ -1114,7 +1114,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   mf.vsub.clear();
   mf.slots.clear();
   mf.outArgs = mf.argHome = 0;
-  mf.hasCalls = mf.hasAlloca = mf.hasEh = mf.returnsTwice = mf.scalableSlots = false;
+  mf.hasCalls = mf.hasAlloca = mf.hasEh = mf.returnsTwice = mf.scalableSlots = mf.wideVec = false;
   mf.window = RegSet{};
   mf.loopAlign = mf.loopPad = mf.fetch = mf.fetchBlock = 0;
   mf.callWord = false;

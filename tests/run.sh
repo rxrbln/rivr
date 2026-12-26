@@ -864,7 +864,18 @@ part_obj() {
 				obj_cabi rv32abi
 				obj_cabi rv32abi -d "-march=rv32imafc -mabi=ilp32f"
 				obj_cabi rv32abi -d-f "-march=rv32imac -mabi=ilp32"
-			fi ;;
+			fi
+			case $TARGET in
+			x86-64)
+				obj_cabi vecabi
+				grep -qw avx2 /proc/cpuinfo && obj_cabi vecabi x86-64-v3 -march=x86-64-v3 ;;
+			x86-64-windows|arm64) obj_cabi vecabi ;;
+			i386)  # (clang does not align vectors in structures)
+				if [ -z "$host" ] && [ -n "$(shared_cc i386)" ]; then
+					occ=$(shared_cc i386)
+					obj_cabi vecabi +sse2 "-msse2 -mno-mmx"
+				fi ;;
+			esac ;;
 		esac
 	fi
 	case $TARGET in *-windows|avr|bfin|i860|bpf*) ;; *) obj_atomic64; obj_weak weak.c; obj_weak weak.cc; obj_weak inst.cc 2 ;; esac

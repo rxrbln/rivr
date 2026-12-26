@@ -1102,7 +1102,12 @@ struct Inliner {
   RIVR_NOINLINE bool plainSig(const Vec<Inst*>& params, u8 retTy, AbiSig& sig) {
     Vec<AbiArg> ps;
     for (Inst* p : params)
-      ps.add().ty = p->ty;
+      if (isVecTy(p->ty))
+        return false;
+      else
+        ps.add().ty = p->ty;
+    if (isVecTy(retTy))
+      return false;
     AbiArg r;
     r.ty = retTy;
     abiSignature(M, ps, r, sig);

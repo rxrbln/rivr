@@ -182,13 +182,15 @@ struct Codec {
       v.resize(n);
     for (u32 k = 0; k < n; k++) {
       ArgLoc& a = v[k];
-      u8 fl = u8b((a.stack ? 1 : 0) | (a.fp ? 2 : 0) | (a.single ? 4 : 0) | (a.ptr ? 8 : 0) | (a.byte ? 16 : 0) | (a.high ? 32 : 0));
+      u8 fl = u8b((a.stack ? 1 : 0) | (a.fp ? 2 : 0) | (a.single ? 4 : 0) | (a.ptr ? 8 : 0) | (a.byte ? 16 : 0) | (a.high ? 32 : 0) | (a.vec ? 64 : 0));
       a.stack = (fl & 1) != 0;
       a.fp = (fl & 2) != 0;
       a.single = (fl & 4) != 0;
       a.ptr = (fl & 8) != 0;
       a.byte = (fl & 16) != 0;
       a.high = (fl & 32) != 0;
+      if (fl & 64)
+        a.vec = u8b(a.vec);
       if (a.stack)
         a.off = i32v(a.off);
       else {

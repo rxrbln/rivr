@@ -1316,7 +1316,11 @@ struct Sel : ISel {
 
   u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
   u32 abiArgReg(const ArgLoc& l) override { return argReg(l); }
-  u16 abiStackOp(const ArgLoc& l, u8 ty, bool load) override { return ty == IT_F128 ? (u16)STRQ : ISel::abiStackOp(l, ty, load); }
+  u16 abiStackOp(const ArgLoc& l, u8 ty, bool load) override {
+    if (l.vec || ty == IT_F128)
+      return l.vec && load ? LDRQ : STRQ;
+    return ISel::abiStackOp(l, ty, load);
+  }
   // a word in a half of a float register
   void half(u32 d, u32 r, bool high) {
     if (high)
@@ -1971,7 +1975,7 @@ struct Sel : ISel {
     // in the rotate's xar, compared again by VAll and VFirst, or fused in NEON
     if (xarOf(i) || (i->op == ::Op::Not && fusedEq(a)))
       return;
-    if (!sve && i->op == ::Op::Not && neonNotFused(i)) {
+    if (i->op == ::Op::VMach || (!sve && i->op == ::Op::Not && neonNotFused(i))) {  // (a cast)
       bindVec(i, reg(a));
       return;
     }
@@ -2616,7 +2620,7 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VExtract || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VAll ||
+    if ((isVecTy(i->ty) && i->op != ::Op::Arg && i->op != ::Op::CallRes && !isCall(i)) || i->op == ::Op::VExtract || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst || i->op == ::Op::VLoaded || i->op == ::Op::VLanes || i->op == ::Op::VRed || i->op == ::Op::VMask) {
       vinst(i);
       return;

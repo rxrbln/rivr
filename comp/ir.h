@@ -122,7 +122,8 @@ enum class Op : u8 {
   // vectors: VLen(rem) is min(rem, lanes) lanes of imm bytes for the vector
   // operations up to the next VLen (RVV vl, SVE predicate), on units with
   // partial vectors (aux 1: rem is a constant that every register of the unit
-  // holds); VLoad(addr, vl) and VStore(addr, v, vl) of vl lanes
+  // holds); isLaneOp() of vectors: size, if not 0, the first bytes that have a
+  // value (what is above them is undefined); VLoad(addr, vl) and VStore(addr, v, vl) of vl lanes
   // (all of them on fixed width units), elements of size bytes (narrower
   // than the lanes: extended by sign, truncated; VC_WIDEN; VStore sign:
   // lane values fit unsigned [0, 2^(8*size) - 1]; VecUnit::packSat: sign and
@@ -314,6 +315,29 @@ inline u32 floatBits(u8 t) { return t == IT_F16 ? 16 : t == IT_F32 ? 32
 inline u8 floatTy(u32 bits) { return bits == 16 ? IT_F16 : bits == 32 ? IT_F32
                                                        : bits == 64   ? IT_F64
                                                                       : IT_F128; }
+// arithmetic of each lane for itself
+inline bool isLaneOp(Op op) {
+  switch (op) {
+  case Op::FMA:
+  case Op::FAdd:
+  case Op::FSub:
+  case Op::FMul:
+  case Op::FDiv:
+  case Op::FSqrt:
+  case Op::FMin:
+  case Op::FMax:
+  case Op::Add:
+  case Op::Sub:
+  case Op::Mul:
+  case Op::And:
+  case Op::Or:
+  case Op::Xor:
+  case Op::Shl:
+  case Op::ShrL:
+  case Op::ShrA: return true;
+  default: return false;
+  }
+}
 // type-based alias analysis (Diwan, McKinley and Moss, PLDI 1998): the
 // class of a load's or store's source type; a load of another class never
 // reads what a store wrote, TC_ANY (bytes, unions, copies, unknown) overlaps
@@ -457,6 +481,7 @@ struct ArgLoc {
   bool stack = false;
   bool fp = false, single = false, ptr = false, byte = false;
   bool high = false;  // the upper 64 bits of a 128-bit float register, an integer word like the lower
+  u8 vec = 0;         // the bytes of a vector
   u16 reg = 0;
   i32 off = 0;
 };
@@ -480,7 +505,7 @@ struct CallSig {
   bool variadic = false;
 };
 inline bool operator==(const ArgLoc& a, const ArgLoc& b) {
-  return a.stack == b.stack && a.fp == b.fp && a.single == b.single && a.ptr == b.ptr && a.byte == b.byte && a.high == b.high &&
+  return a.stack == b.stack && a.fp == b.fp && a.single == b.single && a.ptr == b.ptr && a.byte == b.byte && a.high == b.high && a.vec == b.vec &&
          a.reg == b.reg && a.off == b.off;
 }
 inline bool operator!=(const ArgLoc& a, const ArgLoc& b) { return !(a == b); }
@@ -966,7 +991,7 @@ struct VecUnit {
   bool bswap = false;                   // Bswap of 16-, 32- and 64-bit lanes
   u8 zip[2] = {};                       // VZip on lanes of these bytes (1 | 2 | 4 | 8): interleaved halves, even and odd lanes
   bool permPart = false;                // VStore aux 4 of fewer bytes than a block
-  bool casts = false;                   // VMach: registers of bytes in memory order, whatever their lanes
+  bool casts = false;                   // VMach 0, a cast: registers of bytes in memory order, whatever their lanes
   bool slp = false;                     // 2-wide f64 SLP (VPack, VSwap, 2-lane VLoad/VStore)
   bool permMem = false;                 // VPerm reads a constant control from memory (no register)
   bool earlyUnroll = false;             // unroll fixed-width EarlyExit loops 4x

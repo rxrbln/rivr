@@ -10,8 +10,10 @@
 enum AbiKind : u8 { AK_INT,
                     AK_UINT,
                     AK_PTR,
-                    AK_FLOAT };
-// field: one of the aggregate's own fields, not in an inner struct or array;
+                    AK_FLOAT,
+                    AK_VEC,       // a vector
+                    AK_MEMORY };  // one no register holds
+// field: one of the aggregate's own fields, not in an inner struct or array (a vector: the whole type);
 // in: within an array (1) or a union (2), integers to SPARC V9, a _Complex (4); begins: the
 // fields starting here, not 1 for the bytes of bit-fields
 struct AbiLeaf {
@@ -30,6 +32,7 @@ struct AbiArg {
   u32 align = 0;            // of the aggregate
   u32 natAlign = 0;         // of its members, without an attribute of its own (AAPCS)
   bool unions = false;      // holds a union
+  bool vectors = false;     // holds a vector of 16 bytes and more
   bool multi = false;       // several results: each in its own register, like arguments
   bool complex = false;     // C's _Complex
   bool extended = false;    // no aggregate, but a long double in halves

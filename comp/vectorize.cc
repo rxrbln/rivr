@@ -5592,6 +5592,10 @@ struct Vectorizer : VecBase {
         }
       }
     }
+    if (const u32 n = knownLanes(vl); n && vbytes() > std::max(n * S, 16u) && !reds.n)
+      for (Inst* i : b->insts)
+        if (isVecTy(i->ty) && isLaneOp(i->op))
+          i->size = (u8)std::max(n * S, n * laneBytes(i->ty));
   }
 
   // whether elements i .. i + count - 1 exist, as the scalar loop counts, and
@@ -6232,7 +6236,7 @@ struct Vectorizer : VecBase {
           Inst* end = use(n, t);
           if (tail)
             end = mkW(t, Op::Sub, end, kt);
-          Inst* vl = mkW(t, Op::VLen, make(t, Op::Sub, IT_W, end, i));
+          Inst* vl = mkW(t, Op::VLen, knownTrips ? k(t, (i64)remTrips) : make(t, Op::Sub, IT_W, end, i));
           vl->imm = S;
           vl->aux = 1;  // rem < lanes guaranteed after the 1x loop
           for (Ind& d : inds)
@@ -9530,6 +9534,8 @@ struct SLP {
         res->imm = curElemBytes * 8u;
       else if (n.op == Op::FMin || n.op == Op::FMax)
         res->imm = n.v[0]->imm;
+      if (M.vec.width(curVecTy) > std::max<u32>(curW * curElemBytes, 16) && isLaneOp(n.op))
+        res->size = (u8)(curW * curElemBytes);
       insertAfter(latest(l, r), res);
       break;
     }

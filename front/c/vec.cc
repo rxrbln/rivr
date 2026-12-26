@@ -113,10 +113,12 @@ bool CParser::hasVec(Type* t) const {
 
 // functions with vectors by value, whose registers are not those of other compilers yet
 void CParser::noVecAbi(Type* ft, const Loc& l) {
-  if (!vecTypes.n || unevalDepth)
+  const bool i386 = T.cc == CC_I386 && !T.pe;
+  if (!vecTypes.n || unevalDepth || ((T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64) && T.vec.casts) || T.cc == CC_AAPCS64)
     return;
   auto check = [&](Type* t) {
-    if (hasVec(t) && !(cxx && cxxIsNonTrivialByVal(t)))
+    // (i386: vectors of 8 bytes are in MMX registers)
+    if ((i386 ? vecElemOf(t) && t->size() == 8 : hasVec(t)) && !(cxx && cxxIsNonTrivialByVal(t)))
       cError(l, "%s by value in a function that is not static is not supported yet", tn(t));
   };
   check(ft->elem);
@@ -498,7 +500,7 @@ Expr* CParser::vecMachine(const Loc& l) {
   expect(T_COMMA);
   const i64 insn = constInt("an instruction");
   const bool vec = vecElemOf(t);
-  if (!T.vec.casts)
+  if (!T.vec.casts || T.cc == CC_AAPCS64)
     cError(l, "'__builtin_machine_vector' is not supported on this target");
   if (!vec && (!insn || !isInt(t->plain())))
     cError(l, "%s is no vector", tn(t));

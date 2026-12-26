@@ -4,9 +4,11 @@
 #ifndef _RIVR_MM_MALLOC_H
 #define _RIVR_MM_MALLOC_H
 #ifdef _WIN32
+#if __has_include(<malloc.h>)
 #include <malloc.h>
 #define _mm_malloc(n, a) _aligned_malloc(n, a)
 #define _mm_free(p) _aligned_free(p)
+#endif
 #else
 #ifdef __cplusplus
 extern "C" int posix_memalign(void**, __SIZE_TYPE__, __SIZE_TYPE__) throw();

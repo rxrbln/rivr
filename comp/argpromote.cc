@@ -164,8 +164,16 @@ struct Promoter {
 
   // Specialization or unused parameters can leave holes in the parameter list.
   // Reclassify the surviving IR pieces together, including any moved off the stack.
+  // (a type tells no vector's size, which its place depends on)
+  static bool vectors(const IRFunc* g) {
+    for (const Vec<ArgLoc>* ls : {&g->abi.locs, &g->abi.rets})
+      for (const ArgLoc& l : *ls)
+        if (l.vec)
+          return true;
+    return false;
+  }
   bool trimArgs(IRFunc* g, const Vec<Site>& cs) {
-    if (!g->blocks.n || !g->nparams || g->abi.pop)
+    if (!g->blocks.n || !g->nparams || g->abi.pop || vectors(g))
       return false;
     for (const Site& site : cs)
       if (site.c->args.n != g->nparams)
@@ -229,7 +237,7 @@ struct Promoter {
   }
 
   bool promote(IRFunc* g, const Vec<Site>& cs) {
-    if (g->abi.pop && !(M.cc == CC_I386 && M.pe))
+    if (vectors(g) || (g->abi.pop && !(M.cc == CC_I386 && M.pe)))
       return false;
     // the parameters and their accesses, the returns
     Vec<Inst*> args, rets;

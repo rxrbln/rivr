@@ -184,7 +184,7 @@ struct Sel : ISel {
       for (u32 k = 0; k < countof(retRegs32); k++)
         if (retRegs32[k] == r)
           return 1u << k;
-      return 0;
+      return r >= XMM0 ? 1u << (8 + r - XMM0) : 0;
     }
     if (r >= XMM0)
       return 1u << (8 + r - XMM0);
@@ -199,6 +199,8 @@ struct Sel : ISel {
   u32 retReg(const ArgLoc& l, u8 ty) {
     if (ty == IT_F128)
       return FP0 + l.reg;
+    if (l.vec)
+      return XMM0 + l.reg;
     if (m32)
       return l.fp ? (u32)FP0 : retRegs32[l.reg];
     return l.fp ? XMM0 + l.reg : retRegOf(T->pe, l.reg);
@@ -206,6 +208,8 @@ struct Sel : ISel {
   u32 retBit(const ArgLoc& l, u8 ty) {
     if (ty == IT_F128)
       return RET_X87 << l.reg;
+    if (m32 && l.vec)
+      return argBit(XMM0);
     if (m32)
       return l.fp ? RET_X87 : 1u << l.reg;
     return l.fp ? 2u << (2 * l.reg) : 1u << (2 * l.reg);
@@ -853,6 +857,9 @@ struct Sel : ISel {
   bool low32(Inst* u) {
     return fuse32(u) || (u->ty == IT_W && ((u->lowBits && u->lowBits <= 32) || (u->zeroAbove && u->zeroAbove <= 32)));
   }
+  static bool laneWise(const Inst* i) {
+    return isLaneOp(i->op) && isVecTy(i->ty) && (!isVecFloat(i->ty) || i->ty == IT_VF32 || i->ty == IT_VF64);
+  }
   // Propagate the widest store, reduction or lane read back through lane-wise arithmetic.
   // Unknown uses, including phis and unvisited blocks, need all lanes.
   Vec<u8> opBytes;
@@ -860,12 +867,7 @@ struct Sel : ISel {
   RIVR_NOINLINE void narrowOps(Block* b) {
     for (u32 j = b->insts.n; j-- > 0;) {
       Inst* i = b->insts[j];
-      bool fl = i->ty == IT_VF32 || i->ty == IT_VF64;
-      if (i->dead || !isVecTy(i->ty) || (isVecFloat(i->ty) && !fl) ||
-          (i->op != ::Op::VSplat &&
-           (fl ? i->op != ::Op::FMA && i->op != ::Op::FAdd && i->op != ::Op::FSub && i->op != ::Op::FMul && i->op != ::Op::FDiv
-               : i->op != ::Op::Add && i->op != ::Op::Sub && i->op != ::Op::Mul && i->op != ::Op::And && i->op != ::Op::Or &&
-                     i->op != ::Op::Xor && i->op != ::Op::Shl && i->op != ::Op::ShrL && i->op != ::Op::ShrA)))
+      if (i->dead || !(laneWise(i) || (i->op == ::Op::VSplat && isVecTy(i->ty) && (!isVecFloat(i->ty) || i->ty == IT_VF32 || i->ty == IT_VF64))))
         continue;
       u32 bytes = 0;
       for (Inst* u : i->users) {
@@ -884,6 +886,9 @@ struct Sel : ISel {
         }
         bytes = std::max(bytes, n);
       }
+      // what has no value takes part in no operation, it could raise exceptions
+      if (i->size && i->op != ::Op::VSplat && i->size <= 32)
+        bytes = std::min(bytes ? bytes : 32u, i->size <= 16 ? 16u : 32u);
       opBytes[i->id] = bytes;
       if (i->op != ::Op::VSplat)
         maxOpBytes = std::max(maxOpBytes, bytes ? bytes : M.vec.width(i->ty));
@@ -1304,11 +1309,17 @@ struct Sel : ISel {
     const Vec<ArgLoc>& al = g.locs;
     if (g.argStack > mf.outArgs)
       mf.outArgs = g.argStack;
-    endVec();
+    if (!wide(al))
+      endVec();
     for (u32 k = 0; k < av.n; k++) {
       if (!al[k].stack)
         continue;
       MInst& s = putSt(m32 ? ST32 : ST64, RSP, av[k], al[k].off);
+      if (al[k].vec) {
+        s.op = MOVDQU_ST;
+        s.aux = vecAux(al[k]);
+        continue;
+      }
       if (fp(av[k])) {
         s.op = STF;
         s.aux = fprec(i->args[k + first]->ty);
@@ -1324,7 +1335,7 @@ struct Sel : ISel {
     u32 fpArgs = 0;
     for (u32 k = 0; k < av.n; k++)
       if (!al[k].stack) {
-        putMov(argReg(al[k]), av[k]);
+        abiMoveArg(al[k], av[k], 0, false);
         c.aux |= argBit(argReg(al[k]));
         if (al[k].fp)
           fpArgs++;
@@ -1354,7 +1365,7 @@ struct Sel : ISel {
     // hidden result pointer
     if (m32)
       for (const ArgLoc& l : g.rets)
-        c.aux |= l.fp ? RET_X87 : 0;
+        c.aux |= l.fp && !l.vec ? RET_X87 : 0;
     for (u32 k = 0; k < g.retTy.n; k++)
       if (g.retTy[k] == IT_F128)
         c.aux |= retBit(g.rets[k], IT_F128);
@@ -1386,9 +1397,9 @@ struct Sel : ISel {
     }
     bool x87 = false;
     for (const ArgLoc& l : g.locs)
-      x87 |= l.fp;
+      x87 |= l.fp && !l.vec;
     for (const ArgLoc& l : g.rets)
-      x87 |= l.fp;
+      x87 |= l.fp && !l.vec;
     if (i->op == ::Op::CallInd) {
       for (const ArgLoc& l : g.locs)
         x87 |= !l.stack;
@@ -1400,17 +1411,26 @@ struct Sel : ISel {
   u32 abiArgReg(const ArgLoc& l) override { return argReg(l); }
   void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool tail) override {
     MInst& s = putSt(m32 ? ST32 : ST64, RSP, val, (tail ? inargOff : 0) + l.off);
-    if (fp(val)) {
+    if (l.vec) {
+      s.op = MOVDQU_ST;
+      s.aux = vecAux(l);
+    } else if (fp(val)) {
       s.op = STF;
       s.aux = fprec(ty);
     }
     if (tail)
       s.flags = MF_INARG;
   }
-  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { putMov(argReg(l), val); }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override {
+    if (l.vec)
+      abiVec(argReg(l), val, l);
+    else
+      putMov(argReg(l), val);
+  }
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override {
-    endVec();
+    if (!wide(callSig(i).locs))
+      endVec();
     stdTailCall(i, P_TAIL);
   }
   u32 tailReg() override { return m32 ? RCX : R11; }
@@ -1420,7 +1440,10 @@ struct Sel : ISel {
       xfer(d, FP0, ty);
       return;
     }
-    putMov(d, retReg(l, ty));
+    if (l.vec)
+      abiVec(d, retReg(l, ty), l);
+    else
+      putMov(d, retReg(l, ty));
   }
   // i386: values through memory (a float between the x87 and an SSE
   // register, rounding): a slot of the block, shared after scheduling
@@ -2197,6 +2220,23 @@ struct Sel : ISel {
       putP(VZEROUPPER);
   }
   void vcopy(u32 d, u32 s) { putVmRR(MOVDQA, d, s); }
+  // the vector of an argument or result
+  RIVR_NOINLINE void abiVec(u32 d, u32 s, const ArgLoc& l) {
+    putRR(MOVDQA, d, s).aux = vecAux(l);
+  }
+  RIVR_NOINLINE u32 vecAux(const ArgLoc& l) {
+    mf.wideVec |= l.vec > 16;
+    if (l.vec <= 16)
+      return x128();
+    return evex() ? X_EVEX | (l.vec == 32 ? (u32)X_V256 : 0u) : X_VEX | (avx1() ? (u32)X_FLT : 0u);
+  }
+  // wide vectors in registers: no vzeroupper
+  static bool wide(const Vec<ArgLoc>& ls) {
+    for (const ArgLoc& l : ls)
+      if (l.vec > 16 && !l.stack)
+        return true;
+    return false;
+  }
   RIVR_NOINLINE u32 vshuf2(u16 op, u32 d, u32 a, u32 b, i64 imm, u32 aux) {
     if (evex() || vex()) {
       MInst& m = putRR(op, d, a);
@@ -4295,7 +4335,7 @@ struct Sel : ISel {
   void inst(Inst* i) override {
     if ((muxFold.n && muxFold[i->id] == 1) || (vredFold.n && vredFold[i->id] == 1))
       return;
-    if (isVecTy(i->ty) || i->op == ::Op::VExtract || i->op == ::Op::VMach || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
+    if ((isVecTy(i->ty) && i->op != ::Op::Arg && i->op != ::Op::CallRes && !isCall(i)) || i->op == ::Op::VExtract || i->op == ::Op::VMach || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VMask) {
       vinst(i);
       return;
@@ -4359,7 +4399,10 @@ struct Sel : ISel {
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
-        putMov(v(i), argReg(l));
+        if (l.vec)
+          abiVec(v(i), argReg(l), l);
+        else
+          putMov(v(i), argReg(l));
         break;
       }
       // above the return address
@@ -4372,6 +4415,10 @@ struct Sel : ISel {
       if (x87(m.r[0])) {
         m.op = XLD;
         m.aux = xkind(i->ty);
+      }
+      if (l.vec) {
+        m.op = MOVDQU_LD;
+        m.aux = vecAux(l);
       }
       m.flags = MF_INARG;
       break;
@@ -4757,12 +4804,15 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Ret: {
-      endVec();
+      if (!i->args.n || !wide(f.abi.rets))
+        endVec();
       MInst r = mP(P_RET);
       for (u32 k = 0; k < i->args.n; k++) {
         const ArgLoc& l = f.abi.rets[k];
         if (m32 && l.fp && sseF(i->args[k]->ty))
           xfer(FP0, reg(i->args[k]), i->args[k]->ty);
+        else if (l.vec)
+          abiVec(retReg(l, i->args[k]->ty), reg(i->args[k]), l);
         else
           copyTo(retReg(l, i->args[k]->ty), i->args[k]);
         r.aux |= retBit(l, i->args[k]->ty);
