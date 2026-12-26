@@ -248,7 +248,7 @@ struct X86 : Target {
   u32 spillSize(u8 cls) override { return cls == RC_VEC ? vec.maxBytes() : m32 && cls == RC_INT ? 4
                                                                        : cls == RC_X87          ? 16
                                                                                                 : 8; }
-  u32 spillAlign(u8 cls) override { return spillSize(cls) < 16 ? spillSize(cls) : 16; }
+  u32 spillAlign(u8 cls) override { return std::min(spillSize(cls), stackAlign); }  // (moves that need none)
   bool vecSpills() override { return true; }
   // the aux bits of a whole vector move of the unit
   u32 vecAux() const;

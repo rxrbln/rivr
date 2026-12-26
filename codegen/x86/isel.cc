@@ -5783,11 +5783,11 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   s.nvec = mm ? NVEC - NSSEF : NVEC - N3DNOW;
   s.initMuxFold();
   s.findLoops();
-  // the frame pointer of alloca, and of the realignment for slots above 16
-  // bytes (finalize's condition)
+  // the frame pointer of alloca, and of the realignment for slots above
+  // stackAlign (finalize's condition)
   bool over = false;
   for (Slot& sl : f.slots)
-    over |= sl.align > 16;
+    over |= sl.align > stackAlign;
   if (f.hasAlloca || (over && realign))
     reserveRegs(mf, RC_INT, RBP);
   s.run();

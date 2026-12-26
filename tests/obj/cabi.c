@@ -56,6 +56,16 @@ F(int vaFloats(int n, ...),
 // x86-64: an eightbyte of padding takes no register, unaligned fields are in memory
 struct __attribute__((aligned(16))) Pad { _Bool m; };
 F(int padArg(int x, struct Pad s, int y, int z), return x + s.m * 10 + y * 100 + z * 1000;)
+#if defined(_WIN32) && defined(__i386__)
+// by reference to a copy so aligned, though callers keep esp only at multiples of 4
+F(int padAt(struct Pad s, int depth), struct Pad* volatile p = &s; return ((long)p & 15) == 0 && p->m;)
+#ifdef CALLER
+__attribute__((noinline)) static int padDeep(int n, struct Pad s) {
+  volatile int own = n;
+  return padAt(s, n) && (n == 0 || padDeep(own - 1, s));
+}
+#endif
+#endif
 F(struct Pad padRet(int x), struct Pad r; r.m = x > 1; return r;)
 #ifdef __x86_64__
 struct __attribute__((packed)) PkI { char c; int i; };
@@ -265,6 +275,9 @@ int check(void) {
 #endif
   struct Pad pad; pad.m = k;
   if (padArg(1, pad, 2 * k, 3) != 3211 || !padRet(2 * k).m || padRet(0).m) return 5;
+#if defined(_WIN32) && defined(__i386__)
+  if (!padDeep(5, pad)) return 5;
+#endif
 #ifdef __x86_64__
   struct PkI pi; pi.c = 0; pi.i = 2 * k;
   struct PkD pd; pd.c = 0; pd.d = 3 * k;

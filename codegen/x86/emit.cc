@@ -49,7 +49,9 @@ static const char regNames32[] = "eax\0ecx\0edx\0ebx\0esp\0ebp\0esi\0edi\0";
 
 X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   stackOps = true;
-  realign = i386 || !windows;  // finalize: slots above 16 bytes through RBP
+  realign = i386 || !windows;  // finalize: slots above stackAlign through RBP
+  if (i386 && windows)
+    stackAlign = 8;  // (callers keep 4)
   prefetchAhead = 256;
   prefetchLine = 64;
   this->krnl = krnl;
@@ -1729,7 +1731,7 @@ void X86::finalize(MFunc& f) {
   u32 maxSlotAlign = W;
   for (MSlot& s : f.slots)
     maxSlotAlign = std::max(maxSlotAlign, s.align);
-  bool realign = !f.hasAlloca && maxSlotAlign > 16 && Target::realign;
+  bool realign = !f.hasAlloca && maxSlotAlign > stackAlign && Target::realign;
   if (f.hasAlloca || realign) {
     u32 mask = realign ? MF_INARG : (MF_FRAME | MF_INARG);
     f.usedRegs.set(RBP);
