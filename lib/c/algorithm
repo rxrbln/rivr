@@ -69,26 +69,87 @@ void __rivr_ins_sort(It first, It last, Comp comp) {
 }
 
 template <typename It, typename Comp>
-void sort(It first, It last, Comp comp) {
-  ptrdiff_t n = last - first;
-  if (n <= 16) {
-    if (n > 1)
-      __rivr_ins_sort(first, last, comp);
-    return;
+void __rivr_sift_down(It first, ptrdiff_t i, ptrdiff_t n, Comp comp) {
+  auto v = std::move(first[i]);
+  for (;;) {
+    ptrdiff_t c = 2 * i + 1;
+    if (c >= n)
+      break;
+    if (c + 1 < n && comp(first[c], first[c + 1]))
+      ++c;
+    if (!comp(v, first[c]))
+      break;
+    first[i] = std::move(first[c]);
+    i = c;
   }
-  auto pivot = first[n / 2];
-  ptrdiff_t i = 0, j = n - 1;
-  while (i <= j) {
-    while (comp(first[i], pivot)) ++i;
-    while (comp(pivot, first[j])) --j;
-    if (i <= j) {
-      std::swap(first[i], first[j]);
-      ++i;
-      --j;
+  first[i] = std::move(v);
+}
+
+template <typename It, typename Comp>
+void __rivr_heap_sort(It first, ptrdiff_t n, Comp comp) {
+  for (ptrdiff_t i = n / 2; i-- > 0;)
+    __rivr_sift_down(first, i, n, comp);
+  for (ptrdiff_t i = n; --i > 0;) {
+    std::swap(first[0], first[i]);
+    __rivr_sift_down(first, 0, i, comp);
+  }
+}
+
+// Introsort (D. R. Musser, 1997): median-of-3 quicksort with heapsort fallback and O(log n) stack
+template <typename It, typename Comp>
+void __rivr_intro_sort(It first, It last, ptrdiff_t depth, Comp comp) {
+  while (last - first > 16) {
+    ptrdiff_t n = last - first;
+    if (depth == 0) {
+      __rivr_heap_sort(first, n, comp);
+      return;
+    }
+    --depth;
+    ptrdiff_t mid = n / 2;
+    if (comp(first[mid], first[0]))
+      std::swap(first[0], first[mid]);
+    if (comp(first[n - 1], first[mid])) {
+      std::swap(first[mid], first[n - 1]);
+      if (comp(first[mid], first[0]))
+        std::swap(first[0], first[mid]);
+    }
+    auto pivot = first[mid];
+    ptrdiff_t i = 0, j = n - 1;
+    while (i <= j) {
+      while (comp(first[i], pivot))
+        ++i;
+      while (comp(pivot, first[j]))
+        --j;
+      if (i <= j) {
+        std::swap(first[i], first[j]);
+        ++i;
+        --j;
+      }
+    }
+    ptrdiff_t left = j + 1, right = n - i;
+    if (left < right) {
+      if (left > 1)
+        __rivr_intro_sort(first, first + left, depth, comp);
+      first += i;
+    } else {
+      if (right > 1)
+        __rivr_intro_sort(first + i, last, depth, comp);
+      last = first + left;
     }
   }
-  if (0 < j) sort(first, first + j + 1, comp);
-  if (i < n) sort(first + i, last, comp);
+  if (last - first > 1)
+    __rivr_ins_sort(first, last, comp);
+}
+
+template <typename It, typename Comp>
+void sort(It first, It last, Comp comp) {
+  ptrdiff_t n = last - first;
+  if (n <= 1)
+    return;
+  ptrdiff_t depth = 0;
+  for (ptrdiff_t m = n; m > 1; m >>= 1)
+    depth += 2;
+  __rivr_intro_sort(first, last, depth, comp);
 }
 
 template <typename It>
@@ -111,12 +172,11 @@ void __rivr_merge_sort(It first, ptrdiff_t n, T* buf, Comp comp) {
   for (ptrdiff_t i = 0; i < mid; ++i)
     ::new ((void*)(buf + i)) T(std::move(first[i]));
   ptrdiff_t i = 0, j = mid, k = 0;
-  while (i < mid && j < n) {
+  while (i < mid && j < n)
     if (comp(first[j], buf[i]))
       first[k++] = std::move(first[j++]);
     else
       first[k++] = std::move(buf[i++]);
-  }
   while (i < mid)
     first[k++] = std::move(buf[i++]);
   for (ptrdiff_t m = 0; m < mid; ++m)
@@ -146,5 +206,5 @@ template <typename It>
 void stable_sort(It first, It last) {
   stable_sort(first, last, [](const auto& a, const auto& b) { return a < b; });
 }
-}
+}  // namespace std
 #endif

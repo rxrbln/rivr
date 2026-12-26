@@ -291,8 +291,18 @@ fn mon_mul(*u32 out, *u32 a, *u32 b, *u32 n, isize nlimbs, u32 n0_inv) {
 // compute out = base^exp mod mod (all big-endian unsigned; odd modulus up to 4096 bits)
 pub fn bool rsa_modpow(*u8 out_be, *u8 base_be, isize base_len, *u8 exp_be, isize exp_len,
         *u8 mod_be, isize mod_len) {
-    if (mod_len <= 0 || mod_len > RSA_MAX_BYTES || base_len <= 0 || base_len > mod_len ||
-            exp_len <= 0)
+    if (mod_len <= 0 || base_len <= 0 || exp_len <= 0)
+        return false;
+    isize out_len = mod_len;
+    while mod_len > 0 && mod_be[0] == 0 {
+        mod_be = &mod_be[1];
+        mod_len -= 1;
+    }
+    while base_len > 1 && base_be[0] == 0 {
+        base_be = &base_be[1];
+        base_len -= 1;
+    }
+    if (mod_len <= 0 || mod_len > RSA_MAX_BYTES || base_len > mod_len)
         return false;
     if ((mod_be[mod_len - 1] & 1) == 0)
         return false;
@@ -372,7 +382,10 @@ pub fn bool rsa_modpow(*u8 out_be, *u8 base_be, isize base_len, *u8 exp_be, isiz
     }
 
     mon_mul(&res[0], &acc_m[0], &one[0], &n[0], nlimbs, n0_inv);
-    bn_to_be(&res[0], out_be, mod_len);
+    isize pad = out_len - mod_len;
+    for (isize i = 0; i < pad; i += 1)
+        out_be[i] = 0;
+    bn_to_be(&res[0], &out_be[pad], mod_len);
     true
 }
 

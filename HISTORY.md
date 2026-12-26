@@ -2195,6 +2195,61 @@ Working end to end on all targets:
   - Limits: thread-local variables that a shared library defines are an error;
     gdb does not show the program's; Windows, and hosts whose JIT cannot call
     C functions yet (HP-PA, IA-64).
+- Full codebase audit: correctness, security, consistency and optimization fixes (2026-12-26):
+  - Middle-end optimizer & vectorizer: distinguish `noexcept` (`Inst::vol` on
+    calls) from volatile memory in `Opt::walkLoads`/`loadPRE`; disable TBAA
+    when sinking loads in `Opt::placeLate` (C11 6.5p6); fix `hoistOuterVRed`
+    lane/modular `VRed` overflow and `SLP` bundle use-before-def + node cap;
+    check `sameCallSig` in `Inliner::cloneFunc`; add `IRModule::wholeProgram`
+    and `.init_array` guards to `devirtCall` and `isMainEntry`; wrap 16/32-bit
+    offsets in `constOffsetsOverlap`; respect scalable `VLen`/call barriers in
+    `factorVecLinear`; fix `-g` invariance in `hoistOuterVRed`/`runLoopPhis`;
+    respect `FMinMaxMode` & `-fno-associative-math` in `SLP`/vectorizer; add
+    `FMul` reassociation under `-fassociative-math` and `loadPRE` over `Phi`
+    addresses; bound recursion in `bytesOf`/`addressOnly`/`everyIteration`/
+    `accessesAt`.
+  - Core driver, IR, expansion & PGO: guard vector `MemSet`/`MemCopy` on vector
+    alignment and `IT_V32` capability; fix PGO switch peeling CFG/block-list
+    mutation and x32 `.fini_array` width, plus O(N log N) lookups and
+    PGO-weighted switch tree pivots; serialize C++ EH metadata in `.rvir` (v16)
+    with full bounds validation; fix `argpromote` `stdcall` `pop`/duplicate
+    `Arg` and skip copy-out for read-only params; support `FMM_NUM`/`FMM_IEEE`
+    on IBM `long double`; widen `isMemOrAddrOp` to 192 bits; guard `u32` buffer
+    overflows and `Vec::assign` aliasing; propagate `vol` in
+    `loadBytes`/`storeBytes`; iterative `hasCycle`/`tarjan`.
+  - Frontends: fix EOF spliced string/char infinite loop (`L"\\\n`) and OOB
+    reads in `pp.cc`; normalize `bool` inline asm outputs; make `ConstVars` and
+    `CStruct::instantiating` SFINAE-safe; reject malformed `operator""`; route
+    rivr implicit tail returns through `emitRet`/`leaveHalves`; fix EH `markS`,
+    default-arg `noCopy`, embedded-NUL const string indexing, `_Float16`
+    `fpTest`, atomic/float-ABI macros, and runtime `__atomic_is_lock_free`; add
+    C++/rivr devirtualization, `Op::Bitcast` in `Lower::bits()`, large-struct
+    NRVO, and `vnEmit` for pure float builtins.
+  - Shared codegen, linkers, DWARF & JIT: fix ELF `filterText` `_start` routing
+    and `x.relax` offset, Mach-O `-c` `RS_IMPORT` and weak undef data fixups,
+    PE `-c` COMDAT DWARF/`.elfsym` remapping and `DLL_NO_SEH`/read-only
+    `.idata`, `Sched::build` dead-def edge, `Licm::key` `m.coff`, LSDA `ttOff`
+    alignment, `Tails::merge` `validCut`, `insertFrame` `mb.weight`,
+    `rewriteLoopSpills` `idle[l]` move, SPARC64 PLT `%g4`, JIT RELRO & debug
+    mutex locking, `thread_local` scratch `Vec`s, `*-krnl` CPU table entries,
+    4-byte RISC DWARF `codeAlign`, and sibling tail calls from `void` callers.
+  - Architecture backends: fix MIPS64/Alpha 32-bit atomic sign-extension,
+    m68k/SH-4 narrow atomic upper bits, MIPS epilogue delay-slot `$sp` safety,
+    i386 byte `OR` `enc32` spill, x86-64 Windows `WINPROBE` shrink-wrapping,
+    x86-64 MMX/x87 `long double` `EmmsPlacer`, eBPF `+v4`/`+kernel` tail calls
+    and 512B stack check, i860 16-byte `stackAlign`, and `operands()` ->
+    `instOperands()` across SPARC/ARM32/Alpha/MIPS/x86/AVR/SH-4/i860/HPPA; add
+    AArch64 `addImm`/`dispFits`, i386 SSE2/SSE4.1 `FT_FMINMAX`/`FT_FSELECT`,
+    PowerPC VSX `xsmindp`/`xsmaxdp` (`FMM_ORD`), ARM32 `FT_FSELECT`/`FT_ABS`,
+    and MIPS64r2 `dextm`/`dextu`.
+  - Stdlib, runtime & OS layers: enforce `setgroups`/`setgid`/`setuid`
+    privilege drop in Linux `std.session`; harden `std.alloc` against
+    double-free; fix `lib/selfhost/libc.cc` LLP64 `sizeClass`, 64-bit `mmap`,
+    `realpath`/`fread`/`fwrite`/`format`, and word-sized `mem*`; add per-arch
+    `SIGACT_ABI` in `std.signal`; harden TLS 1.2/1.3 & X.509 checks,
+    `lib/c/string`, introsort `std::sort`, `unwind.rv`, `std.rv` precision &
+    short-write retry, native-endian `std.string` ops, `windows.rv` `fstatx` &
+    `WidePath`, `m68k-amigaos`/`ppc-macos`/`darwin`/`krnl`, and `std` modules.
 - Retro targets, m68k CPUs, PPC/m68k inline asm, and bug fixes (2026-12-26):
   - Optimizer, regalloc, and backend fixes: DFA copied paths preserve undecided
     branches (`d.open`), `foldLinear` costs expanded shift/add multiplies,

@@ -6,15 +6,97 @@
 import sys;
 import std.sigtab;
 
-// Linux kernel_sigaction layout for rt_sigaction (usize words match both 32-
-// and 64-bit targets; zero restorer and mask also fit targets without restorer)
+// portable signal action (translated to the target's kernel_sigaction by SIGACT_ABI)
 pub struct SigAction {
     usize handler, flags, restorer;
     [2]u64 mask;
 }
 
-pub fn i64 sigaction(i64 sig, *SigAction act, *SigAction old) return syscall(NR_RT_SIGACTION, sig,
-    act, old, SIGSET_SIZE);
+struct SigActionNoRestorer {
+    usize handler, flags;
+    [2]u64 mask;
+}
+
+struct SigActionMips {
+    u32 flags;
+    usize handler;
+    [2]u64 mask;
+}
+
+struct SigActionDarwinIn {
+    usize handler, tramp;
+    u32 mask;
+    i32 flags;
+}
+
+struct SigActionDarwinOut {
+    usize handler;
+    u32 mask;
+    i32 flags;
+}
+
+pub fn i64 sigaction(i64 sig, *SigAction act, *SigAction old) {
+    if (SIGACT_ABI == 0)
+        return syscall(NR_RT_SIGACTION, sig, act, old, SIGSET_SIZE);
+    if SIGACT_ABI == 1 || SIGACT_ABI == 3 {
+        SigActionNoRestorer ka, ko;
+        if act != null {
+            ka.handler = act.handler;
+            ka.flags = act.flags;
+            ka.mask[0] = act.mask[0];
+            ka.mask[1] = act.mask[1];
+        }
+        *SigActionNoRestorer ap = if (act != null) &ka else null,
+            op = if (old != null) &ko else null;
+        i64 r = if (SIGACT_ABI == 3) syscall(NR_RT_SIGACTION, sig, ap, op, 0,
+            SIGSET_SIZE) else syscall(NR_RT_SIGACTION, sig, ap, op, SIGSET_SIZE);
+        if r == 0 && old != null {
+            old.handler = ko.handler;
+            old.flags = ko.flags;
+            old.restorer = 0;
+            old.mask[0] = ko.mask[0];
+            old.mask[1] = ko.mask[1];
+        }
+        return r;
+    }
+    if SIGACT_ABI == 2 {
+        SigActionMips ka, ko;
+        if act != null {
+            ka.flags = act.flags as u32;
+            ka.handler = act.handler;
+            ka.mask[0] = act.mask[0];
+            ka.mask[1] = act.mask[1];
+        }
+        i64 r = syscall(NR_RT_SIGACTION, sig, if (act != null) &ka else null,
+            if (old != null) &ko else null, SIGSET_SIZE);
+        if r == 0 && old != null {
+            old.handler = ko.handler;
+            old.flags = ko.flags as usize;
+            old.restorer = 0;
+            old.mask[0] = ko.mask[0];
+            old.mask[1] = ko.mask[1];
+        }
+        return r;
+    }
+    SigActionDarwinIn ka;
+    SigActionDarwinOut ko;
+    if act != null {
+        ka.handler = act.handler;
+        ka.tramp = act.restorer;
+        ka.mask = act.mask[0] as u32;
+        ka.flags = act.flags as i32;
+    }
+    i64 r = syscall(NR_RT_SIGACTION, sig, if (act != null) &ka else null,
+        if (old != null) &ko else null);
+    if r == 0 && old != null {
+        old.handler = ko.handler;
+        old.flags = ko.flags as usize;
+        old.restorer = 0;
+        old.mask[0] = ko.mask as u64;
+        old.mask[1] = 0;
+    }
+    r
+}
 
 pub fn i64 signal_ignore(i64 sig) {
     SigAction sa = { .handler = SIG_IGN };

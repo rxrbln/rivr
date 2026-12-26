@@ -215,7 +215,9 @@ pub fn i64 mount(*u8 src, *u8 tgt, *u8 fstype, u64 flags, *u8 data) {
         cmd[5] = ' ';
         isize p = 6;
         isize i = 0;
-        while src[i] != 0 && src[i] != ':' && p < 48 {
+        while src[i] != 0 && src[i] != ':' {
+            if (p >= 48)
+                return -ENAMETOOLONG;
             cmd[p] = src[i];
             p += 1;
             i += 1;
@@ -229,7 +231,9 @@ pub fn i64 mount(*u8 src, *u8 tgt, *u8 fstype, u64 flags, *u8 data) {
         while (src[i] >= '0' && src[i] <= '9')
             i += 1;
         if i > port_start && src[i] == ':' {
-            for (isize k = port_start; k < i && p < 64; k += 1) {
+            if (i - port_start > 5)
+                return -22;
+            for (isize k = port_start; k < i; k += 1) {
                 cmd[p] = src[k];
                 p += 1;
             }
@@ -248,7 +252,9 @@ pub fn i64 mount(*u8 src, *u8 tgt, *u8 fstype, u64 flags, *u8 data) {
             cmd[p] = '/';
             p += 1;
         } else {
-            while src[i] != 0 && p < 158 {
+            while src[i] != 0 {
+                if (p + 1 >= sizeof(cmd) as isize)
+                    return -ENAMETOOLONG;
                 cmd[p] = src[i];
                 p += 1;
                 i += 1;

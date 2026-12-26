@@ -61,15 +61,20 @@ pub fn bool resolve_ipv4(Str host, *u32 out) {
         return true;
     }
     // Query /net/dns if available
+    if (host.n <= 0 || host.n > 120)
+        return false;
     i64 fd = krnl_open("/dev/net/dns", O_RDWR);
     if (fd < 0)
         return false;
     [128]u8 q;
-    isize n = if (host.n > 120) 120 else host.n;
+    isize n = host.n;
     for (isize i = 0; i < n; i += 1)
         q[i] = host.p[i];
     q[n] = '\n';
-    krnl_write(fd, &q[0], (n + 1) as i64);
+    if krnl_write(fd, &q[0], (n + 1) as i64) < 0 {
+        krnl_close(fd);
+        return false;
+    }
     // The answer replaces the query text: read it from the start.
     krnl_lseek(fd, 0, 0);
     [64]u8 ans;
@@ -150,7 +155,7 @@ pub fn i64 tcp_connect_timeout(u32 ip, u16 port, i64 timeout_ms) {
 }
 
 pub fn isize resolve_ipv6(Str host, *u8 out_buf, isize cap) {
-    if (host.n <= 0 || cap < 4)
+    if (host.n <= 0 || host.n > 84 || cap < 4)
         return -1;
     i64 fd = krnl_open("/dev/net/dns", O_RDWR);
     if (fd < 0)
@@ -196,6 +201,10 @@ pub fn i64 tcp_connect_v6(Str ip6, u16 port) {
     while (clen < cn as isize && cid[clen] >= '0' && cid[clen] <= '9')
         clen += 1;
     cid[clen] = 0;
+    if clen == 0 {
+        krnl_close(cfd);
+        return -5;
+    }
 
     [64]u8 ctl_path;
     isize p = append_cstr(&ctl_path[0], 0, 64, "/dev/net/tcp/");
@@ -213,6 +222,11 @@ pub fn i64 tcp_connect_v6(Str ip6, u16 port) {
         return ctl;
     }
 
+    if ip6.n <= 0 || ip6.n > 72 {
+        krnl_close(ctl);
+        krnl_close(cfd);
+        return -22;
+    }
     [96]u8 cmd;
     p = append_cstr(&cmd[0], 0, 96, "connect [");
     isize i = 0;
@@ -248,6 +262,10 @@ pub fn i64 tcp_listen(u32 ip, u16 port) {
     while (clen < cn as isize && cid[clen] >= '0' && cid[clen] <= '9')
         clen += 1;
     cid[clen] = 0;
+    if clen == 0 {
+        krnl_close(cfd);
+        return -5;
+    }
 
     [64]u8 ctl_path;
     isize p = append_cstr(&ctl_path[0], 0, 64, "/dev/net/tcp/");
@@ -311,8 +329,10 @@ pub fn i64 tcp_accept(i64 lfd) {
 
 // also tells who connected
 pub fn i64 tcp_accept_from(i64 lfd, *u32 ip, *u16 port) {
-    *ip = 0;
-    *port = 0;
+    if (ip != null)
+        *ip = 0;
+    if (port != null)
+        *port = 0;
     i64 fd = tcp_accept(lfd);
     if (fd < 0)
         return fd;
@@ -324,10 +344,13 @@ pub fn i64 tcp_accept_from(i64 lfd, *u32 ip, *u16 port) {
     i64 n = krnl_readfile(&path[0], &text[0], 64);
     Str s(&text[0], max(n, 0) as isize);
     isize at = s.find_byte('!', 0);
-    if at > 0 && parse_ipv4(s.slice(0, at), ip) {
+    u32 rip = 0;
+    if at > 0 && parse_ipv4(s.slice(0, at), &rip) {
+        if (ip != null)
+            *ip = rip;
         Str end = s.from(at + 1);
         u64 v, bool ok = end.trim().to_uint(0xffff);
-        if (ok)
+        if (ok && port != null)
             *port = v as u16;
     }
     fd

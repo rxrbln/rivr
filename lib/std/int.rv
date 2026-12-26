@@ -115,6 +115,25 @@ pub inline fn store_le64(*u8 p, u64 v) {
     p[7] = (v >> 56) as u8;
 }
 
+// unaligned native-endian loads and stores (avoid byte swap on big-endian targets)
+pub inline fn u32 load_ne32(*u8 p) return if (is_big_endian()) load_be32(p) else load_le32(p);
+
+pub inline fn u64 load_ne64(*u8 p) return if (is_big_endian()) load_be64(p) else load_le64(p);
+
+pub inline fn store_ne32(*u8 p, u32 v) {
+    if (is_big_endian())
+        store_be32(p, v);
+    else
+        store_le32(p, v);
+}
+
+pub inline fn store_ne64(*u8 p, u64 v) {
+    if (is_big_endian())
+        store_be64(p, v);
+    else
+        store_le64(p, v);
+}
+
 // constant-time byte comparison
 pub fn bool ct_eq(*u8 a, *u8 b, isize n) {
     u8 diff = 0;

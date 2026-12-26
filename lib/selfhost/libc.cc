@@ -85,32 +85,94 @@ extern "C" {
 // --- memory ---
 
 void* memcpy(void* d, const void* s, size_t n) {
-  for (size_t i = 0; i < n; i++)
-    ((char*)d)[i] = ((const char*)s)[i];
+  unsigned char* p = (unsigned char*)d;
+  const unsigned char* q = (const unsigned char*)s;
+  const size_t W = sizeof(size_t);
+  if (n >= W && (((uintptr_t)p ^ (uintptr_t)q) & (W - 1)) == 0) {
+    while ((uintptr_t)p & (W - 1)) {
+      *p++ = *q++;
+      n--;
+    }
+    while (n >= W) {
+      *(size_t*)p = *(const size_t*)q;
+      p += W;
+      q += W;
+      n -= W;
+    }
+  }
+  while (n--)
+    *p++ = *q++;
   return d;
 }
 
 void* memset(void* d, int c, size_t n) {
-  for (size_t i = 0; i < n; i++)
-    ((char*)d)[i] = (char)c;
+  unsigned char *p = (unsigned char*)d, b = (unsigned char)c;
+  const size_t W = sizeof(size_t);
+  if (n >= W) {
+    while ((uintptr_t)p & (W - 1)) {
+      *p++ = b;
+      n--;
+    }
+    size_t w = b * (~(size_t)0 / 255);
+    while (n >= W) {
+      *(size_t*)p = w;
+      p += W;
+      n -= W;
+    }
+  }
+  while (n--)
+    *p++ = b;
   return d;
 }
 
 void* memmove(void* d, const void* s, size_t n) {
-  char* p = (char*)d;
-  const char* q = (const char*)s;
+  unsigned char* p = (unsigned char*)d;
+  const unsigned char* q = (const unsigned char*)s;
   if (p <= q || p >= q + n)
     return memcpy(d, s, n);
+  p += n;
+  q += n;
+  const size_t W = sizeof(size_t);
+  if (n >= W && (((uintptr_t)p ^ (uintptr_t)q) & (W - 1)) == 0) {
+    while ((uintptr_t)p & (W - 1)) {
+      *--p = *--q;
+      n--;
+    }
+    while (n >= W) {
+      p -= W;
+      q -= W;
+      *(size_t*)p = *(const size_t*)q;
+      n -= W;
+    }
+  }
   while (n--)
-    p[n] = q[n];
+    *--p = *--q;
   return d;
 }
 
 int memcmp(const void* a, const void* b, size_t n) {
   const unsigned char *p = (const unsigned char*)a, *q = (const unsigned char*)b;
-  for (size_t i = 0; i < n; i++)
-    if (p[i] != q[i])
-      return p[i] - q[i];
+  const size_t W = sizeof(size_t);
+  if (n >= W && (((uintptr_t)p ^ (uintptr_t)q) & (W - 1)) == 0) {
+    while ((uintptr_t)p & (W - 1)) {
+      if (*p != *q)
+        return *p - *q;
+      p++;
+      q++;
+      n--;
+    }
+    while (n >= W && *(const size_t*)p == *(const size_t*)q) {
+      p += W;
+      q += W;
+      n -= W;
+    }
+  }
+  while (n--) {
+    if (*p != *q)
+      return *p - *q;
+    p++;
+    q++;
+  }
   return 0;
 }
 
@@ -164,7 +226,7 @@ char* strstr(const char* s, const char* sub) {
 }
 
 void* mmap(void* at, size_t n, int prot, int flags, int fd, off_t off) {
-  return (void*)sys(SYS_mmap, (word)at, (word)n, prot, flags, fd, (word)(off >> 12));
+  return (void*)sys(SYS_mmap, (word)at, (word)n, prot, flags, fd, sizeof(void*) == 4 ? (word)(off >> 12) : (word)off);
 }
 int munmap(void* p, size_t n) { return (int)sys(SYS_munmap, (word)p, (word)n); }
 
@@ -190,7 +252,9 @@ static char* mapped(size_t n) {
   return p == MAP_FAILED ? nullptr : (char*)p;
 }
 
-static u32 sizeClass(size_t total) { return 8 * sizeof(size_t) - (u32)__builtin_clzl(total - 1); }
+static u32 sizeClass(size_t total) {
+  return 8 * sizeof(size_t) - (sizeof(size_t) == 8 ? (u32)__builtin_clzll(total - 1) : (u32)__builtin_clz(total - 1));
+}
 
 extern "C" {
 
@@ -304,7 +368,7 @@ int isatty(int fd) {
 
 int stat(const char* path, struct stat* st) {
   // struct statx: mode, inode, size and device
-  unsigned char sx[256];
+  alignas(8) unsigned char sx[256];
   if (sys(SYS_statx, -100, (word)path, 0, 0x7ff, (word)sx) < 0)
     return -1;
   st->st_mode = *(uint16_t*)(sx + 28);
@@ -322,27 +386,70 @@ int access(const char* path, int) {
 // the absolute path without "." and ".." (no system here has links), one
 // spelling for each: names on a drive ignore case
 char* realpath(const char* path, char* out) {
-  if (access(path, F_OK))
+  if (!path || access(path, F_OK))
     return nullptr;
-  size_t n = strlen(path), k = 0, cap = n + 1024;
+  size_t n = strlen(path), k = 0;
+  if (n > (size_t)-1 / 2 - 1024) {
+    errno = ENAMETOOLONG;
+    return nullptr;
+  }
+  const size_t PATH_LIM = 4096;
+  size_t cap = n + 1024, outCap = out ? PATH_LIM : 2 * cap;
   bool drive = path[0] && path[1] == ':';
-  char *cwd = (char*)malloc(cap), *r = out ? out : (char*)malloc(2 * cap);
+  char *cwd = (char*)malloc(cap), *r = out ? out : (char*)malloc(outCap);
   if (!cwd || !r || !getcwd(cwd, cap)) {
     free(cwd);
     if (!out)
       free(r);
     return nullptr;
   }
-  if (!drive && path[0] != '/' && path[0] != '\\')
-    for (; cwd[k]; k++)
+  auto fail = [&](int err) -> char* {
+    free(cwd);
+    if (!out)
+      free(r);
+    errno = err;
+    return nullptr;
+  };
+  size_t start = 0;
+  bool cwdDrive = cwd[0] && cwd[1] == ':';
+  if (drive) {
+    start = 2;
+    if (path[2] != '/' && path[2] != '\\') {
+      if (cwdDrive && (cwd[0] | 32) == (path[0] | 32)) {
+        for (; cwd[k]; k++) {
+          if (k + 1 >= outCap)
+            return fail(ENAMETOOLONG);
+          r[k] = cwd[k] == '\\' ? '/' : cwd[k];
+        }
+      } else {
+        if (outCap < 4)
+          return fail(ENAMETOOLONG);
+        r[k++] = path[0];
+        r[k++] = ':';
+      }
+    } else {
+      if (outCap < 4)
+        return fail(ENAMETOOLONG);
+      r[k++] = path[0];
+      r[k++] = ':';
+    }
+  } else if (path[0] != '/' && path[0] != '\\') {
+    for (; cwd[k]; k++) {
+      if (k + 1 >= outCap)
+        return fail(ENAMETOOLONG);
       r[k] = cwd[k] == '\\' ? '/' : cwd[k];
-  else if (!drive && cwd[1] == ':')
-    for (; k < 2; k++)
-      r[k] = cwd[k];
+    }
+  } else if (cwdDrive) {
+    if (outCap < 4)
+      return fail(ENAMETOOLONG);
+    r[k++] = cwd[0];
+    r[k++] = ':';
+  }
   free(cwd);
+  cwd = nullptr;
   while (k && r[k - 1] == '/')
     k--;
-  for (size_t i = 0; i < n;) {
+  for (size_t i = start; i < n;) {
     size_t e = i;
     while (e < n && path[e] != '/' && path[e] != '\\')
       e++;
@@ -353,15 +460,19 @@ char* realpath(const char* path, char* out) {
         k--;
       k -= k > root;
     } else if (len && !(len == 1 && path[i] == '.')) {
-      if (k || !drive)
-        r[k++] = '/';
+      if (len >= outCap - k - 1)
+        return fail(ENAMETOOLONG);
+      r[k++] = '/';
       memcpy(r + k, path + i, len);
       k += len;
     }
     i = e + 1;
   }
-  if (!k || (k == 2 && r[1] == ':'))
+  if (!k || (k == 2 && r[1] == ':')) {
+    if (k + 1 >= outCap)
+      return fail(ENAMETOOLONG);
     r[k++] = '/';
+  }
   r[k] = 0;
   if (r[0] != '/')
     for (size_t i = 0; i < k; i++)
@@ -374,17 +485,21 @@ char* realpath(const char* path, char* out) {
 struct FILE {
   int fd;
   bool err;
+  bool hasUnget;
+  unsigned char unget;
   size_t n, cap;
   char* buf;
   FILE* next;  // of openFiles
 };
-static FILE std_[3] = {{0, false, 0, 0, nullptr, nullptr}, {1, false, 0, 0, nullptr, nullptr}, {2, false, 0, 0, nullptr, nullptr}};
+static FILE std_[3] = {{0, false, false, 0, 0, 0, nullptr, nullptr}, {1, false, false, 0, 0, 0, nullptr, nullptr}, {2, false, false, 0, 0, 0, nullptr, nullptr}};
 static FILE* openFiles;
 FILE *__stdin = &std_[0], *__stdout = &std_[1], *__stderr = &std_[2];
 
 static void writeAll(FILE* f, const char* p, size_t n) {
   while (n && !f->err) {
     ssize_t k = write(f->fd, p, n);
+    if (k < 0 && errno == EINTR)
+      continue;
     if (k <= 0)
       f->err = true;
     else {
@@ -405,7 +520,10 @@ FILE* fdopen(int fd, const char*) {
 }
 
 FILE* fopen(const char* path, const char* mode) {
-  int fd = open(path, mode[0] == 'r' ? O_RDONLY : O_WRONLY | O_CREAT | (mode[0] == 'a' ? O_APPEND : O_TRUNC), 0666);
+  bool plus = strchr(mode, '+') != nullptr;
+  int acc = plus ? O_RDWR : (mode[0] == 'r' ? O_RDONLY : O_WRONLY);
+  int fl = mode[0] == 'r' ? acc : acc | O_CREAT | (mode[0] == 'a' ? O_APPEND : O_TRUNC);
+  int fd = open(path, fl, 0666);
   if (fd < 0)
     return nullptr;
   FILE* f = fdopen(fd, mode);
@@ -427,6 +545,8 @@ int fflush(FILE* f) {
 }
 
 int fclose(FILE* f) {
+  if (!f)
+    return EOF;
   int r = fflush(f);
   FILE** at = &openFiles;
   while (*at && *at != f)
@@ -446,19 +566,39 @@ int ferror(FILE* f) { return f->err; }
 int fileno(FILE* f) { return f->fd; }
 
 size_t fread(void* p, size_t size, size_t n, FILE* f) {
+  if (!size || !n)
+    return 0;
+  if (n > (size_t)-1 / size) {
+    f->err = true;
+    errno = EINVAL;
+    return 0;
+  }
   size_t got = 0, all = size * n;
+  if (f->hasUnget && got < all) {
+    ((unsigned char*)p)[got++] = f->unget;
+    f->hasUnget = false;
+  }
   while (got < all) {
     ssize_t k = read(f->fd, (char*)p + got, all - got);
+    if (k < 0 && errno == EINTR)
+      continue;
     if (k <= 0) {
       f->err |= k < 0;
       break;
     }
     got += (size_t)k;
   }
-  return size ? got / size : 0;
+  return got / size;
 }
 
 size_t fwrite(const void* p, size_t size, size_t n, FILE* f) {
+  if (!size || !n)
+    return 0;
+  if (n > (size_t)-1 / size) {
+    f->err = true;
+    errno = EINVAL;
+    return 0;
+  }
   size_t len = size * n;
   if (f >= std_ && f < std_ + 3) {
     writeAll(f, (const char*)p, len);
@@ -470,7 +610,7 @@ size_t fwrite(const void* p, size_t size, size_t n, FILE* f) {
     if (!f->buf)
       f->cap = 0;
   }
-  if (f->n + len > f->cap)
+  if (len > f->cap - f->n)
     fflush(f);
   if (len > f->cap)
     writeAll(f, (const char*)p, len);
@@ -479,6 +619,19 @@ size_t fwrite(const void* p, size_t size, size_t n, FILE* f) {
     f->n += len;
   }
   return f->err ? 0 : n;
+}
+
+int fgetc(FILE* f) {
+  unsigned char b = 0;
+  return fread(&b, 1, 1, f) == 1 ? (int)b : EOF;
+}
+
+int ungetc(int c, FILE* f) {
+  if (c == EOF || f->hasUnget)
+    return EOF;
+  f->unget = (unsigned char)c;
+  f->hasUnget = true;
+  return (unsigned char)c;
 }
 
 int fputc(int c, FILE* f) {
@@ -989,11 +1142,13 @@ static void format(Out& o, const char* f, va_list ap) {
         v = v * 10 + *f - '0';
       return v;
     };
-    c.width = number();
-    if (c.width < 0) {
+    int w = number();
+    if (w < 0) {
       c.left = true;
-      c.width = -c.width;
-    }
+      unsigned uw = 0u - (unsigned)w;
+      c.width = uw > 0x7fffffffu ? 0x7fffffff : (int)uw;
+    } else
+      c.width = w;
     if (*f == '.') {
       f++;
       c.prec = number();
@@ -1028,7 +1183,18 @@ static void format(Out& o, const char* f, va_list ap) {
       c.field(o, "", 0, s, n);
       continue;
     }
-    case 'n': *va_arg(ap, int*) = (int)(o.total + o.n); continue;
+    case 'n': {
+      size_t cnt = o.total + o.n;
+      if (size == 1)
+        *va_arg(ap, signed char*) = (signed char)cnt;
+      else if (size == 2)
+        *va_arg(ap, short*) = (short)cnt;
+      else if (size == 8)
+        *va_arg(ap, int64_t*) = (int64_t)cnt;
+      else
+        *va_arg(ap, int*) = (int)cnt;
+      continue;
+    }
     case 'a':
     case 'A':
     case 'e':

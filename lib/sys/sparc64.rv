@@ -3,3 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import sparclinux;
+
+pub const i64 NR_SETUID = 23;
+pub const i64 NR_SETGID = 46;
+pub const i64 NR_SETGROUPS = 80;

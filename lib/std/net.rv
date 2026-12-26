@@ -13,10 +13,16 @@ import std.string;
 import std.sys;
 import std.vector;
 
-// pack an IPv4 sockaddr_in (16 bytes): host-endian sin_family, big-endian port and address
+// pack an IPv4 sockaddr_in (16 bytes): host-endian sin_family (or BSD sin_len + sin_family
+// on Darwin), big-endian port and address
 fn pack_addr(*u8 a, u32 ip, u16 port) {
     mem_set(a, 0, 16);
-    *(a as *u16) = AF_INET as u16;
+    if SIGACT_ABI == 4 {
+        a[0] = 16;
+        a[1] = AF_INET as u8;
+    } else {
+        *(a as *u16) = AF_INET as u16;
+    }
     store_be16(&a[2], port);
     store_be32(&a[4], ip);
 }
@@ -195,8 +201,12 @@ pub fn i64 tcp_accept_from(i64 lfd, *u32 ip, *u16 port) {
     mem_set(&addr[0], 0, sizeof(addr));
     i32 alen = sizeof(addr) as i32;
     i64 fd = syscall(NR_ACCEPT4, lfd, &addr[0], &alen, 0);
-    *port = load_be16(&addr[2]);
-    *ip = load_be32(&addr[4]);
+    if fd >= 0 {
+        if (port != null)
+            *port = load_be16(&addr[2]);
+        if (ip != null)
+            *ip = load_be32(&addr[4]);
+    }
     fd
 }
 
@@ -474,11 +484,13 @@ fn copy_z(*u8 dst, isize cap, Str src) {
 // query ns_ip:ns_port over UDP for qtype records of host; returns DNS RCODE (0 = ok) or < 0 on error
 pub fn i64 dns_lookup(Str host, u16 qtype, u32 ns_ip, u16 ns_port, i64 timeout_ms,
         *Vec<DnsRecord> out) {
-    if (host.n == 0 || host.n > 253)
+    if (host.n == 0)
         return -1;
-    // strip optional trailing dot
-    if (host.n > 1 && host.p[host.n - 1] == '.')
+    // strip optional trailing dot ("." becomes empty root label)
+    if (host.p[host.n - 1] == '.')
         host = host.slice(0, host.n - 1);
+    if (host.n > 253)
+        return -1;
 
     [512]u8 q;
     mem_set(&q[0], 0, 12);
@@ -529,7 +541,7 @@ pub fn i64 dns_lookup(Str host, u16 qtype, u32 ns_ip, u16 ns_port, i64 timeout_m
                 rem = deadline_ms - (s1 * 1000 + ns1 / 1000000);
                 if rem <= 0 {
                     close(fd);
-                    return -110;
+                    return -ETIMEDOUT;
                 }
             }
         }
@@ -539,7 +551,7 @@ pub fn i64 dns_lookup(Str host, u16 qtype, u32 ns_ip, u16 ns_port, i64 timeout_m
             continue;
         if pr <= 0 {
             close(fd);
-            return if (pr == 0) -110 else pr;
+            return if (pr == 0) -ETIMEDOUT else pr;
         }
         u32 src_ip = 0;
         u16 src_port = 0;

@@ -175,6 +175,10 @@ pub struct Writer {
     fn bytes(*u8 p, isize k) {
         if (k <= 0)
             return;
+        if n == 0 && k >= IO_BUF_START {
+            out(p, k);
+            return;
+        }
         if k > cap - n {
             room();
             // more than the buffer holds: written directly

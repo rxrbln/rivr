@@ -72,14 +72,11 @@ pub fn i64 session_setattr(i64 fd, *Termios t) {
     krnl_tty_control(fd, SET_ATTRIBUTES, &attrs[0] as *u8, sizeof(attrs) as u32, true)
 }
 
-bool g_pending_lf;
-
 // krnl PTYs pass LF through. Keep CR LF together even across master reads.
 pub fn i64 terminal_read(i64 fd, *u8 buf, isize cap, *bool last_cr) {
     if (cap <= 0)
         return 0;
-    if g_pending_lf {
-        g_pending_lf = false;
+    if krnl_take_pending_lf(fd) {
         buf[0] = '\n';
         *last_cr = false;
         return 1;
@@ -90,7 +87,7 @@ pub fn i64 terminal_read(i64 fd, *u8 buf, isize cap, *bool last_cr) {
             return n;
         if buf[0] == '\n' && !*last_cr {
             buf[0] = '\r';
-            g_pending_lf = true;
+            krnl_set_pending_lf(fd);
             *last_cr = true;
             return 1;
         }

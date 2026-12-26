@@ -25,6 +25,8 @@ size_t fwrite(const void* p, size_t size, size_t n, FILE* f);
 // declared only, for <cstdio>
 int fseek(FILE* f, long at, int how);
 long ftell(FILE* f);
+int fgetc(FILE* f);
+int ungetc(int c, FILE* f);
 int fputc(int c, FILE* f);
 int fputs(const char* s, FILE* f);
 int puts(const char* s);

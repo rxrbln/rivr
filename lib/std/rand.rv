@@ -6,15 +6,30 @@ import std;
 import std.int;
 import std.crypto;
 
+fn u64 splitmix64(*u64 state) {
+    *state += 0x9e3779b97f4a7c15;
+    u64 z = *state;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb;
+    z ^ (z >> 31)
+}
+
 pub struct Rng {
     [4]u64 s;
 
     fn seed_bytes(*u8 p, isize n) {
-        [32]u8 seed;
-        for (isize i = 0; i < sizeof(seed); i += 1)
-            seed[i] = if (n > 0) p[i % n] else i as u8;
-        for (isize i = 0; i < countof(s); i += 1)
-            s[i] = load_be64(&seed[i * sizeof(u64)]);
+        if n >= sizeof(s) as isize {
+            for (isize i = 0; i < countof(s); i += 1)
+                s[i] = load_be64(&p[i * sizeof(u64)]);
+        } else {
+            u64 st = 0x9e3779b97f4a7c15 ^ n as u64;
+            for (isize i = 0; i < n; i += 1) {
+                st ^= p[i] as u64;
+                st = splitmix64(&st);
+            }
+            for (isize i = 0; i < countof(s); i += 1)
+                s[i] = splitmix64(&st);
+        }
         if (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0)
             s[0] = 0x9e3779b97f4a7c15;
     }
@@ -53,13 +68,15 @@ pub struct Rng {
     fn fill(*u8 buf, isize n) {
         isize i = 0;
         while i + 8 <= n {
-            u64 v = next();
-            mem_copy(&buf[i], &v as *u8, 8);
+            store_le64(&buf[i], next());
             i += 8;
         }
         if i < n {
             u64 v = next();
-            mem_copy(&buf[i], &v as *u8, n - i);
+            for (isize k = 0; i + k < n; k += 1) {
+                buf[i + k] = v as u8;
+                v >>= 8;
+            }
         }
     }
 }

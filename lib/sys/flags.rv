@@ -41,12 +41,16 @@ pub const i64 SIGIO = 29;
 pub const i64 SIGSYS = 31;
 pub const i64 SIG_MAX = 64;  // the highest signal number
 pub const i64 EAGAIN = 11;
+pub const i64 ENAMETOOLONG = 36;
 pub const i64 ENOSYS = 38;
 pub const i64 ENOTEMPTY = 39;
+pub const i64 ELOOP = 40;
+pub const i64 ETIMEDOUT = 110;
 pub const i64 ENOMEDIUM = 123;
 pub const i64 EADDRINUSE = 98;
 pub const i64 SA_RESTART = 0x10000000;
 pub const i64 SIGSET_SIZE = 8;
+pub const bool DRIVE_PATHS = false;
 
 pub const i64 SOCK_STREAM = 1;
 pub const i64 SOCK_DGRAM = 2;

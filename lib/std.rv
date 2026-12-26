@@ -63,6 +63,14 @@ const isize OUTCAP = 256;
 // end, (fd < 0) a string that keeps what fits and counts the rest, or (fd
 // -2) a buffer that grows when full: more grows it (setting buf and cap) and
 // appends the byte (std.fmt's String)
+fn write_fd(i64 fd, *u8 p, isize n) {
+    i64 r = write(fd, p, n as i64);
+    if (r == -EINTR)
+        write_all(fd, p, n);
+    else if (r > 0 && r < n as i64)
+        write_all(fd, &p[r as isize], n - r as isize);
+}
+
 pub struct Sink {
     *u8 buf;
     isize cap, n, total;
@@ -73,7 +81,7 @@ pub struct Sink {
         if (fd < 0)
             return;
         if (n > 0)
-            write(fd, buf, n as i64);
+            write_fd(fd, buf, n);
         total += n;
         n = 0;
     }
@@ -259,14 +267,14 @@ pub struct Sink {
         }
 
         [328]u8 ds;
-        i32 p = if (pr < 0) 6 else pr as i32;
+        i32 p = if (pr < 0) 6 else min(pr, 1000000) as i32;
         bool es = c == 'e' || c == 'E';
         isize n = 0;
         i32 e = 0;
         if c == 'f' || c == 'F' {
             n, e = fixed(x, p, &ds[0]);
         } else if es {
-            n, e = digits(x, min(p + 1, 17), &ds[0]);
+            n, e = digits(x, min(p, 16) + 1, &ds[0]);
         } else {
             // g: e style below 1e-4 or from 1e(precision), trailing zeros dropped
             i32 g = if (p == 0) 1 else p;
@@ -677,7 +685,7 @@ pub inline fn fprintf<>(i64 fd, *u8 f, ...args) {
     s.buf = &out[0] as *u8;
     format(&s, true, f, ...args);
     if (s.n > 0)
-        write(fd, &out[0] as *u8, s.n as i64);
+        write_fd(fd, &out[0] as *u8, s.n);
 }
 
 pub inline fn printf<>(*u8 f, ...args) {

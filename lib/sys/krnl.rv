@@ -6,6 +6,8 @@ import flags;
 
 pub const i64 SYS_RING_ENTER = 1;
 pub const i64 NR_MMAP = 9;  // referenced by std.unwind backtrace helper
+pub const i64 O_DIRECTORY = 0x10000;
+pub const i64 SIGACT_ABI = 0;
 
 // krnl abi::OpCode values (include/abi/ring.h)
 pub const u8 KRNL_OP_NOP = 0;
@@ -216,7 +218,7 @@ const i64 KRNL_HALF_PAGE = KRNL_SHM_SMALL / 2;
 
 // What is known of a descriptor
 struct KrnlFd {
-    bool udp, tty, tty_asked, sized;
+    bool udp, tty, tty_asked, sized, pending_lf;
     i32 tcp;     // conversation number + 1
     u32 status;  // KRNL_OP_FILE_STATUS and KRNL_STATUS_KNOWN, 0 not asked
     i64 chunk, wchunk;
@@ -283,8 +285,14 @@ pub fn i64 krnl_tcp_conn(i64 fd) {
 
 pub fn i64 krnl_tcp_open(*u8 data_path, i64 conn) {
     i64 fd = krnl_open(data_path, O_RDWR);
-    if (fd >= 0)
-        krnl_fd(fd).tcp = (conn + 1) as i32;
+    if fd >= 0 {
+        *KrnlFd k = krnl_fd(fd);
+        if k == null {
+            krnl_close(fd);
+            return -12;
+        }
+        k.tcp = (conn + 1) as i32;
+    }
     fd
 }
 
@@ -301,9 +309,29 @@ pub fn i64 krnl_tcp_readable(i64 fd) {
 
 pub fn i64 krnl_udp_socket() {
     i64 fd = krnl_open("/dev/net/udp/datagram", O_RDWR);
-    if (fd >= 0)
-        krnl_fd(fd).udp = true;
+    if fd >= 0 {
+        *KrnlFd k = krnl_fd(fd);
+        if k == null {
+            krnl_close(fd);
+            return -12;
+        }
+        k.udp = true;
+    }
     fd
+}
+
+pub fn bool krnl_take_pending_lf(i64 fd) {
+    *KrnlFd k = krnl_fd(fd);
+    if (k == null || !k.pending_lf)
+        return false;
+    k.pending_lf = false;
+    true
+}
+
+pub fn krnl_set_pending_lf(i64 fd) {
+    *KrnlFd k = krnl_fd(fd);
+    if (k != null)
+        k.pending_lf = true;
 }
 
 fn krnl_ring_ensure() {

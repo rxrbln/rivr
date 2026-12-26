@@ -6,6 +6,9 @@
 
 import generic;
 
+pub const i64 O_DIRECTORY = 0x10000;
+pub const i64 SIGACT_ABI = 0;
+
 const isize ENOENT = 2;
 const isize EINVAL = 22;
 const isize ENOTTY = 25;
@@ -16,12 +19,13 @@ const isize PATH_MAX = 1024;
 // Darwin's numbers
 const isize D_EXIT = 1, D_FORK = 2, D_READ = 3, D_WRITE = 4, D_OPEN = 5, D_CLOSE = 6, D_WAIT4 = 7,
     D_LINK = 9, D_UNLINK = 10, D_CHDIR = 12, D_MKNOD = 14, D_CHMOD = 15, D_CHOWN = 16,
-    D_GETPID = 20, D_RECVFROM = 29, D_ACCEPT = 30, D_GETSOCKNAME = 32, D_SYNC = 36, D_KILL = 37,
-    D_PIPE = 42, D_SIGACTION = 46, D_IOCTL = 54, D_SYMLINK = 57, D_READLINK = 58, D_EXECVE = 59,
-    D_UMASK = 60, D_CHROOT = 61, D_MUNMAP = 73, D_MPROTECT = 74, D_DUP2 = 90, D_FCNTL = 92,
-    D_SELECT = 93, D_FSYNC = 95, D_SETPRIORITY = 96, D_SOCKET = 97, D_CONNECT = 98, D_BIND = 104,
-    D_SETSOCKOPT = 105, D_LISTEN = 106, D_GETTIMEOFDAY = 116, D_RENAME = 128, D_SENDTO = 133,
-    D_SHUTDOWN = 134, D_MKDIR = 136, D_RMDIR = 137, D_UTIMES = 138, D_SETSID = 147, D_STATFS = 157,
+    D_GETPID = 20, D_SETUID = 23, D_RECVFROM = 29, D_ACCEPT = 30, D_GETSOCKNAME = 32, D_SYNC = 36,
+    D_KILL = 37, D_PIPE = 42, D_SIGACTION = 46, D_IOCTL = 54, D_SYMLINK = 57, D_READLINK = 58,
+    D_EXECVE = 59, D_UMASK = 60, D_CHROOT = 61, D_MUNMAP = 73, D_MPROTECT = 74, D_SETGROUPS = 80,
+    D_DUP2 = 90, D_FCNTL = 92, D_SELECT = 93, D_FSYNC = 95, D_SETPRIORITY = 96, D_SOCKET = 97,
+    D_CONNECT = 98, D_BIND = 104, D_SETSOCKOPT = 105, D_LISTEN = 106, D_GETTIMEOFDAY = 116,
+    D_FCHOWN = 123, D_FCHMOD = 124, D_RENAME = 128, D_SENDTO = 133, D_SHUTDOWN = 134, D_MKDIR = 136,
+    D_RMDIR = 137, D_UTIMES = 138, D_FUTIMES = 139, D_SETSID = 147, D_STATFS = 157, D_SETGID = 181,
     D_SIGRETURN = 184, D_STAT = 188, D_FSTAT = 189, D_LSTAT = 190, D_GETDIRENTRIES = 196,
     D_MMAP = 197, D_LSEEK = 199, D_TRUNCATE = 200, D_FTRUNCATE = 201, D_SYSCTL = 202, D_POLL = 230;
 
@@ -121,6 +125,8 @@ fn isize open(isize path, isize flags, isize mode) {
         f |= 8;
     if ((flags & O_NONBLOCK as isize) != 0)
         f |= 4;
+    if ((flags & O_DIRECTORY as isize) != 0)
+        f |= 0x100000;
     if own(path) {
         [PATH_MAX]u8 self;
         isize e = program(&self[0], PATH_MAX);
@@ -441,8 +447,11 @@ fn isize entries(isize fd, *u8 out, isize n) {
         for (isize i = 0; i < r;) {
             *u8 d = &b[i], e = &out[o];
             u32 ino = *(d as *u32);
+            isize reclen = *(&d[4] as *u16) as isize;
+            if (reclen <= 0 || i + reclen > r)
+                break;
             isize len = d[7] as isize, size = (len + 27) & -8;
-            i += *(&d[4] as *u16) as isize;
+            i += reclen;
             if (ino == 0)
                 continue;
             *(e as *u64) = ino as u64;
@@ -547,15 +556,16 @@ fn isize getcwd(*u8 out, isize n) {
     i + 1
 }
 
-// UTIME_NOW as the time, UTIME_OMIT as the file's
-fn isize utimes(isize path, *Timespec ts) {
+// UTIME_NOW as the time, UTIME_OMIT as the file's; path == 0 operates on fd
+fn isize utimes(isize fd, isize path, *Timespec ts) {
     if (ts == null)
-        return call(D_UTIMES, path);
+        return if (path == 0) call(D_FUTIMES, fd) else call(D_UTIMES, path);
     Timespec now;
     clock(0, &now);
     Stat s = {};
     if ts[0].nsec == 0x3ffffffe || ts[1].nsec == 0x3ffffffe {
-        isize e = call(D_STAT, path, &s as usize as isize);
+        isize e = if (path == 0) call(D_FSTAT, fd, &s as usize as isize) else call(D_STAT, path,
+            &s as usize as isize);
         if (e < 0)
             return e;
     }
@@ -568,7 +578,8 @@ fn isize utimes(isize path, *Timespec ts) {
         tv[2 * i] = t.sec;
         tv[2 * i + 1] = t.nsec / 1000;
     }
-    call(D_UTIMES, path, &tv[0] as usize as isize)
+    if (path == 0) call(D_FUTIMES, fd, &tv[0] as usize as isize) else call(D_UTIMES, path,
+        &tv[0] as usize as isize)
 }
 
 // Linux's six names of 65 bytes: kern.ostype, hostname, osrelease, version, hw.machine
@@ -685,14 +696,17 @@ pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, i
         return call(D_SYMLINK, a, c);
     if (nr == NR_READLINKAT as isize)
         return readlink(b, c, d);
+    if (nr == NR_FCHMOD as isize)
+        return call(D_FCHMOD, a, b);
     if (nr == NR_FCHMODAT as isize)
         return call(D_CHMOD, b, c);
     if (nr == NR_FCHOWNAT as isize)
-        return if ((e & AT_SYMLINK_NOFOLLOW as isize) != 0) -38 else call(D_CHOWN, b, c, d);
+        return if ((e & 0x1000) != 0) call(D_FCHOWN, a, c,
+            d) else if ((e & AT_SYMLINK_NOFOLLOW as isize) != 0) -38 else call(D_CHOWN, b, c, d);
     if (nr == NR_MKNODAT as isize)
         return call(D_MKNOD, b, c, d);
     if (nr == NR_UTIMENSAT as isize)
-        return utimes(b, c as usize as *Timespec);
+        return utimes(a, b, c as usize as *Timespec);
     if (nr == NR_CHDIR as isize)
         return call(D_CHDIR, a);
     if (nr == NR_CHROOT as isize)
@@ -721,8 +735,14 @@ pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, i
         return wait(a, b as usize as *i32, c, d);
     if (nr == NR_GETPID as isize)
         return call(D_GETPID);
-    if (nr == 157)
+    if (nr == NR_SETSID as isize)
         return call(D_SETSID);
+    if (nr == NR_SETUID as isize)
+        return call(D_SETUID, a);
+    if (nr == NR_SETGID as isize)
+        return call(D_SETGID, a);
+    if (nr == NR_SETGROUPS as isize)
+        return call(D_SETGROUPS, a, b);
     if (nr == NR_KILL as isize)
         return call(D_KILL, a, signal(b), 1);
     if (nr == NR_RT_SIGACTION as isize)

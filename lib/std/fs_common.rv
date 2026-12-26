@@ -2,7 +2,9 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import sys;
 import std;
+import std.errno;
 import std.fs;
 import std.str;
 import std.string;
@@ -198,11 +200,13 @@ pub fn i64 resolve_path(*u8 path, *String out, bool exist = false, bool missing 
         if st.is_link() {
             links += 1;
             if (links > 40)
-                return -40;
+                return -ELOOP;
             [4096]u8 lbuf;
             i64 ln = readlink(out.c(), &lbuf[0], sizeof(lbuf) as i64 - 1);
             if (ln < 0)
                 return ln;
+            if (ln >= sizeof(lbuf) as i64 - 1)
+                return -ENAMETOOLONG;
             lbuf[ln as isize] = 0;
 
             String next_rem;
@@ -221,11 +225,8 @@ pub fn i64 resolve_path(*u8 path, *String out, bool exist = false, bool missing 
                 out.erase(prev_n, out.len() - prev_n);
             }
         } else if !st.is_dir() {
-            isize rest = pos;
-            while (rest < rem.len() && rem.at(rest) == '/')
-                rest += 1;
-            if (rest < rem.len() && !missing)
-                return -20;
+            if (pos < rem.len() && !missing)
+                return -ENOTDIR;
         }
     }
 
@@ -290,6 +291,8 @@ pub fn bool safe_path(*u8 raw, *String out) {
         return false;
     isize seg = i;
     for (isize k = i; k <= n; k += 1) {
+        if (DRIVE_PATHS && k < n && (raw[k] == '\\' || raw[k] == ':'))
+            return false;
         if k == n || raw[k] == '/' {
             isize slen = k - seg;
             if (slen == 2 && raw[seg] == '.' && raw[seg + 1] == '.')

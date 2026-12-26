@@ -13,13 +13,13 @@ import std.sys;
 pub fn mem_copy(*u8 d, *u8 s, isize n) {
     if n >= 8 {
         for (isize i = 0; i < n - 8; i += 8)
-            store_le64(&d[i], load_le64(&s[i]));
-        store_le64(&d[n - 8], load_le64(&s[n - 8]));
+            store_ne64(&d[i], load_ne64(&s[i]));
+        store_ne64(&d[n - 8], load_ne64(&s[n - 8]));
         return;
     }
     if n >= 4 {
-        store_le32(d, load_le32(s));
-        store_le32(&d[n - 4], load_le32(&s[n - 4]));
+        store_ne32(d, load_ne32(s));
+        store_ne32(&d[n - 4], load_ne32(&s[n - 4]));
     } else if n > 0 {
         d[0] = s[0];
         d[n / 2] = s[n / 2];
@@ -32,13 +32,13 @@ pub fn mem_set(*u8 d, u8 c, isize n) {
     u64 w = c as u64 * 0x0101010101010101;
     if n >= 8 {
         for (isize i = 0; i < n - 8; i += 8)
-            store_le64(&d[i], w);
-        store_le64(&d[n - 8], w);
+            store_ne64(&d[i], w);
+        store_ne64(&d[n - 8], w);
         return;
     }
     if n >= 4 {
-        store_le32(d, w as u32);
-        store_le32(&d[n - 4], w as u32);
+        store_ne32(d, w as u32);
+        store_ne32(&d[n - 4], w as u32);
     } else if n > 0 {
         d[0] = c;
         d[n / 2] = c;
@@ -66,7 +66,7 @@ pub fn isize mem_pair(*u8 p, *u8 q, isize n, u8 a, u8 b) {
 pub fn i32 mem_cmp(*u8 a, *u8 b, isize n) {
     isize i = 0;
     for (; i <= n - 8; i += 8)
-        if (load_le64(&a[i]) != load_le64(&b[i]))
+        if (load_ne64(&a[i]) != load_ne64(&b[i]))
             for (isize j = i; j < i + 8; j += 1)
                 if (a[j] != b[j])
                     return a[j] as i32 - b[j] as i32;
@@ -81,13 +81,13 @@ pub fn i32 mem_cmp(*u8 a, *u8 b, isize n) {
 pub fn mem_move(*u8 d, *u8 s, isize n) {
     if n <= 16 {
         if n >= 8 {
-            u64 a = load_le64(s), z = load_le64(&s[n - 8]);
-            store_le64(d, a);
-            store_le64(&d[n - 8], z);
+            u64 a = load_ne64(s), z = load_ne64(&s[n - 8]);
+            store_ne64(d, a);
+            store_ne64(&d[n - 8], z);
         } else if n >= 4 {
-            u32 a = load_le32(s), z = load_le32(&s[n - 4]);
-            store_le32(d, a);
-            store_le32(&d[n - 4], z);
+            u32 a = load_ne32(s), z = load_ne32(&s[n - 4]);
+            store_ne32(d, a);
+            store_ne32(&d[n - 4], z);
         } else if n > 0 {
             u8 a = s[0], m = s[n / 2], z = s[n - 1];
             d[0] = a;
@@ -98,15 +98,15 @@ pub fn mem_move(*u8 d, *u8 s, isize n) {
     }
     // words; the one at the far end loaded first and stored last
     if (d as usize) <= (s as usize) {
-        u64 z = load_le64(&s[n - 8]);
+        u64 z = load_ne64(&s[n - 8]);
         for (isize i = 0; i < n - 8; i += 8)
-            store_le64(&d[i], load_le64(&s[i]));
-        store_le64(&d[n - 8], z);
+            store_ne64(&d[i], load_ne64(&s[i]));
+        store_ne64(&d[n - 8], z);
     } else {
-        u64 a = load_le64(s);
+        u64 a = load_ne64(s);
         for (isize i = n - 8; i > 0; i -= 8)
-            store_le64(&d[i], load_le64(&s[i]));
-        store_le64(d, a);
+            store_ne64(&d[i], load_ne64(&s[i]));
+        store_ne64(d, a);
     }
 }
 
@@ -114,9 +114,9 @@ pub fn mem_move(*u8 d, *u8 s, isize n) {
 pub fn bool mem_eq(*u8 a, *u8 b, isize n) {
     if n >= 8 {
         for (isize i = 0; i < n - 8; i += 8)
-            if (load_le64(&a[i]) != load_le64(&b[i]))
+            if (load_ne64(&a[i]) != load_ne64(&b[i]))
                 return false;
-        return load_le64(&a[n - 8]) == load_le64(&b[n - 8]);
+        return load_ne64(&a[n - 8]) == load_ne64(&b[n - 8]);
     }
     for (isize i = 0; i < n; i += 1)
         if (a[i] != b[i])
@@ -410,6 +410,8 @@ pub struct Str {
     fn isize rfind(Str o) {
         if (o.n == 0)
             return n;
+        if (o.n == 1)
+            return rfind_byte(o.p[0]);
         isize i = two_way(p, n, o.p, o.n, 0, true);
         if (i < 0) -1 else n - i - o.n
     }
@@ -851,6 +853,8 @@ pub inline fn cat<>(*String s, ...args) {
 
 // duplicate a byte slice, Str, or NUL-terminated string on the heap
 pub fn *u8 str_dup(*u8 s, isize n) {
+    if (n < 0 || n >= (~0 as usize >> 1) as isize)
+        throw "std.string: out of memory";
     *u8 p = alloc(n as i64 + 1);
     if (p == null)
         throw "std.string: out of memory";
@@ -885,6 +889,8 @@ pub struct StrArena {
     }
 
     fn *u8 dup(*u8 s, isize n) {
+        if (n < 0 || n >= (~0 as usize >> 1) as isize - sizeof(StrChunk) as isize)
+            throw "std.string: out of memory";
         isize need = n + 1;
         if cur == null || (end as usize - cur as usize) < need as usize {
             isize cap = if (need > STR_ARENA_CHUNK) need else STR_ARENA_CHUNK;

@@ -21,8 +21,13 @@ struct Buf<T> {
 
     fn isize push(T v) {
         if n == cap {
+            if (cap > (~0 as usize >> 2) as isize)
+                throw "std.regex: out of memory";
             isize c = max(cap * 2, 16);
-            *T q = alloc((c * sizeof(T)) as i64) as *T;
+            i64 elem = sizeof(T) as i64;
+            if (elem > 0 && c as i64 > 0x7fffffffffffffff / elem)
+                throw "std.regex: out of memory";
+            *T q = alloc(c as i64 * elem) as *T;
             if (q == null)
                 throw "std.regex: out of memory";
             mem_move(q as *u8, p as *u8, n * sizeof(T));
@@ -2343,8 +2348,10 @@ pub struct Regex {
         o.append_c(" = [");
         for (isize i = 0; i < n; i += 1) {
             o.append_c(if (i % PER_LINE == 0) "\n    " else " ");
-            o.append_i64(if (b != null) b[i] as i64 else if (e !=
-                null) e[i] as i64 else w[i] as i64);
+            if (w != null)
+                o.append_u64(w[i]);
+            else
+                o.append_i64(if (b != null) b[i] as i64 else e[i] as i64);
             if (i + 1 < n)
                 o.push(',');
         }

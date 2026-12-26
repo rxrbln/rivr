@@ -45,11 +45,7 @@ pub fn i64 mkdir(*u8 path, i64 mode) return syscall(NR_MKDIRAT, AT_FDCWD, path, 
 
 pub fn i64 chmod(*u8 path, i64 mode) return syscall(NR_FCHMODAT, AT_FDCWD, path, mode, 0);
 
-pub fn i64 fchmod(i64 fd, i64 mode) {
-    String path("/proc/self/fd/");
-    path.append(fd);
-    chmod(path.c(), mode)
-}
+pub fn i64 fchmod(i64 fd, i64 mode) return syscall(NR_FCHMOD, fd, mode);
 
 pub fn i64 symlink(*u8 target, *u8 linkpath) return syscall(NR_SYMLINKAT, target, AT_FDCWD,
     linkpath);
@@ -163,8 +159,8 @@ pub fn i64 ficlone(i64 dst_fd, i64 src_fd) {
     i64 r = syscall(NR_IOCTL, dst_fd, FICLONE_GEN as i64, src_fd);
     if r == -25 || r == -22 {
         i64 r2 = syscall(NR_IOCTL, dst_fd, FICLONE_ALT as i64, src_fd);
-        if (r2 == 0)
-            return 0;
+        if (r2 == 0 || (r2 != -25 && r2 != -22))
+            return r2;
     }
     r
 }
@@ -176,7 +172,7 @@ pub struct Dir {
     private isize pos, len;
 
     Dir(*u8 path) {
-        fd = open(path);
+        fd = open(path, O_RDONLY | O_DIRECTORY);
         if fd < 0 {
             err = fd;
             fd = -1;
@@ -206,6 +202,10 @@ pub struct Dir {
         }
         *u8 e = &buf[pos];
         u16 reclen = *(&e[16] as *u16);
+        if reclen < 20 || pos + reclen as isize > len {
+            err = -EIO;
+            return false;
+        }
         *dtype = e[18];
         *name = &e[19];
         pos += reclen as isize;

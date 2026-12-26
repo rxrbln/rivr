@@ -353,11 +353,11 @@ pub struct HpackDecoder {
         }
     }
 
-    fn add(*u8 name, isize nlen, *u8 val, isize vlen) {
+    fn bool add(*u8 name, isize nlen, *u8 val, isize vlen) {
         isize esize = nlen + vlen + HPACK_ENTRY_OVERHEAD;
         if esize > dyn_max {
             evict_to(0);
-            return;
+            return true;
         }
         evict_to(dyn_max - esize);
         *u8 np = if (nlen > 0) alloc(nlen as i64) else null;
@@ -365,7 +365,7 @@ pub struct HpackDecoder {
         if (nlen > 0 && np == null) || (vlen > 0 && vp == null) {
             free(np);
             free(vp);
-            return;
+            return false;
         }
         if (nlen > 0)
             mem_copy(np, name, nlen);
@@ -374,6 +374,7 @@ pub struct HpackDecoder {
         HpackEntry e = { np, vp, nlen, vlen };
         dyn.push(e);
         dyn_size += esize;
+        true
     }
 
     fn bool lookup(isize index, **u8 name, *isize nlen, **u8 val, *isize vlen) {
@@ -456,8 +457,8 @@ pub struct HpackDecoder {
                 list_size += esz;
                 if (resp != null)
                     resp.add_header(nbuf.data(), nbuf.len(), vbuf.data(), vbuf.len());
-                if (indexing)
-                    add(nbuf.data(), nbuf.len(), vbuf.data(), vbuf.len());
+                if (indexing && !add(nbuf.data(), nbuf.len(), vbuf.data(), vbuf.len()))
+                    return false;
             }
         }
         true
@@ -712,10 +713,17 @@ pub struct H2Conn {
             for (isize off = 0; off + 6 <= len; off += 6) {
                 u16 id = load_be16(&data[off]);
                 u32 val = load_be32(&data[off + 2]);
-                if id == H2_SET_MAX_FRAME_SIZE && val >= H2_DEFAULT_FRAME as u32 &&
-                        val <= 0xffffff {
+                if id == H2_SET_MAX_FRAME_SIZE {
+                    if val < H2_DEFAULT_FRAME as u32 || val > 0xffffff {
+                        err = "HTTP/2 invalid MAX_FRAME_SIZE";
+                        return false;
+                    }
                     peer_max_frame = val as isize;
-                } else if id == H2_SET_INITIAL_WINDOW && val <= 0x7fffffff {
+                } else if id == H2_SET_INITIAL_WINDOW {
+                    if val > 0x7fffffff {
+                        err = "HTTP/2 invalid INITIAL_WINDOW_SIZE";
+                        return false;
+                    }
                     isize delta = val as isize - peer_init_win;
                     if delta > 0 && stream_send_win > 0x7fffffff - delta {
                         err = "HTTP/2 flow-control window overflow";

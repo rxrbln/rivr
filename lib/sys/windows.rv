@@ -19,6 +19,7 @@ pub const i64 O_NOCTTY = 0x100;
 pub const i64 O_TRUNC = 0x200;
 pub const i64 O_APPEND = 0x400;
 pub const i64 O_NONBLOCK = 0x800;
+pub const i64 O_DIRECTORY = 0x10000;
 pub const i64 AT_FDCWD = -100;
 pub const i64 AT_SYMLINK_NOFOLLOW = 0x100;
 pub const i64 AT_REMOVEDIR = 0x200;
@@ -46,12 +47,17 @@ pub const i64 SIGIO = 29;
 pub const i64 SIGSYS = 31;
 pub const i64 SIG_MAX = 64;  // the highest signal number
 pub const i64 EAGAIN = 11;
+pub const i64 ENAMETOOLONG = 36;
 pub const i64 ENOSYS = 38;
 pub const i64 ENOTEMPTY = 39;
+pub const i64 ELOOP = 40;
+pub const i64 ETIMEDOUT = 110;
 pub const i64 ENOMEDIUM = 123;
 pub const i64 EADDRINUSE = 98;
 pub const i64 SA_RESTART = 0x10000000;
 pub const i64 SIGSET_SIZE = 8;
+pub const i64 SIGACT_ABI = 0;
+pub const bool DRIVE_PATHS = true;
 
 pub const i64 SOCK_STREAM = 1;
 pub const i64 SOCK_DGRAM = 2;
@@ -131,6 +137,11 @@ pub const i64 NR_UNAME = 139;
 pub const i64 NR_IO_URING_SETUP = 140;
 pub const i64 NR_IO_URING_ENTER = 141;
 pub const i64 NR_IO_URING_REGISTER = 142;
+pub const i64 NR_FCHMOD = 144;
+pub const i64 NR_SETSID = 145;
+pub const i64 NR_SETUID = 146;
+pub const i64 NR_SETGID = 147;
+pub const i64 NR_SETGROUPS = 148;
 
 const isize ENOENT = 2;
 const isize ESRCH = 3;
@@ -150,7 +161,6 @@ const isize EINVAL = 22;
 const isize ENOSPC = 28;
 const isize EPIPE = 32;
 const isize ERANGE = 34;
-const isize ENAMETOOLONG = 36;
 const isize EOVERFLOW = 75;
 const isize EALREADY = 114;
 const isize EINPROGRESS = 115;
@@ -158,6 +168,7 @@ const isize EINPROGRESS = 115;
 // the longest path in UTF-16 units, its end included (the limit of the
 // functions that take \\?\ paths)
 const isize PATH_UNITS = 32768;
+const isize SMALL_PATH = 512;
 const isize CP_UTF8 = 65001;
 // only the ANSI functions work (Windows 95, 98 and Me), and paths have at
 // most MAX_PATH bytes
@@ -222,7 +233,7 @@ fn isize fail() {
     if (e == 193)
         return -ENOEXEC;
     if (e == 206)
-        return -ENAMETOOLONG;
+        return -(ENAMETOOLONG as isize);
     if (e == 267)
         return -ENOTDIR;
     -EIO
@@ -331,17 +342,45 @@ fn isize utf8(*u8 s, isize n, *u16 w, *u8 out, isize room) {
     k
 }
 
-// the path in UTF-16 for the W functions, in ANSI for the A functions, false
-// when it does not fit or is not UTF-8
-fn bool wide(isize path, *u16 out) {
-    *u8 p = path as usize as *u8;
-    if (same(p, "/dev/null"))
-        p = "NUL";
-    if ANSI {
-        [MAX_PATH]u16 w;
-        return ansi(p, &w[0], out as *u8, MAX_PATH) != 0;
+// UTF-16 (or ANSI) path buffer: small stack storage with heap fallback for long paths
+struct WidePath {
+    [SMALL_PATH]u16 small;
+    *u16 p;
+    isize cap;
+
+    ~WidePath() {
+        if (p != null && p != &small[0])
+            syscall("kernel32.dll!HeapFree", syscall("kernel32.dll!GetProcessHeap") as isize, 0, p);
     }
-    (syscall("kernel32.dll!MultiByteToWideChar", CP_UTF8, 8, p, -1, out, PATH_UNITS) as u32) != 0
+
+    fn bool alloc_long() {
+        isize heap = syscall("kernel32.dll!GetProcessHeap") as isize;
+        p = syscall("kernel32.dll!HeapAlloc", heap, 0, PATH_UNITS * 2) as usize as *u16;
+        if (p == null)
+            return false;
+        cap = PATH_UNITS;
+        true
+    }
+
+    fn bool from_utf8(isize path) {
+        *u8 s = path as usize as *u8;
+        if (same(s, "/dev/null"))
+            s = "NUL";
+        p = &small[0];
+        cap = SMALL_PATH;
+        if ANSI {
+            [MAX_PATH]u16 w;
+            return ansi(s, &w[0], p as *u8, MAX_PATH) != 0;
+        }
+        if ((syscall("kernel32.dll!MultiByteToWideChar", CP_UTF8, 8, s, -1, p,
+                SMALL_PATH) as u32) != 0)
+            return true;
+        if ((syscall("kernel32.dll!GetLastError") as u32) != 122)
+            return false;
+        if (!alloc_long())
+            return false;
+        (syscall("kernel32.dll!MultiByteToWideChar", CP_UTF8, 8, s, -1, p, PATH_UNITS) as u32) != 0
+    }
 }
 
 fn isize rw(bool wr, isize fd, isize p, isize n) {
@@ -454,9 +493,9 @@ fn isize found(isize fd, *u8 out, isize n) {
 }
 
 fn isize open(isize path, i64 flags) {
-    [PATH_UNITS]u16 w;
-    if (!wide(path, &w[0]))
-        return -ENAMETOOLONG;
+    WidePath w;
+    if (!w.from_utf8(path))
+        return -(ENAMETOOLONG as isize);
     // GENERIC_READ, GENERIC_WRITE or to append only (FILE_APPEND_DATA)
     i64 acc = flags & 3, access = if (acc == O_RDONLY) 0x80000000 else 0;
     if (acc == O_RDWR)
@@ -472,24 +511,40 @@ fn isize open(isize path, i64 flags) {
     else if ((flags & O_TRUNC) != 0)
         how = 5;
     if ANSI {
+        if (flags & O_DIRECTORY) != 0 {
+            if (isdir(w.p))
+                return opendir(w.p);
+            u32 attr = syscall("kernel32.dll!GetFileAttributesA", w.p) as u32;
+            return if (attr == 0xffffffff) fail() else -ENOTDIR;
+        }
         // no access to append only: from the end; no handles of directories
         if ((access & 4) != 0)
             access = (access & 0x80000000) | 0x40000000;
-        isize h = syscall("kernel32.dll!CreateFileA", &w[0], access, 3, 0, how, 0x80, 0) as isize;
+        isize h = syscall("kernel32.dll!CreateFileA", w.p, access, 3, 0, how, 0x80, 0) as isize;
         if h != -1 {
             if (acc != O_RDONLY && (flags & O_APPEND) != 0)
                 syscall("kernel32.dll!SetFilePointer", h, 0, 0, 2);
             return h;
         }
         isize r = fail();
-        if (r == -EACCES && acc == O_RDONLY && isdir(&w[0]))
-            return opendir(&w[0]);
+        if (r == -EACCES && acc == O_RDONLY && isdir(w.p))
+            return opendir(w.p);
         return r;
     }
     // shared for reading, writing and deletion as files are elsewhere;
     // FILE_FLAG_BACKUP_SEMANTICS opens directories
-    isize h = syscall("kernel32.dll!CreateFileW", &w[0], access, 7, 0, how, 0x02000080, 0) as isize;
-    if (h == -1) fail() else h
+    isize h = syscall("kernel32.dll!CreateFileW", w.p, access, 7, 0, how, 0x02000080, 0) as isize;
+    if (h == -1)
+        return fail();
+    if (flags & O_DIRECTORY) != 0 {
+        [13]u32 info;
+        if done(syscall("kernel32.dll!GetFileInformationByHandle", h, &info[0])) != 0 ||
+                (info[0] & 0x10) == 0 {
+            syscall("kernel32.dll!CloseHandle", h);
+            return -ENOTDIR;
+        }
+    }
+    h
 }
 
 // PROT_READ, PROT_WRITE, PROT_EXEC as a page protection
@@ -512,34 +567,92 @@ fn isize clock(isize clk, *Timespec ts) {
     } else {
         syscall("kernel32.dll!QueryPerformanceCounter", &t);
         syscall("kernel32.dll!QueryPerformanceFrequency", &f);
+        if (f <= 0)
+            f = 1;
     }
-    ts.sec = (t / f) as isize;
-    ts.nsec = (t % f * 1000000000 / f) as isize;
+    i64 sec = t / f, rem = t % f;
+    if rem < 0 {
+        sec -= 1;
+        rem += f;
+    }
+    ts.sec = sec as isize;
+    ts.nsec = (rem * 1000000000 / f) as isize;
     0
 }
 
 // a FILETIME (100 ns units from 1601) at p as statx's seconds and nanoseconds at t
 fn stamp(*u8 t, *u32 p) {
     i64 v = *(p as *i64) - EPOCH;
-    *(t as *i64) = v / TICKS;
-    *(&t[8] as *u32) = (v % TICKS * 100) as u32;
+    i64 sec = v / TICKS, rem = v % TICKS;
+    if rem < 0 {
+        sec -= 1;
+        rem += TICKS;
+    }
+    *(t as *i64) = sec;
+    *(&t[8] as *u32) = (rem * 100) as u32;
+}
+
+fn fill_statx(*u32 info, bool link, u32 tag1, *u8 sx) {
+    for (isize k = 0; k < STATX_BYTES; k += 1)
+        sx[k] = 0;
+    // S_IFDIR | 0755, S_IFREG | 0644, without the write bits, S_IFLNK | 0777
+    u32 mode = if ((info[0] & 0x10) != 0) 0x41ed else 0x81a4;
+    if ((info[0] & 1) != 0)
+        mode &= ~0x92;
+    if (link && (info[0] & 0x400) != 0 && tag1 == 0xA000000C)
+        mode = 0xa1ff;
+    u64 size = (info[8] as u64) << 32 | info[9] as u64;
+    // STATX_BASIC_STATS; no preferred block size on Windows: a page
+    *(sx as *u32) = 0x7ff;
+    *(&sx[4] as *u32) = 4096;
+    *(&sx[16] as *u32) = info[10];
+    *(&sx[28] as *u16) = mode as u16;
+    *(&sx[32] as *u64) = (info[11] as u64) << 32 | info[12] as u64;
+    *(&sx[40] as *u64) = size;
+    *(&sx[48] as *u64) = (size + 511) / 512;
+    // access, birth, change (not in this structure: the last write), modification
+    stamp(&sx[64], &info[3]);
+    stamp(&sx[80], &info[1]);
+    stamp(&sx[96], &info[5]);
+    stamp(&sx[112], &info[5]);
+    *(&sx[140] as *u32) = info[7];
+}
+
+fn isize fstat(isize fd, *u8 sx) {
+    if (fd < 0)
+        return -EBADF;
+    [13]u32 info;
+    if ANSI && directory(fd) {
+        for (isize k = 0; k < countof(info); k += 1)
+            info[k] = 0;
+        info[0] = 0x10;
+        info[10] = 1;
+        info[12] = 1;
+        fill_statx(&info[0], false, 0, sx);
+        return 0;
+    }
+    isize r = done(syscall("kernel32.dll!GetFileInformationByHandle", handle(fd), &info[0]));
+    if (r != 0)
+        return r;
+    fill_statx(&info[0], false, 0, sx);
+    0
 }
 
 // Linux's struct statx at sx from the file's BY_HANDLE_FILE_INFORMATION
 // (fileapi.h): type and permissions from the attributes (directory, read
 // only), a symbolic link by its reparse tag where links are not followed
 fn isize stat(isize path, isize flags, *u8 sx) {
-    [PATH_UNITS]u16 w;
-    if (!wide(path, &w[0]))
-        return -ENAMETOOLONG;
+    WidePath w;
+    if (!w.from_utf8(path))
+        return -(ENAMETOOLONG as isize);
     // no access but to the attributes (OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
     // for directories, FILE_FLAG_OPEN_REPARSE_POINT for a link itself)
-    bool link = !ANSI && (flags & AT_SYMLINK_NOFOLLOW as isize) != 0, dir = ANSI && isdir(&w[0]);
+    bool link = !ANSI && (flags & AT_SYMLINK_NOFOLLOW as isize) != 0, dir = ANSI && isdir(w.p);
     isize h = 0;
     if (ANSI && !dir)
-        h = syscall("kernel32.dll!CreateFileA", &w[0], 0, 3, 0, 3, 0x80, 0) as isize;
+        h = syscall("kernel32.dll!CreateFileA", w.p, 0, 3, 0, 3, 0x80, 0) as isize;
     else if (!ANSI)
-        h = syscall("kernel32.dll!CreateFileW", &w[0], 0, 7, 0, 3,
+        h = syscall("kernel32.dll!CreateFileW", w.p, 0, 7, 0, 3,
             if (link) 0x02200000 else 0x02000000, 0) as isize;
     if (h == -1)
         return fail();
@@ -553,7 +666,7 @@ fn isize stat(isize path, isize flags, *u8 sx) {
         [FIND_BYTES / 4]u32 data;
         for (isize k = 0; k < countof(info); k += 1)
             info[k] = 0;
-        h = syscall("kernel32.dll!FindFirstFileA", &w[0], &data[0]) as isize;
+        h = syscall("kernel32.dll!FindFirstFileA", w.p, &data[0]) as isize;
         for (isize k = 1; k < 7 && h != -1; k += 1)
             info[k] = data[k];
         if (h != -1)
@@ -573,29 +686,7 @@ fn isize stat(isize path, isize flags, *u8 sx) {
         if (r != 0)
             return r;
     }
-    for (isize k = 0; k < STATX_BYTES; k += 1)
-        sx[k] = 0;
-    // S_IFDIR | 0755, S_IFREG | 0644, without the write bits, S_IFLNK | 0777
-    u32 mode = if ((info[0] & 0x10) != 0) 0x41ed else 0x81a4;
-    if ((info[0] & 1) != 0)
-        mode &= ~0x92;
-    if (link && (info[0] & 0x400) != 0 && tag[1] == 0xA000000C)
-        mode = 0xa1ff;
-    u64 size = (info[8] as u64) << 32 | info[9] as u64;
-    // STATX_BASIC_STATS; no preferred block size on Windows: a page
-    *(sx as *u32) = 0x7ff;
-    *(&sx[4] as *u32) = 4096;
-    *(&sx[16] as *u32) = info[10];
-    *(&sx[28] as *u16) = mode as u16;
-    *(&sx[32] as *u64) = (info[11] as u64) << 32 | info[12] as u64;
-    *(&sx[40] as *u64) = size;
-    *(&sx[48] as *u64) = (size + 511) / 512;
-    // access, birth, change (not in this structure: the last write), modification
-    stamp(&sx[64], &info[3]);
-    stamp(&sx[80], &info[1]);
-    stamp(&sx[96], &info[5]);
-    stamp(&sx[112], &info[5]);
-    *(&sx[140] as *u32) = info[7];
+    fill_statx(&info[0], link, tag[1], sx);
     0
 }
 
@@ -1173,9 +1264,9 @@ fn *u16 environment(isize heap, **u8 envp) {
 // (PROC_THREAD_ATTRIBUTE_HANDLE_LIST; all inheritable ones before Windows
 // Vista). The child's id
 fn isize spawn(isize path, **u8 argv, **u8 envp, *i32 fds) {
-    [PATH_UNITS]u16 file;
-    if (!wide(path, &file[0]))
-        return -ENAMETOOLONG;
+    WidePath file;
+    if (!file.from_utf8(path))
+        return -(ENAMETOOLONG as isize);
     isize heap = syscall("kernel32.dll!GetProcessHeap") as isize, w = sizeof(isize) as isize;
     if kids == room {
         isize more = 2 * room + 8;
@@ -1236,10 +1327,10 @@ fn isize spawn(isize path, **u8 argv, **u8 envp, *i32 fds) {
         if (units == 0 || units > LINE_UNITS)
             r = if (units == 0) -EINVAL else -E2BIG;
         else if (ANSI)
-            r = done(syscall("kernel32.dll!CreateProcessA", &file[0], line, 0, 0,
-                if (n > 0) 1 else 0, 0, env, 0, &si, &pi));
+            r = done(syscall("kernel32.dll!CreateProcessA", file.p, line, 0, 0, if (n > 0) 1 else 0,
+                0, env, 0, &si, &pi));
         else if (ok)
-            r = done(syscall("kernel32.dll!CreateProcessW", &file[0], wline, 0, 0,
+            r = done(syscall("kernel32.dll!CreateProcessW", file.p, wline, 0, 0,
                 if (n > 0) 1 else 0, flags, env, 0, &si, &pi));
         if (VISTA && listed)
             syscall("kernel32.dll!DeleteProcThreadAttributeList", attrs);
@@ -1322,25 +1413,25 @@ fn isize process(isize nr, isize a, isize b, isize c, isize d) {
 }
 
 fn isize path_op(isize nr, isize a, isize b, isize c) {
-    [PATH_UNITS]u16 w;
-    if (!wide(if (nr == NR_CHDIR as isize) a else b, &w[0]))
-        return -ENAMETOOLONG;
+    WidePath w;
+    if (!w.from_utf8(if (nr == NR_CHDIR as isize) a else b))
+        return -(ENAMETOOLONG as isize);
     if (nr != NR_CHDIR as isize && a != AT_FDCWD as isize)
         return -(ENOSYS as isize);
     if ANSI {
         if (nr == NR_CHDIR as isize)
-            return done(syscall("kernel32.dll!SetCurrentDirectoryA", &w[0]));
+            return done(syscall("kernel32.dll!SetCurrentDirectoryA", w.p));
         if (nr == NR_MKDIRAT as isize)
-            return done(syscall("kernel32.dll!CreateDirectoryA", &w[0], 0));
+            return done(syscall("kernel32.dll!CreateDirectoryA", w.p, 0));
         return done(if ((c & AT_REMOVEDIR as isize) != 0) syscall("kernel32.dll!RemoveDirectoryA",
-            &w[0]) else syscall("kernel32.dll!DeleteFileA", &w[0]));
+            w.p) else syscall("kernel32.dll!DeleteFileA", w.p));
     }
     if (nr == NR_CHDIR as isize)
-        return done(syscall("kernel32.dll!SetCurrentDirectoryW", &w[0]));
+        return done(syscall("kernel32.dll!SetCurrentDirectoryW", w.p));
     if (nr == NR_MKDIRAT as isize)
-        return done(syscall("kernel32.dll!CreateDirectoryW", &w[0], 0));
+        return done(syscall("kernel32.dll!CreateDirectoryW", w.p, 0));
     done(if ((c & AT_REMOVEDIR as isize) != 0) syscall("kernel32.dll!RemoveDirectoryW",
-        &w[0]) else syscall("kernel32.dll!DeleteFileW", &w[0]))
+        w.p) else syscall("kernel32.dll!DeleteFileW", w.p))
 }
 
 // MoveFileA takes no existing file's name: that file gets another name in its
@@ -1382,15 +1473,15 @@ fn isize replace(*u16 from, *u16 to) {
 
 // a file over an existing one (MOVEFILE_REPLACE_EXISTING), which a directory would replace too
 fn isize rename_op(isize a, isize b, isize c, isize d) {
-    [PATH_UNITS]u16 from, to;
+    WidePath from, to;
     if (a != AT_FDCWD as isize || c != AT_FDCWD as isize)
         return -(ENOSYS as isize);
-    if (!wide(b, &from[0]) || !wide(d, &to[0]))
-        return -ENAMETOOLONG;
+    if (!from.from_utf8(b) || !to.from_utf8(d))
+        return -(ENAMETOOLONG as isize);
     if (ANSI)
-        return replace(&from[0], &to[0]);
-    u32 attr = syscall("kernel32.dll!GetFileAttributesW", &from[0]) as u32;
-    done(syscall("kernel32.dll!MoveFileExW", &from[0], &to[0],
+        return replace(from.p, to.p);
+    u32 attr = syscall("kernel32.dll!GetFileAttributesW", from.p) as u32;
+    done(syscall("kernel32.dll!MoveFileExW", from.p, to.p,
         if (attr != 0xffffffff && (attr & 0x10) != 0) 0 else 1))
 }
 
@@ -1403,14 +1494,23 @@ fn isize getcwd_op(isize a, isize b) {
         if (got == 0)
             return fail();
         if (got >= MAX_PATH as u32)
-            return -ENAMETOOLONG;
+            return -(ENAMETOOLONG as isize);
         isize len = utf8(&s[0], got as isize + 1, &u[0], a as usize as *u8, b);
         return if (len == 0) -ERANGE else len;
     }
-    [PATH_UNITS]u16 w;
-    if ((syscall("kernel32.dll!GetCurrentDirectoryW", PATH_UNITS, &w[0]) as u32) == 0)
+    WidePath w;
+    w.p = &w.small[0];
+    u32 got = syscall("kernel32.dll!GetCurrentDirectoryW", SMALL_PATH, w.p) as u32;
+    if (got == 0)
         return fail();
-    isize n = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, &w[0], -1, a, b, 0,
+    if got >= SMALL_PATH as u32 {
+        if (!w.alloc_long())
+            return -ENOMEM;
+        got = syscall("kernel32.dll!GetCurrentDirectoryW", PATH_UNITS, w.p) as u32;
+        if (got == 0 || got >= PATH_UNITS as u32)
+            return if (got == 0) fail() else -(ENAMETOOLONG as isize);
+    }
+    isize n = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, w.p, -1, a, b, 0,
         0) as u32) as isize;
     if (n == 0) -ERANGE else n
 }
@@ -1430,10 +1530,16 @@ fn isize program(isize path, *u8 out, isize n) {
                 len = n;
         }
     } else {
-        [PATH_UNITS]u16 w;
-        len = (syscall("kernel32.dll!GetModuleFileNameW", 0, &w[0], PATH_UNITS) as u32) as isize;
+        WidePath w;
+        w.p = &w.small[0];
+        len = (syscall("kernel32.dll!GetModuleFileNameW", 0, w.p, SMALL_PATH) as u32) as isize;
+        if len >= SMALL_PATH {
+            if (!w.alloc_long())
+                return -ENOMEM;
+            len = (syscall("kernel32.dll!GetModuleFileNameW", 0, w.p, PATH_UNITS) as u32) as isize;
+        }
         if (len != 0)
-            len = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, &w[0], len, out, n, 0,
+            len = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, w.p, len, out, n, 0,
                 0) as u32) as isize;
     }
     if len == 0 {
@@ -1546,7 +1652,8 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     if (nr == NR_READLINKAT as isize)
         return program(b, c as usize as *u8, d);
     if (nr == NR_STATX as isize)
-        return if (a == AT_FDCWD as isize) stat(b, c, e as usize as *u8) else -(ENOSYS as isize);
+        return if ((c & 0x1000) != 0) fstat(a, e as usize as *u8) else if (a ==
+            AT_FDCWD as isize) stat(b, c, e as usize as *u8) else -(ENOSYS as isize);
     if (nr == NR_GETDENTS64 as isize)
         return entries(a, b as usize as *u8, c);
     // handles fit Linux's two ints: only their low 32 bits are significant

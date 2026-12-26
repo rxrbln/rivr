@@ -11,6 +11,7 @@ import std.int;
 import std.io;
 import std.net;
 import std.string;
+import std.sys;
 import std.vector;
 import std.errno;
 
@@ -53,6 +54,8 @@ pub struct TlsConn {
     [12]u8 t13_civ, t13_siv;
     [32]u8 alpn_buf;
     isize alpn_len;
+    *u8 t13_hsbuf;
+    isize t13_hslen, t13_hscap;
     *u8 err;
 
     ~TlsConn() {
@@ -71,6 +74,12 @@ pub struct TlsConn {
         wipe_bytes(&t13_sapp[0], sizeof(t13_sapp));
         wipe_bytes(&t13_civ[0], sizeof(t13_civ));
         wipe_bytes(&t13_siv[0], sizeof(t13_siv));
+        if t13_hsbuf != null {
+            wipe_bytes(t13_hsbuf, t13_hscap);
+            free(t13_hsbuf);
+            t13_hsbuf = null;
+            t13_hslen = t13_hscap = 0;
+        }
     }
 
     fn Str alpn() {
@@ -347,6 +356,10 @@ fn bool verify_peer_certs(*TlsConn c, Str host, *u8 body, isize blen, bool tls13
         }
         if (!x509_verify_chain(certs.data(), certs.len(), host, store, now, &c.err))
             return false;
+        if leaf.has_key_usage && (leaf.key_usage & X509_KU_DIGITAL_SIGNATURE) == 0 {
+            c.err = "leaf certificate lacks digitalSignature key usage";
+            return false;
+        }
     }
     true
 }
@@ -364,8 +377,8 @@ fn bool build_client_hello(Str host, *u8 client_random, bool alpn_h2, *Vec<u8> o
     [14]u8 ec_exts = [0x00, 0x0a, 0x00, 0x04, 0x00, 0x02, 0x00, 0x17, 0x00, 0x0b, 0x00, 0x02, 0x01,
         0x00];
     exts.append(&ec_exts[0], sizeof(ec_exts));
-    // signature_algorithms
-    [4]u16 sigs = [0x0401, 0x0501, 0x0804, 0x0403];
+    // signature_algorithms (RSA only for TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256)
+    [3]u16 sigs = [0x0401, 0x0501, 0x0804];
     tls_push_sig_algs(&exts, &sigs[0], countof(sigs));
     if (alpn_h2)
         tls_push_alpn_h2(&exts);
@@ -400,12 +413,14 @@ fn bool parse_alpn_ext(*TlsConn c, *u8 data, isize elen) {
 
 // perform TLS 1.2 client handshake on connected TCP socket fd
 pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
+    bool offered_alpn = c.alpn_h2;
     c.fd = fd;
     c.is_tls13 = false;
     c.client_seq = c.server_seq = 0;
     c.rpos = c.rlen = 0;
     c.established = c.closed = false;
     c.alpn_len = 0;
+    c.alpn_h2 = false;
     c.err = null;
     if !c.insecure && host.n == 0 {
         c.err = "empty hostname for TLS verification";
@@ -423,7 +438,7 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
 
     // 1. Send ClientHello
     Vec<u8> ch;
-    if !build_client_hello(host, &client_random[0], c.alpn_h2, &ch) {
+    if !build_client_hello(host, &client_random[0], offered_alpn, &ch) {
         c.err = "invalid host name";
         return false;
     }
@@ -498,9 +513,18 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
                         c.err = "truncated ServerHello extension";
                         return false;
                     }
-                    if (etype == EXT_ALPN)
+                    if etype == EXT_ALPN {
+                        if !offered_alpn {
+                            c.err = "unsolicited ALPN extension";
+                            return false;
+                        }
                         if (!parse_alpn_ext(c, &body[off], elen))
                             return false;
+                        if !c.alpn().eq_c("h2") && !c.alpn().eq_c("http/1.1") {
+                            c.err = "unexpected ALPN protocol";
+                            return false;
+                        }
+                    }
                     off += elen;
                 }
             }
@@ -512,6 +536,10 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
             }
             if (!verify_peer_certs(c, host, body, blen, false, &cert_buf, &leaf))
                 return false;
+            if leaf.key_type != X509_KEY_RSA {
+                c.err = "TLS 1.2 ECDHE_RSA requires an RSA leaf certificate";
+                return false;
+            }
             got_cert = true;
         } else if htype == HS_SERVER_KEY_EXCHANGE {
             if !got_sh || !got_cert || got_ske {
@@ -660,12 +688,12 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
 
 // RFC 8446 TLS 1.3 client handshake (X25519 + ChaCha20-Poly1305-SHA256)
 pub fn bool tls13_connect(i64 fd, Str host, *TlsConn c) {
-    bool insecure = c.insecure, alpn_h2 = c.alpn_h2;
+    bool insecure = c.insecure, offered_alpn = c.alpn_h2;
+    c.wipe_secrets();
     mem_set(c as *u8, 0, sizeof(TlsConn));
     c.fd = fd;
     c.is_tls13 = true;
     c.insecure = insecure;
-    c.alpn_h2 = alpn_h2;
     if host.n < 0 || host.n > 255 {
         c.err = "invalid host name";
         return false;
@@ -685,7 +713,7 @@ pub fn bool tls13_connect(i64 fd, Str host, *TlsConn c) {
 
     [512]u8 ch;
     isize ch_len = tls13_build_client_hello_alpn(host.p, host.n, &client_rand[0], &pub_key[0],
-        c.alpn_h2, &ch[0]);
+        offered_alpn, &ch[0]);
     if ch_len <= 0 {
         c.err = "ClientHello build failed";
         return false;
@@ -777,8 +805,18 @@ pub fn bool tls13_connect(i64 fd, Str host, *TlsConn c) {
                     c.err = "malformed TLS 1.3 EncryptedExtensions";
                     return false;
                 }
-                if (etype == EXT_ALPN && !parse_alpn_ext(c, &body[off], elen))
-                    return false;
+                if etype == EXT_ALPN {
+                    if !offered_alpn {
+                        c.err = "unsolicited ALPN extension";
+                        return false;
+                    }
+                    if (!parse_alpn_ext(c, &body[off], elen))
+                        return false;
+                    if !c.alpn().eq_c("h2") && !c.alpn().eq_c("http/1.1") {
+                        c.err = "unexpected ALPN protocol";
+                        return false;
+                    }
+                }
                 off += elen;
             }
             got_ee = true;
@@ -909,8 +947,10 @@ pub fn i64 tls_write(*TlsConn c, *u8 buf, isize n) {
 
 // read up to n plaintext bytes; returns >0 bytes, 0 on close_notify, -1 on error or truncation
 pub fn i64 tls_read(*TlsConn c, *u8 buf, isize n) {
-    if (!c.established || n <= 0)
-        return if (c.closed && c.err == null) 0 else -1;
+    if (!c.established || n < 0)
+        return -1;
+    if (n == 0)
+        return if (c.closed && c.err != null) -1 else 0;
     if c.rpos < c.rlen {
         isize avail = c.rlen - c.rpos, take = if (n < avail) n else avail;
         mem_copy(buf, &c.rbuf[c.rpos], take);
@@ -934,6 +974,10 @@ pub fn i64 tls_read(*TlsConn c, *u8 buf, isize n) {
             return -1;
         }
         if ctype == CT_APPDATA {
+            if c.is_tls13 && c.t13_hslen > 0 {
+                c.err = "interleaved application data during TLS 1.3 post-handshake message";
+                return -1;
+            }
             if (pt_len == 0)
                 continue;
             isize take = if (n < pt_len) n else pt_len;
@@ -954,25 +998,47 @@ pub fn i64 tls_read(*TlsConn c, *u8 buf, isize n) {
         if (c.is_tls13 && ctype == CT_CCS)
             continue;
         if c.is_tls13 && ctype == CT_HANDSHAKE {
+            if pt_len == 0 || pt_len > 262144 - c.t13_hslen {
+                c.err = "TLS 1.3 post-handshake message too large";
+                return -1;
+            }
+            isize need = c.t13_hslen + pt_len;
+            if need > c.t13_hscap {
+                isize ncap = max(max(c.t13_hscap * 2, need), 256);
+                *u8 q = alloc(ncap as i64);
+                if q == null {
+                    c.err = "TLS 1.3 post-handshake OOM";
+                    return -1;
+                }
+                if (c.t13_hslen > 0)
+                    mem_copy(q, c.t13_hsbuf, c.t13_hslen);
+                if c.t13_hsbuf != null {
+                    wipe_bytes(c.t13_hsbuf, c.t13_hscap);
+                    free(c.t13_hsbuf);
+                }
+                c.t13_hsbuf = q;
+                c.t13_hscap = ncap;
+            }
+            mem_copy(&c.t13_hsbuf[c.t13_hslen], &c.rbuf[0], pt_len);
+            c.t13_hslen += pt_len;
+
             isize off = 0;
-            while off < pt_len {
-                if off + 4 > pt_len {
-                    c.err = "truncated TLS 1.3 post-handshake message";
+            while c.t13_hslen - off >= 4 {
+                u8 htype = c.t13_hsbuf[off];
+                isize hlen = load_be24(&c.t13_hsbuf[off + 1]) as isize;
+                if hlen < 0 || hlen > 262144 {
+                    c.err = "malformed TLS 1.3 post-handshake message";
                     return -1;
                 }
-                u8 htype = c.rbuf[off];
-                isize hlen = load_be24(&c.rbuf[off + 1]) as isize;
+                if (4 + hlen > c.t13_hslen - off)
+                    break;
                 off += 4;
-                if off + hlen > pt_len {
-                    c.err = "truncated TLS 1.3 post-handshake body";
-                    return -1;
-                }
                 if htype == HS_KEY_UPDATE {
-                    if hlen != 1 || c.rbuf[off] > 1 {
+                    if hlen != 1 || c.t13_hsbuf[off] > 1 || off + hlen != c.t13_hslen {
                         c.err = "malformed TLS 1.3 KeyUpdate";
                         return -1;
                     }
-                    u8 req = c.rbuf[off];
+                    u8 req = c.t13_hsbuf[off];
                     [32]u8 next_sec;
                     defer wipe_bytes(&next_sec[0], sizeof(next_sec));
                     [1]u8 empty;
@@ -995,6 +1061,12 @@ pub fn i64 tls_read(*TlsConn c, *u8 buf, isize n) {
                     }
                 }
                 off += hlen;
+            }
+            if off > 0 {
+                isize rem = c.t13_hslen - off;
+                if (rem > 0)
+                    mem_move(c.t13_hsbuf, &c.t13_hsbuf[off], rem);
+                c.t13_hslen = rem;
             }
             continue;
         }

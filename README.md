@@ -60,12 +60,13 @@ The `fround` and `prefetch` builtins take constant integer modes. Semantic
 analysis folds the mode before lowering, so `2.0 as i32` selects the same
 rounding as `2` (ceiling).
 Scalar floating-point `FMin` and `FMax` carry a mode: ordered comparison
-(x86, AArch64, SPARC V9/V8+, Alpha, MIPS IV/r1+, IA-64), IEEE 754-2008
-`minNum`/`maxNum` (`fmin`/`fmax`, `__builtin_fmin`/`__builtin_fmax`, native on
-AArch64 and RISC-V F/D/Zfh, also used for safe-constant clamps), and IEEE
-754-2019 `minimum`/`maximum` (`fminimum`/`fmaximum`,
-`__builtin_fminimum`/`__builtin_fmaximum`, native on AArch64, RISC-V Zfa and
-PowerPC VSX ISA 3.0); unsupported modes expand generically.
+(x86-64, i386 with SSE2, AArch64, PowerPC VSX, SPARC V9/V8+, Alpha, MIPS IV/r1+,
+IA-64), IEEE 754-2008 `minNum`/`maxNum` (`fmin`/`fmax`,
+`__builtin_fmin`/`__builtin_fmax`, native on AArch64 and RISC-V F/D/Zfh, also
+used for safe-constant clamps), and IEEE 754-2019 `minimum`/`maximum`
+(`fminimum`/`fmaximum`, `__builtin_fminimum`/`__builtin_fmaximum`, native on
+AArch64, RISC-V Zfa and PowerPC VSX ISA 3.0); unsupported modes expand
+generically.
 A written `prefetch` (`__builtin_prefetch` in C) stays on every target whose
 baseline has the instruction. `--cpu +prefetch` adds those `-O3` makes for loops.
 The software implementations of square root and fused multiply-add

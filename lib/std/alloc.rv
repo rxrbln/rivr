@@ -7,12 +7,13 @@ import std.sys;
 pub const i64 PROT_READ = 1;
 pub const i64 PROT_WRITE = 2;
 
-// slab allocator: HEAD-byte aligned header storing i64 tag (class 0..NCLASSES-1
-// for 32..4096-byte slots from 64 KiB demand-paged slabs, or total bytes >= 4097
-// for large direct mmap blocks)
+// slab allocator: HEAD-byte aligned header storing i64 tag at offset 0 (class
+// 0..NCLASSES-1 for 32..4096-byte slots from 64 KiB demand-paged slabs, or
+// total bytes >= 4097 for large direct mmap blocks) and free-list next at +8
 const i64 HEAD = 16;
 const i64 MIN_SLOT = 32;
 const i64 NCLASSES = 8;
+const i64 FREE_MARK = 1 << 62;
 pub const i64 MAX_SMALL = (MIN_SLOT << (NCLASSES - 1)) - HEAD;
 
 const i64 SLAB_BYTES = 65536;
@@ -32,7 +33,7 @@ pub fn *u8 alloc(i64 n) {
         }
         *u8 blk = free_head[c];
         if blk != null {
-            free_head[c] = *(blk as **u8);
+            free_head[c] = *(&blk[8] as **u8);
         } else if slab_cur[c] != slab_end[c] {
             blk = slab_cur[c];
             slab_cur[c] = &blk[slot];
@@ -59,10 +60,13 @@ pub fn free(*u8 p) {
         return;
     *u8 blk = &p[-HEAD];
     i64 tag = *(blk as *i64);
-    if tag >= 0 && tag < NCLASSES {
-        *(blk as **u8) = free_head[tag];
+    if (tag < 0 || (tag & FREE_MARK) != 0)
+        return;
+    if tag < NCLASSES {
+        *(blk as *i64) = tag | FREE_MARK;
+        *(&blk[8] as **u8) = free_head[tag];
         free_head[tag] = blk;
-    } else {
+    } else if tag > MAX_SMALL + HEAD {
         unmap(blk, tag);
     }
 }

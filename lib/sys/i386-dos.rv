@@ -7,6 +7,9 @@
 
 import generic;
 
+pub const i64 O_DIRECTORY = 0x10000;
+pub const i64 SIGACT_ABI = 0;
+
 // what the loader left below the image (codegen/dos.cc)
 struct Info {
     u32 base;     // of the segments: an address plus this is a linear one
@@ -428,6 +431,8 @@ fn isize open(isize p, isize flags) {
             copy(&s.name[n + 1], "*.*", 4);
             return s.fd;
         }
+        if ((flags & O_DIRECTORY as isize) != 0)
+            return if (a < 0) -ENOENT else -ENOTDIR;
     }
     bool create = (flags & O_CREAT as isize) != 0, cut = (flags & O_TRUNC as isize) != 0;
     // open or fail, truncate or open; create or fail

@@ -84,6 +84,9 @@ pub fn bool write_all(i64 fd, *u8 p, isize n, *i64 err) {
         i64 r = write(fd, &p[off], (n - off) as i64);
         if r > 0 {
             off += r as isize;
+        } else if r == 0 {
+            *err = -EIO;
+            return false;
         } else if r != -EINTR {
             *err = r;
             return false;

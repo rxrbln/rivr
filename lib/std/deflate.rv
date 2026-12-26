@@ -113,7 +113,6 @@ fn canonical(*u8 len, isize n, *u16 code) {
 pub fn init_tables() {
     if (tables_ready)
         return;
-    tables_ready = true;
     for (isize n = 0; n < BYTES; n += 1) {
         u32 c = n as u32;
         for (isize k = 0; k < 8; k += 1)
@@ -157,6 +156,7 @@ pub fn init_tables() {
         fixed_dlen[s] = 5;
     canonical(&fixed_llen[0], L_SYMS, &fixed_lcode[0]);
     canonical(&fixed_dlen[0], D_SYMS, &fixed_dcode[0]);
+    tables_ready = true;
 }
 
 // CRC-32 continued over n bytes at p (0 to start)
@@ -460,8 +460,13 @@ pub struct Inflate {
         iend = k;
         if refill != null {
             k = refill(user, &in[iend], INBUF - iend);
-            iend += k;
-            eof = k == 0;
+            if k <= 0 {
+                if (k < 0)
+                    rerr = k as i64;
+                eof = true;
+            } else {
+                iend += k;
+            }
             return;
         }
         if src != null || fd < 0 {
@@ -1034,6 +1039,10 @@ pub struct Deflate {
         fd = in_f;
         out.fd = out_f;
         out.out_str = null;
+        out.n = 0;
+        out.bits = 0;
+        out.cnt = 0;
+        out.werr = 0;
         reset();
     }
 

@@ -7,6 +7,10 @@ import std.utf8;
 
 fn u32 folded(u32 c, bool icase) return if (icase && c >= 'A' && c <= 'Z') c + ('a' - 'A') else c;
 
+fn u32 swap_case(u32 c) {
+    if (c >= 'A' && c <= 'Z') c + ('a' - 'A') else if (c >= 'a' && c <= 'z') c - ('a' - 'A') else c
+}
+
 // the end of the set after the [ at pat[at], its ] included, and whether c
 // is in it; -1 if it has no ]
 fn isize, bool glob_set(Str pat, isize at, u32 c, bool icase) {
@@ -14,13 +18,14 @@ fn isize, bool glob_set(Str pat, isize at, u32 c, bool icase) {
     bool neg = pat.at(j) == '!' || pat.at(j) == '^', in = false;
     if (neg)
         j += 1;
-    c = folded(c, icase);
+    u32 alt = if (icase) swap_case(c) else c;
     for (bool first = true; j < pat.n && (pat.p[j] != ']' || first); first = false) {
         if pat.p[j] == '[' && pat.at(j + 1) == ':' {
             isize e = pat.find(Str(":]"), j + 2);
             u16 mask = if (e < 0) 0 else posix_class(pat.slice(j + 2, e));
             if mask != 0 {
-                if (c < 0x80 && (ascii_class(c as u8) & mask) != 0)
+                if ((c < 0x80 && (ascii_class(c as u8) & mask) != 0) ||
+                        (icase && alt < 0x80 && (ascii_class(alt as u8) & mask) != 0))
                     in = true;
                 j = e + 2;
                 continue;
@@ -33,9 +38,11 @@ fn isize, bool glob_set(Str pat, isize at, u32 c, bool icase) {
         u32 hi = lo;
         if pat.at(j) == '-' && j + 1 < pat.n && pat.p[j + 1] != ']' {
             j += 1;
+            if (pat.p[j] == '\\' && j + 1 < pat.n)
+                j += 1;
             j += utf8_decode(&pat.p[j], pat.n - j, &hi);
         }
-        if (c >= folded(lo, icase) && c <= folded(hi, icase))
+        if ((c >= lo && c <= hi) || (icase && alt >= lo && alt <= hi))
             in = true;
     }
     if (j >= pat.n)

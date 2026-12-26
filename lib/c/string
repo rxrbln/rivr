@@ -15,32 +15,48 @@ class string {
   size_t n_;
   size_t c_;
   void grow(size_t need) {
-    if (need + 1 <= c_) return;
-    size_t nc = c_ ? c_ * 2 : 16;
-    while (nc < need + 1) nc *= 2;
-    p_ = (char*)std::realloc(p_, nc);
+    if (need >= npos)
+      std::abort();
+    if (need + 1 <= c_)
+      return;
+    size_t nc = c_ ? c_ : 16;
+    while (nc < need + 1)
+      nc = nc > npos / 2 ? need + 1 : nc * 2;
+    char* np = (char*)std::realloc(p_, nc);
+    if (!np)
+      std::abort();
+    p_ = np;
     c_ = nc;
   }
- public:
+
+public:
   static constexpr size_t npos = ~(size_t)0;
   string() : p_(nullptr), n_(0), c_(0) {}
   string(const char* s) : p_(nullptr), n_(0), c_(0) {
-    if (s) assign(s, std::strlen(s));
+    if (s)
+      assign(s, std::strlen(s));
   }
   string(const char* s, size_t n) : p_(nullptr), n_(0), c_(0) { assign(s, n); }
   explicit string(string_view sv) : p_(nullptr), n_(0), c_(0) { assign(sv.data(), sv.size()); }
   string(const string& o) : p_(nullptr), n_(0), c_(0) { assign(o.data(), o.size()); }
-  string(string&& o) : p_(o.p_), n_(o.n_), c_(o.c_) { o.p_ = nullptr; o.n_ = o.c_ = 0; }
+  string(string&& o) : p_(o.p_), n_(o.n_), c_(o.c_) {
+    o.p_ = nullptr;
+    o.n_ = o.c_ = 0;
+  }
   ~string() { std::free(p_); }
   string& operator=(const string& o) {
-    if (this != &o) assign(o.data(), o.size());
+    if (this != &o)
+      assign(o.data(), o.size());
     return *this;
   }
   string& operator=(string&& o) {
     if (this != &o) {
       std::free(p_);
-      p_ = o.p_; n_ = o.n_; c_ = o.c_;
-      o.p_ = nullptr; o.n_ = o.c_ = 0;
+      p_ = o.p_;
+      n_ = o.n_;
+      c_ = o.c_;
+      o.p_ = nullptr;
+      o.n_ = o.c_ = 0;
     }
     return *this;
   }
@@ -48,11 +64,16 @@ class string {
     bool alias = p_ && n && (size_t)s >= (size_t)p_ && (size_t)s < (size_t)(p_ + c_);
     size_t off = alias ? (size_t)(s - p_) : 0;
     grow(n);
-    if (n) std::memmove(p_, alias ? p_ + off : s, n);
+    if (n)
+      std::memmove(p_, alias ? p_ + off : s, n);
     p_[n] = 0;
     n_ = n;
   }
-  void clear() { n_ = 0; if (p_) p_[0] = 0; }
+  void clear() {
+    n_ = 0;
+    if (p_)
+      p_[0] = 0;
+  }
   string& erase(size_t pos = 0, size_t cnt = npos) {
     if (pos < n_) {
       size_t k = (cnt == npos || cnt > n_ - pos) ? n_ - pos : cnt;
@@ -62,9 +83,18 @@ class string {
     }
     return *this;
   }
-  void push_back(char ch) { grow(n_ + 1); p_[n_++] = ch; p_[n_] = 0; }
+  void push_back(char ch) {
+    if (n_ >= npos - 1)
+      std::abort();
+    grow(n_ + 1);
+    p_[n_++] = ch;
+    p_[n_] = 0;
+  }
   void append(const char* s, size_t n) {
-    if (!n) return;
+    if (!n)
+      return;
+    if (n > npos - n_)
+      std::abort();
     bool alias = p_ && (size_t)s >= (size_t)p_ && (size_t)s < (size_t)(p_ + c_);
     size_t off = alias ? (size_t)(s - p_) : 0;
     grow(n_ + n);
@@ -72,13 +102,28 @@ class string {
     n_ += n;
     p_[n_] = 0;
   }
-  string& operator+=(char ch) { push_back(ch); return *this; }
-  string& operator+=(const char* s) { append(s, std::strlen(s)); return *this; }
-  string& operator+=(const string& o) { append(o.data(), o.size()); return *this; }
-  string& operator+=(string_view sv) { append(sv.data(), sv.size()); return *this; }
+  string& operator+=(char ch) {
+    push_back(ch);
+    return *this;
+  }
+  string& operator+=(const char* s) {
+    append(s, std::strlen(s));
+    return *this;
+  }
+  string& operator+=(const string& o) {
+    append(o.data(), o.size());
+    return *this;
+  }
+  string& operator+=(string_view sv) {
+    append(sv.data(), sv.size());
+    return *this;
+  }
   const char* c_str() const { return p_ ? p_ : ""; }
   const char* data() const { return p_ ? p_ : ""; }
-  char* data() { return p_; }
+  char* data() {
+    static char z = 0;
+    return p_ ? p_ : &z;
+  }
   size_t size() const { return n_; }
   size_t length() const { return n_; }
   bool empty() const { return n_ == 0; }
@@ -101,9 +146,21 @@ class string {
   size_t find_last_not_of(char ch, size_t pos = npos) const { return string_view(data(), n_).find_last_not_of(ch, pos); }
   int compare(string_view o) const { return string_view(data(), n_).compare(o); }
 };
-inline string operator+(const string& a, const string& b) { string r(a); r += b; return r; }
-inline string operator+(const string& a, const char* b) { string r(a); r += b; return r; }
-inline string operator+(const char* a, const string& b) { string r(a); r += b; return r; }
+inline string operator+(const string& a, const string& b) {
+  string r(a);
+  r += b;
+  return r;
+}
+inline string operator+(const string& a, const char* b) {
+  string r(a);
+  r += b;
+  return r;
+}
+inline string operator+(const char* a, const string& b) {
+  string r(a);
+  r += b;
+  return r;
+}
 inline bool operator==(const string& a, const string& b) { return string_view(a) == string_view(b); }
 inline bool operator==(const string& a, const char* b) { return string_view(a) == string_view(b); }
 inline bool operator!=(const string& a, const string& b) { return !(a == b); }
@@ -122,5 +179,5 @@ inline string to_string(int v) { return to_string((long long)v); }
 inline string to_string(unsigned v) { return to_string((unsigned long long)v); }
 inline string to_string(long v) { return to_string((long long)v); }
 inline string to_string(unsigned long v) { return to_string((unsigned long long)v); }
-}
+}  // namespace std
 #endif

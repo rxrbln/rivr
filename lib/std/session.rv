@@ -29,16 +29,24 @@ pub fn i64 session_setattr(i64 fd, *Termios t) return tcsetattr(fd, t);
 pub fn i64 terminal_read(i64 fd, *u8 buf, isize cap, *bool last_cr) return read(fd, buf,
     cap as i64);
 
-fn exec_shell(i64 sock, *u8 cmd, **u8 envp, *u8 term, *SessionUser user = null) {
+fn exec_shell(*u8 cmd, **u8 envp, *u8 term, *SessionUser user = null) {
     signal_default(SIGPIPE);
     signal_default(SIGINT);
     signal_default(SIGQUIT);
     signal_default(SIGHUP);
-    close(sock);
 
     String env_home, env_user, env_logname, env_shell;
     *u8 sh = "/bin/sh";
     if user != null && user.switch_user {
+        Vec<u32> gids;
+        for (isize i = 0; i < user.ngroups; i += 1)
+            gids.push(user.groups[i] as u32);
+        if (syscall(NR_SETGROUPS, gids.len() as i64, if (gids.len() > 0) gids.data() else null) < 0)
+            exit(126);
+        if (syscall(NR_SETGID, user.gid as i64) < 0)
+            exit(126);
+        if (syscall(NR_SETUID, user.uid as i64) < 0)
+            exit(126);
         if user.home != null && user.home[0] != 0 {
             if (chdir(user.home) < 0)
                 chdir("/");
@@ -122,13 +130,17 @@ pub fn i64 start_terminal(i64 sock, *u8 cmd, **u8 envp, i64 master, i64 slave, *
         *i64 done, *SessionUser user = null) {
     i64 pid = fork();
     if pid == 0 {
+        if (sock >= 0)
+            close(sock);
         close(master);
+        if (user != null && user.switch_user)
+            syscall(NR_FCHOWNAT, slave, "", user.uid as i64, user.gid as i64, 0x1000);
         if (setsid() < 0 || !tcsetctty(slave) || dup2(slave, stdin) < 0 ||
                 dup2(slave, stdout) < 0 || dup2(slave, stderr) < 0)
             exit(127);
         if (slave > stderr)
             close(slave);
-        exec_shell(sock, cmd, envp, term, user);
+        exec_shell(cmd, envp, term, user);
     }
     pid
 }
@@ -137,22 +149,25 @@ pub fn i64 start_piped(i64 sock, *u8 cmd, **u8 envp, *i32 in_p, *i32 out_p, *i32
         *SessionUser user = null) {
     i64 pid = fork();
     if pid == 0 {
-        dup2(in_p[0] as i64, stdin);
-        dup2(out_p[1] as i64, stdout);
-        dup2(err_p[1] as i64, stderr);
-        if (in_p[0] as i64 > stderr)
-            close(in_p[0] as i64);
-        if (in_p[1] as i64 > stderr)
-            close(in_p[1] as i64);
-        if (out_p[0] as i64 > stderr)
-            close(out_p[0] as i64);
-        if (out_p[1] as i64 > stderr)
-            close(out_p[1] as i64);
-        if (err_p[0] as i64 > stderr)
-            close(err_p[0] as i64);
-        if (err_p[1] as i64 > stderr)
-            close(err_p[1] as i64);
-        exec_shell(sock, cmd, envp, null, user);
+        if (sock >= 0)
+            close(sock);
+        close(in_p[1] as i64);
+        close(out_p[0] as i64);
+        close(err_p[0] as i64);
+        i64 in_fd = in_p[0] as i64, out_fd = out_p[1] as i64, err_fd = err_p[1] as i64;
+        if (in_fd <= stderr)
+            in_fd = fcntl(in_fd, F_DUPFD, 3);
+        if (out_fd <= stderr)
+            out_fd = fcntl(out_fd, F_DUPFD, 3);
+        if (err_fd <= stderr)
+            err_fd = fcntl(err_fd, F_DUPFD, 3);
+        if (in_fd < 0 || out_fd < 0 || err_fd < 0 || dup2(in_fd, stdin) < 0 ||
+                dup2(out_fd, stdout) < 0 || dup2(err_fd, stderr) < 0)
+            exit(127);
+        close(in_fd);
+        close(out_fd);
+        close(err_fd);
+        exec_shell(cmd, envp, null, user);
     }
 
     pid

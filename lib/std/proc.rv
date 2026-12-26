@@ -14,15 +14,7 @@ import std.vector;
 pub const isize SPAWN_ARG_COUNT = 0, SPAWN_ARG_BYTES = 0;
 pub const i64 WNOHANG = 1;
 
-pub fn i64 setsid() {
-    if (NR_OPENAT & 0x3fff_ffff == 257)
-        return syscall(NR_OPENAT - 257 + 112);  // x86-64, x32
-    if (NR_OPENAT == 56)
-        return syscall(157);  // arm64, rv64, rv32 (asm-generic)
-    if (NR_OPENAT == 286 || NR_OPENAT == 295 || NR_OPENAT == 322)
-        return syscall(66);  // ppc, i386, arm
-    -1
-}
+pub fn i64 setsid() return syscall(NR_SETSID);
 
 pub fn i64 fork() return syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
 
@@ -163,11 +155,34 @@ fn i64 start_with(*u8 cmd, **u8 argv, **u8 envp, i64 input, i64 output) {
         return pid;
     }
     if pid == 0 {
-        if (has_pipe)
+        if has_pipe {
             close(errp[0] as i64);
+            if errp[1] as i64 <= stdout {
+                i64 moved = fcntl(errp[1] as i64, F_DUPFD, 3);
+                if moved >= 0 {
+                    fcntl(moved, F_SETFD, FD_CLOEXEC);
+                    close(errp[1] as i64);
+                    errp[1] = moved as i32;
+                } else {
+                    has_pipe = false;
+                }
+            }
+        }
+        if input != stdin && output == stdin {
+            i64 moved = fcntl(output, F_DUPFD, 3);
+            if moved < 0 {
+                if has_pipe {
+                    write(errp[1] as i64, (&moved) as *u8, sizeof(moved) as i64);
+                    close(errp[1] as i64);
+                }
+                exit(126);
+            }
+            output = moved;
+        }
         if input != stdin {
             dup2(input, stdin);
-            close(input);
+            if (input != output)
+                close(input);
         }
         if output != stdout {
             dup2(output, stdout);

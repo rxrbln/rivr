@@ -127,6 +127,8 @@ pub fn isize utf8_prev(*u8 p, isize n) {
 }
 
 pub fn isize utf8_put(*u8 out, u32 c) {
+    if (c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff))
+        return 0;
     if c < 0x80 {
         out[0] = c as u8;
         return 1;

@@ -14,11 +14,18 @@ pub fn i64 open_noclobber(*u8 path, i64 mode) {
     i64 fd = open(path, O_WRONLY | O_CREAT | O_EXCL, mode);
     if (fd != -EEXIST)
         return fd;
+    // Allow devices and FIFOs. Check the opened descriptor to avoid a path race.
+    fd = open(path, O_WRONLY);
+    if (fd < 0)
+        return fd;
+    if (has_prefix(path, "/dev/", 5))
+        return fd;
     Statx sx;
-    if (has_prefix(path, "/dev/", 5) || (statx(path, false, &sx) == 0 &&
-            (sx.mode as u32 & S_IFMT) != S_IFREG))
-        return open(path, O_WRONLY);
-    -EEXIST
+    i64 rc = fstatx(fd, &sx);
+    if (rc == 0 && (sx.mode as u32 & S_IFMT) != S_IFREG)
+        return fd;
+    close(fd);
+    if (rc < 0) rc else -EEXIST
 }
 
 fn bool has_prefix(*u8 s, *u8 pfx, isize n) {

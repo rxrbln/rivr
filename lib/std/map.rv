@@ -117,6 +117,8 @@ pub struct Map<K, V> {
     }
 
     fn reserve(isize need) {
+        if (need <= 0)
+            return;
         isize c = if (cap == 0) 16 else cap;
         while need > c - c / 4 {
             if (c > (~0 as usize >> 2) as isize)
