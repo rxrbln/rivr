@@ -391,7 +391,8 @@ Expr* CParser::bitCount(u8 what, Expr* a, Expr* other, const Loc& l) {
 // va_arg(ap, ty): the next argument of '...' where abiSignature() places one of its
 // type, from the registers' save area or the stack (VaDesc)
 Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
-  if (hasVec(ty))
+  const bool vec = hasVec(ty);
+  if (vec && !vecAbi())
     cError(l, "'va_arg' of %s is not supported yet", tn(ty));
   Type *pu8 = types.ptr(types.tu8), *ut = tuintptr();
   Vec<Stmt*> ss;
@@ -445,7 +446,9 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     Vec<AbiArg> args;
     AbiArg& a = args.add();
     abiAggregate(ty->plain(), T.cc, a);
-    a.dots = vaD->words;
+    a.dots = vaD->words || T.cc == CC_SYSV_X64;
+    if (T.cc == CC_SYSV_X64)
+      m.vec = T.vec;
     natAlign = T.cc == CC_AAPCS64 ? a.natAlign : a.align;
     abiSignature(m, args, AbiArg(), sig, true);
     part = std::move(sig.params[0]);
@@ -470,7 +473,7 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
         words = T.cc == CC_SPARC32 && size > word;            // not aligned to their pair
     if (T.cc == CC_PA64 && size > word)
       natAlign = 16;
-    fromStack(ss, deref(p, l), halves ? np * word : size, word, std::min(natAlign, (u32)vaD->align));
+    fromStack(ss, deref(p, l), halves ? np * word : size, word, vec && T.cc == CC_I386 && natAlign >= 16 ? natAlign : std::min(natAlign, (u32)vaD->align));
     if (T.bigEndian && size < word && (!np || part.pieces[0].shift))
       ss.push(set(at_, plus(at_, k(word - size, ut))));
     if (halves || words) {

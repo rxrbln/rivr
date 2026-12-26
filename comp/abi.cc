@@ -111,7 +111,7 @@ constexpr CCDesc ccDesc[] = {
 static_assert(countof(ccDesc) == CC_AVR32 + 1, "ccDesc size");
 
 // System V x86-64 ABI 3.5.7, AAPCS64 appendix B, System V PowerPC ABI 6-6
-constexpr VaDesc vaX64 = {{{6, 8, 0, IT_W}, {8, 16, 48, IT_F64}}, 176, 0, false, false, "__va_list_tag", {{"gp_offset", 4, false, VA_INTS, 8, 0}, {"fp_offset", 4, false, VA_FLOATS, 16, 48}, {"overflow_arg_area", 0, false, VA_STACK, 0, 0}, {"reg_save_area", 0, false, VA_SAVED, 0, 0}}};
+constexpr VaDesc vaX64 = {{{6, 8, 0, IT_W}, {8, 16, 48, IT_VF64}}, 176, 0, false, false, "__va_list_tag", {{"gp_offset", 4, false, VA_INTS, 8, 0}, {"fp_offset", 4, false, VA_FLOATS, 16, 48}, {"overflow_arg_area", 0, false, VA_STACK, 0, 0}, {"reg_save_area", 0, false, VA_SAVED, 0, 0}}};
 constexpr VaDesc vaArm64 = {{{8, 8, 0, IT_W}, {8, 16, 64, IT_F128}}, 192, 0, false, false, "__va_list", {{"__stack", 0, false, VA_STACK, 0, 0}, {"__gr_top", 0, false, VA_SAVED, 0, 64}, {"__vr_top", 0, false, VA_SAVED, 0, 192}, {"__gr_offs", 4, true, VA_INTS, 8, -64}, {"__vr_offs", 4, true, VA_FLOATS, 16, -128}}};
 constexpr VaDesc vaPpc32 = {{{8, 4, 0, IT_W}, {8, 8, 32, IT_F64}}, 96, 0, false, false, "__va_list_tag", {{"gpr", 1, false, VA_INTS, 1, 0}, {"fpr", 1, false, VA_FLOATS, 1, 0}, {"overflow_arg_area", 0, false, VA_STACK, 0, 0}, {"reg_save_area", 0, false, VA_SAVED, 0, 0}}};
 // the Alpha calling standard: floats of the registers below the integers, which the stack's follow
@@ -273,7 +273,7 @@ struct Abi {
         return 0;
       whole |= l.kind == AK_VEC && l.size == a.size;
     }
-    return whole && a.size > 8 && M.vec.casts && a.size <= M.vec.maxBytes() ? a.size : 0;
+    return whole && a.size > 8 && (a.size == 16 || !a.dots) && M.vec.casts && a.size <= M.vec.maxBytes() ? a.size : 0;
   }
   static bool bareVector(const AbiArg& a) { return a.leaves.n == 1 && a.leaves[0].kind == AK_VEC && a.leaves[0].field; }
   RIVR_NOINLINE void vecStack(u32 n, AbiPart& p) {

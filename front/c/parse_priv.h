@@ -2767,6 +2767,7 @@ struct CParser : ConstHooks {
   Type* vecType(Type* elem, u64 bytes, const Loc& l);
   Type* vecOn(Type* t);
   bool hasVec(Type* t) const;
+  bool vecAbi() const;
   void noVecAbi(Type* ft, const Loc& l);
   Type* vecTruthType(Type* et) const;
   Expr* vecLanes(Expr* v, const Loc& l);

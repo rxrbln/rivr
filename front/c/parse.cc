@@ -3821,9 +3821,27 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
   if (unevalDepth)
     return;
   for (u32 i = np; i < ts.n; i++)
-    if (hasVec(ts[i]))
+    if (!vecAbi() && hasVec(ts[i]))
       cError(l, "an argument of %s in '...' is not supported yet", tn(ts[i]));
+  // the structure o as an argument that is known to be one of '...'
+  auto ofDots = [&](Expr*& o, Type*& t) {
+    t = asUnion(t);
+    Vec<Stmt*> ss;
+    if (!isLval(o)) {
+      Var* v = newVar(0, o->ty->plain(), l);
+      v->mem = true;
+      ss.push(let(v, o, l));
+      o = nameOf(v, l);
+    }
+    o = deref(retype(addrOf(o, types.ptr(o->ty)), types.ptr(t)), l);
+    if (ss.n)
+      o = seq(ss, o);
+  };
   if (T.cc == CC_SYSV_X64) {
+    // (3.5.7: vectors above 16 bytes are on the stack)
+    for (u32 i = np; i < ts.n; i++)
+      if (ts[i]->size() > 16 && hasVec(ts[i]))
+        ofDots(av[i], ts[i]);
     // al bounds the vector registers used (System V x86-64 ABI 3.5.7)
     u32 fp = 0;
     for (Type* t : ts)
@@ -3856,19 +3874,8 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, Type* ret, const L
       i++;
       continue;
     }
-    if (ts[i]->kind == Type::Struct) {
-      ts[i] = asUnion(ts[i]);
-      Vec<Stmt*> ss;
-      Expr* o = av[i];
-      if (!isLval(o)) {
-        Var* v = newVar(0, o->ty->plain(), l);
-        v->mem = true;
-        ss.push(let(v, o, l));
-        o = nameOf(v, l);
-      }
-      o = deref(retype(addrOf(o, types.ptr(o->ty)), types.ptr(ts[i])), l);
-      av[i] = ss.n ? seq(ss, o) : o;
-    }
+    if (ts[i]->kind == Type::Struct)
+      ofDots(av[i], ts[i]);
     if (vaD->tag)
       continue;
     if (ts[i]->isFloat() && ts[i]->bits > 64)

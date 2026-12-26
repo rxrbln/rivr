@@ -545,6 +545,7 @@ struct ISel {
         l.fp = c;
         l.reg = (u16)(va->regs[c].first + k);
         l.off = va->regs[c].off + (i32)k * va->regs[c].step;
+        l.vec = isVecTy(va->regs[c].ty) ? (u8)va->regs[c].step : 0;
         g(l, va->regs[c].ty);
       }
   }

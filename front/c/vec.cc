@@ -111,10 +111,14 @@ bool CParser::hasVec(Type* t) const {
   return false;
 }
 
-// functions with vectors by value, whose registers are not those of other compilers yet
+// vectors by value pass where other compilers have them
+bool CParser::vecAbi() const {
+  return ((T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64) && T.vec.casts) || T.cc == CC_AAPCS64 || (T.cc == CC_I386 && !T.pe);
+}
+
 void CParser::noVecAbi(Type* ft, const Loc& l) {
-  const bool i386 = T.cc == CC_I386 && !T.pe;
-  if (!vecTypes.n || unevalDepth || ((T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64) && T.vec.casts) || T.cc == CC_AAPCS64)
+  const bool i386 = T.cc == CC_I386 && vecAbi();
+  if (!vecTypes.n || unevalDepth || (vecAbi() && !i386))
     return;
   auto check = [&](Type* t) {
     // (i386: vectors of 8 bytes are in MMX registers)
