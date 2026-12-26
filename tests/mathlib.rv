@@ -1,4 +1,4 @@
-// flags: lib/math.rv -ffp-contract=off
+// flags: lib/math.rv -ffp-contract=off -fno-associative-math
 // flags-i386: -mieee
 // the math library bit for bit as on x86-64 (without contraction, as musl
 // builds it), where tests/libm/ulp.sh checks it against the host's libm:
