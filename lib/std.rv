@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import sys;
+import std.errno;
 import std.io;
 import std.str;
 import std.sys;
