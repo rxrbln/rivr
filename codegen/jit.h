@@ -53,7 +53,7 @@ bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& i
 // calls rivr main, function idx of o, with args its (isize argc, **u8
 // argv), the result widened per its type
 #ifdef __AMIGA__
-// lib/dos/m68k.rv
+// lib/selfhost/m68k.rv
 extern "C" int __rv_start(uintptr_t entry, const char* line, size_t n);
 extern "C" void sys_icache_invalidate(void* p, unsigned long n);
 #endif
