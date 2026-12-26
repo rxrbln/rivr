@@ -304,6 +304,7 @@ static u32 gr(u32 r) { return r & 31; }
 static u32 fr(u32 r) { return (r - F0) & 31; }
 static u32 rrr(u32 op, u32 s1, u32 s2, u32 d) { return op | s2 << 21 | d << 16 | s1 << 11; }
 static u32 rri(u32 op, i64 imm, u32 s2, u32 d) { return op | 0x04000000 | s2 << 21 | d << 16 | ((u32)imm & 0xffff); }
+static const u32 FPIPE = NPHYS - 1;  // the pipelines of the FP units as a register of the delay slot filler
 static u32 fop(u32 op, u32 s1, u32 s2, u32 d) { return 0x48000000 | fr(s2) << 21 | fr(d) << 16 | fr(s1) << 11 | op; }
 namespace {
 struct I860Emitter : Emitter {
@@ -346,6 +347,11 @@ struct I860Emitter : Emitter {
     bool clob;
     instOperands(T, f, m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
+    // pipelined operations keep their order, scalar ones end what a pipeline holds
+    if (m.op >= MUL && m.op <= FTRUNC)
+      d.uses.push(FPIPE);
+    if (m.op >= PFADD && m.op <= P_KR)
+      d.defs.push(FPIPE);
     d.barrier = clob || xfer(m) || m.op == CMPBR || m.op == P_ENTRY || m.op == SYSCALL || m.op == OP_ASM;
     d.call = clob;
     d.load = m.op >= LDB && m.op <= LDLX;
