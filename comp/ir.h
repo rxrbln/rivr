@@ -180,6 +180,10 @@ enum class Op : u8 {
   // means the lanes fit signed or unsigned 8 * S bits respectively, or
   // saturate to them (VecUnit::packSat).
   VNarrow,
+  // VZip(a, b) (VecUnit::zip), within each 16 bytes: imm 0 and 1 interleave
+  // the lanes of their low and high halves, 2 and 3 are their even and odd
+  // lanes (a's in the low half), all in memory order
+  VZip,
   // VDotB(v0[, v1], coeff): weighted byte dot-product of interleaved
   // structures of imm (2 or 4) bytes into i16 lanes; aux 0: v unsigned, coeff
   // signed; aux 1: coeff unsigned, v signed (biased by 0x80); aux 2: both unsigned.
@@ -957,6 +961,7 @@ struct VecUnit {
                    U8S8,
                    U8U8 } dot4 = NONE;  // four products accumulated in a word
   bool bswap = false;                   // Bswap of 16-, 32- and 64-bit lanes
+  u8 zip[2] = {};            // VZip on lanes of these bytes (1 | 2 | 4 | 8): interleaved halves, even and odd lanes
   bool permPart = false;                // VStore aux 4 of fewer bytes than a block
   bool slp = false;                     // 2-wide f64 SLP (VPack, VSwap, 2-lane VLoad/VStore)
   bool permMem = false;                 // VPerm reads a constant control from memory (no register)

@@ -121,6 +121,8 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   vec.bytes = 16;
   vec.reverse = true;
   vec.avg = vec.shiftBy = true;
+  vec.zip[0] = 1 | 2 | 4 | 8;
+  vec.zip[1] = 4 | 8;
   vec.mulhi = 2 | 4;
   vec.mulhs = 2;
   vec.accw = 8;

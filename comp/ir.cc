@@ -203,6 +203,7 @@ static constexpr char opNames[] =
     "vunpack\0"
     "vperm\0"
     "vnarrow\0"
+    "vzip\0"
     "vdotb\0"
     "vreverse\0"
     "vextract\0"
@@ -2042,6 +2043,7 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
             fprintf(out, i->aux == 4 ? ".blocks%lld.%u" : ".seg%lld", (long long)i->imm, i->size);
           break;
         case Op::VExtract: fprintf(out, "%u.%lld", i->size * 8, (long long)i->imm); break;
+        case Op::VZip: fprintf(out, "%lld", (long long)i->imm); break;
         case Op::VUnpack:
         case Op::VField: fprintf(out, "%lld.%c", (long long)i->imm, i->sign ? 's' : 'u'); break;
         case Op::VNarrow:

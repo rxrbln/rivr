@@ -132,6 +132,7 @@ OP(MAXPD,         "maxpd",          scOp(OC_VFP),         9 << 4 | 2,      vxB(0
 OP(PUNPCKLBW,     "punpcklbw",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x60))
 OP(PUNPCKLWD,     "punpcklwd",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x61))
 OP(PUNPCKLQDQ,    "punpcklqdq",     scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x6C))
+OP(PUNPCKHQDQ,    "punpckhqdq",     scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x6D))
 OP(PUNPCKLDQ,     "punpckldq",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x62))
 OP(PUNPCKHBW,     "punpckhbw",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x68))
 OP(PUNPCKHWD,     "punpckhwd",      scOp(OC_VALU),        9 << 4 | 2,      vxB(0x66, 1, 0x69))

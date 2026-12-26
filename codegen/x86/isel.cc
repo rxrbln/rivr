@@ -3013,14 +3013,14 @@ struct Sel : ISel {
     return true;
   }
   // VLoad aux 4: the 128-bit block j from addr + j * imm, AVX2 and AVX-512
-  // the first broadcast, the others inserted; a contiguous pair of stride-32
+  // the first broadcast, the others inserted; AVX-512: a contiguous pair of stride-32
   // loads (at base and base + 16) becomes two full-width loads and shuffles
   u32 blocks() const { return evex() ? 4 : avx() ? 2
                                                  : 1; }
   RIVR_NOINLINE void blockLoad(Inst* i, Inst* a) {
     if (blkDone[i->id])
       return;
-    if ((evex() || avx()) && i->imm == 32 && !i->vol) {
+    if (evex() && i->imm == 32 && !i->vol) {
       Addr ai = address(a, 16);
       bool rev = false;
       Inst* pair = findMemPair(i, ai, 16, 2, 0, rev);
@@ -3028,8 +3028,7 @@ struct Sel : ISel {
         Addr base = ai;
         if (rev)
           base.disp -= 16;
-        i64 step = evex() ? 64 : 32;
-        if (dispOk(base.disp) && dispOk(base.disp + step)) {
+        if (dispOk(base.disp) && dispOk(base.disp + 64)) {
           blkDone[pair->id] = 1;
           u32 v0 = newV(RC_VEC), v1 = newV(RC_VEC);
           MInst l0 = mLd(MOVDQU_LD, v0, 0, 0), l1 = mLd(MOVDQU_LD, v1, 0, 0);
@@ -3037,20 +3036,19 @@ struct Sel : ISel {
           vm(l1);
           setAddr(base, l0, 1);
           setAddr(base, l1, 1);
-          l1.imm += step;
+          l1.imm += 64;
           put(l0);
           put(l1);
           u32 d0 = v(rev ? pair : i), d1 = v(rev ? i : pair);
-          u16 sop = evex() ? VSHUFI32X4 : VPERM2I128;
           auto sh = [&](u32 d, i64 imm) {
-            MInst& s = putRR(sop, d, v0);
+            MInst& s = putRR(VSHUFI32X4, d, v0);
             s.nu = 2;
             s.r[2] = v1;
             s.imm = imm;
-            s.aux = evex() ? (u32)X_EVEX : (u32)X_VEX;
+            s.aux = X_EVEX;
           };
-          sh(d0, evex() ? 0x88 : 0x20);
-          sh(d1, evex() ? 0xDD : 0x31);
+          sh(d0, 0x88);
+          sh(d1, 0xDD);
           return;
         }
       }
@@ -3941,6 +3939,13 @@ struct Sel : ISel {
         vcopy(v(i), ra);
         put2(uns ? (lane == 0 ? PACKUSWB : PACKUSDW) : (lane == 0 ? PACKSSWB : PACKSSDW), v(i), rb);
       }
+      break;
+    }
+    case ::Op::VZip: {
+      static const u16 halves[4][2] = {{PUNPCKLBW, PUNPCKHBW}, {PUNPCKLWD, PUNPCKHWD}, {PUNPCKLDQ, PUNPCKHDQ}, {PUNPCKLQDQ, PUNPCKHQDQ}};
+      bool sel = i->imm >= 2 && lane == 2;
+      u32 ra = reg(a), rb = reg(b);
+      vshuf2(sel ? (u16)SHUFPS : halves[lane][i->imm & 1], v(i), ra, rb, sel ? i->imm & 1 ? 0xdd : 0x88 : 0, vaux());
       break;
     }
     case ::Op::VPack: {

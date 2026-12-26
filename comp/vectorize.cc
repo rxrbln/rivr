@@ -387,6 +387,8 @@ struct Vectorizer : VecBase {
   // integer values in integer lanes beside them, no masks
   bool mixed = false, ints = false;
   u32 regNeed = 0;
+  u32 least = 0;        // integer lanes of at least these bytes
+  bool noRegs = false;  // the integer lanes' vectors do not fit the registers
   bool deferStores = false;
   Vec<Inst*> deferredStores;
   // sz: element bytes; ix: an invariant index term, element base + ix + iv;
@@ -490,7 +492,10 @@ struct Vectorizer : VecBase {
   // interleaved data for SIMD", PLDI 2006): accesses base + iv * st * sz +
   // start + pos * sz, a structure per lane; seg: the unit's structure loads
   // and stores, else the structure packed in each lane, its fields by shifts,
-  // or (perm) blocks of structures permuted, their sources psrc[src ..]
+  // or (perm) blocks of structures permuted, their sources psrc[src ..], or
+  // (zip) the vectors of whole fields interleaved; copy: a store of fields of
+  // loads as they are, permuted from the loads' sources or, without perm, by
+  // shifts of lanes of the structure's width (a load's copy: only for that)
   struct Group {
     static constexpr bool relocatable = true;
     Inst* base;
@@ -498,7 +503,7 @@ struct Vectorizer : VecBase {
     u32 sz, st, used;
     bool store, seg, sign;
     Inst *first, *last, *v;
-    bool perm = false, dotb = false, dotBias = false;
+    bool perm = false, zip = false, copy = false, dotb = false, dotBias = false;
     u32 src = 0;
     u8 dotC[DOT_BYTES] = {};
     i64 dotOff = 0;
@@ -516,6 +521,7 @@ struct Vectorizer : VecBase {
   Inst* dotSign = nullptr;                       // preheader splat of 0x80 for biased VDotB
   u32 tail = 0;                                  // elements past each vector a group's loads read
   Inst* fieldMask[ELEM_SIZES][ELEM_SIZES] = {};  // by log2 lane bytes, log2 field bytes
+  Vec<Inst*> maskSplats;                         // copied and zipped groups' masks and constants in G
   Vec<Inst*> psrc;                               // permuted groups' source vectors in the body being emitted
   // permute controls: their bytes (perm each), vectors in G (null: not yet)
   Vec<u8> ctlBytes;
@@ -1786,7 +1792,7 @@ struct Vectorizer : VecBase {
       S = 8;
       return lanesFit(S) && opsFit();
     }
-    u32 widest = 0;
+    u32 widest = least;
     for (const Mem& m : mem)
       widest = m.sz > widest ? m.sz : widest;
     for (S = widest; S <= M.wordBits / 8; S *= 2) {
@@ -1845,7 +1851,7 @@ struct Vectorizer : VecBase {
   // apart by shifts and masks, or put together by masks, shifts and or;
   // else permuted where the unit has byte permutes, or loaded at the
   // structure width and narrowed into lanes (VC_NARROW)
-  bool packedNarrow(const Group& g) const { return !g.seg && !g.perm && !g.dotb && !g.store && g.st * g.sz > S; }
+  bool packedNarrow(const Group& g) const { return !g.seg && !g.perm && !g.zip && !g.dotb && !g.store && g.st * g.sz > S; }
   RIVR_NOINLINE bool narrowFits(const Group& g) {
     u32 w = g.st * g.sz;
     if (g.store || isVecFloat(lane) || !U.bytes || (w & (w - 1)) || w <= S || w > M.wordBits / 8 || !lanesFit(w))
@@ -2071,10 +2077,15 @@ struct Vectorizer : VecBase {
     dotDead.clear();
     dotDead.resize(f->nextId);
     dotSign = nullptr;
+    for (Group& g : groups)
+      g.perm = g.zip = g.copy = g.dotb = false;
+    for (u32 gi = 0; gi < groups.n; gi++)
+      shiftCopy(gi);
     for (u32 gi = 0; gi < groups.n; gi++) {
       Group& g = groups[gi];
+      if (g.copy)
+        continue;
       u32 w = g.st * g.sz, need = g.store ? VC_SHL | VC_LOGIC : VC_SHRL | VC_LOGIC | (g.sign ? VC_SHL | VC_SHRA : 0u);
-      g.perm = g.dotb = false;
       g.dotRoot = g.dotVec = g.dotOffVec = nullptr;
       if (dotbFits(g, gi)) {
         g.dotb = true;
@@ -2086,10 +2097,250 @@ struct Vectorizer : VecBase {
         g.perm = true;
         continue;
       }
+      if (zipFits(g)) {
+        g.zip = true;
+        continue;
+      }
       if (!narrowFits(g))
         return false;
     }
+    // copies permuted at once where that takes no more permutes
+    Vec<Part> ps;
+    for (Group& g : groups) {
+      if (!g.perm || !g.store)
+        continue;
+      u32 direct = 0, at_once = 0;
+      for (u32 q = 0; q < pieces(g); q++) {
+        storeParts(g, q, false, ps);
+        direct += ps.n;
+        storeParts(g, q, true, ps);
+        at_once += ps.n;
+      }
+      g.copy = at_once <= direct;
+    }
     return true;
+  }
+  u32 fieldOf(u32 j) const { return (u32)((mem[j].disp - groups[grp[j]].start) / mem[j].sz); }
+  // the value stored to field p of group g
+  RIVR_NOINLINE Inst* stored(const Group& g, u32 p) {
+    for (u32 j = 0; j < mem.n; j++)
+      if (grp[j] != ~0u && &groups[grp[j]] == &g && fieldOf(j) == p)
+        return mem[j].op->args[1];
+    return nullptr;
+  }
+  // the group's load that x is (its mem index, else ~0u)
+  u32 groupLoad(Inst* x) {
+    u32 j = x->op == Op::Load && inBody(x) ? memIdx(x) : ~0u;
+    return j < grp.n && grp[j] != ~0u ? j : ~0u;
+  }
+  // load x of a group is only copied: its field is not needed by itself
+  RIVR_NOINLINE bool onlyCopied(Inst* x) {
+    for (Inst* u : x->users)
+      if (!dbg(u) && !(u->op == Op::Store && u->args[1] == x && inBody(u) && grp[memIdx(u)] != ~0u && groups[grp[memIdx(u)]].copy))
+        return false;
+    return true;
+  }
+  // the group's sources live to its last member or copy
+  RIVR_NOINLINE u32 lastUse(u32 gi, const Vec<u32>& at) {
+    u32 e = at[groups[gi].last->id];
+    for (u32 j = 0; j < mem.n; j++)
+      if (u32 l = mem[j].op->op == Op::Store && grp[j] != ~0u && groups[grp[j]].copy ? groupLoad(mem[j].op->args[1]) : ~0u; l != ~0u && grp[l] == gi)
+        e = std::max(e, at[groups[grp[j]].last->id]);
+    return e;
+  }
+
+  // a store group of the fields (or constants) of one load group of the same
+  // structure, of a power of two of bytes in a lane: per distance between a
+  // field's places a shift of the whole structures and a mask
+  struct Move {
+    static constexpr bool relocatable = true;
+    i32 up;
+    u64 mask;
+  };
+  RIVR_NOINLINE u32 moves(const Group& g, Vec<Move>& ms, u64& konst) {
+    u32 w = 8 * g.sz, src = ~0u;
+    auto place = [&](u32 p) { return w * (M.bigEndian ? g.st - 1 - p : p); };
+    ms.clear();
+    konst = 0;
+    for (u32 p = 0; p < g.st; p++) {
+      Inst* v = stored(g, p);
+      u64 field = lowMask(w) << place(p);
+      if (v->op == Op::Const && !isFloatTy(v->ty)) {
+        konst |= (u64)v->imm << place(p) & field;
+        continue;
+      }
+      u32 l = groupLoad(v);
+      if (l == ~0u || (src != ~0u && grp[l] != src) || mem[l].st != g.st || mem[l].sz != g.sz)
+        return ~0u;
+      src = grp[l];
+      i32 up = (i32)place(p) - (i32)place(fieldOf(l));
+      u32 k = 0;
+      while (k < ms.n && ms[k].up != up)
+        k++;
+      if (k == ms.n)
+        ms.push(Move{up, 0});
+      ms[k].mask |= field;
+    }
+    return src;
+  }
+  // the shift alone leaves the fields of m
+  static bool shiftOnly(const Move& m, u32 bits) {
+    u64 all = lowMask(bits);
+    return m.mask == (m.up < 0 ? all >> -m.up : all << m.up & all);
+  }
+  RIVR_NOINLINE void shiftCopy(u32 gi) {
+    Group& g = groups[gi];
+    u32 w = g.st * g.sz;
+    if (!g.store || g.seg || U.perm || !U.bytes || mixed || (w & (w - 1)) || w <= S || w > M.wordBits / 8 || !lanesFit(w))
+      return;
+    const u32 need = VC_SHL | VC_SHRL | VC_LOGIC;
+    Vec<Move> ms;
+    u64 konst;
+    u32 src = (U.caps[laneType(w) - IT_V8] & need) == need ? moves(g, ms, konst) : ~0u;
+    if (src == ~0u)
+      return;
+    g.copy = true;
+    for (u32 j = 0; j < mem.n && g.copy; j++)
+      if (grp[j] == src)
+        for (Inst* u : mem[j].op->users)
+          g.copy &= dbg(u) || (u->op == Op::Store && u->args[1] == mem[j].op && inBody(u) && grp[memIdx(u)] == gi);
+    groups[src].copy = g.copy;
+  }
+  // structures of a power of two of fields, as whole vectors of fields zipped:
+  // loads of lanes, stores of fields put together in lanes first
+  RIVR_NOINLINE bool zipFits(const Group& g) {
+    if (!(U.zip[!g.store] & S) || !U.bytes || U.maxBytes() != 16 || mixed || (g.st & (g.st - 1)) || g.sz > S || g.st * g.sz <= S)
+      return false;
+    return g.sz == S || (g.store && !isVecFloat(lane) && (caps() & (VC_SHL | VC_LOGIC)) == (VC_SHL | VC_LOGIC));
+  }
+  // operations of a zipped group's member
+  RIVR_NOINLINE u32 zipCost(const Group& g, Inst* x) {
+    u32 n = g.st * g.sz / S;
+    return x != (g.store ? g.last : g.first) ? 0 : 3 * (g.st - n) + n * (log2u(n) + 1);
+  }
+  RIVR_NOINLINE u32 copyCost(const Group& g, Inst* x) {
+    u32 ratio = g.st * g.sz / S;
+    if (!g.store)
+      return x == g.first ? ratio : 0;
+    if (x != g.last)
+      return 0;
+    Vec<Move> ms;
+    u64 konst;
+    moves(g, ms, konst);
+    u32 n = ms.n + (konst != 0);
+    for (const Move& m : ms)
+      n += (m.up != 0) + !shiftOnly(m, 8 * g.st * g.sz);
+    return ratio * n;
+  }
+
+  // a permuted vector: source vectors (indices of psrc, or a store's fields
+  // from FIELD on) by their controls, or'ed together
+  // every access is of a permuted group, all of structures of one size that a
+  // block holds whole, and no lane order counts: whole vectors take the place
+  // of the windows' blocks, in all groups alike
+  RIVR_NOINLINE bool looseOrder() {
+    if (!U.bytes || U.bytes == U.perm || reverse || ivLane || inds.n || hasDep())
+      return false;
+    for (u32 j = 0; j < mem.n; j++)
+      if (grp[j] == ~0u || !groups[grp[j]].perm || mem[j].st * mem[j].sz != mem[0].st * mem[0].sz)
+        return false;
+    for (const Red& r : reds)
+      if (!M.assoc && isFloat(r) && !r.minMax())
+        return false;
+    u32 w = mem.n ? mem[0].st * mem[0].sz : 0;
+    return w >= S && U.perm % w == 0;
+  }
+  static constexpr u32 FIELD = 1u << 31;
+  struct Part {
+    static constexpr bool relocatable = true;
+    u32 from;
+    Vec<u8> c;
+  };
+  RIVR_NOINLINE static Vec<u8>& addPart(Vec<Part>& ps, u32 from, const Vec<u8>& c) {
+    ps.push(Part{from, {}});
+    for (u8 x : c)
+      ps.back().c.push(x);
+    return ps.back().c;
+  }
+  RIVR_NOINLINE void loadParts(const Group& g, u32 pos, bool top, Vec<Part>& ps) {
+    Vec<u8> c;
+    ps.clear();
+    for (u32 q = 0; q < pieces(g); q++)
+      if (permCtl(g, pos, top, q, c))
+        addPart(ps, g.src + q, c);
+  }
+  // piece q of a store; copy: fields that are loads' from the loads' sources
+  RIVR_NOINLINE void storeParts(const Group& g, u32 q, bool copy, Vec<Part>& ps) {
+    Vec<u8> c, d;
+    ps.clear();
+    for (u32 p = 0; p < g.st; p++) {
+      if (!permCtl(g, p, false, q, c))
+        continue;
+      Inst* x = copy ? stored(g, p) : nullptr;
+      u32 l = x ? groupLoad(x) : ~0u;
+      const Group* s = l != ~0u ? &groups[grp[l]] : nullptr;
+      if (!s || !s->perm || (x->sign && g.sz > s->sz)) {
+        addPart(ps, FIELD | p, c);
+        continue;
+      }
+      for (u32 o = 0; o < pieces(*s); o++) {
+        if (!permCtl(*s, fieldOf(l), false, o, d))
+          continue;
+        u32 k = 0, e = 0;
+        while (e < U.perm && (c[e] >= U.perm || d[c[e]] >= U.perm))
+          e++;
+        if (e == U.perm)
+          continue;
+        while (k < ps.n && ps[k].from != s->src + o)
+          k++;
+        if (k == ps.n)
+          addPart(ps, s->src + o, c).fill((u8)(0x80 + U.perm));
+        for (; e < U.perm; e++)
+          if (c[e] < U.perm && d[c[e]] < U.perm)
+            ps[k].c[e] = d[c[e]];
+      }
+    }
+  }
+  // two parts that one VZip makes: its lanes, imm and the first part
+  RIVR_NOINLINE bool zipOf(const Vec<Part>& ps, u32& sz, u32& imm, u32& first) {
+    if (ps.n != 2 || U.perm != 16)
+      return false;
+    for (first = 0; first < 2; first++)
+      for (imm = 0; imm < 4; imm++)
+        for (sz = 1; sz <= 8; sz *= 2) {
+          u32 n = U.perm / sz, k = 0;
+          for (; k < U.perm && (U.zip[imm >> 1] & sz); k++) {
+            u32 e = k / sz, hi = imm < 2 ? e & 1 : e >= n / 2, from = imm < 2 ? e / 2 + imm * n / 2 : e % (n / 2) * 2 + (imm & 1);
+            if (ps[first ^ hi].c[k] != from * sz + k % sz || ps[first ^ hi ^ 1].c[k] < U.perm)
+              break;
+          }
+          if (k == U.perm)
+            return true;
+        }
+    return false;
+  }
+  RIVR_NOINLINE u32 partOps(const Vec<Part>& ps) {
+    u32 sz, imm, first;
+    return zipOf(ps, sz, imm, first) ? 1 : ps.n;
+  }
+  RIVR_NOINLINE void partCtls(const Vec<Part>& ps) {
+    u32 sz, imm, first;
+    if (!zipOf(ps, sz, imm, first))
+      for (const Part& p : ps)
+        ctlIndex(p.c);
+  }
+  RIVR_NOINLINE Inst* permuted(Block* b, u8 ty, const Vec<Part>& ps, const Vec<Inst*>& fs) {
+    u32 sz, imm, first;
+    auto src = [&](const Part& p) { return p.from & FIELD ? fs[p.from & ~FIELD] : psrc[p.from]; };
+    if (zipOf(ps, sz, imm, first)) {
+      Inst* v = make(b, Op::VZip, laneType(sz), src(ps[first]), src(ps[first ^ 1]));
+      v->imm = imm;
+      return v;
+    }
+    Inst* v = nullptr;
+    for (const Part& p : ps)
+      v = make(b, Op::VPerm, ty, src(p), ctl(p.c), v);
+    return v;
   }
   // fields of sz bytes into lanes of S: floats as they are, integers extended
   // (signed ones placed at the lanes' top and shifted back) or truncated
@@ -2147,14 +2398,6 @@ struct Vectorizer : VecBase {
     }
     return any;
   }
-  // the permutes of field pos of a load
-  RIVR_NOINLINE u32 permOps(const Group& g, u32 pos, bool top) {
-    Vec<u8> c;
-    u32 n = 0;
-    for (u32 q = 0; q < pieces(g); q++)
-      n += permCtl(g, pos, top, q, c);
-    return n;
-  }
   bool top(const Group& g, Inst* x) const { return x->sign && S > g.sz; }
   // the loads of permuted groups read past their last field: elements left
   // to the scalar loop
@@ -2208,16 +2451,21 @@ struct Vectorizer : VecBase {
     ctlBytes.clear();
     ctlInst.clear();
     Vec<u8> c;
+    Vec<Part> ps;
     for (u32 j = 0; j < mem.n; j++) {
       if (turned(mem[j]) && !U.reverse)
         ctlIndex(revCtl());
       if (grp[j] == ~0u || !groups[grp[j]].perm)
         continue;
       const Group& g = groups[grp[j]];
-      u32 pos = (u32)((mem[j].disp - g.start) / g.sz);
-      for (u32 q = 0; q < pieces(g); q++)
-        if (permCtl(g, pos, !g.store && top(g, mem[j].op), q, c))
-          ctlIndex(c);
+      if (!g.store && !onlyCopied(mem[j].op)) {
+        loadParts(g, fieldOf(j), top(g, mem[j].op), ps);
+        partCtls(ps);
+      }
+      for (u32 q = 0; mem[j].op == g.last && g.store && q < pieces(g); q++) {
+        storeParts(g, q, g.copy, ps);
+        partCtls(ps);
+      }
     }
     for (Inst* x : seq)
       if (!x->dead && x->op == Op::Bswap && U.perm && !U.bswap)
@@ -3130,6 +3378,10 @@ struct Vectorizer : VecBase {
     u32 g = x->op == Op::Load || x->op == Op::Store ? grp[memIdx(x)] : ~0u;
     if (g != ~0u && groups[g].perm)
       return permCost(groups[g], x);
+    if (g != ~0u && groups[g].zip)
+      return zipCost(groups[g], x);
+    if (g != ~0u && groups[g].copy)
+      return copyCost(groups[g], x);
     if (g != ~0u && packedNarrow(groups[g]))
       return narrowCost(groups[g], x);
     if (x->op == Op::Load || x->op == Op::Store) {
@@ -3170,16 +3422,22 @@ struct Vectorizer : VecBase {
   // first load or the last store (a piece of the window's tail by pieces of
   // 8, 4, 2 and 1 bytes)
   RIVR_NOINLINE u32 permCost(const Group& g, Inst* x) {
-    u32 blocks = U.bytes / U.perm, n = 0;
+    u32 blocks = looseOrder() ? 1 : U.bytes / U.perm, n = 0;
+    Vec<Part> ps;
     if (x->op == Op::Load) {
-      u32 pos = (u32)((find(x)->disp - g.start) / g.sz);
-      return permOps(g, pos, top(g, x)) + top(g, x) + (x == g.first ? pieces(g) * blocks : 0);
+      if (x == g.first)
+        n = pieces(g) * blocks;
+      if (onlyCopied(x))
+        return n;
+      loadParts(g, fieldOf(memIdx(x)), top(g, x), ps);
+      return n + partOps(ps) + top(g, x);
     }
     if (x != g.last)
       return 0;
     for (u32 q = 0; q < pieces(g); q++) {
       u32 w = window(g) - srcOff(g, q);
-      n += g.st + blocks * (w < U.perm ? __builtin_popcount(w) : 1);
+      storeParts(g, q, g.copy, ps);
+      n += partOps(ps) + blocks * (w < U.perm ? __builtin_popcount(w) : 1);
     }
     return n;
   }
@@ -3262,6 +3520,13 @@ struct Vectorizer : VecBase {
       u64 steps = ((u64)t - (tests ? L / 2 : 0)) / L;
       return setup + steps * vc + ((u64)t - steps * L) * sc < (u64)t * sc;
     }
+    // fields: unrolled both ways, the scalar code's loads are operands of its operations
+    for (const Group& g : groups)
+      if (g.zip && ctl) {
+        sc -= ctl;
+        vc -= ctl;
+        ctl = 0;
+      }
     // a re-rolled loop against the original's step of K copies
     u64 was = L * (sc * K - 2 * (K - 1)), now = vc * K;
     return now < was && (!nchecks || setup * K < PAYBACK * (was - now));
@@ -3998,20 +4263,38 @@ struct Vectorizer : VecBase {
           (dotOnly() && (x->op == Op::FMul || role[x->id] == 5)))
         continue;
       u32 g = x->op == Op::Load ? grp[memIdx(x)] : ~0u;
+      if (g != ~0u && !groups[g].seg && onlyCopied(x))
+        continue;
       span(g != ~0u && groups[g].seg ? at[groups[g].first->id] : j, last[x->id] == ~0u ? nb : last[x->id]);
     }
     // permuted groups: the sources of loads to the last member, the controls throughout
-    for (const Group& g : groups)
+    for (u32 gi = 0; gi < groups.n; gi++) {
+      const Group& g = groups[gi];
       if (g.dotb) {
         splatsNeeded += g.dotBias ? 2 : 1;
       } else if (g.perm && !g.store) {
-        span(at[g.first->id], at[g.last->id], pieces(g));
+        span(at[g.first->id], lastUse(gi, at), pieces(g));
+      } else if (g.copy && !g.perm) {
+        Vec<Move> ms;
+        u64 konst = 0;
+        if (g.store)
+          moves(g, ms, konst);
+        else
+          span(at[g.first->id], lastUse(gi, at), g.st * g.sz / S);
+        for (const Move& m : ms)
+          splatsNeeded += !shiftOnly(m, 8 * g.st * g.sz);
+        splatsNeeded += konst != 0;
+      } else if (g.zip) {
+        splatsNeeded += g.sz < S;
+        if (!g.store)
+          span(at[g.first->id], at[g.last->id], g.st);
       } else if (!g.seg && !g.perm) {
         if (g.sz < S || g.store)
           splatsNeeded++;
         if (!g.store)
           span(at[g.first->id], at[g.last->id], packedNarrow(g) ? g.st * g.sz / S : 1);
       }
+    }
     // in registers unless the unit reads them from memory
     u32 nctl = permCtls();
     splatsNeeded += U.permMem ? 0 : nctl;
@@ -4113,6 +4396,7 @@ struct Vectorizer : VecBase {
       regNeed = need;
       return true;
     }
+    noRegs = flane == IT_V8;
     // vector values do not spill: splats of the invariants used least are
     // made again at each use (rematerialized), a register only there
     if (!U.splatLocal || !invs.n)
@@ -4669,6 +4953,106 @@ struct Vectorizer : VecBase {
     return v;
   }
 
+  // vector q of a group's whole vectors, lanes of type ty, at a
+  RIVR_NOINLINE Inst* loadWhole(Block* b, u8 ty, u32 sz, Inst* a, u32 q, u8 tc) {
+    Inst* v = make(b, Op::VLoad, ty, q ? mkW(b, Op::Add, a, k(b, (i64)q * U.bytes)) : a, k(b, U.bytes / sz));
+    v->size = (u8)sz;
+    v->aux = U.align >= U.bytes && !unal ? 2 : 0;
+    v->tc = tc;
+    return v;
+  }
+  RIVR_NOINLINE void storeWhole(Block* b, Inst* v, u32 sz, Inst* a, u32 q, u8 tc) {
+    Inst* l = k(b, U.bytes / sz);
+    Inst* st = make(b, Op::VStore, IT_VOID, q ? mkW(b, Op::Add, a, k(b, (i64)q * U.bytes)) : a, v, l);
+    st->size = (u8)sz;
+    st->aux = U.align >= U.bytes && !U.alignOpt ? 2 : 0;
+    st->tc = tc;
+  }
+  // the splat of constant c in lanes of ty, made once in the preheader
+  RIVR_NOINLINE Inst* maskSplat(u8 ty, u64 c) {
+    for (Inst* m : maskSplats)
+      if (m->ty == ty && (u64)m->args[0]->imm == c)
+        return m;
+    maskSplats.push(make(G, Op::VSplat, ty, k(G, (i64)c)));
+    return maskSplats.back();
+  }
+  // a copied group without permutes: whole structures, shifted and masked
+  RIVR_NOINLINE void copyMember(Block* b, const Group& g, Inst* x, Inst* a, u8 tc) {
+    u32 w = g.st * g.sz;
+    u8 ty = laneType(w);
+    if (!g.store) {
+      for (u32 q = 0; q < w / S; q++)
+        psrc[g.src + q] = loadWhole(b, ty, w, a, q, tc);
+      return;
+    }
+    Vec<Move> ms;
+    u64 konst;
+    u32 src = groups[moves(g, ms, konst)].src;
+    for (u32 q = 0; q < w / S; q++) {
+      Inst* v = konst ? maskSplat(ty, konst) : nullptr;
+      for (const Move& m : ms) {
+        Inst* y = psrc[src + q];
+        if (m.up)
+          y = make(b, m.up > 0 ? Op::Shl : Op::ShrL, ty, y, k(b, m.up > 0 ? m.up : -m.up));
+        if (!shiftOnly(m, 8 * w))
+          y = make(b, Op::And, ty, y, maskSplat(ty, m.mask));
+        v = v ? make(b, Op::Or, ty, v, y) : y;
+      }
+      storeWhole(b, v, w, a, q, tc);
+    }
+  }
+  RIVR_NOINLINE Inst* zip(Block* b, Inst* x, Inst* y, u32 imm) {
+    Inst* v = mkV(b, Op::VZip, x, y);
+    v->imm = imm;
+    return v;
+  }
+  // a zipped group: at a load's first member all fields, by halving their
+  // distance (even and odd lanes) in each of log2(st) passes; the inverse at
+  // a store's last (the perfect shuffle: Stone, "Parallel processing with the
+  // perfect shuffle", IEEE TC 1971)
+  RIVR_NOINLINE void zipMember(Block* b, const Group& g, Inst* a, u8 tc) {
+    u32 n = g.st * g.sz / S, r = S / g.sz, w = 8 * g.sz;
+    Vec<Inst*> v, t;
+    t.resize(n);
+    if (!g.store) {
+      for (u32 q = 0; q < n; q++)
+        v.push(loadWhole(b, lane, S, a, q, tc));
+      for (u32 d = 1; d < n; d *= 2) {
+        // v[q * d + p]: field p modulo d of the q-th part
+        for (u32 q = 0; q < n / d / 2; q++)
+          for (u32 p = 0; p < d; p++)
+            for (u32 o = 0; o < 2; o++)
+              t[q * 2 * d + p + o * d] = zip(b, v[2 * q * d + p], v[(2 * q + 1) * d + p], 2 + o);
+        for (u32 q = 0; q < n; q++)
+          v[q] = t[q];
+      }
+      for (u32 p = 0; p < n; p++)
+        psrc[g.src + p] = v[p];
+      return;
+    }
+    for (u32 q = 0; q < n; q++) {
+      Inst* y = nullptr;
+      for (u32 p = 0; p < r; p++) {
+        u32 at = w * (M.bigEndian ? r - 1 - p : p);
+        Inst* f = vec(stored(g, q * r + p));
+        if (at + w < 8 * S)
+          f = mkV(b, Op::And, f, maskSplat(lane, lowMask(w)));
+        if (at)
+          f = mkV(b, Op::Shl, f, k(b, at));
+        y = y ? mkV(b, Op::Or, y, f) : f;
+      }
+      v.push(y);
+    }
+    for (u32 d = 1; d < n; d *= 2) {
+      for (u32 q = 0; q < n; q++)
+        t[q] = zip(b, v[q / 2], v[q / 2 + n / 2], q & 1);
+      for (u32 q = 0; q < n; q++)
+        v[q] = t[q];
+    }
+    for (u32 q = 0; q < n; q++)
+      storeWhole(b, v[q], S, a, q, tc);
+  }
+
   // a group member of the body: the structures loaded at the first, a field
   // from them; stored at the last member
   RIVR_NOINLINE void member(Block* b, Inst* x, Inst* idx, i64 off, Inst* vl) {
@@ -4686,20 +5070,23 @@ struct Vectorizer : VecBase {
       permMember(b, g, x, mi, idx, off);
       return;
     }
+    if (g.zip || g.copy) {
+      if (x == (g.store ? g.last : g.first)) {
+        Inst* a = saddr(b, g.base, g.st * g.sz, g.start, idx, off);
+        g.zip ? zipMember(b, g, a, groupTc(grp[mi])) : copyMember(b, g, x, a, groupTc(grp[mi]));
+      }
+      if (g.zip && !g.store)
+        vmap[x->id] = psrc[g.src + fieldOf(mi)];
+      return;
+    }
     if (packedNarrow(g)) {
       u8 gtc = groupTc(grp[mi]);
       u32 wb = g.st * g.sz, ratio = wb / S, wbits = 8 * wb;
       u8 wty = laneType(wb);
       if (x == g.first) {
         Inst* a0 = saddr(b, g.base, wb, g.start, idx, off);
-        for (u32 q = 0; q < ratio; q++) {
-          Inst* aq = q ? mkW(b, Op::Add, a0, k(b, (i64)q * U.bytes)) : a0;
-          Inst* v = make(b, Op::VLoad, wty, aq, k(b, U.bytes / wb));
-          v->size = (u8)wb;
-          v->aux = U.align >= U.bytes && !unal ? 2 : 0;
-          v->tc = gtc;
-          psrc[g.src + q] = v;
-        }
+        for (u32 q = 0; q < ratio; q++)
+          psrc[g.src + q] = loadWhole(b, wty, wb, a0, q, gtc);
       }
       u32 pos = (u32)((mem[mi].disp - g.start) / g.sz), sh = at(pos);
       Vec<Inst*> vs;
@@ -4833,7 +5220,8 @@ struct Vectorizer : VecBase {
     u8 gtc = groupTc(grp[mi]);
     Inst* a = x == (x->op == Op::Load ? g.first : g.last) ? saddr(b, g.base, g.st * g.sz, g.start, idx, off) : nullptr;
     auto at = [&](u32 q) { return srcOff(g, q) ? mkW(b, Op::Add, a, k(b, srcOff(g, q))) : a; };
-    Vec<u8> c;
+    Vec<Part> ps;
+    Vec<Inst*> fs;
     if (x->op == Op::Load) {
       Inst *hi = nullptr, *ctl0 = nullptr;
       for (u32 q = 0; x == g.first && q < pieces(g); q++) {
@@ -4855,31 +5243,35 @@ struct Vectorizer : VecBase {
           psrc[g.src + q] = make(b, Op::VRealign, IT_V8, lo, hi, ctl0);
           continue;
         }
+        if (looseOrder()) {
+          psrc[g.src + q] = loadWhole(b, IT_V8, 1, a, q, gtc);
+          continue;
+        }
         Inst* v = load(at(q), 4);
         v->imm = window(g);
         psrc[g.src + q] = v;
       }
-      u32 pos = (u32)((mem[mi].disp - g.start) / g.sz);
+      if (onlyCopied(x))
+        return;
       bool tp = top(g, x);
-      Inst* v = nullptr;
-      for (u32 q = 0; q < pieces(g); q++)
-        if (permCtl(g, pos, tp, q, c))
-          v = make(b, Op::VPerm, lane, psrc[g.src + q], ctl(c), v);
+      loadParts(g, fieldOf(mi), tp, ps);
+      Inst* v = permuted(b, lane, ps, fs);
       vmap[x->id] = tp ? mkV(b, Op::ShrA, v, k(b, 8 * (S - g.sz))) : v;
       return;
     }
     if (x != g.last)
       return;
-    Vec<Inst*> fs;
     fs.resize(g.st);
-    for (u32 j = 0; j < mem.n; j++)
-      if (grp[j] == grp[mi])
-        fs[(u32)((mem[j].disp - g.start) / g.sz)] = vec(mem[j].op->args[1]);
     for (u32 q = 0; q < pieces(g); q++) {
-      Inst* v = nullptr;
-      for (u32 p = 0; p < g.st; p++)
-        if (permCtl(g, p, false, q, c))
-          v = make(b, Op::VPerm, IT_V8, fs[p], ctl(c), v);
+      storeParts(g, q, g.copy, ps);
+      for (const Part& p : ps)
+        if (p.from & FIELD)
+          fs[p.from & ~FIELD] = vec(stored(g, p.from & ~FIELD));
+      Inst* v = permuted(b, IT_V8, ps, fs);
+      if (looseOrder()) {
+        storeWhole(b, v, 1u << (v->ty - IT_V8), a, q, gtc);
+        continue;
+      }
       Inst* _h1 = k(b, U.bytes);
       Inst* st = make(b, Op::VStore, IT_VOID, at(q), v, _h1);
       u32 w = window(g) - srcOff(g, q);
@@ -6022,6 +6414,7 @@ struct Vectorizer : VecBase {
       for (auto& row : fieldMask)
         for (Inst*& m : row)
           m = nullptr;
+      maskSplats.clear();
       ctlInst.fill(nullptr);
       for (Ind& d : inds)
         d.step = nullptr;
@@ -7753,13 +8146,24 @@ bool Opt::vectorize() {
   return any;
 }
 
-static bool vectorizeRolled(IRModule& m, IRFunc* f, const Rerolled& r) {
-  Vectorizer w(m, f);
-  w.rolled = r.copies;
-  if (!w.analyze(r.head) || !w.feasible() || !w.profitable())
-    return false;
-  w.transform();
-  return true;
+// the loop at h in the narrowest lanes whose vectors fit the registers, of a body rolled up from copies
+static bool vectorizeLoop(IRModule& m, IRFunc* f, Block* h, u32 copies = 1) {
+  u32 least = 0;
+  do {
+    Vectorizer v(m, f);
+    v.rolled = copies;
+    v.least = least;
+    if (!v.analyze(h))
+      return false;
+    if (v.feasible()) {
+      if (!v.profitable())
+        return false;
+      v.transform();
+      return true;
+    }
+    least = v.noRegs ? 2 * v.S : 0;
+  } while (least);
+  return false;
 }
 
 bool Opt::vectorizeLoops() {
@@ -7789,22 +8193,16 @@ bool Opt::vectorizeLoops() {
     Block* h = heads[hi];
     if (f->cfgEpoch != epoch && !stillHead(h))
       continue;
-    Vectorizer v(m, f);
-    if (v.analyze(h) && v.feasible() && v.profitable()) {
-      v.transform();
+    if (vectorizeLoop(m, f, h)) {
       any = true;
       continue;
     }
     // pointers and further counters as functions of one counter
     Linear ln;
     bool lin = linearize(m, f, h, ln);
-    if (lin) {
-      Vectorizer w(m, f);
-      if (w.analyze(h) && w.feasible() && w.profitable()) {
-        w.transform();
-        any = true;
-        continue;
-      }
+    if (lin && vectorizeLoop(m, f, h)) {
+      any = true;
+      continue;
     }
     bool copy = o.promotable(h);
     if (lin)
@@ -7813,17 +8211,7 @@ bool Opt::vectorizeLoops() {
     Inst* enter = nullptr;
     if (Block* c = copy ? o.promotedCopy(h, enter) : nullptr) {
       Linear lc;
-      Vectorizer w(m, f);
-      bool ok = w.analyze(c) && w.feasible() && w.profitable();
-      if (ok)
-        w.transform();
-      else if (linearize(m, f, c, lc)) {
-        Vectorizer x(m, f);
-        ok = x.analyze(c) && x.feasible() && x.profitable();
-        if (ok)
-          x.transform();
-      }
-      if (ok) {
+      if (vectorizeLoop(m, f, c) || (linearize(m, f, c, lc) && vectorizeLoop(m, f, c))) {
         enter->imm = 0;
         h->rem = any = true;
         continue;
@@ -7840,7 +8228,7 @@ bool Opt::vectorizeLoops() {
     if (!reroll(m, f, h, r))
       continue;
     any = true;
-    if (!vectorizeRolled(m, f, r))
+    if (!vectorizeLoop(m, f, r.head, r.copies))
       unreroll(f, r);
   }
   if (any)
