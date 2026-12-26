@@ -25,6 +25,7 @@ enum BuiltinKind : u8 {
   BK_COMPLEX,
   BK_TYPE_CLASS,
   BK_VEC,
+  BK_CRC,
   BK_LIB,
 };
 enum : u8 { COUNT_ONES,
@@ -61,6 +62,11 @@ static const CBuiltin builtins[] = {
     {"shuffle", BK_VEC, CParser::VEC_SHUFFLE},
     {"shufflevector", BK_VEC, CParser::VEC_SHUFFLE_LIST},
     {"convertvector", BK_VEC, CParser::VEC_CONVERT},
+    {"machine_vector", BK_VEC, CParser::VEC_MACHINE},
+    {"ia32_crc32qi", BK_CRC, 8},
+    {"ia32_crc32hi", BK_CRC, 16},
+    {"ia32_crc32si", BK_CRC, 32},
+    {"ia32_crc32di", BK_CRC, 64},
     {"abs", BK_ABS, 0},
     {"labs", BK_ABS, 1},
     {"llabs", BK_ABS, 2},
@@ -837,6 +843,22 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
   };
   switch (b->kind) {
   case BK_VEC: return end(vecBuiltin(b->arg, l));
+  // SSE4.2's crc32, of a value of b->arg bits
+  case BK_CRC: {
+    auto number = [&](Type* t) {
+      Expr* e = rv(assignment());
+      if (Type* et = e->ty->plain(); !isInt(et) && !et->isFloat())
+        cError(e->loc, "%s is no integer", tn(et));
+      return cast(e, t);
+    };
+    Expr* crc = number(types.tu32);
+    expect(T_COMMA);
+    Type* t = b->arg == 8 ? types.tu8 : b->arg == 16 ? types.tu16
+                                    : b->arg == 32   ? types.tu32
+                                                     : types.tu64;
+    Expr* v = number(t);
+    return end(cast(call(BI_CRC32C, types.tu32, {crc, v}), b->arg == 64 ? types.tu64 : types.tu32));
+  }
   case BK_COUNT: {
     Expr *a = rv(assignment()), *other = nullptr;
     if (b->arg != COUNT_ONES && accept(T_COMMA))

@@ -208,6 +208,7 @@ static constexpr char opNames[] =
     "vreverse\0"
     "vextract\0"
     "vpack\0"
+    "vmach\0"
     "vswap\0"
     "prefetch\0"
     "vfield\0"

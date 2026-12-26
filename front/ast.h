@@ -189,7 +189,8 @@ enum Builtin : u8 { BI_NONE,
                     BI_ATOMIC_LOAD,
                     BI_ATOMIC_STORE,
                     BI_SRET_ADDR,
-                    BI_CONST_EVAL,  // C++: is this constant evaluation?
+                    BI_VEC_MACHINE,  // (instruction, address of the result or 0, those of the vectors)
+                    BI_CONST_EVAL,   // C++: is this constant evaluation?
                     BI_COUNT };
 // C's memory orders (__ATOMIC_*), a last argument of BI_ATOMIC_LOAD, _STORE
 // and _FENCE; without it MO_SEQ_CST
@@ -427,6 +428,7 @@ struct StructDecl {
   StructDecl* base = nullptr;
   u8 poly = 0;            // 0 unknown, 1 checking, 2 yes, 3 no
   bool membered = false;  // member functions checked, implicit ones made
+  bool lanes = false;     // a GNU C vector
   Vec<Func*> slots;       // vtable entries
   Var* vtable = nullptr;
   u8 life = 0;  // needs a destructor: 0 unknown, 1 checking, 2 yes, 3 no

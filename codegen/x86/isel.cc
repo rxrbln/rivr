@@ -3579,9 +3579,9 @@ struct Sel : ISel {
   RIVR_NOINLINE void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 vt = i->op == ::Op::VStore                                                                                                    ? b->ty
-            : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract || i->op == ::Op::VMask ? a->ty
-                                                                                                                                     : i->ty;
+    u8 vt = i->op == ::Op::VStore                                                                                                                            ? b->ty
+            : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract || i->op == ::Op::VMask || i->op == ::Op::VMach ? a->ty
+                                                                                                                                                             : i->ty;
     u32 k = vt == IT_V8 ? 0 : vt == IT_V16 ? 1
                           : vt == IT_V32   ? 2
                                            : 3;  // integer lane index
@@ -4033,6 +4033,31 @@ struct Sel : ISel {
                evex() ? X_EVEX | (nb > 2 ? 0u : (u32)X_V256) : (u32)X_VEX);
       break;
     }
+    case ::Op::VMach: {
+      u32 x = (u32)i->imm, d = v(i), ra = reg(a), rb = i->args.n > 1 ? reg(b) : 0;
+      if (!x) {
+        vcopy(d, ra);
+        break;
+      }
+      const bool two = !(x & XM_UNARY), vexed = vex() || evex() || (x & XM_VEX);
+      if (two && !vexed) {
+        vcopy(d, ra);
+        ra = d;
+      }
+      MInst& m = putP(isVecTy(i->ty) ? VMACH : VMACHG);
+      m.nd = 1;
+      m.nu = i->args.n;
+      m.r[0] = d;
+      m.r[1] = ra;
+      m.r[2] = rb;
+      m.imm = x;
+      m.aux = (vexed ? x & XM_256 ? X_VEX : X_VEX | X_V128 : 0u) | (x & XM_W ? (u32)X_W : 0u);
+      if (evex())
+        for (u32 k = 0; k <= m.nu; k++)
+          if (isVreg(m.r[k]) && isVecTy(k ? i->args[k - 1]->ty : i->ty))
+            mf.restrict(m.r[k], 1);
+      break;
+    }
     case ::Op::VSwap: {
       MInst& m = putI(PSHUFD, v(i), reg(a), 0x4e);
       m.aux = x128();
@@ -4270,7 +4295,7 @@ struct Sel : ISel {
   void inst(Inst* i) override {
     if ((muxFold.n && muxFold[i->id] == 1) || (vredFold.n && vredFold[i->id] == 1))
       return;
-    if (isVecTy(i->ty) || i->op == ::Op::VExtract || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
+    if (isVecTy(i->ty) || i->op == ::Op::VExtract || i->op == ::Op::VMach || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VMask) {
       vinst(i);
       return;

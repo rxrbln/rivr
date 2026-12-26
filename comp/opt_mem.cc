@@ -628,6 +628,51 @@ bool Opt::oneAccess(const Vec<Inst*>& xs, Inst* a, u32 n, u32& lo, u32& hi) {
   return true;
 }
 
+// the constants that the stores write to n adjacent bytes, as one vector from a global
+bool Opt::constVec(const Vec<Inst*>& stores, u32 n, u8 ty) {
+  Block* b = stores[0]->bb;
+  Vec<u8> bytes;
+  u32 at = 0, lo, hi;
+  for (Inst* s : stores)
+    for (u32 k = 0; k < s->size; k++)
+      bytes.push((u8)((u64)s->args[1]->imm >> 8 * k));
+  if (!oneAccess(stores, stores[0]->args[0], n, lo, hi))
+    return false;
+  StrBuf name;
+  name.put(".Lvec.");
+  for (u8 c : bytes)
+    name.put("0123456789abcdef"[c >> 4]).put("0123456789abcdef"[c & 15]);
+  const u32 sym = name.intern();
+  while (M.vecConsts.n <= sym)
+    M.vecConsts.push(0u);
+  u32& gi = M.vecConsts[sym];
+  if (!gi) {
+    Global& g = M.globals.add();
+    g.name = sym;
+    g.sect = Global::RODATA;
+    g.align = g.size = n;
+    g.data = std::move(bytes);
+    if (M.escapes.n)
+      M.escapes.push((u8)0);
+    gi = M.globals.n;
+  }
+  for (Inst* s : stores)
+    at = std::max(at, indexOf(b, s) + 1);
+  const Loc loc = stores[0]->loc;
+  Inst* a = insertAt(b, at++, Op::Global, IT_W, loc);
+  a->imm = gi - 1;
+  Inst* k = insertAt(b, at++, Op::Const, IT_W, loc);
+  k->imm = n / laneBytes(ty);
+  Inst* x = insertAt(b, at++, Op::VLoad, ty, loc, a, k);
+  Inst* st = insertAt(b, at, Op::VStore, IT_VOID, loc, stores[0]->args[0], x);
+  addArg(st, k);
+  x->size = st->size = (u8)laneBytes(ty);
+  x->tc = st->tc = TC_ANY;
+  for (Inst* s : stores)
+    kill(s);
+  return true;
+}
+
 // A part of a slot that is loaded or stored as a vector and also copied in
 // smaller parts (a structure's words or halves) is copied as that vector, in
 // its lanes; so are the zeros or the one value repeated that initialize it.
@@ -652,7 +697,7 @@ bool Opt::wholeCopies() {
     for (Inst* i : b->insts)
       if (!i->dead && (i->op == Op::VLoad || i->op == Op::VStore) && wholeVec(i) && slotAt(i, r)) {
         u8 ty = i->op == Op::VStore ? i->args[1]->ty : i->ty;
-        if (i->size == laneBytes(ty) && !(i->op == Op::VLoad && onlyCopied(i)))
+        if (i->size == laneBytes(ty) && !(i->op == Op::VLoad && !M.vec.casts && onlyCopied(i)))
           vecs.push(r);
       }
   if (!vecs.n)
@@ -672,6 +717,13 @@ bool Opt::wholeCopies() {
   };
   auto partOf = [&](Inst* x) {
     return used(x) && !x->dead && !x->vol && !x->imm && (x->op == Op::Load || x->op == Op::Store ? !x->aux || (M.features & FT_MISALIGNED) : wholeVec(x) && M.vec.bytes);
+  };
+  // vector loads take any address
+  auto source = [&](Inst* x) {
+    Inst* l = x->args[1];
+    if (l->op == Op::Bitcast)
+      l = l->args[0];
+    return x->op == Op::Store && l->op == Op::Load && partOf(l) && l->size == x->size ? l : copySource(x);
   };
   auto bytesOf = [&](Inst* x) { return x->op == Op::Load || x->op == Op::Store ? (u32)x->size : x->size * wholeVec(x); };
   Vec<Inst*> loads, stores;
@@ -769,7 +821,7 @@ bool Opt::wholeCopies() {
           if (st) {
             loads.clear();
             stores.clear();
-            u32 zeros = 0, same = 0;
+            u32 zeros = 0, same = 0, consts = 0;
             i64 at = 0;
             Inst* v0 = ps[0]->args[1];
             u8 lane = laneTy(v.i->op == Op::VStore ? v.i->args[1]->ty : v.i->ty);
@@ -777,15 +829,19 @@ bool Opt::wholeCopies() {
               Inst* l = i->args[1];
               stores.push(i);
               zeros += zero(l);
+              consts += i->op == Op::Store && isC(l) && !isWideTy(l->ty);
               same += i->op == Op::Store && i->size == v.i->size && l->ty == lane &&
                       (l == v0 || (l->op == Op::Const && v0->op == Op::Const && l->imm == v0->imm));
-              if (!isC(l) && (l = copySource(i)) && (!loads.n || (address(l, a) == address(loads[0], a0) && a - a0 == at)))
+              if (!isC(l) && (l = source(i)) && (!loads.n || (address(l, a) == address(loads[0], a0) && a - a0 == at)))
                 loads.push(l);
               at += bytesOf(i);
             }
             if (zeros == ps.n || same == ps.n)
               loads.clear();
-            else if (loads.n != ps.n)
+            else if (consts == ps.n && M.vec.casts) {
+              any |= constVec(ps, n, v.i->op == Op::VStore ? v.i->args[1]->ty : v.i->ty);
+              continue;
+            } else if (loads.n != ps.n)
               continue;
             copy(v.i, n);
             continue;
@@ -796,7 +852,7 @@ bool Opt::wholeCopies() {
             u32 c = 0;
             for (Inst* u : i->users)
               if (u->op != Op::DbgValue) {
-                ok &= (u->op == Op::Store || u->op == Op::VStore) && partOf(u) && u->args[1] == i && copySource(u) == i && u->bb == b;
+                ok &= (u->op == Op::Store || u->op == Op::VStore) && partOf(u) && u->args[1] == i && source(u) == i && u->bb == b;
                 c++;
               }
             ok &= c && (!uses || c == uses);
@@ -1067,7 +1123,8 @@ void Opt::laneSums() {
 }
 
 // A slot, or each part of one, only loaded and stored as one whole vector
-// becomes a value. Copies and zeros take the lane type of the other accesses.
+// becomes a value. Copies and zeros take the lane type of the other accesses,
+// other types are casts (VecUnit::casts).
 void Opt::promoteVectors() {
   u32 ns = f->slots.n;
   if (f->hasEh || !ns)
@@ -1133,7 +1190,7 @@ void Opt::promoteVectors() {
       acc[n].push(u);
       if ((M.vec.bytes && onlyCopied(v)) || (st && zero(v)))
         continue;
-      bad[n] |= ty[n] && ty[n] != v->ty;
+      bad[n] |= ty[n] && ty[n] != v->ty && !M.vec.casts;
       ty[n] = v->ty;
     }
   }
@@ -1144,7 +1201,7 @@ void Opt::promoteVectors() {
     // the values of slots before may have become others
     for (Inst* a : acc[n]) {
       Inst* v = a->op == Op::VStore ? a->args[1] : a;
-      ok = ok && (v->ty == t || (M.vec.bytes && onlyCopied(v)) || (v != a && zero(v)));
+      ok = ok && (v->ty == t || M.vec.casts || (M.vec.bytes && onlyCopied(v)) || (v != a && zero(v)));
     }
     if (!ok)
       continue;
@@ -1164,8 +1221,13 @@ void Opt::promoteVectors() {
       Inst* v = a->op == Op::VStore ? a->args[1] : a;
       if (v->ty == t)
         continue;
-      if (v->op == Op::VSplat) {
+      if (v != a && zero(v)) {
         setArg(a, 1, none);
+        continue;
+      }
+      if (!onlyCopied(v)) {
+        if (v != a)
+          setArg(a, 1, insertAt(a->bb, indexOf(a->bb, a), Op::VMach, t, a->loc, v));
         continue;
       }
       v->ty = t;
@@ -1197,6 +1259,10 @@ void Opt::promoteVectors() {
           continue;
         if (i->op == Op::VLoad) {
           Inst* v = cur ? cur : r.atEntry(b);
+          while (b->insts[q] != i)  // behind a new phi
+            q++;
+          if (v->ty != i->ty)
+            v = insertAt(b, q++, Op::VMach, i->ty, i->loc, v);
           r.subst(i, v);
           replace(i, v);
         } else {

@@ -59,6 +59,15 @@ enum : u32 { X_W = 1u << 0,
              X_KREG = 20,
              X_KMASK = 1u << 22,
              X_POOL = 1u << 23 };
+// Op::VMach's instruction: the opcode byte, its prefix (0, 66, F3, F2) << 8 and
+// map << 10 as vxB has them, and what the operands are
+enum XMach : u32 { XM_W = 1u << 12,
+                   XM_256 = 1u << 13,
+                   XM_IMM = 1u << 14,    // an immediate byte at bit 16
+                   XM_UNARY = 1u << 15,  // no second operand to a result that is another register
+                   XM_GROUP = 1u << 24,  // opcode extension at bit 25, the result over the operand (shifts by the immediate)
+                   XM_RM = 1u << 28,     // the result is the r/m operand
+                   XM_VEX = 1u << 29 };  // VEX.128 only (BMI2 on general registers)
 // SSSE3, SSE4.1 and AVX are levels: each includes the ones before, AVX2 all
 enum Ext : u32 { EXT_AVX2 = 1u << 0,
                  EXT_MMX = 1u << 1,

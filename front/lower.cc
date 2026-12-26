@@ -834,6 +834,46 @@ struct Lower {
     return to->isInt() && to->sign ? norm(v, to) : v;
   }
 
+  // the vector of type t at a, or the store of v there
+  RIVR_NOINLINE Inst* vecAccess(Inst* a, Type* t, Inst* v = nullptr) {
+    Type* e = t->sd->fields[0].ty->elem->plain();
+    const u32 bytes = (u32)t->size();
+    u8 ty = (u8)(e == types.tf32 ? (u32)IT_VF32 : e == types.tf64 ? (u32)IT_VF64
+                                                                  : IT_V8 + __builtin_ctz((u32)e->size()));
+    // a unit of wide floats and narrower integers holds the bytes as floats
+    if (!isVecFloat(ty) && bytes > M.vec.bytes)
+      ty = IT_VF64;
+    Inst* i = v ? emit(Op::VStore, a, v) : emit(Op::VLoad, a);
+    if (v)
+      v->ty = ty;
+    i->ty = v ? (u8)IT_VOID : ty;
+    i->size = (u8)laneBytes(ty);
+    i->tc = TC_ANY;
+    addArg(i, cnst(bytes / i->size));
+    return i;
+  }
+  // an instruction of the target on vectors in memory
+  RIVR_NOINLINE Inst* vecMachine(Expr* e) {
+    auto at = [&](u32 k) { return e->args[k]->ty->plain()->elem->plain(); };
+    auto arg = [&](u32 k) {
+      Inst* v = rval(e->args[k]);
+      return e->args[k]->ty->plain()->kind == Type::Ptr ? vecAccess(v, at(k)) : v;
+    };
+    Inst *a = arg(2), *b = e->args.n > 3 ? arg(3) : nullptr;
+    Inst* r = emit(e->args[0]->ival ? Op::VMach : Op::VSplat, a);
+    if (b)
+      addArg(r, b);
+    if (e->args[0]->ival || isVecTy(r->args[0]->ty)) {
+      r->op = Op::VMach;
+      r->imm = (i64)e->args[0]->ival;
+    }
+    if (e->args[1]->k == EK::Int)
+      return norm(r, e->ty->plain());
+    vecAccess(rval(e->args[1]), at(1), r);
+    mem.clear();
+    return nullptr;
+  }
+
   // sqrt, abs, min, max and fma: float operations, integers by selects
   RIVR_NOINLINE Inst* builtin(Expr* e) {
     if (e->builtin == BI_BITCAST)
@@ -968,6 +1008,8 @@ struct Lower {
     }
     if (e->builtin == BI_CONST_EVAL)
       return owners ? load(vnEmit(Op::Global, nullptr, nullptr, IT_W, constFlag), e->ty, TC_ANY) : cnst(0);
+    if (e->builtin == BI_VEC_MACHINE)
+      return vecMachine(e);
     if (e->builtin == BI_SRET_ADDR)
       return sretPtr;
     if (e->builtin == BI_TRAP) {
@@ -2926,6 +2968,11 @@ struct Lower {
       Inst* m = emit(Op::MemCopy, dst, src);
       addArg(m, n);
       m->ty = IT_VOID;
+      return;
+    }
+    if (t = t->plain(); !dv && !sv && M.vec.casts && t->kind == Type::Struct && t->sd->lanes && t->size() >= 16 && t->size() <= M.vec.maxBytes()) {
+      vecAccess(dst, t, vecAccess(src, t));
+      mem.clear();
       return;
     }
     u32 al = t->align() < from->align() ? t->align() : from->align();

@@ -130,7 +130,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   // the register file: its spill scratch pair is allocated where nothing spills
   vec.regs = 16;
   vec.splatLocal = true;
-  vec.slp = true;
+  vec.slp = vec.casts = true;
   vec.earlyUnroll = true;
   vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_USAT | VC_UMIN | VC_RED;
   vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_USAT | VC_SMIN | VC_RED;
@@ -1059,7 +1059,7 @@ bool X86::enableExt64(ExtQuery q) {
     vec.caps[5] = 0;
     vec.cvtBits = q.name == "mmx" ? 0 : CVT_3DNOW;
     vec.perm = 0;
-    vec.slp = false;
+    vec.slp = vec.casts = false;
     vec.earlyUnroll = false;
     vec.fround[0] = vec.fround[1] = 0;
     vec.entry = 0;
@@ -2990,6 +2990,20 @@ struct X64Emitter : Emitter {
       b8(0xF8);
       b8(0x77);
       break;
+    case VMACH:
+    case VMACHG: {
+      const u32 x = (u32)m.imm, digit = x >> 25 & 7;
+      const u16 pmo = x & 0xfff;
+      if (x & XM_GROUP)
+        vxr(pmo, digit, r0, r1);
+      else if (x & XM_UNARY)
+        vxr(pmo, x & XM_RM ? r1 : r0, 0, x & XM_RM ? r0 : r1);
+      else
+        vxr(pmo, r0, r1, r2);
+      if (x & XM_IMM)
+        b8(x >> 16);
+      break;
+    }
     case VPROLI:
       vxr(vxB(0x66, 1, 0x72), 1, r0, r1);
       b8((u32)m.imm);

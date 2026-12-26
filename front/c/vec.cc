@@ -52,6 +52,7 @@ Type* CParser::vecType(Type* elem, u64 bytes, const Loc& l) {
   cs->name = name.intern();
   cs->loc = l;
   cs->vecElem = elem;
+  cs->lanes = true;
   Type* t = types.A.make<Type>();
   t->kind = Type::Struct;
   t->sd = cs;
@@ -385,10 +386,10 @@ Expr* CParser::vecValue(VecX* x, const Loc& l) {
 }
 
 Type* CParser::vecTruthType(Type* et) const {
-  return et->bits == 8 ? types.ti8 : et->bits == 16                          ? types.ti16
-                                 : et->bits == 32                            ? types.ti32
-                                 : T.wordBits() == 64 && types.ptrBytes == 8 ? tlong
-                                                                             : tllong;
+  return et->bits == 8 ? types.ti8 : et->bits == 16  ? types.ti16
+                                 : et->bits == 32    ? types.ti32
+                                 : tlong->bits == 64 ? tlong
+                                                     : tllong;
 }
 
 Expr* CParser::vecUnary(Tok op, Expr* e, const Loc& l) {
@@ -489,8 +490,63 @@ Expr* CParser::vecConvert(Expr* e, Type* t, bool expl) {
   return vecMade(x, ss, r, l);
 }
 
+// after the '(' of __builtin_machine_vector(T, i, a[, b]): the T that the target's instruction
+// i makes of the vectors, for headers of its intrinsic functions; (T, 0, a): the scalar a in every lane.
+// Integers go in general registers
+Expr* CParser::vecMachine(const Loc& l) {
+  Type* t = typeName_();
+  expect(T_COMMA);
+  const i64 insn = constInt("an instruction");
+  const bool vec = vecElemOf(t);
+  if (!T.vec.casts)
+    cError(l, "'__builtin_machine_vector' is not supported on this target");
+  if (!vec && (!insn || !isInt(t->plain())))
+    cError(l, "%s is no vector", tn(t));
+  Vec<Expr*> args;
+  Vec<Stmt*> ss;
+  Var* r = vec ? newVar(0, t, l) : nullptr;
+  auto at = [&](Var* v) { return addrOf(nameOf(v, l), types.ptr(v->ty)); };
+  if (vec)
+    ss.push(let(r, nullptr, l));
+  args.push(num((u64)insn, types.tu32, l));
+  args.push(vec ? at(r) : num(0, types.tu32, l));
+  while (args.n < 4 && accept(T_COMMA)) {
+    Expr* e = rv(assignment());
+    if (Type* et = vecElemOf(t); !insn && et && args.n == 2 && !vecElemOf(e->ty)) {
+      e = cast(e, et);
+      if (t->size() > (et->isFloat() ? T.vec.maxBytes() : T.vec.bytes)) {
+        VecX* x = vecScalar(e, et);
+        x->n = (u32)(t->size() / et->size());
+        return vecValue(x, l);
+      }
+      args.push(e);
+      break;
+    }
+    if (isInt(e->ty->plain()) && e->ty->plain()->size() <= T.wordBits() / 8) {
+      args.push(cast(e, T.wordBits() == 64 ? types.tu64 : types.tu32));
+      continue;
+    }
+    if (!vecElemOf(e->ty) || e->ty->size() > T.vec.maxBytes())
+      cError(e->loc, "%s is no vector of this target", tn(e->ty));
+    Var* v = newVar(0, e->ty->plain(), l);
+    ss.push(let(v, e, l));
+    args.push(at(v));
+  }
+  if (args.n < 3 || (vec && t->size() > T.vec.maxBytes()))
+    cError(l, "%s is no vector of this target", tn(t));
+  Expr* e = mk(EK::Call, vec ? types.tvoid : t, l);
+  e->builtin = BI_VEC_MACHINE;
+  e->args = A.slice(args);
+  if (!vec)
+    return seq(ss, e);
+  ss.push(exprStmt(e));
+  return vecMade(nullptr, ss, r, l);
+}
+
 // after the '(' of __builtin_shuffle, __builtin_shufflevector or __builtin_convertvector
 Expr* CParser::vecBuiltin(u8 what, const Loc& l) {
+  if (what == VEC_MACHINE)
+    return vecMachine(l);
   auto operand = [&] {
     Expr* e = rv(assignment());
     if (!vecElemOf(e->ty))

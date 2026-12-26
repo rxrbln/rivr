@@ -679,6 +679,7 @@ struct Opt : OptEpochs {
   static u32 wholeVec(Inst* i);
   static bool sameVl(Inst* a, Inst* b);
   static Inst* copySource(Inst* x);
+  bool constVec(const Vec<Inst*>& stores, u32 n, u8 ty);
   Inst* vlAt(Block* b, u32& at, u32 n, u32 size);
   Inst* newVl(Block* b, u32& at, u32 n, u32 size);
   bool oneAccess(const Vec<Inst*>& xs, Inst* a, u32 n, u32& lo, u32& hi);

@@ -174,6 +174,8 @@ OP(PSWAPD,        "pswapd",         scOp(OC_VFP),         10 << 4 | 1,     0xBB)
 OP(PFRCPIT1,      "pfrcpit1",       scOp(OC_VFP),         10 << 4,         0xA6)
 OP(PFRSQIT1,      "pfrsqit1",       scOp(OC_VFP),         10 << 4,         0xA7)
 OP(PFRCPIT2,      "pfrcpit2",       scOp(OC_VFP),         10 << 4,         0xB6)  // 3DNow!: d, d, s
+OP(VMACH,         "vmach",          scOp(OC_VALU))  // d, a[, b], imm: XMach
+OP(VMACHG,        "vmachg",         scOp(OC_VALU))  // general d
 OP(VPROLI,        "vprol",          scOp(OC_VALU))  // AVX-512 rotate left: d, a, imm
 OP(PCMPEQB,       "pcmpeqb",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 1, 0x74))
 OP(PCMPEQW,       "pcmpeqw",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 1, 0x75))  // like PCMPEQD

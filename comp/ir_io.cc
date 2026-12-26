@@ -333,6 +333,7 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::StackRestore: lo = hi = 1; return;
   case Op::IToF:
   case Op::VLoad:
+  case Op::VMach:
     lo = 1;
     hi = 2;
     return;

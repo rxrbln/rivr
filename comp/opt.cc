@@ -7099,6 +7099,7 @@ u32 Opt::needs(Inst* u, u32 k, u32 du) {
     u32 b = isVecTy(u->ty) && !isVecFloat(u->ty) ? laneBytes(u->ty) * 8u : W;
     return b < W ? b : W;
   }
+  case Op::VMach: return u->imm >> 12 & 1 ? W : std::min(W, 32u);
   case Op::DbgValue: return 0;
   default: return W;
   }
@@ -9394,6 +9395,8 @@ void Opt::run() {
     if (joined || vecSlots()) {
       // copies as vectors may read what vector loops wrote
       changed = false;
+      if (M.vec.casts)
+        PASS(promoteVectors);
       PASS(forwardLoads);
       PASS(promoteVectors);
       if (changed) {

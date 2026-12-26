@@ -194,8 +194,11 @@ enum class Op : u8 {
   VExtract,  // element imm of the vector viewed as size-byte lanes: a word, zero extended, or a float (VecUnit::lanes);
              // on partial units (v, vl), under the length v was stored with
   // VPack(a, b) (units with slp): lane 0 = a, lane 1 = b (2-wide SLP);
-  // VSwap(v): swaps the halves of a 16-byte vector
+  // VSwap(v): swaps the halves of a 16-byte vector;
+  // VMach(a[, b]): the target's instruction imm (x86: XMach) of vectors, without
+  // effects, its result one or a word, as may be its operands (of 32 bits without bit 12); imm 0: a's bytes as lanes of another type
   VPack,
+  VMach,
   VSwap,
   // Prefetch(addr): a hint to load the line at addr (imm 1: for a store);
   // it never faults
@@ -963,6 +966,7 @@ struct VecUnit {
   bool bswap = false;                   // Bswap of 16-, 32- and 64-bit lanes
   u8 zip[2] = {};                       // VZip on lanes of these bytes (1 | 2 | 4 | 8): interleaved halves, even and odd lanes
   bool permPart = false;                // VStore aux 4 of fewer bytes than a block
+  bool casts = false;                   // VMach: registers of bytes in memory order, whatever their lanes
   bool slp = false;                     // 2-wide f64 SLP (VPack, VSwap, 2-lane VLoad/VStore)
   bool permMem = false;                 // VPerm reads a constant control from memory (no register)
   bool earlyUnroll = false;             // unroll fixed-width EarlyExit loops 4x
@@ -1126,6 +1130,7 @@ struct IRModule {
   bool unrollKnown = false;         // only those of constant trip counts
   bool hasPgo = false;              // profile-guided optimization data loaded (-fprofile-use)
   i8 mainCalled = -1;               // -1 unknown, 0 main never called/addressed, 1 called/addressed
+  Vec<u32> vecConsts;               // by Sym, the bytes in a name: the global with that vector, index + 1
   mutable Vec<u32> funcBySym;       // by Sym: func index + 1 (0 none)
   mutable u32 funcBySymN = 0;
 };

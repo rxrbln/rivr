@@ -2754,7 +2754,8 @@ struct CParser : ConstHooks {
   struct VecX;
   enum : u8 { VEC_SHUFFLE,
               VEC_SHUFFLE_LIST,
-              VEC_CONVERT };
+              VEC_CONVERT,
+              VEC_MACHINE };
   Vec<Type*> vecTypes;
   Vec<VecX*> vecs;  // by Expr::ival of their values, from 1
   Loc vecAttr;      // of the attribute read last, until a type takes it
@@ -2785,6 +2786,7 @@ struct CParser : ConstHooks {
   Expr* vecSelect(Expr* c, Expr* a, Expr* b, const Loc& l);
   Expr* vecConvert(Expr* e, Type* t, bool expl);
   Expr* vecBuiltin(u8 what, const Loc& l);
+  Expr* vecMachine(const Loc& l);
   // __int128 (wide.cc): CStruct::wide, 0 for other types
   Type* wideTypes[2] = {};
   // is d no class for the language?
