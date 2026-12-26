@@ -1763,6 +1763,7 @@ struct Lower {
       c.argBits.push(x);
     c.retBits = s.retBits;
     c.argStack = s.argStack;
+    c.named = s.named;
     c.pop = s.pop;
     c.ngr = s.ngr;
     c.nfr = s.nfr;

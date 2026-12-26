@@ -71,7 +71,7 @@ struct AbiSig {
   AbiPart ret;
   Vec<ArgLoc> locs, rets;
   Vec<u32> locFirst;
-  u32 argStack = 0, pop = 0;
+  u32 argStack = 0, pop = 0, named = 0;
   u32 stackAlign = 0;   // the largest of an aggregate there (x86-64)
   u8 ngr = 0, nfr = 0;  // integer and float argument registers used up
   i32 vaOff = 0;        // of the first argument of '...' from the stack arguments

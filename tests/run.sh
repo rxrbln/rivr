@@ -282,6 +282,7 @@ obj_cc() {
 	hppa64) echo "${HPPA64_CROSS}gcc" ;;
 	bfin) command -v ${BFIN_SIM%% *} > /dev/null && echo "$BFIN_CC" ;;
 	x86-64-windows) echo "clang --target=x86_64-pc-windows-msvc" ;;
+	i386-windows) echo "clang --target=i686-pc-windows-msvc -mrtd" ;;
 	*-win*|i386-dos|ppc-macos|m68k-amigaos) ;;
 	*) echo "clang --target=$(clang_target $1)" ;;
 	esac

@@ -467,6 +467,7 @@ struct CallSig {
   u8 retBits = 0;
   u32 argStack = 0;
   u32 pop = 0;
+  u32 named = 0;        // i386 Windows: the bytes of the parameters in a stdcall name
   u8 ngr = 0, nfr = 0;  // argument registers used up by the parameters (va_start)
   bool variadic = false;
 };
@@ -489,6 +490,7 @@ inline void copyCallSig(CallSig& d, const CallSig& s) {
     d.argBits.push(x);
   d.retBits = s.retBits;
   d.argStack = s.argStack;
+  d.named = s.named;
   d.pop = s.pop;
   d.ngr = s.ngr;
   d.nfr = s.nfr;

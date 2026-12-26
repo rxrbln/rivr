@@ -148,6 +148,7 @@ struct Abi {
   bool gpr = false;   // o32: a non-float argument came first
   bool full = false;  // AVR: the rest goes on the stack
   u32 csize = 0;      // the C size of the scalar being placed, 0 unknown
+  u32 elsewhere = 0;  // i386 Windows: bytes of parameters not on the stack
 
   // Microsoft x64: stack arguments follow the home space of the four in registers
   Abi(const IRModule& m, AbiSig& s) : M(m), sig(s) {
@@ -714,6 +715,12 @@ struct Abi {
       avr(a.size);
       return;
     case CC_I386:
+      // Microsoft: by reference where an attribute aligns it above its fields; a name counts its size
+      if (M.pe && !variadic && raised(a)) {
+        indirect(p);
+        elsewhere += (u32)alignUp(a.size, 4) - 4;
+        return;
+      }
       imageWords(a, p, 4);
       for (u32 k = 0; k < p.pieces.n; k++)
         stackSlot(4, false);
@@ -964,6 +971,13 @@ struct Abi {
     st += size;
   }
   // a pointer to a copy
+  // aligned above its fields
+  static bool raised(const AbiArg& a) {
+    u32 most = a.leaves.n ? 4 : 8;
+    for (const AbiLeaf& l : a.leaves)
+      most = std::max(most, (u32)l.size);
+    return a.align > most;
+  }
   RIVR_NOINLINE void indirect(AbiPart& p) {
     p.indirect = true;
     scalar(IT_W, p);
@@ -1533,7 +1547,7 @@ struct Abi {
     sig.argStack = cc.align > 1 ? (u32)alignUp(raw, cc.align) : raw;
     // i386 Windows: stdcall, the callee pops its arguments (as MSVC's /Gz)
     if (M.cc == CC_I386 && M.pe)
-      sig.pop = sig.argStack;
+      sig.pop = sig.argStack, sig.named = sig.argStack - (sig.sret ? 4 : 0) + elsewhere;
     // result words: integers and floats in their result registers; a pair's
     // low word first, in the higher register on big endian; SPARC numbers
     // singles (doubles in even pairs), V9 aggregates by offset; SH-4 too

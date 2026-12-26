@@ -1008,7 +1008,7 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted) {
       i32 atVal = !w64 && o.ir && i < o.ir->funcs.n && !o.ir->funcs[i]->cConv
-                      ? (i32)(o.ir->funcs[i]->abi.argStack - (o.ir->funcs[i]->sret ? w : 0))
+                      ? (i32)o.ir->funcs[i]->abi.named
                       : -1;
       u32 fsec = funcSec[i] ? funcSec[i] : text;
       u32 foff = funcSec[i] ? 0 : o.funcs[i].off;
@@ -1047,7 +1047,7 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       if (o.funcs[sym].emitted || funcSym[sym] != ~0u)
         return;
       i32 atVal = !w64 && o.ir && sym < o.ir->funcs.n && !o.ir->funcs[sym]->cConv
-                      ? (i32)(o.ir->funcs[sym]->abi.argStack - (o.ir->funcs[sym]->sret ? w : 0))
+                      ? (i32)o.ir->funcs[sym]->abi.named
                       : -1;
       funcSym[sym] = atVal >= 0 ? symPre(pre, "", S(o.funcs[sym].name), atVal, 0, 0, SYM_FUNCTION, SYM_EXTERNAL)
                                 : internUndef(o.funcs[sym].name, SYM_FUNCTION);
