@@ -56,8 +56,12 @@ RIVR_NOINLINE void Sema::signature(Func* f) {
         continue;
       }
       seenDef = true;
-      if (!bad(p.var->ty))
-        same(p.def->loc, value(p.def, p.var->ty), p.var->ty);
+      if (!bad(p.var->ty)) {
+        Type* dt = value(p.def, p.var->ty);
+        same(p.def->loc, dt, p.var->ty);
+        if (noCopy(p.var->ty) && !bad(dt) && !isMoveVal(p.def))
+          copied(p.def->loc, p.var->ty);
+      }
     } else if (seenDef) {
       errorAt(p.loc, "default argument missing for parameter '%s'", S(p.name));
     }

@@ -517,7 +517,9 @@ void CParser::mangleFuncTo(StrBuf& b, const CxxFunc* cf, char variant, MangleSub
     b.put(oc);
   else if (std::string_view lit = "operator\"\""; nm.substr(0, lit.size()) == lit) {
     b.put("li");
-    mangleNamePart(b, nm.substr(nm.find_first_not_of(' ', lit.size())));
+    size_t pos = nm.find_first_not_of(' ', lit.size());
+    if (pos != std::string_view::npos)
+      mangleNamePart(b, nm.substr(pos));
   } else if (conv) {
     b.put("cv");
     mangleType(b, full(sig->retTy, sig->retConst, sig->retRef, sig->retRvalRef), &subs);

@@ -212,7 +212,8 @@ bool cLibBuiltin(Sym s) {
 }
 
 static Expr* bitsOf(CParser& p, Expr* x, const Loc& l) {
-  Type* ut = x->ty->bits == 32 ? types.tu32 : types.tu64;
+  Type* ut = x->ty->bits == 16 ? types.tu16 : x->ty->bits == 32 ? types.tu32
+                                                                : types.tu64;
   if (x->k == EK::Float)
     return p.num(x->ival, ut, l);
   Expr* e = p.mk(EK::Call, ut, l);
@@ -228,8 +229,6 @@ Expr* CParser::fpArg(Vec<Stmt*>& ss, Type* t, const Loc& l) {
   Expr* a = rv(assignment());
   if (!t)
     t = a->ty->plain()->isFloat() ? a->ty->plain() : types.tf64;
-  if (t->bits == 16)
-    t = types.tf32;
   noLongDouble(t, l);
   if (t == tldouble && !longDouble())
     t = types.tf64;
@@ -281,10 +280,16 @@ Expr* CParser::fpTest(u8 what, Expr* x, const Loc& l) {
     return i(binary(T_ANDAND, both(T_LT, T_ANDAND, inf), unary(T_BANG, tiny, l), l));
   }
   Expr* b = bitsOf(*this, x, l);
+  if (b->ty->bits < 32)
+    b = cast(b, types.tu32);
   Type* ut = b->ty;
   auto k = [&](u64 v) { return num(v, ut, l); };
   auto bin = [&](Tok op, Expr* p, u64 v) { return binary(op, p, k(v), l); };
-  const u64 sign = 1ull << (t->bits - 1), min = 1ull << (t->bits == 32 ? 23 : 52), inf = t->bits == 32 ? 0x7f800000 : 0x7ffull << 52;
+  const u64 sign = 1ull << (t->bits - 1);
+  const u64 min = 1ull << (t->bits == 16 ? 10 : t->bits == 32 ? 23
+                                                              : 52);
+  const u64 inf = t->bits == 16 ? 0x7c00ull : t->bits == 32 ? 0x7f800000ull
+                                                            : 0x7ffull << 52;
   switch (what) {
   case TEST_INF: return i(bin(T_EQ, bin(T_AMP, b, sign - 1), inf));
   case TEST_FINITE: return i(bin(T_NE, bin(T_AMP, b, inf), inf));
@@ -900,7 +905,7 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
                                     : isPtr(t)                ? 5
                                     : t->isFloat()            ? 8
                                     : complexElemOf(t)        ? 9
-                                    : t->sd->isUnion          ? 13
+                                    : t->sd && t->sd->isUnion ? 13
                                                               : 12;
     return end(num(c, ti, l));
   }

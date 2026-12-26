@@ -3222,6 +3222,15 @@ Expr* CParser::cxxPassArg(Expr* a, const CxxParam& p, Vec<Stmt*>& pre, const Loc
   return cxxArgCopy(a, (CStruct*)p.ty->plain()->sd, pre, l);
 }
 
+static bool wholeObject(const Expr* p) {
+  if (!p || p->ty->plain()->kind != Type::Ptr)
+    return false;
+  const Type* t = p->ty->plain()->elem->plain();
+  while (p->k == EK::Cast)
+    p = p->a;
+  return p->k == EK::AddrOf && p->a->k == EK::Name && p->a->var && p->a->var->ty->plain() == t;
+}
+
 Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs, const Loc& l, bool nonVirtual, Expr* vtt) {
   if (cf->isDeleted)
     cError(l, "use of deleted function '%s'", S(cf->name));
@@ -3262,6 +3271,12 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
   if (cf->owner && cf->member != MK_STATIC) {
     Type* wantPtr = types.ptr(cf->owner->ty);
     Expr* tp = thisPtr;
+    if (cf->isVirtual && !nonVirtual && !cf->isPure && thisPtr->ty->plain()->kind == Type::Ptr) {
+      const Type* et = thisPtr->ty->plain()->elem->plain();
+      const CStruct* cs = et->kind == Type::Struct ? (const CStruct*)et->sd : nullptr;
+      if ((cs && cs->isFinal) || wholeObject(thisPtr))
+        nonVirtual = true;
+    }
     if (tp->ty->plain() != wantPtr) {
       if (tp->ty->plain()->kind == Type::Ptr && tp->ty->plain()->elem->plain()->kind == Type::Struct)
         tp = cxxToBase(tp, cf->owner, l);
@@ -3961,7 +3976,7 @@ Expr* CParser::cxxDeleteExpr(const Loc& l) {
   } else {
     CStruct* cs = elemTy->kind == Type::Struct ? (CStruct*)elemTy->sd : nullptr;
     Expr* sz = cs ? num(elemTy->size(), tuintptr(), l) : nullptr;
-    if (cs && cs->dtorFn && cs->dtorFn->isVirtual) {
+    if (cs && cs->dtorFn && cs->dtorFn->isVirtual && (!cs->isFinal || cs->dtorFn->isPure)) {
       Vec<Expr*> args;
       if (global) {
         // the whole object's memory

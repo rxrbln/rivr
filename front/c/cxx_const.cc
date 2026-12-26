@@ -118,7 +118,7 @@ bool CParser::address(Expr* e, Address& a) const {
     i64 idx = 0;
     if (!base || base->k != EK::Str || !evalInt(e->b, idx) || idx < 0)
       return false;
-    std::string_view sv = strtab.str(base->sym);
+    std::string_view sv(strtab.str(base->sym), strtab.len(base->sym));
     if ((u64)idx > sv.size())
       return false;
     u8 ch = (u64)idx < sv.size() ? (u8)sv[(size_t)idx] : 0;
@@ -244,7 +244,7 @@ bool CParser::evalInt(Expr* e, i64& v) const {
 }
 
 // the variables of statements that are run on their own
-struct CParser::ConstVars {
+struct CParser::ConstVars : CSaved {
   struct Seen {
     Var* v;
     u32 id;
@@ -253,6 +253,9 @@ struct CParser::ConstVars {
   Vec<Seen> all;
   bool known = true;  // no others than constants
   bool ok = true;
+  ConstVars() {
+    undo = [](CSaved* s) { ((ConstVars*)s)->restore(); };
+  }
   Seen& see(Var* v) {
     if (v->id >= all.n || all[v->id].v != v) {
       all.push(Seen{v, v->id, v->global, v->mem, false});
@@ -302,12 +305,17 @@ struct CParser::ConstVars {
         s.v->global = s.v->mem = true;
       }
   }
-  ~ConstVars() {
+  void restore() {
     for (const Seen& s : all) {
       s.v->id = s.id;
       s.v->global = s.global;
       s.v->mem = s.mem;
     }
+    all.clear();
+  }
+  ~ConstVars() {
+    restore();
+    cSaved = up;
   }
 };
 

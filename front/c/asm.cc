@@ -1268,7 +1268,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         i64 v;
         u32 rt = aReg(argStrs[0], w32);
         std::string_view s = argStrs[1];
-        if (!number(s.substr(s[0] == '#'), v) || v < 0 || v > (w32 ? 31 : 63))
+        if (!number(s.substr(!s.empty() && s[0] == '#'), v) || v < 0 || v > (w32 ? 31 : 63))
           bad("invalid bit number", s);
         emit32(0x36000000u | (u32)(mn == "tbnz") << 24 | (u32)(v >> 5) << 31 | (u32)(v & 31) << 19 | rt);
         jumpTo(argStrs[2], A64_IMM14, 4);
@@ -1277,7 +1277,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       if (mn == "svc" && na == 1) {
         i64 v;
         std::string_view s = argStrs[0];
-        if (!number(s.substr(s[0] == '#'), v) || v < 0 || v > 0xffff)
+        if (!number(s.substr(!s.empty() && s[0] == '#'), v) || v < 0 || v > 0xffff)
           bad("invalid immediate", s);
         emit32(0xD4000001u | (u32)v << 5);
         continue;

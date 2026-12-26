@@ -523,14 +523,15 @@ void CParser::cxxComplete(CStruct* cs, const Loc& l) {
     pendingGt = false;
     inTmplArg = false;
     cs->deferredBodyTok = 0;
-    cs->instantiating = true;
-    if (accept(T_COLON))
-      cxxParseBaseList(cs);
-    Spec sp;
-    sp.packed = cs->deferredPacked;
-    sp.align = cs->deferredAlign;
-    cxxClassBody(cs, sp);
-    cs->instantiating = false;
+    {
+      SaveVal<bool> instGuard(cs->instantiating, true);
+      if (accept(T_COLON))
+        cxxParseBaseList(cs);
+      Spec sp;
+      sp.packed = cs->deferredPacked;
+      sp.align = cs->deferredAlign;
+      cxxClassBody(cs, sp);
+    }
     leave(mark);
     fn = savedF;
     curCxxFn = savedFn;
@@ -1955,10 +1956,13 @@ Sym CParser::parseOperatorName() {
   case T_LBRACK: expect(T_RBRACK); return strtab.intern("operator[]");
   case T_LPAREN: expect(T_RPAREN); return strtab.intern("operator()");
   case T_STR: {
+    if (std::string_view(S(toks[at - 1].s)) != "\"\"")
+      cError(l, "expected empty string literal after 'operator'");
+    if (k() != T_IDENT)
+      cError(loc(), "expected literal suffix identifier after 'operator\"\"'");
     StrBuf nm;
     nm.put("operator\"\"");
-    if (k() == T_IDENT)
-      nm.put(S(toks[at++].s));
+    nm.put(S(toks[at++].s));
     return nm.intern();
   }
   default: cError(l, "unsupported operator overload");
@@ -3397,12 +3401,31 @@ Expr* CParser::atomicBuiltin(std::string_view s, const Loc& l) {
     return side.n ? seq(side, e) : e;
   };
   if (n == "always_lock_free" || n == "is_lock_free") {
-    i64 sz = constInt("a size");
+    Expr* szE = assignment();
     unevalDepth++;
     arg();
     unevalDepth--;
-    bool lf = sz > 0 && (u64)sz <= T.wordBits() / 8 && !(sz & (sz - 1)) && (T.features & (FT_ATOMIC | FT_CAS));
-    return done(num(lf, types.tbool, l));
+    bool hasAtom = (T.features & (FT_ATOMIC | FT_CAS)) != 0;
+    u64 maxSz = T.wordBits() / 8;
+    i64 sz = 0;
+    if (evalInt(szE, sz)) {
+      bool lf = hasAtom && sz > 0 && (u64)sz <= maxSz && !(sz & (sz - 1));
+      return done(num(lf, types.tbool, l));
+    }
+    if (n == "always_lock_free")
+      cError(szE->loc, "a size must be a constant expression");
+    if (!hasAtom || unevalDepth) {
+      if (!unevalDepth)
+        side.push(effect(szE));
+      return done(num(0, types.tbool, l));
+    }
+    Var* sv = newVar(0, tuintptr(), l);
+    side.push(let(sv, convert(szE, tuintptr(), "size"), l));
+    Expr* nz = binary(T_NE, nameOf(sv, l), num(0, tuintptr(), l), l);
+    Expr* le = binary(T_LE, nameOf(sv, l), num(maxSz, tuintptr(), l), l);
+    Expr* p2 = binary(T_EQ, binary(T_AMP, nameOf(sv, l), binary(T_MINUS, nameOf(sv, l), num(1, tuintptr(), l), l), l),
+                      num(0, tuintptr(), l), l);
+    return done(cast(binary(T_ANDAND, binary(T_ANDAND, nz, le, l), p2, l), types.tbool));
   }
   Expr* p = rv(assignment());
   if (!isPtr(p->ty))
@@ -4183,9 +4206,11 @@ Type* CParser::wideString(u32 n) {
 void CParser::wideElems(Type* et, Vec<u32>& out) {
   for (; k() == T_STR; at++) {
     const char* p = S(peek().s);
-    while (*p++ != '"')
-      ;
-    while (*p != '"') {
+    while (*p && *p != '"')
+      p++;
+    if (*p == '"')
+      p++;
+    while (*p && *p != '"') {
       bool unit = *p == '\\' && (p[1] | 32) != 'u';
       u32 c = cWideChar(p);
       if (et->bits == 16 && c > 0xffff && !unit) {
@@ -4227,9 +4252,11 @@ Expr* CParser::string() {
       et = tchar8;
       rank = cxx ? 3 : 0;
     }
-    while (*p++ != '"')
-      ;
-    while (*p != '"')
+    while (*p && *p != '"')
+      p++;
+    if (*p == '"')
+      p++;
+    while (*p && *p != '"')
       if (*p == '\\') {
         bool uni = p[1] == 'u' || p[1] == 'U';
         u32 c = cEscape(p);

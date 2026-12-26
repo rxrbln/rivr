@@ -177,6 +177,44 @@ struct Lexer {
         loc.col = (u32)(p - line) + 1;
         p += c == '#' ? 1 : 2;
         return true;
+      } else if (idStart(c)) {
+        bol = false;
+        if (cxx && (c == 'R' || c == 'L' || c == 'U' || c == 'u')) {
+          u32 pre = c == 'R' ? 0 : (c == 'u' && p + 1 < end && p[1] == '8') ? 2
+                                                                            : 1;
+          if (p + pre + 1 < end && p[pre] == 'R' && p[pre + 1] == '"') {
+            const char* q = p + pre + 2;
+            const char* ds = q;
+            while (q < end && *q != '(' && *q != ')' && *q != '\\' && *q != ' ' && *q != '\t' && *q != '\n' && *q != '\r' &&
+                   (q - ds) < 16)
+              q++;
+            if (q < end && *q == '(') {
+              std::string_view delim(ds, (size_t)(q - ds));
+              q++;
+              while (q < end) {
+                if (*q == ')' && (size_t)(end - q) > delim.size() + 1 &&
+                    std::string_view(q + 1, delim.size()) == delim && q[1 + delim.size()] == '"') {
+                  q += 2 + delim.size();
+                  break;
+                }
+                char ch = *q++;
+                if (ch == '\r') {
+                  if (q < end && *q == '\n')
+                    q++;
+                  loc.line++;
+                  line = q;
+                } else if (ch == '\n') {
+                  loc.line++;
+                  line = q;
+                }
+              }
+              p = q;
+              continue;
+            }
+          }
+        }
+        while (p < end && idCont(*p))
+          p++;
       } else if (c == '"' || c == '\'') {
         bol = false;
         char q = *p++;
@@ -299,11 +337,15 @@ struct Lexer {
             take();
             cur();
           }
-          take();
+          if (p < end)
+            take();
         }
-        if (cur() == q)
+        bool closed = false;
+        if (cur() == q) {
           take();
-        t.k = buf.size() > 1 && buf.back() == q ? (q == '"' ? (u16)T_STR : (u16)C_CHAR) : (u16)C_OTHER;
+          closed = true;
+        }
+        t.k = closed ? (q == '"' ? (u16)T_STR : (u16)C_CHAR) : (u16)C_OTHER;
         t.s = buf.intern();
       }
       return true;
@@ -357,8 +399,11 @@ struct Lexer {
             break;
           bool e = ch == 'e' || ch == 'E' || ch == 'p' || ch == 'P';
           take();
-          if (e && (cur() == '+' || *p == '-'))
-            take();
+          if (e) {
+            char next = cur();
+            if (next == '+' || next == '-')
+              take();
+          }
         }
         t.s = buf.intern();
       }
@@ -478,6 +523,8 @@ struct PP {
   Vec<Pair<Sym, Macro*>> pushed;  // #pragma push_macro
   Vec<Sym> guardOf;               // by pathSym: 0 = none, ONCE_GUARD = #pragma once, else guard macro Sym
   u32 counter = 0, depth = 0, macroDepth = 0;
+  static constexpr u64 MAX_EXP_TOKENS = 64ull << 20;
+  u64 expTokens = 0;
   Sym punctSym[C_OTHER + 1] = {};
   Sym sDefined, sVaArgs, sVaOpt, sHasInclude, sHasNext;
   Sym sEmbed, sHasEmbed;
@@ -746,6 +793,8 @@ struct PP {
     quote = v[0].k == T_STR;
     if (quote) {
       std::string_view s = S(v[0].s);
+      if (s.size() < 2 || s[0] != '"' || s.back() != '"')
+        return false;
       name.put(s.substr(1, s.size() - 2));
       return true;
     }
@@ -832,8 +881,10 @@ struct PP {
       size_t n = fread(part, 1, want < sizeof part ? (size_t)want : sizeof part, in);
       if (!n)
         break;
-      if (n > INT32_MAX - (size_t)bytes.size())
+      if (n > INT32_MAX - (size_t)bytes.size()) {
+        fclose(in);
         cError(l, "'%s' is too large", path);
+      }
       bytes.put(std::string_view(part, n));
       want -= n;
     }
@@ -988,13 +1039,18 @@ struct PP {
           return (i32)k;
     return -1;
   }
+  void countExp(u64 n, const Loc& l) {
+    if ((expTokens += n) > MAX_EXP_TOKENS)
+      cError(l, "macro expansion exceeded token limit");
+  }
   // the body [from, to) with the arguments in place (6.10.3)
-  void subst(Macro* m, u32 from, u32 to, Vec<Vec<CTok>>& av, bool all, Vec<CTok>& out) {
+  void subst(Macro* m, u32 from, u32 to, Vec<Vec<CTok>>& av, bool all, Vec<CTok>& out, const Loc& loc, bool inVaOpt = false) {
     const Vec<CTok>& b = m->body;
     bool glue = false;     // the next token joins the last one
     bool nothing = false;  // ... which was an empty argument
     bool space = false;    // an empty one had white space before it
     auto add = [&](const CTok& t) {
+      countExp(1, loc);
       if (glue && out.n && !nothing && cxx && out.back().k == T_STR && t.k == T_IDENT) {
         out.push(t);  // a user-defined literal's suffix is a token of its own
         out.back().sp = false;
@@ -1007,6 +1063,8 @@ struct PP {
       glue = nothing = space = false;
     };
     auto addAll = [&](const Vec<CTok>& v, const CTok& at) {
+      if (v.n > 1)
+        countExp(v.n - 1, loc);
       for (u32 j = 0; j < v.n; j++)
         if (j) {
           out.push(v[j]);
@@ -1031,24 +1089,45 @@ struct PP {
           glue = false;
           if (!all)
             out.pop();
-          for (const CTok& x : av[(u32)p])
-            out.push(x);
+          Vec<CTok>& a = av[(u32)p];
+          if (a.n) {
+            if (k + 1 < to && b[k + 1].k == C_PASTE) {
+              countExp(a.n, loc);
+              for (const CTok& x : a)
+                out.push(x);
+            } else {
+              Vec<CTok> e;
+              expandAll(a, e);
+              if (!e.n) {
+                space |= a[0].sp;
+              } else {
+                countExp(e.n, loc);
+                e[0].sp |= a[0].sp;
+                for (const CTok& x : e)
+                  out.push(x);
+              }
+            }
+          }
         }
         continue;
       }
       if (m->dots && t.k == T_IDENT && t.s == sVaOpt && k + 1 < to && b[k + 1].k == T_LPAREN) {
+        if (inVaOpt)
+          cError(t.loc, "__VA_OPT__ cannot be nested");
         u32 nest = 0, e = k + 1;
         for (; e < to; e++) {
           nest += b[e].k == T_LPAREN;
           if (b[e].k == T_RPAREN && !--nest)
             break;
         }
+        if (e >= to)
+          cError(t.loc, "unterminated __VA_OPT__");
         Vec<CTok> v;
         if (av.back().n) {
           Vec<CTok> vaExp;
           expandAll(av.back(), vaExp);
           if (vaExp.n)
-            subst(m, k + 2, e, av, all, v);
+            subst(m, k + 2, e, av, all, v, loc, true);
         }
         if (!v.n) {
           nothing = e + 1 < to && b[e + 1].k == C_PASTE && !(glue && out.n && !nothing);
@@ -1105,6 +1184,7 @@ struct PP {
       return true;
     }
     if (!m->func && !m->hasPaste) {
+      countExp(m->body.n ? m->body.n : 1, t.loc);
       gap |= !m->body.n && (t.sp || t.nl);
       if (!m->body.n)
         return true;
@@ -1135,7 +1215,8 @@ struct PP {
       }
       all = args(m, t, av);
     }
-    subst(m, 0, m->body.n, av, all, out);
+    countExp(1, t.loc);
+    subst(m, 0, m->body.n, av, all, out, t.loc);
     for (CTok& x : out) {
       x.loc = t.loc;
       x.nl = false;
@@ -1739,16 +1820,20 @@ struct PP {
         macros[v[0].s] = nullptr;
     } else if (isSym(d, sPragma)) {
       restOfLine(v);
-      if (v.n && isSym(v[0], sOnce))
+      if (v.n && isSym(v[0], sOnce)) {
         setGuard(f->pathSym, ONCE_GUARD);
-      else
+      } else {
+        spoilGuard(f);
         pragma(v, d.loc);
+      }
     } else if (isSym(d, sError)) {
+      spoilGuard(f);
       restOfLine(v);
       StrBuf b;
       spell(v, b);
       cError(d.loc, "#error %s", b.c_str());
     } else if (isSym(d, sLine) || d.k == C_NUM) {
+      spoilGuard(f);
       if (d.k == C_NUM)  // # N "FILE", as preprocessed files have them
         v.push(d);
       restOfLine(v);
@@ -1790,7 +1875,7 @@ int cPrec(u16 k) {
 
 i64 cCharValue(const char* p, bool wide, bool unsignedChar) {
   u32 n = 0, v = 0;
-  for (; *p != '\''; n++) {
+  for (; *p && *p != '\''; n++) {
     u32 c = wide ? cWideChar(p) : *p == '\\' ? cEscape(p)
                                              : (u8)*p++;
     v = wide ? c : v << 8 | (u8)c;
@@ -1829,6 +1914,8 @@ void cPutUtf8(StrBuf& b, u32 c) {
 
 u32 cEscape(const char*& p) {
   p++;
+  if (!*p)
+    return 0;
   char c = *p++;
   auto hex = [](char c) { return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10
                                                                                                      : -1; };
@@ -2056,18 +2143,20 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__UINT_FAST32_TYPE__", l64 ? "long unsigned int" : "unsigned int");
   def("__UINT_FAST64_TYPE__", l64 ? "long unsigned int" : "long long unsigned int");
   def("__CHAR_BIT__", "8");
+  const u32 maxAtom = (T.features & (FT_ATOMIC | FT_CAS)) ? T.wordBits() / 8 : 0;
+  auto lockFree = [&](u32 sz) { return sz <= maxAtom ? "2" : "0"; };
   def("__GCC_ATOMIC_TEST_AND_SET_TRUEVAL", "1");
-  def("__GCC_ATOMIC_BOOL_LOCK_FREE", "2");
-  def("__GCC_ATOMIC_CHAR_LOCK_FREE", "2");
-  def("__GCC_ATOMIC_CHAR8_T_LOCK_FREE", "2");
-  def("__GCC_ATOMIC_CHAR16_T_LOCK_FREE", "2");
-  def("__GCC_ATOMIC_CHAR32_T_LOCK_FREE", "2");
-  def("__GCC_ATOMIC_WCHAR_T_LOCK_FREE", "2");
-  def("__GCC_ATOMIC_SHORT_LOCK_FREE", "2");
-  def("__GCC_ATOMIC_INT_LOCK_FREE", "2");
-  def("__GCC_ATOMIC_LONG_LOCK_FREE", "2");
-  def("__GCC_ATOMIC_LLONG_LOCK_FREE", "2");
-  def("__GCC_ATOMIC_POINTER_LOCK_FREE", "2");
+  def("__GCC_ATOMIC_BOOL_LOCK_FREE", lockFree(1));
+  def("__GCC_ATOMIC_CHAR_LOCK_FREE", lockFree(1));
+  def("__GCC_ATOMIC_CHAR8_T_LOCK_FREE", lockFree(1));
+  def("__GCC_ATOMIC_CHAR16_T_LOCK_FREE", lockFree(2));
+  def("__GCC_ATOMIC_CHAR32_T_LOCK_FREE", lockFree(4));
+  def("__GCC_ATOMIC_WCHAR_T_LOCK_FREE", lockFree(T.pe ? 2 : 4));
+  def("__GCC_ATOMIC_SHORT_LOCK_FREE", lockFree(2));
+  def("__GCC_ATOMIC_INT_LOCK_FREE", lockFree(4));
+  def("__GCC_ATOMIC_LONG_LOCK_FREE", lockFree(l64 ? 8 : 4));
+  def("__GCC_ATOMIC_LLONG_LOCK_FREE", lockFree(8));
+  def("__GCC_ATOMIC_POINTER_LOCK_FREE", lockFree(p64 ? 8 : 4));
   if (T.pe) {
     def("_WIN32");
     if (p64)
@@ -2245,10 +2334,12 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__FLOAT_WORD_ORDER__", "__BYTE_ORDER__");
   static const struct {
     const char *target, *macro;
-  } arch[] = {{"x86-64", "__x86_64__"}, {"x86-64", "__x86_64"}, {"x86-64", "__amd64__"}, {"x86-64", "__amd64"}, {"x32", "__x86_64__"}, {"x32", "__x86_64"}, {"x32", "__amd64__"}, {"x32", "__amd64"}, {"x32", "__ILP32__"}, {"x32", "_ILP32"}, {"i386", "__i386__"}, {"i386", "__i386"}, {"arm64", "__aarch64__"}, {"arm", "__arm__"}, {"arm", "__ARM_EABI__"}, {"arm", "__ARM_PCS_VFP"}, {"rv64", "__riscv"}, {"rv32", "__riscv"}, {"ppc", "__powerpc__"}, {"ppc", "__PPC__"}, {"ppc64", "__powerpc__"}, {"ppc64", "__powerpc64__"}, {"ppc64be", "__powerpc__"}, {"ppc64be", "__powerpc64__"}, {"mips", "__mips__"}, {"mipsel", "__mips__"}, {"mips64", "__mips__"}, {"mips64el", "__mips__"}, {"sparc", "__sparc__"}, {"sparc64", "__sparc__"}, {"sparc64", "__arch64__"}, {"alpha", "__alpha__"}, {"m68k", "__m68k__"}, {"hppa", "__hppa__"}, {"hppa64", "__hppa__"}, {"ia64", "__ia64__"}, {"sh4", "__sh__"}, {"i860", "__i860__"}};
+  } arch[] = {{"x86-64", "__x86_64__"}, {"x86-64", "__x86_64"}, {"x86-64", "__amd64__"}, {"x86-64", "__amd64"}, {"x32", "__x86_64__"}, {"x32", "__x86_64"}, {"x32", "__amd64__"}, {"x32", "__amd64"}, {"x32", "__ILP32__"}, {"x32", "_ILP32"}, {"i386", "__i386__"}, {"i386", "__i386"}, {"arm64", "__aarch64__"}, {"arm", "__arm__"}, {"arm", "__ARM_EABI__"}, {"rv64", "__riscv"}, {"rv32", "__riscv"}, {"ppc", "__powerpc__"}, {"ppc", "__PPC__"}, {"ppc64", "__powerpc__"}, {"ppc64", "__powerpc64__"}, {"ppc64be", "__powerpc__"}, {"ppc64be", "__powerpc64__"}, {"mips", "__mips__"}, {"mipsel", "__mips__"}, {"mips64", "__mips__"}, {"mips64el", "__mips__"}, {"sparc", "__sparc__"}, {"sparc64", "__sparc__"}, {"sparc64", "__arch64__"}, {"alpha", "__alpha__"}, {"m68k", "__m68k__"}, {"hppa", "__hppa__"}, {"hppa64", "__hppa__"}, {"ia64", "__ia64__"}, {"sh4", "__sh__"}, {"i860", "__i860__"}};
   for (auto& a : arch)
     if (isTarget(a.target))
       def(a.macro);
+  if (isTarget("arm") && !T.softFloat)
+    def("__ARM_PCS_VFP");
   // glibc's fenv_t and jmp_buf hold the unit's registers with it
   if (T.cc == CC_M68K) {
     if (!T.softFloat)
@@ -2272,8 +2363,13 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     def("_MIPS_SZPTR", p64 ? "64" : "32");
     def(T.bigEndian ? "__MIPSEB__" : "__MIPSEL__");
   }
-  if (isTarget("rv64"))
-    def("__riscv_xlen", "64"), def("__riscv_flen", "64"), def("__riscv_float_abi_double");
+  if (isTarget("rv64")) {
+    def("__riscv_xlen", "64");
+    if (!T.softFloat)
+      def("__riscv_flen", T.softDouble ? "32" : "64");
+    def(T.softFloat ? "__riscv_float_abi_soft" : T.softDouble ? "__riscv_float_abi_single"
+                                                              : "__riscv_float_abi_double");
+  }
   if (isTarget("rv32")) {
     def("__riscv_xlen", "32");
     if (T.cc != CC_ILP32)

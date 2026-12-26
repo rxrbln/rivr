@@ -1014,21 +1014,14 @@ struct Lower {
     Type* t = e->ty->plain();
     u8 ty = ity(t);
     Inst* a = rval(e->args[0]);
-    if (e->builtin == BI_FROUND) {
-      Inst* i = emit(Op::FRound, a);
-      i->ty = ty;
-      i->imm = (i64)e->args[1]->ival;
-      return i;
-    }
+    if (e->builtin == BI_FROUND)
+      return vnEmit(Op::FRound, a, nullptr, ty, (i64)e->args[1]->ival);
     Inst* b = e->args.n > 1 ? rval(e->args[1]) : nullptr;
     if (t->isFloat() && (e->builtin == BI_MIN || e->builtin == BI_MAX)) {
       u8 mode = e->args.n > 2 ? (u8)e->args[2]->ival : (u8)FMM_ORD;
       if (mode == FMM_ORD && !hasFMinMax(M, FMM_ORD))
         return branchSelect(e->builtin == BI_MIN ? fbin(Op::FLt, a, b) : fbin(Op::FLt, b, a), a, b, ty);
-      Inst* i = emit(e->builtin == BI_MIN ? Op::FMin : Op::FMax, a, b);
-      i->ty = ty;
-      i->imm = mode;
-      return i;
+      return vnEmit(e->builtin == BI_MIN ? Op::FMin : Op::FMax, a, b, ty, mode);
     }
     Inst* c = e->args.n > 2 ? rval(e->args[2]) : nullptr;
     if (t->isFloat()) {
@@ -1038,9 +1031,10 @@ struct Lower {
       case BI_FMA: op = Op::FMA; break;
       default: break;
       }
+      if (!c)
+        return vnEmit(op, a, b, ty);
       Inst* i = emit(op, a, b);
-      if (c)
-        addArg(i, c);
+      addArg(i, c);
       i->ty = ty;
       return i;
     }
@@ -1199,8 +1193,7 @@ struct Lower {
       Block* e0 = cur;
       u32 d0 = defs;
       Block *lib = newBlock(false), *join = newBlock(false);
-      Inst* r = emit(Op::FSqrt, a[0]);
-      r->ty = o->ty;
+      Inst* r = vnEmit(Op::FSqrt, a[0], nullptr, o->ty);
       writeVar(tv, cur, r);
       condbr(fbin(Op::FLt, a[0], fconst(0, o->ty)), lib, join);
       seal(lib);
@@ -1219,10 +1212,11 @@ struct Lower {
       return readVar(tv, join);
     }
     if (o->op == Op::FRint)
-      return norm(emit(Op::FRint, a[0]), e->fn->ty->elem);
+      return norm(vnEmit(Op::FRint, a[0], nullptr, IT_W), e->fn->ty->elem);
+    if (!a[2])
+      return vnEmit(o->op, a[0], a[1], o->ty, o->mode);
     Inst* i = emit(o->op, a[0], a[1]);
-    if (a[2])
-      addArg(i, a[2]);
+    addArg(i, a[2]);
     i->ty = o->ty;
     i->imm = o->mode;
     return i;
@@ -1831,6 +1825,13 @@ struct Lower {
   }
   // a value as another type of the same bits (a float in an integer register)
   RIVR_NOINLINE Inst* bits(Inst* v, u8 ty, u32 size) {
+    if (isFloatTy(v->ty) != isFloatTy(ty)) {
+      u8 ft = isFloatTy(v->ty) ? v->ty : ty;
+      u8 it = isFloatTy(v->ty) ? ty : v->ty;
+      if (ft != IT_F128 && floatBits(ft) == size * 8 &&
+          ((size * 8 <= M.wordBits && it == IT_W) || (size == 8 && M.wordBits == 32 && it == IT_I64)))
+        return conv(Op::Bitcast, v, ty, false);
+    }
     Inst* a = slotAt(newSlot(types.tu64));
     store(a, v, size);
     AbiPiece x{ty, (u8)size, false, 0, 0};
@@ -1901,6 +1902,10 @@ struct Lower {
   }
   // the pieces of a returned aggregate at address src
   Vec<Inst*> loadPieces(Inst* src, Type* t, Type* from, bool srcUnion) {
+    if (src->op == Op::Slot && t == from && !srcUnion && !t->anyVol() &&
+        f->slots[(u32)src->imm].size >= alignUp(t->size(), 8) &&
+        f->slots[(u32)src->imm].align >= (t->align() > 8 ? t->align() : 8))
+      return retLoaded(src);
     Inst* tmp = slotAt(newSlot(t));
     copyMem(tmp, src, t, from, false, srcUnion);
     return retLoaded(tmp);
@@ -4007,7 +4012,7 @@ struct Lower {
           val->ty = M.asms[bi].outTys[k];
         }
         Expr* l = a->outs[k].e;
-        val = norm(val, l->ty);
+        val = l->ty->plain()->kind == Type::Bool ? normBits(val, 8, false) : norm(val, l->ty);
         if (l->k == EK::Name && !l->var->mem) {
           writeVar(l->var->id, cur, val);
           dbgValue(l->var->id, val);
@@ -4251,9 +4256,9 @@ struct Lower {
       Vec<Stmt*> curD;
       collectLabelDefers(fn->body, curD);
     }
-    // a result in memory is built there; fields without arrays are better off in registers
+    // a result in memory is built there; small structs without arrays are better off in registers
     if (Var* v = retVar; M.level && v && !retMixed && v->mem && !v->param && !v->global && v->ty->plain() == fn->ret->plain() &&
-                         !v->align && !v->ty->anyVol() && sigOf(fn).sret && hasArray(v->ty))
+                         !v->align && !v->ty->anyVol() && sigOf(fn).sret && (hasArray(v->ty) || v->ty->size() > 32))
       v->inRet = true;
     nvars = fn->vars.n;
     varTy.clear();
@@ -4317,6 +4322,7 @@ struct Lower {
           hasTry = true;
           return;
         case SK::Block:
+        case SK::Inline:
           for (Stmt* b : s->body)
             selfS(selfS, selfE, b, inH);
           return;
@@ -4336,16 +4342,30 @@ struct Lower {
           return;
         case SK::Assign:
           selfE(selfE, selfS, s->lhs, inH);
+          for (Expr* l : s->list)
+            selfE(selfE, selfS, l, inH);
           selfE(selfE, selfS, s->e, inH);
           return;
         case SK::Let:
           if (inH && s->var)
             markVar(s->var);
+          for (Stmt* b : s->body)
+            selfS(selfS, selfE, b, inH);
           selfE(selfE, selfS, s->e, inH);
           return;
         case SK::Expr:
         case SK::Return:
           selfE(selfE, selfS, s->e, inH);
+          for (Expr* r : s->list)
+            selfE(selfE, selfS, r, inH);
+          return;
+        case SK::Asm:
+          if (s->asm_) {
+            for (const AsmOp& o : s->asm_->outs)
+              selfE(selfE, selfS, o.e, inH);
+            for (const AsmOp& o : s->asm_->ins)
+              selfE(selfE, selfS, o.e, inH);
+          }
           return;
         default: return;
         }
@@ -4464,9 +4484,15 @@ struct Lower {
     if (fn->body->k == SK::Block && fn->body->end.line)
       curLoc = fn->body->end;
     if (tail && !cur->term()) {
-      runDefers(0);
-      Inst* r = emit(Op::Ret, toAbi(tail, fn->ret));
-      r->ty = IT_VOID;
+      Inst* v = toAbi(tail, fn->ret);
+      if (halves(fn->ret)) {
+        leaveHalves(v, 0);
+      } else {
+        runDefers(0);
+        Vec<Inst*> vs;
+        vs.push(v);
+        emitRet(vs);
+      }
     }
     if (!cur->term()) {
       runDefers(0);

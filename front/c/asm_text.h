@@ -47,14 +47,16 @@ struct AsmText {
   virtual void bad(const char* what, std::string_view s) = 0;
 
   // a constant: numbers and immediate operands, + and -
-  i64 constant(std::string_view s) {
+  i64 constant(std::string_view s, u32 depth = 0) {
+    if (depth > 64)
+      bad("constant expression nested too deeply", s);
     AsmRef r;
     i64 v;
     if (number(s, v))
       return v;
     for (size_t i = s.size(); i-- > 1;)
       if (s[i] == '+' || s[i] == '-') {
-        const i64 a = constant(asmTrim(s.substr(0, i))), b = constant(asmTrim(s.substr(i + 1)));
+        const i64 a = constant(asmTrim(s.substr(0, i)), depth + 1), b = constant(asmTrim(s.substr(i + 1)), depth + 1);
         return (i64)(s[i] == '+' ? (u64)a + (u64)b : (u64)a - (u64)b);
       }
     if (!ref(s, r) || r.k != AsmRef::Imm)

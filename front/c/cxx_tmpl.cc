@@ -1933,7 +1933,7 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
   if (!chosenSpec && !ct->hasBody && existing)
     return existing;
   CStruct* d = existing ? existing : A.make<CStruct>();
-  d->instantiating = true;
+  SaveVal<bool> instGuard(d->instantiating, true);
   d->name = ct->name;
   d->tmplArgsMangled = key;
   d->tmpl = ct;
@@ -1993,10 +1993,8 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
   }
 
   u32 bodyTok = chosenSpec ? chosenSpec->bodyTok : (ct->hasBody ? ct->defTok : 0);
-  if (!bodyTok || fwdOnly) {
-    d->instantiating = false;
+  if (!bodyTok || fwdOnly)
     return d;
-  }
 
   bool trackedSfinae = !existing && cSfinaeJmp != nullptr;
   if (trackedSfinae)

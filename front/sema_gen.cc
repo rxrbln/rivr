@@ -341,7 +341,8 @@ Type* Sema::memberCall(Expr* e) {
     denied(fe->loc, f->owner, "member function", fe->sym);
   // through a pointer a virtual one is called through the vtable:
   // ((fn) p.vptr[slot])(p, args); on an object its own (its type known)
-  if (f->isVirtual && bp->kind == Type::Ptr)
+  bool knownObj = b->k == EK::AddrOf && b->a->k == EK::Name && b->a->var && b->a->var->ty->plain() == st;
+  if (f->isVirtual && bp->kind == Type::Ptr && !knownObj)
     return virtualCall(e, b, bp, f);
   Vec<Expr*> args;
   if (f->member != MK_STATIC) {
@@ -407,7 +408,7 @@ RIVR_NOINLINE Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
   }
   Expr* recv = b;
   Stmt* bind = nullptr;
-  if (fn && hasVol(b)) {
+  if (fn && (b->k != EK::Name || hasVol(b))) {
     Var* tv = m.A.make<Var>();
     tv->name = strtab.intern("__vrecv");
     tv->loc = e->loc;
