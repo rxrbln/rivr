@@ -27,7 +27,7 @@
   X(recognizeCrc32) X(splitTrips) X(unrollLoops) X(rotateLoops) X(hoistOuterVRed)      \
   X(unrollRuntime) X(strengthReduce) X(reassociateByRank) X(dfaThread) X(loadPRE) X(sinkLoopStores) \
   X(replaceArrayRefs) X(composeSwitches) X(deadStores) X(narrowCompares) X(narrowDivisions) X(pairDivisions)        \
-  X(prefetchLoops) X(slpVectorize) X(contract) X(reduceIVs) X(countedLoops) X(lftr) X(balanceSums)  \
+  X(prefetchLoops) X(slpVectorize) X(splitSums) X(contract) X(reduceIVs) X(countedLoops) X(lftr) X(balanceSums)  \
   X(placeSteps) X(placeLate) X(collapsePhiBlocks)
 // clang-format on
 enum Pass : u8 {
@@ -891,6 +891,7 @@ struct Opt : OptEpochs {
   Inst* op2(Op op, Inst* x, Inst* y, Block* b, u32& j, const Loc& loc);
   void sumLeaves(Inst* x, Vec<Inst*>& out, u32& depth, u32 d = 1);
   bool balanceSums();
+  bool splitSums();
   Inst* scaleK(Inst* x, i64 m, Block* b, u32& j, const Loc& loc);
   static u32 exactLog2(i64 m);
 

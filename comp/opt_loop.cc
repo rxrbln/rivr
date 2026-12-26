@@ -1186,6 +1186,19 @@ RIVR_NOINLINE bool Opt::unroll(Block* H, bool onlyDriven) {
   for (u32 k = 0; k < outsideUsed.n; k++)
     slotOf[outsideUsed[k]->id] = (i32)k;
   auto mapped = [&](Inst* a) { return a->bb->id < inMark.n && inMark[a->bb->id] == inGen && map[a->id] ? map[a->id] : a; };
+  Vec<Inst*> vals;
+  // (a sum written out keeps its order: the library's polynomials)
+  for (Inst* p : H->insts) {
+    if (!M.assoc || p->dead || p->op != Op::Phi || !isFloatTy((isVecTy(p->ty) ? laneTy(p->ty) : p->ty)))
+      continue;
+    vals.clear();
+    auto adds = [&](Inst* x) { return (x->op == Op::FAdd || x->op == Op::FSub) && x->bb != H && inMark[x->bb->id] == inGen && x->args.n == 2; };
+    Inst* x = p->args[H->preds[0] == L ? 0 : 1];
+    for (; x != p && adds(x); x = x->args[1] == p || (x->args[0] != p && !adds(x->args[0])) ? x->args[1] : x->args[0])
+      vals.push(x);
+    for (Inst* a : vals)
+      a->guess |= x == p;
+  }
   Block* prev = P;
   u32 way = 0;  // prev's target that continues
   auto link = [&](Block* to) {
@@ -1193,7 +1206,6 @@ RIVR_NOINLINE bool Opt::unroll(Block* H, bool onlyDriven) {
     prev->succs[way] = to;
     to->preds.push(prev);
   };
-  Vec<Inst*> vals;
   for (u32 it = 0; it + 1 < starts.n; it++) {
     Block* from = it ? L : P;
     for (u32 j = starts[it]; j < starts[it + 1]; j++) {
@@ -2028,6 +2040,88 @@ bool Opt::balanceSums() {
       k = j;
       any = true;
     }
+  return any;
+}
+
+// long serial float sums of unrolled loops as LANES partial ones: the additions of a chain wait
+// for each other. Its start is added last, in a loop the only addition that recurs
+bool Opt::splitSums() {
+  constexpr u32 LANES = 4, SUM_MIN = 2 * LANES;
+  bool any = false;
+  Vec<u32> len;  // by value: the additions of the chain that ends in it
+  Vec<Inst*> chain, terms;
+  // the additions before x in its chain when it goes on with operand v
+  auto before = [&](const Inst* x, const Inst* v) {
+    return v->id < len.n && v->bb == x->bb && v->ty == x->ty && irRealUsers(v, 2) == 1 ? len[v->id] : 0;
+  };
+  // the operand x's chain goes on with: the longer one, a phi where it starts
+  auto next = [&](const Inst* x) -> u32 {
+    u32 p = before(x, x->args[0]), q = before(x, x->args[1]);
+    return x->op == Op::FAdd && (q > p || (!p && !q && x->args[1]->op == Op::Phi));
+  };
+  len.assign(f->nextId, 0);
+  for (Block* b : f->blocks) {
+    u32 most = 0;
+    for (Inst* x : b->insts) {
+      if (x->dead || !x->guess || (x->op != Op::FAdd && x->op != Op::FSub) || x->args.n != 2 || (M.softDouble && x->ty == IT_F64) ||
+          (x->ty != IT_F32 && x->ty != IT_F64 && x->ty != IT_VF32 && x->ty != IT_VF64))
+        continue;
+      len[x->id] = 1 + before(x, x->args[next(x)]);
+      most = std::max(most, len[x->id]);
+    }
+    for (u32 k = most < SUM_MIN ? 0 : b->insts.n; k--;) {
+      Inst *r = b->insts[k], *base = r;
+      if (r->id >= len.n || len[r->id] < SUM_MIN)
+        continue;
+      chain.clear();
+      terms.clear();
+      for (u32 n = len[r->id]; n--;) {
+        u32 a = next(base);
+        chain.push(base);
+        terms.push(base->args[1 - a]);
+        base = base->args[a];
+      }
+      Inst* part[LANES] = {};
+      bool minus = chain.back()->op == Op::FSub;
+      auto add = [&](Op op, Inst* x, Inst* y) {
+        Inst* s = insertAt(b, k++, op, r->ty, r->loc, x, y);
+        irCopyMeta(s, r);
+        return s;
+      };
+      for (u32 n = chain.n; n--;) {
+        Inst *x = chain[n], *t = terms[n];
+        len[x->id] = 0;
+        u32 l = (chain.n - 1 - n) % LANES;
+        bool same = (x->op == Op::FSub) == minus;
+        if (!part[l] && same) {
+          part[l] = t;
+          continue;
+        }
+        l = part[l] ? l : 0;
+        Op op = same ? Op::FAdd : Op::FSub;
+        if (x == r) {
+          part[l] = add(op, part[l], t);
+          continue;
+        }
+        // no longer the value of a variable
+        for (u32 u = x->users.n; u--;)
+          if (x->users[u]->op == Op::DbgValue)
+            dropArgs(x->users[u]);
+        x->op = op;
+        setArg(x, 0, part[l]);
+        setArg(x, 1, t);
+        part[l] = x;
+      }
+      for (u32 s = LANES / 2; s; s /= 2)
+        for (u32 l = 0; l < s; l++)
+          if (part[l + s])
+            part[l] = part[l] ? add(Op::FAdd, part[l], part[l + s]) : part[l + s];
+      r->op = minus ? Op::FSub : Op::FAdd;
+      setArg(r, 0, base);
+      setArg(r, 1, part[0]);
+      any = true;
+    }
+  }
   return any;
 }
 

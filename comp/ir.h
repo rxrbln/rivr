@@ -340,7 +340,7 @@ struct Inst {
   u8 signBits = 0;   // -O1: the value is the sign extension of this many low bits, 0 if unknown
   bool touched : 1;  // changed since Opt::simplify() looked at it
   bool noOvf : 1;    // DivS, RemS: not of the least 32-bit value by -1; SExt: its operand is its own extension (lowering); VStore: saturates; only for evalConst, of imm bits: Add, Sub, Mul signed, shifts by less; Shl, ShrL, ShrA: the count is below 32
-  bool guess : 1;    // Load, Store: a loop pass's copy for a step the source may not reach: no warnings
+  bool guess : 1;    // Load, Store: a loop pass's copy for a step the source may not reach: no warnings; FAdd, FSub: of a loop's sum, in any order (splitSums)
   Block* bb = nullptr;
   SmallVec<Inst*, 2> args;
   union {

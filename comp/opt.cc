@@ -9420,6 +9420,9 @@ void Opt::run() {
     if (M.vec.splatLane && M.vec.lanes && PASS(splatLanes))
       follow(TIDY);
   }
+  // excess precision: a register stack, or a unit that is not pipelined
+  if (M.assoc && !M.size && !M.softFloat && !M.excess && M.latFAdd != 1 && PASS(splitSums))
+    follow(CLEAN);
   // from -O2 on, as GCC's default
   if (M.contract && M.level >= 2 && PASS(contract))
     follow(CLEAN);
