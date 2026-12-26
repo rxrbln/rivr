@@ -33,6 +33,7 @@ struct AbiArg {
   u32 natAlign = 0;         // of its members, without an attribute of its own (AAPCS)
   bool unions = false;      // holds a union
   bool vectors = false;     // holds a vector of 16 bytes and more
+  bool raised = false;      // i386: an attribute aligned it or a member above a word
   bool multi = false;       // several results: each in its own register, like arguments
   bool complex = false;     // C's _Complex
   bool extended = false;    // no aggregate, but a long double in halves

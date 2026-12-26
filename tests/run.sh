@@ -869,7 +869,13 @@ part_obj() {
 			x86-64)
 				obj_cabi vecabi
 				grep -qw avx2 /proc/cpuinfo && obj_cabi vecabi x86-64-v3 -march=x86-64-v3 ;;
-			x86-64-windows|arm64) obj_cabi vecabi ;;
+			x86-64-windows|arm64|rv64|rv32) obj_cabi vecabi ;;
+			arm) obj_cabi vecabi +neon -mfpu=neon ;;
+			ppc64|ppc64be)
+				cpu=$(qemu_cpu $TARGET)
+				export QEMU_CPU=$(qemu_cpu_ext $TARGET)
+				obj_cabi vecabi power8 -mcpu=pwr8
+				if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; else unset QEMU_CPU; fi ;;
 			i386)  # (clang does not align vectors in structures)
 				if [ -z "$host" ] && [ -n "$(shared_cc i386)" ]; then
 					occ=$(shared_cc i386)

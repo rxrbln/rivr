@@ -156,8 +156,16 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
                                 F1, F1 + 1, F1 + 2, F1 + 3, F1 + 4, F1 + 5, F1 + 6, F1 + 7,
                                 F1 + 8, F1 + 9, F1 + 10, F1 + 11, F1 + 12};
   static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0xffffu};
-  if (stdOperands(m, co, uses, defs, clobber, false))
+  if (stdOperands(m, co, uses, defs, clobber, false)) {
+    // imm of 64-bit code: the vectors in v2 and up; results in v2-v9
+    if (!w32)
+      for (u32 k = 0; k < (u32)m.imm >> 1; k++)
+        (m.op == P_ENTRY ? defs : uses).push(V0 + 2 + k);
+    if (!w32 && ext & EXT_ALTIVEC && (m.op == P_CALL || m.op == P_CALLR))
+      for (u32 k = 0; k < RET_VRS; k++)
+        defs.push(V0 + 2 + k);
     return;
+  }
   if (m.op == SC) {
     // the kernel may clobber all volatile registers
     for (u32 k = 0; k < m.aux; k++)
@@ -498,6 +506,7 @@ bool PPC::enableExt(ExtQuery q) {
   vec.dot4 = VecUnit::U8U8;
   // AltiVec and VSX: v2..v31 (v20..v31 saved by the callees)
   vec.regs = 30;
+  vec.casts = !w32;
   if (ext & EXT_VSX) {
     vec.lanes = w32 ? 0 : 16;
     vec.splatLane = !w32;
@@ -587,7 +596,7 @@ void PPC::finalize(MFunc& f) {
       }
     if (f.blocks[0].insts[0].op != P_ENTRY)
       fatal("internal: '%s' does not start with its entry", S(f.name));
-    f.blocks[0].insts[0].imm = toc;
+    f.blocks[0].insts[0].imm |= toc;
   }
   if (!F)
     return;
@@ -1037,7 +1046,7 @@ struct PpcEmitter : Emitter {
     }
     // ELFv2: the callee may set up its TOC from r12 and change r2 (in objects/PIC)
     case P_CALLR:
-      if (m.imm)
+      if (w32 && m.imm)
         b32(m.imm > 0 ? 0x4CC63242 : 0x4CC63182);  // creqv/crxor 6, 6, 6
       if (w32) {
         b32(0x7C0903A6 | d << 21);
@@ -1101,7 +1110,7 @@ struct PpcEmitter : Emitter {
     // an object's call of a global function may go through the linker's
     // PLT stub, which saves r2: the nop becomes ld r2, 24(r1) (ELFv2)
     case P_CALL:
-      if (m.imm)
+      if (w32 && m.imm)
         b32(m.imm > 0 ? 0x4CC63242 : 0x4CC63182);  // creqv/crxor 6, 6, 6
       reloc(REL_REL24, RS_FUNC, m.sym);
       b32(18u << 26 | 1);
@@ -1120,7 +1129,7 @@ struct PpcEmitter : Emitter {
     case P_RET: b32(0x4E800020); break;
     // ELFv2 global entry point: r2 = r12 + .TOC. - the function
     case P_ENTRY:
-      if (!m.imm)
+      if (!(m.imm & 1))
         break;
       if (here)
         fatal("internal: '%s': global entry point not first", S(f.name));
@@ -1137,7 +1146,7 @@ void PPC::emit(MFunc& f, Obj& o) {
   PpcEmitter e(f, o, bigEndian, w32, w32 && pic, object, krnl);
   e.run();
   // st_other 3: the local entry point 8 bytes after the global one
-  if (!w32 && f.blocks[0].insts[0].imm)
+  if (!w32 && f.blocks[0].insts[0].imm & 1)
     o.funcs[f.index].other = 3 << 5;
 }
 

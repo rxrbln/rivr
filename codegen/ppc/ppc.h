@@ -49,8 +49,9 @@ enum RelKind : u16 { REL_REL24,
 inline MInst mMV(u32 d, u32 s) { return mI(P_MV, d, s, 0); }
 
 // argument registers r3-r10 and f1-f13 (a bit each in the aux of P_ENTRY,
-// P_CALL, P_TAIL and P_RET), result registers r3-r10 and f1-f8
-constexpr u32 ARG_GPRS = 8, ARG_FPRS = 13, RET_GPRS = 8, RET_FPRS = 8;
+// P_CALL, P_TAIL and P_RET) and v2-v13 (their number in imm bits 1 and up,
+// 64-bit), result registers r3-r10, f1-f8 and v2-v9
+constexpr u32 ARG_GPRS = 8, ARG_FPRS = 13, RET_GPRS = 8, RET_FPRS = 8, RET_VRS = 8;
 
 void li(Vec<MInst>& out, u32 rd, i64 v);
 // c a run of ones (or on 32 bits, a wrap-around run whose complement is one)

@@ -437,6 +437,7 @@ struct StructDecl {
   u64 size = 0;
   u32 align = 1;
   u32 natAlign = 0;  // of the members where the struct's own attribute raised align
+  u32 reqAlign = 0;  // the largest that an attribute asked for, a member's included
   u8 state = 0;      // layout: 0 not yet, 1 in progress, 2 done
   bool isUnion = false;
   bool multi = false;        // the hidden struct of a function's results

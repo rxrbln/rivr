@@ -59,6 +59,11 @@ F(int padArg(int x, struct Pad s, int y, int z), return x + s.m * 10 + y * 100 +
 #if defined(_WIN32) && defined(__i386__)
 // by reference to a copy so aligned, though callers keep esp only at multiples of 4
 F(int padAt(struct Pad s, int depth), struct Pad* volatile p = &s; return ((long)p & 15) == 0 && p->m;)
+struct __attribute__((aligned(8))) Big8 { int a[40]; };
+struct Dbl8 { __attribute__((aligned(8))) double d; };
+struct In8 { struct Dbl8 a[2]; };
+struct Dbl { double d; long long l; };
+F(int bigAt(int x, struct Big8 s, struct Dbl8 d, struct Dbl e, struct In8 i, int y), return x + s.a[39] * 10 + d.d * 100 + e.l * 1000 + i.a[1].d * 10000 + y * 100000;)
 #ifdef CALLER
 __attribute__((noinline)) static int padDeep(int n, struct Pad s) {
   volatile int own = n;
@@ -277,6 +282,11 @@ int check(void) {
   if (padArg(1, pad, 2 * k, 3) != 3211 || !padRet(2 * k).m || padRet(0).m) return 5;
 #if defined(_WIN32) && defined(__i386__)
   if (!padDeep(5, pad)) return 5;
+  struct Big8 b8; b8.a[39] = 2 * k;  // (an initializer may call memset)
+  struct Dbl8 d8 = { 3 * k };
+  struct Dbl dl = { 1, 4 * k };
+  struct In8 in8 = { { { 0 }, { 5 * k } } };
+  if (bigAt(1, b8, d8, dl, in8, 6) != 654321) return 5;
 #endif
 #ifdef __x86_64__
   struct PkI pi; pi.c = 0; pi.i = 2 * k;

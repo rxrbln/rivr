@@ -473,7 +473,7 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
         words = T.cc == CC_SPARC32 && size > word;            // not aligned to their pair
     if (T.cc == CC_PA64 && size > word)
       natAlign = 16;
-    fromStack(ss, deref(p, l), halves ? np * word : size, word, vec && T.cc == CC_I386 && natAlign >= 16 ? natAlign : std::min(natAlign, (u32)vaD->align));
+    fromStack(ss, deref(p, l), halves ? np * word : size, word, vec && T.cc == CC_I386 && !T.pe && natAlign >= 16 ? natAlign : std::min(natAlign, (u32)vaD->align));
     if (T.bigEndian && size < word && (!np || part.pieces[0].shift))
       ss.push(set(at_, plus(at_, k(word - size, ut))));
     if (halves || words) {

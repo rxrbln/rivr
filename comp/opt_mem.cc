@@ -635,7 +635,7 @@ bool Opt::constVec(const Vec<Inst*>& stores, u32 n, u8 ty) {
   u32 at = 0, lo, hi;
   for (Inst* s : stores)
     for (u32 k = 0; k < s->size; k++)
-      bytes.push((u8)((u64)s->args[1]->imm >> 8 * k));
+      bytes.push((u8)((u64)s->args[1]->imm >> 8 * (M.bigEndian ? s->size - 1 - k : k)));
   if (!oneAccess(stores, stores[0]->args[0], n, lo, hi))
     return false;
   StrBuf name;

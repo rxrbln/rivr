@@ -14,7 +14,7 @@
 #include "real.h"
 #include "codegen/target.h"
 
-static constexpr u32 MAX_CLASSIFIED = 64;
+static constexpr u32 MAX_CLASSIFIED = 128;  // eight vectors (ELFv2)
 // scalar fields of an aggregate at their offsets, overlapping in unions;
 // depth 1 are its own fields, in marks those within arrays (1), unions (2) and a
 // _Complex member (4)
@@ -23,10 +23,11 @@ static void abiLeaves(Type* t, u8 cc, u32 base, AbiArg& a, u32 depth = 0, u8 in 
   bool own = depth == 1;
   switch (t->kind) {
   case Type::Struct:
-    if (t->sd->lanes && ((cc == CC_SYSV_X64 && t->size() >= 8) || cc == CC_AAPCS64 || cc == CC_MS_X64 || cc == CC_I386)) {
-      // AMD64: as GCC and clang, a vector of one double in memory; AAPCS64: short vectors of 8 and 16 bytes
+    if (t->sd->lanes && ((cc == CC_SYSV_X64 && t->size() >= 8) || cc == CC_AAPCS64 || cc == CC_MS_X64 || cc == CC_I386 || cc == CC_AAPCS32 || cc == CC_ELFV2 || cc == CC_LP64D || cc >= CC_ILP32D)) {
+      // AMD64: as GCC and clang, a vector of one double in memory; AAPCS: vectors of 8 and 16 bytes, ELFv2: of 16
       const Type* e = t->sd->fields[0].ty->elem;
-      const bool no = cc == CC_AAPCS64 ? t->size() != 8 && t->size() != 16 : cc == CC_SYSV_X64 && t->size() == 8 && e->isFloat() && e->bits == 64;
+      const bool no = cc == CC_AAPCS64 || cc == CC_AAPCS32 ? t->size() != 8 && t->size() != 16 : cc == CC_ELFV2 ? t->size() != 16
+                                                                                                                : cc == CC_SYSV_X64 && t->size() == 8 && e->isFloat() && e->bits == 64;
       out.push(AbiLeaf{base, (u8)std::min(t->size(), (u64)128), no ? (u8)AK_MEMORY : (u8)AK_VEC, !depth, in});
       break;
     }
@@ -70,7 +71,7 @@ static bool wideVectors(const Type* t) {
     any = any || wideVectors(f.ty);
   return any;
 }
-// an aggregate as the conventions classify it: up to 64 bytes by its fields,
+// an aggregate as the conventions classify it: up to MAX_CLASSIFIED bytes by its fields,
 // MIPS n64 the first eight doublewords of any
 void abiAggregate(Type* t, u8 cc, AbiArg& a) {
   a.size = (u32)t->size();
@@ -80,8 +81,17 @@ void abiAggregate(Type* t, u8 cc, AbiArg& a) {
   a.complex = t->sd->complex;
   a.nonTrivial = t->sd->nonTrivial;
   a.vectors = cc == CC_I386 && a.align >= 16 && wideVectors(t);
-  if (a.size <= MAX_CLASSIFIED || a.multi || cc == CC_N64)
+  a.raised = cc == CC_I386 && a.align > 4 && (t->sd->reqAlign > 4 || a.align > t->sd->align);
+  if (a.size <= MAX_CLASSIFIED || a.multi || cc == CC_N64 || t->sd->lanes)
     abiLeaves(t->sd->variadic ? t->sd->fields[0].ty : t, cc, 0, a);
+  // ELFv2: up to eight vectors are in vector registers or aligned as those, packed ones, too
+  if (cc == CC_ELFV2 && a.leaves.n && a.size <= MAX_CLASSIFIED && a.size % 16 == 0 && !(a.leaves.n == 1 && a.leaves[0].field)) {
+    bool all = true;
+    for (const AbiLeaf& l : a.leaves)
+      all &= l.kind == AK_VEC;
+    if (all)
+      a.align = std::max(a.align, 16u);
+  }
 }
 
 namespace {
@@ -2386,6 +2396,8 @@ struct Lower {
     u32 sz = owners && t->kind == Type::Array ? (u32)t->size() : (u32)alignUp(t->size(), 8), al = t->align() > 8 ? t->align() : 8;
     if (minAlign > al)
       al = minAlign;
+    if (M.vec.casts && M.vec.align > al && t->kind == Type::Struct && t->size() >= M.vec.align)
+      al = M.vec.align;  // (for its vectors, which the unit reads only so aligned)
     u32 sl = addSlot(sz, al);
     if (M.level)
       scoped.push(sl);
@@ -3000,8 +3012,9 @@ struct Lower {
       m->ty = IT_VOID;
       return;
     }
-    if (t = t->plain(); !dv && !sv && M.vec.casts && t->kind == Type::Struct && t->sd->lanes && t->size() >= 16 && t->size() <= M.vec.maxBytes()) {
-      vecAccess(dst, t, vecAccess(src, t));
+    if (Type* v = t->plain(); !dv && !sv && M.vec.casts && v->kind == Type::Struct && v->sd->lanes && v->size() >= 16 && v->size() <= M.vec.maxBytes() &&
+                              t->align() >= M.vec.align && from->align() >= M.vec.align) {
+      vecAccess(dst, v, vecAccess(src, v));
       mem.clear();
       return;
     }

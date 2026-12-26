@@ -148,6 +148,7 @@ struct Abi {
   bool gpr = false;   // o32: a non-float argument came first
   bool full = false;  // AVR: the rest goes on the stack
   u32 csize = 0;      // the C size of the scalar being placed, 0 unknown
+  u32 vr = 0;         // ELFv2: the next vector register
   u32 elsewhere = 0;  // i386 Windows: bytes of parameters not on the stack
 
   // Microsoft x64: stack arguments follow the home space of the four in registers
@@ -206,7 +207,7 @@ struct Abi {
     for (u32 k = 0; k < n; k++)
       p.pieces.push(piece(floatTy(s), (u8)s, false, k * s));
   }
-  // AAPCS64: n vectors of 16 bytes in registers of the unit
+  // AAPCS64, ELFv2: n vectors of 16 bytes in registers of the unit
   RIVR_NOINLINE bool vecPieces(const AbiArg& a, u32 n, u32 s, AbiPart& p) {
     if (s != 16 || a.leaves[0].kind != AK_VEC || !M.vec.casts)
       return false;
@@ -321,13 +322,13 @@ struct Abi {
     }
   }
   // RISC-V: one float field, two floats, or a float and an integer (a
-  // bit-field is one); never with a pointer or union
+  // bit-field is one); never with a pointer, vector or union
   RIVR_NOINLINE bool riscvFlat(const AbiArg& a, AbiPart& p, u32 gfree, u32 ffree) {
     u32 n = 0, nf = 0, xlen = M.wordBits / 8;
     if (a.unions || a.dots)
       return false;
     for (const AbiLeaf& l : a.leaves) {
-      if (l.kind == AK_PTR || l.size > (l.kind == AK_FLOAT ? flen() : xlen))
+      if (l.kind == AK_PTR || l.kind >= AK_VEC || l.size > (l.kind == AK_FLOAT ? flen() : xlen))
         return false;
       n += l.begins;
       nf += l.kind == AK_FLOAT;
@@ -485,7 +486,8 @@ struct Abi {
         if (vecPieces(a, n, s, p)) {
           if (fr + n > 8) {
             fr = 8;
-            st = (u32)alignUp(st, 16);
+            if (a.natAlign >= 16)
+              st = (u32)alignUp(st, 16);
           }
           for (u32 k = 0; k < n; k++) {
             if (fr < 8)
@@ -562,7 +564,24 @@ struct Abi {
     case CC_ELFV2: {
       if (a.complex && complexParts(a, p))
         return;
+      if (a.size > 16 && a.leaves.n == 1 && a.leaves[0].kind == AK_MEMORY && a.leaves[0].field) {  // (as GCC)
+        indirect(p);
+        return;
+      }
       u32 s, n = a.dots ? 0 : homogeneous(a, 8, s);
+      if (n && a.leaves[0].kind == AK_VEC) {
+        // v2 to v13, each with its two doublewords
+        evenSlot(a);
+        if (vecPieces(a, n, s, p))
+          for (u32 k = 0; k < n; k++, dw += 2) {
+            const bool stack = vr >= 12;
+            loc(sig.locs, stack, true, stack ? 0 : vr++, stack ? (i32)(32 + 8 * dw) : 0);
+            sig.locs.back().vec = 16;
+          }
+        if (p.pieces.n)
+          return;
+        n = 0;
+      }
       if (!a.complex && !n)
         evenSlot(a);
       if (n) {
@@ -616,8 +635,9 @@ struct Abi {
     case CC_AAPCS32: {
       u32 s, n = base32() ? 0 : homogeneous(a, 4, s);
       if (n) {
-        floatPieces(n, s, p);
         i32 r = vfpAlloc(n, s);
+        vfpUnits(n, s);
+        floatPieces(n, s, p);
         u32 w = (s + 3) / 4;
         for (u32 k = 0; k < n; k++) {
           if (r >= 0) {
@@ -625,7 +645,7 @@ struct Abi {
             continue;
           }
           if (!k)
-            st = (u32)alignUp(st, s);
+            st = (u32)alignUp(st, a.natAlign >= 8 ? 8 : 4);
           loc(sig.locs, true, true, 0, (i32)st);
           sig.locs.back().single = s <= 4;
           st += s;
@@ -784,7 +804,7 @@ struct Abi {
         elsewhere += n;
         return;
       }
-      if (M.pe && !variadic && (a.vectors || raised(a))) {
+      if (M.pe && !variadic && (a.vectors || a.raised)) {
         indirect(p);
         elsewhere += (u32)alignUp(a.size, 4) - 4;
         return;
@@ -845,6 +865,11 @@ struct Abi {
       }
     vfp = 0xffff;
     return -1;
+  }
+  // a vector of 16 bytes is two d registers
+  static void vfpUnits(u32& n, u32& s) {
+    if (s == 16)
+      n *= 2, s = 8;
   }
   // a float location: reg is the s register (of a double the even one)
   RIVR_NOINLINE void vfpLoc(Vec<ArgLoc>& out, u32 r, u32 s) {
@@ -1048,13 +1073,6 @@ struct Abi {
     st += size;
   }
   // a pointer to a copy
-  // aligned above its fields
-  static bool raised(const AbiArg& a) {
-    u32 most = a.leaves.n ? 4 : 8;
-    for (const AbiLeaf& l : a.leaves)
-      most = std::max(most, (u32)l.size);
-    return a.align > most;
-  }
   RIVR_NOINLINE void indirect(AbiPart& p) {
     p.indirect = true;
     scalar(IT_W, p);
@@ -1380,10 +1398,12 @@ struct Abi {
     case CC_IA64: {
       u32 s;
       if (u32 n = homogeneous(a, M.cc == CC_AAPCS64 ? 4 : 8, s)) {
-        if (M.cc == CC_AAPCS64 && vecPieces(a, n, s, p))
+        if (vecPieces(a, n, s, p))
           return true;
         if (u32 r = 0; M.cc == CC_AAPCS64 && s == 16)
           quadPieces(n, p, sig.rets, r);
+        else if (s == 16 && a.leaves[0].kind == AK_VEC)
+          imageWords(a, p);
         else
           floatPieces(n, s, p);
         return true;
@@ -1411,8 +1431,12 @@ struct Abi {
     // AAPCS32: up to four floats in s0-s3 or d0-d3, composites of a word in r0
     case CC_AAPCS32: {
       u32 s;
-      if (u32 n = base32() ? 0 : homogeneous(a, 4, s)) {
+      if (u32 n = homogeneous(a, 4, s); n && !base32()) {
+        vfpUnits(n, s);
         floatPieces(n, s, p);
+        return true;
+      } else if (n && bareVector(a)) {
+        imageWords(a, p, 4);
         return true;
       }
       if (a.size > 4)

@@ -31,11 +31,14 @@ struct Half { I2 a, b; };
 struct Mix { I4 v; int i; };
 struct FV { float a, b; I2 v; };
 union UI { F4 v; int i[4]; };
+struct Eight { D2 v[8]; };
+struct __attribute__((packed)) Pk { D2 v; };
 union UF { F4 v; float f[4]; };
 
 F(I4 add(I4 a, I4 b), return a + b;)
 F(F4 last(int k, F4 a, double d, F4 b), return b * (float)d + a * (float)k;)
 F(D2 swap(D2 a), D2 r = {a[1], a[0]}; return r;)
+F(F4 turns(F4 a, F4 b, int n), F4 r = a; for (int i = 0; i < n; i++) r = r / b + a; return r;)
 #if SMALL
 F(I2 half(I2 a, F2 b, int k), I2 r = {a[0] + (int)b[1], a[1] * k}; return r;)
 F(F2 fhalf(F2 a, I2 b), return a + (float)b[1];)
@@ -54,14 +57,41 @@ F(struct Mix mix(struct Mix a, I4 b), a.v += b; a.i++; return a;)
 F(struct FV fv(struct FV a, F4 b), a.a += b[1]; a.v += 3; return a;)
 F(union UI ui(union UI a, F4 b), a.v += b; return a;)
 F(union UF uf(union UF a, F4 b), a.v -= b; return a;)
-#if !defined(_WIN32) || defined(__AVX__)  // (clang splits it)
+#if (!defined(_WIN32) && !defined(__arm__)) || defined(__AVX__)  // (clang splits it)
 #define WIDE
 F(int wide(int k, I8 a, I8 b), int r = k; for (int i = 0; i < 8; i++) r = r * 3 + a[i] - b[i]; return r;)
 #endif
+#ifndef __arm__  // (clang calls memcpy)
+F(struct Eight eight(int k, struct Eight a, struct Eight b), for (int i = 0; i < 8; i++) a.v[i] += b.v[7 - i] * (double)k; return a;)
+#endif
+// aligned to a byte, also on the stack behind an odd number of words
+#ifdef __arm__  // (clang aligns it to 8)
+typedef long long Last;
+#else
+typedef long Last;
+#endif
+F(double packed(int k, struct Pk p, int m, D2 a, D2 b, D2 c, D2 d, D2 e, D2 f, D2 g, long s, long t, long u, long v, long w, long x, Last y, struct Pk q, int n),
+  return k + p.v[1] * 10 + m * 100 + (a + b + c + d + e + f + g)[0] + (int)(s + t + u + v + w + x + y) + q.v[1] * 1000 + n * 10000;)
+#ifdef __powerpc64__  // (GCC and clang differ elsewhere)
+typedef int I32 __attribute__((vector_size(128)));
+F(I32 large(int k, I32 a, int m), a += k * m; return a;)
+#endif
+#define ARG(t) __builtin_va_arg(l, t)
+F(int packedDots(int n, ...), __builtin_va_list l; __builtin_va_start(l, n); int r = 0;
+  while (n--) { r = r * 10 + ARG(int); r = r * 10 + (int)ARG(struct Pk).v[1]; } __builtin_va_end(l); return r;)
+F(I4 dots(I4 a, int n, ...), __builtin_va_list l; __builtin_va_start(l, n);
+  while (n--) { a += ARG(I4); a -= ARG(int); a += ARG(struct Mix).v; a *= 2; a[0] += (int)ARG(double); a += ARG(struct One).v; }
+  __builtin_va_end(l); return a;)
 F(B16 call(B16 (*f)(B16, B16), B16 a, B16 b), B16 r = f(a, b); return r ^ b;)
 
 #ifdef CALLER
 static volatile int unit = 1;
+#ifdef __riscv  // (clang copies structures by calls)
+__attribute__((weak)) void* memcpy(void* d, const void* s, __SIZE_TYPE__ n) {
+  for (; n; n--) ((volatile char*)d)[n - 1] = ((const char*)s)[n - 1];
+  return d;
+}
+#endif
 static int isI(I4 v, int a, int b, int c, int d) { return v[0] == a && v[1] == b && v[2] == c && v[3] == d; }
 static int isF(F4 v, float a, float b, float c, float d) { return v[0] == a && v[1] == b && v[2] == c && v[3] == d; }
 B16 sub(B16 a, B16 b) { return a - b; }
@@ -107,6 +137,24 @@ int check(void) {
   if (!isF(uy.v, 7, 14, 29, 60)) return 15;
 #ifdef WIDE
   if (wide(k, (I8){k, 2, 3, 4, 5, 6, 7, 8}, (I8){0, 0, k}) != 11234) return 16;
+#endif
+  // the second round is on the stack
+  if (!isI(dots(a, k + 1, b, 1, (struct Mix){a, 5}, 2.5, (struct One){b}, a, 2, (struct Mix){b, 6}, 3.5, (struct One){a}), 90, 174, 265, 356)) return 18;
+#ifndef __arm__
+  struct Eight e8 = {{{k, 2}, {3, 4}, {5, 6}, {7, 8}, {9, 10}, {11, 12}, {13, 14}, {15, 16}}};
+  e8 = eight(k + 1, e8, e8);
+  for (int i = 0; i < 8; i++)
+    if (e8.v[i][0] != 31 - 2 * i || e8.v[i][1] != 34 - 2 * i) return 19;
+#endif
+  struct Pk p1 = {{k, 2}}, p2 = {{3, 4}};
+  if (packed(k, p1, 3, d, d, d, d, d, d, d, 1, 2, 3, 4, 5, 6, 7, p2, 5) != 54370) return 20;
+  if (packedDots(3, 1, p1, 3, p2, 5, p1) != 123452) return 21;
+  F4 tr = turns((F4){4, 8, 12, 16 * k}, (F4){2, 2, 2, 2 * k}, 2 * k);
+  if (tr[0] != 7 || tr[1] != 14 || tr[2] != 21 || tr[3] != 28) return 23;
+#ifdef __powerpc64__
+  I32 g8 = {k, 2, 3};
+  g8 = large(k + 1, g8, 3);
+  if (g8[0] != 7 || g8[2] != 9 || g8[31] != 6) return 22;
 #endif
   B16 c = call(sub, (B16)b, (B16)a);
   for (int i = 0; i < 16; i++)

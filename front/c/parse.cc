@@ -1648,6 +1648,7 @@ Type* CParser::structType() {
     t->any |= ssp.mayAlias;
     if (ssp.transparent)
       transparentUnion(t, l);
+    d->reqAlign = std::max(d->reqAlign, ssp.align);
     if (ssp.align > d->align) {
       d->align = ssp.align;
       u64 sz = alignUp(d->size, d->align);
@@ -1665,6 +1666,7 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
   u64 bit = 0, size = 0, packed = 0, whole = 0;
   Vec<Field> fs;
   d->align = minAlign;
+  d->reqAlign = 0;
   bool parts = false;
   // adjacent bit-fields, which may share the units they are stored in
   u32 run = ~0u;
@@ -1699,6 +1701,12 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
   for (u32 i = 0; i < d->members.n; i++) {
     Member_& x = d->members[i];
     Type* t = x.ty;
+    d->reqAlign = std::max(d->reqAlign, x.align);
+    const Type* e = t;
+    while (e->kind == Type::Array)
+      e = e->elem;
+    if (e->kind == Type::Struct)
+      d->reqAlign = std::max(d->reqAlign, e->sd->reqAlign);
     if (x.isVirtBase && !parts)
       endParts();
     bool pk = (structPacked || x.packed) && (!cxx || t->plain()->kind != Type::Struct || ((CStruct*)t->plain()->sd)->layoutPod);
@@ -3785,6 +3793,7 @@ static Type* asUnion(Type* t) {
   d->size = t->size();
   d->align = t->align();
   d->natAlign = t->sd->natAlign;
+  d->reqAlign = t->sd->reqAlign;
   d->state = 2;
   Type* u = types.A.make<Type>();
   u->kind = Type::Struct;

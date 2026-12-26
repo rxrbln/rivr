@@ -132,7 +132,7 @@ struct Sel : ISel {
             return gs.n;
           },
           this);
-      // POWER8 little endian: lane order matters to byte permutes and dots, partial stores,
+      // POWER8 little endian: lane order matters to byte permutes and dots, partial stores, vectors by value,
       // and when narrow accesses mix with full-vector loads (not feeding VUnpack),
       // full-vector stores or VFirst; lanes in memory order then (lxvd2x + xxswapd)
       if (!isa3() && !be) {
@@ -143,6 +143,11 @@ struct Sel : ISel {
               continue;
             if (i->op == ::Op::VPerm || i->op == ::Op::VDotB || (i->op == ::Op::VStore && i->aux == 4 && i->size < 16))
               swapLE = true;
+            if (i->op == ::Op::Arg || i->op == ::Op::CallRes || i->op == ::Op::Ret || isCall(i)) {
+              swapLE |= isVecTy(i->ty);
+              for (Inst* a : i->args)
+                swapLE |= isVecTy(a->ty);
+            }
             if (i->op == ::Op::VUnpack || narrow(i))
               hasNarrow = true;
             if ((i->op == ::Op::VStore && !narrow(i) && i->aux != 4) || i->op == ::Op::VFirst)
@@ -699,7 +704,8 @@ struct Sel : ISel {
   // P_ENTRY and P_CALL aux bits 0-7 r3-r10, 8-20 f1-f13; arguments and
   // results in r3 and up, f1 and up
   static u32 argBit(u32 r) { return r >= F1 ? 1u << (ARG_GPRS + r - F1) : 1u << (r - R3); }
-  static u32 argReg(const ArgLoc& l) { return l.fp ? F1 + l.reg : R3 + l.reg; }
+  static u32 argReg(const ArgLoc& l) { return l.vec ? V0 + 2 + l.reg : l.fp ? F1 + l.reg
+                                                                            : R3 + l.reg; }
 
   // stack argument store and load by type: words, singles, doubles
   static u16 stOp(u8 ty) { return ty == IT_F32 ? STFS : ty == IT_F64 ? STFD
@@ -710,6 +716,8 @@ struct Sel : ISel {
   // a stack argument word: 32-bit words, singles and doubles, 64-bit
   // doublewords and doubles (singles of aggregate images)
   RIVR_NOINLINE u16 abiStackOp(const ArgLoc& l, u8 ty, bool load) override {
+    if (l.vec)
+      return isa3() ? (load ? LXV : STXV) : (load ? LVX : STVX);
     if (w32)
       return load ? ldOp(ty) : stOp(ty);
     if (!isFloatTy(ty))
@@ -718,30 +726,39 @@ struct Sel : ISel {
   }
   // the locations are the callee's: a 32-bit pair's low word in r4 comes
   // first, CallRes takes the high word from r3
-  u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
+  u32 abiArgBit(const ArgLoc& l) override { return l.vec ? 0 : argBit(argReg(l)); }
   u32 abiArgReg(const ArgLoc& l) override { return argReg(l); }
+  // the imm of 64-bit entries, calls and returns: twice the vectors in registers
+  static i64 vecRegs(const Vec<ArgLoc>& locs) {
+    i64 n = 0;
+    for (const ArgLoc& l : locs)
+      n += l.vec && !l.stack ? 2 : 0;
+    return n;
+  }
   // System V PowerPC ABI 3-21: cr6's bit 6 is set iff floats are passed in registers
-  i64 varCr6(Inst* i) {
-    if (!w32 || !callSig(i).variadic)
+  i64 callImm(Inst* i) {
+    if (!w32)
+      return vecRegs(callSig(i).locs);
+    if (!callSig(i).variadic)
       return 0;
     for (const ArgLoc& l : callSig(i).locs)
       if (l.fp && !l.stack)
         return 1;
     return -1;
   }
-  i64 cr6Mode = 0;
+  i64 imm = 0;
   void abiCallInd(MInst& c, u32 tgt) override {
     ISel::abiCallInd(c, tgt);
-    c.imm = cr6Mode;
+    c.imm = imm;
   }
   void abiCallDir(MInst& c, u32 sym) override {
     c.sym = sym;
-    c.imm = cr6Mode;
+    c.imm = imm;
   }
   void call(Inst* i) {
-    cr6Mode = varCr6(i);
+    imm = callImm(i);
     stdCall(i, P_CALL, P_CALLR);
-    cr6Mode = 0;
+    imm = 0;
   }
 
   // ELFv2: not to a function another module may provide (a call stub
@@ -749,7 +766,10 @@ struct Sel : ISel {
   bool tailOk(Inst* i) override { return w32 ? !callSig(i).variadic : !(T.object || T.pic) || (i->op == ::Op::Call && !M.funcs[(u32)i->imm]->exported); }
   u32 tailReg() override { return R12; }
   bool tailStack() override { return true; }
-  void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
+  void tailCall(Inst* i) override {
+    stdTailCall(i, P_TAIL);
+    cb->insts.back().imm = w32 ? 0 : callImm(i);
+  }
 
   void fop(Inst* i) override {
     Inst* a = i->args[0];
@@ -1991,6 +2011,10 @@ struct Sel : ISel {
   }
 
   RIVR_NOINLINE void vinst(Inst* i) {
+    if (i->op == ::Op::VMach) {  // (a cast)
+      selMov(v(i), reg(i->args[0]), i->ty);
+      return;
+    }
     if (((i->op == ::Op::Xor || i->op == ::Op::VSplat) && flipOnly(i)) || allFused(i) || inMla(i) ||
         ((i->op == ::Op::And || i->op == ::Op::Xor) && inBlend(i)))
       return;
@@ -2381,7 +2405,7 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract) {
+    if ((isVecTy(i->ty) && i->op != ::Op::Arg && i->op != ::Op::CallRes && !isCall(i)) || i->op == ::Op::VStore || i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract) {
       vinst(i);
       return;
     }
@@ -2397,7 +2421,7 @@ struct Sel : ISel {
     case ::Op::Global:
     case ::Op::Func: break;
     case ::Op::Arg: stdArg(i); break;
-    case ::Op::CallRes: putMov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
+    case ::Op::CallRes: selMov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty); break;
     case ::Op::Sp: putMov(v(i), R1); break;
     case ::Op::Alloca: {
       i64 hdr = alignUp((i64)(w32 ? 8 : 32) + mf.outArgs, 16);
@@ -2790,14 +2814,20 @@ struct Sel : ISel {
       putBr(P_J, i->tgt[1]->id);
       break;
     }
-    case ::Op::Ret: stdRet(i, P_RET); break;
+    case ::Op::Ret:
+      stdRet(i, P_RET);
+      cb->insts.back().imm = vecRegs(f.abi.rets);
+      break;
     case ::Op::Ext64:
     case ::Op::Trunc64:
     default: fatal("internal: unexpected '%s' for this target", opName(i->op));
     }
   }
 
-  void entry() override { stdEntry(P_ENTRY); }
+  void entry() override {
+    stdEntry(P_ENTRY);
+    mf.blocks[0].insts[0].imm = vecRegs(f.abi.locs);
+  }
 };
 
 }  // namespace

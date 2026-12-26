@@ -113,7 +113,7 @@ bool CParser::hasVec(Type* t) const {
 
 // vectors by value pass where other compilers have them
 bool CParser::vecAbi() const {
-  return ((T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64) && T.vec.casts) || T.cc == CC_AAPCS64 || (T.cc == CC_I386 && !T.pe);
+  return ((T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64) && T.vec.casts) || (T.cc == CC_ELFV2 && T.vec.casts) || T.cc == CC_AAPCS64 || T.cc == CC_AAPCS32 || T.cc == CC_LP64D || T.cc >= CC_ILP32D || (T.cc == CC_I386 && (!T.pe || T.vec.casts));
 }
 
 void CParser::noVecAbi(Type* ft, const Loc& l) {
@@ -504,7 +504,7 @@ Expr* CParser::vecMachine(const Loc& l) {
   expect(T_COMMA);
   const i64 insn = constInt("an instruction");
   const bool vec = vecElemOf(t);
-  if (!T.vec.casts || T.cc == CC_AAPCS64)
+  if (!T.vec.casts || T.cc == CC_AAPCS64 || T.cc == CC_ELFV2)
     cError(l, "'__builtin_machine_vector' is not supported on this target");
   if (!vec && (!insn || !isInt(t->plain())))
     cError(l, "%s is no vector", tn(t));

@@ -311,7 +311,7 @@ OP(P_LA,       "la",         scOp(OC_ALU),         0,        0,   OF_INV)
 OP(P_J,        "b")
 OP(P_CALL,     "bl",         0,                    0,        0,   OF_IMP)
 OP(P_RET,      "blr",        0,                    0,        0,   OF_IMP)
-OP(P_ENTRY,    "entry",      0,                    0,        0,   OF_IMP)  // imm 1: the ELFv2 global entry sets up r2 from r12
+OP(P_ENTRY,    "entry",      0,                    0,        0,   OF_IMP)  // imm bit 0: the ELFv2 global entry sets up r2 from r12
 OP(P_FMV,      "fmr",        scOp(OC_FADD),        EF_FP1,   72)
 OP(P_LAB,      "lab")
 OP(P_JR,       "jr")  // d = address of block sym (32-bit: bcl, uses LR) / mtctr s, bctr
