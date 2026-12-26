@@ -92,6 +92,8 @@ OP(FSQRT,      "sqrt.fmt",   scOp(OC_FDIV),     EF_F1,    4)
 OP(FCMP,       "c.cond.fmt", scOp(OC_FADD, 0, 1))
 // d, a, b: 0 or 1 by c.cond (imm as FCMP, invert << 5)
 OP(FSET,       "fset",       scOp(OC_FADD, 0, 1))
+// d, a, b: ordered min/max by c.olt + movf/movt (MIPS IV / r1); imm = single | isMax << 1
+OP(FMINMAX,    "fminmax",    scOp(OC_FADD, 0, 1))
 // d, a; imm = to fmt | from fmt << 8 (FMT_*)
 OP(CVT,        "cvt",        scOp(OC_FADD),     0,        0,  OF_INV)
 // d (FPR), a; imm = from fmt | to 64-bit << 8

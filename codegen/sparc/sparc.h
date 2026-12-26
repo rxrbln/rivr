@@ -57,6 +57,7 @@ enum Cond : u8 { C_NEVER = 0,
                  C_CC = 13 };
 enum FCond : u8 { FC_NE = 1,
                   FC_L = 4,
+                  FC_G = 6,
                   FC_UGE = 12,
                   FC_E = 9,
                   FC_GE = 11,

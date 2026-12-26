@@ -832,6 +832,12 @@ struct Sel : ISel {
     case ::Op::FNeg: putI(FNEG, v(i), reg(a), 0); break;
     case ::Op::FAbs: putI(FABS, v(i), reg(a), 0); break;
     case ::Op::FSqrt: putI(FSQRT, v(i), reg(a), single); break;
+    case ::Op::FMin:
+    case ::Op::FMax: {
+      u32 ra = reg(a), rb = reg(i->args[1]);
+      putR(i->op == ::Op::FMin ? XSMINJDP : XSMAXJDP, v(i), ra, rb);
+      break;
+    }
     // friz, frim, frip, frin (halves away from zero); no mode to even
     case ::Op::FRound: {
       static const u8 k[] = {1, 3, 2, 0};

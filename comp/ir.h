@@ -90,9 +90,11 @@ enum class Op : u8 {
   IToF,
   FToI,
   FConv,  // float to float of another width (IRModule::excess: also the same, a rounding)
-  // sqrt (correctly rounded), abs, min and max as a < b ? a : b and
-  // a > b ? a : b, fused multiply-add a * b + c rounded once (aux 1: one
-  // the contraction made, which may also round the product, FT_MADD)
+  // sqrt (correctly rounded), abs, min and max (imm: FMinMaxMode; FMM_ORD
+  // default is a < b ? a : b and a > b ? a : b; FMM_NUM IEEE 754-2008
+  // minNum/maxNum; FMM_IEEE IEEE 754-2019 minimum/maximum), fused
+  // multiply-add a * b + c rounded once (aux 1: one the contraction made,
+  // which may also round the product, FT_MADD)
   FSqrt,
   FAbs,
   FMin,
@@ -693,7 +695,7 @@ enum Feature : u64 {
   FT_SELECT = 1ull << 8,      // word selects (cmov, csel, isel)
   FT_FSQRT = 1ull << 9,       // float square root
   FT_FMA = 1ull << 10,        // fused multiply-add
-  FT_FMINMAX = 1ull << 11,    // FMin and FMax (else the front end branches)
+  FT_FMINMAX = 1ull << 11,    // FMin and FMax (fminmaxModes bits; else expanded)
   FT_FMOVE = 1ull << 12,      // Bitcast between integer and float registers (else through memory)
   FT_CMP32 = 1ull << 13,      // compares of the low 32 bits of 64-bit words (imm 32)
   FT_INDEXED = 1ull << 14,    // loads and stores at base + (index << scale)
@@ -768,6 +770,13 @@ enum FRoundMode : u8 { FR_TRUNC,
                        FR_ROUND,
                        FR_EVEN,
                        FR_COUNT };
+// FMin/FMax modes (i->imm): ordered select (a < b ? a : b / a > b ? a : b),
+// IEEE 754-2008 minNum/maxNum (prefers non-NaN; -0.0 < +0.0), and
+// IEEE 754-2019 minimum/maximum (propagates NaN; -0.0 < +0.0)
+enum FMinMaxMode : u8 { FMM_ORD,
+                        FMM_NUM,
+                        FMM_IEEE,
+                        FMM_COUNT };
 const char* featureName(u64 bit);
 
 // limits of a count register (FT_CLOOP): counts tested as signed words
@@ -1054,17 +1063,18 @@ struct IRModule {
   Vec<u8> reach;            // by function: reachable from the roots before the generic expansion
   // FT_PREFETCH: bytes ahead of an address stream, and the cache line
   u32 prefetchAhead = 0, prefetchLine = 0;
-  u8 cloop = 0;                // CloopLimit bits of the target's count register
-  u8 froundModes = 0x1f;       // FT_FROUND: the FRoundMode bits the target has
-  bool halfFromDouble = true;  // FT_F16CVT: f64 to f16 in one rounding (else __truncdfhf2)
-  bool excess = false;         // Target::excessFloat: a cast to the same float type is an FConv
-  bool satAbs = false;         // Target::satAbs: Abs aux 1 without expansion
-  bool fpAligned = false;      // Target::fpAligned: misaligned float accesses as integers
-  AddrModes addr;              // the target's address modes
-  u8 cc = 0;                   // CallConv of the target
-  u8 longDouble = RF_64;       // Target::longDouble
-  u64 features = 0;            // Feature bits of the target
-  VecUnit vec;                 // the target's vector unit (FT_VEC)
+  u8 cloop = 0;                     // CloopLimit bits of the target's count register
+  u8 froundModes = 0x1f;            // FT_FROUND: the FRoundMode bits the target has
+  u8 fminmaxModes = 1u << FMM_ORD;  // FT_FMINMAX: the FMinMaxMode bits the target has
+  bool halfFromDouble = true;       // FT_F16CVT: f64 to f16 in one rounding (else __truncdfhf2)
+  bool excess = false;              // Target::excessFloat: a cast to the same float type is an FConv
+  bool satAbs = false;              // Target::satAbs: Abs aux 1 without expansion
+  bool fpAligned = false;           // Target::fpAligned: misaligned float accesses as integers
+  AddrModes addr;                   // the target's address modes
+  u8 cc = 0;                        // CallConv of the target
+  u8 longDouble = RF_64;            // Target::longDouble
+  u64 features = 0;                 // Feature bits of the target
+  VecUnit vec;                      // the target's vector unit (FT_VEC)
   bool debug = false;
   Vec<DbgType> dbgTypes;
   Vec<DbgGlobal> dbgGlobals;
@@ -1105,6 +1115,21 @@ inline bool isFloatOp(Op o) {
   return (o >= Op::FAdd && o <= Op::FLe) || (o >= Op::IToF && o <= Op::FConv) || (o >= Op::FSqrt && o <= Op::FMA) || o == Op::FRound || o == Op::FRint;
 }
 inline bool isFCmp(Op o) { return o >= Op::FEq && o <= Op::FLe; }
+inline bool hasFMinMax(const IRModule& m, u8 mode) {
+  return (m.features & FT_FMINMAX) != 0 && mode < FMM_COUNT && ((m.fminmaxModes >> mode) & 1) != 0;
+}
+// true when FMin(a, c, FMM_ORD) / FMax(a, c, FMM_ORD) is bit-identical to FMM_NUM
+inline bool isSafeFMinMaxNumConst(Op op, const Inst* c) {
+  if (!c || c->op != Op::Const || (c->ty != IT_F16 && c->ty != IT_F32 && c->ty != IT_F64))
+    return false;
+  u32 n = floatBits(c->ty), m = n == 64 ? 52 : n == 32 ? 23
+                                                       : 10;
+  u64 bits = (u64)c->imm & lowMask(n), frac = lowMask(m), exp = lowMask(n - 1) & ~frac;
+  if ((bits & exp) == exp && (bits & frac))
+    return false;
+  u64 sign = 1ull << (n - 1);
+  return op == Op::FMin ? bits != 0 : bits != sign;
+}
 // writes to memory besides Store and VStore (the atomics also read)
 inline bool isMemWrite(Op o) { return o == Op::MemCopy || o == Op::MemSet || o == Op::AtomicRmw || o == Op::AtomicCmpXchg; }
 // effects on memory: calls, system calls, inline assembly and the writes above

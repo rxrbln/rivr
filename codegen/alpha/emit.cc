@@ -95,12 +95,12 @@ Alpha::Alpha(bool krnl) : krnl(krnl) {
   abiExt = ABI_EXT_SEXT32;
   cc = CC_ALPHA;
   longDouble = RF_QUAD;
-  shAdd = shSub = 0xc;                                                             // s4addq, s8addq, s4subq, s8subq
-  features = FT_PREFETCH_OP | FT_ATOMIC | FT_MUL | FT_SELECT | FT_FDIV | FT_ANDN;  // EV56: no division, FIX adds sqrt and register moves
-  elfAbs32 = 1;                                                                    // R_ALPHA_REFLONG
-  elfAbsWord = 2;                                                                  // R_ALPHA_REFQUAD
-  elfRelative = 27;                                                                // R_ALPHA_RELATIVE (glibc adds the base to the word, the addend unused)
-  hashEnt = 8;                                                                     // BFD's alpha_elf_size_info, glibc's Elf_Symndx of Linux/Alpha
+  shAdd = shSub = 0xc;                                                                          // s4addq, s8addq, s4subq, s8subq
+  features = FT_PREFETCH_OP | FT_ATOMIC | FT_MUL | FT_SELECT | FT_FMINMAX | FT_FDIV | FT_ANDN;  // EV56: no division, FIX adds sqrt and register moves
+  elfAbs32 = 1;                                                                                 // R_ALPHA_REFLONG
+  elfAbsWord = 2;                                                                               // R_ALPHA_REFQUAD
+  elfRelative = 27;                                                                             // R_ALPHA_RELATIVE (glibc adds the base to the word, the addend unused)
+  hashEnt = 8;                                                                                  // BFD's alpha_elf_size_info, glibc's Elf_Symndx of Linux/Alpha
   // without a vector unit: lanes in integer words, byte masks by cmpbge
   wordLanes = 12;
   features |= FT_ZBYTES | FT_UFTOI;

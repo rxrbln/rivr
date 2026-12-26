@@ -535,6 +535,12 @@ struct Sel : ISel {
     case ::Op::FMA: madd(i, i, false); break;
     case ::Op::FAbs: putI(FABS, v(i), reg(a), single); break;
     case ::Op::FSqrt: putI(FSQRT, v(i), reg(a), single); break;
+    case ::Op::FMin:
+    case ::Op::FMax: {
+      u32 ra = reg(a), rb = reg(b);
+      putRI(FMINMAX, v(i), ra, rb, single | (i->op == ::Op::FMax ? 2 : 0));
+      break;
+    }
     case ::Op::FEq:
     case ::Op::FNe:
     case ::Op::FLt:

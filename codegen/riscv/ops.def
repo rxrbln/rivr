@@ -64,6 +64,10 @@ OP(FDIV,           "fdiv",             scOp(OC_FDIV),           F_FP,   {0x53, 7
 OP(FSGNJN,         "fsgnjn",           scOp(OC_FADD),           F_FP,   {0x53, 1, 0x04})
 OP(FSQRT,          "fsqrt",            scOp(OC_FDIV),           F_FP,   {0x53, 7, 0x0B})
 OP(FSGNJX,         "fsgnjx",           scOp(OC_FADD),           F_FP,   {0x53, 2, 0x04})  // d, a / d, a, a (fabs)
+OP(FMIN,           "fmin",             scOp(OC_FADD),           F_FP,   {0x53, 0, 0x05})
+OP(FMAX,           "fmax",             scOp(OC_FADD),           F_FP,   {0x53, 1, 0x05})
+OP(FMINM,          "fminm",            scOp(OC_FADD),           F_FP,   {0x53, 2, 0x05})  // Zfa
+OP(FMAXM,          "fmaxm",            scOp(OC_FADD),           F_FP,   {0x53, 3, 0x05})  // Zfa
 OP(FMADD,          "fmadd",            scOp(OC_FMUL),           F_R4,   {0x43, 7})  // d, a, b, c: d = a * b + c rounded once (R4); imm >> 4: negated product (1), addend (2)
 OP(FEQ,            "feq",              scOp(OC_FADD),           F_FP,   {0x53, 2, 0x14})
 OP(FLT,            "flt",              scOp(OC_FADD),           F_FP,   {0x53, 1, 0x14})

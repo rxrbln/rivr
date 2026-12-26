@@ -129,6 +129,7 @@ struct Target : TargetCost, ObjTarget {
   u32 prefetchAhead = 0, prefetchLine = 0;  // IRModule's
   u8 cloop = 0;                             // IRModule::cloop
   u8 froundModes = 0x1f;                    // IRModule::froundModes
+  u8 fminmaxModes = 1u << FMM_ORD;          // IRModule::fminmaxModes
   bool halfFromDouble = true;               // IRModule::halfFromDouble
   bool excessFloat = false;                 // floats wider than their types (x87 without -mieee): IRModule::excess
   bool fpAligned = false;                   // no misaligned float accesses despite FT_MISALIGNED: IRModule::fpAligned

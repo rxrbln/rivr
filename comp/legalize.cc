@@ -493,13 +493,36 @@ struct Legalizer : Rewriter {
         quadCall(i->op == Op::FMin ? "__rv_qmin" : "__rv_qmax", i->args.p, 2, WT, i);
         return true;
       }
-      Inst* _h0 = kw(i->op == Op::FMin ? 0 : 2);
-      Inst* c = w(Op::Eq, quadCmp(i), _h0);
+      bool isMin = i->op == Op::FMin;
+      Inst* c = quadCmp(i);
       Halves x = P(a), y = P(i->args[1]);
-      Inst *lo = h(Op::Select, c, x.lo), *hi = h(Op::Select, c, x.hi);
-      addArg(lo, y.lo);
-      addArg(hi, y.hi);
-      setPair(i, lo, hi);
+      if (i->imm == FMM_ORD) {
+        Inst* _h0 = kw(isMin ? 0 : 2);
+        Inst* cond = w(Op::Eq, c, _h0);
+        Inst *lo = h(Op::Select, cond, x.lo), *hi = h(Op::Select, cond, x.hi);
+        addArg(lo, y.lo);
+        addArg(hi, y.hi);
+        setPair(i, lo, hi);
+        return true;
+      }
+      bool propNan = i->imm == FMM_IEEE;
+      Inst* eqOp = kw(3);
+      Inst* aArgs[2] = {a, a};
+      Inst* aNan = w(Op::Eq, quadCall("__rv_qcmp", aArgs, 2, IT_W, i), eqOp);
+      auto selPair = [&](Inst* cond, Inst* tLo, Inst* tHi, Inst* fLo, Inst* fHi, Inst*& oLo, Inst*& oHi) {
+        oLo = h(Op::Select, cond, tLo);
+        addArg(oLo, fLo);
+        oHi = h(Op::Select, cond, tHi);
+        addArg(oHi, fHi);
+      };
+      Inst *nLo, *nHi, *rLo, *rHi, *r2Lo, *r2Hi, *r3Lo, *r3Hi;
+      selPair(aNan, propNan ? x.lo : y.lo, propNan ? x.hi : y.hi, propNan ? y.lo : x.lo, propNan ? y.hi : x.hi, nLo, nHi);
+      Inst* eLo = h(isMin ? Op::Or : Op::And, x.lo, y.lo);
+      Inst* eHi = h(isMin ? Op::Or : Op::And, x.hi, y.hi);
+      selPair(w(Op::Eq, c, eqOp), nLo, nHi, eLo, eHi, rLo, rHi);
+      selPair(w(Op::Eq, c, kw(isMin ? 2 : 0)), y.lo, y.hi, rLo, rHi, r2Lo, r2Hi);
+      selPair(w(Op::Eq, c, kw(isMin ? 0 : 2)), x.lo, x.hi, r2Lo, r2Hi, r3Lo, r3Hi);
+      setPair(i, r3Lo, r3Hi);
       return true;
     }
     case Op::FConv:

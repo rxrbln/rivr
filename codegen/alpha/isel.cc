@@ -283,6 +283,21 @@ struct Sel : ISel {
       u32 _h0 = reg(a);
       trapping(s ? SQRTS : SQRTT, v(i), FZERO, _h0);
     } break;
+    case ::Op::FMin:
+    case ::Op::FMax: {
+      u32 ra = reg(a), rb = reg(b), t = newV(RC_FP), d = v(i);
+      trapping(CMPTLT, t, i->op == ::Op::FMin ? ra : rb, i->op == ::Op::FMin ? rb : ra);
+      putI(P_FMV, d, rb, 0);
+      MInst m = mP(FCMOVNE);
+      m.nd = 1;
+      m.nu = 3;
+      m.r[0] = d;
+      m.r[1] = t;
+      m.r[2] = ra;
+      m.r[3] = d;
+      put(m);
+      break;
+    }
     // 2.0 to 1: ftoit and the top bits, else a float branch
     case ::Op::FEq:
     case ::Op::FNe:

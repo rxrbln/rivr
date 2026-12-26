@@ -2192,8 +2192,14 @@ struct Vectorizer : VecBase {
   // min or max(x, acc); scalar floats: acc unless x is beyond it (FMin,
   // FMax), by the bits where the target has no such operation
   RIVR_NOINLINE Inst* minMax(Block* b, Op op, u8 ty, Inst* x, Inst* acc) {
-    if (!isFloatTy(ty) || (M.features & FT_FMINMAX))
+    if (!isFloatTy(ty))
       return make(b, op, ty, x, acc);
+    if ((M.features & FT_FMINMAX) && M.fminmaxModes) {
+      Inst* r = make(b, op, ty, x, acc);
+      r->imm = hasFMinMax(M, FMM_ORD) ? FMM_ORD : hasFMinMax(M, FMM_NUM) ? FMM_NUM
+                                                                         : FMM_IEEE;
+      return r;
+    }
     bool max = op == Op::FMax;
     Inst *lt = mkW(b, Op::FLt, max ? acc : x, max ? x : acc), *a = mkW(b, Op::Bitcast, acc);
     Inst* _h0 = mkW(b, Op::Sub, k(b, 0), lt);

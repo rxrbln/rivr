@@ -424,12 +424,26 @@ struct SoftFP : Rewriter {
     case Op::FMA: return call(floatHelper(i), wt, a, b, i->args[2]);
     case Op::FMin:
     case Op::FMax: {
-      // a < b ? a : b (or a > b ? a : b); note: compares are already lowered
+      bool isMin = i->op == Op::FMin;
       Inst* c = fcmp(i->ty == IT_F32, a, b);
-      Inst* cond = mk(Op::Eq, IT_W, c, konst(IT_W, i->op == Op::FMin ? 0 : 2));
-      Inst* sel = mk(Op::Select, wt, cond, a);
-      addArg(sel, b);
-      return sel;
+      if (i->imm == FMM_ORD) {
+        Inst* cond = mk(Op::Eq, IT_W, c, konst(IT_W, isMin ? 0 : 2));
+        Inst* sel = mk(Op::Select, wt, cond, a);
+        addArg(sel, b);
+        return sel;
+      }
+      bool propNan = i->imm == FMM_IEEE;
+      Inst* aNan = mk(Op::Eq, IT_W, fcmp(i->ty == IT_F32, a, a), konst(IT_W, 3));
+      Inst* nanRes = mk(Op::Select, wt, aNan, propNan ? a : b);
+      addArg(nanRes, propNan ? b : a);
+      Inst* eqRes = mk(isMin ? Op::Or : Op::And, wt, a, b);
+      Inst* r = mk(Op::Select, wt, mk(Op::Eq, IT_W, c, konst(IT_W, 3)), nanRes);
+      addArg(r, eqRes);
+      Inst* r2 = mk(Op::Select, wt, mk(Op::Eq, IT_W, c, konst(IT_W, isMin ? 2 : 0)), b);
+      addArg(r2, r);
+      Inst* r3 = mk(Op::Select, wt, mk(Op::Eq, IT_W, c, konst(IT_W, isMin ? 0 : 2)), a);
+      addArg(r3, r2);
+      return r3;
     }
     case Op::FEq:
     case Op::FNe:

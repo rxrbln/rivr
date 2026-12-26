@@ -3497,9 +3497,24 @@ static RIVR_NOINLINE bool ifcRetSide(Block* s, Block* B, u32& cost, bool& hoistI
   return true;
 }
 
-static bool ifcFMinMax(const IRModule& M, Inst* c, u8 ty, Inst* a0, Inst* a1) {
-  return (ty == IT_F32 || ty == IT_F64) && (M.features & FT_FMINMAX) && c->op == Op::FLt &&
-         ((a0 == c->args[0] && a1 == c->args[1]) || (a0 == c->args[1] && a1 == c->args[0]));
+static bool ifcFMinMax(const IRModule& M, Inst* c, u8 ty, Inst* a0, Inst* a1, u8& mode) {
+  if ((ty != IT_F32 && ty != IT_F64) || c->op != Op::FLt ||
+      !((a0 == c->args[0] && a1 == c->args[1]) || (a0 == c->args[1] && a1 == c->args[0])))
+    return false;
+  if (hasFMinMax(M, FMM_ORD)) {
+    mode = FMM_ORD;
+    return true;
+  }
+  Op op = a0 == c->args[0] ? Op::FMin : Op::FMax;
+  if (hasFMinMax(M, FMM_NUM) && (M.fast || isSafeFMinMaxNumConst(op, a1))) {
+    mode = FMM_NUM;
+    return true;
+  }
+  if (M.fast && hasFMinMax(M, FMM_IEEE)) {
+    mode = FMM_IEEE;
+    return true;
+  }
+  return false;
 }
 
 static bool ifcFSel(const Opt& o, u8 ty) {
@@ -3752,7 +3767,8 @@ void Opt::ifConvert() {
       Inst* c = t->args[0];
       if (v0 != v1 && ((h0 && expensive(s0, v0, cost)) || (h1 && expensive(s1, v1, cost1))))
         continue;
-      bool isFmm = ifcFMinMax(M, c, v0->ty, v0, v1);
+      u8 fmmMode = FMM_ORD;
+      bool isFmm = ifcFMinMax(M, c, v0->ty, v0, v1, fmmMode);
       bool isFSel = ifcFSel(*this, v0->ty);
       if (v0->ty == IT_W ? (M.features & FT_SELECT) : (v0 == v1 || isFmm || isFSel)) {
         SelectCost k;
@@ -3765,9 +3781,10 @@ void Opt::ifConvert() {
           hoist(s1, B);
         Inst* r = v0;
         if (v0 != v1) {
-          if (isFmm)
+          if (isFmm) {
             r = insertAt(B, B->insts.n - 1, v0 == c->args[0] ? Op::FMin : Op::FMax, v0->ty, t->loc, v0, v1);
-          else
+            r->imm = fmmMode;
+          } else
             r = insertAt(B, B->insts.n - 1, Op::Select, v0->ty, t->loc, c, v0, v1);
         }
         while (B->succs.n)
@@ -3859,7 +3876,7 @@ void Opt::ifConvert() {
       selectOps(c, st0->args[1], st1->args[1], sc);
     else if (stPrior)
       selectOps(c, (st0 ? st0 : stPrior)->args[1], (st1 ? st1 : stPrior)->args[1], sc);
-    auto fminmax = [&](Inst* p, Inst* a0, Inst* a1) { return ifcFMinMax(M, c, p->ty, a0, a1); };
+    auto fminmax = [&](Inst* p, Inst* a0, Inst* a1, u8& mode) { return ifcFMinMax(M, c, p->ty, a0, a1, mode); };
     auto fsel = [&](Inst* p) { return ifcFSel(*this, p->ty); };
     for (Inst* p : J->insts)
       if (!p->dead && p->op == Op::Phi && p->args[k0] != p->args[k1]) {
@@ -3869,7 +3886,8 @@ void Opt::ifConvert() {
           ok = false;
           break;
         }
-        ok &= p->ty == IT_W || fminmax(p, p->args[k0], p->args[k1]) || fsel(p);
+        u8 fmmMode = FMM_ORD;
+        ok &= p->ty == IT_W || fminmax(p, p->args[k0], p->args[k1], fmmMode) || fsel(p);
         // of two objects, the next one followed would wait for the compare
         // and its mask operations: a predicted branch does not
         ok &= p->ty != IT_W || (M.features & FT_SELECT) || !dereferenced(p->args[k0]) || !dereferenced(p->args[k1]);
@@ -3933,9 +3951,11 @@ void Opt::ifConvert() {
         continue;
       Inst *a0 = p->args[k0], *a1 = p->args[k1], *sel = a0;
       if (a0 != a1) {
-        if (fminmax(p, a0, a1))
+        u8 fmmMode = FMM_ORD;
+        if (fminmax(p, a0, a1, fmmMode)) {
           sel = insertAt(B, B->insts.n - 1, a0 == c->args[0] ? Op::FMin : Op::FMax, p->ty, t->loc, a0, a1);
-        else
+          sel->imm = fmmMode;
+        } else
           sel = insertAt(B, B->insts.n - 1, Op::Select, p->ty, t->loc, c, a0, a1);
       }
       if (J->preds.n == 2)

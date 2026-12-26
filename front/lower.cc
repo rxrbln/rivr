@@ -1021,17 +1021,20 @@ struct Lower {
       return i;
     }
     Inst* b = e->args.n > 1 ? rval(e->args[1]) : nullptr;
+    if (t->isFloat() && (e->builtin == BI_MIN || e->builtin == BI_MAX)) {
+      u8 mode = e->args.n > 2 ? (u8)e->args[2]->ival : (u8)FMM_ORD;
+      if (mode == FMM_ORD && !hasFMinMax(M, FMM_ORD))
+        return branchSelect(e->builtin == BI_MIN ? fbin(Op::FLt, a, b) : fbin(Op::FLt, b, a), a, b, ty);
+      Inst* i = emit(e->builtin == BI_MIN ? Op::FMin : Op::FMax, a, b);
+      i->ty = ty;
+      i->imm = mode;
+      return i;
+    }
     Inst* c = e->args.n > 2 ? rval(e->args[2]) : nullptr;
     if (t->isFloat()) {
       Op op = Op::FSqrt;
       switch ((Builtin)e->builtin) {
       case BI_ABS: op = Op::FAbs; break;
-      case BI_MIN:
-      case BI_MAX:
-        if (!(M.features & FT_FMINMAX))
-          return branchSelect(e->builtin == BI_MIN ? fbin(Op::FLt, a, b) : fbin(Op::FLt, b, a), a, b, ty);
-        op = e->builtin == BI_MIN ? Op::FMin : Op::FMax;
-        break;
       case BI_FMA: op = Op::FMA; break;
       default: break;
       }
@@ -1136,6 +1139,14 @@ struct Lower {
       {"ceilf", Op::FRound, IT_F32, 1, FR_CEIL},
       {"round", Op::FRound, IT_F64, 1, FR_ROUND},
       {"roundf", Op::FRound, IT_F32, 1, FR_ROUND},
+      {"fmin", Op::FMin, IT_F64, 2, FMM_NUM},
+      {"fminf", Op::FMin, IT_F32, 2, FMM_NUM},
+      {"fmax", Op::FMax, IT_F64, 2, FMM_NUM},
+      {"fmaxf", Op::FMax, IT_F32, 2, FMM_NUM},
+      {"fminimum", Op::FMin, IT_F64, 2, FMM_IEEE},
+      {"fminimumf", Op::FMin, IT_F32, 2, FMM_IEEE},
+      {"fmaximum", Op::FMax, IT_F64, 2, FMM_IEEE},
+      {"fmaximumf", Op::FMax, IT_F32, 2, FMM_IEEE},
   };
   Vec<u8> libOf;  // by name: its index in libOps + 1
   RIVR_NOINLINE const LibOp* libOp(Func* g) {
@@ -1166,7 +1177,10 @@ struct Lower {
                : o.op == Op::FMA    ? hasFMA(M.features, o.ty)
                : o.op == Op::FRound ? (M.features & FT_FROUND) && M.froundModes >> o.mode & 1
                : o.op == Op::FRint  ? (M.features & FT_FRINT) != 0 && !(M.softDouble && o.ty == IT_F64)
-                                    : true;
+               : (o.op == Op::FMin || o.op == Op::FMax)
+                   ? !(M.softDouble && o.ty == IT_F64) &&
+                         (hasFMinMax(M, o.mode) || (M.fast && (M.features & FT_FMINMAX) && M.fminmaxModes != 0))
+                   : true;
     return has ? &o : nullptr;
   }
   // null: the call itself (sqrt sets errno for negative arguments, only they

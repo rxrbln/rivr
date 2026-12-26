@@ -657,12 +657,19 @@ struct Sel : ISel {
       putI(FRINT, v(i), reg(a), t | op[i->imm] << 4);
       break;
     }
-    // fcmp and fcsel: MI and GT are false for unordered operands, as a < b and a > b
+    // FMM_NUM: fminnm/fmaxnm; FMM_IEEE: fmin/fmax; FMM_ORD: fcmp + fcsel (MI/GT false for unordered)
     case ::Op::FMin:
     case ::Op::FMax: {
       u32 ra = reg(a), rb = reg(b);
-      putS(FCMP, ra, rb, t);
-      putR(FCSEL, v(i), ra, rb).imm = t | (u32)(i->op == ::Op::FMin ? MI : GT) << 4;
+      bool isMin = i->op == ::Op::FMin;
+      if (i->imm == FMM_NUM) {
+        putRI(isMin ? FMINNM : FMAXNM, v(i), ra, rb, t);
+      } else if (i->imm == FMM_IEEE) {
+        putRI(isMin ? FMIN : FMAX, v(i), ra, rb, t);
+      } else {
+        putS(FCMP, ra, rb, t);
+        putR(FCSEL, v(i), ra, rb).imm = t | (u32)(isMin ? MI : GT) << 4;
+      }
       break;
     }
     case ::Op::FMA: {

@@ -371,6 +371,83 @@ static bool testIa64Plt() {
   return true;
 }
 
+static bool testFMinMaxModes(Target& T) {
+  IRModule M;
+  M.wordBits = T.wordBits();
+  M.cc = T.cc;
+
+  auto addBin = [&](const char* name, Op op, u8 ty, u8 mode) {
+    IRFunc* f = addFunc(M, name, ty, {ty, ty}, true);
+    Block* b = f->newBlock(nullptr);
+    Inst* a = f->newInst(Op::Arg, ty, b);
+    a->imm = 0;
+    b->insts.push(a);
+    Inst* bp = f->newInst(Op::Arg, ty, b);
+    bp->imm = 1;
+    b->insts.push(bp);
+    Inst* r = f->newInst(op, ty, b, IRFunc::zeroLoc, a, bp);
+    r->imm = mode;
+    b->insts.push(r);
+    b->insts.push(f->newInst(Op::Ret, IT_VOID, b, IRFunc::zeroLoc, r));
+  };
+  addBin("fmin_ord", Op::FMin, IT_F64, FMM_ORD);
+  addBin("fmax_ord", Op::FMax, IT_F64, FMM_ORD);
+  addBin("fmin_num", Op::FMin, IT_F64, FMM_NUM);
+  addBin("fmax_num", Op::FMax, IT_F64, FMM_NUM);
+  addBin("fmin_ieee", Op::FMin, IT_F64, FMM_IEEE);
+  addBin("fmax_ieee", Op::FMax, IT_F64, FMM_IEEE);
+  addBin("fminf_num", Op::FMin, IT_F32, FMM_NUM);
+  addBin("fmaxf_ieee", Op::FMax, IT_F32, FMM_IEEE);
+
+  CompileOptions opt;
+  opt.optLevel = 2;
+  JitImage img;
+  Obj o;
+  StrBuf err;
+  if (!jitCompileIR(M, T, opt, img, o, &err)) {
+    fprintf(stderr, "testFMinMaxModes compile failed: %s\n", err.c_str());
+    return false;
+  }
+
+  using D2 = double (*)(double, double);
+  using F2 = float (*)(float, float);
+  auto fmin_ord = (D2)img.lookup(o, "fmin_ord");
+  auto fmax_ord = (D2)img.lookup(o, "fmax_ord");
+  auto fmin_num = (D2)img.lookup(o, "fmin_num");
+  auto fmax_num = (D2)img.lookup(o, "fmax_num");
+  auto fmin_ieee = (D2)img.lookup(o, "fmin_ieee");
+  auto fmax_ieee = (D2)img.lookup(o, "fmax_ieee");
+  auto fminf_num = (F2)img.lookup(o, "fminf_num");
+  auto fmaxf_ieee = (F2)img.lookup(o, "fmaxf_ieee");
+  if (!fmin_ord || !fmax_ord || !fmin_num || !fmax_num || !fmin_ieee || !fmax_ieee || !fminf_num || !fmaxf_ieee) {
+    fprintf(stderr, "testFMinMaxModes: missing symbol\n");
+    return false;
+  }
+  auto b64 = [](double x) {
+    u64 u = 0;
+    memcpy(&u, &x, sizeof u);
+    return u;
+  };
+  double pz = 0.0, nz = -0.0, nan = std::nan("");
+  u64 s64 = 1ull << 63;
+  if (b64(fmin_ord(nz, pz)) != 0 || b64(fmin_ord(pz, nz)) != s64 || fmin_ord(nan, 1.0) != 1.0 || !std::isnan(fmin_ord(1.0, nan)))
+    return fprintf(stderr, "testFMinMaxModes: fmin_ord failed\n"), false;
+  if (b64(fmax_ord(nz, pz)) != 0 || b64(fmax_ord(pz, nz)) != s64 || fmax_ord(nan, 1.0) != 1.0 || !std::isnan(fmax_ord(1.0, nan)))
+    return fprintf(stderr, "testFMinMaxModes: fmax_ord failed\n"), false;
+  if (b64(fmin_num(nz, pz)) != s64 || b64(fmin_num(pz, nz)) != s64 || fmin_num(nan, 1.0) != 1.0 || fmin_num(1.0, nan) != 1.0 || !std::isnan(fmin_num(nan, nan)))
+    return fprintf(stderr, "testFMinMaxModes: fmin_num failed\n"), false;
+  if (b64(fmax_num(nz, pz)) != 0 || b64(fmax_num(pz, nz)) != 0 || fmax_num(nan, 1.0) != 1.0 || fmax_num(1.0, nan) != 1.0 || !std::isnan(fmax_num(nan, nan)))
+    return fprintf(stderr, "testFMinMaxModes: fmax_num failed\n"), false;
+  if (b64(fmin_ieee(nz, pz)) != s64 || b64(fmin_ieee(pz, nz)) != s64 || !std::isnan(fmin_ieee(nan, 1.0)) || !std::isnan(fmin_ieee(1.0, nan)))
+    return fprintf(stderr, "testFMinMaxModes: fmin_ieee failed\n"), false;
+  if (b64(fmax_ieee(nz, pz)) != 0 || b64(fmax_ieee(pz, nz)) != 0 || !std::isnan(fmax_ieee(nan, 1.0)) || !std::isnan(fmax_ieee(1.0, nan)))
+    return fprintf(stderr, "testFMinMaxModes: fmax_ieee failed\n"), false;
+  float fnan = std::nanf("");
+  if (fminf_num(fnan, 2.0f) != 2.0f || fminf_num(2.0f, fnan) != 2.0f || !std::isnan(fmaxf_ieee(fnan, 2.0f)) || !std::isnan(fmaxf_ieee(2.0f, fnan)))
+    return fprintf(stderr, "testFMinMaxModes: f32 failed\n"), false;
+  return true;
+}
+
 int main() {
   if (!testArmPlt() || !testIa64Plt())
     return 1;
@@ -385,6 +462,8 @@ int main() {
     return 1;
   }
   if (!testScalarAndVec(*T))
+    return 1;
+  if (!testFMinMaxModes(*T))
     return 1;
   if (!testHostCallbacks(*T))
     return 1;

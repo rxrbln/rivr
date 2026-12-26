@@ -956,6 +956,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.prefetchLine = opt.cpu && opt.cpu->line ? opt.cpu->line : T.prefetchLine;
   M.cloop = T.cloop;
   M.froundModes = T.froundModes;
+  M.fminmaxModes = T.fminmaxModes;
   M.halfFromDouble = T.halfFromDouble;
   M.excess = T.excessFloat;
   M.satAbs = T.satAbs;

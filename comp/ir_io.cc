@@ -627,6 +627,8 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
         case Op::CallInd: bound = M.sigs.n; break;
         case Op::Asm: bound = M.asms.n; break;
         case Op::DbgValue: bound = hasDbg ? (i64)f->dbgVars.n : -1; break;
+        case Op::FMin:
+        case Op::FMax: bound = FMM_COUNT; break;
         default: break;
         }
         if (bound >= 0)

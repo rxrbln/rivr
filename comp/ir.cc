@@ -2072,6 +2072,8 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
         case Op::LeS:
         case Op::LtU:
         case Op::LeU:
+        case Op::FMin:
+        case Op::FMax:
           if (i->imm)
             fprintf(out, "%lld", (long long)i->imm);
           break;
@@ -2837,6 +2839,8 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
         fail("asm index out of range", b, i);
       if (isFence(i) && (u64)fenceKind(i) >= FENCE_KINDS)
         fail("unknown fence", b, i);
+      if ((i->op == Op::FMin || i->op == Op::FMax) && (u64)i->imm >= FMM_COUNT)
+        fail("invalid FMin/FMax mode", b, i);
       if (i->op == Op::Br) {
         if (b->succs.n != 1 || !i->tgt[0] || b->succs[0] != i->tgt[0])
           fail("Br succ/tgt mismatch", b, i);

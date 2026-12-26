@@ -152,7 +152,7 @@ static bool foldN(Op op, i64 a, i64 b, u32 n, i64& r) {
 // too, rounded once more: exact for + - * / as float has at least 2p + 2
 // bits (Figueroa 1995, Roux 2014: double rounding is innocuous)
 template <class F>
-static bool foldF(Op op, F x, F y, u8 ty, i64& r) {
+static bool foldF(Op op, F x, F y, u8 ty, i64& r, u32 mode) {
   switch (op) {
   case Op::FAdd: r = encodeFloat(ty, x + y); return true;
   case Op::FSub: r = encodeFloat(ty, x - y); return true;
@@ -163,11 +163,26 @@ static bool foldF(Op op, F x, F y, u8 ty, i64& r) {
   case Op::FLt: r = x < y; return true;
   case Op::FLe: r = x <= y; return true;
   case Op::FMin:
-  case Op::FMax:
-    if (std::isnan(x) || std::isnan(y) || (x == 0 && y == 0 && std::signbit(x) != std::signbit(y)))
+  case Op::FMax: {
+    bool isMin = op == Op::FMin;
+    bool nx = std::isnan(x), ny = std::isnan(y);
+    if (nx || ny) {
+      if (mode == FMM_NUM && nx != ny) {
+        r = encodeFloat(ty, nx ? y : x);
+        return true;
+      }
       return false;
-    r = encodeFloat(ty, (op == Op::FMin ? x < y : x > y) ? x : y);
+    }
+    if (x == 0 && y == 0 && std::signbit(x) != std::signbit(y)) {
+      if (mode == FMM_ORD)
+        return false;
+      bool neg = isMin;
+      r = encodeFloat(ty, neg ? (F)-0.0 : (F)0.0);
+      return true;
+    }
+    r = encodeFloat(ty, (isMin ? x < y : x > y) ? x : y);
     return true;
+  }
   default: return false;
   }
 }
@@ -188,8 +203,8 @@ static i64 nanResult(u8 ty, i64 a, i64 b, i64 r) {
 
 bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r, u32 cmpBits) {
   if (ty == IT_F32 || ty == IT_F16 || ty == IT_F64) {
-    if (!(ty == IT_F64 ? foldF<double>(op, decodeFloat(ty, a), decodeFloat(ty, b), ty, r)
-                       : foldF<float>(op, (float)decodeFloat(ty, a), (float)decodeFloat(ty, b), ty, r)))
+    if (!(ty == IT_F64 ? foldF<double>(op, decodeFloat(ty, a), decodeFloat(ty, b), ty, r, cmpBits)
+                       : foldF<float>(op, (float)decodeFloat(ty, a), (float)decodeFloat(ty, b), ty, r, cmpBits)))
       return false;
     if (op == Op::FAdd || op == Op::FSub || op == Op::FMul || op == Op::FDiv)
       r = nanResult(ty, a, b, r);

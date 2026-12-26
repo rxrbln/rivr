@@ -59,8 +59,10 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   frameEdges = saveApart = true;
   trap = 0x0000000d;  // break
   trapBytes = 4;
-  name = n64 ? (krnl ? "mips64-krnl" : be ? "mips64" : "mips64el")
-             : be ? (krnl ? "mips-krnl" : "mips") : (krnl ? "mipsel-krnl" : "mipsel");
+  name = n64  ? (krnl ? "mips64-krnl" : be ? "mips64"
+                                           : "mips64el")
+         : be ? (krnl ? "mips-krnl" : "mips")
+              : (krnl ? "mipsel-krnl" : "mipsel");
   bigEndian = be;
   is64 = n64;
   dwarfSP = SP;
@@ -88,7 +90,7 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   // 3.2, B 6.2): contraction only (FT_MADD), not fma()
   // without a vector unit: lanes in integer words
   wordLanes = 12;
-  features = FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u64)(FT_PREFETCH_OP | FT_SELECT | FT_DIV32 | FT_MADD | FT_INDEXED) : 0ull);
+  features = FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u64)(FT_PREFETCH_OP | FT_SELECT | FT_FMINMAX | FT_DIV32 | FT_MADD | FT_INDEXED) : 0ull);
   // pref (--cpu +pref): the R10000's 32-byte D-cache lines (Linux c-r4k.c),
   // 256 bytes ahead as Linux's page copy on it (mm/page.c, tuned on an Origin 200)
   prefetchAhead = 256;
@@ -101,7 +103,8 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   // constant products: what CpuModel::mulDigits gives for the R4000 and R10000
   mulDigits = 4;
   pageSize = krnl ? 4096 : 0x10000;
-  baseAddr = !krnl ? 0x400000 : n64 ? 0x1000000000ull : 0x10000000;
+  baseAddr = !krnl ? 0x400000 : n64 ? 0x1000000000ull
+                                    : 0x10000000;
   // temporaries ($8-$11 are a4-a7 on n64), results, arguments, then s0-s7, s8
   addRange(RC_INT, n64 ? 12 : 8, 15, false, true, 1);
   addRange(RC_INT, V0, V1, true, true, 1);
@@ -146,8 +149,8 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
 bool MIPS::enableExt(ExtQuery q) {
   static constexpr ExtEntry exts[] = {
       {"pref", 0, FT_PREFETCH},
-      {"r1", EXT_R1, FT_SELECT | FT_CLZ | FT_COUNT32},
-      {"r2", EXT_R1 | EXT_R2, FT_ROT32 | FT_BSWAP | FT_SELECT | FT_CLZ | FT_COUNT32 | FT_MADD | FT_INDEXED},
+      {"r1", EXT_R1, FT_SELECT | FT_FMINMAX | FT_CLZ | FT_COUNT32},
+      {"r2", EXT_R1 | EXT_R2, FT_ROT32 | FT_BSWAP | FT_SELECT | FT_FMINMAX | FT_CLZ | FT_COUNT32 | FT_MADD | FT_INDEXED},
   };
   if (!enableExtTable(q, exts, countof(exts)))
     return false;
@@ -378,7 +381,7 @@ struct MipsEmitter : Emitter {
     bool clob;
     T.operands(m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
-    if (m.op == FCMP || m.op == FSET)
+    if (m.op == FCMP || m.op == FSET || m.op == FMINMAX)
       d.defs.push(FCC);
     d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL || m.op == ATOMIC_RMW || m.op == ATOMIC_CAS;
     d.call = clob;
@@ -624,6 +627,21 @@ struct MipsEmitter : Emitter {
       b32(0x11u << 26 | 8u << 21 | (inv ? 0u : 1u) << 16 | 2);
       nop();
       b32(itype(9, 0, d, 0));
+      break;
+    }
+    case FMINMAX: {
+      bool isMax = im & 2;
+      u32 fd = fpr(m.r[0]), fa = fpr(m.r[1]), fb = fpr(m.r[2]);
+      if (fd == fa && fd == fb)
+        break;
+      b32(cop1(fmt, isMax ? fa : fb, isMax ? fb : fa, 0, 0x30 | C_OLT));
+      if (fd == fa) {
+        b32(cop1(fmt, 0, fb, fd, 0x11));
+      } else {
+        if (fd != fb)
+          b32(cop1(fmt, 0, fb, fd, 6));
+        b32(cop1(fmt, 1, fa, fd, 0x11));
+      }
       break;
     }
     case CVT: {

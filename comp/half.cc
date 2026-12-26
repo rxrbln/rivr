@@ -62,7 +62,9 @@ struct Half : Rewriter {
         return nullptr;
       {
         Inst* _h0 = wide(i->args[1]);
-        return narrow(mk(i->op, IT_F32, wide(a), _h0));
+        Inst* r = mk(i->op, IT_F32, wide(a), _h0);
+        r->imm = i->imm;
+        return narrow(r);
       }
     // integral values of f16 are exact in f32
     case Op::FSqrt:

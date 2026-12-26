@@ -87,6 +87,10 @@ OP(FADD,       "fadd",       scOp(OC_FADD),       EF_RD_RN_RM_SZ, 0x1E202800)
 OP(FSUB,       "fsub",       scOp(OC_FADD),       EF_RD_RN_RM_SZ, 0x1E203800)
 OP(FMUL,       "fmul",       scOp(OC_FMUL),       EF_RD_RN_RM_SZ, 0x1E200800)
 OP(FDIV,       "fdiv",       scOp(OC_FDIV),       EF_RD_RN_RM_SZ, 0x1E201800)  // rd, rn, rm
+OP(FMAX,       "fmax",       scOp(OC_FADD),       EF_RD_RN_RM_SZ, 0x1E204800)
+OP(FMIN,       "fmin",       scOp(OC_FADD),       EF_RD_RN_RM_SZ, 0x1E205800)
+OP(FMAXNM,     "fmaxnm",     scOp(OC_FADD),       EF_RD_RN_RM_SZ, 0x1E206800)
+OP(FMINNM,     "fminnm",     scOp(OC_FADD),       EF_RD_RN_RM_SZ, 0x1E207800)
 OP(FNEG,       "fneg",       scOp(OC_FADD),       EF_RD_RN_SZ,    0x1E214000)  // rd, rn
 OP(FSQRT,      "fsqrt",      scOp(OC_FDIV),       EF_RD_RN_SZ,    0x1E21C000)
 OP(FABS,       "fabs",       scOp(OC_FADD),       EF_RD_RN_SZ,    0x1E20C000)  // rd, rn

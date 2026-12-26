@@ -497,6 +497,10 @@ bool PPC::enableExt(ExtQuery q) {
     vec.fround[0] = vec.fround[1] = 0x1f;
     // misaligned loads (lxvd2x) of the permuted blocks
     vec.permPart = vec.unpack = vec.earlyUnroll = vec.slp = true;
+    if (ext & EXT_ISA3) {
+      features |= FT_FMINMAX;
+      fminmaxModes = 1u << FMM_IEEE;
+    }
     return true;
   }
   vec.align = 16;

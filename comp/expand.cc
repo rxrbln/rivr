@@ -840,6 +840,86 @@ struct Expander : Rewriter {
     return c;
   }
 
+  // scalar FMin/FMax without hardware support for i->imm:
+  // FMM_ORD: a < b ? a : b (a > b ? a : b)
+  // FMM_NUM / FMM_IEEE: IEEE 754-2008 minNum/maxNum or 754-2019 minimum/maximum
+  RIVR_NOINLINE Inst* fMinMax(Inst* i) {
+    Inst *a = i->args[0], *b = i->args[1];
+    u8 ty = i->ty;
+    bool isMin = i->op == Op::FMin;
+    if (i->imm == FMM_ORD) {
+      Inst* c = mk(Op::FLt, IT_W, isMin ? a : b, isMin ? b : a);
+      if (has(FT_FSELECT)) {
+        Inst* s = mk(Op::Select, ty, c, a);
+        addArg(s, b);
+        return s;
+      }
+      Block* join;
+      Block* side = sideBranch(c, join);
+      return joined(side, join, ty, b, a);
+    }
+    bool propNan = i->imm == FMM_IEEE;
+    Block* pre = cur;
+    Block *b2 = f->newBlock(pre), *b3 = f->newBlock(pre), *b4 = f->newBlock(pre);
+    Block *b5 = f->newBlock(pre), *b6 = f->newBlock(pre);
+    Inst* c1 = mk(Op::FLt, IT_W, isMin ? a : b, isMin ? b : a);
+    Inst* br1 = raw(Op::CondBr, c1, nullptr);
+    Block* join = splitHere(br1);
+    br1->tgt[0] = join;
+    br1->tgt[1] = b2;
+    auto link = [](Block* from, Block* t0, Block* t1) {
+      from->succs.push(t0);
+      t0->preds.push(from);
+      if (t1) {
+        from->succs.push(t1);
+        t1->preds.push(from);
+      }
+    };
+    link(pre, join, b2);
+    // b2: b < a (min) or a < b (max) -> b
+    Inst* c2 = addBlkInst(b2, Op::FLt, IT_W, isMin ? b : a, isMin ? a : b);
+    Inst* br2 = addBlkInst(b2, Op::CondBr, IT_VOID, c2);
+    br2->tgt[0] = join;
+    br2->tgt[1] = b3;
+    link(b2, join, b3);
+    // b3: a != a (a is NaN) -> propNan ? a : b
+    Inst* c3 = addBlkInst(b3, Op::FNe, IT_W, a, a);
+    Inst* br3 = addBlkInst(b3, Op::CondBr, IT_VOID, c3);
+    br3->tgt[0] = join;
+    br3->tgt[1] = b4;
+    link(b3, join, b4);
+    // b4: b != b (b is NaN) -> propNan ? b : a
+    Inst* c4 = addBlkInst(b4, Op::FNe, IT_W, b, b);
+    Inst* br4 = addBlkInst(b4, Op::CondBr, IT_VOID, c4);
+    br4->tgt[0] = join;
+    br4->tgt[1] = b5;
+    link(b4, join, b5);
+    // b5: a != 0.0 (equal non-zero, including inf) -> a
+    Inst* z = f->emitConstEnd(b5, 0, ty, loc);
+    Inst* c5 = addBlkInst(b5, Op::FNe, IT_W, a, z);
+    Inst* br5 = addBlkInst(b5, Op::CondBr, IT_VOID, c5);
+    br5->tgt[0] = join;
+    br5->tgt[1] = b6;
+    link(b5, join, b6);
+    // b6: both +/-0.0 -> max: a + b (+0 wins); min: -((-a) + (-b)) (-0 wins)
+    Inst* zr = isMin ? addBlkInst(b6, Op::FNeg, ty,
+                                  addBlkInst(b6, Op::FAdd, ty, addBlkInst(b6, Op::FNeg, ty, a),
+                                             addBlkInst(b6, Op::FNeg, ty, b)))
+                     : addBlkInst(b6, Op::FAdd, ty, a, b);
+    addBlkInst(b6, Op::Br, IT_VOID)->tgt[0] = join;
+    link(b6, join, nullptr);
+    cur = join;
+    f->cfgEpoch++;
+    Inst* r = mk(Op::Phi, ty);
+    addArg(r, a);
+    addArg(r, b);
+    addArg(r, propNan ? a : b);
+    addArg(r, propNan ? b : a);
+    addArg(r, a);
+    addArg(r, zr);
+    return r;
+  }
+
   // unsigned word to float without the target's own: converted signed; with
   // the top bit set 2^W added where the float holds the word exactly (f64 of
   // 32 bits), else halved (the low bit kept, sticky for the rounding),
@@ -1535,6 +1615,22 @@ struct Expander : Rewriter {
       if (S(f->name) == std::string_view(h))
         return nullptr;
       return call(h, i->ty, a, i->args.n > 1 ? i->args[1] : nullptr, i->args.n > 2 ? i->args[2] : nullptr);
+    }
+    // scalar FMin/FMax without native support for i->imm
+    case Op::FMin:
+    case Op::FMax: {
+      if (isVecTy(i->ty) || i->ty == IT_F128 || hasFMinMax(M, (u8)i->imm))
+        return nullptr;
+      if (M.fast && (M.features & FT_FMINMAX) && M.fminmaxModes) {
+        i->imm = hasFMinMax(M, FMM_ORD) ? FMM_ORD : hasFMinMax(M, FMM_NUM) ? FMM_NUM
+                                                                           : FMM_IEEE;
+        return nullptr;
+      }
+      if (i->imm == FMM_ORD && hasFMinMax(M, FMM_NUM) && isSafeFMinMaxNumConst(i->op, i->args[1])) {
+        i->imm = FMM_NUM;
+        return nullptr;
+      }
+      return fMinMax(i);
     }
     // rounding to integral values: the prelude's integer code per mode
     case Op::FRound: {

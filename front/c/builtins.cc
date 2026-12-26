@@ -16,6 +16,7 @@ enum BuiltinKind : u8 {
   BK_COMPARE,
   BK_ROUND,
   BK_FMA,
+  BK_FMINMAX,
   BK_COPYSIGN,
   BK_POWI,
   BK_ABS,
@@ -86,6 +87,10 @@ static const CBuiltin builtins[] = {
     {"rint", BK_ROUND, FR_EVEN, FLOATS, "mm"},
     {"nearbyint", BK_ROUND, FR_EVEN, FLOATS, "mm"},
     {"fma", BK_FMA, 0, FLOATS, "mmmm"},
+    {"fmin", BK_FMINMAX, FMM_NUM, FLOATS, "mmm"},
+    {"fmax", BK_FMINMAX, FMM_NUM | 4, FLOATS, "mmm"},
+    {"fminimum", BK_FMINMAX, FMM_IEEE, FLOATS, "mmm"},
+    {"fmaximum", BK_FMINMAX, FMM_IEEE | 4, FLOATS, "mmm"},
     {"copysign", BK_COPYSIGN, 0, FLOATS, "mmm"},
     {"powi", BK_POWI, 0, FLOATS},
     {"object_size", BK_OBJECT_SIZE},
@@ -123,7 +128,7 @@ static const CBuiltin builtins[] = {
                                                                                                     LIBM("exp2", "mm") LIBM("expm1", "mm") LIBM("lgamma", "mm") LIBM("log", "mm") LIBM("log10", "mm") LIBM("log1p", "mm")
                                                                                                         LIBM("log2", "mm") LIBM("logb", "mm") LIBM("roundeven", "mm") LIBM("sin", "mm") LIBM("sinh", "mm") LIBM("tan", "mm")
                                                                                                             LIBM("tanh", "mm") LIBM("tgamma", "mm") LIBM("atan2", "mmm") LIBM("pow", "mmm") LIBM("fmod", "mmm")
-                                                                                                                LIBM("hypot", "mmm") LIBM("fmax", "mmm") LIBM("fmin", "mmm") LIBM("fdim", "mmm") LIBM("remainder", "mmm")
+                                                                                                                LIBM("hypot", "mmm") LIBM("fdim", "mmm") LIBM("remainder", "mmm")
                                                                                                                     LIBM("nextafter", "mmm") LIBM("ldexp", "mmi") LIBM("scalbn", "mmi") LIBM("scalbln", "mml") LIBM("frexp", "mmI")
                                                                                                                         LIBM("modf", "mmM") LIBM("remquo", "mmmI") LIBM("ilogb", "im") LIBM("lrint", "lm") LIBM("lround", "lm")
                                                                                                                             LIBM("llrint", "Lm") LIBM("llround", "Lm") LIBM("sincos", "vmMM")
@@ -828,6 +833,12 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
       x = convert(assignment(), ft, "argument");
     }
     return end(call(BI_FMA, ft, {a[0], a[1], a[2]}));
+  }
+  case BK_FMINMAX: {
+    Expr* a = convert(assignment(), ft, "argument");
+    expect(T_COMMA);
+    Expr* c = convert(assignment(), ft, "argument");
+    return end(call(b->arg & 4 ? BI_MAX : BI_MIN, ft, {a, c, num(b->arg & 3, ti, l)}));
   }
   case BK_COPYSIGN: {
     if (ft == tldouble) {

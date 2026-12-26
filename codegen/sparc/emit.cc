@@ -98,7 +98,7 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64 || krnl), krnl(krnl) {
   addr.dispLo = -4096;
   addr.dispHi = 4095;
   if (v9) {
-    features |= FT_ATOMIC | FT_SELECT | FT_CMP32 | FT_BSWAP_MEM | FT_UADDSAT | FT_POPCNT;
+    features |= FT_ATOMIC | FT_SELECT | FT_FMINMAX | FT_CMP32 | FT_BSWAP_MEM | FT_UADDSAT | FT_POPCNT;
     visUnit();
   }
   // outs and globals are caller saved; the locals and ins belong to the
@@ -179,7 +179,7 @@ bool SPARC::enableExt(ExtQuery q) {
     v8 = true;
   if (!v9 && (ext & S_V8P) && !v8plus) {
     v8plus = true;
-    features |= FT_PREFETCH_OP | FT_ATOMIC | FT_SELECT | FT_MULDIV64 | FT_BSWAP_MEM | FT_UADDSAT;
+    features |= FT_PREFETCH_OP | FT_ATOMIC | FT_SELECT | FT_FMINMAX | FT_MULDIV64 | FT_BSWAP_MEM | FT_UADDSAT;
     features &= ~(u64)FT_ATOMIC_CALLS;
     // 64-bit values only in %g and %o: Linux keeps their upper halves for
     // 32-bit tasks (signal32.c), window spills store words (ttable.h)

@@ -79,6 +79,7 @@ OP(CMOVLE,     "cmovle",     scOp(OC_ALU),      F_CMOV, code(0x11, 0x64))
 OP(CMOVGT,     "cmovgt",     scOp(OC_ALU),      F_CMOV, code(0x11, 0x66))
 OP(CMOVLBS,    "cmovlbs",    scOp(OC_ALU),      F_CMOV, code(0x11, 0x14))
 OP(CMOVLBC,    "cmovlbc",    scOp(OC_ALU),      F_CMOV, code(0x11, 0x16))
+OP(FCMOVNE,    "fcmovne",    scOp(OC_FADD),     F_CMOV, code(0x17, 0x02B))
 // float operate: r[0] = Fc, r[1] = Fa, r[2] = Fb ($f31 for unary ones);
 // IEEE ones with /SU (/SVC, /S) for software completion
 OP(ADDS,       "adds/su",    scOp(OC_FADD),     F_FOP,  code(0x16, 0x580))

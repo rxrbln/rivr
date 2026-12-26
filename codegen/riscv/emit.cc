@@ -32,7 +32,7 @@ static constexpr char fpNames[] =
     "fs8\0fs9\0fs10\0fs11\0ft8\0ft9\0ft10\0ft11\0";
 static_assert(countStrs(fpNames) == 32, "fpNames");
 
-static constexpr u64 floatOps = FT_UITOF | FT_UFTOI | FT_FRINT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV;
+static constexpr u64 floatOps = FT_UITOF | FT_UFTOI | FT_FRINT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV | FT_FMINMAX;
 
 static constexpr char abiNames[] =
     "zero\0ra\0sp\0gp\0tp\0t0\0t1\0t2\0"
@@ -81,6 +81,7 @@ bool RISCV::enableExt(ExtQuery q) {
     return false;
   if (!w64)
     floatAbi();
+  fminmaxModes = (u8)((ext & EXT_F ? (1u << FMM_NUM) : 0u) | (ext & EXT_ZFA ? (1u << FMM_IEEE) : 0u));
   if (ext & (EXT_ZBA | EXT_THBA))
     shAdd = 0xe;
   if (ext & EXT_THMEMIDX) {
@@ -314,6 +315,7 @@ RISCV::RISCV(bool rv64, bool krnl) : w64(rv64), krnl(krnl) {
     ext = EXT_F | EXT_D;
     longDouble = RF_QUAD;
     features = floatOps | FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_MULHS | FT_DIV32;
+    fminmaxModes = 1u << FMM_NUM;
   }
   // lanes of 8, 16 and 32 bits in words, until V
   wordLanes = 12;
