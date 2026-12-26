@@ -5143,6 +5143,7 @@ struct Vectorizer : VecBase {
       u8 ty = isFloat(r) ? r.phi->ty : (u8)IT_W;
       Inst* s = make(lxit, Op::VRed, ty, t0, lv);
       s->imm = (i64)comb(r);
+      s->aux = r.accTy || r.exactSum ? 1 : 0;
       wout[q] = join(lxit, r, ty, r.wide, redWord(lxit, r, s));
     }
     br(lxit, exit);
