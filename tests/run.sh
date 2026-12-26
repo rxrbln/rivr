@@ -456,6 +456,7 @@ check_test() {
 	# of it (i386's x87 excess precision, not with SSE2 floats in ext)
 	names="$arch $TARGET"
 	[ $LANE = $TARGET ] || names="$names $LANE"
+	[ "$RUN" = batch ] && names="$names $arch-batch"
 	case $TARGET in m68k-amigaos) uae_fpu || names="$arch $arch-cpu--fpu $TARGET" ;; esac
 	for a in $names; do
 		[ -f ${t%.*}.$a.expect ] && exp=${t%.*}.$a.expect
@@ -1306,6 +1307,9 @@ case " $TARGETS " in *" avr "*)
 esac
 case " $TARGETS " in *" bfin "*)
 	[ build/bfinrun -nt tests/bfinrun.cc ] || ${CXX:-g++} -O2 -std=c++17 -Wall -o build/bfinrun tests/bfinrun.cc || exit 1 ;;
+esac
+case " $TARGETS " in *" i860 "*)
+	[ build/i860run -nt tests/i860run.cc ] || ${CXX:-g++} -O2 -std=c++17 -Wall -o build/i860run tests/i860run.cc || exit 1 ;;
 esac
 case " $TARGETS " in *" bpf "*|*" bpfel "*|*" bpfeb "*)
 	[ build/bpfrun -nt tests/bpfrun.cc ] || ${CXX:-g++} -O2 -std=c++17 -Wall -o build/bpfrun tests/bpfrun.cc || exit 1 ;;

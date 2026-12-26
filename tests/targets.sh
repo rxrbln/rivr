@@ -72,7 +72,9 @@ target_runner() {
 	[ $m = ppc ] && [ "$rm" = ppc64 ] && rm=ppc
 	if [ -n "$REMOTE" ] && [ "$rm" = "$m" ]; then echo tests/remote.sh
 	elif [ "$hm" = "$m" ]; then echo ""
-	elif [ $m = i860 ]; then echo batch
+	# in a Linux/i860 in MAME (tests/i860/batch.sh), else tests/i860run.cc
+	elif [ $m = i860 ] && [ -x "${I860_MAME:-${I860:-$HOME/src/i860}/objs/mame-mame0289/magicst2}" ]; then echo batch
+	elif [ $m = i860 ]; then echo "build/i860run -t 300"
 	# no host runs PA 2.0 wide mode code: hppa64 as ELF32 in narrow mode
 	# (tests/narrow.sh), else compile only
 	elif [ $m = parisc64 ] && qemu-hppa -cpu help 2>/dev/null | grep -q pa-8700; then echo tests/narrow.sh
