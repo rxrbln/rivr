@@ -183,6 +183,7 @@ int check(void) {
 #if defined(_WIN32)
 // i386: rivr's functions are stdcall, so compiled with that as the default (cl /Gz)
 __declspec(dllimport) void __stdcall ExitProcess(unsigned code);
+int check(void), _fltused;
 void __cdecl mainCRTStartup(void) { ExitProcess((unsigned)check()); }
 #elif defined(__x86_64__)
 __asm__(".globl _start\n_start:\n call check\n mov %eax, %edi\n mov $60, %eax\n syscall\n");

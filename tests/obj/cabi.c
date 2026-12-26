@@ -236,7 +236,10 @@ static int differ(const void* a, const void* b) {
     if (((const volatile char*)a)[k] != ((const volatile char*)b)[k]) return 1;
   return 0;
 }
-__attribute__((weak)) void* memcpy(void* d, const void* s, __SIZE_TYPE__ n) {
+#ifndef _WIN32  // (no weak functions in COFF)
+__attribute__((weak))
+#endif
+void* memcpy(void* d, const void* s, __SIZE_TYPE__ n) {
   for (; n; n--) ((volatile char*)d)[n - 1] = ((const char*)s)[n - 1];
   return d;
 }

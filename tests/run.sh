@@ -281,12 +281,13 @@ obj_cc() {
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-gcc" ;;
 	hppa64) echo "${HPPA64_CROSS}gcc" ;;
 	bfin) command -v ${BFIN_SIM%% *} > /dev/null && echo "$BFIN_CC" ;;
+	x86-64-windows) echo "clang --target=x86_64-pc-windows-msvc" ;;
 	*-win*|i386-dos|ppc-macos|m68k-amigaos) ;;
 	*) echo "clang --target=$(clang_target $1)" ;;
 	esac
 }
 # libraries of the C compiler's code and its runner, where not the target's
-obj_libs() { case $1 in bfin) $BFIN_CC -print-libgcc-file-name ;; hppa) ${HPPA_CROSS}gcc -print-libgcc-file-name ;; sh4) $SH4_CC -print-libgcc-file-name ;; esac; }
+obj_libs() { case $1 in bfin) $BFIN_CC -print-libgcc-file-name ;; hppa) ${HPPA_CROSS}gcc -print-libgcc-file-name ;; sh4) $SH4_CC -print-libgcc-file-name ;; *-win*) echo kernel32.lib ;; esac; }
 # (clang has no SPARC V7: its code needs a CPU with V8's multiplication)
 obj_run() {
 	case $1/$RUN in
@@ -748,7 +749,7 @@ part_ext() {
 }
 
 # FILE.c (cabi) by rivr (r) and the C compiler (c), one as the caller (c-), the
-# other as the functions (f-); with --cpu CPU for rivr and options for the C compiler
+# other as the functions (f-), and both by rivr; with --cpu CPU for rivr and options for the C compiler
 obj_cabi() {
 	f=${1:-cabi} rcpu=${2:+"--cpu $2"} ccopt=$3
 	set -- -ffreestanding -fno-pic -fno-stack-protector $ccopt -c
@@ -757,7 +758,7 @@ obj_cabi() {
 			&& $occ -O2 "$@" -DCALLER tests/obj/$f.c -o $OUT/cabi-cc.o 2>> $OUT/cabi.cerr \
 			&& $RIVR -c --target $TARGET $rcpu $OPT tests/obj/$f.c -o $OUT/cabi-fr.o 2>> $OUT/cabi.cerr \
 			&& $RIVR -c --target $TARGET $rcpu $OPT -DCALLER tests/obj/$f.c -o $OUT/cabi-cr.o 2>> $OUT/cabi.cerr; then
-		for p in cr-fc cc-fr; do
+		for p in cr-fc cc-fr cr-fr; do
 			$(obj_ld $TARGET) -static -o $OUT/cabi-$p $OUT/cabi.o $OUT/cabi-${p%-*}.o $OUT/cabi-${p#*-}.o $(obj_libs $TARGET) 2> $OUT/cabi.cerr \
 				&& $(obj_run $TARGET) $OUT/cabi-$p
 			code=$?

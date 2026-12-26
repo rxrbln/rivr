@@ -2749,10 +2749,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     }
 
     // the helpers' variables (locks) are one for the program, not one an
-    // object; synthesized globals have no line
+    // object, their constants no symbols; synthesized globals have no line
     for (Stmt* s : m.globals)
-      if (s->var && s->var->mut && s->loc.line && std::string_view(srcFiles[s->loc.file].name) == "<builtin>")
-        s->var->pub = s->var->weak = true;
+      if (s->var && s->loc.line && std::string_view(srcFiles[s->loc.file].name) == "<builtin>")
+        s->var->pub = s->var->weak = s->var->mut;
     configureIRModule(M, T, opt, features, own);
     // DOS, AmigaOS, Mach-O: one thread
     if (T.dos || T.hunk || (T.macho && T.syscallFn))
