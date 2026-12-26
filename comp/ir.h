@@ -961,7 +961,7 @@ struct VecUnit {
                    U8S8,
                    U8U8 } dot4 = NONE;  // four products accumulated in a word
   bool bswap = false;                   // Bswap of 16-, 32- and 64-bit lanes
-  u8 zip[2] = {};            // VZip on lanes of these bytes (1 | 2 | 4 | 8): interleaved halves, even and odd lanes
+  u8 zip[2] = {};                       // VZip on lanes of these bytes (1 | 2 | 4 | 8): interleaved halves, even and odd lanes
   bool permPart = false;                // VStore aux 4 of fewer bytes than a block
   bool slp = false;                     // 2-wide f64 SLP (VPack, VSwap, 2-lane VLoad/VStore)
   bool permMem = false;                 // VPerm reads a constant control from memory (no register)

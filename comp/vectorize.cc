@@ -158,6 +158,7 @@ struct VecBase {
   u8 lane = IT_VOID;  // vector type of the loop
   u32 S = 0;          // lane bytes
   Vec<u8> role;
+  static constexpr u8 WORD = 6;  // role of the values an outer loop's steps have in words (OuterLoop)
   Vec<Inst*> vmap, splats, divisors;
   Inst* signSplat = nullptr;
   Loc loc{};
@@ -1546,7 +1547,7 @@ struct Vectorizer : VecBase {
     return (c & VC_LOGIC) && (mask || ((c & VC_CMP) && (fits(range(x), bits, false) || fits(range(x), bits, true))));
   }
   bool laneValue(Inst* x) {
-    return inLoop(x) && (role[x->id] == 1 || x->op == Op::Load || (x == iv && ivLane) || (x == step && stepLane));
+    return inLoop(x) && (role[x->id] == 1 || (x->op == Op::Load && role[x->id] != WORD) || (x == iv && ivLane) || (x == step && stepLane));
   }
   bool operand(Inst* x) { return laneValue(x) || (invariant(x) && !role[x->id] && x != iv); }
   // a product by a power of two below the lane width, the constant on either
@@ -3065,8 +3066,9 @@ struct Vectorizer : VecBase {
 
   // one preheader (LoopSimplify) for several edges into the header from
   // outside, or for a P that runs in a loop before, so code before H runs once
-  void preheader() {
-    if (H->preds.n == 2 && (P->succs.n == 1 || !otherLoop(f, P, H)))
+  // (own: a block of its own unless P leads nowhere else)
+  void preheader(bool own = false) {
+    if (H->preds.n == 2 && (P->succs.n == 1 || (!own && !otherLoop(f, P, H))))
       return;
     Vec<u32> ks;
     for (u32 k = 0; k < H->preds.n; k++)
@@ -3081,6 +3083,31 @@ struct Vectorizer : VecBase {
            constTrips(i0->imm, 1, n->imm, LoopTest::LT, false, cmp->op == Op::LtS, cmp->imm ? (u32)cmp->imm : M.wordBits, false, tr);
   }
 
+  // the counter: from i0 by 1 (step, maybe extended: inc) while below n
+  RIVR_NOINLINE bool counter(const LoopTest& lt, u32 pb) {
+    this->pb = pb;
+    iv = lt.a;
+    n = lt.b;
+    if (!invariant(n))
+      return false;
+    i0 = P ? iv->args[1 - pb] : nullptr;
+    inc = iv->args[pb];
+    // a 32-bit counter of a 64-bit target is extended after its increment;
+    // the vector loop stays below n, so it never needs that when n fits 32 bits
+    step = inc;
+    if ((inc->op == Op::SExt || inc->op == Op::ZExt) && inc->imm == 32 && M.wordBits == 64) {
+      bool s = inc->op == Op::SExt;
+      Range rn = range(n, 4), ri = initRange(4);
+      bool fits32 = (cmp->imm == 32 ||
+                     (rn.ok && rn.lo >= (s ? INT32_MIN : 0ll) && rn.hi <= (s ? (i64)INT32_MAX : (i64)UINT32_MAX)) ||
+                     (n->zeroAbove && n->zeroAbove <= (s ? 31 : 32))) &&
+                    ri.ok && ri.lo >= (s ? INT32_MIN : 0ll) && ri.hi <= (s ? (i64)INT32_MAX : (i64)UINT32_MAX);
+      if (fits32)
+        step = inc->args[0];
+    }
+    AddRec r;
+    return inBody(step) && always(step->bb) && addRec(iv, step, r) && r.konst() && r.step->imm == 1;
+  }
   RIVR_NOINLINE bool analyze(Block* h) {
     LoopTest lt;
     if (!headerTest(h, lt))
@@ -3121,28 +3148,7 @@ struct Vectorizer : VecBase {
       if (x != lt.a)
         phis.push(x);
     }
-    this->pb = pb;
-    iv = lt.a;
-    n = lt.b;
-    if (!invariant(n))
-      return false;
-    i0 = P ? iv->args[1 - pb] : nullptr;
-    inc = iv->args[pb];
-    // a 32-bit counter of a 64-bit target is extended after its increment;
-    // the vector loop stays below n, so it never needs that when n fits 32 bits
-    step = inc;
-    if ((inc->op == Op::SExt || inc->op == Op::ZExt) && inc->imm == 32 && M.wordBits == 64) {
-      bool s = inc->op == Op::SExt;
-      Range rn = range(n, 4), ri = initRange(4);
-      bool fits32 = (cmp->imm == 32 ||
-                     (rn.ok && rn.lo >= (s ? INT32_MIN : 0ll) && rn.hi <= (s ? (i64)INT32_MAX : (i64)UINT32_MAX)) ||
-                     (n->zeroAbove && n->zeroAbove <= (s ? 31 : 32))) &&
-                    ri.ok && ri.lo >= (s ? INT32_MIN : 0ll) && ri.hi <= (s ? (i64)INT32_MAX : (i64)UINT32_MAX);
-      if (fits32)
-        step = inc->args[0];
-    }
-    AddRec r;
-    if (!inBody(step) || !always(step->bb) || !addRec(iv, step, r) || !r.konst() || r.step->imm != 1)
+    if (!counter(lt, pb))
       return false;
     for (Block* b : R) {
       bstart.push(seq.n);
@@ -3400,7 +3406,7 @@ struct Vectorizer : VecBase {
       c = 3;  // products of the even and the odd lanes
     } else if (LaneMulHigh h; highShift(x, h)) {
       c = (S == 4 && U.bytes ? 3 : 1) + (mulRound(h) || (h.sh == 8 * S && !h.round) ? 0 : h.sh > 8 * S ? 1 + h.round
-                                                                                                  : 2 + 2 * h.round);
+                                                                                                       : 2 + 2 * h.round);
     } else if (x->op == Op::Select || (x->op == Op::Phi && x->bb != H)) {
       c = 2;
     } else if (isExt(x) && !extIsLane(x)) {
@@ -6284,6 +6290,27 @@ struct Vectorizer : VecBase {
     return i;
   }
 
+  // constants of the loop used after it: the vector loops may leave past
+  // H, so they move to the preheader, which dominates every exit
+  RIVR_NOINLINE void constsOut() {
+    for (u32 q = 0; q <= R.n; q++) {
+      Block* b = q ? R[q - 1] : H;
+      for (u32 j = 0; j < b->insts.n;) {
+        Inst* x = b->insts[j];
+        bool out = false;
+        if (!x->dead && constLike(x))
+          for (Inst* u : x->users)
+            out |= !dbg(u) && !inLoop(u);
+        if (!out) {
+          j++;
+          continue;
+        }
+        b->insts.erase(j);
+        P->insts.insert(P->insts.n - 1, x);
+        x->bb = P;
+      }
+    }
+  }
   RIVR_NOINLINE void transform() {
     loc = H->term()->loc;
     if (useHalf()) {
@@ -6339,25 +6366,7 @@ struct Vectorizer : VecBase {
           ks.push(k);
       X = splitEdges(M, f, X, ks, nullptr, loc);
     }
-    // constants of the loop used after it: the vector loops may leave past
-    // H, so they move to the preheader, which dominates every exit
-    for (u32 q = 0; q <= R.n; q++) {
-      Block* b = q ? R[q - 1] : H;
-      for (u32 j = 0; j < b->insts.n;) {
-        Inst* x = b->insts[j];
-        bool out = false;
-        if (!x->dead && constLike(x))
-          for (Inst* u : x->users)
-            out |= !dbg(u) && !inLoop(u);
-        if (!out) {
-          j++;
-          continue;
-        }
-        b->insts.erase(j);
-        P->insts.insert(P->insts.n - 1, x);
-        x->bb = P;
-      }
-    }
+    constsOut();
     G = block();
     Vec<Inst*> unsafe;
     Inst* minEnd = nullptr;
@@ -8132,6 +8141,587 @@ RIVR_NOINLINE void factorVecLinear(IRModule& M, IRFunc* f) {
   }
 }
 
+namespace {
+
+// Outer loops with loops inside whose branches every step takes alike (Nuzman
+// and Zaks, "Outer-loop vectorization: revisited for short SIMD
+// architectures", PACT 2008): a vector holds a value of consecutive steps;
+// values equal or linear in the counter stay words, those of the first of
+// these steps. Neither masks nor reductions: the inner loops' sums keep their
+// order. Where the inner loops are no vector loops; scalable units take the
+// last steps in lanes too.
+struct OuterLoop : Vectorizer {
+  static constexpr u32 MAXI = 160, COPIES = 4;
+  Vec<i64> diff;             // by id: a word's difference between steps
+  Vec<Inst*> words, usplat;  // by id: the body's copy of a word and its splat
+  Vec<u8> needSplat;         // by id: an operand of lanes
+  Vec<Block*> cb;            // by block id: the copy being emitted
+  Vec<Inst*> vecs[COPIES], cmps[COPIES];
+  u32 copies = 1;
+
+  OuterLoop(IRModule& m, IRFunc* fn) : Vectorizer(m, fn) {}
+
+  // whether x is a word, by d more in each step
+  bool word(Inst* x, i64& d) {
+    d = !inLoop(x) || constLike(x) ? 0 : diff[x->id];
+    return !inLoop(x) || constLike(x) || role[x->id] == WORD;
+  }
+  bool same(Inst* x) {
+    i64 d;
+    return word(x, d) && !d;
+  }
+  bool lanesOf(Inst* x) { return inLoop(x) && role[x->id] == 1; }
+
+  // x's kind by those of its operands: lanes, or a word and its difference
+  // (0: operands not yet known)
+  RIVR_NOINLINE u8 kind(Inst* x, i64& d) {
+    i64 a = 0, b = 0;
+    d = 0;
+    if (x->op == Op::Phi) {
+      bool any = false;
+      for (Inst* y : x->args) {
+        if (inLoop(y) && !constLike(y) && !role[y->id])
+          continue;
+        if (!word(y, a) || (any && a != d))
+          return 1;
+        d = a;
+        any = true;
+      }
+      return any ? (u8)WORD : 0;
+    }
+    for (Inst* y : x->args)
+      if (inLoop(y) && !constLike(y) && !role[y->id])
+        return 0;
+    if (x->op == Op::Load)
+      return same(x->args[0]) ? (u8)WORD : 1;
+    bool all = true;
+    for (Inst* y : x->args)
+      all &= same(y);
+    if (all)
+      return WORD;
+    if (x->ty != IT_W || !word(x->args[0], a) || (x->args.n > 1 && !word(x->args[1], b)))
+      return 1;
+    Inst* c = x->args.n > 1 ? x->args[1] : nullptr;
+    bool of = true;
+    if (x->op == Op::Add)
+      of = __builtin_add_overflow(a, b, &d);
+    else if (x->op == Op::Sub)
+      of = __builtin_sub_overflow(a, b, &d);
+    else if (x->op == Op::Mul && (isC(c) || isC(x->args[0])))
+      of = isC(c) ? __builtin_mul_overflow(a, c->imm, &d) : __builtin_mul_overflow(b, x->args[0]->imm, &d);
+    else if (x->op == Op::Shl && isC(c) && (u64)c->imm < 32)
+      of = __builtin_mul_overflow(a, 1ll << c->imm, &d);
+    else if (isExt(x) && fits(range(x->args[0]), (u32)x->imm, x->op == Op::SExt)) {
+      d = a;
+      of = false;
+    }
+    return of ? 1 : (u8)WORD;
+  }
+
+  // address a as a sum of terms by constant factors, and a constant
+  struct Term {
+    static constexpr bool relocatable = true;
+    Inst* x;
+    i64 by;
+  };
+  RIVR_NOINLINE void terms(Inst* a, u64 by, Vec<Term>& ts, u64& k0, u32 depth = 8) {
+    if (isC(a)) {
+      k0 += by * (u64)a->imm;
+      return;
+    }
+    if (depth && (a->op == Op::Add || a->op == Op::Sub)) {
+      terms(a->args[0], by, ts, k0, depth - 1);
+      terms(a->args[1], a->op == Op::Sub ? 0 - by : by, ts, k0, depth - 1);
+      return;
+    }
+    if (depth && isC(a->op == Op::Shl || a->op == Op::Mul ? a->args[1] : a) && (a->op == Op::Mul || (u64)a->args[1]->imm < 64)) {
+      terms(a->args[0], a->op == Op::Mul ? by * (u64)a->args[1]->imm : by << a->args[1]->imm, ts, k0, depth - 1);
+      return;
+    }
+    for (Term& t : ts)
+      if (t.x == a) {
+        t.by = (i64)((u64)t.by + by);
+        return;
+      }
+    ts.push(Term{a, (i64)by});
+  }
+  // the accesses x and y of whole vectors of steps touch no element in common
+  // but in the same step: distinct objects, or a difference of zero or of a
+  // vector's bytes at least, in inner loops only a row apart that is no
+  // narrower
+  RIVR_NOINLINE bool apart(Inst* x, Inst* y, u32 span) {
+    if (!mayAliasBase(M, x->args[0], y->args[0]))
+      return true;
+    i64 dx, dy;
+    if (!word(x->args[0], dx) || !word(y->args[0], dy) || dx != dy || x->size != y->size)
+      return false;
+    Vec<Term> ts;
+    u64 k0 = 0;
+    terms(x->args[0], 1, ts, k0);
+    u32 rows = 0;
+    for (const Term& t : ts) {
+      if (!t.by || t.x == iv || invariant(t.x))
+        continue;
+      i64 d;
+      if (++rows > 1 || !word(t.x, d) || d || (t.by < 0 ? 0 - (u64)t.by : (u64)t.by) < span)
+        return false;
+    }
+    terms(y->args[0], ~0ull, ts, k0);
+    for (const Term& t : ts)
+      if (t.by)
+        return false;
+    i64 d = (i64)k0;
+    return !d || (!rows && (d >= (i64)span || d <= -(i64)span));
+  }
+
+  // whether the loop of latch l has at most MAXB blocks and a loop among them
+  RIVR_NOINLINE bool smallNest(Block* h, Block* l) {
+    Vec<Block*> bs;
+    bs.push(h);
+    bs.push(l);
+    bool nest = false;
+    for (u32 k = 1; k < bs.n; k++) {
+      if (bs[k]->id >= f->domIn.n)  // made here: vectors
+        return false;
+      nest |= irLoopHeader(f, bs[k]);
+      for (Block* p : bs[k]->preds) {
+        u32 j = 0;
+        while (j < bs.n && bs[j] != p)
+          j++;
+        if (j == bs.n)
+          bs.push(p);
+      }
+      if (bs.n > MAXB + 1)
+        return false;
+    }
+    return nest;
+  }
+  RIVR_NOINLINE bool analyzeNest(Block* h) {
+    LoopTest lt;
+    CountedLoop cl;
+    if (h->rem || U.realign || (U.align && !U.alignOpt) || !headerTest(h, lt) || lt.cmp->imm ||
+        !irMatchSingleLatch(f, h, cl, false) || cl.L == h || cl.L->succs.n != 1 || !smallNest(h, cl.L))
+      return false;
+    H = h;
+    L = cl.L;
+    cmp = lt.cmp;
+    E = H->term()->tgt[0];
+    X = lt.X;
+    Vec<u8> in;
+    Vec<Block*> all;
+    irLoopBody(f, H, L, in, &all, &f->rpo);
+    if (!in[E->id] || in[X->id] || E->preds.n != 1)
+      return false;
+    ri.assign(f->blocks.n, ~0u);
+    for (Block* b : all) {
+      if (b == H)
+        continue;
+      ri[b->id] = R.n;
+      R.push(b);
+      for (Block* s : b->succs)
+        if (!in[s->id])
+          return false;
+    }
+    every.assign(R.n, 1);
+    u32 real = 0;
+    for (Inst* x : H->insts)
+      if (!x->dead && !dbg(x) && x != cmp && x != H->term() && x != lt.a && x->op != Op::Const)
+        return false;
+    for (Block* b : R) {
+      bstart.push(seq.n);
+      Inst* t = b->term();
+      if (!t || (t->op != Op::Br && t->op != Op::CondBr && t->op != Op::Switch))
+        return false;
+      for (Inst* x : b->insts)
+        if (!x->dead) {
+          real += !dbg(x);
+          seq.push(x);
+        }
+    }
+    bstart.push(seq.n);
+    if (real > MAXI)
+      return false;
+    for (Inst* x : seq)
+      if (x->vol || isVecTy(x->ty) || (x->op >= Op::VLen && x->op <= Op::VSwap) ||
+          (x->op == Op::Load || x->op == Op::Store ? offElem(M, x) : x != x->bb->term() && !dbg(x) && !isPure(x)))
+        return false;
+    P = H->preds.n == 2 ? H->preds[1 - cl.lk] : nullptr;
+    if (!counter(lt, cl.lk))
+      return false;
+    role.assign(f->nextId, 0);
+    diff.assign(f->nextId, 0);
+    ranges.resize(f->nextId);
+    ranged.assign(f->nextId, 0);
+    dotDead.resize(f->nextId);
+    pairs.resize(f->nextId);
+    narrow.resize(f->nextId);
+    needSplat.assign(f->nextId, 0);
+    for (Inst* x : {iv, step, inc}) {
+      role[x->id] = WORD;
+      diff[x->id] = 1;
+    }
+    // from words down to lanes, a word's difference once known
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (Inst* x : seq) {
+        if (constLike(x) || dbg(x) || x->op == Op::Store || x == x->bb->term() || role[x->id] == 1 || x == step || x == inc)
+          continue;
+        i64 d;
+        u8 r = kind(x, d);
+        if (r == WORD && role[x->id] == WORD && d != diff[x->id])
+          r = 1;
+        if (r == role[x->id])
+          continue;
+        role[x->id] = r;
+        diff[x->id] = r == WORD ? d : 0;
+        changed = true;
+      }
+    }
+    return true;
+  }
+  // the lanes: floats of one type, or the narrowest integers that do
+  RIVR_NOINLINE bool lanesFitNest() {
+    u8 ty = IT_VOID;
+    u32 widest = 0;
+    bool some = false;
+    for (Inst* x : seq) {
+      i64 d;
+      if (x->op == Op::CondBr || x->op == Op::Switch) {
+        if (!same(x->args[0]))
+          return false;
+        continue;
+      }
+      bool store = x->op == Op::Store;
+      if (dbg(x) || (!store && role[x->id] != 1))
+        continue;
+      if (store || x->op == Op::Load) {
+        if (!word(x->args[0], d) || d != x->size)
+          return false;
+        widest = std::max(widest, (u32)x->size);
+      }
+      if (anyCmp(x->op))
+        for (Inst* u : x->users)
+          if (!dbg(u) && (u->op != Op::Select || u->args[1] == x || u->args[2] == x))
+            return false;
+      for (u32 a = store || x->op == Op::Load; a < x->args.n; a++) {
+        Inst* y = x->args[a];
+        if (!lanesOf(y) && !same(y))
+          return false;
+        if (!lanesOf(y) && !invariant(y))
+          needSplat[y->id] = 1;
+      }
+      u8 t = store ? x->args[1]->ty : x->ty;
+      if (ty != IT_VOID && t != ty && !anyCmp(x->op))
+        return false;
+      if (!anyCmp(x->op))
+        ty = t;
+      some |= !store && x->op != Op::Load && x->op != Op::Phi;
+    }
+    if (!some || !widest || (ty != IT_W && ty != IT_F32 && ty != IT_F64))
+      return false;
+    if (ty != IT_W) {
+      lane = ty == IT_F32 ? IT_VF32 : IT_VF64;
+      S = ty == IT_F32 ? 4 : 8;
+      return opsFitNest();
+    }
+    for (S = widest; S <= M.wordBits / 8; S *= 2) {
+      lane = laneType(S);
+      if (opsFitNest())
+        return true;
+    }
+    return false;
+  }
+  RIVR_NOINLINE bool opsFitNest() {
+    if (!caps() || !lanesFit(S))
+      return false;
+    for (Inst* x : seq) {
+      if (x->op == Op::Load || x->op == Op::Store) {
+        bool vector = x->op == Op::Store || role[x->id] == 1;
+        if (vector && x->size != S && (isVecFloat(lane) || x->size > S || !(caps() & VC_WIDEN)))
+          return false;
+      } else if (role[x->id] == 1 && x->op != Op::Phi && (x->op == Op::Bswap || !laneOp(x))) {
+        return false;
+      }
+    }
+    return true;
+  }
+  // operations, a loop's body eight times those around it: a step's lanes
+  // against as many steps; registers for the lanes at the fullest place
+  RIVR_NOINLINE bool profitableNest() {
+    u32 nlanes = (vbytes() ? vbytes() : 16) / S;
+    i64 t;
+    bool bound = tripBound(t);
+    if (bound && t < (i64)nlanes)
+      return false;
+    struct Span {
+      u32 lo, hi;
+    };
+    Vec<Span> loops;
+    Vec<u32> at, live;
+    at.assign(f->nextId, ~0u);
+    for (u32 j = 0; j < seq.n; j++)
+      at[seq[j]->id] = j;
+    for (u32 r = 0; r < R.n; r++) {
+      if (!irLoopHeader(f, R[r]))
+        continue;
+      Vec<Block*> latches, body;
+      Vec<u8> in;
+      for (Block* p : R[r]->preds)
+        if (irDominates(f, R[r], p))
+          latches.push(p);
+      irLoopBody(f, R[r], latches, in, &body);
+      u32 hi = 0;
+      for (Block* b : body)
+        hi = std::max(hi, bstart[ri[b->id] + 1] - 1);
+      loops.push(Span{bstart[r], hi});
+    }
+    u64 scalar = 0, vector = 0;
+    live.resize(seq.n);
+    Vec<u8> inv;
+    inv.resize(f->nextId);
+    u32 fixed = 2;  // for the selected instructions' temporaries
+    for (u32 j = 0; j < seq.n; j++) {
+      Inst* x = seq[j];
+      if (dbg(x) || constLike(x))
+        continue;
+      u64 w = 1;
+      for (const Span& l : loops)
+        w *= l.lo <= j && j <= l.hi ? 8 : 1;
+      scalar += w * nlanes;
+      bool store = x->op == Op::Store, lanes = role[x->id] == 1;
+      u32 c = 1;
+      if ((store || (lanes && x->op == Op::Load)) && x->size < S)
+        for (u32 z = x->size; z < S; z *= 2)
+          c += U.widenCost;
+      else if (lanes && (anyCmp(x->op) || x->op == Op::Select || (isExt(x) && !extIsLane(x)))) {
+        c = 2;
+        fixed++;
+      } else if (lanes && x->op >= Op::DivS && x->op <= Op::RemU)
+        c = 6;
+      vector += w * c;
+      for (u32 a = store; (store || lanes) && a < x->args.n && x->op != Op::Load; a++) {
+        Inst* y = x->args[a];
+        if (!invariant(y) || inv[y->id] || mulShift(x) >= 0 || (a && wordCount(x)))
+          continue;
+        inv[y->id] = 1;
+        fixed++;
+      }
+      if (!lanes && !needSplat[x->id])
+        continue;
+      // to its last use, and to the end of loops around that but not around x
+      u32 end = j;
+      for (Inst* u : x->users) {
+        if (dbg(u) || !inLoop(u))
+          continue;
+        for (u32 a = 0; a < u->args.n; a++)
+          if (u->args[a] == x)
+            end = std::max(end, u->op == Op::Phi ? at[u->bb->preds[a]->term()->id] : at[u->id]);
+      }
+      for (bool more = true; more;) {
+        more = false;
+        for (const Span& l : loops)
+          if (l.lo <= end && end < l.hi && !(l.lo <= j && j <= l.hi)) {
+            end = l.hi;
+            more = true;
+          }
+      }
+      for (u32 k = j; k <= end; k++)
+        live[k]++;
+    }
+    u32 peak = 0;
+    for (u32 n : live)
+      peak = std::max(peak, n);
+    for (Inst* u : iv->users)
+      if (!vbytes() && !dbg(u) && !inLoop(u))
+        return false;
+    for (copies = vbytes() ? COPIES : 1; copies > 1; copies /= 2)
+      if (peak * copies + fixed <= U.regs && !(bound && t < (i64)(copies * nlanes)))
+        break;
+    return peak * copies + fixed <= U.regs && vector * 4 < scalar * 3;
+  }
+  RIVR_NOINLINE bool safe() {
+    u32 steps = vbytes() / S * copies;
+    for (u32 j = 0; j < seq.n; j++)
+      for (u32 k = 0; seq[j]->op == Op::Store && k < seq.n; k++)
+        if ((seq[k]->op == Op::Load || (seq[k]->op == Op::Store && k >= j)) && !apart(seq[j], seq[k], steps ? steps * seq[j]->size : ~0u))
+          return false;
+    return true;
+  }
+  // the steps from i to n where both are known, else -1
+  static i64 stepsKnown(Inst* i, Inst* n) { return isC(i) && isC(n) && i->imm >= 0 && n->imm > i->imm ? n->imm - i->imm : -1; }
+
+  Inst* w(Inst* x) { return !inLoop(x) || constLike(x) ? use(x, G) : words[x->id]; }
+  Inst* vec(Inst* x) override { return lanesOf(x) ? vmap[x->id] : invariant(x) ? splat(x)
+                                                                               : usplat[x->id]; }
+  // the splat of word x of the body; scalable units may set their length for it
+  RIVR_NOINLINE void splatWord(Block* b, Inst* x) {
+    usplat[x->id] = make(b, Op::VSplat, vty(x), words[x->id]);
+    if (!vbytes() && !U.exact)
+      mkW(b, Op::VLen, curVl)->imm = S;
+  }
+  // vector q of x in block b
+  RIVR_NOINLINE void lanesInst(Block* b, Inst* x, u32 q) {
+    u32 n = vbytes() / S;
+    Inst* vl = n ? k(b, n) : curVl;
+    if (x->op == Op::Load || x->op == Op::Store) {
+      Inst* a = w(x->args[0]);
+      if (q)
+        a = mkW(b, Op::Add, a, k(b, (i64)q * n * x->size));
+      Inst* y = x->op == Op::Load ? mkV(b, Op::VLoad, a, vl) : make(b, Op::VStore, IT_VOID, a, vec(x->args[1]), vl);
+      y->size = x->size;
+      y->sign = x->op == Op::Load && x->sign;
+      y->tc = x->tc;
+      if (x->op == Op::Load)
+        vmap[x->id] = y;
+    } else if (anyCmp(x->op)) {
+      masks[x->id] = cmpMask(b, x);
+    } else {
+      vmap[x->id] = isExt(x) ? ext(b, x) : x->op == Op::Select ? select(b, x)
+                                                               : laneInst(b, x);
+    }
+  }
+  // a loop of m vectors a step from header VH, entered with the counter at i,
+  // while m vectors are left (scalable: any), then on to block out; the counter there
+  RIVR_NOINLINE Inst* nestLoop(Inst* i, u32 m, Block* VH, Block* out) {
+    Inst* vi = mkW(VH, Op::Phi);
+    addArg(vi, i);
+    for (u32 q = 0; q < m; q++) {
+      vecs[q].assign(f->nextId, nullptr);
+      cmps[q].assign(f->nextId, nullptr);
+    }
+    words.assign(f->nextId, nullptr);
+    usplat.assign(f->nextId, nullptr);
+    words[iv->id] = vi;
+    cb.assign(f->blocks.n, nullptr);
+    cb[H->id] = VH;
+    Vec<Block*> made;
+    for (u32 r = 0; r < R.n; r++)
+      made.push(block());
+    for (u32 r = 0; r < R.n; r++)
+      cb[R[r]->id] = made[r];
+    auto each = [&](auto fn) {
+      for (u32 q = 0; q < m; q++) {
+        std::swap(vmap, vecs[q]);
+        std::swap(masks, cmps[q]);
+        fn(q);
+        std::swap(vmap, vecs[q]);
+        std::swap(masks, cmps[q]);
+      }
+    };
+    for (Block* b : R) {
+      Block* nb = cb[b->id];
+      curB = nb;
+      if (b == E && !vbytes()) {
+        curVl = mkW(nb, Op::VLen, mkW(nb, Op::Sub, w(n), vi));
+        curVl->imm = S;
+      }
+      Vec<Inst*> late;  // phis whose splats follow them all
+      for (Inst* x : b->insts) {
+        if (x->dead || dbg(x) || constLike(x))
+          continue;
+        bool phi = x->op == Op::Phi;
+        for (u32 j = 0; !phi && j < late.n; j++)
+          splatWord(nb, late[j]);
+        if (!phi)
+          late.clear();
+        if (x == b->term() && b == L) {
+          br(nb, VH);
+          continue;
+        }
+        if (x == b->term() || role[x->id] == WORD) {
+          Inst* c = irCloneInst(f, x, nb, &cb, true);
+          for (u32 a = 0; !phi && a < x->args.n; a++)
+            addArg(c, w(x->args[a]));
+          words[x->id] = c;
+          if (needSplat[x->id] && phi)
+            late.push(x);
+          else if (needSplat[x->id])
+            splatWord(nb, x);
+          continue;
+        }
+        each([&](u32 q) {
+          if (phi)
+            vmap[x->id] = mkV(nb, Op::Phi);
+          else
+            lanesInst(nb, x, q);
+        });
+      }
+      if (b != L)
+        for (Block* s : b->succs)
+          nb->succs.push(cb[s->id]);
+      if (b != E)
+        for (Block* s : b->preds)
+          nb->preds.push(cb[s->id]);
+    }
+    for (Inst* x : seq) {
+      if (x->op != Op::Phi)
+        continue;
+      if (role[x->id] == WORD)
+        for (Inst* a : x->args)
+          addArg(words[x->id], w(a));
+      else
+        each([&](u32) {
+          for (Inst* a : x->args)
+            addArg(vmap[x->id], vec(a));
+        });
+    }
+    u32 by = m * vbytes() / S;
+    Block* nl = cb[L->id];
+    Inst* go = nl->insts.back();
+    nl->insts.pop();
+    addArg(vi, mkW(nl, Op::Add, vi, by ? k(nl, by) : curVl));
+    nl->insts.push(go);
+    Inst* c = by ? mkW(VH, Op::LeU, k(VH, by), mkW(VH, Op::Sub, w(n), vi)) : mkW(VH, cmp->op, vi, w(n));
+    condbr(VH, c, cb[E->id], out);
+    // the counter's last value where it is known: no steps left, no loop
+    i64 t = stepsKnown(i, n);
+    return t < 0 || !by ? vi : k(G, i->imm + t / by * by);
+  }
+  RIVR_NOINLINE void transformNest() {
+    loc = H->term()->loc;
+    preheader(true);
+    pb = H->preds[0] == L ? 0 : 1;
+    P = H->preds[1 - pb];
+    i0 = iv->args[1 - pb];
+    for (Vec<Inst*>* v : {&vmap, &splats, &divisors, &masks, &inG})
+      v->assign(f->nextId, nullptr);
+    constsOut();
+    G = block();
+    moveEdge(f, P, H, G);
+    for (Inst* x : seq)
+      if (dbg(x))
+        f->emitAt(G, G->insts.n, Op::DbgValue, IT_VOID, x->loc)->imm = x->imm;
+    u32 one = vbytes() / S;
+    // scalable: the loop is left for good
+    Block* out = one ? H : X;
+    i64 known = stepsKnown(i0, n);
+    bool rest = copies > 1 && (known < 0 || known % (copies * one) >= one);
+    Block *VH = block(), *V1 = rest ? block() : nullptr;
+    Inst* start = w(i0);
+    // the edges into the loops' heads first: their phis' first operands
+    Inst* first = mkW(G, cmp->op, start, w(n));
+    Inst* t = f->newInst(Op::CondBr, IT_VOID, G, loc, first);
+    t->tgt[0] = VH;
+    t->tgt[1] = out;
+    edge(G, VH);
+    edge(G, out);
+    Inst* i = nestLoop(start, copies, VH, rest ? V1 : out);
+    if (rest)
+      i = nestLoop(i, 1, V1, out);
+    if (one) {
+      addArg(iv, start);
+      addArg(iv, i);
+    }
+    for (Inst* x : X->insts)
+      for (u32 k = 0, h = irEdgeFrom(X, H); !one && !x->dead && x->op == Op::Phi && k < 2; k++)
+        addArg(x, x->args[h]);
+    G->insts.push(t);
+    H->rem = true;
+  }
+};
+
+}  // namespace
+
 bool Opt::vectorize() {
   u32 regs = M.vec.regs;
   if (M.vec.halfRegs)
@@ -8164,6 +8754,29 @@ static bool vectorizeLoop(IRModule& m, IRFunc* f, Block* h, u32 copies = 1) {
     least = v.noRegs ? 2 * v.S : 0;
   } while (least);
   return false;
+}
+
+// the innermost loops with loops inside first: one around vectors is no
+// candidate, so the dominators of before serve them all
+bool Opt::vectorizeOuter() {
+  if (!hasLoops())
+    return false;
+  bool any = false;
+  ensureDominators(f);
+  Vec<Block*> heads;
+  for (Block* b : f->rpo)
+    if (b->preds.n >= 2 && irLoopHeader(f, b))
+      heads.push(b);
+  for (u32 k = heads.n > 1 ? heads.n : 0; k-- > 0;) {
+    OuterLoop o(M, f);
+    if (o.analyzeNest(heads[k]) && o.lanesFitNest() && o.profitableNest() && o.safe()) {
+      o.transformNest();
+      any = true;
+    }
+  }
+  if (any)
+    forgetDemand();
+  return any;
 }
 
 bool Opt::vectorizeLoops() {

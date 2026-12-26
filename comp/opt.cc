@@ -9260,6 +9260,7 @@ void Opt::run() {
     setZeroAbove();
   bool dirty = full && PASS(vectorize);
   if (vec) {
+    dirty |= PASS(vectorizeOuter);
     for (u32 round = 0; round < 4 && PASS(unrollLoops, DRIVEN); round++)
       follow(FIX);
     dirty |= PASS(vectorizeSearches);

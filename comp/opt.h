@@ -23,7 +23,7 @@
   X(hoistCommon) X(inlineMemCalls) X(sroa) X(promote) X(wholeCopies) X(promoteVectors) X(laneSums) X(splatLanes) \
   X(forwardLoads) X(thread) X(boundedIncrements) X(mergeConditions) X(ifConvert)    \
   X(narrow) X(narrowLoads) X(collapsePhiCycles) X(unswitchLoops)                 \
-  X(combineAccesses) X(hoistInvariants) X(promoteLoops) X(vectorize) X(vectorizeSearches)           \
+  X(combineAccesses) X(hoistInvariants) X(promoteLoops) X(vectorize) X(vectorizeOuter) X(vectorizeSearches) \
   X(recognizeCrc32) X(splitTrips) X(unrollLoops) X(rotateLoops) X(hoistOuterVRed)      \
   X(unrollRuntime) X(strengthReduce) X(reassociateByRank) X(dfaThread) X(loadPRE) X(sinkLoopStores) \
   X(replaceArrayRefs) X(composeSwitches) X(deadStores) X(narrowCompares) X(narrowDivisions) X(pairDivisions)        \
@@ -1004,6 +1004,7 @@ struct Opt : OptEpochs {
   // element-wise loops to scalable vector loops (-O1, FT_VEC)
   bool vectorize();
   bool vectorizeLoops();
+  bool vectorizeOuter();
   void lowerVectors();
   bool vectorizeSearches();
   bool hoistOuterVRed();
