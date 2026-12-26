@@ -1,5 +1,4 @@
 // driver: tests/tools/awk.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // flags: lib/math.rv
 // awk: pattern scanning and processing language, as POSIX awk
 // Copyright (C) 2026 René Rebe <rene@exactco.de>

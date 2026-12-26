@@ -1,5 +1,4 @@
 // driver: tests/tools/strings.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // strings: print the sequences of printable characters in files, as POSIX/GNU strings
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

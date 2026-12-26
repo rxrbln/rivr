@@ -1,5 +1,4 @@
 // driver: tests/tools/base64.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // base64: Base64 encode or decode data (RFC 4648), as GNU base64
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

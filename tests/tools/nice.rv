@@ -1,5 +1,4 @@
 // driver: tests/tools/nice.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // nice: run a program with modified scheduling priority, as POSIX and GNU nice
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

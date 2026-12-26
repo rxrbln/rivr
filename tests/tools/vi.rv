@@ -1,5 +1,4 @@
 // driver: tests/tools/vi.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // vi: minimal visual screen editor on std.termios, std.regex, std.bufio,
 // std.vector, std.proc and std.args
 // Copyright (C) 2026 René Rebe <rene@exactco.de>

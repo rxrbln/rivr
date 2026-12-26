@@ -78,7 +78,7 @@ fn main() {
             if (d < 9.2e18) f64s(d) as u64 else 0);
     }
 
-    [24]u8 buf;
+    [25]u8 buf;
     for (usize k = 0; k < sizeof(buf); k += 1)
         buf[k] = (ints[k % countof(ints)] >> (k % 8 * 5) ^ (k * 37) as u64) as u8;
     for (usize k = 0; k < 4; k += 1)

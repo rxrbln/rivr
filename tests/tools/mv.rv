@@ -1,5 +1,4 @@
 // driver: tests/tools/mv.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // mv: move (rename) files and directories, as POSIX and GNU mv
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

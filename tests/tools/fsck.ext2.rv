@@ -1,5 +1,4 @@
 // driver: tests/tools/fsck.ext2.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // Check and repair classic ext2 inode trees, directories and allocation maps.
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

@@ -1,5 +1,4 @@
 // driver: tests/tools/sshd.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // sshd: OpenSSH-compatible SSH-2 server (RFC 4251-4254 / 5656 / 5647 / 8709 / 8731 / 10042)
 // Features: post-quantum ML-KEM-768 hybrid KEX, ChaCha20-Poly1305 & AES-128, persistent host key,
 // publickey (Ed25519/ECDSA-P256/RSA-SHA2) & /etc/shadow ($6$) auth, privilege drop, concurrent

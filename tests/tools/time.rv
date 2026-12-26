@@ -1,5 +1,4 @@
 // driver: tests/tools/time.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // time: time a simple command and report real, user and sys durations, as POSIX time
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

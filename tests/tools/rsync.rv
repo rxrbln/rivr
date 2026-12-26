@@ -1,5 +1,4 @@
 // driver: tests/tools/rsync.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // rsync: fast incremental file transfer with rolling-checksum delta algorithm,
 // between local directories and with other rsyncs (protocols 30 and 31)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>

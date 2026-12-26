@@ -1,5 +1,4 @@
 // driver: tests/tools/make.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // make: minimal POSIX make (variables, automatic vars, rules, .PHONY, mtime,
 // circular dependency detection, -f, -C, -n, -s, -B)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>

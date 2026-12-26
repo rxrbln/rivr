@@ -1,5 +1,4 @@
 // driver: tests/tools/sftp-server.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // sftp-server: SFTP version 3 (draft-ietf-secsh-filexfer-02) on stdin and stdout, started by sshd
 // for the sftp subsystem with the rights of the user
 // Copyright (C) 2026 René Rebe <rene@exactco.de>

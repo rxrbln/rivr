@@ -1,5 +1,4 @@
 // driver: tests/tools/mkswap.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // mkswap: set up a Linux v1 swap area
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

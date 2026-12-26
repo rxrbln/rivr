@@ -405,6 +405,8 @@ struct Cpu {
         return -errno;
       return (int32_t)r;
     }
+    case 118:  // fsync
+      return fsync((int)a0) < 0 ? -errno : 0;
     case 122: {  // uname
       struct utsname u;
       if (uname(&u) < 0)

@@ -1,5 +1,4 @@
 // driver: tests/tools/du.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // du: estimate file space usage, as POSIX and GNU du
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

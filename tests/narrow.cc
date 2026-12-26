@@ -101,6 +101,27 @@ int main(int argc, char** argv) {
     put(b, p + 32, s.align, 4);
     put(b, p + 36, s.entsize, 4);
   }
+  // starts the program with argv and envp of 64-bit pointers above the stack pointer (r30, growing up)
+  // instead of the narrow kernel's of 32 bits; the word at the end is the program's entry
+  static const uint32_t start[] = {
+      0x08180254,  // copy %r24,%r20
+      0x37d5007e,  // ldo 63(%r30),%r21
+      0xd6a01c1a,  // depwi 0,31,6,%r21
+      0x08150257,  // copy %r21,%r23
+      0x34130004,  // ldi 2,%r19: the vectors
+      0x0e8810b6,  // 1: ldw,ma 4(%r20),%r22
+      0x88163fed,  // cmpb,<> %r22,%r0,1b
+      0x0eb612f0,  // std,ma %r22,8(%r21)
+      0xae7f3fdd,  // addib,<> -1,%r19,1b
+      0x08000240,  // nop
+      0x08170258,  // copy %r23,%r24
+      0x36be007e,  // ldo 63(%r21),%r30
+      0xd7c01c1a,  // depwi 0,31,6,%r30
+      0xe8200000,  // bl .+8,%r1
+      0x0c2a1081,  // ldw 5(%r1),%r1: the link has the privilege level 3 in its low bits
+      0xe820c000,  // bv %r0(%r1)
+      0x08000240,  // nop
+      (uint32_t)entry};
   // the ELF32 header and program headers over the ELF64 ones
   for (size_t k = 0; k < 64 + 56 * ph.size(); k++)
     b[k] = 0;
@@ -131,6 +152,14 @@ int main(int argc, char** argv) {
     put(b, p + 24, ph[k].flags, 4);
     put(b, p + 28, ph[k].align, 4);
   }
+  // behind the headers, in the page of the code
+  const size_t at = 52 + 32 * ph.size();
+  for (const Ph& h : ph)
+    if (h.type == 1 && h.flags & 1 && h.off < 4096 && h.va % 4096 == h.off && h.off >= at + sizeof(start)) {
+      for (size_t k = 0; k < sizeof(start) / 4; k++)
+        put(b, at + 4 * k, start[k], 4);
+      put(b, 24, h.va - h.off + at, 4);
+    }
   f = fopen(argv[2], "wb");
   if (!f || fwrite(b.data(), 1, b.size(), f) != b.size() || fclose(f)) {
     perror(argv[2]);

@@ -1,5 +1,4 @@
 // driver: tests/tools/gzip.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // gzip: files compressed into gzip members (RFC 1952) of DEFLATE data
 // (RFC 1951) as GNU gzip -c at its default level 6, or decompressed (-d), on
 // standard output

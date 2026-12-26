@@ -1,5 +1,4 @@
 // driver: tests/tools/uptime.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // uptime: show how long the system has been running and load averages, on /proc and std.time
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

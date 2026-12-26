@@ -1,5 +1,4 @@
 // driver: tests/tools/rev.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // rev: reverse lines characterwise (UTF-8 aware), as util-linux rev
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

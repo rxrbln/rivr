@@ -1,5 +1,4 @@
 // driver: tests/tools/strip.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // strip: discard symbols and debug sections from ELF32 and ELF64 binaries
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

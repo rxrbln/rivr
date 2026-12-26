@@ -1,5 +1,4 @@
 // driver: tests/tools/ps.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // ps: report a snapshot of current processes from /proc, on std.proc
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

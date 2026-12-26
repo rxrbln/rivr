@@ -1,5 +1,4 @@
 // driver: tests/tools/grep.sh
-// narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // grep: the lines of files that match patterns, as POSIX grep with GNU's
 // messages (C locale: characters are bytes); basic, extended or fixed
 // patterns by std.regex, no GNU extensions
