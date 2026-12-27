@@ -1576,8 +1576,8 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
           bHasPhi = true;
           continue;
         }
+        replaceAllUses(i, same);  // its debug markers too
         killInst(i);
-        replaceAllUses(i, same);
         phiChanged = true;
       }
       return bHasPhi;
