@@ -25,3 +25,11 @@ tty-ok
 == new keys within a transfer
 270000000
 2
+== packets within the first key exchange
+kexinit ,kex-strict-c-v00@openssh.com; ecdh_init: 3
+ignore; kexinit ,kex-strict-c-v00@openssh.com; ecdh_init: 1
+kexinit ,kex-strict-c-v00@openssh.com; ignore; ecdh_init: 1
+ignore; kexinit; ecdh_init: 3
+-- exit 255
+-- exit 255
+the client's ecdh_init: 48

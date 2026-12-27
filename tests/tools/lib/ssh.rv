@@ -683,8 +683,12 @@ pub struct SshConn {
     fn *u8 prog_name() return if (prog != null) prog else "ssh";
 
     fn bool send_packet(*u8 payload, isize len) {
-        if (kex_pkts >= 0xffffffff)
-            return false;  // the packet number, chacha20-poly1305's nonce, would repeat
+        if kex_pkts >= 0xffffffff {
+            // the packet number, chacha20-poly1305's nonce, would repeat
+            fprintf(stderr, "%s: too many packets without new keys\n", prog_name());
+            close_conn();
+            return false;
+        }
         bool aead_unpadded_len = tx.mode == CipherMode.Aes128Gcm ||
             tx.mode == CipherMode.Chacha20Poly1305;
         isize align = if (tx.mode == CipherMode.None ||

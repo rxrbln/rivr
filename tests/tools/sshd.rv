@@ -121,6 +121,10 @@ fn bool load_or_create_host_key(*HostKey hk, *u8 key_path, bool verbose) {
                         fprintf(stderr, "sshd: loaded host key from %s\n", key_path);
                 }
             }
+            if !loaded && nr != 0 {
+                fprintf(stderr, "sshd: %s is no host key of sshd\n", key_path);
+                return false;
+            }
         }
     }
 
@@ -219,7 +223,7 @@ fn bool read_file_all(*u8 path, *String out, isize max_bytes = 65536) {
     true
 }
 
-fn bool key_in_authorized_file(*u8 path, Str pk_blob) {
+fn bool key_in_authorized_file(*u8 path, Str pk_blob, bool verbose) {
     String text;
     if (!read_file_all(path, &text))
         return false;
@@ -247,8 +251,12 @@ fn bool key_in_authorized_file(*u8 path, Str pk_blob) {
         while (p < line.n && line.p[p] != ' ' && line.p[p] != '\t')
             p += 1;
         Str type = line.slice(0, p);
-        if (!type.eq_c("ssh-ed25519") && !type.eq_c("ecdsa-sha2-nistp256") && !type.eq_c("ssh-rsa"))
+        if !type.eq_c("ssh-ed25519") && !type.eq_c("ecdsa-sha2-nistp256") && !type.eq_c("ssh-rsa") {
+            if (verbose)
+                fprintf(stderr, "sshd: %s: line with options or an unknown key type refused\n",
+                    path);
             continue;
+        }
         while (p < line.n && (line.p[p] == ' ' || line.p[p] == '\t'))
             p += 1;
         isize b0 = p;
@@ -630,6 +638,8 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_k
             if (held == null || conn.rx_pkt.p[0] == SSH_MSG_KEXINIT)
                 break;
             held.put_str(conn.rx_pkt.p, conn.rx_pkt.n);
+            if (held.n > 16 * SSH_INIT_WINDOW as isize)
+                return false;  // more than a window of single bytes
         }
         if (conn.rx_pkt.p[0] != SSH_MSG_KEXINIT || conn.rx_pkt.n < 17)
             return false;
@@ -812,15 +822,15 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_k
 // User Authentication (publickey + password + /etc/shadow + backoff)
 // =========================================================================
 
-fn bool check_user_pubkey(Str user, *Account acc, *u8 cli_auth_keys, bool sys_auth, Str pk_blob) {
-    if (cli_auth_keys != null && cli_auth_keys[0] != 0 &&
-            key_in_authorized_file(cli_auth_keys, pk_blob))
+fn bool check_user_pubkey(Str user, *Account acc, *u8 cli_auth_keys, bool sys_auth, Str pk_blob,
+        bool verbose) {
+    if (cli_auth_keys != null && key_in_authorized_file(cli_auth_keys, pk_blob, verbose))
         return true;
     if sys_auth && acc.valid && acc.home.len() > 0 {
         String kp;
         kp.append(acc.home.view());
         kp.append("/.ssh/authorized_keys");
-        if (key_in_authorized_file(kp.c(), pk_blob))
+        if (key_in_authorized_file(kp.c(), pk_blob, verbose))
             return true;
     }
     false
@@ -843,7 +853,7 @@ fn bool server_auth(*SshConn conn, *u8 allow_user, *u8 allow_pass, *u8 cli_auth_
 
     bool has_cli_pass = allow_pass != null;
     isize pass_len = if (has_cli_pass) strlen(allow_pass) as isize else 0;
-    bool allow_pubkey = sys_auth || (cli_auth_keys != null && cli_auth_keys[0] != 0);
+    bool allow_pubkey = sys_auth || cli_auth_keys != null;
     bool allow_password = sys_auth || has_cli_pass;
     bool allow_none = !sys_auth && !has_cli_pass && !allow_pubkey;
 
@@ -881,7 +891,7 @@ fn bool server_auth(*SshConn conn, *u8 allow_user, *u8 allow_pass, *u8 cli_auth_
                 bool alg_ok = pk_alg.eq_c("ssh-ed25519") || pk_alg.eq_c("ecdsa-sha2-nistp256") ||
                     pk_alg.eq_c("rsa-sha2-256") || pk_alg.eq_c("rsa-sha2-512");
                 bool key_ok = user_ok && alg_ok && (!sys_auth || acc.valid) &&
-                    check_user_pubkey(user, &acc, cli_auth_keys, sys_auth, pk_blob);
+                    check_user_pubkey(user, &acc, cli_auth_keys, sys_auth, pk_blob, conn.verbose);
                 if !has_sig {
                     is_probe = true;
                     if key_ok {

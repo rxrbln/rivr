@@ -10,6 +10,7 @@ RIVR_BIN=${RIVR:-build/rivr}
 [ -x "$RIVR_BIN" ] || RIVR_BIN=/home/ai/src/rivr/build/rivr
 
 $RIVR_BIN -O2 tests/tools/ssh.rv -o "$d/ssh" || exit 1
+$RIVR_BIN -O2 tests/tools/nc.rv -o "$d/nc" || exit 1
 
 start_sshd() {
 	port=$1
@@ -92,6 +93,58 @@ env -u SSHPASS "$d/ssh" -p 22450 -l testuser 127.0.0.1 "head -c 270000000 /dev/z
 wait "$SRV_PID"
 grep -c "newkeys active" "$d/srv.log"
 
+# Packets by hand: with the strict key exchange any packet but its own ends the connection.
+u32() { printf "\\000\\000\\$(printf %03o $(($1 / 256)))\\$(printf %03o $(($1 % 256)))"; }
+str() {
+	u32 ${#1}
+	printf %s "$1"
+}
+packet() {
+	cat > "$d/payload"
+	n=$(wc -c < "$d/payload")
+	pad=$((12 - (n + 1) % 8))
+	u32 $((1 + n + pad))
+	printf "\\$(printf %03o $pad)"
+	cat "$d/payload"
+	head -c $pad /dev/zero
+}
+ignore() { { printf '\002'; str ""; } | packet; }
+kexinit() {
+	{
+		printf '\0240123456789abcdef'
+		for s in "curve25519-sha256$1" ecdsa-sha2-nistp256 aes128-ctr aes128-ctr hmac-sha2-256 hmac-sha2-256 none none "" ""; do
+			str "$s"
+		done
+		printf '\000'
+		u32 0
+	} | packet
+}
+ecdh_init() { { printf '\036'; u32 32; printf '\011'; head -c 31 /dev/zero; } | packet; }
+
+echo "== packets within the first key exchange"
+strict=,kex-strict-c-v00@openssh.com
+port=22452
+for packets in "kexinit $strict; ecdh_init" "ignore; kexinit $strict; ecdh_init" \
+    "kexinit $strict; ignore; ecdh_init" "ignore; kexinit; ecdh_init"; do
+	start_sshd $port -u testuser -w secret || exit 1
+	{ printf 'SSH-2.0-test\r\n'; eval "$packets"; } | "$d/nc" -w 5 127.0.0.1 $port > "$d/out"
+	wait "$SRV_PID"
+	# the server's KEXINIT names its key's type, its answer to ecdh_init twice
+	echo "$packets: $(tr -c 'a-z0-9-' '\n' < "$d/out" | grep -c '^ecdsa-sha2-nistp256$')"
+	port=$((port + 1))
+done
+for packets in "kexinit ,kex-strict-s-v00@openssh.com" "ignore; kexinit ,kex-strict-s-v00@openssh.com"; do
+	{ printf 'SSH-2.0-test\r\n'; eval "$packets"; } | "$d/nc" -l -w 5 127.0.0.1 $port > "$d/out" &
+	SRV_PID=$!
+	sleep 0.2
+	env -u SSHPASS "$d/ssh" -p $port -l testuser 127.0.0.1 true 2> "$d/err"
+	echo "-- exit $?"
+	wait "$SRV_PID"
+	mv "$d/out" "$d/out$port"
+	port=$((port + 1))
+done
+echo "the client's ecdh_init: $(($(wc -c < "$d/out$((port - 2))") - $(wc -c < "$d/out$((port - 1))")))"
+
 # OpenSSH independently verifies key exchange, ciphers, and publickey auth.
 if ssh -V 2>&1 | grep -q OpenSSH; then
 	start_sshd 22446 -u testuser || exit 1
@@ -106,6 +159,12 @@ if ssh -V 2>&1 | grep -q OpenSSH; then
 		exit 1
 	fi
 	wait "$SRV_PID"
+	if [ "$(ssh -V 2>&1 | sed 's/^OpenSSH_\([0-9]*\)\.\([0-9]\).*/\1\2/')" -ge 96 ] &&
+	    ! grep -q "newkeys active (strict)" "$d/srv.log"; then
+		echo "OpenSSH did not use the strict key exchange"
+		cat "$d/srv.log"
+		exit 1
+	fi
 	if ssh -Q kex 2>/dev/null | grep -qx mlkem768x25519-sha256; then
 		if ! grep -q "kex=mlkem768x25519-sha256" "$d/srv.log" ||
 		    ! grep -q "chacha20-poly1305@openssh.com" "$d/srv.log"; then
@@ -137,13 +196,23 @@ if ssh -V 2>&1 | grep -q OpenSSH; then
 	# A key with options, which sshd does not implement, must not log in.
 	if command -v ssh-keygen >/dev/null 2>&1; then
 		ssh-keygen -q -t ed25519 -N "" -f "$d/id_opt" || exit 1
-		echo "command=\"false\" $(cat "$d/id_opt.pub")" > "$d/authorized_keys"
-		start_sshd 22451 -u testuser -k "$d/authorized_keys" || exit 1
-		ssh -F /dev/null -T -o BatchMode=yes -o ConnectTimeout=5 \
-		    -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$d/known_hosts" \
-		    -o IdentitiesOnly=yes -i "$d/id_opt" \
-		    -p 22451 testuser@127.0.0.1 'echo a restricted key logged in' 2> "$d/err"
-		wait "$SRV_PID"
+		cp "$d/id_opt.pub" "$d/plain"
+		echo "command=\"false\" $(cat "$d/id_opt.pub")" > "$d/restricted"
+		: > "$d/logins"
+		port=22460
+		for keys in "$d/plain" "$d/restricted" ""; do
+			start_sshd $port -u testuser -k "$keys" || exit 1
+			ssh -F /dev/null -T -o BatchMode=yes -o ConnectTimeout=5 \
+			    -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$d/known_hosts" \
+			    -o IdentitiesOnly=yes -i "$d/id_opt" \
+			    -p $port testuser@127.0.0.1 "echo in: ${keys##*/}" >> "$d/logins" 2> "$d/err"
+			wait "$SRV_PID"
+			port=$((port + 1))
+		done
+		[ "$(cat "$d/logins")" = "in: plain" ] || {
+			echo "logins by authorized_keys:"
+			cat "$d/logins" "$d/srv.log"
+		}
 	fi
 fi
 
