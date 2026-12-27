@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import sys;
+import std.dns;
+import std.fields;
 import std.io;
 import std.int;
 import std.ip;
@@ -474,4 +476,17 @@ pub fn i64 udp_recvfrom(i64 fd, *u8 buf, isize cap, i64 flags, *u32 ip, *u16 por
             return -5;
     }
     -5
+}
+
+pub fn bool default_nameserver(*u32 out) {
+    String line;
+    if (!first_line("/dev/net/ip", &line))
+        return false;
+    Str rest = line.view();
+    while rest.n > 0 {
+        Str item = field(&rest);
+        if (item.starts_with(Str("dns=")))
+            return parse_ipv4(item.from(4), out);
+    }
+    false
 }

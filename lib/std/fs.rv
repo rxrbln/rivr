@@ -220,3 +220,8 @@ pub struct Dir {
         false
     }
 }
+
+pub fn i64 switch_root_here() {
+    i64 rc = mount(".", "/", null, MS_MOVE, null);
+    if (rc < 0) rc else chroot(".")
+}

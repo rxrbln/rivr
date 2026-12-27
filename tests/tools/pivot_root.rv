@@ -5,14 +5,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std;
+import std.fs;
+import std.proc;
 import std.string;
 import std.vector;
 import std.errno;
 import std.args;
 
 fn isize main(isize argc, **u8 argv) {
-    Args a("pivot_root", "NEW_ROOT PUT_OLD", "Change the root filesystem.", null, 0);
-    a.parse(argc, argv);
+    Args a("pivot_root", "NEW_ROOT PUT_OLD [-- COMMAND [ARG...]]", "Change the root filesystem.",
+        null, 0);
+    bool run = argc >= 5 && Str(argv[3]).eq_c("--");
+    a.parse(if (run) 3 else argc, argv);
 
     if (a.operands < 2)
         usage_error("missing operand");
@@ -23,5 +27,12 @@ fn isize main(isize argc, **u8 argv) {
     i64 r = pivot_root(new_root, put_old);
     if (r < 0)
         fail("failed to change root from '%s' to '%s': %s", new_root, put_old, strerror(r));
+    if run {
+        r = chdir("/");
+        if (r < 0)
+            fail("cannot change directory: %s", strerror(r));
+        r = execve(argv[4], &argv[4], &argv[argc + 1]);
+        fail("cannot execute '%s': %s", argv[4], strerror(r));
+    }
     0
 }

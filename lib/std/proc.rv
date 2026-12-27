@@ -230,6 +230,14 @@ pub fn i64 start_shell(*u8 cmd, **u8 envp, *i32 pipes) {
 
 pub fn i64 getpid() return syscall(NR_GETPID);
 
+pub fn i64 current_nice() {
+    ProcInfo self;
+    // Linux schedules threads individually. Older procfs mounts lack thread-self.
+    if (read_proc_stat("/proc/thread-self/stat", &self))
+        return self.nice;
+    if (read_proc_info(getpid(), &self)) self.nice else 0
+}
+
 pub const i64 PRIO_PROCESS = 0;
 
 pub fn i64 setpriority(i64 which, i64 who, i64 prio) return syscall(NR_SETPRIORITY, which, who,
@@ -370,9 +378,19 @@ pub fn bool read_proc_info(i64 pid, *ProcInfo out) {
     isize dir_len = path.len();
     path.append("/stat");
 
+    if (!read_proc_stat(path.c(), out))
+        return false;
+    out.pid = pid;
+    path.set_len(dir_len);
+    Stat st;
+    out.uid = if (stat(path.c(), &st) == 0) st.uid else 0;
+    true
+}
+
+fn bool read_proc_stat(*u8 path, *ProcInfo out) {
     [1024]u8 buf;
     isize n = 0;
-    if (!proc_read_buf(path.c(), &buf[0], sizeof(buf) as isize, &n))
+    if (!proc_read_buf(path, &buf[0], sizeof(buf) as isize, &n))
         return false;
     Str s(&buf[0], n);
     isize lp = s.find_byte('(', 0);
@@ -380,7 +398,6 @@ pub fn bool read_proc_info(i64 pid, *ProcInfo out) {
     if (lp < 0 || rp <= lp || rp + 2 >= s.n)
         return false;
 
-    out.pid = pid;
     isize clen = min(rp - lp - 1, sizeof(out.comm) as isize - 1);
     mem_copy(&out.comm[0], &s.p[lp + 1], clen);
     out.comm[clen] = 0;
@@ -404,10 +421,6 @@ pub fn bool read_proc_info(i64 pid, *ProcInfo out) {
     out.start_time = proc_next_int(s, &pos);
     out.vsize = proc_next_int(s, &pos);
     out.rss_k = proc_next_int(s, &pos) * page_size_kb();
-
-    path.set_len(dir_len);
-    Stat st;
-    out.uid = if (stat(path.c(), &st) == 0) st.uid else 0;
     true
 }
 

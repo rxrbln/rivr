@@ -80,8 +80,7 @@ fn isize main(isize argc, **u8 argv) {
         return 125;
     }
 
-    ProcInfo self_info;
-    i64 cur_nice = if (read_proc_info(getpid(), &self_info)) self_info.nice else 0;
+    i64 cur_nice = current_nice();
 
     if i >= argc {
         if has_adj {

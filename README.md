@@ -515,6 +515,30 @@ guest target (e.g. `--target x86-64-krnl -Os`) and install it as
 disposable guest with loopback port 32109 free. Set `TMPDIR` to a
 writable directory on each filesystem in turn.
 
+### Running the remaining system tools on krnl
+
+- `nice` reads and changes the calling task's scheduler priority. The
+  kernel checks permission to decrease the nice value.
+- `host` and `nslookup` use the same DNS packet reader as Linux. They
+  query an IPv4 nameserver over UDP, by default the one advertised in
+  `/dev/net/ip`. An explicit server and port override that choice.
+- `swapon FILE` reads a version 1 swap header with 4096-byte pages as
+  written by `mkswap`. Use `swapon -s` to read `/proc/swaps`. The krnl
+  swap interface supports one active area and has no priority or discard
+  options. The command rejects those options.
+- `chroot`, `switch_root` and `pivot_root` require krnl's `kRoot` operation.
+  The new root applies to the calling process and its descendants. It
+  leaves existing descriptors open and the parent shell unchanged.
+  `switch_root` executes the requested init there. To use the old tree
+  from the new one, run `pivot_root NEW_ROOT PUT_OLD -- COMMAND [ARG...]`
+  with an existing directory under NEW_ROOT as PUT_OLD. Without a
+  command the process exits immediately and its private pivot ends.
+
+Run `sh tests/tools/krnl-legacy.sh SERVER PORT` as root in a disposable
+guest with no active swap. Supply the guest-visible IPv4 address and
+port of the DNS fixture in `tests/tools/host.sh`. Install the shared
+rivr versions of all seven commands for this test.
+
 ## Building and Testing
 
 Use `BUILD=objs/check` to build and run the suites with `objs/check/rivr`.

@@ -45,26 +45,30 @@ fn isize main(isize argc, **u8 argv) {
         usage_error("missing operand");
 
     *u8 newroot = argv[opt_end], init = argv[opt_end + 1];
+    i64 cfd = -1;
     if o.console != null {
-        i64 cfd = open(o.console, O_RDWR);
+        cfd = open(o.console, O_RDWR);
         if (cfd < 0)
             fail("cannot open console '%s': %s", o.console, strerror(cfd));
-        close(cfd);
     }
 
     i64 r = chdir(newroot);
     if (r < 0)
         fail("cannot chdir to '%s': %s", newroot, strerror(r));
-    r = mount(".", "/", null, MS_MOVE, null);
+    r = switch_root_here();
     if (r < 0)
-        fail("cannot move '%s' to '/': %s", newroot, strerror(r));
-    r = chroot(".");
-    if (r < 0)
-        fail("cannot chroot to '%s': %s", newroot, strerror(r));
+        fail("cannot move '%s': %s", newroot, strerror(r));
     r = chdir("/");
     if (r < 0)
         fail("cannot chdir to '/': %s", strerror(r));
 
+    if cfd >= 0 {
+        for (i64 fd = 0; fd <= 2; fd += 1)
+            if (fd != cfd && dup2(cfd, fd) < 0)
+                fail("cannot redirect console");
+        if (cfd > 2)
+            close(cfd);
+    }
     r = execve(init, &argv[opt_end + 1], envp);
     fail("failed to execute '%s': %s", init, strerror(r));
     126

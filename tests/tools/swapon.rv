@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std;
+import std.fs;
 import std.string;
 import std.vector;
 import std.bufio;
@@ -57,6 +58,9 @@ fn isize main(isize argc, **u8 argv) {
         flags |= SWAP_FLAG_PREFER | (o.prio & SWAP_FLAG_PRIO_MASK);
     if (o.discard)
         flags |= SWAP_FLAG_DISCARD;
+
+    if (flags != 0 && !CAN_SWAP_OPTIONS)
+        fail("swap priority and discard options are unsupported");
 
     isize rc = 0;
     for (isize i = 0; i < a.operands; i += 1) {

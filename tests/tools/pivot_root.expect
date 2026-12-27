@@ -1,6 +1,6 @@
 == --help
 -- exit 0
-Usage: pivot_root NEW_ROOT PUT_OLD
+Usage: pivot_root NEW_ROOT PUT_OLD [-- COMMAND [ARG...]]
 == missing 0
 -- exit 1
 E: pivot_root: missing operand
