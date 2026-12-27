@@ -515,8 +515,9 @@ struct Licm {
       return;
     }
     // out of the blocks in dominance order; a moved value read in the loop
-    // is live all over it
+    // or behind it (far) is live all over it
     Vec<MInst> moved;
+    Vec<u32> outs, far;
     for (u32 b : body) {
       Vec<MInst>& is = f.blocks[b].insts;
       u32 w = 0;
@@ -533,15 +534,14 @@ struct Licm {
         }
         moved.push(is[k]);
         for (u32 d : ds) {
-          bool liveOut = v[d - VREG0].reads > v[d - VREG0].mreads;
+          const u32 x = d - VREG0;
+          bool behind = false;
           for (const ExitEdge& ex : L.exits[l])
-            liveOut |= liveIn(ex.to, d - VREG0);
-          if (liveOut) {
-            for (u32 q : body)
-              addLive(q, d - VREG0);
-            for (u32 q : between)
-              addLive(q, d - VREG0);
-          }
+            behind |= liveIn(ex.to, x);
+          if (behind)
+            far.push(x);
+          if (behind || v[x].reads > v[x].mreads)
+            outs.push(x);
         }
       }
       is.resize(w);
@@ -555,9 +555,19 @@ struct Licm {
     number(moved, gone);
     bool merged = gone.n != 0;
     for (u32 b = 0; b < f.blocks.n; b++)
-      for (u32 r : gone)
+      for (u32 r : far)
         if (liveIn(b, r))
           addLive(b, rep(r + VREG0) - VREG0);
+    for (u32& x : outs)
+      x = rep(x + VREG0) - VREG0;
+    msort(outs, [](u32 a, u32 b) { return a < b; });
+    for (u32 k = 0; k < outs.n; k++)
+      if (!k || outs[k] != outs[k - 1]) {
+        for (u32 q : body)
+          addLive(q, outs[k]);
+        for (u32 q : between)
+          addLive(q, outs[k]);
+      }
     // before the insertion point, at its source position
     u32 ref = ins;
     while (ref < pi.n && (pi[ref].flags & MF_DBG))
@@ -574,8 +584,8 @@ struct Licm {
     // their readers: here, in the loop and where they are live (markers anywhere)
     for (u32 b = 0; b < f.blocks.n && merged; b++) {
       bool read = markers || L.has(l, b) || b == P;
-      for (u32 k = 0; k < gone.n && !read; k++)
-        read = liveIn(b, gone[k]);
+      for (u32 k = 0; k < far.n && !read; k++)
+        read = liveIn(b, far[k]);
       if (read)
         for (MInst& m : f.blocks[b].insts)
           for (u32 j = 0; j < MI_OPS; j++)

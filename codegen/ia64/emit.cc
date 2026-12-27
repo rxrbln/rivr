@@ -4613,8 +4613,8 @@ struct IaEmitter : Emitter {
     // callees and system calls (out0-out7) see; already-allocated locals
     // (32 .. 32 + sol - 1) are free to reuse whenever dead
     bool leaf = (cloop || back) && alloc && !f.hasCalls;
-    for (MBlock& bb : f.blocks)
-      for (MInst& m : bb.insts)
+    for (u32 k = 0; leaf && k < f.blocks.n; k++)
+      for (MInst& m : f.blocks[k].insts)
         leaf &= m.op != SYSCALL;
     Vec<u32> pool;
     u32 localLim = alloc && !(kernel.n && kernel[b]) ? (leaf ? 128 : 32 + sol) : 0;
