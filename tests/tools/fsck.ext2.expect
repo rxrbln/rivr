@@ -3,3 +3,9 @@ repair 2048 verified
 repair 4096 verified
 invalid layout unchanged
 truncated image refused
+inode trees and directory entries repaired
+lost file and subtree recovered
+duplicate block unchanged
+missing recovery directory created
+directory cycle unchanged
+triple indirection and hard links repaired

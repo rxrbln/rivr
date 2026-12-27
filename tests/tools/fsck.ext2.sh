@@ -73,3 +73,113 @@ echo "invalid layout unchanged"
 truncate -s 0 "$v"
 check_status 8 -y
 echo "truncated image refused"
+
+inspect() {
+    LC_ALL=C /sbin/debugfs -R "$1" "$v" 2>"$d/debug"
+}
+
+damage() {
+    /sbin/debugfs -w -f - "$v" >"$d/debug" 2>&1
+}
+
+verify_repair() {
+    cp "$v" "$d/damaged"
+    check_status 4 -n
+    cmp "$v" "$d/damaged"
+    check_status 1 -y
+    check_status 0 -n
+    /sbin/e2fsck -fn "$v" >"$d/verify" 2>&1 || { cat "$d/verify" >&2; exit 1; }
+}
+
+# A 1 KiB block size reaches double indirection after 12 + 256 data blocks.
+mkdir -p "$d/tree/parent/leaf"
+awk 'BEGIN {for (i = 0; i < 16384; i++) print "payload block " i}' >"$d/tree/file"
+echo "nested contents" >"$d/tree/parent/leaf/child"
+truncate -s 16M "$v"
+/sbin/mke2fs -q -t ext2 -b 1024 -F -d "$d/tree" "$v"
+check_status 0 -n
+cp "$v" "$d/clean"
+file=$(inspect "stat /file" | awk '/^Inode:/ {print $2}')
+leaf=$(inspect "stat /parent/leaf" | awk '/^Inode:/ {print $2}')
+dir=$(inspect "bmap /parent/leaf 0")
+direct=$(inspect "bmap /file 0")
+indirect=$(inspect "blocks /file" | awk 'NR == 1 {print $13}')
+
+damage <<EOF
+set_inode_field /file links_count 9
+set_inode_field /file blocks 0
+freeb $direct
+freeb $indirect
+freeb $(inspect "bmap /file 12")
+freeb $(inspect "bmap /file 268")
+freei /file
+EOF
+# Point both dot entries at the root instead of the leaf and its parent.
+for off in 0 12; do
+    printf '\002\000\000\000' | dd of="$v" bs=1 seek=$((dir * 1024 + off)) conv=notrunc status=none
+done
+verify_repair
+inspect "cat /file" | cmp - "$d/tree/file"
+inspect "cat /parent/leaf/child" | cmp - "$d/tree/parent/leaf/child"
+echo "inode trees and directory entries repaired"
+
+cp "$d/clean" "$v"
+damage <<EOF
+unlink /file
+unlink /parent/leaf
+EOF
+verify_repair
+inspect "cat /lost+found/#$file" | cmp - "$d/tree/file"
+inspect "cat /lost+found/#$leaf/child" | cmp - "$d/tree/parent/leaf/child"
+echo "lost file and subtree recovered"
+
+cp "$d/clean" "$v"
+damage <<EOF
+set_inode_field /file links_count 9
+set_inode_field /parent/leaf/child block[0] $direct
+EOF
+cp "$v" "$d/damaged"
+check_status 4 -y
+cmp "$v" "$d/damaged"
+echo "duplicate block unchanged"
+
+cp "$d/clean" "$v"
+damage <<EOF
+rmdir /lost+found
+unlink /file
+EOF
+verify_repair
+inspect "cat /lost+found/#$file" | cmp - "$d/tree/file"
+echo "missing recovery directory created"
+
+# Disconnect a subtree and create a parent cycle. No arbitrary edge may be cut.
+cp "$d/clean" "$v"
+parent=$(inspect "stat /parent" | awk '/^Inode:/ {print $2}')
+damage <<EOF
+cd /parent/leaf
+unlink /parent
+link <$parent> cycle
+EOF
+cp "$v" "$d/damaged"
+check_status 4 -y
+cmp "$v" "$d/damaged"
+echo "directory cycle unchanged"
+
+# The first triply indirect data block follows 12 + 256 + 256^2 blocks.
+mkdir -p "$d/sparse"
+printf 'last block' | dd of="$d/sparse/data" bs=1024 seek=65804 status=none
+ln -f "$d/sparse/data" "$d/sparse/alias"
+ln -sf data "$d/sparse/link"
+/sbin/mke2fs -q -t ext2 -b 1024 -F -d "$d/sparse" "$v"
+check_status 0 -n
+triple=$(inspect "blocks /data" | awk 'NR == 1 {print $1}')
+data=$(inspect "bmap /data 65804")
+damage <<EOF
+freeb $triple
+set_inode_field /data links_count 0
+set_inode_field /data blocks 0
+EOF
+verify_repair
+test "$data" = "$(inspect 'bmap /alias 65804')"
+test "$(inspect 'stat /data' | awk '/^Links:/ {print $2}')" = 2
+echo "triple indirection and hard links repaired"

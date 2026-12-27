@@ -1,6 +1,6 @@
 // driver: tests/tools/fsck.ext2.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
-// Check and repair classic ext2 allocation metadata.
+// Check and repair classic ext2 inode trees, directories and allocation maps.
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -13,11 +13,12 @@ import std.filelock;
 import std.loop;
 import std.string;
 import std.vector;
+import std.map;
 
 bool read_only, repair;
 
 const []Opt OPTS = [
-    { 'y', null, null, Kind.Flag, { .flag = &repair }, "repair allocation metadata offline" },
+    { 'y', null, null, Kind.Flag, { .flag = &repair }, "repair offline and reconnect lost files" },
     { 'n', null, null, Kind.Flag, { .flag = &read_only }, "read-only operation (default)" },
 ];
 
@@ -38,7 +39,7 @@ fn isize error(*u8 path, *u8 msg, isize code = 4) {
     code
 }
 
-// Keep both versions of each changed block. Nothing is written until the entire
+// Keep both versions of each changed region. Nothing is written until the entire
 // layout has been checked, including the last group's bitmap locations.
 struct Change {
     u64 offset;
@@ -48,7 +49,7 @@ struct Change {
 
 struct Plan {
     Vec<Change> changes;
-    u32 groups;
+    u32 groups, recovered;
     isize max_size;
     bool staging, mismatch;
 
@@ -90,6 +91,503 @@ fn bool has_super(u32 group, bool sparse) {
 fn reserve_bits(*u8 map, u32 start, u32 end) {
     for (u32 i = start; i < end; i += 1)
         map[(i / 8) as isize] |= 1 as u8 << (i % 8) as u8;
+}
+
+fn bool bit_set(*u8 bits, u32 bit) {
+    (bits[(bit / 8) as isize] & (1 as u8 << (bit % 8) as u8)) != 0
+}
+
+struct Group {
+    u32 bm, im, table, count, dirs;
+    *u8 used, live;
+}
+
+struct Inode {
+    *u8 raw;
+    u32 parent, links, sectors;
+    isize begin, end;
+    u8 kind, color;
+}
+
+struct Page {
+    u64 offset;
+    *u8 before, data;
+}
+
+fn u64 name_hash(*Str s) return s.hash();
+fn bool name_eq(*Str a, *Str b) return a.eq(*b);
+
+fn u8 file_type(u16 mode) {
+    u16 kind = mode >> 12;
+    if (kind == 8)
+        return 1;
+    if (kind == 4)
+        return 2;
+    if (kind == 2)
+        return 3;
+    if (kind == 6)
+        return 4;
+    if (kind == 1)
+        return 5;
+    if (kind == 12)
+        return 6;
+    if (kind == 10)
+        return 7;
+    0
+}
+
+struct Tree {
+    i64 fd;
+    u32 bs, first, blocks, bpg, ipg, stride, total, lost;
+    bool types;
+    Vec<Group> groups;
+    Vec<Page> pages;
+    Vec<u32> queue;
+    *Inode nodes;
+
+    ~Tree() {
+        for (isize i = 0; i < groups.len(); i += 1)
+            free(groups.at(i).used);
+        for (isize i = 0; i < pages.len(); i += 1)
+            free(pages.at(i).before);
+        for (isize i = 0; i < queue.len(); i += 1)
+            free(nodes[*queue.at(i) as isize].raw);
+        free(nodes as *u8);
+    }
+
+    fn u64 offset(u32 block) return block as u64 * bs as u64;
+
+    fn u64 address(u32 ino) {
+        offset(groups.at(((ino - 1) / ipg) as isize).table) +
+            ((ino - 1) % ipg) as u64 * stride as u64
+    }
+
+    // Follow directory references even if the corresponding inode bit was lost.
+    fn bool load(u32 ino, *u8 source) {
+        *Inode node = &nodes[ino as isize];
+        node.raw = alloc(stride as i64 * 2);
+        if (node.raw == null)
+            return false;
+        queue.push(ino);
+        *u8 raw = node.raw;
+        if (source != null)
+            mem_copy(raw, source, stride as isize);
+        else if (!read_at(fd, address(ino), raw, stride as isize))
+            return false;
+        mem_copy(&raw[stride as isize], raw, stride as isize);
+        node.kind = file_type(load_le16(raw));
+        true
+    }
+
+    fn bool claim(u32 block) {
+        if (block < first || block >= blocks)
+            return false;
+        u32 bit = (block - first) % bpg;
+        *Group g = groups.at(((block - first) / bpg) as isize);
+        if (bit_set(g.used, bit))
+            return false;
+        reserve_bits(g.used, bit, bit + 1);
+        true
+    }
+
+    fn bool page(u32 block) {
+        *u8 buf = alloc(bs as i64 * 2);
+        if (buf == null)
+            return false;
+        Page p = { offset(block), buf, &buf[bs as isize] };
+        pages.push(p);
+        if (!read_at(fd, p.offset, buf, bs as isize))
+            return false;
+        mem_copy(p.data, buf, bs as isize);
+        true
+    }
+
+    // Only the three ext2 indirection levels recurse. A second claim is
+    // ambiguous even within one inode, including a cycle in a pointer block.
+    fn isize walk(*Inode node, u32 block, u32 depth, u64 base, u64 span, u64 limit) {
+        if (block == 0)
+            return if (node.kind == 2 && base < limit) 4 else 0;
+        if (base >= limit || !claim(block) || node.sectors > 0xffffffff - bs / 512)
+            return 4;
+        node.sectors += bs / 512;
+        if (depth == 0)
+            return if (node.kind != 2 || page(block)) 0 else 8;
+        *u8 ptrs = alloc(bs as i64);
+        if (ptrs == null)
+            return 8;
+        defer free(ptrs);
+        if (!read_at(fd, offset(block), ptrs, bs as isize))
+            return 8;
+        u64 step = span / (bs / 4) as u64;
+        for (u32 pos = 0; pos < bs; pos += 4) {
+            isize rc = walk(node, load_le32(&ptrs[pos as isize]), depth - 1, base, step, limit);
+            if (rc != 0)
+                return rc;
+            base += step;
+        }
+        0
+    }
+
+    fn isize trace(u32 ino) {
+        *Inode node = &nodes[ino as isize];
+        *u8 raw = node.raw;
+        if (node.kind == 0 || load_le32(&raw[20]) != 0)
+            return 4;
+        // External attributes can be shared. Indexed directories require
+        // rebuilding their hash index when entries change.
+        if (load_le32(&raw[104]) != 0 || (load_le32(&raw[32]) & 0x81004) != 0)
+            return 8;
+        u64 size = load_le32(&raw[4]) as u64;
+        if (node.kind == 1)
+            size |= load_le32(&raw[108]) as u64 << 32;
+        if (node.kind == 2 && (size == 0 || size % bs as u64 != 0))
+            return 4;
+        if (node.kind > 2 && (node.kind != 7 || size < 60))
+            return 0;
+        u64 limit = size / bs as u64;
+        if (size % bs as u64 != 0)
+            limit += 1;
+        u64 base = 0, span = 1;
+        node.begin = pages.len();
+        for (u32 i = 0; i < 15; i += 1) {
+            u32 depth = if (i < 12) 0 else i - 11;
+            if (depth != 0)
+                span *= (bs / 4) as u64;
+            isize rc = walk(node, load_le32(&raw[(40 + i * 4) as isize]), depth, base, span, limit);
+            if (rc != 0)
+                return rc;
+            base += span;
+        }
+        node.end = pages.len();
+        if (limit > base)
+            return 4;
+        0
+    }
+
+    fn entry(*u8 e, u32 ino, u32 len, Str name) {
+        store_le32(e, ino);
+        store_le16(&e[4], len as u16);
+        e[6] = name.n as u8;
+        e[7] = if (types) nodes[ino as isize].kind else 0;
+        mem_copy(&e[8], name.p, name.n);
+    }
+
+    fn isize directory(u32 ino) {
+        *Inode dir = &nodes[ino as isize];
+        Map<Str, bool> names(name_hash, name_eq);
+        for (isize i = dir.begin; i < dir.end; i += 1) {
+            *u8 data = pages.at(i).data;
+            u32 pos = 0;
+            while pos < bs {
+                if (bs - pos < 8)
+                    return 4;
+                *u8 e = &data[pos as isize];
+                u32 n = load_le16(&e[4]) as u32, child = load_le32(e);
+                bool dot = i == dir.begin && (pos == 0 || pos == 12);
+                if (dot && pos == 0 && e[6] == 1 && e[8] == '.')
+                    n = 12;
+                if (n < 8 || n % 4 != 0 || n > bs - pos)
+                    return 4;
+                if dot {
+                    Str expected = if (pos == 0) Str(".") else Str("..");
+                    if (n < 12 || (pos == 0 && n != 12) || (child != 0 &&
+                            (e[6] != expected.n as u8 || !mem_eq(&e[8], expected.p, expected.n))))
+                        return 4;
+                    entry(e, ino, n, expected);
+                } else if child != 0 {
+                    if (8 + e[6] as u32 > n || e[6] == 0)
+                        return 4;
+                    Str name(&e[8], e[6] as isize);
+                    if (name.eq(Str(".")) || name.eq(Str("..")) || name.find_byte('/', 0) >= 0 ||
+                            name.find_byte(0, 0) >= 0 || !names.put(name, true))
+                        return 4;
+                    if (child == 2)
+                        return 4;
+                    if child < 11 || child > total || nodes[child as isize].raw == null {
+                        store_le32(e, 0);
+                    } else {
+                        *Inode target = &nodes[child as isize];
+                        *Group g = groups.at(((child - 1) / ipg) as isize);
+                        u32 bit = (child - 1) % ipg;
+                        reserve_bits(g.live, bit, bit + 1);
+                        if target.kind == 2 {
+                            if (target.parent != 0)
+                                return 4;
+                            target.parent = ino;
+                        }
+                        if (target.links == 65535)
+                            return 4;
+                        target.links += 1;
+                        e[7] = if (types) target.kind else 0;
+                        if ino == 2 && name.eq(Str("lost+found")) {
+                            if (target.kind != 2)
+                                return 4;
+                            lost = child;
+                        }
+                    }
+                }
+                pos += n;
+            }
+        }
+        0
+    }
+
+    fn bool insert(u32 dir, u32 ino, Str name) {
+        *Inode parent = &nodes[dir as isize];
+        *u8 slot = null;
+        u32 room = 0, keep = 0;
+        for (isize i = parent.begin; i < parent.end; i += 1) {
+            *u8 data = pages.at(i).data;
+            u32 pos = 0;
+            while pos < bs {
+                *u8 e = &data[pos as isize];
+                u32 n = load_le16(&e[4]) as u32, used = 0;
+                if load_le32(e) != 0 {
+                    if (e[6] as isize == name.n && mem_eq(&e[8], name.p, name.n))
+                        return false;
+                    used = (11 + e[6] as u32) & ~3;
+                }
+                if slot == null && n - used >= 8 + name.n as u32 {
+                    slot = e;
+                    room = n - used;
+                    keep = used;
+                }
+                pos += n;
+            }
+        }
+        if (slot == null)
+            return false;
+        if (keep != 0)
+            store_le16(&slot[4], keep as u16);
+        entry(&slot[keep as isize], ino, room, name);
+        nodes[ino as isize].links += 1;
+        nodes[ino as isize].parent = dir;
+        true
+    }
+
+    // A new recovery directory uses space free in both the on-disk maps
+    // and the reconstructed tree. Never reuse a disputed block.
+    fn isize make_lost() {
+        for (u32 i = 11; i <= total; i += 1) {
+            *Group g = groups.at(((i - 1) / ipg) as isize);
+            u32 bit = (i - 1) % ipg;
+            if !bit_set(g.live, bit) && nodes[i as isize].raw == null {
+                lost = i;
+                reserve_bits(g.live, bit, bit + 1);
+                break;
+            }
+        }
+        if (lost == 0)
+            return 4;
+        *u8 old = alloc(bs as i64);
+        if (old == null)
+            return 8;
+        defer free(old);
+        u32 block = 0;
+        for (isize i = 0; i < groups.len() && block == 0; i += 1) {
+            *Group g = groups.at(i);
+            if (!read_at(fd, offset(g.bm), old, bs as isize))
+                return 8;
+            for (u32 b = 0; b < g.count; b += 1) {
+                if !bit_set(old, b) && !bit_set(g.used, b) {
+                    block = first + i as u32 * bpg + b;
+                    break;
+                }
+            }
+        }
+        if (block == 0 || !claim(block))
+            return 4;
+        if (!load(lost, null) || !page(block))
+            return 8;
+        *Inode node = &nodes[lost as isize];
+        node.kind = 2;
+        node.sectors = bs / 512;
+        node.begin = pages.len() - 1;
+        node.end = pages.len();
+        *u8 raw = node.raw;
+        mem_set(raw, 0, stride as isize);
+        store_le16(raw, 0x41c0);
+        store_le32(&raw[4], bs);
+        store_le32(&raw[40], block);
+        *u8 data = pages.at(node.begin).data;
+        mem_set(data, 0, bs as isize);
+        entry(data, lost, 12, Str("."));
+        entry(&data[12], 2, bs - 12, Str(".."));
+        if (insert(2, lost, Str("lost+found"))) 0 else 4
+    }
+
+    fn isize reconnect(*Plan plan) {
+        nodes[2].parent = 2;
+        nodes[2].color = 2;
+        for (isize i = 0; i < queue.len(); i += 1) {
+            u32 ino = *queue.at(i);
+            *Inode node = &nodes[ino as isize];
+            // Do not resurrect stale inodes without an allocation bit or surviving name.
+            if (!bit_set(groups.at(((ino - 1) / ipg) as isize).live, (ino - 1) % ipg))
+                return 4;
+            if (ino == 2 || node.links != 0)
+                continue;
+            if lost == 0 {
+                isize rc = make_lost();
+                if (rc != 0)
+                    return rc;
+            }
+            String name;
+            name.append("#");
+            name.append(ino as u64);
+            plan.recovered += 1;
+            if (!insert(lost, ino, Str(name.c())))
+                return 4;
+        }
+        // Each directory has one parent. Prove all chains end at root
+        // before rebuilding dot entries and counting their references.
+        for (isize i = 0; i < queue.len(); i += 1) {
+            u32 ino = *queue.at(i);
+            *Inode node = &nodes[ino as isize];
+            if (node.kind != 2)
+                continue;
+            u32 p = ino;
+            while nodes[p as isize].color == 0 {
+                nodes[p as isize].color = 1;
+                p = nodes[p as isize].parent;
+            }
+            if (nodes[p as isize].color == 1)
+                return 4;
+            p = ino;
+            while nodes[p as isize].color == 1 {
+                nodes[p as isize].color = 2;
+                p = nodes[p as isize].parent;
+            }
+            groups.at(((ino - 1) / ipg) as isize).dirs += 1;
+            store_le32(&pages.at(node.begin).data[12], node.parent);
+            node.links += 1;
+            nodes[node.parent as isize].links += 1;
+        }
+        0
+    }
+
+    // Scan whole inode table blocks. A missing inode bit is recoverable
+    // from a live directory entry, but a deleted inode must stay deleted.
+    fn isize read_inodes() {
+        *u8 buf = alloc(bs as i64);
+        if (buf == null)
+            return 8;
+        defer free(buf);
+        for (isize i = 0; i < groups.len(); i += 1) {
+            *Group g = groups.at(i);
+            for (u32 b = 0; b < ipg; b += 1) {
+                u32 pos = (b * stride) % bs;
+                if (pos == 0 && !read_at(fd, offset(g.table + b * stride / bs), buf, bs as isize))
+                    return 8;
+                u32 ino = i as u32 * ipg + b + 1;
+                if (ino <= 10 && ino != 2)
+                    continue;
+                *u8 raw = &buf[pos as isize];
+                if (!bit_set(g.live, b))
+                    if (load_le32(&raw[20]) != 0 || load_le16(raw) == 0)
+                        continue;
+                if (!load(ino, raw))
+                    return 8;
+            }
+        }
+        0
+    }
+
+    // Inode 7 maps the reserved descriptor blocks in group zero, each
+    // pointing to the corresponding blocks in the backup groups.
+    fn isize resize_tree(*u8 raw, u32 gdt, u32 extra, bool sparse) {
+        u32 root = load_le32(&raw[92]), fanout = bs / 4;
+        if (file_type(load_le16(raw)) != 1 || extra > fanout || !claim(root))
+            return 4;
+        for (isize i = 40; i < 100; i += 4)
+            if (i != 92 && load_le32(&raw[i]) != 0)
+                return 4;
+        *u8 buf = alloc(bs as i64 * 2);
+        if (buf == null)
+            return 8;
+        defer free(buf);
+        if (!read_at(fd, offset(root), buf, bs as isize))
+            return 8;
+        *u8 refs = &buf[bs as isize];
+        Vec<u32> backups;
+        for (u32 g = 1; g < groups.len() as u32; g += 1)
+            if (has_super(g, sparse))
+                backups.push(g * bpg);
+        if (backups.len() > fanout as isize)
+            return 4;
+        for (u32 i = 0; i < fanout; i += 1) {
+            u32 block = load_le32(&buf[(((gdt + i) % fanout) * 4) as isize]);
+            if (block != (if (i < extra) first + 1 + gdt + i else 0))
+                return 4;
+            if (block == 0)
+                continue;
+            if (!read_at(fd, offset(block), refs, bs as isize))
+                return 8;
+            for (isize j = 0; j < fanout as isize; j += 1) {
+                u32 expected = if (j < backups.len()) block + *backups.at(j) else 0;
+                if (load_le32(&refs[j * 4]) != expected)
+                    return 4;
+            }
+        }
+        0
+    }
+
+    fn isize rebuild(*Plan plan, bool resize, u32 gdt, u32 extra, bool sparse) {
+        i64 bytes = (total as i64 + 1) * sizeof(Inode) as i64;
+        nodes = alloc(bytes) as *Inode;
+        if (nodes == null)
+            return 8;
+        mem_set(nodes as *u8, 0, bytes as isize);
+        [128]u8 reserved;
+        for (u32 ino = 1; ino <= 10; ino += 1) {
+            if (ino == 2)
+                continue;
+            if (!read_at(fd, address(ino), &reserved[0], sizeof(reserved)))
+                return 8;
+            if ino == 7 && resize {
+                isize rc = resize_tree(&reserved[0], gdt, extra, sparse);
+                if (rc != 0)
+                    return rc;
+            } else if load_le32(&reserved[28]) != 0 || load_le16(&reserved[0]) != 0 {
+                return 8;
+            }
+        }
+        isize status = read_inodes();
+        if (status != 0)
+            return status;
+        if (nodes[2].kind != 2)
+            return 4;
+        for (isize i = 0; i < queue.len(); i += 1) {
+            u32 ino = *queue.at(i);
+            isize rc = trace(ino);
+            if (rc != 0)
+                return rc;
+            if nodes[ino as isize].kind == 2 {
+                rc = directory(ino);
+                if (rc != 0)
+                    return rc;
+            }
+        }
+        isize rc = reconnect(plan);
+        if (rc != 0)
+            return rc;
+        for (isize i = 0; i < queue.len(); i += 1) {
+            u32 ino = *queue.at(i);
+            *Inode node = &nodes[ino as isize];
+            if (node.links > 65535)
+                return 4;
+            store_le16(&node.raw[26], node.links as u16);
+            store_le32(&node.raw[28], node.sectors);
+            if (!plan.add(address(ino), stride as isize, &node.raw[stride as isize], node.raw))
+                return 8;
+        }
+        for (isize i = 0; i < pages.len(); i += 1) {
+            *Page p = pages.at(i);
+            if (!plan.add(p.offset, bs as isize, p.before, p.data))
+                return 8;
+        }
+        0
+    }
 }
 
 fn isize scan(i64 fd, *u8 path, *Plan plan) {
@@ -146,13 +644,23 @@ fn isize scan(i64 fd, *u8 path, *Plan plan) {
     u32 gdt = 1 + (groups - 1) / per_block;
     u32 extra = if ((compat & 0x10) != 0) load_le16(&sb[206]) as u32 else 0;
     bool sparse = (load_le32(&sb[100]) & 1) != 0;
+    if (bs > 32768 || inodes == 0xffffffff)
+        return error(path, "unsupported directory or inode geometry", 8);
+    Tree tree;
+    tree.fd = fd;
+    tree.bs = bs;
+    tree.first = first;
+    tree.blocks = blocks;
+    tree.bpg = bpg;
+    tree.ipg = ipg;
+    tree.stride = isize_bytes;
+    tree.total = inodes;
+    tree.types = (load_le32(&sb[96]) & 2) != 0;
     for (u32 group = 0; group < groups; group += 1) {
         u64 offset = (first + 1 + group / per_block) as u64 * bs as u64;
-        if group % per_block == 0 {
+        if (group % per_block == 0)
             if (!read_at(fd, offset, desc, bs as isize))
                 return error(path, "cannot read group descriptor", 8);
-            mem_copy(old_desc, desc, bs as isize);
-        }
         *u8 gd = &desc[((group % per_block) * DESC) as isize];
         u32 bm = load_le32(gd), im = load_le32(&gd[4]), table = load_le32(&gd[8]),
             start = first + group * bpg, count = if (blocks - start < bpg) blocks - start else bpg,
@@ -165,26 +673,45 @@ fn isize scan(i64 fd, *u8 path, *Plan plan) {
                 im >= end || bm == im || table < start + prefix || after > end as u64 ||
                 (bm >= table && bm as u64 < after) || (im >= table && im as u64 < after))
             return error(path, "invalid bitmap or inode table location");
-        if (!read_at(fd, bm as u64 * bs as u64, data, bs as isize))
-            return error(path, "cannot read block bitmap", 8);
-        mem_copy(original, data, bs as isize);
-        reserve_bits(data, 0, prefix);
-        reserve_bits(data, bm - start, bm - start + 1);
-        reserve_bits(data, im - start, im - start + 1);
-        reserve_bits(data, table - start, after as u32 - start);
-        reserve_bits(data, count, bs * 8);
-        if (!plan.add(bm as u64 * bs as u64, bs as isize, original, data))
+        *u8 maps = alloc(bs as i64 * 2);
+        if (maps == null)
             return error(path, "out of memory", 8);
-        u32 fb = free_bits(data, count);
-        if (!read_at(fd, im as u64 * bs as u64, data, bs as isize))
+        Group g = { bm, im, table, count, 0, maps, &maps[bs as isize] };
+        tree.groups.push(g);
+        mem_set(maps, 0, bs as isize);
+        reserve_bits(maps, 0, prefix);
+        reserve_bits(maps, bm - start, bm - start + 1);
+        reserve_bits(maps, im - start, im - start + 1);
+        reserve_bits(maps, table - start, after as u32 - start);
+        reserve_bits(maps, count, bs * 8);
+        if (!read_at(fd, tree.offset(im), g.live, bs as isize))
             return error(path, "cannot read inode bitmap", 8);
-        mem_copy(original, data, bs as isize);
         if (group == 0)
-            reserve_bits(data, 0, reserved);
-        reserve_bits(data, ipg, bs * 8);
-        if (!plan.add(im as u64 * bs as u64, bs as isize, original, data))
-            return error(path, "out of memory", 8);
-        u32 fi = free_bits(data, ipg);
+            reserve_bits(g.live, 0, reserved);
+        reserve_bits(g.live, ipg, bs * 8);
+    }
+    isize result = tree.rebuild(plan, (compat & 0x10) != 0, gdt, extra, sparse);
+    if (result == 4)
+        return error(path,
+            "ambiguous block ownership, invalid inode or directory, or no recovery space");
+    if (result != 0)
+        return error(path, "unsupported inode features or cannot read filesystem tree", 8);
+    for (u32 group = 0; group < groups; group += 1) {
+        u64 offset = tree.offset(first + 1 + group / per_block);
+        if group % per_block == 0 {
+            if (!read_at(fd, offset, desc, bs as isize))
+                return error(path, "cannot read group descriptor", 8);
+            mem_copy(old_desc, desc, bs as isize);
+        }
+        *u8 gd = &desc[((group % per_block) * DESC) as isize];
+        *Group g = tree.groups.at(group as isize);
+        if (!read_at(fd, tree.offset(g.bm), data, bs as isize) ||
+                !plan.add(tree.offset(g.bm), bs as isize, data, g.used) ||
+                !read_at(fd, tree.offset(g.im), data, bs as isize) ||
+                !plan.add(tree.offset(g.im), bs as isize, data, g.live))
+            return error(path, "cannot stage allocation bitmaps", 8);
+        u32 fb = free_bits(g.used, g.count), fi = free_bits(g.live, ipg);
+        store_le16(&gd[16], g.dirs as u16);
         store_le16(&gd[12], fb as u16);
         store_le16(&gd[14], fi as u16);
         if ((group + 1 == groups || (group + 1) % per_block == 0) &&
@@ -230,7 +757,9 @@ fn isize apply(i64 fd, *u8 path, *Plan plan) {
     if ok && fsync(fd) == 0 {
         Plan verify;
         if scan(fd, path, &verify) == 0 && !verify.mismatch {
-            printf("%s: repaired allocation metadata in %d blocks\n", path, n);
+            if (plan.recovered != 0)
+                printf("%s: reconnected %u orphan(s) under /lost+found\n", path, plan.recovered);
+            printf("%s: repaired allocation metadata in %d regions\n", path, n);
             return 1;
         }
     }
@@ -270,13 +799,14 @@ fn isize check(*u8 path) {
         return 0;
     }
     if (!repair)
-        return error(path, "allocation bitmap or count mismatch");
+        return error(path, "inode, directory or allocation mismatch");
     apply(fd, path, &plan)
 }
 
 fn isize main(isize argc, **u8 argv) {
     usage_status = 16;
-    Args a("fsck.ext2", "[-n|-y] DEVICE", "Check classic ext2 allocation metadata.", &OPTS[0],
+    Args a("fsck.ext2", "[-n|-y] DEVICE",
+        "Check classic ext2 inode trees, directories and allocation metadata.", &OPTS[0],
         countof(OPTS));
     a.parse(argc, argv);
     if (read_only && repair)
