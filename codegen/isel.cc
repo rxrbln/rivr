@@ -568,10 +568,16 @@ RIVR_NOINLINE bool ISel::onlyAddresses(Inst* x) {
   return only;
 }
 
+// Whether d may join an object's address: one far outside (of code that never runs) overflows with the frame's size
+// or the object's place, in an image from 64 KB on; with an index (a table's bias) the place is in a register.
+static bool nearObject(Inst* a, i64 d, bool index = false) {
+  return (a->op != Op::Slot && a->op != Op::Global) || (d >= (a->op == Op::Slot || index ? -(1 << 30) : -0x10000) && d < 1 << 30);
+}
+
 Inst* ISel::peel(Inst* a, i64& d, bool top) {
   i64 nd;
   while ((a->op == Op::Add || (peelableOr(a) && !folded[a->id])) && (!insAt.n || !insAt[a->id]) && isC(a->args[1]) &&
-         (top || onlyAddresses(a)) && !condUser(a) && !__builtin_add_overflow(d, a->args[1]->imm, &nd) && dispOk(nd)) {
+         (top || onlyAddresses(a)) && !condUser(a) && !__builtin_add_overflow(d, a->args[1]->imm, &nd) && dispOk(nd) && nearObject(a->args[0], nd)) {
     top = false;
     d = nd;
     a = a->args[0];
@@ -676,7 +682,7 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
       continue;
     if (indexDisp() && !(self && leaOfThree(b)))
       b = peel(b, d);
-    if (absorbed(b))
+    if (absorbed(b) || !nearObject(b, d, true))
       continue;
     // without displacements a slot base becomes a register, sp + offset
     bool slot = b->op == Op::Slot && indexDisp();
@@ -1292,7 +1298,7 @@ Inst* ISel::peelData(Inst* a, i64& d, bool top) {
     e = ne;
     x = x->args[0];
   }
-  if (x->op != Op::Global || (i64)(i32)e != e)
+  if (x->op != Op::Global || !nearObject(x, e))
     return a;
   d = e;
   return x;
