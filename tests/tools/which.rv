@@ -8,7 +8,7 @@ import std.string;
 import std.proc;
 import std.fs;
 import std.args;
-import lib.fields;
+import std.fields;
 import std.executable;
 
 bool all;

@@ -1,0 +1,36 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.string;
+import std.io;
+import std.int;
+
+pub fn u32 hexnum(Str s) {
+    u32 n = 0;
+    for (isize i = 0; i < s.n; i += 1) {
+        i32 v = hex_val(s.p[i]);
+        if (v < 0)
+            return 0;
+        n = (n << 4) | v as u32;
+    }
+    n
+}
+
+// /proc/net prints words in kernel byte order, which may differ under emulation.
+// Linux UAPI linux/btf.h specifies BTF_MAGIC in that same byte order.
+bool checked_order, kernel_le;
+
+pub fn u32 address(Str s) {
+    if !checked_order {
+        u16 magic = 0;
+        kernel_le = is_little_endian();
+        if (readfile("/sys/kernel/btf/vmlinux", (&magic) as *u8, sizeof(magic)) ==
+                sizeof(magic) as i64 && from_be16(magic) == 0xeb9f)
+            kernel_le = false;
+        else if (from_le16(magic) == 0xeb9f)
+            kernel_le = true;
+        checked_order = true;
+    }
+    u32 word = hexnum(s);
+    if (kernel_le) bswap(word) else word
+}

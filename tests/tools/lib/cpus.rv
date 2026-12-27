@@ -6,7 +6,7 @@ import std.sys;
 import std.vector;
 import std.string;
 import sys;
-import fields;
+import std.fields;
 
 const isize bits = sizeof(usize) * 8;
 

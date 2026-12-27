@@ -7,6 +7,10 @@ set -eu
 "$PROG" link show lo | grep -q '^lo: .* mtu '
 "$PROG" route show > "$d/out"
 if "$PROG" link show no-such-device; then exit 1; fi
+if "$PROG" link set dev .. up 2>"$d/err"; then exit 1; fi
+test ! -s "$d/err"
+if "$PROG" addr add 192.0.2.1/33 dev lo 2>"$d/err"; then exit 1; fi
+test ! -s "$d/err"
 # Exercise mutations only in a disposable user and network namespace.
 if command -v unshare >/dev/null && unshare -Urn true 2>/dev/null; then
 	unshare -Urn sh -ec '

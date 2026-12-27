@@ -10,8 +10,8 @@ import std.net;
 import std.ip;
 import std.int;
 import std.args;
-import lib.netinfo;
-import lib.fields;
+import std.procnet;
+import std.fields;
 
 bool tcp, udp, listen, all, numeric, v4, v6;
 

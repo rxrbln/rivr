@@ -462,8 +462,14 @@ in `tests/tools/options.awk` up to date for hand-written parsers.
 - `ip link`, `ip addr`, `ip route` and `ip neigh` display links, IPv4
   addresses, the main IPv4 routing table and the ARP cache. Use `dev NAME`
   to filter. `ifconfig [NAME]`, `route -n` and `arp -n` share these readers.
-- Linux configuration uses interface ioctls and routing netlink.
-  `ip link set dev NAME up`, `down` or `mtu SIZE` changes link settings.
+- These four tools use `std.netinfo`. Linux configuration uses interface
+  ioctls and routing netlink. On krnl they read `/dev/net/interfaces`,
+  `/dev/net/route` and `/dev/net/arp`, and write individual commands to
+  `/dev/net/NAME/ctl` or `/dev/net/ctl`. To test in a disposable krnl
+  QEMU guest with the four rivr binaries first on PATH and a virtual
+  `eth0` at MTU 1500, run `sh tests/tools/krnl-netinfo.sh` in the guest.
+  The test changes the guest's addresses, routes and MTU.
+- `ip link set dev NAME up`, `down` or `mtu SIZE` changes link settings.
   `ip addr add PREFIX dev NAME` and `ip route add PREFIX via GATEWAY dev NAME`
   accept IPv4 CIDR prefixes. Use `del` to remove an entry. `route` accepts
   the same route operations and `gw` for `via`. These operations require

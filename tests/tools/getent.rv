@@ -8,7 +8,7 @@ import std.bufio;
 import std.string;
 import std.net;
 import std.ip;
-import lib.fields;
+import std.fields;
 
 fn bool lookup(*u8 db, *u8 key) {
     String path;

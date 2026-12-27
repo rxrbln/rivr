@@ -1,0 +1,173 @@
+// krnl network interfaces and routing through net-srv control files.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.bufio;
+import std.errno;
+import std.fields;
+import std.ip;
+import std.string;
+
+fn i64 open_table(*u8 path) {
+    i64 fd = open(path);
+    if (fd < 0)
+        fprintf(stderr, "%s: %s\n", path, strerror(-fd));
+    fd
+}
+
+fn Str after(Str line, *u8 key) {
+    while line.n > 0 {
+        Str word = field(&line);
+        if (word.eq_c(key))
+            return field(&line);
+    }
+    Str empty;
+    empty
+}
+
+pub fn isize interfaces(*u8 dev, bool link) {
+    i64 fd = open_table("/dev/net/interfaces");
+    if (fd < 0)
+        return 1;
+    defer close(fd);
+    Reader r(fd);
+    Str line;
+    bool selected = false, found = false;
+    while r.line('\n', &line) {
+        if (line.n == 0)
+            continue;
+        if line.p[0] == ' ' {
+            if selected && !link && field(&line).eq_c("inet") {
+                Str addr = field(&line);
+                printf("    inet %.*s\n", addr.n, addr.p);
+            }
+            continue;
+        }
+        Str name = field(&line);
+        selected = dev == null || name.eq_c(dev);
+        if (!selected)
+            continue;
+        Str mtu = after(line, "mtu"), mac = after(line, "mac");
+        if (mtu.n == 0)
+            return 1;
+        found = true;
+        printf("%.*s: %s mtu %.*s", name.n, name.p, if (after(line, "up").n > 0) "UP" else "DOWN",
+            mtu.n, mtu.p);
+        if (mac.n != 0)
+            printf(" link %.*s", mac.n, mac.p);
+        printf("\n");
+    }
+    if (found && r.err == 0) 0 else 1
+}
+
+pub fn isize routes(*u8 dev) {
+    i64 fd = open_table("/dev/net/route");
+    if (fd < 0)
+        return 1;
+    defer close(fd);
+    Reader r(fd);
+    Str line;
+    while r.line('\n', &line) {
+        Str dest = field(&line);
+        if (dest.eq_c("default6") || dest.find_byte(':', 0) >= 0)
+            continue;
+        Str name = after(line, "dev"), via = after(line, "via"), metric = after(line, "metric");
+        if (name.n == 0 || metric.n == 0 || (dev != null && !name.eq_c(dev)))
+            continue;
+        printf("%.*s", dest.n, dest.p);
+        if (via.n != 0)
+            printf(" via %.*s", via.n, via.p);
+        printf(" dev %.*s metric %.*s\n", name.n, name.p, metric.n, metric.p);
+    }
+    if (r.err == 0) 0 else 1
+}
+
+pub fn isize neighbors(*u8 dev) {
+    i64 fd = open_table("/dev/net/arp");
+    if (fd < 0)
+        return 1;
+    defer close(fd);
+    Reader r(fd);
+    Str line;
+    printf("Address Device HWaddress Flags\n");
+    while r.line('\n', &line) {
+        Str addr = field(&line);
+        u32 ip;
+        if (!parse_ipv4(addr, &ip))
+            continue;
+        Str name = after(line, "dev"), mac = after(line, "mac");
+        if (name.n == 0 || (dev != null && !name.eq_c(dev)))
+            continue;
+        printf("%.*s %.*s ", addr.n, addr.p, name.n, name.p);
+        if (mac.n == 0)
+            printf("00:00:00:00:00:00 0x0\n");
+        else
+            printf("%.*s 0x2\n", mac.n, mac.p);
+    }
+    if (r.err == 0) 0 else 1
+}
+
+// Each write is one command. Never retry a partial write as a new command.
+fn isize control(*u8 dev, *String cmd) {
+    String path;
+    path.append("/dev/net/");
+    if dev != null {
+        path.append(dev);
+        path.push('/');
+    }
+    path.append("ctl");
+    i64 fd = open(path.c(), O_WRONLY);
+    i64 n = fd;
+    if fd >= 0 {
+        n = write(fd, cmd.c(), cmd.len() as i64);
+        close(fd);
+    }
+    if (n == cmd.len() as i64)
+        return 0;
+    fprintf(stderr, "%s: %s: %s\n", path.c(), cmd.c(), if (n < 0) strerror(-n) else "short write");
+    1
+}
+
+pub fn isize set_link(*u8 name, *u8 action, u32 mtu) {
+    String cmd;
+    cmd.append(action);
+    if mtu != 0 {
+        cmd.push(' ');
+        cmd.append_u64(mtu as u64);
+    }
+    control(name, &cmd)
+}
+
+pub fn isize apply_network(bool route, bool add, *u8 dev, u32 ip, u8 bits, u32 gw, bool has_metric,
+        u32 metric) {
+    String cmd;
+    if (route)
+        cmd.append("route ");
+    cmd.append(if (add) "add " else "del ");
+    String addr;
+    if route && bits == 0 {
+        cmd.append("default");
+    } else {
+        format_ipv4(ip, &addr);
+        cmd.append(&addr);
+        cmd.push('/');
+        cmd.append_u64(bits as u64);
+    }
+    if (!route)
+        return control(dev, &cmd);
+    if gw != 0 {
+        format_ipv4(gw, &addr);
+        cmd.append(" via ");
+        cmd.append(&addr);
+    }
+    if dev != null {
+        cmd.append(" dev ");
+        cmd.append(dev);
+    }
+    if has_metric {
+        cmd.append(" metric ");
+        cmd.append_u64(metric as u64);
+    }
+    control(null, &cmd)
+}

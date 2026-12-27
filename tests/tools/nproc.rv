@@ -7,7 +7,7 @@ import std;
 import std.args;
 import std.string;
 import lib.cpus;
-import lib.fields;
+import std.fields;
 
 bool all;
 i64 ignore;

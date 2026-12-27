@@ -9,7 +9,7 @@ import std.args;
 import std.string;
 import std.vector;
 import std.bufio;
-import lib.fields;
+import std.fields;
 
 bool user, group, groups, names, real;
 
