@@ -4,6 +4,8 @@
 
 import sys;
 import std.alloc;
+import std.string;
+import std.fs;
 
 pub fn exit(i64 code) {
     krnl_exit(code);
@@ -23,26 +25,16 @@ pub fn abort() {
     exit(134);
 }
 
-fn copy_cstr(*u8 dst, *u8 src) {
-    isize i = 0;
-    while src[i] != 0 && i < 64 {
-        dst[i] = src[i];
-        i += 1;
-    }
-    dst[i] = 0;
-}
-
 pub fn i64 uname(*Utsname out) {
-    copy_cstr(&out.sysname[0], "krnl");
-    copy_cstr(&out.nodename[0], "krnl");
-    copy_cstr(&out.release[0], "0.16");
-    copy_cstr(&out.version[0], "planB");
-    copy_cstr(&out.machine[0], KRNL_ARCH);
-    copy_cstr(&out.domainname[0], "(none)");
-    0
+    krnl_errno(krnl_ring_call(KRNL_OP_UNAME, 0, out as usize as u64, sizeof(Utsname) as u32, 0))
 }
 
-pub fn i64 sethostname(*u8 name, isize n) return -38;
+pub fn i64 sethostname(*u8 name, isize n) {
+    Utsname u;
+    if (n <= 0 || n >= countof(u.nodename))
+        return -22;
+    krnl_errno(krnl_ring_call(KRNL_OP_UNAME, 0, name as usize as u64, n as u32, 1))
+}
 
 pub fn i64 clock_gettime(i64 clk, *i64 sec, *i64 nsec) {
     if (clk != CLOCK_REALTIME && clk != CLOCK_MONOTONIC)
@@ -211,6 +203,54 @@ fn i64 bind_mount(*u8 src, *u8 tgt) {
         KRNL_MOUNT_BIND, 0, src as usize as u64, krnl_cstrlen(src) as u64))
 }
 
+fn bool service_word(*u8 word) {
+    if (word == null || word[0] == 0)
+        return false;
+    for (isize i = 0; word[i] != 0; i += 1)
+        if (word[i] <= ' ')
+            return false;
+    true
+}
+
+// init owns filesystem services. Send a single command and wait for its reply.
+fn i64 volume_command(*u8 src, *u8 tgt, *u8 fstype, bool rw) {
+    String path, cmd;
+    i64 r = resolve_path(tgt, &path, true);
+    if (r < 0)
+        return r;
+    if (path.len() <= 1 || !service_word(path.c()))
+        return -22;
+    if src != null {
+        if (!is_dir(path.c()))
+            return -20;
+        if (!service_word(src))
+            return -22;
+        cmd.append("mount ");
+        if fstype != null && !cstr_eq(fstype, "auto") {
+            if (!service_word(fstype))
+                return -22;
+            cmd.append("-t ");
+            cmd.append(fstype);
+            cmd.push(' ');
+        }
+        cmd.append(src);
+        cmd.push(' ');
+    } else
+        cmd.append("umount ");
+    cmd.append(&path);
+    if (rw)
+        cmd.append(" rw");
+    // init's MountedVolume::at and /proc/svc command buffer include a terminator.
+    if (path.len() >= 64 || cmd.len() >= 256)
+        return -ENAMETOOLONG;
+    i64 fd = krnl_open("/proc/svc", O_WRONLY);
+    if (fd < 0)
+        return fd;
+    defer krnl_close(fd);
+    r = krnl_write(fd, cmd.c(), cmd.len() as i64);
+    if (r < 0) r else if (r == cmd.len() as i64) 0 else -5
+}
+
 pub fn i64 mount(*u8 src, *u8 tgt, *u8 fstype, u64 flags, *u8 data) {
     if (tgt == null)
         return -22;
@@ -282,9 +322,17 @@ pub fn i64 mount(*u8 src, *u8 tgt, *u8 fstype, u64 flags, *u8 data) {
     }
     if (src == null || src[0] == 0 || tgt[0] == 0)
         return -22;
-    if (fstype != null || data != null || (flags & ~MS_BIND) != 0)
+    if (data != null)
         return -ENOSYS;
-    bind_mount(src, tgt)
+    if (flags == MS_BIND && fstype == null)
+        return bind_mount(src, tgt);
+    if ((flags & ~MS_RDONLY) != 0)
+        return -ENOSYS;
+    Str device(src);
+    if (device.starts_with(Str("/dev/")) || device.starts_with(Str("UUID=")) ||
+            device.starts_with(Str("PARTUUID=")) || device.starts_with(Str("LABEL=")))
+        return volume_command(src, tgt, fstype, (flags & MS_RDONLY) == 0);
+    if (fstype == null && flags == 0) bind_mount(src, tgt) else -ENOSYS
 }
 
 pub fn i64 umount2(*u8 tgt, i64 flags) {
@@ -296,8 +344,9 @@ pub fn i64 umount2(*u8 tgt, i64 flags) {
     }
     if (flags != 0)
         return -ENOSYS;
-    krnl_errno(krnl_ring_call(KRNL_OP_BIND_MOUNT, 0, tgt as usize as u64, krnl_cstrlen(tgt),
-        KRNL_MOUNT_DETACH))
+    i64 r = krnl_ring_call(KRNL_OP_BIND_MOUNT, 0, tgt as usize as u64, krnl_cstrlen(tgt),
+        KRNL_MOUNT_DETACH);
+    if (r == KRNL_ERR_NOENT) volume_command(null, tgt, null, false) else krnl_errno(r)
 }
 
 pub fn i64 umask(i64 mask) return krnl_ring_call(KRNL_OP_UMASK, mask as u32 & 0o777, 0, 0, 0);

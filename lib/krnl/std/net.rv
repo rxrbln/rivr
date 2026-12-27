@@ -98,7 +98,9 @@ fn i64 parse_conn(*u8 s) {
     v
 }
 
-pub fn i64 tcp_connect(u32 ip, u16 port) {
+pub fn i64 tcp_connect(u32 ip, u16 port) return tcp_connect_timeout(ip, port, -1);
+
+pub fn i64 tcp_connect_timeout(u32 ip, u16 port, i64 timeout_ms) {
     i64 cfd = krnl_open("/dev/net/tcp/clone", O_RDWR);
     if (cfd < 0)
         return cfd;
@@ -138,23 +140,27 @@ pub fn i64 tcp_connect(u32 ip, u16 port) {
     p = append_ipv4(&cmd[0], p, 64, ip);
     p = append_cstr(&cmd[0], p, 64, "!");
     p = append_u32(&cmd[0], p, 64, port as u32);
-    if krnl_write(ctl, &cmd[0], p as i64) < 0 {
-        krnl_close(ctl);
-        krnl_close(cfd);
+    defer krnl_close(cfd);
+    defer krnl_close(ctl);
+    if (timeout_ms >= 0 && !set_nonblock(ctl, true))
+        return -ENOSYS;
+    if (krnl_write(ctl, &cmd[0], p as i64) < 0)
         return -111;
-    }
-    krnl_close(ctl);
     i64 dfd = krnl_tcp_open(&data_path[0], parse_conn(&cid[0]));
-    krnl_close(cfd);
-    dfd
+    if (dfd < 0 || timeout_ms < 0)
+        return dfd;
+
+    // net-srv reports a writable data file after the handshake, HUP on failure.
+    PollFd pfd = { dfd as i32, POLLOUT, 0 };
+    i64 ready = poll(&pfd, 1, timeout_ms);
+    if (ready > 0 && (pfd.revents & (POLLOUT | POLLHUP)) == POLLOUT)
+        return dfd;
+    krnl_close(dfd);
+    if (ready == 0) -ETIMEDOUT else if (ready < 0) ready else -111
 }
 
 // net-srv sends at once
 pub fn i64 tcp_nodelay(i64 fd) return 0;
-
-pub fn i64 tcp_connect_timeout(u32 ip, u16 port, i64 timeout_ms) {
-    tcp_connect(ip, port)
-}
 
 pub fn isize resolve_ipv6(Str host, *u8 out_buf, isize cap) {
     if (host.n <= 0 || host.n > 84 || cap < 4)

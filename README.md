@@ -381,6 +381,12 @@ their final attributes after their contents. Symlinks use no-follow
 operations where supported. On krnl, links keep their creation metadata
 because the filesystem interface lacks those operations.
 
+The krnl overlay reads the running kernel's name, release, revision,
+architecture and hostname through `kUname`. UID 0 can set a hostname
+of 1–64 bytes without whitespace or control characters. It lasts until
+reboot. A timed TCP connect uses nonblocking control I/O and waits for
+the data descriptor to become writable. `nc -w` accepts fractional seconds.
+
 The krnl overlay uses `kFtruncate` for file resizing.
 `uptime` reads `/proc/uptime` and `/proc/loadavg`. The process helpers for
 `time`, `timeout` and `watch` use native spawn and wait operations. With
@@ -569,6 +575,8 @@ writable directory on each filesystem in turn.
   `kCapBind`. The shell and its descendants share these mounts until
   unmounted or the last process in the namespace exits. Run `mount`
   to see the active bindings. Other login sessions keep their own view.
+- `mount -t ext2 /dev/loop0 DIR` and `umount DIR` use init's volume
+  service. The mount point must exist. Use `-r` for read-only access.
 - `nice` reads and changes the calling task's scheduler priority. The
   kernel checks permission to decrease the nice value.
 - `host` and `nslookup` use the same DNS packet reader as Linux. They
