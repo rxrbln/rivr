@@ -1,6 +1,7 @@
 // rivr - SSA optimizations: memory, SROA, promotion, loads, DSE and combining
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+#include <algorithm>
 #include "opt.h"
 
 // --- stack slots to SSA values ---
@@ -785,6 +786,11 @@ bool Opt::wholeCopies() {
   // each copy makes slots of words vectors, too
   for (; vecs.n; std::swap(vecs, more), more.clear()) {
     msort(vecs, less);
+    u32 nv = 0;
+    for (const Range& v : vecs)
+      if (!nv || less(vecs[nv - 1], v))
+        vecs[nv++] = v;
+    vecs.n = nv;
     for (Block* b : f->blocks) {
       parts.clear();
       for (Inst* i : b->insts)
@@ -796,10 +802,14 @@ bool Opt::wholeCopies() {
       u32 p = 0;
       for (u32 k = 0; k < vecs.n; k++) {
         const Range& v = vecs[k];
-        if (k && !less(vecs[k - 1], v))
-          continue;
         while (p < parts.n && less(parts[p], v))
           p++;
+        if (p == parts.n)
+          break;
+        if (parts[p].slot != v.slot) {
+          k = (u32)(std::lower_bound(vecs.begin(), vecs.end(), Range{parts[p].slot, INT64_MIN, nullptr}, less) - vecs.begin()) - 1;
+          continue;
+        }
         u32 n = v.i->size * wholeVec(v.i);
         for (bool st : {false, true}) {
           // the parts in order, each once
@@ -1138,8 +1148,12 @@ void Opt::promoteVectors() {
   ends.resize(ns);
   Vec<Vec<Inst*>> all;
   all.resize(ns);
+  Vec<u32> place;  // by id, in the order of the blocks
+  place.resize(f->nextId);
+  u32 places = 0;
   for (Block* b : f->blocks)
     for (Inst* i : b->insts) {
+      place[i->id] = places++;
       if (i->dead || (i->op != Op::Slot && i->op != Op::SlotEnd))
         continue;
       u32 s = (u32)i->imm;
@@ -1195,6 +1209,7 @@ void Opt::promoteVectors() {
     }
   }
   Repair r(*this);
+  Vec<Inst*> own;
   for (u32 n = 0; n < acc.n; n++) {
     u8 t = ty[n];
     bool ok = t && !bad[n];
@@ -1236,41 +1251,35 @@ void Opt::promoteVectors() {
         if (u->op == Op::VStore)
           retype(u);
     }
-    for (u32 b = 0; b < f->blocks.n; b++)
-      f->blocks[b]->id = b;
     r.reset(t);
     r.none = none;
-    Vec<u8> mine;
-    mine.resize(f->nextId);
-    for (Inst* a : acc[n])
-      mine[a->id] = 1;
-    for (Inst* a : ends[slot[n]])
-      mine[a->id] = 1;
-    auto own = [&](Inst* i) { return !i->dead && i->id < mine.n && mine[i->id]; };
-    for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
-        if (own(i) && i->op != Op::VLoad)
-          r.define(b, i->op == Op::VStore ? i->args[1] : none);
-    for (Block* b : f->blocks) {
-      Inst* cur = nullptr;
-      for (u32 q = 0; q < b->insts.n; q++) {
-        Inst* i = b->insts[q];
-        if (!own(i))
-          continue;
-        if (i->op == Op::VLoad) {
-          Inst* v = cur ? cur : r.atEntry(b);
-          while (b->insts[q] != i)  // behind a new phi
-            q++;
-          if (v->ty != i->ty)
-            v = insertAt(b, q++, Op::VMach, i->ty, i->loc, v);
-          r.subst(i, v);
-          replace(i, v);
-        } else {
-          cur = i->op == Op::VStore ? i->args[1] : none;
-          if (i->op == Op::VStore)
-            kill(i);
-        }
+    own.clear();
+    for (const Vec<Inst*>* v : {&acc[n], &ends[slot[n]]})
+      for (Inst* a : *v)
+        if (!a->dead)
+          own.push(a);
+    msort(own, [&](Inst* a, Inst* b) { return place[a->id] < place[b->id]; });
+    for (Inst* i : own)
+      if (i->op != Op::VLoad)
+        r.define(i->bb, i->op == Op::VStore ? i->args[1] : none);
+    Inst* cur = nullptr;
+    for (u32 q = 0; q < own.n; q++) {
+      Inst* i = own[q];
+      if (q && own[q - 1]->bb != i->bb)
+        cur = nullptr;
+      if (i->dead)
+        continue;
+      if (i->op != Op::VLoad) {
+        cur = i->op == Op::VStore ? i->args[1] : none;
+        if (i->op == Op::VStore)
+          kill(i);
+        continue;
       }
+      Inst* v = cur ? cur : r.atEntry(i->bb);
+      if (v->ty != i->ty)
+        v = insertAt(i->bb, indexOf(i->bb, i), Op::VMach, i->ty, i->loc, v);
+      r.subst(i, v);
+      replace(i, v);
     }
     acc[n].clear();
     for (DbgVar& v : f->dbgVars)
@@ -2165,7 +2174,6 @@ void Opt::ensureBlkMem() {
     Block* b = f->blocks[k];
     b->id = k;
     u8 fl = 0;
-    u64 lMask = 0;
     for (Inst* i : b->insts) {
       if (i->dead)
         continue;
@@ -2174,10 +2182,6 @@ void Opt::ensureBlkMem() {
         fl |= BM_VOL;
       if (op == Op::Load || op == Op::VLoad) {
         fl |= BM_LOAD;
-        if (lMask != ~0ull) {
-          u32 key = objKey(i->args[0]);
-          lMask = key < 64 ? (lMask | (1ull << key)) : ~0ull;
-        }
       } else if (op == Op::Store || op == Op::VStore) {
         fl |= BM_STORE;
         if (!i->vol)
@@ -2188,7 +2192,7 @@ void Opt::ensureBlkMem() {
         fl |= BM_SLOTEND;
       }
     }
-    blkMem[k] = BlkMemSum{fl, lMask};
+    blkMem[k] = BlkMemSum{fl};
     fnFlags |= fl;
   }
   fnMemFlags = fnFlags;
@@ -3035,32 +3039,69 @@ bool Opt::loadPRE() {
   return any;
 }
 
-RIVR_NOINLINE void Opt::bytesAdd(Vec<Bytes>& v, Bytes r, Vec<Bytes>& t) {
-  t.clear();
-  u32 j = 0;
-  while (j < v.n && (v[j].key < r.key || (v[j].key == r.key && v[j].hi < r.lo)))
-    t.push(v[j++]);
-  for (; j < v.n && v[j].key == r.key && v[j].lo <= r.hi; j++) {
-    r.lo = std::min(r.lo, v[j].lo);
-    r.hi = std::max(r.hi, v[j].hi);
+// the first range of key or a later one that ends at hi or after it
+RIVR_NOINLINE u32 Opt::bytesAt(const Vec<Bytes>& v, u32 key, i64 hi) {
+  u32 a = 0, b = v.n;
+  while (a < b) {
+    const u32 m = (a + b) / 2;
+    if (v[m].key < key || (v[m].key == key && v[m].hi < hi))
+      a = m + 1;
+    else
+      b = m;
   }
-  t.push(r);
-  while (j < v.n)
-    t.push(v[j++]);
-  std::swap(v, t);
+  return a;
 }
 
+RIVR_NOINLINE void Opt::bytesAdd(Vec<Bytes>& v, Bytes r) {
+  const u32 j = bytesAt(v, r.key, r.lo);
+  u32 e = j;
+  for (; e < v.n && v[e].key == r.key && v[e].lo <= r.hi; e++) {
+    r.lo = std::min(r.lo, v[e].lo);
+    r.hi = std::max(r.hi, v[e].hi);
+  }
+  if (e == j) {
+    v.insert(j, r);
+    return;
+  }
+  v[j] = r;
+  while (--e > j)
+    v.erase(e);
+}
+
+RIVR_NOINLINE void Opt::bytesCut(Vec<Bytes>& v, u32 key, i64 lo, i64 hi) {
+  for (u32 j = bytesAt(v, key, lo); j < v.n && v[j].key == key && v[j].lo < hi;) {
+    const Bytes x = v[j];
+    if (x.lo < lo && x.hi > hi)
+      v.insert(j + 1, Bytes{key, hi, x.hi});
+    if (x.lo < lo)
+      v[j++].hi = lo;
+    else if (x.hi > hi)
+      v[j++].lo = hi;
+    else
+      v.erase(j);
+  }
+}
+
+// the written bytes both v and w hold, the read ones either does
 RIVR_NOINLINE void Opt::bytesMeet(Vec<Bytes>& v, const Vec<Bytes>& w, Vec<Bytes>& t) {
   t.clear();
-  for (u32 i = 0, j = 0; i < v.n && j < w.n;) {
-    if (v[i].key != w[j].key) {
-      v[i].key < w[j].key ? i++ : j++;
+  for (u32 i = 0, j = 0; i < v.n || j < w.n;) {
+    const u32 key = std::min(i < v.n ? v[i].key : ~0u, j < w.n ? w[j].key : ~0u);
+    const bool l = i < v.n && v[i].key == key, r = j < w.n && w[j].key == key;
+    if (!byWrites(key)) {
+      const Bytes& x = l && (!r || v[i].lo <= w[j].lo) ? v[i++] : w[j++];
+      if (t.n && t.back().key == key && x.lo <= t.back().hi)
+        t.back().hi = std::max(t.back().hi, x.hi);
+      else
+        t.push(x);
       continue;
     }
-    i64 lo = std::max(v[i].lo, w[j].lo), hi = std::min(v[i].hi, w[j].hi);
-    if (lo < hi)
-      t.push(Bytes{v[i].key, lo, hi});
-    v[i].hi < w[j].hi ? i++ : j++;
+    if (l && r) {
+      const i64 lo = std::max(v[i].lo, w[j].lo), hi = std::min(v[i].hi, w[j].hi);
+      if (lo < hi)
+        t.push(Bytes{key, lo, hi});
+    }
+    l && (!r || v[i].hi < w[j].hi) ? i++ : j++;
   }
   std::swap(v, t);
 }
@@ -3089,37 +3130,41 @@ RIVR_NOINLINE u32 Opt::accessAt(Inst* a, i64 n, i64& lo, i64& hi) {
 }
 
 // backward through block b from its exit set v; with apply, stores whose
-// bytes v holds go
-RIVR_NOINLINE void Opt::dseBlock(Block* b, const DseOp* ops, u32 nops, Vec<Bytes>& v, Vec<Bytes>& t, bool apply) {
-  auto reach = [&](u32 k) { return k & 1 ? !globalPrivate(k / 2) : !slotPrivateAt(k / 2, b); };
-  auto called = [&](u32 k) { return (k & 1) || !slotPrivateAt(k / 2, b); };
+// bytes are not read go
+RIVR_NOINLINE void Opt::dseBlock(Block* b, const DseOp* ops, u32 nops, Vec<Bytes>& v, bool apply) {
+  // what others may read: slots that escaped, globals (all: also the module's own)
+  auto reached = [&](bool all) {
+    u32 n = 0;
+    for (const Bytes& x : v)
+      if (!byWrites(x.key) || (x.key & 1 ? !all && globalPrivate(x.key / 2) : slotPrivateAt(x.key / 2, b)))
+        v[n++] = x;
+    v.n = n;
+  };
+  auto access = [&](const DseOp& op, bool read) {
+    if (byWrites(op.key) == read)
+      bytesCut(v, op.key, op.lo, op.hi);
+    else
+      bytesAdd(v, Bytes{op.key, op.lo, op.hi});
+  };
   for (u32 j = 0; j < nops; j++) {
     const DseOp& op = ops[j];
-    switch (op.kind) {
-    case DseOp::Call: bytesCut(v, called, INT64_MIN, INT64_MAX, t); break;
-    case DseOp::VolObj:
-      bytesCut(v, reach, INT64_MIN, INT64_MAX, t);
-      bytesCut(v, [&](u32 k) { return k == op.key; }, INT64_MIN, INT64_MAX, t);
-      break;
-    case DseOp::Store:
-      if (apply && bytesCover(v, op.key, op.lo, op.hi)) {
+    if (op.kind <= DseOp::ReadReach)
+      reached(op.kind == DseOp::Call);
+    if (op.kind == DseOp::VolObj || op.kind == DseOp::LoadObj)
+      access(op, true);
+    if (op.kind != DseOp::Store && op.kind != DseOp::Write)
+      continue;
+    if (apply && op.kind == DseOp::Store) {
+      const bool w = byWrites(op.key);
+      const u32 q = bytesAt(v, op.key, w ? op.hi : op.lo + 1);
+      const bool in = q < v.n && v[q].key == op.key && v[q].lo < op.hi;
+      if (w ? in && v[q].lo <= op.lo : !in) {
         kill(op.i);
-        break;
+        continue;
       }
-      bytesAdd(v, Bytes{op.key, op.lo, op.hi}, t);
-      break;
-    case DseOp::Write: bytesAdd(v, Bytes{op.key, op.lo, op.hi}, t); break;
-    case DseOp::ReadReach: bytesCut(v, reach, INT64_MIN, INT64_MAX, t); break;
-    case DseOp::LoadObj: bytesCut(v, [&](u32 k) { return k == op.key; }, op.lo, op.hi, t); break;
     }
+    access(op, false);
   }
-}
-
-bool Opt::bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi) {
-  for (const Bytes& x : v)
-    if (x.key == key && x.lo <= lo && hi <= x.hi)
-      return true;
-  return false;
 }
 
 // A store is dead where a later one of its block to the same address value, of at least its size,
@@ -3204,7 +3249,7 @@ void Opt::deadStores() {
         continue;
       u32 key = accessAt(i->args[0], irAccessBytes(i), lo, hi);
       if (i->vol) {
-        dseOps.push(DseOp{i, key, key == ~0u ? DseOp::ReadReach : DseOp::VolObj, 0, 0});
+        dseOps.push(DseOp{i, key, key == ~0u ? DseOp::ReadReach : DseOp::VolObj, INT64_MIN, INT64_MAX});
       } else if (!st) {
         dseOps.push(DseOp{i, key, key == ~0u ? DseOp::ReadReach : DseOp::LoadObj, lo, hi});
       } else if (lo != INT64_MIN) {
@@ -3223,14 +3268,24 @@ void Opt::deadStores() {
     if (!nk || keys[nk - 1] != k)
       keys[nk++] = k;
   keys.resize(nk);
+  // plain accesses of other objects do not count
+  for (Block* b : rpo) {
+    u32 n = 0, &cnt = span[b->id * 2 + 1];
+    for (DseOp *p = dseOps.p + span[b->id * 2], *q = p; q < p + cnt; q++) {
+      const u32* k = std::lower_bound(keys.begin(), keys.end(), q->key);
+      if (q->kind <= DseOp::ReadReach || (k != keys.end() && *k == q->key))
+        p[n++] = *q;
+    }
+    cnt = n;
+  }
   if (dseIn.n < nb)
     dseIn.resize(nb);
   Vec<u8>&done = scrByte, &dirty = scrByte2;
   done.assign(nb, 0);
   dirty.assign(nb, 1);
   Vec<Bytes>&v = scrBytes, &t = scrBytes2;
-  // the meet of the successors' sets, those not visited yet all bytes; at
-  // a return the slots' bytes
+  // the meet of the successors' sets without those not visited yet; at a return the slots
+  // are as good as overwritten, where the function ends otherwise as read
   auto exitSet = [&](Block* b) {
     v.clear();
     bool any = false;
@@ -3246,9 +3301,10 @@ void Opt::deadStores() {
       any = true;
     }
     Inst* r = b->term();
-    if (!any && (b->succs.n || (r && r->op == Op::Ret)))
+    const bool over = b->succs.n || (r && r->op == Op::Ret);
+    if (!any)
       for (u32 k : keys)
-        if (!(k & 1))
+        if (!(k & 1) && byWrites(k) == over)
           v.push(Bytes{k, INT64_MIN, INT64_MAX});
   };
   bool stable = false;
@@ -3260,21 +3316,7 @@ void Opt::deadStores() {
         continue;
       dirty[b->id] = 0;
       exitSet(b);
-      u32 nops = span[b->id * 2 + 1];
-      if (nops) {
-        const BlkMemSum& sm = blkMem[b->id];
-        bool skip = !v.n && !(sm.flags & BM_NONVOL_STORE);
-        if (!skip && v.n && !(sm.flags & (BM_NONVOL_STORE | BM_CALL | BM_VOL)) && sm.loadMask != ~0ull) {
-          skip = true;
-          for (const Bytes& x : v)
-            if (x.key >= 64 || (sm.loadMask & (1ull << x.key))) {
-              skip = false;
-              break;
-            }
-        }
-        if (!skip)
-          dseBlock(b, dseOps.p + span[b->id * 2], nops, v, t, false);
-      }
+      dseBlock(b, dseOps.p + span[b->id * 2], span[b->id * 2 + 1], v, false);
       if (done[b->id] && sameBytes(v, dseIn[b->id]))
         continue;
       stable = false;
@@ -3290,7 +3332,7 @@ void Opt::deadStores() {
     if (!(blkMem[b->id].flags & BM_NONVOL_STORE))
       continue;
     exitSet(b);
-    dseBlock(b, dseOps.p + span[b->id * 2], span[b->id * 2 + 1], v, t, true);
+    dseBlock(b, dseOps.p + span[b->id * 2], span[b->id * 2 + 1], v, true);
   }
 }
 

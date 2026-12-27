@@ -405,6 +405,66 @@ inline void trimNestedVec(Vec<Vec<T>>& v, u32 maxOuter = 64, u32 maxInnerBytes =
   trimNestedVecRaw(reinterpret_cast<VecRaw*>(&v), sizeof(T), maxOuter, maxInnerBytes);
 }
 
+// Values by id, the default until written. Each entry has the stamp of the use that wrote it and the
+// storage passes from use to use, so one that touches few ids of a large function costs no more.
+void idVecGrow(VecRaw* v, u32 m, size_t sz);
+void idVecDone(VecRaw* v, size_t sz);
+void idVecTrim();  // finished storage of more than 16 KB, no IdVec in use
+extern u32 idVecStamp;
+template <class T>
+struct IdVec {
+  static_assert(std::is_trivially_copyable<T>::value, "IdVec<T> requires trivially copyable T");
+  struct alignas(8) Entry {
+    u32 at;
+    T v;
+  };
+  static_assert(sizeof(Entry) <= 32, "IdVec<T> storage");
+  u32 n = 0;
+
+  IdVec() = default;
+  IdVec(IdVec&& o) { swap(o); }
+  IdVec& operator=(IdVec&& o) {
+    swap(o);
+    return *this;
+  }
+  ~IdVec() { idVecDone(&e, sizeof(Entry)); }
+  void swap(IdVec& o) {
+    std::swap(n, o.n);
+    std::swap(now, o.now);
+    std::swap(e, o.e);
+    std::swap(init, o.init);
+  }
+  void clear() { n = now = 0; }
+  void resize(u32 m) {
+    if (!now)
+      now = ++idVecStamp, init = T();
+    if (m > e.n)
+      idVecGrow(&e, m, sizeof(Entry));
+    n = m;
+  }
+  void assign(u32 m, const T& d) {
+    clear();
+    resize(m);
+    init = d;
+  }
+  void fill(const T& d) { assign(n, d); }
+  T& operator[](u32 i) {
+    Entry& x = ((Entry*)e.p)[i];
+    if (x.at != now)
+      x.at = now, x.v = init;
+    return x.v;
+  }
+  const T& operator[](u32 i) const {
+    const Entry& x = ((const Entry*)e.p)[i];
+    return x.at == now ? x.v : init;
+  }
+
+private:
+  u32 now = 0;
+  VecRaw e{};  // n: the entries ever used
+  T init{};
+};
+
 // growable array with N elements inline; spills to heap only when n > N
 template <class T, u32 N>
 struct SmallVec {

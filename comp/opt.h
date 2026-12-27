@@ -376,6 +376,7 @@ struct Opt : OptEpochs {
     u8 ty = 0;
     Vec<Inst*> end, phi;  // by block id: value at the end, phi at the entry
     Vec<u32> endGen, phiGen, defGen;
+    Vec<u32> ends;  // the blocks with a value at the end
     Vec<Inst*> us, own;
     Vec<u32> seen;
     Vec<Block*> chain;
@@ -390,6 +391,8 @@ struct Opt : OptEpochs {
     Inst* getPhi(u32 id) const { return phiGen[id] == gen ? phi[id] : nullptr; }
     bool isDef(u32 id) const { return defGen[id] == gen; }
     void setEnd(u32 id, Inst* v) {
+      if (endGen[id] != gen)
+        ends.push(id);
       end[id] = v;
       endGen[id] = gen;
     }
@@ -402,8 +405,8 @@ struct Opt : OptEpochs {
       defGen[b->id] = gen;
     }
     void subst(Inst* old, Inst* nw) {
-      for (u32 k = 0; k < end.n; k++)
-        if (endGen[k] == gen && end[k] == old)
+      for (u32 k : ends)
+        if (end[k] == old)
           end[k] = nw;
     }
     Inst* atEnd(Block* b) {
@@ -714,7 +717,6 @@ struct Opt : OptEpochs {
   };
   struct BlkMemSum {
     u8 flags;
-    u64 loadMask;  // bitmask of loaded object keys (< 64); ~0ull if unknown or >= 64
   };
   Vec<BlkMemSum> blkMem;
   u8 fnMemFlags = 0;
@@ -735,40 +737,29 @@ struct Opt : OptEpochs {
   // A store is dead when every path from it overwrites its bytes before
   // anything may read them (Muchnick, "Advanced Compiler Design and
   // Implementation", 1997, 18.10): a backward
-  // dataflow to its greatest fixpoint (Kildall) of the bytes of slots and
-  // globals written before they are read, ranges per object intersected
-  // over the successors. Loads read what they may alias; calls, system
-  // calls and volatile accesses what other code may reach (a slot after its
-  // address escapes, globals); a return reads globals and ends the slots.
+  // dataflow to its fixpoint (Kildall) of the bytes of globals and escaping
+  // slots written before they are read, intersected over the successors
+  // (a call clears them), and of the bytes of other slots that may be read,
+  // united: few are in use at a time. Loads read what they may alias; calls,
+  // system calls and volatile accesses what other code may reach (a slot after
+  // its address escapes, globals); a return reads globals and ends the slots.
   struct Bytes {
     u32 key;
     i64 lo, hi;
-  };  // [lo, hi) of slot key / 2 or global (key odd)
-  static void bytesAdd(Vec<Bytes>& v, Bytes r, Vec<Bytes>& t);
-  // removes bytes [lo, hi) of the objects read(key) selects
-  template <class R>
-  static void bytesCut(Vec<Bytes>& v, R read, i64 lo, i64 hi, Vec<Bytes>& t) {
-    t.clear();
-    for (Bytes& x : v) {
-      if (!read(x.key) || x.hi <= lo || x.lo >= hi) {
-        t.push(x);
-        continue;
-      }
-      if (x.lo < lo)
-        t.push(Bytes{x.key, x.lo, lo});
-      if (x.hi > hi)
-        t.push(Bytes{x.key, hi, x.hi});
-    }
-    std::swap(v, t);
-  }
-  static void bytesMeet(Vec<Bytes>& v, const Vec<Bytes>& w, Vec<Bytes>& t);
+  };  // [lo, hi) of slot key / 2 or global (key odd), in order
+  bool byWrites(u32 key) const { return (key & 1) || key / 2 >= slotEscapes.n || slotEscapes[key / 2]; }
+  static u32 bytesAt(const Vec<Bytes>& v, u32 key, i64 hi);
+  static void bytesAdd(Vec<Bytes>& v, Bytes r);
+  static void bytesCut(Vec<Bytes>& v, u32 key, i64 lo, i64 hi);
+  void bytesMeet(Vec<Bytes>& v, const Vec<Bytes>& w, Vec<Bytes>& t);
   static bool sameBytes(const Vec<Bytes>& v, const Vec<Bytes>& w);
   struct DseOp {
+    // to ReadReach: reads of what other code may reach
     enum Kind : u8 { Call,
                      VolObj,
+                     ReadReach,
                      Store,
                      Write,
-                     ReadReach,
                      LoadObj };
     Inst* i;
     u32 key;
@@ -777,8 +768,7 @@ struct Opt : OptEpochs {
   };
   u32 objKey(Inst* a);  // of the object address a is in, ~0u if unknown
   u32 accessAt(Inst* a, i64 n, i64& lo, i64& hi);
-  void dseBlock(Block* b, const DseOp* ops, u32 nops, Vec<Bytes>& v, Vec<Bytes>& t, bool apply);
-  static bool bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi);
+  void dseBlock(Block* b, const DseOp* ops, u32 nops, Vec<Bytes>& v, bool apply);
   void deadStoresTo();
   void deadStores();
   Inst* insertAt(Block* b, u32 at, Op op, u8 ty, const Loc& loc,
@@ -875,12 +865,12 @@ struct Opt : OptEpochs {
   void loopDepth(Vec<u32>& depth);
   void sinkCompares();
   void preheaders();
-  // a header's predecessors: the latches (back edges) and the others
+  // a header's predecessors: the latches (back edges) and the others, by dominators LoopHeaders may have kept
   void splitPreds(Block* H, Vec<Block*>& latches, Vec<Block*>& outside) {
     latches.clear();
     outside.clear();
     for (Block* p : H->preds)
-      (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
+      (irDominates(f, H, p) ? latches : outside).push(p);
   }
   void frequencies(Vec<double>& freq, bool stats = false);
   void layout();

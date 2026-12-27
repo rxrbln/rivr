@@ -2261,6 +2261,33 @@ void ensureDominators(IRFunc* f) {
   f->rpoBlocks = f->domBlocks = nb;
 }
 
+void LoopHeaders::compute() {
+  if (epoch == f->cfgEpoch && f->domEpoch == epoch && at.n == f->blocks.n)
+    return;
+  ensureDominators(f);
+  epoch = f->domEpoch;
+  at.resize(f->blocks.n);
+  for (u32 k = 0; k < at.n; k++)
+    at[k] = f->blocks[k];
+}
+
+bool LoopHeaders::is(Block* h) {
+  if (h->preds.n < 2)
+    return false;
+  auto known = [&](Block* b) { return b->id < at.n && at[b->id] == b; };
+  bool quick = f->domEpoch == epoch && h->preds.n == 2 && h->reachable && known(h);
+  for (Block* p : h->preds)
+    quick &= known(p);
+  quick = quick && irLoopHeader(f, h);
+  if (quick && !verify)
+    return true;
+  compute();
+  const bool loop = known(h) && irLoopHeader(f, h);
+  if (quick && !loop)
+    fatal("verify-ir in '%s' B%u: a loop by old dominators only", S(f->name), h->id);
+  return loop;
+}
+
 // Clear ehPadIdx on blocks that cannot throw; drop f->hasEh when none remain.
 bool pruneDeadEh(IRFunc* f, const Vec<u8>* noThrow) {
   if (!f->hasEh)

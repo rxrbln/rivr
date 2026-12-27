@@ -98,7 +98,7 @@ struct AffineSpec {
   bool (*pred)(Inst*, void*) = nullptr;  // inLoop (AF_INLOOP_ONLY) or invariant (!AF_INLOOP_ONLY)
   void* ctx = nullptr;
   Vec<SymTerm>* sym = nullptr;
-  Vec<u8>* role = nullptr;
+  IdVec<u8>* role = nullptr;
   u32 maxSh = 0;
   u8 flags = AF_NONE;
 
@@ -222,7 +222,7 @@ bool decomposeIVTerm(Inst* e, Inst* iv, Inst* step, const Vec<u8>& inLoop, Affin
   return true;
 }
 
-bool decomposeStridedIndex(Inst* t, Inst* iv, bool (*inLoop)(Inst*, void*), void* ctx, Affine& out, Vec<u8>* role, u32 depth) {
+bool decomposeStridedIndex(Inst* t, Inst* iv, bool (*inLoop)(Inst*, void*), void* ctx, Affine& out, IdVec<u8>* role, u32 depth) {
   out = Affine{nullptr, iv, 0, 0, 0, false};
   AffineSpec sp;
   sp.iv = iv;
@@ -234,7 +234,7 @@ bool decomposeStridedIndex(Inst* t, Inst* iv, bool (*inLoop)(Inst*, void*), void
   return affineRec(sp, t, 1, out, depth);
 }
 
-bool decomposeUnitIndex(Inst* t, Inst* iv, i32 sign, bool (*isInv)(Inst*, void*), void* ctx, Affine& out, Vec<u8>* role, u32 depth) {
+bool decomposeUnitIndex(Inst* t, Inst* iv, i32 sign, bool (*isInv)(Inst*, void*), void* ctx, Affine& out, IdVec<u8>* role, u32 depth) {
   out = Affine{nullptr, iv, 0, 0, 0, false};
   AffineSpec sp;
   sp.iv = iv;

@@ -5361,6 +5361,7 @@ void Opt::Repair::reset(u8 t) {
     phiGen.resize(n);
     defGen.resize(n);
   }
+  ends.clear();
   if (!++gen) {
     endGen.fill(0);
     phiGen.fill(0);
@@ -9502,6 +9503,7 @@ void Opt::trimScratch() {
       TRIM_VEC(unrollMap),
   };
   trimVecs(vecs, countof(vecs));
+  idVecTrim();
   if (!aoVal.n || (size_t)aoSeen.cap * sizeof(u32) > 16384) {
     aoVal.reset();
     aoSeen.reset();

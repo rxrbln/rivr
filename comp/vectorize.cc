@@ -157,9 +157,9 @@ struct VecBase {
   Inst *iv = nullptr, *inc = nullptr;
   u8 lane = IT_VOID;  // vector type of the loop
   u32 S = 0;          // lane bytes
-  Vec<u8> role;
+  IdVec<u8> role;
   static constexpr u8 WORD = 6;  // role of the values an outer loop's steps have in words (OuterLoop)
-  Vec<Inst*> vmap, splats, divisors;
+  IdVec<Inst*> vmap, splats, divisors;
   Inst* signSplat = nullptr;
   Loc loc{};
 
@@ -377,7 +377,7 @@ struct Vectorizer : VecBase {
   // in the body being emitted: masks of the blocks and of their branches'
   // edges by successor (null: all lanes), the merged stores' values
   Vec<Inst*> bmask, emask, sval;
-  Vec<u32> chain;  // by id: the reduction of a chain node (role 5)
+  IdVec<u32> chain;  // by id: the reduction of a chain node (role 5)
   Inst *step = nullptr, *n = nullptr, *i0 = nullptr, *cmp = nullptr;
   // the counter (and its step iv + 1, then also the counter) as lane values:
   // lane j of a vector of elements idx.. holds idx + j
@@ -418,8 +418,8 @@ struct Vectorizer : VecBase {
   // Wolf and Lam, IEEE TPDS 1991)
   bool blocks = false;
   bool turned(const Mem& m) const { return m.rev && !blocks; }
-  Vec<Inst*> inG;         // by original id
-  Vec<Inst*> masks;       // by original id: the lane masks of compares
+  IdVec<Inst*> inG;       // by original id
+  IdVec<Inst*> masks;     // by original id: the lane masks of compares
   Block* curB = nullptr;  // the body being emitted
   Inst *zeroSplat = nullptr, *oneSplat = nullptr;
   // reductions r = phi(init, root), root r op x1 op x2 ... on each path by
@@ -479,8 +479,8 @@ struct Vectorizer : VecBase {
   // coef), those that others use (aff 2) as induction variables: their
   // vector in the body being emitted and the splat they step by
   // (scalable: wholeAff, in loops of whole vectors only)
-  Vec<u8> aff, wholeAff;
-  Vec<i64> coef;
+  IdVec<u8> aff, wholeAff;
+  IdVec<i64> coef;
   struct Ind {
     Inst* x;
     Inst* cur;
@@ -512,13 +512,13 @@ struct Vectorizer : VecBase {
     Inst* ctl = nullptr;  // perm: the VAlignCtl of windows of whole vectors
   };
   Vec<Group> groups;
-  Vec<u32> grp;     // by mem index: its group, ~0u none
-  Vec<u8> dotDead;  // by id: consumed by a dotb group (1) or a fused VAccW (2)
+  Vec<u32> grp;       // by mem index: its group, ~0u none
+  IdVec<u8> dotDead;  // by id: consumed by a dotb group (1) or a fused VAccW (2)
   // by id: sums of 16-bit products (pairSums)
   enum : u8 { PAIR_IN = 1,
               PAIR_SUM,
               PAIR_LOW };
-  Vec<u8> pairs;
+  IdVec<u8> pairs;
   Inst* dotSign = nullptr;                       // preheader splat of 0x80 for biased VDotB
   u32 tail = 0;                                  // elements past each vector a group's loads read
   Inst* fieldMask[ELEM_SIZES][ELEM_SIZES] = {};  // by log2 lane bytes, log2 field bytes
@@ -527,7 +527,7 @@ struct Vectorizer : VecBase {
   // permute controls: their bytes (perm each), vectors in G (null: not yet)
   Vec<u8> ctlBytes;
   Vec<Inst*> ctlInst;
-  Vec<u8> remat;  // by id: an invariant splat at each use, not before the loop
+  IdVec<u8> remat;  // by id: an invariant splat at each use, not before the loop
   // the copies of a step interleave by this factor (by the registers): accumulators each, inductions as cur + j * step
   u32 inter = 1;
   u64 cost = 0;       // the operations of a vector step
@@ -555,9 +555,9 @@ struct Vectorizer : VecBase {
   Block* cleanup = nullptr;    // tail checks reached only when the unrolled loop leaves work
   bool noAliasPair = false;    // distinct bases in guarded vector loop are disjoint across unrolled copies
   bool halfPeelBaseInLoop = false;
-  Vec<u8> narrow;       // by id: the element bytes of a value computed before its lanes widen (narrowTrees), 0
-  Vec<Inst*> nvec;      // by id: its vector of this step, an invariant's splat of these elements
-  Vec<Inst*> nhalf;     // by id: the half of it that unpacked() is at
+  IdVec<u8> narrow;     // by id: the element bytes of a value computed before its lanes widen (narrowTrees), 0
+  IdVec<Inst*> nvec;    // by id: its vector of this step, an invariant's splat of these elements
+  IdVec<Inst*> nhalf;   // by id: the half of it that unpacked() is at
   Vec<Inst*> whole;     // by mem index: the unpacked load's whole vector of this step, a packed store's address
   Vec<Inst*> packed;    // by mem index * S + part: a packed store's values
   u32 nld = 0;          // the alignment checks of loads that may realign, from here on
@@ -688,8 +688,8 @@ struct Vectorizer : VecBase {
   // lanes of L bits compute words modulo 2^L: sums, products, logic and
   // left shifts are exact there, right shifts need operands that fit in L
   // bits; the interval of word x as a signed value, ok false if unknown
-  Vec<Range> ranges;
-  Vec<u8> ranged;
+  IdVec<Range> ranges;
+  IdVec<u8> ranged;
   RIVR_NOINLINE Range range(Inst* x, u32 depth = 6) override {
     bool memo = inLoop(x) && x->id < ranged.n;
     if (memo && ranged[x->id]) {
@@ -1897,7 +1897,7 @@ struct Vectorizer : VecBase {
     // find a maximal linear root in bb whose DAG consumes every load of g;
     // stop if any store or memory-modifying op appears after g.first so
     // emitting VLoads at g.dotRoot never reorders a load past a store
-    Vec<u8> inTree;
+    IdVec<u8> inTree;
     Vec<Inst*> nodes;
     bool seenFirst = false;
     for (Inst* cand : bb->insts) {
@@ -2142,7 +2142,7 @@ struct Vectorizer : VecBase {
     return true;
   }
   // the group's sources live to its last member or copy
-  RIVR_NOINLINE u32 lastUse(u32 gi, const Vec<u32>& at) {
+  RIVR_NOINLINE u32 lastUse(u32 gi, const IdVec<u32>& at) {
     u32 e = at[groups[gi].last->id];
     for (u32 j = 0; j < mem.n; j++)
       if (u32 l = mem[j].op->op == Op::Store && grp[j] != ~0u && groups[grp[j]].copy ? groupLoad(mem[j].op->args[1]) : ~0u; l != ~0u && grp[l] == gi)
@@ -2736,7 +2736,7 @@ struct Vectorizer : VecBase {
     // phis and selects of chain nodes only (not a select's condition);
     // operations of one chain operand (Sub: the minuend) and an x outside
     // it; in reverse order, whether every path to root passes an extension
-    Vec<u8> extd;
+    IdVec<u8> extd;
     extd.resize(f->nextId);
     for (u32 j = seq.n; j-- > 0;) {
       Inst* x = seq[j];
@@ -3263,7 +3263,7 @@ struct Vectorizer : VecBase {
     auto addrUse = [&](Inst* u, Inst* x) {
       return role[u->id] == 2 || ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == x && (u->op == Op::Load || u->args[1] != x));
     };
-    Vec<u8> dual;
+    IdVec<u8> dual;
     dual.assign(f->nextId, 0);
     for (u32 j = seq.n; j-- > 0;)
       if (role[seq[j]->id] == 2)
@@ -3858,7 +3858,7 @@ struct Vectorizer : VecBase {
       }
     }
     // the counts of shifts, unless known below the lane width
-    Vec<u8> tested;
+    IdVec<u8> tested;
     for (Inst* x : seq) {
       if (role[x->id] != 1 || !shiftBy(x) || countFits(x))
         continue;
@@ -4164,7 +4164,8 @@ struct Vectorizer : VecBase {
     }
     bs.push(sq.n);
     u32 nb = sq.n;
-    Vec<u32> last, at, born, dies, liveAt;
+    IdVec<u32> last, at;
+    Vec<u32> born, dies, liveAt;
     last.assign(f->nextId, ~0u);
     at.resize(f->nextId);
     for (u32 j = 0; j < nb; j++)
@@ -4176,7 +4177,7 @@ struct Vectorizer : VecBase {
       born[a] += n;
       dies[b <= a ? a + 1 : b] += n;
     };
-    Vec<u32> inv;  // uses of invariant operands
+    IdVec<u32> inv;  // uses of invariant operands
     Vec<Inst*> invs;
     inv.resize(f->nextId);
     u32 splatsNeeded = 0, peak = 0, live = 0;
@@ -4245,7 +4246,7 @@ struct Vectorizer : VecBase {
     auto later = [](u32 a, u32 b) { return a == ~0u || (b != ~0u && b > a) ? b : a; };
     // chain extensions and first operations r op x are the vector of their
     // operand (x): it lives as long as they do
-    Vec<u8> alias;
+    IdVec<u8> alias;
     alias.resize(f->nextId);
     for (u32 j = nb; j-- > 0;) {
       Inst* x = sq[j];
@@ -6634,8 +6635,8 @@ struct EarlyExit : VecBase {
     i64 disp;
   };
   Vec<Mem> mem;
-  Vec<Inst*> inP;
-  Vec<u8> mask;                  // by id: a compare or logic of compares, its lanes all ones or zero
+  IdVec<Inst*> inP;
+  IdVec<u8> mask;                // by id: a compare or logic of compares, its lanes all ones or zero
   static const u32 PAGE = 4096;  // the smallest page of every target
 
   bool ff;     // first-faulting loads: lane 0 safe is enough
@@ -6887,9 +6888,9 @@ struct EarlyExit : VecBase {
         for (Inst* x : b->insts)
           if (!x->dead && x->op != Op::DbgValue && (!ff || (x->op == Op::Load) == !pass))
             order.push(x);
-    Vec<u32> last;
+    IdVec<u32> last;
     last.resize(f->nextId);
-    Vec<u8> inv;
+    IdVec<u8> inv;
     inv.resize(f->nextId);
     u32 nsplat = 0, live = 0, peak = 0;
     bool needSign = false;
@@ -7312,7 +7313,8 @@ struct EarlyExit : VecBase {
     u32 peel = kc > 2 * PEEL ? PEEL : 0;
     bool all = false;
     Block* head = nullptr;
-    Vec<Inst*> map, outs, defs;  // outs: the loop's values used after it, defs their copies by step
+    IdVec<Inst*> map;
+    Vec<Inst*> outs, defs;  // outs: the loop's values used after it, defs their copies by step
     Vec<Block*> copy, at;
     for (Block* b : chain)
       for (Inst* x : b->insts) {
@@ -8156,11 +8158,11 @@ namespace {
 // last steps in lanes too.
 struct OuterLoop : Vectorizer {
   static constexpr u32 MAXI = 160, COPIES = 4;
-  Vec<i64> diff;             // by id: a word's difference between steps
-  Vec<Inst*> words, usplat;  // by id: the body's copy of a word and its splat
-  Vec<u8> needSplat;         // by id: an operand of lanes
-  Vec<Block*> cb;            // by block id: the copy being emitted
-  Vec<Inst*> vecs[COPIES], cmps[COPIES];
+  IdVec<i64> diff;             // by id: a word's difference between steps
+  IdVec<Inst*> words, usplat;  // by id: the body's copy of a word and its splat
+  IdVec<u8> needSplat;         // by id: an operand of lanes
+  Vec<Block*> cb;              // by block id: the copy being emitted
+  IdVec<Inst*> vecs[COPIES], cmps[COPIES];
   u32 copies = 1;
 
   OuterLoop(IRModule& m, IRFunc* fn) : Vectorizer(m, fn) {}
@@ -8461,7 +8463,8 @@ struct OuterLoop : Vectorizer {
       u32 lo, hi;
     };
     Vec<Span> loops;
-    Vec<u32> at, live;
+    IdVec<u32> at;
+    Vec<u32> live;
     at.assign(f->nextId, ~0u);
     for (u32 j = 0; j < seq.n; j++)
       at[seq[j]->id] = j;
@@ -8481,7 +8484,7 @@ struct OuterLoop : Vectorizer {
     }
     u64 scalar = 0, vector = 0;
     live.resize(seq.n);
-    Vec<u8> inv;
+    IdVec<u8> inv;
     inv.resize(f->nextId);
     u32 fixed = 2;  // for the selected instructions' temporaries
     for (u32 j = 0; j < seq.n; j++) {
@@ -8687,7 +8690,7 @@ struct OuterLoop : Vectorizer {
     pb = H->preds[0] == L ? 0 : 1;
     P = H->preds[1 - pb];
     i0 = iv->args[1 - pb];
-    for (Vec<Inst*>* v : {&vmap, &splats, &divisors, &masks, &inG})
+    for (IdVec<Inst*>* v : {&vmap, &splats, &divisors, &masks, &inG})
       v->assign(f->nextId, nullptr);
     constsOut();
     G = block();
@@ -8792,23 +8795,16 @@ bool Opt::vectorizeLoops() {
   for (Block* b : f->blocks)
     anyMultiPred |= b->preds.n >= 2;
   Vec<Block*> heads;
-  auto hasBackEdge = [&](Block* h) { return h->preds.n >= 2 && irLoopHeader(f, h); };
-  if (anyMultiPred) {
-    ensureDominators(f);
+  LoopHeaders loops(f, m.verifyIr);
+  if (anyMultiPred)
     for (Block* b : f->blocks)
-      if (hasBackEdge(b))
+      if (loops.is(b))
         heads.push(b);
-  }
   bool any = false;
   u64 epoch = f->cfgEpoch;  // of heads
-  // a head collected before the flow graph changed: still a block of f and a loop's header
-  auto stillHead = [&](Block* h) {
-    ensureDominators(f);
-    return h->id < f->blocks.n && f->blocks[h->id] == h && hasBackEdge(h);
-  };
   for (u32 hi = 0; hi < heads.n; hi++) {
     Block* h = heads[hi];
-    if (f->cfgEpoch != epoch && !stillHead(h))
+    if (f->cfgEpoch != epoch && !loops.is(h))
       continue;
     if (vectorizeLoop(m, f, h)) {
       any = true;
@@ -8837,7 +8833,8 @@ bool Opt::vectorizeLoops() {
     if (enter) {
       o.foldBranches();
       irCleanup(f, false);
-      if (!stillHead(h))
+      loops.compute();
+      if (!loops.is(h))
         continue;
     }
     // a loop unrolled by hand, rolled up again for the vector loop

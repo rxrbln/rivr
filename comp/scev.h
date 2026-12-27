@@ -75,10 +75,10 @@ bool decomposeLinear(Inst* e, Inst* iv, Inst* step, Affine& out, const Vec<u8>* 
 // decompose e as an index term of iv with scale > 0 and canonicalized invariant terms sym
 bool decomposeIVTerm(Inst* e, Inst* iv, Inst* step, const Vec<u8>& inLoop, Affine& out, Vec<SymTerm>& sym);
 // decompose t as scale * iv + offset for strided vector addresses, optionally marking role[t->id] = 2
-bool decomposeStridedIndex(Inst* t, Inst* iv, bool (*inLoop)(Inst*, void*), void* ctx, Affine& out, Vec<u8>* role = nullptr,
+bool decomposeStridedIndex(Inst* t, Inst* iv, bool (*inLoop)(Inst*, void*), void* ctx, Affine& out, IdVec<u8>* role = nullptr,
                            u32 depth = 8);
 // decompose t as (+/-iv) + offset + optional invariant base, marking role[t->id] = 2
-bool decomposeUnitIndex(Inst* t, Inst* iv, i32 sign, bool (*isInv)(Inst*, void*), void* ctx, Affine& out, Vec<u8>* role = nullptr,
+bool decomposeUnitIndex(Inst* t, Inst* iv, i32 sign, bool (*isInv)(Inst*, void*), void* ctx, Affine& out, IdVec<u8>* role = nullptr,
                         u32 depth = 4);
 // constant byte stride of a pointer phi or inv + scale * iv in loop header H (0 if none)
 i64 loopStride(Inst* x, Block* H, const Vec<u8>& inLoop);

@@ -1519,6 +1519,7 @@ bool Opt::unrollLoops(Unroll which) {
     return false;
   bool any = false;
   Vec<Block*> heads;
+  LoopHeaders loops(f, M.verifyIr);
   for (u32 pass = 0; pass < 16; pass++) {
     dominators();
     heads.clear();
@@ -1530,24 +1531,14 @@ bool Opt::unrollLoops(Unroll which) {
     msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
     bool roundAny = false;
     for (Block* h : heads) {
-      if (!h->reachable || h->preds.n < 2)
-        continue;
-      dominators();
-      if (order[h->id] < 0)
-        continue;
-      bool back = false;
-      for (Block* p : h->preds)
-        if (order[p->id] >= 0 && dominates(h, p)) {
-          back = true;
-          break;
-        }
-      if (!back)
+      if (!h->reachable || !loops.is(h))
         continue;
       if ((which != SHORT && unroll(h, which == DRIVEN)) || (which != DRIVEN && peelShort(h))) {
         roundAny = true;
         any = true;
       }
     }
+    dominators();
     if (!roundAny)
       break;
     simplify();

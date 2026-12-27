@@ -252,6 +252,37 @@ void vecResizeZeroRaw(VecRaw* v, u32 m, size_t sz) {
   v->n = m;
 }
 
+static Vec<VecRaw> idVecs[4];  // finished storage, by the words of an entry
+u32 idVecStamp;
+
+void idVecGrow(VecRaw* v, u32 m, size_t sz) {
+  Vec<VecRaw>& pool = idVecs[sz / 8 - 1];
+  if (!v->p && pool.n) {
+    *v = pool.back();
+    pool.pop();
+  }
+  if (m > v->n)
+    vecResizeZeroRaw(v, m, sz);
+}
+
+void idVecDone(VecRaw* v, size_t sz) {
+  if (v->p)
+    idVecs[sz / 8 - 1].push(*v);
+}
+
+void idVecTrim() {
+  const bool all = idVecStamp >> 31;  // before the stamps come around
+  for (u32 k = 0; k < countof(idVecs); k++)
+    for (u32 j = idVecs[k].n; j-- > 0;)
+      if (VecRaw& v = idVecs[k][j]; all || v.cap > 16384 / (8 * k + 8)) {
+        free(v.p);
+        v = idVecs[k].back();
+        idVecs[k].pop();
+      }
+  if (all)
+    idVecStamp = 0;
+}
+
 void* vecAddZeroRaw(VecRaw* v, size_t sz) {
   if (v->n == v->cap)
     vecGrowRaw(v, v->n + 1, sz);

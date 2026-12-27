@@ -1348,6 +1348,18 @@ inline bool irLoopHeader(const IRFunc* f, Block* b) {
       return true;
   return false;
 }
+// Loop headers in a function whose loops change one after the other. The dominators of before answer for a header of two
+// edges from blocks they were computed for: one back stays so, as no change of a loop makes a way into another, and
+// the other enters. Else they are computed anew.
+struct LoopHeaders {
+  IRFunc* f;
+  bool verify;
+  Vec<Block*> at;  // the blocks by their ids then
+  u64 epoch = 0;
+  LoopHeaders(IRFunc* f, bool verify) : f(f), verify(verify) {}
+  void compute();
+  bool is(Block* h);
+};
 // natural loop of back edge latch -> header: marks members in `in`, and if
 // body is given fills it in rpo order (if rpo is provided) or reverse walk order
 void irLoopBody(IRFunc* f, Block* header, Block* latch, Vec<u8>& in, Vec<Block*>* body = nullptr, const Vec<Block*>* rpo = nullptr);
