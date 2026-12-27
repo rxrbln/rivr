@@ -10,6 +10,8 @@ import std.fs;
 import std.string;
 import std.vector;
 
+pub fn shell_mount_session() {}
+
 pub const *u8 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin";
 
 // Zero leaves the limit to execve.

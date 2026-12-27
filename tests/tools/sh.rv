@@ -6409,6 +6409,7 @@ fn isize main(isize argc, **u8 argv) {
     Map<StrKey, *Node> funcs(hash_strkey, eq_strkey);
     Map<StrKey, *u8> aliases(hash_strkey, eq_strkey);
     Shell sh(&vars, &funcs, &aliases);
+    shell_mount_session();
     sh.load_env(envp);
     if argc > 0 {
         free(sh.arg0);

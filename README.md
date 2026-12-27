@@ -533,6 +533,11 @@ writable directory on each filesystem in turn.
 
 ### Running the remaining system tools on krnl
 
+- `mount --bind SOURCE TARGET` and `umount TARGET` use krnl's
+  `kBindMount` operation. Start the matching rivr shell as root with
+  `kCapBind`. The shell and its descendants share these mounts until
+  unmounted or the last process in the namespace exits. Run `mount`
+  to see the active bindings. Other login sessions keep their own view.
 - `nice` reads and changes the calling task's scheduler priority. The
   kernel checks permission to decrease the nice value.
 - `host` and `nslookup` use the same DNS packet reader as Linux. They

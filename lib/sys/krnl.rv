@@ -50,6 +50,8 @@ pub const u8 KRNL_OP_FILE_CONTROL = 70;
 pub const u8 KRNL_OP_GROUPS = 73;
 pub const u32 KRNL_GROUPS_SET = 1;
 pub const u8 KRNL_OP_UMASK = 74;
+pub const u8 KRNL_OP_BIND_MOUNT = 77;
+pub const u32 KRNL_MOUNT_SESSION = 0, KRNL_MOUNT_BIND = 1, KRNL_MOUNT_DETACH = 2;
 pub const u8 KRNL_OP_LINK = 75;
 
 // krnl abi::FileControl

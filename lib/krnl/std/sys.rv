@@ -199,6 +199,18 @@ fn bool cstr_eq(*u8 a, *u8 b) {
     a[i] == 0 && b[i] == 0
 }
 
+fn i64 bind_mount(*u8 src, *u8 tgt) {
+    KrnlStatInfo st;
+    i64 rc = KRNL_ERR_AGAIN;
+    while (rc == KRNL_ERR_AGAIN)
+        rc = krnl_ring_call(KRNL_OP_STAT, 0, src as usize as u64, krnl_cstrlen(src), 0, 0,
+            (&st) as usize as u64);
+    if (rc < 0)
+        return krnl_errno(rc);
+    krnl_errno(krnl_ring_call(KRNL_OP_BIND_MOUNT, 0, tgt as usize as u64, krnl_cstrlen(tgt),
+        KRNL_MOUNT_BIND, 0, src as usize as u64, krnl_cstrlen(src) as u64))
+}
+
 pub fn i64 mount(*u8 src, *u8 tgt, *u8 fstype, u64 flags, *u8 data) {
     if (tgt == null)
         return -22;
@@ -264,27 +276,28 @@ pub fn i64 mount(*u8 src, *u8 tgt, *u8 fstype, u64 flags, *u8 data) {
         i64 wr = krnl_writefile("/nfs/ctl", &cmd[0], p as i64);
         if (wr < 0)
             return wr;
-        if !cstr_eq(tgt, "/nfs") {
-            *u8 npath = "/nfs";
-            return krnl_ring_call(12, 0, tgt as usize as u64, krnl_cstrlen(tgt), 0, 0,
-                npath as usize as u64, 4);
-        }
+        if (!cstr_eq(tgt, "/nfs"))
+            return bind_mount("/nfs", tgt);
         return 0;
     }
-    if (src != null)
-        return krnl_ring_call(12, 0, tgt as usize as u64, krnl_cstrlen(tgt), 0, 0,
-            src as usize as u64, krnl_cstrlen(src) as u64);
-    -22
+    if (src == null || src[0] == 0 || tgt[0] == 0)
+        return -22;
+    if (fstype != null || data != null || (flags & ~MS_BIND) != 0)
+        return -ENOSYS;
+    bind_mount(src, tgt)
 }
 
 pub fn i64 umount2(*u8 tgt, i64 flags) {
-    if (tgt == null)
+    if (tgt == null || tgt[0] == 0)
         return -22;
     if cstr_eq(tgt, "/nfs") {
         i64 wr = krnl_writefile("/nfs/ctl", "umount", 6);
         return if (wr < 0) wr else 0;
     }
-    0
+    if (flags != 0)
+        return -ENOSYS;
+    krnl_errno(krnl_ring_call(KRNL_OP_BIND_MOUNT, 0, tgt as usize as u64, krnl_cstrlen(tgt),
+        KRNL_MOUNT_DETACH))
 }
 
 pub fn i64 umask(i64 mask) return krnl_ring_call(KRNL_OP_UMASK, mask as u32 & 0o777, 0, 0, 0);

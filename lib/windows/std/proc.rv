@@ -6,6 +6,8 @@
 import sys;
 import std.sys;
 
+pub fn shell_mount_session() {}
+
 pub const i64 WNOHANG = 1;
 pub const isize SPAWN_ARG_COUNT = 0, SPAWN_ARG_BYTES = 0;
 

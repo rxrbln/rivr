@@ -8,6 +8,10 @@ import std.sys;
 import std.string;
 import std.vector;
 
+pub fn shell_mount_session() {
+    krnl_ring_call(KRNL_OP_BIND_MOUNT, 0, 0, 0, KRNL_MOUNT_SESSION);
+}
+
 pub const *u8 DEFAULT_PATH = "/bin:/ext2/bin:/fs/bin";
 
 pub const isize SPAWN_ARG_COUNT = KRNL_SPAWN_ARG_COUNT;
