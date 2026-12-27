@@ -1,0 +1,75 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+import std.net;
+import std.ip;
+import std.int;
+import std.procnet;
+import std.fields;
+
+fn endpoint(Str s, *String out) {
+    Str ip = field(&s, ':');
+    if ip.n == 8 {
+        format_ipv4(address(ip), out);
+    } else if ip.n == 32 {
+        [16]u8 b;
+        for (isize i = 0; i < sizeof(b); i += 4)
+            store_be32(&b[i], address(ip.slice(i * 2, i * 2 + 8)));
+        String text;
+        format_ipv6(&b[0], &text);
+        out.append("[");
+        out.append(&text);
+        out.append("]");
+    }
+    out.push(':');
+    out.append_u64(hexnum(s) as u64);
+}
+
+fn bool table<T>(*u8 proto, bool datagram, *T sink) {
+    String path;
+    path.append("/proc/net/");
+    path.append(proto);
+    i64 fd = open(path.c());
+    if (fd < 0)
+        return false;
+    defer close(fd);
+    Reader r(fd);
+    Str line;
+    r.line('\n', &line);
+    const []*u8 states = ["UNKNOWN", "ESTAB", "SYN-SENT", "SYN-RECV", "FIN-WAIT-1", "FIN-WAIT-2",
+        "TIME-WAIT", "CLOSED", "CLOSE-WAIT", "LAST-ACK", "LISTEN", "CLOSING", "NEW-SYN-RECV"];
+    while r.line('\n', &line) {
+        field(&line);
+        Str local = field(&line);
+        Str peer = field(&line);
+        u32 state = hexnum(field(&line));
+        bool passive = if (datagram) state == 7 else state == 10;
+        if (!sink.accept(passive))
+            continue;
+        String a;
+        String b;
+        endpoint(local, &a);
+        endpoint(peer, &b);
+        *u8 label = if (state < countof(states)) states[state] else "UNKNOWN";
+        if (datagram && passive)
+            label = "UNCONN";
+        printf("%s %s %s %s\n", proto, label, a.c(), b.c());
+    }
+    r.err == 0
+}
+
+pub fn bool sockets<T>(*T sink, bool tcp, bool udp, bool v4, bool v6) {
+    bool ok = false;
+    if (!v6 && (tcp || !udp))
+        ok = table<T>("tcp", false, sink) || ok;
+    if (!v6 && (udp || !tcp))
+        ok = table<T>("udp", true, sink) || ok;
+    if (!v4 && (tcp || !udp))
+        ok = table<T>("tcp6", false, sink) || ok;
+    if (!v4 && (udp || !tcp))
+        ok = table<T>("udp6", true, sink) || ok;
+    ok
+}

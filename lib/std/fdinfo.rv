@@ -1,0 +1,39 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.fs;
+import std.string;
+
+pub fn list_descriptors<T>(i64 pid, *T sink) {
+    String base;
+    base.append("/proc/");
+    base.append_i64(pid);
+    base.append("/fd/");
+    Dir d(base.c());
+    if (!d.ok())
+        return;
+    *u8 name;
+    u8 dtype;
+    while d.next(&name, &dtype) {
+        if (is_dots(name))
+            continue;
+        String path;
+        path.append(&base);
+        path.append(name);
+        String dst;
+        for (isize cap = 128;; cap *= 2) {
+            dst.reserve(cap);
+            i64 n = readlink(path.c(), dst.c(), cap as i64);
+            if (n < 0)
+                break;
+            if n < cap as i64 {
+                dst.set_len(n as isize);
+                break;
+            }
+        }
+        if (dst.len() == 0)
+            continue;
+        sink.descriptor(Str(name), dst.view());
+    }
+}

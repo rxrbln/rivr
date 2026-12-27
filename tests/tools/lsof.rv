@@ -5,13 +5,31 @@
 
 import std;
 import std.proc;
-import std.fs;
+import std.fdinfo;
 import std.string;
 import std.vector;
 import std.args;
 
 i64 pid;
 const []Opt opts = [{ 'p', null, "PID", Kind.Int, { .int = &pid }, "select one process" }];
+
+struct Files {
+    *Args args;
+    *ProcInfo proc;
+    bool found;
+
+    fn descriptor(Str number, Str name) {
+        bool match = args.operands == 0;
+        for (isize k = 0; k < args.operands; k += 1)
+            if (name.eq_c(args.operand(k)))
+                match = true;
+        if (!match)
+            return;
+        found = true;
+        printf("%s %d %u %.*s %.*s\n", &proc.comm[0], proc.pid, proc.uid, number.n, number.p,
+            name.n, name.p);
+    }
+}
 
 fn isize main(isize argc, **u8 argv) {
     Args a("lsof", "[-p PID] [FILE...]", "List open descriptors.", &opts[0], countof(opts));
@@ -28,46 +46,10 @@ fn isize main(isize argc, **u8 argv) {
         return 1;
     }
     printf("COMMAND PID UID FD NAME\n");
-    bool found = false;
+    Files files = { .args = &a };
     for (isize j = 0; j < ps.len(); j += 1) {
-        *ProcInfo p = ps.at(j);
-        String base;
-        base.append("/proc/");
-        base.append_i64(p.pid);
-        base.append("/fd/");
-        Dir d(base.c());
-        if (!d.ok())
-            continue;
-        *u8 name;
-        u8 dtype;
-        while d.next(&name, &dtype) {
-            if (is_dots(name))
-                continue;
-            String path;
-            path.append(&base);
-            path.append(name);
-            String dst;
-            for (isize cap = 128;; cap *= 2) {
-                dst.reserve(cap);
-                i64 n = readlink(path.c(), dst.c(), cap as i64);
-                if (n < 0)
-                    break;
-                if n < cap as i64 {
-                    dst.set_len(n as isize);
-                    break;
-                }
-            }
-            if (dst.len() == 0)
-                continue;
-            bool match = a.operands == 0;
-            for (isize k = 0; k < a.operands; k += 1)
-                if (dst.view().eq_c(a.operand(k)))
-                    match = true;
-            if (!match)
-                continue;
-            found = true;
-            printf("%s %d %u %s %s\n", &p.comm[0], p.pid, p.uid, name, dst.c());
-        }
+        files.proc = ps.at(j);
+        list_descriptors<Files>(files.proc.pid, &files);
     }
-    if (found) 0 else 1
+    if (files.found) 0 else 1
 }

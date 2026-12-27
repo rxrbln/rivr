@@ -1,0 +1,82 @@
+// Guest tests for named pipes and socket snapshots.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.fs;
+import std.io;
+import std.net;
+import std.proc;
+import std.string;
+import sys;
+
+fn fifo(*u8 path) {
+    if (mknod(path, 0o10600, 0) != 0)
+        fail("cannot create FIFO");
+    defer unlink(path);
+    if (open(path, O_WRONLY | O_NONBLOCK) != -6)
+        fail("writer without a reader");
+    i64 r = open(path, O_RDONLY | O_NONBLOCK);
+    u8 byte;
+    if (r < 0 || read(r, &byte, 1) != 0)
+        fail("reader without a writer");
+    defer close(r);
+    i64 w = open(path, O_WRONLY | O_NONBLOCK);
+    if (w < 0 || read(r, &byte, 1) != -EAGAIN)
+        fail("empty pipe");
+    if (unlink(path) != 0 || mknod(path, 0o10600, 0) != 0)
+        fail("recreate");
+    i64 rw = open(path, O_RDWR | O_NONBLOCK);
+    if (rw < 0 || write(w, "a", 1) != 1 || read(rw, &byte, 1) != -EAGAIN)
+        fail("inode isolation");
+    defer close(rw);
+    PollFd p = { .fd = r as i32, .events = POLLIN };
+    if (poll(&p, 1, 0) != 1 || (p.revents & POLLIN) == 0)
+        fail("poll");
+    if (read(r, &byte, 1) != 1 || byte != 'a')
+        fail("unlinked FIFO");
+    close(w);
+    if (read(r, &byte, 1) != 0)
+        fail("EOF");
+    if (write(rw, "b", 1) != 1 || read(rw, &byte, 1) != 1 || byte != 'b')
+        fail("read/write FIFO");
+    if (writefile(path, "c", 1) != 1 || readfile(path, &byte, 1) != 1 || byte != 'c')
+        fail("batched I/O");
+}
+
+fn sockets(**u8 env) {
+    const u32 loop = 0x7f000001;
+    const u16 port = 32109;
+    i64 server = tcp_listen(loop, port), udp = udp_bind(loop, port);
+    if (server < 0 || udp < 0)
+        fail("listen");
+    defer close(server);
+    defer close(udp);
+    i64 client = tcp_connect(loop, port);
+    if (client < 0)
+        fail("connect");
+    defer close(client);
+    i64 peer = tcp_accept(server);
+    if (peer < 0)
+        fail("accept");
+    defer close(peer);
+    if (udp_sendto(udp, loop, port, "u", 1) != 1 || write(client, "t", 1) != 1)
+        fail("send");
+    if (run_sh("ss -ant4", env) != 0 || run_sh("ss -lnu4", env) != 0)
+        fail("ss");
+    u8 byte;
+    if (read(peer, &byte, 1) != 1 || byte != 't')
+        fail("TCP data lost");
+    if (udp_recvfrom(udp, &byte, 1, MSG_DONTWAIT, null, null) != 1 || byte != 'u')
+        fail("UDP data lost");
+}
+
+fn isize main(isize argc, **u8 argv) {
+    if (argc != 2)
+        return 1;
+    fifo(argv[1]);
+    sockets(&argv[argc + 1]);
+    printf("ok\n");
+    0
+}

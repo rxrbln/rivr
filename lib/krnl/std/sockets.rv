@@ -1,0 +1,46 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.bufio;
+import std.fields;
+import std.string;
+
+fn endpoint(*Str line, *String out, bool ipv6) {
+    Str addr = field(line);
+    if (ipv6)
+        out.push('[');
+    out.append(addr);
+    if (ipv6)
+        out.push(']');
+    out.push(':');
+    out.append(field(line));
+}
+
+pub fn bool sockets<T>(*T sink, bool tcp, bool udp, bool v4, bool v6) {
+    i64 fd = open("/dev/net/sockets");
+    if (fd < 0)
+        return false;
+    defer close(fd);
+    Reader r(fd);
+    Str line;
+    while r.line('\n', &line) {
+        line = line.trim_right();
+        Str proto = field(&line);
+        bool datagram = proto.eq_c("udp4") || proto.eq_c("udp6");
+        bool ipv6 = proto.eq_c("tcp6") || proto.eq_c("udp6");
+        if ((tcp != udp && udp != datagram) || (ipv6 && v4) || (!ipv6 && v6))
+            continue;
+        Str state = field(&line);
+        if (!sink.accept(state.eq_c("LISTEN") || state.eq_c("UNCONN")))
+            continue;
+        String local, remote;
+        endpoint(&line, &local, ipv6);
+        endpoint(&line, &remote, ipv6);
+        if (state.eq_c("ESTABLISHED"))
+            state = Str("ESTAB");
+        printf("%.*s %.*s %s %s\n", if (ipv6) 4 else 3, proto.p, state.n, state.p, local.c(),
+            remote.c());
+    }
+    r.err == 0
+}

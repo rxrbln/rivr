@@ -1,0 +1,28 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.bufio;
+import std.string;
+import std.fields;
+
+pub fn list_descriptors<T>(i64 pid, *T sink) {
+    String path;
+    path.append("/proc/");
+    path.append_i64(pid);
+    path.append("/fdinfo");
+    i64 fd = open(path.c());
+    if (fd < 0)
+        return;
+    defer close(fd);
+    Reader r(fd);
+    Str record;
+    while r.line(0, &record) {
+        if (record.n < 3 || record.p[record.n - 1] != 0)
+            continue;
+        record = record.slice(0, record.n - 1);
+        Str number = field(&record);
+        if (record.n > 0)
+            sink.descriptor(number, record);
+    }
+}

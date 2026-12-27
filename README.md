@@ -449,8 +449,9 @@ in `tests/tools/options.awk` up to date for hand-written parsers.
   the passwd and group files in `/etc`, falling back to `/ext2/etc` when
   `/etc/passwd` is absent. Numeric user and group IDs are available
   even on images with no account files.
-- `lsof [-p PID] [FILE ...]` lists descriptors via Linux `/proc` and matches
-  the displayed link targets exactly.
+- `lsof [-p PID] [FILE ...]` matches displayed descriptor names
+  exactly. Linux reads `/proc/PID/fd` links. On krnl, `/proc/PID/fdinfo`
+  reports paths recorded at open time, even after a rename or unlink.
 - `mkfifo -m 640 pipe` sets octal permissions. `od -An -tx1 -v FILE`
   dumps bytes. Use `-j` and `-N` for byte ranges, `-c` for characters, or
   `-t` with x, o or u and a native word size of 1, 2, 4 or 8 bytes.
@@ -488,8 +489,9 @@ installed, the test expects root to have user and group ID zero.
   network administration rights. The test driver exercises them only inside
   a private network namespace when unprivileged namespaces are available.
 - `ss -lntu` shows numeric listening TCP and unconnected UDP endpoints,
-  including IPv6. The Linux `/proc/net` readers use the kernel byte order
-  from the BTF header when available, otherwise the program's byte order.
+  including IPv6. On krnl it reads `/dev/net/sockets`. The Linux
+  `/proc/net` readers use the kernel byte order from the BTF header when
+  available, otherwise the program's byte order.
 - `ping -c 3 HOST` uses a Linux IPv4 ICMP datagram socket. The caller's
   group must be allowed by `ping_group_range`. On krnl, `ping [-6] [HOST]`
   sends one query by default through `/dev/net/ping` or `/dev/net/ping6`.
@@ -503,9 +505,15 @@ installed, the test expects root to have user and group ID zero.
   Use `-O -` for standard output.
 
 These commands implement the documented subsets. Linux interfaces such as
-procfs, sysfs, ICMP and CPU affinity vary by target. For example, krnl's
-`mknod` currently returns ENOSYS, so `mkfifo` builds there but cannot
-create a pipe.
+procfs, sysfs, ICMP and CPU affinity vary by target. On krnl, `mkfifo` needs
+the FIFO file control and pipe support in the kernel and filesystem
+server (tmpfs or ext2). Other node types remain unsupported by `mknod`.
+
+To test these interfaces, build `tests/tools/lib/krnl_io.rv` with the
+guest target (e.g. `--target x86-64-krnl -Os`) and install it as
+`krnl_io` alongside the tools. Run `sh tests/tools/krnl-io.sh` in a
+disposable guest with loopback port 32109 free. Set `TMPDIR` to a
+writable directory on each filesystem in turn.
 
 ## Building and Testing
 

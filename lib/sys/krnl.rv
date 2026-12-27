@@ -61,6 +61,7 @@ pub const u32 KRNL_FILE_CHMOD = 4;
 pub const u32 KRNL_FILE_CHOWN = 5;
 pub const u32 KRNL_FILE_SYNC = 6;
 pub const u32 KRNL_FILE_SYMLINK = 9;
+pub const u32 KRNL_FILE_MKFIFO = 10;
 
 pub struct KrnlFileAttributes {
     u32 inode, mode, size, blocks, block_size, links, uid, gid;
@@ -87,6 +88,7 @@ pub const u32 KRNL_OPEN_CREATE = 4;
 pub const u32 KRNL_OPEN_APPEND = 8;
 pub const u32 KRNL_OPEN_TRUNC = 16;
 pub const u32 KRNL_OPEN_EXCLUSIVE = 32;
+pub const u32 KRNL_OPEN_NONBLOCK = 1 << 18;
 pub const u32 KRNL_CREATE_MODE = 64;
 pub const u32 KRNL_CREATE_MODE_SHIFT = 8;
 pub const u32 KRNL_UNLINK_DIR = 1;
@@ -461,6 +463,8 @@ pub fn i64 krnl_open(*u8 path, i64 flags, i64 mode = 0o644) {
         if ((flags & O_EXCL) != 0)
             kf |= KRNL_OPEN_EXCLUSIVE;
     }
+    if ((flags & O_NONBLOCK) != 0)
+        kf |= KRNL_OPEN_NONBLOCK;
     if ((flags & O_APPEND) != 0)
         kf |= KRNL_OPEN_APPEND;
     if ((flags & O_TRUNC) != 0)
@@ -484,6 +488,10 @@ pub fn i64 krnl_open(*u8 path, i64 flags, i64 mode = 0o644) {
     while (sr == KRNL_ERR_AGAIN)
         sr = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), 0, 0,
             (&st) as usize as u64);
+    if (sr < 0)
+        k.status = 0;  // A FIFO can be unlinked while open waits for a peer.
+    if (sr == 0 && st.kind == 5)
+        k.status |= KRNL_STATUS_PIPE;
     if sr == 0 && st.kind == 1 {
         k.sized = true;
         k.chunk = KRNL_SHM_BYTES;
