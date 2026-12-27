@@ -4876,9 +4876,8 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void selectOp(Inst* i, Inst* a, Inst* b) {
     if (isFloatTy(i->ty) && !sseF(i->ty)) {
-      u32 x = reg(b), y = reg(i->args[2]), c = reg(a);
-      putS(TEST, c, c, 0);
-      xchoose(v(i), x, y, CNE);
+      u32 x = reg(b), y = reg(i->args[2]);
+      xchoose(v(i), x, y, condFlags(a));
       return;
     }
     if (isFloatTy(i->ty)) {
@@ -5345,14 +5344,19 @@ struct Sel : ISel {
       m.r[1] = RAX;
     }
   }
+  // aux: sets the flags, which put() has to see
+  RIVR_NOINLINE void xcmp(u32 x, u32 y, u32 aux) {
+    MInst c = mP(XCMP);
+    c.nu = 2;
+    c.r[0] = x;
+    c.r[1] = y;
+    c.aux = aux;
+    put(c);
+  }
   RIVR_NOINLINE void xcmp(Inst* x, Inst* y) {
     u32 _h0 = reg(x);
     u32 _h1 = reg(y);
-    MInst& c = putP(XCMP);
-    c.nu = 2;
-    c.r[0] = _h0;
-    c.r[1] = _h1;
-    c.aux = !m32 || (unit & EXT_CMOV) ? 1 : 0;
+    xcmp(_h0, _h1, !m32 || (unit & EXT_CMOV));
   }
   static u32 xkind(u8 ty) { return ty == IT_F128 ? XK_F80 : ty == IT_F32 ? XK_F32
                                                                          : XK_F64; }
@@ -5451,11 +5455,7 @@ struct Sel : ISel {
         u32 adjusted = newV(RC_X87), scale = newV(RC_X87), selected = newV(RC_X87);
         putPoolLoad(XLD, scale, 0x5f000000, 4);  // 2^63
         xop(adjusted, nullptr, x, nullptr, scale, XA_SUB);
-        MInst& cmp = putP(XCMP);
-        cmp.nu = 2;
-        cmp.r[0] = x;
-        cmp.r[1] = scale;
-        cmp.aux = 1;
+        xcmp(x, scale, 1);
         xchoose(selected, adjusted, x, CAE);
         high = flag(CAE);
         put2i(SHLI, high, 63);
