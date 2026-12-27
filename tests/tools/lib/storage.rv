@@ -44,7 +44,7 @@ pub struct Devices {
         list.push(dev);
     }
 
-    fn disk(Str path) {
+    fn disk(Str path, bool loop) {
         String file;
         file.append(path);
         file.append(".parts");
@@ -56,8 +56,10 @@ pub struct Devices {
         Str line;
         if (!rd.line('\n', &line))
             return;
-        u64 bs = number(line, "bs=");
-        add(path, "disk", number(line, "sectors=") * bs);
+        u64 bs = number(line, "bs="), bytes = if (loop) number(line, "bytes=") else 0;
+        if (bytes == 0)
+            bytes = number(line, "sectors=") * bs;
+        add(path, if (loop) "loop" else "disk", bytes);
         while rd.line('\n', &line) {
             Str part = field(&line);
             if (part.starts_with(path) && part.at(path.n) == 'p')
@@ -95,16 +97,13 @@ pub struct Devices {
         u8 dtype;
         while dir.next(&name, &dtype) {
             Str n(name);
-            String path("/dev/");
-            path.append(n);
             Str suffix(".parts");
-            if n.starts_with(Str("blk")) && n.ends_with(suffix) {
-                disk(path.view().slice(0, path.len() - suffix.n));
-            } else if n.starts_with(Str("loop")) && is_digit(n.at(4)) {
-                Stat st;
-                if (stat(path.c(), &st) == 0)
-                    add(path.view(), "loop", st.size);
-            }
+            bool loop = n.starts_with(Str("loop"));
+            if ((!loop && !n.starts_with(Str("blk"))) || !n.ends_with(suffix))
+                continue;
+            String path("/dev/");
+            path.append(n.slice(0, n.n - suffix.n));
+            disk(path.view(), loop);
         }
     }
 }

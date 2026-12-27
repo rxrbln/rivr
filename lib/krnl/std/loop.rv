@@ -1,4 +1,4 @@
-// rivr - krnl file-backed loop devices via loop-srv (/dev/loop.ctl, /dev/loop.ino)
+// rivr - krnl file-backed loop devices via loop-srv (/dev/loop.ctl, /dev/loop.ids)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -164,35 +164,44 @@ pub fn i64 mount_loop(*u8 src, *u8 tgt, *u8 fstype, u64 flags, *u8 data, *u8 loo
     r
 }
 
-// Only a definite negative permits repair. /dev/loop.ino lists the backing
-// file inodes held open by loop-srv, independent of renames.
+// Read one complete snapshot while holding the repair lock. Reject legacy
+// listings, incomplete replies and servers that cannot identify the open image.
 pub fn bool loop_backing(i64 image) {
-    Statx fx;
-    if (fstatx(image, &fx) < 0)
+    KrnlFileAttributes attr;
+    i64 mount_id = krnl_file_control(null, KRNL_FILE_STAT, (&attr) as *u8, 0, sizeof(attr) as u32,
+        image);
+    if (mount_id <= 0 || attr.inode == 0)
         return true;
-    i64 fd = open("/dev/loop.ino");
+    i64 fd = open("/dev/loop.ids");
     if (fd < 0)
         return true;
     defer close(fd);
-    Reader rd(fd);
-    Str line;
-    while rd.line('\n', &line) {
-        if (line.n > 0 && line.p[line.n - 1] == '\n')
-            line.n -= 1;
-        if (line.n == 0)
-            continue;
-        u64 ino = 0;
-        bool ok = true;
-        for (isize i = 0; i < line.n; i += 1) {
-            u8 c = line.p[i];
-            if c < '0' || c > '9' {
-                ok = false;
-                break;
-            }
-            ino = ino * 10 + (c - '0') as u64;
-        }
-        if (ok && ino == fx.ino)
+    [4096]u8 buf;
+    i64 n = read(fd, &buf[0], sizeof(buf) as i64);
+    if (n <= 0)
+        return true;
+    Str list(&buf[0], n as isize);
+    Str header("loop-ino 1\n");
+    if (!list.starts_with(header))
+        return true;
+    isize pos = header.n;
+    while pos < list.n {
+        isize end = list.find_byte('\n', pos);
+        if (end < 0)
             return true;
+        Str line = list.slice(pos, end);
+        if (line.eq_c("end"))
+            return end + 1 != list.n;
+        isize space = line.find_byte(' ', 0);
+        if (space <= 0)
+            return true;
+        u64 dev, bool dev_ok = line.slice(0, space).to_uint(0xffffffff);
+        u64 ino, bool ino_ok = line.from(space + 1).to_uint(0xffffffff);
+        if (!dev_ok || !ino_ok || dev == 0 || ino == 0)
+            return true;
+        if (dev == mount_id as u64 && ino == attr.inode as u64)
+            return true;
+        pos = end + 1;
     }
-    rd.err != 0
+    true
 }
