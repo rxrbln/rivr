@@ -6,6 +6,89 @@
 
 // --- stack slots to SSA values ---
 
+// The stores to slots that nothing reads go, at any index.
+void Opt::unreadSlots() {
+  Vec<u32>& owner = scrU32;  // an address' slot + 1
+  Vec<u8>&read = scrByte, &gone = scrByte2;
+  Vec<Inst*>& addrs = scrInsts;
+  owner.assign(f->nextId, 0);
+  read.assign(f->slots.n, 0);
+  gone.assign(f->slots.n, 0);
+  addrs.clear();
+  auto reach = [&](Inst* a, u32 s) {
+    u32& o = owner[a->id];
+    if (o && o != s + 1)
+      read[s] = read[o - 1] = 1;
+    else if (!o) {
+      o = s + 1;
+      addrs.push(a);
+    }
+  };
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && i->op == Op::Slot)
+        reach(i, (u32)i->imm);
+  auto writes = [](Inst* u, Inst* a) { return (u->op == Op::Store || u->op == Op::VStore) && !u->vol && u->args[0] == a && u->args[1] != a; };
+  for (u32 k = 0; k < addrs.n; k++) {
+    Inst* a = addrs[k];
+    u32 s = owner[a->id] - 1;
+    for (Inst* u : a->users) {
+      if (read[s])
+        break;
+      if (u->op == Op::Add || u->op == Op::Phi || (u->op == Op::Sub && u->args[1] != a))
+        reach(u, s);
+      else if (!u->dead && u->op != Op::DbgValue && !isCmp(u->op) && !writes(u, a))
+        read[s] = 1;
+    }
+  }
+  for (Inst* a : addrs)
+    for (u32 k = 0; k < a->args.n && a->op == Op::Phi; k++)
+      read[owner[a->id] - 1] |= owner[a->args[k]->id] != owner[a->id];
+  bool any = false;
+  for (Inst* a : addrs)
+    if (u32 s = owner[a->id] - 1; !read[s])
+      for (Inst* u : a->users)
+        if (writes(u, a)) {
+          gone[s] = 1;
+          any = true;
+        }
+  if (!any)
+    return;
+  // the variables of each slot, whose whole stores leave markers as promote()'s do;
+  // other stores end what those say
+  Vec<u32> var, next;
+  Vec<u8> known;
+  auto whole = [&](Inst* i, u32 v) { return i->op == Op::Store && i->args[0]->op == Op::Slot && M.dbgTypes[f->dbgVars[v].type].size == i->size; };
+  if (M.debug) {
+    var.assign(f->slots.n, 0);
+    next.assign(f->dbgVars.n, 0);
+    known.assign(f->dbgVars.n, 0);
+    for (u32 v = 0; v < f->dbgVars.n; v++)
+      if (i32& s = f->dbgVars[v].slot; s >= 0 && gone[(u32)s]) {
+        next[v] = var[(u32)s];
+        var[(u32)s] = v + 1;
+        s = -1;
+      }
+    for (Inst* a : addrs)
+      for (u32 v = a->op == Op::Slot && gone[(u32)a->imm] ? var[(u32)a->imm] : 0; v; v = next[v - 1])
+        for (Inst* u : a->users)
+          known[v - 1] |= writes(u, a) && whole(u, v - 1);
+  }
+  for (Block* b : f->blocks)
+    for (u32 k = 0; k < b->insts.n; k++) {
+      Inst* i = b->insts[k];
+      if (i->dead || (i->op != Op::Store && i->op != Op::VStore))
+        continue;
+      u32 s = owner[i->args[0]->id];
+      if (!s || !gone[s - 1])
+        continue;
+      for (u32 v = M.debug ? var[s - 1] : 0; v; v = next[v - 1])
+        if (known[v - 1])
+          f->emitAt(b, ++k, Op::DbgValue, IT_VOID, i->loc, whole(i, v - 1) ? i->args[1] : nullptr)->imm = v - 1;
+      kill(i);
+    }
+}
+
 // A slot only loaded and stored at its address, in one size and one kind
 // of value (its address does not escape), holds an SSA value: its
 // stores define it, its loads use what reaches them, the SSA repair joins
@@ -19,6 +102,8 @@
 // zeroing of a declaration) becomes one per field, of its bytes there.
 // Its debug variable becomes unavailable.
 void Opt::sroa() {
+  if (f->slots.n)
+    unreadSlots();
   if (f->hasEh)
     return;
   struct Acc {

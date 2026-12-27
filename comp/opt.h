@@ -534,6 +534,7 @@ struct Opt : OptEpochs {
   Vec<u8> dfaMade;  // by block id: the copies this pass made
   bool dfaThread();
   void inlineMemCalls();
+  void unreadSlots();
   void sroa();
   void promoteVectors();
   void laneSums();

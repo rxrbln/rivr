@@ -1,0 +1,25 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// ir-target: x86-64
+// ir-not: store
+// Stores to arrays that nothing reads go, at any index and through a moving pointer.
+
+pub fn isize filled(isize n, *isize p) {
+    [64]isize a;
+    [16]isize b;
+    *isize r = &a[0], q = &b[0];
+    isize i = 0;
+    while i < n {
+        r[p[i] & 63] = i;
+        *q = i;
+        q = &q[1];
+        i += 1;
+    }
+    n
+}
+
+fn isize main() {
+    isize one = 1;
+    filled(1, &one) + 41
+}
