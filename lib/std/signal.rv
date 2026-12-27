@@ -109,3 +109,19 @@ pub fn i64 signal_default(i64 sig) {
 }
 
 pub fn i64 kill(i64 pid, i64 sig) return syscall(NR_KILL, pid, sig);
+
+// Linux x86-64 requires a userspace rt_sigreturn trampoline.
+fn restore_x86_64() {
+    asm(0x48, 0xc7, 0xc0, 0x0f, 0x00, 0x00, 0x00, 0x0f, 0x05);
+}
+
+pub fn i64 signal_handle(i64 sig, fn (isize) h, bool restart = true) {
+    SigAction sa = { .handler = h as usize };
+    if (restart)
+        sa.flags = SA_RESTART as usize;
+    if NR_RT_SIGACTION == 13 && sizeof(usize) == 8 {
+        sa.flags |= 0x04000000;
+        sa.restorer = restore_x86_64 as usize;
+    }
+    sigaction(sig, &sa, null)
+}

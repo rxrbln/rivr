@@ -208,6 +208,10 @@ outer
 reset-ok
 ignore-ok
 -- exit 0
+== deferred traps
+caught
+alive
+-- exit 0
 == getopts
 o=a arg=
 o=b arg=

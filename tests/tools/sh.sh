@@ -371,6 +371,14 @@ $PROG -c "trap '\''echo nope'\'' EXIT; trap - EXIT; echo reset-ok"
 $PROG -c "trap '\''echo nope'\'' 0; trap '\'''\'' 0; echo ignore-ok"
 '
 
+run "deferred traps" '
+trap "echo caught" TERM
+kill -TERM $$
+trap "" TERM
+kill -TERM $$
+echo alive
+'
+
 run "getopts" '
 set -- -ab -cval -d sep -- rest1 rest2
 while getopts "abc:d:" o; do

@@ -12,6 +12,7 @@ import std.fs;
 import std.glob;
 import std.proc;
 import std.signal;
+import lib.format_args;
 import std.str;
 import std.string;
 import std.bufio;
@@ -582,9 +583,20 @@ struct Shell {
         }
     }
 
+    fn bool has_actions() {
+        for (isize i = 0; i < MAX_TRAPS; i += 1)
+            if (traps[i] != null && traps[i][0] != 0)
+                return true;
+        false
+    }
+
     fn clear_traps() {
+        dispatching = false;
         for (isize i = 0; i < MAX_TRAPS; i += 1) {
+            pending[i] = false;
             if traps[i] != null && (i == 0 || traps[i][0] != 0) {
+                if (i != 0)
+                    signal_default(i as i64);
                 free(traps[i]);
                 traps[i] = null;
             }
@@ -1556,8 +1568,13 @@ struct Parser {
                 free(sep.text);
                 if k == TokKind.Amp {
                     *Node bg = new_node(NodeKind.Bg);
-                    bg.left = left;
-                    left = bg;
+                    if left.kind == NodeKind.Seq {
+                        bg.left = left.right;
+                        left.right = bg;
+                    } else {
+                        bg.left = left;
+                        left = bg;
+                    }
                 }
                 lex.skip_newlines();
                 // check if next token terminates the enclosing block
@@ -3794,156 +3811,6 @@ fn i64 bi_echo(isize argc, **u8 argv) {
     builtin_output("echo", &out)
 }
 
-fn i64 bi_printf(isize argc, **u8 argv) {
-    if (argc < 2)
-        return 1;
-    *u8 fmt = argv[1];
-    isize argi = 2;
-    String out;
-    while true {
-        isize start_argi = argi, i = 0;
-        while fmt[i] != 0 {
-            if fmt[i] == '\\' && fmt[i + 1] != 0 {
-                [3]u8 tmp;
-                tmp[0] = '\\';
-                tmp[1] = fmt[i + 1];
-                tmp[2] = 0;
-                if fmt[i + 1] >= '0' && fmt[i + 1] <= '7' {
-                    i += 1;
-                    u8 v = 0;
-                    for (isize k = 0; k < 3 && fmt[i] >= '0' && fmt[i] <= '7'; k += 1) {
-                        v = v * 8 + (fmt[i] - '0');
-                        i += 1;
-                    }
-                    out.push(v);
-                    continue;
-                }
-                if fmt[i + 1] == 'x' {
-                    i += 2;
-                    u8 v = 0;
-                    for (isize k = 0; k < 2 && is_xdigit(fmt[i]); k += 1) {
-                        u8 ch = fmt[i];
-                        u8 d = if (ch >= '0' && ch <= '9') ch -
-                            '0' else if (ch >= 'a' && ch <= 'f') ch - 'a' + 10 else ch - 'A' + 10;
-                        v = v * 16 + d;
-                        i += 1;
-                    }
-                    out.push(v);
-                    continue;
-                }
-                if (write_escaped(&out, &tmp[0], true))
-                    return builtin_output("printf", &out);
-                i += 2;
-                continue;
-            }
-            if fmt[i] != '%' {
-                out.push(fmt[i]);
-                i += 1;
-                continue;
-            }
-            i += 1;
-            if fmt[i] == '%' {
-                out.push('%');
-                i += 1;
-                continue;
-            }
-            // parse flags, width, precision
-            bool left = false, zero = false, plus = false, space = false;
-            while fmt[i] == '-' || fmt[i] == '0' || fmt[i] == '+' || fmt[i] == ' ' {
-                if (fmt[i] == '-')
-                    left = true;
-                else if (fmt[i] == '0')
-                    zero = true;
-                else if (fmt[i] == '+')
-                    plus = true;
-                else if (fmt[i] == ' ')
-                    space = true;
-                i += 1;
-            }
-            isize width = 0, prec = -1;
-            while is_digit(fmt[i]) {
-                width = width * 10 + (fmt[i] - '0') as isize;
-                i += 1;
-            }
-            if fmt[i] == '.' {
-                i += 1;
-                prec = 0;
-                while is_digit(fmt[i]) {
-                    prec = prec * 10 + (fmt[i] - '0') as isize;
-                    i += 1;
-                }
-            }
-            u8 conv = fmt[i];
-            if (conv == 0)
-                break;
-            i += 1;
-            *u8 a = if (argi < argc) argv[argi] else "";
-            if (argi < argc)
-                argi += 1;
-            [64]u8 numbuf;
-            *u8 piece = a;
-            isize plen = strlen(a) as isize;
-            bool is_num = false;
-            if conv == 's' {
-                if (prec >= 0 && prec < plen)
-                    plen = prec;
-            } else if conv == 'c' {
-                numbuf[0] = a[0];
-                numbuf[1] = 0;
-                piece = &numbuf[0];
-                plen = if (a[0] != 0) 1 else 0;
-            } else if conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' ||
-                    conv == 'o' {
-                is_num = true;
-                i64 v = 0;
-                if a[0] != 0 {
-                    Str s(a);
-                    i64 pv, bool ok = s.to_i64();
-                    if (ok)
-                        v = pv;
-                }
-                if conv == 'd' || conv == 'i' {
-                    if (plus)
-                        snprintf(&numbuf[0], sizeof(numbuf) as isize, "%+d", v);
-                    else if (space)
-                        snprintf(&numbuf[0], sizeof(numbuf) as isize, "% d", v);
-                    else
-                        snprintf(&numbuf[0], sizeof(numbuf) as isize, "%d", v);
-                } else if conv == 'u' {
-                    snprintf(&numbuf[0], sizeof(numbuf) as isize, "%u", v as u64);
-                } else if conv == 'x' {
-                    snprintf(&numbuf[0], sizeof(numbuf) as isize, "%x", v as u64);
-                } else if conv == 'X' {
-                    snprintf(&numbuf[0], sizeof(numbuf) as isize, "%X", v as u64);
-                } else {
-                    snprintf(&numbuf[0], sizeof(numbuf) as isize, "%o", v as u64);
-                }
-                piece = &numbuf[0];
-                plen = strlen(piece) as isize;
-            }
-            isize pad = max(0, width - plen);
-            u8 pc = if (zero && !left) '0' else ' ';
-            if !left {
-                if pc == '0' && is_num && plen > 0 && (piece[0] == '-' || piece[0] == '+' ||
-                        piece[0] == ' ') {
-                    out.push(piece[0]);
-                    piece = &piece[1];
-                    plen -= 1;
-                }
-                for (isize k = 0; k < pad; k += 1)
-                    out.push(pc);
-            }
-            out.append(piece, plen);
-            if (left)
-                for (isize k = 0; k < pad; k += 1)
-                    out.push(' ');
-        }
-        if (argi >= argc || argi == start_argi)
-            break;
-    }
-    builtin_output("printf", &out)
-}
-
 // --- test / [ evaluator ---
 
 struct TestEval {
@@ -4648,6 +4515,13 @@ fn i64 bi_type(*Shell sh, isize argc, **u8 argv, bool cmd_v) {
     st
 }
 
+fn i64 interrupted_status() {
+    for (isize i = 1; i < MAX_TRAPS; i += 1)
+        if (pending[i])
+            return 128 + i as i64;
+    0
+}
+
 fn i64 bi_wait(*Shell sh, isize argc, **u8 argv) {
     if argc > 1 {
         i64 last = 0;
@@ -4659,8 +4533,12 @@ fn i64 bi_wait(*Shell sh, isize argc, **u8 argv) {
             i32 status = 0;
             while true {
                 i64 w = waitpid(pid, &status, 0);
-                if (w == -EINTR)
+                if w == -EINTR {
+                    i64 code = interrupted_status();
+                    if (code != 0)
+                        return code;
                     continue;
+                }
                 if w < 0 {
                     last = 127;
                     break;
@@ -4676,8 +4554,12 @@ fn i64 bi_wait(*Shell sh, isize argc, **u8 argv) {
         i32 status = 0;
         while true {
             i64 w = waitpid(*sh.bg_pids.at(i), &status, 0);
-            if (w == -EINTR)
+            if w == -EINTR {
+                i64 code = interrupted_status();
+                if (code != 0)
+                    return code;
                 continue;
+            }
             break;
         }
     }
@@ -4946,6 +4828,50 @@ fn bool is_uint_str(*u8 s) {
     true
 }
 
+[MAX_TRAPS]bool pending;
+bool dispatching;
+
+fn caught(isize sig) {
+    pending[sig] = true;
+}
+
+fn i64 run_pending(*Shell sh, i64 status) {
+    if (dispatching)
+        return status;
+    dispatching = true;
+    defer dispatching = false;
+    for (isize i = 1; i < MAX_TRAPS; i += 1) {
+        if (!pending[i])
+            continue;
+        pending[i] = false;
+        if (sh.traps[i] == null || sh.traps[i][0] == 0)
+            continue;
+        *u8 action = dup_cstr(sh.traps[i]);
+        sh.last_status = status;
+        eval_string(sh, action);
+        free(action);
+        if (sh.exiting)
+            return sh.last_status;
+        sh.last_status = status;
+    }
+    status
+}
+
+fn bool set_trap(*Shell sh, isize sig, *u8 action) {
+    if sig != 0 {
+        i64 n = sig as i64;
+        i64 r = if (action == null) signal_default(n) else if (action[0] == 0)
+            signal_ignore(n) else signal_handle(n, caught, false);
+        if r < 0 {
+            fprintf(stderr, "sh: trap: cannot set signal %d\n", n);
+            return false;
+        }
+    }
+    free(sh.traps[sig]);
+    sh.traps[sig] = if (action == null) null else dup_cstr(action);
+    true
+}
+
 fn i64 bi_trap(*Shell sh, isize argc, **u8 argv) {
     isize i = 1;
     bool print_only = false;
@@ -5003,9 +4929,7 @@ fn i64 bi_trap(*Shell sh, isize argc, **u8 argv) {
             fprintf(stderr, "sh: trap: invalid signal: %s\n", action);
             return 1;
         }
-        free(sh.traps[sig]);
-        sh.traps[sig] = null;
-        return 0;
+        return if (set_trap(sh, sig, null)) 0 else 1;
     }
     i64 st = 0;
     for (; i < argc; i += 1) {
@@ -5015,8 +4939,8 @@ fn i64 bi_trap(*Shell sh, isize argc, **u8 argv) {
             st = 1;
             continue;
         }
-        free(sh.traps[sig]);
-        sh.traps[sig] = if (reset) null else dup_cstr(action);
+        if (!set_trap(sh, sig, if (reset) null else action))
+            st = 1;
     }
     st
 }
@@ -5168,7 +5092,7 @@ fn i64 run_builtin(*Shell sh, isize argc, **u8 argv, *Redir redirs, *Vec<*u8> en
     if (strcmp(cmd, "echo") == 0)
         return bi_echo(argc, argv);
     if (strcmp(cmd, "printf") == 0)
-        return bi_printf(argc, argv);
+        return format_args(argc, argv) as i64;
     if (strcmp(cmd, "test") == 0 || strcmp(cmd, "[") == 0)
         return bi_test(argc, argv);
     if (strcmp(cmd, "cd") == 0)
@@ -5564,7 +5488,7 @@ fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit, bool tail_exec = false) 
         if (has_env)
             sh.pop_local_frame();
     } else {
-        st = exec_external(sh, argv, &assign_k, &assign_v, tail_exec && sh.traps[0] == null);
+        st = exec_external(sh, argv, &assign_k, &assign_v, tail_exec && !sh.has_actions());
     }
 
     restore_fds(sh, &saved);
@@ -5653,7 +5577,7 @@ fn i64 exec_node(*Shell sh, *Node n, bool no_errexit, bool tail_exec = false) {
 
     switch n.kind {
     case NodeKind.Simple:
-        return exec_simple(sh, n, no_errexit, tail_exec);
+        return run_pending(sh, exec_simple(sh, n, no_errexit, tail_exec));
     case NodeKind.Pipeline:
         return exec_pipeline(sh, n, no_errexit, tail_exec);
     case NodeKind.Seq:

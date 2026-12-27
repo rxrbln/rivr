@@ -7,6 +7,7 @@ import std.io;
 import std.sys;
 import std.string;
 import std.vector;
+import std.signal;
 import std.fs;
 
 pub fn shell_mount_session() {
@@ -201,7 +202,7 @@ pub fn bool wifsignaled(i32 status) return (status & 0x7f) != 0 && (status & 0x7
 pub fn i64 wtermsig(i32 status) return (status & 0x7f) as i64;
 
 pub fn i64 wait4(i64 pid, *i32 status, i64 options, *Rusage ru) {
-    u32 ticks = 0;
+    u32 ticks = 0, before = interrupted_waits;
     u32 flags = (options & WNOHANG) as u32;
     if (ru != null)
         flags |= 2;
@@ -210,6 +211,8 @@ pub fn i64 wait4(i64 pid, *i32 status, i64 options, *Rusage ru) {
         rc = krnl_ring_call(KRNL_OP_WAIT, pid as u32, (&ticks) as usize as u64, 0, flags);
         if (rc == KRNL_ERR_AGAIN && (options & WNOHANG) != 0)
             return 0;
+        if (rc == KRNL_ERR_AGAIN && before != interrupted_waits)
+            return -4;
     }
     if (rc < 0)
         return rc;

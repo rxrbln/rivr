@@ -369,6 +369,11 @@ When the disk is mounted at `/ext2`, shell sessions bind the installed
 absent. This lets scripts use `/bin/sh` and `/usr/bin/env sh`, and lets
 the native compiler find both the standard library and its krnl overlay.
 
+The shell and standalone `printf` share a formatter. Signal handlers
+mark traps pending. The shell evaluates them after commands, and an
+interrupted `wait` returns 128 plus the signal number. Subshells reset
+caught actions and retain ignored signals.
+
 The krnl overlay uses `kFtruncate` for file resizing.
 `uptime` reads `/proc/uptime` and `/proc/loadavg`. The process helpers for
 `time`, `timeout` and `watch` use native spawn and wait operations. With
