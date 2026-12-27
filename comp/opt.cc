@@ -9260,9 +9260,14 @@ void Opt::run() {
   }
   if (vec)
     setZeroAbove();
-  bool dirty = full && PASS(vectorize);
+  bool dirty = vec && PASS(vectorizeOuter, true);
+  dirty |= full && PASS(vectorize);  // the inner loops left, by what vectorizeOuter knew of their values
+  if (dirty) {
+    forgetDemand();
+    irCleanup(f, false);  // nests of scalable vectors leave the old loops behind
+  }
   if (vec) {
-    dirty |= PASS(vectorizeOuter);
+    dirty |= PASS(vectorizeOuter, false);
     for (u32 round = 0; round < 4 && PASS(unrollLoops, DRIVEN); round++)
       follow(FIX);
     dirty |= PASS(vectorizeSearches);

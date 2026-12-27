@@ -411,7 +411,8 @@ struct Linearizer {
       at++;
     for (u32 k = at; k < n; k++) {
       E->insts.push(H->insts[k]);
-      H->insts[k]->bb = E;
+      if (!H->insts[k]->dead)
+        H->insts[k]->bb = E;
     }
     H->insts.resize(at);
     if (cl.L == H)

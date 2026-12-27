@@ -609,7 +609,7 @@ struct Opt : OptEpochs {
          OBJ_MARK } objAt = OBJ_ANALYSIS;
   Vec<u8> objMark;
   bool memoryAt(KnownMem& km);
-  bool unroll(Block* H, bool onlyDriven);
+  bool unroll(Block* H, bool onlyDriven, bool inner);
   bool splitTrips();
   bool peelShort(Block* H);
   // SHORT: only by peelShort, DRIVEN: only those whose branches read constant data
@@ -997,7 +997,7 @@ struct Opt : OptEpochs {
   // element-wise loops to scalable vector loops (-O1, FT_VEC)
   bool vectorize();
   bool vectorizeLoops();
-  bool vectorizeOuter();
+  bool vectorizeOuter(bool wide);
   void lowerVectors();
   bool vectorizeSearches();
   bool hoistOuterVRed();

@@ -915,9 +915,9 @@ RIVR_NOINLINE bool Opt::memoryAt(KnownMem& km) {
 // (few iterations and instructions then).
 static GenMark unrollMark;
 
-RIVR_NOINLINE bool Opt::unroll(Block* H, bool onlyDriven) {
+RIVR_NOINLINE bool Opt::unroll(Block* H, bool onlyDriven, bool inner) {
   const u32 MAXIT = 128, MAXINSTS = M.level >= 3 ? 1200 : 600;
-  const u32 SIDEIT = 8, SIDEINSTS = M.level >= 3 ? 128 : 64, VECIT = 4;
+  const u32 SIDEIT = 8, SIDEINSTS = M.level >= 3 ? 128 : 64;
   bool driven = false, side = false;
   static Vec<Block*> latches, outside, work, loop, path;
   Vec<u32>& inMark = unrollMark.mark;
@@ -938,7 +938,8 @@ RIVR_NOINLINE bool Opt::unroll(Block* H, bool onlyDriven) {
   splitPreds(H, latches, outside);
   if (!latches.n || !outside.n)
     return false;
-  // lanes of a fixed number, in few iterations
+  // lanes of a fixed number, in few iterations; more in a loop around it (vectorizeOuter's nests)
+  const u32 VECIT = inner ? SIDEIT : 4;
   bool vec = false;
   auto effect = [&](Inst* i) {
     if (!isVecTy(i->ty) && i->op != Op::VStore)
@@ -1139,7 +1140,7 @@ RIVR_NOINLINE bool Opt::unroll(Block* H, bool onlyDriven) {
       b = next;
     }
   }
-  if (!exitTo || (onlyDriven && !driven) || ((vec || side) && (starts.n > (vec ? VECIT : SIDEIT) || residual > SIDEINSTS)))
+  if (!exitTo || (onlyDriven && !driven) || ((vec || side) && (starts.n > (vec ? VECIT : SIDEIT) || residual > (vec && inner ? 2 * SIDEINSTS : SIDEINSTS))))
     return false;
   // -Os, -Oz, -O1: only where the copies are no larger than the loop (its
   // branches included), what evaluates to constants folds away
@@ -1519,6 +1520,8 @@ bool Opt::unrollLoops(Unroll which) {
     return false;
   bool any = false;
   Vec<Block*> heads;
+  Vec<u32> depth;
+  Vec<u8> inner;  // by heads: the copies number the blocks anew
   LoopHeaders loops(f, M.verifyIr);
   for (u32 pass = 0; pass < 16; pass++) {
     dominators();
@@ -1529,11 +1532,16 @@ bool Opt::unrollLoops(Unroll which) {
     if (!heads.n)
       break;
     msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
+    loopDepth(depth);
+    inner.clear();
+    for (Block* h : heads)
+      inner.push(depth[h->id] > 1);
     bool roundAny = false;
-    for (Block* h : heads) {
+    for (u32 k = 0; k < heads.n; k++) {
+      Block* h = heads[k];
       if (!h->reachable || !loops.is(h))
         continue;
-      if ((which != SHORT && unroll(h, which == DRIVEN)) || (which != DRIVEN && peelShort(h))) {
+      if ((which != SHORT && unroll(h, which == DRIVEN, inner[k])) || (which != DRIVEN && peelShort(h))) {
         roundAny = true;
         any = true;
       }

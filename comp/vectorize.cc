@@ -8172,18 +8172,24 @@ namespace {
 // architectures", PACT 2008): a vector holds a value of consecutive steps;
 // values equal or linear in the counter stay words, those of the first of
 // these steps. Neither masks nor reductions: the inner loops' sums keep their
-// order. Where the inner loops are no vector loops; scalable units take the
-// last steps in lanes too.
+// order. Ahead of vectors in the inner loops, which add up their lanes and
+// take a scalar rest in every step, unless those have more lanes (of loads
+// narrower than their sums) or many steps: tested where not known. Scalable
+// units take the last steps in lanes too.
 struct OuterLoop : Vectorizer {
-  static constexpr u32 MAXI = 160, COPIES = 4;
+  // MANY: the vectors an inner loop is better for
+  static constexpr u32 MAXI = 160, COPIES = 4, MANY = 8;
   IdVec<i64> diff;             // by id: a word's difference between steps
   IdVec<Inst*> words, usplat;  // by id: the body's copy of a word and its splat
   IdVec<u8> needSplat;         // by id: an operand of lanes
   Vec<Block*> cb;              // by block id: the copy being emitted
   IdVec<Inst*> vecs[COPIES], cmps[COPIES];
   u32 copies = 1;
+  bool wide;  // only loads as wide as the lanes
+  // the starts and ends of inner loops that may be vector loops
+  Vec<Pair<Inst*, Inst*>> counts;
 
-  OuterLoop(IRModule& m, IRFunc* fn) : Vectorizer(m, fn) {}
+  OuterLoop(IRModule& m, IRFunc* fn, bool wide) : Vectorizer(m, fn), wide(wide) {}
 
   // whether x is a word, by d more in each step
   bool word(Inst* x, i64& d) {
@@ -8334,7 +8340,7 @@ struct OuterLoop : Vectorizer {
     Vec<u8> in;
     Vec<Block*> all;
     irLoopBody(f, H, L, in, &all, &f->rpo);
-    if (!in[E->id] || in[X->id] || E->preds.n != 1)
+    if (!in[E->id] || in[X->id] || (E->preds.n != 1 && !irLoopHeader(f, E)))
       return false;
     ri.assign(f->blocks.n, ~0u);
     for (Block* b : all) {
@@ -8463,7 +8469,8 @@ struct OuterLoop : Vectorizer {
         bool vector = x->op == Op::Store || role[x->id] == 1;
         if (vector && x->size != S && (isVecFloat(lane) || x->size > S || !(caps() & VC_WIDEN)))
           return false;
-      } else if (role[x->id] == 1 && x->op != Op::Phi && (x->op == Op::Bswap || !laneOp(x))) {
+      } else if (role[x->id] == 1 && x->op != Op::Phi &&
+                 (x->op == Op::Bswap || !laneOp(x) || (shiftBy(x) && !countFits(x)))) {
         return false;
       }
     }
@@ -8489,6 +8496,13 @@ struct OuterLoop : Vectorizer {
     for (u32 r = 0; r < R.n; r++) {
       if (!irLoopHeader(f, R[r]))
         continue;
+      // of one step: gone once unrolled
+      LoopTest lt;
+      bool once = false, test = headerTest(R[r], lt);
+      for (u32 k = 0; test && k < lt.a->args.n; k++)
+        once |= stepsKnown(lt.a->args[k], lt.b) == 1;
+      if (once)
+        return false;
       Vec<Block*> latches, body;
       Vec<u8> in;
       for (Block* p : R[r]->preds)
@@ -8496,8 +8510,15 @@ struct OuterLoop : Vectorizer {
           latches.push(p);
       irLoopBody(f, R[r], latches, in, &body);
       u32 hi = 0;
-      for (Block* b : body)
+      // scalable: a loop without lanes may become a vector loop, which sets a length of its own
+      bool lanes = vbytes();
+      for (Block* b : body) {
         hi = std::max(hi, bstart[ri[b->id] + 1] - 1);
+        for (Inst* x : b->insts)
+          lanes |= !x->dead && role[x->id] == 1;
+      }
+      if (!lanes)
+        return false;
       loops.push(Span{bstart[r], hi});
     }
     u64 scalar = 0, vector = 0;
@@ -8515,6 +8536,8 @@ struct OuterLoop : Vectorizer {
       scalar += w * nlanes;
       bool store = x->op == Op::Store, lanes = role[x->id] == 1;
       u32 c = 1;
+      if (wide && lanes && x->op == Op::Load && x->size < S)
+        return false;
       if ((store || (lanes && x->op == Op::Load)) && x->size < S)
         for (u32 z = x->size; z < S; z *= 2)
           c += U.widenCost;
@@ -8572,6 +8595,68 @@ struct OuterLoop : Vectorizer {
           return false;
     return true;
   }
+  // the reads of unchanging addresses in the loop at h, taken out of it; none where it writes
+  RIVR_NOINLINE void readAhead(Block* h, Vec<Pair<Inst*, Block*>>& out) {
+    CountedLoop cl;
+    if (!irMatchSingleLatch(f, h, cl, false))
+      return;
+    Vec<u8> in;
+    Vec<Block*> all;
+    irLoopBody(f, h, cl.L, in, &all, &f->rpo);
+    for (Block* b : all)
+      for (Inst* x : b->insts)
+        if (!x->dead && isMemEffect(x->op))
+          return;
+    for (Block* b : all)
+      for (Inst* x : b->insts)
+        if (!x->dead && x->op == Op::Load && !in[x->args[0]->bb->id]) {
+          out.push(makePair(x, b));
+          x->dead = true;
+          x->bb = H;
+        }
+  }
+  // whether an inner loop is a vector loop of many steps, maybe with reads ahead of it
+  // (Opt::promotedCopy); those of unknown counts into counts
+  RIVR_NOINLINE bool innerBetter() {
+    bool better = false;
+    auto vectors = [&](Block* b) {
+      Vectorizer v(M, f);
+      if (!v.analyze(b) || !v.feasible() || !v.profitable())
+        return false;
+      if (!v.i0)  // entered from several blocks
+        return true;
+      i64 t = stepsKnown(v.i0, v.n);
+      better |= t > (i64)many();
+      if (t < 0 && invariant(v.i0) && invariant(v.n))
+        counts.push(makePair(v.i0, v.n));
+      return true;
+    };
+    auto linear = [&](Block* b) {
+      Linear ln;
+      if (!linearize(M, f, b, ln))
+        return false;
+      bool any = vectors(b);
+      unlinearize(f, ln);
+      if (counts.n && (counts.back().first->dead || counts.back().second->dead))
+        counts.pop();
+      return any;
+    };
+    for (u32 r = 0; r < R.n && wide && !better; r++) {
+      if (!irLoopHeader(f, R[r]) || vectors(R[r]) || linear(R[r]))
+        continue;
+      Vec<Pair<Inst*, Block*>> ahead;
+      readAhead(R[r], ahead);
+      if (ahead.n && !vectors(R[r]))
+        linear(R[r]);
+      for (auto& a : ahead) {
+        a.first->dead = false;
+        a.first->bb = a.second;
+      }
+    }
+    return better;
+  }
+  bool takes(Block* h) { return analyzeNest(h) && lanesFitNest() && profitableNest() && safe() && !innerBetter(); }
+  u32 many() { return MANY * (vbytes() ? vbytes() : 16) / S; }
   // the steps from i to n where both are known, else -1
   static i64 stepsKnown(Inst* i, Inst* n) { return isC(i) && isC(n) && i->imm >= 0 && n->imm > i->imm ? n->imm - i->imm : -1; }
 
@@ -8741,6 +8826,18 @@ struct OuterLoop : Vectorizer {
       for (u32 k = 0, h = irEdgeFrom(X, H); !one && !x->dead && x->op == Op::Phi && k < 2; k++)
         addArg(x, x->args[h]);
     G->insts.push(t);
+    if (counts.n) {
+      Block* C = block();
+      moveEdge(f, P, G, C);
+      Inst* few = nullptr;
+      for (auto& c : counts) {
+        Inst* from = use(c.first, C);
+        Inst* le = mkW(C, Op::LeU, mkW(C, Op::Sub, use(c.second, C), from), k(C, many()));
+        few = few ? mkW(C, Op::And, few, le) : le;
+      }
+      addArg(iv, use(i0, C));
+      condbr(C, few, G, H);
+    }
     H->rem = true;
   }
 };
@@ -8783,7 +8880,7 @@ static bool vectorizeLoop(IRModule& m, IRFunc* f, Block* h, u32 copies = 1) {
 
 // the innermost loops with loops inside first: one around vectors is no
 // candidate, so the dominators of before serve them all
-bool Opt::vectorizeOuter() {
+bool Opt::vectorizeOuter(bool wide) {
   if (!hasLoops())
     return false;
   bool any = false;
@@ -8793,14 +8890,24 @@ bool Opt::vectorizeOuter() {
     if (b->preds.n >= 2 && irLoopHeader(f, b))
       heads.push(b);
   for (u32 k = heads.n > 1 ? heads.n : 0; k-- > 0;) {
-    OuterLoop o(M, f);
-    if (o.analyzeNest(heads[k]) && o.lanesFitNest() && o.profitableNest() && o.safe()) {
+    OuterLoop o(M, f, wide);
+    const u32 blocks = f->blocks.n;
+    bool take = o.takes(heads[k]);
+    if (take && f->blocks.n == blocks && o.E->preds.n > 1)
+      splitEdge(o.E, irEdgeFrom(o.E, heads[k]));
+    if (f->blocks.n != blocks) {
+      // blocks ahead of inner loops now, also by innerBetter(): once more with them
+      ensureDominators(f);
+      k += take;
+    } else if (take) {
       o.transformNest();
       any = true;
     }
   }
-  if (any)
+  if (any && !wide) {
     forgetDemand();
+    irCleanup(f, false);
+  }
   return any;
 }
 
