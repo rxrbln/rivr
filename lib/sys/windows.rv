@@ -100,6 +100,7 @@ pub const i64 NR_SPAWN = 26;
 pub const i64 NR_EXECVE = 27;
 pub const i64 NR_WAIT4 = 28;
 pub const i64 NR_READLINKAT = 29;
+pub const i64 NR_FACCESSAT = 30;
 // not on Windows, or not yet: -ENOSYS
 pub const i64 NR_FCHMODAT = 104;
 pub const i64 NR_FCHOWNAT = 105;
@@ -145,6 +146,8 @@ pub const i64 NR_SETSID = 145;
 pub const i64 NR_SETUID = 146;
 pub const i64 NR_SETGID = 147;
 pub const i64 NR_SETGROUPS = 148;
+pub const i64 NR_SCHED_SETAFFINITY = 149;
+pub const i64 NR_SCHED_GETAFFINITY = 150;
 
 const isize ENOENT = 2;
 const isize ESRCH = 3;
@@ -690,6 +693,13 @@ fn isize stat(isize path, isize flags, *u8 sx) {
     }
     fill_statx(&info[0], link, tag[1], sx);
     0
+}
+
+// what faccessat answers: any file may be read and run, one that is not read-only written
+fn isize access(isize path, isize want) {
+    [64]u32 sx;
+    isize r = stat(path, 0, &sx[0] as *u8), mode = *(&sx[7] as *u16) as isize >> 6;
+    if ((want & ~7) != 0) -EINVAL else if (r < 0) r else if ((want & ~mode & 2) == 0) 0 else -EACCES
 }
 
 // the directory's next entries as Linux's linux_dirent64 records (ino, off,
@@ -1656,6 +1666,8 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     if (nr == NR_STATX as isize)
         return if ((c & 0x1000) != 0) fstat(a, e as usize as *u8) else if (a ==
             AT_FDCWD as isize) stat(b, c, e as usize as *u8) else -(ENOSYS as isize);
+    if (nr == NR_FACCESSAT as isize)
+        return if (a == AT_FDCWD as isize) access(b, c) else -(ENOSYS as isize);
     if (nr == NR_GETDENTS64 as isize)
         return entries(a, b as usize as *u8, c);
     // handles fit Linux's two ints: only their low 32 bits are significant

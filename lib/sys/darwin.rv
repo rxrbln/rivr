@@ -44,6 +44,7 @@ pub const i64 NR_FTRUNCATE = 201;
 pub const i64 NR_FSYNC = 95;
 pub const i64 NR_OPENAT = 463;
 pub const i64 NR_RENAMEAT2 = 465;
+pub const i64 NR_FACCESSAT = 466;
 pub const i64 NR_FCHMODAT = 467;
 pub const i64 NR_FCHOWNAT = 468;
 pub const i64 NR_LINKAT = 471;
@@ -76,6 +77,8 @@ pub const i64 NR_IO_URING_SETUP = -1;
 pub const i64 NR_SENDFILE = -1;
 pub const i64 NR_IO_URING_ENTER = -1;
 pub const i64 NR_IO_URING_REGISTER = -1;
+pub const i64 NR_SCHED_SETAFFINITY = -1;
+pub const i64 NR_SCHED_GETAFFINITY = -1;
 
 pub const i64 O_RDONLY = 0;
 pub const i64 O_WRONLY = 1;
@@ -472,6 +475,8 @@ pub inline fn i64 darwin_syscall(i64 nr, i64 a, i64 b, i64 c, i64 d, i64 e, i64 
         return darwin_resi(syscall("/usr/lib/libSystem.B.dylib!fchmod", a, b));
     if (nr == NR_FCHMODAT)
         return darwin_resi(syscall("/usr/lib/libSystem.B.dylib!fchmodat", a, b, c, d));
+    if (nr == NR_FACCESSAT)
+        return darwin_resi(syscall("/usr/lib/libSystem.B.dylib!faccessat", a, b, c, d));
     if (nr == NR_FCHOWNAT)
         return if ((e & 0x1000) != 0) darwin_resi(syscall("/usr/lib/libSystem.B.dylib!fchown", a, c,
             d)) else darwin_resi(syscall("/usr/lib/libSystem.B.dylib!fchownat", a, b, c, d, e));

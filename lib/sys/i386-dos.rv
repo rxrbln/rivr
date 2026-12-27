@@ -621,6 +621,14 @@ fn isize stat(isize of, isize p, bool empty, *u8 sx) {
     0
 }
 
+// what faccessat answers: any file may be read and run, one that is not read-only written
+fn isize access(isize path, isize want) {
+    [64]u32 sx;
+    isize r = stat(AT_FDCWD as isize, path, false, &sx[0] as *u8),
+        mode = *(&sx[7] as *u16) as isize >> 6;
+    if ((want & ~7) != 0) -EINVAL else if (r < 0) r else if ((want & ~mode & 2) == 0) 0 else -EACCES
+}
+
 struct Timespec {
     isize sec, nsec;
 }
@@ -886,6 +894,8 @@ pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, i
             return -ENOSYS;
         return stat(a, b, empty, e as usize as *u8);
     }
+    if (nr == NR_FACCESSAT as isize)
+        return if (a == AT_FDCWD as isize) access(b, c) else -ENOSYS;
     if nr == NR_GETDENTS64 as isize {
         *Search s = search(a);
         return if (s != null) entries(s, b as usize as *u8, c) else -ENOTDIR;

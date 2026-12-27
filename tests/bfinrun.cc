@@ -511,6 +511,11 @@ struct Cpu {
       int dirfd = (int)a0 == -100 ? AT_FDCWD : (int)a0;
       return fchmodat(dirfd, path.c_str(), (mode_t)a2, 0) < 0 ? -errno : 0;
     }
+    case 307: {  // faccessat
+      std::string path = mem.readCStr(a1);
+      int dirfd = (int)a0 == -100 ? AT_FDCWD : (int)a0;
+      return faccessat(dirfd, path.c_str(), (int)a2, 0) < 0 ? -errno : 0;
+    }
     case 320: {  // utimensat (32-bit timespec[2])
       std::string path = mem.readCStr(a1);
       int dirfd = (int)a0 == -100 ? AT_FDCWD : (int)a0;

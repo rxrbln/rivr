@@ -766,6 +766,14 @@ fn isize stat(isize fd, isize p, *u8 sx) {
     0
 }
 
+// what faccessat answers, by the owner's permissions
+fn isize access(isize path, isize want) {
+    [64]u32 sx;
+    isize r = if (*(path as usize as *u8) == 0) -ENOENT else stat(0, path, &sx[0] as *u8),
+        mode = *(&sx[7] as *u16) as isize >> 6;
+    if ((want & ~7) != 0) -EINVAL else if (r < 0) r else if ((want & ~mode) == 0) 0 else -EACCES
+}
+
 // the days since 1978, the minutes since midnight and the ticks of 1/50 s
 fn isize clock(*Timespec ts) {
     [16]u8 b;
@@ -1054,6 +1062,8 @@ pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, i
         return sleep(a as usize as *Timespec);
     if (nr == NR_STATX as isize)
         return stat(a, b, e as usize as *u8);
+    if (nr == NR_FACCESSAT as isize)
+        return if (a == AT_FDCWD as isize) access(b, c) else -ENOSYS;
     if nr == NR_GETDENTS64 as isize {
         *File s = file(a);
         return if (s != null && s.lock != 0) entries(s, b as usize as *u8, c) else -ENOTDIR;

@@ -47,6 +47,10 @@ fn main() {
     show("one", "one.txt");
     Stat st;
     printf("gone %d\n", stat("two.txt", &st));
+    // whether it exists and may be read
+    printf("access %d %d %d\n", syscall(NR_FACCESSAT, AT_FDCWD, "one.txt", 4, 0),
+        syscall(NR_FACCESSAT, AT_FDCWD, "two.txt", 0, 0),
+        syscall(NR_FACCESSAT, AT_FDCWD, "", 0, 0));
 
     // a Greek capital gamma: like a G in some code pages
     close(create("G.txt", "plain"));
