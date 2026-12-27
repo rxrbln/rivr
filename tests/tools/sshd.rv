@@ -241,29 +241,23 @@ fn bool key_in_authorized_file(*u8 path, Str pk_blob) {
         if (line.n == 0 || line.p[0] == '#')
             continue;
 
-        // Scan whitespace-separated tokens to find the key type ("ecdsa-sha2-nistp256" or "ssh-rsa")
-        // followed by the base64 key blob (tolerates leading authorized_keys options).
+        // The key type, then the key in base64. A line with options before them is refused: they
+        // restrict the key (command=, from=) or make it an authority, and none is implemented.
         isize p = 0;
-        while p < line.n {
-            while (p < line.n && (line.p[p] == ' ' || line.p[p] == '\t'))
-                p += 1;
-            isize t0 = p;
-            while (p < line.n && line.p[p] != ' ' && line.p[p] != '\t')
-                p += 1;
-            Str tok = line.slice(t0, p);
-            if tok.eq_c("ssh-ed25519") || tok.eq_c("ecdsa-sha2-nistp256") || tok.eq_c("ssh-rsa") {
-                while (p < line.n && (line.p[p] == ' ' || line.p[p] == '\t'))
-                    p += 1;
-                isize b0 = p;
-                while (p < line.n && line.p[p] != ' ' && line.p[p] != '\t')
-                    p += 1;
-                Str b64 = line.slice(b0, p);
-                if (b64.n > 0 && base64_decode(b64, &decoded) && decoded.n == pk_blob.n &&
-                        ct_eq(decoded.p, pk_blob.p, pk_blob.n))
-                    return true;
-                break;
-            }
-        }
+        while (p < line.n && line.p[p] != ' ' && line.p[p] != '\t')
+            p += 1;
+        Str type = line.slice(0, p);
+        if (!type.eq_c("ssh-ed25519") && !type.eq_c("ecdsa-sha2-nistp256") && !type.eq_c("ssh-rsa"))
+            continue;
+        while (p < line.n && (line.p[p] == ' ' || line.p[p] == '\t'))
+            p += 1;
+        isize b0 = p;
+        while (p < line.n && line.p[p] != ' ' && line.p[p] != '\t')
+            p += 1;
+        Str b64 = line.slice(b0, p);
+        if (b64.n > 0 && base64_decode(b64, &decoded) && decoded.n == pk_blob.n &&
+                ct_eq(decoded.p, pk_blob.p, pk_blob.n))
+            return true;
     }
     false
 }

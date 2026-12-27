@@ -133,6 +133,18 @@ if ssh -V 2>&1 | grep -q OpenSSH; then
 		fi
 		wait "$SRV_PID"
 	fi
+
+	# A key with options, which sshd does not implement, must not log in.
+	if command -v ssh-keygen >/dev/null 2>&1; then
+		ssh-keygen -q -t ed25519 -N "" -f "$d/id_opt" || exit 1
+		echo "command=\"false\" $(cat "$d/id_opt.pub")" > "$d/authorized_keys"
+		start_sshd 22451 -u testuser -k "$d/authorized_keys" || exit 1
+		ssh -F /dev/null -T -o BatchMode=yes -o ConnectTimeout=5 \
+		    -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$d/known_hosts" \
+		    -o IdentitiesOnly=yes -i "$d/id_opt" \
+		    -p 22451 testuser@127.0.0.1 'echo a restricted key logged in' 2> "$d/err"
+		wait "$SRV_PID"
+	fi
 fi
 
 rm -rf "$d"
