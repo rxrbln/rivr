@@ -177,7 +177,8 @@ F(double vaComplex(int n, ...), va_list ap; va_start(ap, n); _Complex float a = 
 #endif
 
 // members of sizes that GCC has no mode for on m68k and SH-4, flexible and empty ones, packed
-// ones, in integer registers on SPARC V9; one across two doublewords
+// ones, in integer registers on SPARC V9; one across two doublewords; bit-fields, which follow each
+// other on m68k
 #ifndef _WIN32
 struct Odd { int a; char b[3]; };
 struct Short3 { struct { short a[3]; } in; short b; };
@@ -188,6 +189,9 @@ struct Empty1 { struct { } none; float a; };
 struct __attribute__((packed)) PkD1 { double a; };
 struct __attribute__((packed)) PkD2 { short b; double a; };
 struct __attribute__((packed)) Span { char a[3]; int b; short c; };
+struct Bits { char a; int b : 17, : 0, c : 3, d : 32; char e; };
+struct Bits1 { int a : 3, : 0; short b; };
+struct Zero { float a, b, z[0]; };
 struct PkCf { struct __attribute__((packed)) { _Complex float z; int a, b; } in; _Complex float z[2]; };
 struct Flex { double a; char b[]; };
 #ifdef __x86_64__  // (clang in memory)
@@ -211,7 +215,10 @@ struct Flex { double a; char b[]; };
   X(Empty, (r.a = x, r.b = 1), r.a + r.b) \
   X(Empty1, r.a = x + 1, r.a) \
   X(PkD2, (r.b = 1, r.a = x), r.a + r.b) \
-  X(Span, (r.b = x, r.c = 1), r.b + r.c)
+  X(Span, (r.b = x, r.c = 1), r.b + r.c) \
+  X(Bits, (r.b = x, r.c = 1, r.d = r.e = 2), r.b + r.c + r.d - r.e) \
+  X(Bits1, (r.a = 1, r.b = (short)x), r.a + r.b) \
+  X(Zero, (r.a = x, r.b = 1), r.a + r.b)
 #define RECORD(T, sets, sum) \
   F(struct T ret##T(int x), struct T r; sets; return r;) \
   F(int arg##T(int x, struct T r, int y), return x + (int)(sum) * 10 + y * 100;)

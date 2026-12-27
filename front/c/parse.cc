@@ -1663,6 +1663,9 @@ Type* CParser::structType() {
 void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
   // AAPCS32 5.3 and AAPCS64 5.9: unnamed bit-fields align their struct too
   bool unnamed = (T.cc == CC_AAPCS32 || T.cc == CC_AAPCS64) && !T.macho;
+  // m68k (GCC): bit-fields follow each other whatever their types, one of width 0 aligns to 16 bits,
+  // one of a whole integer at such a place its structure
+  const bool loose = T.cc == CC_M68K;
   u64 bit = 0, size = 0, packed = 0, whole = 0;
   Vec<Field> fs;
   d->align = minAlign;
@@ -1712,7 +1715,7 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
       endParts();
     bool pk = (structPacked || x.packed) && (!cxx || t->plain()->kind != Type::Struct || ((CStruct*)t->plain()->sd)->layoutPod);
     // #pragma pack replaces a bit-field's packed attribute
-    u32 al = pk && !(x.isBit && (!x.bits || d->pack)) ? 1u : t->align();
+    u32 al = (pk && !(x.isBit && (!x.bits || d->pack))) || (loose && x.bits) ? 1u : t->align();
     d->packed |= al < t->align();
     if (x.align > al)
       al = x.align;
@@ -1757,16 +1760,17 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
       bit = at * 8;
     }
     if (x.isBit && !x.bits) {
+      const u32 to = loose ? 2 : t->align();
       if (!d->isUnion) {
-        bit = alignUp(bit, t->align() * 8);
+        bit = alignUp(bit, to * 8);
         if (bit > MAX_OBJ_BITS)
           cError(d->loc, "%s '%s' is too large", d->what(), S(d->name));
         endRun(i, bit / 8);
       }
       if ((bit + 7) / 8 > size)
         size = (bit + 7) / 8;
-      if (unnamed && t->align() > d->align)
-        d->align = t->align();
+      if ((unnamed || loose) && to > d->align)
+        d->align = to;
       continue;
     }
     if (x.bits) {
@@ -1789,11 +1793,13 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
       // with #pragma pack right after the one before
       if (x.align)
         bit = alignUp(bit, (d->pack && x.align > d->pack ? d->pack : x.align) * 8);
-      if (!pk && !d->pack && bit % (t->align() * 8) + x.bits > unit)
+      if (!pk && !d->pack && !loose && bit % (t->align() * 8) + x.bits > unit)
         bit = alignUp(bit, t->align() * 8);
       if (bit > MAX_OBJ_BITS || x.bits > MAX_OBJ_BITS - bit)
         cError(d->loc, "%s '%s' is too large", d->what(), S(d->name));
       x.bit = (u32)bit;
+      if (loose && !pk && bit % 16 == 0 && x.bits >= 16 && !(x.bits & (x.bits - 1)))
+        al = std::max(al, 2u);
       if (d->isUnion) {
         Field f;
         f.ty = unitType(t);
