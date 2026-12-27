@@ -3477,7 +3477,7 @@ void X86::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   if (r.kind == REL_GOTTPOFF || r.kind == REL_GOTPCREL)
     fatal("internal: GOT relocation in direct link");
   i64 d = (i64)(S - P);
-  if (!fits32(d) && !m32)
+  if (!fits32(d) && !m32 && !ptr32)  // 32-bit addresses wrap
     fatal("relocation out of range");
   u32 v = (u32)d;
   setN(&o.text[r.off], v, 4, bigEndian);
