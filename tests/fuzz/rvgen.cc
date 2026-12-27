@@ -57,7 +57,8 @@ enum { ARGLEN = 16,
        ENUM1 = 8,
        NOPS = 8,
        NCLASS = 3,
-       NVIRT = 4 };
+       NVIRT = 4,
+       NLINK = 16 };  // --links: the nodes, half the places of their hash table
 
 struct Opt {
   uint64_t seed = 1;
@@ -81,6 +82,8 @@ struct Opt {
   int wrap = 0;       // percent of statements in a branch always taken (--wrap)
   int asmPct = 0;     // percent of statements followed by a no-op asm (--asm, for --asm-target)
   int atomicPct = 0;  // percent of statements followed by an atomic operation (--atomic)
+  int casts = 0;      // percent of array elements and statements with addresses computed as integers (--casts)
+  int linkPct = 0;    // percent of statements followed by a walk along linked nodes (--links)
   const struct AsmArch* asmArch = nullptr;
   bool floats = true, calls = true, vectors = true, classes = true, generics = true, loops = true, switches = true;
 };
@@ -319,6 +322,16 @@ static Str genIndex(int len, int d) {
   return "(" + genInt(t, d - 1 < 2 ? d - 1 : 2, false) + " & " + dec(len - 1) + ")";
 }
 
+// an element of an array of len; --casts: by an address computed as an integer, from either end
+static Str element(const Str& a, int len, Ty t, int d) {
+  Str i = genIndex(len, d);
+  if (!O.casts || !R.chance((unsigned)O.casts))
+    return a + "[" + i + "]";
+  bool back = R.chance(30);
+  return cat({"(*(((&", a, "[", back ? dec(len - 1) : Str("0"), "]) as usize ", back ? "- " : "+ ", i,
+              " as usize * sizeof(", tyName[t], ")) as *", tyName[t], "))"});
+}
+
 // the places of type t in a struct at base: their count, the pick-th in *s
 static int structPlaces(const Str& base, int sidx, Ty t, int pick, Str* s, int d) {
   int n = 0;
@@ -327,7 +340,7 @@ static int structPlaces(const Str& base, int sidx, Ty t, int pick, Str* s, int d
       n += structPlaces(pick < 0 ? base : base + "." + f.name, f.sidx, t, pick < 0 ? -1 : pick - n, s, d);
     else if (f.ty == t) {
       if (pick == n)
-        *s = f.len ? base + "." + f.name + "[" + genIndex(f.len, d) + "]" : base + "." + f.name;
+        *s = f.len ? element(base + "." + f.name, f.len, t, d) : base + "." + f.name;
       n++;
     }
   }
@@ -348,7 +361,7 @@ static int varPlaces(const Var& v, Ty t, bool wr, int pick, Str* s, int d) {
     if (v.ty != t)
       return 0;
     if (pick == 0)
-      *s = v.name + "[" + genIndex(v.len, d) + "]";
+      *s = element(v.name, v.len, t, d);
     return 1;
   case StructV:
   case StructP:
@@ -366,7 +379,7 @@ static bool globalPlace(Ty t, bool wr, int d, Str* s) {
   if (k == 1 && !gArray[t].empty()) {
     const GArr& a = gArray[t][R.below((unsigned)gArray[t].size())];
     if (!(wr && a.konst)) {
-      *s = a.name + "[" + genIndex(a.len, d) + "]";
+      *s = element(a.name, a.len, t, d);
       return true;
     }
   }
@@ -947,6 +960,122 @@ static void atomicStmt(int ind, int d) {
   emit(ind, (R.chance(70) && pickPlace(t, true, d, &dst) ? dst + " = " : Str()) + call + ";");
 }
 
+// --casts: stores to a small array of its own by an index just written to a narrow global,
+// the address computed as an integer, then each element read
+static void castStmt(int ind) {
+  const int n = 2 << R.below(4);
+  if (mult * n * 2 > room())
+    return;
+  cost += mult * n * 2;
+  Ty t = randInt();
+  const Str T = tyName[t], a = newName("a");
+  emit(ind, "{");
+  emit(ind + 1, "[" + dec(n) + "]" + T + " " + a + ";");
+  if (R.chance(40))
+    emit(ind + 1, a + "[" + dec(R.below(n)) + "] = " + genInt(t, 1, true) + ";");
+  for (int k = 1 + R.below(2); k-- > 0;) {
+    static const Ty narrow[] = {I8, U8, I16, U16};
+    Ty g = narrow[R.below(4)];
+    Str i = "(" + genInt(g, 2, false) + ")";
+    if (!curPure && !gScalar[g].empty()) {
+      Str s = gScalar[g][R.below((unsigned)gScalar[g].size())];
+      emit(ind + 1, s + " = " + i + ";");
+      i = s;
+    }
+    bool back = R.chance(30), cond = R.chance(30);
+    if (cond)
+      emit(ind + 1, "if (" + genBool(2) + ")");
+    emit(ind + 1 + cond, cat({"*(((&", a, "[", back ? dec(n - 1) : Str("0"), "]) as usize ", back ? "- (" : "+ (", i, " & ", dec(n - 1),
+                              ") as usize * sizeof(", T, ")) as *", T, ") = ", genInt(t, 2, false), ";"}));
+  }
+  for (int k = 0; k < n; k++)
+    emit(ind + 1, "h = h * 31 + (" + a + "[" + dec(k) + "] as u64);");
+  emit(ind, "}");
+}
+
+// --links: a walk of a few nodes from one of them, a search of the hash table, or a node moved
+// behind another; a node's next and skip are never null, so each walk stays among them, half
+// of its functions f and nodes opt are
+static void linkStmt(int ind) {
+  const long steps = 8;
+  if (mult * steps * 2 > room())
+    return;
+  cost += mult * steps * 2;
+  Str p = newName("p"), q = newName("p"), k = newName("k");
+  auto at = [] { return "&lnode[" + genInt(U32, 2, false) + " & " + dec(NLINK - 1) + "]"; };
+  auto next = [] { return Str(R.chance(75) ? ".next" : ".skip"); };
+  auto field = [](const Str& n) {
+    static const char* const f[] = {".key", ".a", ".b"};
+    return "(" + n + f[R.below(3)] + " as u64)";
+  };
+  // a node up to two links from n
+  auto near = [&](const Str& n) {
+    Str r = n;
+    for (unsigned i = R.below(3); i-- > 0;)
+      r += next();
+    return r;
+  };
+  auto write = [&](int in, const Str& n) {
+    if (!curPure && R.chance(40))
+      emit(in, near(n) + (R.chance(50) ? ".a += " : ".b ^= ") + (R.chance(50) ? "1" : "3") + ";");
+  };
+  auto maybe = [&](int in, const Str& n) {
+    if (!R.chance(30))
+      return;
+    Str z = newName("p");
+    bool call = R.chance(60);
+    emit(in, "*LNode " + z + " = " + near(n) + ";");
+    emit(in, "if (" + z + (call ? ".f" : ".opt") + " != null) {");
+    hmix(in + 1, call ? z + ".f(" + field(z) + ")" : field(near(z + ".opt")));
+    emit(in, "}");
+  };
+  emit(ind, "{");
+  unsigned kind = R.below(curPure ? 5 : 6);
+  if (kind < 3) {
+    emit(ind + 1, "*LNode " + p + " = " + at() + ";");
+    if (R.chance(50))
+      hmix(ind + 1, field(near(p) + next()));
+    Str n = next(), more = " && (" + field(near(p) + n) + " & " + dec(1 + R.below(7)) + ") != " + dec(R.below(3));
+    emit(ind + 1, "for (i32 " + k + " = 0; " + k + " < " + dec(1 + R.below(steps)) + (R.chance(60) ? more : Str()) + "; " + k + " += 1) {");
+    bool first = R.chance(50);
+    if (first)
+      emit(ind + 2, p + " = " + p + n + ";");
+    for (unsigned i = 1 + R.below(3); i-- > 0;) {
+      hmix(ind + 2, field(near(p)));
+      write(ind + 2, p);
+    }
+    maybe(ind + 2, p);
+    if (R.chance(30))
+      emit(ind + 2, "if ((" + field(near(p)) + " & 7) == " + dec(R.below(8)) + ")\n" + Str(4 * (size_t)(ind + 3), ' ') + (first && R.chance(50) ? "continue;" : "break;"));
+    if (!first)
+      emit(ind + 2, p + " = " + p + n + ";");
+    emit(ind + 1, "}");
+    hmix(ind + 1, field(near(p)));
+    maybe(ind + 1, p);
+  } else if (kind < 5) {
+    // linear probing, half the places are null
+    Str mask = dec(2 * NLINK - 1);
+    emit(ind + 1, "u64 " + q + " = lnode[" + genInt(U32, 2, false) + " & " + dec(NLINK - 1) + "].key" + (R.chance(25) ? " + 1;" : ";"));
+    emit(ind + 1, "for (u32 " + k + " = " + q + " as u32 & " + mask + "; ltab[" + k + "] != null; " + k + " = (" + k + " + 1) & " + mask + ") {");
+    emit(ind + 2, "*LNode " + p + " = ltab[" + k + "];");
+    emit(ind + 2, "if (" + p + ".key == " + q + (R.chance(50) ? " && " + p + ".b != " + dec(R.below(4)) : Str()) + ") {");
+    hmix(ind + 3, field(near(p)));
+    write(ind + 3, p);
+    emit(ind + 3, "break;");
+    emit(ind + 2, "}");
+    hmix(ind + 2, R.chance(50) ? field(p) : "(" + k + " as u64)");
+    emit(ind + 1, "}");
+  } else {
+    Str n = next(), t = newName("p");
+    emit(ind + 1, "*LNode " + p + " = " + at() + ", " + q + " = " + at() + ", " + t + " = " + p + n + ";");
+    emit(ind + 1, p + n + " = " + t + n + ";");
+    emit(ind + 1, t + n + " = " + q + n + ";");
+    emit(ind + 1, q + n + " = " + t + ";");
+    hmix(ind + 1, field(near(p)));
+  }
+  emit(ind, "}");
+}
+
 static void genBlock(int ind, int n, int d) {
   size_t mark = L.size();
   while (n-- > 0) {
@@ -959,6 +1088,10 @@ static void genBlock(int ind, int n, int d) {
       asmStmt(ind);
     if (O.atomicPct && R.chance((unsigned)O.atomicPct))
       atomicStmt(ind, d);
+    if (O.casts && R.chance((unsigned)O.casts))
+      castStmt(ind);
+    if (O.linkPct && R.chance((unsigned)O.linkPct))
+      linkStmt(ind);
   }
   L.resize(mark);
 }
@@ -1847,6 +1980,11 @@ static void genPrelude() {
                                                                        "fn u64 rodd(u64 x, i32 d) {\n    if (d <= 0)\n        return ~x;\n    reven(x * 3, d - 1)\n}\n\n"
                                                                        "fn u64 fbits(f64 x) {\n    u64 b = bitcast(x);\n    b\n}\n\n"
                                                                        "fn u64 fbits32(f32 x) {\n    u32 b = bitcast(x);\n    b as u64\n}\n\n";
+  if (O.linkPct)
+    out += "struct LNode {\n    *LNode next;\n    u64 key;\n    i32 a;\n    *LNode skip;\n    u8 b;\n    fn u64(u64) f;\n    *LNode opt;\n}\n\n"
+           "fn u64 lfn0(u64 x) {\n    x * 5 ^ x >> 3\n}\n\nfn u64 lfn1(u64 x) {\n    vseed + x\n}\n\n[" +
+           dec(NLINK) + "]LNode lnode;\n[" +
+           dec(2 * NLINK) + "]*LNode ltab;\n\n";
   for (int i = 0; i < NCLASS; i++) {
     Ty t = randInt();
     Str c = "C" + dec(i), T = tyName[t];
@@ -1974,6 +2112,20 @@ static void genInits() {
   for (size_t i = 0; i < structs.size(); i++) {
     fill.push_back("    gs_" + dec(i) + " = mk_" + structs[i].name + "(x + " + dec(i) + ");");
     hash.push_back("    h = h * 31 + gs_" + dec(i) + ".mix();");
+  }
+  if (O.linkPct) {
+    Str n = dec(NLINK), m = dec(NLINK - 1), tm = dec(2 * NLINK - 1);
+    fill.push_back("    for (isize i = 0; i <= " + tm + "; i += 1)\n        ltab[i] = null;\n    for (isize i = 0; i < " + n +
+                   "; i += 1) {\n        *LNode p = &lnode[i];\n        x = x * 6364136223846793005 + 1442695040888963407;\n"
+                   "        p.next = &lnode[(i + 5) & " +
+                   m + "];\n        p.skip = &lnode[(i * 3 + 7) & " + m +
+                   "];\n        p.key = x >> 60;\n        p.a = (x >> 33) as i32;\n        p.b = (x >> 40) as u8;\n"
+                   "        p.f = null;\n        p.opt = null;\n        if ((x >> 50 & 1) != 0)\n            p.f = if ((x >> 51 & 1) != 0) lfn0 else lfn1;\n"
+                   "        if ((x >> 52 & 1) != 0)\n            p.opt = p.skip;\n"
+                   "        u32 s = p.key as u32 & " +
+                   tm + ";\n        while (ltab[s] != null)\n            s = (s + 1) & " + tm +
+                   ";\n        ltab[s] = p;\n    }");
+    hash.push_back("    for (isize i = 0; i < " + n + "; i += 1)\n        h = h * 31 + lnode[i].next.key * 7 + lnode[i].skip.a as u64 + lnode[i].b as u64;");
   }
   int inits = 0, hashes = 0;
   for (size_t at = 0; at < fill.size(); at += CHUNK, inits++) {
@@ -2431,7 +2583,7 @@ static void usage() {
                   "             [--isolate 0|1] [--only FUNCTION] [--profile narrow|wide|vec] [--dead PERCENT]\n"
                   "             [--exhaust FUNCTIONS] [--opaque PERCENT] [--wrap PERCENT]\n"
                   "             [--asm PERCENT --asm-target TARGET]\n"
-                  "             [--atomic PERCENT]\n"
+                  "             [--atomic PERCENT] [--links PERCENT] [--casts PERCENT]\n"
                   "             [--without floats,calls,vectors,classes,generics,loops,switches]\n"
                   "writes a random rivr program to stdout; --dead: the same program with blocks\n"
                   "that are never reached before PERCENT of its statements; --exhaust: functions of\n"
@@ -2442,7 +2594,10 @@ static void usage() {
                   "statements followed by the target's no-op in an asm statement, with variables\n"
                   "through registers and clobbers (exit status 3: no --asm for that target)\n"
                   "--atomic: PERCENT of its statements followed by an atomic operation (for\n"
-                  "targets with atomics)\n");
+                  "targets with atomics); --links: PERCENT of its statements followed by a walk\n"
+                  "along linked nodes, a search of a hash table or a change of the links;\n"
+                  "--casts: PERCENT of the array elements by addresses computed as integers, and of\n"
+                  "the statements followed by stores through such ones\n");
   exit(2);
 }
 
@@ -2492,6 +2647,10 @@ int main(int argc, char** argv) {
       O.asmPct = (int)n;
     else if (a == "--atomic")
       O.atomicPct = (int)n;
+    else if (a == "--casts")
+      O.casts = (int)n;
+    else if (a == "--links")
+      O.linkPct = (int)n;
     else if (a == "--asm-target") {
       for (const AsmArch& t : asmArchs)
         if ((" " + Str(t.targets) + " ").find(" " + v + " ") != Str::npos)
