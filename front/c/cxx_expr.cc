@@ -62,6 +62,7 @@ void CParser::members(CStruct* d, bool structPacked) {
       }
       // a[0] may be anywhere (GNU C), a flexible array is the last member or one of a union
       bool flex = x.ty->kind == Type::Array && !x.ty->len, open = flex && toks[at - 2].k == T_LBRACK;
+      d->zeros = std::max(d->zeros, (u8)(flex + open));
       Spec msp = sp;
       attributes(&msp);
       x.ty = vecOn(x.ty);

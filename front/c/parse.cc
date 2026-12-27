@@ -1667,6 +1667,7 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
   Vec<Field> fs;
   d->align = minAlign;
   d->reqAlign = 0;
+  d->packed = false;
   bool parts = false;
   // adjacent bit-fields, which may share the units they are stored in
   u32 run = ~0u;
@@ -1712,6 +1713,7 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
     bool pk = (structPacked || x.packed) && (!cxx || t->plain()->kind != Type::Struct || ((CStruct*)t->plain()->sd)->layoutPod);
     // #pragma pack replaces a bit-field's packed attribute
     u32 al = pk && !(x.isBit && (!x.bits || d->pack)) ? 1u : t->align();
+    d->packed |= al < t->align();
     if (x.align > al)
       al = x.align;
     if (d->isUnion)

@@ -442,6 +442,8 @@ struct StructDecl {
   u32 reqAlign = 0;  // the largest that an attribute asked for, a member's included
   u8 state = 0;      // layout: 0 not yet, 1 in progress, 2 done
   bool isUnion = false;
+  u8 zeros = 0;              // C, 1: holds an array [0], 2: ends in a flexible one
+  bool packed = false;       // C: members aligned less than their types
   bool multi = false;        // the hidden struct of a function's results
   bool complex = false;      // C's _Complex
   u8 wide = 0;               // 1 __int128, 2 unsigned __int128

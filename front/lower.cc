@@ -16,11 +16,16 @@
 
 static constexpr u32 MAX_CLASSIFIED = 128;  // eight vectors (ELFv2)
 // scalar fields of an aggregate at their offsets, overlapping in unions;
-// depth 1 are its own fields, in marks those within arrays (1), unions (2) and a
-// _Complex member (4)
+// depth 1 are its own fields, in marks those within arrays (1), unions (2), a
+// _Complex member (4) and packed records (8)
 static void abiLeaves(Type* t, u8 cc, u32 base, AbiArg& a, u32 depth = 0, u8 in = 0) {
   Vec<AbiLeaf>& out = a.leaves;
   bool own = depth == 1;
+  if (t->kind == Type::Struct)
+    a.zeros = std::max(a.zeros, t->sd->zeros);
+  // an array of one element has its mode, which SH-4 has none for where it is aligned less
+  if (depth && (t->kind == Type::Struct || t->kind == Type::Array))
+    a.modeless |= (t->size() > 4 ? t->size() < 8 : t->size() == 3) || (cc == CC_SH4 && t->kind == Type::Array && t->len == 1 && (t->elem->kind == Type::Struct || t->elem->kind == Type::Array) && t->align() < std::min(t->size(), (u64)4));
   switch (t->kind) {
   case Type::Struct:
     if (t->sd->lanes && ((cc == CC_SYSV_X64 && t->size() >= 8) || cc == CC_AAPCS64 || cc == CC_MS_X64 || cc == CC_I386 || cc == CC_AAPCS32 || cc == CC_ELFV2 || cc == CC_LP64D || cc >= CC_ILP32D)) {
@@ -35,7 +40,9 @@ static void abiLeaves(Type* t, u8 cc, u32 base, AbiArg& a, u32 depth = 0, u8 in 
     for (Field& fl : t->sd->fields) {
       if (base + fl.off >= MAX_CLASSIFIED && !a.multi)
         break;
-      abiLeaves(fl.ty, cc, base + (u32)fl.off, a, depth + 1, in | (t->sd->isUnion ? 2 : 0) | (t->sd->complex && depth ? 4 : 0));
+      const u32 n = out.n;
+      abiLeaves(fl.ty, cc, base + (u32)fl.off, a, depth + 1, in | (t->sd->isUnion ? 2 : 0) | (t->sd->complex && depth ? 4 : 0) | (t->sd->packed ? 8 : 0));
+      a.empties |= !depth && out.n == n;
       if (fl.begins != 1)
         out.back().begins = fl.begins;
     }

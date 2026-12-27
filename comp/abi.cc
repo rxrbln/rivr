@@ -187,9 +187,11 @@ struct Abi {
   // n members of s bytes: all leaves floats of one size, covering the
   // aggregate without padding, at most max members (union members overlap,
   // the largest counts, as in clang's isHomogeneousAggregate)
-  RIVR_NOINLINE static u32 homogeneous(const AbiArg& a, u32 max, u32& s) {
+  RIVR_NOINLINE u32 homogeneous(const AbiArg& a, u32 max, u32& s) {
+    // GCC: AAPCS and ELFv2 without arrays [0], the others but IA-64 without flexible ones
+    const bool strict = M.cc == CC_AAPCS64 || M.cc == CC_AAPCS32 || M.cc == CC_ELFV2;
     const u8 kind = a.leaves.n ? a.leaves[0].kind : (u8)AK_INT;
-    if (kind != AK_FLOAT && kind != AK_VEC)
+    if ((kind != AK_FLOAT && kind != AK_VEC) || a.zeros > (strict ? 0 : 1 + (M.cc == CC_IA64)))
       return 0;
     s = a.leaves[0].size;
     u32 n = a.size / s;
@@ -237,6 +239,9 @@ struct Abi {
   }
   // word k of the memory image as words of wb bytes
   AbiPiece imageWord(const AbiArg& a, u32 k, u32 wb = 8, bool clamp = false) {
+    // MIPS n64, little endian: GCC expects a word sign-extended, as any
+    if (M.cc == CC_N64 && !M.bigEndian && a.size == 4)
+      return piece(IT_W, 4, true, 0);
     AbiPiece x = piece(IT_W, clamp && a.size < wb ? (u8)a.size : (u8)wb, false, wb * k);
     // big-endian ELFv2 and m68k aggregates below a word are right-justified
     if ((M.cc == CC_M68K || (M.cc == CC_ELFV2 && M.bigEndian)) && a.size < wb)
@@ -325,7 +330,7 @@ struct Abi {
   // bit-field is one); never with a pointer, vector or union
   RIVR_NOINLINE bool riscvFlat(const AbiArg& a, AbiPart& p, u32 gfree, u32 ffree) {
     u32 n = 0, nf = 0, xlen = M.wordBits / 8;
-    if (a.unions || a.dots)
+    if (a.unions || a.dots || a.zeros == 2)
       return false;
     for (const AbiLeaf& l : a.leaves) {
       if (l.kind == AK_PTR || l.kind >= AK_VEC || l.size > (l.kind == AK_FLOAT ? flen() : xlen))
@@ -413,6 +418,15 @@ struct Abi {
       else
         ppc32(IT_F64);
     return true;
+  }
+
+  // SH-4: the floats of size s whose mode gcc gives the aggregate, one or a _Complex' two;
+  // none where it is aligned less (STRICT_ALIGNMENT)
+  u32 sh4Floats(const AbiArg& a, u32& s) {
+    if (a.modeless || a.unions || a.align < 4)
+      return 0;
+    u32 n = homogeneous(a, 2, s);
+    return n == 2 && !a.complex && !(a.leaves[0].in & 4) ? 0 : n;
   }
 
   // the parts of a _Complex as two arguments
@@ -659,7 +673,7 @@ struct Abi {
     case CC_ALPHA: {
       u32 s;
       // GCC: a structure of one float or _Complex float in '...' by reference
-      if (a.dots && !a.complex && !a.unions && homogeneous(a, 2, s) && s == 4 && a.size == (a.leaves[0].in & 4 ? 8 : 4)) {
+      if (a.dots && !a.complex && !a.unions && homogeneous(a, 2, s) && s == 4 && a.align >= 4 && a.size == (a.leaves[0].in & 4 ? 8 : 4)) {
         indirect(p);
         return;
       }
@@ -709,8 +723,8 @@ struct Abi {
       for (u32 k = 0; k < words(a.size); k++) {
         bool d = false;
         for (const AbiLeaf& l : a.leaves)  // (a long double's halves only in a _Complex)
-          d |= l.field && !(l.in & 2) && l.kind == AK_FLOAT && (l.size == 8 || a.complex) && !split && l.off / 8 <= k && 8 * k < l.off + l.size;
-        p.pieces.push(piece(d ? (u8)IT_F64 : (u8)IT_W, 8, false, 8 * k));
+          d |= l.field && !(l.in & 2) && l.kind == AK_FLOAT && (l.size == 8 || a.complex) && !split && !(l.off % 8) && l.off <= 8 * k && 8 * k < l.off + l.size;
+        p.pieces.push(d ? piece(IT_F64, 8, false, 8 * k) : imageWord(a, k));
         slot(dw++, 8, d, -64, 8);
       }
       return;
@@ -749,17 +763,10 @@ struct Abi {
       return;
     }
     case CC_SH4: {
-      // gcc gives a record of one float that float's mode
       u32 s;
-      if (!a.unions && homogeneous(a, 1, s)) {
-        floatPieces(1, s, p);
-        sh4Float(s == 4);
-        return;
-      }
-      if (a.complex && a.leaves[0].kind == AK_FLOAT) {
-        s = a.leaves[0].size;
-        floatPieces(2, s, p);
-        sh4Complex(s == 4);
+      if (u32 n = sh4Floats(a, s)) {
+        floatPieces(n, s, p);
+        n == 1 ? sh4Float(s == 4) : sh4Complex(s == 4);
         return;
       }
       imageWords(a, p, 4);
@@ -951,13 +958,13 @@ struct Abi {
   // any other data, or past those slots, in the integer slots; slot s0 on
   // (results from 0, none on the stack); integer words first, the float
   // fields stored over them
-  static bool sparcFloat(const AbiLeaf& l) { return l.kind == AK_FLOAT && l.size >= 4 && !(l.in & 3) && !(l.off % l.size); }
+  static bool sparcFloat(const AbiLeaf& l) { return l.kind == AK_FLOAT && l.size >= 4 && !(l.in & (1 | 2 | 8)) && !(l.off % l.size); }
   RIVR_NOINLINE void sparc64Agg(const AbiArg& a, AbiPart& p, u32 s0, u32 fpSlots, bool arg) {
     u32 n = words(a.size);
     for (u32 k = 0; k < n; k++) {
       bool any = false;
       for (const AbiLeaf& l : a.leaves)
-        if (l.off / 8 == k)
+        if (l.off < 8 * k + 8 && l.off + l.size > 8 * k)
           any |= !sparcFloat(l) || s0 + k >= fpSlots;
       if (!any)
         continue;
@@ -1449,14 +1456,14 @@ struct Abi {
     case CC_N64: {
       if (a.size > 16)
         return false;
-      bool fl = !a.unions && a.leaves.n && a.leaves.n <= 2;
+      bool fl = !a.unions && !a.empties && a.leaves.n && a.leaves.n <= 2;
       for (const AbiLeaf& l : a.leaves)
         fl &= l.kind == AK_FLOAT && l.field;
       if (!fl) {
         imageWords(a, p);
         return true;
       }
-      if (a.size == 16 && a.leaves.n == 1) {
+      if (a.leaves.n == 1 && a.leaves[0].size == 16) {
         floatPieces(2, 8, p);  // a long double, in f0 and f1 (GCC, not the f2 of the N64 ABI)
         return true;
       }
@@ -1501,6 +1508,8 @@ struct Abi {
     case CC_M68K:
       // gcc's modes: a record of one float in its float mode, else an
       // integer mode of the size or memory (BLKmode)
+      if (a.modeless || a.zeros == 2)
+        return false;
       if (!a.unions && a.leaves.n == 1 && a.leaves[0].kind == AK_FLOAT && a.leaves[0].size == a.size) {
         floatPieces(1, a.size, p);
         return true;
@@ -1529,14 +1538,12 @@ struct Abi {
     // alignment allows (STRICT_ALIGNMENT), in r0/r1; BLKmode in memory
     case CC_SH4: {
       u32 s;
-      if (!a.unions && homogeneous(a, 1, s)) {
-        floatPieces(1, s, p);
+      if (u32 n = sh4Floats(a, s)) {
+        floatPieces(n, s, p);
         return true;
       }
-      if (a.complex && a.leaves[0].kind == AK_FLOAT) {
-        floatPieces(2, a.leaves[0].size, p);
-        return true;
-      }
+      if (a.modeless || a.zeros == 2)
+        return false;
       if (a.size != 1 && !(a.size == 2 && a.align >= 2) && !((a.size == 4 || a.size == 8) && a.align >= 4))
         return false;
       imageWords(a, p, 4, true);
@@ -1697,7 +1704,7 @@ struct Abi {
       u32 r = fp ? rf++ : ri++;
       if (at)
         r = fp ? x.off / 4 : x.off / 8;
-      else if ((sparc || M.cc == CC_SH4) && fp && !(ret.complex && x.size == 4))
+      else if ((sparc || M.cc == CC_SH4) && fp && (ret.multi || x.size != 4))
         r *= 2;
       loc(sig.rets, false, fp, r, 0);
       sig.rets.back().ptr = ret.ptr;

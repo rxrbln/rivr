@@ -449,7 +449,7 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     a.dots = vaD->words || T.cc == CC_SYSV_X64;
     if (T.cc == CC_SYSV_X64)
       m.vec = T.vec;
-    natAlign = T.cc == CC_AAPCS64 ? a.natAlign : a.align;
+    natAlign = T.cc == CC_AAPCS64 || T.cc == CC_AAPCS32 ? a.natAlign : a.align;
     abiSignature(m, args, AbiArg(), sig, true);
     part = std::move(sig.params[0]);
     locs = std::move(sig.locs);

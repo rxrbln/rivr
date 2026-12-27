@@ -34,6 +34,9 @@ struct AbiArg {
   bool unions = false;      // holds a union
   bool vectors = false;     // holds a vector of 16 bytes and more
   bool raised = false;      // i386: an attribute aligned it or a member above a word
+  bool modeless = false;    // m68k, SH-4: a member of a size that GCC has no mode for
+  u8 zeros = 0;             // 1: holds an array [0], 2: ends in a flexible one
+  bool empties = false;     // a member of its own without a scalar
   bool multi = false;       // several results: each in its own register, like arguments
   bool complex = false;     // C's _Complex
   bool extended = false;    // no aggregate, but a long double in halves

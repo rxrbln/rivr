@@ -12,7 +12,7 @@
 #endif
 
 // va_start after a result through memory and after structs on the stack, which end the registers
-#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__m68k__) || defined(__powerpc__) || defined(__riscv) || defined(__arm__) || defined(__mips__) || defined(__sparc__) || defined(__alpha__)
+#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__m68k__) || defined(__powerpc__) || defined(__riscv) || defined(__arm__) || defined(__mips__) || defined(__sparc__) || defined(__alpha__) || defined(__sh__) || defined(__hppa__) || defined(__ia64__) || defined(__i860__) || defined(__BFIN__)
 #define VARIADIC
 struct Big { long a[4]; };
 struct H3 { double a, b, c; };
@@ -31,7 +31,7 @@ F(long vaFew(int n, ...), va_list ap; va_start(ap, n); long r = 0; while (n--) r
 #endif
 
 // structs as arguments of '...'
-#if defined(__x86_64__) || defined(__powerpc64__) || defined(__riscv) || defined(__arm__) || defined(__mips__) || defined(__sparc__) || defined(__alpha__)
+#if defined(__x86_64__) || defined(__powerpc64__) || defined(__riscv) || defined(__arm__) || defined(__mips__) || defined(__sparc__) || defined(__alpha__) || defined(__sh__) || defined(__hppa__) || defined(__ia64__) || defined(__i860__) || defined(__BFIN__)
 #define VASTRUCT
 struct DL { double d; long l; };
 F(long vaStruct(int n, ...),
@@ -40,8 +40,8 @@ F(long vaStruct(int n, ...),
 #endif
 
 // Alpha: a structure of one float or _Complex float in '...' by reference, unions by value
-// (clang's own SPARC V9 callers and callees disagree)
-#if defined(VASTRUCT) && !defined(__sparc__)
+// (clang's own SPARC V9 callers and callees disagree, GCC's on SH-4)
+#if defined(VASTRUCT) && !defined(__sparc__) && !defined(__sh__)
 #define VAFLOATS
 struct Cf { _Complex float z; };
 struct Fl { float f; };
@@ -174,6 +174,48 @@ F(int complexInts(int k, _Complex int a, _Complex unsigned char b, _Complex shor
 F(double vaComplex(int n, ...), va_list ap; va_start(ap, n); _Complex float a = va_arg(ap, _Complex float);
   _Complex short b = va_arg(ap, _Complex short); int c = va_arg(ap, int); _Complex double d = va_arg(ap, _Complex double);
   va_end(ap); return n + __real__ a * 10 + __imag__ a * 100 + __imag__ b * 1000 + c * 10000 + __real__ d * 100000 + __imag__ d * 1000000;)
+#endif
+
+// members of sizes that GCC has no mode for on m68k and SH-4, flexible and empty ones, packed
+// ones, in integer registers on SPARC V9; one across two doublewords
+#ifndef _WIN32
+struct Odd { int a; char b[3]; };
+struct Short3 { struct { short a[3]; } in; short b; };
+struct Array1 { struct { short a; char b, c; } in[1]; int d; };
+struct Cf1 { struct { _Complex float z[1]; } in; };
+struct Empty { struct { } none; float a; int b; };
+struct Empty1 { struct { } none; float a; };
+struct __attribute__((packed)) PkD1 { double a; };
+struct __attribute__((packed)) PkD2 { short b; double a; };
+struct __attribute__((packed)) Span { char a[3]; int b; short c; };
+struct PkCf { struct __attribute__((packed)) { _Complex float z; int a, b; } in; _Complex float z[2]; };
+struct Flex { double a; char b[]; };
+#ifdef __x86_64__  // (clang in memory)
+#define FLEX(X)
+#else
+#define FLEX(X) X(Flex, r.a = x + 1, r.a)
+#endif
+#ifdef __sparc__  // (clang in float registers)
+#define PKFLOATS(X)
+#else
+#define PKFLOATS(X) \
+  X(PkD1, r.a = x + 1, r.a) \
+  X(PkCf, (__real__ r.in.z = x * 3, __imag__ r.in.z = r.in.b = x, __real__ r.z[0] = x * 2 - 1, __imag__ r.z[0] = r.z[1] = x), \
+    __real__ r.in.z + __imag__ r.in.z - __real__ r.z[0] - __imag__ r.z[0])
+#endif
+#define RECORDS(X) FLEX(X) PKFLOATS(X) \
+  X(Odd, (r.a = x, r.b[2] = 1), r.a + r.b[2]) \
+  X(Short3, (r.in.a[2] = (short)x, r.b = 1), r.in.a[2] + r.b) \
+  X(Array1, (r.in[0].a = (short)x, r.in[0].c = 1, r.d = 0), r.in[0].a + r.in[0].c + r.d) \
+  X(Cf1, (__real__ r.in.z[0] = x, __imag__ r.in.z[0] = 1), __real__ r.in.z[0] + __imag__ r.in.z[0]) \
+  X(Empty, (r.a = x, r.b = 1), r.a + r.b) \
+  X(Empty1, r.a = x + 1, r.a) \
+  X(PkD2, (r.b = 1, r.a = x), r.a + r.b) \
+  X(Span, (r.b = x, r.c = 1), r.b + r.c)
+#define RECORD(T, sets, sum) \
+  F(struct T ret##T(int x), struct T r; sets; return r;) \
+  F(int arg##T(int x, struct T r, int y), return x + (int)(sum) * 10 + y * 100;)
+RECORDS(RECORD)
 #endif
 
 // pointers beside integers in one register, in structs of three words, on the stack, returned
@@ -412,6 +454,10 @@ int check(void) {
 #endif
 #endif
 
+#ifdef RECORDS
+#define TRY(T, sets, sum) { struct T r = ret##T(5 * k); if ((int)(sum) != 6 || arg##T(1, r, 2 * k) != 261) return 47; }
+  RECORDS(TRY)
+#endif
 #ifdef REGPARM
   if (regWide((short)k, 2, (3ll * k) << 32, 4) != 4321) return 26;
   if (regEnd(1, 2 * k, 3, 4) != 4321) return 27;
