@@ -393,6 +393,8 @@ struct Linearizer {
         x = b;
   }
   static void reuse(const Linear::Out& o, Inst* from, Inst* to) {
+    if (o.w->args[o.k] != from)  // w reads x twice: listed for each
+      return;
     removeUser(from, o.w);
     o.w->args[o.k] = to;
     to->users.push(o.w);

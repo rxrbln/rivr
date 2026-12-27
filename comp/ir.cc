@@ -1549,8 +1549,8 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
     trimVec(cs.rpoOrd, 65536);
   };
 
-  // phis made trivial by removed predecessors
-  if (!cfgSame && nb > 1) {
+  // phis made trivial by removed predecessors and equal values
+  if (nb > 1) {
     Vec<Block*>& phiBlocks = cs.phiBlocks;
     phiBlocks.clear();
     bool phiChanged = false;
@@ -1604,23 +1604,6 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
         break;
       }
     trimVec(phiBlocks);
-  } else if (cyclicDce) {
-    for (Block* b : f->blocks) {
-      if (!canCyclePhi(b))
-        continue;
-      Inst** ip = b->insts.p;
-      u32 ni = b->insts.n;
-      for (u32 idx = 0; idx < ni; idx++) {
-        Inst* i = ip[idx];
-        if (i->dead)
-          continue;
-        if (i->op == Op::Phi)
-          hasPhi = true;
-        break;
-      }
-      if (hasPhi)
-        break;
-    }
   }
 
   if (!hasPhi || !cyclicDce) {
