@@ -78,7 +78,18 @@ pub fn i64 dup2(i64 oldfd, i64 newfd) {
 
 pub fn i64 fcntl(i64 fd, i64 cmd, i64 arg) return if (cmd == F_DUPFD) krnl_dup_from(fd,
     arg) else -ENOSYS;
-pub fn bool set_nonblock(i64 fd, bool on) return false;
+
+const u32 STATUS_SET = 1 << 31, STATUS_NONBLOCK = 1 << 24;
+
+pub fn bool set_nonblock(i64 fd, bool on) {
+    u32 flags = if (on) STATUS_SET | STATUS_NONBLOCK else STATUS_SET;
+    krnl_ring_call(KRNL_OP_FILE_STATUS, fd as u32, 0, 0, flags) >= 0
+}
+
+pub fn bool is_nonblock(i64 fd) {
+    i64 flags = krnl_ring_call(KRNL_OP_FILE_STATUS, fd as u32, 0, 0, 0);
+    flags >= 0 && (flags as u32 & STATUS_NONBLOCK) != 0
+}
 
 pub const i16 POLLIN = 0x0001;
 pub const i16 POLLOUT = 0x0002;

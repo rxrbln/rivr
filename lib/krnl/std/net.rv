@@ -305,11 +305,14 @@ pub fn i64 tcp_accept(i64 lfd) {
         return -9;
     [16]u8 cid;
     i64 n = 0;
+    bool nonblock = is_nonblock(lfd);
     while n <= 0 || cid[0] < '0' || cid[0] > '9' {
         PollFd p = { lfd as i32, POLLIN, 0 };
-        i64 r = poll(&p, 1, -1);
+        i64 r = poll(&p, 1, if (nonblock) 0 else -1);
         if (r < 0)
             return r;
+        if (r == 0)
+            return -EAGAIN;
         if ((p.revents & POLLIN) == 0)
             return -22;
         krnl_lseek(lfd, 0, 0);

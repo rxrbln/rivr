@@ -1,0 +1,93 @@
+// rivr - Linux loop devices
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.fs;
+import std.string;
+import std.errno;
+import std.args;
+
+const u64 LOOP_SET_FD = 0x4c00;
+const u64 LOOP_CLR_FD = 0x4c01;
+const u64 LOOP_SET_STATUS64 = 0x4c04;
+const u64 LOOP_CTL_GET_FREE = 0x4c82;
+const u32 LO_FLAGS_READ_ONLY = 1;
+
+struct LoopInfo64 {
+    u64 lo_device, lo_inode, lo_rdevice, lo_offset, lo_sizelimit;
+    u32 lo_number, lo_encrypt_type, lo_encrypt_key_size, lo_flags;
+    [64]u8 lo_file_name, lo_crypt_name;
+    [32]u8 lo_encrypt_key;
+    [2]u64 lo_init;
+}
+
+pub fn loop_list() {
+    Dir d("/sys/block");
+    if (!d.ok())
+        fail("/sys/block: %s", strerror(d.err));
+    *u8 name = null;
+    u8 dtype = 0;
+    while d.next(&name, &dtype) {
+        if (!Str(name).starts_with(Str("loop")))
+            continue;
+        [256]u8 p;
+        snprintf(&p[0], sizeof(p), "/sys/block/%s/loop/backing_file", name);
+        i64 fd = open(&p[0]);
+        if (fd < 0)
+            continue;
+        [256]u8 buf;
+        i64 n = read(fd, &buf[0], sizeof(buf) as i64 - 1);
+        close(fd);
+        if n > 0 {
+            while (n > 0 && (buf[(n - 1) as isize] == '\n' || buf[(n - 1) as isize] == '\r'))
+                n -= 1;
+            buf[n as isize] = 0;
+            printf("/dev/%s: %s\n", name, &buf[0]);
+        }
+    }
+}
+
+pub fn i64 loop_find() {
+    i64 fd = open("/dev/loop-control", O_RDWR);
+    if (fd < 0)
+        fail("/dev/loop-control: %s", strerror(fd));
+    defer close(fd);
+    ioctl(fd, LOOP_CTL_GET_FREE, null)
+}
+
+pub fn i64 loop_detach(*u8 dev) {
+    i64 fd = open(dev);
+    if (fd < 0)
+        return fd;
+    defer close(fd);
+    ioctl(fd, LOOP_CLR_FD, null)
+}
+
+pub fn i64 loop_attach(*u8 dev, *u8 file, i64 ffd, i64 offset, bool ro) {
+    i64 lfd = open(dev, if (ro) O_RDONLY else O_RDWR);
+    if (lfd < 0)
+        return lfd;
+    defer close(lfd);
+    i64 r = ioctl(lfd, LOOP_SET_FD, ffd as usize as *u8);
+    if (r < 0)
+        return r;
+
+    if offset > 0 || ro {
+        LoopInfo64 info;
+        mem_set(&info as *u8, 0, sizeof(info));
+        info.lo_offset = offset as u64;
+        if (ro)
+            info.lo_flags = LO_FLAGS_READ_ONLY;
+        isize n = strlen(file) as isize;
+        if (n > 63)
+            n = 63;
+        mem_copy(&info.lo_file_name[0], file, n);
+        r = ioctl(lfd, LOOP_SET_STATUS64, &info as *u8);
+        if r < 0 {
+            ioctl(lfd, LOOP_CLR_FD, null);
+            return r;
+        }
+    }
+    0
+}

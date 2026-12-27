@@ -346,10 +346,11 @@ On krnl, `statx` uses permission bits supplied by the filesystem through
 `kStatMode`, so shell PATH searches respect NFS execute bits. On kernels
 without this extension the existing boot and ext2 lookups still apply.
 
-On krnl, `statfs` reads block and inode counts from `/ext2/.statfs` for
-ext2 and sector and inode counts from `/fs/statfs` for KPFS. As in the
-shell, `df` without a path reports KPFS. Use `df /ext2` or `df -i /ext2`
-for ext2 block or inode usage.
+On krnl, `statfs` asks the kernel for the mount serving the path with
+`kStatMount` and reads its binary `.fsinfo` record. The shared `df`
+reports the root filesystem by default. Use `df .` for the current
+directory or `df -i FILE` for inode usage on the filesystem holding FILE.
+The installed name on krnl is `df-rivr`.
 
 On krnl, `statx` requests modification times through the optional
 `kStatMtime` output. Older kernels retain the ext2 lookup and return zero
@@ -532,6 +533,16 @@ disposable guest with loopback port 32109 free. Set `TMPDIR` to a
 writable directory on each filesystem in turn.
 
 ### Running the remaining system tools on krnl
+
+- `losetup` uses krnl's `kLoop` operation and lists devices through
+  `/dev/loop-control`. As root, use `losetup -f` to find a free name,
+  `losetup -r /dev/loop0 image` to attach an image read-only and
+  `losetup -d /dev/loop0` to detach it after closing the device.
+  `-o` sets a byte offset. The file size must fit the 32-bit krnl
+  file metadata interface.
+- `gatling` uses nonblocking TCP through `kFileStatus`. A nonblocking
+  listener returns `EAGAIN` when no connection is queued, so the same
+  event loop can continue serving open connections.
 
 - `mount --bind SOURCE TARGET` and `umount TARGET` use krnl's
   `kBindMount` operation. Start the matching rivr shell as root with

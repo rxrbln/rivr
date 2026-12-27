@@ -1,0 +1,56 @@
+// rivr - krnl file-backed loop devices
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.bufio;
+import std.fs;
+import std.string;
+import std.errno;
+import std.args;
+
+const u32 FIND = 0, ATTACH = 1, DETACH = 2;
+
+fn bool device_number(*u8 dev, *u32 number) {
+    Str prefix("/dev/loop");
+    Str(dev).starts_with(prefix) && parse_u32(&dev[prefix.n], number)
+}
+
+pub fn loop_list() {
+    i64 fd = open("/dev/loop-control");
+    if (fd < 0)
+        fail("/dev/loop-control: %s", strerror(fd));
+    defer close(fd);
+    Reader rd(fd);
+    Writer w(1);
+    Str line;
+    while (rd.line('\n', &line))
+        w.put(line);
+    w.flush();
+    if (rd.err != 0 || w.err != 0)
+        fail("cannot list loop devices");
+}
+
+pub fn i64 loop_find() return krnl_errno(krnl_ring_call(KRNL_OP_LOOP, 0, 0, 0, FIND));
+
+pub fn i64 loop_detach(*u8 dev) {
+    u32 number;
+    if (!device_number(dev, &number))
+        return -22;
+    krnl_errno(krnl_ring_call(KRNL_OP_LOOP, 0, 0, 0, DETACH, 0, number as u64))
+}
+
+pub fn i64 loop_attach(*u8 dev, *u8 file, i64 ffd, i64 offset, bool ro) {
+    u32 number;
+    if (!device_number(dev, &number) || offset < 0)
+        return -22;
+    Stat st;
+    i64 rc = fstat(ffd, &st);
+    if (rc < 0)
+        return rc;
+    if (!st.is_reg())
+        return -22;
+    krnl_errno(krnl_ring_call(KRNL_OP_LOOP, ffd as u32, 0, 0, ATTACH, offset as u64,
+        number as u64, st.size))
+}

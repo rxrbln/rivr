@@ -6,9 +6,7 @@
 
 import std;
 import std.string;
-import std.vector;
-import std.bufio;
-import std.fs;
+import std.loop;
 import std.errno;
 import std.args;
 
@@ -27,46 +25,6 @@ const []Opt OPTS = [
     { 'r', "read-only", null, Kind.Flag, { .flag = &o.ro }, "set up a read-only loop device" },
 ];
 
-const u64 LOOP_SET_FD = 0x4c00;
-const u64 LOOP_CLR_FD = 0x4c01;
-const u64 LOOP_SET_STATUS64 = 0x4c04;
-const u64 LOOP_CTL_GET_FREE = 0x4c82;
-const u32 LO_FLAGS_READ_ONLY = 1;
-
-struct LoopInfo64 {
-    u64 lo_device, lo_inode, lo_rdevice, lo_offset, lo_sizelimit;
-    u32 lo_number, lo_encrypt_type, lo_encrypt_key_size, lo_flags;
-    [64]u8 lo_file_name, lo_crypt_name;
-    [32]u8 lo_encrypt_key;
-    [2]u64 lo_init;
-}
-
-fn list_all() {
-    Dir d("/sys/block");
-    if (!d.ok())
-        fail("/sys/block: %s", strerror(d.err));
-    *u8 name = null;
-    u8 dtype = 0;
-    while d.next(&name, &dtype) {
-        if (!Str(name).starts_with(Str("loop")))
-            continue;
-        [256]u8 p;
-        snprintf(&p[0], sizeof(p), "/sys/block/%s/loop/backing_file", name);
-        i64 fd = open(&p[0]);
-        if (fd < 0)
-            continue;
-        [256]u8 buf;
-        i64 n = read(fd, &buf[0], sizeof(buf) as i64 - 1);
-        close(fd);
-        if n > 0 {
-            while (n > 0 && (buf[(n - 1) as isize] == '\n' || buf[(n - 1) as isize] == '\r'))
-                n -= 1;
-            buf[n as isize] = 0;
-            printf("/dev/%s: %s\n", name, &buf[0]);
-        }
-    }
-}
-
 fn isize main(isize argc, **u8 argv) {
     Args a("losetup", "[OPTION]... [LOOPDEV [FILE]]", "Set up and control loop devices.", &OPTS[0],
         countof(OPTS));
@@ -75,18 +33,14 @@ fn isize main(isize argc, **u8 argv) {
     if o.all {
         if (a.operands > 0)
             usage_error("extra operand '%s'", a.operand(0));
-        list_all();
+        loop_list();
         return 0;
     }
 
     if o.find {
         if (a.operands > 0)
             usage_error("extra operand '%s'", a.operand(0));
-        i64 fd = open("/dev/loop-control", O_RDWR);
-        if (fd < 0)
-            fail("/dev/loop-control: %s", strerror(fd));
-        i64 n = ioctl(fd, LOOP_CTL_GET_FREE, null);
-        close(fd);
+        i64 n = loop_find();
         if (n < 0)
             fail("LOOP_CTL_GET_FREE: %s", strerror(n));
         printf("/dev/loop%d\n", n);
@@ -99,14 +53,7 @@ fn isize main(isize argc, **u8 argv) {
         isize rc = 0;
         for (isize i = 0; i < a.operands; i += 1) {
             *u8 dev = a.operand(i);
-            i64 fd = open(dev);
-            if fd < 0 {
-                fprintf(stderr, "losetup: %s: %s\n", dev, strerror(fd));
-                rc = 1;
-                continue;
-            }
-            i64 r = ioctl(fd, LOOP_CLR_FD, null);
-            close(fd);
+            i64 r = loop_detach(dev);
             if r < 0 {
                 fprintf(stderr, "losetup: %s: %s\n", dev, strerror(r));
                 rc = 1;
@@ -116,7 +63,7 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     if a.operands == 0 {
-        list_all();
+        loop_list();
         return 0;
     }
     if (a.operands != 2)
@@ -128,30 +75,8 @@ fn isize main(isize argc, **u8 argv) {
     if (ffd < 0)
         fail("%s: %s", file, strerror(ffd));
     defer close(ffd);
-    i64 lfd = open(dev, flags);
-    if (lfd < 0)
-        fail("%s: %s", dev, strerror(lfd));
-    defer close(lfd);
-
-    i64 r = ioctl(lfd, LOOP_SET_FD, ffd as usize as *u8);
+    i64 r = loop_attach(dev, file, ffd, o.offset, o.ro);
     if (r < 0)
         fail("%s: %s", dev, strerror(r));
-
-    if o.offset > 0 || o.ro {
-        LoopInfo64 info;
-        mem_set(&info as *u8, 0, sizeof(info));
-        info.lo_offset = o.offset as u64;
-        if (o.ro)
-            info.lo_flags = LO_FLAGS_READ_ONLY;
-        isize n = strlen(file) as isize;
-        if (n > 63)
-            n = 63;
-        mem_copy(&info.lo_file_name[0], file, n);
-        r = ioctl(lfd, LOOP_SET_STATUS64, &info as *u8);
-        if r < 0 {
-            ioctl(lfd, LOOP_CLR_FD, null);
-            fail("%s: %s", dev, strerror(r));
-        }
-    }
     0
 }

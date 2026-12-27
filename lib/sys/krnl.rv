@@ -50,7 +50,7 @@ pub const u8 KRNL_OP_FILE_CONTROL = 70;
 pub const u8 KRNL_OP_GROUPS = 73;
 pub const u32 KRNL_GROUPS_SET = 1;
 pub const u8 KRNL_OP_UMASK = 74;
-pub const u8 KRNL_OP_BIND_MOUNT = 77;
+pub const u8 KRNL_OP_BIND_MOUNT = 77, KRNL_OP_LOOP = 78;
 pub const u32 KRNL_MOUNT_SESSION = 0, KRNL_MOUNT_BIND = 1, KRNL_MOUNT_DETACH = 2;
 pub const u8 KRNL_OP_LINK = 75;
 
@@ -96,7 +96,7 @@ pub const u32 KRNL_OPEN_NONBLOCK = 1 << 18;
 pub const u32 KRNL_CREATE_MODE = 64;
 pub const u32 KRNL_CREATE_MODE_SHIFT = 8;
 pub const u32 KRNL_UNLINK_DIR = 1;
-pub const u32 KRNL_STAT_NOFOLLOW = 1;
+pub const u32 KRNL_STAT_NOFOLLOW = 1, KRNL_STAT_MOUNT = 2;
 pub const u32 KRNL_STAT_MODE = 4;
 pub const u32 KRNL_STAT_MTIME = 8;
 pub const u32 KRNL_STAT_MODE_VALID = 4096;

@@ -282,68 +282,43 @@ pub fn i64 mknod(*u8 path, u32 mode, u64 dev) {
     set_attributes(path, 0, KRNL_FILE_MKFIFO, &a)
 }
 
-// Both services report used/total pairs of unsigned 32-bit counters.
-fn bool statfs_field(*u8 text, *isize pos, *u8 prefix, *u64 value) {
-    isize i = *pos;
-    for (isize j = 0; prefix[j] != 0; j += 1) {
-        if (text[i] != prefix[j])
-            return false;
-        i += 1;
-    }
-    if (text[i] < '0' || text[i] > '9')
-        return false;
-    u64 v = 0;
-    while text[i] >= '0' && text[i] <= '9' {
-        v = v * 10 + (text[i] - '0') as u64;
-        if (v > 0xffffffff)
-            return false;
-        i += 1;
-    }
-    *pos = i;
-    *value = v;
-    true
+// abi::FsSpace, returned by the filesystem server at its mount point.
+struct KrnlSpace {
+    u64 blocks, free_blocks, available, files, free_files;
+    u32 block_size, fs_type;
+    [64]u8 source;
 }
 
 pub fn i64 statfs(*u8 path, *StatFs out) {
-    bool ext = has_prefix(path, "/ext2", 5) && (path[5] == 0 || path[5] == '/');
-    bool kpfs = has_prefix(path, "/fs", 3) && (path[3] == 0 || path[3] == '/');
-    // Match the shell's default df on the virtual root.
-    if (!ext && !kpfs && !(path[0] == '/' && path[1] == 0))
-        return -38;
-    isize mount_len = if (ext) 5 else 3;
-    if (ext || kpfs) && path[mount_len] == '/' && path[mount_len + 1] != 0 {
-        Stat st;
-        i64 r = stat(path, &st);
-        if (r < 0)
-            return r;
-    }
+    Stat st;
+    i64 rc = stat(path, &st);
+    if (rc < 0)
+        return rc;
+    [4096]u8 mountpoint;
+    rc = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), KRNL_STAT_MOUNT,
+        0, &mountpoint[0] as usize as u64, sizeof(mountpoint) as u64);
+    if (rc < 0)
+        return krnl_errno(rc);
+    String name(&mountpoint[0]);
+    if (name.len() > 1)
+        name.append("/");
+    name.append(".fsinfo");
 
-    [96]u8 text;
-    i64 n = readfile(if (ext) "/ext2/.statfs" else "/fs/statfs", &text[0], sizeof(text) - 1);
+    KrnlSpace space;
+    i64 n = readfile(name.c(), &space as *u8, sizeof(space) as i64);
     if (n < 0)
         return n;
-    text[n as isize] = 0;
-    isize p = 0;
-    u64 used, blocks, iused, files, size = 512;
-    if (!statfs_field(&text[0], &p, if (ext) "blocks=" else "sectors=", &used) ||
-            !statfs_field(&text[0], &p, "/", &blocks) ||
-            !statfs_field(&text[0], &p, " inodes=", &iused) ||
-            !statfs_field(&text[0], &p, "/", &files) || (ext &&
-            !statfs_field(&text[0], &p, " blksize=", &size)) || size == 0 || used > blocks ||
-            iused > files)
+    if (n != sizeof(space) as i64 || space.block_size == 0 || space.free_blocks > space.blocks ||
+            space.available > space.free_blocks || space.free_files > space.files ||
+            space.blocks > ~(0 as u64) / space.block_size as u64)
         return -5;
-    if (text[p] == '\n')
-        p += 1;
-    if (p != n as isize)
-        return -5;
-
-    out.f_type = if (ext) 0xef53 else 0;
-    out.f_bsize = size;
-    out.f_blocks = blocks;
-    out.f_bfree = blocks - used;
-    out.f_bavail = out.f_bfree;
-    out.f_files = files;
-    out.f_ffree = files - iused;
+    out.f_type = space.fs_type as u64;
+    out.f_bsize = space.block_size as u64;
+    out.f_blocks = space.blocks;
+    out.f_bfree = space.free_blocks;
+    out.f_bavail = space.available;
+    out.f_files = space.files;
+    out.f_ffree = space.free_files;
     0
 }
 

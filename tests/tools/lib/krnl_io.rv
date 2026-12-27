@@ -53,6 +53,8 @@ fn sockets(**u8 env) {
         fail("listen");
     defer close(server);
     defer close(udp);
+    if (!set_nonblock(server, true) || tcp_accept(server) != -EAGAIN || !set_nonblock(server, false))
+        fail("nonblocking accept");
     i64 client = tcp_connect(loop, port);
     if (client < 0)
         fail("connect");
@@ -73,6 +75,10 @@ fn sockets(**u8 env) {
 }
 
 fn isize main(isize argc, **u8 argv) {
+    if argc == 3 && strcmp(argv[1], "--ext2") == 0 {
+        StatFs fs;
+        return if (statfs(argv[2], &fs) == 0 && fs.f_type == 0xef53) 0 else 1;
+    }
     if (argc != 2)
         return 1;
     fifo(argv[1]);
