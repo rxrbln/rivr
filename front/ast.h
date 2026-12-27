@@ -93,6 +93,8 @@ struct Types {
   Type* volat(Type* t, bool atom = false);  // atom: C's _Atomic
   Type* aliasing(Type* t);                  // C's may_alias
   Type* aligned(Type* t, u32 al);
+  // C++: without attributes (may_alias, aligned), as template arguments are
+  Type* bare(Type* t);
   Type* fn(Type* ret, const Vec<Type*>& params, bool variadic = false, bool cConv = false);  // interned, equal ones are one
   Type* like(Type* t);
   Type* kin(Type* t, const Type::Ident& id, EnumDecl* ed = nullptr);  // C++: t told apart by id (and ed), interned

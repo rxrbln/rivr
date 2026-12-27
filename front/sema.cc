@@ -202,6 +202,32 @@ Type* Types::aligned(Type* t, u32 al) {
   return qual(t, t->vol, t->atom, t->any, al);
 }
 
+Type* Types::bare(Type* t) {
+  if (t->id.ref)
+    return ref(bare(t->elem), t->id.ref == 2);
+  if (t->isConst())
+    return constOf(bare(unconst(t)));
+  if (t->kind == Type::Array)
+    return array(bare(t->elem), t->len);
+  if (t->kind == Type::Ptr && t->elem && t->id == Type::Ident())
+    if (Type* e = bare(t->elem); e != t->elem)
+      return qual(ptr(e), t->vol, t->atom, false, 0);
+  if (t->kind == Type::Fn) {
+    Type* r = bare(t->elem);
+    bool same = r == t->elem;
+    Vec<Type*> ps;
+    for (Type* p : t->params) {
+      ps.push(bare(p));
+      same &= ps.back() == p;
+    }
+    if (same)
+      return t;
+    Type* f = fn(r, ps, t->variadic, t->cConv);
+    return t->id.quals ? kin(f, t->id) : f;
+  }
+  return t->any || t->al ? qual(t, t->vol, t->atom, false, 0) : t;
+}
+
 bool Type::anyVol() const {
   if (vol)
     return true;

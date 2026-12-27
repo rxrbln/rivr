@@ -324,7 +324,7 @@ void CParser::parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* 
         return;
       }
       SaveVal<bool> in(inTmplArg, false);
-      part(a, typeId());
+      part(a, types.bare(typeId()));
       if (dots && depSig && cxxDependent(a))
         a.ty = cxxDots(full(a.ty, a.cnst, a.isRef, a.isRvalRef)), a.cnst = a.isRef = a.isRvalRef = false;
       args.push(a);
@@ -2119,7 +2119,7 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
       for (Type* p : fty->params)
         if (p != tdots) {
           CxxTmplArg a;
-          part(a, p);
+          part(a, types.bare(p));
           ps.push(a);
         }
       for (auto& p : pats)
@@ -2135,7 +2135,7 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
         Vec<CxxTmplArg> to;
         CxxTmplArg a;
         ret.push(cxxRetPat(ft));
-        part(a, fty->elem);
+        part(a, types.bare(fty->elem));
         to.push(a);
         cxxMatchArgs(ret, to, d, false);
       }
