@@ -5012,12 +5012,11 @@ struct CParser : ConstHooks {
         if ((!object || T.pe || T.macho) && x->fn && x->fn->weak && !cxx) {
           errorAt(x->useLoc, "weak function references require ELF object output");
         } else if (!object && !allowUndef) {
-          if (isCxxName(x->name)) {
-            if (x->fn) {
-              x->fn->undef = true;
-              x->fn->loc = x->useLoc;
-            }
-          } else {
+          // functions are reported where the program reaches them
+          if (x->fn) {
+            x->fn->undef = true;
+            x->fn->loc = x->useLoc;
+          } else if (!isCxxName(x->name)) {
             errorAt(x->useLoc, "'%s' is not defined in the files given", S(x->name));
           }
         }

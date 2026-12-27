@@ -13,6 +13,9 @@ int redone(int x) { return x + 4; }
 inline int here(int x) { return x + 5; }
 extern int here(int);
 int other(int);
+// defined nowhere: only a function calls it that nothing calls
+int nowhere(int);
+static inline int unused(int x) { return nowhere(x); }
 int (*volatile p)(int) = only;
 int main(void) {
   I(only(1)), I(p(1)), I(both(1)), I(gnu(1)), I(redone(1)), I(here(1)), I(other(1)), NL;
