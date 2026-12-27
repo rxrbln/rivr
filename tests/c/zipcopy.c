@@ -1,6 +1,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 // codegen: i386 i686+sse2 bgra pslld
+// codegen: rv64 c906 every2 vsetvli
 // modes: cpu ext
 // structures whose fields are copied to other places, taken apart and put together
 #include "rt.h"
@@ -72,6 +73,12 @@ __attribute__((noinline)) void luma(u8* restrict d, const u8* restrict s, int n)
 __attribute__((noinline)) void evend(double* restrict d, const double* restrict s, int n) {
   for (int i = 0; i < n; i++)
     d[i] = s[2 * i] + s[2 * i + 1];
+}
+__attribute__((noinline)) u32 every2(const u8* s, int n) {
+  u8 r = 0;
+  for (int i = 0; i < n; i++)
+    r += s[2 * i];
+  return r;
 }
 __attribute__((noinline)) void cmul(float* restrict d, const float* restrict a, const float* restrict b, int n) {
   for (int i = 0; i < n; i++) {
@@ -170,6 +177,7 @@ int main(void) {
   RUN(third, f1, f0, sumf)
   RUN(swapd, d1, d0, sumd)
   RUN(evend, d1, d0, sumd)
+  U(every2(b0, 2 * N)), U(every2(b0 + 1, N));
   cmul(f1, f0, f2, N);
   U(sumf(f1, 4 * N + 8));
   inplace(b0, b0, N);

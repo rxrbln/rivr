@@ -1658,10 +1658,10 @@ struct Sel : ISel {
       }
       {
         // vl only set for loads, stores, VLoaded and VRed (all read the vl CSR): rd t1, a
-        // physical def so it stays
+        // physical def so it stays (0.7.1: segLoad takes it for other lanes)
         bool read = halves;
         for (Inst* u : i->users)
-          read |= u->op != ::Op::VLoad && u->op != ::Op::VStore && u->op != ::Op::VLoaded && u->op != ::Op::VRed && u->op != ::Op::VExtract;
+          read |= (u->op != ::Op::VLoad || (xthead() && u->imm >= 2)) && u->op != ::Op::VStore && u->op != ::Op::VLoaded && u->op != ::Op::VRed && u->op != ::Op::VExtract;
         // AVL of at least 2 * VLMAX: rs1 zero, VLMAX (RVV 1.0 6.3)
         u32 avl = a->op == ::Op::Const && a->imm >= 1 << 17 ? ZERO : u32(reg(a));
         putI(VSETVLI, read ? u32(v(i)) : T1, avl, vtype(lg((u32)i->imm), (i32)lmul));
