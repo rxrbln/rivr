@@ -2813,6 +2813,7 @@ bool Opt::loadPRE() {
     return false;
   preValid = false;
   bool any = false, split = false;
+  u32 known = f->nextId;
   auto dom = [&](Block* a, Block* c) {
     if (c->id >= domIn.n)
       c = c->preds[0];
@@ -2877,6 +2878,9 @@ bool Opt::loadPRE() {
           continue;
         }
       }
+      // of a load this pass made a phi, preLoads has what the last iteration read
+      if (phiAd && base->id >= known)
+        continue;
       bool aliased = false;
       for (Inst* s : stores)
         if (mayAlias(s->args[0], irAccessBytes(s), ad, i->size, b, s->tc, i->tc)) {
