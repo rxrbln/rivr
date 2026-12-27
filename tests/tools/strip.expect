@@ -27,5 +27,9 @@ smaller=yes
 == errors
 -- bad exit 1
 E: strip: bad: file format not recognized
+-- truncated exit 1
+E: strip: truncated: truncated ELF header
+-- class exit 1
+E: strip: class: unsupported ELF class or endianness
 -- missing exit 1
 E: strip: missing: No such file or directory

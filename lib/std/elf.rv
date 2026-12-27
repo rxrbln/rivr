@@ -1,0 +1,246 @@
+// rivr - std.elf: ELF32 and ELF64 views over a borrowed file buffer
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.int;
+import std.io;
+import std.string;
+
+// Section header types
+pub const u32 SHT_NULL = 0;
+pub const u32 SHT_PROGBITS = 1;
+pub const u32 SHT_SYMTAB = 2;
+pub const u32 SHT_STRTAB = 3;
+pub const u32 SHT_RELA = 4;
+pub const u32 SHT_HASH = 5;
+pub const u32 SHT_DYNAMIC = 6;
+pub const u32 SHT_NOTE = 7;
+pub const u32 SHT_NOBITS = 8;
+pub const u32 SHT_REL = 9;
+pub const u32 SHT_DYNSYM = 11;
+pub const u32 SHT_INIT_ARRAY = 14;
+pub const u32 SHT_FINI_ARRAY = 15;
+pub const u32 SHT_GNU_HASH = 0x6ffffff6;
+pub const u32 SHT_VERSYM = 0x6fffffff;
+pub const u32 SHT_VERNEED = 0x6ffffffe;
+
+pub const u32 SHT_SYMTAB_SHNDX = 18;
+
+pub const u64 SHF_ALLOC = 2;
+pub const u64 SHF_INFO_LINK = 0x40;
+
+pub const u64 EHDR32_SIZE = 52;
+pub const u64 EHDR64_SIZE = 64;
+pub const u64 PHDR32_SIZE = 32;
+pub const u64 PHDR64_SIZE = 56;
+pub const u64 SHDR32_SIZE = 40;
+pub const u64 SHDR64_SIZE = 64;
+
+pub struct Phdr {
+    u32 p_type, p_flags;
+    u64 p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align;
+}
+
+pub struct Shdr {
+    u32 sh_name, sh_type, sh_link, sh_info;
+    u64 sh_flags, sh_addr, sh_offset, sh_size, sh_addralign, sh_entsize;
+}
+
+pub struct Sym {
+    u32 st_name;
+    u8 st_info, st_other;
+    u16 st_shndx;
+    u64 st_value, st_size;
+}
+
+pub struct Elf {
+    *u8 data;
+    isize len;
+    bool is64, is_be;
+    u8 ei_class, ei_data, ei_version, ei_osabi, ei_abiver;
+    u16 e_type, e_machine, e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx;
+    u32 e_version, e_flags;
+    u64 e_entry, e_phoff, e_shoff;
+
+    fn bool in_bounds(u64 off, u64 sz) return off <= len as u64 && sz <= len as u64 - off;
+
+    fn bool entry_off(u64 base, isize idx, u64 esz, u64 need, *u64 out) {
+        if (idx < 0 || esz == 0 || base > len as u64)
+            return false;
+        u64 avail = len as u64 - base;
+        if (idx as u64 > avail / esz)
+            return false;
+        u64 off = base + idx as u64 * esz;
+        if (!in_bounds(off, need))
+            return false;
+        *out = off;
+        true
+    }
+
+    fn u16 r16(isize off) return if (is_be) load_be16(&data[off]) else load_le16(&data[off]);
+
+    fn u32 r32(isize off) return if (is_be) load_be32(&data[off]) else load_le32(&data[off]);
+
+    fn u64 r64(isize off) return if (is_be) load_be64(&data[off]) else load_le64(&data[off]);
+
+    // Returns null on success or a diagnostic for the file header.
+    fn *u8 parse(*u8 buf, isize n) {
+        data = buf;
+        len = n;
+        if (n < EHDR32_SIZE as isize || buf[0] != 0x7f || buf[1] != 'E' || buf[2] != 'L' ||
+                buf[3] != 'F')
+            return "file format not recognized";
+        ei_class = buf[4];
+        ei_data = buf[5];
+        ei_version = buf[6];
+        ei_osabi = buf[7];
+        ei_abiver = buf[8];
+        if ((ei_class != 1 && ei_class != 2) || (ei_data != 1 && ei_data != 2))
+            return "unsupported ELF class or endianness";
+        is64 = ei_class == 2;
+        is_be = ei_data == 2;
+        if (is64 && n < EHDR64_SIZE as isize)
+            return "truncated ELF header";
+
+        e_type = r16(16);
+        e_machine = r16(18);
+        e_version = r32(20);
+        if is64 {
+            e_entry = r64(24);
+            e_phoff = r64(32);
+            e_shoff = r64(40);
+            e_flags = r32(48);
+            e_ehsize = r16(52);
+            e_phentsize = r16(54);
+            e_phnum = r16(56);
+            e_shentsize = r16(58);
+            e_shnum = r16(60);
+            e_shstrndx = r16(62);
+        } else {
+            e_entry = r32(24) as u64;
+            e_phoff = r32(28) as u64;
+            e_shoff = r32(32) as u64;
+            e_flags = r32(36);
+            e_ehsize = r16(40);
+            e_phentsize = r16(42);
+            e_phnum = r16(44);
+            e_shentsize = r16(46);
+            e_shnum = r16(48);
+            e_shstrndx = r16(50);
+        }
+        null
+    }
+
+    fn bool get_phdr(isize idx, *Phdr p) {
+        u64 esz = e_phentsize as u64, need = if (is64) PHDR64_SIZE else PHDR32_SIZE, off = 0;
+        if (idx < 0 || idx >= e_phnum as isize || esz < need ||
+                !entry_off(e_phoff, idx, esz, need, &off))
+            return false;
+        isize o = off as isize;
+        if is64 {
+            p.p_type = r32(o);
+            p.p_flags = r32(o + 4);
+            p.p_offset = r64(o + 8);
+            p.p_vaddr = r64(o + 16);
+            p.p_paddr = r64(o + 24);
+            p.p_filesz = r64(o + 32);
+            p.p_memsz = r64(o + 40);
+            p.p_align = r64(o + 48);
+        } else {
+            p.p_type = r32(o);
+            p.p_offset = r32(o + 4) as u64;
+            p.p_vaddr = r32(o + 8) as u64;
+            p.p_paddr = r32(o + 12) as u64;
+            p.p_filesz = r32(o + 16) as u64;
+            p.p_memsz = r32(o + 20) as u64;
+            p.p_flags = r32(o + 24);
+            p.p_align = r32(o + 28) as u64;
+        }
+        true
+    }
+
+    fn bool get_shdr(isize idx, *Shdr s) {
+        u64 esz = e_shentsize as u64, need = if (is64) SHDR64_SIZE else SHDR32_SIZE, off = 0;
+        if (idx < 0 || idx >= e_shnum as isize || esz < need ||
+                !entry_off(e_shoff, idx, esz, need, &off))
+            return false;
+        isize o = off as isize;
+        if is64 {
+            s.sh_name = r32(o);
+            s.sh_type = r32(o + 4);
+            s.sh_flags = r64(o + 8);
+            s.sh_addr = r64(o + 16);
+            s.sh_offset = r64(o + 24);
+            s.sh_size = r64(o + 32);
+            s.sh_link = r32(o + 40);
+            s.sh_info = r32(o + 44);
+            s.sh_addralign = r64(o + 48);
+            s.sh_entsize = r64(o + 56);
+        } else {
+            s.sh_name = r32(o);
+            s.sh_type = r32(o + 4);
+            s.sh_flags = r32(o + 8) as u64;
+            s.sh_addr = r32(o + 12) as u64;
+            s.sh_offset = r32(o + 16) as u64;
+            s.sh_size = r32(o + 20) as u64;
+            s.sh_link = r32(o + 24);
+            s.sh_info = r32(o + 28);
+            s.sh_addralign = r32(o + 32) as u64;
+            s.sh_entsize = r32(o + 36) as u64;
+        }
+        true
+    }
+
+    fn bool get_sym(*Shdr sh, isize idx, *Sym sym) {
+        u64 need = if (is64) 24 else 16;
+        u64 esz = if (sh.sh_entsize >= need) sh.sh_entsize else need, off = 0;
+        if (idx < 0 || idx as u64 >= sh.sh_size / esz ||
+                !entry_off(sh.sh_offset, idx, esz, need, &off))
+            return false;
+        isize o = off as isize;
+        if is64 {
+            sym.st_name = r32(o);
+            sym.st_info = data[o + 4];
+            sym.st_other = data[o + 5];
+            sym.st_shndx = r16(o + 6);
+            sym.st_value = r64(o + 8);
+            sym.st_size = r64(o + 16);
+        } else {
+            sym.st_name = r32(o);
+            sym.st_value = r32(o + 4) as u64;
+            sym.st_size = r32(o + 8) as u64;
+            sym.st_info = data[o + 12];
+            sym.st_other = data[o + 13];
+            sym.st_shndx = r16(o + 14);
+        }
+        true
+    }
+
+    fn Str str_at(u64 tab_off, u64 tab_sz, u64 idx) {
+        Str empty;
+        if (idx >= tab_sz || !in_bounds(tab_off, tab_sz))
+            return empty;
+        isize start = (tab_off + idx) as isize, end = (tab_off + tab_sz) as isize, p = start;
+        while (p < end && data[p] != 0)
+            p += 1;
+        Str res(&data[start], p - start);
+        res
+    }
+
+    fn Str shstr(u32 idx) {
+        Str empty;
+        Shdr st;
+        if (!get_shdr(e_shstrndx as isize, &st))
+            return empty;
+        str_at(st.sh_offset, st.sh_size, idx as u64)
+    }
+
+    fn Str sec_str(u32 str_shndx, u32 idx) {
+        Str empty;
+        Shdr st;
+        if (!get_shdr(str_shndx as isize, &st))
+            return empty;
+        str_at(st.sh_offset, st.sh_size, idx as u64)
+    }
+}

@@ -68,6 +68,14 @@ printf 'not an elf file\n' > $d/bad
 $PROG $d/bad 2> $d/err
 echo "-- bad exit $?"
 sed "s|$d/||g; s/^/E: /" $d/err
+printf '\177ELF\002\001' > "$d/truncated"
+printf '\177ELF\003\001' > "$d/class"
+for bad in truncated class; do
+	head -c 46 /dev/zero >> "$d/$bad"
+	$PROG "$d/$bad" 2> "$d/err"
+	echo "-- $bad exit $?"
+	sed "s|$d/||g; s/^/E: /" "$d/err"
+done
 $PROG $d/missing 2> $d/err
 echo "-- missing exit $?"
 sed "s|$d/||g; s/^/E: /" $d/err

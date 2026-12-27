@@ -12,7 +12,7 @@ import std.map;
 import std.bufio;
 import std.args;
 import std.errno;
-import std.fs;
+import std.proc;
 
 struct TopOpts {
     bool batch;
@@ -39,27 +39,25 @@ struct Mem {
 }
 
 struct Proc {
-    i64 pid, rss_k, ticks, dcpu;
-    u32 uid;
-    u8 state;
-    [32]u8 comm;
+    *ProcInfo info;
+    i64 ticks, dcpu;
 }
 
 i32 sort_mode;  // 0: cpu, 1: mem, 2: pid
 
 fn bool proc_before(*Proc a, *Proc b) {
     if (sort_mode == 2)
-        return a.pid < b.pid;
+        return a.info.pid < b.info.pid;
     if sort_mode == 1 {
-        if (a.rss_k != b.rss_k)
-            return a.rss_k > b.rss_k;
-        return a.pid < b.pid;
+        if (a.info.rss_k != b.info.rss_k)
+            return a.info.rss_k > b.info.rss_k;
+        return a.info.pid < b.info.pid;
     }
     if (a.dcpu != b.dcpu)
         return a.dcpu > b.dcpu;
-    if (a.rss_k != b.rss_k)
-        return a.rss_k > b.rss_k;
-    a.pid < b.pid
+    if (a.info.rss_k != b.info.rss_k)
+        return a.info.rss_k > b.info.rss_k;
+    a.info.pid < b.info.pid
 }
 
 fn u64 hash_i64(*i64 k) return hash_u64(k as *u64);
@@ -157,54 +155,6 @@ fn bool read_mem(*Mem m) {
     true
 }
 
-fn bool parse_pid_name(*u8 s, *i64 out) {
-    if (s[0] < '0' || s[0] > '9')
-        return false;
-    i64 v = 0;
-    for (isize i = 0; s[i] != 0; i += 1) {
-        if (s[i] < '0' || s[i] > '9')
-            return false;
-        v = v * 10 + (s[i] - '0') as i64;
-    }
-    *out = v;
-    true
-}
-
-fn bool read_proc(i64 pid, *Proc pr) {
-    [64]u8 pbuf;
-    snprintf(&pbuf[0], 64, "/proc/%d/stat", pid);
-    [1024]u8 buf;
-    isize n = 0;
-    if (!read_file_buf(&pbuf[0], &buf[0], 1024, &n))
-        return false;
-    Str s(&buf[0], n);
-    isize lp = s.find_byte('(', 0);
-    isize rp = s.rfind_byte(')');
-    if (lp < 0 || rp <= lp || rp + 2 >= s.n)
-        return false;
-    pr.pid = pid;
-    isize clen = min(rp - lp - 1, 31);
-    mem_copy(&pr.comm[0], &s.p[lp + 1], clen);
-    pr.comm[clen] = 0;
-    isize pos = rp + 2;
-    pr.state = s.p[pos];
-    pos += 1;
-    // fields after state: ppid(2)..cmajflt(11), utime(12), stime(13), ... rss(22)
-    for (i32 k = 2; k <= 11; k += 1)
-        next_int(s, &pos);
-    i64 utime = next_int(s, &pos);
-    i64 stime = next_int(s, &pos);
-    for (i32 k = 14; k <= 21; k += 1)
-        next_int(s, &pos);
-    i64 rss_pages = next_int(s, &pos);
-    pr.ticks = utime + stime;
-    pr.rss_k = rss_pages * 4;
-    snprintf(&pbuf[0], 64, "/proc/%d", pid);
-    Stat st;
-    pr.uid = if (stat(&pbuf[0], &st) == 0) st.uid else 0;
-    true
-}
-
 fn bool parse_delay(*u8 s, *i64 sec, *i64 nsec) {
     if (s[0] == 0)
         return false;
@@ -299,33 +249,25 @@ fn isize main(isize argc, **u8 argv) {
         i64 did = if (have_prev) cur_cpu.idle - prev_cpu.idle else cur_cpu.idle;
         i64 dwa = if (have_prev) cur_cpu.iowait - prev_cpu.iowait else cur_cpu.iowait;
 
+        Vec<ProcInfo> snapshot;
+        if o.pid > 0 {
+            ProcInfo info;
+            if (read_proc_info(o.pid, &info))
+                snapshot.push(info);
+        } else {
+            list_procs(&snapshot);
+        }
+
         Vec<Proc> procs;
         i64 n_run = 0, n_sleep = 0, n_stop = 0, n_zomb = 0;
-        if o.pid > 0 {
-            Proc pr;
-            if read_proc(o.pid, &pr) {
-                *i64 old = prev_ticks.get(&pr.pid);
-                pr.dcpu = if (have_prev && old != null) max(pr.ticks - *old, 0) else pr.ticks;
-                procs.push(pr);
-            }
-        } else {
-            Dir d("/proc");
-            *u8 name;
-            u8 dtype;
-            while d.next(&name, &dtype) {
-                i64 pid = 0;
-                if (!parse_pid_name(name, &pid))
-                    continue;
-                Proc pr;
-                if (!read_proc(pid, &pr))
-                    continue;
-                *i64 old = prev_ticks.get(&pr.pid);
-                pr.dcpu = if (have_prev && old != null) max(pr.ticks - *old, 0) else pr.ticks;
-                procs.push(pr);
-            }
-        }
-        for (isize i = 0; i < procs.len(); i += 1) {
-            u8 st = procs.at(i).state;
+        for (isize i = 0; i < snapshot.len(); i += 1) {
+            *ProcInfo info = snapshot.at(i);
+            *i64 old = prev_ticks.get(&info.pid);
+            i64 ticks = info.utime + info.stime;
+            Proc row = { .info = info, .ticks = ticks, .dcpu = if (have_prev &&
+                old != null) max(ticks - *old, 0) else ticks };
+            procs.push(row);
+            u8 st = info.state;
             if (st == 'R')
                 n_run += 1;
             else if (st == 'Z')
@@ -364,21 +306,21 @@ fn isize main(isize argc, **u8 argv) {
         for (isize i = 0; i < rows; i += 1) {
             *Proc pr = procs.at(i);
             i64 pcpu = pr.dcpu * 1000 / dtotal;
-            i64 pmem = if (mem.total > 0) pr.rss_k * 1000 / mem.total else 0;
+            i64 pmem = if (mem.total > 0) pr.info.rss_k * 1000 / mem.total else 0;
             i64 mins = pr.ticks / 6000;
             i64 secs = (pr.ticks / 100) % 60;
             i64 cs = pr.ticks % 100;
-            printf("%7d %5d %c ", pr.pid, pr.uid as i64, pr.state);
+            printf("%7d %5d %c ", pr.info.pid, pr.info.uid as i64, pr.info.state);
             print_tenths(pcpu);
             printf(" ");
             print_tenths(pmem);
-            printf(" %8d %2d:%02d.%02d %s\n", pr.rss_k, mins, secs, cs, &pr.comm[0]);
+            printf(" %8d %2d:%02d.%02d %s\n", pr.info.rss_k, mins, secs, cs, &pr.info.comm[0]);
         }
 
         prev_ticks.clear();
         for (isize i = 0; i < procs.len(); i += 1) {
             *Proc pr = procs.at(i);
-            prev_ticks.put(pr.pid, pr.ticks);
+            prev_ticks.put(pr.info.pid, pr.ticks);
         }
         prev_cpu = cur_cpu;
         have_prev = true;

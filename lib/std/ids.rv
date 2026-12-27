@@ -1,8 +1,9 @@
-// rivr - std.ids: the numbers of users and groups by their names
+// rivr - std.ids: user and group names and numbers
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std;
+import std.vector;
 import std.string;
 import std.bufio;
 
@@ -11,20 +12,12 @@ pub fn u32, bool parse_id(Str s) {
     return v as u32, ok;
 }
 
-// look up name in colon-delimited /etc/passwd or /etc/group (field 2 is id)
-pub fn u32, bool lookup_id(*u8 file, Str name) {
-    i64 fd = open(file);
-    if (fd < 0)
-        return 0, false;
-    defer close(fd);
-    Reader r(fd);
+// The name borrows the reader's current line.
+fn bool next_id(*Reader r, *Str name, *u32 id) {
     Str line;
     while r.line('\n', &line) {
         isize c1 = line.find_byte(':', 0);
-        if (c1 < 0)
-            continue;
-        Str field0 = line.slice(0, c1);
-        if (!field0.eq(name))
+        if (c1 <= 0)
             continue;
         isize c2 = line.find_byte(':', c1 + 1);
         if (c2 < 0)
@@ -32,8 +25,27 @@ pub fn u32, bool lookup_id(*u8 file, Str name) {
         isize c3 = line.find_byte(':', c2 + 1);
         if (c3 < 0)
             c3 = line.n;
-        return parse_id(line.slice(c2 + 1, c3));
+        u32 v, bool ok = parse_id(line.slice(c2 + 1, c3));
+        if ok {
+            *name = line.slice(0, c1);
+            *id = v;
+            return true;
+        }
     }
+    false
+}
+
+pub fn u32, bool lookup_id(*u8 file, Str name) {
+    i64 fd = open(file);
+    if (fd < 0)
+        return 0, false;
+    defer close(fd);
+    Reader r(fd);
+    Str key;
+    u32 id;
+    while (next_id(&r, &key, &id))
+        if (key.eq(name))
+            return id, true;
     return 0, false;
 }
 
@@ -42,4 +54,43 @@ pub fn u32, bool resolve_id(*u8 file, Str s) {
     if (ok)
         return id, true;
     lookup_id(file, s)
+}
+
+struct IdName {
+    u32 id;
+    *u8 name;
+}
+
+pub struct IdNames {
+    Vec<IdName> entries;
+
+    ~IdNames() {
+        for (isize i = 0; i < entries.len(); i += 1)
+            free(entries.at(i).name);
+    }
+
+    fn load(*u8 file) {
+        i64 fd = open(file);
+        if (fd < 0)
+            return;
+        defer close(fd);
+        Reader r(fd);
+        Str key;
+        u32 id;
+        while next_id(&r, &key, &id) {
+            *u8 name = alloc(key.n as i64 + 1);
+            mem_copy(name, key.p, key.n);
+            name[key.n] = 0;
+            IdName e = { .id = id, .name = name };
+            entries.push(e);
+        }
+    }
+
+    fn *u8 name_of(u32 id, *u8 buf, isize n) {
+        for (isize i = 0; i < entries.len(); i += 1)
+            if (entries.at(i).id == id)
+                return entries.at(i).name;
+        snprintf(buf, n, "%u", id);
+        buf
+    }
 }

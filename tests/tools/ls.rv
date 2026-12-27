@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std;
+import std.ids;
 import std.string;
 import std.vector;
 import std.bufio;
@@ -54,52 +55,8 @@ struct Entry {
     bool has_stat;
 }
 
-struct IdName {
-    u32 id;
-    *u8 name;
-}
-
-*Vec<IdName> g_users, g_groups;
+*IdNames g_users, g_groups;
 i64 now_sec;
-
-fn load_ids(*u8 file, *Vec<IdName> out) {
-    i64 fd = open(file);
-    if (fd < 0)
-        return;
-    Reader r(fd);
-    Str line;
-    while r.line('\n', &line) {
-        isize c1 = line.find_byte(':', 0);
-        if (c1 <= 0)
-            continue;
-        isize c2 = line.find_byte(':', c1 + 1);
-        if (c2 < 0)
-            continue;
-        isize c3 = line.find_byte(':', c2 + 1);
-        if (c3 < 0)
-            c3 = line.n;
-        Str ids = line.slice(c2 + 1, c3);
-        i64 id, bool ok = ids.to_i64();
-        if (!ok || id < 0)
-            continue;
-        *u8 nm = alloc(c1 as i64 + 1);
-        mem_copy(nm, line.p, c1);
-        nm[c1] = 0;
-        IdName e = { .id = id as u32, .name = nm };
-        out.push(e);
-    }
-    close(fd);
-}
-
-fn *u8 id_to_name(*Vec<IdName> tab, u32 id, *u8 buf, isize n) {
-    for (isize i = 0; i < tab.len(); i += 1) {
-        *IdName e = tab.at(i);
-        if (e.id == id)
-            return e.name;
-    }
-    snprintf(buf, n, "%u", id);
-    buf
-}
 
 fn bool cmp_entry(*Entry a, *Entry b) {
     i32 c = 0;
@@ -226,8 +183,8 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
         *Entry e = ents.at(i);
         total_blocks += e.st.blocks;
         wnlink = max(wnlink, u64_width(e.st.nlink as u64));
-        *u8 un = id_to_name(g_users, e.st.uid, &ubuf[0], sizeof(ubuf));
-        *u8 gn = id_to_name(g_groups, e.st.gid, &gbuf[0], sizeof(gbuf));
+        *u8 un = g_users.name_of(e.st.uid, &ubuf[0], sizeof(ubuf));
+        *u8 gn = g_groups.name_of(e.st.gid, &gbuf[0], sizeof(gbuf));
         wuser = max(wuser, strlen(un) as isize);
         wgroup = max(wgroup, strlen(gn) as isize);
         if o.human {
@@ -259,8 +216,8 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
             w.put(&ibuf[0]);
         }
         format_mode(e.st.mode, &mbuf[0]);
-        *u8 un = id_to_name(g_users, e.st.uid, &ubuf[0], sizeof(ubuf));
-        *u8 gn = id_to_name(g_groups, e.st.gid, &gbuf[0], sizeof(gbuf));
+        *u8 un = g_users.name_of(e.st.uid, &ubuf[0], sizeof(ubuf));
+        *u8 gn = g_groups.name_of(e.st.gid, &gbuf[0], sizeof(gbuf));
         fmt_time(e.st.mtime_sec, &tbuf[0], sizeof(tbuf));
         if o.human {
             format_size(e.st.size, &sbuf[0], sizeof(sbuf));
@@ -366,12 +323,12 @@ fn isize main(isize argc, **u8 argv) {
         }
     }
 
-    Vec<IdName> users, groups;
+    IdNames users, groups;
     g_users = &users;
     g_groups = &groups;
     if o.long_fmt {
-        load_ids("/etc/passwd", &users);
-        load_ids("/etc/group", &groups);
+        users.load("/etc/passwd");
+        groups.load("/etc/group");
         i64 nsec = 0;
         clock_gettime(CLOCK_REALTIME, &now_sec, &nsec);
     }

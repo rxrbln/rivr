@@ -400,6 +400,15 @@ several short reads, since a fast pipe also returns some. The short read
 before the end of a file keeps the size. The size does not grow again;
 `IoSize.reset` starts over for another stream.
 
+## Unix tools
+
+The Unix utilities in `tests/tools/` share the ELF32 and ELF64 reader in
+`std.elf` (both byte orders, views borrow the input buffer). `std.ids`
+resolves names and numbers from passwd and group files. Its `IdNames`
+table owns names for repeated lookups and formats unknown IDs numerically.
+`top`, `ps` and `pgrep` use the same `std.proc` process snapshots, including
+the target-specific accounting of resident memory.
+
 ## Building and Testing
 
 Use `BUILD=objs/check` to build and run the suites with `objs/check/rivr`.

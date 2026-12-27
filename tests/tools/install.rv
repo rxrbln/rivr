@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std;
+import std.ids;
 import std.string;
 import std.iobuf;
 import std.bufio;
@@ -112,39 +113,6 @@ fn u32, bool parse_mode(*u8 spec, bool is_dir) {
         i += 1;
     }
     return mode, true;
-}
-
-fn u32, bool lookup_id(*u8 file, *u8 name) {
-    Str s(name);
-    i64 num, bool ok = s.to_i64();
-    if (ok && num >= 0)
-        return num as u32, true;
-
-    i64 fd = open(file);
-    if (fd < 0)
-        return 0, false;
-    defer close(fd);
-    Reader r(fd);
-    Str line;
-    while r.line('\n', &line) {
-        isize c1 = line.find_byte(':', 0);
-        if (c1 <= 0)
-            continue;
-        Str nm = line.slice(0, c1);
-        if (!nm.eq(s))
-            continue;
-        isize c2 = line.find_byte(':', c1 + 1);
-        if (c2 < 0)
-            continue;
-        isize c3 = line.find_byte(':', c2 + 1);
-        if (c3 < 0)
-            c3 = line.n;
-        Str ids = line.slice(c2 + 1, c3);
-        i64 id, bool iok = ids.to_i64();
-        if (iok && id >= 0)
-            return id as u32, true;
-    }
-    return 0, false;
 }
 
 fn bool mkdir_parents(*u8 path, u32 mode, bool verbose) {
@@ -273,13 +241,13 @@ fn isize main(isize argc, **u8 argv) {
 
     u32 uid = ~0, gid = ~0;
     if o.owner_str != null {
-        u32 u, bool ok = lookup_id("/etc/passwd", o.owner_str);
+        u32 u, bool ok = resolve_id("/etc/passwd", Str(o.owner_str));
         if (!ok)
             fail("invalid user '%s'", o.owner_str);
         uid = u;
     }
     if o.group_str != null {
-        u32 g, bool ok = lookup_id("/etc/group", o.group_str);
+        u32 g, bool ok = resolve_id("/etc/group", Str(o.group_str));
         if (!ok)
             fail("invalid group '%s'", o.group_str);
         gid = g;
