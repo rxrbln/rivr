@@ -24,6 +24,13 @@ F int post(int m, int n) { int i = m; do a[i] = b[i] ^ 5; while (++i < n); retur
 F int postle(int m, int n) { int i = m, s = 0; do s += b[i]; while (++i <= n); return s + i; }
 F int postdown(int n) { int s = 0; do a[n] = b[n], s += b[n]; while (--n); return s; }
 F int postptr(int* d, const int* s, const int* e) { int t = 0; do t += *d++ = *s++; while (s != e); return t; }
+// each length left over from the loop unrolled
+F unsigned lengths(void) {
+  unsigned h = 0;
+  for (int n = 1; n < 40; n++)
+    h = h * 31 + postptr(a, b, b + n);
+  return h;
+}
 F void back(int* d, const int* s, const int* e) { while (s > e) *--d = *--s ^ 5; }
 F int multi(int n) { int i = 0; do { int x = b[i]; if (x & 1) x = -x; a[i] = x; } while (++i < n); return i; }
 // ints with other steps and exits, up to the ends of their range
@@ -95,7 +102,7 @@ int main(void) {
   I(top(2147483610, &k)), I(k), show(), I(bottom(-2147483600, &k)), I(k), show();
   NL;
   long long w[4];
-  I(wraps(0, 5, 0x7ffffffd, w)), I(wraps2(5, 0x7ffffff0)), I(wraps2(3, 0x7ffffffd));
+  U(lengths()), I(wraps(0, 5, 0x7ffffffd, w)), I(wraps2(5, 0x7ffffff0)), I(wraps2(3, 0x7ffffffd));
   NL;
   return 0;
 }

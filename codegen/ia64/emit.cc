@@ -1116,6 +1116,14 @@ struct IaEmitter : Emitter {
     return false;
   }
   u32 curBlock = 0;
+  // a word of a function's descriptor, by the callee's address: where that is
+  // null, not before the test for it
+  void loadDesc(u32 d, u32 a) {
+    Ins& l = add(U_M, ldOp(3, d, a));
+    l.r(a);
+    l.w(d);
+    l.flags = SF_LOAD;
+  }
   RIVR_NOINLINE void expand(const MInst& m) {
     cur = &m;
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
@@ -1605,16 +1613,12 @@ struct IaEmitter : Emitter {
     }
     // through the descriptor at d: the entry, and the callee's gp (pic/objects)
     case P_CALLR: {
-      Ins& l = add(U_M, ldOp(3, R2, d));
-      l.r(d);
-      l.w(R2);
+      loadDesc(R2, d);
       if (T.pic || T.object) {
         Ins& a = add(U_A, adds(R3, 8, d));
         a.r(d);
         a.w(R3);
-        Ins& g = add(U_M, ldOp(3, GP, R3));
-        g.r(R3);
-        g.w(GP);
+        loadDesc(GP, R3);
       }
       Ins& x = add(U_I, movToB(6, R2));
       x.i0 = true;
@@ -1633,9 +1637,7 @@ struct IaEmitter : Emitter {
       break;
     }
     case P_TAILR: {
-      Ins& l = add(U_M, ldOp(3, R2, d));
-      l.r(d);
-      l.w(R2);
+      loadDesc(R2, d);
       Ins& x = add(U_I, movToB(6, R2));
       x.i0 = true;
       x.r(R2);
@@ -2452,12 +2454,6 @@ struct IaEmitter : Emitter {
         if (s < nb)
           preds[s]++;
     }
-    auto hasCode = [&](u32 b) {
-      for (MInst& m : f.blocks[b].insts)
-        if (!(m.flags & MF_DBG))
-          return true;
-      return false;
-    };
     Vec<u32> us, ds;
     bool clob, any = false;
     for (u32 h = 0; h < nb; h++) {
@@ -2489,7 +2485,7 @@ struct IaEmitter : Emitter {
         X = in[nx].sym;
       else if (nx == in.n) {
         X = h + 1;
-        while (X < nb && !hasCode(X))
+        while (X < nb && !blockHasCode(X))
           X++;
       }
       if (X >= nb || L == X)
@@ -2939,6 +2935,33 @@ struct IaEmitter : Emitter {
       if (pipeline(h))
         liveness();
   }
+  // the one block that enters the loop h, by the branches and falling through:
+  // succs may name empty blocks fallThrough folded away; else -1
+  RIVR_NOINLINE i32 preheader(u32 h) const {
+    i32 P = h ? -1 : -2;
+    for (u32 b = 0; b < f.blocks.n && P > -2; b++) {
+      if (b == h || !blockHasCode(b))
+        continue;
+      bool enters = false;
+      const MInst* last = nullptr;
+      for (const MInst& m : f.blocks[b].insts) {
+        if (m.flags & MF_DBG)
+          continue;
+        last = &m;
+        if ((m.op == P_J || m.op == BRC || m.op == CLOOP || m.op == CTOP || m.op == WTOP) && resolveBlock(m.sym) == h)
+          enters = true;
+      }
+      if (last->op == P_JR) {
+        for (u32 s : f.blocks[b].succs)
+          if (resolveBlock(s) == h)
+            return -1;
+      } else if (last->op != P_J && last->op != P_RET && last->op != P_TAIL && last->op != P_TAILR && resolveBlock(b + 1) == h)
+        enters = true;
+      if (enters)
+        P = P < 0 ? (i32)b : -2;
+    }
+    return P < 0 ? -1 : P;
+  }
   // convert single-block stride-k CMP_EQ + BRC self-loops (like unrolled
   // loops stepping a pointer by 2^k until it equals an invariant limit) to
   // counted CLOOP loops so renameFalse keeps FP regs in f8..f15 and SWP runs
@@ -2949,12 +2972,6 @@ struct IaEmitter : Emitter {
         hasLcSave |= m.op == MOVFLC;
     if (!hasLcSave)
       return false;
-    auto hasCode = [&](u32 b) {
-      for (MInst& m : f.blocks[b].insts)
-        if (!(m.flags & MF_DBG))
-          return true;
-      return false;
-    };
     Vec<u32> us, ds;
     bool clob, any = false;
     for (u32 h = 0; h < f.blocks.n; h++) {
@@ -3054,22 +3071,7 @@ struct IaEmitter : Emitter {
         lim = a;
       } else
         continue;
-      // unique external preheader P
-      i32 P = -1;
-      for (u32 pb = 0; pb < f.blocks.n; pb++) {
-        if (pb == h || !hasCode(pb))
-          continue;
-        for (u32 s : f.blocks[pb].succs)
-          if (s == h) {
-            if (P >= 0) {
-              P = -2;
-              break;
-            }
-            P = (i32)pb;
-          }
-        if (P == -2)
-          break;
-      }
+      i32 P = preheader(h);
       if (P < 0)
         continue;
       bool pHasCloop = false;
@@ -3883,40 +3885,9 @@ struct IaEmitter : Emitter {
         return false;
     } else
       return false;
-    // the unique live preheader P entering h (from actual branches and fallthrough,
-    // not stale succs of empty blocks folded away by fallThrough)
-    if (!h)
-      return false;
-    i32 P = -1;
-    for (u32 b = 0; b < f.blocks.n; b++) {
-      if (b == h || !blockHasCode(b))
-        continue;
-      bool enters = false;
-      const MInst* last = nullptr;
-      for (const MInst& m : f.blocks[b].insts) {
-        if (m.flags & MF_DBG)
-          continue;
-        last = &m;
-        if ((m.op == P_J || m.op == BRC || m.op == CLOOP || m.op == CTOP || m.op == WTOP) && resolveBlock(m.sym) == h)
-          enters = true;
-      }
-      if (last && last->op == P_JR)
-        for (u32 s : f.blocks[b].succs)
-          if (resolveBlock(s) == h)
-            enters = true;
-      if (last && last->op != P_J && last->op != P_RET && last->op != P_TAIL && last->op != P_TAILR && last->op != P_JR && resolveBlock(b + 1) == h)
-        enters = true;
-      if (enters) {
-        if (P >= 0)
-          return false;
-        P = (i32)b;
-      }
-    }
+    i32 P = preheader(h);
     if (P < 0)
       return false;
-    for (const MInst& m : f.blocks[(u32)P].insts)
-      if (!(m.flags & MF_DBG) && m.op == P_JR)
-        return false;
     if (!isWhile) {
       bool hasLc = false;
       for (MInst& m : f.blocks[(u32)P].insts)
