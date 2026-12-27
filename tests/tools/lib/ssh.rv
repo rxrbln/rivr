@@ -35,6 +35,9 @@ const *u8 HOST_KEY_ALGOS = "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-256,rsa-sha
 pub const *u8 CIPHER_ALGOS = "chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes128-ctr";
 pub const *u8 MAC_ALGOS = "hmac-sha2-256";
 pub const *u8 COMP_ALGOS = "none";
+// The strict key exchange (draft-miller-sshm-strict-kex): in the first KEXINIT of each side
+pub const *u8 STRICT_CLIENT = "kex-strict-c-v00@openssh.com";
+pub const *u8 STRICT_SERVER = "kex-strict-s-v00@openssh.com";
 
 // RFC 4253 / 4252 / 4254 / 5656 / 8308 / 10042 SSH-2 message numbers
 pub const u8 SSH_MSG_DISCONNECT = 1;
@@ -419,6 +422,48 @@ pub fn activate_cipher(*CipherState cs, CipherMode mode, *u8 k_enc, isize k_len,
     cs.mode = mode;
 }
 
+// the KEXINIT that offers our algorithms; strict: the marker of the first one, or null
+pub fn bool put_kexinit(*SshBuf b, *u8 host_algos, *u8 strict) {
+    [16]u8 cookie;
+    if (!rand_bytes(&cookie[0], sizeof(cookie)))
+        return false;
+    String kex(KEX_ALGOS);
+    if strict != null {
+        kex.push(',');
+        kex.append(strict);
+    }
+    b.put_u8(SSH_MSG_KEXINIT);
+    b.put_bytes(&cookie[0], sizeof(cookie));
+    b.put_s(kex.view());
+    b.put_cstr(host_algos);
+    b.put_cstr(CIPHER_ALGOS);
+    b.put_cstr(CIPHER_ALGOS);
+    b.put_cstr(MAC_ALGOS);
+    b.put_cstr(MAC_ALGOS);
+    b.put_cstr(COMP_ALGOS);
+    b.put_cstr(COMP_ALGOS);
+    b.put_cstr("");
+    b.put_cstr("");
+    b.put_bool(false);
+    b.put_u32(0);
+    true
+}
+
+// RFC 10042 section 2.4, the hybrid shared secret: K = SHA-256(K_PQ || K_CL), a string
+pub fn put_hybrid_secret(*SshBuf k_enc, *u8 ss_pq, *u8 ss_cl) {
+    [SHA256_SIZE]u8 k;
+    Sha256 h;
+    defer {
+        wipe_bytes(&k[0], sizeof(k));
+        wipe_bytes(&h as *u8, sizeof(Sha256));
+    }
+    h.init();
+    h.update(ss_pq, MLKEM768_SS_SIZE);
+    h.update(ss_cl, 32);
+    h.finish(&k[0]);
+    k_enc.put_str(&k[0], SHA256_SIZE);
+}
+
 pub fn hash_str(*Sha256 h, *u8 s, isize len) {
     [4]u8 b;
     store_be32(&b[0], len as u32);
@@ -430,8 +475,11 @@ pub fn hash_str(*Sha256 h, *u8 s, isize len) {
 // RFC 4253 section 7.2 key derivation
 pub fn derive_key(*u8 k_mpint, isize k_len, *u8 h_val, u8 letter, *u8 sid, *u8 out, isize need) {
     [SHA256_SIZE]u8 blk;
-    defer wipe_bytes(&blk[0], sizeof(blk));
     Sha256 st;
+    defer {
+        wipe_bytes(&blk[0], sizeof(blk));
+        wipe_bytes(&st as *u8, sizeof(Sha256));
+    }
     st.init();
     st.update(k_mpint, k_len);
     st.update(h_val, SHA256_SIZE);
@@ -605,7 +653,11 @@ pub struct SshConn {
     i64 read_deadline_ns;
     u64 kex_bytes, kex_pkts;
     bool verbose, quiet;
+    bool strict;  // both sides have the strict key exchange
+    bool keyed;   // the first NEWKEYS arrived
+    bool in_kex;
     *u8 prog;
+    String server_ver;  // a client's
     CipherState tx, rx;
     [SHA256_SIZE]u8 session_id;
     bool has_session_id;
@@ -631,6 +683,8 @@ pub struct SshConn {
     fn *u8 prog_name() return if (prog != null) prog else "ssh";
 
     fn bool send_packet(*u8 payload, isize len) {
+        if (kex_pkts >= 0xffffffff)
+            return false;  // the packet number, chacha20-poly1305's nonce, would repeat
         bool aead_unpadded_len = tx.mode == CipherMode.Aes128Gcm ||
             tx.mode == CipherMode.Chacha20Poly1305;
         isize align = if (tx.mode == CipherMode.None ||
@@ -821,7 +875,13 @@ pub struct SshConn {
         if (!recv_raw_packet())
             return -1;
         u8 msg = rx_pkt.p[0];
+        if (strict && !keyed && msg != SSH_MSG_DISCONNECT)
+            return 1;  // only messages of the key exchange, in their order
         switch msg {
+        case SSH_MSG_KEXINIT:
+            if (server_ver.len() == 0 || in_kex)
+                return 1;
+            return if (do_kex()) 0 else -1;  // the server changes the keys
         case SSH_MSG_IGNORE:
             return 0;
         case SSH_MSG_EXT_INFO:
@@ -859,7 +919,37 @@ pub struct SshConn {
         }
     }
 
-    fn bool exchange_banners(*String server_ver) {
+    // after the peer's first KEXINIT with the names of its key exchanges: strict if it has marker
+    fn bool check_strict(Str peer_kex, *u8 marker) {
+        if (keyed || !namelist_has_c(peer_kex, marker))
+            return true;
+        strict = true;
+        rx.seq == 1  // nothing came before it
+    }
+
+    // NEWKEYS from both sides; each direction has the new keys right after its own
+    fn bool new_keys(CipherMode tx_mode, CipherMode rx_mode, *SshBuf k_enc, *u8 h_val,
+            bool client) {
+        u8 nk = SSH_MSG_NEWKEYS;
+        if (!send_packet(&nk, 1))
+            return false;
+        activate_cipher(&tx, tx_mode, k_enc.p, k_enc.n, h_val, &session_id[0], client);
+        if (strict)
+            tx.seq = 0;
+        if (!recv_packet() || rx_pkt.p[0] != SSH_MSG_NEWKEYS)
+            return false;
+        activate_cipher(&rx, rx_mode, k_enc.p, k_enc.n, h_val, &session_id[0], !client);
+        if (strict)
+            rx.seq = 0;
+        keyed = true;
+        kex_bytes = 0;
+        kex_pkts = 0;
+        if (verbose)
+            fprintf(stderr, "%s: newkeys active%s\n", prog_name(), if (strict) " (strict)" else "");
+        true
+    }
+
+    fn bool exchange_banners() {
         String out;
         out.append(CLIENT_BANNER);
         out.append("\r\n");
@@ -892,33 +982,24 @@ pub struct SshConn {
         false
     }
 
-    fn bool do_kex(Str server_ver) {
-        SshBuf ic;
-        ic.put_u8(SSH_MSG_KEXINIT);
-        [16]u8 cookie;
-        if (!rand_bytes(&cookie[0], sizeof(cookie) as isize))
+    // the client's side of a key exchange: the first, or the server's KEXINIT is in rx_pkt
+    fn bool do_kex() {
+        in_kex = true;
+        defer in_kex = false;
+        SshBuf ic, is_buf;
+        if (keyed)
+            is_buf.put_bytes(rx_pkt.p, rx_pkt.n);
+        if (!put_kexinit(&ic, HOST_KEY_ALGOS, if (keyed) null else STRICT_CLIENT))
             return false;
-        ic.put_bytes(&cookie[0], sizeof(cookie) as isize);
-        ic.put_cstr(KEX_ALGOS);
-        ic.put_cstr(HOST_KEY_ALGOS);
-        ic.put_cstr(CIPHER_ALGOS);
-        ic.put_cstr(CIPHER_ALGOS);
-        ic.put_cstr(MAC_ALGOS);
-        ic.put_cstr(MAC_ALGOS);
-        ic.put_cstr(COMP_ALGOS);
-        ic.put_cstr(COMP_ALGOS);
-        ic.put_cstr("");
-        ic.put_cstr("");
-        ic.put_bool(false);
-        ic.put_u32(0);
-
         if (!send_packet(ic.p, ic.n))
             return false;
-        if (!recv_packet() || rx_pkt.p[0] != SSH_MSG_KEXINIT || rx_pkt.n < 17)
+        if !keyed {
+            if (!recv_packet() || rx_pkt.p[0] != SSH_MSG_KEXINIT)
+                return false;
+            is_buf.put_bytes(rx_pkt.p, rx_pkt.n);
+        }
+        if (is_buf.n < 17)
             return false;
-
-        SshBuf is_buf;
-        is_buf.put_bytes(rx_pkt.p, rx_pkt.n);
 
         SshReader r(&is_buf.p[17], is_buf.n - 17);
         Str s_kex, s_host, s_c2s_enc, s_s2c_enc, s_c2s_mac, s_s2c_mac, s_c2s_cmp, s_s2c_cmp;
@@ -927,7 +1008,7 @@ pub struct SshConn {
         if (!r.get_s(&s_kex) || !r.get_s(&s_host) || !r.get_s(&s_c2s_enc) || !r.get_s(&s_s2c_enc) ||
                 !r.get_s(&s_c2s_mac) || !r.get_s(&s_s2c_mac) || !r.get_s(&s_c2s_cmp) ||
                 !r.get_s(&s_s2c_cmp) || !r.get_s(&s_lang1) || !r.get_s(&s_lang2) ||
-                !r.get_bool(&first_follows))
+                !r.get_bool(&first_follows) || !check_strict(s_kex, STRICT_SERVER))
             return false;
 
         Str neg_kex, neg_host, neg_c2s, neg_s2c, neg_mac_c2s, neg_mac_s2c, neg_cmp1, neg_cmp2;
@@ -964,14 +1045,13 @@ pub struct SshConn {
         [P256_SIZE]u8 p_priv;
         [P256_PUB_SIZE]u8 p_pub;
         [MLKEM768_SS_SIZE]u8 ss_pq;
-        [32]u8 ss_cl, k_raw;
+        [32]u8 ss_cl;
         defer {
             wipe_bytes(&mlkem_dk[0], sizeof(mlkem_dk));
             wipe_bytes(&x_priv[0], sizeof(x_priv));
             wipe_bytes(&p_priv[0], sizeof(p_priv));
             wipe_bytes(&ss_pq[0], sizeof(ss_pq));
             wipe_bytes(&ss_cl[0], sizeof(ss_cl));
-            wipe_bytes(&k_raw[0], sizeof(k_raw));
         }
 
         SshBuf c_init;
@@ -1029,24 +1109,14 @@ pub struct SshConn {
             x25519(&ss_cl[0], &x_priv[0], &s_reply[MLKEM768_CT_SIZE]);
             if (bytes_all_zero(&ss_cl[0], X25519_SIZE))
                 return false;
-            Sha256 kh;
-            kh.init();
-            kh.update(&ss_pq[0], MLKEM768_SS_SIZE);
-            kh.update(&ss_cl[0], X25519_SIZE);
-            kh.finish(&k_raw[0]);
-            k_enc.put_str(&k_raw[0], SHA256_SIZE);
+            put_hybrid_secret(&k_enc, &ss_pq[0], &ss_cl[0]);
         case KexAlgo.Mlkem768Nistp256:
             if (s_reply_len != MLKEM768_CT_SIZE + P256_PUB_SIZE)
                 return false;
             mlkem768_decaps(&mlkem_dk[0], s_reply, &ss_pq[0]);
             if (!p256_ecdh(&p_priv[0], &s_reply[MLKEM768_CT_SIZE], &ss_cl[0]))
                 return false;
-            Sha256 kh;
-            kh.init();
-            kh.update(&ss_pq[0], MLKEM768_SS_SIZE);
-            kh.update(&ss_cl[0], P256_SIZE);
-            kh.finish(&k_raw[0]);
-            k_enc.put_str(&k_raw[0], SHA256_SIZE);
+            put_hybrid_secret(&k_enc, &ss_pq[0], &ss_cl[0]);
         case KexAlgo.Curve25519:
             if (s_reply_len != X25519_SIZE)
                 return false;
@@ -1067,9 +1137,11 @@ pub struct SshConn {
 
         [SHA256_SIZE]u8 h_val;
         Sha256 st;
+        defer wipe_bytes(&st as *u8, sizeof(Sha256));
         st.init();
         hash_str(&st, CLIENT_BANNER, strlen(CLIENT_BANNER) as isize);
-        hash_str(&st, server_ver.p, server_ver.n);
+        Str sv = server_ver.view();
+        hash_str(&st, sv.p, sv.n);
         hash_str(&st, ic.p, ic.n);
         hash_str(&st, is_buf.p, is_buf.n);
         hash_str(&st, ks, ks_len);
@@ -1088,17 +1160,7 @@ pub struct SshConn {
             has_session_id = true;
         }
 
-        u8 nk = SSH_MSG_NEWKEYS;
-        if (!send_packet(&nk, 1))
-            return false;
-        if (!recv_packet() || rx_pkt.p[0] != SSH_MSG_NEWKEYS)
-            return false;
-
-        activate_cipher(&tx, tx_mode, k_enc.p, k_enc.n, &h_val[0], &session_id[0], true);
-        activate_cipher(&rx, rx_mode, k_enc.p, k_enc.n, &h_val[0], &session_id[0], false);
-        if (verbose)
-            fprintf(stderr, "%s: newkeys active\n", prog_name());
-        true
+        new_keys(tx_mode, rx_mode, &k_enc, &h_val[0], true)
     }
 
     fn bool wait_auth_reply(*String methods, *bool success) {
@@ -1257,13 +1319,12 @@ pub struct SshConn {
         }
         fd = sock;
 
-        String server_ver;
-        if !exchange_banners(&server_ver) {
+        if !exchange_banners() {
             fprintf(stderr, "%s: banner exchange failed\n", prog_name());
             close_conn();
             return false;
         }
-        if !do_kex(server_ver.view()) {
+        if !do_kex() {
             fprintf(stderr, "%s: key exchange failed\n", prog_name());
             close_conn();
             return false;

@@ -33,6 +33,7 @@ rc=$?
 wait "$SRV_PID"
 echo "-- exit $rc"
 cat "$d/out"
+grep -o "newkeys active.*" "$d/srv.log"
 
 echo "== stderr and non-zero exit"
 start_sshd 22442 -u testuser -w secret || exit 1
@@ -83,6 +84,13 @@ rc=$?
 wait "$SRV_PID"
 echo "-- exit $rc"
 grep -q 'term=vt100' "$d/out" && echo tty-ok
+
+echo "== new keys within a transfer"
+start_sshd 22450 -u testuser || exit 1
+env -u SSHPASS "$d/ssh" -p 22450 -l testuser 127.0.0.1 "head -c 270000000 /dev/zero" 2> "$d/err" |
+	wc -c | tr -d ' '
+wait "$SRV_PID"
+grep -c "newkeys active" "$d/srv.log"
 
 # OpenSSH independently verifies key exchange, ciphers, and publickey auth.
 if ssh -V 2>&1 | grep -q OpenSSH; then

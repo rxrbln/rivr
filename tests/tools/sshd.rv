@@ -624,24 +624,8 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_k
     }
 
     SshBuf is_buf;
-    is_buf.put_u8(SSH_MSG_KEXINIT);
-    [16]u8 cookie;
-    if (!rand_bytes(&cookie[0], sizeof(cookie) as isize))
+    if (!put_kexinit(&is_buf, SERVER_HOST_KEY_ALGO, if (conn.keyed) null else STRICT_SERVER))
         return false;
-    is_buf.put_bytes(&cookie[0], sizeof(cookie) as isize);
-    is_buf.put_cstr(KEX_ALGOS);
-    is_buf.put_cstr(SERVER_HOST_KEY_ALGO);
-    is_buf.put_cstr(CIPHER_ALGOS);
-    is_buf.put_cstr(CIPHER_ALGOS);
-    is_buf.put_cstr(MAC_ALGOS);
-    is_buf.put_cstr(MAC_ALGOS);
-    is_buf.put_cstr(COMP_ALGOS);
-    is_buf.put_cstr(COMP_ALGOS);
-    is_buf.put_cstr("");
-    is_buf.put_cstr("");
-    is_buf.put_bool(false);
-    is_buf.put_u32(0);
-
     if (!conn.send_packet(is_buf.p, is_buf.n))
         return false;
 
@@ -665,7 +649,7 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_k
     if (!r.get_s(&c_kex) || !r.get_s(&c_host) || !r.get_s(&c_c2s_enc) || !r.get_s(&c_s2c_enc) ||
             !r.get_s(&c_c2s_mac) || !r.get_s(&c_s2c_mac) || !r.get_s(&c_c2s_cmp) ||
             !r.get_s(&c_s2c_cmp) || !r.get_s(&c_lang1) || !r.get_s(&c_lang2) ||
-            !r.get_bool(&first_follows))
+            !r.get_bool(&first_follows) || !conn.check_strict(c_kex, STRICT_CLIENT))
         return false;
 
     Str srv_kex(KEX_ALGOS);
@@ -718,13 +702,12 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_k
     [X25519_SIZE]u8 x_priv, x_pub;
     [P256_SIZE]u8 p_priv;
     [P256_PUB_SIZE]u8 p_pub;
-    [32]u8 ss_cl, k_raw;
+    [32]u8 ss_cl;
     defer {
         wipe_bytes(&ss_pq[0], sizeof(ss_pq));
         wipe_bytes(&x_priv[0], sizeof(x_priv));
         wipe_bytes(&p_priv[0], sizeof(p_priv));
         wipe_bytes(&ss_cl[0], sizeof(ss_cl));
-        wipe_bytes(&k_raw[0], sizeof(k_raw));
     }
 
     SshBuf s_reply, k_enc;
@@ -744,12 +727,7 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_k
             return false;
         s_reply.put_bytes(&mlkem_ct[0], MLKEM768_CT_SIZE);
         s_reply.put_bytes(&x_pub[0], X25519_SIZE);
-        Sha256 kh;
-        kh.init();
-        kh.update(&ss_pq[0], MLKEM768_SS_SIZE);
-        kh.update(&ss_cl[0], X25519_SIZE);
-        kh.finish(&k_raw[0]);
-        k_enc.put_str(&k_raw[0], SHA256_SIZE);
+        put_hybrid_secret(&k_enc, &ss_pq[0], &ss_cl[0]);
     case KexAlgo.Mlkem768Nistp256:
         if (c_init_len != MLKEM768_EK_SIZE + P256_PUB_SIZE)
             return false;
@@ -760,12 +738,7 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_k
             return false;
         s_reply.put_bytes(&mlkem_ct[0], MLKEM768_CT_SIZE);
         s_reply.put_bytes(&p_pub[0], P256_PUB_SIZE);
-        Sha256 kh;
-        kh.init();
-        kh.update(&ss_pq[0], MLKEM768_SS_SIZE);
-        kh.update(&ss_cl[0], P256_SIZE);
-        kh.finish(&k_raw[0]);
-        k_enc.put_str(&k_raw[0], SHA256_SIZE);
+        put_hybrid_secret(&k_enc, &ss_pq[0], &ss_cl[0]);
     case KexAlgo.Curve25519:
         if (c_init_len != X25519_SIZE || !rand_bytes(&x_priv[0], X25519_SIZE))
             return false;
@@ -788,6 +761,7 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_k
 
     [SHA256_SIZE]u8 h_val;
     Sha256 st;
+    defer wipe_bytes(&st as *u8, sizeof(Sha256));
     st.init();
     hash_str(&st, client_ver.p, client_ver.n);
     hash_str(&st, SERVER_BANNER, strlen(SERVER_BANNER) as isize);
@@ -825,17 +799,8 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_k
     if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
         return false;
 
-    u8 nk = SSH_MSG_NEWKEYS;
-    if (!conn.send_packet(&nk, 1))
+    if (!conn.new_keys(tx_mode, rx_mode, &k_enc, &h_val[0], false))
         return false;
-    if (!conn.recv_packet() || conn.rx_pkt.p[0] != SSH_MSG_NEWKEYS)
-        return false;
-
-    // RFC 4253 section 7.2: A/C/E are client->server (server rx), B/D/F are server->client (server tx)
-    activate_cipher(&conn.rx, rx_mode, k_enc.p, k_enc.n, &h_val[0], &conn.session_id[0], true);
-    activate_cipher(&conn.tx, tx_mode, k_enc.p, k_enc.n, &h_val[0], &conn.session_id[0], false);
-    conn.kex_bytes = 0;
-    conn.kex_pkts = 0;
     // RFC 8308: advertise supported publickey signature algorithms (enables RSA-SHA2 and Ed25519).
     if initial_kex && namelist_has_c(c_kex, "ext-info-c") {
         conn.tx_pkt.clear();
@@ -846,8 +811,6 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key, bool peer_k
         if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
             return false;
     }
-    if (conn.verbose)
-        fprintf(stderr, "sshd: newkeys active\n");
     true
 }
 
