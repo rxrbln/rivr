@@ -112,6 +112,16 @@ pub fn i64 terminal_read(i64 fd, *u8 buf, isize cap, *bool last_cr) {
     out as i64
 }
 
+pub const i64 PANE_POLL_MS = 50;
+
+pub fn i64 start_recording(i64 master, *u8 path, *u8 command, **u8 envp) {
+    i64 fd = session_slave(path);
+    if (fd < 0)
+        return fd;
+    defer close(fd);
+    spawn_shell(command, fd, fd, fd, KRNL_SPAWN_TTY)
+}
+
 pub fn i64 start_pane(i64 master, *u8 path, **u8 argv, **u8 envp) {
     i64 fd = session_slave(path);
     if (fd < 0)

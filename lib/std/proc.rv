@@ -10,6 +10,8 @@ import std.fs;
 import std.string;
 import std.vector;
 
+pub const *u8 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin";
+
 // Zero leaves the limit to execve.
 pub const isize SPAWN_ARG_COUNT = 0, SPAWN_ARG_BYTES = 0;
 pub const i64 WNOHANG = 1;
@@ -75,7 +77,7 @@ pub fn i64 execvp(*u8 cmd, **u8 argv, **u8 envp) {
     if (name.find_byte('/', 0) >= 0)
         return execve(cmd, argv, ep);
 
-    Str path_val("/usr/local/bin:/usr/bin:/bin");
+    Str path_val(DEFAULT_PATH);
     for (isize i = 0; ep[i] != null; i += 1) {
         Str entry(ep[i]);
         if entry.n >= 5 && mem_eq(entry.p, "PATH=", 5) {

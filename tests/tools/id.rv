@@ -10,6 +10,7 @@ import std.string;
 import std.vector;
 import std.bufio;
 import std.fields;
+import std.credentials;
 
 bool user, group, groups, names, real;
 
@@ -53,44 +54,31 @@ fn isize main(isize argc, **u8 argv) {
     if (a.operands > 1 || user as i32 + group as i32 + groups as i32 > 1 ||
             ((names || real) && !user && !group && !groups))
         usage_error("invalid options");
+    *u8 dir = account_dir();
+    String passwd, group_file;
+    passwd.append(dir);
+    passwd.append("passwd");
+    group_file.append(dir);
+    group_file.append("group");
     IdNames users;
     IdNames gids;
-    users.load("/etc/passwd");
-    gids.load("/etc/group");
+    users.load(passwd.c());
+    gids.load(group_file.c());
     u32 uid = 0, gid = 0, euid = 0, egid = 0;
     Vec<u32> ids;
     Str line;
     if a.operands == 0 {
-        i64 fd = open("/proc/self/status");
-        if (fd < 0)
+        Vec<u32> supplementary;
+        if (!credentials(&uid, &gid, &euid, &egid, &supplementary))
             fail("cannot read process identity");
-        defer close(fd);
-        Reader r(fd);
-        bool u = false, g = false;
-        while r.line('\n', &line) {
-            Str key = field(&line, ':');
-            if key.eq_c("Uid") {
-                uid = number(field(&line));
-                euid = number(field(&line));
-                u = true;
-            }
-            if key.eq_c("Gid") {
-                gid = number(field(&line));
-                egid = number(field(&line));
-                g = true;
-                add(&ids, gid);
-                add(&ids, egid);
-            }
-            if (key.eq_c("Groups"))
-                while (line.trim().n > 0)
-                    add(&ids, number(field(&line)));
-        }
-        if (!u || !g)
-            fail("missing process identity");
+        add(&ids, gid);
+        add(&ids, egid);
+        for (isize i = 0; i < supplementary.len(); i += 1)
+            add(&ids, *supplementary.at(i));
     } else {
         Str arg(a.operand(0));
         u32 n, bool numeric = parse_id(arg);
-        i64 fd = open("/etc/passwd");
+        i64 fd = open(passwd.c());
         if (fd < 0)
             fail("cannot open passwd");
         Reader r(fd);
@@ -113,7 +101,7 @@ fn isize main(isize argc, **u8 argv) {
         euid = uid;
         egid = gid;
         add(&ids, gid);
-        fd = open("/etc/group");
+        fd = open(group_file.c());
         if (fd < 0)
             fail("cannot open group");
         defer close(fd);

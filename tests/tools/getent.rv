@@ -9,10 +9,11 @@ import std.string;
 import std.net;
 import std.ip;
 import std.fields;
+import std.credentials;
 
 fn bool lookup(*u8 db, *u8 key) {
     String path;
-    path.append("/etc/");
+    path.append(if (Str(db).eq_c("hosts")) "/etc/" else account_dir());
     path.append(db);
     i64 fd = open(path.c());
     bool hosts = Str(db).eq_c("hosts");

@@ -443,19 +443,31 @@ in `tests/tools/options.awk` up to date for hand-written parsers.
 - `env [-i] [-u NAME] [NAME=VALUE ...] [COMMAND ...]` edits an environment,
   then prints it or searches its PATH and replaces the process. `-0` separates
   printed entries with NUL. `which -a NAME` lists executable PATH matches.
-- `id [-ugG] [-nr] [USER]` reads Linux process credentials and the local
-  passwd and group files. `lsof [-p PID] [FILE ...]` lists descriptors via
-  `/proc` and matches the displayed link targets exactly.
+  With PATH unset, both commands search `/bin:/ext2/bin:/fs/bin` on krnl.
+- `id [-ugG] [-nr] [USER]` reads the current credentials and supplementary
+  groups from Linux procfs or the krnl ring. On krnl, `id` and `getent` use
+  the passwd and group files in `/etc`, falling back to `/ext2/etc` when
+  `/etc/passwd` is absent. Numeric user and group IDs are available
+  even on images with no account files.
+- `lsof [-p PID] [FILE ...]` lists descriptors via Linux `/proc` and matches
+  the displayed link targets exactly.
 - `mkfifo -m 640 pipe` sets octal permissions. `od -An -tx1 -v FILE`
   dumps bytes. Use `-j` and `-N` for byte ranges, `-c` for characters, or
   `-t` with x, o or u and a native word size of 1, 2, 4 or 8 bytes.
-- `nproc` counts CPUs in the current Linux affinity mask. `--all` reads the
-  possible CPU list from sysfs. `taskset -pc PID` displays a CPU list.
+- `nproc` counts CPUs in the current affinity mask. `--all` reads the
+  possible CPU list from Linux sysfs or enumerates krnl's `/dev/cpu`.
+  `taskset -pc PID` displays a CPU list.
   `taskset -c 2,4-6 COMMAND ...` runs a command with that affinity.
   Without `-c` the mask is hexadecimal.
 - `stty` reads and changes size, echo, canonical mode, signal handling and
   newline translation. `script -qec 'COMMAND' FILE` records terminal output
   and returns the command status. Without `-c` it starts an interactive shell.
+  On krnl it uses the boot shell and drains the PTY after the child exits.
+
+Run `sh tests/tools/krnl-system.sh` as root in a disposable two-CPU krnl
+guest with these rivr tools first on PATH. It exercises affinity, command
+lookup, credentials, loopback ping and session recording. With account files
+installed, the test expects root to have user and group ID zero.
 
 ### Network utilities
 
@@ -479,8 +491,13 @@ in `tests/tools/options.awk` up to date for hand-written parsers.
   including IPv6. The Linux `/proc/net` readers use the kernel byte order
   from the BTF header when available, otherwise the program's byte order.
 - `ping -c 3 HOST` uses a Linux IPv4 ICMP datagram socket. The caller's
-  group must be allowed by `ping_group_range`. `getent` reads local
-  passwd, group and hosts files and can resolve IPv4 hostnames through DNS.
+  group must be allowed by `ping_group_range`. On krnl, `ping [-6] [HOST]`
+  sends one query by default through `/dev/net/ping` or `/dev/net/ping6`.
+  Omitting HOST selects the gateway. `-c` counts net-srv queries, each
+  of which can retry internally. `-W SEC` bounds each query and `-q`
+  prints only the summary.
+- `getent` reads local passwd, group and hosts files and can resolve IPv4
+  hostnames through DNS.
 - `wget [-q] [-c] [-O FILE] URL` shares the transfer engine with `rurl`,
   follows redirects and writes one URL to its basename or `index.html`.
   Use `-O -` for standard output.

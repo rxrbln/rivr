@@ -1,0 +1,65 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.net;
+import std.ip;
+import std.int;
+import std.time;
+import std.string;
+import std.io;
+import std.sys;
+import sys;
+
+pub fn isize ping_host(*u8 host, bool v6, i64 count, i64 seconds, bool quiet) {
+    if (host == null || v6)
+        usage_error("expected an IPv4 host");
+    if (seconds == 0)
+        seconds = 1;
+    u32 ip;
+    if (!resolve_ipv4(Str(host), &ip))
+        fail("unknown host");
+    i64 fd = syscall(NR_SOCKET, AF_INET, SOCK_DGRAM, 1);
+    if (fd < 0)
+        fail("cannot open ICMP datagram socket");
+    defer close(fd);
+    String addr;
+    format_ipv4(ip, &addr);
+    printf("PING %s (%s)\n", host, addr.c());
+    i64 received = 0, sent = 0;
+    while count == 0 || sent < count {
+        [64]u8 packet;
+        mem_set(&packet[0], 0, sizeof(packet));
+        packet[0] = 8;
+        sent += 1;
+        store_be16(&packet[6], sent as u16);
+        i64 start = now_ns();
+        store_be64(&packet[8], start as u64);
+        if (udp_sendto(fd, ip, 0, &packet[0], sizeof(packet)) < 0)
+            fail("send failed");
+        PollFd p = { .fd = fd as i32, .events = POLLIN };
+        while true {
+            i64 left = seconds * NS_PER_SEC - (now_ns() - start);
+            if (left <= 0 || poll(&p, 1, (left + 999999) / 1000000) <= 0)
+                break;
+            u32 peer;
+            i64 n = udp_recvfrom(fd, &packet[0], sizeof(packet), 0, &peer, null);
+            if (n < 0)
+                break;
+            if (n != sizeof(packet) as i64 || peer != ip || packet[0] != 0 ||
+                    load_be16(&packet[6]) != sent as u16 || load_be64(&packet[8]) != start as u64)
+                continue;
+            received += 1;
+            if (!quiet)
+                printf("%d bytes from %s: icmp_seq=%d time=%d us\n", n, addr.c(), sent,
+                    (now_ns() - start) / 1000);
+            break;
+        }
+        i64 rest = NS_PER_SEC - (now_ns() - start);
+        if (rest > 0 && sent != count)
+            nanosleep(0, rest);
+    }
+    printf("%d packets transmitted, %d received\n", sent, received);
+    if (received == 0) 1 else 0
+}

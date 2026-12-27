@@ -7,7 +7,7 @@ import std;
 import std.args;
 import std.string;
 import lib.cpus;
-import std.fields;
+import std.affinity;
 
 bool all;
 i64 ignore;
@@ -24,7 +24,7 @@ fn isize main(isize argc, **u8 argv) {
         fail("cannot read CPU affinity");
     if all {
         String s;
-        if (!first_line("/sys/devices/system/cpu/possible", &s) || !set.parse(s.view(), true))
+        if (!configured_cpus(&s) || !set.parse(s.view(), true))
             fail("cannot read configured CPUs");
     }
     printf("%d\n", max(1, set.count() as i64 - ignore));

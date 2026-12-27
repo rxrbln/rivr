@@ -1,0 +1,26 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.vector;
+import std.string;
+import std.fields;
+import sys;
+
+pub fn i64 get_affinity(i64 pid, *Vec<usize> words) {
+    words.clear();
+    words.push(0);
+    while true {
+        i64 r = syscall(NR_SCHED_GETAFFINITY, pid, words.len() * sizeof(usize), words.data());
+        if (r != -22)
+            return r;
+        for (isize i = words.len(); i > 0; i -= 1)
+            words.push(0);
+    }
+}
+
+pub fn i64 set_affinity(i64 pid, *Vec<usize> words) return syscall(NR_SCHED_SETAFFINITY, pid,
+    words.len() * sizeof(usize), words.data());
+
+pub fn bool configured_cpus(*String list) return first_line("/sys/devices/system/cpu/possible",
+    list);

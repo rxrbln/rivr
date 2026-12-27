@@ -39,8 +39,7 @@ fn isize main(isize argc, **u8 argv) {
     Winsize ws;
     if (winsize(stdin, &ws))
         session_size(master, ws.ws_row as isize, ws.ws_col as isize);
-    [4]*u8 av = ["/bin/sh", if (command == null) null else "-c", command, null];
-    i64 pid = start_pane(master, path.c(), &av[0], &argv[argc + 1]);
+    i64 pid = start_recording(master, path.c(), command, &argv[argc + 1]);
     if (pid < 0)
         fail("cannot start shell");
     if (!quiet)
@@ -54,9 +53,20 @@ fn isize main(isize argc, **u8 argv) {
     }
     [2]PollFd fds = [{ .fd = master as i32, .events = POLLIN }, { .fd = 0, .events = POLLIN }];
     [4096]u8 buf;
-    bool ok = true;
+    bool ok = true, exited = false;
+    i32 status;
     while true {
-        i64 r = poll(&fds[0], countof(fds), -1);
+        if !exited && PANE_POLL_MS >= 0 {
+            i64 child = waitpid(pid, &status, WNOHANG);
+            if child < 0 {
+                ok = false;
+                break;
+            }
+            exited = child == pid;
+        }
+        i64 r = poll(&fds[0], if (exited) 1 else countof(fds), if (exited) 0 else PANE_POLL_MS);
+        if (exited && r == 0)
+            break;
         if (r == -4)
             continue;
         if r < 0 {
@@ -72,7 +82,7 @@ fn isize main(isize argc, **u8 argv) {
                 break;
             }
         }
-        if fds[1].revents != 0 {
+        if !exited && fds[1].revents != 0 {
             i64 n = read(stdin, &buf[0], sizeof(buf));
             if n <= 0 {
                 fds[1].fd = -1;
@@ -86,8 +96,7 @@ fn isize main(isize argc, **u8 argv) {
     if (tty)
         session_setattr(stdin, &saved);
     close(master);
-    i32 status;
-    if (waitpid(pid, &status, 0) < 0 || !ok)
+    if ((!exited && waitpid(pid, &status, 0) < 0) || !ok)
         return 1;
     if (!quiet)
         printf("Script done, file is %s\n", file);

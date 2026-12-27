@@ -38,6 +38,7 @@ pub const u8 KRNL_OP_SETUID = 39;
 pub const u8 KRNL_OP_FORK = 41;
 pub const u8 KRNL_OP_EXEC = 42;
 pub const u8 KRNL_OP_SIGACTION = 43;
+pub const u8 KRNL_OP_SET_AFFINITY = 47;
 pub const u8 KRNL_OP_DUP2 = 49;
 pub const u8 KRNL_OP_FTRUNCATE = 52;
 pub const u8 KRNL_OP_ISATTY = 53;

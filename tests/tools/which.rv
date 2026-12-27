@@ -23,7 +23,7 @@ fn isize main(isize argc, **u8 argv) {
     isize status = 0;
     for (isize i = 0; i < a.operands; i += 1) {
         Str name(a.operand(i));
-        Str dirs(if (path == null) "/bin:/usr/bin" else path);
+        Str dirs(if (path == null) DEFAULT_PATH else path);
         bool direct = name.find_byte('/', 0) >= 0, found = false;
         while true {
             String file;

@@ -5,7 +5,7 @@ import std;
 import std.sys;
 import std.vector;
 import std.string;
-import sys;
+import std.affinity;
 import std.fields;
 
 const isize bits = sizeof(usize) * 8;
@@ -13,18 +13,9 @@ const isize bits = sizeof(usize) * 8;
 pub struct CpuSet {
     Vec<usize> words;
     fn i64 get(i64 pid) {
-        words.clear();
-        words.push(0);
-        while true {
-            i64 r = syscall(NR_SCHED_GETAFFINITY, pid, words.len() * sizeof(usize), words.data());
-            if (r != -22)
-                return r;
-            for (isize i = words.len(); i > 0; i -= 1)
-                words.push(0);
-        }
+        get_affinity(pid, &words)
     }
-    fn i64 apply(i64 pid) return syscall(NR_SCHED_SETAFFINITY, pid, words.len() * sizeof(usize),
-        words.data());
+    fn i64 apply(i64 pid) return set_affinity(pid, &words);
     fn bool has(isize i) return (*words.at(i / bits) & ((1 as usize) << (i % bits))) != 0;
     fn isize count() {
         isize n = 0;

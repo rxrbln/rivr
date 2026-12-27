@@ -1,0 +1,48 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.vector;
+import std.string;
+import std.fs;
+import std.errno;
+import sys;
+
+fn i64 affinity(i64 pid, *Vec<usize> words, bool set) {
+    i64 r = krnl_ring_call(KRNL_OP_SET_AFFINITY, pid as u32, words.data() as usize as u64,
+        (words.len() * sizeof(usize)) as u32, set as u32);
+    if (r == KRNL_ERR_NOENT) -ESRCH else krnl_errno(r)
+}
+
+// kSetAffinity reports the full byte count even for a short read.
+pub fn i64 get_affinity(i64 pid, *Vec<usize> words) {
+    words.clear();
+    words.push(0);
+    while true {
+        i64 n = affinity(pid, words, false);
+        if (n <= (words.len() * sizeof(usize)) as i64)
+            return n;
+        while (words.len() * sizeof(usize) < n as isize)
+            words.push(0);
+    }
+}
+
+pub fn i64 set_affinity(i64 pid, *Vec<usize> words) return affinity(pid, words, true);
+
+pub fn bool configured_cpus(*String list) {
+    Dir d("/dev/cpu");
+    *u8 name;
+    u8 dtype;
+    while d.next(&name, &dtype) {
+        Str entry(name);
+        if (!entry.starts_with(Str("cpu")))
+            continue;
+        u64 index, bool ok = entry.from(3).to_uint(0xffffffff);
+        if (!ok)
+            continue;
+        if (list.len() != 0)
+            list.push(',');
+        list.append_u64(index);
+    }
+    d.err == 0 && list.len() > 0
+}

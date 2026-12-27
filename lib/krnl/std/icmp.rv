@@ -1,0 +1,84 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.io;
+import std.proc;
+import std.signal;
+import std.string;
+import std.time;
+import std.sys;
+import sys;
+
+fn isize request(*u8 file, *u8 host, bool quiet) {
+    i64 fd = open(file, O_RDWR);
+    if (fd < 0)
+        return 2;
+    defer close(fd);
+    i64 len = strlen(host) as i64;
+    if (len == 0 || write(fd, host, len) != len)
+        return 2;
+    // The write advanced the file position. Read this query on the same descriptor.
+    [256]u8 buf;
+    i64 n = krnl_read_at(fd, &buf[0], sizeof(buf), 0);
+    if (n <= 0)
+        return 2;
+    Str response(&buf[0], n as isize);
+    response = response.trim();
+    if (!quiet)
+        printf("%.*s\n", response.n, response.p);
+    if (response.starts_with(Str("pong6 ")) || response.ends_with(Str(" ok"))) 0 else 1
+}
+
+// net-srv blocks the write until the query finishes. Bound an explicit -W in the parent.
+fn isize timed_request(*u8 file, *u8 host, i64 seconds, bool quiet) {
+    if (seconds == 0)
+        return request(file, host, quiet);
+    i64 pid = fork();
+    if (pid < 0)
+        return 2;
+    if (pid == 0)
+        exit(request(file, host, quiet) as i64);
+    i64 deadline = now_ns() + seconds * NS_PER_SEC;
+    i32 status;
+    while true {
+        i64 r = waitpid(pid, &status, WNOHANG);
+        if (r < 0)
+            return 2;
+        if (r == pid)
+            return if (wifexited(status)) wexitstatus(status) as isize else 2;
+        if now_ns() >= deadline {
+            kill(pid, SIGKILL);
+            waitpid(pid, &status);
+            if (!quiet)
+                fprintf(stderr, "ping: timeout\n");
+            return 1;
+        }
+        nanosleep(0, 5000000);
+    }
+}
+
+pub fn isize ping_host(*u8 host, bool v6, i64 count, i64 seconds, bool quiet) {
+    *u8 file = if (v6) "/dev/net/ping6" else "/dev/net/ping";
+    if (host == null)
+        host = "gateway";
+    i64 received = 0, sent = 0;
+    i64 requests = max(1, count);
+    while sent < requests {
+        i64 start = now_ns();
+        isize rc = timed_request(file, host, seconds, quiet);
+        if rc == 2 {
+            fprintf(stderr, "ping: request failed\n");
+            return 1;
+        }
+        sent += 1;
+        if (rc == 0)
+            received += 1;
+        i64 rest = NS_PER_SEC - (now_ns() - start);
+        if (rest > 0 && sent < requests)
+            nanosleep(0, rest);
+    }
+    if (count > 0 || quiet)
+        printf("%d requests sent, %d received\n", sent, received);
+    if (received == 0) 1 else 0
+}
