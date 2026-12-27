@@ -81,7 +81,16 @@ check xargs-replace-exit-255 nonzero yes "first$nl"
 
 # printf %b counts bytes after expanding escapes.
 run "$bin/printf" '%.3b' 'a\011bZ'
-check printf-b-precision 0 no 'a	b' 0 no 'a	bZ'
+check printf-b-precision 0 no 'a	b'
+
+run "$bin/printf" '[%5.2b][%-4.1b][%.0b]' 'a\011b' '\0101Z' ignored
+check printf-b-width 0 no '[   a	][A   ][]'
+
+run "$bin/printf" '%.*b|' 2 '\0101BC' -1 'xyz'
+check printf-b-reuse 0 no 'AB|xyz|'
+
+run "$bin/printf" '%.1b:%s' 'ab\c' more
+check printf-b-stop-precision 0 no a
 
 run "$bin/printf" '%b:%s' 'stop\chere' more
 check printf-b-stop 0 no stop
@@ -167,7 +176,10 @@ check sort-check-diagnostic 1 yes ''
 
 # uniq, Output Files specifies "%d %s" with no field width.
 run "$bin/uniq" -c "$dir/in"
-check uniq-count 0 no "1 b${nl}2 a$nl" 0 no "      1 b${nl}      2 a$nl"
+check uniq-count 0 no "1 b${nl}2 a$nl"
+
+run "$bin/uniq" -cd "$dir/in"
+check uniq-count-repeated 0 no "2 a$nl"
 
 run "$bin/head" -n 1 "$dir/in"
 check head-lines 0 no "b$nl"

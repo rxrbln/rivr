@@ -7,6 +7,7 @@
 import std;
 import std.string;
 import std.errno;
+import std.vector;
 
 fn bool is_oct(u8 c) return c >= '0' && c <= '7';
 
@@ -85,6 +86,18 @@ fn isize decode_escape(*Sink out, *u8 s, isize i, bool b_mode, *bool stop) {
         out.byte(c);
     }
     i
+}
+
+fn expand_b(*Sink out, *u8 arg, *bool stop) {
+    isize i = 0;
+    while arg[i] != 0 && !*stop {
+        if (arg[i] == '\\')
+            i = decode_escape(out, arg, i + 1, true, stop);
+        else {
+            out.byte(arg[i]);
+            i += 1;
+        }
+    }
 }
 
 fn i64, bool parse_i64_arg(*u8 s) {
@@ -220,6 +233,7 @@ fn isize main(isize argc, **u8 argv) {
     Sink out = { .buf = &buf[0], .cap = sizeof(buf), .fd = stdout };
     isize status = 0;
     bool stop = false;
+    Vec<u8> decoded;
 
     while !stop {
         isize start_pos = pos, i = 0;
@@ -340,14 +354,17 @@ fn isize main(isize argc, **u8 argv) {
             case 's':
                 out.str(arg, fl, w, pr);
             case 'b':
-                isize j = 0;
-                while arg[j] != 0 && !stop {
-                    if arg[j] == '\\' {
-                        j = decode_escape(&out, arg, j + 1, true, &stop);
-                    } else {
-                        out.byte(arg[j]);
-                        j += 1;
-                    }
+                if w == 0 && pr < 0 {
+                    expand_b(&out, arg, &stop);
+                } else {
+                    // Escapes never grow the input. Keep scanning past precision for a terminating \c.
+                    isize cap = strlen(arg) as isize;
+                    if (pr >= 0)
+                        cap = min(cap, pr);
+                    decoded.reserve(cap);
+                    Sink field = { .buf = decoded.data(), .cap = cap, .fd = -1 };
+                    expand_b(&field, arg, &stop);
+                    out.str_n(field.buf, field.n, fl, w, -1);
                 }
             case 'c':
                 u8 ch = arg[0];

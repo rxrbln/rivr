@@ -46,9 +46,6 @@ fn emit(*Writer w, *Uniq u, Str line, u64 cnt) {
     if (u.unique && cnt != 1)
         return;
     if u.count {
-        isize d = digits(cnt);
-        for (isize i = d; i < 7; i += 1)
-            w.byte(' ');
         w.put(cnt);
         w.byte(' ');
     }

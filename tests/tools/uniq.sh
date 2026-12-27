@@ -1,8 +1,7 @@
 #!/bin/sh
 # rivr - the cases of tests/tools/uniq.rv: runs the program (the command words in
 # $PROG) on inputs written into the directory $1 and prints each case's
-# output, messages and exit status; tests/tools/uniq.expect is this output of GNU
-# uniq (PROG=uniq tests/tools/uniq.sh DIR > tests/tools/uniq.expect)
+# output, messages and exit status. Counts use the POSIX unpadded format.
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 . "$(dirname "$0")/driver.sh"
