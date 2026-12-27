@@ -11,6 +11,7 @@ import std.bufio;
 import std.args;
 import std.errno;
 import std.fs;
+import lib.metadata;
 
 const isize NEWC_HDR = 110;
 const isize ODC_HDR = 76;
@@ -293,6 +294,8 @@ fn bool read_hdr(i64 fd, *Entry e) {
 }
 
 fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unconditional) {
+    Directories dirs;
+    bool owner = extract && root_user();
     while true {
         Entry e;
         if !read_hdr(in_fd, &e) {
@@ -329,7 +332,7 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
         }
 
         if (strcmp(name.c(), "TRAILER!!!") == 0)
-            return true;
+            return dirs.finish();
 
         u64 dpad = if (e.fmt == Format.Newc) (4 - (e.fsize & 3)) & 3 else 0;
         u32 ftype = e.mode as u32 & S_IFMT;
@@ -374,13 +377,18 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
         if (verbose)
             fprintf(stderr, "%s\n", path.c());
 
+        if has_symlink_parent(path.c()) {
+            fprintf(stderr, "cpio: refusing to extract through symlink: %s\n", path.c());
+            return false;
+        }
+        Metadata attrs = { e.mode as u32, e.uid as u32, e.gid as u32, e.mtime as i64, 0,
+            owner, opt_mtime };
         if ftype == S_IFDIR {
             if (make_dirs)
                 mkdir_p(path.c(), MODE_DIR);
             else
                 mkdir(path.c(), MODE_DIR);
-            if (e.mode & 0xfff != 0)
-                chmod(path.c(), (e.mode & 0xfff) as i64);
+            dirs.add(path.c(), attrs);
             if (!skip_bytes(in_fd, e.fsize + dpad))
                 return false;
         } else if ftype == S_IFLNK {
@@ -421,6 +429,8 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
                 fprintf(stderr, "cpio: %s: %s\n", path.c(), strerror(-sr));
                 return false;
             }
+            if (!attrs.apply(path.c(), true))
+                return false;
         } else if ftype == S_IFREG {
             if (make_dirs)
                 mkdir_parents(path.c());
@@ -455,8 +465,8 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
                 }
                 left -= want as u64;
             }
-            if (e.mode & 0xfff != 0)
-                chmod(path.c(), (e.mode & 0xfff) as i64);
+            if (!attrs.apply(path.c(), false))
+                return false;
             if (!skip_bytes(in_fd, dpad))
                 return false;
         } else if !skip_bytes(in_fd, e.fsize + dpad) {
@@ -465,7 +475,7 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
     }
 }
 
-bool opt_create, opt_extract, opt_list, opt_dirs, opt_verbose, opt_uncond, opt_quiet;
+bool opt_mtime, opt_create, opt_extract, opt_list, opt_dirs, opt_verbose, opt_uncond, opt_quiet;
 *u8 opt_format, opt_file, opt_dir;
 
 const []Opt OPTS = [
@@ -475,6 +485,7 @@ const []Opt OPTS = [
     { 'd', "make-directories", null, Kind.Flag, { .flag = &opt_dirs },
     "create leading directories" },
     { 'v', "verbose", null, Kind.Flag, { .flag = &opt_verbose }, "list files processed" },
+    { 'm', "preserve-modification-time", null, Kind.Flag, { .flag = &opt_mtime }, "restore modification times" },
     { 'u', "unconditional", null, Kind.Flag, { .flag = &opt_uncond }, "overwrite existing files" },
     { 'H', "format", "FORMAT", Kind.Str, { .str = &opt_format }, "archive format (newc, odc)" },
     { 'F', "file", "FILE", Kind.Str, { .str = &opt_file }, "archive file name" },

@@ -10,6 +10,7 @@ import std.iobuf;
 import std.vector;
 import std.errno;
 import std.fs;
+import lib.metadata;
 
 const isize BLOCK = 512;
 const isize IO_BUF = 8 * 1024;
@@ -236,6 +237,8 @@ fn bool strip_path(Str in, i64 n, *String out) {
 }
 
 fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components) {
+    Directories dirs;
+    bool owner = extract && root_user();
     [BLOCK]u8 h;
     String long_name;
     bool ok = true;
@@ -363,6 +366,8 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
             continue;
         }
 
+        Metadata attrs = { mode as u32, uid as u32, gid as u32, parse_oct(&h[136], 12) as i64,
+            0, owner, true };
         if tflag == '5' {
             Stat dst_st;
             if lstat(path.c(), &dst_st) == 0 && dst_st.is_link() {
@@ -373,8 +378,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
                 continue;
             }
             mkdir_p(path.c(), 0x1ed);
-            if (mode != 0)
-                chmod(path.c(), mode as i64);
+            dirs.add(path.c(), attrs);
             if (!skip_bytes(in_fd, size + pad))
                 return false;
         } else if tflag == '2' {
@@ -392,6 +396,8 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
                 fprintf(stderr, "tar: %s: %s\n", path.c(), strerror(-sr));
                 return false;
             }
+            if (!attrs.apply(path.c(), true))
+                return false;
             if (!skip_bytes(in_fd, size + pad))
                 return false;
         } else if tflag == '0' || tflag == 0 {
@@ -420,7 +426,8 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
                 }
                 left -= want_b as u64;
             }
-            chmod(path.c(), mode as i64);
+            if (!attrs.apply(path.c(), false))
+                ok = false;
             if !skip_bytes(in_fd, pad) {
                 fprintf(stderr, "tar: unexpected EOF in archive\n");
                 return false;
@@ -429,7 +436,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
             return false;
         }
     }
-    ok
+    dirs.finish() && ok
 }
 
 fn isize main(isize argc, **u8 argv) {

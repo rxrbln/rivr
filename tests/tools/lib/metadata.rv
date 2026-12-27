@@ -1,0 +1,69 @@
+// Copy and archive metadata, applied after writing file contents.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.fs;
+import std.string;
+import std.vector;
+import std.credentials;
+import std.errno;
+
+pub fn bool root_user() {
+    u32 uid, gid, euid, egid;
+    Vec<u32> groups;
+    credentials(&uid, &gid, &euid, &egid, &groups) && euid == 0
+}
+
+pub struct Metadata {
+    u32 mode, uid, gid;
+    i64 sec, nsec;
+    bool owner, times;
+
+    fn bool apply(*u8 path, bool link) {
+        i64 r = 0;
+        if (owner)
+            r = lchown(path, uid, gid);
+        // Some filesystems have no no-follow attribute operations on links.
+        if (link && r == -95)
+            r = 0;
+        if (r >= 0 && !link)
+            r = chmod(path, (mode & 0xfff) as i64);
+        if (r >= 0 && times)
+            r = utimens(path, sec, nsec, link);
+        if (link && r == -95)
+            return true;
+        if (r < 0)
+            fprintf(stderr, "%s: cannot restore metadata: %s\n", path, strerror(r));
+        r >= 0
+    }
+}
+
+struct Directory {
+    *u8 path;
+    Metadata attrs;
+}
+
+pub struct Directories {
+    StrArena names;
+    Vec<Directory> dirs;
+
+    fn add(*u8 path, Metadata attrs) {
+        Directory d = { names.dup(path), attrs };
+        dirs.push(d);
+    }
+
+    fn bool finish() {
+        bool ok = true;
+        for (isize i = dirs.len(); i > 0; i -= 1) {
+            *Directory d = dirs.at(i - 1);
+            Stat st;
+            if has_symlink_parent(d.path) || lstat(d.path, &st) < 0 || !st.is_dir() {
+                fprintf(stderr, "%s: expected directory\n", d.path);
+                ok = false;
+            } else if (!d.attrs.apply(d.path, false))
+                ok = false;
+        }
+        ok
+    }
+}

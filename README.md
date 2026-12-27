@@ -374,6 +374,13 @@ mark traps pending. The shell evaluates them after commands, and an
 interrupted `wait` returns 128 plus the signal number. Subshells reset
 caught actions and retain ignored signals.
 
+`cp -a`, `tar -x` and `cpio -i` restore numeric ownership as root before
+setting modes. Copies and tar extraction restore modification times.
+For cpio extraction use `-m` to restore them. Archive directories receive
+their final attributes after their contents. Symlinks use no-follow
+operations where supported. On krnl, links keep their creation metadata
+because the filesystem interface lacks those operations.
+
 The krnl overlay uses `kFtruncate` for file resizing.
 `uptime` reads `/proc/uptime` and `/proc/loadavg`. The process helpers for
 `time`, `timeout` and `watch` use native spawn and wait operations. With

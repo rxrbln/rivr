@@ -12,6 +12,7 @@ import std.bufio;
 import std.args;
 import std.errno;
 import std.fs;
+import lib.metadata;
 
 enum Reflink { Auto, Always, Never }
 
@@ -24,7 +25,7 @@ struct Opts {
 Opts o;
 
 const []Opt OPTS = [
-    { 'a', "archive", null, Kind.Flag, { .flag = &o.archive }, "same as -r -p -P" },
+    { 'a', "archive", null, Kind.Flag, { .flag = &o.archive }, "-r -p -P plus ownership as root" },
     { 'f', "force", null, Kind.Flag, { .flag = &o.force },
     "if an existing destination file cannot be opened, remove it and try again" },
     { 'n', "no-clobber", null, Kind.Flag, { .flag = &o.no_clobber },
@@ -53,6 +54,14 @@ fn bool skip_existing(*u8 dst, *Stat src_st) {
         src_st.mtime_nsec <= dst_st.mtime_nsec)
 }
 
+bool preserve_owner;
+
+fn bool preserve(*u8 dst, *Stat st) {
+    Metadata attrs = { st.mode, st.uid, st.gid, st.mtime_sec, st.mtime_nsec as i64,
+        preserve_owner, true };
+    attrs.apply(dst, st.is_link())
+}
+
 fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
     i64 mode = (st.mode & 0x1ff) as i64;
     // Fast path for small regular files: batched readfile + writefile (2 syscalls total on krnl)
@@ -73,10 +82,8 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
                 fprintf(stderr, "cp: cannot create regular file '%s': %s\n", dst, strerror(wn));
                 return false;
             }
-            if o.preserve {
-                chmod(dst, (st.mode & 0xfff) as i64);
-                utimens(dst, st.mtime_sec, st.mtime_nsec as i64, false);
-            }
+            if (o.preserve && !preserve(dst, st))
+                return false;
             if (o.verbose)
                 printf("'%s' -> '%s'\n", src, dst);
             return true;
@@ -133,10 +140,8 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
         }
     }
 
-    if ok && o.preserve {
-        chmod(dst, (st.mode & 0xfff) as i64);
-        utimens(dst, st.mtime_sec, st.mtime_nsec as i64, false);
-    }
+    if (ok && o.preserve && !preserve(dst, st))
+        return false;
     if (ok && o.verbose)
         printf("'%s' -> '%s'\n", src, dst);
     ok
@@ -169,9 +174,16 @@ fn bool copy_path(*u8 src, *u8 dst) {
         }
         if (o.verbose)
             printf("'%s' -> '%s'\n", src, dst);
-        return true;
+        return !o.preserve || preserve(dst, &st);
     }
 
+    if o.archive {
+        Stat existing;
+        if lstat(dst, &existing) == 0 && existing.is_link() && unlink(dst) < 0 {
+            fprintf(stderr, "cp: cannot replace symlink: %s\n", dst);
+            return false;
+        }
+    }
     if st.is_dir() {
         if !o.recursive {
             fprintf(stderr, "cp: -r not specified; omitting directory '%s'\n", src);
@@ -208,10 +220,8 @@ fn bool copy_path(*u8 src, *u8 dst) {
             if (!copy_path(sc.c(), dc.c()))
                 ok = false;
         }
-        if ok && o.preserve {
-            chmod(dst, (st.mode & 0xfff) as i64);
-            utimens(dst, st.mtime_sec, st.mtime_nsec as i64, false);
-        }
+        if (ok && o.preserve && !preserve(dst, &st))
+            return false;
         return ok;
     }
 
@@ -248,6 +258,7 @@ fn isize main(isize argc, **u8 argv) {
             Reflink.Auto
         };
 
+    preserve_owner = o.archive && root_user();
     if (o.archive)
         o.recursive = o.preserve = o.no_deref = true;
 
