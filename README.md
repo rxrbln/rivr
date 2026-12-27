@@ -433,10 +433,26 @@ implementations and missing helpers still come from the host.
 `make tools-matrix` writes `$(BUILD)/tools.md` with host and krnl build
 results and option names. Set `KRNL_TARGET` to change the default
 `x86-64-krnl`. The report lists individual krnl build failures and the first
-diagnostic for each. A host build failure or failed krnl compiler probe
+diagnostic for each. Any krnl failure gives a nonzero exit status after the
+report is written. A host build failure or failed krnl compiler probe
 stops generation. A successful build alone does not establish runtime
 support. Options come from the source's `Opt` tables. Keep the summaries
 in `tests/tools/options.awk` up to date for hand-written parsers.
+
+### krnl guest checks
+
+Every new command in `tests/tools/*.rv` must build on both the host and
+krnl. Keep command-line parsing shared and put target-specific operations
+in the library overlays. Add a functional check to a `tests/tools/krnl-*.sh`
+suite and list the commands it exercises on its `# checks:` line. A suite
+runs with `sh` on a snapshot, exits nonzero on failure and prints `ok` on
+success. Use temporary files below `TMPDIR` and find tools through `PATH`.
+
+In a krnl checkout with this revision of rivr, run
+`make ARCH=x86_64 test-rivr-tools`. It boots both disk-root and tmpfs-root
+guests and writes `build/x86_64/rivr-tools.md`. The report distinguishes
+compilation, image names and guest results for each layout. The runner
+starts the same local HTTP and DNS fixtures as the host tests.
 
 ### System utilities
 
@@ -536,7 +552,7 @@ writable directory on each filesystem in turn.
 
 Run `sh tests/tools/krnl-legacy.sh SERVER PORT` as root in a disposable
 guest with no active swap. Supply the guest-visible IPv4 address and
-port of the DNS fixture in `tests/tools/host.sh`. Install the shared
+port of the DNS fixture in `tests/tools/lib/dns-server.c`. Install the shared
 rivr versions of all seven commands for this test.
 
 ## Building and Testing

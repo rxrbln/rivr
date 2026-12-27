@@ -416,7 +416,7 @@ pub fn i64 udp_bind(u32 ip, u16 port) {
     i64 n = krnl_write(fd, &addr[0], 6);
     if n != 6 {
         krnl_close(fd);
-        return if (n == KRNL_ERR_EXISTS) -98 else -99;
+        return if (n == -EEXIST) -98 else -99;
     }
     fd
 }

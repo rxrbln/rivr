@@ -2,6 +2,7 @@
 # Run only in a disposable krnl guest with the rivr tools on PATH.
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
+# checks: ip ifconfig route arp
 set -eu
 test -e /dev/net/interfaces
 ip addr show dev lo | grep -q 'inet 127.0.0.1/8'

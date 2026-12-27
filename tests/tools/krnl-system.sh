@@ -2,6 +2,7 @@
 # Run as root in a disposable two-CPU krnl guest with the rivr commands on PATH.
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
+# checks: nproc taskset env which id getent ping script
 set -eu
 test -e /dev/net/interfaces
 test "$(nproc)" = 2

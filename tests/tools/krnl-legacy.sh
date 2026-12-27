@@ -2,6 +2,7 @@
 # Disposable krnl guest, with the DNS fixture from host.sh on the host.
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
+# checks: nice host nslookup chroot switch_root pivot_root swapon mkswap
 set -eu
 test -e /dev/net/ip
 test "$#" = 2

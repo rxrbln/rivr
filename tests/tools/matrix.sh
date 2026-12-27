@@ -19,6 +19,7 @@ compile() {
 # A missing backend must not turn the entire column into failed builds.
 compile tests/tools/cat.rv
 host=$("$RIVR" --host-target)
+failed=0
 {
 	echo "# Unix tool builds"
 	echo
@@ -41,6 +42,7 @@ host=$("$RIVR" --host-target)
 				   if [ -n "$reason" ]; then result="failed ($reason)"; fi ;;
 			esac
 			echo "$name ($target): $result" >&2
+			failed=1
 		fi
 		printf '| %s | built | %s | ' "$name" "$result"
 		awk -v tool="$name" -f tests/tools/options.awk "$src"
@@ -48,3 +50,4 @@ host=$("$RIVR" --host-target)
 } > "$dir/report"
 mv "$dir/report" "$build/tools.md"
 echo "Wrote $build/tools.md"
+test "$failed" = 0
