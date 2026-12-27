@@ -1,0 +1,95 @@
+// driver: tests/tools/ss.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+import std.net;
+import std.ip;
+import std.int;
+import std.args;
+import lib.netinfo;
+import lib.fields;
+
+bool tcp, udp, listen, all, numeric, v4, v6;
+
+const []Opt opts = [
+    { 't', "tcp", null, Kind.Flag, { .flag = &tcp }, "TCP sockets" },
+    { 'u', "udp", null, Kind.Flag, { .flag = &udp }, "UDP sockets" },
+    { 'l', "listening", null, Kind.Flag, { .flag = &listen }, "listening sockets" },
+    { 'a', "all", null, Kind.Flag, { .flag = &all }, "all sockets" },
+    { 'n', "numeric", null, Kind.Flag, { .flag = &numeric }, "numeric addresses" },
+    { '4', "ipv4", null, Kind.Flag, { .flag = &v4 }, "IPv4 only" },
+    { '6', "ipv6", null, Kind.Flag, { .flag = &v6 }, "IPv6 only" }
+];
+
+fn endpoint(Str s, *String out) {
+    Str ip = field(&s, ':');
+    if ip.n == 8 {
+        format_ipv4(address(ip), out);
+    } else if ip.n == 32 {
+        [16]u8 b;
+        for (isize i = 0; i < sizeof(b); i += 4)
+            store_be32(&b[i], address(ip.slice(i * 2, i * 2 + 8)));
+        String text;
+        format_ipv6(&b[0], &text);
+        out.append("[");
+        out.append(&text);
+        out.append("]");
+    }
+    out.push(':');
+    out.append_u64(hexnum(s) as u64);
+}
+
+fn bool table(*u8 proto, bool datagram) {
+    String path;
+    path.append("/proc/net/");
+    path.append(proto);
+    i64 fd = open(path.c());
+    if (fd < 0)
+        return false;
+    defer close(fd);
+    Reader r(fd);
+    Str line;
+    r.line('\n', &line);
+    const []*u8 states = ["UNKNOWN", "ESTAB", "SYN-SENT", "SYN-RECV", "FIN-WAIT-1", "FIN-WAIT-2",
+        "TIME-WAIT", "CLOSED", "CLOSE-WAIT", "LAST-ACK", "LISTEN", "CLOSING", "NEW-SYN-RECV"];
+    while r.line('\n', &line) {
+        field(&line);
+        Str local = field(&line);
+        Str peer = field(&line);
+        u32 state = hexnum(field(&line));
+        bool passive = if (datagram) state == 7 else state == 10;
+        if (!all && passive != listen)
+            continue;
+        String a;
+        String b;
+        endpoint(local, &a);
+        endpoint(peer, &b);
+        *u8 label = if (state < countof(states)) states[state] else "UNKNOWN";
+        if (datagram && passive)
+            label = "UNCONN";
+        printf("%s %s %s %s\n", proto, label, a.c(), b.c());
+    }
+    r.err == 0
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("ss", "[-tulna46]", "List local network sockets.", &opts[0], countof(opts));
+    a.parse(argc, argv);
+    if (a.operands != 0 || v4 && v6)
+        usage_error("invalid arguments");
+    printf("Netid State Local Peer\n");
+    bool ok = false;
+    if (!v6 && (tcp || !udp))
+        ok = table("tcp", false) || ok;
+    if (!v6 && (udp || !tcp))
+        ok = table("udp", true) || ok;
+    if (!v4 && (tcp || !udp))
+        ok = table("tcp6", false) || ok;
+    if (!v4 && (udp || !tcp))
+        ok = table("udp6", true) || ok;
+    if (ok) 0 else 1
+}

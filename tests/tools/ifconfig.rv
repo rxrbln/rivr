@@ -1,0 +1,18 @@
+// driver: tests/tools/ifconfig.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import lib.netinfo;
+
+fn isize main(isize argc, **u8 argv) {
+    if (argc == 1 || (argc == 2 && Str(argv[1]).eq_c("-a")))
+        return interfaces(null, false);
+    if (argc == 2)
+        return interfaces(argv[1], false);
+    if (argc > 4)
+        return 1;
+    change(argv[1], argv[2], if (argc == 4) argv[3] else null)
+}

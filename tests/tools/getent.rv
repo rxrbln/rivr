@@ -1,0 +1,77 @@
+// driver: tests/tools/getent.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.bufio;
+import std.string;
+import std.net;
+import std.ip;
+import lib.fields;
+
+fn bool lookup(*u8 db, *u8 key) {
+    String path;
+    path.append("/etc/");
+    path.append(db);
+    i64 fd = open(path.c());
+    bool hosts = Str(db).eq_c("hosts");
+    if fd >= 0 {
+        Reader r(fd);
+        Str line;
+        while r.line('\n', &line) {
+            Str rest = line.trim();
+            if (rest.n == 0 || rest.p[0] == '#')
+                continue;
+            if key != null {
+                Str k(key);
+                bool match = false;
+                if hosts {
+                    rest = field(&rest, '#');
+                    while (rest.trim().n > 0)
+                        if (field(&rest).eq(k))
+                            match = true;
+                } else {
+                    Str name = field(&rest, ':');
+                    field(&rest, ':');
+                    match = name.eq(k) || field(&rest, ':').eq(k);
+                }
+                if (!match)
+                    continue;
+            }
+            printf("%.*s\n", line.trim_right().n, line.p);
+            if key != null {
+                close(fd);
+                return true;
+            }
+        }
+        close(fd);
+        if (key == null)
+            return true;
+    }
+    if hosts && key != null {
+        u32 ip;
+        if resolve_ipv4(Str(key), &ip) {
+            String addr;
+            format_ipv4(ip, &addr);
+            printf("%s %s\n", addr.c(), key);
+            return true;
+        }
+    }
+    false
+}
+
+fn isize main(isize argc, **u8 argv) {
+    if (argc < 2)
+        return 1;
+    Str db(argv[1]);
+    if (!db.eq_c("passwd") && !db.eq_c("group") && !db.eq_c("hosts"))
+        return 1;
+    if (argc == 2)
+        return if (lookup(argv[1], null)) 0 else 2;
+    isize rc = 0;
+    for (isize i = 2; i < argc; i += 1)
+        if (!lookup(argv[1], argv[i]))
+            rc = 2;
+    rc
+}

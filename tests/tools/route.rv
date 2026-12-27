@@ -1,0 +1,16 @@
+// driver: tests/tools/route.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import lib.netinfo;
+
+fn isize main(isize argc, **u8 argv) {
+    if (argc > 1 && !Str(argv[1]).eq_c("-n"))
+        return update(true, argc - 1, &argv[1]);
+    if (argc > 2)
+        return 1;
+    routes(null)
+}

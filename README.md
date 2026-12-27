@@ -457,6 +457,33 @@ in `tests/tools/options.awk` up to date for hand-written parsers.
   newline translation. `script -qec 'COMMAND' FILE` records terminal output
   and returns the command status. Without `-c` it starts an interactive shell.
 
+### Network utilities
+
+- `ip link`, `ip addr`, `ip route` and `ip neigh` display links, IPv4
+  addresses, the main IPv4 routing table and the ARP cache. Use `dev NAME`
+  to filter. `ifconfig [NAME]`, `route -n` and `arp -n` share these readers.
+- Linux configuration uses interface ioctls and routing netlink.
+  `ip link set dev NAME up`, `down` or `mtu SIZE` changes link settings.
+  `ip addr add PREFIX dev NAME` and `ip route add PREFIX via GATEWAY dev NAME`
+  accept IPv4 CIDR prefixes. Use `del` to remove an entry. `route` accepts
+  the same route operations and `gw` for `via`. These operations require
+  network administration rights. The test driver exercises them only inside
+  a private network namespace when unprivileged namespaces are available.
+- `ss -lntu` shows numeric listening TCP and unconnected UDP endpoints,
+  including IPv6. The Linux `/proc/net` readers use the kernel byte order
+  from the BTF header when available, otherwise the program's byte order.
+- `ping -c 3 HOST` uses a Linux IPv4 ICMP datagram socket. The caller's
+  group must be allowed by `ping_group_range`. `getent` reads local
+  passwd, group and hosts files and can resolve IPv4 hostnames through DNS.
+- `wget [-q] [-c] [-O FILE] URL` shares the transfer engine with `rurl`,
+  follows redirects and writes one URL to its basename or `index.html`.
+  Use `-O -` for standard output.
+
+These commands implement the documented subsets. Linux interfaces such as
+procfs, sysfs, ICMP and CPU affinity vary by target. For example, krnl's
+`mknod` currently returns ENOSYS, so `mkfifo` builds there but cannot
+create a pipe.
+
 ## Building and Testing
 
 Use `BUILD=objs/check` to build and run the suites with `objs/check/rivr`.

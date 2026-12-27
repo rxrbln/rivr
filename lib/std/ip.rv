@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std.string;
+import std.int;
 
 pub const i64 AF_INET = 2;
 pub const i64 SHUT_RD = 0;
@@ -47,5 +48,27 @@ pub fn format_ipv4(u32 ip, *String out) {
             out.push('.');
         u32 oct = (ip >> ((3 - i) * 8) as u32) & 0xff;
         out.append_u64(oct as u64);
+    }
+}
+
+pub fn format_ipv6(*u8 b, *String out) {
+    const *u8 HEX = "0123456789abcdef";
+    out.clear();
+    for (isize i = 0; i < 8; i += 1) {
+        if (i > 0)
+            out.push(':');
+        u16 w = load_be16(&b[i * 2]);
+        if w == 0 {
+            out.push('0');
+        } else {
+            bool started = false;
+            for (i32 sh = 12; sh >= 0; sh -= 4) {
+                u16 nib = (w >> sh as u16) & 0xf;
+                if nib != 0 || started {
+                    out.push(HEX[nib as isize]);
+                    started = true;
+                }
+            }
+        }
     }
 }

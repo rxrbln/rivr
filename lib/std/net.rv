@@ -341,28 +341,6 @@ pub fn ipv4_to_arpa(u32 ip, *String out) {
     out.append("in-addr.arpa");
 }
 
-pub fn format_ipv6(*u8 b, *String out) {
-    const *u8 HEX = "0123456789abcdef";
-    out.clear();
-    for (isize i = 0; i < 8; i += 1) {
-        if (i > 0)
-            out.push(':');
-        u16 w = load_be16(&b[i * 2]);
-        if w == 0 {
-            out.push('0');
-        } else {
-            bool started = false;
-            for (i32 sh = 12; sh >= 0; sh -= 4) {
-                u16 nib = (w >> sh as u16) & 0xf;
-                if nib != 0 || started {
-                    out.push(HEX[nib as isize]);
-                    started = true;
-                }
-            }
-        }
-    }
-}
-
 pub fn bool parse_dns_type(Str s, *u16 out) {
     Str a("A");
     Str ns("NS");

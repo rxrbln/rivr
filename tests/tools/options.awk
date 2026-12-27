@@ -3,7 +3,12 @@
 
 # Summaries for tools with their own option parsers.
 BEGIN {
+	custom["arp"] = "-a -n -i"
 	custom["env"] = "-i --ignore-environment -u --unset -0 --null"
+	custom["getent"] = "passwd group hosts"
+	custom["ifconfig"] = "-a up down mtu"
+	custom["ip"] = "addr link route neigh show set add del"
+	custom["route"] = "-n add del"
 	custom["stty"] = "-a size rows cols raw sane echo icanon isig onlcr"
 	custom["taskset"] = "-c -p"
 	custom["awk"] = "-F -v -f"

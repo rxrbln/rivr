@@ -1,0 +1,439 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.fs;
+import std.io;
+import std.bufio;
+import std.net;
+import std.ip;
+import std.int;
+import std.errno;
+import sys;
+import fields;
+import std.vector;
+
+pub fn u32 hexnum(Str s) {
+    u32 n = 0;
+    for (isize i = 0; i < s.n; i += 1) {
+        i32 v = hex_val(s.p[i]);
+        if (v < 0)
+            return 0;
+        n = (n << 4) | v as u32;
+    }
+    n
+}
+
+// /proc/net prints words in kernel byte order, which may differ under emulation.
+// Linux UAPI linux/btf.h specifies BTF_MAGIC in that same byte order.
+bool checked_order, kernel_le;
+
+pub fn u32 address(Str s) {
+    if !checked_order {
+        u16 magic = 0;
+        kernel_le = is_little_endian();
+        if (readfile("/sys/kernel/btf/vmlinux", (&magic) as *u8, sizeof(magic)) ==
+                sizeof(magic) as i64 && from_be16(magic) == 0xeb9f)
+            kernel_le = false;
+        else if (from_le16(magic) == 0xeb9f)
+            kernel_le = true;
+        checked_order = true;
+    }
+    u32 word = hexnum(s);
+    if (kernel_le) bswap(word) else word
+}
+
+fn isize prefix(u32 mask) {
+    isize n = 0;
+    while mask != 0 {
+        n += 1;
+        mask &= mask - 1;
+    }
+    n
+}
+
+pub fn isize routes(*u8 dev) {
+    i64 fd = open("/proc/net/route");
+    if (fd < 0)
+        return 1;
+    defer close(fd);
+    Reader r(fd);
+    Str line;
+    r.line('\n', &line);
+    while r.line('\n', &line) {
+        Str name = field(&line);
+        if (dev != null && !name.eq_c(dev))
+            continue;
+        u32 dest = address(field(&line)), gw = address(field(&line));
+        field(&line);
+        field(&line);
+        field(&line);
+        Str metric = field(&line);
+        u32 mask = address(field(&line));
+        String dst;
+        String via;
+        format_ipv4(dest, &dst);
+        format_ipv4(gw, &via);
+        if (mask == 0)
+            printf("default");
+        else
+            printf("%s/%d", dst.c(), prefix(mask));
+        if (gw != 0)
+            printf(" via %s", via.c());
+        printf(" dev %.*s metric %.*s\n", name.n, name.p, metric.n, metric.p);
+    }
+    if (r.err == 0) 0 else 1
+}
+
+pub fn isize neighbors(*u8 dev) {
+    i64 fd = open("/proc/net/arp");
+    if (fd < 0)
+        return 1;
+    defer close(fd);
+    Reader r(fd);
+    Str line;
+    r.line('\n', &line);
+    printf("Address Device HWaddress Flags\n");
+    while r.line('\n', &line) {
+        Str addr = field(&line);
+        field(&line);
+        Str flags = field(&line);
+        Str hw = field(&line);
+        field(&line);
+        Str name = field(&line);
+        if (dev != null && !name.eq_c(dev))
+            continue;
+        printf("%.*s %.*s %.*s %.*s\n", addr.n, addr.p, name.n, name.p, hw.n, hw.p, flags.n,
+            flags.p);
+    }
+    if (r.err == 0) 0 else 1
+}
+
+// Linux UAPI linux/if.h, struct ifreq.
+struct IfReq {
+    [16]u8 name;
+    [4]usize data;
+}
+
+fn i64 request(i64 fd, i64 op, *IfReq req) return syscall(NR_IOCTL, fd, op, req);
+
+fn bool setup(*IfReq req, *u8 name) {
+    isize n = strlen(name) as isize;
+    if (n == 0 || n >= sizeof(req.name))
+        return false;
+    mem_copy(&req.name[0], name, n + 1);
+    true
+}
+
+pub fn isize change(*u8 name, *u8 action, *u8 value) {
+    IfReq req = {};
+    if (!setup(&req, name))
+        return 1;
+    i64 fd = udp_socket();
+    if (fd < 0)
+        return 1;
+    defer close(fd);
+    Str op(action);
+    i64 e;
+    if op.eq_c("mtu") && value != null {
+        u64 v, bool ok = Str(value).to_uint(2147483647);
+        if (!ok || v == 0)
+            return 1;
+        *((&req.data[0]) as *i32) = v as i32;
+        e = request(fd, 0x8922, &req);
+    } else if (op.eq_c("up") || op.eq_c("down")) && value == null {
+        e = request(fd, 0x8913, &req);
+        if e == 0 {
+            *u16 flags = (&req.data[0]) as *u16;
+            if (op.eq_c("up"))
+                *flags |= 1;
+            else
+                *flags &= ~1;
+            e = request(fd, 0x8914, &req);
+        }
+    } else {
+        return 1;
+    }
+    if e < 0 {
+        fprintf(stderr, "%s: %s\n", name, strerror(-e));
+        return 1;
+    }
+    0
+}
+
+pub fn isize interfaces(*u8 dev, bool link) {
+    Vec<Local> addrs;
+    if (!link && !addresses(&addrs))
+        return 1;
+    Dir d("/sys/class/net");
+    if (!d.ok())
+        return 1;
+    i64 fd = udp_socket();
+    if (fd < 0)
+        return 1;
+    defer close(fd);
+    *u8 name;
+    u8 dtype;
+    bool found = false;
+    while d.next(&name, &dtype) {
+        if (is_dots(name) || (dev != null && !Str(name).eq_c(dev)))
+            continue;
+        IfReq req = {};
+        if (!setup(&req, name) || request(fd, 0x8913, &req) < 0)
+            continue;
+        found = true;
+        u16 flags = *((&req.data[0]) as *u16);
+        printf("%s: %s", name, if ((flags & 1) != 0) "UP" else "DOWN");
+        if (request(fd, 0x8921, &req) == 0)
+            printf(" mtu %d", *((&req.data[0]) as *i32));
+        String path;
+        path.append("/sys/class/net/");
+        path.append(name);
+        path.append("/address");
+        String mac;
+        if (first_line(path.c(), &mac))
+            printf(" link %s", mac.c());
+        printf("\n");
+        if !link && request(fd, 0x8933, &req) == 0 {
+            u32 index = *((&req.data[0]) as *u32);
+            for (isize i = 0; i < addrs.len(); i += 1) {
+                *Local local = addrs.at(i);
+                if (local.index != index)
+                    continue;
+                String addr;
+                format_ipv4(local.ip, &addr);
+                printf("    inet %s/%u\n", addr.c(), local.bits as u32);
+            }
+        }
+    }
+    if (found) 0 else 1
+}
+
+// Linux UAPI netlink.h and rtnetlink.h. All attributes here hold one 32-bit value.
+struct Header {
+    u32 len;
+    u16 kind, flags;
+    u32 seq, pid;
+}
+
+struct Address {
+    u8 family, bits, flags, scope;
+    u32 index;
+}
+
+struct Route {
+    u8 family, bits, source, tos, table, protocol, scope, kind;
+    u32 flags;
+}
+
+struct Attribute {
+    u16 len, kind;
+    u32 value;
+}
+
+struct Kernel {
+    u16 family, pad;
+    u32 pid, groups;
+}
+
+fn attr(*String msg, u16 kind, u32 value) {
+    Attribute a = { .len = sizeof(Attribute), .kind = kind, .value = value };
+    msg.append_bytes((&a) as *u8, sizeof(a));
+}
+
+fn i64 send_request(i64 fd, *String msg) {
+    *Header h = msg.c() as *Header;
+    h.len = msg.len() as u32;
+    Kernel kernel = { .family = 16 };
+    syscall(NR_SENDTO, fd, msg.c(), msg.len(), 0, &kernel, sizeof(kernel))
+}
+
+// MSG_PEEK | MSG_TRUNC gives the size before consuming the datagram.
+fn i64 receive(i64 fd, *String msg) {
+    i64 n = syscall(NR_RECVFROM, fd, 0, 0, 0x22, 0, 0);
+    if (n < 0)
+        return n;
+    if (n as isize as i64 != n || n as isize <= 0)
+        return -5;
+    msg.reserve(n as isize);
+    i64 r = read(fd, msg.c(), n);
+    if (r < 0)
+        return r;
+    if (r != n)
+        return -5;
+    msg.set_len(n as isize);
+    n
+}
+
+struct Reply {
+    Header h;
+    i32 error;
+}
+
+fn i64 commit(*String msg) {
+    i64 fd = syscall(NR_SOCKET, 16, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return fd;
+    defer close(fd);
+    i64 r = send_request(fd, msg);
+    if (r < 0)
+        return r;
+    // NLMSG_ERROR carries a signed errno, zero for a successful acknowledgement.
+    r = receive(fd, msg);
+    *Reply reply = msg.c() as *Reply;
+    if (r < 0)
+        return r;
+    if (r < sizeof(Reply) as i64 || reply.h.kind != 2 || reply.h.seq != 1)
+        return -5;
+    reply.error as i64
+}
+
+fn i32 device_index(*u8 name) {
+    IfReq req = {};
+    if (!setup(&req, name))
+        return -1;
+    i64 fd = udp_socket();
+    if (fd < 0)
+        return -1;
+    defer close(fd);
+    if (request(fd, 0x8933, &req) < 0)
+        return -1;
+    *((&req.data[0]) as *i32)
+}
+
+pub fn isize update(bool route, isize argc, **u8 argv) {
+    if (argc < 2)
+        return 1;
+    bool add = Str(argv[0]).eq_c("add");
+    if (!add && !Str(argv[0]).eq_c("del"))
+        return 1;
+    Str dest(argv[1]);
+    u32 ip = 0, gw = 0, index = 0, metric = 0;
+    u8 bits = 0;
+    if !route || !dest.eq_c("default") {
+        bool cidr = dest.find_byte('/', 0) >= 0;
+        if (!parse_ipv4(field(&dest, '/'), &ip))
+            return 1;
+        bits = 32;
+        if cidr {
+            u64 n, bool ok = dest.to_uint(32);
+            if (!ok)
+                return 1;
+            bits = n as u8;
+        }
+    }
+    bool has_metric = false;
+    for (isize i = 2; i < argc; i += 2) {
+        if (i + 1 >= argc)
+            return 1;
+        Str option(argv[i]);
+        Str value(argv[i + 1]);
+        if option.eq_c("dev") {
+            i32 n = device_index(value.p);
+            if (n <= 0)
+                return 1;
+            index = n as u32;
+        } else if route && (option.eq_c("via") || option.eq_c("gw")) {
+            if (!parse_ipv4(value, &gw) || gw == 0)
+                return 1;
+        } else if route && option.eq_c("metric") {
+            u64 n, bool ok = value.to_uint(0xffffffff);
+            if (!ok)
+                return 1;
+            metric = n as u32;
+            has_metric = true;
+        } else {
+            return 1;
+        }
+    }
+    if (index == 0 && gw == 0)
+        return 1;
+    Header h = { .kind = if (route) 24 else 20, .flags = 5, .seq = 1 };
+    if (add)
+        h.flags |= 0x600;
+    else
+        h.kind += 1;
+    String msg;
+    msg.append_bytes((&h) as *u8, sizeof(h));
+    if route {
+        Route info = { .family = 2, .bits = bits, .table = 254, .protocol = if (add) 4 else 0,
+            .scope = if (!add) 255 else if (gw == 0) 253 else 0, .kind = 1 };
+        msg.append_bytes((&info) as *u8, sizeof(info));
+        if (bits > 0)
+            attr(&msg, 1, to_be32(ip));
+        if (index != 0)
+            attr(&msg, 4, index);
+        if (gw != 0)
+            attr(&msg, 5, to_be32(gw));
+        if (has_metric)
+            attr(&msg, 6, metric);
+    } else {
+        Address info = { .family = 2, .bits = bits, .index = index };
+        msg.append_bytes((&info) as *u8, sizeof(info));
+        attr(&msg, 1, to_be32(ip));
+        attr(&msg, 2, to_be32(ip));
+    }
+    i64 r = commit(&msg);
+    if r < 0 {
+        fprintf(stderr, "netlink: %s\n", strerror(-r));
+        return 1;
+    }
+    0
+}
+
+struct Local {
+    u32 index, ip;
+    u8 bits;
+}
+
+// RTM_GETADDR returns a multipart dump, including secondary addresses.
+fn bool addresses(*Vec<Local> out) {
+    i64 fd = syscall(NR_SOCKET, 16, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return false;
+    defer close(fd);
+    Header h = { .kind = 22, .flags = 0x301, .seq = 1 };
+    Address a = { .family = 2 };
+    String msg;
+    msg.append_bytes((&h) as *u8, sizeof(h));
+    msg.append_bytes((&a) as *u8, sizeof(a));
+    if (send_request(fd, &msg) < 0)
+        return false;
+    while true {
+        i64 n = receive(fd, &msg);
+        if (n < 0)
+            return false;
+        isize pos = 0;
+        while pos < n as isize {
+            if (n as isize - pos < sizeof(Header))
+                return false;
+            *Header part = (&msg.c()[pos]) as *Header;
+            if (part.len < sizeof(Header) || part.len as i64 > n - pos as i64 ||
+                    (part.flags & 16) != 0)
+                return false;
+            isize end = pos + part.len as isize;
+            if (part.kind == 3)
+                return true;
+            if (part.kind != 20 || end - pos < sizeof(Header) + sizeof(Address))
+                return false;
+            pos += sizeof(Header);
+            *Address info = (&msg.c()[pos]) as *Address;
+            pos += sizeof(Address);
+            while pos < end {
+                if (end - pos < 4)
+                    return false;
+                *Attribute item = (&msg.c()[pos]) as *Attribute;
+                if (item.len < 4 || item.len as isize > end - pos)
+                    return false;
+                if item.kind == 2 && item.len == sizeof(Attribute) {
+                    Local addr = { .index = info.index, .ip = from_be32(item.value),
+                        .bits = info.bits };
+                    out.push(addr);
+                }
+                pos += (item.len as isize + 3) & ~3;
+            }
+            pos = (end + 3) & ~3;
+        }
+    }
+}
