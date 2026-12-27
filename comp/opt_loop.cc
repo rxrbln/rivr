@@ -1,6 +1,7 @@
 // rivr - SSA optimizations: loops, unrolling, rotation, LICM, IVs and promotion
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+#include <cmath>
 #include "opt.h"
 
 namespace {
@@ -4080,12 +4081,15 @@ bool Opt::unswitchLoops(i32& budget, bool early) {
            isCmp(x->args[0]->op) && isCmp(x->args[1]->op);
   };
   u32 limit = M.level >= 3 ? 128 : 64;
-  bool any = false;
+  bool any = false, later = false;
   Loop L;
   Vec<Inst*> brCands;
-  Vec<double> freq;
+  Vec<double> freq;  // by block id; negative ones are bounds: a copy runs at most as often as its loop did
   for (bool again = true; again;) {
     again = false;
+    if (later)
+      frequencies(freq);
+    later = false;
     dominators();
     for (Block* H : loopHeaders) {
       if (early) {
@@ -4165,20 +4169,35 @@ bool Opt::unswitchLoops(i32& budget, bool early) {
       if (netGrowth > budget)
         continue;
       // the copies decide these tests per run of the function, a mixed one by half
-      frequencies(freq);
-      double decided = 0;
-      for (Block* b : body)
-        for (Inst* i : b->insts)
-          if (!i->dead && (i->op == Op::CondBr || i->op == Op::Select)) {
-            Inst* test = i->args[0];
-            if (test == c)
-              decided += freq[b->id];
-            else if (mixed(test) && (test->args[0] == c || test->args[1] == c))
-              decided += freq[b->id] / 2;
-          }
-      if (!copyPays(decided, netGrowth))
+      auto pays = [&] {
+        double decided = 0;
+        for (Block* b : body)
+          for (Inst* i : b->insts)
+            if (!i->dead && (i->op == Op::CondBr || i->op == Op::Select)) {
+              Inst* test = i->args[0];
+              if (test == c)
+                decided += fabs(freq[b->id]);
+              else if (mixed(test) && (test->args[0] == c || test->args[1] == c))
+                decided += fabs(freq[b->id]) / 2;
+            }
+        return copyPays(decided, netGrowth);
+      };
+      if (!freq.n)
+        frequencies(freq);
+      if (!pays())
         continue;
+      bool known = true;
+      for (Block* b : body)
+        known = known && freq[b->id] >= 0;
+      if (!known) {  // the copies after the loops whose frequencies are known, all at once
+        again = later = true;
+        continue;
+      }
       budget -= netGrowth;
+      Vec<Pair<Block*, double>> runs;  // the copies number the blocks anew
+      for (Block* b : f->blocks)
+        runs.push(makePair(b, freq[b->id]));
+      const double most = -fabs(freq[H->id]);
       if (L.P->succs.n != 1) {
         L.P = splitEdge(H, L.pk);
         L.in.resize(f->blocks.n + 1);
@@ -4188,6 +4207,11 @@ bool Opt::unswitchLoops(i32& budget, bool early) {
       Block *P1, *P2;
       Vec<Block*> cb;
       versionLoop(L, body, c, P1, P2, cb);
+      freq.assign(f->blocks.n, most);
+      for (auto& x : runs)
+        freq[x.first->id] = x.second;
+      for (u32 k = 0; k < body.n; k++)
+        freq[body[k]->id] = freq[cb[k]->id] = -fabs(freq[body[k]->id]);
       // the copies' tests of c decided
       for (u32 side = 0; side < 2; side++)
         for (Block* b : side ? cb : body)
@@ -4209,6 +4233,7 @@ bool Opt::unswitchLoops(i32& budget, bool early) {
             j++;
           }
       any = again = changed = true;
+      later = false;
       break;
     }
   }
