@@ -10,7 +10,7 @@ run
 printf '== --help\n'
 $PROG --help > $d/out 2> $d/err
 echo "-- exit $?"
-head -1 $d/out
+head -n 1 $d/out
 sed 's/^/E: /' $d/err
 run -x
 rm -rf $d

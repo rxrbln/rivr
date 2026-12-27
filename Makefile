@@ -39,7 +39,7 @@ all: $(BUILD)/rivr
 $(BUILD)/.compile: export RIVR_COMMAND := $(CXX) $(RIVR_CXXFLAGS)
 $(BUILD)/.compile-host: export RIVR_COMMAND := $(CXX) $(RIVR_BASE_CXXFLAGS) $(HOST_BACKEND_DEFS)
 $(BUILD)/.link: export RIVR_COMMAND := $(CXX) $(LDFLAGS) $(OBJ)
-$(BUILD)/.compile $(BUILD)/.compile-host $(BUILD)/.link: FORCE
+$(BUILD)/.compile $(BUILD)/.compile-host $(BUILD)/.link $(BUILD)/.tools: FORCE
 	@mkdir -p $(BUILD)
 	@printf '%s\n' "$$RIVR_COMMAND" >$@.tmp && \
 		if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
@@ -146,6 +146,34 @@ test-host: $(BUILD)/rivr
 	@mkdir -p objs && ln -sfn ../lib objs/lib  # as beside build/
 	$(MAKE) BUILD=objs/host CXX="$(HOST_CXX)" objs/host/rivr
 	RIVR=$(BUILD)/rivr RIVR2=objs/host/rivr tests/hostdiff.sh $(TARGETS)
+
+# Build the host utilities independently of the recorded-output tests.
+PREFIX ?= /usr/local
+BINDIR ?= $(PREFIX)/bin
+TOOL_OPT = $(or $(OPT),-O2)
+TOOL_SRC := $(sort $(wildcard tests/tools/*.rv))
+TOOL_BIN := $(TOOL_SRC:tests/tools/%.rv=$(BUILD)/tools/%)
+TOOL_LIB := $(foreach dir,$(wildcard lib tests/tools/lib),$(shell find $(dir) -name '*.rv'))
+$(BUILD)/.tools: export RIVR_COMMAND := $(TOOL_OPT)
+.PHONY: tools install-tools test-tools-self
+tools: $(TOOL_BIN)
+
+$(BUILD)/tools/%: tests/tools/%.rv $(BUILD)/rivr $(BUILD)/.tools $(TOOL_LIB)
+	@mkdir -p $(@D)
+	@ulimit -d $${RIVR_MEMLIMIT:-2097152}; \
+	timeout -k 5 $${RIVR_TIMEOUT:-300} $(BUILD)/rivr $(TOOL_OPT) \
+	    $$(sed -n 's,^// flags: *,,p' $<) $< -o $@.tmp && mv $@.tmp $@
+
+install-tools: tools
+	install -d "$(DESTDIR)$(BINDIR)"
+	install -m 755 $(TOOL_BIN) "$(DESTDIR)$(BINDIR)/"
+
+.PHONY: tools-matrix
+tools-matrix: tools
+	RIVR=$(BUILD)/rivr sh tests/tools/matrix.sh "$(BUILD)"
+
+test-tools-self: tools
+	RIVR=$(BUILD)/rivr tests/tools/run.sh "$(abspath $(BUILD)/tools)"
 
 # the Unix tool ports (cut, sort, tr) against GNU's output, on the host
 test-tools:

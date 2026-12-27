@@ -409,6 +409,35 @@ table owns names for repeated lookups and formats unknown IDs numerically.
 `top`, `ps` and `pgrep` use the same `std.proc` process snapshots, including
 the target-specific accounting of resident memory.
 
+Build the host utilities in `$(BUILD)/tools/` with `make -j4 tools`.
+The build honours each source's `// flags:` and `OPT` (default `-O2`).
+For a nested build such as `BUILD=objs/check`, make the standard library
+available beside the build directory with `mkdir -p objs && ln -s ../lib objs/lib`
+if the link is missing.
+
+`make install-tools` installs all utilities into `BINDIR` (default
+`$(PREFIX)/bin`, with `PREFIX=/usr/local`). These include common commands
+such as `sh`, `make` and `rm`. Stage them in a separate tree to try them
+without replacing installed commands.
+
+```sh
+make install-tools DESTDIR="$PWD/tmp/stage" PREFIX=/usr
+tmp/stage/usr/bin/ls -l
+```
+
+`make test-tools-self` runs the same drivers and recorded comparisons as
+`make test-tools`. It puts selected rivr helpers first on the drivers' PATH,
+excluding the command under test. The shell, comparison programs, reference
+implementations and missing helpers still come from the host.
+
+`make tools-matrix` writes `$(BUILD)/tools.md` with host and krnl build
+results and option names. Set `KRNL_TARGET` to change the default
+`x86-64-krnl`. The report lists individual krnl build failures and the first
+diagnostic for each. A host build failure or failed krnl compiler probe
+stops generation. A successful build alone does not establish runtime
+support. Options come from the source's `Opt` tables. Keep the summaries
+in `tests/tools/options.awk` up to date for hand-written parsers.
+
 ## Building and Testing
 
 Use `BUILD=objs/check` to build and run the suites with `objs/check/rivr`.

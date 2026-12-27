@@ -13,14 +13,14 @@ awk -F'[ ]' '{ print $1 " on " $2 " type " $3 " (" $4 ")" }' /proc/mounts > $d/r
 if cmp -s $d/ref $d/out; then
 	echo "match"
 else
-	diff -u $d/ref $d/out | head -10
+	diff -u $d/ref $d/out | head -n 10
 fi
 sed 's/^/E: /' $d/err
 
 printf '== --help\n'
 $PROG --help > $d/out 2> $d/err
 echo "-- exit $?"
-head -1 $d/out
+head -n 1 $d/out
 sed 's/^/E: /' $d/err
 
 printf '== one arg\n'

@@ -18,7 +18,7 @@ sed 's/^/E: /' $d/err
 printf '== --help\n'
 $PROG --help > $d/out 2> $d/err
 echo "-- exit $?"
-head -1 $d/out
+head -n 1 $d/out
 sed 's/^/E: /' $d/err
 
 printf '== extra\n'
