@@ -7,6 +7,7 @@ import std.fs;
 import std.string;
 import std.errno;
 import std.args;
+import std.bufio;
 
 const u64 LOOP_SET_FD = 0x4c00;
 const u64 LOOP_CLR_FD = 0x4c01;
@@ -90,4 +91,43 @@ pub fn i64 loop_attach(*u8 dev, *u8 file, i64 ffd, i64 offset, bool ro) {
         }
     }
     0
+}
+
+// O_EXCL protects block devices. For regular images check visible loop associations too.
+pub fn bool loop_backing(i64 image) {
+    Statx file;
+    if (fstatx(image, &file) < 0)
+        return true;
+    Dir d("/sys/block");
+    if (!d.ok())
+        return true;
+    *u8 name;
+    u8 dtype;
+    while d.next(&name, &dtype) {
+        if (!Str(name).starts_with(Str("loop")))
+            continue;
+        String path;
+        path.append("/sys/block/");
+        path.append(name);
+        path.append("/loop/backing_file");
+        i64 fd = open(path.c());
+        if (fd < 0)
+            continue;
+        defer close(fd);
+        Reader rd(fd);
+        Str line;
+        if !rd.line('\n', &line) {
+            if (rd.err != 0)
+                return true;
+            continue;
+        }
+        if (line.n > 0 && line.p[line.n - 1] == '\n')
+            line.n -= 1;
+        String file_name(line);
+        Statx st;
+        if (statx(file_name.c(), false, &st) == 0 && st.ino == file.ino &&
+                st.dev_major == file.dev_major && st.dev_minor == file.dev_minor)
+            return true;
+    }
+    false
 }

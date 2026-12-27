@@ -54,3 +54,26 @@ pub fn i64 loop_attach(*u8 dev, *u8 file, i64 ffd, i64 offset, bool ro) {
     krnl_errno(krnl_ring_call(KRNL_OP_LOOP, ffd as u32, 0, 0, ATTACH, offset as u64,
         number as u64, st.size))
 }
+
+// A loop device can have an exclusive mount even if its backing path is writable.
+pub fn bool loop_backing(i64 image) {
+    Stat file;
+    if (fstat(image, &file) < 0)
+        return true;
+    i64 fd = open("/dev/loop-control");
+    if (fd < 0)
+        return true;
+    defer close(fd);
+    Reader rd(fd);
+    Str line;
+    while rd.line('\n', &line) {
+        isize colon = line.find_byte(':', 0);
+        if (colon < 0 || colon + 2 >= line.n || line.p[line.n - 1] != '\n')
+            return true;
+        String path(line.slice(colon + 2, line.n - 1));
+        Stat st;
+        if (stat(path.c(), &st) < 0 || (st.ino == file.ino && st.size == file.size))
+            return true;
+    }
+    rd.err != 0
+}

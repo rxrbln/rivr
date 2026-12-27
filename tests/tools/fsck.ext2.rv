@@ -1,6 +1,6 @@
 // driver: tests/tools/fsck.ext2.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
-// Read-only ext2 superblock, group descriptor and allocation bitmap checks.
+// Check and repair classic ext2 allocation metadata.
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -8,10 +8,16 @@ import std;
 import std.args;
 import std.errno;
 import std.int;
+import std.fs;
+import std.filelock;
+import std.loop;
+import std.string;
+import std.vector;
 
-bool read_only;
+bool read_only, repair;
 
 const []Opt OPTS = [
+    { 'y', null, null, Kind.Flag, { .flag = &repair }, "repair allocation metadata offline" },
     { 'n', null, null, Kind.Flag, { .flag = &read_only }, "read-only operation (default)" },
 ];
 
@@ -32,12 +38,61 @@ fn isize error(*u8 path, *u8 msg, isize code = 4) {
     code
 }
 
-// ext2 on-disk layout, little endian. Only the classic descriptor layout is supported.
-fn isize check(*u8 path) {
-    i64 fd = open(path);
-    if (fd < 0)
-        return error(path, strerror(fd), 8);
-    defer close(fd);
+// Keep both versions of each changed block. Nothing is written until the entire
+// layout has been checked, including the last group's bitmap locations.
+struct Change {
+    u64 offset;
+    isize size;
+    *u8 before, after;
+}
+
+struct Plan {
+    Vec<Change> changes;
+    u32 groups;
+    isize max_size;
+    bool staging, mismatch;
+
+    ~Plan() {
+        for (isize i = 0; i < changes.len(); i += 1)
+            free(changes.at(i).before);
+    }
+
+    fn bool add(u64 offset, isize n, *u8 before, *u8 after) {
+        if (mem_eq(before, after, n))
+            return true;
+        mismatch = true;
+        if (!staging)
+            return true;
+        if (max_size < n)
+            max_size = n;
+        *u8 copy = alloc(n as i64 * 2);
+        if (copy == null)
+            return false;
+        mem_copy(copy, before, n);
+        mem_copy(&copy[n], after, n);
+        Change c = { offset, n, copy, &copy[n] };
+        changes.push(c);
+        true
+    }
+}
+
+fn bool power(u32 n, u32 base) {
+    while (n > 1 && n % base == 0)
+        n /= base;
+    n == 1
+}
+
+// ext2 sparse superblocks are in groups 0, 1 and powers of 3, 5 or 7.
+fn bool has_super(u32 group, bool sparse) {
+    !sparse || group <= 1 || power(group, 3) || power(group, 5) || power(group, 7)
+}
+
+fn reserve_bits(*u8 map, u32 start, u32 end) {
+    for (u32 i = start; i < end; i += 1)
+        map[(i / 8) as isize] |= 1 as u8 << (i % 8) as u8;
+}
+
+fn isize scan(i64 fd, *u8 path, *Plan plan) {
     [1024]u8 sb;
     if (!read_at(fd, 1024, &sb[0], sizeof(sb)))
         return error(path, "cannot read superblock", 8);
@@ -46,6 +101,9 @@ fn isize check(*u8 path) {
     if ((load_le32(&sb[92]) & 4) != 0 || (load_le32(&sb[96]) & ~2) != 0 ||
             (load_le32(&sb[100]) & ~7) != 0 || load_le32(&sb[76]) > 1)
         return error(path, "unsupported filesystem features", 8);
+    u32 compat = load_le32(&sb[92]);
+    if ((compat & ~0x38) != 0 || load_le16(&sb[90]) != 0)
+        return error(path, "unsupported features or backup superblock", 8);
     u32 log = load_le32(&sb[24]), first = load_le32(&sb[20]), blocks = load_le32(&sb[4]),
         inodes = load_le32(&sb[0]), bpg = load_le32(&sb[32]), ipg = load_le32(&sb[40]);
     if (log > 6 || first != (if (log == 0) 1 else 0) || blocks <= first || inodes == 0)
@@ -55,6 +113,11 @@ fn isize check(*u8 path) {
     if (bpg == 0 || ipg == 0 || bpg > bs * 8 || ipg > bs * 8 || isize_bytes < 128 ||
             isize_bytes > bs || (isize_bytes & (isize_bytes - 1)) != 0)
         return error(path, "invalid group geometry");
+    if (load_le32(&sb[28]) != log || load_le32(&sb[36]) != bpg || bpg > 65535 || ipg > 65535)
+        return error(path, "unsupported fragment or counter geometry", 8);
+    u32 reserved = if (load_le32(&sb[76]) == 0) 10 else load_le32(&sb[84]) - 1;
+    if (reserved != 10 || reserved > ipg)
+        return error(path, "invalid reserved inode range");
     u32 groups = 1 + (blocks - first - 1) / bpg;
     if (groups as u64 * ipg as u64 != inodes as u64)
         return error(path, "inconsistent inode count");
@@ -69,43 +132,155 @@ fn isize check(*u8 path) {
     if (desc == null)
         return error(path, "out of memory", 8);
     defer free(desc);
+    *u8 original = alloc(bs as i64);
+    if (original == null)
+        return error(path, "out of memory", 8);
+    defer free(original);
+    *u8 old_desc = alloc(bs as i64);
+    if (old_desc == null)
+        return error(path, "out of memory", 8);
+    defer free(old_desc);
     u64 free_blocks = 0, free_inodes = 0;
     const u32 DESC = 32;
     u32 per_block = bs / DESC;
+    u32 gdt = 1 + (groups - 1) / per_block;
+    u32 extra = if ((compat & 0x10) != 0) load_le16(&sb[206]) as u32 else 0;
+    bool sparse = (load_le32(&sb[100]) & 1) != 0;
     for (u32 group = 0; group < groups; group += 1) {
-        if (group % per_block == 0 &&
-                !read_at(fd, (first + 1 + group / per_block) as u64 * bs as u64, desc, bs as isize))
-            return error(path, "cannot read group descriptor", 8);
+        u64 offset = (first + 1 + group / per_block) as u64 * bs as u64;
+        if group % per_block == 0 {
+            if (!read_at(fd, offset, desc, bs as isize))
+                return error(path, "cannot read group descriptor", 8);
+            mem_copy(old_desc, desc, bs as isize);
+        }
         *u8 gd = &desc[((group % per_block) * DESC) as isize];
         u32 bm = load_le32(gd), im = load_le32(&gd[4]), table = load_le32(&gd[8]),
             start = first + group * bpg, count = if (blocks - start < bpg) blocks - start else bpg,
             end = start + count;
         u64 after = table as u64 + table_blocks;
-        if (bm < start || bm >= end || im < start || im >= end || bm == im || table < start ||
-                after > end as u64 || (bm >= table && bm as u64 < after) ||
-                (im >= table && im as u64 < after))
+        u32 prefix = if (has_super(group, sparse)) 1 + gdt + extra else 0;
+        if ((load_le16(&gd[18]) & ~4) != 0)
+            return error(path, "unsupported uninitialized group", 8);
+        if (prefix > count || bm < start + prefix || bm >= end || im < start + prefix ||
+                im >= end || bm == im || table < start + prefix || after > end as u64 ||
+                (bm >= table && bm as u64 < after) || (im >= table && im as u64 < after))
             return error(path, "invalid bitmap or inode table location");
         if (!read_at(fd, bm as u64 * bs as u64, data, bs as isize))
             return error(path, "cannot read block bitmap", 8);
+        mem_copy(original, data, bs as isize);
+        reserve_bits(data, 0, prefix);
+        reserve_bits(data, bm - start, bm - start + 1);
+        reserve_bits(data, im - start, im - start + 1);
+        reserve_bits(data, table - start, after as u32 - start);
+        reserve_bits(data, count, bs * 8);
+        if (!plan.add(bm as u64 * bs as u64, bs as isize, original, data))
+            return error(path, "out of memory", 8);
         u32 fb = free_bits(data, count);
         if (!read_at(fd, im as u64 * bs as u64, data, bs as isize))
             return error(path, "cannot read inode bitmap", 8);
+        mem_copy(original, data, bs as isize);
+        if (group == 0)
+            reserve_bits(data, 0, reserved);
+        reserve_bits(data, ipg, bs * 8);
+        if (!plan.add(im as u64 * bs as u64, bs as isize, original, data))
+            return error(path, "out of memory", 8);
         u32 fi = free_bits(data, ipg);
-        if (fb != load_le16(&gd[12]) as u32 || fi != load_le16(&gd[14]) as u32)
-            return error(path, "group allocation count mismatch");
+        store_le16(&gd[12], fb as u16);
+        store_le16(&gd[14], fi as u16);
+        if ((group + 1 == groups || (group + 1) % per_block == 0) &&
+                !plan.add(offset, bs as isize, old_desc, desc))
+            return error(path, "out of memory", 8);
         free_blocks += fb as u64;
         free_inodes += fi as u64;
     }
-    if (free_blocks != load_le32(&sb[12]) as u64 || free_inodes != load_le32(&sb[16]) as u64)
-        return error(path, "superblock allocation count mismatch");
-    printf("%s: allocation counts consistent (read-only, %u groups)\n", path, groups);
+    mem_copy(original, &sb[0], sizeof(sb));
+    store_le32(&sb[12], free_blocks as u32);
+    store_le32(&sb[16], free_inodes as u32);
+    if (!plan.add(1024, sizeof(sb), original, &sb[0]))
+        return error(path, "out of memory", 8);
+    plan.groups = groups;
     0
 }
 
+fn bool put(i64 fd, *Change c, *u8 bytes) {
+    lseek(fd, c.offset as i64, SEEK_SET) == c.offset as i64 && write_all(fd, bytes, c.size)
+}
+
+fn isize apply(i64 fd, *u8 path, *Plan plan) {
+    isize n = plan.changes.len();
+    *u8 buf = alloc(plan.max_size as i64);
+    if (buf == null)
+        return error(path, "out of memory", 8);
+    defer free(buf);
+    for (isize i = 0; i < n; i += 1) {
+        *Change c = plan.changes.at(i);
+        if (!read_at(fd, c.offset, buf, c.size) || !mem_eq(buf, c.before, c.size))
+            return error(path, "metadata changed during check; refusing repair", 8);
+    }
+    isize written = 0;
+    bool ok = true;
+    while written < n {
+        *Change c = plan.changes.at(written);
+        written += 1;
+        if !put(fd, c, c.after) {
+            ok = false;
+            break;
+        }
+    }
+    if ok && fsync(fd) == 0 {
+        Plan verify;
+        if scan(fd, path, &verify) == 0 && !verify.mismatch {
+            printf("%s: repaired allocation metadata in %d blocks\n", path, n);
+            return 1;
+        }
+    }
+    bool restored = true;
+    while written > 0 {
+        written -= 1;
+        *Change c = plan.changes.at(written);
+        if (!put(fd, c, c.before))
+            restored = false;
+    }
+    if (fsync(fd) < 0 || !restored)
+        return error(path, "repair and rollback failed; keep filesystem offline", 8);
+    error(path, "repair failed; original metadata restored", 8)
+}
+
+fn isize check(*u8 path) {
+    i64 fd = open(path, if (repair) O_RDWR | O_EXCL else O_RDONLY);
+    if (fd < 0)
+        return error(path, strerror(fd), 8);
+    defer close(fd);
+    if repair {
+        Stat st;
+        if (fstat(fd, &st) < 0 || (!st.is_reg() && !st.is_block()))
+            return error(path, "expected an offline regular image or block device", 8);
+        if (st.is_reg() && lock_file(fd, false) < 0)
+            return error(path, "cannot lock image for repair", 8);
+        if (st.is_reg() && loop_backing(fd))
+            return error(path, "cannot rule out an active loop backing file", 8);
+    }
+    Plan plan;
+    plan.staging = repair;
+    isize status = scan(fd, path, &plan);
+    if (status != 0)
+        return status;
+    if !plan.mismatch {
+        printf("%s: allocation counts consistent (%u groups)\n", path, plan.groups);
+        return 0;
+    }
+    if (!repair)
+        return error(path, "allocation bitmap or count mismatch");
+    apply(fd, path, &plan)
+}
+
 fn isize main(isize argc, **u8 argv) {
-    Args a("fsck.ext2", "[-n] DEVICE", "Check ext2 geometry and allocation counts only. No repairs.",
-        &OPTS[0], countof(OPTS));
+    usage_status = 16;
+    Args a("fsck.ext2", "[-n|-y] DEVICE", "Check classic ext2 allocation metadata.", &OPTS[0],
+        countof(OPTS));
     a.parse(argc, argv);
+    if (read_only && repair)
+        usage_error("-n and -y are mutually exclusive");
     if (a.operands != 1)
         usage_error("expected one device or image");
     check(a.operand(0))

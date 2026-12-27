@@ -1,3 +1,5 @@
-allocation counts consistent (read-only, 2 groups)
-mismatch=4
-truncated=8
+repair 1024 verified
+repair 2048 verified
+repair 4096 verified
+invalid layout unchanged
+truncated image refused

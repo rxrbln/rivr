@@ -578,8 +578,15 @@ writable directory on each filesystem in turn.
 - `mount -t ext2 /dev/loop0 DIR` and `umount DIR` use init's volume
   service. The mount point must exist. Use `-r` for read-only access.
   `lsblk`, `blkid` and `findmnt` inspect devices, signatures and mounts.
-  `fsck.ext2 -n DEVICE` checks classic ext2 geometry and allocation counts
-  without modifying the filesystem. It does not validate inode trees.
+  `fsck.ext2 [-n|-y] DEVICE` checks classic ext2 allocation metadata. The default
+  and `-n` are read-only. On an offline image or unmounted device, `-y` restores
+  reserved metadata bits and bitmap padding, then recomputes free block and
+  inode counts in group descriptors and the primary superblock. It validates
+  all groups before writing, flushes and checks again. Back up first and keep
+  other writers away. Rollback is best effort and cannot cover power loss.
+  It does not check inode trees, file ownership of blocks or directory links.
+  Exit codes are 0 (consistent), 1 (repaired), 4 (uncorrected), 8 (unsupported
+  format or operational error) and 16 (usage).
 - `groups` shares account resolution with `id`. `tty` uses the descriptor
   table and `renice` sets a process priority. `logger` writes to
   `/dev/klog`. `vmstat` and `iostat` report memory and aggregate block
