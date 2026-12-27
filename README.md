@@ -675,8 +675,9 @@ conversions, `xargs` parsing and child status, text filters, sorting,
 file copies and dangling symbolic links. The `printf` utility applies
 `%b` precision to the bytes after escape expansion, including embedded
 NUL bytes, and pads the resulting field to the requested width.
-`uniq -c` writes the decimal count without leading spaces, followed by
-one space and the original line, as specified by POSIX.
+`uniq -c` follows GNU uniq and right-aligns the count in a field at least
+seven characters wide, followed by one space and the original line.
+The two POSIX checks for unpadded counts record this as `XFAIL`.
 The host runner also keeps a pipe open to check that `cat -u` writes
 promptly and `xargs -E` stops at the logical end of input.
 On krnl, `cases.sh` runs with the utility directory, shell path and

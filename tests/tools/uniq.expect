@@ -10,6 +10,9 @@ a
       1 b
       3 c
       1 a
+== -c <dozen
+-- exit 0
+     12 same
 == -d <basic
 -- exit 0
 a

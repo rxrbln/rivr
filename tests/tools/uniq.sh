@@ -28,6 +28,8 @@ case_sum() { run "$@"; cksum < $d/out; sed "s|$d/||g; s/^/E: /" $d/err; }
 
 case_ basic
 case_ basic -c
+awk 'BEGIN { for (i = 0; i < 12; i++) print "same" }' > "$d/dozen"
+case_ dozen -c
 case_ basic -d
 case_ basic -u
 case_ basic -cd
