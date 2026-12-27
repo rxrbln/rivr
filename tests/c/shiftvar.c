@@ -1,5 +1,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+// codegen: x86-64 +avx2 sar32 vpsravd
+// codegen: x86-64 +avx2+mmx sar32 !vpsravd
 // modes: cpu ext
 // shifts of each lane by its own count, against loops of volatile reads
 #include "rt.h"

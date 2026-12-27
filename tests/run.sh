@@ -206,7 +206,7 @@ vector_variants() {
 	rv64) echo "all/rv64,v=true,zvbb=true,zicond=true,zfa=true,zicbop=true,zfh=true,zvfh=true,zcb=true,vlen=256 all/rv64,v=true,zvbb=true,zicond=true,zfa=true,zicbop=true,zfh=true,zvfh=true,zcb=true,vlen=1024 zve32f/rv64,v=false,zve32f=true,vlen=128" ;;
 	rv32) echo "all/max,vlen=256 all/max,vlen=1024 zve32f/rv32i,m=true,a=true,f=true,d=true,c=true,zve32f=true,vlen=128" ;;
 	arm64) echo "all/max,sve-default-vector-length=16 all/max,sve-default-vector-length=256" ;;
-	x86-64) echo "avx2/ mmx/ 3dnow/phenom 3dnowext/phenom ssse3/Conroe sse4.1/Penryn avx/SandyBridge" ;;
+	x86-64) echo "avx2/ mmx/ 3dnow/phenom 3dnowext/phenom ssse3/Conroe mmx,sse4.1/Penryn avx/SandyBridge" ;;
 	# natively: qemu-x86_64 loads no ELF32
 	x32) echo "avx2/ mmx/ ssse3/ sse4.1/ avx/" ;;
 	# AltiVec without VSX: the 970, POWER7 for little endian
@@ -214,7 +214,7 @@ vector_variants() {
 	ppc64) echo "altivec/power7" ;;
 	# the CPUs that brought the units: Pentium II (MMX, cmov), Athlon (3DNow!
 	# and its extensions), Pentium III (SSE), Core Duo (SSE2; qemu has no Pentium 4)
-	i386) echo "mmx/pentium2 3dnow/athlon 3dnowext/athlon sse/pentium3 sse2/coreduo ssse3/Conroe sse4.1/Penryn" ;;
+	i386) echo "mmx/pentium2 3dnow/athlon 3dnowext/athlon sse/pentium3 sse2/coreduo ssse3/Conroe cmov,mmx,sse4.1/Penryn" ;;
 	# NEON alone on the baseline's Cortex-A8
 	arm) echo "neon/cortex-a8" ;;
 	# 32-bit SPARC as V8+ (qemu-sparc32plus, a third field: the runner)

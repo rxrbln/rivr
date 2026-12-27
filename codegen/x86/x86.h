@@ -282,6 +282,7 @@ struct X86 : Target {
   bool invariant(const MInst& m) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool enableExt(ExtQuery q) override;
+  void sse2Unit();
   bool enableExt64(ExtQuery q);
   bool prefetch = false;  // --cpu +prefetch
   void afterAlloc(MFunc& f) override;

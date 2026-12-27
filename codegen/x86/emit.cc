@@ -116,40 +116,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   // FT_ANDN: two-operand code gains nothing from the form without it
   fences = FENCES_TSO;
   features = FT_PREFETCH_OP | FT_FRINT | FT_ATOMIC | FT_ATOMIC_NARROW | FT_ANDN | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_CLZNZ | FT_CTZ | FT_COUNT32 | FT_UADDSAT | FT_ABS | FT_MULHS | FT_REP_MEM | FT_CARRY | FT_CARRY_SIGN;
-  // SSE2, baseline x86-64: no byte shifts, no 64-bit multiplication, less
-  // than or arithmetic right shift; 32-bit products and 64-bit equality as sequences
-  vec.bytes = 16;
-  vec.reverse = true;
-  vec.avg = vec.shiftBy = true;
-  vec.zip[0] = 1 | 2 | 4 | 8;
-  vec.zip[1] = 4 | 8;
-  vec.mulhi = 2 | 4;
-  vec.mulhs = 2;
-  vec.accw = 8;
-  vec.sad = vec.dotw = vec.widen = true;
-  // the register file: its spill scratch pair is allocated where nothing spills
-  vec.regs = 16;
-  vec.splatLocal = true;
-  vec.slp = vec.casts = true;
-  vec.earlyUnroll = true;
-  vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_USAT | VC_UMIN | VC_RED;
-  vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_USAT | VC_SMIN | VC_RED;
-  vec.caps[2] = VC_INT | VC_MUL | VC_CMP | VC_RED;
-  vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_CMP | VC_RED;
-  for (u32 k = 1; k < 4; k++)
-    vec.caps[k] |= VC_WIDEN;
-  for (u32 k = 0; k < 3; k++)
-    vec.caps[k] |= VC_LT | VC_NARROW;
-  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_RED;
-  vec.packSat = true;
-  // f32 elements in f64 lanes (cvtps2pd, cvtpd2ps)
-  vec.caps[5] |= VC_HALF;
-  vec.caps[4] |= VC_FTOI | VC_CVT;
-  vec.caps[1] |= VC_EXTRACT;
-  vec.lanes = 16;
-  vec.splatLane = true;
-  vec.caps[2] |= VC_DOTB;
-  vec.caps[3] |= VC_EXTRACT;
+  sse2Unit();
   ptr32 = ilp32;
   elfAbs32 = 10;                  // R_X86_64_32
   elfAbsWord = ilp32 ? 10u : 1u;  // R_X86_64_64
@@ -204,6 +171,44 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   setRange(ri.sub[1], XMM0, XMM0 + 15);  // VEX operands with AVX-512 (vpmovmskb)
   static constexpr ImpOpBits imp = ops;
   impOpBits = imp.w;
+}
+
+void X86::sse2Unit() {
+  vec = VecUnit();
+  // SSE2, baseline x86-64: no byte shifts, no 64-bit multiplication, less
+  // than or arithmetic right shift; 32-bit products and 64-bit equality as sequences
+  vec.bytes = 16;
+  vec.reverse = true;
+  vec.avg = vec.shiftBy = true;
+  vec.zip[0] = 1 | 2 | 4 | 8;
+  vec.zip[1] = 4 | 8;
+  vec.mulhi = 2 | 4;
+  vec.mulhs = 2;
+  vec.accw = 8;
+  vec.sad = vec.dotw = vec.widen = true;
+  // the register file: its spill scratch pair is allocated where nothing spills
+  vec.regs = 16;
+  vec.splatLocal = true;
+  vec.slp = vec.casts = true;
+  vec.earlyUnroll = true;
+  vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_USAT | VC_UMIN | VC_RED;
+  vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_USAT | VC_SMIN | VC_RED;
+  vec.caps[2] = VC_INT | VC_MUL | VC_CMP | VC_RED;
+  vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_CMP | VC_RED;
+  for (u32 k = 1; k < 4; k++)
+    vec.caps[k] |= VC_WIDEN;
+  for (u32 k = 0; k < 3; k++)
+    vec.caps[k] |= VC_LT | VC_NARROW;
+  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_RED;
+  vec.packSat = true;
+  // f32 elements in f64 lanes (cvtps2pd, cvtpd2ps)
+  vec.caps[5] |= VC_HALF;
+  vec.caps[4] |= VC_FTOI | VC_CVT;
+  vec.caps[1] |= VC_EXTRACT;
+  vec.lanes = 16;
+  vec.splatLane = true;
+  vec.caps[2] |= VC_DOTB;
+  vec.caps[3] |= VC_EXTRACT;
 }
 
 void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -1040,6 +1045,9 @@ bool X86::enableExt64(ExtQuery q) {
   // an extension the wider unit in use has changes nothing
   if (!p->isMmx && vec.bytes > (p->bytes ? p->bytes : 16u))
     return true;
+  // MMX in place of another unit and the reverse: nothing of the former stays
+  if (p->isMmx || (ext & (EXT_MMX | EXT_3DNOW)))
+    sse2Unit();
   if (p->f16) {
     features |= FT_F16CVT;
     halfFromDouble = false;
@@ -1054,7 +1062,8 @@ bool X86::enableExt64(ExtQuery q) {
   vec.dot4 = !p->isMmx && (ext & EXT_AVX512VNNI) ? VecUnit::U8S8 : VecUnit::NONE;
   if (p->isMmx) {
     ext = (ext & (EXT_SCALAR | EXT_PCLMUL)) | p->extAdd;
-    features &= ~(FT_FROUND | FT_CRC32C | FT_FSELECT);
+    features &= ~(FT_FROUND | FT_CRC32C | FT_FSELECT | FT_FMA | FT_F16CVT | FT_UITOF);
+    halfFromDouble = true;
     if (longDouble == RF_X87)
       impOpBits = nullptr;
     vec.bytes = 8;
