@@ -2669,7 +2669,8 @@ RIVR_NOINLINE static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
 
 }  // namespace
 
-// forward dataflow elimination of redundant ZERO/ZERO, VLMAX, and constant-AVL vsetvli
+// forward dataflow elimination of redundant ZERO/ZERO, VLMAX, and constant-AVL vsetvli;
+// aux: nothing reads t1 (after allocation it may be a length spilled and computed again)
 RIVR_NOINLINE void elimRedundantVsetvli(MFunc& mf, bool preAlloc) {
   u32 nb = mf.blocks.n;
   if (!nb)
@@ -2732,6 +2733,9 @@ RIVR_NOINLINE void elimRedundantVsetvli(MFunc& mf, bool preAlloc) {
     }
     if (m.op == VSETVLI) {
       u32 rd = m.r[0], rs1 = m.r[1], vt = (u32)m.imm;
+      const bool same = vlReg && rs1 == vlReg && (vlSt.kind == 1 || vlSt.kind == 3) && vt == vlSt.vt;
+      if (rd == vlReg)
+        vlReg = 0;
       if (rs1 == ZERO && rd == ZERO) {
         if (st.kind && st.kind != 2 && st.vt == vt)
           return true;
@@ -2739,7 +2743,7 @@ RIVR_NOINLINE void elimRedundantVsetvli(MFunc& mf, bool preAlloc) {
         return false;
       }
       if (rs1 == ZERO && rd != ZERO) {
-        bool red = rd == T1 && st.kind == 1 && st.vt == vt;
+        bool red = rd == T1 && (preAlloc || m.aux) && st.kind == 1 && st.vt == vt;
         st = {1, vt, 0};
         return red;
       }
@@ -2751,7 +2755,7 @@ RIVR_NOINLINE void elimRedundantVsetvli(MFunc& mf, bool preAlloc) {
       }
       if (rd == ZERO && st.kind == 5 && st.vt == vt && st.avl == (i64)rs1)
         return true;
-      if (vlReg && rs1 == vlReg && (vlSt.kind == 1 || vlSt.kind == 3) && vt == vlSt.vt)
+      if (same)
         st = vlSt;
       else
         st = {5, vt, (i64)(rd == ZERO ? rs1 : rd)};
@@ -2799,7 +2803,10 @@ RIVR_NOINLINE void elimRedundantVsetvli(MFunc& mf, bool preAlloc) {
           w--;
         continue;
       }
-      b.insts[w++] = m;
+      b.insts[w] = m;
+      if (preAlloc && m.op == VSETVLI && m.r[0] == T1)
+        b.insts[w].aux = 1;
+      w++;
     }
     b.insts.n = w;
   }
