@@ -16,7 +16,7 @@ driver_path=$PATH
 if [ -n "$1" ]; then
 	# Only substitute helpers. Keep reference programs and comparisons on the host.
 	mkdir -p "$D/bin" || exit 1
-	for helper in basename cat chmod cp cut dirname head ln mkdir mv rm rmdir seq sleep tail tr wc; do
+	for helper in env id mkfifo od script stty basename cat chmod cp cut dirname head ln mkdir mv rm rmdir seq sleep tail tr wc; do
 		[ -x "$1/$helper" ] && ln -s "$1/$helper" "$D/bin/$helper" || exit 1
 	done
 	driver_path=$PWD/$D/bin:$PATH

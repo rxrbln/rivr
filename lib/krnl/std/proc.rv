@@ -270,10 +270,12 @@ pub fn i64 start_piped(*u8 path, **u8 argv, **u8 envp, *i64 to, *i64 from) {
     pid
 }
 
-fn i64 launch_search(*u8 path, **u8 argv, **u8 envp, u32 input, i64 output, i64 error, u32 flags) {
+fn i64 launch_search(*u8 path, **u8 argv, **u8 envp, u32 input, i64 output, i64 error, u32 flags,
+        bool replace = false) {
     Str name(path);
     if (name.find_byte('/', 0) >= 0)
-        return launch(path, argv, input, output, error, flags);
+        return if (replace) execve(path, argv, envp) else launch(path, argv, input, output, error,
+            flags);
     *u8 search = getenv(envp, "PATH");
     Str dirs(if (search == null) "/ext2/bin:/fs/bin" else search);
     isize pos = 0;
@@ -288,13 +290,17 @@ fn i64 launch_search(*u8 path, **u8 argv, **u8 envp, u32 input, i64 output, i64 
             candidate.append("./");
         }
         candidate.append(name);
-        i64 pid = launch(candidate.c(), argv, input, output, error, flags);
+        i64 pid = if (replace) execve(candidate.c(), argv, envp) else launch(candidate.c(), argv,
+            input, output, error, flags);
         if (pid != -2 || colon < 0)
             return pid;
         pos = colon + 1;
     }
     -2
 }
+
+pub fn i64 execvp(*u8 path, **u8 argv, **u8 envp) return launch_search(path, argv, envp, 0, 1, 2, 0,
+    true);
 
 pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
     i64 tid = launch(path, argv, 0xffff);

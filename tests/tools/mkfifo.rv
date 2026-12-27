@@ -1,0 +1,42 @@
+// driver: tests/tools/mkfifo.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.fs;
+import std.errno;
+
+*u8 mode;
+const []Opt opts = [{ 'm', "mode", "MODE", Kind.Str, { .str = &mode }, "octal permissions" }];
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("mkfifo", "[-m MODE] NAME...", "Create named pipes.", &opts[0], countof(opts));
+    a.parse(argc, argv);
+    if (a.operands == 0)
+        usage_error("missing operand");
+    u32 bits = 0o666;
+    if mode != null {
+        bits = 0;
+        if (mode[0] == 0)
+            fail("empty mode");
+        for (isize j = 0; mode[j] != 0; j += 1) {
+            if (mode[j] < '0' || mode[j] > '7' || bits > 0o777)
+                fail("invalid mode: %s", mode);
+            bits = bits * 8 + (mode[j] - '0') as u32;
+        }
+    }
+    isize status = 0;
+    for (isize i = 0; i < a.operands; i += 1) {
+        *u8 p = a.operand(i);
+        i64 e = mknod(p, 0o10000 | bits, 0);
+        if (e == 0 && mode != null)
+            e = chmod(p, bits as i64);
+        if e < 0 {
+            fprintf(stderr, "mkfifo: %s: %s\n", p, strerror(-e));
+            status = 1;
+        }
+    }
+    status
+}

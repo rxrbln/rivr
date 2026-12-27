@@ -137,3 +137,6 @@ pub const i64 MSG_NOSIGNAL = 0x4000;
 // level in the two low bits of the instruction address offset queue, which
 // a branch and link copies (PA-RISC 1.1 and 2.0 Architecture manuals, IAOQ)
 pub const usize RA_FLAGS = 3;
+pub const i64 NR_FACCESSAT = 287;
+pub const i64 NR_SCHED_SETAFFINITY = 211;
+pub const i64 NR_SCHED_GETAFFINITY = 212;

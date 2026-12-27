@@ -1,0 +1,96 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.sys;
+import std.vector;
+import std.string;
+import sys;
+import fields;
+
+const isize bits = sizeof(usize) * 8;
+
+pub struct CpuSet {
+    Vec<usize> words;
+    fn i64 get(i64 pid) {
+        words.clear();
+        words.push(0);
+        while true {
+            i64 r = syscall(NR_SCHED_GETAFFINITY, pid, words.len() * sizeof(usize), words.data());
+            if (r != -22)
+                return r;
+            for (isize i = words.len(); i > 0; i -= 1)
+                words.push(0);
+        }
+    }
+    fn i64 apply(i64 pid) return syscall(NR_SCHED_SETAFFINITY, pid, words.len() * sizeof(usize),
+        words.data());
+    fn bool has(isize i) return (*words.at(i / bits) & ((1 as usize) << (i % bits))) != 0;
+    fn isize count() {
+        isize n = 0;
+        for (isize i = 0; i < words.len() * bits; i += 1)
+            if (has(i))
+                n += 1;
+        n
+    }
+    fn bool parse(Str s, bool list) {
+        if (s.n == 0 || s.p[s.n - 1] == ',')
+            return false;
+        for (isize i = 0; i < words.len(); i += 1)
+            *words.at(i) = 0;
+        if !list {
+            if (s.starts_with(Str("0x")))
+                s = s.from(2);
+            for (isize j = 0; j < s.n; j += 1) {
+                u8 c = s.p[s.n - 1 - j];
+                isize v = hex_val(c) as isize;
+                if (v < 0 || j >= words.len() * (bits / 4))
+                    return false;
+                *words.at(j / (bits / 4)) |= (v as usize) << ((j * 4) % bits);
+            }
+        } else {
+            while s.n > 0 {
+                Str range = field(&s, ',');
+                bool span = range.find_byte('-', 0) >= 0;
+                i64 a, bool ok = field(&range, '-').to_i64();
+                if (!ok || a < 0)
+                    return false;
+                i64 b = a;
+                if (span)
+                    b, ok = range.to_i64();
+                if (!ok || b < a || b >= (words.len() * bits) as i64)
+                    return false;
+                for (isize i = a as isize; i <= b as isize; i += 1)
+                    *words.at(i / bits) |= (1 as usize) << (i % bits);
+            }
+        }
+        count() > 0
+    }
+    fn show(bool list) {
+        bool first = true;
+        if list {
+            for (isize i = 0; i < words.len() * bits; i += 1) {
+                if (!has(i))
+                    continue;
+                isize j = i;
+                while (j + 1 < words.len() * bits && has(j + 1))
+                    j += 1;
+                printf("%s%d", if (first) "" else ",", i);
+                if (j > i)
+                    printf("-%d", j);
+                first = false;
+                i = j;
+            }
+        } else {
+            for (isize j = words.len() * bits / 4; j > 0; j -= 1) {
+                isize i = (j - 1) * 4;
+                usize v = (*words.at(i / bits) >> (i % bits)) & 15;
+                if (v == 0 && first)
+                    continue;
+                printf("%x", v);
+                first = false;
+            }
+        }
+        printf("\n");
+    }
+}

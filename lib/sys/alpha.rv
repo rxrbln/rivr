@@ -143,3 +143,6 @@ pub struct RawStatFs {
     u32 f_namelen, f_frsize, f_flags;
     [4]u32 f_spare;
 }
+pub const i64 NR_FACCESSAT = 462;
+pub const i64 NR_SCHED_SETAFFINITY = 395;
+pub const i64 NR_SCHED_GETAFFINITY = 396;

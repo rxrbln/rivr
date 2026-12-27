@@ -74,3 +74,6 @@ pub const i64 NR_STATX = 5326;
 pub const i64 NR_IO_URING_SETUP = 5425;
 pub const i64 NR_IO_URING_ENTER = 5426;
 pub const i64 NR_IO_URING_REGISTER = 5427;
+pub const i64 NR_FACCESSAT = 5259;
+pub const i64 NR_SCHED_SETAFFINITY = 5195;
+pub const i64 NR_SCHED_GETAFFINITY = 5196;

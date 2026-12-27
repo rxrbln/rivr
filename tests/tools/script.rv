@@ -1,0 +1,97 @@
+// driver: tests/tools/script.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.session;
+import std.termios;
+import std.term;
+import std.proc;
+import std.io;
+import std.args;
+
+bool quiet, append, exitcode;
+*u8 command;
+
+const []Opt opts = [
+    { 'a', "append", null, Kind.Flag, { .flag = &append }, "append to output" },
+    { 'q', "quiet", null, Kind.Flag, { .flag = &quiet }, "omit start and end messages" },
+    { 'e', "return", null, Kind.Flag, { .flag = &exitcode }, "return child status" },
+    { 'c', "command", "CMD", Kind.Str, { .str = &command }, "shell command" }
+];
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("script", "[OPTIONS] [FILE]", "Record a terminal session.", &opts[0], countof(opts));
+    a.parse(argc, argv);
+    if (a.operands > 1)
+        usage_error("too many files");
+    *u8 file = if (a.operands == 0) "typescript" else a.operand(0);
+    i64 master;
+    String path;
+    if (!session_open(&master, &path))
+        fail("cannot allocate terminal");
+    i64 fd = open(file, O_WRONLY | O_CREAT | if (append) O_APPEND else O_TRUNC, 0o600);
+    if (fd < 0)
+        fail("cannot open %s", file);
+    defer close(fd);
+    Winsize ws;
+    if (winsize(stdin, &ws))
+        session_size(master, ws.ws_row as isize, ws.ws_col as isize);
+    [4]*u8 av = ["/bin/sh", if (command == null) null else "-c", command, null];
+    i64 pid = start_pane(master, path.c(), &av[0], &argv[argc + 1]);
+    if (pid < 0)
+        fail("cannot start shell");
+    if (!quiet)
+        printf("Script started, file is %s\n", file);
+    Termios saved = {};
+    bool tty = tcgetattr(stdin, &saved) == 0;
+    if tty {
+        Termios raw = saved;
+        cfmakeraw(&raw);
+        session_setattr(stdin, &raw);
+    }
+    [2]PollFd fds = [{ .fd = master as i32, .events = POLLIN }, { .fd = 0, .events = POLLIN }];
+    [4096]u8 buf;
+    bool ok = true;
+    while true {
+        i64 r = poll(&fds[0], countof(fds), -1);
+        if (r == -4)
+            continue;
+        if r < 0 {
+            ok = false;
+            break;
+        }
+        if fds[0].revents != 0 {
+            i64 n = read(master, &buf[0], sizeof(buf));
+            if (n <= 0)
+                break;
+            if !write_all(fd, &buf[0], n as isize) || !write_all(stdout, &buf[0], n as isize) {
+                ok = false;
+                break;
+            }
+        }
+        if fds[1].revents != 0 {
+            i64 n = read(stdin, &buf[0], sizeof(buf));
+            if n <= 0 {
+                fds[1].fd = -1;
+                buf[0] = 4;
+                n = 1;
+            }
+            if (!write_all(master, &buf[0], n as isize))
+                break;
+        }
+    }
+    if (tty)
+        session_setattr(stdin, &saved);
+    close(master);
+    i32 status;
+    if (waitpid(pid, &status, 0) < 0 || !ok)
+        return 1;
+    if (!quiet)
+        printf("Script done, file is %s\n", file);
+    if (!exitcode)
+        return 0;
+    if (wifexited(status)) wexitstatus(status) as isize else 128 + wtermsig(status) as isize
+}

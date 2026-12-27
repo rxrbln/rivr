@@ -1,0 +1,12 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.fs;
+import sys;
+import std.io;
+
+pub fn bool executable(*u8 path) {
+    Stat st;
+    stat(path, &st) == 0 && (st.mode & 0o170000) == 0o100000 &&
+        syscall(NR_FACCESSAT, AT_FDCWD, path, 1, 0) == 0
+}

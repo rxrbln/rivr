@@ -1,0 +1,159 @@
+// driver: tests/tools/id.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.ids;
+import std.args;
+import std.string;
+import std.vector;
+import std.bufio;
+import lib.fields;
+
+bool user, group, groups, names, real;
+
+const []Opt opts = [
+    { 'u', "user", null, Kind.Flag, { .flag = &user }, "user ID" },
+    { 'g', "group", null, Kind.Flag, { .flag = &group }, "primary group" },
+    { 'G', "groups", null, Kind.Flag, { .flag = &groups }, "all groups" },
+    { 'n', "name", null, Kind.Flag, { .flag = &names }, "show names" },
+    { 'r', "real", null, Kind.Flag, { .flag = &real }, "use real ID" }
+];
+
+fn show(*IdNames table, u32 id) {
+    [16]u8 buf;
+    *u8 name = table.name_of(id, &buf[0], sizeof(buf));
+    if names {
+        printf("%s", name);
+        return;
+    }
+    printf("%u", id);
+    if (!user && !group && !groups && name != &buf[0])
+        printf("(%s)", name);
+}
+
+fn add(*Vec<u32> ids, u32 v) {
+    for (isize i = 0; i < ids.len(); i += 1)
+        if (*ids.at(i) == v)
+            return;
+    ids.push(v);
+}
+
+fn u32 number(Str s) {
+    u32 v, bool ok = parse_id(s);
+    if (!ok)
+        fail("invalid ID");
+    v
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("id", "[-ugG] [-nr] [USER]", "Print user and group IDs.", &opts[0], countof(opts));
+    a.parse(argc, argv);
+    if (a.operands > 1 || user as i32 + group as i32 + groups as i32 > 1 ||
+            ((names || real) && !user && !group && !groups))
+        usage_error("invalid options");
+    IdNames users;
+    IdNames gids;
+    users.load("/etc/passwd");
+    gids.load("/etc/group");
+    u32 uid = 0, gid = 0, euid = 0, egid = 0;
+    Vec<u32> ids;
+    Str line;
+    if a.operands == 0 {
+        i64 fd = open("/proc/self/status");
+        if (fd < 0)
+            fail("cannot read process identity");
+        defer close(fd);
+        Reader r(fd);
+        bool u = false, g = false;
+        while r.line('\n', &line) {
+            Str key = field(&line, ':');
+            if key.eq_c("Uid") {
+                uid = number(field(&line));
+                euid = number(field(&line));
+                u = true;
+            }
+            if key.eq_c("Gid") {
+                gid = number(field(&line));
+                egid = number(field(&line));
+                g = true;
+                add(&ids, gid);
+                add(&ids, egid);
+            }
+            if (key.eq_c("Groups"))
+                while (line.trim().n > 0)
+                    add(&ids, number(field(&line)));
+        }
+        if (!u || !g)
+            fail("missing process identity");
+    } else {
+        Str arg(a.operand(0));
+        u32 n, bool numeric = parse_id(arg);
+        i64 fd = open("/etc/passwd");
+        if (fd < 0)
+            fail("cannot open passwd");
+        Reader r(fd);
+        String name;
+        while r.line('\n', &line) {
+            Str login = field(&line, ':');
+            field(&line, ':');
+            Str id = field(&line, ':');
+            u32 value, bool valid = parse_id(id);
+            if (!valid || (!login.eq(arg) && (!numeric || value != n)))
+                continue;
+            uid = value;
+            gid = number(field(&line, ':'));
+            name.append(login);
+            break;
+        }
+        close(fd);
+        if (name.len() == 0)
+            fail("no such user: %s", arg.p);
+        euid = uid;
+        egid = gid;
+        add(&ids, gid);
+        fd = open("/etc/group");
+        if (fd < 0)
+            fail("cannot open group");
+        defer close(fd);
+        Reader gr(fd);
+        while gr.line('\n', &line) {
+            line = line.trim_right();
+            field(&line, ':');
+            field(&line, ':');
+            Str id = field(&line, ':');
+            while (line.n > 0)
+                if (field(&line, ',').eq(name.view()))
+                    add(&ids, number(id));
+        }
+    }
+    if user {
+        show(&users, if (real) uid else euid);
+    } else if group {
+        show(&gids, if (real) gid else egid);
+    } else {
+        if !groups {
+            printf("uid=");
+            show(&users, uid);
+            printf(" gid=");
+            show(&gids, gid);
+            if euid != uid {
+                printf(" euid=");
+                show(&users, euid);
+            }
+            if egid != gid {
+                printf(" egid=");
+                show(&gids, egid);
+            }
+            printf(" groups=");
+        }
+        for (isize i = 0; i < ids.len(); i += 1) {
+            if (i > 0)
+                printf("%s", if (groups) " " else ",");
+            show(&gids, *ids.at(i));
+        }
+    }
+    printf("\n");
+    0
+}

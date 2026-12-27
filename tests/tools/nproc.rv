@@ -1,0 +1,32 @@
+// driver: tests/tools/nproc.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.string;
+import lib.cpus;
+import lib.fields;
+
+bool all;
+i64 ignore;
+const []Opt opts = [{ 0, "all", null, Kind.Flag, { .flag = &all }, "all configured CPUs" },
+    { 0, "ignore", "N", Kind.Int, { .int = &ignore }, "subtract N processors" }];
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("nproc", "[OPTION]...", "Print processor count.", &opts[0], countof(opts));
+    a.parse(argc, argv);
+    if (a.operands != 0 || ignore < 0)
+        usage_error("invalid argument");
+    CpuSet set;
+    if (set.get(0) < 0)
+        fail("cannot read CPU affinity");
+    if all {
+        String s;
+        if (!first_line("/sys/devices/system/cpu/possible", &s) || !set.parse(s.view(), true))
+            fail("cannot read configured CPUs");
+    }
+    printf("%d\n", max(1, set.count() as i64 - ignore));
+    0
+}

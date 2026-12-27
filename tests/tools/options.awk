@@ -3,6 +3,9 @@
 
 # Summaries for tools with their own option parsers.
 BEGIN {
+	custom["env"] = "-i --ignore-environment -u --unset -0 --null"
+	custom["stty"] = "-a size rows cols raw sane echo icanon isig onlcr"
+	custom["taskset"] = "-c -p"
 	custom["awk"] = "-F -v -f"
 	custom["dd"] = "if= of= bs= ibs= obs= count= skip= seek= status= conv="
 	custom["echo"] = "-n -e -E"
@@ -30,12 +33,13 @@ BEGIN {
 function add(flag) {
 	options = options (options ? " " : "") flag
 }
-/\[[0-9]*\]Opt [a-zA-Z_]+ = \[/ { table = 1 }
+/\[[0-9]*\]Opt [a-zA-Z_]+ = \[/ { table = 1; sub(/^.*= \[/, "") }
 table && /^[ \t]*\];/ { table = 0 }
 table && /^[ \t]*\{ (0|'.'), / {
 	if ($2 != "0,") add("-" substr($2, 2, 1))
 	if ($3 != "null,") add("--" substr($3, 2, length($3) - 3))
 }
+table && /\];$/ { table = 0 }
 /Args [a-zA-Z_]+\(/ { args = 1 }
 /\.version = / { version = 1 }
 END {

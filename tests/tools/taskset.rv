@@ -1,0 +1,70 @@
+// driver: tests/tools/taskset.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.proc;
+import std.string;
+import std.errno;
+import lib.cpus;
+
+fn isize main(isize argc, **u8 argv) {
+    bool list = false, p = false;
+    isize i = 1;
+    while i < argc && argv[i][0] == '-' {
+        for (isize j = 1; argv[i][j] != 0; j += 1) {
+            if (argv[i][j] == 'c')
+                list = true;
+            else if (argv[i][j] == 'p')
+                p = true;
+            else
+                return 1;
+        }
+        i += 1;
+    }
+    if argc - i < 1 || (!p && argc - i < 2) || (p && argc - i > 2) {
+        fprintf(stderr, "Usage: taskset [-c] MASK COMMAND... | -p [-c] [MASK] PID\n");
+        return 1;
+    }
+    i64 pid = 0;
+    if p {
+        i64 n, bool ok = Str(argv[argc - 1]).to_i64();
+        if (!ok || n < 0 || n > 2147483647)
+            return 1;
+        pid = n;
+    }
+    CpuSet set;
+    i64 r = set.get(pid);
+    if r < 0 {
+        fprintf(stderr, "taskset: %s\n", strerror(-r));
+        return 1;
+    }
+    *u8 kind = if (list) "list" else "mask";
+    if p {
+        printf("pid %d's current affinity %s: ", pid, kind);
+        set.show(list);
+        if (argc - i == 1)
+            return 0;
+    }
+    if !set.parse(Str(argv[i]), list) {
+        fprintf(stderr, "taskset: invalid CPU %s\n", kind);
+        return 1;
+    }
+    r = set.apply(pid);
+    if r < 0 {
+        fprintf(stderr, "taskset: %s\n", strerror(-r));
+        return 1;
+    }
+    if p {
+        if (set.get(pid) < 0)
+            return 1;
+        printf("pid %d's new affinity %s: ", pid, kind);
+        set.show(list);
+        return 0;
+    }
+    i += 1;
+    r = execvp(argv[i], &argv[i], &argv[argc + 1]);
+    fprintf(stderr, "taskset: %s: %s\n", argv[i], strerror(-r));
+    if (r == -2) 127 else 126
+}

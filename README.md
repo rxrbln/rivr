@@ -438,6 +438,25 @@ stops generation. A successful build alone does not establish runtime
 support. Options come from the source's `Opt` tables. Keep the summaries
 in `tests/tools/options.awk` up to date for hand-written parsers.
 
+### System utilities
+
+- `env [-i] [-u NAME] [NAME=VALUE ...] [COMMAND ...]` edits an environment,
+  then prints it or searches its PATH and replaces the process. `-0` separates
+  printed entries with NUL. `which -a NAME` lists executable PATH matches.
+- `id [-ugG] [-nr] [USER]` reads Linux process credentials and the local
+  passwd and group files. `lsof [-p PID] [FILE ...]` lists descriptors via
+  `/proc` and matches the displayed link targets exactly.
+- `mkfifo -m 640 pipe` sets octal permissions. `od -An -tx1 -v FILE`
+  dumps bytes. Use `-j` and `-N` for byte ranges, `-c` for characters, or
+  `-t` with x, o or u and a native word size of 1, 2, 4 or 8 bytes.
+- `nproc` counts CPUs in the current Linux affinity mask. `--all` reads the
+  possible CPU list from sysfs. `taskset -pc PID` displays a CPU list.
+  `taskset -c 2,4-6 COMMAND ...` runs a command with that affinity.
+  Without `-c` the mask is hexadecimal.
+- `stty` reads and changes size, echo, canonical mode, signal handling and
+  newline translation. `script -qec 'COMMAND' FILE` records terminal output
+  and returns the command status. Without `-c` it starts an interactive shell.
+
 ## Building and Testing
 
 Use `BUILD=objs/check` to build and run the suites with `objs/check/rivr`.
