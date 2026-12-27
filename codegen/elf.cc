@@ -1378,7 +1378,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   for (const Reloc& r : o.relocs)
     if (r.skind == RS_LAYOUT && !gpSym) {
       if (r.sym != LS_GP || !T.gpSym)
-        fatal("internal: %s: a layout relocation in an object", T.name);
+        fatal("%s: objects with a startup stub are not supported yet", T.name);
       gpSym = e.globalIndex(e.global(T.gpSym, STB_GLOBAL, STT_NOTYPE, 0, 0, 0));
     }
 

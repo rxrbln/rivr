@@ -714,8 +714,6 @@ void AVR::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 // R_AVR_CALL, R_AVR_16, R_AVR_LO8_LDI, _HI8_, _HH8_, _NEG and _PM forms
 void AVR::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   static const u32 types[] = {18, 4, 6, 7, 8, 9, 10, 12, 13};
-  if (r.skind == RS_LAYOUT)
-    fatal("avr: objects with a startup stub are not supported yet");
   out.push(ElfReloc{r.off, types[r.kind], 0, false});
 }
 
