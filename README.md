@@ -575,6 +575,7 @@ writable directory on each filesystem in turn.
   `kCapBind`. The shell and its descendants share these mounts until
   unmounted or the last process in the namespace exits. Run `mount`
   to see the active bindings. Other login sessions keep their own view.
+  A bind of `/` also routes paths below `/proc` and `/dev` through the alias.
 - `mount -t ext2 /dev/loop0 DIR` and `umount DIR` use init's volume
   service. The mount point must exist. Use `-r` for read-only access.
   `lsblk`, `blkid` and `findmnt` inspect devices, signatures and mounts.
@@ -589,7 +590,9 @@ writable directory on each filesystem in turn.
   space prevent writes. Indexed directories and external attribute blocks are
   unsupported. It validates all groups before writing, flushes and rescans.
   Back up first and keep other writers away. Rollback is best effort and
-  cannot cover power loss.
+  cannot cover power loss. On krnl, regular image repair requires the
+  `kLoopBacking` query. It recognizes an attached image after renames and
+  through hard links, independently of the path shown by `losetup -a`.
   Exit codes are 0 (consistent), 1 (repaired), 4 (uncorrected), 8 (unsupported
   format or operational error) and 16 (usage).
 - `groups` shares account resolution with `id`. `tty` uses the descriptor
@@ -611,8 +614,9 @@ writable directory on each filesystem in turn.
   leaves existing descriptors open and the parent shell unchanged.
   `switch_root` executes the requested init there. To use the old tree
   from the new one, run `pivot_root NEW_ROOT PUT_OLD -- COMMAND [ARG...]`
-  with an existing directory under NEW_ROOT as PUT_OLD. Without a
-  command the process exits immediately and its private pivot ends.
+  with an existing directory under NEW_ROOT as PUT_OLD. krnl follows
+  symbolic links in both arguments before checking that relationship.
+  Without a command the process exits immediately and its private pivot ends.
 
 Run `sh tests/tools/krnl-legacy.sh SERVER PORT` as root in a disposable
 guest with no active swap. Supply the guest-visible IPv4 address and

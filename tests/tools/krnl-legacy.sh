@@ -24,6 +24,16 @@ touch "$d/console"
 switch_root -c "$d/console" "$d/new" /cat /msg
 test "$(cat "$d/console")" = rooted
 test "$(pivot_root "$d/new" "$d/new/old" -- /cat "/old$d/msg")" = outside
+ln -s new "$d/alias"
+ln -s old "$d/new/place"
+ln -s .. "$d/new/parent"
+test "$(pivot_root "$d/alias" "$d/alias/old" -- /cat "/old$d/msg")" = outside
+test "$(pivot_root "$d/alias" "$d/new/old" -- /cat "/old$d/msg")" = outside
+test "$(pivot_root "$d/new" "$d/alias/old" -- /cat "/old$d/msg")" = outside
+test "$(pivot_root "$d/new" "$d/new/place" -- /cat "/old$d/msg")" = outside
+if pivot_root "$d/new" "$d/new/parent" 2>/dev/null; then exit 1; fi
+if pivot_root "$d/new" "$d/new/msg" 2>/dev/null; then exit 1; fi
+if pivot_root "$d/new" "$d/alias" 2>/dev/null; then exit 1; fi
 if pivot_root "$d/new" "$d" 2>/dev/null; then exit 1; fi
 test "$(cat "$d/msg")" = outside
 
