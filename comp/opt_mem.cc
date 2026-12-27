@@ -696,8 +696,6 @@ bool Opt::wholeCopies() {
       x = insertAt(b, lo, Op::VLoad, ty, loads[0]->loc, loads[0]->args[0], vl);
       x->size = v->size;
       x->tc = TC_ANY;
-      if (slotAt(x, r))
-        more.push(r);
     } else {
       Inst* z = b->insts[slo]->args[1];
       if (!(vl = vlAt(b, slo, lanes, v->size)))
@@ -726,8 +724,9 @@ bool Opt::wholeCopies() {
     addArg(st, vl);
     st->size = v->size;
     st->tc = TC_ANY;
-    if (slotAt(st, r))
-      more.push(r);
+    for (Inst* i : {x, st})
+      if (i->op != Op::VSplat && slotAt(i, r))
+        more.push(r);
     for (Inst* s : stores)
       kill(s);
   };
