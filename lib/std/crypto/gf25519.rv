@@ -1,0 +1,115 @@
+// rivr - std.crypto.gf25519: arithmetic modulo 2^255 - 19 for X25519 and Ed25519, on
+// 16 signed limbs of 16 bits (as TweetNaCl); constant-time, freestanding
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.int;
+
+pub struct Gf {
+    [16]i64 v;
+}
+
+pub fn gf_zero(*Gf r) {
+    for (isize i = 0; i < 16; i += 1)
+        r.v[i] = 0;
+}
+
+pub fn gf_copy(*Gf dst, *Gf src) {
+    for (isize i = 0; i < 16; i += 1)
+        dst.v[i] = src.v[i];
+}
+
+pub fn gf_unpack(*Gf o, *u8 n) {
+    for (isize i = 0; i < 16; i += 1)
+        o.v[i] = (n[2 * i] as i64) + ((n[2 * i + 1] as i64) << 8);
+    o.v[15] &= 0x7fff;
+}
+
+pub fn gf_car(*Gf o) {
+    for (isize i = 0; i < 16; i += 1) {
+        o.v[i] += 1 << 16;
+        i64 c = o.v[i] >> 16;
+        if (i < 15)
+            o.v[i + 1] += c - 1;
+        else
+            o.v[0] += (c - 1) * 38;
+        o.v[i] -= c << 16;
+    }
+}
+
+pub fn gf_sel(*Gf p, *Gf q, i64 b) {
+    i64 c = ~(b - 1);
+    for (isize i = 0; i < 16; i += 1) {
+        i64 t = c & (p.v[i] ^ q.v[i]);
+        p.v[i] ^= t;
+        q.v[i] ^= t;
+    }
+}
+
+pub fn gf_pack(*u8 o, *Gf n) {
+    Gf t;
+    Gf m;
+    defer {
+        wipe_bytes(&t as *u8, sizeof(Gf));
+        wipe_bytes(&m as *u8, sizeof(Gf));
+    }
+    gf_copy(&t, n);
+    gf_car(&t);
+    gf_car(&t);
+    gf_car(&t);
+    for (isize j = 0; j < 2; j += 1) {
+        m.v[0] = t.v[0] - 0xffed;
+        for (isize i = 1; i < 15; i += 1) {
+            m.v[i] = t.v[i] - 0xffff - ((m.v[i - 1] >> 16) & 1);
+            m.v[i - 1] &= 0xffff;
+        }
+        m.v[15] = t.v[15] - 0x7fff - ((m.v[14] >> 16) & 1);
+        i64 b = (m.v[15] >> 16) & 1;
+        m.v[14] &= 0xffff;
+        gf_sel(&t, &m, 1 - b);
+    }
+    for (isize i = 0; i < 16; i += 1) {
+        o[2 * i] = (t.v[i] & 0xff) as u8;
+        o[2 * i + 1] = ((t.v[i] >> 8) & 0xff) as u8;
+    }
+}
+
+pub fn gf_add(*Gf o, *Gf a, *Gf b) {
+    for (isize i = 0; i < 16; i += 1)
+        o.v[i] = a.v[i] + b.v[i];
+}
+
+pub fn gf_sub(*Gf o, *Gf a, *Gf b) {
+    for (isize i = 0; i < 16; i += 1)
+        o.v[i] = a.v[i] - b.v[i];
+}
+
+pub fn gf_mul(*Gf o, *Gf a, *Gf b) {
+    [31]i64 t;
+    for (isize i = 0; i < 31; i += 1)
+        t[i] = 0;
+    for (isize i = 0; i < 16; i += 1)
+        for (isize j = 0; j < 16; j += 1)
+            t[i + j] += a.v[i] * b.v[j];
+    for (isize i = 0; i < 15; i += 1)
+        t[i] += 38 * t[i + 16];
+    for (isize i = 0; i < 16; i += 1)
+        o.v[i] = t[i];
+    gf_car(o);
+    gf_car(o);
+}
+
+pub fn gf_sq(*Gf o, *Gf a) {
+    gf_mul(o, a, a);
+}
+
+pub fn gf_inv(*Gf o, *Gf inp) {
+    Gf c;
+    gf_copy(&c, inp);
+    for (isize a = 253; a >= 0; a -= 1) {
+        gf_sq(&c, &c);
+        if (a != 2 && a != 4)
+            gf_mul(&c, &c, inp);
+    }
+    gf_copy(o, &c);
+}
