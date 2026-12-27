@@ -1930,9 +1930,11 @@ struct Vectorizer : VecBase {
           constOff += scale * x->imm;
           return true;
         }
+        if (!inLoop(x))
+          return false;
         if (x->op == Op::Load) {
           u32 mi = memIdx(x);
-          if (mi == ~0u || grp[mi] != gi)
+          if (grp[mi] != gi)
             return false;
           if (!inTree[x->id]) {
             inTree[x->id] = 1;
@@ -2018,19 +2020,28 @@ struct Vectorizer : VecBase {
     }
     return false;
   }
-  // products and extensions that only sums of products read are consumed by
-  // their VAccW (uses follow their operation in seq)
+  // products and extensions (those prodTerm looks through) that only sums of
+  // products read are consumed by their VAccW (uses follow their operation in seq)
   RIVR_NOINLINE void prodNodes() {
+    IdVec<u8> term;  // extensions of whole terms; a product below others is a factor
+    term.resize(f->nextId);
     for (u32 j = seq.n; j-- > 0;) {
       Inst* x = seq[j];
-      bool own = role[x->id] == 1 && (x->op == Op::Mul || isExt(x)), sum = false;
+      if (role[x->id] != 1 || !(x->op == Op::Mul || widens(x, 16)))
+        continue;
+      bool own = true, whole = true, sum = false;
       for (Inst* u : x->users) {
+        if (dbg(u))
+          continue;
         bool in = role[u->id] == 5 && reds[chain[u->id]].prod;
-        sum |= in || dotDead[u->id] == 2;
-        own &= in || dbg(u) || dotDead[u->id] == 2;
+        sum = true;
+        own &= in || dotDead[u->id] == 2;
+        whole &= in || term[u->id];
       }
-      if (own && sum)
-        dotDead[x->id] = 2;
+      if (!sum || !own || (x->op == Op::Mul && !whole))
+        continue;
+      dotDead[x->id] = 2;
+      term[x->id] = whole && isExt(x);
     }
   }
   // a wide sum's single term, the absolute difference of byte lanes that only it
@@ -2895,8 +2906,15 @@ struct Vectorizer : VecBase {
     return at >= 4 ? (u32)(at < ~0u ? at : ~0u - 1) : 0;
   }
 
-  static Inst* unext(Inst* x, u32 bits) {
-    while (isExt(x) && x->imm >= bits)
+  // an extension from bits or more that leaves x modulo 2^32, where x fits signed ones
+  bool widens(Inst* x, u32 bits) {
+    if (!isExt(x) || x->imm < bits || x->op == Op::SExt || x->imm >= 32)
+      return isExt(x) && x->imm >= bits;
+    Range a = range(x->args[0]);
+    return a.ok && a.lo >= 0;
+  }
+  Inst* unext(Inst* x, u32 bits) {
+    while (widens(x, bits))
       x = x->args[0];
     return x;
   }
