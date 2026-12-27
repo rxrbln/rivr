@@ -7,9 +7,25 @@ import std.io;
 import std.sys;
 import std.string;
 import std.vector;
+import std.fs;
 
 pub fn shell_mount_session() {
-    krnl_ring_call(KRNL_OP_BIND_MOUNT, 0, 0, 0, KRNL_MOUNT_SESSION);
+    if (krnl_ring_call(KRNL_OP_BIND_MOUNT, 0, 0, 0, KRNL_MOUNT_SESSION) < 0)
+        return;
+    // With a memory root the installed tools and compiler modules live on the disk.
+    installed_path("/ext2/bin", "/bin");
+    installed_path("/ext2/usr", "/usr");
+    installed_path("/ext2/lib/rivr", "/lib/rivr");
+}
+
+fn installed_path(*u8 src, *u8 dst) {
+    KrnlStatInfo st;
+    i64 r = KRNL_ERR_AGAIN;
+    while (r == KRNL_ERR_AGAIN)
+        r = krnl_ring_call(KRNL_OP_STAT, 0, dst as usize as u64, krnl_cstrlen(dst), 0, 0,
+            (&st) as usize as u64);
+    if (r == KRNL_ERR_NOENT)
+        mount(src, dst, null, 0, null);
 }
 
 pub const *u8 DEFAULT_PATH = "/bin:/ext2/bin:/fs/bin";
@@ -36,7 +52,7 @@ pub fn i64 fork() {
     r
 }
 
-// Replaces the current task image with the ELF at path, keeping the PID and fds.
+// The kernel accepts a sequence of NUL-terminated arguments.
 fn pack_argv(*u8 path, **u8 argv, *String out) {
     isize argc = 0;
     if argv != null {
@@ -49,7 +65,56 @@ fn pack_argv(*u8 path, **u8 argv, *String out) {
         out.append(path, strlen(path) as isize + 1);
 }
 
-pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) {
+fn bool blank(u8 c) return c == ' ' || c == '\t';
+
+fn i64 script(*u8 buf, i64 size, *u8 path, **u8 argv, **u8 envp, isize depth, bool replace,
+        u32 input, i64 output, i64 error, u32 flags) {
+    defer free(buf);
+    if (depth >= 4)
+        return -40;
+    Stat st;
+    if (stat(path, &st) < 0 || (st.mode & 0o111) == 0)
+        return -13;
+    isize end = 2;
+    while end as i64 < size && buf[end] != '\n' {
+        if (buf[end] == 0)
+            return -8;
+        end += 1;
+    }
+    while (end > 2 && (blank(buf[end - 1]) || buf[end - 1] == '\r'))
+        end -= 1;
+    isize start = 2;
+    while (start < end && blank(buf[start]))
+        start += 1;
+    if (start == end)
+        return -8;
+    isize pos = start;
+    while (pos < end && !blank(buf[pos]))
+        pos += 1;
+    String interp, option;
+    interp.append(&buf[start], pos - start);
+    Vec<*u8> av;
+    av.push(interp.c());
+    while (pos < end && blank(buf[pos]))
+        pos += 1;
+    if pos < end {
+        option.append(&buf[pos], end - pos);
+        av.push(option.c());
+    }
+    av.push(path);
+    if argv != null && argv[0] != null {
+        for (isize i = 1; argv[i] != null; i += 1)
+            av.push(argv[i]);
+    }
+    av.push(null);
+    if (replace)
+        return exec_depth(interp.c(), av.data(), envp, depth + 1);
+    launch(interp.c(), av.data(), input, output, error, flags, depth + 1)
+}
+
+pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) return exec_depth(path, argv, envp, 0);
+
+fn i64 exec_depth(*u8 path, **u8 argv, **u8 envp, isize depth) {
     if (path == null)
         return -22;
     KrnlStatInfo st;
@@ -61,7 +126,7 @@ pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) {
         return -2;
     if (st.kind != 1)
         return -13;
-    if (st.size < 52)
+    if (st.size < 2)
         return -8;
     i64 total = st.size as i64;
     *u8 elf_buf = alloc(total);
@@ -83,6 +148,12 @@ pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) {
     if off != total {
         free(elf_buf);
         return -5;
+    }
+    if (elf_buf[0] == '#' && elf_buf[1] == '!')
+        return script(elf_buf, total, path, argv, envp, depth, true, 0, 1, 2, 0);
+    if total < 52 {
+        free(elf_buf);
+        return -8;
     }
     String args;
     pack_argv(path, argv, &args);
@@ -196,7 +267,8 @@ fn u64 spawn_stdio(i64 input, i64 output, i64 error) {
     flags
 }
 
-fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1, u32 flags = 0) {
+fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1,
+        u32 flags = 0, isize depth = 0) {
     if (path == null)
         return -22;
     [128]u8 full;
@@ -219,7 +291,7 @@ fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1, u3
         return -2;
     if (st.kind != 1)
         return -13;
-    if (st.size < 52)
+    if (st.size < 2)
         return -8;
     i64 total = st.size as i64;
     *u8 elf_buf = alloc(total);
@@ -241,6 +313,12 @@ fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1, u3
     if off != total {
         free(elf_buf);
         return -5;
+    }
+    if (elf_buf[0] == '#' && elf_buf[1] == '!')
+        return script(elf_buf, total, resolved, argv, null, depth, false, input, output, error, flags);
+    if total < 52 {
+        free(elf_buf);
+        return -8;
     }
     // kSpawnArgv preserves whitespace and empty arguments. Never truncate a command.
     String args;

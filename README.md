@@ -361,6 +361,14 @@ share an open file read and write it one after the other.
 The shell saves descriptors across temporary redirections with `F_DUPFD`,
 which uses krnl's `kDupLowest` operation.
 
+On krnl, exec and spawn accept executable scripts with a `#!` line. The
+interpreter receives one optional argument, the script path and the
+original arguments after argv[0]. At most four scripts may be nested.
+When the disk is mounted at `/ext2`, shell sessions bind the installed
+`bin`, `usr` and `lib/rivr` directories at their conventional paths if
+absent. This lets scripts use `/bin/sh` and `/usr/bin/env sh`, and lets
+the native compiler find both the standard library and its krnl overlay.
+
 The krnl overlay uses `kFtruncate` for file resizing.
 `uptime` reads `/proc/uptime` and `/proc/loadavg`. The process helpers for
 `time`, `timeout` and `watch` use native spawn and wait operations. With
