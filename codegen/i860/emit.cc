@@ -350,7 +350,8 @@ struct I860Emitter : Emitter {
     // pipelined operations keep their order, scalar ones end what a pipeline holds
     if (m.op >= MUL && m.op <= FTRUNC)
       d.uses.push(FPIPE);
-    if (m.op >= PFADD && m.op <= P_KR)
+    // (a compare of floats goes through the adder's)
+    if ((m.op >= PFADD && m.op <= P_KR) || (m.op == SETCC && (m.aux & 15) >= CK_PFEQ))
       d.defs.push(FPIPE);
     d.barrier = clob || xfer(m) || m.op == CMPBR || m.op == P_ENTRY || m.op == SYSCALL || m.op == OP_ASM;
     d.call = clob;
