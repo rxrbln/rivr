@@ -2001,12 +2001,17 @@ RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth, u32 want, u32 steps)
   u32 rb = rot ? (u32)x->imm / 8 : 0;
   bool moves = (x->op == Op::And && c && isC(c)) || ext || ((x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || rot) && shift);
   Inst* a = moves && x->ty == IT_W ? x->args[0] : nullptr;
-  // the operand's bytes that reach the wanted ones (all where that is not followed)
-  u32 all = (u32)lowMask(nb), w = x->op == Op::And || x->op == Op::ZExt ? want : x->op == Op::Shl ? want >> n
-                                                                             : x->op == Op::ShrL  ? want << n
-                                                                                                  : all;
-  if (a && a->ty == IT_W && steps)
+  if (a && a->ty == IT_W && steps) {
+    // the operand's bytes that reach the wanted ones (all where that is not followed)
+    u32 all = (u32)lowMask(nb), w = all;
+    if (x->op == Op::And || x->op == Op::ZExt)
+      w = want;
+    else if (x->op == Op::Shl)
+      w = want >> n;
+    else if (x->op == Op::ShrL)
+      w = want << n;
     p = bytesOf(a, depth, w & all, steps - 1);
+  }
   if (!p.v) {
     u64 zero = knownZeroBits(x, W);
     r.v = x;
