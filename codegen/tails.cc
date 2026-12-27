@@ -183,12 +183,14 @@ struct Tails {
       b.weight.push(w);
   }
 
-  // a branch and the jump after it to the same block: the jump alone
+  // branches and the jump after them to the same block: the jump alone
   void sameTwice(MBlock& B) {
-    i32 e = before(B, (i32)B.insts.n), c = e < 0 ? -1 : before(B, e);
-    if (c >= 0 && jumps(B.insts[(u32)e]) && jumps(B.insts[(u32)c]) && !B.insts[(u32)c].nd && !(B.insts[(u32)c].flags & MF_SIDE) &&
-        B.insts[(u32)c].sym == B.insts[(u32)e].sym)
+    i32 e = before(B, (i32)B.insts.n), c;
+    while (e >= 0 && (c = before(B, e)) >= 0 && jumps(B.insts[(u32)e]) && jumps(B.insts[(u32)c]) && !B.insts[(u32)c].nd &&
+           !(B.insts[(u32)c].flags & MF_SIDE) && B.insts[(u32)c].sym == B.insts[(u32)e].sym) {
       B.insts.erase((u32)c);
+      e--;
+    }
   }
 
   // b's insts from at on are gone: its successors by the jumps left, to s as well
