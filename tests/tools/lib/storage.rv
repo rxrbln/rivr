@@ -1,0 +1,208 @@
+// Device discovery from krnl block server descriptions and Linux procfs.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.fs;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.int;
+
+pub fn Str field(*Str rest) {
+    Str s = rest.trim_left();
+    isize n = 0;
+    while (n < s.n && s.at(n) > ' ')
+        n += 1;
+    *rest = s.from(n);
+    s.slice(0, n)
+}
+
+fn u64 number(Str line, *u8 key) {
+    Str prefix(key);
+    while line.n > 0 {
+        Str word = field(&line);
+        if word.starts_with(prefix) {
+            u64 n, bool ok = word.from(prefix.n).to_uint(~(0 as u64));
+            return if (ok) n else 0;
+        }
+    }
+    0
+}
+
+pub struct Device {
+    *u8 path, kind;
+    u64 bytes;
+}
+
+pub struct Devices {
+    Vec<Device> list;
+    StrArena names;
+
+    fn add(Str path, *u8 kind, u64 bytes) {
+        Device dev = { names.dup(path), kind, bytes };
+        list.push(dev);
+    }
+
+    fn disk(Str path) {
+        String file;
+        file.append(path);
+        file.append(".parts");
+        i64 fd = open(file.c());
+        if (fd < 0)
+            return;
+        defer close(fd);
+        Reader rd(fd);
+        Str line;
+        if (!rd.line('\n', &line))
+            return;
+        u64 bs = number(line, "bs=");
+        add(path, "disk", number(line, "sectors=") * bs);
+        while rd.line('\n', &line) {
+            Str part = field(&line);
+            if (part.starts_with(path) && part.at(path.n) == 'p')
+                add(part, "part", number(line, "sectors=") * bs);
+        }
+    }
+
+    fn scan() {
+        i64 fd = open("/proc/partitions");
+        if fd >= 0 {
+            defer close(fd);
+            Reader rd(fd);
+            Str line;
+            while rd.line('\n', &line) {
+                field(&line);
+                field(&line);
+                u64 blocks, bool ok = field(&line).to_uint(~(0 as u64));
+                Str name = field(&line);
+                if (!ok || name.n == 0)
+                    continue;
+                String part("/sys/class/block/");
+                part.append(name);
+                part.append("/partition");
+                Stat st;
+                String path("/dev/");
+                path.append(name);
+                add(path.view(), if (stat(part.c(), &st) == 0) "part" else if (name.starts_with(
+                    Str("loop"))) "loop" else "disk", blocks * 1024);
+            }
+            return;
+        }
+        Dir dir("/dev");
+        *u8 name;
+        u8 dtype;
+        while dir.next(&name, &dtype) {
+            Str n(name);
+            String path("/dev/");
+            path.append(n);
+            Str suffix(".parts");
+            if n.starts_with(Str("blk")) && n.ends_with(suffix) {
+                disk(path.view().slice(0, path.len() - suffix.n));
+            } else if n.starts_with(Str("loop")) && is_digit(n.at(4)) {
+                Stat st;
+                if (stat(path.c(), &st) == 0)
+                    add(path.view(), "loop", st.size);
+            }
+        }
+    }
+}
+
+fn uuid(*String out, *u8 p) {
+    const isize WIDTH = 16;
+    bool any = false;
+    for (isize i = 0; i < WIDTH; i += 1)
+        if (p[i] != 0)
+            any = true;
+    if (!any)
+        return;
+    *u8 hex = "0123456789abcdef";
+    for (isize i = 0; i < WIDTH; i += 1) {
+        if (i == 4 || i == 6 || i == 8 || i == 10)
+            out.push('-');
+        out.push(hex[p[i] >> 4]);
+        out.push(hex[p[i] & 15]);
+    }
+}
+
+pub struct Volume {
+    String label, id;
+    *u8 kind;
+
+    fn name(*u8 p, isize n) {
+        while (n > 0 && p[n - 1] == ' ')
+            n -= 1;
+        for (isize i = 0; i < n && p[i] != 0; i += 1) {
+            u8 c = p[i];
+            if (c == '"' || c == '\\')
+                label.push('\\');
+            label.push(if (c < ' ' || c == 127) '?' else c);
+        }
+    }
+
+    fn serial(*u8 p) {
+        *u8 hex = "0123456789ABCDEF";
+        for (isize i = 3; i >= 0; i -= 1) {
+            if (i == 1)
+                id.push('-');
+            id.push(hex[p[i] >> 4]);
+            id.push(hex[p[i] & 15]);
+        }
+    }
+
+    // Primary superblocks and FAT boot parameter blocks, without mounting the device.
+    fn bool probe(*u8 path) {
+        i64 fd = open(path);
+        if (fd < 0)
+            return false;
+        defer close(fd);
+        [2048]u8 buf;
+        i64 got = read_full(fd, &buf[0], sizeof(buf));
+        if (got < 512)
+            return false;
+        if mem_eq(&buf[0], "XFSB", 4) {
+            kind = "xfs";
+            uuid(&id, &buf[32]);
+            name(&buf[108], 12);
+            return true;
+        }
+        if got >= sizeof(buf) as i64 {
+            *u8 sb = &buf[1024];
+            if load_le16(&sb[56]) == 0xef53 && load_le32(&sb[24]) <= 6 &&
+                    load_le32(&sb[4]) != 0 && load_le32(&sb[32]) != 0 {
+                u32 incompat = load_le32(&sb[96]);
+                kind = if ((incompat & 0x2c0) != 0) "ext4" else if ((load_le32(&sb[92]) & 4) != 0)
+                    "ext3" else "ext2";
+                uuid(&id, &sb[104]);
+                name(&sb[120], 16);
+                return true;
+            }
+        }
+        if load_le16(&buf[510]) == 0xaa55 {
+            if mem_eq(&buf[3], "EXFAT   ", 8) {
+                kind = "exfat";
+                serial(&buf[100]);
+                return true;
+            }
+            bool fat32 = mem_eq(&buf[82], "FAT32   ", 8);
+            if fat32 || mem_eq(&buf[54], "FAT12   ", 8) || mem_eq(&buf[54], "FAT16   ", 8) {
+                kind = "vfat";
+                isize offset = if (fat32) 71 else 43;
+                serial(&buf[offset - 4]);
+                if (!mem_eq(&buf[offset], "NO NAME    ", 11))
+                    name(&buf[offset], 11);
+                return true;
+            }
+        }
+        const i64 BTRFS_SUPER = 65536;
+        if lseek(fd, BTRFS_SUPER, SEEK_SET) == BTRFS_SUPER &&
+                read_full(fd, &buf[0], sizeof(buf)) == sizeof(buf) as i64 &&
+                mem_eq(&buf[64], "_BHRfS_M", 8) {
+            kind = "btrfs";
+            uuid(&id, &buf[32]);
+            name(&buf[299], 256);
+            return true;
+        }
+        false
+    }
+}

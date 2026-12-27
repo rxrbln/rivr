@@ -1,0 +1,3 @@
+probe: hello world
+logger: first
+logger: second

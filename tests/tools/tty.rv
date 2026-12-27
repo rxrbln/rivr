@@ -1,0 +1,49 @@
+// driver: tests/tools/tty.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.proc;
+import std.string;
+import std.fdinfo;
+import std.termios;
+
+bool silent;
+
+const []Opt opts = [
+    { 's', "silent", null, Kind.Flag, { .flag = &silent }, "only return the status" },
+    { 0, "quiet", null, Kind.Flag, { .flag = &silent }, "same as -s" }
+];
+
+struct Terminal {
+    bool found;
+
+    fn descriptor(Str number, Str name) {
+        if number.eq_c("0") && name.starts_with(Str("/")) {
+            printf("%.*s\n", name.n, name.p);
+            found = true;
+        }
+    }
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("tty", "[-s]", "Print the terminal attached to standard input.", &opts[0],
+        countof(opts));
+    a.parse(argc, argv);
+    if (a.operands != 0)
+        usage_error("unexpected operand");
+    if !isatty(stdin) {
+        if (!silent)
+            printf("not a tty\n");
+        return 1;
+    }
+    if !silent {
+        Terminal t = {};
+        list_descriptors(getpid(), &t);
+        if (!t.found)
+            fail("cannot determine terminal name");
+    }
+    0
+}

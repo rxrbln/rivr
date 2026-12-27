@@ -1,0 +1,61 @@
+// driver: tests/tools/blkid.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.string;
+import lib.storage;
+
+*u8 tag, output;
+
+const []Opt OPTS = [
+    { 's', "match-tag", "TAG", Kind.Str, { .str = &tag }, "select TYPE, LABEL or UUID" },
+    { 'o', "output", "FORMAT", Kind.Str, { .str = &output }, "full or value" },
+];
+
+fn bool inspect(*u8 path) {
+    Volume v;
+    if (!v.probe(path))
+        return false;
+    bool values = output != null && strcmp(output, "value") == 0;
+    if (tag != null && ((strcmp(tag, "LABEL") == 0 && v.label.len() == 0) ||
+            (strcmp(tag, "UUID") == 0 && v.id.len() == 0)))
+        return false;
+    if (!values)
+        printf("%s:", path);
+    if (v.label.len() != 0 && (tag == null || strcmp(tag, "LABEL") == 0))
+        printf(if (values) "%s\n" else " LABEL=\"%s\"", v.label.c());
+    if (v.id.len() != 0 && (tag == null || strcmp(tag, "UUID") == 0))
+        printf(if (values) "%s\n" else " UUID=\"%s\"", v.id.c());
+    if (tag == null || strcmp(tag, "TYPE") == 0)
+        printf(if (values) "%s\n" else " TYPE=\"%s\"", v.kind);
+    if (!values)
+        printf("\n");
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("blkid", "[OPTION]... [DEVICE]...", "Identify ext, FAT, exFAT, Btrfs and XFS volumes.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+    if (output != null && strcmp(output, "full") != 0 && strcmp(output, "value") != 0)
+        usage_error("unknown output format");
+    if (tag != null && strcmp(tag, "UUID") != 0 && strcmp(tag, "TYPE") != 0 &&
+            strcmp(tag, "LABEL") != 0)
+        usage_error("unknown tag");
+    bool found = false;
+    if a.operands == 0 {
+        Devices devices;
+        devices.scan();
+        for (isize i = 0; i < devices.list.len(); i += 1)
+            if (inspect(devices.list.at(i).path))
+                found = true;
+    } else {
+        for (isize i = 0; i < a.operands; i += 1)
+            if (inspect(a.operand(i)))
+                found = true;
+    }
+    if (found) 0 else 2
+}

@@ -1,0 +1,3 @@
+not a tty
+redirect 1
+pipe 1

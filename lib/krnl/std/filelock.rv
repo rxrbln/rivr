@@ -1,0 +1,17 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+
+// krnl FileControl::kSetLock exchanges an inclusive range through FileLock.
+const u32 SET_LOCK = 8;
+
+struct FileLock {
+    u64 first, last;
+    u32 type, pid;
+}
+
+pub fn i64 lock_file(i64 fd, bool shared) {
+    FileLock q = { .last = 0x7fffffffffffffff, .type = if (shared) 0 else 1 };
+    krnl_errno(krnl_file_control(null, SET_LOCK, (&q) as *u8, sizeof(q) as u32, 0, fd))
+}

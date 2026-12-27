@@ -1,0 +1,49 @@
+// driver: tests/tools/vmstat.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+import std.fields;
+import std.args;
+import std.errno;
+import lib.samples;
+
+fn sample() {
+    i64 fd = open("/proc/meminfo");
+    if (fd < 0)
+        fail("/proc/meminfo: %s", strerror(fd));
+    defer close(fd);
+    Reader r(fd);
+    Str line;
+    bool any = false;
+    while r.line('\n', &line) {
+        if line.starts_with(Str("free_pages=")) {
+            counters(line.trim(), "free_pages total_pages user_pages kernel_pages shm_pages tasks");
+            counters(line.trim(), "cow demand stack swap_total swap_free swap_in swap_out");
+            return;
+        }
+        Str key = field(&line, ':');
+        if key.eq_c("MemFree") || key.eq_c("MemTotal") || key.eq_c("SwapFree") ||
+                key.eq_c("SwapTotal") || key.eq_c("Buffers") || key.eq_c("Cached") {
+            Str value = field(&line);
+            printf("%s%.*s=%.*sKiB", if (any) " " else "", key.n, key.p, value.n, value.p);
+            any = true;
+        }
+    }
+    if (!any || r.err != 0)
+        fail("cannot read memory statistics");
+    printf("\n");
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Samples s = {};
+    s.parse("vmstat", argc, argv);
+    while true {
+        sample();
+        if (!s.again())
+            return 0;
+    }
+}

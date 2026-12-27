@@ -1,0 +1,59 @@
+// driver: tests/tools/lsblk.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.fs;
+import std.string;
+import lib.storage;
+
+bool bytes, paths, fs, no_head, no_parts;
+
+const []Opt OPTS = [
+    { 'b', "bytes", null, Kind.Flag, { .flag = &bytes }, "report sizes in bytes" },
+    { 'p', "paths", null, Kind.Flag, { .flag = &paths }, "print absolute device names" },
+    { 'f', "fs", null, Kind.Flag, { .flag = &fs }, "show type, label and UUID" },
+    { 'n', "noheadings", null, Kind.Flag, { .flag = &no_head }, "omit column headings" },
+    { 'd', "nodeps", null, Kind.Flag, { .flag = &no_parts }, "omit child partitions" },
+];
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("lsblk", "[OPTION]... [DEVICE]", "List disks, partitions and active loop devices.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+    if (a.operands > 1)
+        usage_error("expected at most one device");
+    Devices devices;
+    devices.scan();
+    if (!no_head)
+        printf(if (fs) "NAME FSTYPE LABEL UUID\n" else "NAME SIZE TYPE\n");
+    bool found = false;
+    for (isize i = 0; i < devices.list.len(); i += 1) {
+        *Device d = devices.list.at(i);
+        if a.operands != 0 {
+            if (strcmp(a.operand(0), d.path) != 0 && !base_name(d.path).eq_c(a.operand(0)))
+                continue;
+        } else if (no_parts && strcmp(d.kind, "part") == 0)
+            continue;
+        found = true;
+        *u8 name = if (paths) d.path else base_name(d.path).p;
+        if fs {
+            Volume v;
+            if (v.probe(d.path))
+                printf("%s %s %s %s\n", name, v.kind, v.label.c(), v.id.c());
+            else
+                printf("%s\n", name);
+        } else if (bytes)
+            printf("%s %u %s\n", name, d.bytes, d.kind);
+        else {
+            [32]u8 size;
+            format_size(d.bytes, &size[0], sizeof(size));
+            printf("%s %s %s\n", name, &size[0], d.kind);
+        }
+    }
+    if (!found && a.operands != 0)
+        fail("%s: no such device", a.operand(0));
+    0
+}

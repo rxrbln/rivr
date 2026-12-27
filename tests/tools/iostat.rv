@@ -1,0 +1,56 @@
+// driver: tests/tools/iostat.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+import std.fields;
+import std.args;
+import std.errno;
+import lib.samples;
+
+fn sample() {
+    String stats;
+    if first_line("/dev/blk0.ctl", &stats) {
+        printf("block cache: ");
+        counters(stats.view(),
+            "hits misses dirty dirty_flushes flush_merges evictions batch_ios ra_pages");
+        return;
+    }
+    i64 fd = open("/proc/diskstats");
+    if (fd < 0)
+        fail("cannot read /dev/blk0.ctl or /proc/diskstats: %s", strerror(fd));
+    defer close(fd);
+    Reader r(fd);
+    Str line;
+    printf("Device reads sectors_read writes sectors_written\n");
+    while r.line('\n', &line) {
+        field(&line);
+        field(&line);
+        Str device = field(&line), reads = field(&line);
+        field(&line);
+        Str read_sectors = field(&line);
+        field(&line);
+        Str writes = field(&line);
+        field(&line);
+        Str write_sectors = field(&line);
+        if (write_sectors.n > 0)
+            printf("%.*s %.*s %.*s %.*s %.*s\n", device.n, device.p, reads.n, reads.p,
+                read_sectors.n, read_sectors.p, writes.n, writes.p, write_sectors.n,
+                write_sectors.p);
+    }
+    if (r.err != 0)
+        fail("/proc/diskstats: %s", strerror(r.err));
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Samples s = {};
+    s.parse("iostat", argc, argv);
+    while true {
+        sample();
+        if (!s.again())
+            return 0;
+    }
+}

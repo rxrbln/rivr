@@ -1,0 +1,123 @@
+// driver: tests/tools/findmnt.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.string;
+import std.fs;
+import std.bufio;
+import std.errno;
+import lib.storage;
+
+bool no_head;
+*u8 target, source, types, output;
+
+const []Opt OPTS = [
+    { 'T', "target", "PATH", Kind.Str, { .str = &target }, "filesystem containing PATH" },
+    { 'S', "source", "SOURCE", Kind.Str, { .str = &source }, "match mount source" },
+    { 't', "types", "TYPE", Kind.Str, { .str = &types }, "match filesystem type" },
+    { 'n', "noheadings", null, Kind.Flag, { .flag = &no_head }, "omit column headings" },
+    { 'o', "output", "LIST", Kind.Str, { .str = &output }, "columns TARGET,SOURCE,FSTYPE,OPTIONS" },
+];
+
+const []*u8 NAMES = ["TARGET", "SOURCE", "FSTYPE", "OPTIONS"];
+
+fn row(*String out, **Str cols) {
+    out.clear();
+    Str names(if (output == null) "TARGET,SOURCE,FSTYPE,OPTIONS" else output);
+    while names.n > 0 {
+        isize end = names.find_byte(',', 0);
+        if (end < 0)
+            end = names.n;
+        Str name = names.slice(0, end);
+        isize i = 0;
+        while (i < countof(NAMES) && !name.eq_c(NAMES[i]))
+            i += 1;
+        if (i == countof(NAMES))
+            usage_error("unknown output column");
+        if (out.len() > 0)
+            out.push(' ');
+        if (cols == null)
+            out.append(name);
+        else
+            out.append(*cols[i]);
+        names = names.from(end + 1);
+    }
+    if (out.len() == 0)
+        usage_error("missing output column");
+}
+
+// Compare the kernel's octal-escaped mount paths with ordinary pathnames.
+fn decode(Str src, *String dst) {
+    dst.clear();
+    for (isize i = 0; i < src.n; i += 1) {
+        u8 c = src.at(i);
+        if c == '\\' && i + 3 < src.n {
+            Str oct = src.slice(i + 1, i + 4);
+            if oct.eq_c("040") || oct.eq_c("011") || oct.eq_c("012") || oct.eq_c("134") {
+                c = ((oct.at(0) - '0') << 6) | ((oct.at(1) - '0') << 3) | (oct.at(2) - '0');
+                i += 3;
+            }
+        }
+        dst.push(c);
+    }
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("findmnt", "[OPTION]... [PATH]", "List mounted filesystems or find the mount for PATH.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+    if (a.operands > 1 || (a.operands == 1 && target != null))
+        usage_error("expected at most one path");
+    if (a.operands == 1)
+        target = a.operand(0);
+    String path;
+    if target != null {
+        i64 rc = resolve_path(target, &path, true);
+        if (rc < 0)
+            fail("%s: %s", target, strerror(rc));
+    }
+    i64 fd = open("/proc/mounts");
+    if (fd < 0)
+        fail("/proc/mounts: %s", strerror(fd));
+    defer close(fd);
+    Reader rd(fd);
+    Str line;
+    String result, mount, src;
+    row(&result, null);
+    if (!no_head)
+        printf("%s\n", result.c());
+    isize longest = -1;
+    bool match = false;
+    while rd.line('\n', &line) {
+        Str device = field(&line), dir = field(&line), kind = field(&line), opts = field(&line);
+        [countof(NAMES)]*Str cols = [&dir, &device, &kind, &opts];
+        if (opts.n == 0)
+            continue;
+        decode(device, &src);
+        bool selected = (source == null || src.view().eq_c(source)) &&
+            (types == null || kind.eq_c(types));
+        if target != null {
+            decode(dir, &mount);
+            isize n = mount.len();
+            if (n < longest || !path.view().starts_with(mount.view()) ||
+                    (n != 1 && n < path.len() && path.at(n) != '/'))
+                continue;
+            longest = n;
+            match = selected;
+            if (selected)
+                row(&result, &cols[0]);
+        } else if selected {
+            row(&result, &cols[0]);
+            printf("%s\n", result.c());
+            match = true;
+        }
+    }
+    if (rd.err != 0)
+        fail("/proc/mounts: %s", strerror(rd.err));
+    if (target != null && match)
+        printf("%s\n", result.c());
+    if (match) 0 else 1
+}

@@ -1,0 +1,70 @@
+// driver: tests/tools/logger.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.string;
+import std.bufio;
+import std.proc;
+import std.errno;
+
+*u8 tag;
+bool mirror, with_pid, dry_run;
+
+const []Opt opts = [
+    { 0, "no-act", null, Kind.Flag, { .flag = &dry_run }, "skip writing the kernel log" },
+    { 't', "tag", "TAG", Kind.Str, { .str = &tag }, "prefix for each message" },
+    { 's', "stderr", null, Kind.Flag, { .flag = &mirror }, "also write to standard error" },
+    { 'i', "id", null, Kind.Flag, { .flag = &with_pid }, "include the process ID" }
+];
+
+fn send(i64 fd, *String text) {
+    if (text.len() == 0 || text.at(text.len() - 1) != '\n')
+        text.push('\n');
+    if (mirror && !write_all(stderr, text.c(), text.len()))
+        fail("cannot write to standard error");
+    if (!dry_run && !write_all(fd, text.c(), text.len()))
+        fail("cannot write to /dev/klog");
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("logger", "[OPTION]... [MESSAGE]...", "Write messages to /dev/klog.", &opts[0],
+        countof(opts));
+    a.parse(argc, argv);
+    i64 fd = if (dry_run) -1 else open("/dev/klog", O_WRONLY);
+    if (!dry_run && fd < 0)
+        fail("/dev/klog: %s", strerror(fd));
+    defer if (fd >= 0)
+        close(fd);
+
+    String text;
+    text.append(if (tag == null) "logger" else tag);
+    if with_pid {
+        text.push('[');
+        text.append_i64(getpid());
+        text.push(']');
+    }
+    text.append(": ");
+    if a.operands != 0 {
+        for (isize i = 0; i < a.operands; i += 1) {
+            if (i > 0)
+                text.push(' ');
+            text.append(a.operand(i));
+        }
+        send(fd, &text);
+    } else {
+        isize prefix = text.len();
+        Reader r(stdin);
+        Str line;
+        while r.line('\n', &line) {
+            text.set_len(prefix);
+            text.append(line);
+            send(fd, &text);
+        }
+        if (r.err != 0)
+            fail("cannot read standard input");
+    }
+    0
+}

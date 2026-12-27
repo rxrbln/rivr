@@ -577,6 +577,14 @@ writable directory on each filesystem in turn.
   to see the active bindings. Other login sessions keep their own view.
 - `mount -t ext2 /dev/loop0 DIR` and `umount DIR` use init's volume
   service. The mount point must exist. Use `-r` for read-only access.
+  `lsblk`, `blkid` and `findmnt` inspect devices, signatures and mounts.
+  `fsck.ext2 -n DEVICE` checks classic ext2 geometry and allocation counts
+  without modifying the filesystem. It does not validate inode trees.
+- `groups` shares account resolution with `id`. `tty` uses the descriptor
+  table and `renice` sets a process priority. `logger` writes to
+  `/dev/klog`. `vmstat` and `iostat` report memory and aggregate block
+  cache snapshots. `flock [-snx] FILE COMMAND...` uses process record
+  locks on tmpfs and ext2. The parent holds the lock until the command exits.
 - `nice` reads and changes the calling task's scheduler priority. The
   kernel checks permission to decrease the nice value.
 - `host` and `nslookup` use the same DNS packet reader as Linux. They

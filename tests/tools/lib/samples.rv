@@ -1,0 +1,62 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.string;
+import std.fields;
+import std.sys;
+import std.errno;
+
+pub struct Samples {
+    i64 delay, remaining;
+
+    fn parse(*u8 name, isize argc, **u8 argv) {
+        Args a(name, "[DELAY [COUNT]]", "Show snapshots of current gauges and cumulative counters.",
+            null, 0);
+        a.parse(argc, argv);
+        if (a.operands > 2)
+            usage_error("too many operands");
+        remaining = if (a.operands == 0) 1 else -1;
+        for (isize i = 0; i < a.operands; i += 1) {
+            Str s(a.operand(i));
+            u64 n, bool ok = s.to_uint(0x7fffffff);
+            if (!ok || n == 0)
+                usage_error("expected a positive integer: %s", a.operand(i));
+            if (i == 0)
+                delay = n as i64;
+            else
+                remaining = n as i64;
+        }
+    }
+
+    fn bool again() {
+        if (remaining > 0)
+            remaining -= 1;
+        if (remaining == 0)
+            return false;
+        i64 r = nanosleep(delay, 0);
+        if (r < 0)
+            fail("sleep: %s", strerror(r));
+        true
+    }
+}
+
+// krnl exports the gauges as space-separated key=value pairs.
+pub fn counters(Str line, *u8 keys) {
+    Str names(keys);
+    while names.n > 0 {
+        Str key = field(&names);
+        Str rest = line;
+        while rest.n > 0 {
+            Str part = field(&rest);
+            if field(&part, '=').eq(key) {
+                printf("%.*s=%.*s", key.n, key.p, part.n, part.p);
+                break;
+            }
+            if (rest.n == 0)
+                fail("missing counter: %.*s", key.n, key.p);
+        }
+        printf("%s", if (names.n == 0) "\n" else " ");
+    }
+}

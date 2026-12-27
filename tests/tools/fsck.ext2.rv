@@ -1,0 +1,112 @@
+// driver: tests/tools/fsck.ext2.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// Read-only ext2 superblock, group descriptor and allocation bitmap checks.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.errno;
+import std.int;
+
+bool read_only;
+
+const []Opt OPTS = [
+    { 'n', null, null, Kind.Flag, { .flag = &read_only }, "read-only operation (default)" },
+];
+
+fn bool read_at(i64 fd, u64 offset, *u8 buf, isize n) {
+    lseek(fd, offset as i64, SEEK_SET) == offset as i64 && read_full(fd, buf, n) == n as i64
+}
+
+fn u32 free_bits(*u8 map, u32 n) {
+    u32 free_count = 0;
+    for (u32 bit = 0; bit < n; bit += 1)
+        if ((map[(bit / 8) as isize] & (1 as u8 << (bit % 8) as u8)) == 0)
+            free_count += 1;
+    free_count
+}
+
+fn isize error(*u8 path, *u8 msg, isize code = 4) {
+    fprintf(stderr, "fsck.ext2: %s: %s\n", path, msg);
+    code
+}
+
+// ext2 on-disk layout, little endian. Only the classic descriptor layout is supported.
+fn isize check(*u8 path) {
+    i64 fd = open(path);
+    if (fd < 0)
+        return error(path, strerror(fd), 8);
+    defer close(fd);
+    [1024]u8 sb;
+    if (!read_at(fd, 1024, &sb[0], sizeof(sb)))
+        return error(path, "cannot read superblock", 8);
+    if (load_le16(&sb[56]) != 0xef53)
+        return error(path, "bad ext2 magic", 8);
+    if ((load_le32(&sb[92]) & 4) != 0 || (load_le32(&sb[96]) & ~2) != 0 ||
+            (load_le32(&sb[100]) & ~7) != 0 || load_le32(&sb[76]) > 1)
+        return error(path, "unsupported filesystem features", 8);
+    u32 log = load_le32(&sb[24]), first = load_le32(&sb[20]), blocks = load_le32(&sb[4]),
+        inodes = load_le32(&sb[0]), bpg = load_le32(&sb[32]), ipg = load_le32(&sb[40]);
+    if (log > 6 || first != (if (log == 0) 1 else 0) || blocks <= first || inodes == 0)
+        return error(path, "invalid superblock geometry");
+    u32 bs = 1024 << log;
+    u32 isize_bytes = if (load_le32(&sb[76]) == 0) 128 else load_le16(&sb[88]) as u32;
+    if (bpg == 0 || ipg == 0 || bpg > bs * 8 || ipg > bs * 8 || isize_bytes < 128 ||
+            isize_bytes > bs || (isize_bytes & (isize_bytes - 1)) != 0)
+        return error(path, "invalid group geometry");
+    u32 groups = 1 + (blocks - first - 1) / bpg;
+    if (groups as u64 * ipg as u64 != inodes as u64)
+        return error(path, "inconsistent inode count");
+    u64 table_blocks = (isize_bytes as u64 * ipg as u64 + bs as u64 - 1) / bs as u64;
+    *u8 data = alloc(bs as i64);
+    if (data == null)
+        return error(path, "out of memory", 8);
+    defer free(data);
+    if (!read_at(fd, (blocks - 1) as u64 * bs as u64, data, bs as isize))
+        return error(path, "cannot read last block", 8);
+    *u8 desc = alloc(bs as i64);
+    if (desc == null)
+        return error(path, "out of memory", 8);
+    defer free(desc);
+    u64 free_blocks = 0, free_inodes = 0;
+    const u32 DESC = 32;
+    u32 per_block = bs / DESC;
+    for (u32 group = 0; group < groups; group += 1) {
+        if (group % per_block == 0 &&
+                !read_at(fd, (first + 1 + group / per_block) as u64 * bs as u64, desc, bs as isize))
+            return error(path, "cannot read group descriptor", 8);
+        *u8 gd = &desc[((group % per_block) * DESC) as isize];
+        u32 bm = load_le32(gd), im = load_le32(&gd[4]), table = load_le32(&gd[8]),
+            start = first + group * bpg, count = if (blocks - start < bpg) blocks - start else bpg,
+            end = start + count;
+        u64 after = table as u64 + table_blocks;
+        if (bm < start || bm >= end || im < start || im >= end || bm == im || table < start ||
+                after > end as u64 || (bm >= table && bm as u64 < after) ||
+                (im >= table && im as u64 < after))
+            return error(path, "invalid bitmap or inode table location");
+        if (!read_at(fd, bm as u64 * bs as u64, data, bs as isize))
+            return error(path, "cannot read block bitmap", 8);
+        u32 fb = free_bits(data, count);
+        if (!read_at(fd, im as u64 * bs as u64, data, bs as isize))
+            return error(path, "cannot read inode bitmap", 8);
+        u32 fi = free_bits(data, ipg);
+        if (fb != load_le16(&gd[12]) as u32 || fi != load_le16(&gd[14]) as u32)
+            return error(path, "group allocation count mismatch");
+        free_blocks += fb as u64;
+        free_inodes += fi as u64;
+    }
+    if (free_blocks != load_le32(&sb[12]) as u64 || free_inodes != load_le32(&sb[16]) as u64)
+        return error(path, "superblock allocation count mismatch");
+    printf("%s: allocation counts consistent (read-only, %u groups)\n", path, groups);
+    0
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("fsck.ext2", "[-n] DEVICE", "Check ext2 geometry and allocation counts only. No repairs.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+    if (a.operands != 1)
+        usage_error("expected one device or image");
+    check(a.operand(0))
+}
