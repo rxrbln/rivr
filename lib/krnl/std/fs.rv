@@ -290,13 +290,11 @@ struct KrnlSpace {
 }
 
 pub fn i64 statfs(*u8 path, *StatFs out) {
-    Stat st;
-    i64 rc = stat(path, &st);
-    if (rc < 0)
-        return rc;
     [4096]u8 mountpoint;
-    rc = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), KRNL_STAT_MOUNT,
-        0, &mountpoint[0] as usize as u64, sizeof(mountpoint) as u64);
+    i64 rc = KRNL_ERR_AGAIN;
+    while (rc == KRNL_ERR_AGAIN)
+        rc = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path),
+            KRNL_STAT_MOUNT, 0, &mountpoint[0] as usize as u64, sizeof(mountpoint) as u64);
     if (rc < 0)
         return krnl_errno(rc);
     String name(&mountpoint[0]);

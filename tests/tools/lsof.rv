@@ -6,6 +6,7 @@
 import std;
 import std.proc;
 import std.fdinfo;
+import std.fs;
 import std.string;
 import std.vector;
 import std.args;
@@ -14,14 +15,14 @@ i64 pid;
 const []Opt opts = [{ 'p', null, "PID", Kind.Int, { .int = &pid }, "select one process" }];
 
 struct Files {
-    *Args args;
+    *Vec<*u8> names;
     *ProcInfo proc;
     bool found;
 
     fn descriptor(Str number, Str name) {
-        bool match = args.operands == 0;
-        for (isize k = 0; k < args.operands; k += 1)
-            if (name.eq_c(args.operand(k)))
+        bool match = names.empty();
+        for (isize k = 0; k < names.len() && !match; k += 1)
+            if (name.eq_c(*names.at(k)))
                 match = true;
         if (!match)
             return;
@@ -36,6 +37,18 @@ fn isize main(isize argc, **u8 argv) {
     a.parse(argc, argv);
     if (pid < 0)
         fail("invalid PID");
+
+    // Retain literal descriptor labels and resolve file operands once per invocation.
+    Vec<*u8> names;
+    StrArena arena;
+    String path;
+    for (isize k = 0; k < a.operands; k += 1) {
+        *u8 arg = a.operand(k);
+        names.push(arg);
+        if (resolve_path(arg, &path) == 0 && !path.view().eq_c(arg))
+            names.push(arena.dup(path.view()));
+    }
+
     Vec<ProcInfo> ps;
     if pid > 0 {
         ProcInfo p;
@@ -46,7 +59,7 @@ fn isize main(isize argc, **u8 argv) {
         return 1;
     }
     printf("COMMAND PID UID FD NAME\n");
-    Files files = { .args = &a };
+    Files files = { .names = &names };
     for (isize j = 0; j < ps.len(); j += 1) {
         files.proc = ps.at(j);
         list_descriptors<Files>(files.proc.pid, &files);

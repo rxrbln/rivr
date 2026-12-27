@@ -346,8 +346,8 @@ On krnl, `statx` uses permission bits supplied by the filesystem through
 `kStatMode`, so shell PATH searches respect NFS execute bits. On kernels
 without this extension the existing boot and ext2 lookups still apply.
 
-On krnl, `statfs` asks the kernel for the mount serving the path with
-`kStatMount` and reads its binary `.fsinfo` record. The shared `df`
+On krnl, `statfs` uses `kStatMount` to follow symbolic links and reads
+the target filesystem's binary `.fsinfo` record. The shared `df`
 reports the root filesystem by default. Use `df .` for the current
 directory or `df -i FILE` for inode usage on the filesystem holding FILE.
 The installed name on krnl is `df-rivr`.
@@ -492,8 +492,8 @@ starts the same local HTTP and DNS fixtures as the host tests.
   the passwd and group files in `/etc`, falling back to `/ext2/etc` when
   `/etc/passwd` is absent. Numeric user and group IDs are available
   even on images with no account files.
-- `lsof [-p PID] [FILE ...]` matches displayed descriptor names
-  exactly. Linux reads `/proc/PID/fd` links. On krnl, `/proc/PID/fdinfo`
+- `lsof [-p PID] [FILE ...]` matches both literal descriptor names
+  and resolved file paths. Linux reads `/proc/PID/fd` links. On krnl, `/proc/PID/fdinfo`
   reports paths recorded at open time, even after a rename or unlink.
 - `mkfifo -m 640 pipe` sets octal permissions. `od -An -tx1 -v FILE`
   dumps bytes. Use `-j` and `-N` for byte ranges, `-c` for characters, or

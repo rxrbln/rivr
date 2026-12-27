@@ -24,6 +24,8 @@ seq 1 12000 | cmp - "$d/result"
 echo data > "$d/with spaces"
 sh -c 'lsof -p $$ "$1"' sh "$d/with spaces" < "$d/with spaces" > "$d/list"
 grep -q " 0 $d/with spaces$" "$d/list"
+sh -c 'cd "$1" && lsof -p $$ "./with spaces"' sh "$d" < "$d/with spaces" > "$d/list"
+grep -q " 0 $d/with spaces$" "$d/list"
 
 krnl_io "$d/another" > "$d/sockets"
 grep -q '^tcp LISTEN 127.0.0.1:32109 ' "$d/sockets"
