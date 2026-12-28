@@ -1455,6 +1455,7 @@ struct InterpFrame {
   const char* callName = nullptr;
   const char* callNameWhat = nullptr;
   bool isTailCall = false;
+  u32 liveRegs = 0;
 };
 
 struct TbcSlot {
@@ -2471,8 +2472,6 @@ struct VM {
       markVal(v);
     for (LuaString* gs : globalNames)
       markStr(gs);
-    for (size_t i = 0; i < vtop; i++)
-      markVal(vstack[i]);
     for (u32 i = 0; i < nret && i < retBuf.size(); i++)
       markVal(retBuf[i]);
     markVal(errVal);
@@ -2481,8 +2480,12 @@ struct VM {
         markVal(*ts.ptr);
     for (LuaThread* th : threadStack)
       markThread(th);
-    for (const InterpFrame& fr : interpStack)
+    for (const InterpFrame& fr : interpStack) {
       markClosure(fr.cl);
+      size_t end = std::min(vtop, fr.base + fr.liveRegs);
+      for (size_t i = fr.base; i < end; i++)
+        markVal(vstack[i]);
+    }
     if (globalTbl)
       markTable(globalTbl);
     if (strMeta)
@@ -8029,8 +8032,8 @@ u64 VM::cdataArith(u8 op, u64 a, u64 b) {
       res = ua * ub;
     else if (op == OP_DIV) {
       if (ub == 0)
-        raiseError("ffi: integer division by zero");
-      if (isUns)
+        res = 0x8000000000000000ULL;
+      else if (isUns)
         res = ua / ub;
       else if ((i64)ua == std::numeric_limits<i64>::min() && (i64)ub == -1)
         res = ua;
@@ -8052,8 +8055,8 @@ u64 VM::cdataArith(u8 op, u64 a, u64 b) {
       }
     } else if (op == OP_MOD) {
       if (ub == 0)
-        raiseError("ffi: integer modulo by zero");
-      if (isUns)
+        res = 0x8000000000000000ULL;
+      else if (isUns)
         res = ua % ub;
       else if ((i64)ua == std::numeric_limits<i64>::min() && (i64)ub == -1)
         res = 0;
@@ -8061,9 +8064,16 @@ u64 VM::cdataArith(u8 op, u64 a, u64 b) {
         res = (u64)((i64)ua % (i64)ub);
     } else if (op == OP_POW) {
       u64 base = ua, exp = ub, acc = 1;
-      if (!isUns && (i64)exp < 0)
-        acc = 0;
-      else
+      if (!isUns && (i64)exp < 0) {
+        if (base == 0)
+          acc = 0x7fffffffffffffffULL;
+        else if (base == 1)
+          acc = 1;
+        else if ((i64)base == -1)
+          acc = (exp & 1) ? (u64)-1 : 1;
+        else
+          acc = 0;
+      } else
         while (exp > 0) {
           if (exp & 1)
             acc *= base;
@@ -10069,6 +10079,7 @@ RIVR_LUA_API void luaL_register(lua_State* L, const char* libname, const luaL_Re
   // Helper protos for C-backed closures (coroutine.wrap, string.gmatch, io.lines / f:lines)
   wrapProto = makeProto("<coro_wrap>");
   wrapProto->isVararg = true;
+  wrapProto->hasTailCall = true;
   wrapProto->nregs = 3;
   wrapProto->jitTried = true;
   wrapProto->upvalDescs.push_back({false, false, 0});
@@ -10080,6 +10091,7 @@ RIVR_LUA_API void luaL_register(lua_State* L, const char* libname, const luaL_Re
   wrapProto->code.push_back({OP_TAILCALL, 0, 1, 0});
 
   gmatchProto = makeProto("<gmatch>");
+  gmatchProto->hasTailCall = true;
   gmatchProto->nregs = 2;
   gmatchProto->jitTried = true;
   gmatchProto->upvalDescs.push_back({false, false, 0});
@@ -10090,6 +10102,7 @@ RIVR_LUA_API void luaL_register(lua_State* L, const char* libname, const luaL_Re
   gmatchProto->code.push_back({OP_TAILCALL, 0, 1, 0});
 
   linesProto = makeProto("<io_lines>");
+  linesProto->hasTailCall = true;
   linesProto->nregs = 4;
   linesProto->jitTried = true;
   linesProto->upvalDescs.push_back({false, false, 0});
@@ -11447,6 +11460,7 @@ static const char* cfuncShortName(u64 id) {
   case CF_COLLECTGARBAGE: {
     std::string opt = (nargs >= 1 && !isNil(args[0])) ? strArg(0) : "collect";
     if (opt == "collect") {
+      nret = 0;
       runGC();
       return setRet(valNum(0.0));
     }
@@ -13718,7 +13732,7 @@ static const char* cfuncShortName(u64 id) {
     if (init > len + 1)
       return setRet(TAG_NIL);
     bool plain = nargs >= 4 && isTruthy(args[3]);
-    if (plain || p.find_first_of("^$*+?.([%-") == std::string_view::npos) {
+    if (plain || p.find_first_of("^$*+?.([%-)") == std::string_view::npos) {
       size_t pos = s.find(p, (size_t)(init - 1));
       if (pos == std::string_view::npos)
         return setRet(TAG_NIL);
@@ -13922,7 +13936,14 @@ static const char* cfuncShortName(u64 id) {
                     : (ms.caps[0].len == -2) ? valNum((double)((ms.caps[0].init - ms.src) + 1))
                                              : valStr(makeStr(std::string(ms.caps[0].init, (size_t)ms.caps[0].len)));
           u64 rv = getTable(repl, key);
-          out += isTruthy(rv) ? toString(rv) : whole;
+          if (!isTruthy(rv))
+            out += whole;
+          else if (isStr(rv) || isNum(rv))
+            out += isStr(rv) ? asStr(rv)->str() : toString(rv);
+          else {
+            gcTop = gf.prev;
+            raiseError("invalid replacement value (a " + typeNameOf(rv) + ")");
+          }
         } else {
           std::vector<u64> ca;
           if (ms.level == 0)
@@ -13932,7 +13953,14 @@ static const char* cfuncShortName(u64 id) {
               ca.push_back(ms.caps[i].len == -2 ? valNum((double)((ms.caps[i].init - ms.src) + 1))
                                                 : valStr(makeStr(std::string(ms.caps[i].init, (size_t)ms.caps[i].len))));
           u64 rv = call(repl, ca.data(), ca.size(), 1);
-          out += isTruthy(rv) ? toString(rv) : whole;
+          if (!isTruthy(rv))
+            out += whole;
+          else if (isStr(rv) || isNum(rv))
+            out += isStr(rv) ? asStr(rv)->str() : toString(rv);
+          else {
+            gcTop = gf.prev;
+            raiseError("invalid replacement value (a " + typeNameOf(rv) + ")");
+          }
         }
       }
       if (e && e > cur)
@@ -15492,6 +15520,7 @@ struct Parser {
     std::vector<LoopInfo> loops;
     std::vector<LabelDesc> labels;
     std::vector<GotoDesc> pendingGotos;
+    std::unordered_map<u64, u16> constMap;
     u32 freeReg = 0, scope = 0;
   };
   struct LVal {
@@ -15542,6 +15571,8 @@ struct Parser {
   }
   u32 allocReg() {
     u32 r = cur->freeReg++;
+    if (cur->freeReg > 250)
+      fail("function or expression too complex");
     if (cur->freeReg > cur->fn->nregs)
       cur->fn->nregs = cur->freeReg;
     return r;
@@ -15549,17 +15580,25 @@ struct Parser {
   u32 allocRegs(u32 n) {
     u32 r = cur->freeReg;
     cur->freeReg += n;
+    if (cur->freeReg > 250)
+      fail("function or expression too complex");
     if (cur->freeReg > cur->fn->nregs)
       cur->fn->nregs = cur->freeReg;
     return r;
   }
   [[gnu::noinline]] u16 addConst(u64 v) {
+    auto it = cur->constMap.find(v);
+    if (it != cur->constMap.end())
+      return it->second;
     auto& cs = cur->fn->consts;
-    for (size_t i = 0; i < cs.size(); i++)
-      if (cs[i] == v)
-        return (u16)i;
+    if (cs.size() >= 65536) {
+      fail("constant table overflow");
+      return 0;
+    }
+    u16 idx = (u16)cs.size();
     cs.push_back(v);
-    return (u16)(cs.size() - 1);
+    cur->constMap.emplace(v, idx);
+    return idx;
   }
   [[gnu::noinline]] u32 addPropIC(LuaString* key) {
     u32 id = (u32)cur->fn->propICs.size();
@@ -15845,7 +15884,8 @@ struct Parser {
     expect(TK_END, "'end'");
     checkUnresolvedGotos();
     closeScopeUpvals(0);
-    emit(OP_RET, 0, 0);
+    u32 retPc = emit(OP_RET, 0, 0);
+    fn->lines[retPc] = fn->lastLineDefined;
     finishOpenLocalVars((u32)fn->code.size());
     fn->upvalNames = ctx.upvalNames;
     threadCondJumps(fn);
@@ -16513,8 +16553,10 @@ struct Parser {
       do {
         u32 cond = parseExpr();
         cur->freeReg = baseFree;
+        u32 condLine = lex.line;
         expect(TK_THEN, "'then'");
         u32 jf = emit(OP_JMPF, cond, 0, 0);
+        cur->fn->lines[jf] = condLine;
         cur->scope++;
         parseBlock();
         popScope();
@@ -16536,14 +16578,18 @@ struct Parser {
       cur->fn->hasLoops = true;
       u32 start = (u32)cur->fn->code.size(), cond = parseExpr();
       cur->freeReg = baseFree;
+      u32 condLine = lex.line;
       expect(TK_DO, "'do'");
       u32 jf = emit(OP_JMPF, cond, 0, 0);
+      cur->fn->lines[jf] = condLine;
       cur->scope++;
       cur->loops.push_back({cur->scope, {}});
       parseBlock();
       expect(TK_END, "'end'");
       closeScopeUpvals(cur->scope);
-      patchJmp(emit(OP_JMP, 0, 0, 0), start);
+      u32 backPc = emit(OP_JMP, 0, 0, 0);
+      cur->fn->lines[backPc] = 0;
+      patchJmp(backPc, start);
       u32 endPc = (u32)cur->fn->code.size();
       patchJmp(jf, endPc);
       patchBreaks(endPc);
@@ -16782,6 +16828,7 @@ struct Parser {
       return;
     }
     if (accept(TK_LOCAL)) {
+      u32 declLine = lex.line;
       if (accept(TK_FUNCTION)) {
         if (lex.tok != TK_IDENT) {
           fail("expected function name");
@@ -16833,8 +16880,10 @@ struct Parser {
       if (accept(TK_ASSIGN))
         parseExplistTo(dstBase, (u32)decls.size());
       else
-        for (size_t i = 0; i < decls.size(); i++)
-          emit(OP_LOADK, dstBase + (u32)i, addConst(TAG_NIL));
+        for (size_t i = 0; i < decls.size(); i++) {
+          u32 lp = emit(OP_LOADK, dstBase + (u32)i, addConst(TAG_NIL));
+          cur->fn->lines[lp] = declLine;
+        }
       cur->freeReg = dstBase;
       for (const DeclVar& dv : decls) {
         u32 r = addLocal(dv.name, dv.isConst, dv.isClose);
@@ -16887,8 +16936,10 @@ struct Parser {
       snapshotLv(lv, true);
       lvs.push_back(lv);
     }
+    u32 assignLine = lex.line;
     expect(TK_ASSIGN, "'='");
     auto emitStoreLv = [&](const LVal& lv, u32 vr) {
+      u32 sp = UINT32_MAX;
       if (lv.kind == LVal::REG) {
         if (lv.localIdx >= 0) {
           if (cur->locals[(size_t)lv.localIdx].isConst) {
@@ -16898,24 +16949,26 @@ struct Parser {
           markLocalMutated(cur, lv.localIdx);
         }
         if (lv.reg != vr)
-          emit(OP_MOVE, lv.reg, vr);
+          sp = emit(OP_MOVE, lv.reg, vr);
       } else if (lv.kind == LVal::UPVAL) {
         if (cur->upvalConst[lv.reg]) {
           fail("attempt to assign to const variable '" + cur->upvalNames[lv.reg] + "'");
           return;
         }
         markUpvalMutated(cur, lv.reg);
-        emit(OP_SETUPVAL, vr, lv.reg);
+        sp = emit(OP_SETUPVAL, vr, lv.reg);
       } else if (lv.kind == LVal::GLOBAL) {
-        emit(OP_SETGLOBAL, vr, lv.reg);
+        sp = emit(OP_SETGLOBAL, vr, lv.reg);
       } else if (lv.kind == LVal::INDEX_INT) {
-        emit(OP_SETI, lv.reg, (u32)lv.intKey, (i32)vr);
+        sp = emit(OP_SETI, lv.reg, (u32)lv.intKey, (i32)vr);
       } else if (lv.kind == LVal::FIELD) {
         u32 ic = addPropIC(lv.field);
-        emit(OP_SETFIELD, lv.reg, ic, (i32)vr);
+        sp = emit(OP_SETFIELD, lv.reg, ic, (i32)vr);
       } else {
-        emit(OP_SETTABLE, lv.reg, lv.keyReg, (i32)vr);
+        sp = emit(OP_SETTABLE, lv.reg, lv.keyReg, (i32)vr);
       }
+      if (sp != UINT32_MAX)
+        cur->fn->lines[sp] = assignLine;
     };
     if (lvs.size() == 1) {
       snapshotLv(lvs[0], true);
@@ -16993,7 +17046,8 @@ struct Parser {
       fail("unexpected trailing token");
     checkUnresolvedGotos();
     closeScopeUpvals(0);
-    emit(OP_RET, 0, 0);
+    u32 retPc = emit(OP_RET, 0, 0);
+    fn->lines[retPc] = fn->lastLineDefined;
     finishOpenLocalVars((u32)fn->code.size());
     threadCondJumps(fn);
     cur = nullptr;
@@ -17401,7 +17455,7 @@ u64 VM::execBytecode(LuaThread* th, LuaClosure* cl, u64* args, u64 nargs, const 
     pendingCallName = nullptr;
     pendingCallNameWhat = nullptr;
     pendingCallIsTail = false;
-    interpStack.push_back({cl, pc, base, varargPtr, nvarargs, cn, cnw, isTailEntry});
+    interpStack.push_back({cl, pc, base, varargPtr, nvarargs, cn, cnw, isTailEntry, fn->nregs});
     if (__builtin_expect((hs.mask & HOOK_CALL) != 0, 0) && !deoptRegs) {
       fireHook(hs, "call", -1, fn->nparams > 0 ? 1u : 0u, fn->nparams);
       if (!hs.active) {
@@ -18005,7 +18059,11 @@ u64 VM::execBytecode(LuaThread* th, LuaClosure* cl, u64* args, u64 nargs, const 
       }
       if (th)
         th->frames.back().pc = pc;
+      else
+        interpStack.back().liveRegs = std::min<u32>(fn->nregs, bc.a + 3u);
       u64 first = call(iter, args2, 2, bc.b);
+      if (!th)
+        interpStack.back().liveRegs = fn->nregs;
       R = stk.data() + base;
       if (!isNil(first)) {
         R[bc.a + 2] = first;
@@ -18075,7 +18133,9 @@ u64 VM::execBytecode(LuaThread* th, LuaClosure* cl, u64* args, u64 nargs, const 
         pendingCallName = callNm;
         pendingCallNameWhat = callNw;
         curCallIsMethod = ic.isMethod;
+        interpStack.back().liveRegs = std::min<u32>(fn->nregs, bc.a + bc.b + 1u);
         u64 first = call(callee, argPtr, totalArgs, ic.nwant);
+        interpStack.back().liveRegs = fn->nregs;
         pendingCallName = nullptr;
         pendingCallNameWhat = nullptr;
         curCallIsMethod = false;
@@ -18427,7 +18487,7 @@ u64 VM::execBytecode(LuaThread* th, LuaClosure* cl, u64* args, u64 nargs, const 
         varargPtr = nullptr;
         nvarargs = 0;
       }
-      interpStack.back() = {cl, 0, base, varargPtr, nvarargs, nullptr, nullptr, true};
+      interpStack.back() = {cl, 0, base, varargPtr, nvarargs, nullptr, nullptr, true, fn->nregs};
       if (fn->elemICs.size() < fn->code.size())
         fn->elemICs.resize(fn->code.size());
       code = fn->code.data();
@@ -19296,14 +19356,18 @@ static double hostCallNum0(VM* vm, u64 callee) {
   }
   u64 r = vm->call(callee, nullptr, 0, 1);
   double d = 0.0;
-  return vm->toNumberVal(r, d) ? d : 0.0;
+  if (!vm->toNumberVal(r, d))
+    vm->raiseError("attempt to perform arithmetic on a non-number value");
+  return d;
 }
 static double hostCallNum(VM* vm, u64 callee, u64* a, u64 n, CallIC* ic) {
   if (ic)
     VM::recordCallIC(ic, callee);
   u64 r = vm->call(callee, a, n, 1);
   double d = 0.0;
-  return vm->toNumberVal(r, d) ? d : 0.0;
+  if (!vm->toNumberVal(r, d))
+    vm->raiseError("attempt to perform arithmetic on a non-number value");
+  return d;
 }
 static double hostToNum(VM* vm, u64 v) {
   double d = 0.0;
@@ -19315,7 +19379,9 @@ static double hostToNum(VM* vm, u64 v) {
 static double hostGetTblNum(VM* vm, u64 t, double k) {
   u64 v = vm->getTable(t, valNum(k));
   double d = 0.0;
-  return vm->toNumberVal(v, d) ? d : 0.0;
+  if (!vm->toNumberVal(v, d))
+    vm->raiseError("attempt to perform arithmetic on a non-number value");
+  return d;
 }
 static void hostSetTblNum(VM* vm, u64 t, double k, double v) { vm->setTable(t, valNum(k), valNum(v)); }
 static void hostSetTblInt(VM* vm, u64 tv, double kf, double vf) {
@@ -19400,7 +19466,10 @@ static double hostGetFieldNum(VM* vm, u64 t, PropIC* ic) {
 static void hostSetFieldNum(VM* vm, u64 t, PropIC* ic, double v) { vm->setField(t, ic, valNum(v)); }
 static double hostLenNum(VM* vm, u64 t) {
   u64 v = vm->doLen(t);
-  return isNum(v) ? asNum(v) : 0.0;
+  double d = 0.0;
+  if (!vm->toNumberVal(v, d))
+    vm->raiseError("attempt to perform arithmetic on a non-number value");
+  return d;
 }
 static u64 hostCallInterp(VM* vm, LuaClosure* cl, u64* a, u64 n) { return vm->execInterp(cl, a, n); }
 static u64 hostNewTbl(VM* vm) { return valTbl(vm->makeTable()); }
@@ -19886,7 +19955,33 @@ static void hostForPrepCheck(VM* vm, u64* triple) {
   triple[1] = valNum(b);
   triple[2] = valNum(c);
 }
-[[gnu::noinline, gnu::cold]] static void hostStackOverflow(VM* vm) { vm->raiseError("stack overflow"); }
+[[gnu::noinline, gnu::cold]] static void hostStackOverflow(VM* vm, LuaProto* proto) {
+  if (proto && vm->threadStack.empty() && vm->interpStack.size() < 24) {
+    LuaClosure* cl = proto->singleClosure;
+    if (!cl) {
+      vm->clPool.forEachChunk([&](LuaClosure* c, size_t n) {
+        if (cl)
+          return;
+        for (size_t i = 0; i < n; i++)
+          if ((c[i].flags & 2u) && c[i].proto == proto) {
+            cl = &c[i];
+            break;
+          }
+      });
+    }
+    if (cl) {
+      size_t linePc = 0;
+      for (size_t i = 0; i < proto->code.size(); i++)
+        if (proto->code[i].op == OP_CALL) {
+          linePc = i;
+          break;
+        }
+      while (vm->interpStack.size() < 24)
+        vm->interpStack.push_back({cl, linePc, vm->vtop, nullptr, 0, nullptr, nullptr, false, 0});
+    }
+  }
+  vm->raiseError("stack overflow");
+}
 
 // ── RIR SSA JIT Helpers ─────────────────────────────────────────────────────
 // Disjoint TBAA classes for Lua VM heap structures (sound: every memory location
@@ -20314,7 +20409,7 @@ struct HostDecls {
         {"lua_intrin", (void*)&hostIntrin, IT_W, 4, {IT_W, IT_W, IT_W, IT_W}, false},
         {"lua_forprep_check", (void*)&hostForPrepCheck, IT_VOID, 2, {IT_W, IT_W}, false},
         {"lua_deopt", (void*)&hostDeopt, IT_W, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, false},
-        {"lua_stack_overflow", (void*)&hostStackOverflow, IT_VOID, 1, {IT_W}, false},
+        {"lua_stack_overflow", (void*)&hostStackOverflow, IT_VOID, 2, {IT_W, IT_W}, false},
     };
     return kSpecs;
   }
@@ -20623,8 +20718,14 @@ static std::vector<std::vector<u32>> computeLiveRegs(const LuaProto* fn, bool li
         reg = nb.a;
         continue;
       }
-      if ((nb.op >= OP_ADD && nb.op <= OP_LE) && (nb.b == reg || (u32)nb.c == reg))
+      if (isBinNumOp(nb.op) && (nb.b == reg || (u32)nb.c == reg))
         return RK_NUM;
+      if (nb.op >= OP_EQ && nb.op <= OP_LE && fn->code[pc].op != OP_CALL && (nb.b == reg || (u32)nb.c == reg)) {
+        u32 other = (nb.b == reg) ? (u32)nb.c : nb.b;
+        if (j > 0 && fn->code[j - 1].op == OP_LOADK && fn->code[j - 1].a == other && !isNum(fn->consts[fn->code[j - 1].b]))
+          return defKind;
+        return RK_NUM;
+      }
       if (nb.op == OP_NEG || nb.op == OP_BNOT)
         if (nb.b == reg)
           return RK_NUM;
@@ -20937,7 +21038,12 @@ static std::vector<std::vector<u32>> computeLiveRegs(const LuaProto* fn, bool li
         } else if (bc.op == OP_CALL && cur[bc.a] == RK_ANY) {
           if (cic.nwant > 1 && cic.nwant != MULTRET)
             return false;
-          cur[bc.a] = (cic.nwant == 0 || cic.nwant == MULTRET) ? (u8)RK_ANY : inferDstKind(pc, bc.a, RK_ANY);
+          if (cic.nwant == 0 || cic.nwant == MULTRET)
+            cur[bc.a] = RK_ANY;
+          else {
+            u8 dk = inferDstKind(pc, bc.a, RK_ANY);
+            cur[bc.a] = (dk == RK_NUM) ? (u8)RK_NUM : (u8)RK_ANY;
+          }
         } else
           return false;
         cfn[bc.a] = 0;
@@ -26656,7 +26762,7 @@ struct NumRegFn {
 }
 
 static void peelSelfCalls(IRFunc* f, int maxLevels = 1);
-static void guardRecDepth(IRModule& M, IRFunc* f, VM& vm, HostDecls& H, const std::unordered_set<u32>& batchIdxs);
+static void guardRecDepth(IRModule& M, IRFunc* f, VM& vm, HostDecls& H, const std::unordered_set<u32>& batchIdxs, LuaProto* proto);
 
 static bool allowFpContract(const LuaProto* fn, const NumInfo& ni) {
   if (ni.pureIntFunc || !fn->hasLoops)
@@ -26726,7 +26832,7 @@ static bool allowFpContract(const LuaProto* fn, const NumInfo& ni) {
                     fn == root ? rootOsrHeadPc : -1);
     if (!fn->hasLoops && !fn->isVararg && fn->code.size() <= 40 && !(fn == root && rootOsrHeadPc >= 0))
       peelSelfCalls(M.funcs[numIdx[fn]], fn->code.size() <= 36 ? 2 : 1);
-    guardRecDepth(M, M.funcs[numIdx[fn]], vm, H, numBatchIdxs);
+    guardRecDepth(M, M.funcs[numIdx[fn]], vm, H, numBatchIdxs, fn);
   }
   return numIdx;
 }
@@ -27060,6 +27166,8 @@ static bool protoAlwaysRetAtLeast(LuaProto* tp, u16 need) {
     return false;
   for (size_t ri = 0; ri < tp->code.size(); ri++) {
     const BC& rbc = tp->code[ri];
+    if (rbc.op == OP_TAILCALL)
+      return false;
     if (rbc.op == OP_RET && (rbc.b == MULTRET || rbc.b < need)) {
       if (ri + 1 == tp->code.size() && rbc.b == 0 && ri > 0 &&
           (tp->code[ri - 1].op == OP_RET || tp->code[ri - 1].op == OP_JMP))
@@ -31245,7 +31353,7 @@ struct ExtJitSym {
 }
 
 // Post-peeling native recursion depth guard (only around remaining non-tail cyclic Op::Call sites; 0 cost on leaves!).
-[[gnu::noinline, gnu::cold]] static void guardRecDepth(IRModule& M, IRFunc* f, VM& vm, HostDecls& H, const std::unordered_set<u32>& batchIdxs) {
+[[gnu::noinline, gnu::cold]] static void guardRecDepth(IRModule& M, IRFunc* f, VM& vm, HostDecls& H, const std::unordered_set<u32>& batchIdxs, LuaProto* proto) {
   if (f->blocks.n == 0 || f->blocks[0]->preds.n != 0)
     return;
   auto canReachSelf = [&](u32 startIdx) -> bool {
@@ -31302,7 +31410,7 @@ struct ExtJitSym {
     return;
   IRBuilder B{f};
   Block* ovfB = B.nb();
-  H.call1(B, ovfB, HID_STACK_OVERFLOW, vmArg);
+  H.call2(B, ovfB, HID_STACK_OVERFLOW, vmArg, B.cW(ovfB, (i64)(uintptr_t)proto));
   B.ret(ovfB, f->retTy == IT_F64 ? B.cF(ovfB, 0.0) : B.cW(ovfB, (i64)TAG_NIL));
   Inst* spSlot = vm.stackLimit ? B.slot(b0, 8, 8) : nullptr;
   // Move spSlot right after Op::Arg instructions at the start of b0 (before b0's terminator!)
@@ -31720,9 +31828,16 @@ struct ExtJitSym {
           continue;
         }
         for (u8 i = 0; i < ic.count; i++) {
-          if (!isFunc(ic.targets[i]))
-            continue;
-          LuaProto* tp = asClosure(ic.targets[i])->proto;
+          u64 tgt = ic.targets[i];
+          if (!isFunc(tgt)) {
+            if (isCFunc(tgt))
+              continue;
+            u64 mm = getMetaEvent(tgt, sCall);
+            if (!isFunc(mm))
+              return true;
+            tgt = mm;
+          }
+          LuaProto* tp = asClosure(tgt)->proto;
           if (tp == p)
             return true;
           if (seen.insert(tp).second)
@@ -31922,7 +32037,7 @@ struct ExtJitSym {
         bool fastRetOk = (i > 0 && !fn->hasTailCall);
         if (fastRetOk)
           for (const BC& bc : fn->code)
-            if (bc.op == OP_RET && (bc.b == MULTRET || bc.b > 4)) {
+            if (bc.op == OP_TAILCALL || (bc.op == OP_RET && (bc.b == MULTRET || bc.b > 4))) {
               fastRetOk = false;
               break;
             }
@@ -31934,20 +32049,26 @@ struct ExtJitSym {
         batchMap[fn] = {fn, gf->index, false, false, true, false, false, false, false, false};
       }
     }
-    // Disable useFastRet on any callee reachable by tail-return from a non-fastRet function (e.g., root)
+    // Disable useFastRet on any callee whose returns must land in vm.retBuf (tail-returns, MULTRET, or >4 wanted values)
     for (bool chg = true; chg;) {
       chg = false;
       for (LuaProto* fn : batch) {
-        if (batchMap[fn].useFastRet)
-          continue;
         for (size_t pc = 0; pc < fn->code.size(); pc++) {
           const BC& bc = fn->code[pc];
+          if (bc.op == OP_TFORLOOP && bc.b > 4) {
+            if (auto tit = fn->tforICs.find((u32)pc); tit != fn->tforICs.end())
+              for (u8 j = 0; j < tit->second.count; j++)
+                if (isFunc(tit->second.targets[j]))
+                  if (auto it = batchMap.find(asClosure(tit->second.targets[j])->proto); it != batchMap.end() && it->second.useFastRet) {
+                    it->second.useFastRet = false;
+                    chg = true;
+                  }
+            continue;
+          }
           if (bc.op != OP_CALL && bc.op != OP_TAILCALL)
             continue;
           const CallIC& ic = fn->callICs[(size_t)bc.c];
-          bool isTail = (bc.op == OP_TAILCALL) || (ic.nwant == MULTRET && !ic.hasMultArg && pc + 1 < fn->code.size() &&
-                                                   fn->code[pc + 1].op == OP_RET && fn->code[pc + 1].b == MULTRET && fn->code[pc + 1].c == 0);
-          if (!isTail)
+          if (bc.op != OP_TAILCALL && ic.nwant != MULTRET && ic.nwant <= 4)
             continue;
           for (u8 j = 0; j < ic.count; j++)
             if (isFunc(ic.targets[j]))
@@ -32248,7 +32369,7 @@ struct ExtJitSym {
       if (be.fixedArity && !be.hasOsrParam && !be.hasOutRet && !be.hasOutDeopt && !fn->hasLoops && !fn->isVararg &&
           !fn->hasTBC && !fn->capturesOwnLocals && fn->code.size() <= 40)
         peelSelfCalls(M.funcs[be.fastIdx], fn->code.size() <= 24 ? 2 : 1);
-      guardRecDepth(M, M.funcs[be.fastIdx], *this, H, genBatchIdxs);
+      guardRecDepth(M, M.funcs[be.fastIdx], *this, H, genBatchIdxs, fn);
       if (i == 0 || !be.fixedArity) {
         if (!fn->capturesOwnLocals) {
           std::string en = "lua_e_" + u64Str(i);
@@ -36105,6 +36226,160 @@ function core7_test()
 end
 )lua",
        "return core7_test()"},
+      {"lua-core8",
+       R"lua(
+function core8_test()
+  local score = 0
+
+  -- 1. JIT gmatch multi-capture OP_TFORLOOP & MULTRET OP_SETLIST / OP_CALL (useFastRet/hasTailCall)
+  do
+    local mt = {
+      __index = function(t, meta)
+        local r1, r2, r3
+        for a, b, c in meta:gmatch("([+-])([^ <>=]+)([<>=0-9.]*)") do
+          r1, r2, r3 = a, b, c
+        end
+        return r1 .. ":" .. r2 .. ":" .. r3
+      end
+    }
+    local cache = setmetatable({}, mt)
+    for i = 1, 20 do
+      assert(cache["+tag" .. i .. ">=2"] == "+:tag" .. i .. ":>=2")
+    end
+
+    local function ret3(x) return x, x + 1, x + 2 end
+    local function mk(x) return { 0, ret3(x) } end
+    local function wrap(a, ...) return a, ... end
+    local function caller(x) return wrap(100, ret3(x)) end
+    for i = 1, 30 do
+      local t = mk(i)
+      assert(#t == 4 and t[1] == 0 and t[2] == i and t[3] == i + 1 and t[4] == i + 2)
+      local a, b, c, d = caller(i)
+      assert(a == 100 and b == i and c == i + 1 and d == i + 2)
+    end
+    score = score + 100
+  end
+
+  -- 2. Numeric specializer string eq, non-number fallback errors, and bool call predicates
+  do
+    local t = {}
+    for i = 1, 300 do t[i] = tostring(i) end
+    for i = 1, #t do assert(t[i] == tostring(i)) end
+
+    local function badFn(i) if i == 50 then return nil end return i end
+    local function sumFn(fn)
+      local s = 0
+      for i = 1, 100 do s = s + fn(i) end
+      return s
+    end
+    assert(not pcall(sumFn, badFn))
+
+    local nt = {}
+    for i = 1, 100 do nt[i] = i end
+    nt[50] = "bad"
+    local function sumTbl(a)
+      local s = 0
+      for i = 1, 100 do s = s + a[i] end
+      return s
+    end
+    assert(not pcall(sumTbl, nt))
+
+    local lt = setmetatable({}, { __len = function() return "bad" end })
+    local function sumLen(x)
+      local s = 0
+      for i = 1, 100 do s = s + #x end
+      return s
+    end
+    assert(not pcall(sumLen, lt))
+
+    local function pred(i) return i % 2 == 0 end
+    local function countPred(p)
+      local c = 0
+      for i = 1, 100 do if p(i) then c = c + 1 end end
+      return c
+    end
+    assert(countPred(pred) == 50)
+    score = score + 100
+  end
+
+  -- 3. Deep __call metamethod tail recursion & recursive JIT stack overflow traceback
+  do
+    local obj = setmetatable({}, {
+      __call = function(self, n, acc)
+        if n == 0 then return acc end
+        return self(n - 1, acc + 1)
+      end
+    })
+    assert(obj(5000, 0) == 5000)
+
+    local function infRec() infRec() end
+    local ok, tb = xpcall(infRec, debug.traceback)
+    assert(ok == false and type(tb) == "string")
+    assert(string.find(tb, "stack overflow", 1, true) ~= nil)
+    local nl = 1
+    for _ in string.gmatch(tb, "\n") do nl = nl + 1 end
+    assert(nl == 24)
+    score = score + 100
+  end
+
+  -- 4. GC dead-register / stale-retBuf precision (__gc LIFO + weak hash values)
+  do
+    local order = {}
+    do
+      local a = setmetatable({ id = 1 }, { __gc = function(self) order[#order + 1] = self.id end })
+      local b = setmetatable({ id = 2 }, { __gc = function(self) order[#order + 1] = self.id end })
+      local c = setmetatable({ id = 3 }, { __gc = function(self) order[#order + 1] = self.id end })
+    end
+    collectgarbage("collect")
+    collectgarbage("collect")
+    assert(#order == 3 and order[1] == 3 and order[2] == 2 and order[3] == 1)
+
+    local wv = setmetatable({}, { __mode = "v" })
+    do
+      for i = 1, 20 do wv["k" .. i] = { v = i } end
+    end
+    collectgarbage("collect")
+    collectgarbage("collect")
+    local rem = 0
+    for _ in pairs(wv) do rem = rem + 1 end
+    assert(rem == 0)
+    score = score + 100
+  end
+
+  -- 5. Metatable in-place invalidation, NaN / -0.0 keys, pattern & gsub errors, FFI int64 div0/pow
+  do
+    local mt = {}
+    local o = setmetatable({ a = 1 }, mt)
+    local function getb(x) return x.b end
+    for i = 1, 30 do assert(getb(o) == nil) end
+    mt.__index = { b = 42 }
+    assert(getb(o) == 42)
+    mt.__index = function(_, k) return k .. "!" end
+    assert(getb(o) == "b!")
+
+    local zt = { [0.0] = 10 }
+    assert(zt[-0.0] == 10)
+    zt[-0.0] = 20
+    assert(zt[0.0] == 20)
+    assert(zt[0 / 0] == nil)
+    assert(not pcall(function() zt[0 / 0] = 1 end))
+
+    assert(not pcall(string.find, "abc", "abc)"))
+    assert(not pcall(string.gsub, "a", "a", { a = {} }))
+    assert(not pcall(string.gsub, "a", "a", function() return {} end))
+
+    assert(tostring(1LL / 0LL) == "-9223372036854775808LL")
+    assert(tostring(1ULL / 0ULL) == "9223372036854775808ULL")
+    assert(tostring(1LL % 0LL) == "-9223372036854775808LL")
+    assert(tostring((-1LL) ^ (-1)) == "-1LL" and tostring((-1LL) ^ (-2)) == "1LL")
+    assert(tostring(1LL ^ (-2)) == "1LL" and tostring(0LL ^ (-1)) == "9223372036854775807LL")
+    score = score + 100
+  end
+
+  return score
+end
+)lua",
+       "return core8_test()"},
   };
 
   // Verify LUA_PATH / LUA_CPATH ';;' default substitution
