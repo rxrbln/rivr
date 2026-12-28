@@ -476,7 +476,7 @@ FileOffs fileOffs(const Obj& o) {
 }
 
 static void checkFits(const Obj& o, const ObjTarget& T, const Layout& L) {
-  u64 code = L.loadVA + (L.bssVA - L.roVA), data = L.bssVA + o.bss - L.roVA;
+  u64 code = L.loadVA + (L.bssVA - L.roVA), data = L.bssVA + o.bss - T.dataVA;
   if (code > T.codeMem)
     fatal("the program takes %llu bytes of code memory, %s has %llu", (unsigned long long)code, T.name, (unsigned long long)T.codeMem);
   if (data > T.dataMem)

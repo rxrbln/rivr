@@ -27,10 +27,10 @@ Layout harvardLayout(const Obj& o, u64 textVA, u64 dataVA, u32 align) {
   Layout L;
   L.textVA = textVA;
   L.loadVA = textVA + alignUp(o.text.n, align);
-  L.roVA = dataVA;
-  L.relroVA = L.roVA + alignUp(o.rodata.n, align);
-  L.dataVA = L.relroVA + alignUp(o.relro.n, align);
-  L.bssVA = L.dataVA + alignUp(o.data.n, align);
+  L.roVA = alignUp(dataVA, sectAlign(o, Global::RODATA, align));
+  L.relroVA = alignUp(L.roVA + o.rodata.n, sectAlign(o, Global::RELRO, align));
+  L.dataVA = alignUp(L.relroVA + o.relro.n, sectAlign(o, Global::DATA, align));
+  L.bssVA = alignUp(L.dataVA + o.data.n, sectAlign(o, Global::BSS, align));
   return L;
 }
 
