@@ -4402,6 +4402,7 @@ struct CParser : ConstHooks {
   }
   bool declAt(u32 i);
   u32 cxxCastType(u32 i);
+  static bool isSimpleType(u8 w);
   bool cxxTempAt(u32 i);
   bool cxxValueAt(u32 i);
   bool cxxArgsAt(u32 i);

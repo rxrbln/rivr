@@ -3735,18 +3735,35 @@ u32 CParser::cxxCastType(u32 i) {
   u32 n = 0;
   if (cxxLookupTypeAt(i, &n))
     return n;
-  switch (key(i)) {
+  if ((key(i) == K_decltype || key(i) == K___decltype || key(i) == K___typeof__) && k(i + 1) == T_LPAREN)
+    return skipGroup(at + i + 1) - at;
+  return isSimpleType(key(i)) ? i + 1 : 0;
+}
+
+// a type of one keyword, which T(...) can name
+bool CParser::isSimpleType(u8 w) {
+  switch (w) {
   case K_bool:
   case K_char:
+  case K_wchar_t:
+  case K_char8_t:
+  case K_char16_t:
+  case K_char32_t:
   case K_short:
   case K_int:
   case K_long:
   case K_signed:
   case K_unsigned:
+  case K___int128:
+  case K___int128_t:
+  case K___uint128_t:
+  case K__Float16:
+  case K__Float128:
+  case K___float128:
   case K_float:
   case K_double:
-  case K_void: return i + 1;
-  default: return 0;
+  case K_void: return true;
+  default: return false;
   }
 }
 

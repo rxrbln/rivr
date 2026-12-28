@@ -2152,6 +2152,7 @@ Expr* CParser::primary() {
       }
       break;
     case K_decltype:
+    case K___typeof__:
     case K___decltype: {
       if (!isType())
         break;
@@ -2173,20 +2174,9 @@ Expr* CParser::primary() {
       restorePos(dsv);
       break;
     }
-    case K_bool:
-    case K_char:
-    case K_wchar_t:
-    case K_char8_t:
-    case K_char16_t:
-    case K_char32_t:
-    case K_short:
-    case K_int:
-    case K_long:
-    case K_signed:
-    case K_unsigned:
-    case K_float:
-    case K_double:
-    case K_void: {
+    default:
+      if (!isSimpleType(key()))
+        break;
       Spec sp;
       specifiers(sp);
       bool braced = accept(T_LBRACE);
@@ -2201,8 +2191,6 @@ Expr* CParser::primary() {
       Expr* arg = braced ? assignment() : expr();
       expect(endTok);
       return prvalue(arg, sp.ty);
-    }
-    default: break;
     }
     // Qualified name or qualified type functional cast: [::] (Scope ::)+ name
     CxxScope* qsc = nullptr;
