@@ -163,7 +163,7 @@ struct Sched {
   Vec<u64>& lIn;
   Vec<u64>& lLive;
   Vec<MInst>& rOut;
-  Vec<u8>& taken;  // by slot: an MF_FRAME operation that is no access makes its address
+  Vec<u8>& taken;  // by slot: an MF_FRAME operation that is no access makes its address, an MF_FAR one also reaches others
   // per resource, per region (stamped): the last live def, the uses since,
   // the dead defs since, the last def of any kind
   Vec<u32>& stamp;
@@ -282,12 +282,13 @@ struct Sched {
         u32 ir = 0;
         n.inc = !n.barrier && m.op != OP_TABLE && m.op != OP_ASM && T.addImm(m, ir, n.incK);
         n.incR = n.inc ? ir : NONE;
-        if ((m.flags & MF_FRAME) && !si.load && !si.store && m.sym < taken.n)
+        if ((m.flags & MF_FRAME) && ((!si.load && !si.store) || (m.flags & MF_FAR)) && m.sym < taken.n)
           taken[m.sym] = 1;
-        n.mem = m.flags & MF_FRAME ? MK_FRAME : m.flags & MF_INARG           ? MK_INARG
-                                            : m.flags & (MF_DATA | MF_PCREL) ? MK_DATA
-                                            : si.base >= 0                   ? MK_BASE
-                                                                             : MK_ANY;
+        n.mem = m.flags & MF_FAR ? MK_ANY : m.flags & MF_FRAME           ? MK_FRAME
+                                        : m.flags & MF_INARG             ? MK_INARG
+                                        : m.flags & (MF_DATA | MF_PCREL) ? MK_DATA
+                                        : si.base >= 0                   ? MK_BASE
+                                                                         : MK_ANY;
         n.sym = n.mem == MK_BASE ? m.r[si.base] : m.sym;
         if ((si.load || si.store) && m.indexed())
           n.idx = m.r[m.index];

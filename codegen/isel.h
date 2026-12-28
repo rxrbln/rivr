@@ -155,6 +155,7 @@ struct ISel {
     Inst* index = nullptr;
     u32 shift = 0;
     i64 disp = 0;
+    bool far = false;  // the index may be the distance to another object (MF_FAR)
   };
 
   // what the target's loads and stores of size bytes take: index shifts

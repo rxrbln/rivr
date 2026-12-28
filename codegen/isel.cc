@@ -693,6 +693,8 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
     r.index = x;
     r.shift = s;
     r.disp = d;
+    Inst* o = x->op == Op::Global ? x : b;
+    r.far = (o->op == Op::Slot || o->op == Op::Global) && addrObject(a) != o;
     return r;
   }
   return r;

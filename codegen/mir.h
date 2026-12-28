@@ -47,6 +47,7 @@ enum MFlag : u16 {
   MF_TERM = 1u << 9,    // of a call whose exceptions end the program
   MF_ADDR = 1u << 10,   // the memory operand's address wraps at ObjTarget::ptrBits, narrower than its registers
   MF_SPILL = 1u << 11,  // built by Target::spillLoad (its def the value) or spillStore (its last use)
+  MF_FAR = 1u << 12,    // indexed from slot or global 'sym', maybe to another object (a self-relative pointer)
 };
 
 // Op::Pc before selection: an Op::Func of this function index (codegen

@@ -1,6 +1,7 @@
 // self-relative pointers: the distance to another object added to an address
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+// modes: cpu ext
 #include "rt.h"
 
 typedef __UINTPTR_TYPE__ up;

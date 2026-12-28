@@ -798,6 +798,7 @@ struct Sel : ISel {
       m.flags |= MF_ADDR;
     m.r[m.nd + m.nu] = reg(r.index);
     m.setIndex(m.nd + m.nu, r.shift);
+    m.flags |= r.far ? MF_FAR : 0;
     m.nu++;
     return true;
   }
@@ -848,6 +849,7 @@ struct Sel : ISel {
     m.r[x] = reg(r.index);
     m.base = (u8)baseIdx;
     m.setIndex(x, r.shift);
+    m.flags |= r.far ? MF_FAR : 0;
   }
 
   // --- memory operands: integer loads of the operation's width (4 bytes

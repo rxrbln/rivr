@@ -256,6 +256,7 @@ struct Sel : ISel {
     u32 k = m.nd + m.nu++;
     m.r[k] = x.index;
     m.setIndex(k, x.r.shift);
+    m.flags |= x.r.far ? MF_FAR : 0;
   }
 
   // (an)+ and -(an): a step in an address register, no immediate stores
