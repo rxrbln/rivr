@@ -78,6 +78,22 @@ fn main() {
     close(fd);
     show("three", "three.txt");
 
+    // from an offset the file's position stays
+    r = open("three.txt", O_RDONLY, 0);
+    fd = create("four.txt", "");
+    i64 off = 4, sent = sendfile(fd, r, &off, 3);
+    printf("sendfile %d %d %d", sent, off, lseek(r, 0, SEEK_CUR));
+    sent = sendfile(fd, r, null, 2);
+    printf(" %d %d", sent, lseek(r, 0, SEEK_CUR));
+    // behind 4 GiB: nothing, or an error where offsets have fewer bits
+    off = 0x1_0000_0000;
+    sent = sendfile(fd, r, &off, 2);
+    printf(" %d %d\n", (sent <= 0) as i64, lseek(r, 0, SEEK_CUR));
+    close(r);
+    close(fd);
+    show("four", "four.txt");
+    unlink("four.txt");
+
     unlink("one.txt");
     unlink("G.txt");
     unlink("\xce\x93.txt");

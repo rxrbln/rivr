@@ -46,10 +46,20 @@ pub fn i64 sendfile(i64 out_fd, i64 in_fd, *i64 offset, i64 count) {
     }
     [16384]u8 buf;
     i64 want = if (count < sizeof(buf) as i64) count else sizeof(buf) as i64;
-    if (offset != null)
-        if (lseek(in_fd, *offset, SEEK_SET) < 0)
+    i64 pos = 0;
+    if offset != null {
+        pos = lseek(in_fd, 0, SEEK_CUR);
+        if (pos < 0)
+            return pos;
+        // (an offset of more bits than the system's is another one)
+        if lseek(in_fd, *offset, SEEK_SET) != *offset {
+            lseek(in_fd, pos, SEEK_SET);
             return -EINVAL;
+        }
+    }
     i64 nr = read(in_fd, &buf[0], want);
+    if (offset != null)
+        lseek(in_fd, pos, SEEK_SET);
     if (nr <= 0)
         return nr;
     i64 nw = write(out_fd, &buf[0], nr);
