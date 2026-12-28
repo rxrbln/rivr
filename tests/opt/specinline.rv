@@ -1,0 +1,53 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// A constant passed on in a loop decides several tests in an inline callee.
+// exit: 0
+// ir-target: x86-64
+// ir-only: scan$s0
+// ir: rotr64
+// ir-not: arg 2
+
+inline fn u64 step(u64 x, i32 mode) {
+    if (mode == 1)
+        return x * 7;
+    if (mode == 2)
+        return x >>> 11;
+    if (mode == 3)
+        return x ^ 37;
+    x + 1
+}
+
+fn u64 scan(u64 x, u64 y, i32 mode) {
+    u64 sum = 0;
+    while x != 0 {
+        sum ^= step(x, mode);
+        x &= x - 1;
+        sum += (sum >> 3) ^ (sum << 7);
+        sum ^= (sum << 5) + (sum >> 13);
+        sum += (sum >> 17) ^ (sum << 9);
+        sum ^= (sum >> 11) + (sum << 2);
+        sum *= 31;
+        sum ^= sum >> 9;
+    }
+    if mode != 0 {
+        while y != 0 {
+            sum += step(y, mode);
+            y &= y - 1;
+            sum ^= (sum >> 3) + (sum << 7);
+            sum += (sum << 5) ^ (sum >> 13);
+            sum ^= (sum >> 17) + (sum << 9);
+            sum += (sum >> 11) ^ (sum << 2);
+            sum *= 17;
+            sum ^= sum >> 7;
+        }
+    }
+    sum
+}
+
+volatile i32 key = 2;
+
+fn isize main() {
+    if (scan(123, 456, 2) != scan(123, 456, key))
+        return 1;
+    0
+}

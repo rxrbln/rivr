@@ -871,6 +871,17 @@ struct Inliner {
     return i->op == Op::Arg && (u64)i->imm < 64 ? 1ull << i->imm : 0;
   }
 
+  static u64 branchParam(Inst* i) {
+    Inst* cond = i->args[0];
+    if (isCmp(cond->op)) {
+      if (cond->args[1]->op == Op::Const)
+        cond = cond->args[0];
+      else if (cond->args[0]->op == Op::Const)
+        cond = cond->args[1];
+    }
+    return paramBit(cond);
+  }
+
   RIVR_NOINLINE void specializeCalls() {
     if (M.size || M.level < 2)
       return;
@@ -896,14 +907,7 @@ struct Inliner {
           if (i->op == Op::CallInd && i->args.n && i->args[0]->op == Op::Arg && (u64)i->args[0]->imm < 64)
             mask |= 1ull << (u32)i->args[0]->imm;
           if (i->op == Op::CondBr || i->op == Op::Switch) {
-            Inst* cond = i->args[0];
-            if (isCmp(cond->op)) {
-              if (cond->args[1]->op == Op::Const)
-                cond = cond->args[0];
-              else if (cond->args[0]->op == Op::Const)
-                cond = cond->args[1];
-            }
-            u64 bit = paramBit(cond);
+            u64 bit = branchParam(i);
             repeated |= branches & bit;
             branches |= bit;
           }
@@ -956,6 +960,26 @@ struct Inliner {
         timeOf(M, x, freqs[x->index]);
       return freqs[x->index][b->id];
     };
+    // A constant passed to an inline function can decide several branches there.
+    // Count one level only, at least the usual credit for a forwarded argument.
+    Vec<Vec<double>> inlineTests;
+    auto forwarded = [&](IRFunc* h, u32 arg) {
+      if (h->weak || h->softInline || arg >= h->nparams || arg >= 64)
+        return 1.;
+      if (inlineTests.n <= h->index)
+        inlineTests.resize(h->index + 1);
+      Vec<double>& tests = inlineTests[h->index];
+      if (!tests.n) {
+        tests.assign(h->nparams, 0);
+        for (Block* b : h->blocks) {
+          Inst* t = b->term();
+          if (t && (t->op == Op::CondBr || t->op == Op::Switch))
+            if (u64 bit = branchParam(t))
+              tests[__builtin_ctzll(bit)] += freqOf(h, b);
+        }
+      }
+      return std::max(1., tests[arg]);
+    };
     // what a clone of g with these parameters bound decides per run: indirect calls (a call
     // sequence each), branches and the arguments of calls to inline
     auto decided = [&](IRFunc* g, const Vec<Binding>& bound) {
@@ -967,17 +991,15 @@ struct Inliner {
         for (Inst* i : b->insts) {
           if (i->dead)
             continue;
-          u32 k = 0;
+          double k = 0;
           if (i->op == Op::CallInd && i->args.n && (paramBit(i->args[0]) & mask))
             k = SIZE_SMALL;
-          else if (i->op == Op::CondBr || i->op == Op::Switch) {
-            Inst* cond = i->args[0];
-            if (isCmp(cond->op))
-              cond = cond->args[cond->args[1]->op == Op::Const ? 0 : 1];
-            k = (paramBit(cond) & mask) != 0;
-          } else if (i->op == Op::Call && M.funcs[(u32)i->imm]->inlineHint)
-            for (Inst* a : i->args)
-              k += (paramBit(a) & mask) != 0;
+          else if (i->op == Op::CondBr || i->op == Op::Switch)
+            k = (branchParam(i) & mask) != 0;
+          else if (i->op == Op::Call && M.funcs[(u32)i->imm]->inlineHint)
+            for (u32 j = 0; j < i->args.n; j++)
+              if (paramBit(i->args[j]) & mask)
+                k += forwarded(M.funcs[(u32)i->imm], j);
           if (k)
             n += k * freqOf(g, b);
         }
