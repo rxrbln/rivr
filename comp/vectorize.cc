@@ -2546,15 +2546,15 @@ struct Vectorizer : VecBase {
     z->imm = !r.minMax() ? 0 : encodeFloat(r.phi->ty, r.mm == Op::FMax ? -HUGE_VAL : HUGE_VAL);
     return dotOnly() ? z : mkV(G, Op::VSplat, z);
   }
-  // min or max(x, acc); scalar floats: acc unless x is beyond it (FMin,
-  // FMax), by the bits where the target has no such operation
+  // min or max(x, acc); scalar floats: acc unless x is beyond it, whichever is a NaN
+  // (lanes start at infinity), by the bits where the target has no FMin
   RIVR_NOINLINE Inst* minMax(Block* b, Op op, u8 ty, Inst* x, Inst* acc) {
     if (!isFloatTy(ty))
       return make(b, op, ty, x, acc);
     if ((M.features & FT_FMINMAX) && M.fminmaxModes) {
       Inst* r = make(b, op, ty, x, acc);
-      r->imm = hasFMinMax(M, FMM_ORD) ? FMM_ORD : hasFMinMax(M, FMM_NUM) ? FMM_NUM
-                                                                         : FMM_IEEE;
+      r->imm = !isVecFloat(ty) || hasFMinMax(M, FMM_ORD) ? FMM_ORD : hasFMinMax(M, FMM_NUM) ? FMM_NUM
+                                                                                            : FMM_IEEE;
       return r;
     }
     bool max = op == Op::FMax;

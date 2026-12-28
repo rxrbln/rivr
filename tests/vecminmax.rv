@@ -2,7 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 // exit: 0
-// modes: cpu
+// modes: cpu ext
 // float minima and maxima of loops in vector lanes
 
 fn f32 max32(*f32 x, isize n, f32 m) {
@@ -103,5 +103,11 @@ fn isize main() {
     f32 nan = inf - inf, r = max32(&a[0], 69, nan);
     if (r == r)
         bad |= 64;
+    // NaNs alone change nothing
+    for (isize n = 1; n < 70; n += 1) {
+        a[n - 1] = nan;
+        if (max32(&a[0], n, 2.0) != 2.0 as f32 || min32(&a[0], n, 2.0) != 2.0 as f32)
+            bad |= 128;
+    }
     bad
 }
