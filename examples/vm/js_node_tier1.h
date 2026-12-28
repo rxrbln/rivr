@@ -20,23 +20,10 @@ static inline uint32_t decodeWtf8Cp(std::string_view s, size_t& i) {
     i++;
     return b0;
   }
-  if ((b0 & 0xe0) == 0xc0 && i + 1 < s.size() && (((uint8_t)s[i + 1] & 0xc0) == 0x80)) {
-    uint32_t cp = ((uint32_t)(b0 & 0x1f) << 6) | ((uint8_t)s[i + 1] & 0x3f);
-    i += 2;
-    return cp;
-  }
-  if ((b0 & 0xf0) == 0xe0 && i + 2 < s.size() && (((uint8_t)s[i + 1] & 0xc0) == 0x80) &&
-      (((uint8_t)s[i + 2] & 0xc0) == 0x80)) {
-    uint32_t cp = ((uint32_t)(b0 & 0x0f) << 12) | (((uint32_t)((uint8_t)s[i + 1] & 0x3f)) << 6) |
-                  ((uint8_t)s[i + 2] & 0x3f);
-    i += 3;
-    return cp;
-  }
-  if ((b0 & 0xf8) == 0xf0 && i + 3 < s.size() && (((uint8_t)s[i + 1] & 0xc0) == 0x80) &&
-      (((uint8_t)s[i + 2] & 0xc0) == 0x80) && (((uint8_t)s[i + 3] & 0xc0) == 0x80)) {
-    uint32_t cp = ((uint32_t)(b0 & 0x07) << 18) | (((uint32_t)((uint8_t)s[i + 1] & 0x3f)) << 12) |
-                  (((uint32_t)((uint8_t)s[i + 2] & 0x3f)) << 6) | ((uint8_t)s[i + 3] & 0x3f);
-    i += 4;
+  u32 cp = 0;
+  size_t next = i;
+  if (b0 < 0xf8 && vmUtf8Decode(s.data(), s.size(), i, cp, next, true)) {
+    i = next;
     return cp;
   }
   i++;
@@ -44,27 +31,24 @@ static inline uint32_t decodeWtf8Cp(std::string_view s, size_t& i) {
 }
 
 static inline void appendWtf8Cp(std::string& out, uint32_t cp) {
-  if (cp < 0x80) {
-    out.push_back((char)cp);
-  } else if (cp < 0x800) {
-    out.push_back((char)(0xc0 | (cp >> 6)));
-    out.push_back((char)(0x80 | (cp & 0x3f)));
-  } else if (cp < 0x10000) {
-    out.push_back((char)(0xe0 | (cp >> 12)));
-    out.push_back((char)(0x80 | ((cp >> 6) & 0x3f)));
-    out.push_back((char)(0x80 | (cp & 0x3f)));
-  } else {
-    out.push_back((char)(0xf0 | (cp >> 18)));
-    out.push_back((char)(0x80 | ((cp >> 12) & 0x3f)));
-    out.push_back((char)(0x80 | ((cp >> 6) & 0x3f)));
-    out.push_back((char)(0x80 | (cp & 0x3f)));
-  }
+  if (cp <= 0x10ffff)
+    vmUtf8Encode(cp, out, true);
 }
 
 static inline bool isAsciiView(std::string_view s) {
+  const char* p = s.data();
+  size_t i = 0, n = s.size();
+  uint64_t acc = 0;
+  for (; i + 8 <= n; i += 8) {
+    uint64_t w;
+    std::memcpy(&w, p + i, 8);
+    acc |= w;
+  }
+  if (acc & 0x8080808080808080ULL)
+    return false;
   uint8_t hi = 0;
-  for (size_t i = 0; i < s.size(); i++)
-    hi |= (uint8_t)s[i];
+  for (; i < n; i++)
+    hi |= (uint8_t)p[i];
   return (hi & 0x80) == 0;
 }
 

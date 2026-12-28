@@ -7,75 +7,75 @@
 
 struct ByteBuf {
   std::vector<uint8_t> b;
-  __attribute__((noinline)) ~ByteBuf() = default;
-  __attribute__((noinline)) void u1(uint8_t v) { b.push_back(v); }
-  __attribute__((noinline)) void u2(uint16_t v) {
+  __attribute__((noinline, cold)) ~ByteBuf() = default;
+  __attribute__((noinline, cold)) void u1(uint8_t v) { b.push_back(v); }
+  __attribute__((noinline, cold)) void u2(uint16_t v) {
     b.push_back((uint8_t)(v >> 8));
     b.push_back((uint8_t)v);
   }
-  __attribute__((noinline)) void u4(uint32_t v) {
+  __attribute__((noinline, cold)) void u4(uint32_t v) {
     u2((uint16_t)(v >> 16));
     u2((uint16_t)v);
   }
-  __attribute__((noinline)) void u8(uint64_t v) {
+  __attribute__((noinline, cold)) void u8(uint64_t v) {
     u4((uint32_t)(v >> 32));
     u4((uint32_t)v);
   }
-  __attribute__((noinline)) void put(std::initializer_list<uint8_t> xs) { b.insert(b.end(), xs); }
-  __attribute__((noinline)) void op2(uint8_t op, uint16_t idx) {
+  __attribute__((noinline, cold)) void put(std::initializer_list<uint8_t> xs) { b.insert(b.end(), xs); }
+  __attribute__((noinline, cold)) void op2(uint8_t op, uint16_t idx) {
     b.push_back(op);
     b.push_back((uint8_t)(idx >> 8));
     b.push_back((uint8_t)idx);
   }
-  __attribute__((noinline)) void u1op(uint8_t a, uint8_t op, uint16_t idx) {
+  __attribute__((noinline, cold)) void u1op(uint8_t a, uint8_t op, uint16_t idx) {
     b.push_back(a);
     op2(op, idx);
   }
-  __attribute__((noinline)) void op2u1(uint8_t op, uint16_t idx, uint8_t a) {
+  __attribute__((noinline, cold)) void op2u1(uint8_t op, uint16_t idx, uint8_t a) {
     op2(op, idx);
     b.push_back(a);
   }
-  __attribute__((noinline)) void newObj(uint16_t cls, uint16_t init) {
+  __attribute__((noinline, cold)) void newObj(uint16_t cls, uint16_t init) {
     op2(0xbb, cls);
     b.push_back(0x59);
     op2(0xb7, init);
   }
-  __attribute__((noinline)) void iv(uint16_t idx) { op2(0xb6, idx); }
-  __attribute__((noinline)) void isp(uint16_t idx) { op2(0xb7, idx); }
-  __attribute__((noinline)) void is(uint16_t idx) { op2(0xb8, idx); }
-  __attribute__((noinline)) void ii(uint16_t idx, uint8_t cnt) {
+  __attribute__((noinline, cold)) void iv(uint16_t idx) { op2(0xb6, idx); }
+  __attribute__((noinline, cold)) void isp(uint16_t idx) { op2(0xb7, idx); }
+  __attribute__((noinline, cold)) void is(uint16_t idx) { op2(0xb8, idx); }
+  __attribute__((noinline, cold)) void ii(uint16_t idx, uint8_t cnt) {
     op2(0xb9, idx);
     u1(cnt);
     u1(0);
   }
-  __attribute__((noinline)) void gf(uint16_t idx) { op2(0xb4, idx); }
-  __attribute__((noinline)) void pf(uint16_t idx) { op2(0xb5, idx); }
-  __attribute__((noinline)) void gs(uint16_t idx) { op2(0xb2, idx); }
-  __attribute__((noinline)) void ps(uint16_t idx) { op2(0xb3, idx); }
-  __attribute__((noinline)) void nw(uint16_t idx) { op2(0xbb, idx); }
-  __attribute__((noinline)) void anew(uint16_t idx) { op2(0xbd, idx); }
-  __attribute__((noinline)) void ldc(uint16_t idx) { op2(0x13, idx); }
-  __attribute__((noinline)) void ldc2(uint16_t idx) { op2(0x14, idx); }
+  __attribute__((noinline, cold)) void gf(uint16_t idx) { op2(0xb4, idx); }
+  __attribute__((noinline, cold)) void pf(uint16_t idx) { op2(0xb5, idx); }
+  __attribute__((noinline, cold)) void gs(uint16_t idx) { op2(0xb2, idx); }
+  __attribute__((noinline, cold)) void ps(uint16_t idx) { op2(0xb3, idx); }
+  __attribute__((noinline, cold)) void nw(uint16_t idx) { op2(0xbb, idx); }
+  __attribute__((noinline, cold)) void anew(uint16_t idx) { op2(0xbd, idx); }
+  __attribute__((noinline, cold)) void ldc(uint16_t idx) { op2(0x13, idx); }
+  __attribute__((noinline, cold)) void ldc2(uint16_t idx) { op2(0x14, idx); }
   size_t pos() const { return b.size(); }
-  __attribute__((noinline)) void patchI2(size_t at, int16_t v) {
+  __attribute__((noinline, cold)) void patchI2(size_t at, int16_t v) {
     b[at] = (uint8_t)((uint16_t)v >> 8);
     b[at + 1] = (uint8_t)v;
   }
-  __attribute__((noinline)) void patchI4(size_t at, int32_t v) {
+  __attribute__((noinline, cold)) void patchI4(size_t at, int32_t v) {
     b[at] = (uint8_t)((uint32_t)v >> 24);
     b[at + 1] = (uint8_t)((uint32_t)v >> 16);
     b[at + 2] = (uint8_t)((uint32_t)v >> 8);
     b[at + 3] = (uint8_t)v;
   }
-  __attribute__((noinline)) size_t br(uint8_t op) {
+  __attribute__((noinline, cold)) size_t br(uint8_t op) {
     size_t pc = b.size();
     u1(op);
     u2(0);
     return pc;
   }
-  __attribute__((noinline)) void patchBr(size_t brPc, size_t tgt) { patchI2(brPc + 1, (int16_t)((intptr_t)tgt - (intptr_t)brPc)); }
-  __attribute__((noinline)) void patchBrHere(size_t brPc) { patchBr(brPc, b.size()); }
-  __attribute__((noinline)) void condBit(uint8_t scoreLoc, uint8_t cmpOp, int32_t bit) {
+  __attribute__((noinline, cold)) void patchBr(size_t brPc, size_t tgt) { patchI2(brPc + 1, (int16_t)((intptr_t)tgt - (intptr_t)brPc)); }
+  __attribute__((noinline, cold)) void patchBrHere(size_t brPc) { patchBr(brPc, b.size()); }
+  __attribute__((noinline, cold)) void condBit(uint8_t scoreLoc, uint8_t cmpOp, int32_t bit) {
     size_t skip = br(cmpOp);
     put({0x15, scoreLoc, 0x11, (uint8_t)(bit >> 8), (uint8_t)bit, 0x80, 0x36, scoreLoc});
     patchBrHere(skip);
@@ -124,97 +124,97 @@ struct ClassWriter {
   std::vector<RawBm> bsms;
   std::vector<RawAnno> clsAnnos;
 
-  __attribute__((noinline)) ClassWriter(const char* nm, const char* sup = "java/lang/Object", uint16_t fl = 0x0021)
+  __attribute__((noinline, cold)) ClassWriter(const char* nm, const char* sup = "java/lang/Object", uint16_t fl = 0x0021)
       : accessFlags(fl) {
     thisCls = addClass(nm);
     superCls = addClass(sup);
     codeName = addUtf8("Code");
   }
-  __attribute__((noinline)) ~ClassWriter() = default;
-  __attribute__((noinline)) uint16_t addUtf8(const char* s) {
+  __attribute__((noinline, cold)) ~ClassWriter() = default;
+  __attribute__((noinline, cold)) uint16_t addUtf8(const char* s) {
     for (size_t i = 0; i < cp.size(); i++)
       if (cp[i].tag == CP_Utf8 && cp[i].s == s)
         return (uint16_t)(i + 1);
     cp.push_back({CP_Utf8, 0, 0, 0, std::string(s)});
     return (uint16_t)cp.size();
   }
-  __attribute__((noinline)) uint16_t addClass(const char* s) {
+  __attribute__((noinline, cold)) uint16_t addClass(const char* s) {
     uint16_t u = addUtf8(s);
     cp.push_back({CP_Class, u, 0, 0, ""});
     return (uint16_t)cp.size();
   }
-  __attribute__((noinline)) uint16_t addString(const char* s) {
+  __attribute__((noinline, cold)) uint16_t addString(const char* s) {
     uint16_t u = addUtf8(s);
     cp.push_back({CP_String, u, 0, 0, ""});
     return (uint16_t)cp.size();
   }
-  __attribute__((noinline)) uint16_t addInt(int32_t v) {
+  __attribute__((noinline, cold)) uint16_t addInt(int32_t v) {
     cp.push_back({CP_Integer, 0, 0, (uint32_t)v, ""});
     return (uint16_t)cp.size();
   }
-  __attribute__((noinline)) uint16_t addFloat(float f) {
+  __attribute__((noinline, cold)) uint16_t addFloat(float f) {
     uint32_t bits = 0;
     memcpy(&bits, &f, 4);
     cp.push_back({CP_Float, 0, 0, bits, ""});
     return (uint16_t)cp.size();
   }
-  __attribute__((noinline)) uint16_t addMember(uint8_t tg, const char* c, const char* n, const char* d) {
+  __attribute__((noinline, cold)) uint16_t addMember(uint8_t tg, const char* c, const char* n, const char* d) {
     uint16_t ci = addClass(c), nu = addUtf8(n), du = addUtf8(d);
     cp.push_back({CP_NameAndType, nu, du, 0, ""});
     uint16_t nt = (uint16_t)cp.size();
     cp.push_back({tg, ci, nt, 0, ""});
     return (uint16_t)cp.size();
   }
-  __attribute__((noinline)) uint16_t addSpec(uint8_t tg, const char* spec) {
+  __attribute__((noinline, cold)) uint16_t addSpec(uint8_t tg, const char* spec) {
     const char* dot = strchr(spec, '.');
     const char* col = strchr(dot + 1, ':');
     std::string c(spec, (size_t)(dot - spec));
     std::string n(dot + 1, (size_t)(col - dot - 1));
     return addMember(tg, c.c_str(), n.c_str(), col + 1);
   }
-  __attribute__((noinline)) uint16_t m(const char* spec) { return addSpec(CP_Methodref, spec); }
-  __attribute__((noinline)) uint16_t im(const char* spec) { return addSpec(CP_InterfaceMethodref, spec); }
-  __attribute__((noinline)) uint16_t f(const char* spec) { return addSpec(CP_Fieldref, spec); }
-  __attribute__((noinline)) uint16_t mref(const char* c, const char* n, const char* d) { return addMember(CP_Methodref, c, n, d); }
-  __attribute__((noinline)) uint16_t imref(const char* c, const char* n, const char* d) { return addMember(CP_InterfaceMethodref, c, n, d); }
-  __attribute__((noinline)) uint16_t fref(const char* c, const char* n, const char* d) { return addMember(CP_Fieldref, c, n, d); }
-  __attribute__((noinline)) uint16_t addMethodHandle(uint8_t kind, uint16_t refIdx) {
+  __attribute__((noinline, cold)) uint16_t m(const char* spec) { return addSpec(CP_Methodref, spec); }
+  __attribute__((noinline, cold)) uint16_t im(const char* spec) { return addSpec(CP_InterfaceMethodref, spec); }
+  __attribute__((noinline, cold)) uint16_t f(const char* spec) { return addSpec(CP_Fieldref, spec); }
+  __attribute__((noinline, cold)) uint16_t mref(const char* c, const char* n, const char* d) { return addMember(CP_Methodref, c, n, d); }
+  __attribute__((noinline, cold)) uint16_t imref(const char* c, const char* n, const char* d) { return addMember(CP_InterfaceMethodref, c, n, d); }
+  __attribute__((noinline, cold)) uint16_t fref(const char* c, const char* n, const char* d) { return addMember(CP_Fieldref, c, n, d); }
+  __attribute__((noinline, cold)) uint16_t addMethodHandle(uint8_t kind, uint16_t refIdx) {
     cp.push_back({CP_MethodHandle, kind, refIdx, 0, ""});
     return (uint16_t)cp.size();
   }
-  __attribute__((noinline)) uint16_t addMethodType(const char* desc) {
+  __attribute__((noinline, cold)) uint16_t addMethodType(const char* desc) {
     uint16_t du = addUtf8(desc);
     cp.push_back({CP_MethodType, du, 0, 0, ""});
     return (uint16_t)cp.size();
   }
-  __attribute__((noinline)) uint16_t addInvokeDynamic(uint16_t bsmIdx, const char* nm, const char* desc) {
+  __attribute__((noinline, cold)) uint16_t addInvokeDynamic(uint16_t bsmIdx, const char* nm, const char* desc) {
     uint16_t nu = addUtf8(nm), du = addUtf8(desc);
     cp.push_back({CP_NameAndType, nu, du, 0, ""});
     uint16_t nt = (uint16_t)cp.size();
     cp.push_back({CP_InvokeDynamic, bsmIdx, nt, 0, ""});
     return (uint16_t)cp.size();
   }
-  __attribute__((noinline)) uint16_t addBootstrapMethod(uint16_t mh, std::vector<uint16_t> args) {
+  __attribute__((noinline, cold)) uint16_t addBootstrapMethod(uint16_t mh, std::vector<uint16_t> args) {
     if (!bsmName)
       bsmName = addUtf8("BootstrapMethods");
     uint16_t idx = (uint16_t)bsms.size();
     bsms.push_back({mh, std::move(args)});
     return idx;
   }
-  __attribute__((noinline)) uint16_t addDouble(double d) {
+  __attribute__((noinline, cold)) uint16_t addDouble(double d) {
     cp.push_back({CP_Double, 0, 0, vmF64Bits(d), ""});
     uint16_t idx = (uint16_t)cp.size();
     cp.push_back({0, 0, 0, 0, ""});
     return idx;
   }
-  __attribute__((noinline)) uint16_t addLong(int64_t v) {
+  __attribute__((noinline, cold)) uint16_t addLong(int64_t v) {
     cp.push_back({CP_Long, 0, 0, (uint64_t)v, ""});
     uint16_t idx = (uint16_t)cp.size();
     cp.push_back({0, 0, 0, 0, ""});
     return idx;
   }
-  __attribute__((noinline)) void addInterface(const char* s) { ifaces.push_back(addClass(s)); }
-  __attribute__((noinline)) void addDefaultCtor() {
+  __attribute__((noinline, cold)) void addInterface(const char* s) { ifaces.push_back(addClass(s)); }
+  __attribute__((noinline, cold)) void addDefaultCtor() {
     uint16_t oi = m("java/lang/Object.<init>:()V");
     ByteBuf c;
     c.u1(0x2a);
@@ -222,39 +222,39 @@ struct ClassWriter {
     c.u1(0xb1);
     addMethod(0x0001, "<init>", "()V", 2, 1, c);
   }
-  __attribute__((noinline)) void addField(uint16_t fl, const char* n, const char* d, uint16_t cv = 0) {
+  __attribute__((noinline, cold)) void addField(uint16_t fl, const char* n, const char* d, uint16_t cv = 0) {
     if (cv && !constValName)
       constValName = addUtf8("ConstantValue");
     fields.push_back({fl, addUtf8(n), addUtf8(d), cv});
   }
-  __attribute__((noinline)) void setSourceFile(const char* sf) {
+  __attribute__((noinline, cold)) void setSourceFile(const char* sf) {
     srcFileAttr = addUtf8("SourceFile");
     srcFileIdx = addUtf8(sf);
   }
-  __attribute__((noinline)) void addClassAnno(const char* typeDesc, std::vector<RawAnnoPair> pairs = {}) {
+  __attribute__((noinline, cold)) void addClassAnno(const char* typeDesc, std::vector<RawAnnoPair> pairs = {}) {
     if (!rvaAttr)
       rvaAttr = addUtf8("RuntimeVisibleAnnotations");
     clsAnnos.push_back({addUtf8(typeDesc), std::move(pairs)});
   }
-  __attribute__((noinline)) void addMethodAnno(size_t mIdx, const char* typeDesc, std::vector<RawAnnoPair> pairs = {}) {
+  __attribute__((noinline, cold)) void addMethodAnno(size_t mIdx, const char* typeDesc, std::vector<RawAnnoPair> pairs = {}) {
     if (!rvaAttr)
       rvaAttr = addUtf8("RuntimeVisibleAnnotations");
     methods[mIdx].annos.push_back({addUtf8(typeDesc), std::move(pairs)});
   }
-  __attribute__((noinline)) void addMethod(uint16_t fl, const char* n, const char* d, uint16_t ms, uint16_t ml,
-                                           std::vector<uint8_t> c, std::vector<RawEx> ex = {}, std::vector<JLineNum> lines = {}) {
+  __attribute__((noinline, cold)) void addMethod(uint16_t fl, const char* n, const char* d, uint16_t ms, uint16_t ml,
+                                                 std::vector<uint8_t> c, std::vector<RawEx> ex = {}, std::vector<JLineNum> lines = {}) {
     if (!lines.empty() && !lntAttr)
       lntAttr = addUtf8("LineNumberTable");
     methods.push_back({fl, addUtf8(n), addUtf8(d), ms, ml, std::move(c), std::move(ex), std::move(lines), {}});
   }
-  __attribute__((noinline)) void addMethod(uint16_t fl, const char* n, const char* d, uint16_t ms, uint16_t ml, ByteBuf& c, std::vector<RawEx> ex = {}) {
+  __attribute__((noinline, cold)) void addMethod(uint16_t fl, const char* n, const char* d, uint16_t ms, uint16_t ml, ByteBuf& c, std::vector<RawEx> ex = {}) {
     methods.push_back({fl, addUtf8(n), addUtf8(d), ms, ml, std::move(c.b), std::move(ex), {}, {}});
   }
-  __attribute__((noinline)) bool loadInto(JvmRuntime& rt) const {
+  __attribute__((noinline, cold)) bool loadInto(JvmRuntime& rt) const {
     auto b = finish();
     return rt.loadBytes(b.data(), b.size());
   }
-  __attribute__((noinline)) std::vector<uint8_t> finish() const {
+  __attribute__((noinline, cold)) std::vector<uint8_t> finish() const {
     ByteBuf o;
     o.u4(0xCAFEBABEu);
     o.u2(0);
@@ -399,7 +399,7 @@ __attribute__((noinline, cold)) static bool runInterpAndJit(JvmRuntime& rt, JCla
 
 // --- Built-in Self-Test Classes ---
 
-static std::vector<uint8_t> buildPointClass() {
+__attribute__((noinline, cold)) static std::vector<uint8_t> buildPointClass() {
   ClassWriter w("Point");
   w.addField(0x0001, "x", "I");
   w.addField(0x0001, "y", "I");
@@ -450,7 +450,7 @@ static std::vector<uint8_t> buildPointClass() {
 }
 
 // Abstract Shape base + 3 subclasses (Circle, Square, Tri) for inheritance, vtable, PIC devirt, instanceof, checkcast.
-static std::vector<uint8_t> buildShapeBase() {
+__attribute__((noinline, cold)) static std::vector<uint8_t> buildShapeBase() {
   ClassWriter w("Shape", "java/lang/Object", 0x0421);
   w.addField(0x0001, "scale", "I");
   uint16_t fScale = w.f("Shape.scale:I");
@@ -466,7 +466,7 @@ static std::vector<uint8_t> buildShapeBase() {
   return w.finish();
 }
 
-static std::vector<uint8_t> buildShapeSub(const std::string& nm, int32_t mul, int32_t add) {
+__attribute__((noinline, cold)) static std::vector<uint8_t> buildShapeSub(const std::string& nm, int32_t mul, int32_t add) {
   ClassWriter w(nm.c_str(), "Shape");
   uint16_t supInit = w.m("Shape.<init>:(I)V");
   uint16_t fScale = w.fref(nm.c_str(), "scale", "I");
@@ -486,7 +486,7 @@ static std::vector<uint8_t> buildShapeSub(const std::string& nm, int32_t mul, in
 }
 
 // TreeNode class for GC stress test (BinaryTrees)
-static std::vector<uint8_t> buildTreeNodeClass() {
+__attribute__((noinline, cold)) static std::vector<uint8_t> buildTreeNodeClass() {
   ClassWriter w("TreeNode");
   w.addField(0x0001, "left", "LTreeNode;");
   w.addField(0x0001, "right", "LTreeNode;");
@@ -546,7 +546,7 @@ static std::vector<uint8_t> buildTreeNodeClass() {
 }
 
 // Enum class Color { RED, GREEN, BLUE } for testing java/lang/Enum & array.clone()
-static std::vector<uint8_t> buildColorEnumClass() {
+__attribute__((noinline, cold)) static std::vector<uint8_t> buildColorEnumClass() {
   ClassWriter w("Color", "java/lang/Enum");
   w.addField(0x4019, "RED", "LColor;");
   w.addField(0x4019, "GREEN", "LColor;");
@@ -603,7 +603,7 @@ static std::vector<uint8_t> buildColorEnumClass() {
   return w.finish();
 }
 
-static std::vector<uint8_t> buildBenchClass() {
+__attribute__((noinline, cold)) static std::vector<uint8_t> buildBenchClass() {
   ClassWriter w("Bench");
   uint16_t cv42 = w.addInt(42);
   w.addField(0x0019, "CONST_VAL", "I", cv42);
@@ -1011,17 +1011,7 @@ static std::vector<uint8_t> buildBenchClass() {
 
 // --- Self-Test Helpers: Minimal ZIP/DEFLATE Writer & Core Feature Tests ---
 
-static uint32_t zipCrc32(const uint8_t* p, size_t n) {
-  uint32_t crc = 0xffffffffu;
-  for (size_t i = 0; i < n; i++) {
-    crc ^= p[i];
-    for (int b = 0; b < 8; b++)
-      crc = (crc >> 1) ^ (0xedb88320u & (uint32_t)-(int32_t)(crc & 1u));
-  }
-  return ~crc;
-}
-
-static uint32_t revBits(uint32_t v, int n) {
+__attribute__((cold)) static uint32_t revBits(uint32_t v, int n) {
   uint32_t r = 0;
   for (int i = 0; i < n; i++) {
     r = (r << 1) | (v & 1u);
@@ -1053,7 +1043,7 @@ struct BitWriter {
 };
 
 // RFC 1951 fixed Huffman DEFLATE encoder (literals + simple LZ77 backrefs) for self-test JARs.
-static std::vector<uint8_t> deflateFixed(const uint8_t* data, size_t len) {
+__attribute__((noinline, cold)) static std::vector<uint8_t> deflateFixed(const uint8_t* data, size_t len) {
   BitWriter bw;
   bw.writeBits(1, 1);  // BFINAL=1
   bw.writeBits(1, 2);  // BTYPE=01 (fixed Huffman)
@@ -1093,7 +1083,7 @@ static std::vector<uint8_t> deflateFixed(const uint8_t* data, size_t len) {
 }
 
 // RFC 1951 dynamic Huffman DEFLATE encoder (BTYPE=10, 9-bit flat tree for 0..256) for self-test JARs.
-static std::vector<uint8_t> deflateDynamic(const uint8_t* data, size_t len) {
+__attribute__((noinline, cold)) static std::vector<uint8_t> deflateDynamic(const uint8_t* data, size_t len) {
   BitWriter bw;
   bw.writeBits(1, 1);  // BFINAL=1
   bw.writeBits(2, 2);  // BTYPE=10 (dynamic Huffman)
@@ -1160,7 +1150,7 @@ __attribute__((noinline, cold)) static bool writeZipFile(const std::string& path
   };
   std::vector<CdInfo> cds;
   for (const auto& it : items) {
-    uint32_t crc = zipCrc32(it.raw.data(), it.raw.size());
+    uint32_t crc = vmCrc32Update(0, it.raw.data(), it.raw.size());
     std::vector<uint8_t> comp;
     uint16_t zipMethod = it.method == 0 ? 0 : 8;
     if (it.method == 0)

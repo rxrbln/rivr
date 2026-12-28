@@ -513,7 +513,19 @@ struct ExcFrame {
 };
 
 static thread_local uintptr_t gStackBottom = 0;
+static thread_local uintptr_t gStackLimit = 0;
 static thread_local InterpFrame* gInterpTop = nullptr;
+
+__attribute__((noinline)) static std::string i64ToStr(int64_t v) {
+  std::string s;
+  vmAppendInt64(v, s);
+  return s;
+}
+__attribute__((noinline)) static std::string u64ToStr(uint64_t v) {
+  std::string s;
+  vmAppendU64(v, s);
+  return s;
+}
 static thread_local ExcFrame* gExcTop = nullptr;
 static thread_local JHeader* gPendingExc = nullptr;
 static thread_local JHeader* gCurThread = nullptr;
@@ -597,6 +609,7 @@ struct GcHeap {
   VmDirectCache<ShortSubEnt, kShortSubCacheBits> shortSubCache;
   JHeader* emptyStr = nullptr;
   static constexpr size_t kMinGcThreshold = 8 * 1024 * 1024;
+  static constexpr size_t kMaxGcThreshold = 256 * 1024 * 1024;
   size_t bytesSinceGc = 0;
   size_t gcThreshold = kMinGcThreshold;
   size_t totalAllocBytes = 0;
@@ -3116,7 +3129,7 @@ struct JvmRuntime {
         pthread_mutex_unlock(&gRtMutex);
       return res;
     }
-    std::string nm = "com/sun/proxy/$Proxy" + std::to_string(nextProxyId++);
+    std::string nm = "com/sun/proxy/$Proxy" + i64ToStr(nextProxyId++);
     JClass* pc = addBuiltin(nm, clsProxy, false);
     pc->isProxy = true;
     for (JClass* ic : ifaces) {
@@ -3545,7 +3558,7 @@ struct JvmRuntime {
     }
 
     // Create a unique concrete synthetic class implementing ifaceCls for CHA/PIC dispatch.
-    std::string synthName = cls.name + "$$Lambda$" + std::to_string(lambdas.size());
+    std::string synthName = cls.name + "$$Lambda$" + i64ToStr(lambdas.size());
     JClass* sc = addBuiltin(synthName, clsObject, false);
     sc->isBuiltin = false;  // participates in CHA/PIC
     sc->interfaces.push_back(info->ifaceCls);
@@ -4019,7 +4032,7 @@ __attribute__((noinline)) void GcHeap::collect() {
       free(largeObjs[i].ptr);
   largeObjs.resize(writeIdx);
 
-  gcThreshold = std::max<size_t>(kMinGcThreshold, liveBytes * 4);
+  gcThreshold = vmAdaptiveGcThreshold(liveBytes, kMinGcThreshold, kMaxGcThreshold, 4);
 }
 
 // --- Allocation & Runtime Object Helpers ---
@@ -4034,7 +4047,7 @@ static void* jvmNewObj(void* clsPtr) { return jvmNewObjRaw((JClass*)clsPtr); }
 
 static void* jvmNewArray(int32_t atype, int32_t len) {
   if (len < 0)
-    jvmThrowNew("java/lang/NegativeArraySizeException", std::to_string(len));
+    jvmThrowNew("java/lang/NegativeArraySizeException", i64ToStr(len));
   size_t total = sizeof(JHeader) + (size_t)len * atypeSize((uint8_t)atype);
   JHeader* h = (JHeader*)gHeap.allocRaw(total, (uint32_t)atype);
   h->len = len;
@@ -4047,7 +4060,7 @@ static void* jvmNewArray(int32_t atype, int32_t len) {
 
 static void* jvmNewRefArray(void* arrClsPtr, int32_t len) {
   if (len < 0)
-    jvmThrowNew("java/lang/NegativeArraySizeException", std::to_string(len));
+    jvmThrowNew("java/lang/NegativeArraySizeException", i64ToStr(len));
   size_t total = sizeof(JHeader) + (size_t)len * sizeof(void*);
   JHeader* h = (JHeader*)gHeap.allocRaw(total, HK_REF_ARRAY);
   h->len = len;
@@ -4072,7 +4085,7 @@ static JHeader* jvmNewMultiArrayRec(JClass* arrCls, const int32_t* dims, int32_t
 static void* jvmMultiNewArray(void* arrClsPtr, const int32_t* dims, int32_t ndims) {
   for (int32_t i = 0; i < ndims; i++)
     if (dims[i] < 0)
-      jvmThrowNew("java/lang/NegativeArraySizeException", std::to_string(dims[i]));
+      jvmThrowNew("java/lang/NegativeArraySizeException", i64ToStr(dims[i]));
   return jvmNewMultiArrayRec((JClass*)arrClsPtr, dims, ndims);
 }
 
@@ -4396,7 +4409,7 @@ static std::string formatStackTraceElem(void* elem) {
     s.append(jstrData(f->fileName), (size_t)f->fileName->len);
     if (f->lineNumber >= 0) {
       s.push_back(':');
-      s += std::to_string(f->lineNumber);
+      s += i64ToStr(f->lineNumber);
     }
   } else {
     s += "Unknown Source";
@@ -4529,7 +4542,7 @@ static JHeader* jvmMakeOob(int32_t kind, int32_t idx, int32_t len,
     return jvmMakeException("java/lang/NullPointerException", "", jitCls, jitMethod, jitPc);
   if (kind == 1)
     return jvmMakeException("java/lang/ArrayIndexOutOfBoundsException",
-                            "Index " + std::to_string(idx) + " out of bounds for length " + std::to_string(len),
+                            "Index " + i64ToStr(idx) + " out of bounds for length " + i64ToStr(len),
                             jitCls, jitMethod, jitPc);
   if (kind == 2)
     return jvmMakeException("java/lang/ArithmeticException", "/ by zero", jitCls, jitMethod, jitPc);
@@ -4709,9 +4722,9 @@ __attribute__((noinline, cold)) static std::string objectToStdString(void* obj) 
   }
   if (gRt && h->cls) {
     if (h->cls == gRt->clsInteger)
-      return std::to_string(jvmUnboxInt(h));
+      return i64ToStr(jvmUnboxInt(h));
     if (h->cls == gRt->clsLong)
-      return std::to_string((long long)jvmUnboxLong(h));
+      return i64ToStr((long long)jvmUnboxLong(h));
     if (h->cls == gRt->clsDouble)
       return javaDoubleToString(jvmUnboxDouble(h));
     if (h->cls == gRt->clsFloat)
@@ -4723,9 +4736,9 @@ __attribute__((noinline, cold)) static std::string objectToStdString(void* obj) 
       return std::string(1, c);
     }
     if (h->cls == gRt->clsByte)
-      return std::to_string(jvmUnboxByte(h));
+      return i64ToStr(jvmUnboxByte(h));
     if (h->cls == gRt->clsShort)
-      return std::to_string(jvmUnboxShort(h));
+      return i64ToStr(jvmUnboxShort(h));
     if (h->cls == gRt->clsStackTraceElement)
       return formatStackTraceElem(h);
     if (h->cls == gRt->clsBigInteger)
@@ -4794,15 +4807,15 @@ __attribute__((noinline, cold)) static std::string objectToStdString(void* obj) 
       return buf;
     }
     if (h->cls == gRt->clsAtomicInteger)
-      return std::to_string(__atomic_load_n((int32_t*)(h + 1), __ATOMIC_SEQ_CST));
+      return i64ToStr(__atomic_load_n((int32_t*)(h + 1), __ATOMIC_SEQ_CST));
     if (h->cls == gRt->clsAtomicLong)
-      return std::to_string((long long)__atomic_load_n((int64_t*)(h + 1), __ATOMIC_SEQ_CST));
+      return i64ToStr((long long)__atomic_load_n((int64_t*)(h + 1), __ATOMIC_SEQ_CST));
     if (h->cls == gRt->clsAtomicBoolean)
       return __atomic_load_n((int32_t*)(h + 1), __ATOMIC_SEQ_CST) ? "true" : "false";
     if (h->cls == gRt->clsAtomicReference)
       return objectToStdString(__atomic_load_n((void**)(h + 1), __ATOMIC_SEQ_CST));
     if (h->cls == gRt->clsLongAdder)
-      return std::to_string((long long)__atomic_load_n((int64_t*)(h + 1), __ATOMIC_SEQ_CST));
+      return i64ToStr((long long)__atomic_load_n((int64_t*)(h + 1), __ATOMIC_SEQ_CST));
     if (h->cls == gRt->clsDoubleAdder) {
       uint64_t bits = __atomic_load_n((uint64_t*)(h + 1), __ATOMIC_SEQ_CST);
       return javaDoubleToString(vmBitsToF64(bits));
@@ -4817,9 +4830,9 @@ __attribute__((noinline, cold)) static std::string objectToStdString(void* obj) 
         if (i)
           res += ", ";
         if (h->cls == gRt->clsAtomicIntegerArray)
-          res += std::to_string(__atomic_load_n(((int32_t*)(arr + 1)) + i, __ATOMIC_SEQ_CST));
+          res += i64ToStr(__atomic_load_n(((int32_t*)(arr + 1)) + i, __ATOMIC_SEQ_CST));
         else if (h->cls == gRt->clsAtomicLongArray)
-          res += std::to_string((long long)__atomic_load_n(((int64_t*)(arr + 1)) + i, __ATOMIC_SEQ_CST));
+          res += i64ToStr((long long)__atomic_load_n(((int64_t*)(arr + 1)) + i, __ATOMIC_SEQ_CST));
         else
           res += objectToStdString(__atomic_load_n(((void**)(arr + 1)) + i, __ATOMIC_SEQ_CST));
       }
@@ -4857,12 +4870,12 @@ __attribute__((noinline, cold)) static std::string objectToStdString(void* obj) 
     if (h->cls == gRt->clsOptionalInt) {
       uint8_t pres = *((uint8_t*)(h + 1) + 4);
       int32_t v = *(int32_t*)(h + 1);
-      return pres ? ("OptionalInt[" + std::to_string(v) + "]") : "OptionalInt.empty";
+      return pres ? ("OptionalInt[" + i64ToStr(v) + "]") : "OptionalInt.empty";
     }
     if (h->cls == gRt->clsOptionalLong) {
       uint8_t pres = *((uint8_t*)(h + 1) + 8);
       int64_t v = *(int64_t*)(h + 1);
-      return pres ? ("OptionalLong[" + std::to_string((long long)v) + "]") : "OptionalLong.empty";
+      return pres ? ("OptionalLong[" + i64ToStr((long long)v) + "]") : "OptionalLong.empty";
     }
     if (h->cls == gRt->clsOptionalDouble) {
       uint8_t pres = *((uint8_t*)(h + 1) + 8);
@@ -4925,7 +4938,7 @@ __attribute__((noinline, cold)) static std::string objectToStdString(void* obj) 
     if (h->cls == gRt->clsProcessHandle) {
       int64_t pid = 0;
       memcpy(&pid, h + 1, 8);
-      return std::to_string(pid);
+      return i64ToStr(pid);
     }
     if (h->cls == gRt->clsStackFrame) {
       JHeader *cn = nullptr, *mn = nullptr, *fn = nullptr;
@@ -4938,7 +4951,7 @@ __attribute__((noinline, cold)) static std::string objectToStdString(void* obj) 
       if (fn && isJString(fn) && fn->len > 0) {
         s.append(jstrData(fn), (size_t)fn->len);
         if (ln >= 0)
-          s += ":" + std::to_string(ln);
+          s += ":" + i64ToStr(ln);
       } else {
         s += "Unknown Source";
       }
@@ -5397,7 +5410,7 @@ static int32_t jvmStrCharAt(void* s, int32_t idx) {
     jvmThrowNew("java/lang/NullPointerException", "");
   JHeader* h = (JHeader*)s;
   if ((uint32_t)idx >= (uint32_t)h->len)
-    jvmThrowNew("java/lang/StringIndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/StringIndexOutOfBoundsException", i64ToStr(idx));
   return ((const uint8_t*)jstrData(h))[idx];
 }
 static void* jvmStrConcat(void* a, void* b) {
@@ -5421,7 +5434,7 @@ static void* jvmStrSub1(void* s, int32_t begin) {
     jvmThrowNew("java/lang/NullPointerException", "");
   JHeader* h = (JHeader*)s;
   if (begin < 0 || begin > h->len)
-    jvmThrowNew("java/lang/StringIndexOutOfBoundsException", std::to_string(begin));
+    jvmThrowNew("java/lang/StringIndexOutOfBoundsException", i64ToStr(begin));
   if (begin == 0)
     return s;
   int32_t n = h->len - begin;
@@ -5434,7 +5447,7 @@ static void* jvmStrSub2(void* s, int32_t begin, int32_t end) {
     jvmThrowNew("java/lang/NullPointerException", "");
   JHeader* h = (JHeader*)s;
   if (begin < 0 || end > h->len || begin > end)
-    jvmThrowNew("java/lang/StringIndexOutOfBoundsException", std::to_string(begin));
+    jvmThrowNew("java/lang/StringIndexOutOfBoundsException", i64ToStr(begin));
   if (begin == 0 && end == h->len)
     return s;
   int32_t n = end - begin;
@@ -5443,11 +5456,13 @@ static void* jvmStrSub2(void* s, int32_t begin, int32_t end) {
   return jvmNewString(jstrData(h) + begin, (size_t)n);
 }
 static void* jvmStrValI(int32_t v) {
-  std::string s = std::to_string(v);
+  std::string s;
+  vmAppendInt64(v, s);
   return jvmNewString(s.data(), s.size());
 }
 static void* jvmStrValL(int64_t v) {
-  std::string s = std::to_string((long long)v);
+  std::string s;
+  vmAppendInt64(v, s);
   return jvmNewString(s.data(), s.size());
 }
 static void* jvmStrValF(float v) {
@@ -5553,45 +5568,19 @@ static bool isJavaWs(uint32_t cp) {
          cp == 0x2028 || cp == 0x2029 || cp == 0x205f || cp == 0x3000;
 }
 static size_t utf8LeadWsLen(const uint8_t* p, size_t n) {
-  size_t i = 0;
-  while (i < n) {
-    uint8_t c = p[i];
-    if (c < 0x80) {
-      if (!isJavaWs(c))
-        break;
-      i++;
-    } else if ((c & 0xe0) == 0xc0 && i + 1 < n) {
-      uint32_t cp = ((uint32_t)(c & 0x1f) << 6) | (p[i + 1] & 0x3f);
-      if (!isJavaWs(cp))
-        break;
-      i += 2;
-    } else if ((c & 0xf0) == 0xe0 && i + 2 < n) {
-      uint32_t cp = ((uint32_t)(c & 0x0f) << 12) | ((uint32_t)(p[i + 1] & 0x3f) << 6) | (p[i + 2] & 0x3f);
-      if (!isJavaWs(cp))
-        break;
-      i += 3;
-    } else
-      break;
-  }
+  size_t i = 0, nxt = 0;
+  u32 cp = 0;
+  while (i < n && vmUtf8Decode((const char*)p, n, i, cp, nxt) && isJavaWs(cp))
+    i = nxt;
   return i;
 }
 static size_t utf8TrailWsPos(const uint8_t* p, size_t lo, size_t hi) {
   while (hi > lo) {
-    size_t st = hi - 1;
+    size_t st = hi - 1, nxt = 0;
     while (st > lo && (p[st] & 0xc0) == 0x80)
       st--;
-    uint8_t c = p[st];
-    size_t clen = hi - st;
-    uint32_t cp = 0;
-    if (clen == 1 && c < 0x80)
-      cp = c;
-    else if (clen == 2 && (c & 0xe0) == 0xc0)
-      cp = ((uint32_t)(c & 0x1f) << 6) | (p[st + 1] & 0x3f);
-    else if (clen == 3 && (c & 0xf0) == 0xe0)
-      cp = ((uint32_t)(c & 0x0f) << 12) | ((uint32_t)(p[st + 1] & 0x3f) << 6) | (p[st + 2] & 0x3f);
-    else
-      break;
-    if (!isJavaWs(cp))
+    u32 cp = 0;
+    if (!vmUtf8Decode((const char*)p, hi, st, cp, nxt) || nxt != hi || !isJavaWs(cp))
       break;
     hi = st;
   }
@@ -5804,24 +5793,20 @@ __attribute__((noinline, cold)) static int32_t jvmStrCompareToUtf16(const uint8_
   auto toUtf16 = [](const uint8_t* p, int32_t n) {
     std::vector<uint16_t> u;
     u.reserve((size_t)n);
-    for (int32_t i = 0; i < n;) {
-      uint8_t b = p[i++];
-      if (b < 0x80) {
-        u.push_back(b);
-      } else if ((b & 0xe0) == 0xc0 && i < n) {
-        u.push_back((uint16_t)(((uint32_t)(b & 0x1f) << 6) | (p[i++] & 0x3f)));
-      } else if ((b & 0xf0) == 0xe0 && i + 1 < n) {
-        u.push_back((uint16_t)(((uint32_t)(b & 0x0f) << 12) | ((uint32_t)(p[i] & 0x3f) << 6) | (p[i + 1] & 0x3f)));
-        i += 2;
-      } else if ((b & 0xf8) == 0xf0 && i + 2 < n) {
-        uint32_t cp = (((uint32_t)(b & 0x07) << 18) | ((uint32_t)(p[i] & 0x3f) << 12) |
-                       ((uint32_t)(p[i + 1] & 0x3f) << 6) | (p[i + 2] & 0x3f)) -
-                      0x10000u;
-        i += 3;
-        u.push_back((uint16_t)(0xD800u | (cp >> 10)));
-        u.push_back((uint16_t)(0xDC00u | (cp & 0x3FFu)));
+    for (size_t i = 0, un = (size_t)n; i < un;) {
+      u32 cp = 0;
+      size_t nxt = i;
+      if (vmUtf8Decode((const char*)p, un, i, cp, nxt)) {
+        i = nxt;
+        if (cp <= 0xffffu) {
+          u.push_back((uint16_t)cp);
+        } else {
+          cp -= 0x10000u;
+          u.push_back((uint16_t)(0xD800u | (cp >> 10)));
+          u.push_back((uint16_t)(0xDC00u | (cp & 0x3FFu)));
+        }
       } else {
-        u.push_back(b);
+        u.push_back(p[i++]);
       }
     }
     return u;
@@ -5914,28 +5899,14 @@ static void* jvmSbAppendObj(void* sbPtr, void* obj) {
   return jvmSbAppendBytes(sbPtr, s.data(), s.size());
 }
 static void* jvmSbAppendI(void* sbPtr, int32_t v) {
-  char buf[16];
-  char* p = buf + sizeof(buf);
-  uint32_t uv = v < 0 ? (uint32_t)(-(int64_t)v) : (uint32_t)v;
-  do {
-    *--p = (char)('0' + (uv % 10u));
-    uv /= 10u;
-  } while (uv);
-  if (v < 0)
-    *--p = '-';
-  return jvmSbAppendBytes(sbPtr, p, (size_t)(buf + sizeof(buf) - p));
+  std::string s;
+  vmAppendInt64(v, s);
+  return jvmSbAppendBytes(sbPtr, s.data(), s.size());
 }
 static void* jvmSbAppendL(void* sbPtr, int64_t v) {
-  char buf[24];
-  char* p = buf + sizeof(buf);
-  uint64_t uv = v < 0 ? (uint64_t)(-(v + 1)) + 1ULL : (uint64_t)v;
-  do {
-    *--p = (char)('0' + (uv % 10ULL));
-    uv /= 10ULL;
-  } while (uv);
-  if (v < 0)
-    *--p = '-';
-  return jvmSbAppendBytes(sbPtr, p, (size_t)(buf + sizeof(buf) - p));
+  std::string s;
+  vmAppendInt64(v, s);
+  return jvmSbAppendBytes(sbPtr, s.data(), s.size());
 }
 static void* jvmSbAppendF(void* sbPtr, float v) {
   std::string s = javaFloatToString(v);
@@ -5983,7 +5954,7 @@ static void jvmSbSetCharAt(void* sbPtr, int32_t idx, int32_t ch) {
     jvmThrowNew("java/lang/NullPointerException", "");
   JStrBufBody* sb = (JStrBufBody*)((JHeader*)sbPtr + 1);
   if (idx < 0 || idx >= sb->count || !sb->buf)
-    jvmThrowNew("java/lang/StringIndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/StringIndexOutOfBoundsException", i64ToStr(idx));
   ((char*)(sb->buf + 1))[idx] = (char)ch;
 }
 static void* jvmSbToString(void* sbPtr) {
@@ -6013,7 +5984,7 @@ static void jvmSbSetLen(void* sbPtr, int32_t n) {
   if (!sbPtr)
     jvmThrowNew("java/lang/NullPointerException", "");
   if (n < 0)
-    jvmThrowNew("java/lang/StringIndexOutOfBoundsException", std::to_string(n));
+    jvmThrowNew("java/lang/StringIndexOutOfBoundsException", i64ToStr(n));
   JStrBufBody* sb = (JStrBufBody*)((JHeader*)sbPtr + 1);
   if (n > sb->count) {
     jvmSbEnsure((JHeader*)sbPtr, (size_t)(n - sb->count));
@@ -6026,7 +5997,7 @@ static int32_t jvmSbCharAt(void* sbPtr, int32_t idx) {
     jvmThrowNew("java/lang/NullPointerException", "");
   JStrBufBody* sb = (JStrBufBody*)((JHeader*)sbPtr + 1);
   if ((uint32_t)idx >= (uint32_t)sb->count)
-    jvmThrowNew("java/lang/StringIndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/StringIndexOutOfBoundsException", i64ToStr(idx));
   return ((const uint8_t*)(sb->buf + 1))[idx];
 }
 
@@ -6242,8 +6213,8 @@ __attribute__((noinline, cold)) static std::string javaFormat(const char* fmt, s
       case 'A': ts = kDowFull[dow]; break;
       case 'a': ts = kDowAbbr[dow]; break;
       case 'p': ts = hh < 12 ? "am" : "pm"; break;
-      case 's': ts = std::to_string(epochMs >= 0 ? epochMs / 1000 : (epochMs - 999) / 1000); break;
-      case 'Q': ts = std::to_string(epochMs); break;
+      case 's': ts = i64ToStr(epochMs >= 0 ? epochMs / 1000 : (epochMs - 999) / 1000); break;
+      case 'Q': ts = i64ToStr(epochMs); break;
       case 'Z': ts = "UTC"; break;
       case 'z': ts = "+0000"; break;
       default: ts.push_back(dtSub); break;
@@ -6290,7 +6261,7 @@ __attribute__((noinline, cold)) static std::string javaFormat(const char* fmt, s
       if (conv == 'd') {
         bool neg = sval < 0;
         uint64_t mag = neg ? (uint64_t)(-(sval + 1)) + 1ULL : (uint64_t)sval;
-        std::string digits = std::to_string(mag);
+        std::string digits = u64ToStr(mag);
         if (fGroup)
           digits = insertGrouping(digits);
         std::string pre, suf;
@@ -6352,7 +6323,7 @@ __attribute__((noinline, cold)) static std::string javaFormat(const char* fmt, s
         cspec.push_back('#');
       if (prec >= 0) {
         cspec.push_back('.');
-        cspec += std::to_string(prec);
+        cspec += i64ToStr(prec);
       }
       cspec.push_back(conv);
       char buf[512];
@@ -6399,21 +6370,7 @@ __attribute__((noinline, cold)) static std::string javaFormat(const char* fmt, s
       if (conv == 'C' && cp >= 'a' && cp <= 'z')
         cp = cp - 'a' + 'A';
       std::string cs;
-      if (cp < 0x80) {
-        cs.push_back((char)cp);
-      } else if (cp < 0x800) {
-        cs.push_back((char)(0xc0 | (cp >> 6)));
-        cs.push_back((char)(0x80 | (cp & 0x3f)));
-      } else if (cp < 0x10000) {
-        cs.push_back((char)(0xe0 | (cp >> 12)));
-        cs.push_back((char)(0x80 | ((cp >> 6) & 0x3f)));
-        cs.push_back((char)(0x80 | (cp & 0x3f)));
-      } else {
-        cs.push_back((char)(0xf0 | (cp >> 18)));
-        cs.push_back((char)(0x80 | ((cp >> 12) & 0x3f)));
-        cs.push_back((char)(0x80 | ((cp >> 6) & 0x3f)));
-        cs.push_back((char)(0x80 | (cp & 0x3f)));
-      }
+      vmUtf8Encode((u32)cp, cs, true);
       out += padAlign(cs, "", "", width, fLeft, false);
       continue;
     }
@@ -6552,7 +6509,7 @@ static void* jvmArraysCopyOf(void* arr, int32_t newLen) {
   if (!arr)
     jvmThrowNew("java/lang/NullPointerException", "");
   if (newLen < 0)
-    jvmThrowNew("java/lang/NegativeArraySizeException", std::to_string(newLen));
+    jvmThrowNew("java/lang/NegativeArraySizeException", i64ToStr(newLen));
   JHeader* h = (JHeader*)arr;
   uint32_t hk = heapKind(h);
   uint32_t esz = atypeSize((uint8_t)hk);
@@ -6664,13 +6621,13 @@ __attribute__((noinline, cold)) static void* jvmArraysToString(void* arr) {
     else if (hk == 7)
       out += javaDoubleToString(((const double*)(h + 1))[i]);
     else if (hk == 8)
-      out += std::to_string(((const int8_t*)(h + 1))[i]);
+      out += i64ToStr(((const int8_t*)(h + 1))[i]);
     else if (hk == 9)
-      out += std::to_string(((const int16_t*)(h + 1))[i]);
+      out += i64ToStr(((const int16_t*)(h + 1))[i]);
     else if (hk == 10)
-      out += std::to_string(((const int32_t*)(h + 1))[i]);
+      out += i64ToStr(((const int32_t*)(h + 1))[i]);
     else if (hk == 11)
-      out += std::to_string((long long)((const int64_t*)(h + 1))[i]);
+      out += i64ToStr((long long)((const int64_t*)(h + 1))[i]);
     else
       out += objectToStdString(((void**)(h + 1))[i]);
   }
@@ -6697,7 +6654,7 @@ static JArrayListFields* alBody(void* p) {
 }
 static void jvmAlInit(void* al, int32_t cap) {
   if (cap < 0)
-    jvmThrowNew("java/lang/IllegalArgumentException", std::to_string(cap));
+    jvmThrowNew("java/lang/IllegalArgumentException", i64ToStr(cap));
   JArrayListFields* b = alBody(al);
   b->size = 0;
   b->data = cap > 0 ? (JHeader*)jvmNewRefArray(gRt->resolveArrayClass("[Ljava/lang/Object;"), cap) : nullptr;
@@ -6722,7 +6679,7 @@ static int32_t jvmAlAdd(void* al, void* elem) {
 static void jvmAlAddAt(void* al, int32_t idx, void* elem) {
   JArrayListFields* b = alBody(al);
   if (idx < 0 || idx > b->size)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   jvmAlEnsure(al, b->size + 1);
   void** el = (void**)(b->data + 1);
   if (idx < b->size)
@@ -6733,13 +6690,13 @@ static void jvmAlAddAt(void* al, int32_t idx, void* elem) {
 static void* jvmAlGet(void* al, int32_t idx) {
   JArrayListFields* b = alBody(al);
   if ((uint32_t)idx >= (uint32_t)b->size)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   return ((void**)(b->data + 1))[idx];
 }
 static void* jvmAlSet(void* al, int32_t idx, void* elem) {
   JArrayListFields* b = alBody(al);
   if ((uint32_t)idx >= (uint32_t)b->size)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   void** el = (void**)(b->data + 1);
   void* old = el[idx];
   el[idx] = elem;
@@ -6756,7 +6713,7 @@ static void jvmAlClear(void* al) {
 static void* jvmAlRemoveAt(void* al, int32_t idx) {
   JArrayListFields* b = alBody(al);
   if ((uint32_t)idx >= (uint32_t)b->size)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   void** el = (void**)(b->data + 1);
   void* old = el[idx];
   if (idx + 1 < b->size)
@@ -7809,7 +7766,7 @@ __attribute__((cold)) static void jvmThreadInit(void* th, void* target, void* na
   if (name) {
     f->name = (JHeader*)name;
   } else {
-    std::string nm = "Thread-" + std::to_string(gNextThreadId.fetch_add(1));
+    std::string nm = "Thread-" + i64ToStr(gNextThreadId.fetch_add(1));
     f->name = jvmNewString(nm.data(), nm.size());
   }
   f->handle = 0;
@@ -8096,7 +8053,7 @@ __attribute__((noinline, cold)) static std::string jvmAnnoProxyToString(void* ob
       if (v.tag == 's')
         s += v.str;
       else if (v.tag == 'I' || v.tag == 'B' || v.tag == 'S' || v.tag == 'C' || v.tag == 'J')
-        s += std::to_string((long long)v.i64);
+        s += i64ToStr((long long)v.i64);
       else if (v.tag == 'Z')
         s += v.i64 ? "true" : "false";
       else if (v.tag == 'F')
@@ -8224,7 +8181,7 @@ __attribute__((noinline, cold)) static void* jvmRecordToString(void* infoPtr, vo
   for (size_t i = 0; i < info->getters.size(); i++) {
     if (i)
       s += ", ";
-    s += (i < info->names.size() ? info->names[i] : ("f" + std::to_string(i))) + "=";
+    s += (i < info->names.size() ? info->names[i] : ("f" + i64ToStr(i))) + "=";
     const JRecordGetter& g = info->getters[i];
     JVal v = readRecordGetter(obj, g);
     if (g.rawTy == 'Z')
@@ -8232,9 +8189,9 @@ __attribute__((noinline, cold)) static void* jvmRecordToString(void* infoPtr, vo
     else if (g.rawTy == 'C')
       s.push_back((char)v.i());
     else if (g.rawTy == 'I' || g.rawTy == 'B' || g.rawTy == 'S')
-      s += std::to_string(v.i());
+      s += i64ToStr(v.i());
     else if (g.rawTy == 'J')
-      s += std::to_string((long long)v.l());
+      s += i64ToStr((long long)v.l());
     else if (g.rawTy == 'F')
       s += javaFloatToString(v.f());
     else if (g.rawTy == 'D')
@@ -9516,14 +9473,14 @@ __attribute__((cold)) static void* jvmDqPeekLast(void* dq) {
 __attribute__((cold)) static void* jvmDqGet(void* dq, int32_t idx) {
   JDequeFields* b = dqBody(dq);
   if ((uint32_t)idx >= (uint32_t)b->size)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   return ((void**)(b->data + 1))[(b->head + idx) & (b->data->len - 1)];
 }
 
 __attribute__((cold)) static void* jvmDqSet(void* dq, int32_t idx, void* val) {
   JDequeFields* b = dqBody(dq);
   if ((uint32_t)idx >= (uint32_t)b->size)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   int32_t slot = (b->head + idx) & (b->data->len - 1);
   void** el = (void**)(b->data + 1);
   void* old = el[slot];
@@ -9534,7 +9491,7 @@ __attribute__((cold)) static void* jvmDqSet(void* dq, int32_t idx, void* val) {
 __attribute__((cold)) static void jvmDqAddAt(void* dq, int32_t idx, void* val) {
   JDequeFields* b = dqBody(dq);
   if (idx < 0 || idx > b->size)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   if (idx == 0)
     return jvmDqAddFirst(dq, val);
   if (idx == b->size)
@@ -9551,7 +9508,7 @@ __attribute__((cold)) static void jvmDqAddAt(void* dq, int32_t idx, void* val) {
 __attribute__((cold)) static void* jvmDqRemoveAt(void* dq, int32_t idx) {
   JDequeFields* b = dqBody(dq);
   if ((uint32_t)idx >= (uint32_t)b->size)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   if (idx == 0)
     return jvmDqPollFirst(dq);
   if (idx == b->size - 1)
@@ -11754,7 +11711,7 @@ __attribute__((cold)) static int32_t jvmMatcherFind(void* mObj, int32_t fromPos)
   int32_t rStart = mf->regionStart, rEnd = mf->regionEnd;
   if (fromPos >= 0) {
     if (fromPos > mf->input->len)
-      jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(fromPos));
+      jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(fromPos));
     rStart = 0;
     rEnd = mf->input->len;
     mf->regionStart = 0;
@@ -11805,7 +11762,7 @@ __attribute__((cold)) static void* jvmMatcherGroup(void* mObj, int32_t grp) {
   if (!mf->matched || !mf->starts || !mf->ends)
     jvmThrowNew("java/lang/IllegalStateException", "No match found");
   if (grp < 0 || grp >= mf->starts->len)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", "No group " + std::to_string(grp));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", "No group " + i64ToStr(grp));
   int32_t st = ((int32_t*)(mf->starts + 1))[grp];
   int32_t en = ((int32_t*)(mf->ends + 1))[grp];
   if (st < 0 || en < st)
@@ -12186,7 +12143,7 @@ __attribute__((cold)) static void bsEnsureWords(JBitSetFields* b, int32_t nWords
 }
 __attribute__((cold)) static int32_t bsGet(void* p, int32_t idx) {
   if (idx < 0)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   JBitSetFields* b = bsBody(p);
   int32_t wi = idx >> 6;
   if (!b->words || wi >= b->words->len)
@@ -12195,7 +12152,7 @@ __attribute__((cold)) static int32_t bsGet(void* p, int32_t idx) {
 }
 __attribute__((cold)) static void bsSet(void* p, int32_t idx, bool val) {
   if (idx < 0)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   JBitSetFields* b = bsBody(p);
   int32_t wi = idx >> 6;
   if (val) {
@@ -12227,7 +12184,7 @@ __attribute__((cold)) static int32_t bsLength(void* p) {
 }
 __attribute__((cold)) static int32_t bsNextBit(void* p, int32_t from, bool wantSet) {
   if (from < 0)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(from));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(from));
   JBitSetFields* b = bsBody(p);
   int32_t nw = b->words ? b->words->len : 0;
   const uint64_t* w = b->words ? (const uint64_t*)(b->words + 1) : nullptr;
@@ -12250,7 +12207,7 @@ __attribute__((cold)) static std::string bsToStdString(void* p) {
     if (!first)
       s += ", ";
     first = false;
-    s += std::to_string(i);
+    s += i64ToStr(i);
   }
   s.push_back('}');
   return s;
@@ -12271,7 +12228,7 @@ __attribute__((noinline, cold)) static int32_t bsPrevBit(void* p, int32_t from, 
   if (from < 0) {
     if (from == -1)
       return -1;
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(from));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(from));
   }
   JBitSetFields* b = bsBody(p);
   int32_t nw = b->words ? b->words->len : 0;
@@ -12312,7 +12269,7 @@ __attribute__((noinline, cold)) static void* bsClone(void* p) {
 }
 __attribute__((noinline, cold)) static void* bsSlice(void* p, int32_t from, int32_t to) {
   if (from < 0 || to < from)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(from) + ".." + std::to_string(to));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(from) + ".." + i64ToStr(to));
   JHeader* res = jvmNewObjRaw(gRt->clsBitSet);
   int32_t len = std::min(to, bsLength(p));
   for (int32_t i = from; i < len; i++)
@@ -12660,7 +12617,7 @@ __attribute__((cold)) static std::string jvmBigDecToString(void* p) {
     out.push_back('E');
     if (adj > 0)
       out.push_back('+');
-    out += std::to_string((long long)adj);
+    out += i64ToStr((long long)adj);
   }
   return out;
 }
@@ -14206,7 +14163,7 @@ __attribute__((cold)) static void* jvmCowGet(void* c, int32_t idx) {
   JHeader* snap = cf->data;
   pthread_mutex_unlock(&m->mtx);
   if (!snap || (uint32_t)idx >= (uint32_t)snap->len)
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   return ((void**)(snap + 1))[idx];
 }
 __attribute__((cold)) static void* jvmCowSet(void* c, int32_t idx, void* v) {
@@ -14216,7 +14173,7 @@ __attribute__((cold)) static void* jvmCowSet(void* c, int32_t idx, void* v) {
   JHeader* oldArr = cf->data;
   if (!oldArr || (uint32_t)idx >= (uint32_t)oldArr->len) {
     pthread_mutex_unlock(&m->mtx);
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   }
   int32_t n = oldArr->len;
   void* prev = ((void**)(oldArr + 1))[idx];
@@ -14247,7 +14204,7 @@ __attribute__((cold)) static void jvmCowAddAt(void* c, int32_t idx, void* e) {
   int32_t n = cf->data ? cf->data->len : 0;
   if (idx < 0 || idx > n) {
     pthread_mutex_unlock(&m->mtx);
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   }
   JHeader* na = (JHeader*)jvmNewRefArray(gRt->resolveArrayClass("[Ljava/lang/Object;"), n + 1);
   void** dst = (void**)(na + 1);
@@ -14267,7 +14224,7 @@ __attribute__((cold)) static void* jvmCowRemoveAt(void* c, int32_t idx) {
   int32_t n = cf->data ? cf->data->len : 0;
   if ((uint32_t)idx >= (uint32_t)n) {
     pthread_mutex_unlock(&m->mtx);
-    jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+    jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
   }
   void** src = (void**)(cf->data + 1);
   void* prev = src[idx];
@@ -15052,14 +15009,14 @@ __attribute__((noinline, cold)) static std::string durationToStdString(void* obj
   int32_t secs = (int32_t)(effSec % 60);
   std::string out = "PT";
   if (hrs != 0)
-    out += std::to_string((long long)hrs) + "H";
+    out += i64ToStr((long long)hrs) + "H";
   if (mins != 0)
-    out += std::to_string(mins) + "M";
+    out += i64ToStr(mins) + "M";
   if (secs != 0 || effNano != 0 || out.size() == 2) {
     if (f->seconds < 0 && effSec == 0 && effNano > 0)
       out += "-0";
     else
-      out += std::to_string(secs);
+      out += i64ToStr(secs);
     if (effNano != 0) {
       char nb[16];
       int n = snprintf(nb, sizeof(nb), ".%09d", effNano);
@@ -15077,11 +15034,11 @@ __attribute__((cold)) static std::string periodToStdString(void* obj) {
     return "P0D";
   std::string s = "P";
   if (f->years)
-    s += std::to_string(f->years) + "Y";
+    s += i64ToStr(f->years) + "Y";
   if (f->months)
-    s += std::to_string(f->months) + "M";
+    s += i64ToStr(f->months) + "M";
   if (f->days)
-    s += std::to_string(f->days) + "D";
+    s += i64ToStr(f->days) + "D";
   return s;
 }
 struct JZoneIdFields {
@@ -15879,7 +15836,7 @@ __attribute__((cold)) static std::string inetSockAddrToStdString(void* obj) {
   auto* f = (JInetSockAddrFields*)((JHeader*)obj + 1);
   std::string h = f->addr ? inetAddrToStdString(f->addr)
                           : (f->hostname && isJString(f->hostname) ? std::string(jstrData(f->hostname), (size_t)f->hostname->len) + "/<unresolved>" : "<unresolved>");
-  return h + ":" + std::to_string(f->port);
+  return h + ":" + i64ToStr(f->port);
 }
 
 __attribute__((cold)) static JHeader* makeInetAddress(const std::string& host, const uint8_t* bytes, int32_t n) {
@@ -17133,16 +17090,7 @@ __attribute__((cold)) static std::string unescapeProp(const std::string& s) {
           cp = (cp << 4) | (hv < 0 ? 0 : hv);
         }
         if (ok) {
-          if (cp < 0x80)
-            out.push_back((char)cp);
-          else if (cp < 0x800) {
-            out.push_back((char)(0xc0 | (cp >> 6)));
-            out.push_back((char)(0x80 | (cp & 0x3f)));
-          } else {
-            out.push_back((char)(0xe0 | (cp >> 12)));
-            out.push_back((char)(0x80 | ((cp >> 6) & 0x3f)));
-            out.push_back((char)(0x80 | (cp & 0x3f)));
-          }
+          vmUtf8Encode((u32)cp, out, true);
           i += 4;
         }
       } else
@@ -18651,34 +18599,19 @@ __attribute__((noinline, cold)) static std::vector<uint8_t> charsetEncodeBytes(c
         i++;
       } else {
         bytes.push_back('?');
-        if ((b & 0xe0) == 0xc0)
-          i += 2;
-        else if ((b & 0xf0) == 0xe0)
-          i += 3;
-        else if ((b & 0xf8) == 0xf0)
-          i += 4;
-        else
-          i++;
+        i += vmUtf8SeqLen(b);
       }
     }
   } else if (csName == "ISO-8859-1") {
     for (size_t i = 0; i < s.size();) {
-      uint8_t b = (uint8_t)s[i];
-      if (b < 0x80) {
-        bytes.push_back(b);
-        i++;
-      } else if ((b & 0xe0) == 0xc0 && i + 1 < s.size()) {
-        uint32_t cp = ((uint32_t)(b & 0x1f) << 6) | ((uint8_t)s[i + 1] & 0x3f);
-        bytes.push_back(cp <= 0xff ? (uint8_t)cp : (uint8_t)'?');
-        i += 2;
+      u32 cp = 0;
+      size_t nxt = i;
+      if (vmUtf8Decode(s.data(), s.size(), i, cp, nxt)) {
+        bytes.push_back(cp <= 0xffu ? (uint8_t)cp : (uint8_t)'?');
+        i = nxt;
       } else {
         bytes.push_back('?');
-        if ((b & 0xf0) == 0xe0)
-          i += 3;
-        else if ((b & 0xf8) == 0xf0)
-          i += 4;
-        else
-          i++;
+        i += vmUtf8SeqLen((uint8_t)s[i]);
       }
     }
   } else {
@@ -18697,19 +18630,15 @@ __attribute__((noinline, cold)) static std::vector<uint8_t> charsetEncodeBytes(c
       }
     };
     for (size_t i = 0; i < s.size();) {
-      uint32_t cp = (uint8_t)s[i++];
-      if ((cp & 0xe0) == 0xc0 && i < s.size()) {
-        cp = ((cp & 0x1f) << 6) | ((uint8_t)s[i++] & 0x3f);
-      } else if ((cp & 0xf0) == 0xe0 && i + 1 < s.size()) {
-        cp = ((cp & 0x0f) << 12) | (((uint8_t)s[i] & 0x3f) << 6) | ((uint8_t)s[i + 1] & 0x3f);
-        i += 2;
-      } else if ((cp & 0xf8) == 0xf0 && i + 2 < s.size()) {
-        cp = ((cp & 0x07) << 18) | (((uint8_t)s[i] & 0x3f) << 12) | (((uint8_t)s[i + 1] & 0x3f) << 6) | ((uint8_t)s[i + 2] & 0x3f);
-        i += 3;
-      }
-      if (cp <= 0xffff) {
+      u32 cp = 0;
+      size_t nxt = i;
+      if (vmUtf8Decode(s.data(), s.size(), i, cp, nxt))
+        i = nxt;
+      else
+        cp = (uint8_t)s[i++];
+      if (cp <= 0xffffu) {
         pushU16((uint16_t)cp);
-      } else if (cp <= 0x10ffff) {
+      } else if (cp <= 0x10ffffu) {
         uint32_t u = cp - 0x10000u;
         pushU16((uint16_t)(0xD800u | (u >> 10)));
         pushU16((uint16_t)(0xDC00u | (u & 0x3FFu)));
@@ -18725,23 +18654,7 @@ __attribute__((noinline, cold)) static std::string charsetDecodeBytesToUtf8(cons
   if (csName == "UTF-8")
     return std::string((const char*)p, len);
   std::string out;
-  auto emitCp = [&](uint32_t cp) {
-    if (cp < 0x80) {
-      out.push_back((char)cp);
-    } else if (cp < 0x800) {
-      out.push_back((char)(0xC0u | (cp >> 6)));
-      out.push_back((char)(0x80u | (cp & 0x3Fu)));
-    } else if (cp < 0x10000) {
-      out.push_back((char)(0xE0u | (cp >> 12)));
-      out.push_back((char)(0x80u | ((cp >> 6) & 0x3Fu)));
-      out.push_back((char)(0x80u | (cp & 0x3Fu)));
-    } else {
-      out.push_back((char)(0xF0u | (cp >> 18)));
-      out.push_back((char)(0x80u | ((cp >> 12) & 0x3Fu)));
-      out.push_back((char)(0x80u | ((cp >> 6) & 0x3Fu)));
-      out.push_back((char)(0x80u | (cp & 0x3Fu)));
-    }
-  };
+  auto emitCp = [&](uint32_t cp) { vmUtf8Encode(cp, out, true); };
   if (csName == "US-ASCII") {
     out.reserve(len);
     for (size_t i = 0; i < len; i++)
@@ -18820,18 +18733,16 @@ __attribute__((cold)) static JHeader* charsetDecodeToCharBuf(const std::string& 
       for (int32_t i = 0; i < len; i++)
         chars.push_back(csName == "US-ASCII" && p[i] >= 128 ? (uint16_t)'?' : (uint16_t)p[i]);
     } else {
-      for (int32_t i = 0; i < len;) {
-        uint8_t b = p[i++];
-        if (b < 0x80)
-          chars.push_back(b);
-        else if ((b & 0xe0) == 0xc0 && i < len)
-          chars.push_back((uint16_t)(((uint32_t)(b & 0x1f) << 6) | (p[i++] & 0x3f)));
-        else if ((b & 0xf0) == 0xe0 && i + 1 < len) {
-          uint32_t cp = ((uint32_t)(b & 0x0f) << 12) | ((uint32_t)(p[i] & 0x3f) << 6) | (p[i + 1] & 0x3f);
-          i += 2;
+      for (size_t i = 0, un = (size_t)len; i < un;) {
+        u32 cp = 0;
+        size_t nxt = i;
+        if (vmUtf8Decode((const char*)p, un, i, cp, nxt) && cp <= 0xffffu) {
           chars.push_back((uint16_t)cp);
-        } else
+          i = nxt;
+        } else {
           chars.push_back('?');
+          i++;
+        }
       }
     }
     bf->pos = bf->lim;
@@ -18854,19 +18765,8 @@ __attribute__((cold)) static std::string charBufToStdString(void* obj) {
     return "";
   const uint16_t* p = (const uint16_t*)(cf->hb + 1);
   std::string out;
-  for (int32_t i = cf->pos; i < cf->lim; i++) {
-    uint16_t c = p[i];
-    if (c < 0x80)
-      out.push_back((char)c);
-    else if (c < 0x800) {
-      out.push_back((char)(0xc0 | (c >> 6)));
-      out.push_back((char)(0x80 | (c & 0x3f)));
-    } else {
-      out.push_back((char)(0xe0 | (c >> 12)));
-      out.push_back((char)(0x80 | ((c >> 6) & 0x3f)));
-      out.push_back((char)(0x80 | (c & 0x3f)));
-    }
-  }
+  for (int32_t i = cf->pos; i < cf->lim; i++)
+    vmUtf8Encode(p[i], out, true);
   return out;
 }
 
@@ -18969,13 +18869,13 @@ static std::string httpBuildWireRequest(const std::string& method, const ParsedU
   if (!hasHost) {
     req += "Host: " + pu.host;
     if (pu.port > 0 && pu.port != 80)
-      req += ":" + std::to_string(pu.port);
+      req += ":" + i64ToStr(pu.port);
     req += "\r\n";
   }
   for (const auto& kv : hdrs)
     req += kv.first + ": " + kv.second + "\r\n";
   if (bodyLen > 0 && !hasLen)
-    req += "Content-Length: " + std::to_string(bodyLen) + "\r\n";
+    req += "Content-Length: " + i64ToStr(bodyLen) + "\r\n";
   if (!hasConn)
     req += "Connection: close\r\n";
   req += "\r\n";
@@ -19425,7 +19325,7 @@ __attribute__((noinline, cold)) static std::string formatSimpleDate(const std::s
   millisToCivilUtc(millis, y, m1, d, hh, mm, ss, ms);
   int32_t dow = dayOfWeekFromEpochDay(vmDaysFromCivil(y, m1, d));  // 1=Mon..7=Sun
   auto pad = [](int32_t v, size_t w) {
-    std::string s = std::to_string(v);
+    std::string s = i64ToStr(v);
     if (s.size() < w)
       s.insert(0, w - s.size(), '0');
     return s;
@@ -20190,9 +20090,9 @@ static void parseConcatRecipe(const JClass& cls, const BootstrapMethod& bm, cons
         if (ce.tag == CP_String)
           emitLit(cls.utf8((uint16_t)ce.u1));
         else if (ce.tag == CP_Integer)
-          emitLit(std::to_string((int32_t)ce.i64));
+          emitLit(i64ToStr((int32_t)ce.i64));
         else if (ce.tag == CP_Long)
-          emitLit(std::to_string((long long)ce.i64));
+          emitLit(i64ToStr((long long)ce.i64));
         else if (ce.tag == CP_Float)
           emitLit(javaFloatToString(ce.f32));
         else if (ce.tag == CP_Double)
@@ -20955,7 +20855,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinStreamAndColl(JvmRuntime& 
     if (mn == "<init>") {
       int32_t nb = pRaw.size() == 1 ? ca[1].i() : 64;
       if (nb < 0)
-        jvmThrowNew("java/lang/NegativeArraySizeException", std::to_string(nb));
+        jvmThrowNew("java/lang/NegativeArraySizeException", i64ToStr(nb));
       bsEnsureWords(bsBody(ca[0].p()), std::max(1, (nb + 63) >> 6));
       return true;
     }
@@ -20968,7 +20868,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinStreamAndColl(JvmRuntime& 
         bool val = pRaw.size() == 3 ? (ca[3].i() != 0) : true;
         int32_t lo = ca[1].i(), hi = ca[2].i();
         if (lo < 0 || hi < lo)
-          jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(lo) + ".." + std::to_string(hi));
+          jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(lo) + ".." + i64ToStr(hi));
         for (int32_t i = lo; i < hi; i++)
           bsSet(ca[0].p(), i, val);
       }
@@ -23114,7 +23014,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinConcurrent(JvmRuntime& rt,
       if (pRaw[0] == 'I') {
         int32_t len = ca[1].i();
         if (len < 0)
-          jvmThrowNew("java/lang/NegativeArraySizeException", std::to_string(len));
+          jvmThrowNew("java/lang/NegativeArraySizeException", i64ToStr(len));
         arr = isInt ? (JHeader*)jvmNewArray(10, len) : isLong ? (JHeader*)jvmNewArray(11, len)
                                                               : (JHeader*)jvmNewRefArray(rt.resolveArrayClass("[Ljava/lang/Object;"), len);
       } else {
@@ -23135,7 +23035,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinConcurrent(JvmRuntime& rt,
       return retInt(out, arr ? arr->len : 0);
     int32_t idx = ca[1].i();
     if (!arr || (uint32_t)idx >= (uint32_t)arr->len)
-      jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+      jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
     if (isInt)
       return tryAtomicOps(((int32_t*)(arr + 1)) + idx, mn, ca, 2, out);
     if (isLong)
@@ -27006,7 +26906,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinNet(JvmRuntime& rt, const 
         std::string proto = jstrToStd(ca[1].p()), host = ca[2].p() ? jstrToStd(ca[2].p()) : "";
         int32_t port = pRaw.size() == 4 ? ca[3].i() : -1;
         std::string file = ca[pRaw.size() == 4 ? 4 : 3].p() ? jstrToStd(ca[pRaw.size() == 4 ? 4 : 3].p()) : "";
-        std::string spec = proto + "://" + host + (port >= 0 ? (":" + std::to_string(port)) : "") + file;
+        std::string spec = proto + "://" + host + (port >= 0 ? (":" + i64ToStr(port)) : "") + file;
         if (!parseRfc3986(spec, pu))
           jvmThrowNew("java/net/MalformedURLException", spec);
       } else if (!isUrl && pRaw.size() == 3) {
@@ -27042,7 +26942,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinNet(JvmRuntime& rt, const 
           if (ca[3].p())
             spec += jstrToStd(ca[3].p());
           if (ca[4].i() >= 0)
-            spec += ":" + std::to_string(ca[4].i());
+            spec += ":" + i64ToStr(ca[4].i());
         }
         if (ca[5].p())
           spec += jstrToStd(ca[5].p());
@@ -27589,13 +27489,13 @@ __attribute__((noinline, cold)) static bool tryBuiltinProcessAndRuntime(JvmRunti
       return retRef(out, ul);
     }
     if (mn == "toString") {
-      std::string s = std::to_string(vals[0]);
+      std::string s = i64ToStr(vals[0]);
       if (vals[3] || vals[2] || vals[1])
-        s += "." + std::to_string(vals[1]);
+        s += "." + i64ToStr(vals[1]);
       if (vals[3] || vals[2])
-        s += "." + std::to_string(vals[2]);
+        s += "." + i64ToStr(vals[2]);
       if (vals[3])
-        s += "." + std::to_string(vals[3]);
+        s += "." + i64ToStr(vals[3]);
       return retRef(out, jvmNewString(s.data(), s.size()));
     }
     if (mn == "compareTo") {
@@ -33287,10 +33187,10 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore5(JvmRuntime& rt, cons
     if (mn == "info") {
       JHeader* inf = jvmNewObjRaw(rt.clsProcessHandleInfo);
       char exeBuf[PATH_MAX] = {};
-      std::string exePath = "/proc/" + std::to_string(pid) + "/exe";
+      std::string exePath = "/proc/" + i64ToStr(pid) + "/exe";
       ssize_t el = ::readlink(exePath.c_str(), exeBuf, sizeof(exeBuf) - 1);
       JHeader* cmd = el > 0 ? jvmNewString(exeBuf, (size_t)el) : nullptr;
-      std::string cmdPath = "/proc/" + std::to_string(pid) + "/cmdline";
+      std::string cmdPath = "/proc/" + i64ToStr(pid) + "/cmdline";
       std::vector<std::string> argv;
       std::string cmdLine;
       if (FILE* fp = fopen(cmdPath.c_str(), "rb")) {
@@ -33610,7 +33510,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore5(JvmRuntime& rt, cons
       char host[256] = "localhost";
       if (gethostname(host, sizeof(host) - 1) == 0)
         host[sizeof(host) - 1] = '\0';
-      std::string nm = std::to_string((long)getpid()) + "@" + host;
+      std::string nm = i64ToStr((long)getpid()) + "@" + host;
       return retRef(out, jvmNewString(nm.data(), nm.size()));
     }
     if (mn == "getUptime") {
@@ -33663,8 +33563,8 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore5(JvmRuntime& rt, cons
     if (mn == "getMax")
       return retLong(out, vals[3]);
     if (mn == "toString") {
-      std::string s = "init = " + std::to_string(vals[0]) + ", used = " + std::to_string(vals[1]) +
-                      ", committed = " + std::to_string(vals[2]) + ", max = " + std::to_string(vals[3]);
+      std::string s = "init = " + i64ToStr(vals[0]) + ", used = " + i64ToStr(vals[1]) +
+                      ", committed = " + i64ToStr(vals[2]) + ", max = " + i64ToStr(vals[3]);
       return retRef(out, jvmNewString(s.data(), s.size()));
     }
     return false;
@@ -34086,7 +33986,7 @@ static bool tryMathIntExact(const std::string& mn, T x, T y, JVal& out) {
 }
 
 template <typename S, typename U>
-static bool tryBuiltinIntLong(const std::string& mn, const std::vector<JVal>& ca, const std::vector<char>& pRaw, JVal& out) {
+__attribute__((noinline, cold)) static bool tryBuiltinIntLong(const std::string& mn, const std::vector<JVal>& ca, const std::vector<char>& pRaw, JVal& out) {
   constexpr bool k64 = sizeof(S) == 8;
   constexpr int kBits = k64 ? 64 : 32;
   auto wrap = [](S v) -> JVal {
@@ -34629,7 +34529,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
       JHeader* nm = nullptr;
       if (bf->prefix) {
         if (bf->hasCounter) {
-          std::string s = jstrToStd(bf->prefix) + std::to_string((long long)bf->counter++);
+          std::string s = jstrToStd(bf->prefix) + i64ToStr((long long)bf->counter++);
           nm = jvmNewString(s.data(), s.size());
         } else {
           nm = bf->prefix;
@@ -35547,7 +35447,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
     if (mn == "nCopies") {
       int32_t n = ca[0].i();
       if (n < 0)
-        jvmThrowNew("java/lang/IllegalArgumentException", "List length = " + std::to_string(n));
+        jvmThrowNew("java/lang/IllegalArgumentException", "List length = " + i64ToStr(n));
       JHeader* al = jvmNewObjRaw(rt.clsArrayList);
       jvmAlInit(al, n);
       for (int32_t i = 0; i < n; i++)
@@ -35668,11 +35568,11 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
       int64_t a = isL ? ca[0].l() : ca[0].i(), b = isL ? ca[1].l() : ca[1].i();
       if (mn == "checkIndex") {
         if (a < 0 || a >= b)
-          jvmThrowNew("java/lang/IndexOutOfBoundsException", "Index " + std::to_string(a) + " out of bounds for length " + std::to_string(b));
+          jvmThrowNew("java/lang/IndexOutOfBoundsException", "Index " + i64ToStr(a) + " out of bounds for length " + i64ToStr(b));
       } else {
         int64_t c = isL ? ca[2].l() : ca[2].i();
         if (mn == "checkFromToIndex" ? (a < 0 || a > b || b > c) : ((c | a | b) < 0 || b > c - a))
-          jvmThrowNew("java/lang/IndexOutOfBoundsException", "Range [" + std::to_string(a) + ", " + (mn == "checkFromToIndex" ? "" : "+") + std::to_string(b) + ") out of bounds for length " + std::to_string(c));
+          jvmThrowNew("java/lang/IndexOutOfBoundsException", "Range [" + i64ToStr(a) + ", " + (mn == "checkFromToIndex" ? "" : "+") + i64ToStr(b) + ") out of bounds for length " + i64ToStr(c));
       }
       return out = isL ? JVal::ofLong(a) : JVal::ofInt((int32_t)a), true;
     }
@@ -35860,7 +35760,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
       if (pRaw.size() == 1)
         g = pRaw[0] == 'L' ? rxNamedGroupIdx(getPatternProg(f->pattern), ca[1].p()) : ca[1].i();
       if (!f->starts || !f->ends || g < 0 || g >= f->starts->len)
-        jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(g));
+        jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(g));
       int32_t st = ((int32_t*)(f->starts + 1))[g], en = ((int32_t*)(f->ends + 1))[g];
       if (st < 0 || en < st)
         return retRef(out, nullptr);
@@ -35872,7 +35772,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
         g = pRaw[0] == 'L' ? rxNamedGroupIdx(getPatternProg(f->pattern), ca[1].p()) : ca[1].i();
       JHeader* arr = mn == "start" ? f->starts : f->ends;
       if (!arr || g < 0 || g >= arr->len)
-        jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(g));
+        jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(g));
       return retInt(out, ((int32_t*)(arr + 1))[g]);
     }
   } else if (cn == "java/util/regex/Matcher") {
@@ -35890,7 +35790,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
     if (mn == "region") {
       int32_t st = ca[1].i(), en = ca[2].i(), n = mf->input ? mf->input->len : 0;
       if (st < 0 || st > n || en < st || en > n)
-        jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(st) + ".." + std::to_string(en));
+        jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(st) + ".." + i64ToStr(en));
       mf->regionStart = st;
       mf->regionEnd = en;
       mf->searchPos = st;
@@ -35943,7 +35843,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
         g = pRaw[0] == 'L' ? rxNamedGroupIdx(getPatternProg(mf->pattern), ca[1].p()) : ca[1].i();
       JHeader* arr = mn == "start" ? mf->starts : mf->ends;
       if (!arr || g < 0 || g >= arr->len)
-        jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(g));
+        jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(g));
       return retInt(out, ((int32_t*)(arr + 1))[g]);
     }
     if (mn == "appendReplacement")
@@ -36470,9 +36370,9 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
         else if (r == 'C')
           s.push_back((char)ca[1].i());
         else if (r == 'I' || r == 'B' || r == 'S')
-          s = std::to_string(ca[1].i());
+          s = i64ToStr(ca[1].i());
         else if (r == 'J')
-          s = std::to_string((long long)ca[1].l());
+          s = i64ToStr((long long)ca[1].l());
         else if (r == 'F')
           s = javaFloatToString(ca[1].f());
         else if (r == 'D')
@@ -36700,12 +36600,12 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
       uint16_t* dst = (uint16_t*)(arr + 1);
       if (cp < 0x10000) {
         if (idx < 0 || idx >= arr->len)
-          jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+          jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
         dst[idx] = (uint16_t)cp;
         return retInt(out, 1);
       }
       if (idx < 0 || idx + 1 >= arr->len)
-        jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+        jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
       dst[idx] = (uint16_t)(((cp - 0x10000) >> 10) + 0xD800);
       dst[idx + 1] = (uint16_t)(((cp - 0x10000) & 0x3FF) + 0xDC00);
       return retInt(out, 2);
@@ -36717,7 +36617,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
           jvmThrowNew("java/lang/NullPointerException", "");
         int32_t idx = ca[1].i(), lim = pRaw.size() >= 3 ? ca[2].i() : arr->len;
         if (idx < 0 || idx >= lim || lim > arr->len)
-          jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+          jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
         const uint16_t* cs = (const uint16_t*)(arr + 1);
         uint16_t c1 = cs[idx];
         if (c1 >= 0xD800 && c1 <= 0xDBFF && idx + 1 < lim) {
@@ -36730,7 +36630,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
       std::string s = objectToStdString(ca[0].p());
       int32_t idx = ca[1].i();
       if (idx < 0 || idx >= (int32_t)s.size())
-        jvmThrowNew("java/lang/IndexOutOfBoundsException", std::to_string(idx));
+        jvmThrowNew("java/lang/IndexOutOfBoundsException", i64ToStr(idx));
       return retInt(out, (uint8_t)s[(size_t)idx]);
     }
     if (mn == "digit") {
@@ -36861,6 +36761,11 @@ static int32_t rdS4(const uint8_t* c, size_t p) {
 // --- JVM Bytecode Interpreter ---
 
 static JVal interpret(JvmRuntime& rt, JClass& cls, JMethod& m, const std::vector<JVal>& args) {
+  volatile uint8_t stackProbe = 0;
+  if (!gStackLimit)
+    gStackLimit = vmGetStackLimit();
+  if (gStackLimit && (uintptr_t)&stackProbe < gStackLimit)
+    jvmThrowNew("java/lang/StackOverflowError", "");
   std::vector<JVal> loc(std::max<size_t>(m.maxLocals + 2, 8)), stk;
   stk.reserve(m.maxStack + 4);
   for (size_t s = 0, i = 0; i < args.size(); i++) {
@@ -39591,7 +39496,8 @@ struct JvmJit {
           int32_t nextTag = 1;
 
           auto dryRunSeq = [&](auto&& self, const JClass& curCls, const uint8_t* bc, size_t startPc, size_t endPc,
-                               std::vector<DryV>& locMap, bool inInner, int inlDepth, DryV* retOut) -> bool {
+                               std::vector<DryV>& locMap, bool inInner, int inlDepth,
+                               DryV* retOut) __attribute__((noinline, cold)) -> bool {
             std::vector<DryV> dstk;
             auto dPop = [&]() -> DryV {
               if (dstk.empty())
@@ -41450,26 +41356,41 @@ struct JvmJit {
       Inst* bl = irB.ldOff(cur, ba, (i64)offsetof(JHeader, len), IT_W, TC_RO, 4, true);
       return be.delta ? irB.bin(cur, Op::Add, IT_W, bl, irB.cW(cur, be.delta)) : bl;
     };
-    auto emitArrRangeGuards = [&](Block*& cur, Block* slowHdr, const std::vector<ArrReq>& reqs, Inst* loBase, Inst* hiBase) {
+    auto emitArrRangeGuards = [&](Block*& cur, Block* slowHdr, const std::vector<ArrReq>& reqs, Inst* loBase, Inst* hiBase,
+                                  const BoundExpr* upLtBound = nullptr) __attribute__((noinline, cold)) {
       for (const ArrReq& r : reqs) {
         Inst* arrV = emitLoadArrChecked(cur, slowHdr, r.arrLoc, r.fieldOwner, r.fieldOff);
         if (r.hasBce) {
+          bool hiImpliedLtLen = false;
+          if (upLtBound && r.shift == 0 && r.maxOff <= 0 && upLtBound->delta == 0) {
+            if (!r.fieldOwner && upLtBound->kind == BoundExpr::ARRLEN && upLtBound->loc == r.arrLoc)
+              hiImpliedLtLen = true;
+            else if (r.fieldOwner && upLtBound->kind == BoundExpr::FIELD_ARRLEN && upLtBound->loc == r.arrLoc &&
+                     upLtBound->fieldOwner == r.fieldOwner && upLtBound->fieldOff == r.fieldOff)
+              hiImpliedLtLen = true;
+            else if (!r.fieldOwner && upLtBound->kind == BoundExpr::LOC &&
+                     (size_t)r.arrLoc < locSymArrLen.size() && locSymArrLen[(size_t)r.arrLoc] == upLtBound->loc)
+              hiImpliedLtLen = true;
+          }
           Inst* alen = nullptr;
-          if (!r.fieldOwner && (size_t)r.arrLoc < locConstArrLen.size() && locConstArrLen[(size_t)r.arrLoc] >= 0) {
-            alen = irB.cW(cur, locConstArrLen[(size_t)r.arrLoc]);
-          } else if (!r.fieldOwner && (size_t)r.arrLoc < locSymArrLen.size() && locSymArrLen[(size_t)r.arrLoc] >= 0) {
-            alen = loadFrom(cur, locSlot[(size_t)locSymArrLen[(size_t)r.arrLoc] * 3], IT_W);
-          } else {
-            alen = f->emitEnd(cur, Op::Load, IT_W, IRFunc::zeroLoc,
-                              irB.bin(cur, Op::Add, IT_W, arrV, irB.cW(cur, (i64)offsetof(JHeader, len))));
-            alen->size = 4;
-            alen->sign = false;
-            alen->tc = TC_RO;
+          if (!hiImpliedLtLen) {
+            if (!r.fieldOwner && (size_t)r.arrLoc < locConstArrLen.size() && locConstArrLen[(size_t)r.arrLoc] >= 0) {
+              alen = irB.cW(cur, locConstArrLen[(size_t)r.arrLoc]);
+            } else if (!r.fieldOwner && (size_t)r.arrLoc < locSymArrLen.size() && locSymArrLen[(size_t)r.arrLoc] >= 0) {
+              alen = loadFrom(cur, locSlot[(size_t)locSymArrLen[(size_t)r.arrLoc] * 3], IT_W);
+            } else {
+              alen = f->emitEnd(cur, Op::Load, IT_W, IRFunc::zeroLoc,
+                                irB.bin(cur, Op::Add, IT_W, arrV, irB.cW(cur, (i64)offsetof(JHeader, len))));
+              alen->size = 4;
+              alen->sign = false;
+              alen->tc = TC_RO;
+            }
           }
           Inst *lo = nullptr, *hi = nullptr;
           if (r.shift == 0) {
             lo = r.minOff ? irB.bin(cur, Op::Add, IT_W, loBase, irB.cW(cur, r.minOff)) : loBase;
-            hi = r.maxOff ? irB.bin(cur, Op::Add, IT_W, hiBase, irB.cW(cur, r.maxOff)) : hiBase;
+            if (!hiImpliedLtLen)
+              hi = r.maxOff ? irB.bin(cur, Op::Add, IT_W, hiBase, irB.cW(cur, r.maxOff)) : hiBase;
           } else if (r.shift > 0) {
             // Right-shifted index: ((iv + innerOff) >>> k) + off. Require 0 <= loBase+innerOff <= hiBase+innerOff <= INT32_MAX.
             Inst* xLo = r.innerOff ? irB.bin(cur, Op::Add, IT_W, loBase, irB.cW(cur, r.innerOff)) : loBase;
@@ -41496,12 +41417,14 @@ struct JvmJit {
           }
           if (!(lo->op == Op::Const && lo->imm >= 0))
             checkGuard(cur, slowHdr, irB.cmp(cur, Op::LeS, irB.cW(cur, 0), lo));
-          checkGuard(cur, slowHdr, irB.cmp(cur, Op::LtS, hi, alen));
+          if (!hiImpliedLtLen)
+            checkGuard(cur, slowHdr, irB.cmp(cur, Op::LtS, hi, alen));
         }
       }
     };
     int32_t activeDistinctArr = -1;
-    auto emitBceGuard = [&](const BceLoop& L, Block* fastHdr, Block* slowHdr, Block* emptyExit = nullptr) -> Block* {
+    auto emitBceGuard = [&](const BceLoop& L, Block* fastHdr, Block* slowHdr,
+                            Block* emptyExit = nullptr) __attribute__((noinline, cold)) -> Block* {
       Block* g = f->newBlock(nullptr);
       Block* cur = g;
       if (L.promo.outerDistinctOk && activeDistinctArr == L.promo.arrLoc && !L.isTwoPtr && !L.isDown) {
@@ -41573,7 +41496,7 @@ struct JvmJit {
         hiBase = loadFrom(cur, locSlot[(size_t)L.iv2Loc * 3], IT_W);
         checkGuard(cur, slowHdr, irB.bin(cur, L.isLe ? Op::LeS : Op::LtS, IT_W, loBase, hiBase));
       }
-      emitArrRangeGuards(cur, slowHdr, reqs, loBase, hiBase);
+      emitArrRangeGuards(cur, slowHdr, reqs, loBase, hiBase, (!L.isTwoPtr && !L.isDown && !L.isLe) ? &L.bound : nullptr);
       if (L.promo.invLoc >= 0 && ((size_t)L.promo.invLoc >= blkEntryNN[L.hdr].size() || !blkEntryNN[L.hdr][(size_t)L.promo.invLoc])) {
         Inst* invV = loadFrom(cur, locSlot[(size_t)L.promo.invLoc * 3], IT_W);
         Inst* nn = irB.cmp(cur, Op::Ne, invV, irB.cW(cur, 0));
@@ -41650,6 +41573,15 @@ struct JvmJit {
       std::vector<Inst*> slots;
       Block* flushSlowB = nullptr;
     };
+    struct BumpSite {
+      Block *hdrB, *fastB, *slowB, *joinB;
+      uint32_t sc;
+      size_t aligned;
+      u32 hdrPrefixEnd;
+      Inst *ptrAddr, *ptrVal, *nextInst, *endVal, *ptrStore;
+    };
+    std::vector<BumpSite> bumpSites;
+    std::unordered_set<u32> pureCtorFuncs;
     const FieldPromoCtx* activePromo = nullptr;
     auto isPureLeafMethod = [](const JMethod* tm) -> bool {
       if (!tm || tm->code.empty() || tm->isSynchronized || !tm->exHandlers.empty())
@@ -41818,11 +41750,11 @@ struct JvmJit {
         stk.pop_back();
         return v;
       };
-      auto spill = [&](Block* b) __attribute__((noinline)) {
+      auto spill = [&](Block* b) __attribute__((noinline, cold)) {
         for (size_t s = 0; s < stk.size(); s++)
           storeTo(b, curStkSlot[s * 3 + (size_t)irKind(stk[s].v->ty)], stk[s].v);
       };
-      auto emitCheckPendExc = [&](Block*& b) __attribute__((noinline)) {
+      auto emitCheckPendExc = [&](Block*& b) __attribute__((noinline, cold)) {
         if (!blkCatch)
           return;
         Inst* pendAddr = loadFrom(b, pendExcSlot, IT_W);
@@ -41834,7 +41766,7 @@ struct JvmJit {
         br->aux = 2;
         b = ok;
       };
-      auto packArgsRaw = [&](Block* b, Inst* const* ca, size_t n) __attribute__((noinline)) -> Inst* {
+      auto packArgsRaw = [&](Block* b, Inst* const* ca, size_t n) __attribute__((noinline, cold)) -> Inst* {
         if (!n)
           return irB.cW(b, 0);
         Inst* arrSlot = getCallArgsSlot((u32)(n * 8));
@@ -41859,7 +41791,7 @@ struct JvmJit {
           return irB.un(b, Op::Bitcast, IT_F64, rawRet);
         return rawRet;
       };
-      auto emitHostCallPtr = [&](Block*& b, const char* nm, u8 rty, Inst* const* args, size_t n) __attribute__((noinline)) -> Inst* {
+      auto emitHostCallPtr = [&](Block*& b, const char* nm, u8 rty, Inst* const* args, size_t n) __attribute__((noinline, cold)) -> Inst* {
         if (!blkCatch) {
           Inst* c = f->emitEnd(b, Op::Call, rty);
           c->imm = ensureHost(nm);
@@ -41888,7 +41820,7 @@ struct JvmJit {
       auto emitHostCall = [&](Block*& b, const char* nm, u8 rty, std::initializer_list<Inst*> args) -> Inst* {
         return emitHostCallPtr(b, nm, rty, args.begin(), args.size());
       };
-      auto emitTrap = [&](int32_t kind, Inst* idx, Inst* lenV) __attribute__((noinline)) -> Block* {
+      auto emitTrap = [&](int32_t kind, Inst* idx, Inst* lenV) __attribute__((noinline, cold)) -> Block* {
         if (!blkCatch && !idx && !lenV && kind >= 0 && kind < 4 && sharedTrap[kind])
           return sharedTrap[kind];
         Block* tb = f->newBlock(nullptr);
@@ -41912,7 +41844,7 @@ struct JvmJit {
           sharedTrap[kind] = tb;
         return tb;
       };
-      auto emitNullCheck = [&](Inst* ref) __attribute__((noinline)) {
+      auto emitNullCheck = [&](Inst* ref) __attribute__((noinline, cold)) {
         if (blkNonNull.count(ref))
           return;
         Inst* eq = irB.cmp(cur, Op::Eq, ref, irB.cW(cur, 0));
@@ -41925,7 +41857,7 @@ struct JvmJit {
         if (auto it = instFromLoc.find(ref); it != instFromLoc.end() && it->second < curLocNN.size())
           curLocNN[it->second] = 1;
       };
-      auto emitClinitCheck = [&](JClass* tc) __attribute__((noinline)) {
+      auto emitClinitCheck = [&](JClass* tc) __attribute__((noinline, cold)) {
         if (!tc || tc == &cls || rt.isAssignableFrom(tc, &cls) || !rt.needsClinit(tc))
           return;
         Inst* addr = irB.cW(cur, (intptr_t)&tc->clinitDone);
@@ -41938,7 +41870,7 @@ struct JvmJit {
         irB.br(doInit, ok);
         cur = ok;
       };
-      auto emitElemAddr = [&](Inst* arr, Inst* idx, uint32_t shift, bool skipBounds = false, bool skipNull = false) __attribute__((noinline)) -> Inst* {
+      auto emitElemAddr = [&](Inst* arr, Inst* idx, uint32_t shift, bool skipBounds = false, bool skipNull = false) __attribute__((noinline, cold)) -> Inst* {
         if (!skipBounds) {
           bool isConstPos = idx->op == Op::Const && idx->imm >= 0;
           if (isConstPos) {
@@ -41953,6 +41885,9 @@ struct JvmJit {
             Inst* alen = nullptr;
             if (auto cl = instConstLen.find(arr); cl != instConstLen.end()) {
               alen = irB.cW(cur, cl->second);
+            } else if (auto lf = instFromLoc.find(arr); lf != instFromLoc.end() &&
+                                                        lf->second < locSymArrLen.size() && locSymArrLen[lf->second] >= 0) {
+              alen = loadFrom(cur, curLocSlot[(size_t)locSymArrLen[lf->second] * 3], IT_W);
             } else if (auto it = blkArrLen.find(arr); it != blkArrLen.end()) {
               alen = it->second;
             } else {
@@ -42031,27 +41966,32 @@ struct JvmJit {
       auto emitInlineBumpAlloc = [&](Block*& curB, size_t bytes, auto&& initFast, auto&& emitSlow) -> Inst* {
         size_t aligned = std::max<size_t>(16, (bytes + 15u) & ~15u);
         uint32_t sc = (uint32_t)(aligned >> 4);
+        u32 hdrPrefixEnd = curB->insts.n;
         Inst* ptrAddr = irB.cW(curB, (intptr_t)&gHeap.fastBump[sc].ptr);
         Inst* endAddr = irB.bin(curB, Op::Add, IT_W, ptrAddr, irB.cW(curB, (i64)offsetof(FastBump, end)));
         Inst* p = irB.ld(curB, ptrAddr, IT_W, kTcBump, 8, false);
         Inst* next = irB.bin(curB, Op::Add, IT_W, p, irB.cW(curB, (i64)aligned));
         Inst* endV = irB.ld(curB, endAddr, IT_W, kTcBump, 8, false);
         Inst* resSlot = mkValSlot(0);
-        Block *fastB = f->newBlock(nullptr), *slowB = f->newBlock(nullptr), *joinB = f->newBlock(nullptr);
+        Block *hdrB = curB, *fastB = f->newBlock(nullptr), *slowB = f->newBlock(nullptr), *joinB = f->newBlock(nullptr);
         irB.condBr(curB, irB.cmp(curB, Op::LeU, next, endV), fastB, slowB, VM_PROB_LIKELY);
-        irB.st(fastB, ptrAddr, next, kTcBump, 8);
+        Inst* ptrSt = f->emitEnd(fastB, Op::Store, IT_VOID, IRFunc::zeroLoc, ptrAddr, next);
+        ptrSt->size = 8;
+        ptrSt->tc = kTcBump;
         initFast(fastB, p, aligned);
         storeTo(fastB, resSlot, p);
         irB.br(fastB, joinB);
         Inst* slowRes = emitSlow(slowB);
         storeTo(slowB, resSlot, slowRes);
         irB.br(slowB, joinB);
+        if (!hasTry)
+          bumpSites.push_back({hdrB, fastB, slowB, joinB, sc, aligned, hdrPrefixEnd, ptrAddr, p, next, endV, ptrSt});
         curB = joinB;
         Inst* res = loadFrom(curB, resSlot, IT_W);
         blkNonNull.insert(res);
         return res;
       };
-      auto emitInlineNewObj = [&](Block*& curB, JClass* tc, uint64_t skipWriteMask = 0) __attribute__((noinline)) -> Inst* {
+      auto emitInlineNewObj = [&](Block*& curB, JClass* tc, uint64_t skipWriteMask = 0) __attribute__((noinline, cold)) -> Inst* {
         Inst* objR = emitInlineBumpAlloc(
             curB, tc->instSize,
             [&](Block* fastB, Inst* p, size_t) {
@@ -42092,7 +42032,7 @@ struct JvmJit {
         }
       };
       auto emitRawVirtualCall = [&](Block*& b, const std::string& mn, const std::string& md,
-                                    const std::vector<Inst*>& ca, JType rty, uint32_t vtableIdx = ~0u) __attribute__((noinline)) -> Inst* {
+                                    const std::vector<Inst*>& ca, JType rty, uint32_t vtableIdx = ~0u) __attribute__((noinline, cold)) -> Inst* {
         Inst* buf = packArgsToSlot(b, ca);
         Inst* raw = emitRawHostCall(b, blkCatch ? "jvm_try_invoke_virtual" : "jvm_invoke_virtual", IT_W,
                                     {ca[0], irB.cW(b, (intptr_t)pinStr(mn)),
@@ -42110,7 +42050,7 @@ struct JvmJit {
         size_t nextPc = 0;
         size_t baloadPcs[4] = {};
       };
-      auto tryMatchByte4Assemble = [&](size_t startPc) __attribute__((noinline)) -> Byte4Match {
+      auto tryMatchByte4Assemble = [&](size_t startPc) __attribute__((noinline, cold)) -> Byte4Match {
         Byte4Match res;
         if (startPc + 12 >= endPc)
           return res;
@@ -42993,8 +42933,12 @@ struct JvmJit {
           }
           if (deferredRecvCls) {
             uint64_t skipMask = 0;
-            if (op == 0xb7 && mn == "<init>" && cn == deferredRecvCls->name)
-              skipMask = analyzeSimpleCtorWriteMask(deferredRecvCls, rt.findMethod(deferredRecvCls, mn, md));
+            if (op == 0xb7 && mn == "<init>" && cn == deferredRecvCls->name) {
+              JMethod* im = rt.findMethod(deferredRecvCls, mn, md);
+              skipMask = analyzeSimpleCtorWriteMask(deferredRecvCls, im);
+              if (skipMask && im && im->irFuncIdx != ~0u)
+                pureCtorFuncs.insert(im->irFuncIdx);
+            }
             Inst* objR = emitInlineNewObj(cur, deferredRecvCls, skipMask);
             ca[0] = objR;
             if (!stk.empty() && stk.back().deferredNewCls == deferredRecvCls && !stk.back().v)
@@ -43006,7 +42950,7 @@ struct JvmJit {
               stk.push_back({rty == JT_INT ? ext(cur, Op::SExt, r, 32) : r, rty});
           };
           auto lowerBuiltin = [&]() __attribute__((noinline, cold)) -> bool {
-            auto emitInlineFlatStrBytesEq = [&](Block* cmpB, Inst* sA, Inst* sB, Inst* lenV, Block* eqTgt, Block* neTgt, Block* fbTgt, bool inline16 = true) __attribute__((noinline)) {
+            auto emitInlineFlatStrBytesEq = [&](Block* cmpB, Inst* sA, Inst* sB, Inst* lenV, Block* eqTgt, Block* neTgt, Block* fbTgt, bool inline16 = true) __attribute__((noinline, cold)) {
               const i64 kStrBytesOff = (i64)(sizeof(JHeader) + sizeof(JStringBody));
               Inst* kA = irB.ld(cmpB, sA, IT_W, TC_RO, 4, false);
               Inst* kB = irB.ld(cmpB, sB, IT_W, TC_RO, 4, false);
@@ -43050,7 +42994,7 @@ struct JvmJit {
                 irB.br(cmpB, fbTgt);
               }
             };
-            auto emitUnboxLoad = [&](JClass* boxCls, u8 irTy, u8 sz, bool sgn, JType jty) __attribute__((noinline)) -> bool {
+            auto emitUnboxLoad = [&](JClass* boxCls, u8 irTy, u8 sz, bool sgn, JType jty) __attribute__((noinline, cold)) -> bool {
               emitNullCheck(ca[0]);
               Inst* ld = irB.ldOff(cur, ca[0], boxCls->fields[0].offset, irTy, kTcBoxVal, sz, sgn);
               stk.push_back({ld, jty});
@@ -43115,7 +43059,7 @@ struct JvmJit {
             } else if (cn == "java/lang/String" || cn == "java/lang/StringBuilder" || cn == "java/lang/StringBuffer") {
               const i64 kStrHashOff = (i64)(sizeof(JHeader) + offsetof(JStringBody, hash));
               const i64 kStrBytesOff = (i64)(sizeof(JHeader) + sizeof(JStringBody));
-              auto emitInlineAllocFlatStr = [&](Block* allocB, Inst* srcP, Inst* subLen, Block* slowB, Inst* resSlot, Block* joinB) __attribute__((noinline)) {
+              auto emitInlineAllocFlatStr = [&](Block* allocB, Inst* srcP, Inst* subLen, Block* slowB, Inst* resSlot, Block* joinB) __attribute__((noinline, cold)) {
                 Block* fastB = f->newBlock(nullptr);
                 Inst* aligned = irB.bin(allocB, Op::And, IT_W, irB.bin(allocB, Op::Add, IT_W, subLen, irB.cW(allocB, (i64)(sizeof(JHeader) + sizeof(JStringBody) + 1 + 15))), irB.cW(allocB, -16LL));
                 Inst* fbAddr = irB.bin(allocB, Op::Add, IT_W, irB.cW(allocB, (intptr_t)&gHeap.fastBump[0]), aligned);
@@ -43584,7 +43528,7 @@ struct JvmJit {
               };
               auto emitHmEmptyInsert = [&](Block* insB, Inst* mapObj, Inst* keyObj, Inst* valObj, Inst* slot, Inst* h,
                                            Inst* keys, Inst* cap, Inst* hashes, Inst* resSlot, i64 insRetVal,
-                                           Block* slowB, Block* joinB) {
+                                           Block* slowB, Block* joinB) __attribute__((noinline, cold)) {
                 Inst* usedAddr = irB.bin(insB, Op::Add, IT_W, mapObj, irB.cW(insB, kHmUsedOff));
                 Inst* used = irB.ld(insB, usedAddr, IT_W, kTcHmUsed, 4, true);
                 Inst* u1 = irB.bin(insB, Op::Add, IT_W, used, irB.cW(insB, 1));
@@ -44259,7 +44203,7 @@ struct JvmJit {
             return false;
           };
 
-          auto emitPeelSelfCall = [&](const std::vector<Inst*>& args) -> bool {
+          auto emitPeelSelfCall = [&](const std::vector<Inst*>& args) __attribute__((noinline, cold)) -> bool {
             std::vector<Inst*> pLoc(locSlot.size(), nullptr), pStk(stkSlot.size(), nullptr);
             for (size_t k = 0; k < locSlot.size(); k++)
               if (locSlot[k])
@@ -45108,7 +45052,7 @@ struct JvmJit {
       auto vecLowerSeq = [&](auto&& selfV, Block* b, const JClass& curCls, const uint8_t* bc, size_t startPc, size_t endPc,
                              std::vector<VVal>& locV, bool inInner, int inlDepth,
                              Inst* vX, Inst* kPhi, Inst* vkPhi,
-                             VVal* retOut, VVal* cmpLhs, VVal* cmpRhs) -> bool {
+                             VVal* retOut, VVal* cmpLhs, VVal* cmpRhs) __attribute__((noinline, cold)) -> bool {
         std::vector<VVal> vstk;
         auto vPop = [&]() -> VVal {
           VVal r = vstk.back();
@@ -45543,7 +45487,7 @@ struct JvmJit {
     auto lowerRegion = [&](auto&& self, const std::vector<size_t>& regBlks, const std::vector<uint8_t>& inReg,
                            const std::vector<Block*>& curBlks, const std::vector<Block*>& parentTgt,
                            const std::vector<uint8_t>& curBcePc, const std::vector<uint8_t>& curNullPc,
-                           const std::vector<uint8_t>& curNoSextPc, int depth, bool isRoot) -> bool {
+                           const std::vector<uint8_t>& curNoSextPc, int depth, bool isRoot) __attribute__((noinline, cold)) -> bool {
       // At root level, select non-overlapping Outer-Loop Lockstep SIMD loops first!
       std::vector<size_t> selSimd;
       std::vector<uint8_t> simdClaimed(nBlk, 0);
@@ -46048,7 +45992,22 @@ struct JvmJit {
           }
           const FieldPromoCtx* prevPromo = activePromo;
           activePromo = &promoCtxs[si];
-          bool okP = self(self, L.body, L.inLoop, fastMaps[si], fastOuterTgt, fBce, fNull, fNoSext, depth + 1, false);
+          bool okP = true;
+          if (L.promo.canVec2) {
+            // vecHdrB exits only when j+1 > boundIncl, so the scalar tail runs at most once: redirect body back-edge to exit.
+            size_t exitS = SIZE_MAX;
+            for (size_t s : cfgSucc[L.hdr])
+              if (!L.inLoop[s])
+                exitS = s;
+            std::vector<Block*> hdrTgt = fastOuterTgt;
+            hdrTgt[L.promo.bodyBlk] = fastMaps[si][L.promo.bodyBlk];
+            std::vector<Block*> bodyTgt = fastOuterTgt;
+            bodyTgt[L.hdr] = (exitS != SIZE_MAX) ? fastOuterTgt[exitS] : fastMaps[si][L.hdr];
+            okP = lowerOneBlock(L.hdr, fastMaps[si][L.hdr], hdrTgt, fBce, fNull, fNoSext, false) &&
+                  lowerOneBlock(L.promo.bodyBlk, fastMaps[si][L.promo.bodyBlk], bodyTgt, fBce, fNull, fNoSext, false);
+          } else {
+            okP = self(self, L.body, L.inLoop, fastMaps[si], fastOuterTgt, fBce, fNull, fNoSext, depth + 1, false);
+          }
           activePromo = prevPromo;
           if (!okP)
             return false;
@@ -46072,6 +46031,268 @@ struct JvmJit {
     std::vector<uint8_t> emptyPc(len, 0);
     if (!lowerRegion(lowerRegion, allBlks, visited, rirBlk, rirBlk, emptyPc, emptyPc, emptyPc, 0, true))
       return false;
+
+    // Coalesce consecutive same-size-class inline bump allocations into a single TLAB reserve check.
+    if (!hasTry && bumpSites.size() >= 2) {
+      auto runBumpCoalesce = [&]() __attribute__((noinline, cold)) {
+        std::unordered_map<Block*, size_t> hdrToSite;
+        hdrToSite.reserve(bumpSites.size() * 2);
+        for (size_t i = 0; i < bumpSites.size(); i++)
+          hdrToSite[bumpSites[i].hdrB] = i;
+        auto isSafeGapInst = [&](const Inst* ins) -> bool {
+          Op o = ins->op;
+          if (o == Op::Call)
+            return pureCtorFuncs.count((u32)ins->imm) != 0;
+          if (o == Op::Phi || o == Op::CallInd || o == Op::Ret || o == Op::Br || o == Op::CondBr ||
+              o == Op::Switch || o == Op::Slot || isMemWrite(o))
+            return false;
+          return !((o == Op::Load || o == Op::Store) && ins->tc == kTcBump);
+        };
+        auto stripExt = [](Inst* v) -> Inst* {
+          while (v && (v->op == Op::SExt || v->op == Op::ZExt) && v->args.n == 1)
+            v = v->args[0];
+          return v;
+        };
+        // Trace a Load(slot) back through single-store copy slots to its canonical defining Inst*.
+        auto immValOrigin = [&](Inst* v) -> Inst* {
+          v = stripExt(v);
+          for (int depth = 0; depth < 4 && v && v->op == Op::Load && v->args.n == 1 && v->args[0]->op == Op::Slot; depth++) {
+            Inst* sl = v->args[0];
+            Inst* onlySt = nullptr;
+            int stCnt = 0;
+            for (Inst* u : sl->users) {
+              if (u->dead)
+                continue;
+              if (u->op == Op::Store && u->args.n >= 2 && u->args[0] == sl) {
+                onlySt = u;
+                stCnt++;
+              } else if (u->op != Op::Load) {
+                stCnt = 2;
+                break;
+              }
+            }
+            if (stCnt != 1)
+              return nullptr;
+            v = stripExt(onlySt->args[1]);
+          }
+          return (v && v->op != Op::Load) ? v : nullptr;
+        };
+        struct PredCond {
+          Op cmpOp = Op::Eq;
+          Inst* origVal = nullptr;
+          i64 cVal = 0;
+          bool valOnLhs = true;
+          int dir = -1;
+        };
+        auto extractCmp = [&](Inst* c, PredCond& out) -> bool {
+          if (!c || c->args.n != 2 || c->op < Op::Eq || c->op > Op::LeU)
+            return false;
+          Inst *a0 = c->args[0], *a1 = c->args[1];
+          if (a1->op == Op::Const) {
+            if (Inst* ov = immValOrigin(a0))
+              return out = {c->op, ov, a1->imm, true, -1}, true;
+          } else if (a0->op == Op::Const) {
+            if (Inst* ov = immValOrigin(a1))
+              return out = {c->op, ov, a0->imm, false, -1}, true;
+          }
+          return false;
+        };
+        auto eraseEdge = [](Block* from, Block* to) {
+          for (u32 k = 0; k < from->succs.n; k++)
+            if (from->succs[k] == to) {
+              from->succs[k] = from->succs[--from->succs.n];
+              break;
+            }
+          for (u32 k = 0; k < to->preds.n; k++)
+            if (to->preds[k] == from) {
+              to->preds[k] = to->preds[--to->preds.n];
+              break;
+            }
+        };
+        for (size_t ai = bumpSites.size(); ai--;) {
+          BumpSite& A = bumpSites[ai];
+          PredCond known{};
+          if (A.hdrB->preds.n == 1) {
+            Block* p = A.hdrB->preds[0];
+            if (Inst* pt = p->term(); pt && pt->op == Op::CondBr && extractCmp(pt->args[0], known))
+              known.dir = (pt->tgt[0] == A.hdrB) ? 0 : (pt->tgt[1] == A.hdrB ? 1 : -1);
+          }
+          for (int hops = 0; hops < 7; hops++) {
+            if (A.aligned >= 512)
+              break;
+            Block* cur = A.joinB;
+            std::vector<Block*> gapBlks;
+            size_t bi = ~size_t(0);
+            bool ok = true;
+            for (int step = 0; step < 6; step++) {
+              auto it = hdrToSite.find(cur);
+              if (it != hdrToSite.end()) {
+                bi = it->second;
+                break;
+              }
+              if (!cur || cur->insts.n == 0) {
+                ok = false;
+                break;
+              }
+              Inst* term = cur->term();
+              Block* nextB = nullptr;
+              if (term && term->op == Op::Br && term->tgt[0]) {
+                nextB = term->tgt[0];
+              } else if (term && term->op == Op::CondBr && known.dir >= 0) {
+                PredCond pc{};
+                if (extractCmp(term->args[0], pc) && pc.cmpOp == known.cmpOp && pc.origVal == known.origVal &&
+                    pc.cVal == known.cVal && pc.valOnLhs == known.valOnLhs)
+                  nextB = term->tgt[known.dir];
+              }
+              if (!nextB) {
+                ok = false;
+                break;
+              }
+              for (u32 k = 0; k + 1 < cur->insts.n; k++)
+                if (!isSafeGapInst(cur->insts[k])) {
+                  ok = false;
+                  break;
+                }
+              if (!ok)
+                break;
+              gapBlks.push_back(cur);
+              cur = nextB;
+            }
+            if (!ok || bi == ~size_t(0) || bi == ai)
+              break;
+            const BumpSite& B = bumpSites[bi];
+            if (B.sc != A.sc || A.aligned + B.aligned > 512 || B.hdrB == A.hdrB)
+              break;
+            if (!B.fastB->term() || B.fastB->term()->op != Op::Br || B.fastB->term()->tgt[0] != B.joinB)
+              break;
+            u32 bPrefixEnd = B.hdrPrefixEnd;
+            if (bPrefixEnd > B.hdrB->insts.n)
+              break;
+            for (u32 k = 0; k < bPrefixEnd && ok; k++)
+              if (!isSafeGapInst(B.hdrB->insts[k]))
+                ok = false;
+            for (u32 k = 0; k + 1 < B.fastB->insts.n && ok; k++) {
+              Inst* ins = B.fastB->insts[k];
+              if (ins == B.ptrStore)
+                continue;
+              if (!isSafeGapInst(ins)) {
+                ok = false;
+                break;
+              }
+              for (Inst* a : ins->args)
+                if (a == B.nextInst || a == B.endVal || a == B.ptrAddr) {
+                  ok = false;
+                  break;
+                }
+            }
+            if (!ok)
+              break;
+            std::unordered_set<Block*> localBlks;
+            for (Block* gb : gapBlks)
+              localBlks.insert(gb);
+            localBlks.insert(B.hdrB);
+            localBlks.insert(B.fastB);
+            localBlks.insert(B.slowB);
+            std::vector<Inst*> extDefs;
+            auto checkExt = [&](Block* blk, u32 lim) {
+              for (u32 k = 0; k < lim && ok; k++) {
+                Inst* ins = blk->insts[k];
+                if (ins->ty == IT_VOID)
+                  continue;
+                for (Inst* u : ins->users)
+                  if (!u->dead && !localBlks.count(u->bb)) {
+                    if (ins->ty != IT_W && ins->ty != IT_F32 && ins->ty != IT_F64)
+                      ok = false;
+                    else
+                      extDefs.push_back(ins);
+                    break;
+                  }
+              }
+            };
+            for (Block* gb : gapBlks)
+              checkExt(gb, gb->insts.n - 1);
+            checkExt(B.hdrB, bPrefixEnd);
+            if (!ok)
+              break;
+
+            size_t offB = A.aligned;
+            A.aligned += B.aligned;
+            Inst* oldC = A.nextInst->args[1];
+            Inst* newC = f->emitAt(entry, 0, Op::Const, IT_W);
+            newC->imm = (i64)A.aligned;
+            removeUser(oldC, A.nextInst);
+            A.nextInst->args[1] = newC;
+            newC->users.push(A.nextInst);
+            eraseEdge(A.fastB, A.joinB);
+            A.fastB->insts.n--;
+
+            std::unordered_map<Inst*, Inst*> vmap;
+            auto cloneIntoFast = [&](Inst* orig) -> Inst* {
+              Inst* c = irCloneInst(f, orig, A.fastB, nullptr, true);
+              for (Inst* a : orig->args) {
+                auto it = vmap.find(a);
+                addArg(c, it != vmap.end() ? it->second : a);
+              }
+              vmap[orig] = c;
+              return c;
+            };
+            for (Block* gb : gapBlks)
+              for (u32 k = 0; k + 1 < gb->insts.n; k++)
+                cloneIntoFast(gb->insts[k]);
+            for (u32 k = 0; k < bPrefixEnd; k++)
+              cloneIntoFast(B.hdrB->insts[k]);
+
+            Inst* pB = irB.bin(A.fastB, Op::Add, IT_W, A.ptrVal, irB.cW(A.fastB, (i64)offB));
+            vmap[B.ptrVal] = pB;
+            for (u32 k = 0; k + 1 < B.fastB->insts.n; k++) {
+              Inst* orig = B.fastB->insts[k];
+              if (orig == B.ptrStore)
+                continue;
+              cloneIntoFast(orig);
+            }
+            for (Inst* xd : extDefs) {
+              Inst* sl = mkValSlot(irKind(xd->ty));
+              Block* db = xd->bb;
+              u32 pos = 0;
+              while (pos < db->insts.n && db->insts[pos] != xd)
+                pos++;
+              Inst* stOrig = f->emitAt(db, pos + 1, Op::Store, IT_VOID, IRFunc::zeroLoc, sl, xd);
+              stOrig->size = xd->ty == IT_F32 ? 4 : 8;
+              stOrig->tc = TC_ANY;
+              if (db == B.hdrB)
+                bumpSites[bi].hdrPrefixEnd++;
+              storeTo(A.fastB, sl, vmap[xd]);
+              std::unordered_map<Block*, Inst*> reloadAt;
+              for (u32 ui = 0; ui < xd->users.n;) {
+                Inst* u = xd->users[ui];
+                if (u->dead || u == stOrig || localBlks.count(u->bb)) {
+                  ui++;
+                  continue;
+                }
+                Inst*& ldU = reloadAt[u->bb];
+                if (!ldU) {
+                  u32 ipos = 0;
+                  while (ipos < u->bb->insts.n && u->bb->insts[ipos]->op == Op::Phi)
+                    ipos++;
+                  ldU = f->emitAt(u->bb, ipos, Op::Load, xd->ty, IRFunc::zeroLoc, sl);
+                  ldU->size = xd->ty == IT_F32 ? 4 : 8;
+                  ldU->tc = TC_ANY;
+                }
+                for (u32 ai2 = 0; ai2 < u->args.n; ai2++)
+                  if (u->args[ai2] == xd) {
+                    u->args[ai2] = ldU;
+                    ldU->users.push(u);
+                  }
+                xd->users[ui] = xd->users[--xd->users.n];
+              }
+            }
+            irB.br(A.fastB, B.joinB);
+            A.joinB = B.joinB;
+          }
+        }
+      };
+      runBumpCoalesce();
+    }
     // Small acyclic Java methods (HotSpot MaxInlineSize-style) benefit from inlining even under -Os.
     bool anyLoop = false;
     u8 maxDepth = 0;
@@ -46759,7 +46980,8 @@ struct JvmJit {
       bool giantIntModule = totalUserBlocks > 180 && !hasDeepFpLoop && simdOuterCount == 0 && !anySelfPeel;
       opt.optLevel = giantIntModule ? 1 : 2;
       opt.optSize = ((anySelfPeel || hasDeepFpLoop) && simdOuterCount == 0 && totalUserBlocks <= 240) ? 0 : 1;
-      if (!opt.optSize) {
+      opt.noLoopVec = true;  // JvmJit handles outer/inner SIMD; strict Java assoc=0 blocks RIR FP reductions
+      if (!opt.optSize || totalUserBlocks > 120) {
         opt.noSlp = true;
         opt.unroll = 0;
       }
@@ -46974,7 +47196,7 @@ __attribute__((noinline, cold)) static void jvmCompilePendingClasses(JvmRuntime&
     rt.extraJits.push_back(std::move(oj));
 }
 
-static void initBuiltinGroupStatics(JvmRuntime& rt, uint32_t g) {
+__attribute__((noinline, cold)) static void initBuiltinGroupStatics(JvmRuntime& rt, uint32_t g) {
   JvmRuntime* prevRt = gRt;
   gRt = &rt;
   auto setStatRef = [&](JClass* c, const char* nm, JHeader* v) {
@@ -47134,7 +47356,7 @@ static void initBuiltinGroupStatics(JvmRuntime& rt, uint32_t g) {
     gRt = prevRt;
 }
 
-static void initRuntimeStreams(JvmRuntime& rt) {
+__attribute__((noinline, cold)) static void initRuntimeStreams(JvmRuntime& rt) {
   gRt = &rt;
   gSystemOut = jvmNewObjRaw(rt.clsPrintStream);
   gSystemErr = jvmNewObjRaw(rt.clsPrintStream);
