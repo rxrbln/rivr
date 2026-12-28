@@ -598,27 +598,14 @@ static bool testJitFeatures(Target& T) {
       auto fn2 = (intptr_t (*)(intptr_t))img2.lookup(o2, "caller2");
       if (!fn2 || fn2(5) != 115)
         return fprintf(stderr, "testJitFeatures(cache2): got %lld want 115\n", fn2 ? (long long)fn2(5) : -1ll), false;
-      // Live patch patch_fn -> patchTargetB via GOT if PLT/GOT was used, or via jitPatchRel32 if direct rel32 was used.
-      if (img2.patchGot("patch_fn", (void*)&patchTargetB)) {
-        if (fn2(5) != 315)
-          return fprintf(stderr, "testJitFeatures(patchGot): got %lld want 315\n", (long long)fn2(5)), false;
-      } else if (T.elfMachine == EM_X86_64) {
-        // Direct rel32 call: find 0xE8/0xE9 site in caller2 pointing to patchTargetA and patch in place.
-        u8* p = (u8*)fn2;
-        bool patched = false;
-        for (u32 off = 0; off + 5 <= o2.text.n; off++) {
-          if (p[off] == 0xE8 || p[off] == 0xE9) {
-            i32 disp = 0;
-            memcpy(&disp, p + off + 1, 4);
-            if ((uintptr_t)(p + off + 5 + disp) == (uintptr_t)&patchTargetA) {
-              patched = jitPatchRel32(p + off, (void*)&patchTargetB);
-              break;
-            }
-          }
-        }
-        if (!patched || fn2(5) != 315)
-          return fprintf(stderr, "testJitFeatures(jitPatchRel32): patched=%d got=%lld\n", (int)patched, (long long)fn2(5)), false;
-      }
+#if defined(__x86_64__) && defined(__linux__)
+      // Near-text JitCodeCache hint puts both cross-bundle and host C++ calls within +/-1 GB (zero PLT/GOT!).
+      if (img2.extGot.n != 0 || img2.extRel32.n < 2)
+        return fprintf(stderr, "testJitFeatures(near-text): extGot=%u extRel32=%u\n", img2.extGot.n, img2.extRel32.n), false;
+#endif
+      // Live patch patch_fn -> patchTargetB via unified patchCall() (handles both GOT and direct rel32 sites).
+      if (!img2.patchCall("patch_fn", (void*)&patchTargetB) || fn2(5) != 315)
+        return fprintf(stderr, "testJitFeatures(patchCall): got %lld want 315\n", (long long)fn2(5)), false;
     }
   }
 

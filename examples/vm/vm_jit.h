@@ -5,15 +5,22 @@
 
 #include "codegen/jit.h"
 #include "codegen/target.h"
+#include "comp/compile.h"
 #include "comp/ir.h"
 #include "vm_slab.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 #ifdef __linux__
 #include <pthread.h>
 #endif
@@ -366,3 +373,176 @@ inline Inst* vmEmitVRedFAdd(IRFunc* f, Block* b, const Target& T, Inst* vec, u32
   }
   return sum;
 }
+
+// --- Shared Prioritized Multi-Tier Async Re-JIT Worker (Tier 2 high / Tier 3 low) ---
+// Main thread lowers a bytecode snapshot into an owned IRModule under JitCompileGuard and
+// enqueues it; a lazily started background thread compiles into its own near-text JitCodeCache
+// and resolves export addresses before releasing JitCompileGuard. Main thread polls hasReady
+// (single relaxed atomic load) at safe points and atomically installs + patches callers.
+
+struct VmAsyncExport {
+  std::string name;
+  u64 target = 0;  // VM-defined handle (e.g. JSProto*, LuaProto*, JMethod*)
+  u8 kind = 0;     // VM-defined entry kind (0=entry, 1=fast, 2=osr, ...)
+  void* ptr = nullptr;
+};
+
+struct VmAsyncResult {
+  u64 tag = 0;
+  u64 epoch = 0;
+  u8 tier = 2;
+  JitImage img;
+  Obj obj;
+  std::vector<VmAsyncExport> exports;
+};
+
+struct VmAsyncJob {
+  u64 tag = 0;
+  u64 epoch = 0;
+  u8 tier = 2;
+  u8 prio = 0;  // 0 = high (Tier 2 -O2+jitFast), 1 = low (Tier 3 full -O2)
+  CompileOptions opt;
+  std::unique_ptr<IRModule> M;
+  Vec<JitSym> syms;
+  std::vector<VmAsyncExport> exports;
+
+  void addSym(const char* name, void* addr) {
+    size_t n = std::strlen(name);
+    char* cp = (char*)M->A.alloc(n + 1, 1);
+    std::memcpy(cp, name, n + 1);
+    syms.push(JitSym{cp, addr});
+  }
+  void copySyms(const Vec<JitSym>& src) {
+    for (u32 i = 0; i < src.n; i++)
+      addSym(src[i].name, src[i].addr);
+  }
+  void addExport(const char* name, u64 target = 0, u8 kind = 0) {
+    exports.push_back(VmAsyncExport{name, target, kind, nullptr});
+  }
+};
+
+struct VmAsyncJit {
+  JitCodeCache cache;  // near-text RWX cache owned by async worker (destroyed after worker joins)
+  std::atomic<bool> hasReady{false};
+  std::atomic<u64> completed{0};
+  std::atomic<u64> dropped{0};
+  bool enabled = true;
+
+  static constexpr size_t kMaxPending = 32;
+
+  explicit VmAsyncJit(bool allowWide = true) : allowWide_(allowWide) {}
+  VmAsyncJit(const VmAsyncJit&) = delete;
+  VmAsyncJit& operator=(const VmAsyncJit&) = delete;
+  ~VmAsyncJit() { shutdown(); }
+
+  void shutdown() {
+    bool hadThread = false;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      stop_ = true;
+      highQ_.clear();
+      lowQ_.clear();
+      hadThread = started_;
+    }
+    cv_.notify_all();
+    if (hadThread && worker_.joinable())
+      worker_.join();
+  }
+
+  bool enqueue(std::unique_ptr<VmAsyncJob> job) {
+    if (!enabled || !job || !job->M)
+      return false;
+    std::lock_guard<std::mutex> lk(mu_);
+    if (stop_ || highQ_.size() + lowQ_.size() >= kMaxPending) {
+      dropped.fetch_add(1, std::memory_order_relaxed);
+      return false;
+    }
+    if (!started_) {
+      started_ = true;
+      worker_ = std::thread([this]() { workerLoop(); });
+    }
+    if (job->prio == 0)
+      highQ_.push_back(std::move(job));
+    else
+      lowQ_.push_back(std::move(job));
+    cv_.notify_one();
+    return true;
+  }
+
+  bool drainReady(std::vector<std::unique_ptr<VmAsyncResult>>& out) {
+    if (!hasReady.load(std::memory_order_acquire))
+      return false;
+    std::lock_guard<std::mutex> lk(mu_);
+    for (auto& r : doneQ_)
+      out.push_back(std::move(r));
+    doneQ_.clear();
+    hasReady.store(false, std::memory_order_relaxed);
+    return !out.empty();
+  }
+
+  void flush() {
+    std::unique_lock<std::mutex> lk(mu_);
+    if (!started_)
+      return;
+    doneCv_.wait(lk, [&]() { return highQ_.empty() && lowQ_.empty() && !busy_; });
+  }
+
+private:
+  void workerLoop() {
+    std::unique_ptr<Target> T = vmMakeHostTarget(allowWide_);
+    for (;;) {
+      std::unique_ptr<VmAsyncJob> job;
+      {
+        std::unique_lock<std::mutex> lk(mu_);
+        cv_.wait(lk, [&]() { return stop_ || !highQ_.empty() || !lowQ_.empty(); });
+        if (stop_)
+          return;
+        if (!highQ_.empty()) {
+          job = std::move(highQ_.front());
+          highQ_.pop_front();
+        } else {
+          job = std::move(lowQ_.front());
+          lowQ_.pop_front();
+        }
+        busy_ = true;
+      }
+      std::unique_ptr<VmAsyncResult> res;
+      if (T && job->M) {
+        res = std::make_unique<VmAsyncResult>();
+        res->tag = job->tag;
+        res->epoch = job->epoch;
+        res->tier = job->tier;
+        res->exports = std::move(job->exports);
+        StrBuf err;
+        JitCompileGuard guard;
+        if (jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, &cache))
+          for (auto& ex : res->exports)
+            ex.ptr = res->img.lookup(res->obj, ex.name.c_str());
+        else
+          res.reset();
+      }
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (res) {
+          doneQ_.push_back(std::move(res));
+          hasReady.store(true, std::memory_order_release);
+          completed.fetch_add(1, std::memory_order_relaxed);
+        }
+        busy_ = false;
+      }
+      doneCv_.notify_all();
+    }
+  }
+
+  bool allowWide_ = true;
+  bool started_ = false;
+  bool stop_ = false;
+  bool busy_ = false;
+  std::mutex mu_;
+  std::condition_variable cv_;
+  std::condition_variable doneCv_;
+  std::deque<std::unique_ptr<VmAsyncJob>> highQ_;
+  std::deque<std::unique_ptr<VmAsyncJob>> lowQ_;
+  std::vector<std::unique_ptr<VmAsyncResult>> doneQ_;
+  std::thread worker_;
+};

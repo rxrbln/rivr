@@ -12,6 +12,7 @@
 #include "comp/ir.h"
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #ifdef _MSC_VER
 #include <float.h>
 #endif
@@ -364,7 +365,41 @@ u8* JitCodeCache::reserve(u64 bytes) {
   }
   u64 page = (u64)sysconf(_SC_PAGESIZE);
   u64 sz = alignUp(std::max(chunkBytes, need), page);
-  void* p = mmap(nullptr, sz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  void* p = MAP_FAILED;
+#if defined(__x86_64__) && defined(__linux__)
+  // Probe near host .text (above brk, within +/-1 GB) so direct rel32 calls reach both
+  // host VM runtime helpers and sibling JitCodeCache chunks with zero PLT/GOT indirection.
+  static std::atomic<u64> hintSlot{0};
+  const uintptr_t anchor = alignUp((uintptr_t)(void*)&jitPatchRel32, 1ull << 21);
+  const u64 stride = alignUp(std::max<u64>(16ull << 20, sz), 16ull << 20);
+  auto inRange = [&](void* addr) {
+    i64 d = (i64)(uintptr_t)addr - (i64)anchor;
+    return d >= -(1ll << 30) && d <= (1ll << 30);
+  };
+  for (u32 attempt = 0; attempt < 48 && p == MAP_FAILED; attempt++) {
+    u64 slot = hintSlot.fetch_add(1, std::memory_order_relaxed);
+    u64 off = (256ull << 20) + (slot >> 1) * stride;
+    if (off >= (960ull << 20))
+      break;
+    uintptr_t hint = (slot & 1) ? (anchor > off + (16ull << 20) ? anchor - off : 0) : anchor + off;
+    if (!hint)
+      continue;
+#ifdef MAP_FIXED_NOREPLACE
+    void* q = mmap((void*)hint, sz, PROT_READ | PROT_WRITE | PROT_EXEC,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+#else
+    void* q = mmap((void*)hint, sz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#endif
+    if (q != MAP_FAILED) {
+      if (inRange(q))
+        p = q;
+      else
+        munmap(q, sz);
+    }
+  }
+#endif
+  if (p == MAP_FAILED)
+    p = mmap(nullptr, sz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (p == MAP_FAILED)
     fatal("cannot map %llu bytes for JIT code cache", (unsigned long long)sz);
   chunks.push(Chunk{(u8*)p, sz, 0});
@@ -514,8 +549,11 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
     if (directExt.n) {
       u64 wrap = T.ptrBits() == 32 ? 0xffffffffull : ~0ull;
       for (const Reloc& r : o.relocs)
-        if (r.skind == RS_FUNC && r.sym < directExt.n && directExt[r.sym])
+        if (r.skind == RS_FUNC && r.sym < directExt.n && directExt[r.sym]) {
           T.applyReloc(o, r, L.textVA + r.off, ((u64)(uintptr_t)directExt[r.sym] + r.addend) & wrap);
+          if (r.off > 0 && (o.text[r.off - 1] == 0xE8 || o.text[r.off - 1] == 0xE9))
+            extRel32.push(Pair<Sym, u64>{o.funcs[r.sym].name, L.textVA + r.off - 1});
+        }
     }
     if (extFns.n) {
       Vec<u8> stub;
@@ -820,12 +858,24 @@ bool JitImage::patchGot(const char* name, void* newAddr) {
   if (!name)
     return false;
   std::string_view sv(name);
+  bool any = false;
   for (const auto& e : extGot)
     if (sv == S(e.first)) {
       memcpy((void*)(uintptr_t)e.second, &newAddr, sizeof(void*));
-      return true;
+      any = true;
     }
-  return false;
+  return any;
+}
+
+bool JitImage::patchCall(const char* name, void* newAddr) {
+  if (!name || !newAddr)
+    return false;
+  bool any = patchGot(name, newAddr);
+  std::string_view sv(name);
+  for (const auto& e : extRel32)
+    if (sv == S(e.first))
+      any |= jitPatchRel32((void*)(uintptr_t)e.second, newAddr);
+  return any;
 }
 
 bool jitPatchRel32(void* site, void* target) {
@@ -843,19 +893,23 @@ bool jitPatchRel32(void* site, void* target) {
   return true;
 }
 
-static std::atomic_flag jitCompileLock = ATOMIC_FLAG_INIT;
+static std::recursive_mutex& jitGlobalMutex() {
+  static std::recursive_mutex m;
+  return m;
+}
+
+JitCompileGuard::JitCompileGuard() { jitGlobalMutex().lock(); }
+JitCompileGuard::~JitCompileGuard() { jitGlobalMutex().unlock(); }
 
 bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& img, Obj& o, StrBuf* err,
                   const Vec<JitSym>* hostSyms, const Vec<const char*>* needed, JitCodeCache* cache) {
-  while (jitCompileLock.test_and_set(std::memory_order_acquire))
-    ;
+  JitCompileGuard lock;
   struct Unlock {
     Target& T;
     bool jit;
     ~Unlock() {
       T.jit = jit;
       clearFatalTrap();
-      jitCompileLock.clear(std::memory_order_release);
     }
   } guard{T, T.jit};
   T.jit = true;

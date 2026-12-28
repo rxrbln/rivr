@@ -879,6 +879,8 @@ struct JSProto {
   void* jitFast = nullptr;
   bool jitFastFixed = false;
   bool jitCanAlloc = true;
+  u8 jitTier = 0;
+  bool asyncQueued = false;
 };
 
 struct JitBundle {
@@ -1509,7 +1511,10 @@ struct JSRuntime {
   bool gcMarking = false;
   std::vector<std::unique_ptr<JSProto>> protos;
   JitCodeCache jitCache;
+  VmAsyncJit asyncJit;
   std::vector<std::unique_ptr<JitBundle>> jitBundles;
+  std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
+  u64 jitInvalidEpoch = 1;
   std::unique_ptr<Target> jitTarget;
   std::unordered_map<JSObject*, std::unordered_map<u32, Accessor>> accessors;
   std::unordered_map<JSObject*, std::unordered_map<u32, PropMeta>> propMeta;
@@ -1768,7 +1773,12 @@ struct JSRuntime {
     valArr = nullptr;
   }
   [[gnu::noinline]] JSVal* globalSlotAddr(u32 idx) { return &globals[idx]; }
+  inline u64 jitEpoch() const {
+    return jitInvalidEpoch ^ (protoEpoch * 0x9e3779b97f4a7c15ull) ^ (numFieldEpoch * 0xbf58476d1ce4e5b9ull) ^
+           (objMetaEpoch * 0x94d049bb133111ebull);
+  }
   void invalidateAllJit() {
+    jitInvalidEpoch++;
     for (auto& p : protos) {
       p->jitEntry = nullptr;
       p->jitFast = nullptr;
@@ -1777,6 +1787,48 @@ struct JSRuntime {
       p->osrEntries.clear();
       p->jitTried = false;
       p->jitGenTried = false;
+      p->jitTier = 0;
+      p->asyncQueued = false;
+    }
+  }
+  [[gnu::noinline, gnu::cold]] void installAsyncJit() {
+    std::vector<std::unique_ptr<VmAsyncResult>> ready;
+    if (!asyncJit.drainReady(ready))
+      return;
+    u64 curEp = jitEpoch();
+    for (auto& res : ready) {
+      if (!res)
+        continue;
+      if (res->epoch != curEp) {
+        for (const auto& ex : res->exports)
+          if (ex.target)
+            reinterpret_cast<JSProto*>(ex.target)->asyncQueued = false;
+        continue;
+      }
+      for (const auto& ex : res->exports) {
+        if (!ex.target)
+          continue;
+        JSProto* p = reinterpret_cast<JSProto*>(ex.target);
+        p->asyncQueued = false;
+        if (!ex.ptr)
+          continue;
+        if (ex.kind == 0) {
+          p->jitEntry = (JitEntryFn)ex.ptr;
+          p->jitTried = true;
+          p->jitTier = res->tier;
+        } else if (ex.kind == 1) {
+          p->jitFast = ex.ptr;
+          p->jitFastFixed = true;
+          std::string extSym = "js_p_" + std::to_string(p->id);
+          for (auto& b : jitBundles)
+            b->img.patchCall(extSym.c_str(), ex.ptr);
+          for (auto& ab : asyncBundles)
+            ab->img.patchCall(extSym.c_str(), ex.ptr);
+        } else if (ex.kind == 2) {
+          p->osrEntries[(u32)res->tag] = (JitOsrFn)ex.ptr;
+        }
+      }
+      asyncBundles.push_back(std::move(res));
     }
   }
 
@@ -1864,6 +1916,7 @@ struct JSRuntime {
   }
 
   ~JSRuntime() {
+    asyncJit.shutdown();
     cleanupTier1();
     objPool.forEachChunk([](JSObject* c, size_t n) {
       constexpr u32 kNeedFin = OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS;
@@ -5190,7 +5243,7 @@ struct JSRuntime {
                                     u32 tgt, JSVal& out);
   [[gnu::noinline, gnu::cold]] void execColdOp(bool isGen, JSGenObj* gp, size_t locBase, JSClosure* cl, JSVal thisVal,
                                                const JSVal* args, u32 argc, BcInst in);
-  bool jitCompileBatch(JSProto* root, u32 osrPc = UINT32_MAX);
+  bool jitCompileBatch(JSProto* root, u32 osrPc = UINT32_MAX, bool asyncOnly = false, u8 asyncTier = 2);
 
   // Promises, Generators, Event Loop, Eval, Modules
   JSObject* newPromise();
@@ -33674,6 +33727,8 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     return fromPtr(TAG_OBJ, gObj);
   }
   if (jitEnabled && !proto->hasTry) {
+    if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+      installAsyncJit();
     bool isTinyLeaf = !proto->isCtor && !proto->isMethod && proto->propICs.empty() && proto->callICs.empty() && proto->code.size() <= 24u;
     bool ready = proto->hasLoops ? (++proto->callCount >= 2 &&
                                     (proto->totalBackedges >= (proto->isCtor ? 4096u : 200u) ||
@@ -33681,6 +33736,11 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
                                  : (++proto->callCount >= (isTinyLeaf ? 128u : 1024u));
     if (!proto->jitEntry && !proto->jitTried && proto->id > 0 && ready)
       jitCompileBatch(proto);
+    else if (proto->jitEntry && proto->jitTier > 0 && proto->jitTier < 3 && !proto->asyncQueued && !verifyIr && !dumpIr &&
+             asyncJit.enabled &&
+             ((proto->jitTier == 1 && proto->callCount >= 16u) ||
+              (proto->jitTier == 2 && proto->hasLoops && proto->callCount >= 4096u)))
+      jitCompileBatch(proto, UINT32_MAX, true, (u8)(proto->jitTier + 1));
     if (proto->jitEntry) {
       callStack.push_back(proto);
       ++callDepth;
@@ -42945,9 +43005,11 @@ struct JitLower {
   }
 };
 
-[[gnu::cold]] bool JSRuntime::jitCompileBatch(JSProto* root, u32 osrPc) {
+[[gnu::cold]] bool JSRuntime::jitCompileBatch(JSProto* root, u32 osrPc, bool asyncOnly, u8 asyncTier) {
   if (root->hasTry || root->isAsync)
     return false;
+  if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+    installAsyncJit();
   bool isGenRoot = root->isGen;
   if (isGenRoot) {
     root->jitGenTried = true;
@@ -43148,7 +43210,9 @@ struct JitLower {
     }
   }
 
-  IRModule M;
+  JitCompileGuard jitGuard;
+  auto Mptr = std::make_unique<IRModule>();
+  IRModule& M = *Mptr;
   vmInitModule(M, T);
   Vec<JitSym> syms;
   std::deque<std::string> symNames;
@@ -43160,7 +43224,7 @@ struct JitLower {
     JSProto* cp = asPtr<JSClosure>(v)->proto;
     if (!cp || !cp->jitEntry || inBatch.count(cp) || extJitSyms.count(cp))
       return;
-    symNames.push_back("js_ext_" + std::to_string(extJitSyms.size()));
+    symNames.push_back("js_p_" + std::to_string(cp->id));
     const char* sn = symNames.back().c_str();
     if (cp->jitFast && cp->jitFastFixed) {
       syms.push(JitSym{sn, cp->jitFast});
@@ -43391,6 +43455,7 @@ struct JitLower {
   for (JSProto* p : batch)
     if (p->hasLoops)
       anyLoops = true;
+  bool isDispatchBatch = false;
   if (isDecisionTree) {
     opt.optLevel = 1;
     opt.optSize = 0;
@@ -43416,9 +43481,9 @@ struct JitLower {
       opt.jitFast = true;
   } else if (totalBlocks <= (jl.usedUnboxedLoop ? 400u : 1000u) && maxFuncBlocks <= 260u) {
     opt.optLevel = 2;
-    bool isDispatch = !jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop && !jl.usedSpmdLoop && !jl.usedVec2ObjLoop;
-    opt.optSize = (isDispatch && totalBlocks > 300u) ? 2 : 1;
-    opt.jitFast = isDispatch && totalBlocks > 120u;
+    isDispatchBatch = !jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop && !jl.usedSpmdLoop && !jl.usedVec2ObjLoop;
+    opt.optSize = (isDispatchBatch && totalBlocks > 300u) ? 2 : 1;
+    opt.jitFast = isDispatchBatch && totalBlocks > 120u;
     if (!jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop)
       opt.unroll = 0;
   } else {
@@ -43434,6 +43499,38 @@ struct JitLower {
   opt.assoc = 1;
   opt.verifyIr = verifyIr;
   opt.dumpIr = dumpIr;
+  if (asyncOnly) {
+    if (isGenRoot || !asyncJit.enabled)
+      return false;
+    opt.optLevel = 2;
+    opt.jitFast = (asyncTier <= 2);
+    opt.verifyIr = false;
+    opt.dumpIr = false;
+    auto job = std::make_unique<VmAsyncJob>();
+    job->tag = (u64)osrPc;
+    job->epoch = jitEpoch();
+    job->tier = asyncTier;
+    job->prio = (asyncTier <= 2) ? 0 : 1;
+    job->opt = std::move(opt);
+    job->M = std::move(Mptr);
+    job->copySyms(syms);
+    for (auto& [p, en, fnName, pAlloc] : entries) {
+      (void)pAlloc;
+      p->asyncQueued = true;
+      job->addExport(en.c_str(), (u64)(uintptr_t)p, 0);
+      if (!fnName.empty())
+        job->addExport(fnName.c_str(), (u64)(uintptr_t)p, 1);
+    }
+    if (!osrName.empty())
+      job->addExport(osrName.c_str(), (u64)(uintptr_t)root, 2);
+    return asyncJit.enqueue(std::move(job));
+  }
+  bool tier1FastStart = osrPc == UINT32_MAX && !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled && isDispatchBatch && totalBlocks > 160u;
+  if (tier1FastStart) {
+    opt.optLevel = 1;
+    opt.optSize = 0;
+    opt.jitFast = false;
+  }
   auto bundle = std::make_unique<JitBundle>();
   StrBuf err;
   double tJ0 = vmNowMs();
@@ -43448,6 +43545,7 @@ struct JitLower {
     fprintf(stderr, "  [jit] %-20s osr=%4d funcs=%2zu blocks=%3u maxB=%3u O%u%s time=%6.2f ms\n", root->name.c_str(),
             osrPc == UINT32_MAX ? -1 : (int)osrPc, batch.size(), totalBlocks, maxFuncBlocks, opt.optLevel,
             opt.optSize ? "s" : "", cms);
+  u8 installedTier = (opt.optLevel < 2) ? 1 : (opt.jitFast ? 2 : 3);
   if (isGenRoot) {
     if (void* ptr = bundle->img.lookup(bundle->obj, "js_gen_0")) {
       root->jitGen = (JitGenFn)ptr;
@@ -43459,6 +43557,7 @@ struct JitLower {
       p->jitEntry = (JitEntryFn)ptr;
       p->jitTried = true;
       p->jitCanAlloc = pAlloc;
+      p->jitTier = installedTier;
       if (!fnName.empty()) {
         if (void* fp = bundle->img.lookup(bundle->obj, fnName.c_str())) {
           p->jitFast = fp;
@@ -45763,6 +45862,19 @@ async function run_round7_async() {
   printf("Core JS Round 5 (ReV/Mod/DupGrp/ResAB/AtomWait/SumP/IterCat/Upsert/Norm/Intl3/Blob/Comp/Subtle/DOM): %s\n", r5Ok ? "OK" : "FAIL");
   printf("Core JS Round 6 (SVZ/-0/sort/JSON/protoEpoch/ASI/TAset/dgram/vm/MsgCh/WebSocket): %s\n", r6Ok ? "OK" : "FAIL");
   printf("Core JS Round 7 (TDZ/const/for-let/strict/Intl2/URLPat/BC/species/hash/hkdf/cp/glob): %s\n", r7Ok ? "OK" : "FAIL");
+  {
+    JSProto* fibP = asPtr<JSClosure>(cases[0].fn)->proto;
+    rt.jitCompileBatch(fibP, UINT32_MAX, true, 2);
+    rt.asyncJit.flush();
+    rt.installAsyncJit();
+    JSVal a20 = fromNum(20);
+    JSVal r20 = rt.call(cases[0].fn, JS_UNDEF, &a20, 1);
+    bool asyncOk = (fibP->jitTier == 2 && rt.asyncJit.completed.load() >= 1 && rt.toString(r20) == "6765");
+    if (!asyncOk) {
+      fprintf(stderr, "FAIL JS async re-JIT: tier=%u res=%s\n", fibP->jitTier, rt.toString(r20).c_str());
+      ok = false;
+    }
+  }
   if (runTier1SelfTests(dumpIr, verifyIr) != 0)
     ok = false;
   return ok ? 0 : 1;

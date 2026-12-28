@@ -350,6 +350,9 @@ struct JMethod {
   uint32_t irFuncIdx = ~0u;
   void* jitFn = nullptr;
   void* jitTramp = nullptr;
+  uint32_t jitCalls = 0;
+  uint8_t jitTier = 0;
+  bool asyncQueued = false;
   JClass* owner = nullptr;
 
   int32_t lineForPc(size_t pc) const {
@@ -1540,8 +1543,56 @@ struct JvmRuntime {
   std::vector<std::string> classPaths;
   std::unordered_map<std::string, std::unique_ptr<JarArchive>> jarCache;
   JitCodeCache jitCache;
+  VmAsyncJit asyncJit;
   std::vector<std::unique_ptr<OwnedJit>> extraJits;
+  std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
   std::vector<JitFrameRange> jitFrames;
+  JitImage* mainJitImg = nullptr;
+  uint64_t chaEpoch = 1;
+  ~JvmRuntime() { asyncJit.shutdown(); }
+  [[gnu::noinline, gnu::cold]] void enqueueAsyncMethod(JMethod* m, uint8_t targetTier);
+  [[gnu::noinline, gnu::cold]] void installAsyncJit() {
+    std::vector<std::unique_ptr<VmAsyncResult>> ready;
+    if (!asyncJit.drainReady(ready))
+      return;
+    for (auto& res : ready) {
+      if (!res)
+        continue;
+      if (res->epoch != chaEpoch) {
+        for (const auto& ex : res->exports)
+          if (ex.target)
+            reinterpret_cast<JMethod*>(ex.target)->asyncQueued = false;
+        continue;
+      }
+      std::vector<JitFrameRange> added;
+      for (const auto& ex : res->exports) {
+        if (!ex.target)
+          continue;
+        JMethod* m = reinterpret_cast<JMethod*>(ex.target);
+        m->asyncQueued = false;
+        if (!ex.ptr)
+          continue;
+        m->jitFn = ex.ptr;
+        m->jitTramp = nullptr;
+        m->jitTier = res->tier;
+        added.push_back({(uintptr_t)ex.ptr, 0, m->owner, m});
+        if (mainJitImg)
+          mainJitImg->patchCall(ex.name.c_str(), ex.ptr);
+        for (auto& oj : extraJits)
+          oj->img.patchCall(ex.name.c_str(), ex.ptr);
+        for (auto& ab : asyncBundles)
+          ab->img.patchCall(ex.name.c_str(), ex.ptr);
+      }
+      if (!added.empty()) {
+        std::sort(added.begin(), added.end(), [](const JitFrameRange& a, const JitFrameRange& b) { return a.lo < b.lo; });
+        uintptr_t imgEnd = (uintptr_t)res->img.base + (uintptr_t)res->img.size;
+        for (size_t k = 0; k < added.size(); k++)
+          added[k].hi = (k + 1 < added.size()) ? added[k + 1].lo : imgEnd;
+        jitFrames.insert(jitFrames.end(), added.begin(), added.end());
+      }
+      asyncBundles.push_back(std::move(res));
+    }
+  }
   std::unordered_map<std::string, JHeader*> loggers;
   uint32_t loadedGroups = 0;
   bool jitEnabled = false, jitVerifyIr = false, jitDumpIr = false, eagerJitAll = true;
@@ -3366,6 +3417,7 @@ struct JvmRuntime {
     JClass* ptr = cls.get();
     classMap[ptr->name] = ptr;
     classes.push_back(std::move(cls));
+    chaEpoch++;
     finalizeLayout(ptr);
     return ptr;
   }
@@ -7687,8 +7739,16 @@ static void jvmHostClinit(void* clsPtr) {
 // --- Dispatch helpers (Interpreter <-> JIT bridge & dynamic virtual dispatch) ---
 
 [[gnu::noinline, gnu::cold]] static bool callJitFn(JMethod* m, const std::vector<JVal>& args, JVal& out) {
+  if (gRt && __builtin_expect(gRt->asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+    gRt->installAsyncJit();
   if (!m || !m->jitFn)
     return false;
+  if (gRt && m->jitTier > 0 && m->jitTier < 3 && !m->asyncQueued && !gRt->jitVerifyIr && !gRt->jitDumpIr &&
+      gRt->asyncJit.enabled) {
+    uint32_t c = ++m->jitCalls;
+    if ((m->jitTier == 1 && c >= 64u) || (m->jitTier == 2 && c >= 4096u))
+      gRt->enqueueAsyncMethod(m, (uint8_t)(m->jitTier + 1));
+  }
   size_t n = args.size();
   bool allIntRef = true;
   for (const JVal& a : args)
@@ -7826,6 +7886,14 @@ static uint64_t jvmInvokeMethodRaw(void* clsPtr, void* methodPtr, uint64_t* rawA
   if (!m->isStatic && !rawArgs[0])
     jvmThrowOob(0, 0, 0);
   if (gRt->jitEnabled && m->jitFn) {
+    if (__builtin_expect(gRt->asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+      gRt->installAsyncJit();
+    if (m->jitTier > 0 && m->jitTier < 3 && !m->asyncQueued && !gRt->jitVerifyIr && !gRt->jitDumpIr &&
+        gRt->asyncJit.enabled) {
+      uint32_t c = ++m->jitCalls;
+      if ((m->jitTier == 1 && c >= 64u) || (m->jitTier == 2 && c >= 4096u))
+        gRt->enqueueAsyncMethod(m, (uint8_t)(m->jitTier + 1));
+    }
     bool hasFp = false;
     for (JType pt : m->params)
       if (pt == JT_FLOAT || pt == JT_DOUBLE)
@@ -38533,7 +38601,8 @@ struct JvmJit {
     void* fn = nullptr;
     uint32_t sigCode = 0;
   };
-  IRModule M;
+  std::unique_ptr<IRModule> Mptr = std::make_unique<IRModule>();
+  IRModule& M = *Mptr;
   JitImage img;
   Obj obj;
   std::unordered_map<std::string, uint32_t> hostFnIdx;
@@ -47341,6 +47410,7 @@ struct JvmJit {
   }
 
   __attribute__((noinline, cold)) bool compileInto(JvmRuntime& rt, JitImage& outImg, Obj& outObj, bool verifyIr, bool dumpIr, bool pendingOnly) {
+    JitCompileGuard jitGuard;
     std::unique_ptr<Target> T = vmMakeHostTarget(true);
     if (!T)
       return fprintf(stderr, "jvm: host target not supported for JIT\n"), false;
@@ -47987,9 +48057,9 @@ struct JvmJit {
         totalUserBlocks += M.funcs[fi]->blocks.n;
       CompileOptions opt;
       bool giantIntModule = totalUserBlocks > 180 && !hasDeepFpLoop && simdOuterCount == 0 && !anySelfPeel;
-      opt.optLevel = 2;
-      opt.jitFast = giantIntModule || simdOuterCount > 0;
-      opt.optSize = ((anySelfPeel || hasDeepFpLoop || totalUserBlocks <= 90) && simdOuterCount == 0 && totalUserBlocks <= 240) ? 0 : 1;
+      opt.optLevel = pendingOnly ? 1 : 2;
+      opt.jitFast = !pendingOnly && (giantIntModule || simdOuterCount > 0);
+      opt.optSize = (!pendingOnly && (anySelfPeel || hasDeepFpLoop || totalUserBlocks <= 90) && simdOuterCount == 0 && totalUserBlocks <= 240) ? 0 : 1;
       opt.noLoopVec = true;  // JvmJit handles outer/inner SIMD; strict Java assoc=0 blocks RIR FP reductions
       if (!opt.optSize || totalUserBlocks > 120) {
         opt.noSlp = true;
@@ -48011,13 +48081,18 @@ struct JvmJit {
             }
         return fprintf(stderr, "jvm: jitCompileIR failed: %s\n", err.c_str()), false;
       }
+      if (!pendingOnly)
+        rt.mainJitImg = &outImg;
+      uint8_t instTier = (opt.optLevel < 2) ? 1 : (opt.jitFast ? 2 : 3);
       std::vector<JitFrameRange> added;
       for (size_t ci = 0; ci < rt.classes.size(); ci++)
         for (auto& m : rt.classes[ci]->methods)
           if (m.irFuncIdx != ~0u) {
             m.jitFn = outImg.lookup(outObj, m.symName.c_str());
-            if (m.jitFn)
+            if (m.jitFn) {
+              m.jitTier = instTier;
               added.push_back({(uintptr_t)m.jitFn, 0, rt.classes[ci].get(), &m});
+            }
             m.irFuncIdx = ~0u;
           }
       registerJitFrames(outImg, added);
@@ -48068,8 +48143,10 @@ struct JvmJit {
         for (auto& cm : fastTierMethods)
           if (cm.second->irFuncIdx != ~0u) {
             cm.second->jitFn = oj->img.lookup(oj->obj, cm.second->symName.c_str());
-            if (cm.second->jitFn)
+            if (cm.second->jitFn) {
+              cm.second->jitTier = 1;
               fadded.push_back({(uintptr_t)cm.second->jitFn, 0, cm.first, cm.second});
+            }
             cm.second->irFuncIdx = ~0u;
           }
         registerJitFrames(oj->img, fadded);
@@ -48090,20 +48167,74 @@ struct JvmJit {
     return true;
   }
 
+  ~JvmJit() {
+    if (gRt && gRt->mainJitImg == &img)
+      gRt->mainJitImg = nullptr;
+  }
   bool compile(JvmRuntime& rt, bool verifyIr, bool dumpIr) {
     return compileInto(rt, img, obj, verifyIr, dumpIr, false);
   }
 };
+
+[[gnu::noinline, gnu::cold]] void JvmRuntime::enqueueAsyncMethod(JMethod* m, uint8_t targetTier) {
+  if (!m || !m->owner || m->code.empty() || m->asyncQueued || !asyncJit.enabled)
+    return;
+  JitCompileGuard jitGuard;
+  std::unique_ptr<Target> T = vmMakeHostTarget(true);
+  if (!T)
+    return;
+  JvmJit aj;
+  vmInitModule(aj.M, *T);
+  aj.simdF64Lanes = vmSimdF64Lanes(*T, VC_FLOAT | VC_CMP | VC_LT | VC_LOGIC);
+  aj.canVec2F64 = aj.simdF64Lanes >= 2 && T->vec.slp && T->vec.lanes >= 16 &&
+                  ((T->vec.caps[IT_VF64 - IT_V8] & VC_FLOAT) == VC_FLOAT);
+  aj.usesFieldReflect = true;
+  if (m->symName.empty())
+    m->symName = m->owner->name + "$" + m->name + "$" + m->desc;
+  IRFunc* f = vmAddIRFunc(aj.M, m->symName.c_str(), toIRType(m->ret), {}, true);
+  if (!m->isStatic)
+    f->paramTy.push(IT_W);
+  for (JType p : m->params)
+    f->paramTy.push(toIRType(p));
+  f->nparams = f->paramTy.n;
+  m->irFuncIdx = f->index;
+  aj.nUserFuncs = aj.M.funcs.n;
+  bool ok = aj.lowerMethod(*this, *m->owner, *m, f);
+  m->irFuncIdx = ~0u;
+  if (!ok)
+    return;
+  m->asyncQueued = true;
+  auto job = std::make_unique<VmAsyncJob>();
+  job->epoch = chaEpoch;
+  job->tier = targetTier;
+  job->prio = (targetTier <= 2) ? 0 : 1;
+  job->opt.optLevel = 2;
+  job->opt.jitFast = (targetTier <= 2);
+  job->opt.optSize = (targetTier <= 2) ? 1 : 0;
+  job->opt.noLoopVec = true;
+  job->opt.noSlp = (targetTier <= 2);
+  job->opt.unroll = (targetTier <= 2) ? 0 : 1;
+  job->opt.contract = false;
+  job->opt.assoc = 0;
+  job->opt.mathErrno = false;
+  job->opt.strictAlias = 1;
+  job->M = std::move(aj.Mptr);
+  job->copySyms(aj.hostSyms);
+  job->addExport(m->symName.c_str(), (u64)(uintptr_t)m, 0);
+  asyncJit.enqueue(std::move(job));
+}
 
 __attribute__((noinline, cold)) static void* jvmEnsureJitTramp(JvmRuntime& rt, JMethod* m) {
   if (!m || !m->jitFn || !rt.jitEnabled)
     return nullptr;
   if (m->jitTramp)
     return m->jitTramp;
+  JitCompileGuard jitGuard;
   std::unique_ptr<Target> T = vmMakeHostTarget(true);
   if (!T)
     return nullptr;
-  IRModule M;
+  std::unique_ptr<IRModule> Mptr = std::make_unique<IRModule>();
+  IRModule& M = *Mptr;
   vmInitModule(M, *T);
   Vec<JitSym> syms;
   IRFunc* tgt = vmAddIRFunc(M, "_tgt", toIRType(m->ret), {}, false);

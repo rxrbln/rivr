@@ -55,6 +55,7 @@ struct JitImage {
   void* funcTable = nullptr;       // Windows: the registered function table
   Vec<void*> dlHandles;            // dlopen handles for external shared libraries
   Vec<Pair<Sym, u64>> extGot;      // external symbol name -> GOT slot address (for runtime patching)
+  Vec<Pair<Sym, u64>> extRel32;    // external symbol name -> direct x86-64 rel32 call/jmp site (0xE8/0xE9)
   struct TlsState* tls = nullptr;  // the threads' blocks of thread-local variables
 
   JitImage() = default;
@@ -67,6 +68,15 @@ struct JitImage {
   void* lookup(const Obj& o, const char* name) const;
   const SafepointEntry* lookupSafepoint(const Obj& o, const void* pc) const;
   bool patchGot(const char* name, void* newAddr);
+  bool patchCall(const char* name, void* newAddr);
+};
+
+// Re-entrant lock serializing compiler / strtab access across main and async JIT worker threads.
+struct JitCompileGuard {
+  JitCompileGuard();
+  ~JitCompileGuard();
+  JitCompileGuard(const JitCompileGuard&) = delete;
+  JitCompileGuard& operator=(const JitCompileGuard&) = delete;
 };
 
 // Patch an x86-64 direct rel32 call/jmp instruction (opcode 0xE8/0xE9) in place.

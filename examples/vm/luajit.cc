@@ -1057,12 +1057,16 @@ struct LuaProto {
   JitEntryFn jitEntry = nullptr;
   void* jitFast = nullptr;
   bool jitFastFixed = false, jitFastNeedsNret1 = false;
+  u8 jitTier = 0;
+  bool asyncQueued = false;
   JitCoroFn jitCoro = nullptr;
   void clearJit() {
     jitEntry = nullptr;
     jitFast = nullptr;
     jitFastFixed = false;
     jitFastNeedsNret1 = false;
+    jitTier = 0;
+    asyncQueued = false;
   }
   [[gnu::noinline, gnu::cold]] void invalidateWithUsers() {
     if (jitEntry) {
@@ -1661,7 +1665,10 @@ struct VM {
   std::deque<u64> globalVals;
   std::vector<LuaString*> globalNames;
   JitCodeCache jitCache;
+  VmAsyncJit asyncJit;
   std::vector<std::unique_ptr<JitImage>> jitImages;
+  std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
+  u64 jitInvalidEpoch = 1;
 
   // Fast bump-pointer slab for inline JIT table allocation (capped by gcThreshold)
   LuaTable* tblBump = nullptr;
@@ -1865,6 +1872,7 @@ struct VM {
     target = vmMakeHostTarget(true);
   }
   [[gnu::cold]] ~VM() {
+    asyncJit.shutdown();
     std::free(gcMarkBuf);
     gcMarkBuf = nullptr;
     while (allThreads) {
@@ -4887,7 +4895,53 @@ struct VM {
   [[gnu::noinline]] u64 writeFileImpl(LuaFile* f, const u64* args, u64 nargs, u64 startArg, u64 id, bool isMethod);
   [[gnu::noinline]] u64 makeLinesImpl(LuaFile* f, bool closeOnEof, const u64* args, u64 nargs, u64 fmtStart);
   u64 readFileImpl(LuaFile* f, const u64* fmts, u64 nfmts);
-  JitEntryFn jitCompile(LuaProto* root, i32 osrHeadPc = -1);
+  inline u64 jitEpoch() const {
+    return jitInvalidEpoch ^ ((u64)protoEpoch * 0x9e3779b97f4a7c15ull) ^ (numSlotEpoch * 0xbf58476d1ce4e5b9ull);
+  }
+  [[gnu::noinline, gnu::cold]] void installAsyncJit() {
+    std::vector<std::unique_ptr<VmAsyncResult>> ready;
+    if (!asyncJit.drainReady(ready))
+      return;
+    u64 curEp = jitEpoch();
+    for (auto& res : ready) {
+      if (!res)
+        continue;
+      if (res->epoch != curEp) {
+        for (const auto& ex : res->exports)
+          if (ex.target)
+            reinterpret_cast<LuaProto*>(ex.target)->asyncQueued = false;
+        continue;
+      }
+      for (const auto& ex : res->exports) {
+        if (!ex.target)
+          continue;
+        LuaProto* p = reinterpret_cast<LuaProto*>(ex.target);
+        p->asyncQueued = false;
+        if (!ex.ptr)
+          continue;
+        if (ex.kind == 0) {
+          p->jitEntry = (JitEntryFn)ex.ptr;
+          p->jitTried = true;
+          p->jitTier = res->tier;
+          std::string esym = "lua_pe_" + u64Str((u64)(uintptr_t)p);
+          for (auto& im : jitImages)
+            im->patchCall(esym.c_str(), ex.ptr);
+          for (auto& ab : asyncBundles)
+            ab->img.patchCall(esym.c_str(), ex.ptr);
+        } else if (ex.kind == 1) {
+          p->jitFast = ex.ptr;
+          p->jitFastFixed = true;
+          std::string fsym = "lua_pf_" + u64Str((u64)(uintptr_t)p);
+          for (auto& im : jitImages)
+            im->patchCall(fsym.c_str(), ex.ptr);
+          for (auto& ab : asyncBundles)
+            ab->img.patchCall(fsym.c_str(), ex.ptr);
+        }
+      }
+      asyncBundles.push_back(std::move(res));
+    }
+  }
+  JitEntryFn jitCompile(LuaProto* root, i32 osrHeadPc = -1, bool asyncOnly = false, u8 asyncTier = 2);
   JitEntryFn jitCompileForOsr(LuaProto* fn, LuaClosure* cl, size_t lpc, u64* R);
   JitCoroFn jitCompileCoro(LuaProto* fn);
 };
@@ -7100,7 +7154,9 @@ void VM::ffiWriteField(const CField& f, void* structBase, u64 val, u32 vlaMaxEle
   cb->img = std::make_unique<JitImage>();
   cd->cb = cb;
 
-  IRModule M;
+  JitCompileGuard jitGuard;
+  auto Mptr = std::make_unique<IRModule>();
+  IRModule& M = *Mptr;
   vmInitModule(M, *target);
   Vec<JitSym> syms;
   u32 bridgeIdx = 0;
@@ -19218,6 +19274,8 @@ u64 VM::call(u64 callee, u64* args, u64 nargs, u16 nwant) {
   LuaClosure* cl = asClosure(callee);
   LuaProto* fn = cl->proto;
   fn->callCount++;
+  if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+    installAsyncJit();
   if (jitEnabled && !anyHookActive() && target && !cl->env && !fn->hasCustomEnv && !fn->jitEntry && !fn->jitTried && !fn->capturesOwnLocals) {
     // Smart tier-up:
     // - Loop functions without GETFIELD/SETFIELD (fannkuch, mandelbrot, nsieve, spectralnorm) JIT on call #1!
@@ -19252,6 +19310,11 @@ u64 VM::call(u64 callee, u64* args, u64 nargs, u16 nwant) {
       if (ready)
         jitCompile(fn);
     }
+  } else if (jitEnabled && !anyHookActive() && target && !cl->env && !fn->hasCustomEnv && fn->jitEntry &&
+             fn->jitTier > 0 && fn->jitTier < 3 && !fn->asyncQueued && !verifyIr && !dumpIr && asyncJit.enabled &&
+             ((fn->jitTier == 1 && fn->callCount >= 64u) ||
+              (fn->jitTier == 2 && fn->hasLoops && fn->callCount >= 4096u))) {
+    jitCompile(fn, -1, true, (u8)(fn->jitTier + 1));
   }
   LuaThread* activeTh = threadStack.empty() ? nullptr : threadStack.back();
   if (activeTh)
@@ -31765,10 +31828,13 @@ struct ExtJitSym {
   B.ret(cur, call);
 }
 
-[[gnu::cold]] JitEntryFn VM::jitCompile(LuaProto* root, i32 osrHeadPc) {
-  root->jitTried = true;
+[[gnu::cold]] JitEntryFn VM::jitCompile(LuaProto* root, i32 osrHeadPc, bool asyncOnly, u8 asyncTier) {
+  if (!asyncOnly)
+    root->jitTried = true;
   if (!target || root->hasCustomEnv)
     return nullptr;
+  if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+    installAsyncJit();
   if (root->capturesOwnLocals && (osrHeadPc < 0 || !canOsrWithCaptures(root, (size_t)osrHeadPc)))
     return nullptr;
   // Keep potentially recursive / unwarmed tail-call functions in the O(1)-stack interpreter.
@@ -31847,7 +31913,9 @@ struct ExtJitSym {
     }
     return false;
   };
-  IRModule M;
+  JitCompileGuard jitGuard;
+  auto Mptr = std::make_unique<IRModule>();
+  IRModule& M = *Mptr;
   vmInitModule(M, *target);
   Vec<JitSym> syms;
   std::deque<std::string> symNames;
@@ -31943,12 +32011,12 @@ struct ExtJitSym {
       if (extJitSyms.count(cp))
         return;
       ExtJitSym es;
-      symNames.push_back("lua_ext_" + u64Str(extJitSyms.size()));
+      symNames.push_back("lua_pe_" + u64Str((u64)(uintptr_t)cp));
       const char* sn = symNames.back().c_str();
       syms.push(JitSym{sn, (void*)cp->jitEntry});
       es.entryIdx = vmAddIRFunc(M, sn, IT_W, {IT_W, IT_W, IT_W, IT_W}, false)->index;
       if (cp->jitFast && cp->jitFastFixed && cp->nparams <= 6) {
-        symNames.push_back("lua_extf_" + u64Str(extJitSyms.size()));
+        symNames.push_back("lua_pf_" + u64Str((u64)(uintptr_t)cp));
         const char* fsn = symNames.back().c_str();
         syms.push(JitSym{fsn, cp->jitFast});
         IRFunc* ff = vmAddIRFunc(M, fsn, IT_W, {IT_W, IT_W}, false);
@@ -32419,6 +32487,33 @@ struct ExtJitSym {
     opt.noLoopVec = true;
     opt.noSlp = true;
   }
+  if (asyncOnly) {
+    if (!asyncJit.enabled)
+      return nullptr;
+    opt.optLevel = 2;
+    opt.jitFast = (asyncTier <= 2);
+    opt.verifyIr = false;
+    opt.dumpIr = false;
+    auto job = std::make_unique<VmAsyncJob>();
+    job->tag = (u64)(uintptr_t)root;
+    job->epoch = jitEpoch();
+    job->tier = asyncTier;
+    job->prio = (asyncTier <= 2) ? 0 : 1;
+    job->opt = std::move(opt);
+    job->M = std::move(Mptr);
+    job->copySyms(syms);
+    for (auto& e : entries) {
+      e.first->asyncQueued = true;
+      job->addExport(e.second.c_str(), (u64)(uintptr_t)e.first, e.second == "lua_g_0" ? 1 : 0);
+    }
+    asyncJit.enqueue(std::move(job));
+    return nullptr;
+  }
+  bool tier1FastStart = osrHeadPc < 0 && !root->isNumeric && !isDecisionTree && !dumpIr && !verifyIr && asyncJit.enabled && totalBlocks > 160u;
+  if (tier1FastStart) {
+    opt.optLevel = 1;
+    opt.jitFast = false;
+  }
   auto img = std::make_unique<JitImage>();
   Obj o;
   StrBuf err;
@@ -32426,6 +32521,7 @@ struct ExtJitSym {
     std::fprintf(stderr, "luajit: JIT failed for '%s': %s\n", root->name.c_str(), err.c_str());
     return nullptr;
   }
+  u8 installedTier = (opt.optLevel < 2) ? 1 : (opt.jitFast ? 2 : 3);
   for (auto& e : entries)
     if (void* p = img->lookup(o, e.second.c_str())) {
       if (e.second == "lua_g_0") {
@@ -32434,6 +32530,7 @@ struct ExtJitSym {
       } else {
         e.first->jitEntry = (JitEntryFn)p;
         e.first->jitTried = true;
+        e.first->jitTier = installedTier;
         jitCompiled++;
       }
     }
@@ -32449,7 +32546,9 @@ struct ExtJitSym {
   if (!target || fn->isVararg || fn->hasCustomEnv || fn->hasTBC || fn->capturesOwnLocals ||
       fn->code.empty() || fn->code.back().op != OP_RET || fn->code.size() > 512)
     return nullptr;
-  IRModule M;
+  JitCompileGuard jitGuard;
+  auto Mptr = std::make_unique<IRModule>();
+  IRModule& M = *Mptr;
   vmInitModule(M, *target);
   Vec<JitSym> syms;
   IRFunc* f = vmAddIRFunc(M, "lua_coro_0", IT_W, {IT_W, IT_W, IT_W, IT_W, IT_W}, true);
@@ -33180,7 +33279,9 @@ struct ExtJitSym {
     }
   }
 
-  IRModule M;
+  JitCompileGuard jitGuard;
+  auto Mptr = std::make_unique<IRModule>();
+  IRModule& M = *Mptr;
   vmInitModule(M, *target);
   Vec<JitSym> syms;
   HostDecls H(M, syms);
@@ -36456,6 +36557,27 @@ end
     allOk &= match;
     std::printf("%-18s %12.3f %12.3f %9.1fx %14s %s\n", c.name, msI, msJ, msJ > 0 ? msI / msJ : 0.0,
                 vmJ.toString(resJ).c_str(), match ? "OK" : "MISMATCH");
+  }
+  // Verify multi-tier async re-JIT promotion (Tier 1 -> Async Tier 2 -> Tier 3 + epoch guard)
+  {
+    VM vmA;
+    vmA.jitEnabled = true;
+    vmA.verifyIr = verifyIr;
+    const char* aSrc = "local function f(n) local s=0 for i=1,n do s=s+i end return s end return f";
+    Parser P(vmA, aSrc, std::strlen(aSrc));
+    LuaProto* ch = P.compileChunk("async_test");
+    u64 fVal = vmA.call(valClosure(vmA.makeClosure(ch)), nullptr, 0, 1);
+    LuaProto* fp = asClosure(fVal)->proto;
+    u64 arg = valNum(100.0);
+    vmA.call(fVal, &arg, 1, 1);
+    vmA.jitCompile(fp, -1, true, 2);
+    vmA.asyncJit.flush();
+    vmA.installAsyncJit();
+    u64 r2 = vmA.call(fVal, &arg, 1, 1);
+    bool aOk = (fp->jitTier == 2 && vmA.asyncJit.completed.load() >= 1 && rawLuaEq(r2, valNum(5050.0)));
+    allOk &= aOk;
+    if (!aOk)
+      std::fprintf(stderr, "FAIL lua async re-JIT: tier=%u res=%s\n", fp->jitTier, vmA.toString(r2).c_str());
   }
   return allOk;
 }

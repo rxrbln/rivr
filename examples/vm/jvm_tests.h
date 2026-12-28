@@ -15892,6 +15892,16 @@ __attribute__((noinline, cold)) static int runSelfTest(bool bench, bool verifyIr
     return 1;
   if (!runI(bench ? "TreeNode.gc(800)" : "TreeNode.gc(400)", mGc, bench ? 800 : 400, 1, -1))
     return 1;
+  // Verify multi-tier async re-JIT promotion (enqueueAsyncMethod -> flush -> installAsyncJit -> invoke)
+  {
+    mFib->jitTier = 1;
+    rt.enqueueAsyncMethod(mFib, 2);
+    rt.asyncJit.flush();
+    rt.installAsyncJit();
+    int32_t r20 = mFib->jitFn ? (int32_t)((intptr_t (*)(intptr_t))mFib->jitFn)(20) : -1;
+    if (mFib->jitTier != 2 || rt.asyncJit.completed.load() < 1 || r20 != 6765)
+      return fprintf(stderr, "FAIL JVM async re-JIT: tier=%u res=%d\n", mFib->jitTier, r20), 1;
+  }
 
   printf("ALL TESTS PASSED (interpreter == RIR JIT; gcRuns=%zu, slabs=%zu)\n", gHeap.gcRuns, gHeap.slabs.size());
   gHeap.freeAll();
