@@ -2634,7 +2634,8 @@ RIVR_NOINLINE static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
         if (L > s)
           extra = i->imm >= 2 ? (u32)i->imm + (L - s > 1 ? 1u : 0u) : (L - s > 1 ? 2u : 1u);
       } else if (i->op == ::Op::VRed) {
-        extra = i->aux == 1 && laneBytes(i->args[0]->ty) < 8 ? (laneBytes(i->args[0]->ty) == 1 ? 3u : 1u) : 2u;
+        u32 lb = laneBytes(i->args[0]->ty);
+        extra = i->aux != 1 || lb == 8 || (lb == 4 && (sel.exts & EXT_ZVE32F)) ? 2u : (lb == 1 ? 3u : 1u);  // exactSum
       } else if (i->op == ::Op::VFirst) {
         extra = 1;
       } else if (i->op == ::Op::VIota && !(i->args[0]->op == ::Op::Const && i->args[0]->imm == 0)) {

@@ -159,6 +159,16 @@ F large(int* restrict o, int (*restrict m)[N], int n) {
   }
 }
 
+// an inner sum of lanes that are zero or not, exact, beside a splat for all rounds
+__attribute__((noinline)) int equals(const int* p, int m, int z) {
+  int s = 0;
+  for (int k = 0; k < m; k++)
+    for (int j = z; j < 2; j++)
+      if (p[0] == p[j])
+        s += 7;
+  return s;
+}
+
 static u32 mix(u32 r, u32 v) { return (r ^ v) * 16777619u + (r >> 13); }
 #define SHOW(name, T, p, n) { u32 r = 7; const T* q = p; for (int i = 0; i < (n); i++) r = mix(r, (u32)(long long)(q[i] * 4ll)); U(r); }
 
@@ -194,6 +204,7 @@ int main(void) {
   rows(ib, N); SHOW(rows, int, ib[0], N * N);
   above(ib, N); SHOW(above, int, ib[0], N * N);
   alias(ib[2] + 5, ib, N); SHOW(alias, int, ib[0], N * N);
+  U(equals(ib[3], 5, -90));
   NL;
   return 0;
 }
