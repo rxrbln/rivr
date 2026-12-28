@@ -116,29 +116,39 @@ struct VmSlabPool {
       T* c = chunks[ci];
       size_t chunkLive = 0;
       for (size_t i = 0; i < CHUNK; i++) {
+        if (i + 4 < CHUNK)
+          __builtin_prefetch(&c[i + 4], 1, 0);
         T& o = c[i];
         u32 fl = o.flags;
-        if (!(fl & liveMask))
+        if (!(fl & liveMask)) {
+          if (chunkLive) {
+            o.nextFree = freeList;
+            freeList = &o;
+          }
           continue;
+        }
         if (fl & keepMask) {
           o.flags = fl & ~clearMask;
+          if (!chunkLive && i) {
+            for (size_t j = 0; j < i; j++) {
+              c[j].nextFree = freeList;
+              freeList = &c[j];
+            }
+          }
           chunkLive++;
         } else {
           finalize(o);
           o.flags = 0;
+          if (chunkLive) {
+            o.nextFree = freeList;
+            freeList = &o;
+          }
         }
       }
       totalLive += chunkLive;
       if (chunkLive == 0) {
         chunkEmpty[ci] = 1;
         emptyChunks.push_back(ci);
-      } else {
-        for (size_t i = 0; i < CHUNK; i++) {
-          if (!(c[i].flags & liveMask)) {
-            c[i].nextFree = freeList;
-            freeList = &c[i];
-          }
-        }
       }
     }
     live = totalLive;

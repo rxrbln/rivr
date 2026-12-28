@@ -6,11 +6,14 @@
 #include "codegen/jit.h"
 #include "codegen/target.h"
 #include "comp/ir.h"
+#include "vm_slab.h"
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#include <string>
 #ifdef __linux__
 #include <pthread.h>
 #endif
@@ -79,6 +82,41 @@ inline IRFunc* vmAddIRFunc(IRModule& M, const char* name, u8 ret, std::initializ
   f->nparams = f->paramTy.n;
   M.funcs.push(f);
   return f;
+}
+
+inline bool vmReadFile(const char* path, std::string& out) {
+  FILE* fp = std::fopen(path, "rb");
+  if (!fp)
+    return false;
+  char buf[4096];
+  size_t n;
+  while ((n = std::fread(buf, 1, sizeof(buf), fp)) > 0)
+    out.append(buf, n);
+  std::fclose(fp);
+  return true;
+}
+
+struct VmHostDesc {
+  const char* name;
+  void* fn;
+  u8 ret;
+  u8 np;
+  u8 p[6];
+  bool isConst = false;
+};
+
+inline u32 vmGetHost(IRModule& M, Vec<JitSym>& syms, const VmHostDesc* descs, u32* cache, u32 id, bool nothrow = true) {
+  if (cache[id] != UINT32_MAX)
+    return cache[id];
+  const VmHostDesc& d = descs[id];
+  syms.push(JitSym{d.name, d.fn});
+  IRFunc* f = vmAddIRFunc(M, d.name, d.ret, {}, false);
+  for (u8 i = 0; i < d.np; i++)
+    f->paramTy.push(d.p[i]);
+  f->nparams = f->paramTy.n;
+  f->nothrow = nothrow;
+  f->isConst = d.isConst;
+  return cache[id] = f->index;
 }
 
 inline u32 vmRegHost(IRModule& M, Vec<JitSym>& syms, const char* name, void* fn, u8 ret,
@@ -216,6 +254,19 @@ struct VmIRBuilder {
     b = bOk;
     return phi2(bOk, IT_W, ptr, fPtr);
   }
+  [[gnu::noinline]] Inst* emitGcFrameLink(Block* b, void* topAddr, Inst* frameSlot, Inst* slotsPtr, i64 count,
+                                          u8 topTc, u8 frameTc) const {
+    Inst* topA = cW(b, (i64)(uintptr_t)topAddr);
+    Inst* prev = ld(b, topA, IT_W, topTc, 8);
+    stOff(b, frameSlot, (i64)offsetof(VmGcFrame, prev), prev, frameTc, 8);
+    stOff(b, frameSlot, (i64)offsetof(VmGcFrame, slots), slotsPtr, frameTc, 8);
+    stOff(b, frameSlot, (i64)offsetof(VmGcFrame, count), cW(b, count), frameTc, 8);
+    st(b, topA, frameSlot, topTc, 8);
+    return prev;
+  }
+  [[gnu::noinline]] void emitGcFrameUnlink(Block* b, void* topAddr, Inst* prev, u8 topTc) const {
+    st(b, cW(b, (i64)(uintptr_t)topAddr), prev, topTc, 8);
+  }
   [[gnu::noinline]] void emitStackCheck(Block*& b, Inst* spAddr, uintptr_t limit, u32 throwIdx,
                                         std::initializer_list<Inst*> args) const {
     Block *bOk = f->newBlock(nullptr), *bErr = f->newBlock(nullptr);
@@ -261,6 +312,17 @@ inline Inst* vmEmitVSplatF64(IRFunc* f, Block* b, Inst* scalar) {
 
 inline Inst* vmEmitVSplatF64(IRFunc* f, Block* b, double d) {
   return vmEmitVSplatF64(f, b, f->emitConstEnd(b, (i64)vmF64Bits(d), IT_F64));
+}
+
+inline Inst* vmEmitVPack2(IRFunc* f, Block* b, Inst* a, Inst* y, u8 vecTy = IT_VF64) {
+  return f->emitEnd(b, Op::VPack, vecTy, IRFunc::zeroLoc, a, y);
+}
+
+inline Inst* vmEmitVExtract(IRFunc* f, Block* b, Inst* v, i64 lane, u8 ty = IT_F64, u8 sz = 8) {
+  Inst* e = f->emitEnd(b, Op::VExtract, ty, IRFunc::zeroLoc, v);
+  e->size = sz;
+  e->imm = lane;
+  return e;
 }
 
 inline Inst* vmEmitVecRampF64(IRFunc* f, Block* b, u32 lanes, u8 tc = TC_RO) {

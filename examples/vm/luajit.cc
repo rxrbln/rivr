@@ -2119,6 +2119,94 @@ struct VM {
     gcMarkBuf = (LuaTable**)std::realloc(gcMarkBuf, nc * sizeof(LuaTable*));
     gcMarkCap = nc;
   }
+  [[gnu::noinline]] void drainMarkTables() {
+    LuaTable** qd = gcMarkBuf;
+    size_t qs = gcMarkLen, qc = gcMarkCap;
+    while (qs > 0) {
+      LuaTable* cur = qd[--qs];
+      while (cur) {
+        LuaTable* next = nullptr;
+        u32 fl = cur->flags;
+        if (__builtin_expect(cur->metatable != nullptr, 0)) {
+          gcMarkLen = qs;
+          bool skip = markTableMetaSlow(cur);
+          qd = gcMarkBuf;
+          qs = gcMarkLen;
+          qc = gcMarkCap;
+          if (skip)
+            break;
+        }
+        if (!(fl & (TF_NUM_MODE | TF_BOOL_MODE | TF_INT_MODE)) && cur->boxArr) {
+          u64* arr = cur->boxArr;
+          u32 len = cur->arrLen;
+          if (__builtin_expect(qs + len > qc, 0)) {
+            gcMarkLen = qs;
+            gcMarkGrow(qs + len);
+            qd = gcMarkBuf;
+            qc = gcMarkCap;
+          }
+          for (u32 i = 0; i < len; i++) {
+            u64 v = arr[i];
+            if (v < TAG_TBL)
+              continue;
+            if (isTbl(v)) {
+              LuaTable* ch = asTbl(v);
+              __builtin_prefetch(ch, 0, 1);
+              u32 cfl = ch->flags;
+              if (!(cfl & TF_MARKED)) {
+                ch->flags = (u16)(cfl | TF_MARKED);
+                if (!((cfl & (TF_NUM_MODE | TF_BOOL_MODE | TF_INT_MODE)) && !ch->metatable && !ch->extra &&
+                      !(cfl & TF_HAS_KEY0) && ((cfl & TF_INLINE_ARR) || !ch->slots))) {
+                  if (next)
+                    qd[qs++] = next;
+                  next = ch;
+                }
+              }
+            } else {
+              gcMarkLen = qs;
+              markVal(v);
+              qd = gcMarkBuf;
+              qs = gcMarkLen;
+              qc = gcMarkCap;
+              if (__builtin_expect(qs + (len - i) > qc, 0)) {
+                gcMarkGrow(qs + (len - i));
+                qd = gcMarkBuf;
+                qc = gcMarkCap;
+              }
+            }
+          }
+        }
+        if (__builtin_expect((((fl & TF_INLINE_ARR) ? 0ull : (uintptr_t)cur->slots) | (uintptr_t)cur->extra | (fl & TF_HAS_KEY0)) != 0, 0)) {
+          gcMarkLen = qs;
+          if (!(fl & TF_INLINE_ARR) && cur->slots != nullptr && cur->shapeId != SHAPE_DICT) {
+            u32 ns = shapes[cur->shapeId].nslots;
+            u64* sl = cur->slots;
+            for (u32 i = 0; i < ns; i++) {
+              u64 v = sl[i];
+              if (v >= TAG_TBL)
+                markVal(v);
+            }
+          }
+          if (fl & TF_HAS_KEY0)
+            markVal(cur->key0Val);
+          if (cur->extra != nullptr) {
+            for (u32 i = 0; i < cur->extra->cap; i++) {
+              auto& kv = cur->extra->entries[i];
+              if (!TableExtra::isLive(kv.key))
+                continue;
+              markVal(kv.key);
+              markVal(kv.val);
+            }
+          }
+          qd = gcMarkBuf;
+          qs = gcMarkLen;
+          qc = gcMarkCap;
+        }
+        cur = next;
+      }
+    }
+    gcMarkLen = 0;
+  }
   void markTable(LuaTable* t) {
     if (!t)
       return;
@@ -2126,98 +2214,14 @@ struct VM {
     if (tfl & TF_MARKED)
       return;
     t->flags = (u16)(tfl | TF_MARKED);
-    if (gcMarking) {
-      if (__builtin_expect(gcMarkLen >= gcMarkCap, 0))
-        gcMarkGrow(gcMarkLen + 1);
-      gcMarkBuf[gcMarkLen++] = t;
-      return;
+    if (__builtin_expect(gcMarkLen >= gcMarkCap, 0))
+      gcMarkGrow(gcMarkLen + 1);
+    gcMarkBuf[gcMarkLen++] = t;
+    if (!gcMarking) {
+      gcMarking = true;
+      drainMarkTables();
+      gcMarking = false;
     }
-    gcMarking = true;
-    if (__builtin_expect(gcMarkCap < 512, 0))
-      gcMarkGrow(512);
-    LuaTable** qd = gcMarkBuf;
-    size_t qs = 1, qc = gcMarkCap;
-    qd[0] = t;
-    gcMarkLen = 1;
-    for (size_t head = 0; head < qs; head++) {
-      if (head + 8 < qs)
-        __builtin_prefetch(qd[head + 8], 0, 3);
-      LuaTable* cur = qd[head];
-      u32 fl = cur->flags;
-      if (__builtin_expect(cur->metatable != nullptr, 0)) {
-        gcMarkLen = qs;
-        bool skip = markTableMetaSlow(cur);
-        qd = gcMarkBuf;
-        qs = gcMarkLen;
-        qc = gcMarkCap;
-        if (skip)
-          continue;
-      }
-      if (!(fl & (TF_NUM_MODE | TF_BOOL_MODE | TF_INT_MODE)) && cur->boxArr) {
-        u64* arr = cur->boxArr;
-        u32 len = cur->arrLen;
-        if (__builtin_expect(qs + len > qc, 0)) {
-          gcMarkLen = qs;
-          gcMarkGrow(qs + len);
-          qd = gcMarkBuf;
-          qc = gcMarkCap;
-        }
-        for (u32 i = 0; i < len; i++) {
-          u64 v = arr[i];
-          if (v < TAG_TBL)
-            continue;
-          if (isTbl(v)) {
-            LuaTable* ch = asTbl(v);
-            u32 cfl = ch->flags;
-            if (!(cfl & TF_MARKED)) {
-              ch->flags = (u16)(cfl | TF_MARKED);
-              if (!((cfl & (TF_NUM_MODE | TF_BOOL_MODE | TF_INT_MODE)) && !ch->metatable && !ch->extra &&
-                    !(cfl & TF_HAS_KEY0) && ((cfl & TF_INLINE_ARR) || !ch->slots)))
-                qd[qs++] = ch;
-            }
-          } else {
-            gcMarkLen = qs;
-            markVal(v);
-            qd = gcMarkBuf;
-            qs = gcMarkLen;
-            qc = gcMarkCap;
-            if (__builtin_expect(qs + (len - i) > qc, 0)) {
-              gcMarkGrow(qs + (len - i));
-              qd = gcMarkBuf;
-              qc = gcMarkCap;
-            }
-          }
-        }
-      }
-      if (__builtin_expect((((fl & TF_INLINE_ARR) ? 0ull : (uintptr_t)cur->slots) | (uintptr_t)cur->extra | (fl & TF_HAS_KEY0)) != 0, 0)) {
-        gcMarkLen = qs;
-        if (!(fl & TF_INLINE_ARR) && cur->slots != nullptr && cur->shapeId != SHAPE_DICT) {
-          u32 ns = shapes[cur->shapeId].nslots;
-          u64* sl = cur->slots;
-          for (u32 i = 0; i < ns; i++) {
-            u64 v = sl[i];
-            if (v >= TAG_TBL)
-              markVal(v);
-          }
-        }
-        if (fl & TF_HAS_KEY0)
-          markVal(cur->key0Val);
-        if (cur->extra != nullptr) {
-          for (u32 i = 0; i < cur->extra->cap; i++) {
-            auto& kv = cur->extra->entries[i];
-            if (!TableExtra::isLive(kv.key))
-              continue;
-            markVal(kv.key);
-            markVal(kv.val);
-          }
-        }
-        qd = gcMarkBuf;
-        qs = gcMarkLen;
-        qc = gcMarkCap;
-      }
-    }
-    gcMarkLen = 0;
-    gcMarking = false;
   }
   void markUpval(Upval* uv) {
     if (!uv || (uv->flags & 1u))
@@ -2296,6 +2300,7 @@ struct VM {
   void runGC() {
     syncTblBump();
     weakTables.clear();
+    gcMarking = true;
     for (u64 v : globalVals)
       markVal(v);
     for (LuaString* gs : globalNames)
@@ -2391,6 +2396,8 @@ struct VM {
         for (u8 i = 0; i < ic.count; i++)
           markVal(ic.targets[i]);
     }
+    drainMarkTables();
+    gcMarking = false;
     auto runEphemeron = [&]() {
       if (weakTables.empty())
         return;
@@ -2654,6 +2661,15 @@ struct VM {
     updateGcThreshold();
     strGcThreshold = std::max<size_t>(16 * 1024 * 1024, strBytes * 2 + 2 * 1024 * 1024);
     gcStepWork = 0;
+    // Prime tblBump/tblBumpEnd immediately from reclaimed empty slabs so post-GC JIT alloc stays fast
+    if (!tblPool.emptyChunks.empty()) {
+      constexpr size_t CHUNK = decltype(tblPool)::chunkSize();
+      size_t live = gcLive();
+      size_t budget = (gcStopped || gcInhibit) ? CHUNK : (live < gcThreshold ? (gcThreshold - live) : 1);
+      LuaTable* c = tblPool.allocChunk();
+      tblBumpStart = tblBump = c;
+      tblBumpEnd = c + std::min<size_t>(CHUNK, budget);
+    }
     // Run __gc finalizers after sweep completes, with objects rooted
     if (!pendingFin.empty())
       runPendingFinalizers(pendingFin);
@@ -9448,21 +9464,11 @@ RIVR_LUA_API [[gnu::noinline, gnu::cold]] int luaL_loadfile(lua_State* L, const 
   std::string src, name;
   if (filename) {
     name = std::string("@") + filename;
-    FILE* fp = std::fopen(filename, "rb");
-    if (!fp) {
+    if (!vmReadFile(filename, src)) {
       std::string msg = std::string("cannot open ") + filename + ": " + std::strerror(errno);
       L->stack.push_back(valStr(L->vm->makeStr(msg)));
       return LUA_ERRFILE;
     }
-    char chunk[4096];
-    for (;;) {
-      size_t got = std::fread(chunk, 1, sizeof(chunk), fp);
-      if (got > 0)
-        src.append(chunk, got);
-      if (got < sizeof(chunk))
-        break;
-    }
-    std::fclose(fp);
   } else {
     name = "=stdin";
     char chunk[4096];
@@ -10817,20 +10823,10 @@ u64 VM::callCFunc(u64 id, const u64* args, u64 nargs) {
     if (nargs >= 1 && !isNil(args[0])) {
       std::string path = strArg(0);
       name = "@" + path;
-      FILE* fp = std::fopen(path.c_str(), "rb");
-      if (!fp) {
+      if (!vmReadFile(path.c_str(), src)) {
         std::string msg = "cannot open " + path + ": " + std::strerror(errno);
         return setRet2(TAG_NIL, valStr(makeStr(msg)));
       }
-      char chunk[4096];
-      for (;;) {
-        size_t got = std::fread(chunk, 1, sizeof(chunk), fp);
-        if (got > 0)
-          src.append(chunk, got);
-        if (got < sizeof(chunk))
-          break;
-      }
-      std::fclose(fp);
     } else {
       name = "=stdin";
       char chunk[4096];
@@ -20187,16 +20183,8 @@ struct HostDecls {
     syms.push(JitSym{"__rv_floor", (void*)static_cast<double (*)(double)>(&::floor)});
   }
 
-  struct Spec {
-    const char* name;
-    void* fn;
-    u8 ret;
-    u8 np;
-    u8 p[6];
-    bool isConst;
-  };
-  static const Spec& spec(HostId id) {
-    static const Spec kSpecs[HID_COUNT] = {
+  static const VmHostDesc* specs() {
+    static const VmHostDesc kSpecs[HID_COUNT] = {
         {"lua_pow", dlsym(RTLD_DEFAULT, "pow") ? dlsym(RTLD_DEFAULT, "pow") : (void*)static_cast<double (*)(double, double)>(&::pow), IT_F64, 2, {IT_F64, IT_F64}, true},
         {"lua_sin", dlsym(RTLD_DEFAULT, "sin") ? dlsym(RTLD_DEFAULT, "sin") : (void*)static_cast<double (*)(double)>(&::sin), IT_F64, 1, {IT_F64}, true},
         {"lua_cos", dlsym(RTLD_DEFAULT, "cos") ? dlsym(RTLD_DEFAULT, "cos") : (void*)static_cast<double (*)(double)>(&::cos), IT_F64, 1, {IT_F64}, true},
@@ -20254,22 +20242,10 @@ struct HostDecls {
         {"lua_deopt", (void*)&hostDeopt, IT_W, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, false},
         {"lua_stack_overflow", (void*)&hostStackOverflow, IT_VOID, 1, {IT_W}, false},
     };
-    return kSpecs[id];
+    return kSpecs;
   }
-  [[gnu::noinline]] u32 get(HostId id) {
-    if (ids[id] != ~0u)
-      return ids[id];
-    const Spec& sp = spec(id);
-    syms.push(JitSym{sp.name, sp.fn});
-    IRFunc* f = vmAddIRFunc(M, sp.name, sp.ret, {}, false);
-    for (u8 i = 0; i < sp.np; i++)
-      f->paramTy.push(sp.p[i]);
-    f->nparams = f->paramTy.n;
-    f->nothrow = true;
-    f->isConst = sp.isConst;
-    ids[id] = f->index;
-    return f->index;
-  }
+  static const VmHostDesc& spec(HostId id) { return specs()[id]; }
+  [[gnu::noinline]] u32 get(HostId id) { return vmGetHost(M, syms, specs(), ids, (u32)id, true); }
   [[gnu::noinline]] Inst* call1(const IRBuilder& B, Block* b, HostId id, Inst* a0) { return B.call(b, get(id), spec(id).ret, {a0}); }
   [[gnu::noinline]] Inst* call2(const IRBuilder& B, Block* b, HostId id, Inst* a0, Inst* a1) {
     return B.call(b, get(id), spec(id).ret, {a0, a1});
@@ -22935,7 +22911,7 @@ static void emitNumericFunc(VM& vm, IRFunc* f, LuaProto* fn, LuaClosure* cl, con
         for (u32 sl : invSlotsList)
           if (invSlotWr[sl])
             B.stOff(midSlow, invSlots, (i64)sl * 8, B.ld(midSlow, promoS[sl], IT_F64, TC_FLOAT + 3), tcTblSlot(sl));
-      Inst* remI = B.binC(midSlow, Op::Add, idx, 1);
+      Inst* remI = B.binC(midSlow, Op::Add, B.ldW(midSlow, idxS), 1);
       if (intS[iv])
         stI(midSlow, iv, remI);
       else
@@ -27573,20 +27549,13 @@ static void emitGeneralFunc(VM& vm, IRFunc* f, LuaProto* fn, bool fixedArity, bo
     }
     if (idx == 0)
       return nullptr;
-    if (lazyGcFrame) {
-      Inst* gcTopAddr = B.cW(b, (i64)(uintptr_t)&vm.gcTop);
-      Inst* prev = B.ld(b, gcTopAddr, IT_W, TC_VM_STATE);
-      B.stWOff(b, coldGcFrame, (i64)offsetof(VmGcFrame, prev), prev);
-      B.stWOff(b, coldGcFrame, (i64)offsetof(VmGcFrame, slots), coldRootBuf);
-      B.stWOff(b, coldGcFrame, (i64)offsetof(VmGcFrame, count), B.cW(b, idx));
-      B.st(b, gcTopAddr, coldGcFrame, TC_VM_STATE);
-      return prev;
-    }
+    if (lazyGcFrame)
+      return B.emitGcFrameLink(b, &vm.gcTop, coldGcFrame, coldRootBuf, (i64)idx, TC_VM_STATE, TC_VM_STATE);
     return H.call4(B, b, HID_PUSH_GC, vmA, coldGcFrame, coldRootBuf, B.cW(b, (i64)idx));
   };
   auto coldPopRoots = [&](Block* b, Inst* prev) __attribute__((noinline)) {
     if (prev)
-      B.stPtr(b, &vm.gcTop, prev, TC_VM_STATE);
+      B.emitGcFrameUnlink(b, &vm.gcTop, prev, TC_VM_STATE);
   };
   auto emitRetVal = [&](Block* b, Inst* val, bool isDeoptRet = false, bool knownValNum = false) __attribute__((noinline)) {
     if (isTforNumRet) {
@@ -31902,8 +31871,11 @@ JitEntryFn VM::jitCompile(LuaProto* root, i32 osrHeadPc) {
   }
 
   CompileOptions opt;
+  u32 totalBlocks = 0;
+  for (u32 i = 0; i < M.funcs.n; i++)
+    totalBlocks += M.funcs[i]->blocks.n;
   bool isDecisionTree = !root->isNumeric && !root->hasLoops && ((root->hasTailCall && root->code.size() > 60) || root->code.size() > 140);
-  opt.optLevel = isDecisionTree ? 0 : 2;
+  opt.optLevel = isDecisionTree ? 0 : (!root->isNumeric && totalBlocks > 320u ? 1 : 2);
   opt.strictAlias = 1;
   opt.mathErrno = false;
   opt.assoc = 1;

@@ -2200,7 +2200,18 @@ Working end to end on all targets:
     and `Makefile` host-only JIT library (`librivr-host.a` linking only the
     host backend + split `.o` VM rules, cutting ~950 KB / ~25% `.text` per VM
     binary), plus AVX-512 CPUID/XGETBV detection moved into
-    `codegen/jit.cc:enableHostExts(T, true)`.
+    `codegen/jit.cc:enableHostExts(T, true)`. Shared VM helpers further
+    unified (2026-12-28) across Lua, JS, and JVM: single-pass prefetched
+    `VmSlabPool::sweepBumpable` (replacing duplicated pool-sweep code in JS
+    and eliminating 2nd-pass sweeps over live/mixed slabs in Lua & JS),
+    batched root marking with cache-friendly tail-chained DFS tracing in Lua
+    and JS GC (matching JVM's DFS) + immediate post-GC `tblBump` priming in
+    Lua, shared `VmHostDesc`/`vmGetHost`, `vmReadFile`, `VmIRBuilder`
+    `emitGcFrameLink`/`emitGcFrameUnlink`, `vmEmitVPack2`/`vmEmitVExtract`,
+    and JS JIT compile-time tuning (`noLoopVec`/`noSlp`/`unroll=0` on large
+    float-unboxed loops + early `callCount=128` warmup for tiny pure leaf
+    closures while keeping method/constructor call graphs coalesced into one
+    inlined bundle).
   - `examples/vm/luajit.cc` & `examples/vm/bench/`: Lua 5.1–5.4 + LuaJIT 2.1
     lexer/parser/bytecode VM (LuaJIT `ffi` with `cdef` structs/unions/enums/
     VLAs/bitfields/variadic C prototypes, `new`/`typeof`/`cast`/`sizeof`/

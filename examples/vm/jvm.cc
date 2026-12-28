@@ -1081,21 +1081,10 @@ struct JarArchive {
 
   bool load(const std::string& filePath) {
     path = filePath;
-    FILE* f = fopen(filePath.c_str(), "rb");
-    if (!f)
+    std::string raw;
+    if (!vmReadFile(filePath.c_str(), raw) || raw.size() < 22)
       return false;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz < 22) {
-      fclose(f);
-      return false;
-    }
-    data.resize((size_t)sz);
-    size_t got = fread(data.data(), 1, (size_t)sz, f);
-    fclose(f);
-    if (got != (size_t)sz)
-      return false;
+    data.assign(raw.begin(), raw.end());
 
     // Locate End of Central Directory (0x06054b50).
     size_t maxBack = std::min<size_t>(data.size(), 65535 + 22);
@@ -3304,18 +3293,10 @@ struct JvmRuntime {
   }
 
   JClass* loadFile(const char* path) {
-    FILE* f = fopen(path, "rb");
-    if (!f)
+    std::string raw;
+    if (!vmReadFile(path, raw) || raw.empty())
       return nullptr;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz <= 0)
-      return fclose(f), nullptr;
-    std::vector<uint8_t> buf((size_t)sz);
-    size_t got = fread(buf.data(), 1, (size_t)sz, f);
-    fclose(f);
-    return got == (size_t)sz ? loadBytes(buf.data(), buf.size()) : nullptr;
+    return loadBytes(reinterpret_cast<const uint8_t*>(raw.data()), raw.size());
   }
 
   JClass* resolveArrayClass(const std::string& name) {
@@ -45684,15 +45665,8 @@ struct JvmJit {
           guardNe(bj0, bj1);
         }
 
-        auto vPack2 = [&](Inst* a, Inst* b) -> Inst* {
-          return f->emitEnd(curV, Op::VPack, IT_VF64, IRFunc::zeroLoc, a, b);
-        };
-        auto vExt2 = [&](Inst* v, i64 lane) -> Inst* {
-          Inst* e = f->emitEnd(curV, Op::VExtract, IT_F64, IRFunc::zeroLoc, v);
-          e->size = 8;
-          e->imm = lane;
-          return e;
-        };
+        auto vPack2 = [&](Inst* a, Inst* b) -> Inst* { return vmEmitVPack2(f, curV, a, b); };
+        auto vExt2 = [&](Inst* v, i64 lane) -> Inst* { return vmEmitVExtract(f, curV, v, lane); };
         struct VE {
           enum K : uint8_t { VEC,
                              PREF,

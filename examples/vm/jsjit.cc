@@ -2070,47 +2070,54 @@ struct JSRuntime {
       return;
     gcMarking = true;
     const u32* nsArr = shapeNslots.data();
-    size_t objH = 0, arrH = 0, clH = 0, uvH = 0;
-    while (objH < gcMarkQ.size() || arrH < gcArrQ.size() || clH < gcClQ.size() || uvH < gcUvQ.size()) {
-      while (objH < gcMarkQ.size()) {
-        if (objH + 8 < gcMarkQ.size())
-          __builtin_prefetch(gcMarkQ[objH + 8], 0, 3);
-        JSObject* cur = gcMarkQ[objH++];
-        u32 fl = cur->flags;
-        JSObject* pr = cur->proto;
-        if (pr && !(pr->flags & (GC_MARK | GC_PIN))) {
-          pr->flags |= GC_MARK;
-          gcMarkQ.push_back(pr);
-        }
-        if (fl & OBJ_HAS_HEAP) {
-          if (!(fl & OBJ_DICT)) {
-            u32 n = nsArr[cur->shapeId];
-            JSVal* sl = cur->slots;
-            for (u32 i = 0; i < n; i++) {
-              JSVal v = sl[i];
-              if (v >= TAG_OBJ) {
-                if ((v & TAG_MASK) == TAG_OBJ) {
-                  JSObject* ch = asPtr<JSObject>(v);
-                  u32 cfl = ch->flags;
-                  if (!(cfl & GC_MARK)) {
-                    ch->flags = cfl | GC_MARK;
-                    if ((cfl & (OBJ_HAS_HEAP | OBJ_HAS_ACC | OBJ_NATIVE)) ||
-                        (ch->proto && !(ch->proto->flags & (GC_MARK | GC_PIN))))
-                      gcMarkQ.push_back(ch);
-                  }
-                } else {
-                  markVal(v);
-                }
-              } else if (isBigIntPtr(v)) {
-                markBigInt(asBigIntPtr(v));
-              }
-            }
-          } else {
-            markObjDict(cur);
+    size_t arrH = 0, clH = 0, uvH = 0;
+    while (!gcMarkQ.empty() || arrH < gcArrQ.size() || clH < gcClQ.size() || uvH < gcUvQ.size()) {
+      while (!gcMarkQ.empty()) {
+        JSObject* cur = gcMarkQ.back();
+        gcMarkQ.pop_back();
+        while (cur) {
+          JSObject* next = nullptr;
+          u32 fl = cur->flags;
+          JSObject* pr = cur->proto;
+          if (__builtin_expect(pr && !(pr->flags & (GC_MARK | GC_PIN)), 0)) {
+            pr->flags |= GC_MARK;
+            gcMarkQ.push_back(pr);
           }
+          if (fl & OBJ_HAS_HEAP) {
+            if (!(fl & OBJ_DICT)) {
+              u32 n = nsArr[cur->shapeId];
+              JSVal* sl = cur->slots;
+              for (u32 i = 0; i < n; i++) {
+                JSVal v = sl[i];
+                if (v >= TAG_OBJ) {
+                  if ((v & TAG_MASK) == TAG_OBJ) {
+                    JSObject* ch = asPtr<JSObject>(v);
+                    __builtin_prefetch(ch, 0, 1);
+                    u32 cfl = ch->flags;
+                    if (!(cfl & GC_MARK)) {
+                      ch->flags = cfl | GC_MARK;
+                      if ((cfl & (OBJ_HAS_HEAP | OBJ_HAS_ACC | OBJ_NATIVE)) ||
+                          (ch->proto && !(ch->proto->flags & (GC_MARK | GC_PIN)))) {
+                        if (next)
+                          gcMarkQ.push_back(next);
+                        next = ch;
+                      }
+                    }
+                  } else {
+                    markVal(v);
+                  }
+                } else if (isBigIntPtr(v)) {
+                  markBigInt(asBigIntPtr(v));
+                }
+              }
+            } else {
+              markObjDict(cur);
+            }
+          }
+          if (__builtin_expect((fl & (OBJ_HAS_ACC | OBJ_NATIVE)) != 0, 0))
+            markObjExtra(cur);
+          cur = next;
         }
-        if (fl & (OBJ_HAS_ACC | OBJ_NATIVE))
-          markObjExtra(cur);
       }
       while (arrH < gcArrQ.size()) {
         JSArray* a = gcArrQ[arrH++];
@@ -2152,7 +2159,6 @@ struct JSRuntime {
         markVal(u->val);
       }
     }
-    gcMarkQ.clear();
     gcArrQ.clear();
     gcClQ.clear();
     gcUvQ.clear();
@@ -2254,7 +2260,8 @@ struct JSRuntime {
     markedWeakSets.clear();
     markedWeakRefs.clear();
     markedFinRegs.clear();
-    // Mark all roots
+    // Batch all root pushes before draining the mark stack once
+    gcMarking = true;
     for (JSVal v : globals)
       markVal(v);
     for (size_t i = 0; i < vtop; i++)
@@ -2336,6 +2343,8 @@ struct JSRuntime {
         for (u8 i = 0; i < ic.count; i++)
           markVal(ic.targets[i]);
     }
+    gcMarking = false;
+    drainMarkQ();
 
     // Ephemeron fixed-point marking for live WeakMaps (Hayes 1997):
     // if both WeakMap and a key are reachable, mark its associated value!
@@ -2402,49 +2411,10 @@ struct JSRuntime {
     markedWeakRefs.clear();
     markedFinRegs.clear();
 
-    // Sweep pools (reclaim empty slabs directly for bump-pointer refill; skip 2nd pass on 100%-live slabs!)
-    auto sweepPoolFast = [](auto& pool, auto&& fin) {
-      constexpr size_t CHUNK = std::decay_t<decltype(pool)>::chunkSize();
-      pool.freeList = nullptr;
-      size_t totalLive = 0;
-      for (size_t ci = 0; ci < pool.chunks.size(); ci++) {
-        if (pool.chunkEmpty[ci])
-          continue;
-        auto* c = pool.chunks[ci];
-        size_t chunkLive = 0;
-        for (size_t i = 0; i < CHUNK; i++) {
-          if (i + 4 < CHUNK)
-            __builtin_prefetch(&c[i + 4], 1, 0);
-          auto& o = c[i];
-          u32 fl = o.flags;
-          if (!(fl & GC_LIVE))
-            continue;
-          if (fl & (GC_MARK | GC_PIN)) {
-            o.flags = fl & ~GC_MARK;
-            chunkLive++;
-          } else {
-            fin(o, fl);
-            o.flags = 0;
-          }
-        }
-        totalLive += chunkLive;
-        if (chunkLive == 0) {
-          pool.chunkEmpty[ci] = 1;
-          pool.emptyChunks.push_back(ci);
-        } else if (chunkLive < CHUNK) {
-          for (size_t i = 0; i < CHUNK; i++) {
-            if (!(c[i].flags & GC_LIVE)) {
-              c[i].nextFree = pool.freeList;
-              pool.freeList = &c[i];
-            }
-          }
-        }
-      }
-      pool.live = totalLive;
-    };
+    // Sweep pools via shared single-pass VmSlabPool::sweepBumpable (reclaims empty slabs for bump refill)
     objBump = objEnd = nullptr;
-    sweepPoolFast(objPool, [&](JSObject& o, u32 fl) {
-      if (__builtin_expect((fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS)) != 0, 0))
+    objPool.sweepBumpable(GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [&](JSObject& o) {
+      if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS)) != 0, 0))
         finalizeSlowObj(o);
     });
     // Prime objBump/objEnd immediately from reclaimed empty slabs so post-GC JIT alloc stays fast
@@ -2458,7 +2428,8 @@ struct JSRuntime {
     }
     arrBump = arrEnd = nullptr;
     if (!arrPool.chunks.empty()) {
-      sweepPoolFast(arrPool, [&](JSArray& a, u32 fl) {
+      arrPool.sweepBumpable(GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [&](JSArray& a) {
+        u32 fl = a.flags;
         if (fl & ARR_HAS_PROPS)
           arrProps.erase(&a);
         if (fl & ARR_SPARSE)
@@ -2471,7 +2442,6 @@ struct JSRuntime {
           std::free(a.data);
         a.data = nullptr;
         a.len = a.cap = 0;
-        a.flags = 0;
       });
       if (!arrPool.emptyChunks.empty()) {
         JSArray* mem = arrPool.allocChunk();
@@ -2494,12 +2464,11 @@ struct JSRuntime {
       });
     strBump = strEnd = nullptr;
     if (!strPool.chunks.empty()) {
-      sweepPoolFast(strPool, [](JSString& s, u32) {
+      strPool.sweepBumpable(GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [](JSString& s) {
         if (s.data && s.data != s.inlineBuf)
           std::free(s.data);
         s.data = nullptr;
         s.len = 0;
-        s.flags = 0;
       });
       if (!strPool.emptyChunks.empty()) {
         JSString* mem = strPool.allocChunk();
@@ -32214,10 +32183,11 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     return fromPtr(TAG_OBJ, gObj);
   }
   if (jitEnabled && !proto->hasTry) {
+    bool isTinyLeaf = !proto->isCtor && !proto->isMethod && proto->propICs.empty() && proto->callICs.empty() && proto->code.size() <= 24u;
     bool ready = proto->hasLoops ? (++proto->callCount >= 2 &&
                                     (proto->totalBackedges >= (proto->isCtor ? 4096u : 200u) ||
                                      proto->callCount >= (proto->isCtor ? 1024u : 128u)))
-                                 : (++proto->callCount >= 1024);
+                                 : (++proto->callCount >= (isTinyLeaf ? 128u : 1024u));
     if (!proto->jitEntry && !proto->jitTried && proto->id > 0 && ready)
       jitCompileBatch(proto);
     if (proto->jitEntry) {
@@ -32385,13 +32355,7 @@ struct JitLower {
   u32 getH(u32 id) {
     if (h[id] != UINT32_MAX)
       return h[id];
-    struct HostDesc {
-      const char* name;
-      void* fn;
-      u8 ret, n;
-      u8 p[6];
-    };
-    static const HostDesc kDesc[H_COUNT] = {
+    static const VmHostDesc kDesc[H_COUNT] = {
         {"js_getprop", (void*)&js_getprop, IT_W, 3, {IT_W, IT_W, IT_W}},
         {"js_setprop", (void*)&js_setprop, IT_W, 4, {IT_W, IT_W, IT_W, IT_W}},
         {"js_setprop_strict", (void*)&js_setprop_strict, IT_W, 4, {IT_W, IT_W, IT_W, IT_W}},
@@ -32465,15 +32429,7 @@ struct JitLower {
         {"js_coerce_sloppy_this", (void*)&js_coerce_sloppy_this, IT_W, 2, {IT_W, IT_W}},
         {"js_del_global", (void*)&js_del_global, IT_W, 2, {IT_W, IT_W}},
     };
-    const HostDesc& d = kDesc[id];
-    syms.push(JitSym{d.name, d.fn});
-    IRFunc* f = vmAddIRFunc(M, d.name, d.ret, {}, false);
-    for (u8 i = 0; i < d.n; i++)
-      f->paramTy.push(d.p[i]);
-    f->nparams = f->paramTy.n;
-    if (id >= H_FMOD && id <= H_LOG)
-      f->nothrow = true;
-    return h[id] = f->index;
+    return vmGetHost(M, syms, kDesc, h, id, id >= H_FMOD && id <= H_LOG);
   }
 
   // Delegate IR emission to shared VmIRBuilder (vm_jit.h)
@@ -36089,15 +36045,8 @@ struct JitLower {
       Inst* p0A = bin(f, vBody, Op::Add, IT_W, arrData, bin(f, vBody, Op::Shl, IT_W, jvV, kW(f, vBody, 3)));
       Inst* bj0Ptr = ptrOf(f, vBody, ld(f, vBody, p0A, IT_W, 8, false, TC_ARR_DATA));
       Inst* bj1Ptr = ptrOf(f, vBody, ldOff(f, vBody, p0A, 8, IT_W, 8, false, TC_ARR_DATA));
-      auto vPack2 = [&](Inst* a, Inst* b) -> Inst* {
-        return f->emitEnd(vBody, Op::VPack, IT_VF64, IRFunc::zeroLoc, a, b);
-      };
-      auto vExt2 = [&](Inst* v, i64 lane) -> Inst* {
-        Inst* e = f->emitEnd(vBody, Op::VExtract, IT_F64, IRFunc::zeroLoc, v);
-        e->size = 8;
-        e->imm = lane;
-        return e;
-      };
+      auto vPack2 = [&](Inst* a, Inst* b) -> Inst* { return vmEmitVPack2(f, vBody, a, b); };
+      auto vExt2 = [&](Inst* v, i64 lane) -> Inst* { return vmEmitVExtract(f, vBody, v, lane); };
       struct VE {
         enum K : u8 { VEC,
                       PREF,
@@ -37044,14 +36993,8 @@ struct JitLower {
       gcFrameSlot = mkSlot((u32)sizeof(GcFrame));
       rootBufSlot = mkSlot(maxRoots * 8);
       clValRoot = bin(f, b0, Op::Or, IT_W, clA, kW(f, b0, (i64)TAG_FUNC));
-      if (needsFastGc && !deferGcFrame) {
-        Inst* gcTopAddr = kW(f, b0, (i64)(uintptr_t)&rt.gcTop);
-        savedGcPrev = ld(f, b0, gcTopAddr, IT_W, 8, false, TC_GC_STATE);
-        stOff(f, b0, gcFrameSlot, (i64)offsetof(GcFrame, prev), savedGcPrev, 8, TC_GC_STATE);
-        stOff(f, b0, gcFrameSlot, (i64)offsetof(GcFrame, slots), rootBufSlot, 8, TC_GC_STATE);
-        stOff(f, b0, gcFrameSlot, (i64)offsetof(GcFrame, count), kW(f, b0, 0), 8, TC_GC_STATE);
-        st(f, b0, gcTopAddr, gcFrameSlot, 8, TC_GC_STATE);
-      }
+      if (needsFastGc && !deferGcFrame)
+        savedGcPrev = VmIRBuilder{f}.emitGcFrameLink(b0, &rt.gcTop, gcFrameSlot, rootBufSlot, 0, TC_GC_STATE, TC_GC_STATE);
     }
 
     Inst* evalLocSlot = !jf->evalSites.empty() ? mkSlot(std::max(1u, jf->nlocals) * 8) : nullptr;
@@ -37755,22 +37698,17 @@ struct JitLower {
           } else if (rr == 0) {
             slowRv = callH(f, bHoistSlow, getH(H_CALLINTERP), {rtA, clA, thisA, argBuf, kW(f, bHoistSlow, jf->nparams)});
           } else {
-            Inst* gcTopAddr = kW(f, bHoistSlow, (i64)(uintptr_t)&rt.gcTop);
-            Inst* prev = ld(f, bHoistSlow, gcTopAddr, IT_W, 8, false, TC_GC_STATE);
-            stOff(f, bHoistSlow, gcFrameSlot, (i64)offsetof(GcFrame, prev), prev, 8, TC_GC_STATE);
-            stOff(f, bHoistSlow, gcFrameSlot, (i64)offsetof(GcFrame, slots), rootBufSlot, 8, TC_GC_STATE);
-            stOff(f, bHoistSlow, gcFrameSlot, (i64)offsetof(GcFrame, count), kW(f, bHoistSlow, rr), 8, TC_GC_STATE);
-            st(f, bHoistSlow, gcTopAddr, gcFrameSlot, 8, TC_GC_STATE);
+            Inst* prev = VmIRBuilder{f}.emitGcFrameLink(bHoistSlow, &rt.gcTop, gcFrameSlot, rootBufSlot, (i64)rr, TC_GC_STATE, TC_GC_STATE);
             slowRv = callH(f, bHoistSlow, getH(H_CALLINTERP), {rtA, clA, thisA, argBuf, kW(f, bHoistSlow, jf->nparams)});
-            st(f, bHoistSlow, gcTopAddr, prev, 8, TC_GC_STATE);
+            VmIRBuilder{f}.emitGcFrameUnlink(bHoistSlow, &rt.gcTop, prev, TC_GC_STATE);
           }
           st(f, bHoistSlow, inl->retSlot, slowRv, 8, TC_LOCAL_W);
           br(f, bHoistSlow, inl->retMergeB);
         } else {
           slowRv = callH(f, bHoistSlow, getH(H_CALLINTERP), {rtA, clA, thisA, argBuf, kW(f, bHoistSlow, jf->nparams)});
           if (needsFastGc && !deferGcFrame)
-            st(f, bHoistSlow, kW(f, bHoistSlow, (i64)(uintptr_t)&rt.gcTop), savedGcPrev, 8, TC_GC_STATE);
-          f->emitEnd(bHoistSlow, Op::Ret, IT_VOID, IRFunc::zeroLoc, slowRv);
+            VmIRBuilder{f}.emitGcFrameUnlink(bHoistSlow, &rt.gcTop, savedGcPrev, TC_GC_STATE);
+          VmIRBuilder{f}.ret(bHoistSlow, slowRv);
         }
         for (u32 i = 0; i < jf->nparams && i < 32; i++) {
           if (!(hoistedNumMask & (1u << i)) || (inl && inl->inNumArgs && (*inl->inNumArgs)[i]))
@@ -37957,14 +37895,9 @@ struct JitLower {
         u32 r = fillRoots(b, keepVst, extraVals);
         if (r == 0)
           return callH(f, b, hIdx, args, retTy);
-        Inst* gcTopAddr = kW(f, b, (i64)(uintptr_t)&rt.gcTop);
-        Inst* prev = ld(f, b, gcTopAddr, IT_W, 8, false, TC_GC_STATE);
-        stOff(f, b, gcFrameSlot, (i64)offsetof(GcFrame, prev), prev, 8, TC_GC_STATE);
-        stOff(f, b, gcFrameSlot, (i64)offsetof(GcFrame, slots), rootBufSlot, 8, TC_GC_STATE);
-        stOff(f, b, gcFrameSlot, (i64)offsetof(GcFrame, count), kW(f, b, r), 8, TC_GC_STATE);
-        st(f, b, gcTopAddr, gcFrameSlot, 8, TC_GC_STATE);
+        Inst* prev = VmIRBuilder{f}.emitGcFrameLink(b, &rt.gcTop, gcFrameSlot, rootBufSlot, (i64)r, TC_GC_STATE, TC_GC_STATE);
         Inst* res = callH(f, b, hIdx, args, retTy);
-        st(f, b, gcTopAddr, prev, 8, TC_GC_STATE);
+        VmIRBuilder{f}.emitGcFrameUnlink(b, &rt.gcTop, prev, TC_GC_STATE);
         return res;
       };
       auto ensureF64 = [&](Block*& b, const VItem& v, size_t keepVst) __attribute__((noinline)) -> Inst* {
@@ -38067,7 +38000,7 @@ struct JitLower {
                                    const std::vector<Inst*>& args, size_t keepVst) __attribute__((noinline, cold)) -> Inst* {
         u32 argc = (u32)args.size();
         bool doAlloc = be ? be->canAlloc : tp->jitCanAlloc;
-        Inst *gcTopAddr = nullptr, *prevGc = nullptr;
+        Inst* prevGc = nullptr;
         auto pushLazyGc = [&]() {
           if (!doAlloc)
             return;
@@ -38078,16 +38011,11 @@ struct JitLower {
           u32 r = fillRoots(hit, keepVst);
           if (r == 0)
             return;
-          gcTopAddr = kW(f, hit, (i64)(uintptr_t)&rt.gcTop);
-          prevGc = ld(f, hit, gcTopAddr, IT_W, 8, false, TC_GC_STATE);
-          stOff(f, hit, gcFrameSlot, (i64)offsetof(GcFrame, prev), prevGc, 8, TC_GC_STATE);
-          stOff(f, hit, gcFrameSlot, (i64)offsetof(GcFrame, slots), rootBufSlot, 8, TC_GC_STATE);
-          stOff(f, hit, gcFrameSlot, (i64)offsetof(GcFrame, count), kW(f, hit, r), 8, TC_GC_STATE);
-          st(f, hit, gcTopAddr, gcFrameSlot, 8, TC_GC_STATE);
+          prevGc = VmIRBuilder{f}.emitGcFrameLink(hit, &rt.gcTop, gcFrameSlot, rootBufSlot, (i64)r, TC_GC_STATE, TC_GC_STATE);
         };
         auto popLazyGc = [&]() {
-          if (gcTopAddr)
-            st(f, hit, gcTopAddr, prevGc, 8, TC_GC_STATE);
+          if (prevGc)
+            VmIRBuilder{f}.emitGcFrameUnlink(hit, &rt.gcTop, prevGc, TC_GC_STATE);
         };
         if (be && be->fixedArity) {
           pushLazyGc();
@@ -38131,7 +38059,7 @@ struct JitLower {
           return;
         }
         if (needsFastGc && !deferGcFrame)
-          st(f, b, kW(f, b, (i64)(uintptr_t)&rt.gcTop), savedGcPrev, 8, TC_GC_STATE);
+          VmIRBuilder{f}.emitGcFrameUnlink(b, &rt.gcTop, savedGcPrev, TC_GC_STATE);
         VmIRBuilder{f}.ret(b, v);
       };
 
@@ -42191,7 +42119,7 @@ struct JitLower {
   } else if (totalBlocks <= (jl.usedFloatUnboxedLoop ? 124u : (jl.usedUnboxedLoop ? 80u : 120u))) {
     opt.optLevel = 2;
     opt.optSize = 0;
-    if (jl.usedUnboxedLoop && maxFuncBlocks >= 65u) {
+    if ((jl.usedUnboxedLoop || jl.usedFloatUnboxedLoop) && maxFuncBlocks >= 60u) {
       opt.unroll = 0;
       opt.noSlp = true;
       opt.noLoopVec = true;
