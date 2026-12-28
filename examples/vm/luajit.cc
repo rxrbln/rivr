@@ -4343,6 +4343,35 @@ struct VM {
   }
 
   // Record a PropIC entry for getField / setField
+  bool lookupProtoChain(LuaTable* mt, LuaString* key, u64& outVal) {
+    LuaTable* cur = mt;
+    for (int depth = 0; depth < 16; depth++) {
+      if (!(cur->flags & TF_PROTO))
+        return false;
+      u64 idx = rawGetStr(cur, sIdx);
+      if (idx == TAG_NIL) {
+        outVal = TAG_NIL;
+        return true;
+      }
+      if (!isTbl(idx))
+        return false;
+      LuaTable* pt = asTbl(idx);
+      if (!(pt->flags & TF_PROTO))
+        return false;
+      u64 pv = rawGetStr(pt, key);
+      if (pv != TAG_NIL) {
+        outVal = pv;
+        return true;
+      }
+      if (!pt->metatable) {
+        outVal = TAG_NIL;
+        return true;
+      }
+      cur = pt->metatable;
+    }
+    return false;
+  }
+
   void recordPropOwn(PropIC* ic, LuaTable* t, u32 slot, u64 val, bool isSet) {
     if (!ic || ic->mega || t->shapeId == SHAPE_DICT || (t->flags & TF_PROTO))
       return;
@@ -4352,15 +4381,9 @@ struct VM {
         if (rawGetStr(mt, sNewIdx) != TAG_NIL)
           return;
       } else {
-        u64 idx = rawGetStr(mt, sIdx);
-        if (idx != TAG_NIL) {
-          if (!isTbl(idx))
-            return;
-          if (rawGetStr(asTbl(idx), ic->key) != TAG_NIL)
-            return;
-          if (asTbl(idx)->metatable)
-            return;
-        }
+        u64 pv = TAG_NIL;
+        if (!lookupProtoChain(mt, ic->key, pv) || pv != TAG_NIL)
+          return;
       }
     }
     u8 vk = classifyVal(val);
@@ -4442,36 +4465,31 @@ struct VM {
             return v;
           }
           // Own slot is nil, check metatable __index
+          u64 pv = TAG_NIL;
+          if (t->metatable && lookupProtoChain(t->metatable, ic->key, pv)) {
+            if (pv == TAG_NIL)
+              recordPropOwn(ic, t, slot, TAG_NIL, false);
+            return pv;
+          }
           u64 mm = getMetaEvent(obj, sIdx);
           if (mm == TAG_NIL) {
             recordPropOwn(ic, t, slot, TAG_NIL, false);
             return TAG_NIL;
           }
-          if (isTbl(mm)) {
-            u64 pv = getTable(mm, valStr(ic->key));
-            if (pv == TAG_NIL && !asTbl(mm)->metatable)
-              recordPropOwn(ic, t, slot, TAG_NIL, false);
-            return pv;
-          }
+          if (isTbl(mm))
+            return getTable(mm, valStr(ic->key));
           u64 args[2] = {obj, valStr(ic->key)};
           return callMeta(mm, "__index", args, 2, 1);
         }
-        // Not an own property: check metatable __index table (or negative cache if absent)
+        // Not an own property: check metatable __index table chain (or negative cache if absent)
         if (!t->metatable) {
           recordPropProto(ic, t, TAG_NIL);
           return TAG_NIL;
         }
-        u64 mm = rawGetStr(t->metatable, sIdx);
-        if (mm == TAG_NIL) {
-          recordPropProto(ic, t, TAG_NIL);
-          return TAG_NIL;
-        }
-        if (isTbl(mm)) {
-          u64 pv = rawGetStr(asTbl(mm), ic->key);
-          if (pv != TAG_NIL || !asTbl(mm)->metatable) {
-            recordPropProto(ic, t, pv);
-            return pv;
-          }
+        u64 pv = TAG_NIL;
+        if (lookupProtoChain(t->metatable, ic->key, pv)) {
+          recordPropProto(ic, t, pv);
+          return pv;
         }
       }
     }
@@ -19264,7 +19282,12 @@ u64 VM::call(u64 callee, u64* args, u64 nargs, u16 nwant) {
       ca[i + 1] = args[i];
     return call(mm, ca.data(), ca.size(), nwant);
   }
-  if (callDepth >= 800)
+  char spProbe;
+  uintptr_t lim = stackLimit;
+  if (activeErrCFrames > 0 && lim > 128u * 1024u)
+    lim -= 128u * 1024u;
+  u32 maxDepth = (lim ? 16000u : 4000u) + (activeErrCFrames > 0 ? 64u : 0u);
+  if (__builtin_expect((lim && (uintptr_t)&spProbe < lim) || callDepth >= maxDepth || nargs > 8000, 0))
     raiseError("stack overflow");
   struct CallDepthGuard {
     u32& d;
@@ -31514,7 +31537,7 @@ struct ExtJitSym {
       contB->insts.push(c);
     } else {
       Inst* d = B.ldPtr(cb, &vm.callDepth, TC_VM_STATE, 4);
-      B.condBr(cb, B.cmpC(cb, Op::LtU, d, 800), contB, ovfB, VM_PROB_LIKELY);
+      B.condBr(cb, B.cmpC(cb, Op::LtU, d, 4000), contB, ovfB, VM_PROB_LIKELY);
       B.stPtr(contB, &vm.callDepth, B.binC(contB, Op::Add, d, 1), TC_VM_STATE, 4);
       c->bb = contB;
       contB->insts.push(c);
