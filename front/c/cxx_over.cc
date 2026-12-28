@@ -757,8 +757,9 @@ CxxTmplArg CParser::cxxUnique(const CxxTmplParam& p, u32 i) {
   }
   if (!p.isType) {
     a.val = depSig ? cxxDepVal(name.intern()) : uniqueValue + i;
-    a.valTy = depSig ? tdep : p.valTy && p.valTy->kind != Type::Void ? p.valTy
-                                                                     : types.ti32;
+    // a type that holds the value, whose own type may be narrow (bool)
+    a.valTy = depSig ? tdep : p.valTy && p.valTy->kind != Type::Void && p.valTy->size() >= 4 ? p.valTy
+                                                                                             : types.ti32;
     return a;
   }
   a.ty = depSig ? cxxDepType(name.intern(), i + 1) : uniqueTys[i];
