@@ -1,0 +1,41 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: base pic obj jit
+// Several back edges share a dispatch that reads and decodes the next word.
+
+pub fn u32 execute(*u32 code, u32 x) {
+    while true {
+        u32 word = *code;
+        code = &code[1];
+        u32 a = (word >> 3) & 255, b = word >> 11;
+        switch word & 7 {
+        case 0:
+            x = (x + a) * b + word;
+        case 1:
+            x = (x ^ b) + a * word;
+        case 2:
+            x = (x - word) ^ (a + b);
+        case 3:
+            x = (x * a + b) ^ word;
+        case 4:
+            x = (x + b) ^ (word - a);
+        case 5:
+            x = (x ^ word) * a - b;
+        case 6:
+            x = (x + word) * (b ^ a);
+        default:
+            if (word == 7)
+                return x;
+            x -= a + b + word;
+        }
+    }
+}
+
+fn isize main() {
+    [8]u32 code;
+    for (u32 i = 0; i < 7; i += 1)
+        code[i] = (0x12345678 + i * 0x283640) | i;
+    code[7] = 7;
+    if (execute(&code[0], 3) == 1015924400) 0 else 1
+}

@@ -797,6 +797,13 @@ Against GCC at equal levels SQLite takes 1.5% fewer cycles on a Pentium Gold
 bzip2, Lua, PCRE2 and Zstandard are between 12% fewer and 3.2% more
 (`PERF.md`).
 
+At `-O2` and `-O3`, hot loop back edges can fall through into their own copy
+of a jump table dispatch. The copies share the table. For dispatches longer
+than eight machine instructions, the compiler requires a loop header, limits
+the dispatch to 32 instructions and allows eight instructions per estimated
+jump saved per function entry. These longer copies together can add at most
+a quarter of the original function's machine instruction count.
+
 Common invocations:
 
 ```sh

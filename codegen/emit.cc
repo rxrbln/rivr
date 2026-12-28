@@ -553,10 +553,11 @@ static double branchCost(const MBlock& B, const Vec<u32>& to, u32 nx, double sca
 // a copy of that block placed after it where the costs of placeBlocks fall;
 // the copy takes the jump's share of the block's weights. Blocks nothing
 // reaches any more are dropped. A jump through a table is copied up to
-// TABLE_DUP instructions, the copies share the table: each has its own
-// history in a branch predictor (Ertl and Gregg, "The Structure and
+// TABLE_DUP instructions or LOOP_TABLE_DUP on hot back edges. The copies
+// share the table and give the predictor a separate history per site
+// (Ertl and Gregg, "The Structure and
 // Performance of Efficient Interpreters", JILP 2003).
-const u32 TAIL_DUP = 4, TABLE_DUP = 8;
+const u32 TAIL_DUP = 4, TABLE_DUP = 8, LOOP_TABLE_DUP = 32;
 const double TAIL_RUNS = 1.0 / 64;
 void duplicateTails(MFunc& f, Target& T) {
   u32 nb = f.blocks.n;
@@ -572,6 +573,7 @@ void duplicateTails(MFunc& f, Target& T) {
   skip.resize(nb);
   ok.resize(nb);
   viaTable.assign(nb, 0);
+  u32 ops = 0;
   for (u32 b = 0; b < nb; b++) {
     const MBlock& B = f.blocks[b];
     len[b] = 0;
@@ -580,6 +582,7 @@ void duplicateTails(MFunc& f, Target& T) {
     for (u32 j = 0; j < B.insts.n; j++)
       if (real(B.insts[j])) {
         len[b]++;
+        ops += B.insts[j].op != OP_TABLE;
         lastAt[b] = (i32)j;
         ok[b] &= B.insts[j].op != OP_TABLE && B.insts[j].op != OP_ASM && !T.onePlace(B.insts[j]);
         if (toBlock(B.insts[j])) {
@@ -589,7 +592,7 @@ void duplicateTails(MFunc& f, Target& T) {
       }
     skip[b] = b && len[b] == 1 && B.succs.n == 1 && toBlock(B.insts[(u32)lastAt[b]]);
     // every transfer explicit, the weights known
-    ok[b] &= len[b] && len[b] <= (viaTable[b] ? TABLE_DUP : TAIL_DUP) && !skip[b] &&
+    ok[b] &= len[b] && len[b] <= (viaTable[b] ? LOOP_TABLE_DUP : TAIL_DUP) && !skip[b] &&
              (!B.succs.n || ((viaTable[b] || toBlock(B.insts[(u32)lastAt[b]])) && B.weight.n == B.succs.n));
   }
   auto fwd = [&](u32 s) {
@@ -637,6 +640,7 @@ void duplicateTails(MFunc& f, Target& T) {
     if (!skip[p] && len[p] && f.blocks[p].succs.n == 1 && f.blocks[p].weight.n == 1 && toBlock(f.blocks[p].insts[(u32)lastAt[p]]))
       byWeight.push(p);
   msort(byWeight, [&](u32 a, u32 b) { return f.blocks[a].weight[0] > f.blocks[b].weight[0]; });
+  u32 budget = ops / 4, edges = ops;
   for (u32 p : byWeight) {
     MBlock& P = f.blocks[p];
     if (src[p])
@@ -647,6 +651,11 @@ void duplicateTails(MFunc& f, Target& T) {
         (w < entry * TAIL_RUNS && (len[s] > 1 || f.blocks[s].succs.n)))
       continue;
     MBlock& S = f.blocks[s];
+    // Allow TABLE_DUP instructions per jump saved per entry. Bound both
+    // extra instructions and the successor lists of large tables.
+    u32 cost = len[s] > TABLE_DUP ? len[s] - 1 : 0;
+    if (cost && (cost > budget || S.succs.n > edges || w * TABLE_DUP < len[s] * entry || !blockDominators(f).dominates(s, p)))
+      continue;
     double share = w < in[s] ? w / in[s] : 1;
     if (!viaTable[s] && 2 * w + branchCost(S, to[s], nxt[s], share) - branchCost(S, to[s], nxt[p], share) <= 0)
       continue;
@@ -664,6 +673,9 @@ void duplicateTails(MFunc& f, Target& T) {
     }
     if (hazard)
       continue;
+    budget -= cost;
+    if (cost)
+      edges -= S.succs.n;
     copies.push(S.covered());
     MBlock& C = copies.back();
     C.savedIn = C.savedOut = S.savedIn;
