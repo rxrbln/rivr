@@ -1815,7 +1815,7 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
     Type* ty = typeName_();
     expect(T_RPAREN);
     needComplete(ty, l);
-    noLongDouble(ty, l);
+    checkFloat128(ty, l);
     if (ty->kind == Type::Array)
       cError(l, "va_arg of an array");
     if (ty->id.width)
@@ -2566,8 +2566,8 @@ Expr* CParser::primary() {
       s == "__builtin_infl" || s == "__builtin_huge_vall") {
     bool extended = s == "__builtin_infl" || s == "__builtin_huge_vall";
     bool single = s == "__builtin_inff" || s == "__builtin_huge_valf";
-    Type* ft = extended && longDouble() ? tldouble : single ? types.tf32
-                                                            : types.tf64;
+    Type* ft = extended ? tldouble : single ? types.tf32
+                                            : types.tf64;
     at++;
     expect(T_LPAREN);
     expect(T_RPAREN);
@@ -2575,8 +2575,8 @@ Expr* CParser::primary() {
   }
   if (s == "__builtin_nan" || s == "__builtin_nanf" || s == "__builtin_nanl" ||
       s == "__builtin_nans" || s == "__builtin_nansf" || s == "__builtin_nansl") {
-    Type* ft = s.back() == 'l' && longDouble() ? tldouble : s.back() == 'f' ? types.tf32
-                                                                            : types.tf64;
+    Type* ft = s.back() == 'l' ? tldouble : s.back() == 'f' ? types.tf32
+                                                            : types.tf64;
     at++;
     expect(T_LPAREN);
     if (k() != T_RPAREN)

@@ -235,9 +235,7 @@ Expr* CParser::fpArg(Vec<Stmt*>& ss, Type* t, const Loc& l) {
   Expr* a = rv(assignment());
   if (!t)
     t = a->ty->plain()->isFloat() ? a->ty->plain() : types.tf64;
-  noLongDouble(t, l);
-  if (t == tldouble && !longDouble())
-    t = types.tf64;
+  checkFloat128(t, l);
   return fpKeep(convert(a, t, "argument"), ss, l);
 }
 
@@ -825,7 +823,7 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
                                                                              : tldouble;
   // of the FLOATS kinds that take any type without a suffix
   Type* own = b->suffix == FLOATS && id.suffix ? ft : none;
-  if (b->kind == BK_LIB || (b->sig && ft->bits > 64 && !(b->kind == BK_COPYSIGN && longDouble()))) {
+  if (b->kind == BK_LIB || (b->sig && ft->bits > 64 && b->kind != BK_COPYSIGN)) {
     at++;
     return libFn(raw, b->sig, ft, l);
   }
@@ -956,7 +954,7 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
     }
     return end(call(BI_BITCAST, ft, {r}));
   }
-  case BK_POWI: return end(powi(ft == tldouble && !longDouble() ? types.tf64 : ft, l));
+  case BK_POWI: return end(powi(ft, l));
   case BK_OBJECT_SIZE: {
     unevalDepth++;
     Expr* p = rv(assignment());

@@ -2623,8 +2623,6 @@ Expr* CParser::rv(Expr* e) {
     Expr* x = bitValue(r, ps, units, e->ty, e->loc);
     return ss.n ? seq(ss, x) : x;
   }
-  if (e->ty->plain() == tldouble)
-    noLongDouble(e->ty, e->loc);
   // the ABIs leave the bits above the width undefined
   if (e->ty->id.width && (isLval(e) || e->k == EK::Call))
     return as(extended(e, e->ty->id.width), e->ty);
@@ -4050,14 +4048,12 @@ Expr* CParser::number(const CTok& t) {
   if (flt) {
     double v = strtod(p, &e);
     std::string_view sfx = e;
-    if (sfx == "l" || sfx == "L") {
-      noLongDouble(tldouble, t.loc);
+    if (sfx == "l" || sfx == "L")
       return fnum(Real::parse(p), tldouble, t.loc);
-    }
     if (sfx == "f" || sfx == "F")
       return fnum(Real::of(strtof(p, &e)), types.tf32, t.loc);
     if (sfx == "f128" || sfx == "F128" || sfx == "q" || sfx == "Q") {
-      noLongDouble(tfloat128, t.loc);
+      checkFloat128(tfloat128, t.loc);
       return fnum(Real::parse(p), tfloat128, t.loc);
     }
     if (sfx.size()) {
@@ -5052,7 +5048,7 @@ void CParser::define(Declor& d, const Spec& sp) {
   const bool oldStyle = noproto(d.ty->elem);
   for (Param_& p : d.params) {
     needComplete(p.ty, p.loc);
-    noLongDouble(p.ty, p.loc);
+    checkFloat128(p.ty, p.loc);
     if (p.lenTok) {
       std::swap(at, p.lenTok);
       if (Expr* e = rv(assignment()); hasEffects(e))
@@ -5528,7 +5524,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   d.ty = vecOn(d.ty);
   if (lsp.weak)
     cError(d.loc, "weak requires an external function declaration");
-  noLongDouble(d.ty, d.loc);
+  checkFloat128(d.ty, d.loc);
   Expr* autoInit = nullptr;
   if (!cxx && sp.isAuto) {
     if (d.ty != sp.ty || !accept(T_ASSIGN))

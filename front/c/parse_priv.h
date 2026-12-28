@@ -1923,19 +1923,15 @@ struct CParser : ConstHooks {
   const char* tn(Type* t) { return typeName(t); }
   void needComplete(Type* t, const Loc& l);
   u32 unevalDepth = 0;
-  // its arithmetic, or double's where the ABI makes them one
-  bool longDouble() const { return tldouble->bits == 64 || T.longDouble != RF_64; }
   void checkFloatCast(Type* from, Type* to, const Loc& l) {
-    noLongDouble(to, l);
+    checkFloat128(to, l);
     if (!unevalDepth && from == tldouble && to->isFloat() && to->bits == 16)
       cError(l, "conversion from long double to _Float16 is not supported yet");
   }
   bool noFloat128(Type* t) const { return t == tfloat128 && t != tldouble; }
-  void noLongDouble(Type* t, const Loc& l) {
+  void checkFloat128(Type* t, const Loc& l) {
     if (!unevalDepth && noFloat128(t->plain()))
       cError(l, "_Float128 is not supported yet");
-    if (!unevalDepth && !cxx && t->plain() == tldouble && !longDouble())
-      cError(l, "long double is not supported yet");
   }
 
   // calls and definitions; headers declare such functions
@@ -1947,12 +1943,8 @@ struct CParser : ConstHooks {
       cError(l, "_Float16 parameters and results are not supported yet");
   }
   void checkReturnAbi(Type* t, const Loc& l) {
-    if (unevalDepth)
-      return;
-    if ((t->plain() == tldouble || complexElemOf(t) == tldouble) && !longDouble())
-      cError(l, "long double is not supported yet");
-    if (noFloat128(t->plain()) || (complexElemOf(t) && noFloat128(complexElemOf(t))))
-      cError(l, "_Float128 is not supported yet");
+    Type* part = complexElemOf(t);
+    checkFloat128(part ? part : t, l);
   }
 
   bool isType(u32 n = 0);
@@ -2067,7 +2059,7 @@ struct CParser : ConstHooks {
                                                                 : RF_16;
   }
   Expr* fnum(const Real& v, Type* t, const Loc& l) {
-    Expr* e = mk(EK::Float, t == tldouble && !longDouble() ? types.tf64 : t, l);
+    Expr* e = mk(EK::Float, t, l);
     u64 high;
     e->ival = v.encode(realFmt(e->ty), high);
     e->sym = high ? strtab.intern((const char*)&high, sizeof high) : 0;
@@ -3064,8 +3056,8 @@ struct CParser : ConstHooks {
     if (b.bi == BI_SQRT && w == 80 && T.longDouble >= RF_QUAD)  // no instruction
       return libFn(strtab.intern("sqrtl"), "mm", tldouble, l);
     expect(T_LPAREN);
-    Type* t = b.fp                 ? (w == 32 ? types.tf32 : w == 80 && longDouble() ? tldouble
-                                                                                     : types.tf64)
+    Type* t = b.fp                 ? (w == 32 ? types.tf32 : w == 80 ? tldouble
+                                                                     : types.tf64)
               : w == 16            ? types.tu16
               : !b.bits            ? tulong
               : w == 32            ? types.tu32

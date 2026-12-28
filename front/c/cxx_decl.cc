@@ -1012,7 +1012,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
       refreshFnTy = true;
     Type* pty = byPtr ? types.ptr(cp.ty) : cp.ty->unqual();
     needComplete(pty, cp.loc);
-    noLongDouble(pty, cp.loc);
+    checkFloat128(pty, cp.loc);
     Var* v = newVar(cp.name, pty, cp.loc);
     v->param = true;
     v->mut = byPtr ? false : !cp.isConst;

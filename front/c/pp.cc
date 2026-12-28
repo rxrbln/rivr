@@ -2473,15 +2473,24 @@ LongDouble cLongDouble(const Target& T) {
   case CC_BFIN:
   case CC_I860:
   case CC_BPF:
-  case CC_AVR32: return {64, 0};
+  case CC_AVR32:
+  case CC_AVR: return {64, 0};
   case CC_AAPCS64: return {(u8)(T.macho ? 64 : 128), 0};
   default: return {128, 0};
   }
 }
 
 u32 cMaxAlign(const Target& T) {
-  return T.cc == CC_BFIN ? 4 : T.cc == CC_AAPCS32 || T.cc == CC_O32 || T.cc == CC_SPARC32 || T.cc == CC_PA32 || T.cc == CC_SH4 ? 8
-                                                                                                                               : 16;
+  switch (T.cc) {
+  case CC_AVR: return 1;
+  case CC_BFIN: return 4;
+  case CC_AAPCS32:
+  case CC_O32:
+  case CC_SPARC32:
+  case CC_PA32:
+  case CC_SH4: return 8;
+  default: return 16;
+  }
 }
 
 // char is unsigned in the ABIs of Arm, PowerPC and RISC-V
