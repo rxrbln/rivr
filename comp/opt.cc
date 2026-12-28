@@ -9479,6 +9479,7 @@ void Opt::trimScratch() {
       TRIM_VEC(objFound),
       TRIM_VEC(addrSeen),
       TRIM_VEC(aoVal),
+      TRIM_VEC(aoWalk),
       TRIM_VEC(blkMem),
       TRIM_VEC(scrMemOps),
       TRIM_VEC(preLoads),

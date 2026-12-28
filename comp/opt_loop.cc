@@ -611,7 +611,7 @@ RIVR_NOINLINE bool Opt::writes(Inst* i, bool slot, u32 obj, i64& off) {
   if (i->op == Op::MemCopy || i->op == Op::MemSet) {
     Inst* o = addrObj(i->args[0]);
     if (o)
-      return o->op == (slot ? Op::Slot : Op::Global) && (u32)o->imm == obj;
+      return o == &anyObj || (o->op == (slot ? Op::Slot : Op::Global) && (u32)o->imm == obj);
   }
   if (isMemEffect(i->op))
     return !slot || (objAt == OBJ_ANALYSIS ? !slotPrivateAt(obj, i->bb) : objAt == OBJ_MARK ? objMark[i->bb->id] != 0
@@ -619,6 +619,8 @@ RIVR_NOINLINE bool Opt::writes(Inst* i, bool slot, u32 obj, i64& off) {
   if (i->op != Op::Store && i->op != Op::VStore)
     return false;
   Inst* o = addrObj(i->args[0]);
+  if (o == &anyObj)
+    return true;
   if (!o || o->op != (slot ? Op::Slot : Op::Global) || (u32)o->imm != obj)
     return false;
   i64 d;
@@ -2323,7 +2325,7 @@ bool Opt::overwrites(Inst* i, Inst* x, Inst* obj, bool tbaa) {
   if (i->dead)
     return false;
   if (i->op == Op::SlotEnd)
-    return obj && obj->op == Op::Slot && i->imm == obj->imm;
+    return obj && (obj == &anyObj || (obj->op == Op::Slot && i->imm == obj->imm));
   if ((i->op == Op::MemCopy || i->op == Op::MemSet) && !i->vol) {
     u32 sz = isC(i->args[2]) && i->args[2]->imm > 0 && i->args[2]->imm <= 0x7fffffff ? (u32)i->args[2]->imm : 0;
     return mayAlias(i->args[0], sz, x->args[0], x->size, i->bb);

@@ -1472,13 +1472,59 @@ RIVR_NOINLINE Inst* Opt::addrObjSlow(Inst* a) {
     }
     aoEpoch = irEpoch;
   }
-  if (a->id >= aoSeen.n)
-    return addrObject(a);
-  if (aoSeen[a->id] != aoGen) {
-    aoVal[a->id] = addrObject(a);
+  u32 n = aoSeen.n;
+  if (a->id < n && aoSeen[a->id] == aoGen)
+    return aoVal[a->id];
+  Inst* r = addrObject(a);
+  if (!r)
+    r = privateOrigin(a);
+  if (a->id < n) {
+    aoVal[a->id] = r;
     aoSeen[a->id] = aoGen;
   }
-  return aoVal[a->id];
+  return r;
+}
+
+// The private object an address comes from where addrObject finds none: what
+// replaced a load in its index after slotEscapeAnalysis could be an address
+// for it, but the sum stays within the object. A tree without objects is
+// kept as such for its parts, one too large to search may be of any object.
+RIVR_NOINLINE Inst* Opt::privateOrigin(Inst* a) {
+  constexpr u32 SHORT = 64;
+  Vec<Inst*>& walk = aoWalk;
+  walk.clear();
+  walk.push(a);
+  Inst* r = nullptr;
+  bool none = true, any = false;
+  for (u32 k = 0; k < walk.n && !r; k++)
+    for (Inst* x : walk[k]->args) {
+      bool known = x->id < aoSeen.n, object = x->op == Op::Slot || x->op == Op::Global;
+      if (!object && x->op != Op::Add && x->op != Op::Sub && x->op != Op::Phi)
+        continue;
+      if (object || (known && aoSeen[x->id] == aoGen)) {
+        Inst* o = object ? x : aoVal[x->id];
+        none &= !o;
+        any |= o == &anyObj;
+        if (o && (privateObject(o) || (o->op == Op::Slot && slotPrivateAt((u32)o->imm, a->bb, false))))
+          r = o;
+        continue;
+      }
+      if (walk.n >= SHORT && !aoLeft) {
+        none = false;
+        any = true;
+        break;
+      }
+      aoLeft -= walk.n >= SHORT;
+      if (known) {
+        aoSeen[x->id] = aoGen;
+        aoVal[x->id] = nullptr;
+      }
+      walk.push(x);
+    }
+  for (u32 k = 1; k < walk.n && !none; k++)
+    if (walk[k]->id < aoSeen.n)
+      aoSeen[walk[k]->id] = 0;
+  return r || !any ? r : &anyObj;
 }
 
 // a call that only uses slot s's address while it runs (no capture)
@@ -1495,6 +1541,8 @@ bool Opt::transientUse(Inst* u, u32 s) {
   bool found = false;
   for (u32 j = 0; j < u->args.n; j++) {
     Inst* o = addrObj(u->args[j]);
+    if (o == &anyObj)
+      return false;
     if (o && o->op == Op::Slot && (u32)o->imm == s) {
       if (!nc[j]) {
         if (g->blocks.n)
@@ -1580,10 +1628,8 @@ void Opt::slotEscapeAnalysis() {
       u32 s = cands[0];
       slotReachW = 1;
       slotBit[s] = 0;
-      slotReachBits.resize(nb);
+      slotReachBits.assign(2 * nb, 0);
       u64* rp = slotReachBits.p;
-      if (nb)
-        memset(rp, 0, (size_t)nb * sizeof(u64));
       Block** wp = work.p;
       u32 wn = 0;
       for (Inst* u : esc[s])
@@ -1613,10 +1659,8 @@ void Opt::slotEscapeAnalysis() {
       // blocks entry does not reach) until nothing changes, a pass per loop level
       u32 K = cands.n, W = (K + 63) / 64;
       slotReachW = W;
-      slotReachBits.resize(nb * W);
+      slotReachBits.assign(2 * nb * W, 0);
       u64* rp = slotReachBits.p;
-      if (nb)
-        memset(rp, 0, (size_t)nb * W * sizeof(u64));
       for (u32 j = 0; j < K; j++) {
         slotBit[cands[j]] = (i32)j;
         u64 bit = 1ull << (j & 63);
@@ -1662,7 +1706,7 @@ void Opt::slotEscapeAnalysis() {
     for (LocalUse u : local) {
       i32 bit = slotBit[u.slot];
       if (bit >= 0)
-        slotReachBits[u.block * slotReachW + ((u32)bit >> 6)] |= 1ull << (bit & 63);
+        slotReachBits[(nb + u.block) * slotReachW + ((u32)bit >> 6)] |= 1ull << (bit & 63);
     }
     trimVec(cands);
     trimVec(local);
@@ -1670,10 +1714,13 @@ void Opt::slotEscapeAnalysis() {
   trimNestedVec(esc, 64, 1024);
   escEpoch = memEpoch;
   escCfgEpoch = f->cfgEpoch;
+  aoEpoch = 0;
+  aoLeft = 64 * f->realIds;
 }
 
-// no escaping use of slot s leads to block b: its address is not out yet
-RIVR_NOINLINE bool Opt::slotPrivateAt(u32 s, Block* b) {
+// no escaping use of slot s leads to block b: its address is not out yet,
+// with calls neither for a call in b
+RIVR_NOINLINE bool Opt::slotPrivateAt(u32 s, Block* b, bool calls) {
   if (s >= slotEscapes.n)
     return false;
   if (!slotEscapes[s])
@@ -1681,8 +1728,12 @@ RIVR_NOINLINE bool Opt::slotPrivateAt(u32 s, Block* b) {
   i32 bit = slotBit[s];
   if (bit < 0)
     return false;
+  u32 half = slotReachBits.n / 2;
+  // a block since put on an edge is as the one before it
+  if (!calls && b->id * slotReachW >= half && b->preds.n == 1)
+    b = b->preds[0];
   u32 idx = b->id * slotReachW + ((u32)bit >> 6);
-  return idx < slotReachBits.n && !(slotReachBits[idx] >> (bit & 63) & 1);
+  return idx < half && !((slotReachBits[idx] | (calls ? slotReachBits[half + idx] : 0)) >> (bit & 63) & 1);
 }
 
 // A loop's value loaded for its next pass: the uses of this pass's value move
@@ -1781,7 +1832,7 @@ void Opt::earlyCallTargets() {
 
 // an object no pointer of other code or of unknown origin can reach
 bool Opt::privateObject(Inst* obj) {
-  if (!obj)
+  if (!obj || obj == &anyObj)
     return false;
   if (obj->op == Op::Slot)
     return obj->imm < slotEscapes.n && !slotEscapes[(u32)obj->imm];
@@ -1795,7 +1846,7 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
   Inst *os = addrObj(s), *ol = addrObj(l);
   if (readOnlyObject(M, ol))
     return false;
-  if (distinctObjects(os, ol))
+  if (os != &anyObj && ol != &anyObj && distinctObjects(os, ol))
     return false;
   if (at && !os && ol && ol->op == Op::Slot && slotPrivateAt((u32)ol->imm, at))
     return false;
@@ -2450,6 +2501,8 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     }
   };
   auto insert = [&](u32 oi) {
+    if (ops[oi].obj == &anyObj)
+      return;
     // searches stay short: of too many accesses the older half is forgotten
     if (live >= AVAIL_WINDOW)
       for (i32 h : clsHead)
@@ -2562,6 +2615,9 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     if (os)
       removeIf(objHead[objHash(os->op, os->imm) & mask], objN,
                [&](AvailEnt& e, const MemOp& xm) { return xm.obj->op == os->op && xm.obj->imm == os->imm && hit(e, xm); });
+    if (os == &anyObj)
+      for (u32 c = 1; c < 4; c++)
+        removeIf(clsHead[c], clsN, hit);
     if (!os || !privateAt(os, im.priv))
       removeIf(clsHead[0], clsN, hit);
     if (!os)
@@ -3202,7 +3258,8 @@ bool Opt::sameBytes(const Vec<Bytes>& v, const Vec<Bytes>& w) {
 
 u32 Opt::objKey(Inst* a) {
   Inst* o = addrObj(a);
-  return o ? (u32)o->imm * 2 + (o->op == Op::Global) : ~0u;
+  return !o ? ~0u : o == &anyObj ? ANY_KEY
+                                 : (u32)o->imm * 2 + (o->op == Op::Global);
 }
 
 // the key of the object that n bytes at a are in, and the range of its bytes (all if not known)
@@ -3323,6 +3380,8 @@ void Opt::deadStores() {
           dseOps.push(DseOp{i, key, DseOp::Write, lo, hi});
         if (i->op == Op::MemCopy) {
           key = accessAt(i->args[1], len, lo, hi);
+          if (key == ANY_KEY)
+            return;
           dseOps.push(DseOp{i, key, key == ~0u ? DseOp::ReadReach : DseOp::LoadObj, lo, hi});
         }
         continue;
@@ -3335,6 +3394,8 @@ void Opt::deadStores() {
       if (!st && i->op != Op::Load && i->op != Op::VLoad)
         continue;
       u32 key = accessAt(i->args[0], irAccessBytes(i), lo, hi);
+      if (key == ANY_KEY && (!st || i->vol))
+        return;
       if (i->vol) {
         dseOps.push(DseOp{i, key, key == ~0u ? DseOp::ReadReach : DseOp::VolObj, INT64_MIN, INT64_MAX});
       } else if (!st) {

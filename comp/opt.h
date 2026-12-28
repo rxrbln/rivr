@@ -69,6 +69,7 @@ struct OptEpochs {
   u64 escEpoch = 0, escCfgEpoch = 0;
   u32 writersAt = 0;  // memoryAt's index: IRFunc::writerGen + 1 when built
   u64 aoEpoch = 0;
+  u32 aoLeft = 0;  // privateOrigin's steps beyond short walks until the next slotEscapeAnalysis
   u64 blkMemEpoch = 0, blkMemCfgEpoch = 0;
   u64 loadsEpoch = 0, loadsCfgEpoch = 0;
   bool changed = false;
@@ -646,12 +647,15 @@ struct Opt : OptEpochs {
   Vec<u8> slotEscapes;
   static inline Vec<u32> globalEscapes;
   static inline u32 globalEscSeq = 0;
-  Vec<u64> slotReachBits;  // [b->id * slotReachW + (bit >> 6)]
+  Vec<u64> slotReachBits;  // [b->id * slotReachW + (bit >> 6)], as many again: calls that do not keep the address
   Vec<i32> slotBit;        // by slot: bit index in slotReachBits, -1 if none
   Vec<Inst*> aoVal;
   Vec<u32> aoSeen;
+  Vec<Inst*> aoWalk;
   u32 aoGen = 0;
+  static inline Inst anyObj;  // the object of an address that may be of each: no Slot or Global
   Inst* addrObjSlow(Inst* a);
+  Inst* privateOrigin(Inst* a);
   Inst* addrObj(Inst* a) {
     Op op = a->op;
     if (op == Op::Slot || op == Op::Global)
@@ -667,7 +671,7 @@ struct Opt : OptEpochs {
   void earlyCallTargets();
   void phiUsesFirst();
   bool transientUse(Inst* u, u32 s);
-  bool slotPrivateAt(u32 s, Block* b);
+  bool slotPrivateAt(u32 s, Block* b, bool calls = true);
   bool privateObject(Inst* obj);
   bool globalPrivate(u32 g) {
     return globalEscGen && g < M.escapes.n && !M.escapes[g] && g < globalEscapes.n && globalEscapes[g] != globalEscGen;
@@ -767,7 +771,8 @@ struct Opt : OptEpochs {
     Kind kind;
     i64 lo, hi;
   };
-  u32 objKey(Inst* a);  // of the object address a is in, ~0u if unknown
+  static constexpr u32 ANY_KEY = ~0u - 1;
+  u32 objKey(Inst* a);  // of the object address a is in, ~0u if unknown, ANY_KEY of anyObj
   u32 accessAt(Inst* a, i64 n, i64& lo, i64& hi);
   void dseBlock(Block* b, const DseOp* ops, u32 nops, Vec<Bytes>& v, bool apply);
   void deadStoresTo();
