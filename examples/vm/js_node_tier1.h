@@ -377,15 +377,17 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSProto* p) {
     st += ": ";
     st += msg;
   }
-  char numBuf[32];
   for (const JSProto* p : frames) {
     st += "\n    at ";
     st += (p && !p->name.empty()) ? p->name.c_str() : "<anonymous>";
     if (p && (!p->fileName.empty() || p->startLine > 0)) {
       st += " (";
       st += !p->fileName.empty() ? p->fileName.c_str() : "<anonymous>";
-      snprintf(numBuf, sizeof numBuf, ":%u:%u)", p->startLine, p->startCol);
-      st += numBuf;
+      st += ':';
+      st += std::to_string(p->startLine);
+      st += ':';
+      st += std::to_string(p->startCol);
+      st += ')';
     }
   }
   if (frames.empty())
@@ -7168,7 +7170,7 @@ static const char* kWebRound5BootstrapJs = R"JS(
 
   u32 baseCount = rt->builtinGlobalCount;
   for (u32 gid = baseCount; gid < (u32)rt->globals.size(); gid++)
-    rt->globals[gid] = JS_UNDEF;
+    rt->globals[gid] = JS_TDZ;
 
   std::vector<u32> ctxGids;
   auto ownKeys = rt->objOwnKeys(ctxObj);
@@ -7192,15 +7194,15 @@ static const char* kWebRound5BootstrapJs = R"JS(
           gidNames[kv.second] = kv.first;
       for (u32 gid = 0; gid < (u32)rt->globals.size(); gid++) {
         bool wasCtx = std::find(ctxGids.begin(), ctxGids.end(), gid) != ctxGids.end();
-        bool changed = (gid >= preRun.size()) ? (rt->globals[gid] != JS_UNDEF) : (rt->globals[gid] != preRun[gid]);
-        if ((gid >= baseCount || wasCtx) && changed && !gidNames[gid].empty())
+        bool changed = (gid >= preRun.size()) ? (rt->globals[gid] != JS_TDZ) : (rt->globals[gid] != preRun[gid]);
+        if ((gid >= baseCount || wasCtx) && changed && rt->globals[gid] != JS_TDZ && !gidNames[gid].empty())
           rt->setObjProp(ctxObj, rt->internProp(gidNames[gid]), rt->globals[gid]);
       }
     }
     for (u32 gid = 0; gid < (u32)savedGlobals.size(); gid++)
       rt->globals[gid] = savedGlobals[gid];
     for (u32 gid = (u32)savedGlobals.size(); gid < (u32)rt->globals.size(); gid++)
-      rt->globals[gid] = JS_UNDEF;
+      rt->globals[gid] = JS_TDZ;
   };
 
   ErrFrame ef;

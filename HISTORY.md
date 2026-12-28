@@ -2357,26 +2357,35 @@ Working end to end on all targets:
     `-O2`/`-Os`/`-O1` compaction, 2-level `itemCheck` peeling + BFS-prefetch
     leaf-skip `markObj`, 2-lane `IT_VF64` lockstep `nbody` + epoch-cached
     distinctness, `mandelbrot` `sqPhi` + 2-step unroll, guarded intra-BB
-    `upvalCache`, tiered OSR, and polymorphic ICs; `4.45 MB` `.text`). Passes
+    `upvalCache`, tiered OSR, and polymorphic ICs; `4.51 MB` `.text`). Passes
     9 standard JS benchmarks byte-for-byte against QuickJS and Node.js v26.8.1
-    (V8) with `--verify-ir` clean: **26.52x** QuickJS and **2.92x** Node v26
-    geomean (`12.7 ms` vs `37.2 ms`, `mandelbrot` `8.7 ms` = 7.01x Node /
-    172.31x QuickJS, `spectralnorm` `6.8 ms` = 6.02x, `json_map` `6.6 ms` =
-    4.09x, `nsieve` `7.3 ms` = 3.47x, `scimark` `21.1 ms` = 2.38x,
-    `fannkuchredux` `13.1 ms` = 2.29x, `nbody` `23.2 ms` = 1.87x,
-    `binarytrees` `26.1 ms` = 1.73x, `richards` `18.4 ms` = 1.46x, 9/9 sweep,
+    (V8) with `--verify-ir` clean: **26.61x** QuickJS and **2.85x** Node v26
+    geomean (`12.7 ms` vs `36.2 ms`, `mandelbrot` `8.8 ms` = 7.00x Node /
+    171.58x QuickJS, `spectralnorm` `6.1 ms` = 6.40x, `json_map` `6.6 ms` =
+    3.57x, `nsieve` `7.3 ms` = 3.39x, `scimark` `21.7 ms` = 2.36x,
+    `fannkuchredux` `13.5 ms` = 2.18x, `nbody` `23.2 ms` = 1.82x,
+    `binarytrees` `26.0 ms` = 1.71x, `richards` `19.0 ms` = 1.42x, 9/9 sweep,
     `make bench-js`), 100% Node.js v26.8.1 parity across all 10 Tier 1
-    categories, and V8 `mjsunit` (`1,845/3,296`, -67% crashes) + SpiderMonkey
-    `non262` (`966/1,791` with unmodified `shell.js`, -70% crashes, 0 timeouts)
-    & `jit-test` (`3,741/6,342`, -51% crashes, -71% timeouts) conformance
-    hardening (unified `pushErrFrame` stack/depth/cycle unwinding,
-    `ARR_BIG_SPARSE` huge sparse arrays, iterative RegExp atom reps,
-    `hoistVarDecls`, contextual `undefined`/`of`/`let` & `\uXXXX` identifier
-    escapes, `import defer`/`source` + `with`/`assert` attributes,
-    `Object.getOwnPropertyNames`/`Object.prototype.__proto__` accessor,
-    `Uint8ClampedArray` & per-kind `%TypedArray%` prototypes, ES6 `Math.*`,
-    `BigInt.asIntN`/`asUintN`, strict callable/constructor `TypeError`, and
-    lazy `.name`/`.length`).
+    categories, and V8 `mjsunit` (`1,902/3,296`, **0 crashes** down from 135)
+    + SpiderMonkey `non262` (`1,012/1,791` with unmodified `shell.js`, 3
+    crashes down from 44, `object` 89.4%, `operators` 100%) & `jit-test`
+    (`4,009/6,342`, 6 crashes down from 153, `closures` 97.7%, `bigint` 90.8%,
+    `jaeger` 87.4%; **97.3%** total crash reduction 332 → 9 across 11,429
+    tests) conformance hardening (OS stack watermark `cStackLimit` + 2-insn
+    non-leaf JIT prologue stack guard, byte-budget GC `allocBytes`,
+    `DepthGuard` across all 13 Proxy traps, lazy upval cell init on hoisted
+    closures, `throwVal` uncaught-print guard, detached/overflow-safe
+    `TypedArray`/`DataView`, zero-alloc in-place `TypedArray.prototype.sort`,
+    `OBJ_DICT` promotion for huge prototypes & object literals,
+    `ARR_BIG_SPARSE` sparse sort/reverse, ES262 §10.1.6.3
+    `ValidateAndApplyPropertyDescriptor` & `ARR_LEN_NONWRITABLE`, undeclared
+    global `ReferenceError` (`JS_TDZ`) + strict-mode undeclared write,
+    non-constructible methods/accessors, `Function.prototype[Symbol.hasInstance]`,
+    `for..in`/`for..of` LHS expressions & destructuring, destructuring `catch`,
+    UTF-8 identifiers & Unicode whitespace, Annex B `<!--`/`-->` comments,
+    `escape`/`unescape`, HTML `String.prototype` methods, `Array.fromAsync`,
+    `%AsyncIteratorPrototype%`, `JSON.parse` `SyntaxError` objects, BigInt
+    property names, 2-arg `import(spec, opts)`, and `export * from`).
   - `examples/vm/jvm.cc` (+ `examples/vm/jvm_tests.h`) & `examples/vm/bench-jvm/`:
     multi-class Java 8–21 JVM (`-cp` + ZIP/DEFLATE `.jar` loader & `-jar`
     `MANIFEST.MF`, `0xCAFEBABE`, thread-safe `<clinit>` once-init, lazy
