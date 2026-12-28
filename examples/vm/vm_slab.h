@@ -44,6 +44,8 @@ struct VmSlabPool {
       return chunks[idx];
     }
     T* mem = (T*)std::calloc(CHUNK, sizeof(T));
+    if (!mem)
+      return nullptr;
     chunks.push_back(mem);
     chunkEmpty.push_back(0);
     return mem;
@@ -52,6 +54,8 @@ struct VmSlabPool {
   T* alloc() {
     if (!freeList) {
       T* mem = allocChunk();
+      if (!mem)
+        return nullptr;
       for (size_t i = 0; i + 1 < CHUNK; i++)
         mem[i].nextFree = &mem[i + 1];
       mem[CHUNK - 1].nextFree = nullptr;

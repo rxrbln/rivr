@@ -2377,27 +2377,47 @@ Working end to end on all targets:
     `scimark` `21.3 ms` = 2.59x, `fannkuchredux` `13.8 ms` = 2.28x, `nbody`
     `23.1 ms` = 1.93x, `binarytrees` `26.1 ms` = 1.74x, `richards` `18.1 ms` =
     1.53x, 9/9 sweep, `make bench-js`), 100% Node.js v26.8.1 parity across all
-    10 Tier 1 categories, and V8 `mjsunit` (`1,903/3,296`, **0 crashes** down
-    from 135)
-    + SpiderMonkey `non262` (`1,012/1,791` with unmodified `shell.js`, 3
-    crashes down from 44, `object` 89.4%, `operators` 100%) & `jit-test`
-    (`4,009/6,342`, 6 crashes down from 153, `closures` 97.7%, `bigint` 90.8%,
-    `jaeger` 87.4%; **97.3%** total crash reduction 332 → 9 across 11,429
-    tests) conformance hardening (OS stack watermark `cStackLimit` + 2-insn
-    non-leaf JIT prologue stack guard, byte-budget GC `allocBytes`,
-    `DepthGuard` across all 13 Proxy traps, lazy upval cell init on hoisted
-    closures, `throwVal` uncaught-print guard, detached/overflow-safe
-    `TypedArray`/`DataView`, zero-alloc in-place `TypedArray.prototype.sort`,
-    `OBJ_DICT` promotion for huge prototypes & object literals,
-    `ARR_BIG_SPARSE` sparse sort/reverse, ES262 §10.1.6.3
-    `ValidateAndApplyPropertyDescriptor` & `ARR_LEN_NONWRITABLE`, undeclared
-    global `ReferenceError` (`JS_TDZ`) + strict-mode undeclared write,
-    non-constructible methods/accessors, `Function.prototype[Symbol.hasInstance]`,
+    10 Tier 1 categories, and **0 crashes across all 11,429 external JS tests**
+    (332 → 0, **100%** crash elimination): V8 `mjsunit` (`1,963/3,296`, 59.6%,
+    **0 crashes** down from 135) + SpiderMonkey `non262` (`1,156/1,791`, 64.5%,
+    with unmodified `shell.js`, **0 crashes** down from 44, `AsyncIterator`
+    84.1%, `object` 89.4%, `operators` 100%) & `jit-test` (`4,088/6,342`, 64.5%,
+    **0 crashes** down from 153, `closures` 97.7%, `bigint` 90.8%, `jaeger`
+    87.6%; `7,207/11,429` total) conformance hardening (OS stack watermark
+    `cStackLimit` + 2-insn non-leaf JIT prologue stack guard, byte-budget GC
+    `allocBytes`, fully iterative GC mark worklists `drainMarkQ`, V8-style
+    shape transition cap `>= 512` → `OBJ_DICT` promotion & `VmSlabPool` OOM
+    safety, generator-JIT `batchMap` ABI isolation, `ReEngine` recursion depth
+    propagation + anchored `^` fast-fail + leak-free error cleanup,
+    `GEN_EXECUTING` generator re-entrancy `TypeError`, `DepthGuard` + ES262
+    §10.5 invariants across all 13 Proxy traps & non-callable `Proxy` ctor
+    without `.prototype`, lazy upval cell init on hoisted closures, `throwVal`
+    uncaught-print guard, detached/overflow-safe `TypedArray`/`DataView` +
+    ES262 `ToIndex` + `%TypedArray%.from`/`of`, zero-alloc in-place
+    `TypedArray.prototype.sort`, `OBJ_DICT` promotion for huge prototypes &
+    object literals, `ARR_BIG_SPARSE` sparse sort/reverse/delete, ES262
+    §10.1.6.3 `ValidateAndApplyPropertyDescriptor` & `ARR_LEN_NONWRITABLE`,
+    undeclared global `ReferenceError` (`JS_TDZ`) + strict-mode undeclared
+    write + configurable vs non-configurable `delete` (`DelGlobal` & `with`),
+    sloppy-mode mapped `arguments` (`NK_ARGS`), non-constructible
+    methods/accessors, derived constructor return-type check, arrow/eval
+    `super()` + private-brand/field inheritance & named class expression
+    self-binding, `Function.prototype[Symbol.hasInstance]`, `ToPrimitive`
+    `TypeError`, Proxy-aware `Array.isArray`, generic `Array.of` & strict-`Set`
+    array-like `Array.prototype` methods + prototype-hole predicate lookup,
+    `RegExp.prototype` strict receiver getters & generic `.flags`, ES builtin
+    method `.length`, Annex B sloppy `for (var x = init in obj)`, C-style
+    `for ([await] using x = ...; ...)`, ES early `SyntaxError` validation
+    (`CoverInitializedName`, duplicate `__proto__`, rest trailing comma,
+    strict `eval`/`arguments`/duplicate params/non-simple `"use strict"`,
+    `super?.`, `delete #priv`, invalid LHS/break/continue, block lexical
+    redeclarations, direct-eval `var`-over-`let` & outer-upval isolation),
     `for..in`/`for..of` LHS expressions & destructuring, destructuring `catch`,
     UTF-8 identifiers & Unicode whitespace, Annex B `<!--`/`-->` comments,
     `escape`/`unescape`, HTML `String.prototype` methods, `Array.fromAsync`,
-    `%AsyncIteratorPrototype%`, `JSON.parse` `SyntaxError` objects, BigInt
-    property names, 2-arg `import(spec, opts)`, and `export * from`).
+    lazy zero-startup-cost `AsyncIterator` + helpers, `JSON.parse`
+    `SyntaxError` objects, BigInt property names, 2-arg `import(spec, opts)`,
+    and `export * from`).
   - `examples/vm/jvm.cc` (+ `examples/vm/jvm_tests.h`) & `examples/vm/bench-jvm/`:
     multi-class Java 8–21 JVM (`-cp` + ZIP/DEFLATE `.jar` loader & `-jar`
     `MANIFEST.MF`, `0xCAFEBABE`, thread-safe `<clinit>` once-init, lazy
