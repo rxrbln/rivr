@@ -388,7 +388,7 @@ Type* Types::array(Type* e, u64 n) {
 }
 
 RIVR_NOINLINE static void typeStr(Type* t, StrBuf& s) {
-  static const char* const ranks[] = {"long", "long long", "char", "char", "wchar_t", "nullptr_t"};
+  static const char* const ranks[] = {"long", "long long", "char", "char", "wchar_t", "nullptr_t", "short"};
   if (t->id.cnst)
     s.put("const ");
   if (t->vol || t->id.vol)
@@ -398,7 +398,7 @@ RIVR_NOINLINE static void typeStr(Type* t, StrBuf& s) {
     return typeStr(t->elem, s);
   }
   if (t->id.rank && !t->ed) {
-    if (t->id.rank < 3 && !t->sign)
+    if ((t->id.rank < 3 || t->id.rank == 7) && !t->sign)
       s.put("unsigned ");
     s.put(ranks[t->id.rank - 1]);
     if (t->id.rank == 4)

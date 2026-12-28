@@ -811,7 +811,9 @@ struct CParser : ConstHooks {
   const Vec<CxxTmplArg>* abbrevAutoArgs = nullptr;
   u32 abbrevAutoIdx = 0;
   Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tdep, *tdeclauto, *tldouble, *tfloat128, *tvalist, *tvaTag = nullptr;
-  const VaDesc* vaD = nullptr;  // null: no definitions of functions with '...'
+  static inline Type *tint, *tuint, *tshort, *tushort;
+  static constexpr u8 RANK_SHORT = 7;  // where int has the 16 bits of short
+  const VaDesc* vaD = nullptr;         // null: no definitions of functions with '...'
   // C++: with their identities; C: the representations
   Type *tllong, *tullong, *tnullptr, *tsize, *tdiff, *tchar8, *tchar16, *tchar32, *twchar;
   // the name of several functions, of type void: its context has to choose ([over.over])
@@ -1121,8 +1123,6 @@ struct CParser : ConstHooks {
       tfloat128->bits = 128;
       tfloat128->al = 16;
     }
-    twchar = T.pe ? types.tu16 : cUnsignedWchar(T) ? types.tu32
-                                                   : types.ti32;
     vaD = vaDesc(T.cc, T.macho);
     if (vaD && vaD->tag) {
       CStruct* vs = A.make<CStruct>();
@@ -1191,6 +1191,11 @@ struct CParser : ConstHooks {
       return cxx ? types.kin(t, i) : t;
     };
     tchar = id(cUnsignedChar(T) ? types.tu8 : types.ti8, 3);
+    tint = T.wordBits() == 16 ? types.ti16 : types.ti32;
+    tuint = unitType(tint);
+    const u8 rShort = tint->bits == 16 ? RANK_SHORT : 0;
+    tshort = id(types.ti16, rShort);
+    tushort = id(types.tu16, rShort);
     tlong = id(l64 ? types.ti64 : types.ti32, 1);
     tulong = id(l64 ? types.tu64 : types.tu32, 1);
     tllong = id(types.ti64, 2);
@@ -1201,11 +1206,13 @@ struct CParser : ConstHooks {
     tchar8 = id(types.tu8, 4);
     tchar16 = id(types.tu16, 4);
     tchar32 = id(types.tu32, 4);
-    twchar = id(T.pe ? types.tu16 : types.ti32, 5);
+    twchar = id(T.pe ? types.tu16 : cUnsignedWchar(T) ? tuint
+                                                      : tint,
+                5);
     tsize = l64 ? tulong : p64 ? tullong
-                               : types.tu32;
+                               : tuint;
     tdiff = l64 ? tlong : p64 ? tllong
-                              : types.ti32;
+                              : tint;
   }
   static void setAt(Vec<u8>& v, Sym s, u8 x) {
     if (v.n <= s)
@@ -1991,6 +1998,12 @@ struct CParser : ConstHooks {
                             : n == 4   ? types.tu32
                                        : types.tu64;
   }
+  // int, or long where int has 16 bits
+  Type* int32(bool sign) const {
+    if (tint->bits == 32)
+      return sign ? tint : tuint;
+    return sign ? tlong : tulong;
+  }
   void members(CStruct* d, bool structPacked);
 
   Sym parseOperatorName();
@@ -2267,7 +2280,7 @@ struct CParser : ConstHooks {
     if (wideOf(e->ty))
       return fromWide(e, types.tbool);
     if (complexElemOf(e->ty))
-      return isTrue(complexBinary(T_NE, e, num(0, types.ti32, e->loc), e->loc));
+      return isTrue(complexBinary(T_NE, e, num(0, tint, e->loc), e->loc));
     if (cxx && findMemberPtr(e->ty))
       return unary(T_BANG, cxxMemberPtrEq(e, zero(e->ty, e->loc), e->loc), e->loc);
     if (cxx && e->ty->ed)
@@ -2338,12 +2351,21 @@ struct CParser : ConstHooks {
   Expr* convert(Expr* e, Type* t, const char* what);
   Expr* convertRep(Expr* e, Type* t, const char* what);
   // [conv.prom]
-  static Type* promoted(Type* t) {
-    if (t->ed)
+  Type* promoted(Type* t) const {
+    if (cxx && t->ed)
       return enumOf(t)->scoped ? t : enumOf(t)->promo;
-    if (t->id.rank >= 4 && t->isInt() && t->bits == 32)
-      return t->sign ? types.ti32 : types.tu32;
-    return t->kind == Type::Bool || (t->isInt() && t->bits < 32) ? types.ti32 : t;
+    if (t->kind == Type::Bool || (t->isInt() && t->bits < tint->bits))
+      return tint;
+    // the kinds of their own: as the integer of their values
+    if (t->id.rank < 4 || !t->isInt())
+      return t;
+    return t->bits > tint->bits ? tulong : t->sign ? tint
+                                                   : tuint;
+  }
+  // the type for _BitInt's operations: int or the integer that holds it
+  static Type* bitIntIn(Type* t) {
+    return t->bits > tint->bits ? t->plain() : t->sign ? tint
+                                                       : tuint;
   }
   // 6.3.1.1: types narrower than int become int
   Expr* promote(Expr* e) {
@@ -2353,24 +2375,25 @@ struct CParser : ConstHooks {
     if (cxx && !bits && isScalar(e->ty)) {
       Type* p = promoted(e->ty);
       // a scoped enumeration of bool: compared as its values
-      return e->ty->ed || p != e->ty ? cast(e, p->kind == Type::Bool ? types.ti32 : p) : e;
+      return e->ty->ed || p != e->ty ? cast(e, p->kind == Type::Bool ? tint : p) : e;
     }
     if (cxx && e->ty->ed)
       return enumOf(e->ty)->scoped ? e : cast(e, enumOf(e->ty)->promo);
     if (e->ty->id.width)  // C23 6.3.1.1p2
       return e;
-    if (bits && w <= 32 && e->ty->isInt())
-      return cast(e, w == 32 && !e->ty->sign ? types.tu32 : types.ti32);
-    if (e->ty->id.rank >= 4 && e->ty->isInt() && e->ty->bits == 32)  // [conv.prom]/2
-      return cast(e, e->ty->sign ? types.ti32 : types.tu32);
-    if (e->ty->kind == Type::Bool || (e->ty->isInt() && e->ty->bits < 32))
-      return cast(e, types.ti32);
-    return e;
+    if (bits && w <= tint->bits && e->ty->isInt())
+      return cast(e, w == tint->bits && !e->ty->sign ? tuint : tint);
+    if (e->cRank == RANK_SHORT) {
+      e = A.make<Expr>(*e);
+      e->cRank = 0;
+    }
+    Type* p = promoted(e->ty);
+    return p != e->ty ? cast(e, p) : e;
   }
   // an integer type's rank as cRank: 1 long, 2 long long, 0 int (6.3.1.1)
   u8 intRank(Type* t, u8 rank) const {
     bool l64 = tlong->bits == 64;
-    return t->bits == 64 ? (l64 ? (rank == 2 ? 2 : 1) : 2) : (rank == 1 && t->bits == 32 && !l64 ? 1 : 0);
+    return t->bits == 64 ? (l64 ? (rank == 2 ? 2 : 1) : 2) : t->bits > tint->bits || (rank == 1 && t->bits == 32 && !l64);
   }
   // a type as _Generic distinguishes them: with the rank that a C type does not have
   struct GenericType {
@@ -2393,7 +2416,7 @@ struct CParser : ConstHooks {
       return GenericType{given->unqual(), 0};
     if (of->isInt() && of->bits >= 32)
       rank = intRank(of, rank);
-    else if (!of->isInt() || rank != 3)
+    else if (!of->isInt() || (rank != 3 && rank != RANK_SHORT))
       rank = 0;
     return GenericType{t, rank};
   }
@@ -2416,9 +2439,9 @@ struct CParser : ConstHooks {
       return !b->isFloat() || (a->isFloat() && (a->bits > b->bits || (a->bits == b->bits && b != tldouble))) ? a : b;
     if (cxx) {
       // conversion ranks: int, long, long long
-      auto rank = [&](Type* t) { return t->id.rank ? t->id.rank : t->bits <= 32   ? 0
-                                                              : tlong->bits == 64 ? 1
-                                                                                  : 2; };
+      auto rank = [&](Type* t) { return t->id.rank ? t->id.rank : t->bits <= tint->bits ? 0
+                                                              : t->bits == tlong->bits  ? 1
+                                                                                        : 2; };
       u32 ra = rank(a), rb = rank(b), r = ra > rb ? ra : rb;
       bool sign = a->sign && b->sign;
       if (a->sign != b->sign) {
@@ -2426,8 +2449,8 @@ struct CParser : ConstHooks {
         sign = rank(s) > rank(u) && s->bits > u->bits;
       }
       return r == 2 ? (sign ? tllong : tullong) : r  ? (sign ? tlong : tulong)
-                                              : sign ? types.ti32
-                                                     : types.tu32;
+                                              : sign ? tint
+                                                     : tuint;
     }
     // of one width the standard type has the higher rank
     const u32 wa = a->id.width ? a->id.width : a->bits, wb = b->id.width ? b->id.width : b->bits;
@@ -2435,7 +2458,7 @@ struct CParser : ConstHooks {
       return wa > wb ? a : b;
     if (a->id.width && !b->id.width)
       std::swap(a, b);
-    return !a->id.width && b->id.width && a->sign && !b->sign ? a->bits == 64 ? types.tu64 : types.tu32
+    return !a->id.width && b->id.width && a->sign && !b->sign ? unitType(a)
            : a->id.width || !b->id.width                      ? (a->sign ? b : a)
                                                               : a;
   }
@@ -2556,7 +2579,7 @@ struct CParser : ConstHooks {
   Expr* foldRel(Tok op, i64 x, i64 y, bool u, const Loc& l) {
     u64 r = 0;
     foldTokInt(op, (u64)x, (u64)y, 64, !u, r);
-    return num(r, cxx ? types.tbool : types.ti32, l);
+    return num(r, cxx ? types.tbool : tint, l);
   }
   // not where the behaviour is undefined
   bool foldInt(Tok op, u64 x, u64 y, Type* t, u64& r) const {
@@ -3060,7 +3083,7 @@ struct CParser : ConstHooks {
                                                                      : types.tf64)
               : w == 16            ? types.tu16
               : !b.bits            ? tulong
-              : w == 32            ? types.tu32
+              : w == 32            ? (b.same ? int32(false) : tuint)
               : tulong->bits == 64 ? tulong
                                    : tullong;
     Vec<Expr*> av;
@@ -3070,7 +3093,7 @@ struct CParser : ConstHooks {
     e->builtin = b.bi;
     e->noOvf = b.bi == BI_CLZ || b.bi == BI_CTZ;
     e->args = A.slice(av);
-    return b.same ? e : cast(e, types.ti32);
+    return b.same ? e : cast(e, tint);
   }
   // the last variable or member named: its expression and declared type
   struct Entity {
@@ -3191,7 +3214,7 @@ struct CParser : ConstHooks {
     }
   }
   Expr* embedByte() {
-    Expr* e = num((u8)S(peek().s)[embedOff], types.ti32, loc());
+    Expr* e = num((u8)S(peek().s)[embedOff], tint, loc());
     pastEmbed(1);
     return e;
   }
@@ -4350,7 +4373,7 @@ struct CParser : ConstHooks {
     cxxInitAs(nameOf(v, l), init, l, ss);
     // one full expression: the temporaries live to its end
     if (ss.n > 1) {
-      Expr* e = seq(ss, retypeVoid(num(0, types.ti32, l)));
+      Expr* e = seq(ss, retypeVoid(num(0, tint, l)));
       ss.clear();
       ss.push(exprStmt(e));
     }

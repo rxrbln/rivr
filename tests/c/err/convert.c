@@ -1,5 +1,5 @@
-// error: initializer: *i32 from i32 needs a cast
+// error: initializer: *i64 from i64 needs a cast
 int main(void) {
-  int* p = 5;
-  return *p;
+  long long* p = 5LL;
+  return *p != 0;
 }

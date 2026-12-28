@@ -1,10 +1,10 @@
 // flags: -c
 // not-on: ppc-macos
-// warning: argument: *i8 from the incompatible *i32
-// warning: initializer: *i32 from a pointer to const data
-// warning: initializer: **const i32 from the incompatible **i32
-// warning: conditional: *i32 from the incompatible *i8
-// warning: assignment: fn(*const i8) from the incompatible fn(*i32)
+// warning: argument: *i8 from the incompatible *i16
+// warning: initializer: *i16 from a pointer to const data
+// warning: initializer: **const i16 from the incompatible **i16
+// warning: conditional: *i16 from the incompatible *i8
+// warning: assignment: fn(*const i8) from the incompatible fn(*i16)
 // warning: too many initializers
 // warning: too many initializers
 // warning: the string is longer than its array
@@ -12,21 +12,21 @@
 // SPDX-License-Identifier: GPL-2.0-only
 void puts_(const signed char*);
 void take(signed char*);
-void fill(const int[3], void*);
-void one(int*);
-void f(int* p, const int* c, signed char* s, int n, void (*g)(const signed char*)) {
+void fill(const short[3], void*);
+void one(short*);
+void f(short* p, const short* c, signed char* s, int n, void (*g)(const signed char*)) {
   take(p);
-  int* q = c;
-  const int** pp = &p;
+  short* q = c;
+  const short** pp = &p;
   q = n ? p : s;
   g = one;
   // all of these are right
   void* v = p;
-  unsigned* u = p;
+  unsigned short* u = p;
   fill(c, v);
   fill(p, &g);
   const void* cv = c;
-  int* const k = v;
+  short* const k = v;
   puts_(s);
   goto out;
 out:

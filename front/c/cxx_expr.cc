@@ -118,7 +118,7 @@ Expr* CParser::unary(Tok op, Expr* e, const Loc& l) {
     return wideUnary(op, e, l);
   if (Type* ce = complexElemOf(e->ty)) {
     if (op == T_BANG)
-      return cast(mkBin(T_EQ, isTrue(e), num(0, types.tbool, l), types.tbool, l), cxx ? types.tbool : types.ti32);
+      return cast(mkBin(T_EQ, isTrue(e), num(0, types.tbool, l), types.tbool, l), cxx ? types.tbool : tint);
     if (op != T_MINUS && op != T_TILDE)
       cError(l, "invalid operand %s", tn(e->ty));
     Vec<Stmt*> ss;
@@ -139,12 +139,9 @@ Expr* CParser::unary(Tok op, Expr* e, const Loc& l) {
   if (op != T_BANG && (!e->ty->isNum() || e->ty->ed || (op == T_TILDE && e->ty->isFloat())))
     cError(l, "invalid operand %s", tn(e->ty));
   if (Type* bt = e->ty->unqual(); bt->id.width && op != T_BANG)
-    return cast(unary(op, cast(e, bt->bits == 64 ? bt->plain() : bt->sign ? types.ti32
-                                                                          : types.tu32),
-                      l),
-                bt);
+    return cast(unary(op, cast(e, bitIntIn(bt)), l), bt);
   Type* t = op == T_BANG ? types.tbool : e->ty->unqual();
-  Type* boolRes = cxx ? types.tbool : types.ti32;
+  Type* boolRes = cxx ? types.tbool : tint;
   if (e->k == EK::Float)
     return fnum(-fval(e), t, l);
   u8 rank = op == T_BANG ? 0 : arithRank(t, e, e);
@@ -434,7 +431,7 @@ Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
       Vec<Stmt*> one;
       one.push(exprStmt(*x));
       dropValue(one[0]);
-      *x = seq(one, num(0, types.ti32, l));
+      *x = seq(one, num(0, tint, l));
     }
   }
   Stmt* s = mkS(SK::If, l);
@@ -442,9 +439,9 @@ Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
   s->then_ = exprStmt(a);
   s->else_ = exprStmt(b);
   if (cxx && t->kind == Type::Void) {
-    s->ty = s->then_->ty = s->else_->ty = types.ti32;
+    s->ty = s->then_->ty = s->else_->ty = tint;
     s->then_->tail = s->else_->tail = true;
-    Expr* e = mk(EK::If, types.ti32, l);
+    Expr* e = mk(EK::If, tint, l);
     e->st = s;
     s = exprStmt(e);
     dropValue(s);
@@ -772,7 +769,7 @@ Expr* CParser::unaryExpr() {
     if (cxx)
       if (Expr* ov = cxxOperator(isInc ? "operator++" : "operator--", &e, 1, l, isInc ? C_INC : C_DEC))
         return ov;
-    return update(op, e, num(1, types.ti32, l), false, l);
+    return update(op, e, num(1, tint, l), false, l);
   }
   case T_AMP: {
     at++;
@@ -969,7 +966,7 @@ void CParser::cxxArgText(StrBuf& b, const CxxTmplArg& a) const {
   }
   if (a.isType)
     return cxxTypeText(b, full(a.ty, a.cnst, a.isRef, a.isRvalRef));
-  Type* t = a.valTy ? a.valTy->plain() : types.ti32;
+  Type* t = a.valTy ? a.valTy->plain() : tint;
   auto number = [&](bool sign) {
     const bool neg = sign && a.val < 0;
     b.put(neg ? "-" : "").putU64(neg ? 0 - (u64)a.val : (u64)a.val);
@@ -1068,7 +1065,7 @@ void CParser::cxxTypeText(StrBuf& b, Type* t, std::string_view in) const {
     b.put("char");
   } else if (t->id.rank == 4) {
     b.put("char").putU64(t->bits).put("_t");
-  } else if (t->id.rank) {
+  } else if (t->id.rank && t->id.rank != RANK_SHORT) {
     b.put(t->id.rank == 5 ? "wchar_t" : "std::nullptr_t");
   } else if (t->kind == Type::Bool || t->kind == Type::Void) {
     b.put(t->kind == Type::Bool ? "bool" : "void");
@@ -1079,8 +1076,8 @@ void CParser::cxxTypeText(StrBuf& b, Type* t, std::string_view in) const {
   } else if (t->bits == 8) {
     b.put(t->sign ? "signed char" : "unsigned char");
   } else {
-    b.put(t->bits == 16 ? "short " : t->bits == 64 ? "long "
-                                                   : "")
+    b.put(t->id.rank || t->bits < tint->bits ? "short " : t->bits > tint->bits ? "long "
+                                                                               : "")
         .put(sg)
         .put("int");
   }
@@ -1464,7 +1461,7 @@ Expr* CParser::postfix(Expr* e) {
           break;
         }
       }
-      e = update(isInc ? T_PLUS : T_MINUS, e, num(1, types.ti32, l), true, l);
+      e = update(isInc ? T_PLUS : T_MINUS, e, num(1, tint, l), true, l);
       break;
     }
     default: return e;
@@ -1588,7 +1585,7 @@ Expr* CParser::overflowBuiltin(std::string_view n, const Loc& l) {
   if (op == T_EOF || (typed ? test || !(len == "" || len == "l" || len == "ll") : len != ""))
     return nullptr;
   at += 2;
-  Type* t = !typed ? nullptr : len == "" ? (sgn ? types.ti32 : types.tu32)
+  Type* t = !typed ? nullptr : len == "" ? (sgn ? tint : tuint)
                            : len == "l"  ? (sgn ? tlong : tulong)
                                          : (sgn ? types.ti64 : types.tu64);
   Expr* e[2];
@@ -1859,7 +1856,7 @@ Expr* CParser::primary() {
   switch (t.k) {
   case C_EMBED: {
     // operands of commas: the last one
-    Expr* e = num((u8)S(t.s)[strtab.len(t.s) - 1], types.ti32, l);
+    Expr* e = num((u8)S(t.s)[strtab.len(t.s) - 1], tint, l);
     embedOff = 0;
     at++;
     return e;
@@ -1968,8 +1965,8 @@ Expr* CParser::primary() {
               } else if (!elems.n) {
                 res = foldOp == T_ANDAND  ? num(1, types.tbool, l)
                       : foldOp == T_OROR  ? num(0, types.tbool, l)
-                      : foldOp == T_COMMA ? retypeVoid(num(0, types.ti32, l))
-                                          : num(0, types.ti32, l);
+                      : foldOp == T_COMMA ? retypeVoid(num(0, tint, l))
+                                          : num(0, tint, l);
               } else if (leftFold) {
                 res = elems[0];
                 for (u32 pi = 1; pi < elems.n; pi++)
@@ -2050,7 +2047,7 @@ Expr* CParser::primary() {
     if (!cxx && c23 && u8c)
       return num(wrap((u64)v, tchar8), tchar8, l);
     if (!cxx)
-      return num((u64)v, types.ti32, l);
+      return num((u64)v, tint, l);
     Type* wt = u8c ? tchar8 : pre == 'u' ? tchar16
                           : pre == 'U'   ? tchar32
                                          : twchar;
@@ -2185,7 +2182,7 @@ Expr* CParser::primary() {
       u16 endTok = braced ? T_RBRACE : T_RPAREN;
       if (accept(endTok)) {
         if (sp.ty->kind == Type::Void)
-          return retypeVoid(num(0, types.ti32, l));
+          return retypeVoid(num(0, tint, l));
         return zero(sp.ty, l);
       }
       Expr* arg = braced ? assignment() : expr();
@@ -2544,7 +2541,7 @@ Expr* CParser::primary() {
     Vec<Expr*> args;
     args.push(cast(convert(assignment(), types.ptr(types.constOf(types.tvoid)), "argument"), types.ptr(types.tu8)));
     if (accept(T_COMMA)) {
-      args.push(convert(assignment(), types.ti32, "argument"));
+      args.push(convert(assignment(), tint, "argument"));
       if (accept(T_COMMA))
         assignment();
     }
@@ -2594,7 +2591,7 @@ Expr* CParser::primary() {
     Vec<Stmt*> ss;
     ss.push(effect(a));
     ss.push(effect(b));
-    return seq(ss, retypeVoid(num(0, types.ti32, l)));
+    return seq(ss, retypeVoid(num(0, tint, l)));
   }
   if (k(1) == T_LPAREN && s.substr(0, 10) == "__builtin_") {
     if (Expr* e = overflowBuiltin(s.substr(10), l))
@@ -2605,8 +2602,8 @@ Expr* CParser::primary() {
                                                    : "?";
     if (len == "" || len == "l" || len == "ll") {
       at += 2;
-      Type* t = len == "" ? types.tu32 : len == "l" ? tulong
-                                                    : types.tu64;
+      Type* t = len == "" ? tuint : len == "l" ? tulong
+                                               : types.tu64;
       Vec<Stmt*> ss;
       Var* v = newVar(0, t, l);
       ss.push(let(v, convert(assignment(), t, "argument"), l));
@@ -2616,12 +2613,12 @@ Expr* CParser::primary() {
       av.push(nameOf(v, l));
       c->builtin = ffs ? BI_CTZ : BI_POPCOUNT;
       c->args = A.slice(av);
-      c = cast(c, types.ti32);
+      c = cast(c, tint);
       if (par)
-        return seq(ss, mkBin(T_AMP, c, num(1, types.ti32, l), types.ti32, l));
+        return seq(ss, mkBin(T_AMP, c, num(1, tint, l), tint, l));
       // (ctz(x) + 1) & -(x != 0)
-      Expr* some = cast(mkBin(T_NE, nameOf(v, l), num(0, t, l), types.tbool, l), types.ti32);
-      return seq(ss, mkBin(T_AMP, mkBin(T_PLUS, c, num(1, types.ti32, l), types.ti32, l), unary(T_MINUS, some, l), types.ti32, l));
+      Expr* some = cast(mkBin(T_NE, nameOf(v, l), num(0, t, l), types.tbool, l), tint);
+      return seq(ss, mkBin(T_AMP, mkBin(T_PLUS, c, num(1, tint, l), tint, l), unary(T_MINUS, some, l), tint, l));
     }
     if (n == "choose_expr" && !cxx) {
       at += 2;
@@ -2651,7 +2648,7 @@ Expr* CParser::primary() {
       expect(T_RPAREN);
       bool open = g[0].ty->kind == Type::Array && g[1].ty->kind == Type::Array && g[0].ty->elem == g[1].ty->elem &&
                   (!g[0].ty->len || !g[1].ty->len);
-      return num(g[0] == g[1] || open, types.ti32, l);
+      return num(g[0] == g[1] || open, tint, l);
     }
   }
   if (s == "__atomic_thread_fence" || s == "__sync_synchronize" || s == "__atomic_signal_fence") {
@@ -2739,7 +2736,7 @@ Expr* CParser::primary() {
       Expr* a = fold(assignment());
       unevalDepth--;
       expect(T_RPAREN);
-      return num(a->k == EK::Int || a->k == EK::Float ? 1 : 0, types.ti32, l);
+      return num(a->k == EK::Int || a->k == EK::Float ? 1 : 0, tint, l);
     }
     if (s == "__builtin_addressof") {
       at++;

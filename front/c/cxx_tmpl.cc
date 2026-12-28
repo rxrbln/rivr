@@ -356,7 +356,7 @@ void CParser::cxxBindTmplArg(Sym name, const CxxTmplArg& arg, const Loc& l) {
     e->isRvalRef = arg.isRvalRef;
     e->isTmplParam = true;
   } else {
-    Ent* e = bind(name, Ent::Enum, arg.valTy ? arg.valTy : types.ti32, l);
+    Ent* e = bind(name, Ent::Enum, arg.valTy ? arg.valTy : tint, l);
     e->val = arg.val;
     if (arg.obj)
       e->arg = A.make<CxxTmplArg>(arg);

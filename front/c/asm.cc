@@ -1403,7 +1403,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
   if (taken.n >= 2048)  // what one instruction of each target loads
     cError(l, "too many labels in 'asm goto'");
   if (taken.n) {
-    sel = newVar(strtab.intern("__asm_goto"), types.ti32, l);
+    sel = newVar(strtab.intern("__asm_goto"), tint, l);
     out->push(let(sel, nullptr, l));
     u32 r = allocReg(gpPool, orSet(clobMask, usedOut), l);
     outs.push(AsmOp{0, l, nameOf(sel, l), r});
@@ -1514,7 +1514,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     go->e = mk(EK::Binary, types.tbool, l);
     go->e->op = T_EQ;
     go->e->a = nameOf(sel, l);
-    go->e->b = num(j + 1, types.ti32, l);
+    go->e->b = num(j + 1, tint, l);
     const Target& t = targets[taken[j]];
     go->then_ = jump(labelRef(t.name, t.loc).label, l);
     gotos.push(GotoAt{go->then_->then_, vmCur, l});

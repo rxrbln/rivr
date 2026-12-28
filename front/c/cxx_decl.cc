@@ -331,15 +331,14 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
   }
   if (t->kind == Type::Int) {
     static const char* const sized[][2] = {{"h", "a"}, {"t", "s"}, {"j", "i"}, {"y", "x"}};
-    static const char* const ranked[][2] = {{"m", "l"}, {"y", "x"}, {"c", "c"}};
+    static const char* const ranked[][2] = {{"m", "l"}, {"y", "x"}, {"c", "c"}, {}, {"w", "w"}, {}, {"t", "s"}};
     static const char* const chars[] = {"Du", "Ds", "Di"};
     u32 size = t->bits == 8 ? 0 : t->bits == 16 ? 1
                               : t->bits == 32   ? 2
                                                 : 3,
         rk = t->id.rank;
-    b.put(rk == 5 ? "w" : rk == 4 ? chars[size]
-                      : rk        ? ranked[rk - 1][t->sign]
-                                  : sized[size][t->sign]);
+    b.put(rk == 4 ? chars[size] : rk ? ranked[rk - 1][t->sign]
+                                     : sized[t->bits == tint->bits ? 2 : size][t->sign]);
     return;
   }
   if (t->kind == Type::Array) {
@@ -1791,7 +1790,7 @@ void CParser::cxxEmitCompare(CStruct* d, CxxFunc* cf, Tok op, Expr* lhs, Expr* r
     if (op == T_NE)
       ret->e = unary(T_BANG, isTrue(binary(T_EQ, a, deref(rhs, l), l)), l);
     else if (Expr* c = cxxThreeWay(a, deref(rhs, l), l))
-      ret->e = isTrue(binary(op, c, num(0, types.ti32, l), l));
+      ret->e = isTrue(binary(op, c, num(0, tint, l), l));
     else
       cError(l, "the defaulted '%s' of '%s' is deleted: there is no '<=>'", S(cf->name), S(d->name));
     ss.push(ret);
@@ -1823,7 +1822,7 @@ void CParser::cxxEmitCompare(CStruct* d, CxxFunc* cf, Tok op, Expr* lhs, Expr* r
     order = cf->retTy->plain();
   }
   cxxCompared(d, lhs, rhs, l, [&](Type* t, Expr* a, Expr* b) { cxxEmitCompared(t, order, a, b, ss, l); });
-  ret->e = order ? converted(cxxThreeWay(num(0, types.ti32, l), num(0, types.ti32, l), l), order, true) : num(1, types.tbool, l);
+  ret->e = order ? converted(cxxThreeWay(num(0, tint, l), num(0, tint, l), l), order, true) : num(1, types.tbool, l);
   ss.push(ret);
 }
 
@@ -1845,18 +1844,18 @@ void CParser::cxxEmitCompared(Type* t, Type* order, Expr* a, Expr* b, Vec<Stmt*>
     Var* v = newVar(0, c->ty->unqual(), l);
     v->mem = true;
     ss.push(let(v, c, l));
-    s->e = isTrue(binary(T_NE, nameOf(v, l), num(0, types.ti32, l), l));
+    s->e = isTrue(binary(T_NE, nameOf(v, l), num(0, tint, l), l));
     s->then_->e = converted(nameOf(v, l), order, true);
   } else {
     s->e = unary(T_BANG, isTrue(binary(T_EQ, a, b, l)), l);
     // [class.spaceship]/1: by == and <, of a partial order unordered if neither is less
     if (order) {
       const bool part = order == cxxOrdering("partial_ordering", l)->ty;
-      Type* ty = part ? types.tf64 : types.ti32;
+      Type* ty = part ? types.tf64 : tint;
       Expr* more = part ? select(isTrue(binary(T_LT, b, a, l)), fnum(Real::of(1, true), ty, l), fnum(Real::special(Real::NaN), ty, l), l) : num((u64)-1, ty, l);
       Expr* less = isTrue(binary(T_LT, a, b, l));
       c = select(less, part ? fnum(Real::of((u64)1), ty, l) : num(1, ty, l), more, l);
-      s->then_->e = converted(cxxThreeWay(cast(num(0, types.ti32, l), ty), c, l), order, true);
+      s->then_->e = converted(cxxThreeWay(cast(num(0, tint, l), ty), c, l), order, true);
     } else
       s->then_->e = num(0, types.tbool, l);
   }
@@ -4068,8 +4067,8 @@ void CParser::cxxAtExit(Var* v, const Loc& l, Vec<Stmt*>& out) {
   fn = savedFn;
   if (v->tls) {
     // (null as the library: the run-time finds it by an address in it)
-    Func* reg = cxxEhFn("__cxa_thread_atexit", types.ti32, {pu8, pu8, pu8}, l, true);
-    Expr* call = mk(EK::Call, types.ti32, l);
+    Func* reg = cxxEhFn("__cxa_thread_atexit", tint, {pu8, pu8, pu8}, l, true);
+    Expr* call = mk(EK::Call, tint, l);
     call->fn = reg;
     Vec<Expr*> args;
     args.push(fnAddr(f, pu8, l));
@@ -4376,7 +4375,7 @@ void CParser::mangleTmplArgOne(StrBuf& b, const CxxTmplArg& a, MangleSubs* subs)
     b.put(a.refTo ? "E" : "EE");
   } else {
     b.put('L');
-    Type* vt = a.valTy ? a.valTy : types.ti32;
+    Type* vt = a.valTy ? a.valTy : tint;
     mangleType(b, vt->unqual(), subs);
     if (a.val < 0 && vt->plain()->sign)
       b.put('n').putU64((u64)(-a.val));

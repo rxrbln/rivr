@@ -250,7 +250,7 @@ Expr* CParser::fpKeep(Expr* a, Vec<Stmt*>& ss, const Loc& l) {
 // a class of the value x (a constant or variable) as an int; min: the
 // smallest normal number of its type
 Expr* CParser::fpTest(u8 what, Expr* x, const Loc& l) {
-  Type *t = x->ty->plain(), *ti = types.ti32;
+  Type *t = x->ty->plain(), *ti = tint;
   auto i = [&](Expr* e) { return cast(e, ti); };
   if (what == TEST_NAN)
     return i(binary(T_NE, x, x, l));
@@ -285,7 +285,7 @@ Expr* CParser::fpTest(u8 what, Expr* x, const Loc& l) {
   }
   Expr* b = bitsOf(*this, x, l);
   if (b->ty->bits < 32)
-    b = cast(b, types.tu32);
+    b = cast(b, tuint);
   Type* ut = b->ty;
   auto k = [&](u64 v) { return num(v, ut, l); };
   auto bin = [&](Tok op, Expr* p, u64 v) { return binary(op, p, k(v), l); };
@@ -328,7 +328,7 @@ Expr* CParser::fpClassFn(std::string_view s, const Loc& l) {
 // the ones, or the zeros above or below them, of a value of any integer type; other
 // (or null) where there is no one
 Expr* CParser::bitCount(u8 what, Expr* a, Expr* other, const Loc& l) {
-  Type *ti = types.ti32, *t = a->ty->plain();
+  Type *ti = tint, *t = a->ty->plain();
   if (!isInt(t) && !wideOf(t))
     cError(a->loc, "%s is no integer", tn(t));
   Vec<Stmt*> ss;
@@ -425,8 +425,8 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     ss.push(let(v, nullptr, l));
     const bool ref = ce->isFloat() && ce->bits == 32;
     for (u32 j = 0; j < 2; j++) {
-      Expr* x = vaArg(p, ref ? types.ptr(ce) : ce->isInt() && ce->bits < 32 ? types.ti32
-                                                                            : ce,
+      Expr* x = vaArg(p, ref ? types.ptr(ce) : ce->isInt() && ce->bits < tint->bits ? tint
+                                                                                    : ce,
                       l);
       ss.push(store(field(nameOf(v, l), ce, j * ce->size(), l), cast(ref ? deref(x, l) : x, ce)));
     }
@@ -496,7 +496,7 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     if (ty->isFloat())
       o = binary(T_MINUS, o, binary(T_STAR, cast(binary(T_LT, o, k(48, ut), l), ut), k(48, ut), l), l);
     ss.push(set(at_, plus(cast(ap_(0), pu8), o)));
-    ss.push(set(off, cast(binary(T_PLUS, off, k((i64)alignUp(ty->size(), 8), types.ti32), l), types.ti32)));
+    ss.push(set(off, cast(binary(T_PLUS, off, k((i64)alignUp(ty->size(), 8), tint), l), tint)));
     return result();
   }
   if (T.cc == CC_PPC32) {
@@ -679,13 +679,13 @@ Expr* CParser::powi(Type* t, const Loc& l) {
   Var* x = newVar(0, t, l);
   ss.push(let(x, convert(assignment(), t, "argument"), l));
   expect(T_COMMA);
-  Var *n = newVar(0, types.ti32, l), *u = newVar(0, types.tu32, l), *y = newVar(0, t, l);
-  ss.push(let(n, convert(assignment(), types.ti32, "argument"), l));
+  Var *n = newVar(0, tint, l), *u = newVar(0, tuint, l), *y = newVar(0, t, l);
+  ss.push(let(n, convert(assignment(), tint, "argument"), l));
   auto of = [&](Var* v) { return nameOf(v, l); };
-  auto k = [&](u64 v) { return num(v, types.tu32, l); };
+  auto k = [&](u64 v) { return num(v, tuint, l); };
   Expr* one = fnum(Real::of(1.0), t, l);
-  Expr* neg = binary(T_LT, of(n), num(0, types.ti32, l), l);
-  Expr* un = cast(of(n), types.tu32);
+  Expr* neg = binary(T_LT, of(n), num(0, tint, l), l);
+  Expr* un = cast(of(n), tuint);
   ss.push(let(u, select(neg, unary(T_MINUS, un, l), un, l), l));
   auto odd = [&] { return binary(T_AMP, of(u), k(1), l); };
   ss.push(let(y, select(odd(), of(x), one, l), l));
@@ -700,7 +700,7 @@ Expr* CParser::powi(Type* t, const Loc& l) {
   body->body = A.slice(loop);
   w->then_ = body;
   ss.push(w);
-  return seq(ss, select(binary(T_LT, of(n), num(0, types.ti32, l), l), binary(T_SLASH, one, of(y), l), of(y), l));
+  return seq(ss, select(binary(T_LT, of(n), num(0, tint, l), l), binary(T_SLASH, one, of(y), l), of(y), l));
 }
 
 // __builtin_object_size: the bytes from p to the end of its object, or with 'part'
@@ -761,12 +761,12 @@ Expr* CParser::libFn(Sym name, const char* sig, Type* ft, const Loc& l) {
     case 's': return types.ptr(tchar);
     case 'S': return types.ptr(types.constOf(tchar));
     case 'V': return tvalist->kind == Type::Array ? types.ptr(tvalist->elem) : tvalist;
-    case 'I': return types.ptr(types.ti32);
+    case 'I': return types.ptr(tint);
     case 'm': return ft;
     case 'M': return types.ptr(ft);
     case 'c': return complexType(ft, l);
     case '.': return tdots;
-    default: return types.ti32;
+    default: return tint;
     }
   };
   Extern* x = ext(name);
@@ -818,7 +818,7 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
   if (!b || b->kind == BK_ELSEWHERE)
     return nullptr;
   Sym raw = strtab.intern(std::string_view(S(s)).substr(std::string_view("__builtin_").size()));
-  Type *ti = types.ti32, *none = nullptr;
+  Type *ti = tint, *none = nullptr;
   Type* ft = b->suffix != FLOATS || !id.suffix ? types.tf64 : id.suffix == 1 ? types.tf32
                                                                              : tldouble;
   // of the FLOATS kinds that take any type without a suffix
@@ -870,7 +870,7 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
     // the copies of the sign bit are zeros of x ^ sign, with a one below them
     Type* t = !id.suffix ? ti : id.suffix == 1 ? tlong
                                                : types.ti64;
-    Type* ut = t->bits == 32 ? types.tu32 : types.tu64;
+    Type* ut = unitType(t);
     Expr* x = nameOf(wideVar(convert(assignment(), t, "argument"), ss), l);
     Expr* d = cast(binary(T_CARET, x, binary(T_SHR, x, num(t->bits - 1, ti, l), l), l), ut);
     d = binary(T_PIPE, binary(T_SHL, d, num(1, ti, l), l), num(1, ut, l), l);

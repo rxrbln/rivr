@@ -2057,7 +2057,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   auto isTarget = [&](std::string_view p) {
     return n == p || (n.size() > p.size() && n.substr(0, p.size()) == p && n[p.size()] == '-');
   };
-  bool p64 = T.ptrBits() == 64, l64 = p64 && !T.pe;
+  // i16: int has the 16 bits of short, that and long are the types of 16 and 32 bits
+  const bool p64 = T.ptrBits() == 64, l64 = p64 && !T.pe, i16 = T.wordBits() == 16;
   bool atomics = hasAtomics(T.features);
   for (const char* s : {"__STDC__", "__STDC_HOSTED__", "__STDC_NO_COMPLEX__", "__STDC_NO_THREADS__", "__rivr__"})
     def(s);
@@ -2065,7 +2066,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   // granted: GCC 7.5 (before __builtin_tgmath); not on Windows
   // a zero as wide as a pointer
   if (cxx)
-    def("__null", p64 && !l64 ? "0LL" : "0L");
+    def("__null", p64 && !l64 ? "0LL" : i16 ? "0"
+                                            : "0L");
   if (!T.pe) {
     def("__GNUC__", "7");
     def("__GNUC_MINOR__", "5");
@@ -2146,28 +2148,30 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
                                                    : cStd >= 2011   ? "201112L"
                                                                     : "199901L");
   def("__INT8_TYPE__", "signed char");
-  def("__INT16_TYPE__", "short int");
-  def("__INT32_TYPE__", "int");
+  const char *const int16 = i16 ? "int" : "short int", *const uint16 = i16 ? "unsigned int" : "short unsigned int";
+  const char *const int32 = i16 ? "long int" : "int", *const uint32 = i16 ? "long unsigned int" : "unsigned int";
+  def("__INT16_TYPE__", int16);
+  def("__INT32_TYPE__", int32);
   def("__INT64_TYPE__", l64 ? "long int" : "long long int");
   def("__UINT8_TYPE__", "unsigned char");
-  def("__UINT16_TYPE__", "short unsigned int");
-  def("__UINT32_TYPE__", "unsigned int");
+  def("__UINT16_TYPE__", uint16);
+  def("__UINT32_TYPE__", uint32);
   def("__UINT64_TYPE__", l64 ? "long unsigned int" : "long long unsigned int");
   def("__INT_LEAST8_TYPE__", "signed char");
-  def("__INT_LEAST16_TYPE__", "short int");
-  def("__INT_LEAST32_TYPE__", "int");
+  def("__INT_LEAST16_TYPE__", int16);
+  def("__INT_LEAST32_TYPE__", int32);
   def("__INT_LEAST64_TYPE__", l64 ? "long int" : "long long int");
   def("__UINT_LEAST8_TYPE__", "unsigned char");
-  def("__UINT_LEAST16_TYPE__", "short unsigned int");
-  def("__UINT_LEAST32_TYPE__", "unsigned int");
+  def("__UINT_LEAST16_TYPE__", uint16);
+  def("__UINT_LEAST32_TYPE__", uint32);
   def("__UINT_LEAST64_TYPE__", l64 ? "long unsigned int" : "long long unsigned int");
   def("__INT_FAST8_TYPE__", "signed char");
   def("__INT_FAST16_TYPE__", l64 ? "long int" : "int");
-  def("__INT_FAST32_TYPE__", l64 ? "long int" : "int");
+  def("__INT_FAST32_TYPE__", l64 ? "long int" : int32);
   def("__INT_FAST64_TYPE__", l64 ? "long int" : "long long int");
   def("__UINT_FAST8_TYPE__", "unsigned char");
   def("__UINT_FAST16_TYPE__", l64 ? "long unsigned int" : "unsigned int");
-  def("__UINT_FAST32_TYPE__", l64 ? "long unsigned int" : "unsigned int");
+  def("__UINT_FAST32_TYPE__", l64 ? "long unsigned int" : uint32);
   def("__UINT_FAST64_TYPE__", l64 ? "long unsigned int" : "long long unsigned int");
   def("__CHAR_BIT__", "8");
   const u32 maxAtom = (T.features & (FT_ATOMIC | FT_CAS)) ? T.wordBits() / 8 : 0;
@@ -2219,6 +2223,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   } else if (T.hunk) {
     for (const char* s : {"__amigaos__", "__amiga__", "__AMIGA__", "__m68k__"})
       def(s);
+  } else if (i16) {
+    def("__ELF__");
   } else {
     for (const char* s : {"__linux__", "__linux", "__unix__", "__unix", "__ELF__", "__gnu_linux__"})
       def(s);
@@ -2231,10 +2237,11 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   if (l64)
     def("__LP64__"), def("_LP64");
   def("__SIZEOF_SHORT__", "2");
-  def("__SIZEOF_INT__", "4");
+  def("__SIZEOF_INT__", i16 ? "2" : "4");
   def("__SIZEOF_LONG__", l64 ? "8" : "4");
   def("__SIZEOF_LONG_LONG__", "8");
-  def("__SIZEOF_POINTER__", p64 ? "8" : "4");
+  def("__SIZEOF_POINTER__", p64 ? "8" : i16 ? "2"
+                                            : "4");
   def("__SIZE_TYPE__", l64 ? "unsigned long" : p64 ? "unsigned long long"
                                                    : "unsigned int");
   def("__PTRDIFF_TYPE__", l64 ? "long" : p64 ? "long long"
@@ -2249,17 +2256,19 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__UINTMAX_MAX__", l64 ? "18446744073709551615UL" : "18446744073709551615ULL");
   def("__SCHAR_MAX__", "127");
   def("__SHRT_MAX__", "32767");
-  def("__INT_MAX__", "2147483647");
+  def("__INT_MAX__", i16 ? "32767" : "2147483647");
   def("__LONG_MAX__", l64 ? "9223372036854775807L" : "2147483647L");
   def("__LONG_LONG_MAX__", "9223372036854775807LL");
   def("__WCHAR_MAX__", T.pe ? "65535" : cUnsignedWchar(T) ? "4294967295U"
-                                                          : "2147483647");
-  def("__WCHAR_MIN__", T.pe || cUnsignedWchar(T) ? "0" : "(-__WCHAR_MAX__ - 1)");
-  def("__WCHAR_WIDTH__", T.pe ? "16" : "32");
+                                                          : "__INT_MAX__");
+  def("__WCHAR_MIN__", T.pe ? "0" : cUnsignedWchar(T) ? "0U"
+                                                      : "(-__WCHAR_MAX__ - 1)");
+  def("__WCHAR_WIDTH__", T.pe || i16 ? "16" : "32");
   def("__SIZE_MAX__", l64 ? "18446744073709551615UL" : p64 ? "18446744073709551615ULL"
+                                                   : i16   ? "65535U"
                                                            : "4294967295U");
   def("__PTRDIFF_MAX__", l64 ? "9223372036854775807L" : p64 ? "9223372036854775807LL"
-                                                            : "2147483647");
+                                                            : "__INT_MAX__");
   def("__FLT_RADIX__", "2");
   def("__FLT_MANT_DIG__", "24");
   def("__FLT_DIG__", "6");
@@ -2294,13 +2303,15 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
                                            : "LL";
     u64 max = ~0ull >> (64 - b);
     out.put("__INT").putU64(b).put("_MAX__ ").putU64(max >> 1).put(suffix).put('\n');
-    out.put("__UINT").putU64(b).put("_MAX__ ").putU64(max).put(b < 32 ? "" : "U").put(suffix).put('\n');
+    out.put("__UINT").putU64(b).put("_MAX__ ").putU64(max).put(b < (i16 ? 16 : 32) ? "" : "U").put(suffix).put('\n');
   }
   def("__INTPTR_MAX__", "__PTRDIFF_MAX__");
   def("__UINTPTR_MAX__", "__SIZE_MAX__");
-  def("__CHAR16_TYPE__", "short unsigned int");
-  def("__CHAR32_TYPE__", "unsigned int");
-  def("__SIG_ATOMIC_TYPE__", "int");
+  def("__CHAR16_TYPE__", uint16);
+  def("__CHAR32_TYPE__", uint32);
+  def("__SIG_ATOMIC_TYPE__", i16 ? "char" : "int");
+  def("__SIG_ATOMIC_MAX__", i16 ? "127" : "__INT_MAX__");
+  def("__SIG_ATOMIC_MIN__", "(-__SIG_ATOMIC_MAX__ - 1)");
   def("__STDC_UTF_16__");
   def("__STDC_UTF_32__");
   def("__FLT_EVAL_METHOD__", T.excessFloat ? "2" : "0");
@@ -2320,10 +2331,10 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     def("__LONG_DOUBLE_IBM128__", "1"), def("__LONGDOUBLE128", "1");
   if (T.longDouble == RF_IBM || (T.longDouble == RF_QUAD && (T.cc == CC_ALPHA || T.cc == CC_SPARC32)))
     def("__LONG_DOUBLE_128__", "1");  // glibc's headers read it
-  num("__SIZEOF_SIZE_T__", p64 ? 8 : 4);
-  num("__SIZEOF_PTRDIFF_T__", p64 ? 8 : 4);
-  num("__SIZEOF_WCHAR_T__", T.pe ? 2 : 4);
-  num("__SIZEOF_WINT_T__", T.pe ? 2 : 4);
+  num("__SIZEOF_SIZE_T__", T.ptrBits() / 8);
+  num("__SIZEOF_PTRDIFF_T__", T.ptrBits() / 8);
+  num("__SIZEOF_WCHAR_T__", T.pe || i16 ? 2 : 4);
+  num("__SIZEOF_WINT_T__", T.pe || i16 ? 2 : 4);
   num("__BIGGEST_ALIGNMENT__", cMaxAlign(T));
   // of the formats from double on (the 68881's exponent 0 is a normal number's too)
   static const char* const names[] = {"MANT_DIG", "DIG", "DECIMAL_DIG", "MIN_EXP", "MAX_EXP", "MIN_10_EXP", "MAX_10_EXP", "MIN", "MAX", "EPSILON", "DENORM_MIN"};
@@ -2338,13 +2349,11 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__LDBL_HAS_INFINITY__", "1");
   def("__LDBL_HAS_QUIET_NAN__", "1");
   def("__LDBL_HAS_DENORM__", "1");
-  def("__SIZE_WIDTH__", p64 ? "64" : "32");
-  def("__PTRDIFF_WIDTH__", p64 ? "64" : "32");
-  def("__INTPTR_WIDTH__", p64 ? "64" : "32");
-  def("__UINTPTR_WIDTH__", p64 ? "64" : "32");
+  for (const char* s : {"__SIZE_WIDTH__", "__PTRDIFF_WIDTH__", "__INTPTR_WIDTH__", "__UINTPTR_WIDTH__"})
+    num(s, T.ptrBits());
   def("__SCHAR_WIDTH__", "8");
   def("__SHRT_WIDTH__", "16");
-  def("__INT_WIDTH__", "32");
+  def("__INT_WIDTH__", i16 ? "16" : "32");
   if (!cxx)
     def("__BITINT_MAXWIDTH__", "64");
   def("__LONG_WIDTH__", l64 ? "64" : "32");
@@ -2361,10 +2370,12 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__FLOAT_WORD_ORDER__", "__BYTE_ORDER__");
   static const struct {
     const char *target, *macro;
-  } arch[] = {{"x86-64", "__x86_64__"}, {"x86-64", "__x86_64"}, {"x86-64", "__amd64__"}, {"x86-64", "__amd64"}, {"x32", "__x86_64__"}, {"x32", "__x86_64"}, {"x32", "__amd64__"}, {"x32", "__amd64"}, {"x32", "__ILP32__"}, {"x32", "_ILP32"}, {"i386", "__i386__"}, {"i386", "__i386"}, {"arm64", "__aarch64__"}, {"arm", "__arm__"}, {"arm", "__ARM_EABI__"}, {"rv64", "__riscv"}, {"rv32", "__riscv"}, {"ppc", "__powerpc__"}, {"ppc", "__PPC__"}, {"ppc64", "__powerpc__"}, {"ppc64", "__powerpc64__"}, {"ppc64be", "__powerpc__"}, {"ppc64be", "__powerpc64__"}, {"mips", "__mips__"}, {"mipsel", "__mips__"}, {"mips64", "__mips__"}, {"mips64el", "__mips__"}, {"sparc", "__sparc__"}, {"sparc64", "__sparc__"}, {"sparc64", "__arch64__"}, {"alpha", "__alpha__"}, {"m68k", "__m68k__"}, {"hppa", "__hppa__"}, {"hppa64", "__hppa__"}, {"ia64", "__ia64__"}, {"sh4", "__sh__"}, {"i860", "__i860__"}};
+  } arch[] = {{"x86-64", "__x86_64__"}, {"x86-64", "__x86_64"}, {"x86-64", "__amd64__"}, {"x86-64", "__amd64"}, {"x32", "__x86_64__"}, {"x32", "__x86_64"}, {"x32", "__amd64__"}, {"x32", "__amd64"}, {"x32", "__ILP32__"}, {"x32", "_ILP32"}, {"i386", "__i386__"}, {"i386", "__i386"}, {"arm64", "__aarch64__"}, {"arm", "__arm__"}, {"arm", "__ARM_EABI__"}, {"rv64", "__riscv"}, {"rv32", "__riscv"}, {"ppc", "__powerpc__"}, {"ppc", "__PPC__"}, {"ppc64", "__powerpc__"}, {"ppc64", "__powerpc64__"}, {"ppc64be", "__powerpc__"}, {"ppc64be", "__powerpc64__"}, {"mips", "__mips__"}, {"mipsel", "__mips__"}, {"mips64", "__mips__"}, {"mips64el", "__mips__"}, {"sparc", "__sparc__"}, {"sparc64", "__sparc__"}, {"sparc64", "__arch64__"}, {"alpha", "__alpha__"}, {"m68k", "__m68k__"}, {"hppa", "__hppa__"}, {"hppa64", "__hppa__"}, {"ia64", "__ia64__"}, {"sh4", "__sh__"}, {"i860", "__i860__"}, {"avr", "__AVR__"}, {"avr", "__AVR_ATmega2560__"}, {"avr", "__AVR_3_BYTE_PC__"}};
   for (auto& a : arch)
     if (isTarget(a.target))
       def(a.macro);
+  if (i16)
+    def("__AVR_ARCH__", "6");
   if (isTarget("arm") && !T.softFloat)
     def("__ARM_PCS_VFP");
   // glibc's fenv_t and jmp_buf hold the unit's registers with it

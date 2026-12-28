@@ -1511,7 +1511,7 @@ Expr* CParser::cxxOperator(const char* name, Expr** ops, u32 n, const Loc& l, u1
     if (y)
       args.push(y);
     if (post)
-      args.push(num(0, types.ti32, l));
+      args.push(num(0, tint, l));
     for (u32 member = 0; member < 2; member++) {
       Vec<CxxFunc*> fns;
       Vec<CxxFuncTmpl*> tmpls;
@@ -1633,7 +1633,7 @@ Expr* CParser::cxxOperator(const char* name, Expr** ops, u32 n, const Loc& l, u1
   if (y)
     args.push(y);
   if (post)
-    args.push(num(0, types.ti32, l));
+    args.push(num(0, tint, l));
   if (m.cf->tmpl && !m.cf->defined && (m.cf->bodyTok || m.cf->initListTok))
     cxxDefineAtEnd(m.cf);
   u8 rev = m.rev;
@@ -1646,7 +1646,7 @@ Expr* CParser::cxxOperator(const char* name, Expr** ops, u32 n, const Loc& l, u1
     return unary(T_BANG, r, l);
   if (!rel && op != (Tok)C_SPACESHIP)
     return r;
-  Expr* zero = num(0, types.ti32, l);
+  Expr* zero = num(0, tint, l);
   return rev > 1 ? binary((Tok)op, zero, r, l) : binary((Tok)op, r, zero, l);
 }
 // --- what may throw ([except.spec]) ---

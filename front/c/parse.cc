@@ -811,7 +811,7 @@ Type* CParser::typedefType(Type* t, const Spec& sp, const Loc& l) {
     bool sg = t->plain()->sign;
     t = sp.mode == 16 ? wideType(sg, l) : sp.mode == 1 ? sg ? types.ti8 : types.tu8
                                       : sp.mode == 2   ? sg ? types.ti16 : types.tu16
-                                      : sp.mode == 4   ? sg ? types.ti32 : types.tu32
+                                      : sp.mode == 4   ? int32(sg)
                                       : sg             ? types.ti64
                                                        : types.tu64;
   }
@@ -1214,16 +1214,18 @@ void CParser::specifiers(Spec& sp) {
          : dbl        ? (nlong ? tldouble : types.tf64)
          : nchar      ? (uns ? types.tu8 : sign ? types.ti8
                                                 : tchar)
-         : nshort     ? (uns ? types.tu16 : types.ti16)
+         : nshort     ? (uns ? tushort : tshort)
          : nlong == 2 ? (uns ? tullong : tllong)
          : nlong      ? (uns ? tulong : tlong)
-                      : (uns ? types.tu32 : types.ti32);
+                      : (uns ? tuint : tint);
     if (nlong == 1 && !dbl)
       sp.rank = 1;
     else if (nlong == 2)
       sp.rank = 2;
     else if (nchar && !sign && !uns)
       sp.rank = 3;
+    else if (nshort && tint->bits == 16)
+      sp.rank = RANK_SHORT;
   }
   if (cplx)
     ty = complexType(ty, l);
@@ -1241,26 +1243,21 @@ void CParser::specifiers(Spec& sp) {
 // [dcl.enum]: the type of an enumeration of values up to most (negative ones to ~most),
 // pack: its underlying type where it is packed
 Type* CParser::cxxEnumType(CEnum* d, Type* under, Type* pack, bool neg, u64 most) {
-  auto fit = [&](bool allowInt, bool allowUns) {
-    if ((neg || allowInt) && most <= INT32_MAX)
-      return types.ti32;
-    bool l64 = tlong->bits == 64;
-    if (neg)
-      return l64 ? tlong : tllong;
-    if (most <= UINT32_MAX)
-      return types.tu32;
-    return !allowUns && most <= INT64_MAX ? (l64 ? tlong : tllong) : l64 ? tulong
-                                                                         : tullong;
+  auto fit = [&](bool prefer) {
+    Type* const ts[][2] = {{tint, tuint}, {tlong, tulong}, {tllong, tullong}};
+    for (Type* const(&t)[2] : ts) {
+      const u64 max = ~0ull >> (65 - t[0]->bits);
+      if ((neg || prefer) && most <= max)
+        return t[0];
+      if (!neg && most <= 2 * max + 1)
+        return t[1];
+    }
+    return tullong;
   };
   d->fixed = under;
   d->under = under ? under : pack ? pack
-                                  : fit(false, true);
-  if (!under)
-    d->promo = fit(true, false);
-  else if (under->bits < 32 || under->kind == Type::Bool)
-    d->promo = types.ti32;
-  else
-    d->promo = under->bits == 32 && under->id.rank >= 4 ? (under->sign ? types.ti32 : types.tu32) : under;
+                                  : fit(false);
+  d->promo = under ? promoted(under) : fit(true);
   return d->ty = types.kin(d->under, Type::Ident(), d);
 }
 
@@ -1285,7 +1282,7 @@ Type* CParser::enumType() {
     at++;
     under = typeName_()->unqual();
   } else if (scoped)
-    under = types.ti32;
+    under = tint;
   auto newEnum = [&]() {
     CEnum* d = A.make<CEnum>();
     d->name = tag ? tag : strtab.internf("$_%u", statics++);
@@ -1311,7 +1308,7 @@ Type* CParser::enumType() {
     }
     // GNU C: declared before its definition, for pointers
     if (!e && !cxx && tag) {
-      e = bind(tag, Ent::Tag, types.tu32, l);
+      e = bind(tag, Ent::Tag, tuint, l);
       e->tag = K_enum;
       e->val = ENUM_AHEAD;
     }
@@ -1361,11 +1358,14 @@ Type* CParser::enumType() {
       most = mag;
     if (!under && !holding(64))
       cError(nl, "no integer type holds the values up to '%s'", S(s));
-    Type* ety = under              ? under
-                : v == (i64)(i32)v ? types.ti32
-                : v == (i64)(u32)v ? types.tu32
-                : big              ? tullong
-                                   : tllong;
+    auto holds = [&](Type* t) { return v == extConst(v, t->bits, t->sign); };
+    Type* ety = under               ? under
+                : holds(tint)       ? tint
+                : holds(tuint)      ? tuint
+                : holds(types.ti32) ? tlong
+                : holds(types.tu32) ? tulong
+                : big               ? tullong
+                                    : tllong;
     Ent* e = nullptr;
     if (scoped) {
       e = A.make<Ent>();
@@ -1408,17 +1408,17 @@ Type* CParser::enumType() {
   attributes(&esp);
   Type* t = under;
   for (Type* x : {types.tu8, types.tu16, types.tu32, types.tu64})
-    if (!t && (esp.packed || x->bits >= 32) && holding(x->bits))
+    if (!t && (esp.packed || x->bits >= tint->bits) && holding(x->bits))
       t = !neg ? x : x->bits == 8 ? types.ti8
                  : x->bits == 16  ? types.ti16
                  : x->bits == 32  ? types.ti32
                                   : types.ti64;
   if (ed)
     t = ed->ty ? ed->ty : cxxEnumType(ed, under, esp.packed ? t : nullptr, neg, most);
-  if (Ent* e = !cxx && tag && t != types.tu32 ? get(tags, tag) : nullptr)
+  if (Ent* e = !cxx && tag && t != tuint ? get(tags, tag) : nullptr)
     if (e->tag == K_enum && e->val == ENUM_AHEAD && e->depth == depth)
       cError(l, "an enum of %s declared before its definition is not supported yet", tn(t));
-  if (cxx || (!under && (t->bits == 64 || (t->bits == 32 && !t->sign && most > INT32_MAX))))
+  if (cxx || (!under && (t->bits > tint->bits || (t->bits == tint->bits && !t->sign && most > ~0ull >> (65 - t->bits)))))
     for (Ent* ee : es)
       ee->ty = t;
   if (tag) {
@@ -2729,7 +2729,7 @@ Expr* CParser::castRep(Expr* e, Type* t) {
     return num(e->ival, t, e->loc);
   // _Bool and floats through int
   if (f->kind == Type::Bool && t->isFloat())
-    e = retype(e, types.ti32);
+    e = retype(e, tint);
   if (isPtr(t) && isInt(f) && f->size() < types.ptrBytes)
     e = cast(e, f->sign ? tintptr() : tuintptr());
   return retype(e, t);
@@ -2910,7 +2910,7 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
   }
   if ((complexElemOf(a->ty) || complexElemOf(b->ty)) && op != T_ANDAND && op != T_OROR)
     return complexBinary(op, a, b, l);
-  Type* boolRes = cxx ? types.tbool : types.ti32;
+  Type* boolRes = cxx ? types.tbool : tint;
   if (op == T_ANDAND || op == T_OROR) {
     a = isTrue(a);
     bool dead = a->k == EK::Int && (op == T_ANDAND ? !a->ival : a->ival != 0);
@@ -2986,9 +2986,7 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
   bool sh = op == T_SHL || op == T_SHR;
   Type* t = sh ? a->ty->unqual() : common(a->ty, b->ty);
   if (t->id.width) {
-    // in int or the integer that holds it
-    Type* w = t->bits == 64 ? t->plain() : t->sign ? types.ti32
-                                                   : types.tu32;
+    Type* w = bitIntIn(t);
     Expr* r = binary(op, cast(cast(a, t), w), cast(sh ? b : cast(b, t), w), l);
     if (rel)
       return r;
@@ -4190,7 +4188,7 @@ Expr* CParser::number(const CTok& t) {
     cError(t.loc, "'%s' is no number", p);
   }
   bool dec = p[0] != '0';
-  Type* cand[] = {types.ti32, types.tu32, tlong, tulong, tllong, tullong};
+  Type* cand[] = {tint, tuint, tlong, tulong, tllong, tullong};
   for (u32 i = l > 1 ? 4 : l * 2; i < countof(cand); i++) {
     Type* c = cand[i];
     if ((u && c->sign) || (!u && dec && !c->sign))

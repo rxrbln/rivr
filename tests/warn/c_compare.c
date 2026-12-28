@@ -3,16 +3,16 @@
 // warning: comparison between pointer and integer
 // warning: comparison between pointer and integer
 // warning: comparison between pointer and integer
-// warning: comparison of the distinct pointer types *i32 and *u32
+// warning: comparison of the distinct pointer types *i16 and *u16
 // warning: comparison of the distinct pointer types *A and *B
-// warning: comparison of the distinct pointer types *i32 and fn()
+// warning: comparison of the distinct pointer types *i16 and fn()
 // warning: comparison between pointer and integer
-// warning: 'return' without a value in a function that returns i32
+// warning: 'return' without a value in a function that returns i16
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 struct A;
 struct B;
-int f(int* p, unsigned* u, struct A* a, struct B* b, void* v, const int* c, void (*g)(void), long l) {
+short f(short* p, unsigned short* u, struct A* a, struct B* b, void* v, const short* c, void (*g)(void), long l) {
   if (p == 5)
     return 1;
   if (5 != p || p < l)

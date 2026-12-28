@@ -9,10 +9,10 @@
 #endif
 typedef signed char int8_t;
 typedef unsigned char uint8_t;
-typedef short int16_t;
-typedef unsigned short uint16_t;
-typedef int int32_t;
-typedef unsigned int uint32_t;
+typedef __INT16_TYPE__ int16_t;
+typedef __UINT16_TYPE__ uint16_t;
+typedef __INT32_TYPE__ int32_t;
+typedef __UINT32_TYPE__ uint32_t;
 #ifdef __LP64__
 typedef long int64_t;
 typedef unsigned long uint64_t;
@@ -36,16 +36,21 @@ typedef int8_t int_fast8_t;
 typedef uint8_t uint_fast8_t;
 typedef intptr_t int_fast16_t;
 typedef uintptr_t uint_fast16_t;
+#if __INT_WIDTH__ == 16
+typedef int32_t int_fast32_t;
+typedef uint32_t uint_fast32_t;
+#else
 typedef intptr_t int_fast32_t;
 typedef uintptr_t uint_fast32_t;
+#endif
 typedef int64_t int_fast64_t;
 typedef uint64_t uint_fast64_t;
 #define INT8_MIN (-128)
 #define INT8_MAX 127
 #define UINT8_MAX 255
-#define INT16_MIN (-32768)
+#define INT16_MIN (-INT16_MAX - 1)
 #define INT16_MAX 32767
-#define UINT16_MAX 65535
+#define UINT16_MAX __UINT16_MAX__
 #define INT32_MIN (-INT32_MAX - 1)
 #define INT32_MAX 2147483647
 #define UINT32_MAX 4294967295U
@@ -57,15 +62,9 @@ typedef uint64_t uint_fast64_t;
 #define UINT64_MAX 18446744073709551615ULL
 #endif
 #define INT64_MIN (-INT64_MAX - 1)
-#if __SIZEOF_POINTER__ == 8
-#define INTPTR_MAX INT64_MAX
-#define UINTPTR_MAX UINT64_MAX
-#define SIZE_MAX UINT64_MAX
-#else
-#define INTPTR_MAX INT32_MAX
-#define UINTPTR_MAX UINT32_MAX
-#define SIZE_MAX UINT32_MAX
-#endif
+#define INTPTR_MAX __PTRDIFF_MAX__
+#define UINTPTR_MAX __SIZE_MAX__
+#define SIZE_MAX __SIZE_MAX__
 #define INTPTR_MIN (-INTPTR_MAX - 1)
 #define PTRDIFF_MIN INTPTR_MIN
 #define PTRDIFF_MAX INTPTR_MAX
@@ -90,24 +89,22 @@ typedef uint64_t uint_fast64_t;
 #define INT_FAST16_MIN INTPTR_MIN
 #define INT_FAST16_MAX INTPTR_MAX
 #define UINT_FAST16_MAX UINTPTR_MAX
+#if __INT_WIDTH__ == 16
+#define INT_FAST32_MIN INT32_MIN
+#define INT_FAST32_MAX INT32_MAX
+#define UINT_FAST32_MAX UINT32_MAX
+#else
 #define INT_FAST32_MIN INTPTR_MIN
 #define INT_FAST32_MAX INTPTR_MAX
 #define UINT_FAST32_MAX UINTPTR_MAX
+#endif
 #define INT_FAST64_MIN INT64_MIN
 #define INT_FAST64_MAX INT64_MAX
 #define UINT_FAST64_MAX UINT64_MAX
-#if defined(_WIN32)
-#define WCHAR_MIN 0U
-#define WCHAR_MAX 65535U
-#elif (defined(__arm__) || defined(__aarch64__)) && !defined(__APPLE__)
-#define WCHAR_MIN 0U
-#define WCHAR_MAX UINT32_MAX
-#else
-#define WCHAR_MIN INT32_MIN
-#define WCHAR_MAX INT32_MAX
-#endif
-#define SIG_ATOMIC_MIN INT32_MIN
-#define SIG_ATOMIC_MAX INT32_MAX
+#define WCHAR_MIN __WCHAR_MIN__
+#define WCHAR_MAX __WCHAR_MAX__
+#define SIG_ATOMIC_MIN __SIG_ATOMIC_MIN__
+#define SIG_ATOMIC_MAX __SIG_ATOMIC_MAX__
 #if defined(_WIN32)
 #define WINT_MIN 0U
 #define WINT_MAX 65535U
@@ -116,14 +113,20 @@ typedef uint64_t uint_fast64_t;
 #define WINT_MAX INT32_MAX
 #else
 #define WINT_MIN 0U
-#define WINT_MAX UINT32_MAX
+#define WINT_MAX (__INT_MAX__ * 2U + 1U)
 #endif
 #define INT8_C(c) c
 #define UINT8_C(c) c
 #define INT16_C(c) c
+#if __INT_WIDTH__ == 16
+#define UINT16_C(c) c##U
+#define INT32_C(c) c##L
+#define UINT32_C(c) c##UL
+#else
 #define UINT16_C(c) c
 #define INT32_C(c) c
 #define UINT32_C(c) c##U
+#endif
 #ifdef __LP64__
 #define INT64_C(c) c##L
 #define UINT64_C(c) c##UL

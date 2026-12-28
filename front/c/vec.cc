@@ -358,7 +358,7 @@ Expr* CParser::vecValue(VecX* x, const Loc& l) {
   const bool cnst = vecFixed(x), each = cnst || x->n == 1 || (x->k == VEC_PICK && x->a->lits.n);
   Vec<Expr*> lanes;
   for (u32 i = 0; each && i < x->n; i++)
-    lanes.push(vecAt(x, num(i, types.ti32, l), l));
+    lanes.push(vecAt(x, num(i, tint, l), l));
   if (cnst) {
     Expr *a = mk(EK::ArrayLit, t->sd->fields[0].ty, l), *e = mk(EK::StructLit, t, l);
     bool lit = true;
@@ -378,14 +378,14 @@ Expr* CParser::vecValue(VecX* x, const Loc& l) {
   ss.push(let(r, nullptr, l));
   auto to = [&](Expr* i) { return index(vecLanes(nameOf(r, l), l), i, l); };
   for (u32 i = 0; i < lanes.n; i++)
-    ss.push(store(to(num(i, types.ti32, l)), lanes[i]));
+    ss.push(store(to(num(i, tint, l)), lanes[i]));
   if (!each) {
-    Var* i = newVar(0, types.ti32, l);
-    ss.push(let(i, num(0, types.ti32, l), l));
+    Var* i = newVar(0, tint, l);
+    ss.push(let(i, num(0, tint, l), l));
     Stmt* s = mkS(SK::While, l);
-    s->e = mkBin(T_LT, nameOf(i, l), num(x->n, types.ti32, l), types.tbool, l);
+    s->e = mkBin(T_LT, nameOf(i, l), num(x->n, tint, l), types.tbool, l);
     s->then_ = store(to(nameOf(i, l)), vecAt(x, nameOf(i, l), l));
-    s->else_ = store(nameOf(i, l), mkBin(T_PLUS, nameOf(i, l), num(1, types.ti32, l), types.ti32, l));
+    s->else_ = store(nameOf(i, l), mkBin(T_PLUS, nameOf(i, l), num(1, tint, l), tint, l));
     ss.push(s);
   }
   return vecMade(x, ss, r, l);
@@ -406,7 +406,7 @@ Expr* CParser::vecUnary(Tok op, Expr* e, const Loc& l) {
     cError(l, "invalid operand %s", tn(e->ty));
   VecX* a = vecOperand(e);
   if (op == T_BANG) {
-    VecX* x = vecNode(VEC_REL, vecTruthType(et), a, vecScalar(num(0, types.ti32, l), et));
+    VecX* x = vecNode(VEC_REL, vecTruthType(et), a, vecScalar(num(0, tint, l), et));
     x->op = T_EQ;
     x->opaque = true;
     return vecValue(x, l);
@@ -594,12 +594,12 @@ Expr* CParser::vecBuiltin(u8 what, const Loc& l) {
     if (i < -1 || i >= (i64)x->n + y->n)
       cError(l, "there is no lane %lld", (long long)i);
     i = i < 0 ? 0 : i;
-    lanes.push(vecAt(i < x->n ? x : y, num((u64)(i < x->n ? i : i - x->n), types.ti32, l), l));
+    lanes.push(vecAt(i < x->n ? x : y, num((u64)(i < x->n ? i : i - x->n), tint, l), l));
   }
   Var* r = newVar(0, vecType(et, lanes.n * et->size(), l), l);
   ss.push(let(r, nullptr, l));
   for (u32 i = 0; i < lanes.n; i++)
-    ss.push(store(index(vecLanes(nameOf(r, l), l), num(i, types.ti32, l), l), lanes[i]));
+    ss.push(store(index(vecLanes(nameOf(r, l), l), num(i, tint, l), l), lanes[i]));
   return vecMade(nullptr, ss, r, l);
 }
 
