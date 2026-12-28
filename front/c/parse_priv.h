@@ -2813,9 +2813,10 @@ struct CParser : ConstHooks {
   }
   Type* wideType(bool sign, const Loc& l);
   struct Words {
-    Var *lo, *hi;
+    Expr *lo, *hi;  // constants or names of variables
   };
   Var* wideVar(Expr* e, Vec<Stmt*>& ss);
+  Expr* kept(Expr* e, Vec<Stmt*>& ss);
   Words wideWords(Expr* e, Vec<Stmt*>& ss);
   Expr* wideOfWords(Type* t, Expr* lo, Expr* hi, Vec<Stmt*>& ss, const Loc& l);
   Expr* toWide(Expr* e, Type* t);

@@ -1,6 +1,6 @@
 // __int128 (GNU C) on 64-bit targets: every operation but division, against
 // the same operations on words
-// only: x86-64 x32 arm64 rv64 ppc64 ppc64be mips64 sparc64
+// only: x86-64 x32 arm64 rv64 ppc64 ppc64be mips64 mips64el sparc64 alpha ia64 hppa64 x86-64-windows
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "rt.h"

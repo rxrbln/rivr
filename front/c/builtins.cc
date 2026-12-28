@@ -343,9 +343,7 @@ Expr* CParser::bitCount(u8 what, Expr* a, Expr* other, const Loc& l) {
     Type* own = bits == 1 ? t : bits == 8 ? types.tu8
                             : bits == 16  ? types.tu16
                                           : ut;
-    a = cast(cast(a, own), ut);
-    if (a->k != EK::Int)
-      a = nameOf(wideVar(a, ss), l);
+    a = kept(cast(cast(a, own), ut), ss);
   }
   auto count = [&](Expr* x) {
     if (x->k == EK::Int && (x->ival || what == COUNT_ONES))
@@ -361,7 +359,7 @@ Expr* CParser::bitCount(u8 what, Expr* a, Expr* other, const Loc& l) {
     e->args = A.slice(av);
     return cast(e, ti);
   };
-  auto of = [&](Var* v) { return nameOf(v, l); };
+  auto of = [&](Expr* e) { return A.make<Expr>(*e); };
   Expr *n, *some;
   if (bits < 128) {
     n = count(a);
@@ -372,15 +370,13 @@ Expr* CParser::bitCount(u8 what, Expr* a, Expr* other, const Loc& l) {
     n = binary(T_PLUS, count(of(w.lo)), count(of(w.hi)), l);
     some = nullptr;
   } else {
-    Var *first = what == COUNT_LEAD ? w.hi : w.lo, *then = what == COUNT_LEAD ? w.lo : w.hi;
+    Expr *first = what == COUNT_LEAD ? w.hi : w.lo, *then = what == COUNT_LEAD ? w.lo : w.hi;
     n = select(of(first), count(of(first)), binary(T_PLUS, count(of(then)), num(64, ti, l), l), l);
     some = binary(T_PIPE, of(w.lo), of(w.hi), l);
   }
   if (other) {
     // (evaluated in any case)
-    other = convert(other, ti, "argument");
-    if (other->k != EK::Int)
-      other = nameOf(wideVar(other, ss), l);
+    other = kept(convert(other, ti, "argument"), ss);
     n = select(some, n, other, l);
   }
   return ss.n ? seq(ss, n) : n;

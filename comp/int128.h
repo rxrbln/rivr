@@ -1,5 +1,5 @@
-// rivr - GCC's __int128 for compilers without it (MSVC, 32-bit hosts), with
-// the operations the sources use (included by util.h)
+// rivr - 64 by 64 bits multiplied to 128, and GCC's __int128 for compilers without it (MSVC,
+// 32-bit hosts), with the operations the sources use (included by util.h)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
@@ -12,6 +12,7 @@ inline uint64_t mulWide(uint64_t a, uint64_t b, uint64_t* hi) {
   *hi = ah * bh + (lh >> 32) + (hl >> 32) + (mid >> 32);
   return mid << 32 | (uint32_t)ll;
 }
+#ifndef __SIZEOF_INT128__
 struct Int128 {
   uint64_t lo;
   int64_t hi;
@@ -44,3 +45,4 @@ inline bool operator<(Int128 a, Int128 b) { return a.hi != b.hi ? a.hi < b.hi : 
 inline bool operator>(Int128 a, Int128 b) { return b < a; }
 inline bool operator>=(Int128 a, Int128 b) { return b <= a; }
 #define __int128 Int128
+#endif

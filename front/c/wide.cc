@@ -47,13 +47,20 @@ Var* CParser::wideVar(Expr* e, Vec<Stmt*>& ss) {
   return v;
 }
 
+// e to be used several times (by copies): a constant itself, else a variable's name
+Expr* CParser::kept(Expr* e, Vec<Stmt*>& ss) { return e->k == EK::Int ? e : nameOf(wideVar(e, ss), e->loc); }
+
 // the words of a value of integer type, evaluated once
 CParser::Words CParser::wideWords(Expr* e, Vec<Stmt*>& ss) {
   Loc l = e->loc;
   if (wideOf(e->ty)) {
+    // a literal, a word left out is 0
+    auto word = [&](u32 i) { return i < e->args.n && e->args[i] ? e->args[i] : num(0, types.tu64, l); };
+    if (e->k == EK::StructLit && word(0)->k == EK::Int && word(1)->k == EK::Int)
+      return Words{word(T.bigEndian), word(!T.bigEndian)};
     Var* v = wideVar(rv(e), ss);
     u64 lo = T.bigEndian ? 8 : 0;
-    return Words{wideVar(field(nameOf(v, l), types.tu64, lo, l), ss), wideVar(field(nameOf(v, l), types.tu64, 8 - lo, l), ss)};
+    return Words{kept(field(nameOf(v, l), types.tu64, lo, l), ss), kept(field(nameOf(v, l), types.tu64, 8 - lo, l), ss)};
   }
   e = isPtr(e->ty) ? cast(e, tuintptr()) : promote(e);
   if (e->ty->isFloat())
@@ -61,14 +68,21 @@ CParser::Words CParser::wideWords(Expr* e, Vec<Stmt*>& ss) {
   if (!e->ty->isInt())
     cError(l, "cannot convert %s to __int128", tn(e->ty));
   bool sign = e->ty->sign;
-  Var* lo = wideVar(cast(e, types.tu64), ss);
-  Expr* hi = num(0, types.tu64, l);
-  if (sign)
-    hi = cast(mkBin(T_SHR, cast(nameOf(lo, l), types.ti64), num(63, types.ti64, l), types.ti64, l), types.tu64);
-  return Words{lo, wideVar(hi, ss)};
+  Expr *lo = kept(cast(e, types.tu64), ss), *hi = num(0, types.tu64, l);
+  if (sign && lo->k == EK::Int)
+    hi = num((u64)((i64)lo->ival >> 63), types.tu64, l);
+  else if (sign)
+    hi = cast(mkBin(T_SHR, cast(A.make<Expr>(*lo), types.ti64), num(63, types.ti64, l), types.ti64, l), types.tu64);
+  return Words{lo, kept(hi, ss)};
 }
 
 Expr* CParser::wideOfWords(Type* t, Expr* lo, Expr* hi, Vec<Stmt*>& ss, const Loc& l) {
+  if (lo->k == EK::Int && hi->k == EK::Int && !ss.n) {
+    Expr* x = zero(t->plain(), l);
+    x->args[T.bigEndian] = lo;
+    x->args[!T.bigEndian] = hi;
+    return x;
+  }
   Var* v = newVar(0, t->plain(), l);
   v->mem = true;
   ss.push(let(v, nullptr, l));
@@ -83,16 +97,9 @@ Expr* CParser::toWide(Expr* e, Type* t) {
   e = rv(e);
   if (e->ty->plain() == t->plain())
     return e;
-  if (e->k == EK::Int) {
-    Expr* x = zero(t->plain(), e->loc);
-    bool neg = e->ty->isInt() && e->ty->plain()->sign && (i64)e->ival < 0;
-    x->args[T.bigEndian] = num(e->ival, types.tu64, e->loc);
-    x->args[!T.bigEndian] = num(neg ? ~0ull : 0, types.tu64, e->loc);
-    return x;
-  }
   Vec<Stmt*> ss;
   Words w = wideWords(e, ss);
-  return wideOfWords(t, nameOf(w.lo, e->loc), nameOf(w.hi, e->loc), ss, e->loc);
+  return wideOfWords(t, w.lo, w.hi, ss, e->loc);
 }
 
 // the constant value of e, null for none
@@ -114,37 +121,42 @@ Expr* CParser::fromWide(Expr* e, Type* t) {
     cError(e->loc, t->isFloat() ? "conversions between __int128 and floating point are not supported yet" : "cannot convert __int128");
   Vec<Stmt*> ss;
   Words w = wideWords(e, ss);
-  Expr* lo = nameOf(w.lo, e->loc);
-  return seq(ss, t->kind == Type::Bool ? isTrue(mkBin(T_PIPE, lo, nameOf(w.hi, e->loc), types.tu64, e->loc)) : cast(lo, t));
+  Expr* x = t->kind == Type::Bool ? isTrue(binary(T_PIPE, w.lo, w.hi, e->loc)) : cast(w.lo, t);
+  return ss.n ? seq(ss, x) : x;
 }
 
 Expr* CParser::wideUnary(Tok op, Expr* e, const Loc& l) {
   if (op == T_BANG)
-    return cast(unary(T_BANG, isTrue(e), l), cxx ? types.tbool : types.ti32);
-  return op == T_MINUS ? wideBinary(T_MINUS, num(0, types.ti32, l), e, l) : wideBinary(T_CARET, e, num(~0ull, types.ti32, l), l);
+    return cast(unary(T_BANG, isTrue(e), l), cxx ? types.tbool : tint);
+  return op == T_MINUS ? wideBinary(T_MINUS, num(0, tint, l), e, l) : wideBinary(T_CARET, e, num(~0ull, tint, l), l);
 }
 
 Expr* CParser::wideBinary(Tok op, Expr* a, Expr* b, const Loc& l) {
   Type* u = types.tu64;
   bool sh = op == T_SHL || op == T_SHR;
   if (sh && !wideOf(a->ty))
-    return binary(op, a, cast(b, types.tu32), l);
+    return binary(op, a, cast(b, tuint), l);
   if (op == T_SLASH || op == T_PERCENT)
     cError(l, "the division of __int128 is not supported yet");
   // unsigned if an operand is unsigned __int128, whose values all other types' do not reach
   bool sign = wideOf(a->ty) != 2 && (sh || wideOf(b->ty) != 2);
   Vec<Stmt*> ss;
   Words x = wideWords(a, ss), y = wideWords(b, ss);
-  auto get = [&](Var* v) { return nameOf(v, l); };
-  auto bin = [&](Tok o, Expr* p, Expr* q) { return mkBin(o, p, q, u, l); };
-  auto rel = [&](Tok o, Expr* p, Expr* q) { return mkBin(o, p, q, types.tbool, l); };
+  auto get = [&](Expr* e) { return A.make<Expr>(*e); };
+  // constant operands give a constant, also where there is no function for variables
+  auto op2 = [&](Tok o, Expr* p, Expr* q, Type* t) {
+    return p->k == EK::Int && q->k == EK::Int ? cast(binary(o, p, q, l), t) : mkBin(o, p, q, t, l);
+  };
+  auto bin = [&](Tok o, Expr* p, Expr* q) { return op2(o, p, q, u); };
+  auto rel = [&](Tok o, Expr* p, Expr* q) { return op2(o, p, q, types.tbool); };
   auto k = [&](u64 v) { return num(v, u, l); };
+  auto result = [&](Expr* e) { return ss.n ? seq(ss, e) : e; };
   Expr *lo = nullptr, *hi = nullptr;
   switch (op) {
   case T_EQ:
   case T_NE: {
     Expr* d = bin(T_PIPE, bin(T_CARET, get(x.lo), get(y.lo)), bin(T_CARET, get(x.hi), get(y.hi)));
-    return seq(ss, cast(rel(op, d, k(0)), cxx ? types.tbool : types.ti32));
+    return result(cast(rel(op, d, k(0)), cxx ? types.tbool : tint));
   }
   case T_LT:
   case T_GT:
@@ -154,11 +166,11 @@ Expr* CParser::wideBinary(Tok op, Expr* a, Expr* b, const Loc& l) {
     if (op == T_GT || op == T_LE)
       std::swap(x, y);
     Type* ht = sign ? types.ti64 : u;
-    Expr* less = mkBin(T_OROR, rel(T_LT, cast(get(x.hi), ht), cast(get(y.hi), ht)),
-                       mkBin(T_ANDAND, rel(T_EQ, get(x.hi), get(y.hi)), rel(T_LT, get(x.lo), get(y.lo)), types.tbool, l), types.tbool, l);
+    Expr* less = rel(T_OROR, rel(T_LT, cast(get(x.hi), ht), cast(get(y.hi), ht)),
+                     rel(T_ANDAND, rel(T_EQ, get(x.hi), get(y.hi)), rel(T_LT, get(x.lo), get(y.lo))));
     if (op == T_LE || op == T_GE)
       less = unary(T_BANG, less, l);
-    return seq(ss, cast(less, cxx ? types.tbool : types.ti32));
+    return result(cast(less, cxx ? types.tbool : tint));
   }
   case T_AMP:
   case T_PIPE:
@@ -167,7 +179,7 @@ Expr* CParser::wideBinary(Tok op, Expr* a, Expr* b, const Loc& l) {
     hi = bin(op, get(x.hi), get(y.hi));
     break;
   case T_PLUS: {
-    Var* s = wideVar(bin(op, get(x.lo), get(y.lo)), ss);
+    Expr* s = kept(bin(op, get(x.lo), get(y.lo)), ss);
     lo = get(s);
     hi = bin(op, bin(op, get(x.hi), get(y.hi)), cast(rel(T_LT, get(s), get(x.lo)), u));
     break;
@@ -183,6 +195,10 @@ Expr* CParser::wideBinary(Tok op, Expr* a, Expr* b, const Loc& l) {
     Expr* high = mk(EK::Call, u, l);
     high->builtin = BI_UMULH;
     high->args = A.slice(args);
+    if (u64 h; x.lo->k == EK::Int && y.lo->k == EK::Int) {
+      mulWide(x.lo->ival, y.lo->ival, &h);
+      high = k(h);
+    }
     lo = bin(op, get(x.lo), get(y.lo));
     hi = bin(T_PLUS, high, bin(T_PLUS, bin(op, get(x.lo), get(y.hi)), bin(op, get(x.hi), get(y.lo))));
     break;
@@ -192,14 +208,14 @@ Expr* CParser::wideBinary(Tok op, Expr* a, Expr* b, const Loc& l) {
     // n = 64 * far + m; the bits between the words move by 1 and 63 - m, as m may be 0
     bool left = op == T_SHL;
     Type* ht = sign && !left ? types.ti64 : u;
-    Var *from = left ? x.lo : x.hi, *to = left ? x.hi : x.lo;
+    Expr *from = left ? x.lo : x.hi, *to = left ? x.hi : x.lo;
     auto m = [&](Type* t) { return cast(bin(T_AMP, get(y.lo), k(63)), t); };
-    Expr* moved = mkBin(op, cast(get(from), ht), m(ht), ht, l);
+    Expr* moved = op2(op, cast(get(from), ht), m(ht), ht);
     Expr* between = bin(left ? T_SHR : T_SHL, bin(left ? T_SHR : T_SHL, get(from), k(1)), bin(T_CARET, m(u), k(63)));
-    Var* near = wideVar(bin(T_PIPE, bin(op, get(to), m(u)), between), ss);
-    Var* over = wideVar(cast(moved, u), ss);
-    Expr* fill = sign && !left ? cast(mkBin(T_SHR, cast(get(from), ht), num(63, ht, l), ht, l), u) : k(0);
-    Var* far = wideVar(rel(T_NE, bin(T_AMP, get(y.lo), k(64)), k(0)), ss);
+    Expr* near = kept(bin(T_PIPE, bin(op, get(to), m(u)), between), ss);
+    Expr* over = kept(cast(moved, u), ss);
+    Expr* fill = sign && !left ? cast(op2(T_SHR, cast(get(from), ht), num(63, ht, l), ht), u) : k(0);
+    Expr* far = kept(rel(T_NE, bin(T_AMP, get(y.lo), k(64)), k(0)), ss);
     Expr* first = select(get(far), fill, get(over), l);
     Expr* second = select(get(far), get(over), get(near), l);
     lo = left ? first : second;

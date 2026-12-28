@@ -17,7 +17,7 @@ int main(void) {
   I(__builtin_popcountg((unsigned char)255)), I(__builtin_popcountg(l + 6)), I(__builtin_popcountg((unsigned char)(c + 254))), NL;
   I(__builtin_clrsb(0)), I(__builtin_clrsb(-1)), I(__builtin_clrsb(z + 1000)), I(__builtin_clrsbll(-(long long)l << 40)), NL;
   I(__builtin_abs(-5)), I(__builtin_llabs(-(long long)l << 40)), NL;
-#ifdef __SIZEOF_INT128__
+#if defined __LP64__ || defined _WIN64
   unsigned __int128 w = (unsigned __int128)l << 100;
   I(__builtin_ctzg(w)), I(__builtin_clzg(w)), I(__builtin_clzg(w >> 60)), I(__builtin_popcountg(w - 1)), I(__builtin_clzg(w << 60, 128)), NL;
 #else
