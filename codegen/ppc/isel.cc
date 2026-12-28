@@ -1593,9 +1593,15 @@ struct Sel : ISel {
     return CR_6 | CR_EQ;
   }
 
-  // e ^ ((t ^ e) & m), the vectorizer's blend, is vsel
+  // e ^ ((t ^ e) & m), the vectorizer's blend, is vsel; where t ^ e is one as
+  // well, every other from the innermost on: what one takes in is computed nowhere
   RIVR_NOINLINE bool blendOf(Inst* o, BitMux& r) {
-    return o->op == ::Op::Xor && !flipOnly(o) && matchBitMux(o, r, 1);
+    bool is = false;
+    BitMux n;
+    for (Inst* x = o; x->op == ::Op::Xor && !flipOnly(x) && matchBitMux(x, n, 1); x = n.s1, is = !is)
+      if (x == o)
+        r = n;
+    return is;
   }
   RIVR_NOINLINE bool inBlend(Inst* x) {
     Inst* u = realUser(x);

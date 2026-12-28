@@ -890,8 +890,16 @@ struct Sel : ISel {
         return false;
     return true;
   }
-  // a not that each of its users (vector ands) takes as fandnot2
+  // a not that each of its users (vector ands) takes as fandnot2; of an and of two the first
   RIVR_NOINLINE static bool andNot(Inst* x) {
+    if (!andsOnly(x))
+      return false;
+    for (Inst* u : x->users)
+      if (u->op != ::Op::DbgValue && u->args[1] == x && andsOnly(u->args[0]))
+        return false;
+    return true;
+  }
+  RIVR_NOINLINE static bool andsOnly(Inst* x) {
     if (x->op != ::Op::Not || !isVecTy(x->ty) || vcmp(x->args[0]) || !realUsers(x))
       return false;
     for (Inst* u : x->users)

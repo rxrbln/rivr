@@ -150,6 +150,39 @@ N void either(H* o, const H* a, const H* b) {
   H x = *a, y = *b;
   *o = ((x > 2) & (x != y)) | (~(x > 2) & y);
 }
+// an and of two complements, one of them in two of these
+N void neither(unsigned short* restrict d, const unsigned short* restrict a, const unsigned short* restrict b, int n) {
+  for (int i = 0; i < n; i++)
+    d[i] = ~a[i] & ~b[i];
+}
+N void neithers(unsigned short* restrict d, const unsigned short* restrict a, const unsigned short* restrict b, int n) {
+  for (int i = 0; i < n; i++)
+    d[i] = (~a[i] & ~b[i]) ^ (~b[i] & ~d[i]);
+}
+// a choice whose parts are those of another one
+N void nested(unsigned char* restrict d, const unsigned char* restrict a, const unsigned char* restrict b,
+              const unsigned char* restrict c, int n) {
+  for (int i = 0; i < n; i++)
+    d[i] = (a[i] < 9 ? (c[i] == a[i] ? ((a[i] >= 5 | c[i] != a[i]) == (a[i] < 9) ? a[i] : c[i]) : 0) : c[i]) ^
+           (b[i] < c[i] ? b[i] : a[i]);
+}
+static void complements(void) {
+  static unsigned short p[40], q[40], w[40];
+  static unsigned char x[40], y[40], z[40], c[40];
+  int t = 0, u = 0, k = 0;
+  for (int i = 0; i < 40; i++)
+    p[i] = i * 37, q[i] = i % 5 * 9000, x[i] = i % 13, y[i] = i * 7 % 11, z[i] = i % 3 ? i % 13 : i;
+  neither(w, p, q, 40);
+  for (int i = 0; i < 40; i++)
+    t = (t * 31 + w[i]) % 1000003;
+  neithers(w, p, q, 40);
+  for (int i = 0; i < 40; i++)
+    u = (u * 31 + w[i]) % 1000003;
+  nested(c, x, y, z, 40);
+  for (int i = 0; i < 40; i++)
+    k = (k * 31 + c[i]) % 1000003;
+  I(t), I(u), I(k), NL;
+}
 int main(void) {
   F f[4] = {{1, 2, 3, 4}, {5, 6, 7, 8}, {-1, 0, 0.5f, 9}, {2, 2, 2, 2}}, r[4];
   D d[2] = {{1.5, 2.5}, {-3, 4}}, e[2];
@@ -215,5 +248,6 @@ int main(void) {
   H g = {9, 8, 3, 7, 6, 6, 5, 4}, o1;
   either(&o1, &h, &g);
   SHOW((short*)&o1, 8);
+  complements();
   return 0;
 }
