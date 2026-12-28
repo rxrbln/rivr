@@ -1,6 +1,6 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: x86-64 ia64
+// only: x86-64 x32 ia64
 // 80-bit quotients and square roots nearest to the middle of two numbers round
 // correctly: 64-bit integers a, b, q with 2^65 a = b (2 q + 1) + c and
 // 2^n a = q (q + 1) + c for small c

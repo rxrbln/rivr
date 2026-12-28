@@ -1,7 +1,7 @@
 // asm at file scope: functions, called, by address, one falling into the next
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: x86-64 arm64 rv64 rv32 ppc ppc64 ppc64be
+// only: x86-64 x32 arm64 rv64 rv32 ppc ppc64 ppc64be
 // with: tests/c/asm_file2.c
 #include "rt.h"
 asm("");

@@ -576,6 +576,10 @@ int run() {
 
 }  // namespace t_hof
 
+// arguments of `...` that the function does not read
+constexpr int dots(int x, ...) { return x; }
+static_assert(dots(3, 2.5) == 3 && dots(4) == 4);
+
 int main() {
   I(t_tmpack::run());
   I(t_outpack::run());

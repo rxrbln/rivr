@@ -1,7 +1,8 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: i386
+// only: i386 m68k
 // flags: -mieee
+// not-modes: cpu--fpu cpu--020 (long double has 64 bits without the FPU)
 // extended operations keep 64 bits among f64 ones at 53, and in functions these call
 #include "rt.h"
 

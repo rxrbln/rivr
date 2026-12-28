@@ -184,15 +184,6 @@ template <int N>
 constexpr bool inRange = requires { typename Arr<int, third(N)>; };
 static_assert(inRange<2> && !inRange<3>);
 
-#ifndef __powerpc__
-// arguments of `...` that the function does not read
-// (the targets whose functions with '...' can be defined)
-#if defined(__x86_64__) || defined(__aarch64__) || defined(__i386__)
-constexpr int dots(int x, ...) { return x; }
-static_assert(dots(3, 2.5) == 3 && dots(4) == 4);
-#endif
-#endif
-
 int main() {
   constexpr P l(8, 9);
   static_assert(l.s() == 17 && l == P(8, 9));

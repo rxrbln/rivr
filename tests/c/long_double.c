@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // only: x86-64 x32 i386 m68k ia64
 // modes: soft obj jit
-// not-modes: cpu
+// not-modes: cpu--fpu cpu--020 (long double has 64 bits without the FPU)
 #include <float.h>
 #include <stdarg.h>
 #include "rt.h"
@@ -35,7 +35,6 @@ static __attribute__((noinline)) struct value difference(struct value a, long do
   return r;
 }
 
-#ifndef __m68k__  // no variadic functions yet
 static __attribute__((noinline)) long double sum(int a, ...) {
   va_list ap;
   va_start(ap, a);
@@ -46,9 +45,6 @@ static __attribute__((noinline)) long double sum(int a, ...) {
   va_end(ap);
   return a + b + c + d + e;
 }
-#else
-#define sum(a, b, c, d, e) ((a) + (b) + (c) + (d) + (e))
-#endif
 
 int main(void) {
   if (!__builtin_signbit(negative_zero) || __builtin_signbit(zeros[0]) || !__builtin_signbit(zeros[1]))

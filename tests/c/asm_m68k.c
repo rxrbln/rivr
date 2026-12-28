@@ -1,4 +1,5 @@
 // only: m68k m68k-amigaos
+// not-modes: cpu--020 (instructions of the 68020)
 // modes: obj
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

@@ -1,7 +1,7 @@
 // asm goto: jumps out of the template, with outputs, loops and scopes
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: x86-64 i386 arm64 rv64 rv32
+// only: x86-64 x32 i386 arm64 rv64 rv32
 #include "rt.h"
 #if defined __x86_64__ || defined __i386__
 #define ZERO "test %0, %0\n\tjz %l[zero]"

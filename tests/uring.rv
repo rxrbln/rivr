@@ -1,4 +1,4 @@
-// not-on: avr i860
+// not-on: avr batch
 // narrow: compile only (io_uring_setup pointer)
 // std.uring: UAPI layout sizes, batched NOPs, timeout, async file I/O, and
 // async loopback TCP accept/connect/send/recv

@@ -6,7 +6,7 @@
 // values, their negations and pseudo-random arguments (any bits, or
 // uniform in [-8, 8])
 // modes: base pic obj ext jit
-// not-modes: cpu-+040 cpu-+060
+// not-modes: cpu-+040 cpu-+060 (qemu's fsadd fdadd ... keep the extended exponent range)
 // xfail: uae-fpu
 import lib.testing;
 

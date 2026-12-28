@@ -5,7 +5,7 @@
 // overflow thresholds, subnormals and specials (NaNs count as one), and
 // word division
 // modes: soft ext
-// not-modes: cpu-+040 cpu-+060
+// not-modes: cpu-+040 cpu-+060 (qemu's fsadd fdadd ... keep the extended exponent range)
 // xfail: uae-fpu
 import lib.testing;
 

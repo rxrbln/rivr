@@ -1,8 +1,8 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: x86-64 i386 m68k ia64
+// only: x86-64 x32 i386 m68k ia64 ppc-macos
 // modes: obj ext
-// not-modes: cpu
+// not-modes: cpu--fpu cpu--020 (long double has 64 bits without the FPU)
 // x87 extended precision: conversions, more values than registers, arguments in memory
 #include "rt.h"
 
