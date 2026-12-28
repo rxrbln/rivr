@@ -1,8 +1,5 @@
-// rivr - Linux system call numbers for eBPF (little-endian): those of generic.rv
+// rivr - Linux system call numbers for eBPF, whose default byte order is little-endian
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-import generic;
-
-pub const i64 O_DIRECTORY = 0x10000;
-pub const i64 SIGACT_ABI = 1;
+import bpfel;
