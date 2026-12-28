@@ -7290,8 +7290,9 @@ RIVR_NOINLINE void factorVecLinear(IRModule& M, IRFunc* f) {
     roots.clear();
     changed.clear();
     terms.clear();
+    // the place behind x, behind all phis if it is one or of another block
     auto instPos = [&](Inst* x) -> u32 {
-      if (x->bb != b) {
+      if (x->bb != b || x->op == Op::Phi) {
         u32 p = 0;
         while (p < b->insts.n && b->insts[p]->op == Op::Phi)
           p++;
