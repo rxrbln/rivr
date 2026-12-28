@@ -46,6 +46,30 @@ F unsigned diff(int n) {
   }
   return s;
 }
+// terms that fit a byte together, for units that do not add bytes
+F unsigned small(int n) {
+  unsigned s = 5;
+  for (int i = 0; i < n; i++) {
+    s += 13;
+    s += c[i] & 7;
+  }
+  return s;
+}
+F unsigned masked(int n) {
+  unsigned s = 0;
+  for (int i = 0; i < n; i++)
+    s += a[i] & 15, s += b[i] & 31, s += c[i] & 65;
+  return s;
+}
+F unsigned arms(int n) {
+  unsigned s = 0;
+  for (int i = 0; i < n; i++) {
+    if (c[i] & 1)
+      s += a[i] & 15;
+    s += b[i] & 31;
+  }
+  return s;
+}
 F void with_xor(int n) {
   unsigned long long s = 0;
   int x = 0;
@@ -89,5 +113,6 @@ int main(void) {
     with_xor(n), with_or(n), with_and(n), with_max(n), with_sub(n);
     NL;
   }
+  U(small(N)), U(masked(N)), U(arms(N)), NL;
   return 0;
 }

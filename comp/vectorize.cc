@@ -2938,17 +2938,22 @@ struct Vectorizer : VecBase {
     return true;
   }
   // whether a step's terms of sum id reach its wider accumulator exactly: their
-  // sum on every path fits a lane, or each is added on its own (no joins)
+  // sum on every path fits a lane the unit adds, or each is added on its own (no joins)
   RIVR_NOINLINE bool termsFit(u32 id) {
     u64 all = 0;
-    bool joins = false;
+    bool joins = false, adds = false;
     for (Inst* x : seq)
       if (role[x->id] == 5 && chain[x->id] == id) {
         joins |= x->op == Op::Phi || x->op == Op::Select;
-        if (x->op == Op::Add)
-          all += (u64)range(redX(x)).hi;
+        if (x->op != Op::Add)
+          continue;
+        all += (u64)range(redX(x)).hi;
+        Inst* c = x->args[role[x->args[0]->id] < 4];
+        while (isExt(c))
+          c = c->args[0];
+        adds |= c != reds[id].phi;
       }
-    reds[id].perTerm = all > lowMask(8 * S);
+    reds[id].perTerm = all > lowMask(8 * S) || (adds && !(caps() & VC_ADD));
     return !reds[id].perTerm || !joins;
   }
 
