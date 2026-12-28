@@ -3,6 +3,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 // flags-i386: -mieee
+// modes: ext cpu
 // codegen: rv64 - c_fmin64 fmin
 // codegen: rv64 - c_fmax64 fmax
 // codegen: rv64 - clamp64 fmin fmax
