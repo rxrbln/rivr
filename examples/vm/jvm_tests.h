@@ -14718,6 +14718,1035 @@ __attribute__((noinline, cold)) static int runJvmCore7Tests(bool verifyIr, bool 
   return 0;
 }
 
+__attribute__((noinline, cold)) static int runJvmCore8Tests(bool verifyIr, bool dumpIr) {
+  auto runBoth = [](JvmRuntime& rt, JClass* tc, const char* mn, const char* md,
+                    const std::vector<JVal>& args, int32_t expected) -> bool {
+    JMethod* m = rt.findMethod(tc, mn, md);
+    if (!m || !m->jitFn)
+      return fprintf(stderr, "FAIL Core8 %s: missing/not JITted\n", mn), false;
+    bool saved = rt.jitEnabled;
+    rt.jitEnabled = false;
+    int32_t iv = interpret(rt, *tc, *m, args).i();
+    rt.jitEnabled = saved;
+    JVal jv{};
+    if (!callJitFn(m, args, jv))
+      return fprintf(stderr, "FAIL Core8 %s: callJitFn failed\n", mn), false;
+    if (iv != expected || jv.i() != expected)
+      return fprintf(stderr, "FAIL Core8 %s: interp=%d jit=%d expected=%d\n", mn, iv, jv.i(), expected), false;
+    return true;
+  };
+
+  // Part A: JIT StackOverflowError, volatile visibility, <clinit> safety, dynamic checkcast/instanceof,
+  //         System.arraycopy semantics+fast-path, invokedynamic method refs, jsr/ret
+  {
+    JvmRuntime rt;
+    initRuntimeStreams(rt);
+
+    // Helper classes for <clinit> tests: LazyBase (with <clinit>), LazySub extends LazyBase (with <clinit>)
+    {
+      ClassWriter cb("C8LazyBase");
+      cb.addField(0x0019, "VAL", "I");
+      cb.addField(0x0009, "baseCnt", "I");
+      uint16_t fVal = cb.f("C8LazyBase.VAL:I"), fCnt = cb.f("C8LazyBase.baseCnt:I");
+      {
+        ByteBuf c;
+        c.ldc(cb.addInt(1234));
+        c.ps(fVal);
+        c.u1(0x04);
+        c.ps(fCnt);
+        c.u1(0xb1);
+        cb.addMethod(0x0008, "<clinit>", "()V", 2, 0, c);
+      }
+      {
+        ByteBuf c;
+        c.gs(fVal);
+        c.u1(0xac);
+        cb.addMethod(0x0009, "getBase", "()I", 2, 0, c);
+      }
+      if (!cb.loadInto(rt))
+        return fprintf(stderr, "FAIL C8LazyBase load\n"), 1;
+
+      ClassWriter cs("C8LazySub", "C8LazyBase");
+      cs.addField(0x0009, "subInited", "I");
+      uint16_t fSub = cs.f("C8LazySub.subInited:I");
+      {
+        ByteBuf c;
+        c.u1(0x04);
+        c.ps(fSub);
+        c.u1(0xb1);
+        cs.addMethod(0x0008, "<clinit>", "()V", 2, 0, c);
+      }
+      if (!cs.loadInto(rt))
+        return fprintf(stderr, "FAIL C8LazySub load\n"), 1;
+    }
+
+    // Helper classes for polymorphic method ref & dynamic subclass checkcast/instanceof
+    {
+      ClassWriter cb("C8PolyBase");
+      cb.addDefaultCtor();
+      {
+        ByteBuf c;
+        c.put({0x10, 10, 0xac});
+        cb.addMethod(0x0001, "val", "()I", 2, 1, c);
+      }
+      if (!cb.loadInto(rt))
+        return fprintf(stderr, "FAIL C8PolyBase load\n"), 1;
+
+      ClassWriter cs("C8PolySub", "C8PolyBase");
+      cs.addDefaultCtor();
+      {
+        ByteBuf c;
+        c.put({0x10, 20, 0xac});
+        cs.addMethod(0x0001, "val", "()I", 2, 1, c);
+      }
+      if (!cs.loadInto(rt))
+        return fprintf(stderr, "FAIL C8PolySub load\n"), 1;
+
+      ClassWriter db("C8DynBase");
+      db.addDefaultCtor();
+      if (!db.loadInto(rt))
+        return fprintf(stderr, "FAIL C8DynBase load\n"), 1;
+    }
+
+    // Volatile worker Runnable: sleeps 5ms, writes payload=777, then volatile sFlag=1 & box.iFlag=1
+    {
+      ClassWriter vb("C8VolBox");
+      vb.addField(0x0041, "iFlag", "I");  // ACC_PUBLIC | ACC_VOLATILE
+      vb.addField(0x0001, "payload", "I");
+      vb.addDefaultCtor();
+      if (!vb.loadInto(rt))
+        return fprintf(stderr, "FAIL C8VolBox load\n"), 1;
+
+      ClassWriter vw("C8VolWriter");
+      vw.addInterface("java/lang/Runnable");
+      vw.addField(0x0001, "box", "LC8VolBox;");
+      uint16_t fBox = vw.f("C8VolWriter.box:LC8VolBox;");
+      uint16_t fPay = vw.f("C8VolBox.payload:I"), fIFlag = vw.f("C8VolBox.iFlag:I");
+      uint16_t fSFlag = vw.f("Core8JitTest.sFlag:I");
+      uint16_t mObjInit = vw.m("java/lang/Object.<init>:()V");
+      uint16_t mSleep = vw.m("java/lang/Thread.sleep:(J)V");
+      {
+        ByteBuf c;
+        c.u1(0x2a);
+        c.isp(mObjInit);
+        c.put({0x2a, 0x2b});
+        c.pf(fBox);
+        c.u1(0xb1);
+        vw.addMethod(0x0001, "<init>", "(LC8VolBox;)V", 2, 2, c);
+      }
+      {
+        ByteBuf c;
+        c.ldc2(vw.addLong(5));
+        c.is(mSleep);
+        c.u1(0x2a);
+        c.gf(fBox);
+        c.ldc(vw.addInt(777));
+        c.pf(fPay);
+        c.u1(0x04);
+        c.ps(fSFlag);
+        c.u1(0x2a);
+        c.gf(fBox);
+        c.u1(0x04);
+        c.pf(fIFlag);
+        c.u1(0xb1);
+        vw.addMethod(0x0001, "run", "()V", 4, 1, c);
+      }
+      if (!vw.loadInto(rt))
+        return fprintf(stderr, "FAIL C8VolWriter load\n"), 1;
+    }
+
+    ClassWriter cw("Core8JitTest");
+    cw.addField(0x0049, "sFlag", "I");  // ACC_PUBLIC | ACC_STATIC | ACC_VOLATILE
+    cw.addDefaultCtor();
+
+    // 1) Infinite recursion & tail-recursion -> StackOverflowError caught in JIT!
+    {
+      uint16_t mInfRec = cw.m("Core8JitTest.infRec:(I)I");
+      uint16_t mInfTail = cw.m("Core8JitTest.infTail:(I)I");
+      uint16_t cSof = cw.addClass("java/lang/StackOverflowError");
+      uint16_t cNpe = cw.addClass("java/lang/NullPointerException");
+      uint16_t cAe = cw.addClass("java/lang/ArithmeticException");
+      uint16_t cNase = cw.addClass("java/lang/NegativeArraySizeException");
+      {
+        ByteBuf c;
+        c.put({0x1a, 0x04, 0x60});
+        c.is(mInfRec);
+        c.put({0x04, 0x60, 0xac});
+        cw.addMethod(0x0009, "infRec", "(I)I", 4, 1, c);
+      }
+      {
+        ByteBuf c;
+        c.put({0x1a, 0x04, 0x60});
+        c.is(mInfTail);
+        c.u1(0xac);
+        cw.addMethod(0x0009, "infTail", "(I)I", 4, 1, c);
+      }
+      ByteBuf c;
+      std::vector<ClassWriter::RawEx> ehs;
+      c.put({0x03, 0x3b});  // mask = 0
+      // +1: non-tail recursion throws StackOverflowError
+      uint16_t s0 = (uint16_t)c.pos();
+      c.u1(0x03);
+      c.is(mInfRec);
+      c.u1(0x57);
+      uint16_t e0 = (uint16_t)c.pos();
+      size_t j0 = c.br(0xa7);
+      uint16_t h0 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x04, 0x80, 0x3b});
+      c.patchBrHere(j0);
+      ehs.push_back({s0, e0, h0, cSof});
+      // +2: direct self-tail-recursion also throws StackOverflowError
+      uint16_t s1 = (uint16_t)c.pos();
+      c.u1(0x03);
+      c.is(mInfTail);
+      c.u1(0x57);
+      uint16_t e1 = (uint16_t)c.pos();
+      size_t j1 = c.br(0xa7);
+      uint16_t h1 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x05, 0x80, 0x3b});
+      c.patchBrHere(j1);
+      ehs.push_back({s1, e1, h1, cSof});
+      // +4: monitorenter(null) inside try caught by NPE handler
+      uint16_t s2 = (uint16_t)c.pos();
+      c.put({0x01, 0xc2});
+      uint16_t e2 = (uint16_t)c.pos();
+      size_t j2 = c.br(0xa7);
+      uint16_t h2 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x07, 0x80, 0x3b});
+      c.patchBrHere(j2);
+      ehs.push_back({s2, e2, h2, cNpe});
+      // +8: long div by 0 throws ArithmeticException
+      uint16_t s3 = (uint16_t)c.pos();
+      c.put({0x0a, 0x09, 0x6d, 0x58});  // 1L / 0L, pop2
+      uint16_t e3 = (uint16_t)c.pos();
+      size_t j3 = c.br(0xa7);
+      uint16_t h3 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x10, 8, 0x80, 0x3b});
+      c.patchBrHere(j3);
+      ehs.push_back({s3, e3, h3, cAe});
+      // +16: multianewarray(2, -1) -> NegativeArraySizeException; +32: multianewarray(0, 3) -> len 0
+      uint16_t cInt2D = cw.addClass("[[I");
+      uint16_t s4 = (uint16_t)c.pos();
+      c.put({0x05, 0x02, 0xc5});
+      c.u2(cInt2D);
+      c.u1(2);
+      c.u1(0x57);
+      uint16_t e4 = (uint16_t)c.pos();
+      size_t j4 = c.br(0xa7);
+      uint16_t h4 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x10, 16, 0x80, 0x3b});
+      c.patchBrHere(j4);
+      ehs.push_back({s4, e4, h4, cNase});
+      c.put({0x03, 0x06, 0xc5});
+      c.u2(cInt2D);
+      c.u1(2);
+      c.u1(0xbe);
+      size_t b5 = c.br(0x9a);
+      c.put({0x1a, 0x10, 32, 0x80, 0x3b});
+      c.patchBrHere(b5);
+      c.put({0x1a, 0xac});
+      cw.addMethod(0x0009, "testJitExcAndSof", "()I", 6, 2, c, ehs);
+    }
+
+    // 2) testJitVolatile(): spin on volatile static & volatile instance fields updated by worker thread -> expect 777
+    {
+      uint16_t fSFlag = cw.f("Core8JitTest.sFlag:I");
+      uint16_t cBox = cw.addClass("C8VolBox"), mBoxInit = cw.m("C8VolBox.<init>:()V");
+      uint16_t fIFlag = cw.f("C8VolBox.iFlag:I"), fPay = cw.f("C8VolBox.payload:I");
+      uint16_t cWr = cw.addClass("C8VolWriter"), mWrInit = cw.m("C8VolWriter.<init>:(LC8VolBox;)V");
+      uint16_t cThr = cw.addClass("java/lang/Thread");
+      uint16_t mThrInit = cw.m("java/lang/Thread.<init>:(Ljava/lang/Runnable;)V");
+      uint16_t mThrStart = cw.m("java/lang/Thread.start:()V");
+      uint16_t mThrJoin = cw.m("java/lang/Thread.join:()V");
+      ByteBuf c;
+      c.u1(0x03);
+      c.ps(fSFlag);
+      c.nw(cBox);
+      c.u1(0x59);
+      c.isp(mBoxInit);
+      c.u1(0x4b);  // loc 0 = box
+      c.nw(cThr);
+      c.u1(0x59);
+      c.nw(cWr);
+      c.put({0x59, 0x2a});
+      c.isp(mWrInit);
+      c.isp(mThrInit);
+      c.u1(0x4c);  // loc 1 = thread
+      c.u1(0x2b);
+      c.iv(mThrStart);
+      size_t lp1 = c.pos();
+      c.gs(fSFlag);
+      c.patchBr(c.br(0x99), lp1);  // while (sFlag == 0) {}
+      size_t lp2 = c.pos();
+      c.u1(0x2a);
+      c.gf(fIFlag);
+      c.patchBr(c.br(0x99), lp2);  // while (box.iFlag == 0) {}
+      c.u1(0x2b);
+      c.iv(mThrJoin);
+      c.u1(0x2a);
+      c.gf(fPay);
+      c.u1(0xac);
+      cw.addMethod(0x0009, "testJitVolatile", "()I", 6, 2, c);
+    }
+
+    // 3) testJitClinit(): loop over LazyBase.VAL + invokestatic LazySub.getBase() must NOT init LazySub! -> expect 6170
+    {
+      uint16_t fVal = cw.f("C8LazyBase.VAL:I");
+      uint16_t fSubInited = cw.f("C8LazySub.subInited:I");
+      uint16_t mSubGetBase = cw.m("C8LazySub.getBase:()I");
+      ByteBuf c;
+      // First invoke C8LazySub.getBase() (declaring class is C8LazyBase -> C8LazySub.<clinit> must NOT run!)
+      c.is(mSubGetBase);
+      c.u1(0x3b);  // loc 0 = sum = 1234
+      // Loop 4 times adding C8LazyBase.VAL (total 5 * 1234 = 6170)
+      c.put({0x03, 0x3c});  // i = 0
+      size_t hdr = c.pos();
+      c.put({0x1b, 0x07});
+      size_t done = c.br(0xa2);
+      c.u1(0x1a);
+      c.gs(fVal);
+      c.put({0x60, 0x3b, 0x84, 1, 1});
+      c.patchBr(c.br(0xa7), hdr);
+      c.patchBrHere(done);
+      // Verify C8LazySub.clinitDone is still false BEFORE touching C8LazySub.subInited directly via reflection/check
+      (void)fSubInited;
+      c.put({0x1a, 0xac});
+      cw.addMethod(0x0009, "testJitClinit", "()I", 4, 2, c);
+    }
+
+    // 4) testDynamicCast(Object): instanceof C8DynBase + checkcast C8DynBase
+    {
+      uint16_t cDynB = cw.addClass("C8DynBase");
+      uint16_t cCce = cw.addClass("java/lang/ClassCastException");
+      ByteBuf c;
+      std::vector<ClassWriter::RawEx> ehs;
+      c.put({0x2a, 0xc1});
+      c.u2(cDynB);
+      c.u1(0x3c);  // loc 1 = instOf (0 or 1)
+      uint16_t s0 = (uint16_t)c.pos();
+      c.put({0x2a, 0xc0});
+      c.u2(cDynB);
+      c.u1(0x57);
+      c.put({0x1b, 0x10, 10, 0x60, 0xac});  // cast succeeded: instOf + 10
+      uint16_t e0 = (uint16_t)c.pos();
+      uint16_t h0 = (uint16_t)c.pos();
+      c.put({0x57, 0x1b, 0x10, 20, 0x60, 0xac});  // CCE: instOf + 20
+      ehs.push_back({s0, e0, h0, cCce});
+      cw.addMethod(0x0009, "testDynamicCast", "(Ljava/lang/Object;)I", 4, 2, c, ehs);
+    }
+
+    // 5) testArrayCopy(): fast-path prim copy, overlapping memmove, ASE non-array/prim-mismatch/ref-covar, AIOOBE overflow -> expect 127
+    {
+      uint16_t mAc = cw.m("java/lang/System.arraycopy:(Ljava/lang/Object;ILjava/lang/Object;II)V");
+      uint16_t cAse = cw.addClass("java/lang/ArrayStoreException");
+      uint16_t cAioobe = cw.addClass("java/lang/ArrayIndexOutOfBoundsException");
+      uint16_t cObj = cw.addClass("java/lang/Object"), cStr = cw.addClass("java/lang/String");
+      uint16_t mValOf = cw.m("java/lang/Integer.valueOf:(I)Ljava/lang/Integer;");
+      uint16_t mStrEq = cw.m("java/lang/String.equals:(Ljava/lang/Object;)Z");
+      uint16_t sOk = cw.addString("ok");
+      ByteBuf c;
+      std::vector<ClassWriter::RawEx> ehs;
+      c.put({0x03, 0x3b});  // loc 0 = mask
+      // +1: distinct int[] copy (JIT inline MemCopy fast path)
+      c.put({0x07, 0xbc, 10, 0x4c});  // loc 1 = a = new int[4]
+      c.put({0x07, 0xbc, 10, 0x4d});  // loc 2 = b = new int[4]
+      c.put({0x2b, 0x03, 0x10, 11, 0x4f, 0x2b, 0x04, 0x10, 22, 0x4f, 0x2b, 0x05, 0x10, 33, 0x4f, 0x2b, 0x06, 0x10, 44, 0x4f});
+      c.put({0x2b, 0x03, 0x2c, 0x03, 0x07});
+      c.is(mAc);
+      c.put({0x2c, 0x03, 0x2e, 0x2c, 0x06, 0x2e, 0x60, 0x10, 55});  // b[0]+b[3] == 55
+      size_t b1 = c.br(0xa0);
+      c.put({0x1a, 0x04, 0x80, 0x3b});
+      c.patchBrHere(b1);
+      // +2: overlapping same-array forward copy a[0..2] -> a[1..3] => {11, 11, 22, 33}
+      c.put({0x2b, 0x03, 0x2b, 0x04, 0x06});
+      c.is(mAc);
+      c.put({0x2b, 0x04, 0x2e, 0x2b, 0x06, 0x2e, 0x60, 0x10, 44});  // 11 + 33 == 44
+      size_t b2 = c.br(0xa0);
+      c.put({0x1a, 0x05, 0x80, 0x3b});
+      c.patchBrHere(b2);
+      // +4: non-array arg -> ArrayStoreException
+      uint16_t s3 = (uint16_t)c.pos();
+      c.ldc(sOk);
+      c.put({0x03, 0x2b, 0x03, 0x04});
+      c.is(mAc);
+      uint16_t e3 = (uint16_t)c.pos();
+      size_t j3 = c.br(0xa7);
+      uint16_t h3 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x07, 0x80, 0x3b});
+      c.patchBrHere(j3);
+      ehs.push_back({s3, e3, h3, cAse});
+      // +8: int[] -> long[] -> ArrayStoreException
+      uint16_t s4 = (uint16_t)c.pos();
+      c.put({0x2b, 0x03, 0x07, 0xbc, 11, 0x03, 0x04});
+      c.is(mAc);
+      uint16_t e4 = (uint16_t)c.pos();
+      size_t j4 = c.br(0xa7);
+      uint16_t h4 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x10, 8, 0x80, 0x3b});
+      c.patchBrHere(j4);
+      ehs.push_back({s4, e4, h4, cAse});
+      // +16/+32: Object[]{"ok", Integer(1)} -> String[2] throws ASE AND copied dst[0]="ok"!
+      c.u1(0x05);
+      c.anew(cObj);
+      c.u1(0x4e);  // loc 3 = src Object[2]
+      c.put({0x2d, 0x03});
+      c.ldc(sOk);
+      c.put({0x53, 0x2d, 0x04, 0x04});
+      c.is(mValOf);
+      c.u1(0x53);
+      c.u1(0x05);
+      c.anew(cStr);
+      c.put({0x3a, 4});  // loc 4 = dst String[2]
+      uint16_t s5 = (uint16_t)c.pos();
+      c.put({0x2d, 0x03, 0x19, 4, 0x03, 0x05});
+      c.is(mAc);
+      uint16_t e5 = (uint16_t)c.pos();
+      size_t j5 = c.br(0xa7);
+      uint16_t h5 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x10, 16, 0x80, 0x3b});
+      c.patchBrHere(j5);
+      ehs.push_back({s5, e5, h5, cAse});
+      c.put({0x19, 4, 0x03, 0x32});
+      c.ldc(sOk);
+      c.iv(mStrEq);
+      size_t b6 = c.br(0x99);
+      c.put({0x1a, 0x10, 32, 0x80, 0x3b});
+      c.patchBrHere(b6);
+      // +64: overflow-safe bounds srcPos=INT32_MAX, len=1 -> AIOOBE
+      uint16_t s7 = (uint16_t)c.pos();
+      c.u1(0x2b);
+      c.ldc(cw.addInt(INT32_MAX));
+      c.put({0x2c, 0x03, 0x04});
+      c.is(mAc);
+      uint16_t e7 = (uint16_t)c.pos();
+      size_t j7 = c.br(0xa7);
+      uint16_t h7 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x10, 64, 0x80, 0x3b});
+      c.patchBrHere(j7);
+      ehs.push_back({s7, e7, h7, cAioobe});
+      c.put({0x1a, 0xac});
+      cw.addMethod(0x0009, "testArrayCopy", "()I", 8, 5, c, ehs);
+    }
+
+    // 6) testIndyAndJsr(): polymorphic PolyBase::val, StringBuilder::new, CharSequence::length, String[]::new, jsr/ret -> expect 10 + 20 + 5 + 4 + 3 + 42 = 84
+    {
+      uint16_t lmfRef = cw.m("java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;");
+      uint16_t lmfMh = cw.addMethodHandle(6, lmfRef);
+      // PolyBase::val (implKind=5, unbound virtual!)
+      uint16_t bsmPoly = cw.addBootstrapMethod(lmfMh, {cw.addMethodType("(Ljava/lang/Object;)I"),
+                                                       cw.addMethodHandle(5, cw.m("C8PolyBase.val:()I")),
+                                                       cw.addMethodType("(LC8PolyBase;)I")});
+      uint16_t indyPoly = cw.addInvokeDynamic(bsmPoly, "applyAsInt", "()Ljava/util/function/ToIntFunction;");
+      // StringBuilder::new (implKind=8, builtin ctor!)
+      uint16_t bsmSb = cw.addBootstrapMethod(lmfMh, {cw.addMethodType("()Ljava/lang/Object;"),
+                                                     cw.addMethodHandle(8, cw.m("java/lang/StringBuilder.<init>:()V")),
+                                                     cw.addMethodType("()Ljava/lang/StringBuilder;")});
+      uint16_t indySb = cw.addInvokeDynamic(bsmSb, "get", "()Ljava/util/function/Supplier;");
+      // CharSequence::length (implKind=9, interface builtin hierarchy on String!)
+      uint16_t bsmCs = cw.addBootstrapMethod(lmfMh, {cw.addMethodType("(Ljava/lang/Object;)I"),
+                                                     cw.addMethodHandle(9, cw.im("java/lang/CharSequence.length:()I")),
+                                                     cw.addMethodType("(Ljava/lang/CharSequence;)I")});
+      uint16_t indyCs = cw.addInvokeDynamic(bsmCs, "applyAsInt", "()Ljava/util/function/ToIntFunction;");
+      // String[]::new (implKind=8 on array class "[Ljava/lang/String;")
+      uint16_t bsmArr = cw.addBootstrapMethod(lmfMh, {cw.addMethodType("(I)Ljava/lang/Object;"),
+                                                      cw.addMethodHandle(8, cw.m("[Ljava/lang/String;.<init>:(I)V")),
+                                                      cw.addMethodType("(I)[Ljava/lang/String;")});
+      uint16_t indyArr = cw.addInvokeDynamic(bsmArr, "apply", "()Ljava/util/function/IntFunction;");
+
+      // Legacy jsr/ret helper method: returns 42 via jsr subroutine
+      {
+        ByteBuf jc;
+        jc.put({0x03, 0x3b});  // loc 0 = 0
+        size_t jSub = jc.pos();
+        jc.put({0xa8, 0, 0});  // jsr sub
+        jc.put({0x1a, 0xac});  // ireturn loc 0
+        size_t subPc = jc.pos();
+        int16_t rel = (int16_t)(subPc - jSub);
+        jc.b[jSub + 1] = (uint8_t)(rel >> 8);
+        jc.b[jSub + 2] = (uint8_t)(rel & 0xff);
+        jc.put({0x4c, 0x10, 42, 0x3b, 0xa9, 1});  // astore_1 (retAddr); bipush 42; istore_0; ret 1
+        cw.addMethod(0x0009, "jsrHelper", "()I", 3, 2, jc);
+      }
+
+      uint16_t cPB = cw.addClass("C8PolyBase"), mPBInit = cw.m("C8PolyBase.<init>:()V");
+      uint16_t cPS = cw.addClass("C8PolySub"), mPSInit = cw.m("C8PolySub.<init>:()V");
+      uint16_t mTif = cw.im("java/util/function/ToIntFunction.applyAsInt:(Ljava/lang/Object;)I");
+      uint16_t mSup = cw.im("java/util/function/Supplier.get:()Ljava/lang/Object;");
+      uint16_t mIfn = cw.im("java/util/function/IntFunction.apply:(I)Ljava/lang/Object;");
+      uint16_t mSbApp = cw.m("java/lang/StringBuilder.append:(Ljava/lang/String;)Ljava/lang/StringBuilder;");
+      uint16_t mSbLen = cw.m("java/lang/StringBuilder.length:()I");
+      uint16_t mJsr = cw.m("Core8JitTest.jsrHelper:()I");
+      uint16_t sHello = cw.addString("hello"), sTest = cw.addString("test");
+      ByteBuf c;
+      // poly: f.applyAsInt(new PolyBase()) + f.applyAsInt(new PolySub()) == 10 + 20
+      c.op2(0xba, indyPoly);
+      c.u2(0);
+      c.u1(0x4b);  // loc 0 = f
+      c.u1(0x2a);
+      c.nw(cPB);
+      c.u1(0x59);
+      c.isp(mPBInit);
+      c.ii(mTif, 2);
+      c.u1(0x2a);
+      c.nw(cPS);
+      c.u1(0x59);
+      c.isp(mPSInit);
+      c.ii(mTif, 2);
+      c.u1(0x60);
+      // StringBuilder::new -> append("hello").length() == 5
+      c.op2(0xba, indySb);
+      c.u2(0);
+      c.ii(mSup, 1);
+      c.ldc(sHello);
+      c.iv(mSbApp);
+      c.iv(mSbLen);
+      c.u1(0x60);
+      // CharSequence::length on "test" == 4
+      c.op2(0xba, indyCs);
+      c.u2(0);
+      c.ldc(sTest);
+      c.ii(mTif, 2);
+      c.u1(0x60);
+      // String[]::new apply(3).length == 3
+      c.op2(0xba, indyArr);
+      c.u2(0);
+      c.u1(0x06);
+      c.ii(mIfn, 2);
+      c.u1(0xbe);
+      c.u1(0x60);
+      // jsrHelper() == 42
+      c.is(mJsr);
+      c.put({0x60, 0xac});
+      cw.addMethod(0x0009, "testIndyAndJsr", "()I", 6, 2, c);
+    }
+
+    if (!cw.loadInto(rt))
+      return fprintf(stderr, "FAIL Core8JitTest load\n"), 1;
+    JvmJit jit;
+    if (!jit.compile(rt, verifyIr, dumpIr))
+      return fprintf(stderr, "FAIL Core8JitTest JIT compile\n"), 1;
+    JClass* tc = rt.findClass("Core8JitTest");
+
+    // Verify <clinit> BEFORE LazyBase is initialized (JIT compiled before <clinit> ran!)
+    if (!runBoth(rt, tc, "testJitClinit", "()I", {}, 6170))
+      return 1;
+    JClass* lsub = rt.findClass("C8LazySub");
+    if (!lsub || lsub->clinitDone)
+      return fprintf(stderr, "FAIL Core8 C8LazySub wrongly initialized by inherited invokestatic\n"), 1;
+
+    // Verify dynamic subclass loaded AFTER JIT compilation of testDynamicCast!
+    {
+      ClassWriter ds("C8DynSub", "C8DynBase");
+      ds.addDefaultCtor();
+      if (!ds.loadInto(rt))
+        return fprintf(stderr, "FAIL C8DynSub load\n"), 1;
+      JHeader* subObj = jvmNewObjRaw(rt.findClass("C8DynSub"));
+      JHeader* strObj = jvmNewString("nope", 4);
+      // Subclass of C8DynBase: instanceof==1, cast ok (+10) => 11; String: instanceof==0, CCE (+20) => 20
+      if (!runBoth(rt, tc, "testDynamicCast", "(Ljava/lang/Object;)I", {JVal::ofRef(subObj)}, 11))
+        return 1;
+      if (!runBoth(rt, tc, "testDynamicCast", "(Ljava/lang/Object;)I", {JVal::ofRef(strObj)}, 20))
+        return 1;
+    }
+
+    if (!runBoth(rt, tc, "testJitExcAndSof", "()I", {}, 63))
+      return 1;
+    if (!runBoth(rt, tc, "testJitVolatile", "()I", {}, 777))
+      return 1;
+    if (!runBoth(rt, tc, "testArrayCopy", "()I", {}, 127))
+      return 1;
+    if (!runBoth(rt, tc, "testIndyAndJsr", "()I", {}, 84))
+      return 1;
+    gHeap.freeAll();
+  }
+
+  // Part B: Mandatory Java SE Core Features (Enum.valueOf, Collections, Arrays, Double/Float, BigInt, BigDec/MathContext, Path)
+  {
+    JvmRuntime rt;
+    initRuntimeStreams(rt);
+    auto colB = buildColorEnumClass();
+    if (!rt.loadBytes(colB.data(), colB.size()))
+      return fprintf(stderr, "FAIL Core8 Color load\n"), 1;
+
+    // Functional helpers for Arrays.setAll and Arrays.parallelPrefix
+    {
+      ClassWriter cg("C8IntGen");
+      cg.addInterface("java/util/function/IntUnaryOperator");
+      cg.addDefaultCtor();
+      ByteBuf c;
+      c.put({0x1b, 0x05, 0x68, 0x04, 0x60, 0xac});  // i * 2 + 1
+      cg.addMethod(0x0001, "applyAsInt", "(I)I", 3, 2, c);
+      if (!cg.loadInto(rt))
+        return 1;
+    }
+    {
+      ClassWriter co("C8IntSum");
+      co.addInterface("java/util/function/IntBinaryOperator");
+      co.addDefaultCtor();
+      ByteBuf c;
+      c.put({0x1b, 0x1c, 0x60, 0xac});  // a + b
+      co.addMethod(0x0001, "applyAsInt", "(II)I", 3, 3, c);
+      if (!co.loadInto(rt))
+        return 1;
+    }
+
+    ClassWriter cw("Core8StdlibTest");
+    // 1) testEnumAndCollections(): Enum.valueOf/getDeclaringClass/IAE, Collections.binarySearch/reverseOrder/checkedList -> expect 63
+    {
+      uint16_t cColor = cw.addClass("Color");
+      uint16_t cStr = cw.addClass("java/lang/String");
+      uint16_t cAl = cw.addClass("java/util/ArrayList"), mAlInit = cw.m("java/util/ArrayList.<init>:()V");
+      uint16_t mListAdd = cw.im("java/util/List.add:(Ljava/lang/Object;)Z");
+      uint16_t mListSz = cw.im("java/util/List.size:()I");
+      uint16_t mEnumValOf = cw.m("java/lang/Enum.valueOf:(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;");
+      uint16_t mEnumOrd = cw.m("java/lang/Enum.ordinal:()I");
+      uint16_t mEnumDecl = cw.m("java/lang/Enum.getDeclaringClass:()Ljava/lang/Class;");
+      uint16_t mColBs2 = cw.m("java/util/Collections.binarySearch:(Ljava/util/List;Ljava/lang/Object;)I");
+      uint16_t mColBs3 = cw.m("java/util/Collections.binarySearch:(Ljava/util/List;Ljava/lang/Object;Ljava/util/Comparator;)I");
+      uint16_t mColRev = cw.m("java/util/Collections.reverseOrder:()Ljava/util/Comparator;");
+      uint16_t mColSort2 = cw.m("java/util/Collections.sort:(Ljava/util/List;Ljava/util/Comparator;)V");
+      uint16_t mColChk = cw.m("java/util/Collections.checkedList:(Ljava/util/List;Ljava/lang/Class;)Ljava/util/List;");
+      uint16_t mValOf = cw.m("java/lang/Integer.valueOf:(I)Ljava/lang/Integer;");
+      uint16_t cIae = cw.addClass("java/lang/IllegalArgumentException");
+      uint16_t cCce = cw.addClass("java/lang/ClassCastException");
+      uint16_t sGreen = cw.addString("GREEN"), sBad = cw.addString("PURPLE");
+      uint16_t sA = cw.addString("a"), sB = cw.addString("b"), sC = cw.addString("c");
+      ByteBuf c;
+      std::vector<ClassWriter::RawEx> ehs;
+      c.put({0x03, 0x3b});  // mask = 0
+      // +1: Enum.valueOf(Color.class, "GREEN").ordinal() == 1 && getDeclaringClass() == Color.class
+      c.ldc(cColor);
+      c.ldc(sGreen);
+      c.is(mEnumValOf);
+      c.u1(0x59);
+      c.iv(mEnumOrd);
+      c.u1(0x04);
+      size_t b1a = c.br(0xa0);
+      c.iv(mEnumDecl);
+      c.ldc(cColor);
+      size_t b1b = c.br(0xa6);
+      c.put({0x1a, 0x04, 0x80, 0x3b});
+      size_t j1 = c.br(0xa7);
+      c.patchBrHere(b1a);
+      c.u1(0x57);
+      c.patchBrHere(b1b);
+      c.patchBrHere(j1);
+      // +2: Enum.valueOf invalid -> IAE
+      uint16_t s2 = (uint16_t)c.pos();
+      c.ldc(cColor);
+      c.ldc(sBad);
+      c.is(mEnumValOf);
+      c.u1(0x57);
+      uint16_t e2 = (uint16_t)c.pos();
+      size_t j2 = c.br(0xa7);
+      uint16_t h2 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x05, 0x80, 0x3b});
+      c.patchBrHere(j2);
+      ehs.push_back({s2, e2, h2, cIae});
+      // +4/+8: Collections.binarySearch natural & reverseOrder
+      c.nw(cAl);
+      c.u1(0x59);
+      c.isp(mAlInit);
+      c.u1(0x4c);  // loc 1 = list
+      c.u1(0x2b);
+      c.ldc(sA);
+      c.ii(mListAdd, 2);
+      c.u1(0x57);
+      c.u1(0x2b);
+      c.ldc(sB);
+      c.ii(mListAdd, 2);
+      c.u1(0x57);
+      c.u1(0x2b);
+      c.ldc(sC);
+      c.ii(mListAdd, 2);
+      c.u1(0x57);
+      c.u1(0x2b);
+      c.ldc(sB);
+      c.is(mColBs2);
+      c.u1(0x04);
+      size_t b3 = c.br(0xa0);
+      c.put({0x1a, 0x07, 0x80, 0x3b});
+      c.patchBrHere(b3);
+      c.u1(0x2b);
+      c.is(mColRev);
+      c.is(mColSort2);
+      c.u1(0x2b);
+      c.ldc(sC);
+      c.is(mColRev);
+      c.is(mColBs3);
+      size_t b4 = c.br(0x9a);  // "c" is at index 0 in reverseOrder!
+      c.put({0x1a, 0x10, 8, 0x80, 0x3b});
+      c.patchBrHere(b4);
+      // +16/+32: Collections.checkedList(list, String.class) accepts String, rejects Integer with CCE
+      c.u1(0x2b);
+      c.ldc(cStr);
+      c.is(mColChk);
+      c.u1(0x4d);  // loc 2 = checked
+      c.u1(0x2c);
+      c.ldc(sA);
+      c.ii(mListAdd, 2);
+      c.u1(0x57);
+      c.u1(0x2c);
+      c.ii(mListSz, 1);
+      c.u1(0x07);
+      size_t b5 = c.br(0xa0);
+      c.put({0x1a, 0x10, 16, 0x80, 0x3b});
+      c.patchBrHere(b5);
+      uint16_t s6 = (uint16_t)c.pos();
+      c.put({0x2c, 0x08});
+      c.is(mValOf);
+      c.ii(mListAdd, 2);
+      c.u1(0x57);
+      uint16_t e6 = (uint16_t)c.pos();
+      size_t j6 = c.br(0xa7);
+      uint16_t h6 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x10, 32, 0x80, 0x3b});
+      c.patchBrHere(j6);
+      ehs.push_back({s6, e6, h6, cCce});
+      c.put({0x1a, 0xac});
+      cw.addMethod(0x0009, "testEnumAndCollections", "()I", 6, 3, c, ehs);
+    }
+
+    // 2) testArraysAndFloatDouble(): copyOfRange, mismatch, compare, compareUnsigned, deepEquals/HashCode/ToString, setAll, parallelPrefix, binarySearch, Double/Float -> expect 511
+    {
+      uint16_t mCopyRng = cw.m("java/util/Arrays.copyOfRange:([III)[I");
+      uint16_t mMis = cw.m("java/util/Arrays.mismatch:([I[I)I");
+      uint16_t mCmpU = cw.m("java/util/Arrays.compareUnsigned:([B[B)I");
+      uint16_t mBs = cw.m("java/util/Arrays.binarySearch:([II)I");
+      uint16_t mDeepEq = cw.m("java/util/Arrays.deepEquals:([Ljava/lang/Object;[Ljava/lang/Object;)Z");
+      uint16_t mDeepHc = cw.m("java/util/Arrays.deepHashCode:([Ljava/lang/Object;)I");
+      uint16_t mDeepStr = cw.m("java/util/Arrays.deepToString:([Ljava/lang/Object;)Ljava/lang/String;");
+      uint16_t mSetAll = cw.m("java/util/Arrays.setAll:([ILjava/util/function/IntUnaryOperator;)V");
+      uint16_t mPrefix = cw.m("java/util/Arrays.parallelPrefix:([ILjava/util/function/IntBinaryOperator;)V");
+      uint16_t mSortD = cw.m("java/util/Arrays.sort:([D)V");
+      uint16_t mD2bits = cw.m("java/lang/Double.doubleToLongBits:(D)J");
+      uint16_t mD2raw = cw.m("java/lang/Double.doubleToRawLongBits:(D)J");
+      uint16_t mBits2D = cw.m("java/lang/Double.longBitsToDouble:(J)D");
+      uint16_t mDFin = cw.m("java/lang/Double.isFinite:(D)Z");
+      uint16_t mDInf = cw.m("java/lang/Double.isInfinite:(D)Z");
+      uint16_t mDMax = cw.m("java/lang/Double.max:(DD)D");
+      uint16_t mFCmp = cw.m("java/lang/Float.compare:(FF)I");
+      uint16_t mFParse = cw.m("java/lang/Float.parseFloat:(Ljava/lang/String;)F");
+      uint16_t fDInf = cw.f("java/lang/Double.POSITIVE_INFINITY:D");
+      uint16_t mStrEq = cw.m("java/lang/String.equals:(Ljava/lang/Object;)Z");
+      uint16_t cGen = cw.addClass("C8IntGen"), mGenInit = cw.m("C8IntGen.<init>:()V");
+      uint16_t cSum = cw.addClass("C8IntSum"), mSumInit = cw.m("C8IntSum.<init>:()V");
+      uint16_t cObj = cw.addClass("java/lang/Object");
+      uint16_t sDeepExp = cw.addString("[[1, 2]]"), sF35 = cw.addString("3.5");
+      ByteBuf c;
+      c.put({0x03, 0x3b});  // mask = 0
+      // +1: setAll(new int[4], i->2*i+1) -> {1,3,5,7}; parallelPrefix(+) -> {1,4,9,16}
+      c.put({0x07, 0xbc, 10, 0x4c});  // loc 1 = a[4]
+      c.u1(0x2b);
+      c.nw(cGen);
+      c.u1(0x59);
+      c.isp(mGenInit);
+      c.is(mSetAll);
+      c.u1(0x2b);
+      c.nw(cSum);
+      c.u1(0x59);
+      c.isp(mSumInit);
+      c.is(mPrefix);
+      c.put({0x2b, 0x06, 0x2e, 0x10, 16});
+      size_t b1 = c.br(0xa0);
+      c.put({0x1a, 0x04, 0x80, 0x3b});
+      c.patchBrHere(b1);
+      // +2: copyOfRange(a, 1, 5) -> {4, 9, 16, 0} && binarySearch(a, 9) == 2
+      c.put({0x2b, 0x04, 0x08});
+      c.is(mCopyRng);
+      c.u1(0x4d);                       // loc 2 = rng
+      c.put({0x2c, 0x03, 0x2e, 0x07});  // rng[0] == 4
+      size_t b2a = c.br(0xa0);
+      c.put({0x2c, 0x06, 0x2e});  // rng[3] == 0
+      size_t b2b = c.br(0x9a);
+      c.put({0x2b, 0x10, 9});
+      c.is(mBs);
+      c.u1(0x05);
+      size_t b2c = c.br(0xa0);
+      c.put({0x1a, 0x05, 0x80, 0x3b});
+      c.patchBrHere(b2a);
+      c.patchBrHere(b2b);
+      c.patchBrHere(b2c);
+      // +4: mismatch({1,4,9,16}, {1,4,99,16}) == 2
+      c.put({0x07, 0xbc, 10, 0x59, 0x03, 0x04, 0x4f, 0x59, 0x04, 0x07, 0x4f, 0x59, 0x05, 0x10, 99, 0x4f, 0x59, 0x06, 0x10, 16, 0x4f});
+      c.u1(0x2b);
+      c.is(mMis);
+      c.u1(0x05);
+      size_t b3 = c.br(0xa0);
+      c.put({0x1a, 0x07, 0x80, 0x3b});
+      c.patchBrHere(b3);
+      // +8: compareUnsigned(byte[]{-1}, byte[]{1}) > 0 (0xff > 0x01!)
+      c.put({0x04, 0xbc, 8, 0x59, 0x03, 0x02, 0x54});
+      c.put({0x04, 0xbc, 8, 0x59, 0x03, 0x04, 0x54});
+      c.is(mCmpU);
+      size_t b4 = c.br(0x9e);  // <= 0 fails
+      c.put({0x1a, 0x10, 8, 0x80, 0x3b});
+      c.patchBrHere(b4);
+      // +16: deepEquals / deepHashCode / deepToString on Object[]{int[]{1,2}}
+      c.u1(0x04);
+      c.anew(cObj);
+      c.put({0x59, 0x03, 0x05, 0xbc, 10, 0x59, 0x03, 0x04, 0x4f, 0x59, 0x04, 0x05, 0x4f, 0x53, 0x4c});  // loc 1 = d1
+      c.u1(0x04);
+      c.anew(cObj);
+      c.put({0x59, 0x03, 0x05, 0xbc, 10, 0x59, 0x03, 0x04, 0x4f, 0x59, 0x04, 0x05, 0x4f, 0x53, 0x4d});  // loc 2 = d2
+      c.put({0x2b, 0x2c});
+      c.is(mDeepEq);
+      size_t b5a = c.br(0x99);
+      c.u1(0x2b);
+      c.is(mDeepHc);
+      c.u1(0x2c);
+      c.is(mDeepHc);
+      size_t b5b = c.br(0xa0);
+      c.u1(0x2b);
+      c.is(mDeepStr);
+      c.ldc(sDeepExp);
+      c.iv(mStrEq);
+      size_t b5c = c.br(0x99);
+      c.put({0x1a, 0x10, 16, 0x80, 0x3b});
+      c.patchBrHere(b5a);
+      c.patchBrHere(b5b);
+      c.patchBrHere(b5c);
+      // +32: Double.doubleToLongBits canonicalizes payload NaN 0x7ff8000000000123L -> 0x7ff8000000000000L while Raw preserves it!
+      c.ldc2(cw.addLong(0x7ff8000000000123LL));
+      c.is(mBits2D);
+      c.put({0x5c});  // dup2
+      c.is(mD2bits);
+      c.ldc2(cw.addLong(0x7ff8000000000000LL));
+      c.u1(0x94);
+      size_t b6a = c.br(0x9a);
+      c.is(mD2raw);
+      c.ldc2(cw.addLong(0x7ff8000000000123LL));
+      c.u1(0x94);
+      size_t b6b = c.br(0x9a);
+      c.put({0x1a, 0x10, 32, 0x80, 0x3b});
+      size_t j6 = c.br(0xa7);
+      c.patchBrHere(b6a);
+      c.u1(0x58);
+      c.patchBrHere(b6b);
+      c.patchBrHere(j6);
+      // +64: Double.isFinite/isInfinite/POSITIVE_INFINITY/max
+      c.gs(fDInf);
+      c.is(mDInf);
+      size_t b7a = c.br(0x99);
+      c.gs(fDInf);
+      c.is(mDFin);
+      size_t b7b = c.br(0x9a);
+      c.ldc2(cw.addDouble(-0.0));
+      c.ldc2(cw.addDouble(0.0));
+      c.is(mDMax);
+      c.is(mD2raw);
+      c.put({0x09, 0x94});  // max(-0.0, +0.0) == +0.0 (bits == 0)
+      size_t b7c = c.br(0x9a);
+      c.put({0x1a, 0x10, 64, 0x80, 0x3b});
+      c.patchBrHere(b7a);
+      c.patchBrHere(b7b);
+      c.patchBrHere(b7c);
+      // +128: Float.compare(-0.0f, +0.0f) < 0 && Float.parseFloat("3.5") == 3.5f
+      c.ldc(cw.addFloat(-0.0f));
+      c.ldc(cw.addFloat(0.0f));
+      c.is(mFCmp);
+      size_t b8a = c.br(0x9c);  // >= 0 fails
+      c.ldc(sF35);
+      c.is(mFParse);
+      c.ldc(cw.addFloat(3.5f));
+      c.u1(0x95);
+      size_t b8b = c.br(0x9a);
+      c.put({0x1a, 0x11, 0, 128, 0x80, 0x3b});
+      c.patchBrHere(b8a);
+      c.patchBrHere(b8b);
+      // +256: Arrays.sort(double[]{NaN, +0.0, -0.0}) -> [-0.0, +0.0, NaN]
+      c.put({0x06, 0xbc, 7, 0x4c});  // loc 1 = d[3]
+      c.put({0x2b, 0x03});
+      c.ldc2(cw.addDouble(NAN));
+      c.put({0x52, 0x2b, 0x04, 0x0e, 0x52, 0x2b, 0x05});
+      c.ldc2(cw.addDouble(-0.0));
+      c.put({0x52, 0x2b});
+      c.is(mSortD);
+      c.put({0x2b, 0x03, 0x31});
+      c.is(mD2raw);
+      c.ldc2(cw.addLong(INT64_MIN));  // -0.0 first
+      c.u1(0x94);
+      size_t b9a = c.br(0x9a);
+      c.put({0x2b, 0x05, 0x31});
+      c.is(mD2bits);
+      c.ldc2(cw.addLong(0x7ff8000000000000LL));  // NaN last
+      c.u1(0x94);
+      size_t b9b = c.br(0x9a);
+      c.put({0x1a, 0x11, 1, 0, 0x80, 0x3b});
+      c.patchBrHere(b9a);
+      c.patchBrHere(b9b);
+      c.put({0x1a, 0xac});
+      cw.addMethod(0x0009, "testArraysAndFloatDouble", "()I", 10, 4, c);
+    }
+
+    // 3) testBigMathAndPath(): BigInteger modPow/modInverse/bitLength/testBit/setBit, BigDecimal stripTrailingZeros/MathContext, Path relativize/resolveSibling -> expect 255
+    {
+      uint16_t mBiVal = cw.m("java/math/BigInteger.valueOf:(J)Ljava/math/BigInteger;");
+      uint16_t mBiModPow = cw.m("java/math/BigInteger.modPow:(Ljava/math/BigInteger;Ljava/math/BigInteger;)Ljava/math/BigInteger;");
+      uint16_t mBiModInv = cw.m("java/math/BigInteger.modInverse:(Ljava/math/BigInteger;)Ljava/math/BigInteger;");
+      uint16_t mBiBitLen = cw.m("java/math/BigInteger.bitLength:()I");
+      uint16_t mBiTestB = cw.m("java/math/BigInteger.testBit:(I)Z");
+      uint16_t mBiSetB = cw.m("java/math/BigInteger.setBit:(I)Ljava/math/BigInteger;");
+      uint16_t mBiInt = cw.m("java/math/BigInteger.intValue:()I");
+      uint16_t cBd = cw.addClass("java/math/BigDecimal"), mBdStr = cw.m("java/math/BigDecimal.<init>:(Ljava/lang/String;)V");
+      uint16_t mBdStrip = cw.m("java/math/BigDecimal.stripTrailingZeros:()Ljava/math/BigDecimal;");
+      uint16_t mBdScale = cw.m("java/math/BigDecimal.scale:()I");
+      uint16_t mBdDivMc = cw.m("java/math/BigDecimal.divide:(Ljava/math/BigDecimal;Ljava/math/MathContext;)Ljava/math/BigDecimal;");
+      uint16_t mBdPlain = cw.m("java/math/BigDecimal.toPlainString:()Ljava/lang/String;");
+      uint16_t cMc = cw.addClass("java/math/MathContext"), mMcInit = cw.m("java/math/MathContext.<init>:(ILjava/math/RoundingMode;)V");
+      uint16_t fRmHu = cw.f("java/math/RoundingMode.HALF_UP:Ljava/math/RoundingMode;");
+      uint16_t mPathOf = cw.m("java/nio/file/Path.of:(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;");
+      uint16_t mPathRel = cw.im("java/nio/file/Path.relativize:(Ljava/nio/file/Path;)Ljava/nio/file/Path;");
+      uint16_t mPathSib = cw.im("java/nio/file/Path.resolveSibling:(Ljava/lang/String;)Ljava/nio/file/Path;");
+      uint16_t mPathToS = cw.im("java/nio/file/Path.toString:()Ljava/lang/String;");
+      uint16_t mPathAbs = cw.im("java/nio/file/Path.isAbsolute:()Z");
+      uint16_t mPathCnt = cw.im("java/nio/file/Path.getNameCount:()I");
+      uint16_t mStrEq = cw.m("java/lang/String.equals:(Ljava/lang/Object;)Z");
+      uint16_t s1200 = cw.addString("12.3400"), s1 = cw.addString("1"), s3 = cw.addString("3"), s03333 = cw.addString("0.3333");
+      uint16_t sPa = cw.addString("/a/b/c"), sPb = cw.addString("/a/d/e"), sRelExp = cw.addString("../../d/e");
+      uint16_t sSib = cw.addString("x.txt"), sSibExp = cw.addString("/a/b/x.txt");
+      uint16_t cStr = cw.addClass("java/lang/String");
+      ByteBuf c;
+      c.put({0x03, 0x3b});  // mask = 0
+      // +1: 2^10 mod 1000 == 24
+      c.ldc2(cw.addLong(2));
+      c.is(mBiVal);
+      c.ldc2(cw.addLong(10));
+      c.is(mBiVal);
+      c.ldc2(cw.addLong(1000));
+      c.is(mBiVal);
+      c.iv(mBiModPow);
+      c.iv(mBiInt);
+      c.put({0x10, 24});
+      size_t b1 = c.br(0xa0);
+      c.put({0x1a, 0x04, 0x80, 0x3b});
+      c.patchBrHere(b1);
+      // +2: modInverse(3, 11) == 4 (3*4 == 12 == 1 mod 11)
+      c.ldc2(cw.addLong(3));
+      c.is(mBiVal);
+      c.ldc2(cw.addLong(11));
+      c.is(mBiVal);
+      c.iv(mBiModInv);
+      c.iv(mBiInt);
+      c.u1(0x07);
+      size_t b2 = c.br(0xa0);
+      c.put({0x1a, 0x05, 0x80, 0x3b});
+      c.patchBrHere(b2);
+      // +4: bitLength(-8) == 3 && testBit(5, 2) == true && setBit(5, 1) == 7
+      c.ldc2(cw.addLong(-8));
+      c.is(mBiVal);
+      c.iv(mBiBitLen);
+      c.u1(0x06);
+      size_t b3a = c.br(0xa0);
+      c.ldc2(cw.addLong(5));
+      c.is(mBiVal);
+      c.u1(0x59);
+      c.u1(0x05);
+      c.iv(mBiTestB);
+      size_t b3b = c.br(0x99);
+      c.u1(0x04);
+      c.iv(mBiSetB);
+      c.iv(mBiInt);
+      c.put({0x10, 7});
+      size_t b3c = c.br(0xa0);
+      c.put({0x1a, 0x07, 0x80, 0x3b});
+      size_t j3 = c.br(0xa7);
+      c.patchBrHere(b3b);
+      c.u1(0x57);
+      c.patchBrHere(b3a);
+      c.patchBrHere(b3c);
+      c.patchBrHere(j3);
+      // +8: BigDecimal("12.3400").stripTrailingZeros().scale() == 2
+      c.nw(cBd);
+      c.u1(0x59);
+      c.ldc(s1200);
+      c.isp(mBdStr);
+      c.iv(mBdStrip);
+      c.iv(mBdScale);
+      c.u1(0x05);
+      size_t b4 = c.br(0xa0);
+      c.put({0x1a, 0x10, 8, 0x80, 0x3b});
+      c.patchBrHere(b4);
+      // +16: BigDecimal("1").divide(BigDecimal("3"), new MathContext(4, HALF_UP)) == "0.3333"
+      c.nw(cBd);
+      c.u1(0x59);
+      c.ldc(s1);
+      c.isp(mBdStr);
+      c.nw(cBd);
+      c.u1(0x59);
+      c.ldc(s3);
+      c.isp(mBdStr);
+      c.nw(cMc);
+      c.put({0x59, 0x07});
+      c.gs(fRmHu);
+      c.isp(mMcInit);
+      c.iv(mBdDivMc);
+      c.iv(mBdPlain);
+      c.ldc(s03333);
+      c.iv(mStrEq);
+      size_t b5 = c.br(0x99);
+      c.put({0x1a, 0x10, 16, 0x80, 0x3b});
+      c.patchBrHere(b5);
+      // +32/+64/+128: Path.of("/a/b/c") relativize("/a/d/e") == "../../d/e", resolveSibling("x.txt") == "/a/b/x.txt", isAbsolute && getNameCount()==3
+      c.ldc(sPa);
+      c.u1(0x03);
+      c.anew(cStr);
+      c.is(mPathOf);
+      c.u1(0x4c);  // loc 1 = pa
+      c.ldc(sPb);
+      c.u1(0x03);
+      c.anew(cStr);
+      c.is(mPathOf);
+      c.u1(0x4d);  // loc 2 = pb
+      c.put({0x2b, 0x2c});
+      c.ii(mPathRel, 2);
+      c.ii(mPathToS, 1);
+      c.ldc(sRelExp);
+      c.iv(mStrEq);
+      size_t b6 = c.br(0x99);
+      c.put({0x1a, 0x10, 32, 0x80, 0x3b});
+      c.patchBrHere(b6);
+      c.u1(0x2b);
+      c.ldc(sSib);
+      c.ii(mPathSib, 2);
+      c.ii(mPathToS, 1);
+      c.ldc(sSibExp);
+      c.iv(mStrEq);
+      size_t b7 = c.br(0x99);
+      c.put({0x1a, 0x10, 64, 0x80, 0x3b});
+      c.patchBrHere(b7);
+      c.u1(0x2b);
+      c.ii(mPathAbs, 1);
+      size_t b8a = c.br(0x99);
+      c.u1(0x2b);
+      c.ii(mPathCnt, 1);
+      c.u1(0x06);
+      size_t b8b = c.br(0xa0);
+      c.put({0x1a, 0x11, 0, 128, 0x80, 0x3b});
+      c.patchBrHere(b8a);
+      c.patchBrHere(b8b);
+      c.put({0x1a, 0xac});
+      cw.addMethod(0x0009, "testBigMathAndPath", "()I", 10, 4, c);
+    }
+
+    if (!cw.loadInto(rt))
+      return fprintf(stderr, "FAIL Core8StdlibTest load\n"), 1;
+    JvmJit jit;
+    if (!jit.compile(rt, verifyIr, dumpIr))
+      return fprintf(stderr, "FAIL Core8StdlibTest JIT compile\n"), 1;
+    JClass* tc = rt.findClass("Core8StdlibTest");
+    if (!runBoth(rt, tc, "testEnumAndCollections", "()I", {}, 63))
+      return 1;
+    if (!runBoth(rt, tc, "testArraysAndFloatDouble", "()I", {}, 511))
+      return 1;
+    if (!runBoth(rt, tc, "testBigMathAndPath", "()I", {}, 255))
+      return 1;
+    gHeap.freeAll();
+  }
+
+  return 0;
+}
+
 __attribute__((noinline, cold)) static int runSelfTest(bool bench, bool verifyIr, bool dumpIr) {
   JvmRuntime rt;
   initRuntimeStreams(rt);
@@ -14894,6 +15923,9 @@ __attribute__((noinline, cold)) static int runSelfTest(bool bench, bool verifyIr
     if (runJvmCore7Tests(verifyIr, dumpIr) != 0)
       return 1;
     printf("CORE 7 & CORRECTNESS TESTS PASSED (monitorenter/exit null+ACC_SYNCHRONIZED unwind, athrow null, frem/drem IEEE-754, boolean[] bastore &1 + i2b/i2c/i2s, tableswitch/lookupswitch MIN/MAX/empty, diamond defaults superclass-wins, String compareTo/indexOf/split, Stream 9-16 + Collectors teeing/filtering/flatMapping/unmod, CompletableFuture allOf/anyOf/handle/whenComplete/timeouts, UTF-16/ISO-8859-1 CharsetEncoder/Decoder, CharArrayIO/Properties XML/Scanner radix+BigInt/Dec, Thread.ofVirtual/Runtime.version)\n");
+    if (runJvmCore8Tests(verifyIr, dumpIr) != 0)
+      return 1;
+    printf("CORE 8 & CORRECTNESS TESTS PASSED (JIT StackOverflowError/tail-rec/monitorenter-try/long-div0/multianewarray, ACC_VOLATILE fences+spin-wait, <clinit> non-RO/inherited-invokestatic, dynamic checkcast/instanceof, System.arraycopy ASE+covariance+inline-fast-path, indy poly/ctor/iface/array refs + jsr/ret, Enum.valueOf, Collections binarySearch/reverseOrder/checkedList, Arrays copyOfRange/mismatch/compareUnsigned/deep*/setAll/parallelPrefix/FP-sort, Double/Float canonical NaN+IEEE, BigInt modPow/modInverse/bits, BigDec stripTrailingZeros/MathContext, Path relativize/resolveSibling)\n");
   }
   return 0;
 }
