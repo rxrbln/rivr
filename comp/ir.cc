@@ -308,9 +308,9 @@ static bool hasAddress(Inst* x, bool any = false) {
   auto leaf = [any](Inst* v) -> int {
     if (v->op == Op::Slot || v->op == Op::Global)
       return 1;
-    if ((v->op == Op::Load && v->size >= 4) || v->op == Op::Arg || isVaArea(v->op) || v->op == Op::CallRes || isCall(v->op))
+    if (v->op == Op::Load || v->op == Op::Arg || isVaArea(v->op) || v->op == Op::CallRes || isCall(v->op))
       return any;
-    return v->op == Op::Const || v->op == Op::Load || v->op == Op::Func ? 0 : -1;
+    return v->op == Op::Const || v->op == Op::Func ? 0 : -1;
   };
   if (int l = leaf(x); l >= 0)
     return l;
