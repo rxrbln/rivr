@@ -235,6 +235,13 @@ struct VmIRBuilder {
   [[gnu::noinline]] Inst* ret(Block* b, Inst* v = nullptr) const {
     return v ? f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, v) : f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc);
   }
+  [[gnu::noinline]] Inst* safepoint(Block* b, u32 id, std::initializer_list<Inst*> args) const {
+    Inst* s = f->emitEnd(b, Op::Safepoint, IT_VOID);
+    s->imm = (i64)id;
+    for (Inst* a : args)
+      addArg(s, a);
+    return s;
+  }
   [[gnu::noinline]] Inst* emitFastBumpAlloc(Block*& b, Block* slowB, void* bumpP, void* endP, void* flP, size_t elemSz,
                                             size_t nextOff, u8 bumpTc, u8 nextTc) const {
     Inst* bumpAddr = cW(b, (i64)(uintptr_t)bumpP);
@@ -316,6 +323,13 @@ inline Inst* vmEmitVSplatF64(IRFunc* f, Block* b, double d) {
 
 inline Inst* vmEmitVPack2(IRFunc* f, Block* b, Inst* a, Inst* y, u8 vecTy = IT_VF64) {
   return f->emitEnd(b, Op::VPack, vecTy, IRFunc::zeroLoc, a, y);
+}
+
+inline Inst* vmEmitVPack4(IRFunc* f, Block* b, Inst* a0, Inst* a1, Inst* a2, Inst* a3, u8 vecTy = IT_VF64) {
+  Inst* p = f->emitEnd(b, Op::VPack, vecTy, IRFunc::zeroLoc, a0, a1);
+  addArg(p, a2);
+  addArg(p, a3);
+  return p;
 }
 
 inline Inst* vmEmitVExtract(IRFunc* f, Block* b, Inst* v, i64 lane, u8 ty = IT_F64, u8 sz = 8) {

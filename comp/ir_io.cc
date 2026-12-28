@@ -386,9 +386,12 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::VIota:
   case Op::VNarrow:
   case Op::VZip:
-  case Op::VPack:
   case Op::UAvg:
   case Op::UAbd: lo = hi = 2; return;
+  case Op::VPack:
+    lo = 2;
+    hi = 4;
+    return;
   case Op::AtomicRmw:
     lo = 0;
     hi = 2;
@@ -413,6 +416,10 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::MemSet:
   case Op::AtomicCmpXchg: lo = hi = 3; return;
   case Op::LtC: lo = hi = 4; return;
+  case Op::Safepoint:
+    lo = 0;
+    hi = ~0u;
+    return;
   case Op::CallInd:
   case Op::Switch:
     lo = 1;

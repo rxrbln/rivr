@@ -9244,7 +9244,7 @@ void Opt::run() {
     if (M.verifyIr)
       irVerify(M, f, stage);
   };
-  bool full = !lean(), vec = full && (M.features & FT_VEC) && M.vec.regs;
+  bool full = !lean() && !M.jitFast, vec = full && (M.features & FT_VEC) && M.vec.regs;
   postVec = !full || !hasLoops();
   fixpoint();
   verify("opt-scalar");
@@ -9287,7 +9287,7 @@ void Opt::run() {
   }
   // unrolled code simplified may decide further loops (-Os: those that
   // shrink, unroll())
-  for (u32 round = 0; round < 4; round++) {
+  for (u32 round = 0; !M.jitFast && round < 4; round++) {
     bool any = PASS(unrollLoops);
     if (!any && !dirty)
       break;
@@ -9320,10 +9320,12 @@ void Opt::run() {
     if (!full && PASS(hoistInvariants))
       follow(RELOAD);
     verify("opt-loops");
-    if (PASS(strengthReduce))
-      follow(TIDY);
-    if (PASS(reassociateByRank))
-      follow(TIDY);
+    if (!M.jitFast) {
+      if (PASS(strengthReduce))
+        follow(TIDY);
+      if (PASS(reassociateByRank))
+        follow(TIDY);
+    }
   }
   if (full) {
     if (PASS(dfaThread))
@@ -9348,7 +9350,7 @@ void Opt::run() {
       PASS(promoteVectors);
       follow(CLEAN);
     }
-    if (M.size < 2 && any && PASS(loadPRE)) {
+    if (M.size < 2 && !M.jitFast && any && PASS(loadPRE)) {
       follow(CLEAN);
       // A load phi can make a repeated branch decidable on one edge.
       if (full && PASS(thread))
@@ -9363,7 +9365,7 @@ void Opt::run() {
     if (PASS(reassociateByRank))
       follow(TIDY);
   }
-  if (M.level >= 2 && PASS(composeSwitches))
+  if (M.level >= 2 && !M.jitFast && PASS(composeSwitches))
     irCleanup(f);
   changed = false;
   if (M.level >= 2) {
@@ -9373,11 +9375,11 @@ void Opt::run() {
   PASS(combineAccesses, true);
   if (changed)
     follow(CLEAN);
-  if (M.level >= 2 && (PASS(narrowCompares) | PASS(narrowDivisions))) {
+  if (M.level >= 2 && !M.jitFast && (PASS(narrowCompares) | PASS(narrowDivisions))) {
     PASS(narrow);
     follow(CLEAN);
   }
-  if (PASS(pairDivisions))
+  if (!M.jitFast && PASS(pairDivisions))
     follow(CLEAN);
   if ((M.features & FT_PREFETCH) && !M.size && M.level >= 3 && PASS(prefetchLoops))
     follow(CLEAN);
@@ -9430,10 +9432,10 @@ void Opt::run() {
       follow(TIDY);
   }
   // excess precision: a register stack, or a unit that is not pipelined
-  if (M.assoc && !M.size && !M.softFloat && !M.excess && M.latFAdd != 1 && PASS(splitSums))
+  if (M.assoc && !M.size && !M.jitFast && !M.softFloat && !M.excess && M.latFAdd != 1 && PASS(splitSums))
     follow(CLEAN);
-  // from -O2 on, as GCC's default
-  if (M.contract && M.level >= 2 && PASS(contract))
+  // from -O2 on, as GCC's default (or per-function override f->contract)
+  if ((f->contract < 0 ? M.contract : f->contract != 0) && M.level >= 2 && PASS(contract))
     follow(CLEAN);
   if (splitCritical())
     follow(CLEAN);

@@ -21,6 +21,26 @@ struct JitSym {
   void* addr;
 };
 
+// Shared bump-allocated executable code cache for multi-bundle JITs:
+// avoids per-bundle mmap/mprotect syscalls, packs hot bundles into shared iTLB pages,
+// and keeps cross-bundle calls within direct PC-relative rel32 range.
+struct JitCodeCache {
+  struct Chunk {
+    u8* base;
+    u64 size;
+    u64 used;
+  };
+  Vec<Chunk> chunks;
+  u64 chunkBytes = 4ull << 20;
+
+  JitCodeCache() = default;
+  JitCodeCache(const JitCodeCache&) = delete;
+  JitCodeCache& operator=(const JitCodeCache&) = delete;
+  ~JitCodeCache();
+  u8* reserve(u64 bytes);
+  void commit(u64 bytes);
+};
+
 // code and read-only data mapped into this process, linked at their
 // addresses; with debug info also registered with the GDB JIT interface
 struct JitImage {
@@ -28,11 +48,13 @@ struct JitImage {
   u64 size = 0;
   u8* dataBase = nullptr;
   u64 dataSize = 0;
+  bool fromCache = false;
   Layout L;
   Vec<u8> symfile;                 // as an ELF file: for gdb, the symbols of the frame table
   void* entry = nullptr;           // gdb's jit_code_entry
   void* funcTable = nullptr;       // Windows: the registered function table
   Vec<void*> dlHandles;            // dlopen handles for external shared libraries
+  Vec<Pair<Sym, u64>> extGot;      // external symbol name -> GOT slot address (for runtime patching)
   struct TlsState* tls = nullptr;  // the threads' blocks of thread-local variables
 
   JitImage() = default;
@@ -40,15 +62,21 @@ struct JitImage {
   JitImage& operator=(const JitImage&) = delete;
   ~JitImage();
   void load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* needed = nullptr,
-            const Vec<JitSym>* hostSyms = nullptr);
+            const Vec<JitSym>* hostSyms = nullptr, JitCodeCache* cache = nullptr);
   void* func(const Obj& o, u32 idx) const { return (void*)(uintptr_t)funcAddr(o, L, idx); }
   void* lookup(const Obj& o, const char* name) const;
+  const SafepointEntry* lookupSafepoint(const Obj& o, const void* pc) const;
+  bool patchGot(const char* name, void* newAddr);
 };
+
+// Patch an x86-64 direct rel32 call/jmp instruction (opcode 0xE8/0xE9) in place.
+bool jitPatchRel32(void* site, void* target);
 
 // Thread-safe, non-fatal in-process IR -> JitImage compilation.
 // Returns true on success; on failure writes diagnostics to err (if non-null) and returns false.
 bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& img, Obj& o, StrBuf* err = nullptr,
-                  const Vec<JitSym>* hostSyms = nullptr, const Vec<const char*>* needed = nullptr);
+                  const Vec<JitSym>* hostSyms = nullptr, const Vec<const char*>* needed = nullptr,
+                  JitCodeCache* cache = nullptr);
 
 // calls rivr main, function idx of o, with args its (isize argc, **u8
 // argv), the result widened per its type

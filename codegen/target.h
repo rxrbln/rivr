@@ -298,7 +298,7 @@ void asmOperands(const MFunc& f, const MInst& m, Vec<u32>& uses, Vec<u32>& defs,
 inline RIVR_NOINLINE void instOperands(Target& T, const MFunc& f, const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   u16 op = m.op;
   u32 nd = m.nd, nu = m.nu;
-  if (T.impOpBits && op < 512 && !(T.impOpBits[op >> 6] & (1ull << (op & 63)))) {
+  if (op == OP_SAFEPOINT || (T.impOpBits && op < 512 && !(T.impOpBits[op >> 6] & (1ull << (op & 63))))) {
     clobber = false;
     u32 dn = defs.n, un = uses.n;
     if (__builtin_expect(dn + nd > defs.cap, 0))
@@ -331,7 +331,7 @@ struct InstOpsView {
 
 inline InstOpsView instOperandsView(Target& T, const MFunc& f, const MInst& m, Vec<u32>& uses, Vec<u32>& defs) {
   u16 op = m.op;
-  if (__builtin_expect(T.impOpBits && op < 512 && !(T.impOpBits[op >> 6] & (1ull << (op & 63))), 1))
+  if (__builtin_expect(op == OP_SAFEPOINT || (T.impOpBits && op < 512 && !(T.impOpBits[op >> 6] & (1ull << (op & 63)))), 1))
     return InstOpsView{m.r, m.r + m.nd, m.nd, m.nu, false};
   uses.clear();
   defs.clear();
@@ -416,7 +416,7 @@ void placeBlocks(MFunc& f, Target& T);
 void duplicateTails(MFunc& f, Target& T);
 
 inline bool blockJump(Target& T, const MInst& m) {
-  return m.op != OP_TABLE && m.op != OP_ASM && T.symKind(m.op) == SYM_BLOCK && (!m.nd || T.branchDef(m));
+  return m.op != OP_TABLE && m.op != OP_ASM && m.op != OP_SAFEPOINT && T.symKind(m.op) == SYM_BLOCK && (!m.nd || T.branchDef(m));
 }
 
 // The index of the first jump of a block that other instructions follow, the

@@ -542,7 +542,12 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
       if (!(m.aux & X_MASK))
         mem(OC_FLOAD, true, false, 1, 0);
       break;
-    case VINSERTI128: mem(OC_FLOAD, true, false, 2, 16); break;
+    case VINSERTI128:
+      if (m.msize)
+        mem(OC_FLOAD, true, false, 2, 16);
+      else
+        s.cls = OC_FADD;
+      break;
     case PSHUFBM: mem(OC_FLOAD, true, false, 2, 0); break;
     case MOVDQU_ST:
     case VPMOVT:
@@ -3085,7 +3090,7 @@ struct X64Emitter : Emitter {
       else {
         tail = 1;
         if (m.op == VINSERTI128)
-          vxm(vxB(0x66, 3, (m.aux & X_FLT) ? 0x18 : 0x38), r0, r1, r2, true, m.imm);
+          vxm(vxB(0x66, 3, (m.aux & X_FLT) ? 0x18 : 0x38), r0, r1, r2, m.msize != 0, m.imm);
         else
           vxm(vxB(0x66, 3, (m.aux & X_FLT) ? 0x19 : 0x39), r1, 0, r0, true, m.imm);
       }

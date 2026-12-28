@@ -73,6 +73,8 @@ const u32 DBG_ARG = 1u << 16;  // in aux: a parameter's value from its caller
 const u16 OP_TABLE = 0xfffe;
 // raw inline assembly bytes: sym is the IRModule::asms index
 const u16 OP_ASM = 0xfffd;
+// GC/deopt stackmap marker: sym = id, nu uses in r[0..nu), aux bit k = stack slot after regalloc
+const u16 OP_SAFEPOINT = 0xfffc;
 
 // r[0..nd) are defs, r[nd..nd+nu) uses; implicit operands come from Target::operands
 // a target's read-modify-write form of an IR operation (ISel::memUpdate):
@@ -284,7 +286,7 @@ struct MFunc {
   RegSet usedRegs;
   RegSet callPreserved;                    // extra registers preserved by every call in this function
   const Vec<RegSet>* callKnown = nullptr;  // per-callee preserved register sets (indexed by m.sym)
-  Vec<u32> order[RC_COUNT];  // allocation order for this function, empty: the target's
+  Vec<u32> order[RC_COUNT];                // allocation order for this function, empty: the target's
   i64 frameSize = 0;
   i64 cfaFromSP = 0;  // CFA - SP in the body, frame base of debug info
   // a shrink-wrapped frame (empty: from the entry): FrameAt of each block,

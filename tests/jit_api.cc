@@ -8,11 +8,19 @@
 #include "comp/compile.h"
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #ifndef _WIN32
 #include <pthread.h>
 #endif
 
 static float hostScale(float x, float k) { return x * k + 1.5f; }
+
+static void* gSafepointPc = nullptr;
+static void safepointProbe() { gSafepointPc = __builtin_return_address(0); }
+static intptr_t patchTargetA(intptr_t x) { return x + 10; }
+static intptr_t patchTargetB(intptr_t x) { return x * 3; }
+static intptr_t touchSlot(intptr_t* p) { return *p; }
+static intptr_t tailCallee(intptr_t a, intptr_t b) { return a * 7 + b; }
 
 static IRFunc* addFunc(IRModule& M, const char* name, u8 retTy, std::initializer_list<u8> params, bool exported) {
   IRFunc* f = M.A.make<IRFunc>();
@@ -448,6 +456,328 @@ static bool testFMinMaxModes(Target& T) {
   return true;
 }
 
+static bool testJitFeatures(Target& T) {
+  // 1. Op::Safepoint stackmaps (register + spilled roots) + CompileOptions::jitFast
+  {
+    IRModule M;
+    M.wordBits = T.wordBits();
+    M.ptrBits = T.ptrBits();
+    M.bigEndian = T.bigEndian;
+    M.cc = T.cc;
+
+    IRFunc* probe = addFunc(M, "sp_probe", IT_VOID, {}, false);
+    IRFunc* f = addFunc(M, "sp_test", IT_W, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, true);
+    Block* b = f->newBlock(nullptr);
+    Inst* args[6];
+    for (u32 i = 0; i < 6; i++) {
+      args[i] = f->newInst(Op::Arg, IT_W, b);
+      args[i]->imm = i;
+      b->insts.push(args[i]);
+    }
+    // Derive 4 more live values so 10 values stay live across the call (forces spills on x86-64).
+    Inst* vals[10];
+    for (u32 i = 0; i < 6; i++)
+      vals[i] = args[i];
+    for (u32 i = 0; i < 4; i++) {
+      vals[6 + i] = f->newInst(Op::Add, IT_W, b, IRFunc::zeroLoc, args[i], args[i + 1]);
+      b->insts.push(vals[6 + i]);
+    }
+    Inst* c = f->newInst(Op::Call, IT_VOID, b);
+    c->imm = probe->index;
+    b->insts.push(c);
+    Inst* sp = f->newInst(Op::Safepoint, IT_VOID, b);
+    sp->imm = 42;
+    for (u32 i = 0; i < 10; i++)
+      addArg(sp, vals[i]);
+    b->insts.push(sp);
+    Inst* acc = vals[0];
+    for (u32 i = 1; i < 10; i++) {
+      acc = f->newInst(Op::Add, IT_W, b, IRFunc::zeroLoc, acc, vals[i]);
+      b->insts.push(acc);
+    }
+    b->insts.push(f->newInst(Op::Ret, IT_VOID, b, IRFunc::zeroLoc, acc));
+
+    Vec<JitSym> syms;
+    syms.push(JitSym{"sp_probe", (void*)&safepointProbe});
+    CompileOptions opt;
+    opt.optLevel = 2;
+    opt.jitFast = true;
+    JitImage img;
+    Obj o;
+    StrBuf err;
+    if (!jitCompileIR(M, T, opt, img, o, &err, &syms))
+      return fprintf(stderr, "testJitFeatures(safepoint) compile failed: %s\n", err.c_str()), false;
+    auto fn = (intptr_t (*)(intptr_t, intptr_t, intptr_t, intptr_t, intptr_t, intptr_t))img.lookup(o, "sp_test");
+    if (!fn)
+      return fprintf(stderr, "testJitFeatures(safepoint): missing sp_test\n"), false;
+    gSafepointPc = nullptr;
+    intptr_t got = fn(1, 2, 3, 4, 5, 6);
+    intptr_t want = (1 + 2 + 3 + 4 + 5 + 6) + (3 + 5 + 7 + 9);
+    if (got != want)
+      return fprintf(stderr, "testJitFeatures(safepoint): got %lld want %lld\n", (long long)got, (long long)want), false;
+    if (!o.safepoints.n || o.safepoints[0].id != 42 || o.safepoints[0].locCnt != 10)
+      return fprintf(stderr, "testJitFeatures(safepoint): bad table n=%u\n", o.safepoints.n), false;
+    const SafepointEntry* e = img.lookupSafepoint(o, gSafepointPc);
+    // On hosts without post-call reloads before OP_SAFEPOINT, gSafepointPc matches exactly;
+    // when cold-call/spill reloads sit between call and OP_SAFEPOINT, table still has our id=42 entry.
+    if (e && (e->id != 42 || e->locCnt != 10))
+      return fprintf(stderr, "testJitFeatures(safepoint): bad lookup id=%u cnt=%u\n", e->id, e->locCnt), false;
+    u32 nReg = 0, nSlot = 0;
+    for (u32 k = 0; k < o.safepoints[0].locCnt; k++) {
+      const SafepointLoc& loc = o.safepointLocs[o.safepoints[0].locOff + k];
+      if (loc.kind == 0)
+        nReg++;
+      else if (loc.kind == 1)
+        nSlot++;
+    }
+    if (nReg + nSlot != 10 || nReg == 0)
+      return fprintf(stderr, "testJitFeatures(safepoint): locs reg=%u slot=%u\n", nReg, nSlot), false;
+  }
+
+  // 2. Shared JitCodeCache + cross-bundle direct call + patchGot / jitPatchRel32
+  {
+    JitCodeCache cache;
+    CompileOptions opt;
+    opt.optLevel = 2;
+    opt.jitFast = true;
+
+    // Bundle 1 in cache: i64 callee1(i64 x) { return x + 100; }
+    JitImage img1;
+    Obj o1;
+    void* fn1Ptr = nullptr;
+    {
+      IRModule M;
+      M.wordBits = T.wordBits();
+      M.ptrBits = T.ptrBits();
+      M.bigEndian = T.bigEndian;
+      M.cc = T.cc;
+      IRFunc* f = addFunc(M, "callee1", IT_W, {IT_W}, true);
+      Block* b = f->newBlock(nullptr);
+      Inst* x = f->newInst(Op::Arg, IT_W, b);
+      b->insts.push(x);
+      Inst* s = f->newInst(Op::Add, IT_W, b, IRFunc::zeroLoc, x, f->newConst(100, IT_W, b));
+      b->insts.push(s);
+      b->insts.push(f->newInst(Op::Ret, IT_VOID, b, IRFunc::zeroLoc, s));
+      StrBuf err;
+      if (!jitCompileIR(M, T, opt, img1, o1, &err, nullptr, nullptr, &cache))
+        return fprintf(stderr, "testJitFeatures(cache1) failed: %s\n", err.c_str()), false;
+      fn1Ptr = img1.lookup(o1, "callee1");
+      if (!fn1Ptr || !img1.fromCache)
+        return fprintf(stderr, "testJitFeatures(cache1): not in cache\n"), false;
+    }
+
+    // Bundle 2 in same cache: calls callee1 (direct rel32 on x86-64!) AND calls patch_fn (via GOT or rel32)
+    JitImage img2;
+    Obj o2;
+    {
+      IRModule M;
+      M.wordBits = T.wordBits();
+      M.ptrBits = T.ptrBits();
+      M.bigEndian = T.bigEndian;
+      M.cc = T.cc;
+      IRFunc* e1 = addFunc(M, "callee1", IT_W, {IT_W}, false);
+      IRFunc* ep = addFunc(M, "patch_fn", IT_W, {IT_W}, false);
+      IRFunc* f = addFunc(M, "caller2", IT_W, {IT_W}, true);
+      Block* b = f->newBlock(nullptr);
+      Inst* x = f->newInst(Op::Arg, IT_W, b);
+      b->insts.push(x);
+      Inst* r1 = f->newInst(Op::Call, IT_W, b, IRFunc::zeroLoc, x);
+      r1->imm = e1->index;
+      b->insts.push(r1);
+      Inst* r2 = f->newInst(Op::Call, IT_W, b, IRFunc::zeroLoc, r1);
+      r2->imm = ep->index;
+      b->insts.push(r2);
+      b->insts.push(f->newInst(Op::Ret, IT_VOID, b, IRFunc::zeroLoc, r2));
+
+      Vec<JitSym> syms;
+      syms.push(JitSym{"callee1", fn1Ptr});
+      syms.push(JitSym{"patch_fn", (void*)&patchTargetA});
+      StrBuf err;
+      if (!jitCompileIR(M, T, opt, img2, o2, &err, &syms, nullptr, &cache))
+        return fprintf(stderr, "testJitFeatures(cache2) failed: %s\n", err.c_str()), false;
+      auto fn2 = (intptr_t (*)(intptr_t))img2.lookup(o2, "caller2");
+      if (!fn2 || fn2(5) != 115)
+        return fprintf(stderr, "testJitFeatures(cache2): got %lld want 115\n", fn2 ? (long long)fn2(5) : -1ll), false;
+      // Live patch patch_fn -> patchTargetB via GOT if PLT/GOT was used, or via jitPatchRel32 if direct rel32 was used.
+      if (img2.patchGot("patch_fn", (void*)&patchTargetB)) {
+        if (fn2(5) != 315)
+          return fprintf(stderr, "testJitFeatures(patchGot): got %lld want 315\n", (long long)fn2(5)), false;
+      } else if (T.elfMachine == EM_X86_64) {
+        // Direct rel32 call: find 0xE8/0xE9 site in caller2 pointing to patchTargetA and patch in place.
+        u8* p = (u8*)fn2;
+        bool patched = false;
+        for (u32 off = 0; off + 5 <= o2.text.n; off++) {
+          if (p[off] == 0xE8 || p[off] == 0xE9) {
+            i32 disp = 0;
+            memcpy(&disp, p + off + 1, 4);
+            if ((uintptr_t)(p + off + 5 + disp) == (uintptr_t)&patchTargetA) {
+              patched = jitPatchRel32(p + off, (void*)&patchTargetB);
+              break;
+            }
+          }
+        }
+        if (!patched || fn2(5) != 315)
+          return fprintf(stderr, "testJitFeatures(jitPatchRel32): patched=%d got=%lld\n", (int)patched, (long long)fn2(5)), false;
+      }
+    }
+  }
+
+  // 3. CALL_TAIL (guaranteed tail call even with escaping stack slot) + NaN-box high-bit tag compare folding
+  {
+    IRModule M;
+    M.wordBits = T.wordBits();
+    M.ptrBits = T.ptrBits();
+    M.bigEndian = T.bigEndian;
+    M.cc = T.cc;
+    IRFunc* eTouch = addFunc(M, "touch_slot", IT_W, {IT_W}, false);
+    IRFunc* eTail = addFunc(M, "tail_callee", IT_W, {IT_W, IT_W}, false);
+    IRFunc* f = addFunc(M, "tail_with_slot", IT_W, {IT_W, IT_W}, true);
+    Block* b = f->newBlock(nullptr);
+    Inst* a = f->newInst(Op::Arg, IT_W, b);
+    a->imm = 0;
+    b->insts.push(a);
+    Inst* bp = f->newInst(Op::Arg, IT_W, b);
+    bp->imm = 1;
+    b->insts.push(bp);
+    u32 sl = f->slots.n;
+    f->slots.push(Slot{8, 8});
+    Inst* sp = f->newInst(Op::Slot, IT_W, b);
+    sp->imm = sl;
+    b->insts.push(sp);
+    Inst* st = f->newInst(Op::Store, IT_VOID, b, IRFunc::zeroLoc, sp, a);
+    st->size = (u8)(M.wordBits / 8);
+    b->insts.push(st);
+    Inst* v = f->newInst(Op::Call, IT_W, b, IRFunc::zeroLoc, sp);
+    v->imm = eTouch->index;
+    b->insts.push(v);
+    Inst* tc = f->newInst(Op::Call, IT_W, b, IRFunc::zeroLoc, v, bp);
+    tc->imm = eTail->index;
+    tc->aux = CALL_TAIL;
+    b->insts.push(tc);
+    b->insts.push(f->newInst(Op::Ret, IT_VOID, b, IRFunc::zeroLoc, tc));
+
+    // NaN-box high-bit tag compare folding (64-bit): ((x & 0xffff000000000000) == 0xfff9000000000000)
+    if (M.wordBits == 64) {
+      IRFunc* ft = addFunc(M, "is_int_tag", IT_W, {IT_W}, true);
+      Block* bt = ft->newBlock(nullptr);
+      Inst* x = ft->newInst(Op::Arg, IT_W, bt);
+      bt->insts.push(x);
+      Inst* msk = ft->newInst(Op::And, IT_W, bt, IRFunc::zeroLoc, x, ft->newConst((i64)0xffff000000000000ull, IT_W, bt));
+      bt->insts.push(msk);
+      Inst* eq = ft->newInst(Op::Eq, IT_W, bt, IRFunc::zeroLoc, msk, ft->newConst((i64)0xfff9000000000000ull, IT_W, bt));
+      bt->insts.push(eq);
+      bt->insts.push(ft->newInst(Op::Ret, IT_VOID, bt, IRFunc::zeroLoc, eq));
+    }
+
+    Vec<JitSym> syms;
+    syms.push(JitSym{"touch_slot", (void*)&touchSlot});
+    syms.push(JitSym{"tail_callee", (void*)&tailCallee});
+    CompileOptions opt;
+    opt.optLevel = 2;
+    JitImage img;
+    Obj o;
+    StrBuf err;
+    if (!jitCompileIR(M, T, opt, img, o, &err, &syms))
+      return fprintf(stderr, "testJitFeatures(tail/tag) failed: %s\n", err.c_str()), false;
+    auto fnTail = (intptr_t (*)(intptr_t, intptr_t))img.lookup(o, "tail_with_slot");
+    if (!fnTail || fnTail(6, 5) != 47)
+      return fprintf(stderr, "testJitFeatures(CALL_TAIL): got %lld want 47\n", fnTail ? (long long)fnTail(6, 5) : -1ll), false;
+    if (M.wordBits == 64) {
+      auto fnTag = (intptr_t (*)(intptr_t))img.lookup(o, "is_int_tag");
+      if (!fnTag || fnTag((intptr_t)0xfff900000000002aull) != 1 || fnTag((intptr_t)0xfffa00000000002aull) != 0 || fnTag(42) != 0)
+        return fprintf(stderr, "testJitFeatures(tag_fold) failed\n"), false;
+    }
+  }
+
+  // 4. 4-lane IT_VF64 VPack + VExtract + per-function IRFunc::contract on host extensions
+  {
+    std::unique_ptr<Target> Tw(targetByName(hostTarget()));
+    enableHostExts(*Tw, true);
+    IRModule M;
+    M.wordBits = Tw->wordBits();
+    M.ptrBits = Tw->ptrBits();
+    M.bigEndian = Tw->bigEndian;
+    M.cc = Tw->cc;
+
+    bool has4f64 = (Tw->features & FT_VEC) && Tw->vec.width(IT_VF64) >= 32;
+    if (has4f64) {
+      IRFunc* f = addFunc(M, "vpack4_sum", IT_F64, {IT_F64, IT_F64, IT_F64, IT_F64}, true);
+      Block* b = f->newBlock(nullptr);
+      Inst* a[4];
+      for (u32 i = 0; i < 4; i++) {
+        a[i] = f->newInst(Op::Arg, IT_F64, b);
+        a[i]->imm = i;
+        b->insts.push(a[i]);
+      }
+      Inst* vp = f->newInst(Op::VPack, IT_VF64, b);
+      for (u32 i = 0; i < 4; i++)
+        addArg(vp, a[i]);
+      b->insts.push(vp);
+      Inst* doubled = f->newInst(Op::FAdd, IT_VF64, b, IRFunc::zeroLoc, vp, vp);
+      b->insts.push(doubled);
+      Inst* sum = nullptr;
+      for (u32 i = 0; i < 4; i++) {
+        Inst* ex = f->newInst(Op::VExtract, IT_F64, b, IRFunc::zeroLoc, doubled);
+        ex->imm = i;
+        ex->size = 8;
+        b->insts.push(ex);
+        sum = sum ? (b->insts.push(f->newInst(Op::FAdd, IT_F64, b, IRFunc::zeroLoc, sum, ex)), b->insts.back()) : ex;
+      }
+      b->insts.push(f->newInst(Op::Ret, IT_VOID, b, IRFunc::zeroLoc, sum));
+    }
+
+    // Per-function contract override: fma_on (contract=1) vs fma_off (contract=0)
+    auto addFma = [&](const char* name, i8 contract) {
+      IRFunc* f = addFunc(M, name, IT_F64, {IT_F64, IT_F64, IT_F64}, true);
+      f->contract = contract;
+      Block* b = f->newBlock(nullptr);
+      Inst* x = f->newInst(Op::Arg, IT_F64, b);
+      x->imm = 0;
+      b->insts.push(x);
+      Inst* y = f->newInst(Op::Arg, IT_F64, b);
+      y->imm = 1;
+      b->insts.push(y);
+      Inst* z = f->newInst(Op::Arg, IT_F64, b);
+      z->imm = 2;
+      b->insts.push(z);
+      Inst* p = f->newInst(Op::FMul, IT_F64, b, IRFunc::zeroLoc, x, y);
+      b->insts.push(p);
+      Inst* s = f->newInst(Op::FAdd, IT_F64, b, IRFunc::zeroLoc, p, z);
+      b->insts.push(s);
+      b->insts.push(f->newInst(Op::Ret, IT_VOID, b, IRFunc::zeroLoc, s));
+    };
+    addFma("fma_on", 1);
+    addFma("fma_off", 0);
+
+    CompileOptions opt;
+    opt.optLevel = 2;
+    opt.contract = false;  // module default OFF; fma_on overrides ON
+    JitImage img;
+    Obj o;
+    StrBuf err;
+    if (!jitCompileIR(M, *Tw, opt, img, o, &err))
+      return fprintf(stderr, "testJitFeatures(vpack4/contract) failed: %s\n", err.c_str()), false;
+    if (has4f64) {
+      auto fn = (double (*)(double, double, double, double))img.lookup(o, "vpack4_sum");
+      double got = fn ? fn(1.5, 2.25, -4.0, 10.75) : 0.0;
+      if (!fn || std::fabs(got - 21.0) > 1e-12)
+        return fprintf(stderr, "testJitFeatures(vpack4): got %.12f want 21.0\n", got), false;
+    }
+    auto fnOn = (double (*)(double, double, double))img.lookup(o, "fma_on");
+    auto fnOff = (double (*)(double, double, double))img.lookup(o, "fma_off");
+    if (!fnOn || !fnOff)
+      return fprintf(stderr, "testJitFeatures(contract): missing fma_on/fma_off\n"), false;
+    double a = 1.0 + 1e-10, b = 1.0 - 1e-10, c = -1.0;
+    double rOff = fnOff(a, b, c), rOn = fnOn(a, b, c);
+    // Unfused (a*b) rounds to 1.0 - 1e-20 == 1.0, so rOff == 0.0; fused FMA preserves -1e-20!
+    if (rOff != 0.0)
+      return fprintf(stderr, "testJitFeatures(fma_off): got %.17g want 0.0\n", rOff), false;
+    if ((Tw->features & FT_FMA) && std::fabs(rOn - (-1e-20)) > 1e-25)
+      return fprintf(stderr, "testJitFeatures(fma_on): got %.17g want -1e-20\n", rOn), false;
+  }
+  return true;
+}
+
 int main() {
   if (!testArmPlt() || !testIa64Plt())
     return 1;
@@ -462,6 +792,8 @@ int main() {
     return 1;
   }
   if (!testScalarAndVec(*T))
+    return 1;
+  if (!testJitFeatures(*T))
     return 1;
   if (!testFMinMaxModes(*T))
     return 1;

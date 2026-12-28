@@ -567,6 +567,32 @@ struct Sel : ISel {
       return cw == 32 ? (i32)x->imm >= 0 : x->imm >= 0;
     return x->zeroAbove && x->zeroAbove < cw;
   }
+  // ((x & mask) == tag) / != tag where mask = ~((1ULL << k) - 1), k in [33, 63],
+  // and (tag & ~mask) == 0 folds to (x >> k) == (tag >> k) with a 32-bit immediate
+  bool highTagShift(Inst* c, Inst*& x, u32& sh, u32& tag) const {
+    if (m32 || (c->op != ::Op::Eq && c->op != ::Op::Ne) || c->imm == 32)
+      return false;
+    Inst *a = c->args[0], *b = c->args[1];
+    if (isC(a))
+      std::swap(a, b);
+    if (!isC(b) || !b->imm || a->op != ::Op::And || a->ty != IT_W || a->bb != c->bb || realUsers(a) != 1)
+      return false;
+    Inst *ax = a->args[0], *am = a->args[1];
+    if (isC(ax))
+      std::swap(ax, am);
+    if (!isC(am) || isC(ax))
+      return false;
+    u64 m = (u64)am->imm, tv = (u64)b->imm;
+    if (!m || (tv & ~m))
+      return false;
+    u32 k = (u32)__builtin_ctzll(m);
+    if (k < 33 || k > 63 || m != (~0ull << k))
+      return false;
+    x = ax;
+    sh = k;
+    tag = (u32)(tv >> k);
+    return true;
+  }
   RIVR_NOINLINE u8 cmp(Inst* c, bool cmov = false) {
     if (c->op == ::Op::LtC)
       return wideCmp(c);
@@ -600,6 +626,23 @@ struct Sel : ISel {
         m.r[m.nu++] = reg(y);
       put(m);
       return self ? (u8)CNE : cond(c->op);
+    }
+    Inst* hx = nullptr;
+    u32 hsh = 0, htag = 0;
+    if (!self && highTagShift(c, hx, hsh, htag)) {
+      Inst* ha = isC(c->args[0]) ? c->args[1] : c->args[0];
+      if (folded[ha->id] == F_TAG) {
+        u32 t = newV();
+        putMv(t, reg(hx));
+        put2i(SHRI, t, (i64)hsh);
+        MInst cm = mP(CMPI);
+        cm.r[0] = t;
+        cm.nu = 1;
+        cm.imm = (i64)htag;
+        cm.aux = 1;
+        put(cm);
+        return cond(c->op);
+      }
     }
     Inst *a = c->args[0], *b = c->args[1];
     auto low = [](Inst* x) { return isC(x) ? (u64)x->imm >> 32 == 0 : x->zeroAbove && x->zeroAbove <= 32; };
@@ -869,7 +912,14 @@ struct Sel : ISel {
   RIVR_NOINLINE void narrowOps(Block* b) {
     for (u32 j = b->insts.n; j-- > 0;) {
       Inst* i = b->insts[j];
-      if (i->dead || !(laneWise(i) || (i->op == ::Op::VSplat && isVecTy(i->ty) && (!isVecFloat(i->ty) || i->ty == IT_VF32 || i->ty == IT_VF64))))
+      if (i->dead)
+        continue;
+      if (i->op == ::Op::VPack && i->args.n == 4 && laneBytes(i->ty) == 8) {
+        opBytes[i->id] = 32;
+        maxOpBytes = std::max(maxOpBytes, 32u);
+        continue;
+      }
+      if (!(laneWise(i) || (i->op == ::Op::VSplat && isVecTy(i->ty) && (!isVecFloat(i->ty) || i->ty == IT_VF32 || i->ty == IT_VF64))))
         continue;
       u32 bytes = 0;
       for (Inst* u : i->users) {
@@ -1532,6 +1582,16 @@ struct Sel : ISel {
     if (c && (c->op == ::Op::And || c->op == ::Op::Or) && c->ty == IT_W && alone(c) && isCmp(c->args[0]->op) &&
         isCmp(c->args[1]->op) && alone(c->args[0]) && alone(c->args[1]))
       folded[c->id] = folded[c->args[0]->id] = folded[c->args[1]->id] = F_COND;
+    if (!m32)
+      for (Inst* i : b->insts) {
+        Inst* hx = nullptr;
+        u32 hsh = 0, htag = 0;
+        if (!i->dead && highTagShift(i, hx, hsh, htag)) {
+          Inst* ha = isC(i->args[0]) ? i->args[1] : i->args[0];
+          if (!folded[ha->id])
+            folded[ha->id] = F_TAG;
+        }
+      }
     if (evex() && vecUsed) {
       if (!ternlogChild.n)
         ternlogChild.assign(f.nextId, nullptr);
@@ -3104,6 +3164,7 @@ struct Sel : ISel {
       n.nu = 2;
       n.r[0] = n.r[1] = v(i);
       addrMode(a, n, 2, 16);
+      n.msize = 16;
       n.imm += (i64)j * i->imm;
       n.aux |= j << X_BLK;
       put(n);
@@ -3286,6 +3347,7 @@ struct Sel : ISel {
           n.r[0] = d;
           n.r[1] = lo;
           setAddr(ad, n, 2);
+          n.msize = 16;
           n.imm += 16;
           n.aux |= X_VEX | X_FLT | (1u << X_BLK);
           put(n);
@@ -4004,9 +4066,22 @@ struct Sel : ISel {
       if (i->args.n == 4) {
         u32 r0 = laneReg(i->args[0]), r1 = laneReg(i->args[1]);
         u32 r2 = laneReg(i->args[2]), r3 = laneReg(i->args[3]);
-        u32 lo = vshuf2(PUNPCKLDQ, newV(RC_VEC), r0, r1, 0, x128());
-        u32 hi = vshuf2(PUNPCKLDQ, newV(RC_VEC), r2, r3, 0, x128());
-        vshuf2(PUNPCKLQDQ, v(i), lo, hi, 0, x128() | (evex() ? (u32)X_W : 0u));
+        if (lane == 3 && (v256() || evex())) {
+          u32 lo = vshuf2(PUNPCKLQDQ, newV(RC_VEC), r0, r1, 0, x128() | (evex() ? (u32)X_W : 0u));
+          u32 hi = vshuf2(PUNPCKLQDQ, newV(RC_VEC), r2, r3, 0, x128() | (evex() ? (u32)X_W : 0u));
+          MInst n = mP(VINSERTI128);
+          n.nd = 1;
+          n.nu = 2;
+          n.r[0] = v(i);
+          n.r[1] = lo;
+          n.r[2] = hi;
+          n.aux = (evex() ? (u32)(X_EVEX | X_V256) : (u32)X_VEX) | (fl ? (u32)X_FLT : 0u) | (1u << X_BLK);
+          put(n);
+        } else {
+          u32 lo = vshuf2(PUNPCKLDQ, newV(RC_VEC), r0, r1, 0, x128());
+          u32 hi = vshuf2(PUNPCKLDQ, newV(RC_VEC), r2, r3, 0, x128());
+          vshuf2(PUNPCKLQDQ, v(i), lo, hi, 0, x128() | (evex() ? (u32)X_W : 0u));
+        }
       } else {
         u32 ra = laneReg(a), rb = laneReg(b);
         vshuf2(PUNPCKLQDQ, v(i), ra, rb, 0, x128() | (evex() ? (u32)X_W : 0u));

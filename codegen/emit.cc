@@ -1271,6 +1271,19 @@ void Emitter::run() {
       saved = in;
     }
     if (m.flags & MF_DBG) {
+      if (m.op == OP_SAFEPOINT) {
+        if (!o.safepoints.n || o.safepoints.back().off != before || o.safepoints.back().id != m.sym)
+          o.safepoints.push(SafepointEntry{before, m.sym, o.safepointLocs.n, 0});
+        SafepointEntry& sp = o.safepoints.back();
+        for (u32 j = 0; j < m.nu; j++) {
+          if (m.aux & (1u << j))
+            o.safepointLocs.push(SafepointLoc{1, 0, (i32)f.slots[m.r[j]].offset});
+          else
+            o.safepointLocs.push(SafepointLoc{0, (u8)m.r[j], 0});
+          sp.locCnt++;
+        }
+        continue;
+      }
       closeVar(m.sym);
       if (dbgPieces(m)) {
         VarRange r{m.sym, before, before, (u8)dbgPieces(m), {0, 0}, {0, 0}, {0, 0}};

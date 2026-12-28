@@ -1504,6 +1504,7 @@ struct JSRuntime {
   std::vector<Upval*> gcUvQ;
   bool gcMarking = false;
   std::vector<std::unique_ptr<JSProto>> protos;
+  JitCodeCache jitCache;
   std::vector<std::unique_ptr<JitBundle>> jitBundles;
   std::unique_ptr<Target> jitTarget;
   std::unordered_map<JSObject*, std::unordered_map<u32, Accessor>> accessors;
@@ -36037,134 +36038,138 @@ struct JitLower {
 
     if (canVec2F64) {
       usedVec2ObjLoop = true;
-      Block *vHdr = f->newBlock(nullptr), *vBody = f->newBlock(nullptr);
-      br(f, oBody, vHdr);
-      Inst* jvV = ld(f, vHdr, jSlot, IT_W, 8, false, TC_LOCAL_W);
-      Inst* jvV1 = bin(f, vHdr, Op::Add, IT_W, jvV, kW(f, vHdr, 1));
-      condBr(f, vHdr, bin(f, vHdr, cmpOp, IT_W, jvV1, bnI), vBody, jHdr, 900);
-      Inst* p0A = bin(f, vBody, Op::Add, IT_W, arrData, bin(f, vBody, Op::Shl, IT_W, jvV, kW(f, vBody, 3)));
-      Inst* bj0Ptr = ptrOf(f, vBody, ld(f, vBody, p0A, IT_W, 8, false, TC_ARR_DATA));
-      Inst* bj1Ptr = ptrOf(f, vBody, ldOff(f, vBody, p0A, 8, IT_W, 8, false, TC_ARR_DATA));
-      auto vPack2 = [&](Inst* a, Inst* b) -> Inst* { return vmEmitVPack2(f, vBody, a, b); };
-      auto vExt2 = [&](Inst* v, i64 lane) -> Inst* { return vmEmitVExtract(f, vBody, v, lane); };
-      struct VE {
-        enum K : u8 { VEC,
-                      PREF,
-                      PUPD,
-                      BREF,
-                      BUPD,
-                      OUTER,
-                      INNER } k = VEC;
-        Inst* v = nullptr;
-        u32 sl = 0;
-        u32 sub = 0;
-      };
-      std::unordered_map<u32, Inst*> vTmp, vSplatSetup, vSplatInv;
-      auto toVec = [&](const VE& e) -> Inst* {
-        if (e.k == VE::BREF) {
-          i64 off = (i64)(offsetof(JSObject, inlineSlots) + e.sl * 8);
-          return vPack2(ldOff(f, vBody, bj0Ptr, off, IT_F64, 8, false, TC_OBJ_SLOT),
-                        ldOff(f, vBody, bj1Ptr, off, IT_F64, 8, false, TC_OBJ_SLOT));
-        }
-        if (e.k == VE::BUPD) {
-          i64 off = (i64)(offsetof(JSObject, inlineSlots) + e.sl * 8);
-          Inst* bv = vPack2(ldOff(f, vBody, bj0Ptr, off, IT_F64, 8, false, TC_OBJ_SLOT),
-                            ldOff(f, vBody, bj1Ptr, off, IT_F64, 8, false, TC_OBJ_SLOT));
-          return emitFpBinOp(f, vBody, e.sub, IT_VF64, bv, e.v);
-        }
-        if (e.k == VE::PREF)
-          return vmEmitVSplatF64(f, vBody, ld(f, vBody, promSlots[e.sl], IT_F64, 8, false, TC_LOCAL_F));
-        return e.v;
-      };
-      std::vector<VE> vst;
-      for (u32 pc = inLp->bodyPc; pc < inLp->stepPc; pc++) {
-        const BcInst& bi = code[pc];
-        if (bi.op == BcOp::PushNum) {
-          vst.push_back({VE::VEC, vmEmitVSplatF64(f, vBody, jf->nums[bi.imm]), 0, 0});
-        } else if (bi.op == BcOp::Pop) {
-          vst.pop_back();
-        } else if (bi.op == BcOp::Dup) {
-          vst.push_back(vst.back());
-        } else if (bi.op == BcOp::LoadLocal) {
-          if (bi.imm == lp.ivLocal) {
-            vst.push_back({VE::VEC, vmEmitVSplatF64(f, vBody, iToF(f, vBody, iv)), 0, 0});
-          } else if (bi.imm == inLp->ivLocal) {
-            vst.push_back({VE::VEC, nullptr, 0, 0});
-          } else if (bi.imm == outerObjLoc) {
-            vst.push_back({VE::OUTER, nullptr, 0, 0});
-          } else if (bi.imm == innerObjLoc) {
-            vst.push_back({VE::INNER, nullptr, 0, 0});
-          } else if (bi.imm == arrLoc) {
-            vst.push_back({VE::VEC, nullptr, 0, 0});
-          } else if (setupSlots.count(bi.imm)) {
-            auto it = vSplatSetup.find(bi.imm);
-            Inst* sp = it != vSplatSetup.end() ? it->second : (vSplatSetup[bi.imm] = vmEmitVSplatF64(f, vBody, ld(f, vBody, setupSlots[bi.imm], IT_F64, 8, false, TC_LOCAL_F)));
-            vst.push_back({VE::VEC, sp, 0, 0});
-          } else if (tmpSlots.count(bi.imm)) {
-            vst.push_back({VE::VEC, vTmp[bi.imm], 0, 0});
-          } else {
-            auto it = vSplatInv.find(bi.imm);
-            Inst* sp = it != vSplatInv.end() ? it->second : (vSplatInv[bi.imm] = vmEmitVSplatF64(f, vBody, invF64[bi.imm]));
-            vst.push_back({VE::VEC, sp, 0, 0});
-          }
-        } else if (bi.op == BcOp::StoreLocal) {
-          if (bi.imm == innerObjLoc)
-            continue;
-          Inst* vv = toVec(vst.back());
-          vTmp[bi.imm] = vv;
-          vst.back() = {VE::VEC, vv, 0, 0};
-        } else if (bi.op == BcOp::GetElem) {
-          vst.pop_back();
-          vst.back() = {VE::INNER, nullptr, 0, 0};
-        } else if (bi.op == BcOp::GetProp) {
-          u32 sl = jf->propICs[bi.imm].entries[0].slot;
-          vst.back() = vst.back().k == VE::OUTER ? VE{VE::PREF, nullptr, sl, 0} : VE{VE::BREF, nullptr, sl, 0};
-        } else if (bi.op == BcOp::SetProp) {
-          u32 sl = jf->propICs[bi.imm].entries[0].slot;
-          VE val = vst.back();
-          vst.pop_back();
-          VE obj = vst.back();
-          if (obj.k == VE::OUTER) {
-            st(f, vBody, promSlots[sl], val.v, 8, TC_LOCAL_F);
-          } else {
-            i64 off = (i64)(offsetof(JSObject, inlineSlots) + sl * 8);
-            if (val.k == VE::BUPD && val.sl == sl) {
-              Inst* f0 = ldOff(f, vBody, bj0Ptr, off, IT_F64, 8, false, TC_OBJ_SLOT);
-              stOff(f, vBody, bj0Ptr, off, emitFpBinOp(f, vBody, val.sub, IT_F64, f0, vExt2(val.v, 0)), 8, TC_OBJ_SLOT);
-              Inst* f1 = ldOff(f, vBody, bj1Ptr, off, IT_F64, 8, false, TC_OBJ_SLOT);
-              stOff(f, vBody, bj1Ptr, off, emitFpBinOp(f, vBody, val.sub, IT_F64, f1, vExt2(val.v, 1)), 8, TC_OBJ_SLOT);
+      auto emitVecLoop = [&](u32 W, Block* vHdr, Block* nextHdr) __attribute__((noinline, cold)) {
+        Block* vBody = f->newBlock(nullptr);
+        Inst* jvV = ld(f, vHdr, jSlot, IT_W, 8, false, TC_LOCAL_W);
+        Inst* jvEnd = bin(f, vHdr, Op::Add, IT_W, jvV, kW(f, vHdr, (i64)(W - 1)));
+        condBr(f, vHdr, bin(f, vHdr, cmpOp, IT_W, jvEnd, bnI), vBody, nextHdr, 900);
+        Inst* p0A = bin(f, vBody, Op::Add, IT_W, arrData, bin(f, vBody, Op::Shl, IT_W, jvV, kW(f, vBody, 3)));
+        Inst* bjPtr[4] = {};
+        for (u32 m = 0; m < W; m++)
+          bjPtr[m] = ptrOf(f, vBody, m ? ldOff(f, vBody, p0A, (i64)m * 8, IT_W, 8, false, TC_ARR_DATA) : ld(f, vBody, p0A, IT_W, 8, false, TC_ARR_DATA));
+        auto packField = [&](u32 sl) -> Inst* {
+          i64 off = (i64)(offsetof(JSObject, inlineSlots) + sl * 8);
+          Inst* vals[4] = {};
+          for (u32 m = 0; m < W; m++)
+            vals[m] = ldOff(f, vBody, bjPtr[m], off, IT_F64, 8, false, TC_OBJ_SLOT);
+          return W == 4 ? vmEmitVPack4(f, vBody, vals[0], vals[1], vals[2], vals[3])
+                        : vmEmitVPack2(f, vBody, vals[0], vals[1]);
+        };
+        struct VE {
+          enum K : u8 { VEC,
+                        PREF,
+                        PUPD,
+                        BREF,
+                        BUPD,
+                        OUTER,
+                        INNER } k = VEC;
+          Inst* v = nullptr;
+          u32 sl = 0;
+          u32 sub = 0;
+        };
+        std::unordered_map<u32, Inst*> vTmp, vSplatSetup, vSplatInv;
+        auto toVec = [&](const VE& e) -> Inst* {
+          if (e.k == VE::BREF)
+            return packField(e.sl);
+          if (e.k == VE::BUPD)
+            return emitFpBinOp(f, vBody, e.sub, IT_VF64, packField(e.sl), e.v);
+          if (e.k == VE::PREF)
+            return vmEmitVSplatF64(f, vBody, ld(f, vBody, promSlots[e.sl], IT_F64, 8, false, TC_LOCAL_F));
+          return e.v;
+        };
+        std::vector<VE> vst;
+        for (u32 pc = inLp->bodyPc; pc < inLp->stepPc; pc++) {
+          const BcInst& bi = code[pc];
+          if (bi.op == BcOp::PushNum) {
+            vst.push_back({VE::VEC, vmEmitVSplatF64(f, vBody, jf->nums[bi.imm]), 0, 0});
+          } else if (bi.op == BcOp::Pop) {
+            vst.pop_back();
+          } else if (bi.op == BcOp::Dup) {
+            vst.push_back(vst.back());
+          } else if (bi.op == BcOp::LoadLocal) {
+            if (bi.imm == lp.ivLocal) {
+              vst.push_back({VE::VEC, vmEmitVSplatF64(f, vBody, iToF(f, vBody, iv)), 0, 0});
+            } else if (bi.imm == inLp->ivLocal) {
+              vst.push_back({VE::VEC, nullptr, 0, 0});
+            } else if (bi.imm == outerObjLoc) {
+              vst.push_back({VE::OUTER, nullptr, 0, 0});
+            } else if (bi.imm == innerObjLoc) {
+              vst.push_back({VE::INNER, nullptr, 0, 0});
+            } else if (bi.imm == arrLoc) {
+              vst.push_back({VE::VEC, nullptr, 0, 0});
+            } else if (setupSlots.count(bi.imm)) {
+              auto it = vSplatSetup.find(bi.imm);
+              Inst* sp = it != vSplatSetup.end() ? it->second : (vSplatSetup[bi.imm] = vmEmitVSplatF64(f, vBody, ld(f, vBody, setupSlots[bi.imm], IT_F64, 8, false, TC_LOCAL_F)));
+              vst.push_back({VE::VEC, sp, 0, 0});
+            } else if (tmpSlots.count(bi.imm)) {
+              vst.push_back({VE::VEC, vTmp[bi.imm], 0, 0});
             } else {
-              Inst* vv = toVec(val);
-              stOff(f, vBody, bj0Ptr, off, vExt2(vv, 0), 8, TC_OBJ_SLOT);
-              stOff(f, vBody, bj1Ptr, off, vExt2(vv, 1), 8, TC_OBJ_SLOT);
+              auto it = vSplatInv.find(bi.imm);
+              Inst* sp = it != vSplatInv.end() ? it->second : (vSplatInv[bi.imm] = vmEmitVSplatF64(f, vBody, invF64[bi.imm]));
+              vst.push_back({VE::VEC, sp, 0, 0});
             }
+          } else if (bi.op == BcOp::StoreLocal) {
+            if (bi.imm == innerObjLoc)
+              continue;
+            Inst* vv = toVec(vst.back());
+            vTmp[bi.imm] = vv;
+            vst.back() = {VE::VEC, vv, 0, 0};
+          } else if (bi.op == BcOp::GetElem) {
+            vst.pop_back();
+            vst.back() = {VE::INNER, nullptr, 0, 0};
+          } else if (bi.op == BcOp::GetProp) {
+            u32 sl = jf->propICs[bi.imm].entries[0].slot;
+            vst.back() = vst.back().k == VE::OUTER ? VE{VE::PREF, nullptr, sl, 0} : VE{VE::BREF, nullptr, sl, 0};
+          } else if (bi.op == BcOp::SetProp) {
+            u32 sl = jf->propICs[bi.imm].entries[0].slot;
+            VE val = vst.back();
+            vst.pop_back();
+            VE obj = vst.back();
+            if (obj.k == VE::OUTER) {
+              st(f, vBody, promSlots[sl], val.v, 8, TC_LOCAL_F);
+            } else {
+              i64 off = (i64)(offsetof(JSObject, inlineSlots) + sl * 8);
+              if (val.k == VE::BUPD && val.sl == sl) {
+                for (u32 m = 0; m < W; m++) {
+                  Inst* fm = ldOff(f, vBody, bjPtr[m], off, IT_F64, 8, false, TC_OBJ_SLOT);
+                  stOff(f, vBody, bjPtr[m], off, emitFpBinOp(f, vBody, val.sub, IT_F64, fm, vmEmitVExtract(f, vBody, val.v, m)), 8, TC_OBJ_SLOT);
+                }
+              } else {
+                Inst* vv = toVec(val);
+                for (u32 m = 0; m < W; m++)
+                  stOff(f, vBody, bjPtr[m], off, vmEmitVExtract(f, vBody, vv, m), 8, TC_OBJ_SLOT);
+              }
+            }
+            vst.back() = {VE::VEC, nullptr, 0, 0};
+          } else if (bi.op == BcOp::BinOp) {
+            VE rhs = vst.back();
+            vst.pop_back();
+            VE lhs = vst.back();
+            if (lhs.k == VE::PREF && (bi.imm == B_ADD || bi.imm == B_SUB) &&
+                std::find(outerWrittenSlots.begin(), outerWrittenSlots.end(), lhs.sl) != outerWrittenSlots.end()) {
+              Inst* rv = toVec(rhs);
+              Inst* acc = ld(f, vBody, promSlots[lhs.sl], IT_F64, 8, false, TC_LOCAL_F);
+              for (u32 m = 0; m < W; m++)
+                acc = emitFpBinOp(f, vBody, bi.imm, IT_F64, acc, vmEmitVExtract(f, vBody, rv, m));
+              vst.back() = {VE::PUPD, acc, lhs.sl, bi.imm};
+            } else if (lhs.k == VE::BREF && (bi.imm == B_ADD || bi.imm == B_SUB)) {
+              vst.back() = {VE::BUPD, toVec(rhs), lhs.sl, bi.imm};
+            } else {
+              vst.back() = {VE::VEC, emitFpBinOp(f, vBody, bi.imm, IT_VF64, toVec(lhs), toVec(rhs)), 0, 0};
+            }
+          } else if (bi.op == BcOp::UnOp) {
+            if (bi.imm == U_NEG)
+              vst.back() = {VE::VEC, un(f, vBody, Op::FNeg, IT_VF64, toVec(vst.back())), 0, 0};
+          } else if (bi.op == BcOp::Math) {
+            vst.back() = {VE::VEC, un(f, vBody, Op::FSqrt, IT_VF64, toVec(vst.back())), 0, 0};
           }
-          vst.back() = {VE::VEC, nullptr, 0, 0};
-        } else if (bi.op == BcOp::BinOp) {
-          VE rhs = vst.back();
-          vst.pop_back();
-          VE lhs = vst.back();
-          if (lhs.k == VE::PREF && (bi.imm == B_ADD || bi.imm == B_SUB) &&
-              std::find(outerWrittenSlots.begin(), outerWrittenSlots.end(), lhs.sl) != outerWrittenSlots.end()) {
-            Inst* rv = toVec(rhs);
-            Inst* acc = ld(f, vBody, promSlots[lhs.sl], IT_F64, 8, false, TC_LOCAL_F);
-            Inst* acc1 = emitFpBinOp(f, vBody, bi.imm, IT_F64, acc, vExt2(rv, 0));
-            Inst* acc2 = emitFpBinOp(f, vBody, bi.imm, IT_F64, acc1, vExt2(rv, 1));
-            vst.back() = {VE::PUPD, acc2, lhs.sl, bi.imm};
-          } else if (lhs.k == VE::BREF && (bi.imm == B_ADD || bi.imm == B_SUB)) {
-            vst.back() = {VE::BUPD, toVec(rhs), lhs.sl, bi.imm};
-          } else {
-            vst.back() = {VE::VEC, emitFpBinOp(f, vBody, bi.imm, IT_VF64, toVec(lhs), toVec(rhs)), 0, 0};
-          }
-        } else if (bi.op == BcOp::UnOp) {
-          if (bi.imm == U_NEG)
-            vst.back() = {VE::VEC, un(f, vBody, Op::FNeg, IT_VF64, toVec(vst.back())), 0, 0};
-        } else if (bi.op == BcOp::Math) {
-          vst.back() = {VE::VEC, un(f, vBody, Op::FSqrt, IT_VF64, toVec(vst.back())), 0, 0};
         }
-      }
-      st(f, vBody, jSlot, bin(f, vBody, Op::Add, IT_W, jvV, kW(f, vBody, 2)), 8, TC_LOCAL_W);
-      br(f, vBody, vHdr);
+        st(f, vBody, jSlot, bin(f, vBody, Op::Add, IT_W, jvV, kW(f, vBody, (i64)W)), 8, TC_LOCAL_W);
+        br(f, vBody, vHdr);
+      };
+      Block* v2Hdr = f->newBlock(nullptr);
+      br(f, oBody, v2Hdr);
+      emitVecLoop(2, v2Hdr, jHdr);
     } else {
       br(f, oBody, jHdr);
     }
@@ -42128,7 +42133,9 @@ struct JitLower {
     }
   } else if (totalBlocks <= (jl.usedUnboxedLoop ? 400u : 1000u) && maxFuncBlocks <= 260u) {
     opt.optLevel = 2;
-    opt.optSize = (!jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop && !jl.usedSpmdLoop && totalBlocks > 300u) ? 2 : 1;
+    bool isDispatch = !jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop && !jl.usedSpmdLoop && !jl.usedVec2ObjLoop;
+    opt.optSize = (isDispatch && totalBlocks > 300u) ? 2 : 1;
+    opt.jitFast = isDispatch && totalBlocks > 120u;
     if (!jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop)
       opt.unroll = 0;
   } else {
@@ -42147,7 +42154,7 @@ struct JitLower {
   auto bundle = std::make_unique<JitBundle>();
   StrBuf err;
   double tJ0 = vmNowMs();
-  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms)) {
+  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms, nullptr, &jitCache)) {
     fprintf(stderr, "jsjit: RIR JIT compile failed for '%s': %s\n", root->name.c_str(), err.c_str());
     return false;
   }

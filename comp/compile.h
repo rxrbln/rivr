@@ -13,6 +13,7 @@ struct CompileOptions {
   // larger budgets and prefetching
   u32 optLevel = 0;
   u8 optSize = 0;          // 1: -Os (small code), 2: -Oz (smallest code)
+  bool jitFast = false;    // fast JIT compile tier (keep SROA/CSE/inline/loads, skip heavy AOT passes)
   bool contract = true;    // -ffp-contract=fast (off: false)
   i8 assoc = -1;           // -f[no-]associative-math; -1: from -O3 on, or -ffast-math
   bool fast = false;       // -ffast-math

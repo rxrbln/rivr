@@ -1499,6 +1499,7 @@ struct JvmRuntime {
   std::unordered_map<std::string, JClass*> classMap;
   std::vector<std::string> classPaths;
   std::unordered_map<std::string, std::unique_ptr<JarArchive>> jarCache;
+  JitCodeCache jitCache;
   std::vector<std::unique_ptr<OwnedJit>> extraJits;
   std::vector<JitFrameRange> jitFrames;
   std::unordered_map<std::string, JHeader*> loggers;
@@ -45631,175 +45632,178 @@ struct JvmJit {
         }
       }
 
-      auto emitPromoVec2Loop = [&](const BceLoop& L, const FieldPromoCtx& pcx, Block* promoPreB, Block* scalarHdr, Inst* invV) __attribute__((noinline, cold)) {
-        // 2-lane lockstep IT_VF64 inner loop (sqrtpd + divpd for 2 elements; scalar bj field updates; exact sequential reduction on invLoc).
-        Block* vecHdrB = f->newBlock(nullptr);
-        Block* vecBodyB = f->newBlock(nullptr);
+      auto emitPromoVecLoop = [&](const BceLoop& L, const FieldPromoCtx& pcx, Block* promoPreB, Block* scalarHdr, Inst* invV) __attribute__((noinline, cold)) {
+        // 4-lane (AVX2/AVX-512) -> 2-lane lockstep IT_VF64 inner loop (vsqrtpd + vdivpd; exact sequential reduction on invLoc).
         Inst* boundV = emitBoundVal(promoPreB, pcx.flushSlowB, L.bound);
         Inst* boundIncl = L.isLe ? boundV : irB.bin(promoPreB, Op::Sub, IT_W, boundV, irB.cW(promoPreB, 1));
         Inst* arrData = irB.bin(promoPreB, Op::Add, IT_W, loadFrom(promoPreB, locSlot[(size_t)L.promo.arrLoc * 3], IT_W),
                                 irB.cW(promoPreB, (i64)sizeof(JHeader)));
-        irB.br(promoPreB, vecHdrB);
+        auto emitW = [&](u32 W, Block* vecHdrB, Block* nextHdrB) __attribute__((noinline, cold)) {
+          Block* vecBodyB = f->newBlock(nullptr);
+          Inst* jVal = loadFrom(vecHdrB, locSlot[(size_t)L.ivLoc * 3], IT_W);
+          Inst* jEnd = irB.bin(vecHdrB, Op::Add, IT_W, jVal, irB.cW(vecHdrB, (i64)(W - 1)));
+          irB.condBr(vecHdrB, irB.cmp(vecHdrB, Op::LeS, jEnd, boundIncl), vecBodyB, nextHdrB, VM_PROB_LOOP);
 
-        Inst* jVal = loadFrom(vecHdrB, locSlot[(size_t)L.ivLoc * 3], IT_W);
-        Inst* jPlus1 = irB.bin(vecHdrB, Op::Add, IT_W, jVal, irB.cW(vecHdrB, 1));
-        irB.condBr(vecHdrB, irB.cmp(vecHdrB, Op::LeS, jPlus1, boundIncl), vecBodyB, scalarHdr, VM_PROB_LOOP);
-
-        Block* curV = vecBodyB;
-        Inst* p0 = irB.bin(curV, Op::Add, IT_W, arrData, irB.bin(curV, Op::Shl, IT_W, jVal, irB.cW(curV, 3)));
-        Inst* bj0 = irB.ld(curV, p0, IT_W, (u8)(kTcArrBase + 4), 8, false);
-        Inst* bj1 = irB.ldOff(curV, p0, 8, IT_W, (u8)(kTcArrBase + 4), 8, false);
-        if (!(L.promo.outerDistinctOk && activeDistinctArr == L.promo.arrLoc)) {
-          auto guardNe = [&](Inst* a, Inst* b) {
-            Inst* eq = irB.cmp(curV, Op::Eq, a, b);
-            eq->ptr = true;
-            Block* ok = f->newBlock(nullptr);
-            irB.condBr(curV, eq, pcx.flushSlowB, ok, VM_PROB_UNLIKELY);
-            curV = ok;
+          Block* curV = vecBodyB;
+          Inst* p0 = irB.bin(curV, Op::Add, IT_W, arrData, irB.bin(curV, Op::Shl, IT_W, jVal, irB.cW(curV, 3)));
+          Inst* bj[4] = {};
+          for (u32 m = 0; m < W; m++)
+            bj[m] = m ? irB.ldOff(curV, p0, (i64)m * 8, IT_W, (u8)(kTcArrBase + 4), 8, false)
+                      : irB.ld(curV, p0, IT_W, (u8)(kTcArrBase + 4), 8, false);
+          if (!(L.promo.outerDistinctOk && activeDistinctArr == L.promo.arrLoc)) {
+            auto guardNe = [&](Inst* a, Inst* b) {
+              Inst* eq = irB.cmp(curV, Op::Eq, a, b);
+              eq->ptr = true;
+              Block* ok = f->newBlock(nullptr);
+              irB.condBr(curV, eq, pcx.flushSlowB, ok, VM_PROB_UNLIKELY);
+              curV = ok;
+            };
+            Inst* zeroW = irB.cW(curV, 0);
+            for (u32 m = 0; m < W; m++) {
+              guardNe(bj[m], zeroW);
+              guardNe(bj[m], invV);
+              for (u32 k = m + 1; k < W; k++)
+                guardNe(bj[m], bj[k]);
+            }
+          }
+          auto packB = [&](i32 off, u8 tc) -> Inst* {
+            Inst* vals[4] = {};
+            for (u32 m = 0; m < W; m++)
+              vals[m] = irB.ldOff(curV, bj[m], off, IT_F64, tc, 8, false);
+            return W == 4 ? vmEmitVPack4(f, curV, vals[0], vals[1], vals[2], vals[3])
+                          : vmEmitVPack2(f, curV, vals[0], vals[1]);
           };
-          Inst* zeroW = irB.cW(curV, 0);
-          guardNe(bj0, zeroW);
-          guardNe(bj1, zeroW);
-          guardNe(bj0, invV);
-          guardNe(bj1, invV);
-          guardNe(bj0, bj1);
-        }
-
-        auto vPack2 = [&](Inst* a, Inst* b) -> Inst* { return vmEmitVPack2(f, curV, a, b); };
-        auto vExt2 = [&](Inst* v, i64 lane) -> Inst* { return vmEmitVExtract(f, curV, v, lane); };
-        struct VE {
-          enum K : uint8_t { VEC,
-                             PREF,
-                             PUPD,
-                             BREF,
-                             BUPD,
-                             REF } k = VEC;
-          Inst* v = nullptr;
-          int32_t id = -1;
-          bool cat2 = true;
-          u8 tc = TC_ANY;
-          Op fop = Op::FAdd;
-        };
-        std::vector<VE> vstk;
-        std::vector<Inst*> vLocs(nLocSlots, nullptr);
-        std::unordered_map<int32_t, Inst*> splatLoc;
-        auto popV = [&]() -> VE {
-          VE r = vstk.back();
-          vstk.pop_back();
-          return r;
-        };
-        auto toVecVE = [&](const VE& e) -> Inst* {
-          if (e.k == VE::BREF) {
-            Inst* f0 = irB.ldOff(curV, bj0, e.id, IT_F64, e.tc, 8, false);
-            Inst* f1 = irB.ldOff(curV, bj1, e.id, IT_F64, e.tc, 8, false);
-            return vPack2(f0, f1);
-          }
-          if (e.k == VE::BUPD) {
-            Inst* f0 = irB.ldOff(curV, bj0, e.id, IT_F64, e.tc, 8, false);
-            Inst* f1 = irB.ldOff(curV, bj1, e.id, IT_F64, e.tc, 8, false);
-            return irB.bin(curV, e.fop, IT_VF64, vPack2(f0, f1), e.v);
-          }
-          return e.v;
-        };
-        auto getSplatLoc = [&](int32_t l) -> Inst* {
-          auto it = splatLoc.find(l);
-          if (it != splatLoc.end())
-            return it->second;
-          Inst* sp = vmEmitVSplatF64(f, curV, loadFrom(curV, locSlot[(size_t)l * 3 + 2], IT_F64));
-          splatLoc[l] = sp;
-          return sp;
-        };
-        size_t bodyB = L.promo.bodyBlk;
-        int32_t aliasL = L.promo.aliasGuards[0].second;
-        for (size_t pc = blkPc[bodyB], endPc = bodyB + 1 < nBlk ? blkPc[bodyB + 1] : len; pc < endPc; pc += instrLen(code, pc)) {
-          uint8_t op = code[pc];
-          if (op == 0x19 || (op >= 0x2a && op <= 0x2d) || (op == 0xc4 && code[pc + 1] == 0x19)) {
-            int32_t l = op == 0x19 ? (int32_t)code[pc + 1] : (op == 0xc4 ? (int32_t)rdU2(code, pc + 2) : (int32_t)(op - 0x2a));
-            vstk.push_back({VE::REF, nullptr, l, false});
-          } else if (op == 0x15 || (op >= 0x1a && op <= 0x1d) || (op == 0xc4 && code[pc + 1] == 0x15)) {
-            vstk.push_back({VE::REF, nullptr, -1, false});
-          } else if (op == 0x32) {
-            popV();
-            popV();
-            vstk.push_back({VE::REF, nullptr, aliasL, false});
-          } else if (op == 0x3a || (op >= 0x4b && op <= 0x4e) || (op == 0xc4 && code[pc + 1] == 0x3a)) {
-            popV();
-          } else if (op == 0x18 || (op >= 0x26 && op <= 0x29) || (op == 0xc4 && code[pc + 1] == 0x18)) {
-            int32_t l = op == 0x18 ? (int32_t)code[pc + 1] : (op == 0xc4 ? (int32_t)rdU2(code, pc + 2) : (int32_t)(op - 0x26));
-            vstk.push_back({VE::VEC, vLocs[(size_t)l] ? vLocs[(size_t)l] : getSplatLoc(l), -1, true});
-          } else if (op == 0x39 || (op >= 0x47 && op <= 0x4a) || (op == 0xc4 && code[pc + 1] == 0x39)) {
-            int32_t l = op == 0x39 ? (int32_t)code[pc + 1] : (op == 0xc4 ? (int32_t)rdU2(code, pc + 2) : (int32_t)(op - 0x47));
-            vLocs[(size_t)l] = toVecVE(popV());
-          } else if (op == 0x0e || op == 0x0f || op == 0x14) {
-            double dv = op == 0x0e ? 0.0 : op == 0x0f ? 1.0
-                                                      : cls.cp[rdU2(code, pc + 1)].f64;
-            vstk.push_back({VE::VEC, vmEmitVSplatF64(f, curV, dv), -1, true});
-          } else if (op == 0x59 || op == 0x5c) {
-            applyStackOp(op, vstk, [](const VE& e) { return e.cat2; });
-          } else if (op == 0xb4) {
-            std::string cn, fn, fd;
-            cls.memberRef(rdU2(code, pc + 1), cn, fn, fd);
-            JClass* ow = nullptr;
-            JField* jf = rt.findField(rt.resolveClass(cn), fn, &ow);
-            VE recv = popV();
-            u8 tc = canMarkRoInstField(ow, jf->offset, anyLoopMethod) ? (u8)TC_RO : fieldTbaa(ow, jf->offset, false);
-            if (recv.id == L.promo.invLoc) {
-              int pk = -1;
-              for (size_t k = 0; k < L.promo.fields.size(); k++)
-                if (L.promo.fields[k].owner == ow && L.promo.fields[k].offset == jf->offset)
-                  pk = (int)k;
-              if (pk >= 0)
-                vstk.push_back({VE::PREF, nullptr, pk, true});
-              else
-                vstk.push_back({VE::VEC, vmEmitVSplatF64(f, curV, irB.ldOff(curV, invV, jf->offset, IT_F64, tc, 8, false)), -1, true});
-            } else {
-              vstk.push_back({VE::BREF, nullptr, (int32_t)jf->offset, true, tc});
-            }
-          } else if (op == 0xb5) {
-            std::string cn, fn, fd;
-            cls.memberRef(rdU2(code, pc + 1), cn, fn, fd);
-            JClass* ow = nullptr;
-            JField* jf = rt.findField(rt.resolveClass(cn), fn, &ow);
-            VE val = popV(), recv = popV();
-            if (recv.id == L.promo.invLoc) {
-              storeTo(curV, pcx.slots[(size_t)val.id], val.v);
-            } else {
-              u8 tc = fieldTbaa(ow, jf->offset, false);
-              if (val.k == VE::BUPD && val.id == (int32_t)jf->offset) {
-                Inst* f0 = irB.ldOff(curV, bj0, jf->offset, IT_F64, tc, 8, false);
-                irB.stOff(curV, bj0, jf->offset, irB.bin(curV, val.fop, IT_F64, f0, vExt2(val.v, 0)), tc, 8);
-                Inst* f1 = irB.ldOff(curV, bj1, jf->offset, IT_F64, tc, 8, false);
-                irB.stOff(curV, bj1, jf->offset, irB.bin(curV, val.fop, IT_F64, f1, vExt2(val.v, 1)), tc, 8);
+          struct VE {
+            enum K : uint8_t { VEC,
+                               PREF,
+                               PUPD,
+                               BREF,
+                               BUPD,
+                               REF } k = VEC;
+            Inst* v = nullptr;
+            int32_t id = -1;
+            bool cat2 = true;
+            u8 tc = TC_ANY;
+            Op fop = Op::FAdd;
+          };
+          std::vector<VE> vstk;
+          std::vector<Inst*> vLocs(nLocSlots, nullptr);
+          std::unordered_map<int32_t, Inst*> splatLoc;
+          auto popV = [&]() -> VE {
+            VE r = vstk.back();
+            vstk.pop_back();
+            return r;
+          };
+          auto toVecVE = [&](const VE& e) -> Inst* {
+            if (e.k == VE::BREF)
+              return packB(e.id, e.tc);
+            if (e.k == VE::BUPD)
+              return irB.bin(curV, e.fop, IT_VF64, packB(e.id, e.tc), e.v);
+            return e.v;
+          };
+          auto getSplatLoc = [&](int32_t l) -> Inst* {
+            auto it = splatLoc.find(l);
+            if (it != splatLoc.end())
+              return it->second;
+            Inst* sp = vmEmitVSplatF64(f, curV, loadFrom(curV, locSlot[(size_t)l * 3 + 2], IT_F64));
+            splatLoc[l] = sp;
+            return sp;
+          };
+          size_t bodyB = L.promo.bodyBlk;
+          int32_t aliasL = L.promo.aliasGuards[0].second;
+          for (size_t pc = blkPc[bodyB], endPc = bodyB + 1 < nBlk ? blkPc[bodyB + 1] : len; pc < endPc; pc += instrLen(code, pc)) {
+            uint8_t op = code[pc];
+            if (op == 0x19 || (op >= 0x2a && op <= 0x2d) || (op == 0xc4 && code[pc + 1] == 0x19)) {
+              int32_t l = op == 0x19 ? (int32_t)code[pc + 1] : (op == 0xc4 ? (int32_t)rdU2(code, pc + 2) : (int32_t)(op - 0x2a));
+              vstk.push_back({VE::REF, nullptr, l, false});
+            } else if (op == 0x15 || (op >= 0x1a && op <= 0x1d) || (op == 0xc4 && code[pc + 1] == 0x15)) {
+              vstk.push_back({VE::REF, nullptr, -1, false});
+            } else if (op == 0x32) {
+              popV();
+              popV();
+              vstk.push_back({VE::REF, nullptr, aliasL, false});
+            } else if (op == 0x3a || (op >= 0x4b && op <= 0x4e) || (op == 0xc4 && code[pc + 1] == 0x3a)) {
+              popV();
+            } else if (op == 0x18 || (op >= 0x26 && op <= 0x29) || (op == 0xc4 && code[pc + 1] == 0x18)) {
+              int32_t l = op == 0x18 ? (int32_t)code[pc + 1] : (op == 0xc4 ? (int32_t)rdU2(code, pc + 2) : (int32_t)(op - 0x26));
+              vstk.push_back({VE::VEC, vLocs[(size_t)l] ? vLocs[(size_t)l] : getSplatLoc(l), -1, true});
+            } else if (op == 0x39 || (op >= 0x47 && op <= 0x4a) || (op == 0xc4 && code[pc + 1] == 0x39)) {
+              int32_t l = op == 0x39 ? (int32_t)code[pc + 1] : (op == 0xc4 ? (int32_t)rdU2(code, pc + 2) : (int32_t)(op - 0x47));
+              vLocs[(size_t)l] = toVecVE(popV());
+            } else if (op == 0x0e || op == 0x0f || op == 0x14) {
+              double dv = op == 0x0e ? 0.0 : op == 0x0f ? 1.0
+                                                        : cls.cp[rdU2(code, pc + 1)].f64;
+              vstk.push_back({VE::VEC, vmEmitVSplatF64(f, curV, dv), -1, true});
+            } else if (op == 0x59 || op == 0x5c) {
+              applyStackOp(op, vstk, [](const VE& e) { return e.cat2; });
+            } else if (op == 0xb4) {
+              std::string cn, fn, fd;
+              cls.memberRef(rdU2(code, pc + 1), cn, fn, fd);
+              JClass* ow = nullptr;
+              JField* jf = rt.findField(rt.resolveClass(cn), fn, &ow);
+              VE recv = popV();
+              u8 tc = canMarkRoInstField(ow, jf->offset, anyLoopMethod) ? (u8)TC_RO : fieldTbaa(ow, jf->offset, false);
+              if (recv.id == L.promo.invLoc) {
+                int pk = -1;
+                for (size_t k = 0; k < L.promo.fields.size(); k++)
+                  if (L.promo.fields[k].owner == ow && L.promo.fields[k].offset == jf->offset)
+                    pk = (int)k;
+                if (pk >= 0)
+                  vstk.push_back({VE::PREF, nullptr, pk, true});
+                else
+                  vstk.push_back({VE::VEC, vmEmitVSplatF64(f, curV, irB.ldOff(curV, invV, jf->offset, IT_F64, tc, 8, false)), -1, true});
               } else {
-                Inst* vv = toVecVE(val);
-                irB.stOff(curV, bj0, jf->offset, vExt2(vv, 0), tc, 8);
-                irB.stOff(curV, bj1, jf->offset, vExt2(vv, 1), tc, 8);
+                vstk.push_back({VE::BREF, nullptr, (int32_t)jf->offset, true, tc});
               }
+            } else if (op == 0xb5) {
+              std::string cn, fn, fd;
+              cls.memberRef(rdU2(code, pc + 1), cn, fn, fd);
+              JClass* ow = nullptr;
+              JField* jf = rt.findField(rt.resolveClass(cn), fn, &ow);
+              VE val = popV(), recv = popV();
+              if (recv.id == L.promo.invLoc) {
+                storeTo(curV, pcx.slots[(size_t)val.id], val.v);
+              } else {
+                u8 tc = fieldTbaa(ow, jf->offset, false);
+                if (val.k == VE::BUPD && val.id == (int32_t)jf->offset) {
+                  for (u32 m = 0; m < W; m++) {
+                    Inst* fm = irB.ldOff(curV, bj[m], jf->offset, IT_F64, tc, 8, false);
+                    irB.stOff(curV, bj[m], jf->offset, irB.bin(curV, val.fop, IT_F64, fm, vmEmitVExtract(f, curV, val.v, m)), tc, 8);
+                  }
+                } else {
+                  Inst* vv = toVecVE(val);
+                  for (u32 m = 0; m < W; m++)
+                    irB.stOff(curV, bj[m], jf->offset, vmEmitVExtract(f, curV, vv, m), tc, 8);
+                }
+              }
+            } else if (op == 0x63 || op == 0x67 || op == 0x6b || op == 0x6f) {
+              VE rhs = popV(), lhs = popV();
+              Op fop = op == 0x63 ? Op::FAdd : op == 0x67 ? Op::FSub
+                                           : op == 0x6b   ? Op::FMul
+                                                          : Op::FDiv;
+              if (lhs.k == VE::PREF) {
+                Inst* rv = toVecVE(rhs);
+                Inst* acc = loadFrom(curV, pcx.slots[(size_t)lhs.id], IT_F64);
+                for (u32 m = 0; m < W; m++)
+                  acc = irB.bin(curV, fop, IT_F64, acc, vmEmitVExtract(f, curV, rv, m));
+                vstk.push_back({VE::PUPD, acc, lhs.id, true});
+              } else if (lhs.k == VE::BREF && (fop == Op::FAdd || fop == Op::FSub)) {
+                vstk.push_back({VE::BUPD, toVecVE(rhs), lhs.id, true, lhs.tc, fop});
+              } else {
+                vstk.push_back({VE::VEC, irB.bin(curV, fop, IT_VF64, toVecVE(lhs), toVecVE(rhs)), -1, true});
+              }
+            } else if (op == 0x77) {
+              vstk.push_back({VE::VEC, irB.un(curV, Op::FNeg, IT_VF64, toVecVE(popV())), -1, true});
+            } else if (op == 0xb8) {
+              vstk.push_back({VE::VEC, irB.un(curV, Op::FSqrt, IT_VF64, toVecVE(popV())), -1, true});
             }
-          } else if (op == 0x63 || op == 0x67 || op == 0x6b || op == 0x6f) {
-            VE rhs = popV(), lhs = popV();
-            Op fop = op == 0x63 ? Op::FAdd : op == 0x67 ? Op::FSub
-                                         : op == 0x6b   ? Op::FMul
-                                                        : Op::FDiv;
-            if (lhs.k == VE::PREF) {
-              Inst* rv = toVecVE(rhs);
-              Inst* acc = loadFrom(curV, pcx.slots[(size_t)lhs.id], IT_F64);
-              Inst* acc1 = irB.bin(curV, fop, IT_F64, acc, vExt2(rv, 0));
-              Inst* acc2 = irB.bin(curV, fop, IT_F64, acc1, vExt2(rv, 1));
-              vstk.push_back({VE::PUPD, acc2, lhs.id, true});
-            } else if (lhs.k == VE::BREF && (fop == Op::FAdd || fop == Op::FSub)) {
-              vstk.push_back({VE::BUPD, toVecVE(rhs), lhs.id, true, lhs.tc, fop});
-            } else {
-              vstk.push_back({VE::VEC, irB.bin(curV, fop, IT_VF64, toVecVE(lhs), toVecVE(rhs)), -1, true});
-            }
-          } else if (op == 0x77) {
-            vstk.push_back({VE::VEC, irB.un(curV, Op::FNeg, IT_VF64, toVecVE(popV())), -1, true});
-          } else if (op == 0xb8) {
-            vstk.push_back({VE::VEC, irB.un(curV, Op::FSqrt, IT_VF64, toVecVE(popV())), -1, true});
           }
-        }
-        storeTo(curV, locSlot[(size_t)L.ivLoc * 3], irB.bin(curV, Op::Add, IT_W, jVal, irB.cW(curV, 2)));
-        irB.br(curV, vecHdrB);
+          storeTo(curV, locSlot[(size_t)L.ivLoc * 3], irB.bin(curV, Op::Add, IT_W, jVal, irB.cW(curV, (i64)W)));
+          irB.br(curV, vecHdrB);
+        };
+        Block* v2Hdr = f->newBlock(nullptr);
+        irB.br(promoPreB, v2Hdr);
+        emitW(2, v2Hdr, scalarHdr);
       };
       auto pureLoopExitBlk = [&](const BceLoop& L) -> Block* {
         if (L.isTwoPtr || cfgSucc[L.hdr].size() != 2)
@@ -45848,7 +45852,7 @@ struct JvmJit {
           }
           irB.br(pcx.flushSlowB, curBlks[L.hdr]);
           if (L.promo.canVec2)
-            emitPromoVec2Loop(L, pcx, promoPreB, fastMaps[si][L.hdr], invV);
+            emitPromoVecLoop(L, pcx, promoPreB, fastMaps[si][L.hdr], invV);
           else
             irB.br(promoPreB, fastMaps[si][L.hdr]);
           fastEntry = promoPreB;
@@ -46966,7 +46970,7 @@ struct JvmJit {
       opt.verifyIr = verifyIr;
       opt.dumpIr = dumpIr;
       StrBuf err;
-      if (!jitCompileIR(M, *T, opt, outImg, outObj, &err, &hostSyms)) {
+      if (!jitCompileIR(M, *T, opt, outImg, outObj, &err, &hostSyms, nullptr, &rt.jitCache)) {
         for (size_t ci = 0; ci < rt.classes.size(); ci++)
           for (auto& m : rt.classes[ci]->methods)
             if (m.irFuncIdx != ~0u) {
@@ -47032,7 +47036,7 @@ struct JvmJit {
       fopt.verifyIr = verifyIr;
       fopt.dumpIr = dumpIr;
       StrBuf ferr;
-      if (jitCompileIR(fj.M, *T, fopt, oj->img, oj->obj, &ferr, &fj.hostSyms)) {
+      if (jitCompileIR(fj.M, *T, fopt, oj->img, oj->obj, &ferr, &fj.hostSyms, nullptr, &rt.jitCache)) {
         std::vector<JitFrameRange> fadded;
         for (auto& cm : fastTierMethods)
           if (cm.second->irFuncIdx != ~0u) {
@@ -47138,7 +47142,7 @@ __attribute__((noinline, cold)) static void* jvmEnsureJitTramp(JvmRuntime& rt, J
   opt.optLevel = 1;
   opt.verifyIr = rt.jitVerifyIr;
   StrBuf err;
-  if (!jitCompileIR(M, *T, opt, oj->img, oj->obj, &err, &syms))
+  if (!jitCompileIR(M, *T, opt, oj->img, oj->obj, &err, &syms, nullptr, &rt.jitCache))
     return nullptr;
   m->jitTramp = oj->img.lookup(oj->obj, "_tramp");
   rt.extraJits.push_back(std::move(oj));

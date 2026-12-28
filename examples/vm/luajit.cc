@@ -1501,6 +1501,7 @@ struct VM {
   std::unordered_map<std::string, u32> globalIdx;
   std::deque<u64> globalVals;
   std::vector<LuaString*> globalNames;
+  JitCodeCache jitCache;
   std::vector<std::unique_ptr<JitImage>> jitImages;
 
   // Fast bump-pointer slab for inline JIT table allocation (capped by gcThreshold)
@@ -6970,7 +6971,7 @@ LuaCData* VM::ffiCreateCallback(u32 ptrTypeId, u64 luaFn) {
   opt.dumpIr = dumpIr;
   Obj o;
   StrBuf err;
-  if (!jitCompileIR(M, *target, opt, *cb->img, o, &err, &syms)) {
+  if (!jitCompileIR(M, *target, opt, *cb->img, o, &err, &syms, nullptr, &jitCache)) {
     cb->freed = true;
     cb->img.reset();
     raiseError(std::string("ffi: callback JIT failed: ") + err.c_str());
@@ -31875,7 +31876,8 @@ JitEntryFn VM::jitCompile(LuaProto* root, i32 osrHeadPc) {
   for (u32 i = 0; i < M.funcs.n; i++)
     totalBlocks += M.funcs[i]->blocks.n;
   bool isDecisionTree = !root->isNumeric && !root->hasLoops && ((root->hasTailCall && root->code.size() > 60) || root->code.size() > 140);
-  opt.optLevel = isDecisionTree ? 0 : (!root->isNumeric && totalBlocks > 320u ? 1 : 2);
+  opt.optLevel = isDecisionTree ? 0 : 2;
+  opt.jitFast = !root->isNumeric && totalBlocks > 120u;
   opt.strictAlias = 1;
   opt.mathErrno = false;
   opt.assoc = 1;
@@ -31890,7 +31892,7 @@ JitEntryFn VM::jitCompile(LuaProto* root, i32 osrHeadPc) {
   auto img = std::make_unique<JitImage>();
   Obj o;
   StrBuf err;
-  if (!jitCompileIR(M, *target, opt, *img, o, &err, &syms)) {
+  if (!jitCompileIR(M, *target, opt, *img, o, &err, &syms, nullptr, &jitCache)) {
     std::fprintf(stderr, "luajit: JIT failed for '%s': %s\n", root->name.c_str(), err.c_str());
     return nullptr;
   }
@@ -32320,7 +32322,7 @@ JitCoroFn VM::jitCompileCoro(LuaProto* fn) {
   auto img = std::make_unique<JitImage>();
   Obj o;
   StrBuf err;
-  if (!jitCompileIR(M, *target, opt, *img, o, &err, &syms)) {
+  if (!jitCompileIR(M, *target, opt, *img, o, &err, &syms, nullptr, &jitCache)) {
     std::fprintf(stderr, "luajit: Coro JIT failed for '%s': %s\n", fn->name.c_str(), err.c_str());
     return nullptr;
   }
@@ -32704,7 +32706,7 @@ JitEntryFn VM::jitCompileForOsr(LuaProto* fn, LuaClosure* cl, size_t lpc, u64* R
   auto img = std::make_unique<JitImage>();
   Obj o;
   StrBuf err;
-  if (!jitCompileIR(M, *target, opt, *img, o, &err, &syms)) {
+  if (!jitCompileIR(M, *target, opt, *img, o, &err, &syms, nullptr, &jitCache)) {
     if (verifyIr || dumpIr)
       std::fprintf(stderr, "luajit: OSR JIT failed for '%s': %s\n", osr->name.c_str(), err.c_str());
     return nullptr;

@@ -348,7 +348,36 @@ static void* resolveExt(const Vec<JitSym>* hostSyms, const Vec<void*>& libs, con
   fatal("%s: undefined external symbol in JIT", name);
 }
 
-void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* needed, const Vec<JitSym>* hostSyms) {
+JitCodeCache::~JitCodeCache() {
+  for (const Chunk& c : chunks)
+    if (c.base)
+      munmap(c.base, c.size);
+}
+
+u8* JitCodeCache::reserve(u64 bytes) {
+  u64 need = alignUp(bytes, 64);
+  if (chunks.n) {
+    Chunk& c = chunks.back();
+    u64 at = alignUp(c.used, 64);
+    if (at + need <= c.size)
+      return c.base + at;
+  }
+  u64 page = (u64)sysconf(_SC_PAGESIZE);
+  u64 sz = alignUp(std::max(chunkBytes, need), page);
+  void* p = mmap(nullptr, sz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED)
+    fatal("cannot map %llu bytes for JIT code cache", (unsigned long long)sz);
+  chunks.push(Chunk{(u8*)p, sz, 0});
+  return (u8*)p;
+}
+
+void JitCodeCache::commit(u64 bytes) {
+  Chunk& c = chunks.back();
+  c.used = alignUp(c.used, 64) + alignUp(bytes, 64);
+}
+
+void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* needed, const Vec<JitSym>* hostSyms,
+                    JitCodeCache* cache) {
   if (base)
     fatal("internal: JitImage already loaded");
   if (hasTlsData(o))
@@ -365,21 +394,38 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
     }
 #endif
 
-  // collect undefined external functions (PLT stubs) and data (resolved via dlsym)
+  // collect undefined external functions (PLT stubs or direct rel32) and data (resolved via dlsym)
   Vec<u32> extFns;
-  Vec<void*> extFnAddrs, extWords;  // of the PLT stubs; by data relocation
+  Vec<void*> extFnAddrs, extWords, directExt;
   bool hasExtWords = false;
   u32 pltBase = 0, pltEnt = pltStubSize(T);
   const u32 gotEnt = T.wordBits() / 8;  // the stubs jump through registers' words (x32)
+  bool useCache = cache && !o.imports.n && !T.pe && !debug && o.ehSyms < 0;
+#if defined(_WIN32) || (defined(__APPLE__) && defined(__aarch64__))
+  useCache = false;
+#endif
+  u8* cacheDst = nullptr;
+  if (useCache) {
+    u64 bssAl0 = sectAlign(o, Global::BSS, SECT_ALIGN);
+    u64 est = alignUp(o.text.n + (u64)o.funcs.n * (pltEnt ? pltEnt : 16) + 64, 64) + alignUp(roBytes(o), 64) +
+              alignUp(alignUp(o.data.n, bssAl0) + o.bss, 64) + alignUp((u64)o.funcs.n * gotEnt, 64) + 256;
+    cacheDst = cache->reserve(est);
+  }
   // a word of an external datum's or function's address, not of the stub's
   auto extWord = [&](const DataReloc& r) {
     return r.skind == RS_DATA ? o.dataSec[r.sym] == Global::NONE : o.importWords && r.skind == RS_FUNC && !o.funcs[r.sym].emitted;
   };
   auto collectExt = [&]() {
     Vec<i32> fnSlot;
+    Vec<u8> needsPlt;
     fnSlot.assign(o.funcs.n, -1);
-    auto addFn = [&](u8 skind, u32 sym) {
-      if ((skind != RS_FUNC && skind != RS_FDESC) || o.funcs[sym].emitted || fnSlot[sym] >= 0)
+    needsPlt.assign(o.funcs.n, 0);
+    auto addFn = [&](u8 skind, u32 sym, bool forcePlt) {
+      if ((skind != RS_FUNC && skind != RS_FDESC) || o.funcs[sym].emitted)
+        return;
+      if (forcePlt || skind == RS_FDESC)
+        needsPlt[sym] = 1;
+      if (fnSlot[sym] >= 0)
         return;
       for (u32 k = 0; k < extFns.n; k++)
         if (o.funcs[extFns[k]].name == o.funcs[sym].name) {
@@ -393,13 +439,13 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
       if (r.skind == RS_DATA && o.dataSec[r.sym] == Global::NONE)
         fatal("target '%s': direct code reference to undefined external data '%s' is not supported in JIT",
               T.name, S(o.dataName[r.sym]));
-      addFn(r.skind, r.sym);
+      addFn(r.skind, r.sym, false);
     }
     for (const DataReloc& r : o.dataRelocs)
       if (extWord(r))
         hasExtWords = true;
       else
-        addFn(r.skind, r.sym);
+        addFn(r.skind, r.sym, true);
     if (!extFns.n && !hasExtWords)
       return;
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
@@ -421,6 +467,37 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
         extWords.push(!extWord(r)          ? nullptr
                       : r.skind == RS_DATA ? resolveExt(hostSyms, dlHandles, S(o.dataName[r.sym]), o.dataExport[r.sym] == 2)
                                            : resolveExt(hostSyms, dlHandles, S(o.funcs[r.sym].name)));
+    // On x86-64 with a known code-cache base, direct-call targets within +/-1 GB skip PLT+GOT entirely.
+    if (useCache && T.elfMachine == EM_X86_64 && extFns.n) {
+      directExt.assign(o.funcs.n, nullptr);
+      Vec<u32> keepFns;
+      Vec<void*> keepAddrs;
+      Vec<i32> newSlot;
+      newSlot.assign(extFns.n, -1);
+      for (u32 k = 0; k < extFns.n; k++) {
+        bool forced = false;
+        for (u32 s = 0; s < o.funcs.n; s++)
+          if (fnSlot[s] == (i32)k && needsPlt[s])
+            forced = true;
+        i64 dist = (i64)(uintptr_t)extFnAddrs[k] - (i64)(uintptr_t)cacheDst;
+        if (!forced && dist >= -(1ll << 30) && dist <= (1ll << 30)) {
+          for (u32 s = 0; s < o.funcs.n; s++)
+            if (fnSlot[s] == (i32)k) {
+              directExt[s] = extFnAddrs[k];
+              fnSlot[s] = -1;
+            }
+        } else {
+          newSlot[k] = (i32)keepFns.n;
+          keepFns.push(extFns[k]);
+          keepAddrs.push(extFnAddrs[k]);
+        }
+      }
+      for (u32 s = 0; s < o.funcs.n; s++)
+        if (fnSlot[s] >= 0)
+          fnSlot[s] = newSlot[(u32)fnSlot[s]];
+      extFns = std::move(keepFns);
+      extFnAddrs = std::move(keepAddrs);
+    }
     if (extFns.n) {
       if (!pltEnt)
         fatal("target '%s': external function calls are not supported in JIT yet", T.name);
@@ -434,6 +511,12 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   collectExt();
 
   auto patchExt = [&](u64 extGotVA, u8* extGotPtr) {
+    if (directExt.n) {
+      u64 wrap = T.ptrBits() == 32 ? 0xffffffffull : ~0ull;
+      for (const Reloc& r : o.relocs)
+        if (r.skind == RS_FUNC && r.sym < directExt.n && directExt[r.sym])
+          T.applyReloc(o, r, L.textVA + r.off, ((u64)(uintptr_t)directExt[r.sym] + r.addend) & wrap);
+    }
     if (extFns.n) {
       Vec<u8> stub;
       for (u32 k = 0; k < extFns.n; k++) {
@@ -442,6 +525,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
           fatal("target '%s': external function calls are not supported in JIT yet", T.name);
         memcpy(o.text.p + pltBase + (u64)k * pltEnt, stub.p, stub.n);
         setN(extGotPtr + (u64)k * gotEnt, (u64)(uintptr_t)extFnAddrs[k], gotEnt, T.bigEndian);
+        extGot.push(Pair<Sym, u64>{o.funcs[extFns[k]].name, (u64)(uintptr_t)(extGotPtr + (u64)k * gotEnt)});
       }
     }
     if (hasExtWords)
@@ -520,6 +604,41 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
       (extGotSize && mprotect(dataBase + extGotOff, extGotSize, PROT_READ)))
     fatal("cannot protect JIT rodata");
 #else
+  if (useCache) {
+    u64 relroAl = sectAlign(o, Global::RELRO);
+    u64 tSz = alignUp(o.text.n, 64);
+    u64 rSz = alignUp(roBytes(o), 64);
+    u64 dSz = alignUp(alignUp(o.data.n, bssAl) + o.bss, 64);
+    u64 gSz = alignUp((u64)gotEnt * extFns.n, 64);
+    u64 total = tSz + rSz + dSz + gSz;
+    if (!total)
+      total = 64;
+    base = cacheDst;
+    size = total;
+    fromCache = true;
+    cache->commit(total);
+    L.loadVA = L.textVA = (u64)(uintptr_t)base;
+    L.roVA = L.textVA + tSz;
+    L.relroVA = L.roVA + alignUp(o.rodata.n, relroAl);
+    L.dataVA = L.roVA + rSz;
+    L.bssVA = alignUp(L.dataVA + o.data.n, bssAl);
+    link(o, T, L);
+    u64 extGotOff = tSz + rSz + dSz;
+    patchExt(L.textVA + extGotOff, base + extGotOff);
+    if (o.text.n)
+      memcpy(base, o.text.p, o.text.n);
+    if (o.rodata.n)
+      memcpy(base + (L.roVA - L.textVA), o.rodata.p, o.rodata.n);
+    if (o.relro.n)
+      memcpy(base + (L.relroVA - L.textVA), o.relro.p, o.relro.n);
+    if (o.data.n)
+      memcpy(base + (L.dataVA - L.textVA), o.data.p, o.data.n);
+    if (o.bss)
+      memset(base + (L.bssVA - L.textVA), 0, o.bss);
+    if (o.text.n)
+      flushCode(base, o.text.n);
+    return;
+  }
   // writable and zeroed data stay read-write, the mapping is zeroed
   // PE: the imported functions' address words follow the data, x86-64's
   // unwind infos and function table follow those
@@ -618,7 +737,7 @@ JitImage::~JitImage() {
 #endif
   if (dataBase)
     munmap(dataBase, dataSize);
-  if (base)
+  if (base && !fromCache)
     munmap(base, size);
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
   for (void* h : dlHandles)
@@ -679,10 +798,55 @@ void* JitImage::lookup(const Obj& o, const char* name) const {
   return nullptr;
 }
 
+const SafepointEntry* JitImage::lookupSafepoint(const Obj& o, const void* pc) const {
+  if (!base || !o.safepoints.n)
+    return nullptr;
+  u64 addr = (u64)(uintptr_t)pc;
+  if (addr < L.textVA)
+    return nullptr;
+  u64 off = addr - L.textVA;
+  u32 lo = 0, hi = o.safepoints.n;
+  while (lo < hi) {
+    u32 mid = lo + (hi - lo) / 2;
+    if (o.safepoints[mid].off < off)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  return lo < o.safepoints.n && o.safepoints[lo].off == off ? &o.safepoints[lo] : nullptr;
+}
+
+bool JitImage::patchGot(const char* name, void* newAddr) {
+  if (!name)
+    return false;
+  std::string_view sv(name);
+  for (const auto& e : extGot)
+    if (sv == S(e.first)) {
+      memcpy((void*)(uintptr_t)e.second, &newAddr, sizeof(void*));
+      return true;
+    }
+  return false;
+}
+
+bool jitPatchRel32(void* site, void* target) {
+  if (!site || !target)
+    return false;
+  u8* p = (u8*)site;
+  if (p[0] != 0xE8 && p[0] != 0xE9)
+    return false;
+  i64 d = (i64)(uintptr_t)target - (i64)(uintptr_t)(p + 5);
+  if (d < -(1ll << 31) || d > (1ll << 31) - 1)
+    return false;
+  i32 rel = (i32)d;
+  memcpy(p + 1, &rel, 4);
+  flushCode(p, 5);
+  return true;
+}
+
 static std::atomic_flag jitCompileLock = ATOMIC_FLAG_INIT;
 
 bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& img, Obj& o, StrBuf* err,
-                  const Vec<JitSym>* hostSyms, const Vec<const char*>* needed) {
+                  const Vec<JitSym>* hostSyms, const Vec<const char*>* needed, JitCodeCache* cache) {
   while (jitCompileLock.test_and_set(std::memory_order_acquire))
     ;
   struct Unlock {
@@ -701,7 +865,7 @@ bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& i
   if (setjmp(jb) != 0)
     return false;
   compileIR(M, T, opt, o, false);
-  img.load(o, T, opt.debug, needed, hostSyms);
+  img.load(o, T, opt.debug, needed, hostSyms, cache);
   return true;
 }
 

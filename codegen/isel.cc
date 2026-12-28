@@ -1949,7 +1949,7 @@ u32 ISel::predOf(Block* s, Block* b) {
 
 Inst* ISel::sibling(Block* b) {
   Inst* t = b->term();
-  if (!M.level || frameEscapes || !t)
+  if (!M.level || !t)
     return nullptr;
   Inst* ret = t;
   Vec<Inst*> vals;
@@ -1982,7 +1982,7 @@ Inst* ISel::sibling(Block* b) {
   for (u32 k = b->insts.n - 1; k-- > 0 && !c;)
     if (!b->insts[k]->dead && b->insts[k]->op != Op::DbgValue && b->insts[k]->op != Op::CallRes)
       c = b->insts[k];
-  if (!c || c->vol || (c->op != Op::Call && (c->op != Op::CallInd || tailReg() == ~0u)))
+  if (!c || c->vol || (frameEscapes && !(c->aux & CALL_TAIL)) || (c->op != Op::Call && (c->op != Op::CallInd || tailReg() == ~0u)))
     return nullptr;
   // never tail-call with a pointer derived from a local slot (its frame is torn down first)
   if (f.slots.n)
@@ -2289,6 +2289,21 @@ void ISel::phiCopies(Block* b) {
           }
       }
     }
+  }
+}
+
+void ISel::safepoint(Inst* i) {
+  u32 n = i->args.n;
+  for (u32 k = 0; k < n || k == 0; k += 4) {
+    MInst m;
+    m.op = OP_SAFEPOINT;
+    m.flags = MF_SIDE;
+    m.sym = (u32)i->imm;
+    u32 cnt = k < n ? std::min(4u, n - k) : 0u;
+    m.nu = (u8)cnt;
+    for (u32 j = 0; j < cnt; j++)
+      m.r[j] = reg(i->args[k + j]);
+    put(m);
   }
 }
 
@@ -2670,6 +2685,10 @@ void ISel::run() {
         continue;
       if (i->op == Op::DbgValue) {
         dbg(i);
+        continue;
+      }
+      if (i->op == Op::Safepoint) {
+        safepoint(i);
         continue;
       }
       if (i->op == Op::Asm) {

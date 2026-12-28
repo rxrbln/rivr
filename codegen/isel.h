@@ -73,7 +73,8 @@ struct ISel {
               F_INS = 9,
               F_BIT = 10,
               F_MAC = 11,
-              F_RAL = 12 };  // a realignment its user takes (Blackfin SAD rows)
+              F_RAL = 12,
+              F_TAG = 13 };  // a high-bit mask+tag compare folded to shr+cmp32
   u32 newV(u8 cls = RC_INT) { return mf.newVreg(cls); }
   u32 cachedSlot(i32& slot, u32 size = 8, u32 align = 8) {
     if (slot < 0) {
@@ -646,6 +647,7 @@ struct ISel {
   // a variable location marker; constants and addresses need no code
   static constexpr u32 PENDING = 1u << 31;
   void dbg(Inst* i);
+  void safepoint(Inst* i);
   void run();
 };
 

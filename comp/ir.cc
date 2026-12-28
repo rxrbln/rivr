@@ -236,7 +236,8 @@ static constexpr char opNames[] =
     "vmask\0"
     "ehptr\0"
     "ehsel\0"
-    "ltc\0";
+    "ltc\0"
+    "safepoint\0";
 static_assert(countStrs(opNames) == (u32)Op::COUNT, "opNames out of sync");
 
 const char* opName(Op o) { return nthStr(opNames, (int)o); }
@@ -442,6 +443,7 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses, const IRModule* m) {
     for (Inst* u : v->users) {
       switch (u->op) {
       case Op::DbgValue:
+      case Op::Safepoint:
       case Op::Prefetch:
       case Op::Eq:
       case Op::Ne:
@@ -2069,7 +2071,8 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
         case Op::VLanes:
         case Op::VRed:
         case Op::FRound:
-        case Op::Prefetch: fprintf(out, "%lld", (long long)i->imm); break;
+        case Op::Prefetch:
+        case Op::Safepoint: fprintf(out, "%lld", (long long)i->imm); break;
         case Op::Eq:
         case Op::Ne:
         case Op::LtS:

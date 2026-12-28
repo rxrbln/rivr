@@ -911,6 +911,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
     M.vec.fpBytes = T.vec.fpBytes = 0;
   M.size = opt.optSize;
   M.level = (u8)opt.optLevel;
+  M.jitFast = opt.jitFast;
   M.verifyIr = opt.verifyIr;
   M.branchStats = opt.branchStats;
   M.contract = opt.contract;
@@ -1166,7 +1167,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   if (opt.verifyMir)
     verifyMIR(T, M, mf, false);
   deadDefs(mf, T);
-  if (opt.optLevel >= 2 && opt.optSize < 2)
+  if (opt.optLevel >= 2 && opt.optSize < 2 && !opt.jitFast)
     hoistInvariants(mf, T);
   if (opt.dumpMir)
     printMFunc(T, M, mf, stdout);
@@ -1182,7 +1183,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   mf.cfgChanged();
   if (opt.optLevel)
     fuseSpills(mf, T, slots);
-  if (opt.optLevel)
+  if (opt.optLevel && !opt.jitFast)
     mergeTails(mf, T);
   if (opt.verifyMir)
     verifyMIR(T, M, mf, true);
@@ -1197,7 +1198,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   mf.cfaFromSP = (T.stackUp ? -mf.frameSize : mf.frameSize) + T.cfaEntry;
   if (opt.optLevel)
     placeBlocks(mf, T);
-  if (opt.optLevel >= 2 && !opt.optSize)
+  if (opt.optLevel >= 2 && !opt.optSize && !opt.jitFast)
     duplicateTails(mf, T);
   if (M.debug)
     debugLocations(mf, T);

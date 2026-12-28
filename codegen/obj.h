@@ -155,6 +155,18 @@ struct DataReloc {
 
 const u32 SECT_ALIGN = 16;  // of the zeroed data after the writable data
 
+struct SafepointLoc {
+  u8 kind;  // 0: physical register (reg), 1: stack slot (slotOff relative to SP)
+  u8 reg;
+  i32 slotOff;
+};
+struct SafepointEntry {
+  u32 off;     // offset in Obj::text
+  u32 id;      // user safepoint/deopt ID
+  u32 locOff;  // start index in Obj::safepointLocs
+  u32 locCnt;  // count in Obj::safepointLocs
+};
+
 struct Obj {
   Vec<u8> text;
   Vec<u32> literalWords;  // offsets of inline data words for ELF mapping symbols
@@ -193,6 +205,8 @@ struct Obj {
   Vec<Sym> dataName;
   Vec<Sym> dataSection;
   Vec<LineRow> lines;
+  Vec<SafepointEntry> safepoints;
+  Vec<SafepointLoc> safepointLocs;
   Vec<i64> fdesc;                 // per function: its descriptor in relro, -1 none
   bool importWords = false;       // IRModule::dynamic: words of imported functions' addresses hold these, not the PLT stubs'
   i32 got = -1;                   // ObjTarget::mipsDynamic: the global of the GOT's reserved words, its entries after
@@ -294,7 +308,7 @@ struct ObjTarget {
   bool dos = false;        // a DOS loader before the ELF image, main's result to int 21h (i386-dos)
   // the oldest system the program runs on (major << 8 | minor) and the oldest that --os-version takes; 0: no versions
   u16 osVersion = 0, minOsVersion = 0;
-  bool peGui = false;      // a windowed program: Windows gives it no console (-mwindows)
+  bool peGui = false;  // a windowed program: Windows gives it no console (-mwindows)
   // Windows: the image's manifest in place of the default (--win-manifest; empty: none), an icon file's bytes (--win-icon)
   bool peOwnManifest = false;
   std::string_view peManifest, peIcon;

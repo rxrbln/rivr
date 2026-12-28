@@ -1570,7 +1570,7 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
         }
       double spillCost = sc.remat[x] ? sc.useFreq[x] : sc.useFreq[x] + sc.defFreq[x];
       double callCost = sc.remat[x] ? sc.defFreq[x] + callFreq : 2.0 * callFreq;
-      if (nCrossed && callCost < spillCost && (save == 0 || (nCrossed == 1 && callCost < alt))) {
+      if (nCrossed && callCost < spillCost && (save == 0 || (callCost < alt && (nCrossed == 1 || callFreq < 0.1 * freqs.freq[0])))) {
         double saveCost = weight[x] == HUGE_VAL ? 0 : weight[x] * (callCost / spillCost);
         i32 csPick = -1, csBest = -1;
         double limit = byMem ? weight[x] : budget - saveCost;
@@ -2845,6 +2845,16 @@ void Allocator::rewriteOperands() {
           w++;
           continue;
         }
+        if (m.op == OP_SAFEPOINT) {
+          for (u32 j = 0; j < m.nu; j++)
+            if (isVreg(m.r[j]))
+              m.r[j] = (u32)assign[m.r[j] - VREG0];
+          m.flags = MF_DBG;
+          if (w != i)
+            mb.insts[w] = m;
+          w++;
+          continue;
+        }
         for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
           if (isVreg(m.r[j]))
             m.r[j] = (u32)assign[m.r[j] - VREG0];
@@ -2913,6 +2923,23 @@ void Allocator::rewriteOperands() {
       }
       if (after.n && !takesResult(m))
         flush(out);
+      if (m.op == OP_SAFEPOINT) {
+        instIdx++;
+        for (u32 j = 0; j < m.nu; j++) {
+          if (isVreg(m.r[j])) {
+            u32 x = m.r[j] - VREG0;
+            if (assign[x] >= 0) {
+              m.r[j] = (u32)assign[x];
+            } else {
+              m.r[j] = (u32)spill[x];
+              m.aux |= 1u << j;
+            }
+          }
+        }
+        m.flags = MF_DBG;
+        (after.n ? after : out).push(m);
+        continue;
+      }
       u32 curIdx = instIdx++;
       liveSplits.clear();
       if (splitVregs.n && csIdx < callSites.n && callSites[csIdx].idx == curIdx) {

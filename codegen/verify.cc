@@ -85,6 +85,8 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
         }
         continue;
       }
+      if (m.op == OP_SAFEPOINT)
+        continue;
       if (ended)
         fail("instruction after unconditional terminator");
       if (m.op == OP_TABLE) {

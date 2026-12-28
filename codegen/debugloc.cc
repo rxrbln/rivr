@@ -99,6 +99,8 @@ struct Flow {
         u32 p = insts.n;
         insts.push(&m);
         if (m.flags & MF_DBG) {
+          if (m.op == OP_SAFEPOINT)
+            continue;
           if (m.sym == DBG_SPILL_KILL)
             slotAt[m.r[0]].push(p);
           else
@@ -416,7 +418,7 @@ struct Flow {
       for (const MInst& m : b.insts) {
         if (!table)
           upTo(2 * p);
-        if (!(m.flags & MF_DBG))
+        if (!(m.flags & MF_DBG) || m.op == OP_SAFEPOINT)
           is.push(m);
         p++;
         if (!table)
@@ -447,7 +449,7 @@ void markSpillWrites(MFunc& f, Target& T) {
   bool any = false;
   for (const MBlock& b : f.blocks)
     for (const MInst& m : b.insts)
-      if (m.flags & MF_DBG)
+      if ((m.flags & MF_DBG) && m.op == OP_DBG)
         for (u32 k = 0; k < dbgPieces(m); k++)
           if (dbgKind(m, k) == DK_SPILL && m.r[k] < f.slots.n) {
             hasDbg[m.r[k]] = 1;

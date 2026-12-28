@@ -258,12 +258,17 @@ enum class Op : u8 {
   // b (args al, bl, ah, bh; sign: signed, FT_CARRY_SIGN; imm 1: its negation
   // >=; FT_CARRY): formed after the optimizations (comp/expand.cc)
   LtC,
+  // GC safepoint / deopt stackmap: side-effecting void op keeping args live
+  // without forcing them to memory; records phys-reg / stack-slot locations at PC
+  Safepoint,
   COUNT,
 };
 
 // Ret imm: 1 a missing return (an error), RET_NEVER after a call that does
 // not return (throw): without values, cold, kept by the inliner
 const i64 RET_NEVER = 2;
+// Call/CallInd aux: guaranteed sibling tail-call hint (caller guarantees no local slot escapes)
+const u32 CALL_TAIL = 1;
 
 // IT_W is the integer/pointer word of the target, IT_I64 a 64-bit integer on
 // targets of narrower words and IT_I32 a 32-bit one on 16-bit targets, which
@@ -620,6 +625,7 @@ struct IRFunc {
   bool inlineHint = false;
   bool softInline = false;  // the hint only enlarges the budget (C's inline)
   bool noinline = false;
+  i8 contract = -1;          // per-function FP contraction: -1 inherit M.contract, 0 off, 1 on
   bool exported = false;     // pub (and main): a global symbol, a root of objects
   bool weak = false;         // STB_WEAK linkage
   bool replaceable = false;  // Func::replaceable: a root, its uses in this object are of an external one
@@ -1154,6 +1160,7 @@ struct IRModule {
   bool balance = false;             // sums as balanced trees (wide in-order issue)
   u8 unroll = 0;                    // runtime unrolling of small loops by up to this factor (--unroll)
   bool unrollKnown = false;         // only those of constant trip counts
+  bool jitFast = false;             // fast JIT opt tier: SROA/CSE/inline/hoist/loads, skip heavy AOT passes
   bool hasPgo = false;              // profile-guided optimization data loaded (-fprofile-use)
   i8 mainCalled = -1;               // -1 unknown, 0 main never called/addressed, 1 called/addressed
   Vec<u32> vecConsts;               // by Sym, the bytes in a name: the global with that vector, index + 1
@@ -1217,7 +1224,8 @@ inline bool isPure(Op o) {
            b(Op::VLen) | b(Op::VStore) | b(Op::VLoaded) | b(Op::Prefetch) |
            b(Op::BuildError) | b(Op::SlotEnd) | b(Op::Bsp) | b(Op::Fp) | b(Op::Pc) | b(Op::MemCopy) |
            b(Op::MemSet) | b(Op::Asm) | b(Op::AtomicRmw) | b(Op::AtomicCmpXchg) |
-           b(Op::Alloca) | b(Op::StackSave) | b(Op::StackRestore) | b(Op::EhPtr) | b(Op::EhSel);
+           b(Op::Alloca) | b(Op::StackSave) | b(Op::StackRestore) | b(Op::EhPtr) | b(Op::EhSel) |
+           b(Op::Safepoint);
   };
   static constexpr u64 IMPURE[3] = {m(0), m(1), m(2)};
   u32 v = (u32)o;
