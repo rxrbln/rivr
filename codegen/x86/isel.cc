@@ -2657,7 +2657,7 @@ struct Sel : ISel {
     if (!loneNot(x))
       return false;
     for (Inst* u : x->users)
-      if (u->op == ::Op::And && u->bb == x->bb && isVecTy(u->ty) && u->args[0] != u->args[1] && muxFold[u->id] != 1)
+      if (u->op == ::Op::And && u->bb == x->bb && isVecTy(u->ty) && u->args[0] != u->args[1] && (!muxFold.n || muxFold[u->id] != 1))
         return u->args[0] == x || !loneNot(u->args[0]) || u->args[0]->bb != u->bb;
     return false;
   }

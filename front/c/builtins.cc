@@ -448,7 +448,7 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
     part = std::move(sig.params[0]);
     locs = std::move(sig.locs);
   }
-  if (part.indirect || ((T.cc == CC_SPARC32 || T.cc == CC_ALPHA || T.cc >= CC_ILP32D) && ty->plain() == tldouble && ty->bits > 64)) {
+  if (part.indirect || ((T.cc == CC_SPARC32 || T.cc == CC_ALPHA || (T.cc >= CC_ILP32D && T.cc <= CC_ILP32)) && ty->plain() == tldouble && ty->bits > 64)) {
     ss.push(set(at_, cast(vaArg(p, types.ptr(ty), l), pu8)));
     return result();
   }

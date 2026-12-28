@@ -28,7 +28,7 @@ static void abiLeaves(Type* t, u8 cc, u32 base, AbiArg& a, u32 depth = 0, u8 in 
     a.modeless |= (t->size() > 4 ? t->size() < 8 : t->size() == 3) || (cc == CC_SH4 && t->kind == Type::Array && t->len == 1 && (t->elem->kind == Type::Struct || t->elem->kind == Type::Array) && t->align() < std::min(t->size(), (u64)4));
   switch (t->kind) {
   case Type::Struct:
-    if (t->sd->lanes && ((cc == CC_SYSV_X64 && t->size() >= 8) || cc == CC_AAPCS64 || cc == CC_MS_X64 || cc == CC_I386 || cc == CC_AAPCS32 || cc == CC_ELFV2 || cc == CC_LP64D || cc >= CC_ILP32D)) {
+    if (t->sd->lanes && ((cc == CC_SYSV_X64 && t->size() >= 8) || cc == CC_AAPCS64 || cc == CC_MS_X64 || cc == CC_I386 || cc == CC_AAPCS32 || cc == CC_ELFV2 || cc == CC_LP64D || (cc >= CC_ILP32D && cc <= CC_ILP32))) {
       // AMD64: as GCC and clang, a vector of one double in memory; AAPCS: vectors of 8 and 16 bytes, ELFv2: of 16
       const Type* e = t->sd->fields[0].ty->elem;
       const bool no = cc == CC_AAPCS64 || cc == CC_AAPCS32 ? t->size() != 8 && t->size() != 16 : cc == CC_ELFV2 ? t->size() != 16

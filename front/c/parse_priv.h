@@ -811,7 +811,7 @@ struct CParser : ConstHooks {
   const Vec<CxxTmplArg>* abbrevAutoArgs = nullptr;
   u32 abbrevAutoIdx = 0;
   Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tdep, *tdeclauto, *tldouble, *tfloat128, *tvalist, *tvaTag = nullptr;
-  static inline Type *tint, *tuint, *tshort, *tushort;
+  Type *tint, *tuint, *tshort, *tushort;
   static constexpr u8 RANK_SHORT = 7;  // where int has the 16 bits of short
   const VaDesc* vaD = nullptr;         // null: no definitions of functions with '...'
   // C++: with their identities; C: the representations
@@ -2363,7 +2363,7 @@ struct CParser : ConstHooks {
                                                    : tuint;
   }
   // the type for _BitInt's operations: int or the integer that holds it
-  static Type* bitIntIn(Type* t) {
+  Type* bitIntIn(Type* t) const {
     return t->bits > tint->bits ? t->plain() : t->sign ? tint
                                                        : tuint;
   }

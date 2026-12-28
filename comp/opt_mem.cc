@@ -3266,8 +3266,10 @@ u32 Opt::objKey(Inst* a) {
 RIVR_NOINLINE u32 Opt::accessAt(Inst* a, i64 n, i64& lo, i64& hi) {
   u32 key = objKey(a);
   bool exact = key != ~0u && n > 0 && addrBase(a, lo) == addrObj(a) && lo > INT64_MIN / 2 && lo < INT64_MAX / 2;
-  if (exact && M.ptrBits < 64)  // as an offset inside the object
+  if (exact && M.ptrBits < 64) {  // as an offset inside the object
     lo &= (1ll << M.ptrBits) - 1;
+    exact = lo <= (1ll << M.ptrBits) - n;
+  }
   lo = exact ? lo : INT64_MIN;
   hi = exact ? lo + n : INT64_MAX;
   return key;

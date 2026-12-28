@@ -1,7 +1,7 @@
 // rivr C++ test: virtual functions with '...' pass variadic calling-convention info
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// not-on: avr bpf bpfel bpfeb
+// not-on: avr avr32 bpf bpfel bpfeb
 #include <stdarg.h>
 #include "tests/c/rt.h"
 

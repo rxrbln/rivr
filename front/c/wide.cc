@@ -189,15 +189,17 @@ Expr* CParser::wideBinary(Tok op, Expr* a, Expr* b, const Loc& l) {
     hi = bin(op, bin(op, get(x.hi), get(y.hi)), cast(rel(T_LT, get(x.lo), get(y.lo)), u));
     break;
   case T_STAR: {
-    Vec<Expr*> args;
-    args.push(get(x.lo));
-    args.push(get(y.lo));
-    Expr* high = mk(EK::Call, u, l);
-    high->builtin = BI_UMULH;
-    high->args = A.slice(args);
+    Expr* high;
     if (u64 h; x.lo->k == EK::Int && y.lo->k == EK::Int) {
       mulWide(x.lo->ival, y.lo->ival, &h);
       high = k(h);
+    } else {
+      Vec<Expr*> args;
+      args.push(get(x.lo));
+      args.push(get(y.lo));
+      high = mk(EK::Call, u, l);
+      high->builtin = BI_UMULH;
+      high->args = A.slice(args);
     }
     lo = bin(op, get(x.lo), get(y.lo));
     hi = bin(T_PLUS, high, bin(T_PLUS, bin(op, get(x.lo), get(y.hi)), bin(op, get(x.hi), get(y.lo))));

@@ -153,7 +153,7 @@ static void stackRoom(bool on) {
   setrlimit(RLIMIT_STACK, &r);
   // a term's frames: measured below 80 words
   if (on && !getrlimit(RLIMIT_STACK, &r))
-    maxChain = (u32)std::min<u64>(MAX_CHAIN, r.rlim_cur / (80 * sizeof(void*)));
+    maxChain = std::max<u32>(1, (u32)std::min<u64>(MAX_CHAIN, r.rlim_cur / (80 * sizeof(void*))));
 #endif
 }
 

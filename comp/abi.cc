@@ -813,7 +813,8 @@ struct Abi {
       }
       if (M.pe && !variadic && (a.vectors || a.raised)) {
         indirect(p);
-        elsewhere += (u32)alignUp(a.size, 4) - 4;
+        if (a.size > 4)
+          elsewhere += (u32)alignUp(a.size, 4) - 4;
         return;
       }
       if (a.vectors && !M.pe) {

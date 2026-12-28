@@ -133,7 +133,7 @@ struct Cpu {
   }
   static Stage toInt(double v) {
     int32_t i = v != v ? 0 : v >= 2147483647.0 ? 2147483647
-        : v <= -2147483648.0                   ? INT32_MIN
+                         : v <= -2147483648.0  ? INT32_MIN
                                                : (int32_t)v;
     Stage s;
     s.dbl = true;
@@ -176,7 +176,7 @@ struct Cpu {
     // the sources see the result stored now (6.2.3)
     store(d, a);
     const Stage x = src(s1, sd), y = src(s2, sd), ax = src(s1, rd), ay = src(s2, rd), told = t;
-    Stage &K = k < 8 ? (k & 4 ? ki : kr) : (k & 4 ? ki : kr), m1, m2, a1, a2;
+    Stage &K = k & 4 ? ki : kr, m1, m2, a1, a2;
     if (k < 8) {
       if (k & 1)
         K = x;
@@ -396,7 +396,7 @@ struct Cpu {
       if (op == 0x1b)
         r[1] = at + 8;
       return op < 0x1c ? DELAYED : cc == (op < 0x1e) ? (immediate ? DELAYED : NOW)
-          : immediate                                ? SKIP
+                               : immediate           ? SKIP
                                                      : NEXT;
     case 0x20:  // addu, subu, adds, subs
     case 0x21:
@@ -440,7 +440,7 @@ struct Cpu {
                                                        : r[s1],
                    b = r[s2];
     const uint32_t v = op < 0x34 ? a & b : op < 0x38 ? ~a & b
-        : op < 0x3c                                  ? a | b
+                                       : op < 0x3c   ? a | b
                                                      : a ^ b;
     cc = !v;
     setR(d, v);
@@ -564,7 +564,10 @@ struct Cpu {
       const uint32_t v[] = {(uint32_t)s.f_type, (uint32_t)s.f_bsize, (uint32_t)s.f_blocks, (uint32_t)s.f_bfree,
                             (uint32_t)s.f_bavail, (uint32_t)s.f_files, (uint32_t)s.f_ffree, 0, 0, (uint32_t)s.f_namelen,
                             (uint32_t)s.f_frsize, (uint32_t)s.f_flags, 0, 0, 0, 0};
-      memcpy(ptr<void>(a[1]), v, sizeof(v));
+      void* out = ptr<void>(a[1]);
+      if (!out)
+        return -EFAULT;
+      memcpy(out, v, sizeof(v));
       return 0;
     }
     case 45: return host(truncate(path0, (int32_t)a[1]));
@@ -591,14 +594,20 @@ struct Cpu {
     case 93:  // exit, exit_group
     case 94: _exit((int)a[0] & 255);
     case 101: {  // nanosleep
-      const timespec ts = ptr<Time32>(a[0])->wide();
+      const Time32* req = ptr<Time32>(a[0]);
+      if (!req)
+        return -EFAULT;
+      const timespec ts = req->wide();
       return host(nanosleep(&ts, nullptr));
     }
     case 113: {  // clock_gettime
+      Time32* out = ptr<Time32>(a[1]);
+      if (!out)
+        return -EFAULT;
       timespec ts;
       if (clock_gettime((clockid_t)a[0], &ts))
         return -errno;
-      *ptr<Time32>(a[1]) = {(int32_t)ts.tv_sec, (int32_t)ts.tv_nsec};
+      *out = {(int32_t)ts.tv_sec, (int32_t)ts.tv_nsec};
       return 0;
     }
     case 129: return host(kill((pid_t)a[0], (int)a[1]));
@@ -649,8 +658,8 @@ struct Cpu {
         continue;
       if ((uint64_t)ph.p_offset + ph.p_filesz > img.size() || (uint64_t)ph.p_vaddr + ph.p_memsz > SPACE)
         return false;
-      const uint32_t lo = ph.p_vaddr & ~(PAGE - 1);
-      if (mprotect(base + lo, pages(ph.p_vaddr + ph.p_memsz - lo), PROT_READ | PROT_WRITE))
+      const uint64_t lo = ph.p_vaddr & ~(PAGE - 1);
+      if (mprotect(base + lo, pages((uint64_t)ph.p_vaddr + ph.p_memsz - lo), PROT_READ | PROT_WRITE))
         return false;
       memcpy(base + ph.p_vaddr, &img[ph.p_offset], ph.p_filesz);
     }

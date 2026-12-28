@@ -113,7 +113,7 @@ bool CParser::hasVec(Type* t) const {
 
 // vectors by value pass where other compilers have them
 bool CParser::vecAbi() const {
-  return ((T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64) && T.vec.casts) || (T.cc == CC_ELFV2 && T.vec.casts) || T.cc == CC_AAPCS64 || T.cc == CC_AAPCS32 || T.cc == CC_LP64D || T.cc >= CC_ILP32D || (T.cc == CC_I386 && (!T.pe || T.vec.casts));
+  return ((T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64) && T.vec.casts) || (T.cc == CC_ELFV2 && T.vec.casts) || T.cc == CC_AAPCS64 || T.cc == CC_AAPCS32 || T.cc == CC_LP64D || (T.cc >= CC_ILP32D && T.cc <= CC_ILP32) || (T.cc == CC_I386 && (!T.pe || T.vec.casts));
 }
 
 void CParser::noVecAbi(Type* ft, const Loc& l) {
