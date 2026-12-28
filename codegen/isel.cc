@@ -2324,7 +2324,8 @@ void ISel::dbg(Inst* i) {
     while (keepsBits(arg, bits))
       arg = arg->args[0];
     param &= arg->op == ::Op::Arg;
-    if (a->lowBits && a->lowBits < bits) {  // the bits above are any
+    // the bits above are any; a constant of 128 bits, of which imm has the half
+    if ((a->lowBits && a->lowBits < bits) || (a->op == Op::Const && a->ty == IT_F128)) {
       m.aux = 0;
       break;
     }
