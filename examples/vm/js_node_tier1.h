@@ -345,18 +345,29 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSProto* p) {
     frames.push_back(rt->callStack[(size_t)i]);
 
   JSVal targV = fromPtr(TAG_OBJ, target);
-  if (prepFn != JS_UNDEF) {
+  static bool inPrepStack = false;
+  if (isTag(prepFn, TAG_FUNC) && !inPrepStack && rt->callDepth < 320) {
+    inPrepStack = true;
     JSArray* sites = rt->newArray((u32)frames.size());
     JSVal roots[3] = {targV, prepFn, fromPtr(TAG_ARR, sites)};
     GcFrame gf{rt->gcTop, roots, 3};
     rt->gcTop = &gf;
     for (u32 i = 0; i < (u32)frames.size(); i++)
       sites->data[i] = makeCallSiteObj(rt, frames[i]);
-    JSVal ca[2] = {targV, roots[2]};
-    JSVal res = rt->call(prepFn, fromPtr(TAG_FUNC, rt->errorCtor), ca, 2);
-    rt->setObjProp(target, rt->propStack, res);
+    ErrFrame ef;
+    rt->pushErrFrame(ef);
+    if (setjmp(ef.env) == 0) {
+      JSVal ca[2] = {roots[0], roots[2]};
+      JSVal res = rt->call(roots[1], fromPtr(TAG_FUNC, rt->errorCtor), ca, 2);
+      rt->errTop = ef.prev;
+      rt->setObjProp(target, rt->propStack, res);
+      inPrepStack = false;
+      rt->gcTop = gf.prev;
+      return;
+    }
+    rt->errTop = ef.prev;
+    inPrepStack = false;
     rt->gcTop = gf.prev;
-    return;
   }
   JSVal nv = rt->getObjProp(target, rt->propName);
   JSVal mv = rt->getObjProp(target, rt->propMessage);
@@ -1227,11 +1238,7 @@ void JSRuntime::runEventLoopTier1() {
       JSVal prevAls = alsContext;
       alsContext = tm.alsSnap;
       ErrFrame ef;
-      ef.prev = errTop;
-      ef.savedGcTop = gcTop;
-      ef.savedVTop = vtop;
-      ef.savedCallDepth = callStack.size();
-      errTop = &ef;
+      pushErrFrame(ef);
       if (setjmp(ef.env) == 0) {
         call(tm.fn, JS_UNDEF, tm.args.empty() ? nullptr : tm.args.data(), (u32)tm.args.size());
         errTop = ef.prev;
@@ -2491,11 +2498,7 @@ static JSVal natCryptoPbkdf2(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("pbkdf2 requires a callback");
   JSVal cb = a[5];
   ErrFrame ef;
-  ef.prev = rt->errTop;
-  ef.savedGcTop = rt->gcTop;
-  ef.savedVTop = rt->vtop;
-  ef.savedCallDepth = rt->callStack.size();
-  rt->errTop = &ef;
+  rt->pushErrFrame(ef);
   JSVal res = JS_UNDEF, err = JS_NULL;
   if (setjmp(ef.env) == 0) {
     res = natCryptoPbkdf2Sync(rt, th, a, 5);
@@ -3958,11 +3961,7 @@ static JSVal parsePkgJsonFile(JSRuntime* rt, const std::filesystem::path& pkgJso
   rt->gcTop = &gf;
   JSVal parsed = JS_UNDEF;
   ErrFrame ef;
-  ef.prev = rt->errTop;
-  ef.savedGcTop = rt->gcTop;
-  ef.savedVTop = rt->vtop;
-  ef.savedCallDepth = rt->callStack.size();
-  rt->errTop = &ef;
+  rt->pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
     parsed = natJsonParse(rt, JS_UNDEF, &sVal, 1);
     rt->errTop = ef.prev;
@@ -4356,11 +4355,7 @@ JSVal JSRuntime::loadModuleTier1(std::string_view reqPath, JSObject** outAsyncPr
   JSVal fn = JS_UNDEF;
   {
     ErrFrame ef;
-    ef.prev = errTop;
-    ef.savedGcTop = gcTop;
-    ef.savedVTop = vtop;
-    ef.savedCallDepth = callStack.size();
-    errTop = &ef;
+    pushErrFrame(ef);
     if (setjmp(ef.env) == 0) {
       fn = evalSource(wrapped, true);
       errTop = ef.prev;
@@ -4382,11 +4377,7 @@ JSVal JSRuntime::loadModuleTier1(std::string_view reqPath, JSObject** outAsyncPr
 
   JSVal evalRet = JS_UNDEF;
   ErrFrame ef;
-  ef.prev = errTop;
-  ef.savedGcTop = gcTop;
-  ef.savedVTop = vtop;
-  ef.savedCallDepth = callStack.size();
-  errTop = &ef;
+  pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
     JSVal args[6] = {expV, requireVal, modV, fromPtr(TAG_STR, newString(absPath)),
                      fromPtr(TAG_STR, newString(modDir)), metaV};
@@ -4424,11 +4415,7 @@ static JSVal natCreateRequireBound(JSRuntime* rt, JSVal, const JSVal* a, u32 n) 
   std::string prev = rt->currentDir;
   rt->currentDir = rt->toString(rt->curNativeCl->upvals[0]->val);
   ErrFrame ef;
-  ef.prev = rt->errTop;
-  ef.savedGcTop = rt->gcTop;
-  ef.savedVTop = rt->vtop;
-  ef.savedCallDepth = rt->callStack.size();
-  rt->errTop = &ef;
+  rt->pushErrFrame(ef);
   JSVal r = JS_UNDEF;
   if (setjmp(ef.env) == 0) {
     r = rt->requireModule(rt->toString(a[0]));
@@ -7217,11 +7204,7 @@ static const char* kWebRound5BootstrapJs = R"JS(
   };
 
   ErrFrame ef;
-  ef.prev = rt->errTop;
-  ef.savedGcTop = rt->gcTop;
-  ef.savedVTop = rt->vtop;
-  ef.savedCallDepth = rt->callStack.size();
-  rt->errTop = &ef;
+  rt->pushErrFrame(ef);
   JSVal res = JS_UNDEF;
   if (setjmp(ef.env) == 0) {
     Parser parser(src, rt);

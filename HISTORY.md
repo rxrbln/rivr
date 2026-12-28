@@ -2357,16 +2357,26 @@ Working end to end on all targets:
     `-O2`/`-Os`/`-O1` compaction, 2-level `itemCheck` peeling + BFS-prefetch
     leaf-skip `markObj`, 2-lane `IT_VF64` lockstep `nbody` + epoch-cached
     distinctness, `mandelbrot` `sqPhi` + 2-step unroll, guarded intra-BB
-    `upvalCache`, tiered OSR, and polymorphic ICs; `4.36 MB` `.text`). Passes
+    `upvalCache`, tiered OSR, and polymorphic ICs; `4.45 MB` `.text`). Passes
     9 standard JS benchmarks byte-for-byte against QuickJS and Node.js v26.8.1
-    (V8) with `--verify-ir` clean: **26.37x** QuickJS and **2.87x** Node v26
-    geomean (`12.8 ms` vs `36.6 ms`, `mandelbrot` `8.8 ms` = 6.70x Node /
-    170.10x QuickJS, `spectralnorm` `6.0 ms` = 6.10x, `json_map` `6.8 ms` =
-    3.81x Node / 1.92x QuickJS, `nsieve` 3.39x, `scimark` `21.0 ms` = 2.47x,
-    `fannkuchredux` `14.0 ms` = 2.17x, `nbody` `23.0 ms` = 1.87x,
-    `binarytrees` `25.6 ms` = 1.75x, `richards` `18.7 ms` = 1.41x, 9/9 sweep,
-    `make bench-js`), plus 100% Node.js v26.8.1 parity across all 10 Tier 1
-    categories.
+    (V8) with `--verify-ir` clean: **26.52x** QuickJS and **2.92x** Node v26
+    geomean (`12.7 ms` vs `37.2 ms`, `mandelbrot` `8.7 ms` = 7.01x Node /
+    172.31x QuickJS, `spectralnorm` `6.8 ms` = 6.02x, `json_map` `6.6 ms` =
+    4.09x, `nsieve` `7.3 ms` = 3.47x, `scimark` `21.1 ms` = 2.38x,
+    `fannkuchredux` `13.1 ms` = 2.29x, `nbody` `23.2 ms` = 1.87x,
+    `binarytrees` `26.1 ms` = 1.73x, `richards` `18.4 ms` = 1.46x, 9/9 sweep,
+    `make bench-js`), 100% Node.js v26.8.1 parity across all 10 Tier 1
+    categories, and V8 `mjsunit` (`1,845/3,296`, -67% crashes) + SpiderMonkey
+    `non262` (`966/1,791` with unmodified `shell.js`, -70% crashes, 0 timeouts)
+    & `jit-test` (`3,741/6,342`, -51% crashes, -71% timeouts) conformance
+    hardening (unified `pushErrFrame` stack/depth/cycle unwinding,
+    `ARR_BIG_SPARSE` huge sparse arrays, iterative RegExp atom reps,
+    `hoistVarDecls`, contextual `undefined`/`of`/`let` & `\uXXXX` identifier
+    escapes, `import defer`/`source` + `with`/`assert` attributes,
+    `Object.getOwnPropertyNames`/`Object.prototype.__proto__` accessor,
+    `Uint8ClampedArray` & per-kind `%TypedArray%` prototypes, ES6 `Math.*`,
+    `BigInt.asIntN`/`asUintN`, strict callable/constructor `TypeError`, and
+    lazy `.name`/`.length`).
   - `examples/vm/jvm.cc` (+ `examples/vm/jvm_tests.h`) & `examples/vm/bench-jvm/`:
     multi-class Java 8–21 JVM (`-cp` + ZIP/DEFLATE `.jar` loader & `-jar`
     `MANIFEST.MF`, `0xCAFEBABE`, thread-safe `<clinit>` once-init, lazy
