@@ -268,7 +268,7 @@ pub struct Sink {
         }
 
         [328]u8 ds;
-        i32 p = if (pr < 0) 6 else min(pr, 1000000) as i32;
+        i32 p = if (pr < 0) 6 else min(pr as i64, 1000000) as i32;
         bool es = c == 'e' || c == 'E';
         isize n = 0;
         i32 e = 0;
