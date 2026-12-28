@@ -891,7 +891,9 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
     M.features |= FT_VEC;
     M.vec.setWords(W / 8, T.wordLanes);
   }
-  if (opt.vecRegs && (T.vecSpills() || T.scalableSpills()))
+  bool spills = T.vecSpills() || T.scalableSpills();
+  M.vec.noSpill = !M.vec.bytes && !spills;
+  if (opt.vecRegs && spills)
     M.vec.regs = opt.vecRegs;
   if (opt.noLoopVec)
     M.vec.regs = 0;

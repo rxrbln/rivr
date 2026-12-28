@@ -4211,6 +4211,7 @@ struct Vectorizer : VecBase {
     pairSums();
     // chain nodes of reductions are lane values (what their paths add)
     auto lv = [&](Inst* y) { return laneValue(y) || (inLoop(y) && role[y->id] == 5); };
+    auto later = [](u32 a, u32 b) { return a == ~0u || (b != ~0u && b > a) ? b : a; };
     for (u32 j = 0; j < nb; j++) {
       Inst* x = sq[j];
       bool br = x->op == Op::CondBr || x->op == Op::Switch;
@@ -4232,12 +4233,17 @@ struct Vectorizer : VecBase {
       u32 first = x->op == Op::Store ? 1 : 0, end = count ? 1 : x->args.n, p = j;
       if (x->op == Op::Store && grp[memIdx(x)] != ~0u)
         p = at[groups[grp[memIdx(x)]].last->id];
+      Inst* deep[2] = {};
+      bool fold = U.noSpill && folded(x, deep[0], deep[1]);
+      for (u32 k = 0; k < 2 && fold; k++)
+        if (lv(deep[k]))
+          last[deep[k]->id] = later(last[deep[k]->id], j);
       for (u32 a = first; a < end; a++) {
         Inst* y = x->args[a];
         if ((mulShift(x) >= 0 && y->op == Op::Const) || role[y->id] == 4 || (dotDead.n && dotDead[y->id] == 2))
           continue;
         if (lv(y))
-          last[y->id] = last[y->id] == ~0u || p > last[y->id] ? p : last[y->id];
+          last[y->id] = later(last[y->id], fold && role[y->id] != 5 ? at[y->id] : p);
         else if (!inv[y->id]++) {
           invs.push(y);
           splatsNeeded++;
@@ -4266,7 +4272,6 @@ struct Vectorizer : VecBase {
     }
     for (const Red& r : reds)
       last[r.root->id] = at[r.root->id];
-    auto later = [](u32 a, u32 b) { return a == ~0u || (b != ~0u && b > a) ? b : a; };
     // chain extensions and first operations r op x are the vector of their
     // operand (x): it lives as long as they do
     IdVec<u8> alias;
@@ -8493,11 +8498,16 @@ struct OuterLoop : Vectorizer {
       u32 lo, hi;
     };
     Vec<Span> loops;
-    IdVec<u32> at;
+    IdVec<u32> at, last;  // last: where a fold reads it
     Vec<u32> live;
     at.assign(f->nextId, ~0u);
+    last.resize(f->nextId);
     for (u32 j = 0; j < seq.n; j++)
       at[seq[j]->id] = j;
+    Inst *p, *q;
+    for (u32 j = 0; j < seq.n && U.noSpill; j++)
+      if (folded(seq[j], p, q))
+        last[p->id] = last[q->id] = j;
     for (u32 r = 0; r < R.n; r++) {
       if (!irLoopHeader(f, R[r]))
         continue;
@@ -8562,7 +8572,7 @@ struct OuterLoop : Vectorizer {
       if (!lanes && !needSplat[x->id])
         continue;
       // to its last use, and to the end of loops around that but not around x
-      u32 end = j;
+      u32 end = std::max(j, last[x->id]);
       for (Inst* u : x->users) {
         if (dbg(u) || !inLoop(u))
           continue;

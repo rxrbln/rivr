@@ -51,6 +51,26 @@ LOOP(counter, i16, i16, (j * 77) >> 5)
 LOOP(chigh, i16, i16, ((j - 500) * 1000) >> 16)
 LOOP(cq15, i16, i16, ((j - 500) * 1000 + 0x4000) >> 15)
 
+// more factors that wait for the shifts of their products than a unit has registers
+#define EACH(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17)
+#define PRODUCT(k) const int t##k = p[i + k] * q[i + k];
+#define SHIFTED(k) + (t##k >> 11)
+__attribute__((noinline)) static void many(i16* restrict r, const i16* restrict p, const i16* restrict q, int n) {
+  for (int i = 0; i < n; i++) {
+    EACH(PRODUCT)
+    r[i] = EACH(SHIFTED);
+  }
+}
+static void check_many(void) {
+  const volatile i16 *p = a, *q = b;
+  many(d, a, b, N - 17);
+  for (int i = 0; i < N - 17; i++) {
+    int s = 0;
+    for (int k = 0; k < 18; k++) s += (p[i + k] * q[i + k]) >> 11;
+    bad += d[i] != (i16)s;
+  }
+}
+
 int main(void) {
   u32 r = 12345;
   for (int i = 0; i < N; i++) {
@@ -67,5 +87,6 @@ int main(void) {
   RUN(uhigh, ud, ua, ub), RUN(uabove, ud, ua, ub), RUN(ubelow, ud, ua, ub), RUN(uround, ud, ua, ub), RUN(uarith, d, ua, ub), NL;
   RUN(whigh, wd, wa, wb), RUN(wq31, wd, wa, wb), RUN(wq16, wd, wa, wb), RUN(xhigh, xd, xa, xb), RUN(xq16, xd, xa, xb), NL;
   RUN(counter, d, a, b), RUN(chigh, d, a, b), RUN(cq15, d, a, b), NL;
+  bad = 0, check_many(), I(bad), NL;
   return 0;
 }
