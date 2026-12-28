@@ -37,7 +37,7 @@ fn bool inspect(*u8 path) {
 }
 
 fn isize main(isize argc, **u8 argv) {
-    Args a("blkid", "[OPTION]... [DEVICE]...", "Identify ext, FAT, exFAT, Btrfs and XFS volumes.",
+    Args a("blkid", "[OPTION]... [DEVICE]...", "Identify ext, FAT, exFAT, Btrfs, ReiserFS, swap, LUKS, ISO9660 and XFS volumes.",
         &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
     if (output != null && strcmp(output, "full") != 0 && strcmp(output, "value") != 0)

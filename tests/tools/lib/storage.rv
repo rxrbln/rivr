@@ -128,6 +128,7 @@ fn uuid(*String out, *u8 p) {
 pub struct Volume {
     String label, id;
     *u8 kind;
+    u64 sig_off, sig_len;
 
     fn name(*u8 p, isize n) {
         while (n > 0 && p[n - 1] == ' ')
@@ -150,43 +151,86 @@ pub struct Volume {
         }
     }
 
-    // Primary superblocks and FAT boot parameter blocks, without mounting the device.
-    fn bool probe(*u8 path) {
-        i64 fd = open(path);
-        if (fd < 0)
+    // Primary superblocks and FAT boot parameter blocks starting at byte offset `base`.
+    fn bool probe_fd(i64 fd, u64 base) {
+        label.clear();
+        id.clear();
+        kind = null;
+        sig_off = 0;
+        sig_len = 0;
+        [4096]u8 buf;
+        if (lseek(fd, base as i64, SEEK_SET) != base as i64)
             return false;
-        defer close(fd);
-        [2048]u8 buf;
         i64 got = read_full(fd, &buf[0], sizeof(buf));
         if (got < 512)
             return false;
         if mem_eq(&buf[0], "XFSB", 4) {
             kind = "xfs";
+            sig_off = 0;
+            sig_len = 4;
             uuid(&id, &buf[32]);
             name(&buf[108], 12);
             return true;
         }
-        if got >= sizeof(buf) as i64 {
+        if mem_eq(&buf[0], "LUKS\xba\xbe", 6) {
+            kind = "crypto_LUKS";
+            sig_off = 0;
+            sig_len = 6;
+            return true;
+        }
+        if load_le32(&buf[0]) == 0x73717368 {
+            kind = "squashfs";
+            sig_off = 0;
+            sig_len = 4;
+            return true;
+        }
+        if got >= 2048 {
             *u8 sb = &buf[1024];
             if load_le16(&sb[56]) == 0xef53 && load_le32(&sb[24]) <= 6 && load_le32(&sb[4]) != 0 &&
                     load_le32(&sb[32]) != 0 {
                 u32 incompat = load_le32(&sb[96]);
                 kind = if ((incompat & 0x2c0) != 0) "ext4" else if ((load_le32(&sb[92]) & 4) !=
                     0) "ext3" else "ext2";
+                sig_off = 1024 + 56;
+                sig_len = 2;
                 uuid(&id, &sb[104]);
                 name(&sb[120], 16);
                 return true;
             }
+            if mem_eq(sb, "H+", 2) || mem_eq(sb, "HX", 2) {
+                kind = "hfsplus";
+                sig_off = 1024;
+                sig_len = 2;
+                return true;
+            }
+        }
+        if got >= 4096 && mem_eq(&buf[4086], "SWAPSPACE2", 10) {
+            kind = "swap";
+            sig_off = 4086;
+            sig_len = 10;
+            uuid(&id, &buf[1036]);
+            name(&buf[1052], 16);
+            return true;
         }
         if load_le16(&buf[510]) == 0xaa55 {
             if mem_eq(&buf[3], "EXFAT   ", 8) {
                 kind = "exfat";
+                sig_off = 3;
+                sig_len = 8;
                 serial(&buf[100]);
+                return true;
+            }
+            if mem_eq(&buf[3], "NTFS    ", 8) {
+                kind = "ntfs";
+                sig_off = 3;
+                sig_len = 8;
                 return true;
             }
             bool fat32 = mem_eq(&buf[82], "FAT32   ", 8);
             if fat32 || mem_eq(&buf[54], "FAT12   ", 8) || mem_eq(&buf[54], "FAT16   ", 8) {
                 kind = "vfat";
+                sig_off = if (fat32) 82 else 54;
+                sig_len = if (fat32) 5 else 4;
                 isize offset = if (fat32) 71 else 43;
                 serial(&buf[offset - 4]);
                 if (!mem_eq(&buf[offset], "NO NAME    ", 11))
@@ -194,15 +238,60 @@ pub struct Volume {
                 return true;
             }
         }
-        const i64 BTRFS_SUPER = 65536;
-        if lseek(fd, BTRFS_SUPER, SEEK_SET) == BTRFS_SUPER &&
-                read_full(fd, &buf[0], sizeof(buf)) == sizeof(buf) as i64 &&
-                mem_eq(&buf[64], "_BHRfS_M", 8) {
-            kind = "btrfs";
-            uuid(&id, &buf[32]);
-            name(&buf[299], 256);
+        // ReiserFS v3.5 legacy 8 KiB superblock
+        const u64 REISER_OLD = 8192;
+        if lseek(fd, (base + REISER_OLD) as i64, SEEK_SET) == (base + REISER_OLD) as i64 &&
+                read_full(fd, &buf[0], 256) >= 64 && mem_eq(&buf[52], "ReIsErFs", 9) {
+            kind = "reiserfs";
+            sig_off = REISER_OLD + 52;
+            sig_len = 9;
             return true;
         }
+        // ISO 9660 Primary Volume Descriptor at 32 KiB
+        const u64 ISO_PVD = 32768;
+        if lseek(fd, (base + ISO_PVD) as i64, SEEK_SET) == (base + ISO_PVD) as i64 &&
+                read_full(fd, &buf[0], 128) >= 72 && buf[0] == 1 && mem_eq(&buf[1], "CD001", 5) {
+            kind = "iso9660";
+            sig_off = ISO_PVD + 1;
+            sig_len = 5;
+            name(&buf[40], 32);
+            return true;
+        }
+        // Btrfs and ReiserFS v3.6/v3.5 primary superblocks at 64 KiB
+        const u64 SUPER_64K = 65536;
+        if lseek(fd, (base + SUPER_64K) as i64, SEEK_SET) == (base + SUPER_64K) as i64 &&
+                read_full(fd, &buf[0], 2048) >= 1024 {
+            if mem_eq(&buf[64], "_BHRfS_M", 8) {
+                kind = "btrfs";
+                sig_off = SUPER_64K + 64;
+                sig_len = 8;
+                uuid(&id, &buf[32]);
+                name(&buf[299], 256);
+                return true;
+            }
+            if mem_eq(&buf[52], "ReIsEr2Fs", 10) || mem_eq(&buf[52], "ReIsEr3Fs", 10) {
+                kind = "reiserfs";
+                sig_off = SUPER_64K + 52;
+                sig_len = 10;
+                uuid(&id, &buf[84]);
+                name(&buf[100], 16);
+                return true;
+            }
+            if mem_eq(&buf[52], "ReIsErFs", 9) {
+                kind = "reiserfs";
+                sig_off = SUPER_64K + 52;
+                sig_len = 9;
+                return true;
+            }
+        }
         false
+    }
+
+    fn bool probe(*u8 path) {
+        i64 fd = open(path);
+        if (fd < 0)
+            return false;
+        defer close(fd);
+        probe_fd(fd, 0)
     }
 }

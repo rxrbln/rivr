@@ -15,10 +15,12 @@ import std.args;
 import std.crypto;
 import std.deflate;
 import std.termios;
+import lib.storage;
 
 struct Opts {
     bool dry, list;
     i64 ssize;
+    *u8 wipe;
 }
 
 Opts o;
@@ -28,6 +30,8 @@ const []Opt OPTS = [
     "logical sector size (default: the device's, else 512)" },
     { 'l', "list", null, Kind.Flag, { .flag = &o.list }, "show the tables of all DEVICEs" },
     { 'n', "dry-run", null, Kind.Flag, { .flag = &o.dry }, "write no change to the disk" },
+    { 'w', "wipe", "MODE", Kind.Str, { .str = &o.wipe },
+    "wipe existing filesystem signatures: auto, always or never (default: auto)" },
 ];
 
 enum Label { None, Mbr, Gpt, Apm, Sun, Sgi }
@@ -60,12 +64,17 @@ struct Part {
     [APM_TAIL]u8 tail;
 }
 
+struct Wipe {
+    u64 off, len;
+}
+
 struct Disk {
     *u8 path, raw;  // raw: sector 0 as read, the base of the label written
     i64 fd;
     u64 bytes, ss, devss, oldss, n, align, first, last;
     Label label, ondisk;
     Vec<Part> parts;  // slots; MBR: 4 primaries, then the logicals by position
+    Vec<Wipe> wipes;  // queued filesystem signature wipes applied on write
     u32 mbrid;
     [16]u8 dguid;
     u64 gptents, apmmap, heads, spt, spc, cyls, nacyl;
@@ -1244,6 +1253,21 @@ fn bool write_disk() {
     }
     if (!ok)
         return if (ioerr != 0) err("writing %s: %s", d.path, strerror(ioerr)) else false;
+    if d.wipes.len() > 0 {
+        [64]u8 zeros;
+        mem_set(&zeros[0], 0, sizeof(zeros));
+        for (isize i = 0; i < d.wipes.len(); i += 1) {
+            Wipe w = *d.wipes.at(i);
+            u64 done = 0;
+            while done < w.len {
+                u64 n = if (w.len - done < sizeof(zeros) as u64) w.len - done else sizeof(zeros) as u64;
+                if (!io_at(true, w.off + done, &zeros[0], n))
+                    return err("wiping %s: %s", d.path, strerror(ioerr));
+                done += n;
+            }
+        }
+        d.wipes.clear();
+    }
     if d.blockdev {
         sync();
         if (ioctl(d.fd, BLKRRPART, null) < 0)
@@ -1399,12 +1423,44 @@ fn bool create(Label l, *Str a, isize na) {
     true
 }
 
+fn check_existing_fs(*u8 subject, u64 base) {
+    Volume v;
+    if (!v.probe_fd(d.fd, base))
+        return;
+    warn("%s contains a %s signature", subject, v.kind);
+    bool do_wipe = false;
+    if (o.wipe != null && strcmp(o.wipe, "always") == 0) {
+        do_wipe = true;
+    } else if (o.wipe != null && strcmp(o.wipe, "never") == 0) {
+        do_wipe = false;
+    } else if isatty(stdin) {
+        printf("Do you want to remove the signature? [Y]es/[N]o: ");
+        u8 ch = 0, first = 0;
+        while read(stdin, &ch, 1) == 1 {
+            if (first == 0 && ch != ' ' && ch != '\t')
+                first = ch;
+            if (ch == '\n')
+                break;
+        }
+        if (first == 'y' || first == 'Y')
+            do_wipe = true;
+    } else {
+        warn("use -w always or wipefs to remove the %s signature", v.kind);
+    }
+    if do_wipe {
+        Wipe w = { base + v.sig_off, v.sig_len };
+        d.wipes.push(w);
+        printf("The signature will be removed by a write command.\n");
+    }
+}
+
 fn bool cmd_new(*Str a, isize na) {
     if (na == 0)
         return err("'new' needs the label: mbr, gpt, apm, sun or sgi");
     Label l = find_label(a[0]);
     if (l == Label.None)
         return err("unknown label '%.*s': mbr, gpt, apm, sun or sgi", a[0].n as i32, a[0].p);
+    check_existing_fs(d.path, 0);
     if (!create(l, &a[1], na - 1))
         return false;
     printf("new %s partition table, sectors %u-%u usable\n", label_name(l), d.first, d.last);
@@ -1595,6 +1651,9 @@ fn bool cmd_add(*Str a, isize na) {
         return false;
     d.dirty = true;
     print_part_line("added", slot);
+    [32]u8 psubj;
+    snprintf(&psubj[0], countof(psubj), "partition #%d", number_of(slot));
+    check_existing_fs(&psubj[0], np.start * d.ss);
     true
 }
 
@@ -2056,6 +2115,7 @@ fn close_disk() {
     free(d.raw);
     d.raw = null;
     d.parts.clear();
+    d.wipes.clear();
 }
 
 fn isize main(isize argc, **u8 argv) {
@@ -2063,6 +2123,8 @@ fn isize main(isize argc, **u8 argv) {
         "Show and edit the partition table (mbr, gpt, apm, sun, sgi) of DEVICE: the COMMANDs run in order, their changes are written at the end; '-' reads them from stdin, one per line. Without COMMANDs a terminal gets a prompt, else the table is shown. The command 'help' lists the commands.",
         &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
+    if (o.wipe != null && strcmp(o.wipe, "auto") != 0 && strcmp(o.wipe, "always") != 0 && strcmp(o.wipe, "never") != 0)
+        usage_error("unknown wipe mode (use auto, always or never)");
     if (a.operands == 0)
         usage_error("missing DEVICE");
     Disk disk;
