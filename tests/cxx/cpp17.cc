@@ -2,6 +2,7 @@
 // =default/=delete, auto, decltype, trailing return, structured bindings, range-for, if/switch init,
 // if constexpr, rvalue refs, variadic templates, type traits, lambdas, conversion ops, braced init
 // flags: -std=c++17
+// modes: ext
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "tests/c/rt.h"

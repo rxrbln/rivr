@@ -6237,6 +6237,8 @@ struct Vectorizer : VecBase {
           condbr(cur, cond, t, exit);
           curCopies = 0;
           body(t, i, 0, k(t, lanes / 2));
+          for (Inst* x : t->insts)
+            x->guess |= x->op == Op::VLoad || x->op == Op::VStore;
           Inst* ni = mkW(t, Op::Add, i, k(t, lanes / 2));
           br(t, exit);
           Inst* e = mkW(exit, Op::Phi);
