@@ -41,7 +41,7 @@ N long long dotl(L* a, L* b) {
 // narrow lanes extended by sign and zero
 N int narrow(H* a, B* b) {
   H v = *a + *a;
-  B w = *b - 1;
+  B w = *b ^ 1;
   return v[3] + (unsigned short)v[4] * 2 + w[5] + (unsigned char)w[15];
 }
 N long long wide(V* a) {
@@ -145,6 +145,11 @@ N int most(int* a, int n) {
       I((long long)((p)[q] * 4)); \
     NL;                           \
   } while (0)
+// a mask and its complement, one of them combined with another compare
+N void either(H* o, const H* a, const H* b) {
+  H x = *a, y = *b;
+  *o = ((x > 2) & (x != y)) | (~(x > 2) & y);
+}
 int main(void) {
   F f[4] = {{1, 2, 3, 4}, {5, 6, 7, 8}, {-1, 0, 0.5f, 9}, {2, 2, 2, 2}}, r[4];
   D d[2] = {{1.5, 2.5}, {-3, 4}}, e[2];
@@ -207,5 +212,8 @@ int main(void) {
   for (int n = 0; n < 4; n++)
     I(most((int*)v, n));
   NL;
+  H g = {9, 8, 3, 7, 6, 6, 5, 4}, o1;
+  either(&o1, &h, &g);
+  SHOW((short*)&o1, 8);
   return 0;
 }

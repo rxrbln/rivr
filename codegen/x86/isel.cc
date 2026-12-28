@@ -2649,12 +2649,13 @@ struct Sel : ISel {
   }
   bool loneNot(Inst* x) { return x->op == ::Op::Not && isVecTy(x->ty) && realUsers(x) == 1; }
   // a vector not whose only user is an and in its block: part of a pandn;
-  // of an and of two such nots the first, the second is computed
+  // of an and of two such nots the first, the second is computed; not of an and
+  // that a blend takes in (muxFold)
   RIVR_NOINLINE bool andNot(Inst* x) {
     if (!loneNot(x))
       return false;
     for (Inst* u : x->users)
-      if (u->op == ::Op::And && u->bb == x->bb && isVecTy(u->ty) && u->args[0] != u->args[1])
+      if (u->op == ::Op::And && u->bb == x->bb && isVecTy(u->ty) && u->args[0] != u->args[1] && muxFold[u->id] != 1)
         return u->args[0] == x || !loneNot(u->args[0]) || u->args[0]->bb != u->bb;
     return false;
   }
