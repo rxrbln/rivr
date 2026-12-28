@@ -6,10 +6,34 @@
 #include "codegen/jit.h"
 #include "codegen/target.h"
 #include "comp/ir.h"
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#ifdef __linux__
+#include <pthread.h>
+#endif
+
+inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
+#ifdef __linux__
+  pthread_attr_t attr;
+  if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+    void* addr = nullptr;
+    size_t sz = 0;
+    uintptr_t lim = 0;
+    if (pthread_attr_getstack(&attr, &addr, &sz) == 0 && addr && sz > 256u * 1024u)
+      lim = (uintptr_t)addr + (sz > reserveBytes * 2u ? reserveBytes : sz / 4u);
+    pthread_attr_destroy(&attr);
+    return lim;
+  }
+#endif
+  return 0;
+}
+
+inline size_t vmAdaptiveGcThreshold(size_t live, size_t minThresh, size_t maxThresh, size_t mul = 4) {
+  return std::clamp<size_t>(live * mul, minThresh, maxThresh);
+}
 
 inline double vmNowMs() {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -172,6 +196,33 @@ struct VmIRBuilder {
   }
   [[gnu::noinline]] Inst* ret(Block* b, Inst* v = nullptr) const {
     return v ? f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, v) : f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc);
+  }
+  [[gnu::noinline]] Inst* emitFastBumpAlloc(Block*& b, Block* slowB, void* bumpP, void* endP, void* flP, size_t elemSz,
+                                            size_t nextOff, u8 bumpTc, u8 nextTc) const {
+    Inst* bumpAddr = cW(b, (i64)(uintptr_t)bumpP);
+    Inst* ptr = ld(b, bumpAddr, IT_W, bumpTc, 8);
+    Inst* end = ld(b, cW(b, (i64)(uintptr_t)endP), IT_W, bumpTc, 8);
+    Block *bBump = f->newBlock(nullptr), *bTryFree = f->newBlock(nullptr), *bFree = f->newBlock(nullptr),
+          *bOk = f->newBlock(nullptr);
+    condBr(b, bin(b, Op::LtU, IT_W, ptr, end), bBump, bTryFree, VM_PROB_LIKELY);
+    st(bBump, bumpAddr, bin(bBump, Op::Add, IT_W, ptr, cW(bBump, (i64)elemSz)), bumpTc, 8);
+    br(bBump, bOk);
+    Inst* flAddr = cW(bTryFree, (i64)(uintptr_t)flP);
+    Inst* fPtr = ld(bTryFree, flAddr, IT_W, bumpTc, 8);
+    condBr(bTryFree, bin(bTryFree, Op::Ne, IT_W, fPtr, cW(bTryFree, 0)), bFree, slowB, VM_PROB_LIKELY);
+    Inst* nxt = ldOff(bFree, fPtr, (i64)nextOff, IT_W, nextTc, 8);
+    st(bFree, flAddr, nxt, bumpTc, 8);
+    br(bFree, bOk);
+    b = bOk;
+    return phi2(bOk, IT_W, ptr, fPtr);
+  }
+  [[gnu::noinline]] void emitStackCheck(Block*& b, Inst* spAddr, uintptr_t limit, u32 throwIdx,
+                                        std::initializer_list<Inst*> args) const {
+    Block *bOk = f->newBlock(nullptr), *bErr = f->newBlock(nullptr);
+    condBr(b, bin(b, Op::LtU, IT_W, spAddr, cW(b, (i64)limit)), bErr, bOk, VM_PROB_UNLIKELY);
+    call(bErr, throwIdx, IT_W, args);
+    br(bErr, bOk);
+    b = bOk;
   }
 };
 
