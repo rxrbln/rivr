@@ -1149,6 +1149,8 @@ struct Vectorizer : VecBase {
     Inst *a, *b;
     return (U.abd & S) || (U.caps[vty(x) - IT_V8] & (VC_UMIN | VC_ADD)) == (VC_UMIN | VC_ADD) ? absDiff(x, a, b) : false;
   }
+  // x is made of the lanes it is the difference of: not an Abs of a difference that fits them
+  bool diffOfOperands(Inst* x) { return absDiffOp(x) && (x->op != Op::Abs || (U.abd & S) || !exact(x->args[0], true)); }
   RIVR_NOINLINE Inst* absDiffInst(Block* b, Inst* x) {
     Inst *p, *q;
     absDiff(x, p, q);
@@ -3573,6 +3575,27 @@ struct Vectorizer : VecBase {
     return true;
   }
 
+  // whether the code for x reads p and q, operands of what it takes in, instead of its own
+  RIVR_NOINLINE bool folded(Inst* x, Inst*& p, Inst*& q) {
+    if (role[x->id] == 5) {
+      if (x->op != Op::Add)
+        return false;
+      if (reds[chain[x->id]].prod)
+        return prodTerm(redX(x), p, q);
+      Inst* t = redX(x);
+      while (isExt(t))
+        t = t->args[0];
+      return dotDead.n && dotDead[t->id] && absDiff(t, p, q);
+    }
+    if (role[x->id] != 1)
+      return false;
+    if (Inst* s = avgSum(x)) {
+      p = s->args[0];
+      q = s->args[1];
+      return true;
+    }
+    return diffOfOperands(x) && absDiff(x, p, q);
+  }
   // lane values a * iv + b (a constant, b invariant), of the
   // counter by sums, differences, negations, constant products, left shifts
   // and extensions that are the lanes; those with other users become vector
@@ -3628,16 +3651,23 @@ struct Vectorizer : VecBase {
       coef[x->id] = (i64)a;
     }
     // the affine values that other lane values, stores or reductions use
+    auto uses = [&](Inst* y) {
+      if (laneValue(y) && aff[y->id] == 1) {
+        aff[y->id] = 2;
+        inds.push(Ind{y, nullptr, nullptr});
+      }
+    };
     for (Inst* x : seq) {
-      if (x->dead || dbg(x))
+      if (x->dead || dbg(x) || (laneValue(x) && aff[x->id]) ||
+          !(role[x->id] == 1 || role[x->id] == 5 || x->op == Op::Store || x->op == Op::CondBr || x->op == Op::Switch))
         continue;
-      Inst* s = role[x->id] == 1 ? avgSum(x) : nullptr;
-      for (Inst* y : (s ? s : x)->args)
-        if (laneValue(y) && aff[y->id] == 1 && !(laneValue(x) && aff[x->id]) &&
-            (role[x->id] == 1 || role[x->id] == 5 || x->op == Op::Store || x->op == Op::CondBr || x->op == Op::Switch)) {
-          aff[y->id] = 2;
-          inds.push(Ind{y, nullptr, nullptr});
-        }
+      Inst *p, *q;
+      if (folded(x, p, q)) {
+        uses(p);
+        uses(q);
+      } else
+        for (Inst* y : x->args)
+          uses(y);
     }
     if (!U.bytes) {
       std::swap(aff, wholeAff);
@@ -4060,7 +4090,7 @@ struct Vectorizer : VecBase {
       return make(b, U.caps[t - IT_V8] & VC_UMIN ? Op::UMin : Op::SMin, t, s, m);
     }
     if (x->op == Op::Abs)
-      return absDiffOp(x) && ((U.abd & S) || !exact(x->args[0], true)) ? absDiffInst(b, x) : make(b, Op::Abs, t, a);
+      return diffOfOperands(x) ? absDiffInst(b, x) : make(b, Op::Abs, t, a);
     if (f16Max && x->op == Op::FMax)
       return make(b, Op::SMax, t, a, vec(x->args[1]));
     if (x->op == Op::SMin || x->op == Op::SMax || x->op == Op::UMin || x->op == Op::UMax)
