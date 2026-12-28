@@ -15744,6 +15744,221 @@ __attribute__((noinline, cold)) static int runJvmCore8Tests(bool verifyIr, bool 
     gHeap.freeAll();
   }
 
+  // C8-6: Java 11+ JEP 181 invokevirtual on private methods, Boolean.TRUE/FALSE identity, Arrays.setAll lambda JIT
+  {
+    JvmRuntime rt;
+    initRuntimeStreams(rt);
+    ClassWriter base("PrivBase");
+    uint16_t mObjInit = base.mref("java/lang/Object", "<init>", "()V");
+    uint16_t mPrivSecret = base.mref("PrivBase", "secret", "(I)I");
+    {
+      ByteBuf c;
+      c.u1(0x2a);
+      c.isp(mObjInit);
+      c.u1(0xb1);
+      base.addMethod(0x0001, "<init>", "()V", 2, 1, c);
+    }
+    {
+      // private int secret(int x) { return x + 10; }
+      ByteBuf c;
+      c.put({0x1b, 0x10, 10, 0x60, 0xac});
+      base.addMethod(0x0002, "secret", "(I)I", 2, 2, c);
+    }
+    {
+      // public int callSecret(int x) { return this.secret(x); } using invokevirtual (0xb6) per JEP 181
+      ByteBuf c;
+      c.put({0x2a, 0x1b});
+      c.iv(mPrivSecret);
+      c.u1(0xac);
+      base.addMethod(0x0001, "callSecret", "(I)I", 2, 2, c);
+    }
+    {
+      // public static int callOn(PrivBase p, int x) { return p.secret(x); } using invokevirtual (0xb6)
+      ByteBuf c;
+      c.put({0x2a, 0x1b});
+      c.iv(mPrivSecret);
+      c.u1(0xac);
+      base.addMethod(0x0009, "callOn", "(LPrivBase;I)I", 2, 2, c);
+    }
+
+    ClassWriter sub("PrivSub", "PrivBase");
+    uint16_t mBaseInit = sub.mref("PrivBase", "<init>", "()V");
+    {
+      ByteBuf c;
+      c.u1(0x2a);
+      c.isp(mBaseInit);
+      c.u1(0xb1);
+      sub.addMethod(0x0001, "<init>", "()V", 2, 1, c);
+    }
+    {
+      // public int secret(int x) { return x + 999; } (does NOT override PrivBase.secret)
+      ByteBuf c;
+      c.put({0x1b, 0x11, 0x03, 0xe7, 0x60, 0xac});
+      sub.addMethod(0x0001, "secret", "(I)I", 2, 2, c);
+    }
+
+    ClassWriter cw("AwfyCompatTest");
+    uint16_t cBase = cw.addClass("PrivBase"), cSub = cw.addClass("PrivSub");
+    uint16_t cObj = cw.addClass("java/lang/Object"), cInt = cw.addClass("java/lang/Integer");
+    uint16_t cNpe = cw.addClass("java/lang/NullPointerException");
+    uint16_t mBInit = cw.mref("PrivBase", "<init>", "()V"), mSInit = cw.mref("PrivSub", "<init>", "()V");
+    uint16_t mCallSec = cw.mref("PrivBase", "callSecret", "(I)I");
+    uint16_t mCallOn = cw.mref("PrivBase", "callOn", "(LPrivBase;I)I");
+    uint16_t mSubSec = cw.mref("PrivSub", "secret", "(I)I");
+    uint16_t fBoolT = cw.fref("java/lang/Boolean", "TRUE", "Ljava/lang/Boolean;");
+    uint16_t fBoolF = cw.fref("java/lang/Boolean", "FALSE", "Ljava/lang/Boolean;");
+    uint16_t mBoolValOf = cw.mref("java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;");
+    uint16_t mBoolVal = cw.mref("java/lang/Boolean", "booleanValue", "()Z");
+    uint16_t mIntValOf = cw.mref("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;");
+    uint16_t mIntVal = cw.mref("java/lang/Integer", "intValue", "()I");
+    uint16_t mSetAllI = cw.mref("java/util/Arrays", "setAll", "([ILjava/util/function/IntUnaryOperator;)V");
+    uint16_t mSetAllR = cw.mref("java/util/Arrays", "setAll", "([Ljava/lang/Object;Ljava/util/function/IntFunction;)V");
+    uint16_t mLmf = cw.mref("java/lang/invoke/LambdaMetafactory", "metafactory",
+                            "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;"
+                            "Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)"
+                            "Ljava/lang/invoke/CallSite;");
+    uint16_t mhLmf = cw.addMethodHandle(6, mLmf);
+    uint16_t mhLamI = cw.addMethodHandle(6, cw.mref("AwfyCompatTest", "lamInt", "(II)I"));
+    uint16_t bsmI = cw.addBootstrapMethod(mhLmf, {cw.addMethodType("(I)I"), mhLamI, cw.addMethodType("(I)I")});
+    uint16_t idLamI = cw.addInvokeDynamic(bsmI, "applyAsInt", "(I)Ljava/util/function/IntUnaryOperator;");
+    uint16_t mhLamR = cw.addMethodHandle(6, cw.mref("AwfyCompatTest", "lamRef", "(I)Ljava/lang/Object;"));
+    uint16_t bsmR = cw.addBootstrapMethod(mhLmf, {cw.addMethodType("(I)Ljava/lang/Object;"), mhLamR, cw.addMethodType("(I)Ljava/lang/Object;")});
+    uint16_t idLamR = cw.addInvokeDynamic(bsmR, "apply", "()Ljava/util/function/IntFunction;");
+    {
+      // private static int lamInt(int mul, int i) { return i * mul + 1; }
+      ByteBuf c;
+      c.put({0x1b, 0x1a, 0x68, 0x04, 0x60, 0xac});
+      cw.addMethod(0x000a, "lamInt", "(II)I", 2, 2, c);
+    }
+    {
+      // private static Object lamRef(int i) { return Integer.valueOf(i + 10); }
+      ByteBuf c;
+      c.put({0x1a, 0x10, 10, 0x60});
+      c.is(mIntValOf);
+      c.u1(0xb0);
+      cw.addMethod(0x000a, "lamRef", "(I)Ljava/lang/Object;", 2, 1, c);
+    }
+    {
+      ByteBuf c;
+      c.put({0x03, 0x3b});  // loc 0 = mask
+      // +1: new PrivBase().callSecret(5) == 15
+      c.nw(cBase);
+      c.u1(0x59);
+      c.isp(mBInit);
+      c.u1(0x08);
+      c.iv(mCallSec);
+      c.put({0x10, 15});
+      size_t b0 = c.br(0xa0);
+      c.put({0x1a, 0x04, 0x80, 0x3b});
+      c.patchBrHere(b0);
+      // +2: new PrivSub().callSecret(5) == 15 (NOT 1004!)
+      c.nw(cSub);
+      c.u1(0x59);
+      c.isp(mSInit);
+      c.u1(0x4c);  // loc 1 = sub
+      c.put({0x2b, 0x08});
+      c.iv(mCallSec);
+      c.put({0x10, 15});
+      size_t b1 = c.br(0xa0);
+      c.put({0x1a, 0x05, 0x80, 0x3b});
+      c.patchBrHere(b1);
+      // +4: sub.secret(5) == 1004
+      c.put({0x2b, 0x08});
+      c.iv(mSubSec);
+      c.put({0x11, 0x03, 0xec});
+      size_t b2 = c.br(0xa0);
+      c.put({0x1a, 0x07, 0x80, 0x3b});
+      c.patchBrHere(b2);
+      // +8: PrivBase.callOn(null, 5) throws NullPointerException
+      uint16_t trySt = (uint16_t)c.pos();
+      c.put({0x01, 0x08});
+      c.is(mCallOn);
+      c.u1(0x57);
+      uint16_t tryEd = (uint16_t)c.pos();
+      size_t gEnd = c.br(0xa7);
+      uint16_t catchPc = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x10, 8, 0x80, 0x3b});
+      c.patchBrHere(gEnd);
+      // +16: Boolean.valueOf(true) == Boolean.TRUE && Boolean.valueOf(false) == Boolean.FALSE && TRUE != FALSE && TRUE.booleanValue() && !FALSE.booleanValue()
+      c.u1(0x04);
+      c.is(mBoolValOf);
+      c.gs(fBoolT);
+      size_t b3a = c.br(0xa6);
+      c.u1(0x03);
+      c.is(mBoolValOf);
+      c.gs(fBoolF);
+      size_t b3b = c.br(0xa6);
+      c.gs(fBoolT);
+      c.gs(fBoolF);
+      size_t b3c = c.br(0xa5);
+      c.gs(fBoolT);
+      c.iv(mBoolVal);
+      size_t b3d = c.br(0x99);
+      c.gs(fBoolF);
+      c.iv(mBoolVal);
+      size_t b3e = c.br(0x9a);
+      c.put({0x1a, 0x10, 16, 0x80, 0x3b});
+      c.patchBrHere(b3a);
+      c.patchBrHere(b3b);
+      c.patchBrHere(b3c);
+      c.patchBrHere(b3d);
+      c.patchBrHere(b3e);
+      // +32: Arrays.setAll(new int[5], i -> i * 3 + 1) -> sum == 35
+      c.put({0x08, 0xbc, 10, 0x4d});  // loc 2 = int[5]
+      c.put({0x2c, 0x06});
+      c.op2(0xba, idLamI);
+      c.u2(0);
+      c.is(mSetAllI);
+      c.put({0x03, 0x3e, 0x03, 0x36, 4});  // loc 3 = sum, loc 4 = i
+      size_t lp1 = c.pos();
+      c.put({0x15, 4, 0x08});
+      size_t b4e = c.br(0xa2);
+      c.put({0x1d, 0x2c, 0x15, 4, 0x2e, 0x60, 0x3e, 0x84, 4, 1});
+      c.patchBr(c.br(0xa7), lp1);
+      c.patchBrHere(b4e);
+      c.put({0x1d, 0x10, 35});
+      size_t b4 = c.br(0xa0);
+      c.put({0x1a, 0x10, 32, 0x80, 0x3b});
+      c.patchBrHere(b4);
+      // +64: Arrays.setAll(new Object[4], i -> Integer.valueOf(i + 10)) -> sum == 46
+      c.u1(0x07);
+      c.anew(cObj);
+      c.u1(0x4d);  // loc 2 = Object[4]
+      c.u1(0x2c);
+      c.op2(0xba, idLamR);
+      c.u2(0);
+      c.is(mSetAllR);
+      c.put({0x03, 0x3e, 0x03, 0x36, 4});
+      size_t lp2 = c.pos();
+      c.put({0x15, 4, 0x07});
+      size_t b5e = c.br(0xa2);
+      c.put({0x1d, 0x2c, 0x15, 4, 0x32});
+      c.u1(0xc0);
+      c.u2(cInt);
+      c.iv(mIntVal);
+      c.put({0x60, 0x3e, 0x84, 4, 1});
+      c.patchBr(c.br(0xa7), lp2);
+      c.patchBrHere(b5e);
+      c.put({0x1d, 0x10, 46});
+      size_t b5 = c.br(0xa0);
+      c.put({0x1a, 0x10, 64, 0x80, 0x3b});
+      c.patchBrHere(b5);
+      c.put({0x1a, 0xac});
+      cw.addMethod(0x0009, "test", "()I", 6, 5, c, {{trySt, tryEd, catchPc, cNpe}});
+    }
+
+    if (!base.loadInto(rt) || !sub.loadInto(rt) || !cw.loadInto(rt))
+      return fprintf(stderr, "FAIL AwfyCompatTest load\n"), 1;
+    rt.eagerJitAll = false;
+    JvmJit jit;
+    if (!jit.compile(rt, verifyIr, dumpIr))
+      return fprintf(stderr, "FAIL AwfyCompatTest JIT compile\n"), 1;
+    JClass* tc = rt.findClass("AwfyCompatTest");
+    if (!runBoth(rt, tc, "test", "()I", {}, 127))
+      return 1;
+    gHeap.freeAll();
+  }
+
   return 0;
 }
 

@@ -1923,6 +1923,8 @@ struct JvmRuntime {
                             {"SIZE", 32},
                             {"BYTES", 4}});
     clsBoolean = addBoxedCls("java/lang/Boolean", clsObject, "Z", true, {});
+    addBuiltinStaticField(clsBoolean, "TRUE", "Ljava/lang/Boolean;", 0);
+    addBuiltinStaticField(clsBoolean, "FALSE", "Ljava/lang/Boolean;", 0);
     clsCharacter = addBoxedCls("java/lang/Character", clsObject, "C", true,
                                {{"MIN_HIGH_SURROGATE", 0xD800}, {"MAX_HIGH_SURROGATE", 0xDBFF}, {"MIN_LOW_SURROGATE", 0xDC00}, {"MAX_LOW_SURROGATE", 0xDFFF}, {"MIN_SURROGATE", 0xD800}, {"MAX_SURROGATE", 0xDFFF}, {"SIZE", 16}, {"BYTES", 2}});
     for (auto [sn, sv] : std::initializer_list<std::pair<const char*, uint64_t>>{{"MIN_RADIX", 2}, {"MAX_RADIX", 36}, {"MIN_SUPPLEMENTARY_CODE_POINT", 0x10000}, {"MAX_CODE_POINT", 0x10FFFF}})
@@ -3574,6 +3576,18 @@ struct JvmRuntime {
       if (JMethod* m = findOwnMethod(cur, n, d); m && !m->isPrivate && !m->isStatic)
         return m->isAbstract ? nullptr : m;
     return findIfaceDefaultMethod(dynCls, n, d);
+  }
+
+  // JVMS §6.5 (Java 11+ JEP 181): invokevirtual/invokeinterface on a private method resolves non-virtually on refCls.
+  JMethod* findPrivateMethod(JClass* c, const std::string& n, const std::string& d) {
+    if (!c || c->isBuiltin)
+      return nullptr;
+    if (JMethod* m = findOwnMethod(c, n, d))
+      return (m->isPrivate && !m->isStatic) ? m : nullptr;
+    if (findVirtualMethod(c, n, d))
+      return nullptr;
+    JMethod* m = findMethod(c, n, d);
+    return (m && m->isPrivate && !m->isStatic) ? m : nullptr;
   }
 
   [[gnu::noinline, gnu::cold]] JField* findField(JClass* c, const std::string& n, JClass** ownerOut = nullptr) {
@@ -8164,6 +8178,8 @@ __attribute__((noinline, cold)) static uint64_t jvmInvokeVirtualRaw(void* obj, c
   JVal out;
   if (tryBuiltinCallHierarchy(*gRt, dynCls, name, desc, ca, pRaw, out))
     return out.u;
+  if (JMethod* pm = gRt->findPrivateMethod(dynCls, name, desc))
+    return jvmInvokeMethodRaw(pm->owner, pm, rawArgs, nargs);
   if (JMethod* am = gRt->findMethod(dynCls, name, desc); am && am->isAbstract)
     jvmThrowNew("java/lang/AbstractMethodError", dynCls->name + "." + name + desc);
   for (JClass* cur = dynCls; cur; cur = cur->superCls)
@@ -21085,8 +21101,9 @@ __attribute__((noinline, cold)) static bool tryBuiltinStreamAndColl(JvmRuntime& 
         else if (hk == 7)
           ((double*)(arr + 1))[i] = vmBitsToF64(callFn1(gen, "applyAsDouble", "(I)D", (uint64_t)(int64_t)i));
         else if (hk == HK_REF_ARRAY) {
-          arr->kind &= ~kDistinctRefArrFlag;
-          ((void**)(arr + 1))[i] = (void*)(uintptr_t)callFn1(gen, "apply", "(I)Ljava/lang/Object;", (uint64_t)(int64_t)i);
+          void* v = (void*)(uintptr_t)callFn1(gen, "apply", "(I)Ljava/lang/Object;", (uint64_t)(int64_t)i);
+          jvmArrayStoreCheck(arr, v);
+          ((void**)(arr + 1))[i] = v;
         }
       }
       return true;
@@ -38363,8 +38380,13 @@ static JVal interpret(JvmRuntime& rt, JClass& cls, JMethod& m, const std::vector
       if (op == 0xb6 || op == 0xb9) {
         if (!ca[0].p())
           jvmThrowOob(0, 0, 0);
+        if (JClass* refCls = rt.resolveClass(cn))
+          if (JMethod* pm = rt.findPrivateMethod(refCls, mn, md)) {
+            res = invokeMethod(rt, *pm->owner, *pm, ca);
+            handled = true;
+          }
         JHeader* rh = (JHeader*)ca[0].p();
-        if (heapKind(rh) == HK_LAMBDA) {
+        if (!handled && heapKind(rh) == HK_LAMBDA) {
           JLambdaBody* lb = (JLambdaBody*)(rh + 1);
           if (lb->info && lb->info->samName == mn && lb->info->samDesc == md) {
             std::vector<JVal> samArgs(ca.begin() + 1, ca.end());
@@ -39534,12 +39556,14 @@ struct JvmJit {
                                                    (cn == "java/util/List" && recv.exactCls == rt.clsArrayList));
               uint8_t rnn = isItrRet ? 1 : 0;
               JClass* rcls = isItrRet ? rt.clsItr : nullptr;
-              if (!rnn && (op == 0xb8 || op == 0xb7)) {
-                if (JClass* tc = rt.findClass(cn))
-                  if (JMethod* tm = rt.findMethod(tc, mn, md); tm && tm->jitReturnsNonNull) {
+              if (!rnn) {
+                if (JClass* tc = rt.findClass(cn)) {
+                  JMethod* tm = (op == 0xb8 || op == 0xb7) ? rt.findMethod(tc, mn, md) : rt.findPrivateMethod(tc, mn, md);
+                  if (tm && tm->jitReturnsNonNull) {
                     rnn = 1;
                     rcls = tm->jitExactRetCls;
                   }
+                }
               }
               nnStk.push_back({rnn, rcls});
             }
@@ -41116,13 +41140,13 @@ struct JvmJit {
                   retNN = 1;
                   retCls = rt.clsString;
                 }
-              } else if (op == 0xb8 || op == 0xb7) {
-                if (JClass* tc = rt.findClass(cn))
-                  if (JMethod* tm = rt.findMethod(tc, mn, md); tm && tm->jitReturnsNonNull) {
-                    retNN = 1;
-                    if (tm->jitExactRetCls)
-                      retCls = tm->jitExactRetCls;
-                  }
+              } else if (JClass* tc = rt.findClass(cn)) {
+                JMethod* tm = (op == 0xb8 || op == 0xb7) ? rt.findMethod(tc, mn, md) : rt.findPrivateMethod(tc, mn, md);
+                if (tm && tm->jitReturnsNonNull) {
+                  retNN = 1;
+                  if (tm->jitExactRetCls)
+                    retCls = tm->jitExactRetCls;
+                }
               }
               sstk.push_back({retNN, -1, isCat2(rty), retCls});
             }
@@ -45227,6 +45251,88 @@ struct JvmJit {
               if (mn == "getClass")
                 return pushRes(emitHostCall(cur, "jvm_obj_getclass", IT_W, {ca[0]})), true;
             }
+            // Inline Arrays.setAll / parallelSetAll with statically known directJitOk lambda.
+            if (cn == "java/util/Arrays" && (mn == "setAll" || mn == "parallelSetAll") && ca.size() == 2) {
+              auto git = instExactCls.find(ca[1]);
+              JLambdaInfo* li = (git != instExactCls.end() && git->second) ? git->second->lambdaInfo : nullptr;
+              if (li && li->directJitOk && li->implMethod && li->implMethod->irFuncIdx != ~0u &&
+                  canDirectCallInTry(li->implMethod) && li->samParams.size() == 1 && li->samParams[0] == JT_INT) {
+                u8 eShift = 0, eTc = 0;
+                JType eTy = JT_VOID;
+                if (md == "([Ljava/lang/Object;Ljava/util/function/IntFunction;)V" && li->implMethod->ret == JT_REF) {
+                  eShift = 3;
+                  eTc = (u8)(kTcArrBase + 4);
+                  eTy = JT_REF;
+                } else if (md == "([ILjava/util/function/IntUnaryOperator;)V" && li->implMethod->ret == JT_INT) {
+                  eShift = 2;
+                  eTc = (u8)(kTcArrBase + 0);
+                  eTy = JT_INT;
+                } else if (md == "([JLjava/util/function/IntToLongFunction;)V" && li->implMethod->ret == JT_LONG) {
+                  eShift = 3;
+                  eTc = (u8)(kTcArrBase + 1);
+                  eTy = JT_LONG;
+                } else if (md == "([DLjava/util/function/IntToDoubleFunction;)V" && li->implMethod->ret == JT_DOUBLE) {
+                  eShift = 3;
+                  eTc = (u8)(kTcArrBase + 3);
+                  eTy = JT_DOUBLE;
+                }
+                if (eTy != JT_VOID) {
+                  blkHmProbe.map = nullptr;
+                  emitNullCheck(ca[0]);
+                  emitNullCheck(ca[1]);
+                  bool skipStoreCheck = false;
+                  if (eTy == JT_REF) {
+                    if (auto ait = instExactCls.find(ca[0]); ait != instExactCls.end() && ait->second) {
+                      const std::string& an = ait->second->name;
+                      if (an == "[Ljava/lang/Object;")
+                        skipStoreCheck = true;
+                      else if (an.size() > 3 && an[0] == '[' && an[1] == 'L' && an.back() == ';' && li->implMethod->jitExactRetCls)
+                        if (JClass* elemCls = rt.findClass(an.substr(2, an.size() - 3));
+                            elemCls && rt.isAssignableFrom(elemCls, li->implMethod->jitExactRetCls))
+                          skipStoreCheck = true;
+                    }
+                    if (skipStoreCheck) {
+                      Inst* kv = irB.ldOff(cur, ca[0], 0, IT_W, kTcArrKind, 4, false);
+                      irB.stOff(cur, ca[0], 0, irB.bin(cur, Op::And, IT_W, kv, irB.cW(cur, (i64)~kDistinctRefArrFlag)), kTcArrKind, 4);
+                    }
+                  }
+                  Inst* lenV = irB.ldOff(cur, ca[0], (i64)offsetof(JHeader, len), IT_W, TC_RO, 4, true);
+                  std::vector<Inst*> caps;
+                  for (size_t ci = 0; ci < li->capTypes.size(); ci++) {
+                    JType ct = li->capTypes[ci];
+                    u8 irTy = toIRType(ct);
+                    Inst* capVal = irB.ldOff(cur, ca[1], (i64)(sizeof(JHeader) + sizeof(JLambdaBody) + ci * 8), irTy, TC_RO, irTy == IT_F32 ? 4 : 8, false);
+                    if (ct == JT_INT)
+                      capVal = ext(cur, Op::SExt, capVal, 32);
+                    caps.push_back(capVal);
+                  }
+                  Inst* iSlot = mkValSlot(0);
+                  storeTo(cur, iSlot, irB.cW(cur, 0));
+                  Block* hdrB = f->newBlock(nullptr);
+                  Block* bodyB = f->newBlock(nullptr);
+                  Block* doneB = f->newBlock(nullptr);
+                  irB.br(cur, hdrB);
+                  Inst* iv = loadFrom(hdrB, iSlot, IT_W);
+                  irB.condBr(hdrB, irB.cmp(hdrB, Op::LtS, iv, lenV), bodyB, doneB);
+                  Inst* call = f->emitEnd(bodyB, Op::Call, toIRType(eTy));
+                  call->imm = li->implMethod->irFuncIdx;
+                  for (Inst* cv : caps)
+                    addArg(call, cv);
+                  addArg(call, iv);
+                  if (eTy == JT_REF && !skipStoreCheck)
+                    emitHostCall(bodyB, "jvm_aastore_check", IT_VOID, {ca[0], call});
+                  Inst* off = irB.bin(bodyB, Op::Add, IT_W, irB.cW(bodyB, (i64)sizeof(JHeader)),
+                                      irB.bin(bodyB, Op::Shl, IT_W, iv, irB.cW(bodyB, eShift)));
+                  Inst* addr = irB.bin(bodyB, Op::Add, IT_W, ca[0], off);
+                  addr->ptr = true;
+                  irB.st(bodyB, addr, call, eTc, (u8)(1u << eShift));
+                  storeTo(bodyB, iSlot, irB.bin(bodyB, Op::Add, IT_W, iv, irB.cW(bodyB, 1)));
+                  irB.br(bodyB, hdrB);
+                  cur = doneB;
+                  return true;
+                }
+              }
+            }
             // Generic unified descriptor-table host call for all remaining built-in JDK methods.
             if (const BuiltinDesc* bd = findBuiltinDesc(cn, mn, md, pRaw)) {
               blkHmProbe.map = nullptr;
@@ -45305,7 +45411,8 @@ struct JvmJit {
             JClass* tc = rt.resolveClass(cn);
             if (!tc)
               return false;
-            if (op == 0xb8 || op == 0xb7) {
+            JMethod* privM = (op == 0xb6 || op == 0xb9) ? rt.findPrivateMethod(tc, mn, md) : nullptr;
+            if (op == 0xb8 || op == 0xb7 || privM) {
               // Inline <init> directly onto scalarized non-escaping object field slots!
               if (op == 0xb7 && mn == "<init>" && !ca.empty() && instScalarId.count(ca[0]) && instScalarId[ca[0]] > 0) {
                 int32_t sid = instScalarId[ca[0]];
@@ -45406,8 +45513,8 @@ struct JvmJit {
                 pc = nxt;
                 continue;
               }
-              // invokestatic or invokespecial
-              JMethod* tm = rt.findMethod(tc, mn, md);
+              // invokestatic, invokespecial, or private invokevirtual/invokeinterface (JEP 181)
+              JMethod* tm = privM ? privM : rt.findMethod(tc, mn, md);
               if ((!tm || tm->isAbstract) && op == 0xb7)
                 tm = rt.findIfaceDefaultMethod(tc, mn, md);
               if (op == 0xb8)
@@ -47651,9 +47758,10 @@ struct JvmJit {
             JClass* tc = rt.findClass(cn);
             if (!tc)
               continue;
-            if (op == 0xb7 || op == 0xb8) {
+            JMethod* privM = (op == 0xb6 || op == 0xb9) ? rt.findPrivateMethod(tc, mn, md) : nullptr;
+            if (op == 0xb7 || op == 0xb8 || privM) {
               if (!tc->isBuiltin)
-                if (JMethod* tm = rt.findMethod(tc, mn, md))
+                if (JMethod* tm = privM ? privM : rt.findMethod(tc, mn, md))
                   if (!tm->code.empty() && hotMethods.insert(tm).second)
                     work.push_back(tm);
             } else {
@@ -47663,6 +47771,20 @@ struct JvmJit {
                 if (t.method && !t.method->owner->isBuiltin && !t.method->code.empty() &&
                     hotMethods.insert(t.method).second)
                   work.push_back(t.method);
+            }
+          } else if (op == 0xba) {
+            uint16_t cpIdx = rdU2(mc, pc + 1);
+            if (cpIdx < wc->cp.size() && wc->cp[cpIdx].u1 < wc->bootstrapMethods.size()) {
+              const BootstrapMethod& bm = wc->bootstrapMethods[wc->cp[cpIdx].u1];
+              if (bm.methodHandleIdx < wc->cp.size() && wc->cp[bm.methodHandleIdx].tag == CP_MethodHandle) {
+                std::string bCls, bNm, bDesc;
+                wc->memberRef((uint16_t)wc->cp[bm.methodHandleIdx].u2, bCls, bNm, bDesc);
+                if (bCls == "java/lang/invoke/LambdaMetafactory")
+                  if (JLambdaInfo* li = rt.getOrCreateLambdaInfo(*wc, cpIdx))
+                    if (li->implMethod && !li->implMethod->owner->isBuiltin && !li->implMethod->code.empty() &&
+                        hotMethods.insert(li->implMethod).second)
+                      work.push_back(li->implMethod);
+              }
             }
           }
         }
@@ -47830,10 +47952,11 @@ struct JvmJit {
                 rpop();
               if (rty != JT_VOID) {
                 RVal rv{};
-                if (op == 0xb8 || op == 0xb7)
-                  if (JClass* tc = rt.findClass(cn))
-                    if (JMethod* tm = rt.findMethod(tc, mn, md))
-                      rv = {(uint8_t)(tm->jitReturnsNonNull ? 1 : 0), tm->jitExactRetCls};
+                if (JClass* tc = rt.findClass(cn)) {
+                  JMethod* tm = (op == 0xb8 || op == 0xb7) ? rt.findMethod(tc, mn, md) : rt.findPrivateMethod(tc, mn, md);
+                  if (tm)
+                    rv = {(uint8_t)(tm->jitReturnsNonNull ? 1 : 0), tm->jitExactRetCls};
+                }
                 rstk.push_back(rv);
               }
             } else if ((op >= 0x99 && op <= 0xb1) || op == 0xbf || op == 0xc6 || op == 0xc7 || op == 0xc8) {
@@ -47978,17 +48101,18 @@ struct JvmJit {
                   nt = false;
                 } else {
                   JClass* tc = rt.findClass(cn);
+                  JMethod* privM = (tc && (op == 0xb6 || op == 0xb9)) ? rt.findPrivateMethod(tc, mn, md) : nullptr;
                   if (!tc) {
                     nt = false;
                     rtOnly = false;
-                  } else if (op == 0xb8 || op == 0xb7) {
+                  } else if (op == 0xb8 || op == 0xb7 || privM) {
                     if (op == 0xb8 && tc != c && !rt.isAssignableFrom(tc, c) && rt.needsClinit(tc)) {
                       nt = false;
                       rtOnly = false;
                     } else {
-                      if (op == 0xb7)
+                      if (op != 0xb8)
                         nt = false;
-                      JMethod* tm = rt.findMethod(tc, mn, md);
+                      JMethod* tm = privM ? privM : rt.findMethod(tc, mn, md);
                       if ((!tm || tm->isAbstract) && op == 0xb7)
                         tm = rt.findIfaceDefaultMethod(tc, mn, md);
                       if (!tm || !tm->jitNoThrow)
@@ -48491,6 +48615,8 @@ __attribute__((noinline, cold)) static void initRuntimeStreams(JvmRuntime& rt) {
   setStatRef(rt.clsDouble, "TYPE", jvmClassObj(rt.clsPrimDouble));
   setStatRef(rt.clsFloat, "TYPE", jvmClassObj(rt.clsPrimFloat));
   setStatRef(rt.clsBoolean, "TYPE", jvmClassObj(rt.clsPrimBool));
+  setStatRef(rt.clsBoolean, "TRUE", (JHeader*)jvmBoxBool(1));
+  setStatRef(rt.clsBoolean, "FALSE", (JHeader*)jvmBoxBool(0));
   setStatRef(rt.clsCharacter, "TYPE", jvmClassObj(rt.clsPrimChar));
   setStatRef(rt.clsByte, "TYPE", jvmClassObj(rt.clsPrimByte));
   setStatRef(rt.clsShort, "TYPE", jvmClassObj(rt.clsPrimShort));
