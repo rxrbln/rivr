@@ -1813,7 +1813,7 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
   Inst *rs, *rl;
   i64 loS, hiS, loL, hiL;
   if (addrRange(s, n, rs, loS, hiS) && addrRange(l, m, rl, loL, hiL) && sameObject(rs, rl))
-    return loS < hiL && loL < hiS;
+    return constOffsetsOverlap(M, loS, (u32)(hiS - loS), loL, (u32)(hiL - loL));
   // symbolic difference: same base/IV differing by a non-zero scaled stride
   // (e.g. data[i] vs data[i + 2*dual] with dual > 0)
   if (n && m && at && domEpoch == f->cfgEpoch) {
@@ -3209,8 +3209,10 @@ u32 Opt::objKey(Inst* a) {
 RIVR_NOINLINE u32 Opt::accessAt(Inst* a, i64 n, i64& lo, i64& hi) {
   u32 key = objKey(a);
   bool exact = key != ~0u && n > 0 && addrBase(a, lo) == addrObj(a) && lo > INT64_MIN / 2 && lo < INT64_MAX / 2;
-  hi = exact ? lo + n : INT64_MAX;
+  if (exact && M.ptrBits < 64)  // as an offset inside the object
+    lo &= (1ll << M.ptrBits) - 1;
   lo = exact ? lo : INT64_MIN;
+  hi = exact ? lo + n : INT64_MAX;
   return key;
 }
 

@@ -59,6 +59,20 @@ FAR(7, -5L)
 FAR(8, -0x1fffffffL)
 FAR(9, -0x8001L)
 
+/* an address of integers, its offset the other way round 2^32 */
+__attribute__((noinline)) int around(int x) {
+  long long a[3] = {1};
+  for (int i = 0; i < 8; i++) {
+    uptr q = (uptr)a;
+    q -= -(long)2 * (long)sizeof(long long);
+    *(long long*)q = x;
+  }
+  int s = 0;
+  for (int i = 0; i < 3; i++)
+    s = s * 10 + (int)a[i];
+  return s;
+}
+
 int main(void) {
   test1();
   test2();
@@ -69,6 +83,7 @@ int main(void) {
   test7();
   test8();
   test9();
+  I(around(7));
   NL;
   return 0;
 }

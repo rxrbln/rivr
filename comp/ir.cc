@@ -1195,7 +1195,7 @@ bool mayAliasImpl(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, bool (*priv
   Inst *rs, *rl;
   i64 loS, hiS, loL, hiL;
   if (addrRange(s, n, rs, loS, hiS) && addrRange(l, m, rl, loL, hiL) && sameObject(rs, rl))
-    return loS < hiL && loL < hiS;
+    return constOffsetsOverlap(M, loS, (u32)(hiS - loS), loL, (u32)(hiL - loL));
   return classesAlias(M, cs, cl) && !restrictApart(M, s, l);
 }
 
