@@ -15,12 +15,12 @@ fn isize main(isize argc, **u8 argv) {
         return 1;
     }
     bool size = winsize(stdin, &w), changed = false, resize = false;
-    u32 canon = if (t.ppc) 0x100 else 2, sig = if (t.ppc) 0x80 else 1;
     if argc == 1 || Str(argv[1]).eq_c("-a") {
         if (size)
             printf("rows %u; columns %u;\n", w.ws_row as u32, w.ws_col as u32);
         printf("%secho %sicanon %sisig\n", if ((t.c_lflag & TERM_ECHO) != 0) "" else "-",
-            if ((t.c_lflag & canon) != 0) "" else "-", if ((t.c_lflag & sig) != 0) "" else "-");
+            if ((t.c_lflag & TERM_ICANON) != 0) "" else "-",
+            if ((t.c_lflag & TERM_ISIG) != 0) "" else "-");
         return 0;
     }
     for (isize i = 1; i < argc; i += 1) {
@@ -59,12 +59,12 @@ fn isize main(isize argc, **u8 argv) {
             if a.eq_c("echo") {
                 mask = TERM_ECHO;
             } else if a.eq_c("icanon") {
-                mask = canon;
+                mask = TERM_ICANON;
             } else if a.eq_c("isig") {
-                mask = sig;
+                mask = TERM_ISIG;
             } else if a.eq_c("onlcr") {
                 flags = &t.c_oflag;
-                mask = if (t.ppc) 2 else 4;
+                mask = TERM_ONLCR;
             } else {
                 fprintf(stderr, "stty: unknown setting: %s\n", argv[i]);
                 return 1;

@@ -8,6 +8,7 @@ import generic;
 
 pub const i64 O_DIRECTORY = 0x10000;
 pub const i64 SIGACT_ABI = 0;
+pub const i64 UAPI = 7;
 
 const isize ENOENT = 2;
 const isize EINVAL = 22;
@@ -648,18 +649,6 @@ fn isize control(isize fd, isize cmd, isize arg) {
     call(D_FCNTL, fd, cmd, arg)
 }
 
-// TCGETS: whether fd is a terminal; TIOCGWINSZ
-fn isize ioctl(isize fd, isize what, isize arg) {
-    if what == 0x5401 {
-        [11]u32 t;
-        isize e = call(D_IOCTL, fd, 0x402c7413, &t[0] as usize as isize);
-        for (isize i = 0; i < 36 && e >= 0; i += 1)
-            (arg as usize as *u8)[i] = 0;
-        return e;
-    }
-    if (what == 0x5413) call(D_IOCTL, fd, 0x40087468, arg) else -ENOTTY
-}
-
 fn isize socket(isize family, isize kind, isize protocol) {
     isize fd = fresh(call(D_SOCKET, family, kind & 15, protocol), kind);
     i32 one = 1;
@@ -769,7 +758,7 @@ pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, i
     if (nr == NR_FCNTL as isize)
         return control(a, b, c);
     if (nr == NR_IOCTL as isize)
-        return ioctl(a, b, c);
+        return call(D_IOCTL, a, b, c);
     if (nr == NR_CLONE as isize)
         return fork();
     if (nr == NR_EXECVE as isize)

@@ -1,0 +1,176 @@
+// a Windows console by Linux's terminal requests: its modes, size, what is typed as UTF-8, and the
+// escape sequences of std.console
+// (without a display Wine has no console, then only that is checked)
+// only: x86-64-windows i386-windows
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+import std;
+import std.console;
+import std.fs;
+import std.string;
+import std.termios;
+
+// Windows 95 and 98: the characters of the code page only
+const bool OLD = OS_VERSION < 0x0500;
+
+isize fails;
+i64 tty;
+
+fn check(bool ok, *u8 what) {
+    if !ok {
+        printf("failed: %s\n", what);
+        fails += 1;
+    }
+}
+
+// an INPUT_RECORD (wincontypes.h): a key pressed, its character, the state of Shift, Alt and Ctrl,
+// how often
+fn press(u16 key, u16 c, u16 state, u16 count = 1) {
+    [10]u16 rec = [];
+    rec[0] = rec[2] = 1;
+    rec[4] = count;
+    rec[5] = key;
+    rec[7] = c;
+    rec[8] = state;
+    u32 done;
+    if (OLD)
+        syscall("kernel32.dll!WriteConsoleInputA", tty, &rec[0], 1, &done);
+    else
+        syscall("kernel32.dll!WriteConsoleInputW", tty, &rec[0], 1, &done);
+}
+
+fn type(*u16 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        press(if (c[i] == 13) 13 else 0, c[i], 0);
+}
+
+// what a read of up to n bytes gives
+fn bool reads(i64 n, *u8 text) {
+    [32]u8 buf;
+    i64 r = read(tty, &buf[0], n);
+    r >= 0 && Str(&buf[0], r as isize).eq_c(text)
+}
+
+fn modes(*Termios t, bool cooked) {
+    Termios m;
+    check(tcgetattr(tty, &m) == 0, "get");
+    check(((m.c_lflag & TERM_ICANON) != 0) == cooked && ((m.c_lflag & TERM_ECHO) != 0) == cooked &&
+        ((m.c_lflag & TERM_ISIG) != 0) == cooked && (m.c_oflag & TERM_ONLCR) != 0, "modes");
+    *t = m;
+}
+
+// the screen after s has text at a line and column of the window, all of an attribute, and the cursor
+// at x, y
+fn draws(i64 out, *u8 s, i32 line, i32 column, *u8 text, u16 attribute, i32 x, i32 y) {
+    write(out, s, Str(s).len() as i64);
+    [12]i16 info;
+    syscall("kernel32.dll!GetConsoleScreenBufferInfo", out, &info[0]);
+    i32 left = info[5] as i32, top = info[6] as i32;
+    bool ok = info[2] as i32 == left + x && info[3] as i32 == top + y;
+    for (i32 i = 0; text[i as isize] != 0; i += 1) {
+        u32 at = ((top + line) << 16 | (left + column + i)) as u32, n;
+        u8 c = 0;
+        u16 a = 0;
+        syscall("kernel32.dll!ReadConsoleOutputCharacterA", out, &c, 1, at, &n);
+        syscall("kernel32.dll!ReadConsoleOutputAttribute", out, &a, 1, at, &n);
+        ok = ok && c == text[i as isize] && (a & 255) == attribute;
+    }
+    check(ok, s);
+}
+
+// as a console that takes no sequences has it
+fn sequences(i64 out) {
+    console_old = true;
+    draws(out, "\x1b[0;37;40m\x1b[2J\x1b[2;3Hab\x1b[1;31;44mcd", 1, 4, "cd", 0x1c, 6, 1);
+    draws(out, "\x1b[7;22mR\x1b[27;38;5;2;48;2;255;255;255mG", 1, 6, "R", 0x41, 8, 1);
+    draws(out, "\x1b[m\x1b[37;40m\x1b[3G\x1b[P\x1b[2@", 1, 2, "  b", 7, 2, 1);
+    // lines 2 to 4 scroll
+    draws(out, "\x1b[2;4r\x1b[4;1Hlast\nnew\x1b[2;1H\x1bM", 3, 0, "last", 7, 0, 1);
+    draws(out, "\x1b[r\x1b[4;2H\x1b[1K\x1b[C\x1b[X", 3, 0, "   t", 7, 2, 3);
+    draws(out, "\x1b[?1049h\x1b[Hother", 0, 0, "other", 7, 5, 0);
+    draws(out, "\x1b[?1049l\x1b]0;title\x07", 3, 0, "   t", 7, 2, 3);
+    syscall("kernel32.dll!SetConsoleMode", tty, 0);
+    write(out, "\x1b[6n", 4);
+    check(reads(32, "\x1b[4;3R"), "cursor's place");
+    press(38, 0, 0x100);
+    press(112, 0, 0);
+    press(46, 0, 0x118);
+    press(9, 9, 0x10);
+    press(8, 8, 0);
+    press('Q', 'q', 2);
+    check(reads(64, "\x1b[A\x1bOP\x1b[3;6~\x1b[Z\x7f\x1bq"), "keys as sequences");
+    write(out, "\x1b[?1h", 5);
+    press('Z', 'z', 0, 3);
+    check(reads(32, "zzz"), "a key held down");
+    press(38, 0, 0x100);
+    check(reads(2, "\x1bO") && reads(2, "A"), "an arrow in parts");
+}
+
+fn console() {
+    Winsize w = {};
+    check(winsize(tty, &w) && w.ws_row > 0 && w.ws_col > 0, "size");
+    Termios cooked, raw;
+    modes(&cooked, true);
+    raw = cooked;
+    cfmakeraw(&raw);
+    check(tcsetattr(tty, &raw) == 0, "set");
+    modes(&raw, false);
+    [5]u16 text = ['a', 13, 0xe9, 0xd83d, 0xde00];
+    [1]PollFd one = [{ .fd = tty as i32, .events = POLLIN }];
+    check(poll(&one[0], 1, 0) == 0, "nothing typed");
+    type(&text[0], 2);
+    check(poll(&one[0], 1, 1000) == 1, "typed");
+    check(reads(32, "a\r"), "keys");
+    // in parts of a character
+    if (!OLD)
+        type(&text[2], 3);
+    check(OLD || (reads(1, "\xc3") && reads(1, "\xa9") && reads(3, "\xf0\x9f\x98") &&
+        reads(3, "\x80")), "UTF-8");
+    check(tcsetattr(tty, &cooked) == 0, "set again");
+    modes(&raw, true);
+    type(&text[0], 2);
+    check(reads(32, "a\r\n"), "line");
+    if !OLD {
+        for (isize i = 0; i < 300; i += 1)
+            press(0, 'b', 0);
+        press(13, 13, 0);
+        [512]u8 long;
+        check(read(tty, &long[0], countof(long)) == 302, "long line");
+    }
+    i64 out = open("/dev/tty", O_WRONLY);
+    check(isatty(out) && write(out, "x\n", 2) == 2, "output");
+    // a character in two parts, read back from the screen at the cursor (a COORD)
+    [12]u16 info;
+    u16 c = 0;
+    u32 n;
+    syscall("kernel32.dll!GetConsoleScreenBufferInfo", out, &info[0]);
+    write(out, "\xc3", 1);
+    write(out, "\xa9", 1);
+    syscall("kernel32.dll!ReadConsoleOutputCharacterW", out, &c, 1, *(&info[2] as *u32), &n);
+    check(OLD || c == 0xe9, "UTF-8 output");
+    if (OS_VERSION < 0x0a00)
+        sequences(out);
+    close(out);
+}
+
+fn isize main() {
+    String name("winconsole.tmp");
+    i64 file = open(name.c(), O_WRONLY | O_CREAT | O_TRUNC, 0o600);
+    check(!isatty(file) && !isatty(-1), "no terminal");
+    close(file);
+    unlink(name.c());
+    // a console of its own, without its window, the output still the caller's
+    i64 output = syscall("kernel32.dll!GetStdHandle", -11);
+    syscall("kernel32.dll!FreeConsole");
+    syscall("kernel32.dll!AllocConsole");
+    syscall("kernel32.dll!SetStdHandle", -11, output);
+    if (!OLD)
+        syscall("user32.dll!ShowWindow", syscall("kernel32.dll!GetConsoleWindow"), 0);
+    tty = open("/dev/tty", O_RDWR);
+    if (isatty(tty))
+        console();
+    else
+        fprintf(stderr, "no console, not checked\n");
+    printf("%d\n", fails);
+    0
+}

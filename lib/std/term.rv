@@ -2,10 +2,16 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import sys;
 import std.io;
 
 // echo flag bit in Termios.c_lflag (0x0008 on generic Linux, PowerPC and krnl)
 pub const u32 TERM_ECHO = 0x0008;
+// ICANON and ISIG of c_lflag and ONLCR of c_oflag, others on PowerPC, Alpha and Darwin
+const u32 PPC_FLAGS = (UAPI == 1 || UAPI == 4 || UAPI == 7) as u32;
+pub const u32 TERM_ICANON = 2 << 7 * PPC_FLAGS;
+pub const u32 TERM_ISIG = 1 << 7 * PPC_FLAGS;
+pub const u32 TERM_ONLCR = 4 >> PPC_FLAGS;
 
 // ANSI/VT100 terminal control sequences
 pub const *u8 TERM_RIS = "\x1bc";
@@ -53,7 +59,6 @@ pub struct Termios {
     [32]u8 c_cc;
     u32 c_ispeed, c_ospeed;
     [16]u8 pad;
-    bool ppc;
 }
 
 pub struct Winsize {

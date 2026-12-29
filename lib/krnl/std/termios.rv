@@ -7,9 +7,6 @@ import std.io;
 import std.string;
 import std.term;
 
-const u32 KRNL_ICANON = 0x0002;
-const u32 KRNL_ISIG = 0x0001;
-
 struct KrnlTtyAttributes {
     u32 flags, min_bytes;
 }
@@ -40,18 +37,20 @@ pub fn i64 tcsetattr(i64 fd, *Termios t) {
     krnl_tty_attributes(fd, TTY_SET, &attrs as *u8, true)
 }
 
+pub fn set_special_char(*Termios t, isize i, u8 c) t.c_cc[i] = c;
+
 pub fn cfmakeraw(*Termios t) {
     t.c_cc[6] = 1;
-    t.c_lflag &= ~(KRNL_ICANON | TERM_ECHO | KRNL_ISIG);
+    t.c_lflag &= ~(TERM_ICANON | TERM_ECHO | TERM_ISIG);
 }
 
 pub fn cfmakecbreak(*Termios t) {
     t.c_cc[6] = 1;
-    t.c_lflag &= ~(KRNL_ICANON | TERM_ECHO);
+    t.c_lflag &= ~(TERM_ICANON | TERM_ECHO);
 }
 
 pub fn cfmakesane(*Termios t) {
-    t.c_lflag |= KRNL_ICANON | TERM_ECHO | KRNL_ISIG;
+    t.c_lflag |= TERM_ICANON | TERM_ECHO | TERM_ISIG;
 }
 
 // The terminal's server answers, so the call can block.

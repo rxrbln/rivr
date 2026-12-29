@@ -1,0 +1,60 @@
+// a pseudo terminal: its attributes, control characters and window size by the target's requests
+// (not in the library for Windows yet; DOS and AmigaOS have none)
+// not-on: x86-64-windows i386-windows i386-dos m68k-amigaos
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+import std;
+import std.fs;
+import std.termios;
+import std.string;
+
+fn show(*u8 what, i64 value) printf("%s %d ", what, value as isize);
+
+fn show_modes(*Termios t, i64 fd) {
+    show("get", tcgetattr(fd, t));
+    show("echo", ((t.c_lflag & TERM_ECHO) != 0) as i64);
+    show("icanon", ((t.c_lflag & TERM_ICANON) != 0) as i64);
+    show("isig", ((t.c_lflag & TERM_ISIG) != 0) as i64);
+    show("onlcr", ((t.c_oflag & TERM_ONLCR) != 0) as i64);
+    printf("\n");
+}
+
+fn isize main() {
+    i64 master = -1;
+    String path;
+    show("pty", pty_open(&master, &path) as i64);
+    i64 slave = open(path.c(), O_RDWR | O_NOCTTY);
+    show("tty", isatty(slave) as i64);
+    show("no tty", isatty(-1) as i64);
+    Winsize w = {};
+    show("size", set_winsize(master, 43, 132) as i64);
+    show("size", winsize(slave, &w) as i64);
+    printf("%u x %u\n", w.ws_row as u32, w.ws_col as u32);
+    Termios cooked = {}, raw;
+    show_modes(&cooked, slave);
+    raw = cooked;
+    cfmakeraw(&raw);
+    show("set", tcsetattr(slave, &raw));
+    show_modes(&raw, slave);
+    // one byte is enough for a read
+    [4]u8 buf;
+    write(master, "x", 1);
+    show("read", read(slave, &buf[0], 4));
+    show("byte", buf[0] as i64);
+    // control-U erases a line, then control-A in its place
+    show("set", tcsetattr(slave, &cooked));
+    write(master, "ab\x15c\n", 5);
+    show("read", read(slave, &buf[0], 4));
+    set_special_char(&cooked, 3, 1);
+    show("set", tcsetattr(slave, &cooked));
+    write(master, "ab\x01c\n", 5);
+    show("read", read(slave, &buf[0], 4));
+    printf("\n");
+    cfmakesane(&raw);
+    show("set", tcsetattr(slave, &raw));
+    show_modes(&raw, slave);
+    // Mac OS X 10.4 waits at the slave's end until its output is read
+    close(master);
+    close(slave);
+    0
+}

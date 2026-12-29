@@ -1,206 +1,175 @@
 // rivr - std.termios: POSIX terminal attributes, raw/cbreak/sane modes,
 // window size, ANSI/VT100 escape constants, key decoding, and RAII Tty guard
-// on Linux ioctl (generic, PowerPC, MIPS, SPARC, Alpha, PA-RISC)
+// on Linux and macOS
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 import sys;
+import std.console;
 import std.fs;
 import std.io;
+import std.ioctl;
 import std.string;
 import std.term;
 
-const bool ARCH_MIPS = SIGACT_ABI == 2;
-const bool ARCH_SPARC = SIGACT_ABI == 3;
-const bool ARCH_ALPHA = SIGACT_ABI == 1 && EAGAIN == 35;
-const bool ARCH_HPPA = RA_FLAGS == 3;
-
-// Linux termios/winsize/PTY ioctl requests per target ABI (uapi asm/ioctls.h)
-const u64 TCGETS_GEN = 0x5401;
-const u64 TCSETS_GEN = 0x5402;
-const u64 TIOCSCTTY_GEN = 0x540e;
-const u64 TIOCGWINSZ_GEN = 0x5413;
-const u64 TIOCSWINSZ_GEN = 0x5414;
-const u64 TIOCGPTN_GEN = 0x80045430;
-const u64 TIOCSPTLCK_GEN = 0x40045431;
-
-// PowerPC & Alpha (BSD _IOC encoding, 44-byte termios)
-const u64 TCGETS_PPC = 0x402c7413;
-const u64 TCSETS_PPC = 0x802c7414;
-const u64 TIOCSCTTY_PPC = 0x20007461;
-const u64 TIOCGWINSZ_PPC = 0x40087468;
-const u64 TIOCSWINSZ_PPC = 0x80087467;
-const u64 TIOCGPTN_PPC = 0x40045430;
-const u64 TIOCSPTLCK_PPC = 0x80045431;
-
-// MIPS (SysV TCGETS/TCSETS + BSD _IOC winsize/PTY)
-const u64 TCGETS_MIPS = 0x540d;
-const u64 TCSETS_MIPS = 0x540e;
-const u64 TIOCSCTTY_MIPS = 0x5480;
-
-// SPARC (BSD _IOC encoding, 36-byte termios)
-const u64 TCGETS_SPARC = 0x40245408;
-const u64 TCSETS_SPARC = 0x80245409;
-const u64 TIOCSCTTY_SPARC = 0x20007484;
-
-// generic Linux termios flag bits (x86-64, i386, arm, arm64, rv64, sparc, hppa)
-const u32 GEN_ICRNL = 0x0100;
-const u32 GEN_IXON = 0x0400;
-const u32 GEN_OPOST = 0x0001;
-const u32 GEN_ISIG = 0x0001;
-const u32 GEN_ICANON = 0x0002;
-const u32 GEN_ECHO = 0x0008;
-const u32 GEN_IEXTEN = 0x8000;
-const u32 MIPS_IEXTEN = 0x0100;
-
-// PowerPC & Alpha Linux termios flag bits
-const u32 PPC_ICRNL = 0x0100;
-const u32 PPC_IXON = 0x0200;
-const u32 PPC_OPOST = 0x0001;
-const u32 PPC_ISIG = 0x0080;
-const u32 PPC_ICANON = 0x0100;
-const u32 PPC_ECHO = 0x0008;
-const u32 PPC_IEXTEN = 0x0400;
-
-fn set_min_time(*Termios t, u8 vmin, u8 vtime) {
-    if ARCH_ALPHA {
-        t.c_cc[16] = vmin;
-        t.c_cc[17] = vtime;
-    } else if t.ppc {
-        t.c_cc[5] = vmin;
-        t.c_cc[7] = vtime;
-    } else if ARCH_MIPS || ARCH_SPARC || ARCH_HPPA {
-        t.c_cc[4] = vmin;
-        t.c_cc[5] = vtime;
-    } else {
-        t.c_cc[6] = vmin;
-        t.c_cc[5] = vtime;
-    }
+// the requests, the place of the control characters and the local flags of
+// asm/ioctls.h and asm/termbits.h
+struct TtyAbi {
+    u32 get, set, controlling, get_size, set_size, get_pty, lock_pty;
+    u32 ixon, isig, icanon, iexten;
+    u8 chars, min, time;
+    [4]u8 special;  // VINTR, VQUIT, VERASE, VKILL
 }
 
+// Darwin's struct termios: words for the flags and speeds, 20 control characters
+const u32 DARWIN_TERMIOS = (7 * sizeof(usize) + 16) as u32 << 16 | 0x7400;
+
+// by UAPI
+const [8]TtyAbi ABIS = [
+    { 0x5401, 0x5402, 0x540e, 0x5413, 0x5414, IOC_READ | 0x45430, IOC_WRITE | 0x45431, 0x400, 1, 2,
+    0x8000, 17, 6, 5, [0, 1, 2, 3] },
+    { IOC_READ | 0x2c7413, IOC_WRITE | 0x2c7414, 0x540e, IOC_READ | 0x87468, IOC_WRITE | 0x87467,
+    IOC_READ | 0x45430, IOC_WRITE | 0x45431, 0x200, 0x80, 0x100, 0x400, 16, 5, 7, [0, 1, 2, 3] },
+    { 0x540d, 0x540e, 0x5480, IOC_READ | 0x87468, IOC_WRITE | 0x87467, IOC_READ | 0x45430,
+    IOC_WRITE | 0x45431, 0x400, 1, 2, 0x100, 17, 4, 5, [0, 1, 2, 3] },
+    { IOC_READ | 0x245408, IOC_WRITE | 0x245409, IOC_NONE | 0x7484, IOC_READ | 0x87468,
+    IOC_WRITE | 0x87467, IOC_READ | 0x47486, IOC_WRITE | 0x47487, 0x400, 1, 2, 0x8000, 17, 4, 5,
+    [0, 1, 2, 3] },
+    { IOC_READ | 0x2c7413, IOC_WRITE | 0x2c7414, 0x540e, IOC_READ | 0x87468, IOC_WRITE | 0x87467,
+    IOC_READ | 0x45430, IOC_WRITE | 0x45431, 0x200, 0x80, 0x100, 0x400, 16, 16, 17, [8, 9, 3, 5] },
+    { IOC_READ | 0x245410, IOC_WRITE | 0x245411, 0x540e, 0x5413, 0x5414, IOC_READ | 0x45430,
+    IOC_WRITE | 0x45431, 0x400, 1, 2, 0x8000, 17, 6, 5, [0, 1, 2, 3] },
+    { 0x5401, 0x5402, 0x540e, IOC_READ | 0x87468, IOC_WRITE | 0x87467, IOC_READ | 0x45430,
+    IOC_WRITE | 0x45431, 0x400, 1, 2, 0x8000, 17, 6, 5, [0, 1, 2, 3] },
+    { IOC_READ | DARWIN_TERMIOS | 0x13, IOC_WRITE | DARWIN_TERMIOS | 0x14, IOC_NONE | 0x7461,
+    IOC_READ | 0x87468, IOC_WRITE | 0x87467, IOC_READ | 0x807453, IOC_NONE | 0x7452, 0x200, 0x80,
+    0x100, 0x400, 16, 16, 17, [8, 9, 3, 5] }
+];
+
+const u32 ICRNL = 0x100;
+const u32 OPOST = 1;
+
+fn i64 control(i64 fd, u32 request, *u8 arg) {
+    console_sequences();
+    ioctl(fd, request as u64, arg)
+}
+
+fn set_char(*Termios t, u8 i, u8 c) {
+    (t as *u8)[ABIS[UAPI].chars as isize + i as isize] = c;
+}
+
+// VINTR, VQUIT, VERASE and VKILL by 0 to 3
+pub fn set_special_char(*Termios t, isize i, u8 c) set_char(t, ABIS[UAPI].special[i], c);
+
+const bool WIDE_FLAGS = UAPI == UAPI_DARWIN && sizeof(usize) == 8;
+
 pub fn i64 tcgetattr(i64 fd, *Termios t) {
-    if ARCH_MIPS {
-        t.ppc = false;
-        return ioctl(fd, TCGETS_MIPS, t as *u8);
-    }
-    if ARCH_SPARC {
-        t.ppc = false;
-        return ioctl(fd, TCGETS_SPARC, t as *u8);
-    }
-    if ARCH_ALPHA {
-        t.ppc = true;
-        return ioctl(fd, TCGETS_PPC, t as *u8);
-    }
-    i64 r = ioctl(fd, TCGETS_GEN, t as *u8);
-    if r == 0 {
-        t.ppc = false;
-        return 0;
-    }
-    r = ioctl(fd, TCGETS_PPC, t as *u8);
-    if r == 0 {
-        t.ppc = true;
-        return 0;
+    if (!WIDE_FLAGS)
+        return control(fd, ABIS[UAPI].get, t as *u8);
+    [9]u64 w;
+    i64 r = control(fd, ABIS[UAPI].get, &w[0] as *u8);
+    if r >= 0 {
+        *u32 to = t as *u32;
+        for (isize i = 0; i < 4; i += 1)
+            to[i] = w[i] as u32;
+        mem_copy(&to[4] as *u8, &w[4] as *u8, 40);
     }
     r
 }
 
 pub fn i64 tcsetattr(i64 fd, *Termios t) {
-    u64 req = if (ARCH_MIPS) TCSETS_MIPS else if (ARCH_SPARC) TCSETS_SPARC else if (t.ppc ||
-        ARCH_ALPHA) TCSETS_PPC else TCSETS_GEN;
-    ioctl(fd, req, t as *u8)
+    if (!WIDE_FLAGS)
+        return control(fd, ABIS[UAPI].set, t as *u8);
+    [9]u64 w;
+    *u32 from = t as *u32;
+    for (isize i = 0; i < 4; i += 1)
+        w[i] = from[i] as u64;
+    mem_copy(&w[4] as *u8, &from[4] as *u8, 40);
+    control(fd, ABIS[UAPI].set, &w[0] as *u8)
 }
 
-pub fn cfmakeraw(*Termios t) {
-    if t.ppc || ARCH_ALPHA {
-        t.c_iflag &= ~(PPC_ICRNL | PPC_IXON);
-        t.c_oflag &= ~PPC_OPOST;
-        t.c_lflag &= ~(PPC_ISIG | PPC_ICANON | PPC_ECHO | PPC_IEXTEN);
+fn set_modes(*Termios t, bool on, u32 iflag, u32 oflag, u32 lflag) {
+    if on {
+        t.c_iflag |= iflag;
+        t.c_oflag |= oflag;
+        t.c_lflag |= lflag;
     } else {
-        u32 iexten = if (ARCH_MIPS) MIPS_IEXTEN else GEN_IEXTEN;
-        t.c_iflag &= ~(GEN_ICRNL | GEN_IXON);
-        t.c_oflag &= ~GEN_OPOST;
-        t.c_lflag &= ~(GEN_ISIG | GEN_ICANON | GEN_ECHO | iexten);
+        t.c_iflag &= ~iflag;
+        t.c_oflag &= ~oflag;
+        t.c_lflag &= ~lflag;
     }
-    set_min_time(t, 1, 0);
+    set_char(t, ABIS[UAPI].min, 1);
+    set_char(t, ABIS[UAPI].time, 0);
 }
+
+fn set_cooked(*Termios t, bool on) {
+    *TtyAbi a = &ABIS[UAPI];
+    set_modes(t, on, ICRNL | a.ixon, OPOST, a.isig | a.icanon | TERM_ECHO | a.iexten);
+}
+
+pub fn cfmakeraw(*Termios t) set_cooked(t, false);
 
 // disable canonical input and echo while keeping OPOST and signals (pagers)
-pub fn cfmakecbreak(*Termios t) {
-    if (t.ppc || ARCH_ALPHA)
-        t.c_lflag &= ~(PPC_ICANON | PPC_ECHO);
-    else
-        t.c_lflag &= ~(GEN_ICANON | GEN_ECHO);
-    set_min_time(t, 1, 0);
-}
+pub fn cfmakecbreak(*Termios t) set_modes(t, false, 0, 0, ABIS[UAPI].icanon | TERM_ECHO);
 
 // restore cooked canonical mode with echo, signals and CR->NL translation
-pub fn cfmakesane(*Termios t) {
-    if t.ppc || ARCH_ALPHA {
-        t.c_iflag |= PPC_ICRNL | PPC_IXON;
-        t.c_oflag |= PPC_OPOST;
-        t.c_lflag |= PPC_ISIG | PPC_ICANON | PPC_ECHO | PPC_IEXTEN;
-    } else {
-        u32 iexten = if (ARCH_MIPS) MIPS_IEXTEN else GEN_IEXTEN;
-        t.c_iflag |= GEN_ICRNL | GEN_IXON;
-        t.c_oflag |= GEN_OPOST;
-        t.c_lflag |= GEN_ISIG | GEN_ICANON | GEN_ECHO | iexten;
-    }
-    set_min_time(t, 1, 0);
-}
+pub fn cfmakesane(*Termios t) set_cooked(t, true);
 
 pub fn bool isatty(i64 fd) {
     Termios t;
     tcgetattr(fd, &t) == 0
 }
 
-pub fn bool winsize(i64 fd, *Winsize ws) {
-    if (ARCH_MIPS || ARCH_SPARC || ARCH_ALPHA)
-        return ioctl(fd, TIOCGWINSZ_PPC, ws as *u8) == 0;
-    if (ioctl(fd, TIOCGWINSZ_GEN, ws as *u8) == 0)
-        return true;
-    ioctl(fd, TIOCGWINSZ_PPC, ws as *u8) == 0
-}
+pub fn bool winsize(i64 fd, *Winsize ws) return control(fd, ABIS[UAPI].get_size, ws as *u8) == 0;
 
 pub fn bool set_winsize(i64 fd, isize rows, isize cols) {
     Winsize ws = { .ws_row = rows as u16, .ws_col = cols as u16 };
-    if (ARCH_MIPS || ARCH_SPARC || ARCH_ALPHA)
-        return ioctl(fd, TIOCSWINSZ_PPC, &ws as *u8) == 0;
-    if (ioctl(fd, TIOCSWINSZ_GEN, &ws as *u8) == 0)
-        return true;
-    ioctl(fd, TIOCSWINSZ_PPC, &ws as *u8) == 0
+    control(fd, ABIS[UAPI].set_size, &ws as *u8) == 0
 }
 
-pub fn bool tcsetctty(i64 fd) {
-    if (ARCH_MIPS)
-        return ioctl(fd, TIOCSCTTY_MIPS, null) == 0;
-    if (ARCH_SPARC)
-        return ioctl(fd, TIOCSCTTY_SPARC, null) == 0;
-    if (ARCH_ALPHA)
-        return ioctl(fd, TIOCSCTTY_PPC, null) == 0;
-    if (ioctl(fd, TIOCSCTTY_GEN, null) == 0)
-        return true;
-    ioctl(fd, TIOCSCTTY_PPC, null) == 0
+pub fn bool tcsetctty(i64 fd) return control(fd, ABIS[UAPI].controlling, null) == 0;
+
+// the first free pair of Mac OS X 10.4's /dev/ptyXY and /dev/ttyXY
+fn bool pty_pair(*i64 master_out, *String slave_path) {
+    [11]u8 name;
+    mem_copy(&name[0], "/dev/ptyp0", 11);
+    for (isize i = 0; i < 128; i += 1) {
+        name[8] = 'p' + (i >> 4) as u8;
+        name[9] = "0123456789abcdef" [i & 15];
+        *master_out = open(&name[0], O_RDWR | O_NOCTTY);
+        if *master_out >= 0 {
+            name[5] = 't';
+            slave_path.clear();
+            slave_path.append(&name[0]);
+            return true;
+        }
+    }
+    false
 }
 
-// allocate a Linux UNIX98 PTY master fd and its /dev/pts/N slave path
+// allocate a UNIX98 PTY master fd and its slave's path (Linux: /dev/pts/N)
 pub fn bool pty_open(*i64 master_out, *String slave_path) {
     i64 mfd = open("/dev/ptmx", O_RDWR | O_NOCTTY);
     if (mfd < 0)
-        return false;
-    i32 unlock = 0;
-    bool bsd_ioc = ARCH_MIPS || ARCH_SPARC || ARCH_ALPHA;
-    bool unlocked = if (bsd_ioc) ioctl(mfd, TIOCSPTLCK_PPC, &unlock as *u8) >=
-        0 else (ioctl(mfd, TIOCSPTLCK_GEN, &unlock as *u8) >= 0 ||
-        ioctl(mfd, TIOCSPTLCK_PPC, &unlock as *u8) >= 0);
-    if !unlocked {
-        close(mfd);
-        return false;
+        return UAPI == UAPI_DARWIN && pty_pair(master_out, slave_path);
+    if UAPI == UAPI_DARWIN {
+        [128]u8 name;
+        // TIOCPTYGRANT
+        if control(mfd, IOC_NONE | 0x7454, null) < 0 ||
+                control(mfd, ABIS[UAPI].lock_pty, null) < 0 ||
+                control(mfd, ABIS[UAPI].get_pty, &name[0]) < 0 {
+            close(mfd);
+            return false;
+        }
+        slave_path.clear();
+        slave_path.append(&name[0]);
+        *master_out = mfd;
+        return true;
     }
+    i32 unlock = 0;
     u32 ptn = 0;
-    bool got_ptn = if (bsd_ioc) ioctl(mfd, TIOCGPTN_PPC, &ptn as *u8) >=
-        0 else (ioctl(mfd, TIOCGPTN_GEN, &ptn as *u8) >= 0 ||
-        ioctl(mfd, TIOCGPTN_PPC, &ptn as *u8) >= 0);
-    if !got_ptn {
+    if control(mfd, ABIS[UAPI].lock_pty, &unlock as *u8) < 0 ||
+            control(mfd, ABIS[UAPI].get_pty, &ptn as *u8) < 0 {
         close(mfd);
         return false;
     }

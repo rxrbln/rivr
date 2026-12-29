@@ -1,0 +1,15 @@
+// rivr - std.ioctl: the parts of Linux's ioctl requests (asm/ioctl.h) by the
+// target's family of kernel headers (UAPI of lib/sys), and of Darwin's
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+
+pub const i64 UAPI_GENERIC = 0, UAPI_POWERPC = 1, UAPI_MIPS = 2, UAPI_SPARC = 3, UAPI_ALPHA = 4;
+pub const i64 UAPI_HPPA = 5, UAPI_SH = 6, UAPI_DARWIN = 7;
+
+// the direction: two bits above a size of 14, or three above 13
+const bool THREE_BITS = (UAPI >= UAPI_POWERPC && UAPI <= UAPI_ALPHA) || UAPI == UAPI_DARWIN;
+pub const u32 IOC_NONE = (THREE_BITS as u32) << 29;
+pub const u32 IOC_WRITE = 0x40000000 << ((THREE_BITS || UAPI == UAPI_HPPA) as u32);
+pub const u32 IOC_READ = 0xc0000000 - IOC_WRITE;

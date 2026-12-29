@@ -1030,8 +1030,7 @@ fn bool terminal_modes(i64 fd, Str modes) {
             else
                 t.c_lflag |= TERM_ECHO;
         } else if op >= 1 && op <= 4 {
-            if (!t.ppc)
-                t.c_cc[(op - 1) as isize] = if (value == 255) 0 else value as u8;
+            set_special_char(&t, (op - 1) as isize, if (value == 255) 0 else value as u8);
         }
     }
     session_setattr(fd, &t) == 0

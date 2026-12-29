@@ -1,0 +1,809 @@
+// rivr - std.console: a terminal's escape sequences (ECMA-48 and xterm's) as calls of the console
+// functions and its keys as such sequences, for the consoles that know none (before Windows 10)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std.alloc;
+import std.string;
+import std.utf8;
+
+// Windows 95, 98 and Me have the functions for the code page's characters only
+const bool ANSI = OS_VERSION < 0x0500;
+
+// a program for Windows 10 and later has only to ask the console for them
+const bool OLD = OS_VERSION < 0x0a00;
+
+// the console is told by these calls; set for a test, else where it refuses to take sequences
+pub bool console_old;
+
+// the buffer's handle and size, the window's place and size in it, the cursor in the window
+isize con;
+i32 wide, high, left, top, cols, rows;
+// the last column is written: the next character begins a line
+bool full;
+bool no_wrap, arrows_ss3;
+// a line feed leaves the column
+bool line_feed_only;
+// the lines that scroll
+i32 first, last, region_rows;
+
+// what ESC 7 keeps: the cursor and the colors of the console's 16, -1 for those it began with
+struct Pen {
+    i32 x, y, fg, bg;
+    bool bold, reverse, graphics;
+}
+
+i32 x, y, plain = -1, fg = -1, bg = -1;
+bool bold, reverse;
+Pen saved = { .fg = -1, .bg = -1 }, under_pen;
+
+// within a sequence: 1 after ESC, 2 CSI, 3 a string, 4 a character set
+u8 state, lead, inter;
+[16]i32 par;
+isize npar;
+// G0 and G1 with the line drawing characters, the one in use
+[2]bool drawing;
+u8 set, chosen;
+// a character's bytes so far
+[4]u8 part;
+isize part_n;
+
+[128]u16 run;
+i32 filled;
+u16 last_unit;
+
+// the window's cells under the alternate screen
+*u8 under;
+i32 under_cols, under_rows;
+
+// keys as sequences and answers to a program's questions, not yet read
+*u8 typed;
+isize typed_end, typed_room, taken;
+
+// DEC's special graphics from '_' on
+const [32]u16 GRAPHICS = [' ', 0x2666, 0x2592, 0x2409, 0x240c, 0x240d, 0x240a, 0xb0, 0xb1, 0x2424,
+    0x240b, 0x2518, 0x2510, 0x250c, 0x2514, 0x253c, 0x23ba, 0x23bb, 0x2500, 0x23bc, 0x23bd, 0x251c,
+    0x2524, 0x2534, 0x252c, 0x2502, 0x2264, 0x2265, 0x3c0, 0x2260, 0xa3, 0xb7];
+
+fn type(u8 c) {
+    if typed_end == typed_room {
+        isize room = max(2 * typed_room, 64);
+        *u8 p = alloc(room as i64);
+        if (p == null)
+            return;
+        mem_copy(p, typed, typed_end);
+        free(typed);
+        typed = p;
+        typed_room = room;
+    }
+    typed[typed_end] = c;
+    typed_end += 1;
+}
+
+fn type_text(*u8 s) {
+    for (isize i = 0; s[i] != 0; i += 1)
+        type(s[i]);
+}
+
+fn type_number(i32 n) {
+    if (n > 9)
+        type_number(n / 10);
+    type('0' + (n % 10) as u8);
+}
+
+// a COORD of the window's cell
+fn u32 cell(i32 cx, i32 cy) return ((top + cy) << 16 | (left + cx)) as u32;
+
+// blue, green, red from red, green, blue
+fn i32 swapped(i32 c) return (c & 1) << 2 | (c & 10) | (c >> 2 & 1);
+
+fn i32 attributes(bool swap) {
+    i32 f = (if (fg < 0) plain & 15 else fg) | (bold as i32) << 3,
+        b = if (bg < 0) plain >> 4 & 15 else bg;
+    if (swap) f << 4 | b else b << 4 | f
+}
+
+fn erase(i32 cx, i32 cy, i32 n) {
+    u32 done;
+    if (ANSI)
+        syscall("kernel32.dll!FillConsoleOutputCharacterA", con, ' ', n, cell(cx, cy), &done);
+    else
+        syscall("kernel32.dll!FillConsoleOutputCharacterW", con, ' ', n, cell(cx, cy), &done);
+    syscall("kernel32.dll!FillConsoleOutputAttribute", con, attributes(false), n, cell(cx, cy),
+        &done);
+}
+
+// the cells of the buffer from (l, t) to (r, b) by (dx, dy), blanks in their place, the rest kept
+fn shift(i32 l, i32 t, i32 r, i32 b, i32 dx, i32 dy) {
+    [4]u16 rect = [l as u16, t as u16, r as u16, b as u16];
+    u32 blank = ' ' | attributes(false) as u32 << 16,
+        to = (t + dy) as u32 << 16 | (l + dx) as u32 & 0xffff;
+    if (ANSI)
+        syscall("kernel32.dll!ScrollConsoleScreenBufferA", con, &rect[0], &rect[0], to, &blank);
+    else
+        syscall("kernel32.dll!ScrollConsoleScreenBufferW", con, &rect[0], &rect[0], to, &blank);
+}
+
+// lines a to b of the window by n up, or down
+fn lines(i32 a, i32 b, i32 n) {
+    i32 h = b - a + 1;
+    if (h > 0)
+        shift(left, top + a, left + cols - 1, top + b, 0, -max(min(n, h), -h));
+}
+
+fn show_window() {
+    [4]u16 rect = [left as u16, top as u16, (left + cols - 1) as u16, (top + rows - 1) as u16];
+    syscall("kernel32.dll!SetConsoleWindowInfo", con, 1, &rect[0]);
+}
+
+fn line_feed() {
+    if y != last {
+        y = min(y + 1, rows - 1);
+        return;
+    }
+    // the window goes down in the buffer, the lines above it stay to scroll back to
+    if first != 0 || last != rows - 1 || under != null {
+        lines(first, last, 1);
+    } else if top + rows < high {
+        top += 1;
+        show_window();
+        erase(0, y, cols);
+    } else {
+        shift(0, 0, wide - 1, high - 1, 0, -1);
+    }
+}
+
+fn flush() {
+    for (i32 i = 0; i < filled;) {
+        if full {
+            full = false;
+            x = 0;
+            line_feed();
+        }
+        i32 n = min(filled - i, cols - x);
+        u32 done;
+        if ANSI {
+            [countof(run)]u8 text;
+            // CP_OEMCP
+            syscall("kernel32.dll!WideCharToMultiByte", 1, 0, &run[i], n, &text[0], countof(run), 0,
+                0);
+            syscall("kernel32.dll!WriteConsoleOutputCharacterA", con, &text[0], n, cell(x, y),
+                &done);
+        } else {
+            syscall("kernel32.dll!WriteConsoleOutputCharacterW", con, &run[i], n, cell(x, y),
+                &done);
+        }
+        syscall("kernel32.dll!FillConsoleOutputAttribute", con, attributes(reverse), n, cell(x, y),
+            &done);
+        i += n;
+        x += n;
+        if x == cols {
+            x = cols - 1;
+            full = !no_wrap;
+        }
+    }
+    filled = 0;
+}
+
+fn unit(u16 c) {
+    if (filled == countof(run) as i32)
+        flush();
+    run[filled] = c;
+    filled += 1;
+    last_unit = c;
+}
+
+// East Asia's have two cells, but a console without them gives one: then a blank follows
+fn wide_character(u16 c) {
+    flush();
+    // to the next line as a whole
+    if (x == cols - 1)
+        full = !no_wrap;
+    unit(c);
+    flush();
+    // (of the first cell alone no flag is given)
+    [2]u16 a = [];
+    u32 done;
+    syscall("kernel32.dll!ReadConsoleOutputAttribute", con, &a[0], 2, cell(x - 1, y), &done);
+    // COMMON_LVB_LEADING_BYTE
+    if (a[0] & 0x100) == 0 {
+        unit(' ');
+        return;
+    }
+    syscall("kernel32.dll!FillConsoleOutputAttribute", con, attributes(reverse), 1, cell(x, y),
+        &done);
+    if (x == cols - 1)
+        full = !no_wrap;
+    else
+        x += 1;
+}
+
+// one cell each, but marks, which have none, and the wide ones
+fn character(u32 c) {
+    isize width = utf8_width(c);
+    if (width == 0)
+        return;
+    if width == 2 && c < 0x10000 {
+        wide_character(c as u16);
+    } else if c == UTF8_BAD {
+        unit(0xfffd);
+    } else if c > 0xffff {
+        unit((0xd7c0 + (c >> 10)) as u16);
+        unit((0xdc00 | (c & 0x3ff)) as u16);
+    } else {
+        unit(if (drawing[set] && c >= '_' && c <= '~') GRAPHICS[(c - '_') as isize] else c as u16);
+    }
+}
+
+fn place(i32 cx, i32 cy) {
+    x = max(min(cx, cols - 1), 0);
+    y = max(min(cy, rows - 1), 0);
+    full = false;
+}
+
+fn keep(*Pen k) {
+    k.x = x;
+    k.y = y;
+    k.fg = fg;
+    k.bg = bg;
+    k.bold = bold;
+    k.reverse = reverse;
+    k.graphics = drawing[0];
+}
+
+fn restore(*Pen k) {
+    place(k.x, k.y);
+    fg = k.fg;
+    bg = k.bg;
+    bold = k.bold;
+    reverse = k.reverse;
+    drawing[0] = k.graphics;
+}
+
+fn show_cursor(bool on) {
+    [2]u32 info;
+    syscall("kernel32.dll!GetConsoleCursorInfo", con, &info[0]);
+    info[1] = on as u32;
+    syscall("kernel32.dll!SetConsoleCursorInfo", con, &info[0]);
+}
+
+// the window's cells from or to the memory under the alternate screen, by lines: a call takes 64 KiB
+fn exchange(bool save) {
+    for (i32 k = 0; k < min(under_rows, rows); k += 1) {
+        *u8 p = &under[(k * under_cols * 4) as isize];
+        [4]u16 rect = [left as u16, (top + k) as u16, (left + min(under_cols, cols) - 1) as u16,
+            (top + k) as u16];
+        isize size = 1 << 16 | under_cols as isize;
+        if (ANSI && save)
+            syscall("kernel32.dll!ReadConsoleOutputA", con, p, size, 0, &rect[0]);
+        else if (ANSI)
+            syscall("kernel32.dll!WriteConsoleOutputA", con, p, size, 0, &rect[0]);
+        else if (save)
+            syscall("kernel32.dll!ReadConsoleOutputW", con, p, size, 0, &rect[0]);
+        else
+            syscall("kernel32.dll!WriteConsoleOutputW", con, p, size, 0, &rect[0]);
+    }
+}
+
+fn clear_window() {
+    for (i32 k = 0; k < rows; k += 1)
+        erase(0, k, cols);
+}
+
+fn alternate(bool on) {
+    if (on == (under != null))
+        return;
+    if on {
+        under_cols = cols;
+        under_rows = rows;
+        keep(&under_pen);
+        under = alloc(cols as i64 * rows as i64 * 4);
+        if (under == null)
+            return;
+        exchange(true);
+        clear_window();
+    } else {
+        clear_window();
+        exchange(false);
+        free(under);
+        under = null;
+        restore(&under_pen);
+    }
+}
+
+// one of the console's 16 colors: of red, green and blue those near the strongest, bright by it
+fn i32 nearest(i32 r, i32 g, i32 b) {
+    i32 m = max(max(r, g), b);
+    if (m < 64)
+        return 0;
+    i32 c = (r * 3 > m * 2) as i32 << 2 | (g * 3 > m * 2) as i32 << 1 | (b * 3 > m * 2) as i32;
+    if (c == 7 && m < 128)
+        return 8;
+    if (m > 191) c | 8 else c
+}
+
+// of the 256: 16, a cube of 6 by 6 by 6, 24 grays
+fn i32 indexed(i32 c) {
+    if (c < 16)
+        return swapped(c);
+    if (c > 231)
+        return nearest((c - 232) * 10 + 8, (c - 232) * 10 + 8, (c - 232) * 10 + 8);
+    c -= 16;
+    nearest(c / 36 * 51, c / 6 % 6 * 51, c % 6 * 51)
+}
+
+fn colors() {
+    for (isize i = 0; i < max(npar, 1); i += 1) {
+        i32 p = par[i];
+        if p == 0 {
+            fg = -1;
+            bg = -1;
+            bold = false;
+            reverse = false;
+        } else if p == 1 || p == 22 {
+            bold = p == 1;
+        } else if p == 7 || p == 27 {
+            reverse = p == 7;
+        } else if p == 38 || p == 48 {
+            if (i + 2 >= npar)
+                break;
+            i32 c = 0;
+            if par[i + 1] == 5 {
+                c = indexed(par[i + 2] & 255);
+                i += 2;
+            } else if i + 4 < npar {
+                c = nearest(par[i + 2], par[i + 3], par[i + 4]);
+                i += 4;
+            }
+            if (p == 38)
+                fg = c;
+            else
+                bg = c;
+        } else if p >= 30 && p <= 39 {
+            fg = if (p == 39) -1 else swapped(p - 30);
+        } else if p >= 40 && p <= 49 {
+            bg = if (p == 49) -1 else swapped(p - 40);
+        } else if p >= 90 && p <= 97 {
+            fg = swapped(p - 90) | 8;
+        } else if p >= 100 && p <= 107 {
+            bg = swapped(p - 100) | 8;
+        }
+    }
+}
+
+fn mode(i32 n, bool on) {
+    if (n == 1)
+        arrows_ss3 = on;
+    else if (n == 7)
+        no_wrap = !on;
+    else if (n == 25)
+        show_cursor(on);
+    else if (n == 47 || n == 1047 || n == 1049)
+        alternate(on);
+}
+
+// the end of the sequence CSI ... c
+fn control(u8 c) {
+    if lead == '?' {
+        if (c == 'h' || c == 'l')
+            for (isize i = 0; i < npar; i += 1)
+                mode(par[i], c == 'h');
+        return;
+    }
+    if (lead != 0 || inter != 0)
+        return;
+    i32 p = par[0], n = max(p, 1);
+    // colors and questions leave a line that waits to go on
+    if (c < 'a')
+        full = false;
+    switch c {
+    case 'A':
+        y = max(y - n, if (y >= first) first else 0);
+    case 'B':
+        y = min(y + n, if (y <= last) last else rows - 1);
+    case 'C':
+        x = min(x + n, cols - 1);
+    case 'D':
+        x = max(x - n, 0);
+    case 'E':
+        place(0, min(y + n, if (y <= last) last else rows - 1));
+    case 'F':
+        place(0, max(y - n, if (y >= first) first else 0));
+    case 'G', '`':
+        place(n - 1, y);
+    case 'd':
+        place(x, n - 1);
+    case 'H', 'f':
+        place(max(par[1], 1) - 1, n - 1);
+    case 'J':
+        if p < 2 {
+            erase(if (p == 0) x else 0, y, if (p == 0) cols - x else x + 1);
+            for (i32 k = if (p == 0) y + 1 else 0; k < (if (p == 0) rows else y); k += 1)
+                erase(0, k, cols);
+        } else if p == 2 {
+            clear_window();
+        } else if p == 3 && top > 0 && under == null {
+            // the lines above the window
+            shift(0, 0, wide - 1, high - 1, 0, -top);
+            top = 0;
+            show_window();
+        }
+    case 'K':
+        erase(if (p == 0) x else 0, y, if (p == 0) cols - x else if (p == 1) x + 1 else cols);
+    case 'L':
+        if y >= first && y <= last {
+            lines(y, last, -n);
+            x = 0;
+        }
+    case 'M':
+        if y >= first && y <= last {
+            lines(y, last, n);
+            x = 0;
+        }
+    case 'S':
+        lines(first, last, n);
+    case 'T':
+        lines(first, last, -n);
+    case '@':
+        shift(left + x, top + y, left + cols - 1, top + y, min(n, cols - x), 0);
+    case 'P':
+        n = min(n, cols - x);
+        shift(left + x, top + y, left + cols - 1, top + y, -n, 0);
+    case 'X':
+        erase(x, y, min(n, cols - x));
+    case 'b':
+        for (i32 k = min(n, cols * rows); k > 0 && last_unit != 0; k -= 1)
+            unit(last_unit);
+        flush();
+    case 'm':
+        colors();
+    case 'r':
+        i32 a = n - 1, b = if (par[1] == 0) rows - 1 else min(par[1], rows) - 1;
+        if a < b {
+            first = a;
+            last = b;
+            place(0, 0);
+        }
+    case 's':
+        keep(&saved);
+    case 'u':
+        restore(&saved);
+    case 'c':
+        type_text("\x1b[?1;2c");
+    case 'n':
+        if p == 5 {
+            type_text("\x1b[0n");
+        } else if p == 6 {
+            type_text("\x1b[");
+            type_number(y + 1);
+            type(';');
+            type_number(x + 1);
+            type('R');
+        }
+    }
+}
+
+// the character after ESC
+fn escape(u8 c) {
+    state = 0;
+    switch c {
+    case '[':
+        state = 2;
+        npar = 0;
+        lead = 0;
+        inter = 0;
+        for (isize i = 0; i < countof(par); i += 1)
+            par[i] = 0;
+    case ']', 'P', 'X', '^', '_':
+        state = 3;
+    case '(', ')', '*', '+', '#', '%':
+        // the name of a set, or a size, follows
+        state = 4;
+        chosen = c - '(';
+    case '7':
+        keep(&saved);
+    case '8':
+        restore(&saved);
+    case 'D':
+        line_feed();
+    case 'E':
+        x = 0;
+        line_feed();
+    case 'M':
+        if (y == first)
+            lines(first, last, -1);
+        else
+            y = max(y - 1, 0);
+        full = false;
+    case 'c':
+        alternate(false);
+        fg = -1;
+        bg = -1;
+        bold = false;
+        reverse = false;
+        no_wrap = false;
+        arrows_ss3 = false;
+        drawing[0] = false;
+        drawing[1] = false;
+        set = 0;
+        first = 0;
+        last = rows - 1;
+        place(0, 0);
+        keep(&saved);
+        clear_window();
+        show_cursor(true);
+    }
+}
+
+fn control_character(u8 c) {
+    flush();
+    switch c {
+    case 7:
+        u32 done;
+        syscall("kernel32.dll!WriteConsoleA", con, "\x07", 1, &done, 0);
+    case 8:
+        place(x - 1, y);
+    case 9:
+        place((x | 7) + 1, y);
+    case 10, 11, 12:
+        if (!line_feed_only)
+            x = 0;
+        line_feed();
+        full = false;
+    case 13:
+        place(0, y);
+    case 14:
+        set = 1;
+    case 15:
+        set = 0;
+    }
+}
+
+fn text(u8 c) {
+    if part_n > 0 && !utf8_tail(c) {
+        part_n = 0;
+        character(UTF8_BAD);
+    }
+    if c < ' ' {
+        control_character(c);
+        return;
+    }
+    part[part_n] = c;
+    part_n += 1;
+    if part_n == utf8_need(part[0]) {
+        u32 u;
+        utf8_decode(&part[0], part_n, &u);
+        part_n = 0;
+        if (c != 0x7f)
+            character(u);
+    }
+}
+
+fn byte(u8 c) {
+    if c == 27 {
+        flush();
+        state = 1;
+    } else if state == 0 {
+        text(c);
+    } else if c == 24 || c == 26 {
+        state = 0;
+    } else if state == 3 {
+        // a title or the like, up to BEL or ESC \
+        if (c == 7)
+            state = 0;
+    } else if c < ' ' {
+        control_character(c);
+    } else if state == 1 {
+        escape(c);
+    } else if state == 4 {
+        if (chosen < 2)
+            drawing[chosen] = c == '0';
+        state = 0;
+    } else if c >= '0' && c <= '9' {
+        npar = max(npar, 1);
+        if (npar <= countof(par))
+            par[npar - 1] = min(par[npar - 1] * 10 + (c - '0') as i32, 9999);
+    } else if c == ';' || c == ':' {
+        npar = min(max(npar, 1), countof(par)) + 1;
+    } else if c < '0' {
+        inter = c;
+    } else if c < '@' {
+        lead = c;
+    } else {
+        npar = min(npar, countof(par));
+        state = 0;
+        control(c);
+    }
+}
+
+// the console's state, which others may have changed; a window scrolled back goes to the cursor
+fn look() {
+    [12]i16 info;
+    syscall("kernel32.dll!GetConsoleScreenBufferInfo", con, &info[0]);
+    i32 cx = info[2] as i32, cy = info[3] as i32;
+    i32 w = info[7] as i32 - info[5] as i32 + 1, h = info[8] as i32 - info[6] as i32 + 1;
+    bool same = cx == left + x && cy == top + y && w == cols && h == rows && high == info[1] as i32;
+    wide = info[0] as i32;
+    high = info[1] as i32;
+    cols = w;
+    rows = h;
+    if same && (left != info[5] as i32 || top != info[6] as i32) {
+        show_window();
+    } else if !same {
+        left = max(min(info[5] as i32, cx), cx - cols + 1);
+        top = max(min(info[6] as i32, cy), cy - rows + 1);
+        place(cx - left, cy - top);
+    }
+    if (plain < 0)
+        plain = info[4] as i32 & 255;
+    if rows != region_rows {
+        region_rows = rows;
+        first = 0;
+        last = rows - 1;
+    }
+}
+
+// true if h takes sequences, by itself from Windows 10 on
+fn bool takes(isize h) {
+    u32 m = 0;
+    if ((syscall("kernel32.dll!GetConsoleMode", h, &m) as u32) == 0 || (m & 4) != 0)
+        return true;
+    // ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    syscall("kernel32.dll!SetConsoleMode", h, m | 5);
+    syscall("kernel32.dll!GetConsoleMode", h, &m);
+    (m & 4) != 0
+}
+
+// 0: the text is not for these calls
+fn isize output(isize h, *u8 p, isize n) {
+    if !OLD || !console_old {
+        isize i = 0;
+        while (i < n && p[i] != 27)
+            i += 1;
+        if (i == n || (!ANSI && takes(h)) || !OLD)
+            return 0;
+        console_old = true;
+    }
+    con = h;
+    look();
+    for (isize i = 0; i < n; i += 1)
+        byte(p[i]);
+    flush();
+    syscall("kernel32.dll!SetConsoleTextAttribute", con, attributes(reverse));
+    syscall("kernel32.dll!SetConsoleCursorPosition", con, cell(x, y));
+    n
+}
+
+// the keys of 33 to 40, page up to the arrow down, and F5 to F12: a letter, or a number and '~'
+const *u8 PAGE_KEYS = "56FHDACB", F_KEYS = "\x0f\x11\x12\x13\x14\x15\x17\x18";
+
+// a key without a character; mods 1, 2 more with Alt, 1 with Shift, 4 with Ctrl
+fn special(u32 key, u32 mods) {
+    u8 letter = 0;
+    i32 number = 1;
+    if (key >= 33 && key <= 40)
+        letter = PAGE_KEYS[(key - 33) as isize];
+    else if (key == 45 || key == 46)
+        letter = '0' + (key - 43) as u8;
+    else if (key >= 112 && key <= 115)
+        letter = 'P' + (key - 112) as u8;
+    else if (key >= 116 && key <= 123)
+        number = F_KEYS[(key - 116) as isize] as i32;
+    else
+        return;
+    if letter < 'A' {
+        if (letter != 0)
+            number = (letter - '0') as i32;
+        letter = '~';
+    }
+    type(27);
+    type(if (mods == 1 && letter != '~' && (letter >= 'P' || arrows_ss3)) 'O' else '[');
+    if (letter == '~' || mods > 1)
+        type_number(number);
+    if mods > 1 {
+        type(';');
+        type_number(mods as i32);
+    }
+    type(letter);
+}
+
+u16 high_half;
+
+// an INPUT_RECORD of a key (wincontypes.h): pressed, the count, the key, the character, the state
+fn key(*u16 r) {
+    u32 c = r[7] as u32, state = r[8] as u32, key = r[5] as u32;
+    // Alt let go after the digits of a character
+    bool composed = r[2] == 0 && key == 18 && c != 0;
+    if (r[2] == 0 && !composed)
+        return;
+    // the right Alt with the left Ctrl is AltGr
+    if ((state & 9) == 9)
+        state &= ~9;
+    bool alt = (state & 3) != 0 && !composed, ctrl = (state & 12) != 0, shift = (state & 16) != 0;
+    if ANSI && c >= 0x80 {
+        u16 w = 0xfffd;
+        // CP_OEMCP
+        syscall("kernel32.dll!MultiByteToWideChar", 1, 0, &r[7], 1, &w, 1);
+        c = w as u32;
+    }
+    if (c & 0xfc00) == 0xd800 {
+        high_half = c as u16;
+        return;
+    }
+    if ((c & 0xfc00) == 0xdc00)
+        c = (high_half as u32 - 0xd7c0) << 10 | (c & 0x3ff);
+    bool text = c != 0 || (key == '2' && ctrl);
+    if (key == 8)
+        c = if (ctrl) 8 else 0x7f;
+    else if (c == ' ' && ctrl)
+        c = 0;
+    for (u32 i = 0; i < max(r[4] as u32, 1); i += 1) {
+        if key == 9 && shift {
+            type_text("\x1b[Z");
+        } else if text {
+            if (alt)
+                type(27);
+            [4]u8 u;
+            isize n = utf8_put(&u[0], c);
+            for (isize k = 0; k < n; k += 1)
+                type(u[k]);
+        } else if !alt || (state & 0x100) != 0 || key > 46 {
+            // (with Alt and not an enhanced key: a digit of a character)
+            special(key, 1 + shift as u32 + 2 * alt as u32 + 4 * ctrl as u32);
+        }
+    }
+}
+
+// what is typed as sequences, waiting for the first byte or not
+fn bool keys(isize h, bool wait) {
+    while true {
+        u32 n = 0;
+        syscall("kernel32.dll!GetNumberOfConsoleInputEvents", h, &n);
+        if (n == 0 && (!wait || typed_end > taken))
+            return typed_end > taken;
+        [10]u16 r;
+        i64 ok = if (ANSI) syscall("kernel32.dll!ReadConsoleInputA", h, &r[0], 1,
+            &n) else syscall("kernel32.dll!ReadConsoleInputW", h, &r[0], 1, &n);
+        if (ok as u32 == 0)
+            return false;
+        if (r[0] != 1)
+            continue;
+        key(&r[0]);
+        // 95 and 98 give a pressed key taken last to the next line read too: one let go follows
+        if ANSI && r[2] != 0 {
+            r[2] = 0;
+            syscall("kernel32.dll!WriteConsoleInputA", h, &r[0], 1, &n);
+        }
+    }
+}
+
+// the system layer's reads (0) and writes (1) of a console h, 0 if it is left to do them; 2: keys
+// wait, 3: n if a line feed leaves the column
+fn isize console(isize what, isize h, *u8 p, isize n) {
+    if (what == 1)
+        return output(h, p, n);
+    if (!OLD)
+        return 0;
+    if what == 0 {
+        if (!keys(h, true))
+            return 0;
+        n = min(n, typed_end - taken);
+        mem_copy(p, &typed[taken], n);
+        taken += n;
+        if taken == typed_end {
+            typed_end = 0;
+            taken = 0;
+        }
+        return n;
+    }
+    if (what == 2)
+        return keys(h, false) as isize;
+    line_feed_only = n != 0;
+    0
+}
+
+// before the first sequence is written; std.termios does it with every request
+pub fn console_sequences() {
+    __rv_console_calls(console);
+}

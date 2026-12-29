@@ -1,0 +1,6 @@
+// rivr - std.console: consoles that take no escape sequences by themselves (lib/windows/std/console.rv), none here
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// before the first sequence is written; std.termios does it with every request
+pub fn console_sequences() {}

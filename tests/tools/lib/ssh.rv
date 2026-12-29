@@ -17,9 +17,9 @@ import std.errno;
 import std.int;
 import std.io;
 import std.net;
+import std.password;
 import std.signal;
 import std.string;
-import std.termios;
 import std.time;
 import std.vector;
 
@@ -609,43 +609,12 @@ fn bool verify_host_sig(Str neg_host, *u8 ks, isize ks_len, *u8 sig, isize sig_l
     verify_ssh_sig(neg_host, ks, ks_len, sig, sig_len, h_val, SHA256_SIZE)
 }
 
-fn bool prompt_password(Str user, Str host, *String out) {
-    i64 fd = open("/dev/tty", O_RDWR, 0);
-    bool owned = fd >= 0;
-    i64 out_fd = if (owned) fd else 2;
-    if (!owned)
-        fd = stdin;
-
-    String msg;
-    msg.append(user);
+fn prompt_password(Str user, Str host, *String out) {
+    String msg(user);
     msg.push('@');
     msg.append(host);
     msg.append("'s password: ");
-    write_all(out_fd, msg.c(), msg.len());
-
-    Termios orig;
-    bool restore = tcgetattr(fd, &orig) == 0;
-    if restore {
-        Termios noecho = orig;
-        noecho.c_lflag &= ~TERM_ECHO;
-        tcsetattr(fd, &noecho);
-    }
-
-    out.clear();
-    u8 ch = 0;
-    while read(fd, &ch, 1) == 1 {
-        if (ch == '\n' || ch == '\r')
-            break;
-        out.push(ch);
-    }
-
-    if restore {
-        tcsetattr(fd, &orig);
-        write_all(out_fd, "\n", 1);
-    }
-    if (owned)
-        close(fd);
-    true
+    read_password(msg.view(), out, stdin);
 }
 
 pub struct SshConn {

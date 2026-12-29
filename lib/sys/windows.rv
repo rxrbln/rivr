@@ -152,6 +152,8 @@ pub const i64 NR_SCHED_GETAFFINITY = 150;
 
 const isize ENOENT = 2;
 const isize ESRCH = 3;
+const isize ENXIO = 6;
+const isize EINTR = 4;
 const isize EIO = 5;
 const isize E2BIG = 7;
 const isize ENOEXEC = 8;
@@ -165,6 +167,7 @@ const isize EXDEV = 18;
 const isize ENOTDIR = 20;
 const isize EISDIR = 21;
 const isize EINVAL = 22;
+const isize ENOTTY = 25;
 const isize ENOSPC = 28;
 const isize EPIPE = 32;
 const isize ERANGE = 34;
@@ -389,11 +392,109 @@ struct WidePath {
     }
 }
 
+// the console's input, or its output, as Linux's /dev/tty
+fn isize console(bool out) return syscall("kernel32.dll!CreateFileA",
+    if (out) "CONOUT$" else "CONIN$", 0xC0000000, 3, 0, 3, 0, 0) as isize;
+
+// a line that a console takes at once, as long as Linux's terminals have it: what is behind is lost
+const isize TYPED_UNITS = 4096;
+[TYPED_UNITS + 1]u16 typed_line;
+// characters read from a console as UTF-8 and not yet taken
+[3 * TYPED_UNITS + 4]u8 typed_text;
+isize typed_at, typed_end;
+
+// ReadFile gives a console's characters by its code page, in that of UTF-8 none above 0x7f
+fn isize read_console(isize h, u32 mode, *u8 p, isize n) {
+    while typed_at == typed_end {
+        *u16 w = &typed_line[0];
+        u32 k = 0, more = 0;
+        if ((syscall("kernel32.dll!ReadConsoleW", h, w, if (n < TYPED_UNITS) n else TYPED_UNITS, &k,
+                0) as u32) == 0)
+            return fail();
+        // interrupted by Ctrl-C; Ctrl-Z ends the input in lines
+        if (k == 0)
+            return -EINTR;
+        if (w[0] == 0x1a && (mode & 2) != 0)
+            return 0;
+        if ((w[k - 1] & 0xfc00) == 0xd800)
+            syscall("kernel32.dll!ReadConsoleW", h, &w[k], 1, &more, 0);
+        typed_at = 0;
+        typed_end = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, w, k + more,
+            &typed_text[0], countof(typed_text), 0, 0) as u32) as isize;
+    }
+    isize i = 0;
+    for (; i < n && typed_at < typed_end; i += 1) {
+        p[i] = typed_text[typed_at];
+        typed_at += 1;
+    }
+    i
+}
+
+// the start of a character of which the rest is still to be written to a console
+[4]u8 cut;
+isize cut_bytes;
+
+const isize TEXT_UNITS = 256;
+
+// UTF-8 text to a console whatever its code page is
+fn isize write_console(isize h, *u8 p, isize n) {
+    isize i = 0;
+    while i < n {
+        [TEXT_UNITS]u8 text;
+        [TEXT_UNITS]u16 w;
+        isize k = 0, start = i;
+        for (; k < cut_bytes; k += 1)
+            text[k] = cut[k];
+        for (; k < TEXT_UNITS && i < n; i += 1) {
+            text[k] = p[i];
+            k += 1;
+        }
+        // the bytes from the last one that begins a character on, when it needs more
+        isize b = 1;
+        while (b < 4 && b < k && (text[k - b] & 0xc0) == 0x80)
+            b += 1;
+        u8 first = text[k - b];
+        isize whole = if (first < 0xc2 || first > 0xf4) 1 else if (first < 0xe0) 2 else if (first <
+            0xf0) 3 else 4;
+        cut_bytes = if (b < whole) b else 0;
+        for (isize c = 0; c < cut_bytes; c += 1)
+            cut[c] = text[k - cut_bytes + c];
+        u32 done = 0, units = syscall("kernel32.dll!MultiByteToWideChar", CP_UTF8, 0, &text[0],
+            k - cut_bytes, &w[0], TEXT_UNITS) as u32;
+        if (units != 0 && (syscall("kernel32.dll!WriteConsoleW", h, &w[0], units, &done,
+                0) as u32) == 0)
+            return if (start > 0) start else fail();
+    }
+    n
+}
+
+// std.console for the consoles that take no escape sequences (lib/windows/std/console.rv): what to do,
+// the console, bytes
+fn isize(isize, isize, *u8, isize) console_calls;
+
+pub fn __rv_console_calls(fn isize(isize, isize, *u8, isize) calls) {
+    console_calls = calls;
+}
+
+// a console's input mode without lines and escape sequences: the keys are read one by one
+fn bool by_keys(u32 mode) return OS_VERSION < 0x0a00 && console_calls != null &&
+    (mode & (if (ANSI) 2 else 0x202)) == 0;
+
 fn isize rw(bool wr, isize fd, isize p, isize n) {
     u32 moved = 0;
     isize h = handle(fd);
     if (n > 0x40000000)
         n = 0x40000000;
+    if (!ANSI || console_calls != null) && n > 0 && (syscall("kernel32.dll!GetConsoleMode", h,
+            &moved) as u32) != 0 {
+        *u8 text = p as usize as *u8;
+        isize r = if (wr && console_calls != null || !wr &&
+            by_keys(moved)) console_calls(wr as isize, h, text, n) else 0;
+        if (r != 0)
+            return r;
+        if (!ANSI)
+            return if (wr) write_console(h, text, n) else read_console(h, moved, text, n);
+    }
     i64 ok = if (wr) syscall("kernel32.dll!WriteFile", h, p, n, &moved,
         0) else syscall("kernel32.dll!ReadFile", h, p, n, &moved, 0);
     if ok as u32 == 0 {
@@ -498,7 +599,39 @@ fn isize found(isize fd, *u8 out, isize n) {
     if (s.more && o == 0) -EINVAL else o
 }
 
+// /dev/urandom's descriptor, no handle by its low two bits, and its bytes from the system's generator,
+// whose library only programs that need it load
+const isize RANDOM = 0x7fffffff;
+
+fn isize random(*u8 p, isize n) {
+    isize lib = syscall("kernel32.dll!LoadLibraryA", "advapi32.dll") as isize;
+    if XP {
+        fn u8(*u8, u32) fill = syscall("kernel32.dll!GetProcAddress", lib,
+            "SystemFunction036") as usize as *u8 as fn u8(*u8, u32);
+        return if (fill != null && fill(p, n as u32) != 0) n else -EIO;
+    }
+    // PROV_RSA_FULL, CRYPT_VERIFYCONTEXT
+    fn i32(*isize, isize, isize, u32, u32) acquire = syscall("kernel32.dll!GetProcAddress", lib,
+        "CryptAcquireContextA") as usize as *u8 as fn i32(*isize, isize, isize, u32, u32);
+    fn i32(isize, u32, *u8) fill = syscall("kernel32.dll!GetProcAddress", lib,
+        "CryptGenRandom") as usize as *u8 as fn i32(isize, u32, *u8);
+    fn i32(isize, u32) release = syscall("kernel32.dll!GetProcAddress", lib,
+        "CryptReleaseContext") as usize as *u8 as fn i32(isize, u32);
+    isize provider = 0;
+    if (acquire == null || fill == null || acquire(&provider, 0, 0, 1, 0xf0000000) == 0)
+        return -EIO;
+    bool ok = fill(provider, n as u32, p) != 0;
+    release(provider, 0);
+    if (ok) n else -EIO
+}
+
 fn isize open(isize path, i64 flags) {
+    if (same(path as usize as *u8, "/dev/urandom"))
+        return RANDOM;
+    if same(path as usize as *u8, "/dev/tty") {
+        isize h = console((flags & 3) == O_WRONLY);
+        return if (h == -1) -ENXIO else h;
+    }
     WidePath w;
     if (!w.from_utf8(path))
         return -(ENAMETOOLONG as isize);
@@ -789,12 +922,75 @@ fn bool typed(isize h, bool line) {
     found
 }
 
+// Linux's terminal requests TCGETS, TCSETS and TIOCGWINSZ of a console, by the modes and code pages of
+// its input and output (consoleapi.h); a struct termios of 19 words, the last four keep those
+fn isize terminal(isize fd, isize what, *u32 t) {
+    if (pseudo(fd))
+        return pseudo_calls(NR_IOCTL as isize, fd, what, t as usize as isize);
+    [4]u32 now, was;
+    if ((syscall("kernel32.dll!GetConsoleMode", handle(fd), &now[0]) as u32) == 0)
+        return -ENOTTY;
+    isize in = console(false), out = console(true), r = -(ENOSYS as isize);
+    if what == 0x5413 {
+        // the window's left, top, right and bottom from the sixth halfword on
+        [12]u16 info;
+        r = done(syscall("kernel32.dll!GetConsoleScreenBufferInfo", out, &info[0]));
+        t[0] = (info[8] - info[6] + 1) as u32 | (info[7] - info[5] + 1) as u32 << 16;
+        t[1] = 0;
+    } else if what == 0x5401 || what == 0x5402 {
+        syscall("kernel32.dll!GetConsoleMode", in, &now[0]);
+        syscall("kernel32.dll!GetConsoleMode", out, &now[1]);
+        now[2] = syscall("kernel32.dll!GetConsoleCP") as u32;
+        now[3] = syscall("kernel32.dll!GetConsoleOutputCP") as u32;
+        for (isize i = 0; i < 4; i += 1)
+            was[i] = if (what == 0x5401 || t[17] == 0) now[i] else t[15 + i];
+        r = 0;
+    }
+    if what == 0x5401 {
+        for (isize i = 0; i < 15; i += 1)
+            t[i] = 0;
+        for (isize i = 0; i < 4; i += 1)
+            t[15 + i] = now[i];
+        // ICRNL; OPOST and ONLCR; ISIG, ICANON and ECHO
+        t[0] = 0x100;
+        t[1] = if ((now[1] & 8) == 0) 5 else 4;
+        t[2] = 0xbf;
+        t[3] = (now[0] & 3) | (now[0] & 4) << 1;
+        // VINTR, VQUIT, VERASE, VKILL, VEOF, VTIME, VMIN
+        for (isize i = 0; i < 7; i += 1)
+            (&t[4] as *u8)[1 + i] = "\x03\x1c\x08\x15\x1a\x00\x01" [i];
+    } else if what == 0x5402 {
+        // without lines the console takes and gives escape sequences, from Windows 10 on, and UTF-8
+        bool raw = (t[3] & 2) == 0;
+        u32 im = (was[0] & ~0x207) | (t[3] & 1) | (if (raw) 0x200 else 2 | (t[3] & 8) >> 1);
+        u32 om = (was[1] & ~8) | 1 | (if (raw) 4 else 0) | (if ((t[1] & 5) != 5) 8 else 0);
+        r = done(syscall("kernel32.dll!SetConsoleMode", in, im));
+        // (one that takes none keeps its code page, by which its bitmap fonts go)
+        bool utf8 = raw && r == 0;
+        if (r != 0 && raw)
+            r = done(syscall("kernel32.dll!SetConsoleMode", in, im & ~0x200));
+        if ((syscall("kernel32.dll!SetConsoleMode", out, om) as u32) == 0)
+            syscall("kernel32.dll!SetConsoleMode", out, om & ~12);
+        if (console_calls != null)
+            console_calls(3, out, null, (om & 8) as isize);
+        syscall("kernel32.dll!SetConsoleCP", if (utf8) CP_UTF8 else was[2] as isize);
+        syscall("kernel32.dll!SetConsoleOutputCP", if (utf8) CP_UTF8 else was[3] as isize);
+    }
+    syscall("kernel32.dll!CloseHandle", in);
+    syscall("kernel32.dll!CloseHandle", out);
+    r
+}
+
 // poll's events of a descriptor that is no socket: a file is ready, a pipe
 // to read when it holds bytes or its other end is closed, a console when a
 // line or key waits; Windows cannot tell when a pipe takes no more
 // (and 95, 98 and Me not that a pipe's other end is closed, only a read is
 // told the end)
 fn i16 ready(isize fd, i16 want) {
+    if (pseudo(fd))
+        return pseudo_calls(NR_PPOLL as isize, fd, want as isize, 0) as i16;
+    if (fd == RANDOM)
+        return want & (POLLIN | POLLOUT);
     isize h = handle(fd);
     u32 kind = syscall("kernel32.dll!GetFileType", h) as u32, n = 0;
     if (kind < 1 || kind > 3)
@@ -810,7 +1006,8 @@ fn i16 ready(isize fd, i16 want) {
     }
     // FILE_TYPE_CHAR that has a console mode (ENABLE_LINE_INPUT)
     if (kind == 2 && (syscall("kernel32.dll!GetConsoleMode", h, &n) as u32) != 0)
-        return if (typed(h, (n & 2) != 0)) r | POLLIN else r;
+        return if (typed_at < typed_end || (if (by_keys(n)) console_calls(2, h, null, 0) !=
+            0 else typed(h, (n & 2) != 0))) r | POLLIN else r;
     r | POLLIN
 }
 
@@ -1152,9 +1349,9 @@ fn isize put(*u8 out, isize o, u8 c) {
 // argv as the command line that __rv_args splits into it again: an
 // argument that is empty or has blanks or quotes in quotes, in it a
 // backslash before each quote, and the backslashes before that or the end
-// twice; the program's name only in quotes. At most 2 * length + 3 bytes an
-// argument and the end
-fn quoted(**u8 argv, *u8 out) {
+// twice; the program's name only in quotes; plain: the others as they are. At
+// most 2 * length + 3 bytes an argument and the end
+fn quoted(**u8 argv, *u8 out, bool plain) {
     isize o = 0;
     for (isize k = 0; argv[k] != null; k += 1) {
         *u8 a = argv[k];
@@ -1163,6 +1360,11 @@ fn quoted(**u8 argv, *u8 out) {
             q = q || a[i] == ' ' || a[i] == '\t' || (k > 0 && a[i] == '"');
         if (k > 0)
             o = put(out, o, ' ');
+        if plain && k > 0 {
+            for (isize i = 0; a[i] != 0; i += 1)
+                o = put(out, o, a[i]);
+            continue;
+        }
         if (q)
             o = put(out, o, '"');
         isize slashes = 0;
@@ -1275,8 +1477,9 @@ fn *u16 environment(isize heap, **u8 envp) {
 // the command line, envp as the environment and, of this process' handles,
 // only fds' three (null: the standard ones) as its standard ones
 // (PROC_THREAD_ATTRIBUTE_HANDLE_LIST; all inheritable ones before Windows
-// Vista). The child's id
-fn isize spawn(isize path, **u8 argv, **u8 envp, *i32 fds) {
+// Vista), or in a pseudo console without any
+// (PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE). The child's id
+fn isize spawn(isize path, **u8 argv, **u8 envp, *i32 fds, isize console = 0, bool plain = false) {
     WidePath file;
     if (!file.from_utf8(path))
         return -(ENAMETOOLONG as isize);
@@ -1307,7 +1510,7 @@ fn isize spawn(isize path, **u8 argv, **u8 envp, *i32 fds) {
     [3]isize list;
     isize n = 0, size = 0, attrs = 0, r = -ENOMEM;
     // inheritable copies of the three handles (STARTF_USESTDHANDLES)
-    for (isize k = 0; k < countof(list); k += 1) {
+    for (isize k = 0; k < countof(list) && console == 0; k += 1) {
         isize h = dup(if (fds != null) fds[k] as isize else k);
         si.std[k] = if (h < 0) 0 else h;
         if h > 0 {
@@ -1317,7 +1520,7 @@ fn isize spawn(isize path, **u8 argv, **u8 envp, *i32 fds) {
     }
     if line != null && env != null {
         *u16 wline = &line[bytes] as *u16;
-        quoted(argv, line);
+        quoted(argv, line, plain);
         // (these systems' command lines are read as ANSI text in place)
         isize units = if (ANSI) ansi(line, wline, line,
             bytes) else (syscall("kernel32.dll!MultiByteToWideChar", CP_UTF8, 8, line, -1, wline,
@@ -1325,13 +1528,15 @@ fn isize spawn(isize path, **u8 argv, **u8 envp, *i32 fds) {
         // CREATE_UNICODE_ENVIRONMENT, with the list EXTENDED_STARTUPINFO_PRESENT
         isize flags = 0x400;
         bool ok = true, listed = false;
-        if n > 0 && VISTA {
+        if (n > 0 || console != 0) && VISTA {
             syscall("kernel32.dll!InitializeProcThreadAttributeList", 0, 1, 0, &size);
             attrs = syscall("kernel32.dll!HeapAlloc", heap, 0, size) as isize;
             listed = attrs != 0 && (syscall("kernel32.dll!InitializeProcThreadAttributeList", attrs,
                 1, 0, &size) as u32) != 0;
-            ok = listed && (syscall("kernel32.dll!UpdateProcThreadAttribute", attrs, 0, 0x20002,
-                &list[0], n * w, 0, 0) as u32) != 0;
+            ok = listed && (syscall("kernel32.dll!UpdateProcThreadAttribute", attrs, 0,
+                if (console != 0) 0x20016 else 0x20002, if (console !=
+                0) console else &list[0] as usize as isize, if (console != 0) w else n * w, 0,
+                0) as u32) != 0;
             si.attrs = attrs;
             flags |= 0x80000;
         } else {
@@ -1402,6 +1607,144 @@ fn isize wait(isize pid, *u32 code, isize opts) {
     kid[at] = kid[kids];
     kid[room + at] = kid[room + kids];
     id
+}
+
+// a pseudo console (from Windows 10 1809) and the program in it. Its descriptor is its output's
+// handle with the low two bits set, which the system ignores in handles: what is written is typed,
+// what is read the console's output as escape sequences, its end when the program has ended
+struct Pseudo {
+    *Pseudo next;
+    isize console, typed, output, child, flags;
+    u32 size;
+}
+
+*Pseudo pseudos;
+fn isize(isize, isize, isize, isize) pseudo_calls;
+
+// (up to Windows 7 the handles of a console have these bits too)
+inline fn bool pseudo(isize fd) return VISTA && (fd & 3) == 3 && pseudos != null &&
+    *pseudo_at(fd) != null;
+
+// where the list has the pseudo console of a descriptor, or its end
+fn **Pseudo pseudo_at(isize fd) {
+    **Pseudo at = &pseudos;
+    while (*at != null && ((*at).output | 3) != fd)
+        at = &(*at).next;
+    at
+}
+
+// a function that Windows has only from a later version on, 0 before it
+fn isize later(*u8 name) return syscall("kernel32.dll!GetProcAddress",
+    syscall("kernel32.dll!GetModuleHandleA", "kernel32.dll"), name) as isize;
+
+// poll's events; ClosePseudoConsole gives the rest of the output and waits until it is read, so it
+// has a thread
+fn i16 pseudo_ready(*Pseudo p) {
+    u32 n = 0;
+    if ((syscall("kernel32.dll!PeekNamedPipe", p.output, 0, 0, 0, &n, 0) as u32) == 0)
+        return POLLHUP;
+    if p.console != 0 && p.child != 0 && (syscall("kernel32.dll!WaitForSingleObject", p.child,
+            0) as u32) == 0 {
+        syscall("kernel32.dll!CloseHandle", syscall("kernel32.dll!CreateThread", 0, 0,
+            later("ClosePseudoConsole"), p.console, 0, 0));
+        p.console = 0;
+    }
+    if (n != 0) POLLIN else 0
+}
+
+fn isize pseudo_call(isize nr, isize fd, isize b, isize c) {
+    **Pseudo at = pseudo_at(fd);
+    *Pseudo p = *at;
+    if (p == null)
+        return -EBADF;
+    if (nr == NR_WRITE as isize)
+        return rw(true, p.typed, b, c);
+    if (nr == NR_PPOLL as isize)
+        return (pseudo_ready(p) & (b as i16 | POLLHUP) | (b as i16 & POLLOUT)) as isize;
+    if nr == NR_READ as isize {
+        while pseudo_ready(p) == 0 {
+            if ((p.flags & O_NONBLOCK as isize) != 0)
+                return -(EAGAIN as isize);
+            syscall("kernel32.dll!Sleep", POLL_MS);
+        }
+        return rw(false, p.output, b, c);
+    }
+    if nr == NR_IOCTL as isize {
+        // TIOCGWINSZ and TIOCSWINSZ: rows in the low half, a COORD has the columns there
+        if b == 0x5413 {
+            *(c as usize as *u32) = p.size;
+            return 0;
+        }
+        if (b != 0x5414 || p.console == 0)
+            return -ENOTTY;
+        p.size = *(c as usize as *u32);
+        fn i32(isize, u32) resize = later("ResizePseudoConsole") as *u8 as fn i32(isize, u32);
+        return if (resize(p.console, p.size <<< 16) >= 0) 0 else -EINVAL;
+    }
+    // F_GETFL, F_SETFL
+    if (nr == NR_FCNTL as isize && b == 3)
+        return p.flags;
+    if nr == NR_FCNTL as isize && b == 4 {
+        p.flags = c;
+        return 0;
+    }
+    if (nr != NR_CLOSE as isize)
+        return -EINVAL;
+    // without a reader the console ends at once, and its programs with it
+    *at = p.next;
+    syscall("kernel32.dll!CloseHandle", p.typed);
+    syscall("kernel32.dll!CloseHandle", p.output);
+    fn (isize) end = later("ClosePseudoConsole") as *u8 as fn (isize);
+    if (p.console != 0)
+        end(p.console);
+    if (p.child != 0)
+        syscall("kernel32.dll!CloseHandle", p.child);
+    syscall("kernel32.dll!HeapFree", syscall("kernel32.dll!GetProcessHeap"), 0, p);
+    0
+}
+
+// a new pseudo console's descriptor, -ENOSYS on a Windows without them
+pub fn isize __rv_pseudo_console(isize rows, isize cols) {
+    isize make = if (VISTA) later("CreatePseudoConsole") else 0;
+    if (make == 0)
+        return -(ENOSYS as isize);
+    *Pseudo p = syscall("kernel32.dll!HeapAlloc", syscall("kernel32.dll!GetProcessHeap"), 8,
+        sizeof(Pseudo)) as usize as *Pseudo;
+    if (p == null)
+        return -ENOMEM;
+    isize from = 0, to = 0;
+    p.size = (rows | cols << 16) as u32;
+    p.flags = O_RDWR as isize;
+    fn i32(u32, isize, isize, u32, *isize) create = make as *u8 as fn i32(u32, isize, isize, u32,
+        *isize);
+    bool ok = (syscall("kernel32.dll!CreatePipe", &from, &p.typed, 0, 0) as u32) != 0 &&
+        (syscall("kernel32.dll!CreatePipe", &p.output, &to, 0, 0) as u32) != 0 &&
+        create(p.size <<< 16, from, to, 0, &p.console) >= 0;
+    // the console has copies of its ends
+    if (from != 0)
+        syscall("kernel32.dll!CloseHandle", from);
+    if (to != 0)
+        syscall("kernel32.dll!CloseHandle", to);
+    p.next = pseudos;
+    pseudos = p;
+    pseudo_calls = pseudo_call;
+    if (ok)
+        return p.output | 3;
+    pseudo_call(NR_CLOSE as isize, p.output | 3, 0, 0);
+    -EIO
+}
+
+// as NR_SPAWN, with fds or in a pseudo console (fd, 0 for none); plain: the arguments after the first
+// as they are, for programs that split their command line otherwise
+pub fn isize __rv_start_program(*u8 path, **u8 argv, **u8 envp, *i32 fds, isize fd, bool plain) {
+    *Pseudo p = if (fd != 0) *pseudo_at(fd) else null;
+    if (fd != 0 && p == null)
+        return -EBADF;
+    isize pid = spawn(path as usize as isize, argv, envp, fds, if (p != null) p.console else 0,
+        plain);
+    if (p != null && pid > 0)
+        p.child = dup(kid[kids - 1]);
+    pid
 }
 
 // the process calls. wait4's status is Linux's, an exit code above 255 (the
@@ -1586,6 +1929,11 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     if (socket(a) && (nr == NR_WRITE as isize || nr == NR_READ as isize ||
             nr == NR_CLOSE as isize || nr == NR_FCNTL as isize))
         return if (sockets != null) sockets(nr, a, b, c, d, e, f) else -EBADF;
+    if (a == RANDOM && fd)
+        return if (nr == NR_READ as isize) random(b as usize as *u8,
+            if (c > 0x40000000) 0x40000000 else c) else if (nr == NR_CLOSE as isize) 0 else -EINVAL;
+    if (pseudo(a) && fd)
+        return pseudo_calls(nr, a, b, c);
     if (ANSI && fd && directory(a))
         return if (nr == NR_CLOSE as isize) closedir(a) else if (nr ==
             NR_GETDENTS64 as isize) found(a, b as usize as *u8, c) else -EISDIR;
@@ -1702,6 +2050,8 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     // F_DUPFD: any free descriptor
     if (nr == NR_FCNTL as isize)
         return if (b == 0) dup(a) else -(ENOSYS as isize);
+    if (nr == NR_IOCTL as isize)
+        return terminal(a, b, c as usize as *u32);
     // FileEndOfFileInfo
     if nr == NR_FTRUNCATE as isize {
         // the file ends at its position, which stays where it was

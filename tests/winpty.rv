@@ -1,0 +1,91 @@
+// a program in a Windows pseudo console: its terminal, the size and a later one, a line typed, its
+// output to the end and its exit code (Windows has them from Windows 10 1809 on)
+// only: x86-64-windows i386-windows
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+import std;
+import std.proc;
+import std.session;
+import std.string;
+import std.termios;
+
+isize fails;
+
+fn check(bool ok, *u8 what) {
+    if !ok {
+        printf("failed: %s\n", what);
+        fails += 1;
+    }
+}
+
+// Wine 10 does not change a pseudo console's size or make it a program's standard handles
+fn bool on_wine() return syscall("kernel32.dll!GetProcAddress",
+    syscall("kernel32.dll!GetModuleHandleA", "ntdll.dll"), "wine_get_version") != 0;
+
+// without blanks, for which the console may send movements of the cursor
+fn isize child() {
+    if on_wine() {
+        dup2(open("/dev/tty"), stdin);
+        dup2(open("/dev/tty", O_WRONLY), stdout);
+    }
+    Winsize w = {};
+    printf("%d%d%d:", isatty(stdin) as isize, isatty(stdout) as isize, winsize(stdin, &w) as isize);
+    printf("%dx%d:name?\n", w.ws_row as isize, w.ws_col as isize);
+    [64]u8 line;
+    i64 n = read(stdin, &line[0], countof(line));
+    // the parent typed the line after the console got its new size
+    winsize(stdin, &w);
+    printf("%dx%d:<%.*s>\n", w.ws_row as isize, w.ws_col as isize, (n - 2) as i32, &line[0]);
+    7
+}
+
+// reads until the output, without its escape sequences, has the text
+fn bool shows(i64 master, *String out, *u8 text) {
+    u8 c, in = 0;
+    while out.view().find(Str(text), 0) < 0 {
+        if (read(master, &c, 1) <= 0)
+            return false;
+        // ESC [ up to a letter, ESC ] up to a BEL
+        if (in == 0 && c >= ' ')
+            out.push(c);
+        else if ((in == 0 && c == 27) || in == 27)
+            in = c;
+        else if (if (in == ']') c == 7 else c >= '@')
+            in = 0;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    if (argc > 1)
+        return child();
+    **u8 envp = &argv[argc + 1];
+    i64 master = -1, other = -1;
+    bool wine = on_wine();
+    String path, out;
+    if !session_open(&master, &path) {
+        check(master == -38, "refused");
+        fprintf(stderr, "no pseudo consoles, not checked\n");
+        printf("%d\n", fails);
+        return 0;
+    }
+    check(session_open(&other, &path) && other != master && close(other) == 0, "another one");
+    check(session_size(master, 20, 100) || wine, "size");
+    [512]u8 self = [];
+    check(readlink("/proc/self/exe", &self[0], countof(self) - 1) > 0, "path");
+    [3]*u8 av = [&self[0], "child", null];
+    i64 pid = start_pane(master, path.c(), &av[0], envp);
+    check(pid > 0, "start");
+    check(shows(master, &out, if (wine) "111:24x80:name?" else "111:20x100:name?"), "terminal");
+    check(session_size(master, 30, 90) || wine, "new size");
+    *u8 typed = "Ren\xc3\xa9\r";
+    check(write(master, typed, 6) == 6, "typed");
+    check(shows(master, &out, if (wine) "24x80:<Ren\xc3\xa9>" else "30x90:<Ren\xc3\xa9>"), "line");
+    [256]u8 buf;
+    while read(master, &buf[0], countof(buf)) > 0 {}
+    i32 status = 0;
+    check(waitpid(pid, &status, 0) == pid && wexitstatus(status) == 7, "exit code");
+    check(close(master) == 0, "close");
+    printf("%d\n", fails);
+    0
+}

@@ -16,10 +16,10 @@ import std.fmt;
 import std.fs;
 import std.io;
 import std.net;
+import std.password;
 import std.proc;
 import std.signal;
 import std.string;
-import std.termios;
 import std.vector;
 
 const i64 DAEMON_PORT = 873;
@@ -258,7 +258,7 @@ fn base64(*u8 p, isize n, *String out) {
     }
 }
 
-fn read_password(*String out, **u8 envp) {
+fn find_password(*String out, **u8 envp) {
     if remote.password_file != null {
         Stat st;
         const i64 fd = open(remote.password_file);
@@ -279,25 +279,8 @@ fn read_password(*String out, **u8 envp) {
         return;
     }
 
-    const i64 tty = open("/dev/tty", O_RDWR);
-    if (tty < 0)
+    if (!read_password(Str("Password: "), out))
         fail("a password is needed: RSYNC_PASSWORD or --password-file");
-    Termios old;
-    const bool restore = tcgetattr(tty, &old) == 0;
-    if restore {
-        Termios quiet = old;
-        quiet.c_lflag &= ~TERM_ECHO;
-        tcsetattr(tty, &quiet);
-    }
-    write_all(tty, "Password: ", 10);
-    u8 ch = 0;
-    while (read(tty, &ch, 1) == 1 && ch != '\n' && ch != '\r')
-        out.push(ch);
-    if restore {
-        tcsetattr(tty, &old);
-        write_all(tty, "\n", 1);
-    }
-    close(tty);
 }
 
 fn send_line(*Conn c, *String s) {
@@ -343,7 +326,7 @@ fn open_module(*Conn c, *RemotePath spec, *Vec<*RemotePath> specs, bool push, **
             die(c, 5, "%s", text);
         } else if text.starts_with(auth) {
             String secret, response;
-            read_password(&secret, envp);
+            find_password(&secret, envp);
             Md5 h;
             [MD5_SIZE]u8 digest;
             h.init();

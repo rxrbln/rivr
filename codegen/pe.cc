@@ -1253,9 +1253,9 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   {
     u32 sub = (T.peGui ? 2u : 3u) |
               ((DLL_NX | (w64 ? 0u : DLL_NO_SEH) | (fixed ? 0u : DLL_MOVABLE | (w64 ? DLL_HIGH_VA : 0u))) << 16);
-    // operating system, image and subsystem versions
-    u32 ver = T.osVersion >> 8 | (T.osVersion & 255) << 16;
-    u32 ow[] = {(u32)page, FILE_ALIGN, ver, 0, ver, 0, (u32)(end - base), hdr, 0, sub};
+    // operating system, image and subsystem versions; Windows 10 does not start such an image for a subsystem from 6.3 on
+    u32 v = T.osVersion, ver = v >> 8 | (v & 255) << 16, subVer = v < 0x0602 ? ver : 2 << 16 | 6;
+    u32 ow[] = {(u32)page, FILE_ALIGN, ver, 0, subVer, 0, (u32)(end - base), hdr, 0, sub};
     putWords(img, ow);
   }
   // the stack's and the heap's reserved and committed bytes

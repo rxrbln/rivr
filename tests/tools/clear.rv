@@ -4,9 +4,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std;
+import std.console;
 import std.termios;
 
 fn isize main() {
+    console_sequences();
     put(TERM_CLEAR_ALL);
     0
 }

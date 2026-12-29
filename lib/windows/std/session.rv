@@ -1,0 +1,104 @@
+// rivr - shell sessions over pipes or a pseudo console on Windows
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.fs;
+import std.io;
+import std.proc;
+import std.string;
+import std.termios;
+import std.vector;
+
+pub struct SessionUser {
+    bool switch_user;
+    u32 uid, gid;
+    *u8 name, home, shell;
+    *u16 groups;
+    isize ngroups;
+}
+
+pub fn bool session_listener(i64 fd) return true;
+
+// from Windows 10 1809 on. Only programs started in it reach the other side: it has no path
+pub fn bool session_open(*i64 master, *String path) {
+    path.clear();
+    *master = __rv_pseudo_console(24, 80) as i64;
+    *master >= 0
+}
+
+// a descriptor to close
+pub fn i64 session_slave(*u8 path) return open("/dev/null", O_RDWR);
+
+pub fn bool session_size(i64 fd, isize rows, isize cols) return set_winsize(fd, rows, cols);
+
+// a pseudo console's modes are those that its programs set
+pub fn i64 session_getattr(i64 fd, *Termios t) {
+    Winsize w;
+    if (tcgetattr(fd, t) == 0 || winsize(fd, &w)) 0 else -ENOTTY
+}
+
+pub fn i64 session_setattr(i64 fd, *Termios t) {
+    Winsize w;
+    if (tcsetattr(fd, t) == 0 || winsize(fd, &w)) 0 else -ENOTTY
+}
+
+pub fn i64 terminal_read(i64 fd, *u8 buf, isize cap, *bool last_cr) return read(fd, buf,
+    cap as i64);
+
+// cmd (null: none, it reads its input) by the command interpreter
+fn i64 start_in(*u8 cmd, **u8 envp, *u8 term, *i32 fds, i64 master) {
+    Vec<*u8> env;
+    for (isize i = 0; envp[i] != null; i += 1) {
+        Str entry(envp[i]);
+        if (!entry.starts_with(Str("SSHPASS=")) && (term == null ||
+                !entry.starts_with(Str("TERM="))))
+            env.push(envp[i]);
+    }
+    if (term != null)
+        env.push(term);
+    env.push(null);
+    start_interpreter(cmd, env.data(), fds, master)
+}
+
+// the pseudo console tells the end of its program
+pub const i64 PANE_POLL_MS = -1;
+pub fn bool pane_exited(i64 pid) return false;
+
+pub fn i64 start_recording(i64 master, *u8 path, *u8 command, **u8 envp) return start_in(command,
+    envp, null, null, master);
+
+pub fn i64 start_pane(i64 master, *u8 path, **u8 argv, **u8 envp) {
+    if (argv[0] == null)
+        return start_in(null, envp, null, null, master);
+    __rv_start_program(argv[0], argv, envp, null, master as isize, false) as i64
+}
+
+pub fn reap_panes() {
+    i32 status;
+    while waitpid(-1, &status, WNOHANG) > 0 {}
+}
+
+// a session of another user would need that user's password or token
+pub fn i64 start_terminal(i64 sock, *u8 cmd, **u8 envp, i64 master, i64 slave, *u8 path, *u8 term,
+        *i64 done, *SessionUser user = null) {
+    if (user != null && user.switch_user)
+        return -ENOSYS;
+    start_in(cmd, envp, term, null, master)
+}
+
+pub fn i64 start_piped(i64 sock, *u8 cmd, **u8 envp, *i32 in_p, *i32 out_p, *i32 err_p,
+        *SessionUser user = null) {
+    if (user != null && user.switch_user)
+        return -ENOSYS;
+    [3]i32 fds = [in_p[0], out_p[1], err_p[1]];
+    start_in(cmd, envp, null, &fds[0], 0)
+}
+
+pub const bool SESSION_RELAY = false;
+pub fn i64 session_fork() return fork();
+
+pub fn session_background() {}
+
+pub fn i64 session_write_now(i64 fd, *u8 buf, i64 n) return write(fd, buf, n);
