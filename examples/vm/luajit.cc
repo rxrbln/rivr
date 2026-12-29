@@ -380,6 +380,7 @@ struct Shape {
   LuaTable* metatable = nullptr;
   bool isProto = false;
   bool hasNonNumSlot = false;
+  bool jitAssumedAllNum = false;
   u32 protoShape = 0;
   FlatPropMap propSlot;                          // propId -> slot index
   std::unordered_map<u32, u32> trans;            // propId -> next shapeId
@@ -703,6 +704,9 @@ enum IntrinId : u8 {
   IN_BIT32_BAND,
   IN_BIT32_BOR,
   IN_BIT32_BXOR,
+  IN_BIT32_LSHIFT,
+  IN_BIT32_RSHIFT,
+  IN_BIT32_ARSHIFT,
   IN_BIT32_LROTATE,
   IN_BIT32_RROTATE,
 };
@@ -981,6 +985,7 @@ enum PropKind : u8 {
   PK_PROTO = 2,
   PK_TRANS = 3,
   PK_STR = 4,
+  PK_OWN_NN = 5,
 };
 
 struct PropICEntry {
@@ -1000,6 +1005,7 @@ struct PropIC {
   u32 propId = 0;
   u8 count = 0;
   bool mega = false;
+  u8 sawSlow = 0;
   PropICEntry entries[MAX_PIC];
 };
 
@@ -1882,8 +1888,8 @@ struct VM {
     retBuf.resize(256, TAG_NIL);
     retBufData = retBuf.data();
     // Shape 0 = empty, Shape 1 = dictionary mode
-    shapes.push_back(Shape{SHAPE_EMPTY, 0, nullptr, false, false, 0, {}, {}, {}, {}});
-    shapes.push_back(Shape{SHAPE_DICT, 0, nullptr, false, true, 0, {}, {}, {}, {}});
+    shapes.push_back(Shape{SHAPE_EMPTY, 0, nullptr, false, false, false, 0, {}, {}, {}, {}});
+    shapes.push_back(Shape{SHAPE_DICT, 0, nullptr, false, true, false, 0, {}, {}, {}, {}});
     propStrs.push_back(nullptr);  // 0 unused
 
     auto mkImmStr = [&](const char* s) {
@@ -2104,7 +2110,8 @@ struct VM {
   void markShapeNonNum(u32 sid) {
     if (sid != SHAPE_DICT && !shapes[sid].hasNonNumSlot) {
       shapes[sid].hasNonNumSlot = true;
-      numSlotEpoch++;
+      if (shapes[sid].jitAssumedAllNum)
+        numSlotEpoch++;
     }
   }
   u32 transitionShape(u32 sid, u32 pid) {
@@ -2120,6 +2127,7 @@ struct VM {
       return SHAPE_DICT;
     Shape ns = shapes[sid];
     ns.id = (u32)shapes.size();
+    ns.jitAssumedAllNum = false;
     ns.protoShape = 0;
     ns.trans.clear();
     ns.metaTrans.clear();
@@ -2143,6 +2151,7 @@ struct VM {
     Shape ns = shapes[sid];
     ns.id = (u32)shapes.size();
     ns.metatable = mt;
+    ns.jitAssumedAllNum = false;
     ns.protoShape = 0;
     ns.trans.clear();
     ns.metaTrans.clear();
@@ -2161,6 +2170,7 @@ struct VM {
         Shape ns = shapes[sid];
         ns.id = (u32)shapes.size();
         ns.isProto = true;
+        ns.jitAssumedAllNum = false;
         ns.protoShape = ns.id;
         ns.trans.clear();
         ns.metaTrans.clear();
@@ -3518,6 +3528,7 @@ struct VM {
     if (mt) {
       bool wasProto = (t->flags & TF_PROTO) != 0;
       bool mtNewProto = !(mt->flags & TF_PROTO);
+      bool wasArithMeta = anyArithMeta;
       t->flags |= TF_HAS_META;
       TableSlabPool::markDirty(t);
       anyTblMeta = true;
@@ -3540,7 +3551,7 @@ struct VM {
         t->flags |= TF_HAS_GC;
         gcFinList.push_back(t);
       }
-      if (!doMarkProto || wasProto || mtNewProto)
+      if (!doMarkProto || wasProto || (!wasArithMeta && anyArithMeta))
         protoEpoch++;
     } else {
       t->flags &= ~TF_HAS_META;
@@ -3703,14 +3714,15 @@ struct VM {
            key == sIdiv || key == sBand || key == sBor || key == sBxor || key == sBnot || key == sShl || key == sShr;
   }
   [[gnu::noinline]] void rawSetStr(LuaTable* t, LuaString* key, u64 val) {
-    if (t->flags & TF_PROTO) {
-      protoEpoch++;
-      if (key == sIdx && isTbl(val))
-        markProtoTable(asTbl(val));
-      if (isArithMetaKey(key))
-        anyArithMeta = true;
-    }
+    bool isProto = (t->flags & TF_PROTO) != 0;
     if (t->shapeId == SHAPE_DICT) {
+      if (isProto) {
+        protoEpoch++;
+        if (key == sIdx && isTbl(val))
+          markProtoTable(asTbl(val));
+        if (isArithMetaKey(key))
+          anyArithMeta = true;
+      }
       if (t->flags & TF_GLOBAL) {
         globalVals[internGlobal(key->str())] = val;
         return;
@@ -3720,10 +3732,24 @@ struct VM {
     }
     u32 pid = internProp(key), fslot = 0;
     if (shapes[t->shapeId].propSlot.find(pid, fslot)) {
+      if (isProto && t->slots[fslot] != val) {
+        protoEpoch++;
+        if (key == sIdx && isTbl(val))
+          markProtoTable(asTbl(val));
+        if (isArithMetaKey(key))
+          anyArithMeta = true;
+      }
       if (!isNum(val))
         markShapeNonNum(t->shapeId);
       t->slots[fslot] = val;
       return;
+    }
+    if (isProto) {
+      protoEpoch++;
+      if (key == sIdx && isTbl(val))
+        markProtoTable(asTbl(val));
+      if (isArithMetaKey(key))
+        anyArithMeta = true;
     }
     u32 nsid = transitionShape(t->shapeId, pid);
     if (nsid == SHAPE_DICT) {
@@ -4460,29 +4486,44 @@ struct VM {
   }
 
   void recordPropOwn(PropIC* ic, LuaTable* t, u32 slot, u64 val, bool isSet) {
-    if (!ic || ic->mega || t->shapeId == SHAPE_DICT || (t->flags & TF_PROTO))
+    if (!ic || ic->mega)
       return;
+    if (t->shapeId == SHAPE_DICT || (isSet && (t->flags & TF_PROTO))) {
+      ic->sawSlow = 1;
+      if (ic->count > 0)
+        ic->mega = true;
+      return;
+    }
     LuaTable* mt = t->metatable;
+    u8 kind = PK_OWN;
     if (mt) {
       if (isSet) {
-        if (rawGetStr(mt, sNewIdx) != TAG_NIL)
+        if (rawGetStr(mt, sNewIdx) != TAG_NIL) {
+          ic->sawSlow = 1;
           return;
+        }
       } else {
         u64 pv = TAG_NIL;
-        if (!lookupProtoChain(mt, ic->key, pv) || pv != TAG_NIL)
-          return;
+        if (!lookupProtoChain(mt, ic->key, pv) || pv != TAG_NIL) {
+          if (val != TAG_NIL) {
+            kind = PK_OWN_NN;
+          } else {
+            ic->sawSlow = 1;
+            return;
+          }
+        }
       }
     }
     u8 vk = classifyVal(val);
     if (ic->mega) {
       u64 mk = ((u64)t->shapeId << 32) | (u64)ic->propId;
       size_t mi = (size_t)((mk * 0x9e3779b97f4a7c15ull) >> (64 - decltype(megaPropCache)::kBits));
-      megaPropCache.entries[mi] = {mk, TAG_NIL, protoEpoch, (u16)slot, PK_OWN, (u8)(mt ? 1 : 0), 0};
+      megaPropCache.entries[mi] = {mk, TAG_NIL, protoEpoch, (u16)slot, kind, (u8)(mt && kind == PK_OWN ? 1 : 0), 0};
       return;
     }
     for (u8 i = 0; i < ic->count; i++) {
       PropICEntry& e = ic->entries[i];
-      if (e.kind == PK_OWN && e.shapeId == t->shapeId) {
+      if (e.kind == kind && e.shapeId == t->shapeId) {
         if (e.valKind == 0)
           e.valKind = vk;
         else if (e.valKind != vk)
@@ -4493,10 +4534,10 @@ struct VM {
     }
     if (ic->count < MAX_PIC) {
       PropICEntry& e = ic->entries[ic->count++];
-      e.kind = PK_OWN;
+      e.kind = kind;
       e.shapeId = t->shapeId;
       e.slot = slot;
-      e.hasMeta = mt ? 1 : 0;
+      e.hasMeta = (mt && kind == PK_OWN) ? 1 : 0;
       e.epoch = protoEpoch;
       e.cachedVal = TAG_NIL;
       e.valKind = vk;
@@ -4593,9 +4634,9 @@ struct VM {
         for (u8 i = 0; i < ic->count; i++) {
           PropICEntry& e = ic->entries[i];
           if (e.shapeId == t->shapeId && (!e.hasMeta || e.epoch == protoEpoch)) {
-            if (e.kind == PK_OWN) {
+            if (e.kind == PK_OWN || e.kind == PK_OWN_NN) {
               u64 v = t->slots[e.slot];
-              if (v != TAG_NIL || !e.hasMeta) {
+              if (v != TAG_NIL || (e.kind == PK_OWN && !e.hasMeta)) {
                 u8 vk = classifyVal(v);
                 if (e.valKind != vk)
                   e.valKind = e.valKind == 0 ? vk : 4;
@@ -4732,7 +4773,7 @@ struct VM {
         u32 slot = 0;
         if (shapes[t->shapeId].propSlot.find(ic->propId, slot)) {
           if (t->slots[slot] != TAG_NIL || !(t->flags & TF_HAS_META) || rawGetStr(t->metatable, sNewIdx) == TAG_NIL) {
-            if (t->flags & TF_PROTO) {
+            if ((t->flags & TF_PROTO) && t->slots[slot] != val) {
               protoEpoch++;
               if (ic->key == sIdx && isTbl(val))
                 markProtoTable(asTbl(val));
@@ -5164,6 +5205,22 @@ struct VM {
   inline u64 jitEpoch() const {
     return jitInvalidEpoch ^ ((u64)protoEpoch * 0x9e3779b97f4a7c15ull) ^ (numSlotEpoch * 0xbf58476d1ce4e5b9ull);
   }
+  void patchJitCallers(LuaProto* p, void* entryPtr, void* fastPtr) {
+    if (entryPtr) {
+      std::string esym = "lua_pe_" + u64Str((u64)(uintptr_t)p);
+      for (auto& im : jitImages)
+        im->patchCall(esym.c_str(), entryPtr);
+      for (auto& ab : asyncBundles)
+        ab->img.patchCall(esym.c_str(), entryPtr);
+    }
+    if (fastPtr) {
+      std::string fsym = "lua_pf_" + u64Str((u64)(uintptr_t)p);
+      for (auto& im : jitImages)
+        im->patchCall(fsym.c_str(), fastPtr);
+      for (auto& ab : asyncBundles)
+        ab->img.patchCall(fsym.c_str(), fastPtr);
+    }
+  }
   [[gnu::noinline, gnu::cold]] void installAsyncJit() {
     std::vector<std::unique_ptr<VmAsyncResult>> ready;
     if (!asyncJit.drainReady(ready))
@@ -5189,19 +5246,11 @@ struct VM {
           p->jitEntry = (JitEntryFn)ex.ptr;
           p->jitTried = true;
           p->jitTier = res->tier;
-          std::string esym = "lua_pe_" + u64Str((u64)(uintptr_t)p);
-          for (auto& im : jitImages)
-            im->patchCall(esym.c_str(), ex.ptr);
-          for (auto& ab : asyncBundles)
-            ab->img.patchCall(esym.c_str(), ex.ptr);
+          patchJitCallers(p, ex.ptr, nullptr);
         } else if (ex.kind == 1) {
           p->jitFast = ex.ptr;
           p->jitFastFixed = true;
-          std::string fsym = "lua_pf_" + u64Str((u64)(uintptr_t)p);
-          for (auto& im : jitImages)
-            im->patchCall(fsym.c_str(), ex.ptr);
-          for (auto& ab : asyncBundles)
-            ab->img.patchCall(fsym.c_str(), ex.ptr);
+          patchJitCallers(p, nullptr, ex.ptr);
         }
       }
       asyncBundles.push_back(std::move(res));
@@ -12728,7 +12777,7 @@ static const char* cfuncShortName(u64 id) {
     i64 nrec = nargs >= 2 && !isNil(args[1]) ? std::max<i64>(0, (i64)numArg(1)) : 0;
     LuaTable* t = makeTable();
     (void)narr;
-    if (nrec > 0) {
+    if (nrec > (i64)MAX_SHAPE_SLOTS) {
       ensureExtra(t)->reserve((size_t)nrec);
       t->shapeId = SHAPE_DICT;
     }
@@ -18881,6 +18930,9 @@ u64 VM::execBytecode(LuaThread* th, LuaClosure* cl, u64* args, u64 nargs, const 
             : bc.c == IN_BIT32_BAND    ? (double)(ux & uy)
             : bc.c == IN_BIT32_BOR     ? (double)(ux | uy)
             : bc.c == IN_BIT32_BXOR    ? (double)(ux ^ uy)
+            : bc.c == IN_BIT32_LSHIFT  ? (double)((i64)y >= 0 ? ((i64)y >= 32 ? 0u : (ux << (u32)(i64)y)) : ((-(i64)y) >= 32 ? 0u : (ux >> (u32)(-(i64)y))))
+            : bc.c == IN_BIT32_RSHIFT  ? (double)((i64)y >= 0 ? ((i64)y >= 32 ? 0u : (ux >> (u32)(i64)y)) : ((-(i64)y) >= 32 ? 0u : (ux << (u32)(-(i64)y))))
+            : bc.c == IN_BIT32_ARSHIFT ? (double)((i64)y < 0 ? ((-(i64)y) >= 32 ? 0u : (ux << (u32)(-(i64)y))) : ((i64)y >= 32 ? ((i32)ux < 0 ? 0xFFFFFFFFu : 0u) : (u32)((i32)ux >> (u32)(i64)y)))
             : bc.c == IN_BIT32_LROTATE ? (double)(sh ? (ux << sh) | (ux >> (32 - sh)) : ux)
                                        : (double)(sh ? (ux >> sh) | (ux << (32 - sh)) : ux);
       } else {
@@ -19613,7 +19665,7 @@ u64 VM::call(u64 callee, u64* args, u64 nargs, u16 nwant) {
   } else if (jitEnabled && !anyHookActive() && target && !cl->env && !fn->hasCustomEnv && fn->jitEntry &&
              fn->jitTier > 0 && fn->jitTier < 3 && !fn->asyncQueued && !verifyIr && !dumpIr && asyncJit.enabled &&
              ((fn->jitTier == 1 && fn->callCount >= 64u) ||
-              (fn->jitTier == 2 && fn->hasLoops && fn->callCount >= 4096u))) {
+              (fn->jitTier == 2 && fn->hasLoops && (fn->isNumeric || fn->code.size() <= 80u) && fn->callCount >= 4096u))) {
     jitCompile(fn, -1, true, (u8)(fn->jitTier + 1));
   }
   LuaThread* activeTh = threadStack.empty() ? nullptr : threadStack.back();
@@ -20293,6 +20345,18 @@ static double hostBitIntrinNum(VM* vm, u64 id, double a, double b) {
     return (double)(i32)(n ? (ux << n) | (ux >> (32 - n)) : ux);
   if (id == IN_BIT_ROR)
     return (double)(i32)(n ? (ux >> n) | (ux << (32 - n)) : ux);
+  if (id == IN_BIT32_LSHIFT || id == IN_BIT32_RSHIFT) {
+    i64 disp = (i64)b;
+    i64 sd = (id == IN_BIT32_LSHIFT) ? disp : -disp;
+    u32 res = sd >= 0 ? (sd >= 32 ? 0u : (ux << (u32)sd)) : ((-sd) >= 32 ? 0u : (ux >> (u32)(-sd)));
+    return (double)res;
+  }
+  if (id == IN_BIT32_ARSHIFT) {
+    i64 disp = (i64)b;
+    u32 res = disp < 0 ? ((-disp) >= 32 ? 0u : (ux << (u32)(-disp)))
+                       : (disp >= 32 ? ((i32)ux < 0 ? 0xFFFFFFFFu : 0u) : (u32)((i32)ux >> (u32)disp));
+    return (double)res;
+  }
   if (id == IN_BIT32_LROTATE)
     return (double)(n ? (ux << n) | (ux >> (32 - n)) : ux);
   return (double)(n ? (ux >> n) | (ux << (32 - n)) : ux);
@@ -20355,13 +20419,17 @@ static u64 hostDeopt(VM* vm, LuaClosure* cl, u64* savedRegs, u64 pc, u64 unroote
   if (tbcTrap)
     fn->sawLiveTBC = true;
   u32 dc = ++fn->deoptCount;
-  if (tbcTrap || dc == 4 || dc == 8)
+  bool needRecompile = (tbcTrap || dc == 4 || dc == 8);
+  if (needRecompile)
     fn->invalidateWithUsers();
   if (unrooted)
     vm->gcInhibit++;
   u64 rv = vm->execInterp(cl, nullptr, 0, savedRegs, (size_t)pc);
   if (unrooted)
     vm->gcInhibit--;
+  if (needRecompile && !unrooted && vm->jitEnabled && !vm->anyHookActive() && vm->target &&
+      !cl->env && !fn->hasCustomEnv && !fn->capturesOwnLocals && !fn->jitEntry && !fn->jitTried && fn->callCount >= 64u)
+    vm->jitCompile(fn);
   for (u32 k = 0; k < std::min<u32>(vm->nret, 4u); k++)
     vm->fastRet[k] = vm->retBuf[k];
   return rv;
@@ -20507,7 +20575,24 @@ struct IRBuilder : VmIRBuilder {
       r = bin(b, Op::Or, IT_W, xi, yi);
     else if (iid == IN_BIT_BXOR || iid == IN_BIT32_BXOR)
       r = bin(b, Op::Xor, IT_W, xi, yi);
-    else {
+    else if (iid == IN_BIT32_LSHIFT || iid == IN_BIT32_RSHIFT) {
+      Inst* ux = ext(b, Op::ZExt, xi, 32);
+      Inst* sd = (iid == IN_BIT32_LSHIFT) ? yi : bin(b, Op::Sub, IT_W, cW(b, 0), yi);
+      Inst* isNeg = cmpC(b, Op::LtS, sd, 0);
+      Inst* absD = sel(b, isNeg, bin(b, Op::Sub, IT_W, cW(b, 0), sd), sd);
+      Inst* sh = bin(b, Op::And, IT_W, absD, cW(b, 31));
+      Inst* shRes = sel(b, isNeg, bin(b, Op::ShrL, IT_W, ux, sh), bin(b, Op::Shl, IT_W, ux, sh));
+      r = sel(b, cmpC(b, Op::LtU, absD, 32), shRes, cW(b, 0));
+    } else if (iid == IN_BIT32_ARSHIFT) {
+      Inst* ux = ext(b, Op::ZExt, xi, 32);
+      Inst* sx = ext(b, Op::SExt, xi, 32);
+      Inst* isNeg = cmpC(b, Op::LtS, yi, 0);
+      Inst* negD = bin(b, Op::Sub, IT_W, cW(b, 0), yi);
+      Inst* lRes = sel(b, cmpC(b, Op::LtU, negD, 32), bin(b, Op::Shl, IT_W, ux, bin(b, Op::And, IT_W, negD, cW(b, 31))), cW(b, 0));
+      Inst* rSh = sel(b, cmpC(b, Op::LtU, yi, 32), yi, cW(b, 31));
+      Inst* rRes = bin(b, Op::ShrA, IT_W, sx, rSh);
+      r = sel(b, isNeg, lRes, rRes);
+    } else {
       Inst* sh = bin(b, Op::And, IT_W, yi, cW(b, 31));
       if (iid == IN_BIT_LSHIFT)
         r = bin(b, Op::Shl, IT_W, xi, sh);
@@ -20909,6 +20994,9 @@ static int cfuncToIntrin(u64 v) {
   case CF_BIT32_BAND: return IN_BIT32_BAND;
   case CF_BIT32_BOR: return IN_BIT32_BOR;
   case CF_BIT32_BXOR: return IN_BIT32_BXOR;
+  case CF_BIT32_LSHIFT: return IN_BIT32_LSHIFT;
+  case CF_BIT32_RSHIFT: return IN_BIT32_RSHIFT;
+  case CF_BIT32_ARSHIFT: return IN_BIT32_ARSHIFT;
   case CF_BIT32_LROTATE: return IN_BIT32_LROTATE;
   case CF_BIT32_RROTATE: return IN_BIT32_RROTATE;
   default: return -1;
@@ -22743,6 +22831,56 @@ struct NumRegFn {
       B.stW(entry, forLimIntS[lpc], B.cW(entry, 0));
     }
   }
+  // Entry-hoisted 2D boxArr table parameters (table-of-tables like `mat[y]` in SOR/stencils)
+  std::vector<Inst*> roBoxArrS(fn->nparams, nullptr), roBoxLenS(fn->nparams, nullptr);
+  bool anyRoBox = false;
+  if (osrHeadPc < 0 && !anyRoTbl && fn->nparams > 0) {
+    bool anyTblWrite = false;
+    for (size_t k = 0; k < nc && !anyTblWrite; k++) {
+      const BC& kb = fn->code[k];
+      if ((kb.op == OP_SETTABLE || kb.op == OP_SETI) && info.setTblKind[k] != RK_NUM && info.setTblKind[k] != RK_BOOL)
+        anyTblWrite = true;
+      else if (kb.op == OP_CALL || kb.op == OP_TAILCALL) {
+        auto it = callAt.find((u32)k);
+        if (it == callAt.end() || (it->second.intrinId < 0 && !(it->second.calleeCl && allInfo.at(it->second.calleeCl->proto).isPureLeaf)))
+          anyTblWrite = true;
+      }
+    }
+    if (!anyTblWrite) {
+      for (u32 p = 0; p < fn->nparams; p++) {
+        if (info.paramKind[p] != RK_TBL || !tblS[p] || roTblCand[p])
+          continue;
+        bool hasTblRd = false, bad = false;
+        for (size_t k = 0; k < nc && !bad; k++) {
+          const BC& kb = fn->code[k];
+          if ((kb.op == OP_GETTABLE || kb.op == OP_GETI) && kb.b == p)
+            if (info.getTblKind[k] == RK_TBL)
+              hasTblRd = true;
+            else
+              bad = true;
+          else if ((kb.op == OP_SETTABLE || kb.op == OP_SETI) && kb.a == p)
+            bad = true;
+          else if (kb.a == p && kb.op != OP_JMP && kb.op != OP_JMPF && kb.op != OP_JMPT &&
+                   kb.op != OP_RET && kb.op != OP_CLOSE && kb.op != OP_TBC &&
+                   kb.op != OP_SETTABLE && kb.op != OP_SETI && kb.op != OP_SETFIELD &&
+                   kb.op != OP_SETGLOBAL && kb.op != OP_SETUPVAL)
+            bad = true;
+        }
+        if (hasTblRd && !bad) {
+          roBoxArrS[p] = B.slot(entry);
+          roBoxLenS[p] = B.slot(entry);
+          anyRoBox = true;
+        }
+      }
+    }
+  }
+  auto invalidateRoBox = [&](Block* b) {
+    if (!anyRoBox)
+      return;
+    for (u32 p = 0; p < fn->nparams; p++)
+      if (roBoxLenS[p])
+        B.stW(b, roBoxLenS[p], B.cW(b, 0));
+  };
   bool entryNumSlotEpochOk = false;
   if (osrR) {
     Block* osrB = B.nb();
@@ -22807,13 +22945,36 @@ struct NumRegFn {
     bool needEntryNumEp = false;
     for (const PropIC& pic : fn->propICs)
       if (!pic.mega && pic.count == 1 && pic.entries[0].kind == PK_OWN && !vm.shapes[pic.entries[0].shapeId].hasNonNumSlot) {
+        vm.shapes[pic.entries[0].shapeId].jitAssumedAllNum = true;
         needEntryNumEp = true;
-        break;
       }
     if (needEntryNumEp) {
       Inst* nep = B.ldPtr(ecur, &vm.numSlotEpoch, TC_VM_EPOCH);
       B.guard(ecur, B.cmpC(ecur, Op::Eq, nep, (i64)vm.numSlotEpoch), roTblSlow);
       entryNumSlotEpochOk = true;
+    }
+    irEmitBr(f, ecur, bmap[0], B.L);
+  } else if (anyRoBox) {
+    Block* ecur = entry;
+    for (u32 p = 0; p < fn->nparams; p++) {
+      if (!roBoxArrS[p])
+        continue;
+      Inst* tv = B.ldW(ecur, tblS[p]);
+      Block *chkB = B.nb(), *okB = B.nb(), *failB = B.nb(), *doneB = B.nb();
+      B.condBr(ecur, B.isTag(ecur, tv, TAG_TBL), chkB, failB, VM_PROB_LIKELY);
+      Inst* tp = B.payload(chkB, tv);
+      Inst* fl = B.ldFlags(chkB, tp);
+      Inst* ap = B.ldTblArr(chkB, tp);
+      Inst* al = B.ldTblLen(chkB, tp);
+      Inst* ok = B.andW(chkB, B.flagZero(chkB, fl, (TF_NUM_MODE | TF_BOOL_MODE | TF_INT_MODE | TF_HAS_META)), B.cmpC(chkB, Op::Ne, ap, 0));
+      B.condBr(chkB, ok, okB, failB, VM_PROB_LIKELY);
+      B.stW(okB, roBoxArrS[p], ap);
+      B.stW(okB, roBoxLenS[p], al);
+      B.br(okB, doneB);
+      B.stW(failB, roBoxArrS[p], B.cW(failB, 0));
+      B.stW(failB, roBoxLenS[p], B.cW(failB, 0));
+      B.br(failB, doneB);
+      ecur = doneB;
     }
     irEmitBr(f, ecur, bmap[0], B.L);
   } else {
@@ -23599,6 +23760,9 @@ struct NumRegFn {
       Inst* aOk = B.checkTblArr(cur, ldT(cur, (u32)arrReg), TF_HAS_META | TF_NUM_MODE | TF_BOOL_MODE | TF_INT_MODE, 0, slowBB, boxP, boxL);
       aOk = B.andW(cur, aOk, B.cmp(cur, Op::LeS, lI, boxL));
       Inst* nep = B.ldPtr(cur, &vm.numSlotEpoch, TC_VM_EPOCH);
+      vm.shapes[elemShape].jitAssumedAllNum = true;
+      if (invReg >= 0)
+        vm.shapes[invShape].jitAssumedAllNum = true;
       aOk = B.andW(cur, aOk, B.cmpC(cur, Op::Eq, nep, (i64)vm.numSlotEpoch));
       if (elemHasMeta) {
         Inst* ep = B.ldPtr(cur, &vm.protoEpoch, TC_VM_EPOCH, 4);
@@ -24613,6 +24777,65 @@ struct NumRegFn {
     Inst* idxS = B.slot(fPre);
     Inst* idx0 = B.binC(fPre, Op::Sub, sI, 1);
 
+    // Loop-carried predictive commoning for single-write step-1 hoisted loops (e.g. SOR `v[x-1]` / `v[x]` / `v[x+1]`)
+    u32 pcTbl = ~0u;
+    size_t pcWPc = SIZE_MAX;
+    i32 pcWOff = 0;
+    bool pcPrev = false, pcCur = false;
+    if (isKnownStep1 && !hasInnerBr && !hasAnyInv && indTbls.empty()) {
+      u32 nWrTbl = 0, candT = ~0u;
+      for (const TblHoist& th : tbls)
+        if (th.hasWrite) {
+          nWrTbl++;
+          candT = th.reg;
+        }
+      if (nWrTbl == 1 && !privIsInt[candT] && !paramIsInt[candT]) {
+        u32 nW = 0;
+        size_t wPc = SIZE_MAX;
+        i32 wOff = 0;
+        for (size_t k = pc + 1; k < lpc; k++)
+          if (fn->code[k].op == OP_SETTABLE && fn->code[k].a == candT && accOff.count(k)) {
+            nW++;
+            wPc = k;
+            wOff = accOff[k];
+          }
+        if (nW == 1) {
+          bool hasPrevRd = false, hasCurPre = false, hasCurPost = false, hasNextPre = false;
+          for (size_t k = pc + 1; k < lpc; k++) {
+            const BC& ib = fn->code[k];
+            if (ib.op == OP_GETTABLE && ib.b == candT && accOff.count(k)) {
+              i32 o = accOff[k];
+              if (o == wOff - 1)
+                hasPrevRd = true;
+              else if (o == wOff)
+                if (k < wPc)
+                  hasCurPre = true;
+                else
+                  hasCurPost = true;
+              else if (o == wOff + 1 && k < wPc)
+                hasNextPre = true;
+            }
+          }
+          if (hasPrevRd || (hasCurPre && hasNextPre && !hasCurPost)) {
+            pcTbl = candT;
+            pcWPc = wPc;
+            pcWOff = wOff;
+            pcPrev = hasPrevRd;
+            pcCur = (hasCurPre && hasNextPre && !hasCurPost);
+          }
+        }
+      }
+    }
+    Inst *pcPrevS = nullptr, *pcCurS = nullptr;
+    if (pcPrev) {
+      pcPrevS = B.slot(fPre);
+      B.st(fPre, pcPrevS, B.ld(fPre, B.elemPtr(fPre, ptrs[pcTbl], B.off(fPre, idx0, pcWOff - 1)), IT_F64, TC_TBL_NUM), TC_FLOAT + 3);
+    }
+    if (pcCur) {
+      pcCurS = B.slot(fPre);
+      B.st(fPre, pcCurS, B.ld(fPre, B.elemPtr(fPre, ptrs[pcTbl], B.off(fPre, idx0, pcWOff)), IT_F64, TC_TBL_NUM), TC_FLOAT + 3);
+    }
+
     // Direct fixed-width IT_VF64 vectorization for counted FP reduction loops that use
     // the loop IV as a float or inline pure-leaf FP helpers (e.g. A(i, j) * x[j]).
     bool didVec = false;
@@ -24881,6 +25104,8 @@ struct NumRegFn {
       lb = B.buildLocalBlocks(fn, pc + 1, lpc, 1, false, nullptr, fHead);
     Block* fCur = fHead;
     Inst* idx = B.ldW(fCur, idxS);
+    Inst* pcPrevVal = pcPrevS ? B.ld(fCur, pcPrevS, IT_F64, TC_FLOAT + 3) : nullptr;
+    Inst* pcCurVal = pcCurS ? B.ld(fCur, pcCurS, IT_F64, TC_FLOAT + 3) : nullptr;
     std::vector<Inst*> curInt(fn->nregs, nullptr);
     auto getF = [&](u32 r) -> Inst* {
       return r == iv ? B.iToF(fCur, B.binC(fCur, Op::Add, idx, 1)) : ldN(fCur, r);
@@ -24978,7 +25203,10 @@ struct NumRegFn {
                                              : B.fToI(fCur, getF((u32)ib.c));
           B.st(fCur, el, ivV, TC_TBL_NUM);
         } else {
-          B.st(fCur, el, getF((u32)ib.c), TC_TBL_NUM);
+          Inst* vF = getF((u32)ib.c);
+          B.st(fCur, el, vF, TC_TBL_NUM);
+          if (pcPrevS && k == pcWPc)
+            B.st(fCur, pcPrevS, vF, TC_FLOAT + 3);
         }
       } else if (ib.op == OP_SETTABLE && indPtrs.count(ib.a)) {
         // Indirect table write with hoisted numArr/numLen (e.g., `p[jx] = ...` in nsieve-bit!)
@@ -25037,8 +25265,17 @@ struct NumRegFn {
             stI(fCur, ib.a, ivV);
           else
             stN(fCur, ib.a, B.iToF(fCur, ivV));
+        } else if (ib.b == pcTbl && pcPrevVal && accOff[k] == pcWOff - 1) {
+          stN(fCur, ib.a, pcPrevVal);
+          curInt[ib.a] = nullptr;
+        } else if (ib.b == pcTbl && pcCurVal && accOff[k] == pcWOff) {
+          stN(fCur, ib.a, pcCurVal);
+          curInt[ib.a] = nullptr;
         } else {
-          stN(fCur, ib.a, B.ld(fCur, el, IT_F64, TC_TBL_NUM));
+          Inst* lv = B.ld(fCur, el, IT_F64, TC_TBL_NUM);
+          stN(fCur, ib.a, lv);
+          if (ib.b == pcTbl && pcCurS && accOff[k] == pcWOff + 1)
+            B.st(fCur, pcCurS, lv, TC_FLOAT + 3);
           curInt[ib.a] = nullptr;
         }
       } else if (ib.op == OP_GETTABLE && indPtrs.count(ib.b)) {
@@ -25716,6 +25953,30 @@ struct NumRegFn {
     u8 ekHint = (pc < fn->elemICs.size()) ? fn->elemICs[pc].kind : (u8)EK_NONE;
     Inst* tv = ldT(cur, tR);
     auto getKf = [&](Block* b) -> Inst* { return constIdx ? B.cF(b, (double)cKey) : ldN(b, kR); };
+    // Fast path for entry-hoisted 2D boxArr table parameters (`mat[y]` in SOR/stencils)
+    if (!isSt && valKind == RK_TBL && tR < fn->nparams && roBoxArrS[tR]) {
+      Block *fast = B.nb(), *slow = B.nb(), *mrg = B.nb();
+      Inst *i0 = nullptr, *kfPre = nullptr;
+      if (constIdx) {
+        i0 = B.cW(cur, (i64)cKey - 1);
+      } else if (pureSt[pc][kR]) {
+        i0 = B.binC(cur, Op::Sub, ldI(cur, kR), 1);
+      } else {
+        kfPre = ldN(cur, kR);
+        auto [ki, exK] = B.exactInt(cur, kfPre);
+        i0 = B.binC(cur, Op::Sub, ki, 1);
+        B.guard(cur, exK, slow);
+      }
+      Inst* al = B.ldW(cur, roBoxLenS[tR]);
+      B.condBr(cur, B.cmp(cur, Op::LtU, i0, al), fast, slow, VM_PROB_LIKELY);
+      Inst* ap = B.ldW(fast, roBoxArrS[tR]);
+      stT(fast, vR, B.ld(fast, B.elemPtr(fast, ap, i0), IT_W, TC_TBL_BOX));
+      B.br(fast, mrg);
+      stT(slow, vR, H.call3(B, slow, HID_GET_TBL_VAL, vmArg, tv, kfPre ? kfPre : getKf(slow)));
+      B.br(slow, mrg);
+      cur = mrg;
+      return;
+    }
     // Cold fallback copy of an already-hoisted loop: keep IR slim via direct host call
     if (coldHoistPc[pc]) {
       Inst* kf = getKf(cur);
@@ -25723,6 +25984,7 @@ struct NumRegFn {
         if (isSt) {
           H.call4(B, cur, (privIsInt[tR] || paramIsInt[tR]) ? HID_SET_TBL_INT : HID_SET_TBL_NUM, vmArg, tv, kf, ldN(cur, vR));
           syncPrivTbl(cur, tR);
+          invalidateRoBox(cur);
         } else {
           Inst* rv = H.call3(B, cur, HID_GET_TBL_NUM, vmArg, tv, kf);
           if (pureOut[pc][vR])
@@ -25733,9 +25995,10 @@ struct NumRegFn {
         return;
       }
       if (valKind == RK_BOOL) {
-        if (isSt)
+        if (isSt) {
           H.call4(B, cur, HID_SET_TBL_VAL, vmArg, tv, kf, B.boxBool(cur, ldB(cur, vR)));
-        else
+          invalidateRoBox(cur);
+        } else
           stB(cur, vR, B.truthy(cur, H.call3(B, cur, HID_GET_TBL_VAL, vmArg, tv, kf)));
         return;
       }
@@ -25924,6 +26187,7 @@ struct NumRegFn {
         B.stFlags(k0BB, tp, B.binC(k0BB, Op::Or, fl, (i64)TF_HAS_KEY0));
         B.br(k0BB, mrg);
         H.call4(B, slow, paramIsInt[tR] ? HID_SET_TBL_INT : HID_SET_TBL_NUM, vmArg, tv, kfPre ? kfPre : getKf(slow), ldN(slow, vR));
+        invalidateRoBox(slow);
         B.br(slow, mrg);
       } else if (!paramIsInt[tR] && (ekHint == EK_BOX || ekHint == EK_MIXED) && constIdx && cKey >= 1) {
         // Unified numArr/boxArr read: avoids 50/50 TF_NUM_MODE branch misprediction on mixed leaf/internal trees!
@@ -25981,6 +26245,7 @@ struct NumRegFn {
         B.st(fast, B.elemPtr(fast, ap, i0, 0), B.binC(fast, Op::Add, ldB(fast, vR), 1), TC_TBL_BOOL, 1);
         B.br(fast, mrg);
         H.call4(B, slow, HID_SET_TBL_VAL, vmArg, tv, kfPre ? kfPre : getKf(slow), B.boxBool(slow, ldB(slow, vR)));
+        invalidateRoBox(slow);
         B.br(slow, mrg);
       } else {
         Block *boxChk = B.nb(), *boxHit = B.nb(), *boxOob = B.nb(), *boxNil = B.nb();
@@ -26173,6 +26438,7 @@ struct NumRegFn {
     std::vector<std::pair<u32, u32>> chkSlots;
     for (auto& rs : readSlots)
       if (!vm.shapes[reqs[rs.first].shapeId].hasNonNumSlot) {
+        vm.shapes[reqs[rs.first].shapeId].jitAssumedAllNum = true;
         if (!entryNumSlotEpochOk)
           needEpoch = true;
       } else
@@ -28553,7 +28819,7 @@ struct ExtJitSym {
           return;
         }
       }
-      if (useDeopt && !ic->mega && !fn->hasLoops) {
+      if (useDeopt && !ic->mega && !ic->sawSlow && !fn->hasLoops) {
         B.br(b, getDeopt(pc));
         return;
       }
@@ -28607,6 +28873,12 @@ struct ExtJitSym {
             knownNum[dstReg] = knownPrim[dstReg] = 1;
           if (dstReg != objReg && e.slot < 64)
             regSlotSrc[dstReg] = {objReg, e.slot};
+        } else if (e.kind == PK_OWN_NN) {
+          if (!knownTbl[objReg].slots)
+            knownTbl[objReg].slots = B.ldTblSlots(b, knownTbl[objReg].ptr);
+          Inst* v = B.ldOff(b, knownTbl[objReg].slots, (i64)e.slot * 8, IT_W, tcTblSlot(e.slot));
+          B.guard(b, B.cmp(b, Op::Ne, v, cNil), getDeopt(pc));
+          st(b, dstReg, v);
         } else {
           st(b, dstReg, B.cW(b, (i64)e.cachedVal));
         }
@@ -28636,6 +28908,11 @@ struct ExtJitSym {
           stF(hit, dstReg, B.ldOff(hit, sl, (i64)e.slot * 8, IT_F64, tcTblSlot(e.slot)));
         else
           st(hit, dstReg, B.ldOff(hit, sl, (i64)e.slot * 8, IT_W, tcTblSlot(e.slot)));
+      } else if (e.kind == PK_OWN_NN) {
+        sl = B.ldTblSlots(hit, tp);
+        Inst* v = B.ldOff(hit, sl, (i64)e.slot * 8, IT_W, tcTblSlot(e.slot));
+        B.guard(hit, B.cmp(hit, Op::Ne, v, cNil), slow);
+        st(hit, dstReg, v);
       } else {
         st(hit, dstReg, B.cW(hit, (i64)e.cachedVal));
       }
@@ -28671,7 +28948,7 @@ struct ExtJitSym {
   auto emitSetFieldIC = [&](Block*& b, size_t pc, u32 objReg, PropIC* ic, u32 valReg) __attribute__((noinline, cold)) {
     Inst *obj = ld(b, objReg), *val = ld(b, valReg);
     if (ic->mega || ic->count == 0) {
-      if (useDeopt && !ic->mega && !fn->hasLoops) {
+      if (useDeopt && !ic->mega && !ic->sawSlow && !fn->hasLoops) {
         B.br(b, getDeopt(pc));
         return;
       }
@@ -29817,6 +30094,10 @@ struct ExtJitSym {
     }
   }
   if (canEntryNumSlotEpoch) {
+    for (const PropIC& ic : fn->propICs)
+      for (u8 i = 0; i < ic.count; i++)
+        if (ic.entries[i].kind == PK_OWN && ic.entries[i].shapeId != SHAPE_DICT && !vm.shapes[ic.entries[i].shapeId].hasNonNumSlot)
+          vm.shapes[ic.entries[i].shapeId].jitAssumedAllNum = true;
     Inst* nep = B.ldPtr(cur, &vm.numSlotEpoch, TC_VM_EPOCH);
     B.guard(cur, B.cmpC(cur, Op::Eq, nep, (i64)vm.numSlotEpoch), getDeopt(0));
     if (osrEntryB) {
@@ -32834,7 +33115,7 @@ struct ExtJitSym {
   } else {
     bool sawUncachedTail = false;
     if (isUnsafeTail(root, true, &sawUncachedTail)) {
-      if (sawUncachedTail && !forceJit && osrHeadPc < 0 && root->callCount < 16)
+      if (sawUncachedTail && !forceJit && root->callCount < 16)
         root->jitTried = false;
       return nullptr;
     }
@@ -32885,10 +33166,10 @@ struct ExtJitSym {
         es.fastNeedsNret1 = cp->jitFastNeedsNret1;
       }
       extJitSyms[cp] = es;
-      cp->batchUsers.push_back(root);
     };
     bool isDecisionTree = !root->isNumeric && !root->hasLoops && ((root->hasTailCall && root->code.size() > 60) || root->code.size() > 140);
     size_t maxBatch = root->hasLoops ? 32 : (isDecisionTree ? 1 : 8);
+    size_t batchOps = root->code.size();
     for (size_t q = 0; q < batch.size(); q++) {
       LuaProto* cur = batch[q];
       auto collectIC = [&](const CallIC& cic) {
@@ -32906,11 +33187,13 @@ struct ExtJitSym {
             continue;
           }
           bool skipSelfRec = (cp != root && cp->jitEntry && !cp->hasLoops && isSelfRecProto(cp));
-          if (cp->jitEntry && !inBatch.count(cp) && (batch.size() >= maxBatch || skipSelfRec || (!root->hasLoops && cp->hasLoops) || (cp->isNumeric && (cp->hasLoops || !cp->callICs.empty())))) {
+          bool skipCompiledHeavy = (cp != root && cp->jitEntry && (cp->hasLoops || cp->code.size() > 60 || osrHeadPc >= 0));
+          bool overOpBudget = (batch.size() >= 6 && batchOps + cp->code.size() > 450u);
+          if (cp->jitEntry && !inBatch.count(cp) && (batch.size() >= maxBatch || overOpBudget || skipSelfRec || skipCompiledHeavy || (cp->isNumeric && (cp->hasLoops || !cp->callICs.empty())))) {
             addExtJitSym(cp);
             continue;
           }
-          if (batch.size() >= maxBatch || isUnsafeTail(cp, false))
+          if (batch.size() >= maxBatch || overOpBudget || isUnsafeTail(cp, false))
             continue;
           // Promote substantial pure-numeric callees (e.g., `transform` in md5) to numeric JIT!
           if (cp != root && !cp->jitEntry && !cp->jitTried && !inBatch.count(cp) && cp->code.size() > 60) {
@@ -32927,6 +33210,7 @@ struct ExtJitSym {
               (cp->code.size() <= maxInlineSz || (root->hasLoops && !cp->jitEntry))) {
             inBatch.insert(cp);
             batch.push_back(cp);
+            batchOps += cp->code.size();
             continue;
           }
           if (cp->jitEntry && !inBatch.count(cp))
@@ -33333,8 +33617,9 @@ struct ExtJitSym {
       if (bc.op == OP_NEWTABLE)
         numNewTbl++;
   bool isDecisionTree = !root->isNumeric && !root->hasLoops && ((root->hasTailCall && root->code.size() > 60) || root->code.size() > 140);
+  bool isTopOsrCompact = (osrHeadPc >= 0 && !root->name.empty() && root->name[0] == '@' && totalBlocks <= 320u);
   opt.optLevel = isDecisionTree ? 0 : 2;
-  opt.jitFast = (!root->isNumeric && totalBlocks > 48u) || (root->isNumeric && (!root->hasLoops || (totalBlocks > 60u && numNewTbl >= 2)));
+  opt.jitFast = (!root->isNumeric && totalBlocks > 48u && !isTopOsrCompact) || (root->isNumeric && (!root->hasLoops || (totalBlocks > 60u && numNewTbl >= 2)));
   opt.strictAlias = 1;
   opt.mathErrno = false;
   opt.assoc = 1;
@@ -33368,11 +33653,6 @@ struct ExtJitSym {
     asyncJit.enqueue(std::move(job));
     return nullptr;
   }
-  bool tier1FastStart = osrHeadPc < 0 && !root->isNumeric && !isDecisionTree && !dumpIr && !verifyIr && asyncJit.enabled && totalBlocks > 160u;
-  if (tier1FastStart) {
-    opt.optLevel = 1;
-    opt.jitFast = false;
-  }
   auto img = std::make_unique<JitImage>();
   Obj o;
   StrBuf err;
@@ -33380,16 +33660,18 @@ struct ExtJitSym {
     std::fprintf(stderr, "luajit: JIT failed for '%s': %s\n", root->name.c_str(), err.c_str());
     return nullptr;
   }
-  u8 installedTier = (opt.optLevel < 2) ? 1 : (opt.jitFast ? 2 : 3);
+  u8 installedTier = isDecisionTree ? 3 : ((opt.optLevel < 2) ? 1 : (opt.jitFast ? 2 : 3));
   for (auto& e : entries)
     if (void* p = img->lookup(o, e.second.c_str())) {
       if (e.second == "lua_g_0") {
         e.first->jitFast = p;
         e.first->jitFastFixed = true;
+        patchJitCallers(e.first, nullptr, p);
       } else {
         e.first->jitEntry = (JitEntryFn)p;
         e.first->jitTried = true;
         e.first->jitTier = installedTier;
+        patchJitCallers(e.first, p, nullptr);
         jitCompiled++;
       }
     }
