@@ -92,7 +92,7 @@ struct OptEpochs {
 };
 
 struct Opt : OptEpochs {
-  IRModule& M;
+  IRModule* M;
   IRFunc* f;
 
   Opt(IRModule& m, IRFunc* fn);
@@ -104,9 +104,11 @@ struct Opt : OptEpochs {
     idom = {};
     domIn = {};
     domOut = {};
+    laneReads = false;
+    objAt = OBJ_ANALYSIS;
   }
   // -Os and -O1: no transformations that copy code
-  bool lean() const { return M.size || M.level < 2; }
+  bool lean() const { return M->size || M->level < 2; }
 
   static bool isC(Inst* i) { return i->op == Op::Const; }
   static bool isK(Inst* i, i64 v) { return isC(i) && !isFloatTy(i->ty) && i->imm == v; }
@@ -244,7 +246,7 @@ struct Opt : OptEpochs {
   struct Ival {
     u64 lo, len;
   };  // len + 1 values from lo, modulo 2^W
-  u64 wmask() { return lowMask(M.wordBits); }
+  u64 wmask() { return lowMask(M->wordBits); }
   bool condSet(Inst* c, Inst*& x, Ival& s);
   Ival complement(Ival s);
   bool unite(Ival a, Ival b, Ival& u);
@@ -259,7 +261,7 @@ struct Opt : OptEpochs {
   bool asIval(const Vec<Range>& r, Ival& s);
   Inst* opBefore(Inst* at, Op o, Inst* a, Inst* b);
   Inst* wordBefore(Inst* at, u64 v);
-  Inst* kBefore(Block* A, u64 v) { return constBefore(A->term(), canonW((i64)(v & wmask()), M.wordBits), IT_W); }
+  Inst* kBefore(Block* A, u64 v) { return constBefore(A->term(), canonW((i64)(v & wmask()), M->wordBits), IT_W); }
   // a test of one compare: an interval, or the values lo and lo + d (a
   // power of two)
   struct Test {
@@ -337,7 +339,7 @@ struct Opt : OptEpochs {
   // by the last dominators(), of the blocks that tree has: under --verify-ir
   // an error where the flow graph changed since but for edges split
   bool dominates(Block* a, Block* b) {
-    if (M.verifyIr)
+    if (M->verifyIr)
       verifyDom(a, b);
     return a == b || (domIn[a->id] <= domIn[b->id] && domIn[b->id] < domOut[a->id]);
   }
@@ -677,13 +679,13 @@ struct Opt : OptEpochs {
   bool slotPrivateAt(u32 s, Block* b, bool calls = true);
   bool privateObject(Inst* obj);
   bool globalPrivate(u32 g) {
-    return globalEscGen && g < M.escapes.n && !M.escapes[g] && g < globalEscapes.n && globalEscapes[g] != globalEscGen;
+    return globalEscGen && g < M->escapes.n && !M->escapes[g] && g < globalEscapes.n && globalEscapes[g] != globalEscGen;
   }
-  bool readOnly(Inst* obj) { return readOnlyObject(M, obj); }
+  bool readOnly(Inst* obj) { return readOnlyObject(*M, obj); }
   bool mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at = nullptr, u8 cs = TC_ANY, u8 cl = TC_ANY);
   // whether available access a stands for load l: what may write l's
   // bytes also ended a (a of any class or of l's)
-  bool covers(Inst* a, Inst* l) { return !M.strictAlias || !a->tc || a->tc == l->tc; }
+  bool covers(Inst* a, Inst* l) { return !M->strictAlias || !a->tc || a->tc == l->tc; }
   bool forwards(Inst* l, Inst* s);
   bool forwardStore(Inst* l, Inst* s);
   bool forwardCopies(Inst* l, Inst* s);

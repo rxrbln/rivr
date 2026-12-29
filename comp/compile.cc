@@ -1173,7 +1173,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
     hoistInvariants(mf, T);
   if (opt.dumpMir)
     printMFunc(T, M, mf, stdout);
-  if (!baseline && (opt.optLevel || opt.verifyMir))
+  if (opt.verifyMir)
     checkDefined(mf, T, f);
   if (!baseline && mf.hasCalls && known.n) {
     mf.callPreserved = preservedRegs(T, mf, known, true);
@@ -2673,10 +2673,18 @@ bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
   u64 features = T.features & ~opt.noFeatures;
   configureIRModule(M, T, opt, features, false);
   M.wholeProgram = false;
-  for (IRFunc* g : M.funcs) {
+  auto prepFn = [&](IRFunc* g) {
     fillDefaultAbi(M, g);
     g->imported = !g->blocks.n && g->text < 0;
-  }
+  };
+  auto prepRefs = [&]() {
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && (u32)i->imm < M.funcs.n)
+          prepFn(M.funcs[(u32)i->imm]);
+  };
+  prepFn(f);
+  prepRefs();
 
   if (f->slots.n)
     alignSlots(M, f);
@@ -2707,6 +2715,8 @@ bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
   } else {
     expandFunc(M, f, opt.optLevel);
   }
+  if (T.softFloat || T.softDouble || T.wordBits() < 64 || optLevel > 0)
+    prepRefs();
 
   out.ir = &M;
   for (Sym s : M.imports)

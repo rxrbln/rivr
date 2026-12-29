@@ -100,13 +100,44 @@ const u32 N3DNOW = 13, NSSEF = 15, NVEC = countof(vecForms);
 
 namespace {
 
+struct X86SelScratch {
+  Vec<u8> blkDone, muxFold, vredFold, opBytes;
+  Vec<Inst*> ternlogChild;
+};
+static thread_local X86SelScratch x86SelScratch;
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {
     rmw = rmwForms;
     nrmw = countof(rmwForms);
     spReg = RSP;
     slotOp = LEA;
-    blkDone.resize(fn.nextId);
+    blkDone = std::move(x86SelScratch.blkDone);
+    muxFold = std::move(x86SelScratch.muxFold);
+    vredFold = std::move(x86SelScratch.vredFold);
+    opBytes = std::move(x86SelScratch.opBytes);
+    ternlogChild = std::move(x86SelScratch.ternlogChild);
+    blkDone.assign(fn.nextId, 0);
+    muxFold.clear();
+    vredFold.clear();
+    opBytes.clear();
+    ternlogChild.clear();
+  }
+  ~Sel() override {
+    auto putBack = [](Vec<u8>& dst, Vec<u8>& src) {
+      if (src.cap > 16384)
+        src.reset();
+      else
+        dst = std::move(src);
+    };
+    putBack(x86SelScratch.blkDone, blkDone);
+    putBack(x86SelScratch.muxFold, muxFold);
+    putBack(x86SelScratch.vredFold, vredFold);
+    putBack(x86SelScratch.opBytes, opBytes);
+    if ((size_t)ternlogChild.cap * sizeof(Inst*) > 16384)
+      ternlogChild.reset();
+    else
+      x86SelScratch.ternlogChild = std::move(ternlogChild);
   }
 
   Vec<u8> blkDone;
@@ -2267,6 +2298,30 @@ struct Sel : ISel {
         return false;
       m.aux = 1;
       return true;
+    case LD8U:
+    case LD16U:
+    case LD32U:
+    case MOVZX8R:
+    case MOVZX16R:
+    case MOV32R:
+      return true;
+    case SHLX:
+    case SHRX:
+    case SARX:
+    case SHL:
+    case SHR:
+    case SAR:
+    case RORX:
+    case ROL:
+    case ROR:
+    case SHRI:
+    case SARI:
+    case ROLI:
+    case RORI:
+    case BSWAP:
+    case POPCNT:
+    case TZCNT:
+    case LZCNT:
     case SHRDI: return m.aux == 1;
     case P_MV: return !last;
     default: return false;
@@ -4437,7 +4492,7 @@ struct Sel : ISel {
   }
   // (e & f) ^ (~e & g) or (e & f) | (~e & g) -> ((f ^ g) & e) ^ g (4 insns, 1 reg)
   RIVR_NOINLINE bool matchScalarBitMux(Inst* i, BitMux& r) const {
-    return !bmi() && i->ty == IT_W && matchBitMux(i, r, 2) && !isC(r.m) && !isC(r.tv) && !isC(r.ev);
+    return M.level && !bmi() && i->ty == IT_W && matchBitMux(i, r, 2) && !isC(r.m) && !isC(r.tv) && !isC(r.ev);
   }
   RIVR_NOINLINE static bool isLaneMask(Inst* x, u32 depth = 0) {
     if (depth > 4)
@@ -4456,7 +4511,7 @@ struct Sel : ISel {
     return false;
   }
   RIVR_NOINLINE bool matchVecBitMux(Inst* i, BitMux& r) const {
-    if (evex() || !sse41() || !isVecTy(i->ty) || !matchBitMux(i, r) || !isLaneMask(r.m))
+    if (!M.level || evex() || !sse41() || !isVecTy(i->ty) || !matchBitMux(i, r) || !isLaneMask(r.m))
       return false;
     if (!r.s2 && r.m->op == ::Op::Not && r.m->bb == i->bb && oneRealUse(r.m, r.s0)) {
       r.s2 = r.m;
@@ -4484,7 +4539,9 @@ struct Sel : ISel {
       }
   }
   void foldMore(Block* b) override {
-    if (m32 && M.level)
+    if (!M.level)
+      return;
+    if (m32)
       pairProducts(b);
     if (mmx())
       return;
@@ -6103,8 +6160,17 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   bool mm = ext & (EXT_MMX | EXT_3DNOW);
   s.vec = mm ? vecForms : vecForms + N3DNOW;
   s.nvec = mm ? NVEC - NSSEF : NVEC - N3DNOW;
-  s.initMuxFold();
-  s.findLoops();
+  if (m.level) {
+    s.initMuxFold();
+    if (f.blocks.n > 1 || (f.blocks.n == 1 && f.blocks[0]->succs.n))
+      s.findLoops();
+  }
+  mf.jitCC = (f.abi.cc ? f.abi.cc : m.cc) == CC_JIT;
+  if (!m32 && mf.jitCC) {
+    static const u8 jitOrder[] = {RBX, RBP, RAX, RCX, RDX, RSI, RDI, R8, R9, R14, R15, R13, R12};
+    for (u32 r : jitOrder)
+      mf.order[RC_INT].push(r);
+  }
   // the frame pointer of alloca, and of the realignment for slots above
   // stackAlign (finalize's condition)
   bool over = false;

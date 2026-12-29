@@ -121,8 +121,6 @@ struct ISel {
   Inst* flagsCond = nullptr;
   u8 flagsCc = 0;
   u32 flagsIdx = ~0u;
-  SchedInfo flagsSi;
-  Vec<u32> flagsUses, flagsDefs;
   bool writesFlags(const MInst& m);
   bool flagsHold(Inst* c, u8& cc);
   void flagsSet(Inst* c, u8 cc);
@@ -329,7 +327,10 @@ struct ISel {
   Vec<u32> gMark, gCost, gReg;  // by global: its stretch, cost, shared register
   Vec<u8> inLoop;               // by block: inside a loop (populated by findLoops)
   void findLoops();
-  bool curInLoop() const { return inLoop[(u32)(cb - &mf.blocks[0])] != 0; }
+  bool curInLoop() const {
+    u32 bi = (u32)(cb - &mf.blocks[0]);
+    return bi < inLoop.n && inLoop[bi] != 0;
+  }
   u32 stretch = 0;
   // constant terms down to a global, taken whole
   Inst* peelData(Inst* a, i64& d, bool top);

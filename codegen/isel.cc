@@ -5,8 +5,72 @@
 #include "comp/simplify.h"
 #include "comp/abi.h"
 
-ISel::ISel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) { folded.resize(fn.nextId); }
-ISel::~ISel() = default;
+namespace {
+struct ISelScratch {
+  Vec<u32> vr, tables, at, bitIdx, insAt, predAt, gMark, gCost, gReg;
+  Vec<u8> folded, addrUse, inLoop, slotEsc;
+  Vec<Inst*> products, updStep;
+  Vec<ISel::Bit> bits;
+  Vec<ISel::Insert> ins;
+  Vec<ISel::InsSrc> insSrc;
+};
+static thread_local ISelScratch iselScratch;
+
+template <class T>
+static void takeScratch(Vec<T>& dst, Vec<T>& src) {
+  dst = std::move(src);
+  dst.clear();
+}
+template <class T>
+static void returnScratch(Vec<T>& dst, Vec<T>& src) {
+  if ((size_t)src.cap * sizeof(T) > 16384)
+    src.reset();
+  else
+    dst = std::move(src);
+}
+}  // namespace
+
+ISel::ISel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) {
+  takeScratch(vr, iselScratch.vr);
+  takeScratch(folded, iselScratch.folded);
+  takeScratch(tables, iselScratch.tables);
+  takeScratch(at, iselScratch.at);
+  takeScratch(bitIdx, iselScratch.bitIdx);
+  takeScratch(insAt, iselScratch.insAt);
+  takeScratch(predAt, iselScratch.predAt);
+  takeScratch(gMark, iselScratch.gMark);
+  takeScratch(gCost, iselScratch.gCost);
+  takeScratch(gReg, iselScratch.gReg);
+  takeScratch(addrUse, iselScratch.addrUse);
+  takeScratch(inLoop, iselScratch.inLoop);
+  takeScratch(slotEsc, iselScratch.slotEsc);
+  takeScratch(products, iselScratch.products);
+  takeScratch(updStep, iselScratch.updStep);
+  takeScratch(bits, iselScratch.bits);
+  takeScratch(ins, iselScratch.ins);
+  takeScratch(insSrc, iselScratch.insSrc);
+  folded.resize(fn.nextId);
+}
+ISel::~ISel() {
+  returnScratch(iselScratch.vr, vr);
+  returnScratch(iselScratch.folded, folded);
+  returnScratch(iselScratch.tables, tables);
+  returnScratch(iselScratch.at, at);
+  returnScratch(iselScratch.bitIdx, bitIdx);
+  returnScratch(iselScratch.insAt, insAt);
+  returnScratch(iselScratch.predAt, predAt);
+  returnScratch(iselScratch.gMark, gMark);
+  returnScratch(iselScratch.gCost, gCost);
+  returnScratch(iselScratch.gReg, gReg);
+  returnScratch(iselScratch.addrUse, addrUse);
+  returnScratch(iselScratch.inLoop, inLoop);
+  returnScratch(iselScratch.slotEsc, slotEsc);
+  returnScratch(iselScratch.products, products);
+  returnScratch(iselScratch.updStep, updStep);
+  returnScratch(iselScratch.bits, bits);
+  returnScratch(iselScratch.ins, ins);
+  returnScratch(iselScratch.insSrc, insSrc);
+}
 
 bool ISel::flagsHold(Inst* c, u8& cc) {
   if (!c || flagsCond != c)
@@ -331,22 +395,29 @@ MInst& ISel::put2A(u16 op, VReg d, VReg b, u32 aux) {
 
 MInst& ISel::put2i(u16 op, u32 d, i64 imm) { return putI(op, d, d, imm); }
 
-bool ISel::writesFlags(const MInst& m) {
+bool Target::writesFlags(const MInst& m) {
   if (m.op == OP_ASM)
     return true;
-  SchedInfo& s = flagsSi;
+  static thread_local SchedInfo s;
   s.reset();
-  tgt->schedInfo(m, s);
+  schedInfo(m, s);
   for (u32 r : s.defs)
-    if (r == tgt->flagsRes())
+    if (r == flagsRes())
       return true;
   if (s.cls == OC_NONE)
     return true;
-  flagsUses.clear();
-  flagsDefs.clear();
+  static thread_local Vec<u32> uses, defs;
+  uses.clear();
+  defs.clear();
   bool clob = false;
-  instOperands(*tgt, mf, m, flagsUses, flagsDefs, clob);
+  operands(m, uses, defs, clob);
   return clob;
+}
+
+bool ISel::writesFlags(const MInst& m) {
+  if (m.op == OP_ASM)
+    return true;
+  return tgt->writesFlags(m);
 }
 
 u32 ISel::vNow(Inst* i) {
@@ -558,7 +629,7 @@ RIVR_NOINLINE bool ISel::onlyAddresses(Inst* x) {
       continue;
     if (((u->op == Op::Shl && isC(u->args[1])) || peelableOr(u)) && u->args[0] == x && onlyAddresses(u))
       continue;
-    bool mem = u->op == Op::Load || u->op == Op::VLoad || u->op == Op::Store || u->op == Op::VStore;
+    bool mem = u->op == Op::Load || u->op == Op::LoadTrap || u->op == Op::VLoad || u->op == Op::Store || u->op == Op::StoreTrap || u->op == Op::VStore;
     if (!mem || u->args[0] != x || (u->args.n > 1 && u->args[1] == x)) {
       only = false;
       break;
@@ -1308,15 +1379,19 @@ Inst* ISel::peelData(Inst* a, i64& d, bool top) {
 
 void ISel::findLoops() {
   u32 nb = f.blocks.n;
-  inLoop.resize(nb);
-  if (!nb)
+  if (!nb || (nb == 1 && !f.blocks[0]->succs.n)) {
+    inLoop.clear();
     return;
-  Vec<u8> st;
-  st.resize(nb);
-  Vec<u32> seen;
-  seen.resize(nb);
+  }
+  inLoop.assign(nb, 0);
+  static thread_local Vec<u8> st;
+  static thread_local Vec<u32> seen, stk, cur, work;
+  st.assign(nb, 0);
+  seen.assign(nb, 0);
   u32 stamp = 0;
-  Vec<u32> stk, cur, work;
+  stk.clear();
+  cur.clear();
+  work.clear();
   stk.push(0);
   cur.push(0);
   st[0] = 1;
@@ -1368,7 +1443,7 @@ void ISel::dataUse(Inst* g, u32 c) {
 }
 
 void ISel::dataCount(Inst* i) {
-  bool mem = i->op == Op::Load || i->op == Op::VLoad || i->op == Op::Store || i->op == Op::VStore || i->op == Op::Prefetch;
+  bool mem = i->op == Op::Load || i->op == Op::LoadTrap || i->op == Op::VLoad || i->op == Op::Store || i->op == Op::StoreTrap || i->op == Op::VStore || i->op == Op::Prefetch;
   for (u32 j = 0; j < i->args.n; j++) {
     Inst* x = i->args[j];
     if (mem && !j) {
@@ -1378,7 +1453,7 @@ void ISel::dataCount(Inst* i) {
         dataUse(r.index, 2);
       if (r.slot >= 0 || r.base->op != Op::Global)
         continue;
-      bool scalar = (i->op == Op::Load || i->op == Op::Store) && !r.index;
+      bool scalar = (i->op == Op::Load || i->op == Op::LoadTrap || i->op == Op::Store || i->op == Op::StoreTrap) && !r.index;
       dataUse(r.base, !scalar || !dataFold(r.base, r.disp, i->size)             ? 2
                       : dataNear(r.disp, i->size) && !dataShort(r.base, r.disp) ? 1
                                                                                 : 0);
@@ -1469,6 +1544,7 @@ static bool onlyReadsLow32(Inst* u, Inst* i) {
         return false;
       break;
     case Op::Store:
+    case Op::StoreTrap:
       if (k != 1 || u->size > 4)
         return false;
       break;
@@ -1796,7 +1872,7 @@ bool ISel::takenApart(Inst* u) {
   if (u->op != Op::Add)
     return false;
   for (Inst* w : u->users) {
-    bool mem = w->op == Op::Load || w->op == Op::VLoad || w->op == Op::Store || w->op == Op::VStore || w->op == Op::Prefetch;
+    bool mem = w->op == Op::Load || w->op == Op::LoadTrap || w->op == Op::VLoad || w->op == Op::Store || w->op == Op::StoreTrap || w->op == Op::VStore || w->op == Op::Prefetch;
     if ((mem && w->args[0] == u) || (w->op == Op::Add && isC(w->args[1]) && w->args[0] == u))
       return true;
   }
@@ -2477,7 +2553,7 @@ static bool usesAddrOf(Inst* u, Inst* p, Block* b, u32 depth = 0) {
     if (a == p)
       return true;
     if (depth < 4 && a->bb == b &&
-        (a->op == Op::Load || a->op == Op::VLoad || a->op == Op::Add || a->op == Op::Shl ||
+        (a->op == Op::Load || a->op == Op::LoadTrap || a->op == Op::VLoad || a->op == Op::Add || a->op == Op::Shl ||
          a->op == Op::Eq || a->op == Op::LtS || a->op == Op::LtU)) {
       u32 nu = 0;
       for (Inst* x : a->users)
@@ -2670,9 +2746,11 @@ void ISel::run() {
   if (doFma)
     for (Block* b : f.blocks)
       fmaOperands(b);
-  Vec<u8> tailEnd;
+  static thread_local Vec<u8> tailEnd;
+  tailEnd.clear();
   bool anyTail = false;
-  Vec<u32> weightIdx;
+  static thread_local Vec<u32> weightIdx;
+  weightIdx.clear();
   if (f.blockWeights.n) {
     weightIdx.assign(f.blocks.n, ~0u);
     for (u32 k = 0; k < f.blockWeights.n; k++) {
@@ -2685,12 +2763,13 @@ void ISel::run() {
   // dominate it: what a block reads has been selected, with the form (a
   // register, a fold into its user) its own block gave it. Their code stays
   // in the order of the list.
-  Vec<Block*> order;
+  static thread_local Vec<Block*> order;
+  order.clear();
   if (f.blocks.n) {
-    Vec<u8> seen;
-    seen.resize(f.blocks.n);
-    seen.fill(0);
-    Vec<Pair<Block*, u32>> stack;
+    static thread_local Vec<u8> seen;
+    seen.assign(f.blocks.n, 0);
+    static thread_local Vec<Pair<Block*, u32>> stack;
+    stack.clear();
     stack.push(Pair<Block*, u32>{f.blocks[0], 0u});
     seen[f.blocks[0]->id] = 1;
     while (stack.n) {
@@ -2715,7 +2794,7 @@ void ISel::run() {
   }
   // where a block is among its phi successor's predecessors (its first place),
   // and among the successors of the block selected last
-  Vec<u32> succAt;
+  static thread_local Vec<u32> succAt;
   succAt.assign(f.blocks.n, 0);
   predAt.assign(f.blocks.n, 0);
   for (Block* b : f.blocks)

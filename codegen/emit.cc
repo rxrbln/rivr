@@ -9,8 +9,9 @@
 namespace {
 struct EmitterScratch {
   Vec<MInst*> list;
-  Vec<u32> off, size, boff, pad;
-  Vec<u8> reaches;
+  Vec<u32> off, size, boff, pad, refs, res;
+  Vec<i32> to;
+  Vec<u8> reaches, aligns;
   Vec<Pair<u32, u32>> fixed;
 };
 static thread_local EmitterScratch emitScratch;
@@ -33,7 +34,15 @@ Emitter::Emitter(MFunc& fn, Obj& ob, bool bigEndian) : f(fn), o(ob), be(bigEndia
   fixed.clear();
 }
 Emitter::~Emitter() {
-  if (f.level || list.cap > 4096) {
+  if (emitScratch.to.cap > 4096)
+    emitScratch.to.reset();
+  if (emitScratch.refs.cap > 4096)
+    emitScratch.refs.reset();
+  if (emitScratch.aligns.cap > 4096)
+    emitScratch.aligns.reset();
+  if (emitScratch.res.cap > 4096)
+    emitScratch.res.reset();
+  if (list.cap > 4096) {
     list.reset();
     off.reset();
     size.reset();
@@ -137,7 +146,7 @@ void Emitter::fallthrough() {
       }
     return n;
   };
-  Vec<i32> to;
+  Vec<i32>& to = emitScratch.to;
   to.resize(nb);
   for (u32 b = 0; b < nb; b++) {
     MInst* last = nullptr;
@@ -149,8 +158,8 @@ void Emitter::fallthrough() {
       x = (u32)to[x];
     return to[x] >= 0 ? b : x;  // a cycle of jumps stays
   };
-  Vec<u32> refs;
-  refs.resize(nb);
+  Vec<u32>& refs = emitScratch.refs;
+  refs.assign(nb, 0);
   for (u32 b = 0; b < nb; b++)
     for (MInst& m : f.blocks[b].insts) {
       if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || jump(m) || cond(m) || (m.flags & MF_PATCH))) {
@@ -993,8 +1002,8 @@ void Emitter::run() {
   enum : u8 { AL_NONE,
               AL_FALLS,
               AL_JUMPS };
-  Vec<u8> aligns;
-  Vec<u32> res;
+  Vec<u8>& aligns = emitScratch.aligns;
+  Vec<u32>& res = emitScratch.res;
   aligns.assign(nb, AL_NONE);
   res.assign(nb, 0);
   if (shrink && la > 4) {
@@ -1216,22 +1225,6 @@ void Emitter::run() {
     of.vars[(u32)open[v]].end = o.text.n;
     open[v] = -1;
   };
-  Vec<u8> blockStart, alignAt;
-  Vec<u32> padAt, resAt, blockAt;
-  blockStart.resize(list.n + 1);
-  alignAt.assign(list.n + 1, 0);
-  padAt.assign(list.n + 1, 0);
-  resAt.assign(list.n + 1, 0);
-  blockAt.resize(list.n + 1);
-  for (u32 b = 0, s = 0; b < f.blocks.n; s += f.blocks[b++].insts.n) {
-    blockStart[s] = 1;
-    padAt[s] += pad[b];
-    if (aligns[b] && aligns[b] >= alignAt[s]) {
-      alignAt[s] = aligns[b];
-      resAt[s] = res[b];
-    }
-    blockAt[s] = b;
-  }
   // a shrink-wrapped frame: the CFI state each block's code starts in, the
   // body's within the frame's region, else the entry's
   bool wrapped = f.frameAt.n, regs = f.savedSets.n, body = false, first = false;
@@ -1243,24 +1236,37 @@ void Emitter::run() {
     if (!first)
       saved = f.blocks[cb].savedOut;
   };
-  for (u32 k = 0; k < list.n; k++) {
-    const MInst& m = *list[k];
-    if (padAt[k] && blockStart[k] && alignAt[k]) {
-      u32 r = resAt[k];
-      nops(padAt[k] - (la - 4) - r);
+  u32 accPad = 0, accRes = 0;
+  u8 accAlign = 0;
+  for (u32 b = 0, k = 0; b < nb; b++) {
+    accPad += pad[b];
+    if (aligns[b] && aligns[b] >= accAlign) {
+      accAlign = aligns[b];
+      accRes = res[b];
+    }
+    u32 bn = f.blocks[b].insts.n;
+    if (!bn)
+      continue;
+    if (accPad && accAlign) {
+      nops(accPad - (la - 4) - accRes);
       alignMark(la - 4);
       nops(la - 4);
-      nops(r);
-    } else if (padAt[k]) {
-      nops(padAt[k]);
+      nops(accRes);
+    } else if (accPad) {
+      nops(accPad);
     }
-    u32 before = o.text.n;
-    if ((wrapped || regs) && blockStart[k]) {
+    accPad = 0;
+    accAlign = 0;
+    accRes = 0;
+    if (wrapped || regs) {
       if (k)
         ends();
-      cb = blockAt[k];
+      cb = b;
       first = true;
     }
+    for (u32 j = 0; j < bn; j++, k++) {
+      const MInst& m = *list[k];
+      u32 before = o.text.n;
     if ((wrapped || regs) && first && !(m.flags & MF_DBG) && m.op != OP_TABLE) {
       first = false;
       u8 a = wrapped ? f.frameAt[cb] : (u8)FA_NONE;
@@ -1382,6 +1388,7 @@ void Emitter::run() {
       of.cfi.push(CfiEvent{after, CFI_REG, m.creg, m.coff});
     if (m.cfi & CFI_CFAREG)
       of.cfi.push(CfiEvent{after, CFI_CFAREG, m.creg, m.coff});
+    }
   }
   for (u32 v = 0; v < open.n; v++)
     closeVar(v);
@@ -1712,9 +1719,10 @@ u32 Target::regByName(std::string_view n) const {
   return ~0u;
 }
 
-void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf) {
+bool foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf) {
   if (!f.level)
-    return;
+    return false;
+  bool foldedAny = false;
   Vec<u32> uses, defs;
   SchedInfo si;
   auto flagsRW = [&](const MInst& u) {
@@ -1830,6 +1838,7 @@ void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf) {
       ends.push(held);
     }
     if (any) {
+      foldedAny = true;
       u32 w = 0;
       for (u32 k = 0; k < mb.insts.n; k++)
         if (!kill[k])
@@ -1837,6 +1846,7 @@ void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf) {
       mb.insts.n = w;
     }
   }
+  return foldedAny;
 }
 
 static MInst spillInst(const SpillForm& s, u32 reg, u32 slot, bool load) {

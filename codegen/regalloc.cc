@@ -893,7 +893,7 @@ struct Allocator {
   // spilled around its uses (George and Appel, TOPLAS 1996), around each region of them at
   // the cheapest dominator (the regions of planFrame)
   double openCost(u32 x, u32 r) const {
-    if (!apart || !ri.calleeSaved.has(r))
+    if (f.jitCC || !apart || !ri.calleeSaved.has(r))
       return 0;
     i32 d = domOf(x);
     if (d < 0)
@@ -970,6 +970,8 @@ struct Allocator {
   // that the values within have to save, which the split is for
   bool keptOut(u32 x, u32 r) const { return x < sp.outer.n && sp.outer[x] && openCost(x, r) > 0; }
   void saveFor(u32 x, u32 r) {
+    if (f.jitCC)
+      return;
     if (!apart) {
       if (ri.calleeSaved.has(r))
         needFrame(x);
@@ -1110,7 +1112,7 @@ void Allocator::walk() {
   Vec<u32>& uses = sc.uses;
   Vec<u32>& defs = sc.defs;
   const Vec<double>& bfreq = blockFreqs(f).freq;
-  apart = T.saveApart && edgeFrames(f, T);
+  apart = !f.jitCC && T.saveApart && edgeFrames(f, T);
   unsure = f.counted ? 1 : 2;
   blockDominators(f);
   sc.spot.assign(nb, 0);
@@ -1669,7 +1671,7 @@ void Allocator::linearScan() {
     if (!f.level || !o.n || !ri.scratchFree[c] || ri.scratch[c][0] == ri.scratch[c][1] || sp.noTemps[c])
       continue;
     u32 at = 0;
-    while (at < o.n && !ri.calleeSaved.has(o[at]))
+    while (at < o.n && (f.jitCC || !ri.calleeSaved.has(o[at])))
       at++;
     for (u32 j = 0; j <= o.n; j++) {
       for (u32 k = 0; k < countof(ri.scratch[c]) && j == at; k++)
@@ -1939,8 +1941,8 @@ void Allocator::linearScan() {
         }
         return true;
       };
-      auto saveOf = [&](u32 r) { return !ri.calleeSaved.has(r) ? 0 : apart ? openCost(x, r)
-                                                                           : frameSave(x, r, used); };
+      auto saveOf = [&](u32 r) { return (f.jitCC || !ri.calleeSaved.has(r)) ? 0 : apart ? openCost(x, r)
+                                                                                        : frameSave(x, r, used); };
       // a register free for the whole interval, the highest-frequency copy
       // partner's first; a physical partner only from the order of this pass
       i32 pick = -1;
@@ -2045,7 +2047,7 @@ void Allocator::linearScan() {
               bool isScr = false;
               for (u32 k = 0; k < countof(ri.scratch[c]); k++)
                 isScr |= r == ri.scratch[c][k];
-              bool save = ri.calleeSaved.has(r) || (f.window.has(r) && !windowUsed) || isScr;
+              bool save = (!f.jitCC && ri.calleeSaved.has(r)) || (f.window.has(r) && !windowUsed) || isScr;
               // RegInfo::shortEnc first, then the least recently used
               bool p = ri.shortEnc.has(r) || (c == RC_FP && T.spreadFP);
               if (((used.has(r) && oc <= 0) || !save) && (lru < 0 || p > lruPref || (p == lruPref && u < at))) {
@@ -2165,7 +2167,7 @@ void Allocator::linearScan() {
     bool inMemory = false;
     for (u32 x : order)
       inMemory |= assign[x] < 0;
-    if (!again && (sc.copies.n || apart || inMemory)) {
+    if (!again && f.level && !f.baseline && (sc.copies.n || apart || inMemory)) {
       // Post-scan copy recoloring: linear scan visits intervals in start-position
       // order, so an earlier vreg (e.g. a pre-dispatch phi) cannot see the
       // register later assigned to a call-crossing copy partner. Recolor vregs to
@@ -2186,7 +2188,7 @@ void Allocator::linearScan() {
           return false;
         if (keptOut(x, r) && !(calls.n && live[x].intersect(calls) != NONE))
           return false;
-        if (!used.has(r) && (ri.calleeSaved.has(r) || (f.window.has(r) && !windowUsed)))
+        if (!used.has(r) && ((!f.jitCC && ri.calleeSaved.has(r)) || (f.window.has(r) && !windowUsed)))
           return false;
         const Ranges& ix = live[x];
         if (calls.n && (callClobSet.has(r) || vecCall(c, r)) && ix.intersect(calls) != NONE)
@@ -2295,7 +2297,7 @@ void Allocator::linearScan() {
           for (u32 r : ord(c)) {
             bool clob = callHit && (callClobSet.has(r) || (partClob.has(r) && fixed[r].n && ix.intersect(fixed[r]) != NONE) || vecCall(c, r));
             if (!inOrd[c].has(r) || !allowed(x, r) || (keptOut(x, r) && !callHit) || (clob && !canSplit) ||
-                (!used.has(r) && (ri.calleeSaved.has(r) || f.window.has(r))) || (ri.calleeSaved.has(r) && apart && openCost(x, r) > 0) ||
+                (!used.has(r) && ((!f.jitCC && ri.calleeSaved.has(r)) || f.window.has(r))) || (!f.jitCC && ri.calleeSaved.has(r) && apart && openCost(x, r) > 0) ||
                 (clob && c == RC_VEC && nonSplitCalls.n && ix.intersect(nonSplitCalls) != NONE))
               continue;
             const Ranges* fix = clob ? fixedNoCall : fixed;
@@ -3970,7 +3972,7 @@ static void splitRegion(MFunc& f, Target& T, const Vec<u8>& at) {
 // another vreg within: outside they stay in caller-saved registers
 static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
   u32 nv = f.nvregs - VREG0;
-  if (f.blocks.n < 2 || !nv || f.hasAlloca)
+  if (f.jitCC || f.blocks.n < 2 || !nv || f.hasAlloca)
     return;
   for (const MBlock& B : f.blocks)
     for (const MInst& m : B.insts)
@@ -4033,7 +4035,7 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
         else
           stats->folded++;
       }
-  if (f.level || f.nvregs - VREG0 > 2048)
+  if (f.nvregs - VREG0 > 2048)
     trimRegallocScratch();
   return first;
 }

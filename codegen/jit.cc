@@ -380,6 +380,20 @@ JitCodeCache::~JitCodeCache() {
       munmap(c.base, c.size);
 }
 
+static u64 hostPageSize() {
+#if defined(__STDC_HOSTED__) && __STDC_HOSTED__
+  static std::atomic<u64> cached{0};
+  u64 p = cached.load(std::memory_order_relaxed);
+  if (!p) {
+    p = (u64)sysconf(_SC_PAGESIZE);
+    cached.store(p, std::memory_order_relaxed);
+  }
+  return p;
+#else
+  return (u64)sysconf(_SC_PAGESIZE);
+#endif
+}
+
 u8* JitCodeCache::reserve(u64 bytes) {
   u64 need = alignUp(bytes, 64);
   if (chunks.n) {
@@ -388,7 +402,7 @@ u8* JitCodeCache::reserve(u64 bytes) {
     if (at + need <= c.size)
       return c.base + at;
   }
-  u64 page = (u64)sysconf(_SC_PAGESIZE);
+  u64 page = hostPageSize();
   u64 sz = alignUp(std::max(chunkBytes, need), page);
   void* p = MAP_FAILED;
 #if defined(__x86_64__) && defined(__linux__)
@@ -465,10 +479,10 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   useCache = false;
 #endif
   u8* cacheDst = nullptr;
+  u64 bssAl = sectAlign(o, Global::BSS, SECT_ALIGN);
   if (useCache) {
-    u64 bssAl0 = sectAlign(o, Global::BSS, SECT_ALIGN);
     u64 est = alignUp(o.text.n + (u64)o.funcs.n * (pltEnt ? pltEnt : 16) + 64, 64) + alignUp(roBytes(o), 64) +
-              alignUp(alignUp(o.data.n, bssAl0) + o.bss, 64) + alignUp((u64)o.funcs.n * gotEnt, 64) + 256;
+              alignUp(alignUp(o.data.n, bssAl) + o.bss, 64) + alignUp((u64)o.funcs.n * gotEnt, 64) + 256;
     cacheDst = cache->reserve(est);
   }
   // a word of an external datum's or function's address, not of the stub's
@@ -477,23 +491,71 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   };
   auto collectExt = [&]() {
     Vec<i32> fnSlot;
-    Vec<u8> needsPlt;
+    Vec<u32> extSyms;
+    Vec<u8> slotForced;
+    // Open-addressing hash map from Sym -> extFns slot + 1 (0 = empty)
+    Vec<Sym> htKey;
+    Vec<u32> htVal;
+    u32 htMask = 0;
+    auto htRehash = [&](u32 cap) {
+      Vec<Sym> nk;
+      Vec<u32> nv;
+      nk.assign(cap, 0);
+      nv.assign(cap, 0);
+      u32 mask = cap - 1;
+      for (u32 i = 0; i < htVal.n; i++)
+        if (htVal[i]) {
+          u32 h = (htKey[i] * 2654435761u) & mask;
+          while (nv[h])
+            h = (h + 1) & mask;
+          nk[h] = htKey[i];
+          nv[h] = htVal[i];
+        }
+      htKey = std::move(nk);
+      htVal = std::move(nv);
+      htMask = mask;
+    };
     fnSlot.assign(o.funcs.n, -1);
-    needsPlt.assign(o.funcs.n, 0);
     auto addFn = [&](u8 skind, u32 sym, bool forcePlt) {
       if ((skind != RS_FUNC && skind != RS_FDESC) || o.funcs[sym].emitted)
         return;
-      if (forcePlt || skind == RS_FDESC)
-        needsPlt[sym] = 1;
-      if (fnSlot[sym] >= 0)
+      bool forced = forcePlt || skind == RS_FDESC;
+      if (fnSlot[sym] >= 0) {
+        if (forced)
+          slotForced[(u32)fnSlot[sym]] = 1;
         return;
-      for (u32 k = 0; k < extFns.n; k++)
-        if (o.funcs[extFns[k]].name == o.funcs[sym].name) {
-          fnSlot[sym] = (i32)k;
-          return;
+      }
+      Sym nm = o.funcs[sym].name;
+      i32 found = -1;
+      if (htVal.n) {
+        u32 h = (nm * 2654435761u) & htMask;
+        while (htVal[h]) {
+          if (htKey[h] == nm) {
+            found = (i32)(htVal[h] - 1);
+            break;
+          }
+          h = (h + 1) & htMask;
         }
-      fnSlot[sym] = (i32)extFns.n;
+      }
+      if (found >= 0) {
+        fnSlot[sym] = found;
+        extSyms.push(sym);
+        if (forced)
+          slotForced[(u32)found] = 1;
+        return;
+      }
+      u32 slot = extFns.n;
+      fnSlot[sym] = (i32)slot;
+      extSyms.push(sym);
       extFns.push(sym);
+      slotForced.push(forced ? 1 : 0);
+      if ((extFns.n + 1) * 2 > htVal.n)
+        htRehash(htVal.n ? htVal.n * 2 : 16);
+      u32 h = (nm * 2654435761u) & htMask;
+      while (htVal[h])
+        h = (h + 1) & htMask;
+      htKey[h] = nm;
+      htVal[h] = slot + 1;
     };
     for (const Reloc& r : o.relocs) {
       if (r.skind == RS_DATA && o.dataSec[r.sym] == Global::NONE)
@@ -533,28 +595,28 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
       Vec<u32> keepFns;
       Vec<void*> keepAddrs;
       Vec<i32> newSlot;
+      Vec<u8> isDirect;
       newSlot.assign(extFns.n, -1);
+      isDirect.assign(extFns.n, 0);
       for (u32 k = 0; k < extFns.n; k++) {
-        bool forced = false;
-        for (u32 s = 0; s < o.funcs.n; s++)
-          if (fnSlot[s] == (i32)k && needsPlt[s])
-            forced = true;
         i64 dist = (i64)(uintptr_t)extFnAddrs[k] - (i64)(uintptr_t)cacheDst;
-        if (!forced && dist >= -(1ll << 30) && dist <= (1ll << 30)) {
-          for (u32 s = 0; s < o.funcs.n; s++)
-            if (fnSlot[s] == (i32)k) {
-              directExt[s] = extFnAddrs[k];
-              fnSlot[s] = -1;
-            }
+        if (!slotForced[k] && dist >= -(1ll << 30) && dist <= (1ll << 30)) {
+          isDirect[k] = 1;
         } else {
           newSlot[k] = (i32)keepFns.n;
           keepFns.push(extFns[k]);
           keepAddrs.push(extFnAddrs[k]);
         }
       }
-      for (u32 s = 0; s < o.funcs.n; s++)
-        if (fnSlot[s] >= 0)
-          fnSlot[s] = newSlot[(u32)fnSlot[s]];
+      for (u32 s : extSyms) {
+        i32 k = fnSlot[s];
+        if (isDirect[(u32)k]) {
+          directExt[s] = extFnAddrs[(u32)k];
+          fnSlot[s] = -1;
+        } else {
+          fnSlot[s] = newSlot[(u32)k];
+        }
+      }
       extFns = std::move(keepFns);
       extFnAddrs = std::move(keepAddrs);
     }
@@ -563,7 +625,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
         fatal("target '%s': external function calls are not supported in JIT yet", T.name);
       pltBase = (u32)alignUp(o.text.n, 16);
       o.text.resize(pltBase + extFns.n * pltEnt);
-      for (u32 s = 0; s < o.funcs.n; s++)
+      for (u32 s : extSyms)
         if (fnSlot[s] >= 0)
           o.funcs[s].off = pltBase + (u32)fnSlot[s] * pltEnt;
     }
@@ -601,12 +663,11 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
         }
   };
 
-  u64 page = std::max<u64>((u64)sysconf(_SC_PAGESIZE), T.pageSize);
-  u64 bssAl = sectAlign(o, Global::BSS, SECT_ALIGN);
+#if defined(__APPLE__) && defined(__aarch64__)
+  u64 page = std::max<u64>(hostPageSize(), T.pageSize);
   u64 roSize = alignUp(roBytes(o), page);
   u64 textSize = alignUp(o.text.n, page);
   u64 rwSize = alignUp(alignUp(o.data.n, bssAl) + o.bss, page);
-#if defined(__APPLE__) && defined(__aarch64__)
   // Apple Silicon enforces W^X via MAP_JIT (text) + separate normal mapping (ro/rw data)
   size = textSize ? textSize : page;
   void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
@@ -702,6 +763,10 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
       flushCode(base, o.text.n);
     return;
   }
+  u64 page = std::max<u64>(hostPageSize(), T.pageSize);
+  u64 roSize = alignUp(roBytes(o), page);
+  u64 textSize = alignUp(o.text.n, page);
+  u64 rwSize = alignUp(alignUp(o.data.n, bssAl) + o.bss, page);
   // writable and zeroed data stay read-write, the mapping is zeroed
   // PE: the imported functions' address words follow the data, x86-64's
   // unwind infos and function table follow those

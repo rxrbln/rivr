@@ -7704,15 +7704,15 @@ bool Opt::hoistOuterVRed() {
       else if (maxPerLane)
         safe = K <= lim / maxPerLane;
       if (safe && h->aux == 0) {
-        u32 effBits = extBits ? extBits : M.wordBits;
+        u32 effBits = extBits ? extBits : M->wordBits;
         if (effBits > laneBits) {
           u64 maxLanes = 0;
           if (vl->op == Op::Const && vl->imm > 0) {
             maxLanes = (u64)vl->imm;
-            if (M.vec.bytes && maxLanes > M.vec.bytes / laneBytes(vt))
-              maxLanes = M.vec.bytes / laneBytes(vt);
-          } else if (M.vec.bytes) {
-            maxLanes = M.vec.bytes / laneBytes(vt);
+            if (M->vec.bytes && maxLanes > M->vec.bytes / laneBytes(vt))
+              maxLanes = M->vec.bytes / laneBytes(vt);
+          } else if (M->vec.bytes) {
+            maxLanes = M->vec.bytes / laneBytes(vt);
           } else if (vl->op == Op::VLen && vl->args.n == 1 && vl->args[0]->op == Op::Const && vl->args[0]->imm > 0) {
             maxLanes = (u64)vl->args[0]->imm;
           }
@@ -7727,11 +7727,11 @@ bool Opt::hoistOuterVRed() {
           hoistVl = true;
         else if (vl->op != Op::Const)
           continue;
-      } else if (!M.vec.bytes && (nVLen || hasCall)) {
+      } else if (!M->vec.bytes && (nVLen || hasCall)) {
         continue;
       }
       bool foldAccW = isZeroAccW && irRealUsers(v, 2) == 1;
-      if (!foldAccW && !(M.vec.caps[vt - IT_V8] & VC_ADD))
+      if (!foldAccW && !(M->vec.caps[vt - IT_V8] & VC_ADD))
         continue;
 
       // 1. Insert zero splat (and hoisted vl) at the end of preheader P.
@@ -8862,14 +8862,14 @@ struct OuterLoop : Vectorizer {
 }  // namespace
 
 bool Opt::vectorize() {
-  u32 regs = M.vec.regs;
-  if (M.vec.halfRegs)
+  u32 regs = M->vec.regs;
+  if (M->vec.halfRegs)
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
         if (!i->dead && ((i->op == Op::Load && i->ty == IT_F16) || (i->op == Op::Store && i->args[1]->ty == IT_F16)))
-          M.vec.regs = M.vec.halfRegs;
+          M->vec.regs = M->vec.halfRegs;
   bool any = vectorizeLoops();
-  M.vec.regs = regs;
+  M->vec.regs = regs;
   if (any)
     forgetDemand();
   return any;
@@ -8907,7 +8907,7 @@ bool Opt::vectorizeOuter(bool wide) {
     if (b->preds.n >= 2 && irLoopHeader(f, b))
       heads.push(b);
   for (u32 k = heads.n > 1 ? heads.n : 0; k-- > 0;) {
-    OuterLoop o(M, f, wide);
+    OuterLoop o(*M, f, wide);
     const u32 blocks = f->blocks.n;
     bool take = o.takes(heads[k]);
     if (take && f->blocks.n == blocks && o.E->preds.n > 1)
@@ -8929,7 +8929,7 @@ bool Opt::vectorizeOuter(bool wide) {
 }
 
 bool Opt::vectorizeLoops() {
-  IRModule& m = M;
+  IRModule& m = *M;
   Opt& o = *this;
   if (!(m.features & FT_VEC) || !m.vec.regs)
     return false;
@@ -8993,9 +8993,9 @@ bool Opt::vectorizeLoops() {
 }
 
 void Opt::lowerVectors() {
-  factorVecLinear(M, f);
+  factorVecLinear(*M, f);
   irCleanup(f);
-  lowerWordVectors(M, f);
+  lowerWordVectors(*M, f);
 }
 
 // search loops on units with integer lane compares, once the loops that
@@ -9003,8 +9003,8 @@ void Opt::lowerVectors() {
 bool Opt::vectorizeSearches() {
   bool cmp = false;
   for (u32 k = 0; k <= IT_V64 - IT_V8; k++)
-    cmp |= (M.vec.caps[k] & VC_CMP) != 0;
-  if (!(M.features & FT_VEC) || !M.vec.regs || !cmp || !hasLoops())
+    cmp |= (M->vec.caps[k] & VC_CMP) != 0;
+  if (!(M->features & FT_VEC) || !M->vec.regs || !cmp || !hasLoops())
     return false;
   auto head = [&](Block* h) { return h->preds.n >= 2 && irLoopHeader(f, h); };
   ensureDominators(f);
@@ -9019,7 +9019,7 @@ bool Opt::vectorizeSearches() {
       if (h->id >= f->blocks.n || f->blocks[h->id] != h || !head(h))
         continue;
     }
-    EarlyExit e(*this, M, f);
+    EarlyExit e(*this, *M, f);
     if (e.analyze(h)) {
       e.transform();
       any = true;

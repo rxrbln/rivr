@@ -58,8 +58,8 @@ void Opt::unreadSlots() {
   // other stores end what those say
   Vec<u32> var, next;
   Vec<u8> known;
-  auto whole = [&](Inst* i, u32 v) { return i->op == Op::Store && i->args[0]->op == Op::Slot && M.dbgTypes[f->dbgVars[v].type].size == i->size; };
-  if (M.debug) {
+  auto whole = [&](Inst* i, u32 v) { return i->op == Op::Store && i->args[0]->op == Op::Slot && M->dbgTypes[f->dbgVars[v].type].size == i->size; };
+  if (M->debug) {
     var.assign(f->slots.n, 0);
     next.assign(f->dbgVars.n, 0);
     known.assign(f->dbgVars.n, 0);
@@ -82,7 +82,7 @@ void Opt::unreadSlots() {
       u32 s = owner[i->args[0]->id];
       if (!s || !gone[s - 1])
         continue;
-      for (u32 v = M.debug ? var[s - 1] : 0; v; v = next[v - 1])
+      for (u32 v = M->debug ? var[s - 1] : 0; v; v = next[v - 1])
         if (known[v - 1])
           f->emitAt(b, ++k, Op::DbgValue, IT_VOID, i->loc, whole(i, v - 1) ? i->args[1] : nullptr)->imm = v - 1;
       kill(i);
@@ -205,7 +205,7 @@ void Opt::sroa() {
       bool whole = !offset[s];  // every access covers the same bytes
       for (const Acc& x : acc[s])
         whole &= x.u->size == acc[s][0].u->size;
-      if (!M.bigEndian && !whole) {
+      if (!M->bigEndian && !whole) {
         // Narrow integer loads whose trailing bytes in an unescaped slot are never written (struct padding).
         for (const Acc& x : acc[s]) {
           Inst* u = x.u;
@@ -354,8 +354,8 @@ void Opt::sroa() {
               continue;
             u64 fv = 0;
             for (u32 j = 0; j < fs; j++) {
-              u32 m = (u32)(lo - w.x.off) + (M.bigEndian ? j : fs - 1 - j);
-              u32 sh = 8 * (M.bigEndian ? n - 1 - m : m);
+              u32 m = (u32)(lo - w.x.off) + (M->bigEndian ? j : fs - 1 - j);
+              u32 sh = 8 * (M->bigEndian ? n - 1 - m : m);
               fv = fv << 8 | (sh < 64 ? v >> sh & 0xff : 0);
             }
             // before the wide store; its address becomes the field's slot below
@@ -364,7 +364,7 @@ void Opt::sroa() {
             Inst* st = insertAt(w.x.u->bb, at, Op::Store, IT_VOID, w.x.u->loc);
             st->size = (u8)fs;
             addArg(st, w.x.u->args[0]);
-            addArg(st, constBefore(st, ty != IT_W ? (i64)fv : canonW((i64)fv, M.wordBits), ty));
+            addArg(st, constBefore(st, ty != IT_W ? (i64)fv : canonW((i64)fv, M->wordBits), ty));
             made.push(Acc{st, lo});
           }
           kill(w.x.u);
@@ -444,7 +444,7 @@ void Opt::sroa() {
         setArg(a[k].u, 0, ns2);
       }
       // markers of the old slot's address describe nothing now
-      if (M.debug) {
+      if (M->debug) {
         for (Block* b : f->blocks)
           for (Inst* i : b->insts)
             if (!i->dead && i->op == Op::DbgValue)
@@ -503,8 +503,8 @@ void Opt::promote() {
         bool ok = (u->op == Op::Load || (u->op == Op::Store && v != i)) && u->args[0] == i && size && !u->vol &&
                   size <= f->slots[s].size &&
                   (isFloatTy(v->ty)  ? floatBits(v->ty) == size * 8
-                   : isWideTy(v->ty) ? intBits(v->ty, M.wordBits) == size * 8
-                                     : v->ty == IT_W && size * 8 <= M.wordBits);
+                   : isWideTy(v->ty) ? intBits(v->ty, M->wordBits) == size * 8
+                                     : v->ty == IT_W && size * 8 <= M->wordBits);
         if (ok && kind[s] && (kind[s] != v->ty + 1 || sizes[s] != size))
           ok = false;
         if (!ok) {
@@ -571,7 +571,7 @@ void Opt::promote() {
             r.define(b, zero);
         }
     Vec<i32> vars;
-    if (M.debug)
+    if (M->debug)
       for (u32 v = 0; v < f->dbgVars.n; v++)
         if (f->dbgVars[v].slot == (i32)s) {
           vars.push((i32)v);
@@ -600,7 +600,7 @@ void Opt::promote() {
           continue;
         }
         Inst* v = cur ? cur : r.atEntry(b);
-        if (i->size * 8u >= M.wordBits || isFloatTy(ty)) {
+        if (i->size * 8u >= M->wordBits || isFloatTy(ty)) {
           r.subst(i, v);
           replace(i, v);
         } else
@@ -639,7 +639,7 @@ bool Opt::onlyCopied(Inst* l) {
 // partial units that of the VLen before it, or a new one where no operation up
 // to the next needs another; null where there is none.
 Inst* Opt::vlAt(Block* b, u32& at, u32 n, u32 size) {
-  if (M.vec.bytes) {
+  if (M->vec.bytes) {
     Inst* c = insertAt(b, at++, Op::Const, IT_W, f->loc);
     c->imm = n;
     return c;
@@ -721,7 +721,7 @@ bool Opt::constVec(const Vec<Inst*>& stores, u32 n, u8 ty) {
   u32 at = 0, lo, hi;
   for (Inst* s : stores)
     for (u32 k = 0; k < s->size; k++)
-      bytes.push((u8)((u64)s->args[1]->imm >> 8 * (M.bigEndian ? s->size - 1 - k : k)));
+      bytes.push((u8)((u64)s->args[1]->imm >> 8 * (M->bigEndian ? s->size - 1 - k : k)));
   if (!oneAccess(stores, stores[0]->args[0], n, lo, hi))
     return false;
   StrBuf name;
@@ -729,18 +729,18 @@ bool Opt::constVec(const Vec<Inst*>& stores, u32 n, u8 ty) {
   for (u8 c : bytes)
     name.put("0123456789abcdef"[c >> 4]).put("0123456789abcdef"[c & 15]);
   const u32 sym = name.intern();
-  while (M.vecConsts.n <= sym)
-    M.vecConsts.push(0u);
-  u32& gi = M.vecConsts[sym];
+  while (M->vecConsts.n <= sym)
+    M->vecConsts.push(0u);
+  u32& gi = M->vecConsts[sym];
   if (!gi) {
-    Global& g = M.globals.add();
+    Global& g = M->globals.add();
     g.name = sym;
     g.sect = Global::RODATA;
     g.align = g.size = n;
     g.data = std::move(bytes);
-    if (M.escapes.n)
-      M.escapes.push((u8)0);
-    gi = M.globals.n;
+    if (M->escapes.n)
+      M->escapes.push((u8)0);
+    gi = M->globals.n;
   }
   for (Inst* s : stores)
     at = std::max(at, indexOf(b, s) + 1);
@@ -763,7 +763,7 @@ bool Opt::constVec(const Vec<Inst*>& stores, u32 n, u8 ty) {
 // smaller parts (a structure's words or halves) is copied as that vector, in
 // its lanes; so are the zeros or the one value repeated that initialize it.
 bool Opt::wholeCopies() {
-  if (!f->slots.n || M.vec.words || (M.vec.align && !M.vec.alignOpt))
+  if (!f->slots.n || M->vec.words || (M->vec.align && !M->vec.alignOpt))
     return false;
   struct Range {
     u32 slot;
@@ -783,7 +783,7 @@ bool Opt::wholeCopies() {
     for (Inst* i : b->insts)
       if (!i->dead && (i->op == Op::VLoad || i->op == Op::VStore) && wholeVec(i) && slotAt(i, r)) {
         u8 ty = i->op == Op::VStore ? i->args[1]->ty : i->ty;
-        if (i->size == laneBytes(ty) && !(i->op == Op::VLoad && !M.vec.casts && onlyCopied(i)))
+        if (i->size == laneBytes(ty) && !(i->op == Op::VLoad && !M->vec.casts && onlyCopied(i)))
           vecs.push(r);
       }
   if (!vecs.n)
@@ -802,7 +802,7 @@ bool Opt::wholeCopies() {
     return any;
   };
   auto partOf = [&](Inst* x) {
-    return used(x) && !x->dead && !x->vol && !x->imm && (x->op == Op::Load || x->op == Op::Store ? !x->aux || (M.features & FT_MISALIGNED) : wholeVec(x) && M.vec.bytes);
+    return used(x) && !x->dead && !x->vol && !x->imm && (x->op == Op::Load || x->op == Op::Store ? !x->aux || (M->features & FT_MISALIGNED) : wholeVec(x) && M->vec.bytes);
   };
   // vector loads take any address
   auto source = [&](Inst* x) {
@@ -849,7 +849,7 @@ bool Opt::wholeCopies() {
         z->imm = c;
       }
       x = insertAt(b, k++, Op::VSplat, ty, stores[0]->loc, z);
-      if (!before && !M.vec.bytes)
+      if (!before && !M->vec.bytes)
         newVl(b, k, lanes, v->size);
     }
     u32 at = 0;
@@ -906,7 +906,7 @@ bool Opt::wholeCopies() {
             if (i->dead || (i->op == Op::Store || i->op == Op::VStore) != st || bytesOf(i) == n)
               continue;
             // lanes wider than a part may lie at addresses only parts are aligned for
-            ok = parts[q].off == end && (bytesOf(i) >= v.i->size || (M.features & FT_MISALIGNED));
+            ok = parts[q].off == end && (bytesOf(i) >= v.i->size || (M->features & FT_MISALIGNED));
             end += bytesOf(i);
             ps.push(i);
           }
@@ -933,7 +933,7 @@ bool Opt::wholeCopies() {
             }
             if (zeros == ps.n || same == ps.n)
               loads.clear();
-            else if (consts == ps.n && M.vec.casts) {
+            else if (consts == ps.n && M->vec.casts) {
               any |= constVec(ps, n, v.i->op == Op::VStore ? v.i->args[1]->ty : v.i->ty);
               continue;
             } else if (loads.n != ps.n)
@@ -1112,12 +1112,12 @@ void Opt::laneSums() {
             st.push(a);
             continue;
           }
-          if (!laneOf(M, a, l.e, l.lane) || bits > 8 * laneBytes(l.e->args[0]->ty) || l.lane >= 64) {
+          if (!laneOf(*M, a, l.e, l.lane) || bits > 8 * laneBytes(l.e->args[0]->ty) || l.lane >= 64) {
             other++;
             continue;
           }
           u32 q = 0;
-          while (q < vs.n && !(vs[q].e->args[0] == l.e->args[0] && (M.vec.bytes || (vs[q].e->args[1] == l.e->args[1] && vs[q].e->bb == l.e->bb))))
+          while (q < vs.n && !(vs[q].e->args[0] == l.e->args[0] && (M->vec.bytes || (vs[q].e->args[1] == l.e->args[1] && vs[q].e->bb == l.e->bb))))
             q++;
           if (q == vs.n)
             vs.push(Whole{l.e, 0});
@@ -1127,19 +1127,19 @@ void Opt::laneSums() {
           }
           vs[q].seen |= 1ull << l.lane;
           l.vec = q;
-          if (!M.vec.bytes && indexOf(l.e->bb, l.e) > indexOf(l.e->bb, vs[q].e))
+          if (!M->vec.bytes && indexOf(l.e->bb, l.e) > indexOf(l.e->bb, vs[q].e))
             vs[q].e = l.e;
           leaves.push(l);
         }
       }
       auto whole = [&](const Whole& w) {
         u32 n = (u32)__builtin_popcountll(w.seen), bytes = n * laneBytes(w.e->args[0]->ty);
-        if (n < 2 || w.seen != lowMask(n) || !(M.vec.caps[w.e->args[0]->ty - IT_V8] & VC_RED))
+        if (n < 2 || w.seen != lowMask(n) || !(M->vec.caps[w.e->args[0]->ty - IT_V8] & VC_RED))
           return 0u;
-        return (M.vec.bytes ? bytes == 16 || bytes == M.vec.bytes || (bytes == 32 && !fl) : knownLanes(w.e->args[1]) == n) ? n : 0u;
+        return (M->vec.bytes ? bytes == 16 || bytes == M->vec.bytes || (bytes == 32 && !fl) : knownLanes(w.e->args[1]) == n) ? n : 0u;
       };
       auto reduce = [&](Block* at, u32 p, const Whole& w, Inst* v, u32 n) {
-        Inst* vl = M.vec.bytes ? nullptr : w.e->args[1];
+        Inst* vl = M->vec.bytes ? nullptr : w.e->args[1];
         if (!vl) {
           vl = insertAt(at, p++, Op::Const, IT_W, r->loc);
           vl->imm = n;
@@ -1159,12 +1159,12 @@ void Opt::laneSums() {
         for (Inst* s = r; order && (innerOf(s->args[0], r) || innerOf(s->args[1], r)); s = s->args[innerOf(s->args[0], r) ? 0 : 1])
           order = !(innerOf(s->args[0], r) && innerOf(s->args[1], r));
         u8 vt = vs[0].e->args[0]->ty;
-        if (!M.assoc && !(order && M.vec.caps[vt - IT_V8] & VC_OREDF))
+        if (!M->assoc && !(order && M->vec.caps[vt - IT_V8] & VC_OREDF))
           continue;
-        Block* at = M.vec.bytes ? b : vs[0].e->bb;
-        u32 p = M.vec.bytes ? j : indexOf(at, vs[0].e) + 1;
+        Block* at = M->vec.bytes ? b : vs[0].e->bb;
+        u32 p = M->vec.bytes ? j : indexOf(at, vs[0].e) + 1;
         Inst* z = nullptr;
-        if (!M.assoc) {
+        if (!M->assoc) {
           z = insertAt(at, p++, Op::Const, r->ty, r->loc);
           z->imm = encodeFloat(r->ty, decodeFloat(IT_F64, (i64)(1ull << 63)));
         }
@@ -1184,7 +1184,7 @@ void Opt::laneSums() {
         if (!n)
           continue;
         auto same = [&](const Whole& w) {
-          return whole(w) == n && w.e->args[0]->ty == vs[q].e->args[0]->ty && (M.vec.bytes || (w.e->args[1] == vs[q].e->args[1] && w.e->bb == vs[q].e->bb));
+          return whole(w) == n && w.e->args[0]->ty == vs[q].e->args[0]->ty && (M->vec.bytes || (w.e->args[1] == vs[q].e->args[1] && w.e->bb == vs[q].e->bb));
         };
         Whole to = vs[q];
         Leaf* use = nullptr;
@@ -1195,11 +1195,11 @@ void Opt::laneSums() {
               use = &l;
               last = at;
             }
-            if (!M.vec.bytes && indexOf(to.e->bb, vs[l.vec].e) > indexOf(to.e->bb, to.e))
+            if (!M->vec.bytes && indexOf(to.e->bb, vs[l.vec].e) > indexOf(to.e->bb, to.e))
               to = vs[l.vec];
           }
-        Block* at = M.vec.bytes ? b : to.e->bb;
-        u32 p = M.vec.bytes ? last : indexOf(at, to.e) + 1;
+        Block* at = M->vec.bytes ? b : to.e->bb;
+        u32 p = M->vec.bytes ? last : indexOf(at, to.e) + 1;
         Inst* v = vs[q].e->args[0];
         for (u32 k = q + 1; k < vs.n; k++)
           if (same(vs[k]))
@@ -1271,7 +1271,7 @@ void Opt::promoteVectors() {
   // one value for each part of that size, as many as half the registers hold
   Vec<u8> ty, bad;
   for (u32 s = 0; s < ns; s++) {
-    if (!size[s] || size[s] == ~0u || f->slots[s].size / size[s] > std::max(M.vec.regs / 2u, 1u))
+    if (!size[s] || size[s] == ~0u || f->slots[s].size / size[s] > std::max(M->vec.regs / 2u, 1u))
       continue;
     u32 first = acc.n;
     for (u32 n = f->slots[s].size / size[s]; n; n--) {
@@ -1287,9 +1287,9 @@ void Opt::promoteVectors() {
       bool st = u->op == Op::VStore;
       Inst* v = st ? u->args[1] : u;
       acc[n].push(u);
-      if ((M.vec.bytes && onlyCopied(v)) || (st && zero(v)))
+      if ((M->vec.bytes && onlyCopied(v)) || (st && zero(v)))
         continue;
-      bad[n] |= ty[n] && ty[n] != v->ty && !M.vec.casts;
+      bad[n] |= ty[n] && ty[n] != v->ty && !M->vec.casts;
       ty[n] = v->ty;
     }
   }
@@ -1301,7 +1301,7 @@ void Opt::promoteVectors() {
     // the values of slots before may have become others
     for (Inst* a : acc[n]) {
       Inst* v = a->op == Op::VStore ? a->args[1] : a;
-      ok = ok && (v->ty == t || M.vec.casts || (M.vec.bytes && onlyCopied(v)) || (v != a && zero(v)));
+      ok = ok && (v->ty == t || M->vec.casts || (M->vec.bytes && onlyCopied(v)) || (v != a && zero(v)));
     }
     if (!ok)
       continue;
@@ -1389,7 +1389,7 @@ void Opt::promoteVectors() {
 // from fewer bits is both)
 bool Opt::loadExtends(Inst* e) {
   Inst* a = e->args[0];
-  if ((e->op != Op::SExt && e->op != Op::ZExt) || a->op != Op::Load || a->ty != IT_W)
+  if ((e->op != Op::SExt && e->op != Op::ZExt) || (a->op != Op::Load && a->op != Op::LoadTrap) || a->ty != IT_W)
     return false;
   u32 w = a->size * 8u;
   return w <= (u32)e->imm && (a->sign == (e->op == Op::SExt) || (!a->sign && w < (u32)e->imm));
@@ -1403,23 +1403,25 @@ void Opt::narrowLoads() {
   for (Block* b : f->blocks)
     for (u32 k = 0; k < b->insts.n; k++) {
       Inst* i = b->insts[k];
-      if (i->dead || i->op != Op::Load || i->ty != IT_W || !i->lowBits)
+      if (i->dead || (i->op != Op::Load && i->op != Op::LoadTrap) || i->ty != IT_W || !i->lowBits)
         continue;
       u32 n = 1;
       while (n * 8 < i->lowBits)
         n *= 2;
       // only where a mask or zero extension then goes (an x86 and of
-      // memory with a narrower mask stays one instruction)
+      // memory with a narrower mask stays one instruction); NEVER shrink
+      // byte width of LoadTrap (changes fault address/guard page semantics)
       bool gone = false;
-      for (Inst* u : i->users) {
-        if (u->dead)
-          continue;
-        gone |= u->op == Op::ZExt && (u32)u->imm >= 8 * n;
-        for (u32 j = 0; j < 2 && u->op == Op::And; j++)
-          gone |= u->args[j] == i && isC(u->args[1 - j]) && ((u64)u->args[1 - j]->imm & lowMask(8 * n)) == lowMask(8 * n);
-      }
-      if (!i->vol && n < i->size && gone) {
-        if (M.bigEndian) {
+      if (i->op == Op::Load)
+        for (Inst* u : i->users) {
+          if (u->dead)
+            continue;
+          gone |= u->op == Op::ZExt && (u32)u->imm >= 8 * n;
+          for (u32 j = 0; j < 2 && u->op == Op::And; j++)
+            gone |= u->args[j] == i && isC(u->args[1 - j]) && ((u64)u->args[1 - j]->imm & lowMask(8 * n)) == lowMask(8 * n);
+        }
+      if (i->op == Op::Load && !i->vol && n < i->size && gone) {
+        if (M->bigEndian) {
           Inst* a = make(Op::Add, i->args[0], constBefore(i, i->size - n, IT_W), b, i->loc);
           k += 1;
           putAt(b, k++, a);
@@ -1437,11 +1439,12 @@ void Opt::narrowLoads() {
           ext |= !u->dead && loadExtends(u);
         if (!ext) {
           i->sign = false;
+          i->zeroAbove = i->signBits = 0;
           irEpoch++;
           memEpoch++;
           changed = true;
         }
-      } else if (!i->sign && !i->vol && i->size * 8u < M.wordBits && i->lowBits <= i->size * 8u) {
+      } else if (!i->sign && !i->vol && i->size * 8u < M->wordBits && i->lowBits <= i->size * 8u) {
         bool sext = false, zext = false;
         for (Inst* u : i->users) {
           if (u->dead || u->op == Op::DbgValue)
@@ -1531,7 +1534,7 @@ RIVR_NOINLINE Inst* Opt::privateOrigin(Inst* a) {
 bool Opt::transientUse(Inst* u, u32 s) {
   if (u->op != Op::Call)
     return false;
-  IRFunc* g = M.funcs[(u32)u->imm];
+  IRFunc* g = M->funcs[(u32)u->imm];
   // Legalization can expand an argument into several words.
   if (g->exported || (!g->blocks.n && !g->noCapture.n) || g->nparams != u->args.n)
     return false;
@@ -1548,7 +1551,7 @@ bool Opt::transientUse(Inst* u, u32 s) {
         if (g->blocks.n)
           for (Inst* a : g->blocks[0]->insts)
             if (!a->dead && a->op == Op::Arg && a->imm == j)
-              nc[j] = !nc[j] && !a->aux && a->ty == IT_W && !addressEscapes(a, nullptr, &M) ? 1 : 2;
+              nc[j] = !nc[j] && !a->aux && a->ty == IT_W && !addressEscapes(a, nullptr, M) ? 1 : 2;
         if (!nc[j])
           nc[j] = 2;
       }
@@ -1569,8 +1572,8 @@ void Opt::slotEscapeAnalysis() {
   slotEscapes.resize(ns);
   if (ns)
     slotEscapes.fill(0);
-  if (globalEscapes.n < M.globals.n)
-    globalEscapes.resize(M.globals.n);
+  if (globalEscapes.n < M->globals.n)
+    globalEscapes.resize(M->globals.n);
   if (!++globalEscSeq) {
     globalEscapes.fill(0);
     globalEscSeq = 1;
@@ -1844,7 +1847,7 @@ bool Opt::privateObject(Inst* obj) {
 // at: the store's block, for slots private only before their escape
 RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
   Inst *os = addrObj(s), *ol = addrObj(l);
-  if (readOnlyObject(M, ol))
+  if (readOnlyObject(*M, ol))
     return false;
   if (os != &anyObj && ol != &anyObj && distinctObjects(os, ol))
     return false;
@@ -1857,14 +1860,14 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
   i64 ds, dl;
   Inst *bs = addrBase(s, ds), *bl = addrBase(l, dl);
   if (sameObject(bs, bl))
-    return constOffsetsOverlap(M, ds, n, dl, m);
+    return constOffsetsOverlap(*M, ds, n, dl, m);
   ScaledAddr sa = decomposeScaledAddr(s, true), la = decomposeScaledAddr(l, true);
   if (sa.idx && sa.idx == la.idx && sa.sh == la.sh && sameObject(sa.base, la.base))
-    return constOffsetsOverlap(M, sa.off, n, la.off, m);
+    return constOffsetsOverlap(*M, sa.off, n, la.off, m);
   Inst *rs, *rl;
   i64 loS, hiS, loL, hiL;
   if (addrRange(s, n, rs, loS, hiS) && addrRange(l, m, rl, loL, hiL) && sameObject(rs, rl))
-    return constOffsetsOverlap(M, loS, (u32)(hiS - loS), loL, (u32)(hiL - loL));
+    return constOffsetsOverlap(*M, loS, (u32)(hiS - loS), loL, (u32)(hiL - loL));
   // symbolic difference: same base/IV differing by a non-zero scaled stride
   // (e.g. data[i] vs data[i + 2*dual] with dual > 0)
   if (n && m && at && domEpoch == f->cfgEpoch) {
@@ -1922,19 +1925,19 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
       Inst *ts = ps, *tl = pl;
       i64 tas = da, tbl = db;
       u64 scs = 1, scl = 1;
-      __int128 lo = -((__int128)1 << (M.wordBits - 2)), hi = ((__int128)1 << (M.wordBits - 2)) - 1;
+      __int128 lo = -((__int128)1 << (M->wordBits - 2)), hi = ((__int128)1 << (M->wordBits - 2)) - 1;
       auto peelScale = [&](Inst*& p, i64& off, u64& sc) {
         for (;;) {
           u64 f = 0;
           if (p->op == Op::Shl && isC(p->args[1]) && p->args[1]->imm > 0 && p->args[1]->imm <= 8 &&
-              (u32)p->args[1]->imm < M.wordBits)
+              (u32)p->args[1]->imm < M->wordBits)
             f = 1ull << (u32)p->args[1]->imm;
           else if (p->op == Op::Mul && isC(p->args[1]) && p->args[1]->imm > 1 && p->args[1]->imm < (1ll << 32))
             f = (u64)p->args[1]->imm;
           else
             break;
           __int128 nsc = (__int128)sc * f;
-          if (nsc >= ((__int128)1 << 32) || nsc >= ((__int128)1 << (M.wordBits - 1)))
+          if (nsc >= ((__int128)1 << 32) || nsc >= ((__int128)1 << (M->wordBits - 1)))
             break;
           Inst* q = p->args[0];
           if (q->op == Op::Add && isC(q->args[1])) {
@@ -1962,7 +1965,7 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
       }
     }
     if (ps == pl) {
-      u64 wm = lowMask(M.ptrBits);
+      u64 wm = lowMask(M->ptrBits);
       return (((u64)(da - db)) & wm) < nb || (((u64)(db - da)) & wm) < na;
     }
     Inst* diffAdd = nullptr;
@@ -1989,7 +1992,7 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
         stride = (u64)diff->args[1]->imm;
       }
       if (k && stride && (__int128)db + nb - da <= (__int128)stride) {
-        u32 W = M.wordBits;
+        u32 W = M->wordBits;
         u64 wmask = lowMask(W);
         auto clampMin = [](u64& a, u64 b) {
           if (b < a)
@@ -2120,13 +2123,13 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
           clampMin(maxK, upperBound(k, true));
           if (pow2Shift && (inb || (diffAdd && diffAdd->ptr)))
             clampMin(maxK, ((1ull << (W - 1)) - 1) / stride);
-          if ((__int128)maxK * stride + da + na - db <= ((__int128)1 << M.ptrBits))
+          if ((__int128)maxK * stride + da + na - db <= ((__int128)1 << M->ptrBits))
             return false;
         }
       }
     }
   }
-  return classesAlias(M, cs, cl) && !restrictApart(M, s, l);
+  return classesAlias(*M, cs, cl) && !restrictApart(*M, s, l);
 }
 
 bool Opt::sameVl(Inst* a, Inst* b) {
@@ -2147,7 +2150,7 @@ RIVR_NOINLINE bool Opt::forwards(Inst* l, Inst* s) {
       return false;
     if (l->ty != v->ty || l->size != laneBytes(l->ty) || !sameVl(s->args[2], l->args[1]))
       return false;
-    return s->bb == l->bb || (M.vec.bytes && isC(s->args[2]));
+    return s->bb == l->bb || (M->vec.bytes && isC(s->args[2]));
   }
   if (l->op != Op::Load || s->op != Op::Store)
     return false;
@@ -2157,7 +2160,7 @@ RIVR_NOINLINE bool Opt::forwards(Inst* l, Inst* s) {
         return true;
       u8 fty = isFloatTy(l->ty) ? l->ty : v->ty;
       u8 ity = isFloatTy(l->ty) ? v->ty : l->ty;
-      return ity == IT_W && floatBits(fty) == s->size * 8u && s->size * 8u <= M.wordBits;
+      return ity == IT_W && floatBits(fty) == s->size * 8u && s->size * 8u <= M->wordBits;
     }
     return l->ty == IT_W && v->ty == IT_W;
   }
@@ -2190,7 +2193,7 @@ u32 Opt::wholeVec(Inst* i) {
 // A vector load of what store s wrote in lanes of another type: the stores that only
 // copy it write what s wrote, in its form. True if the load has no other use.
 RIVR_NOINLINE bool Opt::forwardCopies(Inst* l, Inst* s) {
-  if (!M.vec.bytes || l->op != Op::VLoad || s->op != Op::VStore || !wholeVec(l) || !wholeVec(s) || l->size != laneBytes(l->ty) ||
+  if (!M->vec.bytes || l->op != Op::VLoad || s->op != Op::VStore || !wholeVec(l) || !wholeVec(s) || l->size != laneBytes(l->ty) ||
       l->size * wholeVec(l) != s->size * wholeVec(s) || !sameAddr(s->args[0], l->args[0]))
     return false;
   u32 left = 0;
@@ -2224,7 +2227,7 @@ RIVR_NOINLINE bool Opt::forwardStore(Inst* l, Inst* s) {
       replace(l, v);
       return true;
     }
-    if (l->ty == IT_W && l->size * 8u < M.wordBits) {
+    if (l->ty == IT_W && l->size * 8u < M->wordBits) {
       u32 at = 0;
       while (at < l->bb->insts.n && l->bb->insts[at] != l)
         at++;
@@ -2251,7 +2254,7 @@ RIVR_NOINLINE bool Opt::forwardStore(Inst* l, Inst* s) {
     i64 soff = 0, loff = 0;
     addrBase(s->args[0], soff);
     addrBase(l->args[0], loff);
-    u32 sh = (u32)(M.bigEndian ? (soff + (i64)s->size) - (loff + (i64)l->size) : loff - soff) * 8u;
+    u32 sh = (u32)(M->bigEndian ? (soff + (i64)s->size) - (loff + (i64)l->size) : loff - soff) * 8u;
     if (sh) {
       u32 at = 0;
       while (at < l->bb->insts.n && l->bb->insts[at] != l)
@@ -2261,7 +2264,7 @@ RIVR_NOINLINE bool Opt::forwardStore(Inst* l, Inst* s) {
       v = r;
     }
   }
-  if (l->size * 8u >= M.wordBits) {
+  if (l->size * 8u >= M->wordBits) {
     replace(l, v);
     return true;
   }
@@ -2322,7 +2325,7 @@ void Opt::ensureBlkMem() {
         fl |= BM_STORE;
         if (!i->vol)
           fl |= BM_NONVOL_STORE;
-      } else if (isMemBarrier(op) && !isConstCall(M, i)) {
+      } else if (isMemBarrier(op) && !isConstCall(*M, i)) {
         fl |= BM_CALL;
       } else if (op == Op::SlotEnd) {
         fl |= BM_SLOTEND;
@@ -2343,7 +2346,7 @@ RIVR_NOINLINE void Opt::memOpsOf(Block* b, Vec<MemOp>& ops) {
       continue;
     Op op = i->op;
     if (op == Op::Load || op == Op::VLoad || op == Op::Store || op == Op::VStore || op == Op::SlotEnd || isVolatileMem(i) ||
-        (isMemBarrier(op) && !isConstCall(M, i))) {
+        (isMemBarrier(op) && !isConstCall(*M, i))) {
       MemOp mo{};
       mo.i = i;
       describe(mo);
@@ -2367,7 +2370,7 @@ RIVR_NOINLINE void Opt::describe(MemOp& mo) {
   } else {
     mo.size = irAccessBytes(i);
     mo.tc = i->tc;
-    mo.ro = readOnlyObject(M, mo.obj);
+    mo.ro = readOnlyObject(*M, mo.obj);
   }
 }
 
@@ -2561,7 +2564,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     }
     if (a->op == i->op && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux && a->imm == i->imm &&
         sameAddr(a->args[0], i->args[0]) &&
-        (i->op == Op::Load || (sameVl(a->args[1], i->args[1]) && (a->bb == i->bb || (M.vec.bytes && isC(a->args[1])))))) {
+        (i->op == Op::Load || (sameVl(a->args[1], i->args[1]) && (a->bb == i->bb || (M->vec.bytes && isC(a->args[1])))))) {
       same = a;
       return true;
     }
@@ -2571,24 +2574,24 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
         am->off <= im->off) {
       i64 iend = 0, aend = 0;
       if (!__builtin_add_overflow(im->off, (i64)i->size, &iend) && !__builtin_add_overflow(am->off, (i64)a->size, &aend) &&
-          iend <= aend && ((M.features & FT_FIELD) || (M.bigEndian ? iend == aend : am->off == im->off)))
+          iend <= aend && ((M->features & FT_FIELD) || (M->bigEndian ? iend == aend : am->off == im->off)))
         wid = a;
     }
     return false;
   };
 
   auto storeMayAlias = [&](Inst* sa, u32 isz, u8 itc, Inst* xa, u32 xsz, u8 xtc) RIVR_NOINLINE -> bool {
-    if (!classesAlias(M, itc, xtc)) {
+    if (!classesAlias(*M, itc, xtc)) {
       ScaledAddr d1 = decomposeScaledAddr(sa, true), d2 = decomposeScaledAddr(xa, true);
       bool idxSame = d1.idx && d1.idx == d2.idx && d1.sh == d2.sh && sameObject(d1.base, d2.base);
-      return idxSame && constOffsetsOverlap(M, d1.off, isz, d2.off, xsz);
+      return idxSame && constOffsetsOverlap(*M, d1.off, isz, d2.off, xsz);
     }
     return mayAlias(sa, isz, xa, xsz, at, itc, xtc);
   };
 
   auto mayAliasStore = [&](Inst* sa, const MemOp& im, Inst* x, const MemOp& xm) -> bool {
     if (sameObject(im.base, xm.base))
-      return constOffsetsOverlap(M, im.off, im.size, xm.off, xm.size);
+      return constOffsetsOverlap(*M, im.off, im.size, xm.off, xm.size);
     return storeMayAlias(sa, im.size, im.tc, x->args[0], xm.size, xm.tc);
   };
 
@@ -2606,7 +2609,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     auto hit = [&](AvailEnt& e, const MemOp& xm) {
       if (mayAliasStore(sa, im, e.inst, xm))
         return true;
-      if (!e.mixed && !classesAlias(M, im.tc, xm.tc) && !sameObject(im.base, xm.base)) {
+      if (!e.mixed && !classesAlias(*M, im.tc, xm.tc) && !sameObject(im.base, xm.base)) {
         e.mixed = true;
         undo.push(Undo{(i32)(&e - ents.p), MIX});
       }
@@ -2644,8 +2647,8 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     // calls write globals by name, but no slot whose address stays here;
     // volatile accesses order those of memory other hands may reach
     if (isMemBarrier(i->op) || isVolatileMem(i)) {
-      bool pureCall = isPureCall(M, i);
-      if (!M.vec.bytes && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm))
+      bool pureCall = isPureCall(*M, i);
+      if (!M->vec.bytes && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm))
         for (i32 h : clsHead)
           removeIf(h, clsN, [](AvailEnt& e, const MemOp&) { return e.inst->op == Op::VLoad || e.inst->op == Op::VStore; });
       if (pureCall)
@@ -2671,7 +2674,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
   // joined, instead of a store forwarding no CPU does (of few not constant)
   auto joinStores = [&](Inst* i, const MemOp& im, i32 s) RIVR_NOINLINE -> bool {
     constexpr u32 JOINED = 4;
-    if (i->op != Op::Load || i->ty != IT_W || i->size < 2 || M.level < 2)
+    if (i->op != Op::Load || i->ty != IT_W || i->size < 2 || M->level < 2)
       return false;
     Vec<Inst*>& part = scrInsts3;
     Vec<i64> partAt;
@@ -2692,7 +2695,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       part.push(x);
       partAt.push(xm.off);
     }
-    if (need || vars > (M.size ? JOINED / 2 : JOINED))
+    if (need || vars > (M->size ? JOINED / 2 : JOINED))
       return false;
     if (!apply)
       return true;
@@ -2702,7 +2705,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     for (u32 k = 0; k < part.n; k++) {
       Inst* x = part[k];
       u32 bits = x->size * 8;
-      u64 at = ((u64)partAt[k] - (u64)im.off) * 8, sh = M.bigEndian ? i->size * 8 - bits - at : at;
+      u64 at = ((u64)partAt[k] - (u64)im.off) * 8, sh = M->bigEndian ? i->size * 8 - bits - at : at;
       if (isC(x->args[1])) {
         cst |= ((u64)x->args[1]->imm & lowMask(bits)) << sh;
         continue;
@@ -2717,11 +2720,11 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       v = v ? insertAt(i->bb, j++, Op::Or, IT_W, i->loc, v, p) : p;
     }
     if (cst || !v) {
-      Inst* c = f->newConst(canonW((i64)cst, M.wordBits), IT_W, i->bb, i->loc);
+      Inst* c = f->newConst(canonW((i64)cst, M->wordBits), IT_W, i->bb, i->loc);
       i->bb->insts.insert(j++, c);
       v = v ? insertAt(i->bb, j++, Op::Or, IT_W, i->loc, v, c) : c;
     }
-    if (i->size * 8u >= M.wordBits)
+    if (i->size * 8u >= M->wordBits)
       replace(i, v);
     else
       toExt(i, v);
@@ -2754,8 +2757,8 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
         return false;
       Inst* l = copySource(x);
       at = im.off - am.off;
-      if (!l || (!(M.features & FT_MISALIGNED) && (i->size > l->size || at % i->size)) ||
-          (i->op == Op::VLoad && M.vec.align && !M.vec.alignOpt))
+      if (!l || (!(M->features & FT_MISALIGNED) && (i->size > l->size || at % i->size)) ||
+          (i->op == Op::VLoad && M->vec.align && !M->vec.alignOpt))
         return false;
       MemOp lm{};
       lm.i = l;
@@ -2785,14 +2788,14 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     i64 at = 0;
     bool fl = i->ty == IT_F32 || i->ty == IT_F64;
     if (i->op != Op::Load || i->aux || i->imm || (!fl && i->ty != IT_W) || im.size < 2 ||
-        (im.size == 2 && !M.vec.ownLanes && !(M.vec.caps[IT_V16 - IT_V8] & VC_EXTRACT)) || im.size * 8 > (fl ? 64 : M.wordBits) ||
+        (im.size == 2 && !M->vec.ownLanes && !(M->vec.caps[IT_V16 - IT_V8] & VC_EXTRACT)) || im.size * 8 > (fl ? 64 : M->wordBits) ||
         !im.obj || im.obj->op != Op::Slot)
       return false;
     find(im, [&](AvailEnt& e, const MemOp& am) {
       Inst* x = e.inst;
       at = im.off - am.off;
       if (e.mixed || x->op != Op::VStore || !wholeVec(x) || x->size != laneBytes(x->args[1]->ty) || at < 0 || at % im.size ||
-          at + im.size > std::min(am.size, (u32)M.vec.lanes))
+          at + im.size > std::min(am.size, (u32)M->vec.lanes))
         return false;
       st = x;
       return true;
@@ -2801,21 +2804,21 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       return false;
     // under a vector length where the vector was stored, else at the load
     Inst* v = st->args[1];
-    Block* b = M.vec.bytes ? i->bb : st->bb;
-    u32 pos = M.vec.bytes ? indexOf(b, i) : indexOf(b, st) + 1, own = laneBytes(v->ty);
+    Block* b = M->vec.bytes ? i->bb : st->bb;
+    u32 pos = M->vec.bytes ? indexOf(b, i) : indexOf(b, st) + 1, own = laneBytes(v->ty);
     auto lane = [&](u32 size, u32 k) {
       Inst* e = insertAt(b, pos++, Op::VExtract, i->ty, i->loc, v);
-      if (!M.vec.bytes)
+      if (!M->vec.bytes)
         addArg(e, st->args[2]);
       e->size = (u8)size;
       e->imm = k;
       return e;
     };
-    if (M.vec.ownLanes && (im.size != own || isVecFloat(v->ty) != fl)) {
+    if (M->vec.ownLanes && (im.size != own || isVecFloat(v->ty) != fl)) {
       // two lanes loaded as one word, if its users take them apart
-      if (fl || isVecFloat(v->ty) || im.size != 2 * own || M.bigEndian || im.size * 8 != M.wordBits)
+      if (fl || isVecFloat(v->ty) || im.size != 2 * own || M->bigEndian || im.size * 8 != M->wordBits)
         return false;
-      auto high = [&](Inst* u, u32 k) { return u->op == Op::ShrL && !k && isC(u->args[1]) && u->args[1]->imm >= 8 * own && u->args[1]->imm < M.wordBits; };
+      auto high = [&](Inst* u, u32 k) { return u->op == Op::ShrL && !k && isC(u->args[1]) && u->args[1]->imm >= 8 * own && u->args[1]->imm < M->wordBits; };
       for (Inst* u : i->users)
         for (u32 k = 0; k < u->args.n && u->op != Op::DbgValue; k++)
           if (u->args[k] == i && !high(u, k) && needs(u, k, demand(u)) > 8 * own)
@@ -2841,7 +2844,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       return changed = true;
     }
     Inst* e = lane(im.size, (u32)(at / im.size));
-    if (fl || im.size * 8 == M.wordBits)
+    if (fl || im.size * 8 == M->wordBits)
       replace(i, e);
     else
       toExt(i, e);
@@ -2875,14 +2878,14 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
         i64 aoff = 0, ioff = 0;
         addrBase(wid->args[0], aoff);
         addrBase(i->args[0], ioff);
-        u32 sh = (u32)(M.bigEndian ? (aoff + (i64)wid->size) - (ioff + (i64)i->size) : ioff - aoff) * 8u;
+        u32 sh = (u32)(M->bigEndian ? (aoff + (i64)wid->size) - (ioff + (i64)i->size) : ioff - aoff) * 8u;
         if (sh) {
           Inst* r = insertAt(i->bb, indexOf(i->bb, i), Op::ShrL, IT_W, i->loc, v);
           addArg(r, constBefore(r, (i64)sh, IT_W));
           v = r;
         }
       }
-      if (i->size * 8u >= M.wordBits)
+      if (i->size * 8u >= M->wordBits)
         replace(i, v);
       else
         toExt(i, v);
@@ -3032,9 +3035,9 @@ bool Opt::loadPRE() {
   };
   Vec<Inst*>& vals = scrInsts;
   Vec<Inst*> stores;
-  u32 lim[2] = {M.addr.intRegs >= 24 ? 16u : M.addr.intRegs >= 12 ? 8u
+  u32 lim[2] = {M->addr.intRegs >= 24 ? 16u : M->addr.intRegs >= 12 ? 8u
                                                                   : 3u,
-                M.addr.fpRegs >= 24 ? 12u : M.addr.fpRegs >= 12 ? 6u
+                M->addr.fpRegs >= 24 ? 12u : M->addr.fpRegs >= 12 ? 6u
                                                                 : 2u};
   for (Block* b : rpo) {
     if (b->preds.n < 2 || !(blkMem[b->id].flags & BM_LOAD))
@@ -3051,7 +3054,7 @@ bool Opt::loadPRE() {
       Inst* i = b->insts[k];
       if (i->dead)
         continue;
-      if ((isMemBarrier(i->op) && !(isConstCall(M, i) && (!f->hasEh || i->vol))) || i->op == Op::SlotEnd || isVolatileMem(i) ||
+      if ((isMemBarrier(i->op) && !(isConstCall(*M, i) && (!f->hasEh || i->vol))) || i->op == Op::SlotEnd || isVolatileMem(i) ||
           i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU)
         break;
       if (i->op == Op::Store || i->op == Op::VStore) {
@@ -3100,7 +3103,7 @@ bool Opt::loadPRE() {
         }
       if (aliased)
         continue;
-      bool narrow = i->ty == IT_W && i->size * 8u < M.wordBits;
+      bool narrow = i->ty == IT_W && i->size * 8u < M->wordBits;
       u32 cls = isFloatTy(i->ty) ? 1u : 0u;
       vals.clear();
       u32 miss = ~0u;
@@ -3266,9 +3269,9 @@ u32 Opt::objKey(Inst* a) {
 RIVR_NOINLINE u32 Opt::accessAt(Inst* a, i64 n, i64& lo, i64& hi) {
   u32 key = objKey(a);
   bool exact = key != ~0u && n > 0 && addrBase(a, lo) == addrObj(a) && lo > INT64_MIN / 2 && lo < INT64_MAX / 2;
-  if (exact && M.ptrBits < 64) {  // as an offset inside the object
-    lo &= (1ll << M.ptrBits) - 1;
-    exact = lo <= (1ll << M.ptrBits) - n;
+  if (exact && M->ptrBits < 64) {  // as an offset inside the object
+    lo &= (1ll << M->ptrBits) - 1;
+    exact = lo <= (1ll << M->ptrBits) - n;
   }
   lo = exact ? lo : INT64_MIN;
   hi = exact ? lo + n : INT64_MAX;
@@ -3517,15 +3520,15 @@ RIVR_NOINLINE Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, const Loc& loc
 // stores and comparisons before SROA and inlining (so local byte-pun buffers
 // like memcpy(&d, &u, 8) promote into registers and small helpers inline).
 RIVR_NOINLINE void Opt::inlineMemCalls() {
-  if (M.level < 2)
+  if (M->level < 2)
     return;
   ensureBlkMem();
   if (!(fnMemFlags & BM_CALL))
     return;
-  bool mis = (M.features & FT_MISALIGNED) != 0;
-  u32 maxChunk = mis ? M.wordBits / 8 : 1;
+  bool mis = (M->features & FT_MISALIGNED) != 0;
+  u32 maxChunk = mis ? M->wordBits / 8 : 1;
   u32 maxCopy = mis ? 8 * maxChunk : 8;
-  u32 maxSet = mis && !M.size ? 16 * maxChunk : maxCopy;
+  u32 maxSet = mis && !M->size ? 16 * maxChunk : maxCopy;
   u32 maxMove = mis ? 4 * maxChunk : 8;
   static thread_local const ::Sym sMemcpy = strtab.intern("memcpy");
   static thread_local const ::Sym sMemset = strtab.intern("memset");
@@ -3545,9 +3548,9 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
       off = p->args[1]->imm;
       p = p->args[0];
     }
-    if (p->op != Op::Global || off < 0 || (u32)p->imm >= M.globals.n)
+    if (p->op != Op::Global || off < 0 || (u32)p->imm >= M->globals.n)
       return false;
-    const Global& g = M.globals[(u32)p->imm];
+    const Global& g = M->globals[(u32)p->imm];
     if (g.sect != Global::RODATA || g.undef || g.refs.n || (u64)off >= g.data.n)
       return false;
     for (u64 k = (u64)off; k < g.data.n; k++) {
@@ -3570,8 +3573,8 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
     u64 sz = 0;
     if (p->op == Op::Slot && (u32)p->imm < f->slots.n)
       sz = f->slots[(u32)p->imm].size;
-    else if (p->op == Op::Global && (u32)p->imm < M.globals.n && !M.globals[(u32)p->imm].undef)
-      sz = M.globals[(u32)p->imm].size;
+    else if (p->op == Op::Global && (u32)p->imm < M->globals.n && !M->globals[(u32)p->imm].undef)
+      sz = M->globals[(u32)p->imm].size;
     return (u64)off <= sz && need <= sz - (u64)off;
   };
   auto onlyEqZero = [](Inst* x, auto& self) -> bool {
@@ -3597,9 +3600,9 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
     Block* b = f->blocks[bi];
     for (u32 j = 0; j < b->insts.n; j++) {
       Inst* i = b->insts[j];
-      if (i->dead || i->op != Op::Call || (u32)i->imm >= M.funcs.n)
+      if (i->dead || i->op != Op::Call || (u32)i->imm >= M->funcs.n)
         continue;
-      IRFunc* callee = M.funcs[(u32)i->imm];
+      IRFunc* callee = M->funcs[(u32)i->imm];
       if (callee->blocks.n)
         continue;
       ::Sym nm = callee->name;
@@ -3629,14 +3632,14 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
         if (!off)
           return base;
         Inst* k = insertAt(b, at++, Op::Const, IT_W, i->loc);
-        k->imm = canonW((i64)off, M.wordBits);
+        k->imm = canonW((i64)off, M->wordBits);
         Inst* p = insertAt(b, at++, Op::Add, IT_W, i->loc, base, k);
         p->ptr = true;
         return p;
       };
       auto emitConst = [&](i64 val) -> Inst* {
         Inst* c = insertAt(b, at++, Op::Const, IT_W, i->loc);
-        c->imm = canonW(val, M.wordBits);
+        c->imm = canonW(val, M->wordBits);
         return c;
       };
       auto forChunk = [&](u64 n, auto&& fn) {
@@ -3682,7 +3685,7 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
         forChunk(totalN, [&](u64 off, u32 c) {
           u64 v = 0;
           for (u32 k = 0; k < c; k++) {
-            u64 idx = off + (M.bigEndian ? k : c - 1 - k);
+            u64 idx = off + (M->bigEndian ? k : c - 1 - k);
             v = (v << 8) | (idx < copyN ? (u64)src[idx] : 0ull);
           }
           Inst* k = emitConst((i64)v);
@@ -3698,7 +3701,7 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
         Inst* vpat = nullptr;
         if (!cst && maxChunk > 1 && n >= 2) {
           Inst* b8 = ins(Op::And, IT_W, src, emitConst(0xff));
-          i64 mul = M.wordBits == 64 ? (i64)0x0101010101010101ull : (i64)0x01010101u;
+          i64 mul = M->wordBits == 64 ? (i64)0x0101010101010101ull : (i64)0x01010101u;
           vpat = ins(Op::Mul, IT_W, b8, emitConst(mul));
         }
         forChunk(n, [&](u64 off, u32 c) {
@@ -3873,7 +3876,7 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
         replace(i, res);
         continue;
       }
-      bool okVarSet = n == 1 || (n >= 4 && (!mis || (M.features & FT_MUL)));
+      bool okVarSet = n == 1 || (n >= 4 && (!mis || (M->features & FT_MUL)));
       if ((isCopy && n > maxCopy) || (isMove && n > maxMove) || (isSet && (n > maxSet || (!isC(src) && !okVarSet))))
         continue;
       if (isSet)
@@ -3910,7 +3913,7 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
         leaves.push(x);
     }
     u32 n = leaves.n;
-    if (stack.n || (n != 2 && n != 4 && n != 8) || n * 8 > M.wordBits)
+    if (stack.n || (n != 2 && n != 4 && n != 8) || n * 8 > M->wordBits)
       continue;
     Inst *ld[WIDE_BYTES], *base = nullptr;
     i64 off[WIDE_BYTES], o0 = INT64_MAX;
@@ -3947,7 +3950,7 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
       if (off[k] < o0)
         o0 = off[k];
     }
-    if (!ok || n * es > WIDE_BYTES || n * es * 8 > M.wordBits || (swapped && swapped != n))
+    if (!ok || n * es > WIDE_BYTES || n * es * 8 > M->wordBits || (swapped && swapped != n))
       continue;
     u32 first = 0;
     bool of = false;
@@ -3957,7 +3960,7 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
       continue;
     u32 order = elemOrder(off, sh, n, es);
     // (without misaligned accesses the expansion loads bytes, more than these)
-    if (!order || (es > 1 && (((order == 2) != M.bigEndian) != (swapped != 0) || !(M.features & FT_MISALIGNED))))
+    if (!order || (es > 1 && (((order == 2) != M->bigEndian) != (swapped != 0) || !(M->features & FT_MISALIGNED))))
       continue;
     // no store or call from the first load on
     bool clob = false;
@@ -3982,7 +3985,7 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
     l->aux = 1;
     addArg(l, ld[first]->args[0]);
     Inst* v = l;
-    if (swapped || (es == 1 && (order == 2) != M.bigEndian)) {
+    if (swapped || (es == 1 && (order == 2) != M->bigEndian)) {
       v = insertAt(b, at++, Op::Bswap, IT_W, r->loc);
       v->imm = 8 * n * es;
       addArg(v, l);
@@ -4035,7 +4038,7 @@ RIVR_NOINLINE void Opt::combineStores(Block* b) {
       }
     }
     for (u32 n = maxN; n >= 2; n /= 2) {
-      if (n > g.n || n * es * 8 > M.wordBits)
+      if (n > g.n || n * es * 8 > M->wordBits)
         continue;
       i64 off[WIDE_BYTES], o0 = INT64_MAX;
       u32 sh[WIDE_BYTES];
@@ -4052,12 +4055,12 @@ RIVR_NOINLINE void Opt::combineStores(Block* b) {
       if (of)
         continue;
       u32 order = elemOrder(off, sh, n, es);
-      if (!order || (es > 1 && ((order == 2) != M.bigEndian)))
+      if (!order || (es > 1 && ((order == 2) != M->bigEndian)))
         continue;
       // the wide store takes the place of the last narrow store
       u32 at = last[n - 1] + 1;
       Inst* val = v;
-      if (es == 1 && (order == 2) != M.bigEndian) {
+      if (es == 1 && (order == 2) != M->bigEndian) {
         val = insertAt(b, at++, Op::Bswap, IT_W, s->loc);
         val->imm = 8 * n;
         addArg(val, v);
@@ -4079,7 +4082,7 @@ RIVR_NOINLINE void Opt::combineStores(Block* b) {
 // again with the fewest wide stores (later stores override earlier ones),
 // at the run's last store. Without misaligned accesses only aligned ones.
 RIVR_NOINLINE void Opt::combineConstStores(Block* b) {
-  u32 wb = M.wordBits / 8;
+  u32 wb = M->wordBits / 8;
   Vec<Inst*>& run = scrInsts2;
   run.clear();
   Vec<i16>& bytes = scrI16;
@@ -4111,7 +4114,7 @@ RIVR_NOINLINE void Opt::combineConstStores(Block* b) {
 
 // the stores of run as wide ones; returns the scan position after them
 RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
-  u32 wb = M.wordBits / 8;
+  u32 wb = M->wordBits / 8;
   i64 lo = INT64_MAX, hi = INT64_MIN, o;
   Inst* base = addrBase(run[0]->args[0], o);
   for (Inst* s : run) {
@@ -4130,22 +4133,22 @@ RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u3
   for (Inst* s : run) {
     addrBase(s->args[0], o);
     for (u32 k = 0; k < s->size; k++) {
-      u32 sh = M.bigEndian ? 8 * (s->size - 1 - k) : 8 * k;
+      u32 sh = M->bigEndian ? 8 * (s->size - 1 - k) : 8 * k;
       bytes[(u32)((u64)o - (u64)lo) + k] = (i16)((u64)s->args[1]->imm >> sh & 255);
     }
   }
   // alignment of the base, for targets without misaligned accesses
-  u32 balign = base->op == Op::Slot ? f->slots[(u32)base->imm].align : base->op == Op::Global ? M.globals[(u32)base->imm].align
+  u32 balign = base->op == Op::Slot ? f->slots[(u32)base->imm].align : base->op == Op::Global ? M->globals[(u32)base->imm].align
                                                                                               : 1;
-  bool mis = M.features & FT_MISALIGNED;
-  bool vec16 = (M.features & FT_VEC) && M.vec.bytes >= 16 && M.vec.regs >= 16 && !M.vec.realign && M.vec.caps[0];
+  bool mis = M->features & FT_MISALIGNED;
+  bool vec16 = (M->features & FT_VEC) && M->vec.bytes >= 16 && M->vec.regs >= 16 && !M->vec.realign && M->vec.caps[0];
   Vec<Pair<i64, u32>> plan;
   for (u32 k = 0; k < bytes.n;) {
     if (bytes[k] < 0) {
       k++;
       continue;
     }
-    if (vec16 && k + 16 <= bytes.n && ((!M.vec.align && mis) || (balign >= 16 && (lo + k) % 16 == 0))) {
+    if (vec16 && k + 16 <= bytes.n && ((!M->vec.align && mis) || (balign >= 16 && (lo + k) % 16 == 0))) {
       bool unif = true;
       for (u32 q = 1; unif && q < 16; q++)
         unif = bytes[k + q] == bytes[k];
@@ -4161,7 +4164,7 @@ RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u3
       for (u32 q = 0; ok && q < n; q++)
         ok = bytes[k + q] >= 0;
       if (ok && !mis)
-        ok = balign >= M.accessAlign(n) && (lo + k) % M.accessAlign(n) == 0;
+        ok = balign >= M->accessAlign(n) && (lo + k) % M->accessAlign(n) == 0;
       if (ok)
         break;
     }
@@ -4182,7 +4185,7 @@ RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u3
     Inst* a = base;
     if (off) {
       Inst* c = insertAt(b, at++, Op::Const, IT_W, run.back()->loc);
-      c->imm = canonW(off, M.wordBits);
+      c->imm = canonW(off, M->wordBits);
       a = insertAt(b, at++, Op::Add, IT_W, run.back()->loc, base, c);
     }
     if (p.second == 16) {
@@ -4207,11 +4210,11 @@ RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u3
     }
     u64 v = 0;
     for (u32 q = 0; q < p.second; q++) {
-      u32 k = M.bigEndian ? q : p.second - 1 - q;
+      u32 k = M->bigEndian ? q : p.second - 1 - q;
       v = v << 8 | (u64)bytes[(u32)p.first + k];
     }
     Inst* c = insertAt(b, at++, Op::Const, IT_W, run.back()->loc);
-    c->imm = canonW(extConst((i64)v, p.second * 8, false), M.wordBits);
+    c->imm = canonW(extConst((i64)v, p.second * 8, false), M->wordBits);
     Inst* w = insertAt(b, at++, Op::Store, IT_VOID, run.back()->loc);
     w->size = (u8)p.second;
     w->aux = mis && (balign < p.second || off % p.second) ? 1 : 0;
@@ -4230,8 +4233,8 @@ RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u3
 // (aux 1) also permits the product rounded, as on the R5000 and R10000
 bool Opt::fusable(u8 ty) {
   if (ty == IT_F32 || ty == IT_F64)
-    return hasFMA(M.features, ty) || (M.features & FT_MADD);
-  return isVecFloat(ty) && (M.vec.caps[ty - IT_V8] & VC_FMA);
+    return hasFMA(M->features, ty) || (M->features & FT_MADD);
+  return isVecFloat(ty) && (M->vec.caps[ty - IT_V8] & VC_FMA);
 }
 
 bool Opt::single(Inst* x, Block* b) {
@@ -4261,7 +4264,7 @@ RIVR_NOINLINE Inst* Opt::negate(Inst* x, Block* b, u32& k) {
 // loop phi) stays unfused where the CPU model's multiply-add is slower than
 // its add: the loop waits on the add, the product runs ahead
 RIVR_NOINLINE bool Opt::carried(Inst* i, Inst* c) {
-  if (M.latFMA <= M.latFAdd || isVecTy(i->ty))
+  if (M->latFMA <= M->latFAdd || isVecTy(i->ty))
     return false;
   auto chainOp = [](Op op) { return op == Op::FAdd || op == Op::FSub || op == Op::FMA; };
   Inst* p = c;
@@ -4334,7 +4337,7 @@ void Opt::contract() {
         if (!m)
           continue;
         Inst *x = m->args[0], *y = m->args[1], *c = i->args[1 - j];
-        if (carried(i, c) || (M.vec.splatAdd && c->op == Op::VSplat))
+        if (carried(i, c) || (M->vec.splatAdd && c->op == Op::VSplat))
           break;
         if (neg != (sub && j == 1)) {
           if (isC(y) || y->op == Op::FNeg)
@@ -4345,7 +4348,7 @@ void Opt::contract() {
           c = negate(c, b, k);
         dropArgs(i);
         i->op = Op::FMA;
-        i->aux = !isVecTy(i->ty) && !hasFMA(M.features, i->ty);
+        i->aux = !isVecTy(i->ty) && !hasFMA(M->features, i->ty);
         addArg(i, x);
         addArg(i, y);
         addArg(i, c);

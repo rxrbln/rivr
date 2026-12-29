@@ -292,7 +292,8 @@ struct X86 : Target {
   void keepFlags(MFunc& f);
   void finalize(MFunc& f) override;
   u8 flagsRW(const MInst& m);
-  void optCompare(MFunc& f, const Vec<u64>& in);
+  bool writesFlags(const MInst& m) override { return (flagsRW(m) & 2) != 0; }
+  bool optCompare(MFunc& f, const Vec<u64>& in);
   bool fromAlu(const MFunc& f, const MBlock& b, u32 k, u32 r);
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;

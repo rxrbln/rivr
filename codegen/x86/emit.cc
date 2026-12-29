@@ -1249,7 +1249,7 @@ RIVR_NOINLINE u8 X86::flagsRW(const MInst& m) {
 
 // test r, r goes where an earlier ALU instruction in the block set ZF and SF
 // for r at the same width and no user needs the OF or CF arithmetic may set
-void X86::optCompare(MFunc& f, const Vec<u64>& in) {
+bool X86::optCompare(MFunc& f, const Vec<u64>& in) {
   struct Fold : CmpFold {
     X86& T;
     Fold(X86& t, const Vec<u64>& in) : T(t) {
@@ -1314,7 +1314,7 @@ void X86::optCompare(MFunc& f, const Vec<u64>& in) {
       return 0;
     }
   } cf(*this, in);
-  foldCmpZero(*this, f, RES0, cf);
+  return foldCmpZero(*this, f, RES0, cf);
 }
 
 // whether register r was last written in b before instruction k by an
@@ -1355,9 +1355,108 @@ void X86::flagsLive(const MFunc& f, Vec<u64>& in) {
 // takes them) where the flags are dead: never longer, and an ALU operation
 // whose inputs are no addresses (AGI: i486, Pentium); on the Atom only where
 // an ALU operation or a load in the block feeds it
+static bool writesZext32(const MInst& m, u16 zext32) {
+  switch (m.op) {
+  case LD8U:
+  case LD16U:
+  case LD32U:
+  case MOVZX8R:
+  case MOVZX16R:
+  case MOV32R:
+    return true;
+  case MOVRI:
+    return !(m.flags & (MF_DATA | MF_PCREL)) && !m.sym && ((u64)m.imm >> 32) == 0;
+  case P_MV:
+    return m.aux == 1 || (m.aux == 0 && m.nu >= 1 && m.r[1] < 16 && (zext32 & (1u << m.r[1])));
+  case ADD:
+  case OR:
+  case ADDI:
+  case SUB:
+  case AND:
+  case XOR:
+  case IMUL:
+  case SUBI:
+  case ANDI:
+  case ORI:
+  case XORI:
+  case IMUL3:
+  case NEG:
+  case NOT:
+  case BSWAP:
+  case INC:
+  case DEC:
+  case SHL:
+  case SHR:
+  case SAR:
+  case ROL:
+  case ROR:
+  case SHLI:
+  case SHRI:
+  case SARI:
+  case ROLI:
+  case RORI:
+  case SHRDI:
+  case SHLD:
+  case SHRD:
+  case LEA:
+  case ADDM:
+  case SUBM:
+  case ANDM:
+  case ORM:
+  case XORM:
+  case IMULM:
+  case ADCM:
+  case SBBM:
+  case ANDN:
+  case BZHI:
+  case BLSR:
+  case BLSMSK:
+  case BLSI:
+  case SHLX:
+  case SHRX:
+  case SARX:
+  case RORX:
+  case POPCNT:
+  case TZCNT:
+  case LZCNT:
+  case ADC:
+  case SBB:
+  case ADCI:
+  case SBBI:
+  case SBBR:
+  case CMOVCC:
+    return m.aux == 1;
+  case CMOVCCM:
+    return (m.aux & 1) != 0;
+  case MOVBE_LD:
+    return m.msize == 4;
+  default:
+    return false;
+  }
+}
+
 void X86::afterAlloc(MFunc& f) {
-  if (!f.level)
+  if (!f.level) {
+    // Baseline: single backward block scan for MOVRI 0 -> XOR r32, r32 when flags are dead
+    for (MBlock& mb : f.blocks) {
+      u8 l = mb.succs.n ? 1 : 0;
+      for (u32 k = mb.insts.n; k-- > 0;) {
+        MInst& m = mb.insts[k];
+        if (!l && !(m.flags & (MF_DBG | MF_DATA | MF_PCREL)) && !m.sym && m.op == MOVRI && m.imm == 0) {
+          m.op = XOR;
+          m.r[1] = m.r[2] = m.r[0];  // encoded, but not read: nu stays 0
+          m.aux = 1;
+          continue;
+        }
+        u8 a = flagsRW(m);
+        if (a & 2)
+          l = 0;
+        if (a & 1)
+          l = 1;
+      }
+    }
     return;
+  }
   u32 nb = f.blocks.n;
   Vec<u64> in;
   Vec<u8> live;
@@ -1368,8 +1467,9 @@ void X86::afterAlloc(MFunc& f) {
     return l;
   };
   flagsLive(f, in);
-  optCompare(f, in);
-  flagsLive(f, in);
+  if (optCompare(f, in))
+    flagsLive(f, in);
+  bool leaChanged = false;
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
     live.resize(mb.insts.n);
@@ -1409,6 +1509,7 @@ void X86::afterAlloc(MFunc& f) {
         m.op = ADDI;
         m.imm = c;
       }
+      leaChanged = true;
     }
     // Fold two-address copy + add/sub-imm/inc/dec/shl-1 into one 3-address lea
     // when flags are dead after the second instruction.
@@ -1476,6 +1577,7 @@ void X86::afterAlloc(MFunc& f) {
               mb.insts[out++] = v;
             }
             mb.insts[out++] = lea;
+            leaChanged = true;
             continue;
           }
         }
@@ -1486,11 +1588,13 @@ void X86::afterAlloc(MFunc& f) {
     }
     mb.insts.resize(out);
   }
-  flagsLive(f, in);
-  optCompare(f, in);
+  if (leaChanged) {
+    flagsLive(f, in);
+    if (optCompare(f, in))
+      flagsLive(f, in);
+  }
   // xor r32, r32 (2-3 bytes, zero-extends and breaks false dependencies) instead
   // of mov $0, r32 (5-6 bytes) when flags are dead
-  flagsLive(f, in);
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
     u8 l = liveOut(b);
@@ -1508,6 +1612,42 @@ void X86::afterAlloc(MFunc& f) {
         l = 0;
       if (a & 1)
         l = 1;
+    }
+    // Drop redundant MOV32R r, r / P_MV(aux=1) r, r when r is already 32-bit zero-extended
+    if (!m32) {
+      static thread_local Vec<u32> zUses, zDefs;
+      u16 zext32 = 0;
+      u32 out = 0;
+      for (u32 k = 0; k < mb.insts.n; k++) {
+        MInst& m = mb.insts[k];
+        if (m.flags & MF_DBG) {
+          if (out != k)
+            mb.insts[out] = m;
+          out++;
+          continue;
+        }
+        if (!m.flags && (m.op == MOV32R || (m.op == P_MV && m.aux == 1)) &&
+            m.nd == 1 && m.nu == 1 && m.r[0] == m.r[1] && m.r[0] < 16 &&
+            (zext32 & (1u << m.r[0])))
+          continue;
+        u16 prev = zext32;
+        if (m.op == OP_ASM) {
+          zext32 = 0;
+        } else {
+          InstOpsView ov = instOperandsView(*this, f, m, zUses, zDefs);
+          if (ov.clobber)
+            zext32 &= ~(u16)ri.callerSaved.w[0];
+          for (u32 j = 0; j < ov.dn; j++)
+            if (ov.dp[j] < 16)
+              zext32 &= ~(u16)(1u << ov.dp[j]);
+          if (m.nd == 1 && m.r[0] < 16 && !ov.clobber && writesZext32(m, prev))
+            zext32 |= (u16)(1u << m.r[0]);
+        }
+        if (out != k)
+          mb.insts[out] = m;
+        out++;
+      }
+      mb.insts.resize(out);
     }
   }
 }

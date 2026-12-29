@@ -180,7 +180,7 @@ struct CmpFold {
   virtual int tryFold(MBlock& mb, const Vec<u8>& kill, u32 j, u32 k, bool defsFlags) = 0;
 };
 
-void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf);
+bool foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf);
 
 // branch islands for calls of short reach (codegen/emit.cc)
 void callIslands(Target& T, Obj& o, bool last, bool now = false);

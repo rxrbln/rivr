@@ -229,6 +229,8 @@ struct Target : TargetCost, ObjTarget {
   virtual bool dispFits(const MInst& m, i64 d) { return false; }
   // m overwrites the return address register outside calls (the frame saves it)
   virtual bool writesRA(const MInst& m) { return false; }
+  // m writes or clobbers the target's flags resource (fast path for ISel::writesFlags)
+  virtual bool writesFlags(const MInst& m);
   // m writes its defs as it reads its uses (an i860 pipelined operation
   // reads a source naming its destination as the value it writes): no def
   // shares a register with a use
