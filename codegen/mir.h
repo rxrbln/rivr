@@ -48,6 +48,8 @@ enum MFlag : u16 {
   MF_ADDR = 1u << 10,   // the memory operand's address wraps at ObjTarget::ptrBits, narrower than its registers
   MF_SPILL = 1u << 11,  // built by Target::spillLoad (its def the value) or spillStore (its last use)
   MF_FAR = 1u << 12,    // indexed from slot or global 'sym', maybe to another object (a self-relative pointer)
+  MF_TRAP = 1u << 13,   // LoadTrap/StoreTrap: coff holds handler MBlock index; recorded in Obj::trapTable
+  MF_PATCH = 1u << 14,  // PatchJmp: fixed-width direct branch, coff holds user tag; recorded in Obj::patchSites
 };
 
 // Op::Pc before selection: an Op::Func of this function index (codegen
@@ -276,6 +278,9 @@ struct MFunc {
   bool hasEh = false;             // C++ exception handling landing pads / LSDA
   bool returnsTwice = false;      // IRFunc::returnsTwice
   bool scalableSlots = false;     // spill slots sized at run time (Target::reserveScalable done)
+  bool jitCC = false;             // CC_JIT calling convention: trampoline saves callee-saved regs
+  bool baseline = false;          // Tier-1 baseline compile: single-pass regalloc, skip heavy opts
+  bool hasTraps = false;          // contains MF_TRAP instructions referencing handler blocks in m.coff
   RegSet window;                  // registers whose first use saves a register window for all (SPARC leaf functions)
   u8 size = 0;                    // 1: -Os, 2: -Oz: no alignment padding
   u8 level = 0;                   // -O level

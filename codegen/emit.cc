@@ -13,7 +13,7 @@ struct EmitterScratch {
   Vec<u8> reaches;
   Vec<Pair<u32, u32>> fixed;
 };
-EmitterScratch emitScratch;
+static thread_local EmitterScratch emitScratch;
 }  // namespace
 
 Emitter::Emitter(MFunc& fn, Obj& ob, bool bigEndian) : f(fn), o(ob), be(bigEndian) {
@@ -126,7 +126,7 @@ void Emitter::reloc(u16 kind, u8 skind, u32 sym, i64 addend) {
 void Emitter::fallthrough() {
   u32 nb = f.blocks.n;
   // table entries and inline asm are no target instructions
-  auto jump = [&](const MInst& m) { return m.op != OP_TABLE && m.op != OP_ASM && isJump(m); };
+  auto jump = [&](const MInst& m) { return m.op != OP_TABLE && m.op != OP_ASM && !(m.flags & MF_PATCH) && isJump(m); };
   auto cond = [&](const MInst& m) { return m.op != OP_TABLE && m.op != OP_ASM && isCondBr(m); };
   auto real = [&](u32 b, MInst** last) {
     u32 n = 0;
@@ -152,11 +152,16 @@ void Emitter::fallthrough() {
   Vec<u32> refs;
   refs.resize(nb);
   for (u32 b = 0; b < nb; b++)
-    for (MInst& m : f.blocks[b].insts)
-      if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || jump(m) || cond(m))) {
+    for (MInst& m : f.blocks[b].insts) {
+      if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || jump(m) || cond(m) || (m.flags & MF_PATCH))) {
         m.sym = final(m.sym);
         refs[m.sym]++;
       }
+      if (m.flags & MF_TRAP) {
+        m.coff = (i32)final((u32)m.coff);
+        refs[(u32)m.coff]++;
+      }
+    }
   for (u32 b = 1; b < nb; b++) {
     if (to[b] < 0 || refs[b])
       continue;
@@ -520,13 +525,16 @@ void placeBlocks(MFunc& f, Target& T) {
       x = pos[x];
     if (b.ehPad >= 0)
       b.ehPad = (i32)pos[(u32)b.ehPad];
-    for (MInst& m : b.insts)
+    for (MInst& m : b.insts) {
       if (!(m.flags & MF_DBG) && m.op != OP_ASM && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK)) {
         m.sym = pos[m.sym];
         // a relative entry's base: its own table
         if (m.op == OP_TABLE)
           m.aux = pos[m.aux];
       }
+      if (m.flags & MF_TRAP)
+        m.coff = (i32)pos[(u32)m.coff];
+    }
   }
   if (f.frameAt.n) {
     Vec<u8> at;
@@ -564,7 +572,7 @@ void duplicateTails(MFunc& f, Target& T) {
   if (nb < 2)
     return;
   auto real = [](const MInst& m) { return !(m.flags & MF_DBG); };
-  auto toBlock = [&](const MInst& m) { return m.op != OP_TABLE && m.op != OP_ASM && T.symKind(m.op) == SYM_BLOCK; };
+  auto toBlock = [&](const MInst& m) { return m.op != OP_TABLE && m.op != OP_ASM && !(m.flags & MF_PATCH) && T.symKind(m.op) == SYM_BLOCK; };
   Vec<u32> len;
   Vec<i32> lastAt;
   Vec<u8> skip, ok, viaTable;
@@ -584,7 +592,7 @@ void duplicateTails(MFunc& f, Target& T) {
         len[b]++;
         ops += B.insts[j].op != OP_TABLE;
         lastAt[b] = (i32)j;
-        ok[b] &= B.insts[j].op != OP_TABLE && B.insts[j].op != OP_ASM && !T.onePlace(B.insts[j]);
+        ok[b] &= B.insts[j].op != OP_TABLE && B.insts[j].op != OP_ASM && !(B.insts[j].flags & (MF_PATCH | MF_TRAP)) && !T.onePlace(B.insts[j]);
         if (toBlock(B.insts[j])) {
           const MBlock& R = f.blocks[B.insts[j].sym];
           viaTable[b] |= R.insts.n && R.insts[0].op == OP_TABLE;
@@ -748,12 +756,15 @@ void duplicateTails(MFunc& f, Target& T) {
       x = pos[x];
     if (B.ehPad >= 0)
       B.ehPad = (i32)pos[(u32)B.ehPad];
-    for (MInst& m : B.insts)
+    for (MInst& m : B.insts) {
       if (real(m) && m.op != OP_ASM && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK)) {
         m.sym = pos[m.sym];
         if (m.op == OP_TABLE)
           m.aux = pos[m.aux];
       }
+      if (m.flags & MF_TRAP)
+        m.coff = (i32)pos[(u32)m.coff];
+    }
   }
   for (u32 p = 0; p < nb; p++)
     if (copyOf[p] >= 0) {
@@ -1336,8 +1347,13 @@ void Emitter::run() {
     else if (m.op == OP_ASM)
       for (u8 byte : (*f.asms)[m.sym].bytes)
         b8(byte);
-    else
+    else {
+      if (m.flags & MF_PATCH)
+        o.patchSites.push(PatchSite{before, (u32)m.coff});
+      if (m.flags & MF_TRAP)
+        o.trapTable.push(TrapSite{before, base + boff[(u32)m.coff]});
       encode(m, reaches[k], off[k]);
+    }
     if (m.flags & MF_HERE)
       for (u32 r = nrel; r < o.relocs.n; r++)
         o.relocs[r].addend += before - start;
@@ -1378,6 +1394,16 @@ void Emitter::run() {
   of.emitted = true;
   of.line = f.line;
   of.file = f.file;
+  if (o.trapTable.n >= 2) {
+    bool sorted = true;
+    for (u32 k = 1; k < o.trapTable.n; k++)
+      if (o.trapTable[k].faultOff < o.trapTable[k - 1].faultOff) {
+        sorted = false;
+        break;
+      }
+    if (!sorted)
+      msort(o.trapTable, [](const TrapSite& a, const TrapSite& b) { return a.faultOff < b.faultOff; });
+  }
   if (f.hasEh || term.n) {
     auto site = [&](u32 s, u32 e, u32 lp, u32 action) {
       EhSite* last = of.ehSites.n ? &of.ehSites.back() : nullptr;

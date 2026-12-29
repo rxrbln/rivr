@@ -214,10 +214,10 @@ void X86::sse2Unit() {
 void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
   u32 dn = defs.n, un = uses.n;
-  if (dn + m.nd + 24 > defs.cap)
-    defs.reserve(dn + m.nd + 24);
-  if (un + m.nu + 24 > uses.cap)
-    uses.reserve(un + m.nu + 24);
+  if (dn + m.nd + 48 > defs.cap)
+    defs.reserve(dn + m.nd + 48);
+  if (un + m.nu + 32 > uses.cap)
+    uses.reserve(un + m.nu + 32);
   u32 *dp = defs.p, *up = uses.p;
   for (u32 j = 0; j < m.nd; j++)
     dp[dn++] = m.r[j];
@@ -237,6 +237,14 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       for (u32 k = 0; k < 16; k++)
         if (m.aux >> k & 1)
           dp[dn++] = k < 8 ? argRegOf(pe, k) : XMM0 + k - 8;
+      if (m.aux & (1u << 18))
+        dp[dn++] = R10;
+      if (m.aux & (1u << 19))
+        dp[dn++] = R11;
+      if (m.aux & (1u << 21))
+        dp[dn++] = RDI;
+      if (m.aux & (1u << 22))
+        dp[dn++] = RSI;
     }
     break;
   case P_TAIL:
@@ -266,6 +274,14 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
         if (m.aux >> k & 1)
           up[un++] = k == 7 ? (u32)RAX : k < 8 ? argRegOf(pe, k)
                                                : XMM0 + k - 8;
+      if (m.aux & (1u << 18))
+        up[un++] = R10;
+      if (m.aux & (1u << 19))
+        up[un++] = R11;
+      if (m.aux & (1u << 21))
+        up[un++] = RDI;
+      if (m.aux & (1u << 22))
+        up[un++] = RSI;
       if (m.op == P_TAIL)
         break;
       // the result registers
@@ -276,6 +292,16 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       for (u32 k = 0; k < 2; k++)
         if (m.aux & RET_X87 << k)
           dp[dn++] = FP0 + k;
+      if (m.aux & CALL_JIT_CLOBBER) {
+        for (u32 r : {RBX, RBP, R12, R13, R14, R15})
+          dp[dn++] = r;
+        if (pe) {
+          dp[dn++] = RSI;
+          dp[dn++] = RDI;
+          for (u32 k = 6; k < 16; k++)
+            dp[dn++] = XMM0 + k;
+        }
+      }
     }
     clobber = true;
     break;
@@ -1785,19 +1811,21 @@ void X86::finalize(MFunc& f) {
   }
   // Microsoft x64: the callee's xmm registers, 16 bytes each
   Vec<Pair<u32, i64>> savedX;
-  for (u32 r = XMM0; !m32 && r < XMM0 + 16; r++)
-    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
-      off = alignUp(off, 16);
-      savedX.push(makePair(r, off));
-      off += 16;
-    }
+  if (!f.jitCC)
+    for (u32 r = XMM0; !m32 && r < XMM0 + 16; r++)
+      if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
+        off = alignUp(off, 16);
+        savedX.push(makePair(r, off));
+        off += 16;
+      }
   // pushed, on top of the frame (apart ones in their slots below them)
   Vec<Pair<u32, i64>> saved;
-  for (u32 r = 0; r < 16; r++)
-    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
-      saved.push(makePair(r, off));
-      off += W;
-    }
+  if (!f.jitCC)
+    for (u32 r = 0; r < 16; r++)
+      if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
+        saved.push(makePair(r, off));
+        off += W;
+      }
   // SysV x86-64 128-byte red zone for small leaf functions (not Windows or kernel)
   if (!m32 && !pe && !krnl && !realign && !f.hasCalls && !f.hasAlloca && !f.hasEh && !saved.n && !savedX.n && off > 0) {
     i64 rzOff = maxSlotAlign > W ? (i64)alignUp(off, 16) + 8 : (i64)alignUp(off, W);
@@ -1969,7 +1997,7 @@ struct X64Emitter : Emitter {
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == JCC; }
   void invert(MInst& m) override { m.imm ^= 1; }
-  u8 relax(const MInst& m, i64 d) override { return fits8(d - 2) ? 0 : 1; }
+  u8 relax(const MInst& m, i64 d) override { return (m.flags & MF_PATCH) ? 1 : (fits8(d - 2) ? 0 : 1); }
   u32 funcAlign() override { return 16; }
   u32 codeAlign() override { return 1; }
   // a short loop in one 64-byte line: LINPACK's daxpy loop took twice
@@ -2499,8 +2527,8 @@ struct X64Emitter : Emitter {
     }
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= SHRD) ||
          (((m.op >= FADD && m.op <= FMAX && m.op != FZERO) || m.op == CMPS) && !vexAll) ||
-         (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD) ||
-           (m.op >= BLENDVPS && m.op <= PBLENDVB)) &&
+         (((m.op >= PADDB && m.op <= PSRLDQ) || (m.op >= PMINSB && m.op <= PMAXUD) ||
+           (m.op >= BLENDVPS && m.op <= PBLENDVB) || (m.op >= PINSRD && m.op <= MOVSD_INS)) &&
           !(m.aux & (X_VEX | X_EVEX))) ||
          m.op == CMOVCC || m.op == CMOVCCM || (m.op == SETCC && m.nu) || m.op == PCLMULQDQ || m.op == VPTERNLOG ||
          m.op == VPDPBUSD || m.op == VPERMT2W || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||

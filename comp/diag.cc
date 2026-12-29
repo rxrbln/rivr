@@ -53,7 +53,8 @@ struct State {
     const char* term = getenv("TERM");
     color = isatty(2) && !getenv("NO_COLOR") && !(term && std::string_view(term) == "dumb");
   }
-} st;
+};
+static thread_local State st;
 
 const char* esc(const char* c) { return st.color ? c : ""; }
 

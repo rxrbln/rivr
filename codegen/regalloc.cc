@@ -928,7 +928,7 @@ struct Allocator {
   // what the target's instructions for one more register run there, and those of the
   // registers saved already more often with x's blocks in the frame
   double frameSave(u32 x, u32 r, const RegSet& used) const {
-    if (!ri.calleeSaved.has(r))
+    if (f.jitCC || !ri.calleeSaved.has(r))
       return 0;
     double at = frameFreq(x), c = 0;
     if (used.has(r) && at <= sc.frameSum)
@@ -4004,7 +4004,7 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
   sp.isHome.clear();
   sp.within.clear();
   for (u32 c = 0; c < RC_COUNT; c++)
-    sp.noTemps[c] = 0;
+    sp.noTemps[c] = f.baseline ? 1 : 0;
   // slots from here on are spill slots
   u32 first = f.slots.n;
   u32 rounds = 0;

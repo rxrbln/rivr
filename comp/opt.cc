@@ -103,7 +103,7 @@ struct ConstCache {
       memset(tab.p, 0, (size_t)tab.n * sizeof(ConstCacheEnt));
   }
 };
-static ConstCache optConstCache;
+static thread_local ConstCache optConstCache;
 }  // namespace
 
 Opt::Opt(IRModule& m, IRFunc* fn) : M(m), f(fn) { optConstCache.f = nullptr; }
@@ -733,8 +733,8 @@ RIVR_NOINLINE void Opt::solveBounds(Inst* root) {
     Inst* x;
     u32 k, idx;
   };
-  static Vec<Frame> dfs;
-  static Vec<Inst*> open, wl;
+  static thread_local Vec<Frame> dfs;
+  static thread_local Vec<Inst*> open, wl;
   const u8 W = (u8)M.wordBits;
   BoundsEnt* tab = btab.p;
   u32* low = bLow.p;
@@ -3097,7 +3097,7 @@ RIVR_NOINLINE bool Opt::factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, const L
   return any;
 }
 
-static Vec<u32> placeAt;  // place: by id, the node + 1 of an instruction in its list, all 0 between calls
+static thread_local Vec<u32> placeAt;  // place: by id, the node + 1 of an instruction in its list, all 0 between calls
 
 // the new operations [from, to) each right after its latest operand, not before
 // the tree's first: a list ordered by labels (Bender, Cole, Demaine, Farach-Colton
@@ -3108,7 +3108,7 @@ RIVR_NOINLINE void Opt::place(Block* b, u32 lo, u32 from, u32 to) {
     u32 next, prev;
     u64 label;
   };
-  static Vec<Node> nd;
+  static thread_local Vec<Node> nd;
   const u64 U = 1ull << 62;
   u32 n = to - lo, head = n;
   nd.resize(n + 1);
@@ -3158,7 +3158,7 @@ RIVR_NOINLINE void Opt::place(Block* b, u32 lo, u32 from, u32 to) {
     }
     at[x->id] = k + 1;
   }
-  static Vec<Inst*> old;
+  static thread_local Vec<Inst*> old;
   old.clear();
   for (u32 k = 0; k < n; k++)
     old.push(b->insts[lo + k]);
@@ -4506,7 +4506,7 @@ void Opt::mergeConditions() {
     Vec<Range> q, cur, neg;
     Vec<Test> ts, tn;
   };
-  static MergeScratch sc;
+  static thread_local MergeScratch sc;
   Vec<Block*>&chain = sc.chain, &finals = sc.finals;
   Vec<Vec<Range>>& sets = sc.sets;
   Vec<Range>&q = sc.q, &cur = sc.cur, &neg = sc.neg;
@@ -6029,10 +6029,10 @@ void Opt::dominatingConditions() {
     i32 prev;
     i64 v;
   };
-  static Vec<Mark> marks;  // by depth
-  static Vec<EqFact> eqs;
-  static Vec<i32> eqSlot;
-  static Vec<u32> factCnt;
+  static thread_local Vec<Mark> marks;  // by depth
+  static thread_local Vec<EqFact> eqs;
+  static thread_local Vec<i32> eqSlot;
+  static thread_local Vec<u32> factCnt;
   marks.clear();
   eqs.clear();
   Vec<Fact>& fs = scrFacts;
@@ -6054,7 +6054,7 @@ void Opt::dominatingConditions() {
   // by block: the switch it is a case of (SW_SHARED: of several), how many
   // of its cases and the last (searching each switch per case is quadratic)
   const u32 SW_NONE = ~0u, SW_SHARED = ~1u;
-  static Vec<u32> swFrom, swHits, swHit;
+  static thread_local Vec<u32> swFrom, swHits, swHit;
   u32 maxBlk = 0;
   for (Block* b : f->blocks)
     maxBlk = b->id + 1 > maxBlk ? b->id + 1 : maxBlk;
@@ -6461,7 +6461,7 @@ void Opt::thread() {
     for (u32 k = T->preds.n; k-- > 0;) {
       Block* p = T->preds[k];
       Inst* pt = p->term();
-      if (!pt || (hasTgt(pt->op) && pt->tgt[0] == pt->tgt[1]) || p == T)
+      if (!pt || pt->op == Op::PatchJmp || (hasTgt(pt->op) && pt->tgt[0] == pt->tgt[1]) || p == T)
         continue;
       i64 v;
       bool exact;
@@ -7142,7 +7142,7 @@ RIVR_NOINLINE void Opt::narrow() {
     memset(queued.p, 0, queued.n);
   u8* demP = dem.p;
   u8* queuedP = queued.p;
-  static Vec<Inst*> cands, narrowList;
+  static thread_local Vec<Inst*> cands, narrowList;
   cands.clear();
   narrowList.clear();
   bool hasSExt = false, hasExt = false, hasNarrow = false;
@@ -7257,7 +7257,7 @@ RIVR_NOINLINE void Opt::narrow() {
   // a user that reads only bits an extension or a mask keeps takes its
   // operand (per use; markers keep the extended value)
   if (hasNarrow && cands.n) {
-    static Vec<Inst*> us;
+    static thread_local Vec<Inst*> us;
     for (Inst* a : cands) {
       if (a->dead || !a->users.n)
         continue;
@@ -8875,6 +8875,7 @@ PassStat passStat[PS_COUNT] = {
     OPT_PASSES(X)
 #undef X
 };
+thread_local PassCounts passCounts[PS_COUNT];
 
 bool disablePass(std::string_view name) {
   for (PassStat& p : passStat)
@@ -8884,9 +8885,9 @@ bool disablePass(std::string_view name) {
 }
 
 void printPassStats(FILE* out) {
-  for (const PassStat& p : passStat)
-    if (p.calls)
-      fprintf(out, "opt-pass %s calls=%u changed=%u\n", p.name, p.calls, p.hits);
+  for (u32 i = 0; i < PS_COUNT; i++)
+    if (passCounts[i].calls)
+      fprintf(out, "opt-pass %s calls=%u changed=%u\n", passStat[i].name, passCounts[i].calls, passCounts[i].hits);
 }
 
 // What the passes since the last call changed is cleaned up; the width bounds
@@ -9535,7 +9536,7 @@ void Opt::trimScratch() {
 }
 
 Opt& getOpt(IRModule& m, IRFunc* f) {
-  static Opt* pool = nullptr;
+  static thread_local Opt* pool = nullptr;
   if (!pool || &pool->M != &m) {
     delete pool;
     pool = new Opt(m, f);

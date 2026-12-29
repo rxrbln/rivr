@@ -7,8 +7,8 @@
 StrTab strtab;
 Vec<SrcFile> srcFiles;
 
-static jmp_buf* trapEnv = nullptr;
-static StrBuf* trapBuf = nullptr;
+static thread_local jmp_buf* trapEnv = nullptr;
+static thread_local StrBuf* trapBuf = nullptr;
 
 void setFatalTrap(jmp_buf* env, StrBuf* err) {
   trapEnv = env;
@@ -252,8 +252,8 @@ void vecResizeZeroRaw(VecRaw* v, u32 m, size_t sz) {
   v->n = m;
 }
 
-static Vec<VecRaw> idVecs[4];  // finished storage, by the words of an entry
-u32 idVecStamp;
+static thread_local Vec<VecRaw> idVecs[4];  // finished storage, by the words of an entry
+thread_local u32 idVecStamp;
 
 void idVecGrow(VecRaw* v, u32 m, size_t sz) {
   Vec<VecRaw>& pool = idVecs[sz / 8 - 1];
@@ -606,7 +606,7 @@ static u32 fnv(const char* s, u32 len) {
 
 void StrTab::place(u32 id) {
   u32 mask = table.n - 1;
-  for (u32 i = ents[id].hash & mask;; i = (i + 1) & mask)
+  for (u32 i = ent(id).hash & mask;; i = (i + 1) & mask)
     if (!table[i]) {
       table[i] = id + 1;
       return;
@@ -616,11 +616,28 @@ void StrTab::place(u32 id) {
 // Sym 0 is the empty string, so it means "no name" (labels, bases) and no
 // identifier is 0
 Sym StrTab::intern(const char* s, u32 len) {
+  while (lock.test_and_set(std::memory_order_acquire))
+    ;
+  struct Unlock {
+    std::atomic_flag& f;
+    ~Unlock() { f.clear(std::memory_order_release); }
+  } guard{lock};
+  auto pushEnt = [&](const char* str, u32 l, u32 hash) -> u32 {
+    u32 id = nEnts;
+    u32 ci = id >> CHUNK_SHIFT;
+    if (ci >= MAX_CHUNKS)
+      fatal("out of memory");
+    if (!chunks[ci])
+      chunks[ci] = (Ent*)mem.alloc(sizeof(Ent) * CHUNK_SIZE, alignof(Ent));
+    chunks[ci][id & (CHUNK_SIZE - 1)] = Ent{str, l, hash};
+    atomicStoreU32(&nEnts, id + 1);
+    return id;
+  };
   if (!table.n) {
     table.resize(1024);
     char* z = (char*)mem.alloc(1, 1);
     z[0] = 0;
-    ents.push(Ent{z, 0, fnv(z, 0)});
+    pushEnt(z, 0, fnv(z, 0));
     place(0);
   }
   u32 h = fnv(s, len), mask = table.n - 1;
@@ -628,7 +645,7 @@ Sym StrTab::intern(const char* s, u32 len) {
     u32 id = table[i];
     if (!id)
       break;
-    Ent& e = ents[id - 1];
+    Ent& e = ent(id - 1);
     if (e.hash == h && std::string_view(e.s, e.len) == std::string_view(s, len))
       return id - 1;
   }
@@ -637,15 +654,14 @@ Sym StrTab::intern(const char* s, u32 len) {
   char* c = (char*)mem.alloc((size_t)len + 1, 1);
   memcpy(c, s, len);
   c[len] = 0;
-  ents.push(Ent{c, len, h});
-  u32 id = ents.n - 1;
-  if ((u64)ents.n * 2 > table.n) {
+  u32 id = pushEnt(c, len, h);
+  if ((u64)nEnts * 2 > table.n) {
     u64 nt = (u64)table.n * 2;
     if (nt > 0x80000000u)
       fatal("out of memory");
     table.clear();
     table.resize((u32)nt);
-    for (u32 k = 0; k < ents.n; k++)
+    for (u32 k = 0; k < nEnts; k++)
       place(k);
   } else {
     place(id);

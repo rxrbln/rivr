@@ -69,5 +69,8 @@ struct JitTls {
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o);
 // IR module directly to machine code and read-only data in o (no front ends)
 void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool configured = false);
+// Fast lock-free single-function JIT pipeline: skips whole-module AOT scaffolding.
+// optLevel < 0 selects Tier-1 baseline mode (single-pass linear scan, minimal passes).
+bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel = 0);
 // the file's bytes, 0-terminated (exits when it cannot be read)
 char* readFile(const char* path, u32& len);

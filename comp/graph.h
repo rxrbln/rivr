@@ -30,7 +30,7 @@ struct DomScratch {
   void solve(Vec<i32>& idom);
   void trim();
 };
-extern DomScratch domScratch;
+extern thread_local DomScratch domScratch;
 
 // Immediate dominators by Semi-NCA (Georgiadis, Tarjan and Werneck, "Finding
 // Dominators in Practice", ACM JEA 10, 2006): idom of the root is itself, -1 for

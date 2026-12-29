@@ -237,7 +237,14 @@ static constexpr char opNames[] =
     "ehptr\0"
     "ehsel\0"
     "ltc\0"
-    "safepoint\0";
+    "safepoint\0"
+    "patchjmp\0"
+    "loadtrap\0"
+    "storetrap\0"
+    "vshuffle\0"
+    "vbyteshiftl\0"
+    "vbyteshiftr\0"
+    "vinsertlane\0";
 static_assert(countStrs(opNames) == (u32)Op::COUNT, "opNames out of sync");
 
 const char* opName(Op o) { return nthStr(opNames, (int)o); }
@@ -317,9 +324,9 @@ static bool hasAddress(Inst* x, bool any = false) {
     return l;
   const u32 BUDGET = 256;
   const u32 HT_SIZE = 512;
-  static Inst* ht[HT_SIZE];
-  static u16 used[BUDGET];
-  static Inst* work[BUDGET];
+  static thread_local Inst* ht[HT_SIZE];
+  static thread_local u16 used[BUDGET];
+  static thread_local Inst* work[BUDGET];
   u32 nused = 0, nwork = 0;
   auto clear = [&]() {
     for (u32 i = 0; i < nused; i++)
@@ -358,7 +365,7 @@ static bool hasAddress(Inst* x, bool any = false) {
 }
 
 bool addressEscapes(Inst* x, Vec<Inst*>* uses, const IRModule* m) {
-  static Vec<Inst*> work, seen, ht;
+  static thread_local Vec<Inst*> work, seen, ht;
   work.clear();
   seen.clear();
   if (ht.n < 64)
@@ -466,6 +473,7 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses, const IRModule* m) {
         break;
       // volatile accesses: memory others (devices) may access as well
       case Op::Load:
+      case Op::LoadTrap:
       case Op::VLoad:
         if ((u->args[0] != v || u->vol) && escape(u)) {
           clearHt();
@@ -473,6 +481,7 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses, const IRModule* m) {
         }
         break;
       case Op::Store:
+      case Op::StoreTrap:
       case Op::VStore:
         if ((u->args[0] != v || u->args[1] == v || u->vol) && escape(u)) {
           clearHt();
@@ -674,9 +683,9 @@ bool readOnlyObject(const IRModule& m, Inst* obj) {
   return s == Global::RODATA || s == Global::RELRO;
 }
 
-u64 irEpoch = 1;
-u64 memEpoch = 1;
-u64 dbgEpoch = 1;
+thread_local u64 irEpoch = 1;
+thread_local u64 memEpoch = 1;
+static thread_local u64 dbgEpoch = 1;
 
 // a debug marker's operands are no part of the code: analyses cached by
 // irEpoch stay valid when they change (-g must not change the code); only
@@ -709,6 +718,8 @@ Inst* IRFunc::newInst(Op op, u8 ty, Block* bb, const Loc& loc) {
                op == Op::Alloca || op == Op::StackSave || op == Op::StackRestore;
   i->bb = bb;
   i->loc = loc;
+  if (op == Op::LoadTrap || op == Op::StoreTrap)
+    hasTraps = true;
   return i;
 }
 
@@ -916,6 +927,14 @@ Inst* irEmitBr(IRFunc* f, Block* from, Block* to, const Loc& loc) {
   Inst* x = f->emitEnd(from, Op::Br, IT_VOID, loc);
   x->tgt[0] = to;
   irAddEdge(from, to);
+  return x;
+}
+
+Inst* irEmitPatchJmp(IRFunc* f, Block* from, Block* fallback, u32 tag, const Loc& loc) {
+  Inst* x = f->emitEnd(from, Op::PatchJmp, IT_VOID, loc);
+  x->tgt[0] = fallback;
+  x->aux = tag;
+  irAddEdge(from, fallback);
   return x;
 }
 
@@ -1346,7 +1365,7 @@ u32 markReachable(IRFunc* f) {
   Block** bp = f->blocks.p;
   for (u32 k = 0; k < nb; k++)
     bp[k]->reachable = false;
-  static Vec<Block*> work;
+  static thread_local Vec<Block*> work;
   work.reserve(nb);
   Block** wp = work.p;
   bp[0]->reachable = true;
@@ -1369,6 +1388,13 @@ u32 markReachable(IRFunc* f) {
       reached++;
       wp[wn++] = ep;
     }
+    if (f->hasTraps)
+      for (Inst* i : b->insts)
+        if (!i->dead && (i->op == Op::LoadTrap || i->op == Op::StoreTrap) && i->tgt[0] && !i->tgt[0]->reachable) {
+          i->tgt[0]->reachable = true;
+          reached++;
+          wp[wn++] = i->tgt[0];
+        }
   }
   trimVec(work);
   return reached;
@@ -1514,7 +1540,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
     u32 dirtyGen = 0;
     u8 liveMark = 0;
   };
-  static CleanupScratch cs;
+  static thread_local CleanupScratch cs;
   u32 nb = f->blocks.n;
   if (!cfgSame)
     for (u32 bi = 0; bi < nb; bi++)
@@ -2085,7 +2111,14 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
             fprintf(out, "%lld", (long long)i->imm);
           break;
         case Op::Load: fprintf(out, "%c%u%s", i->sign ? 's' : 'u', i->size * 8, i->vol ? " volatile" : ""); break;
+        case Op::LoadTrap: fprintf(out, "%c%u -> B%u", i->sign ? 's' : 'u', i->size * 8, i->tgt[0] ? i->tgt[0]->id : 0); break;
         case Op::Store: fprintf(out, "%u%s", i->size * 8, i->vol ? " volatile" : ""); break;
+        case Op::StoreTrap: fprintf(out, "%u -> B%u", i->size * 8, i->tgt[0] ? i->tgt[0]->id : 0); break;
+        case Op::PatchJmp: fprintf(out, " tag=%u", i->aux); break;
+        case Op::VShuffle:
+        case Op::VByteShiftL:
+        case Op::VByteShiftR: fprintf(out, " 0x%x", (unsigned)(i->imm & 0xff)); break;
+        case Op::VInsertLane: fprintf(out, "%u.%lld", (i->size ? i->size : laneBytes(i->ty)) * 8, (long long)i->imm); break;
         case Op::AtomicRmw: {
           if (isFence(i)) {
             static const char* const kinds[] = {"", " acquire", " release", " acq_rel", " pre_load", " post_load", " pre_store", " pre_store_sc", " post_store"};
@@ -2135,13 +2168,13 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
   }
 }
 
-static u32 postorder(Block* entry, u32 mark, u32 maxBlocks, Vec<Block*>& out, Block* const* ehPads = nullptr) {
+static u32 postorder(Block* entry, u32 mark, u32 maxBlocks, Vec<Block*>& out, Block* const* ehPads = nullptr, bool hasTraps = false) {
   // explicit stack, deep CFGs must not overflow the native stack
   struct Frame {
     Block* b;
     u32 next;
   };
-  static Vec<Frame> st;
+  static thread_local Vec<Frame> st;
   st.reserve(maxBlocks);
   out.reserve(maxBlocks);
   Frame* stP = st.p;
@@ -2151,16 +2184,40 @@ static u32 postorder(Block* entry, u32 mark, u32 maxBlocks, Vec<Block*>& out, Bl
   entry->visit = mark;
   Block* cur = entry;
   u32 idx = 0;
+  auto extraSucc = [&](Block* b, u32 k) -> Block* {
+    if (k < b->succs.n)
+      return b->succs.p[k];
+    k -= b->succs.n;
+    if (b->ehPadIdx) {
+      if (!k)
+        return ehPads[b->ehPadIdx - 1];
+      k--;
+    }
+    if (hasTraps)
+      for (Inst* i : b->insts)
+        if (!i->dead && (i->op == Op::LoadTrap || i->op == Op::StoreTrap) && i->tgt[0]) {
+          if (!k)
+            return i->tgt[0];
+          k--;
+        }
+    return nullptr;
+  };
+  auto hasAnySucc = [&](Block* b) -> bool {
+    if (b->succs.n || b->ehPadIdx)
+      return true;
+    if (hasTraps)
+      for (Inst* i : b->insts)
+        if (!i->dead && (i->op == Op::LoadTrap || i->op == Op::StoreTrap) && i->tgt[0])
+          return true;
+    return false;
+  };
   for (;;) {
-    u32 ns = cur->succs.n + (cur->ehPadIdx ? 1 : 0);
-    Block** ss = cur->succs.p;
     bool pushed = false;
-    while (idx < ns) {
-      Block* s = idx < cur->succs.n ? ss[idx] : ehPads[cur->ehPadIdx - 1];
+    while (Block* s = extraSucc(cur, idx)) {
       idx++;
       if (s->visit != mark) {
         s->visit = mark;
-        if (s->succs.n || s->ehPadIdx) {
+        if (hasAnySucc(s)) {
           stP[stN++] = Frame{cur, idx};
           cur = s;
           idx = 0;
@@ -2186,14 +2243,14 @@ static u32 postorder(Block* entry, u32 mark, u32 maxBlocks, Vec<Block*>& out, Bl
 const Vec<Block*>& irRPO(IRFunc* f) {
   if (f->rpoEpoch == f->cfgEpoch && f->rpoBlocks == f->blocks.n && f->rpo.n)
     return f->rpo;
-  static u32 rpoMark = 0;
+  static thread_local u32 rpoMark = 0;
   if (++rpoMark == 0) {
     rpoMark = 1;
     for (Block* b : f->blocks)
       b->visit = 0;
   }
-  static Vec<Block*> po;
-  u32 n = postorder(f->blocks[0], rpoMark, f->blocks.n, po, f->ehPads.p);
+  static thread_local Vec<Block*> po;
+  u32 n = postorder(f->blocks[0], rpoMark, f->blocks.n, po, f->ehPads.p, f->hasTraps);
   f->rpo.resize(n);
   Block** dst = f->rpo.p;
   Block** src = po.p;
@@ -2231,8 +2288,22 @@ void ensureDominators(IRFunc* f) {
   if (nb) {
     auto next = [&](u32 v, u32 k) {
       Block* b = bp[v];
-      return k < b->succs.n ? b->succs.p[k]->id : k == b->succs.n && b->ehPadIdx ? f->ehPads[b->ehPadIdx - 1]->id
-                                                                                 : GRAPH_END;
+      if (k < b->succs.n)
+        return b->succs.p[k]->id;
+      k -= b->succs.n;
+      if (b->ehPadIdx) {
+        if (!k)
+          return f->ehPads[b->ehPadIdx - 1]->id;
+        k--;
+      }
+      if (f->hasTraps)
+        for (Inst* i : b->insts)
+          if (!i->dead && (i->op == Op::LoadTrap || i->op == Op::StoreTrap) && i->tgt[0]) {
+            if (!k)
+              return i->tgt[0]->id;
+            k--;
+          }
+      return GRAPH_END;
     };
     graphDominators(nb, 0, next, [&](u32 v) { return bp[v]->isEhPad; }, f->domIdom);
     f->domTree = domScratch.tree;
@@ -2519,10 +2590,10 @@ void removeOutEdges(IRFunc* f, Block* from) {
 // block's start, one used in another block to its end)
 static bool intVal(Inst* i) { return i->ty != IT_VOID && !isFloatTy(i->ty) && !isVecTy(i->ty) && i->op != Op::Const; }
 i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
-  static Vec<u32> seen;  // gen: a value of outside, gen + 1: one inside, else neither
-  static Vec<i32> from, to, delta;
-  static Vec<Inst*> vals;
-  static u32 gen;
+  static thread_local Vec<u32> seen;  // gen: a value of outside, gen + 1: one inside, else neither
+  static thread_local Vec<i32> from, to, delta;
+  static thread_local Vec<Inst*> vals;
+  static thread_local u32 gen;
   if (seen.n < f->nextId)
     seen.resize(f->nextId);
   if ((gen += 2) == 0) {
@@ -2622,18 +2693,18 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
           break;
         }
   if (hdr) {
-    static Vec<Block*> doms, q;
+    static thread_local Vec<Block*> doms, q;
     doms.clear();
     q.clear();
     ensureDominators(f);
     const Vec<i32>& idom = f->domIdom;
-    static Vec<u32> dom;
+    static thread_local Vec<u32> dom;
     dom.assign(f->blocks.n, 0);
     for (i32 x = (i32)hdr->id; idom[(u32)x] >= 0 && idom[(u32)x] != x; x = idom[(u32)x])
       doms.push(f->blocks[(u32)idom[(u32)x]]);
     for (u32 k = 0; k < doms.n; k++)
       dom[doms[doms.n - 1 - k]->id] = k + 1;
-    static Vec<u8> reach, hdrHit;
+    static thread_local Vec<u8> reach, hdrHit;
     reach.assign(f->blocks.n, 0);
     hdrHit.assign(doms.n + 2, 0);
     auto visit = [&](Block* s) {
@@ -2873,9 +2944,9 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
         fail("unknown fence", b, i);
       if ((i->op == Op::FMin || i->op == Op::FMax) && (u64)i->imm >= FMM_COUNT)
         fail("invalid FMin/FMax mode", b, i);
-      if (i->op == Op::Br) {
+      if (i->op == Op::Br || i->op == Op::PatchJmp) {
         if (b->succs.n != 1 || !i->tgt[0] || b->succs[0] != i->tgt[0])
-          fail("Br succ/tgt mismatch", b, i);
+          fail("Br/PatchJmp succ/tgt mismatch", b, i);
       } else if (i->op == Op::CondBr) {
         if (i->args.n != 1 || !i->tgt[0] || !i->tgt[1])
           fail("malformed CondBr", b, i);
@@ -2961,7 +3032,7 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
 }
 
 bool sameCallSig(const CallSig& a, const CallSig& b) {
-  if (a.argStack != b.argStack || a.pop != b.pop || a.variadic != b.variadic || a.locs.n != b.locs.n ||
+  if (a.argStack != b.argStack || a.pop != b.pop || a.variadic != b.variadic || a.cc != b.cc || a.locs.n != b.locs.n ||
       a.rets.n != b.rets.n || a.retTy.n != b.retTy.n || a.locFirst.n != b.locFirst.n)
     return false;
   for (u32 k = 0; k < a.locs.n; k++)

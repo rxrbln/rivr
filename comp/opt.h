@@ -38,10 +38,13 @@ enum Pass : u8 {
 };
 struct PassStat {
   const char* name;
-  u32 calls = 0, hits = 0;
   bool off = false;
 };
+struct PassCounts {
+  u32 calls = 0, hits = 0;
+};
 extern PassStat passStat[PS_COUNT];
+extern thread_local PassCounts passCounts[PS_COUNT];
 // whether the member function changed the function
 #define PASS(fn, ...) step(PS_##fn, [&] { return fn(__VA_ARGS__); }, sizeof(#__VA_ARGS__) == 1)
 
@@ -645,8 +648,8 @@ struct Opt : OptEpochs {
   // holds the address); computed by loads() and the unrolling. By global:
   // its address escapes here now (transformations merge addresses in phis)
   Vec<u8> slotEscapes;
-  static inline Vec<u32> globalEscapes;
-  static inline u32 globalEscSeq = 0;
+  static inline thread_local Vec<u32> globalEscapes;
+  static inline thread_local u32 globalEscSeq = 0;
   Vec<u64> slotReachBits;  // [b->id * slotReachW + (bit >> 6)], as many again: calls that do not keep the address
   Vec<i32> slotBit;        // by slot: bit index in slotReachBits, -1 if none
   Vec<Inst*> aoVal;
@@ -1099,8 +1102,9 @@ struct Opt : OptEpochs {
       did = fn();
     if (plain && !did && irEpoch == at.ir && f->cfgEpoch == at.cfg)
       q = at;
-    st.calls++;
-    st.hits += did;
+    PassCounts& pc = passCounts[p];
+    pc.calls++;
+    pc.hits += did;
     return did;
   }
   bool clean(bool cyclic = false);

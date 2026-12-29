@@ -771,7 +771,7 @@ void patchFrame(MFunc& f, i64 inargOff, u32 keepFlags) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += inargOff;
-      m.flags &= keepFlags | MF_TERM | MF_ADDR;
+      m.flags &= keepFlags | MF_TERM | MF_ADDR | MF_TRAP | MF_PATCH;
     }
 }
 
@@ -783,7 +783,7 @@ i32 lastJump(const MFunc& f, Target& T, u32 b) {
   if (k < 0)
     return -1;
   const MInst& m = is[(u32)k];
-  if (!blockJump(T, m) || m.nd || m.nu || m.pred)
+  if (!blockJump(T, m) || m.nd || m.nu || m.pred || (m.flags & MF_PATCH))
     return -1;
   const Vec<MInst>& to = f.blocks[m.sym].insts;
   return to.n && to[0].op == OP_TABLE ? -1 : k;
@@ -1565,6 +1565,8 @@ void Target::layoutFrame(MFunc& f, const FrameSpec& spec, FrameResult& res) {
   i64 off = spec.baseOff + alignUp(f.outArgs, spec.outAlign);
   auto slots = [&]() { off = ::placeSlots(f, off); };
   auto placeSaved = [&]() {
+    if (f.jitCC)
+      return;
     for (u32 r = 0; r < spec.nPhys; r++) {
       if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r))
         continue;

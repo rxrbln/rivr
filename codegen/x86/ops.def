@@ -154,6 +154,8 @@ OP(PSRLD,         "psrld",          scOp(OC_VALU),        11 << 4 | 2,     0x72,
 OP(PSRAD,         "psrad",          scOp(OC_VALU),        11 << 4 | 4,     0x72,               OF_INV)
 OP(PSLLQ,         "psllq",          scOp(OC_VALU),        11 << 4 | 6,     0x73,               OF_INV)
 OP(PSRLQ,         "psrlq",          scOp(OC_VALU),        11 << 4 | 2,     0x73,               OF_INV)  // d, d, imm
+OP(PSLLDQ,        "pslldq",         scOp(OC_VALU),        11 << 4 | 7,     0x73,               OF_INV)
+OP(PSRLDQ,        "psrldq",         scOp(OC_VALU),        11 << 4 | 3,     0x73,               OF_INV)
 OP(MOVDQU_LD,     "movdqu")
 OP(MOVDQU_ST,     "movdqu")  // like the integer loads and stores
 OP(MOVDQA,        "movdqa",         scOp(OC_VALU),        9 << 4 | 1,      vxB(0x66, 1, 0x6F))
@@ -241,6 +243,11 @@ OP(VPSRAVD,       "vpsravd",        scOp(OC_VALU),        9 << 4,          vxB(0
 OP(VPSLLVW,       "vpsllvw",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 2, 0x12))
 OP(VPSRLVW,       "vpsrlvw",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 2, 0x10))
 OP(VPSRAVW,       "vpsravw",        scOp(OC_VALU),        9 << 4,          vxB(0x66, 2, 0x11))
+OP(PINSRD,        "pinsrd",         scOp(OC_VALU),        9 << 4 | 4,      vxB(0x66, 3, 0x22))  // SSE4.1: d, d, gpr, imm (X_W: pinsrq)
+OP(PINSRW,        "pinsrw",         scOp(OC_VALU),        9 << 4 | 4,      vxB(0x66, 1, 0xC4))  // SSE2: d, d, gpr, imm
+OP(INSERTPS,      "insertps",       scOp(OC_VALU),        9 << 4 | 4,      vxB(0x66, 3, 0x21))  // SSE4.1: d, d, xmm, imm
+OP(MOVSS_INS,     "movss.ins",      scOp(OC_VALU),        9 << 4,          vxB(0xF3, 1, 0x10))  // SSE: insert lane 0 f32
+OP(MOVSD_INS,     "movsd.ins",      scOp(OC_VALU),        9 << 4,          vxB(0xF2, 1, 0x10))  // SSE2: insert lane 0 f64
 OP(PMULDQ,        "pmuldq",         scOp(OC_VMUL),        9 << 4,          vxB(0x66, 2, 0x28))  // SSE4.1: signed
 OP(PMULHRSW,      "pmulhrsw",       scOp(OC_VMUL),        9 << 4 | 2,      vxB(0x66, 2, 0x0B))  // SSSE3: signed products of 15 fraction bits, rounded
 OP(PMADDWD,       "pmaddwd",        scOp(OC_VMUL),        9 << 4 | 2,      vxB(0x66, 1, 0xF5))  // SSE2 66 0F F5: signed i16 pairs multiplied and added to i32 lanes

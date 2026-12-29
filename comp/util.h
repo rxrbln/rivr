@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
+#include <atomic>
 #include <csetjmp>
 #include <cstdint>
 #include <cstddef>
@@ -408,7 +409,7 @@ inline void trimNestedVec(Vec<Vec<T>>& v, u32 maxOuter = 64, u32 maxInnerBytes =
 void idVecGrow(VecRaw* v, u32 m, size_t sz);
 void idVecDone(VecRaw* v, size_t sz);
 void idVecTrim();  // finished storage of more than 16 KB, no IdVec in use
-extern u32 idVecStamp;
+extern thread_local u32 idVecStamp;
 template <class T>
 struct IdVec {
   static_assert(std::is_trivially_copyable<T>::value, "IdVec<T> requires trivially copyable T");
@@ -675,14 +676,34 @@ inline void msort(Vec<T>& v, L less) {
 
 typedef u32 Sym;
 
+inline u32 atomicLoadU32(const u32* p) {
+#ifdef _MSC_VER
+  return *(const volatile u32*)p;
+#else
+  return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#endif
+}
+inline void atomicStoreU32(u32* p, u32 v) {
+#ifdef _MSC_VER
+  *(volatile u32*)p = v;
+#else
+  __atomic_store_n(p, v, __ATOMIC_RELEASE);
+#endif
+}
+
 struct StrTab {
   struct Ent {
     const char* s;
     u32 len, hash;
   };
-  Vec<Ent> ents;
-  Vec<u32> table;  // open addressing, id + 1
+  static constexpr u32 CHUNK_SHIFT = 10;
+  static constexpr u32 CHUNK_SIZE = 1u << CHUNK_SHIFT;
+  static constexpr u32 MAX_CHUNKS = 2048;
+  Ent* chunks[MAX_CHUNKS] = {};
+  u32 nEnts = 0;
+  Vec<u32> table;  // open addressing, id + 1 (guarded by lock)
   Arena mem;
+  std::atomic_flag lock = ATOMIC_FLAG_INIT;
   Sym intern(const char* s, u32 len);
   Sym intern(std::string_view s) {
     if (s.size() >= 0x80000000u)
@@ -690,11 +711,16 @@ struct StrTab {
     return intern(s.data(), (u32)s.size());
   }
   Sym internf(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
-  const char* str(Sym s) const { return s < ents.n ? ents[s].s : ""; }
-  u32 len(Sym s) const { return s < ents.n ? ents[s].len : 0; }
-  u32 size() const { return ents.n; }
+  const char* str(Sym s) const {
+    return s < atomicLoadU32(&nEnts) ? chunks[s >> CHUNK_SHIFT][s & (CHUNK_SIZE - 1)].s : "";
+  }
+  u32 len(Sym s) const {
+    return s < atomicLoadU32(&nEnts) ? chunks[s >> CHUNK_SHIFT][s & (CHUNK_SIZE - 1)].len : 0;
+  }
+  u32 size() const { return atomicLoadU32(&nEnts); }
 
 private:
+  Ent& ent(u32 id) { return chunks[id >> CHUNK_SHIFT][id & (CHUNK_SIZE - 1)]; }
   void place(u32 id);
 };
 extern StrTab strtab;

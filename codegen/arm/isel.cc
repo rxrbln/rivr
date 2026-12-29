@@ -573,10 +573,28 @@ struct Sel : ISel {
     putI(FMOV_FX, d, t, ftype(c->ty));
   }
 
-  // P_ENTRY and P_CALL aux: bits 0-7 x0-x7, 8-15 v0-v7, 16 x8 (indirect result)
-  static u32 argBit(u32 r) { return r >= V0 ? 1u << (8 + r - V0) : 1u << (r == X8 ? 16 : r - X0); }
-  // arguments and results: x0-x7 (x8), v0-v7; P_RET aux bits 0-1 x, 8-11 v
-  static u32 argReg(const ArgLoc& l) { return l.fp ? V0 + l.reg : X0 + l.reg; }
+  bool curCallJit = false;
+  bool isJitCC(const CallSig& g) const { return (g.cc ? g.cc : M.cc) == CC_JIT; }
+  // P_ENTRY and P_CALL aux: bits 0-7 x0-x7, 8-15 v0-v7, 16 x8 (indirect result), 17 x9, 18 x10
+  static u32 argBit(u32 r) {
+    if (r >= V0)
+      return 1u << (8 + r - V0);
+    if (r == X8)
+      return 1u << 16;
+    if (r == X0 + 9)
+      return 1u << 17;
+    if (r == X0 + 10)
+      return 1u << 18;
+    return 1u << (r - X0);
+  }
+  // arguments and results: x0-x7 (x8), CC_JIT: x0-x7, x9, x10; v0-v7; P_RET aux bits 0-1 x, 8-11 v
+  u32 argReg(const ArgLoc& l) const {
+    if (l.fp)
+      return V0 + l.reg;
+    if (curCallJit && l.reg >= 8)
+      return X0 + l.reg + 1;  // 8 -> x9, 9 -> x10
+    return X0 + l.reg;
+  }
 
   void fop(Inst* i) override {
     Inst* a = i->args[0];
@@ -1343,11 +1361,29 @@ struct Sel : ISel {
     else
       selMov(d, abiRetReg(l), ty);
   }
-  void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
+  void call(Inst* i) {
+    bool prevJit = curCallJit;
+    bool calleeJit = isJitCC(callSig(i));
+    curCallJit = calleeJit;
+    u32 before = cb->insts.n;
+    stdCall(i, P_CALL, P_CALLR);
+    if (calleeJit)
+      for (u32 k = before; k < cb->insts.n; k++)
+        if (cb->insts[k].op == P_CALL || cb->insts[k].op == P_CALLR) {
+          cb->insts[k].aux |= 1u << 19;
+          break;
+        }
+    curCallJit = prevJit;
+  }
 
   bool tailOk(Inst* i) override { return true; }
   bool tailStack() override { return true; }
-  void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
+  void tailCall(Inst* i) override {
+    bool prevJit = curCallJit;
+    curCallJit = isJitCC(callSig(i));
+    stdTailCall(i, P_TAIL);
+    curCallJit = prevJit;
+  }
   u32 tailReg() override { return X16; }
 
   RIVR_NOINLINE void importCall(Inst* i) {
@@ -2620,7 +2656,7 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if ((isVecTy(i->ty) && i->op != ::Op::Arg && i->op != ::Op::CallRes && !isCall(i)) || i->op == ::Op::VExtract || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VAll ||
+    if ((isVecTy(i->ty) && i->op != ::Op::Arg && i->op != ::Op::CallRes && !isCall(i) && i->op != ::Op::LoadTrap) || i->op == ::Op::VExtract || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst || i->op == ::Op::VLoaded || i->op == ::Op::VLanes || i->op == ::Op::VRed || i->op == ::Op::VMask) {
       vinst(i);
       return;
@@ -3036,7 +3072,37 @@ struct Sel : ISel {
         putI(UBFM, v(i), reg(a), (i->imm - 1) << 8);
       break;
     case ::Op::Load: load(i); break;
+    case ::Op::LoadTrap: {
+      if (isVecTy(i->ty)) {
+        MInst m = mI(LDRQ, v(i), 0, 0);
+        addrMode(i->args[0], m, 1, 16);
+        m.flags |= MF_TRAP | MF_VOL;
+        m.coff = (i32)i->tgt[0]->id;
+        put(m);
+      } else {
+        stdLoad(i);
+        MInst& m = cb->insts.back();
+        m.flags |= MF_TRAP | MF_VOL;
+        m.coff = (i32)i->tgt[0]->id;
+      }
+      break;
+    }
     case ::Op::Store: store(i); break;
+    case ::Op::StoreTrap: {
+      if (isVecTy(i->args[1]->ty)) {
+        MInst m = mS(STRQ, 0, reg(i->args[1]), 0);
+        addrMode(i->args[0], m, 0, 16);
+        m.flags |= MF_TRAP | MF_VOL;
+        m.coff = (i32)i->tgt[0]->id;
+        put(m);
+      } else {
+        stdStore(i);
+        MInst& m = cb->insts.back();
+        m.flags |= MF_TRAP | MF_VOL;
+        m.coff = (i32)i->tgt[0]->id;
+      }
+      break;
+    }
     case ::Op::MemCopy: {
       u32 rd = reg(i->args[0]), rs = reg(i->args[1]), rn = reg(i->args[2]);
       putI(P_MV, X0 + 9, rd);
@@ -3068,6 +3134,12 @@ struct Sel : ISel {
       putBr(P_J, i->tgt[0]->id);
       break;
     }
+    case ::Op::PatchJmp: {
+      MInst& j = putBr(P_J, i->tgt[0]->id);
+      j.flags |= MF_PATCH;
+      j.coff = (i32)i->aux;
+      break;
+    }
     case ::Op::CondBr: branch(i); break;
     // the table holds the targets' offsets from its start, in code at a fixed address the targets
     case ::Op::JumpTable:
@@ -3093,7 +3165,10 @@ struct Sel : ISel {
     }
   }
 
-  void entry() override { stdEntry(P_ENTRY); }
+  void entry() override {
+    curCallJit = mf.jitCC;
+    stdEntry(P_ENTRY);
+  }
 };
 
 }  // namespace

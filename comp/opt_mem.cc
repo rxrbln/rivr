@@ -110,7 +110,7 @@ void Opt::sroa() {
     Inst* u;
     i64 off;
   };
-  static Vec<Vec<Acc>> acc;
+  static thread_local Vec<Vec<Acc>> acc;
   auto access = [&](Inst* u, Inst* a) {
     return (u->op == Op::Load || (u->op == Op::Store && u->args[1] != a)) && u->args[0] == a && u->size && !u->vol;
   };
@@ -477,7 +477,7 @@ void Opt::promote() {
   bad.assign(ns, 0);
   kind.assign(ns, 0);
   sizes.assign(ns, 0);
-  static Vec<Vec<Inst*>> acc;
+  static thread_local Vec<Vec<Inst*>> acc;
   if (acc.n < ns)
     acc.resize(ns);
   for (u32 s = 0; s < ns; s++)
@@ -1580,7 +1580,7 @@ void Opt::slotEscapeAnalysis() {
   if (ns)
     slotBit.fill(-1);
   slotReachW = 0;
-  static Vec<Vec<Inst*>> esc;
+  static thread_local Vec<Vec<Inst*>> esc;
   if (esc.n < ns)
     esc.resize(ns);
   for (u32 s = 0; s < ns; s++)
@@ -1598,12 +1598,12 @@ void Opt::slotEscapeAnalysis() {
       }
     }
   if (anySlotEsc) {
-    static Vec<u32> cands;
+    static thread_local Vec<u32> cands;
     cands.clear();
     struct LocalUse {
       u32 slot, block;
     };
-    static Vec<LocalUse> local;
+    static thread_local Vec<LocalUse> local;
     local.clear();
     Block* entry = f->blocks[0];
     for (u32 s = 0; s < ns; s++) {
@@ -1623,7 +1623,7 @@ void Opt::slotEscapeAnalysis() {
         cands.push(s);
     }
     if (cands.n == 1) {
-      static Vec<Block*> work;
+      static thread_local Vec<Block*> work;
       work.reserve(nb);
       u32 s = cands[0];
       slotReachW = 1;
@@ -1668,8 +1668,8 @@ void Opt::slotEscapeAnalysis() {
         for (Inst* u : esc[cands[j]])
           rp[u->bb->id * W + w] |= bit;
       }
-      static Vec<Block*> ord;
-      static Vec<u8> inOrd;
+      static thread_local Vec<Block*> ord;
+      static thread_local Vec<u8> inOrd;
       ord.clear();
       inOrd.assign(nb, 0);
       for (Block* b : irRPO(f)) {
@@ -3527,17 +3527,17 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
   u32 maxCopy = mis ? 8 * maxChunk : 8;
   u32 maxSet = mis && !M.size ? 16 * maxChunk : maxCopy;
   u32 maxMove = mis ? 4 * maxChunk : 8;
-  static const ::Sym sMemcpy = strtab.intern("memcpy");
-  static const ::Sym sMemset = strtab.intern("memset");
-  static const ::Sym sMemmove = strtab.intern("memmove");
-  static const ::Sym sMemcmp = strtab.intern("memcmp");
-  static const ::Sym sStrlen = strtab.intern("strlen");
-  static const ::Sym sStrcpy = strtab.intern("strcpy");
-  static const ::Sym sStpcpy = strtab.intern("stpcpy");
-  static const ::Sym sStrncpy = strtab.intern("strncpy");
-  static const ::Sym sStrcmp = strtab.intern("strcmp");
-  static const ::Sym sStrncmp = strtab.intern("strncmp");
-  static const ::Sym sStrchr = strtab.intern("strchr");
+  static thread_local const ::Sym sMemcpy = strtab.intern("memcpy");
+  static thread_local const ::Sym sMemset = strtab.intern("memset");
+  static thread_local const ::Sym sMemmove = strtab.intern("memmove");
+  static thread_local const ::Sym sMemcmp = strtab.intern("memcmp");
+  static thread_local const ::Sym sStrlen = strtab.intern("strlen");
+  static thread_local const ::Sym sStrcpy = strtab.intern("strcpy");
+  static thread_local const ::Sym sStpcpy = strtab.intern("stpcpy");
+  static thread_local const ::Sym sStrncpy = strtab.intern("strncpy");
+  static thread_local const ::Sym sStrcmp = strtab.intern("strcmp");
+  static thread_local const ::Sym sStrncmp = strtab.intern("strncmp");
+  static thread_local const ::Sym sStrchr = strtab.intern("strchr");
 
   auto roString = [&](Inst* p, const u8*& data, u64& len) -> bool {
     i64 off = 0;

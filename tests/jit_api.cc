@@ -11,6 +11,8 @@
 #include <memory>
 #ifndef _WIN32
 #include <pthread.h>
+#include <signal.h>
+#include <ucontext.h>
 #endif
 
 static float hostScale(float x, float k) { return x * k + 1.5f; }
@@ -765,6 +767,551 @@ static bool testJitFeatures(Target& T) {
   return true;
 }
 
+// --- Phase 2 structural JIT tests ---
+
+#if defined(__x86_64__) && !defined(_WIN32)
+static int64_t ccJitHelper(int64_t a, int64_t b) {
+  // Exercise XMM aligned stack access to verify RSP 16-byte alignment on entry.
+  volatile double x = (double)a * 1.5 + (double)b;
+  return a * 3 + b + (int64_t)(x - x);
+}
+
+static int64_t callCCJit8(void* fn, const int64_t args[8]) {
+  int64_t ret;
+  // C->JIT trampoline contract on x86-64:
+  // Saves/restores rbx, r12..r15 (rbp preserved by compiler frame), passes args[0..7]
+  // in rdi, rsi, rdx, rcx, r8, r9, r10, r11, and calls fn with RSP % 16 == 8 at entry.
+  __asm__ volatile(
+      "pushq %%rbx\n\t"
+      "pushq %%r12\n\t"
+      "pushq %%r13\n\t"
+      "pushq %%r14\n\t"
+      "pushq %%r15\n\t"
+      "subq $8, %%rsp\n\t"  // 5 pushes = 40 + 8 = 48 -> RSP 16-byte aligned before call
+      "movq %1, %%rax\n\t"
+      "movq %2, %%r15\n\t"
+      "movq 0(%%r15), %%rdi\n\t"
+      "movq 8(%%r15), %%rsi\n\t"
+      "movq 16(%%r15), %%rdx\n\t"
+      "movq 24(%%r15), %%rcx\n\t"
+      "movq 32(%%r15), %%r8\n\t"
+      "movq 40(%%r15), %%r9\n\t"
+      "movq 48(%%r15), %%r10\n\t"
+      "movq 56(%%r15), %%r11\n\t"
+      "callq *%%rax\n\t"
+      "addq $8, %%rsp\n\t"
+      "popq %%r15\n\t"
+      "popq %%r14\n\t"
+      "popq %%r13\n\t"
+      "popq %%r12\n\t"
+      "popq %%rbx\n\t"
+      : "=&a"(ret)
+      : "r"(fn), "r"(args)
+      : "rdi", "rsi", "rdx", "rcx", "r8", "r9", "r10", "r11", "memory", "cc",
+        "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+        "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+  return ret;
+}
+
+static bool testPhase2CCJit(Target& T) {
+  if (T.elfMachine != EM_X86_64)
+    return true;
+  IRModule M;
+  M.wordBits = T.wordBits();
+  M.ptrBits = T.ptrBits();
+  M.cc = T.cc;
+
+  // Normal SysV C helper: int64_t cc_jit_helper(int64_t, int64_t)
+  IRFunc* helper = addFunc(M, "cc_jit_helper", IT_W, {IT_W, IT_W}, false);
+
+  // Leaf CC_JIT callee: takes 8 args in rdi,rsi,rdx,rcx,r8,r9,r10,r11, zero frame.
+  IRFunc* f2 = addFunc(M, "jit_leaf8", IT_W, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, true);
+  f2->abi.cc = CC_JIT;
+  {
+    Block* b = f2->newBlock(nullptr);
+    Inst* a[8];
+    for (u32 k = 0; k < 8; k++) {
+      a[k] = f2->emitEnd(b, Op::Arg, IT_W);
+      a[k]->imm = k;
+    }
+    // Weighted sum: sum_{k=0..7} (k+1) * a[k]
+    Inst* acc = a[0];
+    for (u32 k = 1; k < 8; k++) {
+      Inst* c = f2->emitConstEnd(b, (i64)(k + 1), IT_W);
+      Inst* p = f2->emitEnd(b, Op::Mul, IT_W, IRFunc::zeroLoc, a[k], c);
+      acc = f2->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, acc, p);
+    }
+    f2->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, acc);
+  }
+
+  // CC_JIT caller: calls C helper(a0, a7) while keeping a0..a7 live, then CALL_TAIL -> f2!
+  IRFunc* f1 = addFunc(M, "jit_chain8", IT_W, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, true);
+  f1->abi.cc = CC_JIT;
+  {
+    Block* b = f1->newBlock(nullptr);
+    Inst* a[8];
+    for (u32 k = 0; k < 8; k++) {
+      a[k] = f1->emitEnd(b, Op::Arg, IT_W);
+      a[k]->imm = k;
+    }
+    Inst* h = f1->emitEnd(b, Op::Call, IT_W, IRFunc::zeroLoc, a[0], a[7]);
+    h->imm = helper->index;
+    Inst* targs[8];
+    for (u32 k = 0; k < 7; k++) {
+      Inst* c = f1->emitConstEnd(b, (i64)(k + 1), IT_W);
+      targs[k] = f1->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, a[k], c);
+    }
+    targs[7] = h;
+    Inst* tail = f1->emitEnd(b, Op::Call, IT_W);
+    tail->imm = f2->index;
+    tail->aux = CALL_TAIL;
+    for (u32 k = 0; k < 8; k++)
+      addArg(tail, targs[k]);
+    f1->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, tail);
+  }
+
+  // Zero-frame CC_JIT -> CC_JIT direct tail-call chain (must emit bare E9 jmp, no push/pop)
+  IRFunc* f0 = addFunc(M, "jit_zeroframe_tail", IT_W, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, true);
+  f0->abi.cc = CC_JIT;
+  {
+    Block* b = f0->newBlock(nullptr);
+    Inst* a[8];
+    for (u32 k = 0; k < 8; k++) {
+      a[k] = f0->emitEnd(b, Op::Arg, IT_W);
+      a[k]->imm = k;
+    }
+    Inst* tail = f0->emitEnd(b, Op::Call, IT_W);
+    tail->imm = f2->index;
+    tail->aux = CALL_TAIL;
+    for (u32 k = 0; k < 8; k++)
+      addArg(tail, a[k]);
+    f0->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, tail);
+  }
+
+  Vec<JitSym> syms;
+  syms.push(JitSym{"cc_jit_helper", (void*)ccJitHelper});
+  CompileOptions opt;
+  opt.optLevel = 2;
+  opt.noInline = true;
+  JitImage img;
+  Obj o;
+  StrBuf err;
+  if (!jitCompileIR(M, T, opt, img, o, &err, &syms)) {
+    fprintf(stderr, "testPhase2CCJit compile failed: %s\n", err.c_str());
+    return false;
+  }
+  // Verify f0 has zero frame and ends with bare 5-byte E9 jmp (<= 8 bytes total)
+  const ObjFunc& of0 = o.funcs[f0->index];
+  if (of0.size != 5 || o.text[of0.off] != 0xE9) {
+    fprintf(stderr, "testPhase2CCJit: expected bare 5-byte E9 tail jmp for jit_zeroframe_tail, got size=%u op=0x%02x\n",
+            of0.size, of0.size ? o.text[of0.off] : 0u);
+    return false;
+  }
+
+  void* fnChain = img.lookup(o, "jit_chain8");
+  void* fnZero = img.lookup(o, "jit_zeroframe_tail");
+  if (!fnChain || !fnZero)
+    return fprintf(stderr, "testPhase2CCJit: lookup failed\n"), false;
+
+  int64_t in[8] = {10, 20, 30, 40, 50, 60, 70, 80};
+  int64_t hres = ccJitHelper(in[0], in[7]);
+  int64_t wantChain = 1 * (in[0] + 1) + 2 * (in[1] + 2) + 3 * (in[2] + 3) + 4 * (in[3] + 4) +
+                      5 * (in[4] + 5) + 6 * (in[5] + 6) + 7 * (in[6] + 7) + 8 * hres;
+  int64_t gotChain = callCCJit8(fnChain, in);
+  if (gotChain != wantChain) {
+    fprintf(stderr, "testPhase2CCJit(chain8): got %lld want %lld\n", (long long)gotChain, (long long)wantChain);
+    return false;
+  }
+  int64_t wantZero = 1 * in[0] + 2 * in[1] + 3 * in[2] + 4 * in[3] + 5 * in[4] + 6 * in[5] + 7 * in[6] + 8 * in[7];
+  int64_t gotZero = callCCJit8(fnZero, in);
+  if (gotZero != wantZero) {
+    fprintf(stderr, "testPhase2CCJit(zeroframe): got %lld want %lld\n", (long long)gotZero, (long long)wantZero);
+    return false;
+  }
+
+  // Also verify ARM64 CC_JIT 10-arg codegen compiles cleanly (cross-target)
+  if (std::unique_ptr<Target> Tarm{targetByName("arm64")}) {
+    IRModule Ma;
+    Ma.wordBits = 64;
+    Ma.ptrBits = 64;
+    Ma.cc = Tarm->cc;
+    IRFunc* fa = addFunc(Ma, "arm_jit10", IT_W,
+                         {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, true);
+    fa->abi.cc = CC_JIT;
+    Block* ba = fa->newBlock(nullptr);
+    Inst* sum = nullptr;
+    for (u32 k = 0; k < 10; k++) {
+      Inst* p = fa->emitEnd(ba, Op::Arg, IT_W);
+      p->imm = k;
+      sum = sum ? fa->emitEnd(ba, Op::Add, IT_W, IRFunc::zeroLoc, sum, p) : p;
+    }
+    fa->emitEnd(ba, Op::Ret, IT_VOID, IRFunc::zeroLoc, sum);
+    Obj oa;
+    if (!jitCompileFunc(Ma, fa, *Tarm, oa, 2) || !oa.funcs[fa->index].emitted) {
+      fprintf(stderr, "testPhase2CCJit(arm64 10-arg): compile failed\n");
+      return false;
+    }
+  }
+  return true;
+}
+#endif
+
+static bool testPhase2FastCompileFunc(Target& T) {
+  static const int levels[] = {-1, 0, 1, 2};
+  for (int lvl : levels) {
+    IRModule M;
+    M.wordBits = T.wordBits();
+    M.ptrBits = T.ptrBits();
+    M.cc = T.cc;
+    IRFunc* f = addFunc(M, "sum_loop", IT_W, {IT_W}, true);
+    Block* entry = f->newBlock(nullptr);
+    Block* loop = f->newBlock(nullptr);
+    Block* done = f->newBlock(nullptr);
+    Inst* n = f->emitEnd(entry, Op::Arg, IT_W);
+    n->imm = 0;
+    Inst* z = f->emitConstEnd(entry, 0, IT_W);
+    irEmitBr(f, entry, loop, IRFunc::zeroLoc);
+
+    Inst* iv = f->emitEnd(loop, Op::Phi, IT_W);
+    Inst* acc = f->emitEnd(loop, Op::Phi, IT_W);
+    Inst* one = f->emitConstEnd(loop, 1, IT_W);
+    Inst* acc2 = f->emitEnd(loop, Op::Add, IT_W, IRFunc::zeroLoc, acc, iv);
+    Inst* iv2 = f->emitEnd(loop, Op::Add, IT_W, IRFunc::zeroLoc, iv, one);
+    Inst* cmp = f->emitEnd(loop, Op::LtS, IT_W, IRFunc::zeroLoc, iv2, n);
+    irEmitCondBr(f, loop, cmp, loop, done, IRFunc::zeroLoc);
+    addArg(iv, z);
+    addArg(iv, iv2);
+    addArg(acc, z);
+    addArg(acc, acc2);
+
+    f->emitEnd(done, Op::Ret, IT_VOID, IRFunc::zeroLoc, acc2);
+
+    Obj o;
+    if (!jitCompileFunc(M, f, T, o, lvl)) {
+      fprintf(stderr, "testPhase2FastCompileFunc(level=%d) failed\n", lvl);
+      return false;
+    }
+    JitImage img;
+    img.load(o, T, false);
+    auto fn = (intptr_t (*)(intptr_t))img.lookup(o, "sum_loop");
+    intptr_t got = fn ? fn(100) : -1;
+    if (got != 4950) {
+      fprintf(stderr, "testPhase2FastCompileFunc(level=%d): got %lld want 4950\n", lvl, (long long)got);
+      return false;
+    }
+  }
+  return true;
+}
+
+#if defined(__x86_64__) && defined(__linux__)
+static const JitImage* gTrapImg = nullptr;
+static const Obj* gTrapObj = nullptr;
+static void trapSigHandler(int, siginfo_t*, void* uctx) {
+  ucontext_t* uc = (ucontext_t*)uctx;
+  void* pc = (void*)(uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+  if (gTrapImg && gTrapObj) {
+    if (const TrapSite* ts = gTrapImg->lookupTrap(*gTrapObj, pc)) {
+      uc->uc_mcontext.gregs[REG_RIP] = (greg_t)(gTrapImg->L.textVA + ts->handlerOff);
+      return;
+    }
+  }
+  _exit(139);
+}
+#endif
+
+static bool testPhase2PatchAndTrap(Target& T) {
+  // 1. Op::PatchJmp + Obj::patchSites + jitPatchBranch
+  if (T.elfMachine == EM_X86_64 || T.elfMachine == EM_AARCH64) {
+    IRModule M;
+    M.wordBits = T.wordBits();
+    M.ptrBits = T.ptrBits();
+    M.cc = T.cc;
+
+    IRFunc* fast = addFunc(M, "fast_target", IT_W, {}, true);
+    {
+      Block* b = fast->newBlock(nullptr);
+      fast->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, fast->emitConstEnd(b, 999, IT_W));
+    }
+    IRFunc* disp = addFunc(M, "patch_dispatch", IT_W, {}, true);
+    {
+      Block* entry = disp->newBlock(nullptr);
+      Block* fb = disp->newBlock(nullptr);
+      irEmitPatchJmp(disp, entry, fb, 0x1234u);
+      disp->emitEnd(fb, Op::Ret, IT_VOID, IRFunc::zeroLoc, disp->emitConstEnd(fb, 100, IT_W));
+    }
+
+    CompileOptions opt;
+    opt.optLevel = 2;
+    JitCodeCache cache;
+    JitImage img;
+    Obj o;
+    StrBuf err;
+    if (!jitCompileIR(M, T, opt, img, o, &err, nullptr, nullptr, &cache)) {
+      fprintf(stderr, "testPhase2PatchAndTrap(PatchJmp) compile failed: %s\n", err.c_str());
+      return false;
+    }
+    if (o.patchSites.n != 1 || o.patchSites[0].tag != 0x1234u) {
+      fprintf(stderr, "testPhase2PatchAndTrap: expected 1 patchSite tag=0x1234, got n=%u\n", o.patchSites.n);
+      return false;
+    }
+    auto fnDisp = (intptr_t (*)())img.lookup(o, "patch_dispatch");
+    void* fnFast = img.lookup(o, "fast_target");
+    if (!fnDisp || !fnFast)
+      return fprintf(stderr, "testPhase2PatchAndTrap: lookup failed\n"), false;
+    if (fnDisp() != 100) {
+      fprintf(stderr, "testPhase2PatchAndTrap: before patch got %lld want 100\n", (long long)fnDisp());
+      return false;
+    }
+    u8* site = (u8*)(uintptr_t)(img.L.textVA + o.patchSites[0].codeOff);
+    if (!jitPatchBranch(site, site, fnFast)) {
+      fprintf(stderr, "testPhase2PatchAndTrap: jitPatchBranch failed\n");
+      return false;
+    }
+    if (fnDisp() != 999) {
+      fprintf(stderr, "testPhase2PatchAndTrap: after patch got %lld want 999\n", (long long)fnDisp());
+      return false;
+    }
+  }
+
+  // 2. Op::LoadTrap / Op::StoreTrap + Obj::trapTable + live SIGSEGV recovery on x86-64 Linux
+  if (T.elfMachine == EM_X86_64 || T.elfMachine == EM_AARCH64) {
+    static const int levels[] = {-1, 2};
+    for (int lvl : levels) {
+      IRModule M;
+      M.wordBits = T.wordBits();
+      M.ptrBits = T.ptrBits();
+      M.cc = T.cc;
+
+      IRFunc* f = addFunc(M, "load_or_trap", IT_W, {IT_W, IT_W}, true);
+      Block* entry = f->newBlock(nullptr);
+      Block* trap = f->newBlock(nullptr);
+      Inst* ptr = f->emitEnd(entry, Op::Arg, IT_W);
+      ptr->imm = 0;
+      Inst* fb = f->emitEnd(entry, Op::Arg, IT_W);
+      fb->imm = 1;
+      Inst* ld = f->emitEnd(entry, Op::LoadTrap, IT_W, IRFunc::zeroLoc, ptr);
+      ld->size = 8;
+      ld->tgt[0] = trap;
+      f->emitEnd(entry, Op::Ret, IT_VOID, IRFunc::zeroLoc, ld);
+
+      Inst* c7 = f->emitConstEnd(trap, 7, IT_W);
+      Inst* res = f->emitEnd(trap, Op::Add, IT_W, IRFunc::zeroLoc, fb, c7);
+      f->emitEnd(trap, Op::Ret, IT_VOID, IRFunc::zeroLoc, res);
+
+      Obj o;
+      if (!jitCompileFunc(M, f, T, o, lvl)) {
+        fprintf(stderr, "testPhase2PatchAndTrap(LoadTrap lvl=%d) compile failed\n", lvl);
+        return false;
+      }
+      if (o.trapTable.n != 1) {
+        fprintf(stderr, "testPhase2PatchAndTrap(LoadTrap lvl=%d): trapTable.n=%u want 1\n", lvl, o.trapTable.n);
+        return false;
+      }
+      JitImage img;
+      img.load(o, T, false);
+      auto fn = (intptr_t (*)(const int64_t*, intptr_t))img.lookup(o, "load_or_trap");
+      if (!fn)
+        return false;
+      int64_t val = 123456;
+      if (fn(&val, 42) != 123456) {
+        fprintf(stderr, "testPhase2PatchAndTrap(LoadTrap lvl=%d): valid load failed\n", lvl);
+        return false;
+      }
+      const TrapSite* ts = img.lookupTrap(o, (void*)(uintptr_t)(img.L.textVA + o.trapTable[0].faultOff));
+      if (!ts || ts->handlerOff != o.trapTable[0].handlerOff) {
+        fprintf(stderr, "testPhase2PatchAndTrap(LoadTrap lvl=%d): lookupTrap failed\n", lvl);
+        return false;
+      }
+#if defined(__x86_64__) && defined(__linux__)
+      gTrapImg = &img;
+      gTrapObj = &o;
+      struct sigaction sa = {}, oldSa = {};
+      sa.sa_sigaction = trapSigHandler;
+      sa.sa_flags = SA_SIGINFO;
+      sigaction(SIGSEGV, &sa, &oldSa);
+      intptr_t got = fn(nullptr, 42);
+      sigaction(SIGSEGV, &oldSa, nullptr);
+      gTrapImg = nullptr;
+      gTrapObj = nullptr;
+      if (got != 49) {
+        fprintf(stderr, "testPhase2PatchAndTrap(LoadTrap SIGSEGV lvl=%d): got %lld want 49\n", lvl, (long long)got);
+        return false;
+      }
+#endif
+    }
+  }
+  return true;
+}
+
+static bool testPhase2Vec128(Target& T) {
+  if (T.elfMachine != EM_X86_64)
+    return true;
+  // Test on BOTH baseline SSE2 (T) AND host extensions (SSE4.1/SSE4.2 if available)
+  std::unique_ptr<Target> Th(targetByName(hostTarget()));
+  enableHostExts(*Th, false);
+  Target* targets[2] = {&T, Th.get()};
+  for (u32 ti = 0; ti < 2; ti++) {
+    Target& curT = *targets[ti];
+    IRModule M;
+    M.wordBits = curT.wordBits();
+    M.ptrBits = curT.ptrBits();
+    M.cc = curT.cc;
+
+    // void test_vops(const u32* in, u32* out_shuf, u32* out_shl, u32* out_shr, u32* out_ins32, u64* out_ins64,
+    //                u64 ins32Val, u64 ins64Val)
+    IRFunc* f = addFunc(M, "test_vops", IT_VOID,
+                        {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, true);
+    Block* b = f->newBlock(nullptr);
+    Inst* args[8];
+    for (u32 k = 0; k < 8; k++) {
+      args[k] = f->emitEnd(b, Op::Arg, IT_W);
+      args[k]->imm = k;
+    }
+    Inst* vl4 = f->emitConstEnd(b, 4, IT_W);
+    Inst* v = f->emitEnd(b, Op::VLoad, IT_V32, IRFunc::zeroLoc, args[0], vl4);
+    v->size = 4;
+
+    // VShuffle: reverse 4x32-bit lanes (0x1B)
+    Inst* shuf = f->emitEnd(b, Op::VShuffle, IT_V32, IRFunc::zeroLoc, v);
+    shuf->imm = 0x1B;
+    Inst* st0 = f->emitEnd(b, Op::VStore, IT_VOID, IRFunc::zeroLoc, args[1], shuf, vl4);
+    st0->size = 4;
+
+    // VByteShiftL by 4 bytes
+    Inst* shl = f->emitEnd(b, Op::VByteShiftL, IT_V32, IRFunc::zeroLoc, v);
+    shl->imm = 4;
+    Inst* st1 = f->emitEnd(b, Op::VStore, IT_VOID, IRFunc::zeroLoc, args[2], shl, vl4);
+    st1->size = 4;
+
+    // VByteShiftR by 4 bytes
+    Inst* shr = f->emitEnd(b, Op::VByteShiftR, IT_V32, IRFunc::zeroLoc, v);
+    shr->imm = 4;
+    Inst* st2 = f->emitEnd(b, Op::VStore, IT_VOID, IRFunc::zeroLoc, args[3], shr, vl4);
+    st2->size = 4;
+
+    // VInsertLane 32-bit into lane 2
+    Inst* ins32 = f->emitEnd(b, Op::VInsertLane, IT_V32, IRFunc::zeroLoc, v, args[6]);
+    ins32->size = 4;
+    ins32->imm = 2;
+    Inst* st3 = f->emitEnd(b, Op::VStore, IT_VOID, IRFunc::zeroLoc, args[4], ins32, vl4);
+    st3->size = 4;
+
+    // VInsertLane 64-bit into lane 1
+    Inst* vl2 = f->emitConstEnd(b, 2, IT_W);
+    Inst* ins64 = f->emitEnd(b, Op::VInsertLane, IT_V64, IRFunc::zeroLoc, v, args[7]);
+    ins64->size = 8;
+    ins64->imm = 1;
+    Inst* st4 = f->emitEnd(b, Op::VStore, IT_VOID, IRFunc::zeroLoc, args[5], ins64, vl2);
+    st4->size = 8;
+
+    f->emitEnd(b, Op::Ret, IT_VOID);
+
+    Obj o;
+    if (!jitCompileFunc(M, f, curT, o, 2)) {
+      fprintf(stderr, "testPhase2Vec128(ti=%u) compile failed\n", ti);
+      return false;
+    }
+    JitImage img;
+    img.load(o, curT, false);
+    auto fn = (void (*)(const u32*, u32*, u32*, u32*, u32*, u64*, u64, u64))img.lookup(o, "test_vops");
+    if (!fn)
+      return false;
+
+    alignas(16) u32 in[4] = {0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u};
+    alignas(16) u32 oShuf[4] = {}, oShl[4] = {}, oShr[4] = {}, oIns32[4] = {};
+    alignas(16) u64 oIns64[2] = {};
+    fn(in, oShuf, oShl, oShr, oIns32, oIns64, 0xDEADBEEFull, 0x0123456789ABCDEFull);
+    if (oShuf[0] != in[3] || oShuf[1] != in[2] || oShuf[2] != in[1] || oShuf[3] != in[0])
+      return fprintf(stderr, "testPhase2Vec128(VShuffle ti=%u) mismatch\n", ti), false;
+    if (oShl[0] != 0 || oShl[1] != in[0] || oShl[2] != in[1] || oShl[3] != in[2])
+      return fprintf(stderr, "testPhase2Vec128(VByteShiftL ti=%u) mismatch\n", ti), false;
+    if (oShr[0] != in[1] || oShr[1] != in[2] || oShr[2] != in[3] || oShr[3] != 0)
+      return fprintf(stderr, "testPhase2Vec128(VByteShiftR ti=%u) mismatch\n", ti), false;
+    if (oIns32[0] != in[0] || oIns32[1] != in[1] || oIns32[2] != 0xDEADBEEFu || oIns32[3] != in[3])
+      return fprintf(stderr, "testPhase2Vec128(VInsertLane32 ti=%u) mismatch\n", ti), false;
+    if (oIns64[0] != (((u64)in[1] << 32) | in[0]) || oIns64[1] != 0x0123456789ABCDEFull)
+      return fprintf(stderr, "testPhase2Vec128(VInsertLane64 ti=%u) mismatch\n", ti), false;
+  }
+  return true;
+}
+
+#ifndef _WIN32
+struct ParallelWorkerArg {
+  u32 tid;
+  bool ok;
+};
+static void* parallelCompileWorker(void* p) {
+  ParallelWorkerArg* wa = (ParallelWorkerArg*)p;
+  wa->ok = true;
+  std::unique_ptr<Target> T(targetByName(hostTarget()));
+  if (!T) {
+    wa->ok = false;
+    return nullptr;
+  }
+  for (u32 iter = 0; iter < 24; iter++) {
+    char nm[64];
+    snprintf(nm, sizeof nm, "par_fn_%u_%u", wa->tid, iter);
+    IRModule M;
+    M.wordBits = T->wordBits();
+    M.ptrBits = T->ptrBits();
+    M.cc = T->cc;
+    IRFunc* f = addFunc(M, nm, IT_W, {IT_W, IT_W}, true);
+    Block* b = f->newBlock(nullptr);
+    Inst* a = f->emitEnd(b, Op::Arg, IT_W);
+    a->imm = 0;
+    Inst* bp = f->emitEnd(b, Op::Arg, IT_W);
+    bp->imm = 1;
+    Inst* k = f->emitConstEnd(b, (i64)(wa->tid * 100 + iter + 1), IT_W);
+    Inst* m = f->emitEnd(b, Op::Mul, IT_W, IRFunc::zeroLoc, a, bp);
+    Inst* s = f->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, m, k);
+    f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, s);
+
+    Obj o;
+    JitImage img;
+    if ((iter & 1) == 0) {
+      CompileOptions opt;
+      opt.optLevel = 2;
+      if (!jitCompileIR(M, *T, opt, img, o)) {
+        wa->ok = false;
+        return nullptr;
+      }
+    } else {
+      if (!jitCompileFunc(M, f, *T, o, (iter & 2) ? -1 : 2)) {
+        wa->ok = false;
+        return nullptr;
+      }
+      img.load(o, *T, false);
+    }
+    auto fn = (intptr_t (*)(intptr_t, intptr_t))img.lookup(o, nm);
+    intptr_t want = 7 * 9 + (intptr_t)(wa->tid * 100 + iter + 1);
+    if (!fn || fn(7, 9) != want) {
+      wa->ok = false;
+      return nullptr;
+    }
+  }
+  return nullptr;
+}
+
+static bool testPhase2ParallelCompile() {
+  constexpr u32 NTH = 4;
+  pthread_t th[NTH];
+  ParallelWorkerArg args[NTH];
+  for (u32 i = 0; i < NTH; i++) {
+    args[i] = {i, false};
+    if (pthread_create(&th[i], nullptr, parallelCompileWorker, &args[i]) != 0)
+      return false;
+  }
+  bool ok = true;
+  for (u32 i = 0; i < NTH; i++) {
+    pthread_join(th[i], nullptr);
+    ok &= args[i].ok;
+  }
+  if (!ok)
+    fprintf(stderr, "testPhase2ParallelCompile failed\n");
+  return ok;
+}
+#endif
+
 int main() {
   if (!testArmPlt() || !testIa64Plt())
     return 1;
@@ -795,6 +1342,20 @@ int main() {
   // Verify a subsequent valid compile still works after error recovery.
   if (!testScalarAndVec(*T))
     return 1;
+#if defined(__x86_64__) && !defined(_WIN32)
+  if (!testPhase2CCJit(*T))
+    return 1;
+#endif
+  if (!testPhase2FastCompileFunc(*T))
+    return 1;
+  if (!testPhase2PatchAndTrap(*T))
+    return 1;
+  if (!testPhase2Vec128(*T))
+    return 1;
+#ifndef _WIN32
+  if (!testPhase2ParallelCompile())
+    return 1;
+#endif
   printf("jit_api: OK (%s)\n", host);
   return 0;
 }

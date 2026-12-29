@@ -179,6 +179,9 @@ struct Sel : ISel {
     return x;
   }
 
+  bool curCallJit = false;
+  bool isJitCC(const CallSig& g) const { return (g.cc ? g.cc : M.cc) == CC_JIT; }
+
   RIVR_NOINLINE u32 argBit(u32 r) {
     if (m32) {
       for (u32 k = 0; k < countof(retRegs32); k++)
@@ -188,13 +191,30 @@ struct Sel : ISel {
     }
     if (r >= XMM0)
       return 1u << (8 + r - XMM0);
+    if (r == R10)
+      return 1u << 18;
+    if (r == R11)
+      return 1u << 19;
+    if (T->pe) {
+      if (r == RDI)
+        return 1u << 21;
+      if (r == RSI)
+        return 1u << 22;
+    }
     for (u32 k = 0; k < (T->pe ? countof(winRegs) : countof(argRegs)); k++)
       if (argRegOf(T->pe, k) == r)
         return 1u << k;
     return 0;
   }
-  u32 argReg(const ArgLoc& l) { return l.fp ? XMM0 + l.reg : m32 ? retRegs32[l.reg]
-                                                                 : argRegOf(T->pe, l.reg); }
+  u32 argReg(const ArgLoc& l) {
+    if (l.fp)
+      return XMM0 + l.reg;
+    if (m32)
+      return retRegs32[l.reg];
+    if (curCallJit)
+      return jitArgRegs[l.reg];
+    return argRegOf(T->pe, l.reg);
+  }
   // results in rax, rdx and xmm0, xmm1; P_RET and P_CALL aux bits 1, 4 and 2, 8
   u32 retReg(const ArgLoc& l, u8 ty) {
     if (ty == IT_F128)
@@ -1384,6 +1404,9 @@ struct Sel : ISel {
     MInst c = mP(op);
     c.sym = sym;
     c.imm = imm;
+    bool prevJit = curCallJit;
+    bool calleeJit = !m32 && isJitCC(g);
+    curCallJit = calleeJit;
     u32 fpArgs = 0;
     for (u32 k = 0; k < av.n; k++)
       if (!al[k].stack) {
@@ -1392,12 +1415,15 @@ struct Sel : ISel {
         if (al[k].fp)
           fpArgs++;
         // Microsoft x64: a variadic function reads a float's integer register
-        if (T->pe && (op == WINCALL || g.variadic) && al[k].fp) {
+        if (T->pe && !calleeJit && (op == WINCALL || g.variadic) && al[k].fp) {
           MInst& m = putRR(MOVQ_XF, winRegs[al[k].reg], av[k]);
           m.imm = i->args[k + first]->ty == IT_F32;
           c.aux |= argBit(winRegs[al[k].reg]);
         }
       }
+    if (calleeJit)
+      c.aux |= CALL_JIT_CLOBBER;
+    curCallJit = prevJit;
     // System V x86-64 ABI §3.5.7: %al holds the count of vector/XMM arguments (0..8),
     // where the front end passes none, and for a library's function, which may be variadic
     if (!m32 && !T->pe && (op == WINCALL || g.variadic) && !(c.aux & argBit(RAX))) {
@@ -1481,11 +1507,15 @@ struct Sel : ISel {
   }
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override {
-    if (!wide(callSig(i).locs))
+    const CallSig& g = callSig(i);
+    if (!wide(g.locs))
       endVec();
+    bool prevJit = curCallJit;
+    curCallJit = !m32 && isJitCC(g);
     stdTailCall(i, P_TAIL);
+    curCallJit = prevJit;
   }
-  u32 tailReg() override { return m32 ? RCX : R11; }
+  u32 tailReg() override { return m32 ? RCX : curCallJit ? RAX : R11; }
   // d = result l of type ty
   RIVR_NOINLINE void retCopy(u32 d, const ArgLoc& l, u8 ty) {
     if (m32 && l.fp && sseF(ty)) {
@@ -4181,6 +4211,77 @@ struct Sel : ISel {
       m.aux = x128();
       break;
     }
+    case ::Op::VShuffle: {
+      MInst& m = putI(PSHUFD, v(i), reg(a), i->imm & 0xff);
+      m.aux = x128();
+      break;
+    }
+    case ::Op::VByteShiftL:
+    case ::Op::VByteShiftR: {
+      u16 sop = i->op == ::Op::VByteShiftL ? PSLLDQ : PSRLDQ;
+      u32 ra = reg(a), d = v(i);
+      i64 cnt = i->imm & 0xff;
+      if (vex() || evex()) {
+        MInst& m = putI(sop, d, ra, cnt);
+        m.aux = x128();
+      } else {
+        vcopy(d, ra);
+        putI(sop, d, d, cnt);
+      }
+      break;
+    }
+    case ::Op::VInsertLane: {
+      u32 sz = i->size ? (u32)i->size : laneBytes(i->ty);
+      u32 laneIdx = (u32)i->imm;
+      u32 ra = reg(a), rb = reg(b), d = v(i);
+      bool isFlt = isFloatTy(b->ty);
+      bool has41 = (unit & (EXT_SSE41 | EXT_AVX | EXT_AVX2 | EXT_AVX512)) != 0;
+      auto emit3 = [&](u16 op, u32 dst, u32 s1, u32 s2, i64 imm, u32 extra) {
+        if (vex() || evex()) {
+          MInst& m = putR(op, dst, s1, s2);
+          m.imm = imm;
+          m.aux = x128() | extra;
+        } else {
+          vcopy(dst, s1);
+          MInst& m = putR(op, dst, dst, s2);
+          m.imm = imm;
+          m.aux = extra;
+        }
+      };
+      if (!isFlt && sz == 2) {
+        emit3(PINSRW, d, ra, rb, laneIdx & 7, 0);
+      } else if (!isFlt && has41 && (sz == 4 || sz == 8)) {
+        emit3(PINSRD, d, ra, rb, laneIdx & (sz == 8 ? 1u : 3u), sz == 8 ? (u32)X_W : 0u);
+      } else {
+        u32 vb = rb;
+        if (!isFlt) {
+          vb = newV(RC_VEC);
+          MInst& mv = putRR(MOVQ_FX, vb, rb);
+          mv.imm = sz == 4 ? 1 : 0;
+          if (evex())
+            mv.aux = X_EVEX | X_V128 | (sz == 8 ? (u32)X_W : 0u);
+        }
+        if (sz == 8) {
+          if ((laneIdx & 1) == 0) {
+            emit3(MOVSD_INS, d, ra, vb, 0, evex() ? (u32)X_W : 0u);
+          } else {
+            vshuf2(PUNPCKLQDQ, d, ra, vb, 0, x128() | (evex() ? (u32)X_W : 0u));
+          }
+        } else if ((laneIdx & 3) == 0) {
+          emit3(MOVSS_INS, d, ra, vb, 0, 0);
+        } else if (has41 && isFlt) {
+          emit3(INSERTPS, d, ra, vb, (i64)((laneIdx & 3u) << 4), 0);
+        } else {
+          static const u8 swapMask[4] = {0xE4, 0xE1, 0xC6, 0x27};
+          u8 sm = swapMask[laneIdx & 3u];
+          u32 t0 = newV(RC_VEC), t1 = newV(RC_VEC);
+          putI(PSHUFD, t0, ra, sm).aux = x128();
+          emit3(MOVSS_INS, t1, t0, vb, 0, 0);
+          putI(PSHUFD, d, t1, sm).aux = x128();
+        }
+      }
+      break;
+    }
     case ::Op::FMA: fma(i, vaux() | (f64 ? (u32)X_W : 0u) | opSize(i)); break;
     // vl = min(rem, lanes), k1 = bzhi(-1, vl) (aux 1: rem < lanes already)
     case ::Op::VLen: {
@@ -4413,7 +4514,7 @@ struct Sel : ISel {
   void inst(Inst* i) override {
     if ((muxFold.n && muxFold[i->id] == 1) || (vredFold.n && vredFold[i->id] == 1))
       return;
-    if ((isVecTy(i->ty) && i->op != ::Op::Arg && i->op != ::Op::CallRes && !isCall(i)) || i->op == ::Op::VExtract || i->op == ::Op::VMach || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
+    if ((isVecTy(i->ty) && i->op != ::Op::Arg && i->op != ::Op::CallRes && !isCall(i) && i->op != ::Op::LoadTrap) || i->op == ::Op::VExtract || i->op == ::Op::VMach || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VMask) {
       vinst(i);
       return;
@@ -4798,6 +4899,21 @@ struct Sel : ISel {
           break;
       load(i);
       break;
+    case ::Op::LoadTrap:
+      if (isVecTy(i->ty)) {
+        MInst m = mLd(MOVDQU_LD, v(i), 0, 0);
+        m.aux = x128();
+        memAt(m, i, 1);
+        m.flags |= MF_TRAP | MF_VOL;
+        m.coff = (i32)i->tgt[0]->id;
+        put(m);
+      } else {
+        load(i);
+        MInst& m = cb->insts.back();
+        m.flags |= MF_TRAP | MF_VOL;
+        m.coff = (i32)i->tgt[0]->id;
+      }
+      break;
     case ::Op::Store:
       if ((unit & EXT_MOVBE) && b->op == ::Op::Bswap && !swapLoad(b) && swapStores(b)) {
         MInst m = mSt(MOVBE_ST, 0, 0, 0);
@@ -4808,6 +4924,21 @@ struct Sel : ISel {
         break;
       }
       store(i);
+      break;
+    case ::Op::StoreTrap:
+      if (isVecTy(b->ty)) {
+        MInst m = mSt(MOVDQU_ST, 0, reg(b), 0);
+        m.aux = x128();
+        memAt(m, i, 0);
+        m.flags |= MF_TRAP | MF_VOL;
+        m.coff = (i32)i->tgt[0]->id;
+        put(m);
+      } else {
+        store(i);
+        MInst& m = cb->insts.back();
+        m.flags |= MF_TRAP | MF_VOL;
+        m.coff = (i32)i->tgt[0]->id;
+      }
       break;
     case ::Op::Prefetch: {
       MInst m = mSt(PREFETCH, 0, 0, 0);
@@ -4861,6 +4992,13 @@ struct Sel : ISel {
     case ::Op::Br: {
       MInst& j = putP(P_J);
       j.sym = i->tgt[0]->id;
+      break;
+    }
+    case ::Op::PatchJmp: {
+      MInst& j = putP(P_J);
+      j.sym = i->tgt[0]->id;
+      j.flags |= MF_PATCH;
+      j.coff = (i32)i->aux;
       break;
     }
     case ::Op::CondBr: branch(i); break;
@@ -5173,6 +5311,7 @@ struct Sel : ISel {
   }
 
   void entry() override {
+    curCallJit = !m32 && mf.jitCC;
     stdEntry(P_ENTRY);
     // the PC base, placed by placeUses (unused, deadDefs removes it)
     if (m32 && T->pic) {

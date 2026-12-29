@@ -86,7 +86,7 @@ struct AbiSig {
   u8 retBits = 0;
 };
 
-void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig, bool variadic = false);
+void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig, bool variadic = false, u8 cc = 0);
 
 // How a function defined with '...' reads its arguments. regs: where va_start
 // saves argument register k of the integers and the floats that no named

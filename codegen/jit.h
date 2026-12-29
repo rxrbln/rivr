@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 #include "codegen/link.h"
+#include "comp/compile.h"
 
 struct CompileOptions;
 struct IRModule;
@@ -67,6 +68,7 @@ struct JitImage {
   void* func(const Obj& o, u32 idx) const { return (void*)(uintptr_t)funcAddr(o, L, idx); }
   void* lookup(const Obj& o, const char* name) const;
   const SafepointEntry* lookupSafepoint(const Obj& o, const void* pc) const;
+  const TrapSite* lookupTrap(const Obj& o, const void* pc) const;
   bool patchGot(const char* name, void* newAddr);
   bool patchCall(const char* name, void* newAddr);
 };
@@ -81,6 +83,10 @@ struct JitCompileGuard {
 
 // Patch an x86-64 direct rel32 call/jmp instruction (opcode 0xE8/0xE9) in place.
 bool jitPatchRel32(void* site, void* target);
+
+// Patch a direct branch instruction in place (x86-64: 5-byte E9/E8 rel32; ARM64: 4-byte b/bl imm26).
+// Supports dual-mapped W^X code caches where rwSite != rxSite, with icache flush on ARM64.
+bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget);
 
 // Thread-safe, non-fatal in-process IR -> JitImage compilation.
 // Returns true on success; on failure writes diagnostics to err (if non-null) and returns false.

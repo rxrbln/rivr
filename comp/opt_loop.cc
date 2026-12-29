@@ -691,8 +691,8 @@ bool Opt::objectPrivateAtLoop(bool slot, u32 obj) {
   objAt = OBJ_NONE;
   if (slot ? obj >= f->slots.n : obj >= M.escapes.n || M.escapes[obj])
     return false;
-  static Vec<Inst*> esc;
-  static Vec<Block*> work;
+  static thread_local Vec<Inst*> esc;
+  static thread_local Vec<Block*> work;
   ScopeExit trim{[&] {
     trimVec(esc);
     trimVec(work);
@@ -772,9 +772,9 @@ RIVR_NOINLINE bool Opt::memoryAt(KnownMem& km) {
   // a dataflow over the blocks that reach the preheader; a block without
   // writes whose predecessors agree shares their state (an index into pool)
   u32 nb = f->blocks.n, sz = (u32)size;
-  static Vec<u8> anc;
-  static Vec<Block*> work;
-  static Vec<Inst*> addrs;
+  static thread_local Vec<u8> anc;
+  static thread_local Vec<Block*> work;
+  static thread_local Vec<Inst*> addrs;
   ScopeExit trim{[&] {
     trimVec(anc);
     trimVec(work);
@@ -916,18 +916,18 @@ RIVR_NOINLINE bool Opt::memoryAt(KnownMem& km) {
 // operations that do not fold, the evaluation bounded at 16 times that.
 // A branch out of the loop on an unknown value stays as an exit of each copy
 // (few iterations and instructions then).
-static GenMark unrollMark;
+static thread_local GenMark unrollMark;
 
 RIVR_NOINLINE bool Opt::unroll(Block* H, bool onlyDriven, bool inner) {
   const u32 MAXIT = 128, MAXINSTS = M.level >= 3 ? 1200 : 600;
   const u32 SIDEIT = 8, SIDEINSTS = M.level >= 3 ? 128 : 64;
   bool driven = false, side = false;
-  static Vec<Block*> latches, outside, work, loop, path;
+  static thread_local Vec<Block*> latches, outside, work, loop, path;
   Vec<u32>& inMark = unrollMark.mark;
   u32& inGen = unrollMark.gen;
-  static Vec<EVal> phis;
-  static Vec<u32> starts;
-  static Vec<i8> stay;  // per path block: the target an undecided branch stays in the loop by, or -1
+  static thread_local Vec<EVal> phis;
+  static thread_local Vec<u32> starts;
+  static thread_local Vec<i8> stay;  // per path block: the target an undecided branch stays in the loop by, or -1
   ScopeExit trim{[&] {
     trimVec(latches);
     trimVec(outside);
@@ -1577,13 +1577,13 @@ static Block* latchEnd(Block* L) {
 // register that counts at the latch only (CL_LATCH), a latch that leaves the
 // loop itself stays the test at its end: rotating again would save no branch
 // and take a counted test off the latch.
-static GenMark rotMark;
+static thread_local GenMark rotMark;
 
 RIVR_NOINLINE bool Opt::rotate(Block* H) {
   Inst* t = H->term();
   if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || H == f->blocks[0] || H->preds.n < 2)
     return false;
-  static Vec<Block*> latches, outside, work;
+  static thread_local Vec<Block*> latches, outside, work;
   ScopeExit trim{[&] {
     trimVec(latches);
     trimVec(outside);

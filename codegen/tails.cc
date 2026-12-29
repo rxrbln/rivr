@@ -35,7 +35,7 @@ struct Tails {
 
   // to its symbol's block: a jump through a table names the table
   bool jumps(const MInst& m) const {
-    return blockJump(T, m) && !(f.blocks[m.sym].insts.n && f.blocks[m.sym].insts[0].op == OP_TABLE);
+    return !(m.flags & MF_PATCH) && blockJump(T, m) && !(f.blocks[m.sym].insts.n && f.blocks[m.sym].insts[0].op == OP_TABLE);
   }
   static bool real(const MInst& m) { return !(m.flags & MF_DBG); }
   static u32 realCount(const MBlock& b) {
@@ -123,6 +123,8 @@ struct Tails {
     for (u32 c = 1; c <= n; c++) {
       k = before(b, k);
       const MInst& m = b.insts[(u32)k];
+      if (m.flags & (MF_PATCH | MF_TRAP))
+        break;
       bool clobber = false;
       uses.clear();
       defs.clear();

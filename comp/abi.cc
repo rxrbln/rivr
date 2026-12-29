@@ -107,8 +107,9 @@ constexpr CCDesc ccDesc[] = {
     {8, 8, 8, 8, SK_ST, 0, 0, 1},        // CC_ILP32F
     {8, 0, 8, 0, SK_ST, 0, 0, 1},        // CC_ILP32
     {5, 0, 5, 0, SK_ST, 0, 0, 1},        // CC_AVR32
+    {8, 8, 8, 8, SK_ST, 0, 0, 1},        // CC_JIT
 };
-static_assert(countof(ccDesc) == CC_AVR32 + 1, "ccDesc size");
+static_assert(countof(ccDesc) == CC_JIT + 1, "ccDesc size");
 
 // System V x86-64 ABI 3.5.7, AAPCS64 appendix B, System V PowerPC ABI 6-6
 constexpr VaDesc vaX64 = {{{6, 8, 0, IT_W}, {8, 16, 48, IT_VF64}}, 176, 0, false, false, "__va_list_tag", {{"gp_offset", 4, false, VA_INTS, 8, 0}, {"fp_offset", 4, false, VA_FLOATS, 16, 48}, {"overflow_arg_area", 0, false, VA_STACK, 0, 0}, {"reg_save_area", 0, false, VA_SAVED, 0, 0}}};
@@ -1747,7 +1748,56 @@ const VaDesc* vaDesc(u8 cc, bool macho) {
   }
 }
 
-void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig, bool variadic) {
+void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig, bool variadic, u8 cc) {
+  u8 effCC = cc ? cc : M.cc;
+  if (effCC == CC_JIT) {
+    u32 maxG = M.cc == CC_AAPCS64 ? 10u : 8u;
+    u32 maxF = 8u;
+    u32 g = 0, fr = 0, st = 0;
+    for (const AbiArg& arg : params) {
+      AbiPart& p = sig.params.add();
+      u32 at = sig.locs.n;
+      u8 ty = arg.ty == IT_VOID ? (u8)IT_W : arg.ty;
+      u32 sz = arg.size ? arg.size : (isFloatTy(ty) ? floatBits(ty) / 8 : M.wordBits / 8);
+      p.pieces.push(AbiPiece{ty, (u8)sz, false, 0, 0});
+      sig.locFirst.push(at);
+      bool fp = (isFloatTy(ty) || isVecTy(ty)) && !M.softFloat;
+      ArgLoc l;
+      l.fp = fp;
+      l.vec = isVecTy(ty) ? (u8)sz : 0;
+      if (fp) {
+        if (fr < maxF) {
+          l.reg = (u16)fr++;
+        } else {
+          if (l.vec)
+            st = (u32)alignUp(st, 16);
+          l.stack = true;
+          l.off = (i32)st;
+          st += l.vec ? l.vec : 8u;
+        }
+      } else if (g < maxG) {
+        l.reg = (u16)g++;
+      } else {
+        l.stack = true;
+        l.off = (i32)st;
+        st += 8;
+      }
+      sig.locs.push(l);
+    }
+    sig.ngr = (u8)g;
+    sig.nfr = (u8)fr;
+    sig.argStack = st;
+    if (ret.ty != IT_VOID) {
+      u32 sz = ret.size ? ret.size : (isFloatTy(ret.ty) ? floatBits(ret.ty) / 8 : M.wordBits / 8);
+      sig.ret.pieces.push(AbiPiece{ret.ty, (u8)sz, false, 0, 0});
+      ArgLoc r;
+      r.fp = (isFloatTy(ret.ty) || isVecTy(ret.ty)) && !M.softFloat;
+      r.vec = isVecTy(ret.ty) ? (u8)sz : 0;
+      r.reg = 0;
+      sig.rets.push(r);
+    }
+    return;
+  }
   Abi a(M, sig);
   a.variadic = variadic;
   a.full = variadic && M.cc == CC_AVR;

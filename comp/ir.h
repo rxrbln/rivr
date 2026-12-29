@@ -261,6 +261,21 @@ enum class Op : u8 {
   // GC safepoint / deopt stackmap: side-effecting void op keeping args live
   // without forcing them to memory; records phys-reg / stack-slot locations at PC
   Safepoint,
+  // First-class patchable direct jump to fallback tgt[0] with user tag in aux;
+  // x86-64: 5-byte E9 rel32, ARM64: 4-byte b imm26; recorded in Obj::patchSites
+  PatchJmp,
+  // Implicit-trap load/store (same size/sign/ty as Load/Store) with fault handler
+  // Block* in tgt[0]; records TrapSite{faultOff, handlerOff} in Obj::trapTable
+  LoadTrap,
+  StoreTrap,
+  // Fixed-128-bit vector operations for guest SSE2/MMX lowering:
+  // VShuffle(v): 32-bit lane permute with imm8 (x86-64: pshufd)
+  // VByteShiftL(v) / VByteShiftR(v): 128-bit byte shift with imm8 (x86-64: pslldq / psrldq)
+  // VInsertLane(v, s): insert scalar s into lane imm of width size (4/8 bytes; default laneBytes(ty))
+  VShuffle,
+  VByteShiftL,
+  VByteShiftR,
+  VInsertLane,
   COUNT,
 };
 
@@ -355,7 +370,9 @@ enum TypeClass : u8 { TC_ANY = 0,
 
 struct Block;
 
-inline bool hasTgt(Op op) { return op == Op::Br || op == Op::CondBr || op == Op::CountBr; }
+inline bool hasTgt(Op op) {
+  return op == Op::Br || op == Op::CondBr || op == Op::CountBr || op == Op::PatchJmp || op == Op::LoadTrap || op == Op::StoreTrap;
+}
 
 struct Inst {
   Op op;
@@ -419,7 +436,7 @@ struct Block {
       return nullptr;
     Inst* t = insts.p[insts.n - 1];
     Op o = t->op;
-    return o == Op::Br || o == Op::CondBr || o == Op::Ret || o == Op::Switch || o == Op::JumpTable || o == Op::CountBr ? t : nullptr;
+    return o == Op::Br || o == Op::CondBr || o == Op::Ret || o == Op::Switch || o == Op::JumpTable || o == Op::CountBr || o == Op::PatchJmp ? t : nullptr;
   }
 };
 static_assert(sizeof(Block) <= 96, "Block size");
@@ -508,6 +525,7 @@ struct CallSig {
   u32 named = 0;        // i386 Windows: the bytes of the parameters in a stdcall name
   u8 ngr = 0, nfr = 0;  // argument registers used up by the parameters (va_start)
   bool variadic = false;
+  u8 cc = 0;  // 0: inherit IRModule::cc; otherwise explicit CallConv (e.g. CC_JIT)
 };
 inline bool operator==(const ArgLoc& a, const ArgLoc& b) {
   return a.stack == b.stack && a.fp == b.fp && a.single == b.single && a.ptr == b.ptr && a.byte == b.byte && a.high == b.high && a.vec == b.vec &&
@@ -533,6 +551,7 @@ inline void copyCallSig(CallSig& d, const CallSig& s) {
   d.ngr = s.ngr;
   d.nfr = s.nfr;
   d.variadic = s.variadic;
+  d.cc = s.cc;
 }
 enum CallConv : u8 { CC_SYSV_X64,
                      CC_AAPCS64,
@@ -559,7 +578,8 @@ enum CallConv : u8 { CC_SYSV_X64,
                      CC_ILP32D,
                      CC_ILP32F,
                      CC_ILP32,
-                     CC_AVR32 };
+                     CC_AVR32,
+                     CC_JIT };
 
 struct FuncArena {
   Slab<Inst, 16, 64> insts;
@@ -644,6 +664,7 @@ struct IRFunc {
   bool returnsTwice = false;      // calls setjmp or the like: what lives at the call keeps its stack slot
   bool hasAlloca = false;         // dynamic stack allocation (Op::Alloca): forces a frame pointer
   bool hasEh = false;             // C++ exception handling landing pads / LSDA
+  bool hasTraps = false;          // contains Op::LoadTrap / Op::StoreTrap with implicit trap handlers
   bool cold = false;              // cold/outlined/rarely-executed function (placed at end of .text)
   u64 pgoEntry = 0;               // PGO: profiled entry execution count (0 if unprofiled or never entered)
   Vec<u64> pgoCounts;             // PGO: per-block execution counts indexed by Block::id (empty if unprofiled)
@@ -1192,7 +1213,7 @@ inline bool isSafeFMinMaxNumConst(Op op, const Inst* c) {
   return op == Op::FMin ? bits != 0 : bits != sign;
 }
 // writes to memory besides Store and VStore (the atomics also read)
-inline bool isMemWrite(Op o) { return o == Op::MemCopy || o == Op::MemSet || o == Op::AtomicRmw || o == Op::AtomicCmpXchg; }
+inline bool isMemWrite(Op o) { return o == Op::MemCopy || o == Op::MemSet || o == Op::AtomicRmw || o == Op::AtomicCmpXchg || o == Op::StoreTrap; }
 // effects on memory: calls, system calls, inline assembly and the writes above
 inline bool isMemEffect(Op o) { return isCall(o) || o == Op::Syscall || o == Op::Asm || isMemWrite(o); }
 inline i64 fenceImm(Fence k) { return FENCE_OP | (i64)k << 8; }
@@ -1225,7 +1246,7 @@ inline bool isPure(Op o) {
            b(Op::BuildError) | b(Op::SlotEnd) | b(Op::Bsp) | b(Op::Fp) | b(Op::Pc) | b(Op::MemCopy) |
            b(Op::MemSet) | b(Op::Asm) | b(Op::AtomicRmw) | b(Op::AtomicCmpXchg) |
            b(Op::Alloca) | b(Op::StackSave) | b(Op::StackRestore) | b(Op::EhPtr) | b(Op::EhSel) |
-           b(Op::Safepoint);
+           b(Op::Safepoint) | b(Op::PatchJmp) | b(Op::LoadTrap) | b(Op::StoreTrap);
   };
   static constexpr u64 IMPURE[3] = {m(0), m(1), m(2)};
   u32 v = (u32)o;
@@ -1253,6 +1274,7 @@ inline void irAddEdge(Block* from, Block* to) {
   to->preds.push(from);
 }
 Inst* irEmitBr(IRFunc* f, Block* from, Block* to, const Loc& loc);
+Inst* irEmitPatchJmp(IRFunc* f, Block* from, Block* fallback, u32 tag, const Loc& loc = IRFunc::zeroLoc);
 Inst* irEmitCondBr(IRFunc* f, Block* from, Inst* cond, Block* t, Block* e, const Loc& loc);
 Block* irBlockAfter(IRFunc* f, Block* after, const Block* like = nullptr);
 Inst* irCloneInst(IRFunc* f, Inst* i, Block* b, const Vec<Block*>* bm = nullptr, bool push = false);
@@ -1274,9 +1296,9 @@ void dropMarkers(IRFunc* f, Inst* x, u32 bits, Vec<u8>& seen);
 // values from it, merged by phis there where they differ
 Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, const Loc& loc);
 // counts changes of operands and uses (the helpers below), for irCleanup
-extern u64 irEpoch;
+extern thread_local u64 irEpoch;
 // counts changes to memory ops, calls, or address expressions, for Opt::loads()
-extern u64 memEpoch;
+extern thread_local u64 memEpoch;
 inline bool isMemOrAddrOp(Op o) {
   static_assert((u32)Op::COUNT <= 192, "Op::COUNT exceeds 192-bit mask");
   constexpr auto m = [](u32 hi) constexpr -> u64 {
@@ -1285,6 +1307,7 @@ inline bool isMemOrAddrOp(Op o) {
       return (v >> 6) == hi ? (1ull << (v & 63)) : 0ull;
     };
     return b(Op::Load) | b(Op::Store) | b(Op::VLoad) | b(Op::VStore) |
+           b(Op::LoadTrap) | b(Op::StoreTrap) |
            b(Op::Call) | b(Op::CallInd) | b(Op::Syscall) | b(Op::MemCopy) |
            b(Op::MemSet) | b(Op::Asm) | b(Op::AtomicRmw) | b(Op::AtomicCmpXchg) |
            b(Op::VaStack) | b(Op::VaSaved) | b(Op::Alloca) | b(Op::StackSave) |

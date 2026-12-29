@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "graph.h"
 
-DomScratch domScratch;
+thread_local DomScratch domScratch;
 
 void DomScratch::trim() {
   trimVec(num);
@@ -53,7 +53,7 @@ void DomScratch::solve(Vec<i32>& idom) {
 }
 
 void graphIntervals(const Vec<i32>& idom, u32 root, Vec<u32>& in, Vec<u32>& out) {
-  static Vec<i32> kid, sib;
+  static thread_local Vec<i32> kid, sib;
   u32 n = idom.n, t = 0;
   in.assign(n, 0);
   out.assign(n, 0);

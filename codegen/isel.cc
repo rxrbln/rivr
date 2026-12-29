@@ -2570,6 +2570,8 @@ void ISel::run() {
   mf.file = f.loc.file;
   mf.hasAlloca = f.hasAlloca;
   mf.hasEh = f.hasEh;
+  mf.hasTraps = f.hasTraps;
+  mf.jitCC = (f.abi.cc ? f.abi.cc : M.cc) == CC_JIT;
   mf.returnsTwice = f.returnsTwice;
   if (mf.hasAlloca)
     for (Block* b : f.blocks)
@@ -2880,6 +2882,20 @@ void ISel::run() {
           cb->weight.push(0.0);
       }
     }
+    if (f.hasTraps)
+      for (Inst* ti : b->insts)
+        if (!ti->dead && (ti->op == Op::LoadTrap || ti->op == Op::StoreTrap) && ti->tgt[0]) {
+          u32 sid = ti->tgt[0]->id;
+          mf.blocks[sid].isEhPad = true;
+          u32 j = 0;
+          for (; j < cb->succs.n && cb->succs[j] != sid; j++)
+            ;
+          if (j == cb->succs.n) {
+            cb->succs.push(sid);
+            if (cb->weight.n)
+              cb->weight.push(0.0);
+          }
+        }
   }
   // a return block that only sibling calls reached is left empty
   if (anyTail)

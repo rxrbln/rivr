@@ -214,12 +214,19 @@ ARM::ARM(bool macos, bool krnl) {
 }
 
 void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  // aux: bits 0-7 for x0-x7, bits 8-15 for v0-v7, bit 16 for x8
+  // aux: bits 0-7 for x0-x7, bits 8-15 for v0-v7, bit 16 for x8, bit 17 for x9, bit 18 for x10, bit 19 CC_JIT clobber
   static constexpr u8 regs[] = {X0, X0 + 1, X0 + 2, X0 + 3, X0 + 4, X0 + 5, X0 + 6, X0 + 7,
-                                V0, V0 + 1, V0 + 2, V0 + 3, V0 + 4, V0 + 5, V0 + 6, V0 + 7, X8};
+                                V0, V0 + 1, V0 + 2, V0 + 3, V0 + 4, V0 + 5, V0 + 6, V0 + 7, X8, X0 + 9, X0 + 10};
   static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0xffffu};
-  if (stdOperands(m, co, uses, defs, clobber))
+  if (stdOperands(m, co, uses, defs, clobber)) {
+    if ((m.op == P_CALL || m.op == P_CALLR) && (m.aux & (1u << 19))) {
+      for (u32 r = 19; r <= 29; r++)
+        defs.push(r);
+      for (u32 r = 8; r <= 15; r++)
+        defs.push(V0 + r);
+    }
     return;
+  }
   if (m.op >= LDPW && m.op <= STPQ && (m.aux & 3))
     defs.push(m.r[m.op >= STPW ? 0 : 2]);
   switch (m.op) {

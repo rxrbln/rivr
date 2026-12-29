@@ -416,6 +416,19 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::MemSet:
   case Op::AtomicCmpXchg: lo = hi = 3; return;
   case Op::LtC: lo = hi = 4; return;
+  case Op::PatchJmp:
+    lo = hi = 0;
+    return;
+  case Op::LoadTrap:
+  case Op::VShuffle:
+  case Op::VByteShiftL:
+  case Op::VByteShiftR:
+    lo = hi = 1;
+    return;
+  case Op::StoreTrap:
+  case Op::VInsertLane:
+    lo = hi = 2;
+    return;
   case Op::Safepoint:
     lo = 0;
     hi = ~0u;

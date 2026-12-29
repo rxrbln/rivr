@@ -258,8 +258,8 @@ RIVR_NOINLINE static void checkDefined(MFunc& mf, Target& T, IRFunc* f) {
   u32 nv = mf.nvregs - VREG0;
   if (!nv)
     return;
-  static Vec<u8> state;
-  static Vec<u32> uses, defs, pending, readIn;
+  static thread_local Vec<u8> state;
+  static thread_local Vec<u32> uses, defs, pending, readIn;
   state.assign(nv, 0);
   readIn.assign(nv, 0);
   pending.clear();
@@ -1093,7 +1093,7 @@ static void trimMFunc(MFunc& mf, Vec<MBlock>& blockPool) {
 }
 
 RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, IRFunc* f, const IRStats* stats,
-                                      Vec<RegSet>& known) {
+                                      Vec<RegSet>& known, bool baseline = false) {
   u32 expanded = 0, vectors = 0;
   if (stats)
     for (Block* b : f->blocks)
@@ -1103,8 +1103,8 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
           vectors += isVecTy(i->ty);
         }
   splitCriticalEdges(M, f);
-  static MFunc mf;
-  static Vec<MBlock> blockPool;
+  static thread_local MFunc mf;
+  static thread_local Vec<MBlock> blockPool;
   mf.blocks.clear();
   for (u32 k = 0; k < f->blocks.n && blockPool.n; k++) {
     mf.blocks.push(std::move(blockPool.back()));
@@ -1117,7 +1117,8 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   mf.vsub.clear();
   mf.slots.clear();
   mf.outArgs = mf.argHome = 0;
-  mf.hasCalls = mf.hasAlloca = mf.hasEh = mf.returnsTwice = mf.scalableSlots = mf.wideVec = false;
+  mf.hasCalls = mf.hasAlloca = mf.hasEh = mf.returnsTwice = mf.scalableSlots = mf.wideVec = mf.jitCC = mf.hasTraps = false;
+  mf.baseline = baseline;
   mf.window = RegSet{};
   mf.loopAlign = mf.loopPad = mf.fetch = mf.fetchBlock = 0;
   mf.callWord = false;
@@ -1166,14 +1167,15 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
       }
   if (opt.verifyMir)
     verifyMIR(T, M, mf, false);
-  deadDefs(mf, T);
-  if (opt.optLevel >= 2 && opt.optSize < 2 && !opt.jitFast)
+  if (!baseline)
+    deadDefs(mf, T);
+  if (!baseline && opt.optLevel >= 2 && opt.optSize < 2 && !opt.jitFast)
     hoistInvariants(mf, T);
   if (opt.dumpMir)
     printMFunc(T, M, mf, stdout);
-  if (opt.optLevel || opt.verifyMir)
+  if (!baseline && (opt.optLevel || opt.verifyMir))
     checkDefined(mf, T, f);
-  if (mf.hasCalls && known.n) {
+  if (!baseline && mf.hasCalls && known.n) {
     mf.callPreserved = preservedRegs(T, mf, known, true);
     mf.callKnown = opt.optLevel >= 2 && regSetAny(T.ri.localRegs) ? &known : nullptr;
   }
@@ -1181,24 +1183,25 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   u32 slots = regalloc(mf, T, stats ? &spill : nullptr);
   T.afterAlloc(mf);
   mf.cfgChanged();
-  if (opt.optLevel)
+  if (!baseline && opt.optLevel)
     fuseSpills(mf, T, slots);
-  if (opt.optLevel && !opt.jitFast)
+  if (!baseline && opt.optLevel && !opt.jitFast)
     mergeTails(mf, T);
   if (opt.verifyMir)
     verifyMIR(T, M, mf, true);
   u64 est[2] = {0, 0};
-  if (opt.cpu && opt.optLevel && schedule(mf, T, *opt.cpu, opt.schedStats ? est : nullptr) && opt.schedStats)
+  if (!baseline && opt.cpu && opt.optLevel && schedule(mf, T, *opt.cpu, opt.schedStats ? est : nullptr) && opt.schedStats)
     fprintf(stderr, "%s: %llu -> %llu cycles\n", S(f->name), (unsigned long long)est[0], (unsigned long long)est[1]);
-  shareTempSlots(mf);
+  if (!baseline)
+    shareTempSlots(mf);
   if (M.debug)
     markSpillWrites(mf, T);
   T.finalize(mf);
   mf.cfgChanged();
   mf.cfaFromSP = (T.stackUp ? -mf.frameSize : mf.frameSize) + T.cfaEntry;
-  if (opt.optLevel)
+  if (!baseline && opt.optLevel)
     placeBlocks(mf, T);
-  if (opt.optLevel >= 2 && !opt.optSize && !opt.jitFast)
+  if (!baseline && opt.optLevel >= 2 && !opt.optSize && !opt.jitFast)
     duplicateTails(mf, T);
   if (M.debug)
     debugLocations(mf, T);
@@ -2445,6 +2448,8 @@ static void fillDefaultAbi(const IRModule& M, IRFunc* f) {
       a.size = 8;
     else if (ty == IT_I32)
       a.size = 4;
+    else if (isVecTy(ty))
+      a.size = 16;
     else
       a.size = M.wordBits / 8;
   };
@@ -2455,7 +2460,7 @@ static void fillDefaultAbi(const IRModule& M, IRFunc* f) {
   AbiArg ret;
   scalarArg(ret, f->retTy);
   AbiSig sig;
-  abiSignature(M, params, ret, sig);
+  abiSignature(M, params, ret, sig, f->variadic, f->abi.cc);
   f->abi.locs = std::move(sig.locs);
   f->abi.rets = std::move(sig.rets);
   f->abi.locFirst = std::move(sig.locFirst);
@@ -2639,6 +2644,87 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
         g.sect = Global::NONE;
       }
   emitDataSections(M, T, opt, o, lib);
+}
+
+bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
+  if (!f || !f->blocks.n)
+    return false;
+  struct Guard {
+    Target& T;
+    bool jit;
+    ~Guard() {
+      T.jit = jit;
+      clearFatalTrap();
+    }
+  } guard{T, T.jit};
+  T.jit = true;
+  resetDiagErrors();
+  jmp_buf jb;
+  setFatalTrap(&jb, nullptr);
+  if (setjmp(jb) != 0)
+    return false;
+
+  CompileOptions opt;
+  bool baseline = optLevel < 0;
+  opt.optLevel = optLevel > 0 ? (u32)optLevel : 0u;
+  opt.jitFast = (optLevel == 1);
+  opt.startStub = false;
+
+  u64 features = T.features & ~opt.noFeatures;
+  configureIRModule(M, T, opt, features, false);
+  M.wholeProgram = false;
+  for (IRFunc* g : M.funcs) {
+    fillDefaultAbi(M, g);
+    g->imported = !g->blocks.n && g->text < 0;
+  }
+
+  if (f->slots.n)
+    alignSlots(M, f);
+  if (T.longDouble >= RF_QUAD)
+    legalizeQuad(M, f);
+  if (T.softFloat || T.softDouble) {
+    expandHalf(M, f);
+    lowerSoftFloat(M, f, T.softDouble);
+    softFloatSigs(M, T.softDouble);
+  }
+  if (T.fpAligned || !(M.features & FT_MISALIGNED))
+    misalignedFloats(M, f);
+  if (T.wordBits() < 64)
+    legalize(M, f);
+
+  if (optLevel > 0) {
+    signedSteps(M, f);
+    optimize(M, f, (u32)optLevel);
+  }
+  if (baseline) {
+    if (M.tlsBlock >= 0)
+      lowerTls(M, f);
+    expand(M, f);
+    expandProducts(M, f);
+    expandLoneSwaps(M, f);
+    if (f->hasEh)
+      demoteOverPads(M, f);
+  } else {
+    expandFunc(M, f, opt.optLevel);
+  }
+
+  out.ir = &M;
+  for (Sym s : M.imports)
+    out.imports.push(s);
+  if (out.funcs.n < M.funcs.n)
+    out.funcs.resize(M.funcs.n);
+  Vec<RegSet> known;
+  codegenFunc(M, T, opt, out, f, nullptr, known, baseline);
+  for (u32 k = 0; k < M.funcs.n; k++)
+    if (ObjFunc& of = out.funcs[k]; !of.emitted) {
+      of.name = M.funcs[k]->name;
+      of.weak = M.funcs[k]->weak;
+    }
+  callIslands(T, out, true);
+  T.finishText(out);
+  if (M.globals.n)
+    emitDataSections(M, T, opt, out, true);
+  return true;
 }
 
 #ifndef RIVR_NO_FRONT

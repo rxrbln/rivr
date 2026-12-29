@@ -12,7 +12,9 @@
 #include "comp/ir.h"
 #include <algorithm>
 #include <atomic>
+#if defined(__STDC_HOSTED__) && __STDC_HOSTED__ && !defined(RIVR_NO_THREADS)
 #include <mutex>
+#endif
 #ifdef _MSC_VER
 #include <float.h>
 #endif
@@ -875,6 +877,24 @@ const SafepointEntry* JitImage::lookupSafepoint(const Obj& o, const void* pc) co
   return lo < o.safepoints.n && o.safepoints[lo].off == off ? &o.safepoints[lo] : nullptr;
 }
 
+const TrapSite* JitImage::lookupTrap(const Obj& o, const void* pc) const {
+  if (!base || !o.trapTable.n)
+    return nullptr;
+  u64 addr = (u64)(uintptr_t)pc;
+  if (addr < L.textVA)
+    return nullptr;
+  u64 off = addr - L.textVA;
+  u32 lo = 0, hi = o.trapTable.n;
+  while (lo < hi) {
+    u32 mid = lo + (hi - lo) / 2;
+    if (o.trapTable[mid].faultOff < off)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  return lo < o.trapTable.n && o.trapTable[lo].faultOff == off ? &o.trapTable[lo] : nullptr;
+}
+
 bool JitImage::patchGot(const char* name, void* newAddr) {
   if (!name)
     return false;
@@ -899,21 +919,52 @@ bool JitImage::patchCall(const char* name, void* newAddr) {
   return any;
 }
 
-bool jitPatchRel32(void* site, void* target) {
-  if (!site || !target)
+bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {
+  if (!rwSite || !rxSite || !rxTarget)
     return false;
-  u8* p = (u8*)site;
-  if (p[0] != 0xE8 && p[0] != 0xE9)
+#if defined(__x86_64__) || defined(__i386__)
+  u8* rw = (u8*)rwSite;
+  if (rw[0] != 0xE8 && rw[0] != 0xE9)
     return false;
-  i64 d = (i64)(uintptr_t)target - (i64)(uintptr_t)(p + 5);
+  i64 d = (i64)(uintptr_t)rxTarget - ((i64)(uintptr_t)rxSite + 5);
   if (d < -(1ll << 31) || d > (1ll << 31) - 1)
     return false;
   i32 rel = (i32)d;
-  memcpy(p + 1, &rel, 4);
-  flushCode(p, 5);
+  memcpy(rw + 1, &rel, 4);
+  flushCode(rw, 5);
+  if (rxSite != rwSite)
+    flushCode((u8*)(uintptr_t)rxSite, 5);
   return true;
+#elif defined(__aarch64__)
+  u32* rw = (u32*)rwSite;
+  u32 orig = *rw;
+  u32 op = orig & 0xFC000000u;
+  if (op != 0x14000000u && op != 0x94000000u)
+    return false;
+  i64 d = (i64)(uintptr_t)rxTarget - (i64)(uintptr_t)rxSite;
+  if ((d & 3) != 0 || d < -(1ll << 27) || d >= (1ll << 27))
+    return false;
+  u32 insn = op | ((u32)(d >> 2) & 0x03FFFFFFu);
+#ifndef _MSC_VER
+  __atomic_store_n(rw, insn, __ATOMIC_RELEASE);
+#else
+  *rw = insn;
+#endif
+  flushCode((u8*)rw, 4);
+  if (rxSite != rwSite)
+    flushCode((u8*)(uintptr_t)rxSite, 4);
+  return true;
+#else
+  (void)rwSite;
+  (void)rxSite;
+  (void)rxTarget;
+  return false;
+#endif
 }
 
+bool jitPatchRel32(void* site, void* target) { return jitPatchBranch(site, site, target); }
+
+#if defined(__STDC_HOSTED__) && __STDC_HOSTED__ && !defined(RIVR_NO_THREADS)
 static std::recursive_mutex& jitGlobalMutex() {
   static std::recursive_mutex m;
   return m;
@@ -921,14 +972,32 @@ static std::recursive_mutex& jitGlobalMutex() {
 
 JitCompileGuard::JitCompileGuard() { jitGlobalMutex().lock(); }
 JitCompileGuard::~JitCompileGuard() { jitGlobalMutex().unlock(); }
+#else
+static std::atomic<uintptr_t> jitGlobalOwner{0};
+static thread_local u32 jitGlobalDepth = 0;
+
+JitCompileGuard::JitCompileGuard() {
+  uintptr_t me = (uintptr_t)&jitGlobalDepth;
+  if (jitGlobalDepth++)
+    return;
+  uintptr_t expected = 0;
+  while (!jitGlobalOwner.compare_exchange_weak(expected, me, std::memory_order_acquire, std::memory_order_relaxed))
+    expected = 0;
+}
+
+JitCompileGuard::~JitCompileGuard() {
+  if (--jitGlobalDepth == 0)
+    jitGlobalOwner.store(0, std::memory_order_release);
+}
+#endif
 
 bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& img, Obj& o, StrBuf* err,
                   const Vec<JitSym>* hostSyms, const Vec<const char*>* needed, JitCodeCache* cache) {
   JitCompileGuard lock;
-  struct Unlock {
+  struct Guard {
     Target& T;
     bool jit;
-    ~Unlock() {
+    ~Guard() {
       T.jit = jit;
       clearFatalTrap();
     }

@@ -167,6 +167,16 @@ struct SafepointEntry {
   u32 locCnt;  // count in Obj::safepointLocs
 };
 
+struct PatchSite {
+  u32 codeOff;  // byte offset in Obj::text of patchable branch (E9 rel32 / b imm26)
+  u32 tag;      // user-defined tag from Op::PatchJmp aux
+};
+
+struct TrapSite {
+  u32 faultOff;    // byte offset in Obj::text of faulting load/store instruction
+  u32 handlerOff;  // byte offset in Obj::text of trap handler block
+};
+
 struct Obj {
   Vec<u8> text;
   Vec<u32> literalWords;  // offsets of inline data words for ELF mapping symbols
@@ -207,6 +217,8 @@ struct Obj {
   Vec<LineRow> lines;
   Vec<SafepointEntry> safepoints;
   Vec<SafepointLoc> safepointLocs;
+  Vec<PatchSite> patchSites;
+  Vec<TrapSite> trapTable;
   Vec<i64> fdesc;                 // per function: its descriptor in relro, -1 none
   bool importWords = false;       // IRModule::dynamic: words of imported functions' addresses hold these, not the PLT stubs'
   i32 got = -1;                   // ObjTarget::mipsDynamic: the global of the GOT's reserved words, its entries after
