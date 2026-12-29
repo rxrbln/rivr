@@ -148,6 +148,8 @@ static const CBuiltin builtins[] = {
                                                                                                                                                 {"expect", BK_ELSEWHERE},
     {"expect_with_probability", BK_ELSEWHERE},
     {"unreachable", BK_ELSEWHERE},
+    {"__clear_cache", BK_ELSEWHERE},
+    {"ia32_pause", BK_ELSEWHERE},
     {"trap", BK_ELSEWHERE},
     {"prefetch", BK_ELSEWHERE},
     {"constant_p", BK_ELSEWHERE},
@@ -999,7 +1001,8 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
 
 }  // namespace rivr_c
 
-bool cHasBuiltin(Sym s) {
+bool cHasBuiltin(Sym s, bool cxx) {
   std::string_view n = S(s), pre = "__builtin_";
-  return rivr_c::builtinOf(s).b || rivr_c::CParser::cxxIsTypeTraitName(n) || (n.substr(0, pre.size()) == pre && rivr_c::isOverflow(n.substr(pre.size())));
+  return rivr_c::builtinOf(s).b || rivr_c::CParser::isAtomicBuiltin(n) || (cxx ? rivr_c::CParser::cxxIsTypeTraitName(n) : n == "__builtin_choose_expr" || n == "__builtin_types_compatible_p") ||
+         (n.substr(0, pre.size()) == pre && rivr_c::isOverflow(n.substr(pre.size())));
 }

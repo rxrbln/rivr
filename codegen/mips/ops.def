@@ -108,7 +108,7 @@ OP(MOVN,       "movn",       scOp(OC_ALU),      EF_R,     0x0b)
 OP(MOVZ,       "movz",       scOp(OC_ALU),      EF_R,     0x0a)
 // aux = arguments; -errno on errors
 OP(SYSCALL,    "syscall",    0,                 0,        0,  OF_IMP)
-// fixed A0=ptr, A1=val -> V0=old, clobbers V1; aux=size (4|8), imm=subOp (FENCE_OP: sync only)
+// fixed A0=ptr, A1=val -> V0=old, clobbers V1; aux=size (4|8), imm=subOp (AO_FENCE: sync only)
 OP(ATOMIC_RMW, "atomic.rmw", 0,                 0,        0,  OF_IMP)
 // fixed A0=ptr, A1=exp (sign extended), A2=des -> V0=old, clobbers V1; aux=size
 OP(ATOMIC_CAS, "atomic.cas", 0,                 0,        0,  OF_IMP)

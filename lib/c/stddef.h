@@ -8,14 +8,19 @@ typedef __PTRDIFF_TYPE__ ptrdiff_t;
 #ifndef __cplusplus
 typedef __WCHAR_TYPE__ wchar_t;
 #endif
-typedef struct {
-#if __SIZEOF_POINTER__ == 8
-  _Alignas(16) long long ll;
+#if defined(__APPLE__)
+typedef long double max_align_t;
+#elif defined(_WIN32)
+typedef double max_align_t;
 #else
-  long long ll;
+typedef struct {
+  long long ll __attribute__((__aligned__(__alignof__(long long))));
+  long double ld __attribute__((__aligned__(__alignof__(long double))));
+#ifdef __i386__
+  char f128[16] __attribute__((__aligned__(16)));
 #endif
-  double d;
 } max_align_t;
+#endif
 #if __STDC_VERSION__ >= 202311L
 typedef typeof(nullptr) nullptr_t;
 #define unreachable() __builtin_unreachable()

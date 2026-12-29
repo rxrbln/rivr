@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import sys;
+import std.ioctl;
 
 // Linux F_SETLK uses native long offsets. A zero length includes future writes.
 struct FileLock {
@@ -15,8 +16,7 @@ struct FileLock {
 
 pub fn i64 lock_file(i64 fd, bool shared) {
     // Alpha and SPARC use 8 for F_SETLK. They and PA-RISC number locks from one.
-    bool alt = SIGACT_ABI == 3 || (SIGACT_ABI == 1 && EAGAIN == 35);
-    bool hppa = SIGACT_ABI == 1 && O_CREAT == 0x100;
+    bool alt = UAPI == UAPI_SPARC || UAPI == UAPI_ALPHA, hppa = UAPI == UAPI_HPPA;
     FileLock q = {};
     q.type = (alt || hppa) as i16 + (!shared) as i16;
     syscall(NR_FCNTL, fd, if (alt) 8 else 6, &q)

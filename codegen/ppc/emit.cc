@@ -173,7 +173,7 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     defs.push(R3);
     clobber = true;
   } else if (m.op == ATOMIC_RMW) {
-    if (m.imm != FENCE_OP) {
+    if (m.imm != AO_FENCE) {
       uses.push(R3);
       uses.push(R3 + 1);
       defs.push(R3);
@@ -1003,9 +1003,9 @@ struct PpcEmitter : Emitter {
       break;
     case ATOMIC_RMW: {
       // sync before sequentially consistent accesses, else lwsync
-      bool light = m.imm == FENCE_OP && m.aux != FENCE_SEQ_CST && m.aux != FENCE_PRE_LOAD && m.aux != FENCE_PRE_STORE_SC;
+      bool light = m.imm == AO_FENCE && m.aux != FENCE_SEQ_CST && m.aux != FENCE_PRE_LOAD && m.aux != FENCE_PRE_STORE_SC;
       b32(light ? 0x7C2004AC : 0x7C0004AC);
-      if (m.imm == FENCE_OP)
+      if (m.imm == AO_FENCE)
         break;
       u32 sz = m.aux;
       if (sz < 4 || (w32 && sz == 8))
@@ -1013,13 +1013,13 @@ struct PpcEmitter : Emitter {
       u32 r4 = R3 + 1, r5 = R3 + 2, r6 = R3 + 3;
       bool d64 = sz == 8;
       b32(xform(r5, 0, R3, d64 ? 84 : 20));  // ldarx/lwarx r5, 0, r3
-      if (m.imm == 0x00)
+      if (m.imm == AO_ADD)
         b32(xform(r6, r5, r4, 266));  // add r6, r5, r4
-      else if (m.imm == 0x40)
+      else if (m.imm == AO_OR)
         b32(xform(r5, r6, r4, 444));  // or r6, r5, r4
-      else if (m.imm == 0x50)
+      else if (m.imm == AO_AND)
         b32(xform(r5, r6, r4, 28));  // and r6, r5, r4
-      else if (m.imm == 0xa0)
+      else if (m.imm == AO_XOR)
         b32(xform(r5, r6, r4, 316));  // xor r6, r5, r4
       else
         b32(xform(r4, r6, r4, 444));               // mr r6, r4

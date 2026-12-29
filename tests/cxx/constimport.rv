@@ -1,0 +1,4 @@
+// rivr - a DLL's function of constimport.cc
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+pub fn i32 third(i32 x) return syscall("kernel32.dll!MulDiv", x, 1, 3) as i32;

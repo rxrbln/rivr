@@ -8,3 +8,4 @@ import generic;
 
 pub const i64 O_DIRECTORY = 0x10000;
 pub const i64 SIGACT_ABI = 1;
+pub const i64 UAPI = 0;

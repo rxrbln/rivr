@@ -10,6 +10,15 @@ target_arch() {
 	hppa) echo parisc ;; hppa64) echo parisc64 ;; *) echo $1 ;; esac
 }
 
+# tests/'s simulators of the targets $1 (or of configurations TARGET/...)
+build_sims() {
+	for s in avr bfin i860 bpf; do
+		case " $1" in *" $s "* | *" $s" | *" $s/"* | *" ${s}el"* | *" ${s}eb"*)
+			[ build/${s}run -nt tests/${s}run.cc ] || ${CXX:-g++} -O2 -std=c++17 -Wall -o build/${s}run tests/${s}run.cc || exit 1 ;;
+		esac
+	done
+}
+
 # objs/ with the emulators, in a worktree also the main checkout's
 OBJS=objs
 [ -d $OBJS ] || OBJS=$(git rev-parse --git-common-dir 2> /dev/null)/../objs

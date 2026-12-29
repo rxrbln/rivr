@@ -125,8 +125,7 @@ RIVR_NOINLINE u64 knownZeroBits(Inst* i, u32 wordBits, bool widths) {
 bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 imm) {
   if (op == Op::RotL || op == Op::RotR) {
     if (isC(a) && isC(b)) {
-      i64 r = foldRot(op, a->imm, b->imm, imm);
-      s.k = canonTy(r, a->ty, wordBits);
+      s.k = foldRot(op, a->ty, a->imm, b->imm, imm, wordBits);
       s.known = true;
       return true;
     }

@@ -252,7 +252,7 @@ void ARM32::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
       uses.push(R0 + k);
     uses.push(R7);
     defs.push(R0);
-  } else if (m.op == ATOMIC_RMW && m.imm == FENCE_OP) {
+  } else if (m.op == ATOMIC_RMW && m.imm == AO_FENCE) {
     defs.push(R12);
   } else if (m.op == ATOMIC_CAS || m.op == ATOMIC_RMW) {
     u32 n = m.op == ATOMIC_CAS ? 3 : 2;
@@ -355,7 +355,7 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   }
   if (m.pred)
     s.uses.push(FLAGS);
-  if ((m.aux & AUX_S) || m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != FENCE_OP))
+  if ((m.aux & AUX_S) || m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != AO_FENCE))
     s.defs.push(FLAGS);
 }
 
@@ -1317,16 +1317,16 @@ struct A32Emitter : Emitter {
           b32(0xF57FF05B);
       };
       barrier();
-      if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
+      if (m.op == ATOMIC_RMW && m.imm == AO_FENCE)
         break;
       // ldrexb/strexb and ldrexh/strexh (ARMv6K) for bytes and halfwords
       u32 sz = m.aux, ex = sz == 1 ? 0x00400000u : sz == 2 ? 0x00600000u
                                                            : 0u;
       if (m.op == ATOMIC_RMW) {
-        u32 op = m.imm == 0x00 ? 0x00800000u : m.imm == 0x40 ? 0x01800000u
-                                           : m.imm == 0x50   ? 0x00000000u
-                                           : m.imm == 0xa0   ? 0x00200000u
-                                                             : 0x01A00000u;
+        u32 op = m.imm == AO_ADD ? 0x00800000u : m.imm == AO_OR ? 0x01800000u
+                                             : m.imm == AO_AND  ? 0x00000000u
+                                             : m.imm == AO_XOR  ? 0x00200000u
+                                                                : 0x01A00000u;
         w(AL, ex | 0x01900F9F | 2 << 12);                              // ldrex r2, [r0]
         w(AL, op | (op == 0x01A00000u ? 0 : 2u << 16) | 3 << 12 | 1);  // add/orr/and/eor r3, r2, r1; mov r3, r1
         w(AL, ex | 0x01800F90 | 12 << 12 | 3);                         // strex r12, r3, [r0]

@@ -52,6 +52,7 @@ pub const i64 SIGUSR2 = 31;
 pub const i64 SA_RESTART = 2;
 pub const i64 SIGSET_SIZE = 8;
 pub const i64 SIGACT_ABI = 3;
+pub const i64 UAPI = 3;
 pub const bool DRIVE_PATHS = false;
 
 pub const i64 SOCK_STREAM = 1;

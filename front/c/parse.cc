@@ -668,16 +668,90 @@ static const char* const missingAttrs[] = {
     "ms_struct", "naked", "pcs", "regparm", "scalar_storage_order", "signal", "stdcall", "symver", "target_clones", "thiscall", "thread",
     "weakref"};
 
-// one attribute, its name read already, with its arguments
-void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
-  std::string_view s = S(name);
-  if (s.size() > 4 && s.substr(0, 2) == "__" && s.substr(s.size() - 2) == "__")
-    s = s.substr(2, s.size() - 4);
+static constexpr struct {
+  std::string_view s;
+  bool Spec::* flag;
+} flagAttrs[] = {{"constructor", &Spec::ctor}, {"destructor", &Spec::dtor}, {"always_inline", &Spec::alwaysInline}, {"noinline", &Spec::noinline}, {"returns_twice", &Spec::returnsTwice}, {"const", &Spec::isConst}, {"pure", &Spec::isPure}, {"packed", &Spec::packed}, {"may_alias", &Spec::mayAlias}, {"gnu_inline", &Spec::gnuInline}, {"no_unique_address", &Spec::overlaps}, {"transparent_union", &Spec::transparent}, {"cdecl", &Spec::cConv}};
+// with a branch of their own in CParser::attribute
+enum Attr : u8 { AT_OTHER,
+                 AT_ALIGNED,
+                 AT_VECTOR_SIZE,
+                 AT_SECTION,
+                 AT_MODE,
+                 AT_CLEANUP,
+                 AT_REGPARM,
+                 AT_SELECTANY,
+                 AT_THREAD,
+                 AT_WEAK,
+                 AT_INIT_PRIORITY,
+                 AT_DEFAULT };  // what the target does without it
+
+static Attr attrOf(std::string_view s, const Target& T, bool cxx) {
   static constexpr struct {
     std::string_view s;
-    bool Spec::* flag;
-  } flags[] = {{"constructor", &Spec::ctor}, {"destructor", &Spec::dtor}, {"always_inline", &Spec::alwaysInline}, {"noinline", &Spec::noinline}, {"returns_twice", &Spec::returnsTwice}, {"const", &Spec::isConst}, {"pure", &Spec::isPure}, {"packed", &Spec::packed}, {"may_alias", &Spec::mayAlias}, {"gnu_inline", &Spec::gnuInline}, {"no_unique_address", &Spec::overlaps}, {"transparent_union", &Spec::transparent}, {"cdecl", &Spec::cConv}};
-  for (auto& f : flags)
+    Attr a;
+  } as[] = {{"aligned", AT_ALIGNED}, {"align", AT_ALIGNED}, {"vector_size", AT_VECTOR_SIZE}, {"section", AT_SECTION}, {"mode", AT_MODE}, {"weak", AT_WEAK}};
+  for (auto& x : as)
+    if (s == x.s)
+      return x.a;
+  if (s == "cleanup" && !cxx)
+    return AT_CLEANUP;
+  if (s == "init_priority" && cxx)
+    return AT_INIT_PRIORITY;
+  if (s == "regparm" && T.cc == CC_I386 && !T.pe)
+    return AT_REGPARM;
+  if (s == "selectany" && T.pe)
+    return AT_SELECTANY;
+  if (s == "thread" && T.pe)
+    return AT_THREAD;
+  // the functions' convention without it, 64-bit targets have only one; what a DLL has needs no mark
+  if (((s == "stdcall" || s == "dllimport" || s == "dllexport") && T.pe) ||
+      ((s == "stdcall" || s == "fastcall" || s == "thiscall" || s == "regparm") && T.cc != CC_I386))
+    return AT_DEFAULT;
+  return AT_OTHER;
+}
+
+// __name__ is name
+static std::string_view attrName(std::string_view s) {
+  return s.size() > 4 && s.substr(0, 2) == "__" && s.substr(s.size() - 2) == "__" ? s.substr(2, s.size() - 4) : s;
+}
+
+template <size_t N>
+static bool among(const char* const (&names)[N], std::string_view s) {
+  for (const char* n : names)
+    if (s == n)
+      return true;
+  return false;
+}
+
+}  // namespace rivr_c
+
+// __has_attribute
+bool cHasAttribute(std::string_view s, const Target& T, bool cxx) {
+  s = rivr_c::attrName(s);
+  for (auto& f : rivr_c::flagAttrs)
+    if (s == f.s)
+      return true;
+  return rivr_c::attrOf(s, T, cxx) || rivr_c::among(rivr_c::adviceAttrs, s);
+}
+
+namespace rivr_c {
+
+// (N) of the attributes that order what runs before main, lower ones first
+void CParser::priority(const Loc& al, u16* to) {
+  at++;
+  const i64 n = constInt("a priority");
+  expect(T_RPAREN);
+  if (n < 0 || n > Func::LAST_PRIORITY)
+    cError(al, "not a priority from 0 to %u", Func::LAST_PRIORITY);
+  if (to)
+    *to = (u16)n;
+}
+
+// one attribute, its name read already, with its arguments
+void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
+  std::string_view s = attrName(S(name));
+  for (auto& f : flagAttrs)
     if (s == f.s) {
       if (sp)
         sp->*f.flag = true;
@@ -687,20 +761,20 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
       }
       return;
     }
-  if (s == "aligned" || s == "align") {
+  const Attr a = attrOf(s, T, cxx);
+  if (a == AT_ALIGNED) {
     u32 n = cMaxAlign(T);
     if (accept(T_LPAREN)) {
-      i64 v = constInt("an alignment");
+      n = alignment(al);
       expect(T_RPAREN);
-      if (v <= 0 || (v & (v - 1)) || v > (1ll << 28))
-        cError(al, "not a valid alignment");
-      n = (u32)v;
+      if (!n)
+        cError(al, "not an alignment");
     }
     if (sp && n > sp->align)
       sp->align = n;
     return;
   }
-  if (s == "vector_size" && accept(T_LPAREN)) {
+  if (a == AT_VECTOR_SIZE && accept(T_LPAREN)) {
     if (vecAttr.line && (vecAttr.line != al.line || vecAttr.col != al.col))
       cError(vecAttr, "'vector_size' is not supported here");
     vecBytes = (u64)constInt("a size");
@@ -708,7 +782,7 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
     vecAttr = al;
     return;
   }
-  if (s == "section" && accept(T_LPAREN)) {
+  if (a == AT_SECTION && accept(T_LPAREN)) {
     if (k() != T_STR)
       cError(loc(), "expected a section name string");
     Sym sec = string()->sym;
@@ -717,14 +791,12 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
       sp->section = sec;
     return;
   }
-  if (s == "mode" && sp && sp->store == K_typedef && accept(T_LPAREN)) {
+  if (a == AT_MODE && sp && sp->store == K_typedef && accept(T_LPAREN)) {
     static constexpr struct {
       std::string_view s;
       u32 bytes;
     } modes[] = {{"QI", 1}, {"byte", 1}, {"HI", 2}, {"SI", 4}, {"DI", 8}, {"TI", 16}, {"TC", 32}};
-    std::string_view m = S(ident("a mode"));
-    if (m.size() > 4 && m.substr(0, 2) == "__" && m.substr(m.size() - 2) == "__")
-      m = m.substr(2, m.size() - 4);
+    std::string_view m = attrName(S(ident("a mode")));
     sp->mode = m == "word" ? T.wordBits() / 8 : m == "pointer" ? types.ptrBytes
                                                                : 0;
     for (auto& x : modes)
@@ -735,16 +807,14 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
     expect(T_RPAREN);
     return;
   }
-  if (s == "cleanup" && accept(T_LPAREN)) {
+  if (a == AT_CLEANUP && accept(T_LPAREN)) {
     Sym f = ident("a function");
     expect(T_RPAREN);
-    if (cxx)
-      cError(al, "the attribute 'cleanup' is not supported in C++ yet");
     if (sp)
       sp->cleanup = f;
     return;
   }
-  if (s == "regparm" && T.cc == CC_I386 && !T.pe && accept(T_LPAREN)) {
+  if (a == AT_REGPARM && accept(T_LPAREN)) {
     i64 n = constInt("a number of registers");
     expect(T_RPAREN);
     if (n < 0 || n > 3)
@@ -759,7 +829,7 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
       sp->regparm = (u8)n;
     return;
   }
-  if (s == "selectany" && T.pe) {
+  if (a == AT_SELECTANY) {
     if (sp)
       sp->selectAny = true;
     return;
@@ -768,20 +838,14 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
     sp->weak = true;
     return;
   }
-  // the functions' convention without it, 64-bit targets have only one; what a DLL has needs no mark
-  if (((s == "stdcall" || s == "dllimport" || s == "dllexport") && T.pe) ||
-      ((s == "stdcall" || s == "fastcall" || s == "thiscall" || s == "regparm") && T.cc != CC_I386)) {
+  if (a == AT_DEFAULT) {
     if (k() == T_LPAREN)
       skipParens();
     return;
   }
-  for (const char* m : missingAttrs)
-    if (s == m)
-      cError(al, "the attribute '%s' is not supported yet", m);
-  bool known = false;
-  for (const char* a : adviceAttrs)
-    known |= s == a;
-  if (!known)
+  if (among(missingAttrs, s) || (cxx && s == "cleanup"))
+    cError(al, "the attribute '%.*s' is not supported yet", (int)s.size(), s.data());
+  if (!among(adviceAttrs, s))
     warnAt(W_ATTRIBUTES, al, "unknown attribute '%s' ignored", S(name));
   if (k() == T_LPAREN)
     skipParens();
@@ -796,6 +860,14 @@ void CParser::transparentUnion(Type* t, const Loc& l) {
   if (!ok || !cs->members.n)
     cError(l, "the attribute 'transparent_union' needs a union of pointers");
   cs->transparent = true;
+}
+
+// a constant power of two, or 0
+u32 CParser::alignment(const Loc& l) {
+  const i64 n = constInt("an alignment");
+  if (n < 0 || (n & (n - 1)) || n > (i64)MAX_ALIGN)
+    cError(l, "not an alignment");
+  return (u32)n;
 }
 
 // t with the attributes of a typedef
@@ -989,13 +1061,10 @@ void CParser::specifiers(Spec& sp) {
       Loc al = loc();
       at++;
       expect(T_LPAREN);
-      i64 n = isType() ? (i64)typeName_()->align() : constInt("an alignment");
-      if (n < 0 || (n & (n - 1)) || n > 4096)
-        cError(al, "not an alignment");
+      const u32 n = isType() ? (u32)typeName_()->align() : alignment(al);
       if (k() != T_RPAREN)
         expect(T_RPAREN);
-      if ((u32)n > sp.align)
-        sp.align = (u32)n;
+      sp.align = std::max(sp.align, n);
       continue;
     }
     case K__Atomic:
@@ -1447,12 +1516,9 @@ void CParser::classAttrs(Spec& sp) {
     Loc al = loc();
     at++;
     expect(T_LPAREN);
-    i64 n = isType() ? (i64)typeName_()->align() : constInt("an alignment");
-    if (n < 0 || (n & (n - 1)) || n > 4096)
-      cError(al, "not an alignment");
+    const u32 n = isType() ? (u32)typeName_()->align() : alignment(al);
     expect(T_RPAREN);
-    if ((u32)n > sp.align)
-      sp.align = (u32)n;
+    sp.align = std::max(sp.align, n);
     attributes(&sp);
   }
 }
@@ -2974,10 +3040,10 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
       Type* t = tintptr();
       Expr* d = mkBin(T_MINUS, cast(a, t), cast(b, t), t, l);
       if (es <= 1)
-        return d;
+        return ranked(d, ct.diff);
       Expr* q = mkBin(T_SLASH, d, num(es, t, l), t, l);
       q->exact = true;
-      return q;
+      return ranked(q, ct.diff);
     }
     cError(l, "invalid operands %s and %s", tn(a->ty), tn(b->ty));
   }
@@ -3358,36 +3424,50 @@ Expr* CParser::atomRmw(Tok op, Expr* p, Type* t, Expr* x, bool post, const Loc& 
   return seq(ss, post ? atomBits(nameOf(old, at_), t) : nameOf(nw, at_));
 }
 
-Expr* CParser::atomicBuiltin(std::string_view s, const Loc& l) {
-  bool sync = s.substr(0, 7) == "__sync_", c11 = s.substr(0, 13) == "__c11_atomic_";
-  if (!sync && !c11 && s.substr(0, 9) != "__atomic_")
-    return nullptr;
-  std::string_view n = s.substr(sync ? 7 : c11 ? 13
-                                               : 9);
-  // fetch_OP and OP_fetch (__sync_: fetch_and_OP and OP_and_fetch)
+// a __atomic_, __sync_ or __c11_atomic_ builtin: name without its prefix, op of fetch_OP
+// (post) and OP_fetch, in __sync_ fetch_and_OP and OP_and_fetch
+struct AtomicName {
+  bool known = false, sync = false, c11 = false, post = false;
+  Tok op = T_EOF;
+  std::string_view name;
+};
+static AtomicName atomicName(std::string_view s) {
+  AtomicName a;
+  a.sync = s.substr(0, 7) == "__sync_";
+  a.c11 = s.substr(0, 13) == "__c11_atomic_";
+  if (!a.sync && !a.c11 && s.substr(0, 9) != "__atomic_")
+    return a;
+  const std::string_view n = a.name = s.substr(a.sync ? 7 : a.c11 ? 13
+                                                                  : 9);
   static const struct {
     const char* name;
     Tok op;
   } ops[] = {{"add", T_PLUS}, {"sub", T_MINUS}, {"and", T_AMP}, {"or", T_PIPE}, {"xor", T_CARET}, {"nand", T_TILDE}};
-  std::string_view pre = sync ? "fetch_and_" : "fetch_", suf = sync ? "_and_fetch" : "_fetch";
-  Tok op = T_EOF;
-  bool post = false;
+  std::string_view pre = a.sync ? "fetch_and_" : "fetch_", suf = a.sync ? "_and_fetch" : "_fetch";
   for (auto& o : ops) {
     std::string_view on = o.name;
     if (n.size() == pre.size() + on.size() && n.substr(0, pre.size()) == pre && n.substr(pre.size()) == on)
-      op = o.op, post = true;
+      a.op = o.op, a.post = true;
     if (n.size() == on.size() + suf.size() && n.substr(0, on.size()) == on && n.substr(on.size()) == suf)
-      op = o.op;
+      a.op = o.op;
   }
   static const char* const atomicNames[] = {"load_n", "load", "store_n", "store", "exchange_n", "exchange", "compare_exchange_n", "compare_exchange", "test_and_set", "clear", "always_lock_free", "is_lock_free"};
   static const char* const syncNames[] = {"val_compare_and_swap", "bool_compare_and_swap", "lock_test_and_set", "lock_release"};
-  bool known = op != T_EOF && (!c11 || (post && (op == T_PLUS || op == T_MINUS)));
-  for (const char* x : atomicNames)
-    known |= !sync && !c11 && n == x;
-  for (const char* x : syncNames)
-    known |= sync && n == x;
-  if (!known)
+  a.known = (a.op != T_EOF && (!a.c11 || (a.post && (a.op == T_PLUS || a.op == T_MINUS)))) || (a.sync ? among(syncNames, n) : !a.c11 && among(atomicNames, n));
+  return a;
+}
+
+// and the fences, which primary() reads
+bool CParser::isFence(std::string_view s) { return s == "__atomic_thread_fence" || s == "__sync_synchronize" || s == "__atomic_signal_fence"; }
+bool CParser::isAtomicBuiltin(std::string_view s) { return isFence(s) || atomicName(s).known; }
+
+Expr* CParser::atomicBuiltin(std::string_view s, const Loc& l) {
+  const AtomicName a = atomicName(s);
+  if (!a.known)
     return nullptr;
+  const bool sync = a.sync, c11 = a.c11, post = a.post;
+  const Tok op = a.op;
+  const std::string_view n = a.name;
   at++;
   expect(T_LPAREN);
   auto arg = [&]() {
@@ -4249,7 +4329,7 @@ Expr* CParser::string() {
     addGlobal(g, lit);
     Expr* ws = nameOf(g, l);
     ws->cConst = cxx;
-    return ws;
+    return et == twchar ? ranked(ws, ct.wchar) : ws;
   }
   StrBuf b;
   Type* et = tchar;
@@ -7692,7 +7772,7 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
   toks.clear();
   at = lastDecl = 0;
   packs.clear();
-  cPreprocess(path, defs, dirs, includes, toks, packs, c23, cxx);
+  cPreprocess(path, defs, dirs, includes, toks, packs, T, c23, cxx);
   // exceptions: known before the first constructor (but not for 'throw()')
   bool eh = m.foreignThrows;
   for (; cxx && !eh && at < toks.n; at++)

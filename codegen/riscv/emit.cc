@@ -400,7 +400,7 @@ void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     uses.push(A7);
     defs.push(A0);
   } else if (m.op == ATOMIC_RMW) {
-    if (m.imm != FENCE_OP) {
+    if (m.imm != AO_FENCE) {
       uses.push(A0);
       uses.push(A0 + 1);
       defs.push(A0);
@@ -1287,7 +1287,7 @@ struct RvEmitter : Emitter {
       case P_MV: b32(encI(0x13, 0, m.r[0], m.r[1], 0)); break;
       case P_ENTRY: break;
       case ATOMIC_RMW: {
-        if (m.imm == FENCE_OP) {
+        if (m.imm == AO_FENCE) {
           // fm, predecessors and successors (r 2, w 1): rw, rw; r, rw; rw, w; fence.tso
           static const u16 sets[FENCE_KINDS] = {0x033, 0x023, 0x031, 0x833, 0x033, 0x023, 0x031, 0x031, 0x033};
           b32((u32)sets[m.aux] << 20 | 0x0F);
@@ -1300,10 +1300,10 @@ struct RvEmitter : Emitter {
         if (sz < 4)
           fatal("internal: narrow atomic on riscv");
         u32 f3 = sz == 8 ? 3u : 2u;
-        u32 f5 = m.imm == 0x00 ? 0x00u : m.imm == 0x40 ? 0x08u
-                                     : m.imm == 0x50   ? 0x0cu
-                                     : m.imm == 0xa0   ? 0x04u
-                                                       : 0x01u;
+        u32 f5 = m.imm == AO_ADD ? 0x00u : m.imm == AO_OR ? 0x08u
+                                       : m.imm == AO_AND  ? 0x0cu
+                                       : m.imm == AO_XOR  ? 0x04u
+                                                          : 0x01u;
         amo(f5, f3, A0, A0, A0 + 1);
         if (sz == 4 && w64) {
           b32(encI(0x13, 1, A0, A0, 32));  // slli a0, a0, 32

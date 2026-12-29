@@ -647,9 +647,11 @@ RIVR_NOINLINE bool Sema::place(Expr* p, CVal& c) {
 
 bool foldTokInt(Tok op, u64 a, u64 b, u32 bits, bool sign, u64& r) {
   if (op == T_ROTL || op == T_ROTR) {
-    r = (u64)extConst(foldRot(op == T_ROTL ? Op::RotL : Op::RotR, (i64)a, (i64)b, bits), bits, sign);
+    r = (u64)extConst(foldRot(op == T_ROTL ? Op::RotL : Op::RotR, IT_I64, (i64)a, (i64)b, bits, 64), bits, sign);
     return true;
   }
+  if ((op == T_SHL || op == T_SHR) && b >= bits)
+    return false;
   if (op == T_GT || op == T_GE)
     std::swap(a, b);
   Op iop;
@@ -692,6 +694,41 @@ bool foldTokInt(Tok op, u64 a, u64 b, u32 bits, bool sign, u64& r) {
   return true;
 }
 
+bool tokOverflows(Tok op, u64 a, u64 b, u32 bits) {
+  switch (op) {
+  case T_PLUS: return foldOverflows(Op::Add, (i64)a, (i64)b, bits);
+  case T_MINUS: return foldOverflows(Op::Sub, (i64)a, (i64)b, bits);
+  case T_STAR: return foldOverflows(Op::Mul, (i64)a, (i64)b, bits);
+  case T_SLASH:
+  case T_PERCENT: return foldOverflows(Op::DivS, (i64)a, (i64)b, bits);
+  default: return false;
+  }
+}
+
+static bool foldTokFloat(Tok op, u64 a, u64 b, u32 bits, u64& r) {
+  if (op == T_GT || op == T_GE)
+    std::swap(a, b);
+  Op fop;
+  switch (op) {
+  case T_PLUS: fop = Op::FAdd; break;
+  case T_MINUS: fop = Op::FSub; break;
+  case T_STAR: fop = Op::FMul; break;
+  case T_SLASH: fop = Op::FDiv; break;
+  case T_EQ: fop = Op::FEq; break;
+  case T_NE: fop = Op::FNe; break;
+  case T_LT:
+  case T_GT: fop = Op::FLt; break;
+  case T_LE:
+  case T_GE: fop = Op::FLe; break;
+  default: return false;
+  }
+  i64 v;
+  if (!foldBinary(fop, floatTy(bits), (i64)a, (i64)b, 64, v))
+    return false;
+  r = (u64)v;
+  return true;
+}
+
 bool Sema::binaryConst(Expr* e, Type* t, CVal& c) {
   CVal a, b;
   if (!eval(e->a, a) || a.addr)
@@ -713,46 +750,18 @@ bool Sema::binaryConst(Expr* e, Type* t, CVal& c) {
   if (op == T_EQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE) {
     if (ot->isInt() || ot->kind == Type::Bool)
       return foldTokInt(op, a.v, b.v, 64, ot->sign, c.v);
-    if (!ot->isFloat())
-      return false;
-    double x = fval(a.v, ot), y = fval(b.v, ot);
-    c.v = op == T_EQ ? x == y : op == T_NE ? x != y
-                            : op == T_LT   ? x < y
-                            : op == T_LE   ? x <= y
-                            : op == T_GT   ? x > y
-                                           : x >= y;
-    return true;
+    return ot->isFloat() && foldTokFloat(op, a.v, b.v, ot->bits, c.v);
   }
-  // f32 operations in float precision, f16 rounded once more (exact)
-  if (t->isFloat()) {
-    if (t->bits <= 32) {
-      float x = (float)fval(a.v, t), y = (float)fval(b.v, t);
-      c.v = fbits(op == T_PLUS ? x + y : op == T_MINUS ? x - y
-                                     : op == T_STAR    ? x * y
-                                                       : x / y,
-                  t);
-    } else {
-      double x = fval(a.v, t), y = fval(b.v, t);
-      c.v = fbits(op == T_PLUS ? x + y : op == T_MINUS ? x - y
-                                     : op == T_STAR    ? x * y
-                                                       : x / y,
-                  t);
-    }
-    return true;
-  }
+  if (t->isFloat())
+    return foldTokFloat(op, a.v, b.v, t->bits, c.v);
   if (!t->isInt())
     return false;
-  u32 w = t->bits;
-  if (op == T_SLASH || op == T_PERCENT) {
-    if (!b.v)
-      return constError(e->b->loc, "division by zero");
-    if (t->sign && (i64)b.v == -1 && (i64)a.v == (i64)wrap(1ull << (w - 1), t))
-      return constError(e->loc, "overflow of a division");
-  } else if (op == T_SHL || op == T_SHR) {
-    if ((e->b->ty->sign && (i64)b.v < 0) || b.v >= w)
-      return constError(e->b->loc, "shift count out of range");
-  }
-  return foldTokInt(op, a.v, b.v, w, t->sign, c.v);
+  const bool div = op == T_SLASH || op == T_PERCENT;
+  if (div && t->sign && tokOverflows(op, a.v, b.v, t->bits))
+    return constError(e->loc, "overflow of a division");
+  if (foldTokInt(op, a.v, b.v, t->bits, t->sign, c.v))
+    return true;
+  return (div || op == T_SHL || op == T_SHR) && constError(e->b->loc, div ? "division by zero" : "shift count out of range");
 }
 
 RIVR_NOINLINE bool Sema::castConst(Expr* e, Type* to, CVal& c) {

@@ -40,7 +40,7 @@ Type* CParser::vecType(Type* elem, u64 bytes, const Loc& l) {
   if ((!p->isInt() && p != types.tf32 && p != types.tf64) || elem->ed || elem->id.width || findMemberPtr(elem))
     cError(l, "a vector of %s is not supported", tn(elem));
   const u64 n = bytes / elem->size();
-  if (!n || bytes % elem->size() || (n & (n - 1)) || bytes > (1u << 28))
+  if (!n || bytes % elem->size() || (n & (n - 1)) || bytes > MAX_ALIGN)
     cError(l, "%llu bytes are no power of two of %s", (unsigned long long)bytes, tn(elem));
   for (Type* t : vecTypes)
     if (vecElemOf(t) == elem && t->size() == bytes)
@@ -113,7 +113,9 @@ bool CParser::hasVec(Type* t) const {
 
 // vectors by value pass where other compilers have them
 bool CParser::vecAbi() const {
-  return ((T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64) && T.vec.casts) || (T.cc == CC_ELFV2 && T.vec.casts) || T.cc == CC_AAPCS64 || T.cc == CC_AAPCS32 || T.cc == CC_LP64D || (T.cc >= CC_ILP32D && T.cc <= CC_ILP32) || (T.cc == CC_I386 && (!T.pe || T.vec.casts));
+  // some only where the unit has the registers
+  const bool unit = T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64 || T.cc == CC_ELFV2 || (T.cc == CC_I386 && T.pe);
+  return passesVectors(T.cc) && (!unit || T.vec.casts);
 }
 
 void CParser::noVecAbi(Type* ft, const Loc& l) {

@@ -196,7 +196,7 @@ void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     break;
   case ATOMIC_RMW:
   case ATOMIC_CAS:
-    if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
+    if (m.op == ATOMIC_RMW && m.imm == AO_FENCE)
       break;
     for (u32 k = 0; k < (m.op == ATOMIC_CAS ? 3u : 2u); k++)
       uses.push(A0 + k);
@@ -673,18 +673,18 @@ struct MipsEmitter : Emitter {
     case ATOMIC_RMW:
     case ATOMIC_CAS: {
       b32(0x0000000f);  // sync
-      if (m.op == ATOMIC_RMW && im == FENCE_OP)
+      if (m.op == ATOMIC_RMW && im == AO_FENCE)
         break;
       bool dw = m.aux == 8;
       u32 ll = (dw ? 0x34u : 0x30u) << 26 | A0 << 21, sc = (dw ? 0x3cu : 0x38u) << 26 | A0 << 21;
       if (m.op == ATOMIC_RMW) {
-        u32 fn = im == 0x00 ? (w64 ? 0x2du : 0x21u) : im == 0x50 ? 0x24u
-                                                  : im == 0xa0   ? 0x26u
-                                                                 : 0x25u;
-        b32(ll | V0 << 16);                                                           // ll v0, 0(a0)
-        b32(rtype(im == 0xe0 ? A0 + 1 : V0, im == 0xe0 ? ZERO : A0 + 1, V1, 0, fn));  // op v1, v0, a1; xchg: or v1, a1, zero
-        b32(sc | V1 << 16);                                                           // sc v1, 0(a0)
-        b32(4u << 26 | V1 << 21 | 0xfffc);                                            // beq v1, zero, the ll
+        u32 fn = im == AO_ADD ? (w64 ? 0x2du : 0x21u) : im == AO_AND ? 0x24u
+                                                    : im == AO_XOR   ? 0x26u
+                                                                     : 0x25u;
+        b32(ll | V0 << 16);                                                                 // ll v0, 0(a0)
+        b32(rtype(im == AO_XCHG ? A0 + 1 : V0, im == AO_XCHG ? ZERO : A0 + 1, V1, 0, fn));  // op v1, v0, a1; xchg: or v1, a1, zero
+        b32(sc | V1 << 16);                                                                 // sc v1, 0(a0)
+        b32(4u << 26 | V1 << 21 | 0xfffc);                                                  // beq v1, zero, the ll
         nop();
       } else {
         u32 cmp = A0 + 1;

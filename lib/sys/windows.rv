@@ -57,6 +57,7 @@ pub const i64 EADDRINUSE = 98;
 pub const i64 SA_RESTART = 0x10000000;
 pub const i64 SIGSET_SIZE = 8;
 pub const i64 SIGACT_ABI = 0;
+pub const i64 UAPI = 0;
 pub const bool DRIVE_PATHS = true;
 
 pub const i64 SOCK_STREAM = 1;

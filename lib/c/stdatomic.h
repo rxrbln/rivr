@@ -9,21 +9,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ATOMIC_BOOL_LOCK_FREE __rivr_atomic_lock_free
-#define ATOMIC_CHAR_LOCK_FREE __rivr_atomic_lock_free
-#define ATOMIC_CHAR16_T_LOCK_FREE __rivr_atomic_lock_free
-#define ATOMIC_CHAR32_T_LOCK_FREE __rivr_atomic_lock_free
-#define ATOMIC_WCHAR_T_LOCK_FREE __rivr_atomic_lock_free
-#define ATOMIC_SHORT_LOCK_FREE __rivr_atomic_lock_free
-#define ATOMIC_INT_LOCK_FREE __rivr_atomic_lock_free
-#define ATOMIC_LONG_LOCK_FREE __rivr_atomic_lock_free
-/* 32-bit targets: 64-bit atomics through the lock helpers */
-#if __SIZEOF_POINTER__ == 8
-#define ATOMIC_LLONG_LOCK_FREE __rivr_atomic_lock_free
-#else
-#define ATOMIC_LLONG_LOCK_FREE 0
-#endif
-#define ATOMIC_POINTER_LOCK_FREE __rivr_atomic_lock_free
+#define ATOMIC_BOOL_LOCK_FREE __GCC_ATOMIC_BOOL_LOCK_FREE
+#define ATOMIC_CHAR_LOCK_FREE __GCC_ATOMIC_CHAR_LOCK_FREE
+#define ATOMIC_CHAR16_T_LOCK_FREE __GCC_ATOMIC_CHAR16_T_LOCK_FREE
+#define ATOMIC_CHAR32_T_LOCK_FREE __GCC_ATOMIC_CHAR32_T_LOCK_FREE
+#define ATOMIC_WCHAR_T_LOCK_FREE __GCC_ATOMIC_WCHAR_T_LOCK_FREE
+#define ATOMIC_SHORT_LOCK_FREE __GCC_ATOMIC_SHORT_LOCK_FREE
+#define ATOMIC_INT_LOCK_FREE __GCC_ATOMIC_INT_LOCK_FREE
+#define ATOMIC_LONG_LOCK_FREE __GCC_ATOMIC_LONG_LOCK_FREE
+#define ATOMIC_LLONG_LOCK_FREE __GCC_ATOMIC_LLONG_LOCK_FREE
+#define ATOMIC_POINTER_LOCK_FREE __GCC_ATOMIC_POINTER_LOCK_FREE
 
 typedef enum memory_order {
   memory_order_relaxed = 0,

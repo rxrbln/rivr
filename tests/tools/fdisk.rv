@@ -9,6 +9,7 @@ import std.string;
 import std.vector;
 import std.bufio;
 import std.fs;
+import std.ioctl;
 import std.errno;
 import std.args;
 import std.crypto;
@@ -48,8 +49,8 @@ const u64 U64_MAX = ~(0 as u64);
 const u64 CHS_HEADS = 255;  // the BIOS's LBA-assist translation
 const u64 CHS_SECTORS = 63;
 const u64 S_IFBLK = 0x6000;
-const u64 BLKRRPART = 0x125f;
-const u64 BLKSSZGET = 0x1268;
+const u64 BLKRRPART = (IOC_NONE | 0x125f) as u64;
+const u64 BLKSSZGET = (IOC_NONE | 0x1268) as u64;
 const u64 MAX_SS = 65536;  // the largest sector size probed for a GPT
 
 struct Part {
@@ -1259,7 +1260,8 @@ fn bool write_disk() {
             Wipe w = *d.wipes.at(i);
             u64 done = 0;
             while done < w.len {
-                u64 n = if (w.len - done < sizeof(zeros) as u64) w.len - done else sizeof(zeros) as u64;
+                u64 n = if (w.len - done < sizeof(zeros) as u64) w.len -
+                    done else sizeof(zeros) as u64;
                 if (!io_at(true, w.off + done, &zeros[0], n))
                     return err("wiping %s: %s", d.path, strerror(ioerr));
                 done += n;
@@ -1428,9 +1430,9 @@ fn check_existing_fs(*u8 subject, u64 base) {
         return;
     warn("%s contains a %s signature", subject, v.kind);
     bool do_wipe = false;
-    if (o.wipe != null && strcmp(o.wipe, "always") == 0) {
+    if o.wipe != null && strcmp(o.wipe, "always") == 0 {
         do_wipe = true;
-    } else if (o.wipe != null && strcmp(o.wipe, "never") == 0) {
+    } else if o.wipe != null && strcmp(o.wipe, "never") == 0 {
         do_wipe = false;
     } else if isatty(stdin) {
         printf("Do you want to remove the signature? [Y]es/[N]o: ");
@@ -2122,7 +2124,8 @@ fn isize main(isize argc, **u8 argv) {
         "Show and edit the partition table (mbr, gpt, apm, sun, sgi) of DEVICE: the COMMANDs run in order, their changes are written at the end; '-' reads them from stdin, one per line. Without COMMANDs a terminal gets a prompt, else the table is shown. The command 'help' lists the commands.",
         &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
-    if (o.wipe != null && strcmp(o.wipe, "auto") != 0 && strcmp(o.wipe, "always") != 0 && strcmp(o.wipe, "never") != 0)
+    if (o.wipe != null && strcmp(o.wipe, "auto") != 0 && strcmp(o.wipe, "always") != 0 &&
+            strcmp(o.wipe, "never") != 0)
         usage_error("unknown wipe mode (use auto, always or never)");
     if (a.operands == 0)
         usage_error("missing DEVICE");

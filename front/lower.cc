@@ -28,7 +28,7 @@ static void abiLeaves(Type* t, u8 cc, u32 base, AbiArg& a, u32 depth = 0, u8 in 
     a.modeless |= (t->size() > 4 ? t->size() < 8 : t->size() == 3) || (cc == CC_SH4 && t->kind == Type::Array && t->len == 1 && (t->elem->kind == Type::Struct || t->elem->kind == Type::Array) && t->align() < std::min(t->size(), (u64)4));
   switch (t->kind) {
   case Type::Struct:
-    if (t->sd->lanes && ((cc == CC_SYSV_X64 && t->size() >= 8) || cc == CC_AAPCS64 || cc == CC_MS_X64 || cc == CC_I386 || cc == CC_AAPCS32 || cc == CC_ELFV2 || cc == CC_LP64D || (cc >= CC_ILP32D && cc <= CC_ILP32))) {
+    if (t->sd->lanes && passesVectors(cc) && (cc != CC_SYSV_X64 || t->size() >= 8)) {
       // AMD64: as GCC and clang, a vector of one double in memory; AAPCS: vectors of 8 and 16 bytes, ELFv2: of 16
       const Type* e = t->sd->fields[0].ty->elem;
       const bool no = cc == CC_AAPCS64 || cc == CC_AAPCS32 ? t->size() != 8 && t->size() != 16 : cc == CC_ELFV2 ? t->size() != 16
@@ -1029,12 +1029,12 @@ struct Lower {
       Inst* r = emit(Op::AtomicRmw, ptr, val);
       r->ty = rty;
       r->size = sz;
-      r->imm = e->builtin == BI_ATOMIC_ADD   ? 0x00
-               : e->builtin == BI_ATOMIC_OR  ? 0x40
-               : e->builtin == BI_ATOMIC_AND ? 0x50
-               : e->builtin == BI_ATOMIC_XOR ? 0xa0
-               : ld                          ? 0x10
-                                             : 0xe0;  // XCHG and stores
+      r->imm = e->builtin == BI_ATOMIC_ADD   ? AO_ADD
+               : e->builtin == BI_ATOMIC_OR  ? AO_OR
+               : e->builtin == BI_ATOMIC_AND ? AO_AND
+               : e->builtin == BI_ATOMIC_XOR ? AO_XOR
+               : ld                          ? AO_LOAD
+                                             : AO_XCHG;  // stores too
       return st ? nullptr : res(r);
     }
     if (e->builtin == BI_PREFETCH) {
@@ -2765,9 +2765,11 @@ struct Lower {
     case T_GE: return bin(u ? Op::LeU : Op::LeS, b, a);
     default: {
       bool sum = e->op == T_PLUS || e->op == T_MINUS || e->op == T_STAR;
-      if (sum && e->noOvf && checks(t))
+      if (e->noOvf && checks(t) && (sum || e->op == T_SLASH || e->op == T_PERCENT))
         return checked(e->op == T_PLUS ? Op::Add : e->op == T_MINUS ? Op::Sub
-                                                                    : Op::Mul,
+                                               : e->op == T_STAR    ? Op::Mul
+                                               : e->op == T_SLASH   ? Op::DivS
+                                                                    : Op::RemS,
                        a, b, t);
       if ((e->op == T_SHL || e->op == T_SHR) && checks(t, true))
         return norm(checked(e->op == T_SHL ? Op::Shl : t->sign ? Op::ShrA

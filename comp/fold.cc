@@ -9,12 +9,26 @@ i64 extConst(i64 v, u32 bits, bool sign) {
   return sign ? (i64)((u64)v << sh) >> sh : (i64)(((u64)v << sh) >> sh);
 }
 
-i64 foldRot(Op op, i64 a, i64 n, u32 w) {
+i64 foldRot(Op op, u8 ty, i64 a, i64 n, u32 w, u32 wordBits) {
   u64 m = lowMask(w), x = (u64)a & m;
   u32 s = (u32)n & (w - 1);
   if (op == Op::RotR)
     s = (w - s) & (w - 1);
-  return s ? (i64)(((x << s) | (x >> (w - s))) & m) : (i64)x;
+  return canonTy(s ? (i64)(((x << s) | (x >> (w - s))) & m) : (i64)x, ty, wordBits);
+}
+
+bool foldOverflows(Op op, i64 a, i64 b, u32 bits) {
+  a = extConst(a, bits, true);
+  b = extConst(b, bits, true);
+  i64 r;
+  switch (op) {
+  case Op::Add: return __builtin_add_overflow(a, b, &r) || extConst(r, bits, true) != r;
+  case Op::Sub: return __builtin_sub_overflow(a, b, &r) || extConst(r, bits, true) != r;
+  case Op::Mul: return __builtin_mul_overflow(a, b, &r) || extConst(r, bits, true) != r;
+  case Op::DivS:
+  case Op::RemS: return b == -1 && a == (i64)(~0ull << (bits - 1));
+  default: return false;
+  }
 }
 
 u32 foldCrc32(u32 crc, u64 val, u32 bytes, bool castagnoli) {

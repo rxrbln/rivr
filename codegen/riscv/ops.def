@@ -364,7 +364,7 @@ OP(P_LAF,          "laf",              scOp(OC_ALU),            0,      0,      
 OP(P_TAIL,         "tail",             0,                       0,      0,               OF_IMP)  // tail call to function sym (auipc t1, jr t1): a sibling call (aux as P_CALL's)
 OP(P_VSLD,         "vsld",             scLd(OC_FLOAD, 0))  // d / s: vector spill slot sym, addressed at run time by finalize (scalableSpills)
 OP(P_VSST,         "vsst",             scSt(OC_VALU, 0))
-OP(ATOMIC_RMW,     "atomic.rmw",       0,                       0,      0,               OF_IMP)  // fixed A0=ptr, A1=val -> A0=old; aux=size(1|2|4|8), imm=subOp (FENCE_OP=fence)
+OP(ATOMIC_RMW,     "atomic.rmw",       0,                       0,      0,               OF_IMP)  // fixed A0=ptr, A1=val -> A0=old; aux=size(1|2|4|8), imm=subOp (AO_FENCE=fence)
 OP(ATOMIC_CAS,     "atomic.cas",       0,                       0,      0,               OF_IMP)  // fixed A0=ptr, A1=exp, A2=des -> A0=old; aux=size(1|2|4|8)
 
 #undef OP

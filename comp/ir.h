@@ -237,7 +237,7 @@ enum class Op : u8 {
   Asm,
   UAvg,           // unsigned rounded average of byte or halfword lanes, (a + b + 1) >> 1
   Fp,             // as Sp, the frame pointer of a target that bases CFAs on it (IRModule::framePtr: RISC-V s0)
-  AtomicRmw,      // args[0]=ptr, args[1]=val; size=1|2|4|8 (narrower than the word: the bits above undefined), imm=subOp (0x00 add, 0x40 or, 0x50 and, 0xa0 xor, 0xe0 xchg, 0x10 load, 0xf0 fence, its Fence from bit 8 on)
+  AtomicRmw,      // args[0]=ptr, args[1]=val; size=1|2|4|8 (narrower than the word: the bits above undefined), imm=AtomicOp (AO_FENCE: its Fence from bit 8 on)
   AtomicCmpXchg,  // args[0]=ptr, args[1]=expected, args[2]=desired; size=1|2|4|8, the result as AtomicRmw's
   VaStack,        // where va_arg reads: the stack arguments + imm (VaDesc)
   VaSaved,        // the area of the saved register arguments + imm
@@ -317,6 +317,7 @@ enum RealFmt : u8 { RF_16,
                     RF_QUAD,
                     RF_IBM };
 constexpr u32 VEC_TYPES = IT_VF16 - IT_V8 + 1;  // IT_V8 .. IT_VF16
+const u32 MAX_ALIGN = 1u << 28;                 // of a variable
 inline bool isFloatTy(u8 t) { return t >= IT_F16 && t <= IT_F128; }
 inline bool isWideTy(u8 t) { return t == IT_I64 || t == IT_I32; }
 inline bool isVecTy(u8 t) { return t >= IT_V8; }
@@ -580,6 +581,10 @@ enum CallConv : u8 { CC_SYSV_X64,
                      CC_ILP32,
                      CC_AVR32,
                      CC_JIT };
+// conventions with registers or places of their own for vectors
+inline bool passesVectors(u8 cc) {
+  return cc == CC_SYSV_X64 || cc == CC_MS_X64 || cc == CC_AAPCS64 || cc == CC_AAPCS32 || cc == CC_ELFV2 || cc == CC_LP64D || (cc >= CC_ILP32D && cc <= CC_ILP32) || cc == CC_I386;
+}
 
 struct FuncArena {
   Slab<Inst, 16, 64> insts;
@@ -1065,7 +1070,14 @@ enum Fence : u8 { FENCE_SEQ_CST,
                   FENCE_PRE_STORE_SC,
                   FENCE_POST_STORE,
                   FENCE_KINDS };
-constexpr i64 FENCE_OP = 0xf0;
+// (BPF's codes of its atomic operations)
+enum AtomicOp : u8 { AO_ADD = 0x00,
+                     AO_LOAD = 0x10,
+                     AO_OR = 0x40,
+                     AO_AND = 0x50,
+                     AO_XOR = 0xa0,
+                     AO_XCHG = 0xe0,
+                     AO_FENCE = 0xf0 };
 // TSO only delays stores past later loads; full barriers after stores and loads
 // leave none to do before a load
 constexpr u16 FENCES_ALL = (1u << FENCE_KINDS) - 1;

@@ -563,7 +563,7 @@ struct ISel {
   virtual void importSig(Inst* i, CallSig& g);
   void stdRet(Inst* i, u16 opRet);
   void stdSyscall(Inst* i, u16 op, u16 mvOp, u32 nrReg, u32 retReg, const u32* sysRegs, u32 nRegs, u32 lastReg = ~0u);
-  // AtomicRmw (imm FENCE_OP: a fence without operands, aux its Fence) and AtomicCmpXchg as the
+  // AtomicRmw (imm AO_FENCE: a fence without operands, aux its Fence) and AtomicCmpXchg as the
   // pseudo instructions rmw and cas (aux the size, rmw's imm the operation)
   // on fixed registers: the address in ptr, rmw's operand in val, the
   // expected and the desired value in exp and des, the old value in ret

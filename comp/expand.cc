@@ -986,10 +986,10 @@ struct Expander : Rewriter {
     Block* exit = splitForLoop(hdr, body);
     Inst* old = addBlkInst(hdr, Op::Phi, i->ty);
     static const Op ops[] = {Op::Add, Op::Or, Op::And, Op::Xor};
-    u32 o = i->imm == 0x00 ? 0 : i->imm == 0x40 ? 1
-                             : i->imm == 0x50   ? 2
-                                                : 3;
-    Inst* nw = i->imm == 0xe0 ? v : addBlkInst(hdr, ops[o], i->ty, old, v);
+    u32 o = i->imm == AO_ADD ? 0 : i->imm == AO_OR ? 1
+                               : i->imm == AO_AND  ? 2
+                                                   : 3;
+    Inst* nw = i->imm == AO_XCHG ? v : addBlkInst(hdr, ops[o], i->ty, old, v);
     Inst* got = addBlkInst(hdr, Op::AtomicCmpXchg, i->ty, p, old);
     addArg(got, nw);
     got->size = i->size;
@@ -1058,16 +1058,16 @@ struct Expander : Rewriter {
       exit->preds.push(body);
       blk = body;
       nw = addBlkInst(blk, Op::Or, IT_W, addBlkInst(blk, Op::And, IT_W, old, nmask), d);
-    } else if (i->imm == 0x00) {
+    } else if (i->imm == AO_ADD) {
       nw = addBlkInst(blk, Op::Add, IT_W, old, v);
       Inst* _h0 = addBlkInst(blk, Op::And, IT_W, old, nmask);
       nw = addBlkInst(blk, Op::Or, IT_W, addBlkInst(blk, Op::And, IT_W, nw, mask), _h0);
-    } else if (i->imm == 0x50) {
+    } else if (i->imm == AO_AND) {
       nw = addBlkInst(blk, Op::And, IT_W, old, addBlkInst(blk, Op::Or, IT_W, v, nmask));
-    } else if (i->imm == 0xe0) {
+    } else if (i->imm == AO_XCHG) {
       nw = addBlkInst(blk, Op::Or, IT_W, addBlkInst(blk, Op::And, IT_W, old, nmask), v);
     } else {
-      nw = addBlkInst(blk, i->imm == 0x40 ? Op::Or : Op::Xor, IT_W, old, v);
+      nw = addBlkInst(blk, i->imm == AO_OR ? Op::Or : Op::Xor, IT_W, old, v);
     }
     // the word's compare-exchange: the target's or its runtime helper
     Inst* got;
@@ -1467,10 +1467,10 @@ struct Expander : Rewriter {
       if (has(FT_CAS))
         return casLoop(i);
       const char* n = i->op == Op::AtomicCmpXchg ? "__sync_val_compare_and_swap"
-                      : i->imm == 0x00           ? "__atomic_fetch_add"
-                      : i->imm == 0x40           ? "__atomic_fetch_or"
-                      : i->imm == 0x50           ? "__atomic_fetch_and"
-                      : i->imm == 0xa0           ? "__atomic_fetch_xor"
+                      : i->imm == AO_ADD         ? "__atomic_fetch_add"
+                      : i->imm == AO_OR          ? "__atomic_fetch_or"
+                      : i->imm == AO_AND         ? "__atomic_fetch_and"
+                      : i->imm == AO_XOR         ? "__atomic_fetch_xor"
                                                  : "__atomic_exchange";
       char buf[40];
       snprintf(buf, sizeof buf, "%s_%u", n, i->size);

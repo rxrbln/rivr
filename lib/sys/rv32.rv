@@ -15,3 +15,4 @@ pub const i64 NR_PPOLL = 414;          // ppoll_time64
 
 pub const i64 O_DIRECTORY = 0x10000;
 pub const i64 SIGACT_ABI = 1;
+pub const i64 UAPI = 0;

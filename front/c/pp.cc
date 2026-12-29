@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "c.h"
 #include "codegen/m68k/m68k.h"
+#include "codegen/mips/mips.h"
+#include "codegen/riscv/riscv.h"
 #include "codegen/x86/x86.h"
 #include "comp/compile.h"
 #include <float.h>
@@ -507,6 +509,7 @@ void altToken(CTok& t) {
 }
 
 struct PP {
+  const Target* target = nullptr;
   const Vec<const char*>& dirs;
   Vec<Macro*> macros;  // by name
   Arena A;
@@ -1430,17 +1433,17 @@ struct PP {
            s == sHasFeature || s == sHasExt || s == sIsIdent;
   }
 
-  // the version of a standard attribute [[n]] (C23 6.7.13.2), null for others
-  static const char* cAttribute(std::string_view n) {
+  // the version of a standard attribute [[n]] (C23 6.7.13.2, [cpp.cond]), null for others
+  const char* standardAttribute(std::string_view n) const {
     static constexpr struct {
       std::string_view name;
-      const char* since;
-    } as[] = {{"deprecated", "201904L"}, {"fallthrough", "201910L"}, {"maybe_unused", "202106L"}, {"nodiscard", "202003L"}, {"noreturn", "202202L"}, {"_Noreturn", "202202L"}, {"unsequenced", "202207L"}, {"reproducible", "202207L"}};
+      const char *c, *cxx;
+    } as[] = {{"deprecated", "201904L", "201309L"}, {"fallthrough", "201910L", "201603L"}, {"maybe_unused", "202106L", "201603L"}, {"nodiscard", "202003L", "201907L"}, {"noreturn", "202202L", "200809L"}, {"_Noreturn", "202202L", nullptr}, {"unsequenced", "202207L", nullptr}, {"reproducible", "202207L", nullptr}, {"likely", nullptr, "201803L"}, {"unlikely", nullptr, "201803L"}, {"no_unique_address", nullptr, "201803L"}, {"carries_dependency", nullptr, "200809L"}, {"assume", nullptr, "202207L"}};
     if (n.size() > 4 && n.substr(0, 2) == "__" && n.substr(n.size() - 2) == "__")
       n = n.substr(2, n.size() - 4);
     for (auto& a : as)
       if (n == a.name)
-        return a.since;
+        return cxx ? a.cxx : a.c;
     return nullptr;
   }
 
@@ -1454,16 +1457,6 @@ struct PP {
                v[3].k == T_IDENT && v[4].k == T_RPAREN)
         *guardOut = v[3].s;
     }
-    auto hasAttr = [](std::string_view n) -> bool {
-      if (n.size() > 4 && n.substr(0, 2) == "__" && n.substr(n.size() - 2) == "__")
-        n = n.substr(2, n.size() - 4);
-      static const char* const as[] = {"const", "pure", "returns_twice", "packed", "aligned", "always_inline", "gnu_inline", "may_alias", "noinline", "unused", "noreturn",
-                                       "constructor", "destructor", "section", "deprecated", "visibility"};
-      for (const char* a : as)
-        if (n == a)
-          return true;
-      return false;
-    };
     auto foldFeatureOps = [&](const Vec<CTok>& in, Vec<CTok>& out) {
       for (u32 k = 0; k < in.n; k++) {
         bool def = in[k].k == T_IDENT && in[k].s == sDefined;
@@ -1502,20 +1495,24 @@ struct PP {
           } else
             yes = headerName(h, name, quote) && find(name.sv(), quote, curFile()->path, at.s == sHasNext);
         } else {
-          Sym arg = 0;
+          // NAME or, of an attribute, SCOPE::NAME
+          Sym arg = 0, scope = 0;
           for (u32 nest = 0; k < in.n && (in[k].k != T_RPAREN || nest); k++) {
             nest += in[k].k == T_LPAREN;
             nest -= in[k].k == T_RPAREN;
-            if (!arg && in[k].k == T_IDENT)
+            if (!nest && in[k].k == T_IDENT) {
+              scope = arg;
               arg = in[k].s;
+            }
           }
           std::string_view sv = arg ? S(arg) : std::string_view();
           if (at.s == sHasBuiltin)
-            yes = arg && cHasBuiltin(arg);
+            yes = arg && cHasBuiltin(arg, cxx);
           else if (at.s == sHasAttr)
-            yes = hasAttr(sv);
-          else if (at.s == sHasCAttr)
-            yes = (since = cAttribute(sv));
+            yes = cHasAttribute(sv, *target, cxx);
+          else if (at.s == sHasCAttr || at.s == sHasCppAttr)
+            yes = !scope ? (since = standardAttribute(sv)) != nullptr
+                         : (std::string_view(S(scope)) == "gnu" || std::string_view(S(scope)) == "__gnu__") && cHasAttribute(sv, *target, cxx);
           else if (at.s == sIsIdent)
             yes = true;
         }
@@ -1968,8 +1965,9 @@ u32 cEscape(const char*& p) {
 }
 
 void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>& dirs,
-                 const Vec<const char*>& includes, Vec<CTok>& out, Vec<PackAt>& packs, bool c23, bool cxx) {
+                 const Vec<const char*>& includes, Vec<CTok>& out, Vec<PackAt>& packs, const Target& T, bool c23, bool cxx) {
   PP pp(dirs);
+  pp.target = &T;
   pp.c23 = c23;
   pp.cxx = cxx;
   Lexer lx(defs.data(), (u32)defs.size(), 0, pp.punctSym);
@@ -2022,17 +2020,118 @@ void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>
   }
 }
 
+u32 cIntBits(const Target& T, CInt t) {
+  switch (t & ~1) {
+  case C_SCHAR: return 8;
+  case C_SHORT: return 16;
+  case C_INT: return T.wordBits() == 16 ? 16 : 32;
+  case C_LONG: return T.ptrBits() == 64 && !T.pe ? 64 : 32;
+  default: return 64;
+  }
+}
+
+// as the system's compilers have them: GCC with glibc or newlib (Blackfin), clang on macOS;
+// wchar_t is unsigned in Arm's ABIs (AAPCS32 8.1.1, AAPCS64 10.1.1)
+CIntTypes cIntTypes(const Target& T) {
+  const bool l64 = cIntBits(T, C_LONG) == 64, i16 = cIntBits(T, C_INT) == 16, newlib = T.cc == CC_BFIN;
+  CIntTypes t;
+  t.diff = l64 || newlib || T.cc == CC_AVR32 ? C_LONG : T.ptrBits() == 64 ? C_LLONG
+                                                                          : C_INT;
+  t.intptr = T.macho ? C_LONG : t.diff;
+  t.size = cUnsigned(t.intptr);
+  t.intmax = l64 ? C_LONG : C_LLONG;
+  if (T.pe)
+    t.wchar = C_USHORT;
+  else if (T.macho)
+    t.wchar = C_INT;
+  else if (T.cc == CC_AAPCS32 || T.cc == CC_AAPCS64)
+    t.wchar = C_UINT;
+  else if (T.ptrBits() == 32 && (T.cc == CC_I386 || T.cc == CC_SYSV_X64 || T.cc == CC_PPC32 || T.cc == CC_M68K || T.cc == CC_PA32 || T.cc == CC_SH4))
+    t.wchar = C_LONG;
+  else
+    t.wchar = C_INT;
+  t.wint = T.pe ? C_USHORT : T.macho ? C_INT
+                                     : C_UINT;
+  t.int16 = i16 ? C_INT : C_SHORT;
+  t.int32 = i16 || newlib ? C_LONG : C_INT;
+  t.int64 = l64 && !T.macho ? C_LONG : C_LLONG;
+  t.fast8 = newlib ? C_INT : C_SCHAR;
+  t.fast16 = T.macho ? C_SHORT : l64 ? C_LONG
+                                     : C_INT;
+  t.fast32 = i16 || (l64 && !T.macho) ? C_LONG : C_INT;
+  t.sigAtomic = i16 ? C_SCHAR : C_INT;
+  return t;
+}
+
+// the integer types with their sizes, limits, widths and constants' suffixes
+static void cIntMacros(const Target& T, StrBuf& out) {
+  static const char* const spelled[] = {"signed char", "unsigned char", "short int", "short unsigned int", "int",
+                                        "unsigned int", "long int", "long unsigned int", "long long int", "long long unsigned int"};
+  const CIntTypes ct = cIntTypes(T);
+  auto unsign = [&](CInt t) { return (t & 1) && cIntBits(T, t) >= cIntBits(T, C_INT) ? "U" : ""; };
+  auto suffix = [&](CInt t) { return t >= C_LLONG ? "LL" : t >= C_LONG ? "L"
+                                                                       : ""; };
+  // __[U]NAME[n]WHAT
+  auto name = [&](CInt t, const char* s, u32 n, const char* what) -> StrBuf& {
+    out.put(t & 1 && *s == 'I' ? "__U" : "__").put(s);
+    return (n ? out.putU64(n) : out).put(what);
+  };
+  auto limits = [&](const char* s, CInt t, u32 n = 0) {
+    name(t, s, n, "_MAX__ ").putU64(~0ull >> (64 - cIntBits(T, t) + !(t & 1))).put(unsign(t)).put(suffix(t)).put('\n');
+    name(t, s, n, "_WIDTH__ ").putU64(cIntBits(T, t)).put('\n');
+  };
+  auto type = [&](const char* s, CInt t, u32 n = 0) {
+    name(t, s, n, "_TYPE__ ").put(spelled[t]).put('\n');
+    limits(s, t, n);
+  };
+  auto pair = [&](const char* s, CInt t, u32 n = 0) { type(s, t, n), type(s, cUnsigned(t), n); };
+  auto constant = [&](const char* s, CInt t, u32 n = 0) {
+    const bool bare = !*unsign(t) && !*suffix(t);
+    name(t, s, n, "_C(c) c").put(bare ? "" : " ## ").put(unsign(t)).put(suffix(t)).put('\n');
+  };
+  auto exact = [&](const char* s, CInt t, u32 n = 0) { pair(s, t, n), constant(s, t, n), constant(s, cUnsigned(t), n); };
+  auto minimum = [&](const char* s, CInt t) {
+    name(C_INT, s, 0, "_MIN__ ");
+    if (t & 1)
+      out.put('0').put(unsign(t)).put('\n');
+    else
+      out.put("(-__").put(s).put("_MAX__ - 1)\n");
+  };
+  auto bytes = [&](const char* s, CInt t) { out.put("__SIZEOF_").put(s).put("__ ").putU64(cIntBits(T, t) / 8).put('\n'); };
+  limits("SCHAR", C_SCHAR);
+  limits("SHRT", C_SHORT), bytes("SHORT", C_SHORT);
+  limits("INT", C_INT), bytes("INT", C_INT);
+  limits("LONG", C_LONG), bytes("LONG", C_LONG);
+  limits("LONG_LONG", C_LLONG), bytes("LONG_LONG", C_LLONG);
+  const CInt fixed[] = {C_SCHAR, ct.int16, ct.int32, ct.int64}, fast[] = {ct.fast8, ct.fast16, ct.fast32, ct.int64};
+  for (u32 k = 0; k < countof(fixed); k++) {
+    exact("INT", fixed[k], 8 << k);
+    pair("INT_LEAST", fixed[k], 8 << k);
+    pair("INT_FAST", fast[k], 8 << k);
+  }
+  exact("INTMAX", ct.intmax);
+  pair("INTPTR", ct.intptr);
+  type("SIZE", ct.size), bytes("SIZE_T", ct.size), bytes("POINTER", ct.size);
+  type("PTRDIFF", ct.diff), bytes("PTRDIFF_T", ct.diff);
+  type("WCHAR", ct.wchar), minimum("WCHAR", ct.wchar), bytes("WCHAR_T", ct.wchar);
+  type("WINT", ct.wint), minimum("WINT", ct.wint), bytes("WINT_T", ct.wint);
+  type("SIG_ATOMIC", ct.sigAtomic), minimum("SIG_ATOMIC", ct.sigAtomic);
+  out.put("__CHAR16_TYPE__ ").put(spelled[cUnsigned(ct.int16)]).put('\n');
+  out.put("__CHAR32_TYPE__ ").put(spelled[cUnsigned(ct.int32)]).put('\n');
+}
+
 void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   auto def = [&](const char* n, const char* v = "1") { out.put(n).put(' ').put(v).put('\n'); };
   std::string_view n = T.name;
   auto isTarget = [&](std::string_view p) {
     return n == p || (n.size() > p.size() && n.substr(0, p.size()) == p && n[p.size()] == '-');
   };
-  // i16: int has the 16 bits of short, that and long are the types of 16 and 32 bits
-  const bool p64 = T.ptrBits() == 64, l64 = p64 && !T.pe, i16 = T.wordBits() == 16;
+  const bool p64 = T.ptrBits() == 64, l64 = cIntBits(T, C_LONG) == 64, i16 = cIntBits(T, C_INT) == 16;
   bool atomics = hasAtomics(T.features);
-  for (const char* s : {"__STDC__", "__STDC_HOSTED__", "__STDC_NO_COMPLEX__", "__STDC_NO_THREADS__", "__rivr__"})
+  for (const char* s : {"__STDC__", "__STDC_HOSTED__", "__rivr__"})
     def(s);
+  if (!T.tls.set)
+    def("__STDC_NO_THREADS__");
   // the level of GNU C whose builtins and extensions programs and headers may take for
   // granted: GCC 7.5 (before __builtin_tgmath); not on Windows
   // a zero as wide as a pointer
@@ -2059,7 +2158,6 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   for (u32 k = 0; k < countof(orders); k++)
     out.put(orders[k]).put(' ').putU64(k).put('\n');
   // stdatomic.h's lock-free: atomic instructions (SPARC V7/V8's helpers take a lock)
-  def("__rivr_atomic_lock_free", T.features & (FT_ATOMIC | FT_CAS) ? "2" : "0");
   if (cxx) {
     def("_GNU_SOURCE", "1");
     def("__EXCEPTIONS", "1");
@@ -2118,33 +2216,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     def("__STDC_VERSION__", cStd >= 2023 ? "202311L" : cStd >= 2017 ? "201710L"
                                                    : cStd >= 2011   ? "201112L"
                                                                     : "199901L");
-  def("__INT8_TYPE__", "signed char");
-  const char *const int16 = i16 ? "int" : "short int", *const uint16 = i16 ? "unsigned int" : "short unsigned int";
-  const char *const int32 = i16 ? "long int" : "int", *const uint32 = i16 ? "long unsigned int" : "unsigned int";
-  def("__INT16_TYPE__", int16);
-  def("__INT32_TYPE__", int32);
-  def("__INT64_TYPE__", l64 ? "long int" : "long long int");
-  def("__UINT8_TYPE__", "unsigned char");
-  def("__UINT16_TYPE__", uint16);
-  def("__UINT32_TYPE__", uint32);
-  def("__UINT64_TYPE__", l64 ? "long unsigned int" : "long long unsigned int");
-  def("__INT_LEAST8_TYPE__", "signed char");
-  def("__INT_LEAST16_TYPE__", int16);
-  def("__INT_LEAST32_TYPE__", int32);
-  def("__INT_LEAST64_TYPE__", l64 ? "long int" : "long long int");
-  def("__UINT_LEAST8_TYPE__", "unsigned char");
-  def("__UINT_LEAST16_TYPE__", uint16);
-  def("__UINT_LEAST32_TYPE__", uint32);
-  def("__UINT_LEAST64_TYPE__", l64 ? "long unsigned int" : "long long unsigned int");
-  def("__INT_FAST8_TYPE__", "signed char");
-  def("__INT_FAST16_TYPE__", l64 ? "long int" : "int");
-  def("__INT_FAST32_TYPE__", l64 ? "long int" : int32);
-  def("__INT_FAST64_TYPE__", l64 ? "long int" : "long long int");
-  def("__UINT_FAST8_TYPE__", "unsigned char");
-  def("__UINT_FAST16_TYPE__", l64 ? "long unsigned int" : "unsigned int");
-  def("__UINT_FAST32_TYPE__", l64 ? "long unsigned int" : uint32);
-  def("__UINT_FAST64_TYPE__", l64 ? "long unsigned int" : "long long unsigned int");
   def("__CHAR_BIT__", "8");
+  cIntMacros(T, out);
   const u32 maxAtom = (T.features & (FT_ATOMIC | FT_CAS)) ? T.wordBits() / 8 : 0;
   auto lockFree = [&](u32 sz) { return sz <= maxAtom ? "2" : "0"; };
   def("__GCC_ATOMIC_TEST_AND_SET_TRUEVAL", "1");
@@ -2153,12 +2226,12 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__GCC_ATOMIC_CHAR8_T_LOCK_FREE", lockFree(1));
   def("__GCC_ATOMIC_CHAR16_T_LOCK_FREE", lockFree(2));
   def("__GCC_ATOMIC_CHAR32_T_LOCK_FREE", lockFree(4));
-  def("__GCC_ATOMIC_WCHAR_T_LOCK_FREE", lockFree(T.pe ? 2 : 4));
+  def("__GCC_ATOMIC_WCHAR_T_LOCK_FREE", lockFree(cIntBits(T, cIntTypes(T).wchar) / 8));
   def("__GCC_ATOMIC_SHORT_LOCK_FREE", lockFree(2));
-  def("__GCC_ATOMIC_INT_LOCK_FREE", lockFree(4));
+  def("__GCC_ATOMIC_INT_LOCK_FREE", lockFree(i16 ? 2 : 4));
   def("__GCC_ATOMIC_LONG_LOCK_FREE", lockFree(l64 ? 8 : 4));
   def("__GCC_ATOMIC_LLONG_LOCK_FREE", lockFree(8));
-  def("__GCC_ATOMIC_POINTER_LOCK_FREE", lockFree(p64 ? 8 : 4));
+  def("__GCC_ATOMIC_POINTER_LOCK_FREE", lockFree(T.ptrBits() / 8));
   if (T.pe) {
     def("_WIN32");
     if (p64)
@@ -2268,21 +2341,6 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__DBL_HAS_QUIET_NAN__", "1");
   def("__DBL_HAS_DENORM__", "1");
   auto num = [&](const char* n, u64 v) { out.put(n).put(' ').putU64(v).put('\n'); };
-  // the limits of <stdint.h>
-  for (u32 b = 8; b <= 64; b *= 2) {
-    const char* suffix = b < 64 ? "" : l64 ? "L"
-                                           : "LL";
-    u64 max = ~0ull >> (64 - b);
-    out.put("__INT").putU64(b).put("_MAX__ ").putU64(max >> 1).put(suffix).put('\n');
-    out.put("__UINT").putU64(b).put("_MAX__ ").putU64(max).put(b < (i16 ? 16 : 32) ? "" : "U").put(suffix).put('\n');
-  }
-  def("__INTPTR_MAX__", "__PTRDIFF_MAX__");
-  def("__UINTPTR_MAX__", "__SIZE_MAX__");
-  def("__CHAR16_TYPE__", uint16);
-  def("__CHAR32_TYPE__", uint32);
-  def("__SIG_ATOMIC_TYPE__", i16 ? "char" : "int");
-  def("__SIG_ATOMIC_MAX__", i16 ? "127" : "__INT_MAX__");
-  def("__SIG_ATOMIC_MIN__", "(-__SIG_ATOMIC_MAX__ - 1)");
   def("__STDC_UTF_16__");
   def("__STDC_UTF_32__");
   def("__FLT_EVAL_METHOD__", T.excessFloat ? "2" : "0");
@@ -2300,12 +2358,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     def("__LONG_DOUBLE_64__");
   if (T.longDouble == RF_IBM)
     def("__LONG_DOUBLE_IBM128__", "1"), def("__LONGDOUBLE128", "1");
-  if (T.longDouble == RF_IBM || (T.longDouble == RF_QUAD && (T.cc == CC_ALPHA || T.cc == CC_SPARC32)))
+  if (lateLongDouble(T))
     def("__LONG_DOUBLE_128__", "1");  // glibc's headers read it
-  num("__SIZEOF_SIZE_T__", T.ptrBits() / 8);
-  num("__SIZEOF_PTRDIFF_T__", T.ptrBits() / 8);
-  num("__SIZEOF_WCHAR_T__", T.pe || i16 ? 2 : 4);
-  num("__SIZEOF_WINT_T__", T.pe || i16 ? 2 : 4);
   num("__BIGGEST_ALIGNMENT__", cMaxAlign(T));
   // of the formats from double on (the 68881's exponent 0 is a normal number's too)
   static const char* const names[] = {"MANT_DIG", "DIG", "DECIMAL_DIG", "MIN_EXP", "MAX_EXP", "MIN_10_EXP", "MAX_10_EXP", "MIN", "MAX", "EPSILON", "DENORM_MIN"};
@@ -2320,19 +2374,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__LDBL_HAS_INFINITY__", "1");
   def("__LDBL_HAS_QUIET_NAN__", "1");
   def("__LDBL_HAS_DENORM__", "1");
-  for (const char* s : {"__SIZE_WIDTH__", "__PTRDIFF_WIDTH__", "__INTPTR_WIDTH__", "__UINTPTR_WIDTH__"})
-    num(s, T.ptrBits());
-  def("__SCHAR_WIDTH__", "8");
-  def("__SHRT_WIDTH__", "16");
-  def("__INT_WIDTH__", i16 ? "16" : "32");
   if (!cxx)
     def("__BITINT_MAXWIDTH__", "64");
-  def("__LONG_WIDTH__", l64 ? "64" : "32");
-  def("__LONG_LONG_WIDTH__", "64");
-  def("__WCHAR_TYPE__", T.pe ? "unsigned short" : cUnsignedWchar(T) ? "unsigned int"
-                                                                    : "int");
-  def("__WINT_TYPE__", T.pe ? "unsigned short" : T.macho ? "int"
-                                                         : "unsigned int");
   def(T.bigEndian ? "__BIG_ENDIAN__" : "__LITTLE_ENDIAN__");
   def("__ORDER_LITTLE_ENDIAN__", "1234");
   def("__ORDER_BIG_ENDIAN__", "4321");
@@ -2340,15 +2383,46 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__BYTE_ORDER__", T.bigEndian ? "4321" : "1234");
   def("__FLOAT_WORD_ORDER__", "__BYTE_ORDER__");
   static const struct {
-    const char *target, *macro;
-  } arch[] = {{"x86-64", "__x86_64__"}, {"x86-64", "__x86_64"}, {"x86-64", "__amd64__"}, {"x86-64", "__amd64"}, {"x32", "__x86_64__"}, {"x32", "__x86_64"}, {"x32", "__amd64__"}, {"x32", "__amd64"}, {"x32", "__ILP32__"}, {"x32", "_ILP32"}, {"i386", "__i386__"}, {"i386", "__i386"}, {"arm64", "__aarch64__"}, {"arm", "__arm__"}, {"arm", "__ARM_EABI__"}, {"rv64", "__riscv"}, {"rv32", "__riscv"}, {"ppc", "__powerpc__"}, {"ppc", "__PPC__"}, {"ppc64", "__powerpc__"}, {"ppc64", "__powerpc64__"}, {"ppc64be", "__powerpc__"}, {"ppc64be", "__powerpc64__"}, {"mips", "__mips__"}, {"mipsel", "__mips__"}, {"mips64", "__mips__"}, {"mips64el", "__mips__"}, {"sparc", "__sparc__"}, {"sparc64", "__sparc__"}, {"sparc64", "__arch64__"}, {"alpha", "__alpha__"}, {"m68k", "__m68k__"}, {"hppa", "__hppa__"}, {"hppa64", "__hppa__"}, {"ia64", "__ia64__"}, {"sh4", "__sh__"}, {"i860", "__i860__"}, {"avr", "__AVR__"}, {"avr", "__AVR_ATmega2560__"}, {"avr", "__AVR_3_BYTE_PC__"}};
+    const char *target, *names;
+  } arch[] = {{"x86-64", "__x86_64__ __x86_64 __amd64__ __amd64"},
+              {"x32", "__x86_64__ __x86_64 __amd64__ __amd64 __ILP32__ _ILP32"},
+              {"i386", "__i386__ __i386 __ILP32__ _ILP32"},
+              {"arm64", "__aarch64__ __AARCH64EL__ __ARM_ARCH_ISA_A64 __ARM_64BIT_STATE __ARM_PCS_AAPCS64"},
+              {"arm", "__arm__ __ARMEL__ __ARM_EABI__ __ARM_ARCH_7A__ __ARM_ARCH_ISA_ARM __ARM_32BIT_STATE"},
+              {"rv64", "__riscv"},
+              {"rv32", "__riscv __ILP32__ _ILP32"},
+              {"ppc", "__powerpc__ __PPC__"},
+              {"ppc64", "__powerpc__ __powerpc64__"},
+              {"ppc64be", "__powerpc__ __powerpc64__"},
+              {"mips", "__mips__ __MIPSEB __MIPSEB__ _MIPSEB"},
+              {"mipsel", "__mips__ __MIPSEL __MIPSEL__ _MIPSEL"},
+              {"mips64", "__mips__ __mips64 __MIPSEB __MIPSEB__ _MIPSEB"},
+              {"mips64el", "__mips__ __mips64 __MIPSEL __MIPSEL__ _MIPSEL"},
+              {"sparc", "__sparc__ __sparc"},
+              {"sparc64", "__sparc__ __sparc __arch64__ __sparc_v9__"},
+              {"alpha", "__alpha__ __alpha __alpha_bwx__"},
+              {"m68k", "__m68k__"},
+              {"hppa", "__hppa__ __hppa _PA_RISC1_1"},
+              {"hppa64", "__hppa__ __hppa _PA_RISC2_0"},
+              {"ia64", "__ia64__ __ia64"},
+              {"sh4", "__sh__ __SH4__ __SH_FPU_ANY__ __SH_FPU_DOUBLE__"},
+              {"i860", "__i860__"},
+              {"bfin", "__bfin__ __bfin __BFIN__ __BFIN __ADSPBLACKFIN__ __ADSPLPBLACKFIN__"},
+              {"avr", "__AVR__ __AVR_ATmega2560__ __AVR_3_BYTE_PC__"},
+              {"avr32", "__avr32__ __AVR32__ __AVR32_AP7000__ __BIG_ENDIAN__"}};
   for (auto& a : arch)
     if (isTarget(a.target))
-      def(a.macro);
+      for (std::string_view names = a.names; !names.empty();) {
+        size_t end = std::min(names.find(' '), names.size());
+        out.put(names.substr(0, end)).put(" 1\n");
+        names.remove_prefix(std::min(end + 1, names.size()));
+      }
   if (i16)
     def("__AVR_ARCH__", "6");
+  if (isTarget("arm") || isTarget("arm64"))
+    def("__ARM_ARCH", p64 ? "8" : "7"), def("__ARM_ARCH_PROFILE", "65");  // 'A'
   if (isTarget("arm") && !T.softFloat)
-    def("__ARM_PCS_VFP");
+    def("__ARM_PCS_VFP"), def("__ARM_FP", "12");
   // glibc's fenv_t and jmp_buf hold the unit's registers with it
   if (T.cc == CC_M68K) {
     if (!T.softFloat)
@@ -2392,13 +2466,16 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   }
   if (T.cc == CC_O32 || isTarget("mips64") || isTarget("mips64el")) {
     def("__mips", p64 ? "4" : "2");
-    if (p64)
-      def("__mips64");
+    def(p64 ? "_ABI64" : "_ABIO32", p64 ? "3" : "1");
     def("_MIPS_SIM", p64 ? "_ABI64" : "_ABIO32");
     def("_MIPS_SZINT", "32");
     def("_MIPS_SZLONG", l64 ? "64" : "32");
     def("_MIPS_SZPTR", p64 ? "64" : "32");
-    def(T.bigEndian ? "__MIPSEB__" : "__MIPSEL__");
+    def("_MIPS_FPSET", p64 ? "32" : "16");
+    def("__mips_fpr", p64 ? "64" : "32");
+    if (T.ext & (mips::EXT_R1 | mips::EXT_R2))
+      def("__mips_isa_rev", T.ext & mips::EXT_R2 ? "2" : "1");
+    def(T.softFloat ? "__mips_soft_float" : "__mips_hard_float");
   }
   if (isTarget("rv64")) {
     def("__riscv_xlen", "64");
@@ -2413,8 +2490,19 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
       def("__riscv_flen", T.cc == CC_ILP32D ? "64" : "32");
     def(T.cc == CC_ILP32D ? "__riscv_float_abi_double" : T.cc == CC_ILP32F ? "__riscv_float_abi_single"
                                                                            : "__riscv_float_abi_soft");
-    def("__ILP32__"), def("_ILP32");
   }
+  if (isTarget("rv64") || isTarget("rv32")) {
+    if (T.features & FT_MUL)
+      def("__riscv_mul");
+    if (T.features & FT_DIV)
+      def("__riscv_div"), def("__riscv_muldiv");
+    if (atomics)
+      def("__riscv_atomic");
+    if (T.ext & riscv::EXT_C)
+      def("__riscv_compressed");
+  }
+  if (T.features & FT_FMA)
+    def("__FP_FAST_FMA"), def("__FP_FAST_FMAF");
   if (T.cc == CC_PPC32 || T.cc == CC_ELFV2) {
     def("_ARCH_PPC");
     if (T.cc == CC_ELFV2) {
@@ -2428,17 +2516,12 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     if (!T.macho)
       def(T.bigEndian ? "_BIG_ENDIAN" : "_LITTLE_ENDIAN");
   }
-  if (isTarget("avr32")) {
-    def("__avr32__"), def("__AVR32__"), def("__AVR32_AP7000__");
-    def("__BIG_ENDIAN__");
-  }
   if (cUnsignedChar(T))
     def("__CHAR_UNSIGNED__");
 }
 
-// wchar_t is unsigned in Arm's ABIs (AAPCS32 8.1.1, AAPCS64 10.1.1), not on macOS
-bool cUnsignedWchar(const Target& T) {
-  return (T.cc == CC_AAPCS32 || T.cc == CC_AAPCS64) && !T.macho;
+bool lateLongDouble(const Target& T) {
+  return T.longDouble == RF_IBM || (T.longDouble == RF_QUAD && (T.cc == CC_ALPHA || T.cc == CC_SPARC32));
 }
 
 LongDouble cLongDouble(const Target& T) {
@@ -2465,18 +2548,20 @@ LongDouble cLongDouble(const Target& T) {
 u32 cMaxAlign(const Target& T) {
   switch (T.cc) {
   case CC_AVR: return 1;
-  case CC_BFIN: return 4;
+  case CC_M68K: return 2;
+  case CC_BFIN:
+  case CC_AVR32:
+  case CC_SH4: return 4;
   case CC_AAPCS32:
   case CC_O32:
   case CC_SPARC32:
-  case CC_PA32:
-  case CC_SH4: return 8;
+  case CC_PA32: return 8;
   default: return 16;
   }
 }
 
-// char is unsigned in the ABIs of Arm, PowerPC and RISC-V
+// char is unsigned in the ABIs of Arm, PowerPC and RISC-V, not on macOS
 bool cUnsignedChar(const Target& T) {
   std::string_view n = T.name;
-  return n == "arm" || n.substr(0, 5) == "arm64" || n.substr(0, 2) == "rv" || (n.substr(0, 3) == "ppc" && !T.macho);
+  return !T.macho && (n == "avr32" || n.substr(0, 3) == "arm" || n.substr(0, 2) == "rv" || n.substr(0, 3) == "ppc");
 }

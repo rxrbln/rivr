@@ -132,7 +132,7 @@ OP(P_LIT,      "lit",        scLd(OC_LOAD, 4))  // d = address of function sym f
 OP(P_GP,       "gp",         0,                 0,      0,                 OF_INV)  // d = gp: br, ldah, lda (GPDISP)
 OP(P_LAB,      "lab")  // d = address of block sym: br, ldah, lda
 OP(P_SYS,      "callsys",    0,                 0,      0,                 OF_IMP)  // callsys, the error in a3 to -errno in v0; aux = argument count
-OP(ATOMIC_RMW, "atomic.rmw", 0,                 0,      0,                 OF_IMP)  // fixed A0=ptr, A1=val -> V0=old, clobbers T0; aux=size (4|8), imm=subOp (FENCE_OP: mb only)
+OP(ATOMIC_RMW, "atomic.rmw", 0,                 0,      0,                 OF_IMP)  // fixed A0=ptr, A1=val -> V0=old, clobbers T0; aux=size (4|8), imm=subOp (AO_FENCE: mb only)
 OP(ATOMIC_CAS, "atomic.cas", 0,                 0,      0,                 OF_IMP)  // fixed A0=ptr, A1=exp (sign extended), A2=des -> V0=old, clobbers T0; aux=size
 OP(P_FSET,     "fset")  // d = (r[1] != 0.0), imm 1; (r[1] == 0.0), imm 0: by a float branch
 OP(P_KEEP,     "keep")  // reads the sources of the trapping operation before it, until finalize

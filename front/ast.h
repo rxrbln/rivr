@@ -654,6 +654,7 @@ void parseTokens(Vec<Token>& toks, Module& m);
 struct Target;
 void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program, bool freestanding, const Target* tgt = nullptr, bool checkAll = false);
 bool foldTokInt(Tok op, u64 a, u64 b, u32 bits, bool sign, u64& r);
+bool tokOverflows(Tok op, u64 a, u64 b, u32 bits);  // a signed + - * / % (foldOverflows)
 struct AbiArg;
 void abiAggregate(Type* t, u8 cc, AbiArg& a);  // a struct for abiSignature()
 

@@ -2977,9 +2977,9 @@ struct X64Emitter : Emitter {
       if (m32 && sz == 8)
         fatal("internal: 64-bit atomic on i386");
       if (m.aux & 0x10) {
-        u8 op = m.imm == 0x00 ? 0x00 : m.imm == 0x40 ? 0x08
-                                   : m.imm == 0x50   ? 0x20
-                                                     : 0x30;
+        u8 op = m.imm == AO_ADD ? 0x00 : m.imm == AO_OR ? 0x08
+                                     : m.imm == AO_AND  ? 0x20
+                                                        : 0x30;
         b8(0xF0);
         if (sz == 2)
           b8(0x66);
@@ -2989,18 +2989,18 @@ struct X64Emitter : Emitter {
         b8(0x0F);  // [rdi], r/ecx (or cl)
         break;
       }
-      if (m.imm == 0x00 || m.imm == 0xe0) {
+      if (m.imm == AO_ADD || m.imm == AO_XCHG) {
         if (sz == 8)
           b8(0x48);
         b8(0x89);
         b8(0xC8);  // mov r/eax, r/ecx
-        if (m.imm == 0x00)
+        if (m.imm == AO_ADD)
           b8(0xF0);
         if (sz == 2)
           b8(0x66);
         if (sz == 8)
           b8(0x48);
-        if (m.imm == 0x00) {
+        if (m.imm == AO_ADD) {
           b8(0x0F);
           b8(sz == 1 ? 0xC0 : 0xC1);
         } else {
@@ -3018,8 +3018,8 @@ struct X64Emitter : Emitter {
           b8(0x48);
         b8(0x89);
         b8(0xC2);  // mov r/edx, r/eax
-        u8 op = m.imm == 0x40 ? 0x09 : m.imm == 0x50 ? 0x21
-                                                     : 0x31;  // or / and / xor
+        u8 op = m.imm == AO_OR ? 0x09 : m.imm == AO_AND ? 0x21
+                                                        : 0x31;  // or / and / xor
         if (sz == 8)
           b8(0x48);
         b8(op);

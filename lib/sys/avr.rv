@@ -85,6 +85,7 @@ pub const i64 NR_IO_URING_REGISTER = 427;
 
 pub const i64 O_DIRECTORY = 0x10000;
 pub const i64 SIGACT_ABI = 0;
+pub const i64 UAPI = 0;
 
 // USARTn registers from 0xc0 + 8 n: UCSRnA (UDREn bit 5), UCSRnB (TXENn bit 3), UDRn at + 6
 fn usart(usize n, u8 c) {

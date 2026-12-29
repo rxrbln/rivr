@@ -14,7 +14,25 @@ struct LongDouble {
   u32 align;
 };
 LongDouble cLongDouble(const Target& T);
-bool cUnsignedWchar(const Target& T);
+bool lateLongDouble(const Target& T);  // of 128 bits where the ABI had one of 64 bits before
+// C's integer types by rank, each followed by its unsigned one
+enum CInt : u8 { C_SCHAR,
+                 C_UCHAR,
+                 C_SHORT,
+                 C_USHORT,
+                 C_INT,
+                 C_UINT,
+                 C_LONG,
+                 C_ULONG,
+                 C_LLONG,
+                 C_ULLONG };
+inline CInt cUnsigned(CInt t) { return (CInt)(t | 1); }
+u32 cIntBits(const Target& T, CInt t);
+// the types behind the standard names, for the predefined macros and the front end
+struct CIntTypes {
+  CInt size, diff, intptr, intmax, wchar, wint, int16, int32, int64, fast8, fast16, fast32, sigAtomic;
+};
+CIntTypes cIntTypes(const Target& T);
 u32 cMaxAlign(const Target& T);  // the largest alignment of a scalar type
 
 // C's own tokens after those it shares with rivr (Tok)
@@ -59,7 +77,7 @@ struct PackAt {
 // and macros expanded; defs: "NAME VALUE" (or "- NAME" to undef) lines defined
 // before the file; includes: headers pre-included in order before path
 void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>& dirs,
-                 const Vec<const char*>& includes, Vec<CTok>& out, Vec<PackAt>& packs, bool c23 = false, bool cxx = false);
+                 const Vec<const char*>& includes, Vec<CTok>& out, Vec<PackAt>& packs, const Target& T, bool c23, bool cxx);
 
 // C sources (and the headers they name, looked for in dirs), typed and
 // checked, with defines (NAME or NAME=VALUE, -NAME to undef) and pre-includes,
@@ -72,7 +90,8 @@ void cCompile(const Vec<const char*>& paths, const Target& T, const Vec<const ch
 // the macros defined before a source's first line
 void cPredefine(const Target& T, StrBuf& out, u32 cStd = 2011, bool cxx = false, u32 cxxStd = 1998);
 bool cUnsignedChar(const Target& T);
-bool cHasBuiltin(Sym s);  // __has_builtin
+bool cHasBuiltin(Sym s, bool cxx);  // __has_builtin
+bool cHasAttribute(std::string_view s, const Target& T, bool cxx);
 
 // parser state to restore, also when an error leaves its scope for a CTry
 struct CSaved {

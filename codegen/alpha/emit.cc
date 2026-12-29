@@ -157,7 +157,7 @@ void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
       defs.push(r);
     defs.push(PV);
   }
-  if (m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != FENCE_OP)) {
+  if (m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != AO_FENCE)) {
     for (u32 k = 0; k < (m.op == ATOMIC_CAS ? 3u : 2u); k++)
       uses.push(A0 + k);
     defs.push(V0);
@@ -509,7 +509,7 @@ struct AlphaEmitter : Emitter {
       case ATOMIC_RMW:
       case ATOMIC_CAS: {
         b32(0x63FF4000);  // mb
-        if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
+        if (m.op == ATOMIC_RMW && m.imm == AO_FENCE)
           break;
         bool q = m.aux == 8;
         u32 cmp = A0 + 1;
@@ -519,13 +519,13 @@ struct AlphaEmitter : Emitter {
         }
         b32(mem(q ? 0x2B : 0x2A, V0, A0, 0));  // ldq_l/ldl_l v0, 0(a0)
         if (m.op == ATOMIC_RMW) {
-          u32 opc = m.imm == 0x00 ? 0x10u : 0x11u;
-          u32 fn = m.imm == 0x00 ? (q ? 0x20u : 0x00u) : m.imm == 0x50 ? 0x00u
-                                                     : m.imm == 0xa0   ? 0x40u
-                                                                       : 0x20u;
-          b32(opr(opc, fn, m.imm == 0xe0 ? ZERO : V0, A0 + 1, T0));  // addq/addl/and/xor/bis t0, v0, a1; bis t0, zero, a1
-          b32(mem(q ? 0x2F : 0x2E, T0, A0, 0));                      // stq_c/stl_c t0, 0(a0)
-          b32(bra(0x39, T0, -4));                                    // beq t0, the ldx_l
+          u32 opc = m.imm == AO_ADD ? 0x10u : 0x11u;
+          u32 fn = m.imm == AO_ADD ? (q ? 0x20u : 0x00u) : m.imm == AO_AND ? 0x00u
+                                                       : m.imm == AO_XOR   ? 0x40u
+                                                                           : 0x20u;
+          b32(opr(opc, fn, m.imm == AO_XCHG ? ZERO : V0, A0 + 1, T0));  // addq/addl/and/xor/bis t0, v0, a1; bis t0, zero, a1
+          b32(mem(q ? 0x2F : 0x2E, T0, A0, 0));                         // stq_c/stl_c t0, 0(a0)
+          b32(bra(0x39, T0, -4));                                       // beq t0, the ldx_l
         } else {
           b32(opr(0x10, 0x2D, V0, cmp, T0));       // cmpeq v0, cmp, t0
           b32(bra(0x39, T0, 3));                   // beq t0, past the loop

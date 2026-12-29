@@ -1,10 +1,11 @@
 // rivr - Linux system call numbers of i386 (arch/x86/entry/syscalls/
-// syscall_32.tbl): those of linux32.rv plus socket and renameat2 numbers
+// syscall_32.tbl): those of linux32late.rv plus socket and renameat2 numbers
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-import linux32;
+import linux32late;
 
+pub const i64 UAPI = 0;
 pub const i64 NR_RENAMEAT2 = 353;
 pub const i64 NR_SOCKET = 359;
 pub const i64 NR_BIND = 361;

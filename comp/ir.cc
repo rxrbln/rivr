@@ -2126,12 +2126,12 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
             fprintf(out, "fence%s", kinds[fenceKind(i)]);
             break;
           }
-          const char* sub = i->imm == 0x00 ? "add" : i->imm == 0x40 ? "or"
-                                                 : i->imm == 0x50   ? "and"
-                                                 : i->imm == 0xa0   ? "xor"
-                                                 : i->imm == 0xe0   ? "xchg"
-                                                 : i->imm == 0x10   ? "load"
-                                                                    : "?";
+          const char* sub = i->imm == AO_ADD ? "add" : i->imm == AO_OR ? "or"
+                                                   : i->imm == AO_AND  ? "and"
+                                                   : i->imm == AO_XOR  ? "xor"
+                                                   : i->imm == AO_XCHG ? "xchg"
+                                                   : i->imm == AO_LOAD ? "load"
+                                                                       : "?";
           fprintf(out, "%u %s", i->size * 8, sub);
           break;
         }

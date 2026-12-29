@@ -104,7 +104,7 @@ OP(FTOI,       "ftoi")  // fp d from data s (fmove.l), data d from fp s
 OP(FTOIZ,      "ftoiz")  // d, t, s: truncated without fintrz, the FPCR kept in t
 OP(FTOIU,      "ftoiu")  // d, t, x, x: f128 x - 2^31 rounded down
 OP(TRAP,       "trap",       8,  0x4E40, OF_IMP)  // trap #0; aux = arguments
-OP(ATOMIC_RMW, "atomic.rmw", 0,  0,      OF_IMP)  // fixed A0=ptr, D1=val -> D0=old, clobbers D2; imm=subOp (FENCE_OP: nop only)
+OP(ATOMIC_RMW, "atomic.rmw", 0,  0,      OF_IMP)  // fixed A0=ptr, D1=val -> D0=old, clobbers D2; imm=subOp (AO_FENCE: nop only)
 OP(ATOMIC_CAS, "atomic.cas", 0,  0,      OF_IMP)  // fixed A0=ptr, D0=exp, D1=des -> D0=old (68020 cas.l)
 OP(LEAB,       "leab")
 OP(JMPX,       "jmpx")  // d = address of block sym / jmp (a, x)

@@ -563,7 +563,7 @@ struct Sel : ISel {
         f.flags = MF_SIDE;
         break;
       }
-      bool fetch = hasRealUser(i) || i->imm == 0xe0;
+      bool fetch = hasRealUser(i) || i->imm == AO_XCHG;
       MInst m;
       m.op = i->size == 4 ? ATOMIC32 : ATOMIC64;
       m.coff = (i32)(i->imm | (fetch ? 1 : 0));

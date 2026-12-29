@@ -10,8 +10,10 @@ inline i64 canonW(i64 v, u32 wordBits) { return wordBits >= 64 ? v : extConst(v,
 inline u32 intBits(u8 ty, u32 wordBits) { return ty == IT_I32 ? 32 : ty == IT_I64 ? 64
                                                                                   : wordBits; }
 inline i64 canonTy(i64 v, u8 ty, u32 wordBits) { return canonW(v, intBits(ty, wordBits)); }
-// RotL or RotR of the low w bits of a, zero extended
-i64 foldRot(Op op, i64 a, i64 n, u32 w);
+// RotL or RotR of the low w bits of a, zero extended, as a constant of type ty
+i64 foldRot(Op op, u8 ty, i64 a, i64 n, u32 w, u32 wordBits);
+// a signed Add, Sub, Mul, DivS or RemS of bits bits whose result does not fit
+bool foldOverflows(Op op, i64 a, i64 b, u32 bits);
 // CRC-32 step of crc with bytes low bytes of val (LSB first); castagnoli: 0x82f63b78 vs IEEE 0xedb88320
 u32 foldCrc32(u32 crc, u64 val, u32 bytes, bool castagnoli);
 u32 crc32Table(IRModule& M, bool castagnoli);

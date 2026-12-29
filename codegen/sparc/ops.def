@@ -72,7 +72,7 @@ OP(FTOX,       "ftox",       scOp(OC_FADD),       EF_FOP1,   0x81 | 0x82 << 8)  
 OP(FSTOD,      "fstod",      scOp(OC_FADD),       EF_FOP1,   0xc9 | 0xc9 << 8)
 OP(FDTOS,      "fdtos",      scOp(OC_FADD),       EF_FOP1,   0xc6 | 0xc6 << 8)  // d, a
 OP(TA,         "ta",         0,                   0,         0,               OF_IMP)  // Linux system call, aux arguments
-OP(ATOMIC_RMW, "atomic.rmw", 0,                   0,         0,               OF_IMP)  // fixed O0=ptr, O1=val -> O2=old, clobbers O3 and the flags; aux=size (4|8), imm=subOp (FENCE_OP: barrier only, also V7 and V8)
+OP(ATOMIC_RMW, "atomic.rmw", 0,                   0,         0,               OF_IMP)  // fixed O0=ptr, O1=val -> O2=old, clobbers O3 and the flags; aux=size (4|8), imm=subOp (AO_FENCE: barrier only, also V7 and V8)
 OP(ATOMIC_CAS, "atomic.cas", 0,                   0,         0,               OF_IMP)  // fixed O0=ptr, O1=exp, O2=des -> O2=old; aux=size (V9 instructions)
 OP(FLUSHW,     "flushw",     0,                   0,         0,               OF_IMP)  // the register windows to the stack (V8: Linux trap 3)
 OP(SAVE,       "save")  // imm = -frame size

@@ -160,7 +160,7 @@ OP(FSEL,       "fsel",          scOp(OC_FADD, 1, 0), 0,         0,          OF_I
 OP(SETCC,      "setcc",         scOp(OC_ALU, 1, 0))  // d, imm = condition
 OP(BCC,        "b.cc",          scOp(OC_NONE, 1, 0))  // imm = condition, sym = block
 OP(SVC,        "svc",           0,                   EF_RAW,    0x0F000000, OF_IMP)  // aux = argument count
-OP(ATOMIC_RMW, "atomic.rmw",    0,                   0,         0,          OF_IMP)  // fixed R0=ptr, R1=val -> R0=old, clobbers R2, R3, R12, flags; imm=subOp (FENCE_OP: barrier only)
+OP(ATOMIC_RMW, "atomic.rmw",    0,                   0,         0,          OF_IMP)  // fixed R0=ptr, R1=val -> R0=old, clobbers R2, R3, R12, flags; imm=subOp (AO_FENCE: barrier only)
 OP(ATOMIC_CAS, "atomic.cas",    0,                   0,         0,          OF_IMP)  // fixed R0=ptr, R1=exp, R2=des -> R0=old, clobbers R3, R12, flags
 OP(PUSH,       "push",          0,                   EF_STK,    0x092D0000)
 OP(POP,        "pop",           0,                   EF_STK,    0x08BD0000)  // imm = register mask

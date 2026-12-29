@@ -82,6 +82,7 @@ pub const i64 NR_IO_URING_REGISTER = X32 + 427;
 
 pub const i64 O_DIRECTORY = 0x10000;
 pub const i64 SIGACT_ABI = 0;
+pub const i64 UAPI = 0;
 pub const i64 NR_FACCESSAT = X32 + 269;
 pub const i64 NR_SCHED_SETAFFINITY = X32 + 203;
 pub const i64 NR_SCHED_GETAFFINITY = X32 + 204;

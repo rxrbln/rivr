@@ -10,7 +10,7 @@
 namespace {
 
 constexpr u8 RVIR_MAGIC[4] = {'R', 'V', 'I', 'R'};
-constexpr u32 RVIR_VERSION = 17;
+constexpr u32 RVIR_VERSION = 18;
 
 enum InstFlag : u8 {
   IF_SIGN = 1u << 0,
@@ -524,7 +524,7 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
     f->slots[k].size = c.u32v(f->slots[k].size);
     f->slots[k].align = c.u32v(f->slots[k].align);
     if (!c.write)
-      c.chk(f->slots[k].align && isPow2(f->slots[k].align) && f->slots[k].align <= (1u << 20));
+      c.chk(f->slots[k].align && isPow2(f->slots[k].align) && f->slots[k].align <= MAX_ALIGN);
   }
   if (hasDbg) {
     u32 nv = c.cnt(f->dbgVars.n, 9);
@@ -877,7 +877,7 @@ RIVR_NOINLINE void codecBody(Codec& c, IRModule& M, u32 ptrBytes, bool hasDbg, b
         c.chk((u64)r.off + ptrBytes <= g.data.n);
     }
     if (!c.write)
-      c.chk(g.sect <= Global::NONE && (!g.align || (isPow2(g.align) && g.align <= (1u << 28))) &&
+      c.chk(g.sect <= Global::NONE && (!g.align || (isPow2(g.align) && g.align <= MAX_ALIGN)) &&
             (!g.size || g.size >= g.data.n) && g.size <= (1ull << 48) &&
             (g.sect == Global::NONE || g.tls == (g.sect == Global::TDATA || g.sect == Global::TBSS)));
   }

@@ -118,6 +118,8 @@ fn *u8 machine_name(u16 m) {
         return "Intel 80386";
     case 4:
         return "MC68000";
+    case 7:
+        return "Intel 80860";
     case 8:
         return "MIPS R3000";
     case 15:
@@ -140,10 +142,16 @@ fn *u8 machine_name(u16 m) {
         return "Advanced Micro Devices X86-64";
     case 83:
         return "Atmel AVR 8-bit microcontroller";
+    case 106:
+        return "Analog Devices Blackfin";
     case 183:
         return "AArch64";
     case 243:
         return "RISC-V";
+    case 247:
+        return "Linux BPF";
+    case 0x18ad:
+        return "Atmel AVR32 microprocessor";
     case 0x9026:
         return "Alpha";
     default:

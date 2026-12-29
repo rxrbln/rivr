@@ -878,7 +878,7 @@ Expr* CParser::unaryExpr() {
     return seq(ss, zero_);
   }
   if (key() == K_sizeof || key() == K__Alignof || key() == K_alignof)
-    return sizeofExpr(key() == K__Alignof || key() == K_alignof);
+    return ranked(sizeofExpr(key() == K__Alignof || key() == K_alignof), ct.size);
   return postfix(primary());
 }
 
@@ -1844,7 +1844,7 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
     Address a;
     if (!lvAddress(e, a))
       cError(l, "not a constant offset");
-    return num((u64)a.off, tuintptr(), l);
+    return ranked(num((u64)a.off, tuintptr(), l), ct.size);
   }
   return nullptr;
 }
@@ -2034,10 +2034,11 @@ Expr* CParser::primary() {
     if (*one != '\'' && (wide || cxx))
       cError(l, "a character constant of one character is supported");
     if (!cxx && wide) {
-      Type* ct = u8c ? types.tu8 : pre == 'L' ? twchar
+      Type* wt = u8c ? types.tu8 : pre == 'L' ? twchar
                                : pre == 'u'   ? types.tu16
                                               : types.tu32;
-      return num((u64)v, ct, l);
+      Expr* c = num((u64)v, wt, l);
+      return pre == 'L' ? ranked(c, ct.wchar) : c;
     }
     if (cxx && !wide) {
       Expr* r = num(wrap(v, tchar), tchar, l);
@@ -2511,20 +2512,29 @@ Expr* CParser::primary() {
     e->cRank = 3;
     return e;
   }
-  if (s == "__builtin_expect") {
+  if (const bool weighed = s == "__builtin_expect_with_probability"; weighed || s == "__builtin_expect") {
     at++;
     expect(T_LPAREN);
     Expr* e = convert(assignment(), tlong, "argument");
     expect(T_COMMA);
     Expr* v = fold(assignment());
+    // the value itself or, below one half, the other
+    int likely = 1;
+    if (weighed) {
+      expect(T_COMMA);
+      Expr* p = fold(convert(assignment(), types.tf64, "argument"));
+      if (p->k != EK::Float)
+        cError(l, "the probability has to be constant");
+      likely = fval(p).cmp(Real::of(0.5));
+    }
     expect(T_RPAREN);
-    if (e->k != EK::Int && v->k == EK::Int) {
+    if (e->k != EK::Int && v->k == EK::Int && likely) {
       if (e->k != EK::Cast) {
         Expr* c = mk(EK::Cast, tlong, l);
         c->a = e;
         e = c;
       }
-      e->expect = v->ival ? 1 : 2;
+      e->expect = !v->ival == (likely < 0) ? 1 : 2;
     }
     if (hasEffects(v)) {
       Vec<Stmt*> ss;
@@ -2651,7 +2661,7 @@ Expr* CParser::primary() {
       return num(g[0] == g[1] || open, tint, l);
     }
   }
-  if (s == "__atomic_thread_fence" || s == "__sync_synchronize" || s == "__atomic_signal_fence") {
+  if (isFence(s)) {
     at++;
     expect(T_LPAREN);
     i64 mo = 5;

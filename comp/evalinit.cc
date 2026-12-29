@@ -401,17 +401,13 @@ struct Eval {
   // a signed result that does not fit, a shift by the width or more: undefined
   // in C and C++, no constant
   bool overflows(const Inst* i, const Vec<Val>& val) const {
-    const bool shift = i->op == Op::Shl || i->op == Op::ShrL || i->op == Op::ShrA;
-    if (!i->noOvf || i->ptr || (!shift && i->op != Op::Add && i->op != Op::Sub && i->op != Op::Mul))
+    const bool shift = i->op == Op::Shl || i->op == Op::ShrL || i->op == Op::ShrA, div = i->op == Op::DivS || i->op == Op::RemS;
+    if (!div && (!i->noOvf || i->ptr || (!shift && i->op != Op::Add && i->op != Op::Sub && i->op != Op::Mul)))
       return false;
     const i64 a = val[i->args[0]->id].v, b = val[i->args[1]->id].v;
     if (shift)
       return (u64)b >= (u64)i->imm;
-    i64 r;
-    const bool wide = i->op == Op::Add   ? __builtin_add_overflow(a, b, &r)
-                      : i->op == Op::Sub ? __builtin_sub_overflow(a, b, &r)
-                                         : __builtin_mul_overflow(a, b, &r);
-    return wide || extConst(r, (u32)i->imm, true) != r;
+    return foldOverflows(i->op, a, b, div && !i->imm ? intBits(i->ty, M.wordBits) : (u32)i->imm);
   }
 
   bool run(IRFunc* f, const Vec<Val>& args, Vec<Val>& rets, Vec<Val>& val, Vec<u32>& slots) {
@@ -523,7 +519,7 @@ struct Eval {
         case Op::RotR:
           if (arg(0).obj || arg(1).obj)
             return false;
-          r.v = foldRot(i->op, arg(0).v, arg(1).v, (u32)i->imm);
+          r.v = foldRot(i->op, i->ty, arg(0).v, arg(1).v, (u32)i->imm, M.wordBits);
           break;
         default:
           // (a count's sign: it is never of 0)

@@ -1,5 +1,26 @@
-// rivr - Linux system call numbers of Blackfin: those of i386.rv
+// rivr - Linux system call numbers of Blackfin (arch/blackfin/include/uapi/
+// asm/unistd.h, until Linux 4.16): those of linux32.rv plus these
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-import i386;
+import linux32;
+
+pub const i64 UAPI = 0;
+pub const i64 NR_CLOCK_SETTIME = 265;
+pub const i64 NR_CLOCK_GETTIME = 266;
+pub const i64 NR_UTIMENSAT = 347;
+pub const i64 NR_DUP3 = 363;
+pub const i64 NR_PIPE2 = 364;
+pub const i64 NR_RENAMEAT2 = 387;
+pub const i64 NR_SOCKET = 329;
+pub const i64 NR_BIND = 315;
+pub const i64 NR_CONNECT = 316;
+pub const i64 NR_LISTEN = 320;
+pub const i64 NR_SETSOCKOPT = 327;
+pub const i64 NR_GETSOCKNAME = 318;
+pub const i64 NR_SENDTO = 326;
+pub const i64 NR_RECVFROM = 322;
+pub const i64 NR_SHUTDOWN = 328;
+// no kernel had these two; statx in tests/bfinrun.cc
+pub const i64 NR_STATX = 1000;
+pub const i64 NR_ACCEPT4 = 1001;

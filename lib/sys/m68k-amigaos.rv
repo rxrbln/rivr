@@ -9,6 +9,7 @@ import generic;
 
 pub const i64 O_DIRECTORY = 0x10000;
 pub const i64 SIGACT_ABI = 0;
+pub const i64 UAPI = 0;
 
 const isize PATH_MAX = 512;
 const isize PAGE = 4096;

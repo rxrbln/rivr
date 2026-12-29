@@ -318,7 +318,7 @@ OP(BRR,        "br",         0,                   EF_RN0,         0xD61F0000)  /
 OP(PRFM,       "prfm")  // base, imm as the stores' (no update forms); aux = prfop (0 pldl1keep, 16 pstl1keep)
 OP(MOPSCOPY,   "mops.cpy",   0,                   0,              0,          OF_IMP)  // FEAT_MOPS: cpyfp/cpyfm/cpyfe [x9]!, [x10]!, x11!
 OP(MOPSSET,    "mops.set",   0,                   0,              0,          OF_IMP)  // FEAT_MOPS: setp/setm/sete [x9]!, x11!, x10
-OP(ATOMIC_RMW, "atomic.rmw", 0,                   0,              0,          OF_IMP)  // fixed X0=ptr, X1=val -> X0=old, clobbers X2..X4; aux=size(1|2|4|8), imm=subOp (FENCE_OP: dmb, aux=Fence)
+OP(ATOMIC_RMW, "atomic.rmw", 0,                   0,              0,          OF_IMP)  // fixed X0=ptr, X1=val -> X0=old, clobbers X2..X4; aux=size(1|2|4|8), imm=subOp (AO_FENCE: dmb, aux=Fence)
 OP(LDAR,       "ldar")  // d, base; imm = log2 of the size, zero extended: a load-acquire
 OP(STLR,       "stlr")  // base, value; imm = log2 of the size: a store-release
 OP(ATOMIC_CAS, "atomic.cas", 0,                   0,              0,          OF_IMP)  // fixed X0=ptr, X1=exp, X2=des -> X0=old, clobbers X3..X5; aux=size(1|2|4|8)

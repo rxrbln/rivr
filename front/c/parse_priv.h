@@ -815,6 +815,7 @@ struct CParser : ConstHooks {
   const VaDesc* vaD = nullptr;         // null: no definitions of functions with '...'
   // C++: with their identities; C: the representations
   Type *tllong, *tullong, *tnullptr, *tsize, *tdiff, *tchar8, *tchar16, *tchar32, *twchar;
+  CIntTypes ct;
   // the name of several functions, of type void: its context has to choose ([over.over])
   struct FnSet {
     Ent* e;
@@ -1183,35 +1184,36 @@ struct CParser : ConstHooks {
   }
   void setLang(bool isCpp) {
     cxx = isCpp;
-    bool p64 = types.ptrBytes == 8, l64 = p64 && !T.pe;
     auto id = [&](Type* t, u8 rank) {
       Type::Ident i;
       i.rank = rank;
       return cxx ? types.kin(t, i) : t;
     };
     tchar = id(cUnsignedChar(T) ? types.tu8 : types.ti8, 3);
-    tint = T.wordBits() == 16 ? types.ti16 : types.ti32;
-    tuint = unitType(tint);
+    auto plain = [&](CInt t) {
+      Type* const by[] = {types.ti8, types.tu8, types.ti16, types.tu16, types.ti32, types.tu32, types.ti64, types.tu64};
+      return by[(log2u(cIntBits(T, t)) - 3) * 2 + (t & 1)];
+    };
+    tint = plain(C_INT);
+    tuint = plain(C_UINT);
     const u8 rShort = tint->bits == 16 ? RANK_SHORT : 0;
     tshort = id(types.ti16, rShort);
     tushort = id(types.tu16, rShort);
-    tlong = id(l64 ? types.ti64 : types.ti32, 1);
-    tulong = id(l64 ? types.tu64 : types.tu32, 1);
-    tllong = id(types.ti64, 2);
-    tullong = id(types.tu64, 2);
+    tlong = id(plain(C_LONG), 1);
+    tulong = id(plain(C_ULONG), 1);
+    tllong = id(plain(C_LLONG), 2);
+    tullong = id(plain(C_ULLONG), 2);
     Type::Ident nul;
     nul.rank = 6;
     tnullptr = cxx || c23 ? types.kin(types.ptr(types.tvoid), nul) : types.ptr(types.tvoid);
     tchar8 = id(types.tu8, 4);
     tchar16 = id(types.tu16, 4);
     tchar32 = id(types.tu32, 4);
-    twchar = id(T.pe ? types.tu16 : cUnsignedWchar(T) ? tuint
-                                                      : tint,
-                5);
-    tsize = l64 ? tulong : p64 ? tullong
-                               : tuint;
-    tdiff = l64 ? tlong : p64 ? tllong
-                              : tint;
+    ct = cIntTypes(T);
+    twchar = id(plain(ct.wchar), 5);
+    Type* const named[] = {types.ti8, types.tu8, tshort, tushort, tint, tuint, tlong, tulong, tllong, tullong};
+    tsize = named[ct.size];
+    tdiff = named[ct.diff];
   }
   static void setAt(Vec<u8>& v, Sym s, u8 x) {
     if (v.n <= s)
@@ -2331,6 +2333,13 @@ struct CParser : ConstHooks {
   Expr* extended(Expr* e, u32 n);  // from its low n bits
   Expr* converted(Expr* e, Type* want, bool expl);
   Expr* castRep(Expr* e, Type* t);
+  // C: e with the rank of its type t (cRank)
+  Expr* ranked(Expr* e, CInt t) const {
+    if (!cxx)
+      e->cRank = t >= C_LLONG ? 2 : t >= C_LONG;
+    return e;
+  }
+  u32 alignment(const Loc& l);
   Type* tintptr() { return tdiff; }
   Type* tuintptr() const { return tsize; }
   Expr* retypeVoid(Expr* e) {
@@ -2581,20 +2590,8 @@ struct CParser : ConstHooks {
   }
   // not where the behaviour is undefined
   bool foldInt(Tok op, u64 x, u64 y, Type* t, u64& r) const {
-    if ((op == T_SLASH || op == T_PERCENT) && (!y || (t->sign && (i64)y == -1 && (i64)x == INT64_MIN)))
-      return false;
-    if ((op == T_SHL || op == T_SHR) && y >= t->bits)
-      return false;
-    if (cxx && !m.wrapv && t->sign && t->bits <= 64) {
-      // in C a constant expression that overflows is only warned about
-      i64 v = 0;
-      const bool wide = op == T_PLUS    ? __builtin_add_overflow((i64)x, (i64)y, &v)
-                        : op == T_MINUS ? __builtin_sub_overflow((i64)x, (i64)y, &v)
-                                        : op == T_STAR && __builtin_mul_overflow((i64)x, (i64)y, &v);
-      if (wide || extConst(v, t->bits, true) != v)
-        return false;
-    }
-    return foldTokInt(op, x, y, t->bits, t->sign, r);
+    // in C a constant expression that overflows is only warned about
+    return !(cxx && !m.wrapv && t->sign && tokOverflows(op, x, y, t->bits)) && foldTokInt(op, x, y, t->bits, t->sign, r);
   }
   // the size of what a pointer points to; void and functions count bytes
   u64 stride(Type* p, const Loc& l) {
@@ -2893,6 +2890,8 @@ struct CParser : ConstHooks {
   // sequentially consistent.
   // __c11_atomic_fetch_add and _sub (stdatomic.h's) scale pointers' operands.
   Expr* atomicBuiltin(std::string_view s, const Loc& l);
+  static bool isAtomicBuiltin(std::string_view s);
+  static bool isFence(std::string_view s);
   Expr* assign(Expr* l, Expr* r, const Loc& at_);
   // l op= r; post: the value is the one before
   Expr* update(Tok op, Expr* l, Expr* r, bool post, const Loc& at_);

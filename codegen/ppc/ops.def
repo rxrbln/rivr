@@ -304,7 +304,7 @@ OP(ADDC,       "addc",       scOp(OC_ALU, 0, 4),   EF_X,     px(10, 1))
 OP(ADDME,      "addme",      scOp(OC_ALU, 4, 4),   EF_X,     px(234, 5))
 OP(XORI,       "xori",       scOp(OC_ALU),         EF_DSWAP, 26)
 OP(DCBT,       "dcbt")  // base [, index]: dcbt (aux 1: dcbtst) at base + index, or base alone
-OP(ATOMIC_RMW, "atomic.rmw", 0,                    0,        0,   OF_IMP)  // fixed R3=ptr, R4=val -> R3=old, clobbers R5,R6; aux=size(4|8), imm=subOp (FENCE_OP=sync)
+OP(ATOMIC_RMW, "atomic.rmw", 0,                    0,        0,   OF_IMP)  // fixed R3=ptr, R4=val -> R3=old, clobbers R5,R6; aux=size(4|8), imm=subOp (AO_FENCE=sync)
 OP(ATOMIC_CAS, "atomic.cas", 0,                    0,        0,   OF_IMP)  // fixed R3=ptr, R4=exp, R5=des -> R3=old, clobbers R6; aux=size(4|8)
 OP(P_MV,       "mr",         scOp(OC_ALU),         EF_X,     px(444, 19))
 OP(P_LA,       "la",         scOp(OC_ALU),         0,        0,   OF_INV)

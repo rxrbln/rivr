@@ -12,6 +12,11 @@
 #define GNUC_PREREQ(a, b) ((__GNUC__ << 16) + __GNUC_MINOR__ >= ((a) << 16) + (b))
 #define STR(x) #x
 #define XSTR(x) STR(x)
+#ifdef __APPLE__
+#define UNDERSCORE 1
+#else
+#define UNDERSCORE 0
+#endif
 
 // an expression, not a cast
 #define ODD(p) (__extension__({ const int* q_ = (p); (*q_ & 1) != 0; }))
@@ -32,7 +37,7 @@ int main(void) {
   int three = 3;
   Wide w = INT_MAX;
   unsigned u;
-  I(GNUC_PREREQ(3, 4)), I(GNUC_PREREQ(7, 5)), I(GNUC_PREREQ(8, 0)), I(sizeof(XSTR(__USER_LABEL_PREFIX__)) - 1), NL;
+  I(GNUC_PREREQ(3, 4)), I(GNUC_PREREQ(7, 5)), I(GNUC_PREREQ(8, 0)), I(sizeof(XSTR(__USER_LABEL_PREFIX__)) - 1 - UNDERSCORE), NL;
   I(!0 && ODD(&three)), I(twice(21)), I(w + 1), I(UINT8_MAX), I(CHAR_BIT), NL;
   I(__builtin_mul_overflow((Wide)1 << 40, (Wide)1 << 30, &w)), I(__builtin_add_overflow(0xfffffff0u, 0x20u, &u)), I(u);
   U(__builtin_bswap32(0x01234567u)), I(sizeof(_Float128)), I(sizeof(((struct WithQuad*)0)->p) == sizeof(void*)), NL;

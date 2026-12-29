@@ -142,7 +142,7 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   switch (m.op) {
   case ATOMIC_RMW:
   case ATOMIC_CAS:
-    if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
+    if (m.op == ATOMIC_RMW && m.imm == AO_FENCE)
       break;
     for (u32 k = 4; k < (m.op == ATOMIC_CAS ? 7u : 6u); k++)
       uses.push(k);
@@ -950,7 +950,7 @@ struct ShEmitter : Emitter {
     // the store last. SH-4 has one processor and no barrier: no fence code
     case ATOMIC_RMW:
     case ATOMIC_CAS: {
-      if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
+      if (m.op == ATOMIC_RMW && m.imm == AO_FENCE)
         break;
       // mov.b, mov.w and mov.l (bytes and halfwords sign extended: a
       // compare-exchange compares them zero extended)
@@ -969,10 +969,10 @@ struct ShEmitter : Emitter {
         h(0x622C | ms);  // extu r2, r2
       if (m.op == ATOMIC_RMW) {
         static const u16 ops[] = {0x335C, 0x235B, 0x2359, 0x235A, 0x6353};  // add, or, and, xor r5, r3; mov r5, r3
-        u32 o = m.imm == 0x00 ? 0 : m.imm == 0x40 ? 1
-                                : m.imm == 0x50   ? 2
-                                : m.imm == 0xa0   ? 3
-                                                  : 4;
+        u32 o = m.imm == AO_ADD ? 0 : m.imm == AO_OR ? 1
+                                  : m.imm == AO_AND  ? 2
+                                  : m.imm == AO_XOR  ? 3
+                                                     : 4;
         h(0x6323);  // mov r2, r3
         h(ops[o]);
         h(0x2430 | ms);  // mov r3, @r4

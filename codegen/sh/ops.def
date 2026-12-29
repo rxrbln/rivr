@@ -81,7 +81,7 @@ OP(VMV,        "vmv",        scOp(OC_FADD),        0,       0,                  
 OP(VEXT,       "vext",       scOp(OC_FADD),        0,       0,                  OF_IMP)  // single d, quad a: its lane 3
 OP(FIPR,       "fipr",       scOp(OC_FMUL),        0,       0,                  OF_IMP)  // quad d, d, a: lane 3 of d = the inner product of a and d
 OP(TRAPA,      "trapa",      0,                    EF_RAW,  0xC31F,             OF_IMP)  // aux = argument count
-OP(ATOMIC_RMW, "atomic.rmw", 0,                    0,       0,                  OF_IMP)  // fixed r4=ptr, r5=val -> r2=old, clobbers r0, r1, r3; imm=subOp (FENCE_OP: fence, no code)
+OP(ATOMIC_RMW, "atomic.rmw", 0,                    0,       0,                  OF_IMP)  // fixed r4=ptr, r5=val -> r2=old, clobbers r0, r1, r3; imm=subOp (AO_FENCE: fence, no code)
 OP(ATOMIC_CAS, "atomic.cas", 0,                    0,       0,                  OF_IMP)  // fixed r4=ptr, r5=exp, r6=des -> r2=old, clobbers r0, r1, T
 OP(PUSH,       "push",       0,                    EF_D4,   0x2F06)
 OP(POP,        "pop",        0,                    EF_CMPZ, 0x60F6)  // mov.l r, @-r15 / @r15+, r: r[0]

@@ -260,7 +260,7 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     defs.push(X0 + 11);
     break;
   case ATOMIC_RMW:
-    if (m.imm != FENCE_OP) {
+    if (m.imm != AO_FENCE) {
       uses.push(X0);
       uses.push(X0 + 1);
       defs.push(X0);
@@ -1466,7 +1466,7 @@ struct A64Emitter : Emitter {
     case LDAR: b32((u32)m.imm << 30 | 0x08DFFC00 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case STLR: b32((u32)m.imm << 30 | 0x089FFC00 | E(m.r[0]) << 5 | E(m.r[1])); break;
     case ATOMIC_RMW: {
-      if (m.imm == FENCE_OP) {
+      if (m.imm == AO_FENCE) {
         // dmb ishld orders loads before it with everything after it, else dmb ish
         b32(m.aux == FENCE_ACQUIRE || m.aux == FENCE_POST_LOAD ? 0xD50339BF : 0xD5033BBF);
         break;
@@ -1478,15 +1478,15 @@ struct A64Emitter : Emitter {
       u32 sf = sz == 8 ? 0x80000000u : 0u;
       if (lse) {
         u32 rs = 1u, opc;
-        if (m.imm == 0x00)
+        if (m.imm == AO_ADD)
           opc = 0x0000u;  // ldaddal
-        else if (m.imm == 0x40)
+        else if (m.imm == AO_OR)
           opc = 0x3000u;  // ldsetal
-        else if (m.imm == 0x50) {
+        else if (m.imm == AO_AND) {
           b32(sf | 0x2A2003E0u | 1u << 16 | 2u);  // mvn w2/x2, w1/x1
           rs = 2u;
           opc = 0x1000u;  // ldclral
-        } else if (m.imm == 0xa0)
+        } else if (m.imm == AO_XOR)
           opc = 0x2000u;  // ldeoral
         else
           opc = 0x8000u;                                         // swpal
@@ -1494,13 +1494,13 @@ struct A64Emitter : Emitter {
         break;
       }
       b32(sb << 30 | 0x085FFC00u | 0u << 5 | 2u);  // ldaxr{b,h,,} w2/x2, [x0]
-      if (m.imm == 0x00)
+      if (m.imm == AO_ADD)
         b32(sf | 0x0B000000u | 1u << 16 | 2u << 5 | 3u);  // add w3/x3, w2/x2, w1/x1
-      else if (m.imm == 0x40)
+      else if (m.imm == AO_OR)
         b32(sf | 0x2A000000u | 1u << 16 | 2u << 5 | 3u);  // orr
-      else if (m.imm == 0x50)
+      else if (m.imm == AO_AND)
         b32(sf | 0x0A000000u | 1u << 16 | 2u << 5 | 3u);  // and
-      else if (m.imm == 0xa0)
+      else if (m.imm == AO_XOR)
         b32(sf | 0x4A000000u | 1u << 16 | 2u << 5 | 3u);  // eor
       else
         b32(sf | 0x2A0003E0u | 1u << 16 | 3u);                // mov w3/x3, w1/x1

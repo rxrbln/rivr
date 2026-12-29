@@ -38,7 +38,11 @@ CHECK(sizeof(long double) == 8 && _Alignof(long long) == 1 && __BIGGEST_ALIGNMEN
 #else
 CHECK(IS(int, 32768) && IS(int, 0x8000) && IS(int, 0x10000) && IS(unsigned, 0x80000000));
 CHECK(IS(int, (unsigned short)1 + 1) && IS(int, (unsigned short)1 << 1));
+#ifdef __BFIN__  // newlib
+SAME(int32_t, long);
+#else
 SAME(int32_t, int);
+#endif
 #endif
 enum Small { A, B = 127 };
 enum Large { C = 100000 };

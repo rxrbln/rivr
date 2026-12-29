@@ -565,7 +565,7 @@ struct Legalizer : Rewriter {
     Inst* a = i->args.n ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     const char* sfx = mode();
-    if (Inst* r; WT == IT_F128 && quad(i, r))
+    if (Inst * r; WT == IT_F128 && quad(i, r))
       return r;
     switch (i->op) {
     case Op::Const: {
@@ -894,16 +894,16 @@ struct Legalizer : Rewriter {
     case Op::AtomicRmw: {
       if (H != 32)
         fatal("internal: cannot legalize %u-bit '%s'", 2 * H, opName(i->op));
-      if (i->imm == 0x10) {  // load
+      if (i->imm == AO_LOAD) {  // load
         Inst* args[2] = {i->args[0], kw(5)};
         call(helper("__atomic_load_8"), args, 2, WT, i, nullptr);
         return nullptr;
       }
-      const char* fn = i->imm == 0x00   ? "__atomic_fetch_add_8"
-                       : i->imm == 0x40 ? "__atomic_fetch_or_8"
-                       : i->imm == 0x50 ? "__atomic_fetch_and_8"
-                       : i->imm == 0xa0 ? "__atomic_fetch_xor_8"
-                                        : "__atomic_exchange_8";
+      const char* fn = i->imm == AO_ADD   ? "__atomic_fetch_add_8"
+                       : i->imm == AO_OR  ? "__atomic_fetch_or_8"
+                       : i->imm == AO_AND ? "__atomic_fetch_and_8"
+                       : i->imm == AO_XOR ? "__atomic_fetch_xor_8"
+                                          : "__atomic_exchange_8";
       Inst* args[3] = {i->args[0], i->args[1], kw(5)};
       call(helper(fn), args, 3, WT, i, nullptr);
       return nullptr;

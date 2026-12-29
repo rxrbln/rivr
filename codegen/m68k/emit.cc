@@ -98,7 +98,7 @@ void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     defs.push(D0);
     clobber = true;
   }
-  if (m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != FENCE_OP)) {
+  if (m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != AO_FENCE)) {
     uses.push(A0);
     if (m.op == ATOMIC_CAS)
       uses.push(D0);
@@ -1043,7 +1043,7 @@ struct M68kEmitter : Emitter {
     // waits for pending bus cycles (the 68040 manual, 9.2.5)
     case ATOMIC_RMW:
     case ATOMIC_CAS:
-      if (m.op == ATOMIC_RMW && m.imm == FENCE_OP) {
+      if (m.op == ATOMIC_RMW && m.imm == AO_FENCE) {
         b16(0x4E71);  // nop
         break;
       }
@@ -1065,11 +1065,11 @@ struct M68kEmitter : Emitter {
         b16(m.aux == 1 ? 0x1010 : m.aux == 2 ? 0x3010
                                              : 0x2010);  // move (a0), d0
         b16(0x2400);                                     // move.l d0, d2
-        b16(m.imm == 0x00 ? 0xD481 : m.imm == 0x40 ? 0x8481
-                                 : m.imm == 0x50   ? 0xC481
-                                 : m.imm == 0xa0   ? 0xB382
-                                                   : 0x2401);  // add/or/and/eor.l d1, d2; move.l d1, d2
-        b16(cas);                                              // cas d0, d2, (a0)
+        b16(m.imm == AO_ADD ? 0xD481 : m.imm == AO_OR ? 0x8481
+                                   : m.imm == AO_AND  ? 0xC481
+                                   : m.imm == AO_XOR  ? 0xB382
+                                                      : 0x2401);  // add/or/and/eor.l d1, d2; move.l d1, d2
+        b16(cas);                                                // cas d0, d2, (a0)
         b16(0x0080);
       }
       b16(0x66F6);  // bne.s the move to d2

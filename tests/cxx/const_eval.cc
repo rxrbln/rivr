@@ -15,6 +15,7 @@ struct Out {
   int a;
   T in;
 };
+constexpr double turn(__UINT32_TYPE__ x, int n) { return (__INT32_TYPE__)(x << n | x >> (32 - n)); }
 constexpr int recurse(T s, int n) {
   if (n == 0)
     return s.a;
@@ -145,6 +146,8 @@ static int table(int i) {
   };
   static constexpr unsigned M[2] = {mask(0), mask(1)};
   static_assert(mask(1) == 4);
+  // a rotate's result is as signed as other values
+  static_assert(turn(1, 31) == -2147483648.0 && turn(1, 4) == 16);
   return M[i];
 }
 

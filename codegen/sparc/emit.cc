@@ -286,7 +286,7 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     break;
   case ATOMIC_RMW:
   case ATOMIC_CAS:
-    if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
+    if (m.op == ATOMIC_RMW && m.imm == AO_FENCE)
       break;
     for (u32 k = 0; k < (m.op == ATOMIC_CAS ? 3u : 2u); k++)
       uses.push(O0 + k);
@@ -558,7 +558,7 @@ struct SparcEmitter : Emitter {
     instOperands(T, f, m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
     if (m.op == CMP || m.op == ADDCC || m.op == SUBCC || m.op == SUBXCC || (m.op <= XNOR && (m.aux & 1)) || m.op == FCMP || m.op == TA ||
-        m.op == CBCOND || m.op == MULSCC || (m.op == ATOMIC_RMW && m.imm != FENCE_OP))
+        m.op == CBCOND || m.op == MULSCC || (m.op == ATOMIC_RMW && m.imm != AO_FENCE))
       d.defs.push(CC);
     if (m.op == MULSCC)
       d.uses.push(CC);
@@ -1036,22 +1036,22 @@ struct SparcEmitter : Emitter {
       }
       const u32 MEMBAR = 0x8143E00F;  // membar #LoadLoad | #StoreLoad | #LoadStore | #StoreStore
       b32(MEMBAR);
-      if (m.op == ATOMIC_RMW && m.imm == FENCE_OP)
+      if (m.op == ATOMIC_RMW && m.imm == AO_FENCE)
         break;
       bool x = m.aux == 8;
       u32 cas = x ? 0x3E : 0x3C, o1 = O0 + 1, o2 = O0 + 2, o3 = O0 + 3;
       if (m.op == ATOMIC_CAS) {
         b32(f3(3, o2, cas, O0, o1) | 0x80 << 5);  // cas [%o0], %o1, %o2
       } else {
-        u32 op3 = m.imm == 0x00 ? 0x00 : m.imm == 0x50 ? 0x01
-                                     : m.imm == 0xa0   ? 0x03
-                                                       : 0x02;
-        b32(f3(3, o2, x ? 0x0B : 0x00, O0, G0));           // ldx/lduw [%o0], %o2
-        b32(f3(2, o3, op3, m.imm == 0xe0 ? G0 : o2, o1));  // add/and/xor/or %o2, %o1, %o3; xchg: mov %o1, %o3
-        b32(f3(3, o3, cas, O0, o2) | 0x80 << 5);           // cas [%o0], %o2, %o3
-        b32(f3(2, G0, 0x14, o2, o3));                      // cmp %o2, %o3
-        br(C_NE | (x ? CC_X : 0), -12);                    // bne the operation
-        b32(f3(2, o2, 0x02, G0, o3));                      // mov %o3, %o2
+        u32 op3 = m.imm == AO_ADD ? 0x00 : m.imm == AO_AND ? 0x01
+                                       : m.imm == AO_XOR   ? 0x03
+                                                           : 0x02;
+        b32(f3(3, o2, x ? 0x0B : 0x00, O0, G0));              // ldx/lduw [%o0], %o2
+        b32(f3(2, o3, op3, m.imm == AO_XCHG ? G0 : o2, o1));  // add/and/xor/or %o2, %o1, %o3; xchg: mov %o1, %o3
+        b32(f3(3, o3, cas, O0, o2) | 0x80 << 5);              // cas [%o0], %o2, %o3
+        b32(f3(2, G0, 0x14, o2, o3));                         // cmp %o2, %o3
+        br(C_NE | (x ? CC_X : 0), -12);                       // bne the operation
+        b32(f3(2, o2, 0x02, G0, o3));                         // mov %o3, %o2
       }
       b32(MEMBAR);
       break;
@@ -1199,7 +1199,7 @@ void SPARC::emit(MFunc& f, Obj& o) {
 // follows it, set in the call's delay slot
 void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, true); };
-  i64 argc = v9 ? 2047 + 128 : 64, frame = v9 ? 192 : 96;
+  i64 argc = v9 ? BIAS64 + 128 : 64, frame = v9 ? 192 : 96;
   if (krnl) {
     if (args)
       put(f3i(3, O0, v9 ? 0x0b : 0x00, SP, argc));  // ldx/ld [sp + argc], o0
@@ -1213,7 +1213,7 @@ void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     else
       put(f3(2, G2, 0x02, G0, (mainTy == IT_I64 && !v9) ? (O0 + 1) : O0));  // mov %o0/%o1, %g2
     // Compute 64-byte-aligned 1344-byte abi::IoRing on stack
-    const i32 bias = v9 ? 2047 : 0;
+    const i32 bias = v9 ? (i32)BIAS64 : 0;
     const u32 brLoop = v9 ? (0x12600000u | (((u32)(-3)) & 0x7FFFFu))
                           : (0x0a800000u | (((u32)(-3)) & 0x3FFFFFu));  // bpcs (v9) / blu (v8) -3
     const u32 krnlExit[] = {

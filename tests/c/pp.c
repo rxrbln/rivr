@@ -51,3 +51,9 @@ int main(void) {
 #if defined(__GNUC__) && defined(__OPTIMIZE__) == defined(__NO_INLINE__)
 #error either __OPTIMIZE__ or __NO_INLINE__
 #endif
+#if defined(__mips__) && (_MIPS_SIM == _ABIO32) == (_MIPS_SIM == _ABI64)
+#error one ABI
+#endif
+#if 1 << 64 || (-1 >> 64) != -1 || 1u >> 64
+#error a shift by the width or more
+#endif

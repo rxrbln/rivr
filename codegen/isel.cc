@@ -3272,7 +3272,7 @@ void ISel::stdAtomic(Inst* i, const AtomicRegs& r) {
   bool isRmw = i->op == ::Op::AtomicRmw;
   if (isFence(i)) {
     MInst& m = putP(r.rmw);
-    m.imm = FENCE_OP;
+    m.imm = AO_FENCE;
     m.aux = fenceKind(i);
     return;
   }
