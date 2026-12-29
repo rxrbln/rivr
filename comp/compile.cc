@@ -3142,6 +3142,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   m.wrapv = opt.wrapv != 0;
   m.exceptions = opt.exceptions;
   m.foreignThrows = opt.object || opt.cxxLib;
+  if (opt.safeLocals && !T.dos && !T.hunk && hasAtomics(T.features) && (m.foreignThrows || opt.threads))
+    m.statics = m.foreignThrows && !T.pe ? Module::LibLock : Module::OwnLock;
   struct Owner {
     Module* m;
     bool on;
@@ -3250,6 +3252,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       if (!opt.exceptions)
         for (const char* d : {"-__EXCEPTIONS", "-__cpp_exceptions"})
           defines.push(d);
+      if (m.statics == Module::NoLock)
+        defines.push("-__cpp_threadsafe_static_init");
       for (const char* d : opt.defines)
         defines.push(d);
       cCompile(cFiles, T, dirs, defines, opt.includes, lib, m, opt.dynamic, opt.cStd, &cIsCxx, opt.cxxStd);

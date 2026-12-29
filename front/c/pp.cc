@@ -2002,6 +2002,12 @@ void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>
       cError(Loc(), "cannot find header '%s'", inc);
     pp.include(found, Loc(), p);
   }
+  // what C++ declares by itself, called where no malloc is known
+  if (const Macro* h = cxx ? pp.macro(strtab.intern("__STDC_HOSTED__")) : nullptr; h && h->body.n == 1 && std::string_view(S(h->body[0].s)) == "0") {
+    Sym p = 0;
+    if (const char* found = pp.find("__new.h", true, path, false, &p))
+      pp.include(found, Loc(), p);
+  }
   out.reserve(4096);
   for (t = pp.next(); t.k != T_EOF; t = pp.next()) {
     if (t.k == C_EMBED && (cxx || !PP::atElement(out))) {
@@ -2167,6 +2173,7 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     def("_GNU_SOURCE", "1");
     def("__EXCEPTIONS", "1");
     def("__cpp_exceptions", "199711L");
+    def("__cpp_threadsafe_static_init", "200806L");
     def("__GXX_RTTI", "1");
     def("__GXX_WEAK__", "1");
     def("__cpp_rtti", "199711L");
@@ -2197,6 +2204,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     }
     if (cxxStd >= 2017) {
       def("__cpp_inline_variables", "201606L");
+      def("__cpp_aligned_new", "201606L");
+      out.put("__STDCPP_DEFAULT_NEW_ALIGNMENT__ ").putU64(cNewAlign(T)).put('\n');
       def("__cpp_if_constexpr", "201606L");
       def("__cpp_structured_bindings", "201606L");
       def("__cpp_fold_expressions", "201603L");
@@ -2546,6 +2555,8 @@ LongDouble cLongDouble(const Target& T) {
   default: return {128, 0};
   }
 }
+
+u32 cNewAlign(const Target& T) { return T.pe && T.ptrBits() == 32 ? 8 : std::max(cMaxAlign(T), T.ptrBits() / 8); }
 
 u32 cMaxAlign(const Target& T) {
   switch (T.cc) {

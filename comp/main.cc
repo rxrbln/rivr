@@ -57,6 +57,7 @@ static void usage() {
           "                negated forms on targets with them, from -O2 on (default fast)\n"
           "  -fno-exceptions  C++: no throw and try, no cleanups for exceptions that\n"
           "                pass through\n"
+          "  -fno-threadsafe-statics  C++: local statics without a lock for threads\n"
           "  -f[no-]wrapv  signed overflow in C wraps around (default: undefined)\n"
           "  -f[no-]associative-math  floating-point sums reassociated (vector\n"
           "                partial sums), from -O3 on (default there); -fno- also\n"
@@ -308,6 +309,8 @@ extern "C"
       {"-fno-wrapv", CK_I8, 0, 0, (u16)offsetof(Cli, opt.wrapv)},
       {"-fexceptions", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.exceptions)},
       {"-fno-exceptions", CK_BOOL, 0, 0, (u16)offsetof(Cli, opt.exceptions)},
+      {"-fthreadsafe-statics", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.safeLocals)},
+      {"-fno-threadsafe-statics", CK_BOOL, 0, 0, (u16)offsetof(Cli, opt.safeLocals)},
       {"-fstrict-aliasing", CK_I8, 1, 0, (u16)offsetof(Cli, opt.strictAlias)},
       {"-fno-strict-aliasing", CK_I8, 0, 0, (u16)offsetof(Cli, opt.strictAlias)},
       {"-O0", CK_OPT, 0, 0, 0},
@@ -430,7 +433,7 @@ extern "C"
     else if (a == "-pthread") {
       opt.defines.push("_REENTRANT=1");
       continue;
-    } else if (a == "-fno-asynchronous-unwind-tables" || a == "-fno-signed-zeros" || a == "-fno-trapping-math" || a == "-fno-rtti" || a == "-fno-threadsafe-statics")
+    } else if (a == "-fno-asynchronous-unwind-tables" || a == "-fno-signed-zeros" || a == "-fno-trapping-math" || a == "-fno-rtti")
       continue;
     else if (a == "-l" || (a.size() > 2 && svSub(a, 0, 2) == "-l")) {
       std::string_view name = a.size() > 2 ? svSub(a, 2) : std::string_view(need("-l"));
@@ -719,7 +722,7 @@ extern "C"
     opt.cxxLib |= n.find("libstdc++.") != n.npos || n.find("libc++.") != n.npos || n.find("libsupc++.") != n.npos;
   for (const char* n : needed)
     if (svSub(n, 0, 7) == "libc.so" || std::string_view(n) == MACHO_LIBC)
-      opt.libc = opt.dynamic || jit;
+      opt.threads = true, opt.libc = opt.dynamic || jit;
   StrBuf irPath;
   if (cli.emitIr) {
     defaultOut(irPath, ".rvir");

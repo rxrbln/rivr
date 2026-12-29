@@ -34,6 +34,7 @@ struct CIntTypes {
 };
 CIntTypes cIntTypes(const Target& T);
 u32 cMaxAlign(const Target& T);  // the largest alignment of a scalar type
+u32 cNewAlign(const Target& T);  // the alignment of what malloc and so C++'s operator new give
 
 // C's own tokens after those it shares with rivr (Tok)
 enum CTokKind : u16 {

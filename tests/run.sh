@@ -404,6 +404,7 @@ run_test() {
 		case $MODE in cpu-*) flags="$flags --cpu ${MODE#cpu-}" ;; esac
 		[ "$MODE" = ext ] && flags="$flags --cpu +$(echo ${EXTS:-$(ext_all $TARGET)} | tr , +)"
 		[ "$MODE" = obj ] && flags="$flags -c"
+		case $MODE/$t in obj/*.cc) flags="$flags -fno-threadsafe-statics" ;; esac  # (linked without a C++ library)
 		if ! $RIVR --target $TARGET $OPT $flags $srcs -o $out 2> $OUT/$n.cerr; then
 			echo "FAIL $what $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; return 1
 		fi
@@ -1126,6 +1127,19 @@ part_shared() {
 			for v in exe jit so obj; do
 				if cmp -s $OUT/unwind-$v.out $t.expect; then pass=$((pass+1)); else
 					echo "FAIL $LANE $OPT unwind $v"; head -5 $OUT/unwind.err | sed 's/^/  /'; fail=$((fail+1))
+				fi
+			done
+			# local statics many threads reach, by our lock and the library's
+			t=tests/shared/statics
+			for v in own ownjit lib libjit obj; do
+				case $v in own*) l=-lc ;; *) l="-DTHROWS $libs" ;; esac
+				case $v in
+				*jit) timeout 60 $RIVR $OPT -std=c++17 --jit $t.cc $l ;;
+				obj) $RIVR $OPT -std=c++17 -DTHROWS -c $t.cc -o $OUT/statics.o && ${CXX:-g++} -o $OUT/statics $OUT/statics.o -lpthread && timeout 60 $OUT/statics ;;
+				*) $RIVR $OPT -std=c++17 $t.cc $l -o $OUT/statics && timeout 60 $OUT/statics ;;
+				esac > $OUT/statics.out 2> $OUT/statics.err
+				if cmp -s $OUT/statics.out $t.expect; then pass=$((pass+1)); else
+					echo "FAIL $LANE $OPT local statics of threads ($v)"; head -5 $OUT/statics.err | sed 's/^/  /'; fail=$((fail+1))
 				fi
 			done
 			# objects of rivr (r) and the host's compiler (h) in one program

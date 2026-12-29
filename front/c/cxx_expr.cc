@@ -109,7 +109,10 @@ Expr* CParser::unary(Tok op, Expr* e, const Loc& l) {
   if (op == T_PLUS) {
     if (e->ty->kind == Type::Struct && !complexElemOf(e->ty) && !wideOf(e->ty))
       cError(l, "invalid operand %s", tn(e->ty));
-    return complexElemOf(e->ty) || wideOf(e->ty) ? rv(e) : promote(e);
+    if (complexElemOf(e->ty) || wideOf(e->ty))
+      return rv(e);
+    e = promote(e);
+    return cxx ? prvalue(e, e->ty) : e;
   }
   if (wideOf(e->ty))
     return wideUnary(op, e, l);
@@ -260,6 +263,22 @@ Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
     Expr* d = deref(p, l);
     d->cXval = a->cXval;
     return d;
+  }
+  // [expr.cond]/4: the object of a derived class as its base's
+  if (cxx && isLval(a) && isLval(b) && a->ty->plain()->kind == Type::Struct && b->ty->plain()->kind == Type::Struct) {
+    auto part = [&](Expr* from, const Expr* to) {
+      CStruct* base = (CStruct*)to->ty->plain()->sd;
+      if (from->cXval != to->cXval || from->cConst > to->cConst || from->ty->unqual() == to->ty->unqual() || !isBaseOf(base, (CStruct*)from->ty->plain()->sd))
+        return from;
+      const bool cnst = from->cConst, xval = from->cXval;
+      Expr* p = deref(cxxPartOf(addrOf(from, types.ptr(from->ty->unqual())), base, cnst, false, l), l);
+      p->cConst = cnst;
+      p->cXval = xval;
+      return p;
+    };
+    Expr *pa = part(a, b), *pb = part(b, a);
+    if (pa != a || pb != b)
+      return select(c, pa, pb, l);
   }
   c = isTrue(c);
   bool known = c->k == EK::Int;
@@ -2503,11 +2522,19 @@ Expr* CParser::primary() {
   }
   if (t.s < bname.n && bname[t.s])
     return builtinCall(builtinNames[bname[t.s] - 1]);
-  if (s == "__func__" || s == "__FUNCTION__" || s == "__PRETTY_FUNCTION__") {
+  // the place of the call, in a default argument of the function's call
+  const bool file = s == "__builtin_FILE", line = s == "__builtin_LINE", site = file || line || s == "__builtin_FUNCTION";
+  if (site || s == "__func__" || s == "__FUNCTION__" || s == "__PRETTY_FUNCTION__") {
     at++;
-    const Sym name = !fn ? strtab.intern("") : !curCxxFn                ? fn->name
-                                           : s == "__PRETTY_FUNCTION__" ? cxxPretty(curCxxFn)
-                                                                        : curCxxFn->name;
+    if (site)
+      expect(T_LPAREN), expect(T_RPAREN);
+    const Loc& where = srcLocSite.line ? srcLocSite : l;
+    if (line)
+      return num(where.line, tint, l);
+    const Sym name = file ? strtab.intern(where.file < srcFiles.n ? srcFiles[where.file].name : "") : !fn                      ? strtab.intern("")
+                                                                                                  : !curCxxFn                  ? fn->name
+                                                                                                  : s == "__PRETTY_FUNCTION__" ? cxxPretty(curCxxFn)
+                                                                                                                               : curCxxFn->name;
     Expr* e = mk(EK::Str, types.array(tchar, strtab.len(name) + 1), l);
     e->sym = name;
     e->cRank = 3;
@@ -3034,14 +3061,14 @@ Var* CParser::cxxKeepTemp(Expr* val, Vec<Stmt*>& out, const Loc& l) {
 
 // e, an initializer's part, after the statements that make what it refers to:
 // they run in its turn, their variables live around the whole initializer
-Expr* CParser::cxxInPlace(const Vec<Stmt*>& made, Expr* e, const Loc& l) {
+Expr* CParser::cxxInPlace(const Vec<Stmt*>& made, Expr* e, const Loc& l, Vec<Stmt*>& keep) {
   Vec<Stmt*> run, gone;
   for (Stmt* s : made)
     if (s->k == SK::Let) {
-      initPre.push(let(s->var, nullptr, l));
+      keep.push(let(s->var, nullptr, l));
       if (s->e)
         run.push(s->e->k == EK::ArrayLit || s->e->k == EK::StructLit ? initStore(nameOf(s->var, l), s->e) : store(nameOf(s->var, l), s->e));
-    } else if (s->k == SK::Defer) {
+    } else if (s->k == SK::Defer && !s->thrown && !s->else_) {
       Var* is = newVar(strtab.internf("__made_%u", statics++), types.tbool, l);
       Stmt* on = mkS(SK::If, l);
       on->e = nameOf(is, l);
@@ -3049,8 +3076,8 @@ Expr* CParser::cxxInPlace(const Vec<Stmt*>& made, Expr* e, const Loc& l) {
       gone.push(store(nameOf(is, l), num(0, types.tbool, l)));
       gone.push(s->then_);
       s->then_ = on;
-      initPre.push(let(is, num(0, types.tbool, l), l));
-      initPre.push(s);
+      keep.push(let(is, num(0, types.tbool, l), l));
+      keep.push(s);
       run.push(store(nameOf(is, l), num(1, types.tbool, l)));
     } else {
       run.push(s);
@@ -3601,19 +3628,58 @@ bool CParser::cxxAllocFns(bool isNew, bool isArray, Type* t, bool global, Vec<Cx
   return false;
 }
 
-// the usual deallocation function ([basic.stc.dynamic.deallocation]/3), of a class also with a size
-CxxFunc* CParser::cxxUsualDelete(Type* t, bool isArray, bool global, bool& cls) {
+// [basic.align]/3: aligned to more than operator new does by itself
+bool CParser::cxxOverAligned(Type* t) {
+  while (t->plain()->kind == Type::Array)
+    t = t->plain()->elem;
+  return cxxStd >= 2017 && t->kind != Type::Void && t->align() > cNewAlign(T);
+}
+
+// std::align_val_t, null: not declared, so no function takes one
+Type* CParser::cxxAlignVal() {
+  CxxScope* std = cxxLookupScopeIn(globalNs, strtab.intern("std"));
+  const Ent* e = std ? cxxLookupInScope(std, strtab.intern("align_val_t"), true) : nullptr;
+  return e && e->ty ? e->ty->unqual() : nullptr;
+}
+
+// the C++ library's ::operator new(size_t, align_val_t) or operator delete(void*, align_val_t)
+Func* CParser::cxxAlignedFn(bool isNew, bool isArray, const Loc& l) {
+  Type *pv = types.ptr(types.tvoid), *sz = tuintptr();
+  StrBuf nm;
+  nm.put(isNew ? "_Zn" : "_Zd").put(isArray ? 'a' : isNew ? 'w'
+                                                          : 'l');
+  mangleType(nm, isNew ? sz : pv);
+  nm.put("St11align_val_t");
+  return isNew ? cxxEhFn(nm.c_str(), pv, {sz, sz}, l) : cxxEhFn(nm.c_str(), types.tvoid, {pv, sz}, l, true);
+}
+
+static bool takes(const CxxFunc* f, const Type* t) {
+  for (u32 k = 1; k < f->params.n; k++)
+    if (!f->params[k].isRef && f->params[k].ty->unqual() == t)
+      return true;
+  return false;
+}
+
+// the usual deallocation function ([expr.delete]/10): with the alignment where
+// t needs it, a class's without a size if it has that, the global one with it
+// where it is known
+CxxFunc* CParser::cxxUsualDelete(Type* t, bool isArray, bool global, bool known, bool& cls) {
   Vec<CxxFunc*> fns;
   Vec<CxxFuncTmpl*> tmpls;
   cls = cxxAllocFns(false, isArray, t, global, fns, tmpls);
-  CxxFunc* sized = nullptr;
+  const Type* av = cxxAlignVal();
+  CxxFunc* found[2][2] = {};  // aligned, sized
   for (CxxFunc* f : fns) {
-    if (f->params.n == 1)
-      return f;
-    if (cls && f->params.n == 2 && !f->params[1].isRef && f->params[1].ty->unqual() == tsize)
-      sized = f;
+    const bool sized = takes(f, tsize), aligned = av && takes(f, av);
+    if (f->params.n == 1u + sized + aligned)
+      found[aligned][sized] = f;
   }
-  return sized;
+  const bool over = cxxOverAligned(t);
+  CxxFunc** to = found[over];
+  if (cls && !to[0] && !to[1])
+    to = found[!over];
+  // (C++14 has the global one with it)
+  return (cls ? to[0] != nullptr : !known || cxxStd < 2014 || !to[1]) ? to[0] : to[1];
 }
 
 // the one for the arguments of the allocation function a ([expr.new]/22)
@@ -3637,8 +3703,8 @@ u64 CParser::cxxCookie(Type* t, bool global) {
   bool cls = false;
   if (t->kind != Type::Struct)
     return 0;
-  CxxFunc* f = ((CStruct*)t->sd)->dtorFn ? nullptr : cxxUsualDelete(t, true, global, cls);
-  return ((CStruct*)t->sd)->dtorFn || (f && f->params.n == 2) ? alignUp(types.ptrBytes, t->align()) : 0;
+  CxxFunc* f = ((CStruct*)t->sd)->dtorFn ? nullptr : cxxUsualDelete(t, true, global, false, cls);
+  return ((CStruct*)t->sd)->dtorFn || (f && takes(f, tsize)) ? alignUp(types.ptrBytes, t->align()) : 0;
 }
 
 // used: the allocation function called, null: none of the program's or the reserved placement
@@ -3647,16 +3713,27 @@ Expr* CParser::cxxNewCall(Type* t, Expr* bytes, bool isArray, bool global, Vec<E
   Vec<CxxFuncTmpl*> tmpls;
   Vec<CxxTmplArg> none;
   Vec<Expr*> args;
-  Vec<bool> lv, cs;
   bool cls = cxxAllocFns(true, isArray, t, global, fns, tmpls);
-  args.push(bytes);
-  for (Expr* a : place)
-    args.push(a);
-  for (Expr* a : args) {
-    lv.push(isLval(a));
-    cs.push((bool)a->cConst);
-  }
-  used = fns.n || tmpls.n ? cxxResolveCall(fns, tmpls, none, false, args, lv, cs, l, "operator new", true) : nullptr;
+  auto resolve = [&](Type* align) {
+    Vec<bool> lv, cs;
+    args.clear();
+    args.push(bytes);
+    if (align)
+      args.push(retype(num(t->align(), tuintptr(), l), align));
+    for (Expr* a : place)
+      args.push(a);
+    for (Expr* a : args) {
+      lv.push(isLval(a));
+      cs.push((bool)a->cConst);
+    }
+    return fns.n || tmpls.n ? cxxResolveCall(fns, tmpls, none, false, args, lv, cs, l, "operator new", true) : nullptr;
+  };
+  // [expr.new]/19: with the alignment first where t needs it, for others if there is nothing else
+  const bool over = cxxOverAligned(t);
+  Type* av = cxxAlignVal();
+  used = over && !av ? nullptr : resolve(over ? av : nullptr);
+  if (!used && (over ? cls || place.n : av && fns.n))
+    used = resolve(over ? nullptr : av);
   // [new.delete.placement]: gives its argument
   if (!cls && place.n == 1 && (used ? used->params.n == 2 && used->params[1].ty->unqual() == types.ptr(types.tvoid) : isPtr(place[0]->ty))) {
     used = nullptr;
@@ -3667,20 +3744,43 @@ Expr* CParser::cxxNewCall(Type* t, Expr* bytes, bool isArray, bool global, Vec<E
   if (cls || place.n)
     cError(l, "no matching 'operator new'");
   throwing++;
-  return cxxAllocCall(bytes, l);
+  if (!over)
+    return cxxAllocCall(bytes, l);
+  auto align = [&] { return num(t->align(), tuintptr(), l); };
+  args.clear();
+  if (!cxxOwnAligned()) {
+    args.push(bytes), args.push(align());
+    return cxxCallDirectFn(cxxAlignedFn(true, isArray, l), args, l);
+  }
+  // an aligned part of malloc's memory, whose address is before it
+  Type* pp = types.ptr(types.ptr(types.tvoid));
+  Vec<Stmt*> ss;
+  Var *all = newVar(0, tuintptr(), l), *at = newVar(0, tuintptr(), l);
+  ss.push(let(all, retype(cxxAllocCall(mkBin(T_PLUS, bytes, align(), tuintptr(), l), l), tuintptr()), l));
+  ss.push(let(at, mkBin(T_AMP, mkBin(T_PLUS, nameOf(all, l), align(), tuintptr(), l), num(~(u64)(t->align() - 1), tuintptr(), l), tuintptr(), l), l));
+  ss.push(store(deref(retype(mkBin(T_MINUS, nameOf(at, l), num(types.ptrBytes, tuintptr(), l), tuintptr(), l), pp), l), retype(nameOf(all, l), pp->elem)));
+  return seq(ss, retype(nameOf(at, l), pp->elem));
 }
 
 Stmt* CParser::cxxDeleteCall(Type* t, Expr* ptr, Expr* bytes, bool isArray, bool global, const Loc& l) {
   bool cls = false;
-  CxxFunc* f = cxxUsualDelete(t, isArray, global, cls);
+  CxxFunc* f = cxxUsualDelete(t, isArray, global, bytes != nullptr, cls);
   if (!f && cls)
     cError(l, "no usual 'operator delete' for %s", tn(t));
-  if (!f)
+  const bool over = cxxOverAligned(t);
+  Type* pv = types.ptr(types.tvoid);
+  if (!f && over && cxxOwnAligned())
+    ptr = deref(retype(mkBin(T_MINUS, retype(ptr, tuintptr()), num(types.ptrBytes, tuintptr(), l), tuintptr(), l), types.ptr(pv)), l);
+  if (!f && (!over || cxxOwnAligned()))
     return cxxFreeCall(ptr, l);
   Vec<Expr*> args;
-  args.push(retype(ptr, types.ptr(types.tvoid)));
-  if (f->params.n == 2)
-    args.push(bytes);
+  args.push(retype(ptr, pv));
+  if (!f) {
+    args.push(num(t->align(), tuintptr(), l));
+    return exprStmt(cxxCallDirectFn(cxxAlignedFn(false, isArray, l), args, l));
+  }
+  for (u32 k = 1; k < f->params.n; k++)
+    args.push(f->params[k].ty->unqual() == tsize ? bytes : retype(num(t->align(), tuintptr(), l), f->params[k].ty->unqual()));
   return exprStmt(cxxCallFunc(f, nullptr, args, l));
 }
 
@@ -3749,35 +3849,27 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
   // first, and frees the memory at p
   auto undoNew = [&](Vec<Stmt*>& ss, Var* p, Var* elems, Var* n, Type* t) {
     CStruct* cs = (CStruct*)t->sd;
-    Vec<Stmt*> undo, parts;
+    Vec<Stmt*> undo, one;
     if (n && cs->dtorFn) {
-      Vec<Stmt*> one, all;
-      one.push(store(nameOf(n, l), mkBin(T_MINUS, nameOf(n, l), num(1, tuintptr(), l), tuintptr(), l)));
       one.push(cxxDestruct(cs, addrOf(index(nameOf(elems, l), nameOf(n, l), l), types.ptr(t)), l, false));
-      all.push(mkS(SK::Block, l));
-      all[0]->body = A.slice(one);
-      Stmt* loop = mkS(SK::While, l);
-      loop->e = mkBin(T_GT, nameOf(n, l), num(0, tuintptr(), l), types.tbool, l);
-      loop->then_ = all[0];
-      undo.push(loop);
+      undo.push(countDown(n, one, l));
     }
     if (!placeArgs.n)
       undo.push(cxxDeleteCall(elemTy, nameOf(p, l), size, n != nullptr, global, l));
     else if (CxxFunc* pd = alloc ? cxxPlacementDelete(alloc, elemTy, n != nullptr, global) : nullptr) {
       Vec<Expr*> as;
       as.push(retype(nameOf(p, l), types.ptr(types.tvoid)));
+      if (alloc->params.n > 1 && alloc->params[1].ty->unqual() == cxxAlignVal())
+        as.push(retype(num(elemTy->align(), tuintptr(), l), cxxAlignVal()));
       for (Expr* a : placeArgs)
         as.push(a);
       undo.push(exprStmt(cxxCallFunc(pd, nullptr, as, l)));
     }
     if (!undo.n)
-      return (Var*)nullptr;
-    parts.push(mkS(SK::Block, l));
-    parts[0]->body = A.slice(undo);
-    Var* going = cxxUndoParts(parts, SK::If, l, ss);
-    if (going)
-      ss.push(store(nameOf(going, l), num(1, tuintptr(), l)));
-    return going;
+      return (Stmt*)nullptr;
+    Stmt* b = mkS(SK::Block, l);
+    b->body = A.slice(undo);
+    return cxxOnThrow(b, ss);
   };
   // [expr.new]/20: nothing is initialized at null
   auto ifAllocated = [&](bool mayFail, Var* p, Vec<Stmt*>& init) {
@@ -3793,9 +3885,14 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
     ss.push(c);
   };
   // Array new[n]
-  if (accept(T_LBRACK)) {
-    Expr* countExpr = k() == T_RBRACK ? nullptr : cast(rv(expr()), tuintptr());
-    expect(T_RBRACK);
+  const bool named = elemTy->plain()->kind == Type::Array && k() != T_LBRACK;
+  if (named || accept(T_LBRACK)) {
+    Expr* countExpr = named ? num(elemTy->plain()->len, tuintptr(), l) : k() == T_RBRACK ? nullptr
+                                                                                         : cast(rv(expr()), tuintptr());
+    if (named)
+      elemTy = elemTy->plain()->elem;
+    else
+      expect(T_RBRACK);
     if (k() == T_LBRACK)
       elemTy = suffix(elemTy, nullptr, false);
     needComplete(elemTy, l);
@@ -3852,7 +3949,7 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
     if (value || cxxNeedsMemberCtor(one)) {
       Var* iv = newVar(strtab.internf("__new_i_%u", statics++), tuintptr(), l);
       init.push(let(iv, num(0, tuintptr(), l), l));
-      Var* going = cxxByCtor(one) ? undoNew(init, rawV, ptrV, iv, one) : nullptr;
+      Stmt* going = cxxByCtor(one) ? undoNew(init, rawV, ptrV, iv, one) : nullptr;
       for (Stmt* s : listPre)
         init.push(s);
       if (list) {
@@ -3870,8 +3967,7 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
         cxxConstructMember(one, elem, lb, l);
         init.push(countUp(iv, nameOf(nv, l), lb, l));
       }
-      if (going)
-        init.push(store(nameOf(going, l), num(0, tuintptr(), l)));
+      cxxEndThrow(going, init);
     }
     ifAllocated(mayFail, ptrV, init);
     return seq(ss, prvalue(nameOf(ptrV, l), types.ptr(elemTy)));
@@ -3902,7 +3998,7 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
   Vec<Stmt*> init;
   if (elemTy->plain()->kind == Type::Struct) {
     CStruct* cs = (CStruct*)elemTy->plain()->sd;
-    Var* going = cxxByCtor(elemTy) ? undoNew(init, ptrV, nullptr, nullptr, elemTy->plain()) : nullptr;
+    Stmt* going = cxxByCtor(elemTy) ? undoNew(init, ptrV, nullptr, nullptr, elemTy->plain()) : nullptr;
     if (directAggBrace) {
       Expr* agg = initializer(elemTy, l, &init);
       cxxInitAs(deref(nameOf(ptrV, l), l), agg, l, init);
@@ -3911,8 +4007,7 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
         cxxValueInit(cs, nameOf(ptrV, l), l, init);
       cxxConstruct(cs, nameOf(ptrV, l), initArgs, l, init, false, fromBraced);
     }
-    if (going)
-      init.push(store(nameOf(going, l), num(0, tuintptr(), l)));
+    cxxEndThrow(going, init);
   } else if (hasParens) {
     Expr* iv = initArgs.n ? cxxDirect(initArgs[0], elemTy) : zero(elemTy, l);
     init.push(store(deref(nameOf(ptrV, l), l), iv));
@@ -3939,9 +4034,10 @@ Expr* CParser::cxxDeleteExpr(const Loc& l) {
     else
       cError(l, "delete operand must be a pointer");
   }
-  Type* elemTy = p->ty->plain()->elem->plain();
-  while (elemTy->kind == Type::Array)
-    elemTy = elemTy->elem->plain();
+  Type* memTy = p->ty->plain()->elem;  // with the alignment of a typedef
+  while (memTy->plain()->kind == Type::Array)
+    memTy = memTy->plain()->elem;
+  Type* elemTy = memTy->plain();
   if (elemTy->kind == Type::Struct && complete(elemTy))
     needComplete(elemTy, l);
   Vec<Stmt*> ss;
@@ -3968,13 +4064,13 @@ Expr* CParser::cxxDeleteExpr(const Loc& l) {
       loop->then_ = lblk;
       if (cs->dtorFn)
         body.push(loop);
-      body.push(cxxDeleteCall(elemTy, nameOf(rawV, l), nameOf(sz, l), true, global, l));
+      body.push(cxxDeleteCall(memTy, nameOf(rawV, l), nameOf(sz, l), true, global, l));
     } else {
-      body.push(cxxDeleteCall(elemTy, nameOf(pv, l), nullptr, true, global, l));
+      body.push(cxxDeleteCall(memTy, nameOf(pv, l), nullptr, true, global, l));
     }
   } else {
     CStruct* cs = elemTy->kind == Type::Struct ? (CStruct*)elemTy->sd : nullptr;
-    Expr* sz = cs ? num(elemTy->size(), tuintptr(), l) : nullptr;
+    Expr* sz = cs && complete(elemTy) ? num(elemTy->size(), tuintptr(), l) : nullptr;
     if (cs && cs->dtorFn && cs->dtorFn->isVirtual && (!cs->isFinal || cs->dtorFn->isPure)) {
       Vec<Expr*> args;
       if (global) {
@@ -3994,7 +4090,7 @@ Expr* CParser::cxxDeleteExpr(const Loc& l) {
     } else {
       if (cs && cs->dtorFn)
         body.push(cxxDestruct(cs, nameOf(pv, l), l, false));
-      body.push(cxxDeleteCall(elemTy, nameOf(pv, l), sz, false, global, l));
+      body.push(cxxDeleteCall(memTy, nameOf(pv, l), sz, false, global, l));
     }
   }
   Stmt* tb = mkS(SK::Block, l);
@@ -4365,9 +4461,7 @@ void CParser::cxxRangeFor(const Loc& l, u32 colonPos, Vec<Stmt*>& out) {
     }
   }
   at = bodyStart;
-  ctl.push(nullptr);
-  lb.push(one());
-  ctl.pop();
+  lb.push(loopBody());
   leave(bodyMark);
   Stmt* bodyBlk = mkS(SK::Block, l);
   bodyBlk->body = A.slice(lb);
@@ -4379,39 +4473,37 @@ void CParser::cxxRangeFor(const Loc& l, u32 colonPos, Vec<Stmt*>& out) {
   out.push(outerBlk);
 }
 
+void CParser::cxxParseArg(Vec<Expr*>& args, Vec<bool>* lv, Vec<bool>* cs) {
+  auto add = [&](Expr* a, bool isLv) {
+    if (lv)
+      lv->push(isLv);
+    if (cs)
+      cs->push((bool)a->cConst);
+    args.push(a);
+  };
+  if (cxxExpansion(cxxFindTop(T_COMMA, at, toks.n), [&] {
+        Expr* a = assignment();
+        add(a, isLval(a) || (a->k == EK::Name && a->fn));
+      }))
+    return;
+  if (k() == T_LBRACE) {
+    Expr* a = mk(EK::Block, types.tvoid, loc());
+    a->ival = at;
+    skipBraces();
+    add(a, false);
+  } else {
+    Expr* a = assignment();
+    add(a, isLval(a));
+  }
+}
+
 void CParser::cxxParseArgList(Vec<Expr*>& args, Vec<bool>* lv, Vec<bool>* cs, u16 endTok) {
   if (k() == endTok)
     return;
   do {
     if (k() == endTok)
       break;
-    if (cxxExpansion(cxxFindTop(T_COMMA, at, toks.n), [&] {
-          Expr* a = assignment();
-          if (lv)
-            lv->push(isLval(a) || (a->k == EK::Name && a->fn));
-          if (cs)
-            cs->push((bool)a->cConst);
-          args.push(a);
-        })) {
-    } else if (k() == T_LBRACE) {
-      Loc bl = loc();
-      u32 bs = at;
-      skipBraces();
-      Expr* a = mk(EK::Block, types.tvoid, bl);
-      a->ival = bs;
-      if (lv)
-        lv->push(false);
-      if (cs)
-        cs->push(false);
-      args.push(a);
-    } else {
-      Expr* a = assignment();
-      if (lv)
-        lv->push(isLval(a));
-      if (cs)
-        cs->push((bool)a->cConst);
-      args.push(a);
-    }
+    cxxParseArg(args, lv, cs);
   } while (accept(T_COMMA));
 }
 
@@ -4568,13 +4660,8 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
   Spec osp;
   Declor dc;
   dc.loc = l;
-  if (k() == T_LPAREN) {
-    for (u32 i = at + 1, end = skipGroup(at) - 1; i < end; i++)
-      if (toks[i].k == T_LPAREN)
-        i = skipGroup(i) - 1;
-      else if (toks[i].k == T_IDENT)
-        isGeneric |= cxxInventParam(i, lamTParams);
-  }
+  if (k() == T_LPAREN)
+    isGeneric |= cxxInventParams(at, lamTParams);
   if (isGeneric) {
     while (at < toks.n && k() != T_LBRACE) {
       isMut |= key() == K_mutable;
@@ -4731,7 +4818,7 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
 
     // Captureless lambda: emit static thunk & conversion operator to function pointer
     if (!caps.n && !cf->isVariadic) {
-      Type* fnPtrTy = types.fn(cf->fn->ret, dc.ty->elem->params);
+      Type* fnPtrTy = types.fn(full(cf->retTy, cf->retConst, cf->retRef, cf->retRvalRef), dc.ty->elem->params);
       Func* inv = A.make<Func>();
       inv->name = strtab.internf("%s_inv", S(lam->name));
       inv->loc = l;

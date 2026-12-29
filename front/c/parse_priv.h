@@ -133,6 +133,7 @@ struct CxxClassTmpl;
 struct CxxFuncTmpl;
 struct CxxAliasTmpl;
 struct CxxVarTmpl;
+struct Spec;
 
 struct CxxVarTmpl;
 
@@ -179,6 +180,7 @@ struct CxxAliasTmpl {
   Sym name = 0;
   CxxScope* scope = nullptr;
   Vec<CxxTmplParam> params;
+  u32 attrTok = 0;
   u32 rhsTok = 0;
   u32 reqTok = 0;
   Loc loc;
@@ -323,7 +325,6 @@ struct CxxFuncTmpl {
   CStruct* friendClass = nullptr;
   u8 access = 0;
   bool isGenericLambda = false;
-  bool isAbbrevTmpl = false;
   bool isSpec = false;              // defined by an explicit specialization of the class template's member
   CxxClassTmpl* guideOf = nullptr;  // a deduction guide,
   bool ctorGuide = false;           // of a constructor: its first parameters are the class template's
@@ -742,7 +743,7 @@ struct ThreeWay {
 struct Spec {
   Type* ty = nullptr;
   bool cnst = false, inl = false, alwaysInline = false, noinline = false, returnsTwice = false, ctor = false, dtor = false, packed = false, overlaps = false, isConst = false, isPure = false,
-       tls = false, isTlsClass = false, isConstinit = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
+       tls = false, inlObj = false, isTlsClass = false, isConstinit = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
        isRef = false, isRvalRef = false, isAuto = false, isPrefix = false,  // (the decltype before a '::')
       mayAlias = false, gnuInline = false, transparent = false, cConv = false,
        selectAny = false;  // Windows: any one of the definitions
@@ -809,8 +810,6 @@ struct CParser : ConstHooks {
   }
   Vec<Pair<CxxVarTmpl*, Sym>> activeVarTmpls;
   const CxxClassTmpl* guideClass = nullptr;  // deduced from one of its constructors, which name its member typedefs
-  const Vec<CxxTmplArg>* abbrevAutoArgs = nullptr;
-  u32 abbrevAutoIdx = 0;
   Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tdep, *tdeclauto, *tldouble, *tfloat128, *tvalist, *tvaTag = nullptr;
   Type *tint, *tuint, *tshort, *tushort;
   static constexpr u8 RANK_SHORT = 7;  // where int has the 16 bits of short
@@ -1638,6 +1637,7 @@ struct CParser : ConstHooks {
     Var *thisVar, *vttVar, *vttThis, *wholeVar;
     bool thisConst;
     CxxScope* curNs;
+    Loc srcLocSite;
     bool jumps;
     u32 fnBaseDepth;
     u32 unevalDepth, throwing;
@@ -1662,6 +1662,7 @@ struct CParser : ConstHooks {
           wholeVar(p_.wholeVar),
           thisConst(p_.thisConst),
           curNs(p_.curNs),
+          srcLocSite(p_.srcLocSite),
           jumps(p_.jumps),
           fnBaseDepth(p_.fnBaseDepth),
           unevalDepth(p_.unevalDepth),
@@ -1678,6 +1679,7 @@ struct CParser : ConstHooks {
           restoreTokPos(resetPos) {
       undo = [](CSaved* s) { ((SavedFnState*)s)->restore(); };
       p.extendInit = p.staticTemps = false;
+      p.srcLocSite = Loc{};
       p.ctl.clear();
       p.labels.clear();
       p.hoisted.clear();
@@ -1714,6 +1716,7 @@ struct CParser : ConstHooks {
       p.wholeVar = wholeVar;
       p.thisConst = thisConst;
       p.curNs = curNs;
+      p.srcLocSite = srcLocSite;
       p.jumps = jumps;
       p.fnBaseDepth = fnBaseDepth;
       p.unevalDepth = unevalDepth;
@@ -3297,6 +3300,9 @@ struct CParser : ConstHooks {
   bool literalBraces(Type*& t);
   void initOf(Type* t, Init* i);
   void initList(Type* t, Init* i, u32 n, bool braces);
+  void initPart(Type* t, Init* i, u32 n);
+  void initExpanded(Type* t, Init* i);
+  bool oneInit = false;  // without braces: only the first initializer
   void excessInit(bool first);
   void overrides(Expr* lv, Type* t, Init* i, const Loc& l);
   static void setUnion(Init* i, u32 n) {
@@ -3492,6 +3498,8 @@ struct CParser : ConstHooks {
     }
     if (p->kind == Type::Fn && t->kind == Type::Fn)
       return t;
+    if (p->kind == Type::Ptr && t->kind == Type::Fn && p->elem->plain()->kind == Type::Void && !p->elem->elem)
+      return t;
     if (p->kind != Type::Ptr || t->kind != Type::Ptr)
       cError(l, "cannot deduce 'auto*' from non-pointer %s", tn(t));
     return types.ptr(cxxAutoType(p->elem, t->elem, l));
@@ -3524,7 +3532,9 @@ struct CParser : ConstHooks {
     b->body = A.slice(ss);
     return b;
   }
-  Stmt* loopBody() {
+  Stmt* breakTo = nullptr;  // the loop that a break leaves, null: the innermost
+  Stmt* loopBody(Stmt* leaves = nullptr) {
+    SaveVal<Stmt*> to(breakTo, leaves);
     ctl.push(nullptr);
     Stmt* s = one();
     ctl.pop();
@@ -3792,7 +3802,14 @@ struct CParser : ConstHooks {
     u8 rev = 0;  // rewritten operator, 2: with reversed operands
   };
   u32 cxxStd = 1998;
-  Vec<Pair<Expr*, Vec<Expr*>*>> listElems;
+  // the elements of a braced list; names: of a designated one, per element
+  struct ListElems {
+    static constexpr bool relocatable = true;
+    Expr* list;
+    Vec<Expr*>* els;
+    Vec<Sym>* names;
+  };
+  Vec<ListElems> listElems;
   Vec<Type*> uniqueTys;
   Type* cxxUniqueClass(Sym name, u32 uniq = CStruct::UniqOrder, CxxScope* parent = nullptr);
   // a function template's own signature is parsed: what depends on its parameters is named, not computed
@@ -3827,7 +3844,8 @@ struct CParser : ConstHooks {
   Conv cxxObjConv(const CxxFunc* f, Type* t, bool lv, bool cs, bool vol) const;
   Expr* cxxScalarOf(Expr* e);
   Conv cxxBuiltinOperand(Expr* x, bool cond);
-  const Vec<Expr*>& cxxListElems(Expr* a);
+  ListElems cxxList(Expr* a);
+  const Vec<Expr*>& cxxListElems(Expr* a) { return *cxxList(a).els; }
   CxxFunc* cxxListCtor(CStruct* d, const Vec<Expr*>& els, const Loc& l);
   void cxxConvFns(CStruct* c, Type* to, Vec<CxxFunc*>& out, const Loc& l);
   CxxFunc* cxxConvFn(Expr* a, bool lv, bool cs, const CxxParam& p, bool expl, Conv& second);
@@ -3936,7 +3954,10 @@ struct CParser : ConstHooks {
     }
   };
   Var* cxxKeepTemp(Expr* val, Vec<Stmt*>& out, const Loc& l);
-  Expr* cxxInPlace(const Vec<Stmt*>& made, Expr* e, const Loc& l);
+  Expr* cxxInPlace(const Vec<Stmt*>& made, Expr* e, const Loc& l) { return cxxInPlace(made, e, l, initPre); }
+  Expr* cxxInPlace(const Vec<Stmt*>& made, Expr* e, const Loc& l, Vec<Stmt*>& keep);
+  Vec<Stmt*>* keepIn = nullptr;  // the scope of the variable whose initializer is applied
+  static bool cxxKeeps(Type* t);
   Vec<Pair<Expr*, Stmt*>> keptBy;  // the end of what such a part keeps
   Expr** cxxTempIn(Expr*& e, bool ptr, Vec<Stmt*>& out);
   Expr* cxxRefInit(Type* t);
@@ -4240,9 +4261,10 @@ struct CParser : ConstHooks {
       return;
     for (CStruct* v : cxxVbaseOrder(d)) {
       Vec<Stmt*> vs;
-      make(v, cxxPtrAdjust(nameOf(tv, l), types.ptr(v->ty), (i64)cxxVbaseOff(d, v), l), cxxSubVtt(d, v, true, l), vs);
+      make(v, cxxVbasePtr(d, v, tv, l), cxxSubVtt(d, v, true, l), vs);
       if (vs.n)
         ss.push(ifWhole(vs, l));
+      cxxOnThrow(cxxUndoVbase(d, v, tv, l), ss);
     }
   }
   Stmt* ifWhole(Vec<Stmt*>& vs, const Loc& l) {
@@ -4410,7 +4432,10 @@ struct CParser : ConstHooks {
     if (!ctors)
       return;
     Vec<Stmt*> ss;
-    cxxInitAs(nameOf(v, l), init, l, ss);
+    {
+      SaveVal<Vec<Stmt*>*> in(keepIn, &out);
+      cxxInitAs(nameOf(v, l), init, l, ss);
+    }
     // one full expression: the temporaries live to its end
     if (ss.n > 1) {
       Expr* e = seq(ss, retypeVoid(num(0, tint, l)));
@@ -4427,10 +4452,9 @@ struct CParser : ConstHooks {
   void cxxLateInits();
   void cxxAggregate(CStruct* d, Expr* o, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out);
   void cxxElement(Expr* p, Type* t, bool base, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out);
-  Var* cxxUndoParts(const Vec<Stmt*>& parts, SK k, const Loc& l, Vec<Stmt*>& out, Var* n = nullptr);
   Var* cxxUndo(Expr* dst, const Loc& l, Vec<Stmt*>& out);
-  Var* cxxCountBuilt(u32 members, Type* t, const Loc& l, Vec<Stmt*>& out);
-  void cxxBuilt(Var* n, u64 k, Expr* p, const Loc& l, Vec<Stmt*>& out, const Expr* from = nullptr);
+  Stmt* countDown(Var* n, const Vec<Stmt*>& body, const Loc& l);
+  Stmt* cxxBuilt(Expr* p, const Loc& l, Vec<Stmt*>& out, const Expr* from = nullptr);
   Var* cxxLocalObj(Expr* e) const;
   u32 tryDepth = 0;  // of the innermost try block
   void cxxConstructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& l);
@@ -4461,7 +4485,43 @@ struct CParser : ConstHooks {
   bool cxxTempAt(u32 i);
   bool cxxValueAt(u32 i);
   bool cxxArgsAt(u32 i);
-  void cxxAtExit(Var* v, const Loc& l, Vec<Stmt*>& out);
+  void cxxAtExit(Var* v, const Loc& l, Vec<Stmt*>& out, bool threads = false);
+  Stmt* cxxOnThrow(Stmt* s, Vec<Stmt*>& out);
+  void cxxEndThrow(Stmt* s, Vec<Stmt*>& out);
+  Stmt* cxxUndoVbase(CStruct* d, CStruct* v, Var* tv, const Loc& l);
+  Stmt* cxxUndoBase(CStruct* d, const CStruct::BaseSub& b, Var* tv, const Loc& l);
+  Stmt* cxxUndoMember(const Member_& mb, Var* tv, const Loc& l);
+  Expr* cxxVbasePtr(CStruct* d, CStruct* v, Var* tv, const Loc& l) {
+    return cxxPtrAdjust(nameOf(tv, l), types.ptr(v->ty), (i64)cxxVbaseOff(d, v), l);
+  }
+  // make(element, its index, to) for each one of the array dst, in one block; made: an exception destroys those before
+  template <class F>
+  void cxxEach(Expr* dst, bool made, Vec<Stmt*>& ss, const Loc& l, F make) {
+    const u64 len = dst->ty->plain()->len;
+    Vec<Stmt*> to;
+    Var* n = made ? cxxUndo(dst, l, to) : nullptr;
+    const bool undo = n;
+    if (len <= 8) {
+      for (u64 i = 0; i < len; i++) {
+        make(index(dst, num(i, tuintptr(), l), l), num(i, tuintptr(), l), to);
+        if (undo)
+          to.push(store(nameOf(n, l), num(i + 1 < len ? i + 1 : 0, tuintptr(), l)));
+      }
+    } else {
+      if (!undo) {
+        n = newVar(strtab.internf("__each_%u", statics++), tuintptr(), l);
+        to.push(let(n, num(0, tuintptr(), l), l));
+      }
+      Vec<Stmt*> body;
+      make(index(dst, nameOf(n, l), l), nameOf(n, l), body);
+      to.push(countUp(n, num(len, tuintptr(), l), body, l));
+      if (undo)
+        to.push(store(nameOf(n, l), num(0, tuintptr(), l)));
+    }
+    ss.push(mkS(SK::Block, l));
+    ss.back()->body = A.slice(to);
+  }
+  void cxxLocked(Var* g, const Vec<Stmt*>& ss, const Loc& l, Vec<Stmt*>& out);
   void cxxExitHook();
   CStruct* cxxStdInst(const char* name, Vec<CxxTmplArg>& args, const Loc& l);
   bool cxxTupleSize(Type* t, u64& n, const Loc& l);
@@ -4548,7 +4608,10 @@ struct CParser : ConstHooks {
     return b.intern();
   }
   SymMap<CxxTmplParam*> invented;  // by name
-  bool cxxInventParam(u32 i, Vec<CxxTmplParam>& params);
+  bool cxxInventParams(u32 open, Vec<CxxTmplParam>& params);
+  bool cxxTypeConstraint(CxxTmplParam& p);
+  u32 cxxAutoParams();
+  u32 cxxSkipConstraint(u32 i) const;
   void parseTemplateParams(Vec<CxxTmplParam>& params);
   bool cxxTmplNameArg(CxxTmplArg& a);
   void parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* expectedParams = nullptr);
@@ -4692,6 +4755,7 @@ struct CParser : ConstHooks {
   u32 lateMatches = 0;  // patterns taken unread, whose parameters were not deduced yet
   u8 kwAt(u32 i) const { return i < toks.n && toks[i].k == T_IDENT && toks[i].s < kw.n ? kw[toks[i].s] : (u8)K_NONE; }
   u32 skipGroup(u32 i) const;
+  u32 skipAttrs(u32 i) const;
   u32 skipQualified(u32 i) const;
   const Vec<Sym>* declValues = nullptr;  // the value parameters of the template whose declaration is read
   bool cxxValueTok(u32 i) const;
@@ -4724,6 +4788,8 @@ struct CParser : ConstHooks {
                TrivCtor = 8 };
   static bool cxxTrivial(Type* t, u32 what);
   static bool cxxIsTypeTraitName(std::string_view tr);
+  u8 cxxTypeTransform(u32 n) const;
+  CxxTmplArg cxxTransform(CxxTmplArg a, u8 what);
   Expr* cxxEvalTypeTrait(std::string_view tr, const Loc& l);
   Ent* instantiateAliasTmpl(CxxAliasTmpl* at_, Vec<CxxTmplArg>& args, const Loc& l);
   bool cxxCheckParamConcepts(const Vec<CxxTmplParam>& params, const Vec<CxxTmplArg>& deduced, CxxScope* scope,
@@ -4812,7 +4878,11 @@ struct CParser : ConstHooks {
 
   // --- C++ new / delete ---
   bool cxxAllocFns(bool isNew, bool isArray, Type* t, bool global, Vec<CxxFunc*>& fns, Vec<CxxFuncTmpl*>& tmpls);
-  CxxFunc* cxxUsualDelete(Type* t, bool isArray, bool global, bool& cls);
+  bool cxxOverAligned(Type* t);
+  Type* cxxAlignVal();
+  bool cxxOwnAligned() const { return T.pe || !m.foreignThrows; }
+  Func* cxxAlignedFn(bool isNew, bool isArray, const Loc& l);
+  CxxFunc* cxxUsualDelete(Type* t, bool isArray, bool global, bool known, bool& cls);
   CxxFunc* cxxPlacementDelete(CxxFunc* a, Type* t, bool isArray, bool global);
   u64 cxxCookie(Type* t, bool global);
   Expr* cxxNewCall(Type* t, Expr* bytes, bool isArray, bool global, Vec<Expr*>& place, const Loc& l, CxxFunc*& used);
@@ -4878,6 +4948,7 @@ struct CParser : ConstHooks {
   u32 cxxFindRangeColon() const;
   void cxxRangeFor(const Loc& l, u32 colonPos, Vec<Stmt*>& out);
   void cxxParseArgList(Vec<Expr*>& args, Vec<bool>* lv, Vec<bool>* cs, u16 endTok);
+  void cxxParseArg(Vec<Expr*>& args, Vec<bool>* lv = nullptr, Vec<bool>* cs = nullptr);
   struct LamCap {
     Sym name = 0;
     bool byRef = false;
@@ -4909,26 +4980,39 @@ struct CParser : ConstHooks {
   bool isCxxCondDecl() {
     if (!cxx || !isType())
       return false;
-    // Distinguish 'int(x)' functional cast from 'int x = expr'
+    // 'int(x)' and 'T{x}' are expressions, 'int x = expr' and 'T x{expr}' declarations
     u32 i = 0;
-    while (i < 8 && k(i) != T_EOF && k(i) != T_RPAREN && k(i) != T_SEMI) {
-      if (k(i) == T_ASSIGN)
-        return true;
-      if (k(i) == T_LPAREN)
-        return false;
+    while (k(i) != T_EOF && k(i) != T_RPAREN && k(i) != T_SEMI && k(i) != T_LPAREN && k(i) != T_LBRACE && k(i) != T_ASSIGN)
       i++;
-    }
-    return false;
+    return k(i) == T_ASSIGN || (k(i) == T_LBRACE && i > 1 && k(i - 1) == T_IDENT && !key(i - 1) && k(i - 2) != C_DCOLON);
   }
-  Expr* cxxCondDecl(Vec<Stmt*>& pre) {
+  // '[' at the token here starts a lambda, not the designator of an element
+  bool isLambda() const {
+    const u16 tk = toks[skipGroup(at)].k;
+    return tk != T_ASSIGN && tk != T_DOT && tk != T_LBRACK && (tk != T_LBRACE || k(1) != T_INT);
+  }
+  // a round of a loop whose condition c is declared by pre
+  Stmt* untilNot(Expr* c, Vec<Stmt*>& pre, Stmt* body, Stmt* step = nullptr) {
+    Stmt *s = mkS(SK::If, c->loc), *b = mkS(SK::Block, c->loc);
+    s->e = unary(T_BANG, c, c->loc);
+    s->then_ = mkS(SK::Break, c->loc);
+    pre.push(s);
+    pre.push(body);
+    if (step)
+      pre.push(step);
+    b->body = A.slice(pre);
+    return b;
+  }
+  Expr* cxxCondVar(Vec<Stmt*>& pre) {
     Spec sp;
     specifiers(sp);
     Declor d;
     declarator(sp.ty, sp.cnst, d);
     localVar(d, sp, pre);
     Ent* e = get(names, d.name);
-    return isTrue(use(e, d.name, d.loc));
+    return use(e, d.name, d.loc);
   }
+  Expr* cxxCondDecl(Vec<Stmt*>& pre) { return isTrue(cxxCondVar(pre)); }
 
   // --- files ---
   void file(const char* path, std::string_view defs, const Vec<const char*>& dirs,

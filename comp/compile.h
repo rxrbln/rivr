@@ -28,6 +28,8 @@ struct CompileOptions {
   u32 cxxStd = 1998;       // -std=c++98/03/11 (1998/2011)
   i8 wrapv = 0;            // -fwrapv: C's signed + - * wrap around
   bool cxxLib = false;     // the C++ runtime is linked: libraries may throw
+  bool threads = false;    // the C library is linked, which may start threads
+  bool safeLocals = true;  // -fno-threadsafe-statics: C++'s local statics without locks
   bool exceptions = true;  // -fno-exceptions: C++ without cleanups for exceptions
   i8 strictAlias = -1;     // -f[no-]strict-aliasing; -1: from -O2 on
   bool debug = false;

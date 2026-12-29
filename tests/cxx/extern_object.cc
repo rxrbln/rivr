@@ -6,8 +6,13 @@
 
 extern S other;
 extern int number;
+extern const int primes[3];
+extern const Range limits;
+// not the other file's
+constexpr int own[3] = {1, 2, 3};
+int second(int i);
 
 int main() {
-  I(other.v + number);
+  I(other.v + number), I(primes[2]), I(limits.last), I(own[number]), I(second(number));
   NL;
 }

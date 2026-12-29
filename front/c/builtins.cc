@@ -160,6 +160,9 @@ static const CBuiltin builtins[] = {
     {"alloca", BK_ELSEWHERE},
     {"addressof", BK_ELSEWHERE},
     {"source_location", BK_ELSEWHERE},
+    {"FUNCTION", BK_ELSEWHERE},
+    {"FILE", BK_ELSEWHERE},
+    {"LINE", BK_ELSEWHERE},
     {"bit_cast", BK_ELSEWHERE},
     {"va_start", BK_ELSEWHERE},
     {"va_arg", BK_ELSEWHERE},
@@ -810,8 +813,6 @@ Expr* CParser::unchecked(Expr* f, Vec<Expr*>& args, const Loc& l) {
   return libFn(strtab.intern(n), b->sig, nullptr, l);
 }
 
-// at a name with '(': the call of a builtin, only the function of one of the C
-// library's, null for another name
 // __builtin_riscv_NAME and NAME_32, NAME_64: one instruction, of the scalar bit manipulation and cryptography extensions
 static bool riscvBuiltinOp(const ::Target& T, std::string_view n, u32& op, u32& sources, u32& last, bool& word) {
   constexpr std::string_view pre = "__builtin_riscv_";
@@ -878,6 +879,8 @@ Expr* CParser::riscvBuiltin(Sym s, const Loc& l) {
   return seq(ss, upper ? cast(binary(T_SHR, nameOf(r, l), num(32, tint, l), l), types.tu32) : nameOf(r, l));
 }
 
+// at a name with '(': the call of a builtin, only the function of one of the C
+// library's, null for another name
 Expr* CParser::builtin(Sym s, const Loc& l) {
   BuiltinId id = builtinOf(s);
   const CBuiltin* b = id.b;

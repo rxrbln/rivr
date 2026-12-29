@@ -44,8 +44,9 @@ CParser::Conv CParser::cxxStdConv(Type* from, Type* to, bool null) {
       r.qual = true;
       return is(Conv::Exact);
     }
+    auto vol = [](Type* t) { return t->vol || t->id.vol; };
     if (from->kind != Type::Ptr || to->kind != Type::Ptr || (from->elem->isConst() && !to->elem->isConst()) ||
-        (from->elem->vol && !to->elem->vol))
+        (vol(from->elem) && !vol(to->elem)))
       return r;
     Type *fe = types.unconst(from->elem)->unqual(), *te = types.unconst(to->elem)->unqual();
     if ((te->kind == Type::Void && !te->elem && !isFnType(fe)) ||
@@ -133,23 +134,36 @@ CParser::Conv CParser::cxxConvSeq(Expr* a, bool lv, bool cs, const CxxParam& p, 
 }
 
 // the elements of a braced list, read at its place in the source
-const Vec<Expr*>& CParser::cxxListElems(Expr* a) {
-  for (const auto& l : listElems)
-    if (l.first == a)
-      return *l.second;
-  Vec<Expr*>* v = A.make<Vec<Expr*>>();
+CParser::ListElems CParser::cxxList(Expr* a) {
+  for (const ListElems& l : listElems)
+    if (l.list == a)
+      return l;
+  ListElems r{a, A.make<Vec<Expr*>>(), nullptr};
   TokPos sv = savePos();
   at = (u32)a->ival;
   unevalDepth++;
   expect(T_LBRACE);
-  cxxParseArgList(*v, nullptr, nullptr, T_RBRACE);
+  if (k() == T_DOT) {
+    r.names = A.make<Vec<Sym>>();
+    do {
+      if (k() == T_RBRACE)
+        break;
+      expect(T_DOT);
+      r.names->push(ident("a member's name"));
+      if (k() != T_LBRACE)
+        expect(T_ASSIGN);
+      cxxParseArg(*r.els);
+    } while (accept(T_COMMA));
+  } else {
+    cxxParseArgList(*r.els, nullptr, nullptr, T_RBRACE);
+  }
   unevalDepth--;
   restorePos(sv);
-  listElems.push(makePair(a, v));
-  for (Expr* e : *v)
+  listElems.push(r);
+  for (Expr* e : *r.els)
     if (isBraces(e))
-      cxxListElems(e);
-  return *v;
+      cxxList(e);
+  return r;
 }
 
 // [over.match.list]/1: d's constructor that takes els as one std::initializer_list
@@ -174,7 +188,7 @@ CxxFunc* CParser::cxxListCtor(CStruct* d, const Vec<Expr*>& els, const Loc& l) {
   Vec<Expr*>* v = A.make<Vec<Expr*>>();
   for (Expr* e : els)
     v->push(e);
-  listElems.push(makePair(list, v));
+  listElems.push(ListElems{list, v, nullptr});
   Vec<Expr*> args;
   args.push(list);
   cxxAddInstances(tmpls, {}, args, l, true, false, insts);
@@ -191,8 +205,11 @@ CParser::Conv CParser::cxxListConv(Expr* a, const CxxParam& p, bool user) {
   Conv r;
   if (p.isRef && !p.isRvalRef && !p.isConst)
     return r;
-  const Vec<Expr*>& els = cxxListElems(a);
+  const ListElems list = cxxList(a);
+  const Vec<Expr*>& els = *list.els;
   Type* t = p.ty->unqual();
+  if (list.names && (t->kind != Type::Struct || findMemberPtr(t)))
+    return r;
   auto worst = [&](Type* e) {
     CxxParam ep;
     ep.ty = e;
@@ -224,6 +241,35 @@ CParser::Conv CParser::cxxListConv(Expr* a, const CxxParam& p, bool user) {
   }
   CStruct* c = (CStruct*)t->sd;
   cxxComplete(c, a->loc);
+  auto param = [](const Member_& m) {
+    CxxParam e;
+    e.ty = m.ty;
+    e.isRef = m.isRef;
+    e.isRvalRef = m.isRvalRef;
+    e.isConst = m.isConst;
+    return e;
+  };
+  // [dcl.init.string]: a string for an array of characters that it fits
+  auto text = [&](const Expr* e, const Type* to) {
+    const Type* from = e->ty->plain();
+    return e->k == EK::Str && to->kind == Type::Array && from->kind == Type::Array && from->elem->size() == to->elem->size() && from->len <= to->len;
+  };
+  // [over.ics.list]/2: an aggregate with these members in this order
+  if (list.names) {
+    if (!user || c->hasUserCtor || c->ctorTmpls.n || (c->isUnion && els.n > 1))
+      return r;
+    const Member_* last = nullptr;
+    for (u32 i = 0; i < els.n; i++) {
+      Vec<const Member_*> path;
+      if (!findMember(t, (*list.names)[i], path) || path[0]->isBase || (last && path[0] <= last) ||
+          (!text(els[i], path[path.n - 1]->ty->plain()) && !cxxConvSeq(els[i], isLval(els[i]), els[i]->cConst, param(*path[path.n - 1]), true).kind))
+        return r;
+      last = path[0];
+    }
+    r.kind = Conv::User;
+    r.from = r.to = t;
+    return done(r);
+  }
   if (Type* e = initListElem(t)) {
     r = done(worst(types.unconst(e)));
     r.list = true;
@@ -242,7 +288,7 @@ CParser::Conv CParser::cxxListConv(Expr* a, const CxxParam& p, bool user) {
     auto fits = [&](auto& self, const CxxParam& m, bool top) -> bool {
       if (i == els.n)
         return true;
-      if (!top && cxxConvSeq(els[i], isLval(els[i]), els[i]->cConst, m, true).kind)
+      if (!top && (text(els[i], m.ty->plain()) || cxxConvSeq(els[i], isLval(els[i]), els[i]->cConst, m, true).kind))
         return ++i;
       CStruct* c = m.ty->kind == Type::Struct && !findMemberPtr(m.ty) ? (CStruct*)m.ty->plain()->sd : nullptr;
       CxxParam e;
@@ -261,11 +307,7 @@ CParser::Conv CParser::cxxListConv(Expr* a, const CxxParam& p, bool user) {
       for (const Member_& x : c->members)
         if (takesInit(x) && !(c->isUnion && any)) {
           any = true;
-          e.ty = x.ty;
-          e.isRef = x.isRef;
-          e.isRvalRef = x.isRvalRef;
-          e.isConst = x.isConst;
-          if (!self(self, e, false))
+          if (!self(self, param(x), false))
             return false;
         }
       return true;
@@ -894,8 +936,6 @@ const CxxFunc* CParser::cxxTmplSig(CxxFuncTmpl* ft) {
     return ft->sig;
   ft->sigDone = true;
   const bool saved = depSig;
-  const Vec<CxxTmplArg>* savedArgs = abbrevAutoArgs;
-  const u32 savedIdx = abbrevAutoIdx;
   CxxFunc* cf = A.make<CxxFunc>();
   Vec<CxxTmplArg> autos;
   bool ok = sfinae([&] {
@@ -909,10 +949,6 @@ const CxxFunc* CParser::cxxTmplSig(CxxFuncTmpl* ft) {
     for (u32 i = 0; ft->outer && i < ft->outer->n; i++)
       cxxBindTmplArg((*ft->outer)[i].first, (*ft->outer)[i].second, ft->loc);
     cxxBindUnique(ft->params);
-    for (u32 i = 0; ft->isAbbrevTmpl && i < ft->params.n; i++)
-      autos.push(cxxUnique(ft->params[i], i));
-    abbrevAutoArgs = ft->isAbbrevTmpl ? &autos : nullptr;
-    abbrevAutoIdx = 0;
     at = ft->declTok;
     pendingGt = inTmplArg = false;
     Spec sp;
@@ -927,8 +963,6 @@ const CxxFunc* CParser::cxxTmplSig(CxxFuncTmpl* ft) {
     ft->sigText = cxxDepText(ft->declTok, ft->paramEndTok, dep);
   }
   depSig = saved;
-  abbrevAutoArgs = savedArgs;
-  abbrevAutoIdx = savedIdx;
   return ft->sig;
 }
 
@@ -1044,7 +1078,7 @@ bool CParser::cxxUniqueParam(const CxxFuncTmpl* f, const Vec<Pair<u32, u32>>& ps
 }
 
 i32 CParser::cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args) {
-  if (f == g || f->isGenericLambda || g->isGenericLambda || f->isAbbrevTmpl || g->isAbbrevTmpl)
+  if (f == g || f->isGenericLambda || g->isGenericLambda)
     return 0;
   Vec<Pair<u32, u32>> ps[2];
   CxxFuncTmpl* ts[2] = {f, g};

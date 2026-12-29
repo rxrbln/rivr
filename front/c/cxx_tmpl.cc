@@ -53,34 +53,91 @@ void CParser::cxxInstantiateClassTmplMethod(CxxFunc* cf) {
   restorePos(savedPos);
 }
 
-// a generic lambda's parameter [Concept] auto [..] x, its auto at token i:
-// of an invented template parameter's type, named in place of the auto (also
-// for the next instance of an enclosing template)
-bool CParser::cxxInventParam(u32 i, Vec<CxxTmplParam>& params) {
-  Sym s = toks[i].s;
-  if (s < kw.n && kw[s] == K_auto) {
-    CxxTmplParam p;
-    p.name = strtab.internf("__auto_%u", i);
-    p.loc = toks[i].loc;
-    Ent* c = toks[i - 1].k == T_IDENT ? cxxLookupName(toks[i - 1].s) : nullptr;
-    if (c && c->k == Ent::VarTmpl && c->vtmpl && c->vtmpl->typeTok == 0) {
-      p.conceptTmpl = c->vtmpl;
-      toks[i - 1].s = strtab.intern("__extension__");
-    }
-    u32 n = i + 1;
-    while (toks[n].k == T_AMP || toks[n].k == T_ANDAND || toks[n].k == T_STAR ||
-           (toks[n].k == T_IDENT && toks[n].s < kw.n && kw[toks[n].s] == K_const))
-      n++;
-    p.isPack = toks[n].k == T_ELLIPSIS;
-    toks[i].s = p.name;
-    invented.set(p.name, A.make<CxxTmplParam>(p));
-    s = p.name;
-  }
-  CxxTmplParam* p = invented.find(s);
-  if (p)
-    params.push(*p);
-  return p;
+static bool cxxTakesParens(u16 kw) {
+  return kw == K_decltype || kw == K___decltype || kw == K_alignas || kw == K_explicit || kw == K_noexcept || kw == K___attribute__;
 }
+
+// a type constraint [ns::]Concept[<args>]
+bool CParser::cxxTypeConstraint(CxxTmplParam& p) {
+  const TokPos sv = savePos();
+  CxxScope* sc = nullptr;
+  u32 off = 0;
+  if (peekScopePrefix(0, sc, off))
+    at += off;
+  Ent* e = k() != T_IDENT || key() ? nullptr : sc ? cxxLookupInScope(sc, peek().s, false)
+                                                  : cxxLookupName(peek().s);
+  if (!e || e->k != Ent::VarTmpl || !e->vtmpl || e->vtmpl->typeTok) {
+    restorePos(sv);
+    return false;
+  }
+  p.conceptTmpl = e->vtmpl;
+  at++;
+  if (k() == T_LT) {
+    p.conceptArgsStart = at;
+    at = skipAngleBrackets(at);
+  }
+  return true;
+}
+
+// the parameter list '(' of the function declared here if a parameter's type has an auto, else 0
+u32 CParser::cxxAutoParams() {
+  for (u32 i = at; i < toks.n; i++) {
+    const u16 tk = toks[i].k, kk = kwAt(i);
+    if (tk == T_SEMI || tk == T_LBRACE || tk == T_RBRACE || tk == T_ASSIGN)
+      return 0;
+    if (kk == K_operator) {
+      i++;
+    } else if (cxxTakesParens(kk) && toks[i + 1].k == T_LPAREN) {
+      i = skipGroup(i + 1) - 1;
+    } else if (tk == T_LPAREN || tk == T_LBRACK) {
+      const u32 end = skipGroup(i) - 1;
+      for (u32 j = i + 1; tk == T_LPAREN && j < end; j++)
+        if (toks[j].k == T_LPAREN || toks[j].k == T_LBRACE)
+          j = skipGroup(j) - 1;
+        else if (toks[j].k == T_IDENT && (kwAt(j) == K_auto || invented.find(toks[j].s)))
+          return i;
+      i = end;
+    }
+  }
+  return 0;
+}
+
+// the parameters [Concept] auto [..] x of the list at token open: each auto of an invented template parameter's
+// type, named in place of it (also for the next instance of an enclosing template)
+bool CParser::cxxInventParams(u32 open, Vec<CxxTmplParam>& params) {
+  const u32 n = params.n, end = skipGroup(open) - 1;
+  for (u32 s = open + 1, e; s < end; s = e + 1) {
+    e = cxxFindTop(T_COMMA, s, end);
+    for (u32 i = s, stop = cxxFindTop(T_ASSIGN, s, e); i < stop; i++) {
+      if (toks[i].k == T_LPAREN)
+        i = skipGroup(i) - 1;
+      if (toks[i].k != T_IDENT)
+        continue;
+      if (kwAt(i) == K_auto) {
+        CxxTmplParam p;
+        p.name = strtab.internf("__auto_%u", i);
+        p.loc = toks[i].loc;
+        const TokPos sv = savePos();
+        at = s;
+        attributes();
+        while (acceptKey(K_const) || acceptKey(K_volatile)) {
+        }
+        cxxTypeConstraint(p);
+        restorePos(sv);
+        u32 to = i + 1;
+        while (toks[to].k == T_AMP || toks[to].k == T_ANDAND || toks[to].k == T_STAR || kwAt(to) == K_const)
+          to++;
+        p.isPack = toks[to].k == T_ELLIPSIS;
+        toks[i].s = p.name;
+        invented.set(p.name, A.make<CxxTmplParam>(p));
+      }
+      if (CxxTmplParam* p = invented.find(toks[i].s))
+        params.push(*p);
+    }
+  }
+  return params.n > n;
+}
+
 // to the end of a parameter's type (or '=' there) or default argument; a '>>' that ends the
 // arguments in it too is half taken
 void CParser::skipTmplParam(const Vec<CxxTmplParam>& params, bool type) {
@@ -149,28 +206,7 @@ void CParser::parseTemplateParams(Vec<CxxTmplParam>& params) {
         p.isPack = true;
       if (!pendingGt && k() == T_IDENT && !key())
         p.name = toks[at++].s;
-    } else if (cxx && [&]() -> bool {
-                 // C++20 type-constraint template parameter: template <[::] [ns::] Concept [<args>] [...] Name>
-                 TokPos sv = savePos();
-                 CxxScope* csc = nullptr;
-                 u32 nextOff = 0;
-                 if (peekScopePrefix(0, csc, nextOff))
-                   at += nextOff;
-                 if (k() == T_IDENT && !key()) {
-                   Ent* ce = csc ? cxxLookupInScope(csc, peek().s, false) : cxxLookupName(peek().s);
-                   if (ce && ce->k == Ent::VarTmpl && ce->vtmpl && ce->vtmpl->typeTok == 0) {
-                     p.conceptTmpl = ce->vtmpl;
-                     at++;
-                     if (k() == T_LT) {
-                       p.conceptArgsStart = at;
-                       at = skipAngleBrackets(at);
-                     }
-                     return true;
-                   }
-                 }
-                 restorePos(sv);
-                 return false;
-               }()) {
+    } else if (cxxTypeConstraint(p)) {
       p.isType = true;
       if (accept(T_ELLIPSIS))
         p.isPack = true;
@@ -430,6 +466,13 @@ u32 CParser::skipGroup(u32 i) const {
   return i;
 }
 
+// behind the attributes at i
+u32 CParser::skipAttrs(u32 i) const {
+  while (kwAt(i) == K___attribute__ || (toks[i].k == T_LBRACK && toks[i + 1].k == T_LBRACK))
+    i = skipGroup(i);
+  return i;
+}
+
 // behind the name [::] A [<...>] :: B ... at i; at 'A::' of 'A::*' behind the '::'
 u32 CParser::skipQualified(u32 i) const {
   if (toks[i].k == C_DCOLON)
@@ -505,6 +548,12 @@ void CParser::cxxSplitList(u32 s, u32 e, Vec<Pair<u32, u32>>& out) const {
   }
 }
 
+// the auto parameter's name behind the constraint at token i, else i
+u32 CParser::cxxSkipConstraint(u32 i) const {
+  const u32 n = invented.count && toks[i].k == T_IDENT && !kwAt(i) ? skipQualified(i) : i;
+  return n < toks.n && toks[n].k == T_IDENT && invented.find(toks[n].s) ? n : i;
+}
+
 // the end of the specifiers of the declaration in [s, e)
 u32 CParser::cxxDeclStart(u32 s, u32 e) const {
   bool named = false, builtin = false;
@@ -520,7 +569,7 @@ u32 CParser::cxxDeclStart(u32 s, u32 e) const {
       s++;
       builtin = true;
     } else if (!named && !builtin && (toks[s].k == T_IDENT || toks[s].k == C_DCOLON)) {
-      s = skipQualified(s);
+      s = skipQualified(cxxSkipConstraint(s));
       named = true;
     } else {
       break;
@@ -953,6 +1002,7 @@ bool CParser::cxxMatchBase(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, boo
     cnst |= kk == K_const;
     vol |= kk == K_volatile;
   }
+  s = cxxSkipConstraint(s);
   for (; e > s && (kwAt(e - 1) == K_const || kwAt(e - 1) == K_volatile); e--)
     (kwAt(e - 1) == K_const ? cnst : vol) = true;
   if (s >= e)
@@ -1237,6 +1287,64 @@ bool CParser::cxxTrivial(Type* t, u32 what) {
   return true;
 }
 
+// the built-in type traits that are types: what they do to T, in this order
+enum : u8 { TT_BASE = 1,  // of an enum
+            TT_UNREF = 2,
+            TT_UNPTR = 4,
+            TT_DECAY = 8,  // of arrays and functions
+            TT_UNCV = 16,
+            TT_PTR = 32,
+            TT_LREF = 64,
+            TT_RREF = 128 };
+static u8 typeTransform(std::string_view n) {
+  static const struct {
+    const char* name;
+    u8 what;
+  } ts[] = {
+      {"__underlying_type", TT_BASE | TT_UNCV},
+      {"__remove_reference", TT_UNREF},
+      {"__remove_reference_t", TT_UNREF},
+      {"__remove_cv", TT_UNCV},
+      {"__remove_cvref", TT_UNREF | TT_UNCV},
+      {"__remove_pointer", TT_UNPTR},
+      {"__decay", TT_UNREF | TT_DECAY | TT_UNCV},
+      {"__add_pointer", TT_UNREF | TT_PTR},
+      {"__add_lvalue_reference", TT_LREF},
+      {"__add_rvalue_reference", TT_RREF},
+  };
+  for (const auto& t : ts)
+    if (n == t.name)
+      return t.what;
+  return 0;
+}
+
+// what the built-in type trait at n does, 0: none is there
+u8 CParser::cxxTypeTransform(u32 n) const {
+  return cxx && k(n) == T_IDENT && k(n + 1) == T_LPAREN && S(peek(n).s)[0] == '_' ? typeTransform(S(peek(n).s)) : 0;
+}
+
+CxxTmplArg CParser::cxxTransform(CxxTmplArg a, u8 what) {
+  if ((what & TT_BASE) && a.ty->unqual()->ed)
+    a.ty = enumOf(a.ty->unqual())->under;
+  if (what & TT_UNREF)
+    a.isRef = a.isRvalRef = false;
+  if (Type* p = a.ty->unqual(); (what & TT_UNPTR) && !a.isRef && isPtr(p) && !isNullptr(p) && !findMemberPtr(p))
+    part(a, p->kind == Type::Fn ? fnTypeOf(p) : p->elem);
+  const bool array = (what & TT_DECAY) && a.ty->kind == Type::Array;
+  if (array || ((what & TT_DECAY) && isFnType(a.ty)) || (what & TT_PTR)) {
+    Type* t = full(a.ty, a.cnst);
+    a.ty = array ? types.ptr(t->elem) : ptrTo(t);
+    a.cnst = false;
+  }
+  if ((what & TT_UNCV) && !a.isRef)
+    a.cnst = false, a.ty = a.ty->unqual();
+  if ((what & (TT_LREF | TT_RREF)) && (a.ty->kind != Type::Void || a.ty->elem)) {
+    a.isRvalRef = (what & TT_RREF) && (!a.isRef || a.isRvalRef);
+    a.isRef = true;
+  }
+  return a;
+}
+
 Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
   at++;  // consume trait name
   expect(T_LPAREN);
@@ -1303,6 +1411,20 @@ Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
     res = !isRef && cs && cs->isUnion;
   else if (tr == "__is_enum")
     res = !isRef && p->ed != nullptr;
+  else if (tr == "__is_pointer")
+    res = !isRef && isPtr(p) && !isNullptr(p) && !findMemberPtr(p);
+  else if (tr == "__is_function")
+    res = !isRef && isFnType(p);
+  else if (tr == "__is_array")
+    res = !isRef && p->kind == Type::Array;
+  else if (tr == "__is_reference")
+    res = isRef;
+  else if (tr == "__is_lvalue_reference")
+    res = isRef && !a0.isRvalRef;
+  else if (tr == "__is_rvalue_reference")
+    res = isRef && a0.isRvalRef;
+  else if (tr == "__is_const")
+    res = !isRef && a0.cnst;
   else if (tr == "__is_empty")
     res = !isRef && cs && !cs->isUnion && !cs->isPolymorphic && !cs->fields.n;
   else if (tr == "__is_polymorphic")
@@ -1428,11 +1550,15 @@ Ent* CParser::instantiateAliasTmpl(CxxAliasTmpl* at_, Vec<CxxTmplArg>& args, con
     restorePos(savedPos);
     cError(l, "constraints not satisfied for alias template '%s'", S(at_->name));
   }
-  at = at_->rhsTok;
+  at = at_->attrTok;
   pendingGt = false;
   inTmplArg = false;
+  Spec sp;
+  sp.store = K_typedef;
+  attributes(&sp);
+  at = at_->rhsTok;
   bool isRef = false, isCnst = false, isRval = false;
-  Type* ty = typeName_(nullptr, &isRef, &isCnst, &isRval);
+  Type* ty = typedefType(typeName_(nullptr, &isRef, &isCnst, &isRval), sp, at_->loc);
   leave(mark);
   curClass = savedCls;
   curNs = savedNs;
@@ -1470,10 +1596,7 @@ bool CParser::cxxCheckParamConcepts(const Vec<CxxTmplParam>& params, const Vec<C
     if (tp.conceptArgsStart) {
       at = tp.conceptArgsStart;
       pendingGt = false;
-      Vec<CxxTmplArg> extra;
-      parseTemplateArgs(extra, &tp.conceptTmpl->params);
-      for (const CxxTmplArg& x : extra)
-        cargs.push(x);
+      parseTemplateArgs(cargs, &tp.conceptTmpl->params);
     }
     Ent* cr = instantiateVarTmpl(tp.conceptTmpl, cargs, l);
     return cr && cr->k == Ent::Enum && cr->val != 0;
@@ -2034,6 +2157,12 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
 // the parameters declared in the tokens [s, e)
 void CParser::cxxParamPats(u32 s, u32 e, Vec<Pair<u32, u32>>& out, bool& isVar) const {
   cxxSplitList(s, e, out);
+  for (Pair<u32, u32>& p : out) {
+    p.first = skipAttrs(p.first);
+    for (u32 i = p.first; i < p.second; i++)
+      if (skipAttrs(i) >= p.second)
+        p.second = i;
+  }
   if (!out.n || out.back().second != out.back().first + 1)
     return;
   bool dots = toks[out.back().first].k == T_ELLIPSIS;
@@ -2147,7 +2276,7 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
     explBound.push(x);
   if (!fty) {
     CStruct *ownerCls = ft->owner ? ft->owner : ft->friendClass, *savedCls = curClass;
-    u32 mark = cxxEnter(ownerCls ? ownerCls->scope : ft->scope, ft->outer), abAutoIdx = 0;
+    u32 mark = cxxEnter(ownerCls ? ownerCls->scope : ft->scope, ft->outer);
     if (ownerCls)
       curClass = ownerCls;
     Vec<CxxTmplArg> actuals;
@@ -2189,6 +2318,9 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
             outDeduced[p] = n;
           }
       }
+      // elements of a type that is known are converted to it
+      if (ps && !cxxDeduces(ps, pe, ft->params, &explBound, ft->scope))
+        return true;
       for (u32 i = 0; ps && i < es.n; i++)
         if (isBraces(es[i]) ? !self(self, es[i], ps, pe)
                             : !cxxMatchPattern(ps, pe, actual(es[i]), ft->params, bound, outDeduced, ft->scope, true))
@@ -2225,20 +2357,6 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
     bool ok = true;
     for (u32 k = 0; ok && k < args.n && k < fixed; k++) {
       u32 s = pats[k].first, e = pats[k].second;
-      if (ft->isAbbrevTmpl) {
-        bool hasAuto = false;
-        for (u32 t = s; t < e; t++)
-          hasAuto |= kwAt(t) == K_auto;
-        if (hasAuto && abAutoIdx < ft->params.n) {
-          u32 ref = cxxDeclRef(s, e);
-          CxxTmplArg x = actuals[k];
-          x.cnst &= ref != 0;
-          x.isRef &= ref == 2;
-          bound[abAutoIdx] = true;
-          outDeduced[abAutoIdx++] = x;
-          continue;
-        }
-      }
       // [temp.deduct.call]/1, [temp.arg.explicit]/7: only parameters that
       // mention what is still to be deduced
       bool mentions = cxxDeduces(s, cxxFindTop(T_ASSIGN, s, e), ft->params, &explBound, ft->scope);
@@ -2640,21 +2758,6 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& gi
     return nullptr;
   }
 
-  const Vec<CxxTmplArg>* savedAbArgs = abbrevAutoArgs;
-  u32 savedAbIdx = abbrevAutoIdx;
-  if (ft->isAbbrevTmpl) {
-    abbrevAutoArgs = &args;
-    abbrevAutoIdx = 0;
-  }
-  struct AbbrevGuard {
-    CParser& p;
-    const Vec<CxxTmplArg>* sa;
-    u32 si;
-    ~AbbrevGuard() {
-      p.abbrevAutoArgs = sa;
-      p.abbrevAutoIdx = si;
-    }
-  } abGuard{*this, savedAbArgs, savedAbIdx};
   at = ft->declTok;
   CxxFunc* cf = nullptr;
   if (ft->isGenericLambda) {
@@ -2825,12 +2928,10 @@ Expr* CParser::cxxRequiresExpr(const Loc& l) {
           const Ent* c = qsc ? cxxLookupInScope(qsc, nm, false) : cxxLookupName(nm);
           if (!c || c->k != Ent::VarTmpl || c->vtmpl->typeTok)
             cError(l, "'%s' is no concept", S(nm));
-          Vec<CxxTmplArg> args, more;
+          Vec<CxxTmplArg> args;
           args.push(t);
           if (k() == T_LT)
-            parseTemplateArgs(more, &c->vtmpl->params);
-          for (const CxxTmplArg& x : more)
-            args.push(x);
+            parseTemplateArgs(args, &c->vtmpl->params);
           const Ent* v = instantiateVarTmpl(c->vtmpl, args, l);
           if (v->k != Ent::Enum || !v->val)
             cError(l, "compound requirement constraint not satisfied");
@@ -3263,10 +3364,6 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
   return;
 }
 
-static bool cxxTakesParens(u16 kw) {
-  return kw == K_decltype || kw == K___decltype || kw == K_alignas || kw == K___attribute__;
-}
-
 // where the '<' is that token i closes
 u32 CParser::cxxAngleStart(u32 i) const {
   u32 open = toks[i].k == T_SHR ? 2 : 1;
@@ -3407,11 +3504,12 @@ bool CParser::cxxFriendDecl() const {
   return false;
 }
 
+// template <...> declaration, or an abbreviated function template (cxxAutoParams)
 void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
   Loc l = loc();
-  at++;  // consume 'template'
   Vec<CxxTmplParam> params;
-  parseTemplateParams(params);
+  if (acceptKey(K_template))
+    parseTemplateParams(params);
   Vec<Sym> values;
   for (const CxxTmplParam& p : params)
     if (!p.isType)
@@ -3473,9 +3571,10 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
   if (key() == K_using) {
     at++;
     Sym name = ident("alias template name");
-    attributes();
-    expect(T_ASSIGN);
     CxxAliasTmpl* atm = A.make<CxxAliasTmpl>();
+    atm->attrTok = at;
+    at = skipAttrs(at);
+    expect(T_ASSIGN);
     atm->name = name;
     atm->scope = sc;
     atm->params = std::move(params);
@@ -3585,6 +3684,10 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
       scan = cxxSkipOperand(scan);
     }
   }
+
+  // the type of each auto parameter is one more template parameter
+  if (const u32 open = cxxAutoParams())
+    cxxInventParams(open, params);
 
   // 2b. Variable template: template <...> [static] [constexpr] Type name = expr;
   if (params.n > 0 && cxxVarTemplate(sc, params, reqTok, inClass, l))

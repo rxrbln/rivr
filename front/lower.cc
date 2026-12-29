@@ -289,6 +289,31 @@ struct Lower {
     setEhState(ehMark ? ehScopes.back().padIdx : 0, ehMark ? ehScopes.back().action : 0);
     protectTemps(from);
   }
+  // the deferred statements for exceptions from 'first' on are over; what became pending in between stays so
+  RIVR_NOINLINE void endThrown(const Stmt* first) {
+    u32 e = ehScopes.n, t = tempDtors.n;
+    while (e && !(ehScopes[e - 1].deferIdx != ~0u && defers[ehScopes[e - 1].deferIdx] == first))
+      e--;
+    if (!e)
+      return;
+    Vec<EhScope> above;
+    for (u32 k = e; k < ehScopes.n; k++)
+      above.push(ehScopes[k]);
+    for (const EhScope& s : above)
+      if (s.isTemp) {
+        do
+          t--;
+        while (!tempDtors[t].hasEhScope);
+        tempDtors[t].hasEhScope = false;
+      }
+    ehScopes.resize(e - 1);
+    setEhState(e > 1 ? ehScopes.back().padIdx : 0, e > 1 ? ehScopes.back().action : 0);
+    for (const EhScope& s : above)
+      if (s.isTemp)
+        protectTemp(tempDtors[t++]);
+      else if (!defers[s.deferIdx]->thrown)
+        cleanupScope(s.deferIdx, false, [&] { stmt(defers[s.deferIdx]); });
+  }
   RIVR_NOINLINE void runTempDtors(u32 to) {
     while (tempDtors.n > to) {
       TempDtor td = tempDtors.back();
@@ -320,7 +345,7 @@ struct Lower {
         u16 oa = ehIdx ? ehScopes[ehIdx - 1].action : 0;
         setEhState(op, oa);
       }
-      if (kept && defers[k]->var == kept)
+      if (defers[k]->thrown || (kept && defers[k]->var == kept))
         continue;
       u32 dmark = defers.n;
       stmt(defers[k]);
@@ -4074,7 +4099,12 @@ struct Lower {
       break;
     }
     case SK::Defer: {
+      if (s->else_) {
+        endThrown(s->else_->then_);
+        break;
+      }
       u32 dIdx = defers.n;
+      s->then_->thrown = s->thrown;
       defers.push(s->then_);
       if (f->hasEh && !inEhCleanup && mod.fnUnwindResume)
         cleanupScope(dIdx, false, [&] { stmt(s->then_); });
@@ -4327,6 +4357,8 @@ struct Lower {
         collectLabelDefers(b, curD);
       break;
     case SK::Defer:
+      if (s->else_)
+        break;
       curD.push(s->then_);
       retMixed = true;
       break;

@@ -4,6 +4,12 @@
 // rivr C++ test: default member initializers that use the object, next to given values
 #include "tests/c/rt.h"
 
+struct Refs {
+  int v = 5;
+  const int &r = v;
+};
+static Refs kept{6};
+
 struct A {
   int a = 1;
   int b = a + 1;
@@ -64,6 +70,8 @@ int main() {
   Self t{1}, u[2]{{1}, {2}};
   I(own(t)), I(own(u[1])), I(own(self)), I(own({5})), NL;
   // a temporary is the object it initializes or the reference binds to
+  Refs k{}, o{7}, p;
+  I(k.r), I(o.r), I(p.r), I(kept.r), I(&k.r == &k.v), I(&kept.r == &kept.v), NL;
   auto v = Self{4};
   Self w = Self{4};
   I(own(v)), I(own(w)), I(own(Self{5})), I(own(Self{})), NL;

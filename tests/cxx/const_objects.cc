@@ -80,6 +80,10 @@ constexpr const P& rp = p;
 constexpr const int* px = &p.x;
 static_assert(rp.x == 1 && *px == 1 && px == &p.x);
 
+static constexpr int pair[2] = {4, 5};
+static constexpr const int* last = pair + 1;
+static_assert(*last == 5);
+
 template <class T, int N>
 struct Arr {
   T d[N];

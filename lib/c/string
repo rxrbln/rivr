@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <type_traits>
 namespace std {
 class string {
   char* p_;
@@ -58,6 +59,11 @@ public:
       o.p_ = nullptr;
       o.n_ = o.c_ = 0;
     }
+    return *this;
+  }
+  template <class T, class = enable_if_t<is_same_v<T, string_view>>>
+  string& operator=(const T& sv) {
+    assign(sv.data(), sv.size());
     return *this;
   }
   void assign(const char* s, size_t n) {

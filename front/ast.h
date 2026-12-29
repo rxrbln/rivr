@@ -365,6 +365,8 @@ struct Stmt {
   bool full = false;        // Block of an expression from the source: its statements end their temporaries
   bool joined = false;      // Block of one expression's parts: temporaries end after it
   bool ctor = false;        // Assign: lhs is a new object
+  bool thrown = false;      // Defer and its statement: only an exception that leaves the block runs it, up to a
+                            // Defer whose else_ it is
   Loc loc;
   Sym name = 0;
   Loc end;             // closing brace of a block
@@ -636,6 +638,10 @@ struct Module {
   bool wrapv = false;   // -fwrapv
   bool exceptions = true;
   bool foreignThrows = false;  // exceptions of code that is not given may pass through
+  // what locks C++'s local statics: nothing, the C++ library's __cxa_guard_acquire, __guard.h's functions
+  enum Statics : u8 { NoLock,
+                      LibLock,
+                      OwnLock } statics = NoLock;
   Func* fnCxaBeginCatch = nullptr;
   Func* fnUnwindResume = nullptr;
 };
