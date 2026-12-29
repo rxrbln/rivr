@@ -1,4 +1,4 @@
-// rivr - <atomic>: what the JIT's lock takes
+// rivr - <atomic>: what the JIT's locks take
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
@@ -8,6 +8,14 @@ struct atomic_flag {
   bool v;
   bool test_and_set(memory_order = memory_order_seq_cst) { return __atomic_exchange_n(&v, true, __ATOMIC_SEQ_CST); }
   void clear(memory_order = memory_order_seq_cst) { __atomic_store_n(&v, false, __ATOMIC_SEQ_CST); }
+};
+template <class T>
+struct atomic {
+  T v;
+  bool compare_exchange_weak(T& expected, T x, memory_order, memory_order) {
+    return __atomic_compare_exchange_n(&v, &expected, x, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+  }
+  void store(T x, memory_order) { __atomic_store_n(&v, x, __ATOMIC_SEQ_CST); }
 };
 }  // namespace std
 #define ATOMIC_FLAG_INIT {false}

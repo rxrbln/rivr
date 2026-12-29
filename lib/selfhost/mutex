@@ -1,0 +1,10 @@
+// rivr - <mutex>: the lock around the JIT's compilations, for programs of one thread
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+namespace std {
+struct recursive_mutex {
+  void lock() {}
+  void unlock() {}
+};
+}  // namespace std
