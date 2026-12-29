@@ -2140,6 +2140,30 @@ u32 ISel::predOf(Block* s, Block* b) {
   return k;
 }
 
+static bool derivesFromSlot(Inst* v, u32& budget) {
+  if (!v || v->op == Op::Const || !budget)
+    return false;
+  budget--;
+  switch (v->op) {
+  case Op::Slot: return true;
+  case Op::Add:
+  case Op::Sub:
+  case Op::Or:
+  case Op::And:
+  case Op::Xor: return derivesFromSlot(v->args[0], budget) || derivesFromSlot(v->args[1], budget);
+  case Op::Bitcast:
+  case Op::ZExt:
+  case Op::SExt: return derivesFromSlot(v->args[0], budget);
+  case Op::Select: return derivesFromSlot(v->args[1], budget) || derivesFromSlot(v->args[2], budget);
+  case Op::Phi:
+    for (Inst* a : v->args)
+      if (derivesFromSlot(a, budget))
+        return true;
+    return false;
+  default: return false;
+  }
+}
+
 Inst* ISel::sibling(Block* b) {
   Inst* t = b->term();
   if (!M.level || !t)
@@ -2180,8 +2204,8 @@ Inst* ISel::sibling(Block* b) {
   // never tail-call with a pointer derived from a local slot (its frame is torn down first)
   if (f.slots.n)
     for (u32 k = c->op == Op::CallInd ? 1 : 0; k < c->args.n; k++) {
-      Inst* o = addrObject(c->args[k]);
-      if (o && o->op == Op::Slot)
+      u32 budget = 64;
+      if (derivesFromSlot(c->args[k], budget))
         return nullptr;
     }
   for (u32 k = b->insts.n - 1; k-- > 0 && b->insts[k] != c;)

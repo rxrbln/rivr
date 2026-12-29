@@ -23,6 +23,14 @@ static intptr_t patchTargetA(intptr_t x) { return x + 10; }
 static intptr_t patchTargetB(intptr_t x) { return x * 3; }
 static intptr_t touchSlot(intptr_t* p) { return *p; }
 static intptr_t tailCallee(intptr_t a, intptr_t b) { return a * 7 + b; }
+static intptr_t readTaggedSlot(uintptr_t tagged) {
+  volatile intptr_t clobber[16];
+  for (int i = 0; i < 16; i++)
+    clobber[i] = 0x55aa55aa;
+  (void)clobber;
+  uintptr_t mask = sizeof(void*) == 8 ? (uintptr_t)0x0000ffffffffffffull : ~(uintptr_t)1u;
+  return *(intptr_t*)(tagged & mask) + 7;
+}
 
 static IRFunc* addFunc(IRModule& M, const char* name, u8 retTy, std::initializer_list<u8> params, bool exported) {
   IRFunc* f = M.A.make<IRFunc>();
@@ -658,9 +666,48 @@ static bool testJitFeatures(Target& T) {
       bt->insts.push(ft->newInst(Op::Ret, IT_VOID, bt, IRFunc::zeroLoc, eq));
     }
 
+    // Inlined CALL_TAIL callee must not sibling-tail-call with a tagged local slot pointer
+    IRFunc* eReadTagged = addFunc(M, "read_tagged_slot", IT_W, {IT_W}, false);
+    IRFunc* fFwd = addFunc(M, "tail_forward", IT_W, {IT_W}, false);
+    {
+      Block* bf = fFwd->newBlock(nullptr);
+      Inst* p = fFwd->newInst(Op::Arg, IT_W, bf);
+      bf->insts.push(p);
+      Inst* c = fFwd->newInst(Op::Call, IT_W, bf, IRFunc::zeroLoc, p);
+      c->imm = eReadTagged->index;
+      c->aux = CALL_TAIL;
+      bf->insts.push(c);
+      bf->insts.push(fFwd->newInst(Op::Ret, IT_VOID, bf, IRFunc::zeroLoc, c));
+    }
+    auto makeTaggedSlotCaller = [&](const char* name, u32 calleeIdx, u32 callAux) {
+      IRFunc* fc = addFunc(M, name, IT_W, {IT_W}, true);
+      Block* bc = fc->newBlock(nullptr);
+      Inst* x = fc->newInst(Op::Arg, IT_W, bc);
+      bc->insts.push(x);
+      u32 s = fc->slots.n;
+      fc->slots.push(Slot{8, 8});
+      Inst* sp = fc->newInst(Op::Slot, IT_W, bc);
+      sp->imm = s;
+      bc->insts.push(sp);
+      Inst* st = fc->newInst(Op::Store, IT_VOID, bc, IRFunc::zeroLoc, sp, x);
+      st->size = (u8)(M.wordBits / 8);
+      bc->insts.push(st);
+      i64 tag = M.wordBits == 64 ? (i64)0xfffe000000000000ull : 1;
+      Inst* tagged = fc->newInst(Op::Or, IT_W, bc, IRFunc::zeroLoc, sp, fc->newConst(tag, IT_W, bc));
+      bc->insts.push(tagged);
+      Inst* c = fc->newInst(Op::Call, IT_W, bc, IRFunc::zeroLoc, tagged);
+      c->imm = calleeIdx;
+      c->aux = callAux;
+      bc->insts.push(c);
+      bc->insts.push(fc->newInst(Op::Ret, IT_VOID, bc, IRFunc::zeroLoc, c));
+    };
+    makeTaggedSlotCaller("inlined_tail_tagged_slot", fFwd->index, 0);
+    makeTaggedSlotCaller("direct_tail_tagged_slot", eReadTagged->index, CALL_TAIL);
+
     Vec<JitSym> syms;
     syms.push(JitSym{"touch_slot", (void*)&touchSlot});
     syms.push(JitSym{"tail_callee", (void*)&tailCallee});
+    syms.push(JitSym{"read_tagged_slot", (void*)&readTaggedSlot});
     CompileOptions opt;
     opt.optLevel = 2;
     JitImage img;
@@ -671,6 +718,12 @@ static bool testJitFeatures(Target& T) {
     auto fnTail = (intptr_t (*)(intptr_t, intptr_t))img.lookup(o, "tail_with_slot");
     if (!fnTail || fnTail(6, 5) != 47)
       return fprintf(stderr, "testJitFeatures(CALL_TAIL): got %lld want 47\n", fnTail ? (long long)fnTail(6, 5) : -1ll), false;
+    auto fnInlTag = (intptr_t (*)(intptr_t))img.lookup(o, "inlined_tail_tagged_slot");
+    if (!fnInlTag || fnInlTag(42) != 49)
+      return fprintf(stderr, "testJitFeatures(inlined CALL_TAIL tagged slot): got %lld want 49\n", fnInlTag ? (long long)fnInlTag(42) : -1ll), false;
+    auto fnDirTag = (intptr_t (*)(intptr_t))img.lookup(o, "direct_tail_tagged_slot");
+    if (!fnDirTag || fnDirTag(42) != 49)
+      return fprintf(stderr, "testJitFeatures(direct CALL_TAIL tagged slot): got %lld want 49\n", fnDirTag ? (long long)fnDirTag(42) : -1ll), false;
     if (M.wordBits == 64) {
       auto fnTag = (intptr_t (*)(intptr_t))img.lookup(o, "is_int_tag");
       if (!fnTag || fnTag((intptr_t)0xfff900000000002aull) != 1 || fnTag((intptr_t)0xfffa00000000002aull) != 0 || fnTag(42) != 0)

@@ -485,6 +485,9 @@ struct Inliner {
           c->imm += slotBase;
         if (i->op == Op::DbgValue)
           c->imm += varBase;
+        // CALL_TAIL is a guarantee about the callee's frame, not the caller's
+        if ((i->op == Op::Call || i->op == Op::CallInd) && !(call->aux & CALL_TAIL))
+          c->aux &= ~CALL_TAIL;
       }
       im[i->id] = c;
       dst.push(c);

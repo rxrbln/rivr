@@ -51073,14 +51073,14 @@ struct JitLower {
             bool hasElidedArg = false;
             for (u32 k = 0; k < argc; k++)
               if (argItems[k].elidedClosure) {
-                hasElidedArg = true;
                 if (hoSpecIdx == UINT32_MAX || (int)k != hoCbArg) {
                   args[k] = emitMatClosure(cur, argItems[k].knownCbProto, vst.size() - 1);
                   argItems[k].val = args[k];
                   argItems[k].elidedClosure = false;
                   vst[vst.size() - argc + k].val = args[k];
                   vst[vst.size() - argc + k].elidedClosure = false;
-                  hasElidedArg = false;
+                } else {
+                  hasElidedArg = true;
                 }
               }
             if (!tgts.empty()) {
