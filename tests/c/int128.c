@@ -1,6 +1,5 @@
-// __int128 (GNU C) on 64-bit targets: every operation but division, against
-// the same operations on words
-// only: x86-64 x32 arm64 rv64 ppc64 ppc64be mips64 mips64el sparc64 alpha ia64 hppa64 x86-64-windows
+// __int128 (GNU C): every operation but division (int128_div.c), against the
+// same operations on words
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "rt.h"
@@ -24,6 +23,9 @@ struct Pair {
   S v;
   U w[2];
 };
+struct Word {
+  long long v;
+};
 static struct Pair pair = {1, -2, {3, 0xffffffffffffffff}};
 static const U one = 1;
 
@@ -43,9 +45,9 @@ int main(void) {
   for (unsigned i = 0; i < sizeof counts / sizeof *counts; i++)
     show(shl(a, counts[i])), show(shr(~a, counts[i])), show(sar(~(S)a, counts[i])), NL;
   S n = -5;
-  show(n), show((U)-1L), show((U)~0u), show((S)(_Bool)7), show((TI)-7), NL;
+  show(n), show((U)-1L), show((U)0xffffffffu), show((S)(_Bool)7), show((TI)-7), NL;
   I(order(n, 3)), I(order(3, n)), I(order(n, n)), I(order(a, b)), I(n < 0), I(n < 0u), I((U)n < 1), NL;
-  I(sizeof(S)), I(_Alignof(U)), I(sizeof(struct Pair)), I(!n), I(!!n), I(n ? 3 : 4), I((long long)n), I((char)(a >> 4)), NL;
+  I(sizeof(S)), I(_Alignof(U) >= _Alignof(struct Word)), I(sizeof(struct Pair) == 48 + _Alignof(U)), I(!n), I(!!n), I(n ? 3 : 4), I((long long)n), I((char)(a >> 4)), NL;
   show(mix(7, n, -3, b)), show(pair.v), show(pair.w[0]), show(pair.w[1]), show(one), NL;
   n += 10, n++, --n, n <<= 70, n -= 1;
   show(n), show(n++), show(n), show(1 ? n : 0), show(n && !a ? 1 : a), NL;

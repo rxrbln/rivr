@@ -33,12 +33,10 @@ int* sel = &tab[0] ? &tab[3] : 0;
 int* sel2 = 0 ? 0 : &tab[2];
 int log = &g && 1, log2 = "abc" || 0;
 enum { OFF = (int)(size_t_) & ((struct R*)0)->z };
-#if defined __LP64__ || defined _WIN64
 __int128 w = (__int128)1 << 100;
 unsigned __int128 w2 = ((unsigned __int128)0xffffffffffffffffull << 64 | 5) + 7, w3 = -(__int128)3 * 5;
 int w4 = ((__int128)1 << 70) > 5;
 _Static_assert((((__int128)1 << 100) >> 98) == 4, "");
-#endif
 int main(void) {
   static struct P la = (struct P){21, 22};
   I(a.x);

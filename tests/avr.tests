@@ -34,6 +34,9 @@ c-generic
 c-globalnear
 c-gone_loops
 c-inline_defs
+c-int128
+c-int128_const
+c-int128_div
 c-int_width
 c-label_addr
 c-loadpre_list

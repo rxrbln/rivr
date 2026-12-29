@@ -2794,6 +2794,12 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       const char* src = T.longDouble == RF_IBM ? preludeDoubles : preludeQuad;
       parseSource(m, "<builtin>", src, (u32)std::string_view(src).size());
     }
+    if (cFiles.n) {
+      extern const char *preludeDiv21, *preludeWide, *preludeWideFloat;
+      StrBuf b;
+      b.put(T.div21 ? T.div21 : preludeDiv21).put(preludeWide).put(T.fpu ? preludeWideFloat : "");
+      parseSource(m, "<builtin>", dupStr(b.c_str(), b.size()), b.size(), true);
+    }
     loadImports(m, opt, T.name);
     for (Vec<Token>& t : srcToks) {
       parseTokens(t, m);

@@ -25,7 +25,7 @@ CParser::Conv CParser::cxxStdConv(Type* from, Type* to, bool null) {
   const MemberPtrInfo *mf = findMemberPtr(from), *mt = findMemberPtr(to);
   if (!mf && !mt && from->kind == Type::Struct && to->kind == Type::Struct && isBaseOf((CStruct*)to->sd, (CStruct*)from->sd))
     return is(Conv::Conversion);
-  auto arith = [](Type* t) { return wideOf(t) || isInt(t); };
+  auto arith = [](Type* t) { return wideOf(t) || isInt(t) || t->isFloat(); };
   if ((wideOf(from) || wideOf(to)) && arith(from) && arith(to) && (wideOf(from) || !from->ed || !enumOf(from)->scoped) && !to->ed)
     return is(Conv::Conversion);
   // GNU C++: _Complex

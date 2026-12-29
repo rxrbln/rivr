@@ -1,7 +1,6 @@
 // constant expressions of __int128 as initializers of static objects, sizes and conditions
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// only: x86-64 x32 arm64 rv64 ppc64 ppc64be mips64 mips64el sparc64 alpha ia64 hppa64 x86-64-windows
 #include "rt.h"
 
 typedef __int128 S;
@@ -11,7 +10,7 @@ static const U u[] = {BIG, BIG + BIG, BIG - 1, BIG * 3, BIG * BIG, ~BIG, -BIG, B
                       BIG << 0, BIG << 1, BIG << 63, BIG << 64, BIG << 65, BIG << 127, BIG >> 1, BIG >> 63, BIG >> 64, BIG >> 65, BIG >> 127};
 static const S s[] = {-1, (S)-1 >> 100, (S)-5 << 70 >> 69, (S)-7 * 9, -(S)0x8000000000000000ull, (S)1 - 2, (S)~0ull + 1, +(S)-3, (S)'a', (S)-1 >> 64};
 static int r[] = {(S)-1 < 0, (U)-1 < 1, (S)-1 < (S)1 << 64, BIG == BIG, BIG != BIG + 1, BIG > BIG - 1, BIG <= BIG, (S)-1 >= 0, !BIG, !(U)0, BIG && 1, (S)0 || 0};
-static long long narrowed[] = {(long long)BIG, (int)(BIG >> 32), (_Bool)((U)1 << 90), (short)((S)-9 >> 1), BIG >> 100 ? 5 : 6};
+static long long narrowed[] = {(long long)BIG, (__INT32_TYPE__)(BIG >> 32), (_Bool)((U)1 << 90), (short)((S)-9 >> 1), BIG >> 100 ? 5 : 6};
 _Static_assert((((U)1 << 100) >> 98) == 4 && (S)1 << 90 > 1ll << 62, "shifts");
 char sized[(int)((S)1 << 70 >> 66)];
 enum { E = (int)(BIG >> 120) };

@@ -1,4 +1,4 @@
-// rivr - C/C++ front end: __int128 on 64-bit targets, a structure of two words
+// rivr - C/C++ front end: __int128, a structure of two 64-bit integers
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "parse_priv.h"
@@ -6,8 +6,6 @@
 namespace rivr_c {
 
 Type* CParser::wideType(bool sign, const Loc& l) {
-  if (T.wordBits() != 64)
-    cError(l, "__int128 is not supported on target '%s'", T.name);
   Type*& t = wideTypes[sign];
   if (t)
     return t;
@@ -35,7 +33,8 @@ Type* CParser::wideType(bool sign, const Loc& l) {
     cs->members.push(m);
   }
   cs->fields = A.slice(fs);
-  cs->size = cs->align = 16;
+  cs->size = 16;
+  cs->align = T.wordBits() == 64 ? 16 : types.tu64->align();
   cs->state = 2;
   return t;
 }
@@ -64,7 +63,7 @@ CParser::Words CParser::wideWords(Expr* e, Vec<Stmt*>& ss) {
   }
   e = isPtr(e->ty) ? cast(e, tuintptr()) : promote(e);
   if (e->ty->isFloat())
-    cError(l, "conversions between __int128 and floating point are not supported yet");
+    return floatWords(e->ty->bits < 32 ? cast(e, types.tf32) : e, ss);
   if (!e->ty->isInt())
     cError(l, "cannot convert %s to __int128", tn(e->ty));
   bool sign = e->ty->sign;
@@ -74,6 +73,107 @@ CParser::Words CParser::wideWords(Expr* e, Vec<Stmt*>& ss) {
   else if (sign)
     hi = cast(mkBin(T_SHR, cast(A.make<Expr>(*lo), types.ti64), num(63, types.ti64, l), types.ti64, l), types.tu64);
   return Words{lo, kept(hi, ss)};
+}
+
+static Real pow2_64() { return Real::of((u64)1 << 32) * Real::of((u64)1 << 32); }
+
+// a function of the runtime support (comp/wide.cc)
+Expr* CParser::wideCall(const char* name, Vec<Expr*>& args, const Loc& l) {
+  Sym s = strtab.intern(name);
+  for (Func* f : m.funcs)
+    if (f->name == s)
+      return cxxCallDirectFn(f, args, l);
+  cError(l, "floating point is not supported on target '%s'", T.name);
+}
+
+// the words of a floating-point value (6.3.1.4), each of its integer part's exact
+CParser::Words CParser::floatWords(Expr* e, Vec<Stmt*>& ss) {
+  Loc l = e->loc;
+  Type *t = e->ty->plain(), *u = types.tu64;
+  if (e->k == EK::Float) {
+    Real v = fval(e);
+    bool neg = v.neg;
+    v.neg = false;
+    u64 lo = v.trunc(), hi = (v / pow2_64()).trunc();
+    return Words{num(neg ? 0 - lo : lo, u, l), num(neg ? 0 - hi - (lo != 0) : hi, u, l)};
+  }
+  auto get = [&](Var* v) { return nameOf(v, l); };
+  Var* v = wideVar(e, ss);
+  Var* neg = wideVar(cast(binary(T_LT, get(v), zero(t, l), l), u), ss);
+  Var* a = wideVar(select(get(neg), unary(T_MINUS, get(v), l), get(v), l), ss);
+  Var* hi = wideVar(cast(binary(T_STAR, get(a), fnum(Real::of((u64)1) / pow2_64(), t, l), l), u), ss);
+  Var* lo = wideVar(cast(binary(T_MINUS, get(a), binary(T_STAR, cast(get(hi), t), fnum(pow2_64(), t, l), l), l), u), ss);
+  // ~x + 1 for a negative value
+  auto flip = [&](Var* w) { return binary(T_CARET, get(w), unary(T_MINUS, get(neg), l), l); };
+  Expr* low = kept(binary(T_PLUS, flip(lo), get(neg), l), ss);
+  Expr* carry = cast(binary(T_LT, A.make<Expr>(*low), get(neg), l), u);
+  return Words{low, kept(binary(T_PLUS, flip(hi), carry, l), ss)};
+}
+
+Expr* CParser::wideToFloat(const Words& w, bool sign, Type* t, const Loc& l) {
+  if (w.lo->k == EK::Int && w.hi->k == EK::Int) {
+    u64 lo = w.lo->ival, hi = w.hi->ival;
+    bool neg = sign && (i64)hi < 0;
+    if (neg) {
+      hi = 0 - hi - (lo != 0);
+      lo = 0 - lo;
+    }
+    Real v = Real::of(hi) * pow2_64() + Real::of(lo);
+    v.neg = neg;
+    return fnum(v, t->plain(), l);
+  }
+  // a format that holds each word, the sum rounded once
+  if (t->bits > 64)
+    return binary(T_PLUS, binary(T_STAR, cast(cast(w.hi, sign ? types.ti64 : types.tu64), t), fnum(pow2_64(), t, l), l), cast(w.lo, t), l);
+  Vec<Expr*> args;
+  args.push(w.lo);
+  args.push(w.hi);
+  args.push(num(sign, types.tu32, l));
+  return cast(wideCall(t->bits == 32 ? "__rv_ti_to_f32" : "__rv_ti_to_f64", args, l), t);
+}
+
+// x to its quotient or remainder by y
+void CParser::wideDivide(bool rem, bool sign, Words& x, const Words& y, Vec<Stmt*>& ss, const Loc& l) {
+  Type* u = types.tu64;
+  if (x.lo->k == EK::Int && x.hi->k == EK::Int && y.lo->k == EK::Int && y.hi->k == EK::Int && (y.lo->ival | y.hi->ival)) {
+    u64 n[2] = {x.lo->ival, x.hi->ival}, d[2] = {y.lo->ival, y.hi->ival}, r[2] = {0, 0};
+    auto negate = [](u64* v) {
+      v[1] = 0 - v[1] - (v[0] != 0);
+      v[0] = 0 - v[0];
+    };
+    bool nn = sign && n[1] >> 63, dn = sign && d[1] >> 63;
+    if (nn)
+      negate(n);
+    if (dn)
+      negate(d);
+    for (u32 i = 0; i < 128; i++) {
+      bool over = r[1] >> 63;
+      r[1] = r[1] << 1 | r[0] >> 63;
+      r[0] = r[0] << 1 | n[1] >> 63;
+      n[1] = n[1] << 1 | n[0] >> 63;
+      n[0] <<= 1;
+      if (over || r[1] > d[1] || (r[1] == d[1] && r[0] >= d[0])) {
+        r[1] -= d[1] + (r[0] < d[0]);
+        r[0] -= d[0];
+        n[0] |= 1;
+      }
+    }
+    u64* v = rem ? r : n;
+    if (rem ? nn : nn != dn)
+      negate(v);
+    x = Words{num(v[0], u, l), num(v[1], u, l)};
+    return;
+  }
+  Var* h = newVar(0, u, l);
+  h->mem = true;
+  ss.push(let(h, nullptr, l));
+  Vec<Expr*> args;
+  args.push(addrOf(nameOf(h, l), types.ptr(u)));
+  for (Expr* e : {x.lo, x.hi, y.lo, y.hi})
+    args.push(e);
+  args.push(num(rem | sign << 1, types.tu32, l));
+  x.lo = kept(wideCall("__rv_divti", args, l), ss);
+  x.hi = nameOf(h, l);
 }
 
 Expr* CParser::wideOfWords(Type* t, Expr* lo, Expr* hi, Vec<Stmt*>& ss, const Loc& l) {
@@ -117,10 +217,14 @@ Expr* CParser::wideConst(Expr* e) {
 }
 
 Expr* CParser::fromWide(Expr* e, Type* t) {
-  if (!isScalar(t) || t->isFloat())
-    cError(e->loc, t->isFloat() ? "conversions between __int128 and floating point are not supported yet" : "cannot convert __int128");
+  if (!isScalar(t))
+    cError(e->loc, "cannot convert __int128");
   Vec<Stmt*> ss;
   Words w = wideWords(e, ss);
+  if (t->isFloat()) {
+    Expr* x = wideToFloat(w, wideOf(e->ty) == 1, t, e->loc);
+    return ss.n ? seq(ss, x) : x;
+  }
   Expr* x = t->kind == Type::Bool ? isTrue(binary(T_PIPE, w.lo, w.hi, e->loc)) : cast(w.lo, t);
   return ss.n ? seq(ss, x) : x;
 }
@@ -136,8 +240,6 @@ Expr* CParser::wideBinary(Tok op, Expr* a, Expr* b, const Loc& l) {
   bool sh = op == T_SHL || op == T_SHR;
   if (sh && !wideOf(a->ty))
     return binary(op, a, cast(b, tuint), l);
-  if (op == T_SLASH || op == T_PERCENT)
-    cError(l, "the division of __int128 is not supported yet");
   // unsigned if an operand is unsigned __int128, whose values all other types' do not reach
   bool sign = wideOf(a->ty) != 2 && (sh || wideOf(b->ty) != 2);
   Vec<Stmt*> ss;
@@ -153,6 +255,12 @@ Expr* CParser::wideBinary(Tok op, Expr* a, Expr* b, const Loc& l) {
   auto result = [&](Expr* e) { return ss.n ? seq(ss, e) : e; };
   Expr *lo = nullptr, *hi = nullptr;
   switch (op) {
+  case T_SLASH:
+  case T_PERCENT:
+    wideDivide(op == T_PERCENT, sign, x, y, ss, l);
+    lo = x.lo;
+    hi = x.hi;
+    break;
   case T_EQ:
   case T_NE: {
     Expr* d = bin(T_PIPE, bin(T_CARET, get(x.lo), get(y.lo)), bin(T_CARET, get(x.hi), get(y.hi)));

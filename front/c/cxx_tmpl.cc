@@ -1786,7 +1786,7 @@ bool CParser::cxxEvalRequiresClause(u32 reqTok, CxxScope* sc, const Vec<CxxTmplP
              for (u32 i = 0; i < params->n && i < args->n; i++)
                cxxBindTmplArg((*params)[i].name, (*args)[i], l);
            at = reqTok;
-           holds = constInt("requires clause") != 0;
+           holds = constCond("requires clause");
          }) &&
          holds;
 }
@@ -2803,7 +2803,7 @@ Expr* CParser::cxxRequiresExpr(const Loc& l) {
         typeName_();
       } else if (acceptKey(K_requires)) {
         SaveVal<u32> su(unevalDepth, 0u);
-        if (!constInt("nested requirement"))
+        if (!constCond("nested requirement"))
           cError(l, "nested requirement not satisfied");
       } else if (k() == T_LBRACE) {
         const bool mustQuiet = kwAt(skipGroup(at)) == K_noexcept;

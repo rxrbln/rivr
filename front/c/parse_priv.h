@@ -2513,10 +2513,25 @@ struct CParser : ConstHooks {
     Loc l = loc();
     return constOf(conditional(), what, l);
   }
+  // a condition: any value but 0
+  bool constCond(const char* what) {
+    Loc l = loc();
+    Expr* e = conditional();
+    return constOf(wideOf(e->ty) || (cxx && !isInt(e->ty)) ? convert(e, types.tbool, what) : e, what, l) != 0;
+  }
+  // e folded, one of type __int128 as the 64 bits that say all of its value
+  Expr* foldWord(Expr* e, const Loc& l) {
+    if (!wideOf(e->ty))
+      return foldConst(e);
+    Expr* x = foldConst(cast(e, wideOf(e->ty) == 2 ? types.tu64 : types.ti64));
+    if (x->k == EK::Int && !foldConst(binary(T_EQ, e, x, l))->ival)
+      cError(l, "the constant does not fit 64 bits");
+    return x;
+  }
   i64 constOf(Expr* e, const char* what, const Loc& l) {
     bool saved = strictConst;
     strictConst = !cxx;
-    e = foldConst(e);
+    e = foldWord(e, l);
     strictConst = saved;
     if (e->k != EK::Int || !isInt(e->ty))
       cError(l, "%s has to be an integer constant", what);
@@ -2571,6 +2586,17 @@ struct CParser : ConstHooks {
     x->sym = a.sym;
     x->ival = (u64)a.off;
     return x;
+  }
+
+  // w: the width of a bit-field of type t
+  void checkBitField(Type* t, i64 w, bool named, const Loc& l) {
+    if (wideOf(t))
+      cError(l, "a bit-field of %s is not supported yet", tn(t));
+    const i64 most = t->kind == Type::Bool ? 1 : t->id.width ? t->id.width
+                                                             : t->bits;
+    // C++: the bits above the type's are padding
+    if (!isInt(t) || w < 0 || (w > most && !cxx) || (!w && named))
+      cError(l, "not a valid bit-field");
   }
 
   // --- operators (6.5) ---
@@ -2813,6 +2839,10 @@ struct CParser : ConstHooks {
   Var* wideVar(Expr* e, Vec<Stmt*>& ss);
   Expr* kept(Expr* e, Vec<Stmt*>& ss);
   Words wideWords(Expr* e, Vec<Stmt*>& ss);
+  Expr* wideCall(const char* name, Vec<Expr*>& args, const Loc& l);
+  Words floatWords(Expr* e, Vec<Stmt*>& ss);
+  Expr* wideToFloat(const Words& w, bool sign, Type* t, const Loc& l);
+  void wideDivide(bool rem, bool sign, Words& x, const Words& y, Vec<Stmt*>& ss, const Loc& l);
   Expr* wideOfWords(Type* t, Expr* lo, Expr* hi, Vec<Stmt*>& ss, const Loc& l);
   Expr* toWide(Expr* e, Type* t);
   Expr* wideConst(Expr* e);
@@ -3315,10 +3345,7 @@ struct CParser : ConstHooks {
     Loc l = loc();
     at++;
     expect(T_LPAREN);
-    Expr* ce = conditional();
-    if (cxx && !isInt(ce->ty))
-      ce = convert(ce, types.tbool, "a static assertion");
-    i64 v = constOf(ce, "a static assertion", l);
+    const bool v = constCond("a static assertion");
     const char* msg = "";
     if (accept(T_COMMA))
       msg = S(string()->sym);
@@ -3369,7 +3396,9 @@ struct CParser : ConstHooks {
       expect(T_LPAREN);
       s = string()->sym;
       expect(T_RPAREN);
-      // it has the prefix that every name gets
+      if (reg)
+        return s;
+      // it has the prefix that every name gets, or \1 says that it has none
       if (u32 n = strlen(T.symPrefix); n && std::string_view(S(s)).substr(0, n) == T.symPrefix)
         s = strtab.intern(S(s) + n);
     }

@@ -2273,7 +2273,7 @@ void CParser::cxxFnSpecs(const Vec<Param_>& ps, Declor& d, Type*& t) {
       d.noexcTok = d.noexc ? 0 : at + 1;
       if (k() == T_LPAREN && !d.name && !d.noexc)
         // of a type
-        d.noexc = constInt("noexcept");
+        d.noexc = constCond("noexcept");
       else if (k() == T_LPAREN)
         skipParens();
       at--;
@@ -2336,7 +2336,8 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
     } else if (depSig && k() != T_RBRACK && cxxDepArg(skipGroup(at - 1) - 1, dep)) {
       n = depLen + (u64)dep.val;
     } else if (k() != T_RBRACK) {
-      Expr* e = foldConst(assignment());
+      Expr* e = assignment();
+      e = foldWord(e, l);
       if (e->k != EK::Int) {
         if (!fn && !paramDepth)
           cError(l, "variably modified type at file scope");
@@ -2749,16 +2750,18 @@ Expr* CParser::converted(Expr* e, Type* want, bool expl) {
   }
   if (t->kind == Type::Void)
     return nullptr;
-  if (wideOf(t))
+  // (a class has constructors and conversion functions, below)
+  auto isClass = [&](Type* x) { return cxx && x->kind == Type::Struct && !cxxPlain((CStruct*)x->sd); };
+  if (wideOf(t) && !isClass(f) && !complexElemOf(f))
     return toWide(e, t);
-  if (wideOf(f))
+  if (wideOf(f) && !isClass(t) && !complexElemOf(t))
     return fromWide(e, t);
   if (Type* te = complexElemOf(t))
     return makeComplex(e, t, te, e->loc);
   if (Type* fe = complexElemOf(f)) {
     if (t->kind == Type::Bool)
       return isTrue(e);
-    if (t->isNum())
+    if (t->isNum() || wideOf(t))
       return cast(complexPart(e, fe, false, e->loc), t);
   }
   if (cxx && t->kind == Type::Struct && f->kind == Type::Struct && isBaseOf((CStruct*)t->sd, (CStruct*)f->sd)) {
@@ -2962,7 +2965,12 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
     sr->cXval = true;
     return sr;
   }
-  if ((wideOf(a->ty) || wideOf(b->ty)) && op != T_ANDAND && op != T_OROR) {
+  // (the other operand's floating type is the common one)
+  if (wideOf(a->ty) && b->ty->isFloat() && op != T_ANDAND && op != T_OROR)
+    a = cast(a, b->ty->unqual());
+  else if (wideOf(b->ty) && a->ty->isFloat() && op != T_ANDAND && op != T_OROR)
+    b = cast(b, a->ty->unqual());
+  if ((wideOf(a->ty) || wideOf(b->ty)) && !complexElemOf(a->ty) && !complexElemOf(b->ty) && op != T_ANDAND && op != T_OROR) {
     bool ap = isPtr(a->ty) || a->ty->kind == Type::Array;
     bool bp = isPtr(b->ty) || b->ty->kind == Type::Array;
     if (!ap && !bp)
@@ -6541,7 +6549,7 @@ void CParser::statement(Vec<Stmt*>& out) {
       Vec<Stmt*> pre;
       if (cxxHasTopSemiInParen())
         initStatement(pre);
-      i64 cv = constInt("if constexpr condition");
+      const bool cv = constCond("if constexpr condition");
       expect(T_RPAREN);
       if (cv) {
         pre.push(one());
@@ -6731,9 +6739,18 @@ void CParser::statement(Vec<Stmt*>& out) {
       cError(l, "'%s' outside a switch", S(peek().s));
     typename Sw::Item it{nullptr, nullptr, mkS(SK::Label, l)};
     if (acceptKey(K_case)) {
-      it.lo = num((u64)constInt("a case"), sw->ty, l);
+      auto value = [&]() {
+        if (!wideOf(sw->ty))
+          return num((u64)constInt("a case"), sw->ty, l);
+        const Loc at_ = loc();
+        Expr* c = tryConstant(cast(rv(conditional()), sw->ty));
+        if (!c || c->k != EK::StructLit)
+          cError(at_, "a case has to be an integer constant");
+        return c;
+      };
+      it.lo = value();
       if (accept(T_ELLIPSIS))
-        it.hi = num((u64)constInt("a case"), sw->ty, l);
+        it.hi = value();
     } else {
       at++;
       for (auto& o : sw->items)
@@ -6976,7 +6993,8 @@ void CParser::switchStmt(Vec<Stmt*>& out) {
   Expr* e = expr();
   e = promote(cxx ? cxxScalarOf(e) : e);
   expect(T_RPAREN);
-  if (!e->ty->isInt())
+  const bool wide = wideOf(e->ty);
+  if (!e->ty->isInt() && !wide)
     cError(l, "a switch on %s", tn(e->ty));
   Sw sw;
   sw.ty = e->ty->id.width ? e->ty->unqual() : e->ty->plain();
@@ -6984,28 +7002,33 @@ void CParser::switchStmt(Vec<Stmt*>& out) {
   ctl.push(&sw);
   Stmt* body = one();
   ctl.pop();
-  auto checkCases = [&](auto tag) {
-    using V = decltype(tag);
-    Vec<Pair<V, V>> seen;
-    for (auto& i : sw.items)
-      if (i.lo) {
-        seen.push(makePair((V)i.lo->ival, (V)(i.hi ? i.hi : i.lo)->ival));
-        if (seen.back().second < seen.back().first)
-          cError(i.lo->loc, "an empty range");
-      }
-    msort(seen, [](const Pair<V, V>& a, const Pair<V, V>& b) { return a.first < b.first; });
-    for (u32 i = 1; i < seen.n; i++)
-      if (seen[i].first <= seen[i - 1].second) {
-        if constexpr (std::is_signed_v<V>)
-          cError(l, "the case %lld is there twice", (long long)seen[i].first);
-        else
-          cError(l, "the case %llu is there twice", (unsigned long long)seen[i].first);
-      }
+  // the words of a case's value, ordered as numbers
+  struct Key {
+    u64 hi, lo;
+    bool operator<(const Key& o) const { return hi != o.hi ? hi < o.hi : lo < o.lo; }
   };
-  if (sw.ty->sign)
-    checkCases(i64(0));
-  else
-    checkCases(u64(0));
+  struct Range {
+    Key first, last;
+    const Expr* at;
+  };
+  const u64 bias = (u64)(wide ? wideOf(sw.ty) == 1 : sw.ty->sign) << 63;
+  auto key = [&](const Expr* x) {
+    return wide ? Key{x->args[!T.bigEndian]->ival ^ bias, x->args[T.bigEndian]->ival} : Key{x->ival ^ bias, 0};
+  };
+  Vec<Range> seen;
+  for (auto& i : sw.items)
+    if (i.lo) {
+      seen.push(Range{key(i.lo), key(i.hi ? i.hi : i.lo), i.lo});
+      if (seen.back().last < seen.back().first)
+        cError(i.lo->loc, "an empty range");
+    }
+  msort(seen, [](const Range& a, const Range& b) { return a.first < b.first; });
+  for (u32 i = 1; i < seen.n; i++)
+    if (!(seen[i - 1].last < seen[i].first)) {
+      if (wide)
+        cError(seen[i].at->loc, "this case is there twice");
+      cError(l, sw.ty->sign ? "the case %lld is there twice" : "the case %llu is there twice", (long long)seen[i].at->ival);
+    }
   Stmt* s = mkS(SK::Switch, l);
   s->e = e;
   Vec<Case> cases;
@@ -7014,7 +7037,7 @@ void CParser::switchStmt(Vec<Stmt*>& out) {
       return i.lo;
     return mkBin(T_DOTDOT, i.lo, i.hi, sw.ty, i.lo->loc);
   };
-  if (plainCases(sw, body)) {
+  if (!wide && plainCases(sw, body)) {
     // groups of labels, each with its statements
     Slice<Stmt*> b = body->body;
     for (u32 i = 0, at_ = 0; i < b.n;) {
@@ -7052,7 +7075,17 @@ void CParser::switchStmt(Vec<Stmt*>& out) {
   jumps = true;
   Stmt* end = mkS(SK::Label, l);
   bool def = false;
+  Vec<Stmt*> tests;  // of a wide value, one after the other
+  Expr* v = wide ? nameOf(wideVar(rv(e), tests), l) : nullptr;
+  auto test = [&](Tok op, Expr* x) { return wideBinary(op, v, x, l); };
   auto to = [&](Stmt* target, Expr* x) {
+    if (wide && x) {
+      Stmt* i = mkS(SK::If, l);
+      i->e = x->k == EK::Binary ? binary(T_ANDAND, test(T_GE, x->a), test(T_LE, x->b), l) : test(T_EQ, x);
+      i->then_ = jump(target, l);
+      tests.push(i);
+      return;
+    }
     Case c;
     c.loc = l;
     if (x) {
@@ -7070,6 +7103,11 @@ void CParser::switchStmt(Vec<Stmt*>& out) {
   if (!def)
     to(end, nullptr);
   s->cases = A.slice(cases);
+  if (wide) {  // (the only case left is the default)
+    tests.push(cases[0].body);
+    s = mkS(SK::Block, l);
+    s->body = A.slice(tests);
+  }
   for (Stmt* b : sw.breaks) {
     b->k = SK::Goto;
     b->then_ = end;

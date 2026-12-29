@@ -154,6 +154,8 @@ struct Target : TargetCost, ObjTarget {
   bool exceptions = false;                  // C++ landing pads and their tables (without: a try is an error)
   bool softFloat = false;                   // lower f32/f64 to integer soft-float helpers before legalize
   bool softDouble = false;                  // f64 alone
+  // __rv_tidiv21 (comp/wide.cc) by an instruction of the target
+  const char* div21 = nullptr;
   // freestanding targets: system calls are calls of this runtime function
   const char* syscallFn = nullptr;
   // the runtime function the start code calls: pe: for main's arguments, the

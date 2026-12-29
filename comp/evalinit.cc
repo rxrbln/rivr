@@ -14,8 +14,9 @@
 
 namespace {
 
-constexpr u32 STEPS = 1 << 21;  // instructions and words of memory for one initializer
-constexpr u32 DEPTH = 512;      // nested calls ([implimits])
+constexpr u32 STEPS = 1 << 21;                      // instructions and words of memory for one initializer
+constexpr u32 DEPTH = 512;                          // nested calls ([implimits])
+constexpr std::string_view DIV21 = "__rv_tidiv21";  // of comp/wide.cc, inline assembly on x86-64
 
 bool isAlloc(std::string_view n) {
   return n == "_Znwm" || n == "_Znwj" || n == "_Znam" || n == "_Znaj" || n == "malloc" || n == "alloc";
@@ -287,6 +288,23 @@ struct Eval {
   // the C library's and the allocation functions a constant expression may use
   bool library(std::string_view n, const Vec<Val>& a, Vec<Val>& r) {
     const bool sized = a.n && !a[0].obj;
+    if (n == DIV21) {
+      u64 h = (u64)a[0].v, l = (u64)a[1].v, d = (u64)a[2].v;
+      if (h >= d || a[0].obj || a[1].obj || a[2].obj)
+        return false;
+      for (u32 k = 0; k < 64; k++) {
+        const bool over = h >> 63;
+        h = h << 1 | l >> 63;
+        l <<= 1;
+        if (over || h >= d) {
+          h -= d;
+          l |= 1;
+        }
+      }
+      r.push(Val{(i64)l, 0});
+      r.push(Val{(i64)h, 0});
+      return true;
+    }
     if (a.n == 3 && (n == "memcpy" || n == "memmove")) {
       r.push(a[0]);
       return copy(a[0], a[1], a[2]);
@@ -378,7 +396,7 @@ struct Eval {
     return M.funcs[f];
   }
   bool call(IRFunc* f, const Vec<Val>& args, Vec<Val>& rets) {
-    if (!f->blocks.n)
+    if (!f->blocks.n || (M.wordBits == 64 && S(f->name) == DIV21))
       return library(S(f->name), args, rets);
     steps += f->nextId;
     if (f->returnsTwice || depth == DEPTH || steps > limit)

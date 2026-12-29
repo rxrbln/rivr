@@ -2867,6 +2867,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
       mb.access = curAccess;
       if (accept(T_COLON)) {
         i64 w = constInt("a bit-field's width");
+        checkBitField(mb.ty, w, mb.name != 0, dc.loc);
         mb.isBit = true;
         mb.bits = (u32)w;
       } else if (!mb.isRef) {

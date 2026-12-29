@@ -49,10 +49,7 @@ void CParser::members(CStruct* d, bool structPacked) {
         if (x.ty->atom)
           cError(dc.loc, "'_Atomic' bit-field is not allowed");
         i64 w = constInt("a bit-field's width");
-        if (!isInt(x.ty) || w < 0 || w > (x.ty->kind == Type::Bool ? 1 : x.ty->id.width ? (i64)x.ty->id.width
-                                                                                        : (i64)x.ty->bits) ||
-            (!w && x.name))
-          cError(dc.loc, "not a valid bit-field");
+        checkBitField(x.ty, w, x.name != 0, dc.loc);
         x.isBit = true;
         x.bits = (u32)w;
         if (!w) {
@@ -282,6 +279,10 @@ Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
     else
       b = convert(b, a->ty, "conditional");
   }
+  if (wideOf(a->ty) && b->ty->isFloat())
+    a = cast(a, b->ty->unqual());
+  else if (wideOf(b->ty) && a->ty->isFloat())
+    b = cast(b, a->ty->unqual());
   if (u8 wa = wideOf(a->ty), wb = wideOf(b->ty); wa != wb && isInt(a->ty) + isInt(b->ty) + !!wa + !!wb == 2) {
     Type* w = wideType(wa != 2 && wb != 2, l);
     a = toWide(a, w);
@@ -1134,7 +1135,7 @@ Expr* CParser::cxxConstructExpr(const Ent* te, u32 after, const Loc& l) {
   if (te->access)
     cxxCheckAccess(te->memberOf, te->memberOf, te->access, peek(after - 1).s, l);
   const bool braced = k(after) == T_LBRACE;
-  CStruct* cs = te->ty->plain()->kind == Type::Struct ? (CStruct*)te->ty->plain()->sd : nullptr;
+  CStruct* cs = te->ty->plain()->kind == Type::Struct && !wideOf(te->ty) ? (CStruct*)te->ty->plain()->sd : nullptr;
   if (cs)
     needComplete(te->ty->plain(), l);
   at += after;
@@ -1254,9 +1255,9 @@ Expr* CParser::postfix(Expr* e) {
         }
         e = cxxScalarOf(e);
       }
-      if (isInt(e->ty))
+      if (isInt(e->ty) || wideOf(e->ty))
         std::swap(e, i);
-      i = promote(i);
+      i = wideOf(i->ty) ? fromWide(i, tintptr()) : promote(i);
       if (!i->ty->isInt())
         cError(l, "the index is %s, not an integer", tn(i->ty));
       if (isVla(e->ty) || (e->ty->kind == Type::Ptr && isVla(e->ty->elem))) {
@@ -2632,7 +2633,7 @@ Expr* CParser::primary() {
     }
     if (n == "choose_expr" && !cxx) {
       at += 2;
-      bool c = constInt("the condition of __builtin_choose_expr") != 0;
+      bool c = constCond("the condition of __builtin_choose_expr");
       Expr* res = nullptr;
       for (bool take : {c, !c}) {
         expect(T_COMMA);

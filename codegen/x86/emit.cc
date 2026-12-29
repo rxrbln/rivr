@@ -59,6 +59,12 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   // calls of the library a runtime function over them (lib/sys/windows.rv)
   trap = 0x0b0f;  // ud2
   trapBytes = 2;
+  if (!i386)  // div rcx
+    div21 = "fn u64, u64 __rv_tidiv21(u64 h, u64 l, u64 d) {\n"
+            "    u64 q, r;\n"
+            "    asm(0x48, 0xf7, 0xf1 : \"rax\"(q), \"rdx\"(r) : \"rax\"(l), \"rdx\"(h), \"rcx\"(d) : \"cc\");\n"
+            "    return q, r;\n"
+            "}\n";
   pe = windows;
   if (windows) {  // Vista; 95 to XP by --os-version 4.0 to 5.1
     osVersion = 0x0600;

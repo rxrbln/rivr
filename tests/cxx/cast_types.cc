@@ -25,11 +25,7 @@ int main() {
   show(FORMS(decltype(1)));
   show(FORMS(__typeof__(1)));
   show((wchar_t(-1) < 0) == (__WCHAR_MIN__ < 0), (wchar_t(3) + 1), sizeof(wchar_t(1)) == sizeof(wchar_t));
-#ifdef __LP64__
   show(FORMS(__int128));
-#else
-  show(1, 1, 1, 1, 1);  // __int128 needs 64-bit registers
-#endif
   Of of(wchar_t(65)), other(decltype(1)(66));
   I(of.w);
   I(other.w);

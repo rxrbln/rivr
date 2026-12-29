@@ -2280,39 +2280,12 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   }
   if (l64)
     def("__LP64__"), def("_LP64");
-  def("__SIZEOF_SHORT__", "2");
-  def("__SIZEOF_INT__", i16 ? "2" : "4");
-  def("__SIZEOF_LONG__", l64 ? "8" : "4");
-  def("__SIZEOF_LONG_LONG__", "8");
-  def("__SIZEOF_POINTER__", p64 ? "8" : i16 ? "2"
-                                            : "4");
-  def("__SIZE_TYPE__", l64 ? "unsigned long" : p64 ? "unsigned long long"
-                                                   : "unsigned int");
-  def("__PTRDIFF_TYPE__", l64 ? "long" : p64 ? "long long"
-                                             : "int");
-  def("__UINTPTR_TYPE__", l64 ? "unsigned long" : p64 ? "unsigned long long"
-                                                      : "unsigned int");
-  def("__INTPTR_TYPE__", l64 ? "long" : p64 ? "long long"
-                                            : "int");
-  def("__INTMAX_TYPE__", l64 ? "long" : "long long");
-  def("__UINTMAX_TYPE__", l64 ? "unsigned long" : "unsigned long long");
-  def("__INTMAX_MAX__", l64 ? "9223372036854775807L" : "9223372036854775807LL");
-  def("__UINTMAX_MAX__", l64 ? "18446744073709551615UL" : "18446744073709551615ULL");
-  def("__SCHAR_MAX__", "127");
-  def("__SHRT_MAX__", "32767");
-  def("__INT_MAX__", i16 ? "32767" : "2147483647");
-  def("__LONG_MAX__", l64 ? "9223372036854775807L" : "2147483647L");
-  def("__LONG_LONG_MAX__", "9223372036854775807LL");
-  def("__WCHAR_MAX__", T.pe ? "65535" : cUnsignedWchar(T) ? "4294967295U"
-                                                          : "__INT_MAX__");
-  def("__WCHAR_MIN__", T.pe ? "0" : cUnsignedWchar(T) ? "0U"
-                                                      : "(-__WCHAR_MAX__ - 1)");
-  def("__WCHAR_WIDTH__", T.pe || i16 ? "16" : "32");
-  def("__SIZE_MAX__", l64 ? "18446744073709551615UL" : p64 ? "18446744073709551615ULL"
-                                                   : i16   ? "65535U"
-                                                           : "4294967295U");
-  def("__PTRDIFF_MAX__", l64 ? "9223372036854775807L" : p64 ? "9223372036854775807LL"
-                                                            : "__INT_MAX__");
+  if (T.wordBits() == 64) {
+    def("__SIZEOF_INT128__", "16");
+    // libstdc++'s traits and overloads for it
+    if (cxx)
+      def("__GLIBCXX_TYPE_INT_N_0", "__int128"), def("__GLIBCXX_BITSIZE_INT_N_0", "128");
+  }
   def("__FLT_RADIX__", "2");
   def("__FLT_MANT_DIG__", "24");
   def("__FLT_DIG__", "6");
