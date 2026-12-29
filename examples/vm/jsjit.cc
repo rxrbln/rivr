@@ -4459,8 +4459,34 @@ struct JSRuntime {
         return false;
       if (isTag(rec, TAG_OBJ)) {
         JSObject* ro = asPtr<JSObject>(rec);
-        if (ro->flags & OBJ_PROXY)
-          return proxySet(ro, propKeyToVal(pid), val, rec);
+        if (ro->flags & OBJ_PROXY) {
+          JSVal kv = propKeyToVal(pid);
+          JSVal rts[4] = {rec, kv, val, JS_UNDEF};
+          GcFrame gf{gcTop, rts, 4};
+          gcTop = &gf;
+          JSVal ex = proxyGetOwnPropDesc(asPtr<JSObject>(rts[0]), rts[1]);
+          rts[3] = ex;
+          bool hasEx = (ex != JS_UNDEF && isTag(ex, TAG_OBJ));
+          if (hasEx) {
+            JSObject* eo = asPtr<JSObject>(rts[3]);
+            if (getObjProp(eo, internProp("get")) != JS_UNDEF || getObjProp(eo, internProp("set")) != JS_UNDEF ||
+                !isTruthy(getObjProp(eo, internProp("writable")))) {
+              gcTop = gf.prev;
+              return false;
+            }
+          }
+          JSObject* desc = newObject(0, objProto);
+          rts[3] = fromPtr(TAG_OBJ, desc);
+          setObjPropBool(desc, internProp("value"), rts[2]);
+          if (!hasEx) {
+            setObjPropBool(desc, internProp("writable"), JS_TRUE);
+            setObjPropBool(desc, internProp("enumerable"), JS_TRUE);
+            setObjPropBool(desc, internProp("configurable"), JS_TRUE);
+          }
+          bool ok = proxyDefineProperty(asPtr<JSObject>(rts[0]), rts[1], rts[3]);
+          gcTop = gf.prev;
+          return ok;
+        }
         if ((ro->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
           auto ait = accessors.find(ro);
           if (ait != accessors.end() && ait->second.count(pid))
@@ -34429,7 +34455,7 @@ struct Compiler {
       return;
     }
     case AstKind::Func:
-      compileFuncExpr(e, false, nullptr, nullptr, false, true);
+      compileFuncExpr(e, false, nullptr, nullptr, false, !e->flag2);
       return;
     case AstKind::Class:
       compileClass(e, true);
