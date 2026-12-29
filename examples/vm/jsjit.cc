@@ -5043,11 +5043,6 @@ struct JSRuntime {
         JSString* s = asPtr<JSString>(objVal);
         if (s->flags & STR_ASCII)
           return fromNum((double)s->len);
-        if (ic) {
-          ic->mega = true;
-          if (ic->count == 0)
-            ic->count = 1;
-        }
         return fromNum((double)strU16Len(s));
       }
       return strProto ? getObjProp(strProto, pid, nullptr, objVal) : JS_UNDEF;
@@ -6530,34 +6525,35 @@ struct JSRuntime {
     return fromNum((double)(~toInt32(fromNum(toNumberVal(v)))));
   }
 
-  JSVal evalBin(u32 sub, JSVal a, JSVal b) {
-    if (isNum(a) && isNum(b)) {
-      double x = asNum(a), y = asNum(b);
-      if (sub <= B_POW)
-        return fromNum(sub == B_ADD ? x + y : sub == B_SUB ? x - y
-                                          : sub == B_MUL   ? x * y
-                                          : sub == B_DIV   ? x / y
-                                          : sub == B_MOD   ? std::fmod(x, y)
-                                                           : std::pow(x, y));
-      if (sub <= B_USHR) {
-        int32_t xi = toInt32(a), yi = toInt32(b);
-        if (sub == B_USHR)
-          return fromNum((double)((uint32_t)xi >> (yi & 31)));
-        return fromNum((double)(sub == B_OR ? (xi | yi) : sub == B_XOR ? (xi ^ yi)
-                                                      : sub == B_AND   ? (xi & yi)
-                                                      : sub == B_SHL   ? (xi << (yi & 31))
-                                                                       : (xi >> (yi & 31))));
-      }
-      if (sub <= B_GE) {
-        bool r = (sub == B_EQ || sub == B_SEQ)   ? (x == y)
-                 : (sub == B_NE || sub == B_SNE) ? (x != y)
-                 : (sub == B_LT)                 ? (x < y)
-                 : (sub == B_LE)                 ? (x <= y)
-                 : (sub == B_GT)                 ? (x > y)
-                                                 : (x >= y);
-        return r ? JS_TRUE : JS_FALSE;
-      }
+  static inline JSVal evalBinNum(u32 sub, JSVal a, JSVal b) {
+    double x = asNum(a), y = asNum(b);
+    if (sub <= B_POW)
+      return fromNum(sub == B_ADD ? x + y : sub == B_SUB ? x - y
+                                        : sub == B_MUL   ? x * y
+                                        : sub == B_DIV   ? x / y
+                                        : sub == B_MOD   ? std::fmod(x, y)
+                                                         : std::pow(x, y));
+    if (sub <= B_USHR) {
+      int32_t xi = toInt32(a), yi = toInt32(b);
+      if (sub == B_USHR)
+        return fromNum((double)((uint32_t)xi >> (yi & 31)));
+      return fromNum((double)(sub == B_OR ? (xi | yi) : sub == B_XOR ? (xi ^ yi)
+                                                    : sub == B_AND   ? (xi & yi)
+                                                    : sub == B_SHL   ? (xi << (yi & 31))
+                                                                     : (xi >> (yi & 31))));
     }
+    bool r = (sub == B_EQ || sub == B_SEQ)   ? (x == y)
+             : (sub == B_NE || sub == B_SNE) ? (x != y)
+             : (sub == B_LT)                 ? (x < y)
+             : (sub == B_LE)                 ? (x <= y)
+             : (sub == B_GT)                 ? (x > y)
+                                             : (x >= y);
+    return r ? JS_TRUE : JS_FALSE;
+  }
+
+  JSVal evalBin(u32 sub, JSVal a, JSVal b) {
+    if (isNum(a) && isNum(b) && sub <= B_GE)
+      return evalBinNum(sub, a, b);
     if (sub == B_ADD) {
       if (isObjectLike(a))
         a = toPrimitive(a, "default");
@@ -29315,6 +29311,16 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
       rt->noteIcStaleHit(ic->owner);
     return r;
   }
+  if (ic->propId == rt->propLength) {
+    if (isTag(o, TAG_STR)) {
+      JSString* s = asPtr<JSString>(o);
+      return fromNum((double)((s->flags & STR_ASCII) ? s->len : rt->strU16Len(s)));
+    }
+    if (isTag(o, TAG_ARR))
+      return fromNum((double)asPtr<JSArray>(o)->len);
+    if (isTag(o, TAG_TYPED))
+      return fromNum((double)rt->taLiveLen(asPtr<JSTypedArray>(o)));
+  }
   if (isTag(o, TAG_FUNC)) {
     JSObject* pr = asPtr<JSClosure>(o)->props;
     if (pr && !(pr->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))) {
@@ -37474,7 +37480,11 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
       break;
     case BcOp::BinOp: {
       JSVal b = pop(), a = top();
-      if (in.imm == B_ADD && (!isNum(a) || !isNum(b)))
+      if (__builtin_expect(isNum(a) && isNum(b) && in.imm <= B_GE, 1)) {
+        top() = evalBinNum(in.imm, a, b);
+        break;
+      }
+      if (in.imm == B_ADD)
         proto->sawStrAdd = true;
       top() = evalBin(in.imm, a, b);
       break;
@@ -37572,24 +37582,85 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
       push(js_closure(this, cl, sub, lptr));
       break;
     }
-    case BcOp::GetProp:
-      if (isNullish(top()))
-        throwNullishProp(top());
-      top() = getProp(top(), proto->propICs[in.imm].propId, &proto->propICs[in.imm]);
+    case BcOp::GetProp: {
+      JSVal o = top();
+      PropIC& ic = proto->propICs[in.imm];
+      if (__builtin_expect(isTag(o, TAG_OBJ) && !ic.mega && ic.count > 0, 1)) {
+        JSObject* obj = asPtr<JSObject>(o);
+        const PropICEntry& e = ic.entries[0];
+        if (__builtin_expect(e.kind == PK_OWN && obj->shapeId == e.shapeId && !(obj->flags & (OBJ_HAS_ACC | OBJ_NATIVE)), 1)) {
+          top() = obj->slots[e.slot];
+          break;
+        }
+        if (e.kind == PK_PROTO && obj->shapeId == e.shapeId && obj->proto == e.proto && e.epoch == protoEpoch &&
+            !(obj->flags & (OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))) {
+          top() = e.cachedVal;
+          break;
+        }
+      }
+      if (isNullish(o))
+        throwNullishProp(o);
+      top() = getProp(o, ic.propId, &ic);
       break;
+    }
     case BcOp::SetProp: {
-      JSVal v = pop();
-      if (isNullish(top()))
-        throwNullishProp(top());
-      setProp(top(), proto->propICs[in.imm].propId, v, &proto->propICs[in.imm], proto->isStrict);
+      JSVal v = pop(), o = top();
+      PropIC& ic = proto->propICs[in.imm];
+      if (__builtin_expect(isTag(o, TAG_OBJ) && !ic.mega && ic.count > 0, 1)) {
+        JSObject* obj = asPtr<JSObject>(o);
+        const PropICEntry& e = ic.entries[0];
+        if (__builtin_expect(e.kind == PK_OWN && obj->shapeId == e.shapeId && !(obj->flags & OBJ_SLOW_SET), 1)) {
+          u32 sl = e.slot;
+          if (__builtin_expect(isNum(v) || sl >= 64u || (shapes[e.shapeId].nonNumMask & (1ULL << sl)), 1)) {
+            obj->slots[sl] = v;
+            if (isHeapVal(v))
+              obj->flags |= OBJ_HAS_HEAP;
+            top() = v;
+            break;
+          }
+        }
+      }
+      if (isNullish(o))
+        throwNullishProp(o);
+      setProp(o, ic.propId, v, &ic, proto->isStrict);
       top() = v;
       break;
     }
     case BcOp::GetElem: {
-      JSVal idx = pop();
-      if (isNullish(top()))
-        throwNullishProp(top());
-      top() = getElem(top(), idx, &proto->elemICs[in.imm]);
+      JSVal idx = pop(), o = top();
+      ElemIC& eic = proto->elemICs[in.imm];
+      if (__builtin_expect(isNum(idx), 1)) {
+        double di = asNum(idx);
+        u32 ui = (u32)(int64_t)di;
+        if (__builtin_expect((double)ui == di, 1)) {
+          if (isTag(o, TAG_ARR)) {
+            JSArray* a = asPtr<JSArray>(o);
+            if (__builtin_expect(ui < a->len && ui < a->cap && !(a->flags & (ARR_SPARSE | ARR_BIG_SPARSE)), 1)) {
+              JSVal v = a->data[ui];
+              if (__builtin_expect(v != JS_HOLE, 1)) {
+                recElem(&eic, EK_ARR);
+                top() = v;
+                break;
+              }
+            }
+          } else if (isTag(o, TAG_TYPED)) {
+            JSTypedArray* t = asPtr<JSTypedArray>(o);
+            if (__builtin_expect(!t->bufferObj && ui < t->len && t->kind <= TA_U32, 1)) {
+              recElem(&eic, t->kind);
+              u32 tk = t->kind;
+              top() = (tk == TA_U8 || tk == TA_U8C) ? fromNum((double)((uint8_t*)t->data)[ui])
+                      : (tk == TA_I32)              ? fromNum((double)((int32_t*)t->data)[ui])
+                      : (tk == TA_F64)              ? fromNum(((double*)t->data)[ui])
+                      : (tk == TA_F32)              ? fromNum((double)((float*)t->data)[ui])
+                                                    : fromNum((double)((uint32_t*)t->data)[ui]);
+              break;
+            }
+          }
+        }
+      }
+      if (isNullish(o))
+        throwNullishProp(o);
+      top() = getElem(o, idx, &eic);
       break;
     }
     case BcOp::SetElem: {
@@ -45224,7 +45295,7 @@ struct JitLower {
     bool useHoistNumEpoch = false, useHoistProtoEpoch = false;
     std::vector<std::pair<u32, u64>> hoistNumShapeMasks;
     u64 hoistProtoEpochSnap = rt.protoEpoch;
-    bool hoistThisOnly = !jf->noHoistObj && !isGen && (osrPc != UINT32_MAX || unifiedOsr) && (jf->isStrict || jf->isArrow);
+    bool hoistThisOnly = !jf->noHoistObj && !isGen && (osrPc != UINT32_MAX || unifiedOsr);
     if (!jf->noHoistObj && ((fixedArity && !isGen && osrPc == UINT32_MAX && !unifiedOsr) || hoistThisOnly)) {
       std::vector<u8> mutAt(n, 0);
       auto isSafeShapeBuiltin = [&](JSVal v) -> bool {
@@ -54022,7 +54093,9 @@ struct JitLower {
       if (uosr) {
         gf->paramTy.push(IT_W);
         gf->noinline = true;
-      } else if (i > 0 && !p->hasLoops && p->code.size() <= 28u && !selfRec && p->callICs.empty()) {
+      } else if (i > 0 && !p->hasLoops && !selfRec && !hasPolyCall &&
+                 ((p->code.size() <= 28u && p->callICs.empty()) ||
+                  (p->code.size() <= 22u && p->callICs.size() == 1u && !p->callICs[0].mega && p->callICs[0].count <= 1u))) {
         gf->inlineHint = true;
       } else if (i > 0 && p->code.size() <= 44u && !selfRec && p->callICs.empty()) {
         gf->softInline = true;
@@ -54222,7 +54295,7 @@ struct JitLower {
         return false;
       }
       opt.optLevel = 2;
-      opt.optSize = (asyncTier <= 2 && totalBlocks > 300u) ? 1 : 0;
+      opt.optSize = (icRecompile && root->jitTier >= 3) ? 0 : ((asyncTier <= 2 && totalBlocks > 300u) ? 1 : 0);
       opt.jitFast = icRecompile ? (root->jitTier <= 2 && totalBlocks > 120u) : (asyncTier <= 2);
     }
     opt.verifyIr = false;
