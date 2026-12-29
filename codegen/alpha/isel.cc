@@ -432,7 +432,7 @@ struct Sel : ISel {
   // functions of other objects take their gp from $27
   bool external(u32 sym) {
     const IRFunc& fn = *M.funcs[sym];
-    return tgt->object && (fn.imported || fn.weak || fn.replaceable);
+    return tgt->object && (fn.imported || fn.weak || fn.replaceable || (M.interpose && fn.exported));
   }
   void abiCallDir(MInst& c, u32 sym) override {
     if (!external(sym)) {

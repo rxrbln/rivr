@@ -473,6 +473,15 @@ void HPPA::finalize(MFunc& f) {
       saved.push(makePair(r, x));
       x += word;
     }
+  // Calls out of a PIC object go through the linker's stubs, which find their table by r19 and leave the callee's in it
+  bool calls = false;
+  if (pic && object && !w64)
+    for (MBlock& b : f.blocks)
+      for (const MInst& m : b.insts)
+        calls |= m.op == P_CALL || m.op == P_CALLR || (m.op == P_TAIL && f.usedRegs.has(R19));
+  i64 table = x;
+  if (calls)
+    x += word;
   x = placeSlots(f, x);
   // the frame marker holds rp for callees and the scratch area
   i64 sa = scratchAt(w64), se = sa + (w64 ? 32 : 8);
@@ -494,6 +503,16 @@ void HPPA::finalize(MFunc& f) {
     s.offset -= F;
   for (auto& s : saved)
     s.second -= F;
+  for (u32 b = 0; calls && b < f.blocks.n; b++)
+    for (u32 k = 0; k < f.blocks[b].insts.n; k++) {
+      Vec<MInst>& is = f.blocks[b].insts;
+      if (is[k].op != P_CALL && is[k].op != P_CALLR && is[k].op != P_TAIL)
+        continue;
+      MInst r = mI(LDW, R19, SP, table - F);
+      r.line = is[k].line;
+      r.file = is[k].file;
+      is.insert(k++, r);
+    }
   Vec<u8> need;
   if (F)
     computeFrameNeed(f, SP, saved, need);
@@ -505,6 +524,8 @@ void HPPA::finalize(MFunc& f) {
   if (f.hasCalls)
     markCfiSave(pushS(pro, st, SP, RP, rpAt), dwarfReg(RP), (i32)rpAt);
   markCfiDef(pushI(pro, LDO, SP, SP, F), -F);
+  if (calls)
+    pushS(pro, STW, SP, R19, table - F);
   for (auto& s : saved)
     markCfiSave(pushS(pro, ri.cls[s.first] == RC_FP ? (u16)FSTD : st, SP, s.first, s.second), dwarfReg(s.first), s.second + F);
   for (auto& s : saved)

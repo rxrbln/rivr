@@ -321,7 +321,21 @@ RIVR_NOINLINE bool Opt::foldLoad(Inst* i) {
   if (i->ty == IT_W && i->size * 8u == M->ptrBits && (M->ptrBits == M->wordBits || i->sign == M->ptrSigned)) {
     u32 fnIdx = 0;
     Inst* seen[8];
-    if (rodataFunc(b, off, fnIdx, 0, seen, 0) && !(M->funcs[fnIdx]->imported && (M->dynamic || M->funcs[fnIdx]->weak))) {
+    // a PIC object names a function that another module may define only in calls
+    auto onlyCalled = [&](const IRFunc& fn) {
+      for (Inst* u : i->users) {
+        if (u->op == Op::DbgValue)
+          continue;
+        if (u->op != Op::CallInd || !sameCallSig(fn.abi, M->sigs[(u32)u->imm]))
+          return false;
+        for (u32 k = 0; k < u->args.n; k++)
+          if ((u->args[k] == i) != !k)
+            return false;
+      }
+      return true;
+    };
+    if (rodataFunc(b, off, fnIdx, 0, seen, 0) && !(M->funcs[fnIdx]->imported && (M->dynamic || M->funcs[fnIdx]->weak)) &&
+        (!M->interpose || !(M->funcs[fnIdx]->imported || M->funcs[fnIdx]->exported) || onlyCalled(*M->funcs[fnIdx]))) {
       i->op = Op::Func;
       i->imm = fnIdx;
       dropArgs(i);

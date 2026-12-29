@@ -749,8 +749,9 @@ static void buildErrors(IRModule& M, const Vec<u8>& done) {
 // returns the reserved words' global. The address of an imported function
 // (M.dynamic) is such a word too, not this module's PLT stub: equal in all
 // modules; of weak data and functions (weakFns) in an object (weak) as well,
-// null where they are absent
-static i32 indirectExported(IRModule& M, bool exported, bool got, bool weak, bool weakFns) {
+// null where they are absent; in an object for a shared library (pic) of all
+// that another module may define
+static i32 indirectExported(IRModule& M, bool exported, bool got, bool weak, bool weakFns, bool pic = false) {
   Vec<u32> word, fnWord;  // by global, by function: its address word + 1
   word.assign(M.globals.n, 0);
   fnWord.assign(M.funcs.n, 0);
@@ -793,8 +794,16 @@ static i32 indirectExported(IRModule& M, bool exported, bool got, bool weak, boo
           continue;
         u32 g = (u32)i->imm;
         bool fn = i->op == Op::Func;
-        if (fn ? g == FUNC_HERE || !M.funcs[g]->imported || !(M.dynamic || (weakFns && M.funcs[g]->weak))
-               : M.globals[g].tls || !(weak ? M.globals[g].undef && M.globals[g].weak : M.globals[g].undef || (exported && M.globals[g].exported)))
+        if (fn && g == FUNC_HERE)
+          continue;
+        const bool undef = fn ? M.funcs[g]->imported : M.globals[g].undef, isWeak = fn ? M.funcs[g]->weak : M.globals[g].weak;
+        const bool defined = fn ? M.funcs[g]->exported : M.globals[g].exported;
+        if (pic    ? !(undef || defined) || (!fn && M.globals[g].hidden)
+            : fn   ? !undef || !(M.dynamic || (weakFns && isWeak))
+            : weak ? !undef || !isWeak
+                   : !undef && !(exported && defined))
+          continue;
+        if (!fn && M.globals[g].tls)
           continue;
         const Vec<u32>& words = fn ? fnWord : word;
         if (!words[g])
@@ -2894,7 +2903,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   if ((opt.shared || opt.dynamic) && !T.pe)
     o.got = indirectExported(M, opt.shared, T.pic && T.mipsDynamic, false, false);
   else if (opt.object)
-    indirectExported(M, false, false, true, !T.gotFuncs);
+    indirectExported(M, false, false, true, !T.gotFuncs, M.interpose && !T.gotFuncs);
   verifyIR(M, opt, "lower");
   Vec<u8> live, done;
   // a library may define the functions without a body

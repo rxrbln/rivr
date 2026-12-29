@@ -1048,6 +1048,24 @@ part_shared() {
 	case $RUN in tests/*|-|batch) scc= ;; esac
 	[ -z "$root" ] || [ -d "$root" ] || scc=
 	command -v ${scc%% *} > /dev/null || scc=
+	# an object for a shared library: what it exports may be another module's
+	# (ld.lld has no relocation by a symbol in the data of sparc64)
+	sld=$(shared_ld $TARGET)
+	command -v ${sld%% *} > /dev/null || sld=
+	case $TARGET:$scc:$sld in ia64:*|m68k:*|mips*|*::|sparc64::ld.lld) ;; *)
+		if $RIVR --target "$TARGET" "$OPT" --pic -c tests/shared/interpose.c -o "$OUT/interpose.o" &&
+			if [ -n "$scc" ]; then
+				$scc -shared -o "$OUT/libinterpose.so" "$OUT/interpose.o" &&
+				$scc -DDRIVER tests/shared/interpose.c -L"$OUT" -linterpose -Wl,-rpath,"$PWD/$OUT" -o "$OUT/interpose" &&
+				$srun "$OUT/interpose"
+			else
+				$sld -shared -o "$OUT/libinterpose.so" "$OUT/interpose.o"
+			fi; then
+			pass=$((pass+1))
+		else
+			echo "FAIL $LANE $OPT shared (ELF interposition)"; fail=$((fail+1))
+		fi ;;
+	esac
 	# a position-independent executable, run by the system's loader where there is one
 	pie="$RIVR --target $TARGET $OPT -pie lib/sys/$TARGET.rv lib/std.rv tests/hello.rv -o $OUT/hello-pie"
 	[ $TARGET != i860 ] || pie="$pie --dynamic-linker /lib/ld.so"  # no path of its own
@@ -1057,15 +1075,6 @@ part_shared() {
 	fi
 	if [ -n "$scc" ]; then
 		if [ "$TARGET" = x86-64 ]; then
-			if $RIVR --target "$TARGET" "$OPT" --pic -c tests/shared/interpose.c -o "$OUT/interpose.o" &&
-				$scc -shared -o "$OUT/libinterpose.so" "$OUT/interpose.o" &&
-				$scc -DDRIVER tests/shared/interpose.c -L"$OUT" -linterpose -Wl,-rpath,"$PWD/$OUT" -o "$OUT/interpose" &&
-				$srun "$OUT/interpose"; then
-				pass=$((pass+1))
-			else
-				echo "FAIL $LANE $OPT shared (ELF interposition)"
-				fail=$((fail+1))
-			fi
 			shared_fnaddr
 		fi
 		for v in main pie dl; do
