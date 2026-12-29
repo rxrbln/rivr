@@ -528,9 +528,16 @@ void Opt::promote() {
   }
   for (u32 k = 0; k < f->blocks.n; k++)
     f->blocks[k]->id = k;
-  Vec<u32> mark, bseen;
-  Vec<Block*> blks;
-  u32 mgen = 0;
+  // the place of each access in its block, and the blocks of a slot by the order of their first access
+  Vec<u32> place, rank, seenBy;
+  place.assign(f->nextId, 0);
+  rank.assign(f->blocks.n, 0);
+  seenBy.assign(f->blocks.n, 0);
+  for (Block* b : f->blocks)
+    for (u32 k = 0; k < b->insts.n; k++)
+      if (Inst* i = b->insts[k]; i->op == Op::Load || i->op == Op::Store || i->op == Op::SlotEnd)
+        place[i->id] = k;
+  Vec<Pair<u64, Inst*>> order;
   Repair r(*this);
   Vec<Inst*> zeros;
   bool promoted = false;
@@ -544,32 +551,22 @@ void Opt::promote() {
     zeros.push(zero);
     r.none = zero;
     // in block order: the last store of each block defines its end
-    if (++mgen == 0) {
-      mark.fill(0);
-      bseen.fill(0);
-      mgen = 1;
-    }
-    if (mark.n < f->nextId)
-      mark.resize(f->nextId);
-    if (bseen.n < f->blocks.n)
-      bseen.resize(f->blocks.n);
-    blks.clear();
+    order.clear();
+    u32 nb = 0;
     for (Inst* a : acc[s]) {
-      mark[a->id] = mgen;
-      Block* b = a->bb;
-      if (bseen[b->id] != mgen) {
-        bseen[b->id] = mgen;
-        blks.push(b);
+      const u32 id = a->bb->id;
+      if (seenBy[id] != s + 1) {
+        seenBy[id] = s + 1;
+        rank[id] = nb++;
       }
+      order.push(makePair((u64)rank[id] << 32 | place[a->id], a));
     }
-    for (Block* b : blks)
-      for (Inst* i : b->insts)
-        if (i->id < mark.n && mark[i->id] == mgen) {
-          if (i->op == Op::Store)
-            r.define(b, i->args[1]);
-          else if (i->op == Op::SlotEnd)
-            r.define(b, zero);
-        }
+    std::sort(order.p, order.p + order.n, [](const Pair<u64, Inst*>& x, const Pair<u64, Inst*>& y) { return x.first < y.first; });
+    for (const Pair<u64, Inst*>& p : order)
+      if (Inst* i = p.second; i->op == Op::Store)
+        r.define(i->bb, i->args[1]);
+      else if (i->op == Op::SlotEnd)
+        r.define(i->bb, zero);
     Vec<i32> vars;
     if (M->debug)
       for (u32 v = 0; v < f->dbgVars.n; v++)
@@ -577,35 +574,42 @@ void Opt::promote() {
           vars.push((i32)v);
           f->dbgVars[v].slot = -1;
         }
-    for (Block* b : blks) {
-      Inst* cur = nullptr;
-      for (u32 k = 0; k < b->insts.n; k++) {
-        Inst* i = b->insts[k];
-        // a phi the repair inserts here shifts the instructions
-        if (i->dead || i->id >= mark.n || mark[i->id] != mgen ||
-            (i->op != Op::Load && i->op != Op::Store && i->op != Op::SlotEnd))
-          continue;
-        if (i->op == Op::SlotEnd) {
-          cur = zero;
-          kill(i);
-          continue;
-        }
-        if (i->op == Op::Store) {
-          cur = i->args[1];
+    Block* b = nullptr;
+    Inst* cur = nullptr;
+    for (const Pair<u64, Inst*>& p : order) {
+      Inst* i = p.second;
+      if (i->bb != b) {
+        b = i->bb;
+        cur = nullptr;
+      }
+      if (i->dead)
+        continue;
+      if (i->op == Op::SlotEnd) {
+        cur = zero;
+        kill(i);
+        continue;
+      }
+      if (i->op == Op::Store) {
+        cur = i->args[1];
+        if (vars.n) {
+          // behind the store, which phis and other values have moved up
+          u32 k = place[i->id];
+          while (b->insts[k] != i)
+            k++;
           for (i32 v : vars) {
             Inst* d = f->emitAt(b, ++k, Op::DbgValue, IT_VOID, i->loc, cur);
             d->imm = v;
           }
-          kill(i);
-          continue;
         }
-        Inst* v = cur ? cur : r.atEntry(b);
-        if (i->size * 8u >= M->wordBits || isFloatTy(ty)) {
-          r.subst(i, v);
-          replace(i, v);
-        } else
-          toExt(i, v);
+        kill(i);
+        continue;
       }
+      Inst* v = cur ? cur : r.atEntry(b);
+      if (i->size * 8u >= M->wordBits || isFloatTy(ty)) {
+        r.subst(i, v);
+        replace(i, v);
+      } else
+        toExt(i, v);
     }
     f->slots[s].size = 0;
     f->slots[s].align = 1;
