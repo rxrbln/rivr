@@ -2171,6 +2171,8 @@ struct JSRuntime {
   ErrFrame* errTop = nullptr;
   JSGenObj* activeSyncGen = nullptr;
   JSVal thrownVal = JS_UNDEF;
+  void (*hostMarkRoots)(JSRuntime*, void*) = nullptr;
+  void* hostMarkData = nullptr;
 
   // JIT / CLI state
   bool jitEnabled = true, verifyIr = false, dumpIr = false, stats = false;
@@ -2757,6 +2759,8 @@ struct JSRuntime {
                     tcpNativeVal, ioTickFn, thrownVal})
       markVal(v);
     markTier1Roots();
+    if (hostMarkRoots)
+      hostMarkRoots(this, hostMarkData);
     auto markMtQueue = [&](const MicrotaskRing& q) {
       q.forEach([&](const Microtask& mt) {
         markVal(mt.fn);
@@ -4437,10 +4441,48 @@ struct JSRuntime {
           }
         }
       }
-      if (p != o && (p->flags & (OBJ_HAS_META | OBJ_ARGS_META)) && objHasOwn(p, pid) && !isPropWritable(p, pid)) {
-        if (ic)
-          ic->mega = true;
+      if (objHasOwn(p, pid)) {
+        if ((p->flags & (OBJ_HAS_META | OBJ_ARGS_META)) && !isPropWritable(p, pid)) {
+          if (ic)
+            ic->mega = true;
+          return false;
+        }
+        break;
+      }
+    }
+    // ES2015 §9.1.9.1 OrdinarySetWithOwnDescriptor: when Receiver differs from target O,
+    // data property creation/update targets Receiver, not O.
+    if (receiver && receiver != fromPtr(TAG_OBJ, o)) {
+      if (ic)
+        ic->mega = true;
+      if (!isObjectLike(rec))
         return false;
+      if (isTag(rec, TAG_OBJ)) {
+        JSObject* ro = asPtr<JSObject>(rec);
+        if (ro->flags & OBJ_PROXY)
+          return proxySet(ro, propKeyToVal(pid), val, rec);
+        if ((ro->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
+          auto ait = accessors.find(ro);
+          if (ait != accessors.end() && ait->second.count(pid))
+            return false;
+        }
+        o = ro;
+        ic = nullptr;
+      } else if (isTag(rec, TAG_FUNC)) {
+        JSClosure* cl = asPtr<JSClosure>(rec);
+        if (!cl->props)
+          cl->props = newObject(0, funcProtoFor(cl));
+        JSObject* ro = cl->props;
+        if ((ro->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
+          auto ait = accessors.find(ro);
+          if (ait != accessors.end() && ait->second.count(pid))
+            return false;
+        }
+        o = ro;
+        ic = nullptr;
+      } else {
+        setElem(rec, propKeyToVal(pid), val);
+        return true;
       }
     }
     if (o->flags & OBJ_FROZEN) {
@@ -9455,6 +9497,17 @@ static constexpr UniCanonDecomp kUniCanonDecomp[] = {
   return fromPtr(TAG_STR, rt->newString(out));
 }
 
+static JSVal natReExec(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
+static bool hasCustomReExec(JSRuntime* rt, JSVal rx, JSVal& outExec) {
+  if (!isObjectLike(rx))
+    return false;
+  outExec = rt->getProp(rx, rt->internProp("exec"));
+  if (!isTag(outExec, TAG_FUNC))
+    return false;
+  auto* re = asNativeVal<JSRegExp, NK_REGEXP>(rx);
+  return !re || asPtr<JSClosure>(outExec)->native != natReExec;
+}
+
 static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 [[gnu::noinline, gnu::cold]] static JSVal natStrSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
@@ -9464,7 +9517,9 @@ static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
     if (!isNullish(spl)) {
       if (!isTag(spl, TAG_FUNC))
         rt->throwTypeError("Symbol.split is not a function");
-      if (!asNativeVal<JSRegExp, NK_REGEXP>(a[0]) || asPtr<JSClosure>(spl)->native != natReSymSplit) {
+      JSVal tmpExec = JS_UNDEF;
+      if (!asNativeVal<JSRegExp, NK_REGEXP>(a[0]) || asPtr<JSClosure>(spl)->native != natReSymSplit ||
+          hasCustomReExec(rt, a[0], tmpExec)) {
         JSVal ca[2] = {th, n > 1 ? a[1] : JS_UNDEF};
         return rt->call(spl, a[0], ca, 2);
       }
@@ -9488,26 +9543,39 @@ static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
   if (n == 0 || a[0] == JS_UNDEF) {
     pushStr(s);
   } else if (auto* re = asNativeVal<JSRegExp, NK_REGEXP>(a[0])) {
-    size_t pos = 0;
-    while (pos <= s.size() && out->len < lim) {
-      ReMatch m = runRegExp(*re, s, pos);
-      if (!m.ok) {
-        pushStr(std::string_view(s.data() + pos, s.size() - pos));
-        break;
-      }
-      pushStr(std::string_view(s.data() + pos, m.start - pos));
-      for (size_t gi = 1; gi < m.groups.size() && out->len < lim; gi++) {
-        auto [gs, ge] = m.groups[gi];
-        if (gs >= 0)
-          pushStr(std::string_view(s.data() + (size_t)gs, (size_t)(ge - gs)));
-        else {
-          rt->arrEnsure(out, out->len + 1);
-          out->data[out->len++] = JS_UNDEF;
+    // ES2015 §21.2.5.11 RegExp.prototype[@@split]
+    if (s.empty()) {
+      ReMatch m = runRegExp(*re, s, 0);
+      if (!m.ok)
+        pushStr(s);
+    } else {
+      size_t p = 0, q = 0;
+      while (q < s.size() && out->len < lim) {
+        ReMatch m = runRegExp(*re, s, q);
+        if (!m.ok || m.start >= s.size())
+          break;
+        size_t e = m.end;
+        if (e == p) {
+          q = m.start + 1;
+          continue;
         }
+        pushStr(std::string_view(s.data() + p, m.start - p));
+        if (out->len >= lim)
+          break;
+        p = e;
+        for (size_t gi = 1; gi < m.groups.size() && out->len < lim; gi++) {
+          auto [gs, ge] = m.groups[gi];
+          if (gs >= 0)
+            pushStr(std::string_view(s.data() + (size_t)gs, (size_t)(ge - gs)));
+          else {
+            rt->arrEnsure(out, out->len + 1);
+            out->data[out->len++] = JS_UNDEF;
+          }
+        }
+        q = p;
       }
-      pos = m.end > pos ? m.end : pos + 1;
-      if (pos > s.size())
-        break;
+      if (out->len < lim)
+        pushStr(std::string_view(s.data() + p, s.size() - p));
     }
   } else {
     std::string sep = rt->toString(a[0]);
@@ -15356,9 +15424,101 @@ static JSVal natReSymSearch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return natStrSearch(rt, s, &th, 1);
 }
 static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  JSVal s = n > 0 ? a[0] : JS_UNDEF;
-  JSVal ca[2] = {th, n > 1 ? a[1] : JS_UNDEF};
-  return natStrSplit(rt, s, ca, n > 1 ? 2 : 1);
+  JSVal sVal = n > 0 ? a[0] : JS_UNDEF;
+  JSVal limVal = n > 1 ? a[1] : JS_UNDEF;
+  JSVal customExec = JS_UNDEF;
+  bool customRx = !asNativeVal<JSRegExp, NK_REGEXP>(th) || hasCustomReExec(rt, th, customExec);
+  if (customRx && isObjectLike(th)) {
+    // ES2015 §21.2.5.11 RegExp.prototype[@@split] with custom exec / species
+    std::string S = rt->toString(sVal);
+    u32 lim = (limVal == JS_UNDEF) ? UINT32_MAX : (u32)toInt32(limVal);
+    JSVal arrV = fromPtr(TAG_ARR, rt->newArray(0));
+    if (lim == 0)
+      return arrV;
+
+    // Resolve splitter via Symbol.species if present, otherwise use th directly when custom exec
+    JSVal splitter = th;
+    JSVal ctor = rt->getProp(th, rt->propConstructor);
+    if (isObjectLike(ctor)) {
+      JSVal sp = rt->getProp(ctor, rt->propSymSpecies);
+      if (!isNullish(sp) && isTag(sp, TAG_FUNC)) {
+        std::string flags = rt->toString(rt->getProp(th, rt->internProp("flags")));
+        if (flags.find('y') == std::string::npos)
+          flags.push_back('y');
+        JSVal ca[2] = {th, fromPtr(TAG_STR, rt->newString(flags))};
+        splitter = rt->construct(sp, ca, 2);
+      }
+    }
+
+    JSVal execFn = rt->getProp(splitter, rt->internProp("exec"));
+    if (!isTag(execFn, TAG_FUNC))
+      rt->throwTypeError("RegExp exec is not a function");
+
+    JSVal strObj = fromPtr(TAG_STR, rt->newString(S));
+    JSVal roots[4] = {arrV, splitter, execFn, strObj};
+    GcFrame gf{rt->gcTop, roots, 4};
+    rt->gcTop = &gf;
+    auto* arr = asPtr<JSArray>(arrV);
+    auto pushVal = [&](JSVal v) {
+      rt->arrEnsure(arr, arr->len + 1);
+      arr->data[arr->len++] = v;
+    };
+
+    if (S.empty()) {
+      rt->setProp(splitter, rt->internProp("lastIndex"), fromNum(0.0), nullptr, true);
+      JSVal z = rt->call(execFn, splitter, &strObj, 1);
+      if (z == JS_NULL)
+        pushVal(strObj);
+      rt->gcTop = gf.prev;
+      return arrV;
+    }
+
+    u32 pidLI = rt->internProp("lastIndex");
+    size_t p = 0, q = 0, len = S.size();
+    bool sticky = isTruthy(rt->getProp(splitter, rt->internProp("sticky")));
+    while (q < len) {
+      rt->setProp(splitter, pidLI, fromNum((double)q), nullptr, true);
+      JSVal z = rt->call(execFn, splitter, &strObj, 1);
+      if (z == JS_NULL) {
+        if (!sticky)
+          break;
+        ++q;
+        continue;
+      }
+      size_t mIdx = q;
+      JSVal idxV = rt->getProp(z, rt->internProp("index"));
+      if (isNum(idxV) && asNum(idxV) >= 0.0)
+        mIdx = std::min(len, (size_t)asNum(idxV));
+      std::string m0 = rt->toString(rt->getElem(z, fromNum(0.0)));
+      size_t e = std::min(len, mIdx + m0.size());
+      JSVal liAfter = rt->getProp(splitter, pidLI);
+      if (isNum(liAfter) && asNum(liAfter) > (double)e)
+        e = std::min(len, (size_t)asNum(liAfter));
+      if (e == p) {
+        ++q;
+        continue;
+      }
+      pushVal(fromPtr(TAG_STR, rt->newString(S.substr(p, mIdx - p))));
+      if (arr->len >= lim) {
+        rt->gcTop = gf.prev;
+        return arrV;
+      }
+      p = e;
+      size_t ncap = (size_t)std::max(0.0, toNumber(rt->getProp(z, rt->propLength)));
+      for (size_t ci = 1; ci < ncap && arr->len < lim; ++ci)
+        pushVal(rt->getElem(z, fromNum((double)ci)));
+      if (arr->len >= lim) {
+        rt->gcTop = gf.prev;
+        return arrV;
+      }
+      q = p;
+    }
+    pushVal(fromPtr(TAG_STR, rt->newString(S.substr(p))));
+    rt->gcTop = gf.prev;
+    return arrV;
+  }
+  JSVal ca[2] = {th, limVal};
+  return natStrSplit(rt, sVal, ca, n > 1 ? 2 : 1);
 }
 
 [[gnu::noinline, gnu::cold]] static JSVal natStrReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
@@ -15369,7 +15529,9 @@ static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (!isNullish(fn)) {
       if (!isTag(fn, TAG_FUNC))
         rt->throwTypeError("Symbol.replace is not a function");
-      if (!asNativeVal<JSRegExp, NK_REGEXP>(a[0]) || asPtr<JSClosure>(fn)->native != natReSymReplace) {
+      JSVal tmpExec = JS_UNDEF;
+      if (!asNativeVal<JSRegExp, NK_REGEXP>(a[0]) || asPtr<JSClosure>(fn)->native != natReSymReplace ||
+          hasCustomReExec(rt, a[0], tmpExec)) {
         JSVal ca[2] = {th, n > 1 ? a[1] : JS_UNDEF};
         return rt->call(fn, a[0], ca, 2);
       }
@@ -15507,9 +15669,126 @@ static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 }
 
 static JSVal natReSymReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  JSVal s = n > 0 ? a[0] : JS_UNDEF;
-  JSVal ca[2] = {th, n > 1 ? a[1] : JS_UNDEF};
-  return natStrReplace(rt, s, ca, 2);
+  JSVal sVal = n > 0 ? a[0] : JS_UNDEF;
+  JSVal repVal = n > 1 ? a[1] : JS_UNDEF;
+  JSVal execFn = JS_UNDEF;
+  if (hasCustomReExec(rt, th, execFn)) {
+    // ES2018 §21.2.5.8 RegExp.prototype[@@replace] with custom exec & named capture groups
+    std::string S = rt->toString(sVal);
+    bool isFn = isTag(repVal, TAG_FUNC);
+    std::string replStr = isFn ? "" : rt->toString(repVal);
+    bool global = isTruthy(rt->getProp(th, rt->internProp("global")));
+    u32 pidLI = rt->internProp("lastIndex");
+    if (global)
+      rt->setProp(th, pidLI, fromNum(0.0), nullptr, true);
+
+    JSVal strObj = fromPtr(TAG_STR, rt->newString(S));
+    JSVal roots[3] = {th, execFn, strObj};
+    GcFrame gf{rt->gcTop, roots, 3};
+    rt->gcTop = &gf;
+
+    std::vector<JSVal> results;
+    for (int guard = 0; guard < 100000; ++guard) {
+      JSVal res = rt->call(execFn, th, &strObj, 1);
+      if (res == JS_NULL)
+        break;
+      results.push_back(res);
+      if (!global)
+        break;
+      std::string m0 = rt->toString(rt->getElem(res, fromNum(0.0)));
+      if (m0.empty()) {
+        double li = toNumber(rt->getProp(th, pidLI));
+        rt->setProp(th, pidLI, fromNum(li + 1.0), nullptr, true);
+      }
+    }
+
+    std::string out;
+    size_t nextSrc = 0;
+    for (JSVal res : results) {
+      std::string matched = rt->toString(rt->getElem(res, fromNum(0.0)));
+      double posD = toNumber(rt->getProp(res, rt->internProp("index")));
+      size_t pos = (posD > 0.0) ? std::min(S.size(), (size_t)posD) : 0;
+      size_t ncap = (size_t)std::max(0.0, toNumber(rt->getProp(res, rt->propLength)));
+      std::vector<JSVal> caps;
+      for (size_t ci = 1; ci < ncap; ++ci)
+        caps.push_back(rt->getElem(res, fromNum((double)ci)));
+      JSVal groups = rt->getProp(res, rt->internProp("groups"));
+
+      std::string replacement;
+      if (isFn) {
+        std::vector<JSVal> fargs;
+        fargs.push_back(fromPtr(TAG_STR, rt->newString(matched)));
+        for (JSVal cv : caps)
+          fargs.push_back(cv);
+        fargs.push_back(fromNum((double)pos));
+        fargs.push_back(strObj);
+        if (groups != JS_UNDEF)
+          fargs.push_back(groups);
+        replacement = rt->toString(rt->call(repVal, JS_UNDEF, fargs.data(), (u32)fargs.size()));
+      } else {
+        for (size_t i = 0; i < replStr.size(); ++i) {
+          if (replStr[i] == '$' && i + 1 < replStr.size()) {
+            char c = replStr[i + 1];
+            if (c == '$') {
+              replacement.push_back('$');
+              ++i;
+            } else if (c == '&') {
+              replacement += matched;
+              ++i;
+            } else if (c == '`') {
+              replacement += S.substr(0, pos);
+              ++i;
+            } else if (c == '\'') {
+              replacement += S.substr(std::min(S.size(), pos + matched.size()));
+              ++i;
+            } else if (c == '<' && groups != JS_UNDEF && isObjectLike(groups)) {
+              size_t gt = replStr.find('>', i + 2);
+              if (gt != std::string::npos) {
+                std::string gname = replStr.substr(i + 2, gt - (i + 2));
+                JSVal gv = rt->getProp(groups, rt->internProp(gname));
+                if (gv != JS_UNDEF)
+                  replacement += rt->toString(gv);
+                i = gt;
+              } else {
+                replacement.push_back('$');
+              }
+            } else if (c >= '0' && c <= '9') {
+              size_t idx = (size_t)(c - '0');
+              size_t adv = 1;
+              if (i + 2 < replStr.size() && replStr[i + 2] >= '0' && replStr[i + 2] <= '9') {
+                size_t idx2 = idx * 10 + (size_t)(replStr[i + 2] - '0');
+                if (idx2 >= 1 && idx2 <= caps.size()) {
+                  idx = idx2;
+                  adv = 2;
+                }
+              }
+              if (idx >= 1 && idx <= caps.size()) {
+                if (caps[idx - 1] != JS_UNDEF)
+                  replacement += rt->toString(caps[idx - 1]);
+                i += adv;
+              } else {
+                replacement.push_back('$');
+              }
+            } else {
+              replacement.push_back('$');
+            }
+          } else {
+            replacement.push_back(replStr[i]);
+          }
+        }
+      }
+      if (pos >= nextSrc) {
+        out += S.substr(nextSrc, pos - nextSrc);
+        out += replacement;
+        nextSrc = std::min(S.size(), pos + matched.size());
+      }
+    }
+    out += S.substr(nextSrc);
+    rt->gcTop = gf.prev;
+    return fromPtr(TAG_STR, rt->newString(out));
+  }
+  JSVal ca[2] = {th, repVal};
+  return natStrReplace(rt, sVal, ca, 2);
 }
 
 static JSVal natStrReplaceAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
@@ -15742,6 +16021,8 @@ struct JsonParser {
         if (a->len >= a->cap)
           rt.arrEnsure(a, a->len + 1);
         a->data[a->len++] = v;
+        if (isHeapVal(v))
+          a->flags |= ARR_HAS_HEAP;
         skipWs();
         if (pos < s.size() && s[pos] == ',') {
           pos++;
@@ -25332,9 +25613,9 @@ void JSRuntime::initBuiltins() {
   globals[internGlobal("process")] = processVal;
 
   JSClosure* reqCl = newClosure(nullptr, natRequire);
-  reqCl->props = newObject(0, fnProto);
+  reqCl->props = newBuiltinObj(fnProto, false);
   requireCacheObj = newObject(0, objProto);
-  setObjProp(reqCl->props, internProp("cache"), fromPtr(TAG_OBJ, requireCacheObj));
+  setBuiltinProp(reqCl->props, internProp("cache"), fromPtr(TAG_OBJ, requireCacheObj));
   addMethod(reqCl->props, "resolve", natRequireResolve);
   requireVal = fromPtr(TAG_FUNC, reqCl);
   globals[internGlobal("require")] = requireVal;
@@ -30180,6 +30461,7 @@ struct Compiler {
     std::vector<u32> activeDispSlots;
     std::vector<u32> withSlots;
     std::unordered_map<std::string, std::pair<std::string, u32>> liveImports;
+    std::unordered_map<const Ast*, std::string> preImpModVars;
     u32 tryDepth = 0;
   };
   FnCtx* fc = nullptr;
@@ -30732,6 +31014,29 @@ struct Compiler {
               forEachPatName(vi.pat, [&](const std::string& nm) { preDeclLex(nm, isConst, si, vi.init); });
             else if (!vi.name.empty())
               preDeclLex(vi.name, isConst, si, vi.init);
+        }
+      }
+    }
+    // Pre-register ES module import bindings before hoisted functions are compiled (ES2015 §15.2.1.16.4)
+    for (const Ast* s : blk->list) {
+      if (s->kind != AstKind::Import || s->imports.empty())
+        continue;
+      std::string modVar = "__imp_" + std::to_string(importSeq++);
+      fc->preImpModVars[s] = modVar;
+      if (!fc->isGlobal) {
+        u32 modS = allocLocal(modVar, true);
+        emit(BcOp::AllocUpval, modS);
+      }
+      for (const auto& sp : s->imports) {
+        if (sp.isNamespace || sp.isDefault) {
+          if (!fc->isGlobal && !fc->scopes.empty() && !fc->scopes.back().count(sp.local)) {
+            bool cap = shouldBox(sp.local);
+            u32 slot = allocLocal(sp.local, cap, true, true, false);
+            if (cap)
+              emit(BcOp::AllocUpval, slot);
+          }
+        } else {
+          fc->liveImports[sp.local] = {modVar, rt.internProp(sp.imported)};
         }
       }
     }
@@ -32049,10 +32354,15 @@ struct Compiler {
         emit(BcOp::Pop);
         return;
       }
-      std::string modVar = "__imp_" + std::to_string(importSeq++);
+      auto pit = fc->preImpModVars.find(s);
+      bool preReg = (pit != fc->preImpModVars.end());
+      std::string modVar = preReg ? pit->second : ("__imp_" + std::to_string(importSeq++));
       if (fc->isGlobal) {
         u32 gid = rt.internGlobal(modVar);
         emit(BcOp::StoreGlobal, gid);
+        emit(BcOp::Pop);
+      } else if (preReg) {
+        emitStoreVar(resolveVar(modVar));
         emit(BcOp::Pop);
       } else {
         u32 modS = allocLocal(modVar, true);
@@ -32063,7 +32373,12 @@ struct Compiler {
       for (const auto& sp : s->imports) {
         if (sp.isNamespace) {
           emitLoadVar(resolveVar(modVar));
-          emitBindName(sp.local, true, T_CONST);
+          if (preReg && !fc->isGlobal) {
+            emitStoreVar(resolveVar(sp.local));
+            emit(BcOp::Pop);
+          } else {
+            emitBindName(sp.local, true, T_CONST);
+          }
         } else if (sp.isDefault) {
           emitLoadVar(resolveVar(modVar));
           emit(BcOp::GetProp, addPropIC(rt.propEsModule));
@@ -32074,8 +32389,13 @@ struct Compiler {
           patch(jf, curPc());
           emitLoadVar(resolveVar(modVar));
           patch(je, curPc());
-          emitBindName(sp.local, true, T_CONST);
-        } else {
+          if (preReg && !fc->isGlobal) {
+            emitStoreVar(resolveVar(sp.local));
+            emit(BcOp::Pop);
+          } else {
+            emitBindName(sp.local, true, T_CONST);
+          }
+        } else if (!preReg) {
           fc->liveImports[sp.local] = {modVar, rt.internProp(sp.imported)};
         }
       }
