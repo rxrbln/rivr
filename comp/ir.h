@@ -196,10 +196,13 @@ enum class Op : u8 {
              // on partial units (v, vl), under the length v was stored with
   // VPack(a, b) (units with slp): lane 0 = a, lane 1 = b (2-wide SLP);
   // VSwap(v): swaps the halves of a 16-byte vector;
-  // VMach(a[, b]): the target's instruction imm (x86: XMach) of vectors, without
+  // VMach(a[, b, c, d]): the target's instruction imm (x86: XMach) of vectors, without
   // effects, its result one or a word, as may be its operands (of 32 bits without bit 12); imm 0: a's bytes as lanes of another type
+  // VMachMem(p[, ...]): the same of an instruction that reads or writes memory at p.
+  // The last imm >> 62 operands are constants (machConsts), the instruction's immediates
   VPack,
   VMach,
+  VMachMem,
   VSwap,
   // Prefetch(addr): a hint to load the line at addr (imm 1: for a store);
   // it never faults
@@ -648,7 +651,8 @@ struct IRFunc {
   Vec<BlockWeight> blockWeights;
   Vec<double> edgeWeights;
   bool inlineHint = false;
-  bool softInline = false;  // the hint only enlarges the budget (C's inline)
+  bool softInline = false;    // the hint only enlarges the budget (C's inline)
+  bool alwaysInline = false;  // at -O0 too (C's attribute)
   bool noinline = false;
   i8 contract = -1;          // per-function FP contraction: -1 inherit M.contract, 0 off, 1 on
   bool exported = false;     // pub (and main): a global symbol, a root of objects
@@ -1026,6 +1030,7 @@ struct VecUnit {
   u8 zip[2] = {};                       // VZip on lanes of these bytes (1 | 2 | 4 | 8): interleaved halves, even and odd lanes
   bool permPart = false;                // VStore aux 4 of fewer bytes than a block
   bool casts = false;                   // VMach 0, a cast: registers of bytes in memory order, whatever their lanes
+  bool halves = false;                  // copies of 8-byte vectors (MMX) through these registers
   bool slp = false;                     // 2-wide f64 SLP (VPack, VSwap, 2-lane VLoad/VStore)
   bool permMem = false;                 // VPerm reads a constant control from memory (no register)
   bool earlyUnroll = false;             // unroll fixed-width EarlyExit loops 4x
@@ -1231,9 +1236,12 @@ inline bool isSafeFMinMaxNumConst(Op op, const Inst* c) {
 // writes to memory besides Store and VStore (the atomics also read)
 inline bool isMemWrite(Op o) { return o == Op::MemCopy || o == Op::MemSet || o == Op::AtomicRmw || o == Op::AtomicCmpXchg || o == Op::StoreTrap; }
 // effects on memory: calls, system calls, inline assembly and the writes above
-inline bool isMemEffect(Op o) { return isCall(o) || o == Op::Syscall || o == Op::Asm || isMemWrite(o); }
-inline i64 fenceImm(Fence k) { return FENCE_OP | (i64)k << 8; }
-inline bool isFence(const Inst* i) { return i->op == Op::AtomicRmw && (i->imm & 0xff) == FENCE_OP; }
+inline bool isMemEffect(Op o) { return isCall(o) || o == Op::Syscall || o == Op::Asm || o == Op::VMachMem || isMemWrite(o); }
+// the low bits of such an operand, false if it is no constant (-O0 folds none)
+bool machConst(const Inst* i, i64& v);
+inline u32 machConsts(const Inst* i) { return i->op == Op::VMach || i->op == Op::VMachMem ? (u32)((u64)i->imm >> 62) : 0; }
+inline i64 fenceImm(Fence k) { return AO_FENCE | (i64)k << 8; }
+inline bool isFence(const Inst* i) { return i->op == Op::AtomicRmw && (i->imm & 0xff) == AO_FENCE; }
 inline Fence fenceKind(const Inst* i) { return (Fence)(i->imm >> 8); }
 inline bool isVaArea(Op o) { return o == Op::VaStack || o == Op::VaSaved; }
 inline bool isStackOp(Op o) { return o == Op::Alloca || o == Op::StackSave || o == Op::StackRestore; }
@@ -1260,7 +1268,7 @@ inline bool isPure(Op o) {
            b(Op::Switch) | b(Op::JumpTable) | b(Op::CountSet) | b(Op::CountBr) |
            b(Op::VLen) | b(Op::VStore) | b(Op::VLoaded) | b(Op::Prefetch) |
            b(Op::BuildError) | b(Op::SlotEnd) | b(Op::Bsp) | b(Op::Fp) | b(Op::Pc) | b(Op::MemCopy) |
-           b(Op::MemSet) | b(Op::Asm) | b(Op::AtomicRmw) | b(Op::AtomicCmpXchg) |
+           b(Op::MemSet) | b(Op::Asm) | b(Op::VMachMem) | b(Op::AtomicRmw) | b(Op::AtomicCmpXchg) |
            b(Op::Alloca) | b(Op::StackSave) | b(Op::StackRestore) | b(Op::EhPtr) | b(Op::EhSel) |
            b(Op::Safepoint) | b(Op::PatchJmp) | b(Op::LoadTrap) | b(Op::StoreTrap);
   };
@@ -1325,7 +1333,7 @@ inline bool isMemOrAddrOp(Op o) {
     return b(Op::Load) | b(Op::Store) | b(Op::VLoad) | b(Op::VStore) |
            b(Op::LoadTrap) | b(Op::StoreTrap) |
            b(Op::Call) | b(Op::CallInd) | b(Op::Syscall) | b(Op::MemCopy) |
-           b(Op::MemSet) | b(Op::Asm) | b(Op::AtomicRmw) | b(Op::AtomicCmpXchg) |
+           b(Op::MemSet) | b(Op::Asm) | b(Op::VMachMem) | b(Op::AtomicRmw) | b(Op::AtomicCmpXchg) |
            b(Op::VaStack) | b(Op::VaSaved) | b(Op::Alloca) | b(Op::StackSave) |
            b(Op::StackRestore) | b(Op::Ret) | b(Op::Slot) | b(Op::Global) |
            b(Op::Add) | b(Op::Sub) | b(Op::Phi) | b(Op::Select);
@@ -1479,6 +1487,8 @@ void printPassStats(FILE* out);
 // inlines calls bottom-up over the call graph (-O1); program: no exported
 // functions besides main, a function called once is inlined at any size
 void inlineCalls(IRModule& m, bool program, bool release = true);
+// only the functions that have to be (the attribute always_inline)
+void inlineAlways(IRModule& m);
 // in-out pointer parameters of private functions as values and results
 void promoteArgs(IRModule& m, u32 firstNew);
 // the functions only marks (all without it)

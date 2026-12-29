@@ -18,6 +18,6 @@ __RV_F2(__m128d, _mm_hsub_pd, __m128d, 0x57d)
 __RV_F1(__m128, _mm_movehdup_ps, __m128, 0x616)
 __RV_F1(__m128, _mm_moveldup_ps, __m128, 0x612)
 __RV_F1(__m128d, _mm_movedup_pd, __m128d, 0x712)
-__RV_F __m128d _mm_loaddup_pd(const double* p) { return _mm_set1_pd(*p); }
+__RV_F __m128d _mm_loaddup_pd(const double* p) { return _mm_load1_pd(p); }
 __RV_F __m128i _mm_lddqu_si128(const __m128i_u* p) { return *p; }
 #endif

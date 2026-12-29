@@ -107,8 +107,8 @@ const char* X86::atomic64() {
 // (Pentium 4: f64 scalars too, all lane types of 16 bytes as x86-64's
 // baseline); SSE3 (Prescott) is SSE2 with fisttp, the x87's truncating
 // store to integers; SSSE3 adds pshufb and pabs, SSE4.1 pmulld, pmin/pmax,
-// ptest and roundsd/roundss. No 64-bit integer lanes: rivr's words are 32 bits
-// here. "all" is SSE4.1 with cmov (and BMI1, BMI2, LZCNT: X86::enableExt).
+// ptest and roundsd/roundss, SSE4.2 crc32 and popcnt. No 64-bit integer lanes: rivr's words are 32 bits
+// here. "all" is SSE4.2 with cmov (and BMI1, BMI2, LZCNT: X86::enableExt).
 bool X86::enableExt32(ExtQuery q) {
   bool all = q.name == "all";
   if (q.match("cmov") || all) {
@@ -122,10 +122,14 @@ bool X86::enableExt32(ExtQuery q) {
     if (!all)
       return (ext & EXT_SSE2) || enableExt32({"sse2"});
   }
-  if (q.match("ssse3") || q.match("sse4.1")) {
+  // the levels beyond SSE2, which another unit replaces
+  const u32 units = EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41 | EXT_SSE42;
+  if (q.match("ssse3") || q.match("sse4.1") || q.match("sse4.2")) {
     if (!(ext & EXT_SSE2))
       enableExt32({"sse2"});
-    ext |= EXT_SSE3 | EXT_SSSE3 | (q.name == "sse4.1" ? (u32)EXT_SSE41 : 0u);
+    ext |= EXT_SSE3 | EXT_SSSE3 | (q.name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (q.name == "sse4.2" ? EXT_SSE42 : 0u);
+    if (ext & EXT_SSE42)
+      features |= FT_CRC32C;
     vec.mulhrs = VecUnit::WRAPS;
     vec.perm = 16;
     vec.permPart = true;
@@ -154,11 +158,11 @@ bool X86::enableExt32(ExtQuery q) {
   vec.perm = 0;
   vec.permPart = vec.permMem = false;
   vec.cvtBits = 0;
-  vec.packSat = vec.casts = sse2 || all;
+  vec.packSat = vec.casts = vec.halves = sse2 || all;
   vec.splatLocal = false;
-  features &= ~(FT_FROUND | FT_FSELECT);
+  features &= ~(FT_FROUND | FT_FSELECT | FT_CRC32C);
   if (mm) {
-    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | (q.name == "mmx" ? EXT_MMX : EXT_3DNOW);
+    ext = (ext & ~units) | (q.name == "mmx" ? EXT_MMX : EXT_3DNOW);
     if (q.name == "3dnowext")
       ext |= EXT_3DNOWEXT;
     vec.bytes = 8;
@@ -171,12 +175,12 @@ bool X86::enableExt32(ExtQuery q) {
     vec.cvtBits = q.name == "mmx" ? 0 : CVT_3DNOW;
   } else if (sse) {
     features &= ~FT_MADD;
-    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | EXT_SSE;
+    ext = (ext & ~units) | EXT_SSE;
     vec.bytes = 16;
     vec.regs = 8;
     vec.caps[4] = VC_FLOAT | VC_FSQRT | VC_RED;
   } else {
-    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | EXT_SSE | EXT_SSE2;
+    ext = (ext & ~units) | EXT_SSE | EXT_SSE2;
     features = (features | FT_FMOVE | FT_FMINMAX) & ~(u64)FT_MADD;
     fminmaxModes = 1u << FMM_ORD;
     excessFloat = false;
@@ -195,7 +199,7 @@ bool X86::enableExt32(ExtQuery q) {
     // splats beyond the 8 registers made at each use, as on x86-64
     vec.splatLocal = true;
     if (all) {
-      ext |= EXT_SSE3 | EXT_SSSE3 | EXT_SSE41;
+      ext |= EXT_SSE3 | EXT_SSSE3 | EXT_SSE41 | EXT_SSE42;
       vec.mulhs = 2 | 4;
       vec.mulhrs = VecUnit::WRAPS;
       vec.widen = false;
@@ -204,7 +208,7 @@ bool X86::enableExt32(ExtQuery q) {
       vec.permMem = true;
       for (u32 k = 0; k < 3; k++)
         vec.caps[k] |= VC_ABS;
-      features |= FT_FROUND | FT_FSELECT;
+      features |= FT_FROUND | FT_FSELECT | FT_CRC32C;
       vec.caps[0] |= VC_SMIN;
       vec.caps[1] |= VC_UMIN;
       vec.caps[2] |= VC_SMIN | VC_UMIN;

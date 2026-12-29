@@ -200,7 +200,7 @@ void X86::sse2Unit() {
   // the register file: its spill scratch pair is allocated where nothing spills
   vec.regs = 16;
   vec.splatLocal = true;
-  vec.slp = vec.casts = true;
+  vec.slp = vec.casts = vec.halves = true;
   vec.earlyUnroll = true;
   vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_USAT | VC_UMIN | VC_RED;
   vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_USAT | VC_SMIN | VC_RED;
@@ -341,6 +341,20 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     if (!(m.aux & X_VEX))
       up[un++] = XMM0;
     break;
+  // sha256rnds2: xmm0; pcmp[ei]str[im]: the lengths of e, i's index, m's mask
+  case VMACHX: {
+    const u32 op = m.imm & 0xff;
+    if (op == 0xcb)
+      up[un++] = XMM0;
+    else {
+      if (!(op & 2)) {
+        up[un++] = RAX;
+        up[un++] = RDX;
+      }
+      dp[dn++] = op & 1 ? RCX : XMM0;
+    }
+    break;
+  }
   case CQO:
     up[un++] = RAX;
     dp[dn++] = RDX;
@@ -976,9 +990,11 @@ bool X86::enableExt(ExtQuery q) {
       {"movbe", EXT_MOVBE, 0},
       {"erms", EXT_ERMS, 0},
       {"fsrm", EXT_FSRM | EXT_ERMS, 0},
+      {"aes", EXT_AES, 0},
+      {"sha", EXT_SHA, 0},
       {"pclmul", EXT_PCLMUL, 0},
   };
-  bool sc = enableExtTable(q, scExts, countof(scExts) - (m32 ? 1 : 0));
+  bool sc = enableExtTable(q, scExts, countof(scExts));
   auto syncFeatures = [&] {
     if (ext & (EXT_POPCNT | EXT_SSE42))
       features |= FT_POPCNT;
@@ -1121,7 +1137,7 @@ bool X86::enableExt64(ExtQuery q) {
     vec.caps[5] = 0;
     vec.cvtBits = q.name == "mmx" ? 0 : CVT_3DNOW;
     vec.perm = 0;
-    vec.slp = vec.casts = false;
+    vec.slp = vec.casts = vec.halves = false;
     vec.earlyUnroll = false;
     vec.fround[0] = vec.fround[1] = 0;
     vec.entry = 0;
@@ -2285,6 +2301,60 @@ struct X64Emitter : Emitter {
     else
       modrr(reg, rmr);
   }
+  // an instruction of XMach512, its mask moved to k7 or from there
+  RIVR_NOINLINE void mach512(const MInst& m) {
+    const u64 x = (u64)m.imm;
+    const u32 K7 = 7;
+    auto kmov = [&](u8 op, u32 reg, u32 rm) { vxAr(X_VEX | X_V128 | X_W, vxB(0xF2, 1, op), reg, 0, rm); };
+    const u32* u = m.r + m.nd + (x & (XM_TIED | XM_MERGE) ? 1 : 0);
+    const u32 n = (u32)(m.r + m.nd + m.nu - u) - (x & XM_MASK ? 1u : 0u);  // of the operands without them
+    if (x & XM_MASK)
+      kmov(0x92, K7, u[n]);
+    if (x & XM_KUSE)
+      kmov(0x92, K7, u[0]);
+    const bool mem = x & XM_MEM, vsib = x & XM_VSIB;
+    const u32 d = x & XM_KDEF ? K7 : m.nd ? zi(m.r[0])
+                                          : 0;
+    // the fields: reg, vvvv and r/m, that of a memory operand its base
+    u32 r = d, v = 0, b = x & XM_KUSE ? K7 : zi(u[0]), at = 1;
+    if (x & XM_STORE)
+      r = zi(u[vsib ? 2 : 1]);
+    else if (x & XM_GROUP)
+      r = (u32)(x >> 25) & 7, v = d;
+    else if (x & XM_RM)
+      r = b, b = d;
+    else if (!mem && n > 1)
+      v = b, b = zi(u[at++]);
+    const u32 xi = vsib ? zi(u[1]) : mem ? 0
+                                         : b >> 1;
+    if (vsib)
+      v = xi & 16;
+    const u32 ll = x & XM_B && !(x & XM_SAE) ? x >> 46 & 3 : x & XM_512 ? 2
+                                                         : x & XM_256   ? 1
+                                                                        : 0;
+    b8(0x62);
+    b8((~r >> 3 & 1) << 7 | (~xi >> 3 & 1) << 6 | (~b >> 3 & 1) << 5 | (~r >> 4 & 1) << 4 | (x >> 10 & 3));
+    b8((x & XM_W ? 1u : 0u) << 7 | (~v & 15) << 3 | 1u << 2 | (x >> 8 & 3));
+    b8((x & XM_ZERO ? 1u : 0u) << 7 | ll << 5 | (x & XM_B ? 1u : 0u) << 4 | (~v >> 4 & 1) << 3 | (x & XM_MASK ? K7 : 0u));
+    b8((u32)x);
+    if (!mem) {
+      modrr(r, b);
+    } else {
+      // (a displacement of 0 only where the base needs one)
+      const u32 mod = (b & 7) == 5 ? 1 : 0;
+      b8(mod << 6 | (r & 7) << 3 | (vsib ? 4 : b & 7));
+      if (vsib)
+        b8(log2u((u32)(x >> 16) & 15) << 6 | (xi & 7) << 3 | (b & 7));
+      else if ((b & 7) == 4)
+        b8(0x24);
+      if (mod)
+        b8(0);
+    }
+    if ((x & XM_IMM) && !vsib)
+      b8((u32)(x >> 16));
+    if (x & XM_KDEF)
+      kmov(0x93, m.r[0], K7);
+  }
   RIVR_NOINLINE void vxAr(u32 aux, u16 pmo, u32 reg, u32 vvvv, u32 rmr) {
     vxAm(aux, pmo, reg, vvvv, rmr, false);
   }
@@ -3201,11 +3271,16 @@ struct X64Emitter : Emitter {
       b8(0xF8);
       b8(0x77);
       break;
+    case VMACHE:
+    case VMACHM: mach512(m); break;
     case VMACH:
-    case VMACHG: {
+    case VMACHG:
+    case VMACHX: {
       const u32 x = (u32)m.imm, digit = x >> 25 & 7;
       const u16 pmo = x & 0xfff;
-      if (x & XM_GROUP)
+      if (!m.nd)
+        vxr(pmo, r0, 0, r1);
+      else if (x & XM_GROUP)
         vxr(pmo, digit, r0, r1);
       else if (x & XM_UNARY)
         vxr(pmo, x & XM_RM ? r1 : r0, 0, x & XM_RM ? r0 : r1);

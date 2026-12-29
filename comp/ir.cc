@@ -209,6 +209,7 @@ static constexpr char opNames[] =
     "vextract\0"
     "vpack\0"
     "vmach\0"
+    "vmachmem\0"
     "vswap\0"
     "prefetch\0"
     "vfield\0"
@@ -696,6 +697,22 @@ static void bump(Inst* i) {
     dbgEpoch++;
   else
     irEpoch++;
+}
+
+bool machConst(const Inst* i, i64& v) {
+  i64 b;
+  switch (i->op) {
+  case Op::Const: v = i->imm; return true;
+  case Op::SExt:
+  case Op::ZExt: return machConst(i->args[0], v);
+  case Op::Or:
+  case Op::Shl:
+    if (!machConst(i->args[0], v) || !machConst(i->args[1], b))
+      return false;
+    v = i->op == Op::Or ? v | b : (i64)((u64)v << (b & 63));
+    return true;
+  default: return false;
+  }
 }
 
 void addArg(Inst* i, Inst* a) {

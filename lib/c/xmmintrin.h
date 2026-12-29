@@ -7,32 +7,7 @@
 #error "xmmintrin.h needs SSE (i386: --cpu +sse2)"
 #endif
 #include <mm_malloc.h>
-
-/* An instruction by its encoding: the opcode byte, prefix << 8 (0 none, 1 66,
-   2 F3, 3 F2), opcode map << 10 (1 0F, 2 0F38, 3 0F3A), and
-   __RV_W: 64-bit words, __RV_L: 256 bits, __RV_I(i): an immediate byte,
-   __RV_1: one operand and another result, __RV_G(n): the group's
-   instruction n on one operand, __RV_R: the result is the r/m operand,
-   __RV_V: VEX encoding */
-#define __RV_W 0x1000
-#define __RV_L 0x2000
-#define __RV_1 0x8000
-#define __RV_I(i) (0x4000 | ((i) & 255) << 16)
-#define __RV_G(n) (0x1000000 | (n) << 25)
-#define __RV_R 0x10008000
-#define __RV_V 0x20000000
-#define __RV_X __builtin_machine_vector
-#define __RV_F static __inline__ __attribute__((__always_inline__, __unused__))
-/* functions N of one and of two operands */
-#define __RV_F1(R, N, A, X) \
-  __RV_F R N(A a) { return __RV_X(R, (X) | __RV_1, a); }
-#define __RV_F2(R, N, A, X) \
-  __RV_F R N(A a, A b) { return __RV_X(R, X, a, b); }
-#define __RV_FR(R, N, A, X) \
-  __RV_F R N(A a, A b) { return __RV_X(R, X, b, a); }
-/* and of C's operator O in lanes of V */
-#define __RV_FO(R, N, V, O) \
-  __RV_F R N(R a, R b) { return (R)((V)a O(V) b); }
+#include <mmintrin.h>
 
 typedef float __m128 __attribute__((__vector_size__(16), __may_alias__));
 typedef float __m128_u __attribute__((__vector_size__(16), __may_alias__, __aligned__(1)));
@@ -40,15 +15,12 @@ typedef float __v4sf __attribute__((__vector_size__(16)));
 typedef double __v2df __attribute__((__vector_size__(16)));
 typedef long long __v2di __attribute__((__vector_size__(16)));
 typedef unsigned long long __v2du __attribute__((__vector_size__(16)));
-typedef int __v4si __attribute__((__vector_size__(16)));
 typedef unsigned __v4su __attribute__((__vector_size__(16)));
 typedef short __v8hi __attribute__((__vector_size__(16)));
 typedef unsigned short __v8hu __attribute__((__vector_size__(16)));
 typedef char __v16qi __attribute__((__vector_size__(16)));
 typedef signed char __v16qs __attribute__((__vector_size__(16)));
 typedef unsigned char __v16qu __attribute__((__vector_size__(16)));
-/* 64 bits for the halves that _mm_loadh_pi and others read and write (no MMX) */
-typedef long long __m64 __attribute__((__vector_size__(8), __may_alias__));
 
 #define _MM_SHUFFLE(d, c, b, a) ((d) << 6 | (c) << 4 | (b) << 2 | (a))
 #define _MM_EXCEPT_MASK 0x3f
@@ -171,9 +143,21 @@ __RV_F __m128 _mm_setr_ps(float a, float b, float c, float d) { return (__m128){
 __RV_F __m128 _mm_set_ps(float d, float c, float b, float a) { return (__m128){a, b, c, d}; }
 __RV_F __m128 _mm_load_ps(const float* p) { return *(const __m128*)p; }
 __RV_F __m128 _mm_loadu_ps(const float* p) { return *(const __m128_u*)p; }
+/* the bits of parts of a vector from and to any address (as floats on the x87 NaNs change) */
+typedef double __rv_f64u __attribute__((__aligned__(1), __may_alias__));
+typedef float __rv_f32u __attribute__((__aligned__(1), __may_alias__));
+typedef int __rv_i32u __attribute__((__aligned__(1), __may_alias__));
+typedef long long __rv_m64u __attribute__((__vector_size__(8), __aligned__(1), __may_alias__));
+#define __RV_LOW(p, a) (*(__rv_m64u*)(p) = __RV_X(__m64, 0, a))
+#define __RV_HIGH(p, a) (*(__rv_m64u*)(p) = __RV_X(__m64, 0x570 | __RV_1 | __RV_I(0xee), a))
+#define __RV_LOAD(T, p) __RV_X(T, 0x67e | __RV_1, *(const __rv_m64u*)(p))
+__RV_F __m128 _mm_load_ss(const float* p) { return __RV_X(__m128, 0x56e | __RV_1, *(const __rv_i32u*)p); }
+#ifdef __AVX__
 __RV_F __m128 _mm_load1_ps(const float* p) { return _mm_set1_ps(*p); }
-__RV_F __m128 _mm_load_ps1(const float* p) { return _mm_set1_ps(*p); }
-__RV_F __m128 _mm_load_ss(const float* p) { return _mm_set_ss(*p); }
+#else
+__RV_F __m128 _mm_load1_ps(const float* p) { return __RV_X(__m128, 0x570 | __RV_1 | __RV_I(0), _mm_load_ss(p)); }
+#endif
+__RV_F __m128 _mm_load_ps1(const float* p) { return _mm_load1_ps(p); }
 __RV_F __m128 _mm_loadr_ps(const float* p) {
   __m128 a = _mm_load_ps(p);
   return _mm_shuffle_ps(a, a, 0x1b);
@@ -181,24 +165,68 @@ __RV_F __m128 _mm_loadr_ps(const float* p) {
 __RV_F void _mm_store_ps(float* p, __m128 a) { *(__m128*)p = a; }
 __RV_F void _mm_storeu_ps(float* p, __m128 a) { *(__m128_u*)p = a; }
 __RV_F void _mm_stream_ps(float* p, __m128 a) { *(__m128*)p = a; }
+#ifdef __x86_64__
 __RV_F void _mm_store_ss(float* p, __m128 a) { *p = a[0]; }
+#else
+__RV_F void _mm_store_ss(float* p, __m128 a) { *(__rv_i32u*)p = __RV_X(int, 0x57e | __RV_R, a); }
+#endif
 __RV_F void _mm_store1_ps(float* p, __m128 a) { *(__m128*)p = _mm_shuffle_ps(a, a, 0); }
 __RV_F void _mm_store_ps1(float* p, __m128 a) { _mm_store1_ps(p, a); }
 __RV_F void _mm_storer_ps(float* p, __m128 a) { *(__m128*)p = _mm_shuffle_ps(a, a, 0x1b); }
-typedef double __rv_f64u __attribute__((__aligned__(1), __may_alias__));
-typedef float __rv_f32u __attribute__((__aligned__(1), __may_alias__));
-__RV_F __m128 _mm_loadh_pi(__m128 a, const __m64* p) {
-  __v2df r = (__v2df)a;
-  r[1] = *(const __rv_f64u*)p;
-  return (__m128)r;
+__RV_F __m128 _mm_loadl_pi(__m128 a, const __m64* p) { return __RV_X(__m128, 0x710, a, *(const __rv_m64u*)p); }
+__RV_F __m128 _mm_loadh_pi(__m128 a, const __m64* p) { return __RV_X(__m128, 0x56c, a, *(const __rv_m64u*)p); }
+__RV_F void _mm_storel_pi(__m64* p, __m128 a) { __RV_LOW(p, a); }
+__RV_F void _mm_storeh_pi(__m64* p, __m128 a) { __RV_HIGH(p, a); }
+/* of __m64: 128 bits at first, whose low half or both are the result */
+__RV_F __m128 _mm_cvtpi32_ps(__m128 a, __m64 b) { return __RV_X(__m128, 0x710, a, __RV_X(__m128, 0x45b | __RV_1, b)); }
+__RV_F1(__m64, _mm_cvtps_pi32, __m128, 0x55b)
+__RV_F1(__m64, _mm_cvttps_pi32, __m128, 0x65b)
+__RV_F1(__m128, __rv_cvtdq_ps, __v4si, 0x45b)
+__RV_F __m128 _mm_cvtpi16_ps(__m64 a) { return __rv_cvtdq_ps(__RV_X(__v4si, 0x572 | __RV_G(4) | __RV_I(16), __RV_X(__v4si, 0x561, a, a))); }
+__RV_F __m128 _mm_cvtpu16_ps(__m64 a) { return __rv_cvtdq_ps(__RV_X(__v4si, 0x561, a, _mm_setzero_si64())); }
+__RV_F __m128 _mm_cvtpi8_ps(__m64 a) { return _mm_cvtpi16_ps(__RV_X(__m64, 0x571 | __RV_G(4) | __RV_I(8), __RV_X(__m64, 0x560, a, a))); }
+__RV_F __m128 _mm_cvtpu8_ps(__m64 a) { return _mm_cvtpu16_ps(_mm_unpacklo_pi8(a, _mm_setzero_si64())); }
+__RV_F __m128 _mm_cvtpi32x2_ps(__m64 a, __m64 b) { return __rv_cvtdq_ps(__rv_pair(a, b)); }
+__RV_F __m64 _mm_cvtps_pi16(__m128 a) {
+  __v4si r = __RV_X(__v4si, 0x55b | __RV_1, a);
+  return __RV_X(__m64, 0x56b, r, r);
 }
-__RV_F __m128 _mm_loadl_pi(__m128 a, const __m64* p) {
-  __v2df r = (__v2df)a;
-  r[0] = *(const __rv_f64u*)p;
-  return (__m128)r;
+__RV_F __m64 _mm_cvtps_pi8(__m128 a) { return _mm_packs_pi16(_mm_cvtps_pi16(a), _mm_setzero_si64()); }
+#define _mm_cvt_ps2pi _mm_cvtps_pi32
+#define _mm_cvtt_ps2pi _mm_cvttps_pi32
+#define _mm_cvt_pi2ps _mm_cvtpi32_ps
+#define _mm_extract_pi16(a, i) __RV_X(int, 0x5c5 | __RV_1 | __RV_I((i) & 3), (__m64)(a))
+#define _mm_insert_pi16(a, b, i) __RV_X(__m64, 0x5c4 | __RV_I((i) & 3), (__m64)(a), (int)(b))
+#define _mm_shuffle_pi16(a, i) __RV_X(__m64, 0x770 | __RV_1 | __RV_I(i), (__m64)(a))
+__RV_F2(__m64, _mm_max_pi16, __m64, 0x5ee)
+__RV_F2(__m64, _mm_max_pu8, __m64, 0x5de)
+__RV_F2(__m64, _mm_min_pi16, __m64, 0x5ea)
+__RV_F2(__m64, _mm_min_pu8, __m64, 0x5da)
+__RV_F2(__m64, _mm_mulhi_pu16, __m64, 0x5e4)
+__RV_F2(__m64, _mm_avg_pu8, __m64, 0x5e0)
+__RV_F2(__m64, _mm_avg_pu16, __m64, 0x5e3)
+__RV_F2(__m64, _mm_sad_pu8, __m64, 0x5f6)
+__RV_F int _mm_movemask_pi8(__m64 a) { return __RV_X(int, 0x5d7 | __RV_1, a) & 255; }
+__RV_F void _mm_stream_pi(__m64* p, __m64 a) { *p = a; }
+__RV_F void _mm_maskmove_si64(__m64 a, __m64 m, char* p) {
+  int k, s = _mm_movemask_pi8(m);
+  for (k = 0; k < 8; k++)
+    if (s >> k & 1)
+      p[k] = ((__v8qi)a)[k];
 }
-__RV_F void _mm_storeh_pi(__m64* p, __m128 a) { *(__rv_f64u*)p = ((__v2df)a)[1]; }
-__RV_F void _mm_storel_pi(__m64* p, __m128 a) { *(__rv_f64u*)p = ((__v2df)a)[0]; }
+#define _m_pextrw _mm_extract_pi16
+#define _m_pinsrw _mm_insert_pi16
+#define _m_pshufw _mm_shuffle_pi16
+#define _m_pmaxsw _mm_max_pi16
+#define _m_pmaxub _mm_max_pu8
+#define _m_pminsw _mm_min_pi16
+#define _m_pminub _mm_min_pu8
+#define _m_pmulhuw _mm_mulhi_pu16
+#define _m_pavgb _mm_avg_pu8
+#define _m_pavgw _mm_avg_pu16
+#define _m_psadbw _mm_sad_pu8
+#define _m_pmovmskb _mm_movemask_pi8
+#define _m_maskmovq _mm_maskmove_si64
 #define _MM_TRANSPOSE4_PS(a, b, c, d)                                            \
   do {                                                                           \
     __m128 __rv_p = _mm_unpacklo_ps(a, b), __rv_q = _mm_unpacklo_ps(c, d);       \

@@ -1,9 +1,10 @@
-/* rivr - Intel's intrinsic functions: AVX, AVX2, FMA, F16C, BMI (no AVX-512)
+/* rivr - Intel's intrinsic functions: AVX, AVX2, FMA, F16C, BMI
    Copyright (C) 2026 René Rebe <rene@exactco.de>
    SPDX-License-Identifier: GPL-2.0-only */
 #ifndef _RIVR_IMMINTRIN_H
 #define _RIVR_IMMINTRIN_H
-#include <smmintrin.h>
+#include <nmmintrin.h>
+#include <shaintrin.h>
 #include <wmmintrin.h>
 
 __RV_F unsigned long long __rdtsc(void) {
@@ -429,5 +430,8 @@ __RV_F __m256d _mm256_fmsubadd_pd(__m256d a, __m256d b, __m256d c) { return _mm2
 
 #ifdef __AVX2__
 #include <avx2intrin.h>
+#endif
+#ifdef __AVX512F__
+#include <avx512intrin.h>
 #endif
 #endif

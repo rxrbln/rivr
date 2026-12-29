@@ -179,6 +179,8 @@ static void sse4(void) {
   T(x, _mm_cmpgt_epi64(a.x, b.x), q, 2, a.q[i] > b.q[i] ? -1 : 0);
   T(x, _mm_insert_epi32(a.x, _mm_extract_epi32(b.x, 3), 1), w, 4, i == 1 ? b.w[3] : a.w[i]);
   T(xf, _mm_floor_ps(a.xf), f, 4, __builtin_floorf(a.f[i]));
+  // halves away from zero
+  T(xf, _mm_round_ps(_mm_add_ps(a.xf, _mm_or_ps(_mm_and_ps(a.xf, _mm_set1_ps(-0.0f)), _mm_set1_ps(0.49999997f))), _MM_FROUND_TO_ZERO), f, 4, __builtin_roundf(a.f[i]));
   // the check values of CRC-32C and of "123456789"
   if (~_mm_crc32_u8(_mm_crc32_u32(_mm_crc32_u32(~0u, 0x34333231), 0x38373635), 0x39) != 0xe3069283)
     puti(__LINE__), fails++;

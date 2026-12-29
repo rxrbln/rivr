@@ -455,7 +455,7 @@ RIVR_NOINLINE static Opt::ValBounds boundsOfCore(const IRModule& M, Inst* x, con
   auto max2 = [](u32 a, u32 b) { return a > b ? a : b; };
   auto min2 = [](u32 a, u32 b) { return a < b ? a : b; };
   u32 u = W, s = W;
-  if (Inst* p, * q; (x->op == Op::Add || x->op == Op::Sub) && differenceMinMax(W, x, p, q)) {
+  if (Inst * p, *q; (x->op == Op::Add || x->op == Op::Sub) && differenceMinMax(W, x, p, q)) {
     Opt::ValBounds a = of(p), b = of(q);
     if (Opt::isC(q) && x->op == Op::Add)
       b = of(x->args[Opt::isC(x->args[1])]);
@@ -5076,9 +5076,15 @@ void Opt::cse() {
         }
         continue;
       }
-      bool vecConst = M->vec.bytes && (i->op == Op::VSplat || i->op == Op::VPack);
+      // (VMach only here: moved to another block it may precede the test for its unit)
+      bool vecOp = M->vec.bytes && (i->op == Op::VSplat || i->op == Op::VPack || i->op == Op::VMach);
+      // the bits of its operands count, not their lanes
+      if (i->op == Op::VMach && i->imm)
+        for (u32 k = 0; k < i->args.n; k++)
+          for (Inst* c = i->args[k]; c->op == Op::VMach && !c->imm && isVecTy(c->args[0]->ty); c = i->args[k])
+            setArg(i, k, c->args[0]);
       bool constCall = isConstCall(*M, i);
-      if (!numberable(i) && !vecConst && !constCall)
+      if (!numberable(i) && !vecOp && !constCall)
         continue;
       u64 h = valueHash(i);
       Inst* found = nullptr;
@@ -7119,7 +7125,8 @@ u32 Opt::needs(Inst* u, u32 k, u32 du) {
     u32 b = isVecTy(u->ty) && !isVecFloat(u->ty) ? laneBytes(u->ty) * 8u : W;
     return b < W ? b : W;
   }
-  case Op::VMach: return u->imm >> 12 & 1 ? W : std::min(W, 32u);
+  // (the masks of lanes have up to 64 bits)
+  case Op::VMach: return u->imm >> 12 & 1 || u->imm >> 32 ? W : std::min(W, 32u);
   case Op::DbgValue: return 0;
   default: return W;
   }
@@ -9650,13 +9657,15 @@ void signedSteps(IRModule& m, IRFunc* f) { getOpt(m, f).signedSteps(); }
 
 static bool dropSlotEnds(IRFunc* f) {
   bool any = false;
-  for (Block* b : f->blocks)
+  for (Block* b : f->blocks) {
+    u32 k = 0;
     for (Inst* i : b->insts)
-      if (!i->dead && i->op == Op::SlotEnd) {
-        i->dead = true;
-        irEpoch++;
-        any = true;
-      }
+      if (i->op != Op::SlotEnd)
+        b->insts[k++] = i;
+    any |= k < b->insts.n;
+    b->insts.resize(k);
+  }
+  irEpoch += any;
   return any;
 }
 

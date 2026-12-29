@@ -689,6 +689,15 @@ RIVR_NOINLINE static void checkIRWarnings(IRModule& M, IRFunc* f) {
   }
 }
 
+// an instruction's immediate (machConsts) is a constant once the functions around it are inlined
+static bool machImmediates(const Inst* i) {
+  i64 v;
+  for (u32 k = i->args.n - machConsts(i); k < i->args.n; k++)
+    if (!machConst(i->args[k], v))
+      return false;
+  return true;
+}
+
 // build_error: its message where its operand folded to a constant in code
 // that runs, at the outermost call it was inlined from; then it goes
 static void buildErrorsFunc(IRModule& M, IRFunc* f, bool active) {
@@ -697,15 +706,19 @@ static void buildErrorsFunc(IRModule& M, IRFunc* f, bool active) {
   auto sweep = [&](Block* b, bool report) {
     u32 n = 0;
     for (Inst* i : b->insts) {
+      const bool open = report && !i->dead && machConsts(i) && !machImmediates(i);
       if (i->dead || i->op != Op::BuildError) {
         b->insts[n++] = i;
-        continue;
+        if (!open)
+          continue;
       }
-      if (report && i->args[0]->op == Op::Const) {
+      if (open || (report && i->args[0]->op == Op::Const)) {
         Loc l = i->loc;
         while (l.site)
           l = f->sites[l.site - 1].call;
-        errorAt(l, "%s", S((Sym)i->imm));
+        errorAt(l, "%s", open ? "the instruction's immediate operand is not a constant" : S((Sym)i->imm));
+        if (open)
+          continue;
         if (i->loc.site)
           noteAt(i->loc, "build_error in the inlined '%s'", S(M.funcs[f->sites[i->loc.site - 1].callee]->name));
       }
@@ -2890,7 +2903,12 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     for (IRFunc* f : M.funcs)
       if (f->blocks.n)
         signedSteps(M, f);
-  if (opt.optLevel && !opt.noInline) {
+  const bool inliner = opt.optLevel && !opt.noInline;
+  if (!inliner && std::any_of(M.funcs.begin(), M.funcs.end(), [](const IRFunc* f) { return f->alwaysInline; })) {
+    inlineAlways(M);
+    verifyIR(M, opt, "inline", opt.dumpIr ? nullptr : &live);
+  }
+  if (inliner) {
     u32 firstNew = M.funcs.n;
     inlineCalls(M, !lib, !opt.dumpIr);
     promoteArgs(M, firstNew);

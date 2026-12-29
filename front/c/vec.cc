@@ -3,6 +3,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "parse_priv.h"
+#include "codegen/x86/x86.h"
 
 namespace rivr_c {
 
@@ -505,10 +506,10 @@ Expr* CParser::vecMachine(const Loc& l) {
   Type* t = typeName_();
   expect(T_COMMA);
   const i64 insn = constInt("an instruction");
-  const bool vec = vecElemOf(t);
-  if (!T.vec.casts || T.cc == CC_AAPCS64 || T.cc == CC_ELFV2)
+  const bool vec = vecElemOf(t), memory = insn & x86::XM_MEM;
+  if (!x86::vecMachine(T))
     cError(l, "'__builtin_machine_vector' is not supported on this target");
-  if (!vec && (!insn || !isInt(t->plain())))
+  if (!vec && (!insn || !(isInt(t->plain()) || (memory && t->plain() == types.tvoid))))
     cError(l, "%s is no vector", tn(t));
   Vec<Expr*> args;
   Vec<Stmt*> ss;
@@ -516,9 +517,9 @@ Expr* CParser::vecMachine(const Loc& l) {
   auto at = [&](Var* v) { return addrOf(nameOf(v, l), types.ptr(v->ty)); };
   if (vec)
     ss.push(let(r, nullptr, l));
-  args.push(num((u64)insn, types.tu32, l));
+  args.push(num((u64)insn, types.tu64, l));
   args.push(vec ? at(r) : num(0, types.tu32, l));
-  while (args.n < 4 && accept(T_COMMA)) {
+  while (args.n < 8 && accept(T_COMMA)) {
     Expr* e = rv(assignment());
     if (Type* et = vecElemOf(t); !insn && et && args.n == 2 && !vecElemOf(e->ty)) {
       e = cast(e, et);
@@ -543,7 +544,7 @@ Expr* CParser::vecMachine(const Loc& l) {
   if (args.n < 3 || (vec && t->size() > T.vec.maxBytes()))
     cError(l, "%s is no vector of this target", tn(t));
   Expr* e = mk(EK::Call, vec ? types.tvoid : t, l);
-  e->builtin = BI_VEC_MACHINE;
+  e->builtin = memory ? BI_VEC_MACHINE_MEM : BI_VEC_MACHINE;
   e->args = A.slice(args);
   if (!vec)
     return seq(ss, e);

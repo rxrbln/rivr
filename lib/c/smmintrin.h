@@ -1,4 +1,4 @@
-/* rivr - Intel's intrinsic functions: SSE4.1 and SSE4.2 (but its string comparisons)
+/* rivr - Intel's intrinsic functions: SSE4.1 and the checksums and counts of SSE4.2
    Copyright (C) 2026 René Rebe <rene@exactco.de>
    SPDX-License-Identifier: GPL-2.0-only */
 #ifndef _RIVR_SMMINTRIN_H

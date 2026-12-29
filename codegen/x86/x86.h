@@ -63,11 +63,33 @@ enum : u32 { X_W = 1u << 0,
 // map << 10 as vxB has them, and what the operands are
 enum XMach : u32 { XM_W = 1u << 12,
                    XM_256 = 1u << 13,
-                   XM_IMM = 1u << 14,    // an immediate byte at bit 16
-                   XM_UNARY = 1u << 15,  // no second operand to a result that is another register
-                   XM_GROUP = 1u << 24,  // opcode extension at bit 25, the result over the operand (shifts by the immediate)
-                   XM_RM = 1u << 28,     // the result is the r/m operand
-                   XM_VEX = 1u << 29 };  // VEX.128 only (BMI2 on general registers)
+                   XM_IMM = 1u << 14,     // an immediate byte at bit 16
+                   XM_UNARY = 1u << 15,   // no second operand to a result that is another register
+                   XM_GROUP = 1u << 24,   // opcode extension at bit 25, the result over the operand (shifts by the immediate)
+                   XM_RM = 1u << 28,      // the result is the r/m operand
+                   XM_VEX = 1u << 29,     // VEX.128 only (BMI2 on general registers)
+                   XM_PCMPSTR = 0xd60 };  // pcmpestrm, pcmpestri, pcmpistrm, pcmpistri: (a, b[, a's length, b's])
+// AVX-512's in the upper half, their operands in the order [tied,] a[, b][, the merged one][, the
+// mask][, imm8 or an index' scale][, rounding], masks in general registers
+enum XMach512 : u64 { XM_EVEX = 1ull << 32,
+                      XM_512 = 1ull << 33,
+                      XM_KDEF = 1ull << 34,  // the result is a mask
+                      XM_KUSE = 1ull << 35,  // a is a mask
+                      XM_MASK = 1ull << 36,
+                      XM_ZERO = 1ull << 37,   // lanes without the mask become 0
+                      XM_MERGE = 1ull << 38,  // and else those of an operand before the mask
+                      XM_TIED = 1ull << 39,   // the first operand is the result's register
+                      XM_ROUND = 1ull << 40,  // the last constant is _MM_FROUND_*
+                      XM_SAE = 1ull << 41,    // of which the instruction has only the suppression of exceptions
+                      XM_LOAD = 1ull << 42,
+                      XM_STORE = 1ull << 43,
+                      XM_VSIB = 1ull << 44,  // b is an index of the address
+                      XM_B = 1ull << 45,     // EVEX.b, with it L'L at bit 46 (isel)
+                      XM_MEM = XM_LOAD | XM_STORE };
+// the targets with it: SSE2's registers or MMX's (not SSE without SSE2)
+inline bool vecMachine(const Target& T) {
+  return (T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64 || T.cc == CC_I386) && (T.vec.casts || T.vec.bytes == 8);
+}
 // SSSE3, SSE4.1 and AVX are levels: each includes the ones before, AVX2 all
 enum Ext : u32 { EXT_AVX2 = 1u << 0,
                  EXT_MMX = 1u << 1,
@@ -96,7 +118,8 @@ const u32 EXT_ERMS = 1u << 20, EXT_FSRM = 1u << 21;
 // FMA4 (AMD Family 15h; with AVX): four operand fused multiply-adds
 const u32 EXT_FMA4 = 1u << 22;
 const u32 EXT_AVX512VNNI = 1u << 23;
-const u32 EXT_SCALAR = EXT_BMI | EXT_BMI2 | EXT_LZCNT | EXT_POPCNT | EXT_MOVBE | EXT_ERMS | EXT_FSRM;
+const u32 EXT_SHA = 1u << 24, EXT_AES = 1u << 25;
+const u32 EXT_SCALAR = EXT_BMI | EXT_BMI2 | EXT_LZCNT | EXT_POPCNT | EXT_MOVBE | EXT_ERMS | EXT_FSRM | EXT_SHA | EXT_AES;
 const u32 EXT_SSE42 = 1u << 16;
 const u32 EXT_PCLMUL = 1u << 18;
 
@@ -250,6 +273,7 @@ struct X86 : Target {
   u32 flagsRes() override { return RES0; }
   bool addImm(const MInst& m, u32& r, i64& k) override;
   bool dispFits(const MInst& m, i64 d) override;
+  bool earlyDef(const MInst& m) override { return m.op == VMACHM && (m.imm & XM_VSIB); }
   SpillForm spillForm(u32 reg, u8 cls) override;
   bool reloadCopy(u32 d, u32 s, MInst& m) override;
   bool fullCopy(const MInst& m) override;

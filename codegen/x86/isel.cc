@@ -204,14 +204,31 @@ struct Sel : ISel {
     u64 bits = s ? (u64)(u32)c->imm : (u64)c->imm;
     putPoolLoad(LDF, d, bits, s ? 4 : 8);
   }
-  RIVR_NOINLINE u32 fbits(u64 bits) {
-    u32 x = newV(RC_FP);
+  RIVR_NOINLINE u32 fbits(u64 bits, u8 cls = RC_FP) {
+    u32 x = newV(cls);
     putPoolLoad(LDF, x, bits, bits >> 32 ? 8 : 4);
     return x;
   }
 
   bool curCallJit = false;
   bool isJitCC(const CallSig& g) const { return (g.cc ? g.cc : M.cc) == CC_JIT; }
+
+  // SSE4.1 rounding control (precision exception suppressed): even 0, down
+  // 1, up 2, toward zero 3; halves away from zero truncate x plus
+  // copysign(pred(0.5), x), exact
+  RIVR_NOINLINE void fround(Inst* i, u32 d, u32 a, u8 cls) {
+    static const u8 rc[] = {3, 1, 2, 3, 0};
+    u32 p = fprec(i->ty);
+    if (i->imm == FR_ROUND) {
+      u32 t = newV(cls), h = fbits(p ? 0x3fdfffffffffffffull : 0x3effffffull, cls);
+      cls == RC_VEC ? vcopy(t, a) : (void)putMov(t, a);
+      putSse(FAND, t, fbits(p ? 0x8000000000000000ull : 0x80000000ull, cls), p);
+      putSse(FOR, t, h, p);
+      putSse(FADD, t, a, p);
+      a = t;
+    }
+    putSse1(ROUNDS, d, a, p).imm = 8 | rc[i->imm];
+  }
 
   RIVR_NOINLINE u32 argBit(u32 r) {
     if (m32) {
@@ -395,23 +412,7 @@ struct Sel : ISel {
       putSse1(FSQRT, v(i), ra, p);
       break;
     }
-    // SSE4.1 rounding control (precision exception suppressed): even 0, down
-    // 1, up 2, toward zero 3; halves away from zero truncate x plus
-    // copysign(pred(0.5), x), exact
-    case ::Op::FRound: {
-      static const u8 rc[] = {3, 1, 2, 3, 0};
-      u32 ra = reg(a);
-      if (i->imm == FR_ROUND) {
-        u32 t = newV(RC_FP), h = fbits(p ? 0x3fdfffffffffffffull : 0x3effffffull);
-        putMov(t, ra);
-        putSse(FAND, t, fbits(p ? 0x8000000000000000ull : 0x80000000ull), p);
-        putSse(FOR, t, h, p);
-        putSse(FADD, t, ra, p);
-        ra = t;
-      }
-      putSse1(ROUNDS, v(i), ra, p).imm = 8 | rc[i->imm];
-      break;
-    }
+    case ::Op::FRound: fround(i, v(i), reg(a), RC_FP); break;
     case ::Op::FAbs: {
       u32 ra = reg(a), mask = fbits(p ? 0x7fffffffffffffffull : 0x7fffffffull);
       putSse3(FAND, v(i), ra, mask, p);
@@ -1013,6 +1014,9 @@ struct Sel : ISel {
     if (muxFold.n && muxFold[u->id])
       return false;
     Inst *a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
+    // movd and movq
+    if (u->op == ::Op::VMach)
+      return !mmx() && l->op == ::Op::Load && l->ty == IT_W && (u->imm & 0xfff) == 0x56e && l->size == (u->imm & XM_W ? 8 : 4);
     if (l->op == ::Op::VLoad) {
       u32 width = opBytes.n && opBytes[u->id] ? opBytes[u->id] : M.vec.width(l->ty);
       if (l->aux == 4 || l->size != laneBytes(l->ty) || !isC(l->args[1]) || l->args.n > 2 ||
@@ -2674,6 +2678,65 @@ struct Sel : ISel {
         return false;
     return true;
   }
+  // VMach: a shift of lanes by the low 64 bits of a vector, movd of a constant: its immediate form
+  static bool constCount(Inst* n) { return n->op == ::Op::VMach && (n->imm & 0xfff) == 0x56e && isC(n->args[0]); }
+  static bool machShift(Inst* i) {
+    const u32 op = i->imm & 0xfff;
+    return (i->args.n == 2 || (i->imm & XM_EVEX && i->args.n > 2)) && op >= 0x5d1 && op <= 0x5f3 && (op & 15) - 1 < 3 && op != 0x5e3 && constCount(i->args[1]);
+  }
+  static bool onlyCounts(Inst* n) {
+    for (Inst* u : n->users) {
+      if (u->op == ::Op::DbgValue)
+        continue;
+      if (u->op != ::Op::VMach || !machShift(u))
+        return false;
+      for (u32 k = 0; k < u->args.n; k++)
+        if (k != 1 && u->args[k] == n)
+          return false;
+    }
+    return true;
+  }
+  // AVX-512's instructions (XMach512)
+  RIVR_NOINLINE void mach512(Inst* i) {
+    u64 x = (u64)i->imm;
+    const bool counted = machShift(i);
+    if (counted)
+      x = (x & ~0xff0ull) | 0x570 | XM_UNARY | XM_GROUP | (x >> 4 & 3) << 26 | XM_IMM | std::min<u64>(i->args[1]->args[0]->imm, 255) << 16;
+    u32 n = i->args.n - machConsts(i), at = 0;
+    const u32 c = machConsts(i), round = (x & XM_ROUND) != 0;
+    auto constant = [&](u32 k) {
+      i64 v = 0;
+      machConst(i->args[k], v);
+      return (u64)v;
+    };
+    if (round) {
+      const u64 k = constant(n + c - 1);
+      if (!(k & 4))  // (not the current direction)
+        x |= XM_B | (x & XM_SAE ? 0 : (k & 3) << 46);
+    }
+    if (c > round) {
+      const u64 k = constant(n);
+      x |= XM_IMM | (x & XM_GROUP ? std::min<u64>(k, 255) : k & 255) << 16;
+    }
+    MInst m = mP(x & XM_MEM ? VMACHM : VMACHE);
+    Inst* tied = nullptr;
+    auto use = [&](Inst* a) { m.r[m.nd + m.nu++] = a == tied && !(x & XM_VSIB) ? m.r[0] : reg(a); };
+    if (!(x & XM_STORE)) {
+      m.nd = 1;
+      m.r[0] = v(i);
+    }
+    if (x & (XM_TIED | XM_MERGE)) {
+      tied = i->args[x & XM_TIED ? at++ : n - 2];
+      vcopy(m.r[0], reg(tied));
+      m.r[m.nu++ + 1] = m.r[0];
+    }
+    for (; at < n; at++)
+      if ((!(x & XM_MERGE) || at != n - 2) && !(counted && at == 1))
+        use(i->args[at]);
+    m.imm = (i64)(x & ~(3ull << 62));
+    put(m);
+  }
+
   void vecShiftBy(MInst& m, Inst* i) override {
     if (i->args[1]->op != ::Op::VSplat) {
       const u32 k = log2u(laneBytes(i->ty)), o = (u32)i->op - (u32)::Op::Shl;
@@ -3411,6 +3474,14 @@ struct Sel : ISel {
       return;
     }
     u64 subBytes = !part ? (u64)cnt->imm * laneBytes(t) : 0;
+    // MMX's 8 bytes: the low half
+    if (subBytes == 8 && !mmx()) {
+      const u32 r = st ? reg(b) : v(i);
+      if (evex())
+        mf.restrict(r, 1);
+      st ? (void)putAddrSt(MOVQ_ST, a, r, 8) : (void)putAddrLd(LDF, r, a, 8, X_FLT | fprec(IT_F64));
+      return;
+    }
     bool sub128 = subBytes == 16 && M.vec.width(t) > 16;
     bool sub256 = subBytes == 32 && evex();
     u32 al = (i->aux & 2 && !part && !evex() && !v256() && !mmx() ? (u32)X_ALIGN : 0u) |
@@ -3780,9 +3851,9 @@ struct Sel : ISel {
   RIVR_NOINLINE void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 vt = i->op == ::Op::VStore                                                                                                                            ? b->ty
-            : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract || i->op == ::Op::VMask || i->op == ::Op::VMach ? a->ty
-                                                                                                                                                             : i->ty;
+    u8 vt = i->op == ::Op::VStore                                                                                                                                                       ? b->ty
+            : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract || i->op == ::Op::VMask || i->op == ::Op::VMach || i->op == ::Op::VMachMem ? a->ty
+                                                                                                                                                                                        : i->ty;
     u32 k = vt == IT_V8 ? 0 : vt == IT_V16 ? 1
                           : vt == IT_V32   ? 2
                                            : 3;  // integer lane index
@@ -4247,29 +4318,65 @@ struct Sel : ISel {
                evex() ? X_EVEX | (nb > 2 ? 0u : (u32)X_V256) : (u32)X_VEX);
       break;
     }
+    case ::Op::VMachMem: mach512(i); break;
     case ::Op::VMach: {
-      u32 x = (u32)i->imm, d = v(i), ra = reg(a), rb = i->args.n > 1 ? reg(b) : 0;
-      if (!x) {
+      if (i->imm & XM_EVEX) {
+        mach512(i);
+        break;
+      }
+      u32 x = (u32)i->imm;
+      if (constCount(i) && onlyCounts(i))
+        break;
+      if (memLoad(a)) {
+        const u32 d = v(i);
+        if (evex())
+          mf.restrict(d, 1);
+        putMemLoad(LDF, d, a, X_FLT | (x & XM_W ? 1u : 0u));
+        break;
+      }
+      if (machShift(i)) {
+        const u32 n = (u32)std::min<u64>(b->args[0]->imm, 255);
+        x = 0x570 | (x & (XM_256 | 15)) | XM_GROUP | (x >> 4 & 3) << 26 | XM_IMM | n << 16;
+        b = nullptr;
+      }
+      u32 d = v(i), ra = reg(a), rb = b ? reg(b) : 0, rc = i->args.n > 2 ? reg(i->args[2]) : 0;
+      // (movq of 8 bytes from memory: they are alone)
+      if (!x || ((x & 0xfff) == 0x67e && a->op == ::Op::VLoad && a->size == 8 && isC(a->args[1]) && a->args[1]->imm == 1 && !mmx())) {
         vcopy(d, ra);
         break;
       }
-      const bool two = !(x & XM_UNARY), vexed = vex() || evex() || (x & XM_VEX);
+      // (SHA and MMX have no VEX forms: no prefix in the maps 0F38 and 0F3A)
+      const bool str = (x & 0xffc) == XM_PCMPSTR, legacy = mmx() || (x & 0xb00) == 0x800;
+      const bool two = !str && !(x & XM_UNARY), vexed = (x & XM_VEX) || (!legacy && (vex() || evex()));
       if (two && !vexed) {
         vcopy(d, ra);
+        if (rb == ra)
+          rb = d;
         ra = d;
       }
-      MInst& m = putP(isVecTy(i->ty) ? VMACH : VMACHG);
-      m.nd = 1;
-      m.nu = i->args.n;
-      m.r[0] = d;
-      m.r[1] = ra;
-      m.r[2] = rb;
+      if (str && i->args.n > 3) {
+        const u32 rd = reg(i->args[3]);
+        putMv(RAX, rc);
+        putMv(RDX, rd);
+      } else if (rc)
+        vcopy(XMM0, rc);
+      MInst& m = putP(str || rc ? VMACHX : isVecTy(i->ty) ? VMACH
+                                                          : VMACHG);
+      m.nd = !str;
+      m.nu = b ? 2 : 1;
+      m.r[0] = str ? ra : d;
+      m.r[1] = str ? rb : ra;
+      m.r[2] = str ? 0 : rb;
       m.imm = x;
-      m.aux = (vexed ? x & XM_256 ? X_VEX : X_VEX | X_V128 : 0u) | (x & XM_W ? (u32)X_W : 0u);
+      m.aux = (vexed ? x & XM_256 ? X_VEX : X_VEX | X_V128 : legacy ? (u32)X_MMX
+                                                                    : 0u) |
+              (x & XM_W ? (u32)X_W : 0u);
       if (evex())
         for (u32 k = 0; k <= m.nu; k++)
-          if (isVreg(m.r[k]) && isVecTy(k ? i->args[k - 1]->ty : i->ty))
+          if (isVreg(m.r[k]) && mf.vregClass(m.r[k]) == RC_VEC)
             mf.restrict(m.r[k], 1);
+      if (str)
+        x & 1 ? (void)putMv(d, RCX) : vcopy(d, XMM0);
       break;
     }
     case ::Op::VSwap: {
@@ -4584,7 +4691,7 @@ struct Sel : ISel {
   void inst(Inst* i) override {
     if ((muxFold.n && muxFold[i->id] == 1) || (vredFold.n && vredFold[i->id] == 1))
       return;
-    if ((isVecTy(i->ty) && i->op != ::Op::Arg && i->op != ::Op::CallRes && !isCall(i) && i->op != ::Op::LoadTrap) || i->op == ::Op::VExtract || i->op == ::Op::VMach || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
+    if ((isVecTy(i->ty) && i->op != ::Op::Arg && i->op != ::Op::CallRes && !isCall(i) && i->op != ::Op::LoadTrap) || i->op == ::Op::VExtract || i->op == ::Op::VMach || i->op == ::Op::VMachMem || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VMask) {
       vinst(i);
       return;
@@ -5204,7 +5311,7 @@ struct Sel : ISel {
     case ::Op::Crc32: {
       u32 ra = reg(a), rb = reg(b);
       putMv(v(i), ra);
-      put2(CRC32, v(i), rb).aux = i->size;
+      put2(CRC32, v(i), i->size == 1 ? byteReg(rb) : rb).aux = i->size;
       return;
     }
     case ::Op::Bswap: {
@@ -5897,6 +6004,14 @@ struct Sel : ISel {
     }
     if (i->op == ::Op::IToF && i->args.n == 2) {
       itof64(i);
+      return true;
+    }
+    // beside vectors: in one of their registers
+    if (i->op == ::Op::FRound && !sseF(i->ty)) {
+      u32 x = newV(RC_VEC), r = newV(RC_VEC);
+      xfer(x, reg(a), i->ty);
+      fround(i, r, x, RC_VEC);
+      xfer(v(i), r, i->ty);
       return true;
     }
     // an unsigned word from an SSE register by the SSE sequence (fop)

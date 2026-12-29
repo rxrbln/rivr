@@ -1792,6 +1792,7 @@ bool ISel::keeps(Inst* w, Inst* l) {
   case Op::CallInd:
   case Op::Syscall:
   case Op::Asm:
+  case Op::VMachMem:
   case Op::AtomicRmw:
   case Op::AtomicCmpXchg: {
     Inst* o = addrObject(l->args[0]);
@@ -1847,6 +1848,7 @@ RIVR_NOINLINE bool ISel::unchanged(Inst* l, u32 e) {
     case Op::CallInd:
     case Op::Syscall:
     case Op::Asm:
+    case Op::VMachMem:
     case Op::AtomicRmw:
     case Op::AtomicCmpXchg:
       getObj();

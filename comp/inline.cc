@@ -802,6 +802,7 @@ struct Inliner {
       nf->sites.push(s);
     nf->inlineHint = g->inlineHint;
     nf->softInline = g->softInline;
+    nf->alwaysInline = g->alwaysInline;
     nf->exported = false;
     nf->sret = g->sret;
     nf->cConv = g->cConv;
@@ -1640,6 +1641,53 @@ struct Inliner {
       }
   }
 
+  // has f an instruction whose immediate is a parameter yet?
+  static bool machOpen(const IRFunc* f) {
+    if (!f->alwaysInline)
+      return false;
+    i64 v;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        for (u32 k = i->args.n - (i->dead ? 0 : machConsts(i)); k < i->args.n; k++)
+          if (!machConst(i->args[k], v))
+            return true;
+    return false;
+  }
+
+  // -O0: only what always is, callees first
+  RIVR_NOINLINE void runAlways() {
+    Vec<u32> comp;
+    Vec<Vec<u32>> sccs;
+    components(comp, sccs);
+    hasBuildError = true;  // (the sites of errors)
+    Vec<Inst*> calls;
+    for (Vec<u32>& c : sccs)
+      for (u32 fi : c) {
+        IRFunc* f = M.funcs[fi];
+        calls.clear();
+        for (u32 k = 0; k < f->blocks.n; k++) {
+          Block* b = f->blocks[k];
+          b->id = k;
+          for (u32 ii = b->insts.n; ii-- > 0;) {
+            Inst* i = b->insts[ii];
+            if (i->dead || i->op != Op::Call || comp[(u32)i->imm] == comp[fi])
+              continue;
+            IRFunc* g = M.funcs[(u32)i->imm];
+            if (g->alwaysInline && g->blocks.n && !g->noinline && !hasOwnFrame(g))
+              calls.push(i);
+          }
+        }
+        for (Inst* i : calls)
+          if (!i->dead && i->bb->reachable)
+            inlineCall(f, i, M.funcs[(u32)i->imm]);
+        if (!calls.n)
+          continue;
+        irCleanup(f);
+        if (f->hasEh)
+          demoteOverPads(M, f);
+      }
+  }
+
   RIVR_NOINLINE void run(bool program, bool release) {
     if (release)  // (--dump-ir shows the functions as written)
       constantParams();
@@ -1672,7 +1720,7 @@ struct Inliner {
             sites[(u32)i->imm]++;
           else if (i->op == Op::Func)
             pinned[(u32)i->imm] = 1;
-          else if (i->op == Op::BuildError)
+          else if (i->op == Op::BuildError || machConsts(i))
             hasBuildError = true;
         }
     }
@@ -1790,7 +1838,7 @@ struct Inliner {
               // In RET_NEVER (throw / EH cleanup) blocks, only inline trivial
               // callees (e.g. empty destructors) so throw frames stay intact
               // while dead trivial weak destructors disappear.
-              if (isNever && costs[(u32)i->imm] > TINY_SMALL)
+              if (isNever && costs[(u32)i->imm] > TINY_SMALL && !machOpen(M.funcs[(u32)i->imm]))
                 continue;
               calls.push(i);
               atEntry.push(entry);
@@ -1983,7 +2031,7 @@ struct Inliner {
                 callSize += 2;
                 break;
               }
-          bool want = gc <= callSize;
+          bool want = gc <= callSize || machOpen(g);
           if (!want && costs[fi] + gc <= (hardHint ? hintCap : growthCap)) {
             want = hardHint || once;
             if (!want && !M.size) {
@@ -2120,4 +2168,9 @@ struct Inliner {
 void inlineCalls(IRModule& m, bool program, bool release) {
   Inliner in(m);
   in.run(program, release);
+}
+
+void inlineAlways(IRModule& m) {
+  Inliner in(m);
+  in.runAlways();
 }

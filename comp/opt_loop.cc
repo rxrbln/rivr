@@ -2243,11 +2243,12 @@ RIVR_NOINLINE bool Opt::loopAt(Block* H, Loop& L) {
 // a spilled invariant costs a reload, less than recomputing it.
 RIVR_NOINLINE bool Opt::invariantOp(const Loop& L, Inst* x, bool uncond) {
   Op o = x->op;
-  bool vecOp = o == Op::VSplat || o == Op::VPack;
+  bool vecOp = o == Op::VSplat || o == Op::VPack || o == Op::VMach;
   bool constCall = isConstCall(*M, x);
   if ((!numberable(x) && !vecOp && !constCall) || (!constCall && !x->args.n))
     return false;
-  if (constCall && !uncond)
+  // (a machine instruction under a condition: that may be the test for its unit)
+  if ((constCall || o == Op::VMach) && !uncond)
     return false;
   if (isVecTy(x->ty) && !M->vec.bytes) {
     if (!vecOp)
@@ -2536,7 +2537,7 @@ bool Opt::hoistInvariants(bool pureOnly) {
     msort(rpoBlocks, [&](Block* a, Block* b) { return order[a->id] < order[b->id]; });
     clobbers.clear();
     exiting.clear();
-    bool hasLoad = false, hasConstCall = false;
+    bool hasLoad = false, hasUncond = false;
     for (Block* b : rpoBlocks) {
       bool ex = b->succs.n == 0;
       for (Block* s : b->succs)
@@ -2549,8 +2550,8 @@ bool Opt::hoistInvariants(bool pureOnly) {
           continue;
         if (i->op == Op::Load && !i->vol && i->size && !isVecTy(i->ty))
           hasLoad = true;
-        if (isConstCall(*M, i))
-          hasConstCall = true;
+        if (isConstCall(*M, i) || i->op == Op::VMach)
+          hasUncond = true;
         if (i->op == Op::Store || i->op == Op::VStore || isMemBarrier(i->op) || i->vol || i->op == Op::SlotEnd)
           clobbers.push(i);
       }
@@ -2577,7 +2578,7 @@ bool Opt::hoistInvariants(bool pureOnly) {
       return true;
     };
     Vec<u8> blkMayTrap, blkHasBackedge;
-    if (hasLoad || hasConstCall) {
+    if (hasLoad || hasUncond) {
       blkMayTrap.assign(rpoBlocks.n, 0);
       blkHasBackedge.assign(rpoBlocks.n, 0);
       for (u32 yi = 0; yi < rpoBlocks.n; yi++) {
@@ -2597,7 +2598,7 @@ bool Opt::hoistInvariants(bool pureOnly) {
     for (u32 bi = 0; bi < rpoBlocks.n; bi++) {
       Block* b = rpoBlocks[bi];
       bool uncondBlock = false;
-      if ((hasLoad && hoistedLoads < loadCap) || hasConstCall) {
+      if ((hasLoad && hoistedLoads < loadCap) || hasUncond) {
         bool domAll = true;
         for (Block* lt : L.latches)
           if (!dominates(b, lt)) {

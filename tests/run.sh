@@ -214,7 +214,7 @@ vector_variants() {
 	ppc64) echo "altivec/power7" ;;
 	# the CPUs that brought the units: Pentium II (MMX, cmov), Athlon (3DNow!
 	# and its extensions), Pentium III (SSE), Core Duo (SSE2; qemu has no Pentium 4)
-	i386) echo "mmx/pentium2 3dnow/athlon 3dnowext/athlon sse/pentium3 sse2/coreduo ssse3/Conroe cmov,mmx,sse4.1/Penryn" ;;
+	i386) echo "mmx/pentium2 3dnow/athlon 3dnowext/athlon sse/pentium3 sse2/coreduo ssse3/Conroe cmov,mmx,sse4.1/Penryn sse4.2/Nehalem" ;;
 	# NEON alone on the baseline's Cortex-A8
 	arm) echo "neon/cortex-a8" ;;
 	# 32-bit SPARC as V8+ (qemu-sparc32plus, a third field: the runner)
@@ -740,7 +740,9 @@ part_ext() {
 		for vt in nests outersum narrowprod; do
 			tally run_test tests/c/$vt.c $vt-$k
 		done
-		case $TARGET in x86-64|x32|i386) tally run_test tests/c/intrin.c intrin-$k ;; esac
+		case $TARGET in x86-64|x32|i386)
+			for vt in intrin mmx sse42sha; do tally run_test tests/c/$vt.c $vt-$k; done ;;
+		esac
 		[ -n "$cpu" ] && unset QEMU_CPU
 		RUN=$run0 EXTS=$exts0
 	done

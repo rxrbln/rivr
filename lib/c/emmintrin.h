@@ -73,18 +73,18 @@ __RV_F __m128d _mm_setr_pd(double a, double b) { return (__m128d){a, b}; }
 __RV_F __m128d _mm_set_pd(double b, double a) { return (__m128d){a, b}; }
 __RV_F __m128d _mm_load_pd(const double* p) { return *(const __m128d*)p; }
 __RV_F __m128d _mm_loadu_pd(const double* p) { return *(const __m128d_u*)p; }
-__RV_F __m128d _mm_load1_pd(const double* p) { return _mm_set1_pd(*p); }
-__RV_F __m128d _mm_load_pd1(const double* p) { return _mm_set1_pd(*p); }
-__RV_F __m128d _mm_load_sd(const double* p) { return _mm_set_sd(*p); }
+__RV_F __m128d _mm_load1_pd(const double* p) { return __RV_X(__m128d, 0x56c, *(const __rv_m64u*)p, *(const __rv_m64u*)p); }
+__RV_F __m128d _mm_load_pd1(const double* p) { return _mm_load1_pd(p); }
+__RV_F __m128d _mm_load_sd(const double* p) { return __RV_LOAD(__m128d, p); }
 __RV_F __m128d _mm_loadr_pd(const double* p) { return _mm_shuffle_pd(*(const __m128d*)p, *(const __m128d*)p, 1); }
-__RV_F __m128d _mm_loadh_pd(__m128d a, const double* p) { return _mm_unpacklo_pd(a, _mm_set1_pd(*p)); }
-__RV_F __m128d _mm_loadl_pd(__m128d a, const double* p) { return _mm_move_sd(a, _mm_set1_pd(*p)); }
+__RV_F __m128d _mm_loadh_pd(__m128d a, const double* p) { return __RV_X(__m128d, 0x56c, a, *(const __rv_m64u*)p); }
+__RV_F __m128d _mm_loadl_pd(__m128d a, const double* p) { return __RV_X(__m128d, 0x710, a, *(const __rv_m64u*)p); }
 __RV_F void _mm_store_pd(double* p, __m128d a) { *(__m128d*)p = a; }
 __RV_F void _mm_storeu_pd(double* p, __m128d a) { *(__m128d_u*)p = a; }
 __RV_F void _mm_stream_pd(double* p, __m128d a) { *(__m128d*)p = a; }
-__RV_F void _mm_store_sd(double* p, __m128d a) { *p = a[0]; }
-__RV_F void _mm_storel_pd(double* p, __m128d a) { *p = a[0]; }
-__RV_F void _mm_storeh_pd(double* p, __m128d a) { *p = a[1]; }
+__RV_F void _mm_store_sd(double* p, __m128d a) { __RV_LOW(p, a); }
+__RV_F void _mm_storel_pd(double* p, __m128d a) { __RV_LOW(p, a); }
+__RV_F void _mm_storeh_pd(double* p, __m128d a) { __RV_HIGH(p, a); }
 __RV_F void _mm_store1_pd(double* p, __m128d a) { *(__m128d*)p = _mm_unpacklo_pd(a, a); }
 __RV_F void _mm_store_pd1(double* p, __m128d a) { _mm_store1_pd(p, a); }
 __RV_F void _mm_storer_pd(double* p, __m128d a) { *(__m128d*)p = _mm_shuffle_pd(a, a, 1); }
@@ -231,16 +231,26 @@ __RV_F void _mm_store_si128(__m128i* p, __m128i a) { *p = a; }
 __RV_F void _mm_storeu_si128(__m128i_u* p, __m128i a) { *p = a; }
 __RV_F void _mm_stream_si128(__m128i* p, __m128i a) { *p = a; }
 typedef long long __rv_i64u __attribute__((__aligned__(1), __may_alias__));
-typedef int __rv_i32u __attribute__((__aligned__(1), __may_alias__));
 typedef short __rv_i16u __attribute__((__aligned__(1), __may_alias__));
-__RV_F __m128i _mm_loadl_epi64(const __m128i_u* p) { return (__m128i)_mm_set_sd(*(const __rv_f64u*)p); }
-__RV_F void _mm_storel_epi64(__m128i_u* p, __m128i a) { *(__rv_f64u*)p = ((__v2df)a)[0]; }
-__RV_F __m128i _mm_loadu_si64(const void* p) { return (__m128i)_mm_set_sd(*(const __rv_f64u*)p); }
+__RV_F __m128i _mm_loadl_epi64(const __m128i_u* p) { return __RV_LOAD(__m128i, p); }
+__RV_F void _mm_storel_epi64(__m128i_u* p, __m128i a) { __RV_LOW(p, a); }
+__RV_F __m128i _mm_loadu_si64(const void* p) { return __RV_LOAD(__m128i, p); }
 __RV_F __m128i _mm_loadu_si32(const void* p) { return _mm_cvtsi32_si128(*(const __rv_i32u*)p); }
 __RV_F __m128i _mm_loadu_si16(const void* p) { return _mm_cvtsi32_si128((unsigned short)*(const __rv_i16u*)p); }
-__RV_F void _mm_storeu_si64(void* p, __m128i a) { *(__rv_f64u*)p = ((__v2df)a)[0]; }
+__RV_F void _mm_storeu_si64(void* p, __m128i a) { __RV_LOW(p, a); }
 __RV_F void _mm_storeu_si32(void* p, __m128i a) { *(__rv_i32u*)p = _mm_cvtsi128_si32(a); }
 __RV_F void _mm_storeu_si16(void* p, __m128i a) { *(__rv_i16u*)p = (short)_mm_cvtsi128_si32(a); }
+__RV_F2(__m64, _mm_add_si64, __m64, 0x5d4)
+__RV_F2(__m64, _mm_sub_si64, __m64, 0x5fb)
+__RV_F2(__m64, _mm_mul_su32, __m64, 0x5f4)
+__RV_F1(__m64, _mm_cvtpd_pi32, __m128d, 0x7e6)
+__RV_F1(__m64, _mm_cvttpd_pi32, __m128d, 0x5e6)
+__RV_F1(__m128d, _mm_cvtpi32_pd, __m64, 0x6e6)
+__RV_F __m64 _mm_movepi64_pi64(__m128i a) { return __RV_X(__m64, 0, a); }
+__RV_F1(__m128i, _mm_movpi64_epi64, __m64, 0x67e)
+__RV_F2(__m128i, _mm_setr_epi64, __m64, 0x56c)
+__RV_F __m128i _mm_set_epi64(__m64 b, __m64 a) { return _mm_setr_epi64(a, b); }
+__RV_F __m128i _mm_set1_epi64(__m64 a) { return _mm_setr_epi64(a, a); }
 __RV_F void _mm_maskmoveu_si128(__m128i a, __m128i m, char* p) {
   int k, s = _mm_movemask_epi8(m);
   for (k = 0; k < 16; k++)

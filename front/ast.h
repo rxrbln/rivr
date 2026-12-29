@@ -192,7 +192,8 @@ enum Builtin : u8 { BI_NONE,
                     BI_ATOMIC_STORE,
                     BI_SRET_ADDR,
                     BI_VEC_MACHINE,  // (instruction, address of the result or 0, those of the vectors)
-                    BI_CONST_EVAL,   // C++: is this constant evaluation?
+                    BI_VEC_MACHINE_MEM,
+                    BI_CONST_EVAL,  // C++: is this constant evaluation?
                     BI_COUNT };
 // C's memory orders (__ATOMIC_*), a last argument of BI_ATOMIC_LOAD, _STORE
 // and _FENCE; without it MO_SEQ_CST
@@ -553,13 +554,14 @@ struct Func {
   bool used = false;
   bool checked = false;
   bool inlineHint = false;
-  bool softInline = false;  // C's inline: a larger budget, not a demand
-  bool noinline = false;    // never inlined (C noinline attribute)
-  bool cConv = false;       // 'fn cdecl'
-  u8 regparm = 0;           // C, i386: the integer words passed in registers
-  bool cxx = false;         // C++: a block's value may be an object that lives on
-  bool variadic = false;    // C function defined with '...'
-  bool variant = false;     // the declaration of one with '...' for the calls of one signature
+  bool softInline = false;    // C's inline: a larger budget, not a demand
+  bool alwaysInline = false;  // C's attribute, without optimization too
+  bool noinline = false;      // never inlined (C noinline attribute)
+  bool cConv = false;         // 'fn cdecl'
+  u8 regparm = 0;             // C, i386: the integer words passed in registers
+  bool cxx = false;           // C++: a block's value may be an object that lives on
+  bool variadic = false;      // C function defined with '...'
+  bool variant = false;       // the declaration of one with '...' for the calls of one signature
   bool isConst = false, isPure = false;
   bool nothrow = false;       // C++ noexcept: an exception leaving it ends the program
   u8 retRank = 0;             // C: of the result, as Expr::cRank

@@ -898,13 +898,21 @@ struct Lower {
       Inst* v = rval(e->args[k]);
       return e->args[k]->ty->plain()->kind == Type::Ptr ? vecAccess(v, at(k)) : v;
     };
-    Inst *a = arg(2), *b = e->args.n > 3 ? arg(3) : nullptr;
-    Inst* r = emit(e->args[0]->ival ? Op::VMach : Op::VSplat, a);
-    if (b)
-      addArg(r, b);
+    Vec<Inst*> as;
+    for (u32 k = 2; k < e->args.n; k++)
+      as.push(arg(k));
+    Inst* r = emit(e->args[0]->ival ? Op::VMach : Op::VSplat, as[0]);
+    for (u32 k = 1; k < as.n; k++)
+      addArg(r, as[k]);
     if (e->args[0]->ival || isVecTy(r->args[0]->ty)) {
-      r->op = Op::VMach;
+      r->op = e->builtin == BI_VEC_MACHINE_MEM ? Op::VMachMem : Op::VMach;
       r->imm = (i64)e->args[0]->ival;
+    }
+    if (r->op == Op::VMachMem)
+      mem.clear();
+    if (e->ty->kind == Type::Void && e->args[1]->k == EK::Int) {
+      r->ty = IT_VOID;
+      return nullptr;
     }
     if (e->args[1]->k == EK::Int)
       return norm(r, e->ty->plain());
@@ -1047,7 +1055,7 @@ struct Lower {
     }
     if (e->builtin == BI_CONST_EVAL)
       return owners ? load(vnEmit(Op::Global, nullptr, nullptr, IT_W, constFlag), e->ty, TC_ANY) : cnst(0);
-    if (e->builtin == BI_VEC_MACHINE)
+    if (e->builtin == BI_VEC_MACHINE || e->builtin == BI_VEC_MACHINE_MEM)
       return vecMachine(e);
     if (e->builtin == BI_SRET_ADDR)
       return sretPtr;
@@ -3036,8 +3044,8 @@ struct Lower {
       m->ty = IT_VOID;
       return;
     }
-    if (Type* v = t->plain(); !dv && !sv && M.vec.casts && v->kind == Type::Struct && v->sd->lanes && v->size() >= 16 && v->size() <= M.vec.maxBytes() &&
-                              t->align() >= M.vec.align && from->align() >= M.vec.align) {
+    if (Type* v = t->plain(); !dv && !sv && M.vec.casts && v->kind == Type::Struct && v->sd->lanes && (v->size() >= 16 || (v->size() == 8 && M.vec.halves)) && v->size() <= M.vec.maxBytes() &&
+                              (v->size() == 8 || (t->align() >= M.vec.align && from->align() >= M.vec.align))) {
       vecAccess(dst, v, vecAccess(src, v));
       mem.clear();
       return;
@@ -4426,6 +4434,7 @@ struct Lower {
     f->nparams = fn->params.n;
     f->inlineHint = fn->inlineHint;
     f->softInline = fn->softInline;
+    f->alwaysInline = fn->alwaysInline;
     f->noinline = fn->noinline;
     f->isConst = fn->isConst;
     f->isPure = fn->isPure;
