@@ -4451,9 +4451,10 @@ struct JSRuntime {
       return nullptr;
     if (!cl->props)
       cl->props = newObject(0, funcProtoFor(cl));
-    JSVal pv = getObjProp(cl->props, propPrototype);
-    if (isTag(pv, TAG_OBJ))
-      return asPtr<JSObject>(pv);
+    if (objHasOwn(cl->props, propPrototype)) {
+      JSVal pv = getObjProp(cl->props, propPrototype);
+      return isTag(pv, TAG_OBJ) ? asPtr<JSObject>(pv) : nullptr;
+    }
     JSObject* p = newObject(0, objProto);
     p->flags |= OBJ_PROTO;
     JSVal pvNew = fromPtr(TAG_OBJ, p);
@@ -4462,7 +4463,10 @@ struct JSRuntime {
     GcFrame gf{gcTop, roots, 2};
     gcTop = &gf;
     setObjProp(p, propConstructor, clV);
+    JSObject* savedProto = cl->props->proto;
+    cl->props->proto = nullptr;
     setObjProp(cl->props, propPrototype, pvNew);
+    cl->props->proto = savedProto;
     gcTop = gf.prev;
     return p;
   }
@@ -4940,6 +4944,8 @@ struct JSRuntime {
       if (pid == propCall)
         anyFuncOwnCall = true;
       JSClosure* cl = asPtr<JSClosure>(objVal);
+      if (pid == propPrototype)
+        ensureFuncProto(cl);
       if (!cl->props)
         cl->props = newObject(0, fnProto);
       return setObjPropBool(cl->props, pid, val);
@@ -6038,7 +6044,7 @@ struct JSRuntime {
       return isInstanceOf(a, b) ? JS_TRUE : JS_FALSE;
     if (sub == B_IN) {
       if (!isObjectLike(b))
-        throwTypeError("Cannot use 'in' operator to search for property in non-object");
+        throwTypeError("Cannot use 'in' operator to search for '" + toString(a) + "' in " + toString(b));
       auto hasInObjChain = [&](JSObject* start, u32 pid) -> bool {
         for (JSObject* p = start; p; p = p->proto) {
           if (p->flags & OBJ_PROXY)
@@ -6863,6 +6869,8 @@ static JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len) {
   if (isNullish(th))
     rt->throwTypeError("Array.prototype.slice called on null or undefined");
   if (!isTag(th, TAG_ARR)) {
+    if (!isObjectLike(th))
+      th = rt->boxPrimitive(th);
     uint64_t len = toGenericLen(rt, th);
     int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[0]), (int64_t)len) : 0;
     int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[1]), (int64_t)len) : (int64_t)len;
@@ -7305,6 +7313,8 @@ static JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("Array.prototype.map callback is not a function");
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   if (!isTag(th, TAG_ARR)) {
+    if (!isObjectLike(th))
+      th = rt->boxPrimitive(th);
     uint64_t len = toGenericLen(rt, th);
     u32 ulen = (u32)std::min<uint64_t>(len, kMaxDenseArr);
     JSVal outV = arrSpeciesCreate(rt, th, ulen);
@@ -7376,6 +7386,8 @@ static JSVal natArrFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("Array.prototype.filter callback is not a function");
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   if (!isTag(th, TAG_ARR)) {
+    if (!isObjectLike(th))
+      th = rt->boxPrimitive(th);
     uint64_t len = toGenericLen(rt, th);
     JSVal outV = arrSpeciesCreate(rt, th, 0);
     JSVal roots[4] = {th, a[0], outV, thisArg};
@@ -7430,6 +7442,8 @@ static JSVal natArrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (n < 1 || !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("Array.prototype.reduce callback is not a function");
   if (!isTag(th, TAG_ARR)) {
+    if (!isObjectLike(th))
+      th = rt->boxPrimitive(th);
     uint64_t len = toGenericLen(rt, th);
     uint64_t i = 0;
     JSVal acc = JS_UNDEF;
@@ -7507,6 +7521,8 @@ static JSVal natArrForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("Array.prototype.forEach callback is not a function");
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   if (!isTag(th, TAG_ARR)) {
+    if (!isObjectLike(th))
+      th = rt->boxPrimitive(th);
     uint64_t len = toGenericLen(rt, th);
     JSVal roots[3] = {th, a[0], thisArg};
     GcFrame gf{rt->gcTop, roots, 3};
@@ -7549,6 +7565,8 @@ static JSVal natArrIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("Array.prototype.indexOf called on null or undefined");
   JSVal target = n > 0 ? a[0] : JS_UNDEF;
   if (!isTag(th, TAG_ARR)) {
+    if (!isObjectLike(th))
+      th = rt->boxPrimitive(th);
     uint64_t len = toGenericLen(rt, th);
     if (len == 0)
       return fromNum(-1.0);
@@ -7865,6 +7883,8 @@ static JSVal seqPredLoop(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool is
     rt->throwTypeError("Cannot convert undefined or null to object");
   if ((isTa && !isTag(th, TAG_TYPED)) || n < 1 || !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("Array predicate method requires a function");
+  if (!isTa && !isObjectLike(th))
+    th = rt->boxPrimitive(th);
   bool isArr = !isTa && isTag(th, TAG_ARR);
   uint64_t len = isTa ? rt->taLiveLen(asPtr<JSTypedArray>(th)) : (isArr ? asPtr<JSArray>(th)->len : toGenericLen(rt, th));
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
@@ -8126,6 +8146,8 @@ static JSVal natArrCopyWithin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 static JSVal natArrLastIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("Array.prototype.lastIndexOf called on null or undefined");
+  if (!isObjectLike(th))
+    th = rt->boxPrimitive(th);
   bool isArr = isTag(th, TAG_ARR), isTa = isTag(th, TAG_TYPED);
   uint64_t len = isArr ? asPtr<JSArray>(th)->len : (isTa ? rt->taLiveLen(asPtr<JSTypedArray>(th)) : toGenericLen(rt, th));
   if (len == 0)
@@ -37141,6 +37163,8 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
     }
     if (cl == dateCtor || cl == proxyCtor)
       return cl->native(this, JS_TRUE, args, argc);
+    if (cl == stringCtor || cl == numberCtor || cl == boolCtor)
+      return boxPrimitive(cl->native(this, JS_UNDEF, args, argc));
     if (cl == iteratorCtor)
       return cl->native(this, effNT, args, argc);
     return cl->native(this, JS_UNDEF, args, argc);
@@ -37165,7 +37189,7 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
   JSVal ntSource = effNT;
   if (isTag(ntSource, TAG_FUNC)) {
     JSClosure* ntCl = asPtr<JSClosure>(ntSource);
-    if (ntCl->props) {
+    if (ntCl->props && objHasOwn(ntCl->props, propPrototype)) {
       JSVal pv = getObjProp(ntCl->props, propPrototype);
       protoObj = resolveProtoVal(pv);
     } else if (JSObject* fp = ensureFuncProto(ntCl)) {
