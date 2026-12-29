@@ -14123,18 +14123,31 @@ struct ReEngine {
       }
       while (pos < pat.size() && pat[pos] != ']') {
         if (pat[pos] == '\\' && pos + 1 < pat.size() &&
-            (pat[pos + 1] == 'd' || pat[pos + 1] == 'w' || pat[pos + 1] == 's')) {
+            (pat[pos + 1] == 'd' || pat[pos + 1] == 'D' ||
+             pat[pos + 1] == 'w' || pat[pos + 1] == 'W' ||
+             pat[pos + 1] == 's' || pat[pos + 1] == 'S')) {
           char sc = pat[pos + 1];
           pos += 2;
           if (sc == 'd')
             cl->ranges.push_back({'0', '9'});
-          else if (sc == 'w') {
+          else if (sc == 'D') {
+            cl->ranges.push_back({0, '0' - 1});
+            cl->ranges.push_back({'9' + 1, 0x10FFFF});
+          } else if (sc == 'w') {
             cl->ranges.push_back({'a', 'z'});
             cl->ranges.push_back({'A', 'Z'});
             cl->ranges.push_back({'0', '9'});
             cl->ranges.push_back({'_', '_'});
-          } else {
+          } else if (sc == 'W') {
+            cl->ranges.push_back({0, '0' - 1});
+            cl->ranges.push_back({'9' + 1, 'A' - 1});
+            cl->ranges.push_back({'Z' + 1, '_' - 1});
+            cl->ranges.push_back({'_' + 1, 'a' - 1});
+            cl->ranges.push_back({'z' + 1, 0x10FFFF});
+          } else if (sc == 's') {
             cl->props.push_back({UP_WHITESPACE, false});
+          } else {
+            cl->props.push_back({UP_WHITESPACE, true});
           }
         } else if (pat[pos] == '\\' && pos + 2 < pat.size() && (pat[pos + 1] == 'p' || pat[pos + 1] == 'P') && pat[pos + 2] == '{') {
           bool isNegP = (pat[pos + 1] == 'P');
