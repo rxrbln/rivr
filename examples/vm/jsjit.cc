@@ -4796,6 +4796,8 @@ struct JSRuntime {
     JSObject* o = asPtr<JSObject>(objVal);
     if (o->flags & OBJ_PROXY)
       return finish(proxyDelete(o, propKeyToVal(pid)));
+    if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_REGEXP && pid < propNames.size() && propNames[pid] == "lastIndex")
+      return finish(false);
     if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX) {
       JSVal bv = static_cast<JSPrimBox*>(o->nativeData)->val;
       if (isTag(bv, TAG_STR)) {
@@ -10248,6 +10250,8 @@ static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
     if (rt->objHasOwn(o, pid))
       return true;
     if ((o->flags & OBJ_HAS_ACC) && rt->accessors.count(o) && rt->accessors[o].count(pid))
+      return true;
+    if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_REGEXP && !isSym(key) && rt->toString(key) == "lastIndex")
       return true;
     if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX) {
       JSVal bv = static_cast<JSPrimBox*>(o->nativeData)->val;
@@ -16805,10 +16809,31 @@ static JSVal natMapValues(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (auto* m = asNativeVal<JSMap, NK_MAP>(th)) {
     rt->arrEnsure(out, m->count);
     for (u32 i = 0; i < m->entLen; i++)
-      if (m->alive[i])
+      if (m->alive[i]) {
         out->data[out->len++] = m->entries[i].second;
+        if (isHeapVal(m->entries[i].second)) out->flags |= ARR_HAS_HEAP;
+      }
   }
   return rt->makeArrayIter(fromPtr(TAG_ARR, out));
+}
+static JSVal natMapForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* m = asNativeVal<JSMap, NK_MAP>(th);
+  if (!m)
+    rt->throwTypeError("Map.prototype.forEach called on incompatible receiver");
+  if (n == 0 || !isTag(a[0], TAG_FUNC))
+    rt->throwTypeError("Map.prototype.forEach callback is not a function");
+  JSVal cb = a[0], thisArg = n > 1 ? a[1] : JS_UNDEF;
+  JSVal roots[3] = {th, cb, thisArg};
+  GcFrame gf{rt->gcTop, roots, 3};
+  rt->gcTop = &gf;
+  for (u32 i = 0; i < m->entLen; i++) {
+    if (!m->alive[i])
+      continue;
+    JSVal ca[3] = {m->entries[i].second, m->entries[i].first, th};
+    rt->call(cb, thisArg, ca, 3);
+  }
+  rt->gcTop = gf.prev;
+  return JS_UNDEF;
 }
 
 static JSVal natMapGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -16914,6 +16939,25 @@ static JSVal natSetEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   JSVal it = rt->makeArrayIter(ov);
   rt->gcTop = gf.prev;
   return it;
+}
+static JSVal natSetForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* s = asNativeVal<JSSet, NK_SET>(th);
+  if (!s)
+    rt->throwTypeError("Set.prototype.forEach called on incompatible receiver");
+  if (n == 0 || !isTag(a[0], TAG_FUNC))
+    rt->throwTypeError("Set.prototype.forEach callback is not a function");
+  JSVal cb = a[0], thisArg = n > 1 ? a[1] : JS_UNDEF;
+  JSVal roots[3] = {th, cb, thisArg};
+  GcFrame gf{rt->gcTop, roots, 3};
+  rt->gcTop = &gf;
+  for (u32 i = 0; i < s->entLen; i++) {
+    if (!s->alive[i])
+      continue;
+    JSVal ca[3] = {s->entries[i], s->entries[i], th};
+    rt->call(cb, thisArg, ca, 3);
+  }
+  rt->gcTop = gf.prev;
+  return JS_UNDEF;
 }
 
 // ES2025 Set methods (supporting both Set and Set-like { size, has, keys } objects)
@@ -17600,6 +17644,12 @@ static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
   JSObject* o = asPtr<JSObject>(a[0]);
   if (o->flags & OBJ_PROXY)
     return rt->proxyGetOwnPropDesc(o, isSym(a[1]) ? a[1] : fromPtr(TAG_STR, rt->newString(rt->toString(a[1]))));
+  if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_REGEXP && !isSym(a[1])) {
+    if (rt->toString(a[1]) == "lastIndex") {
+      auto* re = static_cast<JSRegExp*>(o->nativeData);
+      return makeDataDesc(rt, fromNum((double)re->lastIndex), !(o->flags & OBJ_FROZEN), false, false);
+    }
+  }
   if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX) {
     JSVal bv = static_cast<JSPrimBox*>(o->nativeData)->val;
     if (isTag(bv, TAG_STR) && !isSym(a[1])) {
@@ -24784,6 +24834,7 @@ void JSRuntime::initBuiltins() {
                         {"has", natMapHas},
                         {"delete", natMapDelete},
                         {"clear", natMapClear},
+                        {"forEach", natMapForEach, 1},
                         {"entries", natMapEntries},
                         {"keys", natMapKeys},
                         {"values", natMapValues},
@@ -24793,15 +24844,16 @@ void JSRuntime::initBuiltins() {
   fnMapGet = getObjProp(mapProto, propGet);
   fnMapHas = getObjProp(mapProto, propHas);
   defBuiltAcc(mapProto, "size", natMapSize, false);
-  setBuiltinProp(mapProto, propSymIterator, mkFn(natMapIter));
+  // ES2015 §23.1.3.12: Map.prototype[@@iterator] === Map.prototype.entries
+  setBuiltinProp(mapProto, propSymIterator, getObjProp(mapProto, internProp("entries")));
   setBuiltinProp(mapProto, propSymToStringTag, fromPtr(TAG_STR, newString("Map", true)));
 
   addMethods(setProto, {{"add", natSetAdd},
                         {"has", natSetHas},
                         {"delete", natSetDelete},
                         {"clear", natSetClear},
+                        {"forEach", natSetForEach, 1},
                         {"values", natSetValues},
-                        {"keys", natSetValues},
                         {"entries", natSetEntries},
                         {"union", natSetUnion},
                         {"intersection", natSetIntersection},
@@ -24812,7 +24864,10 @@ void JSRuntime::initBuiltins() {
                         {"isDisjointFrom", natSetIsDisjointFrom}});
   fnSetHas = getObjProp(setProto, propHas);
   defBuiltAcc(setProto, "size", natSetSize, false);
-  setBuiltinProp(setProto, propSymIterator, mkFn(natSetIter));
+  // ES2015 §23.2.3.8 & §23.2.3.11: Set.prototype.keys === Set.prototype[@@iterator] === Set.prototype.values
+  JSVal setValuesFn = getObjProp(setProto, internProp("values"));
+  setBuiltinProp(setProto, internProp("keys"), setValuesFn);
+  setBuiltinProp(setProto, propSymIterator, setValuesFn);
   setBuiltinProp(setProto, propSymToStringTag, fromPtr(TAG_STR, newString("Set", true)));
 
   addMethods(reProto, {{"test", natReTest, 1}, {"exec", natReExec, 1}, {"compile", natReCompile, 2}, {"toString", natReToString, 0}});
@@ -25001,7 +25056,7 @@ void JSRuntime::initBuiltins() {
                               {"values", natUrlParamsValues},
                               {"forEach", natUrlParamsForEach}});
   defBuiltAcc(urlParamsProto, "size", natUrlParamsSize, false);
-  setBuiltinProp(urlParamsProto, propSymIterator, mkFn(natUrlParamsEntries));
+  setBuiltinProp(urlParamsProto, propSymIterator, getObjProp(urlParamsProto, internProp("entries")));
 
   addAccs(urlProto, {{"protocol", natUrlGetProtocol, natUrlSetProtocol},
                      {"username", natUrlGetUsername, nullptr},
@@ -25297,6 +25352,35 @@ void JSRuntime::initBuiltins() {
   intlSegCtor = mkHiddenCtor("Segmenter", natIntlSegCtor, intlSegProto);
   intlDispCtor = mkHiddenCtor("DisplayNames", natIntlDispCtor, intlDispProto);
   intlDurCtor = mkHiddenCtor("DurationFormat", natIntlDurCtor, intlDurProto);
+  auto natIntlSupportedLocalesOf = [](JSRuntime* r, JSVal, const JSVal* a, u32 n) -> JSVal {
+    JSArray* out = r->newArray(0);
+    if (n == 0 || a[0] == JS_UNDEF)
+      return fromPtr(TAG_ARR, out);
+    JSVal outV = fromPtr(TAG_ARR, out);
+    JSVal roots[2] = {outV, a[0]};
+    GcFrame gf{r->gcTop, roots, 2};
+    r->gcTop = &gf;
+    auto pushLoc = [&](const std::string& loc) {
+      if (loc.empty())
+        return;
+      JSVal sv = fromPtr(TAG_STR, r->newString(loc));
+      r->arrEnsure(out, out->len + 1);
+      out->data[out->len++] = sv;
+      out->flags |= ARR_HAS_HEAP;
+    };
+    if (isTag(a[0], TAG_STR)) {
+      pushLoc(r->toString(a[0]));
+    } else if (isTag(a[0], TAG_ARR)) {
+      JSArray* in = asPtr<JSArray>(a[0]);
+      for (u32 i = 0; i < in->len; ++i)
+        pushLoc(r->toString(r->arrGetAt(in, i)));
+    }
+    r->gcTop = gf.prev;
+    return outV;
+  };
+  for (JSClosure* ic : {intlNumCtor, intlDtCtor, intlColCtor, intlPlurCtor, intlListCtor,
+                        intlRtfCtor, intlSegCtor, intlDispCtor, intlDurCtor})
+    addMethod(ic->props, "supportedLocalesOf", natIntlSupportedLocalesOf);
   setBuiltinProp(intlObj, internProp("NumberFormat"), fromPtr(TAG_FUNC, intlNumCtor));
   setBuiltinProp(intlObj, internProp("DateTimeFormat"), fromPtr(TAG_FUNC, intlDtCtor));
   setBuiltinProp(intlObj, internProp("Collator"), fromPtr(TAG_FUNC, intlColCtor));
@@ -30675,7 +30759,8 @@ struct Compiler {
     }
   }
   static void hoistVarDecls(const Ast* n, std::vector<std::string>& out, int depth = 0, bool includeTopFn = false) {
-    if (!n || depth > 512 || n->kind == AstKind::Class)
+    if (!n || depth > 512 || n->kind == AstKind::Class ||
+        n->kind == AstKind::ExprStmt || n->kind == AstKind::Return || n->kind == AstKind::Throw)
       return;
     if (n->kind == AstKind::Func) {
       if (includeTopFn && !n->str.empty())
@@ -31565,11 +31650,22 @@ struct Compiler {
   void compileFuncExpr(const Ast* fnAst, bool isCtor = false,
                        const std::vector<FieldInit>* baseFields = nullptr,
                        const std::vector<FieldInit>* derivedFields = nullptr,
-                       bool isDerivedCtor = false) {
+                       bool isDerivedCtor = false, bool bindSelfName = false) {
+    u32 selfNameSlot = UINT32_MAX;
+    if (bindSelfName && !fnAst->str.empty()) {
+      fc->scopes.emplace_back();
+      selfNameSlot = allocLocal(fnAst->str, true, true, true, false);
+      fc->localInitDone[selfNameSlot] = true;
+      emit(BcOp::AllocUpval, selfNameSlot);
+    }
     JSProto* sub = compileFuncBody(fnAst, isCtor, baseFields, derivedFields, isDerivedCtor);
     u32 idx = (u32)fc->proto->subProtos.size();
     fc->proto->subProtos.push_back(sub);
     emit(BcOp::Closure, idx);
+    if (selfNameSlot != UINT32_MAX) {
+      emit(BcOp::StoreCell, selfNameSlot);
+      fc->scopes.pop_back();
+    }
   }
 
   [[gnu::noinline, gnu::cold]] void compileClass(const Ast* cl, bool asExpr) {
@@ -32695,10 +32791,10 @@ struct Compiler {
         emit(BcOp::Pop);
         VarRef vref{};
         if (!s->c) {
-          if (s->op != 0 && !fc->isGlobal) {
+          if (s->op != 0 && s->op != T_VAR && !fc->isGlobal) {
             bool cap = shouldBox(s->str);
             bool isConst = (s->op == T_CONST || s->op == T_USING || s->op == T_AWAIT_USING);
-            u32 vs = allocLocal(s->str, cap, isConst, s->op != T_VAR, true);
+            u32 vs = allocLocal(s->str, cap, isConst, true, true);
             if (cap)
               emit(BcOp::AllocUpval, vs);
             vref = {cap ? VarKind::Cell : VarKind::Local, vs};
@@ -32802,10 +32898,10 @@ struct Compiler {
       emit(BcOp::Pop);
       VarRef vref{};
       if (!s->c) {
-        if (s->op != 0 && !fc->isGlobal) {
+        if (s->op != 0 && s->op != T_VAR && !fc->isGlobal) {
           bool cap = shouldBox(s->str);
           bool isConst = (s->op == T_CONST || s->op == T_USING || s->op == T_AWAIT_USING);
-          u32 vs = allocLocal(s->str, cap, isConst, s->op != T_VAR, true);
+          u32 vs = allocLocal(s->str, cap, isConst, true, true);
           if (cap)
             emit(BcOp::AllocUpval, vs);
           vref = {cap ? VarKind::Cell : VarKind::Local, vs};
@@ -33729,7 +33825,7 @@ struct Compiler {
       return;
     }
     case AstKind::Func:
-      compileFuncExpr(e);
+      compileFuncExpr(e, false, nullptr, nullptr, false, true);
       return;
     case AstKind::Class:
       compileClass(e, true);
@@ -35098,7 +35194,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
 }
 
 JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
-  DepthGuard cdg(this, callDepth, 384);
+  DepthGuard cdg(this, callDepth, 2048);
   JSVal roots[2] = {fromPtr(TAG_OBJ, genObj), arg};
   GcFrame gf{gcTop, roots, 2};
   gcTop = &gf;
@@ -35416,7 +35512,7 @@ JSVal JSRuntime::dynImport(std::string_view reqPath) {
 
 JSVal JSRuntime::call(JSVal callee, JSVal thisVal, const JSVal* args, u32 argc) {
   checkStack();
-  if (callDepth >= 384)
+  if (callDepth >= 2048)
     throwRangeError("Maximum call stack size exceeded");
   if (isTag(callee, TAG_OBJ) && (asPtr<JSObject>(callee)->flags & OBJ_PROXY)) {
     ++callDepth;
@@ -35452,7 +35548,7 @@ JSVal JSRuntime::call(JSVal callee, JSVal thisVal, const JSVal* args, u32 argc) 
 
 JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal newTarget) {
   checkStack();
-  if (callDepth >= 384)
+  if (callDepth >= 2048)
     throwRangeError("Maximum call stack size exceeded");
   JSVal effNT = (newTarget != JS_UNDEF) ? newTarget : ctorVal;
   if (isTag(ctorVal, TAG_OBJ) && (asPtr<JSObject>(ctorVal)->flags & OBJ_PROXY)) {
@@ -35569,7 +35665,7 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
 
 JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc) {
   checkStack();
-  if (callDepth >= 384)
+  if (callDepth >= 2048)
     throwRangeError("Maximum call stack size exceeded");
   JSProto* proto = cl->proto;
   if (!proto->isStrict && !proto->isArrow && !isObjectLike(thisVal))
