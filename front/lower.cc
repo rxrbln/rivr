@@ -2992,9 +2992,15 @@ struct Lower {
       }
       return nullptr;
     }
-    res = sretDst && !halves(ret) ? sretDst : slotAt(newSlot(ret));
+    // (the last register may be wider than the rest of the object, which a slot has room for)
+    bool direct = sretDst && !halves(ret);
+    for (const AbiPiece& p : ps)
+      direct &= p.off + (p.size ? p.size : M.wordBits / 8) <= ret->size();
+    res = direct ? sretDst : slotAt(newSlot(ret));
     for (u32 k = 0; k < ps.n; k++)
       storePiece(res, rs[k], ps[k]);
+    if (sretDst && !direct)
+      copyMem(sretDst, res, ret, ret);
     return halves(ret) ? load(res, ret, typeClass(ret)) : res;
   }
 
