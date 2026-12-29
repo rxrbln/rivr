@@ -23,12 +23,17 @@
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
 #include <dlfcn.h>
 #endif
+#if defined(_WIN32) || (defined(__APPLE__) && !defined(RIVR_NO_DLOPEN))
+#define JIT_IMPORTS  // functions of shared libraries by name
+#endif
 #if defined(__APPLE__) && !defined(__x86_64__)
 #include <libkern/OSCacheControl.h>
 #endif
-#if !defined(_WIN32) && !defined(RIVR_NO_THREADS)
+#ifndef RIVR_NO_THREADS
 #define TLS_BLOCKS  // the thread-local variables of JIT code
+#ifndef _WIN32
 #include <pthread.h>
+#endif
 #endif
 
 const char* hostTarget() {
@@ -218,14 +223,15 @@ static void flushCode(u8* p, u64 n) {
 #endif
 }
 
-static std::atomic_flag jitDebugLock = ATOMIC_FLAG_INIT;
-struct DebugLock {
-  DebugLock() {
-    while (jitDebugLock.test_and_set(std::memory_order_acquire))
+struct SpinLock {
+  std::atomic_flag& f;
+  explicit SpinLock(std::atomic_flag& l) : f(l) {
+    while (f.test_and_set(std::memory_order_acquire))
       ;
   }
-  ~DebugLock() { jitDebugLock.clear(std::memory_order_release); }
+  ~SpinLock() { f.clear(std::memory_order_release); }
 };
+static std::atomic_flag jitDebugLock = ATOMIC_FLAG_INIT;
 
 static void gdbNotify(jit_code_entry* e, u32 action) {
   __jit_debug_descriptor.relevant_entry = e;
@@ -243,10 +249,28 @@ __declspec(dllimport) unsigned char __stdcall RtlAddFunctionTable(void*, unsigne
 __declspec(dllimport) unsigned char __stdcall RtlDeleteFunctionTable(void*);
 #endif
 }
+#endif
+
+#ifdef JIT_IMPORTS
+static void* libraryFunction(const char* lib, const char* name) {
+#ifdef _WIN32
+  void* h = LoadLibraryA(lib);
+  return h ? GetProcAddress(h, name) : nullptr;
+#else
+  void* h = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
+  return h ? dlsym(h, name) : nullptr;
+#endif
+}
+
+#endif
 
 // the address words at iat of the imported functions the code refers to
 // ("dll!function"), as the system's loader fills an image's
-static void bindImports(const Obj& o, u8* iat) {
+static void placeImports(Obj& o, u8* iat) {
+  o.iatSlot.resize(o.imports.n);
+  for (u32 k = 0; k < o.imports.n; k++)
+    o.iatSlot[k] = (u32)sizeof(void*) * k;
+#ifdef JIT_IMPORTS
   Vec<u8> used;
   used.resize(o.imports.n);
   for (const Reloc& r : o.relocs)
@@ -260,85 +284,133 @@ static void bindImports(const Obj& o, u8* iat) {
         fatal("%s: invalid import name (missing '!')", n.data());
       StrBuf dllName;
       dllName.put(svSub(n, 0, bang));
-      void* dll = LoadLibraryA(dllName.c_str());
-      void* f = dll ? GetProcAddress(dll, n.data() + bang + 1) : nullptr;
+      void* f = libraryFunction(dllName.c_str(), n.data() + bang + 1);
       if (!f)
         fatal("%s: this system has no such function", n.data());
       memcpy(iat + sizeof f * k, &f, sizeof f);
     }
-}
+#else
+  (void)iat;
+  if (o.imports.n)
+    fatal("%s: --jit cannot call functions of shared libraries on this system", S(o.imports[0]));
 #endif
+}
 
 #ifdef TLS_BLOCKS
+// a word of each thread; ended gets what a thread that ends has in it
+#ifdef _WIN32
+#define THREAD_CALL __stdcall
+#define BLOCK_CALL __cdecl  // what compile.cc calls it by, rivr's default another
+extern "C" {
+__declspec(dllimport) unsigned long __stdcall TlsAlloc();
+__declspec(dllimport) int __stdcall TlsFree(unsigned long);
+__declspec(dllimport) void* __stdcall TlsGetValue(unsigned long);
+__declspec(dllimport) int __stdcall TlsSetValue(unsigned long, void*);
+__declspec(dllimport) unsigned long __stdcall GetLastError();
+__declspec(dllimport) void __stdcall SetLastError(unsigned long);
+}
+struct ThreadWord {
+  unsigned long key = ~0ul;
+  int(__stdcall* release)(unsigned long) = TlsFree;
+  void*(__stdcall* read)(unsigned long) = TlsGetValue;
+  int(__stdcall* write)(unsigned long, void*) = TlsSetValue;
+  template <class F>
+  static bool find(F& f, const char* name) {
+    void* p = GetProcAddress(LoadLibraryA("kernel32.dll"), name);
+    memcpy(&f, &p, sizeof f);
+    return p;
+  }
+  // before Vista, without fiber-local storage, no thread's end is noticed
+  bool create(void(__stdcall* ended)(void*)) {
+    unsigned long(__stdcall * alloc)(void(__stdcall*)(void*));
+    if (find(alloc, "FlsAlloc"))
+      key = find(release, "FlsFree") && find(read, "FlsGetValue") && find(write, "FlsSetValue") ? alloc(ended) : ~0ul;
+    else
+      key = TlsAlloc();
+    return key != ~0ul;
+  }
+  void* get() const {
+    const unsigned long e = GetLastError();  // the program's, which read changes
+    void* p = read(key);
+    SetLastError(e);
+    return p;
+  }
+  bool set(void* p) const { return write(key, p); }
+  void drop() const { release(key); }
+};
+#else
+#define THREAD_CALL
+#define BLOCK_CALL
+struct ThreadWord {
+  pthread_key_t key;
+  bool create(void (*ended)(void*)) { return !pthread_key_create(&key, ended); }
+  void* get() const { return pthread_getspecific(key); }
+  bool set(void* p) const { return !pthread_setspecific(key, p); }
+  void drop() const { pthread_key_delete(key); }
+};
+#endif
+
 // the blocks of a program's thread-local variables, each in front of it its
 // links: a thread frees its own when it ends, the image those that are left
 struct TlsBlock {
   TlsBlock *next, *prev;
   struct TlsState* owner;
+  void* at;  // the allocation
 };
 struct TlsState {
-  pthread_key_t key;
-  pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  ThreadWord word;
+  std::atomic_flag lock = ATOMIC_FLAG_INIT;
   TlsBlock* blocks = nullptr;
-  u64 align, head;  // of an allocation, and the block's offset in it
 
-  explicit TlsState(u64 al) : align(std::max<u64>(al, alignof(TlsBlock))), head(alignUp(sizeof(TlsBlock), align)) {
-    if (pthread_key_create(&key, [](void* p) {
-          TlsBlock* b = (TlsBlock*)p - 1;
-          b->owner->drop(b);
-        }))
+  TlsState() {
+    if (!word.create(ended))
       fatal("no key left for the thread-local variables of JIT code");
   }
   ~TlsState() {
-    pthread_key_delete(key);
-    for (;;) {
-      pthread_mutex_lock(&lock);
-      TlsBlock* b = blocks;
-      if (b) {
-        blocks = b->next;
-        if (blocks)
-          blocks->prev = nullptr;
-      }
-      pthread_mutex_unlock(&lock);
-      if (!b)
-        break;
-      free((u8*)(b + 1) - head);
+    word.drop();
+    while (TlsBlock* b = blocks) {
+      blocks = b->next;
+      free(b->at);
     }
-    pthread_mutex_destroy(&lock);
   }
-  void drop(TlsBlock* b) {
-    pthread_mutex_lock(&lock);
-    (b->prev ? b->prev->next : blocks) = b->next;
-    if (b->next)
-      b->next->prev = b->prev;
-    pthread_mutex_unlock(&lock);
-    free((u8*)(b + 1) - head);
+  static void THREAD_CALL ended(void* p) {
+    TlsBlock* b = (TlsBlock*)p - 1;
+    {
+      SpinLock hold(b->owner->lock);
+      (b->prev ? b->prev->next : b->owner->blocks) = b->next;
+      if (b->next)
+        b->next->prev = b->prev;
+    }
+    free(b->at);
   }
   void* add(const JitTls* t) {
-    void* p;
-    if (posix_memalign(&p, (size_t)align, (size_t)(head + t->size)))
+    const u64 align = std::max<u64>(t->align, alignof(TlsBlock));
+    void* at = malloc((size_t)(sizeof(TlsBlock) + align + t->size));
+    if (!at)
       fatal("no memory for the thread-local variables of JIT code");
-    u8* v = (u8*)p + head;
+    u8* v = (u8*)alignUp((u64)(uintptr_t)at + sizeof(TlsBlock), align);
     if (t->filled)
       memcpy(v, t->init, t->filled);
     memset(v + t->filled, 0, t->size - t->filled);
     TlsBlock* b = (TlsBlock*)v - 1;
     b->prev = nullptr;
     b->owner = this;
-    pthread_mutex_lock(&lock);
-    b->next = blocks;
-    if (blocks)
-      blocks->prev = b;
-    blocks = b;
-    pthread_mutex_unlock(&lock);
-    if (pthread_setspecific(key, v))
+    b->at = at;
+    {
+      SpinLock hold(lock);
+      b->next = blocks;
+      if (blocks)
+        blocks->prev = b;
+      blocks = b;
+    }
+    if (!word.set(v))
       fatal("no memory for the thread-local variables of JIT code");
     return v;
   }
 };
-static void* tlsBlock(const JitTls* t) {
+static void* BLOCK_CALL tlsBlock(const JitTls* t) {
   TlsState* s = (TlsState*)t->state;
-  void* p = pthread_getspecific(s->key);
+  void* p = s->word.get();
   return p ? p : s->add(t);
 }
 #endif
@@ -463,7 +535,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
       u8* p = o.data.p + o.dataOff[g];
       JitTls t;
       memcpy(&t, p, sizeof t);
-      t.state = tls = new TlsState(t.align);
+      t.state = tls = new TlsState;
       memcpy(p, &t, sizeof t);
     }
 #endif
@@ -675,7 +747,8 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
     fatal("cannot map %llu bytes for JIT code", (unsigned long long)size);
   base = (u8*)p;
   u64 extGotOff = roSize + rwSize;
-  u64 extGotSize = alignUp((u64)gotEnt * extFns.n, page);
+  const u64 iatOff = extGotOff + (u64)gotEnt * extFns.n;
+  u64 extGotSize = alignUp(iatOff + sizeof(void*) * o.imports.n, page) - extGotOff;
   dataSize = extGotOff + extGotSize;
   if (dataSize) {
     auto near = [&](void* dp) {
@@ -704,6 +777,8 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   L.dataVA = L.roVA + roSize;
   L.bssVA = alignUp(L.dataVA + o.data.n, bssAl);
   L.loadVA = L.roVA;
+  L.iatVA = L.roVA + iatOff;
+  placeImports(o, dataBase + iatOff);
   link(o, T, L);
   patchExt(L.roVA + extGotOff, dataBase + extGotOff);
   if (debug || o.ehSyms >= 0)
@@ -788,13 +863,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   base = (u8*)p;
   L = layoutAt(o, (u64)(uintptr_t)base, page);
   L.iatVA = (u64)(uintptr_t)base + iatOff;
-#ifndef _WIN32
-  if (o.imports.n)
-    fatal("%s: --jit cannot call functions of shared libraries on this system", S(o.imports[0]));
-#endif
-  o.iatSlot.resize(o.imports.n);
-  for (u32 k = 0; k < o.imports.n; k++)
-    o.iatSlot[k] = (u32)sizeof(void*) * k;
+  placeImports(o, base + iatOff);
   link(o, T, L);
   patchExt((u64)(uintptr_t)base + extGotOff, base + extGotOff);
   // the unwinder of a frame table names the frames from the image's symbols
@@ -816,9 +885,6 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
     memcpy(base + xdataOff, xdata.p, xdata.n);
   if (pdata.n)
     memcpy(base + pdataOff, pdata.p, pdata.n);
-#ifdef _WIN32
-  bindImports(o, base + iatOff);
-#endif
 #ifdef _WIN64
   // the system unwinds through the code's frames by its function table
   if (pdata.n && RtlAddFunctionTable(base + pdataOff, pdata.n / PE_FUNCTION, (u64)(uintptr_t)base))
@@ -833,7 +899,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
 #endif
   if (!debug)
     return;
-  DebugLock lock;
+  SpinLock lock(jitDebugLock);
   jit_code_entry* e = new jit_code_entry{__jit_debug_descriptor.first_entry, nullptr,
                                          (const char*)symfile.p, symfile.n};
   if (e->next_entry)
@@ -845,7 +911,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
 
 JitImage::~JitImage() {
   if (entry) {
-    DebugLock lock;
+    SpinLock lock(jitDebugLock);
     jit_code_entry* e = (jit_code_entry*)entry;
     if (e->prev_entry)
       e->prev_entry->next_entry = e->next_entry;

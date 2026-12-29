@@ -339,8 +339,11 @@ struct Sel : ISel {
   // address of data: TOC-relative (64-bit), absolute or PC-relative (32-bit
   // pic, its bcl uses LR, saved like for calls)
   RIVR_NOINLINE void la(u32 d, u32 sym, bool func = false) {
-    putSym(func ? P_LAF : P_LA, d, sym);
-    if (w32 && pic)
+    const bool tls = !func && M.globals[sym].tls;
+    putSym(func ? P_LAF : tls ? P_TLS
+                              : P_LA,
+           d, sym);
+    if (w32 && pic && !tls)
       mf.hasCalls = true;
   }
   RIVR_NOINLINE void poolLoad(u32 d, u64 bits, bool single) {

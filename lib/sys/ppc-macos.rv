@@ -377,6 +377,46 @@ pub fn __rv_libraries(*Libraries l, *isize stack) {
     }
 }
 
+// a program's thread-local variables: their first bytes, the number of those and
+// of all, the alignment, the key of each thread's block + 1
+struct Variables {
+    *u8 init;
+    usize filled, size, align, key;
+}
+
+// a thread's block, which has the address of its allocation in front of it
+pub fn usize __rv_tp(*Variables v) {
+    usize key = atomic_load(&v.key);
+    if key == 0 {
+        usize made = 0;
+        if (syscall("/usr/lib/libSystem.B.dylib!pthread_key_create", &made,
+                free_block as usize) as i32 != 0)
+            syscall("/usr/lib/libSystem.B.dylib!abort");
+        key = atomic_cmpxchg(&v.key, 0 as usize, made + 1);
+        if (key == 0)
+            key = made + 1;
+        else
+            syscall("/usr/lib/libSystem.B.dylib!pthread_key_delete", made);
+    }
+    usize block = syscall("/usr/lib/libSystem.B.dylib!pthread_getspecific", key - 1) as usize;
+    if block == 0 {
+        usize at = syscall("/usr/lib/libSystem.B.dylib!calloc", 1,
+            v.size + v.align + sizeof(usize)) as usize;
+        block = (at + sizeof(usize) + v.align - 1) & ~(v.align - 1);
+        if (at == 0 || syscall("/usr/lib/libSystem.B.dylib!pthread_setspecific", key - 1,
+                block) as i32 != 0)
+            syscall("/usr/lib/libSystem.B.dylib!abort");
+        *((block - sizeof(usize)) as *usize) = at;
+        for (usize i = 0; i < v.filled; i += 1)
+            (block as *u8)[i] = v.init[i];
+    }
+    block
+}
+
+fn free_block(usize block) {
+    syscall("/usr/lib/libSystem.B.dylib!free", *((block - sizeof(usize)) as *usize));
+}
+
 struct PollFd {
     i32 fd;
     i16 events, revents;

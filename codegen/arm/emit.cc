@@ -85,13 +85,16 @@ static bool isStore(u16 op) {
   return (op >= STRB && op <= STRX) || op == STRS || op == STRD || op == STRQ || (op >= STPW && op <= STPQ) || op == STRHF;
 }
 
-// R_AARCH64_CALL26, JUMP26, TLSLE_ADD_TPREL_HI12 and LO12_NC, ABS32,
+// R_AARCH64_CALL26, JUMP26, TLSLE_ADD_TPREL_HI12 and LO12_NC,
+// TLSIE_ADR_GOTTPREL_PAGE21 and LD64_GOTTPREL_LO12_NC, ABS32,
 // ADR_PREL_PG_HI21, ADD_ABS_LO12_NC, LDST8, 16, 32, 64 and 128_ABS_LO12_NC
 static const RelocRow relocRows[] = {
     {REL_CALL26, 0, 283, 0x3ffffff, 2},
     {REL_JUMP26, 0, 282, 0x3ffffff, 2},
     {REL_TLSLE, 0, 549, 0xfff << 10, 12},
     {REL_TLSLE, 4, 551, 0xfff << 10},
+    {REL_TLSIE, 0, 541},
+    {REL_TLSIE, 4, 542},
     {REL_ABS32, 0, 258, ~0u},
     {REL_ADRP, 0, 275, 3u << 29, 12},
     {REL_ADRP, 0, 0, 0x7ffff << 5, 14},
@@ -996,8 +999,8 @@ static bool reach26(i64 d) { return d >= -(1 << 27) && d < (1 << 27); }
 
 namespace {
 struct A64Emitter : Emitter {
-  bool macos, lse, pic;
-  A64Emitter(MFunc& fn, Obj& ob, bool m, bool l, bool p) : Emitter(fn, ob), macos(m), lse(l), pic(p) {}
+  bool macos, lse, pic, gottprel;
+  A64Emitter(MFunc& fn, Obj& ob, const ARM& t) : Emitter(fn, ob), macos(t.macho), lse(t.ext & (EXT_LSE | EXT_FP16 | EXT_SVE)), pic(t.pic), gottprel(t.pic && t.object) {}
   // loops start a 32-byte fetch block
   u32 loopAlign() override { return 32; }
   u32 loopPad() override { return 28; }
@@ -1561,8 +1564,14 @@ struct A64Emitter : Emitter {
       b32(0xF9400000 | E(m.r[0]) << 5 | E(m.r[0]));  // ldr
       break;
     case P_TLS:
-      if (macos || pic)
-        fatal("TLS is only supported in non-PIC AArch64 Linux ELF");
+      if (gottprel) {
+        reloc(REL_TLSIE, RS_DATA, m.sym);
+        b32(0x90000000 | E(m.r[0]));                               // adrp xD, :gottprel:sym
+        b32(0xF9400000 | E(m.r[0]) << 5 | E(m.r[0]));              // ldr xD, [xD, :gottprel_lo12:sym]
+        b32(0xD53BD040 | X15);                                     // mrs x15, tpidr_el0
+        b32(0x8B000000 | X15 << 16 | E(m.r[0]) << 5 | E(m.r[0]));  // add xD, xD, x15
+        break;
+      }
       b32(0xD53BD040 | E(m.r[0]));  // mrs xD, tpidr_el0
       reloc(REL_TLSLE, RS_DATA, m.sym);
       b32(0x91400000 | E(m.r[0]) << 5 | E(m.r[0]));  // add xD, xD, #:tprel_hi12:sym
@@ -1605,7 +1614,7 @@ struct A64Emitter : Emitter {
 }  // namespace
 
 void ARM::emit(MFunc& f, Obj& o) {
-  A64Emitter e(f, o, macho, ext & (EXT_LSE | EXT_FP16 | EXT_SVE), pic);
+  A64Emitter e(f, o, *this);
   e.run();
 }
 
@@ -1658,11 +1667,6 @@ void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     putWords(o.text, krnlExit);
     return;
   }
-  if (o.ir->tlsStart >= 0) {
-    put32(o.text, 0x910003E0);  // mov x0, sp
-    o.relocs.push(Reloc{o.text.n, REL_CALL26, RS_FUNC, (u32)o.ir->tlsStart, 0});
-    put32(o.text, 0x94000000);
-  }
   if (args) {
     put32(o.text, 0xF94003E0);  // ldr x0, [sp]: argc
     put32(o.text, 0x910023E1);  // add x1, sp, 8: argv
@@ -1688,10 +1692,9 @@ u64 ARM::relocValue(const Obj& o, const Reloc& r, u64 P, u64 S) {
     return d;
   }
   if (r.kind == REL_TLSLE) {
-    d = alignUp(16, o.tlsAlign ? o.tlsAlign : 1) + (S - o.tdataVA);
-    if (d >= (1ull << 24))
+    if (S >= (1ull << 24))
       fatal("TLS relocation out of range");
-    return d;
+    return S;
   }
   if (r.kind >= REL_LO12) {
     if (S & ((1u << (r.kind - REL_LO12)) - 1))

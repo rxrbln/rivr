@@ -219,6 +219,8 @@ static const RelocRow relocRows[] = {
     {REL_PCREL_LR, 4, 14, 0, 0, 0, 16},
     {REL_ABS_LR, 0, 2},
     {REL_ABS_LR, 4, 6},
+    {REL_TPREL_LR, 0, 154},
+    {REL_TPREL_LR, 4, 158},
 };
 
 HPPA::HPPA(bool wide, bool k) : w64(wide), krnl(k) {
@@ -235,6 +237,8 @@ HPPA::HPPA(bool wide, bool k) : w64(wide), krnl(k) {
   dwarfSP = SP;
   dwarfRA = RP;
   cc = w64 ? CC_PA64 : CC_PA32;
+  if (!w64 && !krnl)  // ble 0xe0(%sr2, %r0): the kernel's gateway page; nop
+    tls = {"asm volatile(0xe40081c0 as u32, 0x08000240 as u32 : : \"r26\"(tp) : \"r31\");", 90, 8, 0, 18};
   // bl's 17-bit word displacement, less the pc's 8 and a stub's own way
   // (hppa64: b,l reaches 8 MB but writes rp, tail calls are bl)
   callReach = 262144 - 64;
@@ -650,7 +654,7 @@ struct HppaEmitter : Emitter {
     d.call = clob;
     d.load = (m.op >= LDB && m.op <= LDD) || m.op == FLDW || m.op == FLDD;
     d.store = (m.op >= STB && m.op <= STD) || m.op == FSTW || m.op == FSTD;
-    d.slot = !d.barrier && !(m.flags & MF_DATA) && m.op != PREFETCH && m.op != P_LA && m.op != P_LAF && m.op != P_LAB;
+    d.slot = !d.barrier && !(m.flags & MF_DATA) && m.op != PREFETCH && m.op != P_LA && m.op != P_LAF && m.op != P_LAB && m.op != P_TLS;
     if ((m.cfi & ~(CFI_DEF | CFI_REMEMBER)) || ((m.cfi & CFI_DEF) && m.imm > 0))
       d.slot = false;
     for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
@@ -1237,6 +1241,12 @@ struct HppaEmitter : Emitter {
       b32(ldil(d, 0));
       b32(ldo(d, d, 0));
       break;
+    case P_TLS:
+      b32(0x000008A0u | 27u << 21 | d);  // mfctl %cr27, d
+      reloc(REL_TPREL_LR, RS_DATA, m.sym);
+      b32(addil(d, 0));
+      b32(ldo(R1, d, 0));
+      break;
     // 32-bit: bl .+8 links the address of the instruction after its delay
     // slot, the privilege level in the low two bits; hppa64: mfia
     case P_LAB: {
@@ -1529,7 +1539,7 @@ const char* HPPA::regName(u32 r, char* buf) {
 }
 
 u8 HPPA::symKind(u16 op) {
-  return stdSymKind(op, op == P_J || op == CMPB || op == CMPIB || op == ADDIB || op == FBR || op == P_LAB, P_CALL, P_TAIL, P_LAF, P_LA);
+  return stdSymKind(op, op == P_J || op == CMPB || op == CMPIB || op == ADDIB || op == FBR || op == P_LAB, P_CALL, P_TAIL, P_LAF, P_LA, op == P_TLS);
 }
 
 }  // namespace hppa

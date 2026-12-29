@@ -54,6 +54,8 @@ static const RelocRow relocRows[] = {
     {REL_PCREL_HA_LO, 4, 250, 0xffff, 0, 0, 8, RR_HALF},
     {REL_TOC_HA_LO, 0, 50, 0xffff, 16, 0x8000, 0, RR_HALF},
     {REL_TOC_HA_LO, 4, 48, 0xffff, 0, 0, 0, RR_HALF},
+    {REL_TPREL_HA_LO, 0, 72, 0xffff, 16, 0x8000, 0, RR_HALF},
+    {REL_TPREL_HA_LO, 4, 70, 0xffff, 0, 0, 0, RR_HALF},
     {REL_TOC_HA_DS, 0, 50, 0xffff, 16, 0x8000, 0, RR_HALF},
     {REL_TOC_HA_DS, 4, 64, 0xfffc, 2, 0, 0, RR_HALF},
 };
@@ -91,8 +93,10 @@ PPC::PPC(bool be, bool word32, bool krnl, bool macos) : w32(word32), krnl(krnl) 
   mulImm = 16;
   elfAbs32 = 1;               // R_PPC_ADDR32, R_PPC64_ADDR32
   elfAbsWord = w32 ? 1 : 38;  // R_PPC64_ADDR64
-  elfRelative = 22;           // R_PPC_RELATIVE, R_PPC64_RELATIVE (32-bit: with pic)
-  elfFlags = w32 ? 0 : 2;     // ELFv2 ABI for 64-bit
+  elfTlsWord = 78;            // R_PPC_DTPREL32, R_PPC64_DTPREL64
+  elfTlsBias = 0x8000;
+  elfRelative = 22;        // R_PPC_RELATIVE, R_PPC64_RELATIVE (32-bit: with pic)
+  elfFlags = w32 ? 0 : 2;  // ELFv2 ABI for 64-bit
   gpSym = w32 ? nullptr : ".TOC.";
   pageSize = krnl ? 4096 : 0x10000;
   // cache lines of the 603e and 7400 (their user's manuals), of POWER4 and
@@ -133,6 +137,8 @@ PPC::PPC(bool be, bool word32, bool krnl, bool macos) : w32(word32), krnl(krnl) 
   addRange(RC_VEC, V0 + 20, V0 + 31, false, true, -1);
   setScratch(RC_VEC, V0, V0 + 1, 3);
   if (!krnl) {
+    if (!macos)
+      tls = {w32 ? "asm volatile(0x7c621b78 as u32 : : \"r3\"(tp));" : "asm volatile(0x7c6d1b78 as u32 : : \"r3\"(tp));", 90, 0, 0x7000};  // mr r2 (r13), r3
     // r0 is the emitter's scratch; r11-r12 are ri.scratch / ELFv2 TOC
     setRange(ri.localRegs, R3, R3 + 7);
     setRange(ri.localRegs, F0 + 1, F0 + 13);
@@ -359,6 +365,7 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
                                             : 0;
     break;
   case P_LA:
+  case P_TLS:
   case P_LAF:
   case P_LAI:
   case P_LAB: s.slots = 2; break;
@@ -1084,6 +1091,11 @@ struct PpcEmitter : Emitter {
       b32(dform(15, d, d, 0));
       b32(dform(14, d, d, 0));
       break;
+    case P_TLS:
+      reloc(REL_TPREL_HA_LO, RS_DATA, m.sym);
+      b32(dform(15, d, w32 ? (u32)R2 : 13u, 0));
+      b32(dform(14, d, d, 0));
+      break;
     case P_LAI:
       reloc(REL_ADDR_HA_LO, RS_IMPORT, m.sym);
       b32(dform(15, d, 0, 0));
@@ -1264,7 +1276,7 @@ u64 PPC::relocValue(const Obj& o, const Reloc& r, u64 P, u64 S) {
   }
   // absolute 32-bit addresses wrap, PC-relative ones are from the mflr,
   // TOC-relative ones from the TOC pointer, the start of the text (LS_GP)
-  if (r.kind == REL_ADDR_HA_LO)
+  if (r.kind == REL_ADDR_HA_LO || r.kind == REL_TPREL_HA_LO)
     return S;
   i64 d = (i64)(S - (r.kind == REL_PCREL_HA_LO ? P - 4 : P - r.off));
   if (d < INT32_MIN || d > INT32_MAX - 0x8000)
@@ -1288,7 +1300,7 @@ const char* PPC::regName(u32 r, char* buf) {
   return buf;
 }
 
-u8 PPC::symKind(u16 op) { return stdSymKind(op, op == P_J || op == BC || op == P_LAB, P_CALL, P_TAIL, P_LAF, P_LA); }
+u8 PPC::symKind(u16 op) { return stdSymKind(op, op == P_J || op == BC || op == P_LAB, P_CALL, P_TAIL, P_LAF, P_LA, op == P_TLS); }
 
 }  // namespace ppc
 

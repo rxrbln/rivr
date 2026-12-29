@@ -1821,7 +1821,7 @@ void i386Regparm(IRModule& M) {
     for (const ArgLoc& l : f->abi.locs)
       vec |= l.vec != 0;
     if (vec || f->exported || !f->blocks.n || (M.hasMain && f->index == M.mainIdx) ||
-        (M.tlsStart >= 0 && f->index == (u32)M.tlsStart) || f->cConv || esc[f->index] ||
+        f->cConv || esc[f->index] ||
         f->sret || f->variadic || (f->abi.pop && !M.pe) || !f->abi.locs.n)
       continue;
     i386Regs(f->abi, 3, false);

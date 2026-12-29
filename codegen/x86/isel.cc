@@ -526,7 +526,7 @@ struct Sel : ISel {
   void selFConst(u32 d, Inst* i) override { fconst(d, i); }
   bool globalViaGot(u32 index) const {
     if (T->macho)
-      return T->object && M.globals[index].undef;
+      return T->object && (M.globals[index].undef || M.globals[index].sect == Global::TLV);
     return picObject && !M.globals[index].hidden && (M.globals[index].exported || M.globals[index].undef);
   }
   u32 selSym(Inst* i) override {
@@ -6173,7 +6173,6 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     s.cw = s.pc || conv;
   }
   s.vecUsed = vec;
-  s.supportsTls = tls.set;
   bool mm = ext & (EXT_MMX | EXT_3DNOW);
   s.vec = mm ? vecForms : vecForms + N3DNOW;
   s.nvec = mm ? NVEC - NSSEF : NVEC - N3DNOW;

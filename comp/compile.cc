@@ -246,7 +246,7 @@ void preludeSoft(StrBuf& s, u32 wordBits, bool mul, bool wideMul, bool div, bool
 void preludeDiv64(StrBuf& s, bool recip);
 void preludeAtomic64(StrBuf& s);
 void preludeFloat(StrBuf& s, bool sqrt, bool fma, bool round);
-void preludeTls(StrBuf& s, const char* set, u32 mmap, i32 head, u32 W);
+void preludeTls(StrBuf& s, const TlsAbi& t, u32 W);
 void preludeSoftFloat(StrBuf& s, bool w64);
 #endif
 
@@ -385,7 +385,7 @@ static void reachRoots(IRModule& M, bool object, bool helpers, Vec<u8>& live, Ve
       if (S(f->name) == std::string_view(M.argsFn))
         argsFn = f;
   for (IRFunc* f : M.funcs)
-    if ((M.hasMain && f->index == M.mainIdx) || (i32)f->index == M.tlsStart || (i32)f->index == M.tlsBlock || (object ? f->exported && (!f->weak || f->replaceable) : argsFn && f == argsFn) ||
+    if ((M.hasMain && f->index == M.mainIdx) || ((i32)f->index == M.tlsBlock && f->blocks.n != 1) || (object ? f->exported && (!f->weak || f->replaceable) : argsFn && f == argsFn) ||
         (helpers && f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>")) {
       live[f->index] = 1;
       work.push(f->index);
@@ -841,9 +841,9 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
     extern const char* preludeHalf;
     addSrc(preludeHalf);
   }
-  if (T.tls.set) {
+  if (T.tls.any()) {
     StrBuf tls;
-    preludeTls(tls, T.tls.set, T.tls.mmap, T.tls.head, T.ptrBits());
+    preludeTls(tls, T.tls, T.ptrBits());
     addBuf(tls);
   }
   if (T.softFloat || T.softDouble) {
@@ -870,7 +870,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.trap = T.trap;
   M.trapBytes = T.trapBytes;
   M.interpose = opt.object && T.pic && !T.pe && !T.macho;
-  M.dynamic = (opt.shared || opt.dynamic) && !T.pe && !T.macho && pltRelocType(T);
+  M.dynamic = (opt.shared || opt.dynamic) && !T.pe && !(T.macho && (opt.shared || T.jit)) && pltRelocType(T);
   M.bigEndian = T.bigEndian;
   M.debug = opt.debug;
   M.abiExt = T.abiExt;
@@ -1390,20 +1390,14 @@ static void checkPureConstFunc(const IRModule& M, IRFunc* f, const Vec<u32>* scc
   }
 }
 
-// The variables' addresses in the calling thread's block (layoutTls). One call
-// for them, in the nearest block that dominates all uses and is in no loop.
-RIVR_NOINLINE static void lowerTls(IRModule& M, IRFunc* f) {
-  Vec<Inst*> vars;
-  for (Block* b : f->blocks)
-    for (Inst* i : b->insts)
-      if (!i->dead && i->op == Op::Global && M.globals[(u32)i->imm].tls)
-        vars.push(i);
-  if (!vars.n)
-    return;
-  ensureDominators(f);
+// Thread-local variables' addresses, all in one block (layoutTls) or, on Mach-O,
+// all of one variable (tlvDescriptors): one call for them, in the nearest block
+// that dominates all uses and is in no loop.
+static void callTls(IRModule& M, IRFunc* f, Inst** vars, u32 n) {
   auto up = [&](Block* b) { return f->blocks[(u32)f->domIdom[b->id]]; };
   Block* at = nullptr;
-  for (Inst*& i : vars) {
+  for (u32 v = 0; v < n; v++) {
+    Inst*& i = vars[v];
     bool used = false;
     for (const Inst* u : i->users)
       used |= u->op != Op::DbgValue;
@@ -1453,21 +1447,57 @@ RIVR_NOINLINE static void lowerTls(IRModule& M, IRFunc* f) {
       k = j;
       break;
     }
-  Inst* desc = f->emitAt(at, k, Op::Global);
-  desc->imm = M.tlsDesc;
-  Inst* block = f->emitAt(at, k + 1, Op::Call, IT_W, IRFunc::zeroLoc, desc);
-  block->imm = M.tlsBlock;
-  for (Inst* i : vars) {
+  Inst* desc = M.tlsDesc < 0 && M.tlvSig < 0 ? nullptr : f->emitAt(at, k++, Op::Global);
+  Inst* block = nullptr;
+  if (M.tlvSig >= 0) {
+    while (!*vars)
+      vars++, n--;
+    desc->imm = M.tlsAt[(u32)(*vars)->imm];
+    Inst* fn = f->emitAt(at, k++, Op::Load, IT_W, IRFunc::zeroLoc, desc);
+    fn->size = (u8)(M.ptrBits / 8);
+    block = f->emitAt(at, k++, Op::CallInd, IT_W, IRFunc::zeroLoc, fn);
+    addArg(block, desc);
+    block->imm = M.tlvSig;
+  } else {
+    if (desc)
+      desc->imm = M.tlsDesc;
+    const IRFunc& get = *M.funcs[(u32)M.tlsBlock];
+    if (get.blocks.n == 1) {  // a few instructions, in place of a call
+      Vec<Inst*> map;
+      map.resize(get.nextId);
+      for (Inst* x : get.blocks[0]->insts) {
+        if (x->op == Op::Ret)
+          block = map[x->args[0]->id];
+        else if (x->op == Op::Arg)
+          map[x->id] = desc;
+        else if (!x->dead && x->op != Op::DbgValue) {
+          Inst* c = map[x->id] = irCloneInst(f, x, at);
+          c->loc = IRFunc::zeroLoc;
+          for (Inst* a : x->args)
+            addArg(c, map[a->id]);
+          at->insts.insert(k++, c);
+        }
+      }
+    } else {
+      block = f->emitAt(at, k++, Op::Call);
+      if (desc)
+        addArg(block, desc);
+      block->imm = M.tlsBlock;
+    }
+  }
+  for (u32 v = 0; v < n; v++) {
+    Inst* i = vars[v];
     if (!i)
       continue;
-    i64 off = M.tlsAt[(u32)i->imm];
-    if (!off) {
+    i64 off = M.tlvSig >= 0 ? 0 : M.tlsPtr ? i->imm
+                                           : M.tlsAt[(u32)i->imm];
+    if (!off && !M.tlsPtr) {
       replaceAllUses(i, block);
       killInst(i);
       continue;
     }
     // the variable's instruction in place: a function may have many
-    Inst* o = f->emitAt(at, k + 2, Op::Const);
+    Inst* o = f->emitAt(at, k, M.tlsPtr ? Op::Global : Op::Const);
     o->imm = off;
     i->op = Op::Add;
     i->imm = 0;
@@ -1476,8 +1506,27 @@ RIVR_NOINLINE static void lowerTls(IRModule& M, IRFunc* f) {
   }
 }
 
+RIVR_NOINLINE static void lowerTls(IRModule& M, IRFunc* f) {
+  Vec<Inst*> vars;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && i->op == Op::Global && M.globals[(u32)i->imm].tls)
+        vars.push(i);
+  if (!vars.n)
+    return;
+  ensureDominators(f);
+  if (M.tlvSig < 0)
+    return callTls(M, f, vars.p, vars.n);
+  std::stable_sort(vars.p, vars.p + vars.n, [](const Inst* a, const Inst* b) { return a->imm < b->imm; });
+  for (u32 k = 0, e; k < vars.n; k = e) {
+    for (e = k + 1; e < vars.n && vars[e]->imm == vars[k]->imm;)
+      e++;
+    callTls(M, f, vars.p + k, e - k);
+  }
+}
+
 static void expandFunc(IRModule& M, IRFunc* f, u32 optLevel) {
-  if (M.tlsBlock >= 0)
+  if (M.tlsBlock >= 0 || M.tlvSig >= 0)
     lowerTls(M, f);
   expand(M, f);
   tidyExpanded(M, f, optLevel);
@@ -1493,19 +1542,22 @@ static void expandFunc(IRModule& M, IRFunc* f, u32 optLevel) {
     demoteOverPads(M, f);
 }
 
+// the C runtime starts the program: objects for macOS and, without rivr's runtime, for Windows
+static bool cRuntime(const IRModule& M, const Target& T, const CompileOptions& opt) {
+  if (!opt.object || !(T.pe || T.macho))
+    return false;
+  for (const IRFunc* f : M.funcs)
+    if (T.pe && T.argsFn && S(f->name) == std::string_view(T.argsFn))
+      return false;
+  return true;
+}
+
 static void initObj(IRModule& M, Target& T, const CompileOptions& opt, Obj& o) {
   o.ir = &M;
   for (Sym s : M.imports)
     o.imports.push(s);
   o.funcs.resize(M.funcs.n);
-  // an object for Windows without rivr's runtime starts by the C runtime's mainCRTStartup
-  bool stub = opt.startStub && M.hasMain;
-  if (stub && opt.object && T.pe) {
-    stub = false;
-    for (IRFunc* f : M.funcs)
-      stub |= T.argsFn && S(f->name) == std::string_view(T.argsFn);
-  }
-  if (stub) {
+  if (opt.startStub && M.hasMain && !cRuntime(M, T, opt)) {
     o.startOff = o.text.n;
     T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);
     o.startSize = o.text.n - o.startOff;
@@ -1716,17 +1768,6 @@ RIVR_NOINLINE static void compileBatch(IRModule& M, Target& T, const CompileOpti
   }
 }
 
-// a program whose live functions call none of the libraries' needs no dynamic linker
-static void dropImports(IRModule& M, const Vec<u8>& live) {
-  for (IRFunc* f : M.funcs)
-    if (M.imports.n && live[f->index])
-      for (Block* b : f->blocks)
-        for (Inst* i : b->insts)
-          if (!i->dead && i->op == Op::Syscall && i->ptr)
-            return;
-  M.imports.clear();
-}
-
 // the small writable globals the code uses are placed around gp, the
 // smallest first, as many as the window holds
 RIVR_NOINLINE static void nearGlobals(IRModule& M, const Target& T, const Vec<u8>& done, Obj& o) {
@@ -1740,17 +1781,25 @@ RIVR_NOINLINE static void nearGlobals(IRModule& M, const Target& T, const Vec<u8
             for (const Inst* a : i->args)
               if (a->op == Op::Global)
                 used[(u32)a->imm] = 1;
+  // the padding before the first one and what is between data and zeroed data
+  u64 gap = SECT_ALIGN, al = 0;
+  for (const Global& g : M.globals)
+    if (g.sect == Global::TDATA)
+      gap += alignUp(g.size, g.align) + g.align;
+    else if (g.sect == Global::BSS && g.align > SECT_ALIGN)
+      al = std::max<u64>(al, g.align);
+  gap += al;
+  const bool zeroed = gap <= T.gpWindow / 2;
   Vec<Pair<u64, u32>> small;
   for (u32 g = 0; g < M.globals.n; g++) {
     const Global& gl = M.globals[g];
-    if (used[g] && !gl.section && (gl.sect == Global::BSS || gl.sect == Global::DATA) && gl.align <= SECT_ALIGN)
+    if (used[g] && !gl.section && (gl.sect == Global::DATA || (gl.sect == Global::BSS && zeroed)) && gl.align <= SECT_ALIGN)
       small.push(Pair<u64, u32>{alignUp(gl.size, gl.align), g});
   }
   std::sort(small.p, small.p + small.n, [](const Pair<u64, u32>& a, const Pair<u64, u32>& b) {
     return a.first != b.first ? a.first < b.first : a.second < b.second;
   });
-  // the padding before the first one and between data and zeroed data
-  u64 room = T.gpWindow - 2 * SECT_ALIGN;
+  u64 room = T.gpWindow - SECT_ALIGN - (zeroed ? gap : 0);
   for (const Pair<u64, u32>& s : small) {
     if (s.first > room)
       break;
@@ -1792,8 +1841,10 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
   u32 nexport = 0;
   if (lib)
     for (u32 gi = 0; gi < M.globals.n; gi++)
-      if ((M.globals[gi].exported && (!M.globals[gi].weak || M.globals[gi].keep)) || M.globals[gi].section)
+      if ((M.globals[gi].exported && (!M.globals[gi].weak || M.globals[gi].keep)) || M.globals[gi].section || M.globals[gi].sect == Global::INITS)
         use(gi);
+  if (M.tlsDir >= 0)
+    use((u32)M.tlsDir);
   // the MIPS GOT: its reserved words and the words of all exported data after them
   if (o.got >= 0) {
     for (const Global& g : M.globals)
@@ -1883,6 +1934,18 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
       continue;
     if (g.tls && g.align > o.tlsAlign)
       o.tlsAlign = g.align;
+    if (g.sect == Global::INITS) {
+      o.initFn = (i32)g.refs[0].index;
+      o.dataSec[gi] = Global::NONE;
+      continue;
+    }
+    if (g.sect == Global::TLV) {
+      o.dataOff[gi] = o.tlvs.n * g.size;
+      o.dataSize[gi] = g.size;
+      o.tlvs.push(g.refs[0].index);
+      continue;
+    }
+    const bool behind = weakBehind(T, opt, g.weak);
     if (g.sect == Global::BSS || g.sect == Global::TBSS) {
       u64& cur = g.sect == Global::BSS ? o.bss : o.tbss;
       cur = alignUp(cur, g.align);
@@ -2090,6 +2153,164 @@ RIVR_NOINLINE static void hookArrays(IRModule& M, Obj& o) {
 
 static void fillDefaultAbi(const IRModule& M, IRFunc* f);
 
+// a function of the C library by name, of words
+static IRFunc* cFunction(IRModule& M, const char* name, u32 nparams, u8 ret) {
+  Vec<AbiArg> ps;
+  for (u32 k = 0; k < nparams; k++)
+    ps.add().ty = IT_W;
+  AbiArg r;
+  r.ty = ret;
+  AbiSig sig;
+  abiSignature(M, ps, r, sig);
+  CallSig want;
+  want.locs = std::move(sig.locs);
+  want.rets = std::move(sig.rets);
+  want.locFirst = std::move(sig.locFirst);
+  if (ret != IT_VOID)
+    want.retTy.push(ret);
+  want.argStack = sig.argStack;
+  want.pop = M.cc == CC_I386 && M.pe ? 0 : sig.pop;  // __cdecl
+  for (IRFunc* f : M.funcs) {
+    if (std::string_view(S(f->name)) != name || f->blocks.n || f->sret || f->variadic || f->abi.variadic)
+      continue;
+    if (f->nparams) {
+      if (f->nparams != nparams || f->paramTy.n != nparams)
+        continue;
+      bool ok = true;
+      for (u32 k = 0; ok && k < nparams; k++)
+        ok = f->paramTy[k] == IT_W;
+      if (!ok)
+        continue;
+    }
+    if (f->abi.locFirst.n != nparams || f->abi.locs.n != want.locs.n || f->abi.argStack != want.argStack ||
+        f->abi.pop != want.pop)
+      continue;
+    bool ok = true;
+    for (u32 k = 0; ok && k < want.locs.n; k++)
+      ok = f->abi.locs[k] == want.locs[k];
+    if (ok)
+      return f;
+  }
+  IRFunc* f = M.A.make<IRFunc>();
+  f->name = strtab.intern(name);
+  f->index = M.funcs.n;
+  f->cConv = true;
+  f->nparams = nparams;
+  for (u32 k = 0; k < nparams; k++)
+    f->paramTy.push(IT_W);
+  f->retVal = ret != IT_VOID;
+  f->retTy = ret;
+  f->abi = std::move(want);
+  M.funcs.push(f);
+  return f;
+}
+
+// calls a hook with as many of argc, argv, envp as it takes, zeros where nothing passes them
+static void callHook(IRModule& M, IRFunc* f, Block* b, u32 hook, const Vec<Inst*>& args) {
+  const IRFunc* h = M.funcs[hook];
+  Vec<Inst*> as;
+  for (u32 k = 0; k < h->nparams; k++)
+    as.push(k < args.n ? args[k] : f->emitConstEnd(b, 0));
+  Inst* c = f->emitEnd(b, Op::Call, h->retTy);
+  c->imm = hook;
+  for (Inst* a : as)
+    addArg(c, a);
+}
+
+// gives f before main (or a library's constructors) at least n parameters, those of orig first
+static void wrapArgs(IRModule& M, IRFunc* f, const IRFunc* orig, u32 n, Block* b, Vec<Inst*>& args) {
+  f->nparams = orig ? std::max(orig->nparams, n) : n;
+  if (orig)
+    copyCallSig(f->abi, orig->abi);
+  Vec<AbiArg> ps;
+  for (u32 k = 0; k < f->nparams; k++) {
+    f->paramTy.push(orig && k < orig->nparams ? orig->paramTy[k] : (u8)IT_W);
+    ps.add().ty = f->paramTy[k];
+  }
+  if (!orig || orig->nparams < f->nparams) {
+    AbiSig sig;
+    abiSignature(M, ps, AbiArg{}, sig);
+    f->abi.locs = std::move(sig.locs);
+    f->abi.locFirst = std::move(sig.locFirst);
+    f->abi.argStack = sig.argStack;
+  }
+  for (u32 k = 0; k < f->nparams; k++) {
+    args.push(f->emitEnd(b, Op::Arg, f->paramTy[k]));
+    args[k]->imm = k;
+  }
+}
+
+// how many of argc, argv, envp the hooks take
+static u32 hookParams(const IRModule& M, const Vec<Hook>& hooks) {
+  u32 n = 0;
+  for (const Hook& h : hooks)
+    n = std::max(n, M.funcs[h.fn]->nparams);
+  return std::min(n, 3u);
+}
+
+// Objects of the formats without .init_array and .fini_array: one function
+// registers the destructors and calls the constructors, the C runtime calls it
+RIVR_NOINLINE static void objectHooks(IRModule& M) {
+  Vec<Hook> init, fini;
+  collectHooks(M, init, fini, true);
+  if (!init.n && !fini.n)
+    return;
+  IRFunc* f = M.A.make<IRFunc>();
+  f->name = strtab.intern("__rivr_init");
+  f->index = M.funcs.n;
+  Block* b = f->newBlock(nullptr);
+  Vec<Inst*> args;
+  wrapArgs(M, f, nullptr, M.macho ? hookParams(M, init) : 0, b, args);  // (dyld passes them)
+  M.funcs.push(f);
+  if (fini.n) {
+    IRFunc* atExit = M.macho ? cFunction(M, "__cxa_atexit", 3, IT_VOID) : cFunction(M, "atexit", 1, IT_VOID);
+    const u32 image = M.globals.n;
+    if (M.macho) {
+      Global& g = M.globals.add();
+      g.name = strtab.intern("__dso_handle");
+      g.undef = g.hidden = true;
+      g.size = g.align = 1;
+    }
+    for (const Hook& h : fini) {
+      Inst* fn = f->emitEnd(b, Op::Func);
+      fn->imm = h.fn;
+      Inst* call = nullptr;
+      if (M.macho) {
+        Inst *none = f->emitConstEnd(b, 0), *self = f->emitEnd(b, Op::Global);
+        self->imm = image;
+        call = f->emitEnd(b, Op::Call, IT_VOID, Loc{}, fn, none);
+        addArg(call, self);
+      } else {
+        call = f->emitEnd(b, Op::Call, IT_VOID, Loc{}, fn);
+      }
+      call->imm = atExit->index;
+    }
+  }
+  for (const Hook& h : init) {
+    if (M.pe && h.prio < 65535 && !M.funcs[h.fn]->nparams) {
+      // the linker orders the words by the names of their sections (these are clang's), that of f follows
+      const u32 prio = (u32)h.prio;
+      const char* c = prio < 200 ? "A" : prio < 400 ? "C"
+                                     : prio == 400  ? "L"
+                                                    : "T";
+      Global& g = M.globals.add();
+      g.name = strtab.internf("__rivr_init_%u", h.fn);
+      g.section = prio == 200 || prio == 400 ? strtab.internf(".CRT$XC%s", c) : strtab.internf(".CRT$XC%s%05u", c, prio);
+      g.sect = Global::RELRO;
+      g.size = g.align = M.ptrBits / 8;
+      g.data.resize((u32)g.size);
+      g.refs.push(GlobalRef{0, true, h.fn, 0});
+      continue;
+    }
+    callHook(M, f, b, h.fn, args);
+  }
+  f->emitEnd(b, Op::Ret, IT_VOID);
+  Global& g = M.globals.add();
+  g.sect = Global::INITS;
+  g.size = g.align = M.ptrBits / 8;
+  g.refs.push(GlobalRef{0, true, f->index, 0});
+}
+
 // a DLL's hooks are called at its entry, i32 (handle, u32 reason, reserved),
 // for the reasons 1, loaded into the process, and 0, unloaded or its end
 RIVR_NOINLINE static void dllHooks(IRModule& M, Obj& o) {
@@ -2147,6 +2368,34 @@ RIVR_NOINLINE static void dllHooks(IRModule& M, Obj& o) {
   g.refs.push(GlobalRef{0, true, f->index, 0});
 }
 
+// The setup of the thread-local storage before main (preludeTls) with the stack
+// pointer of the program's start: at argc, below argv
+RIVR_NOINLINE static void tlsMain(IRModule& M) {
+  M.tlsStart = (i32)helperFunc(M, "__rv_tls_start");
+  IRFunc* orig = M.funcs[M.mainIdx];
+  orig->noinline = true;  // nothing of it before the setup
+  IRFunc* w = M.A.make<IRFunc>();
+  w->name = strtab.intern("__rivr_tls_main");
+  w->index = M.funcs.n;
+  w->loc = orig->loc;
+  w->retVal = orig->retVal;
+  w->retTy = orig->retTy;
+  Block* b = w->newBlock(nullptr);
+  Vec<Inst*> args;
+  wrapArgs(M, w, orig, 2, b, args);
+  Inst* sp = w->emitEnd(b, Op::Sub, IT_W, Loc{}, args[1], w->emitConstEnd(b, M.ptrBits / 8));
+  w->emitEnd(b, Op::Call, IT_VOID, Loc{}, sp)->imm = (u32)M.tlsStart;
+  Inst* call = w->emitEnd(b, Op::Call, orig->retTy);
+  call->imm = orig->index;
+  for (u32 k = 0; k < orig->nparams; k++)
+    addArg(call, args[k]);
+  Inst* ret = w->emitEnd(b, Op::Ret, IT_VOID);
+  if (orig->retTy != IT_VOID)
+    addArg(ret, call);
+  M.funcs.push(w);
+  M.mainIdx = w->index;
+}
+
 // C++ exceptions where no system linker makes .eh_frame_hdr: a first hook
 // passes the tables, which emitDataSections() fills in, to the unwinder (libgcc_s)
 RIVR_NOINLINE static void registerFrames(IRModule& M, bool shared) {
@@ -2201,12 +2450,134 @@ RIVR_NOINLINE static void registerFrames(IRModule& M, bool shared) {
     hook("__rivr_eh_deregister", "__deregister_frame", ".fini_array.0");
 }
 
+// a word in, a word out
+static void wordSignature(const IRModule& M, IRFunc& f) {
+  f.nparams = 1;
+  f.paramTy.push(IT_W);
+  f.retVal = true;
+  f.retTy = IT_W;
+  fillDefaultAbi(M, &f);
+}
+
+// Mach-O: the name of a thread-local variable is its descriptor's, whose first
+// word is the function that takes it and returns the variable's address
+RIVR_NOINLINE static void tlvDescriptors(IRModule& M) {
+  M.tlsAt.assign(M.globals.n, 0);
+  for (u32 v = 0, n = M.globals.n; v < n; v++) {
+    if (!M.globals[v].tls)
+      continue;
+    if (M.tlvSig < 0) {
+      M.tlvSig = (i32)M.sigs.n;
+      IRFunc sig;
+      wordSignature(M, sig);
+      copyCallSig(M.sigs.add(), sig.abi);
+    }
+    M.tlsAt[v] = M.globals.n;
+    Global d;
+    Global& g = M.globals[v];
+    d.name = g.name;
+    d.exported = g.exported, d.weak = g.weak, d.keep = g.keep, d.hidden = g.hidden, d.undef = g.undef;
+    d.align = 8;
+    d.size = 24;
+    d.sect = Global::TLV;
+    if (!g.undef) {
+      d.refs.push(GlobalRef{16, false, v, 0});
+      StrBuf init;
+      g.name = init.put(S(g.name)).put("$tlv$init").intern();
+      g.exported = g.weak = false;
+    }
+    M.globals.push(std::move(d));
+  }
+}
+
+static bool hasTls(const IRModule& M) {
+  for (const Global& g : M.globals)
+    if (g.tls)
+      return true;
+  return false;
+}
+
+static bool callsLibraries(const IRModule& M, const Vec<u8>& live) {
+  for (IRFunc* f : M.funcs)
+    if (M.imports.n && live[f->index])
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::Syscall && i->ptr)
+            return true;
+  return false;
+}
+
+// the number of a PE module's block, which the loader sets; an object's is the C runtime's
+static u32 tlsIndex(IRModule& M, bool undef) {
+  Global g;
+  g.name = strtab.intern("_tls_index");
+  g.size = g.align = 4;
+  g.sect = undef ? Global::NONE : Global::BSS;
+  g.undef = g.exported = undef;
+  M.globals.push(std::move(g));
+  return M.globals.n - 1;
+}
+
+// PE format, 6.7: the TLS directory of the template init and zeroed bytes up to size, in
+// the image too: Windows 10 ignores the directory's number of them. A block is a heap's
+// allocation; what needs more alignment moves in it (__rv_tp_aligned, preludeTls).
+RIVR_NOINLINE static void tlsDirectory(IRModule& M, Global& init, u64 size, u32 align) {
+  const u32 W = M.ptrBits / 8, index = tlsIndex(M, false), from = M.globals.n;
+  const bool moves = align > 2 * W;
+  if (moves) {
+    Global& g = M.globals[index];
+    g.sect = Global::DATA;
+    g.align = W;
+    g.size = 3 * W;
+    for (u64 w : {(u64)0, size, (u64)align})
+      putN(g.data, w, W, false);
+    if (init.data.n) {
+      Vec<u8> data;
+      data.assign(W, 0);
+      appendBytes(data, init.data);
+      init.data = std::move(data);
+    }
+    for (GlobalRef& r : init.refs)
+      r.off += W;
+    size += W + align;
+    align = 2 * W;
+  }
+  Global t;
+  t.sect = Global::RELRO;
+  t.align = W;
+  t.size = 4 * W + 8;
+  t.data.assign(4 * W, 0);
+  putN(t.data, 0, 4, false);
+  putN(t.data, (u64)(log2u(align) + 1) << 20, 4, false);  // IMAGE_SCN_ALIGN
+  init.sect = init.data.n ? Global::RELRO : Global::BSS;
+  if (init.data.n)
+    init.data.resize((u32)size);
+  init.align = align;
+  init.size = size;
+  M.globals.push(std::move(init));
+  t.refs.push(GlobalRef{0, false, from, 0});
+  t.refs.push(GlobalRef{W, false, from, (i64)size});
+  t.refs.push(GlobalRef{2 * W, false, index, 0});
+  M.tlsDir = (i32)M.globals.n;
+  M.globals.push(std::move(t));
+  M.tlsDesc = (i32)index;
+  M.tlsBlock = (i32)helperFunc(M, moves ? "__rv_tp_aligned" : "__rv_tp");
+}
+
 // The JIT's code cannot place its thread-local variables in the static blocks
-// of the threads of this process: those the program uses become parts of one
-// block a thread, whose address a const function returns (lowerTls).
-RIVR_NOINLINE static void layoutTls(IRModule& M, bool lib) {
+// of the threads of this process, PE images and Mac OS X on PowerPC have no other kind: those the
+// program uses become parts of one block a thread, whose address a function returns (lowerTls).
+RIVR_NOINLINE static void layoutTls(IRModule& M, bool lib, bool jit) {
   Vec<u8> live, used;
   reach(M, lib, true, live);
+  if (M.libCalls && !M.pe && M.ptrBits == 32 && !callsLibraries(M, live)) {  // no threads without libSystem's
+    for (Global& g : M.globals)
+      if (g.tls) {
+        g.tls = false;
+        g.sect = g.sect == Global::TDATA ? Global::DATA : Global::BSS;
+      }
+    return;
+  }
   used.assign(M.globals.n, 0);
   for (const IRFunc* f : M.funcs)
     for (const Block* b : f->blocks)
@@ -2224,7 +2595,7 @@ RIVR_NOINLINE static void layoutTls(IRModule& M, bool lib) {
       if (!g.tls || !used[v] || g.sect != sect)
         continue;
       if (g.undef || sect == Global::NONE)
-        fatal("thread-local variable '%s' of a library is not supported in JIT code", S(g.name));
+        fatal("thread-local variable '%s' of a library is not supported", S(g.name));
       any = true;
       M.tlsAt[v] = (i64)alignUp(size, g.align);
       size = (u64)M.tlsAt[v] + g.size;
@@ -2239,7 +2610,9 @@ RIVR_NOINLINE static void layoutTls(IRModule& M, bool lib) {
     }
   if (!any)
     return;
-  M.tlsDesc = M.globals.n;
+  if (M.pe && !jit)
+    return tlsDirectory(M, init, size, align);
+  M.tlsDesc = (i32)M.globals.n;
   Global t;
   t.name = strtab.intern(JIT_TLS);
   t.sect = Global::DATA;
@@ -2248,7 +2621,7 @@ RIVR_NOINLINE static void layoutTls(IRModule& M, bool lib) {
     putN(t.data, w, W, M.bigEndian);
   t.size = t.data.n;
   if (init.data.n)
-    t.refs.push(GlobalRef{0, false, M.tlsDesc + 1, 0});
+    t.refs.push(GlobalRef{0, false, (u32)M.tlsDesc + 1, 0});
   M.globals.push(std::move(t));
   init.name = strtab.intern(JIT_TLS "_init");
   init.sect = Global::RELRO;
@@ -2256,16 +2629,12 @@ RIVR_NOINLINE static void layoutTls(IRModule& M, bool lib) {
   init.size = init.data.n;
   if (init.size)
     M.globals.push(std::move(init));
-  IRFunc* f = M.A.make<IRFunc>();
-  f->name = strtab.intern(JIT_TLS_BLOCK);
-  f->index = M.funcs.n;
-  f->nparams = 1;
-  f->paramTy.push(IT_W);
-  f->retVal = true;
-  f->retTy = IT_W;
+  if (!jit) {
+    M.tlsBlock = (i32)helperFunc(M, "__rv_tp");
+    return;
+  }
+  IRFunc* f = cFunction(M, JIT_TLS_BLOCK, 1, IT_W);
   f->isConst = f->nothrow = true;
-  fillDefaultAbi(M, f);
-  M.funcs.push(f);
   M.tlsBlock = (i32)f->index;
 }
 
@@ -2319,55 +2688,8 @@ RIVR_NOINLINE static void wrapMain(IRModule& M, bool libc, bool libcExit) {
       }
   }
   IRFunc* orig = M.funcs[M.mainIdx];
-  auto libcFn = [&](const char* name, u32 nparams, u8 ret) {
-    Vec<AbiArg> ps;
-    for (u32 k = 0; k < nparams; k++)
-      ps.add().ty = IT_W;
-    AbiArg r;
-    r.ty = ret;
-    AbiSig sig;
-    abiSignature(M, ps, r, sig);
-    CallSig want;
-    want.locs = std::move(sig.locs);
-    want.rets = std::move(sig.rets);
-    want.locFirst = std::move(sig.locFirst);
-    if (ret != IT_VOID)
-      want.retTy.push(ret);
-    want.argStack = sig.argStack;
-    want.pop = sig.pop;
-    for (IRFunc* f : M.funcs) {
-      if (std::string_view(S(f->name)) != name || f->blocks.n || f->sret || f->variadic || f->abi.variadic)
-        continue;
-      if (f->nparams) {
-        if (f->nparams != nparams || f->paramTy.n != nparams)
-          continue;
-        bool ok = true;
-        for (u32 k = 0; ok && k < nparams; k++)
-          ok = f->paramTy[k] == IT_W;
-        if (!ok)
-          continue;
-      }
-      if (f->abi.locFirst.n != nparams || f->abi.locs.n != want.locs.n || f->abi.argStack != want.argStack ||
-          f->abi.pop != want.pop)
-        continue;
-      bool ok = true;
-      for (u32 k = 0; ok && k < want.locs.n; k++)
-        ok = f->abi.locs[k] == want.locs[k];
-      if (ok)
-        return f;
-    }
-    IRFunc* f = M.A.make<IRFunc>();
-    f->name = strtab.intern(name);
-    f->index = M.funcs.n;
-    f->nparams = nparams;
-    for (u32 k = 0; k < nparams; k++)
-      f->paramTy.push(IT_W);
-    f->abi = std::move(want);
-    M.funcs.push(f);
-    return f;
-  };
-  IRFunc* exitFn = libcExit ? libcFn("exit", 1, IT_VOID) : nullptr;
-  IRFunc* atExit = libc && after ? libcFn("__cxa_atexit", 3, IT_VOID) : nullptr;
+  IRFunc* exitFn = libcExit ? cFunction(M, "exit", 1, IT_VOID) : nullptr;
+  IRFunc* atExit = libc && after ? cFunction(M, "__cxa_atexit", 3, IT_VOID) : nullptr;
   IRFunc* w = M.A.make<IRFunc>();
   w->name = strtab.intern("__rivr_start_main");
   w->index = M.funcs.n;
@@ -2483,28 +2805,38 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   M.wholeProgram = M.hasMain && !opt.object && !opt.shared && !opt.dynamic && !M.interpose && !M.dynamic && !T.jit;
   if (opt.profileGen && opt.profileUse)
     fatal("cannot combine -fprofile-generate and -fprofile-use");
+  if (opt.profileGen && std::string_view(T.name).find("-krnl") != std::string_view::npos)
+    fatal("-fprofile-generate is not supported on this target yet");  // its dump calls Linux
   if (opt.profileGen)
     pgoInstrument(M, opt.profileGen);
   else if (opt.profileUse)
     pgoApply(M, opt.profileUse);
   if (M.emitEhFrame && !opt.object && !T.pe && !T.macho && (opt.shared || opt.dynamic || opt.libc))
     registerFrames(M, opt.shared);
-  if (M.hasMain && !opt.shared) {
-    bool libc = opt.libc && !T.pe && !T.macho;
+  if (M.hasMain && !opt.shared && !cRuntime(M, T, opt)) {
+    bool libc = opt.libc && !T.pe && !(T.macho && T.jit);
     wrapMain(M, libc, libc && opt.dynamic && opt.startStub);
   }
-  if (T.jit && !T.pe)
-    layoutTls(M, lib);
-  if (T.tls.set && opt.startStub && M.hasMain && !opt.shared && !opt.libc && !opt.dynamic)
-    for (const Global& g : M.globals)
-      if (g.tls) {
-        M.tlsStart = (i32)helperFunc(M, "__rv_tls_start");
-        break;
-      }
+  if (T.macho && T.ptrBits() == 32 && opt.object && hasTls(M))
+    fatal("thread-local variables in objects are not supported on target '%s'", T.name);
+  if (T.jit || (T.pe && !opt.object) || (T.macho && T.ptrBits() == 32))
+    layoutTls(M, lib, T.jit);
+  else if (T.macho)
+    tlvDescriptors(M);
+  else if (T.tls.any() && hasTls(M)) {
+    if ((M.tlsPtr = T.tls.get != nullptr))
+      M.tlsBlock = (i32)helperFunc(M, "__rv_tp");
+    if (T.pe)
+      M.tlsDesc = (i32)tlsIndex(M, true);
+    else if (opt.startStub && M.hasMain && !opt.shared && !opt.libc && !opt.dynamic)
+      tlsMain(M);
+  }
   if (opt.shared && T.pe)
     dllHooks(M, o);
   else if (opt.shared && !T.macho)
     hookArrays(M, o);
+  else if (cRuntime(M, T, opt))
+    objectHooks(M);
   if (!opt.object)
     for (Global& g : M.globals)
       if (g.hidden)
@@ -2569,8 +2901,8 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
       if (!live[k])
         drop(M.funcs[k]);
     }
-  if (!M.pe)
-    dropImports(M, done);
+  if (!M.pe && !callsLibraries(M, done))  // needs no dynamic linker
+    M.imports.clear();
   for (IRFunc* f : M.funcs)
     if (done[f->index])
       alignSlots(M, f);
@@ -2637,7 +2969,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   callIslands(T, o, true);
   T.finishText(o);
   // the block has them, the image none of its own
-  if (T.jit && !T.pe)
+  if (T.jit || (T.pe && !opt.object))
     for (Global& g : M.globals)
       if (g.tls) {
         g.tls = g.exported = g.keep = false;
@@ -2826,7 +3158,12 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
 #ifdef RIVR_MULTIARCH
         dirs.push("/usr/include/" RIVR_MULTIARCH);
 #endif
+#ifdef __APPLE__
+        const char* sdk = getenv("SDKROOT");  // xcrun's, else the command line tools'
+        dirs.push(S(StrBuf().put(sdk ? sdk : "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk").put("/usr/include").intern()));
+#else
         dirs.push("/usr/include");
+#endif
       }
 #ifdef _WIN32
       // the C runtime's and the SDK's headers, as Microsoft's compiler finds them
@@ -2859,8 +3196,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       if (s->var && s->loc.line && std::string_view(srcFiles[s->loc.file].name) == "<builtin>")
         s->var->pub = s->var->weak = s->var->mut;
     configureIRModule(M, T, opt, features, own);
-    // DOS, AmigaOS, Mach-O: one thread
-    if (T.dos || T.hunk || (T.macho && T.syscallFn))
+    if (T.oneThread())
       for (Stmt* s : m.globals)
         if (s->var)
           s->var->tls = false;

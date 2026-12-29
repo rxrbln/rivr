@@ -128,7 +128,8 @@ enum RelKind : u16 { REL_PCREL_PAIR,
                      REL_GP_I,
                      REL_GP_S,
                      REL_CJAL,  // RV32's c.jal
-                     REL_TPREL };
+                     REL_TPREL,
+                     REL_TLS_GOT };  // auipc and a load of a thread-local variable's offset (PIC objects)
 // byte d of global g is in reach of gp
 inline bool nearGp(const Global& g, i64 d) { return g.near && d >= 0 && (u64)d < g.size; }
 // a pair the linker may shorten to an access from gp

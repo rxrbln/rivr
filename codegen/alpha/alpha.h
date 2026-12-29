@@ -81,6 +81,7 @@ inline MInst mMV(u32 d, u32 s) { return mI(P_MV, d, s, 0); }
 
 enum RelKind : u16 { REL_GPDISP,
                      REL_GPREL_PAIR,
+                     REL_TPREL_PAIR,
                      REL_BRADDR,
                      REL_LITERAL };
 

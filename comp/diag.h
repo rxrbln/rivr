@@ -47,6 +47,7 @@ bool warnEnabled(Warn w);
 
 // handles -w, -Werror, -Wall, -W<name>, -Wno-<name>; false if not recognized
 bool diagOption(std::string_view opt);
+void printWarnings(u32 col);  // their names, to standard error from this column on
 void setErrorLimit(u32 n);
 u32 errorCount();
 void resetDiagErrors();

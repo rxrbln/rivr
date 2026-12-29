@@ -12,6 +12,7 @@
 struct Layout {
   u64 textVA = 0, roVA = 0, relroVA = 0, dataVA = 0, bssVA = 0, loadVA = 0;
   u64 tdataVA = 0, tbssVA = 0, tlsMemsz = 0;
+  u64 tlvVA = 0;  // Mach-O: the descriptors of thread-local variables
   u64 iatVA = 0;  // PE: the import address table
 };
 
@@ -50,11 +51,16 @@ inline u64 sectAddr(const Layout& L, u8 sect) {
                                        : sect == Global::RELRO  ? L.relroVA
                                        : sect == Global::TDATA  ? L.tdataVA
                                        : sect == Global::TBSS   ? L.tbssVA
+                                       : sect == Global::TLV    ? L.tlvVA
                                                                 : L.bssVA;
 }
 // undefined data are at 0: weak references, and what a loader fills in
 inline u64 dataAddr(const Obj& o, const Layout& L, u32 g) {
   return o.dataSec[g] == Global::NONE ? 0 : sectAddr(L, o.dataSec[g]) + o.dataOff[g];
+}
+// what the code adds to the thread pointer for the thread-local data at va
+inline u64 tpOffset(const Obj& o, const TlsAbi& t, u64 va) {
+  return va - o.tdataVA + (t.head < 0 ? 0 - alignUp(o.tlsMemsz, o.tlsAlign) : alignUp((u64)t.head, o.tlsAlign) - t.bias);
 }
 inline u64 symAddr(const Obj& o, const Layout& L, u8 skind, u32 sym) {
   return skind == RS_FUNC ? funcAddr(o, L, sym) : skind == RS_FDESC ? L.relroVA + (u64)o.fdesc[sym]
@@ -74,6 +80,7 @@ u32 pltStubSize(const ObjTarget& T);
 bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA);
 bool writeFile(const char* path, const Vec<u8>& img, bool exec);
 void putULEB(Vec<u8>& b, u64 v);
+void putSLEB(Vec<u8>& b, i64 v);
 void mergeRodata(const Obj& o, Vec<u8>& ro, u64 relroOff);
 u32 putSymName(Vec<u8>& tab, const ObjTarget& T, const char* s);
 
@@ -116,9 +123,11 @@ bool writeElfShared(const char* path, Obj& o, ObjTarget& T, const char* soname, 
 
 // Mach-O 64-bit output for macOS (arm64-macos): PIE executable with ad-hoc
 // code signature, relocatable object, and shared library (.dylib)
-bool writeMachoExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug);
+// (undefined symbols are those of the shared libraries needed)
+#define MACHO_LIBC "/usr/lib/libSystem.B.dylib"
+bool writeMachoExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug, const Vec<const char*>& needed);
 bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug);
-bool writeMachoShared(const char* path, Obj& o, ObjTarget& T, const char* soname, bool debug);
+bool writeMachoShared(const char* path, Obj& o, ObjTarget& T, const char* soname, bool debug, const Vec<const char*>& needed);
 
 // PE32+ or PE32 executable for Windows (x86-64-windows, i386-windows): fixed base, an import
 // table of the functions the system calls name

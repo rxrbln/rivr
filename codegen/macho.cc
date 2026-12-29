@@ -28,6 +28,7 @@ enum {
   MH_WEAK_DEFINES = 0x8000u,
   MH_NO_REEXPORTED_DYLIBS = 0x100000u,
   MH_PIE = 0x200000u,
+  MH_HAS_TLV_DESCRIPTORS = 0x800000u,
 };
 
 enum {
@@ -52,6 +53,12 @@ enum : u32 {
   S_REGULAR = 0x0u,
   S_ZEROFILL = 0x1u,
   S_NON_LAZY_SYMBOL_POINTERS = 0x6u,
+  S_MOD_INIT_FUNC_POINTERS = 0x9u,
+  S_MOD_TERM_FUNC_POINTERS = 0xau,
+  S_INTERPOSING = 0xdu,
+  S_THREAD_LOCAL_REGULAR = 0x11u,
+  S_THREAD_LOCAL_ZEROFILL = 0x12u,
+  S_THREAD_LOCAL_VARIABLES = 0x13u,
   S_ATTR_PURE_INSTRUCTIONS = 0x80000000u,
   S_ATTR_DEBUG = 0x02000000u,
   S_ATTR_SOME_INSTRUCTIONS = 0x00000400u,
@@ -81,6 +88,8 @@ enum {
   ARM64_RELOC_PAGEOFF12 = 4u,
   ARM64_RELOC_GOT_LOAD_PAGE21 = 5u,
   ARM64_RELOC_GOT_LOAD_PAGEOFF12 = 6u,
+  ARM64_RELOC_TLVP_LOAD_PAGE21 = 8u,
+  ARM64_RELOC_TLVP_LOAD_PAGEOFF12 = 9u,
   ARM64_RELOC_ADDEND = 10u,
   X86_64_RELOC_UNSIGNED = 0u,
   X86_64_RELOC_SIGNED = 1u,
@@ -90,6 +99,7 @@ enum {
   X86_64_RELOC_SIGNED_1 = 6u,
   X86_64_RELOC_SIGNED_2 = 7u,
   X86_64_RELOC_SIGNED_4 = 8u,
+  X86_64_RELOC_TLV = 9u,
 };
 
 // Self-contained SHA-256 (FIPS 180-4) for ad-hoc LC_CODE_SIGNATURE and LC_UUID
@@ -259,6 +269,35 @@ RIVR_NOINLINE void mergeMachoData(const Obj& o, Vec<u8>& dataBuf, u64 dataOff) {
   }
 }
 
+// the descriptors of the thread-local variables behind end in the data segment and
+// what the variables start with; in an image their places in it, dyld's part in objects
+constexpr u32 TLV_SIZE = 24;
+constexpr const char* TLV_FUNCTION = "_tlv_bootstrap";
+
+u64 layoutTlv(const Obj& o, Layout& L, u64 end) {
+  if (!o.tlvs.n)
+    return end;
+  L.tlvVA = alignUp(end, 8);
+  L.tdataVA = alignUp(L.tlvVA + o.tlvs.n * TLV_SIZE, o.tlsAlign);
+  L.tbssVA = L.tdataVA + alignUp(o.tdata.n, o.tlsAlign);
+  return L.tbssVA + o.tbss;
+}
+
+void putTlvs(const Obj& o, const Layout& L, Vec<u8>& dataBuf, bool image) {
+  if (!o.tlvs.n)
+    return;
+  padTo(dataBuf, L.tlvVA - L.relroVA);
+  for (u32 g : o.tlvs) {
+    put64le(dataBuf, 0);
+    put64le(dataBuf, 0);
+    put64le(dataBuf, image ? dataAddr(o, L, g) - L.tdataVA : 0);
+  }
+  if (o.tdata.n) {
+    padTo(dataBuf, L.tdataVA - L.relroVA);
+    appendBytes(dataBuf, o.tdata.p, o.tdata.n);
+  }
+}
+
 struct NList {
   u32 strx;
   u8 type, sect;
@@ -276,9 +315,14 @@ RIVR_NOINLINE void emitNLists(Vec<u8>& b, const Vec<NList>& list, bool be, bool 
   }
 }
 
-static void buildMachoNLists(const Obj& o, ObjTarget& T, const Layout& L, u8 textSect, u8 roSect, u8 dataSect,
-                             u8 bssSect, bool synthAnon, Vec<u8>& strtab, Vec<NList>& locals, Vec<NList>& extdefs,
-                             Vec<u32>* funcSym = nullptr, Vec<u32>* dataSym = nullptr) {
+// the number of the section a Global::Sect is in, 0 if there is none
+struct SectNos {
+  u8 of[Global::INITS + 1] = {}, n = 1;  // 1 is the code's
+  void add(bool there, u8 sect) { of[sect] = there ? ++n : 0; }
+};
+
+static void buildMachoNLists(const Obj& o, ObjTarget& T, const Layout& L, const SectNos& sects, bool synthAnon, Vec<u8>& strtab, Vec<NList>& locals, Vec<NList>& extdefs,
+                             const OwnSections& own = OwnSections(), Vec<u32>* funcSym = nullptr, Vec<u32>* dataSym = nullptr) {
   strtab.push((u8)0);
   if (funcSym)
     funcSym->assign(o.funcs.n, ~0u);
@@ -297,8 +341,7 @@ static void buildMachoNLists(const Obj& o, ObjTarget& T, const Layout& L, u8 tex
     u8 sec = o.dataSec[i];
     if (sec == Global::NONE || (!synthAnon && !o.dataName[i]))
       continue;
-    u8 sc = sec == Global::RODATA ? roSect : sec == Global::BSS ? bssSect
-                                                                : dataSect;
+    u8 sc = sects.of[sec];
     if (!sc)
       continue;
     u32 nm;
@@ -328,6 +371,18 @@ struct MachSec {
   u64 addr, size;
   u32 offset, align, reloff, nreloc, flags;
 };
+
+// the sections of putTlvs and the zeroed variables' in a data segment from file offset off on
+void tlvSections(const Obj& o, const Layout& L, u32 off, Vec<MachSec>& secs) {
+  auto at = [&](u64 va) { return (u32)(off + (va - L.relroVA)); };
+  const u32 al = alignPow2(o.tlsAlign);
+  if (o.tlvs.n)
+    secs.push(MachSec{"__thread_vars", "__DATA", L.tlvVA, o.tlvs.n * TLV_SIZE, at(L.tlvVA), 3, 0, 0, S_THREAD_LOCAL_VARIABLES});
+  if (o.tdata.n)
+    secs.push(MachSec{"__thread_data", "__DATA", L.tdataVA, o.tdata.n, at(L.tdataVA), al, 0, 0, S_THREAD_LOCAL_REGULAR});
+  if (o.tbss)
+    secs.push(MachSec{"__thread_bss", "__DATA", L.tbssVA, o.tbss, 0, al, 0, 0, S_THREAD_LOCAL_ZEROFILL});
+}
 
 RIVR_NOINLINE u64 appendDwarfSecs(const Vec<DebugSection>& dsecs, u64 va, u64 fileOff, Vec<MachSec>& out) {
   u64 raw = 0;
@@ -381,16 +436,34 @@ RIVR_NOINLINE void putBuildVersion(Vec<u8>& b, u32 ver) {
   putWords(b, w);
 }
 
-// The shared libraries of the functions that system calls name
-// ("path!function"), for dyld (Mac OS X ABI Mach-O File Format Reference)
+// The shared libraries of the functions that system calls name ("path!function")
+// and of undefined symbols, for dyld (Mac OS X ABI Mach-O File Format Reference)
 struct MachoImports {
+  static constexpr u32 ANY = 0xfe;  // the ordinal of a symbol of any library (flat lookup)
   struct Import {
     std::string_view name;
     u32 lib;  // its library's ordinal, from 1 on
   };
+  // a data word with the symbol's address
+  struct Word {
+    u64 va;
+    u32 sym;
+    i64 addend;
+  };
   Vec<std::string_view> libs;
   Vec<Import> syms;  // in the order of their address words
+  Vec<Word> words;   // besides these
+  Vec<u32> undef;    // by name, the place in syms + 1 of an undefined symbol
 
+  u32 addUndef(::Sym name) {
+    if (name >= undef.n)
+      undef.resize(name + 1);
+    if (!undef[name]) {
+      syms.push(Import{S(name), libs.n > 1 ? ANY : 1});
+      undef[name] = syms.n;
+    }
+    return undef[name] - 1;
+  }
   void add(std::string_view n) {
     size_t bang = n.find('!');
     std::string_view lib = svSub(n, 0, bang);
@@ -426,32 +499,50 @@ u32 putImportName(Vec<u8>& b, std::string_view n) {
   return at;
 }
 
-// binding opcodes of the imports' address words from off on in segment seg
-void buildBindOps(Vec<u8>& out, const MachoImports& imp, u32 seg, u64 off) {
-  if (!imp.syms.n)
+// binding opcodes of the imports' address words in segment seg, sorted by symbol
+void buildBindOps(Vec<u8>& out, const Layout& L, const MachoImports& imp, u32 seg) {
+  if (!imp.words.n)
     return;
-  out.push((u8)0x51);          // BIND_OPCODE_SET_TYPE_IMM | BIND_TYPE_POINTER
-  out.push((u8)(0x70 | seg));  // BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB
-  putULEB(out, off);
-  for (const MachoImports::Import& i : imp.syms) {
-    out.push((u8)0x20);  // BIND_OPCODE_SET_DYLIB_ORDINAL_ULEB
-    putULEB(out, i.lib);
-    out.push((u8)0x40);  // BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM
-    putImportName(out, i.name);
-    out.push((u8)0x90);  // BIND_OPCODE_DO_BIND, then on to the next word
+  out.push((u8)0x51);  // BIND_OPCODE_SET_TYPE_IMM | BIND_TYPE_POINTER
+  u32 sym = ~0u;
+  i64 addend = 0;
+  for (const MachoImports::Word& w : imp.words) {
+    if (w.sym != sym) {
+      const MachoImports::Import& i = imp.syms[sym = w.sym];
+      if (i.lib == MachoImports::ANY) {
+        out.push((u8)0x3e);  // BIND_OPCODE_SET_DYLIB_SPECIAL_IMM | BIND_SPECIAL_DYLIB_FLAT_LOOKUP
+      } else {
+        out.push((u8)0x20);  // BIND_OPCODE_SET_DYLIB_ORDINAL_ULEB
+        putULEB(out, i.lib);
+      }
+      out.push((u8)0x40);  // BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM
+      putImportName(out, i.name);
+    }
+    if (w.addend != addend) {
+      out.push((u8)0x60);  // BIND_OPCODE_SET_ADDEND_SLEB
+      putSLEB(out, addend = w.addend);
+    }
+    out.push((u8)(0x70 | seg));  // BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB
+    putULEB(out, w.va - L.relroVA);
+    out.push((u8)0x90);  // BIND_OPCODE_DO_BIND
   }
   out.push((u8)0);
   while (out.n % 8)
     out.push((u8)0);
 }
 
+// a word with an undefined symbol's address
+bool importWord(const Obj& o, const DataReloc& r) {
+  return r.skind == RS_DATA ? o.dataSec[r.sym] == Global::NONE : o.importWords && r.skind == RS_FUNC && !o.funcs[r.sym].emitted;
+}
+
 // Rebase opcodes for LC_DYLD_INFO_ONLY (compatible with macOS 10.14+ x86-64 dyld)
 void buildRebaseOps(Vec<u8>& out, const Obj& o, const Layout& L, u32 dataSegIdx) {
   Vec<u64> offs;
   for (const DataReloc& r : o.dataRelocs) {
-    if (r.skind == RS_DATA && o.dataSec[r.sym] == Global::NONE)
+    if (importWord(o, r))
       continue;
-    u64 secVA = r.sect == Global::RELRO ? L.relroVA : L.dataVA;
+    u64 secVA = sectAddr(L, r.sect);
     offs.push(secVA - L.relroVA + r.off);
   }
   if (o.ehSyms >= 0)
@@ -590,21 +681,24 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
                         const MachoImports& imp, u64 ehSymsTarget = 0) {
   struct Fix {
     u64 segOff;  // byte offset inside __DATA
-    u64 target;  // target VA - base, of a bind the import's index
+    u64 target;  // target VA - base, of a bind the import's index and its addend << 24
     bool bind;
   };
   Vec<Fix> fixes;
   for (const DataReloc& r : o.dataRelocs) {
-    if (r.skind == RS_DATA && o.dataSec[r.sym] == Global::NONE)
+    if (importWord(o, r))
       continue;
-    u64 secVA = r.sect == Global::RELRO ? L.relroVA : L.dataVA;
+    u64 secVA = sectAddr(L, r.sect);
     u64 S = symAddr(o, L, r.skind, r.sym) + r.addend;
     fixes.push(Fix{secVA - L.relroVA + r.off, S - base, false});
   }
   if (o.ehSyms >= 0)
     fixes.push(Fix{(u64)o.ehSyms, ehSymsTarget, false});
-  for (u32 k = 0; k < imp.syms.n; k++)
-    fixes.push(Fix{L.iatVA - L.relroVA + k * 8, k, true});
+  for (const MachoImports::Word& w : imp.words) {
+    if (w.addend < 0 || w.addend > 255)
+      fatal("'%.*s': this offset in an initializer with a library's address is not supported", (int)imp.syms[w.sym].name.size(), imp.syms[w.sym].name.data());
+    fixes.push(Fix{w.va - L.relroVA, w.sym | (u64)w.addend << 24, true});
+  }
   msort(fixes, [](const Fix& a, const Fix& b) { return a.segOff < b.segOff; });
 
   const u32 page = 0x4000;
@@ -624,7 +718,7 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
           fatal("internal: unaligned Mach-O data relocation");
         nextDelta = (u32)(diff >> 2);
       }
-      if (fixes[i].target >= (fixes[i].bind ? (1ull << 24) : (1ull << 36)))
+      if (fixes[i].target >= (fixes[i].bind ? (1ull << 32) : (1ull << 36)))
         fatal("mach-o chained fixup target out of range");
       u64 encoded = (u64)fixes[i].bind << 63 | (u64)nextDelta << 51 | fixes[i].target;
       setN(dataBuf.p + fixes[i].segOff, encoded, 8, false);
@@ -737,16 +831,47 @@ const char* baseName(const char* path) {
 }
 
 // Shared builder for MH_EXECUTE (isExec = true) and MH_DYLIB (isExec = false)
-RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool isExec, const char* soname, bool debug) {
-  if (hasTlsData(o))
-    fatal("TLS is not supported on Mach-O (%s)", T.name);
-  checkDefined(o, T);
+RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool isExec, const char* soname, bool debug,
+                                   const Vec<const char*>& needed) {
+  if (!needed.n)
+    checkDefined(o, T);
   const bool x64 = T.elfMachine == 62;
   const u64 page = T.pageSize;  // 0x4000 (arm64) or 0x1000 (x86-64)
   const char* ident = baseName(path);
   MachoImports imp;
-  imp.libs.push("/usr/lib/libSystem.B.dylib");
+  imp.libs.push(MACHO_LIBC);
+  for (std::string_view n : needed)
+    if (n != MACHO_LIBC)
+      imp.libs.push(n);
   imp.addCalled(o, 0, 8);
+  // calls of undefined functions jump through stubs behind the code
+  const u32 stubAt = (u32)alignUp(o.text.n, 16), stubSize = pltStubSize(T);
+  Vec<u32> stubs, stubOf;  // their symbols; a symbol's stub + 1
+  auto stub = [&](u8 skind, u32 sym) {
+    if (skind != RS_FUNC || o.funcs[sym].emitted)
+      return;
+    const u32 i = imp.addUndef(o.funcs[sym].name);
+    if (i >= stubOf.n)
+      stubOf.resize(i + 1);
+    if (!stubOf[i]) {
+      stubs.push(i);
+      stubOf[i] = stubs.n;
+    }
+    o.funcs[sym].off = stubAt + (stubOf[i] - 1) * stubSize;
+  };
+  for (const Reloc& r : o.relocs)
+    stub(r.skind, r.sym);
+  for (const DataReloc& r : o.dataRelocs)
+    if (importWord(o, r))
+      imp.addUndef(r.skind == RS_FUNC ? o.funcs[r.sym].name : o.dataName[r.sym]);
+    else
+      stub(r.skind, r.sym);
+  if (stubs.n)
+    o.text.resize(stubAt + stubs.n * stubSize);
+  if (o.tlvs.n) {
+    StrBuf fn;
+    imp.add(S(fn.put(imp.libs[0]).put("!").put(TLV_FUNCTION).intern()));
+  }
   const bool hasInit = o.relro.n || o.data.n || imp.syms.n;
   bool hasData = hasInit || o.bss;
   bool hasRo = o.rodata.n != 0;
@@ -765,7 +890,15 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   ncmds++;
   cmdsSize += 72 + textNsects * 80;  // __TEXT
   segCount++;
-  u32 dataNsects = hasInit + (o.bss ? 1 : 0);
+  SectNos sects;
+  sects.add(hasRo, Global::RODATA);
+  sects.add(hasInit, Global::DATA);
+  sects.of[Global::RELRO] = sects.of[Global::DATA];
+  sects.add(o.tlvs.n, Global::TLV);
+  sects.add(o.tdata.n, Global::TDATA);
+  sects.add(o.tbss, Global::TBSS);
+  sects.add(o.bss, Global::BSS);
+  u32 dataNsects = sects.n - textNsects;
   if (hasData) {
     dataSegIdx = segCount;
     ncmds++;
@@ -811,9 +944,22 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   L.relroVA = base + textSegSize;
   L.dataVA = L.relroVA + (o.relro.n ? alignUp(o.relro.n, al.data) : 0);
   L.iatVA = alignUp(L.dataVA + o.data.n, 8);
-  L.bssVA = alignUp(imp.syms.n ? L.iatVA + imp.syms.n * 8 : L.dataVA + o.data.n, al.bss);
+  L.bssVA = alignUp(layoutTlv(o, L, imp.syms.n ? L.iatVA + imp.syms.n * 8 : L.dataVA + o.data.n), al.bss);
   L.loadVA = L.roVA;
   link(o, T, L);
+  for (u32 k = 0; k < imp.syms.n; k++)
+    imp.words.push(MachoImports::Word{L.iatVA + k * 8, k, 0});
+  for (const DataReloc& r : o.dataRelocs)
+    if (importWord(o, r))
+      imp.words.push(MachoImports::Word{sectAddr(L, r.sect) + r.off, imp.addUndef(r.skind == RS_FUNC ? o.funcs[r.sym].name : o.dataName[r.sym]), r.addend});
+  for (u32 k = 0; k < o.tlvs.n; k++)
+    imp.words.push(MachoImports::Word{L.tlvVA + k * TLV_SIZE, imp.syms.n - 1, 0});  // TLV_FUNCTION
+  msort(imp.words, [](const MachoImports::Word& a, const MachoImports::Word& b) { return a.sym < b.sym; });
+  Vec<u8> stubCode;
+  for (u32 k = 0; k < stubs.n; k++)
+    emitPltStub(stubCode, T, L.textVA + stubAt + k * stubSize, L.iatVA + stubs[k] * 8);
+  if (stubs.n)
+    memcpy(o.text.p + stubAt, stubCode.p, stubCode.n);
   if (o.ehSyms >= 0) {
     buildSyms(esyms, o, T, L);
     setN(&o.relro[(u32)o.ehSyms], base + symsOff, 8, false);
@@ -840,6 +986,8 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
     mergeMachoData(o, dataBuf, L.dataVA - L.relroVA);
   if (imp.syms.n)
     padTo(dataBuf, L.iatVA + imp.syms.n * 8 - L.relroVA);
+  const u64 dataSize = dataBuf.n;
+  putTlvs(o, L, dataBuf, true);
   u64 dataFileSize = hasData ? alignUp(dataBuf.n, page) : 0;
   u64 dataVmSize = hasData ? alignUp((L.bssVA - L.relroVA) + o.bss, page) : 0;
   u64 dataFileOff = textSegSize;
@@ -856,7 +1004,7 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   Vec<u8> fixups, binds, exports;
   if (x64) {
     buildRebaseOps(fixups, o, L, dataSegIdx);
-    buildBindOps(binds, imp, dataSegIdx, L.iatVA - L.relroVA);
+    buildBindOps(binds, L, imp, dataSegIdx);
   } else
     buildChainedFixups(fixups, dataBuf, o, L, base, segCount, dataSegIdx, imp, symsOff);
 
@@ -879,9 +1027,7 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   // Build symbol table (locals first, then extdefs)
   Vec<u8> strtab;
   Vec<NList> locals, extdefs;
-  u8 dataSect = hasInit ? (u8)(textNsects + 1) : 0;
-  buildMachoNLists(o, T, L, 1, hasRo ? 2 : 0, dataSect, o.bss ? (u8)(textNsects + (dataSect ? 2 : 1)) : 0,
-                   false, strtab, locals, extdefs);
+  buildMachoNLists(o, T, L, sects, false, strtab, locals, extdefs);
   while (strtab.n % 8)
     strtab.push((u8)0);
 
@@ -907,7 +1053,7 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   putMachHdr(img, x64, isExec ? MH_EXECUTE : MH_DYLIB, ncmds, cmdsSize,
              (isExec ? (MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE)
                      : (MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_NO_REEXPORTED_DYLIBS)) |
-                 (hasWeak ? MH_WEAK_DEFINES : 0u));
+                 (hasWeak ? MH_WEAK_DEFINES : 0u) | (o.tlvs.n ? MH_HAS_TLV_DESCRIPTORS : 0u));
 
   // Load commands
   Vec<MachSec> emptySecs;
@@ -923,8 +1069,9 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
 
   if (hasData) {
     Vec<MachSec> dSecs;
-    if (dataBuf.n)
-      dSecs.push(MachSec{"__data", "__DATA", L.relroVA, dataBuf.n, (u32)dataFileOff, alignPow2(al.dataSec), 0, 0, S_REGULAR});
+    if (dataSize)
+      dSecs.push(MachSec{"__data", "__DATA", L.relroVA, dataSize, (u32)dataFileOff, alignPow2(al.dataSec), 0, 0, S_REGULAR});
+    tlvSections(o, L, (u32)dataFileOff, dSecs);
     if (o.bss)
       dSecs.push(MachSec{"__bss", "__DATA", L.bssVA, o.bss, 0, alignPow2(al.bss), 0, 0, S_ZEROFILL});
     putSegment(img, "__DATA", L.relroVA, dataVmSize, dataFileOff, dataFileSize, 3, 3, dSecs);
@@ -963,7 +1110,7 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
     put64le(img, 0);
   }
   for (std::string_view l : imp.libs) {
-    bool sys = l == "/usr/lib/libSystem.B.dylib";
+    bool sys = l == MACHO_LIBC;
     putDylibCmd(img, LC_LOAD_DYLIB, l, sys ? 0x05470000 : 0, sys ? 0x00010000 : 0);
   }
   {
@@ -1092,8 +1239,13 @@ RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 bas
   u64 dwarfSize = alignUp(dwarfRaw, page), linkOff = dwarfOff + dwarfSize;
 
   Vec<NList> locals, extdefs;
-  u8 roSect = hasRo ? 2 : 0, dataSect = hasInit ? 2 + hasRo : 0, bssSect = o.bss ? 2 + hasRo + hasInit + 2 * dyn : 0;
-  buildMachoNLists(o, T, L, 1, roSect, dataSect, bssSect, false, names, locals, extdefs);
+  SectNos sects;
+  sects.add(hasRo, Global::RODATA);
+  sects.add(hasInit, Global::DATA);
+  const u8 dataSect = sects.of[Global::RELRO] = sects.of[Global::DATA];
+  sects.n += 2 * dyn;
+  sects.add(o.bss, Global::BSS);
+  buildMachoNLists(o, T, L, sects, false, names, locals, extdefs);
   if (dyn) {
     for (u32 k = 0; k < countof(PROG_WORDS); k++)
       extdefs.push(NList{putZStr(names, PROG_WORDS[k]), N_SECT | N_EXT, dataSect, 0, L.iatVA + k * 4});
@@ -1171,10 +1323,10 @@ RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 bas
 
 }  // namespace
 
-bool writeMachoExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug) {
+bool writeMachoExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug, const Vec<const char*>& needed) {
   if (T.elfMachine == 20)
     return writeMachoPpc(path, o, T, base, debug);
-  return writeMachoImage(path, o, T, base, true, nullptr, debug);
+  return writeMachoImage(path, o, T, base, true, nullptr, debug, needed);
 }
 
 bool writeMachoShared(const char* path, Obj& o, ObjTarget& T, const char* soname, bool debug) {
@@ -1184,8 +1336,6 @@ bool writeMachoShared(const char* path, Obj& o, ObjTarget& T, const char* soname
 bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   if (T.elfMachine == 20)
     fatal("target '%s': relocatable objects are not supported yet", T.name);
-  if (hasTlsData(o))
-    fatal("TLS is not supported on Mach-O (%s)", T.name);
   const bool x64 = T.elfMachine == 62;
   bool hasRo = o.rodata.n != 0;
   bool hasData = o.relro.n || o.data.n;
@@ -1202,24 +1352,42 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   }
 
   // Assign 1-based section numbers
-  u8 nsects = 0;
-  u8 textSect = ++nsects;
-  u8 roSect = hasRo ? ++nsects : 0;
-  u8 dataSect = hasData ? ++nsects : 0;
-  u8 bssSect = hasBss ? ++nsects : 0;
+  SectNos sects;
+  sects.add(hasRo, Global::RODATA);
+  sects.add(hasData, Global::DATA);
+  sects.of[Global::RELRO] = sects.of[Global::DATA];
+  sects.add(o.initFn >= 0, Global::INITS);
+  sects.add(o.tlvs.n, Global::TLV);
+  sects.add(o.tdata.n, Global::TDATA);
+  sects.add(o.tbss, Global::TBSS);
+  sects.add(hasBss, Global::BSS);
+  u32 nsects = sects.n;
+  OwnSections own;
+  ownSections(o, false, own);
+  for (OwnSection& x : own.secs)
+    x.number = ++nsects;
+  if (nsects + DS_COUNT > 255)
+    fatal("%u sections: a Mach-O object has at most 255", nsects);
 
   // Virtual addresses in the single unnamed MH_OBJECT segment
   u64 textVA = 0;
   u64 roVA = alignUp(o.text.n, al.ro);
   u64 dataVA = alignUp(roVA + o.rodata.n, al.dataSec);
-  u64 bssVA = alignUp(dataVA + dataBuf.n, al.bss);
+  const u64 dataSize = dataBuf.n;
+  u64 initVA = 0;
+  if (o.initFn >= 0) {
+    padTo(dataBuf, alignUp(dataBuf.n, 8));
+    initVA = dataVA + dataBuf.n;
+    put64le(dataBuf, 0);
+  }
 
   Layout L;
   L.textVA = textVA;
   L.roVA = roVA;
   L.relroVA = dataVA;
   L.dataVA = dataVA + dataOffInSeg;
-  L.bssVA = bssVA;
+  const u64 bssVA = L.bssVA = alignUp(layoutTlv(o, L, dataVA + dataBuf.n), al.bss);
+  putTlvs(o, L, dataBuf, false);
   L.loadVA = roVA;
   Vec<DebugSection> dsecs;
   if (debug) {
@@ -1268,6 +1436,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     ensureUndef(r.skind, r.sym);
   for (const DataReloc& r : o.dataRelocs)
     ensureUndef(r.skind, r.sym);
+  const u32 tlvFn = o.tlvs.n ? (internUndefSym(::strtab.intern(TLV_FUNCTION)) & 0x3fffffffu) : 0;
   while (strtab.n % 8)
     strtab.push((u8)0);
 
@@ -1288,7 +1457,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   auto mkRel = [](u32 addr, u32 symnum, u32 pcrel, u32 len, u32 ext, u32 type) -> MRel {
     return MRel{addr, (symnum & 0xffffffu) | (pcrel << 24) | (len << 25) | (ext << 27) | (type << 28)};
   };
-  Vec<MRel> textRels, dataRels;
+  Vec<MRel> textRels, dataRels, initRels, tlvRels, tdataRels;
   Vec<MRel> dbgRels[DS_COUNT];
   auto pushAddend = [&](u32 off, i64 add) {
     if (!add)
@@ -1297,6 +1466,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       fatal("arm64 mach-o relocation addend out of range");
     textRels.push(mkRel(off, (u32)add & 0xffffffu, 0, 2, 0, ARM64_RELOC_ADDEND));
   };
+  auto isTlv = [&](const Reloc& r) { return r.skind == RS_DATA && o.ir->globals[r.sym].sect == Global::TLV; };
   for (const Reloc& r : o.relocs) {
     u32 s = symIdx(r.skind, r.sym);
     if (x64) {
@@ -1307,7 +1477,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       } else if (r.kind == x86::REL_CALL32) {
         rtype = X86_64_RELOC_BRANCH;
       } else if (r.kind == x86::REL_GOTPCREL) {
-        rtype = X86_64_RELOC_GOT_LOAD;
+        rtype = isTlv(r) ? X86_64_RELOC_TLV : X86_64_RELOC_GOT_LOAD;
       } else if (r.kind >= x86::REL_PC32 && r.kind <= x86::REL_PC32_5) {
         u32 tail = r.kind - x86::REL_PC32;
         // the addend counts the immediate's bytes also where the type names them
@@ -1338,9 +1508,22 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     }
   }
   for (const DataReloc& r : o.dataRelocs) {
-    u32 off = (u32)((r.sect == Global::RELRO ? 0 : dataOffInSeg) + r.off);
-    setN(dataBuf.p + off, (u64)r.addend, 8, false);
-    dataRels.push(mkRel(off, symIdx(r.skind, r.sym), 0, 3, 1, ARM64_RELOC_UNSIGNED));
+    if (const OwnSpan* x = own.find(r.sect, r.off)) {
+      const u64 at = r.off - x->from + x->at;
+      setN(&own.secs[x->sect].bytes[(u32)at], (u64)r.addend, 8, false);
+      ownRels[x->sect].push(mkRel((u32)at, symIdx(r.skind, r.sym), 0, 3, 1, ARM64_RELOC_UNSIGNED));
+      continue;
+    }
+    const u64 at = sectAddr(L, r.sect) + r.off;
+    const bool tdata = r.sect == Global::TDATA;
+    setN(dataBuf.p + (at - dataVA), (u64)r.addend, 8, false);
+    (tdata ? tdataRels : dataRels).push(mkRel((u32)(at - (tdata ? L.tdataVA : dataVA)), symIdx(r.skind, r.sym), 0, 3, 1, ARM64_RELOC_UNSIGNED));
+  }
+  if (o.initFn >= 0)
+    initRels.push(mkRel(0, symIdx(RS_FUNC, (u32)o.initFn), 0, 3, 1, ARM64_RELOC_UNSIGNED));
+  for (u32 k = 0; k < o.tlvs.n; k++) {
+    tlvRels.push(mkRel(k * TLV_SIZE, locals.n + extdefs.n + tlvFn, 0, 3, 1, ARM64_RELOC_UNSIGNED));
+    tlvRels.push(mkRel(k * TLV_SIZE + 16, symIdx(RS_DATA, o.tlvs[k]), 0, 3, 1, ARM64_RELOC_UNSIGNED));
   }
   for (u32 k = 0; k < dsecs.n; k++) {
     if (!dsecs[k].data.n)
@@ -1359,7 +1542,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   // Load commands: LC_SEGMENT_64 + LC_BUILD_VERSION + LC_SYMTAB + LC_DYSYMTAB
   u32 segCmdSz = 72 + nsects * 80;
   u32 cmdsSize = segCmdSz + 24 + 24 + 80;
-  u32 fileBase = (u32)alignUp(32 + cmdsSize, std::max(al.text, std::max(al.ro, al.dataSec)));
+  u32 fileBase = (u32)alignUp(32 + cmdsSize, std::max(std::max(al.text, al.ro), std::max<u64>(al.dataSec, o.tlsAlign)));
   u32 textOff = fileBase;
   u32 roOff = (u32)(fileBase + roVA);
   u32 dataOff = (u32)(fileBase + dataVA);
@@ -1384,6 +1567,8 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   relCursor += textRels.n * 8;
   u32 dataRelOff = dataRels.n ? relCursor : 0;
   relCursor += dataRels.n * 8;
+  const u32 initRelOff = relCursor, tlvRelOff = initRelOff + initRels.n * 8, tdataRelOff = tlvRelOff + tlvRels.n * 8;
+  relCursor = tdataRelOff + tdataRels.n * 8;
   u32 dbgRelOff[DS_COUNT] = {};
   for (u32 k = 0; k < dsecs.n; k++) {
     if (!dsecs[k].data.n)
@@ -1408,7 +1593,15 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   if (hasRo)
     secs.push(MachSec{"__const", "__TEXT", roVA, o.rodata.n, roOff, alignPow2(al.ro), 0, 0, S_REGULAR});
   if (hasData)
-    secs.push(MachSec{"__data", "__DATA", dataVA, dataBuf.n, dataOff, alignPow2(al.dataSec), dataRelOff, dataRels.n, S_REGULAR});
+    secs.push(MachSec{"__data", "__DATA", dataVA, dataSize, dataOff, alignPow2(al.dataSec), dataRelOff, dataRels.n, S_REGULAR});
+  if (o.initFn >= 0)
+    secs.push(MachSec{"__mod_init_func", "__DATA", initVA, 8, (u32)(fileBase + initVA), 3, initRelOff, initRels.n, S_MOD_INIT_FUNC_POINTERS});
+  const u32 tlvFirst = secs.n;
+  tlvSections(o, L, dataOff, secs);
+  if (o.tlvs.n)
+    secs[tlvFirst].reloff = tlvRelOff, secs[tlvFirst].nreloc = tlvRels.n;
+  if (tdataRels.n)
+    secs[tlvFirst + 1].reloff = tdataRelOff, secs[tlvFirst + 1].nreloc = tdataRels.n;
   if (hasBss)
     secs.push(MachSec{"__bss", "__DATA", bssVA, o.bss, 0, alignPow2(al.bss), 0, 0, S_ZEROFILL});
   for (u32 k = 0; k < dsecs.n; k++)
@@ -1425,7 +1618,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     padTo(img, roOff);
     appendBytes(img, o.rodata.p, o.rodata.n);
   }
-  if (hasData) {
+  if (dataBuf.n) {
     padTo(img, dataOff);
     appendBytes(img, dataBuf.p, dataBuf.n);
   }

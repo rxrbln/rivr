@@ -834,7 +834,16 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
       sp->selectAny = true;
     return;
   }
-  if (s == "weak" && sp) {
+  if (a == AT_THREAD) {
+    if (sp)
+      sp->tls = true;
+    return;
+  }
+  if (a == AT_INIT_PRIORITY && k() == T_LPAREN) {
+    priority(al, sp ? &sp->initPrio : nullptr);
+    return;
+  }
+  if (a == AT_WEAK && sp) {
     sp->weak = true;
     return;
   }
@@ -1080,9 +1089,7 @@ void CParser::specifiers(Spec& sp) {
     case K_thread_local: {
       if (sp.tls)
         cError(loc(), "duplicate '_Thread_local'");
-      std::string_view tn_ = T.name;
-      bool hasTls = T.dos || T.hunk || (T.macho && T.syscallFn) || (!T.pe && (T.jit || tn_ == "x86-64" || tn_ == "x32" || tn_ == "arm64" || tn_ == "rv64" || tn_ == "rv32"));
-      if (!hasTls)
+      if (!T.threadLocals())
         cError(loc(), "'_Thread_local' is not supported on target '%s'", T.name);
       sp.tls = true;
       sp.isTlsClass = cxx && key() == K_thread_local;

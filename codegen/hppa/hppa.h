@@ -77,6 +77,7 @@ inline i64 scratchAt(bool w64) { return w64 ? -48 : -16; }
 // field of 14 bits, relative to the mfia before it (hppa64)
 enum RelKind : u16 { REL_PCREL17,
                      REL_ABS_LR,
+                     REL_TPREL_LR,
                      REL_PCREL22,
                      REL_PCREL_LR };
 

@@ -37,14 +37,17 @@ const u32 GSR = NPHYS - 2;  // VIS's graphics status register, the same way
 
 const u32 YREG = NPHYS - 3;  // %y, the same way
 
-// R_SPARC_WDISP30, PC22 and PC10 relative to the rd %pc, HI22 and LO10; H44,
+// R_SPARC_WDISP30 (WPLT30 in position-independent code), PC22 and PC10 relative to the rd %pc, HI22 and LO10; H44,
 // M44, L44 and HH22, LM22, HM10, LO10 of the absolute forms
 static const RelocRow relocRows[] = {
     {REL_WDISP30, 0, 7, 0x3fffffff, 2},
+    {REL_WPLT30, 0, 18, 0x3fffffff, 2},
     {REL_PC22_PC10, 0, 17, 0x3fffff, 10, 0, 4},
     {REL_PC22_PC10, 4, 16, 0x3ff, 0, 0, 8},
     {REL_HI22_LO10, 0, 9, 0x3fffff, 10},
     {REL_HI22_LO10, 4, 12, 0x3ff},
+    {REL_TLS_HIX, 0, 72, 0x3fffff, 10},
+    {REL_TLS_LOX, 0, 73, 0x1fff},
     {REL_H44, 0, 50, 0x3fffff, 22},
     {REL_H44, 4, 51, 0x3ff, 12},
     {REL_H44, 12, 52, 0xfff},
@@ -66,6 +69,7 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64 || krnl), krnl(krnl) {
   elfFlags = 0;                                // total store order; visUnit adds EF_SPARC_SUN_US1
   elfAbs32 = 23;                               // R_SPARC_UA32
   elfAbsWord = v9 ? 54 : 23;                   // R_SPARC_UA64
+  elfTlsWord = v9 ? 77 : 76;                   // R_SPARC_TLS_DTPOFF64, 32
   elfRelative = 22;                            // R_SPARC_RELATIVE (V8: with pic)
   elfDynWord = v9 ? 32 : 3;                    // R_SPARC_64, R_SPARC_32
   pageSize = (!v9 && krnl) ? 0x1000 : 0x2000;  // SRMMU 4 KB on SPARC32 krnl; UltraSPARC 8 KB
@@ -79,6 +83,8 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64 || krnl), krnl(krnl) {
   dwarfSP = SP;
   dwarfRA = O7;
   cfaEntry = v9 ? (i32)BIAS64 : 0;
+  if (!krnl)
+    tls = {"asm volatile(0x8e100008 as u32 : : \"o0\"(tp));", 71, -1};  // mov %o0, %g7
   regStack = true;
   // scheduled for the UltraSPARC III until UltraSPARC I and II are measured
   // to differ (README.md, CPU models)
@@ -1101,6 +1107,13 @@ struct SparcEmitter : Emitter {
       b32(f3(2, d, 0x00, d, a));
       break;
     }
+    case P_TLS:
+      reloc(REL_TLS_HIX, RS_DATA, m.sym);
+      b32(d << 25 | 4u << 22);
+      reloc(REL_TLS_LOX, RS_DATA, m.sym);
+      b32(f3i(2, d, 0x03, d, 0));  // xor
+      b32(f3(2, d, 0x00, G0 + 7, d));
+      break;
     case P_LAB: {
       if (!v9 && T.pic) {
         u32 off = (u32)(dest(m) - here);
@@ -1130,7 +1143,7 @@ struct SparcEmitter : Emitter {
     case P_CALL:
     case P_CALLR:
       if (m.op == P_CALL) {
-        reloc(REL_WDISP30, RS_FUNC, m.sym);
+        reloc(T.pic ? REL_WPLT30 : REL_WDISP30, RS_FUNC, m.sym);
         b32(1u << 30);
       } else
         b32(f3i(2, O7, 0x38, d, 0));
@@ -1142,7 +1155,7 @@ struct SparcEmitter : Emitter {
     case P_TAIL:
       if (m.imm & RET_LEAF)
         b32(f3(2, G1, 0x02, G0, O7));
-      reloc(REL_WDISP30, RS_FUNC, m.sym);
+      reloc(T.pic ? REL_WPLT30 : REL_WDISP30, RS_FUNC, m.sym);
       b32(1u << 30);
       b32(m.imm & RET_LEAF ? f3(2, O7, 0x02, G0, G1) : f3(2, G0, 0x3d, G0, G0));
       break;
@@ -1259,13 +1272,19 @@ void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
 }
 
 u64 SPARC::relocValue(const Obj&, const Reloc& r, u64 P, u64 S) {
-  if (r.kind == REL_WDISP30 || r.kind == REL_PC22_PC10) {
-    bool call = r.kind == REL_WDISP30;
+  if (r.kind <= REL_PC22_PC10) {
+    bool call = r.kind != REL_PC22_PC10;
     // data from the rd %pc before the sethi
     i64 d = (i64)(S - (call ? P : P - 4));
     if ((v9 || !call) && d != (i32)d)
       fatal(call ? "call relocation out of range" : "data relocation out of range");
     return (u64)d;
+  }
+  // a negative offset: the sethi of its complement, xor with ones above the low bits
+  if (r.kind == REL_TLS_HIX || r.kind == REL_TLS_LOX) {
+    if (v9 && (S >> 32) != 0xffffffff)
+      fatal("TLS relocation out of range");
+    return r.kind == REL_TLS_HIX ? ~S : (S & 0x3ff) | 0x1c00;
   }
   if ((r.kind == REL_H44 && S >> 44) || (r.kind == REL_HI22_LO10 && v9 && S >> 32))
     fatal("data relocation out of range");
@@ -1285,7 +1304,7 @@ const char* SPARC::regName(u32 r, char* buf) {
 }
 
 u8 SPARC::symKind(u16 op) {
-  return stdSymKind(op, op == P_J || op == BICC || op == BPR || op == CBCOND || op == P_LAB, P_CALL, P_TAIL, P_LAF, P_LA);
+  return stdSymKind(op, op == P_J || op == BICC || op == BPR || op == CBCOND || op == P_LAB, P_CALL, P_TAIL, P_LAF, P_LA, op == P_TLS);
 }
 
 }  // namespace sparc

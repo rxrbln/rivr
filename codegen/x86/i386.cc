@@ -12,6 +12,14 @@ namespace x86 {
 void X86::init32() {
   m32 = true;
   name = krnl ? "i386-krnl" : "i386";
+  // set_thread_area of a free entry, a segment of all pages, its selector to gs
+  if (!krnl && !pe && !dos)
+    tls = {R"RIVR([4]u32 seg = [0xffffffff, tp as u32, 0xfffff, 0x51];
+syscall(243, &seg);
+asm volatile(0x8e, 0xe8 : : "eax"(seg[0] * 8 + 3));)RIVR",
+           192, -1};
+  if (pe)
+    tls.get = "asm(0x64, 0xa1, 0x2c, 0, 0, 0 : \"eax\"(tp));\ntp = (tp as *usize)[*index];";  // mov eax, fs:[0x2c]
   is64 = false;
   dwarfSP = 4;
   dwarfRA = 8;
@@ -25,6 +33,7 @@ void X86::init32() {
              FT_CLZ | FT_CLZNZ | FT_CTZ | FT_FCVT64 | FT_UADDSAT | FT_MULHS | FT_REP_MEM;
   cc = CC_I386;
   elfAbs32 = elfAbsWord = 1;  // R_386_32
+  elfTlsWord = 32;            // R_386_TLS_LDO_32
   elfRel = true;              // the psABI's REL relocations, GNU ld needs them
   baseAddr = krnl ? 0x10000000u : 0x8048000u;
   // i386 psABI: doubles and long longs 4-byte aligned; Microsoft's compiler: 8

@@ -97,11 +97,13 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void la(u32 d, u32 sym, bool func = false) {
     MInst m;
-    m.op = func ? P_LAF : P_LA;
+    m.op = func ? P_LAF : M.globals[sym].tls ? P_TLS
+                                             : P_LA;
     m.nd = 1;
     m.r[0] = d;
     m.sym = sym;
-    addBase(m);
+    if (m.op != P_TLS)
+      addBase(m);
     put(m);
   }
 

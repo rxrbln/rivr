@@ -166,10 +166,12 @@ struct Sel : ISel {
 
   // address of data or a function, some forms with a temporary
   RIVR_NOINLINE void la(u32 d, u32 sym, bool func = false) {
-    MInst m = mP(func ? P_LAF : P_LA);
-    m.nd = T.laTemp() ? 2 : 1;
+    const bool tls = !func && M.globals[sym].tls, temp = !tls && T.laTemp();
+    MInst m = mP(func ? P_LAF : tls ? P_TLS
+                                    : P_LA);
+    m.nd = temp ? 2 : 1;
     m.r[0] = d;
-    if (T.laTemp())
+    if (temp)
       m.r[1] = newV();
     m.sym = sym;
     put(m);

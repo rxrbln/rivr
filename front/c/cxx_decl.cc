@@ -4280,8 +4280,8 @@ void CParser::cxxTlsGetBody(const TlsVar& t) {
   if (!init && t.v->pub) {
     Sym s = cxxVarSym("_ZTH", t.v);
     Extern* x = ext(s);
-    const bool here = isDefined(x) || x->elsewhere;
-    if (here || object) {
+    const bool here = isDefinedAnywhere(x);
+    if (here || (object && !isDefinedAnywhere(ext(t.v->name)))) {
       init = x->fn;
       if (!init) {
         init = cxxTlsFunc("_ZTH", t.v, types.tvoid);

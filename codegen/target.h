@@ -162,14 +162,10 @@ struct Target : TargetCost, ObjTarget {
   // address of argc with argv's words after it; ppc-macos: to set up shared libraries;
   // m68k-amigaos: before main, for its stack, and after it to end the program
   const char* argsFn = nullptr;
-  // the program's own setup of thread-local storage (preludeTls): the statement that sets
-  // the thread pointer tp (null: none), mmap's number, the bytes from tp to the image (-1: tp ends it)
-  struct TlsStart {
-    const char* set = nullptr;
-    u32 mmap = 0;
-    i8 head = 0;
-  } tls;
   bool jit = false;  // for JitImage: thread-local variables in blocks of its own on every system
+  // no threads: thread-local variables are ordinary ones
+  bool oneThread() const { return dos || hunk; }
+  bool threadLocals() const { return oneThread() || tls.any() || macho; }
   // --- register file and codegen hooks ---
   const u64* impOpBits = nullptr;  // opcodes 0..511 with implicit operands (non-set: explicit m.r[] only)
   RegInfo ri;

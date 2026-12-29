@@ -127,6 +127,7 @@ OP(P_CALLR,    "jsr",        0,                 0,      0,                 OF_IM
 OP(P_TAIL,     "br",         0,                 0,      0,                 OF_IMP)  // br to function sym or jmp through $27 (r[0]): a sibling call (aux as P_CALL's)
 OP(P_JR,       "jmp")  // jmp through r[0]
 OP(P_LA,       "la",         scOp(OC_ALU),      0,      0,                 OF_INV)
+OP(P_TLS,      "tls",        scOp(OC_ALU),      0,      0,                 OF_INV)
 OP(P_LAF,      "laf",        scOp(OC_ALU),      0,      0,                 OF_INV)  // d = address of global / function sym: ldah, lda from gp (r[1])
 OP(P_LIT,      "lit",        scLd(OC_LOAD, 4))  // d = address of function sym from the GOT: ldq (LITERAL) from gp (r[1])
 OP(P_GP,       "gp",         0,                 0,      0,                 OF_INV)  // d = gp: br, ldah, lda (GPDISP)

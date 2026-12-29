@@ -16,6 +16,7 @@ struct Sel : ISel {
     tgt = &t;
     spReg = SP;
     laOp = P_LA;
+    tlsOp = P_TLS;
     lafOp = P_LAF;
     slotOp = ADDI;
     stLdW = LDL;

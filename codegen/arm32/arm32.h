@@ -73,7 +73,8 @@ enum RelKind : u16 { REL_CALL,
                      REL_MOVWT,
                      REL_MOVWT_ABS,
                      REL_WORD,
-                     REL_WORD_ABS };
+                     REL_WORD_ABS,
+                     REL_WORD_TLS };
 
 // an encodable modified immediate: rotation << 8 | imm8, or -1
 inline i32 armImm(u32 v) {

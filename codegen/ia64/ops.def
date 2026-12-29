@@ -125,6 +125,7 @@ OP(ATOMIC_CAS, "cmpxchg",        swp(SU_A, 1, T_NOPRED))  // d, ptr, exp, des: m
 OP(P_MV,       "mov",            swp(SU_A, 1, T_ANY))
 OP(P_FMV,      "fmov",           swp(SU_F, 4, T_ANY))
 OP(P_LA,       "la",             swp(SU_I, 1, T_PIPE))
+OP(P_TLS,      "tls",            swp(SU_I, 1, T_PIPE))
 OP(P_LAF,      "laf",            swp(SU_I, 1, T_PIPE))
 OP(P_LAB,      "lab",            swp(SU_A, 1, T_NOPRED))
 OP(P_J,        "br",             swp(SU_A, 1, T_NOPRED))

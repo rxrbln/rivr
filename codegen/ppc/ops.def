@@ -308,6 +308,7 @@ OP(ATOMIC_RMW, "atomic.rmw", 0,                    0,        0,   OF_IMP)  // fi
 OP(ATOMIC_CAS, "atomic.cas", 0,                    0,        0,   OF_IMP)  // fixed R3=ptr, R4=exp, R5=des -> R3=old, clobbers R6; aux=size(4|8)
 OP(P_MV,       "mr",         scOp(OC_ALU),         EF_X,     px(444, 19))
 OP(P_LA,       "la",         scOp(OC_ALU),         0,        0,   OF_INV)
+OP(P_TLS,      "tls",        scOp(OC_ALU),         0,        0,   OF_INV)
 OP(P_J,        "b")
 OP(P_CALL,     "bl",         0,                    0,        0,   OF_IMP)
 OP(P_RET,      "blr",        0,                    0,        0,   OF_IMP)

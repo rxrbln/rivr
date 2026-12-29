@@ -3406,8 +3406,8 @@ struct CParser : ConstHooks {
   }
   // a declaration's function attributes, accumulated over redeclarations (C and C++)
   void fnAttrs(Func* f, const Spec& sp, const Declor& d) {
-    // a callee with '...' can not know the bytes to pop
-    f->cConv |= sp.cConv || d.cConv || variadic(d.ty->elem);
+    // a callee with '...' can not know the bytes to pop, the C runtime calls main
+    f->cConv |= sp.cConv || d.cConv || variadic(d.ty->elem) || std::string_view(S(f->name)) == "main";
     if (f->cConv && T.cc == CC_I386 && T.pe && f->ty && f->ty->kind == Type::Fn && !f->ty->cConv)
       f->ty = types.fn(f->ty->elem, f->ty->params, f->ty->variadic, true);
     if (sp.regparm) {
@@ -4988,14 +4988,16 @@ struct CParser : ConstHooks {
   }
   static bool isCxxName(Sym s) { return std::string_view(S(s)).substr(0, 2) == "_Z"; }
   static bool isDefined(const Extern* x) { return x->defined || x->tentative; }
+  static bool isDefinedAnywhere(const Extern* x) { return isDefined(x) || x->elsewhere; }
   Extern* splitOf(Sym s, bool pub) {
     return pub && s < externs.n && externs[s] && externs[s]->split ? externs[s] : nullptr;
   }
+  static void redefined(Sym s, const Loc& l) { errorAt(l, "redefinition of '%s'", S(s)); }
   // t instead of first: a definition before a declaration, a weak one last
   template <class T>
   void pick(T*& first, T* t, bool def, bool firstDef) {
     if (first && def && firstDef && !first->weak && !t->weak)
-      errorAt(t->loc, "redefinition of '%s'", S(t->name));
+      redefined(t->name, t->loc);
     if (!first || (def && (!firstDef || (first->weak && !t->weak))))
       first = t;
   }
@@ -5042,9 +5044,21 @@ struct CParser : ConstHooks {
     for (Extern* x : externs)
       if (x)
         finish(x);
-    for (const TlsVar& t : tlsVars)
+    for (const TlsVar& t : tlsVars) {
+      if (t.v->pub)
+        ext(t.get->name)->split = true;  // one for all files (joinCopies)
+      // these formats have no weak reference to _ZTH: the object that defines a variable has its _ZTW for all
+      if (object && (T.pe || T.macho) && t.v->pub && !t.v->weak) {
+        if (!isDefinedAnywhere(ext(t.v->name))) {
+          t.get->weak = false;
+          continue;
+        }
+        addFunc(t.get);
+        t.get->replaceable = true;
+      }
       if (t.get->used)
         cxxTlsGetBody(t);
+    }
     if (exits)
       cxxExitHook();
     joinCopies();

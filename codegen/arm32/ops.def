@@ -180,6 +180,7 @@ OP(P_MV,       "mov")
 OP(P_FMV,      "vmov",          scOp(OC_FADD),       0,         0,          OF_IMP)  // d, a; P_FMV imm 1 for a single
 OP(P_LI,       "li",            scOp(OC_ALU))  // d, imm: any 32-bit constant
 OP(P_LA,       "la",            scOp(OC_ALU))
+OP(P_TLS,      "tls",           scOp(OC_ALU))
 OP(P_LAF,      "laf",           scOp(OC_ALU))
 OP(P_LAB,      "lab",           scOp(OC_ALU))  // d = address of data, function, block sym (PC-relative)
 OP(P_JR,       "bx",            0,                   EF_BX,     0x012FFF10)

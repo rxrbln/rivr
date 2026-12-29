@@ -1,0 +1,12 @@
+// rivr - the threads of wintls.c
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+pub fn i64 start(*u8 f, i64 arg) {
+    u32 id = 0;
+    syscall("kernel32.dll!CreateThread", 0, 0, f as usize, arg as isize, 0, &id) as i64
+}
+
+pub fn join(i64 thread) {
+    syscall("kernel32.dll!WaitForSingleObject", thread as isize, -1);
+    syscall("kernel32.dll!CloseHandle", thread as isize);
+}

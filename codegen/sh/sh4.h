@@ -61,7 +61,8 @@ inline u32 frBit(u32 n) { return 1u << (AUX_GPRS + n); }
 // trapa: the number in r3, arguments in r4-r7, r0, r1
 inline constexpr u32 sysRegs[] = {R4, R4 + 1, R4 + 2, R7, R0, R1};
 enum RelKind : u16 { REL_DIR32,
-                     REL_REL32 };
+                     REL_REL32,
+                     REL_TLS32 };
 const u32 DWARF_PR = 17, DWARF_FR0 = 25;
 // aux of a load or store: the update form, loads @rm+ and stores @-rn
 const u32 AUX_UPD = 1u << 30;

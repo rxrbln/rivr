@@ -98,8 +98,11 @@ struct Sel : ISel {
       m.sym = _h0;
       return;
     }
+    if (!func && M.globals[sym].tls && M.interpose)
+      fatal("target '%s': thread-local variables are not supported in --pic objects", T.name);
     MInst m;
-    m.op = func ? P_LAF : P_LA;
+    m.op = func ? P_LAF : M.globals[sym].tls ? P_TLS
+                                             : P_LA;
     m.nd = 1;
     m.r[0] = d;
     m.sym = sym;

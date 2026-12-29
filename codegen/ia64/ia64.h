@@ -86,7 +86,8 @@ enum FpPc : u8 { PC_EXT = 0,
 enum RelKind : u16 { REL_IMM64,
                      REL_PCREL21B,
                      REL_GPREL64,
-                     REL_GPREL22 };  // REL_PCREL21B, REL_GPREL22 | slot << 4
+                     REL_GPREL22,
+                     REL_TPREL22 };  // REL_PCREL21B, REL_GPREL22, REL_TPREL22 | slot << 4
 
 struct IA64 : Target {
   bool krnl;

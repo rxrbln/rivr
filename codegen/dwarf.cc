@@ -128,22 +128,26 @@ struct W {
   RIVR_NOINLINE void text(u64 off) { ref(L->textVA + off, asz, DS_TEXT, (i64)off); }
   // the address of global g, relocated against its section
   RIVR_NOINLINE void global(u32 g) { ref(dataAddr(*o, *L, g), asz, (u8)(DS_RODATA + o->dataSec[g]), (i64)o->dataOff[g]); }
+  // a thread-local variable's place: its offset in each thread's block, on Mach-O its descriptor's address
+  RIVR_NOINLINE void threadLocal(u32 g) {
+    u8_(asz == 8 ? DW_OP_const8u : asz == 4 ? DW_OP_const4u
+                                            : DW_OP_const2u);
+    if (o->tlvs.n)
+      global((u32)o->ir->tlsAt[g]);
+    else {
+      if (fix)
+        fix->push(DwarfFix{b.n, (u8)asz, DS_TLS, g});
+      addr(dataAddr(*o, *L, g) - L->tdataVA);
+    }
+    u8_(DW_OP_form_tls_address);
+  }
   RIVR_NOINLINE void secOff(u32 off, u8 sec) { ref(off, 4, sec, off); }
   RIVR_NOINLINE void u16_(u64 v) { putN(b, v, 2, be); }
   RIVR_NOINLINE void u32_(u64 v) { putN(b, v, 4, be); }
   RIVR_NOINLINE void addr(u64 v) { putN(b, v, asz, be); }
   RIVR_NOINLINE void str(const char* s) { putZStr(b, s); }
   void uleb(u64 v) { putULEB(b, v); }
-  RIVR_NOINLINE void sleb(i64 v) {
-    for (;;) {
-      u8 c = v & 0x7f;
-      v >>= 7;
-      bool done = (v == 0 && !(c & 0x40)) || (v == -1 && (c & 0x40));
-      b.push((u8)(c | (done ? 0 : 0x80)));
-      if (done)
-        return;
-    }
-  }
+  void sleb(i64 v) { putSLEB(b, v); }
   // a 32-bit length field, patched once the unit is complete
   RIVR_NOINLINE u32 lengthStart() {
     u32 at = b.n;
@@ -329,6 +333,9 @@ struct Ctx {
   const Layout& L;
   bool be;
   u32 asz;
+
+  // an object whose linker cannot place thread-local variables for the debugger
+  bool noTls() const { return T.object && !T.pe && !o.tlvs.n && !T.elfTlsWord; }
 };
 
 // one piece of a location: DW_OP_regx, a frame base offset, a constant or address
@@ -361,10 +368,7 @@ RIVR_NOINLINE void piece(W& w, Ctx& c, const VarRange& r, u32 p, u32 size) {
   case DK_GLOBAL: {
     u32 g = (u32)r.val[p];
     if (g < c.o.dataTls.n && c.o.dataTls[g]) {
-      w.u8_(w.asz == 8 ? DW_OP_const8u : w.asz == 4 ? DW_OP_const4u
-                                                    : DW_OP_const2u);
-      w.addr(dataAddr(c.o, c.L, g) - c.L.tdataVA);
-      w.u8_(DW_OP_form_tls_address);
+      w.threadLocal(g);
     } else {
       w.u8_(DW_OP_addr);
       w.global(g);
@@ -423,7 +427,7 @@ struct FuncInfo {
       any = true;
       if (r.kind[p] == DK_GLOBAL) {
         u32 g = (u32)r.val[p];
-        if (c.o.dataSec[g] == Global::NONE || (c.T.object && g < c.o.dataTls.n && c.o.dataTls[g]))
+        if (c.o.dataSec[g] == Global::NONE || (c.noTls() && g < c.o.dataTls.n && c.o.dataTls[g]))
           return true;
       }
     }
@@ -668,7 +672,7 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
       continue;
     }
     bool tls = g.global < o.dataTls.n && o.dataTls[g.global];
-    if (c.T.object && tls)
+    if (tls && c.noTls())
       continue;
     w.uleb(AB_GVAR);
     w.str(S(g.name));
@@ -678,10 +682,7 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
     w.u8_(M.globals[g.global].exported);
     if (tls) {
       w.uleb(2 + w.asz);
-      w.u8_(w.asz == 8 ? DW_OP_const8u : w.asz == 4 ? DW_OP_const4u
-                                                    : DW_OP_const2u);
-      w.addr(dataAddr(o, c.L, g.global) - c.L.tdataVA);
-      w.u8_(DW_OP_form_tls_address);
+      w.threadLocal(g.global);
     } else {
       w.uleb(1 + w.asz);
       w.u8_(DW_OP_addr);

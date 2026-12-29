@@ -467,11 +467,9 @@ FileOffs fileOffs(const Obj& o) {
   u64 roAl = sectAlign(o, Global::RODATA, segAlign);
   if (o.relro.n)
     roAl = std::max(roAl, sectAlign(o, Global::RELRO, segAlign));
-  u64 rwAl = sectAlign(o, Global::DATA, segAlign);
-  if (!o.data.n && !o.tdata.n)
-    rwAl = std::max(rwAl, sectAlign(o, Global::BSS, segAlign));
   f.ro = alignUp(f.text + o.text.n, roAl);
-  f.data = alignUp(f.ro + roBytes(o), rwAl);
+  // only zeroed data: no offset, an aligned one could be behind the file's end
+  f.data = o.data.n || o.tdata.n ? alignUp(f.ro + roBytes(o), sectAlign(o, Global::DATA, segAlign)) : 0;
   return f;
 }
 
@@ -492,11 +490,7 @@ Layout layoutFile(const Obj& o, u64 base, u64 page) {
   L.roVA = alignUp(L.textVA + o.text.n, page) + f.ro % page;
   L.relroVA = L.roVA + alignUp(o.rodata.n, relroAl);
   L.dataVA = alignUp(L.roVA + roBytes(o), page) + f.data % page;
-  u32 tlsAl = o.tlsAlign ? o.tlsAlign : 1;
-  L.tdataVA = alignUp(L.dataVA + o.data.n, tlsAl > 16 ? tlsAl : 16);
-  L.tbssVA = L.tdataVA + alignUp(o.tdata.n, tlsAl);
-  L.bssVA = alignUp(o.tdata.n ? L.tdataVA + o.tdata.n : L.dataVA + o.data.n, bssAl);
-  L.tlsMemsz = (o.tdata.n || o.tbss) ? (L.tbssVA - L.tdataVA) + o.tbss : 0;
+  layoutTls(o, L, bssAl);
   L.loadVA = L.roVA;
   return L;
 }
@@ -544,7 +538,7 @@ void buildElf(Vec<u8>& out, Obj& o, ObjTarget& T, const Layout& L, bool debug) {
   }
   if (hasTls)
     segs.push(Seg{PT_TLS, PF_R, o.tdata.n ? dataOff + (L.tdataVA - L.dataVA) : 0, L.tdataVA, o.tdata.n, L.tlsMemsz,
-                  ~0ull, o.tlsAlign ? o.tlsAlign : 1});
+                  ~0ull, o.tlsAlign});
   segs.push(Seg{PT_GNU_STACK, PF_R | PF_W, 0, 0, 0});
   e.finish(out, ET_EXEC, o.startSize ? L.textVA + o.startOff : 0, segs);
 }
@@ -1500,6 +1494,10 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
         routeCode((u32)f.addend, ci, cd);
         s = ci >= 0 ? cCodeSecSym[(u32)ci] : textSym;
         a += cd;
+      } else if (f.target == DS_TLS) {
+        const u32 g = (u32)f.addend;
+        s = dataSym[g] ? dataSym[g] : secSym[o.dataSec[g]];
+        a = T.elfTlsBias + (dataSym[g] ? 0 : (i64)dOffOv[g]);
       } else if (f.target >= DS_RODATA) {
         u8 sect = (u8)(f.target - DS_RODATA);
         i64 off = 0;
@@ -1514,7 +1512,9 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       } else {
         s = dbgSym[f.target];
       }
-      rela(rd, T, f.off, s, f.size == 4 ? T.elfAbs32 : T.elfAbsWord, a, dbg[k].data, f.size);
+      rela(rd, T, f.off, s, f.target == DS_TLS ? T.elfTlsWord : f.size == 4 ? T.elfAbs32
+                                                                            : T.elfAbsWord,
+           a, dbg[k].data, f.size);
     }
     e.owned[OWN_RELA_DBG + k] = std::move(rd.b);
     relaSec(dbg[k].name, dbgIdx[k], e.owned[OWN_RELA_DBG + k]);
@@ -1811,7 +1811,6 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
 
   // headers and tables, the code + .plt, read-only data, relro data ending at a page
   bool hasTls = o.tdata.n || o.tbss;
-  u32 tlsAl = o.tlsAlign ? o.tlsAlign : 1;
   u32 ehsize = T.elf64() ? 64 : 52, phsize = T.elf64() ? 56 : 32;
   u32 nph = (hasPhdr ? 1 : 0) + (hasInterp ? 1 : 0) + 6 + (o.rodata.n ? 1 : 0) + (hasTls ? 1 : 0);
   u64 afterPhdr = ehsize + (u64)nph * phsize;
@@ -1838,10 +1837,7 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
   L.roVA = L.loadVA = base + roOff;
   L.relroVA = base + relroOff;
   L.dataVA = base + dataOff;
-  L.tdataVA = alignUp(L.dataVA + o.data.n, tlsAl > 16 ? tlsAl : 16);
-  L.tbssVA = L.tdataVA + alignUp(o.tdata.n, tlsAl);
-  L.bssVA = alignUp(o.tdata.n ? L.tdataVA + o.tdata.n : L.dataVA + o.data.n, bssAl);
-  L.tlsMemsz = hasTls ? (L.tbssVA - L.tdataVA) + o.tbss : 0;
+  layoutTls(o, L, bssAl);
   u64 pltVA = base + pltOff, dynVA = base + dynOff, gotPltVA = base + gotPltOff;
 
   for (u32 i = 0; i < o.funcs.n; i++)
@@ -2093,7 +2089,7 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
   segs.push(Seg{PT_LOAD, PF_R | PF_W, relroOff, L.relroVA, fileEnd - relroOff, L.bssVA + o.bss - L.relroVA});
   segs.push(Seg{PT_DYNAMIC, PF_R | PF_W, dynOff, dynVA, dynSize});
   if (hasTls)
-    segs.push(Seg{PT_TLS, PF_R, o.tdata.n ? L.tdataVA - base : 0, L.tdataVA, o.tdata.n, L.tlsMemsz, ~0ull, tlsAl});
+    segs.push(Seg{PT_TLS, PF_R, o.tdata.n ? L.tdataVA - base : 0, L.tdataVA, o.tdata.n, L.tlsMemsz, ~0ull, o.tlsAlign});
   segs.push(Seg{PT_GNU_RELRO, PF_R, relroOff, L.relroVA, relroSize});
   segs.push(Seg{PT_GNU_STACK, PF_R | PF_W, 0, 0, 0});
   if (segs.n != nph)

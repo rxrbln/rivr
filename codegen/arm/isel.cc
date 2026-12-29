@@ -3195,7 +3195,6 @@ void ARM::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     reserveRegs(mf, RC_INT, X29);
   Sel s(m, f, mf, ext, fixedLow);
   s.tgt = this;
-  s.supportsTls = tls.set;
   if (vec) {
     if (ext & EXT_SVE)
       s.analyzeSve();

@@ -123,7 +123,9 @@ struct Sel : ISel {
       if (u32 r = cached(kind, (u32)i->imm, 0))
         return r;
     u32 r = newV();
-    putSym(kind ? P_LAF : P_LA, r, (u32)i->imm);
+    putSym(kind ? P_LAF : M.globals[(u32)i->imm].tls ? P_TLS
+                                                     : P_LA,
+           r, (u32)i->imm);
     if (!here)
       remember(kind, (u32)i->imm, 0, r);
     return r;

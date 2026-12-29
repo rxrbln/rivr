@@ -344,7 +344,7 @@ struct ISel {
   // takes it only from the GOT
   bool machoGot(Inst* i) const {
     return tgt && tgt->macho && tgt->object &&
-           (i->op == Op::Global ? M.globals[(u32)i->imm].undef : (u32)i->imm != FUNC_HERE && M.funcs[(u32)i->imm]->imported);
+           (i->op == Op::Global ? M.globals[(u32)i->imm].undef || M.globals[(u32)i->imm].sect == Global::TLV : (u32)i->imm != FUNC_HERE && M.funcs[(u32)i->imm]->imported);
   }
   bool dataFolded(Inst* g, i64 d, u32 size) {
     if (machoGot(g))
@@ -486,9 +486,10 @@ struct ISel {
   Inst* sibling(Block* b);
 
   virtual void entry() = 0;  // start of the entry block
-  // shared value materialization (reg/copyTo) and TLS check; backends set
+  // shared value materialization (reg/copyTo); backends set
   // the opcodes/regs below and override only the hooks they need
-  bool supportsTls = false;
+  // the address of data (a thread-local variable's is an offset or has its own code)
+  bool isData(const Inst* i) const { return i->op == Op::Global && !M.globals[(u32)i->imm].tls; }
   u32 zeroReg = ~0u;
   u32 spReg = 0;
   u16 slotOp = 0, laOp = 0, lafOp = 0, tlsOp = 0;

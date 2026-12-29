@@ -25,7 +25,7 @@ static void usage() {
           "  -D NAME[=V]   C sources: define a macro (1 without V); -U NAME undefines one\n"
           "  -include FILE C sources: pre-include FILE before each input\n"
           "  -x c|c++      treat inputs (including '-' for stdin) as C or C++ sources\n"
-          "  -std=STD      C dialect (c89/c99/c11/c17/c23, gnu*)\n"
+          "  -std=STD      C or C++ dialect (c89/c99/c11/c17/c23, c++11 to c++23, gnu*)\n"
           "  -c            relocatable ELF object (default FILE.o of the first input);\n"
           "                all functions are exported, main is optional\n"
           "  -shared       shared object of position-independent code (default FILE.so):\n"
@@ -34,7 +34,8 @@ static void usage() {
           "                implies --pic)\n"
           "  --dynamic-linker PATH  ELF interpreter path (PT_INTERP) for -pie or -l\n"
           "  -lNAME        add shared library (libNAME.so, or libc.so.6 for -lc) to\n"
-          "                DT_NEEDED (enables dynamic ELF mode)\n"
+          "                DT_NEEDED (enables dynamic ELF mode); macOS: libSystem for\n"
+          "                -lc, -lm, else /usr/lib/libNAME.dylib or the path of -l:PATH\n"
           "  --soname NAME its DT_SONAME (default: the output file name)\n"
           "  --pic         position-independent code also in executables and objects\n"
           "                where it differs (i386, ppc, sparc, m68k, sh4, hppa, i860,\n"
@@ -129,11 +130,8 @@ static void usage() {
           "  -Werror       treat warnings as errors\n"
           "  -w            disable all warnings\n"
           "  --error-limit N  stop after N errors (default 20, 0 = no limit)\n"
-          "warnings: unused-variable, unused-parameter, unused-function, unused-value,\n"
-          "  unreachable-code, tautological-compare, shift-count-overflow,\n"
-          "  division-by-zero, shadow, dangling, null-dereference, array-bounds,\n"
-          "  self-assign, sizeof-pointer, duplicated-branches, use-after-free,\n"
-          "  attributes\n");
+          "warnings:");
+  printWarnings(9);
   exit(1);
 }
 
@@ -185,7 +183,8 @@ static void setOsVersion(Target& T, const char* s) {
 #ifdef RIVR_HOST_TARGET
 extern "C"
 #endif
-    int main(int argc, char** argv) {
+    int
+    main(int argc, char** argv) {
 #ifdef _MSC_VER
   // the output's bytes as they are: no CR before each LF, in files open()
   // creates (the images) as on stdout
@@ -465,11 +464,9 @@ extern "C"
       while (!list.empty()) {
         std::string_view n = nextItem(list);
         u64 bit = 0;
-        if (n == "all")
-          bit = FT_ALL | FT_CRC32C | FT_CRC32 | FT_CTZ | FT_POPCNT | FT_BITREV | FT_CLMUL;
-        for (u64 b = 1; b <= FT_LAST && !bit; b <<= 1)
-          if (n == featureName(b))
-            bit = b;
+        for (u64 b = 1; b <= FT_LAST; b <<= 1)
+          if (n == "all" ? b != FT_FDIV && featureName(b)[0] != '?' : n == featureName(b))
+            bit |= b;
         if (!bit)
           fatal("unknown feature '%.*s'", (int)n.size(), n.data());
         if (bit == FT_FDIV)
@@ -639,7 +636,7 @@ extern "C"
   if ((shared || pie) && T->syscallFn && !T->pe && !T->macho)
     fatal("target '%s' is freestanding, its ABI has no dynamic loader: %s is not supported", target,
           shared ? "-shared" : "-pie");
-  if ((shared || pie) && !T->elfRelative && !T->pe && !T->macho)
+  if ((shared || pie) && !T->pe && !(T->macho ? T->is64 : T->elfRelative))
     fatal("target '%s': no position-independent code yet, %s is not supported", target, shared ? "-shared" : "-pie");
   if (object && pic && !T->picObjects)
     fatal("target '%s': --pic objects are not supported yet (their code needs the system linker's GOT)", target);
@@ -681,7 +678,17 @@ extern "C"
   opt.startStub = (!jit || T->hunk) && !shared;
   opt.object = object;
   opt.shared = shared;
-  opt.dynamic = (dynElf && !shared) || (jit && needed.n && !T->pe);
+  if (T->macho && needed.n && !T->is64)
+    fatal("target '%s': -l is not supported yet", target);
+  if (T->macho)  // -lNAME: the system's libraries, of which one is several of other systems
+    for (const char*& n : needed) {
+      const std::string_view so(n);
+      if (so == "libc.so.6" || so == "libm.so.6" || so == "libpthread.so" || so == "libdl.so" || so == "libSystem.so")
+        n = MACHO_LIBC;
+      else if (so.size() > 3 && so[0] != '/' && svSub(so, so.size() - 3) == ".so")
+        n = S(StrBuf().put("/usr/lib/").put(svSub(so, 0, so.size() - 3)).put(".dylib").intern());
+    }
+  opt.dynamic = (dynElf && !shared) || (jit && needed.n && !T->pe) || (T->macho && needed.n && !shared);
   std::string_view tn(T->name ? T->name : "");
   if (tn.size() > 5 && svSub(tn, tn.size() - 5) == "-krnl" && needed.n) {
     bool hasLibc = false;
@@ -702,7 +709,7 @@ extern "C"
   for (std::string_view n : needed)
     opt.cxxLib |= n.find("libstdc++.") != n.npos || n.find("libc++.") != n.npos || n.find("libsupc++.") != n.npos;
   for (const char* n : needed)
-    if (svSub(n, 0, 7) == "libc.so")
+    if (svSub(n, 0, 7) == "libc.so" || std::string_view(n) == MACHO_LIBC)
       opt.libc = opt.dynamic || jit;
   StrBuf irPath;
   if (cli.emitIr) {
@@ -763,7 +770,7 @@ extern "C"
                              : ".o");
     size_t sl = path.sv().rfind('/');
     const char* so = soname ? soname : (sl != std::string_view::npos ? path.c_str() + sl + 1 : path.c_str());
-    bool ok = T->macho ? (shared ? writeMachoShared(path.c_str(), o, *T, so, opt.debug)
+    bool ok = T->macho ? (shared ? writeMachoShared(path.c_str(), o, *T, so, opt.debug, needed)
                                  : writeMachoObject(path.c_str(), o, *T, opt.debug))
               : T->pe  ? (shared ? writePeShared(path.c_str(), o, *T, opt.debug) : writePeObject(path.c_str(), o, *T, opt.debug))
                        : (shared ? writeElfShared(path.c_str(), o, *T, so, opt.debug, needed.n ? &needed : nullptr)
@@ -773,12 +780,12 @@ extern "C"
   } else if (out || !(opt.dumpIr || opt.dumpMir || opt.dumpAsm)) {
     if (!out)
       out = "a.out";
-    bool ok = T->macho  ? writeMachoExec(out, o, *T, base, opt.debug)
+    bool ok = T->macho  ? writeMachoExec(out, o, *T, base, opt.debug, needed)
               : T->pe   ? writePeExec(out, o, *T, base, opt.debug, haveBase)
               : T->hunk ? writeHunk(out, o, *T)
               : dynElf  ? writeElfDynamic(out, o, *T,
                                           ElfDynOpts{pie, false, pie ? 0 : base, nullptr, interp,
-                                                     needed.n ? &needed : nullptr},
+                                                    needed.n ? &needed : nullptr},
                                           opt.debug)
                         : writeElfExec(out, o, *T, base, opt.debug);
     if (!ok)

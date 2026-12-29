@@ -15,6 +15,7 @@
 #include <elf.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
@@ -357,6 +358,24 @@ struct Cpu {
       mem.brkCur = (a0 + PAGE_MASK) & ~PAGE_MASK;
       return (int32_t)mem.brkCur;
     }
+    case 54: {  // ioctl: the generic requests, structures without pointers
+      bool encoded = a1 >> 30 != 0;
+      size_t n = encoded ? a1 >> 16 & 0x3fff : 0;
+      if (a1 >= TCGETS && a1 <= TCSETSF)
+        n = 4 * sizeof(uint32_t) + 1 + 19;  // modes, line discipline, characters
+      else if (a1 == TIOCGWINSZ || a1 == TIOCSWINSZ)
+        n = sizeof(winsize);
+      else if (a1 == TIOCGPGRP || a1 == TIOCSPGRP || a1 == TIOCOUTQ || a1 == FIONREAD || a1 == FIONBIO)
+        n = 4;
+      if (!n)
+        return ioctl((int)a0, a1, a2) < 0 ? -errno : 0;
+      std::string arg(n, 0);
+      mem.copyOut(&arg[0], a2, n);
+      if (ioctl((int)a0, a1, &arg[0]) < 0)
+        return -errno;
+      mem.copyIn(a2, arg.data(), n);
+      return 0;
+    }
     case 55: {  // fcntl
       int r = fcntl((int)a0, (int)a1, (int)a2);
       return r < 0 ? -errno : r;
@@ -459,7 +478,7 @@ struct Cpu {
       free(buf);
       return r < 0 ? -errno : (int32_t)r;
     }
-    case 265: {  // clock_gettime (32-bit timespec)
+    case 266: {  // clock_gettime (32-bit timespec)
       struct timespec ts;
       if (clock_gettime((clockid_t)a0, &ts) < 0)
         return -errno;
@@ -516,7 +535,7 @@ struct Cpu {
       int dirfd = (int)a0 == -100 ? AT_FDCWD : (int)a0;
       return faccessat(dirfd, path.c_str(), (int)a2, 0) < 0 ? -errno : 0;
     }
-    case 320: {  // utimensat (32-bit timespec[2])
+    case 347: {  // utimensat (32-bit timespec[2])
       std::string path = mem.readCStr(a1);
       int dirfd = (int)a0 == -100 ? AT_FDCWD : (int)a0;
       struct timespec ts[2];
@@ -530,7 +549,7 @@ struct Cpu {
       }
       return utimensat(dirfd, path.c_str(), tsp, (int)a3) < 0 ? -errno : 0;
     }
-    case 383: {  // statx
+    case 1000: {  // statx
       std::string path = mem.readCStr(a1);
       int dirfd = (int)a0 == -100 ? AT_FDCWD : (int)a0;
       struct statx stx;
@@ -540,11 +559,11 @@ struct Cpu {
       mem.copyIn(a4, &stx, sizeof(stx));
       return 0;
     }
-    case 330: {  // dup3
+    case 363: {  // dup3
       int r = dup3((int)a0, (int)a1, (int)a2);
       return r < 0 ? -errno : r;
     }
-    case 331: {  // pipe2
+    case 364: {  // pipe2
       int fds[2];
       if (pipe2(fds, (int)a1) < 0)
         return -errno;
@@ -552,7 +571,7 @@ struct Cpu {
       mem.w32(a0 + 4, (uint32_t)fds[1]);
       return 0;
     }
-    case 353: {  // renameat2
+    case 387: {  // renameat2
       std::string p1 = mem.readCStr(a1), p2 = mem.readCStr(a3);
       int d1 = (int)a0 == -100 ? AT_FDCWD : (int)a0;
       int d2 = (int)a2 == -100 ? AT_FDCWD : (int)a2;

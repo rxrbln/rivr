@@ -14,11 +14,7 @@ Layout layoutAt(const Obj& o, u64 textVA, u64 page) {
   L.roVA = textVA + alignUp(o.text.n, page);
   L.relroVA = L.roVA + alignUp(o.rodata.n, relroAl);
   L.dataVA = L.roVA + alignUp(roBytes(o), page);
-  u32 tlsAl = o.tlsAlign ? o.tlsAlign : 1;
-  L.tdataVA = alignUp(L.dataVA + o.data.n, tlsAl > 16 ? tlsAl : 16);
-  L.tbssVA = L.tdataVA + alignUp(o.tdata.n, tlsAl);
-  L.bssVA = alignUp(o.tdata.n ? L.tdataVA + o.tdata.n : L.dataVA + o.data.n, bssAl);
-  L.tlsMemsz = (o.tdata.n || o.tbss) ? (L.tbssVA - L.tdataVA) + o.tbss : 0;
+  layoutTls(o, L, bssAl);
   L.loadVA = L.roVA;
   return L;
 }
@@ -80,7 +76,10 @@ void link(Obj& o, ObjTarget& T, const Layout& L) {
   o.tlsMemsz = L.tlsMemsz;
   for (const Reloc& r : o.relocs) {
     u64 P = L.textVA + r.off;
-    u64 S = (symAddr(o, L, r.skind, r.sym) + r.addend) & wrap;
+    u64 S = symAddr(o, L, r.skind, r.sym) + r.addend;
+    if (r.skind == RS_DATA && o.dataTls[r.sym])
+      S = tpOffset(o, T.tls, S);
+    S &= wrap;
     T.applyReloc(o, r, P, S);
   }
   for (const DataReloc& r : o.dataRelocs) {
@@ -324,6 +323,17 @@ void putULEB(Vec<u8>& b, u64 v) {
       x |= 0x80;
     b.push(x);
   } while (v);
+}
+
+void putSLEB(Vec<u8>& b, i64 v) {
+  for (;;) {
+    u8 c = v & 0x7f;
+    v >>= 7;
+    bool done = (v == 0 && !(c & 0x40)) || (v == -1 && (c & 0x40));
+    b.push((u8)(c | (done ? 0 : 0x80)));
+    if (done)
+      return;
+  }
 }
 
 void mergeRodata(const Obj& o, Vec<u8>& ro, u64 relroOff) {

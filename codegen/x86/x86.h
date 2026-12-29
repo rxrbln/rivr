@@ -174,6 +174,7 @@ enum RelKind : u16 { REL_PC32,
                      REL_ABS32,  // x86-64: sign extended
                      REL_ABS64,
                      REL_TPOFF32,
+                     REL_SECREL,
                      REL_GOTTPOFF,
                      REL_GOTPCREL };
 

@@ -76,10 +76,13 @@ const u32 RET_LEAF = 1, RET_AGG = 2, RET_MV = 4, RET_IMM = 8;
 const i64 BIAS64 = 2047;
 
 enum RelKind : u16 { REL_WDISP30,
+                     REL_WPLT30,
+                     REL_PC22_PC10,  // the last relative one
                      REL_HI22_LO10,
-                     REL_PC22_PC10,
                      REL_H44,
-                     REL_HH };
+                     REL_HH,
+                     REL_TLS_HIX,
+                     REL_TLS_LOX };
 
 // address forms of the 64-bit ABI's absolute code models (SPARC Compliance
 // Definition 2.4.1, 3P-29 to 3P-31, figure 3.35b; GCC's -mcmodel names):

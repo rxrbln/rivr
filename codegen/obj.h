@@ -200,12 +200,14 @@ struct Obj {
   Vec<u8> rodata, data;  // read-only and writable data
   Vec<u8> relro;         // read-only data with addresses, after rodata
   Vec<u8> tdata;         // initialized thread-local data (.tdata)
+  Vec<u32> tlvs;         // Mach-O: by descriptor (Global::TLV) the data its variable starts with
   u64 bss = 0;           // zeroed bytes after the writable data
   u64 tbss = 0;          // zeroed thread-local bytes (.tbss)
   u32 tlsAlign = 1;      // max alignment of TLS globals
   // a shared object's hooks: the globals with their addresses
   i32 initArray = -1, finiArray = -1;
   i32 dllMain = -1;  // PE: the function a DLL is entered at
+  i32 initFn = -1;   // Global::INITS
   // per global: Global::Sect, offset in that section, size, exported
   Vec<u8> dataSec;
   Vec<u64> dataOff, dataSize;
@@ -254,6 +256,22 @@ enum ElfMachine : u16 {
 };
 
 // Object-format, relocation, DWARF and linking view of a target (inherited by Target).
+// Thread-local variables of ELF at offsets from a thread pointer (each psABI):
+// the image of a program behind head bytes of the thread's block or, for -1, before
+// its end, the pointer bias bytes behind the block's start or at that end
+struct TlsAbi {
+  bool any() const { return set || get; }
+  // the statement that sets the thread pointer to tp and mmap's number and flags, for the setup
+  // of programs without a C library (preludeTls)
+  const char* set = nullptr;
+  u32 mmap = 0;
+  i8 head = 0;
+  u32 bias = 0, flags = 34;
+  // where a function reads it once (a system call, a trap, a loop over blocks): the statement for that;
+  // without set the module's block, whose number is at index (Windows)
+  const char* get = nullptr;
+};
+
 struct ObjTarget {
   const char* name = "";
   u16 elfMachine = 0;
@@ -286,6 +304,8 @@ struct ObjTarget {
   // base, objects at the system linker's (baseAddr), the JIT anywhere (~0)
   u64 loadAddr = ~0ull;
   u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
+  u32 elfTlsWord = 0;                // of a thread-local variable: its offset in the block (0: none for debug sections)
+  i64 elfTlsBias = 0;                // that the relocation takes from it
   const char* codeMap = nullptr;     // a mapping symbol at the text start (ARM: $a, AAELF 5.5.5)
   bool elfRel = false;               // objects carry REL relocations, the addends in the fields (i386, ARM)
   bool relaInField = false;          // RELA ones too, zero in the entries (SH)
@@ -313,6 +333,7 @@ struct ObjTarget {
   bool relSegSym = false;
   bool picObjects = true;  // --pic objects (-c) can express the PIC code (IA-64's descriptors cannot yet)
   bool object = false;     // the output is a relocatable object (-c)
+  TlsAbi tls;              // thread-local storage of ELF (set null: none)
   bool macho = false;      // Mach-O output and Darwin ABI/syscalls (macOS)
   bool pe = false;         // PE output, system calls are calls of imported DLL functions (Windows)
   bool libCalls = false;   // system calls by name call functions of shared libraries (macOS; pe: always)

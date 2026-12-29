@@ -693,8 +693,10 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
       }
       if (fl & IF_SIZE)
         i->size = c.u8b(i->size);
-      if (fl & IF_TC)
+      if (fl & IF_TC) {
         i->tc = c.u8b(i->tc);
+        M.restricts |= i->op == Op::Arg && i->tc == 2;
+      }
       if (fl & IF_AUX)
         i->aux = c.u32v(i->aux);
       if (fl & IF_LOC) {

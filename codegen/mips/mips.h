@@ -41,6 +41,7 @@ enum Cond : u8 { C_EQ = 2,
                  C_OLE = 6 };
 enum RelKind : u16 { REL_26,
                      REL_ABS,
+                     REL_TPREL,
                      REL_PCHL };  // jal; the address by lui, addiu (n64: 6 instructions)
 enum Ext : u32 { EXT_R1 = 1u << 0,
                  EXT_R2 = 1u << 1 };

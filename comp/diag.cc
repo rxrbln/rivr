@@ -194,6 +194,16 @@ bool diagOption(std::string_view opt) {
   return false;
 }
 
+void printWarnings(u32 col) {
+  for (u32 i = 0; i < W_COUNT; i++) {
+    std::string_view name = warnInfo[i].name;
+    if (col + name.size() + 2 > 79)
+      col = 1, fputs("\n ", stderr);
+    col += (u32)name.size() + 2;
+    fprintf(stderr, " %s%s", warnInfo[i].name, i + 1 < W_COUNT ? "," : "\n");
+  }
+}
+
 void setErrorLimit(u32 n) { st.limit = n; }
 u32 errorCount() { return st.errors; }
 void resetDiagErrors() {

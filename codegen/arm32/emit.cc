@@ -69,6 +69,7 @@ static const RelocRow relocRows[] = {
     {REL_JUMP, 0, 29, 0xffffff, 2, 0, -8},
     {REL_WORD, 0, 3, ~0u, 0, 0, -12},
     {REL_WORD_ABS, 0, 2, ~0u},
+    {REL_WORD_TLS, 0, 108, ~0u},
     {REL_MOVWT_ABS, 0, 43, 0xf0000, 12},
     {REL_MOVWT_ABS, 0, 0, 0xfff},
     {REL_MOVWT_ABS, 4, 44, 0xf0000, 28},
@@ -85,6 +86,8 @@ ARM32::ARM32(bool krnl) : krnl(krnl) {
   trap = 0xe7f000f0;  // udf #0
   trapBytes = 4;
   name = krnl ? "arm-krnl" : "arm";
+  if (!krnl)
+    tls = {"syscall(0xf0005, tp);", 192, 8};
   is64 = false;
   elfMachine = 40;        // EM_ARM
   elfFlags = 0x05000400;  // EABI version 5, hard-float
@@ -93,6 +96,7 @@ ARM32::ARM32(bool krnl) : krnl(krnl) {
   pageSize = 4096;
   baseAddr = krnl ? 0x10000000u : 0x10000u;
   elfAbs32 = elfAbsWord = 2;  // R_ARM_ABS32
+  elfTlsWord = 106;           // R_ARM_TLS_LDO32
   elfRelative = 23;           // R_ARM_RELATIVE, in REL dynamic relocations
   dynRel = true;
   codeMap = "$a";
@@ -347,12 +351,13 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
       break;
     case MULHU:
       s.cls = OC_MUL64;
-      s.defs.push(m.r[0] == R12 ? LR : R12);
       break;
     case P_MV: s.cls = isQ(m.r[0]) ? OC_VALU : OC_ALU; break;
     default: break;
     }
   }
+  if (m.op == MULHU || m.op == P_TLS)
+    s.defs.push(m.r[0] == R12 ? LR : R12);
   if (m.pred)
     s.uses.push(FLAGS);
   if ((m.aux & AUX_S) || m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != AO_FENCE))
@@ -1427,6 +1432,16 @@ struct A32Emitter : Emitter {
       if (pic)
         dpr(DP_ADD, d, PC, d, 0, cc);
       break;
+    // r12, else lr (r12 is the result only as spill scratch, in a frame)
+    case P_TLS: {
+      const u32 t = d == R12 ? LR : R12;
+      literal(d, AL);
+      reloc(REL_WORD_TLS, RS_DATA, m.sym);
+      b32(0);
+      b32(0xEE1D0F70 | t << 12);  // mrc p15, 0, t, c13, c0, 3
+      dpr(DP_ADD, d, d, t, 0, AL);
+      break;
+    }
     case P_LAB: {
       u32 off = (u32)(dest(m) - (here + 16));
       if (v6) {
@@ -1590,7 +1605,7 @@ const char* ARM32::regName(u32 r, char* buf) {
   return buf;
 }
 
-u8 ARM32::symKind(u16 op) { return stdSymKind(op, op == P_J || op == BCC || op == P_LAB, P_CALL, P_TAIL, P_LAF, P_LA); }
+u8 ARM32::symKind(u16 op) { return stdSymKind(op, op == P_J || op == BCC || op == P_LAB, P_CALL, P_TAIL, P_LAF, P_LA, op == P_TLS); }
 
 }  // namespace arm32
 

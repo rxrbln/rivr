@@ -55,7 +55,8 @@ inline u32 ftype(u8 ty) { return ty == IT_F32 ? 0 : ty == IT_F64 ? 1
 // uxth 1, uxtw 2, sxtb 4, sxth 5, sxtw 6)
 enum : u32 { AEXT = 0x1000 };
 // REL_ADRP: adrp alone; REL_ADRP_ADD: adrp + add :lo12:; REL_ADRP_GOT:
-// adrp + ldr of the GOT's word (Mach-O objects); REL_ABS32: an address of 32 bits
+// adrp + ldr of the GOT's word (Mach-O objects); REL_TLSIE: of a thread-local
+// variable's offset (PIC objects); REL_ABS32: an address of 32 bits
 // (a jump table's entry); REL_LO12 + log2 of
 // the access size: a load or store with the low 12 bits scaled (the last kind)
 enum RelKind : u16 { REL_CALL26,
@@ -64,6 +65,7 @@ enum RelKind : u16 { REL_CALL26,
                      REL_ADRP_ADD,
                      REL_ADRP_GOT,
                      REL_TLSLE,
+                     REL_TLSIE,
                      REL_ABS32,
                      REL_LO12 };
 

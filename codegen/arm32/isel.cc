@@ -114,6 +114,7 @@ struct Sel : ISel {
     spReg = SP;
     slotOp = ADDI;
     laOp = P_LA;
+    tlsOp = P_TLS;
     lafOp = P_LAF;
     stLdW = LDR;
     stStW = STR;

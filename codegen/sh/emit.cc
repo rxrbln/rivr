@@ -37,6 +37,7 @@ SH4::SH4() {
   trap = 0xfffd;  // the undefined instruction
   trapBytes = 2;
   name = "sh4";
+  tls = {"asm volatile(0x441e as u16 : : \"r4\"(tp));", 192, 8};  // ldc r4, gbr
   is64 = false;
   elfMachine = 42;  // EM_SH
   elfFlags = 9;     // EF_SH4
@@ -160,9 +161,10 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     break;
   // pic, and the address of the code here (MF_HERE): mova into r0
   case P_LA:
+  case P_TLS:
   case P_LAF:
   case P_LAB:
-    if (pic || (m.flags & MF_HERE))
+    if (pic || m.op == P_TLS || (m.flags & MF_HERE))
       defs.push(R0);
     break;
   // ops whose encoding uses r0 as a temporary
@@ -639,11 +641,12 @@ struct ShEmitter : Emitter {
     case ADDI:
     case SPADJ: l.val = (i32)m.imm; return !fits8(m.imm);
     case P_LA:
+    case P_TLS:
     case P_LAF:
     case P_CALL:
     case P_TAIL:
       l.kind = L_SYM;
-      l.skind = m.op == P_LA ? RS_DATA : RS_FUNC;
+      l.skind = m.op == P_LA || m.op == P_TLS ? RS_DATA : RS_FUNC;
       l.sym = m.sym;
       return true;
     case P_LAB:
@@ -860,7 +863,9 @@ struct ShEmitter : Emitter {
         break;
       // pic: the address from the literal's own (S - .)
       case L_SYM:
-        reloc(pic ? REL_REL32 : REL_DIR32, l.skind, l.sym, l.val);
+        reloc(l.skind == RS_DATA && o.ir->globals[l.sym].tls ? REL_TLS32 : pic ? REL_REL32
+                                                                               : REL_DIR32,
+              l.skind, l.sym, l.val);
         b32(0);
         break;
       case L_BLOCK:
@@ -1231,6 +1236,11 @@ struct ShEmitter : Emitter {
         h(0x300C | d << 8);
       }
       break;
+    case P_TLS:
+      litLoad(d, false);
+      h(0x0012);           // stc gbr, r0
+      h(0x300C | d << 8);  // add r0, d
+      break;
     // a nop in the delay slot unless filled
     case P_JR:
       h(0x402B | d << 8);
@@ -1579,7 +1589,9 @@ void SH4::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 }
 
 // R_SH_DIR32, R_SH_REL32
-void SH4::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) { out.push(ElfReloc{r.off, r.kind == REL_REL32 ? 2u : 1u, 0, false}); }
+void SH4::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) { out.push(ElfReloc{r.off, r.kind == REL_REL32 ? 2u : r.kind == REL_TLS32 ? 148u
+                                                                                                                                  : 1u,
+                                                                            0, false}); }
 
 const char* SH4::opName(u16 op) { return nthStr(names, op); }
 
@@ -1599,7 +1611,7 @@ const char* SH4::regName(u32 r, char* buf) {
   return buf;
 }
 
-u8 SH4::symKind(u16 op) { return stdSymKind(op, op == P_J || op == BCC || op == P_LAB, P_CALL, P_TAIL, P_LAF, P_LA); }
+u8 SH4::symKind(u16 op) { return stdSymKind(op, op == P_J || op == BCC || op == P_LAB, P_CALL, P_TAIL, P_LAF, P_LA, op == P_TLS); }
 
 }  // namespace sh4
 

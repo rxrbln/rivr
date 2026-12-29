@@ -81,6 +81,8 @@ static const RelocRow relocRows[] = {
     {REL_GPDISP, 4, 0, 0xffff},
     {REL_GPREL_PAIR, 0, 17, 0xffff, 16, 0x8000},
     {REL_GPREL_PAIR, 4, 18, 0xffff},
+    {REL_TPREL_PAIR, 0, 39, 0xffff, 16, 0x8000},
+    {REL_TPREL_PAIR, 4, 40, 0xffff},
 };
 
 Alpha::Alpha(bool krnl) : krnl(krnl) {
@@ -94,6 +96,8 @@ Alpha::Alpha(bool krnl) : krnl(krnl) {
   dwarfRA = RA;
   abiExt = ABI_EXT_SEXT32;
   cc = CC_ALPHA;
+  if (!krnl)  // call_pal wruniq, rduniq
+    tls = {"asm volatile(0x9f as u32 : : \"a0\"(tp));", 71, 16, 0, 18, "asm volatile(0x9e as u32 : \"v0\"(tp));"};
   longDouble = RF_QUAD;
   shAdd = shSub = 0xc;                                                                          // s4addq, s8addq, s4subq, s8subq
   features = FT_PREFETCH_OP | FT_ATOMIC | FT_MUL | FT_SELECT | FT_FMINMAX | FT_FDIV | FT_ANDN;  // EV56: no division, FIX adds sqrt and register moves
@@ -485,6 +489,11 @@ struct AlphaEmitter : Emitter {
         b32(mem(OP_LDAH, m.r[0], m.r[1], 0));
         b32(mem(OP_LDA, m.r[0], m.r[0], 0));
         break;
+      case P_TLS:  // the offset
+        reloc(REL_TPREL_PAIR, RS_DATA, m.sym);
+        b32(mem(OP_LDAH, m.r[0], ZERO, 0));
+        b32(mem(OP_LDA, m.r[0], m.r[0], 0));
+        break;
       case P_LIT:
         reloc(REL_LITERAL, RS_FUNC, m.sym);
         b32(mem(0x29, m.r[0], m.r[1], 0));
@@ -604,6 +613,8 @@ u64 Alpha::relocValue(const Obj&, const Reloc& r, u64 P, u64 S) {
       fatal("call relocation out of range");
     return (u64)d;
   }
+  if (r.kind == REL_TPREL_PAIR)
+    return S;
   // gp is the start of the text
   u64 gp = P - r.off;
   i64 v = r.kind == REL_GPDISP ? (i64)(gp - P) : (i64)(S - gp), hi, lo;
@@ -628,7 +639,7 @@ const char* Alpha::regName(u32 r, char* buf) {
 u8 Alpha::symKind(u16 op) {
   if (op == P_LIT)
     return SYM_FUNC;
-  return stdSymKind(op, op == P_J || op == P_LAB || row(op).fmt == F_BR, P_CALL, P_TAIL, P_LAF, P_LA);
+  return stdSymKind(op, op == P_J || op == P_LAB || row(op).fmt == F_BR, P_CALL, P_TAIL, P_LAF, P_LA, op == P_TLS);
 }
 
 }  // namespace alpha

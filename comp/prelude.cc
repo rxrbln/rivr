@@ -5,6 +5,7 @@
 // 64-bit division and int/float conversions for targets whose words are
 // narrower, called by legalization; the names follow libgcc. Functions not
 // reachable from main are not emitted.
+#include "codegen/obj.h"
 #include "util.h"
 
 // words without multiplication and 16-bit ones divide two words bit by bit
@@ -703,13 +704,33 @@ void preludeFloat(StrBuf& s, bool sqrt, bool fma, bool round) {
 
 // the main thread's thread-local storage (Drepper, "ELF Handling For Thread-Local
 // Storage", variants I and II): a copy of PT_TLS, found from the initial stack pointer
-void preludeTls(StrBuf& s, const char* set, u32 mmap, i32 head, u32 W) {
+void preludeTls(StrBuf& s, const TlsAbi& t, u32 W) {
   // p_vaddr, p_filesz, p_memsz and p_align by words of a program header, its bytes (ELF gABI, 5)
   struct Phdr {
     u8 vaddr, filesz, memsz, align, size;
   } ph = {2, 4, 5, 6, 56};
   if (W == 32)
     ph = {2, 4, 5, 7, 32};
+  if (t.get)
+    s.put("fn usize __rv_tp(").put(t.set ? "" : "*u32 index").put(") {\nusize tp;\n").put(t.get).put("\nreturn tp;\n}\n");
+  if (!t.set) {
+    // index's next words: the bytes, their alignment; the block's first word: their place in it
+    s.put(R"RIVR(
+fn usize __rv_tp_aligned(*u32 index) {
+    *usize block = __rv_tp(index) as *usize, words = index as *usize;
+    if block[0] == 0 {
+        *u8 from = &block[1] as *u8;
+        usize at = (from as usize + words[2] - 1) & ~(words[2] - 1);
+        *u8 to = at as *u8;
+        for (usize k = words[1]; k > 0; k -= 1)
+            to[k - 1] = from[k - 1];
+        block[0] = at;
+    }
+    block[0]
+}
+)RIVR");
+    return;
+  }
   s.put(R"RIVR(
 fn __rv_tls_start(*usize sp) {
     // behind argv and the environment
@@ -734,20 +755,23 @@ fn __rv_tls_start(*usize sp) {
       .put("], al = p[")
       .putU64(ph.align)
       .put("] - 1;\n");
-  if (head < 0)
+  if (t.head < 0)
     s.put("usize lead = 0, end = (size + al) & ~al;\n");
   else
-    s.put("usize lead = (").putU64((u64)head).put(" + al) & ~al, end = 0;\n");
-  s.put("usize at = syscall(").putU64(mmap).put(R"RIVR(, 0, lead + size + 2 * al + 16, 3, 34, -1, 0) as usize;
-            usize tp = ((at + al) & ~al) + end;
+    s.put("usize lead = (").putU64((u64)t.head).put(" + al) & ~al, end = 0;\n");
+  s.put("usize at = syscall(").putU64(t.mmap).put(", 0, lead + size + 2 * al + 16, 3, ").putU64(t.flags).put(R"RIVR(, -1, 0) as usize;
+            // where the word at tp is, too
+            usize big = al | (sizeof(usize) - 1), tp = (at + end + big) & ~big;
             *u8 from = p[)RIVR")
       .putU64(ph.vaddr)
       .put("] as *u8, to = (tp + lead - end) as *u8;\nfor (usize k = 0; k < p[")
       .putU64(ph.filesz)
       .put("]; k += 1)\nto[k] = from[k];\n");
-  if (head < 0)
+  if (t.head < 0)
     s.put("*(tp as *usize) = tp;\n");
-  s.put(set).put("\nreturn;\n}\nph += ").putU64(ph.size).put(";\nn -= 1;\n}\n}\n");
+  if (t.bias)
+    s.put("tp += ").putU64(t.bias).put(";\n");
+  s.put(t.set).put("\nreturn;\n}\nph += ").putU64(ph.size).put(";\nn -= 1;\n}\n}\n");
 }
 
 // IEEE 754-2019 binary16 conversions (libgcc's names) of targets without

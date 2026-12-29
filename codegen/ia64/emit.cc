@@ -65,6 +65,9 @@ IA64::IA64(bool krnl) : krnl(krnl) {
   trap = 0;  // a bundle of break 0
   trapBytes = 16;
   name = krnl ? "ia64-krnl" : "ia64";
+  if (!krnl)
+    tls = {"asm volatile(0x1c006801 as u32, 0x00002100 as u32, 0x00000200 as u32, 0x00040000 as u32 : : \"r14\"(tp));",  // mov r13 = r14
+           1151, 16};
   elfMachine = 50;  // EM_IA_64
   elfFlags = 0x10;  // EF_IA_64_ABI64
   // the frame table's CFA on the register stack (gdb's numbers): ar.bsp plus the
@@ -1562,6 +1565,15 @@ struct IaEmitter : Emitter {
       if (d != a)
         fmov(d, a);
       break;
+    case P_TLS: {
+      Ins& a = add(U_A, addl(d, 0, R0));
+      a.w(d);
+      reloc(a, REL_TPREL22, RS_DATA, m.sym, 0);
+      Ins& b = add(U_A, aRRR(0, 0, d, d, 13));  // tp
+      b.r(d);
+      b.w(d);
+      break;
+    }
     // gp-relative addl when the globals fit in +-2 MiB; else movl (pic: S - gp + gp)
     case P_LA:
       if (useGpRel22(m.sym) && !(m.flags & MF_HERE)) {
@@ -5299,7 +5311,7 @@ struct IaEmitter : Emitter {
           PendingRel& p = prel[(u32)x.rel];
           i64 add = p.block >= 0 ? (i64)boff[(u32)p.block] : p.block == HERE ? 16 * bi
                                                                              : p.addend;
-          o.relocs.push(Reloc{here, (u16)(p.kind | (p.kind == REL_PCREL21B || p.kind == REL_GPREL22 ? k << 4 : 0)), p.skind, p.sym, add});
+          o.relocs.push(Reloc{here, (u16)(p.kind | (p.kind == REL_PCREL21B || p.kind >= REL_GPREL22 ? k << 4 : 0)), p.skind, p.sym, add});
         }
         if (x.line && (x.line != lastLine || x.file != lastFile)) {
           o.lines.push(LineRow{here + k, x.file, x.line});
@@ -5433,11 +5445,11 @@ void IA64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     setSlot(p, 2, x | (getSlot(p, 2) & 63));
     return;
   }
-  if ((r.kind & 15) == REL_GPREL22) {
+  if ((r.kind & 15) >= REL_GPREL22) {
     u32 k = r.kind >> 4;
-    i64 diff = (i64)(S - o.gpVA);
+    i64 diff = (i64)((r.kind & 15) == REL_GPREL22 ? S - o.gpVA : S);
     if (!fits22(diff))
-      fatal("gprel22 relocation out of range");
+      fatal("data relocation out of the range of 2 MB");
     u64 s = getSlot(p, k);
     setSlot(p, k, addl((u32)(s >> 6) & 127, diff, (u32)(s >> 20) & 3) | (s & 63));
     return;
@@ -5465,6 +5477,10 @@ void IA64::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
     out.push(ElfReloc{r.off + (r.kind >> 4), 0x2a, 0, false});
     return;
   }
+  if ((r.kind & 15) == REL_TPREL22) {
+    out.push(ElfReloc{r.off + (r.kind >> 4), 0x92, 0, false});
+    return;
+  }
   out.push(ElfReloc{r.off + (r.kind >> 4), 0x49, 0, false});
 }
 
@@ -5487,7 +5503,7 @@ const char* IA64::regName(u32 r, char* buf) {
 }
 
 u8 IA64::symKind(u16 op) {
-  return stdSymKind(op, op == P_J || op == BRC || op == P_LAB || op == CLOOP || op == CTOP || op == WTOP, P_CALL, P_TAIL, P_LAF, P_LA);
+  return stdSymKind(op, op == P_J || op == BRC || op == P_LAB || op == CLOOP || op == CTOP || op == WTOP, P_CALL, P_TAIL, P_LAF, P_LA, op == P_TLS);
 }
 
 }  // namespace ia64

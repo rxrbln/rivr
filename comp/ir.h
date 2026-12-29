@@ -721,7 +721,9 @@ struct Global {
                    RELRO,
                    TDATA,
                    TBSS,
-                   NONE };
+                   NONE,
+                   TLV,      // Mach-O: the descriptor of a thread-local variable, refs[0]
+                   INITS };  // Mach-O and COFF objects: the function that runs the constructors
   Sym name = 0;
   Sym section = 0;
   Vec<u8> data;
@@ -790,7 +792,6 @@ enum Feature : u64 {
   FT_UADDSAT = 1ull << 28,  // scalar unsigned saturating add (UAddSat)
   FT_ABS = 1ull << 29,      // scalar integer absolute value (Abs)
   FT_MINMAX = 1ull << 30,   // scalar integer min and max (SMin, SMax, UMin, UMax)
-  FT_ALL = (1ull << 31) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
   FT_FDIV = 1ull << 31,
@@ -1173,10 +1174,13 @@ struct IRModule {
   const char* argsFn = nullptr;     // Target::argsFn
   bool hunk = false;                // ObjTarget::hunk: argsFn in every program
   bool softFloat = false;           // floats passed and returned as integers
-  i32 tlsStart = -1;                // __rv_tls_start(initial stack pointer), which _start calls (Target::tls)
-  i32 tlsBlock = -1;                // JIT_TLS_BLOCK (Target::jit)
-  u32 tlsDesc = 0;                  // with it: its argument, a global
+  i32 tlsStart = -1;                // __rv_tls_start(initial stack pointer), called before main (TlsAbi::set)
+  i32 tlsBlock = -1;                // JIT_TLS_BLOCK (Target::jit) or __rv_tp (TlsAbi::get, lib/sys/ppc-macos.rv)
+  i32 tlsDesc = -1;                 // its argument, a global
+  bool tlsPtr = false;              // a variable's Op::Global is then its offset from what that returns
   Vec<i64> tlsAt;                   // and by global a thread-local variable's offset in the block
+  i32 tlsDir = -1;                  // PE executables: the TLS directory, a global
+  i32 tlvSig = -1;                  // Mach-O: the signature of the descriptors' functions, tlsAt: the descriptors
   u32 trap = 0, trapBytes = 0;      // ObjTarget::trap
   bool pe = false, macho = false;   // Target::pe, macho
   bool libCalls = false;            // Target::libCalls

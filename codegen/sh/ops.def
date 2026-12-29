@@ -98,6 +98,7 @@ OP(P_FMV,      "fmov",       scOp(OC_FADD),        0,       0,                  
 OP(P_LI,       "li",         scOp(OC_ALU))  // d, imm: any 32-bit constant
 OP(P_FLI,      "fli",        scOp(OC_FADD),        0,       0,                  OF_IMP)  // d, imm = bits; aux 1 single
 OP(P_LA,       "la",         scOp(OC_ALU),         0,       0,                  OF_IMP)
+OP(P_TLS,      "tls",        scOp(OC_ALU),         0,       0,                  OF_IMP)
 OP(P_LAF,      "laf",        scOp(OC_ALU),         0,       0,                  OF_IMP)
 OP(P_LAB,      "lab",        scOp(OC_ALU),         0,       0,                  OF_IMP)  // d = address of data, function, block sym
 OP(P_JR,       "jmp")

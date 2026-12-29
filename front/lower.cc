@@ -4722,6 +4722,7 @@ struct Constants final : ConstEval, ConstSource {
     M.bigEndian = T.bigEndian;
     M.longDouble = T.longDouble;
     M.cc = T.cc;
+    M.libCalls = true;  // (no value either way)
     M.abiExt = T.abiExt;
     M.regStack = T.regStack;
     M.stackAlign = T.stackAlign;

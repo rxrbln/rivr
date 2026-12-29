@@ -80,6 +80,7 @@ OP(PREFETCH,   "prefetch",   0,                   EF_LD,     0x2d | 0x200)  // b
 OP(P_MV,       "mov",        scOp(OC_ALU))
 OP(P_FMV,      "fmov",       scOp(OC_FADD),       0,         0,               OF_IMP)  // copies; P_FMV imm: 1 single, 2 odd source, 4 odd destination
 OP(P_LA,       "la",         0,                   0,         0,               OF_INV)
+OP(P_TLS,      "tls",        scOp(OC_ALU),        0,         0,               OF_INV)
 OP(P_LAF,      "laf",        0,                   0,         0,               OF_INV)  // d [, temp]: address of global / function sym
 OP(P_LAB,      "lab")  // d [, temp]: address of the jump table block sym
 OP(P_J,        "ba")

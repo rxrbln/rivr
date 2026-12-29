@@ -27,6 +27,8 @@ M68K::M68K(bool amiga) {
   trap = 0x4afc;  // illegal
   trapBytes = 2;
   name = "m68k";
+  if (!amiga)  // set_thread_area, get_thread_area
+    tls = {"syscall(334, tp);", 192, 0, 0x7000, 34, "tp = syscall(333) as usize;"};
   dwarfSP = SP;
   dwarfRA = RA_DWARF;
   cfaEntry = 4;
@@ -48,7 +50,9 @@ M68K::M68K(bool amiga) {
   // (an)+ and -(an) by the access size
   addr.post = addr.pre = 0xff;
   elfAbs32 = elfAbsWord = 1;  // R_68K_32
-  pageSize = 0x2000;          // binutils' maximum page size of m68k
+  elfTlsWord = 31;            // R_68K_TLS_LDO32
+  elfTlsBias = 0x8000;
+  pageSize = 0x2000;  // binutils' maximum page size of m68k
   cc = CC_M68K;
   // GCC leaves narrow results unextended, and as g++ arguments of scoped enums
   abiExt = ABI_EXT_NONE;
@@ -1184,6 +1188,11 @@ struct M68kEmitter : Emitter {
         break;
       b16((isA(d) ? 0x2040u : 0x2000u) | reg(d) << 9 | eaR(a));
       break;
+    case P_TLS:  // the offset, move.l #
+      b16((isA(d) ? 0x207C : 0x203C) | reg(d) << 9);
+      reloc(REL_TLS32, RS_DATA, m.sym);
+      b32(0);
+      break;
     // pic: lea (bd, PC), into a data register through pea and a pop
     case P_LA:
     case P_LAF:
@@ -1419,9 +1428,11 @@ void M68K::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   setN(&o.text[r.off], (u32)v, 4, true);
 }
 
-// R_68K_32, R_68K_PC32 (relative to the displacement, the bsr's PC)
+// R_68K_32, R_68K_PC32 (relative to the displacement, the bsr's PC), R_68K_TLS_LE32
 void M68K::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  out.push(ElfReloc{r.off, r.kind == REL_PC32 ? 4u : 1u, 0, false});
+  out.push(ElfReloc{r.off, r.kind == REL_PC32 ? 4u : r.kind == REL_TLS32 ? 37u
+                                                                         : 1u,
+                    0, false});
 }
 
 const char* M68K::opName(u16 op) { return nthStr(names, op); }
@@ -1441,7 +1452,7 @@ const char* M68K::regName(u32 r, char* buf) {
 }
 
 u8 M68K::symKind(u16 op) {
-  return stdSymKind(op, op == P_J || op == BCC || op == FBCC || op == LEAB, P_CALL, P_TAIL, P_LAF, P_LA);
+  return stdSymKind(op, op == P_J || op == BCC || op == FBCC || op == LEAB, P_CALL, P_TAIL, P_LAF, P_LA, op == P_TLS);
 }
 
 }  // namespace m68k

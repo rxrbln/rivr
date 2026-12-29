@@ -16,6 +16,7 @@ struct Sel : ISel {
     spReg = SP;
     slotOp = LEA;
     laOp = P_LA;
+    tlsOp = P_TLS;
     lafOp = P_LAF;
     addrCls = RC_ADDR;
     inargOff = 4;
@@ -113,7 +114,7 @@ struct Sel : ISel {
       for (Block* b : f.blocks)
         for (Inst* i : b->insts) {
           bool p = ptr[i->id];
-          if (i->op == ::Op::Slot || i->op == ::Op::Global || i->op == ::Op::Func)
+          if (i->op == ::Op::Slot || isData(i) || i->op == ::Op::Func)
             p = true;
           else if (i->op == ::Op::Add)
             p |= ptr[i->args[0]->id] || ptr[i->args[1]->id];
@@ -212,12 +213,12 @@ struct Sel : ISel {
     x.r = address(a, size, self);
     Addr& r = x.r;
     // an unshifted index that is in an address register is the base
-    if (r.index && !r.shift && r.base && r.base->op != ::Op::Global && cls(r.base) != RC_ADDR && !isC(r.index) &&
+    if (r.index && !r.shift && r.base && !isData(r.base) && cls(r.base) != RC_ADDR && !isC(r.index) &&
         r.index->op != ::Op::Slot && cls(r.index) == RC_ADDR)
       std::swap(r.base, r.index);
     if (r.slot >= 0)
       x.base = SP;
-    else if (r.base->op == ::Op::Global && !(!m020 && r.index) && !(pic && write))
+    else if (isData(r.base) && !(!m020 && r.index) && !(pic && write))
       x.data = true;
     else
       x.base = ar(r.base);

@@ -92,6 +92,7 @@ OP(SYNC,       "sync")  // memory fence
 OP(P_MV,       "copy",      scOp(OC_ALU),      EF_ARITH, X_OR | 0x100)
 OP(P_FMV,      "fcpy",      scOp(OC_FADD),     EF_FOP0,  2 | 0x100)
 OP(P_LA,       "la",        scOp(OC_ALU),      0,        0, OF_INV)
+OP(P_TLS,      "tls",       scOp(OC_ALU),      0,        0, OF_INV)
 OP(P_LAF,      "laf")
 OP(P_LAB,      "lab")  // copies; d = address of data, function, block sym
 OP(P_J,        "b")

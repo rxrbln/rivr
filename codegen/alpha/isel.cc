@@ -141,6 +141,10 @@ struct Sel : ISel {
   void selImm(u32 d, i64 v) override { liv(d, v); }
   void selFConst(u32 d, Inst* i) override { fconst(d, i); }
   void selLa(u32 d, Inst* i) override {
+    if (i->op == ::Op::Global && M.globals[(u32)i->imm].tls) {
+      putSym(P_TLS, d, (u32)i->imm);
+      return;
+    }
     MInst& m = putI(i->op == ::Op::Func ? P_LAF : P_LA, d, gp(), 0);
     m.sym = (u32)i->imm;
   }

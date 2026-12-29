@@ -44,6 +44,7 @@ enum RelKind : u16 { REL_REL24,
                      REL_ADDR_HA_LO,
                      REL_PCREL_HA_LO,
                      REL_TOC_HA_LO,
+                     REL_TPREL_HA_LO,
                      REL_TOC_HA_DS };
 
 inline MInst mMV(u32 d, u32 s) { return mI(P_MV, d, s, 0); }

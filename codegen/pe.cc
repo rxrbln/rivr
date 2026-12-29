@@ -40,7 +40,7 @@ const u32 DLL_HIGH_VA = 0x20, DLL_MOVABLE = 0x40, DLL_NX = 0x100, DLL_NO_SEH = 0
 // the optional header of PE32, PE32+'s wider fields; the headers before it
 const u32 OPT_HEADER = 224, OPT_WIDE = 16, DOS_PE_FILE = 64 + 4 + 20;
 const u32 FILE_ALIGN = 512, SECT_HEADER = 40, NAME_BYTES = 8, DIRS = 16;
-const u32 DIR_EXPORT = 0, DIR_IMPORT = 1, DIR_RESOURCE = 2, DIR_EXCEPTION = 3, DIR_RELOC = 5, DIR_IAT = 12, DIR_ENTRY = 20;
+const u32 DIR_EXPORT = 0, DIR_IMPORT = 1, DIR_RESOURCE = 2, DIR_EXCEPTION = 3, DIR_RELOC = 5, DIR_TLS = 9, DIR_IAT = 12, DIR_ENTRY = 20;
 // resources: the type of a manifest, an executable's (WinUser.h: RT_MANIFEST,
 // CREATEPROCESS_MANIFEST_RESOURCE_ID); their language, US English as rc's
 const u32 RES_MANIFEST = 24, RES_PROCESS = 1, RES_LANGUAGE = 0x409;
@@ -783,8 +783,6 @@ RIVR_NOINLINE void addPeCoreSections(Vec<Sect>& secs, const Obj& o, const Layout
 // pass, with the C name as the linker's alternative (/ALTERNATENAME).
 // @feat.00 says that no exception handler is in the code (/SAFESEH)
 bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
-  if (hasTlsData(o))
-    fatal("TLS is not supported on PE/COFF (%s)", T.name);
   bool w64 = T.is64;
   u32 w = w64 ? 8 : 4;
   const char* pre = w64 ? "" : "_";
@@ -860,37 +858,11 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     sec[Global::BSS] = section(".bss", nullptr, o.bss, SCN_BSS | SCN_READ | SCN_WRITE, sectAlign(o, Global::BSS));
   if (o.relro.n)
     sec[Global::RELRO] = section(".rdata", &o.relro, o.relro.n, SCN_DATA | SCN_READ, sectAlign(o, Global::RELRO));
-  // COMDAT sections for weak exported functions and globals
-  u32 nComdatBufs = 0;
-  for (u32 i = 0; i < o.funcs.n; i++)
-    if (o.funcs[i].emitted && !o.funcs[i].local && o.funcs[i].weak && o.funcs[i].name)
-      nComdatBufs++;
-  for (u32 g = 0; g < o.dataOff.n; g++)
-    if (o.dataSec[g] != Global::NONE && g < o.dataExport.n && o.dataExport[g] == 2 && o.dataName[g] &&
-        o.dataSec[g] != Global::BSS)
-      nComdatBufs++;
-  Vec<Vec<u8>> comdatBufs;
-  comdatBufs.resize(nComdatBufs);
-  u32 nextBuf = 0;
-  Vec<u32> funcSec, dataComdatSec;
-  funcSec.assign(o.funcs.n, 0);
-  dataComdatSec.assign(o.dataOff.n, 0);
-  struct WeakSpan {
-    u64 off, end;
-    u32 idx, sect;
-    u8 kind;
-  };
-  Vec<WeakSpan> weakFnSpans, weakDataSpans;
-  for (u32 i = 0; i < o.funcs.n; i++) {
-    if (!o.funcs[i].emitted || o.funcs[i].local || !o.funcs[i].weak || !o.funcs[i].name)
-      continue;
-    Vec<u8>& buf = comdatBufs[nextBuf++];
-    buf.resize(o.funcs[i].size);
-    if (o.funcs[i].size)
-      memcpy(buf.p, &o.text[o.funcs[i].off], o.funcs[i].size);
-    u32 si = section(".text", &buf, buf.n, SCN_CODE | SCN_EXEC | SCN_READ | SCN_COMDAT, o.textAlign);
-    funcSec[i] = si;
-    weakFnSpans.push(WeakSpan{o.funcs[i].off, o.funcs[i].off + o.funcs[i].size, i, si, 0});
+  // the template of a thread's variables, the zeroed ones after the others
+  const u32 tbssAt = (u32)alignUp(o.tdata.n, o.tlsAlign);
+  if (hasTlsData(o)) {
+    o.tdata.resize(tbssAt + (u32)o.tbss);
+    sec[Global::TDATA] = sec[Global::TBSS] = section(".tls$", &o.tdata, o.tdata.n, SCN_DATA | SCN_READ | SCN_WRITE, o.tlsAlign);
   }
   if (weakFnSpans.n)
     std::sort(weakFnSpans.p, weakFnSpans.p + weakFnSpans.n,
@@ -1253,8 +1225,6 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
 
 // an executable or a DLL (shared) at base; fixed: not to be moved
 static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug, bool fixed, bool shared) {
-  if (hasTlsData(o))
-    fatal("TLS is not supported on PE (%s)", T.name);
   checkDefined(o, T);
   u64 page = T.pageSize;
   bool w64 = T.is64;
@@ -1410,6 +1380,10 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   if (rsrc.n) {
     dirs[DIR_RESOURCE][0] = (u32)(rsrcVA - base);
     dirs[DIR_RESOURCE][1] = rsrc.n;
+  }
+  if (o.ir->tlsDir >= 0) {
+    dirs[DIR_TLS][0] = (u32)(dataAddr(o, L, (u32)o.ir->tlsDir) - base);
+    dirs[DIR_TLS][1] = (u32)o.dataSize[(u32)o.ir->tlsDir];
   }
   if (moves.n) {
     dirs[DIR_RELOC][0] = (u32)(movesVA - base);

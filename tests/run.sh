@@ -267,7 +267,7 @@ winld() {
 	shift 2
 	o=$1
 	shift
-	lld-link /nologo /subsystem:console /debug:dwarf /libpath:$WIN_LIBS/$a /out:$o "$@"
+	lld-link /nologo /subsystem:console /debug:dwarf /libpath:$WIN_LIBS/$a /out:$o $OUT/tlssup.o "$@"
 }
 # executables of a format llvm-objcopy reads
 objcopies() { case $1 in i386-dos|ppc-macos|m68k-amigaos) return 1 ;; *) return 0 ;; esac; }
@@ -418,7 +418,7 @@ run_test() {
 		fi
 		# C++ without its library: landing pads that nothing enters
 		cxxsyms=
-		case $t/$TARGET in *.cc/x86-64|*.cc/i386) cxxsyms="--defsym=_Unwind_Resume=0 --defsym=__gxx_personality_v0=0" ;; esac
+		case $t/$TARGET in *.cc/x86-64|*.cc/x32|*.cc/i386) cxxsyms="--defsym=_Unwind_Resume=0 --defsym=__gxx_personality_v0=0" ;; esac
 		if [ "$MODE" = obj ] && ! $(obj_ld $TARGET) -static $cxxsyms -o $exe $exe.o 2> $OUT/$n.lerr; then
 			echo "FAIL $what $n (link)"; sed 's/^/  /' $OUT/$n.lerr | head -5; return 1
 		fi
@@ -833,6 +833,11 @@ part_obj() {
 	[ -n "$old" ] && command -v ${old%% *} > /dev/null || return
 	pass=0 fail=0
 	MODE=obj
+	case $TARGET in *-win*)
+		if ! $(obj_cc $TARGET) -O2 -c tests/obj/tlssup.c -o $OUT/tlssup.o; then
+			echo "FAIL $LANE $OPT obj tlssup.c (build)"; fail=$((fail+1))
+		fi ;;
+	esac
 	run_all
 	# the host's C compiler and gdb are not for Windows objects, x32 has no C library
 	host=$RUN
@@ -921,6 +926,13 @@ part_obj() {
 		if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug-obj.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/debug-obj.gdb \
 			&& grep -q "^y = 9$" $OUT/debug-obj.gdb; then pass=$((pass+1)); else
 			echo "FAIL $LANE $OPT obj debug (gdb)"; gdb_log $OUT/debug-obj.gdb; fail=$((fail+1))
+		fi
+		local t=tests/obj/threadvar.c
+		sed -n 's,^// gdb: ,,p' $t > $OUT/threadvar.gdb
+		if $RIVR -c -g --target $TARGET $OPT $t -o $OUT/threadvar.o && cc -o $OUT/threadvar $OUT/threadvar.o && $OUT/threadvar \
+			&& timeout ${RIVR_TIMEOUT:-300} gdb -nx -batch -x $OUT/threadvar.gdb $OUT/threadvar > $OUT/threadvar.out 2>&1 \
+			&& gdb_lines $t $OUT/threadvar.out; then pass=$((pass+1)); else
+			echo "FAIL $LANE $OPT obj thread-local variables (gdb)"; gdb_log $OUT/threadvar.out; fail=$((fail+1))
 		fi
 	fi
 	summary "$LANE $OPT obj$how"
@@ -1212,6 +1224,29 @@ part_ir() {
 			echo "FAIL ir verify-mir $it"; fail=$((fail+1))
 		fi
 	done
+	# constructors of objects that a C runtime starts: the section it calls them from
+	for it in x86-64-windows:.CRT i386-windows:.CRT x86-64-macos:__mod_init_func arm64-macos:__mod_init_func; do
+		command -v llvm-readobj > /dev/null || break
+		if $RIVR --target ${it%:*} -O2 -c tests/c/exit_hooks.c -o $OUT/hooks.o && llvm-readobj --sections $OUT/hooks.o | grep -qF "${it#*:}"; then pass=$((pass+1)); else
+			echo "FAIL ir constructors ${it%:*}"; fail=$((fail+1))
+		fi
+	done
+	# the section attribute in Mach-O objects, linked and run nowhere here
+	for it in x86-64-macos arm64-macos; do
+		command -v llvm-readobj > /dev/null || break
+		if $RIVR --target $it -O2 -g -c -DEXPECT=3 tests/obj/section.c -o $OUT/section.o \
+			&& [ "$(llvm-readobj --sections --relocations $OUT/section.o | grep -c '^ *\(Name: \(calls\|table\|vars\|wide\)\|Section \(calls\|vars\)\) ')" = 6 ]; then pass=$((pass+1)); else
+			echo "FAIL ir sections $it"; fail=$((fail+1))
+		fi
+	done
+	# macOS programs with the C library: the symbols dyld binds
+	for it in x86-64-macos:--bind arm64-macos:--chained-fixups; do
+		command -v llvm-objdump > /dev/null && llvm-objdump --help | grep -qe "${it#*:}" || continue
+		if $RIVR --target ${it%:*} -O2 -lc tests/obj/maclibc.c -o $OUT/maclibc &&
+			[ "$(llvm-objdump --macho ${it#*:} $OUT/maclibc | grep -o '_[a-z_]*)*$' | tr -d ')' | sort -u | tr '\n' ' ')" = "___stdoutp _atexit _environ _exit _fprintf _puts " ]; then pass=$((pass+1)); else
+			echo "FAIL ir C library ${it%:*}"; fail=$((fail+1))
+		fi
+	done
 	for t in tests/opt/*.rv; do
 		[ -e "$t" ] || continue
 		n=$(basename $t .rv)
@@ -1324,20 +1359,8 @@ if [ -n "$REMOTE" ] && [ -z "${EXTS+x}" ] && [ "$REMOTE_M" = alpha ]; then
 	export EXTS REMOTE_NOEXT
 fi
 
-# the freestanding avr programs run through tests/avrrun.cc (the exit code
-# from USART1)
-case " $TARGETS " in *" avr "*)
-	[ build/avrrun -nt tests/avrrun.cc ] || ${CXX:-g++} -O2 -Wall -o build/avrrun tests/avrrun.cc || exit 1 ;;
-esac
-case " $TARGETS " in *" bfin "*)
-	[ build/bfinrun -nt tests/bfinrun.cc ] || ${CXX:-g++} -O2 -std=c++17 -Wall -o build/bfinrun tests/bfinrun.cc || exit 1 ;;
-esac
-case " $TARGETS " in *" i860 "*)
-	[ build/i860run -nt tests/i860run.cc ] || ${CXX:-g++} -O2 -std=c++17 -Wall -o build/i860run tests/i860run.cc || exit 1 ;;
-esac
-case " $TARGETS " in *" bpf "*|*" bpfel "*|*" bpfeb "*)
-	[ build/bpfrun -nt tests/bpfrun.cc ] || ${CXX:-g++} -O2 -std=c++17 -Wall -o build/bpfrun tests/bpfrun.cc || exit 1 ;;
-esac
+# avr's programs are freestanding, their exit code from USART1 (tests/avrrun.cc)
+build_sims "$TARGETS"
 
 # the jobs in the order of the sequential run; a remote target's in one job,
 # its machine runs one program at a time

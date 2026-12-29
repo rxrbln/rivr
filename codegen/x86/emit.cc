@@ -127,6 +127,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   ptr32 = ilp32;
   elfAbs32 = 10;                  // R_X86_64_32
   elfAbsWord = ilp32 ? 10u : 1u;  // R_X86_64_64
+  elfTlsWord = 21;                // R_X86_64_DTPOFF32
   pageSize = 4096;
   baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull
                                             : 0x400000ull;
@@ -145,6 +146,8 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
     ri.directCall = P_CALL;
     ri.entry = P_ENTRY;
   }
+  if (windows)  // the thread's blocks: mov rax, gs:[0x58]
+    tls.get = "asm(0x65, 0x48, 0x8b, 0x04, 0x25, 0x58, 0, 0, 0 : \"rax\"(tp));\ntp = (tp as *usize)[*index];";
   for (u32 r : {RBX, RBP, R12, R13, R14, R15})
     ri.calleeSaved.set(r);
   addRange(RC_X87, FP0 + 1, FP0 + 4, true, true, 1);
@@ -3476,8 +3479,24 @@ struct X64Emitter : Emitter {
       b32(0);
       break;
     case P_TLS:
-      if (m32 || macos || pe)
-        fatal("TLS is only supported on x86-64 Linux ELF");
+      if (pe) {  // the offset in the module's block: mov r0, sym@secrel
+        rex(false, 0, r0);
+        b8(0xB8 | (r0 & 7));
+        reloc(REL_SECREL, RS_DATA, m.sym, 0);
+        b32(0);
+        break;
+      }
+      if (m32) {
+        b8(0x65);  // mov r0, gs:0
+        b8(0x8B);
+        b8(0x05 | r0 << 3);
+        b32(0);
+        b8(0x8D);  // lea r0, [r0 + sym@ntpoff]
+        b8(0x80 | r0 << 3 | r0);
+        reloc(REL_TPOFF32, RS_DATA, m.sym, 0);
+        b32(0);
+        break;
+      }
       b8(0x64);  // mov %fs:0, %reg
       rex(!x32, r0, 0);
       b8(0x8B);
@@ -3613,10 +3632,6 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     // argc at rsp (below 2^31, the 32-bit load extends it), argv above it
     if (krnl)
       c.put({0x48, 0x83, 0xC4, 0x08});  // add rsp, 8: krnl enters at init_sp - 8, as a C function
-    else if (o.ir->tlsStart >= 0) {
-      c.put({0x48, 0x89, 0xE7});  // mov rdi, rsp
-      c.call((u32)o.ir->tlsStart);
-    }
     if (args) {
       c.put({0x8B, 0x3C, 0x24});                             // mov edi, [rsp]
       c.put({0x48, 0x8D, 0x74, 0x24, (u8)(ptrBits() / 8)});  // lea rsi, [rsp+8]
@@ -3655,10 +3670,9 @@ void X86::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     return;
   }
   if (r.kind == REL_TPOFF32) {
-    i64 d = (i64)(S - o.tdataVA) - (i64)alignUp(o.tlsMemsz, o.tlsAlign ? o.tlsAlign : 1);
-    if (!fits32(d))
+    if (!fits32((i64)S) && !m32 && !ptr32)
       fatal("TLS relocation out of range");
-    setN(&o.text[r.off], (u32)d, 4, bigEndian);
+    setN(&o.text[r.off], (u32)S, 4, bigEndian);
     return;
   }
   if (r.kind == REL_GOTTPOFF || r.kind == REL_GOTPCREL)
@@ -3680,6 +3694,8 @@ u16 X86::coffReloc(const Reloc& r, i64& addend) {
     addend += 4 + tail;
     return (u16)(4 + tail);
   }
+  if (r.kind == REL_SECREL)
+    return 11;
   addend += 4;
   return m32 ? 20 : 4;
 }
@@ -3727,7 +3743,9 @@ Target* targetX86_64Windows() { return new x86::X86(false, false, false, true); 
 // i386: R_386_32 for absolute addresses, R_386_PC32 for calls
 void x86::X86::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   if (m32) {
-    out.push(ElfReloc{r.off, r.kind == REL_ABS32 ? 1u : 2u, 0, false});
+    out.push(ElfReloc{r.off, r.kind == REL_ABS32 ? 1u : r.kind == REL_TPOFF32 ? 17u
+                                                                              : 2u,
+                      0, false});
     return;
   }
   u32 type = r.kind == REL_CALL32 ? 4u : r.kind == REL_TPOFF32 ? 23u

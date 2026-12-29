@@ -37,6 +37,8 @@ static const RelocRow relocRows32[] = {
     {REL_26, 0, 4, 0x3ffffff, 2},
     {REL_PCHL, 0, 64, 0xffff, 16, 0x8000},
     {REL_PCHL, 4, 65, 0xffff, 0, 0, 4},
+    {REL_TPREL, 0, 49, 0xffff, 16, 0x8000},
+    {REL_TPREL, 4, 50, 0xffff},
     {REL_ABS, 0, 5, 0xffff, 16, 0x8000},
     {REL_ABS, 4, 6, 0xffff},
 };
@@ -44,6 +46,8 @@ static const RelocRow relocRows64[] = {
     {REL_26, 0, 4, 0x3ffffff, 2},
     {REL_PCHL, 0, 64, 0xffff, 16, 0x8000},
     {REL_PCHL, 4, 65, 0xffff, 0, 0, 4},
+    {REL_TPREL, 0, 49, 0xffff, 16, 0x8000},
+    {REL_TPREL, 4, 50, 0xffff},
     {REL_ABS, 0, 29, 0xffff, 48, 0x8000},
     {REL_ABS, 4, 28, 0xffff, 32, 0x8000},
     {REL_ABS, 12, 5, 0xffff, 16, 0x8000},
@@ -71,8 +75,10 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   // EF_MIPS_ARCH_2 with EF_MIPS_ABI_O32, or EF_MIPS_ARCH_4 (n64 is the
   // 64-bit class); EF_MIPS_NOREORDER
   elfFlags = n64 ? 0x30000001 : 0x10001001;
-  elfAbs32 = 2;               // R_MIPS_32
-  elfAbsWord = n64 ? 18 : 2;  // R_MIPS_64
+  elfAbs32 = 2;                // R_MIPS_32
+  elfAbsWord = n64 ? 18 : 2;   // R_MIPS_64
+  elfTlsWord = n64 ? 41 : 39;  // R_MIPS_TLS_DTPREL64, 32
+  elfTlsBias = 0x8000;
   // shared objects: R_MIPS_REL32 (n64: with R_MIPS_64 as its second type),
   // without a symbol by the load address, REL; EF_MIPS_PIC | EF_MIPS_CPIC
   elfRelative = elfDynWord = 3 | (n64 ? 18u << 8 : 0u);
@@ -128,6 +134,9 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
                                 24, 25, 26, 27, 28, 29, 30, 31};
   initRegs(RC_FP, n64 ? n64o : o32, n64 ? countof(n64o) : countof(o32), F0, F0 + (n64 ? 22 : 16), F0 + (n64 ? 23 : 18), 3);
   if (!krnl) {
+    // set_thread_area; rdhwr $3, $29 (the register the kernel's emulation of it is fast with)
+    tls = {n64 ? "syscall(5242, tp);" : "syscall(4283, tp);", n64 ? 5009u : 4090u, 0, 0x7000, 0x802,
+           "asm volatile(0x7c03e83b as u32 : \"$3\"(tp));"};
     // $1 (at) is emitter scratch; t8-t9 are ri.scratch / PIC call target
     setRange(ri.localRegs, 2, 15);
     if (n64)
@@ -743,6 +752,11 @@ struct MipsEmitter : Emitter {
     }
     case P_MV: b32(rtype(a, 0, d, 0, 0x25)); break;
     case P_FMV: b32(cop1(m.imm ? FMT_S : FMT_D, 0, fpr(m.r[1]), fpr(m.r[0]), 6)); break;
+    case P_TLS:  // the offset
+      reloc(REL_TPREL, RS_DATA, m.sym);
+      b32(itype(15, 0, d, 0));
+      b32(itype(w64 ? 25 : 9, d, d, 0));
+      break;
     case P_LA:
     case P_LAF:
     case P_LAB: {
@@ -921,7 +935,7 @@ const char* MIPS::regName(u32 r, char* buf) {
 }
 
 u8 MIPS::symKind(u16 op) {
-  return stdSymKind(op, op == P_J || op == P_LAB || (op >= BEQ && op <= BC1F), P_CALL, P_TAIL, P_LAF, P_LA);
+  return stdSymKind(op, op == P_J || op == P_LAB || (op >= BEQ && op <= BC1F), P_CALL, P_TAIL, P_LAF, P_LA, op == P_TLS);
 }
 
 }  // namespace mips

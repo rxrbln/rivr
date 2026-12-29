@@ -2901,8 +2901,6 @@ void ISel::run() {
       site = i->loc.site;
       if (i == t && b->succs.n)
         phiCopies(b);
-      if (i->op == Op::Global && M.globals[(u32)i->imm].tls && !supportsTls)
-        fatal("TLS is not supported on this target");
       if (i->op == Op::Phi)
         continue;
       if (i->op == Op::DbgValue) {
@@ -3084,9 +3082,6 @@ RIVR_NOINLINE u32 ISel::regNow(Inst* i) {
     }
   case Op::Slot: return selSlot((u32)i->imm);
   case Op::Global:
-    if (M.globals[(u32)i->imm].tls && !supportsTls)
-      fatal("TLS is not supported on this target");
-    [[fallthrough]];
   case Op::Func: return selSym(i);
   default: return vNow(i);
   }

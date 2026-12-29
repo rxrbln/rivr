@@ -211,7 +211,7 @@ void RISCV::archAttribute() {
       {v && !elen32 && !d, f ? "zve64f1p0" : "zve64x1p0"},
       {!!(ext & EXT_ZVFH), "zvfh1p0"},
       {!!(ext & EXT_ZVFHMIN), "zvfhmin1p0"},
-      {v && !elen32 && !d, "zvl128b1p0"},
+      {v && (elen32 ? (ext & EXT_ZVL128B) != 0 : !d), "zvl128b1p0"},
   };
   enum : u8 { Tag_File = 1,
               Tag_RISCV_stack_align = 4,
@@ -265,7 +265,7 @@ void RISCV::floatAbi() {
                                             : 0u);  // EF_RISCV_FLOAT_ABI
 }
 
-// R_RISCV_JAL, CALL, TPREL_HI20, TPREL_ADD, TPREL_LO12_I, PCREL_HI20,
+// R_RISCV_JAL, CALL, TPREL_HI20, TPREL_ADD, TPREL_LO12_I, TLS_GOT_HI20, PCREL_HI20,
 // PCREL_LO12_I, PCREL_LO12_S, RELAX
 static const RelocRow relocRows[] = {
     {REL_JAL, 0, 17, 0x80000000, 20},
@@ -277,6 +277,8 @@ static const RelocRow relocRows[] = {
     {REL_TPREL, 0, 29, 0xfffff000, 12, 0x800},
     {REL_TPREL, 4, 32},
     {REL_TPREL, 8, 30, 0xfff00000},
+    {REL_TLS_GOT, 0, 21},
+    {REL_TLS_GOT, 4, 24, 0, 0, 0, 0, RR_LABEL},
     {REL_GP_I, 0, 0, 0xfff00000},
     {REL_GP_S, 0, 0, 0xf80},
     {REL_GP_S, 0, 0, 0xfe000000, 5},
@@ -1414,8 +1416,13 @@ struct RvEmitter : Emitter {
         b32(encI(0x13, 0, m.r[0], m.r[0], 0));
         break;
       case P_TLS:
-        if (pic)
-          fatal("TLS is only supported in non-PIC RISC-V Linux ELF");
+        if (pic && obj) {
+          reloc(REL_TLS_GOT, RS_DATA, m.sym);
+          b32(encU(0x17, m.r[0], 0));                       // auipc d, %tls_ie_pcrel_hi(sym)
+          b32(encI(0x03, w64 ? 3 : 2, m.r[0], m.r[0], 0));  // ld d, %pcrel_lo(d)
+          b32(encR(ops[ADD].base, m.r[0], m.r[0], 4));      // add d, d, tp
+          break;
+        }
         reloc(REL_TPREL, RS_DATA, m.sym);
         b32(encU(0x37, m.r[0], 0));                   // lui d, %tprel_hi(sym)
         b32(encR(ops[ADD].base, m.r[0], m.r[0], 4));  // add d, d, tp, %tprel_add(sym)
@@ -1492,12 +1499,6 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     putWords(o.text, krnlExit);
     return;
   }
-  if (o.ir->tlsStart >= 0) {
-    put32(o.text, encI(0x13, 0, A0, SP, 0));
-    o.relocs.push(Reloc{o.text.n, REL_PCREL_PAIR, RS_FUNC, (u32)o.ir->tlsStart, 0});
-    put32(o.text, encU(0x17, RA, 0));
-    put32(o.text, encI(0x67, 0, RA, RA, 0));
-  }
   if (args) {
     put32(o.text, encI(0x03, w64 ? 3 : 2, A0, SP, 0));      // ld or lw a0, 0(sp): argc
     put32(o.text, encI(0x13, 0, A0 + 1, SP, w64 ? 8 : 4));  // addi a1, sp, 8 or 4: argv
@@ -1529,7 +1530,7 @@ u64 RISCV::relocValue(const Obj& o, const Reloc& r, u64 P, u64 S) {
     ok = fits12(d = (i64)(S - o.gpVA));
   else {
     if (r.kind == REL_TPREL)
-      d = (i64)(S - o.tdataVA);
+      d = (i64)S;
     ok = (!w64 && r.kind != REL_TPREL) || (d >= INT32_MIN && d <= INT32_MAX - 0x800);
   }
   if (!ok)
