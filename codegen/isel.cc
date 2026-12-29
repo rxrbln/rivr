@@ -1401,7 +1401,7 @@ void ISel::dataStretch(Block* b, u32 k) {
 
 bool ISel::tryW32(u32 r, u32 from, bool fits, bool narrow) {
   u32 n = cb->insts.n;
-  bool any = false;
+  bool any = false, hasDef = false;
   for (u32 k = from; k < n; k++) {
     MInst& m = cb->insts[k];
     if (m.flags & MF_DBG)
@@ -1414,6 +1414,7 @@ bool ISel::tryW32(u32 r, u32 from, bool fits, bool narrow) {
         return false;
       continue;
     }
+    hasDef = true;
     bool last = true;
     for (u32 j = k + 1; j < n; j++)
       if (cb->insts[j].nd && cb->insts[j].r[0] == r)
@@ -1423,7 +1424,7 @@ bool ISel::tryW32(u32 r, u32 from, bool fits, bool narrow) {
       return false;
     any |= c.aux != m.aux || c.op != m.op;
   }
-  if (narrow && !any)
+  if (!hasDef || (narrow && !any))
     return false;
   for (u32 k = from; k < n; k++) {
     MInst& m = cb->insts[k];
@@ -1456,6 +1457,89 @@ void ISel::narrow32(Inst* i, u32 from, bool fits) {
     }
 }
 
+// True if every use of i in u reads at most bits 0..31 of i.
+static bool onlyReadsLow32(Inst* u, Inst* i) {
+  for (u32 k = 0; k < u->args.n; k++) {
+    if (u->args[k] != i)
+      continue;
+    switch (u->op) {
+    case Op::ZExt:
+    case Op::SExt:
+      if (u->imm <= 0 || u->imm > 32)
+        return false;
+      break;
+    case Op::Store:
+      if (k != 1 || u->size > 4)
+        return false;
+      break;
+    case Op::And:
+      if (u->args.n == 2 && u->args[1 - k]->op == Op::Const && ((u64)u->args[1 - k]->imm >> 32) == 0)
+        break;
+      if (u->ty == IT_W && u->lowBits && u->lowBits <= 32)
+        break;
+      return false;
+    case Op::Eq:
+    case Op::Ne:
+    case Op::LtS:
+    case Op::LeS:
+    case Op::LtU:
+    case Op::LeU:
+    case Op::DivS:
+    case Op::DivU:
+    case Op::RemS:
+    case Op::RemU:
+    case Op::RotL:
+    case Op::RotR:
+    case Op::Bswap:
+    case Op::Clz:
+    case Op::Ctz:
+    case Op::Popcnt:
+    case Op::BitRev:
+    case Op::Clmul:
+    case Op::ClmulH:
+    case Op::UAddSat:
+      if (u->imm <= 0 || u->imm > 32)
+        return false;
+      break;
+    case Op::Crc32:
+      if (k && u->size > 4)
+        return false;
+      break;
+    case Op::Bitcast:
+      if (u->ty != IT_F32 && u->ty != IT_F16)
+        return false;
+      break;
+    case Op::VPack:
+    case Op::VSplat:
+      if (!isVecTy(u->ty) || isVecFloat(u->ty) || laneBytes(u->ty) > 4)
+        return false;
+      break;
+    case Op::Add:
+    case Op::Sub:
+    case Op::Mul:
+    case Op::Or:
+    case Op::Xor:
+    case Op::Not:
+    case Op::Neg:
+      if (!(u->ty == IT_W && u->lowBits && u->lowBits <= 32))
+        return false;
+      break;
+    case Op::Shl:
+      if (k == 0 && ((u->args[1]->op == Op::Const && (u64)u->args[1]->imm >= 32 && (u64)u->args[1]->imm < 64) ||
+                     (u->ty == IT_W && u->lowBits && u->lowBits <= 32)))
+        break;
+      return false;
+    case Op::Select:
+      if (k >= 1 && u->ty == IT_W && u->lowBits && u->lowBits <= 32)
+        break;
+      return false;
+    default:
+      return false;
+    }
+  }
+  return true;
+}
+
 RIVR_NOINLINE Inst* ISel::fuse32(Inst* i) {
   if (ext32() == Op::Const || M.wordBits != 64 || i->ty != IT_W)
     return nullptr;
@@ -1475,6 +1559,11 @@ RIVR_NOINLINE Inst* ISel::fuse32(Inst* i) {
     if ((isC(i->args[1]) && (u64)i->args[1]->imm < 32) || (i->args[1]->zeroAbove && i->args[1]->zeroAbove <= 5))
       break;
     return nullptr;
+  case Op::ShrL:
+    if (i->args[0]->zeroAbove && i->args[0]->zeroAbove <= 32 &&
+        ((isC(i->args[1]) && (u64)i->args[1]->imm < 32) || (i->args[1]->zeroAbove && i->args[1]->zeroAbove <= 5)))
+      break;
+    return nullptr;
   // 32-bit rotates (FT_ROT32)
   case Op::RotL:
   case Op::RotR:
@@ -1491,15 +1580,26 @@ RIVR_NOINLINE Inst* ISel::fuse32(Inst* i) {
     return nullptr;
   default: return nullptr;
   }
+  const bool knownLow32 = i->lowBits && i->lowBits <= 32;
   Inst* x = nullptr;
+  u32 nUsers = 0;
   for (Inst* u : i->users) {
-    if (u->op == Op::DbgValue)
+    if (u->dead || u->op == Op::DbgValue)
       continue;
-    if (x)
+    nUsers++;
+    if (u->op == ext32() && u->imm == 32 && u->bb == i->bb && !folded[u->id]) {
+      if (!x && (!vr[i->id] || !vr[u->id] || vr[i->id] == vr[u->id]))
+        x = u;
+      continue;
+    }
+    if (!knownLow32 && !onlyReadsLow32(u, i))
       return nullptr;
-    x = u;
   }
-  return x && x->op == ext32() && x->imm == 32 && x->bb == i->bb && !folded[x->id] ? x : nullptr;
+  if (!x)
+    return nullptr;
+  if (nUsers > 1 && ext32() == Op::SExt && i->zeroAbove >= 32)
+    return nullptr;
+  return x;
 }
 
 const RmwForm* ISel::rmwOf(Op op) {
@@ -2713,11 +2813,24 @@ void ISel::run() {
       // i defines the extension's vreg; if a 32-bit form is missing, the
       // extension still runs on that vreg
       if (Inst* x = fuse32(i)) {
-        vr[i->id] = v(x);
+        if (!vr[i->id])
+          vr[i->id] = v(x);
         u32 from = cb->insts.n;
         select(i);
-        if (tryW32(vr[i->id], from, false, false))
-          folded[x->id] = 2;
+        if (tryW32(vr[i->id], from, false, false)) {
+          u32 r = vr[i->id];
+          if (!vr[x->id])
+            vr[x->id] = r;
+          if (vr[x->id] == r)
+            folded[x->id] = F_EXT32;
+          for (Inst* u : i->users)
+            if (u != x && !u->dead && u->op == ext32() && u->imm == 32 && u->bb == i->bb && !folded[u->id] && !vr[u->id]) {
+              vr[u->id] = r;
+              folded[u->id] = F_EXT32;
+            }
+          if (ext32() == Op::ZExt && i->signBits && (!i->zeroAbove || i->zeroAbove > 31))
+            i->signBits = 0;
+        }
         continue;
       }
       u32 from = cb->insts.n;

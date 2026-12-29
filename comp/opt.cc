@@ -9430,6 +9430,15 @@ void Opt::run() {
     }
     if (M.vec.splatLane && M.vec.lanes && PASS(splatLanes))
       follow(TIDY);
+  } else if (M.jitFast && !lean() && (M.features & FT_VEC) && M.vec.regs && f->slots.n && !f->hasEh && vecSlots()) {
+    changed = false;
+    PASS(promoteVectors);
+    if (changed) {
+      follow(CLEAN);
+      PASS(deadStores);
+      dseIn.reset();
+      follow(CLEAN);
+    }
   }
   // excess precision: a register stack, or a unit that is not pipelined
   if (M.assoc && !M.size && !M.jitFast && !M.softFloat && !M.excess && M.latFAdd != 1 && PASS(splitSums))

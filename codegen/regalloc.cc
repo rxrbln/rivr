@@ -2434,12 +2434,14 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   Vec<u64> named;
   // per loop and register the weight of the values it holds in the loop or
   // at its preheader's jump (fixed uses and claimed ones: HUGE_VAL)
-  Vec<double> held;
-  Vec<u8> known, defd, callIn;
+  Vec<double> held, coldCallCost;
+  Vec<u8> known, defd, callIn, anyCallIn;
   held.resize(L.n * NPHYS);
+  coldCallCost.assign(L.n, 0.0);
   known.assign(L.n, 0);
   defd.resize(L.n);
   callIn.resize(L.n);
+  anyCallIn.resize(L.n);
   auto add = [&](double* c, u32 r, double w) {
     c[r] += w;
     for (u32 a : ri.alias[r])
@@ -2453,19 +2455,43 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
     known[l] = 1;
     for (u32 r = 0; r < NPHYS; r++)
       c[r] = 0;
-    Ranges span;
-    for (u32 b : L.body[l])
-      span.push(Range{2 * first[b], first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : 2 * first[b]});
+    Ranges span, callSpan;
+    double headerFreq = freqs.freq[L.body[l][0]];
+    bool allowColdCall = f.level > 0;
+    double coldCost = 0.0;
+    for (u32 b : L.body[l]) {
+      Range br{2 * first[b], first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : 2 * first[b]};
+      span.push(br);
+      bool cold = allowColdCall && headerFreq > 0 && freqs.freq[b] < 0.01 * headerFreq;
+      if (!cold) {
+        callSpan.push(br);
+      } else if (sc.callSites.n) {
+        u32 lo = lowerBoundIdx(0, sc.callSites.n, [&](u32 m) { return sc.callSites[m].pd < br.s; });
+        for (u32 k = lo; k < sc.callSites.n && sc.callSites[k].pd <= br.e; k++)
+          coldCost += 2.0 * sc.callSites[k].freq;
+      }
+    }
     if (L.pre[l] >= 0) {
       u32 P = (u32)L.pre[l];
-      if (first[P + 1] > first[P])
-        span.push(Range{2 * first[P + 1] - 2, 2 * first[P + 1] - 1});
+      if (first[P + 1] > first[P]) {
+        Range pr{2 * first[P + 1] - 2, 2 * first[P + 1] - 1};
+        span.push(pr);
+        callSpan.push(pr);
+      }
     }
     span.finish();
-    callIn[l] = calls.intersect(span) != NONE;
-    for (u32 r = 0; r < NPHYS; r++)
-      if ((fixed[r].n && fixed[r].intersect(span) != NONE) || (callIn[l] && allocCallerSaved.has(r)))
+    callSpan.finish();
+    anyCallIn[l] = calls.intersect(span) != NONE;
+    callIn[l] = (calls.intersect(callSpan) != NONE) || (nonSplitCalls.n && nonSplitCalls.intersect(span) != NONE);
+    coldCallCost[l] = callIn[l] ? 0.0 : coldCost;
+    for (u32 r = 0; r < NPHYS; r++) {
+      bool fixHit = (fixedNoCall[r].n && fixedNoCall[r].intersect(span) != NONE) ||
+                    (fixed[r].n && fixed[r].intersect(callSpan) != NONE);
+      if (fixHit || (callIn[l] && allocCallerSaved.has(r)))
         add(c, r, HUGE_VAL);
+      else if (coldCallCost[l] > 0 && allocCallerSaved.has(r))
+        add(c, r, coldCallCost[l]);
+    }
     double twice = L.pre[l] >= 0 ? 2 * freqs.freq[(u32)L.pre[l]] : HUGE_VAL;
     named.assign((nv + 63) / 64, 0);
     for (u32 b : L.body[l])
@@ -2577,15 +2603,26 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
         double* c = heldIn(l);
         i32 r = -1;
         // stores around the loop are certain: the iterations its branches support must pay for them
-        auto pays = [&](u32 q) {
+        auto pays = [&](u32 q, double costQ) {
           for (const AroundLoop& a : idle[l])
             if (a.y != NONE && overlaps((u32)assign[a.y], q))
-              return c[q] < gain - inside * (1 - support(l));
-          return c[q] < gain;
+              return costQ < gain - inside * (1 - support(l));
+          return costQ < gain;
         };
-        for (u32 q : ord(f.vclass[x]))
-          if (allowed(x, q) && !(callIn[l] && vecCall(f.vclass[x], q)) && (r < 0 || c[q] < c[r]) && pays(q))
+        bool noSplit = sc.intoPad[x] || (!remat[x] && f.vclass[x] == RC_VEC && !T.vecSpills());
+        double bestCost = HUGE_VAL;
+        for (u32 q : ord(f.vclass[x])) {
+          if (!allowed(x, q))
+            continue;
+          bool vc = vecCall(f.vclass[x], q);
+          if ((callIn[l] && vc) || (noSplit && anyCallIn[l] && (allocCallerSaved.has(q) || vc)))
+            continue;
+          double costQ = c[q] + (!callIn[l] && vc && !allocCallerSaved.has(q) ? coldCallCost[l] : 0.0);
+          if ((r < 0 || costQ < bestCost) && pays(q, costQ)) {
             r = (i32)q;
+            bestCost = costQ;
+          }
+        }
         if (r < 0)
           continue;
         for (AroundLoop& a : idle[l])

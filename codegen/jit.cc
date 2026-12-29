@@ -89,10 +89,13 @@ const char* hostTarget() {
 
 void enableHostExts(Target& T, bool allowWide) {
 #if defined(__x86_64__)
-  uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
+  uint32_t maxLeaf = 0, eax = 0, ebx = 0, ecx = 0, edx = 0;
+  __asm__ volatile("cpuid" : "=a"(maxLeaf), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0), "c"(0));
   __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
   const bool hasSse41 = (ecx & (1u << 19)) != 0;
   const bool hasSse42 = (ecx & (1u << 20)) != 0;
+  const bool hasMovbe = (ecx & (1u << 22)) != 0;
+  const bool hasPopcnt = (ecx & (1u << 23)) != 0;
   const bool hasOsxsave = (ecx & (1u << 27)) != 0;
   const bool hasAvx = (ecx & (1u << 28)) != 0;
   const uint32_t c1Avx512 = (1u << 1) | (1u << 20) | (1u << 27) | (1u << 28);
@@ -105,16 +108,23 @@ void enableHostExts(Target& T, bool allowWide) {
     osAvx512 = (xlo & 0xe6u) == 0xe6u;
   }
   bool hasAvx2 = false, hasAvx512 = false;
-  if (osAvx && allowWide) {
-    uint32_t maxLeaf = 0;
-    __asm__ volatile("cpuid" : "=a"(maxLeaf), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0), "c"(0));
-    if (maxLeaf >= 7) {
-      __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7), "c"(0));
+  bool hasBmi1 = false, hasBmi2 = false, hasLzcnt = false;
+  if (maxLeaf >= 7) {
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7), "c"(0));
+    hasBmi1 = (ebx & (1u << 3)) != 0;
+    hasBmi2 = (ebx & (1u << 8)) != 0;
+    if (osAvx && allowWide) {
       hasAvx2 = (ebx & (1u << 5)) != 0;
       const uint32_t b7Avx512 =
           (1u << 3) | (1u << 5) | (1u << 8) | (1u << 16) | (1u << 17) | (1u << 28) | (1u << 30) | (1u << 31);
       hasAvx512 = hasC1Avx512 && osAvx512 && (ebx & b7Avx512) == b7Avx512;
     }
+  }
+  uint32_t maxExtLeaf = 0;
+  __asm__ volatile("cpuid" : "=a"(maxExtLeaf), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000000u), "c"(0));
+  if (maxExtLeaf >= 0x80000001u) {
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000001u), "c"(0));
+    hasLzcnt = (ecx & (1u << 5)) != 0;
   }
   // Note: avoid enabling VEX/EVEX (AVX/FMA/AVX-512) for in-process 128-bit JIT unless allowWide is set,
   // because mixing legacy SSE host code with VEX without vzeroupper incurs SSE-AVX transition penalties.
@@ -126,6 +136,17 @@ void enableHostExts(Target& T, bool allowWide) {
     T.enableExt({"sse4.2"});
   else if (hasSse41)
     T.enableExt({"sse4.1"});
+  // Scalar GPR extensions do not touch YMM/ZMM state, safe regardless of allowWide.
+  if (hasBmi1)
+    T.enableExt({"bmi"});
+  if (hasBmi2)
+    T.enableExt({"bmi2"});
+  if (hasLzcnt)
+    T.enableExt({"lzcnt"});
+  if (hasPopcnt)
+    T.enableExt({"popcnt"});
+  if (hasMovbe)
+    T.enableExt({"movbe"});
 #elif defined(__riscv) && __riscv_xlen == 32
   // RV32's baseline extensions (baseExts) are options: those of the host
   (void)allowWide;
