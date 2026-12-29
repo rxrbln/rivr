@@ -368,10 +368,13 @@ struct TlsState {
   }
   ~TlsState() {
     word.drop();
+    while (lock.test_and_set(std::memory_order_acquire)) {
+    }
     while (TlsBlock* b = blocks) {
       blocks = b->next;
       free(b->at);
     }
+    lock.clear(std::memory_order_release);
   }
   static void THREAD_CALL ended(void* p) {
     TlsBlock* b = (TlsBlock*)p - 1;
@@ -736,7 +739,10 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   };
 
 #if defined(__APPLE__) && defined(__aarch64__)
-  u64 page = std::max<u64>(hostPageSize(), T.pageSize);
+  const u64 sysPage = hostPageSize(), dataPage = imagePage(o, sysPage);
+  if (dataPage > sysPage)
+    fatal("JIT: data aligned to %llu bytes, a page has %llu", (unsigned long long)dataPage, (unsigned long long)sysPage);
+  u64 page = std::max(dataPage, T.pageSize);
   u64 roSize = alignUp(roBytes(o), page);
   u64 textSize = alignUp(o.text.n, page);
   u64 rwSize = alignUp(alignUp(o.data.n, bssAl) + o.bss, page);
@@ -838,7 +844,8 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
       flushCode(base, o.text.n);
     return;
   }
-  u64 page = std::max<u64>(hostPageSize(), T.pageSize);
+  const u64 sysPage = hostPageSize(), dataPage = imagePage(o, sysPage);
+  u64 page = std::max(dataPage, T.pageSize);
   u64 roSize = alignUp(roBytes(o), page);
   u64 textSize = alignUp(o.text.n, page);
   u64 rwSize = alignUp(alignUp(o.data.n, bssAl) + o.bss, page);

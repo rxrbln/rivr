@@ -504,8 +504,10 @@ void altToken(CTok& t) {
     return;
   std::string_view sv = S(t.s);
   for (const auto& a : alts)
-    if (sv == a.name)
+    if (sv == a.name) {
       t.k = a.op;
+      return;
+    }
 }
 
 struct PP {
@@ -1849,7 +1851,8 @@ struct PP {
       spell(v, b);
       if (isSym(d, sError))
         cError(d.loc, "#error %s", b.c_str());
-      warnAt(W_CPP, d.loc, "#warning %s", b.c_str());
+      else
+        warnAt(W_CPP, d.loc, "#warning %s", b.c_str());
     } else if (isSym(d, sLine) || d.k == C_NUM) {
       spoilGuard(f);
       if (d.k == C_NUM)  // # N "FILE", as preprocessed files have them

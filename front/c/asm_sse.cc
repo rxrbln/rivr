@@ -301,7 +301,7 @@ SseMatch asmSse(std::string_view mn, const Vec<X86Op>& ops, bool x64, SseCode& c
     auto take = [&] { return i < ops.n ? &ops[i++] : &none; };
     const X86Op *rm, *reg = nullptr, *more = nullptr, *mask = nullptr;
     if (fl & XMM0 && ops.n == 3) {
-      if (ops[0].k != X86Op::Vec || ops[0].reg)
+      if (ops[0].k != X86Op::Vec || ops[0].reg || ops[0].width != 16)
         return false;
       i++;
     }

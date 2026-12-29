@@ -3001,7 +3001,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   callIslands(T, o, true);
   T.finishText(o);
   // the block has them, the image none of its own
-  if (T.jit || (T.pe && !opt.object))
+  if (T.jit || (T.pe && !opt.object) || (T.macho && T.ptrBits() == 32))
     for (Global& g : M.globals)
       if (g.tls) {
         g.tls = g.exported = g.keep = false;

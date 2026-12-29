@@ -171,10 +171,10 @@ pub fn bool list_procs(*Vec<ProcInfo> out) {
                 if (t[k as isize].state == THREAD_RUNNING)
                     p.state = 'R';
             [3 * 260]u8 name;
-            isize n = syscall("kernel32.dll!WideCharToMultiByte", 65001, 0, e.name,
-                e.name_bytes / 2, &name[0], sizeof(name), 0, 0) as isize;
-            n = min(n, COMM_MAX);
-            while (n > 0 && n < sizeof(name) as isize && (name[n] & 0xc0) == 0x80)
+            isize total = syscall("kernel32.dll!WideCharToMultiByte", 65001, 0, e.name,
+                e.name_bytes / 2, &name[0], sizeof(name), 0, 0) as u32 as isize;
+            isize n = min(total, COMM_MAX);
+            while (n > 0 && n < total && (name[n] & 0xc0) == 0x80)
                 n -= 1;  // no part of a character
             mem_copy(&p.comm[0], &name[0], n);
             out.push(p);

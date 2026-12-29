@@ -725,7 +725,7 @@ struct A64 {
     }
     if (i32 k = nthName("sxtb sxth sxtw . uxtb uxth", mn); k >= 0) {
       known = true;
-      if (n != 2 || !reg(1) || (k == 2 && a[0].size != 3) || (k > 2 && a[0].size != 2))
+      if (n != 2 || !reg(1, 2) || (k == 2 && a[0].size != 3) || (k > 2 && a[0].size != 2))
         return false;
       return bitfield(k < 4 ? 0 : 2, a[0], a[1].reg, 0, (8 << (k & 3)) - 1);
     }

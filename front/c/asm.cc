@@ -328,7 +328,10 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     if (!op.isOut && ((cs[0] >= '0' && cs[0] <= '9') || cs[0] == '[')) {
       u32 ti = 0;
       if (cs[0] == '[') {
-        const Sym nm = strtab.intern(cs.substr(1, cs.find(']') - 1));
+        size_t close = cs.find(']');
+        if (close == std::string_view::npos || close <= 1)
+          cError(op.loc, "unsupported inline assembly constraint '%.*s'", (int)op.constr.size(), op.constr.data());
+        const Sym nm = strtab.intern(cs.substr(1, close - 1));
         while (ti < nOuts && ops[ti].symName != nm)
           ti++;
       } else {

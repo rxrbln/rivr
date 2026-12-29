@@ -836,6 +836,8 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
     return;
   }
   if (a == AT_THREAD) {
+    if (!T.threadLocals())
+      cError(al, "thread-local variables are not supported on target '%s'", T.name);
     if (sp)
       sp->tls = true;
     return;

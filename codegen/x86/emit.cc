@@ -125,9 +125,9 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   features = FT_PREFETCH_OP | FT_FRINT | FT_ATOMIC | FT_ATOMIC_NARROW | FT_ANDN | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_CLZNZ | FT_CTZ | FT_COUNT32 | FT_UADDSAT | FT_ABS | FT_MULHS | FT_REP_MEM | FT_CARRY | FT_CARRY_SIGN;
   sse2Unit();
   ptr32 = ilp32;
-  elfAbs32 = 10;                  // R_X86_64_32
-  elfAbsWord = ilp32 ? 10u : 1u;  // R_X86_64_64
-  elfTlsWord = 21;                // R_X86_64_DTPOFF32
+  elfAbs32 = 10;                   // R_X86_64_32
+  elfAbsWord = ilp32 ? 10u : 1u;   // R_X86_64_64
+  elfTlsWord = ilp32 ? 21u : 17u;  // R_X86_64_DTPOFF32 / R_X86_64_DTPOFF64
   pageSize = 4096;
   baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull
                                             : 0x400000ull;
@@ -2343,9 +2343,10 @@ struct X64Emitter : Emitter {
       // (a displacement of 0 only where the base needs one)
       const u32 mod = (b & 7) == 5 ? 1 : 0;
       b8(mod << 6 | (r & 7) << 3 | (vsib ? 4 : b & 7));
-      if (vsib)
-        b8(log2u((u32)(x >> 16) & 15) << 6 | (xi & 7) << 3 | (b & 7));
-      else if ((b & 7) == 4)
+      if (vsib) {
+        const u32 sc = (u32)(x >> 16) & 15;
+        b8((sc ? log2u(sc) : 0u) << 6 | (xi & 7) << 3 | (b & 7));
+      } else if ((b & 7) == 4)
         b8(0x24);
       if (mod)
         b8(0);

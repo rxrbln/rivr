@@ -831,7 +831,7 @@ bool Opt::wholeCopies() {
         indexOf(loads[0]->bb, loads[0]->args[0]) > lo)
       return;
     Block* lb = loads.n ? loads[0]->bb : b;
-    if (lb != b && !M.vec.bytes)
+    if (lb != b && !M->vec.bytes)
       return;
     u32 size = from ? laneBytes(from->ty) : v->size, lanes = n / size;
     Inst *x = from, *vl;

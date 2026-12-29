@@ -704,7 +704,18 @@ bool machConst(const Inst* i, i64& v) {
   switch (i->op) {
   case Op::Const: v = i->imm; return true;
   case Op::SExt:
-  case Op::ZExt: return machConst(i->args[0], v);
+  case Op::ZExt: {
+    if (!machConst(i->args[0], v))
+      return false;
+    const u32 b = (u32)i->imm;
+    if (b > 0 && b < 64) {
+      const u64 mask = (1ull << b) - 1;
+      v = (i64)((u64)v & mask);
+      if (i->op == Op::SExt && ((u64)v & (1ull << (b - 1))))
+        v |= ~(i64)mask;
+    }
+    return true;
+  }
   case Op::Or:
   case Op::Shl:
     if (!machConst(i->args[0], v) || !machConst(i->args[1], b))

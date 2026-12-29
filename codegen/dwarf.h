@@ -18,7 +18,7 @@ enum DwarfSec : u8 { DS_ABBREV,
                      DS_DATA,
                      DS_BSS,
                      DS_RELRO,
-                     DS_TLS };  // the offset of a thread-local variable (the addend its number) in its block
+                     DS_TLS = 255 };  // the offset of a thread-local variable (the addend its number) in its block
 
 // an address or section offset at off: the target section plus addend,
 // a relocation in an object file

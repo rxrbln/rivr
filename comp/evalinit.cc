@@ -289,6 +289,8 @@ struct Eval {
   bool library(std::string_view n, const Vec<Val>& a, Vec<Val>& r) {
     const bool sized = a.n && !a[0].obj;
     if (n == DIV21) {
+      if (a.n != 3)
+        return false;
       u64 h = (u64)a[0].v, l = (u64)a[1].v, d = (u64)a[2].v;
       if (h >= d || a[0].obj || a[1].obj || a[2].obj)
         return false;

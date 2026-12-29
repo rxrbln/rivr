@@ -1556,7 +1556,8 @@ struct Sel : ISel {
     stdTailCall(i, P_TAIL);
     curCallJit = prevJit;
   }
-  u32 tailReg() override { return m32 ? RCX : curCallJit ? RAX : R11; }
+  u32 tailReg() override { return m32 ? RCX : curCallJit ? RAX
+                                                         : R11; }
   // d = result l of type ty
   RIVR_NOINLINE void retCopy(u32 d, const ArgLoc& l, u8 ty) {
     if (m32 && l.fp && sseF(ty)) {
@@ -2713,7 +2714,7 @@ struct Sel : ISel {
     };
     if (round) {
       const u64 k = constant(n + c - 1);
-      if (!(k & 4))  // (not the current direction)
+      if (x & XM_SAE ? (k & 8) != 0 : !(k & 4))  // (not the current direction)
         x |= XM_B | (x & XM_SAE ? 0 : (k & 3) << 46);
     }
     if (c > round) {
@@ -2722,7 +2723,11 @@ struct Sel : ISel {
     }
     MInst m = mP(x & XM_MEM ? VMACHM : VMACHE);
     Inst* tied = nullptr;
-    auto use = [&](Inst* a) { m.r[m.nd + m.nu++] = a == tied && !(x & XM_VSIB) ? m.r[0] : reg(a); };
+    auto use = [&](Inst* a) {
+      if (m.nd + m.nu >= MI_OPS)
+        fatal("internal: x86 mach512 operand overflow");
+      m.r[m.nd + m.nu++] = a == tied && !(x & XM_VSIB) ? m.r[0] : reg(a);
+    };
     if (!(x & XM_STORE)) {
       m.nd = 1;
       m.r[0] = v(i);
@@ -4439,11 +4444,10 @@ struct Sel : ISel {
             mv.aux = X_EVEX | X_V128 | (sz == 8 ? (u32)X_W : 0u);
         }
         if (sz == 8) {
-          if ((laneIdx & 1) == 0) {
+          if ((laneIdx & 1) == 0)
             emit3(MOVSD_INS, d, ra, vb, 0, evex() ? (u32)X_W : 0u);
-          } else {
+          else
             vshuf2(PUNPCKLQDQ, d, ra, vb, 0, x128() | (evex() ? (u32)X_W : 0u));
-          }
         } else if ((laneIdx & 3) == 0) {
           emit3(MOVSS_INS, d, ra, vb, 0, 0);
         } else if (has41 && isFlt) {
