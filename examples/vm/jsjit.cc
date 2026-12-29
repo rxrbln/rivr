@@ -90,10 +90,11 @@ static inline T* asPtr(JSVal v) { return (T*)(uintptr_t)(v & PTR_MASK); }
 
 static constexpr u32 GC_LIVE = 1, GC_MARK = 2, GC_PIN = 4, OBJ_PROTO = 8, OBJ_HAS_ACC = 16, OBJ_NATIVE = 32;
 static constexpr u32 OBJ_FROZEN = 64, OBJ_PROXY = 128, OBJ_HAS_META = 256, OBJ_SEALED = 512, OBJ_NONEXT = 1024;
-static constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192, OBJ_ERROR = 16384;
-static constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT;
+static constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192, OBJ_ERROR = 16384, OBJ_ARGS_META = 32768;
+static constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META;
 static constexpr u32 DICT_THRESHOLD = 32;
-static constexpr u32 ARR_HAS_PROPS = 8, ARR_FROZEN = 16, ARR_SEALED = 32, ARR_NONEXT = 64, ARR_HAS_HEAP = 128, ARR_SPARSE = 256, ARR_VAL_CACHED = 512, ARR_CUSTOM_PROTO = 1024, ARR_BIG_SPARSE = 2048, ARR_LEN_NONWRITABLE = 4096;
+static constexpr u32 ARR_HAS_PROPS = 8, ARR_FROZEN = 16, ARR_SEALED = 32, ARR_NONEXT = 64, ARR_HAS_HEAP = 128, ARR_SPARSE = 256, ARR_VAL_CACHED = 512, ARR_CUSTOM_PROTO = 1024, ARR_BIG_SPARSE = 2048, ARR_LEN_NONWRITABLE = 4096, ARR_HAS_NON_NUM = 8192;
+static constexpr u32 ARR_NUM_GUARD_MASK = ARR_FROZEN | ARR_SPARSE | ARR_BIG_SPARSE | ARR_HAS_NON_NUM | ARR_VAL_CACHED | ARR_CUSTOM_PROTO | ARR_HAS_PROPS;
 static constexpr u32 kMaxDenseArr = 1u << 22;
 static constexpr size_t kMaxStrLen = 64u << 20;
 static inline bool isHeapVal(JSVal v) { return v >= TAG_OBJ || isBigIntPtr(v); }
@@ -939,6 +940,7 @@ enum class BcOp : u8 {
   JmpFalse,
   JmpTrue,
   JmpNotNullish,
+  Switch,
   PushTry,
   PopTry,
   Throw,
@@ -1059,6 +1061,13 @@ struct EvalSite {
   std::unordered_map<std::string, u32> privPids;
 };
 
+struct SwitchTable {
+  i32 minVal = 0;
+  u32 defPc = 0;
+  std::vector<u32> targets;
+  std::vector<u32> uniqueTargets;
+};
+
 struct JSProto {
   std::string name;
   std::string source;
@@ -1071,6 +1080,8 @@ struct JSProto {
   bool jitTried = false, jitGenTried = false;
   u32 genSteps = 0;
   u32 hoistBails = 0;
+  u32 nonNumParamMask = 0;
+  u32 nonNumArrParamMask = 0;
   bool noHoistObj = false;
   u32 elideArgsLocal = UINT32_MAX, forwardCtorPropId = UINT32_MAX;
   std::vector<u32> mappedArgSlots;
@@ -1087,6 +1098,7 @@ struct JSProto {
   std::vector<ElemIC> elemICs;
   std::vector<CallIC> callICs;
   std::vector<ForLoopHint> loops;
+  std::vector<SwitchTable> switches;
   std::vector<EvalSite> evalSites;
   std::unordered_map<u32, u32> backedgeHits;
   u64 totalBackedges = 0;
@@ -1704,6 +1716,13 @@ struct JSRuntime {
   };
   std::vector<Shape> shapes;
   std::vector<u32> shapeNslots;
+  std::vector<u64> shapeNonNum;
+  u64* shapeNonNumData = nullptr;
+  inline void pushShapeMeta(u32 nslots, u64 nnMask = 0) {
+    shapeNslots.push_back(nslots);
+    shapeNonNum.push_back(nnMask);
+    shapeNonNumData = shapeNonNum.data();
+  }
   std::vector<PropBucket> propTbl;
   u32 propTblCount = 0;
   std::unordered_map<std::string, u32> globalIds;
@@ -1849,17 +1868,21 @@ struct JSRuntime {
   struct MegaGetEntry {
     u32 shapeId = IC_UNINIT;
     u32 pid = 0;
-    u32 slot = 0;
+    u16 slot = 0;
     u8 kind = PK_NONE;
+    u8 pad = 0;
+    u32 epoch = 0;
     JSObject* proto = nullptr;
-    u64 epoch = 0;
     JSVal cachedVal = JS_UNDEF;
   };
+  static_assert(sizeof(MegaGetEntry) == 32, "MegaGetEntry must be 32 bytes");
   struct MegaSetEntry {
     u32 shapeId = IC_UNINIT;
     u32 pid = 0;
     u32 slot = 0;
+    u32 nonNumOk = 0;
   };
+  static_assert(sizeof(MegaSetEntry) == 16, "MegaSetEntry must be 16 bytes");
   static constexpr u32 MEGA_GET_MASK = 2047u, MEGA_SET_MASK = 1023u;
   std::unique_ptr<MegaGetEntry[]> megaGetCache;
   std::unique_ptr<MegaSetEntry[]> megaSetCache;
@@ -1983,7 +2006,9 @@ struct JSRuntime {
       arrSparse[a][idx] = v;
     }
     if (isHeapVal(v))
-      a->flags |= ARR_HAS_HEAP;
+      a->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM;
+    else if (!isNum(v))
+      a->flags |= ARR_HAS_NON_NUM;
   }
 
   inline bool isArrHole(JSArray* a, u32 idx) const {
@@ -2015,13 +2040,18 @@ struct JSRuntime {
       return;
     if (idx < a->cap && a->data[idx] == JS_HOLE) {
       a->data[idx] = JS_UNDEF;
+      a->flags |= ARR_HAS_NON_NUM;
       if (a->holeCount > 0 && --a->holeCount == 0 && !(a->flags & ARR_BIG_SPARSE))
         a->flags &= ~ARR_SPARSE;
     }
   }
 
   // Common property & symbol ids
-  u32 propLength = 0, propByteLength = 0, propByteOffset = 0, propBuffer = 0;
+  u32 propLength = 0, propByteLength = 0, propByteOffset = 0, propBuffer = 0, propCallee = 0;
+  u32 idxPids[16] = {};
+  JSString* strArguments = nullptr;
+  JSVal fnHasInstance = JS_UNDEF;
+  bool customHasInstance = false;
   u32 propPrototype = 0, propConstructor = 0, propProto = 0, propMessage = 0, propName = 0, propStack = 0, propCause = 0;
   u32 propValue = 0, propDone = 0, propNext = 0, propReturn = 0, propThen = 0, propDefault = 0, propEsModule = 0;
   u32 propGet = 0, propSet = 0, propHas = 0, propDeleteProperty = 0, propApply = 0, propConstruct = 0, propOwnKeys = 0;
@@ -2080,8 +2110,7 @@ struct JSRuntime {
   }
   [[gnu::noinline]] JSVal* globalSlotAddr(u32 idx) { return &globals[idx]; }
   inline u64 jitEpoch() const {
-    return jitInvalidEpoch ^ (protoEpoch * 0x9e3779b97f4a7c15ull) ^ (numFieldEpoch * 0xbf58476d1ce4e5b9ull) ^
-           (objMetaEpoch * 0x94d049bb133111ebull);
+    return jitInvalidEpoch ^ (protoEpoch * 0x9e3779b97f4a7c15ull);
   }
   void invalidateAllJit() {
     jitInvalidEpoch++;
@@ -2153,6 +2182,7 @@ struct JSRuntime {
     vstack.resize(4096, JS_UNDEF);
     shapes.reserve(256);
     shapeNslots.reserve(256);
+    shapeNonNum.reserve(256);
     gcMarkQ.reserve(4096);
     propTbl.assign(2048, PropBucket{0, ~0u});
     propNames.reserve(1024);
@@ -2162,16 +2192,16 @@ struct JSRuntime {
     propIsSym.reserve(1024);
     propSymId.reserve(1024);
     shapes.push_back(Shape{});
-    shapeNslots.push_back(0);
+    pushShapeMeta(0);
     Shape psh;
     psh.id = 1;
     shapes.push_back(std::move(psh));
-    shapeNslots.push_back(0);
+    pushShapeMeta(0);
     proxyShapeId = 1;
     Shape dsh;
     dsh.id = 2;
     shapes.push_back(std::move(dsh));
-    shapeNslots.push_back(0);
+    pushShapeMeta(0);
     dictShapeId = 2;
     emptyStr = newStringRaw("", 0, true);
     for (u32 i = 0; i < 128; i++) {
@@ -2179,6 +2209,8 @@ struct JSRuntime {
       asciiStrs[i] = newStringRaw(&c, 1, true);
     }
     shortStrCache = std::make_unique<ShortStrCache>();
+    megaGetCache = std::make_unique<MegaGetEntry[]>(MEGA_GET_MASK + 1u);
+    megaSetCache = std::make_unique<MegaSetEntry[]>(MEGA_SET_MASK + 1u);
     propLength = internProp("length");
     propByteLength = internProp("byteLength");
     propByteOffset = internProp("byteOffset");
@@ -2990,7 +3022,7 @@ struct JSRuntime {
     int mi = mappedArgIdx(o, pid);
     if (mi < 0)
       return -1;
-    if ((o->flags & OBJ_HAS_META) && !isPropWritable(o, pid))
+    if ((o->flags & (OBJ_HAS_META | OBJ_ARGS_META)) && !isPropWritable(o, pid))
       return 0;
     static_cast<JSMappedArgs*>(o->nativeData)->cells[(size_t)mi]->val = val;
     return 1;
@@ -3186,6 +3218,7 @@ struct JSRuntime {
       if ((sh.nonNumMask & bits) == bits)
         continue;
       sh.nonNumMask |= bits;
+      shapeNonNum[cur] |= bits;
       bumped = true;
       sh.trans.forEachVal([&](u32 nsid) { wl.push_back(nsid); });
     }
@@ -3216,7 +3249,7 @@ struct JSRuntime {
     ns.propSlot.set(pid, ns.nslots++);
     ns.propOrder.push_back(pid);
     shapes[sid].trans.set(pid, ns.id);
-    shapeNslots.push_back(ns.nslots);
+    pushShapeMeta(ns.nslots, ns.nonNumMask);
     shapes.push_back(std::move(ns));
     return (u32)shapes.size() - 1;
   }
@@ -3294,18 +3327,19 @@ struct JSRuntime {
       a = arrBump++;
     }
     a->holeCount = 0;
+    u32 baseFl = (n > 0 && hasHeap) ? (ARR_HAS_HEAP | ARR_HAS_NON_NUM) : 0u;
     if (n <= ARR_INLINE_CAP) {
       a->data = a->inlineData;
       a->cap = ARR_INLINE_CAP;
       for (u32 i = 0; i < n; i++)
         a->data[i] = JS_UNDEF;
       a->len = n;
-      a->flags = GC_LIVE | (hasHeap ? ARR_HAS_HEAP : 0u);
+      a->flags = GC_LIVE | baseFl;
     } else if (n > kMaxDenseArr) {
       a->data = a->inlineData;
       a->cap = ARR_INLINE_CAP;
       a->len = n;
-      a->flags = GC_LIVE | ARR_BIG_SPARSE | (hasHeap ? ARR_HAS_HEAP : 0u);
+      a->flags = GC_LIVE | ARR_BIG_SPARSE | baseFl;
       ArraySlabPool::markDirty(a);
     } else {
       JSVal* mem = (JSVal*)std::malloc((size_t)n * sizeof(JSVal));
@@ -3316,7 +3350,7 @@ struct JSRuntime {
       for (u32 i = 0; i < n; i++)
         a->data[i] = JS_UNDEF;
       a->len = n;
-      a->flags = GC_LIVE | (hasHeap ? ARR_HAS_HEAP : 0u);
+      a->flags = GC_LIVE | baseFl;
       ArraySlabPool::markDirty(a);
     }
     return a;
@@ -3758,6 +3792,8 @@ struct JSRuntime {
   }
 
   void defineAccessor(JSObject* o, u32 pid, JSVal fn, bool isSet) {
+    if (pid == propSymHasInstance)
+      customHasInstance = true;
     if (pid >= pidHasAccessor.size())
       pidHasAccessor.resize(pid + 1, 0);
     pidHasAccessor[pid] = 1;
@@ -3771,7 +3807,7 @@ struct JSRuntime {
         ns.trans.clear();
         u32 nsid = (u32)shapes.size();
         ns.id = nsid;
-        shapeNslots.push_back(ns.nslots);
+        pushShapeMeta(ns.nslots, ns.nonNumMask);
         shapes.push_back(std::move(ns));
         o->shapeId = nsid;
       }
@@ -3854,9 +3890,30 @@ struct JSRuntime {
   [[noreturn, gnu::noinline, gnu::cold]] void throwSyntaxError(std::string_view msg) { throwVal(newErrorObj("SyntaxError", msg)); }
   [[noreturn, gnu::noinline, gnu::cold]] void throwURIError(std::string_view msg) { throwVal(newErrorObj("URIError", msg)); }
 
+  PropMeta argsDefaultMeta(const JSObject* o, u32 pid) const {
+    if (pid == propLength || pid == propSymIterator)
+      return PropMeta{true, false, true};
+    if (pid == propSymToStringTag)
+      return PropMeta{false, false, true};
+    if (pid == propCallee)
+      return (o->flags & OBJ_HAS_ACC) ? PropMeta{false, false, false} : PropMeta{true, false, true};
+    return PropMeta{true, true, true};
+  }
+  void materializeArgsMeta(JSObject* o) {
+    if (!(o->flags & OBJ_ARGS_META))
+      return;
+    o->flags = (o->flags & ~OBJ_ARGS_META) | OBJ_HAS_META;
+    auto& pm = propMeta[o];
+    pm[propLength] = PropMeta{true, false, true};
+    pm[propCallee] = (o->flags & OBJ_HAS_ACC) ? PropMeta{false, false, false} : PropMeta{true, false, true};
+    pm[propSymIterator] = PropMeta{true, false, true};
+    pm[propSymToStringTag] = PropMeta{false, false, true};
+  }
   bool isPropEnumerable(JSObject* o, u32 pid) {
-    if (!(o->flags & OBJ_HAS_META))
+    if (!(o->flags & (OBJ_HAS_META | OBJ_ARGS_META)))
       return true;
+    if (o->flags & OBJ_ARGS_META)
+      return argsDefaultMeta(o, pid).enumerable;
     auto it = propMeta.find(o);
     if (it == propMeta.end())
       return true;
@@ -3866,8 +3923,10 @@ struct JSRuntime {
   bool isPropWritable(JSObject* o, u32 pid) {
     if (o->flags & OBJ_FROZEN)
       return false;
-    if (!(o->flags & OBJ_HAS_META))
+    if (!(o->flags & (OBJ_HAS_META | OBJ_ARGS_META)))
       return true;
+    if (o->flags & OBJ_ARGS_META)
+      return argsDefaultMeta(o, pid).writable;
     auto it = propMeta.find(o);
     if (it == propMeta.end())
       return true;
@@ -3877,8 +3936,10 @@ struct JSRuntime {
   bool isPropConfigurable(JSObject* o, u32 pid) {
     if (o->flags & (OBJ_FROZEN | OBJ_SEALED))
       return false;
-    if (!(o->flags & OBJ_HAS_META))
+    if (!(o->flags & (OBJ_HAS_META | OBJ_ARGS_META)))
       return true;
+    if (o->flags & OBJ_ARGS_META)
+      return argsDefaultMeta(o, pid).configurable;
     auto it = propMeta.find(o);
     if (it == propMeta.end())
       return true;
@@ -4093,7 +4154,7 @@ struct JSRuntime {
       if (me.shapeId == o->shapeId && me.pid == pid) {
         if (me.kind == PK_OWN)
           return o->slots[me.slot];
-        if (me.kind == PK_PROTO && me.proto == o->proto && me.epoch == protoEpoch)
+        if (me.kind == PK_PROTO && me.proto == o->proto && me.epoch == (u32)protoEpoch)
           return me.cachedVal;
       }
     }
@@ -4118,13 +4179,11 @@ struct JSRuntime {
         JSVal v = o->slots[sl];
         if (!(o->flags & (OBJ_HAS_ACC | OBJ_NATIVE)) && receiver == 0) {
           recPropOwn(ic, o->shapeId, sl);
-          if (!ic || ic->mega) {
-            if (!megaGetCache)
-              megaGetCache = std::make_unique<MegaGetEntry[]>(MEGA_GET_MASK + 1u);
+          if (sl < 65536u) {
             MegaGetEntry& me = megaGetCache[megaHash(o->shapeId, pid) & MEGA_GET_MASK];
             me.shapeId = o->shapeId;
             me.pid = pid;
-            me.slot = sl;
+            me.slot = (u16)sl;
             me.kind = PK_OWN;
           }
         }
@@ -4160,17 +4219,13 @@ struct JSRuntime {
         markProtoChain(o->proto);
         if (receiver == 0 && !(o->flags & (OBJ_DICT | OBJ_HAS_ACC | OBJ_NATIVE))) {
           recPropProto(ic, o->shapeId, o->proto, pv);
-          if (!ic || ic->mega) {
-            if (!megaGetCache)
-              megaGetCache = std::make_unique<MegaGetEntry[]>(MEGA_GET_MASK + 1u);
-            MegaGetEntry& me = megaGetCache[megaHash(o->shapeId, pid) & MEGA_GET_MASK];
-            me.shapeId = o->shapeId;
-            me.pid = pid;
-            me.proto = o->proto;
-            me.epoch = protoEpoch;
-            me.cachedVal = pv;
-            me.kind = PK_PROTO;
-          }
+          MegaGetEntry& me = megaGetCache[megaHash(o->shapeId, pid) & MEGA_GET_MASK];
+          me.shapeId = o->shapeId;
+          me.pid = pid;
+          me.proto = o->proto;
+          me.epoch = (u32)protoEpoch;
+          me.cachedVal = pv;
+          me.kind = PK_PROTO;
         }
         return pv;
       }
@@ -4179,17 +4234,13 @@ struct JSRuntime {
     markProtoChain(o->proto);
     if (receiver == 0 && !(o->flags & (OBJ_DICT | OBJ_HAS_ACC | OBJ_NATIVE))) {
       recPropProto(ic, o->shapeId, o->proto, JS_UNDEF);
-      if (!ic || ic->mega) {
-        if (!megaGetCache)
-          megaGetCache = std::make_unique<MegaGetEntry[]>(MEGA_GET_MASK + 1u);
-        MegaGetEntry& me = megaGetCache[megaHash(o->shapeId, pid) & MEGA_GET_MASK];
-        me.shapeId = o->shapeId;
-        me.pid = pid;
-        me.proto = o->proto;
-        me.epoch = protoEpoch;
-        me.cachedVal = JS_UNDEF;
-        me.kind = PK_PROTO;
-      }
+      MegaGetEntry& me = megaGetCache[megaHash(o->shapeId, pid) & MEGA_GET_MASK];
+      me.shapeId = o->shapeId;
+      me.pid = pid;
+      me.proto = o->proto;
+      me.epoch = (u32)protoEpoch;
+      me.cachedVal = JS_UNDEF;
+      me.kind = PK_PROTO;
     }
     return JS_UNDEF;
   }
@@ -4325,6 +4376,40 @@ struct JSRuntime {
   }
 
   bool setObjPropBool(JSObject* o, u32 pid, JSVal val, PropIC* ic = nullptr, JSVal receiver = 0) {
+    if (__builtin_expect(!(o->flags & OBJ_SLOW_SET), 1)) {
+      if (__builtin_expect(pid == propSymHasInstance, 0))
+        customHasInstance = true;
+      u32 mIdx = megaHash(o->shapeId, pid) & MEGA_SET_MASK;
+      MegaSetEntry& ms = megaSetCache[mIdx];
+      if (ms.shapeId == o->shapeId && ms.pid == pid) {
+        u32 sl = ms.slot;
+        o->slots[sl] = val;
+        if (isHeapVal(val))
+          o->flags |= OBJ_HAS_HEAP;
+        if (!ms.nonNumOk && !isNum(val)) {
+          noteShapeWrite(o->shapeId, sl, val);
+          ms.nonNumOk = 1;
+        }
+        if (ic && !ic->mega)
+          recPropOwn(ic, o->shapeId, sl);
+        return true;
+      }
+      u32 sl = shapes[o->shapeId].propSlot.find(pid);
+      if (sl != SmallU32Map::EMPTY) {
+        o->slots[sl] = val;
+        if (isHeapVal(val))
+          o->flags |= OBJ_HAS_HEAP;
+        noteShapeWrite(o->shapeId, sl, val);
+        recPropOwn(ic, o->shapeId, sl);
+        if (pid != propSymHasInstance) {
+          ms.shapeId = o->shapeId;
+          ms.pid = pid;
+          ms.slot = sl;
+          ms.nonNumOk = (sl >= 64 || (shapes[o->shapeId].nonNumMask & (1ULL << sl))) ? 1u : 0u;
+        }
+        return true;
+      }
+    }
     if (o->flags & OBJ_PROXY) {
       if (ic)
         ic->mega = true;
@@ -4352,7 +4437,7 @@ struct JSRuntime {
           }
         }
       }
-      if (p != o && (p->flags & OBJ_HAS_META) && objHasOwn(p, pid) && !isPropWritable(p, pid)) {
+      if (p != o && (p->flags & (OBJ_HAS_META | OBJ_ARGS_META)) && objHasOwn(p, pid) && !isPropWritable(p, pid)) {
         if (ic)
           ic->mega = true;
         return false;
@@ -4371,13 +4456,15 @@ struct JSRuntime {
         return mr != 0;
       }
     }
-    if (o->flags & OBJ_HAS_META) {
+    if (o->flags & (OBJ_HAS_META | OBJ_ARGS_META)) {
       if (!isPropWritable(o, pid)) {
         if (ic)
           ic->mega = true;
         return false;
       }
     }
+    if (__builtin_expect(pid == propSymHasInstance, 0))
+      customHasInstance = true;
     if (o->flags & OBJ_PROTO) {
       protoEpoch++;
       if (isTag(val, TAG_FUNC) && !asPtr<JSClosure>(val)->superProto)
@@ -4694,8 +4781,10 @@ struct JSRuntime {
       if (!isPropConfigurable(o, pid))
         return finish(false);
       accessors[o].erase(pid);
-      if (o->flags & OBJ_HAS_META)
-        propMeta[o].erase(pid);
+      if (o->flags & OBJ_HAS_META) {
+        if (auto it = propMeta.find(o); it != propMeta.end())
+          it->second.erase(pid);
+      }
       if (o->flags & OBJ_PROTO)
         protoEpoch++;
       return JS_TRUE;
@@ -4708,15 +4797,19 @@ struct JSRuntime {
       protoEpoch++;
     if (o->flags & OBJ_DICT) {
       asDict(o)->erase(pid);
-      if (o->flags & OBJ_HAS_META)
-        propMeta[o].erase(pid);
+      if (o->flags & OBJ_HAS_META) {
+        if (auto it = propMeta.find(o); it != propMeta.end())
+          it->second.erase(pid);
+      }
       return JS_TRUE;
     }
     if (!(o->flags & OBJ_PROTO) && shapes[o->shapeId].nslots > 8) {
       convertToDict(o);
       asDict(o)->erase(pid);
-      if (o->flags & OBJ_HAS_META)
-        propMeta[o].erase(pid);
+      if (o->flags & OBJ_HAS_META) {
+        if (auto it = propMeta.find(o); it != propMeta.end())
+          it->second.erase(pid);
+      }
       return JS_TRUE;
     }
     std::vector<std::pair<u32, JSVal>> keep;
@@ -4731,7 +4824,7 @@ struct JSRuntime {
       ns.trans.clear();
       u32 nsid = (u32)shapes.size();
       ns.id = nsid;
-      shapeNslots.push_back(ns.nslots);
+      pushShapeMeta(ns.nslots, ns.nonNumMask);
       shapes.push_back(std::move(ns));
       sid = nsid;
     }
@@ -4748,8 +4841,10 @@ struct JSRuntime {
     }
     for (u32 i = (u32)keep.size(); i < o->cap; i++)
       o->slots[i] = JS_UNDEF;
-    if (o->flags & OBJ_HAS_META)
-      propMeta[o].erase(pid);
+    if (o->flags & OBJ_HAS_META) {
+      if (auto it = propMeta.find(o); it != propMeta.end())
+        it->second.erase(pid);
+    }
     return JS_TRUE;
   }
 
@@ -4959,7 +5054,9 @@ struct JSRuntime {
       }
       invalidateArrVal(a);
       if (isHeapVal(val))
-        a->flags |= ARR_HAS_HEAP;
+        a->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM;
+      else if (!isNum(val))
+        a->flags |= ARR_HAS_NON_NUM;
     } else if (isTag(objVal, TAG_OBJ)) {
       JSObject* o = asPtr<JSObject>(objVal);
       if (o->flags & OBJ_PROXY) {
@@ -5263,9 +5360,13 @@ struct JSRuntime {
   bool isInstanceOf(JSVal lhs, JSVal rhs) {
     if (!isObjectLike(rhs))
       throwTypeError("Right-hand side of 'instanceof' is not an object");
-    if (isTag(rhs, TAG_OBJ) || isTag(rhs, TAG_FUNC)) {
+    bool fastFn = isTag(rhs, TAG_FUNC) && !customHasInstance &&
+                  (!asPtr<JSClosure>(rhs)->props ||
+                   (!(asPtr<JSClosure>(rhs)->props->flags & OBJ_PROXY) &&
+                    asPtr<JSClosure>(rhs)->props->proto == funcProtoFor(asPtr<JSClosure>(rhs))));
+    if (!fastFn && (isTag(rhs, TAG_OBJ) || isTag(rhs, TAG_FUNC))) {
       JSVal hi = getProp(rhs, propSymHasInstance);
-      if (!isNullish(hi)) {
+      if (!isNullish(hi) && hi != fnHasInstance) {
         if (!isTag(hi, TAG_FUNC))
           throwTypeError("Symbol.hasInstance is not a function");
         return isTruthy(call(hi, rhs, &lhs, 1));
@@ -5276,6 +5377,8 @@ struct JSRuntime {
     JSClosure* ctor = asPtr<JSClosure>(rhs);
     if (ctor->native == natBoundFn && ctor->nupvals >= 1)
       return isInstanceOf(lhs, ctor->upvals[0]->val);
+    if (!isObjectLike(lhs))
+      return false;
     if (ctor == arrayCtor)
       return isTag(lhs, TAG_ARR);
     if (ctor == fnCtor)
@@ -5313,31 +5416,46 @@ struct JSRuntime {
     if (ctor == bu64Ctor)
       return isTag(lhs, TAG_TYPED) && asPtr<JSTypedArray>(lhs)->kind == TA_U64;
     if (ctor == objectCtor)
-      return isObjectLike(lhs);
+      return true;
+    bool isPlainUserCtor = !ctor->native && ctor->proto && !ctor->proto->isArrow && !ctor->proto->isMethod && !ctor->proto->isAsync;
+    if (!ctor->props) {
+      if (isPlainUserCtor)
+        return false;
+      throwTypeError("Function has non-object prototype in instanceof check");
+    }
+    JSVal cp = getObjProp(ctor->props, propPrototype);
+    if (!isObjectLike(cp)) {
+      if (isPlainUserCtor && !objHasOwn(ctor->props, propPrototype))
+        return false;
+      throwTypeError("Function has non-object prototype in instanceof check");
+    }
+    JSObject* target = isTag(cp, TAG_OBJ) ? asPtr<JSObject>(cp) : nullptr;
+    if (!target)
+      return false;
     JSObject* cur = nullptr;
     if (isTag(lhs, TAG_OBJ)) {
       cur = asPtr<JSObject>(lhs);
-    } else if (isTag(lhs, TAG_ARR) && (asPtr<JSArray>(lhs)->flags & ARR_CUSTOM_PROTO)) {
-      auto it = exoticProtos.find(asPtr<JSArray>(lhs));
-      if (it != exoticProtos.end())
-        cur = it->second;
-    } else if (isTag(lhs, TAG_TYPED) && (asPtr<JSTypedArray>(lhs)->flags & TA_CUSTOM_PROTO)) {
-      auto it = exoticProtos.find(asPtr<JSTypedArray>(lhs));
-      if (it != exoticProtos.end())
-        cur = it->second;
+    } else if (isTag(lhs, TAG_ARR)) {
+      JSObject* p = arrProtoFor(asPtr<JSArray>(lhs));
+      for (u32 hops = 0; p && hops < 128; p = p->proto, hops++)
+        if (p == target)
+          return true;
+      return false;
+    } else if (isTag(lhs, TAG_TYPED)) {
+      JSObject* p = taProtoFor(asPtr<JSTypedArray>(lhs));
+      for (u32 hops = 0; p && hops < 128; p = p->proto, hops++)
+        if (p == target)
+          return true;
+      return false;
+    } else if (isTag(lhs, TAG_FUNC)) {
+      JSObject* p = funcProtoFor(asPtr<JSClosure>(lhs));
+      for (u32 hops = 0; p && hops < 128; p = p->proto, hops++)
+        if (p == target)
+          return true;
+      return false;
     }
     if (!cur)
       return false;
-    if (!ctor->props && !ctor->native && ctor->proto && !ctor->proto->isArrow)
-      return false;
-    if (!ctor->props)
-      return false;
-    JSVal cp = getObjProp(ctor->props, propPrototype);
-    if (!isTag(cp, TAG_OBJ))
-      return false;
-    JSObject* target = asPtr<JSObject>(cp);
-    if (cur == target)
-      return true;
     for (int depth = 0; cur && depth < 128; depth++) {
       JSVal pv = (cur->flags & OBJ_PROXY) ? proxyGetProtoOf(cur)
                                           : (cur->proto ? fromPtr(TAG_OBJ, cur->proto) : JS_NULL);
@@ -6067,11 +6185,16 @@ static JSVal natArrayCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     }
     return fromPtr(TAG_ARR, arr);
   }
-  bool anyHeap = false;
-  for (u32 i = 0; i < n; i++)
+  bool anyHeap = false, anyNonNum = false;
+  for (u32 i = 0; i < n; i++) {
     if (isHeapVal(a[i]))
       anyHeap = true;
+    if (!isNum(a[i]))
+      anyNonNum = true;
+  }
   JSArray* arr = rt->newArray(n, anyHeap);
+  if (anyNonNum)
+    arr->flags |= ARR_HAS_NON_NUM;
   for (u32 i = 0; i < n; i++)
     arr->data[i] = a[i];
   return fromPtr(TAG_ARR, arr);
@@ -6131,7 +6254,9 @@ static JSVal natArrPush(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   for (u32 i = 0; i < n; i++) {
     arr->data[arr->len++] = a[i];
     if (isHeapVal(a[i]))
-      arr->flags |= ARR_HAS_HEAP;
+      arr->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM;
+    else if (!isNum(a[i]))
+      arr->flags |= ARR_HAS_NON_NUM;
   }
   return fromNum((double)arr->len);
 }
@@ -6285,7 +6410,9 @@ static JSVal natArrUnshift(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   for (u32 i = 0; i < n; i++) {
     arr->data[i] = a[i];
     if (isHeapVal(a[i]))
-      arr->flags |= ARR_HAS_HEAP;
+      arr->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM;
+    else if (!isNum(a[i]))
+      arr->flags |= ARR_HAS_NON_NUM;
   }
   arr->len += n;
   return fromNum((double)arr->len);
@@ -7521,7 +7648,9 @@ static JSVal natArrSplice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   for (u32 i = 0; i < ins; i++) {
     arr->data[(size_t)start + i] = a[2 + i];
     if (isHeapVal(a[2 + i]))
-      arr->flags |= ARR_HAS_HEAP;
+      arr->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM;
+    else if (!isNum(a[2 + i]))
+      arr->flags |= ARR_HAS_NON_NUM;
   }
   if ((arr->flags & ARR_SPARSE) && arr->holeCount == 0 && !(arr->flags & ARR_BIG_SPARSE))
     arr->flags &= ~ARR_SPARSE;
@@ -10236,6 +10365,8 @@ static JSVal natObjDefGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 
   } else
     return JS_UNDEF;
   u32 pid = rt->propKeyId(a[0]);
+  if (o->flags & OBJ_ARGS_META)
+    rt->materializeArgsMeta(o);
   rt->defineAccessor(o, pid, a[1], isSet);
   o->flags |= OBJ_HAS_META;
   rt->propMeta[o][pid] = PropMeta{true, true, true};
@@ -15832,7 +15963,7 @@ static bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, JSVal key
     JSObject* o = asPtr<JSObject>(v);
     out.push_back('{');
     bool first = true;
-    bool hasMeta = (o->flags & OBJ_HAS_META) != 0;
+    bool hasMeta = (o->flags & (OBJ_HAS_META | OBJ_ARGS_META)) != 0;
     if (o->flags & OBJ_DICT) {
       auto ord = rt->objOwnKeys(o);
       for (u32 pid : ord) {
@@ -16998,14 +17129,20 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
       o->proto = savedProto;
       o->flags |= savedFlags;
     }
+    if (o->flags & OBJ_ARGS_META)
+      rt->materializeArgsMeta(o);
     o->flags |= OBJ_HAS_META;
     rt->propMeta[o][pid] = pm;
+    if (pid == rt->propSymHasInstance)
+      rt->customHasInstance = true;
     rt->bumpObjMetaEpoch();
     if (o->flags & OBJ_PROTO)
       rt->protoEpoch++;
     return true;
   }
   // Existing property: ES262 §10.1.6.3 ValidateAndApplyPropertyDescriptor
+  if (o->flags & OBJ_ARGS_META)
+    rt->materializeArgsMeta(o);
   PropMeta curPm{true, true, true};
   if ((o->flags & OBJ_HAS_META) && rt->propMeta.count(o) && rt->propMeta[o].count(pid))
     curPm = rt->propMeta[o][pid];
@@ -17082,6 +17219,8 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
   }
   o->flags |= OBJ_HAS_META;
   rt->propMeta[o][pid] = pm;
+  if (pid == rt->propSymHasInstance)
+    rt->customHasInstance = true;
   rt->bumpObjMetaEpoch();
   if (o->flags & OBJ_PROTO)
     rt->protoEpoch++;
@@ -17201,7 +17340,9 @@ static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
   if (!isData && !isAcc)
     return JS_UNDEF;
   PropMeta pm;
-  if ((o->flags & OBJ_HAS_META) && rt->propMeta.count(o) && rt->propMeta[o].count(pid))
+  if (o->flags & OBJ_ARGS_META)
+    pm = rt->argsDefaultMeta(o, pid);
+  else if ((o->flags & OBJ_HAS_META) && rt->propMeta.count(o) && rt->propMeta[o].count(pid))
     pm = rt->propMeta[o][pid];
   if (o->flags & OBJ_FROZEN) {
     pm.writable = false;
@@ -23959,7 +24100,7 @@ struct BuiltinAccSpec {
 [[gnu::noinline]] static JSObject* newBuiltinObjH(JSRuntime* rt, JSObject* parent, bool isProto = true) {
   Shape sh;
   sh.id = (u32)rt->shapes.size();
-  rt->shapeNslots.push_back(0);
+  rt->pushShapeMeta(0);
   rt->shapes.push_back(std::move(sh));
   JSObject* o = rt->newObject(rt->shapes.back().id, parent);
   o->proto = parent;
@@ -23990,8 +24131,10 @@ struct BuiltinAccSpec {
   o->slots[slot] = val;
   if (isHeapVal(val))
     o->flags |= OBJ_HAS_HEAP;
-  if (!isNum(val) && slot < 64)
+  if (!isNum(val) && slot < 64) {
     sh.nonNumMask |= (1ULL << slot);
+    rt->shapeNonNum[o->shapeId] |= (1ULL << slot);
+  }
 }
 [[gnu::noinline]] static void addBuiltinMethodH(JSRuntime* rt, JSObject* o, const char* name, JSNativeFn fn, int8_t len = 0) {
   u32 pid = rt->internProp(name);
@@ -24180,7 +24323,13 @@ void JSRuntime::initBuiltins() {
   fnFnApply = getObjProp(fnProto, propApply);
   setBuiltinProp(fnProto, propName, fromPtr(TAG_STR, newString("", true)));
   setBuiltinProp(fnProto, propLength, fromNum(0.0));
-  setBuiltinProp(fnProto, propSymHasInstance, mkFn(natFnHasInstance));
+  fnHasInstance = mkFn(natFnHasInstance);
+  setBuiltinProp(fnProto, propSymHasInstance, fnHasInstance);
+  customHasInstance = false;
+  propCallee = internProp("callee");
+  strArguments = newString("Arguments", true);
+  for (u32 i = 0; i < countof(idxPids); i++)
+    idxPids[i] = internProp(std::to_string(i));
   {
     JSClosure* tc = newClosure(nullptr, natThrowTypeError);
     tc->nativeName = "";
@@ -26722,13 +26871,13 @@ void JSRuntime::setCliArgs(const char* prog, int argc, char** argv, int fileIdx)
 static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
     JSObject* obj = asPtr<JSObject>(o);
-    if (ic->mega && rt->megaGetCache && !(obj->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))) {
+    if (!(obj->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))) {
       u32 pid = ic->propId;
       const auto& me = rt->megaGetCache[JSRuntime::megaHash(obj->shapeId, pid) & JSRuntime::MEGA_GET_MASK];
       if (me.shapeId == obj->shapeId && me.pid == pid) {
         if (me.kind == PK_OWN)
           return obj->slots[me.slot];
-        if (me.kind == PK_PROTO && me.proto == obj->proto && me.epoch == rt->protoEpoch)
+        if (me.kind == PK_PROTO && me.proto == obj->proto && me.epoch == (u32)rt->protoEpoch)
           return me.cachedVal;
       }
     }
@@ -26739,12 +26888,53 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
   return rt->getProp(o, ic->propId, ic);
 }
 static JSVal js_setprop(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
+  if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
+    JSObject* obj = asPtr<JSObject>(o);
+    if (__builtin_expect(!(obj->flags & OBJ_SLOW_SET), 1)) {
+      u32 pid = ic->propId;
+      auto& ms = rt->megaSetCache[JSRuntime::megaHash(obj->shapeId, pid) & JSRuntime::MEGA_SET_MASK];
+      if (ms.shapeId == obj->shapeId && ms.pid == pid) {
+        u32 sl = ms.slot;
+        obj->slots[sl] = v;
+        if (isHeapVal(v))
+          obj->flags |= OBJ_HAS_HEAP;
+        if (!ms.nonNumOk && !isNum(v)) {
+          rt->noteShapeWrite(obj->shapeId, sl, v);
+          ms.nonNumOk = 1;
+        }
+        return v;
+      }
+    }
+    rt->setObjPropBool(obj, ic->propId, v, ic);
+    return v;
+  }
   if (isNullish(o))
     rt->throwNullishProp(o);
   rt->setProp(o, ic->propId, v, ic, false);
   return v;
 }
 static JSVal js_setprop_strict(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
+  if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
+    JSObject* obj = asPtr<JSObject>(o);
+    if (__builtin_expect(!(obj->flags & OBJ_SLOW_SET), 1)) {
+      u32 pid = ic->propId;
+      auto& ms = rt->megaSetCache[JSRuntime::megaHash(obj->shapeId, pid) & JSRuntime::MEGA_SET_MASK];
+      if (ms.shapeId == obj->shapeId && ms.pid == pid) {
+        u32 sl = ms.slot;
+        obj->slots[sl] = v;
+        if (isHeapVal(v))
+          obj->flags |= OBJ_HAS_HEAP;
+        if (!ms.nonNumOk && !isNum(v)) {
+          rt->noteShapeWrite(obj->shapeId, sl, v);
+          ms.nonNumOk = 1;
+        }
+        return v;
+      }
+    }
+    if (!rt->setObjPropBool(obj, ic->propId, v, ic))
+      rt->throwTypeError("Cannot assign to read only property");
+    return v;
+  }
   if (isNullish(o))
     rt->throwNullishProp(o);
   rt->setProp(o, ic->propId, v, ic, true);
@@ -26852,6 +27042,13 @@ static JSVal js_make_iter_result(JSRuntime* rt, JSVal val, uint64_t done) {
 }
 static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const JSVal* args, uint64_t argc) {
   JSProto* proto = cl->proto;
+  for (u32 i = 0; i < proto->nparams && i < 32; i++) {
+    JSVal v = (i < argc) ? args[i] : JS_UNDEF;
+    if (!isNum(v))
+      proto->nonNumParamMask |= (1u << i);
+    if (!isTag(v, TAG_ARR) || (asPtr<JSArray>(v)->flags & ARR_NUM_GUARD_MASK))
+      proto->nonNumArrParamMask |= (1u << i);
+  }
   auto callRejitted = [&]() -> JSVal {
     rt->checkStack();
     if (rt->callDepth >= 384)
@@ -26998,11 +27195,16 @@ static JSVal js_new_arr(JSRuntime* rt, uint64_t n, JSVal* vals) {
   rt->maybeGC();
   if (rt->arrBump >= rt->arrEnd && !rt->arrPool.freeList)
     rt->refillArrBump();
-  bool anyHeap = false;
-  for (uint64_t i = 0; i < n; i++)
+  bool anyHeap = false, anyNonNum = false;
+  for (uint64_t i = 0; i < n; i++) {
     if (isHeapVal(vals[i]))
       anyHeap = true;
+    if (!isNum(vals[i]))
+      anyNonNum = true;
+  }
   JSArray* a = rt->newArray((u32)n, anyHeap);
+  if (anyNonNum)
+    a->flags |= ARR_HAS_NON_NUM;
   for (uint64_t i = 0; i < n; i++)
     a->data[i] = vals[i];
   rt->gcTop = gf.prev;
@@ -27118,7 +27320,7 @@ static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   GcFrame gf{rt->gcTop, &ov, 1};
   rt->gcTop = &gf;
   for (u32 i = 0; i < (u32)argc; i++)
-    rt->setObjProp(o, rt->internProp(std::to_string(i)), args[i]);
+    rt->setObjProp(o, i < countof(rt->idxPids) ? rt->idxPids[i] : rt->internProp(std::to_string(i)), args[i]);
   if (cl && cl->proto && !cl->proto->mappedArgSlots.empty() && paramCells && argc > 0) {
     size_t mc = std::min<size_t>((size_t)argc, cl->proto->mappedArgSlots.size());
     JSMappedArgs ma;
@@ -27134,23 +27336,18 @@ static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       attachNative<JSMappedArgs, NK_ARGS>(o, std::move(ma));
   }
   rt->setObjProp(o, rt->propLength, fromNum((double)argc));
-  o->flags |= OBJ_HAS_META;
-  rt->propMeta[o][rt->propLength] = PropMeta{true, false, true};
-  u32 pidCallee = rt->internProp("callee");
+  u32 pidCallee = rt->propCallee;
   if (cl && cl->proto && (cl->proto->isStrict || cl->proto->hasNonSimpleParams)) {
     JSVal tte = rt->throwTypeErrorFn;
     rt->defineAccessor(o, pidCallee, tte, false);
     rt->defineAccessor(o, pidCallee, tte, true);
-    rt->propMeta[o][pidCallee] = PropMeta{false, false, false};
   } else if (cl) {
     rt->setObjProp(o, pidCallee, fromPtr(TAG_FUNC, cl));
-    rt->propMeta[o][pidCallee] = PropMeta{true, false, true};
   }
   JSVal arrIter = rt->getObjProp(rt->arrProto, rt->propSymIterator);
   rt->setObjProp(o, rt->propSymIterator, arrIter);
-  rt->propMeta[o][rt->propSymIterator] = PropMeta{true, false, true};
-  rt->setObjProp(o, rt->propSymToStringTag, fromPtr(TAG_STR, rt->newString("Arguments", true)));
-  rt->propMeta[o][rt->propSymToStringTag] = PropMeta{false, false, true};
+  rt->setObjProp(o, rt->propSymToStringTag, fromPtr(TAG_STR, rt->strArguments));
+  o->flags |= OBJ_ARGS_META;
   rt->gcTop = gf.prev;
   return ov;
 }
@@ -27269,7 +27466,9 @@ static JSVal js_arr_push(JSRuntime* rt, JSVal arr, JSVal v) {
   rt->arrEnsure(a, a->len + 1);
   a->data[a->len++] = v;
   if (isHeapVal(v))
-    a->flags |= ARR_HAS_HEAP;
+    a->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM;
+  else if (!isNum(v))
+    a->flags |= ARR_HAS_NON_NUM;
   return fromNum((double)a->len);
 }
 static inline JSString* allocStrFast(JSRuntime* rt) {
@@ -28343,6 +28542,7 @@ struct Ast {
   int op = 0;
   bool flag = false, flag2 = false;  // prefix/post, isArrow, isOptional, isDelegate, isDefaultExport, isForAwait, isPrivate, isParen
   bool isAsync = false, isGen = false;
+  u8 scanFlags = 0;  // 1=directEval, 2=lexicalArgs, 4=lexicalNewTarget, 8=scanned
   double num = 0.0;
   std::string str, str2, source;
   u32 startLine = 1, startCol = 1;
@@ -30050,30 +30250,73 @@ struct Compiler {
   bool shouldBox(const std::string& name) const {
     return fc && (fc->boxAllLocals || fc->capturedNames.count(name) != 0);
   }
+  static constexpr u8 SF_EVAL = 1, SF_ARGS = 2, SF_NT = 4, SF_SCANNED = 8;
+  static u8 precomputeAstFlags(Ast* n, int depth = 0) {
+    if (!n || depth > 512)
+      return 0;
+    if (n->scanFlags & SF_SCANNED)
+      return n->scanFlags & (SF_EVAL | SF_ARGS | SF_NT);
+    u8 fl = 0;
+    if (n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Ident && n->a->str == "eval")
+      fl |= SF_EVAL;
+    if (n->kind == AstKind::Ident && n->str == "arguments")
+      fl |= SF_ARGS;
+    if (n->kind == AstKind::NewTarget || (n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Super))
+      fl |= SF_NT;
+    auto merge = [&](Ast* ch, bool stopLex) {
+      if (!ch)
+        return;
+      u8 cf = precomputeAstFlags(ch, depth + 1);
+      fl |= (cf & SF_EVAL);
+      if (!stopLex)
+        fl |= (cf & (SF_ARGS | SF_NT));
+    };
+    if (n->kind == AstKind::Func) {
+      bool stopLex = !n->flag;
+      for (const auto& par : n->params) {
+        merge(par.pat, stopLex);
+        merge(par.def, stopLex);
+      }
+      merge(n->a, stopLex);
+    } else if (n->kind == AstKind::Class) {
+      merge(n->a, false);
+      for (const auto& m : n->methods) {
+        merge(m.keyExpr, false);
+        merge(m.fn, m.elemKind != 1);
+      }
+    } else {
+      merge(n->a, false);
+      merge(n->b, false);
+      merge(n->c, false);
+      merge(n->d, false);
+      for (Ast* ch : n->list)
+        merge(ch, false);
+      for (const auto& p : n->props) {
+        merge(p.keyExpr, false);
+        merge(p.val, false);
+      }
+      for (const auto& v : n->vars) {
+        merge(v.pat, false);
+        merge(v.init, false);
+      }
+      for (const auto& par : n->params) {
+        merge(par.pat, false);
+        merge(par.def, false);
+      }
+      for (const auto& m : n->methods) {
+        merge(m.keyExpr, false);
+        merge(m.fn, false);
+      }
+    }
+    n->scanFlags = fl | SF_SCANNED;
+    return fl;
+  }
   static bool hasDirectEval(const Ast* n, int depth = 0) {
     if (!n || depth > 512)
       return false;
-    if (n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Ident && n->a->str == "eval")
-      return true;
-    if (hasDirectEval(n->a, depth + 1) || hasDirectEval(n->b, depth + 1) ||
-        hasDirectEval(n->c, depth + 1) || hasDirectEval(n->d, depth + 1))
-      return true;
-    for (const Ast* ch : n->list)
-      if (hasDirectEval(ch, depth + 1))
-        return true;
-    for (const auto& p : n->props)
-      if (hasDirectEval(p.keyExpr, depth + 1) || hasDirectEval(p.val, depth + 1))
-        return true;
-    for (const auto& v : n->vars)
-      if (hasDirectEval(v.pat, depth + 1) || hasDirectEval(v.init, depth + 1))
-        return true;
-    for (const auto& par : n->params)
-      if (hasDirectEval(par.pat, depth + 1) || hasDirectEval(par.def, depth + 1))
-        return true;
-    for (const auto& m : n->methods)
-      if (hasDirectEval(m.keyExpr, depth + 1) || hasDirectEval(m.fn, depth + 1))
-        return true;
-    return false;
+    if (n->scanFlags & SF_SCANNED)
+      return (n->scanFlags & SF_EVAL) != 0;
+    return (precomputeAstFlags(const_cast<Ast*>(n), depth) & SF_EVAL) != 0;
   }
 
   // Pre-scan AST inside a function to find names referenced by any nested function/arrow/class.
@@ -30157,6 +30400,9 @@ struct Compiler {
         out.push_back(n->str);
       return;
     }
+    if (n->kind < AstKind::Block || n->kind == AstKind::ExprStmt || n->kind == AstKind::Return ||
+        n->kind == AstKind::Throw || n->kind == AstKind::Break || n->kind == AstKind::Continue)
+      return;
     if (n->kind == AstKind::VarDecl && n->op == T_VAR) {
       for (const auto& v : n->vars)
         if (v.pat)
@@ -30518,42 +30764,8 @@ struct Compiler {
   static bool hasLexicalRef(const Ast* n, bool checkArgs, bool checkNT) {
     if (!n)
       return false;
-    if (checkArgs && n->kind == AstKind::Ident && n->str == "arguments")
-      return true;
-    if (checkNT && (n->kind == AstKind::NewTarget || (n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Super)))
-      return true;
-    if (n->kind == AstKind::Func) {
-      if (!n->flag)
-        return false;  // regular functions have their own arguments/new.target
-      for (const auto& p : n->params)
-        if (hasLexicalRef(p.pat, checkArgs, checkNT) || hasLexicalRef(p.def, checkArgs, checkNT))
-          return true;
-      return hasLexicalRef(n->a, checkArgs, checkNT);
-    }
-    if (n->kind == AstKind::Class) {
-      if (hasLexicalRef(n->a, checkArgs, checkNT))
-        return true;
-      for (const auto& m : n->methods) {
-        if (hasLexicalRef(m.keyExpr, checkArgs, checkNT))
-          return true;
-        if (m.elemKind == 1 && hasLexicalRef(m.fn, checkArgs, checkNT))
-          return true;
-      }
-      return false;
-    }
-    if (hasLexicalRef(n->a, checkArgs, checkNT) || hasLexicalRef(n->b, checkArgs, checkNT) ||
-        hasLexicalRef(n->c, checkArgs, checkNT) || hasLexicalRef(n->d, checkArgs, checkNT))
-      return true;
-    for (const Ast* ch : n->list)
-      if (hasLexicalRef(ch, checkArgs, checkNT))
-        return true;
-    for (const auto& p : n->props)
-      if (hasLexicalRef(p.keyExpr, checkArgs, checkNT) || hasLexicalRef(p.val, checkArgs, checkNT))
-        return true;
-    for (const auto& v : n->vars)
-      if (hasLexicalRef(v.pat, checkArgs, checkNT) || hasLexicalRef(v.init, checkArgs, checkNT))
-        return true;
-    return false;
+    u8 fl = (n->scanFlags & SF_SCANNED) ? n->scanFlags : precomputeAstFlags(const_cast<Ast*>(n));
+    return (checkArgs && (fl & SF_ARGS)) || (checkNT && (fl & SF_NT));
   }
 
   static bool hasUseStrictDirective(const Ast* blk) {
@@ -30999,6 +31211,10 @@ struct Compiler {
         if (bi.op == BcOp::Jmp || bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue || bi.op == BcOp::JmpNotNullish) {
           if (bi.imm < isJmpTgt.size())
             isJmpTgt[bi.imm] = 1;
+        } else if (bi.op == BcOp::Switch) {
+          for (u32 t : p->switches[bi.imm].uniqueTargets)
+            if (t < isJmpTgt.size())
+              isJmpTgt[t] = 1;
         } else if (bi.op == BcOp::DirectEval || bi.op == BcOp::WithObj) {
           ok = false;
         } else if (bi.op == BcOp::MakeArguments) {
@@ -32422,12 +32638,90 @@ struct Compiler {
     case AstKind::Switch: {
       auto lbls = std::move(fc->pendingLabels);
       fc->pendingLabels.clear();
+      // Emit O(1) dense integer SwitchTable (-> RIR Op::Switch jump table!) when all cases are dense i32 constants
+      auto constI32Case = [](const Ast* e, i32& out) -> bool {
+        if (!e)
+          return false;
+        double d = 0.0;
+        if (e->kind == AstKind::Num)
+          d = e->num;
+        else if (e->kind == AstKind::Unary && e->op == '-' && e->a && e->a->kind == AstKind::Num)
+          d = -e->a->num;
+        else
+          return false;
+        if (!std::isfinite(d) || d < -2147483648.0 || d > 2147483647.0)
+          return false;
+        i32 iv = (i32)d;
+        if ((double)iv != d)
+          return false;
+        out = iv;
+        return true;
+      };
+      int defIdx = -1;
+      bool allConstI32 = true;
+      u32 nCases = 0;
+      i32 minV = INT32_MAX, maxV = INT32_MIN;
+      std::vector<i32> caseVals(s->list.size(), 0);
+      std::unordered_set<i32> seenVals;
+      for (size_t i = 0; i < s->list.size(); i++) {
+        if (s->list[i]->flag) {
+          defIdx = (int)i;
+        } else {
+          i32 cv = 0;
+          if (!constI32Case(s->list[i]->a, cv) || !seenVals.insert(cv).second) {
+            allConstI32 = false;
+            break;
+          }
+          caseVals[i] = cv;
+          nCases++;
+          if (cv < minV)
+            minV = cv;
+          if (cv > maxV)
+            maxV = cv;
+        }
+      }
+      i64 span = (allConstI32 && nCases >= 4) ? ((i64)maxV - (i64)minV + 1) : -1;
+      if (allConstI32 && nCases >= 4 && span > 0 && span <= 2048 && span <= (i64)nCases * 4 + 16) {
+        compileExpr(s->a);
+        u32 swIdx = (u32)fc->proto->switches.size();
+        fc->proto->switches.emplace_back();
+        fc->proto->switches[swIdx].minVal = minV;
+        fc->proto->switches[swIdx].targets.assign((size_t)span, UINT32_MAX);
+        emit(BcOp::Switch, swIdx);
+        fc->loops.push_back(LoopCtx{true, false, fc->tryDepth, fc->activeFinallies.size(), std::move(lbls), {}, {}});
+        for (size_t i = 0; i < s->list.size(); i++) {
+          u32 cpc = curPc();
+          if ((int)i == defIdx)
+            fc->proto->switches[swIdx].defPc = cpc;
+          else
+            fc->proto->switches[swIdx].targets[(size_t)((i64)caseVals[i] - (i64)minV)] = cpc;
+          for (const Ast* st : s->list[i]->list)
+            compileStmt(st);
+        }
+        u32 endPc = curPc();
+        SwitchTable& sw = fc->proto->switches[swIdx];
+        if (defIdx < 0)
+          sw.defPc = endPc;
+        std::unordered_set<u32> ut;
+        ut.insert(sw.defPc);
+        sw.uniqueTargets.push_back(sw.defPc);
+        for (u32& t : sw.targets) {
+          if (t == UINT32_MAX)
+            t = sw.defPc;
+          if (ut.insert(t).second)
+            sw.uniqueTargets.push_back(t);
+        }
+        for (u32 p : fc->loops.back().breaks)
+          patch(p, endPc);
+        fc->loops.pop_back();
+        return;
+      }
       u32 disc = allocLocal();
       compileExpr(s->a);
       emit(BcOp::StoreLocal, disc);
       emit(BcOp::Pop);
       std::vector<u32> caseJmps(s->list.size(), ~0u);
-      int defIdx = -1;
+      defIdx = -1;
       for (size_t i = 0; i < s->list.size(); i++) {
         if (s->list[i]->flag)
           defIdx = (int)i;
@@ -34268,6 +34562,22 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
       if (!isNullish(pop()))
         pc = in.imm;
       break;
+    case BcOp::Switch: {
+      JSVal v = pop();
+      const SwitchTable& sw = proto->switches[in.imm];
+      u32 tgt = sw.defPc;
+      if (isNum(v)) {
+        double d = asNum(v);
+        i32 iv = (i32)d;
+        if ((double)iv == d && iv >= sw.minVal) {
+          u32 off = (u32)(iv - sw.minVal);
+          if (off < sw.targets.size())
+            tgt = sw.targets[off];
+        }
+      }
+      pc = tgt;
+      break;
+    }
     case BcOp::PushTry:
       if constexpr (IsGen) {
         gp->tryStack.push_back(JSGenObj::TryEntry{in.imm, gp->stack.size(), in.aux != 0});
@@ -35008,6 +35318,13 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
   size_t locBase = savedTop + 2;
   for (u32 i = 0; i < proto->nlocals; i++)
     vstack[locBase + i] = (i < proto->nparams && i < argc) ? args[i] : JS_UNDEF;
+  for (u32 i = 0; i < proto->nparams && i < 32; i++) {
+    JSVal v = vstack[locBase + i];
+    if (!isNum(v))
+      proto->nonNumParamMask |= (1u << i);
+    if (!isTag(v, TAG_ARR) || (asPtr<JSArray>(v)->flags & ARR_NUM_GUARD_MASK))
+      proto->nonNumArrParamMask |= (1u << i);
+  }
   vtop = locBase + proto->nlocals;
   callStack.push_back(proto);
   ++callDepth;
@@ -35195,6 +35512,12 @@ struct JitLower {
           ldr[cc[pc].imm] = 1;
         if (pc + 1 < n)
           ldr[pc + 1] = 1;
+      } else if (op == BcOp::Switch) {
+        for (u32 t : M->switches[cc[pc].imm].uniqueTargets)
+          if (t < n)
+            ldr[t] = 1;
+        if (pc + 1 < n)
+          ldr[pc + 1] = 1;
       }
     }
     bool hasUse = false;
@@ -35256,7 +35579,7 @@ struct JitLower {
           sim.clear();
         }
       } else if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue ||
-                 in.op == BcOp::JmpNotNullish || in.op == BcOp::Ret || in.op == BcOp::Throw) {
+                 in.op == BcOp::JmpNotNullish || in.op == BcOp::Switch || in.op == BcOp::Ret || in.op == BcOp::Throw) {
         if (!sim.empty() && sim.back())
           return false;
         sim.clear();
@@ -37883,6 +38206,12 @@ struct JitLower {
             firstCtrl = i;
           if (bi.imm < firstCtrl)
             firstCtrl = bi.imm;
+        } else if (bi.op == BcOp::Switch) {
+          if (i < firstCtrl)
+            firstCtrl = i;
+          for (u32 t : jf->switches[bi.imm].uniqueTargets)
+            if (t < firstCtrl)
+              firstCtrl = t;
         }
         if (bi.op == BcOp::AllocUpval || bi.op == BcOp::LoadCell || bi.op == BcOp::StoreCell || bi.op == BcOp::MakeArguments)
           badC[bi.imm] = 1;
@@ -39476,6 +39805,7 @@ struct JitLower {
     case BcOp::NewRegex: return 1;
     case BcOp::Dup2: return 2;
     case BcOp::Pop:
+    case BcOp::Switch:
     case BcOp::BinOp:
     case BcOp::SetClassProto:
     case BcOp::SetProp:
@@ -39515,25 +39845,165 @@ struct JitLower {
     std::vector<bool> numLoc;
     std::vector<u8> taLoc;
     std::vector<u8> intLoc;
+    u32 verifiedNumParams = 0;
   };
 
+  bool arrProtoClean() const {
+    auto isNumKey = [&](u32 pid) -> bool {
+      if (pid >= rt.propNames.size())
+        return true;
+      const std::string& nm = rt.propNames[pid];
+      return !nm.empty() && ((nm[0] >= '0' && nm[0] <= '9') || nm[0] == '-' || nm == "NaN" || nm == "Infinity");
+    };
+    auto chkObj = [&](JSObject* o) -> bool {
+      if (!o || (o->flags & OBJ_PROXY))
+        return false;
+      if (o->flags & OBJ_DICT) {
+        JSDict* d = (JSDict*)o->slots;
+        for (u32 i = 0; i < d->cap; i++)
+          if (d->tbl[i].pid != JSDict::EMPTY && d->tbl[i].pid != JSDict::TOMB && isNumKey(d->tbl[i].pid))
+            return false;
+      } else {
+        for (u32 pid : rt.shapes[o->shapeId].propOrder)
+          if (isNumKey(pid))
+            return false;
+      }
+      if (o->flags & OBJ_HAS_ACC) {
+        if (auto it = rt.accessors.find(o); it != rt.accessors.end())
+          for (auto& [pid, _] : it->second)
+            if (isNumKey(pid))
+              return false;
+      }
+      return true;
+    };
+    return rt.arrProto && rt.objProto && rt.arrProto->proto == rt.objProto && rt.objProto->proto == nullptr &&
+           chkObj(rt.arrProto) && chkObj(rt.objProto);
+  }
+
+  static bool noHeapArrStore(const JSProto* p) {
+    const auto& c = p->code;
+    u32 n = (u32)c.size();
+    for (u32 k = 0; k < n; k++) {
+      BcOp op = c[k].op;
+      switch (op) {
+      case BcOp::LoadLocal:
+      case BcOp::StoreLocal:
+      case BcOp::LoadUpval:
+      case BcOp::PushNum:
+      case BcOp::PushThis:
+      case BcOp::Pop:
+      case BcOp::Dup:
+      case BcOp::Dup2:
+      case BcOp::Swap:
+      case BcOp::BinOp:
+      case BcOp::UnOp:
+      case BcOp::Math:
+      case BcOp::Jmp:
+      case BcOp::JmpFalse:
+      case BcOp::JmpTrue:
+      case BcOp::JmpNotNullish:
+      case BcOp::Switch:
+      case BcOp::Ret:
+      case BcOp::GetElem:
+      case BcOp::SetElem:
+        if (op == BcOp::BinOp && (c[k].imm == B_IN || c[k].imm == B_INSTANCEOF))
+          return false;
+        break;
+      case BcOp::PushVal:
+        if (isHeapVal(p->vals[c[k].imm]))
+          return false;
+        break;
+      default:
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Find the bytecode pc in the same basic block that pops the stack value produced at prodPc (or UINT32_MAX).
+  static u32 findBlockConsumer(const JSProto* jf, const std::vector<bool>& leader, u32 prodPc) {
+    const auto& c = jf->code;
+    u32 n = (u32)c.size();
+    int d = 0;
+    for (u32 q = prodPc + 1; q < n && !leader[q]; q++) {
+      const BcInst& bi = c[q];
+      int pops = 0;
+      switch (bi.op) {
+      case BcOp::BinOp: pops = 2; break;
+      case BcOp::UnOp: pops = 1; break;
+      case BcOp::Math: pops = (bi.imm > M_CLZ32) ? 2 : 1; break;
+      case BcOp::StoreLocal:
+        if (d == 0)
+          return q;
+        pops = 0;
+        break;
+      case BcOp::Pop:
+      case BcOp::JmpFalse:
+      case BcOp::JmpTrue:
+      case BcOp::JmpNotNullish:
+      case BcOp::Switch:
+      case BcOp::Ret:
+      case BcOp::Throw: pops = 1; break;
+      case BcOp::GetElem: pops = 2; break;
+      case BcOp::SetElem: pops = 3; break;
+      case BcOp::GetProp: pops = 1; break;
+      case BcOp::SetProp: pops = 2; break;
+      case BcOp::Dup:
+        if (d == 0)
+          return UINT32_MAX;
+        pops = 0;
+        break;
+      case BcOp::Dup2:
+      case BcOp::Swap:
+        if (d <= 1)
+          return UINT32_MAX;
+        pops = 0;
+        break;
+      case BcOp::Jmp: return UINT32_MAX;
+      default: {
+        int del = stackDelta(jf, bi);
+        if (del < 0 && d + del < 0)
+          return q;
+        d += del;
+        continue;
+      }
+      }
+      if (d < pops)
+        return q;
+      if (bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue || bi.op == BcOp::JmpNotNullish ||
+          bi.op == BcOp::Switch || bi.op == BcOp::Ret || bi.op == BcOp::Throw)
+        return UINT32_MAX;
+      d += stackDelta(jf, bi);
+    }
+    return UINT32_MAX;
+  }
+
   // Unified forward lattice pass inferring TypedArray, exact-int/TA-int, and f64-number locals in one pass.
-  [[gnu::cold]] static LocalTypes inferLocalTypes(const JSProto* jf, bool hasBigInt = false) {
+  [[gnu::cold]] static LocalTypes inferLocalTypes(const JSProto* jf, bool hasBigInt = false, u32 assumedNumParams = 0, u32 entryNumArrMask = 0) {
     u32 n = (u32)jf->code.size(), nl = jf->nlocals;
-    LocalTypes out{std::vector<bool>(nl, false), std::vector<u8>(nl, 0x7f), std::vector<u8>(nl, IL_NONE)};
+    LocalTypes out{std::vector<bool>(nl, false), std::vector<u8>(nl, 0x7f), std::vector<u8>(nl, IL_NONE), 0u};
     if (nl == 0 || n == 0)
       return out;
 
     std::vector<bool> bad(nl, false), taBad(nl, false), taSeen(nl, false), leader(n, false);
     std::vector<u32> storeCnt(nl, 0), defPc(nl, UINT32_MAX);
     leader[0] = true;
-    for (u32 i = 0; i < jf->nparams && i < nl; i++)
-      bad[i] = taBad[i] = true;
+    for (u32 i = 0; i < jf->nparams && i < nl; i++) {
+      taBad[i] = true;
+      if (i >= 32 || !(assumedNumParams & (1u << i)))
+        bad[i] = true;
+    }
     for (u32 pc = 0; pc < n; pc++) {
       const BcInst& in = jf->code[pc];
       if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
         if (in.imm < n)
           leader[in.imm] = true;
+        if (pc + 1 < n)
+          leader[pc + 1] = true;
+      } else if (in.op == BcOp::Switch) {
+        for (u32 t : jf->switches[in.imm].uniqueTargets)
+          if (t < n)
+            leader[t] = true;
         if (pc + 1 < n)
           leader[pc + 1] = true;
       } else if ((in.op == BcOp::Ret || in.op == BcOp::Throw) && pc + 1 < n) {
@@ -39572,7 +40042,7 @@ struct JitLower {
       if (in.op == BcOp::StoreLocal && !taBad[in.imm] && taSeen[in.imm] && !loadedBefore[in.imm])
         taDom[in.imm] = true;
       if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue ||
-          in.op == BcOp::JmpNotNullish || in.op == BcOp::Ret || in.op == BcOp::Throw)
+          in.op == BcOp::JmpNotNullish || in.op == BcOp::Switch || in.op == BcOp::Ret || in.op == BcOp::Throw)
         break;
     }
     for (u32 i = 0; i < nl; i++) {
@@ -39587,6 +40057,10 @@ struct JitLower {
         if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
           if ((pc < dp && in.imm > dp) || (pc > dp && in.imm <= dp))
             dom = false;
+        } else if (in.op == BcOp::Switch) {
+          for (u32 t : jf->switches[in.imm].uniqueTargets)
+            if ((pc < dp && t > dp) || (pc > dp && t <= dp))
+              dom = false;
         }
       }
       if (dom)
@@ -39609,6 +40083,59 @@ struct JitLower {
         srcLoc = jf->code[pc - 1].imm;
       if (srcLoc < nl && (out.taLoc[srcLoc] & 0x7f) <= TA_I8)
         out.taLoc[in.imm] = out.taLoc[srcLoc] & 0x7f;
+    }
+
+    // Locals whose every LoadLocal is strictly consumed by numeric arithmetic (so undefined -> NaN is exact)
+    std::vector<bool> strictNumUseLoc(nl, !hasBigInt && entryNumArrMask != 0);
+    if (!hasBigInt && entryNumArrMask != 0) {
+      for (u32 i = 0; i < jf->nparams && i < nl; i++)
+        strictNumUseLoc[i] = false;
+      for (u32 pc = 0; pc < n; pc++) {
+        const BcInst& in = jf->code[pc];
+        if (in.op == BcOp::AllocUpval || in.op == BcOp::LoadCell || in.op == BcOp::StoreCell || in.op == BcOp::MakeArguments)
+          strictNumUseLoc[in.imm] = false;
+        else if (in.op == BcOp::CollectRest)
+          strictNumUseLoc[in.aux] = false;
+        else if (in.op == BcOp::LoadLocal && strictNumUseLoc[in.imm]) {
+          u32 cp = findBlockConsumer(jf, leader, pc);
+          bool ok = false;
+          if (cp < n) {
+            const BcInst& cb = jf->code[cp];
+            if (cb.op == BcOp::BinOp && ((cb.imm >= B_SUB && cb.imm <= B_USHR) || (cb.imm >= B_LT && cb.imm <= B_GE)))
+              ok = true;
+            else if (cb.op == BcOp::UnOp && (cb.imm == U_NEG || isUnPos(cb.imm) || cb.imm == U_BNOT))
+              ok = true;
+            else if (cb.op == BcOp::Math)
+              ok = true;
+            else if (cb.op == BcOp::BinOp && cb.imm == B_ADD) {
+              // Ensure the B_ADD itself is consumed by a strict numeric op (so string concat is impossible!)
+              u32 q2 = cp;
+              for (int hop = 0; hop < 4 && q2 < n; hop++) {
+                q2 = findBlockConsumer(jf, leader, q2);
+                if (q2 >= n)
+                  break;
+                const BcInst& c2 = jf->code[q2];
+                if (c2.op == BcOp::BinOp && ((c2.imm >= B_SUB && c2.imm <= B_USHR) || (c2.imm >= B_LT && c2.imm <= B_GE))) {
+                  ok = true;
+                  break;
+                }
+                if (c2.op == BcOp::UnOp && (c2.imm == U_NEG || isUnPos(c2.imm) || c2.imm == U_BNOT)) {
+                  ok = true;
+                  break;
+                }
+                if (c2.op == BcOp::Math) {
+                  ok = true;
+                  break;
+                }
+                if (!(c2.op == BcOp::BinOp && c2.imm == B_ADD))
+                  break;
+              }
+            }
+          }
+          if (!ok)
+            strictNumUseLoc[in.imm] = false;
+        }
+      }
     }
 
     // Combined lattice per local:
@@ -39647,7 +40174,7 @@ struct JitLower {
     std::vector<u8> reached(n, 0);
     reached[0] = 1;
     for (u32 i = 0; i < nl; i++)
-      st[0][i] = bad[i] ? LT_ANY : LT_UNINIT;
+      st[0][i] = bad[i] ? LT_ANY : ((i < jf->nparams && i < 32 && (assumedNumParams & (1u << i))) ? LT_NUM : LT_UNINIT);
     auto merge = [&](u32 dst, const std::vector<u8>& cur) -> bool {
       if (dst >= n)
         return false;
@@ -39812,11 +40339,21 @@ struct JitLower {
           popV();
           stk.push_back({hasBigInt ? (u8)LT_NUM : (u8)LT_I32, false, 0x7f});
           break;
+        case BcOp::SetElem: {
+          SVal v = popV();
+          popV();
+          popV();
+          stk.push_back({(v.k >= LT_I32 && v.k <= LT_TA_INT) ? v.k : (u8)LT_ANY, false, 0x7f});
+          break;
+        }
         case BcOp::GetElem: {
           SVal idx = popV(), arr = popV();
           u8 tk = arr.taK & 0x7f;
           bool pTa = !hasBigInt && (arr.taK & 0x80) != 0 && (tk == TA_I32 || tk == TA_U8 || tk == TA_U32 || tk == TA_I16 || tk == TA_U16 || tk == TA_I8);
-          stk.push_back({(pTa && (idx.isNum() || idx.k == LT_TA_INT)) ? (u8)LT_TA_INT : (u8)LT_ANY, false, 0x7f});
+          bool pNumArr = !hasBigInt && arr.loc >= 0 && arr.loc < 32 && (entryNumArrMask & (1u << arr.loc)) && idx.isNum() &&
+                         pc + 1 < n && !leader[pc + 1] && jf->code[pc + 1].op == BcOp::StoreLocal &&
+                         strictNumUseLoc[jf->code[pc + 1].imm];
+          stk.push_back({pTa && (idx.isNum() || idx.k == LT_TA_INT) ? (u8)LT_TA_INT : (pNumArr ? (u8)LT_NUM : (u8)LT_ANY), false, 0x7f});
           break;
         }
         case BcOp::JmpFalse:
@@ -39828,6 +40365,7 @@ struct JitLower {
         }
         case BcOp::Jmp:
         case BcOp::JmpNotNullish:
+        case BcOp::Switch:
         case BcOp::Ret:
         case BcOp::Throw:
           return pc;
@@ -39863,7 +40401,10 @@ struct JitLower {
           const BcInst& in = jf->code[endPc];
           if (in.op == BcOp::Jmp)
             chg |= merge(in.imm, cur);
-          else if (in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
+          else if (in.op == BcOp::Switch) {
+            for (u32 t : jf->switches[in.imm].uniqueTargets)
+              chg |= merge(t, cur);
+          } else if (in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
             if ((in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue) && (relA >= 0 || relB >= 0)) {
               auto tCur = cur;
               if (relA >= 0 && tCur[(u32)relA] == LT_TA_INT)
@@ -39896,6 +40437,14 @@ struct JitLower {
       simBlock(start, cur, true, numOk, intOk, hasStore, maxInt, rA, rB);
     }
     for (u32 i = 0; i < nl; i++) {
+      bool isAssumedParam = (i < jf->nparams && i < 32 && (assumedNumParams & (1u << i)) && !bad[i]);
+      if (isAssumedParam) {
+        if (numOk[i]) {
+          out.numLoc[i] = true;
+          out.verifiedNumParams |= (1u << i);
+        }
+        continue;
+      }
       if (!hasStore[i])
         continue;
       if (intOk[i])
@@ -39933,13 +40482,198 @@ struct JitLower {
     const auto& code = jf->code;
     u32 n = (u32)code.size();
     u32 entryPc = (osrPc == UINT32_MAX || unifiedOsr) ? 0u : osrPc;
+    u32 entryNumArrMask = 0;
+    std::vector<std::pair<u32, JSVal>> numArrUvGuards;
+    std::vector<u32> jfNumUvGuards;
+    std::vector<Upval*> calleeNumUvGuards;
+    std::vector<Inst*> hoistedNumUv;
     LocalTypes lt;
     if (isGen) {
       lt.numLoc.assign(jf->nlocals, false);
       lt.taLoc.assign(jf->nlocals, 0x7f);
       lt.intLoc.assign(jf->nlocals, IL_NONE);
     } else {
-      lt = inferLocalTypes(jf, rt.hasAnyBigInt);
+      u32 assumedMask = inl ? inl->inNumMask : 0u;
+      if (!inl && !jf->noHoistObj && fixedArity && osrPc == UINT32_MAX && !unifiedOsr && !rt.hasAnyBigInt &&
+          jf->callCount > 0 && jf->nparams > 0 && jf->nparams <= 8 && jf->code.size() <= 400u) {
+        std::vector<u8> pNumUse(jf->nparams, 0), pNonNum(jf->nparams, 0), pArrBase(jf->nparams, 0), pMutParam(jf->nparams, 0);
+        auto isStrictNumBin = [](u32 sub) { return (sub >= B_SUB && sub <= B_USHR) || (sub >= B_LT && sub <= B_GE); };
+        bool canNumArrFn = jf->hasLoops && arrProtoClean();
+        std::unordered_set<u32> calleeUvSet, jfUvSet;
+        std::vector<u32> uninitCalleeUvs;
+        std::vector<int> es;
+        for (u32 k = 0; k < n; k++) {
+          const BcInst& bi = code[k];
+          if (bi.op == BcOp::LoadLocal) {
+            es.push_back(bi.imm < jf->nparams ? (int)bi.imm : -1);
+            if (bi.imm < jf->nparams && k + 1 < n) {
+              BcOp nx = code[k + 1].op;
+              if (nx == BcOp::GetProp || nx == BcOp::SetProp || nx == BcOp::CallVal || nx == BcOp::Construct ||
+                  (nx == BcOp::BinOp && code[k + 1].imm == B_INSTANCEOF))
+                pNonNum[bi.imm] = 1;
+              else if ((nx == BcOp::BinOp && isStrictNumBin(code[k + 1].imm)) ||
+                       (nx == BcOp::PushNum && k + 2 < n && code[k + 2].op == BcOp::BinOp &&
+                        (code[k + 2].imm == B_ADD || isStrictNumBin(code[k + 2].imm))) ||
+                       (nx == BcOp::UnOp && (code[k + 1].imm == U_NEG || isUnPos(code[k + 1].imm) || code[k + 1].imm == U_BNOT)))
+                pNumUse[bi.imm]++;
+              else if (nx == BcOp::GetElem && !jf->elemICs.empty() && jf->elemICs[code[k + 1].imm].kind != EK_DICT)
+                pNumUse[bi.imm]++;
+            }
+          } else if (bi.op == BcOp::LoadUpval) {
+            es.push_back(-1000 - (int)bi.imm);
+            jfUvSet.insert(bi.imm);
+          } else if (bi.op == BcOp::GetElem || bi.op == BcOp::SetElem) {
+            if (bi.op == BcOp::SetElem && !es.empty())
+              es.pop_back();
+            if (!es.empty()) {
+              if (bi.op == BcOp::SetElem && es.back() >= 0 && jf->elemICs[bi.imm].kind != EK_DICT)
+                pNumUse[(u32)es.back()]++;
+              es.pop_back();
+            }
+            if (!es.empty()) {
+              if (es.back() >= 0) {
+                pNonNum[(u32)es.back()] = 1;
+                if (jf->elemICs[bi.imm].kind == EK_ARR && !jf->elemICs[bi.imm].sawSparse)
+                  pArrBase[(u32)es.back()] = 1;
+              }
+              es.back() = -1;
+            }
+          } else if (bi.op == BcOp::CallVal) {
+            u32 ac = bi.aux;
+            int calleeTag = (es.size() > ac) ? es[es.size() - 1 - ac] : -1;
+            if (canNumArrFn) {
+              const CallIC& cic = jf->callICs[bi.imm];
+              bool okCall = false;
+              if (!cic.mega && cic.count == 0 && calleeTag <= -1000) {
+                uninitCalleeUvs.push_back((u32)(-1000 - calleeTag));
+                okCall = true;
+              } else if (!cic.mega && cic.count == 1 && isTag(cic.targets[0], TAG_FUNC)) {
+                JSClosure* ccl = asPtr<JSClosure>(cic.targets[0]);
+                if (!ccl->proto && classifyMathNat(ccl->native, ac) != MN_NONE) {
+                  okCall = true;
+                } else if (ccl->proto && calleeTag <= -1000 && noHeapArrStore(ccl->proto)) {
+                  u32 uvIdx = (u32)(-1000 - calleeTag);
+                  bool uvsOk = true;
+                  for (const BcInst& cbi : ccl->proto->code) {
+                    if (cbi.op == BcOp::LoadUpval) {
+                      if (cbi.imm >= ccl->nupvals || !ccl->upvals[cbi.imm] || !isNum(ccl->upvals[cbi.imm]->val)) {
+                        uvsOk = false;
+                        break;
+                      }
+                      calleeNumUvGuards.push_back(ccl->upvals[cbi.imm]);
+                    }
+                  }
+                  if (uvsOk) {
+                    okCall = true;
+                    calleeUvSet.insert(uvIdx);
+                    numArrUvGuards.push_back({uvIdx, cic.targets[0]});
+                  }
+                }
+              }
+              if (!okCall)
+                canNumArrFn = false;
+            }
+            for (u32 j = 0; j < ac && !es.empty(); j++)
+              es.pop_back();
+            if (!es.empty())
+              es.back() = -1;
+          } else if (bi.op == BcOp::Dup) {
+            es.push_back(es.empty() ? -1 : es.back());
+          } else if (bi.op == BcOp::Pop) {
+            if (!es.empty())
+              es.pop_back();
+          } else if (bi.op == BcOp::StoreLocal) {
+            if (bi.imm < jf->nparams) {
+              pMutParam[bi.imm] = 1;
+              if (k > 0 && ((code[k - 1].op == BcOp::BinOp && code[k - 1].imm <= B_USHR) || code[k - 1].op == BcOp::Math))
+                pNumUse[bi.imm]++;
+            }
+            // keep top
+          } else if (bi.op == BcOp::Jmp || bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue ||
+                     bi.op == BcOp::JmpNotNullish || bi.op == BcOp::Switch || bi.op == BcOp::Ret || bi.op == BcOp::Throw) {
+            es.clear();
+            if (bi.op == BcOp::Throw)
+              canNumArrFn = false;
+          } else {
+            if (canNumArrFn) {
+              switch (bi.op) {
+              case BcOp::PushNum:
+              case BcOp::PushThis:
+              case BcOp::Dup2:
+              case BcOp::Swap:
+              case BcOp::BinOp:
+              case BcOp::UnOp:
+              case BcOp::Math:
+                if (bi.op == BcOp::BinOp && (bi.imm == B_IN || bi.imm == B_INSTANCEOF))
+                  canNumArrFn = false;
+                break;
+              case BcOp::PushVal:
+                if (isHeapVal(jf->vals[bi.imm]))
+                  canNumArrFn = false;
+                break;
+              default:
+                canNumArrFn = false;
+                break;
+              }
+            }
+            if ((bi.op == BcOp::AllocUpval || bi.op == BcOp::LoadCell || bi.op == BcOp::StoreCell || bi.op == BcOp::MakeArguments) &&
+                bi.imm < jf->nparams)
+              pMutParam[bi.imm] = 1;
+            int del = stackDelta(jf, bi);
+            while (del < 0 && !es.empty()) {
+              es.pop_back();
+              del++;
+            }
+            if (del > 0)
+              for (int j = 0; j < del; j++)
+                es.push_back(-1);
+            else if (!es.empty() && bi.op != BcOp::StoreCell && bi.op != BcOp::StoreUpval && bi.op != BcOp::StoreGlobal)
+              es.back() = -1;
+          }
+        }
+        u8 minU = jf->hasLoops ? 1u : 2u;
+        for (u32 i = 0; i < jf->nparams; i++)
+          if (!pNonNum[i] && pNumUse[i] >= minU && !(jf->nonNumParamMask & (1u << i)))
+            assumedMask |= (1u << i);
+        if (canNumArrFn) {
+          for (u32 uv : uninitCalleeUvs)
+            if (!calleeUvSet.count(uv))
+              canNumArrFn = false;
+        }
+        if (canNumArrFn) {
+          u32 candArr = 0, candCnt = 0;
+          bool allParamsSafe = true;
+          for (u32 i = 0; i < jf->nparams; i++) {
+            if (pArrBase[i] && !pMutParam[i] && !(jf->nonNumArrParamMask & (1u << i)) && candCnt < 6u) {
+              candArr |= (1u << i);
+              candCnt++;
+            } else if (!(jf->nonNumParamMask & (1u << i))) {
+              assumedMask |= (1u << i);
+            } else {
+              allParamsSafe = false;
+            }
+          }
+          if (candArr != 0 && allParamsSafe) {
+            entryNumArrMask = candArr;
+            for (u32 uv : jfUvSet)
+              if (!calleeUvSet.count(uv))
+                jfNumUvGuards.push_back(uv);
+            std::sort(numArrUvGuards.begin(), numArrUvGuards.end());
+            numArrUvGuards.erase(std::unique(numArrUvGuards.begin(), numArrUvGuards.end()), numArrUvGuards.end());
+            std::sort(calleeNumUvGuards.begin(), calleeNumUvGuards.end());
+            calleeNumUvGuards.erase(std::unique(calleeNumUvGuards.begin(), calleeNumUvGuards.end()), calleeNumUvGuards.end());
+          } else {
+            numArrUvGuards.clear();
+            calleeNumUvGuards.clear();
+          }
+        } else {
+          numArrUvGuards.clear();
+          calleeNumUvGuards.clear();
+        }
+      }
+      lt = inferLocalTypes(jf, rt.hasAnyBigInt, assumedMask, entryNumArrMask);
+      if (assumedMask && lt.verifiedNumParams != assumedMask)
+        lt = inferLocalTypes(jf, rt.hasAnyBigInt, lt.verifiedNumParams, entryNumArrMask);
     }
     std::vector<bool> numLoc = lt.numLoc;
     const std::vector<u8>& taLoc = lt.taLoc;
@@ -39955,6 +40689,12 @@ struct JitLower {
       if (op == BcOp::Jmp || op == BcOp::JmpFalse || op == BcOp::JmpTrue || op == BcOp::JmpNotNullish) {
         if (code[pc].imm < n)
           leader[code[pc].imm] = true;
+        if (pc + 1 < n)
+          leader[pc + 1] = true;
+      } else if (op == BcOp::Switch) {
+        for (u32 t : jf->switches[code[pc].imm].uniqueTargets)
+          if (t < n)
+            leader[t] = true;
         if (pc + 1 < n)
           leader[pc + 1] = true;
       } else if ((op == BcOp::Ret || op == BcOp::Throw) && pc + 1 < n) {
@@ -39992,7 +40732,10 @@ struct JitLower {
       const BcInst& in = code[pc];
       if (in.op == BcOp::Jmp)
         pushSt(in.imm, d);
-      else if (in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
+      else if (in.op == BcOp::Switch) {
+        for (u32 t : jf->switches[in.imm].uniqueTargets)
+          pushSt(t, d - 1);
+      } else if (in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
         pushSt(in.imm, d - 1);
         pushSt(pc + 1, d - 1);
       } else if (in.op != BcOp::Ret && in.op != BcOp::Throw) {
@@ -40061,7 +40804,7 @@ struct JitLower {
     u32 curPeelDepth = inl ? inl->peelDepth : 0u;
     u32 maxPeelDepth = (!needsFastGc && jf->code.size() <= 24 && jf->nlocals <= 4 && jf->nparams <= 2) ? 2u : 1u;
     bool canPeelSelf = curPeelDepth < maxPeelDepth && !isGen && fixedArity && osrPc == UINT32_MAX && !unifiedOsr && !jf->hasLoops &&
-                       !jf->hasRest && jf->code.size() <= 36 && jf->nlocals <= 8 && maxD <= 8 &&
+                       !jf->hasRest && jf->code.size() <= (needsFastGc ? 36u : 48u) && jf->nlocals <= 8 && maxD <= 8 &&
                        jf->singleClosure != nullptr && jf->upvalDescs.empty();
     if (canPeelSelf) {
       bool hasSelf = false;
@@ -40117,7 +40860,7 @@ struct JitLower {
     std::vector<Inst*> taDataSlots(jf->nlocals, nullptr), taLenSlots(jf->nlocals, nullptr);
     std::vector<u8> hoistedTaKind(jf->nlocals, 0x7f);
     std::vector<Inst*> arrDataSlots(jf->nlocals, nullptr), arrLenSlots(jf->nlocals, nullptr);
-    std::vector<bool> hoistedArr(jf->nlocals, false), hoistedArrWr(jf->nlocals, false);
+    std::vector<bool> hoistedArr(jf->nlocals, false), hoistedArrWr(jf->nlocals, false), hoistedArrNum(jf->nlocals, false);
     std::vector<u32> locElemHint(jf->nlocals, IC_UNINIT);
     std::vector<u32> hoistedArrList;
     struct HoistedGtaInfo {
@@ -40222,6 +40965,10 @@ struct JitLower {
         if ((op == BcOp::Jmp || op == BcOp::JmpFalse || op == BcOp::JmpTrue || op == BcOp::JmpNotNullish) &&
             code[k].imm > lastValObjArr.endPc && code[k].imm <= pc)
           return nullptr;
+        if (op == BcOp::Switch)
+          for (u32 t : jf->switches[code[k].imm].uniqueTargets)
+            if (t > lastValObjArr.endPc && t <= pc)
+              return nullptr;
       }
       return &lastValObjArr;
     };
@@ -40267,6 +41014,10 @@ struct JitLower {
         BcOp op = code[pc].op;
         if ((op == BcOp::Jmp || op == BcOp::JmpFalse || op == BcOp::JmpTrue || op == BcOp::JmpNotNullish) && code[pc].imm <= pc)
           backLoops.push_back({code[pc].imm, pc});
+        else if (op == BcOp::Switch)
+          for (u32 t : jf->switches[code[pc].imm].uniqueTargets)
+            if (t <= pc)
+              backLoops.push_back({t, pc});
       }
       auto inAnyBackLoop = [&](u32 pc) {
         for (auto [a, b] : backLoops)
@@ -40274,8 +41025,9 @@ struct JitLower {
             return true;
         return false;
       };
-      std::vector<u32> storeCnt(jf->nlocals, 0), defPc(jf->nlocals, UINT32_MAX), hoistObs(jf->nlocals, IC_UNINIT), hotUses(jf->nlocals, 0);
-      std::vector<bool> captured(jf->nlocals, false), obsSet(jf->nlocals, false);
+      std::vector<u32> storeCnt(jf->nlocals, 0), defPc(jf->nlocals, UINT32_MAX), hoistObs(jf->nlocals, IC_UNINIT), hotUses(jf->nlocals, 0), hotNumReads(jf->nlocals, 0);
+      std::vector<bool> captured(jf->nlocals, false), obsSet(jf->nlocals, false), obsSparse(jf->nlocals, false);
+      bool hasNonHoistSetElem = false;
       u32 mutCalls = 0;
       std::vector<int> lsim;
       std::unordered_map<u32, u32> gTaUses;
@@ -40317,14 +41069,29 @@ struct JitLower {
                 hoistObs[(u32)bl] = ek;
               else if (hoistObs[(u32)bl] != ek)
                 hoistObs[(u32)bl] = IC_MEGA;
-              if (inAnyBackLoop(pc))
+              if (inAnyBackLoop(pc)) {
                 hotUses[(u32)bl]++;
+                if (!isS && !rt.hasAnyBigInt) {
+                  bool nxtNum = (pc + 1 < n && !leader[pc + 1] && code[pc + 1].op == BcOp::BinOp &&
+                                 code[pc + 1].imm >= B_SUB && code[pc + 1].imm <= B_USHR) ||
+                                (pc + 2 < n && !leader[pc + 1] && !leader[pc + 2] && code[pc + 1].op == BcOp::PushNum &&
+                                 code[pc + 2].op == BcOp::BinOp && code[pc + 2].imm >= B_SUB && code[pc + 2].imm <= B_USHR);
+                  if (nxtNum)
+                    hotNumReads[(u32)bl]++;
+                }
+              }
             }
             if (isS)
               obsSet[(u32)bl] = true;
-          } else if (bl <= -100 && !inFastLoopFallback(pc) && inAnyBackLoop(pc)) {
-            u32 gid = (u32)(-100 - bl);
-            gTaUses[gid]++;
+            if (jf->elemICs[bi.imm].sawSparse)
+              obsSparse[(u32)bl] = true;
+          } else {
+            if (isS && !inFastLoopFallback(pc))
+              hasNonHoistSetElem = true;
+            if (bl <= -100 && !inFastLoopFallback(pc) && inAnyBackLoop(pc)) {
+              u32 gid = (u32)(-100 - bl);
+              gTaUses[gid]++;
+            }
           }
           if (!lsim.empty())
             lsim.back() = -1;
@@ -40336,7 +41103,7 @@ struct JitLower {
         } else if (bi.op == BcOp::StoreLocal) {
           // keep top
         } else if (bi.op == BcOp::Jmp || bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue ||
-                   bi.op == BcOp::JmpNotNullish || bi.op == BcOp::Ret || bi.op == BcOp::Throw) {
+                   bi.op == BcOp::JmpNotNullish || bi.op == BcOp::Switch || bi.op == BcOp::Ret || bi.op == BcOp::Throw) {
           lsim.clear();
         } else {
           int del = stackDelta(jf, bi);
@@ -40352,21 +41119,23 @@ struct JitLower {
         }
       }
       for (u32 i = 0; i < jf->nlocals; i++) {
-        if ((taLoc[i] & 0x80) || captured[i] || numLoc[i] || intLoc[i] != IL_NONE || hotUses[i] == 0)
+        bool isEntryArr = (i < jf->nparams && i < 32 && (entryNumArrMask & (1u << i)) != 0);
+        if ((taLoc[i] & 0x80) || captured[i] || numLoc[i] || intLoc[i] != IL_NONE || (hotUses[i] == 0 && !isEntryArr))
           continue;
         bool isInv = (i < jf->nparams) ? (storeCnt[i] == 0) : (storeCnt[i] == 1 && !inAnyBackLoop(defPc[i]));
         if (!isInv)
           continue;
-        u32 hk = hoistObs[i];
+        u32 hk = isEntryArr ? (u32)EK_ARR : hoistObs[i];
         if (hk <= TA_I8 || hk == EK_ARR)
           locElemHint[i] = hk;
         if (hk <= TA_I8) {
           hoistedTaKind[i] = (u8)hk;
           taDataSlots[i] = mkSlot(8);
           taLenSlots[i] = mkSlot(8);
-        } else if (hk == EK_ARR && hoistedArrList.size() < 4 && mutCalls <= 2) {
+        } else if (hk == EK_ARR && (isEntryArr || (!obsSparse[i] && hoistedArrList.size() < 6 && mutCalls <= 8))) {
           hoistedArr[i] = true;
           hoistedArrWr[i] = obsSet[i];
+          hoistedArrNum[i] = isEntryArr || (!hasNonHoistSetElem && hotNumReads[i] > 0 && !rt.hasAnyBigInt);
           arrDataSlots[i] = mkSlot(8);
           arrLenSlots[i] = mkSlot(8);
           hoistedArrList.push_back(i);
@@ -40421,6 +41190,8 @@ struct JitLower {
       Block* bSet = f->newBlock(nullptr);
       Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
       u32 mask = hoistedArrWr[loc] ? (ARR_FROZEN | ARR_SPARSE | ARR_BIG_SPARSE | ARR_VAL_CACHED) : (ARR_SPARSE | ARR_BIG_SPARSE);
+      if (hoistedArrNum[loc])
+        mask |= ARR_HAS_NON_NUM;
       condBr(f, bChk, bin(f, bChk, Op::Eq, IT_W, bin(f, bChk, Op::And, IT_W, fl, kW(f, bChk, mask)), kW(f, bChk, 0)), bSet, bDone, 999);
       st(f, bSet, arrLenSlots[loc], ldOff(f, bSet, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR), 8, TC_LOCAL_W);
       st(f, bSet, arrDataSlots[loc], ld(f, bSet, ap, IT_W, 8, false, TC_ARR_HDR), 8, TC_LOCAL_W);
@@ -40464,11 +41235,14 @@ struct JitLower {
     u32 thisObjIdx = jf->nparams;
     std::vector<Inst*> hoistedObjPtr(jf->nparams + 1, nullptr);
     std::vector<u32> hoistedObjSid(jf->nparams + 1, 0);
+    std::vector<JSObject*> hoistedObjProto(jf->nparams + 1, nullptr);
     std::vector<bool> hoistedObjWr(jf->nparams + 1, false);
     std::vector<u8> shapeMutBefore(n, 0);
+    std::vector<u8> protoMutBefore(n, 0);
     std::vector<u8> numEpochMutBefore(n, 0);
-    bool useHoistNumEpoch = false;
-    u64 hoistNumEpochSnap = rt.numFieldEpoch;
+    bool useHoistNumEpoch = false, useHoistProtoEpoch = false;
+    std::vector<std::pair<u32, u64>> hoistNumShapeMasks;
+    u64 hoistProtoEpochSnap = rt.protoEpoch;
     bool hoistThisOnly = !jf->noHoistObj && !isGen && (osrPc != UINT32_MAX || unifiedOsr) && (jf->isStrict || jf->isArrow);
     if (!jf->noHoistObj && ((fixedArity && !isGen && osrPc == UINT32_MAX && !unifiedOsr) || hoistThisOnly)) {
       std::vector<u8> mutAt(n, 0);
@@ -40536,7 +41310,10 @@ struct JitLower {
           const BcInst& bi = code[k];
           if (bi.op == BcOp::Jmp)
             propM(bi.imm);
-          else if (bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue || bi.op == BcOp::JmpNotNullish) {
+          else if (bi.op == BcOp::Switch) {
+            for (u32 t : jf->switches[bi.imm].uniqueTargets)
+              propM(t);
+          } else if (bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue || bi.op == BcOp::JmpNotNullish) {
             propM(bi.imm);
             propM(k + 1);
           } else if (bi.op != BcOp::Ret && bi.op != BcOp::Throw) {
@@ -40544,8 +41321,9 @@ struct JitLower {
           }
         }
       }
-      std::vector<u8> paramBad(jf->nparams + 1, 0), entryUsed(jf->nparams + 1, 0);
+      std::vector<u8> paramBad(jf->nparams + 1, 0), paramProtoBad(jf->nparams + 1, 0), entryUsed(jf->nparams + 1, 0);
       std::vector<u32> paramSid(jf->nparams + 1, 0), paramCnt(jf->nparams + 1, 0);
+      std::vector<JSObject*> paramProto(jf->nparams + 1, nullptr);
       std::vector<bool> paramWr(jf->nparams + 1, false);
       for (u32 i = 0; i < jf->nparams; i++)
         if (numLoc[i] || intLoc[i] != IL_NONE)
@@ -40597,6 +41375,21 @@ struct JitLower {
               paramCnt[(u32)src]++;
               if (isSet)
                 paramWr[(u32)src] = true;
+            } else if (!isSet && src == (int)thisObjIdx && !ic.mega && ic.count == 1 && ic.entries[0].kind == PK_PROTO &&
+                       noShapeMut.count(jf) && noShapeMut.at(jf) &&
+                       ic.entries[0].shapeId != 0 && ic.entries[0].proto != nullptr &&
+                       ic.entries[0].epoch == rt.protoEpoch &&
+                       rt.shapes[ic.entries[0].shapeId].nslots <= INLINE_SLOTS) {
+              u32 sid = ic.entries[0].shapeId;
+              if (paramSid[(u32)src] == 0)
+                paramSid[(u32)src] = sid;
+              else if (paramSid[(u32)src] != sid)
+                paramBad[(u32)src] = 1;
+              if (!paramProto[(u32)src])
+                paramProto[(u32)src] = ic.entries[0].proto;
+              else if (paramProto[(u32)src] != ic.entries[0].proto)
+                paramProtoBad[(u32)src] = 1;
+              paramCnt[(u32)src]++;
             } else if (ic.count > 0 && (ic.mega || ic.entries[0].kind != PK_PROTO)) {
               paramBad[(u32)src] = 1;
             }
@@ -40604,7 +41397,7 @@ struct JitLower {
           if (!ssim.empty())
             ssim.back() = -1;
         } else if (bi.op == BcOp::Jmp || bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue ||
-                   bi.op == BcOp::JmpNotNullish || bi.op == BcOp::Ret || bi.op == BcOp::Throw) {
+                   bi.op == BcOp::JmpNotNullish || bi.op == BcOp::Switch || bi.op == BcOp::Ret || bi.op == BcOp::Throw) {
           inEntryBlk = false;
           ssim.clear();
           std::fill(locObjAlias.begin(), locObjAlias.end(), -1);
@@ -40626,6 +41419,48 @@ struct JitLower {
         if (!paramBad[i] && paramSid[i] != 0 && paramCnt[i] >= 2 && (i == thisObjIdx || entryUsed[i])) {
           hoistedObjSid[i] = paramSid[i];
           hoistedObjWr[i] = paramWr[i];
+          if (paramProto[i] && !paramProtoBad[i]) {
+            hoistedObjProto[i] = paramProto[i];
+            useHoistProtoEpoch = true;
+          }
+        }
+      }
+      if (useHoistProtoEpoch) {
+        std::vector<u8> pMutAt(n, 0);
+        for (u32 k = 0; k < n; k++) {
+          if (mutAt[k]) {
+            pMutAt[k] = 1;
+          } else if (code[k].op == BcOp::SetProp) {
+            int src = propObjSrc[k];
+            if (src < 0 || !hoistedObjWr[(u32)src] || hoistedObjSid[(u32)src] == 0)
+              pMutAt[k] = 1;
+          }
+        }
+        for (bool chg = true; chg;) {
+          chg = false;
+          for (u32 k = 0; k < n; k++) {
+            u8 m = protoMutBefore[k] | pMutAt[k];
+            if (!m)
+              continue;
+            auto propP = [&](u32 s) {
+              if (s < n && !protoMutBefore[s]) {
+                protoMutBefore[s] = 1;
+                chg = true;
+              }
+            };
+            const BcInst& bi = code[k];
+            if (bi.op == BcOp::Jmp)
+              propP(bi.imm);
+            else if (bi.op == BcOp::Switch) {
+              for (u32 t : jf->switches[bi.imm].uniqueTargets)
+                propP(t);
+            } else if (bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue || bi.op == BcOp::JmpNotNullish) {
+              propP(bi.imm);
+              propP(k + 1);
+            } else if (bi.op != BcOp::Ret && bi.op != BcOp::Throw) {
+              propP(k + 1);
+            }
+          }
         }
       }
       // Compute numEpochMutBefore so GetProp on numeric-only slots of hoisted objects can load IT_F64 directly!
@@ -40688,7 +41523,7 @@ struct JitLower {
           } else if (bi.op == BcOp::StoreLocal) {
             // keep top
           } else if (bi.op == BcOp::Jmp || bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue ||
-                     bi.op == BcOp::JmpNotNullish || bi.op == BcOp::Ret || bi.op == BcOp::Throw) {
+                     bi.op == BcOp::JmpNotNullish || bi.op == BcOp::Switch || bi.op == BcOp::Ret || bi.op == BcOp::Throw) {
             nsim.clear();
           } else {
             int del = stackDelta(jf, bi);
@@ -40789,7 +41624,10 @@ struct JitLower {
             const BcInst& bi = code[k];
             if (bi.op == BcOp::Jmp)
               propE(bi.imm);
-            else if (bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue || bi.op == BcOp::JmpNotNullish) {
+            else if (bi.op == BcOp::Switch) {
+              for (u32 t : jf->switches[bi.imm].uniqueTargets)
+                propE(t);
+            } else if (bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue || bi.op == BcOp::JmpNotNullish) {
               propE(bi.imm);
               propE(k + 1);
             } else if (bi.op != BcOp::Ret && bi.op != BcOp::Throw) {
@@ -40808,17 +41646,30 @@ struct JitLower {
               ic.entries[0].shapeId == hoistedObjSid[(u32)src] && ic.entries[0].slot < 64 &&
               !(rt.shapes[ic.entries[0].shapeId].nonNumMask & (1ULL << ic.entries[0].slot))) {
             useHoistNumEpoch = true;
-            break;
+            u32 hsid = ic.entries[0].shapeId;
+            u64 sbit = 1ULL << ic.entries[0].slot;
+            bool found = false;
+            for (auto& sm : hoistNumShapeMasks) {
+              if (sm.first == hsid) {
+                sm.second |= sbit;
+                found = true;
+                break;
+              }
+            }
+            if (!found)
+              hoistNumShapeMasks.push_back({hsid, sbit});
           }
         }
       }
     }
 
-    // Entry-guarded numeric parameter unboxing for peeled self-recursive functions (bottomUpTree, fib):
-    // checks isNum(param) ONCE at entry and keeps param unboxed f64 across the entire peeled body!
-    u32 hoistedNumMask = inl ? inl->inNumMask : 0u;
+    u32 hoistedNumMask = inl ? inl->inNumMask : lt.verifiedNumParams;
     if (!jf->noHoistObj && !inl && canPeelSelf && !rt.hasAnyBigInt && jf->nparams <= 8) {
       std::vector<u8> pMut(jf->nparams, 0), pNumUse(jf->nparams, 0), pNonNum(jf->nparams, 0);
+      auto isStrictNumBin = [](u32 sub) { return (sub >= B_SUB && sub <= B_USHR) || (sub >= B_LT && sub <= B_GE); };
+      for (u32 i = 0; i < jf->nparams; i++)
+        if (hoistedObjSid[i] != 0 || hoistedArr[i] || hoistedTaKind[i] != 0x7f || locElemHint[i] != IC_UNINIT || (taLoc[i] & 0x80))
+          pNonNum[i] = 1;
       for (u32 k = 0; k < n; k++) {
         const BcInst& bi = code[k];
         if ((bi.op == BcOp::StoreLocal || bi.op == BcOp::AllocUpval || bi.op == BcOp::LoadCell ||
@@ -40827,15 +41678,18 @@ struct JitLower {
           pMut[bi.imm] = 1;
         if (bi.op == BcOp::LoadLocal && bi.imm < jf->nparams && k + 1 < n) {
           BcOp nx = code[k + 1].op;
-          if (nx == BcOp::GetProp || nx == BcOp::SetProp || nx == BcOp::GetElem || nx == BcOp::SetElem)
+          if (nx == BcOp::GetProp || nx == BcOp::SetProp || nx == BcOp::CallVal || nx == BcOp::Construct ||
+              (nx == BcOp::BinOp && code[k + 1].imm == B_INSTANCEOF))
             pNonNum[bi.imm] = 1;
-          else if ((nx == BcOp::BinOp && code[k + 1].imm <= B_GE) ||
-                   (nx == BcOp::PushNum && k + 2 < n && code[k + 2].op == BcOp::BinOp && code[k + 2].imm <= B_GE))
-            pNumUse[bi.imm] = 1;
+          else if ((nx == BcOp::BinOp && (code[k + 1].imm == B_ADD || isStrictNumBin(code[k + 1].imm))) ||
+                   (nx == BcOp::PushNum && k + 2 < n && code[k + 2].op == BcOp::BinOp &&
+                    (code[k + 2].imm == B_ADD || isStrictNumBin(code[k + 2].imm))))
+            pNumUse[bi.imm]++;
         }
       }
       for (u32 i = 0; i < jf->nparams; i++)
-        if (!pMut[i] && !pNonNum[i] && pNumUse[i] && hoistedObjSid[i] == 0 && !numLoc[i] && intLoc[i] == IL_NONE)
+        if (!pMut[i] && !pNonNum[i] && pNumUse[i] && jf->callCount > 0 && !(jf->nonNumParamMask & (1u << i)) &&
+            hoistedObjSid[i] == 0 && !numLoc[i] && intLoc[i] == IL_NONE)
           hoistedNumMask |= (1u << i);
     }
     for (u32 i = 0; i < jf->nparams && i < 32; i++)
@@ -40876,14 +41730,27 @@ struct JitLower {
         Inst* fl = ldOff(f, bChk, op, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
         ok = bin(f, bChk, Op::And, IT_W, ok, bin(f, bChk, Op::Eq, IT_W, bin(f, bChk, Op::And, IT_W, fl, kW(f, bChk, OBJ_SLOW_SET)), kW(f, bChk, 0)));
       }
+      if (hoistedObjProto[thisObjIdx]) {
+        Inst* pr = ldOff(f, bChk, op, (i64)offsetof(JSObject, proto), IT_W, 8, false, TC_OBJ_PROTO);
+        ok = bin(f, bChk, Op::And, IT_W, ok, bin(f, bChk, Op::Eq, IT_W, pr, kW(f, bChk, (i64)(uintptr_t)hoistedObjProto[thisObjIdx])));
+      }
       Block* bNext = f->newBlock(nullptr);
       condBr(f, bChk, ok, bNext, bBail, 999);
       hoistedObjPtr[thisObjIdx] = op;
       initB = bNext;
-      if (useHoistNumEpoch) {
+      if (!hoistNumShapeMasks.empty()) {
+        Inst* nnTbl = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.shapeNonNumData), IT_W, 8, false, TC_EPOCH);
+        for (auto [hsid, smask] : hoistNumShapeMasks) {
+          Block* bEp = f->newBlock(nullptr);
+          Inst* curM = ldOff(f, initB, nnTbl, (i64)hsid * 8, IT_W, 8, false, TC_EPOCH);
+          condBr(f, initB, flagMaskZero(f, initB, curM, (i64)smask), bEp, bBail, 999);
+          initB = bEp;
+        }
+      }
+      if (useHoistProtoEpoch) {
         Block* bEp = f->newBlock(nullptr);
-        Inst* curEp = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.numFieldEpoch), IT_W, 8, false, TC_EPOCH);
-        condBr(f, initB, bin(f, initB, Op::Eq, IT_W, curEp, kW(f, initB, (i64)hoistNumEpochSnap)), bEp, bBail, 999);
+        Inst* curEp = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.protoEpoch), IT_W, 8, false, TC_EPOCH);
+        condBr(f, initB, bin(f, initB, Op::Eq, IT_W, curEp, kW(f, initB, (i64)hoistProtoEpochSnap)), bEp, bBail, 999);
         initB = bEp;
       }
     }
@@ -40971,10 +41838,15 @@ struct JitLower {
           else
             st(f, initB, taLenSlots[i], kW(f, initB, 0), 8, TC_LOCAL_W);
         } else if (hoistedArr[i]) {
-          if (i < jf->nparams)
-            emitProbeHoistedArr(initB, i, fixedArity ? fixedArgs[i] : ld(f, initB, localPtrs[i], IT_W, 8, false, TC_LOCAL_W));
-          else
+          if (i < jf->nparams) {
+            if (i < 32 && (entryNumArrMask & (1u << i)) && fixedArity) {
+              // Guarded directly via bHoistSlow below!
+            } else {
+              emitProbeHoistedArr(initB, i, fixedArity ? fixedArgs[i] : ld(f, initB, localPtrs[i], IT_W, 8, false, TC_LOCAL_W));
+            }
+          } else {
             st(f, initB, arrLenSlots[i], kW(f, initB, 0), 8, TC_LOCAL_W);
+          }
         }
       }
       for (const auto& g : hoistedGtaList) {
@@ -41010,7 +41882,16 @@ struct JitLower {
       for (u32 i = 0; i < jf->nparams && i < 32; i++)
         if ((hoistedNumMask & (1u << i)) && inl && inl->inNumArgs && (*inl->inNumArgs)[i])
           st(f, initB, localPtrs[i], (*inl->inNumArgs)[i], 8, TC_LOCAL_F);
-      if (anyHoistObj || needNumGuard) {
+      if (entryNumArrMask != 0) {
+        u32 effMask = 0;
+        for (u32 i = 0; i < jf->nparams && i < 32; i++)
+          if ((entryNumArrMask & (1u << i)) && hoistedArr[i])
+            effMask |= (1u << i);
+        entryNumArrMask = effMask;
+        if (entryNumArrMask != 0)
+          useHoistProtoEpoch = true;
+      }
+      if (anyHoistObj || needNumGuard || entryNumArrMask != 0) {
         Block* bHoistSlow = f->newBlock(nullptr);
         for (u32 k = 0; k < jf->nparams; k++)
           stOff(f, bHoistSlow, argBuf, (i64)k * 8, fixedArgs[k], 8, TC_GC_STATE);
@@ -41059,15 +41940,68 @@ struct JitLower {
             Inst* fl = ldOff(f, bChk, op, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
             ok = bin(f, bChk, Op::And, IT_W, ok, bin(f, bChk, Op::Eq, IT_W, bin(f, bChk, Op::And, IT_W, fl, kW(f, bChk, OBJ_SLOW_SET)), kW(f, bChk, 0)));
           }
+          if (hoistedObjProto[i]) {
+            Inst* pr = ldOff(f, bChk, op, (i64)offsetof(JSObject, proto), IT_W, 8, false, TC_OBJ_PROTO);
+            ok = bin(f, bChk, Op::And, IT_W, ok, bin(f, bChk, Op::Eq, IT_W, pr, kW(f, bChk, (i64)(uintptr_t)hoistedObjProto[i])));
+          }
           Block* bNext = f->newBlock(nullptr);
           condBr(f, bChk, ok, bNext, bHoistSlow, 999);
           hoistedObjPtr[i] = op;
           initB = bNext;
         }
-        if (useHoistNumEpoch) {
+        if (entryNumArrMask != 0) {
+          for (u32 i = 0; i < jf->nparams && i < 32; i++) {
+            if (!(entryNumArrMask & (1u << i)))
+              continue;
+            Block *bChk = f->newBlock(nullptr), *bNext = f->newBlock(nullptr);
+            condBr(f, initB, tagEq(f, initB, fixedArgs[i], TAG_ARR), bChk, bHoistSlow, 999);
+            Inst* ap = ptrOf(f, bChk, fixedArgs[i]);
+            Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
+            condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_NUM_GUARD_MASK), bNext, bHoistSlow, 999);
+            st(f, bNext, arrLenSlots[i], ldOff(f, bNext, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR), 8, TC_LOCAL_W);
+            st(f, bNext, arrDataSlots[i], ld(f, bNext, ap, IT_W, 8, false, TC_ARR_HDR), 8, TC_LOCAL_W);
+            initB = bNext;
+          }
+          if (!numArrUvGuards.empty() || !jfNumUvGuards.empty()) {
+            Inst* uvs = ldOff(f, initB, clA, (i64)offsetof(JSClosure, upvals), IT_W, 8, false, TC_UPVAL_PTR);
+            for (auto [uvIdx, expected] : numArrUvGuards) {
+              Inst* uv = ldOff(f, initB, uvs, (i64)uvIdx * 8, IT_W, 8, false, TC_UPVAL_PTR);
+              Inst* val = ld(f, initB, uv, IT_W, 8, false, TC_UPVAL_VAL);
+              Block* bNext = f->newBlock(nullptr);
+              condBr(f, initB, binC(f, initB, Op::Eq, val, (i64)expected), bNext, bHoistSlow, 999);
+              initB = bNext;
+            }
+            for (u32 uvIdx : jfNumUvGuards) {
+              Inst* uv = ldOff(f, initB, uvs, (i64)uvIdx * 8, IT_W, 8, false, TC_UPVAL_PTR);
+              Inst* val = ld(f, initB, uv, IT_W, 8, false, TC_UPVAL_VAL);
+              Block* bNext = f->newBlock(nullptr);
+              condBr(f, initB, isNumIR(f, initB, val), bNext, bHoistSlow, 999);
+              if (uvIdx >= hoistedNumUv.size())
+                hoistedNumUv.resize(uvIdx + 1, nullptr);
+              hoistedNumUv[uvIdx] = bitcastF(f, bNext, val);
+              initB = bNext;
+            }
+          }
+          for (Upval* cuv : calleeNumUvGuards) {
+            Inst* val = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&cuv->val), IT_W, 8, false, TC_UPVAL_VAL);
+            Block* bNext = f->newBlock(nullptr);
+            condBr(f, initB, isNumIR(f, initB, val), bNext, bHoistSlow, 999);
+            initB = bNext;
+          }
+        }
+        if (!hoistNumShapeMasks.empty()) {
+          Inst* nnTbl = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.shapeNonNumData), IT_W, 8, false, TC_EPOCH);
+          for (auto [hsid, smask] : hoistNumShapeMasks) {
+            Block* bNext = f->newBlock(nullptr);
+            Inst* curM = ldOff(f, initB, nnTbl, (i64)hsid * 8, IT_W, 8, false, TC_EPOCH);
+            condBr(f, initB, flagMaskZero(f, initB, curM, (i64)smask), bNext, bHoistSlow, 999);
+            initB = bNext;
+          }
+        }
+        if (useHoistProtoEpoch) {
           Block* bNext = f->newBlock(nullptr);
-          Inst* curEp = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.numFieldEpoch), IT_W, 8, false, TC_EPOCH);
-          condBr(f, initB, bin(f, initB, Op::Eq, IT_W, curEp, kW(f, initB, (i64)hoistNumEpochSnap)), bNext, bHoistSlow, 999);
+          Inst* curEp = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.protoEpoch), IT_W, 8, false, TC_EPOCH);
+          condBr(f, initB, bin(f, initB, Op::Eq, IT_W, curEp, kW(f, initB, (i64)hoistProtoEpochSnap)), bNext, bHoistSlow, 999);
           initB = bNext;
         }
       }
@@ -41176,6 +42110,11 @@ struct JitLower {
       std::vector<uint8_t> uvHas(jf->upvalDescs.size(), 0);
       std::vector<Inst*> bbTaLen(taDataSlots.size(), nullptr), bbTaData(taDataSlots.size(), nullptr);
       std::vector<Inst*> bbArrLen(jf->nlocals, nullptr), bbArrData(jf->nlocals, nullptr);
+      std::unordered_map<u64, VItem> bbHoistField;
+      u64 bbDenseArrFKey = ~0ULL;
+      Inst* bbDenseArrFBase = nullptr;
+      i64 bbDenseArrFOff = 0;
+      Inst *bbDenseArrObj = nullptr, *bbDenseArrPtr = nullptr, *bbDenseArrLen = nullptr, *bbDenseArrData = nullptr;
       auto clearLocCache = [&]() {
         std::fill(locHas.begin(), locHas.end(), 0);
         std::fill(uvHas.begin(), uvHas.end(), 0);
@@ -41183,6 +42122,10 @@ struct JitLower {
         std::fill(bbTaData.begin(), bbTaData.end(), nullptr);
         std::fill(bbArrLen.begin(), bbArrLen.end(), nullptr);
         std::fill(bbArrData.begin(), bbArrData.end(), nullptr);
+        bbHoistField.clear();
+        bbDenseArrFKey = ~0ULL;
+        bbDenseArrFBase = nullptr;
+        bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
       };
       auto refreshHoistedArrs = [&](Block*& blk) __attribute__((noinline, cold)) {
         for (u32 j : hoistedArrList) {
@@ -41329,9 +42272,13 @@ struct JitLower {
         stOff(f, b, aPtr, (i64)offsetof(JSArray, len), kW(f, b, cnt), 4, TC_ARR_HDR);
         stOff(f, b, aPtr, (i64)offsetof(JSArray, cap), kW(f, b, ARR_INLINE_CAP), 4, TC_ARR_HDR);
         u32 arrFl = GC_LIVE;
-        for (u32 k = 0; k < cnt; k++)
+        for (u32 k = 0; k < cnt; k++) {
           if (vitemMayBeHeap(vals[k]))
-            arrFl |= ARR_HAS_HEAP;
+            arrFl |= ARR_HAS_HEAP | ARR_HAS_NON_NUM;
+          else if (vals[k].kind != VK_NUM && vals[k].kind != VK_INT &&
+                   !(vals[k].kind == VK_ANY && vals[k].val && vals[k].val->op == Op::Const && isNum((JSVal)vals[k].val->imm)))
+            arrFl |= ARR_HAS_NON_NUM;
+        }
         stOff(f, b, aPtr, (i64)offsetof(JSArray, flags), kW(f, b, arrFl), 4, TC_ARR_HDR);
         stOff(f, b, aPtr, (i64)offsetof(JSArray, holeCount), kW(f, b, 0), 4, TC_ARR_HDR);
         for (u32 k = 0; k < cnt; k++)
@@ -41713,9 +42660,25 @@ struct JitLower {
         Inst* allNum = kW(f, cur, 1);
         std::map<std::pair<size_t, u32>, Inst*> guardRaw;
         if (allShapeNum) {
-          u64 snapEp = rt.numFieldEpoch;
-          Inst* curEp = ld(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.numFieldEpoch), IT_W, 8, false, TC_EPOCH);
-          allNum = bin(f, cur, Op::Eq, IT_W, curEp, kW(f, cur, (i64)snapEp));
+          Inst* nnTbl = ld(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.shapeNonNumData), IT_W, 8, false, TC_EPOCH);
+          std::vector<std::pair<u32, u64>> smasks;
+          for (auto& rf : bestReads) {
+            u32 sid = bestObjs[rf.first].shapeId;
+            u64 bit = 1ULL << rf.second;
+            bool fnd = false;
+            for (auto& sm : smasks)
+              if (sm.first == sid) {
+                sm.second |= bit;
+                fnd = true;
+                break;
+              }
+            if (!fnd)
+              smasks.push_back({sid, bit});
+          }
+          for (auto [sid, sm] : smasks) {
+            Inst* curM = ldOff(f, cur, nnTbl, (i64)sid * 8, IT_W, 8, false, TC_EPOCH);
+            allNum = bin(f, cur, Op::And, IT_W, allNum, flagMaskZero(f, cur, curM, (i64)sm));
+          }
         } else {
           for (auto& rf : bestReads) {
             Inst* raw = ldOff(f, cur, objPtrs[rf.first], (i64)offsetof(JSObject, inlineSlots) + (i64)rf.second * 8, IT_W, 8, false, TC_OBJ_SLOT);
@@ -42256,9 +43219,13 @@ struct JitLower {
             if (isSet) {
               if (bk == EK_ARR) {
                 st(f, fCur, addr, asBoxed(fCur, vval), 8, TC_ARR_DATA);
-                if (vitemMayBeHeap(vval)) {
+                if (vitemMayBeHeap(vval) || (vval.kind != VK_NUM && vval.kind != VK_INT)) {
+                  Inst* sv = asBoxed(fCur, vval);
+                  u32 setFl = vitemMayBeHeap(vval) ? (ARR_HAS_HEAP | ARR_HAS_NON_NUM) : ARR_HAS_NON_NUM;
                   Inst* flAddr = binC(f, fCur, Op::Add, bArrPtr[bl], (i64)offsetof(JSArray, flags));
-                  st(f, fCur, flAddr, binC(f, fCur, Op::Or, ld(f, fCur, flAddr, IT_W, 4, false, TC_ARR_HDR), ARR_HAS_HEAP), 4, TC_ARR_HDR);
+                  Inst* curFl = ld(f, fCur, flAddr, IT_W, 4, false, TC_ARR_HDR);
+                  Inst* newFl = sel(f, fCur, isNumIR(f, fCur, sv), curFl, binC(f, fCur, Op::Or, curFl, setFl));
+                  st(f, fCur, flAddr, newFl, 4, TC_ARR_HDR);
                 }
               } else {
                 bool isFltTa = (bk == TA_F64 || bk == TA_F32);
@@ -42464,10 +43431,17 @@ struct JitLower {
           }
         }
         const BcInst& in = code[pc];
-        if (!uvHas.empty() && in.op != BcOp::Pop && in.op != BcOp::Dup && in.op != BcOp::Dup2 && in.op != BcOp::Swap &&
-            in.op != BcOp::PushNum && in.op != BcOp::PushVal && in.op != BcOp::LoadLocal && in.op != BcOp::StoreLocal &&
-            in.op != BcOp::LoadUpval && in.op != BcOp::StoreUpval && in.op != BcOp::BinOp && in.op != BcOp::UnOp && in.op != BcOp::Math)
-          std::fill(uvHas.begin(), uvHas.end(), 0);
+        if ((!uvHas.empty() || !bbHoistField.empty() || bbDenseArrObj) && in.op != BcOp::Pop && in.op != BcOp::Dup && in.op != BcOp::Dup2 &&
+            in.op != BcOp::Swap && in.op != BcOp::PushNum && in.op != BcOp::PushVal && in.op != BcOp::PushThis &&
+            in.op != BcOp::LoadLocal && in.op != BcOp::StoreLocal && in.op != BcOp::LoadUpval && in.op != BcOp::StoreUpval &&
+            in.op != BcOp::BinOp && in.op != BcOp::UnOp && in.op != BcOp::Math) {
+          if (!uvHas.empty())
+            std::fill(uvHas.begin(), uvHas.end(), 0);
+          if (in.op != BcOp::GetProp && in.op != BcOp::GetElem && in.op != BcOp::SetElem) {
+            bbHoistField.clear();
+            bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+          }
+        }
         switch (in.op) {
         case BcOp::PushNum: {
           double cv = jf->nums[in.imm];
@@ -42569,6 +43543,10 @@ struct JitLower {
           break;
         }
         case BcOp::LoadUpval: {
+          if (in.imm < hoistedNumUv.size() && hoistedNumUv[in.imm]) {
+            vst.push_back({hoistedNumUv[in.imm], VK_NUM});
+            break;
+          }
           if (in.imm < uvHas.size() && uvHas[in.imm]) {
             vst.push_back(uvCache[in.imm]);
             break;
@@ -42705,7 +43683,16 @@ struct JitLower {
                     condBr(f, cur, okCtor, bFast, bSlow, 999);
                     condBr(f, bFast, tagEq(f, bFast, av, TAG_OBJ), bObj, bNotObj, 800);
                     Inst* isPrim = binW(f, bNotObj, Op::Or, binC(f, bNotObj, Op::LtU, av, (i64)TAG_OBJ), tagEq(f, bNotObj, av, TAG_STR));
-                    condBr(f, bNotObj, isPrim, bM, bSlow, 900);
+                    if (expProto != rt.arrProto && expProto != rt.objProto) {
+                      Block* bArrChk = f->newBlock(nullptr);
+                      condBr(f, bNotObj, isPrim, bM, bArrChk, 600);
+                      Block* bArrFl = f->newBlock(nullptr);
+                      condBr(f, bArrChk, tagEq(f, bArrChk, av, TAG_ARR), bArrFl, bSlow, 900);
+                      Inst* afl = ldOff(f, bArrFl, ptrOf(f, bArrFl, av), (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
+                      condBr(f, bArrFl, flagMaskZero(f, bArrFl, afl, ARR_CUSTOM_PROTO), bM, bSlow, 999);
+                    } else {
+                      condBr(f, bNotObj, isPrim, bM, bSlow, 900);
+                    }
                     Inst* op = ptrOf(f, bObj, av);
                     Inst* fl = ldOff(f, bObj, op, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
                     Block* bP1 = f->newBlock(nullptr);
@@ -42725,7 +43712,9 @@ struct JitLower {
                     Inst* rS = binC(f, bSlow, Op::Eq, callH(f, bSlow, getH(H_BIN), {rtA, kW(f, bSlow, sub), av, bv}), (i64)JS_TRUE);
                     br(f, bSlow, bM);
                     cur = bM;
-                    Inst* rc = phiN(f, bM, {kW(f, bNotObj, 0), hit1, hit2, rS});
+                    Inst* rc = (expProto != rt.arrProto && expProto != rt.objProto)
+                                   ? phiN(f, bM, {kW(f, bNotObj, 0), kW(f, bNotObj, 0), hit1, hit2, rS})
+                                   : phiN(f, bM, {kW(f, bNotObj, 0), hit1, hit2, rS});
                     vst.back() = {boxBool(f, cur, rc), VK_BOOL, 0x7f, rc};
                     return;
                   }
@@ -42873,7 +43862,18 @@ struct JitLower {
                       bothSlow = binW(f, bl, Op::Or, bothSlow, binW(f, bl, Op::And, isBigIntPtrIR(f, bl, ab), isBigIntPtrIR(f, bl, bb)));
                     return fastSlow(
                         f, bl, bothSlow,
-                        [&](Block*& bs) { return binC(f, bs, Op::Eq, callH(f, bs, getH(H_BIN), {rtA, kW(f, bs, sub), ab, bb}), (i64)JS_TRUE); },
+                        [&](Block*& bs) {
+                          if (coldFb || rt.hasAnyBigInt || aIsNum || bIsNum || jf->code.size() > 160u)
+                            return binC(f, bs, Op::Eq, callH(f, bs, getH(H_BIN), {rtA, kW(f, bs, sub), ab, bb}), (i64)JS_TRUE);
+                          Inst *sa = ptrOf(f, bs, ab), *sb = ptrOf(f, bs, bb);
+                          Inst* la = ldOff(f, bs, sa, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO);
+                          Inst* lb = ldOff(f, bs, sb, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO);
+                          return fastSlow(
+                              f, bs, binW(f, bs, Op::Eq, la, lb),
+                              [&](Block*& b2) { return binC(f, b2, Op::Eq, callH(f, b2, getH(H_BIN), {rtA, kW(f, b2, sub), ab, bb}), (i64)JS_TRUE); },
+                              [&](Block*& b2) { return kW(f, b2, ne ? 1 : 0); },
+                              100);
+                        },
                         [&](Block*& bo) { return binW(f, bo, ne ? Op::Ne : Op::Eq, ab, bb); },
                         2);
                   },
@@ -43046,14 +44046,38 @@ struct JitLower {
             }
             if (!ic->mega && ic->count == 1 && ic->entries[0].kind == PK_OWN && !shapeMutBefore[pc] &&
                 vst.back().objSrc >= 0 && hoistedObjSid[(u32)vst.back().objSrc] == ic->entries[0].shapeId) {
-              Inst* hp = hoistedObjPtr[(u32)vst.back().objSrc];
+              u32 srcIdx = (u32)vst.back().objSrc;
+              Inst* hp = hoistedObjPtr[srcIdx];
               u32 sl = ic->entries[0].slot;
+              u64 fkey = ((u64)srcIdx << 32) | sl;
+              if (auto it = bbHoistField.find(fkey); it != bbHoistField.end()) {
+                vst.back() = it->second;
+                return;
+              }
               i64 sOff = (i64)offsetof(JSObject, inlineSlots) + (i64)sl * 8;
-              if (useHoistNumEpoch && !numEpochMutBefore[pc] && sl < 64 &&
-                  !(rt.shapes[ic->entries[0].shapeId].nonNumMask & (1ULL << sl)))
-                vst.back() = {ldOff(f, cur, hp, sOff, IT_F64, 8, false, TC_OBJ_SLOT), VK_NUM};
-              else
-                vst.back() = {ldOff(f, cur, hp, sOff, IT_W, 8, false, TC_OBJ_SLOT), VK_ANY};
+              VItem res = (useHoistNumEpoch && !numEpochMutBefore[pc] && sl < 64 &&
+                           !(rt.shapes[ic->entries[0].shapeId].nonNumMask & (1ULL << sl)))
+                              ? VItem{ldOff(f, cur, hp, sOff, IT_F64, 8, false, TC_OBJ_SLOT), VK_NUM}
+                              : VItem{ldOff(f, cur, hp, sOff, IT_W, 8, false, TC_OBJ_SLOT), VK_ANY};
+              bbHoistField[fkey] = res;
+              if (res.kind == VK_ANY && bbDenseArrObj == nullptr) {
+                bbDenseArrFKey = fkey;
+                bbDenseArrFBase = hp;
+                bbDenseArrFOff = sOff;
+              }
+              vst.back() = res;
+              return;
+            }
+            bbHoistField.clear();
+            bbDenseArrFKey = ~0ULL;
+            bbDenseArrFBase = nullptr;
+            bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+            if (!ic->mega && ic->count == 1 && ic->entries[0].kind == PK_PROTO && !shapeMutBefore[pc] &&
+                !protoMutBefore[pc] && useHoistProtoEpoch && vst.back().objSrc >= 0 &&
+                hoistedObjSid[(u32)vst.back().objSrc] == ic->entries[0].shapeId &&
+                hoistedObjProto[(u32)vst.back().objSrc] == ic->entries[0].proto &&
+                ic->entries[0].epoch == hoistProtoEpochSnap) {
+              vst.back() = {kW(f, cur, (i64)ic->entries[0].cachedVal), VK_ANY};
               return;
             }
             auto emitPureArg = [&](const BcInst& ai) -> Inst* {
@@ -43350,6 +44374,45 @@ struct JitLower {
               br(f, bSlow, bM);
               cur = bM;
               vst.back() = {phiN(f, bM, phiVals), VK_ANY};
+            } else if (ic->mega) {
+              Block *bChk = f->newBlock(nullptr), *bHit = f->newBlock(nullptr), *bOwn = f->newBlock(nullptr),
+                    *bProto = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+              condBr(f, cur, tagEq(f, cur, obj, TAG_OBJ), bChk, bSlow, 999);
+              Inst* p = ptrOf(f, bChk, obj);
+              Inst* fl = ldOff(f, bChk, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
+              Inst* sid = ld(f, bChk, p, IT_W, 4, false, TC_OBJ_SHAPE);
+              u32 pid = ic->propId;
+              Inst* hIdx = binC(f, bChk, Op::And,
+                                binC(f, bChk, Op::Xor, binC(f, bChk, Op::Mul, sid, (i64)2654435761u), (i64)(pid * 40503u)),
+                                (i64)JSRuntime::MEGA_GET_MASK);
+              Inst* me = elemPtr(f, bChk, kW(f, bChk, (i64)(uintptr_t)rt.megaGetCache.get()), hIdx, 5);
+              Inst* ok = binW(f, bChk, Op::And,
+                              flagMaskZero(f, bChk, fl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT),
+                              binW(f, bChk, Op::And,
+                                   binW(f, bChk, Op::Eq, ld(f, bChk, me, IT_W, 4, false, TC_HASH_DATA), sid),
+                                   binC(f, bChk, Op::Eq, ldOff(f, bChk, me, (i64)offsetof(JSRuntime::MegaGetEntry, pid), IT_W, 4, false, TC_HASH_DATA), (i64)pid)));
+              condBr(f, bChk, ok, bHit, bSlow, 950);
+              Inst* mk = ldOff(f, bHit, me, (i64)offsetof(JSRuntime::MegaGetEntry, kind), IT_W, 1, false, TC_HASH_DATA);
+              condBr(f, bHit, binC(f, bHit, Op::Eq, mk, PK_OWN), bOwn, bProto, 850);
+              Inst* msl = ldOff(f, bOwn, me, (i64)offsetof(JSRuntime::MegaGetEntry, slot), IT_W, 2, false, TC_HASH_DATA);
+              Inst* sp = ldOff(f, bOwn, p, (i64)offsetof(JSObject, slots), IT_W, 8, false, TC_OBJ_SLOTS_PTR);
+              Inst* rOwn = ld(f, bOwn, elemPtr(f, bOwn, sp, msl, 3), IT_W, 8, false, TC_OBJ_SLOT);
+              br(f, bOwn, bM);
+              Inst* pOk = binW(f, bProto, Op::And,
+                               binC(f, bProto, Op::Eq, mk, PK_PROTO),
+                               binW(f, bProto, Op::And,
+                                    binW(f, bProto, Op::Eq, ldOff(f, bProto, me, (i64)offsetof(JSRuntime::MegaGetEntry, proto), IT_W, 8, false, TC_HASH_DATA),
+                                         ldOff(f, bProto, p, (i64)offsetof(JSObject, proto), IT_W, 8, false, TC_OBJ_PROTO)),
+                                    binW(f, bProto, Op::Eq, ldOff(f, bProto, me, (i64)offsetof(JSRuntime::MegaGetEntry, epoch), IT_W, 4, false, TC_HASH_DATA),
+                                         ext32(f, bProto, Op::ZExt, ld(f, bProto, kW(f, bProto, (i64)(uintptr_t)&rt.protoEpoch), IT_W, 8, false, TC_EPOCH)))));
+              Block* bPHit = f->newBlock(nullptr);
+              condBr(f, bProto, pOk, bPHit, bSlow, 950);
+              Inst* rPr = ldOff(f, bPHit, me, (i64)offsetof(JSRuntime::MegaGetEntry, cachedVal), IT_W, 8, false, TC_HASH_DATA);
+              br(f, bPHit, bM);
+              Inst* rS = callH(f, bSlow, getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
+              br(f, bSlow, bM);
+              cur = bM;
+              vst.back() = {phi3(f, bM, rOwn, rPr, rS), VK_ANY};
             } else {
               vst.back() = {callH(f, cur, getH(H_GETP), {rtA, obj, kW(f, cur, (i64)(uintptr_t)ic)}), VK_ANY};
             }
@@ -43452,6 +44515,40 @@ struct JitLower {
               refreshHoistedArrs(bSlow);
               br(f, bSlow, bM);
               cur = bM;
+            } else if (!coldFb && ic->propId != rt.propSymHasInstance && ic->mega) {
+              Block *bChk = f->newBlock(nullptr), *bHit = f->newBlock(nullptr),
+                    *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+              condBr(f, cur, tagEq(f, cur, obj, TAG_OBJ), bChk, bSlow, 999);
+              Inst* p = ptrOf(f, bChk, obj);
+              Inst* fl = ldOff(f, bChk, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
+              Inst* sid = ld(f, bChk, p, IT_W, 4, false, TC_OBJ_SHAPE);
+              u32 pid = ic->propId;
+              Inst* hIdx = binC(f, bChk, Op::And,
+                                binC(f, bChk, Op::Xor, binC(f, bChk, Op::Mul, sid, (i64)2654435761u), (i64)(pid * 40503u)),
+                                (i64)JSRuntime::MEGA_SET_MASK);
+              Inst* ms = elemPtr(f, bChk, kW(f, bChk, (i64)(uintptr_t)rt.megaSetCache.get()), hIdx, 4);
+              Inst* ok = binW(f, bChk, Op::And,
+                              flagMaskZero(f, bChk, fl, OBJ_SLOW_SET),
+                              binW(f, bChk, Op::And,
+                                   binW(f, bChk, Op::Eq, ld(f, bChk, ms, IT_W, 4, false, TC_HASH_DATA), sid),
+                                   binC(f, bChk, Op::Eq, ldOff(f, bChk, ms, (i64)offsetof(JSRuntime::MegaSetEntry, pid), IT_W, 4, false, TC_HASH_DATA), (i64)pid)));
+              if (vval.kind != VK_NUM && vval.kind != VK_INT) {
+                Inst* nnOk = binW(f, bChk, Op::Or,
+                                  binC(f, bChk, Op::Ne, ldOff(f, bChk, ms, (i64)offsetof(JSRuntime::MegaSetEntry, nonNumOk), IT_W, 4, false, TC_HASH_DATA), 0),
+                                  isNumIR(f, bChk, val));
+                ok = binW(f, bChk, Op::And, ok, nnOk);
+              }
+              condBr(f, bChk, ok, bHit, bSlow, 950);
+              Inst* msl = ldOff(f, bHit, ms, (i64)offsetof(JSRuntime::MegaSetEntry, slot), IT_W, 4, false, TC_HASH_DATA);
+              Inst* sp = ldOff(f, bHit, p, (i64)offsetof(JSObject, slots), IT_W, 8, false, TC_OBJ_SLOTS_PTR);
+              st(f, bHit, elemPtr(f, bHit, sp, msl, 3), val, 8, TC_OBJ_SLOT);
+              if (valMayHeap)
+                stOff(f, bHit, p, (i64)offsetof(JSObject, flags), binC(f, bHit, Op::Or, fl, OBJ_HAS_HEAP), 4, TC_OBJ_FLAGS);
+              br(f, bHit, bM);
+              callH(f, bSlow, getH(jf->isStrict ? H_SETP_STRICT : H_SETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic), val});
+              refreshHoistedArrs(bSlow);
+              br(f, bSlow, bM);
+              cur = bM;
             } else {
               callH(f, cur, getH(jf->isStrict ? H_SETP_STRICT : H_SETP), {rtA, obj, kW(f, cur, (i64)(uintptr_t)ic), val});
               refreshHoistedArrs(cur);
@@ -43490,6 +44587,8 @@ struct JitLower {
               k = EK_ARR;
             Inst* obj = asBoxed(cur, vst.back());
             if (coldFb) {
+              bbHoistField.clear();
+              bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
               if (isSet) {
                 callH(f, cur, getH(jf->isStrict ? H_SETE_STRICT : H_SETE), {rtA, obj, asBoxed(cur, vidx), asBoxed(cur, vval), kW(f, cur, (i64)(uintptr_t)eic)});
                 refreshHoistedArrs(cur);
@@ -43506,6 +44605,10 @@ struct JitLower {
                 }
               }
               return;
+            }
+            if (k != EK_ARR && !(k == IC_UNINIT && jf->callCount == 0 && jf->totalBackedges == 0)) {
+              bbHoistField.clear();
+              bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
             }
             if (k <= TA_I8) {
               Block *bF = f->newBlock(nullptr), *bS = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
@@ -43565,38 +44668,102 @@ struct JitLower {
               vst.back() = isSet ? vval : VItem{phi2(f, bM, IT_W, rF, rS), retRawTaInt ? VK_INT_UNDEF : VK_ANY};
             } else if (k == EK_ARR || (k == IC_UNINIT && jf->callCount == 0 && jf->totalBackedges == 0)) {
               bool idxRawInt = (vidx.kind == VK_INT || vidx.kind == VK_INT_UNDEF);
+              bool useDenseCache = (!useHoistArr && bbDenseArrObj != nullptr && bbDenseArrObj == obj);
+              bool allowSparseSet = isSet && !useHoistArr && !useDenseCache && eic->sawSparse;
+              bool startDenseCache = false;
+              if (!useHoistArr && !useDenseCache && !allowSparseSet && !eic->sawSparse) {
+                for (u32 q = pc + 1; q < n && !leader[q] && q <= pc + 24; q++) {
+                  BcOp qop = code[q].op;
+                  if (qop == BcOp::GetElem || qop == BcOp::SetElem) {
+                    startDenseCache = true;
+                    break;
+                  }
+                  if (qop == BcOp::CallVal || qop == BcOp::CallMethod || qop == BcOp::Construct ||
+                      qop == BcOp::SetProp || qop == BcOp::Jmp || qop == BcOp::JmpFalse || qop == BcOp::JmpTrue ||
+                      qop == BcOp::JmpNotNullish || qop == BcOp::Switch || qop == BcOp::Ret || qop == BcOp::Throw)
+                    break;
+                }
+              }
               Block *bF = f->newBlock(nullptr), *bS = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
               Block* b2 = cur;
-              Inst* g1 = useHoistArr ? ((idxRawInt || vidx.kind == VK_NUM) ? nullptr : isNumIR(f, cur, vidx.val))
-                                     : ((idxRawInt || vidx.kind == VK_NUM) ? tagEq(f, cur, obj, TAG_ARR)
-                                                                           : binW(f, cur, Op::And, tagEq(f, cur, obj, TAG_ARR), isNumIR(f, cur, vidx.val)));
+              Inst* g1 = (useHoistArr || useDenseCache)
+                             ? ((idxRawInt || vidx.kind == VK_NUM) ? nullptr : isNumIR(f, cur, vidx.val))
+                             : ((idxRawInt || vidx.kind == VK_NUM) ? tagEq(f, cur, obj, TAG_ARR)
+                                                                   : binW(f, cur, Op::And, tagEq(f, cur, obj, TAG_ARR), isNumIR(f, cur, vidx.val)));
               if (g1) {
                 b2 = f->newBlock(nullptr);
                 condBr(f, cur, g1, b2, bS, 999);
               }
-              Inst* p = useHoistArr ? nullptr : ptrOf(f, b2, obj);
+              Inst* p = useHoistArr ? nullptr : (useDenseCache ? bbDenseArrPtr : ptrOf(f, b2, obj));
               Inst* ii = idxRawInt ? vidx.val : fToI(f, b2, asF64(b2, vidx));
               Inst* len = useHoistArr
                               ? ((b2 == cur && bbArrLen[(u32)taSrc]) ? bbArrLen[(u32)taSrc]
                                                                      : ld(f, b2, arrLenSlots[(u32)taSrc], IT_W, 8, false, TC_LOCAL_W))
-                              : ldOff(f, b2, p, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
+                              : (useDenseCache ? bbDenseArrLen : ldOff(f, b2, p, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR));
               if (useHoistArr && b2 == cur)
                 bbArrLen[(u32)taSrc] = len;
+              bool useHoistArrNum = useHoistArr && hoistedArrNum[(u32)taSrc];
+              bool valMayNonNum = isSet && vval.kind != VK_NUM && vval.kind != VK_INT &&
+                                  !(vval.kind == VK_ANY && vval.val && vval.val->op == Op::Const && isNum((JSVal)vval.val->imm));
               Inst* inBnd = binW(f, b2, Op::LtU, ii, len);
+              if (useHoistArrNum && valMayNonNum)
+                inBnd = binW(f, b2, Op::And, inBnd, isNumIR(f, b2, asBoxed(b2, vval)));
               Inst* afl = nullptr;
-              bool allowSparseSet = isSet && !useHoistArr && eic->sawSparse;
-              if (!useHoistArr) {
+              if (!useHoistArr && !useDenseCache) {
                 afl = ldOff(f, b2, p, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
-                u32 mask = isSet ? (allowSparseSet ? (ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_BIG_SPARSE | ARR_VAL_CACHED)
-                                                   : (ARR_FROZEN | ARR_SPARSE | ARR_BIG_SPARSE | ARR_VAL_CACHED))
-                                 : ARR_BIG_SPARSE;
+                u32 mask = (isSet || startDenseCache)
+                               ? (allowSparseSet ? (ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_BIG_SPARSE | ARR_VAL_CACHED)
+                                                 : (ARR_FROZEN | ARR_SPARSE | ARR_BIG_SPARSE | ARR_VAL_CACHED))
+                               : ARR_BIG_SPARSE;
                 inBnd = binW(f, b2, Op::And, inBnd, flagMaskZero(f, b2, afl, mask));
               }
               condBr(f, b2, inBnd, bF, bS, 999);
               Inst* dp = useHoistArr
                              ? (bbArrData[(u32)taSrc] ? bbArrData[(u32)taSrc] : ld(f, bF, arrDataSlots[(u32)taSrc], IT_W, 8, false, TC_LOCAL_W))
-                             : ld(f, bF, p, IT_W, 8, false, TC_ARR_HDR);
+                             : (useDenseCache ? bbDenseArrData : ld(f, bF, p, IT_W, 8, false, TC_ARR_HDR));
               Inst* addr = elemPtr(f, bF, dp, ii, 3);
+              bool retHoistNumF64 = false;
+              if (!isSet && useHoistArrNum && !rt.hasAnyBigInt) {
+                retHoistNumF64 = (pc + 1 < n && !leader[pc + 1] && code[pc + 1].op == BcOp::BinOp &&
+                                  code[pc + 1].imm >= B_SUB && code[pc + 1].imm <= B_USHR) ||
+                                 (pc + 2 < n && !leader[pc + 1] && !leader[pc + 2] && code[pc + 1].op == BcOp::PushNum &&
+                                  code[pc + 2].op == BcOp::BinOp && code[pc + 2].imm >= B_SUB && code[pc + 2].imm <= B_USHR);
+                if (!retHoistNumF64 && taSrc >= 0 && taSrc < 32 && (entryNumArrMask & (1u << taSrc))) {
+                  u32 cp = findBlockConsumer(jf, leader, pc);
+                  if (cp < n) {
+                    const BcInst& cb = code[cp];
+                    if (cb.op == BcOp::BinOp && ((cb.imm >= B_SUB && cb.imm <= B_USHR) || (cb.imm >= B_LT && cb.imm <= B_GE)))
+                      retHoistNumF64 = true;
+                    else if (cb.op == BcOp::UnOp && (cb.imm == U_NEG || isUnPos(cb.imm) || cb.imm == U_BNOT))
+                      retHoistNumF64 = true;
+                    else if (cb.op == BcOp::Math)
+                      retHoistNumF64 = true;
+                    else if (cb.op == BcOp::StoreLocal && numLoc[cb.imm])
+                      retHoistNumF64 = true;
+                    else if (cb.op == BcOp::BinOp && cb.imm == B_ADD) {
+                      if (cp == pc + 1 && vst.size() >= 2 && (vst[vst.size() - 2].kind == VK_NUM || vst[vst.size() - 2].kind == VK_INT)) {
+                        retHoistNumF64 = true;
+                      } else {
+                        u32 q2 = cp;
+                        for (int hop = 0; hop < 4 && q2 < n; hop++) {
+                          q2 = findBlockConsumer(jf, leader, q2);
+                          if (q2 >= n)
+                            break;
+                          const BcInst& c2 = code[q2];
+                          if ((c2.op == BcOp::BinOp && ((c2.imm >= B_SUB && c2.imm <= B_USHR) || (c2.imm >= B_LT && c2.imm <= B_GE))) ||
+                              (c2.op == BcOp::UnOp && (c2.imm == U_NEG || isUnPos(c2.imm) || c2.imm == U_BNOT)) ||
+                              c2.op == BcOp::Math || (c2.op == BcOp::StoreLocal && numLoc[c2.imm])) {
+                            retHoistNumF64 = true;
+                            break;
+                          }
+                          if (!(c2.op == BcOp::BinOp && c2.imm == B_ADD))
+                            break;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
               Inst* rF = nullptr;
               if (isSet) {
                 Block* bWr = bF;
@@ -43613,27 +44780,67 @@ struct JitLower {
                   stOff(f, bHole, p, (i64)offsetof(JSArray, flags), nfl, 4, TC_ARR_HDR);
                   br(f, bHole, bWr);
                 }
-                st(f, bWr, addr, asBoxed(bWr, vval), 8, TC_ARR_DATA);
-                if (vitemMayBeHeap(vval)) {
-                  Inst* flA = binC(f, bWr, Op::Add, useHoistArr ? ptrOf(f, bWr, obj) : p, (i64)offsetof(JSArray, flags));
-                  st(f, bWr, flA, binC(f, bWr, Op::Or, ld(f, bWr, flA, IT_W, 4, false, TC_ARR_HDR), ARR_HAS_HEAP), 4, TC_ARR_HDR);
+                Inst* svBox = asBoxed(bWr, vval);
+                st(f, bWr, addr, svBox, 8, TC_ARR_DATA);
+                if (!useHoistArrNum) {
+                  u32 setFl = vitemMayBeHeap(vval) ? (ARR_HAS_HEAP | ARR_HAS_NON_NUM) : (valMayNonNum ? ARR_HAS_NON_NUM : 0u);
+                  if (setFl) {
+                    Inst* flA = binC(f, bWr, Op::Add, useHoistArr ? ptrOf(f, bWr, obj) : p, (i64)offsetof(JSArray, flags));
+                    Inst* curFl = ld(f, bWr, flA, IT_W, 4, false, TC_ARR_HDR);
+                    Inst* newFl = sel(f, bWr, isNumIR(f, bWr, svBox), curFl, binC(f, bWr, Op::Or, curFl, setFl));
+                    st(f, bWr, flA, newFl, 4, TC_ARR_HDR);
+                  }
                 }
                 bF = bWr;
                 br(f, bF, bM);
               } else {
-                rF = ld(f, bF, addr, IT_W, 8, false, TC_ARR_DATA);
-                if (!useHoistArr)
+                rF = ld(f, bF, addr, retHoistNumF64 ? IT_F64 : IT_W, 8, false, TC_ARR_DATA);
+                if (!useHoistArr && !useDenseCache && !startDenseCache)
                   condBr(f, bF, binC(f, bF, Op::Ne, rF, (i64)JS_HOLE), bM, bS, 999);
                 else
                   br(f, bF, bM);
               }
               Inst* rS = isSet ? callH(f, bS, getH(jf->isStrict ? H_SETE_STRICT : H_SETE), {rtA, obj, asBoxed(bS, vidx), asBoxed(bS, vval), kW(f, bS, (i64)(uintptr_t)eic)})
                                : callH(f, bS, getH(H_GETE), {rtA, obj, asBoxed(bS, vidx), kW(f, bS, (i64)(uintptr_t)eic)});
-              if (isSet && !hoistedArrList.empty())
-                refreshHoistedArrs(bS);
+              if (retHoistNumF64)
+                rS = callH(f, bS, getH(H_TONUM), {rtA, rS}, IT_F64);
+              if (isSet && !hoistedArrList.empty()) {
+                if (hoistedArrList.size() <= 2) {
+                  refreshHoistedArrs(bS);
+                } else {
+                  for (u32 hj : hoistedArrList) {
+                    st(f, bS, arrLenSlots[hj], kW(f, bS, 0), 8, TC_LOCAL_W);
+                    bbArrLen[hj] = nullptr;
+                    bbArrData[hj] = nullptr;
+                  }
+                }
+              }
+              Inst* zeroS = (startDenseCache || useDenseCache) ? kW(f, bS, 0) : nullptr;
+              bool trackF = (startDenseCache || useDenseCache) && bbDenseArrFBase != nullptr &&
+                            bbHoistField.count(bbDenseArrFKey) && bbHoistField[bbDenseArrFKey].val == obj;
+              Inst* rldF = trackF ? ldOff(f, bS, bbDenseArrFBase, bbDenseArrFOff, IT_W, 8, false, TC_OBJ_SLOT) : nullptr;
               br(f, bS, bM);
               cur = bM;
-              vst.back() = isSet ? vval : VItem{phi2(f, bM, IT_W, rF, rS), VK_ANY};
+              bbHoistField.clear();
+              if (startDenseCache) {
+                Inst* mergedObj = trackF ? phi2(f, bM, IT_W, obj, rldF) : obj;
+                if (trackF)
+                  bbHoistField[bbDenseArrFKey] = {mergedObj, VK_ANY};
+                bbDenseArrObj = mergedObj;
+                bbDenseArrPtr = phi2(f, bM, IT_W, p, zeroS);
+                bbDenseArrLen = phi2(f, bM, IT_W, len, zeroS);
+                bbDenseArrData = phi2(f, bM, IT_W, dp, zeroS);
+              } else if (useDenseCache) {
+                if (trackF) {
+                  Inst* mergedObj = phi2(f, bM, IT_W, obj, rldF);
+                  bbHoistField[bbDenseArrFKey] = {mergedObj, VK_ANY};
+                  bbDenseArrObj = mergedObj;
+                }
+                bbDenseArrLen = phi2(f, bM, IT_W, len, zeroS);
+              } else {
+                bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+              }
+              vst.back() = isSet ? vval : VItem{phi2(f, bM, retHoistNumF64 ? IT_F64 : IT_W, rF, rS), retHoistNumF64 ? VK_NUM : VK_ANY};
             } else if (k == EK_DICT && (!isSet || !(rt.objProto->flags & OBJ_HAS_ACC))) {
               Inst* key = asBoxed(cur, vidx);
               Block *b2 = f->newBlock(nullptr), *b3 = f->newBlock(nullptr),
@@ -44164,8 +45371,11 @@ struct JitLower {
                   condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_VAL_CACHED | ARR_BIG_SPARSE), bMut, bSlow, 999);
                   condBr(f, bMut, binW(f, bMut, Op::LtU, alen, acap), bFast, bGrow, 999);
                   st(f, bFast, elemPtr(f, bFast, ld(f, bFast, ap, IT_W, 8, false, TC_ARR_HDR), alen, 3), args[0], 8, TC_ARR_DATA);
-                  if (vitemMayBeHeap(argItems[0]))
-                    stOff(f, bFast, ap, (i64)offsetof(JSArray, flags), binC(f, bFast, Op::Or, fl, ARR_HAS_HEAP), 4, TC_ARR_HDR);
+                  if (vitemMayBeHeap(argItems[0]) || (argItems[0].kind != VK_NUM && argItems[0].kind != VK_INT)) {
+                    u32 setFl = vitemMayBeHeap(argItems[0]) ? (ARR_HAS_HEAP | ARR_HAS_NON_NUM) : ARR_HAS_NON_NUM;
+                    Inst* nfl = sel(f, bFast, isNumIR(f, bFast, args[0]), fl, binC(f, bFast, Op::Or, fl, setFl));
+                    stOff(f, bFast, ap, (i64)offsetof(JSArray, flags), nfl, 4, TC_ARR_HDR);
+                  }
                   Inst* nlen = binC(f, bFast, Op::Add, alen, 1);
                   stOff(f, bFast, ap, (i64)offsetof(JSArray, len), nlen, 4, TC_ARR_HDR);
                   Inst* rF = bitcastW(f, bFast, iToF(f, bFast, nlen));
@@ -44647,7 +45857,7 @@ struct JitLower {
                   }
                   return bc;
                 }
-                if (canPeelSelf && !isMeth && tp == jf && dt.be && dt.be->fixedArity && !dt.be->hasOsrParam) {
+                if (canPeelSelf && (!isMeth || tv == thisA) && tp == jf && dt.be && dt.be->fixedArity && !dt.be->hasOsrParam) {
                   std::vector<Inst*> inArgs(tp->nparams), inNumArgs(tp->nparams, nullptr);
                   for (u32 k = 0; k < tp->nparams; k++) {
                     inArgs[k] = (k < argc) ? args[k] : kW(f, blk, (i64)JS_UNDEF);
@@ -44996,7 +46206,7 @@ struct JitLower {
                 if (doAlloc) {
                   u32 r = fillRoots(blk, vst.size());
                   stOff(f, blk, rootBufSlot, (i64)r * 8, obj, 8, TC_GC_STATE);
-                  if (deferGcFrame) {
+                  if (deferGcFrame || !needsFastGc) {
                     gcTopAddr = kW(f, blk, (i64)(uintptr_t)&rt.gcTop);
                     prevGc = ld(f, blk, gcTopAddr, IT_W, 8, false, TC_GC_STATE);
                     stOff(f, blk, gcFrameSlot, (i64)offsetof(GcFrame, prev), prevGc, 8, TC_GC_STATE);
@@ -45203,6 +46413,54 @@ struct JitLower {
           term = true;
           break;
         }
+        case BcOp::Switch: {
+          const SwitchTable& sw = jf->switches[in.imm];
+          auto cv = vst.back();
+          vst.pop_back();
+          flushVst();
+          Block* bDef = tgtFor(pc, sw.defPc);
+          Block* bSw = cur;
+          Inst* iv = nullptr;
+          if (cv.kind == VK_INT) {
+            iv = cv.val;
+          } else {
+            Block* bNum = cur;
+            if (cv.kind != VK_NUM) {
+              bNum = f->newBlock(nullptr);
+              Inst* okNum = (cv.kind == VK_INT_UNDEF) ? binC(f, cur, Op::Ne, cv.val, (i64)JS_UNDEF) : isNumIR(f, cur, cv.val);
+              condBr(f, cur, okNum, bNum, bDef, 999);
+            }
+            if (cv.kind == VK_INT_UNDEF) {
+              iv = cv.val;
+              bSw = bNum;
+            } else {
+              Inst* fv = (cv.kind == VK_NUM) ? cv.val : bitcastF(f, bNum, cv.val);
+              iv = fToI(f, bNum, fv);
+              bSw = f->newBlock(nullptr);
+              condBr(f, bNum, bin(f, bNum, Op::FEq, IT_W, iToF(f, bNum, iv), fv), bSw, bDef, 999);
+            }
+          }
+          std::vector<Inst*> swKeys;
+          std::vector<Block*> swTgts;
+          swKeys.reserve(sw.targets.size());
+          swTgts.reserve(sw.targets.size());
+          for (size_t k = 0; k < sw.targets.size(); k++) {
+            if (sw.targets[k] == sw.defPc)
+              continue;
+            swKeys.push_back(kW(f, bSw, (i64)sw.minVal + (i64)k));
+            swTgts.push_back(tgtFor(pc, sw.targets[k]));
+          }
+          Inst* swI = f->emitEnd(bSw, Op::Switch, IT_VOID, IRFunc::zeroLoc, iv);
+          bSw->succs.push(bDef);
+          bDef->preds.push(bSw);
+          for (size_t k = 0; k < swKeys.size(); k++) {
+            addArg(swI, swKeys[k]);
+            bSw->succs.push(swTgts[k]);
+            swTgts[k]->preds.push(bSw);
+          }
+          term = true;
+          break;
+        }
         case BcOp::Throw:
           callH(f, cur, getH(H_THROW), {rtA, asBoxed(cur, vst.back())});
           emitRet(cur, kW(f, cur, (i64)JS_UNDEF));
@@ -45316,7 +46574,10 @@ struct JitLower {
         return false;
       if (in.op == BcOp::Jmp)
         pushD(in.imm, d);
-      else if (in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
+      else if (in.op == BcOp::Switch) {
+        for (u32 t : root->switches[in.imm].uniqueTargets)
+          pushD(t, d - 1);
+      } else if (in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
         pushD(in.imm, d - 1);
         pushD(pc + 1, d - 1);
       } else if (in.op != BcOp::Ret && in.op != BcOp::Throw) {
@@ -45326,12 +46587,12 @@ struct JitLower {
   } else if (osrPc == UINT32_MAX) {
     if (!asyncOnly && root->code.size() > 4096u) {
       root->jitTried = true;
-      if (root->code.size() <= 16384u && asyncJit.enabled && !verifyIr && !dumpIr)
+      if (root->code.size() <= 24576u && asyncJit.enabled && !verifyIr && !dumpIr)
         return jitCompileBatch(root, UINT32_MAX, true, 1);
       return false;
     }
     root->jitTried = true;
-    if (root->code.size() > 16384u)
+    if (root->code.size() > 24576u)
       return false;
   }
   if (!jitTarget)
@@ -45355,13 +46616,15 @@ struct JitLower {
           return true;
     return false;
   };
+  bool largeRoot = !isGenRoot && osrPc == UINT32_MAX && root->code.size() > 350u;
   auto tryAdd = [&](JSVal v) {
     if (!isTag(v, TAG_FUNC))
       return;
     JSProto* cp = asPtr<JSClosure>(v)->proto;
     if (!cp || cp->hasTry || cp->isAsync || cp->isGen)
       return;
-    bool pullIn = !cp->jitEntry || (cp->code.size() <= 48 && !cp->hasLoops && !isSelfRec(cp));
+    bool tinyLeaf = (cp->code.size() <= 48 && !cp->hasLoops && !isSelfRec(cp));
+    bool pullIn = largeRoot ? tinyLeaf : (!cp->jitEntry || tinyLeaf);
     if (!inBatch.count(cp) && batch.size() < maxBatch && batchCode + cp->code.size() <= 1536u && pullIn) {
       inBatch.insert(cp);
       batch.push_back(cp);
@@ -45413,10 +46676,51 @@ struct JitLower {
     }
     return false;
   };
+  auto computeMustThrow = [](const JSProto* p) -> std::vector<u8> {
+    u32 n = (u32)p->code.size();
+    std::vector<u8> mt(n, 0);
+    if (p->hasTry || n == 0)
+      return mt;
+    for (u32 pc = 0; pc < n; pc++)
+      if (p->code[pc].op == BcOp::Throw)
+        mt[pc] = 1;
+    for (bool chg = true; chg;) {
+      chg = false;
+      for (int pc = (int)n - 1; pc >= 0; pc--) {
+        if (mt[(u32)pc])
+          continue;
+        const BcInst& in = p->code[(u32)pc];
+        bool t = false;
+        if (in.op == BcOp::Jmp)
+          t = (in.imm < n && mt[in.imm]);
+        else if (in.op == BcOp::Switch) {
+          t = !p->switches[in.imm].uniqueTargets.empty();
+          for (u32 tg : p->switches[in.imm].uniqueTargets)
+            if (tg >= n || !mt[tg]) {
+              t = false;
+              break;
+            }
+        } else if (in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish)
+          t = (in.imm < n && mt[in.imm] && (u32)pc + 1 < n && mt[(u32)pc + 1]);
+        else if (in.op != BcOp::Ret && in.op != BcOp::Throw)
+          t = ((u32)pc + 1 < n && mt[(u32)pc + 1]);
+        if (t) {
+          mt[(u32)pc] = 1;
+          chg = true;
+        }
+      }
+    }
+    return mt;
+  };
+  std::unordered_map<const JSProto*, std::vector<u8>> mustThrowMap;
   auto directAlloc = [&](const JSProto* p) {
-    if (p->sawStrAdd)
+    if (p->sawStrAdd || p->hasTry)
       return true;
-    for (const BcInst& in : p->code) {
+    const auto& mt = (mustThrowMap[p] = computeMustThrow(p));
+    for (u32 pc = 0; pc < (u32)p->code.size(); pc++) {
+      if (mt[pc])
+        continue;
+      const BcInst& in = p->code[pc];
       if (in.op == BcOp::NewObj || in.op == BcOp::NewArr || in.op == BcOp::NewTyped ||
           in.op == BcOp::Closure || in.op == BcOp::AllocUpval || in.op == BcOp::Construct ||
           in.op == BcOp::CollectRest || in.op == BcOp::MakeArguments || in.op == BcOp::CallSpread ||
@@ -45449,7 +46753,14 @@ struct JitLower {
     for (JSProto* p : batch) {
       if (canAlloc[p])
         continue;
-      for (const CallIC& cic : p->callICs) {
+      const auto& mt = mustThrowMap[p];
+      for (u32 pc = 0; pc < (u32)p->code.size(); pc++) {
+        if (!mt.empty() && mt[pc])
+          continue;
+        const BcInst& bi = p->code[pc];
+        if (bi.op != BcOp::CallVal && bi.op != BcOp::CallMethod && bi.op != BcOp::Construct)
+          continue;
+        const CallIC& cic = p->callICs[bi.imm];
         if (cic.mega || cic.count == 0) {
           canAlloc[p] = true;
           chg = true;
@@ -45496,8 +46807,12 @@ struct JitLower {
   };
   std::unordered_map<JSProto*, bool> noShapeMut;
   for (JSProto* p : batch) {
-    bool ok = true;
-    for (const BcInst& in : p->code) {
+    bool ok = !p->hasTry;
+    const auto& mt = mustThrowMap[p];
+    for (u32 pc = 0; ok && pc < (u32)p->code.size(); pc++) {
+      if (!mt.empty() && mt[pc])
+        continue;
+      const BcInst& in = p->code[pc];
       if (in.op == BcOp::DelProp || in.op == BcOp::DefAccessor || in.op == BcOp::DefAccessorDyn ||
           in.op == BcOp::CopyProps || in.op == BcOp::SetClassProto || in.op == BcOp::DelElem ||
           in.op == BcOp::CallSpread || in.op == BcOp::CallSuper || in.op == BcOp::Construct ||
@@ -45527,7 +46842,14 @@ struct JitLower {
     for (JSProto* p : batch) {
       if (!noShapeMut[p])
         continue;
-      for (const CallIC& cic : p->callICs) {
+      const auto& mt = mustThrowMap[p];
+      for (u32 pc = 0; pc < (u32)p->code.size(); pc++) {
+        if (!mt.empty() && mt[pc])
+          continue;
+        const BcInst& bi = p->code[pc];
+        if (bi.op != BcOp::CallVal && bi.op != BcOp::CallMethod && bi.op != BcOp::Construct)
+          continue;
+        const CallIC& cic = p->callICs[bi.imm];
         if (cic.mega || cic.count == 0) {
           noShapeMut[p] = false;
           chg = true;
@@ -45837,6 +47159,10 @@ struct JitLower {
   bool isNumericLoopBatch = !isDecisionTree && anyLoops && batch.size() <= 3 &&
                             root->hasLoops && !root->elemICs.empty() && root->callICs.size() <= 8u &&
                             totalBlocks <= 450u && maxFuncBlocks <= 420u;
+  bool allNoAllocBatch = true;
+  for (auto& [p, en, fnName, pAlloc] : entries)
+    if (pAlloc)
+      allNoAllocBatch = false;
   bool isDispatchBatch = false;
   if (isDecisionTree) {
     opt.optLevel = 1;
@@ -45849,7 +47175,7 @@ struct JitLower {
     opt.noLoopVec = true;
     if (jl.usedSpmdLoop)
       opt.jitFast = true;
-  } else if (totalBlocks <= (jl.usedFloatUnboxedLoop ? 124u : (jl.usedUnboxedLoop ? 80u : 120u))) {
+  } else if (totalBlocks <= (jl.usedFloatUnboxedLoop ? 124u : (jl.usedUnboxedLoop ? 80u : ((allNoAllocBatch && batch.size() <= 4) ? 180u : 120u)))) {
     opt.optLevel = 2;
     opt.optSize = 0;
     if ((jl.usedUnboxedLoop || jl.usedFloatUnboxedLoop) && maxFuncBlocks >= 60u) {
@@ -45871,8 +47197,8 @@ struct JitLower {
   } else if (totalBlocks <= (jl.usedUnboxedLoop ? 400u : 1000u) && maxFuncBlocks <= 260u) {
     opt.optLevel = 2;
     isDispatchBatch = !jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop && !jl.usedSpmdLoop && !jl.usedVec2ObjLoop;
-    opt.optSize = (isDispatchBatch && totalBlocks > 300u) ? 2 : 1;
-    opt.jitFast = isDispatchBatch && totalBlocks > 120u;
+    opt.optSize = (isDispatchBatch && totalBlocks > 300u && !(allNoAllocBatch && anyLoops && maxFuncBlocks <= 160u)) ? 2 : 1;
+    opt.jitFast = isDispatchBatch && totalBlocks > 120u && !(allNoAllocBatch && anyLoops && maxFuncBlocks <= 160u);
     if (!jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop)
       opt.unroll = 0;
   } else {
