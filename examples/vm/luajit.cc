@@ -685,6 +685,7 @@ enum IntrinId : u8 {
   IN_SQRT,
   IN_ABS,
   IN_FLOOR,
+  IN_CEIL,
   IN_SIN,
   IN_COS,
   IN_MIN,
@@ -1514,171 +1515,16 @@ struct ErrFrame {
   bool caughtByThreadPcall = false;
 };
 
-struct alignas(64) TableChunkHdr {
-  u32 hasMarked;
-  u32 hasHeap;
-  u32 bumpUsed;
-  u32 chunkIdx;
-  u32 pad[12];
-};
+using TableSlabPool = VmAlignedSlabPool<LuaTable, 262144u, true>;
+using TableChunkHdr = TableSlabPool::ChunkHdr;
 static_assert(sizeof(TableChunkHdr) == 64, "TableChunkHdr must be 64 bytes");
-
-struct TableSlabPool {
-  static constexpr size_t ALIGN = 262144u;                        // 256 KB
-  static constexpr size_t CHUNK = ALIGN / sizeof(LuaTable) - 1u;  // 4095 tables per chunk
-  std::vector<TableChunkHdr*> chunks;
-  std::vector<u8> chunkEmpty;
-  std::vector<size_t> emptyChunks;
-  LuaTable* freeList = nullptr;
-  size_t live = 0;
-
-  static inline TableChunkHdr* chunkOf(LuaTable* t) {
-    return (TableChunkHdr*)((uintptr_t)t & ~(ALIGN - 1u));
-  }
-  static inline LuaTable* tablesOf(TableChunkHdr* h) { return (LuaTable*)(h + 1); }
-  static inline void markDirty(LuaTable* t) { chunkOf(t)->hasHeap = 1; }
-  static inline void markChunk(LuaTable* t) { chunkOf(t)->hasMarked = 1; }
-  static constexpr size_t chunkSize() { return CHUNK; }
-
-  ~TableSlabPool() {
-    for (TableChunkHdr* h : chunks)
-      std::free(h);
-  }
-
-  LuaTable* allocChunk() {
-    if (!emptyChunks.empty()) {
-      size_t idx = emptyChunks.back();
-      emptyChunks.pop_back();
-      chunkEmpty[idx] = 0;
-      TableChunkHdr* h = chunks[idx];
-      h->hasMarked = 0;
-      h->bumpUsed = 0;
-      return tablesOf(h);
-    }
-    void* raw = nullptr;
-    if (posix_memalign(&raw, ALIGN, ALIGN) != 0 || !raw)
-      return nullptr;
-    std::memset(raw, 0, ALIGN);
-    TableChunkHdr* h = (TableChunkHdr*)raw;
-    h->chunkIdx = (u32)chunks.size();
-    chunks.push_back(h);
-    chunkEmpty.push_back(0);
-    return tablesOf(h);
-  }
-
-  template <class Fn>
-  void forEachChunk(Fn&& fn) {
-    for (size_t ci = 0; ci < chunks.size(); ci++)
-      if (!chunkEmpty[ci])
-        fn(tablesOf(chunks[ci]), chunks[ci]->bumpUsed);
-  }
-
-  template <class FinalizeFn>
-  void sweepBumpable(u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize) {
-    freeList = nullptr;
-    size_t totalLive = 0;
-    for (size_t ci = 0; ci < chunks.size(); ci++) {
-      if (chunkEmpty[ci])
-        continue;
-      TableChunkHdr* h = chunks[ci];
-      if (!h->hasMarked && !h->hasHeap) {
-        h->bumpUsed = 0;
-        chunkEmpty[ci] = 1;
-        emptyChunks.push_back(ci);
-        continue;
-      }
-      LuaTable* c = tablesOf(h);
-      u32 limit = h->bumpUsed;
-      size_t chunkLive = 0;
-      bool stillHeap = false;
-      for (u32 i = 0; i < limit; i++) {
-        if (i + 4 < limit)
-          __builtin_prefetch(&c[i + 4], 1, 0);
-        LuaTable& o = c[i];
-        u32 fl = o.flags;
-        if (!(fl & liveMask)) {
-          if (chunkLive) {
-            o.nextFree = freeList;
-            freeList = &o;
-            stillHeap = true;
-          } else if (o.metatable) {
-            o.metatable = nullptr;
-          }
-          continue;
-        }
-        if (fl & keepMask) {
-          o.flags = (u16)(fl & ~clearMask);
-          if (fl & (TF_HAS_HEAP | TF_HAS_META | TF_PROTO))
-            stillHeap = true;
-          if (!chunkLive && i) {
-            for (u32 j = 0; j < i; j++) {
-              c[j].nextFree = freeList;
-              freeList = &c[j];
-            }
-            stillHeap = true;
-          }
-          chunkLive++;
-        } else {
-          finalize(o);
-          o.flags = 0;
-          if (chunkLive) {
-            o.nextFree = freeList;
-            freeList = &o;
-            stillHeap = true;
-          }
-        }
-      }
-      h->hasMarked = 0;
-      totalLive += chunkLive;
-      if (chunkLive == 0) {
-        h->hasHeap = 0;
-        h->bumpUsed = 0;
-        chunkEmpty[ci] = 1;
-        emptyChunks.push_back(ci);
-      } else {
-        if (limit < CHUNK) {
-          for (u32 i = limit; i < CHUNK; i++) {
-            c[i].nextFree = freeList;
-            freeList = &c[i];
-          }
-          h->bumpUsed = (u32)CHUNK;
-          stillHeap = true;
-        }
-        h->hasHeap = stillHeap ? 1u : 0u;
-      }
-    }
-    live = totalLive;
-  }
-};
 
 struct Slot8Pool {
   static constexpr size_t BLOCK_SLOTS = 8;
   static constexpr size_t CHUNK_BLOCKS = 1024;
-  std::vector<u64*> chunks;
-  void* freeList = nullptr;
-
-  ~Slot8Pool() {
-    for (u64* c : chunks)
-      std::free(c);
-  }
-  u64* alloc() {
-    if (!freeList) {
-      u64* c = (u64*)std::malloc(CHUNK_BLOCKS * BLOCK_SLOTS * sizeof(u64));
-      chunks.push_back(c);
-      for (size_t i = 0; i < CHUNK_BLOCKS; i++) {
-        void* p = c + i * BLOCK_SLOTS;
-        *(void**)p = freeList;
-        freeList = p;
-      }
-    }
-    void* p = freeList;
-    freeList = *(void**)p;
-    return (u64*)p;
-  }
-  void free(u64* p) {
-    *(void**)p = freeList;
-    freeList = p;
-  }
+  VmBucketPool<1> pool;
+  inline u64* alloc() { return reinterpret_cast<u64*>(pool.allocFreeList(0, BLOCK_SLOTS * sizeof(u64), CHUNK_BLOCKS)); }
+  inline void free(u64* p) { pool.freeBucket(0, p); }
 };
 
 struct VM {
@@ -2389,23 +2235,31 @@ struct VM {
             qc = gcMarkCap;
           }
           for (u32 i = 0; i < len; i++) {
+            if (i + 4 < len) {
+              u64 v4 = arr[i + 4];
+              if (isTbl(v4))
+                __builtin_prefetch(asTbl(v4), 0, 1);
+            }
             u64 v = arr[i];
             if (v < TAG_TBL)
               continue;
             if (isTbl(v)) {
               LuaTable* ch = asTbl(v);
-              __builtin_prefetch(ch, 0, 1);
               u32 cfl = ch->flags;
               if (!(cfl & TF_MARKED)) {
                 ch->flags = (u16)(cfl | TF_MARKED);
                 TableSlabPool::markChunk(ch);
                 if (!((cfl & (TF_NUM_MODE | TF_BOOL_MODE | TF_INT_MODE)) && !ch->metatable && !ch->extra &&
                       !(cfl & TF_HAS_KEY0) && ((cfl & TF_INLINE_ARR) || !ch->slots))) {
+                  if (!(cfl & (TF_NUM_MODE | TF_BOOL_MODE | TF_INT_MODE)) && ch->boxArr)
+                    __builtin_prefetch(ch->boxArr, 0, 1);
                   if (next)
                     qd[qs++] = next;
                   next = ch;
                 }
               }
+            } else if (isStr(v)) {
+              asStr(v)->flags |= 1u;
             } else {
               gcMarkLen = qs;
               markVal(v);
@@ -2427,7 +2281,11 @@ struct VM {
             u64* sl = cur->slots;
             for (u32 i = 0; i < ns; i++) {
               u64 v = sl[i];
-              if (v >= TAG_TBL)
+              if (v < TAG_TBL)
+                continue;
+              if (isStr(v))
+                asStr(v)->flags |= 1u;
+              else
                 markVal(v);
             }
           }
@@ -2488,10 +2346,7 @@ struct VM {
   void syncTblBump() {
     if (tblBumpStart) {
       tblPool.live += (size_t)(tblBump - tblBumpStart);
-      TableChunkHdr* h = TableSlabPool::chunkOf(tblBumpStart);
-      u32 endIdx = (u32)(tblBump - TableSlabPool::tablesOf(h));
-      if (endIdx > h->bumpUsed)
-        h->bumpUsed = endIdx;
+      TableSlabPool::syncBump(tblBumpStart, tblBump);
       tblBump = tblBumpStart = tblBumpEnd = nullptr;
     }
   }
@@ -2510,13 +2365,8 @@ struct VM {
       tblBumpEnd = c + take;
       return c;
     }
-    if (tblPool.freeList && budget < CHUNK) {
-      LuaTable* t = tblPool.freeList;
-      tblPool.freeList = t->nextFree;
-      t->nextFree = nullptr;
-      tblPool.live++;
-      return t;
-    }
+    if (tblPool.freeList && budget < CHUNK)
+      return tblPool.popFree();
     if (budget >= CHUNK) {
       LuaTable* mem = tblPool.allocChunk();
       tblBumpStart = mem;
@@ -2524,13 +2374,8 @@ struct VM {
       tblBumpEnd = mem + CHUNK;
       return mem;
     }
-    if (tblPool.freeList) {
-      LuaTable* t = tblPool.freeList;
-      tblPool.freeList = t->nextFree;
-      t->nextFree = nullptr;
-      tblPool.live++;
-      return t;
-    }
+    if (tblPool.freeList)
+      return tblPool.popFree();
     LuaTable* mem = tblPool.allocChunk();
     size_t take = std::min<size_t>(CHUNK, budget);
     tblBumpStart = mem;
@@ -2789,15 +2634,18 @@ struct VM {
     // Sweep tables: recycle completely dead chunks directly into bump-pointer pool!
     // Maintain clean-chunk invariant (slots == metatable == extra == nullptr, shapeId == SHAPE_EMPTY, slotCap == 0)
     // so JIT bump-allocation only writes boxArr, arrLen, arrCap, and flags.
-    tblPool.sweepBumpable(TF_ALIVE, TF_MARKED, TF_MARKED, [this](LuaTable& t) {
-      if (__builtin_expect((t.flags & (TF_HAS_HEAP | TF_HAS_META | TF_PROTO)) != 0, 0)) {
-        if (t.flags & TF_HAS_HEAP)
-          freeTableContents(&t);
-        t.metatable = nullptr;
-        t.shapeId = SHAPE_EMPTY;
-        t.slotCap = 0;
-      }
-    });
+    tblPool.sweepBumpable(
+        TF_ALIVE, TF_MARKED, TF_MARKED,
+        [this](LuaTable& t) {
+          if (__builtin_expect((t.flags & (TF_HAS_HEAP | TF_HAS_META | TF_PROTO)) != 0, 0)) {
+            if (t.flags & TF_HAS_HEAP)
+              freeTableContents(&t);
+            t.metatable = nullptr;
+            t.shapeId = SHAPE_EMPTY;
+            t.slotCap = 0;
+          }
+        },
+        [](const LuaTable&, u32 fl) { return (fl & (TF_HAS_HEAP | TF_HAS_META | TF_PROTO)) != 0; });
     // Prune dead metatable pointers from Shape transitions so freed addresses never alias new metatables
     for (Shape& sh : shapes) {
       if (sh.metatable && !(sh.metatable->flags & TF_ALIVE))
@@ -16462,6 +16310,7 @@ struct Parser {
         if (mod == "math")
           iid = m == "sqrt" ? IN_SQRT : m == "abs" ? IN_ABS
                                     : m == "floor" ? IN_FLOOR
+                                    : m == "ceil"  ? IN_CEIL
                                     : m == "min"   ? IN_MIN
                                     : m == "max"   ? IN_MAX
                                                    : -1;
@@ -18938,6 +18787,7 @@ u64 VM::execBytecode(LuaThread* th, LuaClosure* cl, u64* args, u64 nargs, const 
       } else {
         r = bc.c == IN_SQRT ? std::sqrt(x) : bc.c == IN_ABS ? std::fabs(x)
                                          : bc.c == IN_FLOOR ? std::floor(x)
+                                         : bc.c == IN_CEIL  ? std::ceil(x)
                                          : bc.c == IN_SIN   ? std::sin(x)
                                          : bc.c == IN_COS   ? std::cos(x)
                                          : bc.c == IN_MIN   ? (x < y ? x : y)
@@ -20400,6 +20250,7 @@ static u64 hostIntrin(VM* vm, u64 id, u64 a, u64 b) {
     return valNum(hostBitIntrinNum(vm, id, x, y));
   return valNum(id == IN_SQRT ? std::sqrt(x) : id == IN_ABS ? std::fabs(x)
                                            : id == IN_FLOOR ? std::floor(x)
+                                           : id == IN_CEIL  ? std::ceil(x)
                                            : id == IN_SIN   ? std::sin(x)
                                            : id == IN_COS   ? std::cos(x)
                                            : id == IN_MIN   ? (x < y ? x : y)
@@ -20612,9 +20463,9 @@ struct IRBuilder : VmIRBuilder {
       return un(b, Op::FSqrt, ty, x);
     if (iid == IN_ABS)
       return un(b, Op::FAbs, ty, x);
-    if (iid == IN_FLOOR) {
+    if (iid == IN_FLOOR || iid == IN_CEIL) {
       Inst* r = un(b, Op::FRound, ty, x);
-      r->imm = FR_FLOOR;
+      r->imm = (iid == IN_FLOOR) ? FR_FLOOR : FR_CEIL;
       return r;
     }
     if (iid == IN_MIN || iid == IN_MAX) {
@@ -20975,6 +20826,7 @@ static int cfuncToIntrin(u64 v) {
   case CF_MATH_SQRT: return IN_SQRT;
   case CF_MATH_ABS: return IN_ABS;
   case CF_MATH_FLOOR: return IN_FLOOR;
+  case CF_MATH_CEIL: return IN_CEIL;
   case CF_MATH_SIN: return IN_SIN;
   case CF_MATH_COS: return IN_COS;
   case CF_MATH_MIN: return IN_MIN;
@@ -22419,10 +22271,10 @@ struct NumRegFn {
                    bc.op == OP_GETUPVAL || bc.op == OP_LEN) {
           cur[bc.a] = 1;
         } else if (bc.op == OP_INTRIN) {
-          cur[bc.a] = (bc.c == IN_FLOOR) ? 0 : 1;
+          cur[bc.a] = (bc.c == IN_FLOOR || bc.c == IN_CEIL) ? 0 : 1;
         } else if (bc.op == OP_CALL) {
           auto cit = callAt.find((u32)pc);
-          cur[bc.a] = (cit != callAt.end() && (cit->second.intrinId == IN_FLOOR || cit->second.intrinId >= IN_BIT_TOBIT)) ? 0 : 1;
+          cur[bc.a] = (cit != callAt.end() && (cit->second.intrinId == IN_FLOOR || cit->second.intrinId == IN_CEIL || cit->second.intrinId >= IN_BIT_TOBIT)) ? 0 : 1;
         } else if (bc.op == OP_FORPREP || bc.op == OP_FORLOOP) {
           cur[bc.a] = (u8)(cur[bc.a] | cur[bc.a + 2u]);
         } else if (bc.op == OP_GETTABLE || bc.op == OP_GETI) {
@@ -22503,15 +22355,15 @@ struct NumRegFn {
                                                                : a / b;
           has[bc.a] = std::isfinite(r) ? 1 : 0;
           val[bc.a] = r;
-        } else if (bc.op == OP_INTRIN && bc.c == IN_FLOOR && has[bc.b]) {
+        } else if (bc.op == OP_INTRIN && (bc.c == IN_FLOOR || bc.c == IN_CEIL) && has[bc.b]) {
           has[bc.a] = 1;
-          val[bc.a] = std::floor(val[bc.b]);
+          val[bc.a] = (bc.c == IN_FLOOR) ? std::floor(val[bc.b]) : std::ceil(val[bc.b]);
         } else if (bc.op == OP_CALL) {
           auto cit = callAt.find((u32)pc);
-          if (cit != callAt.end() && !cit->second.anyCall && cit->second.intrinId == IN_FLOOR &&
+          if (cit != callAt.end() && !cit->second.anyCall && (cit->second.intrinId == IN_FLOOR || cit->second.intrinId == IN_CEIL) &&
               !cit->second.hasFusedMult && has[bc.a + 1u]) {
             has[bc.a] = 1;
-            val[bc.a] = std::floor(val[bc.a + 1u]);
+            val[bc.a] = (cit->second.intrinId == IN_FLOOR) ? std::floor(val[bc.a + 1u]) : std::ceil(val[bc.a + 1u]);
           } else {
             has[bc.a] = 0;
           }
@@ -22583,8 +22435,8 @@ struct NumRegFn {
         } else if (bc.op == OP_INTRIN) {
           if (bc.c >= IN_BIT_TOBIT)
             cur[bc.a] = 2;
-          else if (bc.c == IN_FLOOR && cFoldHas[pc][bc.b])
-            cur[bc.a] = classifyIntConst(std::floor(cFoldVal[pc][bc.b]));
+          else if ((bc.c == IN_FLOOR || bc.c == IN_CEIL) && cFoldHas[pc][bc.b])
+            cur[bc.a] = classifyIntConst(bc.c == IN_FLOOR ? std::floor(cFoldVal[pc][bc.b]) : std::ceil(cFoldVal[pc][bc.b]));
           else
             cur[bc.a] = 0;
         } else if (bc.op == OP_CALL || bc.op == OP_TAILCALL) {
@@ -22594,9 +22446,9 @@ struct NumRegFn {
                               allInfo.at(cit->second.calleeCl->proto).intSig);
           if (isBit)
             cur[bc.a] = 2;
-          else if (cit != callAt.end() && !cit->second.anyCall && cit->second.intrinId == IN_FLOOR &&
+          else if (cit != callAt.end() && !cit->second.anyCall && (cit->second.intrinId == IN_FLOOR || cit->second.intrinId == IN_CEIL) &&
                    !cit->second.hasFusedMult && cFoldHas[pc][bc.a + 1u])
-            cur[bc.a] = classifyIntConst(std::floor(cFoldVal[pc][bc.a + 1u]));
+            cur[bc.a] = classifyIntConst(cit->second.intrinId == IN_FLOOR ? std::floor(cFoldVal[pc][bc.a + 1u]) : std::ceil(cFoldVal[pc][bc.a + 1u]));
           else
             cur[bc.a] = isIntCallee ? 1 : 0;
         } else if (bc.op == OP_FORPREP || bc.op == OP_FORLOOP) {
@@ -23265,6 +23117,8 @@ struct NumRegFn {
       return (vCaps & VC_FSQRT) != 0;
     if (iid == IN_FLOOR)
       return (vm.target->vec.fround[1] & (1u << FR_FLOOR)) != 0;
+    if (iid == IN_CEIL)
+      return (vm.target->vec.fround[1] & (1u << FR_CEIL)) != 0;
     if (iid == IN_MIN || iid == IN_MAX)
       return (vCaps & VC_FMIN) != 0;
     return false;
@@ -28999,18 +28853,18 @@ struct ExtJitSym {
       Inst* sl = nullptr;
       if (e.slot == 0) {
         Inst* fl = B.ldFlags(b, tp);
-        Inst* flp = B.ldPtr(b, &vm.slot8Pool.freeList, TC_VM_BUMP);
+        Inst* flp = B.ldPtr(b, &vm.slot8Pool.pool.freeList[0], TC_VM_BUMP);
         Block *popFast = B.nb(), *popSlow = B.nb(), *popMrg = B.nb();
         B.condBr(b, B.cmpC(b, Op::Ne, flp, 0), popFast, popSlow, VM_PROB_LIKELY);
         Inst* nxt = B.ld(popFast, flp, IT_W, TC_VM_BUMP);
-        B.stPtr(popFast, &vm.slot8Pool.freeList, nxt, TC_VM_BUMP);
+        B.stPtr(popFast, &vm.slot8Pool.pool.freeList[0], nxt, TC_VM_BUMP);
         for (u32 k = 1; k < Slot8Pool::BLOCK_SLOTS; k++)
           B.stOff(popFast, flp, (i64)k * 8, cNil, tcTblSlot(k));
         B.stOff(popFast, tp, (i64)offsetof(TableHdr, slots), flp, TC_TBL_META);
         B.stOff(popFast, tp, (i64)offsetof(TableHdr, slotCap), B.cW(popFast, Slot8Pool::BLOCK_SLOTS), TC_TBL_META, 2);
         B.stFlags(popFast, tp, B.binC(popFast, Op::Or, fl, (i64)TF_HAS_HEAP));
         Inst* ch = B.binC(popFast, Op::And, tp, ~(i64)(TableSlabPool::ALIGN - 1u));
-        B.stOff(popFast, ch, (i64)offsetof(TableChunkHdr, hasHeap), B.cW(popFast, 1), TC_TBL_META, 4);
+        B.stOff(popFast, ch, (i64)offsetof(TableChunkHdr, hasDirty), B.cW(popFast, 1), TC_TBL_META, 4);
         B.br(popFast, popMrg);
         Inst* slowSl = H.call2(B, popSlow, HID_ALLOC_SLOTS8, vmA, tp);
         B.br(popSlow, popMrg);
@@ -31582,7 +31436,7 @@ struct ExtJitSym {
           B.stFlags(cur, tp, B.binC(cur, Op::Or, fl, (i64)TF_HAS_META));
           B.stOff(cur, tp, (i64)offsetof(TableHdr, shapeId), B.cW(cur, (i64)dstSid), TC_TBL_META, 4);
           Inst* ch = B.binC(cur, Op::And, tp, ~(i64)(TableSlabPool::ALIGN - 1u));
-          B.stOff(cur, ch, (i64)offsetof(TableChunkHdr, hasHeap), B.cW(cur, 1), TC_TBL_META, 4);
+          B.stOff(cur, ch, (i64)offsetof(TableChunkHdr, hasDirty), B.cW(cur, 1), TC_TBL_META, 4);
           for (u32 r = 0; r < fn->nregs; r++)
             if (r != bc.a + 1u && knownTbl[r].shapeId == srcSid)
               knownTbl[r] = {};
@@ -33241,7 +33095,7 @@ struct ExtJitSym {
         gf->nothrow = true;
         if (i > 0 && batch.size() > 12 && fn->code.size() > 60)
           gf->noinline = true;
-        else if (i > 0 && batch.size() <= 16 && !fn->hasLoops && fn->code.size() <= 90)
+        else if (i > 0 && !fn->hasLoops && ((batch.size() <= 16 && fn->code.size() <= 90) || (fn->code.size() <= 24 && fn->callICs.empty())))
           gf->inlineHint = true;
         bool fastRetOk = (i > 0 && !fn->hasTailCall);
         if (fastRetOk)

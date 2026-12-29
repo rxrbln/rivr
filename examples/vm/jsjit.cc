@@ -503,157 +503,9 @@ struct JSObject {
 static_assert(std::is_standard_layout_v<JSObject>, "JSObject must be standard layout");
 static_assert(sizeof(JSObject) == 96, "JSObject must stay 96 bytes");
 
-struct alignas(32) ObjChunkHdr {
-  u32 hasMarked;
-  u32 hasSlow;
-  u32 bumpUsed;
-  u32 chunkIdx;
-  u32 pad[20];
-};
+using ObjSlabPool = VmAlignedSlabPool<JSObject, 524288u, false>;
+using ObjChunkHdr = ObjSlabPool::ChunkHdr;
 static_assert(sizeof(ObjChunkHdr) == 96, "ObjChunkHdr must be 96 bytes");
-
-struct ObjSlabPool {
-  static constexpr size_t ALIGN = 524288u;                        // 512 KB aligned chunks
-  static constexpr size_t CHUNK = ALIGN / sizeof(JSObject) - 1u;  // 5460 objects per chunk
-  std::vector<ObjChunkHdr*> chunks;
-  std::vector<u8> chunkEmpty;
-  std::vector<size_t> emptyChunks;
-  JSObject* freeList = nullptr;
-  size_t live = 0;
-
-  static inline ObjChunkHdr* chunkOf(JSObject* o) {
-    return (ObjChunkHdr*)((uintptr_t)o & ~(ALIGN - 1u));
-  }
-  static inline JSObject* objsOf(ObjChunkHdr* h) { return (JSObject*)(h + 1); }
-  static inline void markSlow(JSObject* o) { chunkOf(o)->hasSlow = 1; }
-  static inline void markChunk(JSObject* o) { chunkOf(o)->hasMarked = 1; }
-  static constexpr size_t chunkSize() { return CHUNK; }
-
-  ~ObjSlabPool() {
-    for (ObjChunkHdr* h : chunks)
-      std::free(h);
-  }
-
-  JSObject* allocChunk() {
-    if (!emptyChunks.empty()) {
-      size_t idx = emptyChunks.back();
-      emptyChunks.pop_back();
-      chunkEmpty[idx] = 0;
-      ObjChunkHdr* h = chunks[idx];
-      h->hasMarked = 0;
-      h->bumpUsed = 0;
-      return objsOf(h);
-    }
-    void* raw = nullptr;
-    if (posix_memalign(&raw, ALIGN, ALIGN) != 0 || !raw)
-      return nullptr;
-    std::memset(raw, 0, ALIGN);
-    ObjChunkHdr* h = (ObjChunkHdr*)raw;
-    h->chunkIdx = (u32)chunks.size();
-    chunks.push_back(h);
-    chunkEmpty.push_back(0);
-    return objsOf(h);
-  }
-
-  JSObject* alloc() {
-    if (!freeList) {
-      JSObject* mem = allocChunk();
-      if (!mem)
-        return nullptr;
-      ObjChunkHdr* h = chunkOf(mem);
-      h->bumpUsed = (u32)CHUNK;
-      for (size_t i = 0; i < CHUNK; i++) {
-        mem[i].flags = 0;
-        mem[i].nextFree = (i + 1 < CHUNK) ? &mem[i + 1] : nullptr;
-      }
-      freeList = mem;
-    }
-    JSObject* o = freeList;
-    freeList = o->nextFree;
-    o->nextFree = nullptr;
-    live++;
-    return o;
-  }
-
-  template <class Fn>
-  void forEachChunk(Fn&& fn) {
-    for (size_t ci = 0; ci < chunks.size(); ci++)
-      if (!chunkEmpty[ci])
-        fn(objsOf(chunks[ci]), chunks[ci]->bumpUsed);
-  }
-
-  template <class FinalizeFn>
-  void sweepBumpable(u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize) {
-    freeList = nullptr;
-    size_t totalLive = 0;
-    for (size_t ci = 0; ci < chunks.size(); ci++) {
-      if (chunkEmpty[ci])
-        continue;
-      ObjChunkHdr* h = chunks[ci];
-      if (!h->hasMarked && !h->hasSlow) {
-        h->bumpUsed = 0;
-        chunkEmpty[ci] = 1;
-        emptyChunks.push_back(ci);
-        continue;
-      }
-      JSObject* c = objsOf(h);
-      u32 limit = h->bumpUsed;
-      size_t chunkLive = 0;
-      bool stillSlow = false;
-      for (u32 i = 0; i < limit; i++) {
-        if (i + 4 < limit)
-          __builtin_prefetch(&c[i + 4], 1, 0);
-        JSObject& o = c[i];
-        u32 fl = o.flags;
-        if (!(fl & liveMask)) {
-          if (chunkLive) {
-            o.nextFree = freeList;
-            freeList = &o;
-          }
-          continue;
-        }
-        if (fl & keepMask) {
-          o.flags = fl & ~clearMask;
-          if (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS))
-            stillSlow = true;
-          if (!chunkLive && i) {
-            for (u32 j = 0; j < i; j++) {
-              c[j].nextFree = freeList;
-              freeList = &c[j];
-            }
-          }
-          chunkLive++;
-        } else {
-          finalize(o);
-          o.flags = 0;
-          if (chunkLive) {
-            o.nextFree = freeList;
-            freeList = &o;
-          }
-        }
-      }
-      h->hasMarked = 0;
-      totalLive += chunkLive;
-      if (chunkLive == 0) {
-        h->hasSlow = 0;
-        h->bumpUsed = 0;
-        chunkEmpty[ci] = 1;
-        emptyChunks.push_back(ci);
-      } else {
-        if (limit < CHUNK) {
-          for (u32 i = limit; i < CHUNK; i++) {
-            c[i].flags = 0;
-            c[i].nextFree = freeList;
-            freeList = &c[i];
-          }
-          h->bumpUsed = (u32)CHUNK;
-        }
-        h->hasSlow = stillSlow ? 1u : 0u;
-      }
-    }
-    live = totalLive;
-  }
-};
 
 template <class T, NativeKind K>
 static inline T* asNative(JSObject* o) {
@@ -691,157 +543,9 @@ struct JSArray {
 static_assert(std::is_standard_layout_v<JSArray>, "JSArray must be standard layout");
 static_assert(sizeof(JSArray) == 128, "JSArray must stay 128 bytes");
 
-struct alignas(128) ArrayChunkHdr {
-  u32 hasMarked;
-  u32 hasHeap;
-  u32 bumpUsed;
-  u32 chunkIdx;
-  u32 pad[28];
-};
+using ArraySlabPool = VmAlignedSlabPool<JSArray, 262144u, false>;
+using ArrayChunkHdr = ArraySlabPool::ChunkHdr;
 static_assert(sizeof(ArrayChunkHdr) == 128, "ArrayChunkHdr must be 128 bytes");
-
-struct ArraySlabPool {
-  static constexpr size_t ALIGN = 262144u;                       // 256 KB aligned chunks
-  static constexpr size_t CHUNK = ALIGN / sizeof(JSArray) - 1u;  // 2047 arrays per chunk
-  std::vector<ArrayChunkHdr*> chunks;
-  std::vector<u8> chunkEmpty;
-  std::vector<size_t> emptyChunks;
-  JSArray* freeList = nullptr;
-  size_t live = 0;
-
-  static inline ArrayChunkHdr* chunkOf(JSArray* a) {
-    return (ArrayChunkHdr*)((uintptr_t)a & ~(ALIGN - 1u));
-  }
-  static inline JSArray* arraysOf(ArrayChunkHdr* h) { return (JSArray*)(h + 1); }
-  static inline void markDirty(JSArray* a) { chunkOf(a)->hasHeap = 1; }
-  static inline void markChunk(JSArray* a) { chunkOf(a)->hasMarked = 1; }
-  static constexpr size_t chunkSize() { return CHUNK; }
-
-  ~ArraySlabPool() {
-    for (ArrayChunkHdr* h : chunks)
-      std::free(h);
-  }
-
-  JSArray* allocChunk() {
-    if (!emptyChunks.empty()) {
-      size_t idx = emptyChunks.back();
-      emptyChunks.pop_back();
-      chunkEmpty[idx] = 0;
-      ArrayChunkHdr* h = chunks[idx];
-      h->hasMarked = 0;
-      h->bumpUsed = 0;
-      return arraysOf(h);
-    }
-    void* raw = nullptr;
-    if (posix_memalign(&raw, ALIGN, ALIGN) != 0 || !raw)
-      return nullptr;
-    std::memset(raw, 0, ALIGN);
-    ArrayChunkHdr* h = (ArrayChunkHdr*)raw;
-    h->chunkIdx = (u32)chunks.size();
-    chunks.push_back(h);
-    chunkEmpty.push_back(0);
-    return arraysOf(h);
-  }
-
-  JSArray* alloc() {
-    if (!freeList) {
-      JSArray* mem = allocChunk();
-      if (!mem)
-        return nullptr;
-      ArrayChunkHdr* h = chunkOf(mem);
-      h->bumpUsed = (u32)CHUNK;
-      for (size_t i = 0; i < CHUNK; i++) {
-        mem[i].flags = 0;
-        mem[i].nextFree = (i + 1 < CHUNK) ? &mem[i + 1] : nullptr;
-      }
-      freeList = mem;
-    }
-    JSArray* a = freeList;
-    freeList = a->nextFree;
-    a->nextFree = nullptr;
-    live++;
-    return a;
-  }
-
-  template <class Fn>
-  void forEachChunk(Fn&& fn) {
-    for (size_t ci = 0; ci < chunks.size(); ci++)
-      if (!chunkEmpty[ci])
-        fn(arraysOf(chunks[ci]), chunks[ci]->bumpUsed);
-  }
-
-  template <class FinalizeFn>
-  void sweepBumpable(u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize) {
-    freeList = nullptr;
-    size_t totalLive = 0;
-    for (size_t ci = 0; ci < chunks.size(); ci++) {
-      if (chunkEmpty[ci])
-        continue;
-      ArrayChunkHdr* h = chunks[ci];
-      if (!h->hasMarked && !h->hasHeap) {
-        h->bumpUsed = 0;
-        chunkEmpty[ci] = 1;
-        emptyChunks.push_back(ci);
-        continue;
-      }
-      JSArray* c = arraysOf(h);
-      u32 limit = h->bumpUsed;
-      size_t chunkLive = 0;
-      bool stillHeap = false;
-      for (u32 i = 0; i < limit; i++) {
-        if (i + 4 < limit)
-          __builtin_prefetch(&c[i + 4], 1, 0);
-        JSArray& o = c[i];
-        u32 fl = o.flags;
-        if (!(fl & liveMask)) {
-          if (chunkLive) {
-            o.nextFree = freeList;
-            freeList = &o;
-          }
-          continue;
-        }
-        if (fl & keepMask) {
-          o.flags = fl & ~clearMask;
-          if ((o.data && o.data != o.inlineData) || (fl & (ARR_BIG_SPARSE | ARR_CUSTOM_PROTO)))
-            stillHeap = true;
-          if (!chunkLive && i) {
-            for (u32 j = 0; j < i; j++) {
-              c[j].nextFree = freeList;
-              freeList = &c[j];
-            }
-          }
-          chunkLive++;
-        } else {
-          finalize(o);
-          o.flags = 0;
-          if (chunkLive) {
-            o.nextFree = freeList;
-            freeList = &o;
-          }
-        }
-      }
-      h->hasMarked = 0;
-      totalLive += chunkLive;
-      if (chunkLive == 0) {
-        h->hasHeap = 0;
-        h->bumpUsed = 0;
-        chunkEmpty[ci] = 1;
-        emptyChunks.push_back(ci);
-      } else {
-        if (limit < CHUNK) {
-          for (u32 i = limit; i < CHUNK; i++) {
-            c[i].flags = 0;
-            c[i].nextFree = freeList;
-            freeList = &c[i];
-          }
-          h->bumpUsed = (u32)CHUNK;
-        }
-        h->hasHeap = stillHeap ? 1u : 0u;
-      }
-    }
-    live = totalLive;
-  }
-};
 
 struct JSTypedArray {
   u32 kind;
@@ -885,102 +589,36 @@ struct SmallStrBufPool {
   static constexpr size_t kSlabs[5] = {4096, 2048, 256, 64, 16};
   static_assert(offsetof(StrChunk, buf) + kCaps[0] + 1 <= kSizes[0], "SmallStrBufPool bucket 0 too small");
   static_assert(offsetof(StrChunk, buf) + kCaps[4] + 1 <= kSizes[4], "SmallStrBufPool bucket 4 too small");
-  std::vector<void*> slabs;
-  void* freeList[5] = {};
-  char* bump[5] = {};
-  char* end[5] = {};
-  ~SmallStrBufPool() {
-    for (void* s : slabs)
-      std::free(s);
-  }
+  VmBucketPool<5> pool;
   static inline u32 bucketFor(u32 len) {
     return len <= kCaps[0] ? 0u : (len <= kCaps[1] ? 1u : (len <= kCaps[2] ? 2u : (len <= kCaps[3] ? 3u : 4u)));
   }
   inline StrChunk* alloc(u32 len = SMALL_STR_CAP) {
     u32 b = bucketFor(len);
-    char* p = bump[b];
-    if (__builtin_expect(p < end[b], 1)) {
-      bump[b] = p + kSizes[b];
-      StrChunk* ch = reinterpret_cast<StrChunk*>(p);
-      ch->cap = kCaps[b];
-      ch->initRef(b + 1u);
-      return ch;
-    }
-    if (__builtin_expect(freeList[b] != nullptr, 1)) {
-      void* s = freeList[b];
-      std::memcpy(&freeList[b], s, sizeof(void*));
-      if (freeList[b])
-        __builtin_prefetch(freeList[b], 1, 1);
-      StrChunk* ch = reinterpret_cast<StrChunk*>(s);
-      ch->cap = kCaps[b];
-      ch->initRef(b + 1u);
-      return ch;
-    }
-    size_t n = kSlabs[b], sz = kSizes[b];
-    char* mem = (char*)std::malloc(n * sz);
+    void* mem = pool.allocBucket(b, kSizes[b], kSlabs[b]);
     if (!mem)
       return nullptr;
-    slabs.push_back(mem);
-    bump[b] = mem + sz;
-    end[b] = mem + n * sz;
     StrChunk* ch = reinterpret_cast<StrChunk*>(mem);
     ch->cap = kCaps[b];
     ch->initRef(b + 1u);
     return ch;
   }
-  inline void free(StrChunk* ch) {
-    u32 b = ch->bucket() - 1u;
-    void* p = reinterpret_cast<void*>(ch);
-    std::memcpy(p, &freeList[b], sizeof(void*));
-    freeList[b] = p;
-  }
+  inline void free(StrChunk* ch) { pool.freeBucket(ch->bucket() - 1u, ch); }
 };
 struct SmallArrDataPool {
   static constexpr u32 kCaps[4] = {24, 64, 128, 256};
   static constexpr u32 kMaxCap = kCaps[3];
   static constexpr size_t kSlabs[4] = {512, 256, 128, 64};
-  std::vector<void*> slabs;
-  void* freeList[4] = {};
-  char* bump[4] = {};
-  char* end[4] = {};
-  ~SmallArrDataPool() {
-    for (void* s : slabs)
-      std::free(s);
-  }
+  VmBucketPool<4> pool;
   static inline u32 bucketFor(u32 cap) {
     return cap <= kCaps[0] ? 0u : (cap <= kCaps[1] ? 1u : (cap <= kCaps[2] ? 2u : 3u));
   }
   inline JSVal* alloc(u32 need, u32& outCap) {
     u32 b = bucketFor(need);
     outCap = kCaps[b];
-    size_t sz = (size_t)kCaps[b] * sizeof(JSVal);
-    char* p = bump[b];
-    if (__builtin_expect(p < end[b], 1)) {
-      bump[b] = p + sz;
-      return reinterpret_cast<JSVal*>(p);
-    }
-    if (__builtin_expect(freeList[b] != nullptr, 1)) {
-      void* s = freeList[b];
-      std::memcpy(&freeList[b], s, sizeof(void*));
-      if (freeList[b])
-        __builtin_prefetch(freeList[b], 1, 1);
-      return reinterpret_cast<JSVal*>(s);
-    }
-    size_t n = kSlabs[b];
-    char* mem = (char*)std::malloc(n * sz);
-    if (!mem)
-      return nullptr;
-    slabs.push_back(mem);
-    bump[b] = mem + sz;
-    end[b] = mem + n * sz;
-    return reinterpret_cast<JSVal*>(mem);
+    return reinterpret_cast<JSVal*>(pool.allocBucket(b, (size_t)kCaps[b] * sizeof(JSVal), kSlabs[b]));
   }
-  inline void free(JSVal* p, u32 cap) {
-    u32 b = bucketFor(cap);
-    void* vp = reinterpret_cast<void*>(p);
-    std::memcpy(vp, &freeList[b], sizeof(void*));
-    freeList[b] = vp;
-  }
+  inline void free(JSVal* p, u32 cap) { pool.freeBucket(bucketFor(cap), p); }
 };
 struct JSString {
   char* data;
@@ -2663,6 +2301,7 @@ struct JSRuntime {
   ~JSRuntime() {
     asyncJit.shutdown();
     cleanupTier1();
+    ObjSlabPool::syncBump(objBumpStart, objBump);
     objPool.forEachChunk([](JSObject* c, size_t n) {
       constexpr u32 kNeedFin = OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS;
       for (size_t i = 0; i < n; i++) {
@@ -2677,12 +2316,7 @@ struct JSRuntime {
           delete[] c[i].slots;
       }
     });
-    if (arrBumpStart) {
-      ArrayChunkHdr* h = ArraySlabPool::chunkOf(arrBumpStart);
-      u32 used = (u32)(arrBump - ArraySlabPool::arraysOf(h));
-      if (used > h->bumpUsed)
-        h->bumpUsed = used;
-    }
+    ArraySlabPool::syncBump(arrBumpStart, arrBump);
     arrPool.forEachChunk([](JSArray* c, size_t n) {
       for (size_t i = 0; i < n; i++)
         if ((c[i].flags & GC_LIVE) && !(c[i].flags & ARR_POOLED_DATA) && c[i].data && c[i].data != c[i].inlineData)
@@ -3376,18 +3010,18 @@ struct JSRuntime {
     markedWeakRefs.clear();
     markedFinRegs.clear();
 
-    // Sweep pools via shared single-pass VmSlabPool::sweepBumpable (reclaims empty slabs for bump refill)
-    if (objBumpStart) {
-      ObjChunkHdr* h = ObjSlabPool::chunkOf(objBumpStart);
-      u32 used = (u32)(objBump - ObjSlabPool::objsOf(h));
-      if (used > h->bumpUsed)
-        h->bumpUsed = used;
-    }
+    // Sweep pools via shared single-pass VmAlignedSlabPool/VmSlabPool::sweepBumpable
+    ObjSlabPool::syncBump(objBumpStart, objBump);
     objBump = objEnd = objBumpStart = nullptr;
-    objPool.sweepBumpable(GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [&](JSObject& o) {
-      if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS)) != 0, 0))
-        finalizeSlowObj(o);
-    });
+    objPool.sweepBumpable(
+        GC_LIVE, GC_MARK | GC_PIN, GC_MARK,
+        [&](JSObject& o) {
+          if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS)) != 0, 0))
+            finalizeSlowObj(o);
+        },
+        [](const JSObject&, u32 fl) {
+          return (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS)) != 0;
+        });
     allocSinceGC = 0;
     allocBytes = 0;
     if (!objPool.emptyChunks.empty()) {
@@ -3396,15 +3030,14 @@ struct JSRuntime {
       objEnd = mem + objPool.chunkSize();
       allocSinceGC += objPool.chunkSize();
     }
-    if (arrBumpStart) {
-      ArrayChunkHdr* h = ArraySlabPool::chunkOf(arrBumpStart);
-      u32 used = (u32)(arrBump - ArraySlabPool::arraysOf(h));
-      if (used > h->bumpUsed)
-        h->bumpUsed = used;
-    }
+    ArraySlabPool::syncBump(arrBumpStart, arrBump);
     arrBump = arrEnd = arrBumpStart = nullptr;
     if (!arrPool.chunks.empty()) {
-      arrPool.sweepBumpable(GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [&](JSArray& a) { finalizeArr(a); });
+      arrPool.sweepBumpable(
+          GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [&](JSArray& a) { finalizeArr(a); },
+          [](const JSArray& o, u32 fl) {
+            return (o.data && o.data != o.inlineData) || (fl & (ARR_BIG_SPARSE | ARR_CUSTOM_PROTO));
+          });
       if (!arrPool.emptyChunks.empty()) {
         JSArray* mem = arrPool.allocChunk();
         arrBump = arrBumpStart = mem;
@@ -3754,12 +3387,7 @@ struct JSRuntime {
     }
   }
   void refillObjBump() {
-    if (objBumpStart) {
-      ObjChunkHdr* h = ObjSlabPool::chunkOf(objBumpStart);
-      u32 used = (u32)(objBump - ObjSlabPool::objsOf(h));
-      if (used > h->bumpUsed)
-        h->bumpUsed = used;
-    }
+    ObjSlabPool::syncBump(objBumpStart, objBump);
     maybeGC();
     if (objBump < objEnd)
       return;
@@ -3801,12 +3429,7 @@ struct JSRuntime {
     return o;
   }
   void refillArrBump() {
-    if (arrBumpStart) {
-      ArrayChunkHdr* h = ArraySlabPool::chunkOf(arrBumpStart);
-      u32 used = (u32)(arrBump - ArraySlabPool::arraysOf(h));
-      if (used > h->bumpUsed)
-        h->bumpUsed = used;
-    }
+    ArraySlabPool::syncBump(arrBumpStart, arrBump);
     maybeGC();
     if (arrBump < arrEnd)
       return;

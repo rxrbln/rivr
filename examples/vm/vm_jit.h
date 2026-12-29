@@ -74,6 +74,10 @@ inline void vmInitModule(IRModule& M, const Target& T) {
   M.ptrBits = T.ptrBits();
   M.bigEndian = T.bigEndian;
   M.cc = T.cc;
+  M.softFloat = T.softFloat;
+  M.abiExt = T.abiExt;
+  M.features = T.features;
+  M.froundModes = T.froundModes;
 }
 
 inline IRFunc* vmAddIRFunc(IRModule& M, const char* name, u8 ret, std::initializer_list<u8> params,

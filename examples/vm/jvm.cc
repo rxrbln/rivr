@@ -758,6 +758,8 @@ struct GcHeap {
         } else if (c.freeHead) {
           FreeNode* fn = c.freeHead;
           c.freeHead = fn->next;
+          if (c.freeHead)
+            __builtin_prefetch(c.freeHead, 1, 1);
           SlabHeader* sh = (SlabHeader*)((uintptr_t)fn & ~kSlabMask);
           uint32_t idx = fn->slotIdx;
           sh->allocBits[idx >> 6] |= 1ULL << (idx & 63);
@@ -788,6 +790,8 @@ struct GcHeap {
       } else {
         FreeNode* fn = c.freeHead;
         c.freeHead = fn->next;
+        if (c.freeHead)
+          __builtin_prefetch(c.freeHead, 1, 1);
         SlabHeader* sh = (SlabHeader*)((uintptr_t)fn & ~kSlabMask);
         uint32_t idx = fn->slotIdx;
         sh->allocBits[idx >> 6] |= 1ULL << (idx & 63);
@@ -4209,6 +4213,12 @@ __attribute__((noinline)) void GcHeap::collect() {
               next = c0;
           } else {
             for (size_t i = 0; i < n; i++) {
+              if (i + 4 < n) {
+                JHeader* pf;
+                memcpy(&pf, base + offs[i + 4], sizeof(pf));
+                if (pf)
+                  __builtin_prefetch(pf, 0, 1);
+              }
               JHeader* child;
               memcpy(&child, base + offs[i], sizeof(child));
               if (child && markFast(child) && needsGcTrace(child)) {
@@ -4222,6 +4232,8 @@ __attribute__((noinline)) void GcHeap::collect() {
       } else if (k == HK_REF_ARRAY) {
         JHeader** elems = (JHeader**)(h + 1);
         for (int32_t i = 0; i < h->len; i++) {
+          if (i + 4 < h->len && elems[i + 4])
+            __builtin_prefetch(elems[i + 4], 0, 1);
           JHeader* child = elems[i];
           if (child && markFast(child) && needsGcTrace(child)) {
             if (next)
@@ -48613,7 +48625,7 @@ struct JvmJit {
         if (!isTrapB)
           nonTrapBlks++;
       }
-      if (!selfRec && hostCalls == 0 && intCalls == 0 && nonTrapBlks <= 16)
+      if (!selfRec && hostCalls == 0 && ((intCalls == 0 && nonTrapBlks <= 16) || (intCalls == 1 && m.code.size() <= 32 && nonTrapBlks <= 8)))
         f->inlineHint = true;
     }
     return true;
@@ -48625,9 +48637,6 @@ struct JvmJit {
     if (!T)
       return fprintf(stderr, "jvm: host target not supported for JIT\n"), false;
     vmInitModule(M, *T);
-    M.softFloat = T->softFloat;
-    M.abiExt = T->abiExt;
-    M.features = T->features;
     simdF64Lanes = vmSimdF64Lanes(*T, VC_FLOAT | VC_CMP | VC_LT | VC_LOGIC);
     canVec2F64 = simdF64Lanes >= 2 && T->vec.slp && T->vec.lanes >= 16 &&
                  ((T->vec.caps[IT_VF64 - IT_V8] & (VC_FADD | VC_FMUL | VC_FDIV | VC_FSQRT)) ==
@@ -49589,9 +49598,6 @@ struct JvmJit {
       auto oj = std::make_unique<JvmRuntime::OwnedJit>();
       JvmJit fj;
       vmInitModule(fj.M, *T);
-      fj.M.softFloat = T->softFloat;
-      fj.M.abiExt = T->abiExt;
-      fj.M.features = T->features;
       fj.usesFieldReflect = usesFieldReflect;
       fj.writtenStaticFields = writtenStaticFields;
       fj.writtenInstFields = writtenInstFields;
@@ -49676,9 +49682,6 @@ struct JvmJit {
     return;
   JvmJit aj;
   vmInitModule(aj.M, *T);
-  aj.M.softFloat = T->softFloat;
-  aj.M.abiExt = T->abiExt;
-  aj.M.features = T->features;
   aj.simdF64Lanes = vmSimdF64Lanes(*T, VC_FLOAT | VC_CMP | VC_LT | VC_LOGIC);
   aj.canVec2F64 = aj.simdF64Lanes >= 2 && T->vec.slp && T->vec.lanes >= 16 &&
                   ((T->vec.caps[IT_VF64 - IT_V8] & VC_FLOAT) == VC_FLOAT);
