@@ -6052,9 +6052,9 @@ struct JSRuntime {
       }
     }
     if (sub == B_ADD) {
-      if (isTag(a, TAG_OBJ))
+      if (isObjectLike(a))
         a = toPrimitive(a, "default");
-      if (isTag(b, TAG_OBJ))
+      if (isObjectLike(b))
         b = toPrimitive(b, "default");
       if (isTag(a, TAG_STR) && isTag(b, TAG_STR)) {
         JSString *sa = asPtr<JSString>(a), *sb = asPtr<JSString>(b);
@@ -6248,9 +6248,9 @@ struct JSRuntime {
                                                   : sub == B_SHL   ? (x << (y & 31))
                                                                    : (x >> (y & 31))));
     }
-    if (isTag(a, TAG_OBJ))
+    if (isObjectLike(a))
       a = toPrimitive(a, "number");
-    if (isTag(b, TAG_OBJ))
+    if (isObjectLike(b))
       b = toPrimitive(b, "number");
     if (isTag(a, TAG_STR) && isTag(b, TAG_STR)) {
       auto sa = strView(asPtr<JSString>(a)), sb = strView(asPtr<JSString>(b));
@@ -45215,11 +45215,13 @@ struct JitLower {
             bbStarts.push_back(pc);
           }
         size_t nbb = bbStarts.size();
+        std::vector<int> pcOwnerBb(n, -1);
         std::vector<u64> bbUse(nbb, 0), bbDef(nbb, 0), liveIn(nbb, 0), liveOut(nbb, 0);
         std::vector<std::vector<u32>> bbSuccs(nbb);
         for (size_t bi = 0; bi < nbb; bi++) {
           u32 p = bbStarts[bi];
           while (p < n && (p == bbStarts[bi] || !leader[p])) {
+            pcOwnerBb[p] = (int)bi;
             const BcInst& in = code[p];
             if (in.op == BcOp::LoadLocal && in.imm < 64) {
               u64 bit = 1ULL << in.imm;
@@ -45272,11 +45274,12 @@ struct JitLower {
           if (id >= 0)
             eaCands[(size_t)id].escaped = true;
         };
-        std::vector<u8> inQ(nbb, 0);
+        std::vector<u8> inQ(nbb, 0), visited(nbb, 0);
         std::vector<u32> q;
         if (nbb > 0) {
           q.push_back(0);
           inQ[0] = 1;
+          visited[0] = 1;
         }
         std::unordered_map<u32, int> methOnEaGetProp;
         for (size_t qi = 0; qi < q.size(); qi++) {
@@ -45427,10 +45430,11 @@ struct JitLower {
             }
           }
           for (u32 sb : bbSuccs[bi]) {
-            bool chg = false;
+            bool chg = !visited[sb];
+            visited[sb] = 1;
             u64 liveM = liveIn[sb];
             for (u32 l = 0; l < jf->nlocals; l++) {
-              int iv = (liveM & (1ULL << l)) ? loc[l] : -1;
+              int iv = (l >= 64 || (liveM & (1ULL << l))) ? loc[l] : -1;
               if (iv >= 0 && eaCands[(size_t)iv].escaped)
                 iv = -1;
               int curV = bbIn[sb][l];
@@ -45451,6 +45455,11 @@ struct JitLower {
               q.push_back(sb);
             }
           }
+        }
+        for (size_t id = 0; id < eaCands.size(); id++) {
+          int b = pcOwnerBb[eaCands[id].pc];
+          if (b < 0 || !visited[(size_t)b])
+            eaCands[id].escaped = true;
         }
         bool anyAlive = false;
         for (size_t id = 0; id < eaCands.size(); id++) {
@@ -51020,6 +51029,7 @@ struct JitLower {
               Inst* initLen = ldOff(f, bPre, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
               Inst* iSlot = mkSlot(8);
               st(f, bPre, iSlot, kW(f, bPre, 0), 8, TC_LOCAL_W);
+              Inst* undefK = kW(f, bPre, (i64)JS_UNDEF);
               br(f, bPre, bHdr);
               Inst* iv = ld(f, bHdr, iSlot, IT_W, 8, false, TC_LOCAL_W);
               condBr(f, bHdr, binW(f, bHdr, Op::LtU, iv, initLen), bBody, bM, 950);
@@ -51045,7 +51055,7 @@ struct JitLower {
               br(f, bSlow, bM);
               cur = bM;
               vst.resize(baseKeep);
-              vst.push_back({phi2(f, bM, IT_W, kW(f, bHdr, (i64)JS_UNDEF), rS), VK_ANY});
+              vst.push_back({phi2(f, bM, IT_W, undefK, rS), VK_ANY});
               refreshHoistedArrs(cur);
               break;
             }
