@@ -1352,6 +1352,9 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && o.funcs[i].weak && !o.funcs[i].local)
       internUndef(undefs, o.funcs[i].name, [&]() { return funcSym[i]; });  // uses of a replaceable one
+  for (u32 g = 0; g < o.dataSec.n; g++)
+    if (o.dataSec[g] != Global::NONE && o.dataExport[g] == 2 && o.dataName[g])
+      internUndef(undefs, o.dataName[g], [&]() { return dataSym[g]; });
   auto undefined = [&](u8 skind, u32 sym) {
     bool fn = skind == RS_FUNC || skind == RS_FDESC;
     if (fn ? o.funcs[sym].emitted || funcSym[sym] : skind != RS_DATA || o.dataSec[sym] != Global::NONE || dataSym[sym])
@@ -1658,10 +1661,9 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
   ElfFile e(T);
   bool isDyn = opt.shared || opt.pie;
   bool hasInterp = !opt.shared, hasPhdr = !opt.shared;
-  u64 base = isDyn ? 0 : opt.base;
+  u64 page = imagePage(o, T.pageSize), base = isDyn ? 0 : alignUp(opt.base, page);
   bool rel = T.elfRel || T.dynRel;
   u32 W = T.elf64() ? 8 : 4, symEnt = T.elf64() ? 24 : 16, relEnt = W * (rel ? 2 : 3);
-  u64 page = T.pageSize;
   const char* interpPath = hasInterp ? (opt.interp ? opt.interp : defaultElfInterp(T)) : nullptr;
   if (hasInterp && !interpPath)
     fatal("target '%s': no default ELF dynamic linker path (use --dynamic-linker)", T.name);
@@ -2094,6 +2096,9 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
   segs.push(Seg{PT_GNU_STACK, PF_R | PF_W, 0, 0, 0});
   if (segs.n != nph)
     fatal("internal: dynamic ELF segments");
+  for (Seg& s : segs)
+    if (s.type == PT_LOAD)
+      s.align = page;
   e.finish(out, isDyn ? ET_DYN : ET_EXEC, !opt.shared && o.startSize ? L.textVA + o.startOff : 0, segs);
 }
 
@@ -2107,7 +2112,7 @@ void buildElfShared(Vec<u8>& out, Obj& o, ObjTarget& T, const char* soname, bool
 }
 
 bool writeElfExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug) {
-  Layout L = T.dataVA ? harvardLayout(o, base, T.dataVA, T.maxAlign ? T.maxAlign : 16) : layoutFile(o, base, T.pageSize);
+  Layout L = T.dataVA ? harvardLayout(o, base, T.dataVA, T.maxAlign ? T.maxAlign : 16) : layoutFile(o, base, imagePage(o, T.pageSize));
   if (T.codeMem)
     checkFits(o, T, L);
   checkDefined(o, T);

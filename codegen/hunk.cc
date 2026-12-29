@@ -112,9 +112,7 @@ void moveAligned(Vec<u8>& img, Vec<u32>& sites, u32 start, u32 align) {
 
 bool writeHunk(const char* path, Obj& o, ObjTarget& T) {
   checkDefined(o, T);
-  u32 align = 8;
-  for (u8 sec : {Global::RODATA, Global::RELRO, Global::DATA, Global::BSS})
-    align = std::max(align, (u32)sectAlign(o, sec, align));
+  const u32 align = (u32)imagePage(o, 8);
   // before the text a jump to the start code, which the loader's caller enters at the first byte
   Layout L = layoutAt(o, std::max(align, 16u), std::max<u64>(T.pageSize, align));
   // the names of a backtrace before the zeroed data

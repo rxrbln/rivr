@@ -2,9 +2,85 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/link.h"
+#include <algorithm>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+void layoutTls(const Obj& o, Layout& L, u64 bssAl) {
+  L.tdataVA = alignUp(L.dataVA + o.data.n, std::max(o.tlsAlign, 16u));
+  L.tbssVA = L.tdataVA + alignUp(o.tdata.n, o.tlsAlign);
+  L.bssVA = alignUp(o.tdata.n ? L.tdataVA + o.tdata.n : L.dataVA + o.data.n, bssAl);
+  L.tlsMemsz = L.tbssVA - L.tdataVA + o.tbss;
+}
+
+const OwnSpan* OwnSections::find(u8 kind, u64 off) const {
+  const OwnSpan* x = std::upper_bound(spans.begin(), spans.end(), off, [&](u64 v, const OwnSpan& s) {
+    return kind != s.kind ? kind < s.kind : v < s.from;
+  });
+  return x != spans.begin() && x[-1].kind == kind && off < x[-1].end ? x - 1 : nullptr;
+}
+
+void ownSections(const Obj& o, bool comdat, OwnSections& own) {
+  Vec<u32> byName[2];  // data, code: 1 + the section of a name
+  auto add = [&](::Sym name, bool weak, u8 kind, u32 idx, u64 off, u64 size, u32 align) {
+    const bool code = kind == Global::NONE;
+    u32 single = 0;
+    if (!weak && byName[code].n <= name)
+      byName[code].resize(name + 1);
+    u32& sect = weak ? single : byName[code][name];
+    if (!sect) {
+      OwnSection& x = own.secs.add();
+      x.name = name;
+      x.kind = kind;
+      x.comdat = weak;
+      x.align = code ? o.textAlign : 1;
+      sect = own.secs.n;
+    }
+    OwnSection& x = own.secs[sect - 1];
+    x.align = std::max(x.align, align);
+    x.written |= kind != Global::NONE && kind != Global::RODATA && kind != Global::RELRO;
+    // the loops of a function are placed by its offset
+    const u64 at = x.size + (((code ? off : 0) - x.size) & (align - 1));
+    own.spans.push(OwnSpan{off, off + size, at, sect - 1, idx, kind});
+    x.size = at + size;
+    if (x.size >> 32)
+      fatal("section '%s' is too large", S(name));
+    const Vec<u8>* src = code ? &o.text : kind == Global::RODATA ? &o.rodata
+                                      : kind == Global::DATA     ? &o.data
+                                      : kind == Global::RELRO    ? &o.relro
+                                      : kind == Global::TDATA    ? &o.tdata
+                                                                 : nullptr;
+    if (src || name)
+      padTo(x.bytes, src ? at : x.size);
+    if (src && size)
+      appendBytes(x.bytes, &(*src)[(u32)off], (u32)size);
+  };
+  for (u32 i = 0; i < o.funcs.n; i++) {
+    const ObjFunc& f = o.funcs[i];
+    const bool weak = comdat && f.weak && !f.local && f.name;
+    if (f.emitted && (f.section || weak))
+      add(f.section, weak, Global::NONE, i, f.off, f.size, f.align ? f.align : std::max(o.usedAlign, SECT_ALIGN));
+  }
+  for (u32 g = 0; g < o.dataOff.n; g++) {
+    const u8 kind = o.dataSec[g];
+    if (kind == Global::NONE || kind == Global::TLV)
+      continue;
+    const bool tls = kind == Global::TDATA || kind == Global::TBSS;
+    const bool weak = comdat && g < o.dataExport.n && o.dataExport[g] == 2 && o.dataName[g];
+    const ::Sym name = tls ? 0 : o.dataSection[g];
+    if (name || weak)
+      add(name, weak, kind, g, o.dataOff[g], o.dataSize[g], o.ir ? std::max(o.ir->globals[g].align, 1u) : 1);
+  }
+  std::sort(own.spans.begin(), own.spans.end(), [](const OwnSpan& a, const OwnSpan& b) {
+    return a.kind != b.kind ? a.kind < b.kind : a.from != b.from ? a.from < b.from
+                                                                 : a.end < b.end;
+  });
+  own.funcs.assign(o.funcs.n, 0);
+  own.globals.assign(o.dataOff.n, 0);
+  for (u32 k = 0; k < own.spans.n; k++)
+    (own.spans[k].kind == Global::NONE ? own.funcs : own.globals)[own.spans[k].idx] = k + 1;
+}
 
 Layout layoutAt(const Obj& o, u64 textVA, u64 page) {
   Layout L;
@@ -345,7 +421,9 @@ void mergeRodata(const Obj& o, Vec<u8>& ro, u64 relroOff) {
 
 u32 putSymName(Vec<u8>& tab, const ObjTarget& T, const char* s) {
   u32 o = tab.n;
-  if (*s != '.' && *T.symPrefix)
+  if (*s == 1)
+    s++;
+  else if (*s != '.' && *T.symPrefix)
     putStr(tab, T.symPrefix);
   else if (*s == '.' && T.macho)  // ld64 leaves out the names with l
     putStr(tab, "l");

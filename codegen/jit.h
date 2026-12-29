@@ -47,6 +47,7 @@ struct JitCodeCache {
 struct JitImage {
   u8* base = nullptr;
   u64 size = 0;
+  u64 lead = 0, slack = 0;  // bytes mapped before base and, with them, beyond size: for data aligned to more than a page
   u8* dataBase = nullptr;
   u64 dataSize = 0;
   bool fromCache = false;

@@ -508,19 +508,20 @@ struct Var {
   bool everMoved = false;  // moved out at least once (needs SSA drop flag if it has a dtor)
   bool global = false;     // a module variable, id is its IR global after lowering
   u32 id = 0;
-  Expr* value = nullptr;   // a const scalar global: its literal, used in place of loads
-  Stmt* decl = nullptr;    // a global's declaration, checked on first use
-  u8 state = 0;            // global: 0 unchecked, 1 in progress, 2 done
-  bool pub = false;        // global: exported, visible in every file
-  bool weak = false;       // ELF STB_WEAK linkage (C++ inline/template)
-  bool keep = false;       // weak, but emitted without a use (C++ vtables, explicit instantiations)
-  bool ofTmpl = false;     // C++: a static member of a class template's instance
-  bool hidden = false;     // shared by the objects of one program or library only
-  u32 align = 0;           // at least this alignment (C's _Alignas)
-  bool undef = false;      // global: declared only, a symbol another object defines
-  bool tls = false;        // global: thread-local storage (_Thread_local / __thread)
-  Func* tlsGet = nullptr;  // C++: a function that constructs this thread's one first and returns its address
-  Sym section = 0;         // custom ELF section name, 0 = default; of a C local, its register in asm statements
+  Expr* value = nullptr;     // a const scalar global: its literal, used in place of loads
+  Stmt* decl = nullptr;      // a global's declaration, checked on first use
+  u8 state = 0;              // global: 0 unchecked, 1 in progress, 2 done
+  bool pub = false;          // global: exported, visible in every file
+  bool weak = false;         // ELF STB_WEAK linkage (C++ inline/template)
+  bool replaceable = false;  // GNU C's weak: another file's or object's definition may be used instead
+  bool keep = false;         // weak, but emitted without a use (C++ vtables, explicit instantiations)
+  bool ofTmpl = false;       // C++: a static member of a class template's instance
+  bool hidden = false;       // shared by the objects of one program or library only
+  u32 align = 0;             // at least this alignment (C's _Alignas)
+  bool undef = false;        // global: declared only, a symbol another object defines
+  bool tls = false;          // global: thread-local storage (_Thread_local / __thread)
+  Func* tlsGet = nullptr;    // C++: a function that constructs this thread's one first and returns its address
+  Sym section = 0;           // custom ELF section name, 0 = default; of a C local, its register in asm statements
   Var* nextSame = nullptr;
 };
 
@@ -564,11 +565,13 @@ struct Func {
   u8 retRank = 0;             // C: of the result, as Expr::cRank
   bool returnsTwice = false;  // setjmp and the like
   Sym section = 0;            // custom ELF section name, 0 = default
-  bool pub = false;           // exported, visible in every file
-  bool weak = false;          // ELF STB_WEAK linkage (C++ inline/template)
-  bool replaceable = false;   // a weak definition in an object: another object's may be used instead
-  Sym alias = 0;              // a second symbol in ELF objects (constructors as a base's)
-  bool undef = false;         // C++: used at loc, defined nowhere: an error where the program reaches it
+  static const u16 LAST_PRIORITY = 65535;
+  u16 ctorPrio = LAST_PRIORITY, dtorPrio = LAST_PRIORITY;  // GNU C's constructor(N), destructor(N)
+  bool pub = false;                                        // exported, visible in every file
+  bool weak = false;                                       // ELF STB_WEAK linkage (C++ inline/template)
+  bool replaceable = false;                                // a weak definition in an object: another object's may be used instead
+  Sym alias = 0;                                           // a second symbol in ELF objects (constructors as a base's)
+  bool undef = false;                                      // C++: used at loc, defined nowhere: an error where the program reaches it
   // C: asm at file scope defines it: Module::texts' index, the place there
   i32 text = -1;
   u32 textOff = 0, textSize = 0;
@@ -624,7 +627,8 @@ struct Module {
   };
   Vec<StaticInit> staticInits;
   bool emitEhFrame = false;
-  bool wrapv = false;  // -fwrapv
+  bool object = false;  // for an object file
+  bool wrapv = false;   // -fwrapv
   bool exceptions = true;
   bool foreignThrows = false;  // exceptions of code that is not given may pass through
   Func* fnCxaBeginCatch = nullptr;

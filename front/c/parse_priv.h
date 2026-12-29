@@ -624,7 +624,7 @@ struct Ent {
   u8 tag = 0;
   u8 access = 0;  // of a member of memberOf that is no function: 1 protected, 2 private
   const CStruct* memberOf = nullptr;
-  enum : u8 { HOOK_WEAK = 4,       // a C function: declared weak in this file
+  enum : u8 { HOOK_WEAK = 4,       // C: declared weak in this file
               HOOK_DEFINED = 8 };  // and defined in it
   u8 hooks = 0;                    // 1 = constructor, 2 = destructor, and these
   u8 rank = 0;                     // C, as Expr::cRank
@@ -673,6 +673,7 @@ struct Extern {
   Var* var = nullptr;
   Func* fn = nullptr;
   bool defined = false, tentative = false, used = false;
+  bool before = false;  // defined by an earlier file, and not weak
   // C++ names, for the files after the first: other files have this one too,
   // define it, use it undefined
   bool split = false, elsewhere = false, wanted = false;
@@ -752,6 +753,7 @@ struct Spec {
   u32 mode = 0;     // bytes of __attribute__((mode)), of a typedef
   CxxClassTmpl* ctadTmpl = nullptr;
   u8 store = K_NONE, rank = 0, regparm = 0;
+  u16 ctorPrio = Func::LAST_PRIORITY, dtorPrio = Func::LAST_PRIORITY, initPrio = Func::LAST_PRIORITY;
 };
 
 struct CParser : ConstHooks {
@@ -1959,6 +1961,7 @@ struct CParser : ConstHooks {
   // attributes that only advise are skipped; layout/linkage ones are parsed
   // or rejected when unsupported
   void attributes(Spec* sp = nullptr);
+  void priority(const Loc& al, u16* to);
   void attribute(Sym name, const Loc& al, Spec* sp);
   void transparentUnion(Type* t, const Loc& l);
   Type* typedefType(Type* t, const Spec& sp, const Loc& l);
@@ -3401,6 +3404,8 @@ struct CParser : ConstHooks {
       // it has the prefix that every name gets, or \1 says that it has none
       if (u32 n = strlen(T.symPrefix); n && std::string_view(S(s)).substr(0, n) == T.symPrefix)
         s = strtab.intern(S(s) + n);
+      else if (n && T.macho)
+        s = strtab.internf("\1%s", S(s));
     }
     return s;
   }
@@ -3426,19 +3431,24 @@ struct CParser : ConstHooks {
                        n == "getcontext" || n == "savectx" || n == "vfork";
     if (sp.section)
       f->section = sp.section;
+    if (sp.ctorPrio != Func::LAST_PRIORITY)
+      f->ctorPrio = sp.ctorPrio;
+    if (sp.dtorPrio != Func::LAST_PRIORITY)
+      f->dtorPrio = sp.dtorPrio;
   }
-  // the constructor (1) and destructor (2) attributes: the definition's address in .init_array, .fini_array
+  // the constructor (1) and destructor (2) attributes: the definition's address in .init_array, .fini_array,
+  // with a priority before the others in .init_array.N, .fini_array.N (sorted by N)
   void addHooks(Func* f, u8 hooks, const Loc& loc) {
     if (hooks & 1)
-      addHook(f, ".init_array", loc);
+      addHook(f, ".init_array", f->ctorPrio, loc);
     if (hooks & 2)
-      addHook(f, ".fini_array", loc);
+      addHook(f, ".fini_array", f->dtorPrio, loc);
   }
-  void addHook(Func* f, const char* sec, const Loc& loc) {
+  void addHook(Func* f, const char* sec, u16 prio, const Loc& loc) {
     StrBuf nb;
     nb.put("__rivr_").put(sec + 1).put('_').putU64(statics++);
     Var* gv = global(nb.intern(), f->ty, loc);
-    gv->section = strtab.intern(sec);
+    gv->section = prio == Func::LAST_PRIORITY ? strtab.intern(sec) : strtab.internf("%s.%05u", sec, prio);
     Expr* fnRef = mk(EK::Addr, f->ty, loc);
     fnRef->fn = f;
     addGlobal(gv, fnRef);
@@ -4920,6 +4930,10 @@ struct CParser : ConstHooks {
   // --- files ---
   void file(const char* path, std::string_view defs, const Vec<const char*>& dirs,
             const Vec<const char*>& includes, u32 cStd, bool isCpp = false);
+  void noWeakDef(bool weak, const Loc& l) {
+    if (weak && object && T.pe)
+      cError(l, "weak definitions are not supported in Windows objects");
+  }
   // where one that has no definition is reported
   void markUsed(const Ent* e, const Loc& l) {
     if (e->fn ? !e->fn->pub : !e->var->global)
@@ -4935,6 +4949,8 @@ struct CParser : ConstHooks {
   void finish(Extern* x) {
     if (!x->var || (x->defined && !x->init))
       return;
+    if (isDefined(x))
+      noWeakDef(x->var->replaceable, x->var->loc);
     if (!x->tentative) {
       if (!x->used)
         return;
@@ -4973,8 +4989,10 @@ struct CParser : ConstHooks {
         continue;
       bool weak = (x->fn && x->fn->weak) || (x->var && x->var->weak);
       bool typed = x->var ? cxx || isCpp : cxx && hasStruct(x->fn->ty);
-      if (!weak && !isCxxName(x->name) && !typed)
+      if (!weak && !isCxxName(x->name) && !typed) {
+        x->before = isDefined(x);
         continue;
+      }
       const bool def = isDefined(x);  // (finish() also adds undefined ones)
       finish(x);
       Extern y;
@@ -5078,8 +5096,8 @@ struct CParser : ConstHooks {
     // a static executable has no other place for them
     for (Extern* x : externs)
       if (x && (x->used || x->wanted) && !isDefined(x) && !x->elsewhere) {
-        if ((!object || T.pe || T.macho) && x->fn && x->fn->weak && !cxx) {
-          errorAt(x->useLoc, "weak function references require ELF object output");
+        if ((!object || T.pe || T.macho) && !cxx && (x->fn ? x->fn->weak : x->var && x->var->replaceable)) {
+          errorAt(x->useLoc, "weak references require ELF object output");
         } else if (!object && !allowUndef) {
           // functions are reported where the program reaches them
           if (x->fn) {

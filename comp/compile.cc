@@ -735,8 +735,9 @@ static void buildErrors(IRModule& M, const Vec<u8>& done) {
 // words (the second the GNU marker), one for every exported datum in order;
 // returns the reserved words' global. The address of an imported function
 // (M.dynamic) is such a word too, not this module's PLT stub: equal in all
-// modules; of a weak one in an object (weak) as well, null where it is absent
-static i32 indirectExported(IRModule& M, bool exported, bool got, bool weak) {
+// modules; of weak data and functions (weakFns) in an object (weak) as well,
+// null where they are absent
+static i32 indirectExported(IRModule& M, bool exported, bool got, bool weak, bool weakFns) {
   Vec<u32> word, fnWord;  // by global, by function: its address word + 1
   word.assign(M.globals.n, 0);
   fnWord.assign(M.funcs.n, 0);
@@ -779,8 +780,8 @@ static i32 indirectExported(IRModule& M, bool exported, bool got, bool weak) {
           continue;
         u32 g = (u32)i->imm;
         bool fn = i->op == Op::Func;
-        if (fn ? g == FUNC_HERE || !M.funcs[g]->imported || !(M.dynamic || (weak && M.funcs[g]->weak))
-               : weak || M.globals[g].tls || !(M.globals[g].undef || (exported && M.globals[g].exported)))
+        if (fn ? g == FUNC_HERE || !M.funcs[g]->imported || !(M.dynamic || (weakFns && M.funcs[g]->weak))
+               : M.globals[g].tls || !(weak ? M.globals[g].undef && M.globals[g].weak : M.globals[g].undef || (exported && M.globals[g].exported)))
           continue;
         const Vec<u32>& words = fn ? fnWord : word;
         if (!words[g])
@@ -1092,6 +1093,9 @@ static void trimMFunc(MFunc& mf, Vec<MBlock>& blockPool) {
   trimVecs(vecs, countof(vecs));
 }
 
+// ld takes the symbol at the start of a Mach-O section for that of all of it, a weak one is never there
+static bool weakBehind(const Target& T, const CompileOptions& opt, bool weak) { return weak && T.macho && opt.object; }
+
 RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, IRFunc* f, const IRStats* stats,
                                       Vec<RegSet>& known, bool baseline = false) {
   u32 expanded = 0, vectors = 0;
@@ -1227,6 +1231,8 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
       known.resize(M.funcs.n);
     known[f->index] = preservedRegs(T, mf, known, false);
   }
+  if (weakBehind(T, opt, f->weak) && !o.text.n)
+    o.text.resize(SECT_ALIGN);
   T.emit(mf, o);
   if (stats)
     fprintf(stderr, "opt-stats %s ops=%u branches=%u spills=%u reloads=%u frame=%lld bytes=%u folded=%u ir_in=%u ir_opt=%u ir_out=%u vectors=%u id=%u\n",
@@ -1948,6 +1954,7 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
     const bool behind = weakBehind(T, opt, g.weak);
     if (g.sect == Global::BSS || g.sect == Global::TBSS) {
       u64& cur = g.sect == Global::BSS ? o.bss : o.tbss;
+      cur += behind && !cur;
       cur = alignUp(cur, g.align);
       o.dataOff[gi] = cur;
       o.dataSize[gi] = g.size;
@@ -1957,7 +1964,7 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
     Vec<u8>& sec = g.sect == Global::RODATA ? o.rodata : g.sect == Global::RELRO ? o.relro
                                                      : g.sect == Global::TDATA   ? o.tdata
                                                                                  : o.data;
-    padTo(sec, alignUp(sec.n, g.align));
+    padTo(sec, alignUp(sec.n + (behind && !sec.n), g.align));
     o.dataOff[gi] = sec.n;
     o.dataSize[gi] = g.data.n;
     for (const GlobalRef& r : g.refs)
@@ -2348,11 +2355,8 @@ RIVR_NOINLINE static void dllHooks(IRModule& M, Obj& o) {
     br->tgt[1] = next;
     branch(b, run);
     branch(b, next);
-    for (u32 k = 0; k < hooks[r].n; k++) {
-      u32 fn = hooks[r][r ? k : hooks[r].n - 1 - k].fn;
-      if (!M.funcs[fn]->nparams)
-        f->emitEnd(run, Op::Call, M.funcs[fn]->retTy)->imm = fn;
-    }
+    for (u32 k = 0; k < hooks[r].n; k++)
+      callHook(M, f, run, hooks[r][r ? k : hooks[r].n - 1 - k].fn, Vec<Inst*>());
     f->emitEnd(run, Op::Br, IT_VOID)->tgt[0] = next;
     branch(run, next);
     b = next;
@@ -2644,7 +2648,7 @@ RIVR_NOINLINE static void layoutTls(IRModule& M, bool lib, bool jit) {
 RIVR_NOINLINE static void wrapMain(IRModule& M, bool libc, bool libcExit) {
   Vec<Hook> init, fini;
   collectHooks(M, init, fini);
-  if (!libcExit && !init.n && !fini.n)
+  if (!libcExit && !init.n && !fini.n && M.funcs[M.mainIdx]->nparams < 3)
     return;
   // the hooks after main, once: one may call exit() itself
   IRFunc* after = nullptr;
@@ -2673,8 +2677,7 @@ RIVR_NOINLINE static void wrapMain(IRModule& M, bool libc, bool libcExit) {
     one->imm = 1;
     after->emitEnd(run, Op::Store, IT_VOID, Loc{}, p, one)->size = 1;
     for (u32 k = fini.n; k-- > 0;)
-      if (!M.funcs[fini[k].fn]->nparams)
-        after->emitEnd(run, Op::Call, M.funcs[fini[k].fn]->retTy)->imm = fini[k].fn;
+      callHook(M, after, run, fini[k].fn, Vec<Inst*>());
     after->emitEnd(run, Op::Br, IT_VOID)->tgt[0] = ret;
     run->succs.push(ret);
     ret->preds.push(run);
@@ -2694,10 +2697,9 @@ RIVR_NOINLINE static void wrapMain(IRModule& M, bool libc, bool libcExit) {
   w->name = strtab.intern("__rivr_start_main");
   w->index = M.funcs.n;
   w->loc = orig->loc;
-  w->nparams = orig->nparams;
-  for (u8 t : orig->paramTy)
-    w->paramTy.push(t);
-  copyCallSig(w->abi, orig->abi);
+  Block* b = w->newBlock(nullptr);
+  Vec<Inst*> args;
+  wrapArgs(M, w, orig, hookParams(M, init), b, args);
   if (libcExit) {
     w->abi.rets.clear();
     w->abi.retTy.clear();
@@ -2705,7 +2707,6 @@ RIVR_NOINLINE static void wrapMain(IRModule& M, bool libc, bool libcExit) {
     w->retVal = orig->retVal;
     w->retTy = orig->retTy;
   }
-  Block* b = w->newBlock(nullptr);
   auto emit = [&](Op op, u8 ty, Inst* a = nullptr) {
     Inst* i = w->newInst(op, ty, b, Loc{}, a);
     b->insts.push(i);
@@ -2716,11 +2717,25 @@ RIVR_NOINLINE static void wrapMain(IRModule& M, bool libc, bool libcExit) {
     c->imm = fi;
     return c;
   };
-  Vec<Inst*> args;
-  for (u32 k = 0; k < w->nparams; k++) {
-    Inst* a = emit(Op::Arg, w->paramTy[k]);
-    a->imm = k;
-    args.push(a);
+  if (args.n > 2 && args[0]->ty == IT_W && args[1]->ty == IT_W && args[2]->ty == IT_W) {
+    // the environment lies behind argv's null
+    auto constant = [&](i64 v) {
+      Inst* c = emit(Op::Const, IT_W);
+      c->imm = v;
+      return c;
+    };
+    Inst* n = args[0];
+    if (M.wordBits == 64) {
+      n = emit(Op::SExt, IT_W, n);
+      n->imm = 32;
+    }
+    auto bin = [&](Op op, Inst* a, Inst* b) {
+      Inst* r = emit(op, IT_W, a);
+      addArg(r, b);
+      return r;
+    };
+    const i64 word = M.ptrBits / 8;
+    args[2] = bin(Op::Add, args[1], bin(Op::Mul, bin(Op::Add, n, constant(1)), constant(word)));
   }
   // libc's exit() runs them wherever it is called
   if (atExit) {
@@ -2731,11 +2746,10 @@ RIVR_NOINLINE static void wrapMain(IRModule& M, bool libc, bool libcExit) {
       addArg(c, a);
   }
   for (const Hook& h : init)
-    if (!M.funcs[h.fn]->nparams)
-      call(h.fn, M.funcs[h.fn]->retTy);
+    callHook(M, w, b, h.fn, args);
   Inst* callMain = call(orig->index, orig->retTy);
-  for (Inst* a : args)
-    addArg(callMain, a);
+  for (u32 k = 0; k < orig->nparams; k++)
+    addArg(callMain, args[k]);
   if (after && !libcExit)
     call(after->index, IT_VOID);
   if (libcExit) {
@@ -2845,9 +2859,9 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   for (IRFunc* f : M.funcs)
     f->imported = !f->blocks.n && f->text < 0;
   if ((opt.shared || opt.dynamic) && !T.pe)
-    o.got = indirectExported(M, opt.shared, T.pic && T.mipsDynamic, false);
-  else if (opt.object && !T.gotFuncs)
-    indirectExported(M, false, false, true);
+    o.got = indirectExported(M, opt.shared, T.pic && T.mipsDynamic, false, false);
+  else if (opt.object)
+    indirectExported(M, false, false, true, !T.gotFuncs);
   verifyIR(M, opt, "lower");
   Vec<u8> live, done;
   // a library may define the functions without a body
@@ -2870,7 +2884,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   // A PIC object's exported calls may resolve to another definition at load time.
   if (M.interpose)
     for (IRFunc* f : M.funcs)
-      if (f->exported)
+      if (f->exported && !f->alwaysInline)
         f->noinline = true;
   if (opt.optLevel)
     for (IRFunc* f : M.funcs)

@@ -3,6 +3,7 @@
 // for 32-bit PowerPC static executables
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+#include <algorithm>
 #include "codegen/link.h"
 #include "codegen/arm/arm.h"
 #include "codegen/dwarf.h"
@@ -61,6 +62,7 @@ enum : u32 {
   S_THREAD_LOCAL_VARIABLES = 0x13u,
   S_ATTR_PURE_INSTRUCTIONS = 0x80000000u,
   S_ATTR_DEBUG = 0x02000000u,
+  S_ATTR_NO_DEAD_STRIP = 0x10000000u,
   S_ATTR_SOME_INSTRUCTIONS = 0x00000400u,
 };
 
@@ -260,6 +262,13 @@ MachoAligns machoAligns(const Obj& o) {
           sectAlign(o, Global::BSS)};
 }
 
+// dyld moves an image by pages
+u64 machoPage(const Obj& o, const ObjTarget& T) {
+  if (imagePage(o, T.pageSize) > T.pageSize)
+    fatal("%s: data aligned to more than a page of %llu bytes", T.name, (unsigned long long)T.pageSize);
+  return T.pageSize;
+}
+
 RIVR_NOINLINE void mergeMachoData(const Obj& o, Vec<u8>& dataBuf, u64 dataOff) {
   if (o.relro.n)
     appendBytes(dataBuf, o.relro.p, o.relro.n);
@@ -328,7 +337,11 @@ static void buildMachoNLists(const Obj& o, ObjTarget& T, const Layout& L, const 
     funcSym->assign(o.funcs.n, ~0u);
   if (dataSym)
     dataSym->assign(o.dataSec.n, ~0u);
-  auto emit = [&](u32 nm, u8 sc, u64 addr, bool ext, bool weak, Vec<u32>* map, u32 idx) {
+  auto emit = [&](u32 nm, u8 sc, u64 addr, const OwnSpan* x, bool ext, bool weak, Vec<u32>* map, u32 idx) {
+    if (x) {
+      sc = (u8)own.secs[x->sect].number;
+      addr = own.secs[x->sect].va + x->at;
+    }
     u32 tag = ext ? (0x40000000u | extdefs.n) : locals.n;
     (ext ? extdefs : locals).push(NList{nm, (u8)(ext ? (N_SECT | N_EXT) : N_SECT), sc, (u16)(ext && weak ? N_WEAK_DEF : 0), addr});
     if (map)
@@ -336,7 +349,7 @@ static void buildMachoNLists(const Obj& o, ObjTarget& T, const Layout& L, const 
   };
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted)
-      emit(putSymName(strtab, T, S(o.funcs[i].name)), textSect, L.textVA + o.funcs[i].off, !o.funcs[i].local, o.funcs[i].weak, funcSym, i);
+      emit(putSymName(strtab, T, S(o.funcs[i].name)), 1, L.textVA + o.funcs[i].off, own.func(i), !o.funcs[i].local, o.funcs[i].weak, funcSym, i);
   for (u32 i = 0; i < o.dataSec.n; i++) {
     u8 sec = o.dataSec[i];
     if (sec == Global::NONE || (!synthAnon && !o.dataName[i]))
@@ -352,7 +365,7 @@ static void buildMachoNLists(const Obj& o, ObjTarget& T, const Layout& L, const 
       snprintf(buf, sizeof buf, "L_g%u", i);
       nm = putZStr(strtab, buf);
     }
-    emit(nm, sc, sectAddr(L, sec) + o.dataOff[i], o.dataExport[i] && o.dataName[i], o.dataExport[i] == 2, dataSym, i);
+    emit(nm, sc, sectAddr(L, sec) + o.dataOff[i], own.global(i), o.dataExport[i] && o.dataName[i], o.dataExport[i] == 2, dataSym, i);
   }
 }
 
@@ -836,7 +849,7 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   if (!needed.n)
     checkDefined(o, T);
   const bool x64 = T.elfMachine == 62;
-  const u64 page = T.pageSize;  // 0x4000 (arm64) or 0x1000 (x86-64)
+  const u64 page = machoPage(o, T);  // 0x4000 (arm64) or 0x1000 (x86-64)
   const char* ident = baseName(path);
   MachoImports imp;
   imp.libs.push(MACHO_LIBC);
@@ -1165,7 +1178,7 @@ constexpr u32 DYLD_WORDS = countof(PROG_WORDS) * 4, SYM_PTRS = DYLD_WORDS + 8;
 // An executable for 32-bit PowerPC, started at LC_UNIXTHREAD's srr0: by the
 // kernel, or by dyld where it calls functions of shared libraries
 RIVR_NOINLINE bool writeMachoPpc(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug) {
-  const u64 page = T.pageSize;
+  const u64 page = machoPage(o, T);
   checkDefined(o, T);
   MachoAligns al = machoAligns(o);
   const bool dyn = o.imports.n;
@@ -1329,8 +1342,37 @@ bool writeMachoExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug
   return writeMachoImage(path, o, T, base, true, nullptr, debug, needed);
 }
 
-bool writeMachoShared(const char* path, Obj& o, ObjTarget& T, const char* soname, bool debug) {
-  return writeMachoImage(path, o, T, 0, false, soname, debug);
+bool writeMachoShared(const char* path, Obj& o, ObjTarget& T, const char* soname, bool debug, const Vec<const char*>& needed) {
+  return writeMachoImage(path, o, T, 0, false, soname, debug, needed);
+}
+
+// a name of the section attribute: segment,section[,type[,attributes]]
+static MachSec ownMachSec(const OwnSection& x) {
+  static constexpr struct {
+    std::string_view name;
+    u32 flags;
+  } kinds[] = {{"regular", S_REGULAR}, {"mod_init_funcs", S_MOD_INIT_FUNC_POINTERS}, {"mod_term_funcs", S_MOD_TERM_FUNC_POINTERS}, {"interposing", S_INTERPOSING}, {"pure_instructions", S_ATTR_PURE_INSTRUCTIONS}, {"no_dead_strip", S_ATTR_NO_DEAD_STRIP}};
+  std::string_view parts[4], rest = S(x.name);
+  u32 n = 0;
+  for (size_t c = 0; n < 4 && c != std::string_view::npos; n++) {
+    c = rest.find(',');
+    parts[n] = rest.substr(0, c);
+    rest = c == std::string_view::npos ? std::string_view() : rest.substr(c + 1);
+  }
+  bool ok = n > 1 && rest.empty();
+  for (u32 k = 0; k < 2; k++)
+    ok &= !parts[k].empty() && parts[k].size() <= 16;
+  // (ld wants the attribute of all code)
+  u32 flags = x.kind == Global::NONE ? S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS : S_REGULAR;
+  for (u32 k = 2; k < n; k++) {
+    const auto *end = kinds + countof(kinds), *f = std::find_if(kinds, end, [&](auto& f) { return f.name == parts[k]; });
+    ok &= f != end;
+    flags |= ok ? f->flags : 0;
+  }
+  if (!ok)
+    fatal("section '%s': not a Mach-O 'segment,section'", S(x.name));
+  auto name = [](std::string_view s) { return S(::strtab.intern(s)); };
+  return MachSec{name(parts[1]), name(parts[0]), x.va, x.size, 0, alignPow2(x.align), 0, 0, flags};
 }
 
 bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
@@ -1389,6 +1431,11 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   const u64 bssVA = L.bssVA = alignUp(layoutTlv(o, L, dataVA + dataBuf.n), al.bss);
   putTlvs(o, L, dataBuf, false);
   L.loadVA = roVA;
+  u64 vmCursor = hasBss ? bssVA + o.bss : std::max(dataVA + dataBuf.n, L.tbssVA + o.tbss);
+  for (OwnSection& x : own.secs) {
+    x.va = alignUp(vmCursor, x.align);
+    vmCursor = x.va + x.size;
+  }
   Vec<DebugSection> dsecs;
   if (debug) {
     buildDwarf(o, T, L, dsecs);
@@ -1401,7 +1448,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   Vec<u8> strtab;
   Vec<NList> locals, extdefs, undefs;
   Vec<u32> funcSym, dataSym, impSym;  // temporary: (kind << 30) | idx (0 local, 1 extdef, 2 undef); ~0u unset
-  buildMachoNLists(o, T, L, textSect, roSect, dataSect, bssSect, true, strtab, locals, extdefs, &funcSym, &dataSym);
+  buildMachoNLists(o, T, L, sects, true, strtab, locals, extdefs, own, &funcSym, &dataSym);
   impSym.assign(o.imports.n, ~0u);
   Vec<u32> undefByName;  // Sym -> 1 + index in undefs
   auto internUndefSym = [&](::Sym name) -> u32 {
@@ -1414,6 +1461,18 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     }
     return 0x80000000u | (undefByName[name] - 1);
   };
+  Vec<u32> weakDefs;  // by name: 1 + the symbol of a weak definition, which the other uses here are of
+  auto weakDef = [&](::Sym name, u32 sym) {
+    if (weakDefs.n <= name)
+      weakDefs.resize(name + 1);
+    weakDefs[name] = sym + 1;
+  };
+  for (u32 i = 0; i < o.funcs.n; i++)
+    if (o.funcs[i].emitted && o.funcs[i].weak && !o.funcs[i].local)
+      weakDef(o.funcs[i].name, funcSym[i]);
+  for (u32 g = 0; g < o.dataSec.n; g++)
+    if (o.dataSec[g] != Global::NONE && o.dataExport[g] == 2)
+      weakDef(o.dataName[g], dataSym[g]);
   auto ensureUndef = [&](u8 skind, u32 sym) {
     if (skind == RS_IMPORT) {
       if (sym >= o.imports.n || impSym[sym] != ~0u)
@@ -1430,7 +1489,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
            : skind != RS_DATA || o.dataSec[sym] != Global::NONE || dataSym[sym] != ~0u)
       return;
     ::Sym name = fn ? o.funcs[sym].name : o.dataName[sym];
-    (fn ? funcSym : dataSym)[sym] = internUndefSym(name);
+    (fn ? funcSym : dataSym)[sym] = name < weakDefs.n && weakDefs[name] ? weakDefs[name] - 1 : internUndefSym(name);
   };
   for (const Reloc& r : o.relocs)
     ensureUndef(r.skind, r.sym);
@@ -1459,7 +1518,9 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   };
   Vec<MRel> textRels, dataRels, initRels, tlvRels, tdataRels;
   Vec<MRel> dbgRels[DS_COUNT];
-  auto pushAddend = [&](u32 off, i64 add) {
+  Vec<Vec<MRel>> ownRels;
+  ownRels.resize(own.secs.n);
+  auto pushAddend = [&](Vec<MRel>& textRels, u32 off, i64 add) {
     if (!add)
       return;
     if (add < -(1ll << 23) || add >= (1ll << 23))
@@ -1469,6 +1530,9 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   auto isTlv = [&](const Reloc& r) { return r.skind == RS_DATA && o.ir->globals[r.sym].sect == Global::TLV; };
   for (const Reloc& r : o.relocs) {
     u32 s = symIdx(r.skind, r.sym);
+    const OwnSpan* x = own.find(Global::NONE, r.off);
+    Vec<MRel>& rels = x ? ownRels[x->sect] : textRels;
+    const u32 off = x ? (u32)(r.off - x->from + x->at) : r.off;
     if (x64) {
       i64 add = r.addend + 4;
       u32 rtype;
@@ -1489,22 +1553,24 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       }
       if (add < INT32_MIN || add > INT32_MAX)
         fatal("x86-64 mach-o relocation addend out of range");
-      setN(&o.text[r.off], (u64)(u32)add, 4, false);
-      textRels.push(mkRel(r.off, s, 1, 2, 1, rtype));
+      setN(&(x ? own.secs[x->sect].bytes : o.text)[off], (u64)(u32)add, 4, false);
+      rels.push(mkRel(off, s, 1, 2, 1, rtype));
     } else if (r.kind == arm::REL_CALL26 || r.kind == arm::REL_JUMP26) {
-      textRels.push(mkRel(r.off, s, 1, 2, 1, ARM64_RELOC_BRANCH26));
+      rels.push(mkRel(off, s, 1, 2, 1, ARM64_RELOC_BRANCH26));
     } else if (r.kind == arm::REL_ADRP || r.kind >= arm::REL_LO12) {
       bool got = r.skind == RS_IMPORT;
-      pushAddend(r.off, r.addend);
-      textRels.push(mkRel(r.off, s, r.kind == arm::REL_ADRP ? 1 : 0, 2, 1,
-                          r.kind == arm::REL_ADRP ? (got ? ARM64_RELOC_GOT_LOAD_PAGE21 : ARM64_RELOC_PAGE21)
-                                                  : (got ? ARM64_RELOC_GOT_LOAD_PAGEOFF12 : ARM64_RELOC_PAGEOFF12)));
+      pushAddend(rels, off, r.addend);
+      rels.push(mkRel(off, s, r.kind == arm::REL_ADRP ? 1 : 0, 2, 1,
+                      r.kind == arm::REL_ADRP ? (got ? ARM64_RELOC_GOT_LOAD_PAGE21 : ARM64_RELOC_PAGE21)
+                                              : (got ? ARM64_RELOC_GOT_LOAD_PAGEOFF12 : ARM64_RELOC_PAGEOFF12)));
     } else {
-      bool got = r.kind == arm::REL_ADRP_GOT;
-      pushAddend(r.off, r.addend);
-      textRels.push(mkRel(r.off, s, 1, 2, 1, got ? ARM64_RELOC_GOT_LOAD_PAGE21 : ARM64_RELOC_PAGE21));
-      pushAddend(r.off + 4, r.addend);
-      textRels.push(mkRel(r.off + 4, s, 0, 2, 1, got ? ARM64_RELOC_GOT_LOAD_PAGEOFF12 : ARM64_RELOC_PAGEOFF12));
+      // the address of the page or of the word in it; the second type is the first's plus one
+      u32 page = r.kind != arm::REL_ADRP_GOT ? ARM64_RELOC_PAGE21 : isTlv(r) ? ARM64_RELOC_TLVP_LOAD_PAGE21
+                                                                             : ARM64_RELOC_GOT_LOAD_PAGE21;
+      pushAddend(rels, off, r.addend);
+      rels.push(mkRel(off, s, 1, 2, 1, page));
+      pushAddend(rels, off + 4, r.addend);
+      rels.push(mkRel(off + 4, s, 0, 2, 1, page + 1));
     }
   }
   for (const DataReloc& r : o.dataRelocs) {
@@ -1531,10 +1597,12 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     for (const DwarfFix& fix : dsecs[k].fixes) {
       if (fix.target < DS_COUNT)
         continue;
-      u8 msect = fix.target == DS_TEXT     ? textSect
-                 : fix.target == DS_RODATA ? roSect
-                 : fix.target == DS_BSS    ? bssSect
-                                           : dataSect;
+      u32 msect = fix.target == DS_TEXT ? 1 : sects.of[fix.target - DS_RODATA];
+      if (const OwnSpan* x = own.find(fix.target == DS_TEXT ? (u8)Global::NONE : (u8)(fix.target - DS_RODATA), (u64)fix.addend)) {
+        const OwnSection& to = own.secs[x->sect];
+        msect = to.number;
+        setN(&dsecs[k].data[fix.off], to.va + (u64)fix.addend - x->from + x->at, fix.size, false);
+      }
       dbgRels[k].push(mkRel(fix.off, msect, 0, fix.size == 8 ? 3u : 2u, 0, ARM64_RELOC_UNSIGNED));
     }
   }
@@ -1547,7 +1615,14 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   u32 roOff = (u32)(fileBase + roVA);
   u32 dataOff = (u32)(fileBase + dataVA);
   u64 fileCursor = dataVA + dataBuf.n;
-  u64 vmCursor = hasBss ? bssVA + o.bss : fileCursor;
+  Vec<MachSec> ownSecs;
+  for (const OwnSection& x : own.secs) {
+    MachSec& to = ownSecs.add();
+    to = ownMachSec(x);
+    fileCursor = alignUp(fileCursor, x.align);
+    to.offset = (u32)(fileBase + fileCursor);
+    fileCursor += x.size;
+  }
   u64 dbgVA[DS_COUNT] = {};
   u32 dbgOff[DS_COUNT] = {};
   for (u32 k = 0; k < dsecs.n; k++) {
@@ -1575,6 +1650,11 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       continue;
     dbgRelOff[k] = dbgRels[k].n ? relCursor : 0;
     relCursor += dbgRels[k].n * 8;
+  }
+  for (u32 k = 0; k < ownSecs.n; k++) {
+    ownSecs[k].reloff = ownRels[k].n ? relCursor : 0;
+    ownSecs[k].nreloc = ownRels[k].n;
+    relCursor += ownRels[k].n * 8;
   }
   u32 symOff = (u32)alignUp(relCursor, 8);
   u32 nsyms = locals.n + extdefs.n + undefs.n;
@@ -1604,6 +1684,8 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     secs[tlvFirst + 1].reloff = tdataRelOff, secs[tlvFirst + 1].nreloc = tdataRels.n;
   if (hasBss)
     secs.push(MachSec{"__bss", "__DATA", bssVA, o.bss, 0, alignPow2(al.bss), 0, 0, S_ZEROFILL});
+  for (const MachSec& x : ownSecs)
+    secs.push(x);
   for (u32 k = 0; k < dsecs.n; k++)
     if (dsecs[k].data.n)
       secs.push(MachSec{dwarfSectNames[k], "__DWARF", dbgVA[k], dsecs[k].data.n, dbgOff[k], 0, dbgRelOff[k], dbgRels[k].n, S_ATTR_DEBUG});
@@ -1622,25 +1704,28 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     padTo(img, dataOff);
     appendBytes(img, dataBuf.p, dataBuf.n);
   }
+  for (u32 k = 0; k < ownSecs.n; k++) {
+    padTo(img, ownSecs[k].offset);
+    appendBytes(img, own.secs[k].bytes);
+  }
   for (u32 k = 0; k < dsecs.n; k++)
     if (dsecs[k].data.n) {
       padTo(img, dbgOff[k]);
       appendBytes(img, dsecs[k].data.p, dsecs[k].data.n);
     }
   padTo(img, relStart);
-  for (const MRel& r : textRels) {
-    put32le(img, r.addr);
-    put32le(img, r.bits);
-  }
-  for (const MRel& r : dataRels) {
-    put32le(img, r.addr);
-    put32le(img, r.bits);
-  }
-  for (u32 k = 0; k < dsecs.n; k++)
-    for (const MRel& r : dbgRels[k]) {
+  auto putRels = [&](const Vec<MRel>& rels) {
+    for (const MRel& r : rels) {
       put32le(img, r.addr);
       put32le(img, r.bits);
     }
+  };
+  for (const Vec<MRel>* rels : {&textRels, &dataRels, &initRels, &tlvRels, &tdataRels})
+    putRels(*rels);
+  for (const Vec<MRel>& rels : dbgRels)
+    putRels(rels);
+  for (const Vec<MRel>& rels : ownRels)
+    putRels(rels);
   putSymTable(img, symOff, locals, extdefs, strtab, &undefs);
   return writeFile(path, img, false);
 }

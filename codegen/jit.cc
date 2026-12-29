@@ -546,7 +546,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   bool hasExtWords = false;
   u32 pltBase = 0, pltEnt = pltStubSize(T);
   const u32 gotEnt = T.wordBits() / 8;  // the stubs jump through registers' words (x32)
-  bool useCache = cache && !o.imports.n && !T.pe && !debug && o.ehSyms < 0;
+  bool useCache = cache && !o.imports.n && !T.pe && !debug && o.ehSyms < 0 && imagePage(o, 64) == 64;
 #if defined(_WIN32) || (defined(__APPLE__) && defined(__aarch64__))
   useCache = false;
 #endif
@@ -857,10 +857,12 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   size = iatOff + auxSize;
   if (!size)
     size = page;
-  void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  slack = dataPage - sysPage;
+  void* p = mmap(nullptr, size + slack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (p == MAP_FAILED)
     fatal("cannot map %llu bytes for JIT code", (unsigned long long)size);
-  base = (u8*)p;
+  lead = alignUp((u64)(uintptr_t)p, dataPage) - (u64)(uintptr_t)p;
+  base = (u8*)p + lead;
   L = layoutAt(o, (u64)(uintptr_t)base, page);
   L.iatVA = (u64)(uintptr_t)base + iatOff;
   placeImports(o, base + iatOff);
@@ -932,7 +934,7 @@ JitImage::~JitImage() {
   if (dataBase)
     munmap(dataBase, dataSize);
   if (base && !fromCache)
-    munmap(base, size);
+    munmap(base - lead, size + slack);
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
   for (void* h : dlHandles)
     dlclose(h);

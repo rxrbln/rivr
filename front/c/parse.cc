@@ -755,10 +755,11 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
     if (s == f.s) {
       if (sp)
         sp->*f.flag = true;
-      if (k() == T_LPAREN) {
-        warnAt(W_ATTRIBUTES, al, "the priority of '%s' is ignored", S(name));
+      const bool ctor = f.flag == &Spec::ctor;
+      if ((ctor || f.flag == &Spec::dtor) && k() == T_LPAREN && k(1) != T_RPAREN)
+        priority(al, sp ? ctor ? &sp->ctorPrio : &sp->dtorPrio : nullptr);
+      else if (k() == T_LPAREN)
         skipParens();
-      }
       return;
     }
   const Attr a = attrOf(s, T, cxx);
@@ -5070,8 +5071,7 @@ void CParser::define(Declor& d, const Spec& sp) {
   Ent* self = get(names, d.name);
   bool weak = self->hooks & Ent::HOOK_WEAK, again = self->hooks & Ent::HOOK_DEFINED;
   self->hooks |= Ent::HOOK_DEFINED;
-  if (weak && object && (T.pe || T.macho))
-    cError(d.loc, "weak function definitions require ELF object output");
+  noWeakDef(weak, d.loc);
   Extern* x = f->pub ? ext(f->name) : nullptr;
   if (f->checked && x && !again && (weak || f->weak)) {
     // of the files compiled together a strong definition is used, else the first
@@ -5612,8 +5612,6 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   Spec lsp = sp;
   attributes(&lsp);
   d.ty = vecOn(d.ty);
-  if (lsp.weak)
-    cError(d.loc, "weak requires an external function declaration");
   checkFloat128(d.ty, d.loc);
   Expr* autoInit = nullptr;
   if (!cxx && sp.isAuto) {
@@ -5636,6 +5634,8 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   if (d.ty->kind == Type::Void && !d.toFn && !(cxx && sp.isAuto))
     cError(d.loc, "'%s' is void", S(d.name));
   if (out && lsp.store != K_extern) {
+    if (lsp.weak)
+      cError(d.loc, "'%s' is weak but not external", S(d.name));
     const u32 from = out->n;
     localVar(d, lsp, *out, autoInit);
     if (Ent* e = cxx && lsp.isConstexpr ? get(names, d.name) : nullptr; e && e->k == Ent::Var_ && !e->var->global)
@@ -5775,6 +5775,20 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     v->align = lsp.align;
   if (lsp.section)
     v->section = lsp.section;
+  if (lsp.weak || (old && old->k == Ent::Var_ && old->hooks & Ent::HOOK_WEAK)) {
+    if (stat)
+      cError(d.loc, "'%s' is weak but not external", S(d.name));
+    e->hooks |= Ent::HOOK_WEAK;
+    if (!x->before) {
+      v->weak = v->replaceable = true;
+      v->value = nullptr;
+    } else if (init) {  // that one is used
+      Var* unused = A.make<Var>();
+      *unused = *v;
+      v = unused;
+      x = A.make<Extern>();
+    }
+  }
   if (sp.store != K_extern || init)
     x->tentative = true;
   v->keep |= lsp.selectAny;
@@ -5785,6 +5799,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     Loc l;
     u32 from, vars;
     bool cnst, cexpr;
+    u16 prio;
     ~ExitGuard() {
       if (v) {
         if (cexpr)
@@ -5794,9 +5809,14 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
         p.cxxInitOnce(v, from, l);
         p.cxxInitLate(v, from);
         p.cxxTlsInit(v, from, vars, x->elsewhere, l);
+        if (prio != Func::LAST_PRIORITY && p.cxxGlobalInits.n > from) {
+          Func* f = p.cxxTakeInits(from, vars, l);
+          f->ctorPrio = prio;
+          p.addHooks(f, 1, l);
+        }
       }
     }
-  } eg{*this, cxx && !out && (sp.store != K_extern || init) ? v : nullptr, x, d.loc, cxxGlobalInits.n, cxxGlobalInitVars.n, d.cnst && !d.ty->anyVol(), sp.isConstexpr};
+  } eg{*this, cxx && !out && (sp.store != K_extern || init) ? v : nullptr, x, d.loc, cxxGlobalInits.n, cxxGlobalInitVars.n, d.cnst && !d.ty->anyVol(), sp.isConstexpr, lsp.initPrio};
   struct QualInitGuard {
     CParser& p;
     CxxScope* sns;
@@ -5941,7 +5961,8 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     v->loc = d.loc;
     if ((d.cnst || sp.isConstexpr) && !t->anyVol() && x->init &&
         (x->init->k == EK::Int || x->init->k == EK::Float || x->init->k == EK::Str ||
-         x->init->k == EK::ArrayLit || x->init->k == EK::StructLit))
+         x->init->k == EK::ArrayLit || x->init->k == EK::StructLit) &&
+        !v->replaceable)
       v->value = x->init;
   }
 }
@@ -7887,6 +7908,7 @@ void cCompile(const Vec<const char*>& paths, const Target& T, const Vec<const ch
               bool allowUndef, u32 cStd, const Vec<u8>* isCxx, u32 cxxStd) {
   rivr_c::CParser p(T, m, object, allowUndef);
   p.cxxStd = cxxStd;
+  m.object = object;
   auto mkDefs = [&](bool isCpp) {
     StrBuf d;
     cPredefine(T, d, cStd, isCpp, cxxStd);

@@ -36,6 +36,11 @@ It lower_bound(It first, It last, const T& val) {
   return lower_bound(first, last, val, [](const auto& a, const auto& b) { return a < b; });
 }
 
+template <class It, class T, class Comp>
+It upper_bound(It first, It last, const T& val, Comp comp) {
+  return lower_bound(first, last, val, [&](const auto& a, const T& b) { return !comp(b, a); });
+}
+
 template <typename It, typename Pred>
 It find_if(It first, It last, Pred pred) {
   while (first != last && !pred(*first))

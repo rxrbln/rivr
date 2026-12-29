@@ -25,6 +25,12 @@ inline u64 sectAlign(const Obj& o, u8 sec, u64 minAl = 16) {
         al = o.ir->globals[g].align;
   return al;
 }
+// the pages of an image whose data may be aligned to more than one
+inline u64 imagePage(const Obj& o, u64 page) {
+  for (u8 sec : {Global::RODATA, Global::RELRO, Global::DATA, Global::BSS})
+    page = sectAlign(o, sec, page);
+  return page;
+}
 // bytes of read-only data, the relocated ones included
 inline u64 roBytes(const Obj& o) {
   return o.relro.n ? alignUp(o.rodata.n, sectAlign(o, Global::RELRO)) + o.relro.n : o.rodata.n;
@@ -37,6 +43,35 @@ inline bool hasTlsData(const Obj& o) {
       return true;
   return false;
 }
+// The sections of an object next to the usual ones: those of the section
+// attribute and, each its own (comdat), of the weak functions and globals
+struct OwnSection {
+  static constexpr bool relocatable = true;
+  Sym name = 0;  // 0: as the usual section of its kind
+  u8 kind = 0;   // Global::Sect of its first member, NONE: code
+  bool comdat = false, written = false;
+  u32 align = 1, number = 0;  // number, va: the object writer's
+  u64 size = 0, va = 0;
+  Vec<u8> bytes;  // none: zeroed ones
+};
+// what was at from to end of a usual section is at 'at' of secs[sect]
+struct OwnSpan {
+  u64 from, end, at;
+  u32 sect, idx;
+  u8 kind;
+};
+struct OwnSections {
+  Vec<OwnSection> secs;
+  Vec<OwnSpan> spans;       // by kind and place
+  Vec<u32> funcs, globals;  // 1 + the span of each, 0: in the usual section
+  const OwnSpan* find(u8 kind, u64 off) const;
+  const OwnSpan* func(u32 i) const { return funcs.n && funcs[i] ? &spans[funcs[i] - 1] : nullptr; }
+  const OwnSpan* global(u32 g) const { return globals.n && globals[g] ? &spans[globals[g] - 1] : nullptr; }
+};
+void ownSections(const Obj& o, bool comdat, OwnSections& own);
+
+// the thread-local image and the zeroed data after the writable data
+void layoutTls(const Obj& o, Layout& L, u64 bssAl);
 Layout layoutAt(const Obj& o, u64 textVA, u64 page);
 Layout harvardLayout(const Obj& o, u64 textVA, u64 dataVA, u32 align);
 inline u64 layoutAddr(const Obj& o, const Layout& L, u32 sym) {

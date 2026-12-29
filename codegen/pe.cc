@@ -714,8 +714,10 @@ RIVR_NOINLINE u32 addObjSect(Vec<ObjSect>& secs, const char* name, Vec<u8>* raw,
   if (size >> 32)
     fatal("section %s of %llu bytes: a COFF object has 32-bit sizes", name, (unsigned long long)size);
   u32 log = 0;
-  while (log < 13 && (1ull << log) < align)
+  while ((1ull << log) < align)
     log++;
+  if (log > 13)
+    fatal("section %s: a COFF object has no alignment to %llu bytes", name, (unsigned long long)align);
   ObjSect& s = secs.add();
   s.name = name;
   s.raw = raw;
@@ -849,7 +851,7 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     return addObjSect(secs, name, raw, size, flags, align);
   };
   u32 text = section(".text", &o.text, o.text.n, SCN_CODE | SCN_EXEC | SCN_READ, o.textAlign);
-  u32 sec[Global::NONE] = {}, dsec[DS_COUNT] = {}, xsec = 0, psec = 0, esec = 0;
+  u32 sec[Global::NONE] = {}, dsec[DS_COUNT] = {}, xsec = 0, esec = 0;
   if (o.rodata.n)
     sec[Global::RODATA] = section(".rdata", &o.rodata, o.rodata.n, SCN_DATA | SCN_READ, sectAlign(o, Global::RODATA));
   if (o.data.n)
@@ -864,75 +866,41 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     o.tdata.resize(tbssAt + (u32)o.tbss);
     sec[Global::TDATA] = sec[Global::TBSS] = section(".tls$", &o.tdata, o.tdata.n, SCN_DATA | SCN_READ | SCN_WRITE, o.tlsAlign);
   }
-  if (weakFnSpans.n)
-    std::sort(weakFnSpans.p, weakFnSpans.p + weakFnSpans.n,
-              [](const WeakSpan& a, const WeakSpan& b) { return a.off < b.off; });
-  for (u32 g = 0; g < o.dataOff.n; g++) {
-    if (o.dataSec[g] == Global::NONE || g >= o.dataExport.n || o.dataExport[g] != 2 || !o.dataName[g])
-      continue;
-    u8 gs = o.dataSec[g];
-    u64 al = (o.ir && g < o.ir->globals.n && o.ir->globals[g].align) ? o.ir->globals[g].align : 1;
-    const char* sname = gs == Global::DATA ? ".data" : gs == Global::BSS ? ".bss"
-                                                                         : ".rdata";
-    u32 sflags = (gs == Global::DATA  ? (SCN_DATA | SCN_READ | SCN_WRITE)
-                  : gs == Global::BSS ? (SCN_BSS | SCN_READ | SCN_WRITE)
-                                      : (SCN_DATA | SCN_READ)) |
-                 SCN_COMDAT;
-    Vec<u8>* raw = nullptr;
-    if (gs != Global::BSS) {
-      Vec<u8>& buf = comdatBufs[nextBuf++];
-      const Vec<u8>& src = gs == Global::DATA ? o.data : gs == Global::RELRO ? o.relro
-                                                                             : o.rodata;
-      buf.resize((u32)o.dataSize[g]);
-      if (o.dataSize[g])
-        memcpy(buf.p, &src[(u32)o.dataOff[g]], (size_t)o.dataSize[g]);
-      raw = &buf;
-    }
-    u32 si = section(sname, raw, o.dataSize[g], sflags, al);
-    dataComdatSec[g] = si;
-    if (o.dataSize[g])
-      weakDataSpans.push(WeakSpan{o.dataOff[g], o.dataOff[g] + o.dataSize[g], g, si, gs});
+  // the C runtime calls the functions in .CRT$XCA to .CRT$XCZ before main
+  Vec<u8> initWord;
+  initWord.resize(w);
+  const u32 initSec = o.initFn >= 0 ? section(".CRT$XCU", &initWord, w, SCN_DATA | SCN_READ, w) : 0;
+  // the named sections, COMDAT ones of the weak functions and globals
+  OwnSections own;
+  ownSections(o, true, own);
+  for (OwnSection& x : own.secs) {
+    static const char* const names[] = {".rdata", ".data", ".bss", ".rdata", ".tls$", ".tls$", ".text"};  // by Global::Sect
+    const bool bss = x.kind == Global::BSS && !x.name;
+    if (x.kind == Global::TBSS)
+      x.bytes.resize((u32)x.size);
+    u32 flags = x.kind == Global::NONE ? 0u + SCN_CODE + SCN_EXEC : bss ? 0u + SCN_BSS
+                                                                        : 0u + SCN_DATA;
+    flags |= SCN_READ | (x.written ? 0u + SCN_WRITE : 0) | (x.comdat ? 0u + SCN_COMDAT : 0);
+    x.number = section(x.name ? S(x.name) : names[x.kind], bss ? nullptr : &x.bytes, x.size, flags, x.align);
   }
-  if (weakDataSpans.n)
-    std::sort(weakDataSpans.p, weakDataSpans.p + weakDataSpans.n, [](const WeakSpan& a, const WeakSpan& b) {
-      return a.kind != b.kind ? a.kind < b.kind : a.off < b.off;
-    });
-  Vec<Vec<u8>> weakPdataBufs;
-  Vec<u32> weakPdataSecs, weakPdataText;
-  Vec<u8> mainPdata;
+  // by section, that of all other code last: its functions' unwind information
+  Vec<Vec<u8>> tables;
+  Vec<u32> tableSec;
   if (pdata.n) {
     xsec = section(".xdata", &xdata, xdata.n, SCN_DATA | SCN_READ, 4);
-    if (!weakFnSpans.n) {
-      psec = section(".pdata", &pdata, pdata.n, SCN_DATA | SCN_READ, 4);
-    } else {
-      weakPdataBufs.resize(weakFnSpans.n);
-      weakPdataSecs.assign(weakFnSpans.n, 0);
-      weakPdataText.assign(weakFnSpans.n, 0);
-      for (u32 at = 0; at < pdata.n; at += PE_FUNCTION) {
-        u32 beg = (u32)getN(&pdata[at], 4, false);
-        u32 lo = (u32)(std::lower_bound(weakFnSpans.p, weakFnSpans.p + weakFnSpans.n, (u64)beg,
-                                        [](const WeakSpan& ws, u64 v) { return ws.end <= v; }) -
-                       weakFnSpans.p);
-        if (lo < weakFnSpans.n && beg >= weakFnSpans[lo].off && beg < weakFnSpans[lo].end) {
-          Vec<u8>& wb = weakPdataBufs[lo];
-          u32 end = (u32)getN(&pdata[at + 4], 4, false);
-          u32 info = (u32)getN(&pdata[at + 8], 4, false);
-          put32(wb, (u32)(beg - weakFnSpans[lo].off));
-          put32(wb, (u32)(end - weakFnSpans[lo].off));
-          put32(wb, info);
-          weakPdataText[lo] = weakFnSpans[lo].sect;
-        } else {
-          appendBytes(mainPdata, &pdata[at], PE_FUNCTION);
-        }
-      }
-      if (mainPdata.n)
-        psec = section(".pdata", &mainPdata, mainPdata.n, SCN_DATA | SCN_READ, 4);
-      for (u32 i = 0; i < weakFnSpans.n; i++)
-        if (weakPdataBufs[i].n) {
-          u32 ps = section(".pdata", &weakPdataBufs[i], weakPdataBufs[i].n, SCN_DATA | SCN_READ | SCN_COMDAT, 4);
-          secs[ps - 1].assoc = (u16)weakPdataText[i];
-          weakPdataSecs[i] = ps;
-        }
+    tables.resize(own.secs.n + 1);
+    for (u32 at = 0; at < pdata.n; at += PE_FUNCTION) {
+      const OwnSpan* x = own.find(Global::NONE, getN(&pdata[at], 4, false));
+      appendBytes(tables[x && own.secs[x->sect].comdat ? x->sect : own.secs.n], &pdata[at], PE_FUNCTION);
+    }
+    tableSec.assign(tables.n, 0);
+    for (u32 k = 0; k < tables.n; k++) {
+      if (!tables[k].n)
+        continue;
+      const bool comdat = k < own.secs.n;
+      tableSec[k] = section(".pdata", &tables[k], tables[k].n, SCN_DATA | SCN_READ | (comdat ? 0u + SCN_COMDAT : 0), 4);
+      if (comdat)
+        secs.back().assoc = (u16)own.secs[k].number;
     }
   }
   if (esyms.n)
@@ -942,6 +910,18 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       dsec[k] = section(dbg[k].name, &dbg[k].data, dbg[k].data.n, SCN_DATA | SCN_READ | SCN_DISCARDABLE, 1);
   if (drectve.n)
     section(".drectve", &drectve, drectve.n, SCN_INFO | SCN_REMOVE, 1);
+
+  // where what is at off of a usual section is now
+  struct Place {
+    u32 sect;
+    u64 off;
+  };
+  auto placed = [&](u8 kind, u64 off, const OwnSpan* x) {
+    if (x)
+      return Place{own.secs[x->sect].number, off - x->from + x->at};
+    return Place{kind == Global::NONE ? text : sec[kind], off + (kind == Global::TBSS ? tbssAt : 0)};
+  };
+  auto placedAt = [&](u8 kind, u64 off) { return placed(kind, off, own.find(kind, off)); };
 
   // symbols: name (in the string table), value, section (0: undefined, -1:
   // absolute), type, class
@@ -982,19 +962,17 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       i32 atVal = !w64 && o.ir && i < o.ir->funcs.n && !o.ir->funcs[i]->cConv
                       ? (i32)o.ir->funcs[i]->abi.named
                       : -1;
-      u32 fsec = funcSec[i] ? funcSec[i] : text;
-      u32 foff = funcSec[i] ? 0 : o.funcs[i].off;
-      funcSym[i] = symPre(pre, "", S(o.funcs[i].name), atVal, foff, fsec, SYM_FUNCTION,
+      const Place x = placed(Global::NONE, o.funcs[i].off, own.func(i));
+      funcSym[i] = symPre(pre, "", S(o.funcs[i].name), atVal, (u32)x.off, x.sect, SYM_FUNCTION,
                           o.funcs[i].local ? SYM_STATIC : SYM_EXTERNAL);
     }
   if (o.startSize)
     symPre(pre, "", "mainCRTStartup", -1, o.startOff, text, SYM_FUNCTION, SYM_EXTERNAL);
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (o.dataExport[g] && o.dataSec[g] != Global::NONE) {
-      u32 dsi = dataComdatSec[g] ? dataComdatSec[g] : sec[o.dataSec[g]];
-      u32 doff = dataComdatSec[g] ? 0 : (u32)o.dataOff[g];
-      u32 sidx = symPre(pre, "", S(o.dataName[g]), -1, doff, dsi, 0, SYM_EXTERNAL);
-      if (dataComdatSec[g])
+      const Place x = placed(o.dataSec[g], o.dataOff[g], own.global(g));
+      u32 sidx = symPre(pre, "", S(o.dataName[g]), -1, (u32)x.off, x.sect, 0, SYM_EXTERNAL);
+      if (secs[x.sect - 1].flags & SCN_COMDAT)
         extDataSym[g] = sidx;
     }
   impSym.assign(o.imports.n, ~0u);
@@ -1033,153 +1011,76 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
 
   // relocations: offset, symbol, type
   auto reloc = [&](u32 s, u64 off, u32 sym, u16 type) { addObjReloc(secs, s, off, sym, type); };
-  auto dataSym = [&](u32 g) {
-    return (o.dataSec[g] == Global::NONE || dataComdatSec[g]) ? extDataSym[g] : secs[sec[o.dataSec[g]] - 1].sym;
+  // data by their section's symbol, those another object defines or may by their own
+  auto dataRef = [&](u32 g, i64& addend) {
+    if (extDataSym[g] != ~0u)
+      return extDataSym[g];
+    const Place x = placed(o.dataSec[g], o.dataOff[g], own.global(g));
+    addend += (i64)x.off;
+    return secs[x.sect - 1].sym;
+  };
+  auto symOf = [&](u8 skind, u32 sym, i64& addend) {
+    return skind == RS_FUNC ? funcSym[sym] : skind == RS_IMPORT ? impSym[sym]
+                                                                : dataRef(sym, addend);
   };
   for (const Reloc& r : o.relocs) {
     if (r.skind != RS_FUNC && r.skind != RS_DATA && r.skind != RS_IMPORT)
       fatal("internal: %s: a layout relocation in an object", T.name);
-    bool ownData = r.skind == RS_DATA && (o.dataSec[r.sym] == Global::NONE || dataComdatSec[r.sym]);
-    i64 a = r.addend + (r.skind == RS_DATA && !ownData ? (i64)o.dataOff[r.sym] : 0);
+    i64 a = r.addend;
+    const u32 sym = symOf(r.skind, r.sym, a);
     u16 type = T.coffReloc(r, a);
     if (!type)
       fatal("internal: %s: a relocation without a COFF type", T.name);
-    u32 dstSec = text;
-    u64 dstOff = r.off;
-    Vec<u8>* dstBuf = &o.text;
-    if (weakFnSpans.n) {
-      u32 lo = (u32)(std::lower_bound(weakFnSpans.p, weakFnSpans.p + weakFnSpans.n, (u64)r.off,
-                                      [](const WeakSpan& s, u64 v) { return s.end <= v; }) -
-                     weakFnSpans.p);
-      if (lo < weakFnSpans.n && r.off >= weakFnSpans[lo].off && r.off < weakFnSpans[lo].end) {
-        dstSec = weakFnSpans[lo].sect;
-        dstOff = r.off - weakFnSpans[lo].off;
-        dstBuf = secs[dstSec - 1].raw;
-      }
-    }
-    setN(&(*dstBuf)[(u32)dstOff], (u64)a, 4, false);
-    reloc(dstSec, dstOff, r.skind == RS_FUNC ? funcSym[r.sym] : r.skind == RS_IMPORT ? impSym[r.sym]
-                                                                                     : dataSym(r.sym),
-          type);
+    const Place x = placedAt(Global::NONE, r.off);
+    setN(&(*secs[x.sect - 1].raw)[(u32)x.off], (u64)a, 4, false);
+    reloc(x.sect, x.off, sym, type);
   }
+  const u16 word = w64 ? REL_ADDR64 : REL_DIR32;
   for (const DataReloc& r : o.dataRelocs) {
-    bool fn = r.skind != RS_DATA;
-    bool ownData = !fn && (o.dataSec[r.sym] == Global::NONE || dataComdatSec[r.sym]);
-    i64 a = r.addend + (!fn && !ownData ? (i64)o.dataOff[r.sym] : 0);
-    u32 dstSec = sec[r.sect];
-    u64 dstOff = r.off;
-    Vec<u8>* dstBuf = &(r.sect == Global::RELRO ? o.relro : o.data);
-    if (weakDataSpans.n) {
-      u32 lo = (u32)(std::lower_bound(weakDataSpans.p, weakDataSpans.p + weakDataSpans.n, r.off,
-                                      [&](const WeakSpan& s, u64 v) {
-                                        return s.kind < r.sect || (s.kind == r.sect && s.end <= v);
-                                      }) -
-                     weakDataSpans.p);
-      if (lo < weakDataSpans.n && weakDataSpans[lo].kind == r.sect && r.off >= weakDataSpans[lo].off &&
-          r.off < weakDataSpans[lo].end) {
-        dstSec = weakDataSpans[lo].sect;
-        dstOff = r.off - weakDataSpans[lo].off;
-        dstBuf = secs[dstSec - 1].raw;
-      }
-    }
-    setN(&(*dstBuf)[(u32)dstOff], (u64)a, w, false);
-    reloc(dstSec, dstOff, fn ? funcSym[r.sym] : dataSym(r.sym), w64 ? REL_ADDR64 : REL_DIR32);
+    i64 a = r.addend;
+    const u32 sym = symOf(r.skind == RS_DATA ? (u8)RS_DATA : (u8)RS_FUNC, r.sym, a);
+    const Place x = placedAt(r.sect, r.off);
+    setN(&(*secs[x.sect - 1].raw)[(u32)x.off], (u64)a, w, false);
+    reloc(x.sect, x.off, sym, word);
   }
-  auto routeWeakFn = [&](u64 off, u32& outSec, u64& outOff) -> bool {
-    if (!weakFnSpans.n)
-      return false;
-    u32 lo = (u32)(std::lower_bound(weakFnSpans.p, weakFnSpans.p + weakFnSpans.n, off,
-                                    [](const WeakSpan& ws, u64 v) { return ws.end <= v; }) -
-                   weakFnSpans.p);
-    if (lo < weakFnSpans.n && off >= weakFnSpans[lo].off && off < weakFnSpans[lo].end) {
-      outSec = weakFnSpans[lo].sect;
-      outOff = off - weakFnSpans[lo].off;
-      return true;
-    }
-    return false;
-  };
-  auto routeWeakData = [&](u8 kind, u64 off, u32& outSec, u64& outOff) -> bool {
-    if (!weakDataSpans.n)
-      return false;
-    u32 lo = (u32)(std::lower_bound(weakDataSpans.p, weakDataSpans.p + weakDataSpans.n, off,
-                                    [&](const WeakSpan& ws, u64 v) {
-                                      return ws.kind < kind || (ws.kind == kind && ws.end <= v);
-                                    }) -
-                   weakDataSpans.p);
-    if (lo < weakDataSpans.n && weakDataSpans[lo].kind == kind && off >= weakDataSpans[lo].off &&
-        off < weakDataSpans[lo].end) {
-      outSec = weakDataSpans[lo].sect;
-      outOff = off - weakDataSpans[lo].off;
-      return true;
-    }
-    return false;
-  };
+  if (initSec)
+    reloc(initSec, 0, funcSym[(u32)o.initFn], word);
   // a backtrace's names: the image's addresses, the frame table's word of it
   for (u32 v : values) {
-    u32 tSec = text;
-    u64 off = getN(&esyms[v], w, false), remOff = off;
-    if (routeWeakFn(off, tSec, remOff))
-      setN(&esyms[v], remOff, w, false);
-    reloc(esec, v, secs[tSec - 1].sym, w64 ? REL_ADDR64 : REL_DIR32);
+    const Place x = placedAt(Global::NONE, getN(&esyms[v], w, false));
+    setN(&esyms[v], x.off, w, false);
+    reloc(esec, v, secs[x.sect - 1].sym, word);
   }
   if (esec)
-    reloc(sec[Global::RELRO], (u64)o.ehSyms, secs[esec - 1].sym, w64 ? REL_ADDR64 : REL_DIR32);
+    reloc(sec[Global::RELRO], (u64)o.ehSyms, secs[esec - 1].sym, word);
   // a table entry: where its code begins and ends, its unwind info
   auto entry = [&](u32 s, u32 at) {
-    u32 csym = secs[text - 1].sym;
-    if (weakFnSpans.n) {
-      Vec<u8>& buf = s == psec ? pdata : xdata;
-      u32 beg = (u32)getN(&buf[at], 4, false);
-      u32 tSec = 0;
-      u64 remBeg = 0;
-      if (routeWeakFn(beg, tSec, remBeg)) {
-        u32 end = (u32)getN(&buf[at + 4], 4, false);
-        setN(&buf[at], remBeg, 4, false);
-        setN(&buf[at + 4], end - (beg - remBeg), 4, false);
-        csym = secs[tSec - 1].sym;
-      }
-    }
-    reloc(s, at, csym, REL_ADDR32NB);
-    reloc(s, at + 4, csym, REL_ADDR32NB);
+    u8* p = &(*secs[s - 1].raw)[at];
+    const u64 beg = getN(p, 4, false), size = getN(p + 4, 4, false) - beg;
+    const Place x = placedAt(Global::NONE, beg);
+    setN(p, x.off, 4, false);
+    setN(p + 4, x.off + size, 4, false);
+    reloc(s, at, secs[x.sect - 1].sym, REL_ADDR32NB);
+    reloc(s, at + 4, secs[x.sect - 1].sym, REL_ADDR32NB);
     reloc(s, at + 8, secs[xsec - 1].sym, REL_ADDR32NB);
   };
   for (u32 c : chains)
     entry(xsec, c);
-  if (psec) {
-    u32 pn = weakFnSpans.n ? mainPdata.n : pdata.n;
-    for (u32 at = 0; at < pn; at += PE_FUNCTION) {
-      reloc(psec, at, secs[text - 1].sym, REL_ADDR32NB);
-      reloc(psec, at + 4, secs[text - 1].sym, REL_ADDR32NB);
-      reloc(psec, at + 8, secs[xsec - 1].sym, REL_ADDR32NB);
-    }
-  }
-  for (u32 i = 0; i < weakPdataSecs.n; i++) {
-    u32 ps = weakPdataSecs[i];
-    if (!ps)
-      continue;
-    u32 csym = secs[weakPdataText[i] - 1].sym;
-    for (u32 at = 0; at < weakPdataBufs[i].n; at += PE_FUNCTION) {
-      reloc(ps, at, csym, REL_ADDR32NB);
-      reloc(ps, at + 4, csym, REL_ADDR32NB);
-      reloc(ps, at + 8, secs[xsec - 1].sym, REL_ADDR32NB);
-    }
-  }
+  for (u32 k = 0; k < tables.n; k++)
+    for (u32 at = 0; at < tables[k].n; at += PE_FUNCTION)
+      entry(tableSec[k], at);
   // DWARF: an offset in a debug section, the address of code or data
   for (u32 k = 0; k < dbg.n; k++)
     for (const DwarfFix& f : dbg[k].fixes) {
       bool addr = f.target >= DS_COUNT;
       if (addr && f.size != w)
         fatal("internal: a %u-byte address in %s", f.size, dbg[k].name);
-      u32 tSec = f.target == DS_TEXT ? text : addr ? sec[f.target - DS_RODATA]
-                                                   : dsec[f.target];
-      u64 add = (u64)f.addend;
-      if (f.target == DS_TEXT)
-        routeWeakFn(add, tSec, add);
-      else if (addr)
-        routeWeakData((u8)(f.target - DS_RODATA), add, tSec, add);
-      setN(&dbg[k].data[f.off], add, f.size, false);
-      reloc(dsec[k], f.off, secs[tSec - 1].sym, !addr ? REL_SECREL : w64 ? REL_ADDR64
-                                                                         : REL_DIR32);
+      const bool tls = f.target == DS_TLS;
+      const Place x = !addr ? Place{dsec[f.target], (u64)f.addend}
+                      : tls ? placed(o.dataSec[f.addend], o.dataOff[f.addend], own.global((u32)f.addend))
+                            : placedAt(f.target == DS_TEXT ? (u8)Global::NONE : (u8)(f.target - DS_RODATA), (u64)f.addend);
+      setN(&dbg[k].data[f.off], x.off, f.size, false);
+      reloc(dsec[k], f.off, secs[x.sect - 1].sym, addr && !tls ? word : REL_SECREL);
     }
 
   for (const ObjSect& s : secs)
@@ -1226,8 +1127,14 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
 // an executable or a DLL (shared) at base; fixed: not to be moved
 static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug, bool fixed, bool shared) {
   checkDefined(o, T);
-  u64 page = T.pageSize;
+  u64 page = imagePage(o, T.pageSize);
   bool w64 = T.is64;
+  // Windows moves an image by multiples of 64 KB
+  if (page > 0x10000) {
+    if (shared || base % page)
+      fatal("%s: data aligned to %llu bytes is not possible in this image", T.name, (unsigned long long)page);
+    fixed = true;
+  }
   u32 w = w64 ? 8 : 4, optHeader = OPT_HEADER + (w64 ? OPT_WIDE : 0);
   Layout L = layoutAt(o, base + page, page);
   L.iatVA = alignUp(L.bssVA + o.bss, page);
@@ -1353,9 +1260,9 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   }
   // the stack's and the heap's reserved and committed bytes
   word(STACK);
-  word(page);
+  word(T.pageSize);
   word(1 << 20);
-  word(page);
+  word(T.pageSize);
   {
     u32 dw[] = {0, DIRS};
     putWords(img, dw);

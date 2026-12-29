@@ -263,9 +263,9 @@ obj_ld() {
 # Windows objects: lld-link with the DLLs' import libraries of $WIN_LIBS/x64
 # and /x86 (the Windows SDK's Lib/VERSION/um), called as the ELF linkers
 winld() {
-	case $TARGET in i386-*) a=x86 ;; *) a=x64 ;; esac
+	local a=x64 o=$3
+	case $TARGET in i386-*) a=x86 ;; esac
 	shift 2
-	o=$1
 	shift
 	lld-link /nologo /subsystem:console /debug:dwarf /libpath:$WIN_LIBS/$a /out:$o $OUT/tlssup.o "$@"
 }
@@ -518,8 +518,8 @@ run_all() {
 		case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*|*" $LANE "*|*" ${RUN:-native} "*) continue ;; esac
 		[ -n "$MODE" ] && [ -z "$ALL_MODES$ALL" ] && ! sed -n 's,^// modes: *,,p' $t | grep -qw "${MODE%%-*}" && continue
 		# "// not-modes: MODE ..." leaves it out of those, also with ALL_MODES
-		# (MODE as cpu, or as cpu--fpu)
-		case " $(sed -n 's,^// not-modes: *,,p' $t) " in *" ${MODE%%-*} "*|*" ${MODE:--} "*) [ -n "$MODE" ] && continue ;; esac
+		# (MODE as cpu, or as cpu--fpu, or TARGET/obj)
+		case " $(sed -n 's,^// not-modes: *,,p' $t) " in *" ${MODE%%-*} "*|*" ${MODE:--} "*|*" $TARGET/${MODE%%-*} "*) [ -n "$MODE" ] && continue ;; esac
 		tally run_test $t $n
 	done
 	[ -n "$pending" ] && run_batch
@@ -813,6 +813,7 @@ obj_unwind() {
 # inst.cc (from 2): instances and specializations that only that object defines
 obj_weak() {
 	local a=$OUT/weak n=0 p t=tests/obj/$1
+	rm -f $a $a-*.o
 	$RIVR -c --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv $t -o $a-m.o \
 		&& $RIVR -c --target $TARGET $OPT -DPROVIDER $t -o $a-p.o
 	[ -z "$host" ] && $RIVR -c --target $TARGET $OPT $t -o $a-c.o
@@ -823,6 +824,22 @@ obj_weak() {
 		code=$?
 		[ $code = $n ] && [ -z "$host" ] && [ -n "$(shared_cc $TARGET)" ] && { $(shared_cc $TARGET) -o $a $a-c.o $p && $a; code=$?; }
 		if [ $code = $n ]; then pass=$((pass+1)); else echo "FAIL $LANE $OPT obj $1 ($code, not $n)"; fail=$((fail+1)); fi
+	done
+}
+
+# the section attribute: a table of one object and of two
+obj_section() {
+	local s=$OUT/section n second t=tests/obj/section.c
+	[ "$RUN" = batch ] && return
+	$RIVR -c --target $TARGET $OPT -DSECOND $t -o $s-2.o
+	for n in 3 5; do
+		second=
+		[ $n = 5 ] && second=$s-2.o
+		if $RIVR -c --target $TARGET $OPT -DEXPECT=$n lib/sys/$TARGET.rv lib/std.rv $t -o $s-1.o \
+			&& $(obj_ld $TARGET) -static -o $s $s-1.o $second $(obj_libs $TARGET) \
+			&& { [ "$RUN" = - ] || timeout ${RIVR_TIMEOUT:-300} $(obj_run $TARGET) $s; }; then pass=$((pass+1)); else
+			echo "FAIL $LANE $OPT obj section.c ($n)"; fail=$((fail+1))
+		fi
 	done
 }
 
@@ -894,7 +911,14 @@ part_obj() {
 		esac
 	fi
 	case $TARGET in *-windows|avr|bfin|i860|bpf*) ;; *) obj_atomic64; obj_weak weak.c; obj_weak weak.cc; obj_weak inst.cc 2 ;; esac
+	case $TARGET in avr|avr32|bfin|i860|hppa64|bpf*) ;; *) obj_weak tlsextern.cc 2 ;; esac
+	case $TARGET in avr|bfin|i860|bpf*) ;; *) obj_section ;; esac
 	case $TARGET in x86-64|i386) [ -z "$host" ] && command -v c++ > /dev/null && obj_unwind ;; esac
+	if [ $TARGET = x86-64 ] && [ -z "$host" ] && command -v c++ > /dev/null; then
+		$RIVR -c $OPT tests/obj/priority.cc -o $OUT/prio-1.o && $RIVR -c $OPT -DSECOND tests/obj/priority.cc -o $OUT/prio-2.o \
+			&& c++ -o $OUT/prio $OUT/prio-2.o $OUT/prio-1.o && $OUT/prio
+		if [ $? = 3 ]; then pass=$((pass+1)); else echo "FAIL $LANE $OPT obj priorities"; fail=$((fail+1)); fi
+	fi
 	if [ -z "$host" ] && command -v cc > /dev/null; then
 		$RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/libc.o \
 			&& cc -o $OUT/cmain tests/obj/main.c $OUT/libc.o && $OUT/cmain > $OUT/cmain.out
@@ -1226,14 +1250,14 @@ part_ir() {
 	done
 	# constructors of objects that a C runtime starts: the section it calls them from
 	for it in x86-64-windows:.CRT i386-windows:.CRT x86-64-macos:__mod_init_func arm64-macos:__mod_init_func; do
-		command -v llvm-readobj > /dev/null || break
+		[ -e tests/c/exit_hooks.c ] && command -v llvm-readobj > /dev/null || break
 		if $RIVR --target ${it%:*} -O2 -c tests/c/exit_hooks.c -o $OUT/hooks.o && llvm-readobj --sections $OUT/hooks.o | grep -qF "${it#*:}"; then pass=$((pass+1)); else
 			echo "FAIL ir constructors ${it%:*}"; fail=$((fail+1))
 		fi
 	done
 	# the section attribute in Mach-O objects, linked and run nowhere here
 	for it in x86-64-macos arm64-macos; do
-		command -v llvm-readobj > /dev/null || break
+		[ -e tests/obj/section.c ] && command -v llvm-readobj > /dev/null || break
 		if $RIVR --target $it -O2 -g -c -DEXPECT=3 tests/obj/section.c -o $OUT/section.o \
 			&& [ "$(llvm-readobj --sections --relocations $OUT/section.o | grep -c '^ *\(Name: \(calls\|table\|vars\|wide\)\|Section \(calls\|vars\)\) ')" = 6 ]; then pass=$((pass+1)); else
 			echo "FAIL ir sections $it"; fail=$((fail+1))
@@ -1241,7 +1265,7 @@ part_ir() {
 	done
 	# macOS programs with the C library: the symbols dyld binds
 	for it in x86-64-macos:--bind arm64-macos:--chained-fixups; do
-		command -v llvm-objdump > /dev/null && llvm-objdump --help | grep -qe "${it#*:}" || continue
+		[ -e tests/obj/maclibc.c ] && command -v llvm-objdump > /dev/null && llvm-objdump --help | grep -qe "${it#*:}" || continue
 		if $RIVR --target ${it%:*} -O2 -lc tests/obj/maclibc.c -o $OUT/maclibc &&
 			[ "$(llvm-objdump --macho ${it#*:} $OUT/maclibc | grep -o '_[a-z_]*)*$' | tr -d ')' | sort -u | tr '\n' ' ')" = "___stdoutp _atexit _environ _exit _fprintf _puts " ]; then pass=$((pass+1)); else
 			echo "FAIL ir C library ${it%:*}"; fail=$((fail+1))

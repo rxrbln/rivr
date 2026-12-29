@@ -2134,6 +2134,12 @@ struct Lower {
         s->var->id = M.globals.n;
         M.globals.add();
       }
+    // the uses of a weak definition in an object are of an external one, as those of functions
+    const u32 weakFirst = M.globals.n;
+    for (Stmt* s : m.globals)
+      if (s->var && s->var->replaceable && !s->var->undef && mod.object)
+        M.globals.add();
+    u32 weakDef = weakFirst;
     for (const auto& c : m.copies)
       c.first->id = c.second->id;
     for (Stmt* s : m.globals) {
@@ -2143,6 +2149,15 @@ struct Lower {
       u32 id = v->id;
       u64 sz = v->ty->size(), end = s->e ? flexEnd(s->e) : 0;
       sz = end > sz ? end : sz;
+      const bool ownDef = v->replaceable && !v->undef && mod.object;
+      if (ownDef) {
+        Global& use = M.globals[id];
+        use.name = v->name;
+        use.exported = use.weak = use.undef = true;
+        use.tls = v->tls;
+        use.size = sz;
+        id = weakDef++;
+      }
       {
         Global& g = M.globals[id];
         g.name = v->name;
@@ -2150,7 +2165,7 @@ struct Lower {
         g.align = v->align > v->ty->align() ? v->align : v->ty->align();
         g.exported = v->pub;
         g.weak = v->weak;
-        g.keep = v->keep;
+        g.keep = v->keep || ownDef;
         g.hidden = v->hidden;
         g.undef = v->undef;
         g.tls = v->tls;
