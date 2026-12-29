@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/link.h"
+#include "comp/abi.h"
 #include "comp/compile.h"
 #include "vm_bigint.h"
 #include "vm_crypto.h"
@@ -344,7 +345,7 @@ struct JMethod {
   std::vector<JLineNum> lineNumbers;
   std::vector<JAnnotation> annotations;
   bool isStatic = false, isAbstract = false, isPrivate = false, isSynchronized = false, jitFailed = false;
-  bool jitNoThrow = false, jitOnlyRtThrow = false, jitReturnsNonNull = false;
+  bool jitNoThrow = false, jitOnlyRtThrow = false, jitReturnsNonNull = false, jitNeedStackCheck = true;
   JClass* jitExactRetCls = nullptr;
   uint32_t vtableIdx = ~0u;
   uint32_t irFuncIdx = ~0u;
@@ -383,6 +384,20 @@ struct JClass {
   std::vector<JMethod> methods;
   std::vector<VTableEntry> vtable;
   std::vector<JMethod*> vtableMethods;
+  static constexpr uint32_t kSuperDisplayLen = 8;
+  static constexpr uint32_t kItableCacheSize = 8;
+  struct ItableEnt {
+    uint64_t id = 0;
+    void* jitFn = nullptr;
+  };
+  std::vector<void*> vtableJit;
+  void** vtableJitPtr = nullptr;
+  uint32_t vtableJitLen = 0;
+  uint32_t superDepth = 0;
+  uint64_t ifaceBit = 0;
+  uint64_t ifaceMask = 0;
+  JClass* supers[kSuperDisplayLen]{};
+  ItableEnt itableCache[kItableCacheSize]{};
   std::vector<uint32_t> refFieldOffsets;
   std::vector<uint64_t> statics;
   std::vector<JType> staticTypes;
@@ -440,8 +455,16 @@ struct JLambdaInfo {
   JClass* implCls = nullptr;
   JMethod* implMethod = nullptr;
   bool directJitOk = false;
+  bool vtableThunkOk = false;
+  std::string samThunkSym;
+  uint32_t samThunkIrIdx = ~0u;
+  void* samThunkFn = nullptr;
+  JHeader* singletonObj = nullptr;
   std::vector<int64_t> capConstLen;
 };
+static_assert(sizeof(JClass::ItableEnt) == 16 && offsetof(JClass::ItableEnt, id) == 0 &&
+                  offsetof(JClass::ItableEnt, jitFn) == 8,
+              "ItableEnt layout");
 
 struct JRecordGetter {
   uint8_t kind = 0;  // 1=getField, 5..9=method
@@ -1592,6 +1615,7 @@ struct JvmRuntime {
       }
       asyncBundles.push_back(std::move(res));
     }
+    refreshDispatchTables();
   }
   std::unordered_map<std::string, JHeader*> loggers;
   uint32_t loadedGroups = 0;
@@ -1751,6 +1775,156 @@ struct JvmRuntime {
   std::unordered_map<uint64_t, JRecordBsmInfo*> recordBsmMap;
   std::vector<std::unique_ptr<JSwitchBsmInfo>> switchBsms;
   std::unordered_map<uint64_t, JSwitchBsmInfo*> switchBsmMap;
+  struct IfaceMethodReg {
+    std::string name, desc;
+    uint64_t id = 0;
+  };
+  std::unordered_map<std::string, uint64_t> ifaceMethodIds;
+  std::unordered_map<JClass*, std::vector<IfaceMethodReg>> ifaceMethodsByCls;
+  uint64_t nextIfaceMethodId = 1;
+  uint32_t nextIfaceBit = 0;
+
+  [[gnu::noinline, gnu::cold]] void refreshHierarchyCache(JClass* c) {
+    if (!c)
+      return;
+    for (auto& s : c->supers)
+      s = nullptr;
+    if (!c->isInterface) {
+      uint32_t d = 0;
+      for (JClass* cur = c; cur; cur = cur->superCls)
+        d++;
+      c->superDepth = d > 0 ? d - 1 : 0;
+      uint32_t idx = c->superDepth;
+      for (JClass* cur = c; cur; cur = cur->superCls) {
+        if (idx < JClass::kSuperDisplayLen)
+          c->supers[idx] = cur;
+        if (idx == 0)
+          break;
+        idx--;
+      }
+    } else {
+      c->superDepth = 0;
+      if (clsObject)
+        c->supers[0] = clsObject;
+    }
+    uint64_t mask = c->ifaceBit;
+    std::vector<JClass*> q;
+    auto pushI = [&](JClass* ic) {
+      if (!ic)
+        return;
+      for (JClass* seen : q)
+        if (seen == ic)
+          return;
+      q.push_back(ic);
+    };
+    for (JClass* cur = c; cur; cur = cur->superCls)
+      for (JClass* ic : cur->interfaces)
+        pushI(ic);
+    for (size_t i = 0; i < q.size(); i++) {
+      mask |= q[i]->ifaceBit;
+      for (JClass* sup : q[i]->interfaces)
+        pushI(sup);
+    }
+    c->ifaceMask = mask;
+  }
+
+  [[gnu::noinline, gnu::cold]] void refreshAllHierarchyCaches() {
+    for (auto& up : classes)
+      refreshHierarchyCache(up.get());
+  }
+
+  uint64_t ensureIfaceBit(JClass* ic) {
+    if (!ic || !ic->isInterface)
+      return 0;
+    if (ic->ifaceBit)
+      return ic->ifaceBit;
+    if (nextIfaceBit >= 64)
+      return 0;
+    ic->ifaceBit = 1ULL << nextIfaceBit++;
+    refreshAllHierarchyCaches();
+    return ic->ifaceBit;
+  }
+
+  uint64_t getIfaceMethodId(JClass* iface, const std::string& mn, const std::string& md) {
+    if (!iface)
+      return 0;
+    std::string key;
+    key.reserve(iface->name.size() + mn.size() + md.size() + 2);
+    key.append(iface->name);
+    key.push_back('\0');
+    key.append(mn);
+    key.push_back('\0');
+    key.append(md);
+    if (auto it = ifaceMethodIds.find(key); it != ifaceMethodIds.end())
+      return it->second;
+    uint64_t id = nextIfaceMethodId++;
+    ifaceMethodIds.emplace(std::move(key), id);
+    ifaceMethodsByCls[iface].push_back({mn, md, id});
+    return id;
+  }
+
+  [[gnu::noinline, gnu::cold]] void refreshClassDispatch(JClass* c) {
+    if (!c)
+      return;
+    if (c->isInterface || c->isProxy || c == clsAnnoProxy || c->isArray) {
+      c->vtableJit.clear();
+      c->vtableJitPtr = nullptr;
+      c->vtableJitLen = 0;
+      for (auto& e : c->itableCache)
+        e = {};
+      return;
+    }
+    c->vtableJit.resize(c->vtableMethods.size());
+    for (size_t i = 0; i < c->vtableMethods.size(); i++) {
+      JMethod* vm = c->vtableMethods[i];
+      c->vtableJit[i] = (vm && !vm->isAbstract) ? vm->jitFn : nullptr;
+    }
+    c->vtableJitPtr = c->vtableJit.data();
+    c->vtableJitLen = (uint32_t)c->vtableJit.size();
+    for (auto& e : c->itableCache)
+      e = {};
+    if (c->isAbstract || ifaceMethodsByCls.empty())
+      return;
+    std::vector<JClass*> ifaces;
+    auto addIface = [&](JClass* ic) {
+      if (!ic)
+        return;
+      for (JClass* seen : ifaces)
+        if (seen == ic)
+          return;
+      ifaces.push_back(ic);
+    };
+    for (JClass* cur = c; cur; cur = cur->superCls)
+      for (JClass* ic : cur->interfaces)
+        addIface(ic);
+    for (size_t i = 0; i < ifaces.size(); i++)
+      for (JClass* sup : ifaces[i]->interfaces)
+        addIface(sup);
+    for (JClass* ic : ifaces) {
+      auto it = ifaceMethodsByCls.find(ic);
+      if (it == ifaceMethodsByCls.end())
+        continue;
+      for (const IfaceMethodReg& reg : it->second) {
+        void* fn = nullptr;
+        if (c->lambdaInfo) {
+          JLambdaInfo* li = c->lambdaInfo;
+          if (li->samThunkFn && li->samName == reg.name && li->samDesc == reg.desc)
+            fn = li->samThunkFn;
+        } else if (JMethod* impl = findVirtualMethod(c, reg.name, reg.desc); impl && impl->jitFn) {
+          fn = impl->jitFn;
+        }
+        if (fn)
+          c->itableCache[reg.id & (JClass::kItableCacheSize - 1)] = {reg.id, fn};
+      }
+    }
+  }
+
+  [[gnu::noinline, gnu::cold]] void refreshDispatchTables() {
+    for (auto& up : classes) {
+      refreshHierarchyCache(up.get());
+      refreshClassDispatch(up.get());
+    }
+  }
 
   JvmRuntime() { initBuiltins(); }
 
@@ -2020,6 +2194,7 @@ struct JvmRuntime {
 
     for (uint8_t a = 4; a <= 11; a++)
       primArrCls[a] = resolveArrayClass(atypeArrayName(a));
+    refreshAllHierarchyCaches();
   }
 
   __attribute__((noinline, cold)) void ensureBuiltinGroup(uint32_t g) {
@@ -3160,8 +3335,10 @@ struct JvmRuntime {
 
     if (mt)
       pthread_mutex_unlock(&gRtMutex);
-    if (newlyLoaded)
+    if (newlyLoaded) {
+      refreshAllHierarchyCaches();
       initBuiltinGroupStatics(*this, newlyLoaded);
+    }
   }
 
   [[gnu::noinline, gnu::cold]] void maybeLoadBuiltinForName(std::string_view name) {
@@ -3256,6 +3433,7 @@ struct JvmRuntime {
       pc->interfaces.push_back(ic);
       ic->subclasses.push_back(pc);
     }
+    refreshHierarchyCache(pc);
     proxyCache[key] = pc;
     if (mt)
       pthread_mutex_unlock(&gRtMutex);
@@ -3408,6 +3586,8 @@ struct JvmRuntime {
         continue;
       addVtableMethod(m, c, true);
     }
+    refreshHierarchyCache(c);
+    refreshClassDispatch(c);
   }
 
   JClass* loadBytes(const uint8_t* data, size_t len) {
@@ -3466,6 +3646,7 @@ struct JvmRuntime {
     JClass* ptr = c.get();
     classMap[name] = ptr;
     classes.push_back(std::move(c));
+    refreshHierarchyCache(ptr);
     return ptr;
   }
 
@@ -3605,11 +3786,15 @@ struct JvmRuntime {
     return nullptr;
   }
 
-  [[gnu::noinline, gnu::cold]] bool isAssignableFrom(JClass* target, JClass* src) const {
+  bool isAssignableFrom(JClass* target, JClass* src) const {
     if (!target || !src)
       return false;
     if (target == src || target == clsObject)
       return true;
+    if (!target->isInterface && !target->isArray && target->superDepth < JClass::kSuperDisplayLen)
+      return src->supers[target->superDepth] == target;
+    if (target->ifaceBit)
+      return (src->ifaceMask & target->ifaceBit) != 0;
     if (target->isArray && src->isArray) {
       if (target->elemAtype != src->elemAtype)
         return false;
@@ -3690,20 +3875,27 @@ struct JvmRuntime {
     info->ifaceCls->subclasses.push_back(sc);
     sc->lambdaInfo = info.get();
     info->synthCls = sc;
+    refreshHierarchyCache(sc);
 
     // Check if direct RIR devirtualization & inlining is possible (no boxing/unboxing, no dynamic override).
     bool kindDirectOk = false;
+    bool kindVtableOk = false;
     if (info->implMethod && info->implCls) {
       if (info->implKind == 6)
-        kindDirectOk = !needsClinit(info->implCls);
+        kindDirectOk = (info->implCls == &cls || !needsClinit(info->implCls));
       else if (info->implKind == 7)
         kindDirectOk = !info->capTypes.empty();
-      else if (info->implKind == 5)
-        kindDirectOk = !info->capTypes.empty() &&
-                       ((info->implCls->flags & 0x0010u) != 0 || (info->implMethod->flags & 0x0010u) != 0 ||
-                        info->implMethod->isPrivate);
+      else if (info->implKind == 5) {
+        if (!info->capTypes.empty() &&
+            ((info->implCls->flags & 0x0010u) != 0 || (info->implMethod->flags & 0x0010u) != 0 ||
+             info->implMethod->isPrivate))
+          kindDirectOk = true;
+        else if (!info->capTypes.empty() && info->capTypes[0] == JT_REF && info->implMethod->vtableIdx != ~0u &&
+                 !info->implCls->isInterface)
+          kindVtableOk = true;
+      }
     }
-    if (kindDirectOk) {
+    if (kindDirectOk || kindVtableOk) {
       size_t expectArgs = info->implMethod->params.size() + (info->implMethod->isStatic ? 0 : 1);
       if (info->capTypes.size() + info->samParams.size() == expectArgs && info->samRet == info->implMethod->ret) {
         bool match = true;
@@ -3720,7 +3912,10 @@ struct JvmRuntime {
           checkTy(t);
         for (JType t : info->samParams)
           checkTy(t);
-        info->directJitOk = match;
+        if (match) {
+          info->directJitOk = kindDirectOk;
+          info->vtableThunkOk = kindVtableOk;
+        }
       }
     }
 
@@ -3966,6 +4161,8 @@ __attribute__((noinline)) void GcHeap::collect() {
   if (gRt) {
     for (auto& kv : gRt->loggers)
       markExact(kv.second, wl);
+    for (auto& lp : gRt->lambdas)
+      markExact(lp->singletonObj, wl);
     for (auto& cp : gRt->classes) {
       JClass* c = cp.get();
       markExact(c->classObj, wl);
@@ -4308,14 +4505,26 @@ static void* jvmStrSubShort(const char* p, int32_t n) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
   if (len <= 7) {
     uint64_t w = 0;
-    memcpy(&w, p, len);
+    if (len >= 4) {
+      uint32_t lo = 0, hi = 0;
+      memcpy(&lo, p, 4);
+      memcpy(&hi, p + len - 4, 4);
+      w = (uint64_t)lo | ((uint64_t)hi << ((len - 4) * 8));
+    } else {
+      const uint8_t* b = (const uint8_t*)p;
+      w = (uint64_t)b[0];
+      if (len >= 2)
+        w |= (uint64_t)b[1] << 8;
+      if (len == 3)
+        w |= (uint64_t)b[2] << 16;
+    }
     uint64_t tag = w | ((uint64_t)len << 56);
     size_t ci = (size_t)((tag * 0x9e3779b97f4a7c15ULL) >> (64 - GcHeap::kShortSubCacheBits));
     GcHeap::ShortSubEnt& ent = gHeap.shortSubCache.entries[ci];
     if (ent.tag == tag && ent.str)
       return ent.str;
     char tmp[8];
-    memcpy(tmp, p, len);
+    memcpy(tmp, &w, 8);
     JHeader* ns = jvmNewStringWithHash(tmp, len);
     gHeap.shortSubCache.entries[ci] = {tag, ns};
     return ns;
@@ -4369,7 +4578,7 @@ static JHeader* jvmInternString(const std::string& s) {
       pthread_mutex_unlock(&gRtMutex);
     return res;
   }
-  JHeader* h = jvmNewString(s.data(), s.size());
+  JHeader* h = jvmNewStringWithHash(s.data(), s.size());
   gHeap.internedStrings.emplace(s, h);
   if (mt)
     pthread_mutex_unlock(&gRtMutex);
@@ -5203,7 +5412,7 @@ static int32_t jvmStrEqBytes(void* a, void* b) {
   return vmStrBytesEq(jstrData(ha), jstrData(hb), (size_t)ha->len) ? 1 : 0;
 }
 
-__attribute__((noinline, cold)) static int32_t jvmObjectEquals(void* a, void* b) {
+[[gnu::noinline]] static int32_t jvmObjectEquals(void* a, void* b) {
   if (!a)
     jvmThrowNpe();
   if (a == b)
@@ -5211,13 +5420,24 @@ __attribute__((noinline, cold)) static int32_t jvmObjectEquals(void* a, void* b)
   if (!b)
     return 0;
   JHeader *ha = (JHeader*)a, *hb = (JHeader*)b;
+  uint32_t ka = heapKind(ha), kb = heapKind(hb);
+  if (ka == HK_STRING && kb == HK_STRING) {
+    if (ha->len != hb->len)
+      return 0;
+    int32_t h1 = *(const int32_t*)(ha + 1), h2 = *(const int32_t*)(hb + 1);
+    if (h1 != 0 && h2 != 0 && h1 != h2)
+      return 0;
+    const char* pa = (const char*)((const uint8_t*)(ha + 1) + sizeof(JStringBody));
+    const char* pb = (const char*)((const uint8_t*)(hb + 1) + sizeof(JStringBody));
+    return vmStrBytesEq(pa, pb, (size_t)ha->len) ? 1 : 0;
+  }
   if (isJString(ha) && isJString(hb)) {
     if (ha->len != hb->len)
       return 0;
     int32_t h1 = *(const int32_t*)(ha + 1), h2 = *(const int32_t*)(hb + 1);
     if (h1 != 0 && h2 != 0 && h1 != h2)
       return 0;
-    return memcmp(jstrData(ha), jstrData(hb), (size_t)ha->len) == 0 ? 1 : 0;
+    return vmStrBytesEq(jstrData(ha), jstrData(hb), (size_t)ha->len) ? 1 : 0;
   }
   if (gRt && ha->cls && ha->cls == hb->cls) {
     if (ha->cls == gRt->clsInteger)
@@ -5521,14 +5741,27 @@ static void* jvmObjectClone(void* obj) {
 
 static void* jvmNewLambda(void* infoPtr, const uint64_t* caps, int32_t ncaps) {
   JLambdaInfo* info = (JLambdaInfo*)infoPtr;
+  if (ncaps == 0) {
+    if (!info->singletonObj) {
+      JHeader* h = (JHeader*)gHeap.allocRaw(sizeof(JHeader) + sizeof(JLambdaBody), HK_LAMBDA);
+      h->len = 0;
+      h->cls = info->synthCls;
+      ((JLambdaBody*)(h + 1))->info = info;
+      info->singletonObj = h;
+    }
+    return info->singletonObj;
+  }
   size_t total = sizeof(JHeader) + sizeof(JLambdaBody) + (size_t)ncaps * 8;
   JHeader* h = (JHeader*)gHeap.allocRaw(total, HK_LAMBDA);
   h->len = ncaps;
   h->cls = info->synthCls;
   JLambdaBody* lb = (JLambdaBody*)(h + 1);
   lb->info = info;
-  if (ncaps > 0 && caps)
-    memcpy(lb + 1, caps, (size_t)ncaps * 8);
+  if (ncaps > 0 && caps) {
+    uint64_t* dst = (uint64_t*)(lb + 1);
+    for (int32_t i = 0; i < ncaps; i++)
+      dst[i] = caps[i];
+  }
   return h;
 }
 
@@ -8067,9 +8300,15 @@ __attribute__((noinline, cold)) static JVal invokeLambda(JvmRuntime& rt, JHeader
     if (callArgs.empty() || !callArgs[0].p())
       jvmThrowNpe();
     recvDynCls = ((JHeader*)callArgs[0].p())->cls;
-    if ((info->implKind == 5 || info->implKind == 9) && recvDynCls && !recvDynCls->isBuiltin)
-      if (JMethod* vm = rt.findVirtualMethod(recvDynCls, info->implMethodName, info->implMethodDesc))
+    if ((info->implKind == 5 || info->implKind == 9) && recvDynCls && !recvDynCls->isBuiltin &&
+        !(targetM && targetM->isPrivate)) {
+      if (targetM && info->implKind == 5 && targetM->vtableIdx < recvDynCls->vtableMethods.size()) {
+        if (JMethod* vm = recvDynCls->vtableMethods[targetM->vtableIdx])
+          targetM = vm;
+      } else if (JMethod* vm = rt.findVirtualMethod(recvDynCls, info->implMethodName, info->implMethodDesc)) {
         targetM = vm;
+      }
+    }
   }
   if (targetM) {
     res = invokeMethod(rt, *targetM->owner, *targetM, callArgs);
@@ -8132,6 +8371,36 @@ __attribute__((noinline, cold)) static uint64_t jvmInvokeVirtualRaw(void* obj, c
   if (heapKind(h) == HK_LAMBDA) {
     JLambdaBody* lb = (JLambdaBody*)(h + 1);
     if (lb->info && lb->info->samName == name && lb->info->samDesc == desc) {
+      if (gRt->jitEnabled && lb->info->samThunkFn && nargs <= 6) {
+        bool hasFp = false;
+        for (JType pt : lb->info->samParams)
+          if (pt == JT_FLOAT || pt == JT_DOUBLE)
+            hasFp = true;
+        if (!hasFp) {
+          intptr_t a[6] = {};
+          for (int32_t i = 0; i < nargs; i++)
+            a[i] = (intptr_t)rawArgs[i];
+          JType r = lb->info->samRet;
+          if (r == JT_VOID) {
+            ((void (*)(intptr_t, intptr_t, intptr_t, intptr_t, intptr_t, intptr_t))lb->info->samThunkFn)(
+                a[0], a[1], a[2], a[3], a[4], a[5]);
+            return 0;
+          }
+          if (r == JT_DOUBLE)
+            return vmF64Bits(
+                ((double (*)(intptr_t, intptr_t, intptr_t, intptr_t, intptr_t, intptr_t))lb->info->samThunkFn)(
+                    a[0], a[1], a[2], a[3], a[4], a[5]));
+          if (r == JT_FLOAT)
+            return JVal::ofFloat(
+                       ((float (*)(intptr_t, intptr_t, intptr_t, intptr_t, intptr_t, intptr_t))lb->info->samThunkFn)(
+                           a[0], a[1], a[2], a[3], a[4], a[5]))
+                .u;
+          intptr_t rv =
+              ((intptr_t (*)(intptr_t, intptr_t, intptr_t, intptr_t, intptr_t, intptr_t))lb->info->samThunkFn)(
+                  a[0], a[1], a[2], a[3], a[4], a[5]);
+          return r == JT_INT ? (uint64_t)(int64_t)(int32_t)rv : (uint64_t)rv;
+        }
+      }
       std::vector<JVal> samArgs;
       for (size_t i = 0; i < lb->info->samParams.size() && (int32_t)(i + 1) < nargs; i++)
         samArgs.push_back(JVal{rawArgs[i + 1], lb->info->samParams[i]});
@@ -38652,6 +38921,7 @@ struct JvmJit {
   static constexpr u8 kTcBbBe = 23;
   static constexpr u8 kTcSubCache = 24;
   static constexpr u8 kTcArrKind = 25;
+  static constexpr u8 kTcVtable = 26;
   static constexpr u8 kTcBump = 33;
   u32 nUserFuncs = 0;
   static constexpr u8 kTcArrLen = 34;
@@ -38674,6 +38944,17 @@ struct JvmJit {
   bool anySelfPeel = false;
   bool hasDeepFpLoop = false;
   bool usesFieldReflect = false;
+  bool allowLambdaSpec = false;
+  static constexpr size_t kMaxLambdaSpecs = 128;
+  struct PendingSpec {
+    JMethod* callee = nullptr;
+    size_t locIdx = 0;
+    JClass* lamCls = nullptr;
+    uint8_t depth = 0;
+    bool scalarCaps = false;
+    IRFunc* fn = nullptr;
+  };
+  std::vector<PendingSpec> pendingSpecs;
   std::unordered_set<uint64_t> writtenStaticFields;
   std::unordered_set<uint64_t> writtenInstFields;
   std::unordered_map<const JMethod*, JLambdaInfo*> singleLambdaImpl;
@@ -38682,6 +38963,44 @@ struct JvmJit {
     Inst* c = irB.cmp(b, op, a, y);
     c->ptr = true;
     return c;
+  }
+
+  [[gnu::noinline, gnu::cold]] u32 internCallSig(u8 retTy, const std::vector<u8>& paramTys) {
+    auto scalarArg = [&](AbiArg& a, u8 ty) {
+      a.ty = ty;
+      if (ty == IT_VOID)
+        a.size = 0;
+      else if (isFloatTy(ty))
+        a.size = floatBits(ty) / 8;
+      else if (ty == IT_I64)
+        a.size = 8;
+      else if (ty == IT_I32)
+        a.size = 4;
+      else
+        a.size = M.wordBits / 8;
+    };
+    Vec<AbiArg> params;
+    params.resize((u32)paramTys.size());
+    for (u32 k = 0; k < (u32)paramTys.size(); k++)
+      scalarArg(params[k], paramTys[k]);
+    AbiArg ret;
+    scalarArg(ret, retTy);
+    AbiSig sig;
+    abiSignature(M, params, ret, sig);
+    CallSig cs;
+    cs.locs = std::move(sig.locs);
+    cs.rets = std::move(sig.rets);
+    cs.locFirst = std::move(sig.locFirst);
+    if (retTy != IT_VOID)
+      cs.retTy.push(retTy);
+    cs.argStack = sig.argStack;
+    cs.pop = sig.pop;
+    for (u32 i = 0; i < M.sigs.n; i++)
+      if (sameCallSig(M.sigs[i], cs))
+        return i;
+    u32 idx = M.sigs.n;
+    M.sigs.push(std::move(cs));
+    return idx;
   }
   [[gnu::noinline, gnu::cold]] static Inst* irArrElemPtr(const VmIRBuilder& irB, Block* b, Inst* arr, Inst* idx, u32 sh) {
     Inst* data = irB.bin(b, Op::Add, IT_W, arr, irB.cW(b, (i64)sizeof(JHeader)));
@@ -39235,7 +39554,220 @@ struct JvmJit {
     }
   }
 
-  __attribute__((noinline, cold)) bool lowerMethod(JvmRuntime& rt, JClass& cls, JMethod& m, IRFunc* f) {
+  static bool methodCanSpecLambda(const JMethod& tm, size_t locIdx, uint8_t depth) {
+    if (tm.code.empty() || tm.code.size() > 96 || !tm.exHandlers.empty() || tm.isSynchronized ||
+        !tm.owner || tm.owner->isBuiltin || tm.irFuncIdx == ~0u)
+      return false;
+    const uint8_t* mc = tm.code.data();
+    size_t ml = tm.code.size();
+    bool loaded = false, hasIface = false, hasForward = false;
+    for (size_t pc = 0; pc < ml; pc += instrLen(mc, pc)) {
+      uint8_t op = mc[pc];
+      if (op == 0x3a || (op >= 0x4b && op <= 0x4e) || (op == 0xc4 && mc[pc + 1] == 0x3a)) {
+        if ((size_t)bcSlotIdx(mc, pc, 0x3a, 0x4b) == locIdx)
+          return false;
+      } else if (op == 0x19 || (op >= 0x2a && op <= 0x2d) || (op == 0xc4 && mc[pc + 1] == 0x19)) {
+        if ((size_t)bcSlotIdx(mc, pc, 0x19, 0x2a) == locIdx)
+          loaded = true;
+      } else if (op == 0xb9) {
+        hasIface = true;
+      } else if (op == 0xb6 || op == 0xb7 || op == 0xb8) {
+        hasForward = true;
+      }
+    }
+    return loaded && (hasIface || (depth == 0 && hasForward && ml <= 40));
+  }
+
+  static bool methodSpecLambdaNoEscape(JvmRuntime& rt, const JMethod& tm, size_t locIdx,
+                                       const JLambdaInfo* li, uint8_t depth) {
+    if (!li || tm.code.empty() || tm.code.size() > 96 || !tm.exHandlers.empty() || tm.isSynchronized ||
+        !tm.owner || tm.owner->isBuiltin || tm.irFuncIdx == ~0u)
+      return false;
+    const uint8_t* mc = tm.code.data();
+    size_t ml = tm.code.size();
+    std::vector<uint8_t> isTgt(ml + 1, 0);
+    for (size_t pc = 0; pc < ml; pc += instrLen(mc, pc)) {
+      uint8_t op = mc[pc];
+      if ((op >= 0x99 && op <= 0xa8) || op == 0xc6 || op == 0xc7) {
+        int32_t t = (int32_t)pc + rdS2(mc, pc + 1);
+        if (t >= 0 && (size_t)t < ml)
+          isTgt[(size_t)t] = 1;
+      } else if (op == 0xc8 || op == 0xc9) {
+        int32_t t = (int32_t)pc + rdS4(mc, pc + 1);
+        if (t >= 0 && (size_t)t < ml)
+          isTgt[(size_t)t] = 1;
+      } else if (op == 0xaa || op == 0xab) {
+        return false;
+      }
+    }
+    std::vector<uint8_t> spStk;
+    auto spPop = [&]() -> uint8_t {
+      if (spStk.empty())
+        return 0;
+      uint8_t v = spStk.back();
+      spStk.pop_back();
+      return v;
+    };
+    bool usedSafe = false;
+    for (size_t pc = 0; pc < ml;) {
+      if (isTgt[pc]) {
+        for (uint8_t v : spStk)
+          if (v)
+            return false;
+        spStk.clear();
+      }
+      uint8_t op = mc[pc];
+      size_t nxt = pc + instrLen(mc, pc);
+      if (op == 0x00 || op == 0x84) {
+      } else if ((op >= 0x01 && op <= 0x14) || op == 0xbb || op == 0xb2) {
+        spStk.push_back(0);
+      } else if (op == 0x19 || (op >= 0x2a && op <= 0x2d) || (op == 0xc4 && mc[pc + 1] == 0x19)) {
+        size_t l = (size_t)bcSlotIdx(mc, pc, 0x19, 0x2a);
+        spStk.push_back(l == locIdx ? 1 : 0);
+      } else if ((op >= 0x15 && op <= 0x29) || (op == 0xc4 && mc[pc + 1] >= 0x15 && mc[pc + 1] <= 0x18)) {
+        spStk.push_back(0);
+      } else if (op == 0x3a || (op >= 0x4b && op <= 0x4e) || (op == 0xc4 && mc[pc + 1] == 0x3a)) {
+        size_t l = (size_t)bcSlotIdx(mc, pc, 0x3a, 0x4b);
+        if (l == locIdx || spPop())
+          return false;
+      } else if ((op >= 0x36 && op <= 0x4a) || (op == 0xc4 && mc[pc + 1] >= 0x36 && mc[pc + 1] <= 0x39)) {
+        if (spPop())
+          return false;
+      } else if (op >= 0x2e && op <= 0x35) {
+        if (spPop() || spPop())
+          return false;
+        spStk.push_back(0);
+      } else if (op >= 0x4f && op <= 0x56) {
+        if (spPop() || spPop() || spPop())
+          return false;
+      } else if (op == 0x57) {
+        spPop();
+      } else if (op == 0x59) {
+        if (spStk.empty() || spStk.back())
+          return false;
+        spStk.push_back(0);
+      } else if ((op >= 0x60 && op <= 0x73) || (op >= 0x78 && op <= 0x83) || (op >= 0x94 && op <= 0x98)) {
+        if (spPop() || spPop())
+          return false;
+        spStk.push_back(0);
+      } else if ((op >= 0x74 && op <= 0x77) || (op >= 0x85 && op <= 0x93) || op == 0xb4 || op == 0xbe ||
+                 op == 0xbc || op == 0xbd || op == 0xc0 || op == 0xc1) {
+        if (spPop())
+          return false;
+        spStk.push_back(0);
+      } else if (op == 0xb3 || op == 0xc2 || op == 0xc3 || op == 0xbf || (op >= 0x99 && op <= 0x9e) ||
+                 op == 0xc6 || op == 0xc7 || (op >= 0xac && op <= 0xb0)) {
+        if (spPop())
+          return false;
+        if (op == 0xbf || (op >= 0xac && op <= 0xb0))
+          spStk.clear();
+      } else if (op == 0xb5 || (op >= 0x9f && op <= 0xa6)) {
+        if (spPop() || spPop())
+          return false;
+      } else if (op == 0xa7 || op == 0xc8 || op == 0xb1) {
+        for (uint8_t v : spStk)
+          if (v)
+            return false;
+        spStk.clear();
+      } else if (op >= 0xb6 && op <= 0xb9) {
+        std::string cn, mn, md;
+        tm.owner->memberRef(rdU2(mc, pc + 1), cn, mn, md);
+        std::vector<JType> pty;
+        JType rty = JT_VOID;
+        parseMethodDesc(md, pty, rty);
+        size_t nArgs = pty.size() + (op != 0xb8 ? 1 : 0);
+        std::vector<uint8_t> argSp(nArgs, 0);
+        for (size_t k = nArgs; k--;)
+          argSp[k] = spPop();
+        bool anySp = false;
+        for (uint8_t v : argSp)
+          if (v)
+            anySp = true;
+        if (anySp) {
+          if (op == 0xb9 && argSp[0]) {
+            for (size_t k = 1; k < nArgs; k++)
+              if (argSp[k])
+                return false;
+            if (mn != li->samName || md != li->samDesc)
+              return false;
+            JClass* tc = rt.findClass(cn);
+            if (!tc || !rt.isAssignableFrom(tc, li->synthCls))
+              return false;
+            usedSafe = true;
+          } else if (depth == 0 && (op == 0xb6 || op == 0xb7 || op == 0xb8) && !argSp[0] && ml <= 40) {
+            size_t spAi = SIZE_MAX;
+            for (size_t k = 0; k < nArgs; k++)
+              if (argSp[k]) {
+                if (spAi != SIZE_MAX)
+                  return false;
+                spAi = k;
+              }
+            JClass* tc = rt.findClass(cn);
+            if (!tc || tc->isBuiltin)
+              return false;
+            JMethod* innerM = nullptr;
+            JMethod* privM = (op == 0xb6) ? rt.findPrivateMethod(tc, mn, md) : nullptr;
+            if (op == 0xb7 || op == 0xb8 || privM) {
+              innerM = privM ? privM : rt.findMethod(tc, mn, md);
+            } else {
+              std::vector<JvmRuntime::ChaTarget> tgts;
+              rt.collectChaTargets(tc, mn, md, tgts);
+              if (!tgts.empty()) {
+                innerM = tgts[0].method;
+                for (const auto& t : tgts)
+                  if (t.method != innerM || t.lambda) {
+                    innerM = nullptr;
+                    break;
+                  }
+              }
+            }
+            if (!innerM || innerM == &tm)
+              return false;
+            size_t innerLoc = 0;
+            for (size_t k = 0; k < spAi; k++) {
+              JType kt = (!innerM->isStatic && k == 0) ? JT_REF : innerM->params[k - (innerM->isStatic ? 0 : 1)];
+              innerLoc += isCat2(kt) ? 2 : 1;
+            }
+            if (!methodSpecLambdaNoEscape(rt, *innerM, innerLoc, li, (uint8_t)(depth + 1)))
+              return false;
+            usedSafe = true;
+          } else {
+            return false;
+          }
+        }
+        if (rty != JT_VOID)
+          spStk.push_back(0);
+      } else {
+        return false;
+      }
+      pc = nxt;
+    }
+    return usedSafe;
+  }
+
+  uint32_t getOrCreateLambdaSpec(JMethod* tm, size_t locIdx, JClass* lamCls, uint8_t nextDepth, bool scalarCaps = false) {
+    for (const PendingSpec& ps : pendingSpecs)
+      if (ps.callee == tm && ps.locIdx == locIdx && ps.lamCls == lamCls && ps.scalarCaps == scalarCaps)
+        return ps.fn->index;
+    if (pendingSpecs.size() >= kMaxLambdaSpecs)
+      return ~0u;
+    std::string sym = tm->symName + (scalarCaps ? "$lscap$" : "$lspec$") + i64ToStr((int64_t)pendingSpecs.size());
+    IRFunc* sf = vmAddIRFunc(M, sym.c_str(), toIRType(tm->ret), {}, false);
+    if (!tm->isStatic)
+      sf->paramTy.push(IT_W);
+    for (JType p : tm->params)
+      sf->paramTy.push(toIRType(p));
+    if (scalarCaps && lamCls && lamCls->lambdaInfo)
+      for (JType ct : lamCls->lambdaInfo->capTypes)
+        sf->paramTy.push(toIRType(ct));
+    sf->nparams = sf->paramTy.n;
+    pendingSpecs.push_back({tm, locIdx, lamCls, nextDepth, scalarCaps, sf});
+    return sf->index;
+  }
+
+  __attribute__((noinline, cold)) bool lowerMethod(JvmRuntime& rt, JClass& cls, JMethod& m, IRFunc* f,
+                                                   size_t specLoc = SIZE_MAX, JClass* specCls = nullptr,
+                                                   uint8_t specDepth = 0, bool specScalarCaps = false) {
     const uint8_t* code = m.code.data();
     size_t len = m.code.size();
     if (!len)
@@ -39306,6 +39838,7 @@ struct JvmJit {
 
     Inst* syncSlot = nullptr;
     Inst* pendExcSlot = nullptr;
+    std::vector<Inst*> specCapInsts;
     {
       if (hasTry) {
         // Ensure every local slot has a dominating definition before any exceptional edge.
@@ -39335,6 +39868,16 @@ struct JvmJit {
           a = ext(entry, Op::SExt, a, 32);
         storeTo(entry, locSlot[sl * 3 + (size_t)irKind(ty)], a);
         sl += isCat2(t) ? 2 : 1;
+      }
+      if (specScalarCaps && specCls && specCls->lambdaInfo) {
+        for (JType ct : specCls->lambdaInfo->capTypes) {
+          u8 ty = toIRType(ct);
+          Inst* a = f->emitEnd(entry, Op::Arg, ty);
+          a->imm = ai++;
+          if (ct == JT_INT)
+            a = ext(entry, Op::SExt, a, 32);
+          specCapInsts.push_back(a);
+        }
       }
       if (m.isSynchronized) {
         syncSlot = mkValSlot(0);
@@ -42847,7 +43390,7 @@ struct JvmJit {
                                  const std::vector<uint8_t>& noSextPc, bool isSlowCopy, const SelfPeelCtx* peel,
                                  const std::pair<size_t, JClass*>* forcedCls) __attribute__((noinline, cold)) -> bool {
       bool hotInline = !isSlowCopy && (blkInLoop[bi] || nBlk <= 4);
-      bool hotAlloc = !isSlowCopy && (blkInLoop[bi] || isSelfRec);
+      bool hotAlloc = !isSlowCopy && (blkInLoop[bi] || isSelfRec || nBlk <= 4);
       const std::vector<Inst*>& curLocSlot = peel ? *peel->locSlot : locSlot;
       const std::vector<Inst*>& curStkSlot = peel ? *peel->stkSlot : stkSlot;
       Block* cur = startBlk;
@@ -42880,6 +43423,8 @@ struct JvmJit {
       std::unordered_set<Inst*> blkNonNull;
       std::unordered_map<Inst*, size_t> instFromLoc;
       std::unordered_map<Inst*, JClass*> instExactCls;
+      std::unordered_map<Inst*, std::vector<Inst*>> instLambdaCaps;
+      std::unordered_set<Inst*> instElidedLambda;
       std::unordered_map<Inst*, int64_t> blkMaxCheckedIdx;
       std::unordered_map<Inst*, int64_t> instConstLen;
       std::unordered_map<Inst*, Inst*> blkArrLen;
@@ -43402,6 +43947,14 @@ struct JvmJit {
         }
         Inst* lv = getLoc(idx, toIRType(t));
         if (t == JT_REF) {
+          if (idx == specLoc && specCls) {
+            blkNonNull.insert(lv);
+            instExactCls[lv] = specCls;
+            if (specScalarCaps && !specCapInsts.empty()) {
+              instLambdaCaps[lv] = specCapInsts;
+              instElidedLambda.insert(lv);
+            }
+          }
           if (idx < curLocNN.size() && curLocNN[idx])
             blkNonNull.insert(lv);
           if (idx < locConstArrLen.size() && locConstArrLen[idx] >= 0)
@@ -43650,7 +44203,23 @@ struct JvmJit {
                 }
               }
               if (!skipStoreCheck) {
-                emitHostCall(cur, "jvm_aastore_check", IT_VOID, {arr, val.v});
+                // Inline fast path: val == null || val->cls == arr->cls->elemCls || arr->cls->elemCls == Object.
+                Inst* kv = irB.ldOff(cur, arr, 0, IT_W, kTcArrKind, 4, false);
+                irB.stOff(cur, arr, 0, irB.bin(cur, Op::And, IT_W, kv, irB.cW(cur, (i64)~kDistinctRefArrFlag)), kTcArrKind, 4);
+                Block *chkB = cur, *chkObjB = f->newBlock(nullptr), *slowB = f->newBlock(nullptr), *doneB = f->newBlock(nullptr);
+                if (!blkNonNull.count(val.v)) {
+                  chkB = f->newBlock(nullptr);
+                  irB.condBr(cur, irPtrCmp(irB, cur, Op::Eq, val.v, irB.cW(cur, 0)), doneB, chkB);
+                }
+                Inst* arrCls = irB.ldOff(chkB, arr, (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);
+                Inst* elemCls = irB.ldOff(chkB, arrCls, (i64)offsetof(JClass, elemCls), IT_W, TC_RO, 8, false);
+                Inst* valCls = irB.ldOff(chkB, val.v, (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);
+                irB.condBr(chkB, irPtrCmp(irB, chkB, Op::Eq, valCls, elemCls), doneB, chkObjB, VM_PROB_LIKELY);
+                irB.condBr(chkObjB, irPtrCmp(irB, chkObjB, Op::Eq, elemCls, irB.cW(chkObjB, (intptr_t)rt.clsObject)),
+                           doneB, slowB, VM_PROB_LIKELY);
+                emitHostCall(slowB, "jvm_aastore_check", IT_VOID, {arr, val.v});
+                irB.br(slowB, doneB);
+                cur = doneB;
                 didStoreCheck = true;
               }
             }
@@ -44275,7 +44844,7 @@ struct JvmJit {
                     return stk.push_back({ld, JT_INT}), true;
                   return pushRes(irB.cmp(cur, Op::Eq, ld, irB.cW(cur, 0))), true;
                 }
-                if (mn == "charAt" && hotInline) {
+                if (mn == "charAt" && !isSlowCopy) {
                   emitNullCheck(ca[0]);
                   Inst* resSlot = mkValSlot(0);
                   Block *fastB = f->newBlock(nullptr), *slowB = f->newBlock(nullptr), *joinB = f->newBlock(nullptr);
@@ -44294,7 +44863,7 @@ struct JvmJit {
                   cur = joinB;
                   return stk.push_back({loadFrom(cur, resSlot, IT_W), JT_INT}), true;
                 }
-                if (mn == "hashCode" && hotInline) {
+                if (mn == "hashCode" && !isSlowCopy) {
                   emitNullCheck(ca[0]);
                   Inst* resSlot = mkValSlot(0);
                   Block *hitB = f->newBlock(nullptr), *missB = f->newBlock(nullptr), *joinB = f->newBlock(nullptr);
@@ -44308,7 +44877,7 @@ struct JvmJit {
                   cur = joinB;
                   return stk.push_back({loadFrom(cur, resSlot, IT_W), JT_INT}), true;
                 }
-                if (mn == "equals" && hotInline) {
+                if (mn == "equals" && !isSlowCopy) {
                   emitNullCheck(ca[0]);
                   Inst* resSlot = mkValSlot(0);
                   Block *trueB = f->newBlock(nullptr), *falseB = f->newBlock(nullptr), *chkNullB = f->newBlock(nullptr),
@@ -44371,7 +44940,7 @@ struct JvmJit {
                   cur = joinB;
                   return stk.push_back({loadFrom(cur, resSlot, IT_W), JT_INT}), true;
                 }
-                if (mn == "substring" && hotInline && pRaw.size() == 2 && pRaw[0] == 'I' && pRaw[1] == 'I') {
+                if (mn == "substring" && !isSlowCopy && pRaw.size() == 2 && pRaw[0] == 'I' && pRaw[1] == 'I') {
                   emitNullCheck(ca[0]);
                   Inst* resSlot = mkValSlot(0);
                   Block *chkRngB = f->newBlock(nullptr), *chkFullB = f->newBlock(nullptr), *sameB = f->newBlock(nullptr),
@@ -44550,7 +45119,7 @@ struct JvmJit {
                   cur = joinB;
                   return stk.push_back({ca[0], JT_REF}), true;
                 }
-                if (mn == "charAt" && hotInline) {
+                if (mn == "charAt" && !isSlowCopy) {
                   emitNullCheck(ca[0]);
                   Inst* resSlot = mkValSlot(0);
                   Block *fastB = f->newBlock(nullptr), *slowB = f->newBlock(nullptr), *joinB = f->newBlock(nullptr);
@@ -45298,13 +45867,17 @@ struct JvmJit {
                   }
                   Inst* lenV = irB.ldOff(cur, ca[0], (i64)offsetof(JHeader, len), IT_W, TC_RO, 4, true);
                   std::vector<Inst*> caps;
-                  for (size_t ci = 0; ci < li->capTypes.size(); ci++) {
-                    JType ct = li->capTypes[ci];
-                    u8 irTy = toIRType(ct);
-                    Inst* capVal = irB.ldOff(cur, ca[1], (i64)(sizeof(JHeader) + sizeof(JLambdaBody) + ci * 8), irTy, TC_RO, irTy == IT_F32 ? 4 : 8, false);
-                    if (ct == JT_INT)
-                      capVal = ext(cur, Op::SExt, capVal, 32);
-                    caps.push_back(capVal);
+                  if (auto cit = instLambdaCaps.find(ca[1]); cit != instLambdaCaps.end() && cit->second.size() == li->capTypes.size()) {
+                    caps = cit->second;
+                  } else {
+                    for (size_t ci = 0; ci < li->capTypes.size(); ci++) {
+                      JType ct = li->capTypes[ci];
+                      u8 irTy = toIRType(ct);
+                      Inst* capVal = irB.ldOff(cur, ca[1], (i64)(sizeof(JHeader) + sizeof(JLambdaBody) + ci * 8), irTy, TC_RO, irTy == IT_F32 ? 4 : 8, false);
+                      if (ct == JT_INT)
+                        capVal = ext(cur, Op::SExt, capVal, 32);
+                      caps.push_back(capVal);
+                    }
                   }
                   Inst* iSlot = mkValSlot(0);
                   storeTo(cur, iSlot, irB.cW(cur, 0));
@@ -45541,9 +46114,42 @@ struct JvmJit {
                   if (!emitPeelSelfCall(ca))
                     return false;
                 } else {
+                  uint32_t callIdx = tm->irFuncIdx;
+                  std::vector<Inst*> callArgs = ca;
+                  if (allowLambdaSpec && specDepth < 2 && tm != &m) {
+                    size_t loc = 0;
+                    for (size_t ai = 0; ai < ca.size(); ai++) {
+                      JType at = (!tm->isStatic && ai == 0) ? JT_REF : tm->params[ai - (tm->isStatic ? 0 : 1)];
+                      if (at == JT_REF && (tm->isStatic || ai > 0)) {
+                        if (auto it = instExactCls.find(ca[ai]); it != instExactCls.end() && it->second &&
+                                                                 it->second->lambdaInfo && it->second->lambdaInfo->directJitOk &&
+                                                                 it->second->lambdaInfo->implMethod &&
+                                                                 it->second->lambdaInfo->implMethod->irFuncIdx != ~0u) {
+                          bool elided = instElidedLambda.count(ca[ai]) != 0;
+                          if (elided) {
+                            uint32_t sid = getOrCreateLambdaSpec(tm, loc, it->second, (uint8_t)(specDepth + 1), true);
+                            if (sid != ~0u) {
+                              callIdx = sid;
+                              callArgs[ai] = irB.cW(cur, 0);
+                              for (Inst* cv : instLambdaCaps[ca[ai]])
+                                callArgs.push_back(cv);
+                              break;
+                            }
+                          } else if (methodCanSpecLambda(*tm, loc, specDepth)) {
+                            uint32_t sid = getOrCreateLambdaSpec(tm, loc, it->second, (uint8_t)(specDepth + 1), false);
+                            if (sid != ~0u) {
+                              callIdx = sid;
+                              break;
+                            }
+                          }
+                        }
+                      }
+                      loc += isCat2(at) ? 2 : 1;
+                    }
+                  }
                   Inst* c = f->emitEnd(cur, Op::Call, toIRType(rty));
-                  c->imm = tm->irFuncIdx;
-                  for (Inst* a : ca)
+                  c->imm = callIdx;
+                  for (Inst* a : callArgs)
                     addArg(c, a);
                   if (isTailPos && tm != &m && tm->jitOnlyRtThrow) {
                     c->aux |= CALL_TAIL;
@@ -45593,13 +46199,17 @@ struct JvmJit {
               auto emitTargetCall = [&](Block* b, const JvmRuntime::ChaTarget& t) -> Inst* {
                 if (t.lambda) {
                   std::vector<Inst*> args;
-                  for (size_t ci = 0; ci < t.lambda->capTypes.size(); ci++) {
-                    JType ct = t.lambda->capTypes[ci];
-                    u8 irTy = toIRType(ct);
-                    Inst* capVal = irB.ldOff(b, ca[0], (i64)(sizeof(JHeader) + sizeof(JLambdaBody) + ci * 8), irTy, TC_RO, irTy == IT_F32 ? 4 : 8, false);
-                    if (ct == JT_INT)
-                      capVal = ext(b, Op::SExt, capVal, 32);
-                    args.push_back(capVal);
+                  if (auto cit = instLambdaCaps.find(ca[0]); cit != instLambdaCaps.end() && cit->second.size() == t.lambda->capTypes.size()) {
+                    args = cit->second;
+                  } else {
+                    for (size_t ci = 0; ci < t.lambda->capTypes.size(); ci++) {
+                      JType ct = t.lambda->capTypes[ci];
+                      u8 irTy = toIRType(ct);
+                      Inst* capVal = irB.ldOff(b, ca[0], (i64)(sizeof(JHeader) + sizeof(JLambdaBody) + ci * 8), irTy, TC_RO, irTy == IT_F32 ? 4 : 8, false);
+                      if (ct == JT_INT)
+                        capVal = ext(b, Op::SExt, capVal, 32);
+                      args.push_back(capVal);
+                    }
                   }
                   for (size_t ai = 1; ai < ca.size(); ai++)
                     args.push_back(ca[ai]);
@@ -45609,9 +46219,42 @@ struct JvmJit {
                     addArg(c, a);
                   return c;
                 }
+                uint32_t callIdx = t.method->irFuncIdx;
+                std::vector<Inst*> callArgs = ca;
+                if (allowLambdaSpec && specDepth < 2 && t.method != &m) {
+                  size_t loc = 0;
+                  for (size_t ai = 0; ai < ca.size(); ai++) {
+                    JType at = (!t.method->isStatic && ai == 0) ? JT_REF : t.method->params[ai - (t.method->isStatic ? 0 : 1)];
+                    if (at == JT_REF && ai > 0) {
+                      if (auto it = instExactCls.find(ca[ai]); it != instExactCls.end() && it->second &&
+                                                               it->second->lambdaInfo && it->second->lambdaInfo->directJitOk &&
+                                                               it->second->lambdaInfo->implMethod &&
+                                                               it->second->lambdaInfo->implMethod->irFuncIdx != ~0u) {
+                        bool elided = instElidedLambda.count(ca[ai]) != 0;
+                        if (elided) {
+                          uint32_t sid = getOrCreateLambdaSpec(t.method, loc, it->second, (uint8_t)(specDepth + 1), true);
+                          if (sid != ~0u) {
+                            callIdx = sid;
+                            callArgs[ai] = irB.cW(b, 0);
+                            for (Inst* cv : instLambdaCaps[ca[ai]])
+                              callArgs.push_back(cv);
+                            break;
+                          }
+                        } else if (methodCanSpecLambda(*t.method, loc, specDepth)) {
+                          uint32_t sid = getOrCreateLambdaSpec(t.method, loc, it->second, (uint8_t)(specDepth + 1), false);
+                          if (sid != ~0u) {
+                            callIdx = sid;
+                            break;
+                          }
+                        }
+                      }
+                    }
+                    loc += isCat2(at) ? 2 : 1;
+                  }
+                }
                 Inst* c = f->emitEnd(b, Op::Call, toIRType(rty));
-                c->imm = t.method->irFuncIdx;
-                for (Inst* a : ca)
+                c->imm = callIdx;
+                for (Inst* a : callArgs)
                   addArg(c, a);
                 return c;
               };
@@ -45635,6 +46278,72 @@ struct JvmJit {
                 } else if (t.method != uniqueM || t.lambda != uniqueL)
                   allSame = false;
               }
+
+              auto emitIndDispatch = [&](Block*& b, Inst* preDynCls) __attribute__((noinline, cold)) -> Inst* {
+                if (blkCatch || rt.usesDynamicProxy)
+                  return emitRawVirtualCall(b, mn, md, ca, rty, vidx);
+                auto makeSig = [&]() -> u32 {
+                  std::vector<u8> pt;
+                  pt.reserve(ca.size());
+                  pt.push_back(IT_W);
+                  for (JType t : pty)
+                    pt.push_back(toIRType(t));
+                  return internCallSig(toIRType(rty), pt);
+                };
+                if (op == 0xb6 && vidx != ~0u && !tc->isInterface) {
+                  Inst* dynCls = preDynCls ? preDynCls : irB.ldOff(b, ca[0], (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);
+                  Inst* vtLen = irB.ldOff(b, dynCls, (i64)offsetof(JClass, vtableJitLen), IT_W, kTcVtable, 4, false);
+                  Block *chkFnB = f->newBlock(nullptr), *hitB = f->newBlock(nullptr),
+                        *slowB = f->newBlock(nullptr), *joinB = f->newBlock(nullptr);
+                  Inst* resSlot = rty != JT_VOID ? mkValSlot(irKind(toIRType(rty))) : nullptr;
+                  irB.condBr(b, irB.cmp(b, Op::LtU, irB.cW(b, (i64)vidx), vtLen), chkFnB, slowB, VM_PROB_LIKELY);
+                  Inst* vtPtr = irB.ldOff(chkFnB, dynCls, (i64)offsetof(JClass, vtableJitPtr), IT_W, kTcVtable, 8, false);
+                  Inst* fn = irB.ldOff(chkFnB, vtPtr, (i64)vidx * 8, IT_W, kTcVtable, 8, false);
+                  irB.condBr(chkFnB, irPtrCmp(irB, chkFnB, Op::Ne, fn, irB.cW(chkFnB, 0)), hitB, slowB, VM_PROB_LIKELY);
+                  Inst* ci = f->emitEnd(hitB, Op::CallInd, toIRType(rty));
+                  ci->imm = makeSig();
+                  addArg(ci, fn);
+                  for (Inst* a : ca)
+                    addArg(ci, a);
+                  if (resSlot)
+                    storeTo(hitB, resSlot, rty == JT_INT ? ext(hitB, Op::SExt, ci, 32) : ci);
+                  irB.br(hitB, joinB);
+                  Inst* fb = emitRawVirtualCall(slowB, mn, md, ca, rty, vidx);
+                  if (resSlot)
+                    storeTo(slowB, resSlot, fb);
+                  irB.br(slowB, joinB);
+                  b = joinB;
+                  return resSlot ? loadFrom(b, resSlot, toIRType(rty)) : nullptr;
+                }
+                if (op == 0xb9) {
+                  uint64_t iid = rt.getIfaceMethodId(tc, mn, md);
+                  if (iid) {
+                    uint32_t slot = (uint32_t)(iid & (JClass::kItableCacheSize - 1));
+                    i64 entOff = (i64)(offsetof(JClass, itableCache) + slot * sizeof(JClass::ItableEnt));
+                    Inst* dynCls = preDynCls ? preDynCls : irB.ldOff(b, ca[0], (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);
+                    Inst* key = irB.ldOff(b, dynCls, entOff + (i64)offsetof(JClass::ItableEnt, id), IT_W, kTcVtable, 8, false);
+                    Block *hitB = f->newBlock(nullptr), *slowB = f->newBlock(nullptr), *joinB = f->newBlock(nullptr);
+                    Inst* resSlot = rty != JT_VOID ? mkValSlot(irKind(toIRType(rty))) : nullptr;
+                    irB.condBr(b, irB.cmp(b, Op::Eq, key, irB.cW(b, (i64)iid)), hitB, slowB, VM_PROB_LIKELY);
+                    Inst* fn = irB.ldOff(hitB, dynCls, entOff + (i64)offsetof(JClass::ItableEnt, jitFn), IT_W, kTcVtable, 8, false);
+                    Inst* ci = f->emitEnd(hitB, Op::CallInd, toIRType(rty));
+                    ci->imm = makeSig();
+                    addArg(ci, fn);
+                    for (Inst* a : ca)
+                      addArg(ci, a);
+                    if (resSlot)
+                      storeTo(hitB, resSlot, rty == JT_INT ? ext(hitB, Op::SExt, ci, 32) : ci);
+                    irB.br(hitB, joinB);
+                    Inst* fb = emitRawVirtualCall(slowB, mn, md, ca, rty, vidx);
+                    if (resSlot)
+                      storeTo(slowB, resSlot, fb);
+                    irB.br(slowB, joinB);
+                    b = joinB;
+                    return resSlot ? loadFrom(b, resSlot, toIRType(rty)) : nullptr;
+                  }
+                }
+                return emitRawVirtualCall(b, mn, md, ca, rty, vidx);
+              };
 
               bool guardIface = rt.usesDynamicProxy && (op == 0xb9 || tc == rt.clsObject);
               if (allSame && allJitted && uniqueM && !guardIface) {
@@ -45688,7 +46397,7 @@ struct JvmJit {
                   }
                   cur = missB;
                 }
-                Inst* fbRes = emitRawVirtualCall(cur, mn, md, ca, rty, vidx);
+                Inst* fbRes = allJitted ? emitRawVirtualCall(cur, mn, md, ca, rty, vidx) : emitIndDispatch(cur, dynCls);
                 if (picTail) {
                   irB.ret(cur, rty != JT_VOID ? fbRes : nullptr);
                   pc = nxt + 1;
@@ -45703,7 +46412,7 @@ struct JvmJit {
                   stk.push_back({loadFrom(cur, resSlot, toIRType(rty)), rty});
               } else {
                 blkHmProbe.map = nullptr;
-                Inst* r = emitRawVirtualCall(cur, mn, md, ca, rty, vidx);
+                Inst* r = emitIndDispatch(cur, nullptr);
                 if (rty != JT_VOID)
                   stk.push_back({r, rty});
               }
@@ -45733,11 +46442,100 @@ struct JvmJit {
             JLambdaInfo* linfo = rt.getOrCreateLambdaInfo(cls, cpIdx);
             if (!linfo)
               return false;
-            Inst* buf = packArgsToSlot(cur, ca);
-            Inst* lam = emitHostCall(cur, "jvm_new_lambda", IT_W,
-                                     {irB.cW(cur, (intptr_t)linfo), buf, irB.cW(cur, (i64)ca.size())});
+            // Elide lambda allocation when immediately consumed by inlined Arrays.setAll / parallelSetAll
+            // OR by a non-escaping higher-order method that specializes on this lambda (e.g., forEach/hasSome/getOne).
+            bool elideLambda = false;
+            if (nxt < endPc && code[nxt] == 0xb8 && !stk.empty() && linfo->directJitOk && linfo->implMethod &&
+                linfo->implMethod->irFuncIdx != ~0u && canDirectCallInTry(linfo->implMethod) &&
+                linfo->samParams.size() == 1 && linfo->samParams[0] == JT_INT) {
+              std::string ncn, nmn, nmd;
+              cls.memberRef(rdU2(code, nxt + 1), ncn, nmn, nmd);
+              if (ncn == "java/util/Arrays" && (nmn == "setAll" || nmn == "parallelSetAll") &&
+                  ((nmd == "([Ljava/lang/Object;Ljava/util/function/IntFunction;)V" && linfo->implMethod->ret == JT_REF) ||
+                   (nmd == "([ILjava/util/function/IntUnaryOperator;)V" && linfo->implMethod->ret == JT_INT) ||
+                   (nmd == "([JLjava/util/function/IntToLongFunction;)V" && linfo->implMethod->ret == JT_LONG) ||
+                   (nmd == "([DLjava/util/function/IntToDoubleFunction;)V" && linfo->implMethod->ret == JT_DOUBLE)))
+                elideLambda = true;
+            }
+            if (!elideLambda && allowLambdaSpec && specDepth == 0 && !ca.empty() &&
+                pendingSpecs.size() + 2 < kMaxLambdaSpecs && nxt < endPc &&
+                (code[nxt] == 0xb6 || code[nxt] == 0xb7 || code[nxt] == 0xb8) &&
+                linfo->directJitOk && linfo->implMethod && linfo->implMethod->irFuncIdx != ~0u &&
+                !blkCatch && !rt.usesDynamicProxy) {
+              uint8_t nop = code[nxt];
+              std::string ncn, nmn, nmd;
+              cls.memberRef(rdU2(code, nxt + 1), ncn, nmn, nmd);
+              JClass* ntc = rt.findClass(ncn);
+              if (ntc && !ntc->isBuiltin) {
+                JMethod* ntm = nullptr;
+                JMethod* npriv = (nop == 0xb6) ? rt.findPrivateMethod(ntc, nmn, nmd) : nullptr;
+                if (nop == 0xb7 || nop == 0xb8 || npriv) {
+                  ntm = npriv ? npriv : rt.findMethod(ntc, nmn, nmd);
+                } else {
+                  std::vector<JvmRuntime::ChaTarget> ntgts;
+                  rt.collectChaTargets(ntc, nmn, nmd, ntgts);
+                  if (!ntgts.empty()) {
+                    ntm = ntgts[0].method;
+                    for (const auto& t : ntgts)
+                      if (t.method != ntm || t.lambda) {
+                        ntm = nullptr;
+                        break;
+                      }
+                  }
+                }
+                if (ntm && ntm != &m && !ntm->params.empty() && ntm->params.back() == JT_REF &&
+                    canDirectCallInTry(ntm) && stk.size() >= ntm->params.size() + (ntm->isStatic ? 0u : 1u) - 1u) {
+                  size_t lastLoc = ntm->isStatic ? 0 : 1;
+                  for (size_t k = 0; k + 1 < ntm->params.size(); k++)
+                    lastLoc += isCat2(ntm->params[k]) ? 2 : 1;
+                  if (methodSpecLambdaNoEscape(rt, *ntm, lastLoc, linfo, 0))
+                    elideLambda = true;
+                }
+              }
+            }
+            Inst* lam = nullptr;
+            size_t lamBytes = sizeof(JHeader) + sizeof(JLambdaBody) + ca.size() * 8;
+            if (elideLambda) {
+              lam = irB.cW(cur, (intptr_t)linfo);
+              instElidedLambda.insert(lam);
+            } else if (ca.empty()) {
+              if (!linfo->singletonObj) {
+                JHeader* sh = (JHeader*)gHeap.allocRaw(sizeof(JHeader) + sizeof(JLambdaBody), HK_LAMBDA);
+                sh->len = 0;
+                sh->cls = linfo->synthCls;
+                ((JLambdaBody*)(sh + 1))->info = linfo;
+                linfo->singletonObj = sh;
+              }
+              lam = irB.cW(cur, (intptr_t)linfo->singletonObj);
+            } else if (lamBytes <= kMaxSmallBytes) {
+              BumpAllocCtx bc = beginInlineBumpAlloc(cur, lamBytes);
+              irB.st(bc.fastB, bc.ptr, irB.cW(bc.fastB, (i64)HK_LAMBDA), TC_ANY, 4);
+              irB.stOff(bc.fastB, bc.ptr, (i64)offsetof(JHeader, len), irB.cW(bc.fastB, (i64)ca.size()), kTcArrLen, 4);
+              irB.stOff(bc.fastB, bc.ptr, (i64)offsetof(JHeader, cls), irB.cW(bc.fastB, (intptr_t)linfo->synthCls), kTcCls, 8);
+              irB.stOff(bc.fastB, bc.ptr, (i64)sizeof(JHeader), irB.cW(bc.fastB, (intptr_t)linfo), TC_ANY, 8);
+              for (size_t ci = 0; ci < ca.size(); ci++) {
+                Inst* cv = ca[ci];
+                i64 off = (i64)(sizeof(JHeader) + sizeof(JLambdaBody) + ci * 8);
+                if (cv->ty == IT_F32) {
+                  irB.stOff(bc.fastB, bc.ptr, off, irB.cW(bc.fastB, 0), TC_ANY, 8);
+                  irB.stOff(bc.fastB, bc.ptr, off, cv, TC_ANY, 4);
+                } else {
+                  irB.stOff(bc.fastB, bc.ptr, off, cv, TC_ANY, 8);
+                }
+              }
+              Inst* buf = packArgsToSlot(bc.slowB, ca);
+              Inst* slowLam = emitHostCall(bc.slowB, "jvm_new_lambda", IT_W,
+                                           {irB.cW(bc.slowB, (intptr_t)linfo), buf, irB.cW(bc.slowB, (i64)ca.size())});
+              lam = finishInlineBumpAlloc(cur, bc, slowLam);
+            } else {
+              Inst* buf = packArgsToSlot(cur, ca);
+              lam = emitHostCall(cur, "jvm_new_lambda", IT_W,
+                                 {irB.cW(cur, (intptr_t)linfo), buf, irB.cW(cur, (i64)ca.size())});
+            }
             blkNonNull.insert(lam);
             instExactCls[lam] = linfo->synthCls;
+            if (!ca.empty())
+              instLambdaCaps[lam] = ca;
             stk.push_back({lam, JT_REF});
             pc = nxt;
             continue;
@@ -45817,7 +46615,7 @@ struct JvmJit {
             stk.push_back({emitHostCall(cur, "jvm_sbuf_new", IT_W, {}), JT_REF});
           } else if (tc == rt.clsString) {
             stk.push_back({emitHostCall(cur, "jvm_new_strbox", IT_W, {}), JT_REF});
-          } else if (hotAlloc && tc->instSize <= kMaxSmallBytes) {
+          } else if (hotAlloc && tc->instSize <= kMaxSmallBytes && !rt.isAssignableFrom(rt.clsThrowable, tc)) {
             // Defer `new T; dup; <args>; invokespecial T.<init>` until right before `<init>` so `this`
             // is not live across argument calls (e.g. recursive tree builds) and DSE eliminates zeroing.
             bool canDeferNew = false;
@@ -45902,6 +46700,7 @@ struct JvmJit {
                                    : emitHostCall(bc.slowB, "jvm_newrefarray", IT_W, {irB.cW(bc.slowB, (intptr_t)ac), lenV});
             Inst* arrR = finishInlineBumpAlloc(cur, bc, slowArr);
             instConstLen[arrR] = lenV->imm;
+            instExactCls[arrR] = ac;
             stk.push_back({arrR, JT_REF});
           } else if (hotInline && lenV->op != Op::Const) {
             // Dynamic-length small array inline bump-pointer allocation (0 <= len <= maxInlineElems) using native MemSet.
@@ -45922,10 +46721,20 @@ struct JvmJit {
             irB.stOff(fastB, p, (i64)offsetof(JHeader, len), lenV, kTcArrLen, 4);
             irB.stOff(fastB, p, (i64)offsetof(JHeader, cls), irB.cW(fastB, (intptr_t)ac), kTcCls, 8);
             Inst* zpInit = irB.bin(fastB, Op::Add, IT_W, p, irB.cW(fastB, (i64)sizeof(JHeader)));
-            Inst* zeroBytes = irB.bin(fastB, Op::Sub, IT_W, aligned, irB.cW(fastB, (i64)sizeof(JHeader)));
-            f->emitEnd(fastB, Op::MemSet, IT_VOID, IRFunc::zeroLoc, zpInit, irB.cW(fastB, 0), zeroBytes);
-            storeTo(fastB, resSlot, p);
-            irB.br(fastB, joinB);
+            Inst* zpEnd = irB.bin(fastB, Op::Add, IT_W, p, aligned);
+            Inst* zpSlot = mkValSlot(0);
+            Block *zHdrB = f->newBlock(nullptr), *zBodyB = f->newBlock(nullptr), *zDoneB = f->newBlock(nullptr);
+            storeTo(fastB, zpSlot, zpInit);
+            irB.br(fastB, zHdrB);
+            Inst* zpCur = loadFrom(zHdrB, zpSlot, IT_W);
+            irB.condBr(zHdrB, irPtrCmp(irB, zHdrB, Op::LtU, zpCur, zpEnd), zBodyB, zDoneB, VM_PROB_LOOP);
+            Inst* z0 = irB.cW(zBodyB, 0);
+            irB.st(zBodyB, zpCur, z0, TC_ANY, 8);
+            irB.stOff(zBodyB, zpCur, 8, z0, TC_ANY, 8);
+            storeTo(zBodyB, zpSlot, irB.bin(zBodyB, Op::Add, IT_W, zpCur, irB.cW(zBodyB, 16)));
+            irB.br(zBodyB, zHdrB);
+            storeTo(zDoneB, resSlot, p);
+            irB.br(zDoneB, joinB);
             Inst* slowRes = isPrim ? emitHostCall(slowB, "jvm_newarray", IT_W, {irB.cW(slowB, atype), lenV})
                                    : emitHostCall(slowB, "jvm_newrefarray", IT_W, {irB.cW(slowB, (intptr_t)ac), lenV});
             storeTo(slowB, resSlot, slowRes);
@@ -45933,11 +46742,13 @@ struct JvmJit {
             cur = joinB;
             Inst* arrR = loadFrom(cur, resSlot, IT_W);
             blkNonNull.insert(arrR);
+            instExactCls[arrR] = ac;
             stk.push_back({arrR, JT_REF});
           } else {
             Inst* c = isPrim ? emitHostCall(cur, "jvm_newarray", IT_W, {irB.cW(cur, atype), lenV})
                              : emitHostCall(cur, "jvm_newrefarray", IT_W, {irB.cW(cur, (intptr_t)ac), lenV});
             blkNonNull.insert(c);
+            instExactCls[c] = ac;
             if (lenV->op == Op::Const && lenV->imm >= 0)
               instConstLen[c] = lenV->imm;
             stk.push_back({c, JT_REF});
@@ -45971,27 +46782,56 @@ struct JvmJit {
             stk.push_back({ld, JT_INT});
           }
         } else if (op == 0xc0) {
-          // checkcast: fast final-class exact check or fast-path hit + slow host fallback
+          // checkcast: O(1) super-display / interface-bitmask check with slow host fallback for ClassCastException.
           JClass* tc = rt.resolveClass(cls.className(rdU2(code, pc + 1)));
           Inst* objPtr = pop().v;
           if (tc && !tc->isInterface && !tc->isArray && (tc->flags & 0x0010u)) {
             Block *nonNullB = f->newBlock(nullptr), *okB = f->newBlock(nullptr);
             irB.condBr(cur, irPtrCmp(irB, cur, Op::Eq, objPtr, irB.cW(cur, 0)), okB, nonNullB);
             Inst* dc = irB.ldOff(nonNullB, objPtr, (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);
-            Inst* match = irB.cmp(nonNullB, Op::Eq, dc, irB.cW(nonNullB, (intptr_t)tc));
-            match->ptr = true;
+            Inst* match = irPtrCmp(irB, nonNullB, Op::Eq, dc, irB.cW(nonNullB, (intptr_t)tc));
             Inst* br = irB.condBr(nonNullB, match, okB, emitTrap(3, nullptr, nullptr));
             br->aux = 999;
             cur = okB;
             if (blkNonNull.count(objPtr))
               instExactCls[objPtr] = tc;
             stk.push_back({objPtr, JT_REF});
+          } else if (tc && !tc->isInterface && !tc->isArray && tc->superDepth < JClass::kSuperDisplayLen) {
+            Block *nonNullB = cur, *slowB = f->newBlock(nullptr), *okB = f->newBlock(nullptr);
+            if (!blkNonNull.count(objPtr)) {
+              nonNullB = f->newBlock(nullptr);
+              irB.condBr(cur, irPtrCmp(irB, cur, Op::Eq, objPtr, irB.cW(cur, 0)), okB, nonNullB);
+            }
+            Inst* dc = irB.ldOff(nonNullB, objPtr, (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);
+            Inst* sup = irB.ldOff(nonNullB, dc, (i64)(offsetof(JClass, supers) + (size_t)tc->superDepth * sizeof(JClass*)),
+                                  IT_W, TC_RO, 8, false);
+            irB.condBr(nonNullB, irPtrCmp(irB, nonNullB, Op::Eq, sup, irB.cW(nonNullB, (intptr_t)tc)), okB, slowB,
+                       VM_PROB_LIKELY);
+            emitHostCall(slowB, "jvm_checkcast", IT_W, {objPtr, irB.cW(slowB, (intptr_t)tc)});
+            irB.br(slowB, okB);
+            cur = okB;
+            stk.push_back({objPtr, JT_REF});
+          } else if (tc && tc->isInterface && rt.ensureIfaceBit(tc) != 0) {
+            uint64_t ibit = rt.ensureIfaceBit(tc);
+            Block *nonNullB = cur, *slowB = f->newBlock(nullptr), *okB = f->newBlock(nullptr);
+            if (!blkNonNull.count(objPtr)) {
+              nonNullB = f->newBlock(nullptr);
+              irB.condBr(cur, irPtrCmp(irB, cur, Op::Eq, objPtr, irB.cW(cur, 0)), okB, nonNullB);
+            }
+            Inst* dc = irB.ldOff(nonNullB, objPtr, (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);
+            Inst* mask = irB.ldOff(nonNullB, dc, (i64)offsetof(JClass, ifaceMask), IT_W, kTcVtable, 8, false);
+            Inst* has = irB.cmp(nonNullB, Op::Ne, irB.bin(nonNullB, Op::And, IT_W, mask, irB.cW(nonNullB, (i64)ibit)),
+                                irB.cW(nonNullB, 0));
+            irB.condBr(nonNullB, has, okB, slowB, VM_PROB_LIKELY);
+            emitHostCall(slowB, "jvm_checkcast", IT_W, {objPtr, irB.cW(slowB, (intptr_t)tc)});
+            irB.br(slowB, okB);
+            cur = okB;
+            stk.push_back({objPtr, JT_REF});
           } else if (tc && !tc->isInterface && !tc->isArray) {
             Block *nonNullB = f->newBlock(nullptr), *slowB = f->newBlock(nullptr), *okB = f->newBlock(nullptr);
             irB.condBr(cur, irPtrCmp(irB, cur, Op::Eq, objPtr, irB.cW(cur, 0)), okB, nonNullB);
             Inst* dc = irB.ldOff(nonNullB, objPtr, (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);
-            Inst* match = irB.cmp(nonNullB, Op::Eq, dc, irB.cW(nonNullB, (intptr_t)tc));
-            match->ptr = true;
+            Inst* match = irPtrCmp(irB, nonNullB, Op::Eq, dc, irB.cW(nonNullB, (intptr_t)tc));
             irB.condBr(nonNullB, match, okB, slowB, VM_PROB_LIKELY);
             emitHostCall(slowB, "jvm_checkcast", IT_W, {objPtr, irB.cW(slowB, (intptr_t)tc)});
             irB.br(slowB, okB);
@@ -46002,7 +46842,7 @@ struct JvmJit {
             stk.push_back({c, JT_REF});
           }
         } else if (op == 0xc1) {
-          // instanceof: fast final-class exact check or fast-path hit + slow host fallback
+          // instanceof: O(1) super-display / interface-bitmask check (zero host calls).
           JClass* tc = rt.resolveClass(cls.className(rdU2(code, pc + 1)));
           Inst* objPtr = pop().v;
           if (tc && !tc->isInterface && !tc->isArray && (tc->flags & 0x0010u)) {
@@ -46012,9 +46852,36 @@ struct JvmJit {
             storeTo(nullB, resSlot, irB.cW(nullB, 0));
             irB.br(nullB, joinB);
             Inst* dc = irB.ldOff(nonNullB, objPtr, (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);
-            Inst* match = irB.cmp(nonNullB, Op::Eq, dc, irB.cW(nonNullB, (intptr_t)tc));
-            match->ptr = true;
+            Inst* match = irPtrCmp(irB, nonNullB, Op::Eq, dc, irB.cW(nonNullB, (intptr_t)tc));
             storeTo(nonNullB, resSlot, match);
+            irB.br(nonNullB, joinB);
+            cur = joinB;
+            stk.push_back({loadFrom(cur, resSlot, IT_W), JT_INT});
+          } else if (tc && !tc->isInterface && !tc->isArray && tc->superDepth < JClass::kSuperDisplayLen) {
+            Inst* resSlot = mkValSlot(0);
+            Block *nonNullB = f->newBlock(nullptr), *nullB = f->newBlock(nullptr), *joinB = f->newBlock(nullptr);
+            irB.condBr(cur, irPtrCmp(irB, cur, Op::Eq, objPtr, irB.cW(cur, 0)), nullB, nonNullB);
+            storeTo(nullB, resSlot, irB.cW(nullB, 0));
+            irB.br(nullB, joinB);
+            Inst* dc = irB.ldOff(nonNullB, objPtr, (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);
+            Inst* sup = irB.ldOff(nonNullB, dc, (i64)(offsetof(JClass, supers) + (size_t)tc->superDepth * sizeof(JClass*)),
+                                  IT_W, TC_RO, 8, false);
+            storeTo(nonNullB, resSlot, irPtrCmp(irB, nonNullB, Op::Eq, sup, irB.cW(nonNullB, (intptr_t)tc)));
+            irB.br(nonNullB, joinB);
+            cur = joinB;
+            stk.push_back({loadFrom(cur, resSlot, IT_W), JT_INT});
+          } else if (tc && tc->isInterface && rt.ensureIfaceBit(tc) != 0) {
+            uint64_t ibit = rt.ensureIfaceBit(tc);
+            Inst* resSlot = mkValSlot(0);
+            Block *nonNullB = f->newBlock(nullptr), *nullB = f->newBlock(nullptr), *joinB = f->newBlock(nullptr);
+            irB.condBr(cur, irPtrCmp(irB, cur, Op::Eq, objPtr, irB.cW(cur, 0)), nullB, nonNullB);
+            storeTo(nullB, resSlot, irB.cW(nullB, 0));
+            irB.br(nullB, joinB);
+            Inst* dc = irB.ldOff(nonNullB, objPtr, (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);
+            Inst* mask = irB.ldOff(nonNullB, dc, (i64)offsetof(JClass, ifaceMask), IT_W, kTcVtable, 8, false);
+            Inst* has = irB.cmp(nonNullB, Op::Ne, irB.bin(nonNullB, Op::And, IT_W, mask, irB.cW(nonNullB, (i64)ibit)),
+                                irB.cW(nonNullB, 0));
+            storeTo(nonNullB, resSlot, has);
             irB.br(nonNullB, joinB);
             cur = joinB;
             stk.push_back({loadFrom(cur, resSlot, IT_W), JT_INT});
@@ -46026,8 +46893,7 @@ struct JvmJit {
             storeTo(nullB, resSlot, irB.cW(nullB, 0));
             irB.br(nullB, joinB);
             Inst* dc = irB.ldOff(nonNullB, objPtr, (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);
-            Inst* match = irB.cmp(nonNullB, Op::Eq, dc, irB.cW(nonNullB, (intptr_t)tc));
-            match->ptr = true;
+            Inst* match = irPtrCmp(irB, nonNullB, Op::Eq, dc, irB.cW(nonNullB, (intptr_t)tc));
             irB.condBr(nonNullB, match, hitB, slowB, VM_PROB_LIKELY);
             storeTo(hitB, resSlot, irB.cW(hitB, 1));
             irB.br(hitB, joinB);
@@ -47049,7 +47915,7 @@ struct JvmJit {
             }
           }
         }
-        if (hasUserCall && gMainStackLimit && gMainStackBottom > gMainStackLimit) {
+        if (m.jitNeedStackCheck && hasUserCall && gMainStackLimit && gMainStackBottom > gMainStackLimit) {
           Inst* probe = mkSlot(8, 8);
           Inst* off = irB.bin(entry, Op::Sub, IT_W, probe, irB.cW(entry, (i64)gMainStackLimit));
           Inst* slowCond = irB.cmp(entry, Op::LtU, irB.cW(entry, (i64)(gMainStackBottom - gMainStackLimit)), off);
@@ -47522,6 +48388,9 @@ struct JvmJit {
     if (!T)
       return fprintf(stderr, "jvm: host target not supported for JIT\n"), false;
     vmInitModule(M, *T);
+    M.softFloat = T->softFloat;
+    M.abiExt = T->abiExt;
+    M.features = T->features;
     simdF64Lanes = vmSimdF64Lanes(*T, VC_FLOAT | VC_CMP | VC_LT | VC_LOGIC);
     canVec2F64 = simdF64Lanes >= 2 && T->vec.slp && T->vec.lanes >= 16 &&
                  ((T->vec.caps[IT_VF64 - IT_V8] & (VC_FADD | VC_FMUL | VC_FDIV | VC_FSQRT)) ==
@@ -48148,6 +49017,104 @@ struct JvmJit {
       }
     }
 
+    // Acyclic call-graph analysis: statically proven non-recursive leaf/DAG methods elide the entry stack probe.
+    {
+      auto isNonReenteringBuiltin = [&](std::string_view cn, std::string_view mn) -> bool {
+        if (cn == "java/lang/Math" || cn == "java/lang/StrictMath" || cn == "java/io/PrintStream" ||
+            cn == "java/lang/String" || cn == "java/lang/StringBuilder" || cn == "java/lang/StringBuffer" ||
+            cn == "java/lang/System" || cn == "java/lang/Integer" || cn == "java/lang/Long" ||
+            cn == "java/lang/Double" || cn == "java/lang/Float" || cn == "java/util/ArrayList" ||
+            cn == "java/util/HashMap" || cn == "java/util/HashSet" ||
+            (cn == "java/lang/Object" && mn == "<init>"))
+          return true;
+        if (JClass* tc = rt.findClass(std::string(cn)); tc && tc->isBuiltin && rt.isAssignableFrom(rt.clsThrowable, tc))
+          return true;
+        return false;
+      };
+      std::unordered_map<JMethod*, std::vector<JMethod*>> cg;
+      std::unordered_set<JMethod*> mayCycle;
+      for (size_t ci = 0; ci < rt.classes.size(); ci++) {
+        JClass* c = rt.classes[ci].get();
+        if (c->isBuiltin || c->lambdaInfo)
+          continue;
+        for (JMethod& m : c->methods) {
+          if (m.code.empty())
+            continue;
+          m.jitNeedStackCheck = true;
+          auto& edges = cg[&m];
+          const uint8_t* mc = m.code.data();
+          for (size_t pc = 0, ml = m.code.size(); pc < ml; pc += instrLen(mc, pc)) {
+            uint8_t op = mc[pc];
+            if (op < 0xb6 || op > 0xb9)
+              continue;
+            std::string cn, mn, md;
+            c->memberRef(rdU2(mc, pc + 1), cn, mn, md);
+            if (isNonReenteringBuiltin(cn, mn))
+              continue;
+            JClass* tc = rt.findClass(cn);
+            if (!tc || (rt.usesDynamicProxy && (op == 0xb9 || tc == rt.clsObject))) {
+              mayCycle.insert(&m);
+              break;
+            }
+            JMethod* privM = (op == 0xb6 || op == 0xb9) ? rt.findPrivateMethod(tc, mn, md) : nullptr;
+            if (op == 0xb7 || op == 0xb8 || privM) {
+              if (tc->isBuiltin) {
+                mayCycle.insert(&m);
+                break;
+              }
+              JMethod* tm = privM ? privM : rt.findMethod(tc, mn, md);
+              if (!tm || tm->code.empty()) {
+                mayCycle.insert(&m);
+                break;
+              }
+              edges.push_back(tm);
+            } else {
+              std::vector<JvmRuntime::ChaTarget> tgts;
+              rt.collectChaTargets(tc, mn, md, tgts);
+              if (tgts.empty()) {
+                mayCycle.insert(&m);
+                break;
+              }
+              bool ok = true;
+              for (const auto& t : tgts) {
+                if (!t.method || t.method->code.empty() || t.method->owner->isBuiltin) {
+                  ok = false;
+                  break;
+                }
+                edges.push_back(t.method);
+              }
+              if (!ok) {
+                mayCycle.insert(&m);
+                break;
+              }
+            }
+          }
+        }
+      }
+      // 3-color DFS: 0=unvisited, 1=visiting (on stack), 2=done. Returns true if node can reach a cycle/unknown call.
+      std::unordered_map<JMethod*, uint8_t> color;
+      std::unordered_map<JMethod*, bool> cyclic;
+      auto dfs = [&](auto&& self, JMethod* u) -> bool {
+        if (auto it = cyclic.find(u); it != cyclic.end())
+          return it->second;
+        if (mayCycle.count(u))
+          return cyclic[u] = true;
+        color[u] = 1;
+        bool cyc = false;
+        if (auto eit = cg.find(u); eit != cg.end()) {
+          for (JMethod* v : eit->second) {
+            uint8_t cv = color[v];
+            if (cv == 1 || (cv == 0 && self(self, v)) || (cv == 2 && cyclic[v]))
+              cyc = true;
+          }
+        }
+        color[u] = 2;
+        return cyclic[u] = cyc;
+      };
+      for (auto& kv : cg)
+        kv.first->jitNeedStackCheck = dfs(dfs, kv.first);
+    }
+
     auto registerJitFrames = [&](const JitImage& jImg, std::vector<JitFrameRange>& added) __attribute__((noinline, cold)) {
       if (added.empty())
         return;
@@ -48159,6 +49126,7 @@ struct JvmJit {
     };
     // Lower each method; any method that cannot be lowered cleanly falls back to interpreter.
     if (nFuncs > 0) {
+      allowLambdaSpec = true;
       for (size_t ci = 0; ci < rt.classes.size(); ci++) {
         JClass* c = rt.classes[ci].get();
         if (c->isBuiltin)
@@ -48175,15 +49143,162 @@ struct JvmJit {
           }
         }
       }
+      for (size_t si = 0; si < pendingSpecs.size(); si++) {
+        PendingSpec ps = pendingSpecs[si];
+        if (!lowerMethod(rt, *ps.callee->owner, *ps.callee, ps.fn, ps.locIdx, ps.lamCls, ps.depth, ps.scalarCaps)) {
+          releaseBody(ps.fn);
+          Block* fb = ps.fn->newBlock(nullptr);
+          VmIRBuilder fbB{ps.fn};
+          Inst* c = ps.fn->emitEnd(fb, Op::Call, ps.fn->retTy);
+          c->imm = ps.callee->irFuncIdx;
+          u32 nOrig = (u32)(ps.callee->params.size() + (ps.callee->isStatic ? 0 : 1));
+          for (u32 ai = 0; ai < nOrig; ai++) {
+            Inst* a = ps.fn->emitEnd(fb, Op::Arg, ps.fn->paramTy[ai]);
+            a->imm = ai;
+            addArg(c, a);
+          }
+          fbB.ret(fb, ps.fn->retTy != IT_VOID ? c : nullptr);
+        }
+      }
+      allowLambdaSpec = false;
 
       u32 totalUserBlocks = 0;
       for (u32 fi = 0; fi < nUserFuncs; fi++)
         totalUserBlocks += M.funcs[fi]->blocks.n;
+      // Generate RIR SAM thunks for lambdas so megamorphic invokeinterface dispatches via CallInd.
+      std::vector<JLambdaInfo*> thunkLambdas;
+      for (auto& lup : rt.lambdas) {
+        JLambdaInfo* li = lup.get();
+        if (!li || li->samThunkFn || (!li->directJitOk && !li->vtableThunkOk) || !li->implMethod)
+          continue;
+        if (li->directJitOk && li->implMethod->irFuncIdx == ~0u && !li->implMethod->jitFn)
+          continue;
+        li->samThunkSym = li->synthCls->name + "$sam";
+        u8 retIr = toIRType(li->samRet);
+        IRFunc* tf = vmAddIRFunc(M, li->samThunkSym.c_str(), retIr, {}, true);
+        tf->paramTy.push(IT_W);
+        for (JType p : li->samParams)
+          tf->paramTy.push(toIRType(p));
+        tf->nparams = tf->paramTy.n;
+        li->samThunkIrIdx = tf->index;
+        VmIRBuilder tb{tf};
+        Block* eb = tf->newBlock(nullptr);
+        std::vector<Inst*> args;
+        args.reserve(li->capTypes.size() + li->samParams.size());
+        Inst* lamObj = tf->emitEnd(eb, Op::Arg, IT_W);
+        lamObj->imm = 0;
+        std::vector<Inst*> samArgs;
+        samArgs.reserve(li->samParams.size());
+        for (size_t si = 0; si < li->samParams.size(); si++) {
+          Inst* a = tf->emitEnd(eb, Op::Arg, toIRType(li->samParams[si]));
+          a->imm = (i64)(si + 1);
+          samArgs.push_back(a);
+        }
+        for (size_t ci = 0; ci < li->capTypes.size(); ci++) {
+          JType ct = li->capTypes[ci];
+          u8 irTy = toIRType(ct);
+          Inst* cv = tb.ldOff(eb, lamObj, (i64)(sizeof(JHeader) + sizeof(JLambdaBody) + ci * 8), irTy, TC_RO,
+                              irTy == IT_F32 ? 4 : 8, false);
+          if (ct == JT_INT) {
+            Inst* sx = tf->emitEnd(eb, Op::SExt, IT_W, IRFunc::zeroLoc, cv);
+            sx->imm = 32;
+            cv = sx;
+          }
+          args.push_back(cv);
+        }
+        for (Inst* a : samArgs)
+          args.push_back(a);
+        auto addCallArg = [](Inst* c, Inst* a) { addArg(c, a); };
+        if (li->directJitOk) {
+          Inst* c = nullptr;
+          if (li->implMethod->irFuncIdx != ~0u) {
+            c = tf->emitEnd(eb, Op::Call, retIr);
+            c->imm = li->implMethod->irFuncIdx;
+          } else {
+            std::vector<u8> pt;
+            pt.reserve(args.size());
+            if (!li->implMethod->isStatic)
+              pt.push_back(IT_W);
+            for (JType p : li->implMethod->params)
+              pt.push_back(toIRType(p));
+            c = tf->emitEnd(eb, Op::CallInd, retIr);
+            c->imm = internCallSig(retIr, pt);
+            addCallArg(c, tb.cW(eb, (intptr_t)li->implMethod->jitFn));
+          }
+          for (Inst* a : args)
+            addCallArg(c, a);
+          if (li->implMethod->irFuncIdx != ~0u && li->implMethod->jitOnlyRtThrow)
+            c->aux |= CALL_TAIL;
+          tb.ret(eb, retIr != IT_VOID ? c : nullptr);
+        } else {
+          // vtableThunkOk: implKind == 5 non-final virtual method ref with captured receiver args[0].
+          uint32_t vidx = li->implMethod->vtableIdx;
+          Block *nonNullB = tf->newBlock(nullptr), *npeB = tf->newBlock(nullptr), *chkFnB = tf->newBlock(nullptr),
+                *hitB = tf->newBlock(nullptr), *slowB = tf->newBlock(nullptr);
+          tb.condBr(eb, irPtrCmp(tb, eb, Op::Eq, args[0], tb.cW(eb, 0)), npeB, nonNullB, VM_PROB_UNLIKELY);
+          Inst* npeC = tf->emitEnd(npeB, Op::Call, IT_VOID);
+          npeC->imm = ensureHost("jvm_throw_oob");
+          addCallArg(npeC, tb.cW(npeB, 0));
+          addCallArg(npeC, tb.cW(npeB, 0));
+          addCallArg(npeC, tb.cW(npeB, 0));
+          tf->emitEnd(npeB, Op::Ret, IT_VOID)->imm = RET_NEVER;
+          Inst* dynCls = tb.ldOff(nonNullB, args[0], (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);
+          Inst* vtLen = tb.ldOff(nonNullB, dynCls, (i64)offsetof(JClass, vtableJitLen), IT_W, kTcVtable, 4, false);
+          tb.condBr(nonNullB, tb.cmp(nonNullB, Op::LtU, tb.cW(nonNullB, (i64)vidx), vtLen), chkFnB, slowB, VM_PROB_LIKELY);
+          Inst* vtPtr = tb.ldOff(chkFnB, dynCls, (i64)offsetof(JClass, vtableJitPtr), IT_W, kTcVtable, 8, false);
+          Inst* fn = tb.ldOff(chkFnB, vtPtr, (i64)vidx * 8, IT_W, kTcVtable, 8, false);
+          tb.condBr(chkFnB, irPtrCmp(tb, chkFnB, Op::Ne, fn, tb.cW(chkFnB, 0)), hitB, slowB, VM_PROB_LIKELY);
+          std::vector<u8> pt;
+          pt.reserve(args.size());
+          pt.push_back(IT_W);
+          for (JType p : li->implMethod->params)
+            pt.push_back(toIRType(p));
+          Inst* ci = tf->emitEnd(hitB, Op::CallInd, retIr);
+          ci->imm = internCallSig(retIr, pt);
+          addCallArg(ci, fn);
+          for (Inst* a : args)
+            addCallArg(ci, a);
+          tb.ret(hitB, retIr != IT_VOID ? ci : nullptr);
+          u32 sIdx = tf->slots.n;
+          tf->slots.push(Slot{(u32)(args.size() * 8), 8});
+          Inst* buf = tf->emitAt(eb, 0, Op::Slot, IT_W);
+          buf->imm = sIdx;
+          for (size_t ai = 0; ai < args.size(); ai++) {
+            Inst* v = args[ai];
+            if (v->ty == IT_F64)
+              v = tb.un(slowB, Op::Bitcast, IT_W, v);
+            else if (v->ty == IT_F32)
+              v = tb.un(slowB, Op::Bitcast, IT_W, v);
+            tb.stOff(slowB, buf, (i64)ai * 8, v, TC_ANY, 8);
+          }
+          Inst* raw = tf->emitEnd(slowB, Op::Call, IT_W);
+          raw->imm = ensureHost("jvm_invoke_virtual");
+          addCallArg(raw, args[0]);
+          addCallArg(raw, tb.cW(slowB, (intptr_t)pinStr(li->implMethodName)));
+          addCallArg(raw, tb.cW(slowB, (intptr_t)pinStr(li->implMethodDesc)));
+          addCallArg(raw, buf);
+          addCallArg(raw, tb.cW(slowB, (i64)args.size()));
+          addCallArg(raw, tb.cW(slowB, (i64)vidx));
+          Inst* rv = nullptr;
+          if (li->samRet == JT_INT) {
+            rv = tf->emitEnd(slowB, Op::SExt, IT_W, IRFunc::zeroLoc, raw);
+            rv->imm = 32;
+          } else if (li->samRet == JT_DOUBLE) {
+            rv = tb.un(slowB, Op::Bitcast, IT_F64, raw);
+          } else if (li->samRet == JT_FLOAT) {
+            rv = tb.un(slowB, Op::Bitcast, IT_F32, raw);
+          } else if (li->samRet != JT_VOID) {
+            rv = raw;
+          }
+          tb.ret(slowB, rv);
+        }
+        thunkLambdas.push_back(li);
+      }
       CompileOptions opt;
       bool giantIntModule = totalUserBlocks > 180 && !hasDeepFpLoop && simdOuterCount == 0 && !anySelfPeel;
-      opt.optLevel = pendingOnly ? 1 : 2;
-      opt.jitFast = !pendingOnly && (giantIntModule || simdOuterCount > 0);
-      opt.optSize = (!pendingOnly && (anySelfPeel || hasDeepFpLoop || totalUserBlocks <= 90) && simdOuterCount == 0 && totalUserBlocks <= 240) ? 0 : 1;
+      opt.optLevel = 2;
+      opt.jitFast = giantIntModule || simdOuterCount > 0;
+      opt.optSize = 0;
       opt.noLoopVec = true;  // JvmJit handles outer/inner SIMD; strict Java assoc=0 blocks RIR FP reductions
       if (!opt.optSize || totalUserBlocks > 120) {
         opt.noSlp = true;
@@ -48203,6 +49318,8 @@ struct JvmJit {
               m.irFuncIdx = ~0u;
               m.jitFailed = true;
             }
+        for (JLambdaInfo* li : thunkLambdas)
+          li->samThunkIrIdx = ~0u;
         return fprintf(stderr, "jvm: jitCompileIR failed: %s\n", err.c_str()), false;
       }
       if (!pendingOnly)
@@ -48219,13 +49336,25 @@ struct JvmJit {
             }
             m.irFuncIdx = ~0u;
           }
+      for (JLambdaInfo* li : thunkLambdas) {
+        if (li->samThunkIrIdx != ~0u) {
+          li->samThunkFn = outImg.lookup(outObj, li->samThunkSym.c_str());
+          if (li->samThunkFn)
+            added.push_back({(uintptr_t)li->samThunkFn, 0, li->synthCls, li->implMethod});
+          li->samThunkIrIdx = ~0u;
+        }
+      }
       registerJitFrames(outImg, added);
+      rt.refreshDispatchTables();
     }
     // Compile deferred giant loop-free branch/switch methods in a fast -O1 module.
     if (!fastTierMethods.empty()) {
       auto oj = std::make_unique<JvmRuntime::OwnedJit>();
       JvmJit fj;
       vmInitModule(fj.M, *T);
+      fj.M.softFloat = T->softFloat;
+      fj.M.abiExt = T->abiExt;
+      fj.M.features = T->features;
       fj.usesFieldReflect = usesFieldReflect;
       fj.writtenStaticFields = writtenStaticFields;
       fj.writtenInstFields = writtenInstFields;
@@ -48275,6 +49404,7 @@ struct JvmJit {
           }
         registerJitFrames(oj->img, fadded);
         rt.extraJits.push_back(std::move(oj));
+        rt.refreshDispatchTables();
       } else {
         for (auto& cm : fastTierMethods)
           if (cm.second->irFuncIdx != ~0u) {
@@ -48309,6 +49439,9 @@ struct JvmJit {
     return;
   JvmJit aj;
   vmInitModule(aj.M, *T);
+  aj.M.softFloat = T->softFloat;
+  aj.M.abiExt = T->abiExt;
+  aj.M.features = T->features;
   aj.simdF64Lanes = vmSimdF64Lanes(*T, VC_FLOAT | VC_CMP | VC_LT | VC_LOGIC);
   aj.canVec2F64 = aj.simdF64Lanes >= 2 && T->vec.slp && T->vec.lanes >= 16 &&
                   ((T->vec.caps[IT_VF64 - IT_V8] & VC_FLOAT) == VC_FLOAT);
