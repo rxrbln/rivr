@@ -515,7 +515,7 @@ void Opt::promote() {
           continue;
         }
         if (!kind[s] || wordBitcast)
-          kind[s] = (u8)((wordBitcast ? IT_W : v->ty) + 1);
+          kind[s] = (u8)((wordBitcast ? (u8)IT_W : v->ty) + 1);
         sizes[s] = (u8)size;
         acc[s].push(u);
       }
