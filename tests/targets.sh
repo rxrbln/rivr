@@ -33,6 +33,7 @@ qemu_of() {
 		if [ $1 = sparc64 ]; then q=${QEMU_SPARC64:-$OBJS/qemu-sparc64/build/qemu-sparc64}; else q=${QEMU_SH4:-$OBJS/qemu-sh4/build/qemu-sh4}; fi
 		[ -x "$q" ] || command -v "$q" > /dev/null || q=qemu-$1
 		echo "$q" ;;
+	avr32) echo "${QEMU_AVR32:-qemu-avr32}" ;;
 	hppa) echo qemu-hppa ;;
 	*) echo qemu-$(target_arch $1) ;;
 	esac
@@ -55,6 +56,9 @@ target_runner() {
 	m68k-amigaos)
 		if [ -f "$AMIGA_ROM" ]; then echo batch; else echo -; fi; return ;;
 	m68k-amigaos@*) echo -; return ;;
+	# in a qemu with AVR32 user mode emulation, which qemu itself has not, else compile only
+	avr32)
+		if command -v "$(qemu_of $1)" > /dev/null; then qemu_of $1; else echo -; fi; return ;;
 	esac
 	case $1 in
 	# Windows programs run under Wine, on Windows (MSYS2, Cygwin) by themselves

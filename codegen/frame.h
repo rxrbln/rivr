@@ -93,6 +93,10 @@ void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& e
 void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp, SavePlan& p,
                  const Vec<RegSave>& saves, u16 jmpOp = 0);
 
+// Returns right after a pop (its registers a mask in imm) that restores lr: the pop loads pc instead, the return
+// (imm 1) has no code
+void popReturns(MFunc& f, u16 retOp, u16 popOp, u16 cfiOp, u32 lr, u32 pc);
+
 enum FrameOrder : u8 {
   FO_SLOTS_SAVED_RA,
   FO_SAVED_RA_SLOTS,

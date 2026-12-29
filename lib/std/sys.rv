@@ -47,6 +47,9 @@ pub const bool TIME64 = NR_CLOCK_GETTIME == 403;
 // 64-bit times: those, and x32 with x86-64's calls
 pub const bool WIDE_TIME = TIME64 || NR_CLOCK_GETTIME == 0x4000_00e4;
 
+// fstatat64 in place of statx (AVR32, whose last kernel is 4.11)
+pub const bool STAT64 = NR_STATX == 248;
+
 // struct timespec of the system calls: two words, with WIDE_TIME of 64 bits
 pub struct SysTime {
     [2]i64 w;

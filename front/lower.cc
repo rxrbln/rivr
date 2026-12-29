@@ -1819,8 +1819,11 @@ struct Lower {
   }
   RIVR_NOINLINE void signature(Type* ft, bool retWord, AbiSig& s, bool variadic) {
     Vec<AbiArg> ps;
-    for (Type* p : ft->params)
+    for (Type* p : ft->params) {
       abiArg(p, ps.add());
+      if (M.cc == CC_AVR32)
+        ps.back().dots = ps.n > ft->named;
+    }
     AbiArg r;
     if (retWord)
       r.ty = IT_W;

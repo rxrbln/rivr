@@ -89,6 +89,7 @@ Type* Types::like(Type* t) {
   q->sign = t->sign;
   q->word = t->word;
   q->variadic = t->variadic;
+  q->named = t->named;
   q->elem = t->elem;
   q->len = t->len;
   q->sd = t->sd;
@@ -222,7 +223,7 @@ Type* Types::bare(Type* t) {
     }
     if (same)
       return t;
-    Type* f = fn(r, ps, t->variadic, t->cConv);
+    Type* f = fn(r, ps, t->variadic, t->cConv, t->named);
     return t->id.quals ? kin(f, t->id) : f;
   }
   return t->any || t->al ? qual(t, t->vol, t->atom, false, 0) : t;
@@ -286,13 +287,13 @@ static void typeTabInsert(Vec<Type*>& tab, u32& count, Type* t, u64 h, H hashOf)
   count++;
 }
 
-Type* Types::fn(Type* ret, const Vec<Type*>& ps, bool variadic, bool cConv) {
+Type* Types::fn(Type* ret, const Vec<Type*>& ps, bool variadic, bool cConv, u32 named) {
   u64 h = fnHash(ret, ps, variadic, cConv);
   if (fnTab.n) {
     u32 mask = fnTab.n - 1;
     for (u32 s = (u32)h & mask; fnTab[s]; s = (s + 1) & mask) {
       Type* f = fnTab[s];
-      if (f->elem == ret && f->variadic == variadic && f->cConv == cConv && f->params.n == ps.n) {
+      if (f->elem == ret && f->variadic == variadic && f->cConv == cConv && f->named == named && f->params.n == ps.n) {
         bool same = true;
         for (u32 k = 0; k < ps.n; k++)
           if (f->params[k] != ps[k]) {
@@ -309,6 +310,7 @@ Type* Types::fn(Type* ret, const Vec<Type*>& ps, bool variadic, bool cConv) {
   t->elem = ret;
   t->variadic = variadic;
   t->cConv = cConv;
+  t->named = named;
   bool reps = ret->rep;
   for (Type* p : ps) {
     t->params.push(p);
@@ -318,7 +320,7 @@ Type* Types::fn(Type* ret, const Vec<Type*>& ps, bool variadic, bool cConv) {
     Vec<Type*> rs;
     for (Type* p : ps)
       rs.push(p->code());
-    t->base = t->rep = fn(ret->code(), rs, variadic, cConv);
+    t->base = t->rep = fn(ret->code(), rs, variadic, cConv, named);
   }
   typeTabInsert(fnTab, fnCount, t, h, [](Type* f) { return fnHash(f->elem, f->params, f->variadic, f->cConv); });
   return t;

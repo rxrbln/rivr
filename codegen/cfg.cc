@@ -1191,6 +1191,21 @@ void planFrame(MFunc& f, Target& T, const Vec<u8>& need, const RegSet& regs, Sav
   }
 }
 
+void popReturns(MFunc& f, u16 retOp, u16 popOp, u16 cfiOp, u32 lr, u32 pc) {
+  for (MBlock& b : f.blocks)
+    for (u32 k = 0; k < b.insts.n; k++) {
+      if (b.insts[k].op != retOp)
+        continue;
+      u32 j = k;
+      while (j > 0 && (b.insts[j - 1].op == cfiOp || (b.insts[j - 1].flags & MF_DBG)))
+        j--;
+      if (!j || b.insts[j - 1].op != popOp || !(b.insts[j - 1].imm >> lr & 1))
+        continue;
+      b.insts[j - 1].imm ^= 1u << lr | 1u << pc;
+      b.insts[k].imm = 1;
+    }
+}
+
 void insertFrame(MFunc& f, Target& T, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp,
                  const Vec<u8>& need, u16 jmpOp) {
   SavePlan p;

@@ -2,7 +2,7 @@
 // constants, promotions, variable arguments and the builtins of an unsigned int
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// not-on: avr32 bpf bpfel bpfeb
+// not-on: bpf bpfel bpfeb
 #include <limits.h>
 #include <stdarg.h>
 #include <stddef.h>

@@ -36,6 +36,7 @@ struct Type {
   bool word = false;      // isize, usize: of the pointer's width, distinct from the fixed ones
   bool variadic = false;  // Fn: C variadic call signature (for ABI %al / Win64 float shadow)
   bool cConv = false;     // Fn: i386-windows __cdecl (caller pops stack arguments)
+  u32 named = ~0u;        // Fn: a call's arguments before those of '...'
   u32 al = 0;             // an alignment that is not its layout's (C aligned, packed members)
   Type* base = nullptr;
   Type *quals = nullptr, *nextQual = nullptr;  // of an unqualified type: its qualified ones
@@ -95,7 +96,7 @@ struct Types {
   Type* aligned(Type* t, u32 al);
   // C++: without attributes (may_alias, aligned), as template arguments are
   Type* bare(Type* t);
-  Type* fn(Type* ret, const Vec<Type*>& params, bool variadic = false, bool cConv = false);  // interned, equal ones are one
+  Type* fn(Type* ret, const Vec<Type*>& params, bool variadic = false, bool cConv = false, u32 named = ~0u);  // interned, equal ones are one
   Type* like(Type* t);
   Type* kin(Type* t, const Type::Ident& id, EnumDecl* ed = nullptr);  // C++: t told apart by id (and ed), interned
   Type* constOf(Type* t);

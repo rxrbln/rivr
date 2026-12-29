@@ -15,15 +15,43 @@ const i64 STATX_BASIC_STATS = 0x7ff;
 
 pub const bool CAN_CHOWN = true, CAN_SET_TIMES = true;
 
-pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
-    i64 flags = if (nofollow) AT_SYMLINK_NOFOLLOW else 0;
-    syscall(NR_STATX, AT_FDCWD, path, flags, STATX_BASIC_STATS, sx)
+// struct stat64 of AVR32 (uapi asm/stat.h)
+struct RawStat64 {
+    u64 dev, ino;
+    u32 mode, nlink, uid, gid;
+    u64 rdev, size;
+    u32 pad, blksize;
+    u64 blocks;
+    u32 atime, atime_nsec, mtime, mtime_nsec, ctime, ctime_nsec;
+    [2]u32 rest;
 }
+
+fn u32 dev_major(u64 dev) return (dev >> 8) as u32 & 0xfff;
+
+fn u32 dev_minor(u64 dev) return dev as u32 & 0xff | (dev >> 12) as u32 & 0xfff00;
+
+fn i64 statx_at(i64 fd, *u8 path, i64 flags, *Statx sx) {
+    if (!STAT64)
+        return syscall(NR_STATX, fd, path, flags, STATX_BASIC_STATS, sx);
+    RawStat64 s;
+    i64 r = syscall(NR_STATX, fd, path, &s, flags);
+    if (r < 0)
+        return r;
+    *sx = { .mask = STATX_BASIC_STATS as u32, .blksize = s.blksize, .nlink = s.nlink, .uid = s.uid,
+        .gid = s.gid, .mode = s.mode as u16, .ino = s.ino, .size = s.size, .blocks = s.blocks,
+        .atime_sec = s.atime as i64, .atime_nsec = s.atime_nsec, .ctime_sec = s.ctime as i64,
+        .ctime_nsec = s.ctime_nsec, .mtime_sec = s.mtime as i64, .mtime_nsec = s.mtime_nsec,
+        .rdev_major = dev_major(s.rdev), .rdev_minor = dev_minor(s.rdev),
+        .dev_major = dev_major(s.dev), .dev_minor = dev_minor(s.dev) };
+    0
+}
+
+pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) return statx_at(AT_FDCWD, path,
+    if (nofollow) AT_SYMLINK_NOFOLLOW else 0, sx);
 
 const i64 AT_EMPTY_PATH = 0x1000;
 
-pub fn i64 fstatx(i64 fd, *Statx sx) return syscall(NR_STATX, fd, "", AT_EMPTY_PATH,
-    STATX_BASIC_STATS, sx);
+pub fn i64 fstatx(i64 fd, *Statx sx) return statx_at(fd, "", AT_EMPTY_PATH, sx);
 
 pub fn i64 open_noclobber(*u8 path, i64 mode) {
     i64 fd = open(path, O_WRONLY | O_CREAT | O_EXCL, mode);

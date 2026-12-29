@@ -11,6 +11,7 @@ namespace avr32 {
 // Caller-saved / argument registers (descending): R12, R11, R10, R9, R8.
 enum Reg : u32 {
   R0 = 0,
+  R3 = 3,
   R5 = 5,
   R6 = 6,
   R7 = 7,
@@ -24,9 +25,9 @@ enum Reg : u32 {
   PC = 15,
 };
 
-// Argument registers in ABI order (r12..r8); Linux syscall: nr in r8, args in r12,r11,r10,r9,r6,r5.
+// Argument registers in ABI order (r12..r8); Linux syscall: nr in r8, args in r12, r11, r10, r9, r5, r3.
 inline constexpr u32 argRegs[] = {R12, R11, R10, R9, R8};
-inline constexpr u32 sysRegs[] = {R12, R11, R10, R9, R6, R5};
+inline constexpr u32 sysRegs[] = {R12, R11, R10, R9, R5, R3};
 
 // Branch / conditional move condition codes (AVR32 Architecture Document, Table 9-1)
 enum Cond : u8 {
@@ -64,11 +65,33 @@ constexpr u32 ELF_32 = 1, ELF_22H_PCREL = 18, ELF_HI16 = 27, ELF_LO16 = 28;
 
 inline bool fits21(i64 v) { return v >= -(1 << 20) && v < (1 << 20); }
 
+// aux of a load or store: Rp++ or --Rp by imm, the access size
+const u32 AUX_UPD = 1u << 30;
+
 enum Op : u16 {
 #define OP(op, ...) op,
 #include "codegen/avr32/ops.def"
   OP_COUNT
 };
+
+// the form of x & v, x | v or x ^ v whose immediate is one half of v or its single bit, OP_COUNT without one
+inline Op maskForm(::Op op, u32 v, u32& half) {
+  if (isPow2(op == ::Op::And ? ~v : v) && op != ::Op::Xor) {
+    half = (u32)__builtin_ctz(op == ::Op::And ? ~v : v);
+    return op == ::Op::And ? CBR : SBR;
+  }
+  u32 hi = v >> 16, lo = v & 0xffff;
+  bool mask = op == ::Op::And, low = !hi || (mask && hi == 0xffff);
+  u32 other = low ? hi : lo;
+  half = low ? lo : hi;
+  if (other && !(mask && other == 0xffff))
+    return OP_COUNT;
+  if (mask && other)
+    return low ? ANDL : ANDH;
+  if (mask)
+    return low ? ANDLC : ANDHC;
+  return op == ::Op::Or ? (low ? ORL : ORH) : (low ? EORL : EORH);
+}
 
 struct AVR32 : Target {
   AVR32();
@@ -82,7 +105,9 @@ struct AVR32 : Target {
   bool reloadCopy(u32 d, u32 s, MInst& m) override;
   u32 spillSize(u8 cls) override { return 4; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool remat(const MInst& m) override;
+  bool invariant(const MInst& m) override;
   u32 rematCost(const MInst& m) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;

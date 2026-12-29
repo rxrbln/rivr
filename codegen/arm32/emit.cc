@@ -875,19 +875,7 @@ void ARM32::finalize(MFunc& f) {
     if (H)
       markCfiDef(pushI(epi, ADDI, SP, SP, H), 0);
     insertFrame(f, *this, pro, epi, P_RET, P_TAIL, need);
-    // pop {..., lr}; bx lr is pop {..., pc}
-    for (MBlock& b : f.blocks)
-      for (u32 k = 0; k < b.insts.n; k++) {
-        if (b.insts[k].op != P_RET)
-          continue;
-        u32 j = k;
-        while (j > 0 && (b.insts[j - 1].op == P_CFI || (b.insts[j - 1].flags & MF_DBG)))
-          j--;
-        if (!j || b.insts[j - 1].op != POP || !(b.insts[j - 1].imm >> LR & 1))
-          continue;
-        b.insts[j - 1].imm ^= 1u << LR | 1u << PC;
-        b.insts[k].imm = 1;
-      }
+    popReturns(f, P_RET, POP, P_CFI, LR, PC);
   }
   // conditional early returns: bx<cc> lr or pop<cc> {..., pc} with <= 2 setup insns
   if (!f.level)

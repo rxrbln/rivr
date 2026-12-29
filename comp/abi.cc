@@ -56,7 +56,11 @@
 // r26-r19 or fr4-fr11 by position, aggregates left-justified in the
 // integer slots from an even one when larger than a doubleword, split
 // with the stack, none by reference; up to 16 bytes returned in r28/r29,
-// larger through memory at r28), and avr-gcc
+// larger through memory at r28), Linux/AVR32 (as GCC implements it, the
+// compatibility reference: words in the first free of r12-r8, 64-bit values
+// in r11:r10 or r9:r8, high word first; aggregates of 1, 2, 4 or 8 bytes as
+// integers, others and those behind '...' on the stack; results in r12 or
+// r11:r10, other aggregates through memory at r12), and avr-gcc
 // (arguments of their size rounded up to even in registers from r25 down to
 // r8, the first that does not fit and all after it on the stack unaligned;
 // results of up to 8 bytes ending at r25 in 2, 4 or 8 bytes, larger ones
@@ -147,7 +151,7 @@ struct Abi {
   // AAPCS32 6.4.1: a function with '...' has the base standard, floats as integers
   bool base32() const { return variadic && M.cc == CC_AAPCS32; }
   bool gpr = false;   // o32: a non-float argument came first
-  bool full = false;  // AVR: the rest goes on the stack
+  bool full = false;  // AVR: the rest goes on the stack, AVR32: this argument
   u32 csize = 0;      // the C size of the scalar being placed, 0 unknown
   u32 vr = 0;         // ELFv2: the next vector register
   u32 elsewhere = 0;  // i386 Windows: bytes of parameters not on the stack
@@ -445,6 +449,8 @@ struct Abi {
   }
 
   RIVR_NOINLINE void param(const AbiArg& a, AbiPart& p) {
+    if (M.cc == CC_AVR32)
+      full = a.dots;
     if (a.count) {
       p.pieces.push(piece(IT_W, 8, false, 0));
       loc(sig.locs, false, false, 6, 0);
@@ -836,17 +842,15 @@ struct Abi {
       for (u32 k = 0; k < p.pieces.n; k++)
         slot(g++, 3, false, 0, 4);
       return;
+    // GCC's modes: 1, 2 (aligned), 4 or 8 bytes as an integer, others on the stack
     case CC_AVR32:
-      if (!a.size || a.size > 8) {
-        indirect(p);
-        return;
-      }
-      imageWords(a, p, 4, true);
-      for (u32 k = 0; k < p.pieces.n; k++)
-        if (g < 5)
-          loc(sig.locs, false, false, g++, 0);
-        else
+      if (avr32Mode(a, p))
+        avr32(sig.locs, p.pieces[0].ty);
+      else {
+        imageWords(a, p, 4);
+        for (u32 k = 0; k < p.pieces.n; k++)
           stackSlot(4, false);
+      }
       return;
     case CC_BPF:
       if (!a.size || a.size > 8) {
@@ -874,6 +878,26 @@ struct Abi {
       }
     vfp = 0xffff;
     return -1;
+  }
+  // AVR32: r12-r8 (0-4) taken so far in vfp, 8 bytes in r11:r10 or r9:r8
+  // (the high word first), and later words in those left free, else on the stack
+  RIVR_NOINLINE void avr32(Vec<ArgLoc>& out, u8 ty) {
+    u32 two = ty == IT_I64, mask = 1 | two << 1, r = two;
+    while (r < 5 && (full || vfp >> r & mask))
+      r += 1 + two;
+    bool stack = r >= 5;
+    vfp |= mask << r;
+    if (two)
+      loc(out, stack, false, stack ? 0 : r + 1, stack ? (i32)st + 4 : 0);
+    loc(out, stack, false, stack ? 0 : r, stack ? (i32)st : 0);
+    st += stack ? 4 + 4 * two : 0;
+  }
+  // an aggregate GCC has an integer mode for
+  static bool avr32Mode(const AbiArg& a, AbiPart& p) {
+    if (a.size != 1 && !(a.size == 2 && a.align >= 2) && a.size != 4 && a.size != 8)
+      return false;
+    p.pieces.push(piece(a.size == 8 ? (u8)IT_I64 : (u8)IT_W, (u8)a.size, false, 0));
+    return true;
   }
   // a vector of 16 bytes is two d registers
   static void vfpUnits(u32& n, u32& s) {
@@ -1190,21 +1214,7 @@ struct Abi {
       if (fp)
         x.ty = ty == IT_F32 || ty == IT_F16 ? (u8)IT_W : (u8)IT_I64;
       p.pieces.push(x);
-      if (x.ty == IT_I64) {
-        if (g + 2 <= 5) {
-          loc(sig.locs, false, false, g + 1, 0);
-          loc(sig.locs, false, false, g, 0);
-          g += 2;
-        } else {
-          g = 5;
-          loc(sig.locs, true, false, 0, (i32)st + 4);
-          loc(sig.locs, true, false, 0, (i32)st);
-          st += 8;
-        }
-      } else if (g < 5)
-        loc(sig.locs, false, false, g++, 0);
-      else
-        stackSlot(4, false);
+      avr32(sig.locs, x.ty);
       return;
     case CC_BPF:
       if (fp)
@@ -1557,11 +1567,11 @@ struct Abi {
       avrImage(a.size, p);
       return true;
     case CC_BFIN:
-    case CC_AVR32:
       if (!a.size || a.size > 8)
         return false;
       imageWords(a, p, 4, true);
       return true;
+    case CC_AVR32: return avr32Mode(a, p);
     case CC_BPF:
       if (!a.size || a.size > 8)
         return false;
@@ -1690,6 +1700,12 @@ struct Abi {
         loc(sig.rets, false, false, ret.multi ? 12 - k : (26 - b) / 2 + k, 0);
       return;
     }
+    if (M.cc == CC_AVR32) {
+      full = false;
+      for (AbiPiece& x : sig.ret.pieces)
+        avr32(sig.rets, x.ty == IT_F64 ? (u8)IT_I64 : x.ty);
+      return;
+    }
     for (AbiPiece& x : sig.ret.pieces) {
       bool soft = M.softFloat || (riscv32() && x.size > flen());
       if ((x.ty == IT_I64 || (soft && x.ty == IT_F64)) && M.wordBits == 32) {
@@ -1724,7 +1740,8 @@ const VaDesc* vaDesc(u8 cc, bool macho) {
   case CC_AAPCS64: return macho ? &vaDarwin : &vaArm64;
   case CC_PPC32: return &vaPpc32;
   case CC_I386: return &vaStack32;
-  case CC_M68K: return &vaM68k;
+  case CC_M68K:
+  case CC_AVR32: return &vaM68k;
   case CC_SH4: return &vaSh4;
   case CC_IA64: return &vaIa64;
   case CC_PA32: return &vaPa32;

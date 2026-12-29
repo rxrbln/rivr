@@ -1,7 +1,7 @@
 // va_arg of structs and unions, in registers, in memory and split over both kinds
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// not-on: avr avr32 bpf bpfel bpfeb
+// not-on: avr bpf bpfel bpfeb
 #include "rt.h"
 #include <stdarg.h>
 

@@ -142,6 +142,7 @@ static const AsmArch asmArchs[] = {
     {"hppa", "0x08000240 as u32", 32, "r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15 r16 r17 r18 r20 r21 r22 r23 r24 r25 r26 r28 r29"},
     {"m68k", "0x4e71 as u16", 32, "d0 d1 d2 d3 d4 d5"},
     {"sh4", "0x0009 as u16", 32, "r2 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14"},
+    {"avr32", "0xd703 as u16", 32, "r0 r1 r2 r3 r4 r5 r8 r9 r10 r11 r12"},
     {"bfin", "0 as u16", 32, "r0 r1 r2 r3 r4 r5"},
 };
 

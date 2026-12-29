@@ -40,7 +40,7 @@ struct AbiArg {
   bool multi = false;       // several results: each in its own register, like arguments
   bool complex = false;     // C's _Complex
   bool extended = false;    // no aggregate, but a long double in halves
-  bool dots = false;        // an argument of '...' that VaDesc::words passes in the integer slots
+  bool dots = false;        // an argument of '...' that VaDesc::words passes in the integer slots, AVR32 on the stack
   bool nonTrivial = false;  // C++ non-trivial return: always via sret
   bool ptr = false;         // a pointer scalar
   bool count = false;       // the vector registers used by a call of '...' (x86-64: in al)

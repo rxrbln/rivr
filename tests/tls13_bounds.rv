@@ -72,7 +72,8 @@ fn isize main() {
         iv[i] = (0x80 + i) as u8;
 
     // 1. tls13_seal_record bounds rejection
-    [2048]u8 pt, dec;
+    [2048]u8 pt;
+    [2049]u8 dec;  // the content type is decrypted behind the text
     [2100]u8 rec;
     for (isize i = 0; i < 2048; i += 1)
         pt[i] = ((i * 37 + 13) & 0xff) as u8;

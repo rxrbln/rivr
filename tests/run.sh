@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.." || exit 1
 RIVR_BIN=${RIVR:-build/rivr}
 # a compile or program that loops ends after RIVR_TIMEOUT seconds and fails its test
 RIVR="timeout ${RIVR_TIMEOUT:-300} $RIVR_BIN"
-TARGETS=${TARGETS:-"rv64 rv32 arm64 x86-64 x32 i386 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr bfin"}
+TARGETS=${TARGETS:-"rv64 rv32 arm64 x86-64 x32 i386 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr avr32 bfin"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -82,11 +82,13 @@ gdb_lines() {
 # low absolute addresses, like JIT code in a high mapping; RISC-V below
 # 2^38, the end of user space with Sv39 paging (qemu has no such limit),
 # RV32 below its end near 0x9c000000 with Sv32;
-# MIPS o32 user space ends at 2 GB, SuperH's at 0x7c000000; hppa64 1 GB,
+# MIPS o32 and AVR32 user space ends at 2 GB (AVR32's qemu lies at
+# 0x60000000), SuperH's at 0x7c000000; hppa64 1 GB,
 # tests/narrow.sh gives it 2 GB of address space
 high_base() {
 	case $1 in ppc|arm|sparc|m68k|hppa|i860|i386|x32|bfin) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; rv32) echo 0x90000000 ;; ia64) echo 0x6000000000000000 ;;
 	hppa64) echo 0x40000000 ;;
+	avr32) echo 0x70000000 ;;
 	mips|mipsel|sh4|i386-win*|ppc-macos) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
 }
 
@@ -228,7 +230,7 @@ vector_variants() {
 # m68k (which they lack) the cross binutils and gcc in $IA64_CROSS and
 # $M68K_CROSS, for Alpha $ALPHA_LD and $ALPHA_CC, for 32-bit SPARC (ld.lld
 # lacks it) a GNU ld in $SPARC32_LD, for PA-RISC those of $HPPA_CROSS
-# (32-bit with libgcc's $$dyncall), for SuperH (neither has it) $SH4_LD and $SH4_CC, for i860 the port's binutils
+# (32-bit with libgcc's $$dyncall), for SuperH (neither has it) $SH4_LD and $SH4_CC, for AVR32 $AVR32_LD and $AVR32_CC, for i860 the port's binutils
 # and gcc in $I860_CROSS, for Blackfin (neither has it) GNU ld and gcc in
 # $BFIN_LD and $BFIN_CC, its C caller with libgcc's soft floats and run by
 # the GNU simulator in $BFIN_SIM (rivr's runner decodes only the
@@ -250,6 +252,7 @@ obj_ld() {
 	sparc) echo "$SPARC32_LD" ;;
 	hppa) echo "${HPPA_CROSS}ld" ;;
 	sh4) echo "$SH4_LD" ;;
+	avr32) echo "$AVR32_LD" ;;
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-ld" ;;
 	hppa64) echo "${HPPA64_CROSS}ld -e _start --no-dynamic-linker" ;;
 	bfin) echo "$BFIN_LD" ;;
@@ -278,6 +281,7 @@ obj_cc() {
 	alpha) echo "$ALPHA_CC" ;;
 	hppa) echo "${HPPA_CROSS}gcc" ;;
 	sh4) echo "$SH4_CC" ;;
+	avr32) echo "$AVR32_CC" ;;
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-gcc" ;;
 	hppa64) echo "${HPPA64_CROSS}gcc" ;;
 	bfin) command -v ${BFIN_SIM%% *} > /dev/null && echo "$BFIN_CC" ;;
