@@ -2364,7 +2364,7 @@ struct Sel : ISel {
     }
     case ::Op::Neg: putR(SUB, v(i), ZERO, reg(a)); break;
     case ::Op::Not:
-      if (zbb() && a->op == ::Op::Xor) {
+      if (zbb() && a->op == ::Op::Xor && !bitAt(a)) {
         u32 ra = reg(a->args[0]), rb = reg(a->args[1]);
         putR(XNOR, v(i), ra, rb);
       } else {

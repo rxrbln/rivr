@@ -21,6 +21,10 @@ fn u64 inv64(u64 x, u64 n) {
     x ^ (1 << n)
 }
 
+fn u64 ninv64(u64 x, u64 n) {
+    ~(x ^ (1 << n))
+}
+
 fn u64 ext64(u64 x, u64 n) {
     (x >> n) & 1
 }
@@ -259,6 +263,7 @@ fn u64 unity() {
 fn main() {
     fn u64() unit = unity;
     u64 u = unit();
+    fn u64(u64, u64) ninv = ninv64;
     u64 p20 = pow2(20 * u);
     u64 p31 = pow2(31 * u);
     i64 bad = 0;
@@ -272,6 +277,8 @@ fn main() {
         u64 n = k as u64 % 64;
         u64 p = pow2(n);
         if (set64(x, n) != rset(x, p) || clr64(x, n) != rclr(x, p) || inv64(x, n) != rinv(x, p))
+            bad += 1;
+        if (ninv(x, n) != ~rinv(x, p))
             bad += 1;
         if (ext64(x, n) != rbit(x, p) || sext64(x as i64, n) != rbit(x, p) || one(n) != p)
             bad += 1;
