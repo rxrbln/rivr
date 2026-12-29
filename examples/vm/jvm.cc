@@ -8,6 +8,7 @@
 #include "vm_crypto.h"
 #include "vm_hash.h"
 #include "vm_jit.h"
+#include "vm_regex_jit.h"
 #include "vm_url.h"
 #include "vm_zlib.h"
 #include <algorithm>
@@ -12065,6 +12066,7 @@ struct RxProg {
   std::unordered_map<std::string, int32_t> namedGroups;
   int32_t numGroups = 0;
   int32_t flags = 0;
+  VmReProg jitProg;
 };
 __attribute__((cold)) static void deleteRxProg(RxProg* p) { delete p; }
 
@@ -12131,11 +12133,26 @@ struct RxCompiler {
       }
   }
 
-  std::vector<RxInst> parseAlt() {
-    std::vector<RxInst> left = parseSeq();
+  u32 mkAst(VmReNode::Kind k) {
+    if (!prog.jitProg.supported || prog.jitProg.nodes.size() >= VmReProg::kMaxNodes) {
+      prog.jitProg.supported = false;
+      return 0;
+    }
+    return prog.jitProg.addNode(k);
+  }
+
+  std::vector<RxInst> parseAlt(u32* astOut = nullptr) {
+    u32 leftAst = 0;
+    std::vector<RxInst> left = parseSeq(&leftAst);
+    std::vector<u32> altKids;
+    if (astOut)
+      altKids.push_back(leftAst);
     while (ok && pos < pat.size() && pat[pos] == '|') {
       pos++;
-      std::vector<RxInst> right = parseSeq();
+      u32 rightAst = 0;
+      std::vector<RxInst> right = parseSeq(&rightAst);
+      if (astOut)
+        altKids.push_back(rightAst);
       std::vector<RxInst> out;
       // SPLIT +1, left.size()+2; left...; JMP end; right...
       out.push_back({RX_SPLIT, 1, (int32_t)left.size() + 2});
@@ -12158,6 +12175,16 @@ struct RxCompiler {
       }
       left = std::move(out);
     }
+    if (astOut) {
+      if (altKids.size() == 1)
+        *astOut = altKids[0];
+      else {
+        u32 aid = mkAst(VmReNode::Alt);
+        if (prog.jitProg.supported)
+          prog.jitProg.nodes[aid].kids = std::move(altKids);
+        *astOut = aid;
+      }
+    }
     return left;
   }
 
@@ -12172,10 +12199,12 @@ struct RxCompiler {
     }
   }
 
-  __attribute__((noinline, cold)) std::vector<RxInst> parseSeq() {
+  __attribute__((noinline, cold)) std::vector<RxInst> parseSeq(u32* astOut = nullptr) {
     std::vector<RxInst> seq;
+    std::vector<u32> seqKids;
     while (ok && pos < pat.size() && pat[pos] != '|' && pat[pos] != ')') {
-      std::vector<RxInst> atom = parseAtom();
+      u32 atomAst = 0;
+      std::vector<RxInst> atom = parseAtom(&atomAst);
       if (!ok)
         return {};
       // Check quantifier: *, +, ?, {n}, {n,}, {n,m} + optional lazy '?'
@@ -12224,12 +12253,14 @@ struct RxCompiler {
               } else {
                 pos = save;
                 appendCode(seq, atom);
+                seqKids.push_back(atomAst);
                 continue;
               }
             }
           } else {
             pos = save;
             appendCode(seq, atom);
+            seqKids.push_back(atomAst);
             continue;
           }
         }
@@ -12238,6 +12269,14 @@ struct RxCompiler {
           lazy = true;
           pos++;
         }
+        u32 rid = mkAst(VmReNode::Rep);
+        if (prog.jitProg.supported) {
+          prog.jitProg.nodes[rid].minR = (u32)minR;
+          prog.jitProg.nodes[rid].maxR = maxR < 0 ? UINT32_MAX : (u32)maxR;
+          prog.jitProg.nodes[rid].lazy = lazy;
+          prog.jitProg.nodes[rid].kids.push_back(atomAst);
+        }
+        seqKids.push_back(rid);
         std::vector<RxInst> qcode;
         for (int32_t i = 0; i < minR; i++)
           appendCode(qcode, atom);
@@ -12260,12 +12299,25 @@ struct RxCompiler {
         appendCode(seq, qcode);
       } else {
         appendCode(seq, atom);
+        seqKids.push_back(atomAst);
+      }
+    }
+    if (astOut) {
+      if (seqKids.empty())
+        *astOut = mkAst(VmReNode::Empty);
+      else if (seqKids.size() == 1)
+        *astOut = seqKids[0];
+      else {
+        u32 sid = mkAst(VmReNode::Seq);
+        if (prog.jitProg.supported)
+          prog.jitProg.nodes[sid].kids = std::move(seqKids);
+        *astOut = sid;
       }
     }
     return seq;
   }
 
-  std::vector<RxInst> parseAtom() {
+  std::vector<RxInst> parseAtom(u32* astOut = nullptr) {
     char c = pat[pos++];
     if (c == '(') {
       bool capturing = true;
@@ -12308,19 +12360,24 @@ struct RxCompiler {
           if (validF && pos < pat.size() && pat[pos] == ')') {
             pos++;
             prog.flags = (prog.flags | addF) & ~remF;
+            if (astOut)
+              *astOut = mkAst(VmReNode::Empty);
             return {};
           }
           if (validF && pos < pat.size() && pat[pos] == ':') {
             pos++;
             int32_t oldF = prog.flags;
             prog.flags = (prog.flags | addF) & ~remF;
-            std::vector<RxInst> inner = parseAlt();
+            u32 innerAst = 0;
+            std::vector<RxInst> inner = parseAlt(&innerAst);
             prog.flags = oldF;
             if (pos >= pat.size() || pat[pos] != ')') {
               ok = false;
               return {};
             }
             pos++;
+            if (astOut)
+              *astOut = innerAst;
             return inner;
           }
           pos = save;
@@ -12329,14 +12386,26 @@ struct RxCompiler {
       int32_t grp = capturing ? ++prog.numGroups : -1;
       if (!groupName.empty() && grp > 0)
         prog.namedGroups[groupName] = grp;
-      std::vector<RxInst> inner = parseAlt();
+      u32 innerAst = 0;
+      std::vector<RxInst> inner = parseAlt(&innerAst);
       if (pos >= pat.size() || pat[pos] != ')') {
         ok = false;
         return {};
       }
       pos++;
-      if (!capturing)
+      if (!capturing) {
+        if (astOut)
+          *astOut = innerAst;
         return inner;
+      }
+      if (astOut) {
+        u32 gid = mkAst(VmReNode::Group);
+        if (prog.jitProg.supported) {
+          prog.jitProg.nodes[gid].grpIdx = (u32)grp;
+          prog.jitProg.nodes[gid].kids.push_back(innerAst);
+        }
+        *astOut = gid;
+      }
       std::vector<RxInst> out;
       out.push_back({RX_SAVE, grp * 2, 0});
       appendCode(out, inner);
@@ -12389,12 +12458,36 @@ struct RxCompiler {
         cls.invert();
       int32_t ci = (int32_t)prog.classes.size();
       prog.classes.push_back(cls);
+      if (astOut) {
+        u32 cid = mkAst(VmReNode::ClassMask);
+        if (prog.jitProg.supported)
+          std::memcpy(prog.jitProg.nodes[cid].mask, cls.bits, 32);
+        *astOut = cid;
+      }
       return {{RX_CLASS, ci, 0}};
     }
-    if (c == '.')
+    if (c == '.') {
+      if (astOut) {
+        u32 did = mkAst(VmReNode::ClassMask);
+        if (prog.jitProg.supported) {
+          uint64_t* m = prog.jitProg.nodes[did].mask;
+          m[0] = m[1] = m[2] = m[3] = ~0ULL;
+          if (!(prog.flags & 32))
+            m['\n' >> 6] &= ~(1ULL << ('\n' & 63));
+        }
+        *astOut = did;
+      }
       return {{RX_ANY, 0, 0}};
-    if (c == '^' || c == '$')
+    }
+    if (c == '^' || c == '$') {
+      if (astOut) {
+        u32 aid = mkAst(c == '^' ? VmReNode::Bol : VmReNode::Eol);
+        if (prog.jitProg.supported)
+          prog.jitProg.nodes[aid].multiline = (prog.flags & 8) != 0;
+        *astOut = aid;
+      }
       return {{RX_ANCHOR, (int32_t)c, 0}};
+    }
     if (c == '\\') {
       if (pos >= pat.size()) {
         ok = false;
@@ -12403,44 +12496,122 @@ struct RxCompiler {
       char e = pat[pos++];
       if (e == 'Q') {
         std::vector<RxInst> lit;
+        std::vector<u32> lkids;
         while (pos < pat.size()) {
           if (pat[pos] == '\\' && pos + 1 < pat.size() && pat[pos + 1] == 'E') {
             pos += 2;
             break;
           }
-          lit.push_back({RX_CHAR, (int32_t)(uint8_t)pat[pos++], 0});
+          u8 ch = (u8)pat[pos++];
+          lit.push_back({RX_CHAR, (int32_t)ch, 0});
+          if (astOut) {
+            u32 lid = mkAst(VmReNode::Lit);
+            if (prog.jitProg.supported) {
+              prog.jitProg.nodes[lid].ch = ch;
+              prog.jitProg.nodes[lid].icase = (prog.flags & 2) != 0;
+            }
+            lkids.push_back(lid);
+          }
+        }
+        if (astOut) {
+          if (lkids.empty())
+            *astOut = mkAst(VmReNode::Empty);
+          else if (lkids.size() == 1)
+            *astOut = lkids[0];
+          else {
+            u32 sid = mkAst(VmReNode::Seq);
+            if (prog.jitProg.supported)
+              prog.jitProg.nodes[sid].kids = std::move(lkids);
+            *astOut = sid;
+          }
         }
         return lit;
       }
-      if (e == 'b' || e == 'B')
+      if (e == 'b' || e == 'B') {
+        if (astOut) {
+          u32 wid = mkAst(VmReNode::WordB);
+          if (prog.jitProg.supported)
+            prog.jitProg.nodes[wid].neg = (e == 'B');
+          *astOut = wid;
+        }
         return {{RX_ANCHOR, (int32_t)e, 0}};
+      }
       if (e == 'd' || e == 'D' || e == 'w' || e == 'W' || e == 's' || e == 'S') {
         RxClass cls;
         addEscapeClass(cls, e);
         int32_t ci = (int32_t)prog.classes.size();
         prog.classes.push_back(cls);
+        if (astOut) {
+          u32 cid = mkAst(VmReNode::ClassMask);
+          if (prog.jitProg.supported)
+            std::memcpy(prog.jitProg.nodes[cid].mask, cls.bits, 32);
+          *astOut = cid;
+        }
         return {{RX_CLASS, ci, 0}};
       }
-      return {{RX_CHAR, (int32_t)(uint8_t)unescapeChar(e), 0}};
+      u8 uc = (u8)unescapeChar(e);
+      if (astOut) {
+        u32 lid = mkAst(VmReNode::Lit);
+        if (prog.jitProg.supported) {
+          prog.jitProg.nodes[lid].ch = uc;
+          prog.jitProg.nodes[lid].icase = (prog.flags & 2) != 0;
+        }
+        *astOut = lid;
+      }
+      return {{RX_CHAR, (int32_t)uc, 0}};
+    }
+    if (astOut) {
+      u32 lid = mkAst(VmReNode::Lit);
+      if (prog.jitProg.supported) {
+        prog.jitProg.nodes[lid].ch = (u8)c;
+        prog.jitProg.nodes[lid].icase = (prog.flags & 2) != 0;
+      }
+      *astOut = lid;
     }
     return {{RX_CHAR, (int32_t)(uint8_t)c, 0}};
   }
 
   bool compile(int32_t flags) {
     prog.flags = flags;
+    prog.jitProg = VmReProg{};
+    prog.jitProg.allowFullMatch = true;
     prog.code.push_back({RX_SAVE, 0, 0});
+    u32 rootAst = 0;
     if (flags & 16) {  // Pattern.LITERAL
-      for (char ch : pat)
+      std::vector<u32> lkids;
+      for (char ch : pat) {
         prog.code.push_back({RX_CHAR, (int32_t)(uint8_t)ch, 0});
+        u32 lid = mkAst(VmReNode::Lit);
+        if (prog.jitProg.supported) {
+          prog.jitProg.nodes[lid].ch = (u8)ch;
+          prog.jitProg.nodes[lid].icase = (flags & 2) != 0;
+        }
+        lkids.push_back(lid);
+      }
+      if (lkids.empty())
+        rootAst = mkAst(VmReNode::Empty);
+      else if (lkids.size() == 1)
+        rootAst = lkids[0];
+      else {
+        rootAst = mkAst(VmReNode::Seq);
+        if (prog.jitProg.supported)
+          prog.jitProg.nodes[rootAst].kids = std::move(lkids);
+      }
       pos = pat.size();
     } else {
-      std::vector<RxInst> body = parseAlt();
+      std::vector<RxInst> body = parseAlt(&rootAst);
       if (!ok || pos != pat.size())
         return false;
       appendCode(prog.code, body);
     }
     prog.code.push_back({RX_SAVE, 1, 0});
     prog.code.push_back({RX_MATCH, 0, 0});
+    prog.jitProg.ngroups = (u32)prog.numGroups;
+    prog.jitProg.icase = (prog.flags & 2) != 0;
+    prog.jitProg.multiline = (prog.flags & 8) != 0;
+    prog.jitProg.dotAll = (prog.flags & 32) != 0;
+    prog.jitProg.root = rootAst;
+    prog.jitProg.prepare();
     return true;
   }
 };
@@ -12659,6 +12830,28 @@ __attribute__((noinline, cold)) static JHeader* matcherToResult(const JMatcherFi
   return mr;
 }
 
+static int rxTryJitMatch(const RxProg& prog, const char* s, size_t len, size_t from, int64_t mode,
+                         std::vector<int32_t>& outSlots, bool* hitEndOut = nullptr) {
+  u32 ngrps = (u32)(prog.numGroups + 1);
+  if (!prog.jitProg.supported || ngrps > VmReProg::kMaxGroups + 1)
+    return -2;
+  int32_t grps[(VmReProg::kMaxGroups + 1) * 2];
+  bool verifyIr = gRt && gRt->jitVerifyIr;
+  int64_t jr = vmReJitExec(prog.jitProg, s, len, from, mode, grps, ngrps, verifyIr);
+  if (jr >= 0) {
+    outSlots.assign(grps, grps + ngrps * 2);
+    if (hitEndOut)
+      *hitEndOut = ((size_t)jr >= len);
+    return 1;
+  }
+  if (jr == -1) {
+    if (hitEndOut)
+      *hitEndOut = (mode == 0);
+    return 0;
+  }
+  return -2;
+}
+
 __attribute__((cold)) static int32_t jvmMatcherFind(void* mObj, int32_t fromPos) {
   if (!mObj)
     jvmThrowNpe();
@@ -12678,6 +12871,22 @@ __attribute__((cold)) static int32_t jvmMatcherFind(void* mObj, int32_t fromPos)
   size_t rLen = (size_t)(rEnd - rStart);
   bool hitE = false;
   std::vector<int32_t> slots;
+  if (start <= rEnd) {
+    int jr = rxTryJitMatch(prog, s + rStart, rLen, (size_t)(start - rStart), 0, slots, &hitE);
+    if (jr == 1) {
+      matcherStoreSlots(mf, slots, rStart);
+      mf->hitEnd = hitE ? 1 : 0;
+      int32_t endPos = slots[1] + rStart;
+      int32_t startPos = slots[0] + rStart;
+      mf->searchPos = (endPos == startPos) ? endPos + 1 : endPos;
+      return 1;
+    }
+    if (jr == 0) {
+      mf->matched = 0;
+      mf->hitEnd = 1;
+      return 0;
+    }
+  }
   for (int32_t sp = start; sp <= rEnd; sp++) {
     if (rxMatchAt(prog, s + rStart, rLen, (size_t)(sp - rStart), false, slots, &hitE)) {
       matcherStoreSlots(mf, slots, rStart);
@@ -12701,6 +12910,18 @@ __attribute__((cold)) static int32_t jvmMatcherMatches(void* mObj, bool fullMatc
   int32_t rStart = mf->regionStart, rEnd = mf->regionEnd;
   bool hitE = false;
   std::vector<int32_t> slots;
+  int jr = rxTryJitMatch(prog, s + rStart, (size_t)(rEnd - rStart), 0, fullMatch ? 2 : 1, slots, &hitE);
+  if (jr == 1) {
+    matcherStoreSlots(mf, slots, rStart);
+    mf->hitEnd = hitE ? 1 : 0;
+    mf->searchPos = slots[1] + rStart;
+    return 1;
+  }
+  if (jr == 0) {
+    mf->matched = 0;
+    mf->hitEnd = hitE ? 1 : 0;
+    return 0;
+  }
   if (rxMatchAt(prog, s + rStart, (size_t)(rEnd - rStart), 0, fullMatch, slots, &hitE)) {
     matcherStoreSlots(mf, slots, rStart);
     mf->hitEnd = hitE ? 1 : 0;
@@ -12770,10 +12991,15 @@ __attribute__((cold)) static void* jvmMatcherReplace(void* mObj, void* replObj, 
   std::vector<int32_t> slots;
   while (pos <= rEnd) {
     bool found = false;
-    for (int32_t sp = pos; sp <= rEnd; sp++) {
-      if (rxMatchAt(prog, s + rStart, (size_t)(rEnd - rStart), (size_t)(sp - rStart), false, slots)) {
-        found = true;
-        break;
+    int jr = rxTryJitMatch(prog, s + rStart, (size_t)(rEnd - rStart), (size_t)(pos - rStart), 0, slots);
+    if (jr == 1) {
+      found = true;
+    } else if (jr == -2) {
+      for (int32_t sp = pos; sp <= rEnd; sp++) {
+        if (rxMatchAt(prog, s + rStart, (size_t)(rEnd - rStart), (size_t)(sp - rStart), false, slots)) {
+          found = true;
+          break;
+        }
       }
     }
     if (!found)

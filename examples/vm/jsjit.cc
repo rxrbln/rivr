@@ -13125,6 +13125,8 @@ struct ReNode {
   uint64_t asciiMask[4] = {0, 0, 0, 0};
 };
 
+#include "examples/vm/vm_regex_jit.h"
+
 struct ReEngine {
   std::string_view pat;
   size_t pos = 0;
@@ -13143,6 +13145,7 @@ struct ReEngine {
   std::vector<std::unique_ptr<ReNode>> pool;
   std::vector<std::unique_ptr<ReClassSet>> csPool;
   const ReNode* root = nullptr;
+  VmReProg jitProg;
   u32 parseDepth = 0;
   bool parseFailed = false;
 
@@ -14529,8 +14532,10 @@ struct ReEngine {
     root = rootMut;
     if (parseFailed && error.empty())
       error = "Regular expression too large";
-    if (parseFailed || !error.empty())
+    if (parseFailed || !error.empty()) {
+      jitProg.supported = false;
       return;
+    }
     markHasGroup(rootMut);
     for (auto& up : pool) {
       if (up->kind == ReNode::Backref && !up->refName.empty()) {
@@ -14553,6 +14558,7 @@ struct ReEngine {
     bool startsBol = mustStartAtBol(root);
     anchoredBol = !multiline && startsBol;
     anchoredMlBol = multiline && startsBol;
+    jitProg = VmReProg{};
     if (!cpMode()) {
       bool pure = (ngroups == 0);
       extractPrefix(root, prefix, pure, icase);
@@ -14574,7 +14580,122 @@ struct ReEngine {
           }
         }
       }
+      buildJitProg();
+    } else {
+      jitProg.supported = false;
     }
+  }
+
+  u32 lowerNodeToVmRe(const ReNode* n, u8 flags, int depth) {
+    if (!n || !jitProg.supported || depth > 128 || jitProg.nodes.size() >= VmReProg::kMaxNodes) {
+      jitProg.supported = false;
+      return 0;
+    }
+    switch (n->kind) {
+    case ReNode::Lit: {
+      if (n->cp < 256) {
+        u32 id = jitProg.addNode(VmReNode::Lit);
+        jitProg.nodes[id].ch = (u8)n->cp;
+        jitProg.nodes[id].icase = (flags & RE_F_I) != 0;
+        return id;
+      }
+      return jitProg.addNode(VmReNode::ClassMask);
+    }
+    case ReNode::Dot: {
+      u32 id = jitProg.addNode(VmReNode::Dot);
+      jitProg.nodes[id].dotAll = (flags & RE_F_S) != 0;
+      return id;
+    }
+    case ReNode::Short:
+    case ReNode::Class:
+    case ReNode::UniProp: {
+      u32 id = jitProg.addNode(VmReNode::ClassMask);
+      if (flags == initFlags && n->hasAsciiMask) {
+        std::memcpy(jitProg.nodes[id].mask, n->asciiMask, 32);
+      } else {
+        for (uint32_t c = 0; c < 256; c++)
+          if (matchChar(n, c, flags))
+            VmReProg::setBit(jitProg.nodes[id].mask, (u8)c);
+      }
+      return id;
+    }
+    case ReNode::Bol: {
+      u32 id = jitProg.addNode(VmReNode::Bol);
+      jitProg.nodes[id].multiline = (flags & RE_F_M) != 0;
+      return id;
+    }
+    case ReNode::Eol: {
+      u32 id = jitProg.addNode(VmReNode::Eol);
+      jitProg.nodes[id].multiline = (flags & RE_F_M) != 0;
+      return id;
+    }
+    case ReNode::WordB: {
+      u32 id = jitProg.addNode(VmReNode::WordB);
+      jitProg.nodes[id].neg = n->neg;
+      return id;
+    }
+    case ReNode::Seq: {
+      u32 id = jitProg.addNode(VmReNode::Seq);
+      std::vector<u32> ks;
+      ks.reserve(n->kids.size());
+      for (const ReNode* k : n->kids)
+        ks.push_back(lowerNodeToVmRe(k, flags, depth + 1));
+      jitProg.nodes[id].kids = std::move(ks);
+      return id;
+    }
+    case ReNode::Alt: {
+      u32 id = jitProg.addNode(VmReNode::Alt);
+      std::vector<u32> ks;
+      ks.reserve(n->kids.size());
+      for (const ReNode* k : n->kids)
+        ks.push_back(lowerNodeToVmRe(k, flags, depth + 1));
+      jitProg.nodes[id].kids = std::move(ks);
+      return id;
+    }
+    case ReNode::Rep: {
+      u32 id = jitProg.addNode(VmReNode::Rep);
+      u32 kid = lowerNodeToVmRe(n->kids[0], flags, depth + 1);
+      jitProg.nodes[id].minR = n->minR;
+      jitProg.nodes[id].maxR = n->maxR;
+      jitProg.nodes[id].lazy = n->lazy;
+      jitProg.nodes[id].kids.push_back(kid);
+      return id;
+    }
+    case ReNode::Group: {
+      u32 id = jitProg.addNode(VmReNode::Group);
+      u32 kid = lowerNodeToVmRe(n->kids[0], flags, depth + 1);
+      jitProg.nodes[id].grpIdx = n->grpIdx;
+      jitProg.nodes[id].kids.push_back(kid);
+      return id;
+    }
+    case ReNode::ModGroup: {
+      u8 innerF = (u8)((flags | n->addFlags) & ~n->remFlags);
+      return lowerNodeToVmRe(n->kids[0], innerF, depth + 1);
+    }
+    case ReNode::Lookahead: {
+      u32 id = jitProg.addNode(VmReNode::Lookahead);
+      u32 kid = lowerNodeToVmRe(n->kids[0], flags, depth + 1);
+      jitProg.nodes[id].neg = n->neg;
+      jitProg.nodes[id].kids.push_back(kid);
+      return id;
+    }
+    default:
+      jitProg.supported = false;
+      return 0;
+    }
+  }
+
+  void buildJitProg() {
+    jitProg.ngroups = ngroups;
+    jitProg.icase = icase;
+    jitProg.multiline = multiline;
+    jitProg.dotAll = dotAll;
+    jitProg.allowFullMatch = false;
+    jitProg.supported = (ngroups <= VmReProg::kMaxGroups && pool.size() <= VmReProg::kMaxNodes);
+    if (!jitProg.supported)
+      return;
+    jitProg.root = lowerNodeToVmRe(root, initFlags, 0);
+    jitProg.prepare();
   }
 
   static bool mustStartAtBol(const ReNode* n, int d = 0) {
@@ -14597,26 +14718,41 @@ struct ReEngine {
     return false;
   }
 
-  ReMatch search(std::string_view s, size_t from, bool sticky = false) const {
+  bool searchInto(std::string_view s, size_t from, bool sticky, int32_t* outGrps, u32 maxGrps,
+                  bool verifyIr = false) const {
+    if (parseFailed || !error.empty())
+      return false;
     if (anchoredBol && from > 0)
-      return ReMatch{};
+      return false;
+    u32 ngrps = ngroups + 1;
+    if (jitProg.supported && maxGrps >= ngrps) {
+      int64_t jr = vmReJitExec(jitProg, s.data(), s.size(), from, sticky ? 1 : 0, outGrps, maxGrps, verifyIr);
+      if (jr >= 0)
+        return true;
+      if (jr == -1)
+        return false;
+    }
     if (isPureLit) {
       size_t plen = prefix.size();
       if (from + plen > s.size())
-        return ReMatch{};
+        return false;
       if (sticky || anchoredBol) {
-        if (memcmp(s.data() + from, prefix.data(), plen) == 0)
-          return ReMatch{true, from, from + plen, {{(int)from, (int)(from + plen)}}};
-        return ReMatch{};
+        if (memcmp(s.data() + from, prefix.data(), plen) == 0) {
+          outGrps[0] = (int32_t)from;
+          outGrps[1] = (int32_t)(from + plen);
+          return true;
+        }
+        return false;
       }
       const void* found = (plen == 1) ? memchr(s.data() + from, (unsigned char)prefix[0], s.size() - from)
-                                      : memmem(s.data() + from, s.size() - from, prefix.data(), plen);
+                                      : vmReFastMemmem(s.data() + from, s.size() - from, prefix.data(), plen);
       if (!found)
-        return ReMatch{};
+        return false;
       size_t posFound = (size_t)((const char*)found - s.data());
-      return ReMatch{true, posFound, posFound + plen, {{(int)posFound, (int)(posFound + plen)}}};
+      outGrps[0] = (int32_t)posFound;
+      outGrps[1] = (int32_t)(posFound + plen);
+      return true;
     }
-    u32 ngrps = ngroups + 1;
     std::pair<int, int> stackGrps[GrpSave::kInline];
     std::vector<std::pair<int, int>> heapGrps;
     std::pair<int, int>* grps = stackGrps;
@@ -14631,11 +14767,11 @@ struct ReEngine {
     // Quick whole-string pre-check for required substring (even for anchored/unbounded patterns!)
     if (rlen > 0 && !cpMode()) {
       if (from + reqMinOff + rlen > s.size())
-        return ReMatch{};
+        return false;
       const void* rf = (rlen == 1) ? memchr(s.data() + from + reqMinOff, (unsigned char)reqSub[0], s.size() - (from + reqMinOff))
-                                   : memmem(s.data() + from + reqMinOff, s.size() - (from + reqMinOff), reqSub.data(), rlen);
+                                   : vmReFastMemmem(s.data() + from + reqMinOff, s.size() - (from + reqMinOff), reqSub.data(), rlen);
       if (!rf)
-        return ReMatch{};
+        return false;
       if (canSkip && reqMaxOff != SIZE_MAX) {
         size_t hit = (size_t)((const char*)rf - s.data());
         if (hit > reqMaxOff && hit - reqMaxOff > from)
@@ -14650,7 +14786,7 @@ struct ReEngine {
             if (i + reqMinOff + rlen > s.size())
               break;
             const void* rf = (rlen == 1) ? memchr(s.data() + i + reqMinOff, (unsigned char)reqSub[0], s.size() - (i + reqMinOff))
-                                         : memmem(s.data() + i + reqMinOff, s.size() - (i + reqMinOff), reqSub.data(), rlen);
+                                         : vmReFastMemmem(s.data() + i + reqMinOff, s.size() - (i + reqMinOff), reqSub.data(), rlen);
             if (!rf)
               break;
             nextReqHit = (size_t)((const char*)rf - s.data());
@@ -14661,7 +14797,7 @@ struct ReEngine {
         if (plen >= 2) {
           if (i + plen > s.size())
             break;
-          const void* found = memmem(s.data() + i, s.size() - i, prefix.data(), plen);
+          const void* found = vmReFastMemmem(s.data() + i, s.size() - i, prefix.data(), plen);
           if (!found)
             break;
           i = (size_t)((const char*)found - s.data());
@@ -14686,8 +14822,12 @@ struct ReEngine {
       int budget = 200000;
       if (exec(s, i, &root, 0, 1, nullptr, initFlags, grps, ngrps, endP, budget)) {
         grps[0] = {(int)i, (int)endP};
-        std::vector<std::pair<int, int>> outGrps(grps, grps + ngrps);
-        return ReMatch{true, i, endP, std::move(outGrps)};
+        u32 copyN = std::min(ngrps, maxGrps);
+        for (u32 g = 0; g < copyN; g++) {
+          outGrps[g * 2] = grps[g].first;
+          outGrps[g * 2 + 1] = grps[g].second;
+        }
+        return true;
       }
       if (i == limit)
         break;
@@ -14705,11 +14845,55 @@ struct ReEngine {
         i++;
       }
     }
-    return ReMatch{};
+    return false;
+  }
+
+  ReMatch search(std::string_view s, size_t from, bool sticky = false, bool verifyIr = false) const {
+    u32 ngrps = ngroups + 1;
+    int32_t stackBuf[GrpSave::kInline * 2];
+    std::vector<int32_t> heapBuf;
+    int32_t* buf = stackBuf;
+    if (ngrps > GrpSave::kInline) {
+      heapBuf.resize(ngrps * 2, -1);
+      buf = heapBuf.data();
+    }
+    if (!searchInto(s, from, sticky, buf, ngrps, verifyIr))
+      return ReMatch{};
+    ReMatch m;
+    m.ok = true;
+    m.start = (size_t)buf[0];
+    m.end = (size_t)buf[1];
+    m.groups.resize(ngrps);
+    for (u32 g = 0; g < ngrps; g++)
+      m.groups[g] = {buf[g * 2], buf[g * 2 + 1]};
+    return m;
   }
 };
 
 JSRegExp::~JSRegExp() = default;
+
+static thread_local std::vector<JSRegExp*> gReNativePool;
+
+static inline JSRegExp* allocReNative() {
+  if (!gReNativePool.empty()) {
+    JSRegExp* r = gReNativePool.back();
+    gReNativePool.pop_back();
+    r->global = r->icase = r->multiline = r->dotAll = r->sticky = r->hasIndices = r->unicode = r->unicodeSets = false;
+    r->lastIndex = 0;
+    return r;
+  }
+  return new JSRegExp();
+}
+
+static inline void freeReNative(JSRegExp* r) {
+  if (!r)
+    return;
+  r->compiled.reset();
+  if (gReNativePool.size() < 4096)
+    gReNativePool.push_back(r);
+  else
+    delete r;
+}
 
 static void destroyNativeObj(JSObject& o) {
   if (!(o.flags & OBJ_NATIVE) || !o.nativeData)
@@ -14717,7 +14901,7 @@ static void destroyNativeObj(JSObject& o) {
   switch ((NativeKind)o.nativeKind) {
   case NK_MAP: delete static_cast<JSMap*>(o.nativeData); break;
   case NK_SET: delete static_cast<JSSet*>(o.nativeData); break;
-  case NK_REGEXP: delete static_cast<JSRegExp*>(o.nativeData); break;
+  case NK_REGEXP: freeReNative(static_cast<JSRegExp*>(o.nativeData)); break;
   case NK_WEAKMAP: delete static_cast<JSWeakMap*>(o.nativeData); break;
   case NK_WEAKSET: delete static_cast<JSWeakSet*>(o.nativeData); break;
   case NK_ARRAYBUFFER: {
@@ -14785,11 +14969,20 @@ static JSVal makeRegExpObj(JSRuntime* rt, std::string pat, std::string flags) {
     rt->throwVal(rt->newErrorObj("SyntaxError", "RegExp flags 'u' and 'v' cannot both be set"));
   if (rt->reCache.empty())
     rt->reCache.resize(JSRuntime::RE_CACHE_SIZE);
-  size_t ch = (vmHashBytes(pat.data(), pat.size()) ^ (vmHashBytes(flags.data(), flags.size()) * 16777619u)) & (JSRuntime::RE_CACHE_SIZE - 1u);
+  size_t mask = JSRuntime::RE_CACHE_SIZE - 1u;
+  size_t ch = (vmHashBytes(pat.data(), pat.size()) ^ (vmHashBytes(flags.data(), flags.size()) * 16777619u)) & mask;
   std::shared_ptr<ReEngine> eng;
-  if (rt->reCache[ch].eng && rt->reCache[ch].pat == pat && rt->reCache[ch].flags == flags) {
-    eng = rt->reCache[ch].eng;
-  } else {
+  size_t emptySlot = SIZE_MAX;
+  for (size_t k = 0; k < 8; k++) {
+    size_t idx = (ch + k) & mask;
+    if (rt->reCache[idx].eng && rt->reCache[idx].pat == pat && rt->reCache[idx].flags == flags) {
+      eng = rt->reCache[idx].eng;
+      break;
+    }
+    if (!rt->reCache[idx].eng && emptySlot == SIZE_MAX)
+      emptySlot = idx;
+  }
+  if (!eng) {
     eng = std::make_shared<ReEngine>();
     eng->compile(pat, ic, ml, da, u, v);
     if (!eng->error.empty()) {
@@ -14797,17 +14990,22 @@ static JSVal makeRegExpObj(JSRuntime* rt, std::string pat, std::string flags) {
       eng.reset();
       rt->throwVal(rt->newErrorObj("SyntaxError", errMsg));
     }
-    rt->reCache[ch].pat = pat;
-    rt->reCache[ch].flags = flags;
-    rt->reCache[ch].eng = eng;
+    static size_t reEvictCtr = 0;
+    size_t dst = (emptySlot != SIZE_MAX) ? emptySlot : ((ch + (++reEvictCtr & 7u)) & mask);
+    rt->reCache[dst].pat = pat;
+    rt->reCache[dst].flags = flags;
+    rt->reCache[dst].eng = eng;
     rt->allocBytes += eng->pool.size() * sizeof(ReNode) + 256;
     if (rt->allocBytes >= (16u << 20))
       rt->maybeGC();
   }
   JSObject* o = rt->newObject(0, rt->reProto);
-  auto* re = attachNative<JSRegExp, NK_REGEXP>(o);
-  re->pattern = std::move(pat);
-  re->flags = std::move(flags);
+  JSRegExp* re = allocReNative();
+  o->flags |= OBJ_NATIVE;
+  o->nativeKind = NK_REGEXP;
+  o->nativeData = re;
+  re->pattern.assign(pat.data(), pat.size());
+  re->flags.assign(flags.data(), flags.size());
   re->global = g;
   re->icase = ic;
   re->multiline = ml;
@@ -14820,12 +15018,33 @@ static JSVal makeRegExpObj(JSRuntime* rt, std::string pat, std::string flags) {
   return fromPtr(TAG_OBJ, o);
 }
 
-static ReMatch runRegExp(JSRegExp& re, std::string_view s, size_t from) {
+static inline u32 cachedReProp(JSRuntime* rt, u32& slot, const char* name, size_t nlen) {
+  if (slot < rt->propNames.size() && rt->propNames[slot].size() == nlen &&
+      std::memcmp(rt->propNames[slot].data(), name, nlen) == 0)
+    return slot;
+  return slot = rt->internProp(name);
+}
+
+static inline ReEngine& ensureReCompiled(JSRegExp& re) {
   if (!re.compiled) {
     re.compiled = std::make_shared<ReEngine>();
     re.compiled->compile(re.pattern, re.icase, re.multiline, re.dotAll, re.unicode, re.unicodeSets);
   }
-  return re.compiled->search(s, from, re.sticky);
+  return *re.compiled;
+}
+
+static ReMatch runRegExp(JSRegExp& re, std::string_view s, size_t from) {
+  return ensureReCompiled(re).search(s, from, re.sticky);
+}
+
+static int findMatchedGroupIdx(const ReEngine& eng, const std::string& name, const int32_t* grps, u32 ngrps) {
+  auto it = eng.groupNameMap.find(name);
+  if (it == eng.groupNameMap.end())
+    return -1;
+  for (u32 idx : it->second)
+    if (idx < ngrps && grps[idx * 2] >= 0)
+      return (int)idx;
+  return -1;
 }
 
 static int findMatchedGroupIdx(const ReEngine& eng, const std::string& name, const ReMatch& m) {
@@ -14836,6 +15055,27 @@ static int findMatchedGroupIdx(const ReEngine& eng, const std::string& name, con
     if (idx < m.groups.size() && m.groups[idx].first >= 0)
       return (int)idx;
   return -1;
+}
+
+static JSVal makeGroupsObjRaw(JSRuntime* rt, const JSRegExp& re, std::string_view s, const int32_t* grps, u32 ngrps) {
+  if (!re.compiled || re.compiled->uniqueGroupNames.empty())
+    return JS_UNDEF;
+  JSObject* go = rt->newObject(0, nullptr);
+  go->proto = nullptr;
+  JSVal gv = fromPtr(TAG_OBJ, go);
+  GcFrame gf{rt->gcTop, &gv, 1};
+  rt->gcTop = &gf;
+  for (const auto& name : re.compiled->uniqueGroupNames) {
+    JSVal val = JS_UNDEF;
+    int idx = findMatchedGroupIdx(*re.compiled, name, grps, ngrps);
+    if (idx >= 0) {
+      int gs = grps[(size_t)idx * 2], ge = grps[(size_t)idx * 2 + 1];
+      val = fromPtr(TAG_STR, rt->newString(s.substr((size_t)gs, (size_t)(ge - gs))));
+    }
+    rt->setObjProp(go, rt->internProp(name), val);
+  }
+  rt->gcTop = gf.prev;
+  return gv;
 }
 
 static JSVal makeGroupsObj(JSRuntime* rt, const JSRegExp& re, std::string_view s, const ReMatch& m) {
@@ -14859,29 +15099,79 @@ static JSVal makeGroupsObj(JSRuntime* rt, const JSRegExp& re, std::string_view s
   return gv;
 }
 
-static JSVal makeMatchArray(JSRuntime* rt, const JSRegExp& re, std::string_view s, const ReMatch& m) {
-  JSArray* arr = rt->newArray((u32)m.groups.size());
-  JSVal av = fromPtr(TAG_ARR, arr);
-  GcFrame gf{rt->gcTop, &av, 1};
+static inline u32 getMatchArrayPropShape(JSRuntime* rt, u32 pidIndex, u32 pidInput, u32 pidGroups) {
+  static const JSRuntime* cachedRt = nullptr;
+  static u32 cachedSid = 0;
+  if (cachedRt == rt && cachedSid < rt->shapes.size() && rt->shapes[cachedSid].propOrder.size() == 3 &&
+      rt->shapes[cachedSid].propOrder[0] == pidIndex && rt->shapes[cachedSid].propOrder[1] == pidInput &&
+      rt->shapes[cachedSid].propOrder[2] == pidGroups)
+    return cachedSid;
+  u32 s1 = rt->transitionShape(0, pidIndex);
+  u32 s2 = rt->transitionShape(s1, pidInput);
+  u32 s3 = rt->transitionShape(s2, pidGroups);
+  rt->shapes[s3].nonNumMask |= 6ULL;
+  cachedRt = rt;
+  cachedSid = s3;
+  return s3;
+}
+
+static JSVal makeMatchArrayRaw(JSRuntime* rt, const JSRegExp& re, JSVal inputStrV, bool isAscii, std::string_view s,
+                               const int32_t* grps, u32 ngrps) {
+  static u32 pidIndex = UINT32_MAX, pidInput = UINT32_MAX, pidGroups = UINT32_MAX, pidIndices = UINT32_MAX;
+  JSArray* arr = rt->newArray(ngrps);
+  JSVal grpObj = JS_UNDEF;
+  JSVal roots[3] = {fromPtr(TAG_ARR, arr), inputStrV, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  for (size_t i = 0; i < m.groups.size(); i++) {
-    auto [gs, ge] = m.groups[i];
-    arr->data[i] = gs >= 0 ? fromPtr(TAG_STR, rt->newString(s.substr((size_t)gs, (size_t)(ge - gs)))) : JS_UNDEF;
+  size_t slen = s.size();
+  for (u32 i = 0; i < ngrps; i++) {
+    int gs = grps[i * 2], ge = grps[i * 2 + 1];
+    if (gs < 0)
+      arr->data[i] = JS_UNDEF;
+    else if (gs == ge && rt->emptyStr)
+      arr->data[i] = fromPtr(TAG_STR, rt->emptyStr);
+    else if (gs == 0 && (size_t)ge == slen && isTag(roots[1], TAG_STR))
+      arr->data[i] = roots[1];
+    else if (i > 0 && gs == grps[(i - 1) * 2] && ge == grps[(i - 1) * 2 + 1])
+      arr->data[i] = arr->data[i - 1];
+    else if (i > 0 && gs == grps[0] && ge == grps[1])
+      arr->data[i] = arr->data[0];
+    else if (ge - gs == 1 && (uint8_t)s[(size_t)gs] < 128 && rt->asciiStrs[(uint8_t)s[(size_t)gs]])
+      arr->data[i] = fromPtr(TAG_STR, rt->asciiStrs[(uint8_t)s[(size_t)gs]]);
+    else
+      arr->data[i] = fromPtr(TAG_STR, rt->newString(s.substr((size_t)gs, (size_t)(ge - gs))));
   }
-  rt->setProp(av, rt->internProp("index"), fromNum((double)utf8ByteOffToUtf16(s, m.start)));
-  rt->setProp(av, rt->internProp("input"), fromPtr(TAG_STR, rt->newString(s)));
-  rt->setProp(av, rt->internProp("groups"), makeGroupsObj(rt, re, s, m));
+  size_t mStart = (size_t)grps[0];
+  size_t idxU16 = isAscii ? mStart : utf8ByteOffToUtf16(s, mStart);
+  JSVal inpV = isTag(roots[1], TAG_STR) ? roots[1] : fromPtr(TAG_STR, rt->newString(s));
+  roots[1] = inpV;
+  if (re.compiled && !re.compiled->uniqueGroupNames.empty()) {
+    grpObj = makeGroupsObjRaw(rt, re, s, grps, ngrps);
+    roots[2] = grpObj;
+  }
+  u32 pIdx = cachedReProp(rt, pidIndex, "index", 5);
+  u32 pInp = cachedReProp(rt, pidInput, "input", 5);
+  u32 pGrp = cachedReProp(rt, pidGroups, "groups", 6);
+  u32 sid = getMatchArrayPropShape(rt, pIdx, pInp, pGrp);
+  JSObject* po = rt->newObject(sid, nullptr);
+  po->proto = nullptr;
+  po->slots[0] = fromNum((double)idxU16);
+  po->slots[1] = roots[1];
+  po->slots[2] = roots[2];
+  rt->arrProps.emplace(arr, po);
+  arr->flags |= ARR_HAS_PROPS;
+  ArraySlabPool::markDirty(arr);
   if (re.hasIndices) {
-    JSArray* ind = rt->newArray((u32)m.groups.size());
+    JSArray* ind = rt->newArray(ngrps);
     JSVal iv = fromPtr(TAG_ARR, ind);
     GcFrame gf2{rt->gcTop, &iv, 1};
     rt->gcTop = &gf2;
-    for (size_t i = 0; i < m.groups.size(); i++) {
-      auto [gs, ge] = m.groups[i];
+    for (u32 i = 0; i < ngrps; i++) {
+      int gs = grps[i * 2], ge = grps[i * 2 + 1];
       if (gs >= 0) {
         JSArray* pair = rt->newArray(2);
-        pair->data[0] = fromNum((double)utf8ByteOffToUtf16(s, (size_t)gs));
-        pair->data[1] = fromNum((double)utf8ByteOffToUtf16(s, (size_t)ge));
+        pair->data[0] = fromNum((double)(isAscii ? (size_t)gs : utf8ByteOffToUtf16(s, (size_t)gs)));
+        pair->data[1] = fromNum((double)(isAscii ? (size_t)ge : utf8ByteOffToUtf16(s, (size_t)ge)));
         ind->data[i] = fromPtr(TAG_ARR, pair);
       } else {
         ind->data[i] = JS_UNDEF;
@@ -14896,23 +15186,40 @@ static JSVal makeMatchArray(JSRuntime* rt, const JSRegExp& re, std::string_view 
       rt->gcTop = &gf3;
       for (const auto& name : re.compiled->uniqueGroupNames) {
         JSVal val = JS_UNDEF;
-        int idx = findMatchedGroupIdx(*re.compiled, name, m);
+        int idx = findMatchedGroupIdx(*re.compiled, name, grps, ngrps);
         if (idx >= 0) {
           JSArray* pair = rt->newArray(2);
-          pair->data[0] = fromNum((double)utf8ByteOffToUtf16(s, (size_t)m.groups[(size_t)idx].first));
-          pair->data[1] = fromNum((double)utf8ByteOffToUtf16(s, (size_t)m.groups[(size_t)idx].second));
+          size_t gs = (size_t)grps[(size_t)idx * 2], ge = (size_t)grps[(size_t)idx * 2 + 1];
+          pair->data[0] = fromNum((double)(isAscii ? gs : utf8ByteOffToUtf16(s, gs)));
+          pair->data[1] = fromNum((double)(isAscii ? ge : utf8ByteOffToUtf16(s, ge)));
           val = fromPtr(TAG_ARR, pair);
         }
         rt->setObjProp(go, rt->internProp(name), val);
       }
       rt->gcTop = gf3.prev;
     }
-    rt->setProp(iv, rt->internProp("groups"), igv);
-    rt->setProp(av, rt->internProp("indices"), iv);
+    rt->setProp(iv, cachedReProp(rt, pidGroups, "groups", 6), igv);
+    rt->setProp(roots[0], cachedReProp(rt, pidIndices, "indices", 7), iv);
     rt->gcTop = gf2.prev;
   }
   rt->gcTop = gf.prev;
-  return av;
+  return roots[0];
+}
+
+static JSVal makeMatchArray(JSRuntime* rt, const JSRegExp& re, std::string_view s, const ReMatch& m) {
+  u32 ngrps = (u32)m.groups.size();
+  int32_t stackBuf[ReEngine::GrpSave::kInline * 2] = {};
+  std::vector<int32_t> heapBuf;
+  int32_t* buf = stackBuf;
+  if (ngrps > ReEngine::GrpSave::kInline) {
+    heapBuf.resize(ngrps * 2);
+    buf = heapBuf.data();
+  }
+  for (u32 i = 0; i < ngrps; i++) {
+    buf[i * 2] = m.groups[i].first;
+    buf[i * 2 + 1] = m.groups[i].second;
+  }
+  return makeMatchArrayRaw(rt, re, JS_UNDEF, false, s, buf, ngrps);
 }
 
 static JSVal natRegExpEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -14975,15 +15282,51 @@ static JSVal natRegExpCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   return makeRegExpObj(rt, std::move(pat), std::move(fl));
 }
-static void recordLegacyReMatch(JSRuntime* rt, const std::string& s, const ReMatch& m) {
-  rt->lastReInput = s;
-  rt->lastReStart = m.start;
-  rt->lastReEnd = m.end;
-  rt->lastReCaps.clear();
-  for (size_t i = 1; i < m.groups.size() && i <= 9; i++) {
-    auto [gs, ge] = m.groups[i];
-    rt->lastReCaps.push_back((gs >= 0 && ge >= gs) ? s.substr((size_t)gs, (size_t)(ge - gs)) : std::string());
+// Store packed (nCaps, gs/ge pairs) inside rt->lastReCaps[0] so exec() does zero per-group string allocs
+static inline void recordLegacyReMatchRaw(JSRuntime* rt, std::string_view sv, const int32_t* grps, u32 ngrps) {
+  rt->lastReInput.assign(sv.data(), sv.size());
+  rt->lastReStart = (size_t)grps[0];
+  rt->lastReEnd = (size_t)grps[1];
+  u32 nCaps = ngrps > 1 ? std::min<u32>(ngrps - 1, 9u) : 0u;
+  if (rt->lastReCaps.empty()) {
+    rt->lastReCaps.resize(1);
+    rt->lastReCaps[0].resize(sizeof(u32) + 9u * 2 * sizeof(int32_t), '\0');
   }
+  char* dst = rt->lastReCaps[0].data();
+  std::memcpy(dst, &nCaps, sizeof(u32));
+  if (nCaps)
+    std::memcpy(dst + sizeof(u32), grps + 2, (size_t)nCaps * 2 * sizeof(int32_t));
+}
+static void recordLegacyReMatch(JSRuntime* rt, const std::string& s, const ReMatch& m) {
+  int32_t tmp[20];
+  u32 ngrps = std::min<u32>((u32)m.groups.size(), 10u);
+  for (u32 i = 0; i < ngrps; i++) {
+    tmp[i * 2] = m.groups[i].first;
+    tmp[i * 2 + 1] = m.groups[i].second;
+  }
+  if (ngrps == 0) {
+    tmp[0] = (int32_t)m.start;
+    tmp[1] = (int32_t)m.end;
+    ngrps = 1;
+  }
+  recordLegacyReMatchRaw(rt, s, tmp, ngrps);
+}
+static inline bool isSimpleReObj(const JSRuntime* rt, JSVal v) {
+  if (!isTag(v, TAG_OBJ))
+    return false;
+  const JSObject* o = asPtr<JSObject>(v);
+  return o->proto == rt->reProto && o->shapeId == 0 &&
+         !(o->flags & (OBJ_DICT | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_SEALED));
+}
+static inline bool isDefaultReProtoFn(JSRuntime* rt, u32 pid, JSVal (*expected)(JSRuntime*, JSVal, const JSVal*, u32),
+                                      const JSRuntime*& cRt, u64& cEpoch, bool& cOk) {
+  if (cRt == rt && cEpoch == rt->protoEpoch)
+    return cOk;
+  JSVal fn = rt->getProp(fromPtr(TAG_OBJ, rt->reProto), pid);
+  cOk = isTag(fn, TAG_FUNC) && asPtr<JSClosure>(fn)->native == expected;
+  cRt = rt;
+  cEpoch = rt->protoEpoch;
+  return cOk;
 }
 static JSVal natReExec(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 static JSVal natReTest(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
@@ -14993,13 +15336,20 @@ static JSVal natReTest(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSVal roots[2] = {th, strV};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
-  JSVal execFn = rt->getProp(roots[0], rt->internProp("exec"));
-  if (isTag(execFn, TAG_FUNC) && asPtr<JSClosure>(execFn)->native != natReExec) {
-    JSVal res = rt->call(execFn, roots[0], &roots[1], 1);
-    rt->gcTop = gf.prev;
-    if (res != JS_NULL && !isObjectLike(res))
-      rt->throwTypeError("RegExp exec method returned something other than an Object or null");
-    return res != JS_NULL ? JS_TRUE : JS_FALSE;
+  static u32 pidExec = UINT32_MAX, pidLI = UINT32_MAX;
+  static const JSRuntime* cExecRt = nullptr;
+  static u64 cExecEpoch = 0;
+  static bool cExecOk = false;
+  bool simple = isSimpleReObj(rt, roots[0]);
+  if (!simple || !isDefaultReProtoFn(rt, cachedReProp(rt, pidExec, "exec", 4), natReExec, cExecRt, cExecEpoch, cExecOk)) {
+    JSVal execFn = rt->getProp(roots[0], cachedReProp(rt, pidExec, "exec", 4));
+    if (isTag(execFn, TAG_FUNC) && asPtr<JSClosure>(execFn)->native != natReExec) {
+      JSVal res = rt->call(execFn, roots[0], &roots[1], 1);
+      rt->gcTop = gf.prev;
+      if (res != JS_NULL && !isObjectLike(res))
+        rt->throwTypeError("RegExp exec method returned something other than an Object or null");
+      return res != JS_NULL ? JS_TRUE : JS_FALSE;
+    }
   }
   auto* re = asNativeVal<JSRegExp, NK_REGEXP>(roots[0]);
   if (!re) {
@@ -15008,73 +15358,146 @@ static JSVal natReTest(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   }
   JSString* jsStr = asPtr<JSString>(roots[1]);
   std::string_view sv = strView(jsStr);
+  bool isAscii = (jsStr->flags & STR_ASCII) != 0;
   bool useLast = re->global || re->sticky;
+  bool fastLI = useLast && isSimpleReObj(rt, roots[0]);
   size_t from = 0;
-  u32 pidLI = 0;
+  u32 liPid = 0;
   if (useLast) {
-    pidLI = rt->internProp("lastIndex");
-    double liD = rt->toNumberVal(rt->getProp(roots[0], pidLI));
-    uint64_t lastIdx = (std::isnan(liD) || liD <= 0.0) ? 0ULL : (liD >= 9007199254740991.0 ? 9007199254740991ULL : (uint64_t)std::trunc(liD));
-    size_t sU16Len = (jsStr->flags & STR_ASCII) ? sv.size() : utf16LenOfUtf8(sv);
+    uint64_t lastIdx = 0;
+    if (fastLI) {
+      lastIdx = re->lastIndex;
+    } else {
+      liPid = cachedReProp(rt, pidLI, "lastIndex", 9);
+      double liD = rt->toNumberVal(rt->getProp(roots[0], liPid));
+      lastIdx = (std::isnan(liD) || liD <= 0.0) ? 0ULL : (liD >= 9007199254740991.0 ? 9007199254740991ULL : (uint64_t)std::trunc(liD));
+    }
+    size_t sU16Len = isAscii ? sv.size() : utf16LenOfUtf8(sv);
     if (lastIdx > sU16Len) {
-      rt->setProp(roots[0], pidLI, fromNum(0.0), nullptr, true);
+      if (fastLI)
+        re->lastIndex = 0;
+      else
+        rt->setProp(roots[0], liPid, fromNum(0.0), nullptr, true);
       rt->gcTop = gf.prev;
       return JS_FALSE;
     }
-    from = (jsStr->flags & STR_ASCII) ? (size_t)lastIdx : utf16ToUtf8ByteOff(sv, (size_t)lastIdx);
+    from = isAscii ? (size_t)lastIdx : utf16ToUtf8ByteOff(sv, (size_t)lastIdx);
   }
-  ReMatch m = runRegExp(*re, sv, from);
-  if (m.ok) {
-    recordLegacyReMatch(rt, std::string(sv), m);
+  ReEngine& eng = ensureReCompiled(*re);
+  u32 ngrps = eng.ngroups + 1;
+  int32_t stackGrps[ReEngine::GrpSave::kInline * 2];
+  std::vector<int32_t> heapGrps;
+  int32_t* grps = stackGrps;
+  if (ngrps > ReEngine::GrpSave::kInline) {
+    heapGrps.resize(ngrps * 2, -1);
+    grps = heapGrps.data();
+  }
+  bool ok = eng.searchInto(sv, from, re->sticky, grps, ngrps, rt->verifyIr);
+  if (ok) {
+    recordLegacyReMatchRaw(rt, sv, grps, ngrps);
     if (useLast) {
-      size_t endU16 = (jsStr->flags & STR_ASCII) ? m.end : utf8ByteOffToUtf16(sv, m.end);
-      rt->setProp(roots[0], pidLI, fromNum((double)endU16), nullptr, true);
+      size_t endU16 = isAscii ? (size_t)grps[1] : utf8ByteOffToUtf16(sv, (size_t)grps[1]);
+      if (fastLI)
+        re->lastIndex = (u32)endU16;
+      else
+        rt->setProp(roots[0], liPid, fromNum((double)endU16), nullptr, true);
     }
   } else if (useLast) {
-    rt->setProp(roots[0], pidLI, fromNum(0.0), nullptr, true);
+    if (fastLI)
+      re->lastIndex = 0;
+    else
+      rt->setProp(roots[0], liPid, fromNum(0.0), nullptr, true);
   }
   rt->gcTop = gf.prev;
-  return m.ok ? JS_TRUE : JS_FALSE;
+  return ok ? JS_TRUE : JS_FALSE;
 }
 static JSVal natReExec(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* re = asNativeVal<JSRegExp, NK_REGEXP>(th);
   if (!re)
     rt->throwTypeError("Method RegExp.prototype.exec called on incompatible receiver");
+  bool useLast = re->global || re->sticky;
+  if (!useLast && n > 0 && isTag(a[0], TAG_STR)) {
+    JSString* jsStr = asPtr<JSString>(a[0]);
+    std::string_view sv = strView(jsStr);
+    ReEngine& eng = ensureReCompiled(*re);
+    u32 ngrps = eng.ngroups + 1;
+    int32_t stackGrps[ReEngine::GrpSave::kInline * 2];
+    std::vector<int32_t> heapGrps;
+    int32_t* grps = stackGrps;
+    if (ngrps > ReEngine::GrpSave::kInline) {
+      heapGrps.resize(ngrps * 2, -1);
+      grps = heapGrps.data();
+    }
+    if (!eng.searchInto(sv, 0, false, grps, ngrps, rt->verifyIr))
+      return JS_NULL;
+    recordLegacyReMatchRaw(rt, sv, grps, ngrps);
+    bool isAscii = (jsStr->flags & STR_ASCII) != 0;
+    JSVal roots[2] = {th, a[0]};
+    GcFrame gf{rt->gcTop, roots, 2};
+    rt->gcTop = &gf;
+    JSVal res = makeMatchArrayRaw(rt, *re, roots[1], isAscii, sv, grps, ngrps);
+    rt->gcTop = gf.prev;
+    return res;
+  }
   JSVal strV = (n > 0 && isTag(a[0], TAG_STR)) ? a[0] : fromPtr(TAG_STR, rt->newString(n > 0 ? rt->toString(a[0]) : "undefined"));
   JSVal roots[2] = {th, strV};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   JSString* jsStr = asPtr<JSString>(roots[1]);
   std::string_view sv = strView(jsStr);
-  bool useLast = re->global || re->sticky;
+  bool isAscii = (jsStr->flags & STR_ASCII) != 0;
+  bool fastLI = useLast && isSimpleReObj(rt, roots[0]);
   size_t from = 0;
-  u32 pidLI = 0;
+  static u32 pidLI = UINT32_MAX;
+  u32 liPid = 0;
   if (useLast) {
-    pidLI = rt->internProp("lastIndex");
-    double liD = rt->toNumberVal(rt->getProp(roots[0], pidLI));
-    uint64_t lastIdx = (std::isnan(liD) || liD <= 0.0) ? 0ULL : (liD >= 9007199254740991.0 ? 9007199254740991ULL : (uint64_t)std::trunc(liD));
-    size_t sU16Len = (jsStr->flags & STR_ASCII) ? sv.size() : utf16LenOfUtf8(sv);
+    uint64_t lastIdx = 0;
+    if (fastLI) {
+      lastIdx = re->lastIndex;
+    } else {
+      liPid = cachedReProp(rt, pidLI, "lastIndex", 9);
+      double liD = rt->toNumberVal(rt->getProp(roots[0], liPid));
+      lastIdx = (std::isnan(liD) || liD <= 0.0) ? 0ULL : (liD >= 9007199254740991.0 ? 9007199254740991ULL : (uint64_t)std::trunc(liD));
+    }
+    size_t sU16Len = isAscii ? sv.size() : utf16LenOfUtf8(sv);
     if (lastIdx > sU16Len) {
-      rt->setProp(roots[0], pidLI, fromNum(0.0), nullptr, true);
+      if (fastLI)
+        re->lastIndex = 0;
+      else
+        rt->setProp(roots[0], liPid, fromNum(0.0), nullptr, true);
       rt->gcTop = gf.prev;
       return JS_NULL;
     }
-    from = (jsStr->flags & STR_ASCII) ? (size_t)lastIdx : utf16ToUtf8ByteOff(sv, (size_t)lastIdx);
+    from = isAscii ? (size_t)lastIdx : utf16ToUtf8ByteOff(sv, (size_t)lastIdx);
   }
-  ReMatch m = runRegExp(*re, sv, from);
-  if (!m.ok) {
-    if (useLast)
-      rt->setProp(roots[0], pidLI, fromNum(0.0), nullptr, true);
+  ReEngine& eng = ensureReCompiled(*re);
+  u32 ngrps = eng.ngroups + 1;
+  int32_t stackGrps[ReEngine::GrpSave::kInline * 2];
+  std::vector<int32_t> heapGrps;
+  int32_t* grps = stackGrps;
+  if (ngrps > ReEngine::GrpSave::kInline) {
+    heapGrps.resize(ngrps * 2, -1);
+    grps = heapGrps.data();
+  }
+  if (!eng.searchInto(sv, from, re->sticky, grps, ngrps, rt->verifyIr)) {
+    if (useLast) {
+      if (fastLI)
+        re->lastIndex = 0;
+      else
+        rt->setProp(roots[0], liPid, fromNum(0.0), nullptr, true);
+    }
     rt->gcTop = gf.prev;
     return JS_NULL;
   }
-  std::string sCopy(sv);
-  recordLegacyReMatch(rt, sCopy, m);
+  recordLegacyReMatchRaw(rt, sv, grps, ngrps);
   if (useLast) {
-    size_t endU16 = (jsStr->flags & STR_ASCII) ? m.end : utf8ByteOffToUtf16(sCopy, m.end);
-    rt->setProp(roots[0], pidLI, fromNum((double)endU16), nullptr, true);
+    size_t endU16 = isAscii ? (size_t)grps[1] : utf8ByteOffToUtf16(sv, (size_t)grps[1]);
+    if (fastLI)
+      re->lastIndex = (u32)endU16;
+    else
+      rt->setProp(roots[0], liPid, fromNum((double)endU16), nullptr, true);
   }
-  JSVal res = makeMatchArray(rt, *re, sCopy, m);
+  JSVal res = makeMatchArrayRaw(rt, *re, roots[1], isAscii, sv, grps, ngrps);
   rt->gcTop = gf.prev;
   return res;
 }
@@ -15115,14 +15538,30 @@ static JSVal natReLegacyProp(JSRuntime* rt, JSVal, const JSVal*, u32) {
     return fromPtr(TAG_STR, rt->newString(rt->lastReInput));
   if constexpr (Which == 1)
     return fromPtr(TAG_STR, rt->newString(rt->lastReEnd <= rt->lastReInput.size() ? rt->lastReInput.substr(rt->lastReStart, rt->lastReEnd - rt->lastReStart) : std::string()));
-  if constexpr (Which == 2)
-    return fromPtr(TAG_STR, rt->newString(rt->lastReCaps.empty() ? std::string() : rt->lastReCaps.back()));
   if constexpr (Which == 3)
     return fromPtr(TAG_STR, rt->newString(rt->lastReStart <= rt->lastReInput.size() ? rt->lastReInput.substr(0, rt->lastReStart) : std::string()));
   if constexpr (Which == 4)
     return fromPtr(TAG_STR, rt->newString(rt->lastReEnd <= rt->lastReInput.size() ? rt->lastReInput.substr(rt->lastReEnd) : std::string()));
-  size_t idx = (size_t)(Which - 5);
-  return fromPtr(TAG_STR, rt->newString(idx < rt->lastReCaps.size() ? rt->lastReCaps[idx] : std::string()));
+  u32 nCaps = 0;
+  const int32_t* capPairs = nullptr;
+  if (!rt->lastReCaps.empty() && rt->lastReCaps[0].size() >= sizeof(u32)) {
+    std::memcpy(&nCaps, rt->lastReCaps[0].data(), sizeof(u32));
+    if (rt->lastReCaps[0].size() >= sizeof(u32) + (size_t)nCaps * 2 * sizeof(int32_t))
+      capPairs = reinterpret_cast<const int32_t*>(rt->lastReCaps[0].data() + sizeof(u32));
+    else
+      nCaps = 0;
+  }
+  auto sliceCap = [&](u32 ci) -> JSVal {
+    if (!capPairs || ci >= nCaps)
+      return fromPtr(TAG_STR, rt->emptyStr ? rt->emptyStr : rt->newString(""));
+    int32_t gs = capPairs[ci * 2], ge = capPairs[ci * 2 + 1];
+    if (gs < 0 || ge < gs || (size_t)ge > rt->lastReInput.size())
+      return fromPtr(TAG_STR, rt->emptyStr ? rt->emptyStr : rt->newString(""));
+    return fromPtr(TAG_STR, rt->newString(std::string_view(rt->lastReInput.data() + gs, (size_t)(ge - gs))));
+  };
+  if constexpr (Which == 2)
+    return nCaps ? sliceCap(nCaps - 1) : fromPtr(TAG_STR, rt->emptyStr ? rt->emptyStr : rt->newString(""));
+  return sliceCap((u32)(Which - 5));
 }
 static JSVal natReGetSource(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_OBJ))
@@ -15325,8 +15764,9 @@ static JSVal natStrMatchAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return iv;
 }
 
-static std::string expandRepl(std::string_view repl, std::string_view src, const ReMatch& m, const ReEngine* eng = nullptr) {
-  std::string out;
+static void expandReplInto(std::string& out, std::string_view repl, std::string_view src, const int32_t* grps,
+                           u32 ngrps, const ReEngine* eng = nullptr) {
+  size_t mStart = (size_t)grps[0], mEnd = (size_t)grps[1];
   for (size_t i = 0; i < repl.size(); i++) {
     if (repl[i] == '$' && i + 1 < repl.size()) {
       char c = repl[i + 1];
@@ -15334,44 +15774,63 @@ static std::string expandRepl(std::string_view repl, std::string_view src, const
         out.push_back('$');
         i++;
       } else if (c == '&') {
-        out.append(src.substr(m.start, m.end - m.start));
+        out.append(src.data() + mStart, mEnd - mStart);
         i++;
       } else if (c == '`') {
-        out.append(src.substr(0, m.start));
+        out.append(src.data(), mStart);
         i++;
       } else if (c == '\'') {
-        out.append(src.substr(m.end));
+        out.append(src.data() + mEnd, src.size() - mEnd);
         i++;
       } else if (c == '<' && eng && !eng->groupNameMap.empty()) {
         size_t close = repl.find('>', i + 2);
         if (close != std::string_view::npos) {
           std::string nm(repl.substr(i + 2, close - (i + 2)));
-          int idx = findMatchedGroupIdx(*eng, nm, m);
+          int idx = findMatchedGroupIdx(*eng, nm, grps, ngrps);
           if (idx >= 0) {
-            auto [gs, ge] = m.groups[(size_t)idx];
-            out.append(src.substr((size_t)gs, (size_t)(ge - gs)));
+            int gs = grps[(size_t)idx * 2], ge = grps[(size_t)idx * 2 + 1];
+            out.append(src.data() + gs, (size_t)(ge - gs));
           }
           i = close;
         } else {
           out.push_back('$');
         }
       } else if (c >= '1' && c <= '9') {
-        size_t gi = (size_t)(c - '0');
+        u32 gi = (u32)(c - '0');
         if (i + 2 < repl.size() && repl[i + 2] >= '0' && repl[i + 2] <= '9') {
-          size_t gi2 = gi * 10 + (size_t)(repl[i + 2] - '0');
-          if (gi2 < m.groups.size()) {
+          u32 gi2 = gi * 10 + (u32)(repl[i + 2] - '0');
+          if (gi2 < ngrps) {
             gi = gi2;
             i++;
           }
         }
-        if (gi < m.groups.size() && m.groups[gi].first >= 0)
-          out.append(src.substr((size_t)m.groups[gi].first, (size_t)(m.groups[gi].second - m.groups[gi].first)));
+        if (gi < ngrps && grps[gi * 2] >= 0) {
+          int gs = grps[gi * 2], ge = grps[gi * 2 + 1];
+          out.append(src.data() + gs, (size_t)(ge - gs));
+        }
         i++;
       } else
         out.push_back('$');
     } else
       out.push_back(repl[i]);
   }
+}
+
+static std::string expandRepl(std::string_view repl, std::string_view src, const ReMatch& m, const ReEngine* eng = nullptr) {
+  std::string out;
+  u32 ngrps = (u32)m.groups.size();
+  int32_t stackBuf[ReEngine::GrpSave::kInline * 2] = {};
+  std::vector<int32_t> heapBuf;
+  int32_t* buf = stackBuf;
+  if (ngrps > ReEngine::GrpSave::kInline) {
+    heapBuf.resize(ngrps * 2);
+    buf = heapBuf.data();
+  }
+  for (u32 i = 0; i < ngrps; i++) {
+    buf[i * 2] = m.groups[i].first;
+    buf[i * 2 + 1] = m.groups[i].second;
+  }
+  expandReplInto(out, repl, src, buf, ngrps, eng);
   return out;
 }
 
@@ -15525,19 +15984,31 @@ static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return natStrSplit(rt, sVal, ca, n > 1 ? 2 : 1);
 }
 
-[[gnu::noinline, gnu::cold]] static JSVal natStrReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+static JSVal natStrReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("Cannot convert undefined or null to object");
   if (n > 0 && !isNullish(a[0]) && isObjectLike(a[0])) {
-    JSVal fn = rt->getProp(a[0], rt->propSymReplace);
-    if (!isNullish(fn)) {
-      if (!isTag(fn, TAG_FUNC))
-        rt->throwTypeError("Symbol.replace is not a function");
-      JSVal tmpExec = JS_UNDEF;
-      if (!asNativeVal<JSRegExp, NK_REGEXP>(a[0]) || asPtr<JSClosure>(fn)->native != natReSymReplace ||
-          hasCustomReExec(rt, a[0], tmpExec)) {
-        JSVal ca[2] = {th, n > 1 ? a[1] : JS_UNDEF};
-        return rt->call(fn, a[0], ca, 2);
+    static u32 pidExec = UINT32_MAX;
+    static const JSRuntime* cRepRt = nullptr;
+    static u64 cRepEpoch = 0;
+    static bool cRepOk = false;
+    static const JSRuntime* cExecRt = nullptr;
+    static u64 cExecEpoch = 0;
+    static bool cExecOk = false;
+    bool fastSym = asNativeVal<JSRegExp, NK_REGEXP>(a[0]) && isSimpleReObj(rt, a[0]) &&
+                   isDefaultReProtoFn(rt, rt->propSymReplace, natReSymReplace, cRepRt, cRepEpoch, cRepOk) &&
+                   isDefaultReProtoFn(rt, cachedReProp(rt, pidExec, "exec", 4), natReExec, cExecRt, cExecEpoch, cExecOk);
+    if (!fastSym) {
+      JSVal fn = rt->getProp(a[0], rt->propSymReplace);
+      if (!isNullish(fn)) {
+        if (!isTag(fn, TAG_FUNC))
+          rt->throwTypeError("Symbol.replace is not a function");
+        JSVal tmpExec = JS_UNDEF;
+        if (!asNativeVal<JSRegExp, NK_REGEXP>(a[0]) || asPtr<JSClosure>(fn)->native != natReSymReplace ||
+            hasCustomReExec(rt, a[0], tmpExec)) {
+          JSVal ca[2] = {th, n > 1 ? a[1] : JS_UNDEF};
+          return rt->call(fn, a[0], ca, 2);
+        }
       }
     }
   }
@@ -15549,7 +16020,14 @@ static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       JSVal rRoot[3] = {th, a[0], a[1]};
       GcFrame rgf{rt->gcTop, rRoot, 3};
       rt->gcTop = &rgf;
-      std::string replStr = rt->toString(rRoot[2]);
+      std::string replOwned;
+      std::string_view replSv;
+      if (isTag(rRoot[2], TAG_STR)) {
+        replSv = strView(asPtr<JSString>(rRoot[2]));
+      } else {
+        replOwned = rt->toString(rRoot[2]);
+        replSv = replOwned;
+      }
       std::string_view sv = strView(asPtr<JSString>(rRoot[0]));
       size_t pos = re->sticky && !re->global ? re->lastIndex : 0;
       if (pos > sv.size()) {
@@ -15557,37 +16035,163 @@ static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
         rt->gcTop = rgf.prev;
         return rRoot[0];
       }
-      ReMatch m = runRegExp(*re, sv, pos);
-      if (!m.ok) {
+      ReEngine& eng = ensureReCompiled(*re);
+      bool hasDollar = !replSv.empty() && std::memchr(replSv.data(), '$', replSv.size()) != nullptr;
+
+      // Reusable TLS output buffer (non-reentrant !isFn path -> zero malloc/free across all string sizes)
+      static thread_local std::string tlsReplOut;
+
+      // Ultra-fast pure literal replace when replacement has no '$'
+      if (eng.isPureLit && !hasDollar && !re->sticky && !eng.anchoredBol) {
+        size_t plen = eng.prefix.size();
+        if (pos + plen > sv.size()) {
+          if (re->global)
+            re->lastIndex = 0;
+          rt->gcTop = rgf.prev;
+          return rRoot[0];
+        }
+        const char* pdata = eng.prefix.data();
+        const char* sdata = sv.data();
+        size_t slen = sv.size();
+        auto findNext = [&](size_t fromPos, size_t bestOff, unsigned char cb, unsigned char c0, size_t tail) -> const char* {
+          if (plen == 1) {
+            size_t rem = slen - fromPos;
+            if (rem <= 16) {
+              const char* p = sdata + fromPos;
+              for (size_t k = 0; k < rem; k++)
+                if ((unsigned char)p[k] == c0)
+                  return p + k;
+              return nullptr;
+            }
+            return (const char*)std::memchr(sdata + fromPos, c0, rem);
+          }
+          const char* scan = sdata + fromPos + bestOff;
+          const char* scanEnd = sdata + slen - tail;
+          while (scan < scanEnd) {
+            const char* f = (const char*)std::memchr(scan, cb, (size_t)(scanEnd - scan));
+            if (!f)
+              return nullptr;
+            const char* cand = f - bestOff;
+            if ((unsigned char)cand[0] == c0 && (plen <= 2 || std::memcmp(cand + 1, pdata + 1, plen - 1) == 0))
+              return cand;
+            scan = f + 1;
+          }
+          return nullptr;
+        };
+        size_t bestOff = plen > 1 ? vmRePickNeedleByte(eng.prefix) : 0;
+        unsigned char cb = (unsigned char)pdata[bestOff];
+        unsigned char c0 = (unsigned char)pdata[0];
+        size_t tail = plen - 1 - bestOff;
+        const char* hit = findNext(pos, bestOff, cb, c0, tail);
+        if (!hit) {
+          if (re->global)
+            re->lastIndex = 0;
+          rt->gcTop = rgf.prev;
+          return rRoot[0];
+        }
+        tlsReplOut.clear();
+        if (pos > 0)
+          tlsReplOut.append(sdata, pos);
+        for (;;) {
+          size_t ms = (size_t)(hit - sdata);
+          tlsReplOut.append(sdata + pos, ms - pos);
+          if (!replSv.empty())
+            tlsReplOut.append(replSv.data(), replSv.size());
+          pos = ms + plen;
+          if (!re->global || pos + plen > slen) {
+            tlsReplOut.append(sdata + pos, slen - pos);
+            break;
+          }
+          hit = findNext(pos, bestOff, cb, c0, tail);
+          if (!hit) {
+            tlsReplOut.append(sdata + pos, slen - pos);
+            break;
+          }
+        }
+        if (re->global)
+          re->lastIndex = 0;
+        JSVal res = (tlsReplOut.empty() && rt->emptyStr) ? fromPtr(TAG_STR, rt->emptyStr) : fromPtr(TAG_STR, rt->newString(tlsReplOut));
+        rt->gcTop = rgf.prev;
+        return res;
+      }
+
+      u32 ngrps = eng.ngroups + 1;
+      int32_t stackGrps[ReEngine::GrpSave::kInline * 2];
+      std::vector<int32_t> heapGrps;
+      int32_t* grps = stackGrps;
+      if (ngrps > ReEngine::GrpSave::kInline) {
+        heapGrps.resize(ngrps * 2, -1);
+        grps = heapGrps.data();
+      }
+      if (!eng.searchInto(sv, pos, re->sticky, grps, ngrps, rt->verifyIr)) {
         if (re->sticky || re->global)
           re->lastIndex = 0;
         rt->gcTop = rgf.prev;
         return rRoot[0];
       }
-      std::string s(sv);
+      if (!hasDollar) {
+        tlsReplOut.clear();
+        if (pos > 0)
+          tlsReplOut.append(sv.data(), pos);
+        bool allEmpty = true;
+        for (;;) {
+          size_t ms = (size_t)grps[0], me = (size_t)grps[1];
+          if (me != ms)
+            allEmpty = false;
+          tlsReplOut.append(sv.data() + pos, ms - pos);
+          if (!replSv.empty())
+            tlsReplOut.append(replSv.data(), replSv.size());
+          pos = me;
+          if (!re->global) {
+            if (re->sticky)
+              re->lastIndex = (u32)pos;
+            tlsReplOut.append(sv.data() + pos, sv.size() - pos);
+            break;
+          }
+          if (me == ms) {
+            if (pos < sv.size())
+              tlsReplOut.push_back(sv[pos++]);
+            else
+              break;
+          }
+          if (!eng.searchInto(sv, pos, re->sticky, grps, ngrps, rt->verifyIr)) {
+            tlsReplOut.append(sv.data() + pos, sv.size() - pos);
+            break;
+          }
+        }
+        if (re->global)
+          re->lastIndex = 0;
+        if (allEmpty && replSv.empty()) {
+          rt->gcTop = rgf.prev;
+          return rRoot[0];
+        }
+        JSVal res = (tlsReplOut.empty() && rt->emptyStr) ? fromPtr(TAG_STR, rt->emptyStr) : fromPtr(TAG_STR, rt->newString(tlsReplOut));
+        rt->gcTop = rgf.prev;
+        return res;
+      }
       std::string out;
-      out.reserve(s.size());
+      out.reserve(sv.size());
       if (pos > 0)
-        out.append(s, 0, pos);
+        out.append(sv.data(), pos);
       for (;;) {
-        out.append(s, pos, m.start - pos);
-        out += expandRepl(replStr, s, m, re->compiled.get());
-        pos = m.end;
+        size_t ms = (size_t)grps[0], me = (size_t)grps[1];
+        out.append(sv.data() + pos, ms - pos);
+        expandReplInto(out, replSv, sv, grps, ngrps, &eng);
+        pos = me;
         if (!re->global) {
           if (re->sticky)
             re->lastIndex = (u32)pos;
-          out.append(s, pos, s.size() - pos);
+          out.append(sv.data() + pos, sv.size() - pos);
           break;
         }
-        if (m.end == m.start) {
-          if (pos < s.size())
-            out.push_back(s[pos++]);
+        if (me == ms) {
+          if (pos < sv.size())
+            out.push_back(sv[pos++]);
           else
             break;
         }
-        m = runRegExp(*re, s, pos);
-        if (!m.ok) {
-          out.append(s, pos, s.size() - pos);
+        if (!eng.searchInto(sv, pos, re->sticky, grps, ngrps, rt->verifyIr)) {
+          out.append(sv.data() + pos, sv.size() - pos);
           break;
         }
       }
