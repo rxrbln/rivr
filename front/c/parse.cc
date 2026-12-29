@@ -3994,12 +3994,7 @@ Expr* CParser::useOf(Ent* e, Sym s, const Loc& l) {
   } else if (e->isRef) {
     Expr* p = cxxVarUse(e->var, l);
     p->sym = s;
-    if (e->var->global && e->var->pub) {
-      Extern* g = ext(e->var->name);
-      if (!g->used)
-        g->useLoc = l;
-      g->used = true;
-    }
+    markUsed(e, l);
     Expr* d = deref(p, l);
     if (e->bits)
       d = bitMember(d, *e->bits, false, l);
@@ -4014,12 +4009,7 @@ Expr* CParser::useOf(Ent* e, Sym s, const Loc& l) {
     x->cConst = e->cnst || e->ty->isConst();
   }
   x->sym = s;
-  if (e->fn ? e->fn->pub : e->var->global && e->var->pub) {
-    Extern* g = ext(e->fn ? e->fn->name : e->var->name);
-    if (!g->used)
-      g->useLoc = l;
-    g->used = true;
-  }
+  markUsed(e, l);
   return x;
 }
 
@@ -5510,12 +5500,19 @@ void CParser::cleanup(Sym name, Sym f, const Loc& l, Vec<Stmt*>& out) {
 
 void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   bool named = key() == K___asm__;
-  Sym link = asmName(d.name);
+  Sym link = asmName(d.name, sp.store == K_register);
+  CxxScope* around = nullptr;  // C++: the namespace of a variable that a function declares extern
   if (d.instLink) {
     link = d.instLink;
-  } else if (cxx && !out && !named) {
+  } else if (cxx && (!out || sp.store == K_extern)) {
     CxxScope* vsc = d.qualScope ? d.qualScope : curNs;
-    link = mangleGlobal(d.name, vsc, d.ty);
+    if (out) {
+      while (vsc && vsc->isClass)
+        vsc = vsc->parent;
+      around = vsc;
+    }
+    if (!named)
+      link = mangleGlobal(d.name, vsc, d.ty);
   }
   Spec lsp = sp;
   attributes(&lsp);
@@ -5573,7 +5570,8 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   Type* rt = cxx && d.isRef ? d.ty : nullptr;
   if (rt)
     d.ty = types.ptr(rt);
-  bool stat = lsp.store == K_static ||
+  const bool mangled = cxx && !named && link != d.name;
+  bool stat = lsp.store == K_static || (mangled && isInAnonNs(around)) ||
               (cxx && !out &&
                (isInAnonNs(d.qualScope ? d.qualScope : curNs) ||
                 ((d.cnst || sp.isConstexpr) && !rt && sp.store != K_extern && !sp.inl && !lsp.selectAny &&
@@ -5590,6 +5588,13 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   CxxScope* vsc = cxx && !out ? (d.qualScope ? d.qualScope : curNs) : nullptr;
   Ent* old = d.instLink ? nullptr : (cxx && !out && vsc) ? vsc->findEnt(d.name)
                                                          : get(names, d.name);
+  // that namespace's, not one further out ([basic.link])
+  if (around && around != globalNs) {
+    if (Ent* own = around->findEnt(d.name))
+      old = own;
+    else if (old && old->depth <= 1 && !(old->k == Ent::Var_ && old->var->name == link))
+      old = nullptr;
+  }
   Extern* x = nullptr;
   Var* v = nullptr;
   if (old && old->k == Ent::Var_ && old->var->global && (old->depth == depth || out || (cxx && vsc))) {
@@ -5607,6 +5612,9 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   }
   // static ones are completed at the end of their file too
   x = stat ? (v ? old->stat : nullptr) : ext(link);
+  if (stat && !x && mangled)  // of an unnamed namespace, declared before by a function in it
+    if (Ent* e = globalNs->findEnt(link); e && e->k == Ent::Var_)
+      x = e->stat;
   if (!v && x)
     v = x->var;
   if (!v) {
@@ -5621,7 +5629,8 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   } else if (!stat && ((cxx && (sp.inl || sp.isConstexpr)) || lsp.selectAny)) {
     v->weak = true;
   }
-  if (lsp.isTlsClass && !lsp.isConstinit)
+  // (the wrapper of a constinit one is for the other objects where they do not know that it needs none)
+  if (lsp.isTlsClass && (!lsp.isConstinit || (object && (T.pe || T.macho) && (sp.store != K_extern || init))))
     cxxTlsVar(v);
   if (!x) {
     x = A.make<Extern>();
@@ -5665,6 +5674,8 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     e->rank = sp.rank;
   if (stat)
     e->stat = x;
+  if (stat && around && !old)
+    globalNs->setEnt(link, e, 0);
   if (lsp.align > v->align)
     v->align = lsp.align;
   if (lsp.section)
@@ -7517,7 +7528,8 @@ void CParser::cxxNamespace(bool local) {
   at++;  // consume 'namespace'
   attributes();
   bool isAnon = k() == T_LBRACE;
-  Sym nm = isAnon ? strtab.internf("_A%u", anonNsCount++) : ident("a namespace name");
+  // all unnamed ones of a namespace are one ([namespace.unnamed])
+  Sym nm = isAnon ? strtab.intern("_A0") : ident("a namespace name");
   attributes();
   // Namespace alias: namespace foo = bar::baz;
   if (!isAnon && accept(T_ASSIGN)) {

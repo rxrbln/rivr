@@ -492,6 +492,20 @@ struct File {
   }
 };
 
+// C++'s alternative spellings of operators
+void altToken(CTok& t) {
+  static constexpr struct {
+    std::string_view name;
+    u16 op;
+  } alts[] = {{"and", T_ANDAND}, {"or", T_OROR}, {"not", T_BANG}, {"bitand", T_AMP}, {"bitor", T_PIPE}, {"xor", T_CARET}, {"compl", T_TILDE}, {"and_eq", T_AMPEQ}, {"or_eq", T_PIPEEQ}, {"xor_eq", T_CARETEQ}, {"not_eq", T_NE}};
+  if (t.k != T_IDENT)
+    return;
+  std::string_view sv = S(t.s);
+  for (const auto& a : alts)
+    if (sv == a.name)
+      t.k = a.op;
+}
+
 struct PP {
   const Vec<const char*>& dirs;
   Vec<Macro*> macros;  // by name
@@ -1512,29 +1526,9 @@ struct PP {
     expandAll(w, e);
     Vec<CTok> e2;
     foldFeatureOps(e, e2);
-    if (cxx) {
-      for (CTok& tk : e2) {
-        if (tk.k != T_IDENT)
-          continue;
-        std::string_view sv = S(tk.s);
-        if (sv == "and")
-          tk.k = T_ANDAND;
-        else if (sv == "or")
-          tk.k = T_OROR;
-        else if (sv == "not")
-          tk.k = T_BANG;
-        else if (sv == "bitand")
-          tk.k = T_AMP;
-        else if (sv == "bitor")
-          tk.k = T_PIPE;
-        else if (sv == "xor")
-          tk.k = T_CARET;
-        else if (sv == "compl")
-          tk.k = T_TILDE;
-        else if (sv == "not_eq")
-          tk.k = T_NE;
-      }
-    }
+    if (cxx)
+      for (CTok& tk : e2)
+        altToken(tk);
     Cond c{e2, 0, l, 0, unsignedChar, c23, cxx};
     Val r = c.tern(true);
     if (c.at < e2.n)
@@ -2022,31 +2016,8 @@ void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>
     }
     if (pp.pack != (packs.n ? packs.back().al : 0))
       packs.push(PackAt{out.n, pp.pack});
-    if (cxx && t.k == T_IDENT) {
-      std::string_view sv = S(t.s);
-      if (sv == "and")
-        t.k = T_ANDAND;
-      else if (sv == "or")
-        t.k = T_OROR;
-      else if (sv == "not")
-        t.k = T_BANG;
-      else if (sv == "bitand")
-        t.k = T_AMP;
-      else if (sv == "bitor")
-        t.k = T_PIPE;
-      else if (sv == "xor")
-        t.k = T_CARET;
-      else if (sv == "compl")
-        t.k = T_TILDE;
-      else if (sv == "and_eq")
-        t.k = T_AMPEQ;
-      else if (sv == "or_eq")
-        t.k = T_PIPEEQ;
-      else if (sv == "xor_eq")
-        t.k = T_CARETEQ;
-      else if (sv == "not_eq")
-        t.k = T_NE;
-    }
+    if (cxx)
+      altToken(t);
     out.push(t);
   }
 }

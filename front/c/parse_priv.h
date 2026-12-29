@@ -784,7 +784,6 @@ struct CParser : ConstHooks {
   Var* thisVar = nullptr;
   bool thisConst = false;
   u32 externCDepth = 0;
-  u32 anonNsCount = 0;
   mutable u32 scopeVisitGen = 0;
   bool pendingGt = false;
   bool inTmplArg = false;
@@ -1494,9 +1493,8 @@ struct CParser : ConstHooks {
     return false;
   }
   CxxScope* getOrMakeNs(CxxScope* parent, Sym name, bool isAnon = false) {
-    if (!isAnon)
-      if (CxxScope* ex = parent->findSubNs(name))
-        return ex;
+    if (CxxScope* ex = parent->findSubNs(name))
+      return ex;
     CxxScope* ns = A.make<CxxScope>();
     ns->name = name;
     ns->isAnon = isAnon;
@@ -1765,7 +1763,7 @@ struct CParser : ConstHooks {
           return m;
         dep = dep ? dep : m;
       }
-      if (loc && (loc->outer || loc->depth) && csc->cls && (csc->cls->localId || csc->cls->isLambda))
+      if (loc && (loc->outer || loc->depth > 1) && csc->cls && (csc->cls->localId || csc->cls->isLambda))
         return loc;
     }
     for (u32 i = blockUsedNs.n; i-- > 0 && blockUsedNs[i].second;)
@@ -4894,13 +4892,25 @@ struct CParser : ConstHooks {
   // --- files ---
   void file(const char* path, std::string_view defs, const Vec<const char*>& dirs,
             const Vec<const char*>& includes, u32 cStd, bool isCpp = false);
+  // where one that has no definition is reported
+  void markUsed(const Ent* e, const Loc& l) {
+    if (e->fn ? !e->fn->pub : !e->var->global)
+      return;
+    Extern* g = e->fn ? ext(e->fn->name) : e->var->pub ? ext(e->var->name)
+                                                       : e->stat;
+    if (!g)
+      return;
+    if (!g->used)
+      g->useLoc = l;
+    g->used = true;
+  }
   void finish(Extern* x) {
     if (!x->var || (x->defined && !x->init))
       return;
     if (!x->tentative) {
       if (!x->used)
         return;
-      x->var->undef = true;
+      x->var->undef = x->var->pub = true;  // (the linker reports it)
     } else if (x->var->ty->kind == Type::Array && !x->var->ty->len) {
       x->var->ty = types.array(x->var->ty->elem, 1);
     } else {

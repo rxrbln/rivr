@@ -78,6 +78,21 @@ int enum2() {
   return r + 100 * count(B);
 }
 
+// a name of the namespace hides the file's, also in lambdas and local classes
+int near(int) { return 1; }
+int nearVar = 2;
+namespace ns {
+enum { near = 40,
+       nearVar = 41 };
+int lookup() {
+  auto l = [](int x) { return x + near + nearVar; };
+  struct L {
+    int f() { return near + nearVar; }
+  } o;
+  return l(100) + o.f();
+}
+}  // namespace ns
+
 int main() {
   const int g = 200;
   enum { K = 70 };
@@ -112,5 +127,6 @@ int main() {
   NL;
   I(enum1());
   I(enum2());
+  I(ns::lookup());
   NL;
 }
