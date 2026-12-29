@@ -25,6 +25,21 @@ __attribute__((noinline)) C div(C a, double b) { return a / b; }
 __attribute__((noinline)) C sub(double a, C b) { return a - b; }
 __attribute__((noinline)) C pack(double a, double b) { return a + b * 1.0i; }
 
+typedef struct {
+  struct __attribute__((packed)) {
+    F z;
+  } in;
+  F z[2];
+} Packed;
+// read by bytes, before the memory of the temporaries is used again
+__attribute__((noinline)) static Packed packed(int k) {
+  Packed p;
+  p.in.z = k + 1.0fi * (k + 1);
+  p.z[0] = k + 2 + 1.0fi * (k + 3);
+  p.z[1] = k + 4 + 1.0fi * (k + 5);
+  return p;
+}
+
 int main(void) {
   D(z0), D(z1), D(z2), D(z3), D(f0), D(f1);
   for (int i = 0; i < 4; i++)
@@ -39,5 +54,7 @@ int main(void) {
   D(z);
   D(z / z0), D(~z), D(-z), D(1 / z);
   I(z == -2 + 1i), I(!z), I(z && 0i), I((_Bool)1i), I((int)(5 + 1i)), NL;
+  Packed p = packed(1);
+  D(p.in.z), D(p.z[0]), D(p.z[1]);
   return 0;
 }

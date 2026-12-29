@@ -34,6 +34,7 @@ enum Warn : u8 {
   W_POINTER_COMPARE,
   W_DISTINCT_POINTERS,
   W_RETURN_MISMATCH,
+  W_CPP,
   W_COUNT
 };
 

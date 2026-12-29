@@ -34,6 +34,7 @@ const WarnInfo warnInfo[W_COUNT] = {
     {"pointer-integer-compare", true},
     {"compare-distinct-pointer-types", true},
     {"return-mismatch", true},
+    {"cpp", true},
 };
 
 struct State {

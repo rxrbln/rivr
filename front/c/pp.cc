@@ -1842,19 +1842,21 @@ struct PP {
         spoilGuard(f);
         pragma(v, d.loc);
       }
-    } else if (isSym(d, sError)) {
+    } else if (isSym(d, sError) || isSym(d, sWarning)) {
       spoilGuard(f);
       restOfLine(v);
       StrBuf b;
       spell(v, b);
-      cError(d.loc, "#error %s", b.c_str());
+      if (isSym(d, sError))
+        cError(d.loc, "#error %s", b.c_str());
+      warnAt(W_CPP, d.loc, "#warning %s", b.c_str());
     } else if (isSym(d, sLine) || d.k == C_NUM) {
       spoilGuard(f);
       if (d.k == C_NUM)  // # N "FILE", as preprocessed files have them
         v.push(d);
       restOfLine(v);
       line(v, d.loc);
-    } else if (isSym(d, sWarning) || isSym(d, sIdent)) {
+    } else if (isSym(d, sIdent)) {
       restOfLine(v);
     } else {
       cError(d.loc, "unknown directive #%s", S(d.s));
