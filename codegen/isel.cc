@@ -557,6 +557,7 @@ void ISel::selectAsm(Inst* i) {
   MInst& m = putP(OP_ASM);
   m.sym = (u32)i->imm;
   m.flags = b.vol ? MF_VOL : 0;
+  mf.asmPush |= b.push;
   for (u32 r : b.outRegs)
     mf.usedRegs.set(r);
   for (u32 r : b.clobRegs)

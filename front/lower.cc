@@ -4157,6 +4157,7 @@ struct Lower {
         blob.readMem = a->readMem;
         blob.clobMem = a->clobMem;
         blob.clobCC = a->clobCC;
+        blob.push = a->push;
         for (const AsmCode& c : a->code) {
           u8 tmp[8];
           setN(tmp, c.val, c.bytes, M.bigEndian);

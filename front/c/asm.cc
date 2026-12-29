@@ -21,6 +21,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
   expect(T_LPAREN);
   std::string_view tmpl = S(string()->sym);
   AsmStmt* a = A.make<AsmStmt>();
+  bool& push = a->push;
   Vec<AsmCode> code;
   Vec<AsmOp> outs, ins;
   Vec<AsmClob> clobs;
@@ -171,6 +172,8 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
               // nothing is kept in these over the statement
               a->clobCC = true;
               clobs.push(AsmClob{strtab.intern("cc"), cl, 0});
+            } else if (cs == "redzone") {
+              push = true;
             } else {
               u32 phys = mapRegName(cs, cl);
               clobMask.set(phys);
@@ -1028,12 +1031,13 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         const char* mn;
         u32 opc;
         u8 n, mode;  // mode: 0 both, 1 only 64-bit, 2 only 32-bit
-      } plain[] = {{"nop", 0x90, 1, 0}, {"pause", 0xF390, 2, 0}, {"mfence", 0x0FAEF0, 3, 0}, {"lfence", 0x0FAEE8, 3, 0}, {"sfence", 0x0FAEF8, 3, 0}, {"cpuid", 0x0FA2, 2, 0}, {"rdtsc", 0x0F31, 2, 0}, {"rdtscp", 0x0F01F9, 3, 0}, {"xgetbv", 0x0F01D0, 3, 0}, {"syscall", 0x0F05, 2, 0}, {"ud2", 0x0F0B, 2, 0}, {"ret", 0xC3, 1, 0}, {"retq", 0xC3, 1, 1}, {"retl", 0xC3, 1, 2}, {"hlt", 0xF4, 1, 0}, {"cli", 0xFA, 1, 0}, {"sti", 0xFB, 1, 0}, {"cld", 0xFC, 1, 0}, {"std", 0xFD, 1, 0}, {"clc", 0xF8, 1, 0}, {"stc", 0xF9, 1, 0}, {"cmc", 0xF5, 1, 0}, {"int3", 0xCC, 1, 0}, {"leave", 0xC9, 1, 0}, {"cltd", 0x99, 1, 0}, {"cwtl", 0x98, 1, 0}, {"cltq", 0x4898, 2, 1}, {"cqto", 0x4899, 2, 1}, {"emms", 0x0F77, 2, 0}, {"vzeroupper", 0xC5F877, 3, 0}, {"vzeroall", 0xC5FC77, 3, 0}, {"rep", 0xF3, 1, 0}, {"insb", 0x6C, 1, 0}, {"insw", 0x666D, 2, 0}, {"insl", 0x6D, 1, 0}, {"outsb", 0x6E, 1, 0}, {"outsw", 0x666F, 2, 0}, {"outsl", 0x6F, 1, 0}};
+      } plain[] = {{"nop", 0x90, 1, 0}, {"pause", 0xF390, 2, 0}, {"mfence", 0x0FAEF0, 3, 0}, {"lfence", 0x0FAEE8, 3, 0}, {"sfence", 0x0FAEF8, 3, 0}, {"cpuid", 0x0FA2, 2, 0}, {"rdtsc", 0x0F31, 2, 0}, {"rdtscp", 0x0F01F9, 3, 0}, {"xgetbv", 0x0F01D0, 3, 0}, {"syscall", 0x0F05, 2, 0}, {"ud2", 0x0F0B, 2, 0}, {"ret", 0xC3, 1, 0}, {"retq", 0xC3, 1, 1}, {"retl", 0xC3, 1, 2}, {"hlt", 0xF4, 1, 0}, {"pushf", 0x9C, 1, 0}, {"pushfq", 0x9C, 1, 1}, {"pushfl", 0x9C, 1, 2}, {"popf", 0x9D, 1, 0}, {"popfq", 0x9D, 1, 1}, {"popfl", 0x9D, 1, 2}, {"cli", 0xFA, 1, 0}, {"sti", 0xFB, 1, 0}, {"cld", 0xFC, 1, 0}, {"std", 0xFD, 1, 0}, {"clc", 0xF8, 1, 0}, {"stc", 0xF9, 1, 0}, {"cmc", 0xF5, 1, 0}, {"int3", 0xCC, 1, 0}, {"leave", 0xC9, 1, 0}, {"cltd", 0x99, 1, 0}, {"cwtl", 0x98, 1, 0}, {"cltq", 0x4898, 2, 1}, {"cqto", 0x4899, 2, 1}, {"emms", 0x0F77, 2, 0}, {"vzeroupper", 0xC5F877, 3, 0}, {"vzeroall", 0xC5FC77, 3, 0}, {"rep", 0xF3, 1, 0}, {"insb", 0x6C, 1, 0}, {"insw", 0x666D, 2, 0}, {"insl", 0x6D, 1, 0}, {"outsb", 0x6E, 1, 0}, {"outsw", 0x666F, 2, 0}, {"outsl", 0x6F, 1, 0}};
       bool done = false;
       for (const auto& p : plain)
         if (mn == p.mn && !na && !lock && p.mode != (isX64 ? 2 : 1)) {
           for (u32 s = p.n * 8; s; s -= 8)
             emitB((u8)(p.opc >> (s - 8)));
+          push |= p.opc == 0x9C;
           done = true;
         }
       if (done)
@@ -1196,6 +1200,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       bool b8 = w == 1;
       if ((b8 && ((op >= LEA && op <= POP) || op == MOVBE || (op == IMUL && na > 1))) || (op == BSWAP && w == 2) || ((op == PUSH || op == POP) && w == (isX64 ? 4u : 8u)))
         bad("invalid operand size", line);
+      push |= op == PUSH;
       u32 pw = (op == PUSH || op == POP) && w == 8 ? 4 : w;  // push and pop are 64-bit without REX.W
       auto isAcc = [](const XOp& o) { return o.k == XOp::Reg && o.reg == 0 && !o.hi8; };
       auto immOk = [&](const XOp& o, u32 bytes) {

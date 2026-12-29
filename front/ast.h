@@ -322,6 +322,7 @@ struct AsmClob {
 struct AsmStmt {
   bool vol = false;
   bool readMem = false, clobMem = false, clobCC = false;  // readMem: reads its "m" inputs
+  bool push = false;                                      // writes below the stack pointer
   Slice<AsmCode> code;
   Slice<AsmOp> outs, ins;
   Slice<AsmClob> clobs;

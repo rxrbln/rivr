@@ -1994,7 +1994,7 @@ void X86::finalize(MFunc& f) {
         off += W;
       }
   // SysV x86-64 128-byte red zone for small leaf functions (not Windows or kernel)
-  if (!m32 && !pe && !krnl && !realign && !f.hasCalls && !f.hasAlloca && !f.hasEh && !saved.n && !savedX.n && off > 0) {
+  if (!m32 && !pe && !krnl && !realign && !f.hasCalls && !f.hasAlloca && !f.hasEh && !f.asmPush && !saved.n && !savedX.n && off > 0) {
     i64 rzOff = maxSlotAlign > W ? (i64)alignUp(off, 16) + 8 : (i64)alignUp(off, W);
     if (rzOff <= 128) {
       for (MSlot& s : f.slots)

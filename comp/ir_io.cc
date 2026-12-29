@@ -10,7 +10,7 @@
 namespace {
 
 constexpr u8 RVIR_MAGIC[4] = {'R', 'V', 'I', 'R'};
-constexpr u32 RVIR_VERSION = 18;
+constexpr u32 RVIR_VERSION = 19;
 
 enum InstFlag : u8 {
   IF_SIGN = 1u << 0,
@@ -833,11 +833,12 @@ RIVR_NOINLINE void codecBody(Codec& c, IRModule& M, u32 ptrBytes, bool hasDbg, b
     c.u32Vec(a.inRegs);
     c.u32Vec(a.clobRegs);
     c.byteVec(a.outTys, true);
-    u8 fl = c.u8b((a.vol ? 1 : 0) | (a.clobMem ? 2 : 0) | (a.clobCC ? 4 : 0) | (a.readMem ? 8 : 0));
+    u8 fl = c.u8b((a.vol ? 1 : 0) | (a.clobMem ? 2 : 0) | (a.clobCC ? 4 : 0) | (a.readMem ? 8 : 0) | (a.push ? 16 : 0));
     a.vol = (fl & 1) != 0;
     a.clobMem = (fl & 2) != 0;
     a.clobCC = (fl & 4) != 0;
     a.readMem = (fl & 8) != 0;
+    a.push = (fl & 16) != 0;
     if (!c.write) {
       c.chk(a.outRegs.n == a.outTys.n);
       for (u32 r : a.outRegs)

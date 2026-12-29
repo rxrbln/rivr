@@ -273,6 +273,7 @@ struct MFunc {
   u32 argHome = 0;                // bytes at the frame's end, below the stack arguments, for the registers of '...'
   bool hasCalls = false;          // calls, or other writes of the return address register (32-bit
                                   // PowerPC pic, i860): it is saved, the function no leaf
+  bool asmPush = false;           // inline assembly that writes below the stack pointer: no red zone
   bool wideVec = false;           // vectors above 16 bytes as parameters, arguments or results
   bool hasAlloca = false;         // dynamic stack allocation (Op::Alloca): forces a frame pointer
   bool hasEh = false;             // C++ exception handling landing pads / LSDA
