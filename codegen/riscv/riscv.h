@@ -186,6 +186,7 @@ struct RISCV : Target {
   bool invariant(const MInst& m) override;
   bool enableExt(ExtQuery q) override;
   void floatAbi();
+  void archNames();
   void archAttribute();
   void afterAlloc(MFunc& f) override;
   void finalize(MFunc& f) override;

@@ -279,6 +279,7 @@ struct ObjTarget {
   u16 elfMachine = 0;
   u32 elfFlags = 0;
   Vec<u8> riscvAttributes;  // .riscv.attributes of objects
+  Vec<char> riscvArch;      // the extensions with their versions, as rv32i2p1_m2p0
   u64 pageSize = 4096;
   bool bigEndian = false;
   // --- identity and ABI ---

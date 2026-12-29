@@ -76,6 +76,12 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         rn = "sp";
       else if (r == "fp")
         rn = "a6";
+    } else if (isRiscv && r == "fp") {
+      rn = "s0";
+    } else if (isRiscv && r.size() > 1 && r.size() < 4 && (r[0] == 'x' || r[0] == 'f') && r.substr(1).find_first_not_of("0123456789") == std::string_view::npos) {
+      const u32 n = r.size() == 2 ? r[1] - '0' : (r[1] - '0') * 10 + r[2] - '0';
+      if (n < 32)
+        return n + (r[0] == 'f' ? T.regByName("ft0") : 0);
     }
     u32 p = T.regByName(rn);
     if (p == ~0u)
@@ -223,6 +229,9 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
   } else if (isRiscv) {
     for (const char* rn : {"a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t0", "t1", "t2", "t3"})
       gpPool.push(T.regByName(rn));
+    for (u32 r : T.ri.order[RC_FP])
+      if (T.ri.callerSaved.has(r))
+        xmmPool.push(r);
   } else if (isM68k) {
     // two of each class are the caller's, the function saves the others
     for (u32 r : T.ri.order[RC_INT])
@@ -284,6 +293,10 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       default: return ch == 'i' || ch == 'n';
       }
     }
+    if (isRiscv)
+      return ch == 'I' ? v >= -2048 && v < 2048 : ch == 'J' ? !v
+                                              : ch == 'K'   ? v >= 0 && v < 32
+                                                            : ch == 'i' || ch == 'n';
     switch (ch) {
     case 'I': return isPpc ? v == (i16)v : v >= 1 && v <= 8;
     case 'J': return isPpc ? (T.wordBits() == 32 ? v == (i32)v && !(v & 0xFFFF) : (u64)v == ((u64)v & 0xFFFF0000ull)) : v == (i16)v;
@@ -362,7 +375,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     bool hasReg = false, hasMem = false, hasImm = false, hasXmm = false, hasQ = false;
     u32 fixed = ~0u;
     i64 cv = 0;
-    const bool constant = (isArm64 || isPpc || isM68k) && !op.isOut && constantOf(op.e, cv);
+    const bool constant = !isX86 && !op.isOut && constantOf(op.e, cv);
     for (char ch : cs) {
       if (isArm64) {
         // w, x and y: v0 to v31, to v15, to v7
@@ -371,13 +384,13 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         hasXmm |= ch == 'w' || ch == 'x' || ch == 'y';
         hasMem |= ch == 'm' || ch == 'o' || ch == 'Q';
         hasImm |= constant && letterFits(ch == 'g' ? 'i' : ch, cv);
-      } else if (isPpc || isM68k) {
-        // PowerPC: d and f float, b not r0 (no operand is); m68k: d data, a address registers
+      } else if (isPpc || isM68k || isRiscv) {
+        // PowerPC: d and f float, b not r0 (no operand is); m68k: d data, a address registers; RISC-V: A as m
         op.isAddr |= isM68k && ch == 'a';
         hasQ |= isM68k && ch == 'd';
-        hasReg |= ch == 'r' || ch == 'g' || (isM68k ? ch == 'a' || ch == 'd' : ch == 'b');
+        hasReg |= ch == 'r' || ch == 'g' || (isM68k ? ch == 'a' || ch == 'd' : isPpc && ch == 'b');
         hasXmm |= ch == 'f' || (isPpc && ch == 'd');
-        hasMem |= ch == 'm' || ch == 'o' || ch == 'Q' || (isPpc && ch == 'Z');
+        hasMem |= ch == 'm' || ch == 'o' || ch == 'Q' || (isPpc && ch == 'Z') || (isRiscv && ch == 'A');
         hasImm |= constant && letterFits(ch == 'g' ? 'i' : ch, cv);
       } else if (isX86 && (ch == 'a' || ch == 'b' || ch == 'c' || ch == 'd' || ch == 'S' || ch == 'D')) {
         char buf[2] = {ch, 0};
@@ -823,24 +836,6 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
                                                                       : v >= -(1ll << (w * 8 - 1)) && v < (1ll << w * 8); };
   auto sext = [](i64 v, u32 w) { return w == 8 ? v : (i64)((u64)v << (64 - 8 * w)) >> (64 - 8 * w); };
 
-  // an RV64 register x0..x31, its ABI name, or a register operand
-  auto rReg = [&](std::string_view s) -> u32 {
-    char mod;
-    i64 v;
-    if (!basic && s.size() > 1 && s[0] == '%') {
-      const ParsedOp& p = opRef(s.substr(1), mod);
-      if (p.isImm || p.isMem || p.phys >= 32)
-        bad("not a general register operand", s);
-      return p.phys;
-    }
-    if (s.size() > 1 && s[0] == 'x' && (s.size() == 2 || s[1] != '0') && number(s.substr(1), v) && v >= 0 && v < 32)
-      return (u32)v;
-    u32 r = s == "fp" ? 8 : T.regByName(s);
-    if (r >= 32)
-      bad("invalid register", s);
-    return r;
-  };
-
   // labels of the template, and the jumps to them, filled in at the end
   struct Label {
     std::string_view name;
@@ -899,7 +894,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     // registers; those of a mnemonic (%U, %X, %I) its encoder reads
     if (r.mod == 'n' && p.isImm)
       r.imm = (i64)(0 - (u64)r.imm);
-    else if (r.mod && !isArm64 && !(p.isImm && r.mod == 'c') && !(isM68k && r.mod == 'b') && !(isPpc && (r.mod == 'U' || r.mod == 'X' || r.mod == 'I' || (r.mod == 'y' && p.isMem))))
+    else if (r.mod && !isArm64 && !(p.isImm && r.mod == 'c') && !(isM68k && r.mod == 'b') && !(isRiscv && r.mod == 'z') && !(isPpc && (r.mod == 'U' || r.mod == 'X' || r.mod == 'I' || (r.mod == 'y' && p.isMem))))
       bad("unsupported operand modifier", s);
     return true;
   };
@@ -987,11 +982,8 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         u32 n = d.n ? d.n : isX86 || isPpc || isM68k ? 2
                                                      : 4;
         for (std::string_view s : argStrs) {
-          i64 v;
           u8 b[8];
-          if (!number(s, v))
-            bad("a value that is no number", line);
-          setN(b, (u64)v, n, T.bigEndian);
+          setN(b, (u64)text.constant(s), n, T.bigEndian);
           for (u32 j = 0; j < n; j++)
             emitB(b[j]);
         }
@@ -1017,11 +1009,12 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         continue;
     }
 
-    if (isArm64 || isPpc || isM68k) {
+    if (!isX86) {
       text.line = line, text.mn = mn;
       text.args = std::move(argStrs);
       if (!(isArm64 ? asmA64(text) : isPpc ? asmPpc(text)
-                                           : asmM68k(text)))
+                                 : isM68k  ? asmM68k(text)
+                                           : isRiscv && asmRiscv(text)))
         bad("unsupported instruction", line);
       continue;
     }
@@ -1309,95 +1302,6 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       } else
         bad("unsupported operands", line);
       continue;
-    }
-    if (isRiscv) {
-      static const struct {
-        const char* mn;
-        u32 enc;
-      } plain[] = {{"nop", 0x00000013}, {"fence.i", 0x0000100F}, {"fence.tso", 0x8330000F}, {"ecall", 0x00000073}, {"ebreak", 0x00100073}};
-      bool done = false;
-      for (const auto& p : plain)
-        if (mn == p.mn && !na)
-          emit32(p.enc), done = true;
-      if (done)
-        continue;
-      if (mn == "ret" && !na) {
-        emit32(0x00008067);
-        continue;
-      }
-      if (mn == "j" && na == 1) {
-        emit32(0x6F);
-        jumpTo(argStrs[0], RV_J, 4);
-        continue;
-      }
-      // branches; swap: the operands the other way round, one: against x0
-      static const struct {
-        const char* mn;
-        u8 f3;
-        bool swap = false, one = false;
-      } branches[] = {{"beq", 0}, {"bne", 1}, {"blt", 4}, {"bge", 5}, {"bltu", 6}, {"bgeu", 7}, {"bgt", 4, true}, {"ble", 5, true}, {"bgtu", 6, true}, {"bleu", 7, true}, {"beqz", 0, false, true}, {"bnez", 1, false, true}, {"bltz", 4, false, true}, {"bgez", 5, false, true}, {"bgtz", 4, true, true}, {"blez", 5, true, true}};
-      for (const auto& b : branches)
-        if (mn == b.mn && na == (b.one ? 2u : 3u)) {
-          u32 r1 = rReg(argStrs[0]), r2 = b.one ? 0 : rReg(argStrs[1]);
-          if (b.swap)
-            std::swap(r1, r2);
-          emit32(r2 << 20 | r1 << 15 | (u32)b.f3 << 12 | 0x63);
-          jumpTo(argStrs[na - 1], RV_B, 4);
-          done = true;
-        }
-      if (done)
-        continue;
-      // fence's sets: letters of i, o, r, w in that order
-      auto set = [&](std::string_view s) -> u32 {
-        u32 v = 0, at = 0;
-        for (char ch : s) {
-          size_t i = std::string_view("iorw").find(ch, at);
-          if (i == std::string_view::npos)
-            bad("invalid fence set", s);
-          v |= 8u >> i, at = (u32)i + 1;
-        }
-        if (!v)
-          bad("invalid fence set", s);
-        return v;
-      };
-      if (mn == "fence" && (na == 0 || na == 2)) {
-        emit32((na ? set(argStrs[0]) << 24 | set(argStrs[1]) << 20 : 0x0FF00000u) | 0x0F);
-        continue;
-      }
-      auto csr = [&](std::string_view s) -> u32 {
-        static const struct {
-          const char* name;
-          u32 n;
-        } names[] = {{"fflags", 1}, {"frm", 2}, {"fcsr", 3}, {"cycle", 0xC00}, {"time", 0xC01}, {"instret", 0xC02}, {"cycleh", 0xC80}, {"timeh", 0xC81}, {"instreth", 0xC82}};
-        i64 v;
-        for (const auto& c : names)
-          if (s == c.name)
-            return c.n;
-        if (!number(s, v) || v < 0 || v > 0xFFF)
-          bad("unsupported CSR", s);
-        return (u32)v;
-      };
-      std::string_view rdc = mn == "rdcycle" ? "cycle" : mn == "rdtime"  ? "time"
-                                                     : mn == "rdinstret" ? "instret"
-                                                                         : "";
-      // the upper halves, on RV32 only
-      if (T.wordBits() == 32 && (mn == "rdcycleh" || mn == "rdtimeh" || mn == "rdinstreth"))
-        rdc = mn.substr(2);
-      if (rdc.size() && na == 1) {
-        emit32(csr(rdc) << 20 | 2u << 12 | rReg(argStrs[0]) << 7 | 0x73);
-        continue;
-      }
-      if (mn == "csrr" && na == 2) {
-        emit32(csr(argStrs[1]) << 20 | 2u << 12 | rReg(argStrs[0]) << 7 | 0x73);
-        continue;
-      }
-      if ((mn == "csrw" || mn == "csrs" || mn == "csrc") && na == 2) {
-        emit32(csr(argStrs[0]) << 20 | rReg(argStrs[1]) << 15 | (mn == "csrw" ? 1u : mn == "csrs" ? 2u
-                                                                                                  : 3u)
-                                                                    << 12 |
-               0x73);
-        continue;
-      }
     }
     bad("unsupported instruction", line);
   }

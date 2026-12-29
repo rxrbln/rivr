@@ -175,20 +175,20 @@ bool RISCV::enableExt(ExtQuery q) {
       ri.shortEnc.set(F0 + r);
     }
   }
+  archNames();
   if (!w64)
     archAttribute();
   return hit;
 }
 
-// the object attributes (RISC-V ELF psABI): the stack alignment and the
-// extensions, with the versions of the ISA manual in its canonical order
-void RISCV::archAttribute() {
+// the extensions with the versions of the ISA manual in its canonical order
+void RISCV::archNames() {
   const bool v = ext & EXT_V, elen32 = ext & EXT_ZVE32F, f = ext & EXT_F, d = ext & EXT_D;
   const struct {
     bool on;
     const char* name;
   } parts[] = {
-      {true, "rv32i2p1"},
+      {true, w64 ? "rv64i2p1" : "rv32i2p1"},
       {!!(features & FT_MUL), "m2p0"},
       {!!(features & FT_ATOMIC), "a2p1"},
       {f, "f2p2"},
@@ -201,6 +201,7 @@ void RISCV::archAttribute() {
       {!!(ext & EXT_ZFA), "zfa1p0"},
       {!!(features & FT_F16), "zfh1p0"},
       {!!(features & FT_F16CVT), "zfhmin1p0"},
+      {!!(ext & EXT_ZCB), "zca1p0"},
       {!!(ext & EXT_ZCB), "zcb1p0"},
       {!!(ext & EXT_ZBA), "zba1p0"},
       {!!(ext & EXT_ZBB), "zbb1p0"},
@@ -213,6 +214,20 @@ void RISCV::archAttribute() {
       {!!(ext & EXT_ZVFHMIN), "zvfhmin1p0"},
       {v && (elen32 ? (ext & EXT_ZVL128B) != 0 : !d), "zvl128b1p0"},
   };
+  riscvArch.clear();
+  for (auto& p : parts)
+    if (p.on) {
+      if (riscvArch.n)
+        riscvArch.push('_');
+      for (const char* s = p.name; *s; s++)
+        riscvArch.push(*s);
+    }
+  riscvArch.push(0);
+}
+
+// the object attributes (RISC-V ELF psABI): the stack alignment and the
+// extensions
+void RISCV::archAttribute() {
   enum : u8 { Tag_File = 1,
               Tag_RISCV_stack_align = 4,
               Tag_RISCV_arch = 5 };
@@ -220,15 +235,8 @@ void RISCV::archAttribute() {
   tags.push(Tag_RISCV_stack_align);
   tags.push(16);
   tags.push(Tag_RISCV_arch);
-  const char* sep = "";
-  for (auto& p : parts)
-    if (p.on) {
-      for (const char* s : {sep, p.name})
-        while (*s)
-          tags.push((u8)*s++);
-      sep = "_";
-    }
-  tags.push(0);
+  for (char ch : riscvArch)
+    tags.push((u8)ch);
   static constexpr char vendor[] = "riscv";
   const u32 file = 1 + 4 + tags.n;  // the tag, this length and the attributes
   Vec<u8>& a = riscvAttributes;
@@ -338,10 +346,11 @@ RISCV::RISCV(bool rv64, bool krnl) : w64(rv64), krnl(krnl) {
                                    : 0x10000000;
   schedModel = "generic";
   baseExts = w64 ? "c" : "m,a,f,d,c";  // RV64GC, RV32GC
-  if (!w64) {
+  if (!w64)
     floatAbi();
+  archNames();
+  if (!w64)
     archAttribute();
-  }
   static constexpr u8 order[] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10,
                                  9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
   initRegs(RC_INT, order, countof(order), 0, T0, T1, 3);

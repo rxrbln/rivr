@@ -807,7 +807,7 @@ int main(int argc, char** argv) {
   else if (target == "arm64")
     pre = "aarch64-linux-gnu-", gen = genArm64, asFlags = "-march=armv8.6-a+fp16+crypto+sha3+rcpc+pauth";
   else if (target == "rv64")
-    pre = "riscv64-linux-gnu-", gen = genRv64, asFlags = "-march=rv64g";
+    pre = "riscv64-linux-gnu-", gen = genRv64, asFlags = "-march=rv64g_zihintpause";
   else {
     fprintf(stderr, "asmdiff: no target %s\n", target.c_str());
     return 2;

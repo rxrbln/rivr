@@ -2,7 +2,7 @@
 // classes, rounding, and those of the C library under their names
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "parse_priv.h"
+#include "asm_text.h"
 #include "comp/abi.h"
 
 namespace rivr_c {
@@ -26,6 +26,7 @@ enum BuiltinKind : u8 {
   BK_TYPE_CLASS,
   BK_VEC,
   BK_CRC,
+  BK_SQRT,
   BK_LIB,
 };
 enum : u8 { COUNT_ONES,
@@ -55,6 +56,7 @@ struct CBuiltin {
 };
 
 static const CBuiltin builtins[] = {
+    {"elementwise_sqrt", BK_SQRT},
     {"popcountg", BK_COUNT, COUNT_ONES},
     {"clzg", BK_COUNT, COUNT_LEAD},
     {"ctzg", BK_COUNT, COUNT_TRAIL},
@@ -810,10 +812,78 @@ Expr* CParser::unchecked(Expr* f, Vec<Expr*>& args, const Loc& l) {
 
 // at a name with '(': the call of a builtin, only the function of one of the C
 // library's, null for another name
+// __builtin_riscv_NAME and NAME_32, NAME_64: one instruction, of the scalar bit manipulation and cryptography extensions
+static bool riscvBuiltinOp(const ::Target& T, std::string_view n, u32& op, u32& sources, u32& last, bool& word) {
+  constexpr std::string_view pre = "__builtin_riscv_";
+  if ((T.cc != CC_LP64D && T.cc != CC_ILP32D && T.cc != CC_ILP32F && T.cc != CC_ILP32) || n.substr(0, pre.size()) != pre)
+    return false;
+  n.remove_prefix(pre.size());
+  const bool w64 = T.wordBits() == 64;
+  word = false;
+  if (n.size() > 3 && (n.substr(n.size() - 3) == "_64" || n.substr(n.size() - 3) == "_32")) {
+    word = w64 && n.back() == '2';
+    if (!w64 && n.back() == '4')
+      return false;
+    n.remove_suffix(3);
+  }
+  // of 32 bits on a 64-bit processor: the lower halves, clmulh the upper one of clmul's
+  if (word && n != "orc_b" && n != "brev8" && n != "clmul")
+    n = n == "clz" ? "clzw" : n == "ctz"  ? "ctzw"
+                          : n == "clmulh" ? "clmul"
+                                          : "";
+  return riscvOp(n, w64, op, sources, last);
+}
+
+Expr* CParser::riscvBuiltin(Sym s, const Loc& l) {
+  u32 op, sources, last;
+  bool word;
+  if (!riscvBuiltinOp(T, S(s), op, sources, last, word))
+    return nullptr;
+  at += 2;
+  // sha256, sm3, sm4: 32 bits
+  const std::string_view name = S(s);
+  const bool upper = word && name.find("_clmulh") != std::string_view::npos;
+  word |= name.find("_sha256") != std::string_view::npos || name.find("_sm") != std::string_view::npos;
+  Type* t = word && !upper ? types.tu32 : unitType(tlong);
+  constexpr u32 A0 = 10;
+  Vec<AsmOp> outs, ins;
+  Vec<Stmt*> ss;
+  for (u32 k = 0; k < sources; k++) {
+    if (k)
+      expect(T_COMMA);
+    ins.push(AsmOp{0, l, nameOf(wideVar(cast(convert(assignment(), word ? types.tu32 : t, "argument"), t), ss), l), A0 + k});
+  }
+  if (last) {  // the number of a byte or round
+    expect(T_COMMA);
+    i64 v;
+    if (!evalInt(assignment(), v) || v < 0 || v > last)
+      cError(l, "the last argument of '%s' has to be a constant from 0 to %u", S(s), last);
+    op |= (u32)v << (sources == 2 ? 30 : 20);
+  }
+  expect(T_RPAREN);
+  Var* r = newVar(0, t, l);
+  ss.push(let(r, nullptr, l));
+  outs.push(AsmOp{0, l, nameOf(r, l), A0});
+  Vec<AsmCode> code;
+  op |= A0 << 7 | A0 << 15 | (sources == 2 ? (A0 + 1) << 20 : 0);
+  for (u32 k = 0; k < 4; k++)
+    code.push(AsmCode{nullptr, op >> 8 * k & 255});
+  AsmStmt* a = A.make<AsmStmt>();
+  a->code = A.slice(code);
+  a->outs = A.slice(outs);
+  a->ins = A.slice(ins);
+  Stmt* st = mkS(SK::Asm, l);
+  st->asm_ = a;
+  ss.push(st);
+  return seq(ss, upper ? cast(binary(T_SHR, nameOf(r, l), num(32, tint, l), l), types.tu32) : nameOf(r, l));
+}
+
 Expr* CParser::builtin(Sym s, const Loc& l) {
   BuiltinId id = builtinOf(s);
   const CBuiltin* b = id.b;
-  if (!b || b->kind == BK_ELSEWHERE)
+  if (!b)
+    return riscvBuiltin(s, l);
+  if (b->kind == BK_ELSEWHERE)
     return nullptr;
   Sym raw = strtab.intern(std::string_view(S(s)).substr(std::string_view("__builtin_").size()));
   Type *ti = tint, *none = nullptr;
@@ -857,6 +927,15 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
                                                      : types.tu64;
     Expr* v = number(t);
     return end(cast(call(BI_CRC32C, types.tu32, {crc, v}), b->arg == 64 ? types.tu64 : types.tu32));
+  }
+  // of a scalar or a vector's lanes: without errno
+  case BK_SQRT: {
+    Expr* a = rv(assignment());
+    if (Type* et = vecElemOf(a->ty); et && et->isFloat())
+      return end(vecSqrt(a, l));
+    if (!a->ty->plain()->isFloat())
+      cError(a->loc, "%s is no floating-point type", tn(a->ty));
+    return end(call(BI_SQRT, a->ty->plain(), {a}));
   }
   case BK_COUNT: {
     Expr *a = rv(assignment()), *other = nullptr;

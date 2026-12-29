@@ -2779,6 +2779,7 @@ struct CParser : ConstHooks {
   Expr* complexBinary(Tok op, Expr* a, Expr* b, const Loc& l);
   // builtins.cc
   Expr* builtin(Sym s, const Loc& l);
+  Expr* riscvBuiltin(Sym s, const Loc& l);
   Expr* fpClassFn(std::string_view s, const Loc& l);
   Expr* fpArg(Vec<Stmt*>& ss, Type* t, const Loc& l);
   Expr* fpKeep(Expr* a, Vec<Stmt*>& ss, const Loc& l);
@@ -2813,6 +2814,7 @@ struct CParser : ConstHooks {
   Expr* vecLane(Expr* v, Expr* i, const Loc& l);
   VecX* vecNode(u8 k, Type* ty, VecX* a = nullptr, VecX* b = nullptr, VecX* c = nullptr);
   VecX* vecKnown(const Expr* e) const;
+  Expr* vecSqrt(Expr* v, const Loc& l);
   bool vecPure(const Expr* e) const;
   bool vecConst(Expr* e, Vec<Expr*>& lanes);
   VecX* vecOperand(Expr* e, bool copy = false, bool fuse = true);

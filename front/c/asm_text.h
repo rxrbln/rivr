@@ -85,7 +85,8 @@ struct AsmText {
   virtual void jump(std::string_view to, AsmField f, u32 bytes) = 0;
   virtual void bad(const char* what, std::string_view s) = 0;
 
-  // a constant: numbers and immediate operands, + and -
+  // a constant: numbers, immediate operands and operators as GNU as binds
+  // them: * / << >> before | & ^, those before + -
   i64 constant(std::string_view s, u32 depth = 0) {
     if (depth > 64)
       bad("constant expression nested too deeply", s);
@@ -93,11 +94,39 @@ struct AsmText {
     i64 v;
     if (number(s, v))
       return v;
-    for (size_t i = s.size(); i-- > 1;)
-      if (s[i] == '+' || s[i] == '-') {
-        const i64 a = constant(asmTrim(s.substr(0, i)), depth + 1), b = constant(asmTrim(s.substr(i + 1)), depth + 1);
-        return (i64)(s[i] == '+' ? (u64)a + (u64)b : (u64)a - (u64)b);
+    for (std::string_view ops : {"+-", "|&^", "*/<>"}) {
+      u32 open = 0;
+      for (size_t i = s.size(); i-- > 1;) {
+        open += s[i] == ')';
+        open -= s[i] == '(';
+        if (open || ops.find(s[i]) == ops.npos)
+          continue;
+        const char c = s[i];
+        const bool shift = c == '<' || c == '>';
+        const std::string_view left = asmTrim(s.substr(0, i - shift));
+        // (an operator before it: a sign)
+        if ((shift && s[i - 1] != c) || left.empty() || std::string_view("+-|&^*/<>~(").find(left.back()) != std::string_view::npos)
+          continue;
+        const u64 a = (u64)constant(left, depth + 1), b = (u64)constant(asmTrim(s.substr(i + 1)), depth + 1);
+        if ((c == '/' && (!b || b == ~0ull)) || (shift && b > 63))
+          bad("not a constant", s);
+        return (i64)(c == '+'   ? a + b
+                     : c == '-' ? a - b
+                     : c == '|' ? a | b
+                     : c == '&' ? a & b
+                     : c == '^' ? a ^ b
+                     : c == '*' ? a * b
+                     : c == '/' ? (u64)((i64)a / (i64)b)
+                     : c == '<' ? a << b
+                                : a >> b);
       }
+    }
+    if (s.size() > 1 && (s[0] == '-' || s[0] == '~')) {
+      const u64 a = (u64)constant(asmTrim(s.substr(1)), depth + 1);
+      return (i64)(s[0] == '-' ? 0 - a : ~a);
+    }
+    if (s.size() > 2 && s[0] == '(' && s.back() == ')')
+      return constant(asmTrim(s.substr(1, s.size() - 2)), depth + 1);
     if (!ref(s, r) || r.k != AsmRef::Imm)
       bad("not a constant", s);
     return r.imm;
@@ -126,5 +155,8 @@ protected:
 bool asmA64(AsmText& t);
 bool asmPpc(AsmText& t);
 bool asmM68k(AsmText& t);
+bool asmRiscv(AsmText& t);
+// the opcode of the RISC-V instruction rd, rs1[, rs2] of a name with _ for its dots
+bool riscvOp(std::string_view name, bool w64, u32& op, u32& sources, u32& last);
 
 }  // namespace rivr_c

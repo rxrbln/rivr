@@ -16,6 +16,7 @@ enum VecKind : u8 {
   VEC_REL,     // a op b, -1 or 0
   VEC_TRUTH,   // whether a is not 0, -1 or 0
   VEC_CAST,    // a converted
+  VEC_SQRT,    // the square root of a
   VEC_BITS,    // the representation of the constant a
   VEC_SELECT,  // a ? b : c
   VEC_PICK,    // of the lanes of b and then those of c, if any, the one a gives
@@ -301,6 +302,14 @@ Expr* CParser::vecAt(VecX* x, Expr* i, const Loc& l) {
     return truth(binary(x->op, a, b, l));
   case VEC_TRUTH: return truth(isTrue(a));
   case VEC_CAST: return cast(a, x->ty);
+  case VEC_SQRT: {
+    Expr* e = mk(EK::Call, x->ty, l);
+    e->builtin = BI_SQRT;
+    Vec<Expr*> args;
+    args.push(a);
+    e->args = A.slice(args);
+    return e;
+  }
   case VEC_BITS: {
     if (!x->ty->isFloat())
       return num(a->ival, x->ty, l);
@@ -339,7 +348,7 @@ bool CParser::vecFixed(const VecX* x) {
     return true;
   if (x->k == VEC_ALL)
     return x->e->k == EK::Int || x->e->k == EK::Float;
-  return x->k != VEC_MEM && vecFixed(x->a) && vecFixed(x->b) && vecFixed(x->c);
+  return x->k != VEC_MEM && x->k != VEC_SQRT && vecFixed(x->a) && vecFixed(x->b) && vecFixed(x->c);
 }
 
 // the value v of x after ss
@@ -551,6 +560,8 @@ Expr* CParser::vecMachine(const Loc& l) {
   ss.push(exprStmt(e));
   return vecMade(nullptr, ss, r, l);
 }
+
+Expr* CParser::vecSqrt(Expr* v, const Loc& l) { return vecValue(vecNode(VEC_SQRT, vecElemOf(v->ty), vecOperand(v)), l); }
 
 // after the '(' of __builtin_shuffle, __builtin_shufflevector or __builtin_convertvector
 Expr* CParser::vecBuiltin(u8 what, const Loc& l) {

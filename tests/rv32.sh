@@ -42,7 +42,7 @@ object() {
 	opts=$1
 	timeout "${RIVR_TIMEOUT:-300}" "${RIVR:-build/rivr}" -O2 -c --target rv32 $1 "$d/t.c" -o "$d/o"
 	llvm-readelf -h "$d/o" > "$d/h"
-	grep -q "Class: *ELF32" "$d/h" && grep -q "Machine: *RISC-V" "$d/h" && grep -q "Flags: *$2[,]" "$d/h" ||
+	grep -q "Class: *ELF32" "$d/h" && grep -q "Machine: *RISC-V" "$d/h" && grep -qE "Flags: *$2(,|$)" "$d/h" ||
 		fail "$1: $(grep Flags "$d/h")"
 	llvm-readelf -A "$d/o" | grep -q "Value: $3\$" || fail "$1: $(llvm-readelf -A "$d/o" | grep rv32)"
 	llvm-objdump -d --no-show-raw-insn -M no-aliases "$d/o" > "$d/s"
@@ -74,7 +74,7 @@ code bset "bset c.jr"
 code clz "clz c.jr"
 code sel "czero.eqz c.jr"
 code one "fli.d c.jr"
-object "--cpu +zbb+zcb" "0x5" rv32i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zcb1p0_zbb1p0
+object "--cpu +zbb+zcb" "0x5" rv32i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zca1p0_zcb1p0_zbb1p0
 code half "c.zext.h c.jr"
 object "--cpu -c" "0x4" rv32i2p1_m2p0_a2p1_f2p2_d2p2_zicsr2p0
 code sum "add jalr"
@@ -87,5 +87,6 @@ object "--cpu -a" "0x5" rv32i2p1_m2p0_f2p2_d2p2_c2p0_zicsr2p0
 grep -qE "[[:space:]](amo|lr\.|sc\.)" "$d/s" && fail "atomic instructions without A"
 object "--cpu -m" "0x5" rv32i2p1_a2p1_f2p2_d2p2_c2p0_zicsr2p0
 grep -qE "[[:space:]](mul|div|rem)" "$d/s" && fail "multiplications without M"
+object "--cpu -m-a-f-d-c" "0x0" rv32i2p1
 [ $fails = 0 ] && echo "rv32 passed"
 exit $fails

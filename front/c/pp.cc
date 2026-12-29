@@ -2488,8 +2488,20 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
       def("__riscv_div"), def("__riscv_muldiv");
     if (atomics)
       def("__riscv_atomic");
+    if (T.ext & riscv::EXT_F)
+      def("__riscv_fdiv"), def("__riscv_fsqrt");
     if (T.ext & riscv::EXT_C)
       def("__riscv_compressed");
+    // the extensions with their versions (RISC-V C API); without the vector
+    // ones, as code that asks for them takes its intrinsic functions
+    def("__riscv_arch_test");
+    for (std::string_view s = &T.riscvArch[4]; !s.empty();) {
+      size_t n = std::min(s.find('_'), s.size());
+      std::string_view name = s.substr(0, n - 3);
+      if (name[0] != 'v' && name.substr(0, 2) != "zv")
+        out.put("__riscv_").put(name).put(' ').put(s[n - 3]).put("00").put(s[n - 1]).put("000\n");
+      s.remove_prefix(std::min(n + 1, s.size()));
+    }
   }
   if (T.features & FT_FMA)
     def("__FP_FAST_FMA"), def("__FP_FAST_FMAF");
