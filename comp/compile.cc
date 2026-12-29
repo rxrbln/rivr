@@ -2666,7 +2666,7 @@ bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
 
   CompileOptions opt;
   bool baseline = optLevel < 0;
-  opt.optLevel = optLevel > 0 ? (u32)optLevel : 0u;
+  opt.optLevel = optLevel > 0 ? 2u : 0u;
   opt.jitFast = (optLevel == 1);
   opt.startStub = false;
 
@@ -2694,7 +2694,7 @@ bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
 
   if (optLevel > 0) {
     signedSteps(M, f);
-    optimize(M, f, (u32)optLevel);
+    optimize(M, f, opt.optLevel);
   }
   if (baseline) {
     if (M.tlsBlock >= 0)
