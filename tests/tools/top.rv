@@ -1,5 +1,5 @@
 // driver: tests/tools/top.sh
-// top: minimal Linux process monitor on /proc, std.fs, std.sys, std.map and std.vector
+// top: minimal process monitor on std.proc, std.machine, std.map and std.vector
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -10,7 +10,7 @@ import std.vector;
 import std.map;
 import std.bufio;
 import std.args;
-import std.errno;
+import std.machine;
 import std.proc;
 
 struct TopOpts {
@@ -28,14 +28,6 @@ const []Opt OPTS = [
     { 'p', "pid", "PID", Kind.Int, { .int = &o.pid }, "monitor only this PID" },
     { 'o', "sort", "FIELD", Kind.Str, { .str = &o.sort_s }, "sort by cpu, mem, or pid" },
 ];
-
-struct Cpu {
-    i64 user, nice, sys, idle, iowait, irq, softirq, steal;
-}
-
-struct Mem {
-    i64 total, free, avail, buffers, cached, swap_total, swap_free;
-}
 
 struct Proc {
     *ProcInfo info;
@@ -61,98 +53,6 @@ fn bool proc_before(*Proc a, *Proc b) {
 
 fn u64 hash_i64(*i64 k) return hash_u64(k as *u64);
 fn bool eq_i64(*i64 a, *i64 b) return *a == *b;
-
-fn bool read_file_buf(*u8 path, *u8 buf, isize cap, *isize out_n) {
-    i64 fd = open(path);
-    if (fd < 0)
-        return false;
-    isize total = 0;
-    while total < cap - 1 {
-        i64 r = read(fd, &buf[total], (cap - 1 - total) as i64);
-        if (r <= 0)
-            break;
-        total += r as isize;
-    }
-    close(fd);
-    buf[total] = 0;
-    *out_n = total;
-    true
-}
-
-fn i64 next_int(Str s, *isize pos) {
-    isize i = *pos;
-    while (i < s.n && (s.p[i] == ' ' || s.p[i] == '\t'))
-        i += 1;
-    bool neg = false;
-    if i < s.n && s.p[i] == '-' {
-        neg = true;
-        i += 1;
-    }
-    i64 v = 0;
-    while i < s.n && s.p[i] >= '0' && s.p[i] <= '9' {
-        v = v * 10 + (s.p[i] - '0') as i64;
-        i += 1;
-    }
-    *pos = i;
-    if (neg) -v else v
-}
-
-fn i64 cpu_total(*Cpu c) return c.user + c.nice + c.sys + c.idle + c.iowait + c.irq + c.softirq +
-    c.steal;
-
-fn bool read_cpu(*Cpu c) {
-    [512]u8 buf;
-    isize n = 0;
-    if (!read_file_buf("/proc/stat", &buf[0], 512, &n))
-        return false;
-    Str s(&buf[0], n);
-    isize nl = s.find_byte('\n', 0);
-    if (nl >= 0)
-        s.n = nl;
-    isize pos = 3;  // skip "cpu"
-    c.user = next_int(s, &pos);
-    c.nice = next_int(s, &pos);
-    c.sys = next_int(s, &pos);
-    c.idle = next_int(s, &pos);
-    c.iowait = next_int(s, &pos);
-    c.irq = next_int(s, &pos);
-    c.softirq = next_int(s, &pos);
-    c.steal = next_int(s, &pos);
-    true
-}
-
-fn bool read_mem(*Mem m) {
-    [4096]u8 buf;
-    isize n = 0;
-    if (!read_file_buf("/proc/meminfo", &buf[0], 4096, &n))
-        return false;
-    Str all(&buf[0], n);
-    Lines lines(all, '\n');
-    Str line;
-    while lines.next(&line) {
-        isize col = line.find_byte(':', 0);
-        if (col < 0)
-            continue;
-        Str key = line.slice(0, col);
-        isize pos = col + 1;
-        i64 v = next_int(line, &pos);
-        if (key.eq_c("MemTotal"))
-            m.total = v;
-        else if (key.eq_c("MemFree"))
-            m.free = v;
-        else if (key.eq_c("MemAvailable"))
-            m.avail = v;
-        else if (key.eq_c("Buffers"))
-            m.buffers = v;
-        else if (key.eq_c("Cached"))
-            m.cached = v;
-        else if (key.eq_c("SwapTotal"))
-            m.swap_total = v;
-        else if (key.eq_c("SwapFree"))
-            m.swap_free = v;
-    }
-    true
-}
 
 fn bool parse_delay(*u8 s, *i64 sec, *i64 nsec) {
     if (s[0] == 0)
@@ -188,7 +88,7 @@ fn print_tenths(i64 tenths) {
 }
 
 fn isize main(isize argc, **u8 argv) {
-    Args a("top", "[OPTION]...", "Display Linux processes.", &OPTS[0], countof(OPTS));
+    Args a("top", "[OPTION]...", "Display processes.", &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
     if (a.operands > 0)
         usage_error("extra operand '%s'", a.operand(0));
@@ -209,38 +109,22 @@ fn isize main(isize argc, **u8 argv) {
             fail("invalid sort field '%s' (expected cpu, mem, or pid)", o.sort_s);
     }
 
-    Cpu prev_cpu;
+    CpuTimes prev_cpu;
     bool have_prev = false;
     Map<i64, i64> prev_ticks(hash_i64, eq_i64);
     i64 limit = if (o.iters > 0) o.iters else 0, iter = 0;
 
     while limit == 0 || iter < limit {
         iter += 1;
-        Cpu cur_cpu;
-        read_cpu(&cur_cpu);
-        Mem mem;
-        read_mem(&mem);
+        CpuTimes cur_cpu = {};
+        read_cpu_times(&cur_cpu);
+        MemInfo mem = {};
+        read_mem_info(&mem);
+        i64 up_sec = read_uptime();
+        String load;
+        read_load(&load);
 
-        [128]u8 ubuf, lbuf;
-        isize un = 0, ln = 0;
-        read_file_buf("/proc/uptime", &ubuf[0], 128, &un);
-        read_file_buf("/proc/loadavg", &lbuf[0], 128, &ln);
-        isize upos = 0;
-        Str up(&ubuf[0], un);
-        i64 up_sec = next_int(up, &upos);
-        Str load(&lbuf[0], ln);
-        isize sp = 0;
-        for (i32 k = 0; k < 3; k += 1) {
-            isize nxt = load.find_byte(' ', sp);
-            if (nxt < 0)
-                break;
-            sp = nxt + 1;
-        }
-        if (sp > 0)
-            load.n = sp - 1;
-
-        i64 dtotal = if (have_prev) cpu_total(&cur_cpu) -
-            cpu_total(&prev_cpu) else cpu_total(&cur_cpu);
+        i64 dtotal = if (have_prev) cur_cpu.total() - prev_cpu.total() else cur_cpu.total();
         if (dtotal <= 0)
             dtotal = 1;
         i64 dus = if (have_prev) cur_cpu.user - prev_cpu.user else cur_cpu.user;
@@ -280,8 +164,8 @@ fn isize main(isize argc, **u8 argv) {
 
         if (!o.batch)
             put(TERM_CLEAR_SCREEN);
-        printf("top - up %d:%02d, load average: %.*s\n", up_sec / 3600, (up_sec % 3600) / 60,
-            load.n as i32, load.p);
+        printf("top - up %d:%02d", up_sec / 3600, (up_sec % 3600) / 60);
+        printf(if (load.len() > 0) ", load average: %s\n" else "%s\n", load.c());
         printf("Tasks: %d total, %d running, %d sleeping, %d stopped, %d zombie\n", procs.len(),
             n_run, n_sleep, n_stop, n_zomb);
         printf("%%Cpu(s):");

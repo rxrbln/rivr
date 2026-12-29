@@ -1,0 +1,109 @@
+// rivr - std.machine: processor time, memory, uptime and load of the machine from /proc
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.fs;
+import std.io;
+import std.string;
+
+// since boot, in hundredths of a second over all processors
+pub struct CpuTimes {
+    i64 user, nice, sys, idle, iowait, irq, softirq, steal;
+
+    fn i64 total() return user + nice + sys + idle + iowait + irq + softirq + steal;
+}
+
+// in KiB
+pub struct MemInfo {
+    i64 total, free, avail, buffers, cached, swap_total, swap_free;
+}
+
+fn bool read_text(*u8 path, *u8 buf, isize cap, *Str out) {
+    i64 fd = open(path);
+    if (fd < 0)
+        return false;
+    i64 n = read_full(fd, buf, cap);
+    close(fd);
+    out.p = buf;
+    out.n = if (n > 0) n as isize else 0;
+    n > 0
+}
+
+// the number at s, which goes on behind it
+fn i64 next_int(*Str s) {
+    isize i = 0;
+    while (i < s.n && (s.p[i] == ' ' || s.p[i] == '\t'))
+        i += 1;
+    i64 v = 0;
+    for (; i < s.n && s.p[i] >= '0' && s.p[i] <= '9'; i += 1)
+        v = v * 10 + (s.p[i] - '0') as i64;
+    *s = s.from(i);
+    v
+}
+
+pub fn bool read_cpu_times(*CpuTimes c) {
+    [512]u8 buf;
+    Str s;
+    if (!read_text("/proc/stat", &buf[0], sizeof(buf) as isize, &s) || s.n < 4)
+        return false;
+    s = s.from(3);  // "cpu"
+    c.user = next_int(&s);
+    c.nice = next_int(&s);
+    c.sys = next_int(&s);
+    c.idle = next_int(&s);
+    c.iowait = next_int(&s);
+    c.irq = next_int(&s);
+    c.softirq = next_int(&s);
+    c.steal = next_int(&s);
+    true
+}
+
+pub fn bool read_mem_info(*MemInfo m) {
+    [4096]u8 buf;
+    Str all, line;
+    if (!read_text("/proc/meminfo", &buf[0], sizeof(buf) as isize, &all))
+        return false;
+    Lines lines(all, '\n');
+    while lines.next(&line) {
+        isize colon = line.find_byte(':', 0);
+        if (colon < 0)
+            continue;
+        Str key = line.slice(0, colon), rest = line.from(colon + 1);
+        i64 v = next_int(&rest);
+        if (key.eq_c("MemTotal"))
+            m.total = v;
+        else if (key.eq_c("MemFree"))
+            m.free = v;
+        else if (key.eq_c("MemAvailable"))
+            m.avail = v;
+        else if (key.eq_c("Buffers"))
+            m.buffers = v;
+        else if (key.eq_c("Cached"))
+            m.cached = v;
+        else if (key.eq_c("SwapTotal"))
+            m.swap_total = v;
+        else if (key.eq_c("SwapFree"))
+            m.swap_free = v;
+    }
+    true
+}
+
+// seconds since boot
+pub fn i64 read_uptime() {
+    [128]u8 buf;
+    Str s;
+    if (read_text("/proc/uptime", &buf[0], sizeof(buf) as isize, &s)) next_int(&s) else 0
+}
+
+// the load averages of 1, 5 and 15 minutes as text; false where the system has none
+pub fn bool read_load(*String out) {
+    [128]u8 buf;
+    Str s;
+    if (!read_text("/proc/loadavg", &buf[0], sizeof(buf) as isize, &s))
+        return false;
+    isize end = 0;
+    for (i32 k = 0; k < 3 && end >= 0; k += 1)
+        end = s.find_byte(' ', if (k == 0) 0 else end + 1);
+    out.assign(if (end < 0) s else s.slice(0, end));
+    true
+}

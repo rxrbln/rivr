@@ -49,4 +49,23 @@ while [ $i -lt 30 ]; do printf 'äö日'; i=$((i+1)); done > "$d/wide"
 $PROG -S "$d/wide"
 echo "-- exit $?"
 
+# keys to a terminal of 4 lines by 20 columns; ESC as ~, CR as $, from the first screen on
+term() {
+    printf '== %s\n' "$1"
+    printf '%s' "$2" | LESS_F="$d/color" LESS_O="$3" script -qec \
+        'stty rows 4 cols 20 -onlcr; $PROG -X $LESS_O "$LESS_F"' /dev/null | sed "s|$d/||g" |
+        tr '\033\r' '~$' | sed -n '/?25l/,$p' | sed '1s/.*?25l//'
+    echo
+}
+printf '\033[31mred\033[0m line \033[1;44mblue\033[m\ttab, too long\n' > "$d/color"
+printf 'a\001b \033[2Jno color\n\033[32mgr\033[1meen\033[m\nlast\n' >> "$d/color"
+term "colors -R" q -R
+term "without" q
+term "a search beside colors" "/green
+q" -R
+term "from column 8" lq "-R -S"
+# (U+009B and a byte that is no UTF-8, both the start of a sequence to some terminals)
+printf 'a\302\23331mb\23331mc\n' > "$d/color"
+term "control characters of 8 bits" q -R
+
 rm -rf "$d"

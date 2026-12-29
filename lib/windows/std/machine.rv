@@ -1,0 +1,61 @@
+// rivr - std.machine on Windows: processor time, memory and uptime
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std.string;
+
+// since boot, in hundredths of a second over all processors
+pub struct CpuTimes {
+    i64 user, nice, sys, idle, iowait, irq, softirq, steal;
+
+    fn i64 total() return user + nice + sys + idle + iowait + irq + softirq + steal;
+}
+
+// in KiB
+pub struct MemInfo {
+    i64 total, free, avail, buffers, cached, swap_total, swap_free;
+}
+
+// the system counts time in 100 ns
+pub const i64 PER_TICK = 100000;
+
+pub fn bool read_cpu_times(*CpuTimes c) {
+    i64 idle = 0, kernel = 0, user = 0;
+    if ((syscall("kernel32.dll!GetSystemTimes", &idle, &kernel, &user) as u32) == 0)
+        return false;
+    c.user = user / PER_TICK;
+    c.idle = idle / PER_TICK;
+    c.sys = (kernel - idle) / PER_TICK;  // the idle time is the kernel's too
+    true
+}
+
+// MEMORYSTATUSEX
+struct MemoryStatus {
+    u32 length, load;
+    u64 total_phys, avail_phys, total_page, avail_page, total_virtual, avail_virtual, extended;
+}
+
+pub fn bool read_mem_info(*MemInfo m) {
+    MemoryStatus s = { .length = sizeof(MemoryStatus) as u32 };
+    if ((syscall("kernel32.dll!GlobalMemoryStatusEx", &s) as u32) == 0)
+        return false;
+    m.total = (s.total_phys / 1024) as i64;
+    m.free = (s.avail_phys / 1024) as i64;
+    m.avail = m.free;
+    // the page file's numbers are of all that can be committed, memory with it
+    m.swap_total = max((s.total_page / 1024) as i64 - m.total, 0);
+    m.swap_free = min(max((s.avail_page / 1024) as i64 - m.free, 0), m.swap_total);
+    true
+}
+
+// seconds since boot: SYSTEM_TIMEOFDAY_INFORMATION begins with its time and the time now
+pub fn i64 read_uptime() {
+    [6]i64 t;
+    t[0] = t[1] = 0;
+    syscall("ntdll.dll!NtQuerySystemInformation", 3, &t[0], sizeof(t), 0);
+    (t[1] - t[0]) / (100 * PER_TICK)
+}
+
+// the load averages of 1, 5 and 15 minutes as text; false where the system has none
+pub fn bool read_load(*String out) return false;

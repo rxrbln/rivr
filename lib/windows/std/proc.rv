@@ -4,7 +4,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import sys;
+import std;
+import std.machine;
+import std.string;
 import std.sys;
+import std.vector;
 
 pub fn shell_mount_session() {}
 
@@ -61,4 +65,166 @@ pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
     if (wifsignaled(status))
         return 128 + wtermsig(status);
     wexitstatus(status)
+}
+
+// the command interpreter with cmd (null: to type commands into), its standard input, output and
+// errors fds' or a pseudo console's (0 for none), else this program's; returns its process id
+pub fn i64 start_interpreter(*u8 cmd, **u8 envp, *i32 fds, i64 console) {
+    const bool OLD = OS_VERSION < 0x0500;
+    *u8 sh = getenv(envp, "ComSpec");
+    if (sh == null)
+        sh = if (OLD) "C:\\WINDOWS\\COMMAND.COM" else "C:\\Windows\\System32\\cmd.exe";
+    // cmd.exe takes the text between the first quote and the last as it is
+    String line(if (OLD) "/c " else "/d /s /c \"");
+    if (cmd != null)
+        line.append(cmd);
+    if (!OLD)
+        line.push('"');
+    [3]*u8 argv = [sh, if (cmd == null) null else line.c(), null];
+    __rv_start_program(sh, &argv[0], envp, fds, console as isize, true) as i64
+}
+
+pub fn i64 start_shell(*u8 cmd, **u8 envp, *i32 pipes) {
+    [3]i32 fds = [stdin as i32, pipes[1], pipes[1]];
+    start_interpreter(cmd, envp, &fds[0], 0)
+}
+
+pub fn i64 run_sh(*u8 cmd, **u8 envp) {
+    i64 pid = start_interpreter(cmd, envp, null, 0);
+    i32 status = 0;
+    if (pid < 0 || waitpid(pid, &status, 0) < 0) 127 else wexitstatus(status)
+}
+
+// times in hundredths of a second, start_time since boot; no users, groups and terminals
+pub struct ProcInfo {
+    i64 pid, ppid, pgrp, session, tty_nr, nice, utime, stime, start_time, vsize, rss_k;
+    u32 uid;
+    u8 state;
+    [32]u8 comm;
+}
+
+// the longest name in comm, longer ones are cut
+pub const isize COMM_MAX = 31;
+
+// for sort: ascending process IDs
+pub fn bool proc_pid_less(*ProcInfo a, *ProcInfo b) return a.pid < b.pid;
+
+// SYSTEM_PROCESS_INFORMATION, the times and the parent among its reserved fields, and the
+// SYSTEM_THREAD_INFORMATION that follow it
+struct ProcessEntry {
+    u32 next, threads;
+    [3]i64 reserved;
+    i64 created, user, kernel;
+    u16 name_bytes, name_room;
+    *u16 name;
+    i32 priority;
+    usize id, parent;
+    u32 handles, session;
+    usize key, most_virtual, virtual_size;
+    u32 faults;
+    usize most_resident, resident;
+    [4]usize pool;
+    [3]usize paged;
+    [6]i64 io;
+}
+
+struct ThreadEntry {
+    i64 kernel, user, created;
+    u32 waited;
+    usize start, process, thread;
+    i32 priority, base;
+    u32 switches, state, reason;
+}
+
+const u32 THREAD_RUNNING = 2;
+const i32 STATUS_INFO_LENGTH_MISMATCH = 0xc0000004 as i32;
+
+pub fn bool list_procs(*Vec<ProcInfo> out) {
+    [6]i64 now;
+    now[0] = 0;
+    syscall("ntdll.dll!NtQuerySystemInformation", 3, &now[0], sizeof(now), 0);
+    *u8 text = null;
+    i32 status = STATUS_INFO_LENGTH_MISMATCH;
+    for (isize room = 1 << 18; status == STATUS_INFO_LENGTH_MISMATCH; room *= 2) {
+        free(text);
+        text = alloc(room as i64);
+        if (text == null)
+            return false;
+        status = syscall("ntdll.dll!NtQuerySystemInformation", 5, text, room, 0) as i32;
+    }
+    defer free(text);
+    if (status < 0)
+        return false;
+    for (*ProcessEntry e = text as *ProcessEntry;; e = &(e as *u8)[e.next as isize] as *ProcessEntry) {
+        // not the time without work, process 0
+        if e.id != 0 {
+            ProcInfo p = { .pid = e.id as i64, .ppid = e.parent as i64, .pgrp = e.id as i64 };
+            p.session = e.session as i64;
+            p.utime = e.user / PER_TICK;
+            p.stime = e.kernel / PER_TICK;
+            p.start_time = max(e.created - now[0], 0) / PER_TICK;
+            p.vsize = e.virtual_size as i64;
+            p.rss_k = (e.resident / 1024) as i64;
+            p.state = 'S';
+            *ThreadEntry t = &e[1] as *ThreadEntry;
+            for (u32 k = 0; k < e.threads; k += 1)
+                if (t[k as isize].state == THREAD_RUNNING)
+                    p.state = 'R';
+            [3 * 260]u8 name;
+            isize n = syscall("kernel32.dll!WideCharToMultiByte", 65001, 0, e.name,
+                e.name_bytes / 2, &name[0], sizeof(name), 0, 0) as isize;
+            n = min(n, COMM_MAX);
+            while (n > 0 && n < sizeof(name) as isize && (name[n] & 0xc0) == 0x80)
+                n -= 1;  // no part of a character
+            mem_copy(&p.comm[0], &name[0], n);
+            out.push(p);
+        }
+        if (e.next == 0)
+            break;
+    }
+    true
+}
+
+pub fn bool read_proc_info(i64 pid, *ProcInfo out) {
+    Vec<ProcInfo> all;
+    if (!list_procs(&all))
+        return false;
+    for (isize i = 0; i < all.len(); i += 1) {
+        if all.at(i).pid == pid {
+            *out = *all.at(i);
+            return true;
+        }
+    }
+    false
+}
+
+// (Windows tells it from 8.1 on)
+pub fn bool read_proc_cmdline(i64 pid, *String out) {
+    out.clear();
+    // PROCESS_QUERY_LIMITED_INFORMATION
+    i64 process = syscall("kernel32.dll!OpenProcess", 0x1000, 0, pid);
+    if (process == 0)
+        return false;
+    defer syscall("kernel32.dll!CloseHandle", process);
+    u32 room = 0;
+    syscall("ntdll.dll!NtQueryInformationProcess", process, 60, 0, 0, &room);
+    if (room < sizeof(CommandLine) as u32)
+        return false;
+    *CommandLine line = alloc(room as i64) as *CommandLine;
+    if (line == null)
+        return false;
+    defer free(line as *u8);
+    if (syscall("ntdll.dll!NtQueryInformationProcess", process, 60, line, room, 0) as i32 < 0)
+        return false;
+    isize units = line.bytes as isize / 2;
+    out.reserve(3 * units + 1);
+    out.set_len(syscall("kernel32.dll!WideCharToMultiByte", 65001, 0, line.text, units, out.c(),
+        3 * units, 0, 0) as i32 as isize);
+    out.len() > 0
+}
+
+// UNICODE_STRING, its text behind it
+struct CommandLine {
+    u16 bytes, room;
+    *u16 text;
 }

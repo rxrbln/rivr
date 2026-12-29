@@ -13,6 +13,14 @@ import std.termios;
 import std.utf8;
 import std.vector;
 
+struct Opts {
+    bool line_nums, chop, raw, ignore_case, squeeze, quit_eof, quit_one, no_init;
+    i64 num_lines;
+    *u8 init_pat;
+}
+
+Opts o;
+
 struct Line {
     isize off, len;
 }
@@ -82,22 +90,47 @@ fn isize find_in_line(Str line, Str pat, isize from, bool icase) {
     -1
 }
 
+// the length of a color sequence at p with -R, else 0
+fn isize color_sequence(*u8 p, isize n) {
+    if (!o.raw || n < 3 || p[0] != 27 || p[1] != '[')
+        return 0;
+    isize i = 2;
+    while (i < n && p[i] >= '0' && p[i] <= ';')
+        i += 1;
+    if (i < n && p[i] == 'm') i + 1 else 0
+}
+
+// a line without its color sequences, in room if it has any
+fn Str visible(Str line, *String room) {
+    if (!o.raw || line.find_byte(27, 0) < 0)
+        return line;
+    room.clear();
+    for (isize i = 0; i < line.n;) {
+        isize k = color_sequence(&line.p[i], line.n - i);
+        if (k == 0)
+            room.push(line.p[i]);
+        i += max(k, 1);
+    }
+    room.view()
+}
+
 fn isize search_lines(*Doc d, isize from, Str pat, bool forward, bool icase) {
     if (pat.n == 0 || d.lines.len() == 0)
         return -1;
     *u8 p = d.buf.c();
+    String room;
     if forward {
         for (isize i = from; i < d.lines.len(); i += 1) {
             Line ln = d.lines.data()[i];
             Str s(&p[ln.off], ln.len);
-            if (find_in_line(s, pat, 0, icase) >= 0)
+            if (find_in_line(visible(s, &room), pat, 0, icase) >= 0)
                 return i;
         }
     } else {
         for (isize i = from; i >= 0; i -= 1) {
             Line ln = d.lines.data()[i];
             Str s(&p[ln.off], ln.len);
-            if (find_in_line(s, pat, 0, icase) >= 0)
+            if (find_in_line(visible(s, &room), pat, 0, icase) >= 0)
                 return i;
         }
     }
@@ -116,6 +149,53 @@ fn isize fitting(*u8 p, isize n, isize cols) {
         i += k;
     }
     i
+}
+
+// a line from a column on, avail columns of it; what pat finds in reverse, control characters as ^X
+// but with -R the colors
+fn draw_line(*String out, Str line, isize from, isize avail, Str pat, bool icase) {
+    String room;
+    Str text = visible(line, &room);
+    isize at = 0, col = 0, hit = find_in_line(text, pat, 0, icase);
+    bool colors = false;
+    for (isize i = 0; i < line.n;) {
+        isize k = color_sequence(&line.p[i], line.n - i);
+        if k > 0 {
+            colors = true;
+            out.append(line.slice(i, i + k));
+            // which may end the reverse of a hit
+            if (hit >= 0 && at > hit)
+                out.append(TERM_REV_ON);
+            i += k;
+            continue;
+        }
+        u32 c = 0;
+        k = utf8_decode(&line.p[i], line.n - i, &c);
+        bool control = c < ' ' || c == 0x7f;
+        // no character, or a control character of 8 bits
+        bool bad = c == UTF8_BAD || (c >= 0x80 && c < 0xa0);
+        isize width = if (c == '\t') 8 - (col & 7) else if (control) 2 else utf8_width(c);
+        if (col + width > from + avail)
+            break;
+        if (at == hit)
+            out.append(TERM_REV_ON);
+        if col >= from && !control {
+            out.append(if (bad) Str("\xef\xbf\xbd") else line.slice(i, i + k));
+        } else if col + width > from {
+            // a tab, or what is left of a character that begins before the first column
+            for (isize j = max(col, from); j < col + width; j += 1)
+                out.push(if (c == '\t' || !control) ' ' else if (j == col) '^' else c as u8 ^ 64);
+        }
+        i += k;
+        at += k;
+        col += width;
+        if hit >= 0 && at >= hit + pat.n {
+            out.append(TERM_REV_OFF);
+            hit = find_in_line(text, pat, at, icase);
+        }
+    }
+    if (colors || (hit >= 0 && at > hit))
+        out.append(TERM_SGR_RESET);
 }
 
 fn draw_screen(*Doc d, isize top, isize hscroll, isize rows, isize cols, bool line_nums, bool chop,
@@ -141,29 +221,8 @@ fn draw_screen(*Doc d, isize top, isize hscroll, isize rows, isize cols, bool li
                 avail = 1;
         }
         Line ln = d.lines.data()[idx];
-        isize start = if (chop && hscroll > 0) fitting(&p[ln.off], ln.len, hscroll) else 0;
-        if start < ln.len {
-            isize show = fitting(&p[ln.off + start], ln.len - start, avail);
-            Str s(&p[ln.off + start], show);
-            if pat.n > 0 {
-                isize cur = 0;
-                while cur < s.n {
-                    isize hit = find_in_line(s, pat, cur, icase);
-                    if hit < 0 {
-                        out.append(s.from(cur));
-                        break;
-                    }
-                    if (hit > cur)
-                        out.append(s.slice(cur, hit));
-                    out.append(TERM_REV_ON);
-                    out.append(s.slice(hit, hit + pat.n));
-                    out.append(TERM_SGR_RESET);
-                    cur = hit + pat.n;
-                }
-            } else {
-                out.append(s);
-            }
-        }
+        Str line(&p[ln.off], ln.len);
+        draw_line(&out, line, if (chop) hscroll else 0, avail, pat, icase);
         out.append("\r\n");
     }
 
@@ -240,18 +299,12 @@ fn dump_plain(*Doc d, isize start_line, bool line_nums, bool chop, isize cols) {
     bw.flush();
 }
 
-struct Opts {
-    bool line_nums, chop, ignore_case, squeeze, quit_eof, quit_one, no_init;
-    i64 num_lines;
-    *u8 init_pat;
-}
-
-Opts o;
-
 const []Opt OPTS = [
     { 'N', "LINE-NUMBERS", null, Kind.Flag, { .flag = &o.line_nums }, "display line numbers" },
     { 'S', "chop-long-lines", null, Kind.Flag, { .flag = &o.chop },
     "chop long lines instead of wrapping" },
+    { 'R', "RAW-CONTROL-CHARS", null, Kind.Flag, { .flag = &o.raw },
+    "show color sequences as colors, not as ^[" },
     { 'i', "ignore-case", null, Kind.Flag, { .flag = &o.ignore_case },
     "ignore case in searches that do not contain uppercase" },
     { 's', "squeeze-blank-lines", null, Kind.Flag, { .flag = &o.squeeze },
