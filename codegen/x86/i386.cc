@@ -13,11 +13,11 @@ void X86::init32() {
   m32 = true;
   name = krnl ? "i386-krnl" : "i386";
   // set_thread_area of a free entry, a segment of all pages, its selector to gs
-  if (!krnl && !pe && !dos)
+  if (!pe && !dos)
     tls = {R"RIVR([4]u32 seg = [0xffffffff, tp as u32, 0xfffff, 0x51];
 syscall(243, &seg);
 asm volatile(0x8e, 0xe8 : : "eax"(seg[0] * 8 + 3));)RIVR",
-           192, -1};
+           krnl ? 0u : 192u, -1};
   if (pe)
     tls.get = "asm(0x64, 0xa1, 0x2c, 0, 0, 0 : \"eax\"(tp));\ntp = (tp as *usize)[*index];";  // mov eax, fs:[0x2c]
   is64 = false;

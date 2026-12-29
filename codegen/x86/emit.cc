@@ -139,9 +139,12 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   ri.needsDisp.set(RBP);
   for (u32 r : {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11})
     (windows && (r == RSI || r == RDI) ? ri.calleeSaved : ri.callerSaved).set(r);
+  // arch_prctl(ARCH_SET_FS, tp), with the bit of x32's system calls
+  if (!windows && !macos)
+    tls = {ilp32 ? "syscall(0x4000009e, 0x1002, tp);" : "syscall(158, 0x1002, tp);", krnl ? 0u : ilp32 ? 0x40000009u
+                                                                                                       : 9u,
+           -1};
   if (!windows && !macos && !krnl) {
-    // arch_prctl(ARCH_SET_FS, tp), with the bit of x32's system calls
-    tls = {ilp32 ? "syscall(0x4000009e, 0x1002, tp);" : "syscall(158, 0x1002, tp);", ilp32 ? 0x40000009u : 9u, -1};
     ri.localRegs = ri.callerSaved;
     ri.directCall = P_CALL;
     ri.entry = P_ENTRY;

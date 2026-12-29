@@ -731,6 +731,8 @@ fn usize __rv_tp_aligned(*u32 index) {
 )RIVR");
     return;
   }
+  if (!t.start())
+    return;
   s.put(R"RIVR(
 fn __rv_tls_start(*usize sp) {
     // behind argv and the environment

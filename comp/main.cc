@@ -21,10 +21,11 @@ static void usage() {
           "  -o FILE       output executable (default a.out), object or shared object\n"
           "  -I DIR        look for imports (import a.b; is a/b.rv) in DIR, after the\n"
           "                importing file's directory and before the default lib/;\n"
-          "                for C sources the headers\n"
+          "                for C sources the headers; -isystem DIR: after those\n"
           "  -D NAME[=V]   C sources: define a macro (1 without V); -U NAME undefines one\n"
           "  -include FILE C sources: pre-include FILE before each input\n"
           "  -x c|c++      treat inputs (including '-' for stdin) as C or C++ sources\n"
+          "  -ffreestanding  C sources: no hosted implementation (__STDC_HOSTED__ is 0)\n"
           "  -std=STD      C or C++ dialect (c89/c99/c11/c17/c23, c++11 to c++23, gnu*)\n"
           "  -c            relocatable ELF object (default FILE.o of the first input);\n"
           "                all functions are exported, main is optional\n"
@@ -203,7 +204,7 @@ extern "C"
   const char* host = hostTarget();
   cli.target = host ? host : "rv64";
   std::string_view listing;
-  bool haveBase = false;
+  bool haveBase = false, freestanding = false;
   u64 base = 0;
   auto& out = cli.out;
   auto& target = cli.target;
@@ -317,6 +318,7 @@ extern "C"
       {"-Os", CK_OPT, 2, 1, 0},
       {"-Oz", CK_OPT, 2, 2, 0},
   };
+  Vec<const char*> systemDirs;
   for (int i = 1; i < argc; i++) {
     std::string_view a = argv[i];
     auto need = [&](const char* flag) -> const char* {
@@ -362,6 +364,11 @@ extern "C"
         return 1;
       puts(host);
       return 0;
+    } else if (a == "-isystem")
+      systemDirs.push(need("-isystem"));
+    else if (a == "-ffreestanding") {
+      opt.defines.push("__STDC_HOSTED__=0");
+      freestanding = true;
     } else if (a == "-I")
       opt.importDirs.push(need("-I"));
     else if (a.size() > 2 && svSub(a, 0, 2) == "-I")
@@ -501,6 +508,8 @@ extern "C"
     } else
       inputs.push(argv[i]);
   }
+  for (const char* d : systemDirs)
+    opt.importDirs.push(d);
   if (listing.empty() && !inputs.n)
     usage();
   if (!listing.empty() && (inputs.n || out))
@@ -675,7 +684,7 @@ extern "C"
     }
     return r;
   };
-  opt.startStub = (!jit || T->hunk) && !shared;
+  opt.startStub = (!jit || T->hunk) && !shared && !(object && freestanding);  // there main is any function
   opt.object = object;
   opt.shared = shared;
   if (T->macho && needed.n && !T->is64)

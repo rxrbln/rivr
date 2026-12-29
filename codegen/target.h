@@ -165,7 +165,7 @@ struct Target : TargetCost, ObjTarget {
   bool jit = false;  // for JitImage: thread-local variables in blocks of its own on every system
   // no threads: thread-local variables are ordinary ones
   bool oneThread() const { return dos || hunk; }
-  bool threadLocals() const { return oneThread() || tls.any() || macho; }
+  bool threadLocals() const { return oneThread() || (tls.any() && (object || tls.start())) || macho; }
   // --- register file and codegen hooks ---
   const u64* impOpBits = nullptr;  // opcodes 0..511 with implicit operands (non-set: explicit m.r[] only)
   RegInfo ri;
@@ -342,6 +342,7 @@ inline InstOpsView instOperandsView(Target& T, const MFunc& f, const MInst& m, V
 
 Target* targetRV64();
 Target* targetRV64Krnl();
+Target* targetRV32Krnl();
 Target* targetRV32();
 Target* targetARM64();
 Target* targetARM64MacOS();

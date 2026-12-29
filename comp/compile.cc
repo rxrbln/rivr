@@ -2857,7 +2857,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     pgoApply(M, opt.profileUse);
   if (M.emitEhFrame && !opt.object && !T.pe && !T.macho && (opt.shared || opt.dynamic || opt.libc))
     registerFrames(M, opt.shared);
-  if (M.hasMain && !opt.shared && !cRuntime(M, T, opt)) {
+  if (M.hasMain && !opt.shared && (opt.startStub || !opt.object) && !cRuntime(M, T, opt)) {
     bool libc = opt.libc && !T.pe && !(T.macho && T.jit);
     wrapMain(M, libc, libc && opt.dynamic && opt.startStub);
   }
@@ -2872,8 +2872,11 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
       M.tlsBlock = (i32)helperFunc(M, "__rv_tp");
     if (T.pe)
       M.tlsDesc = (i32)tlsIndex(M, true);
-    else if (opt.startStub && M.hasMain && !opt.shared && !opt.libc && !opt.dynamic)
+    else if (opt.startStub && M.hasMain && !opt.shared && !opt.libc && !opt.dynamic) {
+      if (!T.tls.start())
+        fatal("thread-local variables in an object with a start code (without -ffreestanding) are not supported on target '%s'", T.name);
       tlsMain(M);
+    }
   }
   if (opt.shared && T.pe)
     dllHooks(M, o);

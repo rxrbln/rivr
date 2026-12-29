@@ -261,8 +261,10 @@ enum ElfMachine : u16 {
 // its end, the pointer bias bytes behind the block's start or at that end
 struct TlsAbi {
   bool any() const { return set || get; }
-  // the statement that sets the thread pointer to tp and mmap's number and flags, for the setup
-  // of programs without a C library (preludeTls)
+  // whether programs without a C library set it up; otherwise it is for objects only (krnl)
+  bool start() const { return mmap || !set; }
+  // the statement that sets the thread pointer to tp and mmap's number (0: none) and flags, for that
+  // setup (preludeTls)
   const char* set = nullptr;
   u32 mmap = 0;
   i8 head = 0;

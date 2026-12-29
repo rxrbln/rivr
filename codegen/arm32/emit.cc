@@ -86,8 +86,7 @@ ARM32::ARM32(bool krnl) : krnl(krnl) {
   trap = 0xe7f000f0;  // udf #0
   trapBytes = 4;
   name = krnl ? "arm-krnl" : "arm";
-  if (!krnl)
-    tls = {"syscall(0xf0005, tp);", 192, 8};
+  tls = {"syscall(0xf0005, tp);", krnl ? 0u : 192u, 8};
   is64 = false;
   elfMachine = 40;        // EM_ARM
   elfFlags = 0x05000400;  // EABI version 5, hard-float

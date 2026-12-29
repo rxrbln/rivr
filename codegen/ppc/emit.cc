@@ -136,9 +136,9 @@ PPC::PPC(bool be, bool word32, bool krnl, bool macos) : w32(word32), krnl(krnl) 
   addRange(RC_VEC, V0 + 2, V0 + 19, false, true, 1);
   addRange(RC_VEC, V0 + 20, V0 + 31, false, true, -1);
   setScratch(RC_VEC, V0, V0 + 1, 3);
+  if (!macos)
+    tls = {w32 ? "asm volatile(0x7c621b78 as u32 : : \"r3\"(tp));" : "asm volatile(0x7c6d1b78 as u32 : : \"r3\"(tp));", krnl ? 0u : 90u, 0, 0x7000};  // mr r2 (r13), r3
   if (!krnl) {
-    if (!macos)
-      tls = {w32 ? "asm volatile(0x7c621b78 as u32 : : \"r3\"(tp));" : "asm volatile(0x7c6d1b78 as u32 : : \"r3\"(tp));", 90, 0, 0x7000};  // mr r2 (r13), r3
     // r0 is the emitter's scratch; r11-r12 are ri.scratch / ELFv2 TOC
     setRange(ri.localRegs, R3, R3 + 7);
     setRange(ri.localRegs, F0 + 1, F0 + 13);

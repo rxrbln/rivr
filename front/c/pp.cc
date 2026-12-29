@@ -2275,8 +2275,10 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   } else if (i16) {
     def("__ELF__");
   } else {
-    for (const char* s : {"__linux__", "__linux", "__unix__", "__unix", "__ELF__", "__gnu_linux__"})
+    for (const char* s : {"__unix__", "__unix", "__ELF__"})
       def(s);
+    if (n.find("-krnl") == std::string_view::npos)
+      def("__linux__"), def("__linux"), def("__gnu_linux__");
     // glibc renames functions by these where the compiler is none it knows
     def("__REDIRECT(name,proto,alias)", "name proto __asm__(#alias)");
     def("__ASMNAME(cname)", "cname");

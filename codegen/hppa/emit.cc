@@ -237,8 +237,8 @@ HPPA::HPPA(bool wide, bool k) : w64(wide), krnl(k) {
   dwarfSP = SP;
   dwarfRA = RP;
   cc = w64 ? CC_PA64 : CC_PA32;
-  if (!w64 && !krnl)  // ble 0xe0(%sr2, %r0): the kernel's gateway page; nop
-    tls = {"asm volatile(0xe40081c0 as u32, 0x08000240 as u32 : : \"r26\"(tp) : \"r31\");", 90, 8, 0, 18};
+  if (!w64)  // ble 0xe0(%sr2, %r0): the kernel's gateway page; nop
+    tls = {"asm volatile(0xe40081c0 as u32, 0x08000240 as u32 : : \"r26\"(tp) : \"r31\");", krnl ? 0u : 90u, 8, 0, 18};
   // bl's 17-bit word displacement, less the pc's 8 and a stub's own way
   // (hppa64: b,l reaches 8 MB but writes rp, tail calls are bl)
   callReach = 262144 - 64;

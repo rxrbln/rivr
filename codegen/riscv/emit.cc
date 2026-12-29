@@ -303,8 +303,7 @@ RISCV::RISCV(bool rv64, bool krnl) : w64(rv64), krnl(krnl) {
   frameEdges = saveApart = true;
   trap = 0x00100073;  // ebreak
   trapBytes = 4;
-  name = krnl ? "rv64-krnl" : w64 ? "rv64"
-                                  : "rv32";
+  name = w64 ? (krnl ? "rv64-krnl" : "rv64") : (krnl ? "rv32-krnl" : "rv32");
   is64 = w64;
   dwarfSP = SP;
   dwarfRA = RA;
@@ -335,7 +334,8 @@ RISCV::RISCV(bool rv64, bool krnl) : w64(rv64), krnl(krnl) {
   pageSize = 4096;
   prefetchAhead = 256;  // Zicbop: four 64-byte blocks ahead
   prefetchLine = 64;
-  baseAddr = krnl ? 0x1000000000ull : 0x10000;
+  baseAddr = !krnl ? 0x10000 : w64 ? 0x1000000000ull
+                                   : 0x10000000;
   schedModel = "generic";
   baseExts = w64 ? "c" : "m,a,f,d,c";  // RV64GC, RV32GC
   if (!w64) {
@@ -351,8 +351,8 @@ RISCV::RISCV(bool rv64, bool krnl) : w64(rv64), krnl(krnl) {
   setRange(ri.calleeSaved, 8, 9);
   ri.ra = RA;
   setRange(ri.calleeSaved, 18, 27);
+  tls = {"asm volatile(0x00050213 as u32 : : \"a0\"(tp));", krnl ? 0u : 222u, 0};  // mv tp, a0
   if (!krnl) {
-    tls = {"asm volatile(0x00050213 as u32 : : \"a0\"(tp));", 222, 0};  // mv tp, a0
     // T0-T1 are ri.scratch and T2 is the emitter's scratch register
     setRange(ri.localRegs, A0, A0 + 7);
     setRange(ri.localRegs, T3, T6);
@@ -1464,23 +1464,24 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put32(o.text, encU(0x17, GP, 0));
     put32(o.text, encI(0x13, 0, GP, GP, 0));
   }
+  const u32 W = w64 ? 8 : 4, f3 = w64 ? 3 : 2;  // a word, of ld and sd or lw and sw
+  if (args) {
+    put32(o.text, encI(0x03, f3, A0, SP, 0));     // argc
+    put32(o.text, encI(0x13, 0, A0 + 1, SP, W));  // argv
+  }
   if (krnl) {
-    if (args) {
-      put32(o.text, encI(0x03, 3, A0, SP, 0));      // ld a0, 0(sp): argc
-      put32(o.text, encI(0x13, 0, A0 + 1, SP, 8));  // addi a1, sp, 8: argv
-    }
     o.relocs.push(Reloc{o.text.n, REL_PCREL_PAIR, RS_FUNC, mainIdx, 0});
     put32(o.text, encU(0x17, RA, 0));
     put32(o.text, encI(0x67, 0, RA, RA, 0));
     put32(o.text, encI(0x13, 0, S0, mainRet ? A0 : ZERO, 0));  // s0 = exit code
     // Allocate & zero 64-byte aligned 1344-byte abi::IoRing on sp, submit kExit (opcode=5)
-    static constexpr u32 krnlExit[] = {
+    const u32 krnlExit[] = {
         encI(0x13, 7, SP, SP, -64),
         encI(0x13, 0, SP, SP, -1344),
         encI(0x13, 0, T0, SP, 0),
         encI(0x13, 0, T1, SP, 1344),
-        encS(0x23, 3, T0, ZERO, 0),
-        encI(0x13, 0, T0, T0, 8),
+        encS(0x23, f3, T0, ZERO, 0),
+        encI(0x13, 0, T0, T0, W),
         encB(1, T0, T1, -8),
         encI(0x13, 0, T0, ZERO, 1),
         encS(0x23, 2, SP, T0, 4),
@@ -1499,10 +1500,6 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     };
     putWords(o.text, krnlExit);
     return;
-  }
-  if (args) {
-    put32(o.text, encI(0x03, w64 ? 3 : 2, A0, SP, 0));      // ld or lw a0, 0(sp): argc
-    put32(o.text, encI(0x13, 0, A0 + 1, SP, w64 ? 8 : 4));  // addi a1, sp, 8 or 4: argv
   }
   o.relocs.push(Reloc{o.text.n, REL_PCREL_PAIR, RS_FUNC, mainIdx, 0});
   put32(o.text, encU(0x17, RA, 0));
@@ -1563,6 +1560,7 @@ u8 RISCV::symKind(u16 op) {
 Target* targetRV64() { return new riscv::RISCV(true); }
 Target* targetRV64Krnl() { return new riscv::RISCV(true, true); }
 Target* targetRV32() { return new riscv::RISCV(false); }
+Target* targetRV32Krnl() { return new riscv::RISCV(false, true); }
 
 // auipc+jalr calls are one R_RISCV_CALL_PLT; data pairs refer to the auipc
 void riscv::RISCV::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {

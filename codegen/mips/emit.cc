@@ -134,10 +134,12 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   static constexpr u8 n64o[] = {1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21, 19, 18, 17, 16, 15, 14, 13, 12, 2, 0,
                                 24, 25, 26, 27, 28, 29, 30, 31};
   initRegs(RC_FP, n64 ? n64o : o32, n64 ? countof(n64o) : countof(o32), F0, F0 + (n64 ? 22 : 16), F0 + (n64 ? 23 : 18), 3);
+  // set_thread_area; rdhwr $3, $29 (the register the kernel's emulation of it is fast with)
+  tls = {n64 ? "syscall(5242, tp);" : "syscall(4283, tp);", krnl ? 0u : n64 ? 5009u
+                                                                            : 4090u,
+         0, 0x7000, 0x802,
+         "asm volatile(0x7c03e83b as u32 : \"$3\"(tp));"};
   if (!krnl) {
-    // set_thread_area; rdhwr $3, $29 (the register the kernel's emulation of it is fast with)
-    tls = {n64 ? "syscall(5242, tp);" : "syscall(4283, tp);", n64 ? 5009u : 4090u, 0, 0x7000, 0x802,
-           "asm volatile(0x7c03e83b as u32 : \"$3\"(tp));"};
     // $1 (at) is emitter scratch; t8-t9 are ri.scratch / PIC call target
     setRange(ri.localRegs, 2, 15);
     if (n64)

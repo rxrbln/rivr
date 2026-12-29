@@ -96,8 +96,8 @@ Alpha::Alpha(bool krnl) : krnl(krnl) {
   dwarfRA = RA;
   abiExt = ABI_EXT_SEXT32;
   cc = CC_ALPHA;
-  if (!krnl)  // call_pal wruniq, rduniq
-    tls = {"asm volatile(0x9f as u32 : : \"a0\"(tp));", 71, 16, 0, 18, "asm volatile(0x9e as u32 : \"v0\"(tp));"};
+  // call_pal wruniq, rduniq
+  tls = {"asm volatile(0x9f as u32 : : \"a0\"(tp));", krnl ? 0u : 71u, 16, 0, 18, "asm volatile(0x9e as u32 : \"v0\"(tp));"};
   longDouble = RF_QUAD;
   shAdd = shSub = 0xc;                                                                          // s4addq, s8addq, s4subq, s8subq
   features = FT_PREFETCH_OP | FT_ATOMIC | FT_MUL | FT_SELECT | FT_FMINMAX | FT_FDIV | FT_ANDN;  // EV56: no division, FIX adds sqrt and register moves

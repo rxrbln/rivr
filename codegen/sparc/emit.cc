@@ -83,8 +83,7 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64 || krnl), krnl(krnl) {
   dwarfSP = SP;
   dwarfRA = O7;
   cfaEntry = v9 ? (i32)BIAS64 : 0;
-  if (!krnl)
-    tls = {"asm volatile(0x8e100008 as u32 : : \"o0\"(tp));", 71, -1};  // mov %o0, %g7
+  tls = {"asm volatile(0x8e100008 as u32 : : \"o0\"(tp));", krnl ? 0u : 71u, -1};  // mov %o0, %g7
   regStack = true;
   // scheduled for the UltraSPARC III until UltraSPARC I and II are measured
   // to differ (README.md, CPU models)

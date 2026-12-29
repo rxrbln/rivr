@@ -1542,10 +1542,12 @@ static const auto& targetRegistry() {
       {"rv64", "riscv", targetRV64},
       {"rv64-krnl", "riscv", targetRV64Krnl},
       {"rv32", "riscv", targetRV32},
+      {"rv32-krnl", "riscv", targetRV32Krnl},
 #else
       {"rv64", "riscv", nullptr},
       {"rv64-krnl", "riscv", nullptr},
       {"rv32", "riscv", nullptr},
+      {"rv32-krnl", "riscv", nullptr},
 #endif
 #ifdef RIVR_BACKEND_ARM
       {"arm64", "arm", targetARM64},

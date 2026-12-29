@@ -66,9 +66,8 @@ IA64::IA64(bool krnl) : krnl(krnl) {
   trap = 0;  // a bundle of break 0
   trapBytes = 16;
   name = krnl ? "ia64-krnl" : "ia64";
-  if (!krnl)
-    tls = {"asm volatile(0x1c006801 as u32, 0x00002100 as u32, 0x00000200 as u32, 0x00040000 as u32 : : \"r14\"(tp));",  // mov r13 = r14
-           1151, 16};
+  tls = {"asm volatile(0x1c006801 as u32, 0x00002100 as u32, 0x00000200 as u32, 0x00040000 as u32 : : \"r14\"(tp));",  // mov r13 = r14
+         krnl ? 0u : 1151u, 16};
   elfMachine = 50;  // EM_IA_64
   elfFlags = 0x10;  // EF_IA_64_ABI64
   // the frame table's CFA on the register stack (gdb's numbers): ar.bsp plus the
