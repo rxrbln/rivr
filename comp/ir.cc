@@ -2305,7 +2305,16 @@ void ensureDominators(IRFunc* f) {
           }
       return GRAPH_END;
     };
-    graphDominators(nb, 0, next, [&](u32 v) { return bp[v]->isEhPad; }, f->domIdom);
+    Vec<u8> isTrapTgt;
+    if (f->hasTraps) {
+      isTrapTgt.assign(nb, 0);
+      for (u32 k = 0; k < nb; k++)
+        for (Inst* i : bp[k]->insts)
+          if (!i->dead && (i->op == Op::LoadTrap || i->op == Op::StoreTrap) && i->tgt[0])
+            isTrapTgt[i->tgt[0]->id] = 1;
+    }
+    graphDominators(
+        nb, 0, next, [&](u32 v) { return bp[v]->isEhPad || (isTrapTgt.n && isTrapTgt[v] != 0); }, f->domIdom);
     f->domTree = domScratch.tree;
     for (u32 k = domScratch.post.n; k-- > 0;) {
       f->domOrder[domScratch.post[k]] = (i32)f->rpo.n;
@@ -2841,7 +2850,8 @@ void demoteOverPads(const IRModule& m, IRFunc* f) {
 
 void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
   auto isTerm = [](Op o) {
-    return o == Op::Br || o == Op::CondBr || o == Op::Ret || o == Op::Switch || o == Op::JumpTable || o == Op::CountBr;
+    return o == Op::Br || o == Op::CondBr || o == Op::Ret || o == Op::Switch || o == Op::JumpTable || o == Op::CountBr ||
+           o == Op::PatchJmp;
   };
   auto fail = [&](const char* msg, const Block* b = nullptr, const Inst* i = nullptr) {
     if (i)

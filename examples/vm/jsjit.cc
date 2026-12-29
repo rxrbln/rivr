@@ -591,9 +591,10 @@ struct ArraySlabPool {
       ArrayChunkHdr* h = chunkOf(mem);
       h->bumpUsed = (u32)CHUNK;
       h->hasHeap = 1;
-      for (size_t i = 0; i + 1 < CHUNK; i++)
-        mem[i].nextFree = &mem[i + 1];
-      mem[CHUNK - 1].nextFree = nullptr;
+      for (size_t i = 0; i < CHUNK; i++) {
+        mem[i].flags = 0;
+        mem[i].nextFree = (i + 1 < CHUNK) ? &mem[i + 1] : nullptr;
+      }
       freeList = mem;
     }
     JSArray* a = freeList;
@@ -26852,32 +26853,32 @@ static JSVal js_make_iter_result(JSRuntime* rt, JSVal val, uint64_t done) {
 static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const JSVal* args, uint64_t argc) {
   JSProto* proto = cl->proto;
   auto callRejitted = [&]() -> JSVal {
-    JSVal sbuf[16];
-    std::vector<JSVal> hbuf;
-    JSVal* rptr = sbuf;
+    rt->checkStack();
+    if (rt->callDepth >= 384)
+      rt->throwRangeError("Maximum call stack size exceeded");
+    size_t savedTop = rt->vtop;
     size_t rcnt = 2 + (size_t)argc;
-    if (rcnt > countof(sbuf)) {
-      hbuf.resize(rcnt);
-      rptr = hbuf.data();
-    }
-    rptr[0] = fromPtr(TAG_FUNC, cl);
-    rptr[1] = thisVal;
+    if (savedTop + rcnt > rt->vstack.size())
+      rt->vstack.resize(std::max(rt->vstack.size() * 2, savedTop + rcnt), JS_UNDEF);
+    rt->vstack[savedTop] = fromPtr(TAG_FUNC, cl);
+    rt->vstack[savedTop + 1] = thisVal;
     for (uint64_t i = 0; i < argc; i++)
-      rptr[2 + i] = args[i];
-    GcFrame gf{rt->gcTop, rptr, rcnt};
-    rt->gcTop = &gf;
+      rt->vstack[savedTop + 2 + i] = args[i];
+    rt->vtop = savedTop + rcnt;
     rt->callStack.push_back(proto);
     ++rt->callDepth;
+    JSVal* rptr = &rt->vstack[savedTop];
     JSVal r = proto->jitEntry(rt, asPtr<JSClosure>(rptr[0]), rptr[1], rptr + 2, (u32)argc);
     --rt->callDepth;
     if (!rt->callStack.empty())
       rt->callStack.pop_back();
-    rt->gcTop = gf.prev;
+    rt->vtop = savedTop;
     return r;
   };
   if (__builtin_expect(proto->noHoistObj && proto->jitEntry != nullptr, 0))
     return callRejitted();
   if (__builtin_expect(!proto->noHoistObj && ++proto->hoistBails >= 32u, 0)) {
+    ++rt->jitInvalidEpoch;
     proto->noHoistObj = true;
     proto->jitEntry = nullptr;
     proto->jitFast = nullptr;

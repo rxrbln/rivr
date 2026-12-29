@@ -779,15 +779,15 @@ static int64_t ccJitHelper(int64_t a, int64_t b) {
 static int64_t callCCJit8(void* fn, const int64_t args[8]) {
   int64_t ret;
   // C->JIT trampoline contract on x86-64:
-  // Saves/restores rbx, r12..r15 (rbp preserved by compiler frame), passes args[0..7]
+  // Saves/restores rbp, rbx, r12..r15 (CC_JIT may allocate rbp), passes args[0..7]
   // in rdi, rsi, rdx, rcx, r8, r9, r10, r11, and calls fn with RSP % 16 == 8 at entry.
   __asm__ volatile(
+      "pushq %%rbp\n\t"
       "pushq %%rbx\n\t"
       "pushq %%r12\n\t"
       "pushq %%r13\n\t"
       "pushq %%r14\n\t"
-      "pushq %%r15\n\t"
-      "subq $8, %%rsp\n\t"  // 5 pushes = 40 + 8 = 48 -> RSP 16-byte aligned before call
+      "pushq %%r15\n\t"  // 6 pushes = 48 bytes -> RSP 16-byte aligned before call
       "movq %1, %%rax\n\t"
       "movq %2, %%r15\n\t"
       "movq 0(%%r15), %%rdi\n\t"
@@ -799,12 +799,12 @@ static int64_t callCCJit8(void* fn, const int64_t args[8]) {
       "movq 48(%%r15), %%r10\n\t"
       "movq 56(%%r15), %%r11\n\t"
       "callq *%%rax\n\t"
-      "addq $8, %%rsp\n\t"
       "popq %%r15\n\t"
       "popq %%r14\n\t"
       "popq %%r13\n\t"
       "popq %%r12\n\t"
       "popq %%rbx\n\t"
+      "popq %%rbp\n\t"
       : "=&a"(ret)
       : "r"(fn), "r"(args)
       : "rdi", "rsi", "rdx", "rcx", "r8", "r9", "r10", "r11", "memory", "cc",

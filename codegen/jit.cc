@@ -100,8 +100,10 @@ void enableHostExts(Target& T, bool allowWide) {
   const bool hasPopcnt = (ecx & (1u << 23)) != 0;
   const bool hasOsxsave = (ecx & (1u << 27)) != 0;
   const bool hasAvx = (ecx & (1u << 28)) != 0;
-  const uint32_t c1Avx512 = (1u << 1) | (1u << 20) | (1u << 27) | (1u << 28);
-  const bool hasC1Avx512 = (ecx & c1Avx512) == c1Avx512;
+  // X86::enableExt64("avx2"|"avx512") implies PCLMULQDQ, SSSE3, FMA, SSE4.1, SSE4.2, AVX, F16C, and BMI1.
+  const uint32_t c1Avx2 =
+      (1u << 1) | (1u << 9) | (1u << 12) | (1u << 19) | (1u << 20) | (1u << 27) | (1u << 28) | (1u << 29);
+  const bool hasC1Avx2 = (ecx & c1Avx2) == c1Avx2;
   bool osAvx = false, osAvx512 = false;
   if (hasOsxsave && hasAvx) {
     uint32_t xlo = 0, xhi = 0;
@@ -116,10 +118,10 @@ void enableHostExts(Target& T, bool allowWide) {
     hasBmi1 = (ebx & (1u << 3)) != 0;
     hasBmi2 = (ebx & (1u << 8)) != 0;
     if (osAvx && allowWide) {
-      hasAvx2 = (ebx & (1u << 5)) != 0;
+      hasAvx2 = hasC1Avx2 && hasBmi1 && (ebx & (1u << 5)) != 0;
       const uint32_t b7Avx512 =
           (1u << 3) | (1u << 5) | (1u << 8) | (1u << 16) | (1u << 17) | (1u << 28) | (1u << 30) | (1u << 31);
-      hasAvx512 = hasC1Avx512 && osAvx512 && (ebx & b7Avx512) == b7Avx512;
+      hasAvx512 = hasC1Avx2 && osAvx512 && (ebx & b7Avx512) == b7Avx512;
     }
   }
   uint32_t maxExtLeaf = 0;

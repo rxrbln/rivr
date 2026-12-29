@@ -4248,6 +4248,8 @@ struct Sel : ISel {
           m.aux = extra;
         }
       };
+      if (sz == 1)
+        fatal("x86: VInsertLane with 1-byte lane is not supported");
       if (!isFlt && sz == 2) {
         emit3(PINSRW, d, ra, rb, laneIdx & 7, 0);
       } else if (!isFlt && has41 && (sz == 4 || sz == 8)) {
@@ -4934,10 +4936,20 @@ struct Sel : ISel {
         m.coff = (i32)i->tgt[0]->id;
         put(m);
       } else {
+        u32 startN = cb->insts.n;
         store(i);
-        MInst& m = cb->insts.back();
-        m.flags |= MF_TRAP | MF_VOL;
-        m.coff = (i32)i->tgt[0]->id;
+        for (u32 k = startN; k < cb->insts.n; k++) {
+          MInst& m = cb->insts[k];
+          if (m.msize || m.op == STI32 || m.op == STF || m.op == XST || m.op == MOVDQU_ST) {
+            m.flags |= MF_TRAP | MF_VOL;
+            m.coff = (i32)i->tgt[0]->id;
+          }
+        }
+        if (cb->insts.n > startN && !(cb->insts.back().flags & MF_TRAP)) {
+          MInst& m = cb->insts.back();
+          m.flags |= MF_TRAP | MF_VOL;
+          m.coff = (i32)i->tgt[0]->id;
+        }
       }
       break;
     case ::Op::Prefetch: {

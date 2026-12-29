@@ -515,11 +515,13 @@ private:
         res->exports = std::move(job->exports);
         StrBuf err;
         JitCompileGuard guard;
-        if (jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, &cache))
+        if (jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, &cache)) {
+          res->obj.ir = nullptr;
           for (auto& ex : res->exports)
             ex.ptr = res->img.lookup(res->obj, ex.name.c_str());
-        else
+        } else {
           res.reset();
+        }
       }
       {
         std::lock_guard<std::mutex> lk(mu_);

@@ -39659,11 +39659,22 @@ struct JvmJit {
                  op == 0xc6 || op == 0xc7 || (op >= 0xac && op <= 0xb0)) {
         if (spPop())
           return false;
+        if ((op >= 0x99 && op <= 0x9e) || op == 0xc6 || op == 0xc7) {
+          // Do not allow the specialized lambda to escape onto a conditional branch target stack.
+          for (uint8_t v : spStk)
+            if (v)
+              return false;
+        }
         if (op == 0xbf || (op >= 0xac && op <= 0xb0))
           spStk.clear();
       } else if (op == 0xb5 || (op >= 0x9f && op <= 0xa6)) {
         if (spPop() || spPop())
           return false;
+        if (op >= 0x9f && op <= 0xa6) {
+          for (uint8_t v : spStk)
+            if (v)
+              return false;
+        }
       } else if (op == 0xa7 || op == 0xc8 || op == 0xb1) {
         for (uint8_t v : spStk)
           if (v)

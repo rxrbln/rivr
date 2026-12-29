@@ -107,7 +107,7 @@ static thread_local ConstCache optConstCache;
 }  // namespace
 
 Opt::Opt(IRModule& m, IRFunc* fn) : M(m), f(fn) { optConstCache.f = nullptr; }
-Opt::~Opt() { optConstCache.clear(); }
+Opt::~Opt() {}
 
 static void detachArgs(Opt& O, Inst* i, bool doKill) {
   SmallVec<Inst*, 2> oldArgs;
@@ -9536,13 +9536,17 @@ void Opt::trimScratch() {
 }
 
 Opt& getOpt(IRModule& m, IRFunc* f) {
-  static thread_local Opt* pool = nullptr;
-  if (!pool || &pool->M != &m) {
-    delete pool;
-    pool = new Opt(m, f);
-    return *pool;
+  struct OptHolder {
+    Opt* p = nullptr;
+    ~OptHolder() { delete p; }
+  };
+  static thread_local OptHolder pool;
+  if (!pool.p || &pool.p->M != &m) {
+    delete pool.p;
+    pool.p = new Opt(m, f);
+    return *pool.p;
   }
-  Opt& o = *pool;
+  Opt& o = *pool.p;
   o.f = f;
   o.resetEpochs();
   optConstCache.clear();
