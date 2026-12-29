@@ -106,8 +106,8 @@ struct VmSlabPool {
     }
   }
 
-  template <class FinalizeFn>
-  void sweepBumpable(u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize) {
+  template <class FinalizeFn, class PrefetchFn>
+  void sweepBumpable(u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize, PrefetchFn&& prefetchElem) {
     freeList = nullptr;
     size_t totalLive = 0;
     for (size_t ci = 0; ci < chunks.size(); ci++) {
@@ -116,8 +116,10 @@ struct VmSlabPool {
       T* c = chunks[ci];
       size_t chunkLive = 0;
       for (size_t i = 0; i < CHUNK; i++) {
-        if (i + 4 < CHUNK)
+        if (i + 4 < CHUNK) {
           __builtin_prefetch(&c[i + 4], 1, 0);
+          prefetchElem(c[i + 4]);
+        }
         T& o = c[i];
         u32 fl = o.flags;
         if (!(fl & liveMask)) {
@@ -152,5 +154,10 @@ struct VmSlabPool {
       }
     }
     live = totalLive;
+  }
+
+  template <class FinalizeFn>
+  void sweepBumpable(u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize) {
+    sweepBumpable(liveMask, keepMask, clearMask, std::forward<FinalizeFn>(finalize), [](const T&) {});
   }
 };
