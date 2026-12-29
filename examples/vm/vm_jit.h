@@ -424,6 +424,7 @@ struct VmAsyncJob {
 struct VmAsyncJit {
   JitCodeCache cache;  // near-text RWX cache owned by async worker (destroyed after worker joins)
   std::atomic<bool> hasReady{false};
+  std::atomic<u32> pending{0};
   std::atomic<u64> completed{0};
   std::atomic<u64> dropped{0};
   bool enabled = true;
@@ -442,6 +443,7 @@ struct VmAsyncJit {
       stop_ = true;
       highQ_.clear();
       lowQ_.clear();
+      pending.store(0, std::memory_order_relaxed);
       hadThread = started_;
     }
     cv_.notify_all();
@@ -453,7 +455,8 @@ struct VmAsyncJit {
     if (!enabled || !job || !job->M)
       return false;
     std::lock_guard<std::mutex> lk(mu_);
-    if (stop_ || highQ_.size() + lowQ_.size() >= kMaxPending) {
+    size_t qsz = highQ_.size() + lowQ_.size();
+    if (stop_ || qsz >= kMaxPending || (job->prio > 0 && qsz >= kMaxPending / 2)) {
       dropped.fetch_add(1, std::memory_order_relaxed);
       return false;
     }
@@ -465,6 +468,7 @@ struct VmAsyncJit {
       highQ_.push_back(std::move(job));
     else
       lowQ_.push_back(std::move(job));
+    pending.store((u32)(highQ_.size() + lowQ_.size()), std::memory_order_relaxed);
     cv_.notify_one();
     return true;
   }
@@ -504,6 +508,7 @@ private:
           job = std::move(lowQ_.front());
           lowQ_.pop_front();
         }
+        pending.store((u32)(highQ_.size() + lowQ_.size()), std::memory_order_relaxed);
         busy_ = true;
       }
       std::unique_ptr<VmAsyncResult> res;

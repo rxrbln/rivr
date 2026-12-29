@@ -1365,6 +1365,86 @@ static bool testPhase2ParallelCompile() {
 }
 #endif
 
+static bool testMixedSlotPromote(Target& T) {
+  IRModule M;
+  M.wordBits = T.wordBits();
+  M.ptrBits = T.ptrBits();
+  M.bigEndian = T.bigEndian;
+  M.cc = T.cc;
+  const bool w64 = (M.wordBits == 64);
+  const u8 fTy = w64 ? IT_F64 : IT_F32;
+  const u8 sz = w64 ? 8 : 4;
+
+  // word mix_slot(word flag, word w, float_or_double x):
+  // slot s; if (flag) store fTy s, x else store IT_W s, w;
+  // load fTy, load IT_W, and verify bit-exact promotion.
+  IRFunc* f = addFunc(M, "mix_slot", IT_W, {IT_W, IT_W, fTy}, true);
+  Block* b0 = f->newBlock(nullptr);
+  Block* bT = f->newBlock(nullptr);
+  Block* bF = f->newBlock(nullptr);
+  Block* bM = f->newBlock(nullptr);
+  Inst* flag = f->emitEnd(b0, Op::Arg, IT_W);
+  flag->imm = 0;
+  Inst* w = f->emitEnd(b0, Op::Arg, IT_W);
+  w->imm = 1;
+  Inst* x = f->emitEnd(b0, Op::Arg, fTy);
+  x->imm = 2;
+  Inst* sl = f->emitEnd(b0, Op::Slot, IT_W);
+  sl->imm = f->slots.n;
+  f->slots.push(Slot{sz, sz});
+  irEmitCondBr(f, b0, flag, bT, bF, IRFunc::zeroLoc);
+
+  Inst* stF = f->emitEnd(bT, Op::Store, IT_VOID, IRFunc::zeroLoc, sl, x);
+  stF->size = sz;
+  irEmitBr(f, bT, bM, IRFunc::zeroLoc);
+
+  Inst* stW = f->emitEnd(bF, Op::Store, IT_VOID, IRFunc::zeroLoc, sl, w);
+  stW->size = sz;
+  irEmitBr(f, bF, bM, IRFunc::zeroLoc);
+
+  Inst* ldF = f->emitEnd(bM, Op::Load, fTy, IRFunc::zeroLoc, sl);
+  ldF->size = sz;
+  Inst* bcW = f->emitEnd(bM, Op::Bitcast, IT_W, IRFunc::zeroLoc, ldF);
+  Inst* ldW = f->emitEnd(bM, Op::Load, IT_W, IRFunc::zeroLoc, sl);
+  ldW->size = sz;
+  Inst* eq = f->emitEnd(bM, Op::Eq, IT_W, IRFunc::zeroLoc, bcW, ldW);
+  Inst* res = f->emitEnd(bM, Op::Select, IT_W, IRFunc::zeroLoc, eq, ldW, flag);
+  f->emitEnd(bM, Op::Ret, IT_VOID, IRFunc::zeroLoc, res);
+
+  CompileOptions opt;
+  opt.optLevel = 2;
+  opt.verifyIr = true;
+  JitImage img;
+  Obj o;
+  StrBuf err;
+  if (!jitCompileIR(M, T, opt, img, o, &err)) {
+    fprintf(stderr, "testMixedSlotPromote compile failed: %s\n", err.c_str());
+    return false;
+  }
+  if (w64) {
+    auto fn = (uint64_t (*)(uint64_t, uint64_t, double))img.lookup(o, "mix_slot");
+    double dv = 3.25;
+    uint64_t dbits = 0;
+    std::memcpy(&dbits, &dv, sizeof(dbits));
+    uint64_t tag = 0xfff9000000000001ULL;
+    if (!fn || fn(1, tag, dv) != dbits || fn(0, tag, dv) != tag) {
+      fprintf(stderr, "testMixedSlotPromote(64) wrong result\n");
+      return false;
+    }
+  } else {
+    auto fn = (uint32_t (*)(uint32_t, uint32_t, float))img.lookup(o, "mix_slot");
+    float fv = 3.25f;
+    uint32_t fbits = 0;
+    std::memcpy(&fbits, &fv, sizeof(fbits));
+    uint32_t tag = 0x7fc00001U;
+    if (!fn || fn(1, tag, fv) != fbits || fn(0, tag, fv) != tag) {
+      fprintf(stderr, "testMixedSlotPromote(32) wrong result\n");
+      return false;
+    }
+  }
+  return true;
+}
+
 int main() {
   if (!testArmPlt() || !testIa64Plt())
     return 1;
@@ -1379,6 +1459,8 @@ int main() {
     return 1;
   }
   if (!testScalarAndVec(*T))
+    return 1;
+  if (!testMixedSlotPromote(*T))
     return 1;
   if (!testJitFeatures(*T))
     return 1;

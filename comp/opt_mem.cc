@@ -505,13 +505,17 @@ void Opt::promote() {
                   (isFloatTy(v->ty)  ? floatBits(v->ty) == size * 8
                    : isWideTy(v->ty) ? intBits(v->ty, M->wordBits) == size * 8
                                      : v->ty == IT_W && size * 8 <= M->wordBits);
-        if (ok && kind[s] && (kind[s] != v->ty + 1 || sizes[s] != size))
+        bool wordBitcast = ok && kind[s] && sizes[s] == size && size * 8 == M->wordBits &&
+                           ((kind[s] == IT_W + 1 && isFloatTy(v->ty) && floatBits(v->ty) == M->wordBits) ||
+                            (v->ty == IT_W && isFloatTy((u8)(kind[s] - 1)) && floatBits((u8)(kind[s] - 1)) == M->wordBits));
+        if (ok && kind[s] && (sizes[s] != size || (kind[s] != v->ty + 1 && !wordBitcast)))
           ok = false;
         if (!ok) {
           bad[s] = 1;
           continue;
         }
-        kind[s] = (u8)(v->ty + 1);
+        if (!kind[s] || wordBitcast)
+          kind[s] = (u8)((wordBitcast ? IT_W : v->ty) + 1);
         sizes[s] = (u8)size;
         acc[s].push(u);
       }
@@ -563,9 +567,17 @@ void Opt::promote() {
     }
     std::sort(order.p, order.p + order.n, [](const Pair<u64, Inst*>& x, const Pair<u64, Inst*>& y) { return x.first < y.first; });
     for (const Pair<u64, Inst*>& p : order)
-      if (Inst* i = p.second; i->op == Op::Store)
-        r.define(i->bb, i->args[1]);
-      else if (i->op == Op::SlotEnd)
+      if (Inst* i = p.second; i->op == Op::Store) {
+        Inst* sv = i->args[1];
+        if (sv->ty != ty) {
+          u32 k = place[i->id];
+          while (i->bb->insts[k] != i)
+            k++;
+          sv = insertAt(i->bb, k, Op::Bitcast, ty, i->loc, sv);
+          setArg(i, 1, sv);
+        }
+        r.define(i->bb, sv);
+      } else if (i->op == Op::SlotEnd)
         r.define(i->bb, zero);
     Vec<i32> vars;
     if (M->debug)
@@ -605,7 +617,15 @@ void Opt::promote() {
         continue;
       }
       Inst* v = cur ? cur : r.atEntry(b);
-      if (i->size * 8u >= M->wordBits || isFloatTy(ty)) {
+      if (i->ty != ty) {
+        i->size = 0;
+        i->sign = 0;
+        i->vol = 0;
+        i->tc = 0;
+        i->imm = 0;
+        mutate1(i, Op::Bitcast, v);
+        memEpoch++;
+      } else if (i->size * 8u >= M->wordBits || isFloatTy(ty)) {
         r.subst(i, v);
         replace(i, v);
       } else
@@ -3050,9 +3070,9 @@ bool Opt::loadPRE() {
   Vec<Inst*>& vals = scrInsts;
   Vec<Inst*> stores;
   u32 lim[2] = {M->addr.intRegs >= 24 ? 16u : M->addr.intRegs >= 12 ? 8u
-                                                                  : 3u,
+                                                                    : 3u,
                 M->addr.fpRegs >= 24 ? 12u : M->addr.fpRegs >= 12 ? 6u
-                                                                : 2u};
+                                                                  : 2u};
   for (Block* b : rpo) {
     if (b->preds.n < 2 || !(blkMem[b->id].flags & BM_LOAD))
       continue;

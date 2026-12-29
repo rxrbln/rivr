@@ -2046,9 +2046,10 @@ RIVR_NOINLINE Opt::ByteMap Opt::bytesOf(Inst* x, u32 depth, u32 want, u32 steps)
 RIVR_NOINLINE bool Opt::storedBytes(Inst* st) {
   u32 W = M->wordBits, nb = W / 8, d = st->size;
   Inst* x = st->args[1];
-  // a float's representation from its own register
+  // a float's representation from its own register (keep local slots uniform for promote)
   if (Inst* v = x->op == Op::Bitcast ? x->args[0] : nullptr;
-      v && !st->vol && !st->aux && ((v->ty == IT_F64 && d == 8) || (v->ty == IT_F32 && d == 4))) {
+      v && !st->vol && !st->aux && st->args[0]->op != Op::Slot &&
+      ((v->ty == IT_F64 && d == 8) || (v->ty == IT_F32 && d == 4))) {
     setArg(st, 1, v);
     return true;
   }
@@ -6459,7 +6460,7 @@ void Opt::thread() {
     }
     bool ok = true;
     u32 ops = 0, maxOps = M->size >= 2 ? 0 : M->size ? 1
-                                                   : 4;
+                                                     : 4;
     for (Inst* i : T->insts) {
       if (i->dead || i == t || i->op == Op::Phi || i->op == Op::DbgValue)
         continue;
