@@ -121,6 +121,7 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   ri.callerSaved.set(T8);
   ri.callerSaved.set(T9);
   ri.callerSaved.set(RA);
+  ri.ra = RA;
   setScratch(RC_INT, T8, T9, 3);
   // o32 (FR=0): doubles in even/odd pairs, only even registers; f20-f30
   // callee saved. n64: 32 registers, f24-f31 callee saved

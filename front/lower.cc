@@ -869,19 +869,22 @@ struct Lower {
     return to->isInt() && to->sign ? norm(v, to) : v;
   }
 
-  // the vector of type t at a, or the store of v there
-  RIVR_NOINLINE Inst* vecAccess(Inst* a, Type* t, Inst* v = nullptr) {
+  u8 vecTy(Type* t) const {
     Type* e = t->sd->fields[0].ty->elem->plain();
-    const u32 bytes = (u32)t->size();
-    u8 ty = (u8)(e == types.tf32 ? (u32)IT_VF32 : e == types.tf64 ? (u32)IT_VF64
-                                                                  : IT_V8 + __builtin_ctz((u32)e->size()));
+    const u8 ty = (u8)(e == types.tf32 ? (u32)IT_VF32 : e == types.tf64 ? (u32)IT_VF64
+                                                                        : IT_V8 + __builtin_ctz((u32)e->size()));
     // a unit of wide floats and narrower integers holds the bytes as floats
-    if (!isVecFloat(ty) && bytes > M.vec.bytes)
-      ty = IT_VF64;
-    return vecAccess(a, ty, bytes, v);
+    return !isVecFloat(ty) && t->size() > M.vec.bytes ? (u8)IT_VF64 : ty;
   }
+  // the vector of type t at a, or the store of v there
+  RIVR_NOINLINE Inst* vecAccess(Inst* a, Type* t, Inst* v = nullptr) { return vecAccess(a, vecTy(t), (u32)t->size(), v); }
   RIVR_NOINLINE Inst* vecAccess(Inst* a, u8 ty, u32 bytes, Inst* v = nullptr) {
     Inst* n = cnst(bytes / laneBytes(ty));
+    if (!M.vec.bytes) {
+      n = emit(Op::VLen, n);
+      n->ty = IT_W;
+      n->imm = laneBytes(ty);
+    }
     Inst* i = v ? emit(Op::VStore, a, v) : emit(Op::VLoad, a);
     if (v)
       v->ty = ty;
@@ -1896,6 +1899,10 @@ struct Lower {
       storePiece(ap, val, x);
       x.off += x.size;
     }
+  }
+  // a vector operand of inline assembly; one of 8 bytes is a double's register
+  AbiPiece asmVector(Type* t) {
+    return AbiPiece{t->size() == 8 ? (u8)IT_F64 : vecTy(t), (u8)t->size(), false, 0, 0};
   }
   // a piece of the aggregate at a, and back
   RIVR_NOINLINE Inst* loadPiece(Inst* a, const AbiPiece& x) {
@@ -4155,7 +4162,7 @@ struct Lower {
         }
         for (const AsmOp& o : a->outs) {
           blob.outRegs.push(o.phys);
-          blob.outTys.push(ity(o.e->ty));
+          blob.outTys.push(o.vec ? asmVector(o.e->ty->plain()).ty : ity(o.e->ty));
         }
         for (const AsmOp& o : a->ins)
           blob.inRegs.push(o.phys);
@@ -4164,8 +4171,10 @@ struct Lower {
             blob.clobRegs.push(c.phys);
       }
       Vec<Inst*> ins;
-      for (const AsmOp& o : a->ins)
-        ins.push(rval(o.e));
+      for (const AsmOp& o : a->ins) {
+        Inst* v = rval(o.e);
+        ins.push(o.vec ? loadPiece(v, asmVector(o.e->ty->plain()->elem->plain())) : v);
+      }
       Inst* ai = emit(Op::Asm);
       ai->imm = bi;
       ai->vol = a->vol;
@@ -4184,6 +4193,10 @@ struct Lower {
           val->ty = M.asms[bi].outTys[k];
         }
         Expr* l = a->outs[k].e;
+        if (a->outs[k].vec) {
+          storePiece(addr(l), val, asmVector(l->ty->plain()));
+          continue;
+        }
         val = l->ty->plain()->kind == Type::Bool ? normBits(val, 8, false) : norm(val, l->ty);
         if (l->k == EK::Name && !l->var->mem) {
           writeVar(l->var->id, cur, val);

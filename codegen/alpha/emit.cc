@@ -121,6 +121,7 @@ Alpha::Alpha(bool krnl) : krnl(krnl) {
   setRange(ri.callerSaved, 0, 8);
   setRange(ri.callerSaved, 16, 25);
   ri.callerSaved.set(27);
+  ri.ra = RA;
   setRange(ri.calleeSaved, S0, S6);
   // $f28 is the emitter's, $f29 and $f30 the spill scratch, $f31 zero
   static constexpr u8 forder[] = {10, 11, 12, 13, 14, 15, 22, 23, 24, 25, 26, 27, 1, 0, 21, 20, 19, 18, 17, 16,

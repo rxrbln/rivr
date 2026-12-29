@@ -572,7 +572,9 @@ struct Sel : ISel {
       vfl = isVecFloat(ty);
       lane = lgBytes(laneBytes(ty));
       vcopy(d, s);
-    } else
+    } else if (isFloatTy(ty) && x87(d) != x87(s))
+      xfer(d, s, ty);
+    else
       putMov(d, s);
   }
 

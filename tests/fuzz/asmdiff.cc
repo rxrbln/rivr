@@ -127,9 +127,522 @@ static Str genX86op() {
     return cat({mn, sf, " $", num(xVal()), ", ", chance(80) ? xReg(w) : xMem(), ", ", xReg(w)});
   return cat({mn, sf, " ", chance(80) ? xReg(w) : xMem(), ", ", xReg(w)});
 }
-static Str genX86() { return cat({chance(5) ? "lock " : "", genX86op()}); }
+// vector instructions: operands of the form without and with a v, V a vector,
+// W one or memory, H the same of at most xmm, S xmm, T xmm or memory, M mm, K memory,
+// G a general register, R one or memory, Q one of 64 bits, I an immediate
+struct VecOps {
+  const char *names, *plain, *vex;
+};
+static const VecOps vecOps[] = {
+    {"addps addpd subps subpd mulps mulpd divps divpd minps minpd maxps maxpd andps andpd andnps andnpd orps orpd xorps xorpd "
+     "unpcklps unpcklpd unpckhps unpckhpd haddps haddpd hsubps hsubpd addsubps addsubpd cmpeqps cmpltpd cmpleps cmpunordpd "
+     "cmpneqps cmpnltpd cmpnleps cmpordpd punpcklqdq punpckhqdq pmuldq pcmpeqq packusdw pcmpgtq pminsb pminsd pminuw pminud "
+     "pmaxsb pmaxsd pmaxuw pmaxud pmulld aesenc aesenclast aesdec aesdeclast",
+     "WV", "WVV"},
+    {"punpcklbw punpcklwd punpckldq packsswb pcmpgtb pcmpgtw pcmpgtd packuswb punpckhbw punpckhwd punpckhdq packssdw pcmpeqb "
+     "pcmpeqw pcmpeqd paddq pmullw psubusb psubusw pminub pand paddusb paddusw pmaxub pandn pavgb pavgw pmulhuw pmulhw psubsb "
+     "psubsw pminsw por paddsb paddsw pmaxsw pxor pmuludq pmaddwd psadbw psubb psubw psubd psubq paddb paddw paddd pshufb "
+     "phaddw phaddd phaddsw pmaddubsw phsubw phsubd phsubsw psignb psignw psignd pmulhrsw",
+     "wv", "WVV"},
+    {"addss addsd subss subsd mulss mulsd divss divsd minss minsd maxss maxsd sqrtss sqrtsd rsqrtss rcpss cvtss2sd cvtsd2ss "
+     "cmpeqss cmpnlesd",
+     "TS", "TSS"},
+    {"pclmullqlqdq pclmulhqlqdq pclmullqhqdq pclmulhqhqdq", "TS", "TSS"},
+    {"sqrtps sqrtpd rsqrtps rcpps movaps movapd movups movupd movdqa movdqu movsldup movshdup movddup cvtdq2ps cvtps2dq "
+     "cvttps2dq ptest",
+     "WV", "WV"},
+    {"movaps movapd movups movupd movdqa movdqu movntps movntpd movntdq", "VK", "VK"},
+    {"pabsb pabsw pabsd", "wv", "WV"},
+    {"lddqu movntdqa", "KV", "KV"},
+    {"ucomiss ucomisd comiss comisd aesimc phminposuw movq", "TS", "TS"},
+    {"movlps movlpd movhps movhpd", "KS", "KSS"},
+    {"movlps movlpd movhps movhpd movss movsd movq", "SK", "SK"},
+    {"movhlps movlhps movss movsd", "SS", "SSS"},
+    {"movss movsd", "KS", "KS"},
+    {"shufps shufpd blendps blendpd pblendw dpps mpsadbw pclmulqdq cmpps cmppd", "IWV", "IWVV"},
+    {"palignr", "Iwv", "IWVV"},
+    {"roundps roundpd pshufd pshufhw pshuflw", "IWV", "IWV"},
+    {"roundss roundsd dppd insertps cmpss cmpsd", "ITS", "ITSS"},
+    {"pcmpestrm pcmpestri pcmpistrm pcmpistri aeskeygenassist", "ITS", "ITS"},
+    {"pshufw", "IwM", ""},
+    {"psrlw psrld psrlq psraw psrad psllw pslld psllq", "wv", "HVV"},
+    {"psrlw psrld psrlq psraw psrad psllw pslld psllq", "Iv", "IVV"},
+    {"psrldq pslldq", "IS", "IVV"},
+    {"movmskps movmskpd", "SG", "VG"},
+    {"pmovmskb", "vG", "VG"},
+    {"cvtps2pd cvtdq2pd pmovsxbw pmovsxbd pmovsxbq pmovsxwd pmovsxwq pmovsxdq pmovzxbw pmovzxbd pmovzxbq pmovzxwd pmovzxwq "
+     "pmovzxdq",
+     "TS", "HV"},
+    {"cvtpd2ps cvtpd2dq cvttpd2dq", "TS", "Vh"},
+    {"cvtpd2psx cvtpd2dqy cvttpd2dqx", "", "WS"},
+    {"cvtsi2ss cvtsi2sd cvtsi2ssl cvtsi2sdl cvtsi2ssq cvtsi2sdq", "RS", "RSS"},
+    {"cvttss2si cvtss2si cvttsd2si cvtsd2si cvttss2sil cvtsd2siq", "TG", "TG"},
+    {"cvtpi2ps cvtpi2pd", "wS", ""},
+    {"cvtps2pi cvttps2pi cvtpd2pi cvttpd2pi", "TM", ""},
+    {"movd movq", "Rv", "RS"},
+    {"movd movq", "vR", "SR"},
+    {"movq", "wM", ""},
+    {"movq movntq", "MK", ""},
+    {"movnti", "GK", ""},
+    {"maskmovdqu movhlps", "SS", "SS"},
+    {"maskmovq", "MM", ""},
+    {"movq2dq", "MS", ""},
+    {"movdq2q", "SM", ""},
+    {"pinsrw", "IRv", "IRSS"},
+    {"pextrw", "IvG", "ISG"},
+    {"pinsrb pinsrd pinsrq", "IRS", "IRSS"},
+    {"pextrb pextrw pextrd pextrq extractps", "ISR", "ISR"},
+    {"pblendvb blendvps blendvpd sha256rnds2", "0TS", ""},
+    {"pblendvb blendvps blendvpd sha1nexte sha1msg1 sha1msg2 sha256msg1 sha256msg2 sha256rnds2", "TS", ""},
+    {"sha1rnds4", "ITS", ""},
+    {"broadcastss broadcastsd pbroadcastb pbroadcastw pbroadcastd pbroadcastq", "", "HV"},
+    {"broadcastf128 broadcasti128", "", "KY"},
+    {"maskmovps maskmovpd pmaskmovd pmaskmovq", "", "KVV"},
+    {"maskmovps maskmovpd pmaskmovd pmaskmovq", "", "VVK"},
+    {"permilps permilpd psrlvd psravd psllvd psrlvq psllvq", "", "WVV"},
+    {"permilps permilpd", "", "IWV"},
+    {"testps testpd", "", "WV"},
+    {"perm2f128 perm2i128", "", "IUYY"},
+    {"permq permpd", "", "IUY"},
+    {"permd permps", "", "UYY"},
+    {"insertf128 inserti128", "", "ITYY"},
+    {"extractf128 extracti128", "", "IYT"},
+    {"cvtph2ps", "", "HV"},
+    {"cvtps2ph", "", "IVH"},
+    {"pblendd", "", "IWVV"},
+    {"blendvps blendvpd pblendvb", "", "VWVV"},
+    {"cmpeq_uqps cmpngepd cmpngtps cmpfalsepd cmpneq_oqps cmpgepd cmpgtps cmptruepd cmpeq_osps cmplt_oqpd cmple_oqps cmpunord_spd "
+     "cmpneq_usps cmpnlt_uqpd cmpnle_uqps cmpord_spd cmpeq_usps cmpnge_uqpd cmpngt_uqps cmpfalse_ospd cmpneq_osps cmpge_oqpd "
+     "cmpgt_oqps cmptrue_uspd",
+     "", "WVV"},
+    {"fmadd132ps fmadd213pd fmadd231ps fmsub132pd fmsub213ps fmsub231pd fnmadd132ps fnmadd213pd fnmadd231ps fnmsub132pd "
+     "fnmsub213ps fnmsub231pd fmaddsub132ps fmaddsub213pd fmaddsub231ps fmsubadd132pd fmsubadd213ps fmsubadd231pd",
+     "", "WVV"},
+    {"fmadd132ss fmadd213sd fmadd231ss fmsub132sd fmsub213ss fnmadd231sd fnmsub132ss fnmsub231sd", "", "TSS"},
+    {"zeroupper zeroall", "", "."},
+    {"emms", ".", ""},
+    {"andn andnl pdep pext mulx mulxq", "RGG", ""},
+    {"bzhi bextr sarx shlx shrx shlxl sarxq", "GRG", ""},
+    {"blsr blsmsk blsi blsrl adcx adox adcxl adoxq", "RG", ""},
+    {"rorx rorxl", "IRG", ""},
+    {"crc32b", "BG", ""},
+    {"crc32l crc32q crc32", "RG", ""},
+    {"crc32w movbe movbew", "2G", ""},
+    {"movbe movbel", "KG", ""},
+    {"movbe movbeq", "GK", ""},
+};
+static Str genX86vec() {
+  const VecOps& o = vecOps[below(sizeof vecOps / sizeof *vecOps)];
+  const bool v = !*o.plain || (*o.vex && chance(50));
+  const unsigned wide = v ? below(2) : 1 + below(2), gpr = x64 && chance(50) ? 64 : 32;  // ymm, xmm, mm
+  auto reg = [&](const char* kind, unsigned n) { return cat({"%", kind, std::to_string(below(n))}); };
+  const unsigned xs = x64 ? 16 : 8;
+  Str s = pick(words(o.names)), args;
+  for (const char* p = v ? o.vex : o.plain; *p && *p != '.'; p++) {
+    char k = *p;
+    if (chance(3))
+      k = "VWSTMKGRQIY"[below(11)];
+    const bool mem = strchr("WwHTRUBh2", k) && chance(k == 'h' ? 0 : 30);
+    const char* any = wide == 0 ? "ymm" : "xmm";
+    Str a = mem || k == 'K'        ? xMem()
+            : k == 'V' || k == 'W' ? reg(any, xs)
+            : k == 'v' || k == 'w' ? wide == 2 ? reg("mm", 8) : reg("xmm", xs)
+            : strchr("HhST", k) ? reg("xmm", xs)
+            : k == 'Y' || k == 'U' ? reg("ymm", xs)
+            : k == 'M'             ? reg("mm", 8)
+            : k == '0'             ? Str("%xmm0")
+            : k == 'B'             ? xReg(8)
+            : k == '2'             ? xReg(chance(70) ? 16 : 32)
+            : k == 'I'             ? cat({"$", num(below(chance(95) ? 256 : 512))})
+                                   : xReg(chance(90) ? gpr : 32);
+    args += cat({args.empty() ? " " : ", ", a});
+  }
+  return cat({v ? "v" : "", s, args});
+}
+static Str genX86() { return chance(50) ? genX86vec() : cat({chance(5) ? "lock " : "", genX86op()}); }
+
+// AArch64: names, then operands. ~r a register of the line's width, ~x ~w of 64 and 32 bits, ~R ~X also sp,
+// ~i<n> a constant below n (~j<n> from 1 to n), ~g a signed small one, ~l a logical one, ~c a condition, ~h lsl to asr;
+// ~f a float of the line's size, ~H ~S ~D ~Q of theirs; after [sizes] ~v a vector of one of them, ~u its elements
+// twice as long, ~U the same in 128 bits, ~t half as long in 64 or 128 bits, ~b bytes, ~q words, ~2 a 2 where it
+// has 128 bits, ~e an element, ~E one of vectors 0-15, ~z ~y a scalar of the size and twice that, ~k a shift in range;
+// ~m an address, ~n one with writing back, ~p for pairs, ~L a list of vectors
+static const char* const a64Lines[] = {
+    "add sub adds subs and orr eor ands bic orn eon bics adc sbcs udiv sdiv mul mneg lsl lsr asr ror lslv rorv ~r, ~r, ~r",
+    "add sub adds subs and orr eor ands bic orn eon bics ~r, ~r, ~r, ~h #~i32",
+    "and orr eor bics ror ~r, ~r, ~r, ror #~i32",
+    "add sub ~R, ~R, #~i4096",
+    "add sub ~R, ~R, #~i4096, lsl #12",
+    "add sub adds subs ~r, ~r, #~g",
+    "adds subs ~r, ~R, #~i4096",
+    "cmp cmn ~R, #~i4096",
+    "cmp cmn tst mvn neg negs ngc ngcs mov ~r, ~r",
+    "cmp cmn tst mvn neg negs ~r, ~r, ~h #~i32",
+    "add sub adds subs ~x, ~x, ~w, sxtw #~i5",
+    "add sub adds subs ~x, ~X, ~w, uxtb #~i5",
+    "add sub ~X, ~X, ~x, lsl #~i5",
+    "add sub ~X, ~X, ~x",
+    "add sub adds subs ~w, ~w, ~w, uxth #~i5",
+    "cmp cmn ~x, ~w, sxth #~i5",
+    "and orr eor ands bic ~r, ~r, #~l",
+    "tst ~r, #~l",
+    "mov ~r, #~l",
+    "mov ~x, #~i70000",
+    "mov ~r, #~g",
+    "mov ~x, sp",
+    "mov sp, ~x",
+    "movz movn movk ~r, #~i65536",
+    "movz movn movk ~r, #~i65536, lsl #16",
+    "movz movn movk ~x, #~i65536, lsl #48",
+    "lsl lsr asr ror ~r, ~r, #~i32",
+    "extr ~r, ~r, ~r, #~i32",
+    "ubfx sbfx bfxil bfi ubfiz sbfiz ~r, ~r, #~i16, #~j16",
+    "ubfm sbfm bfm ~r, ~r, #~i32, #~i32",
+    "bfc ~r, #~i16, #~j16",
+    "sxtb sxth uxtb uxth ~w, ~w",
+    "sxtb sxth sxtw ~x, ~w",
+    "rbit rev rev16 clz cls ~r, ~r",
+    "rev32 rev64 ~x, ~x",
+    "madd msub ~r, ~r, ~r, ~r",
+    "smaddl umaddl smsubl umsubl ~x, ~w, ~w, ~x",
+    "smull umull smnegl umnegl ~x, ~w, ~w",
+    "smulh umulh ~x, ~x, ~x",
+    "crc32b crc32h crc32w crc32cb crc32ch crc32cw ~w, ~w, ~w",
+    "crc32x crc32cx ~w, ~w, ~x",
+    "csel csinc csinv csneg ~r, ~r, ~r, ~c",
+    "cset csetm ~r, ~c",
+    "cinc cinv cneg ~r, ~r, ~c",
+    "ccmp ccmn ~r, ~r, #~i16, ~c",
+    "ccmp ccmn ~r, #~i32, #~i16, ~c",
+    "br blr ret ~x",
+    "svc hvc smc brk hlt #~i65536",
+    "hint #~i128",
+    "bti c",
+    "bti jc",
+    "dc civac, ~x",
+    "dc cvau, ~x",
+    "dc zva, ~x",
+    "dc isw, ~x",
+    "ic ivau, ~x",
+    "ic iallu",
+    "ic ialluis",
+    "paciasp",
+    "autibsp",
+    "eret",
+    "msr daifset, #~i16",
+    "msr daifclr, #~i16",
+    "mrs ~x, s3_3_c4_c2_0",
+    "msr s3_0_c1_c0_2, ~x",
+    "mrs ~x, ttbr0_el1",
+    "msr vbar_el1, ~x",
+    "ldr str ~r, ~m",
+    "ldr str ~r, ~n",
+    "ldr str ~f, ~m",
+    "ldr str ~Q, ~m",
+    "ldr str ~Q, ~n",
+    "ldr str ~B, ~m",
+    "ldrb strb ldrh strh ldrsb ldrsh ~w, ~m",
+    "ldrb strb ldrh strh ldrsb ldrsh ~w, ~n",
+    "ldrsb ldrsh ldrsw ~x, ~m",
+    "ldrsw ~x, ~n",
+    "ldur stur ~r, [~X, #~g]",
+    "ldurb sturh ldursb ~w, [~X, #~g]",
+    "ldursw ~x, [~X, #~g]",
+    "ldur stur ~f, [~X, #~g]",
+    "prfm pldl1keep, ~m",
+    "prfm pstl2strm, ~m",
+    "prfm #~i32, [~X]",
+    "prfum pldl3strm, [~X, #~g]",
+    "ldp stp ~r, ~r, ~p",
+    "ldp stp ~f, ~f, ~p",
+    "ldp stp ~Q, ~Q, ~p",
+    "ldnp stnp ~x, ~x, [~X, #16]",
+    "ldpsw ~x, ~x, ~p",
+    "ldxr ldaxr ldar stlr ldapr ~r, [~X]",
+    "ldxrb ldaxrh ldarb stlrh ldaprb ~w, [~X]",
+    "stxr stlxr ~w, ~r, [~X]",
+    "stxrb stlxrh ~w, ~w, [~X]",
+    "ldxp ldaxp ~r, ~r, [~X]",
+    "stxp stlxp ~w, ~r, ~r, [~X]",
+    "ldadd ldadda ldaddal ldaddl ldclr ldeoral ldset ldsmaxa ldsmin ldumaxl ldumin swp swpal cas casa casal ~r, ~r, [~X]",
+    "ldaddb ldaddalh ldclrah ldeorlb swpb swpalh casb casalh ~w, ~w, [~X]",
+    "stadd staddl stclr steorl stset stumax ~r, [~X]",
+    "casp caspal x0, x1, x2, x3, [~X]",
+    "caspa w4, w5, w20, w21, [~X]",
+    "fadd fsub fmul fdiv fmax fmin fmaxnm fminnm fnmul ~f, ~f, ~f",
+    "fmov fabs fneg fsqrt frintn frintp frintm frintz frinta frintx frinti ~f, ~f",
+    "fmadd fmsub fnmadd fnmsub ~f, ~f, ~f, ~f",
+    "fcmp fcmpe ~f, ~f",
+    "fcmp fcmpe ~f, #0.0",
+    "fccmp fccmpe ~f, ~f, #~i16, ~c",
+    "fcsel ~f, ~f, ~f, ~c",
+    "fcvt ~D, ~S",
+    "fcvt ~S, ~D",
+    "fcvt ~H, ~S",
+    "fcvt ~D, ~H",
+    "fcvt ~S, ~H",
+    "fcvt ~H, ~D",
+    "fcvtzs fcvtzu fcvtns fcvtnu fcvtas fcvtau fcvtps fcvtpu fcvtms fcvtmu ~r, ~f",
+    "scvtf ucvtf ~f, ~r",
+    "fcvtzs fcvtzu ~r, ~f, #~j32",
+    "scvtf ucvtf ~f, ~r, #~j32",
+    "fjcvtzs ~w, ~D",
+    "fmov ~w, ~S",
+    "fmov ~S, ~w",
+    "fmov ~x, ~D",
+    "fmov ~D, ~x",
+    "fmov ~r, ~H",
+    "fmov ~H, ~r",
+    "fmov ~f, #0.5",
+    "fmov ~f, #-3.25",
+    "fmov ~f, #31",
+    "[bhs]shadd srhadd shsub smax smin sabd saba uhadd urhadd uhsub umax umin uabd uaba mla mls mul smaxp uminp ~v, ~v, ~v",
+    "[bhsd]sqadd sqsub cmgt cmge sshl sqshl srshl sqrshl add cmtst addp uqadd uqsub cmhi cmhs ushl uqshl urshl uqrshl sub cmeq ~v, ~v, ~v",
+    "[bhsd]uzp1 trn1 zip1 uzp2 trn2 zip2 ~v, ~v, ~v",
+    "[bhsd]sqadd sqsub sqshl sqrshl uqadd uqsub uqshl uqrshl ~z, ~z, ~z",
+    "[d]cmgt cmge sshl srshl add cmtst cmhi cmhs ushl urshl sub cmeq ~z, ~z, ~z",
+    "[hs]sqdmulh sqrdmulh sqrdmlah ~z, ~z, ~z",
+    "[hs]sqdmulh sqrdmulh ~v, ~v, ~v",
+    "[b]pmul and bic orr orn eor bsl bit bif ~v, ~v, ~v",
+    "[b]rev16 cnt not mvn rbit mov ~v, ~v",
+    "[bhs]rev64 cls clz ~v, ~v",
+    "[bh]rev32 ~v, ~v",
+    "[bhsd]abs neg suqadd usqadd sqabs sqneg ~v, ~v",
+    "[bhsd]suqadd usqadd sqabs sqneg ~z, ~z",
+    "[d]abs neg ~z, ~z",
+    "[bhsd]cmgt cmeq cmlt cmge cmle ~v, ~v, #0",
+    "[d]cmgt cmeq cmlt cmge cmle ~z, ~z, #0",
+    "[bhs]saddlp sadalp uaddlp uadalp ~u, ~v",
+    "[hsd]xtn~2 sqxtn~2 sqxtun~2 uqxtn~2 ~t, ~W",
+    "[bhs]sqxtn sqxtun uqxtn ~z, ~y",
+    "[b]shll~2 ~U, ~v, #8",
+    "[h]shll~2 ~U, ~v, #16",
+    "[s]shll~2 ~U, ~v, #32",
+    "[bhs]saddl~2 ssubl~2 sabal~2 sabdl~2 uaddl~2 usubl~2 uabal~2 uabdl~2 smlal~2 smlsl~2 smull~2 umlal~2 umlsl~2 umull~2 ~U, ~v, ~v",
+    "[hs]sqdmlal~2 sqdmlsl~2 sqdmull~2 ~U, ~v, ~v",
+    "[hs]sqdmlal sqdmlsl sqdmull ~y, ~z, ~z",
+    "[bhs]saddw~2 ssubw~2 uaddw~2 usubw~2 ~U, ~U, ~v",
+    "[hsd]addhn~2 subhn~2 raddhn~2 rsubhn~2 ~t, ~W, ~W",
+    "[b]pmull~2 ~U, ~v, ~v",
+    "pmull v~i32.1q, v~i32.1d, v~i32.1d",
+    "pmull2 v~i32.1q, v~i32.2d, v~i32.2d",
+    "[sd]fmaxnm fmla fadd fmulx fcmeq fmax frecps fminnm fmls fsub fmin frsqrts fmaxnmp faddp fmul fcmge facge fmaxp fdiv fminnmp fabd fcmgt facgt fminp ~v, ~v, ~v",
+    "[sd]fmulx fcmeq frecps frsqrts fcmge facge fabd fcmgt facgt ~z, ~z, ~z",
+    "[sd]frintn frintm fcvtns fcvtms fcvtas scvtf fabs frintp frintz fcvtps fcvtzs frecpe frinta frintx fcvtnu fcvtmu fcvtau ucvtf fneg frinti fcvtpu fcvtzu frsqrte fsqrt ~v, ~v",
+    "[sd]fcvtns fcvtms fcvtas scvtf fcvtps fcvtzs frecpe frecpx fcvtnu ucvtf fcvtpu fcvtzu frsqrte ~z, ~z",
+    "[s]urecpe ursqrte ~v, ~v",
+    "[sd]fcmgt fcmeq fcmlt fcmge fcmle ~v, ~v, #0.0",
+    "[sd]fcmgt fcmeq fcmlt fcmge fcmle ~z, ~z, #0",
+    "[sd]fcvtn~2 ~t, ~W",
+    "[d]fcvtxn~2 ~t, ~W",
+    "[hs]fcvtl~2 ~U, ~v",
+    "[s]fcvtxn ~z, ~y",
+    "[bh]smaxv sminv addv umaxv uminv ~z, ~v",
+    "[bh]saddlv uaddlv ~y, ~v",
+    "addv ~S, v~i32.4s",
+    "saddlv ~D, v~i32.4s",
+    "fmaxnmv fmaxv fminnmv fminv ~S, v~i32.4s",
+    "addp faddp fmaxp fminnmp ~D, v~i32.2d",
+    "faddp fmaxnmp fminp ~S, v~i32.2s",
+    "[bhsd]sshr ssra srshr srsra ushr usra urshr ursra sri ~v, ~v, #~k",
+    "[bhsd]shl sli sqshl sqshlu uqshl ~v, ~v, #~i8",
+    "[d]sshr ssra ushr usra sri shl sli ~z, ~z, #~j60",
+    "[bhsd]sqshl sqshlu uqshl ~z, ~z, #~i8",
+    "[hsd]shrn~2 rshrn~2 sqshrn~2 sqrshrn~2 sqshrun~2 sqrshrun~2 uqshrn~2 uqrshrn~2 ~t, ~W, #~j8",
+    "[bhs]sqshrn sqrshrn sqshrun uqshrn uqrshrn ~z, ~y, #~j8",
+    "[bhs]sshll~2 ushll~2 ~U, ~v, #~i8",
+    "[bhs]sxtl~2 uxtl~2 ~U, ~v",
+    "[sd]scvtf fcvtzs ucvtf fcvtzu ~v, ~v, #~k",
+    "[sd]scvtf fcvtzs ucvtf fcvtzu ~z, ~z, #~k",
+    "[hs]mla mls mul sqdmulh sqrdmulh ~v, ~v, ~E",
+    "[hs]smlal~2 smlsl~2 smull~2 umlal~2 umlsl~2 umull~2 sqdmlal~2 sqdmlsl~2 sqdmull~2 ~U, ~v, ~E",
+    "[hs]sqdmulh sqrdmulh ~z, ~z, ~E",
+    "[hs]sqdmlal sqdmlsl sqdmull ~y, ~z, ~E",
+    "[sd]fmla fmls fmul fmulx ~v, ~v, ~e",
+    "[sd]fmulx ~z, ~z, ~e",
+    "[b]sdot udot ~q, ~v, ~v",
+    "[b]sdot udot ~q, ~v, v~i32.4b[~i4]",
+    "[bhsd]dup ~v, ~e",
+    "[bhs]dup ~v, ~w",
+    "dup v~i32.2d, ~x",
+    "[bhsd]dup mov ~z, ~e",
+    "[bhsd]mov ins ~e, ~e",
+    "[bhs]mov ins ~e, ~w",
+    "[bhs]umov ~w, ~e",
+    "[bh]smov ~w, ~e",
+    "[bhs]smov ~x, ~e",
+    "[d]umov mov ~x, ~e",
+    "[s]mov ~w, ~e",
+    "[d]mov ins ~e, ~x",
+    "fmov v~i32.d[1], ~x",
+    "fmov ~x, v~i32.d[1]",
+    "[bhs]movi ~v, #~i256",
+    "[hs]movi mvni orr bic ~v, #~i256, lsl #8",
+    "[s]movi mvni orr bic ~v, #~i256, lsl #24",
+    "[s]movi mvni ~v, #~i256, msl #16",
+    "[hs]mvni orr bic ~v, #~i256",
+    "movi ~D, #0xff00ff0000ffff00",
+    "movi v~i32.2d, #0xffffffff00000000",
+    "movi v~i32.2d, #0",
+    "fmov v~i32.4s, #1.0",
+    "fmov v~i32.2s, #-0.125",
+    "fmov v~i32.2d, #2.5",
+    "ext v~i32.16b, v~i32.16b, v~i32.16b, #~i16",
+    "ext v~i32.8b, v~i32.8b, v~i32.8b, #~i8",
+    "tbl tbx v~i32.16b, {v~i32.16b}, v~i32.16b",
+    "tbl tbx v~i32.8b, {v3.16b, v4.16b, v5.16b}, v~i32.8b",
+    "tbl v~i32.16b, {v30.16b-v1.16b}, v~i32.16b",
+    "aese aesd aesmc aesimc v~i32.16b, v~i32.16b",
+    "sha1c sha1p sha1m ~Q, ~S, v~i32.4s",
+    "sha256h sha256h2 ~Q, ~Q, v~i32.4s",
+    "sha1su0 sha256su1 v~i32.4s, v~i32.4s, v~i32.4s",
+    "sha1su1 sha256su0 v~i32.4s, v~i32.4s",
+    "sha1h ~S, ~S",
+    "sha512h sha512h2 ~Q, ~Q, v~i32.2d",
+    "sha512su1 rax1 v~i32.2d, v~i32.2d, v~i32.2d",
+    "sha512su0 v~i32.2d, v~i32.2d",
+    "eor3 bcax v~i32.16b, v~i32.16b, v~i32.16b, v~i32.16b",
+    "xar v~i32.2d, v~i32.2d, v~i32.2d, #~i64",
+    "[bhsd]ld1 st1 ~L1, [~X]",
+    "[bhsd]ld1 st1 ~L2, [~X], ~x",
+    "[bhsd]ld1 st1 ~L3, [~X]",
+    "[bhsd]ld1 st1 ~L4, [~X]",
+    "[bhsd]ld2 st2 ~L2, [~X]",
+    "[bhsd]ld3 st3 ~L3, [~X], ~x",
+    "[bhsd]ld4 st4 ~L4, [~X]",
+    "ld1 st1 {v~i32.16b}, [~X], #16",
+    "ld1 st1 {v1.8b, v2.8b}, [~X], #16",
+    "ld4 st4 {v1.4s, v2.4s, v3.4s, v4.4s}, [~X], #64",
+    "[bhsd]ld1r ~L1, [~X]",
+    "[bhsd]ld2r ~L2, [~X]",
+    "[bhsd]ld3r ~L3, [~X], ~x",
+    "[bhsd]ld4r ~L4, [~X]",
+    "ld1 st1 {v~i32.b}[~i16], [~X]",
+    "ld1 st1 {v~i32.h}[~i8], [~X], #2",
+    "ld2 st2 {v30.s, v31.s}[~i4], [~X], #8",
+    "ld3 st3 {v30.d, v31.d, v0.d}[~i2], [~X], ~x",
+    "ld4 st4 {v1.b-v4.b}[~i16], [~X]",
+    "nosuch ~x",
+};
+
+static Str genA64() {
+  auto dec = [](int64_t v) { return std::to_string(v); };
+  Str l = a64Lines[below(sizeof a64Lines / sizeof *a64Lines)], sizes = "s";
+  if (l[0] == '[') {
+    size_t e = l.find(']');
+    sizes = l.substr(1, e - 1), l = l.substr(e + 1);
+  }
+  // the names are the words before the last that has no ~ but an ending
+  Strs names;
+  size_t p = 0;
+  for (size_t e; (e = l.find(' ', p)) != Str::npos; p = e + 1) {
+    Str w = l.substr(p, e - p);
+    if (names.size() && (strpbrk(w.c_str(), "#,[{") || (w[0] == '~')))
+      break;
+    names.push_back(w);
+  }
+  if (names.empty())
+    return l;
+  static const Strs conds = words("eq ne cs cc mi pl vs vc hi ls ge lt gt le hs lo"), three = words("lsl lsr asr"),
+                    logic = words("1 0xff 0xffff 0x7ffffffe 0x55555555 0xf0f0f0f0 0x80000000 0x10001 0xe0000003 3 0xffff0000");
+  // operands of one word belong to the line where only a name stands before them
+  Str rest = l.substr(p), name = names.size() > 1 && rest.find(names.back()) == Str::npos ? pick(names) : names[below((unsigned)names.size())];
+  const bool x = chance(50);
+  const Str z = Str(1, sizes[below((unsigned)sizes.size())]);
+  const int k = (int)Str("bhsd").find(z);
+  const bool q = z == "d" || chance(50);
+  auto lanes = [](int size, bool full) { return std::to_string((full ? 16 : 8) >> size) + "bhsdq"[size]; };
+  auto reg = [&](unsigned w, bool sp) { return below(16) ? cat({w ? "x" : "w", dec(below(31))}) : Str(sp ? w ? "sp" : "wsp" : w ? "xzr"
+                                                                                                                                : "wzr"); };
+  auto vec = [&](unsigned n = 32) { return cat({"v", dec(below(n))}); };
+  const Str f = Str(1, "hsd"[below(3)]);
+  Str out;
+  const Str t = name + " " + rest;
+  for (size_t i = 0; i < t.size(); i++) {
+    if (t[i] != '~') {
+      out += t[i];
+      continue;
+    }
+    auto count = [&] {
+      size_t e;
+      unsigned v = (unsigned)std::stoul(t.substr(i + 1), &e);
+      i += e;
+      return v;
+    };
+    switch (t[++i]) {
+    case 'r': out += reg(x, false); break;
+    case 'R': out += reg(x, true); break;
+    case 'x': out += reg(1, false); break;
+    case 'w': out += reg(0, false); break;
+    case 'X': out += reg(1, true); break;
+    case 'i':
+      if (out.back() == 'v')  // a register's number
+        out += dec(below(count()));
+      else
+        out += num(below(count()));
+      break;
+    case 'j': out += num(1 + below(count())); break;
+    case 'g': out += num((int64_t)below(512) - 256); break;
+    case 'l': out += pick(logic); break;
+    case 'c': out += pick(conds); break;
+    case 'h': out += pick(three); break;
+    case 'f': out += f + dec(below(32)); break;
+    case 'B': out += "b" + dec(below(32)); break;
+    case 'H': out += "h" + dec(below(32)); break;
+    case 'S': out += "s" + dec(below(32)); break;
+    case 'D': out += "d" + dec(below(32)); break;
+    case 'Q': out += "q" + dec(below(32)); break;
+    case 'v': out += vec() + "." + lanes(k, q); break;
+    case 'u': out += vec() + "." + lanes(k + 1, q); break;
+    case 'U': out += vec() + "." + lanes(k + 1, true); break;
+    case 'W': out += vec() + "." + lanes(k, true); break;
+    case 't': out += vec() + "." + lanes(k - 1, x); break;
+    case 'b': out += vec() + "." + lanes(0, q); break;
+    case 'q': out += vec() + "." + lanes(2, q); break;
+    case '2': out += (rest.find("~t") != Str::npos ? x : q) ? "2" : ""; break;
+    case 'e':
+    case 'E': out += vec(t[i] == 'E' ? 16 : 32) + "." + z + "[" + dec(below(16u >> k)) + "]"; break;
+    case 'z': out += z + dec(below(32)); break;
+    case 'y': out += "bhsdq"[k + 1] + dec(below(32)); break;
+    case 'k': out += dec(1 + below(8u << k)); break;
+    case 'm': {
+      static const Strs ext = words("uxtw sxtw");
+      const unsigned c = below(5);
+      out += cat({"[", reg(1, true), c == 1 ? ", #" + dec(below(512) * 8) : c == 2 ? ", #" + dec((int64_t)below(512) - 256)
+                                                                        : c == 3   ? ", " + reg(1, false) + (chance(50) ? ", lsl #" + dec(below(5)) : "")
+                                                                        : c == 4   ? ", " + reg(0, false) + ", " + pick(ext) + (chance(50) ? " #" + dec(below(5)) : "")
+                                                                                   : "",
+                  "]"});
+      break;
+    }
+    case 'n': {
+      const Str off = dec((int64_t)below(512) - 256), b = reg(1, true);
+      out += chance(50) ? "[" + b + "], #" + off : "[" + b + ", #" + off + "]!";
+      break;
+    }
+    case 'p': {
+      const Str off = dec(((int64_t)below(128) - 64) * (chance(50) ? 8 : 16)), b = reg(1, true);
+      const unsigned c = below(4);
+      out += c == 0 ? "[" + b + "]" : c == 1 ? "[" + b + ", #" + off + "]"
+                                  : c == 2   ? "[" + b + "], #" + off
+                                             : "[" + b + ", #" + off + "]!";
+      break;
+    }
+    case 'L': {
+      const unsigned n = (unsigned)(t[++i] - '0'), first = below(32);
+      for (unsigned j = 0; j < n; j++)
+        out += (j ? ", v" : "{v") + dec((first + j) % 32) + "." + lanes(k, q);
+      out += "}";
+      break;
+    }
+    }
+  }
+  return out;
+}
 
 static Str genArm64() {
+  if (chance(93))
+    return genA64();
   static const Strs bar = words("sy ish ishst ishld st ld osh oshst oshld nsh nshst nshld #0 #5 #11 #15"),
                     sys = words("cntvct_el0 cntfrq_el0 tpidr_el0 tpidrro_el0 nzcv fpcr fpsr dczid_el0 midr_el1"),
                     zero = words("nop yield isb wfe wfi sev sevl clrex");
@@ -292,7 +805,7 @@ int main(int argc, char** argv) {
   else if (target == "i386")
     pre = "i686-linux-gnu-", asFlags = "--32";
   else if (target == "arm64")
-    pre = "aarch64-linux-gnu-", gen = genArm64;
+    pre = "aarch64-linux-gnu-", gen = genArm64, asFlags = "-march=armv8.6-a+fp16+crypto+sha3+rcpc+pauth";
   else if (target == "rv64")
     pre = "riscv64-linux-gnu-", gen = genRv64, asFlags = "-march=rv64g";
   else {

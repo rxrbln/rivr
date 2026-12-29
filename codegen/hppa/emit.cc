@@ -315,6 +315,7 @@ HPPA::HPPA(bool wide, bool k) : w64(wide), krnl(k) {
   setRange(ri.callerSaved, 1, 2);
   setRange(ri.callerSaved, 19, 29);
   ri.callerSaved.set(31);
+  ri.ra = RP;
   setRange(ri.calleeSaved, 3, 18);
   // fr4-fr11 and fr22-fr31 caller saved, fr12-fr21 callee saved; fr30 and
   // fr31 are spill scratch, fr0-fr3 hold the status
@@ -483,6 +484,7 @@ void HPPA::finalize(MFunc& f) {
       bool st = (m.op >= STB && m.op <= STD) || m.op == FSTW || m.op == FSTD;
       scratch |= m.imm >= sa && m.imm < se && m.r[st ? 0 : 1] == SP;
     }
+  f.hasCalls |= f.usedRegs.has(RP);
   if (f.hasCalls || (scratch && x))
     x = alignUp(x, 8) + 48 + alignUp(f.outArgs, w64 ? 16 : 8);
   i64 F = alignUp(x, w64 ? 16 : 64);

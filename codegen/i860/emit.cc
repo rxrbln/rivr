@@ -147,6 +147,7 @@ I860::I860() {
   addRange(RC_INT, 16, 27, false, true, 1);
   addRange(RC_INT, 3, 15, true, true, -1);
   ri.callerSaved.set(R1);
+  ri.ra = R1;
   setRange(ri.callerSaved, 28, 31);
   setScratch(RC_INT, R28, R29, 3);
   // pairs f8-f26 caller saved, f4 and f6 callee saved; f28 and f30 spill
@@ -250,6 +251,7 @@ void I860::finalize(MFunc& f) {
     off += sz;
   }
   i64 raOff = -1;
+  f.hasCalls |= f.usedRegs.has(R1);
   if (f.hasCalls) {
     raOff = off;
     off += 4;

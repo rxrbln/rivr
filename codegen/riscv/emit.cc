@@ -349,6 +349,7 @@ RISCV::RISCV(bool rv64, bool krnl) : w64(rv64), krnl(krnl) {
   setRange(ri.callerSaved, 10, 17);
   setRange(ri.callerSaved, 28, 31);
   setRange(ri.calleeSaved, 8, 9);
+  ri.ra = RA;
   setRange(ri.calleeSaved, 18, 27);
   if (!krnl) {
     tls = {"asm volatile(0x00050213 as u32 : : \"a0\"(tp));", 222, 0};  // mv tp, a0

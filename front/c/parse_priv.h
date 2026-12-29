@@ -3393,8 +3393,8 @@ struct CParser : ConstHooks {
     s->e = init;
     m.globals.push(s);
   }
-  // "name" after a declarator names its symbol
-  Sym asmName(Sym s) {
+  // "name" after a declarator names its symbol, or its register
+  Sym asmName(Sym s, bool reg = false) {
     if (acceptKey(K___asm__)) {
       expect(T_LPAREN);
       s = string()->sym;

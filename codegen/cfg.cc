@@ -1453,6 +1453,8 @@ void Target::computeFrameNeed(MFunc& f, u32 sp, const Vec<Pair<u32, i64>>& saved
   regs.set(sp);
   for (auto& s : saved)
     regs.set(s.first);
+  if (ri.ra && f.usedRegs.has(ri.ra))
+    regs.set(ri.ra);
   frameNeed(f, *this, regs, need);
 }
 
@@ -1563,6 +1565,7 @@ void checkFrameSize(const MFunc& f, i64 F, i64 maxFrame) {
 
 void Target::layoutFrame(MFunc& f, const FrameSpec& spec, FrameResult& res) {
   i64 off = spec.baseOff + alignUp(f.outArgs, spec.outAlign);
+  f.hasCalls |= ri.ra && f.usedRegs.has(ri.ra);
   auto slots = [&]() { off = ::placeSlots(f, off); };
   auto placeSaved = [&]() {
     if (f.jitCC)

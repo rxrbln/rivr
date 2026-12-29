@@ -191,6 +191,7 @@ ARM::ARM(bool macos, bool krnl) {
   initRegs(RC_INT, order, countof(order), 0, X16, X17, 3);
   setRange(ri.callerSaved, 0, 17);
   setRange(ri.calleeSaved, 19, 29);
+  ri.ra = X30;
   if (!macos && !krnl) {
     tls = {"asm volatile(0xd51bd040 as u32 : : \"x0\"(tp));", 222, 16};  // msr tpidr_el0, x0
     // X15 is the emitter's scratch register; X16-X17 are ri.scratch

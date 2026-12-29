@@ -2371,7 +2371,7 @@ Expr* CParser::primary() {
     }
     if (locE && locE->k != Ent::Typedef &&
         (locE->isTmplParam || (fn && locE->depth >= fnBaseDepth) ||
-         (curClass && curClass->isLambda && (locE->depth || locE->outer) && locE->k == Ent::Var_ && locE->var && locE->var->global))) {
+         (curClass && curClass->isLambda && (locE->depth > 1 || locE->outer) && locE->k == Ent::Var_ && locE->var && locE->var->global))) {
       if (locE->k == Ent::VarTmpl && k(1) == T_LT) {
         at++;
         Vec<CxxTmplArg> targs;

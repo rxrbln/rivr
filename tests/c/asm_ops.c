@@ -83,6 +83,32 @@ static uint32_t alu_mem(uint32_t* p) {
   return p[0] + p[1] + p[2];
 }
 
+// operand modifiers: a constant negated and without '$', an address, 8 bytes behind the operand
+static int modifiers(const int* p) {
+  int r, s, t;
+  asm("movl %a3, %0; addl $%n4, %0; movl %c4(%3), %1; movl %H5, %2" : "=&r"(r), "=&r"(s), "=&r"(t) : "r"(p), "i"(4), "m"(*p) : "cc");
+  return r + s * 10 + t * 100;
+}
+static int hits;
+static void hit(void) { asm("incl %0" : "+m"(hits) : : "cc"); }
+// a function's address in a register
+static void call(void) {
+  void (*f)(void);
+  asm("" : "=r"(f) : "0"(hit));
+  f();
+}
+
+// an input tied by its name, '&' behind the letter
+static int tied(int a, int b) {
+  asm("imull %[b], %[r]" : [r] "=r"(a) : [b] "r"(b), "[r]"(a + 1) : "cc");
+  return a;
+}
+static int early(int x, int y) {
+  int r;
+  asm("movl $1, %0; addl %1, %0; addl %2, %0" : "=r&"(r) : "r"(x), "r"(y) : "cc");
+  return r;
+}
+
 int main(void) {
   asm("nop");
   uint32_t a[4] = {10, 20, 30, 40};
@@ -101,6 +127,10 @@ int main(void) {
   uint32_t m[3] = {0, 0x0f, 0};
   I(alu_mem(m));
   I(above(3, 9)), I(above(9, 4)), I(below(3, 9)), I(below(9, 4));
+  NL;
+  int far[3] = {1, 2, 3};
+  call();
+  I(modifiers(far)), I(hits), I(tied(4, 6)), I(early(20, 30));
   NL;
   return 0;
 }

@@ -309,6 +309,7 @@ struct AsmOp {
   Loc loc;
   Expr* e = nullptr;
   u32 phys = 0;
+  bool vec = false;  // a vector: of an input the address
 };
 
 struct AsmClob {
