@@ -1503,6 +1503,7 @@ struct Sel : ISel {
 
 void IA64::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, pic || object, krnl);
+  s.tgt = this;
   s.run();
 }
 

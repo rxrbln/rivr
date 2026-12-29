@@ -1031,6 +1031,7 @@ struct Sel : ISel {
 
 void BFIN::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf);
+  s.tgt = this;
   s.run();
 }
 

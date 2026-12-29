@@ -28,6 +28,7 @@ struct Sel : ISel {
   // --- memory: a register base plus a displacement (Z, Y), a frame slot
   // (Y), or an absolute global ---
   bool dispOk(i64 d) override { return d > -32768 && d < 32768; }
+  bool dataNear(i64 d, u32 size) override { return d >= 0 && d + size <= 64; }
   RIVR_NOINLINE void addBase(MInst& m, Inst* a, u32 size) {
     Addr r = address(a, size);
     m.imm = r.disp;
@@ -314,6 +315,7 @@ struct Sel : ISel {
 
 void AVR::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf);
+  s.tgt = this;
   s.run();
 }
 

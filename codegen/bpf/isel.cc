@@ -638,6 +638,7 @@ struct Sel : ISel {
 
 void BPF::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, ext);
+  s.tgt = this;
   s.run();
   // Expand large JumpTables (>= 8 targets) into O(log N) binary search trees
   for (Sel::JtFix& fix : s.jtFixes) {

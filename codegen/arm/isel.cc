@@ -782,7 +782,7 @@ struct Sel : ISel {
 
   // the product of a sum, difference or negation that madd or msub takes: a word
   // multiplication only it uses, in its block, not beside an immediate
-  RIVR_NOINLINE Inst* fusedProduct(Inst* s) const {
+  RIVR_NOINLINE Inst* fusedProduct(Inst* s) {
     if (s->ty != IT_W)
       return nullptr;
     if (s->op == ::Op::Neg) {
@@ -799,7 +799,7 @@ struct Sel : ISel {
       Inst *m = s->args[k], *o = s->args[1 - k];
       if (m->op != ::Op::Mul || m->ty != IT_W || m->bb != s->bb || realUsers(m) != 1)
         continue;
-      if (isC(o) && addImm(o->imm))
+      if (isC(o) && (addImm(o->imm) || addressed(s)))
         continue;
       return m;
     }
@@ -917,7 +917,7 @@ struct Sel : ISel {
         continue;
       if (isC(o)) {
         if (s->op == ::Op::Add) {
-          if (addImm(o->imm))
+          if (addImm(o->imm) || addressed(s))
             continue;
         } else if (s->op != ::Op::Sub &&
                    (logImm((u64)o->imm, false) >= 0 ||

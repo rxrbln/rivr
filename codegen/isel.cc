@@ -619,6 +619,10 @@ static bool peelableOr(Inst* a) {
          (u64)a->args[1]->imm < (1ull << (u32)s->args[1]->imm);
 }
 
+static bool isAccess(Op o) {
+  return o == Op::Load || o == Op::LoadTrap || o == Op::VLoad || o == Op::Store || o == Op::StoreTrap || o == Op::VStore;
+}
+
 RIVR_NOINLINE bool ISel::onlyAddresses(Inst* x) {
   if (!addrUse.n)
     addrUse.assign(f.nextId, 0);
@@ -630,14 +634,20 @@ RIVR_NOINLINE bool ISel::onlyAddresses(Inst* x) {
       continue;
     if (((u->op == Op::Shl && isC(u->args[1])) || peelableOr(u)) && u->args[0] == x && onlyAddresses(u))
       continue;
-    bool mem = u->op == Op::Load || u->op == Op::LoadTrap || u->op == Op::VLoad || u->op == Op::Store || u->op == Op::StoreTrap || u->op == Op::VStore;
-    if (!mem || u->args[0] != x || (u->args.n > 1 && u->args[1] == x)) {
+    if (!isAccess(u->op) || u->args[0] != x || (u->args.n > 1 && u->args[1] == x)) {
       only = false;
       break;
     }
   }
   addrUse[x->id] |= A_ONLY_SEEN | (only ? A_ONLY : 0);
   return only;
+}
+
+bool ISel::addressed(Inst* x) {
+  for (Inst* u : x->users)
+    if ((isAccess(u->op) || u->op == Op::Prefetch) && u->args[0] == x)
+      return true;
+  return onlyAddresses(x);
 }
 
 // Whether d may join an object's address: one far outside (of code that never runs) overflows with the frame's size
@@ -683,6 +693,43 @@ static bool leaOfThree(Inst* x) {
   return x->op == Op::Add && ISel::isC(x->args[1]) && s->op == Op::Add && !ISel::isC(s->args[1]) && irSoleUser(s) && irSoleUser(x);
 }
 
+void ISel::absAddress(Addr& r, u32 size) {
+  if (const u32 here = (u32)(cb - &mf.blocks[0]); absBlock != here) {
+    absBlock = here;
+    absN = 0;
+  }
+  const i64 n = canonW(r.base->imm + r.disp, M.wordBits);
+  size = size ? size : 1;  // a prefetch
+  for (u32 k = 0; k < absN; k++)
+    if (i64 d = canonW(n - absBase[k].imm, M.wordBits); dataNear(d, size)) {
+      r.base = &absBase[k];
+      r.disp = d;
+      return;
+    }
+  if (absN == ABS_BASES)
+    return;
+  // the cheapest constant within an access's reach, of these the roundest
+  auto cost = [&](i64 v) { return !v && zeroReg != ~0u ? 0 : M.cost->constCost(v); };
+  i64 best = n;
+  u32 least = cost(n);
+  for (u32 bits = 16; bits > 4; bits--)
+    for (bool sgn : {false, true}) {
+      i64 d = extConst(n, bits, sgn), v = canonW(n - d, M.wordBits);
+      if (dataNear(d, size) && cost(v) < least) {
+        best = v;
+        least = cost(v);
+      }
+    }
+  Inst& b = absBase[absN];
+  b.op = Op::Const;
+  b.id = r.base->id;
+  b.bb = r.base->bb;
+  b.imm = best;
+  absReg[absN++] = 0;
+  r.base = &b;
+  r.disp = canonW(n - best, M.wordBits);
+}
+
 ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
   Addr r;
   Inst* top = a;
@@ -695,6 +742,11 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
     return r;
   }
   r.base = a;
+  if (isC(a)) {
+    if (absBlock != ~0u)
+      absAddress(r, size);
+    return r;
+  }
   // the step an update form computes is the base, its operands need not live on
   if (a->op == Op::Add && folded[a->id] == F_EXT32)
     return r;
@@ -1444,7 +1496,7 @@ void ISel::dataUse(Inst* g, u32 c) {
 }
 
 void ISel::dataCount(Inst* i) {
-  bool mem = i->op == Op::Load || i->op == Op::LoadTrap || i->op == Op::VLoad || i->op == Op::Store || i->op == Op::StoreTrap || i->op == Op::VStore || i->op == Op::Prefetch;
+  bool mem = isAccess(i->op) || i->op == Op::Prefetch;
   for (u32 j = 0; j < i->args.n; j++) {
     Inst* x = i->args[j];
     if (mem && !j) {
@@ -1892,7 +1944,7 @@ bool ISel::takenApart(Inst* u) {
   if (u->op != Op::Add)
     return false;
   for (Inst* w : u->users) {
-    bool mem = w->op == Op::Load || w->op == Op::LoadTrap || w->op == Op::VLoad || w->op == Op::Store || w->op == Op::StoreTrap || w->op == Op::VStore || w->op == Op::Prefetch;
+    bool mem = isAccess(w->op) || w->op == Op::Prefetch;
     if ((mem && w->args[0] == u) || (w->op == Op::Add && isC(w->args[1]) && w->args[0] == u))
       return true;
   }
@@ -2895,10 +2947,14 @@ void ISel::run() {
     if (doIns)
       insertions(b);
     foldMore(b);
+    absBlock = M.level ? b->id : ~0u;
     for (u32 k = 0; k < b->insts.n; k++) {
       Inst* i = b->insts[k];
-      if (foldsData && (!k || isCall(b->insts[k - 1])))
-        dataStretch(b, k);
+      if (!k || isCall(b->insts[k - 1])) {
+        absN = 0;
+        if (foldsData)
+          dataStretch(b, k);
+      }
       line = i->loc.line;
       file = i->loc.file;
       site = i->loc.site;
@@ -2968,8 +3024,10 @@ void ISel::run() {
         narrow32(i, from, fits);
       if (i->vol)
         for (u32 mi = from; mi < cb->insts.n; mi++)
-          cb->insts[mi].flags |= isCall(i) ? MF_TERM : MF_VOL;
+          if (MInst& m = cb->insts[mi]; !tgt->remat(m))
+            m.flags |= isCall(i) ? MF_TERM : MF_VOL;
     }
+    absBlock = ~0u;
     // a sibling call ends the function
     if (!tail) {
       bool hasW = weightIdx.n && weightIdx[b->id] != ~0u && f.blockWeights[weightIdx[b->id]].len == b->succs.n;
@@ -3079,8 +3137,13 @@ RIVR_NOINLINE u32 ISel::regNow(Inst* i) {
     if (zeroReg != ~0u && !(M.wordBits == 32 ? (u32)i->imm : (u64)i->imm))
       return zeroReg;
     {
+      u32* shared = absRegOf(i);
+      if (shared && *shared)
+        return *shared;
       u32 t = newV();
       selImm(t, i->imm);
+      if (shared)
+        *shared = t;
       return t;
     }
   case Op::Slot: return selSlot((u32)i->imm);

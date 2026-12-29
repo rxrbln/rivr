@@ -591,6 +591,7 @@ struct Sel : ISel {
 
 void I860::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, pic);
+  s.tgt = this;
   s.run();
   // pic addresses come from call .+8, which writes r1: saved as for calls
   if (pic)

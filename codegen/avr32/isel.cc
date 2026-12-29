@@ -516,6 +516,7 @@ struct Sel : ISel {
 
 void AVR32::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf);
+  s.tgt = this;
   s.run();
 }
 

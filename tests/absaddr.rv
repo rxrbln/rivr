@@ -1,0 +1,136 @@
+// registers at constant addresses: accesses of every width near and far from one another, around calls and in
+// branches, read back through a pointer
+// not-on: avr bfin i860 bpf bpfel bpfeb x86-64-windows i386-windows i386-dos m68k-amigaos ppc-macos x86-64-macos arm64-macos
+// modes: base jit cpu
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+
+const isize BASE = 0x21000000;
+const isize SIZE = 0x40000;
+
+*u8 mem;
+
+fn put32(isize a, u32 v) {
+    *(a as *u32) = v;
+}
+
+fn u32 get32(isize a) {
+    *(a as *u32)
+}
+
+// the bytes that are set, by their places
+fn show(*u8 what) {
+    printf("%s", what);
+    for (isize i = 0; i < SIZE; i += 1) {
+        if mem[i] != 0 {
+            printf(" %x", i);
+            mem[i] = 0;
+        }
+    }
+    printf("\n");
+}
+
+fn near() {
+    prefetch((BASE + 0x510) as *u32, 1);
+    put32(BASE + 0x500, 0x01010101);
+    put32(BASE + 0x504, 0x01010101);
+    put32(BASE + 0x4fc, 0x01010101);
+    put32(BASE + 0x53c, 0x01010101);
+    put32(BASE + 0x540, 0x01010101);
+}
+
+fn far() {
+    put32(BASE + 0x7fc, 0x01010101);
+    put32(BASE + 0x800, 0x01010101);
+    put32(BASE + 0xffc, 0x01010101);
+    put32(BASE + 0x1000, 0x01010101);
+    put32(BASE + 0x7ffc, 0x01010101);
+    put32(BASE + 0x8000, 0x01010101);
+    put32(BASE + 0xfffc, 0x01010101);
+    put32(BASE + 0x10000, 0x01010101);
+    put32(BASE + 0x1fffc, 0x01010101);
+    put32(BASE + 0x3fffc, 0x01010101);
+}
+
+fn widths() {
+    *((BASE + 0x2001) as *u8) = 1;
+    *((BASE + 0x20ff) as *u8) = 1;
+    *((BASE + 0x2102) as *u16) = 0x0101;
+    *((BASE + 0x21fe) as *u16) = 0x0101;
+    *((BASE + 0x2200) as *u64) = 0x0101_0101_0101_0101;
+    *((BASE + 0x2ff8) as *u64) = 0x0101_0101_0101_0101;
+    *((BASE + 0x3004) as *f32) = bitcast(0x01010101 as u32);
+    *((BASE + 0x33fc) as *f32) = bitcast(0x01010101 as u32);
+    *((BASE + 0x3400) as *f64) = bitcast(0x0101_0101_0101_0101 as u64);
+    *((BASE + 0x37f8) as *f64) = bitcast(0x0101_0101_0101_0101 as u64);
+}
+
+fn paths(isize n) {
+    put32(BASE + 0x600, 0x01010101);
+    if (n > 1)
+        put32(BASE + 0x604, 0x01010101);
+    else
+        put32(BASE + 0x608, 0x01010101);
+    for (isize i = 0; i < n; i += 1) {
+        put32(BASE + 0x60c, get32(BASE + 0x60c) + 0x01010101);
+        if (i == 1)
+            printf("%x", get32(BASE + 0x60c));
+        put32(BASE + 0x610, get32(BASE + 0x610) + 0x01010101);
+    }
+    printf(" %x %x\n", get32(BASE + 0x60c), get32(BASE + 0x610));
+}
+
+struct Regs {
+    u32 a, b, c;
+}
+
+// an index of every width and scale, the sum also needed elsewhere
+fn indexed(isize i, i32 k, u32 u) {
+    ((BASE + 0x4000) as *u32)[i] = 0x01010101;
+    ((BASE + 0x4100) as *u32)[k] = 0x01010101;
+    ((BASE + 0x4200) as *u16)[u] = 0x0101;
+    ((BASE + 0x4300) as *u64)[i] = 0x0101_0101_0101_0101;
+    ((BASE + 0x4400) as *Regs)[i].b = 0x01010101;
+    ((BASE + 0x4500) as *u8)[k] = 1;
+    *u32 p = &((BASE + 0x4600) as *u32)[i];
+    *p = (p as usize == (BASE + 0x4600 + i * 4) as usize) as u32 * 0x01010101;
+    *Regs r = &((BASE + 0x4700) as *Regs)[u];
+    r.c = (r as usize == (BASE + 0x4700 + u as isize * 12) as usize) as u32 * 0x01010101;
+    for (isize j = 0; j < i; j += 1)
+        ((BASE + 0x4800) as *u32)[j * 2] = get32(BASE + 0x4000 + (i + j - 1) * 4);
+}
+
+fn u32 changes(u32 mask) {
+    u32 s = 0;
+    put32(BASE + 0x700, 3);
+    while (get32(BASE + 0x700) & mask) != 0 {
+        s += get32(BASE + 0x700) + (get32(BASE + 0x704) & 255);
+        put32(BASE + 0x700, get32(BASE + 0x700) - 1);
+        put32(BASE + 0x704, s * 0x01010101);
+    }
+    s
+}
+
+pub fn main() {
+    i64 m = syscall(NR_MMAP, BASE, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1,
+        0);
+    if m != BASE as i64 {
+        printf("mmap %x\n", m);
+        return;
+    }
+    mem = BASE as *u8;
+    near();
+    show("near");
+    far();
+    show("far");
+    widths();
+    show("widths");
+    paths(3);
+    show("paths");
+    indexed(mem[0] as isize + 3, mem[1] as i32 + 5, mem[2] as u32 + 7);
+    show("indexed");
+    printf("%d\n", changes(3));
+    show("changes");
+}

@@ -168,6 +168,8 @@ struct ISel {
   // accesses at x (debug markers aside); else x is computed anyway, and
   // folding its constant into a displacement would keep its operand live
   bool onlyAddresses(Inst* x);
+  // whether an access may take the constant of the sum x as its displacement, and x's other operand as its base
+  bool addressed(Inst* x);
   // constant terms of an add chain go to d while they fit; below the top
   // (the value an address or lea computes) only of sums nothing else needs
   Inst* peel(Inst* a, i64& d, bool top = false);
@@ -363,6 +365,21 @@ struct ISel {
   void dataCount(Inst* i);
   // the uses from instruction k of b on to its next call
   void dataStretch(Block* b, u32 k);
+
+  // --- constant addresses (a device's registers): accesses near one another
+  // share its register up to the next call, its low bits in the displacements ---
+  static constexpr u32 ABS_BASES = 4;
+  Inst absBase[ABS_BASES];
+  u32 absReg[ABS_BASES], absN = 0;
+  u32 absBlock = ~0u;  // where the registers are, ~0 outside of the selection
+  RIVR_NOINLINE void absAddress(Addr& r, u32 size);
+  // the register of a shared address (0: none yet), null for another constant
+  u32* absRegOf(Inst* i) {
+    for (u32 k = 0; k < absN; k++)
+      if (i == &absBase[k])
+        return &absReg[k];
+    return nullptr;
+  }
 
   // 32-bit ALU forms of 64-bit targets: ext32 is the extension they produce
   // (ZExt, SExt, or Const for none); w32 turns an instruction defining the

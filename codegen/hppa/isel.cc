@@ -1006,6 +1006,7 @@ struct Sel : ISel {
 
 void HPPA::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, *this);
+  s.tgt = this;
   s.run();
 }
 

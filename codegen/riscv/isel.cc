@@ -2814,6 +2814,7 @@ RIVR_NOINLINE void elimRedundantVsetvli(MFunc& mf, bool preAlloc) {
 
 void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, ext, this);
+  s.tgt = this;
   // the largest register groups the function's simultaneous live vector values fit in
   u32 need = s.hasVec ? vecMaxLive(f, s) : 0;
   if (need) {

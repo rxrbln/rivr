@@ -183,8 +183,13 @@ struct Sel : ISel {
   // the value in a register of class c, copied where it is in the other
   RIVR_NOINLINE u32 regc(Inst* i, u8 c) {
     if (isC(i) && !isFloatTy(i->ty)) {
+      u32* shared = c == RC_ADDR ? absRegOf(i) : nullptr;
+      if (shared && *shared)
+        return *shared;
       u32 t = newV(c);
       putU(MOVEI, t, i->imm);
+      if (shared)
+        *shared = t;
       return t;
     }
     u32 r = reg(i);
@@ -201,6 +206,7 @@ struct Sel : ISel {
   // globals with an optional index; any 32-bit displacement (the 68020's
   // full extension word; the 68000: 16 bits, 8 with an index) ---
   bool dispOk(i64 d) override { return m020 ? fits32(d) : fits16(d); }
+  bool dataNear(i64 d, u32) override { return fits16(d); }
 
   struct Mem {
     Addr r;
@@ -1231,6 +1237,7 @@ void M68K::isel(IRModule& m, IRFunc& f, MFunc& mf) {
         extended |= a->ty == IT_F128;
     }
   Sel s(m, f, mf, ieee, this->pic && ext & EXT_020, extended, ext);
+  s.tgt = this;
   s.classify();
   s.run();
 }

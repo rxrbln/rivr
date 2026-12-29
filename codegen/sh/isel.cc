@@ -224,6 +224,7 @@ struct Sel : ISel {
   // --- memory: @Rn, @(disp,Rn) of words, @(r0,Rn) with an index or
   // other displacements in r0 ---
   bool dispOk(i64 d) override { return d >= INT32_MIN && d <= INT32_MAX; }
+  bool dataNear(i64 d, u32) override { return fits8(d); }
   RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 bi, u32 size) {
     placeAddr(address(a, size), m, bi, size);
   }
