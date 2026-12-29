@@ -1608,6 +1608,7 @@ struct JSPromise {
     JSVal alsSnap = JS_UNDEF;
   };
   State state = P_PENDING;
+  bool handled = false;
   JSVal result = JS_UNDEF;
   std::vector<Reaction> reactions;
 };
@@ -2279,7 +2280,9 @@ struct JSRuntime {
   JSGenObj* activeSyncGen = nullptr;
   JSVal thrownVal = JS_UNDEF;
   void (*hostMarkRoots)(JSRuntime*, void*) = nullptr;
+  void (*hostUnhandledRejection)(JSRuntime*, JSObject*, JSVal, void*) = nullptr;
   void* hostMarkData = nullptr;
+  std::vector<JSObject*> unhandledRejections;
 
   // JIT / CLI state
   bool jitEnabled = true, verifyIr = false, dumpIr = false, stats = false;
@@ -2878,6 +2881,8 @@ struct JSRuntime {
                     tcpNativeVal, ioTickFn, thrownVal})
       markVal(v);
     markTier1Roots();
+    for (JSObject* uo : unhandledRejections)
+      markObj(uo);
     if (hostMarkRoots)
       hostMarkRoots(this, hostMarkData);
     auto markMtQueue = [&](const MicrotaskRing& q) {
@@ -21903,6 +21908,8 @@ void JSRuntime::rejectPromise(JSObject* pObj, JSVal reason) {
   pr->result = reason;
   auto reacts = std::move(pr->reactions);
   pr->reactions.clear();
+  if (reacts.empty() && !pr->handled && hostUnhandledRejection)
+    unhandledRejections.push_back(pObj);
   for (const auto& rc : reacts) {
     Microtask mt;
     mt.kind = 1;
@@ -21924,6 +21931,7 @@ JSVal JSRuntime::promiseThen(JSObject* pObj, JSVal onFulfilled, JSVal onRejected
   JSVal fFn = isTag(onFulfilled, TAG_FUNC) ? onFulfilled : JS_UNDEF;
   JSVal rFn = isTag(onRejected, TAG_FUNC) ? onRejected : JS_UNDEF;
   if (auto* pr = asNative<JSPromise, NK_PROMISE>(pObj)) {
+    pr->handled = true;
     if (pr->state == JSPromise::P_PENDING) {
       pr->reactions.push_back(JSPromise::Reaction{child, fFn, rFn, alsContext});
     } else {
@@ -22019,6 +22027,21 @@ void JSRuntime::drainMicrotasks() {
     }
     alsContext = prevAls;
     gcTop = gf.prev;
+  }
+  if (hostUnhandledRejection && !unhandledRejections.empty()) {
+    auto pending = std::move(unhandledRejections);
+    unhandledRejections.clear();
+    for (JSObject* pObj : pending) {
+      auto* pr = asNative<JSPromise, NK_PROMISE>(pObj);
+      if (!pr || pr->state != JSPromise::P_REJECTED || pr->handled)
+        continue;
+      pr->handled = true;
+      JSVal roots[2] = {fromPtr(TAG_OBJ, pObj), pr->result};
+      GcFrame gf{gcTop, roots, 2};
+      gcTop = &gf;
+      hostUnhandledRejection(this, pObj, pr->result, hostMarkData);
+      gcTop = gf.prev;
+    }
   }
 }
 
@@ -47123,7 +47146,7 @@ struct JitLower {
         std::vector<ObjReq> objs;
         std::vector<std::pair<size_t, u32>> readFields;  // (objIdx, slot)
         std::vector<u32> numInLocs;
-        std::unordered_set<u32> writtenLocs, objLocSet;
+        std::unordered_set<u32> writtenLocs, objLocSet, numUsedLocs;
         auto findOrAddObj = [&](u32 loc, u32 sid, bool wr) -> int {
           for (size_t i = 0; i < objs.size(); i++) {
             if (objs[i].loc == loc) {
@@ -47134,17 +47157,24 @@ struct JitLower {
               return (int)i;
             }
           }
-          if (writtenLocs.count(loc))
+          if (writtenLocs.count(loc) || numUsedLocs.count(loc))
             return -1;
           objs.push_back({loc, sid, wr});
           objLocSet.insert(loc);
           return (int)objs.size() - 1;
         };
-        auto noteNumIn = [&](int loc) {
-          if (loc >= 0 && !writtenLocs.count((u32)loc) && !objLocSet.count((u32)loc) && !numLoc[(u32)loc] && intLoc[(u32)loc] == IL_NONE) {
-            if (std::find(numInLocs.begin(), numInLocs.end(), (u32)loc) == numInLocs.end())
-              numInLocs.push_back((u32)loc);
+        auto noteNumIn = [&](int loc) -> bool {
+          if (loc < 0)
+            return true;
+          u32 uloc = (u32)loc;
+          if (objLocSet.count(uloc))
+            return false;
+          numUsedLocs.insert(uloc);
+          if (!writtenLocs.count(uloc) && !numLoc[uloc] && intLoc[uloc] == IL_NONE) {
+            if (std::find(numInLocs.begin(), numInLocs.end(), uloc) == numInLocs.end())
+              numInLocs.push_back(uloc);
           }
+          return true;
         };
 
         // Scan forward collecting valid statements ending at stack depth 0
@@ -47165,10 +47195,9 @@ struct JitLower {
           } else if (bi.op == BcOp::LoadLocal || (bi.op == BcOp::LoadCell && stackUvSlots[bi.imm])) {
             sim.push_back((int)bi.imm);
           } else if (bi.op == BcOp::StoreLocal && !sim.empty()) {
-            if (objLocSet.count(bi.imm) || intLoc[bi.imm] != IL_NONE) {
+            if (objLocSet.count(bi.imm) || intLoc[bi.imm] != IL_NONE || !noteNumIn(sim.back())) {
               ok = false;
             } else {
-              noteNumIn(sim.back());
               writtenLocs.insert(bi.imm);
               sim.back() = -1;
             }
@@ -47177,19 +47206,19 @@ struct JitLower {
             if (sim.size() < 2)
               ok = false;
             else {
-              noteNumIn(sim.back());
+              if (!noteNumIn(sim.back()))
+                ok = false;
               sim.pop_back();
-              noteNumIn(sim.back());
+              if (ok && !noteNumIn(sim.back()))
+                ok = false;
               sim.back() = -1;
             }
           } else if ((bi.op == BcOp::UnOp && (bi.imm == U_NEG || isUnPos(bi.imm) || bi.imm == U_BNOT)) ||
                      (bi.op == BcOp::Math && bi.imm <= M_CLZ32)) {
-            if (sim.empty())
+            if (sim.empty() || !noteNumIn(sim.back()))
               ok = false;
-            else {
-              noteNumIn(sim.back());
+            else
               sim.back() = -1;
-            }
           } else if (bi.op == BcOp::GetProp || bi.op == BcOp::SetProp) {
             bool isSet = bi.op == BcOp::SetProp;
             const PropIC& ic = jf->propICs[bi.imm];
@@ -47199,10 +47228,11 @@ struct JitLower {
               ok = false;
             } else {
               if (isSet) {
-                noteNumIn(sim.back());
+                if (!noteNumIn(sim.back()))
+                  ok = false;
                 sim.pop_back();
               }
-              int ol = sim.back();
+              int ol = ok ? sim.back() : -1;
               int oi = ol >= 0 ? findOrAddObj((u32)ol, ic.entries[0].shapeId, isSet) : -1;
               if (oi < 0)
                 ok = false;
