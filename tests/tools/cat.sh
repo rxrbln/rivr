@@ -31,4 +31,16 @@ run a -n @nonl @a
 run a - @a
 run empty
 run a @missing @a
+
+echo '== a pipe that stays open'
+{
+	echo first
+	n=0
+	while [ ! -s $d/live ] && [ $n -lt 100 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+	if [ -s $d/live ]; then echo passed on; else echo held back; fi
+} | $PROG > $d/live
+cat $d/live
 rm -rf $d

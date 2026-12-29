@@ -14,7 +14,7 @@ pub struct CpuTimes {
 
 // in KiB
 pub struct MemInfo {
-    i64 total, free, avail, buffers, cached, swap_total, swap_free;
+    i64 total, free, avail, buffers, cached, reclaim, shared, swap_total, swap_free;
 }
 
 // the system counts time in 100 ns

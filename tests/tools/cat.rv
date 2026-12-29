@@ -54,6 +54,9 @@ struct State {
 fn bool cat_fd(*Writer w, *Opts opt, *State st, i64 fd, *u8 name, bool plain) {
     Reader r(fd);
     Str blk;
+    Stat in;
+    // the next block of a terminal, pipe or socket may take a while
+    bool live = opt.unbuffered || fstat(fd, &in) != 0 || !in.is_reg();
     while r.chunk(&blk) {
         if plain {
             w.put(blk);
@@ -93,7 +96,7 @@ fn bool cat_fd(*Writer w, *Opts opt, *State st, i64 fd, *u8 name, bool plain) {
                 }
             }
         }
-        if (opt.unbuffered)
+        if (live)
             w.flush();
     }
     if r.err != 0 {

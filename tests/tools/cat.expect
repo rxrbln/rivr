@@ -99,3 +99,6 @@ one
 two
 three
 E: cat: missing: No such file or directory
+== a pipe that stays open
+first
+passed on

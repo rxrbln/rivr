@@ -15,7 +15,7 @@ pub struct CpuTimes {
 
 // in KiB
 pub struct MemInfo {
-    i64 total, free, avail, buffers, cached, swap_total, swap_free;
+    i64 total, free, avail, buffers, cached, reclaim, shared, swap_total, swap_free;
 }
 
 fn bool read_text(*u8 path, *u8 buf, isize cap, *Str out) {
@@ -63,6 +63,27 @@ pub fn bool read_mem_info(*MemInfo m) {
     Str all, line;
     if (!read_text("/proc/meminfo", &buf[0], sizeof(buf) as isize, &all))
         return false;
+    if all.starts_with(Str("free_pages=")) {  // krnl: one line, in units of 4 KiB
+        Lines fields(all, ' ');
+        while fields.next(&line) {
+            isize eq = line.find_byte('=', 0);
+            if (eq < 0)
+                continue;
+            Str key = line.slice(0, eq), rest = line.from(eq + 1);
+            i64 v = next_int(&rest) * 4;
+            if (key.eq_c("total_pages"))
+                m.total = v;
+            else if (key.eq_c("free_pages"))
+                m.free = m.avail = v;
+            else if (key.eq_c("shm_pages"))
+                m.shared = v;
+            else if (key.eq_c("swap_total"))
+                m.swap_total = v;
+            else if (key.eq_c("swap_free"))
+                m.swap_free = v;
+        }
+        return true;
+    }
     Lines lines(all, '\n');
     while lines.next(&line) {
         isize colon = line.find_byte(':', 0);
@@ -80,6 +101,10 @@ pub fn bool read_mem_info(*MemInfo m) {
             m.buffers = v;
         else if (key.eq_c("Cached"))
             m.cached = v;
+        else if (key.eq_c("SReclaimable"))
+            m.reclaim = v;
+        else if (key.eq_c("Shmem"))
+            m.shared = v;
         else if (key.eq_c("SwapTotal"))
             m.swap_total = v;
         else if (key.eq_c("SwapFree"))
