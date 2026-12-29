@@ -2715,7 +2715,7 @@ bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
   } else {
     expandFunc(M, f, opt.optLevel);
   }
-  if (T.softFloat || T.softDouble || T.wordBits() < 64 || optLevel > 0)
+  if (T.softFloat || T.softDouble || T.wordBits() < 64 || optLevel > 0 || M.funcBySymN > 0)
     prepRefs();
 
   out.ir = &M;

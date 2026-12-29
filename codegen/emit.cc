@@ -992,6 +992,8 @@ void Emitter::run() {
   off.resize(list.n);
   size.resize(list.n);
   reaches.resize(list.n);
+  for (u32 i = 0; i < list.n; i++)
+    reaches[i] = (list[i]->flags & MF_PATCH) ? 1 : 0;
   static thread_local Vec<u8> tmp;
   static thread_local Vec<Reloc> dummy;
   tmp.clear();
@@ -1109,6 +1111,13 @@ void Emitter::run() {
       pos += pad[b];
       boff[b] = pos;
       for (u32 j = 0; j < f.blocks[b].insts.n; j++, k++) {
+        if (list[k]->flags & MF_PATCH)
+          pos += patchAlignPad(base + pos);
+        if (round && !(list[k]->flags & MF_DBG) && list[k]->op != OP_TABLE && list[k]->op != OP_ASM && fixedSize(*list[k])) {
+          off[k] = pos;
+          pos += size[k];
+          continue;
+        }
         tmp.clear();
         dummy.clear();
         if (list[k]->op == OP_TABLE && list[k]->imm && tableAbsSize() == 8)
@@ -1266,6 +1275,10 @@ void Emitter::run() {
     }
     for (u32 j = 0; j < bn; j++, k++) {
       const MInst& m = *list[k];
+      if (m.flags & MF_PATCH) {
+        if (u32 pp = patchAlignPad(o.text.n))
+          nops(pp);
+      }
       u32 before = o.text.n;
     if ((wrapped || regs) && first && !(m.flags & MF_DBG) && m.op != OP_TABLE) {
       first = false;

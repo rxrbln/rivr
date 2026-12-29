@@ -125,6 +125,13 @@ struct Emitter {
   virtual void prepare() {}
   // at the start of every sizing pass and the final emission pass
   virtual void startPass() {}
+  // optional leading NOP pad before an MF_PATCH instruction at byte offset addr
+  virtual u32 patchAlignPad(u32 addr) {
+    (void)addr;
+    return 0;
+  }
+  // true if an instruction's encoded byte length cannot change after sizing round 0
+  virtual bool fixedSize(const MInst&) { return false; }
 
   void b8(u32 v);
   void b16(u32 v);

@@ -4717,13 +4717,22 @@ void Opt::mergeConditions() {
 void Opt::mergeBlocks() {
   if (f->blocks.n <= 1)
     return;
+  Vec<u8> trapTgt;
+  if (f->hasTraps) {
+    trapTgt.assign(f->blocks.n, 0);
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && (i->op == Op::LoadTrap || i->op == Op::StoreTrap) && i->tgt[0])
+          trapTgt[i->tgt[0]->id] = 1;
+  }
   for (Block* b : f->blocks) {
     for (;;) {
       Inst* t = b->term();
       if (!t || t->op != Op::Br)
         break;
       Block* s = t->tgt[0];
-      if (s == b || s == f->blocks[0] || s->preds.n != 1 || s->isEhPad || b->ehPadIdx != s->ehPadIdx || b->ehAction != s->ehAction)
+      if (s == b || s == f->blocks[0] || s->preds.n != 1 || s->isEhPad || (trapTgt.n && trapTgt[s->id]) ||
+          b->ehPadIdx != s->ehPadIdx || b->ehAction != s->ehAction)
         break;
       for (Inst* p : s->insts)
         if (p->op == Op::Phi && !p->dead)
@@ -4827,12 +4836,20 @@ RIVR_NOINLINE void Opt::forward(const Vec<u8>* only) {
 // after loop passes and splitCritical: collapse blocks of only phis (and
 // debug/slot markers) + br S into S along unconditional incoming edges
 bool Opt::collapsePhiBlocks() {
+  Vec<u8> trapTgt;
+  if (f->hasTraps) {
+    trapTgt.assign(f->blocks.n, 0);
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && (i->op == Op::LoadTrap || i->op == Op::StoreTrap) && i->tgt[0])
+          trapTgt[i->tgt[0]->id] = 1;
+  }
   bool any = false;
   for (bool again = true; again;) {
     again = false;
     for (Block* X : f->blocks) {
       Inst* t = X->term();
-      if (!t || t->op != Op::Br || X == f->blocks[0] || !X->preds.n)
+      if (!t || t->op != Op::Br || X == f->blocks[0] || !X->preds.n || (trapTgt.n && trapTgt[X->id]))
         continue;
       Block* S = t->tgt[0];
       if (S == X)
@@ -9346,7 +9363,7 @@ void Opt::run() {
     verify("opt-control");
     changed = false;
     bool any = false;
-    if (step(PS_forwardLoads, [&] { any = loads(true); return changed; }))
+    if (step(PS_forwardLoads, [&] { any = loads(!M->jitFast && M->size < 2); return changed; }))
       follow(TIDY);
     // copies of vectors before a merge makes phis of their words
     if (full && (M->features & FT_VEC) && PASS(wholeCopies)) {
@@ -9435,7 +9452,7 @@ void Opt::run() {
     }
     if (M->vec.splatLane && M->vec.lanes && PASS(splatLanes))
       follow(TIDY);
-  } else if (M->jitFast && !lean() && (M->features & FT_VEC) && M->vec.regs && f->slots.n && !f->hasEh && vecSlots()) {
+  } else if (M->jitFast && !lean() && (M->features & FT_VEC) && M->vec.regs && f->slots.n && !f->hasEh && !f->hasTraps && vecSlots()) {
     changed = false;
     PASS(promoteVectors);
     if (changed) {
@@ -9589,14 +9606,16 @@ void Opt::finish(u32 level) {
     }
     if (PASS(lftr))
       follow(TIDY);
-    if (M->balance && !M->size && PASS(balanceSums))
-      follow(CLEAN);
-    if (PASS(placeSteps))
-      follow(CLEAN);
-    preheaders();
-    if (PASS(hoistInvariants))
-      follow(CLEAN);
-    PASS(placeLate);
+    if (!M->jitFast) {
+      if (M->balance && !M->size && PASS(balanceSums))
+        follow(CLEAN);
+      if (PASS(placeSteps))
+        follow(CLEAN);
+      preheaders();
+      if (PASS(hoistInvariants))
+        follow(CLEAN);
+      PASS(placeLate);
+    }
     if (PASS(narrowCompares)) {  // of expanded minima
       PASS(narrow);
       follow(CLEAN);
@@ -9659,7 +9678,7 @@ void optimize(IRModule& m, IRFunc* f, u32 level) {
 // Slots live at one point interfere (Chaitin et al., "Register allocation
 // via coloring", 1981), colored greedily, the largest slot first.
 bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
-  if (f->hasEh || f->returnsTwice) {
+  if (f->hasEh || f->hasTraps || f->returnsTwice) {
     emptied.assign(f->blocks.n, 0);
     return dropSlotEnds(f);
   }

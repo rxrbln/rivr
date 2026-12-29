@@ -230,10 +230,17 @@ struct Spills {
   Vec<u64> gen, kill, lin, lout;
   u32 W = 0;
 
+  static bool hasTrap(const Vec<MInst>& v) {
+    for (const MInst& m : v)
+      if (!(m.flags & MF_DBG) && (m.flags & MF_TRAP))
+        return true;
+    return false;
+  }
+
   Spills(MFunc& f, Target& T, u32 first) : f(f), T(T), first(first), v(f, T, first), nb(f.blocks.n), ns(v.ns), preds(blockPreds(f)), dom(blockDominators(f)) {
     open.resize(nb);
     for (u32 b = 0; b < nb; b++)
-      open[b] = f.blocks[b].ehPad >= 0 || sideJump(T, f.blocks[b].insts) != f.blocks[b].insts.n;
+      open[b] = f.blocks[b].ehPad >= 0 || sideJump(T, f.blocks[b].insts) != f.blocks[b].insts.n || hasTrap(f.blocks[b].insts);
   }
 
   void decode() {
@@ -582,7 +589,13 @@ void coalesceSlots(MFunc& f, Target& T, u32 first) {
   open.resize(nb);
   for (u32 b = 0; b < nb; b++) {
     const MBlock& mb = f.blocks[b];
-    open[b] = mb.ehPad >= 0 || sideJump(T, mb.insts) != mb.insts.n;
+    bool trap = false;
+    for (const MInst& m : mb.insts)
+      if (!(m.flags & MF_DBG) && (m.flags & MF_TRAP)) {
+        trap = true;
+        break;
+      }
+    open[b] = mb.ehPad >= 0 || sideJump(T, mb.insts) != mb.insts.n || trap;
     u64 *g = gen.p + (size_t)b * W, *k = kill.p + (size_t)b * W;
     for (u32 j = mb.insts.n; j-- > 0;) {
       const MInst& m = f.blocks[b].insts[j];

@@ -104,7 +104,7 @@ void Opt::unreadSlots() {
 void Opt::sroa() {
   if (f->slots.n)
     unreadSlots();
-  if (f->hasEh)
+  if (f->hasEh || f->hasTraps)
     return;
   struct Acc {
     Inst* u;
@@ -469,7 +469,7 @@ void Opt::sroa() {
 
 void Opt::promote() {
   u32 ns = f->slots.n;
-  if (f->hasEh || !ns)
+  if (f->hasEh || f->hasTraps || !ns)
     return;
   Vec<u8>& bad = scrByte;
   Vec<u8>& kind = scrByte2;
@@ -1222,7 +1222,7 @@ void Opt::laneSums() {
 // other types are casts (VecUnit::casts).
 void Opt::promoteVectors() {
   u32 ns = f->slots.n;
-  if (f->hasEh || !ns)
+  if (f->hasEh || f->hasTraps || !ns)
     return;
   auto zero = [](Inst* v) { return v->op == Op::VSplat && isC(v->args[0]) && !v->args[0]->imm; };
   // the accesses of each slot, all of one size or none
@@ -3055,6 +3055,7 @@ bool Opt::loadPRE() {
       if (i->dead)
         continue;
       if ((isMemBarrier(i->op) && !(isConstCall(*M, i) && (!f->hasEh || i->vol))) || i->op == Op::SlotEnd || isVolatileMem(i) ||
+          i->op == Op::LoadTrap || i->op == Op::StoreTrap ||
           i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU)
         break;
       if (i->op == Op::Store || i->op == Op::VStore) {
@@ -3337,7 +3338,7 @@ RIVR_NOINLINE void Opt::deadStoresTo() {
           continue;
         steps++;
         bool load = u->op == Op::Load || u->op == Op::VLoad;
-        if (isMemBarrier(u->op) || isVolatileMem(u) ||
+        if (isMemBarrier(u->op) || isVolatileMem(u) || u->op == Op::LoadTrap || u->op == Op::StoreTrap ||
             (load && mayAlias(i->args[0], i->size, u->args[0], irAccessBytes(u), nullptr, i->tc, u->tc)))
           break;
         if (covers(u)) {
@@ -3349,7 +3350,7 @@ RIVR_NOINLINE void Opt::deadStoresTo() {
 }
 
 void Opt::deadStores() {
-  if (f->hasEh)
+  if (f->hasEh || f->hasTraps)
     return;
   ensureBlkMem();
   if (!(fnMemFlags & BM_NONVOL_STORE))

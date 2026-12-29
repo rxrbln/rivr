@@ -652,13 +652,17 @@ struct Sel : ISel {
     bool self = c->op == ::Op::And;
     if (Inst* t = self ? c : tested(c); t && folded[t->id] == F_AND) {
       Inst *x = t->args[0], *y = t->args[1];
-      if (cImm(x))
+      auto u32Mask = [&](Inst* k) {
+        return !m32 && isC(k) && !isFloatTy(k->ty) && (u64)k->imm > 0x7fffffffu && (u64)k->imm <= 0xffffffffu;
+      };
+      if (cImm(x) || u32Mask(x))
         std::swap(x, y);
-      if (memLoad(x) && cImm(y)) {
+      bool u32m = u32Mask(y);
+      if (memLoad(x) && (cImm(y) || (u32m && x->size >= 4))) {
         MInst m = mP(TESTMI);
         m.nu = 1;
         m.aux = (u32)y->imm;
-        m.msize = !self && c->imm == 32 && x->size > 4 ? 4 : x->size;
+        m.msize = (u32m || (!self && c->imm == 32)) && x->size > 4 ? 4 : x->size;
         memAt(m, x, 0);
         put(m);
         return self ? (u8)CNE : cond(c->op);
@@ -667,12 +671,12 @@ struct Sel : ISel {
         u8 s = bitTest(*r);
         return self || c->op == ::Op::Ne ? s : s ^ 1;
       }
-      MInst m = mP(cImm(y) ? TESTI : TEST);
+      MInst m = mP((cImm(y) || u32m) ? TESTI : TEST);
       m.r[0] = reg(x);
       m.nu = 1;
-      m.aux = !self && c->imm == 32;
-      if (cImm(y))
-        m.imm = y->imm;
+      m.aux = u32m || (!self && c->imm == 32);
+      if (cImm(y) || u32m)
+        m.imm = u32m ? (i32)y->imm : y->imm;
       else
         m.r[m.nu++] = reg(y);
       put(m);
@@ -2230,8 +2234,15 @@ struct Sel : ISel {
   }
 
   RIVR_NOINLINE void ext(Inst* i, bool sign) {
-    u32 bits = (u32)i->imm, ra = reg(i->args[0]);
-    if (i->args[0]->zeroAbove && i->args[0]->zeroAbove <= (sign ? bits - 1 : bits)) {
+    u32 bits = (u32)i->imm;
+    Inst* a = i->args[0];
+    u32 ra = reg(a);
+    u32 zb = a->zeroAbove;
+    if (!zb && (a->op == ::Op::Load || a->op == ::Op::LoadTrap) && !a->sign && a->size <= 4)
+      zb = a->size * 8;
+    else if (!zb && a->op == ::Op::ZExt)
+      zb = (u32)a->imm;
+    if (zb && zb <= (sign ? bits - 1 : bits)) {
       putMv(v(i), ra);
       return;
     }
@@ -3004,8 +3015,8 @@ struct Sel : ISel {
           return w;
         }
       }
-      if ((kind == 1 && (w->op == ::Op::Load || w->op == ::Op::VLoad)) || w->op == ::Op::Store || w->op == ::Op::VStore ||
-          isMemEffect(w->op) || w->vol)
+      if ((kind == 1 && (w->op == ::Op::Load || w->op == ::Op::LoadTrap || w->op == ::Op::VLoad)) || w->op == ::Op::Store ||
+          w->op == ::Op::StoreTrap || w->op == ::Op::VStore || isMemEffect(w->op) || w->vol)
         break;
     }
     return nullptr;
@@ -4811,6 +4822,11 @@ struct Sel : ISel {
                    : k->imm == 0xffff ? (u16)MOVZX16R
                                       : (u16)MOV32R;
           putRR(op, v(i), rx);
+        } else if (!m32 && isC(k) && !isC(x) && (u64)k->imm > 0x7fffffffu && (u64)k->imm <= 0xffffffffu) {
+          u32 rx = reg(x);
+          putMv(v(i), rx);
+          put2i(ANDI, v(i), (i32)k->imm).aux = 1;
+          flagsSet(i, CNE);
         } else
           alu(AND, ANDI, i, a, b, true);
       }
@@ -4869,8 +4885,9 @@ struct Sel : ISel {
       // of a value of 32 bits, where the low half is read: the 32-bit shift, which needs no extension
       u32 bits = k == 1 ? a->zeroAbove : k == 2 ? a->signBits
                                                 : 0;
-      bool w32 = !m32 && isC(b) && (u64)b->imm < 32 && bits && bits <= 32 && low32(i);
-      if (w32 && (a->op == ::Op::ZExt || a->op == ::Op::SExt) && a->imm == 32 && realUsers(a) == 1 && inReg(a->args[0]))
+      bool c32 = (isC(b) && (u64)b->imm < 32) || (b->zeroAbove && b->zeroAbove <= 5);
+      bool w32 = !m32 && c32 && (k == 0 || (bits && bits <= 32)) && low32(i);
+      if (w32 && k != 0 && (a->op == ::Op::ZExt || a->op == ::Op::SExt) && a->imm == 32 && realUsers(a) == 1 && inReg(a->args[0]))
         a = a->args[0];
       u32 ra = reg(a);
       if (isC(b)) {
@@ -4878,12 +4895,12 @@ struct Sel : ISel {
         put2i((u16)(SHLI + k), v(i), b->imm & (M.wordBits - 1)).aux = w32;
       } else if (bmi2()) {
         // BMI2: three operands, the count in any register
-        putR((u16)(SHLX + k), v(i), ra, reg(count(b)));
+        putR((u16)(SHLX + k), v(i), ra, reg(count(b))).aux = w32;
       } else {
         u32 rb = reg(count(b));
         putMv(v(i), ra);
         putMv(RCX, rb);
-        putRR((u16)(SHL + k), v(i), v(i));
+        putRR((u16)(SHL + k), v(i), v(i)).aux = w32;
       }
       break;
     }
@@ -6166,11 +6183,6 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
       s.findLoops();
   }
   mf.jitCC = (f.abi.cc ? f.abi.cc : m.cc) == CC_JIT;
-  if (!m32 && mf.jitCC) {
-    static const u8 jitOrder[] = {RBX, RBP, RAX, RCX, RDX, RSI, RDI, R8, R9, R14, R15, R13, R12};
-    for (u32 r : jitOrder)
-      mf.order[RC_INT].push(r);
-  }
   // the frame pointer of alloca, and of the realignment for slots above
   // stackAlign (finalize's condition)
   bool over = false;
@@ -6179,6 +6191,16 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   if (f.hasAlloca || (over && realign))
     reserveRegs(mf, RC_INT, RBP);
   s.run();
+  if (!m32 && mf.jitCC) {
+    // When a CC_JIT region makes helper calls, allocate caller-saved regs first
+    // for short-lived temporaries so callee-saved RBX/RBP stay free for values
+    // live across calls.
+    static const u8 jitOrderLeaf[] = {RBX, RBP, RAX, RCX, RDX, RSI, RDI, R8, R9, R14, R15, R13, R12};
+    static const u8 jitOrderCall[] = {RAX, RCX, RDX, RSI, RDI, R8, R9, RBX, RBP, R14, R15, R13, R12};
+    const u8* ord = mf.hasCalls ? jitOrderCall : jitOrderLeaf;
+    for (u32 i = 0; i < countof(jitOrderLeaf); i++)
+      mf.order[RC_INT].push(ord[i]);
+  }
   if (s.pcb)
     placeUses(mf, PCBASE, false, [&](const MInst& m) {
       bool use = false;

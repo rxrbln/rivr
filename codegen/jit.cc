@@ -997,7 +997,14 @@ bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {
   if (d < -(1ll << 31) || d > (1ll << 31) - 1)
     return false;
   i32 rel = (i32)d;
+#ifndef _MSC_VER
+  if ((((uintptr_t)(rw + 1)) & 3u) == 0)
+    __atomic_store_n((i32*)(rw + 1), rel, __ATOMIC_RELEASE);
+  else
+    memcpy(rw + 1, &rel, 4);
+#else
   memcpy(rw + 1, &rel, 4);
+#endif
   flushCode(rw, 5);
   if (rxSite != rwSite)
     flushCode((u8*)(uintptr_t)rxSite, 5);

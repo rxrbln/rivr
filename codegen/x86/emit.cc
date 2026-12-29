@@ -96,6 +96,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
       name = "i386-dos";
       baseAddr = 0x100000;  // the loader's (codegen/dos.cc)
     }
+    initFlagsCache();
     return;
   }
   name = macos ? "x86-64-macos" : krnl  ? "x86-64-krnl"
@@ -171,6 +172,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   setRange(ri.sub[1], XMM0, XMM0 + 15);  // VEX operands with AVX-512 (vpmovmskb)
   static constexpr ImpOpBits imp = ops;
   impOpBits = imp.w;
+  initFlagsCache();
 }
 
 void X86::sse2Unit() {
@@ -832,7 +834,7 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   case XORI:
   case ADCI:
   case SBBI:
-    if (m.nu != 1 || !full || m.aux > 1 || !fits32(m.imm))
+    if (m.nu != 1 || !full || m.aux > 1 || (m.aux == 1 && msize > 4) || !fits32(m.imm))
       return false;
     x.op = m.op == ADCI ? (u16)ADCMI : m.op == SBBI ? (u16)SBBMI
                                                     : (u16)(ADDMI + (m.op - ADDI));
@@ -1196,6 +1198,39 @@ bool X86::isCopy(const MInst& m, u32& d, u32& s) {
   return true;
 }
 
+void X86::initFlagsCache() {
+  SchedInfo s;
+  for (u32 op = 0; op < OP_COUNT; op++) {
+    switch (op) {
+    case P_CALL:
+    case P_CALLR:
+    case P_TAIL:
+    case SYSCALL:
+    case WINCALL:
+    case INT80:
+    case KORTESTQ:
+    case WINPROBE:
+    case MFENCE:
+    case ATOMIC_RMW:
+    case ATOMIC_CAS: flagsCache[op] = 2; continue;
+    default: break;
+    }
+    MInst probe{};
+    probe.op = (u16)op;
+    s.uses.clear();
+    s.defs.clear();
+    schedInfo(probe, s);
+    u8 a = 0;
+    for (u32 r : s.uses)
+      if (r == RES0)
+        a |= 1;
+    for (u32 r : s.defs)
+      if (r == RES0)
+        a |= 2;
+    flagsCache[op] = a;
+  }
+}
+
 // the flags as m reads (1) or writes/clobbers (2) them, 0 neither
 RIVR_NOINLINE u8 X86::flagsRW(const MInst& m) {
   if ((m.flags & MF_DBG) || m.op == OP_TABLE)
@@ -1211,39 +1246,6 @@ RIVR_NOINLINE u8 X86::flagsRW(const MInst& m) {
   // the i386 operations too (AHOP tests ah after fnstsw)
   if (m.op >= OP_COUNT)
     return 0;
-  if (!flagsCacheInit) {
-    flagsCacheInit = true;
-    SchedInfo s;
-    for (u32 op = 0; op < OP_COUNT; op++) {
-      switch (op) {
-      case P_CALL:
-      case P_CALLR:
-      case P_TAIL:
-      case SYSCALL:
-      case WINCALL:
-      case INT80:
-      case KORTESTQ:
-      case WINPROBE:
-      case MFENCE:
-      case ATOMIC_RMW:
-      case ATOMIC_CAS: flagsCache[op] = 2; continue;
-      default: break;
-      }
-      MInst probe{};
-      probe.op = (u16)op;
-      s.uses.clear();
-      s.defs.clear();
-      schedInfo(probe, s);
-      u8 a = 0;
-      for (u32 r : s.uses)
-        if (r == RES0)
-          a |= 1;
-      for (u32 r : s.defs)
-        if (r == RES0)
-          a |= 2;
-      flagsCache[op] = a;
-    }
-  }
   return flagsCache[m.op];
 }
 
@@ -2138,6 +2140,12 @@ struct X64Emitter : Emitter {
   bool isCondBr(const MInst& m) override { return m.op == JCC; }
   void invert(MInst& m) override { m.imm ^= 1; }
   u8 relax(const MInst& m, i64 d) override { return (m.flags & MF_PATCH) ? 1 : (fits8(d - 2) ? 0 : 1); }
+  // keep the 4-byte displacement of a patchable E9/E8 jump 4-byte aligned so
+  // concurrent live patching never crosses an 8-byte or cache-line boundary
+  u32 patchAlignPad(u32 addr) override { return (3u - (addr & 3u)) & 3u; }
+  bool fixedSize(const MInst& m) override {
+    return !(m.flags & (MF_PATCH | MF_HERE)) && m.op != P_J && m.op != JCC && m.op != PCBASE;
+  }
   u32 funcAlign() override { return 16; }
   u32 codeAlign() override { return 1; }
   // a short loop in one 64-byte line: LINPACK's daxpy loop took twice

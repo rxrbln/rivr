@@ -2520,6 +2520,8 @@ bool Opt::hoistInvariants(bool pureOnly) {
       u64 m = lowMask(w), bv = (u64)b->imm & m;
       return !isC(b) || !bv || ((o == Op::DivS || o == Op::RemS) && bv == m);
     }
+    if (o == Op::LoadTrap || o == Op::StoreTrap)
+      return true;
     if (o == Op::Load || o == Op::Store)
       return !i->size || !deref(i->args[0], i->size);
     return o == Op::VLoad || o == Op::VStore;
@@ -4741,7 +4743,7 @@ bool Opt::promoteLoops() {
 // the loop and on exit edges; sound when every may-write barrier is killed
 // by an exact store in the same block, profitable when flushes < stores.
 bool Opt::sinkLoopStores() {
-  if (f->hasEh)
+  if (f->hasEh || f->hasTraps)
     return false;
   bool any = false;
   Loop L;

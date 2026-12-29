@@ -239,7 +239,7 @@ struct X86 : Target {
   bool m32 = false;   // i386: 32-bit mode, x87 floats (i386.cc, x87.cc)
   bool krnl = false;  // krnl microkernel: int $0x80 IoRing ABI, baseAddr 0x1000000000
   u8 flagsCache[OP_COUNT] = {};
-  bool flagsCacheInit = false;
+  void initFlagsCache();
   explicit X86(bool i386 = false, bool macos = false, bool krnl = false, bool windows = false, bool ilp32 = false,
                bool dos = false);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;

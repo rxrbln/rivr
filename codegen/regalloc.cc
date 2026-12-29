@@ -893,7 +893,7 @@ struct Allocator {
   // spilled around its uses (George and Appel, TOPLAS 1996), around each region of them at
   // the cheapest dominator (the regions of planFrame)
   double openCost(u32 x, u32 r) const {
-    if (f.jitCC || !apart || !ri.calleeSaved.has(r))
+    if (f.baseline || f.jitCC || !apart || !ri.calleeSaved.has(r))
       return 0;
     i32 d = domOf(x);
     if (d < 0)
@@ -928,7 +928,7 @@ struct Allocator {
   // what the target's instructions for one more register run there, and those of the
   // registers saved already more often with x's blocks in the frame
   double frameSave(u32 x, u32 r, const RegSet& used) const {
-    if (f.jitCC || !ri.calleeSaved.has(r))
+    if (f.baseline || f.jitCC || !ri.calleeSaved.has(r))
       return 0;
     double at = frameFreq(x), c = 0;
     if (used.has(r) && at <= sc.frameSum)
@@ -963,14 +963,14 @@ struct Allocator {
     sum = all;
   }
   void needFrame(u32 x) {
-    if (!apart && domOf(x) >= 0)
+    if (!f.baseline && !apart && domOf(x) >= 0)
       frameAdd(sc.frameAt, sc.frameSum, (u32)domOf(x));
   }
   // x lives outside a region of shrinkWrapSplit: there it takes no register
   // that the values within have to save, which the split is for
   bool keptOut(u32 x, u32 r) const { return x < sp.outer.n && sp.outer[x] && openCost(x, r) > 0; }
   void saveFor(u32 x, u32 r) {
-    if (f.jitCC)
+    if (f.baseline || f.jitCC)
       return;
     if (!apart) {
       if (ri.calleeSaved.has(r))
@@ -1111,20 +1111,21 @@ void Allocator::walk() {
   vregLiveness(f, T);
   Vec<u32>& uses = sc.uses;
   Vec<u32>& defs = sc.defs;
-  const Vec<double>& bfreq = blockFreqs(f).freq;
-  apart = !f.jitCC && T.saveApart && edgeFrames(f, T);
+  const Vec<double>* bfreq = f.baseline ? nullptr : &blockFreqs(f).freq;
+  apart = !f.baseline && !f.jitCC && T.saveApart && edgeFrames(f, T);
   unsure = f.counted ? 1 : 2;
-  blockDominators(f);
-  sc.spot.assign(nb, 0);
-  for (u32 b : dom.rpo) {
-    u32 d = sc.spot[(u32)dom.idom[b]];
-    sc.spot[b] = bfreq[b] < bfreq[d] ? b : d;
-  }
-
   sc.frameAt0.clear();
   sc.frameSum0 = 0;
-  if (f.hasAlloca)
-    frameAdd(sc.frameAt0, sc.frameSum0, 0);
+  if (!f.baseline) {
+    blockDominators(f);
+    sc.spot.assign(nb, 0);
+    for (u32 b : dom.rpo) {
+      u32 d = sc.spot[(u32)dom.idom[b]];
+      sc.spot[b] = (*bfreq)[b] < (*bfreq)[d] ? b : d;
+    }
+    if (f.hasAlloca)
+      frameAdd(sc.frameAt0, sc.frameSum0, 0);
+  }
   // live ranges by a backward walk of each block; spill weights; copy hints
   Vec<Ranges>& live = sc.live;
   if (nv > live.n)
@@ -1205,7 +1206,7 @@ void Allocator::walk() {
   u32 fixEnd[NPHYS];
   for (u32 b = 0; b < nb; b++) {
     u32 bs = 2 * first[b], be = first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : bs;
-    double freq = bfreq[b];
+    double freq = bfreq ? (*bfreq)[b] : 1.0;
     opened.clear();
     for (u32 k = lv.outOff[b]; k < lv.outOff[b + 1]; k++) {
       u32 x = lv.out[k];
@@ -1226,18 +1227,18 @@ void Allocator::walk() {
       InstOpsView ov = instOperandsView(T, f, m, uses, defs);
       bool splitCall = ov.clobber && !m.pred && !m.nd;
       // as frameNeed's
-      if (!apart && dom.has(b) && (ov.clobber || mb.isEhPad || (m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m)))
+      if (!f.baseline && !apart && dom.has(b) && (ov.clobber || mb.isEhPad || (m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m)))
         frameAdd(sc.frameAt0, sc.frameSum0, b);
       if (splitCall)
-        callSites.push(CallSite{idx, pu, pd, bfreq[b]});
+        callSites.push(CallSite{idx, pu, pd, freq});
       u32 pv = T.earlyDef(m) ? pu : pd;
       u32 cd, cs;
       if (T.isCopy(m, cd, cs) && cd != cs) {
         bool dead = isVreg(cd) && openEnd[cd - VREG0] == NONE;
         if (isVreg(cd))
-          copies.push(CopyHint{cd - VREG0, cs, bfreq[b], dead});
+          copies.push(CopyHint{cd - VREG0, cs, freq, dead});
         if (isVreg(cs))
-          copies.push(CopyHint{cs - VREG0, cd, bfreq[b], dead});
+          copies.push(CopyHint{cs - VREG0, cd, freq, dead});
       }
       RegSet kept = ov.clobber ? (f.callKnown ? callPreservedOf(f, m, ri.directCall) : f.callPreserved) : RegSet{};
       for (u32 j = 0; j < ov.dn; j++) {
@@ -1245,9 +1246,9 @@ void Allocator::walk() {
         if (isVreg(d)) {
           u32 x = d - VREG0;
           weight[x] += freq;
-          defFreq[x] += bfreq[b];
+          defFreq[x] += freq;
           if (!b)
-            sc.defEntry[x] += bfreq[b];
+            sc.defEntry[x] += freq;
           lastDef[x] = pv;
           pinned[x] |= T.branchDef(m);
           if (!ndefs[x]++ && !(m.flags & MF_HERE) && T.remat(m) && m.r[0] == d &&
@@ -1304,9 +1305,9 @@ void Allocator::walk() {
         if (isVreg(u)) {
           u32 x = u - VREG0;
           weight[x] += freq;
-          useFreq[x] += bfreq[b];
+          useFreq[x] += freq;
           if (!b)
-            sc.useEntry[x] += bfreq[b];
+            sc.useEntry[x] += freq;
           if (freq > peakFreq[x])
             peakFreq[x] = freq;
           if (openEnd[x] == NONE) {
@@ -3074,6 +3075,16 @@ void Allocator::rewriteOperands() {
         }
       }
       u32 k[RC_COUNT] = {};
+      bool impReady = false;
+      auto ensureImp = [&]() {
+        if (!impReady) {
+          impUses.clear();
+          impDefs.clear();
+          bool clob = false;
+          instOperands(T, f, m, impUses, impDefs, clob);
+          impReady = true;
+        }
+      };
       // an indexed access with more spilled operands than scratch registers
       // first adds the index to the base in the first one
       if (m.index) {
@@ -3083,19 +3094,33 @@ void Allocator::rewriteOperands() {
         if (ns > countof(ri.scratch[RC_INT])) {
           if (m.index != m.nd + m.nu - 1)
             fatal("internal: the index is not the last use");
-          u32 rb[2];
-          for (u32 p = 0; p < countof(rb); p++) {
-            u32 r = m.r[p ? m.index : m.base];
-            rb[p] = spilled(r) ? ri.scratch[RC_INT][p] : loc(r);
-            if (!spilled(r))
-              continue;
-            emitReload(out, rb[p], r, m);
+          ensureImp();
+          bool idxOk = true;
+          for (u32 p = 0; p < 2 && idxOk; p++) {
+            u32 sr = ri.scratch[RC_INT][p];
+            for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+              if (!spilled(m.r[j]) && overlaps(sr, loc(m.r[j])))
+                idxOk = false;
+            for (u32 r : impUses)
+              if (!isVreg(r) && overlaps(sr, r))
+                idxOk = false;
           }
-          emitAt(out, T.addIndex(ri.scratch[RC_INT][0], rb[0], rb[1], m.shift), m);
-          m.r[m.base] = ri.scratch[RC_INT][0];
-          m.nu--;
-          m.index = m.base = m.shift = 0;
-          k[RC_INT] = 1;
+          if (idxOk) {
+            u32 rb[2];
+            for (u32 p = 0; p < countof(rb); p++) {
+              u32 r = m.r[p ? m.index : m.base];
+              rb[p] = spilled(r) ? ri.scratch[RC_INT][p] : loc(r);
+              if (!spilled(r))
+                continue;
+              emitReload(out, rb[p], r, m);
+            }
+            emitAt(out, T.addIndex(ri.scratch[RC_INT][0], rb[0], rb[1], m.shift), m);
+            m.r[m.base] = ri.scratch[RC_INT][0];
+            m.nu--;
+            m.index = m.base = m.shift = 0;
+            k[RC_INT] = 1;
+            impReady = false;
+          }
         }
       }
       foldUse(
@@ -3104,13 +3129,22 @@ void Allocator::rewriteOperands() {
             return spilled(r) && remat[r - VREG0] && (rematDefs[(u32)rdefIdx[r - VREG0]].flags & MF_INARG) ? rematDefs[(u32)rdefIdx[r - VREG0]].imm : -1;
           });
       const MInst orig = m;
+      impReady = false;
+      auto ensureOrigImp = [&]() {
+        if (!impReady) {
+          impUses.clear();
+          impDefs.clear();
+          bool clob = false;
+          instOperands(T, f, orig, impUses, impDefs, clob);
+          impReady = true;
+        }
+      };
       // more spilled uses of a class than scratch registers (fused multiply-
       // adds): another register of the class, saved around the instruction
       // in an emergency slot
       u32 nb = 0, borrowed[MI_OPS], bsave[MI_OPS];
       u8 bcls[MI_OPS];
       u32 picked[MI_OPS], npk = 0, dpicked[MI_OPS], ndpk = 0;
-      bool impReady = false;
       auto isScratch = [&](u8 c, u32 p) {
         for (u32 s = 0; s < countof(ri.scratch[c]); s++)
           if (p == ri.scratch[c][s])
@@ -3140,21 +3174,23 @@ void Allocator::rewriteOperands() {
             return true;
         return isScratch(ri.cls[p], p);
       };
-      // a scratch register sharing storage with another operand's is borrowed instead
+      // a scratch register sharing storage with another operand's or implicit
+      // live physical use (e.g. CC_JIT R10/R11, SYSCALL R10) is borrowed instead
       auto clash = [&](u32 p) {
         for (u32 q = 0; q < npk; q++)
           if (overlaps(p, picked[q]))
             return true;
+        for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+          if (!spilled(orig.r[j]) && overlaps(p, loc(orig.r[j])))
+            return true;
+        ensureOrigImp();
+        for (u32 r : impUses)
+          if (!isVreg(r) && overlaps(p, r))
+            return true;
         return false;
       };
       auto borrow = [&](u8 c, u32 x) {
-        if (!impReady) {
-          impUses.clear();
-          impDefs.clear();
-          bool clob = false;
-          instOperands(T, f, orig, impUses, impDefs, clob);
-          impReady = true;
-        }
+        ensureOrigImp();
         u32 fbP = ~0u, fbSave = 0;
         u8 fbCls = c;
         u32 pt = 2 * curIdx, csz = T.spillSize(c);
@@ -3243,6 +3279,13 @@ void Allocator::rewriteOperands() {
           return true;
         for (u32 q = 0; q < ndpk; q++)
           if (overlaps(p, dpicked[q]))
+            return true;
+        for (u32 j = 0; j < m.nd; j++)
+          if (!spilled(orig.r[j]) && overlaps(p, loc(orig.r[j])))
+            return true;
+        ensureOrigImp();
+        for (u32 r : impDefs)
+          if (!isVreg(r) && overlaps(p, r))
             return true;
         return false;
       };
@@ -3553,7 +3596,7 @@ struct CopyTracker {
 };
 
 static bool isBranchInst(Target& T, const MInst& m) {
-  return !(m.flags & MF_DBG) && blockJump(T, m);
+  return !(m.flags & MF_DBG) && (blockJump(T, m) || (m.flags & MF_TRAP));
 }
 
 static RIVR_NOINLINE void sweepDead(MFunc& f, Target& T, const CopyTracker& ct, Vec<u32>& uses, Vec<u32>& defs, Vec<MInst>& v) {

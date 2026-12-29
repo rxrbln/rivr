@@ -1651,7 +1651,20 @@ RIVR_NOINLINE Inst* ISel::fuse32(Inst* i) {
   case Op::DivU:
   case Op::RemS:
   case Op::RemU:
+  case Op::Bswap:
+  case Op::Clz:
+  case Op::Ctz:
+  case Op::Popcnt:
     if (i->imm == 32)
+      break;
+    return nullptr;
+  case Op::Load:
+  case Op::LoadTrap:
+    if (ext32() == Op::ZExt && !i->sign && i->size <= 4)
+      break;
+    return nullptr;
+  case Op::ZExt:
+    if (ext32() == Op::ZExt && i->imm <= 32)
       break;
     return nullptr;
   default: return nullptr;
@@ -1785,21 +1798,23 @@ bool ISel::keeps(Inst* w, Inst* l) {
     return readOnlyObject(M, o) || (o && o->op == Op::Slot && privateObj(o));
   }
   case Op::Load:
+  case Op::LoadTrap:
   case Op::VLoad: {
-    if (!w->vol)
+    if (!w->vol && w->op != Op::LoadTrap)
       return true;
     Inst* o = addrObject(l->args[0]);
     return readOnlyObject(M, o) || (o && privateObj(o));
   }
   case Op::Store:
+  case Op::StoreTrap:
   case Op::VStore: {
-    if (w->vol) {
+    if (w->vol || w->op == Op::StoreTrap) {
       Inst* o = addrObject(l->args[0]);
       if (!readOnlyObject(M, o) && !(o && privateObj(o)))
         return false;
     }
-    return !mayAlias(M, w->args[0], w->op == Op::Store ? w->size : 0, l->args[0], l->op == Op::Load ? l->size : 0,
-                     [&](Inst* x) { return privateObj(x); });
+    return !mayAlias(M, w->args[0], (w->op == Op::Store || w->op == Op::StoreTrap) ? w->size : 0, l->args[0],
+                     (l->op == Op::Load || l->op == Op::LoadTrap) ? l->size : 0, [&](Inst* x) { return privateObj(x); });
   }
   // a block set or copied: bytes written at its first operand
   case Op::MemSet:
@@ -1839,22 +1854,24 @@ RIVR_NOINLINE bool ISel::unchanged(Inst* l, u32 e) {
         return false;
       break;
     case Op::Load:
+    case Op::LoadTrap:
     case Op::VLoad:
-      if (w->vol) {
+      if (w->vol || w->op == Op::LoadTrap) {
         getObj();
         if (!calm && !(o && privateObj(o)))
           return false;
       }
       break;
     case Op::Store:
+    case Op::StoreTrap:
     case Op::VStore:
-      if (w->vol) {
+      if (w->vol || w->op == Op::StoreTrap) {
         getObj();
         if (!calm && !(o && privateObj(o)))
           return false;
       }
-      if (mayAlias(M, w->args[0], w->op == Op::Store ? w->size : 0, l->args[0], l->op == Op::Load ? l->size : 0,
-                   [&](Inst* x) { return privateObj(x); }))
+      if (mayAlias(M, w->args[0], (w->op == Op::Store || w->op == Op::StoreTrap) ? w->size : 0, l->args[0],
+                   (l->op == Op::Load || l->op == Op::LoadTrap) ? l->size : 0, [&](Inst* x) { return privateObj(x); }))
         return false;
       break;
     case Op::MemSet:
