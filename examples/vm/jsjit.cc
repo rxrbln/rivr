@@ -47269,6 +47269,7 @@ async function run_round7_async() {
   return ok ? 0 : 1;
 }
 
+#ifndef RIVR_JS_EMBED
 int main(int argc, char** argv) {
   bool forceInterp = false, forceJit = false, dumpIr = false, verifyIr = false, runTest = false, showStats = false;
   int fileIdx = -1;
@@ -47337,3 +47338,4 @@ int main(int argc, char** argv) {
   }
   return 0;
 }
+#endif
