@@ -19047,6 +19047,8 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
         rt->throwTypeError("Proxy 'defineProperty' trap returned falsy");
       return ok;
     }
+    if (o == rt->globalTargetObj() && !isSym(keyVal))
+      rt->markGlobalConstMut(rt->internGlobal(rt->toString(keyVal)));
   } else {
     JSClosure* cl = asPtr<JSClosure>(objVal);
     if (!cl->props)
@@ -34181,7 +34183,7 @@ struct Compiler {
         rt.globalIsConst[gid] = 1;
       if (fc->evalResSlot == UINT32_MAX && gid < rt.globalNonConfig.size())
         rt.globalNonConfig[gid] = 1;
-      if (declOp == T_CONST && fc->loops.empty() && fc->scopes.empty() && rt.globalConst[gid] == 0)
+      if ((declOp == T_CONST || declOp == T_VAR || declOp == T_LET) && fc->loops.empty() && fc->scopes.empty() && rt.globalConst[gid] == 0)
         rt.globalConst[gid] = 1;
       else
         rt.markGlobalConstMut(gid);
@@ -42593,6 +42595,111 @@ struct JitLower {
                          IL_EXACT = 1,
                          IL_TA_INT = 2 };
 
+  [[gnu::cold]] static bool protoReturnsBool(const JSProto* p) {
+    if (!p || p->code.empty() || p->code.size() > 64u || p->hasTry || p->isGen || p->isAsync)
+      return false;
+    u32 n = (u32)p->code.size();
+    std::vector<u8> ldr(n, 0);
+    ldr[0] = 1;
+    for (u32 k = 0; k < n; k++) {
+      BcOp op = p->code[k].op;
+      if (op == BcOp::Jmp || op == BcOp::JmpFalse || op == BcOp::JmpTrue || op == BcOp::JmpNotNullish) {
+        if (p->code[k].imm < n)
+          ldr[p->code[k].imm] = 1;
+        if (k + 1 < n)
+          ldr[k + 1] = 1;
+      } else if (op == BcOp::Switch) {
+        return false;
+      }
+    }
+    std::vector<u8> st(n, 0), seen(n, 0);
+    seen[0] = 1;
+    bool hasRet = false;
+    for (int it = 0, chg = 1; chg && it < 8; it++) {
+      chg = 0;
+      for (u32 s = 0; s < n; s++) {
+        if (!ldr[s] || !seen[s])
+          continue;
+        std::vector<u8> stk;
+        if (st[s] == 1)
+          stk.push_back(1);
+        else if (st[s] == 2)
+          stk.push_back(0);
+        auto popB = [&]() -> u8 {
+          if (stk.empty())
+            return 0;
+          u8 v = stk.back();
+          stk.pop_back();
+          return v;
+        };
+        auto mergeB = [&](u32 dst, u8 v) {
+          if (dst >= n)
+            return;
+          if (!seen[dst]) {
+            seen[dst] = 1;
+            st[dst] = v;
+            chg = 1;
+          } else if (st[dst] != v && st[dst] != 2) {
+            st[dst] = 2;
+            chg = 1;
+          }
+        };
+        for (u32 pc = s; pc < n; pc++) {
+          if (pc > s && ldr[pc]) {
+            mergeB(pc, stk.empty() ? 0 : (stk.back() ? 1 : 2));
+            break;
+          }
+          const BcInst& in = p->code[pc];
+          if (in.op == BcOp::Ret) {
+            if (stk.empty() || !stk.back())
+              return false;
+            hasRet = true;
+            break;
+          }
+          if (in.op == BcOp::Throw)
+            break;
+          if (in.op == BcOp::Dup)
+            stk.push_back(stk.empty() ? 0 : stk.back());
+          else if (in.op == BcOp::Pop)
+            popB();
+          else if (in.op == BcOp::PushVal) {
+            JSVal v = p->vals[in.imm];
+            stk.push_back((v == JS_TRUE || v == JS_FALSE) ? 1 : 0);
+          } else if (in.op == BcOp::BinOp) {
+            popB();
+            popB();
+            stk.push_back((in.imm >= B_EQ && in.imm <= B_IN) ? 1 : 0);
+          } else if (in.op == BcOp::UnOp) {
+            popB();
+            stk.push_back(in.imm == U_NOT ? 1 : 0);
+          } else if (in.op == BcOp::Jmp) {
+            mergeB(in.imm, stk.empty() ? 0 : (stk.back() ? 1 : 2));
+            break;
+          } else if (in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
+            popB();
+            u8 tv = stk.empty() ? 0 : (stk.back() ? 1 : 2);
+            mergeB(in.imm, tv);
+            mergeB(pc + 1, tv);
+            break;
+          } else {
+            int d = stackDelta(p, in);
+            while (d < 0 && !stk.empty()) {
+              stk.pop_back();
+              d++;
+            }
+            if (d > 0)
+              for (int j = 0; j < d; j++)
+                stk.push_back(0);
+            else if (!stk.empty() && in.op != BcOp::StoreLocal && in.op != BcOp::StoreCell &&
+                     in.op != BcOp::StoreUpval && in.op != BcOp::StoreGlobal)
+              stk.back() = 0;
+          }
+        }
+      }
+    }
+    return hasRet;
+  }
+
   struct LocalTypes {
     std::vector<bool> numLoc;
     std::vector<u8> taLoc;
@@ -42742,7 +42849,7 @@ struct JitLower {
                                                   const std::unordered_map<u32, u8>* globalTaKinds = nullptr,
                                                   const std::unordered_map<u32, u8>* upvalTaKinds = nullptr,
                                                   u64 hoistedIntUvMask = 0, u32 assumedI32Params = 0,
-                                                  u64 pureIntArrLocMask = 0) {
+                                                  u64 pureIntArrLocMask = 0, JSRuntime* rtPtr = nullptr) {
     u32 n = (u32)jf->code.size(), nl = jf->nlocals;
     LocalTypes out{std::vector<bool>(nl, false), std::vector<u8>(nl, 0x7f), std::vector<u8>(nl, IL_NONE),
                    std::vector<bool>(nl, false), std::vector<u8>(nl, 64), 0u, 0u, 0u};
@@ -42985,6 +43092,7 @@ struct JitLower {
     std::vector<std::vector<u8>> st(n, std::vector<u8>(nl, LT_UNREACH));
     std::vector<std::vector<u8>> stBits(n, std::vector<u8>(nl, 0));
     std::vector<std::vector<u8>> stNonNeg(n, std::vector<u8>(nl, 0));
+    std::vector<std::vector<SVal>> stStk(n);
     std::vector<u8> reached(n, 0);
     reached[0] = 1;
     for (u32 i = 0; i < nl; i++) {
@@ -42995,7 +43103,8 @@ struct JitLower {
                                                                                            : LT_UNINIT);
       stBits[0][i] = isI32P ? 32 : 0;
     }
-    auto merge = [&](u32 dst, const std::vector<u8>& cur, const std::vector<u8>& curB, const std::vector<u8>& curNN) -> bool {
+    auto merge = [&](u32 dst, const std::vector<u8>& cur, const std::vector<u8>& curB, const std::vector<u8>& curNN,
+                     const std::vector<SVal>& curStk) -> bool {
       if (dst >= n)
         return false;
       if (!reached[dst]) {
@@ -43003,6 +43112,11 @@ struct JitLower {
         st[dst] = cur;
         stBits[dst] = curB;
         stNonNeg[dst] = curNN;
+        stStk[dst] = curStk;
+        for (SVal& sv : stStk[dst]) {
+          sv.loc = sv.relA = sv.relB = -1;
+          sv.hasConst = false;
+        }
         return true;
       }
       bool chg = false;
@@ -43023,15 +43137,45 @@ struct JitLower {
           chg = true;
         }
       }
+      if (!stStk[dst].empty()) {
+        if (stStk[dst].size() != curStk.size()) {
+          stStk[dst].clear();
+          chg = true;
+        } else {
+          for (size_t si = 0; si < curStk.size(); si++) {
+            SVal& d = stStk[dst][si];
+            const SVal& s = curStk[si];
+            u8 nk = joinLat(d.k, s.k);
+            bool isI = (nk == LT_I32 || nk == LT_CTR || nk == LT_TA_INT);
+            u8 nb = isI ? std::min<u8>(50, std::max(d.bits, s.bits)) : 64;
+            bool nNN = d.isNonNeg && s.isNonNeg;
+            bool nMul = d.isMulCtr || s.isMulCtr;
+            bool nWide = d.isWideAdd || s.isWideAdd;
+            u8 nTa = (d.taK == s.taK) ? d.taK : (u8)0x7f;
+            if (nk != d.k || nb != d.bits || nNN != d.isNonNeg || nMul != d.isMulCtr || nWide != d.isWideAdd || nTa != d.taK) {
+              d.k = nk;
+              d.bits = nb;
+              d.isNonNeg = nNN;
+              d.isMulCtr = nMul;
+              d.isWideAdd = nWide;
+              d.taK = nTa;
+              d.isSmallC = d.isSmallC && s.isSmallC;
+              d.isSmallPos = d.isSmallPos && s.isSmallPos;
+              d.hasConst = false;
+              chg = true;
+            }
+          }
+        }
+      }
       return chg;
     };
 
-    auto simBlock = [&](u32 start, std::vector<u8>& cur, std::vector<u8>& curB, std::vector<u8>& curNN, bool verify,
+    auto simBlock = [&](u32 start, std::vector<u8>& cur, std::vector<u8>& curB, std::vector<u8>& curNN,
+                        std::vector<SVal>& stk, bool verify,
                         std::vector<bool>& numOk, std::vector<bool>& intOk, std::vector<bool>& boolOk,
                         std::vector<bool>& hasStore, std::vector<u8>& maxInt, std::vector<u8>& maxBits,
                         std::vector<bool>& hasMulCtr, std::vector<bool>& hasWideAdd, int& relA, int& relB) -> u32 {
       relA = relB = -1;
-      std::vector<SVal> stk;
       auto popV = [&]() -> SVal {
         if (stk.empty())
           return {};
@@ -43090,6 +43234,27 @@ struct JitLower {
           break;
         }
         case BcOp::LoadGlobal: {
+          if (rtPtr && !rtPtr->anyGlobalDeleted && jf->evalSites.empty() &&
+              in.imm < rtPtr->globalConst.size() && rtPtr->globalConst[in.imm] == 1) {
+            JSVal gv = *rtPtr->globalSlotAddr(in.imm);
+            if (isNum(gv)) {
+              rtPtr->noteGlobalFolded(in.imm);
+              double d = asNum(gv);
+              bool notNZ = !(d == 0.0 && std::signbit(d));
+              bool isI32 = !hasBigInt && d >= -2147483648.0 && d <= 2147483647.0 && d == (double)(i32)d && notNZ;
+              i64 ci = isI32 ? (i64)(i32)d : 0;
+              u64 mag = ci < 0 ? (u64)(-ci) : (u64)ci;
+              u8 cb = isI32 ? (mag == 0 ? 1 : (u8)(64 - __builtin_clzll(mag))) : 64;
+              stk.push_back({isI32 ? (u8)LT_I32 : (u8)LT_NUM, isI32 && d >= -16.0 && d <= 16.0, 0x7f, -1, -1, -1,
+                             isI32 && ci >= 1 && ci <= 65535, false, cb, ci, isI32, isI32 && ci >= 0});
+              break;
+            }
+            if (gv == JS_TRUE || gv == JS_FALSE) {
+              rtPtr->noteGlobalFolded(in.imm);
+              stk.push_back({LT_BOOL, false, 0x7f});
+              break;
+            }
+          }
           u8 tk = 0x7f;
           if (globalTaKinds)
             if (auto it = globalTaKinds->find(in.imm); it != globalTaKinds->end())
@@ -43217,7 +43382,7 @@ struct JitLower {
               wideA = b.isWideAdd;
               rbits = (u8)std::min<u32>(50, b.bits + 1);
             } else if ((sub == B_ADD || sub == B_SUB) && (a.k == LT_I32 || a.k == LT_CTR) &&
-                       (b.k == LT_I32 || b.k == LT_CTR) && std::max(a.bits, b.bits) <= 38) {
+                       (b.k == LT_I32 || b.k == LT_CTR) && std::max(a.bits, b.bits) <= 48) {
               rk = LT_CTR;
               mulC = a.isMulCtr || b.isMulCtr;
               wideA = true;
@@ -43268,6 +43433,11 @@ struct JitLower {
               } else {
                 rk = LT_NUM;
               }
+            } else if (sub == B_MOD && (a.k == LT_I32 || a.k == LT_CTR) && a.isNonNeg && a.bits <= 52 &&
+                       b.hasConst && b.constInt > 0 && b.constInt <= 0x7fffffffLL) {
+              rk = LT_I32;
+              rbits = b.bits;
+              rNN = true;
             } else if ((sub >= B_SUB && sub <= B_USHR) || (sub == B_ADD && a.isNum() && b.isNum()))
               rk = LT_NUM;
           } else if (sub <= B_USHR && a.isNum() && b.isNum()) {
@@ -43334,14 +43504,16 @@ struct JitLower {
         }
         case BcOp::JmpFalse:
         case BcOp::JmpTrue: {
-          SVal top = topV();
+          SVal top = popV();
           relA = top.relA;
           relB = top.relB;
           return pc;
         }
-        case BcOp::Jmp:
         case BcOp::JmpNotNullish:
         case BcOp::Switch:
+          popV();
+          return pc;
+        case BcOp::Jmp:
         case BcOp::Ret:
         case BcOp::Throw:
           return pc;
@@ -43373,15 +43545,16 @@ struct JitLower {
         auto cur = st[start];
         auto curB = stBits[start];
         auto curNN = stNonNeg[start];
+        auto curStk = stStk[start];
         int relA = -1, relB = -1;
-        u32 endPc = simBlock(start, cur, curB, curNN, false, d1, d2, d5, d3, d4, d6, hasMulCtr, hasWideAdd, relA, relB);
+        u32 endPc = simBlock(start, cur, curB, curNN, curStk, false, d1, d2, d5, d3, d4, d6, hasMulCtr, hasWideAdd, relA, relB);
         if (endPc < n) {
           const BcInst& in = jf->code[endPc];
           if (in.op == BcOp::Jmp)
-            chg |= merge(in.imm, cur, curB, curNN);
+            chg |= merge(in.imm, cur, curB, curNN, curStk);
           else if (in.op == BcOp::Switch) {
             for (u32 t : jf->switches[in.imm].uniqueTargets)
-              chg |= merge(t, cur, curB, curNN);
+              chg |= merge(t, cur, curB, curNN, curStk);
           } else if (in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
             if ((in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue) && (relA >= 0 || relB >= 0)) {
               auto tCur = cur;
@@ -43389,14 +43562,14 @@ struct JitLower {
                 tCur[(u32)relA] = LT_CTR;
               if (relB >= 0 && tCur[(u32)relB] == LT_TA_INT)
                 tCur[(u32)relB] = LT_CTR;
-              chg |= merge(in.imm, in.op == BcOp::JmpTrue ? tCur : cur, curB, curNN);
-              chg |= merge(endPc + 1, in.op == BcOp::JmpFalse ? tCur : cur, curB, curNN);
+              chg |= merge(in.imm, in.op == BcOp::JmpTrue ? tCur : cur, curB, curNN, curStk);
+              chg |= merge(endPc + 1, in.op == BcOp::JmpFalse ? tCur : cur, curB, curNN, curStk);
             } else {
-              chg |= merge(in.imm, cur, curB, curNN);
-              chg |= merge(endPc + 1, cur, curB, curNN);
+              chg |= merge(in.imm, cur, curB, curNN, curStk);
+              chg |= merge(endPc + 1, cur, curB, curNN, curStk);
             }
           } else if (in.op != BcOp::Ret && in.op != BcOp::Throw) {
-            chg |= merge(endPc, cur, curB, curNN);
+            chg |= merge(endPc, cur, curB, curNN, curStk);
           }
         }
       }
@@ -43416,8 +43589,9 @@ struct JitLower {
       auto cur = st[start];
       auto curB = stBits[start];
       auto curNN = stNonNeg[start];
+      auto curStk = stStk[start];
       int rA = -1, rB = -1;
-      simBlock(start, cur, curB, curNN, true, numOk, intOk, boolOk, hasStore, maxInt, maxBits, hasMulCtr, hasWideAdd, rA, rB);
+      simBlock(start, cur, curB, curNN, curStk, true, numOk, intOk, boolOk, hasStore, maxInt, maxBits, hasMulCtr, hasWideAdd, rA, rB);
     }
     for (u32 i = 0; i < nl; i++) {
       u8 effBits = maxBits[i] ? maxBits[i] : ((maxInt[i] == LT_I32) ? 32 : (hasMulCtr[i] ? 50 : 33));
@@ -44497,7 +44671,7 @@ struct JitLower {
       lt = inferLocalTypes(jf, rt.hasAnyBigInt, assumedFloatMask, entryNumArrMask, coercedI32Mask,
                            safeGlobalTaKinds.empty() ? nullptr : &safeGlobalTaKinds,
                            safeUpvalTaKinds.empty() ? nullptr : &safeUpvalTaKinds, jfIntUvMask,
-                           assumedI32Mask, pureIntArrLocMask);
+                           assumedI32Mask, pureIntArrLocMask, &rt);
       if ((assumedFloatMask && lt.verifiedNumParams != assumedFloatMask) ||
           ((coercedI32Mask | assumedI32Mask) && lt.verifiedI32Params != (coercedI32Mask | assumedI32Mask))) {
         u32 vCoerced = lt.verifiedI32Params & coercedI32Mask;
@@ -44505,7 +44679,7 @@ struct JitLower {
         lt = inferLocalTypes(jf, rt.hasAnyBigInt, lt.verifiedNumParams, entryNumArrMask, vCoerced,
                              safeGlobalTaKinds.empty() ? nullptr : &safeGlobalTaKinds,
                              safeUpvalTaKinds.empty() ? nullptr : &safeUpvalTaKinds, jfIntUvMask,
-                             vExact, pureIntArrLocMask);
+                             vExact, pureIntArrLocMask, &rt);
       }
     }
     std::vector<bool> numLoc = lt.numLoc;
@@ -45339,7 +45513,11 @@ struct JitLower {
             }
         } else if (bi.op == BcOp::SetProp) {
           const PropIC& pic = jf->propICs[bi.imm];
-          if (pic.mega || pic.count != 1 || pic.entries[0].kind != PK_OWN)
+          bool allOwn = !pic.mega && pic.count > 0;
+          for (u8 i = 0; i < pic.count; i++)
+            if (pic.entries[i].kind != PK_OWN)
+              allOwn = false;
+          if (!allOwn)
             mutAt[k] = 1;
         } else if (bi.op == BcOp::SetElem) {
           u32 ek = jf->elemICs[bi.imm].kind;
@@ -49141,7 +49319,17 @@ struct JitLower {
             JSVal gv = *gSlot;
             if (isNum(gv)) {
               rt.noteGlobalFolded(in.imm);
-              vst.push_back({kF(f, cur, asNum(gv)), VK_NUM});
+              if (!rt.hasAnyBigInt && isInt32Val(gv)) {
+                i64 ci = (i64)(i32)asNum(gv);
+                VItem it{kW(f, cur, ci), VK_INT};
+                u64 mag = ci < 0 ? (u64)(-ci) : (u64)ci;
+                it.intBits = mag == 0 ? 1 : (u8)(64 - __builtin_clzll(mag));
+                it.intNonNeg = (ci >= 0);
+                it.intPos = (ci > 0 && ci <= 65535);
+                vst.push_back(it);
+              } else {
+                vst.push_back({kF(f, cur, asNum(gv)), VK_NUM});
+              }
               break;
             }
             if (gv == JS_TRUE || gv == JS_FALSE) {
@@ -49388,12 +49576,14 @@ struct JitLower {
                 };
                 chkMask(a);
                 chkMask(b);
-              } else if ((bsub == B_SHR || bsub == B_USHR) && b.val && b.val->op == Op::Const) {
+              } else if (bsub == B_USHR && b.val && b.val->op == Op::Const) {
                 u32 sh = (u32)(b.val->imm & 31);
-                if (sh > 0) {
+                out.intBits = sh > 0 ? (u8)(32 - sh) : 33;
+                out.intNonNeg = true;
+              } else if (bsub == B_SHR && b.val && b.val->op == Op::Const) {
+                u32 sh = (u32)(b.val->imm & 31);
+                if (sh > 0)
                   out.intBits = (u8)(32 - sh);
-                  out.intNonNeg = (bsub == B_USHR);
-                }
               }
             };
             if (va.kind == VK_INT && vb.kind == VK_INT) {
@@ -49436,6 +49626,15 @@ struct JitLower {
                   vst.back() = res;
                   return;
                 }
+              }
+              if (sub == B_MOD && va.intNonNeg && va.intBits <= 52 && vb.val && vb.val->op == Op::Const &&
+                  vb.val->imm > 0 && vb.val->imm <= 0x7fffffffLL) {
+                VItem res{binW(f, cur, Op::RemU, va.val, vb.val), VK_INT};
+                u64 m = (u64)(vb.val->imm - 1);
+                res.intBits = m == 0 ? 1 : (u8)(64 - __builtin_clzll(m));
+                res.intNonNeg = true;
+                vst.back() = res;
+                return;
               }
               if (sub >= B_OR && sub <= B_USHR) {
                 VItem res{emitBitwiseInt(f, cur, sub, va.val, vb.val), VK_INT};
@@ -50148,6 +50347,16 @@ struct JitLower {
                     if (!merged)
                       grps.push_back({e.proto, e.cachedVal, e.epoch, {e.shapeId}});
                   }
+                  bool wantBoolCond = !isTail && callPc + 1 < n && !leader[callPc + 1] &&
+                                      (code[callPc + 1].op == BcOp::JmpFalse || code[callPc + 1].op == BcOp::JmpTrue ||
+                                       (code[callPc + 1].op == BcOp::UnOp && code[callPc + 1].imm == U_NOT));
+                  if (wantBoolCond) {
+                    for (const auto& g : grps)
+                      if (!protoReturnsBool(asPtr<JSClosure>(g.cachedVal)->proto)) {
+                        wantBoolCond = false;
+                        break;
+                      }
+                  }
                   std::vector<Inst*> phiVals;
                   Block* cBlk = bChk;
                   for (size_t gi = 0; gi < grps.size(); gi++) {
@@ -50199,6 +50408,8 @@ struct JitLower {
                       }
                     }
                     if (!isTail) {
+                      if (wantBoolCond)
+                        rH = binC(f, hit, Op::Eq, rH, (i64)JS_TRUE);
                       phiVals.push_back(rH);
                       br(f, hit, bM);
                     }
@@ -50215,11 +50426,17 @@ struct JitLower {
                     term = true;
                     return;
                   }
+                  if (wantBoolCond)
+                    rSlow = emitTruthy(f, bSlow, rSlow, false);
                   phiVals.push_back(rSlow);
                   br(f, bSlow, bM);
                   cur = bM;
                   vst.resize(baseKeep);
-                  vst.push_back({phiN(f, bM, phiVals), VK_ANY});
+                  Inst* resPhi = phiN(f, bM, phiVals);
+                  if (wantBoolCond)
+                    vst.push_back({boxBool(f, bM, resPhi), VK_BOOL, 0x7f, resPhi});
+                  else
+                    vst.push_back({resPhi, VK_ANY});
                   refreshHoistedArrs(cur);
                   pc = callPc;
                   return;
@@ -54050,7 +54267,11 @@ struct JitLower {
           break;
       } else if (in.op == BcOp::SetProp) {
         const PropIC& pic = p->propICs[in.imm];
-        if (pic.mega || pic.count != 1 || pic.entries[0].kind != PK_OWN) {
+        bool allOwn = !pic.mega && pic.count > 0;
+        for (u8 i = 0; i < pic.count; i++)
+          if (pic.entries[i].kind != PK_OWN)
+            allOwn = false;
+        if (!allOwn) {
           ok = false;
           break;
         }
