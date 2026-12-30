@@ -33161,9 +33161,13 @@ static JSVal js_binop(JSRuntime* rt, uintptr_t sub, JSVal a, JSVal b) {
     if (isTag(a, TAG_STR) && isTag(b, TAG_STR)) {
       JSString* sa = asPtr<JSString>(a);
       JSString* sb = asPtr<JSString>(b);
+      if (sa->len == 0)
+        return b;
+      if (sb->len == 0)
+        return a;
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
       u32 tot = sa->len + sb->len;
-      if (tot <= 7u && ((sa->flags & sb->flags) & STR_ASCII)) {
+      if (tot >= 2u && tot <= 7u && ((sa->flags & sb->flags) & STR_ASCII)) {
         u64 w = loadSmallBytes(sa->data, sa->len) | (loadSmallBytes(sb->data, sb->len) << (sa->len * 8u));
         u64 key = w | ((u64)tot << 56);
         size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
