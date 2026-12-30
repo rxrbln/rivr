@@ -104,6 +104,17 @@ F void with_sub(int n) {
     s += a[i] >> 2, x -= c[i];
   U(s), U(x);
 }
+// the stored values turn out to be constant: their vector must not change the
+// length of the last, shorter round
+unsigned short in[1100], out[1100];
+F unsigned cleared(const unsigned short* restrict p, unsigned short* restrict o, int k) {
+  unsigned s = k;
+  for (int j = 0; j < 1000; j++) {
+    o[j] = (short)(p[j] & 15) - (p[j] & 15);
+    s += j - 500;
+  }
+  return s;
+}
 
 int main(void) {
   for (int i = 0; i < N; i++)
@@ -114,5 +125,8 @@ int main(void) {
     NL;
   }
   U(small(N)), U(masked(N)), U(arms(N)), NL;
+  for (int i = 0; i < 1100; i++)
+    out[i] = 7;
+  U(cleared(in, out, 507)), U(out[999]), U(out[1000]), NL;
   return 0;
 }

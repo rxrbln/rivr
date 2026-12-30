@@ -1091,6 +1091,13 @@ struct Sel : ISel {
   MBlock* slpBlk = nullptr;
   i32 slpSew = -1;
   u32 slpVl = 0;
+  Inst* curLen = nullptr;  // the last VLen
+  void setLen(Inst* len, u32 d) {
+    // AVL of at least 2 * VLMAX: rs1 zero, VLMAX (RVV 1.0 6.3)
+    Inst* a = len->args[0];
+    u32 avl = loadedLen(a) ? u32(v(len)) : a->op == ::Op::Const && a->imm >= 1 << 17 ? ZERO : u32(reg(a));
+    putI(VSETVLI, d, avl, vtype(lg((u32)len->imm), (i32)lmul));
+  }
   RIVR_NOINLINE void resetSlp() {
     slpSew = -1;
     slpVl = 0;
@@ -1814,6 +1821,7 @@ struct Sel : ISel {
     switch (i->op) {
     case ::Op::VLen:
       resetSlp();
+      curLen = i;
       if (loadedLen(a)) {
         putI(CSRR_VL, v(i), ZERO, (i64)0xC20 - 4096);
         break;
@@ -1824,9 +1832,7 @@ struct Sel : ISel {
         bool read = halves;
         for (Inst* u : i->users)
           read |= (u->op != ::Op::VLoad || (xthead() && u->imm >= 2)) && u->op != ::Op::VStore && u->op != ::Op::VLoaded && u->op != ::Op::VRed && u->op != ::Op::VExtract;
-        // AVL of at least 2 * VLMAX: rs1 zero, VLMAX (RVV 1.0 6.3)
-        u32 avl = a->op == ::Op::Const && a->imm >= 1 << 17 ? ZERO : u32(reg(a));
-        putI(VSETVLI, read ? u32(v(i)) : T1, avl, vtype(lg((u32)i->imm), (i32)lmul));
+        setLen(i, read ? u32(v(i)) : T1);
         break;
       }
     case ::Op::VField: break;  // by its VLoad
@@ -2085,14 +2091,16 @@ struct Sel : ISel {
       }
       break;
     }
-    // splats come before the loop's first VLen: vl = VLMAX (rs1 zero, rd t1,
-    // a physical def so it stays), vtype valid for the lane width
+    // vl = VLMAX (rs1 zero, rd t1, a physical def so it stays), vtype valid for
+    // the lane width; a splat behind its block's VLen gives the length back
     case ::Op::VSplat: {
       if (splatFolded(i))
         break;
       u32 rs = reg(a), L = lg(laneBytes(vt));
       putI(VSETVLI, T1, ZERO, vtype(L, (i32)lmul));
       putI(isVecFloat(vt) ? VFMV_V_F : VMV_V_X, v(i), rs, 0);
+      if (curLen && curLen->bb == i->bb)
+        setLen(curLen, T1);
       if (slpSew >= 0) {
         slpSew = (i32)L;
         slpVl = 0;
