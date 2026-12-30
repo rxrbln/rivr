@@ -50582,6 +50582,8 @@ struct JitLower {
             hoistedObjPtr[i] = ptrOf(f, initB, (i == thisObjIdx) ? thisA : fixedArgs[i]);
       } else if (anyHoistObj || needNumGuard || needI32Guard || needTaEpGuard || needEaGuard || entryNumArrMask != 0 || jfIntUvMask != 0 || anyHoistArrIntBail) {
         Block* bHoistSlow = f->newBlock(nullptr);
+        if (!inl)
+          bHoistSlow->isDeopt = true;
         hoistSlowB = bHoistSlow;
         for (u32 k = 0; k < jf->nparams; k++)
           stOff(f, bHoistSlow, argBuf, (i64)k * 8, fixedArgs[k], 8, TC_GC_STATE);
@@ -51771,6 +51773,7 @@ struct JitLower {
         return true;
       };
       auto emitBailoutExit = [&](Block* bDeopt, u32 resumePc, size_t nVst, const VItem* extraTop, bool isIc) __attribute__((noinline, cold)) {
+        bDeopt->isDeopt = true;
         u32 nloc = jf->nlocals, nstk = (u32)(nVst + (extraTop ? 1u : 0u));
         for (u32 i = 0; i < nloc; i++) {
           Inst* lv = nullptr;
@@ -51954,7 +51957,8 @@ struct JitLower {
         VmIRBuilder{f}.ret(b, v);
       };
       auto emitJitCallTarget = [&](Block* hit, JSProto* tp, const BatchEntry* be, u32 extIdx, Inst* clPtr, Inst* tv,
-                                   const std::vector<Inst*>& args, size_t keepVst, bool isTail = false, bool forceGc = false) __attribute__((noinline, cold)) -> Inst* {
+                                   const std::vector<Inst*>& args, size_t keepVst, bool isTail = false, bool forceGc = false,
+                                   Block* deoptB = nullptr) __attribute__((noinline, cold)) -> Inst* {
         u32 argc = (u32)args.size();
         bool doAlloc = forceGc || (be ? be->canAlloc : tp->jitCanAlloc);
         Inst* prevGc = nullptr;
@@ -51996,6 +52000,8 @@ struct JitLower {
             VmIRBuilder{f}.ret(hit, c);
             return nullptr;
           }
+          if (deoptB && !prevGc)
+            f->callDeopts.push(makePair(c, deoptB));
           popLazyGc();
           return c;
         }
@@ -54322,29 +54328,34 @@ struct JitLower {
                 }
               }
             }
-            if (!ic->mega && ic->count == 1 && ic->entries[0].kind == PK_OWN && !shapeMutBefore[pc] &&
-                vst.back().objSrc >= 0 && hoistedObjSid[(u32)vst.back().objSrc] == ic->entries[0].shapeId) {
+            if (!ic->mega && !shapeMutBefore[pc] && vst.back().objSrc >= 0 &&
+                hoistedObjSid[(u32)vst.back().objSrc] != 0 && hoistedObjPtr[(u32)vst.back().objSrc] != nullptr) {
               u32 srcIdx = (u32)vst.back().objSrc;
-              Inst* hp = hoistedObjPtr[srcIdx];
-              u32 sl = ic->entries[0].slot;
-              u64 fkey = ((u64)srcIdx << 32) | sl;
-              if (auto it = bbHoistField.find(fkey); it != bbHoistField.end()) {
-                vst.back() = it->second;
+              u32 hsid = hoistedObjSid[srcIdx];
+              u32 sl = (ic->count == 1 && ic->entries[0].kind == PK_OWN && ic->entries[0].shapeId == hsid)
+                           ? ic->entries[0].slot
+                           : ((ic->count == 0 && !hoistThisOnly) ? rt.shapes[hsid].propSlot.find(ic->propId) : SmallU32Map::EMPTY);
+              if (sl != SmallU32Map::EMPTY && sl < INLINE_SLOTS) {
+                Inst* hp = hoistedObjPtr[srcIdx];
+                u64 fkey = ((u64)srcIdx << 32) | sl;
+                if (auto it = bbHoistField.find(fkey); it != bbHoistField.end()) {
+                  vst.back() = it->second;
+                  return;
+                }
+                i64 sOff = (i64)offsetof(JSObject, inlineSlots) + (i64)sl * 8;
+                VItem res = (useHoistNumEpoch && !numEpochMutBefore[pc] && sl < 64 &&
+                             !(rt.shapes[hsid].nonNumMask & (1ULL << sl)))
+                                ? VItem{ldOff(f, cur, hp, sOff, IT_F64, 8, false, slotTbaa(sl)), VK_NUM}
+                                : VItem{ldOff(f, cur, hp, sOff, IT_W, 8, false, slotTbaa(sl)), VK_ANY};
+                bbHoistField[fkey] = res;
+                if (res.kind == VK_ANY && bbDenseArrObj == nullptr) {
+                  bbDenseArrFKey = fkey;
+                  bbDenseArrFBase = hp;
+                  bbDenseArrFOff = sOff;
+                }
+                vst.back() = res;
                 return;
               }
-              i64 sOff = (i64)offsetof(JSObject, inlineSlots) + (i64)sl * 8;
-              VItem res = (useHoistNumEpoch && !numEpochMutBefore[pc] && sl < 64 &&
-                           !(rt.shapes[ic->entries[0].shapeId].nonNumMask & (1ULL << sl)))
-                              ? VItem{ldOff(f, cur, hp, sOff, IT_F64, 8, false, slotTbaa(sl)), VK_NUM}
-                              : VItem{ldOff(f, cur, hp, sOff, IT_W, 8, false, slotTbaa(sl)), VK_ANY};
-              bbHoistField[fkey] = res;
-              if (res.kind == VK_ANY && bbDenseArrObj == nullptr) {
-                bbDenseArrFKey = fkey;
-                bbDenseArrFBase = hp;
-                bbDenseArrFOff = sOff;
-              }
-              vst.back() = res;
-              return;
             }
             bbHoistField.clear();
             bbDenseArrFKey = ~0ULL;
@@ -54553,7 +54564,8 @@ struct JitLower {
                     }
                     if (!emittedHo) {
                       if (be || extJitSyms.count(tp)) {
-                        rH = emitJitCallTarget(hit, tp, be, be ? 0u : extJitSyms.at(tp), kW(f, hit, (i64)(uintptr_t)tcl), tv, fargs, vst.size(), isTail);
+                        rH = emitJitCallTarget(hit, tp, be, be ? 0u : extJitSyms.at(tp), kW(f, hit, (i64)(uintptr_t)tcl), tv, fargs, vst.size(), isTail, false,
+                                               (useDeopt && !isTail) ? bSlow : nullptr);
                       } else {
                         for (u32 k = 0; k < pureArgs; k++)
                           stOff(f, hit, argBuf, (i64)k * 8, fargs[k], 8, TC_GC_STATE);
@@ -57657,14 +57669,14 @@ struct JitLower {
               }
             if (!tgts.empty()) {
               bool isTail = !inl && !isGen && !hasElidedArg && pc + 1 < n && !leader[pc + 1] && code[pc + 1].op == BcOp::Ret;
-              auto emitJsTarget = [&](Block*& blk, const DispTgt& dt, Inst* clPtr) __attribute__((noinline, cold)) -> Inst* {
+              auto emitJsTarget = [&](Block*& blk, const DispTgt& dt, Inst* clPtr, Block* callDeoptB = nullptr) __attribute__((noinline, cold)) -> Inst* {
                 JSProto* tp = dt.cl->proto;
                 if (dt.hoSpecIdx != UINT32_MAX && hoCbArg >= 0) {
                   std::vector<Inst*> sargs = args;
                   if (argItems[(u32)hoCbArg].elidedClosure)
                     sargs[(u32)hoCbArg] = binC(f, blk, Op::Or, emitStackClosure(blk, argItems[(u32)hoCbArg].knownCbProto), (i64)TAG_FUNC);
                   BatchEntry sbe{tp, dt.hoSpecIdx, true, dt.hoSpecAlloc, false, true};
-                  return emitJitCallTarget(blk, tp, &sbe, 0u, clPtr, tv, sargs, hasElidedArg ? baseKeep + 2 : vst.size(), isTail);
+                  return emitJitCallTarget(blk, tp, &sbe, 0u, clPtr, tv, sargs, hasElidedArg ? baseKeep + 2 : vst.size(), isTail, false, callDeoptB);
                 }
                 bool allArgsNum = !isMeth && numFuncs.count(tp) && tp->nparams == argc;
                 if (allArgsNum)
@@ -57774,7 +57786,7 @@ struct JitLower {
                     return c;
                   }
                 }
-                return emitJitCallTarget(blk, tp, dt.be, dt.extIdx, clPtr, tv, args, vst.size(), isTail);
+                return emitJitCallTarget(blk, tp, dt.be, dt.extIdx, clPtr, tv, args, vst.size(), isTail, false, callDeoptB);
               };
               if (tgts.size() == 1 && tgts[0].mathNat == MN_NONE && callee->op == Op::Const &&
                   (JSVal)callee->imm == tgts[0].clVal && tgts[0].cl->proto->upvalDescs.empty() &&

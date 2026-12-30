@@ -504,6 +504,11 @@ struct Inliner {
         // CALL_TAIL is a guarantee about the callee's frame, not the caller's
         if ((i->op == Op::Call || i->op == Op::CallInd) && !(call->aux & CALL_TAIL))
           c->aux &= ~CALL_TAIL;
+        if (i->op == Op::Call && bm) {
+          if (Block* gd = g->callDeoptOf(i))
+            if (gd->id < g->blocks.n && g->blocks[gd->id] == gd)
+              f->callDeopts.push(makePair(c, (*bm)[gd->id]));
+        }
       }
       im[i->id] = c;
       dst.push(c);
@@ -590,19 +595,116 @@ struct Inliner {
     }
     b->succs.clear();
 
+    // Interprocedural cold-exit promotion: redirect pure-reachable callee isDeopt exits
+    // directly to the caller's call-site deopt block instead of merging cold fallbacks into cont.
+    Block* callerDeopt = f->callDeoptOf(call);
+    if (callerDeopt && (!callerDeopt->isDeopt || !callerDeopt->insts.n || callerDeopt->insts[0]->op == Op::Phi || callerDeopt->succs.n != 0))
+      callerDeopt = nullptr;
+    Vec<u8> promoteDeopt;
+    bool anyPromoted = false;
+    if (callerDeopt) {
+      bool anyCalleeDeopt = false;
+      for (u32 k = 1; k < g->blocks.n; k++) {
+        g->blocks[k]->id = k;
+        if (g->blocks[k]->isDeopt)
+          anyCalleeDeopt = true;
+      }
+      g->blocks[0]->id = 0;
+      if (anyCalleeDeopt) {
+        u32 gn = g->blocks.n;
+        Vec<u8> hasSe, reach, afterSe;
+        hasSe.assign(gn, 0);
+        reach.assign(gn, 0);
+        afterSe.assign(gn, 0);
+        auto isLocalSlot = [](const Inst* p) {
+          return p && (p->op == Op::Slot || (p->op == Op::Add && p->args.n == 2 && p->args[0]->op == Op::Slot && p->args[1]->op == Op::Const));
+        };
+        for (u32 k = 0; k < gn; k++) {
+          for (Inst* i : g->blocks[k]->insts) {
+            if (i->dead)
+              continue;
+            if (i->op == Op::Store) {
+              if (!isLocalSlot(i->args[0])) {
+                hasSe[k] = 1;
+                break;
+              }
+            } else if (i->op == Op::Call) {
+              IRFunc* cf = (u64)i->imm < M.funcs.n ? M.funcs[(u32)i->imm] : nullptr;
+              if (!cf || (!cf->isConst && !cf->isPure)) {
+                hasSe[k] = 1;
+                break;
+              }
+            } else if (i->op == Op::VStore || i->op == Op::LoadTrap || isMemBarrier(i->op)) {
+              hasSe[k] = 1;
+              break;
+            }
+          }
+        }
+        Vec<u32> wl;
+        reach[0] = 1;
+        wl.push(0);
+        for (u32 wi = 0; wi < wl.n; wi++) {
+          Block* u = g->blocks[wl[wi]];
+          if (u->isDeopt)
+            continue;
+          for (Block* s : u->succs)
+            if (!reach[s->id]) {
+              reach[s->id] = 1;
+              wl.push(s->id);
+            }
+        }
+        wl.clear();
+        for (u32 k = 0; k < gn; k++)
+          if (reach[k] && hasSe[k])
+            for (Block* s : g->blocks[k]->succs)
+              if (!afterSe[s->id]) {
+                afterSe[s->id] = 1;
+                wl.push(s->id);
+              }
+        for (u32 wi = 0; wi < wl.n; wi++)
+          for (Block* s : g->blocks[wl[wi]]->succs)
+            if (!afterSe[s->id]) {
+              afterSe[s->id] = 1;
+              wl.push(s->id);
+            }
+        promoteDeopt.assign(gn, 0);
+        for (u32 k = 1; k < gn; k++) {
+          Block* gb = g->blocks[k];
+          if (gb->isDeopt && !afterSe[k] && gb->succs.n == 0 && gb->insts.n > 0 && gb->insts[0]->op != Op::Phi) {
+            promoteDeopt[k] = 1;
+            anyPromoted = true;
+          }
+        }
+      }
+    }
+
     Vec<Block*>& bm = inlBm;
     bm.clear();
     g->blocks[0]->id = 0;
     bm.push(b);
     for (u32 k = 1; k < g->blocks.n; k++) {
       g->blocks[k]->id = k;
-      Block* nb = block(f, b);
-      bm.push(nb);
+      if (anyPromoted && promoteDeopt[k]) {
+        bm.push(callerDeopt);
+      } else {
+        Block* nb = block(f, b);
+        bm.push(nb);
+      }
+    }
+    Vec<Block*> keepBlocks;
+    if (anyPromoted) {
+      keepBlocks.reserve(g->blocks.n);
+      for (u32 k = 0; k < g->blocks.n; k++)
+        if (!promoteDeopt[k])
+          keepBlocks.push(g->blocks[k]);
+        else
+          for (Inst* gi : g->blocks[k]->insts)
+            im[gi->id] = nullptr;
     }
     Vec<Pair<Block*, Inst*>>& rets = inlRets;
     rets.clear();
     cloneRegion(
-        f, g->blocks, bm, im,
+        f, anyPromoted ? keepBlocks : g->blocks, bm, im,
         [&](Block* nb, Inst* i) {
           if (i->op == Op::Arg)
             return true;
@@ -620,6 +722,13 @@ struct Inliner {
           return true;
         },
         [](Block*) { return true; }, wireInlined);
+      if (anyPromoted) {
+      for (u32 k = 1; k < g->blocks.n; k++)
+        if (promoteDeopt[k])
+          for (Block* p : g->blocks[k]->preds)
+            if (!promoteDeopt[p->id])
+              callerDeopt->preds.push(bm[p->id]);
+    }
     for (auto& r : rets) {
       r.first->succs.push(cont);
       cont->preds.push(r.first);
@@ -641,6 +750,8 @@ struct Inliner {
 
     // append the remaining cloned blocks and continuation directly to avoid O(K * nb) rebuilds
     for (u32 k = 1; k < bm.n; k++) {
+      if (anyPromoted && promoteDeopt[k])
+        continue;
       bm[k]->id = f->blocks.n;
       f->blocks.push(bm[k]);
     }
@@ -2107,11 +2218,16 @@ struct Inliner {
               if (gi->dead || gi->op != Op::Call)
                 continue;
               u32 t = (u32)gi->imm;
+              Inst* copy = inlIm[gi->id];
+              if (!copy) {
+                if (discard && remSites[t])
+                  remSites[t]--;
+                continue;
+              }
               if (!discard)
                 remSites[t]++;
               if (coldTrap(gb) || comp[t] == comp[fi] || comp[t] == comp[g->index])
                 continue;
-              Inst* copy = inlIm[gi->id];
               // a function's only call that moved here with its wrapper
               if (discard && remSites[t] == 1 && !pinned[t]) {
                 calls.push(copy);
@@ -2152,6 +2268,11 @@ struct Inliner {
               inLoop[k] = bIn;
           }
           inlined = true;
+        }
+        if (f->callDeopts.n) {
+          if (f->blocks.n)
+            irCleanup(f);
+          f->callDeopts.clear();
         }
         if (inlined) {
           if (remSites[fi] || cleanup)

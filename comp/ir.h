@@ -431,10 +431,11 @@ struct Block {
   bool reachable = false;
   bool rem : 1;     // a remainder loop's block (vector, unrolled loops): not unrolled
   bool called : 1;  // a call of several blocks was inlined here (the call heuristic)
+  bool isDeopt : 1; // cold speculative deoptimization exit (Ret without side effects)
   bool isEhPad = false;
   u16 ehPadIdx = 0;  // 1-based index into IRFunc::ehPads, 0 = none
   u16 ehAction = 0;  // 1-based index into IRFunc::ehActions, 0 = cleanup only
-  Block() : rem(false), called(false) {}
+  Block() : rem(false), called(false), isDeopt(false) {}
   Inst* term() const {
     if (!insts.n)
       return nullptr;
@@ -681,6 +682,13 @@ struct IRFunc {
   Vec<Block*> ehPads;             // landing-pad blocks referenced by Block::ehPadIdx (1-based)
   Vec<i32> ehTypes;               // global indices of _ZTI... typeinfo symbols (1-based in ehActions)
   Vec<Pair<i32, i32>> ehActions;  // (ttypeFilter: >0 1-based ehTypes, 0 catch-all, -1 cleanup; next: 1-based or 0)
+  Vec<Pair<Inst*, Block*>> callDeopts;  // (Call, cold deopt block) for interprocedural deopt promotion
+  Block* callDeoptOf(const Inst* c) const {
+    for (const auto& p : callDeopts)
+      if (p.first == c)
+        return p.second;
+    return nullptr;
+  }
 
   ~IRFunc();
   static const Loc zeroLoc;
