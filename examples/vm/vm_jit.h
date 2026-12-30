@@ -57,10 +57,34 @@ inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
       pthread_attr_destroy(&attr);
     }
   }
-  if (cachedBase)
-    return cachedBase + (cachedSz > reserveBytes * 2u ? reserveBytes : cachedSz / 4u);
+  if (cachedBase) {
+#if defined(__hppa__)
+    // Upward-growing stack; guard against wraparound or oversized rlimit values reported by QEMU.
+    size_t effSz = cachedSz;
+    if (effSz > UINTPTR_MAX - cachedBase || effSz > 64u * 1024u * 1024u)
+      effSz = std::min<size_t>(8u * 1024u * 1024u, (size_t)(UINTPTR_MAX - cachedBase));
+    size_t res = effSz > reserveBytes * 2u ? reserveBytes : effSz / 4u;
+    uintptr_t lim = cachedBase + effSz - res;
+    volatile char probe = 0;
+    uintptr_t sp = (uintptr_t)&probe;
+    return (sp >= cachedBase && sp < lim) ? lim : 0;
+#else
+    size_t res = cachedSz > reserveBytes * 2u ? reserveBytes : cachedSz / 4u;
+    return cachedBase + res;
+#endif
+  }
 #endif
   return 0;
+}
+
+inline bool vmStackOverflow(uintptr_t sp, uintptr_t limit) {
+  if (!limit)
+    return false;
+#if defined(__hppa__)
+  return sp > limit;
+#else
+  return sp < limit;
+#endif
 }
 
 inline constexpr bool kVmIs64 = (sizeof(void*) == 8);
@@ -174,10 +198,15 @@ inline u32 vmRegHost(IRModule& M, Vec<JitSym>& syms, const char* name, void* fn,
 // Register compiler-legalizer runtime helpers omitted when linking librivr-host.a without prelude.cc
 // (32-bit 64-bit integer arithmetic/conversions, plus fround/fsqrt/fma fallbacks on targets without HW ops).
 namespace vm_rt_detail {
+inline i32 mulsi3(i32 a, i32 b) { return a * b; }
+inline i32 divsi3(i32 a, i32 b) { return b ? (a == INT32_MIN && b == -1 ? INT32_MIN : a / b) : 0; }
+inline u32 udivsi3(u32 a, u32 b) { return b ? a / b : 0; }
+inline i32 modsi3(i32 a, i32 b) { return b ? (a == INT32_MIN && b == -1 ? 0 : a % b) : 0; }
+inline u32 umodsi3(u32 a, u32 b) { return b ? a % b : 0; }
 inline i64 muldi3(i64 a, i64 b) { return a * b; }
-inline i64 divdi3(i64 a, i64 b) { return b ? a / b : 0; }
+inline i64 divdi3(i64 a, i64 b) { return b ? (a == INT64_MIN && b == -1 ? INT64_MIN : a / b) : 0; }
 inline u64 udivdi3(u64 a, u64 b) { return b ? a / b : 0; }
-inline i64 moddi3(i64 a, i64 b) { return b ? a % b : 0; }
+inline i64 moddi3(i64 a, i64 b) { return b ? (a == INT64_MIN && b == -1 ? 0 : a % b) : 0; }
 inline u64 umoddi3(u64 a, u64 b) { return b ? a % b : 0; }
 inline i64 divmoddi4(i64 a, i64 b, i64* rem) {
   if (!b) {
@@ -229,6 +258,14 @@ inline void vmRegLegalizeHelpers(IRModule& M, Vec<JitSym>& syms, const Target& T
     M.funcs[idx]->isConst = true;
   };
   if (T.wordBits() < 64) {
+    if (!(T.features & FT_MUL))
+      regC("__mulsi3", (void*)vm_rt_detail::mulsi3, IT_W, {IT_W, IT_W});
+    if (!(T.features & FT_DIV)) {
+      regC("__divsi3", (void*)vm_rt_detail::divsi3, IT_W, {IT_W, IT_W});
+      regC("__udivsi3", (void*)vm_rt_detail::udivsi3, IT_W, {IT_W, IT_W});
+      regC("__modsi3", (void*)vm_rt_detail::modsi3, IT_W, {IT_W, IT_W});
+      regC("__umodsi3", (void*)vm_rt_detail::umodsi3, IT_W, {IT_W, IT_W});
+    }
     regC("__muldi3", (void*)vm_rt_detail::muldi3, IT_I64, {IT_I64, IT_I64});
     regC("__divdi3", (void*)vm_rt_detail::divdi3, IT_I64, {IT_I64, IT_I64});
     regC("__udivdi3", (void*)vm_rt_detail::udivdi3, IT_I64, {IT_I64, IT_I64});
@@ -244,6 +281,15 @@ inline void vmRegLegalizeHelpers(IRModule& M, Vec<JitSym>& syms, const Target& T
     regC("__fixunsdfdi", (void*)vm_rt_detail::fixunsdfdi, IT_I64, {IT_F64});
     regC("__fixsfdi", (void*)vm_rt_detail::fixsfdi, IT_I64, {IT_F32});
     regC("__fixunssfdi", (void*)vm_rt_detail::fixunssfdi, IT_I64, {IT_F32});
+  } else {
+    if (!(T.features & FT_MUL))
+      regC("__muldi3", (void*)vm_rt_detail::muldi3, IT_I64, {IT_I64, IT_I64});
+    if (!(T.features & FT_DIV)) {
+      regC("__divdi3", (void*)vm_rt_detail::divdi3, IT_I64, {IT_I64, IT_I64});
+      regC("__udivdi3", (void*)vm_rt_detail::udivdi3, IT_I64, {IT_I64, IT_I64});
+      regC("__moddi3", (void*)vm_rt_detail::moddi3, IT_I64, {IT_I64, IT_I64});
+      regC("__umoddi3", (void*)vm_rt_detail::umoddi3, IT_I64, {IT_I64, IT_I64});
+    }
   }
   if (!(T.features & FT_FROUND) || (T.froundModes & 0x17u) != 0x17u) {
     regC("__rv_trunc", (void*)vm_rt_detail::rvTrunc, IT_F64, {IT_F64});
@@ -492,7 +538,11 @@ struct VmIRBuilder {
   [[gnu::noinline]] void emitStackCheck(Block*& b, Inst* spAddr, uintptr_t limit, u32 throwIdx,
                                         std::initializer_list<Inst*> args, u8 throwRetTy = kVmValTy) const {
     Block *bOk = f->newBlock(nullptr), *bErr = f->newBlock(nullptr);
+#if defined(__hppa__)
+    condBr(b, bin(b, Op::LtU, IT_W, cW(b, (i64)limit), spAddr), bErr, bOk, VM_PROB_UNLIKELY);
+#else
     condBr(b, bin(b, Op::LtU, IT_W, spAddr, cW(b, (i64)limit)), bErr, bOk, VM_PROB_UNLIKELY);
+#endif
     Inst* rv = call(bErr, throwIdx, throwRetTy, args);
     if (f->retVal && f->retTy == throwRetTy)
       f->emitEnd(bErr, Op::Ret, IT_VOID, IRFunc::zeroLoc, rv);

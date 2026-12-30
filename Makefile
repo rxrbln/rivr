@@ -332,7 +332,7 @@ clean:
 
 .PHONY: all test test-all test-tools test-posix fuzz ulp bench bench-deflate cross clean
 
--include $(OBJ:.o=.d) $(BUILD)/lib/comp/compile.d $(HOST_BACKEND_SRC:%.cc=$(BUILD)/lib-host/%.d) $(wildcard $(BUILD)/examples/vm/*.d)
+-include $(OBJ:.o=.d) $(BUILD)/lib/comp/compile.d $(HOST_BACKEND_SRC:%.cc=$(BUILD)/lib-host/%.d) $(wildcard $(BUILD)/examples/vm/*.d) $(wildcard $(BUILD)/examples/vm/wasm/*.d)
 
 .PHONY: test-runners
 test test-all: test-runners

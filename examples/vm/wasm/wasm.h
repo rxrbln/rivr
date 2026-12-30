@@ -38,6 +38,74 @@ inline bool isValTypeByte(uint8_t b) {
   return b == 0x7F || b == 0x7E || b == 0x7D || b == 0x7C || b == 0x7B || b == 0x70 || b == 0x6F || b == 0x69;
 }
 
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+inline constexpr bool kHostBigEndian = true;
+#else
+inline constexpr bool kHostBigEndian = false;
+#endif
+
+inline uint16_t bswap16(uint16_t v) { return __builtin_bswap16(v); }
+inline uint32_t bswap32(uint32_t v) { return __builtin_bswap32(v); }
+inline uint64_t bswap64(uint64_t v) { return __builtin_bswap64(v); }
+
+inline uint16_t leToHost16(uint16_t v) { return kHostBigEndian ? bswap16(v) : v; }
+inline uint32_t leToHost32(uint32_t v) { return kHostBigEndian ? bswap32(v) : v; }
+inline uint64_t leToHost64(uint64_t v) { return kHostBigEndian ? bswap64(v) : v; }
+inline uint16_t hostToLe16(uint16_t v) { return kHostBigEndian ? bswap16(v) : v; }
+inline uint32_t hostToLe32(uint32_t v) { return kHostBigEndian ? bswap32(v) : v; }
+inline uint64_t hostToLe64(uint64_t v) { return kHostBigEndian ? bswap64(v) : v; }
+
+inline uint16_t readLe16(const void* p) {
+  uint16_t v = 0;
+  std::memcpy(&v, p, 2);
+  return leToHost16(v);
+}
+inline uint32_t readLe32(const void* p) {
+  uint32_t v = 0;
+  std::memcpy(&v, p, 4);
+  return leToHost32(v);
+}
+inline uint64_t readLe64(const void* p) {
+  uint64_t v = 0;
+  std::memcpy(&v, p, 8);
+  return leToHost64(v);
+}
+inline float readLeF32(const void* p) {
+  uint32_t u = readLe32(p);
+  float f = 0.0f;
+  std::memcpy(&f, &u, 4);
+  return f;
+}
+inline double readLeF64(const void* p) {
+  uint64_t u = readLe64(p);
+  double d = 0.0;
+  std::memcpy(&d, &u, 8);
+  return d;
+}
+inline void writeLe16(void* p, uint16_t v) {
+  uint16_t le = hostToLe16(v);
+  std::memcpy(p, &le, 2);
+}
+inline void writeLe32(void* p, uint32_t v) {
+  uint32_t le = hostToLe32(v);
+  std::memcpy(p, &le, 4);
+}
+inline void writeLe64(void* p, uint64_t v) {
+  uint64_t le = hostToLe64(v);
+  std::memcpy(p, &le, 8);
+}
+inline void writeLeF32(void* p, float f) {
+  uint32_t u = 0;
+  std::memcpy(&u, &f, 4);
+  writeLe32(p, u);
+}
+inline void writeLeF64(void* p, double d) {
+  uint64_t u = 0;
+  std::memcpy(&u, &d, 8);
+  writeLe64(p, u);
+}
+
+// Canonical 16-byte little-endian WebAssembly v128 representation (lane getters/setters swap on big-endian hosts).
 struct alignas(16) V128 {
   union {
     uint8_t u8[16];
@@ -52,6 +120,41 @@ struct alignas(16) V128 {
     double f64[2];
   };
   V128() { u64[0] = u64[1] = 0; }
+
+  uint16_t getU16(int i) const { return leToHost16(u16[i]); }
+  int16_t getI16(int i) const { return (int16_t)leToHost16(u16[i]); }
+  uint32_t getU32(int i) const { return leToHost32(u32[i]); }
+  int32_t getI32(int i) const { return (int32_t)leToHost32(u32[i]); }
+  uint64_t getU64(int i) const { return leToHost64(u64[i]); }
+  int64_t getI64(int i) const { return (int64_t)leToHost64(u64[i]); }
+  float getF32(int i) const {
+    uint32_t b = leToHost32(u32[i]);
+    float f = 0.0f;
+    std::memcpy(&f, &b, 4);
+    return f;
+  }
+  double getF64(int i) const {
+    uint64_t b = leToHost64(u64[i]);
+    double d = 0.0;
+    std::memcpy(&d, &b, 8);
+    return d;
+  }
+  void setU16(int i, uint16_t v) { u16[i] = hostToLe16(v); }
+  void setI16(int i, int16_t v) { u16[i] = hostToLe16((uint16_t)v); }
+  void setU32(int i, uint32_t v) { u32[i] = hostToLe32(v); }
+  void setI32(int i, int32_t v) { u32[i] = hostToLe32((uint32_t)v); }
+  void setU64(int i, uint64_t v) { u64[i] = hostToLe64(v); }
+  void setI64(int i, int64_t v) { u64[i] = hostToLe64((uint64_t)v); }
+  void setF32(int i, float v) {
+    uint32_t b = 0;
+    std::memcpy(&b, &v, 4);
+    u32[i] = hostToLe32(b);
+  }
+  void setF64(int i, double v) {
+    uint64_t b = 0;
+    std::memcpy(&b, &v, 8);
+    u64[i] = hostToLe64(b);
+  }
 };
 static_assert(sizeof(V128) == 16, "V128 must be 16 bytes");
 
@@ -72,7 +175,8 @@ struct Val {
   static Val makeI32(int32_t v) {
     Val r;
     r.type = ValType::I32;
-    r.u.raw = (uint32_t)v;
+    r.u.raw = 0;
+    r.u.i32 = v;
     return r;
   }
   static Val makeI64(int64_t v) {
@@ -88,10 +192,45 @@ struct Val {
     std::memcpy(&r.u.f32, &v, 4);
     return r;
   }
+  static Val makeF32Bits(uint32_t bits) {
+    Val r;
+    r.type = ValType::F32;
+    r.u.raw = 0;
+    std::memcpy(&r.u.f32, &bits, 4);
+    return r;
+  }
   static Val makeF64(double v) {
     Val r;
     r.type = ValType::F64;
     r.u.f64 = v;
+    return r;
+  }
+  static Val makeF64Bits(uint64_t bits) {
+    Val r;
+    r.type = ValType::F64;
+    r.u.raw = bits;
+    return r;
+  }
+  uint32_t f32Bits() const {
+    uint32_t b = 0;
+    std::memcpy(&b, &u.f32, 4);
+    return b;
+  }
+  uint64_t toRawSlot() const {
+    if (type == ValType::I32)
+      return (uint64_t)(uint32_t)u.i32;
+    if (type == ValType::F32)
+      return (uint64_t)f32Bits();
+    return u.raw;
+  }
+  static Val fromRawSlot(ValType t, uint64_t raw) {
+    if (t == ValType::I32)
+      return makeI32((int32_t)(uint32_t)raw);
+    if (t == ValType::F32)
+      return makeF32Bits((uint32_t)raw);
+    Val r;
+    r.type = t;
+    r.u.raw = raw;
     return r;
   }
   static Val makeV128(const V128& v) {
@@ -275,7 +414,7 @@ public:
   static constexpr uint64_t MAX_PAGES = 65536;
   static constexpr uint64_t MAX_PAGES_64 = (1ull << 24);  // 1 TiB virtual cap
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL
-  static constexpr size_t GUARD_RESERVE = (6ull << 30);   // 4 GiB + 2 GiB guard zone on 64-bit Linux
+  static constexpr size_t GUARD_RESERVE = (6ull << 30);  // 4 GiB + 2 GiB guard zone on 64-bit Linux
 #else
   static constexpr size_t GUARD_RESERVE = 0;
 #endif
@@ -338,16 +477,16 @@ struct WasmException {
 
 // Runtime table entry (32 bytes on both 32-bit and 64-bit hosts).
 struct alignas(8) TableEntry {
-  void* jitFn = nullptr;       // offset 0
+  void* jitFn = nullptr;  // offset 0
 #if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
-  uint32_t pad0 = 0;           // offset 4
+  uint32_t pad0 = 0;  // offset 4
 #endif
   uint64_t rawRef = REF_NULL;  // offset 8
   uint32_t canonType = ~0u;    // offset 16: ~0u sentinel for null/uninitialized entry
   uint32_t pad = 0;            // offset 20
   void* ownerCtx = nullptr;    // offset 24
 #if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
-  uint32_t pad1 = 0;           // offset 28
+  uint32_t pad1 = 0;  // offset 28
 #endif
 };
 static_assert(sizeof(TableEntry) == 32);
@@ -400,9 +539,9 @@ static_assert(offsetof(Global, storage) == 0);
 struct alignas(8) MemView {
   uint8_t* base = nullptr;  // offset 0
 #if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
-  uint32_t pad0 = 0;        // offset 4
+  uint32_t pad0 = 0;  // offset 4
 #endif
-  uint64_t size = 0;        // offset 8
+  uint64_t size = 0;  // offset 8
 };
 static_assert(sizeof(MemView) == 16);
 static_assert(offsetof(MemView, base) == 0);
@@ -411,10 +550,10 @@ static_assert(offsetof(MemView, size) == 8);
 struct alignas(8) TableView {
   TableEntry* entries = nullptr;  // offset 0
 #if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
-  uint32_t pad0 = 0;              // offset 4
+  uint32_t pad0 = 0;  // offset 4
 #endif
-  uint32_t len = 0;               // offset 8
-  uint32_t pad = 0;               // offset 12
+  uint32_t len = 0;  // offset 8
+  uint32_t pad = 0;  // offset 12
 };
 static_assert(sizeof(TableView) == 16);
 static_assert(offsetof(TableView, entries) == 0);
@@ -451,11 +590,11 @@ class Instance;
 
 struct FastHost {
   void* fn = nullptr;  // offset 0: direct C-ABI callback (WasmCtx*, void* ud, args...)
-  void* ud = nullptr;  // offset 8: opaque host user data
+  void* ud = nullptr;  // offset sizeof(void*): opaque host user data
 };
-static_assert(sizeof(FastHost) == 16);
+static_assert(sizeof(FastHost) == 2 * sizeof(void*));
 static_assert(offsetof(FastHost, fn) == 0);
-static_assert(offsetof(FastHost, ud) == 8);
+static_assert(offsetof(FastHost, ud) == sizeof(void*));
 
 // Runtime context passed as hidden arg 0 to every JIT-compiled Wasm function.
 struct alignas(16) WasmCtx {

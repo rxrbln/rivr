@@ -427,7 +427,7 @@ int32_t Memory::atomicWait32(uint64_t addr, int32_t expected, int64_t timeoutNs)
   if (!_shared || !_base || !_waiters || addr > byteSize() || byteSize() - addr < 4)
     return -1;
   std::unique_lock<std::mutex> lk(_waiters->mu);
-  int32_t cur = __atomic_load_n(reinterpret_cast<const int32_t*>(_base + (size_t)addr), __ATOMIC_SEQ_CST);
+  int32_t cur = (int32_t)leToHost32(__atomic_load_n(reinterpret_cast<const uint32_t*>(_base + (size_t)addr), __ATOMIC_SEQ_CST));
   if (cur != expected)
     return 1;
   if (timeoutNs == 0)
@@ -465,7 +465,7 @@ int32_t Memory::atomicWait64(uint64_t addr, int64_t expected, int64_t timeoutNs)
   if (!_shared || !_base || !_waiters || addr > byteSize() || byteSize() - addr < 8)
     return -1;
   std::unique_lock<std::mutex> lk(_waiters->mu);
-  int64_t cur = __atomic_load_n(reinterpret_cast<const int64_t*>(_base + (size_t)addr), __ATOMIC_SEQ_CST);
+  int64_t cur = (int64_t)leToHost64(__atomic_load_n(reinterpret_cast<const uint64_t*>(_base + (size_t)addr), __ATOMIC_SEQ_CST));
   if (cur != expected)
     return 1;
   if (timeoutNs == 0)
@@ -579,25 +579,20 @@ bool Table::copyFrom(const Table& src, uint32_t d, uint32_t s, uint32_t n) {
 // ============================================================================
 
 Val Global::getVal() const {
-  Val v;
-  v.type = type;
-  if (type == ValType::V128)
+  if (type == ValType::V128) {
+    Val v;
+    v.type = type;
     std::memcpy(v.v128.u8, storage, 16);
-  else if (type == ValType::I32)
-    v.u.raw = (uint32_t)storage[0];
-  else
-    v.u.raw = storage[0];
-  return v;
+    return v;
+  }
+  return Val::fromRawSlot(type, storage[0]);
 }
 
 void Global::setVal(const Val& v) {
   if (type == ValType::V128) {
     std::memcpy(storage, &v.v128, 16);
-  } else if (type == ValType::I32) {
-    storage[0] = (uint32_t)v.u.i32;
-    storage[1] = 0;
   } else {
-    storage[0] = v.u.raw;
+    storage[0] = v.toRawSlot();
     storage[1] = 0;
   }
 }
@@ -647,17 +642,17 @@ bool Instance::evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, 
       break;
     }
     case 0x43: {  // f32.const
-      float v = 0;
-      if (!r.readBytes(&v, 4))
+      uint8_t b[4];
+      if (!r.readBytes(b, 4))
         return fail("bad f32.const");
-      st.push_back(Val::makeF32(v));
+      st.push_back(Val::makeF32(readLeF32(b)));
       break;
     }
     case 0x44: {  // f64.const
-      double v = 0;
-      if (!r.readBytes(&v, 8))
+      uint8_t b[8];
+      if (!r.readBytes(b, 8))
         return fail("bad f64.const");
-      st.push_back(Val::makeF64(v));
+      st.push_back(Val::makeF64(readLeF64(b)));
       break;
     }
     case 0x23: {  // global.get
@@ -1209,7 +1204,7 @@ bool Instance::callFuncIndex(uint32_t funcIdx, const std::vector<Val>& args, std
       if (ft.params[i] == ValType::V128) {
         std::memcpy(&rawArgs[2 * i], &args[i].v128, 16);
       } else {
-        rawArgs[2 * i] = args[i].u.raw;
+        rawArgs[2 * i] = args[i].toRawSlot();
         rawArgs[2 * i + 1] = 0;
       }
     } else if (isRefType(ft.params[i])) {
@@ -1231,15 +1226,14 @@ bool Instance::callFuncIndex(uint32_t funcIdx, const std::vector<Val>& args, std
   results.clear();
   results.reserve(ft.results.size());
   for (size_t i = 0; i < ft.results.size(); i++) {
-    Val r;
-    r.type = ft.results[i];
-    if (r.type == ValType::V128)
+    if (ft.results[i] == ValType::V128) {
+      Val r;
+      r.type = ValType::V128;
       std::memcpy(r.v128.u8, &rawRes[2 * i], 16);
-    else if (r.type == ValType::I32)
-      r.u.raw = (uint32_t)rawRes[2 * i];
-    else
-      r.u.raw = rawRes[2 * i];
-    results.push_back(r);
+      results.push_back(r);
+    } else {
+      results.push_back(Val::fromRawSlot(ft.results[i], rawRes[2 * i]));
+    }
   }
   return true;
 }
@@ -1321,13 +1315,12 @@ void Instance::invokeHost(uint32_t importIdx, uint32_t nArgs) {
   const FuncType& ft = _mod->types[_compiled->funcTypeIds[importIdx]];
   std::vector<Val> args(nArgs);
   for (uint32_t i = 0; i < nArgs && i < ft.params.size(); i++) {
-    args[i].type = ft.params[i];
-    if (ft.params[i] == ValType::V128)
+    if (ft.params[i] == ValType::V128) {
+      args[i].type = ValType::V128;
       std::memcpy(args[i].v128.u8, &_argBuf[2 * i], 16);
-    else if (ft.params[i] == ValType::I32)
-      args[i].u.raw = (uint32_t)_argBuf[2 * i];
-    else
-      args[i].u.raw = _argBuf[2 * i];
+    } else {
+      args[i] = Val::fromRawSlot(ft.params[i], _argBuf[2 * i]);
+    }
   }
   std::vector<Val> res;
   if (!_hostFuncs[importIdx](args, res))
@@ -1339,7 +1332,7 @@ void Instance::invokeHost(uint32_t importIdx, uint32_t nArgs) {
       if (ft.results[i] == ValType::V128) {
         std::memcpy(&_retBuf[2 * i], &res[i].v128, 16);
       } else {
-        _retBuf[2 * i] = res[i].u.raw;
+        _retBuf[2 * i] = res[i].toRawSlot();
         _retBuf[2 * i + 1] = 0;
       }
     } else {
@@ -1360,13 +1353,12 @@ void Instance::throwTag(uint32_t tagIdx) {
   ex->payload.resize(n);
   for (size_t i = 0; i < n; i++) {
     ValType t = tag->type.params[i];
-    ex->payload[i].type = t;
-    if (t == ValType::V128)
+    if (t == ValType::V128) {
+      ex->payload[i].type = t;
       std::memcpy(ex->payload[i].v128.u8, &_argBuf[2 * i], 16);
-    else if (t == ValType::I32)
-      ex->payload[i].u.raw = (uint32_t)_argBuf[2 * i];
-    else
-      ex->payload[i].u.raw = _argBuf[2 * i];
+    } else {
+      ex->payload[i] = Val::fromRawSlot(t, _argBuf[2 * i]);
+    }
   }
   _exnArena.push_back(ex);
   _lastExn = ex;
@@ -1423,7 +1415,7 @@ uint64_t Instance::matchException(ExnFrame* frame, int32_t tagIdx, uint32_t with
     if (ex->payload[k].type == ValType::V128) {
       std::memcpy(&_retBuf[2 * k], &ex->payload[k].v128, 16);
     } else {
-      _retBuf[2 * k] = ex->payload[k].u.raw;
+      _retBuf[2 * k] = ex->payload[k].toRawSlot();
       _retBuf[2 * k + 1] = 0;
     }
   }
@@ -1451,9 +1443,43 @@ inline uint8_t* checkAtomicBounds(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, 
 }
 
 template <typename T>
+inline T swapLe(T v) {
+  if constexpr (!kHostBigEndian || sizeof(T) == 1)
+    return v;
+  else if constexpr (sizeof(T) == 2)
+    return bswap16(v);
+  else if constexpr (sizeof(T) == 4)
+    return bswap32(v);
+  else
+    return bswap64(v);
+}
+
+template <typename T>
 inline uint64_t doAtomicRmw(uint8_t* ptr, uint64_t val, uint32_t opKind) {
   auto* p = reinterpret_cast<T*>(ptr);
   T v = static_cast<T>(val);
+  if constexpr (kHostBigEndian && sizeof(T) > 1) {
+    if (opKind == 0 || opKind == 1) {
+      T curLe = __atomic_load_n(p, __ATOMIC_SEQ_CST);
+      for (;;) {
+        T cur = swapLe(curLe);
+        T nxt = (opKind == 0) ? (T)(cur + v) : (T)(cur - v);
+        T nxtLe = swapLe(nxt);
+        if (__atomic_compare_exchange_n(p, &curLe, nxtLe, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+          return cur;
+      }
+    }
+    T vLe = swapLe(v);
+    T oldLe = 0;
+    switch (opKind) {
+    case 2: oldLe = __atomic_fetch_and(p, vLe, __ATOMIC_SEQ_CST); break;
+    case 3: oldLe = __atomic_fetch_or(p, vLe, __ATOMIC_SEQ_CST); break;
+    case 4: oldLe = __atomic_fetch_xor(p, vLe, __ATOMIC_SEQ_CST); break;
+    case 5: oldLe = __atomic_exchange_n(p, vLe, __ATOMIC_SEQ_CST); break;
+    default: return 0;
+    }
+    return swapLe(oldLe);
+  }
   switch (opKind) {
   case 0: return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST);
   case 1: return __atomic_fetch_sub(p, v, __ATOMIC_SEQ_CST);
@@ -1468,10 +1494,10 @@ inline uint64_t doAtomicRmw(uint8_t* ptr, uint64_t val, uint32_t opKind) {
 template <typename T>
 inline uint64_t doAtomicCmpxchg(uint8_t* ptr, uint64_t expected, uint64_t rep) {
   auto* p = reinterpret_cast<T*>(ptr);
-  T exp = static_cast<T>(expected);
-  T r = static_cast<T>(rep);
+  T exp = swapLe(static_cast<T>(expected));
+  T r = swapLe(static_cast<T>(rep));
   __atomic_compare_exchange_n(p, &exp, r, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-  return exp;
+  return swapLe(exp);
 }
 
 }  // namespace
@@ -1645,9 +1671,9 @@ uint64_t rivr_wasm_atomic_load(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, uin
   uint8_t* ptr = checkAtomicBounds(ctx, memIdx, addr, sz);
   switch (sz) {
   case 1: return __atomic_load_n(reinterpret_cast<const uint8_t*>(ptr), __ATOMIC_SEQ_CST);
-  case 2: return __atomic_load_n(reinterpret_cast<const uint16_t*>(ptr), __ATOMIC_SEQ_CST);
-  case 4: return __atomic_load_n(reinterpret_cast<const uint32_t*>(ptr), __ATOMIC_SEQ_CST);
-  case 8: return __atomic_load_n(reinterpret_cast<const uint64_t*>(ptr), __ATOMIC_SEQ_CST);
+  case 2: return leToHost16(__atomic_load_n(reinterpret_cast<const uint16_t*>(ptr), __ATOMIC_SEQ_CST));
+  case 4: return leToHost32(__atomic_load_n(reinterpret_cast<const uint32_t*>(ptr), __ATOMIC_SEQ_CST));
+  case 8: return leToHost64(__atomic_load_n(reinterpret_cast<const uint64_t*>(ptr), __ATOMIC_SEQ_CST));
   default: rivr_wasm_trap(ctx, TRAP_UNALIGNED_ATOMIC); return 0;
   }
 }
@@ -1656,9 +1682,9 @@ void rivr_wasm_atomic_store(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, uint64
   uint8_t* ptr = checkAtomicBounds(ctx, memIdx, addr, sz);
   switch (sz) {
   case 1: __atomic_store_n(reinterpret_cast<uint8_t*>(ptr), (uint8_t)val, __ATOMIC_SEQ_CST); break;
-  case 2: __atomic_store_n(reinterpret_cast<uint16_t*>(ptr), (uint16_t)val, __ATOMIC_SEQ_CST); break;
-  case 4: __atomic_store_n(reinterpret_cast<uint32_t*>(ptr), (uint32_t)val, __ATOMIC_SEQ_CST); break;
-  case 8: __atomic_store_n(reinterpret_cast<uint64_t*>(ptr), val, __ATOMIC_SEQ_CST); break;
+  case 2: __atomic_store_n(reinterpret_cast<uint16_t*>(ptr), hostToLe16((uint16_t)val), __ATOMIC_SEQ_CST); break;
+  case 4: __atomic_store_n(reinterpret_cast<uint32_t*>(ptr), hostToLe32((uint32_t)val), __ATOMIC_SEQ_CST); break;
+  case 8: __atomic_store_n(reinterpret_cast<uint64_t*>(ptr), hostToLe64(val), __ATOMIC_SEQ_CST); break;
   default: rivr_wasm_trap(ctx, TRAP_UNALIGNED_ATOMIC); break;
   }
 }

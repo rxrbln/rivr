@@ -272,16 +272,14 @@ static bool parseArgVal(const JVal& j, Val& out) {
     const std::string* v = j.getStr("value");
     if (!v)
       return false;
-    out.type = ValType::F32;
-    out.u.raw = isNanPattern(*v) ? 0x7FC00000u : (uint32_t)parseU64(*v);
+    out = Val::makeF32Bits(isNanPattern(*v) ? 0x7FC00000u : (uint32_t)parseU64(*v));
     return true;
   }
   if (*ty == "f64") {
     const std::string* v = j.getStr("value");
     if (!v)
       return false;
-    out.type = ValType::F64;
-    out.u.raw = isNanPattern(*v) ? 0x7FF8000000000000ull : parseU64(*v);
+    out = Val::makeF64Bits(isNanPattern(*v) ? 0x7FF8000000000000ull : parseU64(*v));
     return true;
   }
   if (*ty == "v128") {
@@ -295,19 +293,19 @@ static bool parseArgVal(const JVal& j, Val& out) {
         v.u8[i] = (uint8_t)parseU64(arr->arr[i].str);
     else if (*lt == "i16" && arr->arr.size() == 8)
       for (size_t i = 0; i < 8; i++)
-        v.u16[i] = (uint16_t)parseU64(arr->arr[i].str);
+        v.setU16((int)i, (uint16_t)parseU64(arr->arr[i].str));
     else if (*lt == "i32" && arr->arr.size() == 4)
       for (size_t i = 0; i < 4; i++)
-        v.u32[i] = (uint32_t)parseU64(arr->arr[i].str);
+        v.setU32((int)i, (uint32_t)parseU64(arr->arr[i].str));
     else if (*lt == "i64" && arr->arr.size() == 2)
       for (size_t i = 0; i < 2; i++)
-        v.u64[i] = parseU64(arr->arr[i].str);
+        v.setU64((int)i, parseU64(arr->arr[i].str));
     else if (*lt == "f32" && arr->arr.size() == 4)
       for (size_t i = 0; i < 4; i++)
-        v.u32[i] = isNanPattern(arr->arr[i].str) ? 0x7FC00000u : (uint32_t)parseU64(arr->arr[i].str);
+        v.setU32((int)i, isNanPattern(arr->arr[i].str) ? 0x7FC00000u : (uint32_t)parseU64(arr->arr[i].str));
     else if (*lt == "f64" && arr->arr.size() == 2)
       for (size_t i = 0; i < 2; i++)
-        v.u64[i] = isNanPattern(arr->arr[i].str) ? 0x7FF8000000000000ull : parseU64(arr->arr[i].str);
+        v.setU64((int)i, isNanPattern(arr->arr[i].str) ? 0x7FF8000000000000ull : parseU64(arr->arr[i].str));
     else
       return false;
     out = Val::makeV128(v);
@@ -354,7 +352,7 @@ static bool matchExpectedVal(const JVal& exp, const Val& actual) {
       return false;
     if (isNanPattern(*v))
       return std::isnan(actual.u.f32);
-    return (uint32_t)actual.u.raw == (uint32_t)parseU64(*v);
+    return actual.f32Bits() == (uint32_t)parseU64(*v);
   }
   if (*ty == "f64") {
     const std::string* v = exp.getStr("value");
@@ -377,19 +375,19 @@ static bool matchExpectedVal(const JVal& exp, const Val& actual) {
     }
     if (*lt == "i16" && arr->arr.size() == 8) {
       for (size_t i = 0; i < 8; i++)
-        if (actual.v128.u16[i] != (uint16_t)parseU64(arr->arr[i].str))
+        if (actual.v128.getU16((int)i) != (uint16_t)parseU64(arr->arr[i].str))
           return false;
       return true;
     }
     if (*lt == "i32" && arr->arr.size() == 4) {
       for (size_t i = 0; i < 4; i++)
-        if (actual.v128.u32[i] != (uint32_t)parseU64(arr->arr[i].str))
+        if (actual.v128.getU32((int)i) != (uint32_t)parseU64(arr->arr[i].str))
           return false;
       return true;
     }
     if (*lt == "i64" && arr->arr.size() == 2) {
       for (size_t i = 0; i < 2; i++)
-        if (actual.v128.u64[i] != parseU64(arr->arr[i].str))
+        if (actual.v128.getU64((int)i) != parseU64(arr->arr[i].str))
           return false;
       return true;
     }
@@ -397,9 +395,9 @@ static bool matchExpectedVal(const JVal& exp, const Val& actual) {
       for (size_t i = 0; i < 4; i++) {
         const std::string& ls = arr->arr[i].str;
         if (isNanPattern(ls)) {
-          if (!std::isnan(actual.v128.f32[i]))
+          if (!std::isnan(actual.v128.getF32((int)i)))
             return false;
-        } else if (actual.v128.u32[i] != (uint32_t)parseU64(ls)) {
+        } else if (actual.v128.getU32((int)i) != (uint32_t)parseU64(ls)) {
           return false;
         }
       }
@@ -409,9 +407,9 @@ static bool matchExpectedVal(const JVal& exp, const Val& actual) {
       for (size_t i = 0; i < 2; i++) {
         const std::string& ls = arr->arr[i].str;
         if (isNanPattern(ls)) {
-          if (!std::isnan(actual.v128.f64[i]))
+          if (!std::isnan(actual.v128.getF64((int)i)))
             return false;
-        } else if (actual.v128.u64[i] != parseU64(ls)) {
+        } else if (actual.v128.getU64((int)i) != parseU64(ls)) {
           return false;
         }
       }

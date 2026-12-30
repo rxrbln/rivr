@@ -695,10 +695,10 @@ static u32 vsr(u32 r) { return r >= V0 ? 32 + r - V0 : r - F0; }
 
 namespace {
 struct PpcEmitter : Emitter {
-  bool w32, pic;   // 32-bit: absolute addresses, with pic from the PC
-  bool obj, krnl;  // a relocatable object / krnl microkernel
-  PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32, bool p, bool object, bool k)
-      : Emitter(fn, ob, bigEndian), w32(word32), pic(p), obj(object), krnl(k) {}
+  bool w32, pic;        // 32-bit: absolute addresses, with pic from the PC
+  bool obj, krnl, jit;  // a relocatable object / krnl microkernel / in-process JIT
+  PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32, bool p, bool object, bool k, bool j)
+      : Emitter(fn, ob, bigEndian), w32(word32), pic(p), obj(object), krnl(k), jit(j) {}
   void nops(u32 bytes) override {
     for (u32 k = 0; k < bytes; k += 4)
       b32(0x60000000);
@@ -1064,10 +1064,10 @@ struct PpcEmitter : Emitter {
       if (d != R12)
         b32(xform(d, R12, d, 444));  // mr r12, d
       b32(0x7C0903A6 | R12 << 21);   // mtctr r12
-      if (obj || pic)
+      if (obj || pic || jit)
         b32(62u << 26 | R2 << 21 | R1 << 16 | 24);  // std r2, 24(r1)
       b32(0x4E800421);                              // bctrl
-      if (obj || pic)
+      if (obj || pic || jit)
         b32(58u << 26 | R2 << 21 | R1 << 16 | 24);  // ld r2, 24(r1)
       break;
     case P_LA:
@@ -1127,7 +1127,9 @@ struct PpcEmitter : Emitter {
         b32(m.imm > 0 ? 0x4CC63242 : 0x4CC63182);  // creqv/crxor 6, 6, 6
       reloc(REL_REL24, RS_FUNC, m.sym);
       b32(18u << 26 | 1);
-      if (!w32 && obj && o.ir->funcs[m.sym]->exported)
+      if (!w32 && jit && !o.ir->funcs[m.sym]->blocks.n)
+        b32(58u << 26 | R2 << 21 | R1 << 16 | 24);  // ld r2, 24(r1) after JIT PLT stub
+      else if (!w32 && obj && o.ir->funcs[m.sym]->exported)
         b32(0x60000000);
       break;
     case P_TAIL:
@@ -1156,7 +1158,7 @@ struct PpcEmitter : Emitter {
 }  // namespace
 
 void PPC::emit(MFunc& f, Obj& o) {
-  PpcEmitter e(f, o, bigEndian, w32, w32 && pic, object, krnl);
+  PpcEmitter e(f, o, bigEndian, w32, w32 && pic, object, krnl, jit);
   e.run();
   // st_other 3: the local entry point 8 bytes after the global one
   if (!w32 && f.blocks[0].insts[0].imm & 1)

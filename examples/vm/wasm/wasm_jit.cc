@@ -26,45 +26,6 @@ constexpr IType kI64Ty = kIs64 ? IT_W : IT_I64;
 // Trapping float-to-int conversions (WebAssembly exact bounds)
 extern "C" {
 
-#if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
-static int64_t wasmMulDi3(int64_t a, int64_t b) { return a * b; }
-static int64_t wasmDivDi3(int64_t a, int64_t b) { return a / b; }
-static uint64_t wasmUDivDi3(uint64_t a, uint64_t b) { return a / b; }
-static int64_t wasmModDi3(int64_t a, int64_t b) { return a % b; }
-static uint64_t wasmUModDi3(uint64_t a, uint64_t b) { return a % b; }
-static int64_t wasmDivModDi4(int64_t a, int64_t b, int64_t* rem) {
-  int64_t q = a / b;
-  if (rem)
-    *rem = a - q * b;
-  return q;
-}
-static uint64_t wasmUDivModDi4(uint64_t a, uint64_t b, uint64_t* rem) {
-  uint64_t q = a / b;
-  if (rem)
-    *rem = a - q * b;
-  return q;
-}
-static double wasmFloatDiDf(int64_t a) { return (double)a; }
-static double wasmFloatUnDiDf(uint64_t a) { return (double)a; }
-static float wasmFloatDiSf(int64_t a) { return (float)a; }
-static float wasmFloatUnDiSf(uint64_t a) { return (float)a; }
-static int64_t wasmFixDfDi(double a) { return (int64_t)a; }
-static uint64_t wasmFixUnsDfDi(double a) { return (uint64_t)a; }
-static int64_t wasmFixSfDi(float a) { return (int64_t)a; }
-static uint64_t wasmFixUnsSfDi(float a) { return (uint64_t)a; }
-#endif
-
-static double wasmRvTrunc(double x) { return std::trunc(x); }
-static double wasmRvFloor(double x) { return std::floor(x); }
-static double wasmRvCeil(double x) { return std::ceil(x); }
-static double wasmRvRound(double x) { return std::round(x); }
-static double wasmRvSqrt(double x) { return std::sqrt(x); }
-static float wasmRvTruncf(float x) { return std::truncf(x); }
-static float wasmRvFloorf(float x) { return std::floorf(x); }
-static float wasmRvCeilf(float x) { return std::ceilf(x); }
-static float wasmRvRoundf(float x) { return std::roundf(x); }
-static float wasmRvSqrtf(float x) { return std::sqrtf(x); }
-
 static int32_t wasmTruncI32F32S(WasmCtx* ctx, float v) {
   if (std::isnan(v) || v >= 2147483648.0f || v < -2147483648.0f)
     rivr_wasm_trap(ctx, std::isnan(v) ? TRAP_INVALID_CONV : TRAP_INT_OVERFLOW);
@@ -375,17 +336,17 @@ struct CodeReader {
     return false;
   }
   bool readF32(float& out) {
-    uint32_t u = 0;
-    if (!readBytes(&u, 4))
+    uint8_t b[4];
+    if (!readBytes(b, 4))
       return false;
-    std::memcpy(&out, &u, 4);
+    out = readLeF32(b);
     return true;
   }
   bool readF64(double& out) {
-    uint64_t u = 0;
-    if (!readBytes(&u, 8))
+    uint8_t b[8];
+    if (!readBytes(b, 8))
       return false;
-    std::memcpy(&out, &u, 8);
+    out = readLeF64(b);
     return true;
   }
 };
@@ -622,7 +583,7 @@ struct WasmCompiler {
            target->vec.width(vecTy) >= 16 && (target->vec.caps[vecTy - IT_V8] & cap) == cap;
   }
 
-  bool hasNativeVec() const { return kIs64 && canVecOp(IT_V32, VC_LOGIC); }
+  bool hasNativeVec() const { return kIs64 && target && !target->bigEndian && canVecOp(IT_V32, VC_LOGIC); }
   bool hasX86VInsert() const {
     return target && target->name && std::string_view(target->name) == "x86-64";
   }
@@ -685,6 +646,11 @@ struct WasmCompiler {
   }
 
   static Inst* cnst(IRFunc* f, Block* b, i64 v, u8 ty = IT_W) { return f->emitConstEnd(b, v, ty); }
+  static Inst* emitBswap(IRFunc* f, Block* b, Inst* x, u32 bits, u8 ty = IT_W) {
+    Inst* bs = emit(f, b, Op::Bswap, ty, x);
+    bs->imm = bits;
+    return bs;
+  }
 
   static Inst* zext32(IRFunc* f, Block* b, Inst* x) {
     if constexpr (!kIs64)
@@ -1226,7 +1192,9 @@ struct WasmCompiler {
         return;
       Inst* spPtr = slotAddr(f, cur, guardSlot);
       Inst* stackLim = loadField(f, cur, ctx, offsetof(WasmCtx, stackLimit), kPtrSz, IT_W, false, false, TC_RO);
-      emitCondTrap(f, cur, ctx, emit(f, cur, Op::LtU, IT_W, spPtr, stackLim), TRAP_STACK_OVERFLOW);
+      Inst* ovf = target->stackUp ? emit(f, cur, Op::LtU, IT_W, stackLim, spPtr)
+                                  : emit(f, cur, Op::LtU, IT_W, spPtr, stackLim);
+      emitCondTrap(f, cur, ctx, ovf, TRAP_STACK_OVERFLOW);
       guardedBlk = cur;
     };
     if (hasCallInLoop) {
@@ -2603,7 +2571,41 @@ struct WasmCompiler {
           break;
         }
         Inst* ptr = emitMemAddr(memIdx, offset, sz);
-        if (!kIs64 && resTy == ValType::I64 && sz < 8) {
+        if (target->bigEndian && sz > 1) {
+          u8 ldTy = (sz == 8) ? kI64Ty : IT_W;
+          Inst* ld = emit(f, cur, Op::Load, ldTy, ptr);
+          ld->size = sz;
+          ld->sign = false;
+          ld->tc = TC_WASM_MEM;
+          Inst* sw = emitBswap(f, cur, ld, sz * 8u, ldTy);
+          if (resTy == ValType::F32) {
+            push(emit(f, cur, Op::Bitcast, IT_F32, sw), ValType::F32);
+          } else if (resTy == ValType::F64) {
+            push(emit(f, cur, Op::Bitcast, IT_F64, sw), ValType::F64);
+          } else if (resTy == ValType::I32) {
+            if (sz < 4 && sgn) {
+              Inst* se = emit(f, cur, Op::SExt, IT_W, sw);
+              se->imm = sz * 8u;
+              sw = se;
+            }
+            push(zext32(f, cur, sw), ValType::I32);
+          } else if (sz == 8) {
+            push(sw, ValType::I64);
+          } else if constexpr (kIs64) {
+            Inst* ex = emit(f, cur, sgn ? Op::SExt : Op::ZExt, IT_W, sw);
+            ex->imm = sz * 8u;
+            push(ex, ValType::I64);
+          } else {
+            if (sz < 4 && sgn) {
+              Inst* se = emit(f, cur, Op::SExt, IT_W, sw);
+              se->imm = sz * 8u;
+              sw = se;
+            }
+            Inst* ext = emit(f, cur, Op::Ext64, IT_I64, sw);
+            ext->sign = sgn;
+            push(ext, ValType::I64);
+          }
+        } else if (!kIs64 && resTy == ValType::I64 && sz < 8) {
           Inst* ld = emit(f, cur, Op::Load, IT_W, ptr);
           ld->size = sz;
           ld->sign = sgn;
@@ -2646,6 +2648,13 @@ struct WasmCompiler {
         Inst* storeVal = (!kIs64 && (op == 0x3C || op == 0x3D || op == 0x3E))
                              ? emit(f, cur, Op::Trunc64, IT_W, val.first)
                              : val.first;
+        if (target->bigEndian && sz > 1) {
+          if (op == 0x38)
+            storeVal = emit(f, cur, Op::Bitcast, IT_W, storeVal);
+          else if (op == 0x39)
+            storeVal = emit(f, cur, Op::Bitcast, kI64Ty, storeVal);
+          storeVal = emitBswap(f, cur, storeVal, sz * 8u, sz == 8 ? kI64Ty : IT_W);
+        }
         Inst* st = emit(f, cur, Op::Store, IT_VOID, ptr, storeVal);
         st->size = sz;
         st->tc = TC_WASM_MEM;
@@ -3346,9 +3355,12 @@ struct WasmCompiler {
           else
             copyV128(f, cur, ptr, val.first, false, TC_WASM_MEM, TC_ANY);
         } else if (sub == 12) {  // v128.const
-          uint64_t lo = 0, hi = 0;
-          if (!r.readBytes(&lo, 8) || !r.readBytes(&hi, 8))
+          uint8_t raw[16];
+          if (!r.readBytes(raw, 16))
             return false;
+          uint64_t lo = 0, hi = 0;
+          std::memcpy(&lo, raw, 8);
+          std::memcpy(&hi, raw + 8, 8);
           if (natVec && lo == 0 && hi == 0) {
             push(emit(f, cur, Op::VSplat, IT_V32, cnst(f, cur, 0)), ValType::V128);
           } else if (natVec && lo == hi) {
@@ -3359,10 +3371,11 @@ struct WasmCompiler {
               storeField(f, cur, dst, 0, cnst(f, cur, (i64)lo), 8);
               storeField(f, cur, dst, 8, cnst(f, cur, (i64)hi), 8);
             } else {
-              storeField(f, cur, dst, 0, cnst(f, cur, (i64)(uint32_t)lo), 4);
-              storeField(f, cur, dst, 4, cnst(f, cur, (i64)(uint32_t)(lo >> 32)), 4);
-              storeField(f, cur, dst, 8, cnst(f, cur, (i64)(uint32_t)hi), 4);
-              storeField(f, cur, dst, 12, cnst(f, cur, (i64)(uint32_t)(hi >> 32)), 4);
+              for (int k = 0; k < 4; k++) {
+                uint32_t w = 0;
+                std::memcpy(&w, raw + k * 4, 4);
+                storeField(f, cur, dst, (i64)k * 4, cnst(f, cur, (i64)w), 4);
+              }
             }
             push(natVec ? slotToVec(f, cur, dst) : dst, ValType::V128);
           }
@@ -3420,14 +3433,12 @@ struct WasmCompiler {
           emitCall(f, cur, hostFn(H_SIMD_STORE_LANE), IT_VOID,
                    {ctx, cnst(f, cur, memIdx), cnst(f, cur, sub), eff, srcPtr, cnst(f, cur, lane)});
         } else if (sub == 13) {  // i8x16.shuffle
-          uint64_t lanesLo = 0, lanesHi = 0;
-          if (!r.readBytes(&lanesLo, 8) || !r.readBytes(&lanesHi, 8))
+          uint8_t lns[16];
+          if (!r.readBytes(lns, 16))
             return false;
+          uint64_t lanesLo = readLe64(lns), lanesHi = readLe64(lns + 8);
           auto b = pop(), a = pop();
           if (natVec && target->vec.perm >= 16) {
-            uint8_t lns[16];
-            std::memcpy(lns, &lanesLo, 8);
-            std::memcpy(lns + 8, &lanesHi, 8);
             uint8_t mA[16], mB[16];
             bool usesA = false, usesB = false;
             for (int k = 0; k < 16; k++) {
@@ -3478,18 +3489,31 @@ struct WasmCompiler {
               push(emit(f, cur, Op::VSplat, kSplatTy[sub - 15], v.first), ValType::V128);
           } else {
             Inst* dst = allocV128Slot(f, cur);
+            Inst* sv = v.first;
             if (sub == 15) {  // i8x16.splat
               for (i64 i = 0; i < 16; i++)
-                storeField(f, cur, dst, i, v.first, 1);
+                storeField(f, cur, dst, i, sv, 1);
             } else if (sub == 16) {  // i16x8.splat
+              if (target->bigEndian)
+                sv = emitBswap(f, cur, sv, 16, IT_W);
               for (i64 i = 0; i < 8; i++)
-                storeField(f, cur, dst, i * 2, v.first, 2);
+                storeField(f, cur, dst, i * 2, sv, 2);
             } else if (sub == 17 || sub == 19) {  // i32x4 / f32x4 splat
+              if (target->bigEndian) {
+                if (sub == 19)
+                  sv = emit(f, cur, Op::Bitcast, IT_W, sv);
+                sv = emitBswap(f, cur, sv, 32, IT_W);
+              }
               for (i64 i = 0; i < 4; i++)
-                storeField(f, cur, dst, i * 4, v.first, 4);
+                storeField(f, cur, dst, i * 4, sv, 4);
             } else {  // i64x2 / f64x2 splat
-              storeField(f, cur, dst, 0, v.first, 8);
-              storeField(f, cur, dst, 8, v.first, 8);
+              if (target->bigEndian) {
+                if (sub == 20)
+                  sv = emit(f, cur, Op::Bitcast, kI64Ty, sv);
+                sv = emitBswap(f, cur, sv, 64, kI64Ty);
+              }
+              storeField(f, cur, dst, 0, sv, 8);
+              storeField(f, cur, dst, 8, sv, 8);
             }
             push(dst, ValType::V128);
           }
@@ -3517,7 +3541,15 @@ struct WasmCompiler {
               Inst* dst = natVec ? vecToSlot(f, cur, vec.first) : allocV128Slot(f, cur);
               if (!natVec)
                 copyV128(f, cur, dst, vec.first);
-              storeField(f, cur, dst, (i64)lane * esz, val.first, esz);
+              Inst* sv = val.first;
+              if (target->bigEndian && esz > 1) {
+                if (sub == 32)
+                  sv = emit(f, cur, Op::Bitcast, IT_W, sv);
+                else if (sub == 34)
+                  sv = emit(f, cur, Op::Bitcast, kI64Ty, sv);
+                sv = emitBswap(f, cur, sv, esz * 8u, esz == 8 ? kI64Ty : IT_W);
+              }
+              storeField(f, cur, dst, (i64)lane * esz, sv, esz);
               push(natVec ? slotToVec(f, cur, dst) : dst, ValType::V128);
             }
           } else {
@@ -3570,10 +3602,30 @@ struct WasmCompiler {
               }
             } else {
               Inst* vPtr = natVec ? vecToSlot(f, cur, vec.first) : vec.first;
-              Inst* lv = loadField(f, cur, vPtr, (i64)lane * esz, esz, wasmToIrTy(resTy), sgn);
-              if (resTy == ValType::I32)
-                lv = zext32(f, cur, lv);
-              push(lv, resTy);
+              if (target->bigEndian && esz > 1) {
+                u8 ldTy = (esz == 8) ? kI64Ty : IT_W;
+                Inst* lv = loadField(f, cur, vPtr, (i64)lane * esz, esz, ldTy, false);
+                Inst* sw = emitBswap(f, cur, lv, esz * 8u, ldTy);
+                if (resTy == ValType::F32) {
+                  push(emit(f, cur, Op::Bitcast, IT_F32, sw), ValType::F32);
+                } else if (resTy == ValType::F64) {
+                  push(emit(f, cur, Op::Bitcast, IT_F64, sw), ValType::F64);
+                } else if (resTy == ValType::I32) {
+                  if (esz == 2 && sgn) {
+                    Inst* se = emit(f, cur, Op::SExt, IT_W, sw);
+                    se->imm = 16;
+                    sw = se;
+                  }
+                  push(zext32(f, cur, sw), ValType::I32);
+                } else {
+                  push(sw, ValType::I64);
+                }
+              } else {
+                Inst* lv = loadField(f, cur, vPtr, (i64)lane * esz, esz, wasmToIrTy(resTy), sgn);
+                if (resTy == ValType::I32)
+                  lv = zext32(f, cur, lv);
+                push(lv, resTy);
+              }
             }
           }
         } else if (sub >= 77 && sub <= 81) {  // v128.not / and / andnot / or / xor
@@ -4409,7 +4461,7 @@ struct WasmCompiler {
           uint32_t k = (sub - 0x1E) % 7;
           u32 sz = kSz[k];
           auto val = pop();
-          if (!kIs64 && sz == 8) {
+          if ((target->bigEndian && sz > 1) || (!kIs64 && sz == 8)) {
             Inst* eff = emitEffAddr(memIdx, offset);
             Inst* v64 = (val.second == ValType::I32) ? zextToI64(f, cur, val.first) : val.first;
             Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_RMW), kI64Ty,
@@ -4435,7 +4487,7 @@ struct WasmCompiler {
           uint32_t k = sub - 0x48;
           u32 sz = kSz[k];
           auto rep = pop(), expected = pop();
-          if (!kIs64 && sz == 8) {
+          if ((target->bigEndian && sz > 1) || (!kIs64 && sz == 8)) {
             Inst* eff = emitEffAddr(memIdx, offset);
             Inst* exp64 = (expected.second == ValType::I32) ? zextToI64(f, cur, expected.first) : expected.first;
             Inst* rep64 = (rep.second == ValType::I32) ? zextToI64(f, cur, rep.first) : rep.first;
@@ -4480,52 +4532,7 @@ struct WasmCompiler {
     }
     target = T.get();
     vmInitModule(M, *T);
-
-#if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
-    // Declare & register 64-bit integer/float runtime helpers emitted by rivr's IT_I64 legalizer
-    // (librivr-host.a omits comp/prelude.cc, so helperFunc(M, ...) resolves against M.funcs).
-    auto regHelper = [&](const char* name, void* fn, u8 ret, std::initializer_list<u8> params) {
-      u32 idx = vmRegHost(M, syms, name, fn, ret, params, true);
-      M.funcs[idx]->isConst = true;
-    };
-    regHelper("__muldi3", (void*)wasmMulDi3, IT_I64, {IT_I64, IT_I64});
-    regHelper("__divdi3", (void*)wasmDivDi3, IT_I64, {IT_I64, IT_I64});
-    regHelper("__udivdi3", (void*)wasmUDivDi3, IT_I64, {IT_I64, IT_I64});
-    regHelper("__moddi3", (void*)wasmModDi3, IT_I64, {IT_I64, IT_I64});
-    regHelper("__umoddi3", (void*)wasmUModDi3, IT_I64, {IT_I64, IT_I64});
-    vmRegHost(M, syms, "__divmoddi4", (void*)wasmDivModDi4, IT_I64, {IT_I64, IT_I64, IT_W}, true);
-    vmRegHost(M, syms, "__udivmoddi4", (void*)wasmUDivModDi4, IT_I64, {IT_I64, IT_I64, IT_W}, true);
-    regHelper("__floatdidf", (void*)wasmFloatDiDf, IT_F64, {IT_I64});
-    regHelper("__floatundidf", (void*)wasmFloatUnDiDf, IT_F64, {IT_I64});
-    regHelper("__floatdisf", (void*)wasmFloatDiSf, IT_F32, {IT_I64});
-    regHelper("__floatundisf", (void*)wasmFloatUnDiSf, IT_F32, {IT_I64});
-    regHelper("__fixdfdi", (void*)wasmFixDfDi, IT_I64, {IT_F64});
-    regHelper("__fixunsdfdi", (void*)wasmFixUnsDfDi, IT_I64, {IT_F64});
-    regHelper("__fixsfdi", (void*)wasmFixSfDi, IT_I64, {IT_F32});
-    regHelper("__fixunssfdi", (void*)wasmFixUnsSfDi, IT_I64, {IT_F32});
-#endif
-    if (!(target->features & FT_FROUND) || (target->froundModes & 0x17u) != 0x17u) {
-      auto regF = [&](const char* name, void* fn, u8 ty) {
-        u32 idx = vmRegHost(M, syms, name, fn, ty, {ty}, true);
-        M.funcs[idx]->isConst = true;
-      };
-      regF("__rv_trunc", (void*)wasmRvTrunc, IT_F64);
-      regF("__rv_floor", (void*)wasmRvFloor, IT_F64);
-      regF("__rv_ceil", (void*)wasmRvCeil, IT_F64);
-      regF("__rv_round", (void*)wasmRvRound, IT_F64);
-      regF("__rv_rint", (void*)rivr_wasm_f64_nearest, IT_F64);
-      regF("__rv_truncf", (void*)wasmRvTruncf, IT_F32);
-      regF("__rv_floorf", (void*)wasmRvFloorf, IT_F32);
-      regF("__rv_ceilf", (void*)wasmRvCeilf, IT_F32);
-      regF("__rv_roundf", (void*)wasmRvRoundf, IT_F32);
-      regF("__rv_rintf", (void*)rivr_wasm_f32_nearest, IT_F32);
-    }
-    if (!(target->features & FT_FSQRT)) {
-      u32 i1 = vmRegHost(M, syms, "__rv_sqrt", (void*)wasmRvSqrt, IT_F64, {IT_F64}, true);
-      M.funcs[i1]->isConst = true;
-      u32 i2 = vmRegHost(M, syms, "__rv_sqrtf", (void*)wasmRvSqrtf, IT_F32, {IT_F32}, true);
-      M.funcs[i2]->isConst = true;
-    }
+    vmRegLegalizeHelpers(M, syms, *T);
 
     // 1. Register CallSigs for call_indirect & fastHosts, and scan for table.grow
     uint32_t maxParams = 0, maxResults = 0;

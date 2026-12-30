@@ -766,7 +766,11 @@ struct Sel : ISel {
 
   // ELFv2: not to a function another module may provide (a call stub
   // saves r2 for the TOC restore after the call)
-  bool tailOk(Inst* i) override { return w32 ? !callSig(i).variadic : !(T.object || T.pic) || (i->op == ::Op::Call && !M.funcs[(u32)i->imm]->exported); }
+  bool tailOk(Inst* i) override {
+    return w32 ? !callSig(i).variadic
+               : !(T.object || T.pic || T.jit) ||
+                     (i->op == ::Op::Call && !M.funcs[(u32)i->imm]->exported && M.funcs[(u32)i->imm]->blocks.n);
+  }
   u32 tailReg() override { return R12; }
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override {

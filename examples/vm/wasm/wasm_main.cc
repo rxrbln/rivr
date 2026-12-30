@@ -64,7 +64,7 @@ struct WasmEnc {
   }
   void f64(double v) {
     uint8_t raw[8];
-    std::memcpy(raw, &v, 8);
+    writeLeF64(raw, v);
     b.insert(b.end(), raw, raw + 8);
   }
   void str(const char* s) {
@@ -1839,6 +1839,282 @@ static int runTests(bool verifyIR) {
     check("validate_bad_local", !validate(bad.b.data(), bad.b.size(), &err));
   }
 
+  // --- Test 13: Little-endian linear memory, float/SIMD lanes & atomic RMW cross-byte carry ---
+  {
+    WasmEnc mod;
+    mod.header();
+    WasmEnc types;
+    types.u32(4);
+    types.u8(0x60);
+    types.u32(0);
+    types.u32(1);
+    types.u8(0x7F);  // 0: () -> i32
+    types.u8(0x60);
+    types.u32(0);
+    types.u32(1);
+    types.u8(0x7E);  // 1: () -> i64
+    types.u8(0x60);
+    types.u32(0);
+    types.u32(1);
+    types.u8(0x7D);  // 2: () -> f32
+    types.u8(0x60);
+    types.u32(0);
+    types.u32(1);
+    types.u8(0x7C);  // 3: () -> f64
+    mod.section(1, types);
+
+    WasmEnc funcs;
+    funcs.u32(6);
+    funcs.u32(0);
+    funcs.u32(1);
+    funcs.u32(2);
+    funcs.u32(3);
+    funcs.u32(0);
+    funcs.u32(0);
+    mod.section(3, funcs);
+
+    WasmEnc mems;
+    mems.u32(1);
+    mems.u8(0);
+    mems.u32(1);
+    mod.section(5, mems);
+
+    WasmEnc exps;
+    exps.u32(6);
+    exps.str("le_i32");
+    exps.u8(0);
+    exps.u32(0);
+    exps.str("le_i64");
+    exps.u8(0);
+    exps.u32(1);
+    exps.str("le_f32");
+    exps.u8(0);
+    exps.u32(2);
+    exps.str("le_f64");
+    exps.u8(0);
+    exps.u32(3);
+    exps.str("le_simd");
+    exps.u8(0);
+    exps.u32(4);
+    exps.str("le_atomic");
+    exps.u8(0);
+    exps.u32(5);
+    mod.section(7, exps);
+
+    WasmEnc code;
+    code.u32(6);
+    // fn 0: i32.store(0, 0x12345678); return b0 | (b1<<8) | (b2<<16) | (b3<<24) via i32.load8_u + i32.load16_u
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(0);
+      b.u8(0x41);
+      b.i32(0x12345678);
+      b.u8(0x36);
+      b.u32(2);
+      b.u32(0);  // i32.store(0, 0x12345678) -> bytes 78 56 34 12
+      b.u8(0x41);
+      b.i32(0);
+      b.u8(0x2D);
+      b.u32(0);
+      b.u32(0);  // byte[0] = 0x78
+      b.u8(0x41);
+      b.i32(0);
+      b.u8(0x2F);
+      b.u32(1);
+      b.u32(2);  // i32.load16_u(2) = 0x1234
+      b.u8(0x41);
+      b.i32(8);
+      b.u8(0x74);  // << 8 -> 0x123400
+      b.u8(0x72);  // | -> 0x123478
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    // fn 1: i64.store(8, 0x0102030405060708); return (i64.load(8) ^ (i64.load8_u(8) << 56))
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(8);
+      b.u8(0x42);
+      b.i64(0x0102030405060708LL);
+      b.u8(0x37);
+      b.u32(3);
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(8);
+      b.u8(0x29);
+      b.u32(3);
+      b.u32(0);  // i64.load(8)
+      b.u8(0x41);
+      b.i32(8);
+      b.u8(0x31);
+      b.u32(0);
+      b.u32(0);  // i64.load8_u(8) = 0x08
+      b.u8(0x42);
+      b.i64(56);
+      b.u8(0x86);  // i64.shl
+      b.u8(0x85);  // i64.xor -> 0x0902030405060708
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    // fn 2: f32.store(16, 1.5f) (0x3FC00000 LE: 00 00 C0 3F); load byte[3]==0x3F ? f32.load(16) : 0.0f
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(16);
+      b.u8(0x43);
+      uint8_t fb[4];
+      writeLeF32(fb, 1.5f);
+      for (int k = 0; k < 4; k++)
+        b.u8(fb[k]);
+      b.u8(0x38);
+      b.u32(2);
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(16);
+      b.u8(0x2A);
+      b.u32(2);
+      b.u32(0);  // f32.load(16)
+      b.u8(0x43);
+      b.u8(0);
+      b.u8(0);
+      b.u8(0);
+      b.u8(0);  // 0.0f
+      b.u8(0x41);
+      b.i32(19);
+      b.u8(0x2D);
+      b.u32(0);
+      b.u32(0);  // byte[19]
+      b.u8(0x41);
+      b.i32(0x3F);
+      b.u8(0x46);  // == 0x3F
+      b.u8(0x1B);  // select
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    // fn 3: f64.store(24, -2.5) (0xC004000000000000 LE: 00..00 04 C0); check byte[31]==0xC0 -> f64.load(24)
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(24);
+      b.u8(0x44);
+      b.f64(-2.5);
+      b.u8(0x39);
+      b.u32(3);
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(24);
+      b.u8(0x2B);
+      b.u32(3);
+      b.u32(0);
+      b.u8(0x44);
+      b.f64(0.0);
+      b.u8(0x41);
+      b.i32(31);
+      b.u8(0x2D);
+      b.u32(0);
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(0xC0);
+      b.u8(0x46);
+      b.u8(0x1B);
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    // fn 4: v128.store(32, i32x4.splat(0x01020304)); check byte[32]==4 and i32x4.extract_lane(1) after replace_lane(1, 0x0A0B0C0D)
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(32);
+      b.u8(0x41);
+      b.i32(0x01020304);
+      b.u8(0xFD);
+      b.u32(17);  // i32x4.splat
+      b.u8(0x41);
+      b.i32(0x0A0B0C0D);
+      b.u8(0xFD);
+      b.u32(28);
+      b.u8(1);  // i32x4.replace_lane 1
+      b.u8(0xFD);
+      b.u32(11);
+      b.u32(4);
+      b.u32(0);  // v128.store(32)
+      b.u8(0x41);
+      b.i32(32);
+      b.u8(0xFD);
+      b.u32(0);
+      b.u32(4);
+      b.u32(0);  // v128.load(32)
+      b.u8(0xFD);
+      b.u32(27);
+      b.u8(1);  // i32x4.extract_lane 1 == 0x0A0B0C0D
+      b.u8(0x41);
+      b.i32(32);
+      b.u8(0x2D);
+      b.u32(0);
+      b.u32(0);    // byte[32] == 0x04
+      b.u8(0x6A);  // + -> 0x0A0B0C11
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    // fn 5: i32.atomic.store(64, 0xFF); old = i32.atomic.rmw.add(64, 1); return old + i32.atomic.load(64) (0xFF + 0x100 = 511)
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(64);
+      b.u8(0x41);
+      b.i32(0xFF);
+      b.u8(0xFE);
+      b.u32(0x17);
+      b.u32(2);
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(64);
+      b.u8(0x41);
+      b.i32(1);
+      b.u8(0xFE);
+      b.u32(0x1E);
+      b.u32(2);
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(64);
+      b.u8(0xFE);
+      b.u32(0x10);
+      b.u32(2);
+      b.u32(0);
+      b.u8(0x6A);
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    mod.section(10, code);
+
+    auto m = std::make_shared<rivr_wasm::Module>();
+    std::string err;
+    check("parse_le", parseModule(mod.b.data(), mod.b.size(), *m, &err));
+    Instance inst;
+    if (!check("inst_le", inst.instantiate(m, HostImports{}, &err, verifyIR)))
+      std::fprintf(stderr, "  le err: %s\n", err.c_str());
+    std::vector<Val> res;
+    check("le_i32", inst.call("le_i32", {}, res, &err) && res[0].u.i32 == 0x123478);
+    check("le_i64", inst.call("le_i64", {}, res, &err) && res[0].u.i64 == 0x0902030405060708LL);
+    check("le_f32", inst.call("le_f32", {}, res, &err) && res[0].u.f32 == 1.5f);
+    check("le_f64", inst.call("le_f64", {}, res, &err) && res[0].u.f64 == -2.5);
+    check("le_simd", inst.call("le_simd", {}, res, &err) && res[0].u.i32 == 0x0A0B0C11);
+    check("le_atomic", inst.call("le_atomic", {}, res, &err) && res[0].u.i32 == 511);
+  }
+
   std::printf("wasmjit: %d passed, %d failed\n", pass, fail);
   return fail ? 1 : 0;
 }
@@ -2059,10 +2335,9 @@ static int runBench() {
   }
   double compMs = msSince(tc0);
   auto mem = inst.memory(0);
-  float* fp = reinterpret_cast<float*>(mem->data());
   for (int i = 0; i < 65536; i++) {
-    fp[i] = 1.0f;
-    fp[65536 + i] = 0.5f;
+    writeLeF32(mem->data() + (size_t)i * 4, 1.0f);
+    writeLeF32(mem->data() + (size_t)(65536 + i) * 4, 0.5f);
   }
 
   std::vector<Val> res;

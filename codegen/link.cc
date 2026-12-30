@@ -188,6 +188,8 @@ u32 pltStubSize(const ObjTarget& T) {
   case EM_SH:
   case EM_68K:
     return 16;
+  case EM_PARISC:
+    return T.is64 ? 0 : 32;
   case EM_MIPS:
     return T.is64 ? 32 : 16;
   case EM_PPC64:
@@ -254,8 +256,24 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     w32(0x4e800420u);
     return true;
   }
-  case EM_PPC64: {  // ppc64 / ppc64be (ELFv2): load 64-bit gotSlotVA -> r12; ld r12, lo(r12); mtctr r12; bctr
+  case EM_PARISC: {  // hppa (32-bit): load target from gotSlotVA, deref plabel if bit 30 (0x2) set, jump
+    if (T.is64)
+      return false;
+    u32 hi = (u32)gotSlotVA >> 11, lo = (u32)gotSlotVA & 0x7ff;
+    u32 a21 = (hi >> 20 & 1) | (hi >> 9 & 0x7ff) << 1 | (hi >> 7 & 3) << 14 | (hi >> 2 & 0x1f) << 16 | (hi & 3) << 12;
+    w32(0x20000000u | (1u << 21) | a21);                                        // ldil L'gotSlotVA, %r1
+    w32(0x48000000u | (1u << 21) | (1u << 16) | lo << 1);                       // ldw R'gotSlotVA(%r1), %r1
+    w32(0xc4004000u | (30u << 21) | (1u << 16) | (1u << 15) | (2u << 3) | 2u);  // bb,>=,n %r1, 30, .+16
+    w32(0xd4001800u | (1u << 21) | (1u << 10) | 30u);                           // depi 0, 31, 2, %r1
+    w32(0x48000000u | (1u << 21) | (19u << 16) | 8u);                           // ldw 4(%r1), %r19
+    w32(0x48000000u | (1u << 21) | (1u << 16));                                 // ldw 0(%r1), %r1
+    w32(0xe8000000u | (1u << 21) | (6u << 13) | 2u);                            // bv,n %r0(%r1)
+    w32(0x08000240u);                                                           // nop
+    return true;
+  }
+  case EM_PPC64: {  // ppc64 / ppc64be (ELFv2): save r2, load 64-bit gotSlotVA -> r12; ld r12, lo(r12); mtctr r12; bctr
     u64 g = gotSlotVA + (gotSlotVA & 0x8000 ? 0x10000ull : 0);
+    w32(0xf8410018u);  // std r2, 24(r1)
     w32(0x3d800000u | (u32)((g >> 48) & 0xffff));
     w32(0x618c0000u | (u32)((g >> 32) & 0xffff));
     w32(0x798c07c6u);  // sldi r12, r12, 32
@@ -263,7 +281,6 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     w32(0xe98c0000u | (u32)(gotSlotVA & 0xfffc));
     w32(0x7d8903a6u);  // mtctr r12
     w32(0x4e800420u);  // bctr
-    w32(0x60000000u);  // nop
     return true;
   }
   case EM_ARM: {       // arm (A32) PC-relative: ldr ip, [pc, #4]; ldr pc, [pc, ip]; nop; .word (gotSlotVA - (pltVA + 12))

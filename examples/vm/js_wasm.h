@@ -2369,7 +2369,7 @@ static int runWasmJsTests(bool verifyIr) {
       const mem = new WebAssembly.Memory({ initial: 1, maximum: 4 });
       const buf1 = mem.buffer;
       check("mem_ab", buf1 instanceof ArrayBuffer && buf1.byteLength === 65536);
-      new Int32Array(buf1)[0] = 0x12345678;
+      new DataView(buf1).setInt32(0, 0x12345678, true);
 
       const smem = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
       const sbuf1 = smem.buffer;
@@ -2426,14 +2426,14 @@ static int runWasmJsTests(bool verifyIr) {
       check("inst_host_throw", catches(() => inst.exports.callHost(1, 2), RangeError));
       shouldThrowHost = false;
 
-      // Live memory read/write & grow detach
+      // Live memory read/write & grow detach (Wasm linear memory is always little-endian)
       check("mem_wasm_read", inst.exports.loadMem(0) === 0x12345678);
       inst.exports.storeMem(4, 0x76543210);
-      check("mem_js_read", new Int32Array(buf1)[1] === 0x76543210);
+      check("mem_js_read", new DataView(buf1).getInt32(4, true) === 0x76543210);
       check("mem_grow", mem.grow(2) === 1);
       const buf2 = mem.buffer;
       check("mem_detach", buf1 !== buf2 && buf1.byteLength === 0 && buf2.byteLength === 3 * 65536);
-      check("mem_preserve", new Int32Array(buf2)[0] === 0x12345678 && new Int32Array(buf2)[1] === 0x76543210);
+      check("mem_preserve", new DataView(buf2).getInt32(0, true) === 0x12345678 && new DataView(buf2).getInt32(4, true) === 0x76543210);
       check("mem_max_err", catches(() => mem.grow(2), RangeError));
 
       // Live shared mutable global
