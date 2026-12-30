@@ -4107,6 +4107,7 @@ struct JvmRuntime {
 __attribute__((noinline)) void GcHeap::collect() {
   syncFastBumps();
   gcRuns++;
+  volatile size_t prevAlloc = bytesSinceGc;
   bytesSinceGc = 0;
 
   // Flush callee-saved registers onto C stack.
@@ -4409,7 +4410,8 @@ __attribute__((noinline)) void GcHeap::collect() {
       free(largeObjs[i].ptr);
   largeObjs.resize(writeIdx);
 
-  gcThreshold = vmAdaptiveGcThreshold(liveBytes, kMinGcThreshold, kMaxGcThreshold, 4);
+  gcThreshold = vmAdaptiveGcThreshold(liveBytes, kMinGcThreshold, kMaxGcThreshold, 4,
+                                      prevAlloc, gcThreshold, 64u * 1024u * 1024u);
 }
 
 // --- Allocation & Runtime Object Helpers ---
@@ -7880,15 +7882,24 @@ static double jvmParseDouble(void* sObj) {
   if (!sObj)
     jvmThrowNfe("null");
   const char* s = jstrData((JHeader*)sObj);
+  if (!s)
+    jvmThrowNfe("null");
+  const char* p = s;
+  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\v' || *p == '\f')
+    p++;
+  size_t n = std::strlen(p);
+  double v = 0.0;
+  if (vmFastParseDecimal(p, n, v))
+    return v;
   char* end = nullptr;
-  double v = strtod(s, &end);
-  if (!s || s == end || *end != '\0')
-    jvmThrowNfe(s ? s : "null");
+  v = strtod(p, &end);
+  if (p == end || *end != '\0')
+    jvmThrowNfe(s);
   return v;
 }
 
 static float jvmFrem(float a, float b) { return fmodf(a, b); }
-static double jvmDrem(double a, double b) { return fmod(a, b); }
+static double jvmDrem(double a, double b) { return vmFastFmod(a, b); }
 static int32_t f2iJava(double v) {
   return std::isnan(v) ? 0 : v >= (double)INT32_MAX ? INT32_MAX
                          : v <= (double)INT32_MIN   ? INT32_MIN
@@ -7940,7 +7951,7 @@ __attribute__((noinline, cold)) static int32_t jvmCheckDistinctRefArr(void* arrO
 static double jvmSin(double x) { return sin(x); }
 static double jvmCos(double x) { return cos(x); }
 static double jvmTan(double x) { return tan(x); }
-static double jvmPow(double a, double b) { return pow(a, b); }
+static double jvmPow(double a, double b) { return vmFastPow(a, b); }
 static double jvmLog(double x) { return log(x); }
 static double jvmExp(double x) { return exp(x); }
 static double jvmAtan2(double y, double x) { return atan2(y, x); }
@@ -38604,7 +38615,7 @@ static JVal interpret(JvmRuntime& rt, JClass& cls, JMethod& m, const std::vector
         push(JVal::ofDouble(k == 0 ? a.d() + b.d() : k == 1 ? a.d() - b.d()
                                                  : k == 2   ? a.d() * b.d()
                                                  : k == 3   ? a.d() / b.d()
-                                                            : fmod(a.d(), b.d())));
+                                                            : vmFastFmod(a.d(), b.d())));
       pc++;
     } else if (op >= 0x74 && op <= 0x77) {
       JVal a = pop();
@@ -46618,7 +46629,7 @@ struct JvmJit {
                   }
                   pushRes(c);
                 }
-              } else if (!jitTargets.empty() && jitTargets.size() <= 4) {
+              } else if (!jitTargets.empty() && jitTargets.size() <= VM_MAX_PIC) {
                 blkHmProbe.map = nullptr;
                 // Polymorphic inline dispatch (PIC): guarded direct calls so RIR can inline subclasses & lambdas!
                 Inst* dynCls = irB.ldOff(cur, ca[0], (i64)offsetof(JHeader, cls), IT_W, kTcCls, 8, false);

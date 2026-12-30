@@ -41,7 +41,12 @@ inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
   return 0;
 }
 
-inline size_t vmAdaptiveGcThreshold(size_t live, size_t minThresh, size_t maxThresh, size_t mul = 4) {
+inline constexpr u32 VM_MAX_PIC = 6;
+
+inline size_t vmAdaptiveGcThreshold(size_t live, size_t minThresh, size_t maxThresh, size_t mul = 4,
+                                    size_t prevAlloc = 0, size_t curThresh = 0, size_t infantCap = 0) {
+  if (infantCap && prevAlloc >= minThresh && live * 16 < prevAlloc)
+    return std::min<size_t>(infantCap, std::max<size_t>(curThresh * 2, minThresh * 2));
   return std::clamp<size_t>(live * mul, minThresh, maxThresh);
 }
 
@@ -218,6 +223,12 @@ struct VmIRBuilder {
   [[gnu::noinline]] Inst* bin(Block* b, Op op, u8 ty, Inst* a, Inst* y) const {
     return f->emitEnd(b, op, ty, IRFunc::zeroLoc, a, y);
   }
+  [[gnu::noinline]] Inst* binC(Block* b, Op op, Inst* a, i64 imm) const {
+    return bin(b, op, IT_W, a, cW(b, imm));
+  }
+  [[gnu::noinline]] Inst* flagMaskZero(Block* b, Inst* fl, i64 mask) const {
+    return binC(b, Op::Eq, binC(b, Op::And, fl, mask), 0);
+  }
   [[gnu::noinline]] Inst* cmp(Block* b, Op op, Inst* a, Inst* y) const {
     return f->emitEnd(b, op, IT_W, IRFunc::zeroLoc, a, y);
   }
@@ -232,7 +243,27 @@ struct VmIRBuilder {
     addArg(p, y);
     return p;
   }
+  [[gnu::noinline]] Inst* phi3(Block* b, u8 ty, Inst* a, Inst* y, Inst* z) const {
+    Inst* p = f->emitEnd(b, Op::Phi, ty);
+    addArg(p, a);
+    addArg(p, y);
+    addArg(p, z);
+    return p;
+  }
+  [[gnu::noinline]] Inst* phiN(Block* b, const std::vector<Inst*>& vals, u8 ty = IT_W) const {
+    Inst* p = f->emitEnd(b, Op::Phi, ty);
+    for (Inst* v : vals)
+      addArg(p, v);
+    return p;
+  }
   [[gnu::noinline]] Inst* call(Block* b, u32 idx, u8 retTy, std::initializer_list<Inst*> args) const {
+    Inst* c = f->emitEnd(b, Op::Call, retTy);
+    c->imm = idx;
+    for (Inst* a : args)
+      addArg(c, a);
+    return c;
+  }
+  [[gnu::noinline]] Inst* callVec(Block* b, u32 idx, u8 retTy, const std::vector<Inst*>& args) const {
     Inst* c = f->emitEnd(b, Op::Call, retTy);
     c->imm = idx;
     for (Inst* a : args)

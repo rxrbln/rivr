@@ -359,3 +359,242 @@ inline uint16_t vmF64ToF16(double d) {
     return sign | 0x7c00u;
   return (uint16_t)(sign | ((uint32_t)he << 10) | (mant & 1023u));
 }
+
+// Compact small-inline (<=8 linear search, 0 allocs) + flat open-addressed u32->u32 map
+struct VmSmallU32Map {
+  static constexpr u32 EMPTY = ~0u, TOMB = ~1u, SMALL = 8;
+  struct KV {
+    u32 k, v;
+  };
+  KV sm[SMALL] = {};
+  std::vector<KV> tbl;
+  u32 count = 0, used = 0;
+
+  static inline u32 hashU32(u32 k) {
+    k = (k ^ (k >> 16)) * 0x45d9f3bu;
+    return k ^ (k >> 16);
+  }
+  void rehash(size_t ncap) {
+    std::vector<KV> nt(ncap, KV{EMPTY, 0});
+    size_t mask = ncap - 1;
+    u32 nused = 0;
+    if (tbl.empty()) {
+      for (u32 i = 0; i < count; i++) {
+        size_t p = hashU32(sm[i].k) & mask;
+        while (nt[p].k != EMPTY)
+          p = (p + 1) & mask;
+        nt[p] = sm[i];
+        nused++;
+      }
+    } else {
+      for (const KV& e : tbl) {
+        if (e.k >= TOMB)
+          continue;
+        size_t p = hashU32(e.k) & mask;
+        while (nt[p].k != EMPTY)
+          p = (p + 1) & mask;
+        nt[p] = e;
+        nused++;
+      }
+    }
+    tbl = std::move(nt);
+    used = nused;
+  }
+  inline u32 find(u32 k) const {
+    if (tbl.empty()) {
+      for (u32 i = 0; i < count; i++)
+        if (sm[i].k == k)
+          return sm[i].v;
+      return EMPTY;
+    }
+    size_t mask = tbl.size() - 1;
+    size_t p = hashU32(k) & mask;
+    for (;;) {
+      u32 tk = tbl[p].k;
+      if (tk == k)
+        return tbl[p].v;
+      if (tk == EMPTY)
+        return EMPTY;
+      p = (p + 1) & mask;
+    }
+  }
+  inline bool has(u32 k) const { return find(k) != EMPTY; }
+  void set(u32 k, u32 v) {
+    if (tbl.empty()) {
+      for (u32 i = 0; i < count; i++) {
+        if (sm[i].k == k) {
+          sm[i].v = v;
+          return;
+        }
+      }
+      if (count < SMALL) {
+        sm[count++] = KV{k, v};
+        return;
+      }
+      rehash(32);
+    } else if ((used + 1) * 3 >= tbl.size() * 2) {
+      rehash(count * 3 >= tbl.size() ? tbl.size() * 2 : tbl.size());
+    }
+    size_t mask = tbl.size() - 1;
+    size_t p = hashU32(k) & mask, tomb = SIZE_MAX;
+    for (;;) {
+      u32 tk = tbl[p].k;
+      if (tk == k) {
+        tbl[p].v = v;
+        return;
+      }
+      if (tk == EMPTY) {
+        size_t dst = tomb != SIZE_MAX ? tomb : p;
+        if (tomb == SIZE_MAX)
+          used++;
+        tbl[dst] = KV{k, v};
+        count++;
+        return;
+      }
+      if (tk == TOMB && tomb == SIZE_MAX)
+        tomb = p;
+      p = (p + 1) & mask;
+    }
+  }
+  bool erase(u32 k) {
+    if (tbl.empty()) {
+      for (u32 i = 0; i < count; i++) {
+        if (sm[i].k == k) {
+          sm[i] = sm[--count];
+          return true;
+        }
+      }
+      return false;
+    }
+    size_t mask = tbl.size() - 1;
+    size_t p = hashU32(k) & mask;
+    for (;;) {
+      u32 tk = tbl[p].k;
+      if (tk == k) {
+        tbl[p].k = TOMB;
+        count--;
+        return true;
+      }
+      if (tk == EMPTY)
+        return false;
+      p = (p + 1) & mask;
+    }
+  }
+  void clear() {
+    tbl.clear();
+    count = used = 0;
+  }
+  template <class Fn>
+  void forEachVal(Fn&& fn) const {
+    if (tbl.empty()) {
+      for (u32 i = 0; i < count; i++)
+        fn(sm[i].v);
+    } else {
+      for (const KV& e : tbl)
+        if (e.k < TOMB)
+          fn(e.v);
+    }
+  }
+};
+
+// Fast exact non-negative integer & power-of-2 fmod, falling back to std::fmod.
+inline double vmFastFmod(double a, double b) {
+  if (__builtin_expect(b > 0.0 && a >= 0.0 && !std::signbit(a) && a < 4503599627370496.0, 1)) {
+    int64_t bi = (int64_t)b;
+    if ((double)bi == b) {
+      int64_t ai = (int64_t)a;
+      if ((double)ai == a)
+        return (double)((bi & (bi - 1)) == 0 ? (ai & (bi - 1)) : (ai % bi));
+    }
+  }
+  return std::fmod(a, b);
+}
+
+// Fast exact pow for common exponents (0.5, 2.0, +0, small positive integers).
+inline double vmFastPow(double a, double b) {
+  if (b == 0.5 && a >= 0.0)
+    return a == 0.0 ? 0.0 : std::sqrt(a);
+  if (b == 2.0)
+    return a * a;
+  if (a == 0.0 && b > 0.0 && !std::signbit(a))
+    return 0.0;
+  if (a > 0.0 && std::isfinite(a) && b >= 1.0 && b <= 1024.0) {
+    int n = (int)b;
+    if ((double)n == b) {
+      double r = 1.0, base = a;
+      while (n > 0) {
+        if (n & 1)
+          r *= base;
+        n >>= 1;
+        if (n)
+          base *= base;
+      }
+      return r;
+    }
+  }
+  return std::pow(a, b);
+}
+
+// ECMA-262 ToInt32 / Lua bit.tobit exact 32-bit modular conversion.
+inline int32_t vmToInt32(double d) {
+  if (d >= -2147483648.0 && d <= 2147483647.0)
+    return (int32_t)d;
+  if (d > 2147483647.0 && d <= 4294967295.0)
+    return (int32_t)(uint32_t)d;
+  if (!std::isfinite(d))
+    return 0;
+  double t = std::fmod(std::trunc(d), 4294967296.0);
+  return (int32_t)(uint32_t)(t < 0.0 ? t + 4294967296.0 : t);
+}
+
+// Clinger exact fast-path decimal parser (up to 15 significant digits, <= 15 frac digits, 0 allocs).
+// When consumed == nullptr, requires the entire [d, d + n) slice to be consumed.
+inline bool vmFastParseDecimal(const char* d, size_t n, double& out, size_t* consumed = nullptr,
+                               bool allowLeadingPlus = true) {
+  size_t p = 0;
+  if (p >= n)
+    return false;
+  bool neg = false;
+  if (d[p] == '-') {
+    neg = true;
+    p++;
+  } else if (allowLeadingPlus && d[p] == '+') {
+    p++;
+  }
+  if (p >= n || (unsigned)(d[p] - '0') >= 10u)
+    return false;
+  if (consumed && d[p] == '0' && p + 1 < n && (unsigned)(d[p + 1] - '0') < 10u)
+    return false;
+  int64_t val = 0;
+  u32 sig = 0;
+  while (p < n && (unsigned)(d[p] - '0') < 10u && sig < 15) {
+    val = val * 10 + (d[p++] - '0');
+    sig++;
+  }
+  if (p == n || (consumed && d[p] != '.' && d[p] != 'e' && d[p] != 'E' && (unsigned)(d[p] - '0') >= 10u)) {
+    if (consumed)
+      *consumed = p;
+    out = neg ? -(double)val : (double)val;
+    return true;
+  }
+  if (p < n && d[p] == '.' && sig < 15) {
+    size_t p2 = p + 1;
+    u32 frac = 0;
+    while (p2 < n && (unsigned)(d[p2] - '0') < 10u && sig < 15) {
+      val = val * 10 + (d[p2++] - '0');
+      sig++;
+      frac++;
+    }
+    if (frac > 0 &&
+        (p2 == n || (consumed && d[p2] != 'e' && d[p2] != 'E' && (unsigned)(d[p2] - '0') >= 10u))) {
+      static constexpr double kPow10[16] = {
+          1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+      if (consumed)
+        *consumed = p2;
+      double dv = (double)val / kPow10[frac];
+      out = neg ? -dv : dv;
+      return true;
+    }
+  }
+  return false;
+}

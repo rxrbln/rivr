@@ -140,32 +140,16 @@ static bool parseNumberStr(std::string_view s, double& out) {
   const char* endAll = p + s.size();
   while (p < endAll && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\v' || *p == '\f'))
     p++;
+  while (endAll > p && (endAll[-1] == ' ' || endAll[-1] == '\t' || endAll[-1] == '\n' || endAll[-1] == '\r' ||
+                        endAll[-1] == '\v' || endAll[-1] == '\f'))
+    endAll--;
   if (p == endAll)
     return false;
-  // Fast path for decimal integers (up to 15 digits, exact in IEEE-754 double)
-  const char* q = p;
-  bool neg = false;
-  if (*q == '-') {
-    neg = true;
-    q++;
-  } else if (*q == '+') {
-    q++;
-  }
-  if (q < endAll && (unsigned)(*q - '0') < 10u) {
-    const char* d0 = q;
-    i64 acc = 0;
-    while (q < endAll && (unsigned)(*q - '0') < 10u && (q - d0) < 15)
-      acc = acc * 10 + (*q++ - '0');
-    const char* t = q;
-    while (t < endAll && (*t == ' ' || *t == '\t' || *t == '\n' || *t == '\r' || *t == '\v' || *t == '\f'))
-      t++;
-    if (t == endAll) {
-      out = (double)(neg ? -acc : acc);
-      return true;
-    }
-  }
+  // Shared Clinger exact decimal fast path (integers & decimals up to 15 sig digits, 0 allocs)
+  if (vmFastParseDecimal(p, (size_t)(endAll - p), out))
+    return true;
   // Reject non-numeric prefixes like "inf" / "nan" that strtod accepts
-  q = p;
+  const char* q = p;
   if (*q == '+' || *q == '-')
     q++;
   if (q == endAll || (!std::isdigit((unsigned char)*q) && *q != '.'))
@@ -175,10 +159,7 @@ static bool parseNumberStr(std::string_view s, double& out) {
   out = std::strtod(tmp.c_str(), &end);
   if (end == tmp.c_str())
     return false;
-  const char* tmpEnd = tmp.c_str() + tmp.size();
-  while (end < tmpEnd && std::isspace((unsigned char)*end))
-    end++;
-  return end == tmpEnd;
+  return end == tmp.c_str() + tmp.size();
 }
 
 enum StrFlags : u32 {
@@ -319,62 +300,6 @@ static constexpr u32 SHAPE_EMPTY = 0;
 static constexpr u32 SHAPE_DICT = 1;
 static constexpr u32 MAX_SHAPE_SLOTS = 64;
 
-struct FlatPropMap {
-  struct Entry {
-    u32 key = 0;  // 0 = empty (propId is 1-based)
-    u32 val = 0;
-  };
-  std::vector<Entry> tab;
-  u32 count = 0;
-
-  void insert(u32 k, u32 v) {
-    if ((count + 1) * 10 >= (u32)tab.size() * 7) {
-      u32 ncap = tab.empty() ? 8u : (u32)tab.size() * 2u;
-      std::vector<Entry> nt(ncap);
-      u32 mask = ncap - 1;
-      for (const Entry& e : tab) {
-        if (!e.key)
-          continue;
-        u32 slot = (e.key * 2654435761u) & mask;
-        while (nt[slot].key)
-          slot = (slot + 1) & mask;
-        nt[slot] = e;
-      }
-      tab = std::move(nt);
-    }
-    u32 mask = (u32)tab.size() - 1;
-    u32 slot = (k * 2654435761u) & mask;
-    for (;;) {
-      if (tab[slot].key == k) {
-        tab[slot].val = v;
-        return;
-      }
-      if (!tab[slot].key) {
-        tab[slot] = {k, v};
-        count++;
-        return;
-      }
-      slot = (slot + 1) & mask;
-    }
-  }
-  inline bool find(u32 k, u32& out) const {
-    if (tab.empty())
-      return false;
-    u32 mask = (u32)tab.size() - 1;
-    u32 slot = (k * 2654435761u) & mask;
-    for (;;) {
-      u32 ek = tab[slot].key;
-      if (ek == k) {
-        out = tab[slot].val;
-        return true;
-      }
-      if (!ek)
-        return false;
-      slot = (slot + 1) & mask;
-    }
-  }
-};
-
 struct Shape {
   u32 id = 0, nslots = 0;
   LuaTable* metatable = nullptr;
@@ -382,8 +307,8 @@ struct Shape {
   bool hasNonNumSlot = false;
   bool jitAssumedAllNum = false;
   u32 protoShape = 0;
-  FlatPropMap propSlot;                          // propId -> slot index
-  std::unordered_map<u32, u32> trans;            // propId -> next shapeId
+  VmSmallU32Map propSlot;                        // propId -> slot index
+  VmSmallU32Map trans;                           // propId -> next shapeId
   std::unordered_map<LuaTable*, u32> metaTrans;  // metatable -> next shapeId
   std::vector<u32> slotProp;                     // slot index -> propId (for next/pairs)
 };
@@ -978,7 +903,7 @@ struct BC {
 };
 
 static constexpr u32 IC_UNINIT = ~0u;
-static constexpr u32 MAX_PIC = 4;
+static constexpr u32 MAX_PIC = VM_MAX_PIC;
 
 enum PropKind : u8 {
   PK_NONE = 0,
@@ -1036,7 +961,7 @@ struct CallIC {
   u8 count = 0;
   bool mega = false;
   bool isMethod = false;
-  u64 targets[MAX_PIC] = {0, 0, 0, 0};  // observed callee LuaVal (closure or cfunc)
+  u64 targets[MAX_PIC] = {};  // observed callee LuaVal (closure or cfunc)
   bool isTail = false;
 };
 
@@ -1963,11 +1888,11 @@ struct VM {
   u32 transitionShape(u32 sid, u32 pid) {
     if (sid == SHAPE_DICT)
       return SHAPE_DICT;
-    auto it = shapes[sid].trans.find(pid);
-    if (it != shapes[sid].trans.end()) {
+    u32 existing = shapes[sid].trans.find(pid);
+    if (existing != VmSmallU32Map::EMPTY) {
       if (shapes[sid].hasNonNumSlot)
-        markShapeNonNum(it->second);
-      return it->second;
+        markShapeNonNum(existing);
+      return existing;
     }
     if (shapes[sid].nslots >= MAX_SHAPE_SLOTS)
       return SHAPE_DICT;
@@ -1977,9 +1902,9 @@ struct VM {
     ns.protoShape = 0;
     ns.trans.clear();
     ns.metaTrans.clear();
-    ns.propSlot.insert(pid, ns.nslots++);
+    ns.propSlot.set(pid, ns.nslots++);
     ns.slotProp.push_back(pid);
-    shapes[sid].trans[pid] = ns.id;
+    shapes[sid].trans.set(pid, ns.id);
     shapes.push_back(std::move(ns));
     return (u32)shapes.size() - 1;
   }
@@ -2631,6 +2556,7 @@ struct VM {
       }
       weakTables.clear();
     }
+    size_t prevLive = gcLive();
     // Sweep tables: recycle completely dead chunks directly into bump-pointer pool!
     // Maintain clean-chunk invariant (slots == metatable == extra == nullptr, shapeId == SHAPE_EMPTY, slotCap == 0)
     // so JIT bump-allocation only writes boxArr, arrLen, arrCap, and flags.
@@ -2756,7 +2682,7 @@ struct VM {
         nc <<= 1;
       internStr.grow(nc);
     }
-    updateGcThreshold();
+    updateGcThreshold(prevLive);
     strGcThreshold = std::max<size_t>(16 * 1024 * 1024, strBytes * 2 + 2 * 1024 * 1024);
     gcStepWork = 0;
     // Prime tblBump/tblBumpEnd immediately from reclaimed empty slabs so post-GC JIT alloc stays fast
@@ -2772,11 +2698,13 @@ struct VM {
     if (!pendingFin.empty())
       runPendingFinalizers(pendingFin);
   }
-  void updateGcThreshold() {
+  void updateGcThreshold(size_t prevAlloc = 0) {
     if (gcPause < 200)
       gcThreshold = std::max<size_t>(4096, (gcLive() * (size_t)gcPause) / 50 + 4096);
     else
-      gcThreshold = vmAdaptiveGcThreshold(gcLive(), 131072, 2u * 1024u * 1024u, std::max<size_t>(8, (size_t)gcPause / 25));
+      gcThreshold = vmAdaptiveGcThreshold(gcLive(), 131072, 2u * 1024u * 1024u,
+                                          std::max<size_t>(8, (size_t)gcPause / 25),
+                                          prevAlloc, gcThreshold, 524288u);
   }
 
   void callFinalizerProtected(u64 tv) {
@@ -3546,10 +3474,11 @@ struct VM {
 
   [[gnu::noinline]] u64 rawGetStr(LuaTable* t, LuaString* key) {
     if (t->shapeId != SHAPE_DICT) {
-      u32 pid = key->propId, slot = 0;
+      u32 pid = key->propId;
       if (!pid)
         return TAG_NIL;
-      return shapes[t->shapeId].propSlot.find(pid, slot) ? t->slots[slot] : TAG_NIL;
+      u32 slot = shapes[t->shapeId].propSlot.find(pid);
+      return slot != VmSmallU32Map::EMPTY ? t->slots[slot] : TAG_NIL;
     }
     if (t->flags & TF_GLOBAL) {
       auto it = globalIdx.find(key->str());
@@ -3578,8 +3507,9 @@ struct VM {
       ensureExtra(t)->set(valStr(key), val);
       return;
     }
-    u32 pid = internProp(key), fslot = 0;
-    if (shapes[t->shapeId].propSlot.find(pid, fslot)) {
+    u32 pid = internProp(key);
+    u32 fslot = shapes[t->shapeId].propSlot.find(pid);
+    if (fslot != VmSmallU32Map::EMPTY) {
       if (isProto && t->slots[fslot] != val) {
         protoEpoch++;
         if (key == sIdx && isTbl(val))
@@ -4181,10 +4111,11 @@ struct VM {
         }
       } else if (!(t->flags & TF_HAS_META)) {
         recordStrElemIC(ic);
-        u32 pid = asStr(key)->propId, slot = 0;
+        u32 pid = asStr(key)->propId;
         if (!pid)
           return TAG_NIL;
-        return shapes[t->shapeId].propSlot.find(pid, slot) ? t->slots[slot] : TAG_NIL;
+        u32 slot = shapes[t->shapeId].propSlot.find(pid);
+        return slot != VmSmallU32Map::EMPTY ? t->slots[slot] : TAG_NIL;
       }
     }
     if (isCData(obj)) {
@@ -4246,8 +4177,9 @@ struct VM {
           ensureExtra(t)->set(key, val);
           return;
         }
-        u32 pid = asStr(key)->propId, slot = 0;
-        if (pid && shapes[t->shapeId].propSlot.find(pid, slot)) {
+        u32 pid = asStr(key)->propId;
+        u32 slot = pid ? shapes[t->shapeId].propSlot.find(pid) : VmSmallU32Map::EMPTY;
+        if (slot != VmSmallU32Map::EMPTY) {
           if (!isNum(val))
             markShapeNonNum(t->shapeId);
           t->slots[slot] = val;
@@ -4497,8 +4429,8 @@ struct VM {
         }
       }
       if (t->shapeId != SHAPE_DICT) {
-        u32 slot = 0;
-        if (shapes[t->shapeId].propSlot.find(ic->propId, slot)) {
+        u32 slot = shapes[t->shapeId].propSlot.find(ic->propId);
+        if (slot != VmSmallU32Map::EMPTY) {
           u64 v = t->slots[slot];
           if (v != TAG_NIL || !(t->flags & TF_HAS_META)) {
             recordPropOwn(ic, t, slot, v, false);
@@ -4618,8 +4550,8 @@ struct VM {
         }
       }
       if (t->shapeId != SHAPE_DICT) {
-        u32 slot = 0;
-        if (shapes[t->shapeId].propSlot.find(ic->propId, slot)) {
+        u32 slot = shapes[t->shapeId].propSlot.find(ic->propId);
+        if (slot != VmSmallU32Map::EMPTY) {
           if (t->slots[slot] != TAG_NIL || !(t->flags & TF_HAS_META) || rawGetStr(t->metatable, sNewIdx) == TAG_NIL) {
             if ((t->flags & TF_PROTO) && t->slots[slot] != val) {
               protoEpoch++;
@@ -4693,7 +4625,7 @@ struct VM {
                                     : op == OP_DIV   ? x / y
                                     : op == OP_IDIV  ? std::floor(x / y)
                                     : op == OP_MOD   ? luaMod(x, y)
-                                                     : std::pow(x, y);
+                                                     : vmFastPow(x, y);
       return valNum(r);
     }
     LuaString* ev = op == OP_ADD ? sAdd : op == OP_SUB ? sSub
@@ -10725,12 +10657,7 @@ LuaBuffer* VM::checkBuffer(u64 v, const char* fnName) {
   return results.empty() ? TAG_NIL : results[0];
 }
 
-static i32 luaToBit(double d) {
-  if (!std::isfinite(d))
-    return 0;
-  double t = std::fmod(std::trunc(d), 4294967296.0);
-  return (i32)(u32)(t < 0.0 ? t + 4294967296.0 : t);
-}
+static i32 luaToBit(double d) { return vmToInt32(d); }
 
 static i64 luaRelPos(i64 pos, i64 len) { return pos < 0 ? pos + len + 1 : pos; }
 
@@ -11966,8 +11893,8 @@ static const char* cfuncShortName(u64 id) {
         if (it != globalIdx.end())
           return fromGlobal((size_t)it->second + 1);
       } else if (!(t->flags & TF_INLINE_ARR) && t->slots && t->shapeId != SHAPE_DICT && ls->propId) {
-        u32 slot = 0;
-        if (shapes[t->shapeId].propSlot.find(ls->propId, slot))
+        u32 slot = shapes[t->shapeId].propSlot.find(ls->propId);
+        if (slot != VmSmallU32Map::EMPTY)
           return fromSlots(slot + 1);
       }
     }
@@ -12211,8 +12138,8 @@ static const char* cfuncShortName(u64 id) {
   case CF_MATH_FMOD:
   case CF_MATH_POW: {
     double x = numArg(0), y = numArg(1);
-    double res = id == CF_MATH_ATAN2 ? std::atan2(x, y) : id == CF_MATH_FMOD ? std::fmod(x, y)
-                                                                             : std::pow(x, y);
+    double res = id == CF_MATH_ATAN2 ? std::atan2(x, y) : id == CF_MATH_FMOD ? vmFastFmod(x, y)
+                                                                             : vmFastPow(x, y);
     return setRet(valNum(res));
   }
   case CF_MATH_FREXP: {
@@ -17892,7 +17819,7 @@ u64 VM::execBytecode(LuaThread* th, LuaClosure* cl, u64* args, u64 nargs, const 
                                                : bc.op == OP_DIV   ? a / b
                                                : bc.op == OP_IDIV  ? std::floor(a / b)
                                                : bc.op == OP_MOD   ? luaMod(a, b)
-                                                                   : std::pow(a, b));
+                                                                   : vmFastPow(a, b));
       } else {
         fn->sawNonNumArith = true;
         if (th) {
@@ -20519,7 +20446,6 @@ struct IRBuilder : VmIRBuilder {
   [[gnu::noinline]] Inst* andW(Block* b, Inst* x, Inst* y) const { return bin(b, Op::And, IT_W, x, y); }
   [[gnu::noinline]] Inst* andW(Block* b, Inst* x, Inst* y, Inst* z) const { return bin(b, Op::And, IT_W, bin(b, Op::And, IT_W, x, y), z); }
   [[gnu::noinline]] Inst* cmpC(Block* b, Op op, Inst* x, i64 imm) const { return cmp(b, op, x, cW(b, imm)); }
-  [[gnu::noinline]] Inst* binC(Block* b, Op op, Inst* x, i64 imm) const { return bin(b, op, IT_W, x, cW(b, imm)); }
   [[gnu::noinline]] Inst* flagEq(Block* b, Inst* fl, u32 mask, u32 want) const {
     return cmpC(b, Op::Eq, binC(b, Op::And, fl, (i64)mask), (i64)want);
   }
@@ -20558,13 +20484,6 @@ struct IRBuilder : VmIRBuilder {
     condBr(cur, ok, fastOut, slowOut, VM_PROB_LIKELY);
     st(fastOut, bumpAddr, off(fastOut, tp, (i64)sizeof(LuaTable)), TC_VM_BUMP);
     return tp;
-  }
-  [[gnu::noinline]] Inst* callVec(Block* b, u32 idx, u8 retTy, const std::vector<Inst*>& args) const {
-    Inst* c = f->emitEnd(b, Op::Call, retTy);
-    c->imm = idx;
-    for (Inst* a : args)
-      addArg(c, a);
-    return c;
   }
   [[gnu::noinline]] Inst* checkTblArr(Block*& cur, Inst* tv, u32 flMask, u32 flWant, Block* fail,
                                       Inst*& outArr, Inst*& outLen, Inst** outTp = nullptr, Inst** outFl = nullptr,
@@ -28660,8 +28579,8 @@ struct ExtJitSym {
       }
       if (useDeopt && !ic->mega && ic->count == 0 && knownTbl[objReg].shapeId != 0 && ic->propId != 0) {
         const Shape& sh = vm.shapes[knownTbl[objReg].shapeId];
-        u32 slot = 0;
-        if (!sh.metatable && sh.propSlot.find(ic->propId, slot)) {
+        u32 slot = !sh.metatable ? sh.propSlot.find(ic->propId) : VmSmallU32Map::EMPTY;
+        if (slot != VmSmallU32Map::EMPTY) {
           if (!knownTbl[objReg].slots)
             knownTbl[objReg].slots = B.ldTblSlots(b, knownTbl[objReg].ptr);
           bool slotIsNum = (slot < 64 && (knownTbl[objReg].numSlotsMask & (1ULL << slot)));

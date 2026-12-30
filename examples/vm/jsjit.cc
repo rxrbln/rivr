@@ -213,143 +213,7 @@ using JitOsrFn = JSVal (*)(JSRuntime*, JSClosure*, JSVal, JSVal*);
 using JitGenFn = JSVal (*)(JSRuntime*, JSClosure*, JSVal, JSVal*, u32*, JSVal);
 
 using GcFrame = VmGcFrame;
-
-// Compact small-inline (<=8 linear search, 0 allocs) + flat open-addressed u32->u32 map
-struct SmallU32Map {
-  static constexpr u32 EMPTY = ~0u, TOMB = ~1u, SMALL = 8;
-  struct KV {
-    u32 k, v;
-  };
-  KV sm[SMALL] = {};
-  std::vector<KV> tbl;
-  u32 count = 0, used = 0;
-
-  static inline u32 hashU32(u32 k) {
-    k = (k ^ (k >> 16)) * 0x45d9f3bu;
-    return k ^ (k >> 16);
-  }
-  void rehash(size_t ncap) {
-    std::vector<KV> nt(ncap, KV{EMPTY, 0});
-    size_t mask = ncap - 1;
-    u32 nused = 0;
-    if (tbl.empty()) {
-      for (u32 i = 0; i < count; i++) {
-        size_t p = hashU32(sm[i].k) & mask;
-        while (nt[p].k != EMPTY)
-          p = (p + 1) & mask;
-        nt[p] = sm[i];
-        nused++;
-      }
-    } else {
-      for (const KV& e : tbl) {
-        if (e.k >= TOMB)
-          continue;
-        size_t p = hashU32(e.k) & mask;
-        while (nt[p].k != EMPTY)
-          p = (p + 1) & mask;
-        nt[p] = e;
-        nused++;
-      }
-    }
-    tbl = std::move(nt);
-    used = nused;
-  }
-  inline u32 find(u32 k) const {
-    if (tbl.empty()) {
-      for (u32 i = 0; i < count; i++)
-        if (sm[i].k == k)
-          return sm[i].v;
-      return EMPTY;
-    }
-    size_t mask = tbl.size() - 1;
-    size_t p = hashU32(k) & mask;
-    for (;;) {
-      u32 tk = tbl[p].k;
-      if (tk == k)
-        return tbl[p].v;
-      if (tk == EMPTY)
-        return EMPTY;
-      p = (p + 1) & mask;
-    }
-  }
-  inline bool has(u32 k) const { return find(k) != EMPTY; }
-  void set(u32 k, u32 v) {
-    if (tbl.empty()) {
-      for (u32 i = 0; i < count; i++) {
-        if (sm[i].k == k) {
-          sm[i].v = v;
-          return;
-        }
-      }
-      if (count < SMALL) {
-        sm[count++] = KV{k, v};
-        return;
-      }
-      rehash(32);
-    } else if ((used + 1) * 3 >= tbl.size() * 2) {
-      rehash(count * 3 >= tbl.size() ? tbl.size() * 2 : tbl.size());
-    }
-    size_t mask = tbl.size() - 1;
-    size_t p = hashU32(k) & mask, tomb = SIZE_MAX;
-    for (;;) {
-      u32 tk = tbl[p].k;
-      if (tk == k) {
-        tbl[p].v = v;
-        return;
-      }
-      if (tk == EMPTY) {
-        size_t dst = tomb != SIZE_MAX ? tomb : p;
-        if (tomb == SIZE_MAX)
-          used++;
-        tbl[dst] = KV{k, v};
-        count++;
-        return;
-      }
-      if (tk == TOMB && tomb == SIZE_MAX)
-        tomb = p;
-      p = (p + 1) & mask;
-    }
-  }
-  bool erase(u32 k) {
-    if (tbl.empty()) {
-      for (u32 i = 0; i < count; i++) {
-        if (sm[i].k == k) {
-          sm[i] = sm[--count];
-          return true;
-        }
-      }
-      return false;
-    }
-    size_t mask = tbl.size() - 1;
-    size_t p = hashU32(k) & mask;
-    for (;;) {
-      u32 tk = tbl[p].k;
-      if (tk == k) {
-        tbl[p].k = TOMB;
-        count--;
-        return true;
-      }
-      if (tk == EMPTY)
-        return false;
-      p = (p + 1) & mask;
-    }
-  }
-  void clear() {
-    tbl.clear();
-    count = used = 0;
-  }
-  template <class Fn>
-  void forEachVal(Fn&& fn) const {
-    if (tbl.empty()) {
-      for (u32 i = 0; i < count; i++)
-        fn(sm[i].v);
-    } else {
-      for (const KV& e : tbl)
-        if (e.k < TOMB)
-          fn(e.v);
-    }
-  }
-};
+using SmallU32Map = VmSmallU32Map;
 
 // V8-style flat open-addressed dictionary table for dynamic string-keyed objects (OBJ_DICT)
 struct JSDict {
@@ -697,13 +561,15 @@ static inline double strToNum(std::string_view sv) {
     e--;
   if (b == e)
     return 0.0;
+  double d = 0.0;
+  if (vmFastParseDecimal(sv.data() + b, e - b, d))
+    return d;
   std::string tmp(sv.substr(b, e - b));
   if (tmp == "Infinity" || tmp == "+Infinity")
     return INFINITY;
   if (tmp == "-Infinity")
     return -INFINITY;
   char* end = nullptr;
-  double d = 0.0;
   if (tmp.size() > 2 && tmp[0] == '0' && (tmp[1] == 'x' || tmp[1] == 'X'))
     d = (double)std::strtoull(tmp.c_str() + 2, &end, 16);
   else if (tmp.size() > 2 && tmp[0] == '0' && (tmp[1] == 'b' || tmp[1] == 'B'))
@@ -726,17 +592,7 @@ static inline double toNumber(JSVal v) {
     return strToNum(strView(asPtr<JSString>(v)));
   return std::nan("");
 }
-static inline int32_t toInt32(JSVal v) {
-  double d = toNumber(v);
-  if (d >= -2147483648.0 && d <= 2147483647.0)
-    return (int32_t)d;
-  if (d > 2147483647.0 && d <= 4294967295.0)
-    return (int32_t)(uint32_t)d;
-  if (!std::isfinite(d))
-    return 0;
-  double t = std::fmod(std::trunc(d), 4294967296.0);
-  return (int32_t)(uint32_t)(t < 0.0 ? t + 4294967296.0 : t);
-}
+static inline int32_t toInt32(JSVal v) { return vmToInt32(toNumber(v)); }
 static inline bool isTruthy(JSVal v) {
   if (v == JS_UNDEF || v == JS_NULL || v == JS_FALSE || v == JS_BIGINT_ZERO)
     return false;
@@ -891,7 +747,7 @@ struct BcInst {
 };
 
 static constexpr u32 IC_UNINIT = ~0u, IC_MEGA = ~1u, EK_ARR = 16, EK_DICT = 17, EK_OBJ_STR = 18;
-static constexpr u32 MAX_PIC = 6;
+static constexpr u32 MAX_PIC = VM_MAX_PIC;
 static constexpr u32 MAX_CALL_PIC = 8;
 
 enum PropKind : u8 { PK_NONE = 0,
@@ -2309,49 +2165,6 @@ struct JSRuntime {
   inline u64 jitEpoch() const {
     return jitInvalidEpoch ^ (protoEpoch * 0x9e3779b97f4a7c15ull);
   }
-  void invalidateProtoAndCallers(JSProto* target) {
-    auto resetOne = [](JSProto* p) {
-      p->jitEntry = nullptr;
-      p->jitFast = nullptr;
-      p->jitFastFixed = false;
-      p->jitGen = nullptr;
-      p->osrEntries.clear();
-      p->jitTried = false;
-      p->jitGenTried = false;
-      p->jitTier = 0;
-      p->icRecompiles = 0;
-      p->icMisses = 0;
-      p->asyncQueued = false;
-      for (auto& pic : p->propICs)
-        pic.icFlags = pic.mega ? 0 : 1;
-      for (auto& cic : p->callICs)
-        cic.icFlags = cic.mega ? 0 : 1;
-    };
-    std::unordered_set<JSProto*> dirty = {target};
-    for (bool chg = true; chg;) {
-      chg = false;
-      for (auto& up : protos) {
-        JSProto* p = up.get();
-        if (dirty.count(p) || !p->jitEntry)
-          continue;
-        bool refs = false;
-        for (const CallIC& cic : p->callICs)
-          for (u8 i = 0; i < cic.count && !refs; i++)
-            if (isTag(cic.targets[i], TAG_FUNC) && dirty.count(asPtr<JSClosure>(cic.targets[i])->proto))
-              refs = true;
-        for (const PropIC& pic : p->propICs)
-          for (u8 i = 0; i < pic.count && !refs; i++)
-            if (isTag(pic.entries[i].cachedVal, TAG_FUNC) && dirty.count(asPtr<JSClosure>(pic.entries[i].cachedVal)->proto))
-              refs = true;
-        if (refs) {
-          dirty.insert(p);
-          chg = true;
-        }
-      }
-    }
-    for (JSProto* p : dirty)
-      resetOne(p);
-  }
   void invalidateAllJit() {
     jitInvalidEpoch++;
     icRecompileCount = 0;
@@ -3547,10 +3360,7 @@ struct JSRuntime {
         b.len = b.neg = 0;
       });
     size_t liveAll = objPool.live + arrPool.live + taPool.live + strPool.live + clPool.live + uvPool.live + biPool.live;
-    if (prevAlloc >= 131072 && liveAll * 16 < prevAlloc)
-      gcThreshold = std::min<size_t>(524288, std::max<size_t>(gcThreshold * 2, 262144));
-    else
-      gcThreshold = vmAdaptiveGcThreshold(liveAll, 131072, 4194304, 4);
+    gcThreshold = vmAdaptiveGcThreshold(liveAll, 131072, 4194304, 4, prevAlloc, gcThreshold, 524288);
     gcByteThreshold = vmAdaptiveGcThreshold(liveAll * sizeof(JSObject), 48u << 20, 192u << 20, 4);
     if (liveAll > 6000000 || propNames.size() > 500000 || shapes.size() > 500000)
       throwRangeError("Out of memory");
@@ -3858,15 +3668,10 @@ struct JSRuntime {
         continue;
       s.multiProto = true;
       s.uniqueProto = nullptr;
-      if (s.trans.tbl.empty()) {
-        for (u32 i = 0; i < s.trans.count; i++)
-          if (!shapes[s.trans.sm[i].v].multiProto)
-            stk.push_back(s.trans.sm[i].v);
-      } else {
-        for (const auto& kv : s.trans.tbl)
-          if (kv.k < SmallU32Map::TOMB && !shapes[kv.v].multiProto)
-            stk.push_back(kv.v);
-      }
+      s.trans.forEachVal([&](u32 child) {
+        if (!shapes[child].multiProto)
+          stk.push_back(child);
+      });
     }
     bumpProtoEpochAll();
     shapeGuardEpoch++;
@@ -7134,7 +6939,7 @@ struct JSRuntime {
       return fromNum(sub == B_ADD ? x + y : sub == B_SUB ? x - y
                                         : sub == B_MUL   ? x * y
                                         : sub == B_DIV   ? x / y
-                                        : sub == B_MOD   ? std::fmod(x, y)
+                                        : sub == B_MOD   ? vmFastFmod(x, y)
                                                          : std::pow(x, y));
     if (sub <= B_USHR) {
       int32_t xi = toInt32(a), yi = toInt32(b);
@@ -7358,7 +7163,7 @@ struct JSRuntime {
       return fromNum(sub == B_ADD ? x + y : sub == B_SUB ? x - y
                                         : sub == B_MUL   ? x * y
                                         : sub == B_DIV   ? x / y
-                                        : sub == B_MOD   ? std::fmod(x, y)
+                                        : sub == B_MOD   ? vmFastFmod(x, y)
                                                          : std::pow(x, y));
     }
     if (sub <= B_USHR) {
@@ -19563,47 +19368,16 @@ struct JsonParser {
       pos += 4;
       return JS_NULL;
     }
-    // Fast integer and Clinger exact decimal float path before falling back to std::strtod
-    const char* d = s.data();
-    size_t n = s.size(), p = pos;
-    bool neg = false;
-    if (d[p] == '-') {
-      neg = true;
-      p++;
-    }
-    if (p < n && d[p] >= '0' && d[p] <= '9') {
-      int64_t val = 0;
-      u32 sig = 0;
-      while (p < n && d[p] >= '0' && d[p] <= '9' && sig < 15) {
-        val = val * 10 + (d[p] - '0');
-        p++;
-        sig++;
-      }
-      if (p == n || (d[p] != '.' && d[p] != 'e' && d[p] != 'E' && (d[p] < '0' || d[p] > '9'))) {
-        pos = p;
-        return fromNum(neg ? -(double)val : (double)val);
-      }
-      if (p < n && d[p] == '.' && sig < 15) {
-        size_t p2 = p + 1;
-        u32 frac = 0;
-        while (p2 < n && d[p2] >= '0' && d[p2] <= '9' && sig < 15) {
-          val = val * 10 + (d[p2] - '0');
-          p2++;
-          sig++;
-          frac++;
-        }
-        if (frac > 0 && (p2 == n || (d[p2] != 'e' && d[p2] != 'E' && (d[p2] < '0' || d[p2] > '9')))) {
-          static constexpr double kPow10[16] = {
-              1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
-          pos = p2;
-          double dv = (double)val / kPow10[frac];
-          return fromNum(neg ? -dv : dv);
-        }
-      }
+    // Shared Clinger exact decimal fast path before falling back to std::strtod
+    size_t consumed = 0;
+    double dv = 0.0;
+    if (vmFastParseDecimal(s.data() + pos, s.size() - pos, dv, &consumed, false)) {
+      pos += consumed;
+      return fromNum(dv);
     }
     const char* beg = s.data() + pos;
     char* end = nullptr;
-    double dv = std::strtod(beg, &end);
+    dv = std::strtod(beg, &end);
     if (end == beg)
       rt.throwSyntaxError("Unexpected token in JSON");
     pos = (size_t)(end - s.data());
@@ -31593,40 +31367,8 @@ static JSVal js_unop(JSRuntime* rt, uint64_t sub, JSVal v) {
   rt->gcTop = gf.prev;
   return res;
 }
-static double js_fmod(double a, double b) {
-  if (__builtin_expect(b > 0.0 && a >= 0.0 && !std::signbit(a) && a < 4503599627370496.0, 1)) {
-    int64_t bi = (int64_t)b;
-    if ((double)bi == b) {
-      int64_t ai = (int64_t)a;
-      if ((double)ai == a)
-        return (double)((bi & (bi - 1)) == 0 ? (ai & (bi - 1)) : (ai % bi));
-    }
-  }
-  return std::fmod(a, b);
-}
-static double js_pow(double a, double b) {
-  if (b == 0.5 && a >= 0.0)
-    return a == 0.0 ? 0.0 : std::sqrt(a);
-  if (b == 2.0)
-    return a * a;
-  if (a == 0.0 && b > 0.0 && !std::signbit(a))
-    return 0.0;
-  if (a > 0.0 && std::isfinite(a) && b >= 1.0 && b <= 1024.0) {
-    int n = (int)b;
-    if ((double)n == b) {
-      double r = 1.0, base = a;
-      while (n > 0) {
-        if (n & 1)
-          r *= base;
-        n >>= 1;
-        if (n)
-          base *= base;
-      }
-      return r;
-    }
-  }
-  return std::pow(a, b);
-}
+static double js_fmod(double a, double b) { return vmFastFmod(a, b); }
+static double js_pow(double a, double b) { return vmFastPow(a, b); }
 static double js_sin(double a) { return std::sin(a); }
 static double js_cos(double a) { return std::cos(a); }
 static double js_tan(double a) { return std::tan(a); }
@@ -41975,12 +41717,8 @@ struct JitLower {
   static inline Inst* ldOffW(IRFunc* f, Block* b, Inst* p, i64 off, u8 tc = TC_ANY) {
     return ldOff(f, b, p, off, IT_W, 8, false, tc);
   }
-  [[gnu::noinline]] static Inst* binC(IRFunc* f, Block* b, Op op, Inst* a, i64 imm) {
-    return bin(f, b, op, IT_W, a, kW(f, b, imm));
-  }
-  [[gnu::noinline]] static Inst* flagMaskZero(IRFunc* f, Block* b, Inst* fl, i64 mask) {
-    return binC(f, b, Op::Eq, binC(f, b, Op::And, fl, mask), 0);
-  }
+  static inline Inst* binC(IRFunc* f, Block* b, Op op, Inst* a, i64 imm) { return VmIRBuilder{f}.binC(b, op, a, imm); }
+  static inline Inst* flagMaskZero(IRFunc* f, Block* b, Inst* fl, i64 mask) { return VmIRBuilder{f}.flagMaskZero(b, fl, mask); }
   [[gnu::noinline]] static Inst* emitTaAddr(IRFunc* f, Block* b, Inst* dp, Inst* idx, u32 k) {
     if (k == TA_U8 || k == TA_I8)
       return binW(f, b, Op::Add, dp, idx);
@@ -42115,19 +41853,10 @@ struct JitLower {
     return sel(f, b, c, kW(f, b, (i64)JS_TRUE), kW(f, b, (i64)JS_FALSE));
   }
   [[gnu::noinline]] static Inst* phi2(IRFunc* f, Block* b, u8 ty, Inst* a, Inst* y) { return VmIRBuilder{f}.phi2(b, ty, a, y); }
-  [[gnu::noinline]] static Inst* phiN(IRFunc* f, Block* b, const std::vector<Inst*>& vals, u8 ty = IT_W) {
-    Inst* p = f->emitEnd(b, Op::Phi, ty);
-    for (Inst* v : vals)
-      addArg(p, v);
-    return p;
+  static inline Inst* phiN(IRFunc* f, Block* b, const std::vector<Inst*>& vals, u8 ty = IT_W) {
+    return VmIRBuilder{f}.phiN(b, vals, ty);
   }
-  [[gnu::noinline]] static Inst* phi3(IRFunc* f, Block* b, Inst* a, Inst* y, Inst* z) {
-    Inst* p = f->emitEnd(b, Op::Phi, IT_W);
-    addArg(p, a);
-    addArg(p, y);
-    addArg(p, z);
-    return p;
-  }
+  static inline Inst* phi3(IRFunc* f, Block* b, Inst* a, Inst* y, Inst* z) { return VmIRBuilder{f}.phi3(b, IT_W, a, y, z); }
   [[gnu::noinline]] static Inst* callV(IRFunc* f, Block* b, u32 idx, const std::vector<Inst*>& args, u8 retTy = IT_W, u32 aux = 0) {
     Inst* c = f->emitEnd(b, Op::Call, retTy);
     c->imm = idx;
