@@ -1,0 +1,19 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// the address of a local, and of its elements, is never null
+// exit: 42
+// ir-only: main
+// ir-not: ne %
+// ir-not: eq %
+fn isize set(*isize p, isize v) {
+    if (p == null)
+        return 0;
+    p[0] = v;
+    return 1;
+}
+
+fn isize main() {
+    [4]isize a;
+    isize n = set(&a[0], 20) + set(&a[2], 20);
+    return a[0] + a[2] + n;
+}

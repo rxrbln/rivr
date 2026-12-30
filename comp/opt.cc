@@ -2408,6 +2408,12 @@ bool Opt::simplifyInst(Inst* i) {
         return false;
       i64 o0, o1;
       Inst *b0 = addrBase(a, o0), *b1 = addrBase(b, o1);
+      // a local's address is never null
+      if (b0->op == Op::Slot && isK(b, 0) && (i->op == Op::Eq || i->op == Op::Ne) && o0 >= 0 &&
+          (u64)o0 <= (u64)f->slots[(u32)b0->imm].size) {
+        toConst(i, i->op == Op::Ne, IT_W);
+        return true;
+      }
       if (b0->op == b1->op && b0->imm == b1->imm && (b0->op == Op::Slot || b0->op == Op::Global)) {
         u64 sz = b0->op == Op::Slot ? (u64)f->slots[(u32)b0->imm].size : M->globals[(u32)b0->imm].size;
         if (o0 >= 0 && o1 >= 0 && (u64)o0 <= sz && (u64)o1 <= sz) {
