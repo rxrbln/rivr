@@ -5713,7 +5713,7 @@ struct JSRuntime {
       if (pid == propPrototype)
         ensureFuncProto(cl);
       if (!cl->props)
-        cl->props = newObject(0, fnProto);
+        cl->props = newObject(0, funcProtoFor(cl));
       return setObjPropBool(cl->props, pid, val);
     }
     return false;
@@ -5879,6 +5879,8 @@ struct JSRuntime {
       accessors[o].erase(pid);
       if (o == reProto && pid == propLastIndex)
         reLastIndexCustom = true;
+      if (pid == propSymHasInstance)
+        customHasInstance = true;
       if (o->flags & OBJ_HAS_META) {
         if (auto it = propMeta.find(o); it != propMeta.end())
           it->second.erase(pid);
@@ -5899,6 +5901,8 @@ struct JSRuntime {
     }
     if (o == reProto && pid == propLastIndex)
       reLastIndexCustom = true;
+    if (pid == propSymHasInstance)
+      customHasInstance = true;
     if (o->flags & OBJ_DICT) {
       asDict(o)->erase(pid);
       if (o->flags & OBJ_HAS_META) {
@@ -6570,16 +6574,25 @@ struct JSRuntime {
                   (!asPtr<JSClosure>(rhs)->props ||
                    (!(asPtr<JSClosure>(rhs)->props->flags & (OBJ_PROXY | OBJ_EXOTIC_PROTO)) &&
                     asPtr<JSClosure>(rhs)->props->proto == funcProtoFor(asPtr<JSClosure>(rhs))));
+    bool sawDefaultHasInstance = fastFn;
     if (!fastFn) {
       JSVal hi = getProp(rhs, propSymHasInstance);
-      if (!isNullish(hi) && hi != fnHasInstance) {
-        if (!isCallableTarget(hi))
-          throwTypeError("Symbol.hasInstance is not a function");
-        return isTruthy(call(hi, rhs, &lhs, 1));
+      if (!isNullish(hi)) {
+        if (hi == fnHasInstance) {
+          sawDefaultHasInstance = true;
+        } else {
+          if (!isCallableTarget(hi))
+            throwTypeError("Symbol.hasInstance is not a function");
+          return isTruthy(call(hi, rhs, &lhs, 1));
+        }
       }
     }
-    if (!isCallableTarget(rhs))
+    bool rhsCallable = isCallableTarget(rhs) || rhs == fromPtr(TAG_OBJ, fnProto);
+    if (!rhsCallable) {
+      if (sawDefaultHasInstance)
+        return false;
       throwTypeError("Right-hand side of 'instanceof' is not callable");
+    }
     JSVal cp = JS_UNDEF;
     if (isTag(rhs, TAG_FUNC)) {
       JSClosure* ctor = asPtr<JSClosure>(rhs);
@@ -6602,7 +6615,7 @@ struct JSRuntime {
                            (objHasOwn(ctor->props, propPrototype) ||
                             ((ctor->props->flags & OBJ_HAS_ACC) && hasAnyAccessor(propPrototype) &&
                              accessors.count(ctor->props) && accessors[ctor->props].count(propPrototype)));
-        if (!hasOwnProto)
+        if (!hasOwnProto && !(isTag(lhs, TAG_OBJ) && (asPtr<JSObject>(lhs)->flags & OBJ_PROXY)))
           return false;
       }
       cp = getProp(rhs, propPrototype);
@@ -10020,7 +10033,7 @@ static JSVal natStrSubstring(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 }
 static JSVal natFnHasInstance(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSVal lhs = n > 0 ? a[0] : JS_UNDEF;
-  if (!JSRuntime::isCallableTarget(th))
+  if (!JSRuntime::isCallableTarget(th) && th != fromPtr(TAG_OBJ, rt->fnProto))
     return JS_FALSE;
   if (isTag(th, TAG_FUNC)) {
     JSClosure* ctor = asPtr<JSClosure>(th);
@@ -11972,8 +11985,7 @@ static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return rt->call(target, boundThis, all.empty() ? nullptr : all.data(), (u32)all.size());
 }
 [[gnu::noinline, gnu::cold]] static JSVal natFnBind(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_FUNC) && th != fromPtr(TAG_OBJ, rt->fnProto) &&
-      !(isTag(th, TAG_OBJ) && (asPtr<JSObject>(th)->flags & OBJ_PROXY)))
+  if (!JSRuntime::isCallableTarget(th) && th != fromPtr(TAG_OBJ, rt->fnProto))
     rt->throwTypeError("Function.prototype.bind called on non-function");
   JSVal boundThis = n > 0 ? a[0] : JS_UNDEF;
   u32 preLen = n > 1 ? n - 1 : 0;
@@ -11985,8 +11997,8 @@ static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   b->upvals[1] = rt->newUpval(boundThis);
   b->upvals[2] = rt->newUpval(fromPtr(TAG_ARR, pre));
   JSVal bv = fromPtr(TAG_FUNC, b);
-  JSVal roots[2] = {th, bv};
-  GcFrame gf{rt->gcTop, roots, 2};
+  JSVal roots[3] = {th, bv, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
   double blen = 0.0;
   if (hasOwnVal(rt, th, fromPtr(TAG_STR, rt->propStrs[rt->propLength]))) {
@@ -12001,7 +12013,25 @@ static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   JSVal tn = rt->getProp(th, rt->propName);
   std::string bname = "bound " + (isTag(tn, TAG_STR) ? std::string(strView(asPtr<JSString>(tn))) : std::string());
-  b->props = rt->newObject(0, rt->fnProto);
+  JSVal targetProto = rt->getProtoVal(th);
+  roots[2] = targetProto;
+  if (isTag(targetProto, TAG_FUNC)) {
+    JSClosure* pcl = asPtr<JSClosure>(targetProto);
+    if (!pcl->props)
+      pcl->props = rt->newObject(0, rt->funcProtoFor(pcl));
+    b->superCtor = targetProto;
+    b->props = rt->newObject(0, pcl->props);
+  } else if (targetProto == JS_NULL) {
+    b->props = rt->newObject(0, nullptr);
+  } else if (isTag(targetProto, TAG_OBJ) && !(asPtr<JSObject>(targetProto)->flags & OBJ_PROXY)) {
+    b->props = rt->newObject(0, asPtr<JSObject>(targetProto));
+  } else if (isObjectLike(targetProto)) {
+    b->props = rt->newObject(0, nullptr);
+    b->props->flags |= OBJ_EXOTIC_PROTO;
+    rt->exoticProtos[b->props] = targetProto;
+  } else {
+    b->props = rt->newObject(0, rt->fnProto);
+  }
   rt->setObjProp(b->props, rt->propLength, fromNum(blen));
   rt->setObjProp(b->props, rt->propName, fromPtr(TAG_STR, rt->newString(bname)));
   b->props->flags |= OBJ_HAS_META;
@@ -33563,21 +33593,51 @@ struct Parser {
     Lexer s = lex;
     if (s.kind == T_ID) {
       s.next();
-      return s.kind == T_ARROW;
+      return !s.hadNewline && s.kind == T_ARROW;
     }
     if (s.kind != '(')
       return false;
-    int depth = 0;
+    std::vector<char> stk;
+    stk.push_back('(');
+    s.next();
     while (s.kind != T_EOF) {
-      if (s.kind == '(')
-        depth++;
-      else if (s.kind == ')') {
-        if (--depth == 0) {
+      if (s.kind == '(' || s.kind == '[' || s.kind == '{') {
+        stk.push_back((char)s.kind);
+        s.next();
+      } else if (s.kind == T_TPL_HEAD) {
+        stk.push_back('T');
+        s.next();
+      } else if (s.kind == ')') {
+        if (stk.empty() || stk.back() != '(')
+          return false;
+        stk.pop_back();
+        if (stk.empty()) {
           s.next();
-          return s.kind == T_ARROW;
+          return !s.hadNewline && s.kind == T_ARROW;
         }
+        s.next();
+      } else if (s.kind == ']') {
+        if (stk.empty() || stk.back() != '[')
+          return false;
+        stk.pop_back();
+        s.next();
+      } else if (s.kind == '}') {
+        if (stk.empty())
+          return false;
+        if (stk.back() == 'T') {
+          int tk = s.scanTemplateTail();
+          if (tk == T_TPL_TAIL)
+            stk.pop_back();
+          s.next();
+        } else if (stk.back() == '{') {
+          stk.pop_back();
+          s.next();
+        } else {
+          return false;
+        }
+      } else {
+        s.next();
       }
-      s.next();
     }
     return false;
   }
@@ -34300,6 +34360,8 @@ struct Compiler {
     bool isAsync = false;
     u32 iterSlot = UINT32_MAX;
     u32 iterLenSlot = UINT32_MAX;
+    size_t scopeDepth = SIZE_MAX;
+    size_t withDepth = SIZE_MAX;
   };
   struct FnCtx {
     FnCtx* parent = nullptr;
@@ -35044,7 +35106,9 @@ struct Compiler {
       if (const Ast* fn = isHoistedFn(s)) {
         if (fc->isGlobal)
           rt.internGlobal(fn->str);
-        else if (findLocalIn(fc, fn->str) < 0) {
+        else if ((fc->proto->isStrict && fc->scopes.size() > 1)
+                     ? !fc->scopes.back().count(fn->str)
+                     : (findLocalIn(fc, fn->str) < 0)) {
           bool cap = shouldBox(fn->str);
           u32 slot = allocLocal(fn->str, cap);
           if (cap)
@@ -35654,6 +35718,7 @@ struct Compiler {
         u32 slot = fc->proto->nlocals++;
         fc->localCaptured.push_back(cap);
         fc->localIsConst.push_back(false);
+        fc->localReassigned.push_back(false);
         fc->localIsLexical.push_back(false);
         fc->localInitDone.push_back(true);
         ctx.scopes[0][vn] = slot;
@@ -35796,9 +35861,14 @@ struct Compiler {
           if (gc && gc->evalSites.empty())
             self(self, gc, childImm, false);
       };
+      std::vector<u32> cellStores(ctx.localReassigned.size(), 0);
+      for (const BcInst& bi : p->code)
+        if (bi.op == BcOp::StoreCell && bi.imm < cellStores.size())
+          cellStores[bi.imm]++;
       std::vector<bool> immLoc(ctx.localReassigned.size(), false);
       for (size_t li = 0; li < immLoc.size(); li++)
-        immLoc[li] = !ctx.localReassigned[li] && (li >= p->nparams);
+        immLoc[li] = !ctx.localReassigned[li] && (li >= p->nparams) &&
+                     (ctx.localIsLexical[li] || cellStores[li] <= 1);
       for (JSProto* sub : p->subProtos)
         if (sub && sub->evalSites.empty())
           markConstUv(markConstUv, sub, immLoc, true);
@@ -36124,7 +36194,23 @@ struct Compiler {
       auto saved = std::move(fc->activeFinallies);
       fc->activeFinallies.assign(saved.begin(), saved.begin() + (ptrdiff_t)(i - 1));
       if (item.finAst) {
+        std::vector<std::unordered_map<std::string, u32>> savedScopes;
+        if (item.scopeDepth < fc->scopes.size()) {
+          savedScopes.assign(std::make_move_iterator(fc->scopes.begin() + (ptrdiff_t)item.scopeDepth),
+                             std::make_move_iterator(fc->scopes.end()));
+          fc->scopes.resize(item.scopeDepth);
+        }
+        std::vector<u32> savedWith;
+        if (item.withDepth < fc->withSlots.size()) {
+          savedWith.assign(fc->withSlots.begin() + (ptrdiff_t)item.withDepth, fc->withSlots.end());
+          fc->withSlots.resize(item.withDepth);
+        }
         compileStmt(item.finAst);
+        if (!savedWith.empty())
+          fc->withSlots.insert(fc->withSlots.end(), savedWith.begin(), savedWith.end());
+        if (!savedScopes.empty())
+          fc->scopes.insert(fc->scopes.end(), std::make_move_iterator(savedScopes.begin()),
+                            std::make_move_iterator(savedScopes.end()));
       } else if (item.dispSlot != UINT32_MAX) {
         emitDisposeSlot(item.dispSlot, item.isAsync);
       } else if (item.iterSlot != UINT32_MAX) {
@@ -36264,12 +36350,15 @@ struct Compiler {
         slot = fc->proto->nlocals++;
         fc->localCaptured.push_back(cap);
         fc->localIsConst.push_back(false);
+        fc->localReassigned.push_back(false);
         fc->localIsLexical.push_back(false);
         fc->localInitDone.push_back(true);
         fc->scopes[0][name] = slot;
         if (cap)
           emit(BcOp::AllocUpval, slot);
       }
+      if (cap && !fc->loops.empty() && slot < fc->localReassigned.size())
+        fc->localReassigned[slot] = true;
     } else if (!fc->scopes.empty() && fc->scopes.back().count(name)) {
       slot = fc->scopes.back()[name];
       cap = fc->localCaptured[slot];
@@ -36507,11 +36596,14 @@ struct Compiler {
             slot = fc->proto->nlocals++;
             fc->localCaptured.push_back(true);
             fc->localIsConst.push_back(false);
+            fc->localReassigned.push_back(false);
             fc->localIsLexical.push_back(false);
             fc->localInitDone.push_back(true);
             fc->scopes[0][vi.name] = slot;
             emit(BcOp::AllocUpval, slot);
           }
+          if (!fc->loops.empty() && slot < fc->localReassigned.size())
+            fc->localReassigned[slot] = true;
         } else if (!fc->scopes.empty() && fc->scopes.back().count(vi.name)) {
           slot = fc->scopes.back()[vi.name];
           if (isConst)
@@ -36544,6 +36636,7 @@ struct Compiler {
           u32 slot = fc->proto->nlocals++;
           fc->localCaptured.push_back(cap);
           fc->localIsConst.push_back(false);
+          fc->localReassigned.push_back(false);
           fc->localIsLexical.push_back(false);
           fc->localInitDone.push_back(true);
           fc->scopes[0][vi.name] = slot;
@@ -37266,9 +37359,96 @@ struct Compiler {
             maxV = cv;
         }
       }
+      auto hoistSwitchDecls = [&]() -> bool {
+        if (fc->isGlobal || fc->scopes.empty())
+          return false;
+        Ast synthBlk;
+        synthBlk.kind = AstKind::Block;
+        bool hasAny = false;
+        for (const Ast* cs : s->list) {
+          for (const Ast* st : cs->list) {
+            synthBlk.list.push_back(const_cast<Ast*>(st));
+            if (st && ((st->kind == AstKind::VarDecl && st->op != T_VAR) ||
+                       (st->kind == AstKind::Class && !st->str.empty()) ||
+                       (st->kind == AstKind::Func && !st->str.empty())))
+              hasAny = true;
+          }
+        }
+        if (!hasAny)
+          return false;
+        validateBlockEarlyErrors(&synthBlk);
+        auto preDeclLex = [&](const std::string& nm, bool isConst) {
+          if (nm.empty() || fc->scopes.back().count(nm))
+            return;
+          bool cap = shouldBox(nm);
+          u32 slot = allocLocal(nm, cap, isConst, true, false);
+          if (cap) {
+            emit(BcOp::AllocUpval, slot);
+            emitVal(JS_TDZ);
+            emit(BcOp::StoreCell, slot);
+            emit(BcOp::Pop);
+          } else {
+            emitVal(JS_TDZ);
+            emit(BcOp::StoreLocal, slot);
+            emit(BcOp::Pop);
+          }
+        };
+        for (const Ast* st : synthBlk.list) {
+          if (!st)
+            continue;
+          if (st->kind == AstKind::Class && !st->str.empty()) {
+            preDeclLex(st->str, false);
+          } else if (st->kind == AstKind::VarDecl && st->op != T_VAR) {
+            bool isConst = (st->op == T_CONST || st->op == T_USING || st->op == T_AWAIT_USING);
+            for (const auto& vi : st->vars)
+              if (vi.pat)
+                forEachPatName(vi.pat, [&](const std::string& nm) { preDeclLex(nm, isConst); });
+              else if (!vi.name.empty())
+                preDeclLex(vi.name, isConst);
+          } else if (st->kind == AstKind::Func && !st->str.empty()) {
+            if ((fc->proto->isStrict && fc->scopes.size() > 1)
+                    ? !fc->scopes.back().count(st->str)
+                    : (findLocalIn(fc, st->str) < 0)) {
+              bool cap = shouldBox(st->str);
+              u32 slot = allocLocal(st->str, cap);
+              if (cap)
+                emit(BcOp::AllocUpval, slot);
+            }
+          }
+        }
+        for (const Ast* st : synthBlk.list) {
+          if (st && st->kind == AstKind::Func && !st->str.empty()) {
+            compileFuncExpr(st);
+            emitStoreVar(resolveVar(st->str));
+            emit(BcOp::Pop);
+          }
+        }
+        return true;
+      };
       i64 span = (allConstI32 && nCases >= 4) ? ((i64)maxV - (i64)minV + 1) : -1;
       if (allConstI32 && nCases >= 4 && span > 0 && span <= 2048 && span <= (i64)nCases * 4 + 16) {
-        compileExpr(s->a);
+        bool hasSwDecls = false;
+        if (!fc->isGlobal) {
+          for (const Ast* cs : s->list)
+            for (const Ast* st : cs->list)
+              if (st && ((st->kind == AstKind::VarDecl && st->op != T_VAR) ||
+                         (st->kind == AstKind::Class && !st->str.empty()) ||
+                         (st->kind == AstKind::Func && !st->str.empty())))
+                hasSwDecls = true;
+        }
+        if (hasSwDecls) {
+          u32 disc = allocLocal();
+          compileExpr(s->a);
+          emit(BcOp::StoreLocal, disc);
+          emit(BcOp::Pop);
+          fc->scopes.emplace_back();
+          hoistSwitchDecls();
+          emit(BcOp::LoadLocal, disc);
+        } else {
+          compileExpr(s->a);
+          if (!fc->isGlobal)
+            fc->scopes.emplace_back();
+        }
         u32 swIdx = (u32)fc->proto->switches.size();
         fc->proto->switches.emplace_back();
         fc->proto->switches[swIdx].minVal = minV;
@@ -37281,8 +37461,14 @@ struct Compiler {
             fc->proto->switches[swIdx].defPc = cpc;
           else
             fc->proto->switches[swIdx].targets[(size_t)((i64)caseVals[i] - (i64)minV)] = cpc;
+          if (hasSwDecls && !fc->scopes.empty()) {
+            for (const auto& kv : fc->scopes.back())
+              if (kv.second < fc->localIsLexical.size() && fc->localIsLexical[kv.second])
+                fc->localInitDone[kv.second] = false;
+          }
           for (const Ast* st : s->list[i]->list)
-            compileStmt(st);
+            if (!(hasSwDecls && st && st->kind == AstKind::Func && !st->str.empty()))
+              compileStmt(st);
         }
         u32 endPc = curPc();
         SwitchTable& sw = fc->proto->switches[swIdx];
@@ -37300,12 +37486,19 @@ struct Compiler {
         for (u32 p : fc->loops.back().breaks)
           patch(p, endPc);
         fc->loops.pop_back();
+        if (!fc->isGlobal)
+          fc->scopes.pop_back();
         return;
       }
       u32 disc = allocLocal();
       compileExpr(s->a);
       emit(BcOp::StoreLocal, disc);
       emit(BcOp::Pop);
+      bool hoistedSwFns = false;
+      if (!fc->isGlobal) {
+        fc->scopes.emplace_back();
+        hoistedSwFns = hoistSwitchDecls();
+      }
       std::vector<u32> caseJmps(s->list.size(), ~0u);
       defIdx = -1;
       for (size_t i = 0; i < s->list.size(); i++) {
@@ -37325,8 +37518,14 @@ struct Compiler {
           patch(defJmp, curPc());
         else
           patch(caseJmps[i], curPc());
+        if (hoistedSwFns && !fc->scopes.empty()) {
+          for (const auto& kv : fc->scopes.back())
+            if (kv.second < fc->localIsLexical.size() && fc->localIsLexical[kv.second])
+              fc->localInitDone[kv.second] = false;
+        }
         for (const Ast* st : s->list[i]->list)
-          compileStmt(st);
+          if (!(hoistedSwFns && st && st->kind == AstKind::Func && !st->str.empty()))
+            compileStmt(st);
       }
       u32 endPc = curPc();
       if (defIdx < 0)
@@ -37334,6 +37533,8 @@ struct Compiler {
       for (u32 p : fc->loops.back().breaks)
         patch(p, endPc);
       fc->loops.pop_back();
+      if (!fc->isGlobal)
+        fc->scopes.pop_back();
       return;
     }
     case AstKind::Break: {
@@ -37373,7 +37574,7 @@ struct Compiler {
       fc->proto->hasTry = true;
       bool hasCatch = s->b != nullptr, hasFin = s->c != nullptr;
       if (hasFin)
-        fc->activeFinallies.push_back(CleanupItem{s->c, UINT32_MAX, false});
+        fc->activeFinallies.push_back(CleanupItem{s->c, UINT32_MAX, false, UINT32_MAX, UINT32_MAX, fc->scopes.size(), fc->withSlots.size()});
       u32 pt = emit(BcOp::PushTry, 0, (!hasCatch && hasFin) ? 1u : 0u);
       fc->tryDepth++;
       compileStmt(s->a);
@@ -52090,9 +52291,6 @@ struct JitLower {
                   JSVal pv = (protoSlot != SmallU32Map::EMPTY) ? cpr->slots[protoSlot] : JS_UNDEF;
                   if (isTag(pv, TAG_OBJ) && !rt.objHasOwn(cpr, rt.propSymHasInstance)) {
                     JSObject* expProto = asPtr<JSObject>(pv);
-                    bool expNonFnArr = (expProto != rt.arrProto && expProto != rt.objProto &&
-                                        expProto != rt.fnProto && expProto != rt.asyncFnProto &&
-                                        expProto != rt.genFnProto && expProto != rt.asyncGenFnProto);
                     Inst* av = asBoxed(cur, va);
                     Inst* bv = asBoxed(cur, vb);
                     Inst* noCust = binC(f, cur, Op::Eq, ld(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.customHasInstance), IT_W, 1, false, TC_EPOCH), 0);
@@ -52118,8 +52316,6 @@ struct JitLower {
                     condBr(f, bChkP, cprOk, bFast, bSlow, 999);
                     condBr(f, bFast, tagEq(f, bFast, av, TAG_OBJ), bObj, bNotObj, 800);
                     Inst* isPrim = binW(f, bNotObj, Op::Or, binC(f, bNotObj, Op::LtU, av, (i64)TAG_OBJ), tagEq(f, bNotObj, av, TAG_STR));
-                    if (expNonFnArr)
-                      isPrim = binW(f, bNotObj, Op::Or, isPrim, tagEq(f, bNotObj, av, TAG_FUNC));
                     Inst* kZero = kW(f, bNotObj, 0);
                     if (expProto != rt.arrProto && expProto != rt.objProto) {
                       Block* bArrChk = f->newBlock(nullptr);
