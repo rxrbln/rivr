@@ -146,6 +146,20 @@ static bool coldTrap(Block* b) {
   return t && t->op == Op::Ret && t->imm == RET_NEVER;
 }
 
+static bool coldGuard(Block* b) {
+  if (!b->preds.n)
+    return false;
+  for (Block* p : b->preds) {
+    Inst* pt = p->term();
+    if (!pt || pt->op != Op::CondBr || !pt->aux || pt->tgt[0] == pt->tgt[1])
+      return false;
+    u32 prob = pt->tgt[0] == b ? (pt->aux - 1) : (1000 - (pt->aux - 1));
+    if (prob > 5)
+      return false;
+  }
+  return true;
+}
+
 u32 cost(const IRModule& M, IRFunc* f) {
   u32 c = 0;
   for (Block* b : f->blocks) {
@@ -153,9 +167,11 @@ u32 cost(const IRModule& M, IRFunc* f) {
       c++;
       continue;
     }
+    u32 bc = 0;
     for (Inst* i : b->insts)
       if (!i->dead)
-        c += instCost(M, i);
+        bc += instCost(M, i);
+    c += (!M.size && coldGuard(b)) ? (bc + 3) / 4 : bc;
   }
   return c;
 }
