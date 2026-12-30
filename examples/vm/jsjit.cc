@@ -1727,10 +1727,14 @@ struct JSRuntime {
   static std::recursive_mutex& jsJitTryMutex() {
     return gJsJitTryMutex;
   }
+  static constexpr u64 kMaxAsyncQueueDepth = 8;
   bool isOwnAsyncJitBusy() const {
     if (asyncJit.pending.load(std::memory_order_acquire) > 0)
       return true;
     return asyncSubmitted.load(std::memory_order_acquire) > asyncJit.completed.load(std::memory_order_acquire);
+  }
+  bool isOwnAsyncJitFull() const {
+    return asyncJit.pending.load(std::memory_order_acquire) >= kMaxAsyncQueueDepth;
   }
   static bool isAnyAsyncJitBusy() {
     std::lock_guard<std::mutex> lk(gJsAsyncRegMu);
@@ -2301,7 +2305,7 @@ struct JSRuntime {
       clearIcStale(owner);
       return;
     }
-    if (isOwnAsyncJitBusy())
+    if (isOwnAsyncJitFull())
       return;
     u16 thresh = owner->hasLoops ? 128u : 2048u;
     if (++owner->icMisses < thresh)
@@ -2320,7 +2324,7 @@ struct JSRuntime {
     }
     u8 reTier = std::max<u8>(2u, owner->jitTier);
     if (!jitCompileBatch(owner, UINT32_MAX, true, reTier, true, true)) {
-      if (!isOwnAsyncJitBusy()) {
+      if (!isOwnAsyncJitFull()) {
         owner->icRecompiles++;
         clearIcStale(owner);
       }
@@ -33019,7 +33023,7 @@ static uint64_t js_promote_tier2(JSRuntime* rt, JSProto* p) {
     rt->installAsyncJit();
   if (!p || p->jitTier >= 2 || p->asyncQueued || rt->verifyIr || rt->dumpIr || !rt->asyncJit.enabled)
     return 0;
-  if (rt->isOwnAsyncJitBusy()) {
+  if (rt->isOwnAsyncJitFull()) {
     p->tier1Hits = p->hasLoops ? 6u : 112u;
     return 0;
   }
@@ -40833,18 +40837,18 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       }
     }
     if (++proto->backedgeHits[tgt] >= thresh) {
-      if (execDeadlineMs > 0.0 && isAnyAsyncJitBusy()) {
-        proto->backedgeHits[tgt] = 0;
-      } else {
-        if (proto->code.size() > 8192u && !proto->jitEntry && !proto->asyncQueued && !verifyIr && !dumpIr && asyncJit.enabled) {
+      if (proto->code.size() > 8192u && !proto->jitEntry && !proto->asyncQueued && !verifyIr && !dumpIr && asyncJit.enabled) {
+        if (!isOwnAsyncJitFull()) {
           proto->osrTried.insert(tgt);
           jitCompileBatch(proto, UINT32_MAX, true, 1, false, true);
         } else {
-          proto->osrTried.insert(tgt);
-          jitCompileBatch(proto, tgt, false, 2, false, true);
+          proto->backedgeHits[tgt] = thresh > 64u ? thresh - 64u : 0u;
         }
-        it = proto->osrEntries.find(tgt);
+      } else {
+        proto->osrTried.insert(tgt);
+        jitCompileBatch(proto, tgt, false, 2, false, true);
       }
+      it = proto->osrEntries.find(tgt);
     }
   }
   if (it == proto->osrEntries.end())
@@ -42191,7 +42195,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     if (!proto->jitEntry && !proto->jitTried && proto->id > 0 && ready)
       jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
     else if (proto->jitEntry && proto->jitTier > 0 && proto->jitTier < 3 && !proto->asyncQueued && !verifyIr && !dumpIr &&
-             asyncJit.enabled && !isOwnAsyncJitBusy() &&
+             asyncJit.enabled && !isOwnAsyncJitFull() &&
              ((proto->jitTier == 1 && proto->callCount >= 256u) ||
               (proto->jitTier == 2 && proto->hasLoops && proto->callCount >= (jitCompiles >= 48u ? 16384u : 4096u))))
       jitCompileBatch(proto, UINT32_MAX, true, (u8)(proto->jitTier + 1), false, true);
@@ -43489,6 +43493,22 @@ struct JitLower {
         500);
   }
 
+  void emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask = 0x3FFF) {
+    if (!emitDeadline)
+      return;
+    Inst* cntPtr = kW(f, cur, (i64)(uintptr_t)&rt.execTickCounter);
+    Inst* cnt = ld(f, cur, cntPtr, IT_W, 4, false, TC_EPOCH);
+    Inst* nxt = binC(f, cur, Op::Add, cnt, 1);
+    st(f, cur, cntPtr, nxt, 4, TC_EPOCH);
+    Inst* masked = binC(f, cur, Op::And, nxt, mask);
+    Block* bChk = f->newBlock(nullptr);
+    Block* bCont = f->newBlock(nullptr);
+    condBr(f, cur, binC(f, cur, Op::Eq, masked, 0), bChk, bCont, 1);
+    callH(f, bChk, getH(H_CHECK_DEADLINE), {kW(f, bChk, (i64)(uintptr_t)&rt)});
+    br(f, bChk, bCont);
+    cur = bCont;
+  }
+
   // Hoisted-bounds unboxed TypedArray + numeric loop JIT (Float64Array, Float32Array, Int32Array, Uint32Array, Uint8Array!)
   // Supports `<`/`<=`, constant or variable positive step, affine (`scale*iv + invLoc + off`) & shift (`iv >>> k`)
   // indexing (including body-local aliases like `const k2 = k + half`), native IT_W bitwise/shift chains, and pure-numeric calls!
@@ -44039,6 +44059,7 @@ struct JitLower {
 
       Block *vPre = f->newBlock(nullptr), *vHdr = f->newBlock(nullptr),
             *vBody = f->newBlock(nullptr), *vExit = f->newBlock(nullptr);
+      Block* vChunkHdr = emitDeadline ? f->newBlock(nullptr) : nullptr;
       Inst* endEx = lp.isLe ? bin(f, cur, Op::Add, IT_W, bnI, kW(f, cur, 1)) : bnI;
       Inst* vecLim = bin(f, cur, Op::Sub, IT_W, endEx, kW(f, cur, vecLanes));
       Inst* canRunVec = bin(f, cur, Op::LeS, IT_W, ivI, vecLim);
@@ -44046,10 +44067,21 @@ struct JitLower {
       for (u32 w : taWriteSet)
         for (u32 r : taReadSet)
           canRunVec = bin(f, cur, Op::And, IT_W, canRunVec, bin(f, cur, Op::Ne, IT_W, taData[w], taData[r]));
-      condBr(f, cur, canRunVec, vPre, fHdr, 999);
+      condBr(f, cur, canRunVec, emitDeadline ? vChunkHdr : vPre, fHdr, 999);
+
+      Inst* vIterLim = vecLim;
+      Inst* vIvStartF = ivF;
+      if (emitDeadline) {
+        Inst* ivNow = ld(f, vChunkHdr, ivSlot, IT_W, 8, false, TC_LOCAL_W);
+        vIvStartF = iToF(f, vChunkHdr, ivNow);
+        Inst* cRaw = binC(f, vChunkHdr, Op::Add, ivNow, 65536);
+        vIterLim = f->emitEnd(vChunkHdr, Op::Select, IT_W, IRFunc::zeroLoc,
+                              bin(f, vChunkHdr, Op::LtS, IT_W, cRaw, vecLim), cRaw, vecLim);
+        br(f, vChunkHdr, vPre);
+      }
 
       Inst* vRamp = vmEmitVecRampF64(f, vPre, vecLanes);
-      Inst* vIvInit = bin(f, vPre, Op::FAdd, IT_VF64, vmEmitVSplatF64(f, vPre, ivF), vRamp);
+      Inst* vIvInit = bin(f, vPre, Op::FAdd, IT_VF64, vmEmitVSplatF64(f, vPre, vIvStartF), vRamp);
       Inst* vZero = vmEmitVSplatF64(f, vPre, 0.0);
       Inst* vStep = vmEmitVSplatF64(f, vPre, (double)vecLanes);
       std::unordered_map<u32, Inst*> vLiveIn;
@@ -44070,7 +44102,7 @@ struct JitLower {
         vRedCur[loc] = rp;
       }
       Inst* vIvI = ld(f, vHdr, ivSlot, IT_W, 8, false, TC_LOCAL_W);
-      condBr(f, vHdr, bin(f, vHdr, Op::LeS, IT_W, vIvI, vecLim), vBody, vExit, 999);
+      condBr(f, vHdr, bin(f, vHdr, Op::LeS, IT_W, vIvI, vIterLim), vBody, vExit, 999);
       Inst* vIvF = vIvPhi;
       struct VLoopItem {
         Inst* vec = nullptr;
@@ -44186,14 +44218,40 @@ struct JitLower {
         Inst* rs = vmEmitVRedFAdd(f, vExit, T, vRedPhi[loc], vecLanes, TC_LOCAL_F);
         st(f, vExit, numSlots[loc], bin(f, vExit, Op::FAdd, IT_F64, ld(f, vExit, numSlots[loc], IT_F64, 8, false, TC_LOCAL_F), rs), 8, TC_LOCAL_F);
       }
-      st(f, vExit, ivfSlot, iToF(f, vExit, ld(f, vExit, ivSlot, IT_W, 8, false, TC_LOCAL_W)), 8, TC_LOCAL_F);
-      br(f, vExit, fHdr);
+      Inst* vIvAfter = ld(f, vExit, ivSlot, IT_W, 8, false, TC_LOCAL_W);
+      st(f, vExit, ivfSlot, iToF(f, vExit, vIvAfter), 8, TC_LOCAL_F);
+      if (emitDeadline) {
+        Block* vChk = f->newBlock(nullptr);
+        condBr(f, vExit, bin(f, vExit, Op::LeS, IT_W, vIvAfter, vecLim), vChk, fHdr, 1);
+        callH(f, vChk, getH(H_CHECK_DEADLINE), {kW(f, vChk, (i64)(uintptr_t)&rt)});
+        br(f, vChk, vChunkHdr);
+      } else {
+        br(f, vExit, fHdr);
+      }
     }
 
     auto emitScalarUnboxed = [&](Block* hdrB, Block* exitB, Block* bailOut, JSVal unswChosen) __attribute__((noinline, cold)) {
       Block* bodyB = f->newBlock(nullptr);
-      Inst* iv = ld(f, hdrB, ivSlot, IT_W, 8, false, TC_LOCAL_W);
-      condBr(f, hdrB, bin(f, hdrB, cmpOp, IT_W, iv, bnI), bodyB, exitB, 999);
+      Block* inHdr = hdrB;
+      Block* inExit = exitB;
+      Inst* inBn = bnI;
+      if (emitDeadline) {
+        Block *cPre = f->newBlock(nullptr), *cLatch = f->newBlock(nullptr), *cChk = f->newBlock(nullptr);
+        inHdr = f->newBlock(nullptr);
+        inExit = cLatch;
+        Inst* iv0 = ld(f, hdrB, ivSlot, IT_W, 8, false, TC_LOCAL_W);
+        condBr(f, hdrB, bin(f, hdrB, cmpOp, IT_W, iv0, bnI), cPre, exitB, 999);
+        Inst* cRaw = binC(f, cPre, Op::Add, iv0, 65536);
+        inBn = f->emitEnd(cPre, Op::Select, IT_W, IRFunc::zeroLoc,
+                          bin(f, cPre, Op::LtS, IT_W, cRaw, bnI), cRaw, bnI);
+        br(f, cPre, inHdr);
+        Inst* ivAfter = ld(f, cLatch, ivSlot, IT_W, 8, false, TC_LOCAL_W);
+        condBr(f, cLatch, bin(f, cLatch, cmpOp, IT_W, ivAfter, bnI), cChk, exitB, 1);
+        callH(f, cChk, getH(H_CHECK_DEADLINE), {kW(f, cChk, (i64)(uintptr_t)&rt)});
+        br(f, cChk, hdrB);
+      }
+      Inst* iv = ld(f, inHdr, ivSlot, IT_W, 8, false, TC_LOCAL_W);
+      condBr(f, inHdr, bin(f, inHdr, cmpOp, IT_W, iv, inBn), bodyB, inExit, 999);
       Block* curB = bodyB;
       Inst* ivfVal = nullptr;
       auto getIvf = [&]() -> Inst* {
@@ -44382,7 +44440,7 @@ struct JitLower {
       st(f, curB, ivSlot, bin(f, curB, Op::Add, IT_W, iv, stI), 8, TC_LOCAL_W);
       if (ivfVal)
         st(f, curB, ivfSlot, bin(f, curB, Op::FAdd, IT_F64, ivfVal, stF), 8, TC_LOCAL_F);
-      br(f, curB, hdrB);
+      br(f, curB, inHdr);
     };
 
     if (unswitchLoc >= 0) {
@@ -44621,8 +44679,17 @@ struct JitLower {
       std::vector<u32> redVec(redLocs.begin(), redLocs.end());
       Block *vPre = f->newBlock(nullptr), *vHdr = f->newBlock(nullptr),
             *vBody = f->newBlock(nullptr), *vExit = f->newBlock(nullptr);
+      Block* vChunkHdr = emitDeadline ? f->newBlock(nullptr) : nullptr;
       Inst* vecLim = bin(f, cur, Op::Sub, IT_W, bnI, kW(f, cur, vecLanes));
-      condBr(f, cur, bin(f, cur, Op::LeS, IT_W, ivI, vecLim), vPre, fHdr, 999);
+      condBr(f, cur, bin(f, cur, Op::LeS, IT_W, ivI, vecLim), emitDeadline ? vChunkHdr : vPre, fHdr, 999);
+      Inst* vIterLim = vecLim;
+      if (emitDeadline) {
+        Inst* ivNow = ld(f, vChunkHdr, ivSlot, IT_W, 8, false, TC_LOCAL_W);
+        Inst* cRaw = binC(f, vChunkHdr, Op::Add, ivNow, 65536);
+        vIterLim = f->emitEnd(vChunkHdr, Op::Select, IT_W, IRFunc::zeroLoc,
+                              bin(f, vChunkHdr, Op::LtS, IT_W, cRaw, vecLim), cRaw, vecLim);
+        br(f, vChunkHdr, vPre);
+      }
       Inst* vZero = vmEmitVSplatF64(f, vPre, 0.0);
       std::unordered_map<u32, Inst*> vLiveIn;
       for (u32 loc : liveIn)
@@ -44639,7 +44706,7 @@ struct JitLower {
         vRedCur[loc] = rp;
       }
       Inst* vIvI = ld(f, vHdr, ivSlot, IT_W, 8, false, TC_LOCAL_W);
-      condBr(f, vHdr, bin(f, vHdr, Op::LeS, IT_W, vIvI, vecLim), vBody, vExit, 999);
+      condBr(f, vHdr, bin(f, vHdr, Op::LeS, IT_W, vIvI, vIterLim), vBody, vExit, 999);
       Inst* vElem = vmEmitVLoad(f, vBody, bin(f, vBody, Op::Add, IT_W, dp, bin(f, vBody, Op::Shl, IT_W, vIvI, kW(f, vBody, 3))), vecLanes, TC_TA_DATA);
       std::vector<Inst*> vstk;
       for (u32 pc = lp.bodyPc; pc < lp.stepPc; pc++) {
@@ -44684,13 +44751,39 @@ struct JitLower {
         Inst* rs = vmEmitVRedFAdd(f, vExit, T, vRedPhi[loc], vecLanes, TC_LOCAL_F);
         st(f, vExit, numSlots[loc], bin(f, vExit, Op::FAdd, IT_F64, ld(f, vExit, numSlots[loc], IT_F64, 8, false, TC_LOCAL_F), rs), 8, TC_LOCAL_F);
       }
-      br(f, vExit, fHdr);
+      if (emitDeadline) {
+        Inst* vIvAfter = ld(f, vExit, ivSlot, IT_W, 8, false, TC_LOCAL_W);
+        Block* vChk = f->newBlock(nullptr);
+        condBr(f, vExit, bin(f, vExit, Op::LeS, IT_W, vIvAfter, vecLim), vChk, fHdr, 1);
+        callH(f, vChk, getH(H_CHECK_DEADLINE), {kW(f, vChk, (i64)(uintptr_t)&rt)});
+        br(f, vChk, vChunkHdr);
+      } else {
+        br(f, vExit, fHdr);
+      }
     } else {
       br(f, cur, fHdr);
     }
 
-    Inst* iv = ld(f, fHdr, ivSlot, IT_W, 8, false, TC_LOCAL_W);
-    condBr(f, fHdr, bin(f, fHdr, Op::LtS, IT_W, iv, bnI), fBody, fExit, 999);
+    Block* forOfInHdr = fHdr;
+    Block* forOfInExit = fExit;
+    Inst* forOfInBn = bnI;
+    if (emitDeadline) {
+      Block *cPre = f->newBlock(nullptr), *cLatch = f->newBlock(nullptr), *cChk = f->newBlock(nullptr);
+      forOfInHdr = f->newBlock(nullptr);
+      forOfInExit = cLatch;
+      Inst* iv0 = ld(f, fHdr, ivSlot, IT_W, 8, false, TC_LOCAL_W);
+      condBr(f, fHdr, bin(f, fHdr, Op::LtS, IT_W, iv0, bnI), cPre, fExit, 999);
+      Inst* cRaw = binC(f, cPre, Op::Add, iv0, 65536);
+      forOfInBn = f->emitEnd(cPre, Op::Select, IT_W, IRFunc::zeroLoc,
+                             bin(f, cPre, Op::LtS, IT_W, cRaw, bnI), cRaw, bnI);
+      br(f, cPre, forOfInHdr);
+      Inst* ivAfter = ld(f, cLatch, ivSlot, IT_W, 8, false, TC_LOCAL_W);
+      condBr(f, cLatch, bin(f, cLatch, Op::LtS, IT_W, ivAfter, bnI), cChk, fExit, 1);
+      callH(f, cChk, getH(H_CHECK_DEADLINE), {kW(f, cChk, (i64)(uintptr_t)&rt)});
+      br(f, cChk, fHdr);
+    }
+    Inst* iv = ld(f, forOfInHdr, ivSlot, IT_W, 8, false, TC_LOCAL_W);
+    condBr(f, forOfInHdr, bin(f, forOfInHdr, Op::LtS, IT_W, iv, forOfInBn), fBody, forOfInExit, 999);
     Block* curB = fBody;
     Inst *elemF = nullptr, *elemI = nullptr;
     if (obsKind == EK_ARR) {
@@ -44788,7 +44881,7 @@ struct JitLower {
       }
     }
     st(f, curB, ivSlot, bin(f, curB, Op::Add, IT_W, iv, kW(f, curB, 1)), 8, TC_LOCAL_W);
-    br(f, curB, fHdr);
+    br(f, curB, forOfInHdr);
     auto emitWb = [&](Block* blk, Block* target) {
       storeBackLocalInt(f, blk, lp.ivLocal, ld(f, blk, ivSlot, IT_W, 8, false, TC_LOCAL_W), localPtrs, numLoc, intLoc);
       for (u32 loc : written)
@@ -44830,7 +44923,8 @@ struct JitLower {
         inLp = &cand;
       }
     }
-    if (!inLp || inLp->ivLocal == lp.ivLocal || inLp->ivLocal == lp.boundLocal)
+    if (!inLp || inLp->ivLocal == lp.ivLocal || inLp->ivLocal == lp.boundLocal ||
+        (emitDeadline && inLp->boundConst > 65536.0))
       return false;
 
     // 1. Validate Segment 1 (pre-inner setup: [lp.bodyPc, inLp->headerPc)):
@@ -45445,7 +45539,9 @@ struct JitLower {
     // Outer SPMD step & scalar remainder handoff
     st(f, sStep, ivSlot, bin(f, sStep, Op::Add, IT_W, curIv, kW(f, sStep, totalLanes)), 8, TC_LOCAL_W);
     Inst* vNextIv = bin(f, sStep, Op::FAdd, IT_VF64, vCurIv0, vStep2);
-    br(f, sStep, sHdr);
+    Block* sStepOut = sStep;
+    emitDeadlineTick(f, sStepOut, 0x3FF);
+    br(f, sStepOut, sHdr);
     addArg(vCurIv0, vIvInit);
     addArg(vCurIv0, vNextIv);
 
@@ -45748,9 +45844,27 @@ struct JitLower {
           *fExit = f->newBlock(nullptr), *bailB = usePrior ? nullptr : f->newBlock(nullptr);
     br(f, cur, fHdr);
 
-    // Loop header: pure integer compare
-    Inst* iv = ld(f, fHdr, ivSlot, IT_W, 8, false, TC_LOCAL_W);
-    condBr(f, fHdr, bin(f, fHdr, cmpOp, IT_W, iv, bnI), fBody, fExit, 999);
+    // Loop header: pure integer compare (strip-mined under emitDeadline to keep inner body call-free!)
+    Block* objInHdr = fHdr;
+    Block* objInExit = fExit;
+    Inst* objInBn = bnI;
+    if (emitDeadline) {
+      Block *cPre = f->newBlock(nullptr), *cLatch = f->newBlock(nullptr), *cChk = f->newBlock(nullptr);
+      objInHdr = f->newBlock(nullptr);
+      objInExit = cLatch;
+      Inst* iv0 = ld(f, fHdr, ivSlot, IT_W, 8, false, TC_LOCAL_W);
+      condBr(f, fHdr, bin(f, fHdr, cmpOp, IT_W, iv0, bnI), cPre, fExit, 999);
+      Inst* cRaw = binC(f, cPre, Op::Add, iv0, 65536);
+      objInBn = f->emitEnd(cPre, Op::Select, IT_W, IRFunc::zeroLoc,
+                           bin(f, cPre, Op::LtS, IT_W, cRaw, bnI), cRaw, bnI);
+      br(f, cPre, objInHdr);
+      Inst* ivAfter = ld(f, cLatch, ivSlot, IT_W, 8, false, TC_LOCAL_W);
+      condBr(f, cLatch, bin(f, cLatch, cmpOp, IT_W, ivAfter, bnI), cChk, fExit, 1);
+      callH(f, cChk, getH(H_CHECK_DEADLINE), {kW(f, cChk, (i64)(uintptr_t)&rt)});
+      br(f, cChk, fHdr);
+    }
+    Inst* iv = ld(f, objInHdr, ivSlot, IT_W, 8, false, TC_LOCAL_W);
+    condBr(f, objInHdr, bin(f, objInHdr, cmpOp, IT_W, iv, objInBn), fBody, objInExit, 999);
 
     // Loop body: load elem, guard elem tag/shape/flags/non-aliasing BEFORE any mutation (elided when usePrior!)
     Block* b = fBody;
@@ -45855,7 +45969,7 @@ struct JitLower {
       }
     }
     st(f, b, ivSlot, bin(f, b, Op::Add, IT_W, iv, kW(f, b, 1)), 8, TC_LOCAL_W);
-    br(f, b, fHdr);
+    br(f, b, objInHdr);
 
     // Shared writeback helper for both normal exit (fExit -> endBlk) and cold bail (bailB -> genHdr)
     auto emitWriteback = [&](Block* wb, Block* target) {
@@ -46244,6 +46358,8 @@ struct JitLower {
     Inst* arrLen = ldOff(f, cur, arrPtr, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
     Inst* endEx = lp.isLe ? bin(f, cur, Op::Add, IT_W, bnI, kW(f, cur, 1)) : bnI;
     emitGuard(f, cur, genHdr, bin(f, cur, Op::LeS, IT_W, endEx, arrLen));
+    if (emitDeadline)
+      emitGuard(f, cur, genHdr, bin(f, cur, Op::LeS, IT_W, endEx, kW(f, cur, 65536)));
     Inst* arrData = ld(f, cur, arrPtr, IT_W, 8, false, TC_ARR_HDR);
     emitGuard(f, cur, genHdr, bin(f, cur, Op::Eq, IT_W, ld(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.numFieldEpoch), IT_W, 8, false, TC_EPOCH), kW(f, cur, (i64)rt.numFieldEpoch)));
 
@@ -46316,7 +46432,9 @@ struct JitLower {
       condBr(f, chkOk, cok, chkStep, genHdr, 999);
     }
     st(f, chkStep, chkSlot, bin(f, chkStep, Op::Add, IT_W, ck, kW(f, chkStep, 1)), 8, TC_LOCAL_W);
-    br(f, chkStep, chkHdr);
+    Block* chkStepOut = chkStep;
+    emitDeadlineTick(f, chkStepOut, 0x3FF);
+    br(f, chkStepOut, chkHdr);
     if (precheckDistinct && (outerWritten || innerWritten)) {
       Block* chkStore = f->newBlock(nullptr);
       condBr(f, chkDone, bin(f, chkDone, Op::Eq, IT_W, chkStart, kW(f, chkDone, 0)), chkStore, oStart, 950);
@@ -46802,7 +46920,9 @@ struct JitLower {
       st(f, oStep, fa, ld(f, oStep, promSlots[sl], IT_F64, 8, false, TC_LOCAL_F), 8, shapeSlotTbaa(elemShape, sl));
     }
     st(f, oStep, iSlot, bin(f, oStep, Op::Add, IT_W, iv, kW(f, oStep, 1)), 8, TC_LOCAL_W);
-    br(f, oStep, oHdr);
+    Block* oStepOut = oStep;
+    emitDeadlineTick(f, oStepOut, 0x3F);
+    br(f, oStepOut, oHdr);
 
     for (u32 loc : redLocs)
       storeBackLocalF64(f, oExit, loc, ld(f, oExit, redSlots[loc], IT_F64, 8, false, TC_LOCAL_F), localPtrs, numLoc, intLoc);
@@ -49728,7 +49848,7 @@ struct JitLower {
     std::vector<u32> pendingNumArrLoops;
     for (u32 pc : loopPcs) {
       Block* preB = loopPre[pc];
-      if (emitDeadline || isCovered(pc)) {
+      if (isCovered(pc)) {
         br(f, preB, bbAt[pc]);
         continue;
       }
@@ -51980,8 +52100,6 @@ struct JitLower {
       const ForLoopHint& lp = *loopAt[lpc];
       Block *genHdr = bbAt[lpc], *endBlk = bbAt[lp.endPc];
       auto emitNumArrLoop = [&]() -> bool {
-        if (emitDeadline)
-          return false;
         if (lp.isForOf || lp.stepLocal != UINT32_MAX || lp.stepConst != 1 || lp.ivLocal >= jf->nlocals || intLoc[lp.ivLocal] != IL_EXACT)
           return false;
         Inst* bndI = nullptr;
@@ -52232,7 +52350,18 @@ struct JitLower {
           allOk = allOk ? binW(f, cur, Op::And, allOk, ok) : ok;
         }
         Block* bBody = f->newBlock(nullptr);
-        condBr(f, cur, allOk, bBody, genHdr, 999);
+        Block* bChunkHdr = emitDeadline ? f->newBlock(nullptr) : nullptr;
+        Block* bChunkLatch = emitDeadline ? f->newBlock(nullptr) : nullptr;
+        Block* bChunkChk = emitDeadline ? f->newBlock(nullptr) : nullptr;
+        condBr(f, cur, allOk, emitDeadline ? bChunkHdr : bBody, genHdr, 999);
+        Inst* numArrEnd = bndEnd;
+        if (emitDeadline) {
+          Inst* ivC0 = ld(f, bChunkHdr, localPtrs[lp.ivLocal], IT_W, 8, false, TC_LOCAL_W);
+          Inst* cRaw = binC(f, bChunkHdr, Op::Add, ivC0, 65536);
+          numArrEnd = f->emitEnd(bChunkHdr, Op::Select, IT_W, IRFunc::zeroLoc,
+                                 bin(f, bChunkHdr, Op::LtS, IT_W, cRaw, bndEnd), cRaw, bndEnd);
+          br(f, bChunkHdr, bBody);
+        }
 
         // Emit single-basic-block zero-bounds-check loop body!
         struct EVal {
@@ -52323,7 +52452,14 @@ struct JitLower {
         Inst* ivCur = ld(f, bBody, localPtrs[lp.ivLocal], IT_W, 8, false, TC_LOCAL_W);
         Inst* ivNxt = binC(f, bBody, Op::Add, ivCur, 1);
         st(f, bBody, localPtrs[lp.ivLocal], ivNxt, 8, TC_LOCAL_W);
-        condBr(f, bBody, binW(f, bBody, Op::LtS, ivNxt, bndEnd), bBody, endBlk, 950);
+        if (emitDeadline) {
+          condBr(f, bBody, binW(f, bBody, Op::LtS, ivNxt, numArrEnd), bBody, bChunkLatch, 950);
+          condBr(f, bChunkLatch, binW(f, bChunkLatch, Op::LtS, ivNxt, bndEnd), bChunkChk, endBlk, 1);
+          callH(f, bChunkChk, getH(H_CHECK_DEADLINE), {kW(f, bChunkChk, (i64)(uintptr_t)&rt)});
+          br(f, bChunkChk, bChunkHdr);
+        } else {
+          condBr(f, bBody, binW(f, bBody, Op::LtS, ivNxt, bndEnd), bBody, endBlk, 950);
+        }
         usedUnboxedLoop = true;
         usedFloatUnboxedLoop = true;
         return true;
@@ -52378,7 +52514,21 @@ struct JitLower {
               aDataVec[al] = ld(f, bFastPre, arrDataSlots[al], IT_W, 8, false, TC_LOCAL_W);
           Inst* remSlot = mkSlot(8);
           st(f, bFastPre, remSlot, trips, 8, TC_LOCAL_W);
-          br(f, bFastPre, bBody);
+          Block* bChunkHdr = emitDeadline ? f->newBlock(nullptr) : nullptr;
+          Block* bChunkLatch = emitDeadline ? f->newBlock(nullptr) : nullptr;
+          Block* bChunkChk = emitDeadline ? f->newBlock(nullptr) : nullptr;
+          Inst* remStop = kW(f, bFastPre, 0);
+          if (emitDeadline) {
+            br(f, bFastPre, bChunkHdr);
+            Inst* rem0 = ld(f, bChunkHdr, remSlot, IT_W, 8, false, TC_LOCAL_W);
+            Inst* diff = binC(f, bChunkHdr, Op::Sub, rem0, 65536);
+            Inst* zero = kW(f, bChunkHdr, 0);
+            remStop = f->emitEnd(bChunkHdr, Op::Select, IT_W, IRFunc::zeroLoc,
+                                 binW(f, bChunkHdr, Op::LtS, zero, diff), diff, zero);
+            br(f, bChunkHdr, bBody);
+          } else {
+            br(f, bFastPre, bBody);
+          }
           struct EVal {
             Inst* v = nullptr;
             int arrLoc = -1;
@@ -52447,7 +52597,14 @@ struct JitLower {
           Inst* remCur = ld(f, bBody, remSlot, IT_W, 8, false, TC_LOCAL_W);
           Inst* remNxt = binC(f, bBody, Op::Sub, remCur, 1);
           st(f, bBody, remSlot, remNxt, 8, TC_LOCAL_W);
-          condBr(f, bBody, binW(f, bBody, Op::LtS, kW(f, bBody, 0), remNxt), bBody, bFastExit, 950);
+          if (emitDeadline) {
+            condBr(f, bBody, binW(f, bBody, Op::LtS, remStop, remNxt), bBody, bChunkLatch, 950);
+            condBr(f, bChunkLatch, binW(f, bChunkLatch, Op::LtS, kW(f, bChunkLatch, 0), remNxt), bChunkChk, bFastExit, 1);
+            callH(f, bChunkChk, getH(H_CHECK_DEADLINE), {kW(f, bChunkChk, (i64)(uintptr_t)&rt)});
+            br(f, bChunkChk, bChunkHdr);
+          } else {
+            condBr(f, bBody, binW(f, bBody, Op::LtS, kW(f, bBody, 0), remNxt), bBody, bFastExit, 950);
+          }
           if (lp.isCountdown)
             st(f, bFastExit, localPtrs[lp.ctrLoc], kW(f, bFastExit, lp.isIncl ? -1 : 0), 8, TC_LOCAL_W);
           br(f, bFastExit, endBlk);
@@ -59723,7 +59880,7 @@ struct JitLower {
   bool isGenRoot = root->isGen;
   bool isBaselineTier = !isGenRoot && !asyncOnly && !icRecompile && !dumpIr && !verifyIr &&
                         asyncJit.enabled && !root->jitEntry && (protos.size() >= 600u || jitCompiles >= 48u);
-  if (nonBlocking && ((execDeadlineMs > 0.0 && isAnyAsyncJitBusy()) || ((asyncOnly || isBaselineTier) && isOwnAsyncJitBusy())))
+  if (nonBlocking && asyncOnly && isOwnAsyncJitFull())
     return deferCompile();
   if (isGenRoot) {
     if (osrPc != UINT32_MAX || root->hasRest || root->hasArguments || root->usesNewTarget ||
@@ -60144,7 +60301,7 @@ struct JitLower {
 
   std::unique_lock<std::recursive_mutex> jsJitLk(jsJitTryMutex(), std::defer_lock);
   if (nonBlocking && execDeadlineMs > 0.0) {
-    if (!jsJitLk.try_lock() || isAnyAsyncJitBusy())
+    if (!jsJitLk.try_lock())
       return deferCompile();
   } else {
     jsJitLk.lock();
@@ -60228,6 +60385,7 @@ struct JitLower {
   }
 
   const bool emitDeadline = (execDeadlineMs > 0.0);
+  const bool tightDeadline = emitDeadline && (execDeadlineMs - vmNowMs() < 500.0);
   if (!emitDeadline)
     hasNoDeadlineJit = true;
 
@@ -60235,7 +60393,7 @@ struct JitLower {
   std::unordered_map<JSProto*, u32> numFuncs;
   for (size_t i = 0; i < batch.size(); i++) {
     JSProto* p = batch[i];
-    if (!emitDeadline && JitLower::isPureNumeric(p)) {
+    if (JitLower::isPureNumeric(p)) {
       IRFunc* nf = vmAddIRFunc(M, ("js_num_" + std::to_string(i)).c_str(), IT_F64, {}, false);
       for (u32 k = 0; k < p->nparams; k++)
         nf->paramTy.push(IT_F64);
@@ -60514,7 +60672,7 @@ struct JitLower {
   } else if (totalBlocks <= (jl.usedUnboxedLoop ? 400u : 1000u) && maxFuncBlocks <= 260u) {
     opt.optLevel = 2;
     isDispatchBatch = !jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop && !jl.usedSpmdLoop && !jl.usedVec2ObjLoop;
-    bool fullOopLoop = !emitDeadline && isDispatchBatch && anyLoops && totalBlocks <= 480u && maxFuncBlocks <= 145u;
+    bool fullOopLoop = !tightDeadline && isDispatchBatch && anyLoops && totalBlocks <= 480u && maxFuncBlocks <= 145u;
     opt.optSize = fullOopLoop
                       ? 0
                       : ((isDispatchBatch && totalBlocks > 300u && !(allNoAllocBatch && anyLoops && maxFuncBlocks <= 160u))
@@ -60523,7 +60681,7 @@ struct JitLower {
     opt.jitFast = !fullOopLoop && isDispatchBatch && totalBlocks > 120u && !(allNoAllocBatch && anyLoops && maxFuncBlocks <= 160u);
     if (!jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop)
       opt.unroll = 0;
-  } else if (anyLoops && totalBlocks <= (emitDeadline ? 1500u : 4500u) && maxFuncBlocks <= (emitDeadline ? 1200u : 4500u)) {
+  } else if (anyLoops && totalBlocks <= (tightDeadline ? 1500u : 4500u) && maxFuncBlocks <= (tightDeadline ? 1200u : 4500u)) {
     opt.optLevel = 2;
     opt.optSize = 1;
     opt.jitFast = true;
@@ -60547,19 +60705,19 @@ struct JitLower {
     asyncOnly = true;
     asyncTier = 1;
   }
-  if (!asyncOnly && nonBlocking && emitDeadline && (totalBlocks > 4096u || maxFuncBlocks > 2048u))
+  if (!asyncOnly && nonBlocking && tightDeadline && (totalBlocks > 4096u || maxFuncBlocks > 2048u))
     return false;
   if (asyncOnly) {
     if (isGenRoot || !asyncJit.enabled)
       return false;
     if (asyncTier == 1) {
-      u32 maxT1B = emitDeadline ? 4096u : 8192u;
-      u32 maxT1FB = emitDeadline ? 2048u : 8192u;
+      u32 maxT1B = tightDeadline ? 4096u : 8192u;
+      u32 maxT1FB = tightDeadline ? 2048u : 8192u;
       if (totalBlocks > maxT1B || maxFuncBlocks > maxT1FB) {
         root->asyncQueued = true;
         return false;
       }
-      if ((emitDeadline && (totalBlocks > 1200u || maxFuncBlocks > 600u)) || totalBlocks > 4500u || maxFuncBlocks > 4500u) {
+      if ((tightDeadline && (totalBlocks > 1200u || maxFuncBlocks > 600u)) || totalBlocks > 4500u || maxFuncBlocks > 4500u) {
         opt.optLevel = 1;
         opt.optSize = 0;
         opt.jitFast = false;
@@ -60572,8 +60730,8 @@ struct JitLower {
       opt.noSlp = true;
       opt.noLoopVec = true;
     } else {
-      u32 maxAsyncB = (asyncTier <= 2) ? (emitDeadline ? 900u : 3000u) : (emitDeadline ? 260u : 2000u);
-      u32 maxAsyncFB = (icRecompile || asyncTier <= 2) ? (emitDeadline ? 560u : 2000u) : (emitDeadline ? 140u : 800u);
+      u32 maxAsyncB = (asyncTier <= 2) ? (tightDeadline ? 900u : 3000u) : (tightDeadline ? 260u : 2000u);
+      u32 maxAsyncFB = (icRecompile || asyncTier <= 2) ? (tightDeadline ? 560u : 2000u) : (tightDeadline ? 140u : 800u);
       if (isDecisionTree || totalBlocks > maxAsyncB || maxFuncBlocks > maxAsyncFB) {
         root->asyncQueued = true;
         return false;
@@ -60671,7 +60829,7 @@ struct JitLower {
       if (installedTier >= 2)
         p->tier1Hits = 0;
       clearIcStale(p);
-      if (!isBaselineTier && opt.optLevel < 2 && (!tier1FastStart || totalBlocks > (emitDeadline ? 900u : 2400u) || maxFuncBlocks > (emitDeadline ? 350u : 1000u)))
+      if (!isBaselineTier && opt.optLevel < 2 && (!tier1FastStart || totalBlocks > (tightDeadline ? 900u : 2400u) || maxFuncBlocks > (tightDeadline ? 350u : 1000u)))
         p->asyncQueued = true;
       if (!fnName.empty()) {
         if (void* fp = bundle->img.lookup(bundle->obj, fnName.c_str())) {

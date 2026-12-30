@@ -55,7 +55,7 @@ struct VmReNode {
 };
 
 struct VmReProg {
-  static constexpr u32 kMaxNodes = 256;
+  static constexpr u32 kMaxNodes = 512;
   static constexpr u32 kMaxGroups = 31;
   static constexpr u32 kJitThreshold = 4;
 
@@ -568,6 +568,7 @@ struct VmReProg {
 struct VmReJitPool {
   JitCodeCache cache;
   std::vector<std::unique_ptr<JitImage>> fallbackImgs;
+  std::unique_ptr<Target> target;
   std::mutex mu;
 };
 
@@ -2002,7 +2003,11 @@ struct VmReJitBuilder {
 inline VmReJitFn vmReCompileJit(const VmReProg& prog, bool verifyIr = false) {
   if (!prog.supported)
     return nullptr;
-  std::unique_ptr<Target> T = vmMakeHostTarget(false);
+  auto& pool = vmReJitPool();
+  std::lock_guard<std::mutex> lk(pool.mu);
+  if (!pool.target)
+    pool.target = vmMakeHostTarget(false);
+  Target* T = pool.target.get();
   if (!T)
     return nullptr;
   JitCompileGuard guard;
@@ -2023,8 +2028,6 @@ inline VmReJitFn vmReCompileJit(const VmReProg& prog, bool verifyIr = false) {
   opt.contract = false;
   opt.verifyIr = verifyIr;
 
-  auto& pool = vmReJitPool();
-  std::lock_guard<std::mutex> lk(pool.mu);
   auto img = std::make_unique<JitImage>();
   Obj obj;
   StrBuf err;
