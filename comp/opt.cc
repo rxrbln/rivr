@@ -2936,15 +2936,29 @@ bool Opt::simplifyInst(Inst* i) {
       replace(i, a->args[0]);
       return true;
     }
+    // i converts the integer x back, with imm 2 the high one of two words
+    auto toWord = [&](Inst* x) {
+      if (i->imm != 2) {
+        replace(i, x);
+      } else if (!i->sign) {
+        toConst(i, 0, IT_W);
+      } else {
+        dropArgs(i);
+        i->op = Op::ShrA;
+        i->imm = 0;
+        addArg(i, x);
+        addArg(i, entryConst(f, i, M->wordBits - 1, IT_W));
+        changed = true;
+      }
+      return true;
+    };
     if (i->op == Op::FToI && a->op == Op::IToF && i->args.n == 1 && a->args.n == 1 &&
         i->ty == IT_W && a->args[0]->ty == IT_W && i->sign == a->sign &&
         (a->ty == IT_F64 || a->ty == IT_F32)) {
       u32 mb = a->ty == IT_F64 ? 53u : 24u;
       ValBounds vb = bounds(a->args[0]);
-      if (vb.fits(mb, i->sign)) {
-        replace(i, a->args[0]);
-        return true;
-      }
+      if (vb.fits(mb, i->sign))
+        return toWord(a->args[0]);
     }
     if (i->op == Op::FToI && a->op == Op::Phi && i->args.n == 1 && i->ty == IT_W &&
         (a->ty == IT_F64 || a->ty == IT_F32) && a->bb && a->args.n >= 2) {
@@ -2977,10 +2991,8 @@ bool Opt::simplifyInst(Inst* i) {
           }
           match = false;
         }
-        if (match) {
-          replace(i, p);
-          return true;
-        }
+        if (match)
+          return toWord(p);
       }
     }
     // ~(x - 1) -> -x
