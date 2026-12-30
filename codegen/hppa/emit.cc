@@ -1343,6 +1343,17 @@ struct HppaEmitter : Emitter {
     // it equals exp (then again)
     case SYNC: b32(0x00000400); break;
     case ATOMIC_CAS: {
+      if (T.krnl) {  // krnl starts the marked instructions again when anything interrupts them before the store
+        static const u32 MARK = 0x4b520000;
+        b32(ldil(RET1, MARK));
+        b32(bl(R31, 0, false));              // b,l the ldw, %r31
+        b32(ldo(RET1, RET1, 12));            // ldo 12(%r29), %r29: their length
+        b32(memop(0x12, 26, RET0, 0));       // ldw 0(%r26), %r28
+        b32(cmpb(C_NE, RET0, 25, 0, true));  // cmpb,<>,n %r28, %r25, past the stw
+        b32(memop(0x1a, 26, 24, 0));         // stw %r24, 0(%r26)
+        b32(copy(R0, RET1));
+        break;
+      }
       bool dw = m.aux == 8;
       b32(0x00000400);  // sync
       if (dw) {

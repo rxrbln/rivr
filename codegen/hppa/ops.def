@@ -86,7 +86,8 @@ OP(FSET,       "fset",      scOp(OC_FADD))  // d, a, b; aux = float condition: d
 OP(FBR,        "fbr")  // a, b; aux = float condition, sym = block
 OP(PREFETCH,   "prefetch")  // base [, index], imm: ldw (aux 1: ldd) into r0, PA 2.0
 // Linux light-weight syscalls (LWS) at 0xb0 of the gateway page: r26=ptr,
-// r25=exp, r24=des -> r28=old; aux 8 (hppa64): r25, r24 point to exp, des
+// r25=exp, r24=des -> r28=old; aux 8 (hppa64): r25, r24 point to exp, des;
+// krnl: a sequence of the same registers
 OP(ATOMIC_CAS, "lws.cas",   0,                 0,        0, OF_IMP)
 OP(SYNC,       "sync")  // memory fence
 OP(P_MV,       "copy",      scOp(OC_ALU),      EF_ARITH, X_OR | 0x100)
